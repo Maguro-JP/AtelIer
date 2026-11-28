@@ -42,10 +42,36 @@ jobs:
           # 同じ大きさの組: precise-real と同じ大きさ・歩数（768x1152、15 歩）
           # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
           # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
-          - name: handqc
+          - name: handqc-s1
             size: 640x960
             steps: "12"
             ways: handqc
+            seeds: "1"
+          - name: handqc-s2
+            size: 640x960
+            steps: "12"
+            ways: handqc
+            seeds: "2"
+          - name: handqc-s3
+            size: 640x960
+            steps: "12"
+            ways: handqc
+            seeds: "3"
+          - name: handqc-s4
+            size: 640x960
+            steps: "12"
+            ways: handqc
+            seeds: "4"
+          - name: handqc-s5
+            size: 640x960
+            steps: "12"
+            ways: handqc
+            seeds: "5"
+          - name: handqc-s6
+            size: 640x960
+            steps: "12"
+            ways: handqc
+            seeds: "6"
           - name: same
             size: 768x1152
             steps: "15"
@@ -72,7 +98,7 @@ jobs:
           BENCH_SIZE: ${{ matrix.size }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
-          BENCH_SEEDS: "1,2,3,4,5,6"
+          BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
         run: python -u -m atelier.bench.phase_bench fast-out
       - uses: actions/upload-artifact@v4
         if: always()
