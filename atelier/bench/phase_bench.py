@@ -175,17 +175,18 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
 
     def near(box, res, kind):
         """検品の結果から、box に一番重なる同じ種類の枠の崩れと、指の数"""
-        best, bad, fingers = 0.0, None, None
+        def overlap(b):
+            return max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
+        bad, best = None, 0.0
         for k, b, bd in regions(res):
-            if k != kind:
-                continue
-            ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
-            if ix > best:
-                best, bad = ix, bd
-        for x in res.get("hands" if kind == "hand" else "feet", []):
-            if tuple(x["box"]) == tuple(box) or bad is not None:
-                fingers = (x.get("measure") or {}) if kind == "hand" else x.get("count")   # 手は測った指の数字一式、足は指の数
-                break
+            if k == kind and overlap(b) > best:
+                best, bad = overlap(b), bd
+        # 指の数も、同じく box に一番重なる手・足から取る（前は最初に見つけた手の数字を、どの手にも返していた）
+        fingers, best = None, 0.0
+        for x in res.get("hands" if kind == "hand" else "feet", []) if kind in ("hand", "foot") else []:
+            if overlap(x["box"]) > best:
+                best = overlap(x["box"])
+                fingers = ((x.get("measure") or {}).get("fingers") or {}).get("count") if kind == "hand" else x.get("count")
         return bad, fingers
 
     first = handcheck.check(one, asked=prompt)
