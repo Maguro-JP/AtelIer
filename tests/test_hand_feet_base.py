@@ -90,5 +90,17 @@ class FaceIsNotAHandTest(unittest.TestCase):
         self.assertEqual(len(got["hands"]), 1)
         self.assertEqual(got["bad"], ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"])
 
+class BrokenHandOnTheFaceTest(unittest.TestCase):
+    def test_unreadable_hand_reached_by_the_wrist_is_kept(self):
+        """顔の前に出した手が崩れて読めなくても、手首が枠に届いていれば、崩れた手として残す"""
+        from atelier.qc import hand_check as handcheck
+        kp = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24), "left_wrist": (22, 40)}
+        out = {"hands": [{"box": [10, 10, 34, 34], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_face_hands(out, kp=kp)
+        self.assertEqual(len(got["hands"]), 1)
+        self.assertEqual(got["bad"], ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"])
+
+
 if __name__ == "__main__":
     unittest.main()
