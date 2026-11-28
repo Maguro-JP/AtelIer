@@ -402,3 +402,4 @@
 | F32 | チャットの相談の答えが行っていない操作を約束しないようにする（言うこととやることを食い違わせない）。案内の札がレイヤーの欄に重なって読めないのを直す（2026-11-28） | 直した | atelier/agent/assistant.py、atelier/ui/tour.py、atelier/ui/tours.py、tests/test_chat_ops.py、tests/test_tour_card.py |
 | F34 | 誤った検品（窓の並び、ばらまきの模様の周期）が正しい絵を描き直させる不具合を直す。閾値を動かさず測り方を直し、種 3 つで誤りが 0 になるのを確かめる。20 枚を全部見て表を作り直す（2026-11-28） | 直した | atelier/qc/subject_check.py、tests/test_subject_check.py、atelier/bench/subject_bench.py |
 | F33 | 筆の動きを絵に合わせ、同時に描かない・同時に消さない。消しゴムを大きくし、塊ごとに近い順にこする（走査の動きにしない）。色塗り・加工・修正の見せ方も同じにする（2026-11-28） | 直した | atelier/paint/brush_reveal.py、tests/test_brush_motion.py、tests/test_brush_reveal.py、tests/test_no_fade.py |
+| F35 | 処理速度とメモリの使用量を最適化する。出る絵は変えず、前と後の秒とメモリを測って残す（2026-11-28） | 直した | atelier/ai/morphology.py、atelier/ai/phases.py、atelier/ai/seam_fix.py、atelier/ai/post_effects.py、atelier/ai/to_3d.py、atelier/ai/two_stage.py、atelier/ai/face_features.py、atelier/paint/canvas.py、tests/test_speed_same.py、docs/knowledge/speed-memory.md |

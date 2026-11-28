@@ -7,15 +7,40 @@ from __future__ import annotations
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
+def _flood_corners(rgba: Image.Image, key: tuple, tolerance: int) -> Image.Image:
+    """四隅から ImageDraw.floodfill(thresh=tolerance) を順に掛けたのと画素まで同じ絵。
+
+    floodfill は Python のループで 1 画素ずつ回るので、832x1216 で 0.8 秒かかった。scipy があれば、
+    種の色との差（RGBA の差の絶対値の和）が許しの中の画素を 4 近傍でつないだ塊を、種のある塊だけ塗る。
+    塗った画素は key の色になり、次の隅の塗りはそこを通らない（key と種の色の差が許しの外のとき。中なら floodfill は塗らない）"""
+    w, h = rgba.size
+    try:
+        import numpy as np
+        from scipy import ndimage
+    except ImportError:
+        flood = rgba.copy()
+        for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+            if flood.getpixel(corner)[3] != 0:
+                ImageDraw.floodfill(flood, corner, key, thresh=tolerance)
+        return flood
+    a = np.array(rgba, dtype=np.uint8)
+    k = np.array(key, dtype=np.int16)
+    for x, y in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
+        seed = a[y, x].astype(np.int16)
+        if seed[3] == 0 or int(np.abs(k - seed).sum()) <= tolerance:
+            continue
+        near = np.abs(a.astype(np.int16) - seed).sum(axis=2) <= tolerance
+        lab, _n = ndimage.label(near)   # 既定の形は 4 近傍（floodfill と同じ）
+        a[lab == lab[y, x]] = key
+    return Image.fromarray(a, "RGBA")
+
+
 def paper_to_alpha(img: Image.Image, tolerance: int = 24) -> Image.Image:
     """四隅から続く紙の色（背景）を透明にする。人物の中の同じ色は、外とつながっていなければ残す"""
     rgba = img.convert("RGBA")
     w, h = rgba.size
     key = (255, 0, 255, 0)
-    flood = rgba.copy()
-    for corner in ((0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)):
-        if flood.getpixel(corner)[3] != 0:
-            ImageDraw.floodfill(flood, corner, key, thresh=tolerance)
+    flood = _flood_corners(rgba, key, tolerance)
     mask = Image.eval(ImageChops.difference(flood.convert("RGB"), Image.new("RGB", (w, h), key[:3])).convert("L"),
                       lambda v: 255 if v > 0 else 0)
     rgba.putalpha(ImageChops.multiply(rgba.getchannel("A"), mask))

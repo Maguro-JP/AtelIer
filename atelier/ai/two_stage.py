@@ -79,15 +79,20 @@ _LAST_POSE: tuple = (None, None)   # (絵の鍵, 結果)。同じ絵の点と骨
 def _pose_points(image):
     import torch
     key = (image.size, image.convert("RGB").resize((32, 32)).tobytes())
-    global _LAST_POSE
+    global _LAST_POSE, _KEPT_POSE
     if _LAST_POSE[0] == key:
         return _LAST_POSE[1]
+    exact = _exact_key(image)
+    if _KEPT_POSE[0] == exact:   # 模型を離したあとでも、画素まで同じ絵なら読み直さない（同じ模型・同じ絵なので同じ点になる）
+        _LAST_POSE = (key, _KEPT_POSE[1])
+        return _KEPT_POSE[1]
     proc, model = _vitpose()
     w, h = image.size
     boxes = [[[0, 0, w, h]]]
     with torch.no_grad():
         res = proc.post_process_pose_estimation(model(**proc(image, boxes=boxes, return_tensors="pt")), boxes=boxes)[0][0]
     _LAST_POSE = (key, res)
+    _KEPT_POSE = (exact, res)
     return res
 
 
@@ -95,6 +100,16 @@ def release_pose() -> None:
     """読んだ VitPose と使い回しの結果を離す（1 枚の検品の終わりに、描く模型とメモリを取り合わないように）"""
     global _VITPOSE, _LAST_POSE
     _VITPOSE, _LAST_POSE = None, (None, None)
+
+
+_KEPT_POSE: tuple = (None, None)   # (画素まで同じかの鍵, 結果)。release_pose のあとも残す（点の数字だけで、模型は持たない）
+
+
+def _exact_key(image) -> tuple:
+    """絵の大きさと全部の画素の md5。精度優先は手の検品で模型を離したすぐあとに、同じ絵で骨組みを読み、VitPose（約 350MB）を読み直していた"""
+    import hashlib
+    rgb = image.convert("RGB")
+    return (rgb.size, hashlib.md5(rgb.tobytes()).hexdigest())
 
 
 def keypoints(image, threshold: float = 0.3) -> dict:

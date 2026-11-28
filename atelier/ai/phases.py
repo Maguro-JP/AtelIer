@@ -462,8 +462,9 @@ def _share(mask) -> float:
 
 
 def _grow(mask, r):
-    from PIL import ImageFilter
-    return mask if r <= 0 else mask.filter(ImageFilter.MaxFilter(2 * r + 1))
+    """MaxFilter(2r+1) と画素まで同じ。PIL の MaxFilter は r の 2 乗で遅く、囲みを広げる段が上がるたびに 1 回 0.6〜4.6 秒かかった"""
+    from atelier.ai.morphology import grow_image
+    return mask if r <= 0 else grow_image(mask, 2 * r + 1)
 
 
 DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、アタリ、線画、下塗り、影 2 段、ディテール）。ほかは測るだけで、描く工程を表に置かない

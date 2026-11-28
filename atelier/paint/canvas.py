@@ -45,6 +45,11 @@ class Layer:
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path)
 
+    def share(self) -> "Layer":
+        """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
+        深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
+        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path)
+
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
 
@@ -601,10 +606,14 @@ class Canvas(QGraphicsView):
         self.changed.emit()
         return True
 
-    def flatten(self) -> QImage:
-        w, h = self.size_px()
-        out = blank(w, h)
+    def flatten(self, rect: QRect | None = None) -> QImage:
+        """見えているレイヤーを重ねた絵。rect を渡すと、その四角だけを重ねる（全体を重ねたときのその四角と同じ画素）"""
+        if rect is None:
+            w, h = self.size_px()
+            rect = QRect(0, 0, w, h)
+        out = blank(rect.width(), rect.height())
         p = QPainter(out)
+        p.translate(-rect.x(), -rect.y())
         for i, layer in enumerate(self.layers):
             if layer.visible:
                 p.setOpacity(layer.opacity)
@@ -743,17 +752,17 @@ class Canvas(QGraphicsView):
     # ---- 元に戻す ----
     # 線や塗りは触ったレイヤー 1 枚だけを覚える。並びを変えたときだけ全部を覚える
     def snapshot(self):
-        self._push(("one", self.current, self.layers[self.current].image.copy()))
+        self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
     def snapshot_all(self):
-        self._push(("all", [layer.copy() for layer in self.layers], self.current))
+        self._push(("all", [layer.share() for layer in self.layers], self.current))
 
     def _push(self, entry):
         self.undo_stack.append(entry)
         self.undo_names.append(self.action_name(entry))
         self.redo_stack.clear()
         self.redo_names.clear()
-        while len(self.undo_stack) > 1 and sum(self._bytes(e) for e in self.undo_stack) > UNDO_BYTES:
+        while len(self.undo_stack) > 1 and self._held_bytes() > UNDO_BYTES:
             self.undo_stack.pop(0)
             self.undo_names.pop(0)
         self.history_changed.emit()
@@ -766,6 +775,14 @@ class Canvas(QGraphicsView):
             return "選択範囲の中を変える"   # 選ぶ道具はレイヤーを変えない。変えたのは消す・塗る
         return TOOL_NAMES.get(self.tool, "描く") if self.tool != "pen" else self.brush.name
 
+    def _held_bytes(self) -> int:
+        """履歴が持つ画素のバイト数。共有している絵（cacheKey が同じ）は 1 回だけ数える"""
+        seen: dict[int, int] = {}
+        for e in self.undo_stack:
+            for img in ([e[2]] if e[0] == "one" else [layer.image for layer in e[1]]):
+                seen[img.cacheKey()] = img.sizeInBytes()
+        return sum(seen.values())
+
     @staticmethod
     def _bytes(entry) -> int:
         if entry[0] == "one":
@@ -775,7 +792,7 @@ class Canvas(QGraphicsView):
     def _apply(self, entry, other: list):
         if entry[0] == "one":
             _, i, img = entry
-            other.append(("one", i, self.layers[i].image.copy()))
+            other.append(("one", i, QImage(self.layers[i].image)))
             self.layers[i].image = img
             self.current = i
             self.items[i].layer = self.layers[i]
@@ -783,7 +800,7 @@ class Canvas(QGraphicsView):
             self.changed.emit()
         else:
             _, layers, cur = entry
-            other.append(("all", [layer.copy() for layer in self.layers], self.current))
+            other.append(("all", [layer.share() for layer in self.layers], self.current))
             self.layers, self.current = layers, cur
             self.rebuild()
 
@@ -1504,10 +1521,10 @@ class Canvas(QGraphicsView):
         return True
 
     def pick(self, pos: QPointF):
-        img = self.flatten()
         x, y = int(pos.x()), int(pos.y())
-        if 0 <= x < img.width() and 0 <= y < img.height():
-            c = img.pixelColor(x, y)
+        w, h = self.size_px()
+        if 0 <= x < w and 0 <= y < h:
+            c = self.flatten(QRect(x, y, 1, 1)).pixelColor(0, 0)   # 押した 1 画素だけを重ねる（全体を重ねると 1 回 0.1 秒かかった）
             c.setAlpha(255)
             self.color = c
             self.color_picked.emit(c)
