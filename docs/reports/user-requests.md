@@ -396,3 +396,4 @@
 - 2026-11-28 アンインストールでインストール先にアプリの物（README.md）が残る不具合を直し、何が残ったかを試験の出力に出す
 - 2026-11-28 配る一覧を語の文字列の一致ではなく import の解析で辿り、余分な README.md と tools/gen/bench.py を配らない
 | F29 | AtelIer は人物だけを描くツールではない。検品と描く道具を人物以外（動物、乗り物、建物と街、風景、室内、物、文字とロゴ、模様、背景だけの絵）に広げ、表に無い題材は思考の模型がその場で調べて確かめる項目を作り、それで検品する（2026-11-28） | 一部 | atelier/qc/subject_check.py、atelier/qc/research_check.py、atelier/ai/subject_parts.py、tests/test_subject_check.py |
+| F30 | 題材の検品で、読めない絵は崩れとして直し、部品が無い検品は利用者に見える形で出す。残りの 7 題材の絵を見て見逃しを検品に足し、馬の足に尾が入っていないかを確かめる（2026-11-28） | 直した | atelier/qc/subject_check.py、atelier/ai/phases.py、atelier/models/first_setup.py、tests/test_subject_check.py |

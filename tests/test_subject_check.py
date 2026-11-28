@@ -182,7 +182,7 @@ class ResearchTest(unittest.TestCase):
         self.assertTrue(any("body" in f for f in res["flaws"]))
         self.assertTrue(any("parts" in u for u in res["unreadable"]))   # 測れない項目は残す
         out = rc.check(im, "hasselblad 500c/m", research=lambda s, **k: {"checklist": [], "note": "知らない"}, path=self.path)
-        self.assertTrue(out["used"] and out["unreadable"])
+        self.assertTrue(out["used"] and out["missing_parts"])   # 項目が作れないのは部品の側。利用者に出す
         self.assertFalse(rc.check(im, "mountain lake")["used"])
 
     def test_no_thinker_is_unreadable(self):
@@ -219,6 +219,9 @@ def animal(legs=4, size=256):
 class AddedChecksTest(unittest.TestCase):
     def test_legs_by_pixels(self):
         self.assertEqual(sc.count_legs(animal(4))["legs"], 4)
+        tail = animal(4)
+        ImageDraw.Draw(tail).rectangle([200, 100, 208, 175], fill=(120, 60, 30))   # 尾の先は地面に届かない
+        self.assertEqual(sc.count_legs(tail)["legs"], 4)
         self.assertEqual(sc.count_legs(animal(3))["legs"], 3)
         r = sc.check(animal(3), "a brown horse standing in a field, full body")
         self.assertTrue(any("足の数が違う" in f for f in r["flaws"]), r)
@@ -246,7 +249,7 @@ class KeepPersonTest(unittest.TestCase):
         for p in ("1girl, solo, standing, full body, waving, red scarf", "1boy, solo, sitting, city street, windows",
                   "1girl, horse, standing, full body", '1girl, holding sign, text "OPEN"'):
             self.assertEqual(sc.phase_flaws(animal(3), p, {"readable": True, "read": {"extra legs": 0.9}}),
-                             {"flaws": [], "regions": [], "numbers": {}, "unreadable": []}, p)
+                             {"flaws": [], "regions": [], "numbers": {}, "unreadable": [], "missing_parts": []}, p)
 
     def test_phases_call_only_for_non_person(self):
         import inspect
@@ -266,6 +269,47 @@ class KeepPersonTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "c.json"
         got = rc.checklist_for("penny-farthing", research=lambda s, **k: res, path=path)
         self.assertEqual(got["checklist"][0]["expect"], 2)
+
+
+class UnreadableTest(unittest.TestCase):
+    """読めない絵は崩れ（unreadable）、部品が無いのは絵の崩れでない（missing_parts）"""
+
+    def test_picture_unreadable_is_flaw_side(self):
+        r = sc.check(Image.new("RGB", (128, 128), (200, 220, 240)), "tall building, street")
+        self.assertTrue(r["unreadable"] and not r["missing_parts"], r)
+        self.assertFalse(any("がありません" in u for u in r["unreadable"]))   # 工程が部品不足と取り違えない
+
+    def test_missing_part_is_separate(self):
+        r = sc.check(Image.new("RGB", (64, 64), "white"), 'logo, text "CAFE"',
+                     ocr=lambda im: {"readable": False, "missing_part": True, "reason": "文字を読む部品がありません"})
+        self.assertEqual(r["unreadable"], [])
+        self.assertTrue(r["missing_parts"] and all("がありません" in m for m in r["missing_parts"]))
+        self.assertFalse(r["readable"])
+        r = sc.check(landscape(), "a horse in a field")   # タグが無い
+        self.assertTrue(any("部品がありません" in m for m in r["missing_parts"]))
+
+    def test_front_wall_is_not_unreadable(self):
+        self.assertFalse(sc.vanish_spread(building(0)).get("applicable", True))
+
+    def test_phases_marks_unreadable(self):
+        import inspect
+        from atelier.ai import phases
+        src = inspect.getsource(phases.draw)
+        self.assertIn('"readable": not _subject_unreadable(sc)', src)
+        self.assertIn("readable and not sc_unread", src)
+
+
+class WheelTest(unittest.TestCase):
+    def test_wheel_circles(self):
+        for n in (1, 2, 3):
+            im = Image.new("RGB", (300, 200), "white")
+            d = ImageDraw.Draw(im)
+            for i in range(n):
+                d.ellipse([20 + i * 95, 90, 100 + i * 95, 170], outline=(20, 20, 20), width=4)
+            self.assertEqual(sc.wheel_circles(im)["count"], n)
+        one = Image.new("RGB", (300, 200), "white")
+        ImageDraw.Draw(one).ellipse([20, 90, 100, 170], outline=(20, 20, 20), width=4)
+        self.assertTrue(any("車輪の数" in f for f in sc.check(one, "a red bicycle, side view")["flaws"]))
 
 
 if __name__ == "__main__":
