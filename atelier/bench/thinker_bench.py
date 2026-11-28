@@ -38,6 +38,22 @@ def flaws_of(req: dict, prompt: str) -> list[str]:
     return phases._people(req) + phases._missing(req) + phases._background_flaws(prompt, req)
 
 
+def changed_request(prompt, before: dict, after: dict) -> list[str]:
+    """頼みに書いてある時間・空・天気が、直しのあとで別の物に読まれるようになった語（青空の頼みで夕焼けが読める等）"""
+    from atelier.ai import thinker
+    asked = set(thinker._tags(prompt))
+    b = {k.lower(): v for k, v in (before.get("read") or {}).items()}
+    a = {k.lower(): v for k, v in (after.get("read") or {}).items()}
+    out = []
+    for g in thinker.CLASH:
+        if not asked & g:
+            continue
+        for w in g - asked:
+            if a.get(w, 0.0) >= 0.5 and b.get(w, 0.0) < 0.5:
+                out.append(f"{w} {a[w]:.2f}")
+    return out
+
+
 def side(a, b):
     from PIL import Image
     im = Image.new("RGB", (a.width + b.width + 8, max(a.height, b.height)), "white")
@@ -77,6 +93,9 @@ def one(painter, prompt: str, seed: int, size, out: Path, n: int) -> dict:
         row["sent"] = sent
         row["after"] = {"flaws": flaws_of(req2, prompt), "missing": list(req2.get("missing", []))}
         row["outside_diff"] = phases.diff(before, after, m)["outside"]
+        row["changed_request"] = changed_request(prompt, req, req2)
+    row["changed_words"] = [w for w in thinker._tags(row.get("sent", prompt)) if w not in thinker._tags(prompt)
+                            and thinker.check_words(w, prompt)[1]]   # 渡った言葉のうち、頼みを変える・足す語（0 のはず）
     row["seconds"] = round(time.perf_counter() - t, 1)
     before.save(out / f"{n:02d}-before.png")
     after.save(out / f"{n:02d}-after.png")
@@ -94,11 +113,28 @@ def run(out: Path):
     steps = int(os.environ.get("BENCH_STEPS", "15"))
     w, h = (int(x) for x in os.environ.get("BENCH_SIZE", "768x768").split("x"))
     prompts = [p.strip() for p in os.environ.get("BENCH_PROMPTS", "").split("|") if p.strip()] or PROMPTS
+    if os.environ.get("BENCH_THINKER") == "required":
+        # 思考の模型の経路を確かめる組。模型が読めなければ、決まった手順の結果を思考の模型の結果と読み違えないよう落とす
+        from atelier.ai.thinker import _default_model
+        if _default_model() is None:
+            raise SystemExit("思考の模型が見つかりません（LLM_HOME/gguf）")
+        from atelier.ai import thinker
+        ask = thinker.ask_model
+
+        def logged(*a, **k):   # 思考の模型の生の答えをログに残す（形に合わずに捨てた答えも見られるように）
+            r = ask(*a, **k)
+            print("REPLY " + json.dumps(r, ensure_ascii=False), flush=True)
+            return r
+        thinker.ask_model = logged
     painter = Painter(model, steps=steps)
     rows = []
     for n, p in enumerate(prompts, 1):
         rows.append(one(painter, p, seed, (w, h), out, n))
         (out / "thinker.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    think = sum(1 for r in rows if r["complement"].get("source") == "thinker")
+    print(f"SUMMARY 思考の模型の答えを使った頼み {think}/{len(rows)}、頼みを変えた（絵） {sum(1 for r in rows if r.get('changed_request'))} 件、"
+          f"頼みを変える語が渡った {sum(1 for r in rows if r.get('changed_words'))} 件、思考の模型が出して捨てた語 "
+          f"{sum(len(r['complement'].get('dropped') or []) for r in rows)} 語", flush=True)
     sum_b = sum(len(r["before"]["missing"]) for r in rows)
     sum_a = sum(len((r.get("after") or r["before"])["missing"]) for r in rows)
     print(f"SUMMARY 描かれていない物: 前 {sum_b} 件 → 後 {sum_a} 件、補完した頼み {sum(1 for r in rows if 'sent' in r)}/{len(rows)}", flush=True)
