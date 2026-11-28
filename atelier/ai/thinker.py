@@ -96,6 +96,17 @@ def allowed(prompt) -> set[str]:
     return ok
 
 
+# 線を残し強める語。線は下絵として扱い色で消えてよいので、線を強調する画風（漫画・線画など）の頼みのときだけ使う
+LINE_WORDS = ("lineart", "line art", "clean lines", "bold outline", "outline", "thick outline", "inked", "ink lines", "linework")
+LINE_STYLES = ("lineart", "line art", "manga", "comic", "monochrome", "greyscale", "ink", "sketch", "outline",
+               "漫画", "マンガ", "線画", "モノクロ", "白黒")
+
+
+def line_style(prompt) -> bool:
+    low = str(prompt).lower()
+    return any(w in low for w in LINE_STYLES)
+
+
 def check_words(words, prompt, negative=()) -> tuple[list[str], list[str]]:
     """補完の言葉を頼みと照らす。(使う語, 捨てた語と理由)。
     捨てるのは、頼みに無い人物・動物（新しい人物）、頼みに無い場所（違う場所）、打ち消した物、許す語の表に無い語（頼んでいない物）"""
@@ -105,6 +116,9 @@ def check_words(words, prompt, negative=()) -> tuple[list[str], list[str]]:
     keep, drop = [], []
     asked = set(_tags(prompt))
     for w in _tags(words):
+        if any(lw in w for lw in LINE_WORDS) and not line_style(prompt):
+            drop.append(f"{w}（線を強める画風の頼みではない）")
+            continue
         clash = next((g for g in CLASH if w in g and (asked & g) and w not in asked), None)
         if clash:
             drop.append(f"{w}（頼みにある「{'、'.join(sorted(asked & clash))}」を変える）")

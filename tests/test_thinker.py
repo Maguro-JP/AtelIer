@@ -96,6 +96,15 @@ class ThinkerTest(unittest.TestCase):
         for p in SCENES:
             self.assertEqual(thinker.complement(p, "下塗り", "背景", flaws=["背景が違う"], model=None)["words"], got[p])
 
+    def test_line_words_only_for_line_styles(self):
+        """線は下絵。線を強める語は、漫画・線画など線を強調する画風の頼みにだけ足す"""
+        keep, drop = thinker.check_words("lineart, bold outline, clean lines", "1girl, solo, sky")
+        self.assertEqual(keep, [])
+        r = thinker.complement("1girl, solo", "線画", "線の強弱", flaws=["線が細い"], model=None)
+        self.assertNotIn("clean lines", r["words"])
+        r = thinker.complement("1girl, solo, manga, monochrome", "線画", "線の強弱", flaws=["線が細い"], model=None)
+        self.assertIn("clean lines", r["words"])
+
     def test_no_model(self):
         r = thinker.complement("forest, path", "下塗り", "背景", flaws=["背景が違う"], model=None)
         self.assertEqual(r["source"], "rules")
