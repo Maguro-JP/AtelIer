@@ -192,8 +192,15 @@ def parse(reply: str) -> dict | None:
         d = json.loads(m.group(0))
     except ValueError:
         return None
-    if not isinstance(d, dict) or d.get("area") not in AREAS or d.get("how") not in HOWS or not isinstance(d.get("words", ""), str):
+    if not isinstance(d, dict) or d.get("area") not in AREAS or d.get("how") not in HOWS:
         return None
+    w = d.get("words", "")
+    if isinstance(w, list) and all(isinstance(x, str) for x in w):
+        # Qwen3.5 4B は言葉を配列で返した（thinker-bench 46166400378 で 9 件中 9 件）。語の並びとして受ける
+        w = ", ".join(w)
+    if not isinstance(w, str):
+        return None
+    d["words"] = w
     s = d.get("strength")
     if s is not None:
         if not isinstance(s, (int, float)) or not STRENGTH[0] <= float(s) <= STRENGTH[1]:
