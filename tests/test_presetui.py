@@ -111,6 +111,8 @@ class SlowWords(FakeWords):
 
     def ask(self, system, text, max_tokens=64, one_line=True):
         import time
+        if system.startswith("You turn one request"):   # 操作を決まった形に直す問い（chat_ops）。相談と答える
+            return '{"op": "chat", "arg": ""}'
         self.asked.append((system, text))
         time.sleep(0.4)
         return self.reply
@@ -182,7 +184,10 @@ class ChatTest(unittest.TestCase):
             self.assertEqual(w.canvas.tool, "eraser")
             w.chat_send("今日は何を描こうかな")
             self.assertTrue(wait(app, lambda: len(w.chat.bubbles()) == 4))
-            self.assertEqual(w.chat.bubbles()[-1].text, NO_MODEL)
+            # 模型が無いときの分からない頼みは、何が分からなかったかを 1 行で返し、模型の取り方をボタンで添える
+            self.assertIn("「今日は何を描こうかな」", w.chat.bubbles()[-1].text)
+            self.assertIn("分かりませんでした", w.chat.bubbles()[-1].text)
+            self.assertNotEqual(w.chat.bubbles()[-1].text, NO_MODEL)
             w.close()
 
     def test_enter_sends_shift_enter_breaks_line(self):
