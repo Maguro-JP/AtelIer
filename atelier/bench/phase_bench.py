@@ -179,11 +179,15 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).rectangle(box, fill=255)
     rows = {}
-    strength = phases.FIXES[0]
     from atelier.ai.engine import erase as area_erase
-    for name, (src, clean) in {"before": (area_erase(one, mask), False), "after": (pt.stroke_erase(one, mask)[0], False)}.items():
+    area, rubbed = area_erase(one, mask), pt.stroke_erase(one, mask)[0]
+    # 消してから描く直しが、消した跡を返すだけになっていた（run 46162261285: 強さ 0.45 で、面で消すと肌色の四角、
+    # 消しゴムだと白い形）。消し方と強さを並べて、頭が描き直される組み合わせを確かめる
+    variants = {"before": (area, phases.FIXES[0]), "after": (rubbed, phases.FIXES[0]),
+                "area-strong": (area, 0.9), "rub-strong": (rubbed, 0.9), "keep": (one, phases.FIXES[0]), "keep-strong": (one, 0.9)}
+    for name, (src, strength) in variants.items():
         src.save(d / f"{name}-src.png")
-        raw = painter.redraw(prompt, seed, src, mask, strength=strength, clean=clean)
+        raw = painter.redraw(prompt, seed, src, mask, strength=strength, clean=False)
         out_img = phases._inside(raw, one, mask)
         out_img.save(d / f"{name}.png")
         a, b = np.asarray(one).astype(int), np.asarray(out_img).astype(int)
