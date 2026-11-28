@@ -28,7 +28,7 @@ LINE_PX_PER_SEC = 600.0   # 線をなぞる速さ（計算の大きさの画素�
 FILL_PX_PER_SEC = 900.0   # 面を往復で塗る筆の速さ
 ERASE_PX_PER_SEC = 1100.0  # 消しゴムでこする速さ
 TRAVEL_PX_PER_SEC = 3000.0  # 描かずに次のストロークへ移る速さ
-PEN_LIFT = 0.07           # ストロークの間にペンを上げている最短の秒（再生の 1 コマ 33 ミリ秒より長く）
+PEN_LIFT = 0.04           # ストロークの間にペンを上げている最短の秒（再生の 1 コマ 33 ミリ秒より長く）
 SECONDS = 2.4             # 移りの長さの下限（秒）
 SECONDS_MAX = 20.0        # 1 回の移りの長さの上限（秒）
 ERASER_R = 14.0           # 消しゴムの半径（計算の大きさ 384 のときの画素）。前は線の太さ（3〜12）で小さく、細かく走った
@@ -207,6 +207,20 @@ class Plan:
         # 残すと細かい所の段で、消し終えた所を小さな筆がもう 1 周した
         erase = erase | (self.diff & (lum_a > lum_b) & ndimage.binary_dilation(erase, iterations=3))
         line = dark & diff & ~erase
+        # 前からある線の縁（塗りで隣の色が変わっただけの所）や、色の面の縁は線ではない。大きく暗くなった所だけを線にする。
+        # 前は色塗りで面や線の縁を 1 本ずつなぞり、線の段が 10 秒を超えた
+        # 線は両側より暗い（尾根）。面の縁は片側だけが明るいので、両側を見て分ける
+        g = lum_a
+        hh, ww = g.shape
+        pad = np.pad(g, 4, mode="edge")
+        ridge = np.zeros_like(line)
+        for dy, dx in ((0, 4), (4, 0), (3, 3), (3, -3)):
+            s1 = pad[4 - dy:4 - dy + hh, 4 - dx:4 - dx + ww]
+            s2 = pad[4 + dy:4 + dy + hh, 4 + dx:4 + dx + ww]
+            ridge |= (s1 - g > 20) & (s2 - g > 20)
+        core = line & ridge & (lum_b - lum_a > 60)
+        # 縁のぼけた画素で線が途切れると、短い線に割れて筆を何十回も上げ下ろしした。核から 2 画素だけ伸ばしてつなぐ
+        line = dark & diff & ~erase & ndimage.binary_dilation(core, iterations=2)
         lab, n = ndimage.label(line, ndimage.generate_binary_structure(2, 2))
         if n:
             sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
@@ -327,7 +341,7 @@ class Plan:
                 np.add.at(cell_y, ci, ly); np.add.at(cell_x, ci, lx); np.add.at(cnt, ci, 1)
                 oy, ox = cell_y / cnt, cell_x / cnt   # 升の中の線の真ん中
                 # 深さ優先で枝の根元へ戻る所は、ペンを上げて移る（同じ時刻に 2 か所を描かない）
-                jump = np.hypot(np.diff(oy), np.diff(ox)) > 2.5 * c
+                jump = np.hypot(np.diff(oy), np.diff(ox)) > 4.0 * c
                 cuts = [0] + (np.nonzero(jump)[0] + 1).tolist() + [len(oy)]
                 for c0, c1 in zip(cuts[:-1], cuts[1:]):
                     py, px = oy[c0:c1], ox[c0:c1]
@@ -358,9 +372,12 @@ class Plan:
             dist = 0.0 if prev is None else float(np.hypot(tps[0][1] - prev[0], tps[0][2] - prev[1]))
             travel += dist
             moves.append(0.0 if prev is None else max(PEN_LIFT, dist / (TRAVEL_PX_PER_SEC * sk)))
-            draws.append(max(0.02, L / (speed[kind] * sk)))
+            # 太い筆は 1 往復で広く塗るので、太さに合わせて速く動かす（手数を減らす。細い筆の速さのままだと大きな面だけで 10 秒かかった）
+            boost = max(1.0, (r or 0.0) / (8.0 * sk)) if kind == "fill" else 1.0
+            draws.append(max(0.02, L / (speed[kind] * sk * boost)))
             prev = (tps[-1][1], tps[-1][2])
         mv, dr = float(sum(moves)), float(sum(draws)) or 1.0
+        self.natural = mv + dr   # 上限で縮める前の長さ（秒）
         self.seconds = min(SECONDS_MAX, max(SECONDS, mv + dr))
         if mv > self.seconds * 0.5:   # 移りが多すぎるときだけ、移りも縮める（描く時間を半分は残す）
             moves = [m_ * self.seconds * 0.5 / mv for m_ in moves]

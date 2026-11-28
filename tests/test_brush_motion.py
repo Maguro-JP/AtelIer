@@ -81,6 +81,7 @@ def run(before, after):
     n = max(2, int(p.seconds / TICK))
     prev = p.t <= 0
     most, rows, ticks = 0, 0, 0
+    last_row = None
     for i in range(1, n + 1):
         t = i / n
         cur = p.t <= t
@@ -91,8 +92,14 @@ def run(before, after):
             most = max(most, brushes(p, new, (i - 1) / n, t))
             ys, xs = np.nonzero(new)
             # 1 行だけが横に出たコマ（走査の印）。線をなぞる筆は横の線で当たり前に 1 行になるので、面と消しゴムだけを見る
+            # 細く横に長い面（線の縁など）を長さの向きに塗るのは形に沿った動きなので、1 行の帯が
+            # 前のコマのすぐ下（1〜2 行下）へ進んだときだけを走査と数える
             if (p.tip_kind(t - 0.5 / n) != "line" and ys.max() - ys.min() <= 1 and xs.max() - xs.min() >= 8):
-                rows += 1
+                if last_row is not None and 1 <= ys.min() - last_row <= 2:
+                    rows += 1
+                last_row = int(ys.min())
+            else:
+                last_row = None
     tips = [p.tip(i / n) for i in range(n)]
     a = np.array([(q[0], q[1]) for q in tips if q])
     path = float(np.hypot(*np.diff(a, axis=0).T).sum()) if len(a) > 1 else 0.0
@@ -180,6 +187,37 @@ class PlacedResultRevealTest(unittest.TestCase):
                 self.assertIsNotNone(player.plan)
                 self.assertFalse(player.plan.empty())
                 self.assertLessEqual(player.plan.seconds, 20.0)
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_menu_fix_tool_moves_the_brush(self):
+        """「整える・揃える・消す」→「囲んだ物を消す」をメニューから押すと、置いた結果を筆（消しゴム）で見せる"""
+        from tempfile import TemporaryDirectory
+
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+        from PySide6.QtWidgets import QMenu
+
+        from atelier.ai import fix_menu
+        from tests.test_uifix import spin
+        from tests.test_works import window
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                pb = Path(d) / "b.png"
+                scenes()["加工"][0].save(pb)
+                w.put_result(str(pb), "元の絵")
+                w._phase_player.finish()
+                cw, ch = w.canvas.size_px()
+                path = QPainterPath()
+                path.addEllipse(QRectF(cw * 0.35, ch * 0.3, cw * 0.3, cw * 0.2))
+                w.canvas.redpen.add_shape(path)
+                m = QMenu()
+                fix_menu.fill_tools(w, m)
+                next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
+                self.assertTrue(w._phase_player.active())
             finally:
                 w.hide()
                 w.deleteLater()
