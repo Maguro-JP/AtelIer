@@ -204,5 +204,69 @@ class PartsTest(unittest.TestCase):
                 self.assertTrue(set(items) <= names, items)
 
 
+def animal(legs=4, size=256):
+    """横から見た 4 本足の動物の形。空と地面の 2 色の背景に置く"""
+    im = Image.new("RGB", (size, size), (220, 200, 140))
+    d = ImageDraw.Draw(im)
+    d.rectangle([0, 150, size, size], fill=(120, 110, 70))
+    d.rectangle([60, 80, 200, 130], fill=(120, 60, 30))
+    xs = [70, 100, 160, 185][:legs] if legs <= 4 else [70, 95, 120, 150, 185]
+    for x in xs:
+        d.rectangle([x, 130, x + 10, 190], fill=(120, 60, 30))
+    return im
+
+
+class AddedChecksTest(unittest.TestCase):
+    def test_legs_by_pixels(self):
+        self.assertEqual(sc.count_legs(animal(4))["legs"], 4)
+        self.assertEqual(sc.count_legs(animal(3))["legs"], 3)
+        r = sc.check(animal(3), "a brown horse standing in a field, full body")
+        self.assertTrue(any("足の数が違う" in f for f in r["flaws"]), r)
+        self.assertEqual(sc.check(animal(4), "a brown horse standing in a field, full body")["flaws"], [])
+        self.assertIsNone(sc.legs_expected("a white cat sitting"))   # 座る絵は足が隠れて当たり前
+
+    def test_pattern_colors(self):
+        good = Image.new("RGB", (64, 64), (245, 245, 245))
+        d = ImageDraw.Draw(good)
+        for i in range(0, 64, 16):
+            for j in range(0, 64, 16):
+                if (i + j) // 16 % 2:
+                    d.rectangle([i, j, i + 15, j + 15], fill=(210, 40, 40))
+        self.assertEqual(sc.check(good, "seamless checkered pattern, red and white")["flaws"], [])
+        bad = Image.new("RGB", (64, 64), (60, 200, 190))
+        r = sc.check(bad, "seamless checkered pattern, red and white")
+        self.assertTrue(any("頼んでいない色" in f for f in r["flaws"]))
+        self.assertTrue(any("頼んだ色が無い" in f for f in r["flaws"]))
+
+
+class KeepPersonTest(unittest.TestCase):
+    """人物の検品と精度優先の今までの流れを変えない。人物の頼みでは題材の検品は何も足さない"""
+
+    def test_person_adds_nothing(self):
+        for p in ("1girl, solo, standing, full body, waving, red scarf", "1boy, solo, sitting, city street, windows",
+                  "1girl, horse, standing, full body", '1girl, holding sign, text "OPEN"'):
+            self.assertEqual(sc.phase_flaws(animal(3), p, {"readable": True, "read": {"extra legs": 0.9}}),
+                             {"flaws": [], "regions": [], "numbers": {}, "unreadable": []}, p)
+
+    def test_phases_call_only_for_non_person(self):
+        import inspect
+        from atelier.ai import phases
+        src = inspect.getsource(phases.draw)
+        self.assertEqual(src.count("subject_check.phase_flaws"), 2)
+        self.assertIn('if st["kind"] != "person":', src)
+
+    def test_research_matches_thinker(self):
+        from atelier.ai import thinker
+        self.assertEqual(tuple(rc.KINDS), tuple(thinker.CHECK_KINDS))
+
+        class Model:
+            def ask(self, system, text, **kw):
+                return '[{"name": "wheel", "kind": "count", "expect": 2}]'
+        res = thinker.research("penny-farthing", model=Model())
+        path = Path(tempfile.mkdtemp()) / "c.json"
+        got = rc.checklist_for("penny-farthing", research=lambda s, **k: res, path=path)
+        self.assertEqual(got["checklist"][0]["expect"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

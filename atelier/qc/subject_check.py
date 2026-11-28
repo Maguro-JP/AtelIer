@@ -90,8 +90,8 @@ COVERAGE = {
     "person": (["人数（RT-DETR・タグ）", "頼んだ物（wd-tagger）", "手の指の数（hand_check）", "足・顔（hand_check）",
                 "骨の比（VitPose）", "余分な部位（segformer の塊）", "反転・縮めて見る", "地平線の傾き"],
                ["持ち物の数と持ち方", "服の左右"]),
-    "animal": (["頼んだ物（wd-tagger）", "顔・足の有無（subject_kind の face）", "足の数の崩れ（タグ、この検品）", "地平線の傾き"],
-               ["足の本数を画素で数える", "尾・耳の数"]),
+    "animal": (["頼んだ物（wd-tagger）", "顔・足の有無（subject_kind の face）", "足の数の崩れ（タグ、この検品）", "見える足の数（画素、立つ・歩く頼み、この検品）", "地平線の傾き"],
+               ["座る・伏せる絵の足", "尾・耳の数"]),
     "vehicle": (["タイヤの丸み・左右のタイヤの大きさ（phase_tools）", "左右対称（正面の頼み）", "遠近の収束",
                  "車輪の数（数の決まった乗り物、この検品）"],
                 ["車の向きごとの見える車輪の数", "窓・扉の数"]),
@@ -104,7 +104,7 @@ COVERAGE = {
     "object": (["頼んだ物（wd-tagger）", "画面の重さ", "頼んだ数と塊の数（この検品）", "その場で調べた項目（research_check）"],
                ["部品の並び（その場で調べた項目のうち order は測る道具が無い）"]),
     "text": (["頼んだ文字が読めるか（OCR があるとき、この検品）"], ["字の形の崩れ（OCR が無いとき）", "ロゴの左右対称"]),
-    "pattern": (["繰り返しのそろい（この検品）"], ["継ぎ目（端と端がつながるか）"]),
+    "pattern": (["繰り返しのそろい（この検品）", "頼んだ色との比べ（この検品）"], ["継ぎ目（端と端がつながるか）"]),
     "background": (["頼んでいない人（wd-tagger、この検品）", "地平線の傾き", "遠近の収束"], ["主役が無いことの確かめ"]),
 }
 # 描く道具の棚卸し。人物以外での動き
@@ -420,6 +420,10 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
             hit = [t for t in HAND_PEOPLE if _tag(tags, t) >= 0.4]
             if hit:
                 flaws.append("背景だけの絵の人数が 0 でない（" + "、".join(hit) + "）")
+    ef, en, eu = extra_checks(image, prompt, k)
+    flaws += ef
+    numbers.update(en)
+    unreadable += eu
     return {"kind": k, "flaws": flaws, "numbers": numbers, "unreadable": unreadable, "regions": regions,
             "readable": not unreadable}
 
@@ -441,3 +445,120 @@ def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> d
         return res
     except Exception as e:   # noqa: BLE001  検品の部品が落ちても描く流れを止めない。読めなかったと残す
         return {"flaws": [], "regions": [], "numbers": {}, "unreadable": [f"題材の検品が落ちました（{type(e).__name__}）"]}
+
+
+# 4 本足で立つ動物と、2 本足の動物。立つ・歩く・走るの頼みのときだけ足を数える（座る・伏せる絵は足が隠れて当たり前）
+QUADRUPEDS = ("horse", "dog", "cat", "cow", "sheep", "deer", "fox", "wolf", "bear", "lion", "tiger", "goat", "pig", "elephant",
+              "馬", "犬", "猫", "牛", "羊", "鹿", "狐", "狼", "熊", "獅子", "虎", "山羊", "豚", "象")
+BIPEDS = ("bird", "chicken", "penguin", "duck", "鳥", "鶏", "ペンギン", "鴨")
+STANDING = ("standing", "walking", "running", "trotting", "full body", "立つ", "立って", "歩く", "走る", "全身")
+SITTING = ("sitting", "lying", "sleeping", "curled", "座", "伏せ", "寝")
+
+
+def subject_mask(image):
+    """主役のマスク。行ごとの左右の縁の色を背景の色とし、そこから色の離れた画素の一番大きい塊（背景が一色に近い絵向け）"""
+    import numpy as np
+    from scipy import ndimage
+    a = np.asarray(image.convert("RGB"), dtype=np.float32)
+    # 背景は行ごとに左右の縁の色の中央値にする（空と地面のように、上下で色の違う背景でも主役を分ける）
+    edge = np.concatenate([a[:, :8], a[:, -8:]], axis=1)
+    bg = np.median(edge, axis=1)[:, None, :]
+    spread = float(np.percentile(np.linalg.norm(edge - bg, axis=2), 90))
+    m = np.linalg.norm(a - bg, axis=2) > max(40.0, spread * 1.5)
+    m = ndimage.binary_opening(m, iterations=2)
+    lab, n = ndimage.label(m)
+    if n == 0:
+        return None
+    sizes = ndimage.sum(m, lab, range(1, n + 1))
+    big = int(np.argmax(sizes)) + 1
+    if sizes[big - 1] < 0.005 * m.size:
+        return None
+    return lab == big
+
+
+def count_legs(image) -> dict:
+    """見える足の数。主役のマスクの下の方（枠の高さの 80〜92%）の行で、塊の切れ目で分かれた区間の数の最頻値。
+    足の太さより細い区間（毛・尾の先）は数えない。主役が読めなければ読めない"""
+    import numpy as np
+    m = subject_mask(image)
+    if m is None:
+        return {"readable": False, "reason": "主役が背景から分かれません"}
+    ys, xs = np.nonzero(m)
+    y0, y1 = ys.min(), ys.max()
+    x0, x1 = xs.min(), xs.max()
+    hgt = y1 - y0 + 1
+    least = max(2, int((x1 - x0 + 1) * 0.015))
+    counts = []
+    for y in range(int(y0 + hgt * 0.80), int(y0 + hgt * 0.92)):
+        row = m[y, x0:x1 + 1].astype(int)
+        edges = np.diff(np.concatenate([[0], row, [0]]))
+        starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
+        counts.append(int(sum((e - s) >= least for s, e in zip(starts, ends))))
+    if not counts:
+        return {"readable": False, "reason": "主役が小さすぎます"}
+    legs = max(set(counts), key=counts.count)
+    return {"readable": True, "legs": legs, "box": [int(x0), int(y0 + hgt * 0.75), int(x1) + 1, int(y1) + 1]}
+
+
+def legs_expected(prompt: str) -> int | None:
+    low = str(prompt).lower()
+    if any(_has(low, w) for w in SITTING) or not any(_has(low, w) for w in STANDING):
+        return None
+    if any(_has(low, w) for w in QUADRUPEDS):
+        return 4
+    if any(_has(low, w) for w in BIPEDS):
+        return 2
+    return None
+
+
+# 頼みの色の語と RGB。模様の色を頼んだ色と比べる
+COLORS = {"red": (210, 40, 40), "white": (245, 245, 245), "black": (20, 20, 20), "blue": (40, 80, 210), "green": (50, 160, 60),
+          "yellow": (240, 210, 40), "pink": (240, 150, 180), "purple": (130, 60, 170), "orange": (240, 140, 40),
+          "brown": (130, 80, 40), "gray": (128, 128, 128), "grey": (128, 128, 128), "navy": (20, 30, 90),
+          "赤": (210, 40, 40), "白": (245, 245, 245), "黒": (20, 20, 20), "青": (40, 80, 210), "緑": (50, 160, 60),
+          "黄": (240, 210, 40), "桃": (240, 150, 180), "紫": (130, 60, 170), "橙": (240, 140, 40), "茶": (130, 80, 40), "灰": (128, 128, 128)}
+COLOR_FAR = 90.0          # 頼んだ色から離れているとする距離（RGB）。私の推測
+COLOR_STRAY_MOST = 0.15   # 頼んでいない色の面の割合の上限
+
+
+def asked_colors(prompt: str) -> list[str]:
+    low = str(prompt).lower()
+    return [c for c in COLORS if _has(low, c)]
+
+
+def color_match(image, names) -> dict:
+    """絵の画素を頼んだ色の一番近い物に振り分け、どの色からも遠い画素の割合（stray）と、頼んだ色ごとの割合を測る"""
+    import numpy as np
+    a = np.asarray(image.convert("RGB").resize((128, 128)), dtype=np.float32).reshape(-1, 3)
+    ref = np.array([COLORS[n] for n in names], dtype=np.float32)
+    d = np.linalg.norm(a[:, None, :] - ref[None], axis=2)
+    near = d.argmin(axis=1)
+    far = d.min(axis=1) > COLOR_FAR
+    share = {n: round(float(((near == i) & ~far).mean()), 3) for i, n in enumerate(names)}
+    return {"readable": True, "stray": round(float(far.mean()), 3), "share": share}
+
+
+def extra_checks(image, prompt: str, k: str) -> tuple[list, dict, list]:
+    """足の数（画素）と模様の色。check から呼ぶ"""
+    flaws, numbers, unreadable = [], {}, []
+    if k == "animal":
+        want = legs_expected(prompt)
+        if want is not None:
+            lg = count_legs(image)
+            if not lg["readable"]:
+                unreadable.append(f"足の数（画素）: {lg['reason']}")
+            else:
+                numbers["legs"] = lg["legs"]
+                if lg["legs"] != want:
+                    flaws.append(f"足の数が違う（見える足 {lg['legs']} 本、{want} 本のはず）")
+    if k == "pattern":
+        names = asked_colors(prompt)
+        if names:
+            cm = color_match(image, names)
+            numbers["color_stray"] = cm["stray"]
+            missing = [n for n, s in cm["share"].items() if s < 0.05]
+            if cm["stray"] > COLOR_STRAY_MOST:
+                flaws.append(f"模様に頼んでいない色がある（面の {cm['stray']}）")
+            if missing:
+                flaws.append("模様に頼んだ色が無い（" + "、".join(missing) + "）")
+    return flaws, numbers, unreadable
