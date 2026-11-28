@@ -11,6 +11,7 @@ on:
     branches: ["claude/FEAT-thinker-**"]
     paths:
       - "atelier/ai/thinker.py"
+      - "atelier/ai/engine.py"
       - "atelier/bench/thinker_bench.py"
       - ".github/workflows/thinker-bench.yml"
 permissions:
@@ -21,7 +22,7 @@ concurrency:
 jobs:
   thinker-bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -33,14 +34,38 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image onnxruntime pandas
+      - name: 思考の模型の部品と模型（共有の置き場 LLM_HOME/gguf に取る。C:\LLM と同じ決まり）
+        env:
+          LLM_HOME: ${{ runner.temp }}/llm
+          THINK_REPO: unsloth/Qwen3.5-4B-GGUF
+          THINK_FILE: Qwen3.5-4B-Q4_K_M.gguf
+        run: |
+          CMAKE_ARGS="-DGGML_NATIVE=OFF" pip install -q llama-cpp-python
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, model_info
+          repo, f = os.environ["THINK_REPO"], os.environ["THINK_FILE"]
+          info = model_info(repo)
+          lic = (info.card_data or {}).get("license") if info.card_data else None
+          print("LICENSE", repo, lic, flush=True)
+          if lic not in ("apache-2.0", "mit"):
+              raise SystemExit(f"ライセンスを確かめられないので使いません: {lic}")
+          d = os.path.join(os.environ["LLM_HOME"], "gguf")
+          os.makedirs(d, exist_ok=True)
+          print("GGUF", hf_hub_download(repo, f, local_dir=d), flush=True)
+          from llama_cpp import Llama
+          llm = Llama(model_path=os.path.join(d, f), n_ctx=1024, verbose=False)
+          print("LOADED", llm.create_completion("Hello", max_tokens=4)["choices"][0]["text"], flush=True)
+          PY
       - name: 描いて、間違いだけを補完で直す
         env:
           LLM_HOME: ${{ runner.temp }}/llm
           ATELIER_HOME: ${{ runner.temp }}/cd
           ATELIER_FETCH: "1"
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
-          BENCH_STEPS: "15"
-          BENCH_SIZE: 768x768
+          BENCH_STEPS: "12"
+          BENCH_SIZE: 640x640
+          BENCH_THINKER: "required"
           BENCH_SEED: ${{ inputs.seed || '7' }}
         run: python -u -m atelier.bench.thinker_bench thinker-out
       - uses: actions/upload-artifact@v4
