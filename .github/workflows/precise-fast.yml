@@ -42,7 +42,7 @@ jobs:
           # 同じ大きさの組: precise-real と同じ大きさ・歩数（768x1152、15 歩）
           # 直しの組: 精度優先の囲みの直し（clean=True、強さ 0.45）を、頭・手・足の囲みに本物の模型で掛ける
           - name: mends
-            size: 768x1152
+            size: 640x960
             steps: "15"
             ways: mends
           - name: same

@@ -154,11 +154,11 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
 
 
 def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
-    """精度優先の囲みの直し（clean=True、強さ FIXES[0]）を、本物の模型で頭・手・足の囲みに掛け、描き直されたかと、
-    囲みの中の色（明るさ・彩度）がどれだけ変わったかを測る。手・足の囲みは手の検品の枠を使う"""
+    """精度優先の囲みの直しを、本物の模型で顔・手・足の囲みに掛ける。精度優先と同じく、部位の言葉（phases.fix_words）を渡し、
+    強さを phases.FIXES の段で上げ、段ごとに手・足・顔の検品で数え直して、その囲みの崩れが消えたら止める。
+    囲みごとに、直す前と段ごとの崩れの数・指の数・囲みの中の色の変わり方を残す"""
     import numpy as np
     from PIL import Image, ImageDraw
-    from atelier.ai import phase_tools as pt
     from atelier.ai import phases
     from atelier.qc import hand_check as handcheck
     d = out / "mends"
@@ -166,34 +166,55 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     w, h = size
     one = painter.paint(prompt, seed, size=(w, h))
     one.save(d / "one.png")
-    m = pt.silhouette(one)
-    ys, xs = np.nonzero(m)
-    boxes = []
-    if len(xs) >= 50:
-        y0, y1 = int(ys.min()), int(ys.max())
-        hh = int((y1 - y0) * 0.18)
-        cx = int(xs[ys < y0 + hh].mean()) if (ys < y0 + hh).any() else int(xs.mean())
-        boxes.append(("head", (max(0, cx - hh // 2 - 8), y0, min(w, cx + hh // 2 + 8), y0 + hh)))
-    try:
-        res = handcheck.check(one, asked=prompt)
-        boxes += [(f"hand{i}", tuple(x["box"])) for i, x in enumerate(res.get("hands", []), 1)]
-        boxes += [(f"foot{i}", tuple(x["box"])) for i, x in enumerate(res.get("feet", []), 1)]
-    except Exception as e:   # noqa: BLE001
-        print("手の検品を使えませんでした:", e, flush=True)
+
+    def regions(res):
+        got = [("face", tuple(f["box"]), list(f.get("bad", []))) for f in res.get("faces", [])]
+        got += [("hand", tuple(x["box"]), list(x.get("bad", []))) for x in res.get("hands", [])]
+        got += [("foot", tuple(x["box"]), list(x.get("bad", []))) for x in res.get("feet", [])]
+        return got
+
+    def near(box, res, kind):
+        """検品の結果から、box に一番重なる同じ種類の枠の崩れと、指の数"""
+        best, bad, fingers = 0.0, None, None
+        for k, b, bd in regions(res):
+            if k != kind:
+                continue
+            ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
+            if ix > best:
+                best, bad = ix, bd
+        for x in res.get("hands" if kind == "hand" else "feet", []):
+            if tuple(x["box"]) == tuple(box) or bad is not None:
+                fingers = (x.get("measure") or {}) if kind == "hand" else x.get("count")   # 手は測った指の数字一式、足は指の数
+                break
+        return bad, fingers
+
+    first = handcheck.check(one, asked=prompt)
     rows = {}
-    for name, box in boxes:
+    for n, (kind, box, bad0) in enumerate(regions(first), 1):
+        name = f"{kind}{n}"
         mask = Image.new("L", (w, h), 0)
         ImageDraw.Draw(mask).rectangle(box, fill=255)
-        out_img = painter.redraw(prompt, seed, one, mask, strength=phases.FIXES[0], clean=True)
-        out_img.save(d / f"{name}.png")
-        x0, y0, x1, y1 = (int(v) for v in box)
-        a = np.asarray(one.crop(box)).astype(float)
-        b = np.asarray(out_img.crop(box)).astype(float)
-        sat = lambda arr: float((arr.max(2) - arr.min(2)).mean())   # noqa: E731
-        rows[name] = {"box": [x0, y0, x1, y1], "changed": round(float(np.abs(a - b).mean()), 2),
-                      "lum_shift": round(float(b.mean() - a.mean()), 2), "sat_shift": round(sat(b) - sat(a), 2),
-                      "outside_changed": int(((np.asarray(one) != np.asarray(out_img)).any(2) & ~(np.asarray(mask) > 0)).sum())}
-        print(f"MEND {name} " + json.dumps(rows[name], ensure_ascii=False), flush=True)
+        words = phases.fix_words([(list(box), kind)]) or prompt
+        cur, steps_ = one, []
+        _bad, f0 = near(box, first, kind)
+        for strength in phases.FIXES:
+            if not bad0 and not steps_:
+                break   # 崩れの無い囲みは直さない
+            tried = painter.redraw(words, seed + len(steps_), cur, mask, strength=strength, clean=True)
+            res = handcheck.check(tried, asked=prompt)
+            bad, fingers = near(box, res, kind)
+            a = np.asarray(one.crop(box)).astype(float)
+            b = np.asarray(tried.crop(box)).astype(float)
+            sat = lambda arr: float((arr.max(2) - arr.min(2)).mean())   # noqa: E731
+            steps_.append({"strength": strength, "bad": bad, "fingers": fingers, "changed": round(float(np.abs(a - b).mean()), 2),
+                           "lum_shift": round(float(b.mean() - a.mean()), 2), "sat_shift": round(sat(b) - sat(a), 2),
+                           "outside_changed": int(((np.asarray(one) != np.asarray(tried)).any(2) & ~(np.asarray(mask) > 0)).sum())})
+            cur = tried
+            cur.save(d / f"{name}-s{strength}.png")
+            if not bad:
+                break   # 崩れが消えた
+        rows[name] = {"box": list(box), "words": words, "bad_before": bad0, "fingers_before": f0, "steps": steps_}
+        print(f"MEND {name} " + json.dumps(rows[name], ensure_ascii=False, default=str), flush=True)
     return {"way": "mends", "rows": rows}
 
 
