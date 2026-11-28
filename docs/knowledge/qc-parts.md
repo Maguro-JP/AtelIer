@@ -12,6 +12,7 @@ AI のメニューの「検品の部品を取り直す」が、無い物だけ�
 | 体の点（手の振り分け、顔の向き、2 段で描く姿勢） | `usyd-community/vitpose-base-simple` | `chatdraw/twostage.py` の `keypoints`、`chatdraw/handcheck.py`、`tools/gen/facecheck.py` | HUB | 約 344MB | Apache-2.0 |
 | 手（指の数と形） | MediaPipe の `hand_landmarker.task`（中の hand_landmarks_detector.tflite と hand_detector.tflite） | `chatdraw/handcheck.py`、`tools/gen/hands.py` | データの置き場の `gen/mediapipe` | 約 8MB | Apache-2.0 |
 | 足（足の指の点） | `yzd-v/DWPose` の `dw-ll_ucoco_384.onnx` | `chatdraw/handcheck.py` の `check_feet`、`tools/gen/feet.py` | データの置き場の `gen/pose` | 約 134MB | Apache-2.0 |
+| 文字の読み | PyPI の `rapidocr_onnxruntime`（中に OCR の模型を持つ） | `atelier/qc/subject_check.py` の `read_text` | データの置き場の `gen/lib`（描く部品と同じ） | 約 60MB（opencv を含む。私の推測） | Apache-2.0 |
 
 合わせて約 1.2GB。`chatdraw/qcmanual.py` は上の検品を呼ぶだけで、自分の模型は持たない。
 自動選択（キャンバスの選択）は、確かめた範囲では模型を読まない。

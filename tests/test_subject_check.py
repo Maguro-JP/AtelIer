@@ -312,5 +312,29 @@ class WheelTest(unittest.TestCase):
         self.assertTrue(any("車輪の数" in f for f in sc.check(one, "a red bicycle, side view")["flaws"]))
 
 
+class OcrPartTest(unittest.TestCase):
+    """文字の読みの部品は、検品の部品の目録にあり、無ければ起動で入れ直す（前に描く部品を入れた人も使えるように）"""
+
+    def test_ocr_is_a_qc_part(self):
+        from atelier.qc import parts
+        ocr = [p for p in parts.PARTS if p.key == "ocr"]
+        self.assertEqual(ocr[0].pip, "rapidocr_onnxruntime")
+        import importlib.util
+        want = importlib.util.find_spec("rapidocr_onnxruntime") is None
+        self.assertEqual(any(p.key == "ocr" for p in parts.pip_missing()), want)
+
+    def test_fetch_only_pip(self):
+        from unittest import mock
+        from atelier.qc import parts
+        got = []
+        with mock.patch.object(parts, "missing", return_value=list(parts.PARTS)):
+            parts.fetch(fetcher=got.append, only={"ocr"})
+        self.assertEqual([p.key for p in got], ["ocr"])   # 起動の入れ直しは模型（大きな物）を取らない
+
+    def test_startup_repairs(self):
+        src = (Path(__file__).resolve().parents[1] / "atelier" / "app" / "window" / "models.py").read_text(encoding="utf-8")
+        self.assertIn("repair_pip_parts(self)", src)
+
+
 if __name__ == "__main__":
     unittest.main()

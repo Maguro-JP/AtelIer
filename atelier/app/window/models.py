@@ -129,6 +129,8 @@ class ModelsMixin:
         # 閉じても「今は選ばない」として 1 回だけ聞く。前は閉じると次の起動でまた出て、模型が無い間は毎回出た
         first = not int(store.value("setup_done", 0)) and not int(store.value("setup_asked", 0))
         if not (force or first):
+            from atelier.models.first_setup import repair_pip_parts
+            repair_pip_parts(self)   # 後から足した検品の部品（文字の読み）が無ければ裏で入れ直す
             if missing()["image"] and hasattr(self, "notify"):
                 self.statusBar().showMessage("絵の模型がまだありません。「AI」の「模型の管理」から取れます", 8000)
             return

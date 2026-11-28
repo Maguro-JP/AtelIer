@@ -54,6 +54,9 @@ LOW_ANGLE = ("from below", "from above", "low angle", "high angle", "worm's eye"
 # 数の決まった乗り物の車輪（見える数の上限）。車は向きで見える数が変わるので入れない
 WHEELS = {"unicycle": 1, "bicycle": 2, "bike": 2, "motorcycle": 2, "tricycle": 3,
           "一輪車": 1, "自転車": 2, "バイク": 2, "三輪車": 3}
+# 丸い物の語。数を頼んだとき、塊でなく円の数で数える
+ROUND_WORDS = ("apple", "orange", "ball", "tomato", "coin", "plate", "donut", "peach", "lemon", "egg", "cookie",
+               "林檎", "りんご", "蜜柑", "みかん", "ボール", "トマト", "硬貨", "皿", "ドーナツ", "桃", "卵", "クッキー")
 # 足の数の崩れを示すタグと下限（wd-tagger の読み）
 LEG_TAGS = {"extra legs": 0.35, "multiple legs": 0.5, "too many legs": 0.35, "missing limb": 0.4, "amputee": 0.5}
 HAND_PEOPLE = ("1girl", "1boy", "2girls", "2boys", "multiple girls", "multiple boys", "solo", "1other")
@@ -320,7 +323,7 @@ def read_text(image) -> dict:
         import pytesseract
         return {"readable": True, "text": pytesseract.image_to_string(image.convert("RGB"))}
     except Exception as e:   # noqa: BLE001
-        return {"readable": False, "missing_part": True, "reason": f"文字を読む部品がありません（{type(e).__name__}）"}
+        return {"readable": False, "missing_part": True, "reason": f"文字を読む部品がありません（{type(e).__name__}）。AI のメニューの「検品の部品を取り直す」から入れられます"}
 
 
 def similar(a: str, b: str) -> float:
@@ -401,7 +404,11 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k in ("object", "animal", "vehicle"):
         n = asked_count(prompt)
         if n is not None:
-            cb = count_blobs(image)
+            if any(_has(low, w) for w in ROUND_WORDS):
+                # 丸い物は、くっついて 1 つの塊になる（Actions の林檎 6 つを塊では 2 つと読んだ）。円の数で数える
+                cb = wheel_circles(image)
+            else:
+                cb = count_blobs(image)
             if need("物の数", cb):
                 numbers["blobs"] = cb["count"]
                 if cb["count"] != n:
@@ -618,4 +625,4 @@ def wheel_circles(image, side: int = 192) -> dict:
         if all(np.hypot(x - kx, y - ky) > 0.9 * (r + kr) for _s, kx, ky, kr in keep):   # 車輪どうしは重ならない
             keep.append((s_, x, y, r))
     boxes = [[int((x - r) / k), int((y - r) / k), int((x + r) / k), int((y + r) / k)] for _s, x, y, r in keep]
-    return {"readable": True, "count": len(keep), "boxes": boxes}
+    return {"readable": True, "count": len(keep), "boxes": boxes, "shares": [round(s_, 3) for s_, _x, _y, _r in keep]}
