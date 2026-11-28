@@ -68,6 +68,14 @@ class ThinkerTest(unittest.TestCase):
         self.assertNotIn("soft clouds", r["words"])   # 頼みに無い好みは捨てる
         self.assertTrue(any("1boy" in d for d in r["dropped"]))
 
+    def test_words_as_list(self):
+        """言葉を配列で返す答えも、照らし合わせてから使う（Qwen3.5 4B の答えの形）"""
+        m = Reply('{"area": "background", "how": "erase_redraw", "words": ["school building", "sunset"], "strength": 0.7}')
+        r = thinker.complement("school, blue sky, scenery", "下塗り", "背景", flaws=["描かれていない: school"], model=m)
+        self.assertEqual(r["source"], "thinker")
+        self.assertIn("school building", r["words"])
+        self.assertNotIn("sunset", r["words"])
+
     def test_bad_shape_falls_back(self):
         for text in ("no json", '{"area": "moon", "how": "erase_redraw", "words": ""}',
                      '{"area": "background", "how": "erase_redraw", "words": "sky", "strength": 3}'):
