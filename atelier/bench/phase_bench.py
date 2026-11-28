@@ -197,6 +197,33 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     return {"way": "mends", "rows": rows}
 
 
+def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
+    """手の検品の「手の色」の読み違いを数える。種ごとに 1 回描きを描き、見つけた手ごとに、前の比べ方（rgb）と
+    新しい比べ方（shade）の両方で崩れを出して、手の切り出しと一緒に残す（崩れているかは、切り出しの絵を見て決める）"""
+    from atelier.qc import hand_check as handcheck
+    d = out / "handqc"
+    d.mkdir(parents=True, exist_ok=True)
+    hands = handcheck._hands()
+    rows = []
+    for seed in seeds:
+        one = painter.paint(prompt, seed, size=size)
+        one.save(d / f"s{seed}.png")
+        got = {}
+        for rule in ("rgb", "shade"):
+            hands.COLOR_RULE = rule
+            res = handcheck.check(one, asked=prompt)
+            got[rule] = [(tuple(x["box"]), list(x.get("bad", []))) for x in res.get("hands", [])]
+        hands.COLOR_RULE = "shade"
+        for n, (box, bad) in enumerate(got["rgb"], 1):
+            other = next((b for bx, b in got["shade"] if bx == box), None)
+            name = f"s{seed}-hand{n}"
+            one.crop(box).save(d / f"{name}.png")
+            row = {"hand": name, "box": list(box), "rgb": bad, "shade": other}
+            rows.append(row)
+            print("HANDQC " + json.dumps(row, ensure_ascii=False), flush=True)
+    return {"way": "handqc", "rows": rows}
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -216,6 +243,8 @@ def run(out: Path):
                lambda: requestcheck._tagger(True), lambda: handcheck.ensure_models(True), lambda: handcheck.ensure_feet_model(True))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
+    elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点と手・足の模型だけを取る
+        fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     for fetch in fetches:
@@ -228,6 +257,11 @@ def run(out: Path):
     for way in ways:
         if way == "mends":
             result["runs"].append(run_mends(out, painter, prompt, seed, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way == "handqc":
+            seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
+            result["runs"].append(run_handqc(out, painter, prompt, seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way in ("draws", "pixels"):

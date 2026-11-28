@@ -40,11 +40,12 @@ jobs:
             ways: draws
           # 画素の検品の組は外した。60 分の上限で毎回打ち切られ、結果が出なかった（run 46133315625）
           # 同じ大きさの組: precise-real と同じ大きさ・歩数（768x1152、15 歩）
-          # 直しの組: 精度優先の囲みの直し（clean=True、強さ 0.45）を、頭・手・足の囲みに本物の模型で掛ける
-          - name: mends
-            size: 768x1152
-            steps: "15"
-            ways: mends
+          # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
+          # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
+          - name: handqc
+            size: 640x960
+            steps: "12"
+            ways: handqc
           - name: same
             size: 768x1152
             steps: "15"
@@ -71,6 +72,7 @@ jobs:
           BENCH_SIZE: ${{ matrix.size }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
+          BENCH_SEEDS: "1,2,3,4,5,6"
         run: python -u -m atelier.bench.phase_bench fast-out
       - uses: actions/upload-artifact@v4
         if: always()

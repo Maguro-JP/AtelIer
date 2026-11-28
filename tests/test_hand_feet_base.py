@@ -47,5 +47,26 @@ class LineStageHandCheckTest(unittest.TestCase):
         self.assertGreaterEqual(len(same), 2, len(calls))
 
 
+class HandColorTest(unittest.TestCase):
+    """手の色は、明るさの違い（影・光）を許して色合いで比べる。違う色（袖・背景・握った物）は手の色にしない"""
+
+    def setUp(self):
+        from atelier.files.paths import use_tools_gen
+        use_tools_gen()
+        import hands
+        self.h = hands
+
+    def test_shaded_skin_is_skin(self):
+        palm = (240, 200, 180)
+        shade = (150, 125, 112)   # 同じ肌の色合いで、明るさが 6 割の影
+        self.assertFalse(self.h.on_skin(shade, palm, "rgb"))   # 前の比べ方は影を手の色でないと読んだ
+        self.assertTrue(self.h.on_skin(shade, palm, "shade"))
+
+    def test_other_colors_are_not_skin(self):
+        palm = (240, 200, 180)
+        for px in ((40, 40, 70), (200, 30, 30), (120, 160, 220), (30, 30, 30), (255, 255, 255)):
+            self.assertFalse(self.h.on_skin(px, palm, "shade"), px)
+
+
 if __name__ == "__main__":
     unittest.main()

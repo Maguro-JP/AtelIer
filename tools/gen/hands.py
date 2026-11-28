@@ -92,7 +92,33 @@ def length(lm, ids):
     return float(sum(np.linalg.norm(lm[ids[i + 1]] - lm[ids[i]]) for i in range(len(ids) - 1)))
 
 
-def measure(img):
+SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
+LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
+HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
+COLOR_RULE = "shade"   # 手の色の比べ方。"shade" は明るさの違いを許して色合いで比べる。"rgb" は前の比べ方（RGB の差の和 < 90）
+
+
+def on_skin(px, palm_col, rule=None):
+    """1 つの画素が手の色か。前は RGB の差の和だけで比べていて、影の掛かった肌や握った手の内側を
+    手の色でないと読み、崩れていない手を崩れにした（run 46192219280 の握った手で、親指の手の色 0.67）"""
+    rule = rule or COLOR_RULE
+    px = np.asarray(px, float)
+    pc = np.asarray(palm_col, float)
+    if rule == "rgb":
+        return np.abs(px - pc).sum() < 90
+    if np.abs(px - pc).sum() < 90:
+        return True
+    lp, lc = px.sum(), pc.sum()
+    if lc <= 0 or lp <= 0:
+        return False
+    ratio = lp / lc
+    if not SHADE_LEAST <= ratio <= LIGHT_MOST:
+        return False
+    hp, hc = px[:2] / lp, pc[:2] / lc
+    return bool(np.abs(hp - hc).max() <= HUE_MOST)
+
+
+def measure(img, rule=None):
     sq, lm, presence = landmarks(img)
     a = np.asarray(sq).astype(float)
     # 手のひらの色は指の付け根の 4 点で取る。手首の点は袖口に乗りやすく、手首との中点では袖の色を手の色と取り違えた
@@ -101,7 +127,7 @@ def measure(img):
 
     def on_hand(p):
         x, y = int(np.clip(p[0], 0, 447)), int(np.clip(p[1], 0, 447))
-        return np.abs(a[y, x] - palm_col).sum() < 90
+        return on_skin(a[y, x], palm_col, rule)
 
     lens = {k: length(lm, v) for k, v in FINGERS.items()}
     mid = lens["middle"] or 1.0
