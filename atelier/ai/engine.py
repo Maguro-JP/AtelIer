@@ -1639,7 +1639,7 @@ class Painter:
         線だけの絵に細部の画素数は要らず、広げた分だけ 1 回の直しが重くなる（知識の記録でも、
         広げたときの出来の差は実際の模型で測られていない）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
-        clean なら、描く前に直す所を消しゴムで消す（元の線が薄く残って二重になるのを防ぐ。開いた目を閉じるなど形を変えるとき）。
+        clean でも囲みを丸ごと消さない（redraw_base の訳を見る）。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1650,8 +1650,7 @@ class Painter:
         if self._inpaint is None:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
-        if clean:
-            image = erase(image, mask)
+        image = redraw_base(image, mask, clean)
         # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
         # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、
         # 直す工程が少なくとも 1 つ残る数まで増やす
@@ -1770,6 +1769,16 @@ class Painter:
 def mb_rss() -> float:
     from atelier.ai.memory_budget import rss_gb
     return rss_gb()
+
+
+def redraw_base(image, mask, clean: bool = False):
+    """囲みの描き直しに渡す土台。clean（消してから描く）でも、囲みを丸ごと消さずに元の絵をそのまま土台にする。
+    囲みを丸ごと消してから直しの強さ（0.45〜0.6）で描くと、模型は消した跡をほとんど動かせず、頭の囲みが
+    肌色の四角や白い塊のまま返った。強さを 0.9 に上げると描けるが、髪の色が変わり囲みの縁が見えた（run 46166441393。
+    消さずに 0.45 で描き直した絵だけが、元の髪・目・マフラーのまま顔を描き直した）。間違えた線だけを消し、そこだけを
+    描き直す（広く消さない）という利用者の決まりにも合わせる。消すのは、検品が崩れと指した線を消す直しの側で行う"""
+    del mask, clean   # 囲みと消す指定は受けるが、土台は変えない（呼ぶ側の形を変えない）
+    return image
 
 
 def hires_inpaint(image, mask, run, scale: float = 1.5):

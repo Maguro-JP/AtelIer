@@ -153,6 +153,50 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
             "mends": mends, "left": list(got.get("left") or [])}
 
 
+def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
+    """精度優先の囲みの直し（clean=True、強さ FIXES[0]）を、本物の模型で頭・手・足の囲みに掛け、描き直されたかと、
+    囲みの中の色（明るさ・彩度）がどれだけ変わったかを測る。手・足の囲みは手の検品の枠を使う"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from atelier.ai import phase_tools as pt
+    from atelier.ai import phases
+    from atelier.qc import hand_check as handcheck
+    d = out / "mends"
+    d.mkdir(parents=True, exist_ok=True)
+    w, h = size
+    one = painter.paint(prompt, seed, size=(w, h))
+    one.save(d / "one.png")
+    m = pt.silhouette(one)
+    ys, xs = np.nonzero(m)
+    boxes = []
+    if len(xs) >= 50:
+        y0, y1 = int(ys.min()), int(ys.max())
+        hh = int((y1 - y0) * 0.18)
+        cx = int(xs[ys < y0 + hh].mean()) if (ys < y0 + hh).any() else int(xs.mean())
+        boxes.append(("head", (max(0, cx - hh // 2 - 8), y0, min(w, cx + hh // 2 + 8), y0 + hh)))
+    try:
+        res = handcheck.check(one, asked=prompt)
+        boxes += [(f"hand{i}", tuple(x["box"])) for i, x in enumerate(res.get("hands", []), 1)]
+        boxes += [(f"foot{i}", tuple(x["box"])) for i, x in enumerate(res.get("feet", []), 1)]
+    except Exception as e:   # noqa: BLE001
+        print("手の検品を使えませんでした:", e, flush=True)
+    rows = {}
+    for name, box in boxes:
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rectangle(box, fill=255)
+        out_img = painter.redraw(prompt, seed, one, mask, strength=phases.FIXES[0], clean=True)
+        out_img.save(d / f"{name}.png")
+        x0, y0, x1, y1 = (int(v) for v in box)
+        a = np.asarray(one.crop(box)).astype(float)
+        b = np.asarray(out_img.crop(box)).astype(float)
+        sat = lambda arr: float((arr.max(2) - arr.min(2)).mean())   # noqa: E731
+        rows[name] = {"box": [x0, y0, x1, y1], "changed": round(float(np.abs(a - b).mean()), 2),
+                      "lum_shift": round(float(b.mean() - a.mean()), 2), "sat_shift": round(sat(b) - sat(a), 2),
+                      "outside_changed": int(((np.asarray(one) != np.asarray(out_img)).any(2) & ~(np.asarray(mask) > 0)).sum())}
+        print(f"MEND {name} " + json.dumps(rows[name], ensure_ascii=False), flush=True)
+    return {"way": "mends", "rows": rows}
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -172,6 +216,8 @@ def run(out: Path):
                lambda: requestcheck._tagger(True), lambda: handcheck.ensure_models(True), lambda: handcheck.ensure_feet_model(True))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
+    elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
+        fetches = (fetches[0], fetches[2], fetches[3])
     for fetch in fetches:
         try:
             fetch()   # 検品の部品を先に取る（取らないと検品できず、崩れ 0 と読み違える）
@@ -180,6 +226,10 @@ def run(out: Path):
     result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": []}
     painter = Painter(model, steps=steps)
     for way in ways:
+        if way == "mends":
+            result["runs"].append(run_mends(out, painter, prompt, seed, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
         if way in ("draws", "pixels"):
             result["runs"].append(run_draws(out, painter, prompt, seed, (w, h), way))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
