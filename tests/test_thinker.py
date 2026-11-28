@@ -48,7 +48,7 @@ class ThinkerTest(unittest.TestCase):
 
     def test_rules_background_uses_place(self):
         for p in SCENES:
-            r = thinker.complement(p, "下塗り", "背景", flaws=["背景が違う"], model=None)
+            r = thinker.rules(p, "下塗り", "背景", flaws=["背景が違う"])
             self.assertEqual(r["area"], "background")
             self.assertTrue(r["words"], p)
             keep, drop = thinker.check_words(r["words"], p)
@@ -72,7 +72,7 @@ class ThinkerTest(unittest.TestCase):
         for text in ("no json", '{"area": "moon", "how": "erase_redraw", "words": ""}',
                      '{"area": "background", "how": "erase_redraw", "words": "sky", "strength": 3}'):
             r = thinker.complement("1girl, sky", "下塗り", "背景", flaws=["背景が違う"], model=Reply(text))
-            self.assertEqual(r["source"], "rules", text)
+            self.assertEqual((r["source"], r["words"]), ("none", ""), text)   # 形の合わない答えは補完 0 件
 
     def test_no_flaw_no_complement(self):
         """間違いの無い所には、思考の模型が何を答えても補完は 0 件"""
@@ -91,24 +91,33 @@ class ThinkerTest(unittest.TestCase):
 
     def test_words_follow_request_not_converge(self):
         """頼みが違えば補完も違い、同じ頼みなら何回呼んでも同じ（前の答えを覚えて寄せない）"""
-        got = {p: thinker.complement(p, "下塗り", "背景", flaws=["背景が違う"], model=None)["words"] for p in SCENES}
+        got = {p: thinker.rules(p, "下塗り", "背景", flaws=["背景が違う"])["words"] for p in SCENES}
         self.assertEqual(len(set(got.values())), len(SCENES) - 1)   # 教室の 2 つは場所が同じなので、背景の補完も同じ
         for p in SCENES:
-            self.assertEqual(thinker.complement(p, "下塗り", "背景", flaws=["背景が違う"], model=None)["words"], got[p])
+            self.assertEqual(thinker.rules(p, "下塗り", "背景", flaws=["背景が違う"])["words"], got[p])
 
     def test_line_words_only_for_line_styles(self):
         """線は下絵。線を強める語は、漫画・線画など線を強調する画風の頼みにだけ足す"""
         keep, drop = thinker.check_words("lineart, bold outline, clean lines", "1girl, solo, sky")
         self.assertEqual(keep, [])
-        r = thinker.complement("1girl, solo", "線画", "線の強弱", flaws=["線が細い"], model=None)
+        r = thinker.rules("1girl, solo", "線画", "線の強弱", flaws=["線が細い"])
         self.assertNotIn("clean lines", r["words"])
-        r = thinker.complement("1girl, solo, manga, monochrome", "線画", "線の強弱", flaws=["線が細い"], model=None)
+        r = thinker.rules("1girl, solo, manga, monochrome", "線画", "線の強弱", flaws=["線が細い"])
         self.assertIn("clean lines", r["words"])
 
     def test_no_model(self):
+        """思考の模型が無い・落ちたときは補完 0 件（今までと同じ言葉で描く）"""
         r = thinker.complement("forest, path", "下塗り", "背景", flaws=["背景が違う"], model=None)
-        self.assertEqual(r["source"], "rules")
-        self.assertIn("trees", r["words"])
+        self.assertEqual((r["source"], r["words"]), ("none", ""))
+
+        class Broken:
+            def ask(self, *a, **k):
+                raise RuntimeError("落ちた")
+        r = thinker.complement("forest, path", "下塗り", "背景", flaws=["背景が違う"], model=Broken())
+        self.assertEqual((r["source"], r["words"]), ("none", ""))
+        r = thinker.complement("1girl, sky", "下塗り", "背景", flaws=["背景が違う"],
+                               model=Reply('{"area": "background", "how": "erase_redraw", "words": "2girls, castle"}'))
+        self.assertEqual((r["source"], r["words"]), ("none", ""))
 
     def test_merge_keeps_user_words_first(self):
         user = "1girl, solo, sky"
@@ -119,6 +128,35 @@ class ThinkerTest(unittest.TestCase):
 
 
 class PhasesRecordTest(unittest.TestCase):
+    def _sent(self, model):
+        from tempfile import TemporaryDirectory
+        from tests import test_phases as tp
+        import json
+        class Rec(tp.Painter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.calls.append(("redraw", prompt, seed, kw.get("strength")))
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+        painter = Rec()
+        with TemporaryDirectory() as d:
+            tp.phases.draw(painter, "1girl, solo, classroom, sunset", 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
+                           thinker_model=model)
+            rec = json.loads((Path(d) / "phases.json").read_text(encoding="utf-8"))
+        return [c for c in painter.calls], rec
+
+    def test_failed_thinker_draws_same_words(self):
+        """思考の模型が無い・落ちた・形の合わない答えのときは、描く模型に渡る言葉が今までと 1 語も変わらない"""
+        class Broken:
+            def ask(self, *a, **k):
+                raise RuntimeError("落ちた")
+        base, rec0 = self._sent(None)
+        self.assertTrue(any(c[0] == "redraw" for c in base))
+        for m in (Broken(), Reply("no json"), Reply('{"area": "regions", "how": "erase_redraw", "words": "2girls"}')):
+            got, rec = self._sent(m)
+            self.assertEqual(got, base)
+            self.assertEqual(rec["complements"], [])
+            self.assertEqual(rec["request_words"], "1girl, solo, classroom, sunset")
+        self.assertEqual(rec0["complements"], [])
+
     def test_request_words_unchanged_and_complement_separate(self):
         """精度優先で直しが入っても、頼みの言葉（request_words）は渡した頼みのままで、補完は別の欄に残る"""
         import json

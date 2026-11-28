@@ -2427,6 +2427,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
            "final_severity": final_sev, "final_check": final_check,
            # 利用者の指示（頼みの言葉）と AI の補完の指示を、別の欄として並べて残す
            "request_words": prompt, "complements": [dict(m["complement"], phase=m["phase"], item=m["item"])
-                                                    for r in history for m in (r.get("mends") or []) if m.get("complement")]}
+                                                    for r in history for m in (r.get("mends") or []) if (m.get("complement") or {}).get("words")]}
     (keep / "phases.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return {"image": st["image"], **out, "blocked": None, "unresolved": unresolved}

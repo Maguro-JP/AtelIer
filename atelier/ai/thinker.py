@@ -211,6 +211,9 @@ def _default_model():
         return None
 
 
+NONE = {"area": "", "how": "none", "words": "", "strength": None, "source": "none", "dropped": [], "note": ""}
+
+
 def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), negative=(), model="auto") -> dict:
     """直しの手順と AI の補完の指示を返す。
     返す欄: area・how・words（補完の言葉、頼みと照らし済み）・strength・source（thinker か rules）・dropped（捨てた語）・note"""
@@ -221,17 +224,19 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
     base = rules(prompt, phase, item, flaws, missing, regions)
     if model == "auto":
         model = _default_model()
+    # 壊さないことが先: 思考の模型が無い・落ちた・形の合わない答え・頼みと食い違う答えのときは、補完を 0 件にし、
+    # 今までと同じ言葉で描く（決まった手順の言葉も足さない。思考の模型が答えたときの土台にだけ使う）
     if model is None:
-        return {**base, "dropped": [], "note": "思考の模型が無いので、決まった手順で決めました"}
+        return {**NONE, "note": "思考の模型が無いので、補完はしません"}
     try:
         ans = parse(ask_model(model, prompt, phase, item, flaws, missing, regions))
     except Exception as e:   # 模型が落ちても描く流れを止めない
-        return {**base, "dropped": [], "note": f"思考の模型が答えませんでした（{type(e).__name__}）"}
+        return {**NONE, "note": f"思考の模型が答えませんでした（{type(e).__name__}）。補完はしません"}
     if ans is None:
-        return {**base, "dropped": [], "note": "思考の模型の答えが決まった形に合わないので捨てました"}
+        return {**NONE, "note": "思考の模型の答えが決まった形に合わないので、補完はしません"}
     keep, drop = check_words(ans["words"], prompt, negative)
     if drop and not keep:
-        return {**base, "dropped": drop, "note": "思考の模型の言葉が頼みと食い違うので捨てました"}
+        return {**NONE, "dropped": drop, "note": "思考の模型の言葉が頼みと食い違うので、補完はしません"}
     # 決まった手順の言葉（場所・部位）を土台にし、思考の模型の言葉は照らし合わせを通った物だけ足す
     words = list(dict.fromkeys(_tags(base["words"]) + keep))[:MOST_WORDS]
     return {"area": ans["area"], "how": ans["how"], "words": ", ".join(words), "strength": ans["strength"],
