@@ -95,6 +95,7 @@ def length(lm, ids):
 SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
 LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
 HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
+RULES = "v2"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）
 COLOR_RULE = "shade"   # 手の色の比べ方。"shade" は明るさの違いを許して色合いで比べる。"rgb" は前の比べ方（RGB の差の和 < 90）
 
 
@@ -148,9 +149,15 @@ def measure(img, rule=None):
     # 長さの比は伸びた指でしか測れない。折った指は絵の上で短く見え、ピースの薬指（0.56）を短すぎると数えた。
     # 付け根から先までの直線が、関節をたどった長さの 9 割に満たない指は折れているとして比べない
     bent = {k for k, v in FINGERS.items() if np.linalg.norm(lm[v[-1]] - lm[v[0]]) < 0.9 * (length(lm, v) or 1.0)}
+    m["bent"] = sorted(bent)
+    # 閉じた手（親指の外の指が 2 本以上折れている）は、親指が握った指の上に乗って長く見える。長さの比は比べない
+    # （握った手で親指 1.29 を崩れと読んだ。run 46197647180 の種 1 の手 2）
+    closed = RULES != "v1" and len(bent - {"thumb"}) >= 2
     for k, (lo, hi) in NORMS.items():
         vals = m[k].items() if isinstance(m[k], dict) else [(k, m[k])]
         if k in bent:
+            continue
+        if closed and k in ("thumb", "index", "ring", "pinky", "palm"):
             continue
         for name, v in vals:
             # 折った指は指の線が握った物や手のひらの上を通るので、指の色も比べない（剣の柄を握った手の 5 本が 0.0〜0.29 だった）

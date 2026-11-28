@@ -68,5 +68,16 @@ class HandColorTest(unittest.TestCase):
             self.assertFalse(self.h.on_skin(px, palm, "shade"), px)
 
 
+class FaceIsNotAHandTest(unittest.TestCase):
+    def test_hand_box_on_the_face_is_dropped(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [10, 10, 30, 30]}, {"box": [100, 100, 130, 130]}],
+               "faces": [{"box": [5, 5, 40, 40]}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）", "手 2: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_face_hands(out)
+        self.assertEqual([h["box"] for h in got["hands"]], [[100, 100, 130, 130]])
+        self.assertEqual(got["bad"], ["手 2: 指が多い（親指の外に 5 本。4 本のはず）"])   # 本物の手の崩れは残す
+
+
 if __name__ == "__main__":
     unittest.main()

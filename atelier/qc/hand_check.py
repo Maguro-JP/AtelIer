@@ -276,7 +276,29 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     out["bad"] += bad
     if why:
         out["feet_reason"] = why
-    return _add_face(out, im, asked)
+    return _drop_face_hands(_add_face(out, im, asked))
+
+
+def _drop_face_hands(out: dict) -> dict:
+    """手の枠の真ん中が顔の枠の中にある物は、顔を手と読み違えた物として外す（run 46197647180 の種 2 で、
+    顔の切り出しを「手の形が読めない」と崩れにした）。外した手の崩れも bad から外す"""
+    if getattr(_hands(), "RULES", "v2") == "v1":
+        return out
+    faces = [f["box"] for f in out.get("faces", []) if f.get("box")]
+    if not faces or not out.get("hands"):
+        return out
+    keep, drop = [], set()
+    for i, hd in enumerate(out["hands"], 1):
+        x0, y0, x1, y1 = hd["box"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if any(fx0 <= cx <= fx1 and fy0 <= cy <= fy1 for fx0, fy0, fx1, fy1 in faces):
+            drop.add(i)
+        else:
+            keep.append(hd)
+    if drop:
+        out["hands"] = keep
+        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {i}:") for i in drop)]
+    return out
 
 
 def _add_missed_hands(out: dict, im) -> None:

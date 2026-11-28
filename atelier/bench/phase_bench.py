@@ -209,16 +209,18 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         one = painter.paint(prompt, seed, size=size)
         one.save(d / f"s{seed}.png")
         got = {}
-        for rule in ("rgb", "shade"):
-            hands.COLOR_RULE = rule
+        for ver, rule in (("before", ("v1", "rgb")), ("after", ("v2", "shade"))):
+            hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
-            got[rule] = [(tuple(x["box"]), list(x.get("bad", []))) for x in res.get("hands", [])]
-        hands.COLOR_RULE = "shade"
-        for n, (box, bad) in enumerate(got["rgb"], 1):
-            other = next((b for bx, b in got["shade"] if bx == box), None)
+            got[ver] = [(tuple(x["box"]), list(x.get("bad", [])),
+                         {"bent": (x.get("measure") or {}).get("bent"), "fingers": (x.get("measure") or {}).get("fingers")})
+                        for x in res.get("hands", [])]
+        hands.RULES, hands.COLOR_RULE = "v2", "shade"
+        for n, (box, bad, info) in enumerate(got["before"], 1):
+            other = next((b for bx, b, _i in got["after"] if bx == box), "外した（顔と重なる）")
             name = f"s{seed}-hand{n}"
             one.crop(box).save(d / f"{name}.png")
-            row = {"hand": name, "box": list(box), "rgb": bad, "shade": other}
+            row = {"hand": name, "box": list(box), "before": bad, "after": other, "info": info}
             rows.append(row)
             print("HANDQC " + json.dumps(row, ensure_ascii=False), flush=True)
     return {"way": "handqc", "rows": rows}
