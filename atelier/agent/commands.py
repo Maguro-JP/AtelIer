@@ -197,6 +197,8 @@ def _extend():
                             "fix only the marked or selected area", lambda w, a: w.mode.setCurrentIndex(2), ("直すモード", "部分だけ直")))
     COMMANDS.append(Command("upscale", "絵を 2 倍に拡大します", "upscale the picture to twice the size",
                             lambda w, a: w.upscale_canvas(), ("2 倍に拡大", "2倍に拡大", "絵を拡大", "高解像度に")))
+    COMMANDS.append(Command("transparent", "背景を透過します（新しいレイヤーに置きます）", "make the background transparent (cut out the subject)",
+                            lambda w, a: w.make_transparent(), ("透過して", "透過に")))
     COMMANDS.append(Command("count", "枚数を変えました", "set how many pictures to draw at once (1, 2 or 4)",
                             lambda w, a: w.ai_panel.set_count(4 if "4" in a or "四" in a else 2 if "2" in a or "二" in a else 1),
                             ("枚数を",)))

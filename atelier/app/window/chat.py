@@ -173,11 +173,29 @@ class ChatMixin:
             self.entry.setText(changed[0])
             self.chat.add("ai", changed[1])
             return
-        if self.chat_plan(text):   # 文の頼み（繰り返し・予約・書き出し・加工の並び・参考画像・お気に入り）は段取りにして行う
-            return
+        from atelier.agent import chat_ops
+        rule = chat_ops.by_rules(text)
+        if (rule is None or rule.kind in ("draw", "chat") or self._compound(text)) and self.chat_plan(text):
+            return   # 文の頼み（繰り返し・予約・書き出し・加工の並び・参考画像・お気に入り）は段取りにして行う
         words = getattr(getattr(self, "studio", None), "words", None)
         self.asking = True
         self.chat.set_busy(True)
+
+        def decided(raw):
+            # 決まった形（chat_ops.Op）にした操作を行う。描く・相談は今までの道（picked）に任せる
+            raw = None if isinstance(raw, BaseException) else raw
+            op = chat_ops.resolve(text, raw)
+            talks = getattr(words, "ready", lambda: False)() and any(hasattr(words, k) for k in ("ask", "chat", "stream"))
+            if op.kind == "fix" and not self.canvas.layers and talks:
+                op = chat_ops.Op("chat", text)   # 直す絵が無いときの「髪を長くして」は、描く内容の相談として答えさせる
+            if op.kind in ("draw", "chat") or (op.kind == "unknown" and raw is None and talks):
+                picked(None)   # 模型が決まった形で答えられなかった（形に合わない・聞けない）頼みは、相談として答えさせる
+                return
+            self.asking = False
+            self.chat.set_busy(False)
+            # 模型が「分からない」と答えた・頼みに手がかりの無い操作を選んだ頼みは、相談として答えさせない。答えさせると、
+            # 何もしていないのに「いい感じにしました」「模型をセル画に変更します」と答えた。何が分からなかったかを 1 行で返す
+            self.run_chat_op(op, text)
 
         def picked(p):
             p = None if isinstance(p, BaseException) else p
@@ -239,10 +257,131 @@ class ChatMixin:
             if act is not None:
                 self.offer_chat_action(act)
 
-        if commands.needs_model(text, words):
-            self.in_background(lambda: commands.by_model(text, words), picked, "言葉の模型の答え待ち")
+        if getattr(words, "ready", lambda: False)() and hasattr(words, "ask"):
+            # 言葉の模型があれば、一言を決まった形（JSON の op と arg）に直させる。形に合わなければ言葉の決まりで読む
+            self.in_background(lambda: chat_ops.by_model(text, words), decided, "言葉の模型の答え待ち")
         else:
-            picked(None)
+            decided(None)
+
+    @staticmethod
+    def _compound(text: str) -> bool:
+        """段取り（chat_plan）に任せる文か。加工を 2 つ以上並べた・予約・書き出し・題材のある繰り返し"""
+        from atelier.agent import chat_plan as chatplan
+        p = chatplan.parse(text)
+        return p.scheduled or p.export is not None or len([s for s in p.steps if s != "draw"]) >= 2 \
+            or (p.repeat > 1 and bool(p.body))
+
+    def run_chat_op(self, op, text: str = "") -> str:
+        """決まった形の操作（chat_ops.Op）を行い、行ったことを 1 行でチャットと帯に知らせる。返すのはその 1 行"""
+        from atelier.agent import chat_ops, commands
+        from atelier.agent import chat_plan as chatplan
+        line = chat_ops.describe(op)
+        if op.kind == "unknown":
+            line = chat_ops.not_understood(text)
+        elif op.kind == "command" and op.arg == "color":
+            # 色の名前の無い「色を変えて」で、何も変えずに「色を変えました」と答えていた
+            name = next((k for k in sorted(commands.COLOR_WORDS, key=len, reverse=True) if k in text), "")
+            if not name or not commands._color(self, name):
+                line = "どの色にするかが分かりませんでした。例: 色を青にして／色を #ff8800 にして"
+            else:
+                line = f"色を{name}にしました"
+        elif op.kind == "command":
+            c = commands.BY_NAME[op.arg]
+            if op.arg in ("upscale", "transparent", "lineart", "pixel", "chibi"):
+                self.watch_chat_result()
+            c.run(self, text)
+        elif op.kind == "color":
+            if not commands._color(self, op.arg):
+                line = f"「{op.arg}」という色が分かりませんでした"
+        elif op.kind == "size":
+            now = self.size_box.value()
+            v = now + max(2, now // 4) if op.arg == "+" else max(1, now - max(2, now // 4)) if op.arg == "-" else int(op.arg)
+            self.size_box.setValue(v)
+            line = f"太さを {self.size_box.value()} にしました"
+        elif op.kind == "draw_many":
+            body = self.entry.text().strip()
+            if not body:
+                line = "何を描くかが分かりませんでした。描くワードを書くか、「猫を 2 枚描いて」のように頼んでください"
+            else:
+                self.run_plan(chatplan.Plan(body=body, steps=["draw"], repeat=int(op.arg)))
+                line = ""   # 段取りの 1 行は run_plan が出す
+        elif op.kind == "fix":
+            if not self.canvas.layers:
+                line = "直す絵がありません。先に描くか、絵を開いてください"
+            elif chat_ops._REDPEN.match(text.strip()) and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
+                if "redpen" in self.tool_actions:
+                    self.tool_actions["redpen"].trigger()
+                line = "赤ペンの印がありません。赤ペンにしたので、直す所を囲んでからもう一度頼んでください"
+            else:
+                self.watch_chat_result()
+                self.fix_with_text(op.arg)
+        elif op.kind == "finish":
+            if not self.canvas.layers:
+                line = "加工する絵がありません"
+            elif op.arg == "style_pixel":
+                self.watch_chat_result()
+                self.make_pixel()
+            elif op.arg == "style_lineart":
+                self.watch_chat_result()
+                self.make_lineart()
+            else:
+                self.watch_chat_result()
+                self.finish_with(op.arg, background=True)
+        elif op.kind == "adjust":
+            line = self.adjust_picture(op.arg) or line
+        elif op.kind == "blur_bg":
+            line = self.blur_background() or line
+        if line:
+            b = self.chat.add("ai", line)
+            self.statusBar().showMessage(line, 8000)
+            words = getattr(getattr(self, "studio", None), "words", None)
+            if op.kind == "unknown" and not getattr(words, "ready", lambda: False)() and b is not None:
+                from atelier.agent import assistant   # 言葉の模型が無ければ、取り方をボタンで添える（相談にも答えられるようになる）
+                b.add_button("言葉の模型を取る", assistant.NO_MODEL_HOW, self.manage_models)
+                self.chat._fit(b)
+        self.feature_tour("ai_commands")
+        return line
+
+    def adjust_picture(self, kind: str, amount: float = 1.0) -> str:
+        """色・明るさを少し変えた絵を、一番上の新しいレイヤーに置く（囲みがあれば囲みの中だけ。元に戻すで戻せる）"""
+        from atelier.agent.chat_ops import ADJUST
+        from atelier.paint import adjust
+        if not self.canvas.layers:
+            return "変える絵がありません"
+        base = qimage_to_pil(self.canvas.flatten()).convert("RGBA")
+        out = adjust.apply(base, kind, amount)
+        mask = self._region_mask()
+        return self._put_adjusted(base, out, mask, f"調整: {ADJUST.get(kind, kind)}",
+                                  f"{'囲んだ所' if mask is not None else '今の絵'}を{ADJUST.get(kind, kind)}しました"
+                                  "（新しいレイヤー。元に戻すで戻せます）")
+
+    def blur_background(self) -> str:
+        """背景（四隅から続く地の色）をぼかした絵を、一番上の新しいレイヤーに置く。囲みがあれば囲みの中をぼかす"""
+        from atelier.paint import adjust
+        if not self.canvas.layers:
+            return "ぼかす絵がありません"
+        base = qimage_to_pil(self.canvas.flatten()).convert("RGBA")
+        mask = self._region_mask()
+        if mask is not None:   # 囲んだ所がぼかす所
+            out = adjust.blur_background(base, None)
+            how = "囲んだ所をぼかしました"
+        else:
+            subject = adjust.subject_mask(base)
+            out = adjust.blur_background(base, subject)
+            how = "背景をぼかしました" if subject is not None else "背景と人物を見分けられなかったので、絵全体をぼかしました"
+        return self._put_adjusted(base, out, mask, "背景をぼかす", how + "（新しいレイヤー。元に戻すで戻せます）")
+
+    def _put_adjusted(self, base, out, mask, name: str, line: str) -> str:
+        from atelier.paint import adjust
+        if not adjust.changed(base, out):
+            return "変わる所がありませんでした（絵はそのままです）"
+        out = out.convert("RGBA")
+        if mask is not None:
+            out = self._clip_to_region(out, mask)   # 囲みの外は透明。下の元の絵のまま 1 画素も変えない
+        path = self._finished_path("adjust")
+        self._save_out(out, path)
+        self.put_result(str(path), name)
+        return line
 
     # ---- チャットの文の頼み（atelier/agent/chat_plan.py） ----
     _FIND_REF = re.compile(r"参考(画像|資料|の絵)を?.{0,4}(探|検索|見つけ)|find\s+reference", re.I)
@@ -391,9 +530,10 @@ class ChatMixin:
         # 前は本文が読めなかった段取りが、前の頼みの題材を黙って描いていた
         # （利用者の指摘、2026-11-27: 指示と全く関係ない絵を描いている）。
         # 本文が無ければ、下の「何を描くかが分かりませんでした」で止める
-        self.entry.setText(body)
-        if not self.entry.text().strip():
+        # 描くワードの欄（描画の模型への設定）は書き換えず、この回だけ本文で描く。前は欄を本文で上書きし、
+        # 本文が空の段取りでは欄が空になった
+        if not (body or "").strip():
             self.chat.add("ai", "何を描くかが分かりませんでした。描く内容を書いてください")
             self._plan_queue = []
             return
-        self.send()
+        self.send(body)

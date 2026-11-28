@@ -283,13 +283,11 @@ class CanvasMenuMixin:
             w, h = self.canvas.size_px()
             self.canvas.set_selection(QRect(0, 0, w, h))
         self.mode.setCurrentIndex(2)
-        self.entry.setText(text)
         try:
-            self._draw_now(text)
+            self._draw_now(text)   # 指示の言葉はこの回だけ使う。描くワードの欄は書き換えない（前は欄を指示で上書きし、終わると空にした）
         finally:
             if whole:
                 self.canvas.set_selection(None)
-        self.entry.clear()
 
     def add_prompt_shortcut(self, text: str | None = None, name: str | None = None) -> str:
         """書く欄の言葉（空なら尋ねる）を、右クリックから選べる指示として登録する。返すのは id（やめたら空）"""
