@@ -2449,7 +2449,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
+    # 気づくだけの崩れ（人物以外）。直す道具が無い・正確に数えられない物も、黙って完了にせず利用者に出す。工程の崩れにはしない
+    notice = []
+    if st.get("kind") != "person" and st.get("image") is not None:
+        from atelier.qc import subject_check
+        req_n = checks.request(st["image"], prompt) if hasattr(checks, "request") else {}
+        notice = subject_check.notices(st["image"], prompt, (req_n or {}).get("read") if (req_n or {}).get("readable") else None)
+        for n in notice:
+            say("気づいただけ（直していない）: " + n["text"])
     out = {"phases": rows, "history": history, "plan": plan.rows(), "left": unresolved, "checked": True, "complete": complete,
+           "notices": notice,
            "asked": asked, "backs": backs, "total": total, "need": plan.need(), "fixes": fixes,
            "remaining": [f for fl in remaining.values() for f in fl],
            "base": {"severity": base_sev, "flaws": list(base_rec.get("flaws", [])), "kind": base_rec.get("kind")},

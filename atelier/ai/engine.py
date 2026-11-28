@@ -2352,6 +2352,8 @@ class Studio:
         # phases.draw が返るのは全部の工程が検品を通ったときだけ（崩れが残る間は工程を足して続け、止めたときは Stopped で抜ける）
         self.last_passed = bool(checked and not left and got.get("complete"))
         self.last_left = list(left)
+        self.last_notices = list(got.get("notices") or [])   # 気づいただけの崩れ。窓が場所の印と 1 行で出す
+        self.report_pending = True   # 窓が 1 度だけ出す（AI モードの次の絵に前の回の知らせを出さない）
         self.last_asked = got.get("asked")   # 窓が「どこで止めたか・直し方」を出す
         if got.get("complete"):
             say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")

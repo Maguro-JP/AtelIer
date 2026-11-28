@@ -329,6 +329,27 @@ class AiResultsMixin:
         whole = getattr(getattr(self, "job_studio", None) or self.studio, "last_whole", {}) or {}
         if whole.get("left"):   # 全体の確かめは 1 回だけ測って知らせる（直し直しには繋げない）
             self.say(whole["note"])
+        self.show_notices()
+
+    def show_notices(self):
+        """精度優先の結果の、直せていない崩れと、気づいただけの崩れを分けて出す。場所の分かる物は赤ペンの印で囲む"""
+        studio = getattr(self, "job_studio", None) or self.studio
+        if not getattr(studio, "report_pending", False):
+            return
+        studio.report_pending = False
+        left = [f for f in (getattr(studio, "last_left", None) or [])]
+        notes = list(getattr(studio, "last_notices", None) or [])
+        if left:
+            self.say("直せていない崩れ: " + "、".join(left[:6]))
+        placed = 0
+        for n in notes:
+            if n.get("box") and hasattr(self, "add_flaw_mark"):
+                self.add_flaw_mark(n["box"], "気づいただけ: " + n["text"])
+                placed += 1
+        if notes:
+            self.say("気づいただけの崩れ（直していません）: " + "、".join(dict.fromkeys(n["text"] for n in notes)))
+            if placed and hasattr(self, "layer_panel"):
+                self._refresh_layers()
 
     def show_final(self):
         """描き終えたら、1 枚目の絵をキャンバスに出して履歴で選ぶ。途中の絵（重ねた下描き）は必ず消す。

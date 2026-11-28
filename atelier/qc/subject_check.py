@@ -633,3 +633,40 @@ def wheel_circles(image, side: int = 192) -> dict:
             keep.append((s_, x, y, r))
     boxes = [[int((x - r) / k), int((y - r) / k), int((x + r) / k), int((y + r) / k)] for _s, x, y, r in keep]
     return {"readable": True, "count": len(keep), "boxes": boxes, "shares": [round(s_, 3) for s_, _x, _y, _r in keep]}
+
+
+# 気づくだけの検品（notices）。正確には数えられないが「おかしいかもしれない」を出す目安。工程の崩れにはしない
+# （描き直しを回さない。誤りが正しい絵を壊さないように）。絵を見せるときに場所の印と 1 行で利用者に出す
+NOTICE_TAGS = {"multiple tails": "尾が多いかもしれない", "extra tail": "尾が多いかもしれない", "extra ears": "耳が多いかもしれない",
+               "extra legs": "足が多いかもしれない", "multiple legs": "足が多いかもしれない", "extra arms": "腕が多いかもしれない",
+               "missing limb": "足か腕が欠けているかもしれない", "fused": "部品が溶けてつながっているかもしれない"}
+NOTICE_LEAST = 0.15   # タグの読みの下限。崩れ（LEG_TAGS の 0.35 など）より低く、気づくだけに使う
+HOLD_WORDS = ("holding", "持つ", "持って", "抱え")
+
+
+def notices(image, prompt: str, tags: dict | None = None) -> list[dict]:
+    """気づくだけの崩れ。返すのは [{"box": [x0, y0, x1, y1] か None, "text": 1 行}]。人物の頼みでは何も返さない
+    （人物の検品の流れを変えない）。どの例外でも空を返す"""
+    try:
+        k = kind(prompt)
+        if k == "person":
+            return []
+        low = str(prompt).lower()
+        out = []
+        for t, say in NOTICE_TAGS.items():
+            v = _tag(tags, t)
+            if v >= NOTICE_LEAST and not _has(low, t) and not any(o["text"] == say for o in out):
+                out.append({"box": None, "text": f"{say}（タグ {t} {v:.2f}）"})
+        if k == "vehicle":
+            want = next((n for w, n in WHEELS.items() if _has(low, w)), None)
+            if want is not None:
+                wc = wheel_circles(image)
+                if wc.get("readable") and wc["count"] > want:
+                    # 車輪と読めた円が多い。サドル・枠の曲がり・溶けた所も円に読むので、どれかがおかしいかもしれない、まで
+                    for b in wc["boxes"]:
+                        out.append({"box": b, "text": f"車輪か枠がおかしいかもしれない（丸が {wc['count']} 個、{want} 個のはず）"})
+        if tags is not None and any(_has(low, w) for w in HOLD_WORDS) and _tag(tags, "holding") < 0.2:
+            out.append({"box": None, "text": f"持ち物を持っていないかもしれない（タグ holding {_tag(tags, 'holding'):.2f}）"})
+        return out
+    except Exception:   # noqa: BLE001  気づくだけの検品は、落ちても絵を止めない
+        return []

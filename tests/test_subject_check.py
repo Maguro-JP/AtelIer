@@ -366,5 +366,32 @@ class RoundCountTest(unittest.TestCase):
         self.assertEqual(r["flaws"], [])
 
 
+class NoticeTest(unittest.TestCase):
+    """気づくだけの崩れ。工程の崩れにはせず、利用者に場所と 1 行で出す"""
+
+    def test_notices(self):
+        im = Image.new("RGB", (300, 200), "white")
+        d = ImageDraw.Draw(im)
+        for i in range(3):
+            d.ellipse([20 + i * 95, 90, 100 + i * 95, 170], outline=(20, 20, 20), width=4)
+        n = sc.notices(im, "a red bicycle, side view")
+        self.assertEqual(len(n), 3)
+        self.assertTrue(all(x["box"] and "かもしれない" in x["text"] for x in n))
+        self.assertEqual(sc.check(im, "a red bicycle, side view")["flaws"], [])   # 多い車輪は崩れにしない（気づくだけ）
+        t = sc.notices(im, "a fox in a forest", {"multiple tails": 0.3, "holding": 0.0})
+        self.assertTrue(any("尾" in x["text"] for x in t))
+        self.assertEqual(sc.notices(im, "a nine-tailed fox, multiple tails", {"multiple tails": 0.9}), [])   # 頼んだ物は数えない
+        self.assertEqual(sc.notices(im, "1girl, solo", {"extra arms": 0.9}), [])   # 人物の流れは変えない
+        h = sc.notices(im, "a robot holding a cup", {"holding": 0.05})
+        self.assertTrue(any("持ち物" in x["text"] for x in h))
+
+    def test_shown_separately(self):
+        src = (Path(__file__).resolve().parents[1] / "atelier" / "app" / "window" / "ai_results.py").read_text(encoding="utf-8")
+        self.assertIn('"直せていない崩れ: "', src)
+        self.assertIn('"気づいただけ: "', src)
+        ph = (Path(__file__).resolve().parents[1] / "atelier" / "ai" / "phases.py").read_text(encoding="utf-8")
+        self.assertIn('"notices": notice', ph)
+
+
 if __name__ == "__main__":
     unittest.main()
