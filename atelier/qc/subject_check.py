@@ -10,7 +10,8 @@
 - 文字とロゴ: 頼んだ文字が読めるか（OCR の部品があるときだけ）
 - 模様: 繰り返しのそろい
 - 背景だけの絵: 頼んでいない人
-測れなかった物は readable を False にし、「崩れが無い」とは返さない（unreadable に理由を残す）。
+測れなかった物は readable を False にし、「崩れが無い」とは返さない。部品はあるのに絵から読めない物は unreadable（工程の崩れ。
+精度優先は直して確かめ直す）、部品が無い物は missing_parts（絵の崩れではない。利用者に「この検品は部品が無くて読めていない」と出す）に分ける。
 線の読み取りは phase_tools の Hough（_hough_lines）と塊（_components）を使い回し、同じ計算を 2 度作らない。
 閾値は合成の絵と Actions の絵で決めた。動かすときは docs/knowledge/subject-qc.md の数字と比べる。
 """
@@ -43,7 +44,7 @@ NO_PEOPLE = ("no humans", "no people", "scenery only", "background only", "人�
 
 # 閾値（私の推測。Actions の絵で見直す）
 VERTICAL_LEAN_MOST = 4.0     # 縦の線の倒れ（度）。見上げ・見下ろしの頼みでは見ない（三点透視で縦の線が倒れるのは正しい）
-WINDOW_CV_MOST = 0.35        # 窓の間隔の変動係数
+WINDOW_CV_MOST = 0.6         # 窓の間隔が段の中央値から外れる割合
 VANISH_SHARE_LEAST = 0.4     # 斜めの線の交点が、消える点の近くに集まる割合
 GAP_ROWS_SHARE = 0.02        # 空と地面の間の、塗っていない帯の高さ（絵の高さに対する割合）
 PATTERN_DIFF_MOST = 0.18     # 模様の繰り返しの、隣の区画との差（明るさの差の平均 / 255）
@@ -53,6 +54,9 @@ LOW_ANGLE = ("from below", "from above", "low angle", "high angle", "worm's eye"
 # 数の決まった乗り物の車輪（見える数の上限）。車は向きで見える数が変わるので入れない
 WHEELS = {"unicycle": 1, "bicycle": 2, "bike": 2, "motorcycle": 2, "tricycle": 3,
           "一輪車": 1, "自転車": 2, "バイク": 2, "三輪車": 3}
+# 丸い物の語。数を頼んだとき、塊でなく円の数で数える
+ROUND_WORDS = ("apple", "orange", "ball", "tomato", "coin", "plate", "donut", "peach", "lemon", "egg", "cookie",
+               "林檎", "りんご", "蜜柑", "みかん", "ボール", "トマト", "硬貨", "皿", "ドーナツ", "桃", "卵", "クッキー")
 # 足の数の崩れを示すタグと下限（wd-tagger の読み）
 LEG_TAGS = {"extra legs": 0.35, "multiple legs": 0.5, "too many legs": 0.35, "missing limb": 0.4, "amputee": 0.5}
 HAND_PEOPLE = ("1girl", "1boy", "2girls", "2boys", "multiple girls", "multiple boys", "solo", "1other")
@@ -154,7 +158,7 @@ def window_grid(image) -> dict:
     dark = L < min(90.0, float(np.percentile(L, 30)))
     lab, n = ndimage.label(dark)
     if n == 0:
-        return {"readable": False, "reason": "窓の塊がありません"}
+        return {"readable": False, "reason": "窓の塊が見つかりません"}
     area = L.size
     wins = []
     for sl in ndimage.find_objects(lab):
@@ -167,26 +171,30 @@ def window_grid(image) -> dict:
             rows[-1].append((x, y, hh))
         else:
             rows.append([(x, y, hh)])
-    worst, used = None, 0
+    # 段ごとに、隣の窓との間隔が段の中央値から外れる（0.6 倍未満か 1.6 倍より大きい）割合。街の絵は別の建物の窓が同じ段に
+    # 並ぶので、変動係数では整った絵でも大きく出た（Actions の建物の絵 2 枚で 1.198・0.843）。全部の段を合わせた割合を返す
+    off = total = used = 0
     for r in rows:
         if len(r) < 3:
             continue
-        xs = np.sort([t[0] for t in r])
-        gaps = np.diff(xs)
-        cv = float(gaps.std() / gaps.mean()) if gaps.mean() else 1.0
+        gaps = np.diff(np.sort([t[0] for t in r]))
+        med = float(np.median(gaps))
+        if med <= 0:
+            continue
+        off += int(((gaps < 0.6 * med) | (gaps > 1.6 * med)).sum())
+        total += len(gaps)
         used += 1
-        worst = cv if worst is None else max(worst, cv)
-    if worst is None:
-        return {"readable": False, "reason": "3 つ以上の窓が並ぶ段がありません"}
-    return {"readable": True, "cv": round(worst, 3), "rows": used, "windows": len(wins)}
+    if not total:
+        return {"readable": False, "reason": "3 つ以上の窓が並ぶ段が見つかりません"}
+    return {"readable": True, "cv": round(off / total, 3), "rows": used, "windows": len(wins)}
 
 
 def vanish_spread(image) -> dict:
     """消える点のそろい。斜めの線どうしの交点のうち、交点の中央値から絵の対角の 15% 以内に入る割合。
     斜めの線が 4 本無ければ読めない（2 本なら phase_tools.vanishing で足りる）"""
     dg = [(t, r) for t, r, _v in _lines(image, most=32) if 15 <= t <= 75 or 105 <= t <= 165]
-    if len(dg) < 4:
-        return {"readable": False, "reason": f"斜めの線が {len(dg)} 本です"}
+    if len(dg) < 4:   # 斜めの線が 3 本までなら、消える点は phase_tools.vanishing（2 本）が見る。正面の壁は斜めの線が無くて当たり前
+        return {"readable": False, "applicable": False, "reason": f"斜めの線が {len(dg)} 本です"}
     pts = []
     for i in range(len(dg)):
         for j in range(i + 1, len(dg)):
@@ -197,7 +205,7 @@ def vanish_spread(image) -> dict:
                 continue
             pts.append(((r1 * math.sin(a2) - r2 * math.sin(a1)) / det, (math.cos(a1) * r2 - math.cos(a2) * r1) / det))
     if len(pts) < 3:
-        return {"readable": False, "reason": "交点がありません"}
+        return {"readable": False, "reason": "交点が見つかりません"}
     w, h = image.size
     xs = sorted(p[0] for p in pts)
     ys = sorted(p[1] for p in pts)
@@ -284,7 +292,7 @@ def count_blobs(image, least: float = 0.01) -> dict:
     from atelier.ai import phase_tools as pt
     got = pt._components(image)
     if got is None:
-        return {"readable": False, "reason": "塊を分ける部品（scipy）がありません"}
+        return {"readable": False, "missing_part": True, "reason": "塊を分ける部品（scipy）がありません"}
     lab, sizes, _big = got
     area = lab.size
     big = [s for s in sizes if s >= least * area]
@@ -315,7 +323,7 @@ def read_text(image) -> dict:
         import pytesseract
         return {"readable": True, "text": pytesseract.image_to_string(image.convert("RGB"))}
     except Exception as e:   # noqa: BLE001
-        return {"readable": False, "reason": f"文字を読む部品がありません（{type(e).__name__}）"}
+        return {"readable": False, "missing_part": True, "reason": f"文字を読む部品がありません（{type(e).__name__}）。AI のメニューの「検品の部品を取り直す」から入れられます"}
 
 
 def similar(a: str, b: str) -> float:
@@ -334,17 +342,21 @@ def _tag(tags, name):
 
 
 def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
-    """題材ごとの検品。返す欄: kind・flaws（崩れの文）・numbers・unreadable（測れなかった物と理由）・regions。
-    tags は wd-tagger の読み（request_check の read）。無ければタグの検品は unreadable に入れる"""
+    """題材ごとの検品。返す欄: kind・flaws（崩れの文）・numbers・unreadable（絵から読めなかった物と理由）・
+    missing_parts（部品が無くて読めていない検品）・regions。tags は wd-tagger の読み（request_check の read）。無ければ missing_parts に入れる"""
     k = kind(prompt)
     low = str(prompt).lower()
-    flaws, numbers, unreadable, regions = [], {"kind": k}, [], []
+    flaws, numbers, unreadable, regions, missing = [], {"kind": k}, [], [], []
 
     def need(name, res):
-        if not res.get("readable"):
-            unreadable.append(f"{name}: {res.get('reason', '読めません')}")
+        """読めたか。部品が無いのは絵の崩れでないので missing に、部品はあるのに絵から読めないのは unreadable（工程の崩れ）に入れる。
+        当てはまらない（正面の壁に斜めの線が無い）物はどちらにも入れない"""
+        if res.get("readable"):
+            return True
+        if res.get("applicable") is False:
             return False
-        return True
+        (missing if res.get("missing_part") else unreadable).append(f"{name}: {res.get('reason', '読めません')}")
+        return False
 
     if k in ("building", "interior"):
         if not any(_has(low, w) for w in LOW_ANGLE):
@@ -363,7 +375,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
         if need("窓の並び", wg):
             numbers["window_cv"] = wg["cv"]
             if wg["cv"] > WINDOW_CV_MOST:
-                flaws.append(f"窓の並びの間隔がばらつく（変動 {wg['cv']}）")
+                flaws.append(f"窓の並びの間隔がばらつく（外れた間隔の割合 {wg['cv']}）")
     if k in ("landscape", "background"):
         sg = sky_ground(image)
         numbers["gap"] = sg["gap"]
@@ -374,16 +386,17 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k == "vehicle":
         want = next((n for w, n in WHEELS.items() if _has(low, w)), None)
         if want is not None:
-            from atelier.ai import phase_tools as pt
-            tr = pt.tire_roundness(image)
-            if need("車輪", tr):
-                numbers["wheels"] = len(tr["tires"])
-                if len(tr["tires"]) != want:
-                    flaws.append(f"車輪の数が違う（{len(tr['tires'])} 個、頼んだ物は {want} 個）")
-                    regions += [(b, "tire") for b in tr["boxes"]]
+            wc = wheel_circles(image)
+            if need("車輪", wc):
+                numbers["wheels"] = wc["count"]
+                # 足りない車輪だけを崩れにする。多い方は、模型の絵ではサドル・枠の曲がりも円に読めて数えすぎた
+                # （Actions の自転車の絵で 5 個）。増えた車輪は、まだ測れていない崩れとして残す
+                if wc["count"] < want:
+                    flaws.append(f"車輪の数が違う（{wc['count']} 個、頼んだ物は {want} 個）")
+                    regions += [(b, "tire") for b in wc["boxes"]]
     if k == "animal":
         if tags is None:
-            unreadable.append("足の数: タグが読めません")
+            missing.append("足の数のタグ: 頼んだ物の検品の部品がありません")
         else:
             hit = [f"{t} {_tag(tags, t):.2f}" for t, least in LEG_TAGS.items() if _tag(tags, t) >= least and not _has(low, t)]
             if hit:
@@ -391,7 +404,11 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k in ("object", "animal", "vehicle"):
         n = asked_count(prompt)
         if n is not None:
-            cb = count_blobs(image)
+            if any(_has(low, w) for w in ROUND_WORDS):
+                # 丸い物は、くっついて 1 つの塊になる（Actions の林檎 6 つを塊では 2 つと読んだ）。円の数で数える
+                cb = wheel_circles(image)
+            else:
+                cb = count_blobs(image)
             if need("物の数", cb):
                 numbers["blobs"] = cb["count"]
                 if cb["count"] != n:
@@ -399,7 +416,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k == "text":
         want = asked_text(prompt)
         if want is None:
-            unreadable.append("文字: 頼んだ文字が引用符の中にありません")
+            numbers["text_asked"] = None   # 頼みに引用符の文字が無い。比べる相手が無いので測らない
         else:
             rt = ocr(image)
             if need("文字", rt):
@@ -415,7 +432,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
                 flaws.append(f"模様の繰り返しがそろわない（差 {pr['diff']}）")
     if k == "background":
         if tags is None:
-            unreadable.append("人: タグが読めません")
+            missing.append("人のタグ: 頼んだ物の検品の部品がありません")
         else:
             hit = [t for t in HAND_PEOPLE if _tag(tags, t) >= 0.4]
             if hit:
@@ -424,8 +441,8 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     flaws += ef
     numbers.update(en)
     unreadable += eu
-    return {"kind": k, "flaws": flaws, "numbers": numbers, "unreadable": unreadable, "regions": regions,
-            "readable": not unreadable}
+    return {"kind": k, "flaws": flaws, "numbers": numbers, "unreadable": unreadable, "missing_parts": missing,
+            "regions": regions, "readable": not unreadable and not missing}
 
 
 def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> dict:
@@ -435,16 +452,18 @@ def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> d
         tags = (req or {}).get("read") if (req or {}).get("readable") else None
         res = check(image, prompt, tags=tags)
         if res["kind"] == "person":
-            return {"flaws": [], "regions": [], "numbers": {}, "unreadable": []}
+            return {"flaws": [], "regions": [], "numbers": {}, "unreadable": [], "missing_parts": []}
         if res["kind"] == "unknown":
             from atelier.qc import research_check
             rc = research_check.check(image, prompt, research=research)
             res["flaws"] += rc["flaws"]
             res["unreadable"] += rc["unreadable"]
+            res["missing_parts"] += rc.get("missing_parts", [])
             res["numbers"].update({f"調べた項目 {k}": v for k, v in rc["numbers"].items()})
         return res
     except Exception as e:   # noqa: BLE001  検品の部品が落ちても描く流れを止めない。読めなかったと残す
-        return {"flaws": [], "regions": [], "numbers": {}, "unreadable": [f"題材の検品が落ちました（{type(e).__name__}）"]}
+        return {"flaws": [], "regions": [], "numbers": {}, "missing_parts": [],
+                "unreadable": [f"題材の検品が落ちました（{type(e).__name__}）"]}
 
 
 # 4 本足で立つ動物と、2 本足の動物。立つ・歩く・走るの頼みのときだけ足を数える（座る・伏せる絵は足が隠れて当たり前）
@@ -488,12 +507,15 @@ def count_legs(image) -> dict:
     x0, x1 = xs.min(), xs.max()
     hgt = y1 - y0 + 1
     least = max(2, int((x1 - x0 + 1) * 0.015))
+    # 足は地面（主役の下の端）まで届く。尾の先・垂れた毛は届かないので、下の端の 4% の行に画素のある区間だけを数える
+    # （Actions の馬の絵で、尾の先を 3 本目の足と数えていた）
+    foot = m[int(y1 - hgt * 0.04):y1 + 1, x0:x1 + 1].any(axis=0)
     counts = []
     for y in range(int(y0 + hgt * 0.80), int(y0 + hgt * 0.92)):
         row = m[y, x0:x1 + 1].astype(int)
         edges = np.diff(np.concatenate([[0], row, [0]]))
         starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
-        counts.append(int(sum((e - s) >= least for s, e in zip(starts, ends))))
+        counts.append(int(sum((e - s) >= least and foot[s:e].any() for s, e in zip(starts, ends))))
     if not counts:
         return {"readable": False, "reason": "主役が小さすぎます"}
     legs = max(set(counts), key=counts.count)
@@ -562,3 +584,45 @@ def extra_checks(image, prompt: str, k: str) -> tuple[list, dict, list]:
             if missing:
                 flaws.append("模様に頼んだ色が無い（" + "、".join(missing) + "）")
     return flaws, numbers, unreadable
+
+
+def wheel_circles(image, side: int = 192) -> dict:
+    """車輪の数。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
+    円周の 35% 以上に縁が乗る円を、重ならないように強い順に数える。phase_tools のタイヤの塊は暗い小さな塊も数え、
+    細い輪の自転車の車輪を数えられなかった（Actions の自転車の絵で 8 個）"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import phase_tools as pt
+    w, h = image.size
+    k = side / max(w, h)
+    small = image.convert("RGB").resize((max(1, int(w * k)), max(1, int(h * k))))
+    L = ndimage.gaussian_filter(pt.luminance(small), 1.0)
+    gx, gy = ndimage.sobel(L, axis=1), ndimage.sobel(L, axis=0)
+    mag = np.hypot(gx, gy)
+    ys, xs = np.nonzero(mag > max(float(np.percentile(mag, 88)), 20.0))
+    if len(xs) < 50:
+        return {"readable": False, "reason": "縁が足りません"}
+    ux, uy = gx[ys, xs] / mag[ys, xs], gy[ys, xs] / mag[ys, xs]
+    H, W = L.shape
+    found = []
+    for r in range(int(min(H, W) * 0.08), int(min(H, W) * 0.30) + 1, 2):
+        acc = np.zeros((H, W), np.float32)
+        for sgn in (1, -1):
+            cx = np.round(xs + sgn * r * ux).astype(int)
+            cy = np.round(ys + sgn * r * uy).astype(int)
+            ok = (cx >= 0) & (cx < W) & (cy >= 0) & (cy < H)
+            np.add.at(acc, (cy[ok], cx[ok]), 1)
+        acc = ndimage.uniform_filter(acc, 3) * 9
+        share = acc / (2 * np.pi * r)
+        y, x = np.unravel_index(int(np.argmax(share)), share.shape)
+        while share[y, x] >= 0.35:
+            found.append((float(share[y, x]), x, y, r))
+            share[max(0, y - r):y + r + 1, max(0, x - r):x + r + 1] = 0
+            y, x = np.unravel_index(int(np.argmax(share)), share.shape)
+    found.sort(reverse=True)
+    keep = []
+    for s_, x, y, r in found:
+        if all(np.hypot(x - kx, y - ky) > 0.9 * (r + kr) for _s, kx, ky, kr in keep):   # 車輪どうしは重ならない
+            keep.append((s_, x, y, r))
+    boxes = [[int((x - r) / k), int((y - r) / k), int((x + r) / k), int((y + r) / k)] for _s, x, y, r in keep]
+    return {"readable": True, "count": len(keep), "boxes": boxes, "shares": [round(s_, 3) for s_, _x, _y, _r in keep]}

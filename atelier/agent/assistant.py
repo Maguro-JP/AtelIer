@@ -197,9 +197,26 @@ def converse(words, turns: list[tuple[str, str]], text: str, prompt: str, state:
         new = None   # 質問には案を付けない。今と同じ案も出さない
     if new is None and act is None:
         new = draw_request(text)
+    if act is None and new is None:
+        reply = honest(reply)
     if act is not None:
         new = None   # 操作をするときは、同じ答えに描く内容の案のボタンを並べない（どちらを押すか迷わせない）
     return reply or ("（答えが空でした。言い方を変えてもう一度書いてください）" if act is None else ""), new, act
+
+
+# 操作を行った・行うと言う文。相談の答えには操作が付いていないので、この文が出たら何もしていないのに言ったことになる
+_PROMISE = re.compile(r"(変更|変え|替え|切り替え|適用|追加|削除|消|掛け|描き直|直|保存|設定|拡大|ぼか|塗り|調整|にし|作成)"
+                      r"(します|しました|ました|ておきます|ています)")
+NOT_DONE = "（この答えに書いた操作は、まだ行っていません。行うときは「水彩風にして」「元に戻して」のように頼んでください）"
+
+
+def honest(reply: str) -> str:
+    """相談の答えが、行っていない操作を「しました」「します」と書いていたら、まだ行っていないと書き足す。
+    小さい模型は、操作の行を付けずに「絵の模型をセル画に変更します」「いい感じにしました」と答え、
+    利用者には行ったように見えた（言っていることとやっていることが食い違った）"""
+    if reply and _PROMISE.search(reply) and NOT_DONE not in reply:
+        return reply.rstrip() + "\n" + NOT_DONE
+    return reply
 
 
 def answer(words, turns: list[tuple[str, str]], text: str, prompt: str) -> tuple[str, str | None]:

@@ -53,7 +53,7 @@ def run(out: Path):
             req = request_check.check(img, prompt, fetch=True)
             res = subject_check.phase_flaws(img, prompt, req)
             row = {"file": name, "kind": subject_check.kind(prompt), "prompt": prompt, "seconds": round(time.perf_counter() - t, 1),
-                   "flaws": res["flaws"], "unreadable": res["unreadable"], "numbers": res["numbers"],
+                   "flaws": res["flaws"], "unreadable": res["unreadable"], "missing_parts": res.get("missing_parts", []), "numbers": res["numbers"],
                    "missing": req.get("missing", []), "tags_readable": req.get("readable")}
             rows.append(row)
             print("SUBJECT", json.dumps(row, ensure_ascii=False), flush=True)

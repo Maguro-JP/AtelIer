@@ -84,6 +84,7 @@
 | `redpen.py` | `paint/redpen.py` |
 | `timelapse.py` | `paint/timelapse.py` |
 | （AtelIer で足した） | `paint/brush_reveal.py`（AI の絵を筆で描き込んで見せる） |
+| （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
 | `brushpreview.py` | `panels/brush_preview.py` |
@@ -185,6 +186,7 @@
 | `scheduler.py` | `agent/scheduler.py` |
 | `intent.py` | `agent/intent.py` |
 | `voice.py` | `agent/voice.py` |
+| （AtelIer で足した） | `agent/chat_ops.py`（チャットの一言を決まった形の操作に読む） |
 | `adherebench.py` | `bench/adherence_bench.py` |
 | `autoselbench.py` | `bench/auto_select_bench.py` |
 | `bench_finish.py` | `bench/finish_bench.py` |

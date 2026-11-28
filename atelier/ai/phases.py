@@ -1062,6 +1062,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": _people(req) + _missing(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else []),
                 "numbers": wt, "readable": bool(req.get("readable"))}
 
+    told_missing: set = set()
+
+    def _subject_unreadable(sc) -> bool:
+        """題材の検品で、絵から読めなかった物を工程の読めなかった検品（checks.failures）に理由つきで足す。
+        工程はそれを崩れとして直して確かめ直す（読めない絵は崩れとして扱う）。
+        部品が無くて読めていない検品は絵の崩れではないので、工程を止めず、利用者に 1 度だけ知らせる"""
+        for r in sc.get("missing_parts", []):
+            if r not in told_missing:
+                told_missing.add(r)
+                say(f"この検品は部品が無くて読めていません（{r}）")
+        got = [("subject", f"絵から読めません（{r}）") for r in sc.get("unreadable", [])]
+        checks.failures.extend(got)
+        return bool(got)
+
     def m_atari(img):
         # アタリの確かめは、旧「アタリ」「体の形」「顔・手・足の下描き」「服・髪・持ち物」を 1 つにした物。
         # 頼んだ物があるかの確かめ（request）は 1 回だけ呼び、結果を使い回す
@@ -1086,6 +1100,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws += sc["flaws"]
             regions += sc.get("regions", [])
             numbers.update(sc["numbers"])
+            sc_unread = _subject_unreadable(sc)
+        else:
+            sc_unread = False
         det = pt.detached(img)
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
@@ -1099,7 +1116,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append("画面の重さが片寄っている")
             return {"flaws": flaws, "regions": regions, "numbers": numbers,
                     "missing": list(req.get("missing", [])) if req.get("readable") else [],
-                    "tilt": tilt_h, "readable": bool(req.get("readable"))}
+                    "tilt": tilt_h, "readable": bool(req.get("readable")) and not sc_unread}
         # 顔・目・足がある物（人・動物・人型ロボット・架空の生き物）は、重心と顔・目・足を見る
         pc = checks.points(img)
         pts = dict(pc.get("points") or {}) if pc.get("readable") else {}
@@ -1145,7 +1162,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers.update({"balance": bal.get("balance"), "eye_tilt": tilt, "bad": len(res.get("bad", []))})
         return {"flaws": flaws, "regions": regions, "numbers": numbers, "show": show,
                 "missing": list(req.get("missing", [])) if req.get("readable") else [],
-                "note": note, "tilt": tilt_h, "readable": readable}
+                "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
 
     def m_lines(img):
         m = pt.lines(img)
@@ -1350,8 +1367,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws += sc["flaws"]
             regions += sc.get("regions", [])
             numbers.update(sc["numbers"])
-            # 全画面の風景・物は紙の縁が無く、縮めて見るが読めない。ゴミ・タイヤ・対称・遠近の検品が回っていれば、仕上げは読める
-            return {"flaws": flaws, "regions": regions, "numbers": numbers, "readable": True}
+            # 全画面の風景・物は紙の縁が無く、縮めて見るが読めない。ゴミ・タイヤ・対称・遠近の検品が回っていれば、仕上げは読める。
+            # 題材の検品が絵から読めない・部品が無いときだけ読めないにする（理由は checks.failures に入り、工程が扱いを分ける）
+            return {"flaws": flaws, "regions": regions, "numbers": numbers, "readable": not _subject_unreadable(sc)}
         res = checks.hands(img, st["prompt"])
         body = checks.body(img, st["prompt"]) if _is_person() else {"readable": True, "bad": []}
         pz = checks.pose(img) if _is_person() else {"readable": True, "bad": []}   # 仕上げの項目にある骨組みの比も、実際に測る（測らずに通さない）

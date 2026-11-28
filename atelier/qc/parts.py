@@ -20,6 +20,7 @@ class Part:
     license: str
     repo: str = ""       # Hugging Face の模型（置き場は HUB）
     files: tuple = field(default_factory=tuple)   # 取るファイルの型（allow_patterns）
+    pip: str = ""        # pip で入れる部品（模型でなく Python の部品）。入れる名前と読む名前が同じ物だけ
 
 
 # 名前は読む側の定数と同じにする（tests/test_qcparts.py が読む側と比べる）
@@ -35,6 +36,9 @@ PARTS = [
     Part("pose", "体の点", 344, "Apache-2.0", POSE, ("*.json", "*.safetensors")),
     Part("hands", "手", 8, "Apache-2.0"),
     Part("feet", "足", 134, "Apache-2.0"),
+    # 文字とロゴの絵で、頼んだ文字が読めるかを見る（atelier/qc/subject_check.py）。描く部品と一緒に入れるが、
+    # 前に描く部品を入れた人には入っていないので、ここで足りない部品として入れ直す
+    Part("ocr", "文字の読み", 60, "Apache-2.0", pip="rapidocr_onnxruntime"),
 ]
 
 
@@ -56,6 +60,11 @@ def _hf_ready(p: Part) -> bool:
 def ready(p: Part) -> bool:
     """置き場にそろっているか。部品（huggingface_hub など）がまだ入っていないときも、そろっていない扱いにする"""
     try:
+        if p.pip:
+            import importlib
+            import importlib.util
+            importlib.invalidate_caches()   # 入れた直後の部品も見つける
+            return importlib.util.find_spec(p.pip) is not None
         if p.repo:
             return _hf_ready(p)
         from atelier.qc import hand_check as handcheck
@@ -71,6 +80,16 @@ def missing() -> list[Part]:
 
 
 def _fetch(p: Part):
+    if p.pip:
+        from atelier.files.paths import HOME
+        from atelier.models.first_setup import run_pip
+        lib = HOME / "gen" / "lib"   # 描く部品と同じ置き場（first_setup.install_engine）
+        lib.mkdir(parents=True, exist_ok=True)
+        run_pip(["install", "-q", "--disable-pip-version-check", "--no-cache-dir", "--target", str(lib), p.pip])
+        import sys
+        if str(lib) not in sys.path:
+            sys.path.append(str(lib))
+        return
     if p.repo:
         import huggingface_hub.constants as c
         from huggingface_hub import snapshot_download
@@ -89,9 +108,10 @@ def _fetch(p: Part):
         handcheck.ensure_feet_model(fetch=True)
 
 
-def fetch(say=lambda msg, pct: None, fetcher=None) -> list[str]:
-    """無い部品を取る。取れなかった部品の名前を返す（途中で 1 つ落ちても、残りは取る）。fetcher は試験で取り方を差し替える"""
-    lack = missing()
+def fetch(say=lambda msg, pct: None, fetcher=None, only=None) -> list[str]:
+    """無い部品を取る。取れなかった部品の名前を返す（途中で 1 つ落ちても、残りは取る）。fetcher は試験で取り方を差し替える。
+    only は取る部品の key の組（起動のときに pip の部品だけを入れ直すのに使う）"""
+    lack = [p for p in missing() if only is None or p.key in only]
     failed = []
     for i, p in enumerate(lack, 1):
         say(f"検品の部品（{p.name}、約 {p.mb}MB）を取っています（{i}/{len(lack)}）", -1)
@@ -109,3 +129,8 @@ def failed_line(failed: list[str]) -> str:
     if not failed:
         return ""
     return f"検品の部品（{'、'.join(failed)}）を取れませんでした。AI のメニューの「検品の部品を取り直す」から取り直せます"
+
+
+def pip_missing() -> list[Part]:
+    """足りない pip の部品。前に描く部品を入れた人に、後から足した部品が入っていないときに起動で入れ直す"""
+    return [p for p in PARTS if p.pip and not ready(p)]
