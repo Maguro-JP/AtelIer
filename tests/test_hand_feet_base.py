@@ -69,15 +69,26 @@ class HandColorTest(unittest.TestCase):
 
 
 class FaceIsNotAHandTest(unittest.TestCase):
-    def test_hand_box_on_the_face_is_dropped(self):
-        from atelier.qc import hand_check as handcheck
-        out = {"hands": [{"box": [10, 10, 30, 30]}, {"box": [100, 100, 130, 130]}],
-               "faces": [{"box": [5, 5, 40, 40]}],
-               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）", "手 2: 指が多い（親指の外に 5 本。4 本のはず）"]}
-        got = handcheck._drop_face_hands(out)
-        self.assertEqual([h["box"] for h in got["hands"]], [[100, 100, 130, 130]])
-        self.assertEqual(got["bad"], ["手 2: 指が多い（親指の外に 5 本。4 本のはず）"])   # 本物の手の崩れは残す
+    """顔そのものを手と読んだ枠だけを外し、顔の前に出した手は残す"""
 
+    KP = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24)}
+
+    def test_face_read_as_a_hand_is_dropped(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [10, 10, 34, 34], "unreadable": True, "seen": True}, {"box": [100, 100, 130, 130], "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）", "手 2: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_face_hands(out, kp=self.KP)
+        self.assertEqual([h["box"] for h in got["hands"]], [[100, 100, 130, 130]])
+        self.assertEqual(got["bad"], ["手 2: 指が多い（親指の外に 5 本。4 本のはず）"])
+
+    def test_hand_in_front_of_the_face_is_kept(self):
+        """ピース・頬に手: 顔の前に出した手は、手の形として読めるので、崩れごと残す"""
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [10, 10, 34, 34], "seen": True, "bad": ["指が多い（親指の外に 5 本。4 本のはず）"]}],
+               "bad": ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_face_hands(out, kp=self.KP)
+        self.assertEqual(len(got["hands"]), 1)
+        self.assertEqual(got["bad"], ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"])
 
 if __name__ == "__main__":
     unittest.main()
