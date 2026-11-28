@@ -41,6 +41,12 @@ RULES = [
     ("セル画風に変えて", Op("finish", "style_cel")),
     ("色を青にして", Op("color", "青")),
     ("猫耳の少女を描いて", Op("draw", "猫耳の少女")),
+    ("全体的に暗めにして", Op("adjust", "dark")),
+    ("色味を落ち着かせて", Op("adjust", "mute")),
+    ("漫画っぽくして", Op("finish", "style_manga")),
+    ("背景をもっとぼかして", Op("blur_bg")),
+    ("色を緑に", Op("color", "緑")),
+    ("画風を水彩にして", Op("command", "style_水彩")),   # 次に描く画風の設定（今の絵の加工ではない）
 ]
 
 
@@ -80,6 +86,11 @@ class ModelAnswerTest(unittest.TestCase):
         self.assertEqual(chat_ops.resolve("元に戻して", None), Op("command", "undo"))
         self.assertEqual(chat_ops.resolve("色を少し暖かく", Op("chat", "", "model")), Op("adjust", "warm"))
         self.assertEqual(chat_ops.resolve("右手を下げて", Op("draw", "右手を下げて", "model")).kind, "fix")
+
+    def test_unanchored_model_answer_dropped(self):
+        """頼みの言葉に手がかりの無い操作は、模型が選んでも行わない（「いい感じにして」にアニメの塗りを掛けた）"""
+        self.assertEqual(chat_ops.resolve("いい感じにして", Op("finish", "style_anime", "model")).kind, "unknown")
+        self.assertEqual(chat_ops.resolve("水彩っぽくして", Op("finish", "style_watercolor", "model")), Op("finish", "style_watercolor"))
 
     def test_model_answer_used(self):
         class Words:

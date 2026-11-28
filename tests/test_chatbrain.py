@@ -84,7 +84,8 @@ class ConverseTest(Flow):
         self.w.chat_send("今日は何を描こうかな")
         self.pump(lambda: not self.w.asking)
         b = self.w.chat.bubbles()[-1]
-        self.assertEqual(b.text, assistant.NO_MODEL)
+        self.assertIn("分かりませんでした", b.text)   # 何が分からなかったかを 1 行で返し、模型の取り方をボタンで添える
+        self.assertNotEqual(b.text, assistant.NO_MODEL)
         btn = b.buttons.itemAt(0).widget()
         self.assertEqual(btn.text(), "言葉の模型を取る")
         self.assertIn("模型の管理", btn.toolTip())

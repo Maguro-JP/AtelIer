@@ -56,12 +56,12 @@ _POLITE = r"(?:ください|下さい|ちょうだい|くれ|ね|よ)?[。！!\s
 _ADJ_AMOUNT = re.compile(r"(少し|ちょっと|やや|軽く|もう少し|もっと|すごく|かなり|とても)")
 
 _ADJUST_RULES = [
-    ("warm", r"(暖か|温か|あたたか|暖色|赤みを?足|黄みを?足|warm)"),
-    ("cool", r"(冷た|つめた|涼し|寒色|青みを?足|cool)"),
-    ("bright", r"(明るく|明るさを?上|あかるく|brighter|lighten)"),
-    ("dark", r"(暗く|明るさを?下|くらく|darker|darken)"),
+    ("warm", r"(暖か|温か|あたたか|あったか|ぬくも|暖色|赤みを?足|黄みを?足|warm)"),
+    ("cool", r"(冷た|つめた|涼し|ひんやり|寒色|青みを?足|cool)"),
+    ("bright", r"(明るく|明るい感じ|明るめ|明るさを?上|あかるく|brighter|lighten)"),
+    ("dark", r"(暗く|暗い感じ|暗め|明るさを?下|くらく|darker|darken)"),
     ("vivid", r"(鮮やか|あざやか|彩度を?上|色を?濃く|vivid)"),
-    ("mute", r"(彩度を?下|色を?薄く|落ち着いた色|くすませ)"),
+    ("mute", r"(彩度を?下|色を?薄く|落ち着いた色|落ち着かせ|落ち着いた感じ|くすませ)"),
     ("contrast", r"(コントラストを?(上|強|つけ)|くっきり|メリハリ)"),
     ("soft", r"(コントラストを?(下|弱)|柔らかく|やわらかく)"),
 ]
@@ -166,13 +166,13 @@ def by_rules(text: str) -> Op | None:
             if kind in ("warm", "cool") and not re.search(r"(色|絵|全体|雰囲気|トーン|少し|ちょっと|もっと|暖か|冷た|^)", body):
                 continue
             return Op("adjust", kind)
-    if re.search(r"背景を?(ぼか|ボカ|ぼやけ)", body):
+    if re.search(r"背景を?.{0,4}(ぼか|ボカ|ぼやけ)", body):
         return Op("blur_bg")
     # 画風の加工: 「水彩風にして」「セル画に変えて」。「画風を水彩に」は次に描く画風の設定なので commands に任せる
     if not re.search(r"^画風|の画風", body):   # 「セル画風に」の「画風」は設定の頼みではない
-        m = re.search(rf"({_STYLE_RE})(風|画風|画|調|タッチ)?\s*(に|へ)\s*(して|変え|替え|する|仕上げ)", body)
+        m = re.search(rf"({_STYLE_RE})(風|画風|画|調|タッチ|っぽく|らしく)\s*(して|変え|替え|する|仕上げ|$)|({_STYLE_RE})(風|画風|画|調|タッチ)?\s*(に|へ)\s*(して|変え|替え|する|仕上げ)", body)
         if m:
-            return Op("finish", _STYLE_NAMES[m.group(1)])
+            return Op("finish", _STYLE_NAMES[m.group(1) or m.group(4)])
     for name, pat in _FINISH_PHRASES:
         if re.search(pat, body):
             return Op("finish", name)
@@ -180,7 +180,7 @@ def by_rules(text: str) -> Op | None:
         if re.search(pat, body, re.I):
             return Op("command", name)
     # 色・太さ
-    if re.search(r"(色|カラー)を?.{0,6}(に|へ)(して|変え|替え)", body) or re.search(r"^(" + "|".join(commands.COLOR_WORDS) + r")(色)?(に|へ)(して|変え)", body):
+    if re.search(r"(色|カラー)を?.{0,6}(に|へ)(して|変え|替え|$)", body) or re.search(r"^(" + "|".join(commands.COLOR_WORDS) + r")(色)?(に|へ)(して|変え)", body):
         arg = next((k for k in sorted(commands.COLOR_WORDS, key=len, reverse=True) if k in body), "")
         h = re.search(r"#[0-9a-fA-F]{6}", body)
         arg = h.group() if h else arg
@@ -273,11 +273,40 @@ def by_model(text: str, words) -> Op | None:
     return parse_reply(out)
 
 
+def _grams(s: str) -> set[str]:
+    """漢字かカタカナを含む 2 文字の並び（「いい」「して」のような、どの頼みにも出る並びを除く）"""
+    s = re.sub(r"（.*?）|[、。\s]", "", s or "")
+    return {s[i:i + 2] for i in range(len(s) - 1) if re.search(r"[\u4e00-\u9fff\u30a0-\u30ff]", s[i:i + 2])}
+
+
+def anchored(op: Op, text: str) -> bool:
+    """模型の選んだ操作が、頼みの言葉に手がかりを持つか。持たない操作は模型の思い込みとして使わない。
+    「いい感じにして」「髪をもっと可愛くしたい」に、模型は頼まれていない「アニメの塗り」を選んで掛けた"""
+    from atelier.agent import commands
+    t = text or ""
+    if op.kind == "finish":
+        label = _effects().get(op.arg, "")
+        return bool(_grams(label) & _grams(t)) or any(k in t for k, v in _STYLE_NAMES.items() if v == op.arg)
+    if op.kind == "command":
+        c = commands.BY_NAME.get(op.arg)
+        if c is None:
+            return False
+        return any(w in t for w in c.words) or bool(_grams(re.sub(r"(しました|にしました|します|ました)$", "", c.say)) & _grams(t)) \
+            or any(n == op.arg and re.search(pat, t, re.I) for n, pat in _COMMAND_RULES)
+    if op.kind == "adjust":
+        return any(re.search(pat, t, re.I) for _k, pat in _ADJUST_RULES)
+    if op.kind == "blur_bg":
+        return bool(re.search(r"(ぼか|ボカ|ぼやけ|ブラー)", t))
+    return True
+
+
 def resolve(text: str, model_op: Op | None) -> Op:
     """模型の答えと言葉の決まりから、行う Op を 1 つに決める。
     模型の答えは形を確かめてから使う。模型が「分からない」「相談」と答えても、言葉の決まりで操作と読めたら操作をする
     （頼まれた操作をしないで終わらせない）。模型が調整・加工を描く頼みや直しと読み違えたときも、決まりで読めた方を使う"""
     rule = by_rules(text)
+    if model_op is not None and not anchored(model_op, text):
+        model_op = None
     if model_op is None or model_op.kind in ("unknown",):
         return rule or Op("unknown", text)
     if rule is not None and model_op.kind in ("chat", "draw", "fix") and rule.kind not in ("chat", "draw", "fix"):

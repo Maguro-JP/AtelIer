@@ -181,19 +181,20 @@ class ChatMixin:
         self.asking = True
         self.chat.set_busy(True)
 
-        def decided(op):
+        def decided(raw):
             # 決まった形（chat_ops.Op）にした操作を行う。描く・相談は今までの道（picked）に任せる
-            op = chat_ops.resolve(text, None if isinstance(op, BaseException) else op)
-            if op.kind in ("draw", "chat"):
-                picked(None)
+            raw = None if isinstance(raw, BaseException) else raw
+            op = chat_ops.resolve(text, raw)
+            talks = getattr(words, "ready", lambda: False)() and any(hasattr(words, k) for k in ("ask", "chat", "stream"))
+            if op.kind == "fix" and not self.canvas.layers and talks:
+                op = chat_ops.Op("chat", text)   # 直す絵が無いときの「髪を長くして」は、描く内容の相談として答えさせる
+            if op.kind in ("draw", "chat") or (op.kind == "unknown" and raw is None and talks):
+                picked(None)   # 模型が決まった形で答えられなかった（形に合わない・聞けない）頼みは、相談として答えさせる
                 return
             self.asking = False
             self.chat.set_busy(False)
-            if op.kind == "unknown" and getattr(words, "ready", lambda: False)() and hasattr(words, "chat"):
-                self.asking = True   # 言葉の模型があれば、分からない頼みは相談として答えさせる（答えに操作があれば 1 行で見せて行う）
-                self.chat.set_busy(True)
-                picked(None)
-                return
+            # 模型が「分からない」と答えた・頼みに手がかりの無い操作を選んだ頼みは、相談として答えさせない。答えさせると、
+            # 何もしていないのに「いい感じにしました」「模型をセル画に変更します」と答えた。何が分からなかったかを 1 行で返す
             self.run_chat_op(op, text)
 
         def picked(p):
@@ -277,6 +278,13 @@ class ChatMixin:
         line = chat_ops.describe(op)
         if op.kind == "unknown":
             line = chat_ops.not_understood(text)
+        elif op.kind == "command" and op.arg == "color":
+            # 色の名前の無い「色を変えて」で、何も変えずに「色を変えました」と答えていた
+            name = next((k for k in sorted(commands.COLOR_WORDS, key=len, reverse=True) if k in text), "")
+            if not name or not commands._color(self, name):
+                line = "どの色にするかが分かりませんでした。例: 色を青にして／色を #ff8800 にして"
+            else:
+                line = f"色を{name}にしました"
         elif op.kind == "command":
             c = commands.BY_NAME[op.arg]
             if op.arg in ("upscale", "transparent", "lineart", "pixel", "chibi"):
@@ -324,8 +332,13 @@ class ChatMixin:
         elif op.kind == "blur_bg":
             line = self.blur_background() or line
         if line:
-            self.chat.add("ai", line)
+            b = self.chat.add("ai", line)
             self.statusBar().showMessage(line, 8000)
+            words = getattr(getattr(self, "studio", None), "words", None)
+            if op.kind == "unknown" and not getattr(words, "ready", lambda: False)() and b is not None:
+                from atelier.agent import assistant   # 言葉の模型が無ければ、取り方をボタンで添える（相談にも答えられるようになる）
+                b.add_button("言葉の模型を取る", assistant.NO_MODEL_HOW, self.manage_models)
+                self.chat._fit(b)
         self.feature_tour("ai_commands")
         return line
 
