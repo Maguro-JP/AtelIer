@@ -109,6 +109,43 @@ class EraseNoteTest(unittest.TestCase):
         self.assertTrue(notes, "直しの記録に残っていない")
 
 
+class LineStageHandCheckTest(unittest.TestCase):
+    """線の絵（ラフ・アタリ）では手・足の指を読めない（検証 46162261285: ラフで手 2 つとも読めない、線画で手の色の崩れ 4 件）。
+    アタリが土台と同じ構図の間は、土台の色の絵で指を測る。靴を履いているかのタグも渡す（渡さないと靴の先を指と数えた）"""
+
+    def test_atari_fingers_are_measured_on_the_color_base_with_tags(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from atelier.ai import phases
+        from tests import test_phases as tp
+        C = tp.hand_only_checks(bad_times=0)
+        calls = []
+        base_seen = []
+
+        class P(tp.Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                if not base_seen:
+                    base_seen.append(im)
+                return im
+
+        def hands(image, prompt, tags=None):
+            calls.append((image, tags))
+            return dict(tp.CLEAN_HAND)
+
+        def request(image, prompt):
+            return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {"loafers": 0.9}}
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(C, "hands", staticmethod(hands)), mock.patch.object(C, "request", staticmethod(request)):
+            phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+        self.assertTrue(calls)
+        self.assertTrue(all(t == {"loafers": 0.9} for _im, t in calls), [t for _im, t in calls])
+        # 土台の計測と、アタリの確かめの両方で、土台の色の絵が渡っている（線の絵を手の模型に渡していない）
+        base = base_seen[0]
+        same = [im for im, _t in calls if np.array_equal(np.asarray(im.convert("RGB")), np.asarray(base.convert("RGB")))]
+        self.assertGreaterEqual(len(same), 2, len(calls))
+
+
 class MoveMendsTest(unittest.TestCase):
     def test_lean_rotates_the_body_over_the_feet(self):
         im = Image.new("RGB", (64, 96), "white")
