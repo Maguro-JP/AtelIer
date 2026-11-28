@@ -1967,6 +1967,7 @@ def _strokes(line):
     return strokes
 
 
+ERASER_LINE_MOST = 3.0   # 消しゴムでなぞる線の太さの上限（芯から縁までの画素。これより太い暗い塊は線ではなく面。私の推測）
 ERASER_SPACING = 0.1   # 消しゴムの点の間隔（太さに対する割合。paint.brush の Brush の既定と同じ）
 
 
@@ -2058,6 +2059,12 @@ def stroke_erase(image, mask, dark=None, way=None):
     lum = luminance(im)
     if dark is None:
         dark = m & (lum < min(200.0, float(np.median(lum)) - 40.0))
+        # 消すのは線だけ。太い暗い面（髪・黒い服・瞳）は線ではないので消さない。色の絵で暗い所を全部消すと、
+        # 髪と目が消えて白い形だけが残った（run 46162261285 の頭の直し）
+        lab, n = ndimage.label(dark)
+        if n:
+            thick = ndimage.maximum(ndimage.distance_transform_edt(dark), lab, index=np.arange(1, n + 1))
+            dark = np.isin(lab, 1 + np.nonzero(np.asarray(thick) <= ERASER_LINE_MOST)[0])
     else:
         dark = dark & m
     if not dark.any():
