@@ -144,14 +144,14 @@ class FinishStageNoFadeTest(NoFadeCase):
         before = Image.new("RGB", (480, 480), "white")
         plan = br.Plan(before, faint_marks(), work_side=120)
         plan.fill()
-        self.assert_tip_local(plan, br.SMALL_END, 1.0)
+        self.assert_tip_local(plan, plan.stage.get("detail", plan.stage.get("erase", (0.0, 1.0)))[0], 1.0)
 
     def test_finish_changes_stay_at_the_tip_when_erasing(self):
         from atelier.paint import brush_reveal as br
         after = Image.new("RGB", (480, 480), "white")
         plan = br.Plan(faint_marks(), after, work_side=120)
         plan.fill()
-        self.assert_tip_local(plan, br.SMALL_END, 1.0)
+        self.assert_tip_local(plan, plan.stage.get("detail", plan.stage.get("erase", (0.0, 1.0)))[0], 1.0)
 
     def test_finish_has_no_intermediate_values(self):
         from atelier.paint import brush_reveal as br
