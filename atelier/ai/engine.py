@@ -1650,13 +1650,16 @@ class Painter:
         if self._inpaint is None:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
+        self.last_erase_note = None
         if clean:
             # 消してから描く。囲みを面で塗りつぶさず、囲みの中の線を消しゴムでなぞって消す（利用者の決まり。
-            # 面で消すと線でない色や形まで消えて物が変わった）。消しゴムが使えないときだけ、面で消す
+            # 面で消すと線でない色や形まで消えて物が変わった）。消しゴムで消せないときは面で消すが、黙らずに
+            # 訳を last_erase_note に残す（呼んだ側が進み具合と記録に出す）
             try:
                 from atelier.ai import phase_tools
                 image, _n, _px = phase_tools.stroke_erase(image, mask)
-            except Exception:   # noqa: BLE001
+            except Exception as e:   # noqa: BLE001
+                self.last_erase_note = f"消しゴムで消せなかったので、囲みを面で消してから描きました（{type(e).__name__}: {e}）"
                 image = erase(image, mask)
         # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
         # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、

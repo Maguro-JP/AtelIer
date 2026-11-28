@@ -13,8 +13,8 @@ from atelier.ai import phase_tools as pt  # noqa: E402
 
 
 def _app():
-    from PySide6.QtGui import QGuiApplication
-    return QGuiApplication.instance() or QGuiApplication(sys.argv)
+    from PySide6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication(sys.argv)
 
 
 class StrokeEraserTest(unittest.TestCase):
@@ -31,20 +31,48 @@ class StrokeEraserTest(unittest.TestCase):
         return im, mk
 
     def test_eraser_tool_is_used_along_the_line(self):
-        """アプリの消しゴム（brush.stamp の erase）が、線に沿ったストロークで呼ばれている"""
+        """アプリの消しゴムの点（paint.brush の Dabs）が使われ、線に沿ったストローク 1 本で消える"""
         from atelier.paint import brush
         im, mk = self._picture()
         calls = []
-        real = brush.stamp
+        real = brush.Dabs.get
 
-        def spy(*a, **k):
-            calls.append(k.get("erase"))
-            return real(*a, **k)
-        with mock.patch.object(brush, "stamp", spy):
-            out, strokes, px = pt.stroke_erase(im, mk)
+        def spy(self_, *a, **k):
+            calls.append(a[0])
+            return real(self_, *a, **k)
+        with mock.patch.object(brush.Dabs, "get", spy):
+            out, strokes, px = pt.stroke_erase(im, mk, way="qt")
         self.assertEqual(strokes, 1)
-        self.assertTrue(calls and all(calls), "消しゴムの道具が使われていない")
+        self.assertTrue(calls, "アプリの消しゴムの点が使われていない")
         self.assertGreater(px, 0)
+
+    def test_table_tips_are_the_app_eraser(self):
+        """表に保存した点の形は、アプリの消しゴムの点と 1 画素も違わない"""
+        for d in range(1, pt.ERASER_TIP_MOST + 1):
+            self.assertTrue(np.array_equal(pt._qt_tip(d), pt._table_tip(d)), d)
+
+    def test_both_ways_erase_the_same_pixels(self):
+        """Qt の道と表の道（Qt の無い機械）で、同じ画素を消す"""
+        rng = np.random.default_rng(3)
+        for _ in range(10):
+            im = Image.new("RGB", (120, 160), "white")
+            d = ImageDraw.Draw(im)
+            for _k in range(4):
+                d.line([tuple(int(v) for v in rng.integers(0, 120, 2)), tuple(int(v) for v in rng.integers(0, 160, 2))],
+                       fill=0, width=int(rng.integers(1, 9)))
+            mk = Image.new("L", im.size, 255)
+            a = pt.stroke_erase(im, mk, way="qt")
+            b = pt.stroke_erase(im, mk, way="numpy")
+            self.assertEqual(a[1:], b[1:])
+            self.assertTrue(np.array_equal(np.asarray(a[0]), np.asarray(b[0])))
+
+    def test_without_qt_the_table_way_is_used(self):
+        """Qt の絵が作れない機械でも、黙って面で消さずに、同じ点の形で消しゴムを掛ける"""
+        im, mk = self._picture()
+        want = pt.stroke_erase(im, mk, way="qt")
+        with mock.patch.object(pt, "_qt_tip", side_effect=ImportError("libEGL.so.1")):
+            got = pt.stroke_erase(im, mk)
+        self.assertTrue(np.array_equal(np.asarray(want[0]), np.asarray(got[0])))
 
     def test_eraser_removes_only_the_line_and_nothing_outside(self):
         """消しゴムは効いて線が消え、囲みの外も、線から離れた紙も 1 画素も変わらない（面で塗りつぶさない）"""
@@ -57,6 +85,28 @@ class StrokeEraserTest(unittest.TestCase):
         self.assertEqual(int((np.asarray(out.convert("L"))[35:56, 5:26] < 100).sum()), 0, "線が消えていない")
         self.assertLess(int(changed.sum()), int(inside.sum()) // 4, "囲みを丸ごと塗りつぶしている")
         self.assertLess(np.asarray(out.convert("L"))[50, 32], 100, "残す線まで消えた")
+
+
+class EraseNoteTest(unittest.TestCase):
+    """消しゴムで消せずに面で消したときは、黙らずに進み具合と直しの記録に出す"""
+
+    def test_note_is_said_and_recorded(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from atelier.ai import phases
+        from tests import test_phases as tp
+
+        class P(tp.Painter):
+            def redraw(self, prompt, seed, image, mask, **kw):
+                self.last_erase_note = "消しゴムで消せなかったので、囲みを面で消してから描きました（試験）" if kw.get("clean") else None
+                return image.copy()
+        said = []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=tp.hand_only_checks(bad_times=1),
+                              say=said.append)
+        self.assertTrue(any("消しゴムで消せなかった" in m for m in said), said[-10:])
+        notes = [m.get("erase_note") for r in got["history"] for m in r.get("mends", []) if m.get("erase_note")]
+        self.assertTrue(notes, "直しの記録に残っていない")
 
 
 class MoveMendsTest(unittest.TestCase):

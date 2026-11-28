@@ -2235,6 +2235,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                          max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
                                 finally:
                                     unsteps(s0)
+                                erase_note = getattr(painter, "last_erase_note", None) if clean else None
+                                if isinstance(erase_note, str) and erase_note:
+                                    say(erase_note)   # 黙って面で消した形に戻さない。進み具合に出し、直しの記録にも残す
+                                    s["erase_note"] = erase_note
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
                                 tried = _inside(raw, cur, m)
@@ -2271,7 +2275,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     "strength": strength, "found": list(s.get("flaws", [])), "diff": dd["mean"], "outside": dd["outside"],
                                     "inside": dd["inside"], "words": [words], "readable": True, "image": None, "changed": s["changed"],
                                     "visit": visits[i], **({"pen": True} if how.get("mask") == "pen" else {}),
-                                    **({"full": True} if full else {})}
+                                    **({"full": True} if full else {}),
+                                    **({"erase_note": s["erase_note"]} if s.get("erase_note") else {})}
                             row["mends"].append(mrow)
                             if s["changed"]:
                                 fixes += 1

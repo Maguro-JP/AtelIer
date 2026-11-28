@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 BG_DIFF = 30          # 四隅の色からこれだけ離れた画素を人物（紙でない所）とする（0〜255 の RGB の距離）
 BALANCE_MOST = 0.6    # 重心が足の幅の中心から、足の幅のこの割合より外れたら「立てない」とする
 HEADS = (2.0, 9.5)    # 等身の範囲。外れたら体の比が崩れている
@@ -1992,53 +1994,61 @@ def _eraser_dabs(path, size, spacing=ERASER_SPACING):
     return out, d
 
 
-def _rub_numpy(h, w, strokes, sizes):
-    """消しゴムの点を numpy で押す道（Qt が無い機械でも同じ所を消す）。点は直径 d の円で、
-    Qt の点の絵（d+2 の四角の真ん中の円、縁はなめらか）の濃さが半分を超える画素と同じ所にする"""
+ERASER_TIPS = Path(__file__).with_name("eraser_tips.npz")   # アプリの消しゴムの点の形（直径ごとの濃さ）。Qt が無い機械で使う
+ERASER_TIP_MOST = 96   # 表に持つ直径の上限（線の太さ 47 画素まで）
+
+
+def _qt_tip(d):
+    """アプリの消しゴムの点の形（paint.brush の Dabs が作る点の絵の濃さ、0〜255）"""
+    import numpy as np
+    from PySide6.QtGui import QColor
+    from atelier.paint.brush import Dabs
+    img = Dabs().get(d, 1.0, QColor(0, 0, 0), 1.0, 0.0)
+    a = np.frombuffer(img.constBits(), np.uint8, count=img.sizeInBytes()).reshape(img.height(), img.bytesPerLine())
+    return a[:, : img.width() * 4].reshape(img.height(), img.width(), 4)[..., 3].copy()
+
+
+_TABLE = {}
+
+
+def _table_tip(d):
+    """表に保存した、アプリの消しゴムの点の形。表に無い直径なら None"""
+    import numpy as np
+    if not _TABLE and ERASER_TIPS.exists():
+        with np.load(ERASER_TIPS) as z:
+            _TABLE.update({int(k[1:]): z[k] for k in z.files})
+    return _TABLE.get(d)
+
+
+def _rub(h, w, strokes, sizes, tip):
+    """消しゴムの点を、ストロークに沿って押す。合成はアプリの消しゴム（DestinationOut）と同じく、
+    残る濃さに (255 - 点の濃さ) を 8 ビットで掛ける。tip(d) は直径 d の点の形。返すのは消えた所（濃さが半分を切った所）"""
     import math
     import numpy as np
-    rubbed = np.zeros((h, w), bool)
+    keep = np.full((h, w), 255, np.int64)
+    tips = {}
     for path, size in zip(strokes, sizes):
         dabs, d = _eraser_dabs(path, size)
-        r = d / 2
+        fp = tips.get(d)
+        if fp is None:
+            fp = tips[d] = tip(d).astype(np.int64)
         for left, top in dabs:
-            ox, oy = int(math.floor(left + 0.5)), int(math.floor(top + 0.5))   # Qt は点の絵の左上を整数に丸めて置く
-            cx, cy = ox + r + 1, oy + r + 1
-            x0, x1 = max(0, int(cx - r - 1)), min(w, int(cx + r + 2))
-            y0, y1 = max(0, int(cy - r - 1)), min(h, int(cy + r + 2))
-            if x0 >= x1 or y0 >= y1:
+            ox, oy = int(math.floor(left + 0.5)), int(math.floor(top + 0.5))
+            sy, sx = max(0, -oy), max(0, -ox)
+            y0, x0, y1, x1 = max(0, oy), max(0, ox), min(h, oy + d + 2), min(w, ox + d + 2)
+            if y0 >= y1 or x0 >= x1:
                 continue
-            yy, xx = np.mgrid[y0:y1, x0:x1]
-            rubbed[y0:y1, x0:x1] |= (xx + 0.5 - cx) ** 2 + (yy + 0.5 - cy) ** 2 < r * r
-    return rubbed
-
-
-def _rub_qt(h, w, strokes, sizes):
-    """消しゴムの点を、アプリの消しゴム（paint.brush.stamp の erase）で押す道"""
-    import numpy as np
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QColor, QImage
-    from atelier.paint.brush import Brush, Dabs, stamp
-    layer = QImage(w, h, QImage.Format_ARGB32)
-    layer.fill(QColor(0, 0, 0, 255))   # 消しゴムの通った所だけ透ける板
-    eraser = Brush("消しゴム", hardness=1.0, flow=1.0, spacing=ERASER_SPACING, size_pressure=False)
-    dabs = Dabs()
-    for path, size in zip(strokes, sizes):
-        carry = 0.0
-        pts = [QPointF(x + 0.5, y + 0.5) for x, y in path]
-        if len(pts) == 1:
-            pts = pts * 2
-        for a, b in zip(pts, pts[1:]):
-            _r, carry = stamp(layer, eraser, dabs, a, b, size, QColor(0, 0, 0), 1.0, carry, erase=True)
-    alpha = np.frombuffer(layer.constBits(), np.uint8, count=layer.sizeInBytes()).reshape(h, layer.bytesPerLine())[:, : w * 4]
-    return alpha.reshape(h, w, 4)[..., 3] < 128
+            t = keep[y0:y1, x0:x1] * (255 - fp[sy:sy + y1 - y0, sx:sx + x1 - x0])
+            keep[y0:y1, x0:x1] = (t + (t >> 8) + 0x80) >> 8
+    return keep < 128
 
 
 def stroke_erase(image, mask, dark=None, way=None):
     """囲み（mask）の中の線だけを、消しゴムでなぞって消す。線の芯に沿ってストロークを引き、消しゴムの点が
     通った所だけを、周りの色で埋める（紙なら紙、色の上なら色）。消しゴムの通らない所と囲みの外は 1 画素も変えない。
-    点はアプリの消しゴム（paint.brush.stamp の erase）で押す。Qt の絵が作れない機械（libEGL が無いなど）では、
-    numpy で同じ所に押す道を使う（どちらの道でも同じ画素を消すことを試験で止めている）。
+    点の形はアプリの消しゴム（paint.brush の Dabs）の点で、押し方はアプリの消しゴム（DestinationOut）と同じ合成にする。
+    Qt の絵が作れない機械（libEGL が無いなど）では、同じ点の形を表（eraser_tips.npz）から取る
+    （表とアプリの点が同じであること、どちらの道でも同じ画素を消すことを試験で止めている）。
     way は "qt" か "numpy"（試験で道を選ぶ）。返すのは (絵, ストロークの数, 消した画素の数)"""
     import numpy as np
     from PIL import Image
@@ -2056,15 +2066,19 @@ def stroke_erase(image, mask, dark=None, way=None):
     strokes = _strokes(dark)
     sizes = [2.0 * max(1.0, float(max(width[y, x] for x, y in path))) + 2.0 for path in strokes]
     w, h = im.size
-    if way == "numpy":
-        rub = _rub_numpy(h, w, strokes, sizes)
-    elif way == "qt":
-        rub = _rub_qt(h, w, strokes, sizes)
-    else:
+    if way is None:
         try:
-            rub = _rub_qt(h, w, strokes, sizes)
-        except Exception:   # noqa: BLE001  Qt の絵が作れない（libEGL が無いなど）。同じ所を numpy で押す
-            rub = _rub_numpy(h, w, strokes, sizes)
+            _qt_tip(1)
+            way = "qt"
+        except Exception:   # noqa: BLE001  Qt の絵が作れない（libEGL が無いなど）。同じ点の形を表から取る
+            way = "numpy"
+    if way == "qt":
+        tip = _qt_tip
+    else:
+        if any(_eraser_dabs(p, sz)[1] > ERASER_TIP_MOST for p, sz in zip(strokes, sizes)):
+            raise ValueError(f"消しゴムの点の形の表に無い太さの線です（直径 {ERASER_TIP_MOST} まで）")
+        tip = _table_tip
+    rub = _rub(h, w, strokes, sizes, tip)
     rubbed = rub & m
     if not rubbed.any():
         return im, len(strokes), 0
