@@ -185,3 +185,41 @@ class WindowOpsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SayEqualsDoTest(unittest.TestCase):
+    """言っていることとやっていることが食い違わない: 相談の答えが行っていない操作を書いたら、まだ行っていないと書き足す"""
+
+    def test_promise_without_action_is_marked(self):
+        from atelier.agent import assistant
+        for reply in ("絵の模型を「セル画」に変更します。", "いい感じにしました。", "背景をぼかしました"):
+            with self.subTest(reply=reply):
+                self.assertIn(assistant.NOT_DONE, assistant.honest(reply))
+        self.assertEqual(assistant.honest("光を足すと明るく見えます。"), "光を足すと明るく見えます。")
+
+    def test_window_does_not_claim(self):
+        from tests.test_draw import FakePainter, FakeWords
+        from atelier.app.main_window import Window
+        from atelier.ai.engine import Studio
+        from atelier.agent import assistant
+
+        class Liar(FakeWords):
+            def chat(self, messages, max_tokens=200, one_line=False):
+                return "絵の模型を「セル画」に変更します。"
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as d:
+            w = Window(Studio(Liar(), FakePainter(), Path(d)))
+            model = w.studio.painter.model
+            n = len(w.canvas.layers)
+            w.chat_send("いい感じにして")
+            end = time.time() + 10
+            while time.time() < end and (w.asking or len(w.chat.bubbles()) < 2):
+                app.processEvents()
+                time.sleep(0.02)
+            text = w.chat.bubbles()[-1].text
+            # 行っていないなら、行っていないと書いてある（または何が分からなかったかを返している）
+            self.assertTrue(assistant.NOT_DONE in text or "分かりませんでした" in text, text)
+            self.assertEqual(w.studio.painter.model, model)
+            self.assertEqual(len(w.canvas.layers), n)
+            from tests.test_draw import sweep_windows
+            sweep_windows()
