@@ -209,8 +209,8 @@ def vanish_spread(image) -> dict:
             if abs(det) < 0.05:
                 continue
             pts.append(((r1 * math.sin(a2) - r2 * math.sin(a1)) / det, (math.cos(a1) * r2 - math.cos(a2) * r1) / det))
-    if len(pts) < 3:
-        return {"readable": False, "reason": "交点が見つかりません"}
+    if len(pts) < 3:   # 斜めの線がほぼ平行（正面に近い室内・壁）。消える点が絵の外にあって当たり前なので、当てはまらない物にする
+        return {"readable": False, "applicable": False, "reason": "交点が見つかりません"}
     w, h = image.size
     xs = sorted(p[0] for p in pts)
     ys = sorted(p[1] for p in pts)
