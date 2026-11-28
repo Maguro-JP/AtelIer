@@ -689,3 +689,33 @@ def refetch_qc_parts(parent) -> Fetcher:
     parent._qc_fetcher = f   # 取っている間に消えないよう持っておく
     threading.Thread(target=f.run, args=(None, None), daemon=True).start()
     return f
+
+
+def repair_pip_parts(parent) -> Fetcher | None:
+    """描く部品が入っているのに、後から足した検品の pip の部品（文字の読み）が無ければ、起動のときに裏で入れ直す。
+    前に描く部品を入れた人は、文字の検品が「部品が無い」のまま使えなかった。模型（大きな物）は取らない"""
+    from atelier.qc import parts as qcparts
+    if not engine_ready():
+        return None   # 描く部品が無い人は、初めの設定で一緒に入る
+    lack = qcparts.pip_missing()
+    if not lack:
+        return None
+    from atelier.qc.parts import failed_line
+    f = Fetcher()
+    keys = {p.key for p in lack}
+    if hasattr(parent, "watch_fetch"):
+        parent.watch_fetch(f, "検品の部品")
+    if hasattr(parent, "notify"):
+        f.finished.connect(lambda err: parent.notify(err or failed_line(f.qc_failed)
+                                                     or "足りなかった検品の部品（" + "、".join(p.name for p in lack) + "）を入れました",
+                                                     "error" if err or f.qc_failed else "ok"), Qt.QueuedConnection)
+    parent._qc_repair = f
+
+    def work():
+        try:
+            f.qc_failed = qcparts.fetch(f.progress.emit, only=keys)
+            f.finished.emit("")
+        except Exception as e:   # noqa: BLE001  入れ直せなくても起動は止めない。理由を通知に出す
+            f.finished.emit(f"検品の部品を入れ直せませんでした（{type(e).__name__}）")
+    threading.Thread(target=work, daemon=True).start()
+    return f
