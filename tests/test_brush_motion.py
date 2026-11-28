@@ -135,10 +135,12 @@ class BrushMotionTest(unittest.TestCase):
         for k, (p, most, rows, path, er) in self.res.items():
             self.assertLess(path, PREV_PATH[k], f"{k}: 筆先の道のり {path:.0f} が前の {PREV_PATH[k]} 以上")
 
-    def test_seconds_are_not_much_longer(self):
+    def test_length_comes_from_strokes_not_a_cap(self):
+        """長さは手数で決まる。上限で縮めない（縮めると描き進んでいる途中で筆が急に速くなった）"""
         from atelier.paint import brush_reveal as br
         for k, (p, *_r) in self.res.items():
-            self.assertLessEqual(p.seconds, br.SECONDS_MAX)
+            self.assertAlmostEqual(p.seconds, max(br.SECONDS, p.natural), places=6, msg=k)
+        self.assertFalse(hasattr(br, "SECONDS_MAX"))
 
     def test_big_faces_before_details(self):
         p = self.res["色塗り"][0]
@@ -218,6 +220,42 @@ class PlacedResultRevealTest(unittest.TestCase):
                 fix_menu.fill_tools(w, m)
                 next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
                 self.assertTrue(w._phase_player.active())
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_next_picture_waits_until_the_brush_finishes(self):
+        """見せている途中に次の絵が届いても、今の移りを飛ばさずに描き切ってから続けて見せる"""
+        import time
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import app, spin
+        from tests.test_works import window
+        from atelier.paint.brush_reveal import Player
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                b, a = scenes()["修正"]
+                pl = Player(w.canvas)
+                pl.show(b, a, keep=True)
+                for _ in range(300):
+                    app().processEvents()
+                    if pl.plan is not None and pl.t > 0.05:
+                        break
+                    time.sleep(0.01)
+                first = pl.plan
+                pl.show(a, b, keep=True)   # 途中で次の絵が届く
+                self.assertIs(pl.plan, first)   # 今の移りはそのまま続く
+                self.assertTrue(pl.active())
+                t0 = time.time()
+                while pl.plan is first and time.time() - t0 < 30:
+                    app().processEvents()
+                    time.sleep(0.005)
+                self.assertGreaterEqual(time.time() - t0, 0.5)   # 飛ばさずに最後まで描いた
+                self.assertTrue(pl.active())   # 続けて次の絵を描いている
+                self.assertIs(pl.final, b)
+                pl.finish()
             finally:
                 w.hide()
                 w.deleteLater()

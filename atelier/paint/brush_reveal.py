@@ -30,7 +30,6 @@ ERASE_PX_PER_SEC = 1100.0  # 消しゴムでこする速さ
 TRAVEL_PX_PER_SEC = 3000.0  # 描かずに次のストロークへ移る速さ
 PEN_LIFT = 0.04           # ストロークの間にペンを上げている最短の秒（再生の 1 コマ 33 ミリ秒より長く）
 SECONDS = 2.4             # 移りの長さの下限（秒）
-SECONDS_MAX = 20.0        # 1 回の移りの長さの上限（秒）
 ERASER_R = 14.0           # 消しゴムの半径（計算の大きさ 384 のときの画素）。前は線の太さ（3〜12）で小さく、細かく走った
 BRUSH_R_MAX = 24.0        # 大きな面を塗る筆の半径の上限。太い筆で手数を減らす（12 では背景が細い帯の往復になった）
 SMALL_R = 7.0             # 細かい所を描く筆の半径
@@ -378,10 +377,9 @@ class Plan:
             prev = (tps[-1][1], tps[-1][2])
         mv, dr = float(sum(moves)), float(sum(draws)) or 1.0
         self.natural = mv + dr   # 上限で縮める前の長さ（秒）
-        self.seconds = min(SECONDS_MAX, max(SECONDS, mv + dr))
-        if mv > self.seconds * 0.5:   # 移りが多すぎるときだけ、移りも縮める（描く時間を半分は残す）
-            moves = [m_ * self.seconds * 0.5 / mv for m_ in moves]
-            mv = self.seconds * 0.5
+        # 長さは手数（ストロークの道のりとペンを上げる回数）で決まる。上限で縮めて筆を速めたり、
+        # ストロークを飛ばしたりしない。前は 20 秒で縮め、描き進んでいる途中で筆が急に速くなった
+        self.seconds = max(SECONDS, mv + dr)
         fd_ = (self.seconds - mv) / dr
         natural = self.seconds
         clock = 0.0
@@ -492,7 +490,7 @@ class Player:
     keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。True は途中の絵で、最後に重ね絵として残す"""
 
     SECONDS = SECONDS   # 線の無い移りの長さ（秒）。線のある移りは Plan.seconds（線の量で決まる）を使う
-    MID_SECONDS = 1.0   # 描いている途中の絵の移りの長さ（秒）。次々届くので短くして筆を動かし続ける
+    MID_SECONDS = 1.0   # 前は途中の絵の移りをこの秒に縮めていた。今は縮めない（呼ぶ側の互換のために残す）
     TICK_MS = 33
 
     def __init__(self, canvas):
@@ -508,7 +506,8 @@ class Player:
         self._dur_done = False   # 運びの計算が終わったら、決まった長さ（仕上げの移動分を含む）を取り直したか
         self.t = 0.0
         self.seconds = self.SECONDS   # 今の移りの長さ（秒）。運びが決まったら Plan.seconds にする
-        self.max_seconds: float | None = None   # 移りの長さの上限（show の引き数。途中の絵で短くする）
+        self._pending = None   # 見せている途中に届いた次の絵（描き切ってから続けて見せる）
+        self.placing = False   # AI の結果を置いている間は True。置いたことでレイヤーが変わっても、今の筆を飛ばさない
         self.token = 0
         self.tip_item = None
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
@@ -528,27 +527,32 @@ class Player:
     def _layers_changed(self):
         """置いた絵を見せている途中にレイヤーが変わった（消した・隠した・元に戻した）ら、すぐ見せ終える。
         重ね絵は置いたときの絵の写しなので、そのままだと消したレイヤーの絵が見せ終えるまで画面に残った"""
-        if self.active() and not self.keep:
+        if self.active() and not self.keep and not self.placing:
             self.finish()
 
     def active(self) -> bool:
         return self.timer.isActive()
 
     def visible(self) -> Image.Image | None:
-        """今キャンバスの上に見えている途中の絵（無ければ None）。見せている途中なら最後まで飛ばしてから返す"""
-        self.finish()
+        """次の移りの出発点になる絵（無ければ None）。見せている途中なら、飛ばさずに今描いている先の絵を返す"""
+        if self.active():
+            return self.final
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
-        keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は移りの長さの上限（秒）。
-        描いている途中の絵は次々届くので、長くかけると次の絵に追いつかず筆が飛ぶ。短くして筆を動かし続ける"""
-        self.finish()
+        keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
+        見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）"""
+        if self.active():
+            self._pending = (after, keep)   # 何枚も届いたら最新の 1 枚だけを残す（出発点は今描いている先の絵）
+            return
+        self._start(before, after, keep)
+
+    def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
         self.final = after
         self.keep = keep
-        self.max_seconds = max_seconds
         self.shown = None
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
@@ -581,23 +585,24 @@ class Player:
             self.plan, self.t = plan, 0.0
             self._dur_done = False
             self.seconds = getattr(plan, "seconds", self.SECONDS)
-            if self.max_seconds is not None:   # 途中の絵は短く（次の絵が来る前に筆を動かし終える）
-                self.seconds = min(self.seconds, self.max_seconds)
         if self.plan is not None and self.plan.ready and not self._dur_done:
             # 塗りと仕上げの計算が終わって初めて、移りの長さが確定する（仕上げの移動距離で伸びる）
             self._dur_done = True
             self.seconds = getattr(self.plan, "seconds", self.seconds)
-            if self.max_seconds is not None:
-                self.seconds = min(self.seconds, self.max_seconds)
         self.t = min(1.0, self.t + self.TICK_MS / 1000.0 / self.seconds)
         if self.t >= 1.0:
+            done, pend = self.final, self._pending
+            self._pending = None
             self.finish()
+            if pend is not None:   # 描き切った絵から、届いていた次の絵へ続けて描く
+                self._start(done, pend[0], pend[1])
             return
         self._overlay(self.plan.frame(self.t))
         self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t))
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
+        self._pending = None   # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きも見せない
         if not self.timer.isActive() and self.final is None:
             return
         self.timer.stop()
