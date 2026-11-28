@@ -17,7 +17,7 @@ def building(lean=0.0, irregular=False, size=256):
     d = ImageDraw.Draw(im)
     for x in (40, 216):
         d.line([(x, 20), (x, size - 10)], fill=(20, 20, 20), width=4)
-    xs = [56, 80, 100, 150, 160, 196] if irregular else [56, 86, 116, 146, 176]
+    xs = [56, 76, 112, 132, 190] if irregular else [56, 86, 116, 146, 176]
     for x in xs:
         for y in (60, 120, 180):
             d.rectangle([x, y, x + 14, y + 24], fill=(30, 30, 60))
@@ -88,13 +88,32 @@ class MeasureTest(unittest.TestCase):
         bad = sc.window_grid(building(irregular=True))
         self.assertTrue(ok["readable"] and bad["readable"])
         self.assertLess(ok["cv"], sc.WINDOW_CV_MOST)
-        self.assertGreater(bad["cv"], ok["cv"])
+        self.assertGreater(bad["cv"], sc.WINDOW_CV_MOST)
+
+    def test_window_grid_ignores_other_buildings(self):
+        """別の建物の窓（大きさが違う、離れている）は同じ並びに入れない。前は整った街の絵を崩れと読んだ"""
+        im = Image.new("RGB", (400, 200), (200, 220, 240))
+        d = ImageDraw.Draw(im)
+        for x in (20, 50, 80, 110):
+            d.rectangle([x, 60, x + 14, 84], fill=(30, 30, 60))
+        for x in (230, 270, 310, 350):   # 別の建物: 大きい窓、離れている
+            d.rectangle([x, 55, x + 22, 90], fill=(30, 30, 60))
+        r = sc.window_grid(im)
+        self.assertTrue(r["readable"])
+        self.assertLess(r["cv"], sc.WINDOW_CV_MOST)
 
     def test_sky_ground(self):
         self.assertLessEqual(sc.sky_ground(landscape())["gap"], sc.GAP_ROWS_SHARE)
         self.assertGreater(sc.sky_ground(landscape(gap=True))["gap"], sc.GAP_ROWS_SHARE)
         self.assertFalse(sc.sky_ground(landscape())["upside_down"])
         self.assertTrue(sc.sky_ground(landscape(upside=True))["upside_down"])
+
+    def test_scattered_pattern_is_not_measured(self):
+        """ばらまきの模様（花柄）は周期を測らない。測ると正しい絵を読めないとして描き直させた"""
+        im = Image.new("RGB", (64, 64), (130, 80, 40))
+        r = sc.check(im, "seamless floral pattern")
+        self.assertEqual((r["flaws"], r["unreadable"]), ([], []))
+        self.assertTrue(sc.check(im, "seamless checkered pattern")["unreadable"])
 
     def test_pattern(self):
         ok = sc.pattern_repeat(pattern())
