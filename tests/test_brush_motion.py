@@ -151,5 +151,40 @@ class BrushMotionTest(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
 
 
+class PlacedResultRevealTest(unittest.TestCase):
+    """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
+
+    def test_put_result_moves_the_brush(self):
+        import time
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import app, spin
+        from tests.test_works import window
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                b, a = scenes()["加工"]
+                pb, pa = Path(d) / "b.png", Path(d) / "a.png"
+                b.save(pb)
+                a.save(pa)
+                w.put_result(str(pb), "元の絵")
+                w._phase_player.finish()
+                self.assertTrue(w.put_result(str(pa), "加工"))
+                player = w._phase_player
+                self.assertTrue(player.active())
+                for _ in range(200):
+                    app().processEvents()
+                    if player.plan is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsNotNone(player.plan)
+                self.assertFalse(player.plan.empty())
+                self.assertLessEqual(player.plan.seconds, 20.0)
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+
 if __name__ == "__main__":
     unittest.main()
