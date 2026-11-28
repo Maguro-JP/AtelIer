@@ -32,7 +32,7 @@ PEN_LIFT = 0.07           # ストロークの間にペンを上げている最�
 SECONDS = 2.4             # 移りの長さの下限（秒）
 SECONDS_MAX = 20.0        # 1 回の移りの長さの上限（秒）
 ERASER_R = 14.0           # 消しゴムの半径（計算の大きさ 384 のときの画素）。前は線の太さ（3〜12）で小さく、細かく走った
-BRUSH_R_MAX = 12.0        # 面を塗る筆の半径の上限
+BRUSH_R_MAX = 24.0        # 大きな面を塗る筆の半径の上限。太い筆で手数を減らす（12 では背景が細い帯の往復になった）
 SMALL_R = 7.0             # 細かい所を描く筆の半径
 
 
@@ -109,6 +109,64 @@ def _zigzag(ys, xs, r, cur):
     return pos, max(acc, 1.0), tips
 
 
+def _spiral(ys, xs, r, cur):
+    """塊を、輪郭に沿って外から内へ回りながら塗る順にする。輪郭からの距離で幅 2r の輪に分け、
+    輪の中は塊の真ん中のまわりの角度の順にたどる。最初の輪は今の位置 cur に一番近い角度から始め、
+    内の輪は前の輪の終わりの角度から続ける（筆は 1 本のまま、ぐるっと回って内へ入る）。
+    返すのは _zigzag と同じ 画素ごとの道のりの位置、全長、筆先の点の表"""
+    from scipy.ndimage import distance_transform_edt
+    y0, x0 = int(ys.min()), int(xs.min())
+    m = np.zeros((int(ys.max()) - y0 + 3, int(xs.max()) - x0 + 3), bool)
+    m[ys - y0 + 1, xs - x0 + 1] = True
+    d = distance_transform_edt(m)[ys - y0 + 1, xs - x0 + 1]
+    lw = max(1.0, 1.4 * r)   # 輪の角まで筆の丸の中に入る幅（2r だと角の画素が筆から離れて出た）
+    ring = np.floor((d - 1.0) / lw).astype(np.int32)
+    from scipy import ndimage
+    pos = np.zeros(len(ys), np.float64)
+    tips = []
+    acc = 0.0
+    prev = (float(cur[0]), float(cur[1]))
+    first = True
+    for k in range(int(ring.max()) + 1):
+        sel = np.nonzero(ring == k)[0]
+        if not len(sel):
+            continue
+        # 同じ輪でも、穴のある面（人物のまわりの背景など）は離れた輪に分かれる。
+        # 輪をつながりごとに分け、1 つずつ回る（1 つの角度で 2 か所を同時に塗らない）
+        rm = np.zeros_like(m)
+        rm[ys[sel] - y0 + 1, xs[sel] - x0 + 1] = True
+        lab, n = ndimage.label(rm, ndimage.generate_binary_structure(2, 2))
+        li = lab[ys[sel] - y0 + 1, xs[sel] - x0 + 1]
+        parts = [sel[li == i] for i in range(1, n + 1)]
+        cents = [(float(ys[p_].mean()), float(xs[p_].mean())) for p_ in parts]
+        for pi in _greedy(cents, prev):
+            ps = parts[pi]
+            # 輪の中は、筆の太さほどの升を深さ優先でたどる（輪の帯に沿って進む）。
+            # 角度の順だと、穴のまわりと外のまわりの帯が同じ角度で混ざり、離れた 2 か所が同時に出た
+            c = max(2.0, r * 1.2)
+            gy, gx = (ys[ps] / c).astype(np.int64), (xs[ps] / c).astype(np.int64)
+            key = gy * 100000 + gx
+            uk, inv = np.unique(key, return_inverse=True)
+            cnt = np.bincount(inv)
+            cyy = np.bincount(inv, ys[ps]) / cnt; cxx = np.bincount(inv, xs[ps]) / cnt
+            j0 = int(np.argmin((cyy - prev[0]) ** 2 + (cxx - prev[1]) ** 2))
+            order = _dfs(set(zip((uk // 100000).tolist(), (uk % 100000).tolist())), (int(uk[j0] // 100000), int(uk[j0] % 100000)))
+            rank = {cl: q_ for q_, cl in enumerate(order)}
+            o = np.array([rank[(int(k_ // 100000), int(k_ % 100000))] for k_ in uk])
+            seq = np.argsort(o)
+            py, px = cyy[seq], cxx[seq]
+            cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(py), np.diff(px)))])
+            if not first:
+                acc += float(np.hypot(py[0] - prev[0], px[0] - prev[1]))
+            first = False
+            pos[ps] = acc + cum[o[inv]]
+            for q in range(len(py)):
+                tips.append((acc + float(cum[q]), float(py[q]), float(px[q])))
+            acc += float(cum[-1])
+            prev = (float(py[-1]), float(px[-1]))
+    return pos, max(acc, 1.0), tips
+
+
 class Plan:
     """前の絵から次の絵への筆の運び。frame(t) で途中の絵、tip(t) で筆先の位置を返す。
     strokes は 1 本ずつのストロークの表で、時刻の重なりは無い（筆は 1 本）"""
@@ -175,8 +233,8 @@ class Plan:
         segs = []   # (種類, ys, xs, 画素ごとの道のりの位置, 全長, 筆先の点, 半径)
         cur = [0.0, 0.0]
 
-        def add_zig(kind, ys, xs, r):
-            pos, L, tps = _zigzag(ys, xs, r, cur)
+        def add_zig(kind, ys, xs, r, way=None):
+            pos, L, tps = (way or _zigzag)(ys, xs, r, cur)
             segs.append((kind, ys, xs, pos, L, tps, r))
             cur[0], cur[1] = tps[-1][1], tps[-1][2]
 
@@ -193,12 +251,12 @@ class Plan:
                     out.append((yy + sl[0].start, xx + sl[1].start))
             return out
 
-        def run_zig(kind, groups, rfun):
+        def run_zig(kind, groups, rfun, way=None):
             cents = [(float(g[0].mean()), float(g[1].mean())) for g in groups]
             order = _greedy(cents, tuple(cur))
             for i in order:
                 ys, xs = groups[i]
-                add_zig(kind, ys, xs, rfun(len(ys)))
+                add_zig(kind, ys, xs, rfun(len(ys)), way)
 
         stages = []
         # 1. 消す: 近い消し跡を消しゴムの大きさでまとめ、塊ごとに往復でこする
@@ -228,8 +286,9 @@ class Plan:
         big.sort(key=lambda g: -len(g[0]))
         if big:   # 大きい面から先に。同じくらいの大きさなら近い物へ（一番大きい面から始めて、近い順）
             g0 = big.pop(0)
-            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 6)))
-            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 6)))
+            # 大きな面は、輪郭に沿って外から内へ渦を巻くように塗る（上から帯で塗ると機械の動きに見えた）
+            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 4)), _spiral)
+            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 4)), _spiral)
         stages.append(("fill", t0, len(segs)))
         # 3. 線: つながった線ごとに、線に沿ってなぞる。次は今の位置から一番近い線
         t0 = len(segs)

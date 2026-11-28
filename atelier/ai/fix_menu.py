@@ -147,7 +147,10 @@ def apply_tool(win, key: str, n: int = 0) -> bool:
     finishers.effect_layer(base, out).save(path)
     from atelier.paint.canvas import preload
     preload(str(path))
+    before = win._reveal_start() if hasattr(win, "_reveal_start") else None
     win.canvas.place_result(str(path), label)   # 一番上の新しいレイヤーに置いて選ぶ。元に戻すで戻せる
+    if hasattr(win, "_reveal_placed"):
+        win._reveal_placed(before)   # 加工も筆で描き込んで見せる
     if hasattr(win, "layer_panel"):
         win._refresh_layers()
     win.notify(f"{label}（新しいレイヤー）", "ok", f"{count} 画素を変えました。レイヤーを隠すか消すと元の絵に戻ります")
