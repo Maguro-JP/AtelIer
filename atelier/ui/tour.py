@@ -31,6 +31,12 @@ class Tour(QWidget):
         self.card = QFrame(self)
         self.card.setObjectName("tourCard")
         self.card.setAttribute(Qt.WA_StyledBackground)
+        # テーマの見た目（QFrame#tourCard）が当たっていないときも、札の地を塗る。前は地が透けて、札の文字が
+        # 下のレイヤーの欄の文字に重なり、どちらも読めなかった
+        self.card.setAutoFillBackground(True)
+        pal = self.card.palette()
+        pal.setColor(self.card.backgroundRole(), window.palette().color(window.palette().ColorRole.Base))
+        self.card.setPalette(pal)
         lay = QVBoxLayout(self.card)
         lay.setContentsMargins(16, 14, 16, 12)
         self.count = QLabel()
