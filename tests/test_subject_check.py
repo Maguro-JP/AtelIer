@@ -336,5 +336,16 @@ class OcrPartTest(unittest.TestCase):
         self.assertIn("repair_pip_parts(self)", src)
 
 
+class RoundCountTest(unittest.TestCase):
+    def test_touching_apples_are_counted_as_circles(self):
+        im = Image.new("RGB", (300, 200), (150, 90, 50))
+        d = ImageDraw.Draw(im)
+        for x in (30, 105, 180):   # 触れ合う 3 つの丸。塊で数えると 1 つになる
+            d.ellipse([x, 60, x + 80, 140], fill=(200, 30, 30), outline=(90, 10, 10), width=3)
+        r = sc.check(im, "three apples on a wooden table")
+        self.assertEqual(r["numbers"].get("blobs"), 3, r)
+        self.assertEqual(r["flaws"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
