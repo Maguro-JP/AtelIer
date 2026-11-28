@@ -44,7 +44,7 @@ NO_PEOPLE = ("no humans", "no people", "scenery only", "background only", "人�
 
 # 閾値（私の推測。Actions の絵で見直す）
 VERTICAL_LEAN_MOST = 4.0     # 縦の線の倒れ（度）。見上げ・見下ろしの頼みでは見ない（三点透視で縦の線が倒れるのは正しい）
-WINDOW_CV_MOST = 0.6         # 窓の間隔が段の中央値から外れる割合
+WINDOW_CV_MOST = 0.35        # 1 つの壁の窓の間隔の変動係数
 VANISH_SHARE_LEAST = 0.4     # 斜めの線の交点が、消える点の近くに集まる割合
 GAP_ROWS_SHARE = 0.02        # 空と地面の間の、塗っていない帯の高さ（絵の高さに対する割合）
 PATTERN_DIFF_MOST = 0.18     # 模様の繰り返しの、隣の区画との差（明るさの差の平均 / 255）
@@ -54,6 +54,10 @@ LOW_ANGLE = ("from below", "from above", "low angle", "high angle", "worm's eye"
 # 数の決まった乗り物の車輪（見える数の上限）。車は向きで見える数が変わるので入れない
 WHEELS = {"unicycle": 1, "bicycle": 2, "bike": 2, "motorcycle": 2, "tricycle": 3,
           "一輪車": 1, "自転車": 2, "バイク": 2, "三輪車": 3}
+# 繰り返しを求める模様の語。このときだけ模様の周期を測る
+REPEAT_WORDS = ("checkered", "checker", "checkerboard", "plaid", "stripe", "striped", "stripes", "grid", "tartan", "gingham",
+                "polka dot", "polka dots", "houndstooth", "argyle",
+                "市松", "縞", "ストライプ", "格子", "チェック", "水玉", "千鳥格子", "ギンガム")
 # 丸い物の語。数を頼んだとき、塊でなく円の数で数える
 ROUND_WORDS = ("apple", "orange", "ball", "tomato", "coin", "plate", "donut", "peach", "lemon", "egg", "cookie",
                "林檎", "りんご", "蜜柑", "みかん", "ボール", "トマト", "硬貨", "皿", "ドーナツ", "桃", "卵", "クッキー")
@@ -149,44 +153,45 @@ def vertical_lean(image) -> dict:
 
 
 def window_grid(image) -> dict:
-    """窓の並び。暗い小さな塊（窓）を取り、同じ高さの段ごとに、隣の窓との間隔の変動係数を測る（一番ばらつく段）。
-    3 つ以上の窓が並ぶ段が無ければ読めない"""
+    """窓の並び。暗い小さな四角い塊（窓）を取り、大きさのそろった窓が同じ高さで続く並び（1 つの壁）ごとに、隣の窓との間隔の
+    変動係数を測る。並びは、窓の高さと幅が並びの最初の窓の 0.8〜1.25 倍で、間隔が窓の幅の 3 倍より狭い間だけ続ける
+    （広い間は別の建物）。4 つ以上の窓が続く並びが無ければ、当てはまらない物として返す。
+    前は段の中の全部の窓（別の建物の窓、大きさの違う窓）をまとめて測り、整った街の絵を崩れと読んだ"""
     import numpy as np
     from scipy import ndimage
     from atelier.ai import phase_tools as pt
     L = pt.luminance(image)
     dark = L < min(90.0, float(np.percentile(L, 30)))
     lab, n = ndimage.label(dark)
-    if n == 0:
-        return {"readable": False, "reason": "窓の塊が見つかりません"}
     area = L.size
     wins = []
-    for sl in ndimage.find_objects(lab):
+    for i, sl in enumerate(ndimage.find_objects(lab), 1):
         hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-        if 0.0005 * area <= hh * ww <= 0.03 * area and 0.25 <= ww / hh <= 4:
-            wins.append(((sl[1].start + sl[1].stop) / 2, (sl[0].start + sl[0].stop) / 2, hh))
-    rows: list[list] = []
-    for x, y, hh in sorted(wins, key=lambda t: t[1]):
-        if rows and abs(rows[-1][0][1] - y) < rows[-1][0][2] / 2:
-            rows[-1].append((x, y, hh))
+        fill = float((lab[sl] == i).mean())
+        if 0.0005 * area <= hh * ww <= 0.03 * area and 0.25 <= ww / hh <= 4 and fill >= 0.7:   # 四角く詰まった塊だけ
+            wins.append(((sl[1].start + sl[1].stop) / 2, (sl[0].start + sl[0].stop) / 2, hh, ww))
+    runs = []
+    for x, y, hh, ww in sorted(wins, key=lambda t: (round(t[1] / max(t[2], 1)), t[0])):
+        for r in runs:
+            x0, y0, h0, w0 = r[0]
+            lx = r[-1][0]
+            if (abs(y - y0) < h0 / 3 and 0.8 <= hh / h0 <= 1.25 and 0.8 <= ww / w0 <= 1.25
+                    and 0 < x - lx < 3 * w0 + w0):
+                r.append((x, y, hh, ww))
+                break
         else:
-            rows.append([(x, y, hh)])
-    # 段ごとに、隣の窓との間隔が段の中央値から外れる（0.6 倍未満か 1.6 倍より大きい）割合。街の絵は別の建物の窓が同じ段に
-    # 並ぶので、変動係数では整った絵でも大きく出た（Actions の建物の絵 2 枚で 1.198・0.843）。全部の段を合わせた割合を返す
-    off = total = used = 0
-    for r in rows:
-        if len(r) < 3:
+            runs.append([(x, y, hh, ww)])
+    worst, used = None, 0
+    for r in runs:
+        if len(r) < 4:
             continue
-        gaps = np.diff(np.sort([t[0] for t in r]))
-        med = float(np.median(gaps))
-        if med <= 0:
-            continue
-        off += int(((gaps < 0.6 * med) | (gaps > 1.6 * med)).sum())
-        total += len(gaps)
+        gaps = np.diff([t[0] for t in r]).astype(float)
+        cv = float(gaps.std() / gaps.mean())
         used += 1
-    if not total:
-        return {"readable": False, "reason": "3 つ以上の窓が並ぶ段が見つかりません"}
-    return {"readable": True, "cv": round(off / total, 3), "rows": used, "windows": len(wins)}
+        worst = cv if worst is None else max(worst, cv)
+    if worst is None:
+        return {"readable": False, "applicable": False, "reason": "大きさのそろった窓が 4 つ続く並びがありません"}
+    return {"readable": True, "cv": round(worst, 3), "rows": used, "windows": len(wins)}
 
 
 def vanish_spread(image) -> dict:
@@ -375,7 +380,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
         if need("窓の並び", wg):
             numbers["window_cv"] = wg["cv"]
             if wg["cv"] > WINDOW_CV_MOST:
-                flaws.append(f"窓の並びの間隔がばらつく（外れた間隔の割合 {wg['cv']}）")
+                flaws.append(f"窓の並びの間隔がばらつく（変動 {wg['cv']}）")
     if k in ("landscape", "background"):
         sg = sky_ground(image)
         numbers["gap"] = sg["gap"]
@@ -424,7 +429,9 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
                 numbers["text_similar"] = s
                 if s < TEXT_SIMILAR_LEAST:
                     flaws.append(f"頼んだ文字が読めない（近さ {s}）")
-    if k == "pattern":
+    if k == "pattern" and any(_has(low, w) for w in REPEAT_WORDS):
+        # 繰り返しを頼んだ模様（市松・縞・格子）だけを測る。ばらまきの模様（花柄など）は周期が無くて当たり前で、
+        # 測ると正しい絵を「読めない」として描き直させた
         pr = pattern_repeat(image)
         if need("模様", pr):
             numbers["pattern_diff"] = pr["diff"]
