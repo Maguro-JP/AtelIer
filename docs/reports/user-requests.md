@@ -408,3 +408,4 @@
 | F38 | 処理速度とメモリの使用量を最適化する。出る絵は変えず、前と後の秒とメモリを測って残す（2026-11-28） | 直した | atelier/ai/morphology.py、atelier/ai/phases.py、atelier/ai/seam_fix.py、atelier/ai/post_effects.py、atelier/ai/to_3d.py、atelier/ai/two_stage.py、atelier/ai/face_features.py、atelier/paint/canvas.py、tests/test_speed_same.py、docs/knowledge/speed-memory.md |
 | F39 | 工程ごとに全部消して描き直さず、変わった所だけを描き足す。大きい物（形を取る線・大きな面）から描き、細部は最後。アタリの線を点々でなく、つながった線で描く（2026-11-29） | 直した | atelier/paint/brush_reveal.py、tests/test_brush_motion.py、tests/test_brush_reveal.py |
 | F40 | 下塗りで線画の線を崩さない（線は塗りの上、塗りは線の内側）。仕上げとディテールで絵を汚さない（2026-11-29） | 直した | atelier/ai/phases.py、atelier/ai/phase_tools.py、tests/test_phase_clean.py |
+| F41 | 描く・塗る・消すの動きをプリンターのようにしない。出た画素を筆先の帯の中だけにし、緩急を付け、顔の線を外形から切り離して後に描く（2026-11-29） | 直した | atelier/paint/brush_reveal.py、tests/test_brush_motion.py |
