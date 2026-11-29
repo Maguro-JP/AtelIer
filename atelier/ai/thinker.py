@@ -518,32 +518,54 @@ class Vision:
             return re.sub(r"<think>.*?(</think>|$)", "", out.stdout, flags=re.S)
 
 
+SHIFT = 0.08   # 2 回目の切り出しをずらす割合（囲みの幅・高さに対して。私の推測）
+
+
+def again_box(box, size):
+    """2 回目の切り出しの囲み。右下へ少しずらす（絵の外に出るなら左上へ）"""
+    x0, y0, x1, y1 = box
+    dx, dy = (x1 - x0) * SHIFT, (y1 - y0) * SHIFT
+    if x1 + dx > size[0] or y1 + dy > size[1]:
+        dx, dy = -dx, -dy
+    return (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+
+
+def views(image, box, previous=None, margin: float = MARGIN):
+    """読ませる絵の並びと説明。(絵の列, 説明の列) か、囲みが絵の外なら None"""
+    crop = zoom(image, box, margin=margin)
+    if crop is None:
+        return None
+    images, names = [crop], ["image 1: the area to judge"]
+    side = zoom(image, mirror_box(box, image.width), margin=margin)
+    if side is not None:
+        images.append(side)
+        names.append(f"image {len(images)}: the mirrored side of the same picture")
+    if previous is not None:
+        prev = zoom(previous.resize(image.size), box, margin=margin)
+        if prev is not None:
+            images.append(prev)
+            names.append(f"image {len(images)}: the same area in the previous step")
+    return images, names
+
+
 def inspect(vision, image, box, request: str, item: str, previous=None) -> dict:
     """囲みの中を拡大して読ませ、頼みと同じ絵の中の文脈（左右の対の側、前の工程の同じ所）との食い違いを答えさせる。
     返す欄: answer（parse_vision の形に agreed を足した物か None）、use（使ってよいか）、answers（2 回の答え）、note。
     読めない・使えない答えは崩れが無いとは読まない。use が真でも描き直すかは決めない（DECIDES_REDRAW）"""
     if vision is None or not vision.ready():
         return {"answer": None, "use": False, "note": "画像を読む模型がありません"}
-    crop = zoom(image, box)
-    if crop is None:
+    first = views(image, box, previous)
+    if first is None:
         return {"answer": None, "use": False, "note": "囲みが絵の外です"}
-    images, names = [crop], ["image 1: the area to judge"]
-    side = zoom(image, mirror_box(box, image.width))
-    if side is not None:
-        images.append(side)
-        names.append(f"image {len(images)}: the mirrored side of the same picture")
-    if previous is not None:
-        prev = zoom(previous.resize(image.size), box)
-        if prev is not None:
-            images.append(prev)
-            names.append(f"image {len(images)}: the same area in the previous step")
-    text = f"request: {request}\nitem to judge: {item}\n" + "\n".join(names)
-    from PIL import ImageOps
+    # 2 回目は、少しずらし、少し拡大を変えた切り出しで聞く。左右反転は使わない（文字・ロゴ・時計・矢印など、
+    # 左右に意味のある物は反転すると別の物になり、反転した方の答えが正しく「おかしい」になってしまう）
+    second = views(image, again_box(box, image.size), previous, margin=MARGIN * 1.6) or first
     answers = []
     try:
-        # 確かさは模型の自己申告ではなく、同じ問いを 2 回（2 回目は左右反転）聞いて判断がそろうかで測る
-        for ims in (images, [ImageOps.mirror(im) for im in images]):
-            answers.append(parse_vision(vision.ask(ims, text)))
+        # 確かさは模型の自己申告ではなく、同じ問いを 2 回聞いて判断がそろうかで測る
+        for images, names in (first, second):
+            text = f"request: {request}\nitem to judge: {item}\n" + "\n".join(names)
+            answers.append(parse_vision(vision.ask(images, text)))
     except Exception as e:   # 模型が落ちても描く流れを止めない
         return {"answer": None, "use": False, "note": f"画像を読む模型が答えませんでした（{type(e).__name__}）"}
     a, b = answers

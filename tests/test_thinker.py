@@ -257,6 +257,33 @@ class VisionTest(unittest.TestCase):
         self.assertTrue(thinker.usable(dict(a, agreed=True)))
         self.assertFalse(thinker.DECIDES_REDRAW)
 
+    def test_second_ask_not_mirrored(self):
+        """2 回目は左右反転しない（文字・ロゴ・時計・矢印は反転すると別の物になる）。少しずらし、拡大を変えた切り出しで聞く"""
+        from PIL import Image, ImageDraw
+
+        class Keep:
+            def __init__(self):
+                self.seen = []
+
+            def ready(self):
+                return True
+
+            def ask(self, images, text, **k):
+                self.seen.append(images[0])
+                return '{"seen": ["arrow"], "verdict": "ok", "certainty": 0.5}'
+        im = Image.new("RGB", (200, 200), "white")
+        ImageDraw.Draw(im).polygon([(20, 50), (80, 50), (80, 30), (120, 60), (80, 90), (80, 70), (20, 70)], fill="black")   # 右向きの矢印
+        v = Keep()
+        thinker.inspect(v, im, (10, 20, 130, 100), "arrow sign", "矢印")
+        a, b = v.seen
+        import numpy as np
+        from PIL import ImageOps
+        want = thinker.views(im, thinker.again_box((10, 20, 130, 100), im.size), margin=thinker.MARGIN * 1.6)[0][0]
+        self.assertEqual(np.asarray(b).tobytes(), np.asarray(want).tobytes())   # 2 回目はずらして拡大を変えた切り出しそのもの
+        self.assertNotEqual(np.asarray(b).tobytes(), np.asarray(ImageOps.mirror(want)).tobytes())   # 反転していない
+        self.assertNotEqual(a.size + (np.asarray(a).tobytes(),), b.size + (np.asarray(b).tobytes(),))   # 同じ切り出しの繰り返しではない
+        self.assertNotIn("mirror(", open(thinker.__file__, encoding="utf-8").read().split("def inspect")[1])
+
     def test_two_answers_must_agree(self):
         from PIL import Image
 
