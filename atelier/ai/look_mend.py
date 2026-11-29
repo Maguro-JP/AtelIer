@@ -131,3 +131,71 @@ def recheck(vision, image, mask, request: str, item: str, previous=None) -> dict
 def unresolved(rec) -> bool:
     """まだ直っていない（崩れのまま、または判らないまま）か"""
     return rec.get("verdict") != "ok"
+
+
+PLACE_GRID = 4    # 絵を 4×4 の升に分けて場所を答えさせる（座標の数を答えさせると、小さい模型はでたらめな数を返す）
+PLACE_SYSTEM = ("The image is divided into a labelled grid (columns A-D from left, rows 1-4 from top). The inspection says the "
+                "picture disagrees with the request in a way that has no single place yet (a missing object, too many or too "
+                "few objects, a wrong background). Do not guess. Reply with one JSON object only: "
+                '{"action": "add" or "remove" or "change", "cells": ["B2", ...], "why": "a few words"}. '
+                "For add, name the empty cells where the missing thing fits the picture; for remove, the cells holding the "
+                "extra things; for change, the cells that are wrong. Name only cells you can see.")
+
+
+def _grid(image, n=PLACE_GRID):
+    """升の名前を書いた絵（見せる用）"""
+    from PIL import ImageDraw
+    im = image.convert("RGB").copy()
+    d = ImageDraw.Draw(im)
+    w, h = im.size
+    for i in range(1, n):
+        d.line([(w * i // n, 0), (w * i // n, h)], fill=(255, 0, 0), width=2)
+        d.line([(0, h * i // n), (w, h * i // n)], fill=(255, 0, 0), width=2)
+    for c in range(n):
+        for r in range(n):
+            x, y = w * c // n + 4, h * r // n + 4
+            d.rectangle([x, y, x + 22, y + 14], fill=(255, 255, 255))
+            d.text((x + 2, y + 1), f"{chr(65 + c)}{r + 1}", fill=(255, 0, 0))
+    return im
+
+
+def _cells(reply, n=PLACE_GRID):
+    m = re.search(r"\{.*\}", str(reply), re.S)
+    if not m:
+        return None, set()
+    try:
+        d = json.loads(m.group(0))
+    except ValueError:
+        return None, set()
+    if not isinstance(d, dict):
+        return None, set()
+    got = set()
+    for c in d.get("cells") or []:
+        c = str(c).strip().upper()
+        if len(c) >= 2 and "A" <= c[0] < chr(65 + n) and c[1:].isdigit() and 1 <= int(c[1:]) <= n:
+            got.add((ord(c[0]) - 65, int(c[1:]) - 1))
+    act = d.get("action") if d.get("action") in ("add", "remove", "change") else None
+    return act, got
+
+
+def place(vision, image, request: str, flaw: str, n=PLACE_GRID) -> dict:
+    """囲みの無い崩れ（数の違い、描かれていない物、背景の違い）に、描き足す・消す・直す場所を思考の模型に決めさせる。
+    升の名前を書いた絵を、そのままと左右反転で 2 回見せ、2 回とも挙げた升だけを囲みにする（そろわなければ囲まない＝判らない）。
+    返す欄: boxes（(枠, 崩れ) の並び）・action・answers・note"""
+    from PIL import ImageOps
+    if vision is None or not vision.ready():
+        return {"boxes": [], "action": None, "answers": [], "note": "画像を読む模型がありません"}
+    text = f"{PLACE_SYSTEM}\n\nrequest: {request}\nthe inspection found: {flaw}"
+    try:
+        a1, c1 = _cells(vision.ask([_grid(image, n)], text), n)
+        a2, c2 = _cells(vision.ask([_grid(ImageOps.mirror(image), n)], text), n)
+    except Exception as e:   # 模型が落ちても描く流れを止めない
+        return {"boxes": [], "action": None, "answers": [], "note": f"場所を答えませんでした（{type(e).__name__}）"}
+    c2 = {(n - 1 - c, r) for c, r in c2}   # 反転の升を元の向きに戻す
+    both = sorted(c1 & c2)
+    answers = [sorted(c1), sorted(c2)]
+    if not both or a1 != a2:
+        return {"boxes": [], "action": None, "answers": answers, "note": "2 回の答えの場所がそろわないので、判らないとします"}
+    w, h = image.size
+    boxes = [((w * c // n, h * r // n, w * (c + 1) // n, h * (r + 1) // n), f"{a1}: {flaw}") for c, r in both]
+    return {"boxes": boxes, "action": a1, "answers": answers, "note": ""}

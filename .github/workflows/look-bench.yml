@@ -3,6 +3,11 @@
 name: look-bench
 on:
   workflow_dispatch:
+    inputs:
+      parts:
+        description: '流す組（JSON の並び）。例: ["judge"]'
+        required: false
+        default: ''
   push:
     branches: ["claude/HOTFIX-precise-look**"]
     paths:
@@ -12,8 +17,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: look-bench-${{ github.ref }}
-  cancel-in-progress: true
+  # run ごとに分ける。同じブランチへの push で、流している比べを取り消さない（run 46250815862 が取り消された）
+  group: look-bench-${{ github.run_id }}
+  cancel-in-progress: false
 jobs:
   look-bench:
     runs-on: ubuntu-latest
@@ -23,7 +29,8 @@ jobs:
       matrix:
         # 思考の模型の大きさ（4B と 9B）で、見分けの数（judge）と、題材 10 種の直す前と後の崩れの数を比べる
         size: ["4B", "9B"]
-        part: [judge, "person,animal", "vehicle,building", "landscape,interior", "object,text", "pattern,background"]
+        # 手で流すときは inputs.parts で組を絞れる（judge だけを流し直すなど）
+        part: ${{ fromJSON(inputs.parts || '["judge", "person,animal", "vehicle,building", "landscape,interior", "object,text", "pattern,background"]') }}
     env:
       LLM_HOME: /tmp/llm
       THINK_REPO: unsloth/Qwen3.5-${{ matrix.size }}-GGUF

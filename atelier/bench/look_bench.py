@@ -103,7 +103,15 @@ def run(out: Path):
         before = painter.paint(prompt, seed, size=(w, h))
         before.save(out / f"{kind}-before.png")
         flaws0, boxes = flaws_and_boxes(before, prompt)
-        row = {"kind": kind, "prompt": prompt, "before": len(flaws0), "before_flaws": flaws0, "boxes": len(boxes), "fixes": []}
+        # 囲みの無い崩れ（数の違い、描かれていない物、背景の違い）は、思考の模型に場所を決めさせて囲みにする
+        boxed = {t for _b, t in boxes}
+        placed = []
+        for flaw in [f for f in flaws0 if f not in boxed][:most]:
+            got = look_mend.place(vision, before, prompt, flaw)
+            placed.append({"flaw": flaw, "action": got["action"], "answers": got["answers"], "note": got["note"]})
+            boxes += [(list(b), t) for b, t in got["boxes"]]
+        row = {"kind": kind, "prompt": prompt, "before": len(flaws0), "before_flaws": flaws0, "boxes": len(boxes),
+               "placed": placed, "fixes": []}
         cur_w, cur_l = before, before
         for box, what in boxes[:most]:
             mask = Image.new("L", before.size, 0)

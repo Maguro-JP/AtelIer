@@ -103,5 +103,40 @@ class LookInPhasesTest(unittest.TestCase):
         _prompts, said = self._run(FakeVision(verdicts=("wrong", "wrong", "ok", "wrong")))
         self.assertTrue(any("判らないまま" in m for m in said), said[-10:])
 
+class PlaceTest(unittest.TestCase):
+    """囲みの無い崩れ（数の違い、描かれていない物）の場所を、升の名前で 2 回聞いて決める"""
+
+    class Ask:
+        def __init__(self, replies):
+            self.replies = list(replies)
+
+        def ready(self):
+            return True
+
+        def ask(self, images, text, **kw):
+            return self.replies.pop(0)
+
+    def test_agreed_cell_becomes_a_box(self):
+        from PIL import Image
+        im = Image.new("RGB", (400, 400))
+        # そのままで B2、反転の絵では左右が入れ替わって C2
+        got = look_mend.place(self.Ask(['{"action": "remove", "cells": ["B2", "A1"]}', '{"action": "remove", "cells": ["C2"]}']),
+                              im, "3 apples", "数が違う")
+        self.assertEqual(got["action"], "remove")
+        self.assertEqual([b for b, _t in got["boxes"]], [(100, 100, 200, 200)])
+
+    def test_disagreeing_places_are_unknown(self):
+        from PIL import Image
+        im = Image.new("RGB", (400, 400))
+        got = look_mend.place(self.Ask(['{"action": "add", "cells": ["A1"]}', '{"action": "add", "cells": ["A1"]}']),
+                              im, "a logo", "描かれていない: logo")
+        self.assertEqual(got["boxes"], [])
+        self.assertIn("判らない", got["note"])
+
+    def test_no_model_gives_no_box(self):
+        from PIL import Image
+        self.assertEqual(look_mend.place(None, Image.new("RGB", (40, 40)), "x", "y")["boxes"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
