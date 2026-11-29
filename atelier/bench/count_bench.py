@@ -58,18 +58,27 @@ def run(out: Path):
         (out / "count.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
     root = Path(__file__).resolve().parents[2] / "library" / "handqc"
     labels = json.loads((root / "labels.json").read_text(encoding="utf-8"))["hands"]
+    from atelier.qc import parts
+    print("PARTS 取れなかった部品", parts.fetch(only={"parts", "pose", "hands"}), flush=True)
+    from atelier.qc import hand_check
     for k, hands in labels.items():
         f = next((p for p in (root / f"{k}.png", root / f"{k}.jpg") if p.exists()), None)
         if f is None:
             continue
         im = Image.open(f).convert("RGB")
+        arms = fc.arm_seg(im)   # 部位分けは 1 枚につき 1 回
+        kp = hand_check._keypoints(im)
+        wrists = [(kp[f"{s}_wrist"], kp.get(f"{s}_elbow")) for s in ("left", "right") if f"{s}_wrist" in kp]
         for i, h in enumerate(hands):
             if "fingers" not in h:
                 continue
             crop = thinker.zoom(im, h["box"])
+            seg = None if arms is None else fc.crop_mask(fc.cut_at_wrist(arms, h["box"], wrists), h["box"], crop.size, thinker.MARGIN)
+            lm = fc.landmark_tips(crop)
             before = fc.direct_count(v, crop, WHAT["hand"])
-            after = fc.count_fingers(v, crop)
-            row = {"id": f"{k}#{i}", "truth": h["fingers"], "judge": h["judge"], "before": before, **after}
+            after = fc.count_fingers(v, crop, seg, lm)
+            row = {"id": f"{k}#{i}", "truth": h["fingers"], "judge": h["judge"], "before": before, "color": fc.pixel_count(crop),
+                   "seg": None if seg is None else fc.pixel_count(crop, seg), "landmarks": lm is not None, **after}
             res["C"].append(row)
             print("C " + json.dumps(row, ensure_ascii=False), flush=True)
             (out / "count.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -80,6 +89,11 @@ def run(out: Path):
     a_unk = sum(r["count"] == "unknown" for r in c)
     a_bad = n - a_ok - a_unk
     px_ok = sum(r["pixel"] == r["truth"] for r in c)
+    color_ok = sum(r["color"] == r["truth"] for r in c)
+    seg_ok = sum(r["seg"] == r["truth"] for r in c)
+    seg_n = sum(r["seg"] is not None for r in c)
+    print(f"TABLE C 画素の数え: 色で取る 正しい {color_ok}/{n}、部位分けで取る 正しい {seg_ok}/{n}（部位分けが読めた {seg_n}）、"
+          f"手の点の模型で番号 {sum(r['landmarks'] for r in c)}/{n}", flush=True)
     th_ok = sum(r["thinker"] == r["truth"] for r in c)
     print(f"TABLE C 本物の手 {n} 本: 前（一度に数える）正しい {b_ok}、後（2 つで比べる）正しい {a_ok}・判らない {a_unk}・"
           f"間違い {a_bad}、画素だけ正しい {px_ok}、1 本ずつだけ正しい {th_ok}、{round(time.perf_counter() - t0)} 秒", flush=True)

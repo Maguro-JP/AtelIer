@@ -9,6 +9,7 @@ on:
       - "atelier/ai/finger_count.py"
       - "atelier/bench/count_bench.py"
       - "atelier/bench/count_probes.py"
+      - "library/handqc/labels.json"
       - ".github/workflows/count-check.yml"
 permissions:
   contents: read
@@ -21,6 +22,8 @@ jobs:
     timeout-minutes: 350
     env:
       LLM_HOME: /tmp/llm
+      ATELIER_HOME: /tmp/cd
+      ATELIER_FETCH: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,6 +31,8 @@ jobs:
           python-version: "3.12"
       - name: 部品と模型
         run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers safetensors ai-edge-litert onnxruntime opencv-python-headless
           CMAKE_ARGS="-DGGML_NATIVE=OFF" pip install -q llama-cpp-python pillow numpy scipy huggingface_hub
           python - <<'PY'
           import os

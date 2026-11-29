@@ -97,9 +97,76 @@ def tips(img, mask=None) -> list[tuple[int, int]]:
     return next(f for f in found if len(f) == best)
 
 
-def pixel_count(img) -> int:
-    """画素で数えた指の先の数"""
-    return len(tips(img))
+def pixel_count(img, mask=None) -> int:
+    """画素で数えた指の先の数。mask（切り出しと同じ大きさの手の形）があれば、色で手の形を取らずにそれを使う"""
+    return len(tips(img, mask))
+
+
+def arm_seg(image):
+    """部位分けの模型（tools/gen/edit.py、segformer_b3_clothes）で、絵全体の腕（手を含む）の真偽の配列。読めなければ None"""
+    try:
+        import tempfile
+        from pathlib import Path
+        import numpy as np
+        from PIL import Image
+        from atelier.files.paths import use_tools_gen
+        use_tools_gen()
+        import edit
+        src = Path(tempfile.mkdtemp()) / "arms.png"
+        image.convert("RGB").save(src)
+        seg = np.asarray(edit.parts(str(src)).resize(image.size, Image.NEAREST))
+        return np.isin(seg, (14, 15))   # left_arm・right_arm
+    except Exception:   # 部位分けが読めない機械では、色で取る形に戻る
+        return None
+
+
+def cut_at_wrist(arms, box, wrists):
+    """腕の形のうち、囲みの中で、手首の点で切った手首より先だけを残す（袖の先の腕を指と数えない）。
+    wrists は [(手首, 肘)]。囲みの中に手首が無ければ切らない"""
+    import numpy as np
+    m = arms.copy()
+    x0, y0, x1, y1 = (int(v) for v in box)
+    keep = np.zeros_like(m)
+    keep[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+    m &= keep
+    pad = max(x1 - x0, y1 - y0) * 0.3
+    for (wx, wy), elbow in wrists:
+        if not (x0 - pad <= wx <= x1 + pad and y0 - pad <= wy <= y1 + pad) or elbow is None:
+            continue
+        ex, ey = elbow
+        dx, dy = wx - ex, wy - ey
+        ys, xs = np.mgrid[0:m.shape[0], 0:m.shape[1]]
+        m &= (xs - wx) * dx + (ys - wy) * dy >= 0   # 肘の側（手首より手前）を外す
+    return m
+
+
+def crop_mask(full_mask, box, size, margin):
+    """絵全体の真偽の配列を、thinker.zoom と同じ囲みと余白で切り出して、切り出しの大きさにそろえる"""
+    import numpy as np
+    from PIL import Image
+    x0, y0, x1, y1 = (float(v) for v in box)
+    mw, mh = (x1 - x0) * margin, (y1 - y0) * margin
+    h, w = full_mask.shape
+    x0, y0 = max(0, int(x0 - mw)), max(0, int(y0 - mh))
+    x1, y1 = min(w, int(x1 + mw)), min(h, int(y1 + mh))
+    m = Image.fromarray((full_mask[y0:y1, x0:x1] * 255).astype("uint8")).resize(size, Image.NEAREST)
+    return np.asarray(m) > 0
+
+
+def landmark_tips(img) -> list[tuple[int, int]] | None:
+    """手の点の模型（tools/gen/hands.py の landmarks、21 点）の指の先 5 点（親指から小指）。読めない・手らしくなければ None"""
+    try:
+        from atelier.qc.hand_check import _hands
+        sq, lm, score = _hands().landmarks(img)
+    except Exception:
+        return None
+    if score < 0.5:
+        return None
+    w, h = img.size
+    s = max(w, h)
+    k = s / 448.0
+    ox, oy = (s - w) / 2, (s - h) / 2
+    return [(int(lm[i][0] * k - ox), int(lm[i][1] * k - oy)) for i in (4, 8, 12, 16, 20)]
 
 
 def blob_count(img) -> int:
@@ -163,19 +230,23 @@ def stepwise_count(vision, img, pts=None):
     return n
 
 
-def count_fingers(vision, img) -> dict:
+def count_fingers(vision, img, mask=None, pts=None) -> dict:
     """2 つの方法で数えて比べる。そろえば数、食い違えば拡大して数え直し、それでも食い違えば unknown。
     返す欄: count（数か "unknown"）、pixel、thinker、zoomed（拡大し直したか）"""
     from PIL import Image
-    got = {"pixel": pixel_count(img), "thinker": None, "zoomed": False}
+    got = {"pixel": pixel_count(img, mask), "thinker": None, "zoomed": False}
     if vision is not None and vision.ready():
-        got["thinker"] = stepwise_count(vision, img)
+        # 番号は、手の点の模型の指の先があればそこから、無ければ輪で取った候補から振る
+        got["thinker"] = stepwise_count(vision, img, pts if pts is not None else tips(img, mask))
     if got["thinker"] is not None and got["thinker"] == got["pixel"]:
         return dict(got, count=got["pixel"])
     big = img.resize((round(img.width * REZOOM), round(img.height * REZOOM)), Image.LANCZOS)
-    got.update(zoomed=True, pixel2=pixel_count(big))
+    import numpy as np
+    bmask = None if mask is None else np.asarray(Image.fromarray((mask * 255).astype("uint8")).resize(big.size, Image.NEAREST)) > 0
+    got.update(zoomed=True, pixel2=pixel_count(big, bmask))
     if vision is not None and vision.ready():
-        got["thinker2"] = stepwise_count(vision, big)
+        bpts = None if pts is None else [(round(x * REZOOM), round(y * REZOOM)) for x, y in pts]
+        got["thinker2"] = stepwise_count(vision, big, bpts if bpts is not None else tips(big, bmask))
     if got.get("thinker2") is not None and got["thinker2"] == got["pixel2"]:
         return dict(got, count=got["pixel2"])
     return dict(got, count="unknown")
