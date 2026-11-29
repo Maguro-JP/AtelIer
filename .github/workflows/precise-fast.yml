@@ -28,7 +28,7 @@ concurrency:
 jobs:
   precise-fast:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180   # 25 歩の見本を種 3 つ描く組が 60 分で打ち切られた（run 46225651281）。中身は減らさず上限を延ばす
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +43,7 @@ jobs:
           # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
           # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
           # 手の検品の組: 固定の見本（library/handqc）の同じ絵で、前と後の検品を比べる（描き直さないので 1 組で足りる）
+          # 見本を描く組（handgen-<頼み>）は、見本を足すときだけ流す（集めた見本は library/handqc にある）
           - name: handqc
             size: 640x960
             steps: "12"

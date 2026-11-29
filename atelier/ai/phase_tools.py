@@ -1820,3 +1820,34 @@ def vanishing(image) -> dict:
         point = (round(float(x), 1), round(float(y), 1))
     box = _lines_box(image, dg[:2])
     return {"readable": True, "angle": round(float(angle), 1), "point": point, "box": box}
+
+
+EYE_COLOR_MOST = 60.0   # 左右の目の色の差（RGB の距離）がこれを超えたら、左右の目の色が違う（固定の見本で決める。私の推測）
+
+
+def eye_colors(image, points: dict) -> dict:
+    """左右の目の瞳の色（体の点の目のまわりの、暗く色の付いた画素の中央値）と、左右の色の差。
+    直せなくても間違いには気付くための物差し（左右の目の色が違う絵が、検品を通っていた。precise-real run 46222795049）。
+    目の点が無い・瞳らしい画素が少ないときは読めない"""
+    import numpy as np
+    if not points or "left_eye" not in points or "right_eye" not in points:
+        return {"readable": False}
+    a = np.asarray(image.convert("RGB")).astype(float)
+    h, w = a.shape[:2]
+    (lx, ly), (rx, ry) = points["left_eye"], points["right_eye"]
+    r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
+    cols = []
+    for x, y in ((lx, ly), (rx, ry)):
+        x0, x1, y0, y1 = max(0, int(x) - r), min(w, int(x) + r + 1), max(0, int(y) - r), min(h, int(y) + r + 1)
+        p = a[y0:y1, x0:x1].reshape(-1, 3)
+        if not len(p):
+            return {"readable": False}
+        lum = p.mean(1)
+        sat = p.max(1) - p.min(1)
+        iris = p[(lum < np.percentile(lum, 60)) & (sat > 12) & (lum > 15)]
+        if len(iris) < 6:
+            return {"readable": False}
+        cols.append(np.median(iris, 0))
+    diff = float(np.linalg.norm(cols[0] - cols[1]))
+    return {"readable": True, "left": [round(float(v)) for v in cols[0]], "right": [round(float(v)) for v in cols[1]],
+            "diff": round(diff, 1)}

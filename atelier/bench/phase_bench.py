@@ -37,15 +37,42 @@ def final_check(path: Path, prompt: str) -> dict:
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
-    hands = handcheck.check(path, asked=prompt)
+    from PIL import Image
     req = requestcheck.check(path, prompt, fetch=True)
+    # 手と足の検品に、頼んだ物の検品が読んだタグ（靴を履いているか）を渡す。渡さないと、ローファーの先を足の指と数えて
+    # 「指を数えられない」と崩れにした（precise-real run 46222795049 の最後の検品）
+    hands = handcheck.check(path, asked=prompt, tags=req.get("read") if req.get("readable") else None)
     body = sanity.check(path, prompt, tags=req.get("read") if req.get("readable") else None)
     bad = list(hands.get("bad", [])) + list(body.get("bad", []))
+    unread = []
     if req.get("readable"):
-        bad += [f"描かれていない: {m}" for m in req["missing"]] + [f"人数が違う: {p}" for p in req.get("people", [])]
+        # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（精度優先と同じ扱い）
+        from atelier.ai import phases as _ph
+        try:
+            pts = handcheck._keypoints(Image.open(path).convert("RGB"))
+        except Exception:   # noqa: BLE001
+            pts = {}
+        miss = []
+        for m in req["missing"]:
+            if str(m).strip().lower().replace("_", " ") in _ph.MOTION_WORDS:
+                ok = _ph.motion_check(m, pts)
+                if ok is False:
+                    miss.append(m)
+                elif ok is None:
+                    unread.append(f"動きの言葉: {m}")
+            else:
+                miss.append(m)
+        bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
+    eye_colors = None
+    try:   # 左右の目の色の違い（精度優先の最終チェックと同じ物差し）
+        from atelier.ai import phase_tools as _pt2
+        ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
+        eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。精度優先の最終チェックと同じ）
+    except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
+        eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
                                                         "body": body.get("readable")},
-            "body_reason": body.get("reason")}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
+            "body_reason": body.get("reason"), "unread": unread, "eye_colors": eye_colors}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
 
 
 class NoChecks:
@@ -198,6 +225,31 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     return {"way": "mends", "rows": rows}
 
 
+def iou(a, b) -> float:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    un = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
+    return ix / un if un > 0 else 0.0
+
+
+def score_hands(items, found, least: float = 0.5) -> dict:
+    """見本の判定（items: {"box", "judge"} の並び）と、検品が出した枠（found: (枠, 崩れがあるか) の並び）を突き合わせて数える。
+    見本の手ごとに 1 回だけ数える。崩れた手は、重なる枠（IoU が least 以上）のどれかが崩れと言えば「捕まえた」、
+    重なる枠が無い（検品が外した・見つけなかった）か、どれも崩れと言わなければ「見逃した」。
+    前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった"""
+    t = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+    used = set()
+    for it in items:
+        hits = [k for k, (box, _bad) in enumerate(found) if iou(box, it["box"]) >= least]
+        used.update(hits)
+        bad = any(found[k][1] for k in hits)
+        if it["judge"] == "broken":
+            t["caught" if bad else "missed"] += 1
+        elif hits:
+            t["false" if bad else "clean"] += 1
+    t["unjudged"] = sum(1 for k in range(len(found)) if k not in used)
+    return t
+
+
 FIXED_HANDS = Path(__file__).resolve().parents[2] / "library" / "handqc"   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
@@ -217,7 +269,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
 
     def judge_of(seed, box):
         best, got = 0.0, None
-        for item in labels.get(f"s{seed}", []):
+        for item in labels.get(str(seed), []):
             b = item["box"]
             ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
             un = (box[2] - box[0]) * (box[3] - box[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
@@ -226,39 +278,76 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         return got if best >= 0.5 else None
 
     rows, table = [], {v: {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0} for v in ("before", "after")}
-    for seed in seeds:
-        fixed = FIXED_HANDS / f"s{seed}.png"
-        one = Image.open(fixed).convert("RGB") if fixed.exists() else painter.paint(prompt, seed, size=size)
-        one.save(d / f"s{seed}.png")
+    # 見本は、種の絵（s<種>.png）と、これまでの run から集めた絵（x<番号>.jpg）の全部
+    stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("*.jpg"))
+    for seed in stems:
+        fixed = next((p for p in (FIXED_HANDS / f"{seed}.png", FIXED_HANDS / f"{seed}.jpg") if p.exists()), None)
+        if fixed is None:
+            continue
+        one = Image.open(fixed).convert("RGB")
+        one.save(d / f"{seed}.png")
         for ver, rule in (("before", ("v1", "rgb")), ("after", ("v2", "shade"))):
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
+            got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])])
+            for k_, v_ in got.items():
+                table[ver][k_] += v_
             for x in res.get("hands", []):
                 box = list(x["box"])
                 j = judge_of(seed, box)
-                bad = bool(x.get("bad"))
-                key = ("unjudged" if j is None else "caught" if j == "broken" and bad else "missed" if j == "broken"
-                       else "false" if bad else "clean")
-                table[ver][key] += 1
                 rows.append({"seed": seed, "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
-            # 見本で手と判定した枠を、検品が外した（顔と読んだ等）ときも見逃しに数える
-            seen = [list(x["box"]) for x in res.get("hands", [])]
-            for item in labels.get(f"s{seed}", []):
-                if item["judge"] == "broken" and not any(judge_of(seed, b) is not None and
-                                                         max(0, min(b[2], item["box"][2]) - max(b[0], item["box"][0])) > 0 for b in seen):
-                    table[ver]["missed"] += 1
+                if ver == "before":   # 目で判定するための切り出し（前の決まりは手を外さないので、枠が一番多い）
+                    one.crop(box).save(d / f"{seed}-{box[0]}_{box[1]}_{box[2]}_{box[3]}.png")
         hands.RULES, hands.COLOR_RULE = "v2", "shade"
+        try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
+            kp = handcheck._keypoints(one)
+            print(f"KP {seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
+                                               if k in ("left_eye", "right_eye", "nose", "left_wrist", "right_wrist")}), flush=True)
+            from atelier.ai import phase_tools as _pt
+            print(f"EYES {seed} " + json.dumps(_pt.eye_colors(one, kp)), flush=True)
+        except Exception as e:   # noqa: BLE001
+            print(f"KP {seed} 例外 {type(e).__name__}: {e}", flush=True)
         try:   # 体の検品が読めるか、読めない訳は何か（precise-real の仕上げで「検品できませんでした」の原因を見る）
             from atelier.qc import sanity
             bd = sanity.check(one, prompt)
-            print(f"BODY s{seed} " + json.dumps({"readable": bd.get("readable"), "reason": bd.get("reason"), "bad": bd.get("bad")},
+            print(f"BODY {seed} " + json.dumps({"readable": bd.get("readable"), "reason": bd.get("reason"), "bad": bd.get("bad")},
                                                 ensure_ascii=False), flush=True)
         except Exception as e:   # noqa: BLE001
-            print(f"BODY s{seed} 例外 {type(e).__name__}: {e}", flush=True)
+            print(f"BODY {seed} 例外 {type(e).__name__}: {e}", flush=True)
     for r in rows:
         print("HANDQC " + json.dumps(r, ensure_ascii=False), flush=True)
     print("HANDQC_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)
     return {"way": "handqc", "rows": rows, "table": table}
+
+
+HAND_PROMPTS = {   # 手の検品の見本を増やす頼み。手の形が違う絵を集める
+    "open": "1girl, solo, upper body, open hand, palm, spread fingers, school uniform, looking at viewer",
+    "fist": "1girl, solo, upper body, clenched fist, raised fist, school uniform, looking at viewer",
+    "peace": "1girl, solo, upper body, peace sign, v, school uniform, looking at viewer, smile",
+    "holding": "1girl, solo, upper body, holding cup, holding, school uniform, looking at viewer",
+    "face": "1girl, solo, upper body, hand on own cheek, hand on own face, school uniform, looking at viewer",
+}
+
+
+def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
+    """手の検品の固定の見本を増やす。頼み（HAND_PROMPTS の kind）と種ごとに 1 回描きを描き、絵と手の切り出しを残す。
+    目で見た判定は、残った切り出しを見て一度だけ付け、library/handqc に足す"""
+    from atelier.qc import hand_check as handcheck
+    d = out / "handgen"
+    d.mkdir(parents=True, exist_ok=True)
+    prompt = HAND_PROMPTS[kind]
+    rows = []
+    for seed in seeds:
+        one = painter.paint(prompt, seed, size=size)
+        name = f"{kind}-s{seed}"
+        one.save(d / f"{name}.png")
+        res = handcheck.check(one, asked=prompt)
+        for n, x in enumerate(res.get("hands", []), 1):
+            box = list(x["box"])
+            one.crop(box).save(d / f"{name}-hand{n}.png")
+            rows.append({"image": name, "hand": n, "box": box, "bad": list(x.get("bad", []))})
+            print("HANDGEN " + json.dumps(rows[-1], ensure_ascii=False), flush=True)
+    return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
 def run(out: Path):
@@ -284,6 +373,8 @@ def run(out: Path):
                lambda: qcparts.fetch(only=["person", "parts"]))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
+    elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
+        fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
         fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
     elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
@@ -298,6 +389,11 @@ def run(out: Path):
     for way in ways:
         if way == "mends":
             result["runs"].append(run_mends(out, painter, prompt, seed, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way.startswith("handgen-"):
+            seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
+            result["runs"].append(run_handgen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way == "handqc":
