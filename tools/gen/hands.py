@@ -311,7 +311,10 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
         out.update(reason="指がくっついている（指 2 本分の幅の塊）", fused=True, width=round(ws[1], 1))
         return out
     # 5 本の線のうち 4 本で同じ数が出たときだけ数える。3 本で通すと、崩れて読めない手（腕が絡んだ絵）を 3 本、5 本と言い切った
-    if agree < 4:
+    # v4: 正しい数（親指の外に 4 本）で 5 本の線のうち 3 本がそろったときは、4 本と数える。崩れていない手でも、指先の細い所や
+    # 袖に掛かる所で線が 1〜2 本外れ、「数が揺れる」と崩れにしていた（固定の見本の決める用で、崩れていない手 7・崩れた手 0）。
+    # 3 本・5 本で 3 本の線がそろったときは、前と同じく言い切らない（崩れた手を 3 本・5 本と言い切った）
+    if agree < 4 and not (RULES == "v4" and n == 4 and agree >= 3):
         out["reason"] = f"切った線ごとに数が揺れる（{n} 本と同じ線が {agree} 本）"
         return out
     if any(w > 2.0 * width for r in rows for _, w in r):
