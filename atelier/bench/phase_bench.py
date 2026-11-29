@@ -250,7 +250,19 @@ def score_hands(items, found, least: float = 0.5) -> dict:
     return t
 
 
-FIXED_HANDS = Path(__file__).resolve().parents[2] / "library" / "handqc"   # 手の検品の固定の見本（絵と、目で見た判定）
+FIXED_HANDS = Path(__file__).resolve().parents[2] / "library" / "handqc"
+def is_check_sample(stem: str) -> bool:
+    """確かめにだけ使う見本か（決めるときに見ない物）。25 歩の見本の b 組（種 14〜16）と、集めた絵の奇数番。
+    境を見本に合わせすぎないよう、決める用と分け、確かめ用で見逃しが増えた直しは入れない"""
+    import re
+    if re.match(r"g-.*-s1[456]$", stem):
+        return True
+    m = re.match(r"x(\d+)$", stem)
+    return bool(m and int(m.group(1)) % 2 == 1)
+
+
+HANDQC_BEFORE = ("v2", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v3", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
@@ -277,7 +289,9 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                 best, got = ix / un, item["judge"]
         return got if best >= 0.5 else None
 
-    rows, table = [], {v: {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0} for v in ("before", "after")}
+    rows = []
+    table = {f"{v}-{part}": {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+             for v in ("before", "after") for part in ("tune", "check")}
     # 見本は、種の絵（s<種>.png）と、これまでの run から集めた絵（x<番号>.jpg）の全部
     stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("*.jpg"))
     for seed in stems:
@@ -286,19 +300,19 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
             continue
         one = Image.open(fixed).convert("RGB")
         one.save(d / f"{seed}.png")
-        for ver, rule in (("before", ("v1", "rgb")), ("after", ("v2", "shade"))):
+        for ver, rule in (("before", HANDQC_BEFORE), ("after", HANDQC_AFTER)):
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
             got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])])
             for k_, v_ in got.items():
-                table[ver][k_] += v_
+                table[f"{ver}-{'check' if is_check_sample(str(seed)) else 'tune'}"][k_] += v_
             for x in res.get("hands", []):
                 box = list(x["box"])
                 j = judge_of(seed, box)
                 rows.append({"seed": seed, "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
                 if ver == "before":   # 目で判定するための切り出し（前の決まりは手を外さないので、枠が一番多い）
                     one.crop(box).save(d / f"{seed}-{box[0]}_{box[1]}_{box[2]}_{box[3]}.png")
-        hands.RULES, hands.COLOR_RULE = "v2", "shade"
+        hands.RULES, hands.COLOR_RULE = HANDQC_AFTER
         try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
             kp = handcheck._keypoints(one)
             print(f"KP {seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
