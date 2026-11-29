@@ -43,6 +43,31 @@ jobs:
           # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
           # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
           # 手の検品の組: 固定の見本（library/handqc）の同じ絵で、前と後の検品を比べる（描き直さないので 1 組で足りる）
+          - name: handgen-open
+            size: 640x960
+            steps: "12"
+            ways: handgen-open
+            seeds: "11,12,13,14,15,16"
+          - name: handgen-fist
+            size: 640x960
+            steps: "12"
+            ways: handgen-fist
+            seeds: "11,12,13,14,15,16"
+          - name: handgen-peace
+            size: 640x960
+            steps: "12"
+            ways: handgen-peace
+            seeds: "11,12,13,14,15,16"
+          - name: handgen-holding
+            size: 640x960
+            steps: "12"
+            ways: handgen-holding
+            seeds: "11,12,13,14,15,16"
+          - name: handgen-face
+            size: 640x960
+            steps: "12"
+            ways: handgen-face
+            seeds: "11,12,13,14,15,16"
           - name: handqc
             size: 640x960
             steps: "12"

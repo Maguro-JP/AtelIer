@@ -267,6 +267,36 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
     return {"way": "handqc", "rows": rows, "table": table}
 
 
+HAND_PROMPTS = {   # 手の検品の見本を増やす頼み。手の形が違う絵を集める
+    "open": "1girl, solo, upper body, open hand, palm, spread fingers, school uniform, looking at viewer",
+    "fist": "1girl, solo, upper body, clenched fist, raised fist, school uniform, looking at viewer",
+    "peace": "1girl, solo, upper body, peace sign, v, school uniform, looking at viewer, smile",
+    "holding": "1girl, solo, upper body, holding cup, holding, school uniform, looking at viewer",
+    "face": "1girl, solo, upper body, hand on own cheek, hand on own face, school uniform, looking at viewer",
+}
+
+
+def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
+    """手の検品の固定の見本を増やす。頼み（HAND_PROMPTS の kind）と種ごとに 1 回描きを描き、絵と手の切り出しを残す。
+    目で見た判定は、残った切り出しを見て一度だけ付け、library/handqc に足す"""
+    from atelier.qc import hand_check as handcheck
+    d = out / "handgen"
+    d.mkdir(parents=True, exist_ok=True)
+    prompt = HAND_PROMPTS[kind]
+    rows = []
+    for seed in seeds:
+        one = painter.paint(prompt, seed, size=size)
+        name = f"{kind}-s{seed}"
+        one.save(d / f"{name}.png")
+        res = handcheck.check(one, asked=prompt)
+        for n, x in enumerate(res.get("hands", []), 1):
+            box = list(x["box"])
+            one.crop(box).save(d / f"{name}-hand{n}.png")
+            rows.append({"image": name, "hand": n, "box": box, "bad": list(x.get("bad", []))})
+            print("HANDGEN " + json.dumps(rows[-1], ensure_ascii=False), flush=True)
+    return {"way": "handgen", "prompt": prompt, "rows": rows}
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -290,6 +320,8 @@ def run(out: Path):
                lambda: qcparts.fetch(only=["person", "parts"]))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
+    elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
+        fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
         fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
     elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
@@ -304,6 +336,11 @@ def run(out: Path):
     for way in ways:
         if way == "mends":
             result["runs"].append(run_mends(out, painter, prompt, seed, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way.startswith("handgen-"):
+            seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
+            result["runs"].append(run_handgen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way == "handqc":
