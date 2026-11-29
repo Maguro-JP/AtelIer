@@ -488,7 +488,7 @@ class Vision:
             return False
         return any(hasattr(fmt, h) for h in self.HANDLERS)
 
-    def ask(self, images, text: str, max_tokens: int = 400, timeout: int = 300) -> str:
+    def ask(self, images, text: str, max_tokens: int = 400, timeout: int = 900) -> str:
         llm = None if self.cli and os.environ.get("ATELIER_VISION") == "cli" else self._python()
         if llm is not None:
             import base64
@@ -503,7 +503,7 @@ class Vision:
             return re.sub(r"<think>.*?(</think>|$)", "", r["choices"][0]["message"]["content"] or "", flags=re.S)
         return self._cli(images, text, max_tokens, timeout)
 
-    def _cli(self, images, text: str, max_tokens: int = 400, timeout: int = 300) -> str:
+    def _cli(self, images, text: str, max_tokens: int = 400, timeout: int = 900) -> str:
         import subprocess
         import tempfile
         from pathlib import Path

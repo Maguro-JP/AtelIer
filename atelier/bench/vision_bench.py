@@ -65,11 +65,17 @@ def run(out: Path):
     vision = thinker.Vision()
     if not vision.ready():
         raise SystemExit(f"画像を読む模型が揃いません: {vision.model} {vision.mmproj} {vision.cli}")
+    # 先に 10 枚を描き終えて描く模型を捨ててから読ませる。描く模型が CPU とメモリを取ったまま読ませると、
+    # 1 回の読みが 300 秒を超えて 20 回とも時間切れになった（vlm-check 46251454125）
     painter = Painter(model, steps=steps)
+    drawn = [(n, name, prompt, kind, painter.paint(prompt, seed, size=(w, h)).convert("RGB"))
+             for n, (name, prompt, kind) in enumerate(SUBJECTS, 1)]
+    del painter
+    import gc
+    gc.collect()
     rows = []
-    for n, (name, prompt, kind) in enumerate(SUBJECTS, 1):
+    for n, name, prompt, kind, img in drawn:
         t = time.perf_counter()
-        img = painter.paint(prompt, seed, size=(w, h)).convert("RGB")
         bad, box = defect(img, kind)
         img.save(out / f"{n:02d}-clean.png")
         bad.save(out / f"{n:02d}-broken.png")
