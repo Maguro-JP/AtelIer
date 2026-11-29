@@ -37,15 +37,42 @@ def final_check(path: Path, prompt: str) -> dict:
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
-    hands = handcheck.check(path, asked=prompt)
+    from PIL import Image
     req = requestcheck.check(path, prompt, fetch=True)
+    # 手と足の検品に、頼んだ物の検品が読んだタグ（靴を履いているか）を渡す。渡さないと、ローファーの先を足の指と数えて
+    # 「指を数えられない」と崩れにした（precise-real run 46222795049 の最後の検品）
+    hands = handcheck.check(path, asked=prompt, tags=req.get("read") if req.get("readable") else None)
     body = sanity.check(path, prompt, tags=req.get("read") if req.get("readable") else None)
     bad = list(hands.get("bad", [])) + list(body.get("bad", []))
+    unread = []
     if req.get("readable"):
-        bad += [f"描かれていない: {m}" for m in req["missing"]] + [f"人数が違う: {p}" for p in req.get("people", [])]
+        # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（精度優先と同じ扱い）
+        from atelier.ai import phases as _ph
+        try:
+            pts = handcheck._keypoints(Image.open(path).convert("RGB"))
+        except Exception:   # noqa: BLE001
+            pts = {}
+        miss = []
+        for m in req["missing"]:
+            if str(m).strip().lower().replace("_", " ") in _ph.MOTION_WORDS:
+                ok = _ph.motion_check(m, pts)
+                if ok is False:
+                    miss.append(m)
+                elif ok is None:
+                    unread.append(f"動きの言葉: {m}")
+            else:
+                miss.append(m)
+        bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
+    try:   # 左右の目の色の違い（精度優先の最終チェックと同じ物差し）
+        from atelier.ai import phase_tools as _pt2
+        ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
+        if ec.get("readable") and ec["diff"] > _pt2.EYE_COLOR_MOST:
+            bad.append(f"左右の目の色が違う（差 {ec['diff']}）")
+    except Exception:   # noqa: BLE001
+        pass
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
                                                         "body": body.get("readable")},
-            "body_reason": body.get("reason")}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
+            "body_reason": body.get("reason"), "unread": unread}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
 
 
 class NoChecks:
@@ -252,6 +279,8 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
             kp = handcheck._keypoints(one)
             print(f"KP s{seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
                                                if k in ("left_eye", "right_eye", "nose", "left_wrist", "right_wrist")}), flush=True)
+            from atelier.ai import phase_tools as _pt
+            print(f"EYES s{seed} " + json.dumps(_pt.eye_colors(one, kp)), flush=True)
         except Exception as e:   # noqa: BLE001
             print(f"KP s{seed} 例外 {type(e).__name__}: {e}", flush=True)
         try:   # 体の検品が読めるか、読めない訳は何か（precise-real の仕上げで「検品できませんでした」の原因を見る）

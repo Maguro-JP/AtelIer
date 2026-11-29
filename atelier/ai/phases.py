@@ -311,6 +311,26 @@ def _people(req: dict) -> list[str]:
     return [f"人数が違う: {p}" for p in req.get("people", [])] + list(req.get("body", []))
 
 
+# タグの模型が絵から読めない動きの言葉（私の推測の一覧）。「描かれていない」とも「描けた」とも扱わない。
+# 体の点で測れる動き（手首が肩より上）は測り、測れない動きは「この検品は読めていません（動きの言葉）」として出す
+MOTION_WORDS = {"waving": "raised_hand", "wave": "raised_hand", "waving arm": "raised_hand", "raised hand": "raised_hand",
+                "raised hands": "raised_hand", "hand up": "raised_hand", "arms up": "raised_hand", "hands up": "raised_hand",
+                "running": None, "walking": None, "jumping": None, "dancing": None, "clapping": None, "pointing": None,
+                "stretching": None, "spinning": None, "kicking": None, "punching": None, "throwing": None}
+
+
+def motion_check(word, points) -> bool | None:
+    """動きの言葉を体の点で測る。描けていれば True、描けていなければ False、測れなければ None"""
+    kind = MOTION_WORDS.get(str(word).strip().lower().replace("_", " "))
+    if kind != "raised_hand" or not points:
+        return None
+    sh = [points[k][1] for k in ("left_shoulder", "right_shoulder") if k in points]
+    wr = [points[k][1] for k in ("left_wrist", "right_wrist") if k in points]
+    if not sh or not wr:
+        return None
+    return min(wr) < min(sh)   # 画像は上が小さい。手首が肩より上なら、手を上げている
+
+
 def _missing(req: dict) -> list[str]:
     return [f"描かれていない: {m}" for m in req.get("missing", [])] if req.get("readable") else []
 
@@ -503,6 +523,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks)
+    motion_told: set = set()
+    _plain_request = checks.request
+
+    def _request_with_motion(image, prompt_):
+        """頼んだ物の検品から、動きの言葉を「描かれていない」の外に出し、体の点で測る。測れない物は利用者に 1 度だけ知らせる
+        （タグの模型は動きを読めず、手を振る絵でも「描かれていない: waving」と崩れにした。precise-real run 46222795049）"""
+        req = _plain_request(image, prompt_)
+        if not isinstance(req, dict) or not req.get("readable"):
+            return req
+        miss = list(req.get("missing", []))
+        motions = [m for m in miss if str(m).strip().lower().replace("_", " ") in MOTION_WORDS]
+        if not motions:
+            return req
+        req = dict(req)
+        req["missing"] = [m for m in miss if m not in motions]
+        pts = {}
+        try:
+            got = checks.points(image)
+            pts = dict(got.get("points") or {}) if got.get("readable") else {}
+        except Exception:   # noqa: BLE001
+            pts = {}
+        for m in motions:
+            ok = motion_check(m, pts)
+            if ok is False:
+                req["missing"].append(m)   # 体の点で測って、描けていない
+            elif ok is None and m not in motion_told:
+                motion_told.add(m)
+                say(f"この検品は読めていません（動きの言葉: {m}。絵から動きを読む検品がありません）")
+        return req
+    checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
     # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程
     line_art = wants_line_art(prompt)
@@ -2434,6 +2484,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # だけをレイヤーから戻せる。戻した上で線の途切れとゴミを数え直し、途切れが残れば
     # 完成にせず、残った崩れとして出す
     final_check = {"flaws": [], "restored": 0, "dust": None}
+    if st.get("image") is not None and _is_person():
+        # 左右の目の色の違い。直す手はまだ無いが、気付いて残った崩れとして出す（描き直しには回さない）
+        try:
+            ec = pt.eye_colors(st["image"], points(st["image"]))
+        except Exception:   # noqa: BLE001
+            ec = {"readable": False}
+        final_check["eye_colors"] = ec
+        if ec.get("readable") and ec["diff"] > pt.EYE_COLOR_MOST:
+            final_check["flaws"].append(f"左右の目の色が違う（差 {ec['diff']}）")
+            say(f"最終チェック: 左右の目の色が違います（差 {ec['diff']}）。直す手はまだ無いので、残った崩れとして出します")
     line_layer = st["layers"].get("清書")
     if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
             and strong_lines):
