@@ -47,12 +47,17 @@ def side(a, b):
 
 
 def mask_for(img, area: str):
+    """直す囲み。囲めない（崩れの場所が分からない）・絵の半分を超える囲みは None にして直さない。
+    前は人物の無い風景で、人の形が読めずに囲みが絵全体になり、ほぼ全部を描き直して新しい崩れを出した（thinker-bench の 8 番）。
+    囲みの外は 1 画素も変えない・広く消さない決まりに合わせ、精度優先の囲み（phases の GROW_MOST）と同じ上限にする"""
     from PIL import Image
     from atelier.ai import phase_tools as pt
+    from atelier.ai import phases
     m = pt.silhouette(img)
-    if area == "background":
-        return Image.fromarray(((~m) * 255).astype("uint8")) if (~m).any() else Image.new("L", img.size, 255)
-    return Image.fromarray((m * 255).astype("uint8")) if m.any() else Image.new("L", img.size, 255)
+    sel = ~m if area == "background" else m
+    if not sel.any() or sel.mean() > phases.GROW_MOST:
+        return None
+    return Image.fromarray((sel * 255).astype("uint8"))
 
 
 def one(painter, prompt: str, seed: int, size, out: Path, n: int) -> dict:
@@ -68,8 +73,10 @@ def one(painter, prompt: str, seed: int, size, out: Path, n: int) -> dict:
     row = {"n": n, "prompt": prompt, "seed": seed, "request_words": prompt, "before": {"flaws": flaws, "missing": missing,
            "readable": req.get("readable")}, "complement": hint}
     after = before
-    if hint["words"] or hint["how"] != "none":
-        m = mask_for(before, hint["area"] or "background")
+    m = mask_for(before, hint["area"] or "background") if (hint["words"] or hint["how"] != "none") else None
+    if (hint["words"] or hint["how"] != "none") and m is None:
+        row["skipped"] = "崩れの場所だけを囲めない（囲みが絵の半分を超える）ので、絵全体は描き直さず、残った崩れにします"
+    if m is not None:
         sent = thinker.merge(prompt, hint["words"])
         raw = painter.redraw(sent, seed, before, m, strength=hint.get("strength") or 0.55)
         after = phases._inside(raw, before, m)
