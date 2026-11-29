@@ -151,7 +151,7 @@ class NotAHandTest(unittest.TestCase):
         from atelier.qc import hand_check as handcheck
         out = {"hands": [{"box": [0, 0, 40, 40], "unreadable": True, "seen": True}],
                "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
-        got = handcheck._drop_non_hands(out, seg=self._seg())
+        got = handcheck._drop_non_hands(out, seg=self._seg(), kp={})
         self.assertEqual(got["hands"], [])
         self.assertEqual(got["bad"], [])
 
@@ -169,6 +169,14 @@ class NotAHandTest(unittest.TestCase):
         out = {"hands": [{"box": [0, 0, 40, 40], "seen": True, "bad": ["指が多い（親指の外に 5 本。4 本のはず）"]}],
                "bad": ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"]}
         got = handcheck._drop_non_hands(out, seg=self._seg())
+        self.assertEqual(len(got["hands"]), 1)
+
+    def test_blob_hand_reached_by_the_wrist_is_kept(self):
+        """腕と読まれない崩れた手（指の分かれていない塊）でも、手首が枠に届いていれば残す（run 46242239098 の x14）"""
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [0, 0, 40, 40], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_non_hands(out, seg=self._seg(), kp={"left_wrist": (20, 38)})
         self.assertEqual(len(got["hands"]), 1)
 
     def test_no_segmentation_drops_nothing(self):
