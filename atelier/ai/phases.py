@@ -1160,6 +1160,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws += list(res.get("bad", []))
             regions += list(handcheck.bad_regions(res))
             numbers.update({"heads": hd, "points": len(pts)})
+            if not bd.get("readable") and bd.get("reason"):
+                numbers["body_reason"] = bd["reason"]   # 体の検品が読めなかった訳（「検品できませんでした」だけでは原因を追えなかった）
             show = pz.get("map")
             note = "" if pz.get("readable") else pz.get("reason", "骨組みを読めませんでした")
             readable = bool(req.get("readable")) and bool(bal.get("readable")) and bool(pz.get("readable")) and bool(bd.get("readable")) and bool(res.get("readable")) and bool(pc.get("readable"))
@@ -1390,7 +1392,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 題材の検品が絵から読めない・部品が無いときだけ読めないにする（理由は checks.failures に入り、工程が扱いを分ける）
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "readable": not _subject_unreadable(sc)}
         res = hands_of(img, st.get("base_tags"))
-        body = checks.body(img, st["prompt"]) if _is_person() else {"readable": True, "bad": []}
+        body = checks.body(img, st["prompt"], tags=st.get("base_tags")) if _is_person() else {"readable": True, "bad": []}
+        if not body.get("readable") and body.get("reason"):
+            numbers["body_reason"] = body["reason"]   # 体の検品が読めなかった訳を残す（「検品できませんでした」だけでは原因を追えなかった）
         pz = checks.pose(img) if _is_person() else {"readable": True, "bad": []}   # 仕上げの項目にある骨組みの比も、実際に測る（測らずに通さない）
         pts = points(img)
         face = pt.face_box(pts) or st.get("face_box")
