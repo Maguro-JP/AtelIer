@@ -1,0 +1,53 @@
+# 数え間違いが目か頭かを分け、1 本ずつ数える形で直ったかを測る（atelier/bench/count_bench.py）。
+# 思考の模型（Qwen3.5 4B と mmproj）を共有の置き場の決まり（LLM_HOME/gguf）で取り、アプリと同じ llama-cpp-python の受け口で読む
+name: count-check
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/FEAT-thinker-bench-**"]
+    paths:
+      - "atelier/ai/finger_count.py"
+      - "atelier/bench/count_bench.py"
+      - "atelier/bench/count_probes.py"
+      - ".github/workflows/count-check.yml"
+permissions:
+  contents: read
+concurrency:
+  group: count-check-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  count-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      LLM_HOME: /tmp/llm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品と模型
+        run: |
+          CMAKE_ARGS="-DGGML_NATIVE=OFF" pip install -q llama-cpp-python pillow numpy scipy huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, model_info
+          repo = "unsloth/Qwen3.5-4B-GGUF"
+          info = model_info(repo)
+          lic = info.card_data.get("license") if info.card_data else None
+          print("LICENSE", repo, lic, flush=True)
+          if lic not in ("apache-2.0", "mit"):
+              raise SystemExit(f"ライセンスを確かめられないので使いません: {lic}")
+          d = os.path.join(os.environ["LLM_HOME"], "gguf")
+          os.makedirs(d, exist_ok=True)
+          for f in ("Qwen3.5-4B-Q4_K_M.gguf", "mmproj-F16.gguf"):
+              print("GGUF", hf_hub_download(repo, f, local_dir=d), flush=True)
+          PY
+      - name: 数える
+        run: python -u -m atelier.bench.count_bench count-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: count-check
+          path: count-out
+          retention-days: 7
