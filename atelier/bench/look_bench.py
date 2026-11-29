@@ -1,0 +1,86 @@
+"""思考の模型に崩れの囲みの絵を見せる直し（look_mend）を、題材 10 種の本物の絵で、言葉だけの補完と比べる。
+題材ごとに 1 枚描き、検品（頼んだ物、題材の検品、人物なら手）で崩れと囲みを見つけ、囲みごとに 2 通りで直す。
+- words: 今までの形（thinker.complement の言葉だけの補完）
+- look: 思考の模型に囲みの絵を見せ、崩れていないと見たら描き直さず、崩れと見たら絵を見て決めた直しで描き直し、直した囲みをもう一度見せる
+直す前と後の崩れの数、思考の模型の判断、直した絵（before / words / look）を、ログ（LOOK の行）と artifact に出す"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from atelier.bench.subject_bench import PROMPTS
+
+
+def flaws_and_boxes(img, prompt):
+    """検品の崩れの数と、囲みの付いた崩れ（(枠, 崩れの言葉)）の並び"""
+    from atelier.qc import hand_check, request_check, subject_check
+    req = request_check.check(img, prompt, fetch=True)
+    flaws = [f"描かれていない: {m}" for m in req.get("missing", [])] if req.get("readable") else []
+    boxes = []
+    sc = subject_check.phase_flaws(img, prompt, req)
+    flaws += list(sc.get("flaws", []))
+    boxes += [(list(b), str(t)) for b, t in sc.get("regions", [])]
+    if subject_check.kind(prompt) == "person":
+        hc = hand_check.check(img, asked=prompt, tags=req.get("read") if req.get("readable") else None)
+        flaws += list(hc.get("bad", []))
+        boxes += [(list(x["box"]), "; ".join(x.get("bad", []))) for x in hc.get("hands", []) + hc.get("feet", []) if x.get("bad")]
+    return flaws, boxes
+
+
+def run(out: Path):
+    from PIL import Image, ImageDraw
+    from atelier.ai import look_mend, phases, thinker
+    from atelier.ai.engine import Painter
+    out.mkdir(parents=True, exist_ok=True)
+    model = os.environ.get("BENCH_MODEL", "cagliostrolab/animagine-xl-4.0")
+    seed = int(os.environ.get("BENCH_SEED", "7"))
+    steps = int(os.environ.get("BENCH_STEPS", "20"))
+    w, h = (int(x) for x in os.environ.get("BENCH_SIZE", "640x640").split("x"))
+    kinds = [k for k in os.environ.get("BENCH_SUBJECT", ",".join(PROMPTS)).split(",") if k]
+    most = int(os.environ.get("BENCH_MOST_BOXES", "2"))
+    painter = Painter(model, steps=steps)
+    vision = thinker.Vision()
+    print("VISION ready", vision.ready(), flush=True)
+    rows = []
+    for kind in kinds:
+        prompt = PROMPTS[kind][0]
+        t = time.perf_counter()
+        before = painter.paint(prompt, seed, size=(w, h))
+        before.save(out / f"{kind}-before.png")
+        flaws0, boxes = flaws_and_boxes(before, prompt)
+        row = {"kind": kind, "prompt": prompt, "before": len(flaws0), "before_flaws": flaws0, "boxes": len(boxes), "fixes": []}
+        cur_w, cur_l = before, before
+        for box, what in boxes[:most]:
+            mask = Image.new("L", before.size, 0)
+            ImageDraw.Draw(mask).rectangle(box, fill=255)
+            if phases._share(mask) > phases.GROW_MOST:
+                row["fixes"].append({"box": box, "skipped": "囲みが絵の半分を超える"})
+                continue
+            hint = thinker.complement(prompt, "仕上げ", what, [what], [], [(box, "region")])
+            sent = thinker.merge(prompt, hint.get("words", ""))
+            raw = painter.redraw(sent, seed, cur_w, mask, strength=0.45, clean=True)
+            cur_w = phases._inside(raw, cur_w, mask)
+            seen = look_mend.look(vision, cur_l, mask, prompt, what)
+            fix = {"box": box, "what": what, "words_hint": hint.get("words"), "seen": seen}
+            if seen["verdict"] != "ok":
+                sent2 = thinker.merge(prompt, seen.get("words") or hint.get("words", ""))
+                raw2 = painter.redraw(sent2, seed, cur_l, mask, strength=seen.get("strength") or 0.45, clean=True)
+                cur_l = phases._inside(raw2, cur_l, mask)
+                fix["after_seen"] = look_mend.look(vision, cur_l, mask, prompt, what)
+            row["fixes"].append(fix)
+        cur_w.save(out / f"{kind}-words.png")
+        cur_l.save(out / f"{kind}-look.png")
+        row["words"] = len(flaws_and_boxes(cur_w, prompt)[0])
+        row["look"] = len(flaws_and_boxes(cur_l, prompt)[0])
+        row["seconds"] = round(time.perf_counter() - t, 1)
+        rows.append(row)
+        print("LOOK " + json.dumps(row, ensure_ascii=False, default=str), flush=True)
+        (out / "bench.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    return rows
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1] if len(sys.argv) > 1 else "look-out"))

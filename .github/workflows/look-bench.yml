@@ -1,0 +1,88 @@
+# 思考の模型に崩れの囲みの絵を見せる直し（atelier/ai/look_mend.py）を、題材 10 種の本物の絵で、言葉だけの補完と比べる。
+# 題材ごとに 1 組で並べて流し、直す前と後の崩れの数と、直した絵を artifact とログ（LOOK の行）に出す
+name: look-bench
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/HOTFIX-precise-look**"]
+    paths:
+      - "atelier/ai/look_mend.py"
+      - "atelier/bench/look_bench.py"
+      - ".github/workflows/look-bench.yml"
+permissions:
+  contents: read
+concurrency:
+  group: look-bench-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  look-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        subject: [person, animal, vehicle, building, landscape, interior, object, text, pattern, background]
+    env:
+      LLM_HOME: /tmp/llm
+      THINK_REPO: unsloth/Qwen3.5-4B-GGUF
+      THINK_FILE: Qwen3.5-4B-Q4_K_M.gguf
+      MMPROJ_FILE: mmproj-F16.gguf
+    steps:
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: llama.cpp を組む
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp
+          cd llama.cpp && git log -1 --format='LLAMA_CPP %h %cs'
+          cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build build -j"$(nproc)" --target llama-mtmd-cli >/dev/null
+          ls -la build/bin/llama-mtmd-cli
+      - name: 模型と mmproj を取る
+        run: |
+          pip install -q huggingface_hub pillow
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, model_info
+          repo = os.environ["THINK_REPO"]
+          info = model_info(repo)
+          lic = info.card_data.get("license") if info.card_data else None
+          print("LICENSE", repo, lic, flush=True)
+          if lic not in ("apache-2.0", "mit"):
+              raise SystemExit(f"ライセンスを確かめられないので使いません: {lic}")
+          d = os.path.join(os.environ["LLM_HOME"], "gguf")
+          os.makedirs(d, exist_ok=True)
+          for f in (os.environ["THINK_FILE"], os.environ["MMPROJ_FILE"]):
+              print("GGUF", hf_hub_download(repo, f, local_dir=d), flush=True)
+          from PIL import Image, ImageDraw
+          im = Image.new("RGB", (512, 512), (90, 150, 235))
+          dr = ImageDraw.Draw(im)
+          dr.rectangle([0, 380, 512, 512], fill=(60, 160, 70))
+          dr.ellipse([180, 150, 330, 300], fill=(220, 30, 30))
+          im.save("probe.png")
+          PY
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - name: 描く部品と検品の部品
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime pandas
+      - name: 題材を描き、2 通りで直して比べる
+        working-directory: repo
+        env:
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          ATELIER_MTMD: ${{ github.workspace }}/llama.cpp/build/bin/llama-mtmd-cli
+          BENCH_SUBJECT: ${{ matrix.subject }}
+        run: |
+          python -u -c "from atelier.qc import parts; print(parts.fetch(only=['person', 'parts', 'tagger', 'pose', 'hands', 'feet']))"
+          python -u -m atelier.bench.look_bench look-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look-bench-${{ matrix.subject }}
+          path: repo/look-out
+          retention-days: 7
