@@ -29,5 +29,12 @@ class ScoreHandsTest(unittest.TestCase):
         self.assertEqual(score_hands(self.ITEMS, found)["unjudged"], 1)
 
 
+class SplitTest(unittest.TestCase):
+    def test_check_samples(self):
+        from atelier.bench.phase_bench import is_check_sample
+        self.assertTrue(is_check_sample("g-open-s14") and is_check_sample("g-fist-s16") and is_check_sample("x01"))
+        self.assertFalse(is_check_sample("g-open-s11") or is_check_sample("x02") or is_check_sample("s7"))
+
+
 if __name__ == "__main__":
     unittest.main()

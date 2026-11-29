@@ -196,10 +196,11 @@ class RatioRangeTest(unittest.TestCase):
         self.assertEqual(hands.RULES, "v3")
         v3, v1 = hands.NORMS_V3, hands.NORMS
         self.assertEqual(v3["thumb"], v1["thumb"])   # 指の分かれていない塊の手を捕まえる項目は変えない
-        for k, ok_values in (("palm", (0.5, 3.38)), ("index", (0.52, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.86, 1.64))):
+        for k, ok_values in (("palm", (0.61, 3.38)), ("index", (0.77, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.87, 1.64))):
             lo, hi = v3[k]
             self.assertTrue(lo <= ok_values[0] and ok_values[1] <= hi, k)
-        self.assertLess(v3["pinky"][0], 0.51)   # 崩れた手の小指 0.22 はまだ外れる
+        self.assertGreater(v3["pinky"][0], 0.51)   # 崩れた手の小指 0.51・0.22 はまだ外れる
+        self.assertGreater(v3["ring"][0], 0.57)    # 崩れた手の薬指 0.57 はまだ外れる
 
 
 if __name__ == "__main__":

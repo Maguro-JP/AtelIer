@@ -251,6 +251,16 @@ def score_hands(items, found, least: float = 0.5) -> dict:
 
 
 FIXED_HANDS = Path(__file__).resolve().parents[2] / "library" / "handqc"
+def is_check_sample(stem: str) -> bool:
+    """確かめにだけ使う見本か（決めるときに見ない物）。25 歩の見本の b 組（種 14〜16）と、集めた絵の奇数番。
+    境を見本に合わせすぎないよう、決める用と分け、確かめ用で見逃しが増えた直しは入れない"""
+    import re
+    if re.match(r"g-.*-s1[456]$", stem):
+        return True
+    m = re.match(r"x(\d+)$", stem)
+    return bool(m and int(m.group(1)) % 2 == 1)
+
+
 HANDQC_BEFORE = ("v2", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
 HANDQC_AFTER = ("v3", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
@@ -279,7 +289,9 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                 best, got = ix / un, item["judge"]
         return got if best >= 0.5 else None
 
-    rows, table = [], {v: {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0} for v in ("before", "after")}
+    rows = []
+    table = {f"{v}-{part}": {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+             for v in ("before", "after") for part in ("tune", "check")}
     # 見本は、種の絵（s<種>.png）と、これまでの run から集めた絵（x<番号>.jpg）の全部
     stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("*.jpg"))
     for seed in stems:
@@ -293,7 +305,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
             res = handcheck.check(one, asked=prompt)
             got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])])
             for k_, v_ in got.items():
-                table[ver][k_] += v_
+                table[f"{ver}-{'check' if is_check_sample(str(seed)) else 'tune'}"][k_] += v_
             for x in res.get("hands", []):
                 box = list(x["box"])
                 j = judge_of(seed, box)
