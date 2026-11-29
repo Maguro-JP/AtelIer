@@ -162,3 +162,4 @@
 - ドット絵の道具（tools/build.py、check.py、render.py、sprite.py と characters/・styles/）: ユーザーの判断待ち
 - 模型の確かめ（model-verify.yml）と写真級の描き直し（photoreal.yml、tools/gen/photoreal.py）: ユーザーの判断待ち
 - 答え: 作画監督の数字の検品と学習は、アプリに入れる（2026-11-01）。CharacterDesigner の独自の検品として、おまかせの検品に足し、見つけた崩れは直す所として返して直したあとで検品し直す。★ の判定から基準を学び直し、次のおまかせに効かせる（chatdraw/origqc.py）。前と後の数字は [original-qc.md](../knowledge/original-qc.md)。qc.py と occlusion.py は骨格の点が要るので、まだ入れていない。ほかの道具はこの答えに含めない
+- 日報 2026-11-29 は claude/REPORT-20261129 に PR 待ち
