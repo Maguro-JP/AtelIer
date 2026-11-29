@@ -244,7 +244,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
 
     def judge_of(seed, box):
         best, got = 0.0, None
-        for item in labels.get(f"s{seed}", []):
+        for item in labels.get(str(seed), []):
             b = item["box"]
             ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
             un = (box[2] - box[0]) * (box[3] - box[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
@@ -253,10 +253,14 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         return got if best >= 0.5 else None
 
     rows, table = [], {v: {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0} for v in ("before", "after")}
-    for seed in seeds:
-        fixed = FIXED_HANDS / f"s{seed}.png"
-        one = Image.open(fixed).convert("RGB") if fixed.exists() else painter.paint(prompt, seed, size=size)
-        one.save(d / f"s{seed}.png")
+    # 見本は、種の絵（s<種>.png）と、これまでの run から集めた絵（x<番号>.jpg）の全部
+    stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("x*.jpg"))
+    for seed in stems:
+        fixed = next((p for p in (FIXED_HANDS / f"{seed}.png", FIXED_HANDS / f"{seed}.jpg") if p.exists()), None)
+        if fixed is None:
+            continue
+        one = Image.open(fixed).convert("RGB")
+        one.save(d / f"{seed}.png")
         for ver, rule in (("before", ("v1", "rgb")), ("after", ("v2", "shade"))):
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
@@ -268,28 +272,30 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                        else "false" if bad else "clean")
                 table[ver][key] += 1
                 rows.append({"seed": seed, "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
+                if ver == "before":   # 目で判定するための切り出し（前の決まりは手を外さないので、枠が一番多い）
+                    one.crop(box).save(d / f"{seed}-{box[0]}_{box[1]}_{box[2]}_{box[3]}.png")
             # 見本で手と判定した枠を、検品が外した（顔と読んだ等）ときも見逃しに数える
             seen = [list(x["box"]) for x in res.get("hands", [])]
-            for item in labels.get(f"s{seed}", []):
+            for item in labels.get(str(seed), []):
                 if item["judge"] == "broken" and not any(judge_of(seed, b) is not None and
                                                          max(0, min(b[2], item["box"][2]) - max(b[0], item["box"][0])) > 0 for b in seen):
                     table[ver]["missed"] += 1
         hands.RULES, hands.COLOR_RULE = "v2", "shade"
         try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
             kp = handcheck._keypoints(one)
-            print(f"KP s{seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
+            print(f"KP {seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
                                                if k in ("left_eye", "right_eye", "nose", "left_wrist", "right_wrist")}), flush=True)
             from atelier.ai import phase_tools as _pt
-            print(f"EYES s{seed} " + json.dumps(_pt.eye_colors(one, kp)), flush=True)
+            print(f"EYES {seed} " + json.dumps(_pt.eye_colors(one, kp)), flush=True)
         except Exception as e:   # noqa: BLE001
-            print(f"KP s{seed} 例外 {type(e).__name__}: {e}", flush=True)
+            print(f"KP {seed} 例外 {type(e).__name__}: {e}", flush=True)
         try:   # 体の検品が読めるか、読めない訳は何か（precise-real の仕上げで「検品できませんでした」の原因を見る）
             from atelier.qc import sanity
             bd = sanity.check(one, prompt)
-            print(f"BODY s{seed} " + json.dumps({"readable": bd.get("readable"), "reason": bd.get("reason"), "bad": bd.get("bad")},
+            print(f"BODY {seed} " + json.dumps({"readable": bd.get("readable"), "reason": bd.get("reason"), "bad": bd.get("bad")},
                                                 ensure_ascii=False), flush=True)
         except Exception as e:   # noqa: BLE001
-            print(f"BODY s{seed} 例外 {type(e).__name__}: {e}", flush=True)
+            print(f"BODY {seed} 例外 {type(e).__name__}: {e}", flush=True)
     for r in rows:
         print("HANDQC " + json.dumps(r, ensure_ascii=False), flush=True)
     print("HANDQC_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)
