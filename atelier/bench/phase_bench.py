@@ -63,16 +63,16 @@ def final_check(path: Path, prompt: str) -> dict:
             else:
                 miss.append(m)
         bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
+    eye_colors = None
     try:   # 左右の目の色の違い（精度優先の最終チェックと同じ物差し）
         from atelier.ai import phase_tools as _pt2
         ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
-        if ec.get("readable") and ec["diff"] > _pt2.EYE_COLOR_MOST:
-            bad.append(f"左右の目の色が違う（差 {ec['diff']}）")
+        eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。精度優先の最終チェックと同じ）
     except Exception:   # noqa: BLE001
         pass
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
                                                         "body": body.get("readable")},
-            "body_reason": body.get("reason"), "unread": unread}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
+            "body_reason": body.get("reason"), "unread": unread, "eye_colors": eye_colors}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
 
 
 class NoChecks:

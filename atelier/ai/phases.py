@@ -2491,9 +2491,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except Exception:   # noqa: BLE001
             ec = {"readable": False}
         final_check["eye_colors"] = ec
-        if ec.get("readable") and ec["diff"] > pt.EYE_COLOR_MOST:
-            final_check["flaws"].append(f"左右の目の色が違う（差 {ec['diff']}）")
-            say(f"最終チェック: 左右の目の色が違います（差 {ec['diff']}）。直す手はまだ無いので、残った崩れとして出します")
+        # 崩れとしてはまだ出さない。固定の見本 49 枚で、体の点の目が目に乗っていない絵（差 218〜223）を、目の色の違いと
+        # 読み違えた（run 46241468586）。目の点の確かさを見る物差しができるまで、数字を残すだけにする
     line_layer = st["layers"].get("清書")
     if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
             and strong_lines):
