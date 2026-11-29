@@ -1,0 +1,129 @@
+"""線の工程（ラフ・アタリ）の手・足の指は、同じ構図の土台の色の絵で測り、靴を履いているかのタグを渡す"""
+import os
+import unittest
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np  # noqa: E402
+
+from atelier.ai import phase_tools as pt  # noqa: E402
+
+
+class LineStageHandCheckTest(unittest.TestCase):
+    """線の絵（ラフ・アタリ）では手・足の指を読めない（検証 46162261285: ラフで手 2 つとも読めない、線画で手の色の崩れ 4 件）。
+    アタリが土台と同じ構図の間は、土台の色の絵で指を測る。靴を履いているかのタグも渡す（渡さないと靴の先を指と数えた）"""
+
+    def test_atari_fingers_are_measured_on_the_color_base_with_tags(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from atelier.ai import phases
+        from tests import test_phases as tp
+        C = tp.hand_only_checks(bad_times=0)
+        calls = []
+        base_seen = []
+
+        class P(tp.Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                if not base_seen:
+                    base_seen.append(im)
+                return im
+
+        def hands(image, prompt, tags=None):
+            calls.append((image, tags))
+            return dict(tp.CLEAN_HAND)
+
+        def request(image, prompt):
+            return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {"loafers": 0.9}}
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(C, "hands", staticmethod(hands)), mock.patch.object(C, "request", staticmethod(request)):
+            phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+        self.assertTrue(calls)
+        self.assertTrue(all(t == {"loafers": 0.9} for _im, t in calls), [t for _im, t in calls])
+        # 土台の計測と、アタリの確かめの両方で、土台の色の絵が渡っている（線の絵を手の模型に渡していない）
+        base = base_seen[0]
+        same = [im for im, _t in calls if np.array_equal(np.asarray(im.convert("RGB")), np.asarray(base.convert("RGB")))]
+        self.assertGreaterEqual(len(same), 2, len(calls))
+
+
+class HandColorTest(unittest.TestCase):
+    """手の色は、明るさの違い（影・光）を許して色合いで比べる。違う色（袖・背景・握った物）は手の色にしない"""
+
+    def setUp(self):
+        from atelier.files.paths import use_tools_gen
+        use_tools_gen()
+        import hands
+        self.h = hands
+
+    def test_shaded_skin_is_skin(self):
+        palm = (240, 200, 180)
+        shade = (150, 125, 112)   # 同じ肌の色合いで、明るさが 6 割の影
+        self.assertFalse(self.h.on_skin(shade, palm, "rgb"))   # 前の比べ方は影を手の色でないと読んだ
+        self.assertTrue(self.h.on_skin(shade, palm, "shade"))
+
+    def test_other_colors_are_not_skin(self):
+        palm = (240, 200, 180)
+        for px in ((40, 40, 70), (200, 30, 30), (120, 160, 220), (30, 30, 30), (255, 255, 255)):
+            self.assertFalse(self.h.on_skin(px, palm, "shade"), px)
+
+
+class FaceIsNotAHandTest(unittest.TestCase):
+    """顔そのものを手と読んだ枠だけを外し、顔の前に出した手は残す"""
+
+    KP = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24)}
+
+    def test_face_read_as_a_hand_is_dropped(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [10, 10, 34, 34], "unreadable": True, "seen": True}, {"box": [100, 100, 130, 130], "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）", "手 2: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_face_hands(out, kp=self.KP)
+        self.assertEqual([h["box"] for h in got["hands"]], [[100, 100, 130, 130]])
+        self.assertEqual(got["bad"], ["手 2: 指が多い（親指の外に 5 本。4 本のはず）"])
+
+    def test_hand_in_front_of_the_face_is_kept(self):
+        """ピース・頬に手: 顔の前に出した手は、手の形として読めるので、崩れごと残す"""
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [10, 10, 34, 34], "seen": True, "bad": ["指が多い（親指の外に 5 本。4 本のはず）"]}],
+               "bad": ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_face_hands(out, kp=self.KP)
+        self.assertEqual(len(got["hands"]), 1)
+        self.assertEqual(got["bad"], ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"])
+
+class BrokenHandOnTheFaceTest(unittest.TestCase):
+    def test_unreadable_hand_reached_by_the_wrist_is_kept(self):
+        """顔の前に出した手が崩れて読めなくても、手首が枠に届いていれば、崩れた手として残す"""
+        from atelier.qc import hand_check as handcheck
+        kp = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24), "left_wrist": (22, 40)}
+        out = {"hands": [{"box": [10, 10, 34, 34], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_face_hands(out, kp=kp)
+        self.assertEqual(len(got["hands"]), 1)
+        self.assertEqual(got["bad"], ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"])
+
+
+class BodyModelsRepairTest(unittest.TestCase):
+    """体の検品が使う人の枠と部位分けの模型は、起動のときに足りなければ入れ直す（無いと体の検品がいつも読めず、
+    精度優先が「検品できませんでした」で落ちた。run 46198115578）"""
+
+    def test_missing_body_models_are_repaired_at_startup(self):
+        from atelier.qc import parts
+        with mock.patch.object(parts, "ready", lambda p: p.key not in ("person", "parts")):
+            keys = {p.key for p in parts.repair_missing()}
+        self.assertEqual(keys, {"person", "parts"})
+
+    def test_other_big_models_are_not_fetched_at_startup(self):
+        from atelier.qc import parts
+        with mock.patch.object(parts, "ready", lambda p: False):
+            keys = {p.key for p in parts.repair_missing()}
+        self.assertNotIn("tagger", keys)   # 初めの設定で取る大きな模型は、起動では取らない
+        self.assertTrue({"person", "parts"} <= keys)
+
+    def test_startup_uses_the_repair_list(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "atelier" / "models" / "first_setup.py").read_text(encoding="utf-8")
+        self.assertIn("qcparts.repair_missing()", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

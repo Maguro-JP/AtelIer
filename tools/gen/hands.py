@@ -92,7 +92,34 @@ def length(lm, ids):
     return float(sum(np.linalg.norm(lm[ids[i + 1]] - lm[ids[i]]) for i in range(len(ids) - 1)))
 
 
-def measure(img):
+SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
+LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
+HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
+RULES = "v2"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）
+COLOR_RULE = "shade"   # 手の色の比べ方。"shade" は明るさの違いを許して色合いで比べる。"rgb" は前の比べ方（RGB の差の和 < 90）
+
+
+def on_skin(px, palm_col, rule=None):
+    """1 つの画素が手の色か。前は RGB の差の和だけで比べていて、影の掛かった肌や握った手の内側を
+    手の色でないと読み、崩れていない手を崩れにした（run 46192219280 の握った手で、親指の手の色 0.67）"""
+    rule = rule or COLOR_RULE
+    px = np.asarray(px, float)
+    pc = np.asarray(palm_col, float)
+    if rule == "rgb":
+        return np.abs(px - pc).sum() < 90
+    if np.abs(px - pc).sum() < 90:
+        return True
+    lp, lc = px.sum(), pc.sum()
+    if lc <= 0 or lp <= 0:
+        return False
+    ratio = lp / lc
+    if not SHADE_LEAST <= ratio <= LIGHT_MOST:
+        return False
+    hp, hc = px[:2] / lp, pc[:2] / lc
+    return bool(np.abs(hp - hc).max() <= HUE_MOST)
+
+
+def measure(img, rule=None):
     sq, lm, presence = landmarks(img)
     a = np.asarray(sq).astype(float)
     # 手のひらの色は指の付け根の 4 点で取る。手首の点は袖口に乗りやすく、手首との中点では袖の色を手の色と取り違えた
@@ -101,7 +128,7 @@ def measure(img):
 
     def on_hand(p):
         x, y = int(np.clip(p[0], 0, 447)), int(np.clip(p[1], 0, 447))
-        return np.abs(a[y, x] - palm_col).sum() < 90
+        return on_skin(a[y, x], palm_col, rule)
 
     lens = {k: length(lm, v) for k, v in FINGERS.items()}
     mid = lens["middle"] or 1.0
@@ -122,9 +149,15 @@ def measure(img):
     # 長さの比は伸びた指でしか測れない。折った指は絵の上で短く見え、ピースの薬指（0.56）を短すぎると数えた。
     # 付け根から先までの直線が、関節をたどった長さの 9 割に満たない指は折れているとして比べない
     bent = {k for k, v in FINGERS.items() if np.linalg.norm(lm[v[-1]] - lm[v[0]]) < 0.9 * (length(lm, v) or 1.0)}
+    m["bent"] = sorted(bent)
+    # 閉じた手で長さの比を比べない直しは入れない。指の分かれていない塊の手も、曲げた指 4 本と読まれて閉じた手に
+    # なり、親指の比の崩れが消えて見逃した（run 46204453024 の種 2 の手 2）
+    closed = False
     for k, (lo, hi) in NORMS.items():
         vals = m[k].items() if isinstance(m[k], dict) else [(k, m[k])]
         if k in bent:
+            continue
+        if closed and k in ("thumb", "index", "ring", "pinky", "palm"):
             continue
         for name, v in vals:
             # 折った指は指の線が握った物や手のひらの上を通るので、指の色も比べない（剣の柄を握った手の 5 本が 0.0〜0.29 だった）
