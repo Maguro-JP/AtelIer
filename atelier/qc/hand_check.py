@@ -279,7 +279,7 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     return _drop_face_hands(_add_face(out, im, asked), im)
 
 
-WRIST_REACH = 0.5   # 手首がこの枠の大きさの割合だけ外にあっても、枠に届いているとみる（私の推測）
+WRIST_REACH = 0.15   # 手首がこの枠の大きさの割合だけ外にあっても、枠に届いているとみる（私の推測）。0.5 では、顎のすぐ下にある両手の手首（枠の端から 0.2〜0.24）を顔の枠に届くと読み、顔を手として残した（run 46222858876 の種 4）
 
 
 def _drop_face_hands(out: dict, im=None, kp=None) -> dict:

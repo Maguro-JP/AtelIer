@@ -94,7 +94,7 @@ class BrokenHandOnTheFaceTest(unittest.TestCase):
     def test_unreadable_hand_reached_by_the_wrist_is_kept(self):
         """顔の前に出した手が崩れて読めなくても、手首が枠に届いていれば、崩れた手として残す"""
         from atelier.qc import hand_check as handcheck
-        kp = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24), "left_wrist": (22, 40)}
+        kp = {"left_eye": (18, 18), "right_eye": (26, 18), "nose": (22, 24), "left_wrist": (22, 36)}   # 手首は枠の下の端のすぐ外
         out = {"hands": [{"box": [10, 10, 34, 34], "unreadable": True, "seen": True}],
                "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
         got = handcheck._drop_face_hands(out, kp=kp)
@@ -123,6 +123,18 @@ class BodyModelsRepairTest(unittest.TestCase):
         from pathlib import Path
         src = (Path(__file__).resolve().parents[1] / "atelier" / "models" / "first_setup.py").read_text(encoding="utf-8")
         self.assertIn("qcparts.repair_missing()", src)
+
+
+class FaceAboveHandsTest(unittest.TestCase):
+    def test_face_with_both_wrists_below_the_chin_is_dropped(self):
+        """顎のすぐ下に両手がある絵で、手首が顔の枠の端から枠の 0.2 離れていれば、顔の枠は顔として外す（run 46222858876 の種 4）"""
+        from atelier.qc import hand_check as handcheck
+        kp = {"left_eye": (338, 346), "right_eye": (312, 343), "nose": (325, 357), "left_wrist": (421, 427), "right_wrist": (266, 422)}
+        out = {"hands": [{"box": [277, 275, 400, 398], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_face_hands(out, kp=kp)
+        self.assertEqual(got["hands"], [])
+        self.assertEqual(got["bad"], [])
 
 
 if __name__ == "__main__":
