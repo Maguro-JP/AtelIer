@@ -265,6 +265,7 @@ def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
+    from atelier.qc import parts as qcparts
     out.mkdir(parents=True, exist_ok=True)
     model = os.environ.get("BENCH_MODEL", "cagliostrolab/animagine-xl-4.0")
     prompt = os.environ.get("BENCH_PROMPT", "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer")
@@ -277,11 +278,14 @@ def run(out: Path):
     from atelier.files.paths import HUB
     pose_files = dict(twostage.PARTS)[twostage.POSE]
     fetches = (lambda: snapshot_download(twostage.POSE, cache_dir=str(HUB), allow_patterns=pose_files),
-               lambda: requestcheck._tagger(True), lambda: handcheck.ensure_models(True), lambda: handcheck.ensure_feet_model(True))
+               lambda: requestcheck._tagger(True), lambda: handcheck.ensure_models(True), lambda: handcheck.ensure_feet_model(True),
+               # 体の検品（sanity）が使う人の枠と部位分け。取っていなかったので、precise-real の体の検品がいつも
+               # 「人の数: Can't load image processor」で読めず、仕上げが「検品できませんでした」で落ちた（run 46198115578）
+               lambda: qcparts.fetch(only=["person", "parts"]))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
-        fetches = (fetches[0], fetches[1], fetches[2], fetches[3])
+        fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
     elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     for fetch in fetches:
