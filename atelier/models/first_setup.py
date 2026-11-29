@@ -692,12 +692,13 @@ def refetch_qc_parts(parent) -> Fetcher:
 
 
 def repair_pip_parts(parent) -> Fetcher | None:
-    """描く部品が入っているのに、後から足した検品の pip の部品（文字の読み）が無ければ、起動のときに裏で入れ直す。
-    前に描く部品を入れた人は、文字の検品が「部品が無い」のまま使えなかった。模型（大きな物）は取らない"""
+    """描く部品が入っているのに、後から足した検品の部品が無ければ、起動のときに裏で入れ直す。
+    pip の部品（文字の読み）と、体の検品が使う人の枠・部位分けの模型（合わせて約 360MB）を見る。
+    前に描く部品を入れた人は、文字の検品が「部品が無い」のまま使えず、体の検品も「検品できませんでした」のままだった"""
     from atelier.qc import parts as qcparts
     if not engine_ready():
         return None   # 描く部品が無い人は、初めの設定で一緒に入る
-    lack = qcparts.pip_missing()
+    lack = qcparts.repair_missing()   # 文字の読み（pip）と、体の検品が使う人の枠・部位分けの模型
     if not lack:
         return None
     from atelier.qc.parts import failed_line

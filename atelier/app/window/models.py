@@ -130,7 +130,7 @@ class ModelsMixin:
         first = not int(store.value("setup_done", 0)) and not int(store.value("setup_asked", 0))
         if not (force or first):
             from atelier.models.first_setup import repair_pip_parts
-            repair_pip_parts(self)   # 後から足した検品の部品（文字の読み）が無ければ裏で入れ直す
+            repair_pip_parts(self)   # 後から足した検品の部品（文字の読み、人の枠、部位分け）が無ければ裏で入れ直す
             if missing()["image"] and hasattr(self, "notify"):
                 self.statusBar().showMessage("絵の模型がまだありません。「AI」の「模型の管理」から取れます", 8000)
             return

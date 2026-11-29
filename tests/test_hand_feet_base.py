@@ -102,5 +102,28 @@ class BrokenHandOnTheFaceTest(unittest.TestCase):
         self.assertEqual(got["bad"], ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"])
 
 
+class BodyModelsRepairTest(unittest.TestCase):
+    """体の検品が使う人の枠と部位分けの模型は、起動のときに足りなければ入れ直す（無いと体の検品がいつも読めず、
+    精度優先が「検品できませんでした」で落ちた。run 46198115578）"""
+
+    def test_missing_body_models_are_repaired_at_startup(self):
+        from atelier.qc import parts
+        with mock.patch.object(parts, "ready", lambda p: p.key not in ("person", "parts")):
+            keys = {p.key for p in parts.repair_missing()}
+        self.assertEqual(keys, {"person", "parts"})
+
+    def test_other_big_models_are_not_fetched_at_startup(self):
+        from atelier.qc import parts
+        with mock.patch.object(parts, "ready", lambda p: False):
+            keys = {p.key for p in parts.repair_missing()}
+        self.assertNotIn("tagger", keys)   # 初めの設定で取る大きな模型は、起動では取らない
+        self.assertTrue({"person", "parts"} <= keys)
+
+    def test_startup_uses_the_repair_list(self):
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "atelier" / "models" / "first_setup.py").read_text(encoding="utf-8")
+        self.assertIn("qcparts.repair_missing()", src)
+
+
 if __name__ == "__main__":
     unittest.main()
