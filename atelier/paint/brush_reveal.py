@@ -22,6 +22,8 @@ from PIL import Image, ImageChops, ImageFilter
 
 WORK_SIDE = 384          # 筆の運びを計算する大きさ（長い辺）。見せるだけなので縮めて速くする
 DIFF_MIN = 10            # これより小さい色の差は「変わっていない」とする（縮めたときの揺れ）
+STROKE_MIN = 30          # これより小さい差は筆で描かず、一番近いストロークが通ったときに一緒に入れ替える。
+                         # 工程の間の目に見えない揺れまで筆で描くと、絵全体を描き直しているように見えた
 MIN_LINE_PX = 5          # これより小さい塊は線としてなぞらない（細かい所の段で、まとまりごとに描く）
 BIG_AREA = 0.004         # 絵の面積に対するこの割合より大きい塊を「大きな面」にする
 LINE_PX_PER_SEC = 600.0   # 線をなぞる速さ（計算の大きさの画素／秒）
@@ -186,40 +188,72 @@ class Plan:
         self.size = (w, h)
         self.A = np.asarray(a, np.float32)
         self.B = np.asarray(b, np.float32)
-        diff = np.abs(self.A - self.B).max(axis=2) > DIFF_MIN
+        absd = np.abs(self.A - self.B).max(axis=2)
+        weak = absd > DIFF_MIN
+        weak = ndimage.binary_closing(weak, iterations=1) | weak
+        diff = absd > STROKE_MIN
         diff = ndimage.binary_closing(diff, iterations=1) | diff
         self._ry = np.minimum((np.arange(self.full[1]) * h) // self.full[1], h - 1)
         self._rx = np.minimum((np.arange(self.full[0]) * w) // self.full[0], w - 1)
         # 縮めた絵では拾えない細かい差も、その画素の入る計算の升に印を付けて同じ筆で描く
-        fd = np.abs(self.A_full.astype(np.int16) - self.B_full.astype(np.int16)).max(axis=2) > DIFF_MIN
-        fy, fx = np.nonzero(fd)
+        fda = np.abs(self.A_full.astype(np.int16) - self.B_full.astype(np.int16)).max(axis=2)
+        fy, fx = np.nonzero(fda > DIFF_MIN)
+        cells_all = np.zeros((h, w), bool)
+        cells_all[self._ry[fy], self._rx[fx]] = True
+        fy, fx = np.nonzero(fda > STROKE_MIN)
         cells = np.zeros((h, w), bool)
         cells[self._ry[fy], self._rx[fx]] = True
-        self.diff = diff | cells
+        strong = diff | cells
+        all_ = weak | cells_all | strong
+        # 小さな差でも、筆で描く差から離れている所（そこだけ薄く変わった所）は、それ自体を筆で描く。
+        # 一緒に入れ替える相手のストロークが無いと、最初か最後にいきなり出てしまう
+        from scipy.ndimage import distance_transform_edt as _edt
+        far = all_ & ((_edt(~strong) > 6) if strong.any() else True)
+        self.diff = strong | far          # 筆で描く差
+        self.diff_all = all_              # 見せ終えるまでに入れ替える差の全部
         self._k = work_side / WORK_SIDE if s < 1 else max(w, h) / WORK_SIDE   # 筆の大きさを絵の大きさに合わせる
         gray = a.convert("L")
         dark = np.asarray(ImageChops.subtract(gray.filter(ImageFilter.MaxFilter(5)), gray)) > 28
         lum_b = np.asarray(b.convert("L"), np.float32)
         lum_a = np.asarray(gray, np.float32)
-        erase = diff & (lum_a - lum_b > 25)   # 明るくなった所（消す所）。薄い線も消しゴムで消す
-        # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す。
-        # 残すと細かい所の段で、消し終えた所を小さな筆がもう 1 周した
-        erase = erase | (self.diff & (lum_a > lum_b) & ndimage.binary_dilation(erase, iterations=3))
-        line = dark & diff & ~erase
-        # 前からある線の縁（塗りで隣の色が変わっただけの所）や、色の面の縁は線ではない。大きく暗くなった所だけを線にする。
-        # 前は色塗りで面や線の縁を 1 本ずつなぞり、線の段が 10 秒を超えた
-        # 線は両側より暗い（尾根）。面の縁は片側だけが明るいので、両側を見て分ける
-        g = lum_a
-        hh, ww = g.shape
-        pad = np.pad(g, 4, mode="edge")
-        ridge = np.zeros_like(line)
-        for dy, dx in ((0, 4), (4, 0), (3, 3), (3, -3)):
-            s1 = pad[4 - dy:4 - dy + hh, 4 - dx:4 - dx + ww]
-            s2 = pad[4 + dy:4 + dy + hh, 4 + dx:4 + dx + ww]
-            ridge |= (s1 - g > 20) & (s2 - g > 20)
-        core = line & ridge & (lum_b - lum_a > 60)
-        # 縁のぼけた画素で線が途切れると、短い線に割れて筆を何十回も上げ下ろしした。核から 2 画素だけ伸ばしてつなぐ
-        line = dark & diff & ~erase & ndimage.binary_dilation(core, iterations=2)
+        def ridge_of(g):
+            """両側より暗い所（線の尾根）。面の縁は片側だけが明るいので入らない"""
+            hh, ww = g.shape
+            pad = np.pad(g, 4, mode="edge")
+            out = np.zeros(g.shape, bool)
+            for dy, dx in ((0, 4), (4, 0), (3, 3), (3, -3)):
+                s1 = pad[4 - dy:4 - dy + hh, 4 - dx:4 - dx + ww]
+                s2 = pad[4 + dy:4 + dy + hh, 4 + dx:4 + dx + ww]
+                out |= (s1 - g > 20) & (s2 - g > 20)
+            return out
+        ridge_a = ridge_of(lum_a) & dark
+        ridge_b = ridge_of(lum_b)
+        # 消すのは、前の工程から消えた所だけ。明るくなっても、すぐそばに新しい線がある所は
+        # 「同じ線を引き直した」所なので消しゴムで消さず、新しい線をなぞる筆が通ったときに入れ替える。
+        # 前は工程が変わるたびに少しずれた線を全部消してから描き直し、全部消して描き直しているように見えた
+        from scipy.ndimage import distance_transform_edt
+        d_new = distance_transform_edt(~ridge_a)
+        brighter = self.diff & (lum_a - lum_b > 25)
+        moved = (d_new <= 4) & ndimage.binary_dilation(ridge_b, iterations=2)   # 前の線が、すぐそばに引き直された所
+        erase = brighter & ~moved
+        # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す
+        erase = erase | (self.diff & (lum_a > lum_b) & ~moved & ndimage.binary_dilation(erase, iterations=3))
+        # 線: 尾根で、変わった所。つながりごとに見て、前と同じ所で濃さもほぼ同じ線（色だけ変わった線）はなぞらない。
+        # 薄いアタリを濃い線で引き直した所は、なぞる（清書）
+        # 画素ごとに「前と同じ所」を外すと線が切れ切れになり、点々（ブツブツ）で描かれた
+        # 線のすぐそばが変わった線（太い線を細く引き直した、濃さを変えた）も、線に沿ってなぞって入れ替える。
+        # 変わった画素だけを拾うと、線が切れ切れの点々（ブツブツ）になった
+        cand = ndimage.binary_dilation(ridge_a & ndimage.binary_dilation(diff, iterations=3), iterations=1) & dark & ~erase
+        same = ndimage.binary_dilation(ridge_b, iterations=1) & (np.abs(lum_a - lum_b) < 60)   # 同じ所で濃さもほぼ同じ
+        lab0, n0 = ndimage.label(cand, ndimage.generate_binary_structure(2, 2))
+        if n0:
+            tot = np.bincount(lab0.ravel(), minlength=n0 + 1)
+            sm = np.bincount(lab0.ravel(), weights=(same & cand).ravel(), minlength=n0 + 1)
+            keep0 = (sm / np.maximum(tot, 1)) < 0.8
+            keep0[0] = False
+            line = keep0[lab0]
+        else:
+            line = np.zeros_like(cand)
         lab, n = ndimage.label(line, ndimage.generate_binary_structure(2, 2))
         if n:
             sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
@@ -277,52 +311,36 @@ class Plan:
         if self.erase.any():
             run_zig("erase", clumps(self.erase, er * 0.5), lambda n_: er)
         stages.append(("erase", t0, len(segs)))
-        # 2. 大きな面: 平塗りの色でつながった大きな塊を、塊の長い向きに沿って往復で塗る
-        a = Image.fromarray(self.A.astype(np.uint8))
-        flat = np.asarray(a.filter(ImageFilter.ModeFilter(7)).filter(ImageFilter.MedianFilter(5)), np.int32)
-        q = flat // 32
-        key = q[..., 0] * 64 + q[..., 1] * 8 + q[..., 2]
+        # 線の縁の薄い差（ぼけた縁）と、同じ線を引き直して明るくなった所は、一番近い線の画素と同じ時刻に、
+        # その線のストロークで一緒に描く（細かい所の段で別に塗ると、筆が線をもう 1 度往復した）
         rest = self.diff & ~self.erase & ~self.line
-        big = []
-        big_px = BIG_AREA * w * h
         taken = np.zeros((h, w), bool)
-        for v in np.unique(key[rest]):
-            lb, nn = ndimage.label(rest & (key == v))
-            if not nn:
-                continue
-            area = np.bincount(lb.ravel())[1:]
-            for i in np.nonzero(area >= big_px)[0]:
-                ys, xs = np.nonzero(lb == i + 1)
-                big.append((ys, xs))
-                taken[ys, xs] = True
-        t0 = len(segs)
-        big.sort(key=lambda g: -len(g[0]))
-        if big:   # 大きい面から先に。同じくらいの大きさなら近い物へ（一番大きい面から始めて、近い順）
-            g0 = big.pop(0)
-            # 大きな面は、輪郭に沿って外から内へ渦を巻くように塗る（上から帯で塗ると機械の動きに見えた）
-            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 4)), _spiral)
-            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 4)), _spiral)
-        stages.append(("fill", t0, len(segs)))
-        # 3. 線: つながった線ごとに、線に沿ってなぞる。次は今の位置から一番近い線
-        t0 = len(segs)
         lab, n = ndimage.label(self.line, ndimage.generate_binary_structure(2, 2))
+        comps, nlab = [], None
         if n:
-            objs = ndimage.find_objects(lab)
-            comps = []
-            # 線の縁の薄い差（ぼけた縁）は、細かい所の段で別に塗ると筆が線をもう 1 度往復する。
-            # 一番近い線の画素と同じ時刻に、その線のストロークで一緒に描く
             from scipy.ndimage import distance_transform_edt
             dl, (iy, ix) = distance_transform_edt(~self.line, return_indices=True)
-            near = rest & ~taken & (dl <= 3)
+            near = rest & (dl <= 2)
             taken = taken | near
             ny, nx = np.nonzero(near)
             nlab = lab[iy[ny, nx], ix[ny, nx]]
-            for i in range(n):
-                ys, xs = objs[i]
+            for i, (ys, xs) in enumerate(ndimage.find_objects(lab)):
                 yy, xx = np.nonzero(lab[ys, xs] == i + 1)
                 comps.append((yy + ys.start, xx + xs.start))
-            cents = [(float(c[0].mean()), float(c[1].mean())) for c in comps]
-            for i in _greedy(cents, tuple(cur)):
+        # 線の長さ（画素の数）で、形を取る線（輪郭・主役の外形）と細部の線（目・指・模様・髪の毛筋）に分ける
+        major_px = max(40.0, 0.12 * float(np.sqrt(w * h)))
+        majors = [i for i, c_ in enumerate(comps) if len(c_[0]) >= major_px]
+        minors = [i for i, c_ in enumerate(comps) if len(c_[0]) < major_px]
+
+        def trace(ids):
+            """線をつながった 1 本のストロークとしてなぞる。順は、長い線から始め、あとは今の位置から近い線"""
+            if not ids:
+                return
+            cents = {i: (float(comps[i][0].mean()), float(comps[i][1].mean())) for i in ids}
+            first = max(ids, key=lambda i: len(comps[i][0]))
+            rest_ids = [i for i in ids if i != first]
+            order_ids = [first] + [rest_ids[j] for j in _greedy([cents[i] for i in rest_ids], cents[first])]
+            for i in order_ids:
                 ys, xs = comps[i]
                 sel_n = nlab == i + 1
                 ly = np.concatenate([ys, iy[ny[sel_n], nx[sel_n]]]); lx = np.concatenate([xs, ix[ny[sel_n], nx[sel_n]]])
@@ -333,7 +351,7 @@ class Plan:
                 cy_, cx_ = ly // c, lx // c
                 cells = sorted(set(zip(cy_.tolist(), cx_.tolist())))
                 j = int(np.argmin((ys - cur[0]) ** 2 + (xs - cur[1]) ** 2))
-                order = _dfs(set(cells), (int(cy_[j]), int(cx_[j])))
+                order = _walk(set(cells), (int(cy_[j]), int(cx_[j])))
                 rank = {cl: q_ for q_, cl in enumerate(order)}
                 cell_y = np.zeros(len(order)); cell_x = np.zeros(len(order)); cnt = np.zeros(len(order))
                 ci = np.array([rank[(a_, b_)] for a_, b_ in zip(cy_.tolist(), cx_.tolist())])
@@ -349,8 +367,50 @@ class Plan:
                     L = max(1.0, float(cpos[-1]))
                     sel = (ci >= c0) & (ci < c1)
                     tps = [(float(cpos[q_]), float(py[q_]), float(px[q_])) for q_ in range(len(py))]
-                    segs.append(("line", ays[sel], axs[sel], cpos[ci[sel] - c0], L, tps, None))
+                    # 升の中でも、進む向きに沿って少しずつ出す（升ごとにまとめて出すと、線の先が角張った点々に見えた）
+                    k_ = ci[sel] - c0
+                    if len(py) > 1:
+                        ddy = np.gradient(py); ddx = np.gradient(px)
+                        nrm = np.maximum(np.hypot(ddy, ddx), 1e-6)
+                        off = ((ly[sel] - py[k_]) * ddy[k_] + (lx[sel] - px[k_]) * ddx[k_]) / nrm[k_]
+                        pp = np.clip(cpos[k_] + np.clip(off, -c / 2, c / 2), 0.0, L)
+                    else:
+                        pp = cpos[k_]
+                    segs.append(("line", ays[sel], axs[sel], pp, L, tps, None))
                 cur[0], cur[1] = float(oy[-1]), float(ox[-1])
+
+        # 2. 形を取る: 長い線（輪郭・大きな形）から描く
+        t0 = len(segs)
+        trace(majors)
+        stages.append(("outline", t0, len(segs)))
+        # 3. 大きな面: 平塗りの色でつながった大きな塊を、輪郭から内へ塗る
+        a = Image.fromarray(self.A.astype(np.uint8))
+        flat = np.asarray(a.filter(ImageFilter.ModeFilter(7)).filter(ImageFilter.MedianFilter(5)), np.int32)
+        q = flat // 32
+        key = q[..., 0] * 64 + q[..., 1] * 8 + q[..., 2]
+        big = []
+        big_px = BIG_AREA * w * h
+        free = rest & ~taken
+        for v in np.unique(key[free]):
+            lb, nn = ndimage.label(free & (key == v))
+            if not nn:
+                continue
+            area = np.bincount(lb.ravel())[1:]
+            for i in np.nonzero(area >= big_px)[0]:
+                ys, xs = np.nonzero(lb == i + 1)
+                big.append((ys, xs))
+                taken[ys, xs] = True
+        t0 = len(segs)
+        big.sort(key=lambda g: -len(g[0]))
+        if big:   # 大きい面から先に。同じくらいの大きさなら近い物へ（一番大きい面から始めて、近い順）
+            g0 = big.pop(0)
+            # 大きな面は、輪郭に沿って外から内へ渦を巻くように塗る（上から帯で塗ると機械の動きに見えた）
+            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 4)), _spiral)
+            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 4)), _spiral)
+        stages.append(("fill", t0, len(segs)))
+        # 4. 細部の線（目・指・模様・髪の毛筋）は、面のあと
+        t0 = len(segs)
+        trace(minors)
         stages.append(("line", t0, len(segs)))
         # 4. 細かい所: 残りの差を近いものどうしでまとめ、まとまりごとに小さい筆で往復する
         t0 = len(segs)
@@ -372,7 +432,7 @@ class Plan:
             travel += dist
             moves.append(0.0 if prev is None else max(PEN_LIFT, dist / (TRAVEL_PX_PER_SEC * sk)))
             # 太い筆は 1 往復で広く塗るので、太さに合わせて速く動かす（手数を減らす。細い筆の速さのままだと大きな面だけで 10 秒かかった）
-            boost = max(1.0, (r or 0.0) / (8.0 * sk)) if kind == "fill" else 1.0
+            boost = min(1.5, max(1.0, (r or 0.0) / (8.0 * sk))) if kind == "fill" else 1.0   # 速すぎると 1 コマで筆の丸の外まで出た
             draws.append(max(0.02, L / (speed[kind] * sk * boost)))
             prev = (tps[-1][1], tps[-1][2])
         mv, dr = float(sum(moves)), float(sum(draws)) or 1.0
@@ -399,8 +459,15 @@ class Plan:
                 tips.append((a0 + (a1 - a0) * min(1.0, pp / L), xx, yy))
                 meta.append((r, kind))
             self.strokes.append((a0, a1, kind))
-        left = self.diff & ~np.isfinite(t)
-        t[left] = 0.999   # 取りこぼし（無いはず）は最後に出す
+        left = self.diff_all & ~np.isfinite(t)
+        if left.any():
+            done = np.isfinite(t)
+            if done.any():   # 小さな差は、一番近い筆の通った画素と同じ時刻に入れ替える
+                from scipy.ndimage import distance_transform_edt
+                _, (jy, jx) = distance_transform_edt(~done, return_indices=True)
+                t[left] = t[jy[left], jx[left]]
+            else:
+                t[left] = 0.0
         o = sorted(range(len(tips)), key=lambda i: tips[i][0])
         self.tips = [tips[i] for i in o]
         self._meta = [meta[i] for i in o]
@@ -417,7 +484,7 @@ class Plan:
         self.path = (travel + sum(sg[4] for sg in segs)) / self.scale
 
     def empty(self) -> bool:
-        return not self.diff.any()
+        return not self.diff_all.any()
 
     def frame(self, t: float) -> Image.Image:
         """時刻 t（0〜1）の途中の絵。t>=1 は次の絵そのもの"""
@@ -456,6 +523,56 @@ class Plan:
         if not self.tips:
             return "fill"
         return self._meta[self._at(t)][1]
+
+
+def _walk(cells: set, seed):
+    """線の升を、ペンが線に沿って前へ進む順にたどる。始まりは seed に近い線の端。
+    升ごとに、隣の升のうち始まりから一番近い（まだ進んでいない）物へ進むので、線の幅の中を
+    埋めてから前へ進む。深さ優先だと、太い線の片側だけを先へ伸ばしてから戻ってもう片側を描き、
+    線が切れ切れの点々（ブツブツ）で出た"""
+    import heapq
+    from collections import deque as _dq
+    nb = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
+
+    def bfs(src):
+        d = {src: 0}
+        q = _dq([src])
+        while q:
+            c = q.popleft()
+            for dy, dx in nb:
+                n = (c[0] + dy, c[1] + dx)
+                if n in cells and n not in d:
+                    d[n] = d[c] + 1
+                    q.append(n)
+        return d
+    d0 = bfs(seed)
+    # seed から一番遠い升（線の端）と seed の近い方の端から始める。真ん中から始めると、両側へ 2 回描くことになる
+    far = max(d0, key=d0.get)
+    df = bfs(far)
+    end2 = max(df, key=df.get)
+    start = end2 if d0.get(end2, 0) <= d0.get(far, 0) else far
+    dist = bfs(start)
+    for c in cells:   # つながっていない升（無いはず）は後に回す
+        dist.setdefault(c, 10 ** 9)
+    seen = {start}
+    order = [start]
+    heap = [(dist[c], c) for c in cells if c != start]
+    heapq.heapify(heap)
+    cur = start
+    while len(order) < len(cells):
+        cand = [(cur[0] + dy, cur[1] + dx) for dy, dx in nb]
+        cand = [c for c in cand if c in cells and c not in seen]
+        if cand:
+            cur = min(cand, key=lambda c: (dist[c], c))
+        else:
+            while heap and heap[0][1] in seen:
+                heapq.heappop(heap)
+            if not heap:
+                break
+            cur = heapq.heappop(heap)[1]
+        seen.add(cur)
+        order.append(cur)
+    return order
 
 
 def _dfs(pix: set, seed):

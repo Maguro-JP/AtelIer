@@ -144,9 +144,10 @@ class BrushMotionTest(unittest.TestCase):
 
     def test_big_faces_before_details(self):
         p = self.res["色塗り"][0]
-        self.assertLessEqual(p.stage["fill"][1], p.stage["line"][0] + 1e-9)
-        if "detail" in p.stage:
-            self.assertLessEqual(p.stage["line"][1], p.stage["detail"][0] + 1e-9)
+        # 人の描き方の順: 消す → 形（長い線）→ 大きな面 → 細部の線 → 細かい所
+        names = [n for n in ("erase", "outline", "fill", "line", "detail") if n in p.stage]
+        for x, y in zip(names, names[1:]):
+            self.assertLessEqual(p.stage[x][1], p.stage[y][0] + 1e-9, (x, y))
 
     def test_fill_strokes_follow_the_face(self):
         """面の往復は塊の長い向きに沿う。縦に長い面は縦に往復する（横に走らない）"""
@@ -158,6 +159,69 @@ class BrushMotionTest(unittest.TestCase):
         pts = [p.tip(f0 + (f1 - f0) * i / 40) for i in range(1, 40)]
         a = np.array([(q[0], q[1]) for q in pts if q])
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
+
+
+class HumanOrderTest(unittest.TestCase):
+    """工程が変わるときの見せ方。全部消して描き直さない、大きい物から描く、線はつながった 1 本で描く
+    （利用者の指摘: アタリの線がブツブツ。全部消して書き直してる。デカい物から描かせろ）"""
+
+    @staticmethod
+    def sketch(shift=0, ink=0, width=3):
+        im = Image.new("RGB", (300, 300), "white")
+        d = ImageDraw.Draw(im)
+        c = (ink, ink, ink)
+        o = shift
+        d.ellipse((40 + o, 30 + o, 260 + o, 280 + o), outline=c, width=width)        # 大きな外形
+        d.line((60 + o, 150 + o, 240 + o, 150 + o), fill=c, width=width)
+        for x in (110, 180):                                                        # 細部（目）
+            d.ellipse((x + o, 110 + o, x + 12 + o, 122 + o), outline=c, width=2)
+        for i in range(5):                                                          # 細部（短い毛筋）
+            d.line((120 + i * 12 + o, 60 + o, 126 + i * 12 + o, 72 + o), fill=c, width=1)
+        return im
+
+    def test_redrawn_lines_are_not_erased_first(self):
+        """薄いアタリを、少しずれた濃い線で引き直す工程。前の線を全部消してから描き直さない"""
+        from atelier.paint import brush_reveal as br
+        before = self.sketch(shift=0, ink=170)
+        after = self.sketch(shift=2, ink=0)
+        p = br.Plan(before, after)
+        dark_before = int((np.asarray(before.convert("L").resize(p.size)) < 220).sum())
+        erased = int(p.erase.sum())
+        self.assertLess(erased, 0.1 * dark_before, f"前の線 {dark_before} 画素のうち {erased} 画素を消しゴムで消している")
+        self.assertEqual([k for _, _, k in p.strokes].count("erase"), 0)
+
+    def test_big_shapes_come_before_details(self):
+        """大きな外形の線を先に、目や毛筋のような細部を後に描く"""
+        from atelier.paint import brush_reveal as br
+        p = br.Plan(None, self.sketch())
+        big = np.zeros(p.size[::-1], bool)
+        ImageDraw.Draw(im := Image.new("L", (300, 300), 0)).ellipse((40, 30, 260, 280), outline=255, width=3)
+        big = np.asarray(im.resize(p.size)) > 0
+        eyes = Image.new("L", (300, 300), 0)
+        for x in (110, 180):
+            ImageDraw.Draw(eyes).ellipse((x, 110, x + 12, 122), outline=255, width=2)
+        small = np.asarray(eyes.resize(p.size)) > 0
+        tb = p.t[big & p.line]
+        ts = p.t[small & np.isfinite(p.t)]
+        self.assertTrue(len(tb) and len(ts))
+        self.assertLess(float(np.max(tb)), float(np.min(ts)), "細部（目）が外形より先に出ている")
+
+    def test_a_line_is_drawn_as_one_connected_stroke(self):
+        """1 本の線は、つながった 1 本のストロークでなぞる。途中のコマで、出ている所が切れ切れの点々にならない"""
+        from scipy import ndimage
+
+        from atelier.paint import brush_reveal as br
+        im = Image.new("RGB", (300, 300), "white")
+        ImageDraw.Draw(im).arc((30, 30, 270, 270), 200, 340, fill="black", width=3)
+        p = br.Plan(None, im)
+        lines = [s_ for s_ in p.strokes if s_[2] == "line"]
+        self.assertLessEqual(len(lines), 2, f"1 本の線を {len(lines)} 本に割って描いている")
+        a0, a1 = lines[0][0], lines[-1][1]
+        dark = np.asarray(im.convert("L").resize(p.size)) < 128
+        for f in (0.2, 0.4, 0.6, 0.8):
+            shown = dark & (p.t <= a0 + (a1 - a0) * f)
+            n = ndimage.label(ndimage.binary_dilation(shown, iterations=1))[1]
+            self.assertEqual(n, 1, f"{f:.0%} の所で線が {n} 切れに出ている")
 
 
 class PlacedResultRevealTest(unittest.TestCase):
@@ -181,10 +245,9 @@ class PlacedResultRevealTest(unittest.TestCase):
                 self.assertTrue(w.put_result(str(pa), "加工"))
                 player = w._phase_player
                 self.assertTrue(player.active())
-                for _ in range(200):
+                t0 = time.time()
+                while time.time() - t0 < 20 and player.plan is None:   # 裏の計算は、ほかの試験の糸と並ぶと遅れる
                     app().processEvents()
-                    if player.plan is not None:
-                        break
                     time.sleep(0.02)
                 self.assertIsNotNone(player.plan)
                 self.assertFalse(player.plan.empty())
