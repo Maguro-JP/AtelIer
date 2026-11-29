@@ -153,7 +153,7 @@ class MidDrawBrushTest(unittest.TestCase):
                 player = getattr(w, "_phase_player", None)
                 self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
                 self.assertTrue(player.active())
-                # 移りは短く（次の途中の絵が来る前に筆を動かし終える）
+                # 移りは手数のままで縮めない（上限で筆を速めない）
                 import time
                 for _ in range(100):
                     app().processEvents()
@@ -161,7 +161,7 @@ class MidDrawBrushTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertIsNotNone(player.plan)
-                self.assertLessEqual(player.seconds, player.MID_SECONDS)
+                self.assertAlmostEqual(player.seconds, player.plan.seconds)
             finally:
                 w.hide()
                 w.deleteLater()
