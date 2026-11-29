@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      LLM_HOME: ${{ runner.temp }}/llm
+      LLM_HOME: /tmp/llm   # runner の文脈は jobs の env では使えない
       THINK_REPO: unsloth/Qwen3.5-4B-GGUF
       THINK_FILE: Qwen3.5-4B-Q4_K_M.gguf
       MMPROJ_FILE: mmproj-F16.gguf
