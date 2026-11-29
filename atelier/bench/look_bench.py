@@ -71,7 +71,7 @@ def judge_samples(out: Path, vision) -> dict:
         part_verdict = "unknown" if not hits else ("wrong" if any(x.get("bad") for x in hits) else "ok")
         parts_table[it["judge"]][part_verdict] += 1
         row = {"stem": stem, "box": it["box"], "judge": it["judge"], "verdict": got["verdict"], "answers": got["answers"],
-               "parts_verdict": part_verdict, "seconds": round(time.perf_counter() - t, 1)}
+               "parts_verdict": part_verdict, "parts_reason": checked[stem].get("reason", ""), "seconds": round(time.perf_counter() - t, 1)}
         rows.append(row)
         print("JUDGE " + json.dumps(row, ensure_ascii=False), flush=True)
     print("JUDGE_TABLE " + json.dumps({"thinker": table, "parts": parts_table}, ensure_ascii=False), flush=True)
