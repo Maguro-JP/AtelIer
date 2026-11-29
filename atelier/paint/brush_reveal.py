@@ -28,11 +28,10 @@ LINE_PX_PER_SEC = 600.0   # 線をなぞる速さ（計算の大きさの画素�
 FILL_PX_PER_SEC = 900.0   # 面を往復で塗る筆の速さ
 ERASE_PX_PER_SEC = 1100.0  # 消しゴムでこする速さ
 TRAVEL_PX_PER_SEC = 3000.0  # 描かずに次のストロークへ移る速さ
-PEN_LIFT = 0.07           # ストロークの間にペンを上げている最短の秒（再生の 1 コマ 33 ミリ秒より長く）
+PEN_LIFT = 0.04           # ストロークの間にペンを上げている最短の秒（再生の 1 コマ 33 ミリ秒より長く）
 SECONDS = 2.4             # 移りの長さの下限（秒）
-SECONDS_MAX = 20.0        # 1 回の移りの長さの上限（秒）
 ERASER_R = 14.0           # 消しゴムの半径（計算の大きさ 384 のときの画素）。前は線の太さ（3〜12）で小さく、細かく走った
-BRUSH_R_MAX = 12.0        # 面を塗る筆の半径の上限
+BRUSH_R_MAX = 24.0        # 大きな面を塗る筆の半径の上限。太い筆で手数を減らす（12 では背景が細い帯の往復になった）
 SMALL_R = 7.0             # 細かい所を描く筆の半径
 
 
@@ -109,6 +108,64 @@ def _zigzag(ys, xs, r, cur):
     return pos, max(acc, 1.0), tips
 
 
+def _spiral(ys, xs, r, cur):
+    """塊を、輪郭に沿って外から内へ回りながら塗る順にする。輪郭からの距離で幅 2r の輪に分け、
+    輪の中は塊の真ん中のまわりの角度の順にたどる。最初の輪は今の位置 cur に一番近い角度から始め、
+    内の輪は前の輪の終わりの角度から続ける（筆は 1 本のまま、ぐるっと回って内へ入る）。
+    返すのは _zigzag と同じ 画素ごとの道のりの位置、全長、筆先の点の表"""
+    from scipy.ndimage import distance_transform_edt
+    y0, x0 = int(ys.min()), int(xs.min())
+    m = np.zeros((int(ys.max()) - y0 + 3, int(xs.max()) - x0 + 3), bool)
+    m[ys - y0 + 1, xs - x0 + 1] = True
+    d = distance_transform_edt(m)[ys - y0 + 1, xs - x0 + 1]
+    lw = max(1.0, 1.4 * r)   # 輪の角まで筆の丸の中に入る幅（2r だと角の画素が筆から離れて出た）
+    ring = np.floor((d - 1.0) / lw).astype(np.int32)
+    from scipy import ndimage
+    pos = np.zeros(len(ys), np.float64)
+    tips = []
+    acc = 0.0
+    prev = (float(cur[0]), float(cur[1]))
+    first = True
+    for k in range(int(ring.max()) + 1):
+        sel = np.nonzero(ring == k)[0]
+        if not len(sel):
+            continue
+        # 同じ輪でも、穴のある面（人物のまわりの背景など）は離れた輪に分かれる。
+        # 輪をつながりごとに分け、1 つずつ回る（1 つの角度で 2 か所を同時に塗らない）
+        rm = np.zeros_like(m)
+        rm[ys[sel] - y0 + 1, xs[sel] - x0 + 1] = True
+        lab, n = ndimage.label(rm, ndimage.generate_binary_structure(2, 2))
+        li = lab[ys[sel] - y0 + 1, xs[sel] - x0 + 1]
+        parts = [sel[li == i] for i in range(1, n + 1)]
+        cents = [(float(ys[p_].mean()), float(xs[p_].mean())) for p_ in parts]
+        for pi in _greedy(cents, prev):
+            ps = parts[pi]
+            # 輪の中は、筆の太さほどの升を深さ優先でたどる（輪の帯に沿って進む）。
+            # 角度の順だと、穴のまわりと外のまわりの帯が同じ角度で混ざり、離れた 2 か所が同時に出た
+            c = max(2.0, r * 1.2)
+            gy, gx = (ys[ps] / c).astype(np.int64), (xs[ps] / c).astype(np.int64)
+            key = gy * 100000 + gx
+            uk, inv = np.unique(key, return_inverse=True)
+            cnt = np.bincount(inv)
+            cyy = np.bincount(inv, ys[ps]) / cnt; cxx = np.bincount(inv, xs[ps]) / cnt
+            j0 = int(np.argmin((cyy - prev[0]) ** 2 + (cxx - prev[1]) ** 2))
+            order = _dfs(set(zip((uk // 100000).tolist(), (uk % 100000).tolist())), (int(uk[j0] // 100000), int(uk[j0] % 100000)))
+            rank = {cl: q_ for q_, cl in enumerate(order)}
+            o = np.array([rank[(int(k_ // 100000), int(k_ % 100000))] for k_ in uk])
+            seq = np.argsort(o)
+            py, px = cyy[seq], cxx[seq]
+            cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(py), np.diff(px)))])
+            if not first:
+                acc += float(np.hypot(py[0] - prev[0], px[0] - prev[1]))
+            first = False
+            pos[ps] = acc + cum[o[inv]]
+            for q in range(len(py)):
+                tips.append((acc + float(cum[q]), float(py[q]), float(px[q])))
+            acc += float(cum[-1])
+            prev = (float(py[-1]), float(px[-1]))
+    return pos, max(acc, 1.0), tips
+
+
 class Plan:
     """前の絵から次の絵への筆の運び。frame(t) で途中の絵、tip(t) で筆先の位置を返す。
     strokes は 1 本ずつのストロークの表で、時刻の重なりは無い（筆は 1 本）"""
@@ -149,6 +206,20 @@ class Plan:
         # 残すと細かい所の段で、消し終えた所を小さな筆がもう 1 周した
         erase = erase | (self.diff & (lum_a > lum_b) & ndimage.binary_dilation(erase, iterations=3))
         line = dark & diff & ~erase
+        # 前からある線の縁（塗りで隣の色が変わっただけの所）や、色の面の縁は線ではない。大きく暗くなった所だけを線にする。
+        # 前は色塗りで面や線の縁を 1 本ずつなぞり、線の段が 10 秒を超えた
+        # 線は両側より暗い（尾根）。面の縁は片側だけが明るいので、両側を見て分ける
+        g = lum_a
+        hh, ww = g.shape
+        pad = np.pad(g, 4, mode="edge")
+        ridge = np.zeros_like(line)
+        for dy, dx in ((0, 4), (4, 0), (3, 3), (3, -3)):
+            s1 = pad[4 - dy:4 - dy + hh, 4 - dx:4 - dx + ww]
+            s2 = pad[4 + dy:4 + dy + hh, 4 + dx:4 + dx + ww]
+            ridge |= (s1 - g > 20) & (s2 - g > 20)
+        core = line & ridge & (lum_b - lum_a > 60)
+        # 縁のぼけた画素で線が途切れると、短い線に割れて筆を何十回も上げ下ろしした。核から 2 画素だけ伸ばしてつなぐ
+        line = dark & diff & ~erase & ndimage.binary_dilation(core, iterations=2)
         lab, n = ndimage.label(line, ndimage.generate_binary_structure(2, 2))
         if n:
             sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
@@ -175,8 +246,8 @@ class Plan:
         segs = []   # (種類, ys, xs, 画素ごとの道のりの位置, 全長, 筆先の点, 半径)
         cur = [0.0, 0.0]
 
-        def add_zig(kind, ys, xs, r):
-            pos, L, tps = _zigzag(ys, xs, r, cur)
+        def add_zig(kind, ys, xs, r, way=None):
+            pos, L, tps = (way or _zigzag)(ys, xs, r, cur)
             segs.append((kind, ys, xs, pos, L, tps, r))
             cur[0], cur[1] = tps[-1][1], tps[-1][2]
 
@@ -193,12 +264,12 @@ class Plan:
                     out.append((yy + sl[0].start, xx + sl[1].start))
             return out
 
-        def run_zig(kind, groups, rfun):
+        def run_zig(kind, groups, rfun, way=None):
             cents = [(float(g[0].mean()), float(g[1].mean())) for g in groups]
             order = _greedy(cents, tuple(cur))
             for i in order:
                 ys, xs = groups[i]
-                add_zig(kind, ys, xs, rfun(len(ys)))
+                add_zig(kind, ys, xs, rfun(len(ys)), way)
 
         stages = []
         # 1. 消す: 近い消し跡を消しゴムの大きさでまとめ、塊ごとに往復でこする
@@ -228,8 +299,9 @@ class Plan:
         big.sort(key=lambda g: -len(g[0]))
         if big:   # 大きい面から先に。同じくらいの大きさなら近い物へ（一番大きい面から始めて、近い順）
             g0 = big.pop(0)
-            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 6)))
-            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 6)))
+            # 大きな面は、輪郭に沿って外から内へ渦を巻くように塗る（上から帯で塗ると機械の動きに見えた）
+            add_zig("fill", g0[0], g0[1], min(br_max, max(sr, np.sqrt(len(g0[0])) / 4)), _spiral)
+            run_zig("fill", big, lambda n_: min(br_max, max(sr, np.sqrt(n_) / 4)), _spiral)
         stages.append(("fill", t0, len(segs)))
         # 3. 線: つながった線ごとに、線に沿ってなぞる。次は今の位置から一番近い線
         t0 = len(segs)
@@ -268,7 +340,7 @@ class Plan:
                 np.add.at(cell_y, ci, ly); np.add.at(cell_x, ci, lx); np.add.at(cnt, ci, 1)
                 oy, ox = cell_y / cnt, cell_x / cnt   # 升の中の線の真ん中
                 # 深さ優先で枝の根元へ戻る所は、ペンを上げて移る（同じ時刻に 2 か所を描かない）
-                jump = np.hypot(np.diff(oy), np.diff(ox)) > 2.5 * c
+                jump = np.hypot(np.diff(oy), np.diff(ox)) > 4.0 * c
                 cuts = [0] + (np.nonzero(jump)[0] + 1).tolist() + [len(oy)]
                 for c0, c1 in zip(cuts[:-1], cuts[1:]):
                     py, px = oy[c0:c1], ox[c0:c1]
@@ -299,13 +371,15 @@ class Plan:
             dist = 0.0 if prev is None else float(np.hypot(tps[0][1] - prev[0], tps[0][2] - prev[1]))
             travel += dist
             moves.append(0.0 if prev is None else max(PEN_LIFT, dist / (TRAVEL_PX_PER_SEC * sk)))
-            draws.append(max(0.02, L / (speed[kind] * sk)))
+            # 太い筆は 1 往復で広く塗るので、太さに合わせて速く動かす（手数を減らす。細い筆の速さのままだと大きな面だけで 10 秒かかった）
+            boost = max(1.0, (r or 0.0) / (8.0 * sk)) if kind == "fill" else 1.0
+            draws.append(max(0.02, L / (speed[kind] * sk * boost)))
             prev = (tps[-1][1], tps[-1][2])
         mv, dr = float(sum(moves)), float(sum(draws)) or 1.0
-        self.seconds = min(SECONDS_MAX, max(SECONDS, mv + dr))
-        if mv > self.seconds * 0.5:   # 移りが多すぎるときだけ、移りも縮める（描く時間を半分は残す）
-            moves = [m_ * self.seconds * 0.5 / mv for m_ in moves]
-            mv = self.seconds * 0.5
+        self.natural = mv + dr   # 上限で縮める前の長さ（秒）
+        # 長さは手数（ストロークの道のりとペンを上げる回数）で決まる。上限で縮めて筆を速めたり、
+        # ストロークを飛ばしたりしない。前は 20 秒で縮め、描き進んでいる途中で筆が急に速くなった
+        self.seconds = max(SECONDS, mv + dr)
         fd_ = (self.seconds - mv) / dr
         natural = self.seconds
         clock = 0.0
@@ -416,7 +490,7 @@ class Player:
     keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。True は途中の絵で、最後に重ね絵として残す"""
 
     SECONDS = SECONDS   # 線の無い移りの長さ（秒）。線のある移りは Plan.seconds（線の量で決まる）を使う
-    MID_SECONDS = 1.0   # 描いている途中の絵の移りの長さ（秒）。次々届くので短くして筆を動かし続ける
+    MID_SECONDS = 1.0   # 前は途中の絵の移りをこの秒に縮めていた。今は縮めない（呼ぶ側の互換のために残す）
     TICK_MS = 33
 
     def __init__(self, canvas):
@@ -432,7 +506,8 @@ class Player:
         self._dur_done = False   # 運びの計算が終わったら、決まった長さ（仕上げの移動分を含む）を取り直したか
         self.t = 0.0
         self.seconds = self.SECONDS   # 今の移りの長さ（秒）。運びが決まったら Plan.seconds にする
-        self.max_seconds: float | None = None   # 移りの長さの上限（show の引き数。途中の絵で短くする）
+        self._pending = None   # 見せている途中に届いた次の絵（描き切ってから続けて見せる）
+        self.placing = False   # AI の結果を置いている間は True。置いたことでレイヤーが変わっても、今の筆を飛ばさない
         self.token = 0
         self.tip_item = None
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
@@ -452,27 +527,32 @@ class Player:
     def _layers_changed(self):
         """置いた絵を見せている途中にレイヤーが変わった（消した・隠した・元に戻した）ら、すぐ見せ終える。
         重ね絵は置いたときの絵の写しなので、そのままだと消したレイヤーの絵が見せ終えるまで画面に残った"""
-        if self.active() and not self.keep:
+        if self.active() and not self.keep and not self.placing:
             self.finish()
 
     def active(self) -> bool:
         return self.timer.isActive()
 
     def visible(self) -> Image.Image | None:
-        """今キャンバスの上に見えている途中の絵（無ければ None）。見せている途中なら最後まで飛ばしてから返す"""
-        self.finish()
+        """次の移りの出発点になる絵（無ければ None）。見せている途中なら、飛ばさずに今描いている先の絵を返す"""
+        if self.active():
+            return self.final
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
-        keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は移りの長さの上限（秒）。
-        描いている途中の絵は次々届くので、長くかけると次の絵に追いつかず筆が飛ぶ。短くして筆を動かし続ける"""
-        self.finish()
+        keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
+        見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）"""
+        if self.active():
+            self._pending = (after, keep)   # 何枚も届いたら最新の 1 枚だけを残す（出発点は今描いている先の絵）
+            return
+        self._start(before, after, keep)
+
+    def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
         self.final = after
         self.keep = keep
-        self.max_seconds = max_seconds
         self.shown = None
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
@@ -505,23 +585,24 @@ class Player:
             self.plan, self.t = plan, 0.0
             self._dur_done = False
             self.seconds = getattr(plan, "seconds", self.SECONDS)
-            if self.max_seconds is not None:   # 途中の絵は短く（次の絵が来る前に筆を動かし終える）
-                self.seconds = min(self.seconds, self.max_seconds)
         if self.plan is not None and self.plan.ready and not self._dur_done:
             # 塗りと仕上げの計算が終わって初めて、移りの長さが確定する（仕上げの移動距離で伸びる）
             self._dur_done = True
             self.seconds = getattr(self.plan, "seconds", self.seconds)
-            if self.max_seconds is not None:
-                self.seconds = min(self.seconds, self.max_seconds)
         self.t = min(1.0, self.t + self.TICK_MS / 1000.0 / self.seconds)
         if self.t >= 1.0:
+            done, pend = self.final, self._pending
+            self._pending = None
             self.finish()
+            if pend is not None:   # 描き切った絵から、届いていた次の絵へ続けて描く
+                self._start(done, pend[0], pend[1])
             return
         self._overlay(self.plan.frame(self.t))
         self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t))
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
+        self._pending = None   # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きも見せない
         if not self.timer.isActive() and self.final is None:
             return
         self.timer.stop()

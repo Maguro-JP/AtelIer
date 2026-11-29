@@ -446,7 +446,9 @@ class CanvasMenuMixin:
             if self.settings.get("result_place") == "別ファイル":
                 self.put_result(str(path), "透過")
             else:
+                before = self._reveal_start()
                 self.canvas.place_result(str(path), "透過", hide_below=True)
+                self._reveal_placed(before)
                 self._refresh_layers()
             self.dirty = True
             self.notify(how, "ok", "下のレイヤーは隠して残しています（目の印で戻せます）。PNG で書き出すと透明のまま保存されます")

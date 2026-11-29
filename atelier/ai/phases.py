@@ -20,7 +20,9 @@
 - 直しは鉛筆と消しゴムと同じ。今の絵をそのまま土台に、崩れの場所（検品の枠、部位分け、人物の形）だけを囲み、その中だけを描き直す
   （redraw。外は Image.composite で 1 画素も変えない）。囲めない崩れは聞く工程にする。勝手に構図へ戻らない
 - 直しの回数に上限は置かない（止めるのは利用者だけ）。絵がほとんど変わらない直し（差の平均が DIFF_MIN 未満）は累計に数えず、
-  次の直す工程は囲みを広げ、強さを上げる。MENDS 回手を替えても消えない崩れは聞く工程で利用者に聞く
+  次の直す工程は囲みを広げ、強さを上げる。回数では切らない。崩れの重さがそれまでの一番軽い所より PROGRESS_MIN 以上
+  下がらない直し（進まなかった直し）が NO_PROGRESS 回続いたら、替える手が無くなったとして聞く工程で利用者に聞く。
+  重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
 - 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（サムネイル・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
 - 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
@@ -131,8 +133,10 @@ GROW = 12            # 囲みを広げる画素の数（1 段ごと）。直し�
                       # 描き直して初めてつながる（囲みの中だけでは、縁の切り口が残る）。変化を小さくするのは
                       # 強さの上げ幅と「1 枠ずつ」で行う（利用者の指摘: 一気に消して一気に描くと崩れる）
 RESTART, GO_ON, REDPEN = "restart", "go", "redpen"   # REDPEN の答えは ("redpen", 囲みの白黒の絵の道)
-MENDS = 3            # 同じ工程で手を替えて囲みを直す回数。消えなければ絵を前のまま残し、残った崩れとして次の工程へ進む
-NO_PROGRESS = MENDS  # 直しても崩れの重さが下がらない直しがこの回数続いた項目は、後の工程で同じ直しを繰り返さない
+NO_PROGRESS = 3      # 替える手の数。進まなかった直し（絵が変わらない・崩れの重さが一番軽い所から下がらない）がこの回数
+                     # 続いたら、手を替え尽くしたとして利用者に聞く。進んでいる間は回数で切らない（私の推測の値）
+MENDS = NO_PROGRESS  # 前の名前。今は回数の上限ではなく、続けて進まなかった直しの数を指す
+PROGRESS_MIN = 0.5   # 崩れの重さ（_severity）がこれ以上下がった直しだけを「進んだ」と数える。わずかな揺れで回り続けない
 # 直しの回数は精度のために削らない（利用者の指摘: 問題は回数ではなく速度）。
 # 序盤で時間をかけないのは、回数ではなく 1 回の直しを速くすることで守る
 FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
@@ -1501,6 +1505,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     unreadable_hopeless: set = set()
     # 項目ごとに、直しても崩れの重さが下がらなかった直しの回数。重さが下がれば数え直す
     no_progress: dict = {}
+    best: dict = {}   # 項目ごとの、それまでで一番軽い崩れの重さ（進んだかどうかを比べる相手）
     # アタリで実際に直しをかけた構成の項目。アタリで手を尽くした構成を、線画以降で
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
@@ -1780,9 +1785,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # アタリで手を尽くした構成は、線画以降では振り直さない（監査の結論）
             why = "構成の直しはアタリで終えているので、ここでは描き直しません"
         if why is None and no_progress.get(item, 0) >= NO_PROGRESS:
-            why = "直しても崩れの重さが変わりませんでした"
-        if why is None and k >= MENDS:
-            why = f"{MENDS} 回手を替えて囲みの中を直しても消えませんでした"
+            why = f"{NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
         if why is None:
             if i == 2 and item in ("頼んだ物", "人数"):
                 composition_mended.add(item)
@@ -1983,12 +1986,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["reverted"] = True
                                 no_progress[item] = no_progress.get(item, 0) + 1
                         if prev and got_flaws:
-                            # 直したのに崩れの重さが下がらなかった（同じか増えた）ら数える。
-                            # 重さが下がれば、直しが効いているので数え直す
-                            if _severity(got_flaws) >= _severity(prev):
-                                no_progress[item] = no_progress.get(item, 0) + 1
-                            else:
+                            # 崩れの重さが、それまでの一番軽い所より PROGRESS_MIN 以上下がったときだけ進んだと数え、
+                            # 数え直す。下がっては戻る揺れを進みと数えると、回数で切らない直しが終わらない
+                            low = best.get(item, _severity(prev))
+                            if _severity(got_flaws) <= low - PROGRESS_MIN:
+                                best[item] = _severity(got_flaws)
                                 no_progress.pop(item, None)
+                            else:
+                                best.setdefault(item, low)
+                                no_progress[item] = no_progress.get(item, 0) + 1
                         if prev and _severity(got_flaws) > _severity(prev) and memo.get(("before", i, item)) is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
                             say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
@@ -2190,7 +2196,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 nk = max(k + 1, tries.get(tkey(i, item), 0) + 1)
                                 tries[tkey(i, item)] = nk
                                 old = plan.need()
-                                if nk < MENDS:
+                                if no_progress.get(item, 0) < NO_PROGRESS:
                                     plan.insert([step("mend", i, item, flaws=list(s.get("flaws", [])), k=nk, how=how)])
                                 grew(old)
                     else:
@@ -2340,7 +2346,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 見張りに採用されなかった直しは、同じ手（囲みを広げ・強さを上げた描き直し）を
                                 # 繰り返さない。確かめ直しが次の手（mends_for の次の段）を差し込む。
                                 # 同じ手を繰り返すと、確実に効く手（塗り残しを埋める等）に永遠に届かない
-                                if nk < MENDS and how.get("mask") != "pen" and not s.get("rejected"):
+                                if no_progress.get(item, 0) < NO_PROGRESS and how.get("mask") != "pen" and not s.get("rejected"):
                                     plan.insert([step("mend", i, item, flaws=list(s.get("flaws", [])), k=nk, how=how)])
                                 # 手を替え尽くしたら差し込まない。待っている確かめ直しが同じ崩れを見つけ、聞く工程を差し込む
                                 grew(old)
