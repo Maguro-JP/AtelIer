@@ -1,0 +1,36 @@
+# 思考の模型に絵を読ませられるかの確かめ（atelier/bench/vision_probe.py）。言葉の模型の GGUF と mmproj を取り、
+# 崩れた手と崩れていない手の切り出しを見せて答えさせる。答えを artifact とログ（VISION の行）に出す
+name: vision-probe
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/HOTFIX-precise-vision**"]
+    paths:
+      - "atelier/bench/vision_probe.py"
+      - ".github/workflows/vision-probe.yml"
+permissions:
+  contents: read
+concurrency:
+  group: vision-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  vision-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          pip install -q --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python>=0.3.16"
+          pip install -q huggingface_hub pillow
+      - name: 絵を読ませる
+        run: python -u -m atelier.bench.vision_probe vision-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vision-probe
+          path: vision-out
+          retention-days: 7
