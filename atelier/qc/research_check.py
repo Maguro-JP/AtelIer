@@ -151,9 +151,15 @@ def check(image, prompt: str, subject: str | None = None, research=None, ask_web
     from atelier.qc import subject_check as sc
     if subject is None:
         if sc.kind(prompt) != "unknown":
-            return {"used": False, "flaws": [], "unreadable": [], "numbers": {}, "checklist": [], "source": "table"}
+            return {"used": False, "flaws": [], "unreadable": [], "missing_parts": [], "numbers": {}, "checklist": [], "source": "table"}
         subject = prompt
     got = checklist_for(subject, research=research, ask_web=ask_web, fetch=fetch, path=path)
-    res = evaluate(image, got["checklist"]) if got["checklist"] else {
-        "flaws": [], "unreadable": [f"確かめる項目が作れません（{got['note'] or '答えがありません'}）"], "numbers": {}}
+    if got["checklist"]:
+        res = evaluate(image, got["checklist"])
+        # 測る道具が無い項目（形・並び）は、絵の崩れでなく部品が無い。利用者に見える形で残す
+        res["missing_parts"] = [u for u in res["unreadable"] if "道具がありません" in u]
+        res["unreadable"] = [u for u in res["unreadable"] if "道具がありません" not in u]
+    else:
+        res = {"flaws": [], "unreadable": [], "numbers": {},
+               "missing_parts": [f"調べた項目: 確かめる項目がありません（{got['note'] or '答えが無い'}）"]}
     return {"used": True, **res, "checklist": got["checklist"], "source": got["source"]}

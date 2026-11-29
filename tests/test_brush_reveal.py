@@ -35,7 +35,8 @@ class BrushRevealTest(unittest.TestCase):
         plan = br.Plan(before, line_art())
         plan.fill()
         # 線画の段が終わる時刻 × 移り全体の秒が、線をなぞるのに足る長さであること
-        line_seconds = br.LINE_END * plan.seconds
+        l0, l1 = plan.stage["line"]
+        line_seconds = (l1 - l0) * plan.seconds
         self.assertGreaterEqual(line_seconds, 4.0)
 
     def test_line_is_traced_gradually(self):
@@ -47,7 +48,7 @@ class BrushRevealTest(unittest.TestCase):
         plan.fill()
         total_line = int(plan.line.sum())
         self.assertGreater(total_line, 100)
-        mid = plan.frame(br.LINE_END / 2)
+        mid = plan.frame(sum(plan.stage["line"]) / 2)
         shown = (np.asarray(mid.convert("L")) < 128).sum()
         self.assertGreater(shown, 0)
         self.assertLess(shown, total_line)
@@ -58,36 +59,29 @@ class BrushRevealTest(unittest.TestCase):
         before = Image.new("RGB", (192, 192), "white")
         plan = br.Plan(before, line_art())
         plan.fill()
-        tip = plan.tip(br.LINE_END / 2)
+        tip = plan.tip(sum(plan.stage["line"]) / 2)
         self.assertIsNotNone(tip)
         x, y, r = tip
         self.assertGreater(r, 2.0)   # 画面で見える大きさ
         self.assertLess(r, 20.0)
 
-    def test_fill_is_hatched_before_it_fills(self):
-        """塗りの段は、はらい（斜めの線）を先に見せてから間を埋める"""
+    def test_big_faces_are_painted_before_lines_and_details(self):
+        """大きい面から先に、細部は後。面は塊ごとに 1 本の筆で往復して塗る（前は全部の塊が同時に真ん中から広がった）"""
         from atelier.paint import brush_reveal as br
         before = Image.new("RGB", (192, 192), "white")
         after = line_art().convert("RGB")
-        # 色の面を足す（塗りの塊ができるように）
         d = ImageDraw.Draw(after)
         d.rectangle((40, 40, 80, 80), fill=(220, 60, 60))
         d.rectangle((110, 110, 150, 150), fill=(60, 120, 220))
         plan = br.Plan(before, after)
-        plan.fill()
-        # 塗りの段の初めは、はらいの線だけが見えている（面全体ではない）
-        t0 = br.LINE_END + (br.BIG_END - br.LINE_END) * 0.15
-        f = plan.frame(t0)
-        a = np.asarray(after.convert("L"), np.float32)
-        shown = np.asarray(f.convert("L"), np.float32)
-        # 見えている塗りの画素は、後の段より少ない
-        later = plan.frame(br.BIG_END)
-        shown_later = (np.abs(np.asarray(later.convert("L"), np.float32) - 255) > 10).sum()
-        shown_now = (np.abs(shown - 255) > 10).sum()
-        self.assertGreater(shown_now, 0)
-        self.assertLess(shown_now, shown_later)
-
-
+        self.assertLess(plan.stage["fill"][1], plan.stage["line"][0] + 1e-6)
+        f0, f1 = plan.stage["fill"]
+        t = f0 + (f1 - f0) * 0.25   # 塗りの途中は、1 つ目の面の一部だけが出ている
+        a = np.asarray(plan.frame(t).convert("RGB"), np.int16)
+        red = (np.abs(a - (220, 60, 60)).max(axis=2) < 30).sum()
+        blue = (np.abs(a - (60, 120, 220)).max(axis=2) < 30).sum()
+        self.assertTrue(red == 0 or blue == 0, (red, blue))
+        self.assertGreater(red + blue, 0)
 
     def test_specks_are_not_traced_as_lines(self):
         """小さな点々は線としてなぞらない。筆で 1 点ずつ描くと、筆と関係ない所に
@@ -138,7 +132,8 @@ class BrushRevealTest(unittest.TestCase):
         d.line((66, 60, 126, 60), fill="black", width=3)   # 横（真ん中で交わる）
         plan = br.Plan(Image.new("RGB", (192, 192), "white"), im)
         ends = [plan.t[90, 96], plan.t[60, 66], plan.t[60, 126]]   # 3 つの腕の先
-        self.assertGreater(max(ends) - min(ends), br.LINE_END * 0.25,
+        l0, l1 = plan.stage["line"]
+        self.assertGreater(max(ends) - min(ends), (l1 - l0) * 0.25,
                            f"腕の先がほぼ同時に描かれている: {ends}")
 
 
@@ -158,7 +153,7 @@ class MidDrawBrushTest(unittest.TestCase):
                 player = getattr(w, "_phase_player", None)
                 self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
                 self.assertTrue(player.active())
-                # 移りは短く（次の途中の絵が来る前に筆を動かし終える）
+                # 移りは手数のままで縮めない（上限で筆を速めない）
                 import time
                 for _ in range(100):
                     app().processEvents()
@@ -166,7 +161,7 @@ class MidDrawBrushTest(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertIsNotNone(player.plan)
-                self.assertLessEqual(player.seconds, player.MID_SECONDS)
+                self.assertAlmostEqual(player.seconds, player.plan.seconds)
             finally:
                 w.hide()
                 w.deleteLater()
@@ -221,10 +216,12 @@ class ErasedLineStageTest(unittest.TestCase):
     def test_erasure_happens_in_line_stage_not_finish(self):
         import numpy as np
         br, plan = self._plan()
-        # 線の段（〜0.30。仕上げの段は 0.84 から）の終わりには、ほぼ消えている
-        a = np.asarray(plan.frame(0.29).convert("L"))[80:121, 80:121]
+        e0, e1 = plan.stage["erase"]
+        a = np.asarray(plan.frame(e1).convert("L"))[80:121, 80:121]
         self.assertGreater((a == 255).mean(), 0.9)
-        # 線の段の途中では、通った所から順に消えかけている（一斉に薄れるのではない）
-        mid = np.asarray(plan.frame(0.15).convert("L"))[80:121, 80:121]
+        # 消す途中では、通った所から順に消えかけている（一斉に薄れるのではない）
+        tm = (e0 + e1) / 2
+        mid = np.asarray(plan.frame(tm).convert("L"))[80:121, 80:121]
         self.assertTrue((mid == 255).any() and (mid == 0).any())
-        self.assertIsNotNone(plan.tip(0.15))   # 消している間も筆先がある
+        self.assertIsNotNone(plan.tip(tm))   # 消している間も消しゴムがある
+        self.assertEqual(plan.tip_kind(tm), "erase")

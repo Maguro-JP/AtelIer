@@ -79,15 +79,20 @@ _LAST_POSE: tuple = (None, None)   # (絵の鍵, 結果)。同じ絵の点と骨
 def _pose_points(image):
     import torch
     key = (image.size, image.convert("RGB").resize((32, 32)).tobytes())
-    global _LAST_POSE
+    global _LAST_POSE, _KEPT_POSE
     if _LAST_POSE[0] == key:
         return _LAST_POSE[1]
+    exact = _exact_key(image)
+    if _KEPT_POSE[0] == exact:   # 模型を離したあとでも、画素まで同じ絵なら読み直さない（同じ模型・同じ絵なので同じ点になる）
+        _LAST_POSE = (key, _KEPT_POSE[1])
+        return _KEPT_POSE[1]
     proc, model = _vitpose()
     w, h = image.size
     boxes = [[[0, 0, w, h]]]
     with torch.no_grad():
         res = proc.post_process_pose_estimation(model(**proc(image, boxes=boxes, return_tensors="pt")), boxes=boxes)[0][0]
     _LAST_POSE = (key, res)
+    _KEPT_POSE = (exact, res)
     return res
 
 
@@ -95,6 +100,16 @@ def release_pose() -> None:
     """読んだ VitPose と使い回しの結果を離す（1 枚の検品の終わりに、描く模型とメモリを取り合わないように）"""
     global _VITPOSE, _LAST_POSE
     _VITPOSE, _LAST_POSE = None, (None, None)
+
+
+_KEPT_POSE: tuple = (None, None)   # (画素まで同じかの鍵, 結果)。release_pose のあとも残す（点の数字だけで、模型は持たない）
+
+
+def _exact_key(image) -> tuple:
+    """絵の大きさと全部の画素の md5。精度優先は手の検品で模型を離したすぐあとに、同じ絵で骨組みを読み、VitPose（約 350MB）を読み直していた"""
+    import hashlib
+    rgb = image.convert("RGB")
+    return (rgb.size, hashlib.md5(rgb.tobytes()).hexdigest())
 
 
 def keypoints(image, threshold: float = 0.3) -> dict:
@@ -233,7 +248,11 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     rounds, best = [], None
-    for k in range(COMPOSE_TRIES):
+    from atelier.ai.stall import Stall
+    watch = Stall(STALL)
+    k = -1
+    while True:   # 回数では切らない。崩れが減らない構図が STALL 回続いたら止める（atelier/ai/stall.py）
+        k += 1
         s_k = seed + 1000 * k
 
         def step(p, i, _t, kw, k=k):
@@ -252,13 +271,15 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
             best = (im, bad)
         if res["readable"] and not bad:
             break
+        if not watch.step(len(bad)):
+            print(f"構図: {STALL} 回続けて崩れが減らなかったので止めます", flush=True)
+            break
     best[0].save(path)
     Path(path).with_name("compose-rounds.json").write_text(json.dumps(rounds, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"構図を保存: {time.time() - t:.0f} 秒（{len(rounds)} 回描いた）", flush=True)
 
 
-COMPOSE_TRIES = 6   # 構図を描き直す回数の上限（速い機械で 1 回 約 4 分）
-FIX_ROUNDS = 6      # 質が先。仕上げのあと、崩れた手を直して検品し直す回数の上限
+STALL = 3   # 構図の描き直しと手の直しは回数で切らず、崩れが減らない回がこれだけ続いたら止める（atelier/ai/stall.py）
 
 
 REFINE_SCALE, REFINE_STRENGTH = 1.5, 0.35
@@ -291,7 +312,7 @@ def refine(pipe, image, prompt: str, negative: str, seed: int, steps: int, guida
 
 
 def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, guidance: float, keep: Path, name: str):
-    """仕上げた絵の手を検品し、崩れた手の所だけを直して、もう一度検品する。崩れが消えるか FIX_ROUNDS 回で止める。
+    """仕上げた絵の手を検品し、崩れた手の所だけを直して、もう一度検品する。崩れが消えるか、崩れが減らない直しが STALL 回続いたら止める。
     直すのは手の枠の中だけで、枠の外は 1 画素も変えない（直した絵の枠の外を、元の絵の画素に戻す）。どの回も残す"""
     import torch
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -300,8 +321,13 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
     inpaint = None
     rounds = []
     best = None   # (崩れの数, 絵, 検品の結果)。直しで崩れが増えた絵は使わず、崩れの一番少ない絵から直し直す
-    for r in range(FIX_ROUNDS + 1):
+    from atelier.ai.stall import Stall
+    watch = Stall(STALL)
+    r = -1
+    while True:
+        r += 1
         res = handcheck.check(image, asked=prompt)
+        going = watch.step(len(res["bad"]))
         rounds.append({"round": r, "bad": res["bad"], "readable": res["readable"]})
         print(f"仕上げの検品 {r}回目: {handcheck.summary(res)}", flush=True)
         if best is None or len(res["bad"]) < best[0]:
@@ -309,7 +335,7 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
         elif len(res["bad"]) > best[0]:
             image, res = best[1], best[2]
         regions = handcheck.bad_regions(res)   # 手・足・顔のうち、崩れの見つかった所
-        if not regions or r == FIX_ROUNDS:
+        if not regions or not going:
             break
         if inpaint is None:
             parts = {k: v for k, v in pipe.components.items() if k in ("vae", "text_encoder", "text_encoder_2", "tokenizer", "tokenizer_2",

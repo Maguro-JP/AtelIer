@@ -1,0 +1,266 @@
+"""筆と消しゴムの動きの試験（描く・色塗り・加工・修正・消すの全部の見せ方）。
+
+決まり: 筆も消しゴムも 1 つだけで同時に描かない・消さない。動きは絵の面と線に沿わせる。大きい面から先に描く。
+消すときは大きい消しゴムで塊ごとに近い順にこすり、上から 1 行ずつ走る動き（走査）にしない。
+前の作りは、色塗りと加工で 160 か所以上が同じコマに現れ、消す所も 20 か所以上が同時に消えていた。
+比べの数字（PREV_*）は前の作り（0.1.42）を同じ場面で測った値。
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter  # noqa: E402
+
+TICK = 0.033   # 再生の 1 コマ（Player.TICK_MS）
+# 前の作り（0.1.42）の、刻みごとの筆先の道のり（元の画素）と筆先の半径の最大
+PREV_PATH = {"描く": 8404, "色塗り": 25949, "加工": 33778, "修正": 1849, "消す": 9434, "薄く消す": 6344}
+PREV_ERASER_R = 5.3
+
+
+def scenes():
+    W = 512
+    line = Image.new("RGB", (W, W), "white")
+    d = ImageDraw.Draw(line)
+    d.ellipse((120, 60, 390, 330), outline="black", width=5)
+    d.rectangle((150, 330, 360, 500), outline="black", width=5)
+    for x in (200, 300):
+        d.ellipse((x - 18, 170, x + 18, 206), outline="black", width=3)
+    d.arc((210, 230, 300, 290), 0, 180, fill="black", width=3)
+    d.line((60, 480, 470, 480), fill="black", width=2)
+    col = line.copy()
+    d = ImageDraw.Draw(col)
+    ImageDraw.floodfill(col, (255, 120), (240, 205, 180))
+    ImageDraw.floodfill(col, (255, 420), (60, 90, 170))
+    ImageDraw.floodfill(col, (20, 20), (200, 225, 245))
+    d.ellipse((182, 170, 218, 206), fill=(90, 50, 30), outline="black", width=3)
+    d.ellipse((282, 170, 318, 206), fill=(90, 50, 30), outline="black", width=3)
+    proc = ImageEnhance.Color(col.filter(ImageFilter.GaussianBlur(3))).enhance(1.6)   # 加工（ぼかしと色の調整）
+    proc = Image.blend(proc, Image.new("RGB", (W, W), (255, 200, 150)), 0.15)
+    fix = col.copy()   # 修正（囲んだ目の所だけを消して描き直す）
+    d = ImageDraw.Draw(fix)
+    d.rectangle((180, 160, 330, 215), fill=(240, 205, 180))
+    d.arc((185, 175, 225, 200), 200, 340, fill="black", width=3)
+    d.arc((285, 175, 325, 200), 200, 340, fill="black", width=3)
+    erase_b = col.copy()
+    d = ImageDraw.Draw(erase_b)
+    for i in range(6):
+        d.line((40 + i * 70, 40, 90 + i * 70, 470), fill="black", width=9)
+    faint = line.copy()   # 薄い線（明るい灰色）を消す
+    d = ImageDraw.Draw(faint)
+    for i in range(5):
+        d.rectangle((60 + i * 85, 60, 110 + i * 85, 300), fill=(225, 225, 225))
+    return {"描く": (None, line), "色塗り": (line, col), "加工": (col, proc), "修正": (col, fix),
+            "消す": (erase_b, col), "薄く消す": (faint, line)}
+
+
+def brushes(p, new, ta, tb):
+    """その刻みで新しく出た画素のうち、筆先の通り道（刻みの中の 6 点）から筆の半径より遠い物の塊の数 + 1"""
+    from scipy import ndimage
+    pts = []
+    for f in np.linspace(0, 1, 6):
+        tp = p.tip(min(ta + (tb - ta) * f, 0.99999))
+        if tp:
+            pts.append((tp[0] * p.scale, tp[1] * p.scale, tp[2] * p.scale))
+    if not pts:
+        return 1
+    ys, xs = np.nonzero(new)
+    d = np.min([np.hypot(xs - x, ys - y) - r for x, y, r in pts], axis=0)
+    far = np.zeros_like(new)
+    far[ys[d > 6], xs[d > 6]] = True
+    return 1 + (ndimage.label(ndimage.binary_dilation(far, iterations=2))[1] if far.any() else 0)
+
+
+def run(before, after):
+    from atelier.paint import brush_reveal as br
+    p = br.Plan(before, after)
+    n = max(2, int(p.seconds / TICK))
+    prev = p.t <= 0
+    most, rows, ticks = 0, 0, 0
+    last_row = None
+    for i in range(1, n + 1):
+        t = i / n
+        cur = p.t <= t
+        new = cur & ~prev
+        prev = cur
+        if new.any():
+            ticks += 1
+            most = max(most, brushes(p, new, (i - 1) / n, t))
+            ys, xs = np.nonzero(new)
+            # 1 行だけが横に出たコマ（走査の印）。線をなぞる筆は横の線で当たり前に 1 行になるので、面と消しゴムだけを見る
+            # 細く横に長い面（線の縁など）を長さの向きに塗るのは形に沿った動きなので、1 行の帯が
+            # 前のコマのすぐ下（1〜2 行下）へ進んだときだけを走査と数える
+            if (p.tip_kind(t - 0.5 / n) != "line" and ys.max() - ys.min() <= 1 and xs.max() - xs.min() >= 8):
+                if last_row is not None and 1 <= ys.min() - last_row <= 2:
+                    rows += 1
+                last_row = int(ys.min())
+            else:
+                last_row = None
+    tips = [p.tip(i / n) for i in range(n)]
+    a = np.array([(q[0], q[1]) for q in tips if q])
+    path = float(np.hypot(*np.diff(a, axis=0).T).sum()) if len(a) > 1 else 0.0
+    er = [p.tip(i / n)[2] for i in range(n) if p.tip(i / n) and p.tip_kind(i / n) == "erase"]
+    return p, most, rows / max(1, ticks), path, er
+
+
+class BrushMotionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.res = {k: run(*v) for k, v in scenes().items()}
+
+    def test_one_brush_at_a_time(self):
+        for k, (p, most, *_r) in self.res.items():
+            self.assertLessEqual(most, 1, f"{k}: 同じコマに {most} か所が同時に現れた")
+
+    def test_strokes_do_not_overlap_in_time(self):
+        for k, (p, *_r) in self.res.items():
+            for (a0, a1, _), (b0, b1, _) in zip(p.strokes, p.strokes[1:]):
+                self.assertLessEqual(a1, b0 + 1e-9, f"{k}: ストロークが時刻で重なっている")
+
+    def test_not_a_row_scan(self):
+        for k, (p, most, rows, *_r) in self.res.items():
+            self.assertLess(rows, 0.05, f"{k}: 1 行ずつ走るコマが {rows:.0%}")
+
+    def test_eraser_is_big_and_single(self):
+        for k in ("消す", "薄く消す", "修正"):
+            er = self.res[k][4]
+            self.assertTrue(er, f"{k}: 消しゴムが動いていない")
+            self.assertGreater(min(er), PREV_ERASER_R * 3, f"{k}: 消しゴムが小さい")
+
+    def test_path_is_shorter_than_before(self):
+        for k, (p, most, rows, path, er) in self.res.items():
+            self.assertLess(path, PREV_PATH[k], f"{k}: 筆先の道のり {path:.0f} が前の {PREV_PATH[k]} 以上")
+
+    def test_length_comes_from_strokes_not_a_cap(self):
+        """長さは手数で決まる。上限で縮めない（縮めると描き進んでいる途中で筆が急に速くなった）"""
+        from atelier.paint import brush_reveal as br
+        for k, (p, *_r) in self.res.items():
+            self.assertAlmostEqual(p.seconds, max(br.SECONDS, p.natural), places=6, msg=k)
+        self.assertFalse(hasattr(br, "SECONDS_MAX"))
+
+    def test_big_faces_before_details(self):
+        p = self.res["色塗り"][0]
+        self.assertLessEqual(p.stage["fill"][1], p.stage["line"][0] + 1e-9)
+        if "detail" in p.stage:
+            self.assertLessEqual(p.stage["line"][1], p.stage["detail"][0] + 1e-9)
+
+    def test_fill_strokes_follow_the_face(self):
+        """面の往復は塊の長い向きに沿う。縦に長い面は縦に往復する（横に走らない）"""
+        from atelier.paint import brush_reveal as br
+        after = Image.new("RGB", (300, 300), "white")
+        ImageDraw.Draw(after).rectangle((130, 20, 170, 280), fill=(200, 60, 60))
+        p = br.Plan(None, after)
+        f0, f1 = p.stage["fill"]
+        pts = [p.tip(f0 + (f1 - f0) * i / 40) for i in range(1, 40)]
+        a = np.array([(q[0], q[1]) for q in pts if q])
+        self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
+
+
+class PlacedResultRevealTest(unittest.TestCase):
+    """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
+
+    def test_put_result_moves_the_brush(self):
+        import time
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import app, spin
+        from tests.test_works import window
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                b, a = scenes()["加工"]
+                pb, pa = Path(d) / "b.png", Path(d) / "a.png"
+                b.save(pb)
+                a.save(pa)
+                w.put_result(str(pb), "元の絵")
+                w._phase_player.finish()
+                self.assertTrue(w.put_result(str(pa), "加工"))
+                player = w._phase_player
+                self.assertTrue(player.active())
+                for _ in range(200):
+                    app().processEvents()
+                    if player.plan is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsNotNone(player.plan)
+                self.assertFalse(player.plan.empty())
+                self.assertLessEqual(player.plan.seconds, 20.0)
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_menu_fix_tool_moves_the_brush(self):
+        """「整える・揃える・消す」→「囲んだ物を消す」をメニューから押すと、置いた結果を筆（消しゴム）で見せる"""
+        from tempfile import TemporaryDirectory
+
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+        from PySide6.QtWidgets import QMenu
+
+        from atelier.ai import fix_menu
+        from tests.test_uifix import spin
+        from tests.test_works import window
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                pb = Path(d) / "b.png"
+                scenes()["加工"][0].save(pb)
+                w.put_result(str(pb), "元の絵")
+                w._phase_player.finish()
+                cw, ch = w.canvas.size_px()
+                path = QPainterPath()
+                path.addEllipse(QRectF(cw * 0.35, ch * 0.3, cw * 0.3, cw * 0.2))
+                w.canvas.redpen.add_shape(path)
+                m = QMenu()
+                fix_menu.fill_tools(w, m)
+                next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
+                self.assertTrue(w._phase_player.active())
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_next_picture_waits_until_the_brush_finishes(self):
+        """見せている途中に次の絵が届いても、今の移りを飛ばさずに描き切ってから続けて見せる"""
+        import time
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import app, spin
+        from tests.test_works import window
+        from atelier.paint.brush_reveal import Player
+        with TemporaryDirectory() as d:
+            w = window(d)
+            try:
+                b, a = scenes()["修正"]
+                pl = Player(w.canvas)
+                pl.show(b, a, keep=True)
+                for _ in range(300):
+                    app().processEvents()
+                    if pl.plan is not None and pl.t > 0.05:
+                        break
+                    time.sleep(0.01)
+                first = pl.plan
+                pl.show(a, b, keep=True)   # 途中で次の絵が届く
+                self.assertIs(pl.plan, first)   # 今の移りはそのまま続く
+                self.assertTrue(pl.active())
+                t0 = time.time()
+                while pl.plan is first and time.time() - t0 < 30:
+                    app().processEvents()
+                    time.sleep(0.005)
+                self.assertGreaterEqual(time.time() - t0, 0.5)   # 飛ばさずに最後まで描いた
+                self.assertTrue(pl.active())   # 続けて次の絵を描いている
+                self.assertIs(pl.final, b)
+                pl.finish()
+            finally:
+                w.hide()
+                w.deleteLater()
+                spin()
+
+
+if __name__ == "__main__":
+    unittest.main()

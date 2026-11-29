@@ -5,10 +5,10 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: 種
+        description: 種（「7,8,9」で種ごとに描く）
         default: "7"
   push:
-    branches: ["claude/FEAT-qc-coverage-**"]
+    branches: ["claude/FEAT-qc-coverage-**", "claude/HOTFIX-qc-**"]
     paths:
       - "atelier/qc/subject_check.py"
       - "atelier/qc/research_check.py"
@@ -22,7 +22,7 @@ concurrency:
 jobs:
   subject:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
@@ -45,7 +45,7 @@ jobs:
           ATELIER_FETCH: "1"
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
           BENCH_SUBJECT: ${{ matrix.subject }}
-          BENCH_SEED: ${{ inputs.seed || '7' }}
+          BENCH_SEED: ${{ inputs.seed || '7,8,9' }}
           BENCH_STEPS: "14"
           BENCH_SIZE: 768x768
         run: python -u -m atelier.bench.subject_bench subject-out

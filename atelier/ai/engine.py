@@ -1639,7 +1639,7 @@ class Painter:
         線だけの絵に細部の画素数は要らず、広げた分だけ 1 回の直しが重くなる（知識の記録でも、
         広げたときの出来の差は実際の模型で測られていない）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
-        clean なら、描く前に直す所を消しゴムで消す（元の線が薄く残って二重になるのを防ぐ。開いた目を閉じるなど形を変えるとき）。
+        clean でも囲みを丸ごと消さない（redraw_base の訳を見る）。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1650,8 +1650,7 @@ class Painter:
         if self._inpaint is None:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
-        if clean:
-            image = erase(image, mask)
+        image = redraw_base(image, mask, clean)
         # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
         # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、
         # 直す工程が少なくとも 1 つ残る数まで増やす
@@ -1770,6 +1769,16 @@ class Painter:
 def mb_rss() -> float:
     from atelier.ai.memory_budget import rss_gb
     return rss_gb()
+
+
+def redraw_base(image, mask, clean: bool = False):
+    """囲みの描き直しに渡す土台。clean（消してから描く）でも、囲みを丸ごと消さずに元の絵をそのまま土台にする。
+    囲みを丸ごと消してから直しの強さ（0.45〜0.6）で描くと、模型は消した跡をほとんど動かせず、頭の囲みが
+    肌色の四角や白い塊のまま返った。強さを 0.9 に上げると描けるが、髪の色が変わり囲みの縁が見えた（run 46166441393。
+    消さずに 0.45 で描き直した絵だけが、元の髪・目・マフラーのまま顔を描き直した）。間違えた線だけを消し、そこだけを
+    描き直す（広く消さない）という利用者の決まりにも合わせる。消すのは、検品が崩れと指した線を消す直しの側で行う"""
+    del mask, clean   # 囲みと消す指定は受けるが、土台は変えない（呼ぶ側の形を変えない）
+    return image
 
 
 def hires_inpaint(image, mask, run, scale: float = 1.5):
@@ -2016,7 +2025,8 @@ class Studio:
             raise ValueError("子どもを性的に描く頼みは描きません")
         say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
         extra = dict(reference=reference, ref_scale=ref_scale) if reference is not None else {}
-        # 描いた絵を検品して、崩れが見つかったらその絵をその場で直す（REDRAW_TRIES 回まで）。
+        # 描いた絵を検品して、崩れが見つかったらその絵をその場で直す。回数では切らず、崩れが軽くならない回が
+        # Stall の patience 回続いたら止める（atelier/ai/stall.py。直しを繋げても必ず終わる）。
         # 前は種を変えて最初から描き直していたが、構図が変わって検品を通らないことが多かった。
         # 通らなかったときは、崩れの一番少ない絵を渡す（どの回の崩れも .json の redraws に残す）
         best, redraws = None, []
@@ -2024,8 +2034,11 @@ class Studio:
         avoid0, unasked, missing_all = getattr(self.painter, "avoid", ""), [], []
         if negative and hasattr(self.painter, "avoid"):   # 「帽子なし」の帽子は、描かない物に入れて描かせない
             self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
-        tries = 1 if fast else self.REDRAW_TRIES   # 速い流れは 1 回描くだけ（検品の結果は出す）
-        for k in range(tries):
+        from atelier.ai.stall import Stall
+        watch = Stall(self.STALL)
+        k = -1
+        while True:   # 速い流れは 1 回描くだけ（検品の結果は出す）。ほかは進みが止まるまで直す
+            k += 1
             if unasked:
                 self.painter.avoid = ", ".join([a for a in [avoid0] + negative + unasked if a])
             s_k = seed + 1000 * k
@@ -2091,7 +2104,10 @@ class Studio:
             redraws.append({"seed": s_k, "bad": left})
             if best is None or len(left) < len(best[1]):
                 best = (image, left, s_k)
-            if not left or getattr(self.painter, "stop", False) or (not self.hand_rounds and not asked["readable"]):
+            if not left or fast or getattr(self.painter, "stop", False) or not self.hand_rounds:   # 直せなかった回は、繰り返しても絵が変わらない
+                break
+            if not watch.step(len(left), changed=bool(self.hand_rounds)):
+                say(f"{watch.patience} 回続けて直しても崩れが減らなかったので、直しを止めます（{watch.rounds} 回見ました）")
                 break
         if hasattr(self.painter, "avoid"):
             self.painter.avoid = avoid0
@@ -2392,10 +2408,14 @@ class Studio:
         # 通らなかったときは崩れの一番少ない回の絵を渡し、どの回の崩れも .json の redraws に残す
         variant = twostage.VARIANTS[0]
         best, redraws, missing_all = None, [], []
-        for k in range(self.REDRAW_TRIES):
+        from atelier.ai.stall import Stall
+        watch = Stall(self.STALL)
+        k = -1
+        while True:   # 回数では切らない。崩れが減らない描き直しが続いたら止める（atelier/ai/stall.py）
+            k += 1
             s_k = seed + 1000 * k
             if k:
-                say(f"検品を通らなかったので、種を変えて構図から描き直しています（{k + 1}/{self.REDRAW_TRIES} 回目）")
+                say(f"検品を通らなかったので、種を変えて構図から描き直しています（{k + 1} 回目）")
             sentence, tags = vary_background(sentence0, s_k, tags=False), emphasize(vary_background(tags0, s_k), missing_all)
             keep = self.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{s_k}"
             path = twostage.run_stages(sentence, tags, s_k, comp.repo, render.repo, tuple(size or (832, 1216)), keep, variant,
@@ -2407,6 +2427,9 @@ class Studio:
             if best is None or len(left) < len(best[1]):
                 best = (path, left, s_k, keep, tags, sentence, result)
             if result.get("passed") or getattr(self.painter, "stop", False) or not result.get("checked", True):
+                break
+            if not watch.step(len(left)):
+                say(f"{watch.patience} 回続けて描き直しても崩れが減らなかったので、描き直しを止めます")
                 break
         path, left, seed, keep, tags, sentence, result = best
         if left:
@@ -2421,13 +2444,12 @@ class Studio:
 
     last_check: dict | None = None
     # 質が先で、速さは後。時間がかかっても、崩れが消えるまで直して描き直す（3 回ずつでは崩れの残った絵を渡していた）。
-    # 上限は、検品が読み違え続けたときに止まらなくなるのを避けるためだけに置く
-    FIX_ROUNDS = 6     # _fix_hands を直接呼んだときの、直して検品し直す回数の上限（描く流れからは呼ばない）
-    REDRAW_TRIES = 1   # 描くのは 1 回。検品を通らなくても描き直しを繋げない
+    # 回数の上限は置かない。検品が読み違え続けて止まらなくなるのは、進みが止まったら止める見張りで防ぐ
+    STALL = 3          # 続けて崩れが減らなかった回がこれだけ続いたら、手を替え尽くしたとして止める（atelier/ai/stall.py）
 
     def _fix_hands(self, image, prompt: str, seed: int, say):
         """1 回描いて終わりにしない。描いた絵の手・足・顔を検品し、崩れた所だけを直して、もう一度検品する。
-        崩れが消えるか FIX_ROUNDS 回で止める。直すのは手の枠の中だけで、枠の外は元の絵のまま（Painter.redraw）"""
+        崩れが消えるか、崩れが減らない直しが STALL 回続いたら止める。直すのは手の枠の中だけで、枠の外は元の絵のまま（Painter.redraw）"""
         import os
         from atelier.models.catalog import family as fam, image_model
         self.hand_rounds = []
@@ -2449,9 +2471,14 @@ class Studio:
             if self.hand_rounds[-1]["bad"] != best[2]:
                 self.hand_rounds.append({"round": "best", "bad": best[2]})
             return best[1]
-        for r in range(self.FIX_ROUNDS + 1):
+        from atelier.ai.stall import Stall
+        watch = Stall(self.STALL)
+        r = -1
+        while True:
+            r += 1
             say(f"検品しています（手と指・{r + 1} 回目）")
             res = handcheck.check(image, asked=prompt)
+            going = watch.step(len(res["bad"]))
             self.hand_rounds.append({"round": r, "bad": res["bad"]})
             if best is None or len(res["bad"]) < best[0]:
                 best = (len(res["bad"]), image, list(res["bad"]), res)
@@ -2486,7 +2513,7 @@ class Studio:
                         best = (0, image, [], again)
                     else:
                         say("細部の描き直しで崩れが出たので、前の絵を使います: " + "、".join(again["bad"][:3]))
-            if not regions or r == self.FIX_ROUNDS or getattr(self.painter, "stop", False):
+            if not regions or not going or getattr(self.painter, "stop", False):
                 return done(image)
             say(f"崩れた所を直しています（{len(regions)} か所・{r + 1} 回目）: " + "、".join(res["bad"][:3]))
             mask = Image.new("L", image.size, 0)

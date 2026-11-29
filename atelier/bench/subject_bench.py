@@ -4,7 +4,7 @@
 
 題材ごとに頼みを 2 つ持ち、BENCH_SUBJECT の題材だけを 1 回ずつ描き、題材の検品と頼んだ物の検品（wd-tagger）を通して、
 絵と数字を置き場に残す。合否は付けない。目で見つけた崩れと検品が見つけた崩れを並べるために、絵を 1 枚ずつ見る。
-環境変数: BENCH_MODEL、BENCH_SUBJECT（person など、空なら全部）、BENCH_SEED、BENCH_STEPS、BENCH_SIZE
+環境変数: BENCH_MODEL、BENCH_SUBJECT（person など、空なら全部）、BENCH_SEED（「7,8,9」で種ごとに描く）、BENCH_STEPS、BENCH_SIZE
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def run(out: Path):
     from atelier.qc import request_check, subject_check
     out.mkdir(parents=True, exist_ok=True)
     model = os.environ.get("BENCH_MODEL", "cagliostrolab/animagine-xl-4.0")
-    seed = int(os.environ.get("BENCH_SEED", "7"))
+    seeds = [int(x) for x in os.environ.get("BENCH_SEED", "7").split(",") if x.strip()]
     steps = int(os.environ.get("BENCH_STEPS", "14"))
     w, h = (int(x) for x in os.environ.get("BENCH_SIZE", "768x768").split("x"))
     only = [s for s in os.environ.get("BENCH_SUBJECT", "").split(",") if s]
@@ -44,7 +44,7 @@ def run(out: Path):
     for kind, prompts in PROMPTS.items():
         if only and kind not in only:
             continue
-        for i, prompt in enumerate(prompts, 1):
+        for (i, prompt), seed in [(ip, sd) for ip in enumerate(prompts, 1) for sd in seeds]:
             t = time.perf_counter()
             img = painter.paint(prompt, seed, size=(w, h))
             img = img if isinstance(img, Image.Image) else Image.open(img)
@@ -52,12 +52,12 @@ def run(out: Path):
             img.save(out / name)
             req = request_check.check(img, prompt, fetch=True)
             res = subject_check.phase_flaws(img, prompt, req)
-            row = {"file": name, "kind": subject_check.kind(prompt), "prompt": prompt, "seconds": round(time.perf_counter() - t, 1),
-                   "flaws": res["flaws"], "unreadable": res["unreadable"], "numbers": res["numbers"],
+            row = {"file": name, "seed": seed, "kind": subject_check.kind(prompt), "prompt": prompt, "seconds": round(time.perf_counter() - t, 1),
+                   "flaws": res["flaws"], "unreadable": res["unreadable"], "missing_parts": res.get("missing_parts", []), "numbers": res["numbers"],
                    "missing": req.get("missing", []), "tags_readable": req.get("readable")}
             rows.append(row)
             print("SUBJECT", json.dumps(row, ensure_ascii=False), flush=True)
-            (out / "bench.json").write_text(json.dumps({"model": model, "seed": seed, "rows": rows}, ensure_ascii=False, indent=1),
+            (out / "bench.json").write_text(json.dumps({"model": model, "seeds": seeds, "rows": rows}, ensure_ascii=False, indent=1),
                                             encoding="utf-8")
     return rows
 

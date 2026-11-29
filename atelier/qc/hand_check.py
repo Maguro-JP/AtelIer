@@ -276,7 +276,101 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     out["bad"] += bad
     if why:
         out["feet_reason"] = why
-    return _add_face(out, im, asked)
+    return _drop_non_hands(_drop_face_hands(_add_face(out, im, asked), im), im)
+
+
+NOT_HAND_ARM = 0.08   # 読めない手の枠のうち、部位分けの腕（手を含む）がこの割合に満たない物は、手ではない物（髪・顔・服）とみる（私の推測）
+
+
+def _drop_non_hands(out: dict, im=None, seg=None, kp=None) -> dict:
+    """手の形が読めない枠・手らしさの低い枠のうち、部位分けで腕（手を含む）がほとんど入っていない物を、手ではない物として外す。
+    上半身の絵で、髪・顔・耳・服を手と読み、35 枠のうち 12 枠が手ではなかった（run 46223220663）。精度優先は、
+    その枠を手として描き直すので、髪や服を壊した。崩れた手は腕の先にあるので残る。部位分けが読めなければ何も外さない"""
+    if getattr(_hands(), "RULES", "v2") == "v1" or not out.get("hands"):
+        return out
+    doubtful = [i for i, hd in enumerate(out["hands"], 1)
+                if hd.get("unreadable") or hd.get("missed") or not hd.get("seen", True)
+                or any(str(b).startswith(("読めない", "presence", "手の形が読めない")) for b in hd.get("bad", []))]
+    if not doubtful:
+        return out
+    if seg is None:
+        try:
+            import tempfile
+            import numpy as np
+            from PIL import Image
+            from atelier.files.paths import use_tools_gen
+            use_tools_gen()
+            import edit
+            src = Path(tempfile.mkdtemp()) / "hands.png"
+            im.convert("RGB").save(src)
+            seg = np.asarray(edit.parts(str(src)).resize(im.size, Image.NEAREST))
+        except Exception:   # noqa: BLE001  部位分けが読めなければ外さない（見逃しを増やさない）
+            return out
+    import numpy as np
+    arms = np.isin(seg, (14, 15))   # tools/gen/edit.py の left_arm・right_arm（手を含む）
+    h, w = arms.shape
+    if kp is None:
+        try:
+            kp = _keypoints(im) if im is not None else {}
+        except Exception:   # noqa: BLE001
+            kp = {}
+    wrists = [kp[k] for k in ("left_wrist", "right_wrist") if k in kp]
+    keep, drop = [], set()
+    for i, hd in enumerate(out["hands"], 1):
+        bx0, by0, bx1, by1 = (int(v) for v in hd["box"])
+        x0, y0, x1, y1 = max(0, bx0), max(0, by0), min(w, bx1), min(h, by1)
+        share = float(arms[y0:y1, x0:x1].mean()) if x1 > x0 and y1 > y0 else 0.0
+        hd["arm_share"] = round(share, 3)
+        # 手首が枠に届いている物は、腕が読めなくても手として残す。指の分かれていない塊の手や、線の壊れた手は
+        # 部位分けで腕と読まれず、手ではない物として外して見逃した（run 46242239098 の x10・x14）
+        pad = max(bx1 - bx0, by1 - by0) * WRIST_REACH
+        wrist_near = any(bx0 - pad <= x <= bx1 + pad and by0 - pad <= y <= by1 + pad for x, y in wrists)
+        if i in doubtful and share < NOT_HAND_ARM and not wrist_near:
+            drop.add(i)
+        else:
+            keep.append(hd)
+    if drop:
+        out["hands"] = keep
+        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {i}:") for i in drop)]
+        out["not_hands"] = sorted(drop)
+    return out
+
+
+WRIST_REACH = 0.15   # 手首がこの枠の大きさの割合だけ外にあっても、枠に届いているとみる（私の推測）。0.5 では、顎のすぐ下にある両手の手首（枠の端から 0.2〜0.24）を顔の枠に届くと読み、顔を手として残した（run 46222858876 の種 4）
+
+
+def _drop_face_hands(out: dict, im=None, kp=None) -> dict:
+    """顔そのものを手と読み違えた枠だけを外す（run 46197647180 の種 2 で、顔の切り出しを「手の形が読めない」と崩れにした）。
+    外すのは、体の点の目か鼻が枠の中にあり、手の模型がその枠で手の形を作れなかった（読めない）うえに、
+    体の点の手首がその枠の近くに無い物だけ（手首が届いていれば、崩れて読めない手として残す）。
+    顔の前に出した手（ピース、頬に手）は、手の形として読めるので残す（顔と重なる手を全部外すと、こうした手の崩れを見逃す）"""
+    if getattr(_hands(), "RULES", "v2") == "v1" or not out.get("hands"):
+        return out
+    if kp is None:
+        try:
+            kp = _keypoints(im) if im is not None else {}
+        except Exception:   # noqa: BLE001  体の点が読めなければ、何も外さない（見逃しを増やさない）
+            kp = {}
+    marks = [kp[k] for k in ("left_eye", "right_eye", "nose") if k in kp]
+    if not marks:
+        return out
+    wrists = [kp[k] for k in ("left_wrist", "right_wrist") if k in kp]
+    keep, drop = [], set()
+    for i, hd in enumerate(out["hands"], 1):
+        x0, y0, x1, y1 = hd["box"]
+        on_face = any(x0 <= x <= x1 and y0 <= y <= y1 for x, y in marks)
+        unread = bool(hd.get("unreadable") or hd.get("missed") or not hd.get("seen", True))
+        # 手首がこの枠に届いていれば、それは手（顔の前に出した手）。読めなくても崩れとして残す
+        pad = max(x1 - x0, y1 - y0) * WRIST_REACH
+        wrist_near = any(x0 - pad <= x <= x1 + pad and y0 - pad <= y <= y1 + pad for x, y in wrists)
+        if on_face and unread and not wrist_near:
+            drop.add(i)
+        else:
+            keep.append(hd)
+    if drop:
+        out["hands"] = keep
+        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {i}:") for i in drop)]
+    return out
 
 
 def _add_missed_hands(out: dict, im) -> None:

@@ -28,13 +28,20 @@ def _key(image) -> str:
     return hashlib.md5(image.convert("RGB").resize((64, 64), Image.BOX).point(lambda v: v // 16).tobytes()).hexdigest()
 
 
+_READY = False   # 一度そろったと分かったら引き直さない（そろっていないときは、あとで取るかもしれないので毎回見る）
+
+
 def ready() -> bool:
+    global _READY
+    if _READY:
+        return True
     try:
         from huggingface_hub import try_to_load_from_cache
         from atelier.ai.finishers import _gen
-        return isinstance(try_to_load_from_cache(_gen("edit").SEG_MODEL, "config.json"), str)
+        _READY = isinstance(try_to_load_from_cache(_gen("edit").SEG_MODEL, "config.json"), str)
     except Exception:
         return False
+    return _READY
 
 
 def seg(image):
@@ -69,6 +76,8 @@ def seg_small(image):
                     s = _gen("edit").parts(str(p)).copy()
             except Exception:
                 s = None
+                global _READY
+                _READY = False   # 読めなかったら、次は置き場を引き直す（模型を消したあとなど）
         if len(_SEG) > 16:
             _SEG.clear()
         _SEG[k] = s

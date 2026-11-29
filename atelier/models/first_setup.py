@@ -95,10 +95,11 @@ def install_engine(say=lambda msg, pct: None):
     import re
     ver = re.search(r"__version__\s*=\s*['\"]([^'\"]+)", (lib / "torch" / "version.py").read_text()).group(1)
     say("絵を描く部品の続きを入れています（数分かかります）", -1)
-    # ai-edge-litert と onnxruntime は、描いた絵を検品する模型を読む部品（atelier/qc/hand_check.py、requestcheck.py）
+    # ai-edge-litert と onnxruntime は、描いた絵を検品する模型を読む部品（atelier/qc/hand_check.py、requestcheck.py）。
+    # rapidocr_onnxruntime（Apache-2.0）は、文字とロゴの絵で頼んだ文字が読めるかを見る部品（atelier/qc/subject_check.py）
     # scipy は数字の作画監督（atelier/qc/original_qc.py）も使う。scipy と scikit-image は、模型を使わない仕上げ（atelier/ai/finishers.py の retouch・ink・質感）が使う部品
     # diffusers は FLUX.2 klein（Flux2KleinPipeline）が入った 0.37 以上。古いと新しい世代の模型を読めない
-    run_pip(pip + [DIFFUSERS, "transformers", "accelerate", "huggingface_hub", "safetensors", "ai-edge-litert", "onnxruntime", "rembg",
+    run_pip(pip + [DIFFUSERS, "transformers", "accelerate", "huggingface_hub", "safetensors", "ai-edge-litert", "onnxruntime", "rembg", "rapidocr_onnxruntime",
                    "scipy", "scikit-image", f"torch=={ver}",
                    "--extra-index-url", index])
     if gpu:   # 大きい模型（FLUX、Qwen-Image など）の本体を 4 ビットに縮めて GPU に載せる部品。入らなくても縮めずに描ける
@@ -687,4 +688,35 @@ def refetch_qc_parts(parent) -> Fetcher:
                                                      "error" if err or f.qc_failed else "ok"), Qt.QueuedConnection)
     parent._qc_fetcher = f   # 取っている間に消えないよう持っておく
     threading.Thread(target=f.run, args=(None, None), daemon=True).start()
+    return f
+
+
+def repair_pip_parts(parent) -> Fetcher | None:
+    """描く部品が入っているのに、後から足した検品の部品が無ければ、起動のときに裏で入れ直す。
+    pip の部品（文字の読み）と、体の検品が使う人の枠・部位分けの模型（合わせて約 360MB）を見る。
+    前に描く部品を入れた人は、文字の検品が「部品が無い」のまま使えず、体の検品も「検品できませんでした」のままだった"""
+    from atelier.qc import parts as qcparts
+    if not engine_ready():
+        return None   # 描く部品が無い人は、初めの設定で一緒に入る
+    lack = qcparts.repair_missing()   # 文字の読み（pip）と、体の検品が使う人の枠・部位分けの模型
+    if not lack:
+        return None
+    from atelier.qc.parts import failed_line
+    f = Fetcher()
+    keys = {p.key for p in lack}
+    if hasattr(parent, "watch_fetch"):
+        parent.watch_fetch(f, "検品の部品")
+    if hasattr(parent, "notify"):
+        f.finished.connect(lambda err: parent.notify(err or failed_line(f.qc_failed)
+                                                     or "足りなかった検品の部品（" + "、".join(p.name for p in lack) + "）を入れました",
+                                                     "error" if err or f.qc_failed else "ok"), Qt.QueuedConnection)
+    parent._qc_repair = f
+
+    def work():
+        try:
+            f.qc_failed = qcparts.fetch(f.progress.emit, only=keys)
+            f.finished.emit("")
+        except Exception as e:   # noqa: BLE001  入れ直せなくても起動は止めない。理由を通知に出す
+            f.finished.emit(f"検品の部品を入れ直せませんでした（{type(e).__name__}）")
+    threading.Thread(target=work, daemon=True).start()
     return f

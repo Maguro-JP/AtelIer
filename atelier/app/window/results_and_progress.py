@@ -51,7 +51,7 @@ class ResultsAndProgressMixin:
                 before = player.visible()
                 if before is None:
                     before = qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
-                player.show(before, img, keep=True, max_seconds=Player.MID_SECONDS)
+                player.show(before, img, keep=True)
             except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
                 self.canvas.show_overlay(q)
         self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
@@ -70,7 +70,10 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         name = f"{self.WORK_LAYER}（工程 {tag.get('no', '')}/{tag.get('need', '')}「{tag.get('phase', '')}」）"
         layer = next((l for l in canvas.layers if l is getattr(self, "_work_layer", None)), None)
-        before = qimage_to_pil(canvas.flatten()) if canvas.layers else None
+        player = getattr(self, "_phase_player", None)
+        if player is not None:
+            player.placing = True   # 工程の絵を置き換えても、描いている筆を飛ばさない
+        before = (player.visible() if player is not None else None) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         q = qimage_from_pil(img.convert("RGBA"))
         try:
             if layer is None:
@@ -96,11 +99,14 @@ class ResultsAndProgressMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
+            if player is not None:
+                player.placing = False
             return
         try:
             from atelier.paint.brush_reveal import Player
             if getattr(self, "_phase_player", None) is None:
                 self._phase_player = Player(canvas)
+            self._phase_player.placing = False
             self._phase_player.show(before, qimage_to_pil(canvas.flatten()), keep=False)
         except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
@@ -113,8 +119,37 @@ class ResultsAndProgressMixin:
         if self.settings.get("result_place") == "別ファイル":
             self.open_in_new_file(path)
             return False
+        before = self._reveal_start()
         self.canvas.place_result(path, name, replace=replace)
+        self._reveal_placed(before)
         return True
+
+    def _reveal_start(self):
+        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする"""
+        try:
+            from atelier.app.window.image_convert import qimage_to_pil
+            player = getattr(self, "_phase_player", None)
+            if player is not None:
+                player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
+            shown = player.visible() if player is not None else None
+            if shown is not None:
+                return shown
+            return qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
+        except Exception:   # noqa: BLE001  見せ方の失敗で置くのを止めない
+            return None
+
+    def _reveal_placed(self, before):
+        """加工・修正・描いた絵を置いたあと、置く前の絵から筆（消すときは消しゴム）で描き込む様子を見せる。
+        前は加工と修正の結果がいきなり出て、描く動きが見えなかった。絵はもうレイヤーにあるので、見せ終えたら重ね絵を外す"""
+        try:
+            from atelier.app.window.image_convert import qimage_to_pil
+            from atelier.paint.brush_reveal import Player
+            if getattr(self, "_phase_player", None) is None:
+                self._phase_player = Player(self.canvas)
+            self._phase_player.placing = False
+            self._phase_player.show(before, qimage_to_pil(self.canvas.flatten()), keep=False)
+        except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
+            self.canvas.show_overlay(None)
 
     def _put_fix(self, path: str, name: str) -> bool:
         """囲んだ所の直しは、直した所だけのレイヤーにして置く。絵全体の写しを重ねると、
