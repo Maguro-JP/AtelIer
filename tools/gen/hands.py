@@ -150,9 +150,9 @@ def measure(img, rule=None):
     # 付け根から先までの直線が、関節をたどった長さの 9 割に満たない指は折れているとして比べない
     bent = {k for k, v in FINGERS.items() if np.linalg.norm(lm[v[-1]] - lm[v[0]]) < 0.9 * (length(lm, v) or 1.0)}
     m["bent"] = sorted(bent)
-    # 閉じた手（親指の外の指が 2 本以上折れている）は、親指が握った指の上に乗って長く見える。長さの比は比べない
-    # （握った手で親指 1.29 を崩れと読んだ。run 46197647180 の種 1 の手 2）
-    closed = RULES != "v1" and len(bent - {"thumb"}) >= 2
+    # 閉じた手で長さの比を比べない直しは入れない。指の分かれていない塊の手も、曲げた指 4 本と読まれて閉じた手に
+    # なり、親指の比の崩れが消えて見逃した（run 46204453024 の種 2 の手 2）
+    closed = False
     for k, (lo, hi) in NORMS.items():
         vals = m[k].items() if isinstance(m[k], dict) else [(k, m[k])]
         if k in bent:
