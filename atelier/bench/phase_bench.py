@@ -254,7 +254,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
 
     rows, table = [], {v: {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0} for v in ("before", "after")}
     # 見本は、種の絵（s<種>.png）と、これまでの run から集めた絵（x<番号>.jpg）の全部
-    stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("x*.jpg"))
+    stems = [f"s{seed}" for seed in seeds] + sorted(p.stem for p in FIXED_HANDS.glob("*.jpg"))
     for seed in stems:
         fixed = next((p for p in (FIXED_HANDS / f"{seed}.png", FIXED_HANDS / f"{seed}.jpg") if p.exists()), None)
         if fixed is None:
