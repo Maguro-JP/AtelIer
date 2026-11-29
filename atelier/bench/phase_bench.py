@@ -68,8 +68,8 @@ def final_check(path: Path, prompt: str) -> dict:
         from atelier.ai import phase_tools as _pt2
         ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
         eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。精度優先の最終チェックと同じ）
-    except Exception:   # noqa: BLE001
-        pass
+    except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
+        eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
                                                         "body": body.get("readable")},
             "body_reason": body.get("reason"), "unread": unread, "eye_colors": eye_colors}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
