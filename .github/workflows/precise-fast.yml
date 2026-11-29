@@ -19,6 +19,9 @@ on:
       - "atelier/ai/phases.py"
       - "atelier/ai/phase_tools.py"
       - "atelier/bench/phase_bench.py"
+      - "atelier/qc/hand_check.py"
+      - "tools/gen/hands.py"
+      - "library/handqc/**"
       - ".github/workflows/precise-fast.yml"
 permissions:
   contents: read
