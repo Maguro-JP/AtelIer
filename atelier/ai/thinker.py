@@ -332,7 +332,7 @@ def parse_checklist(reply, source="words_model") -> list[dict]:
     return out[:MOST_ITEMS]
 
 
-def research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
+def _research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
     """題材を正しく描けているか確かめる項目（checklist）を作る。
     返す欄: subject・checklist（項目の列）・source（words_model / web / none）・note。
     ask_web(subject) -> bool は利用者にその場で外へ取りに行く許しを聞く窓。fetch(subject) -> str は許されたときだけ呼ぶ取り手"""
@@ -576,3 +576,163 @@ def inspect(vision, image, box, request: str, item: str, previous=None) -> dict:
         ans["verdict"] = "unknown"   # そろわない判断は判らないとして扱う（推測で片方を取らない）
     return {"answer": ans, "use": usable(ans), "answers": answers,
             "note": "" if usable(ans) else "判断できない・2 回の答えがそろわないので使いません"}
+
+
+# 調べて覚える・イレギュラーを分ける・部品ごとの検品から思考の模型へ任せていく。
+# 人は判らない物を調べ、参考の絵を見て見比べ、調べて分かった事を覚えて次から使う。一般の常識は調べない。
+# 思考の模型も同じにする。判らない・答えがそろわないときは推測せず、research で確かめる項目を作り、参考の絵を並べて読み直す。
+# 覚えるのは事実（形・数・並び、参考の絵の在り処）と、部品ごとの検品との一致の数だけ。絵の向き・好み・描く言葉は覚えない。
+# 置き場は利用者のデータの置き場（git に入れない）。
+IRREGULAR_WORDS = ("unusual", "strange", "odd", "irregular", "deformed", "mutant", "extra", "asymmetric", "abstract", "surreal",
+                   "変わった", "変な形", "異形", "いびつ", "非対称", "抽象", "シュール", "奇妙", "わざと")
+HAND_OVER_LEAST = 30     # 部品ごとの検品と並べて数えた数がこれ未満なら、まだ任せない（私の推測）
+HAND_OVER_MATCH = 0.95   # 部品ごとの検品との一致の割合がこれ以上の題材から、思考の模型に任せる（私の推測）
+MOST_REFS = 3            # 並べる参考の絵の数（多いと読む秒が延びる。私の推測）
+
+
+def knowledge_path():
+    from atelier.files.paths import HOME
+    return HOME / "thinker" / "knowledge.json"
+
+
+def load_knowledge(path=None) -> dict:
+    p = path or knowledge_path()
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_knowledge(data: dict, path=None):
+    p = path or knowledge_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    # 覚えてよい欄だけを書く（事実と一致の数。好み・向き・描く言葉は書かない）
+    clean = {k: {f: v[f] for f in ("checklist", "references", "matches") if f in v} for k, v in data.items() if isinstance(v, dict)}
+    p.write_text(json.dumps(clean, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def remembered(subject: str, path=None) -> dict:
+    return load_knowledge(path).get(str(subject).strip().lower(), {})
+
+
+def learn(subject: str, checklist=None, references=None, path=None):
+    """調べて分かった事（確かめる項目、参考の絵の在り処）を覚える。前に覚えた事に足す"""
+    key = str(subject).strip().lower()
+    data = load_knowledge(path)
+    row = data.setdefault(key, {})
+    if checklist:
+        have = {(c["name"], c["kind"]) for c in row.get("checklist", [])}
+        row["checklist"] = row.get("checklist", []) + [c for c in checklist if (c["name"], c["kind"]) not in have]
+    if references:
+        row["references"] = list(dict.fromkeys(row.get("references", []) + [str(r) for r in references]))
+    save_knowledge(data, path)
+
+
+def is_irregular(request) -> bool:
+    """頼みに、わざと変わった形を頼む言葉があるか（参考と違っても崩れにしない）"""
+    low = str(request).lower()
+    return any(w in low for w in IRREGULAR_WORDS)
+
+
+def library_refs(subject: str, root=None, most: int = MOST_REFS) -> list:
+    """手元の library（見本や前に描いた絵）から、題材の語が名前か置き場に入っている絵を探す"""
+    from pathlib import Path
+    root = Path(root) if root else Path(__file__).resolve().parents[2] / "library"
+    words = [w for w in re.split(r"[\s,_\-]+", str(subject).lower()) if len(w) >= 2]
+    if not root.is_dir() or not words:
+        return []
+    out = []
+    for p in sorted(root.rglob("*")):
+        if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and any(w in str(p.relative_to(root)).lower() for w in words):
+            out.append(p)
+            if len(out) >= most:
+                break
+    return out
+
+
+def consult(vision, image, box, request: str, item: str, subject: str, previous=None, model="auto",
+            ask_web=None, fetch=None, fetch_images=None, library=None, path=None) -> dict:
+    """読む → 判らなければ調べて参考の絵と並べて読み直す → 分かった事を覚える。
+    ask_web(subject) -> bool は利用者にその場で外へ取りに行く許しを聞く窓。fetch_images(subject) -> [絵の道] は許されたときだけ呼ぶ。
+    返す欄は inspect と同じに、steps（何をしたか）・irregular を足した物"""
+    steps = ["読む"]
+    got = inspect(vision, image, box, request, item, previous)
+    if not got.get("use"):
+        steps.append("調べる")
+        known = remembered(subject, path)
+        checklist = known.get("checklist") or research(subject, model=model, ask_web=ask_web, fetch=fetch)["checklist"]
+        refs = [p for p in known.get("references", []) if __import__("os").path.isfile(p)] or library_refs(subject, library)
+        if not refs and ask_web is not None and fetch_images is not None and ask_web(subject):
+            refs = list(fetch_images(subject) or [])[:MOST_REFS]
+            steps.append("外の参考を取る")
+        if refs or checklist:
+            steps.append("見比べる")
+            got = inspect_with(vision, image, box, request, item, previous, refs, checklist)
+            if got.get("use"):
+                learn(subject, checklist=checklist, references=refs, path=path)
+                steps.append("覚える")
+    got["steps"] = steps
+    got["irregular"] = False
+    ans = got.get("answer")
+    if ans and ans["verdict"] == "wrong" and is_irregular(request) and ans.get("against") in ("left_right", "previous", "none", "reference"):
+        # 頼みが変わった形を頼んでいるなら、参考や左右と違っても崩れにしない（頼みとの食い違いだけを崩れにする）
+        got["answer"] = dict(ans, verdict="ok")
+        got["irregular"] = True
+    return got
+
+
+def inspect_with(vision, image, box, request, item, previous, refs, checklist) -> dict:
+    """参考の絵と確かめる項目を添えて読み直す（inspect と同じく 2 回聞いてそろった判断だけを使う）"""
+    from PIL import Image
+
+    class WithRefs:
+        def __init__(self, inner):
+            self.inner = inner
+
+        def ready(self):
+            return inner_ready
+
+        def ask(self, images, text, **k):
+            add, names = [], []
+            for p in refs[:MOST_REFS]:
+                try:
+                    im = Image.open(p).convert("RGB")
+                    im.thumbnail((ZOOM, ZOOM))
+                    add.append(im)
+                    names.append(f"image {len(images) + len(add)}: a reference picture of the same kind of thing (a real example, not the only correct shape)")
+                except OSError:
+                    continue
+            facts = "; ".join(f"{c['name']} {c['kind']} {c['expect']}" for c in (checklist or [])[:MOST_ITEMS])
+            more = "\n".join(names) + (f"\nfacts to check: {facts}" if facts else "")
+            return self.inner.ask(list(images) + add, text + "\n" + more, **k)
+    inner_ready = vision is not None and vision.ready()
+    return inspect(WithRefs(vision), image, box, request, item, previous)
+
+
+def record_match(subject: str, thinker_verdict: str, qc_bad: bool, path=None):
+    """思考の模型の判断と、部品ごとの検品（手の模型など）の判断を並べて数える。unknown は外れとして数える（判らないを任せない）"""
+    key = str(subject).strip().lower()
+    data = load_knowledge(path)
+    m = data.setdefault(key, {}).setdefault("matches", {"n": 0, "same": 0})
+    m["n"] += 1
+    m["same"] += int((thinker_verdict == "wrong") == bool(qc_bad) and thinker_verdict in ("ok", "wrong"))
+    save_knowledge(data, path)
+
+
+def trusted(subject: str, path=None) -> bool:
+    """この題材を、部品ごとの検品に頼らず思考の模型に任せてよいか。十分な数で、部品ごとの検品に追い付いたときだけ"""
+    m = remembered(subject, path).get("matches") or {}
+    n = m.get("n", 0)
+    return n >= HAND_OVER_LEAST and m.get("same", 0) / n >= HAND_OVER_MATCH
+
+
+def research(subject: str, model="auto", ask_web=None, fetch=None, path=None) -> dict:
+    """覚えた確かめる項目があれば、それを使う（同じ事を調べ直さない）。無ければ調べ、分かった項目を覚える"""
+    known = remembered(subject, path).get("checklist")
+    if known:
+        return {"subject": str(subject).strip(), "checklist": known, "source": "knowledge", "note": ""}
+    got = _research(subject, model=model, ask_web=ask_web, fetch=fetch)
+    if got["checklist"]:
+        learn(subject, checklist=got["checklist"], path=path)
+    return got

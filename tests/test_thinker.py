@@ -192,24 +192,32 @@ if __name__ == "__main__":
 
 
 class ResearchTest(unittest.TestCase):
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        self._d = TemporaryDirectory()
+        self.kp = Path(self._d.name) / "knowledge.json"   # 利用者の置き場に書かない
+
+    def tearDown(self):
+        self._d.cleanup()
+
     def test_checklist_shape_checked(self):
         m = Reply('[{"name": "keys", "kind": "count", "expect": 88}, {"name": "body", "kind": "shape", "expect": "rectangle"},'
                   ' {"name": "bad", "kind": "mood", "expect": "warm"}, {"name": "x", "kind": "count", "expect": "many"},'
                   ' {"name": "strings", "kind": "order", "expect": ["low", "high"]}]')
-        r = thinker.research("upright piano", model=m)
+        r = thinker.research("upright piano", model=m, path=self.kp)
         self.assertEqual([i["name"] for i in r["checklist"]], ["keys", "body", "strings"])
         self.assertEqual(r["source"], "words_model")
 
     def test_web_only_with_permission(self):
         called = []
-        r = thinker.research("rare camera", model=Reply("[]"), ask_web=lambda s: False, fetch=lambda s: called.append(s))
+        r = thinker.research("rare camera", model=Reply("[]"), ask_web=lambda s: False, fetch=lambda s: called.append(s), path=self.kp)
         self.assertEqual((r["checklist"], called), ([], []))
         r = thinker.research("rare camera", model=Reply('[{"name": "lens", "kind": "count", "expect": 1}]'),
-                             ask_web=lambda s: True, fetch=lambda s: "text")
+                             ask_web=lambda s: True, fetch=lambda s: "text", path=self.kp)
         self.assertEqual(r["source"], "words_model")
 
     def test_no_model(self):
-        self.assertEqual(thinker.research("torii", model=None)["checklist"], [])
+        self.assertEqual(thinker.research("torii", model=None, path=self.kp)["checklist"], [])
 
 
 class ChunkTest(unittest.TestCase):
@@ -337,3 +345,81 @@ class VisionTest(unittest.TestCase):
         self.assertIn("1girl, waving", v.got[1])
         self.assertFalse(r["use"])
         self.assertEqual(thinker.inspect(None, im, (0, 0, 5, 5), "x", "手")["use"], False)
+
+
+class GrowTest(unittest.TestCase):
+    """判らなければ調べて参考と見比べ、分かった事を覚え、イレギュラーは崩れにせず、追い付いた題材から任せる"""
+    def setUp(self):
+        from tempfile import TemporaryDirectory
+        self._d = TemporaryDirectory()
+        self.dir = Path(self._d.name)
+        self.kp = self.dir / "knowledge.json"
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def _vision(self, replies):
+        class V:
+            def __init__(self):
+                self.replies, self.calls = list(replies), []
+
+            def ready(self):
+                return True
+
+            def ask(self, images, text, **k):
+                self.calls.append((len(images), text))
+                return self.replies.pop(0)
+        return V()
+
+    def test_unknown_then_research_and_compare(self):
+        from PIL import Image
+        lib = self.dir / "library" / "bicycle"
+        lib.mkdir(parents=True)
+        Image.new("RGB", (32, 32), "white").save(lib / "bicycle-side.png")
+        u = '{"seen": [], "verdict": "unknown", "certainty": 0.1}'
+        w = '{"seen": ["three wheels"], "verdict": "wrong", "certainty": 0.9, "against": "request"}'
+        v = self._vision([u, u, w, w])
+        m = Reply('[{"name": "wheels", "kind": "count", "expect": 2}]')
+        im = Image.new("RGB", (100, 100), "white")
+        got = thinker.consult(v, im, (10, 10, 60, 60), "bicycle", "bicycle", "bicycle", model=m,
+                              library=self.dir / "library", path=self.kp)
+        self.assertEqual(got["steps"], ["読む", "調べる", "見比べる", "覚える"])
+        self.assertEqual(got["answer"]["verdict"], "wrong")
+        self.assertIn("wheels count 2", v.calls[-1][1])          # 調べた項目を添えて読み直す
+        self.assertGreater(v.calls[-1][0], v.calls[0][0])        # 参考の絵を並べて読み直す
+        k = thinker.remembered("bicycle", self.kp)
+        self.assertEqual(k["checklist"][0]["expect"], 2)
+        self.assertTrue(k["references"])
+        # 次からは覚えた項目を使い、調べ直さない
+        r = thinker.research("bicycle", model=Reply("[]"), path=self.kp)
+        self.assertEqual(r["source"], "knowledge")
+
+    def test_never_remembers_style(self):
+        data = {"cat": {"checklist": [], "words": "sunset", "style": "watercolor", "matches": {"n": 1, "same": 1}}}
+        thinker.save_knowledge(data, self.kp)
+        self.assertEqual(set(thinker.remembered("cat", self.kp)), {"checklist", "matches"})
+
+    def test_irregular_not_a_flaw(self):
+        from PIL import Image
+        w = '{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.9, "against": "none"}'
+        im = Image.new("RGB", (100, 100), "white")
+        got = thinker.consult(self._vision([w, w]), im, (10, 10, 60, 60), "monster, unusual hand", "手", "hand",
+                              model=None, path=self.kp)
+        self.assertEqual((got["answer"]["verdict"], got["irregular"]), ("ok", True))
+        got = thinker.consult(self._vision([w, w]), im, (10, 10, 60, 60), "1girl, waving", "手", "hand", model=None, path=self.kp)
+        self.assertEqual(got["answer"]["verdict"], "wrong")
+        w2 = '{"seen": ["no hat"], "verdict": "wrong", "certainty": 0.9, "against": "request"}'
+        got = thinker.consult(self._vision([w2, w2]), im, (10, 10, 60, 60), "unusual hat", "帽子", "hat", model=None, path=self.kp)
+        self.assertEqual(got["answer"]["verdict"], "wrong")   # 頼みとの食い違いは、変わった形の頼みでも崩れ
+
+    def test_hand_over_only_when_caught_up(self):
+        for _ in range(thinker.HAND_OVER_LEAST - 1):
+            thinker.record_match("hand", "wrong", True, self.kp)
+        self.assertFalse(thinker.trusted("hand", self.kp))
+        for _ in range(2):
+            thinker.record_match("hand", "unknown", True, self.kp)   # 判らないは外れとして数える（29/31 で届かない）
+        self.assertFalse(thinker.trusted("hand", self.kp))
+        for _ in range(40):
+            thinker.record_match("hand", "ok", False, self.kp)
+        self.assertTrue(thinker.trusted("hand", self.kp))
+        self.assertFalse(thinker.trusted("car", self.kp))

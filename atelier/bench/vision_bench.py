@@ -73,8 +73,13 @@ def run(out: Path):
         bad, box = defect(img, kind)
         img.save(out / f"{n:02d}-clean.png")
         bad.save(out / f"{n:02d}-broken.png")
-        broken = thinker.inspect(vision, bad, box, prompt, f"the {name} area (look for anything wrong)")
-        clean = thinker.inspect(vision, img, box, prompt, f"the {name} area (look for anything wrong)")
+        kp = out / "knowledge.json"   # 調べて覚えた事は台の中にだけ置く
+        item = f"the {name} area (look for anything wrong)"
+        subject = prompt.split(",")[0]
+        broken = thinker.consult(vision, bad, box, prompt, item, subject, model=None, path=kp)
+        clean = thinker.consult(vision, img, box, prompt, item, subject, model=None, path=kp)
+        for got, truth in ((broken, True), (clean, False)):   # 見分けの数（崩したかどうかと、思考の模型の判断の一致）
+            thinker.record_match(name, (got.get("answer") or {}).get("verdict", "unknown") if got.get("use") else "unknown", truth, kp)
         row = {"n": n, "subject": name, "defect": kind, "prompt": prompt, "box": box, "broken": broken, "clean": clean,
                "seconds": round(time.perf_counter() - t, 1)}
         rows.append(row)
@@ -87,6 +92,9 @@ def run(out: Path):
     said = sum(1 for r in rows if verdict(r, "broken") == "wrong" and r["broken"]["use"])
     dodged = sum(1 for r in rows if verdict(r, "broken") in ("unknown", "none"))
     false = sum(1 for r in rows if verdict(r, "clean") == "wrong" and r["clean"]["use"])
+    for name, _p, _k in SUBJECTS:
+        m = thinker.remembered(name, out / "knowledge.json").get("matches") or {}
+        print(f"MATCH {name} {m.get('same', 0)}/{m.get('n', 0)}", flush=True)
     print(f"SUMMARY 崩れを wrong と言えた {said}/{len(rows)}、判らない・答え無し {dodged}/{len(rows)}、"
           f"崩していない絵を wrong とした {false}/{len(rows)}", flush=True)
     return rows
