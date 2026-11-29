@@ -48,6 +48,10 @@ def judge_samples(out: Path, vision) -> dict:
     items = [(stem, it) for stem, its in sorted(labels.items()) for it in its if it["judge"] in ("ok", "broken")]
     step = max(1, len(items) // most)
     table = {"broken": {"wrong": 0, "ok": 0, "unknown": 0}, "ok": {"wrong": 0, "ok": 0, "unknown": 0}}
+    parts_table = {"broken": {"wrong": 0, "ok": 0, "unknown": 0}, "ok": {"wrong": 0, "ok": 0, "unknown": 0}}   # 部品ごとの検品（手の模型）
+    from atelier.bench.phase_bench import iou
+    from atelier.qc import hand_check
+    checked = {}
     rows = []
     for stem, it in items[::step][:most]:
         f = next((p for p in (FIXED_HANDS / f"{stem}.png", FIXED_HANDS / f"{stem}.jpg") if p.exists()), None)
@@ -57,12 +61,22 @@ def judge_samples(out: Path, vision) -> dict:
         t = time.perf_counter()
         got = look_mend.judge(vision, img, tuple(it["box"]), "a picture", "hand")
         table[it["judge"]][got["verdict"]] += 1
+        # 同じ手を、部品ごとの検品（手の模型）でも見る。枠が重なる手が崩れと言えば wrong、重なる手が無ければ unknown（見つけていない）
+        if stem not in checked:
+            try:
+                checked[stem] = hand_check.check(img)
+            except Exception as e:   # noqa: BLE001
+                checked[stem] = {"hands": [], "reason": f"{type(e).__name__}"}
+        hits = [x for x in checked[stem].get("hands", []) if iou(x["box"], it["box"]) >= 0.5]
+        part_verdict = "unknown" if not hits else ("wrong" if any(x.get("bad") for x in hits) else "ok")
+        parts_table[it["judge"]][part_verdict] += 1
         row = {"stem": stem, "box": it["box"], "judge": it["judge"], "verdict": got["verdict"], "answers": got["answers"],
-               "seconds": round(time.perf_counter() - t, 1)}
+               "parts_verdict": part_verdict, "seconds": round(time.perf_counter() - t, 1)}
         rows.append(row)
         print("JUDGE " + json.dumps(row, ensure_ascii=False), flush=True)
-    print("JUDGE_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)
-    (out / "judge.json").write_text(json.dumps({"table": table, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("JUDGE_TABLE " + json.dumps({"thinker": table, "parts": parts_table}, ensure_ascii=False), flush=True)
+    (out / "judge.json").write_text(json.dumps({"table": table, "parts": parts_table, "rows": rows}, ensure_ascii=False, indent=1),
+                                    encoding="utf-8")
     return table
 
 
