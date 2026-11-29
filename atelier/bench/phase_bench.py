@@ -248,6 +248,12 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                                                          max(0, min(b[2], item["box"][2]) - max(b[0], item["box"][0])) > 0 for b in seen):
                     table[ver]["missed"] += 1
         hands.RULES, hands.COLOR_RULE = "v2", "shade"
+        try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
+            kp = handcheck._keypoints(one)
+            print(f"KP s{seed} " + json.dumps({k: [round(float(v[0])), round(float(v[1]))] for k, v in kp.items()
+                                               if k in ("left_eye", "right_eye", "nose", "left_wrist", "right_wrist")}), flush=True)
+        except Exception as e:   # noqa: BLE001
+            print(f"KP s{seed} 例外 {type(e).__name__}: {e}", flush=True)
         try:   # 体の検品が読めるか、読めない訳は何か（precise-real の仕上げで「検品できませんでした」の原因を見る）
             from atelier.qc import sanity
             bd = sanity.check(one, prompt)
