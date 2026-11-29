@@ -4,7 +4,7 @@
 その模型の苦手な所（手、文字、背景など）が毎回崩れて残った。そこで工程を分ける。
   1. 構図: 頼みの部品（人物・背景・持ち物・作風・文字）に一番合う模型で描く
   2. 直し: 検品で落ちた部位（手・顔・足）を、その部位が得意な模型で囲みの中だけ直す。囲みの外は 1 画素も変えない
-  3. 描き直し: 直しても落ちたら、構図を次に合う別の模型で描き直す（Studio.REDRAW_TRIES 回まで）
+  3. 描き直し: 直しても落ちたら、構図を次に合う別の模型で描き直す（回数では切らず、崩れが減らない描き直しが続いたら止める。atelier/ai/stall.py）
   4. 仕上げ: atelier/ai/finishers.py があれば、その available() の物で仕上げる。無ければ飛ばす
 どの工程をどの模型で描いたか、なぜ選んだかは、絵の .json の omakase と進捗の表示に残す。
 検品できなかった絵は、崩れが無いのではなく見ていないだけなので、通ったことにしない。
@@ -296,8 +296,10 @@ class Omakase:
         # 囲みの外は 1 画素も変えない（模型の直しが外へ漏れても、元の絵を戻す）
         return Image.composite(out.convert(image.mode), image, mask), m
 
-    def run(self, text: str, seed: int, say, size=None, tries: int = 12, rounds: int = 6):
+    def run(self, text: str, seed: int, say, size=None, tries: int | None = None, rounds: int | None = None):
         """描く → 検品 → 落ちた部位を別の模型で直す → 検品、を通るまで回す。通らなければ構図を別の模型で描き直す。
+        tries と rounds が None なら回数では切らず、崩れが減らない回が続いたら止める（atelier/ai/stall.py）。
+        数を渡したときだけ、その回数で切る（試験で回る回数を決めるため）
         返すのは (絵, 頼みの言葉, 残った崩れ, 検品できたか, 種, 構図の模型)"""
         self.plan = plan(text, self.have, seed)
         if self.adjust is not None:   # お気に入り・選んだ模型で、役目ごとの模型を置き換える（atelier/models/favorites.py）
@@ -307,11 +309,15 @@ class Omakase:
         say(("段取り: " if self.adjust is not None else "おまかせの段取り: ") + self.plan.summary())
         compose = self.plan.compose or [(None, "取得済みの模型が無いので今の模型")]
         best = None
-        for k in range(tries):
+        from atelier.ai.stall import Stall
+        watch = Stall()
+        k = -1
+        while tries is None or k + 1 < tries:
+            k += 1
             m, why = compose[k % len(compose)]   # 落ちたら次に合う模型で構図から描き直す。一周したら種を変えて最初から
             s_k = seed + 1000 * k
             if k:
-                say(f"検品を通らなかったので、構図を描き直しています（{k + 1}/{tries} 回目）")
+                say(f"検品を通らなかったので、構図を描き直しています（{k + 1}" + (f"/{tries}" if tries else "") + " 回目）")
             # 模型は 1 つの模型で描くときだけ、描く直前に読む。2 段は別の処理で模型を読むので、先に読むと数 GB を無駄に置いたまま
             # 2 段の模型も読むことになり、メモリが足りずに落ちた・遅くなった
             painter = self.studio.painter
@@ -349,7 +355,11 @@ class Omakase:
             res = self.check(image, prompt)
             for note in res.get("notes", []) if k == 0 else []:
                 say(note)
-            for r in range(rounds):
+            fixing = Stall()
+            fixing.step(len(res["bad"]))
+            r = -1
+            while rounds is None or r + 1 < rounds:
+                r += 1
                 if not res["bad"] or not res.get("regions") or getattr(painter, "stop", False):
                     break
                 by_kind = {}
@@ -365,6 +375,8 @@ class Omakase:
                     say("直しで崩れが増えたので、前の絵に戻します")
                     break
                 image, res = tried, again
+                if rounds is None and not fixing.step(len(res["bad"])):
+                    break   # 直しても崩れが減らない回が続いた。手を替え尽くしたので、構図の描き直しへ進む
             # 検品に合格した画像への顔・手・足の自動再描画は行わない。
             # detail_regions は「検出された部位」であり「描き直しが必要な欠陥」ではない。
             # 元画像より良くなる保証がないため、部分描画は利用者が明示的に依頼した場合に限る。
@@ -375,6 +387,9 @@ class Omakase:
             if best is None or flaws < len(best[2]) + (0 if best[3] else 1):
                 best = (image, prompt, list(res["bad"]), res["readable"], s_k, m)
             if (not res["bad"] and res["readable"]) or getattr(painter, "stop", False):
+                break
+            if tries is None and not watch.step(flaws):
+                say(f"{watch.patience} 回続けて描き直しても崩れが減らなかったので、描き直しを止めます")
                 break
         image, prompt, left, readable, s_k, m = best
         if not left and readable:
@@ -492,7 +507,8 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
     if two is not None:
         o.two = two
         o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say)
-    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size, tries=studio.REDRAW_TRIES, rounds=studio.FIX_ROUNDS)
+    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size, tries=getattr(studio, "REDRAW_TRIES", None),
+                                                   rounds=getattr(studio, "FIX_ROUNDS", None))
     if left:
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:

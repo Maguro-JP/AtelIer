@@ -53,7 +53,17 @@ TABLE: list[tuple[tuple, tuple, Composition]] = [
                  "seen from a high angle looking down")),
 ]
 
-MAX_INTENTS = 2   # 意図が 3 つ以上あっても、構図の言葉がぶつかり合わないよう先の 2 つまで
+# 意図の数では切らない（書かれた意図を黙って捨てない）。見る向きが逆になる構図の組だけを、先に書かれた方に合わせる。
+# 前は先の 2 つまでに切っていたので、3 つ目の意図は書いても絵に届かなかった
+OPPOSED = (({"from below"}, {"from above", "high angle"}),
+           ({"dutch angle"}, {"straight-on", "horizontal composition", "symmetrical composition"}),
+           ({"close-up", "tight framing"}, {"wide shot"}))
+
+
+def _clash(a, b) -> bool:
+    """2 つの構図の言葉が、見る向き・寄り引きで逆になるか"""
+    ta, tb = set(a.tags), set(b.tags)
+    return any((ta & x and tb & y) or (ta & y and tb & x) for x, y in OPPOSED)
 
 
 def _find(text: str, ja: tuple, en: tuple) -> int:
@@ -84,10 +94,10 @@ def pick(text: str) -> list[tuple[str, Composition]]:
     hits.sort(key=lambda h: h[0])
     out, seen = [], set()
     for _, word, comp in hits:
-        if comp.name not in seen:
+        if comp.name not in seen and not any(_clash(comp, c) for _w, c in out):
             seen.add(comp.name)
             out.append((word, comp))
-    return out[:MAX_INTENTS]
+    return out
 
 
 def add(text: str, prompt: str, tags: bool = True) -> tuple[str, str]:
