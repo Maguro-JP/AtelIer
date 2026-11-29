@@ -1,0 +1,70 @@
+# 画像を読む形（Qwen3.5 の mmproj）が Actions の CPU で動くかを確かめる。llama.cpp の llama-mtmd-cli を組み、
+# 言葉の模型の gguf と mmproj を共有の置き場の決まり（LLM_HOME/gguf）で取り、決まった絵（青空・赤い丸・緑の地面）を読ませる。
+# 読めたか（青・赤・丸が答えに出るか）と、読み込みと答えの秒をログに出す
+name: vlm-check
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/FEAT-thinker-bench-**"]
+    paths:
+      - ".github/workflows/vlm-check.yml"
+permissions:
+  contents: read
+jobs:
+  vlm-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LLM_HOME: ${{ runner.temp }}/llm
+      THINK_REPO: unsloth/Qwen3.5-4B-GGUF
+      THINK_FILE: Qwen3.5-4B-Q4_K_M.gguf
+      MMPROJ_FILE: mmproj-F16.gguf
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: llama.cpp を組む
+        run: |
+          git clone --depth 1 https://github.com/ggml-org/llama.cpp
+          cd llama.cpp && git log -1 --format='LLAMA_CPP %h %cs'
+          cmake -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >/dev/null
+          cmake --build build -j"$(nproc)" --target llama-mtmd-cli >/dev/null
+          ls -la build/bin/llama-mtmd-cli
+      - name: 模型と mmproj を取る
+        run: |
+          pip install -q huggingface_hub pillow
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download, model_info
+          repo = os.environ["THINK_REPO"]
+          info = model_info(repo)
+          lic = info.card_data.get("license") if info.card_data else None
+          print("LICENSE", repo, lic, flush=True)
+          if lic not in ("apache-2.0", "mit"):
+              raise SystemExit(f"ライセンスを確かめられないので使いません: {lic}")
+          d = os.path.join(os.environ["LLM_HOME"], "gguf")
+          os.makedirs(d, exist_ok=True)
+          for f in (os.environ["THINK_FILE"], os.environ["MMPROJ_FILE"]):
+              print("GGUF", hf_hub_download(repo, f, local_dir=d), flush=True)
+          from PIL import Image, ImageDraw
+          im = Image.new("RGB", (512, 512), (90, 150, 235))
+          dr = ImageDraw.Draw(im)
+          dr.rectangle([0, 380, 512, 512], fill=(60, 160, 70))
+          dr.ellipse([180, 150, 330, 300], fill=(220, 30, 30))
+          im.save("probe.png")
+          PY
+      - name: 絵を読ませる
+        run: |
+          d="$LLM_HOME/gguf"
+          start=$(date +%s)
+          ./llama.cpp/build/bin/llama-mtmd-cli -m "$d/$THINK_FILE" --mmproj "$d/$MMPROJ_FILE" --image probe.png -n 80 --temp 0 \
+            -p "Describe the colors and shapes in this image in one sentence." 2>mtmd.err | tee reply.txt
+          echo "SECONDS $(( $(date +%s) - start ))"
+          tail -5 mtmd.err
+          python - <<'PY'
+          t = open("reply.txt").read().lower()
+          hits = {w: (w in t) for w in ("blue", "red", "circle", "green")}
+          print("VLM", hits, flush=True)
+          if sum(hits.values()) < 2:
+              raise SystemExit("絵を読めていない")
+          PY
