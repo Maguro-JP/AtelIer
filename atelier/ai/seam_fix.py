@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 EDGE = 22.0        # 線とみなす明るさの勾配（0〜255 の段差の半分）
 COLOR_OK = 4.0     # 境目の色の差の許し（元の絵にもともとある段差を引いたあとの平均、0〜255）
@@ -48,8 +48,9 @@ def _blur(a: np.ndarray, r: float) -> np.ndarray:
             pad = [(0, 0)] * out.ndim
             pad[axis] = (k + 1, k)
             c = np.cumsum(np.pad(out, pad, mode="edge"), axis=axis, dtype=np.float64)
-            hi = np.take(c, np.arange(2 * k + 1, c.shape[axis]), axis=axis)
-            lo = np.take(c, np.arange(0, c.shape[axis] - 2 * k - 1), axis=axis)
+            n = c.shape[axis]
+            hi = c[(slice(None),) * axis + (slice(2 * k + 1, n),)]   # 切り出し（np.take の写しを作らない。値は同じ）
+            lo = c[(slice(None),) * axis + (slice(0, n - 2 * k - 1),)]
             out = ((hi - lo) / (2 * k + 1)).astype(np.float32)
     return out
 
@@ -57,13 +58,15 @@ def _blur(a: np.ndarray, r: float) -> np.ndarray:
 def _dilate(m: np.ndarray, r: int) -> np.ndarray:
     if r <= 0:
         return m.copy()
-    return np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(2 * r + 1))) > 127
+    from atelier.ai.morphology import max_filter   # MaxFilter と画素まで同じで、r が大きくても速い
+    return max_filter(np.asarray(m, dtype=bool), 2 * r + 1)
 
 
 def _erode(m: np.ndarray, r: int) -> np.ndarray:
     if r <= 0:
         return m.copy()
-    return np.asarray(Image.fromarray((m * 255).astype(np.uint8)).filter(ImageFilter.MinFilter(2 * r + 1))) > 127
+    from atelier.ai.morphology import min_filter
+    return min_filter(np.asarray(m, dtype=bool), 2 * r + 1)
 
 
 def depth(m: np.ndarray, limit: int) -> np.ndarray:
@@ -149,7 +152,23 @@ def _ssim(x: np.ndarray, y: np.ndarray, where: np.ndarray) -> float:
     return float(s[where].mean()) if where.any() else 1.0
 
 
+MEASURE_MARGIN = 32   # measure が見る帯（囲みの縁から 5 画素）に、ぼかしの届く幅（3 回の箱で 9 画素）が届かない余白
+
+
 def measure(before, after, mask) -> dict:
+    """囲みの外接の四角に MEASURE_MARGIN を足した所だけを切り出して測る（_measure と同じ数字）。
+    measure は囲みの縁の帯しか見ないのに、絵全体をぼかしていて 1 回 2.2 秒かかった（settle は 4 回呼ぶ）"""
+    mk = mask.convert("L")
+    box = mk.point(lambda v: 255 if v > 127 else 0).getbbox()
+    if box is None:
+        return dict(color=0.0, shift=0.0, ssim=1.0, ok=True)
+    w, h = mk.size
+    x0, y0, x1, y1 = box
+    crop = (max(0, x0 - MEASURE_MARGIN), max(0, y0 - MEASURE_MARGIN), min(w, x1 + MEASURE_MARGIN), min(h, y1 + MEASURE_MARGIN))
+    return _measure(before.crop(crop), after.crop(crop), mk.crop(crop))
+
+
+def _measure(before, after, mask) -> dict:
     """境目のずれを数字で返す。color: 境目をまたぐ色の段差が元の絵より増えた量（0〜255 の平均）、
     shift: 元の絵で境目を横切っていた線が、直した絵でどれだけずれたか（画素の平均、4 で頭打ち）、
     ssim: 境目の帯（内と外に 4 画素）の SSIM。ok はどれも許しの中か"""

@@ -32,20 +32,16 @@ def cutout(img: Image.Image, tol: int = 24) -> Image.Image:
 
 def _depth(mask: Image.Image) -> list[list[float]]:
     """縁からの近さで厚みを決める（縁で 0、内へ行くほど厚い）。削りを繰り返して距離を数える"""
+    import numpy as np
     w, h = mask.size
-    dist = [[0] * w for _ in range(h)]
+    dist = np.zeros((h, w), dtype=np.int64)
     cur, step = mask, 0
     while cur.getextrema()[1] and step < max(w, h):
         step += 1
-        px = cur.load()
-        for y in range(h):
-            row = dist[y]
-            for x in range(w):
-                if px[x, y]:
-                    row[x] = step
+        dist[np.asarray(cur) != 0] = step   # 画素ごとの Python のループをやめた（256x374 で 0.2 秒かかった）
         cur = cur.filter(ImageFilter.MinFilter(3))
     top = max(1, step)
-    return [[(d / top) ** 0.5 for d in row] for row in dist]   # 平方根で丸みを付ける
+    return [[(d / top) ** 0.5 for d in row] for row in dist.tolist()]   # 平方根で丸みを付ける
 
 
 def build(src: str | Path, out_dir: str | Path | None = None, grid: int = GRID) -> Path:
