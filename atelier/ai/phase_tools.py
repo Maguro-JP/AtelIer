@@ -447,6 +447,45 @@ def strip_own_lines(color, line):
     return erase_fill(color, Image.fromarray((keep * 255).astype("uint8")))
 
 
+def restore_lost_lines(color, line):
+    """色の絵が埋めた線画の線だけを、塗りの上に戻した絵を返す（乗算）。
+
+    線が残っている所（近くに暗い画素がある所）は色の絵のまま触らない。全部の線を乗せ直すと、
+    色の絵の線と合わさって太り、顔と輪郭を潰した。戻すのは埋もれた線の画素と、そのすぐ外の 1 画素"""
+    import numpy as np
+    from PIL import Image
+    ln = line.convert("RGB").resize(color.size)
+    core = luminance(ln) < 128
+    core = np.asarray(core)
+    present = _dilate(np.asarray(luminance(color)) < 100, 1)
+    lost = _dilate(core & ~present, 1)
+    if not lost.any():
+        return color
+    c = _np(color.convert("RGB")).astype(np.float32)
+    lf = _np(ln).astype(np.float32) / 255.0
+    out = np.where(lost[..., None], c * lf, c)
+    return Image.fromarray(np.clip(out, 0, 255).astype("uint8"))
+
+
+def keep_clean(img, out, face=None):
+    """描き重ね（ディテール・仕上げ）の結果から、前の工程の綺麗な所（線と顔）を守った絵を返す。
+
+    描き重ね（img2img）は絵全体を描き直すので、線を太らせ・ぼかし、顔を描き替えて、
+    絵を汚した（利用者の指摘: 仕上げとディテールで絵を汚して壊している）。線（暗い画素と
+    そのすぐ外の 1 画素）と顔の枠（face: x0, y0, x1, y1）の中は元の絵のままにし、
+    質感は線と顔の外にだけ足す"""
+    import numpy as np
+    from PIL import Image
+    if out is None or out.size != img.size:
+        return out
+    a, b = _np(img.convert("RGB")), _np(out.convert("RGB"))
+    keep = _dilate(np.asarray(luminance(img)) < 80, 1)
+    if face:
+        x0, y0, x1, y1 = (int(max(0, c)) for c in face)
+        keep[y0:y1, x0:x1] = True
+    return Image.fromarray(np.where(keep[..., None], a, b).astype("uint8"))
+
+
 def over_lines(color, line):
     """色のレイヤーの上に、線のレイヤーを乗せて合成する（乗算）。
 

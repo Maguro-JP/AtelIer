@@ -1009,13 +1009,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line = pt.whiten_paper(st["layers"].get("清書") or img)
         numbers = {}
         if over_base and color.size == line.size:
-            # 土台から描き重ねた色の絵をそのまま使う（線は色の絵が持つ）。清書の線を乗せ直すと、
-            # 上と同じく粒と太線が焼き付く。線が埋もれたかの数字だけ記録に残す
-            numbers.update({"line_lost": round(pt.line_loss(line, color), 3)})
+            # 色の絵が線画の線を埋めた所だけ、線画の線を塗りの上に戻す。前は色の絵の線をそのまま使い、
+            # 線画の線のうち暗いまま残ったのは 42%（検証 run46155 の下塗り）で、線画が崩れた。
+            # 色の絵の線を全部消して清書の線を乗せ直すと、線の周りの色まで埋めて顔と輪郭を潰した（検証 46127844791）ので、
+            # 線が残っている所は色の絵のまま触らない
+            numbers.update({"line_lost_color": round(pt.line_loss(line, color), 3)})
+            out = pt.restore_lost_lines(color, line) if pt.line_like(line) else color
+            numbers.update({"line_lost": round(pt.line_loss(line, out), 3)})
             st["layers"]["下塗り"] = color
             for lname, limg in st["layers"].items():
                 limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
-            return {"image": color, "words": words, "numbers": {"layers": list(st["layers"]), **numbers}}
+            return {"image": out, "words": words, "numbers": {"layers": list(st["layers"]), **numbers}}
         if pt.line_like(line):
             # 色の絵が自分で描いた線は消してから乗せる。乗算の合成は色の暗さを消せず、
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
@@ -1075,7 +1079,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 工程に入ったときの絵と比べて、増えた斑点の合計でも見る
             if pt.new_specks(entry, out) > SPECKS_MOST or pt.new_bumps(entry, out) > SPECKS_MOST:
                 return None   # 工程の中で斑点が積み重なっている。採用しない
-        return out
+        # 見張りを通った描き重ねでも、前の工程の綺麗な所（線と顔）は元の絵のまま。質感は線と顔の外にだけ足す。
+        # 見張りは描き重ねそのもので測る（守ったあとの絵で測ると、潰れた影を見逃す）
+        return pt.keep_clean(img, out, pt.face_box(st.get("points") or {}))
 
     TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
 
