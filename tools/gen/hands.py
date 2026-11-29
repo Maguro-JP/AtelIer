@@ -100,7 +100,7 @@ def length(lm, ids):
 SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
 LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
 HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
-RULES = "v3"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）
+RULES = "v4"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）
 COLOR_RULE = "shade"   # 手の色の比べ方。"shade" は明るさの違いを許して色合いで比べる。"rgb" は前の比べ方（RGB の差の和 < 90）
 
 
@@ -158,7 +158,7 @@ def measure(img, rule=None):
     # 閉じた手で長さの比を比べない直しは入れない。指の分かれていない塊の手も、曲げた指 4 本と読まれて閉じた手に
     # なり、親指の比の崩れが消えて見逃した（run 46204453024 の種 2 の手 2）
     closed = False
-    for k, (lo, hi) in (NORMS_V3 if RULES == "v3" else NORMS).items():
+    for k, (lo, hi) in (NORMS_V3 if RULES in ("v3", "v4") else NORMS).items():
         vals = m[k].items() if isinstance(m[k], dict) else [(k, m[k])]
         if k in bent:
             continue
@@ -170,6 +170,13 @@ def measure(img, rule=None):
                 continue
             if not lo <= v <= hi:
                 bad.append(f"{name}{'の手の色' if k == 'cover' else ''} {v}（{lo}〜{hi}）")
+    # v4: 手の色は、指 2 本以上が外れたときだけ崩れとする。1 本だけ外れるのは、袖・持った物・影が 1 本の指に掛かったときが
+    # 多く、崩れていない手を崩れと読んでいた（固定の見本の決める用で、1 本だけ外れた手は崩れていない手 7・崩れた手 2。
+    # 崩れた手 2 はどちらもほかの項目でも捕まる）
+    if RULES == "v4":
+        color = [b for b in bad if "の手の色 " in b]
+        if len(color) == 1:
+            bad.remove(color[0])
     # 指の数。模型の点はいつも 5 本に置くので、点の数では数えられない（6 本指の絵でも 5 本と読む）。
     # 指の付け根から先を横に切り、付け根から先まで続く手の色の筋を数える（count_fingers）。数えられなければ何も言わない
     n = m["fingers"]
@@ -304,7 +311,10 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
         out.update(reason="指がくっついている（指 2 本分の幅の塊）", fused=True, width=round(ws[1], 1))
         return out
     # 5 本の線のうち 4 本で同じ数が出たときだけ数える。3 本で通すと、崩れて読めない手（腕が絡んだ絵）を 3 本、5 本と言い切った
-    if agree < 4:
+    # v4: 正しい数（親指の外に 4 本）で 5 本の線のうち 3 本がそろったときは、4 本と数える。崩れていない手でも、指先の細い所や
+    # 袖に掛かる所で線が 1〜2 本外れ、「数が揺れる」と崩れにしていた（固定の見本の決める用で、崩れていない手 7・崩れた手 0）。
+    # 3 本・5 本で 3 本の線がそろったときは、前と同じく言い切らない（崩れた手を 3 本・5 本と言い切った）
+    if agree < 4 and not (RULES == "v4" and n == 4 and agree >= 3):
         out["reason"] = f"切った線ごとに数が揺れる（{n} 本と同じ線が {agree} 本）"
         return out
     if any(w > 2.0 * width for r in rows for _, w in r):
