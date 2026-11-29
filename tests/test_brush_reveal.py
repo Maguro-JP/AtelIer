@@ -35,7 +35,7 @@ class BrushRevealTest(unittest.TestCase):
         plan = br.Plan(before, line_art())
         plan.fill()
         # 線画の段が終わる時刻 × 移り全体の秒が、線をなぞるのに足る長さであること
-        l0, l1 = plan.stage["line"]
+        l0, l1 = plan.stage["outline"]
         line_seconds = (l1 - l0) * plan.seconds
         self.assertGreaterEqual(line_seconds, 4.0)
 
@@ -48,7 +48,7 @@ class BrushRevealTest(unittest.TestCase):
         plan.fill()
         total_line = int(plan.line.sum())
         self.assertGreater(total_line, 100)
-        mid = plan.frame(sum(plan.stage["line"]) / 2)
+        mid = plan.frame(sum(plan.stage["outline"]) / 2)
         shown = (np.asarray(mid.convert("L")) < 128).sum()
         self.assertGreater(shown, 0)
         self.assertLess(shown, total_line)
@@ -59,7 +59,7 @@ class BrushRevealTest(unittest.TestCase):
         before = Image.new("RGB", (192, 192), "white")
         plan = br.Plan(before, line_art())
         plan.fill()
-        tip = plan.tip(sum(plan.stage["line"]) / 2)
+        tip = plan.tip(sum(plan.stage["outline"]) / 2)
         self.assertIsNotNone(tip)
         x, y, r = tip
         self.assertGreater(r, 2.0)   # 画面で見える大きさ
@@ -74,14 +74,17 @@ class BrushRevealTest(unittest.TestCase):
         d.rectangle((40, 40, 80, 80), fill=(220, 60, 60))
         d.rectangle((110, 110, 150, 150), fill=(60, 120, 220))
         plan = br.Plan(before, after)
-        self.assertLess(plan.stage["fill"][1], plan.stage["line"][0] + 1e-6)
-        f0, f1 = plan.stage["fill"]
-        t = f0 + (f1 - f0) * 0.25   # 塗りの途中は、1 つ目の面の一部だけが出ている
+        # 人の描き方の順: 形（長い線）→ 大きな面。面は 1 つずつ塗る
+        self.assertLessEqual(plan.stage["outline"][1], plan.stage["fill"][0] + 1e-6)
+        fills = [s_ for s_ in plan.strokes if s_[2] == "fill"]
+        t = fills[0][1]   # 1 つ目の面を塗り終えた時刻には、2 つ目の面はまだ出ていない
         a = np.asarray(plan.frame(t).convert("RGB"), np.int16)
         red = (np.abs(a - (220, 60, 60)).max(axis=2) < 30).sum()
         blue = (np.abs(a - (60, 120, 220)).max(axis=2) < 30).sum()
-        self.assertTrue(red == 0 or blue == 0, (red, blue))
-        self.assertGreater(red + blue, 0)
+        # 線と接する縁の数画素は線と一緒に出るので、もう一方の面は面積の 1 割未満であること
+        area = 41 * 41
+        self.assertTrue(min(red, blue) < 0.1 * area, (red, blue))
+        self.assertGreater(max(red, blue), 0.5 * area)
 
     def test_specks_are_not_traced_as_lines(self):
         """小さな点々は線としてなぞらない。筆で 1 点ずつ描くと、筆と関係ない所に
@@ -132,7 +135,7 @@ class BrushRevealTest(unittest.TestCase):
         d.line((66, 60, 126, 60), fill="black", width=3)   # 横（真ん中で交わる）
         plan = br.Plan(Image.new("RGB", (192, 192), "white"), im)
         ends = [plan.t[90, 96], plan.t[60, 66], plan.t[60, 126]]   # 3 つの腕の先
-        l0, l1 = plan.stage["line"]
+        l0, l1 = plan.stage["outline"]
         self.assertGreater(max(ends) - min(ends), (l1 - l0) * 0.25,
                            f"腕の先がほぼ同時に描かれている: {ends}")
 
