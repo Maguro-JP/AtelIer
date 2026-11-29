@@ -168,6 +168,13 @@ def _spiral(ys, xs, r, cur):
     return pos, max(acc, 1.0), tips
 
 
+def _ease(u):
+    """ストロークの中の進み（0〜1）を時刻へ写す。入りと抜きはゆっくり、真ん中は速い（人の筆の緩急）。
+    単調に増えるので、筆先が通る順は変わらない"""
+    u = np.clip(u, 0.0, 1.0)
+    return u - 0.5 * np.sin(2 * np.pi * u) / (2 * np.pi)
+
+
 class Plan:
     """前の絵から次の絵への筆の運び。frame(t) で途中の絵、tip(t) で筆先の位置を返す。
     strokes は 1 本ずつのストロークの表で、時刻の重なりは無い（筆は 1 本）"""
@@ -316,6 +323,23 @@ class Plan:
         rest = self.diff & ~self.erase & ~self.line
         taken = np.zeros((h, w), bool)
         lab, n = ndimage.label(self.line, ndimage.generate_binary_structure(2, 2))
+        major_px = max(40.0, 0.12 * float(np.sqrt(w * h)))
+        if n:
+            # 長い線のうち、外形の内側にある線（顔の目・口、服の中の線など）は外形の線とつながっていても切り離し、
+            # 細部として後に回す。つながったまま 1 本にすると、顔の線が外形と一緒に最初に出た
+            sizes0 = np.bincount(lab.ravel())
+            nxt = n + 1
+            for i in np.nonzero(sizes0[1:] >= major_px)[0] + 1:
+                comp = lab == i
+                filled = ndimage.binary_fill_holes(ndimage.binary_dilation(comp, iterations=2))
+                outer = comp & ndimage.binary_dilation(~filled, iterations=4)
+                inner = comp & ~outer
+                if outer.sum() < major_px or not inner.any():
+                    continue
+                il, k = ndimage.label(inner, ndimage.generate_binary_structure(2, 2))
+                lab[inner] = il[inner] + nxt - 1
+                nxt += k
+            n = nxt - 1
         comps, nlab = [], None
         if n:
             from scipy.ndimage import distance_transform_edt
@@ -324,13 +348,16 @@ class Plan:
             taken = taken | near
             ny, nx = np.nonzero(near)
             nlab = lab[iy[ny, nx], ix[ny, nx]]
-            for i, (ys, xs) in enumerate(ndimage.find_objects(lab)):
+            for i, sl_ in enumerate(ndimage.find_objects(lab, max_label=n)):
+                if sl_ is None:
+                    comps.append((np.zeros(0, int), np.zeros(0, int)))
+                    continue
+                ys, xs = sl_
                 yy, xx = np.nonzero(lab[ys, xs] == i + 1)
                 comps.append((yy + ys.start, xx + xs.start))
         # 線の長さ（画素の数）で、形を取る線（輪郭・主役の外形）と細部の線（目・指・模様・髪の毛筋）に分ける
-        major_px = max(40.0, 0.12 * float(np.sqrt(w * h)))
         majors = [i for i, c_ in enumerate(comps) if len(c_[0]) >= major_px]
-        minors = [i for i, c_ in enumerate(comps) if len(c_[0]) < major_px]
+        minors = [i for i, c_ in enumerate(comps) if 0 < len(c_[0]) < major_px]
 
         def trace(ids):
             """線をつながった 1 本のストロークとしてなぞる。順は、長い線から始め、あとは今の位置から近い線"""
@@ -419,6 +446,39 @@ class Plan:
             run_zig("fill", clumps(small, sr * 2), lambda n_: sr)
         stages.append(("detail", t0, len(segs)))
 
+        # 筆で描かない小さな差は、一番近いストロークの画素の仲間にする（そのストロークの筆が通ったときに一緒に入れ替える）
+        segmap = np.full((h, w), -1, np.int32)
+        for si, sg in enumerate(segs):
+            segmap[sg[1], sg[2]] = si
+        left = self.diff_all & (segmap < 0)
+        if left.any():
+            if segs:
+                from scipy.ndimage import distance_transform_edt
+                _, (jy, jx) = distance_transform_edt(segmap < 0, return_indices=True)
+                ly_, lx_ = np.nonzero(left)
+                own = segmap[jy[ly_, lx_], jx[ly_, lx_]]
+                for si in np.unique(own):
+                    k_, ys_, xs_, pos_, L_, tps_, r_ = segs[si]
+                    sel_ = own == si
+                    segs[si] = (k_, np.concatenate([ys_, ly_[sel_]]), np.concatenate([xs_, lx_[sel_]]),
+                                np.concatenate([pos_, np.zeros(int(sel_.sum()))]), L_, tps_, r_)
+            else:
+                run_zig("fill", clumps(left, sr * 2), lambda n_: sr)
+        # 画素の出る時刻は、筆先の通り道で一番近い点を筆先が通る時刻にする。升や帯ごとにまとめて出すと、
+        # 筆先から離れた所が先に出て、点や升を順に埋めるプリンターの動きに見えた。
+        # 筆の太さは、ストロークの画素が全部その丸に入る大きさにする（筆の丸の外に 1 画素も出さない）
+        from scipy.spatial import cKDTree
+        for si, (k_, ys_, xs_, pos_, L_, tps_, r_) in enumerate(segs):
+            if not len(ys_) or not tps_:
+                continue
+            tp = np.array(tps_, np.float64)
+            n_ = max(2, int(np.ceil(max(L_, 1.0))) + 1)
+            dp = np.linspace(tp[0, 0], tp[-1, 0], n_) if tp[-1, 0] > tp[0, 0] else np.array([tp[0, 0]])
+            dy_ = np.interp(dp, tp[:, 0], tp[:, 1]) if len(dp) > 1 else tp[:1, 1]
+            dx_ = np.interp(dp, tp[:, 0], tp[:, 2]) if len(dp) > 1 else tp[:1, 2]
+            dist_, idx_ = cKDTree(np.stack([dy_, dx_], 1)).query(np.stack([ys_, xs_], 1).astype(np.float64))
+            r_eff = max(float(r_) if r_ is not None else 0.0, float(np.max(dist_)) + 0.75)
+            segs[si] = (k_, ys_, xs_, dp[idx_], L_, tps_, r_eff if (r_ is not None or k_ != "line") else -r_eff)
         # 時刻を割り当てる。ストロークは 1 本ずつ、間は描かずに移る
         speed = {"erase": ERASE_PX_PER_SEC, "fill": FILL_PX_PER_SEC, "line": LINE_PX_PER_SEC}
         sk = max(0.25, self._k)
@@ -454,20 +514,11 @@ class Plan:
         self.strokes = []
         for (kind, ys, xs, pos, L, tps, r), (c0, c1) in zip(segs, spans):
             a0, a1 = c0 / natural, c1 / natural
-            t[ys, xs] = (a0 + (a1 - a0) * pos / L).astype(np.float32)
+            t[ys, xs] = (a0 + (a1 - a0) * _ease(np.clip(pos / L, 0.0, 1.0))).astype(np.float32)
             for pp, yy, xx in tps:
-                tips.append((a0 + (a1 - a0) * min(1.0, pp / L), xx, yy))
+                tips.append((a0 + (a1 - a0) * float(_ease(min(1.0, pp / L))), xx, yy))
                 meta.append((r, kind))
             self.strokes.append((a0, a1, kind))
-        left = self.diff_all & ~np.isfinite(t)
-        if left.any():
-            done = np.isfinite(t)
-            if done.any():   # 小さな差は、一番近い筆の通った画素と同じ時刻に入れ替える
-                from scipy.ndimage import distance_transform_edt
-                _, (jy, jx) = distance_transform_edt(~done, return_indices=True)
-                t[left] = t[jy[left], jx[left]]
-            else:
-                t[left] = 0.0
         o = sorted(range(len(tips)), key=lambda i: tips[i][0])
         self.tips = [tips[i] for i in o]
         self._meta = [meta[i] for i in o]
@@ -512,7 +563,12 @@ class Plan:
         else:
             x, y = x0, y0
         r, kind = self._meta[i]
-        if r is None:
+        if r is not None and r < 0:   # 線の筆: 線の太さに合わせるが、ストロークの画素が全部入る大きさは下回らない
+            need = -r
+            wx = min(self.size[0] - 1, max(0, int(x)))
+            wy = min(self.size[1] - 1, max(0, int(y)))
+            r = max(need, min(12.0, max(3.0, float(self._line_width[wy, wx]) / 2.0)))
+        elif r is None:
             wx = min(self.size[0] - 1, max(0, int(x)))
             wy = min(self.size[1] - 1, max(0, int(y)))
             r = min(12.0, max(3.0, float(self._line_width[wy, wx]) / 2.0))
@@ -679,7 +735,10 @@ class Player:
                 plan = Plan(before, after)
             except Exception:   # 見せ方の失敗で絵を出さないことはしない。最後の絵をそのまま出す
                 plan = None
-            self.queue.append((tok, plan))   # 線画の段ができたら再生を始め、塗りは裏で続けて計算する
+            # 前の移りの計算が遅れて後から届くと、入れ物（1 つだけ持つ）が新しい物を押し出して、
+            # 新しい移りが始まらなかった。今の移りの物だけを入れる
+            if tok == self.token:
+                self.queue.append((tok, plan))
             if plan is not None:
                 try:
                     plan.fill()

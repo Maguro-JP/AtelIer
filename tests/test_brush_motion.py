@@ -161,6 +161,47 @@ class BrushMotionTest(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
 
 
+def outside_band(p, n_sub=12):
+    """全部のコマで、出た画素のうち、そのコマの間の筆先の通り道（筆の丸の帯）の外にある画素の数を数える。
+    筆先が通る前の所が 1 画素でも出たら、点や升を順に埋めるプリンターの動きになる"""
+    n = max(2, int(p.seconds / TICK))
+    prev = p.t <= 0
+    bad = total = 0
+    hh, ww = p.t.shape
+    yy, xx = np.mgrid[0:hh, 0:ww]
+    for i in range(1, n + 1):
+        t = i / n
+        cur = p.t <= t
+        new = cur & ~prev
+        prev = cur
+        if not new.any():
+            continue
+        ys, xs = np.nonzero(new)
+        best = np.full(len(ys), np.inf)
+        # そのコマの間の筆先: 等間隔の点と、コマの間にある筆先の点の全部（短いストロークも取りこぼさない）
+        times = [(i - 1) / n + f / n for f in np.linspace(0, 1, n_sub)]
+        times += [tt for tt in p._ttimes if (i - 1) / n <= tt <= t]
+        for tq in times:
+            tp = p.tip(min(tq, 0.99999))
+            if tp:
+                d = np.hypot(xs - tp[0] * p.scale, ys - tp[1] * p.scale) - tp[2] * p.scale
+                best = np.minimum(best, d)
+        bad += int((best > 1.5).sum())
+        total += len(ys)
+    return bad, total
+
+
+class BandTest(unittest.TestCase):
+    """コマの差分で、出た画素が筆先のまわりの帯の中だけにあること（全部の場面・全部のコマ）"""
+
+    def test_nothing_appears_outside_the_brush(self):
+        from atelier.paint import brush_reveal as br
+        for k, (b, a) in scenes().items():
+            p = br.Plan(b, a)
+            bad, total = outside_band(p)
+            self.assertEqual(bad, 0, f"{k}: 帯の外に {bad}/{total} 画素が出た")
+
+
 class HumanOrderTest(unittest.TestCase):
     """工程が変わるときの見せ方。全部消して描き直さない、大きい物から描く、線はつながった 1 本で描く
     （利用者の指摘: アタリの線がブツブツ。全部消して書き直してる。デカい物から描かせろ）"""
@@ -222,6 +263,23 @@ class HumanOrderTest(unittest.TestCase):
             shown = dark & (p.t <= a0 + (a1 - a0) * f)
             n = ndimage.label(ndimage.binary_dilation(shown, iterations=1))[1]
             self.assertEqual(n, 1, f"{f:.0%} の所で線が {n} 切れに出ている")
+
+    def test_face_lines_joined_to_outline_come_later(self):
+        """外形の線とつながった顔の線（目）も、外形から切り離して後に描く"""
+        from atelier.paint import brush_reveal as br
+        im = Image.new("RGB", (300, 300), "white")
+        d = ImageDraw.Draw(im)
+        d.ellipse((40, 30, 260, 280), outline="black", width=3)
+        d.line((60, 110, 110, 116), fill="black", width=3)          # 外形から目へつながる線
+        d.ellipse((110, 104, 140, 128), outline="black", width=3)   # 目
+        p = br.Plan(None, im)
+        ring = Image.new("L", (300, 300), 0)
+        ImageDraw.Draw(ring).ellipse((40, 30, 260, 280), outline=255, width=3)
+        eye = Image.new("L", (300, 300), 0)
+        ImageDraw.Draw(eye).ellipse((116, 104, 140, 128), outline=255, width=3)
+        ring_m = (np.asarray(ring.resize(p.size)) > 0) & p.line
+        eye_m = (np.asarray(eye.resize(p.size)) > 0) & np.isfinite(p.t)
+        self.assertLess(float(np.max(p.t[ring_m])), float(np.min(p.t[eye_m])), "目が外形と一緒に先に出ている")
 
 
 class PlacedResultRevealTest(unittest.TestCase):
