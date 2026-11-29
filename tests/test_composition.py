@@ -46,8 +46,12 @@ class TestComposition(unittest.TestCase):
         out, _ = composition.add("迫力", "1girl, from below", tags=True)
         self.assertEqual(out.count("from below"), 1)
         hits = composition.pick("迫力と躍動感と静かさと壮大さ")
-        self.assertEqual(len(hits), composition.MAX_INTENTS)
+        self.assertGreater(len(hits), 2)   # 意図の数では切らない
         self.assertEqual(hits[0][0], "迫力")
+        names = [c.name for _w, c in hits]
+        for i, (_w, a) in enumerate(hits):   # 見る向きが逆の構図は、同じ頼みに並べない
+            for _w2, b in hits[i + 1:]:
+                self.assertFalse(composition._clash(a, b), names)
 
     def test_english_word_boundary(self):
         self.assertEqual(composition.pick("dynamically lit vase"), [])
