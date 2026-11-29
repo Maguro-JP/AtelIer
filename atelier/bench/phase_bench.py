@@ -225,6 +225,31 @@ def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
     return {"way": "mends", "rows": rows}
 
 
+def iou(a, b) -> float:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    un = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
+    return ix / un if un > 0 else 0.0
+
+
+def score_hands(items, found, least: float = 0.5) -> dict:
+    """見本の判定（items: {"box", "judge"} の並び）と、検品が出した枠（found: (枠, 崩れがあるか) の並び）を突き合わせて数える。
+    見本の手ごとに 1 回だけ数える。崩れた手は、重なる枠（IoU が least 以上）のどれかが崩れと言えば「捕まえた」、
+    重なる枠が無い（検品が外した・見つけなかった）か、どれも崩れと言わなければ「見逃した」。
+    前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった"""
+    t = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+    used = set()
+    for it in items:
+        hits = [k for k, (box, _bad) in enumerate(found) if iou(box, it["box"]) >= least]
+        used.update(hits)
+        bad = any(found[k][1] for k in hits)
+        if it["judge"] == "broken":
+            t["caught" if bad else "missed"] += 1
+        elif hits:
+            t["false" if bad else "clean"] += 1
+    t["unjudged"] = sum(1 for k in range(len(found)) if k not in used)
+    return t
+
+
 FIXED_HANDS = Path(__file__).resolve().parents[2] / "library" / "handqc"   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
@@ -264,22 +289,15 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         for ver, rule in (("before", ("v1", "rgb")), ("after", ("v2", "shade"))):
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
+            got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])])
+            for k_, v_ in got.items():
+                table[ver][k_] += v_
             for x in res.get("hands", []):
                 box = list(x["box"])
                 j = judge_of(seed, box)
-                bad = bool(x.get("bad"))
-                key = ("unjudged" if j is None else "caught" if j == "broken" and bad else "missed" if j == "broken"
-                       else "false" if bad else "clean")
-                table[ver][key] += 1
                 rows.append({"seed": seed, "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
                 if ver == "before":   # 目で判定するための切り出し（前の決まりは手を外さないので、枠が一番多い）
                     one.crop(box).save(d / f"{seed}-{box[0]}_{box[1]}_{box[2]}_{box[3]}.png")
-            # 見本で手と判定した枠を、検品が外した（顔と読んだ等）ときも見逃しに数える
-            seen = [list(x["box"]) for x in res.get("hands", [])]
-            for item in labels.get(str(seed), []):
-                if item["judge"] == "broken" and not any(judge_of(seed, b) is not None and
-                                                         max(0, min(b[2], item["box"][2]) - max(b[0], item["box"][0])) > 0 for b in seen):
-                    table[ver]["missed"] += 1
         hands.RULES, hands.COLOR_RULE = "v2", "shade"
         try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
             kp = handcheck._keypoints(one)
