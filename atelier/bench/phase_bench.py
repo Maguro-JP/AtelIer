@@ -261,8 +261,8 @@ def is_check_sample(stem: str) -> bool:
     return bool(m and int(m.group(1)) % 2 == 1)
 
 
-HANDQC_BEFORE = ("v2", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
-HANDQC_AFTER = ("v3", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
+HANDQC_BEFORE = ("v3", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v4", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
