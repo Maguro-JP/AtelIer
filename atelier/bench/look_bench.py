@@ -30,6 +30,42 @@ def flaws_and_boxes(img, prompt):
     return flaws, boxes
 
 
+def vision_from_env():
+    """比べる思考の模型（BENCH_VISION_MODEL・BENCH_VISION_MMPROJ の gguf の名前）。無ければ thinker の既定"""
+    from atelier.ai import thinker
+    from atelier.files.paths import find_gguf
+    m, p = os.environ.get("BENCH_VISION_MODEL"), os.environ.get("BENCH_VISION_MMPROJ")
+    return thinker.Vision(find_gguf(m) if m else None, find_gguf(p) if p else None)
+
+
+def judge_samples(out: Path, vision) -> dict:
+    """見分けの数: 固定の見本（library/handqc）の判定の付いた手に、2 回の問い（そのままと左右反転）の判断を掛け、見本の判定と合うかを数える"""
+    from PIL import Image
+    from atelier.ai import look_mend
+    from atelier.bench.phase_bench import FIXED_HANDS
+    labels = json.loads((FIXED_HANDS / "labels.json").read_text(encoding="utf-8"))["hands"]
+    most = int(os.environ.get("BENCH_MOST_SAMPLES", "40"))
+    items = [(stem, it) for stem, its in sorted(labels.items()) for it in its if it["judge"] in ("ok", "broken")]
+    step = max(1, len(items) // most)
+    table = {"broken": {"wrong": 0, "ok": 0, "unknown": 0}, "ok": {"wrong": 0, "ok": 0, "unknown": 0}}
+    rows = []
+    for stem, it in items[::step][:most]:
+        f = next((p for p in (FIXED_HANDS / f"{stem}.png", FIXED_HANDS / f"{stem}.jpg") if p.exists()), None)
+        if f is None:
+            continue
+        img = Image.open(f).convert("RGB")
+        t = time.perf_counter()
+        got = look_mend.judge(vision, img, tuple(it["box"]), "a picture", "hand")
+        table[it["judge"]][got["verdict"]] += 1
+        row = {"stem": stem, "box": it["box"], "judge": it["judge"], "verdict": got["verdict"], "answers": got["answers"],
+               "seconds": round(time.perf_counter() - t, 1)}
+        rows.append(row)
+        print("JUDGE " + json.dumps(row, ensure_ascii=False), flush=True)
+    print("JUDGE_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)
+    (out / "judge.json").write_text(json.dumps({"table": table, "rows": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return table
+
+
 def run(out: Path):
     from PIL import Image, ImageDraw
     from atelier.ai import look_mend, phases, thinker
@@ -41,8 +77,10 @@ def run(out: Path):
     w, h = (int(x) for x in os.environ.get("BENCH_SIZE", "640x640").split("x"))
     kinds = [k for k in os.environ.get("BENCH_SUBJECT", ",".join(PROMPTS)).split(",") if k]
     most = int(os.environ.get("BENCH_MOST_BOXES", "2"))
+    vision = vision_from_env()
+    if os.environ.get("BENCH_MODE") == "judge":
+        return judge_samples(out, vision)
     painter = Painter(model, steps=steps)
-    vision = thinker.Vision()
     print("VISION ready", vision.ready(), flush=True)
     rows = []
     for kind in kinds:
@@ -65,11 +103,10 @@ def run(out: Path):
             cur_w = phases._inside(raw, cur_w, mask)
             seen = look_mend.look(vision, cur_l, mask, prompt, what)
             fix = {"box": box, "what": what, "words_hint": hint.get("words"), "seen": seen}
-            if seen["verdict"] != "ok":
-                sent2 = thinker.merge(prompt, seen.get("words") or hint.get("words", ""))
-                raw2 = painter.redraw(sent2, seed, cur_l, mask, strength=seen.get("strength") or 0.45, clean=True)
-                cur_l = phases._inside(raw2, cur_l, mask)
-                fix["after_seen"] = look_mend.look(vision, cur_l, mask, prompt, what)
+            sent2 = thinker.merge(prompt, seen.get("words") or hint.get("words", ""))   # 検品の崩れは必ず直す
+            raw2 = painter.redraw(sent2, seed, cur_l, mask, strength=seen.get("strength") or 0.45, clean=True)
+            cur_l = phases._inside(raw2, cur_l, mask)
+            fix["after_seen"] = look_mend.recheck(vision, cur_l, mask, prompt, what)
             row["fixes"].append(fix)
         cur_w.save(out / f"{kind}-words.png")
         cur_l.save(out / f"{kind}-look.png")

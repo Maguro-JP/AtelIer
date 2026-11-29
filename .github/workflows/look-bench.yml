@@ -21,11 +21,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        subject: [person, animal, vehicle, building, landscape, interior, object, text, pattern, background]
+        # 思考の模型の大きさ（4B と 9B）で、見分けの数（judge）と、題材 10 種の直す前と後の崩れの数を比べる
+        size: ["4B", "9B"]
+        part: [judge, "person,animal", "vehicle,building", "landscape,interior", "object,text", "pattern,background"]
     env:
       LLM_HOME: /tmp/llm
-      THINK_REPO: unsloth/Qwen3.5-4B-GGUF
-      THINK_FILE: Qwen3.5-4B-Q4_K_M.gguf
+      THINK_REPO: unsloth/Qwen3.5-${{ matrix.size }}-GGUF
+      THINK_FILE: Qwen3.5-${{ matrix.size }}-Q4_K_M.gguf
       MMPROJ_FILE: mmproj-F16.gguf
     steps:
       - name: 置き場を空ける
@@ -76,13 +78,16 @@ jobs:
           ATELIER_HOME: ${{ runner.temp }}/cd
           ATELIER_FETCH: "1"
           ATELIER_MTMD: ${{ github.workspace }}/llama.cpp/build/bin/llama-mtmd-cli
-          BENCH_SUBJECT: ${{ matrix.subject }}
+          BENCH_SUBJECT: ${{ matrix.part != 'judge' && matrix.part || '' }}
+          BENCH_MODE: ${{ matrix.part == 'judge' && 'judge' || 'subjects' }}
+          BENCH_VISION_MODEL: Qwen3.5-${{ matrix.size }}-Q4_K_M.gguf
+          BENCH_VISION_MMPROJ: mmproj-F16.gguf
         run: |
           python -u -c "from atelier.qc import parts; print(parts.fetch(only=['person', 'parts', 'tagger', 'pose', 'hands', 'feet']))"
           python -u -m atelier.bench.look_bench look-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: look-bench-${{ matrix.subject }}
+          name: look-bench-${{ matrix.size }}-${{ matrix.part == 'judge' && 'judge' || strategy.job-index }}
           path: repo/look-out
           retention-days: 7

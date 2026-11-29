@@ -2335,8 +2335,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     if hint.get("source") == "thinker" and hint.get("strength") and how.get("mask") != "regions":
                                         strength = hint["strength"]
                                 sent = thinker.merge(words, hint["words"]) if hint and hint.get("words") else words
-                                # 思考の模型に囲みの絵を見せる（どの題材・どの項目でも同じ道）。崩れていないと確かに見たら描き直さない。
-                                # 崩れていると見たら、絵を見て決めた直しの言葉と強さで描き直す。判らなければ今までどおり直して確かめ直す
+                                # 思考の模型に囲みの絵を見せ、直し方（言葉と強さ）を教えさせる（どの題材・どの項目でも同じ道）。
+                                # 描き直すかどうかは思考の模型の判断では決めない。検品の崩れは必ず直す（小さい模型は正しい手も崩れと言い切った）
                                 from atelier.ai import look_mend
                                 vision = vision_of() if how.get("mask") != "pen" else None
                                 seen = None
@@ -2344,21 +2344,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     seen = look_mend.look(vision, cur, m, st["prompt"], item, tried=how.get("tried_fixes") or [],
                                                           negative=st.get("negative") or ())
                                     s["look"] = seen
-                                    if seen["verdict"] == "ok":
-                                        say(f"「{item}」は、検品は崩れと読みましたが、思考の模型は囲みの絵を見て崩れていないと見ました"
-                                            f"（確かさ {seen['certainty']}。{seen['why']}）。描き直さず、見方の食い違いとして残します")
-                                        remaining[item] = [f"検品と思考の模型の見方が食い違う（囲み {seen['box']}）"]
-                                        no_progress[item] = NO_PROGRESS
-                                        s["status"] = "disputed"
-                                    if seen["verdict"] == "wrong" and seen.get("words"):
+                                    if seen.get("words"):
                                         sent = thinker.merge(sent, seen["words"])
                                         strength = seen.get("strength") or strength
                                         how.setdefault("tried_fixes", []).append(seen["words"])
                                         say(f"思考の模型が囲みの絵を見て決めた直し: {seen.get('wrong') or seen['why']}")
-                                    elif seen["verdict"] == "unknown":
-                                        say(f"思考の模型は囲みの「{item}」を判断できませんでした（{seen['note']}）。崩れとして直して確かめ直します")
-                                if s.get("status") != "disputed":
-                                    say(f"崩れた所の囲みの中だけを直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
+                                say(f"崩れた所の囲みの中だけを直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
                                 tell(words)
                                 if sent != words:
                                     say(f"{COMPLEMENT_NOTE}{hint['words']}")
@@ -2369,10 +2360,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
                                 s0 = steps(stage_steps(i))
                                 try:
-                                    # 思考の模型が崩れていないと確かに見た囲みは描き直さない（正しい絵を描き直して壊さない）
-                                    raw = cur if s.get("status") == "disputed" else painter.redraw(
-                                        sent, seed, cur, m, strength=strength, clean=clean, on_step=on_step,
-                                        max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
+                                    raw = painter.redraw(sent, seed, cur, m, strength=strength, clean=clean, on_step=on_step,
+                                                         max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
                                 finally:
                                     unsteps(s0)
                                 if how.get("mask") == "wear":
@@ -2404,7 +2393,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     dd = diff(cur, tried, m)
                                     s["rejected"] = True
                                 if vision is not None and seen is not None and tried is not cur:
-                                    after = look_mend.look(vision, tried, m, st["prompt"], item, negative=st.get("negative") or ())
+                                    after = look_mend.recheck(vision, tried, m, st["prompt"], item)
                                     s["look_after"] = after
                                     say(f"直した囲みを思考の模型がもう一度見ました: {'崩れが消えた' if after['verdict'] == 'ok' else '崩れのまま' if after['verdict'] == 'wrong' else '判らないまま'}"
                                         f"（囲み {after['box']}）")
@@ -2431,9 +2420,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
-                                if s.get("status") != "disputed":
-                                    say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、数えずに囲みを広げ、強さを上げます")
-                                    s["status"] = "unchanged"
+                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、数えずに囲みを広げ、強さを上げます")
+                                s["status"] = "unchanged"
                                 no_progress[item] = no_progress.get(item, 0) + 1   # 絵が変わらなかった直しは、進まなかった直しとして数える
                                 nk = max(k + 1, tries.get(tkey(i, item), 0) + 1)
                                 tries[tkey(i, item)] = nk

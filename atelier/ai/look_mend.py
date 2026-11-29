@@ -78,34 +78,54 @@ def parse_fix(reply) -> dict | None:
     return {"wrong": str(d.get("wrong", ""))[:200], "fix": d["fix"], "strength": s}
 
 
+def judge(vision, image, box, request: str, item: str, previous=None) -> dict:
+    """囲みが頼みや文脈と食い違うかを、同じ問いを 2 回（そのままの絵と左右反転の絵）聞いて決める。
+    2 回の判断がそろったときだけ、その判断（ok / wrong）にする。そろわない・答えないときは unknown（推測で埋めない）。
+    模型が自分で言う確かさの数は使わない。小さい模型は崩れていない手も「指が 6 本」と言い切った（vision-probe run 46249811446）"""
+    from PIL import ImageOps
+    first = thinker.inspect(vision, image, box, request, item, previous=previous)
+    x0, y0, x1, y1 = box
+    mbox = (image.width - x1, y0, image.width - x0, y1)
+    second = thinker.inspect(vision, ImageOps.mirror(image), mbox, request, item,
+                             previous=ImageOps.mirror(previous) if previous is not None else None)
+    a, b = first.get("answer"), second.get("answer")
+    va, vb = (a or {}).get("verdict"), (b or {}).get("verdict")
+    agreed = va in ("ok", "wrong") and va == vb
+    return {"verdict": va if agreed else "unknown", "answers": [va, vb], "seen": (a or {}).get("seen", []),
+            "why": (a or {}).get("why", ""), "note": "" if agreed else "2 回の答えがそろわないので、判らないとします"}
+
+
 def look(vision, image, mask, request: str, item: str, previous=None, tried=(), negative=()) -> dict:
-    """崩れの囲みを見せて、判断と直し方を返す。
-    返す欄: verdict（ok / wrong / unknown）・certainty・seen・why・words（照らし済みの直しの言葉）・strength・dropped・note。
-    思考の模型が無い・答えない・形に合わない答えは unknown（崩れと同じく扱う）にする"""
+    """検品が崩れと言った囲みを見せ、直し方（直しの言葉と強さ）を返させる。描き直すかどうかは決めない（検品の崩れは必ず直す）。
+    返す欄: verdict（2 回の問いでそろった判断、そろわなければ unknown）・answers・seen・why・words・strength・dropped・box・note"""
     box = box_of(mask)
-    base = {"verdict": "unknown", "certainty": 0.0, "seen": [], "why": "", "words": "", "strength": None, "dropped": [],
+    base = {"verdict": "unknown", "answers": [], "seen": [], "why": "", "words": "", "strength": None, "dropped": [],
             "box": list(box) if box else None, "note": ""}
     if box is None:
         return {**base, "note": "囲みがありません"}
-    got = thinker.inspect(vision, image, box, request, item, previous=previous)
-    ans = got.get("answer")
-    if not got.get("use") or ans is None:
-        return {**base, "note": got.get("note") or "判断できませんでした", **({"seen": ans["seen"], "why": ans["why"]} if ans else {})}
-    out = {**base, "verdict": ans["verdict"], "certainty": ans["certainty"], "seen": ans["seen"], "why": ans["why"]}
-    if ans["verdict"] != "wrong":
-        return out
+    if vision is None or not vision.ready():
+        return {**base, "note": "画像を読む模型がありません"}
+    out = {**base, **judge(vision, image, box, request, item, previous)}
     crop = thinker.zoom(image, box)
-    text = (f"request: {request}\nitem: {item}\nwhat the inspection saw: {'; '.join(ans['seen'])}\nwhy: {ans['why']}\n"
+    text = (f"request: {request}\nitem: {item}\nthe inspection found: {item}\n"
+            + (f"what was seen: {'; '.join(out['seen'])}\n" if out["seen"] else "")
             + (f"repairs already tried that did not work: {'; '.join(str(t) for t in tried)}\n" if tried else ""))
     try:
         fix = parse_fix(vision.ask([crop], f"{FIX_SYSTEM}\n\n{text}"))
     except Exception as e:   # 模型が落ちても描く流れを止めない
         return {**out, "note": f"直し方を答えませんでした（{type(e).__name__}）"}
     if fix is None:
-        return {**out, "note": "直し方の答えが決まった形に合いません"}
+        return {**out, "note": (out["note"] + " " if out["note"] else "") + "直し方の答えが決まった形に合いません"}
     keep, drop = fix_words_ok(fix["fix"], request, negative)
-    return {**out, "words": ", ".join(keep), "strength": fix["strength"], "dropped": drop, "wrong": fix["wrong"],
-            "note": "" if keep else "直しの言葉が頼みと食い違うので使いません"}
+    return {**out, "words": ", ".join(keep), "strength": fix["strength"], "dropped": drop, "wrong": fix["wrong"]}
+
+
+def recheck(vision, image, mask, request: str, item: str, previous=None) -> dict:
+    """直したあとの確かめ。2 回の問いでそろった判断を返す（そろわなければ unknown）"""
+    box = box_of(mask)
+    if box is None or vision is None or not vision.ready():
+        return {"verdict": "unknown", "answers": [], "box": list(box) if box else None, "note": "確かめられません"}
+    return {**judge(vision, image, box, request, item, previous), "box": list(box)}
 
 
 def unresolved(rec) -> bool:
