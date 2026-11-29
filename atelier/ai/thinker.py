@@ -107,6 +107,35 @@ def line_style(prompt) -> bool:
     return any(w in low for w in LINE_STYLES)
 
 
+CHUNK_WORDS = 4   # 区切りの無いこの語数以上の塊は、文として返った物とみなしてタグに割る（Qwen3.5 4B が文の塊で返した）
+
+
+def split_chunks(words, prompt) -> tuple[list[str], list[str]]:
+    """文の塊をタグに割る。(割ったタグ, 割れずに残った語)。
+    塊の中から、許す語（頼みのタグ、頼みの場所の物、形を正す言葉）に一致する 1〜3 語の並びを長い順に拾う。
+    残った語は頼んでいない物として捨てる側に回す（頼みに無い物を塊に紛れ込ませない）"""
+    ok = allowed(prompt)
+    tags, rest = [], []
+    for t in _tags(words):
+        w = re.sub(r"\b(and|with|on|in|the|a|an|of)\b", " ", t)
+        parts = w.split()
+        if len(parts) < CHUNK_WORDS:
+            tags.append(t)
+            continue
+        i = 0
+        while i < len(parts):
+            for n in (3, 2, 1):
+                g = " ".join(parts[i:i + n])
+                if len(parts[i:i + n]) == n and g in ok:
+                    tags.append(g)
+                    i += n
+                    break
+            else:
+                rest.append(parts[i])
+                i += 1
+    return list(dict.fromkeys(tags)), rest
+
+
 def check_words(words, prompt, negative=()) -> tuple[list[str], list[str]]:
     """補完の言葉を頼みと照らす。(使う語, 捨てた語と理由)。
     捨てるのは、頼みに無い人物・動物（新しい人物）、頼みに無い場所（違う場所）、打ち消した物、許す語の表に無い語（頼んでいない物）"""
@@ -115,7 +144,9 @@ def check_words(words, prompt, negative=()) -> tuple[list[str], list[str]]:
     ok = allowed(prompt)
     keep, drop = [], []
     asked = set(_tags(prompt))
-    for w in _tags(words):
+    split, rest = split_chunks(words, prompt)
+    drop += [f"{w}（頼んでいない物）" for w in rest]
+    for w in split:
         if any(lw in w for lw in LINE_WORDS) and not line_style(prompt):
             drop.append(f"{w}（線を強める画風の頼みではない）")
             continue
@@ -172,7 +203,9 @@ SYSTEM = ("You assist an image model that repairs one area of a picture. Reply w
           '{"area": one of ' + "|".join(AREAS) + ', "how": one of ' + "|".join(HOWS) +
           ', "words": "short english tags for what should appear inside the repaired area", "strength": 0.2-0.85}. '
           "Use only things the request already contains or that naturally belong to its place. "
-          "Never add people, animals, places or objects the request does not contain.")
+          "Never add people, animals, places or objects the request does not contain. "
+          "words must be a few short comma separated tags of one to three words each (for example: school building, windows), "
+          "not a sentence.")
 
 
 def ask_model(model, prompt, phase, item, flaws, missing, regions) -> str:
@@ -329,3 +362,135 @@ def research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
         if items:
             return {"subject": subject, "checklist": items, "source": "web", "note": note}
     return {"subject": subject, "checklist": [], "source": "none", "note": note or "確かめる項目を作れませんでした"}
+
+
+# 画像を読む形（Qwen3.5 の mmproj を llama.cpp の llama-mtmd-cli で読む）。
+# AI の目は大体でしか見ず、分からない所を誤魔化して埋める。そこで次の 3 つを決まりにする。
+# 1. 答えを「見えた事実（seen）」「判断（verdict）」「確かさ（certainty）」に分け、判断できない所は unknown と返させる。
+#    unknown や確かさの低い答えは推測で埋めずに使わない（usable が偽）。崩れが無いとも読まない（検品の側で読めなかった物として扱う）
+# 2. 縮めた全体ではなく、囲みを拡大した切り出し（zoom）を読ませる。細部は全体の縮小では潰れる
+# 3. 1 つの正解の形と比べず、頼みと、同じ絵の中の文脈（左右の対の側、前の工程の同じ所）との食い違いを見させる
+VERDICTS = ("ok", "wrong", "unknown")
+AGAINST = ("request", "left_right", "previous", "none")
+SURE = 0.6       # これより確かさの低い判断は使わない（私の推測）
+ZOOM = 448       # 切り出しを拡大する長い辺の画素。mmproj が読む大きさに合わせる（私の推測）
+MARGIN = 0.15    # 囲みの周りに足す余白の割合（縁で切れた物を読み違えないため。私の推測）
+
+VISION_SYSTEM = ("You inspect one enlarged crop of a picture. Do not guess. Reply with one JSON object only: "
+                 '{"seen": ["short facts you can actually see"], "verdict": "ok|wrong|unknown", '
+                 '"certainty": 0.0-1.0, "against": "request|left_right|previous|none", "why": "short reason"}. '
+                 "Judge only by disagreement with the request text and with the other images given as context "
+                 "(the mirrored side of the same picture, the same area in the previous step). "
+                 "Do not compare with an ideal or typical shape. If you cannot see it clearly, verdict must be unknown.")
+
+
+def zoom(image, box, size: int = ZOOM, margin: float = MARGIN):
+    """囲み (x0, y0, x1, y1) に余白を足して切り出し、長い辺を size に拡大する（縮めた全体では細部が潰れる）"""
+    from PIL import Image
+    x0, y0, x1, y1 = (float(v) for v in box)
+    mw, mh = (x1 - x0) * margin, (y1 - y0) * margin
+    x0, y0 = max(0, int(x0 - mw)), max(0, int(y0 - mh))
+    x1, y1 = min(image.width, int(x1 + mw)), min(image.height, int(y1 + mh))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    crop = image.crop((x0, y0, x1, y1))
+    k = size / max(crop.size)
+    return crop.resize((max(1, round(crop.width * k)), max(1, round(crop.height * k))), Image.LANCZOS)
+
+
+def mirror_box(box, width: int):
+    """左右の対の側の囲み（同じ絵の中の文脈として並べる）"""
+    x0, y0, x1, y1 = box
+    return (width - x1, y0, width - x0, y1)
+
+
+def parse_vision(reply) -> dict | None:
+    """画像を読んだ答えを確かめる。形に合わなければ None。unknown はそのまま unknown として返す（推測で埋めない）"""
+    m = re.search(r"\{.*\}", str(reply), re.S)
+    if not m:
+        return None
+    try:
+        d = json.loads(m.group(0))
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or d.get("verdict") not in VERDICTS:
+        return None
+    seen = d.get("seen", [])
+    if isinstance(seen, str):
+        seen = [seen]
+    if not isinstance(seen, list) or not all(isinstance(x, str) for x in seen):
+        return None
+    c = d.get("certainty")
+    if not isinstance(c, (int, float)) or isinstance(c, bool) or not 0.0 <= float(c) <= 1.0:
+        return None
+    against = d.get("against", "none")
+    if against not in AGAINST:
+        against = "none"
+    verdict = d["verdict"]
+    if verdict != "unknown" and not seen:
+        verdict = "unknown"   # 見えた事実を挙げない判断は、見ずに決めた物として扱う
+    return {"seen": seen[:8], "verdict": verdict, "certainty": float(c), "against": against, "why": str(d.get("why", ""))[:200]}
+
+
+def usable(ans) -> bool:
+    """使ってよい判断か。unknown・確かさの低い判断・形に合わない答えは使わない（推測で埋めない）"""
+    return bool(ans) and ans["verdict"] in ("ok", "wrong") and ans["certainty"] >= SURE
+
+
+class Vision:
+    """llama-mtmd-cli で画像を読む。部品（llama-mtmd-cli、言葉の模型の gguf、mmproj）が揃わなければ ready が偽。
+    置き場は LLM_HOME/gguf（C:\\LLM と同じ決まり）。llama-mtmd-cli は ATELIER_MTMD か PATH から探す"""
+
+    def __init__(self, model=None, mmproj=None, cli=None):
+        import os
+        import shutil
+        from pathlib import Path
+        from atelier.files.paths import find_gguf
+        self.model = Path(model) if model else find_gguf("Qwen3.5-4B-Q4_K_M.gguf")
+        self.mmproj = Path(mmproj) if mmproj else (find_gguf("mmproj-F16.gguf") or find_gguf("mmproj-BF16.gguf"))
+        self.cli = cli or os.environ.get("ATELIER_MTMD") or shutil.which("llama-mtmd-cli")
+
+    def ready(self) -> bool:
+        return bool(self.model and self.model.is_file() and self.mmproj and self.mmproj.is_file() and self.cli)
+
+    def ask(self, images, text: str, max_tokens: int = 160, timeout: int = 300) -> str:
+        import subprocess
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            args = [str(self.cli), "-m", str(self.model), "--mmproj", str(self.mmproj), "-n", str(max_tokens), "--temp", "0"]
+            for k, im in enumerate(images):
+                p = Path(d) / f"{k}.png"
+                im.save(p)
+                args += ["--image", str(p)]
+            args += ["-p", f"{VISION_SYSTEM}\n\n{text}"]
+            out = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+            return out.stdout
+
+
+def inspect(vision, image, box, request: str, item: str, previous=None) -> dict:
+    """囲みの中を拡大して読ませ、頼みと同じ絵の中の文脈（左右の対の側、前の工程の同じ所）との食い違いを答えさせる。
+    返す欄: answer（parse_vision の形か None）、use（使ってよいか）、note。読めない・使えない答えは崩れが無いとは読まない"""
+    if vision is None or not vision.ready():
+        return {"answer": None, "use": False, "note": "画像を読む模型がありません"}
+    crop = zoom(image, box)
+    if crop is None:
+        return {"answer": None, "use": False, "note": "囲みが絵の外です"}
+    images, names = [crop], ["image 1: the area to judge"]
+    side = zoom(image, mirror_box(box, image.width))
+    if side is not None:
+        images.append(side)
+        names.append(f"image {len(images)}: the mirrored side of the same picture")
+    if previous is not None:
+        prev = zoom(previous.resize(image.size), box)
+        if prev is not None:
+            images.append(prev)
+            names.append(f"image {len(images)}: the same area in the previous step")
+    text = f"request: {request}\nitem to judge: {item}\n" + "\n".join(names)
+    try:
+        ans = parse_vision(vision.ask(images, text))
+    except Exception as e:   # 模型が落ちても描く流れを止めない
+        return {"answer": None, "use": False, "note": f"画像を読む模型が答えませんでした（{type(e).__name__}）"}
+    if ans is None:
+        return {"answer": None, "use": False, "note": "答えが決まった形に合わないので使いません"}
+    return {"answer": ans, "use": usable(ans), "note": "" if usable(ans) else "判断できない・確かでない答えなので使いません"}

@@ -210,3 +210,81 @@ class ResearchTest(unittest.TestCase):
 
     def test_no_model(self):
         self.assertEqual(thinker.research("torii", model=None)["checklist"], [])
+
+
+class ChunkTest(unittest.TestCase):
+    def test_chunk_split_then_checked(self):
+        """文の塊はタグに割ってから照らす。頼みに無い語（blue sky、buildings、boy）は捨て、頼みを変えない"""
+        keep, drop = thinker.check_words("beach sand waves blue sky white clouds distant town buildings",
+                                         "beach, town, sea, scenery, no humans")
+        self.assertEqual(keep, ["beach", "sand", "waves", "town"])
+        self.assertTrue(any("sky" in d for d in drop))
+        keep, drop = thinker.check_words("dog running with 1 boy and child", "dog, 1boy, child, running")
+        self.assertNotIn("boy", keep)
+
+    def test_chunk_never_changes_request(self):
+        """どんな塊が返っても、頼みにある時間・空・天気を変える語と、頼みに無い人物は通らない"""
+        m = Reply('{"area": "background", "how": "erase_redraw", '
+                  '"words": "sunset orange sky with 2girls and night sky over the school building", "strength": 0.6}')
+        for p in ("school, blue sky, scenery, no humans", "train station, platform, day, scenery"):
+            r = thinker.complement(p, "下塗り", "背景", flaws=["背景が違う"], model=m)
+            got = thinker._tags(r["words"])
+            for bad in ("sunset", "orange sky", "night", "night sky", "2girls"):
+                self.assertNotIn(bad, got, p)
+            sent = thinker.merge(p, r["words"])
+            self.assertTrue(sent.startswith(p))   # 頼みの言葉は先頭にそのまま
+
+    def test_system_asks_short_tags(self):
+        self.assertIn("short comma separated tags", thinker.SYSTEM)
+
+
+class VisionTest(unittest.TestCase):
+    def test_unknown_not_used(self):
+        """判断できない所は unknown のまま返し、推測で埋めて使わない"""
+        a = thinker.parse_vision('{"seen": [], "verdict": "unknown", "certainty": 0.9, "against": "none"}')
+        self.assertEqual(a["verdict"], "unknown")
+        self.assertFalse(thinker.usable(a))
+
+    def test_judgement_without_facts_is_unknown(self):
+        a = thinker.parse_vision('{"seen": [], "verdict": "wrong", "certainty": 0.95, "against": "request"}')
+        self.assertEqual(a["verdict"], "unknown")
+        self.assertFalse(thinker.usable(a))
+
+    def test_low_certainty_not_used(self):
+        a = thinker.parse_vision('{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.3, "against": "left_right"}')
+        self.assertFalse(thinker.usable(a))
+        a = thinker.parse_vision('{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.8, "against": "left_right"}')
+        self.assertTrue(thinker.usable(a))
+
+    def test_bad_shape(self):
+        for t in ("no", '{"verdict": "maybe", "seen": ["x"], "certainty": 0.9}', '{"verdict": "ok", "seen": ["x"]}',
+                  '{"verdict": "ok", "seen": ["x"], "certainty": 2}'):
+            self.assertIsNone(thinker.parse_vision(t), t)
+
+    def test_zoom_enlarges_crop(self):
+        from PIL import Image
+        im = Image.new("RGB", (1000, 800), "white")
+        z = thinker.zoom(im, (10, 10, 50, 30))
+        self.assertEqual(max(z.size), thinker.ZOOM)
+        self.assertEqual(thinker.mirror_box((10, 0, 50, 5), 1000), (950, 0, 990, 5))
+
+    def test_inspect_passes_context_and_never_fills_unknown(self):
+        from PIL import Image
+
+        class V:
+            def __init__(self, reply):
+                self.reply, self.got = reply, None
+
+            def ready(self):
+                return True
+
+            def ask(self, images, text, **k):
+                self.got = (len(images), text)
+                return self.reply
+        im = Image.new("RGB", (200, 200), "white")
+        v = V('{"seen": [], "verdict": "unknown", "certainty": 0.5, "against": "none"}')
+        r = thinker.inspect(v, im, (10, 10, 60, 60), "1girl, waving", "手", previous=im)
+        self.assertEqual(v.got[0], 3)   # 拡大した囲み、左右の対の側、前の工程の同じ所
+        self.assertIn("1girl, waving", v.got[1])
+        self.assertFalse(r["use"])
+        self.assertEqual(thinker.inspect(None, im, (0, 0, 5, 5), "x", "手")["use"], False)

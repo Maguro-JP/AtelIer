@@ -8,12 +8,14 @@ on:
     branches: ["claude/FEAT-thinker-bench-**"]
     paths:
       - ".github/workflows/vlm-check.yml"
+      - "atelier/ai/thinker.py"
+      - "atelier/bench/vision_bench.py"
 permissions:
   contents: read
 jobs:
   vlm-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       LLM_HOME: /tmp/llm   # runner の文脈は jobs の env では使えない
       THINK_REPO: unsloth/Qwen3.5-4B-GGUF
@@ -53,6 +55,51 @@ jobs:
           dr.ellipse([180, 150, 330, 300], fill=(220, 30, 30))
           im.save("probe.png")
           PY
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - name: 全体と拡大した切り出しを読ませて比べる
+        run: |
+          python - <<'PY'
+          import json, os, subprocess, sys, time
+          sys.path.insert(0, "repo")
+          from PIL import Image, ImageDraw
+          from atelier.ai import thinker
+          d = os.path.join(os.environ["LLM_HOME"], "gguf")
+          cli = os.path.abspath("llama.cpp/build/bin/llama-mtmd-cli")
+          # 細部の確かめ: 広い緑の野原の左上に、小さい赤い三角と青い四角（細部は全体の縮小では潰れる）
+          big = Image.new("RGB", (1024, 1024), (70, 150, 70))
+          dr = ImageDraw.Draw(big)
+          dr.polygon([(70, 120), (100, 64), (130, 120)], fill=(220, 30, 30))
+          dr.rectangle([150, 76, 194, 120], fill=(30, 60, 220))
+          box = (50, 50, 210, 140)
+          crop = thinker.zoom(big, box)
+          v = thinker.Vision(os.path.join(d, os.environ["THINK_FILE"]), os.path.join(d, os.environ["MMPROJ_FILE"]), cli)
+          print("READY", v.ready(), flush=True)
+          q = "List every small shape in this image with its color, as short comma separated words."
+          def run(images, text):
+              t = time.time()
+              args = [cli, "-m", str(v.model), "--mmproj", str(v.mmproj), "-n", "80", "--temp", "0"]
+              for k, im in enumerate(images):
+                  im.save(f"in{k}.png"); args += ["--image", f"in{k}.png"]
+              out = subprocess.run(args + ["-p", text], capture_output=True, text=True, timeout=900)
+              return out.stdout, round(time.time() - t, 1)
+          want = ("red", "triangle", "blue", "square")
+          res = {}
+          for name, im in (("whole", big), ("crop", crop)):
+              text, secs = run([im], q)
+              low = text.lower()
+              hits = sum(w in low for w in want)
+              res[name] = {"hits": hits, "of": len(want), "seconds": secs, "reply": text.strip()[:300]}
+              print("VLM", name, json.dumps(res[name], ensure_ascii=False), flush=True)
+          # 答えの形: 見えた事実・判断・確かさに分け、判断できなければ unknown（推測で埋めない）
+          ans = thinker.inspect(v, big, box, "a red triangle and a blue square on grass", "shapes")
+          print("VISION_JSON", json.dumps(ans, ensure_ascii=False), flush=True)
+          blank = Image.new("RGB", (1024, 1024), (128, 128, 128))
+          ans2 = thinker.inspect(v, blank, box, "a red triangle and a blue square on grass", "shapes")
+          print("VISION_JSON_BLANK", json.dumps(ans2, ensure_ascii=False), flush=True)
+          print("SUMMARY 全体 %d/4、拡大 %d/4" % (res["whole"]["hits"], res["crop"]["hits"]), flush=True)
+          PY
       - name: 絵を読ませる
         run: |
           d="$LLM_HOME/gguf"
@@ -68,3 +115,25 @@ jobs:
           if sum(hits.values()) < 2:
               raise SystemExit("絵を読めていない")
           PY
+      - name: 題材 10 種の崩れを言えるか
+        working-directory: repo
+        env:
+          ATELIER_MTMD: ${{ github.workspace }}/llama.cpp/build/bin/llama-mtmd-cli
+          ATELIER_HOME: /tmp/cd
+          ATELIER_FETCH: "1"
+          BENCH_MODEL: cagliostrolab/animagine-xl-4.0
+          BENCH_STEPS: "12"
+          BENCH_SIZE: 640x640
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors numpy scipy scikit-image
+          python -u -m atelier.bench.vision_bench ../vision-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vlm-check
+          path: |
+            vision-out
+            reply.txt
+          retention-days: 7
