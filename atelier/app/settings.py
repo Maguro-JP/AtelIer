@@ -54,7 +54,7 @@ FIELDS = [
     ("ai_way", "AI モードの描き方", "描き方", "choice:おまかせ,1つの模型で描く,構図と仕上げを分けて描く", "おまかせ",
      "AI モードの中の描き方。構図と仕上げを分けて描く: 文で頼める模型（FLUX.2 klein など）が構図を描き、その骨組みと奥行きに沿って"
      " SDXL のアニメの模型が白紙から描き直す（2 段の判定）。おまかせは、要る模型と部品がそろっていれば分けて描く"),
-    ("steps", "描く工程の数", "描き方", "int:4:80", 24, "多いほど細かく描けて、時間がかかる"),
+    ("steps", "描く工程の数", "描き方", "int:4:1000", 24, "多いほど細かく描けて、時間がかかる"),
     ("guidance", "頼みの効き", "描き方", "float:1:15", 5.0, "大きいほど頼みの言葉に寄せる"),
     ("rough_follow", "ラフに沿う強さ", "描き方", "float:0.3:1", 1.0, "大きいほどラフの線の形に沿う。小さいほど AI が形を変える"),
     ("mem_mode", "メモリの使い方", "描き方", "choice:自動,優先して動かす,控えめに動かす", "自動",
@@ -131,8 +131,6 @@ class SettingsDialog(QDialog):
                 page = QWidget()
                 forms[tab] = QFormLayout(page)
                 tabs.addTab(page, tab)
-            if key == "steps":
-                kind = "int:1:1000" if debuglog.lifted("steps") else kind   # デバッグモードで工程の上限を外したとき
             w = self._input(kind, settings.get(key))
             w.setToolTip(tip)
             forms[tab].addRow(label, w)

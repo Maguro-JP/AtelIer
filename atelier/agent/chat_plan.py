@@ -13,7 +13,6 @@ from dataclasses import dataclass, field
 
 _NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
         "１": 1, "２": 2, "３": 3, "４": 4, "５": 5, "６": 6, "７": 7, "８": 8, "９": 9}
-MAX_REPEAT = 20   # 一度の頼みで描く上限。打ち間違い（「100 回」）で何時間も模型を回し続けない
 
 
 def _n(s: str) -> int:
@@ -131,7 +130,7 @@ def parse(text: str, finishers=None, now: float | None = None) -> Plan:
     rest = text
     m = _REPEAT.search(text)
     if m and _n(m.group(1)) > 1:
-        p.repeat = min(MAX_REPEAT, _n(m.group(1)))
+        p.repeat = _n(m.group(1))   # 枚数は利用者の数のまま（枚数の欄と同じ。上限で縛らない。止めるのは利用者）
         rest = rest.replace(m.group(0), " ")
     if _KEEP_BEST.search(text):
         p.keep_best = True

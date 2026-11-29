@@ -107,7 +107,7 @@ class FixKeepsBest(unittest.TestCase):
             out = studio._fix_hands(first, "1girl", 1, lambda m: None)
         self.assertIs(out, first)
         self.assertEqual(studio.hand_rounds[-1]["bad"], hand_result(2)["bad"])
-        self.assertEqual(painter.redraws, studio.FIX_ROUNDS)
+        self.assertEqual(painter.redraws, studio.STALL)   # 崩れが減らない直しが STALL 回続いて止まる
 
     def test_better_fix_is_used(self):
         painter = FakePainter()
@@ -162,9 +162,10 @@ class TwoStageRedraws(unittest.TestCase):
             with mock.patch.object(twostage, "run_stages", side_effect=run), mock.patch.object(studio, "_inspect"):
                 tags, saved = studio._draw_two("1girl, smile, red dress", 10, (comp, render), "", None, lambda m: None, None)
             meta = finishers.sidecar(saved)
-        self.assertEqual(len(calls), 1)   # 描くのは 1 回。検品で描き直しを繋げない
+        self.assertEqual(len(calls), 2)   # 検品を通るまで描き直し、通ったら止める（回数では切らない）
         self.assertEqual(calls[0][1], "1girl, smile, red dress")   # 頼みのまま
-        self.assertEqual(len(meta["redraws"]), 1)
+        self.assertEqual(len(meta["redraws"]), 2)
+        self.assertTrue(meta["passed"])
 
     def test_stops_when_not_checked(self):
         def run(sentence, tags, seed, comp, render, size, keep, variant, say=None, stopped=None, negative=""):
@@ -206,7 +207,7 @@ class TwoStageFixOutside(unittest.TestCase):
             return {"readable": True, "bad": ["手 1: x"], "hands": [{"box": box, "bad": ["x"], "seen": True}],
                     "feet": [], "faces": []}
         with TemporaryDirectory() as t, mock.patch.dict(sys.modules, {"diffusers": diffusers}), \
-                mock.patch.object(handcheck, "check", side_effect=check), mock.patch.object(twostage, "FIX_ROUNDS", 2):
+                mock.patch.object(handcheck, "check", side_effect=check), mock.patch.object(twostage, "STALL", 2):
             out = twostage.fix_hands(pipe, src, "1girl", "", 1, 4, 5.0, Path(t), "v")
             fixed = seen[1]
         self.assertIs(out, src)   # 崩れが減らなかったので元の絵
