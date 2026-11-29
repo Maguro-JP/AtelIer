@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 
 HOWS = ("erase_redraw", "move", "rotate", "paste", "none")   # 直し方: 消して描く、移す、回す、切って貼る、直さない
@@ -372,7 +373,6 @@ def research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
 # 3. 1 つの正解の形と比べず、頼みと、同じ絵の中の文脈（左右の対の側、前の工程の同じ所）との食い違いを見させる
 VERDICTS = ("ok", "wrong", "unknown")
 AGAINST = ("request", "left_right", "previous", "none")
-SURE = 0.6       # これより確かさの低い判断は使わない（私の推測）
 ZOOM = 448       # 切り出しを拡大する長い辺の画素。mmproj が読む大きさに合わせる（私の推測）
 MARGIN = 0.15    # 囲みの周りに足す余白の割合（縁で切れた物を読み違えないため。私の推測）
 
@@ -420,9 +420,9 @@ def parse_vision(reply) -> dict | None:
         seen = [seen]
     if not isinstance(seen, list) or not all(isinstance(x, str) for x in seen):
         return None
-    c = d.get("certainty")
+    c = d.get("certainty", 0.0)   # 模型が自分で言う確かさは使わない（小さい模型は崩れていない手も言い切った）。形だけ確かめる
     if not isinstance(c, (int, float)) or isinstance(c, bool) or not 0.0 <= float(c) <= 1.0:
-        return None
+        c = 0.0
     against = d.get("against", "none")
     if against not in AGAINST:
         against = "none"
@@ -433,8 +433,14 @@ def parse_vision(reply) -> dict | None:
 
 
 def usable(ans) -> bool:
-    """使ってよい判断か。unknown・確かさの低い判断・形に合わない答えは使わない（推測で埋めない）"""
-    return bool(ans) and ans["verdict"] in ("ok", "wrong") and ans["certainty"] >= SURE
+    """使ってよい判断か。2 回（左右反転を含む）聞いて判断がそろった物だけ（agreed）。unknown・そろわない・形に合わない答えは使わない。
+    使ってよい判断も、描き直すかどうかは決めない（DECIDES_REDRAW）。直し方の言葉と「判らない」を出す役だけ"""
+    return bool(ans) and ans["verdict"] in ("ok", "wrong") and bool(ans.get("agreed"))
+
+
+DECIDES_REDRAW = False   # 思考の模型の判断で描き直すかを決めない（vision-probe 46249811446: Gemma 3 4B は崩れていない手も「6 本」、
+                         # Qwen3.5 2B は崩れていない手を「4 本」と言い切った）。描き直すかは数字の検品が決める
+NO_THINK = "/no_think"   # 考える欄で出す長さを使い切って答えが切れた（Qwen3.5 2B、崩れた手 2 つ）。考えさせずに答えさせる
 
 
 class Vision:
@@ -450,10 +456,54 @@ class Vision:
         self.mmproj = Path(mmproj) if mmproj else (find_gguf("mmproj-F16.gguf") or find_gguf("mmproj-BF16.gguf"))
         self.cli = cli or os.environ.get("ATELIER_MTMD") or shutil.which("llama-mtmd-cli")
 
-    def ready(self) -> bool:
-        return bool(self.model and self.model.is_file() and self.mmproj and self.mmproj.is_file() and self.cli)
+    HANDLERS = ("MTMDChatHandler", "Qwen25VLChatHandler")   # llama-cpp-python 0.3.38 で Qwen3.5 2B の mmproj を読めた（vision-probe 46249811446）
 
-    def ask(self, images, text: str, max_tokens: int = 160, timeout: int = 300) -> str:
+    def _python(self):
+        """アプリが既に持つ llama-cpp-python の受け口。読めればこちらを先に使う（別の実行ファイルを配らずに済む）"""
+        if getattr(self, "_llm", None) is not None:
+            return self._llm
+        try:
+            from llama_cpp import Llama
+            from llama_cpp import llama_chat_format as fmt
+        except ImportError:
+            return None
+        for h in self.HANDLERS:
+            if hasattr(fmt, h):
+                try:
+                    self._llm = Llama(model_path=str(self.model), chat_handler=getattr(fmt, h)(clip_model_path=str(self.mmproj), verbose=False),
+                                      n_ctx=4096, verbose=False)
+                    return self._llm
+                except Exception:   # この受け口では読めない。次を試す
+                    continue
+        return None
+
+    def ready(self) -> bool:
+        if not (self.model and self.model.is_file() and self.mmproj and self.mmproj.is_file()):
+            return False
+        if self.cli:
+            return True
+        try:
+            from llama_cpp import llama_chat_format as fmt
+        except ImportError:
+            return False
+        return any(hasattr(fmt, h) for h in self.HANDLERS)
+
+    def ask(self, images, text: str, max_tokens: int = 400, timeout: int = 300) -> str:
+        llm = None if self.cli and os.environ.get("ATELIER_VISION") == "cli" else self._python()
+        if llm is not None:
+            import base64
+            import io
+            content = []
+            for im in images:
+                buf = io.BytesIO()
+                im.save(buf, "PNG")
+                content.append({"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}})
+            content.append({"type": "text", "text": f"{VISION_SYSTEM}\n\n{text}\n{NO_THINK}"})
+            r = llm.create_chat_completion(messages=[{"role": "user", "content": content}], max_tokens=max_tokens, temperature=0)
+            return re.sub(r"<think>.*?(</think>|$)", "", r["choices"][0]["message"]["content"] or "", flags=re.S)
+        return self._cli(images, text, max_tokens, timeout)
+
+    def _cli(self, images, text: str, max_tokens: int = 400, timeout: int = 300) -> str:
         import subprocess
         import tempfile
         from pathlib import Path
@@ -463,14 +513,15 @@ class Vision:
                 p = Path(d) / f"{k}.png"
                 im.save(p)
                 args += ["--image", str(p)]
-            args += ["-p", f"{VISION_SYSTEM}\n\n{text}"]
+            args += ["-p", f"{VISION_SYSTEM}\n\n{text}\n{NO_THINK}"]
             out = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
-            return out.stdout
+            return re.sub(r"<think>.*?(</think>|$)", "", out.stdout, flags=re.S)
 
 
 def inspect(vision, image, box, request: str, item: str, previous=None) -> dict:
     """囲みの中を拡大して読ませ、頼みと同じ絵の中の文脈（左右の対の側、前の工程の同じ所）との食い違いを答えさせる。
-    返す欄: answer（parse_vision の形か None）、use（使ってよいか）、note。読めない・使えない答えは崩れが無いとは読まない"""
+    返す欄: answer（parse_vision の形に agreed を足した物か None）、use（使ってよいか）、answers（2 回の答え）、note。
+    読めない・使えない答えは崩れが無いとは読まない。use が真でも描き直すかは決めない（DECIDES_REDRAW）"""
     if vision is None or not vision.ready():
         return {"answer": None, "use": False, "note": "画像を読む模型がありません"}
     crop = zoom(image, box)
@@ -487,10 +538,19 @@ def inspect(vision, image, box, request: str, item: str, previous=None) -> dict:
             images.append(prev)
             names.append(f"image {len(images)}: the same area in the previous step")
     text = f"request: {request}\nitem to judge: {item}\n" + "\n".join(names)
+    from PIL import ImageOps
+    answers = []
     try:
-        ans = parse_vision(vision.ask(images, text))
+        # 確かさは模型の自己申告ではなく、同じ問いを 2 回（2 回目は左右反転）聞いて判断がそろうかで測る
+        for ims in (images, [ImageOps.mirror(im) for im in images]):
+            answers.append(parse_vision(vision.ask(ims, text)))
     except Exception as e:   # 模型が落ちても描く流れを止めない
         return {"answer": None, "use": False, "note": f"画像を読む模型が答えませんでした（{type(e).__name__}）"}
-    if ans is None:
-        return {"answer": None, "use": False, "note": "答えが決まった形に合わないので使いません"}
-    return {"answer": ans, "use": usable(ans), "note": "" if usable(ans) else "判断できない・確かでない答えなので使いません"}
+    a, b = answers
+    if a is None or b is None:
+        return {"answer": a or b, "use": False, "answers": answers, "note": "答えが決まった形に合わないので使いません"}
+    ans = dict(a, agreed=a["verdict"] == b["verdict"] and a["verdict"] != "unknown")
+    if not ans["agreed"]:
+        ans["verdict"] = "unknown"   # そろわない判断は判らないとして扱う（推測で片方を取らない）
+    return {"answer": ans, "use": usable(ans), "answers": answers,
+            "note": "" if usable(ans) else "判断できない・2 回の答えがそろわないので使いません"}

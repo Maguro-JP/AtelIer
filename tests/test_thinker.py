@@ -250,15 +250,36 @@ class VisionTest(unittest.TestCase):
         self.assertEqual(a["verdict"], "unknown")
         self.assertFalse(thinker.usable(a))
 
-    def test_low_certainty_not_used(self):
-        a = thinker.parse_vision('{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.3, "against": "left_right"}')
+    def test_self_certainty_not_trusted(self):
+        """模型が自分で言う確かさは使わない。2 回聞いてそろった判断（agreed）だけを使う"""
+        a = thinker.parse_vision('{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.99, "against": "left_right"}')
         self.assertFalse(thinker.usable(a))
-        a = thinker.parse_vision('{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.8, "against": "left_right"}')
-        self.assertTrue(thinker.usable(a))
+        self.assertTrue(thinker.usable(dict(a, agreed=True)))
+        self.assertFalse(thinker.DECIDES_REDRAW)
+
+    def test_two_answers_must_agree(self):
+        from PIL import Image
+
+        class Flip:
+            def __init__(self, replies):
+                self.replies = list(replies)
+
+            def ready(self):
+                return True
+
+            def ask(self, images, text, **k):
+                return self.replies.pop(0)
+        im = Image.new("RGB", (100, 100), "white")
+        w = '{"seen": ["six fingers"], "verdict": "wrong", "certainty": 0.9}'
+        o = '{"seen": ["five fingers"], "verdict": "ok", "certainty": 0.9}'
+        r = thinker.inspect(Flip([w, o]), im, (10, 10, 40, 40), "1girl", "手")
+        self.assertEqual((r["answer"]["verdict"], r["use"]), ("unknown", False))
+        r = thinker.inspect(Flip([w, w]), im, (10, 10, 40, 40), "1girl", "手")
+        self.assertEqual((r["answer"]["verdict"], r["use"]), ("wrong", True))
 
     def test_bad_shape(self):
-        for t in ("no", '{"verdict": "maybe", "seen": ["x"], "certainty": 0.9}', '{"verdict": "ok", "seen": ["x"]}',
-                  '{"verdict": "ok", "seen": ["x"], "certainty": 2}'):
+        for t in ("no", '{"verdict": "maybe", "seen": ["x"], "certainty": 0.9}', '{"seen": ["x"]}',
+                  '{"verdict": "ok", "seen": 3}'):
             self.assertIsNone(thinker.parse_vision(t), t)
 
     def test_zoom_enlarges_crop(self):
@@ -285,6 +306,7 @@ class VisionTest(unittest.TestCase):
         v = V('{"seen": [], "verdict": "unknown", "certainty": 0.5, "against": "none"}')
         r = thinker.inspect(v, im, (10, 10, 60, 60), "1girl, waving", "手", previous=im)
         self.assertEqual(v.got[0], 3)   # 拡大した囲み、左右の対の側、前の工程の同じ所
+        self.assertIn(thinker.NO_THINK, thinker.VISION_SYSTEM + "\n" + thinker.NO_THINK)
         self.assertIn("1girl, waving", v.got[1])
         self.assertFalse(r["use"])
         self.assertEqual(thinker.inspect(None, im, (0, 0, 5, 5), "x", "手")["use"], False)
