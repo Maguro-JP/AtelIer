@@ -137,5 +137,46 @@ class FaceAboveHandsTest(unittest.TestCase):
         self.assertEqual(got["bad"], [])
 
 
+class NotAHandTest(unittest.TestCase):
+    """読めない手の枠のうち、部位分けで腕がほとんど入っていない物（髪・顔・服）は手ではない物として外し、
+    腕の先の崩れた手は残す"""
+
+    def _seg(self):
+        seg = np.zeros((100, 100), np.uint8)
+        seg[0:40, 0:40] = 2      # 髪
+        seg[60:100, 60:100] = 14  # 腕（手を含む）
+        return seg
+
+    def test_hair_read_as_unreadable_hand_is_dropped(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [0, 0, 40, 40], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_non_hands(out, seg=self._seg())
+        self.assertEqual(got["hands"], [])
+        self.assertEqual(got["bad"], [])
+
+    def test_broken_hand_on_the_arm_is_kept(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [60, 60, 100, 100], "unreadable": True, "seen": True}],
+               "bad": ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"]}
+        got = handcheck._drop_non_hands(out, seg=self._seg())
+        self.assertEqual(len(got["hands"]), 1)
+        self.assertEqual(got["bad"], ["手 1: 手の形が読めない（指がくっついたか、ぼやけている）"])
+
+    def test_readable_hand_is_never_dropped(self):
+        """手の形が読めた枠は、腕が写っていなくても外さない"""
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [0, 0, 40, 40], "seen": True, "bad": ["指が多い（親指の外に 5 本。4 本のはず）"]}],
+               "bad": ["手 1: 指が多い（親指の外に 5 本。4 本のはず）"]}
+        got = handcheck._drop_non_hands(out, seg=self._seg())
+        self.assertEqual(len(got["hands"]), 1)
+
+    def test_no_segmentation_drops_nothing(self):
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [{"box": [0, 0, 40, 40], "unreadable": True, "seen": True}], "bad": ["手 1: 手の形が読めない"]}
+        got = handcheck._drop_non_hands(out, im=None)
+        self.assertEqual(len(got["hands"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

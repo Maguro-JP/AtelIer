@@ -43,31 +43,57 @@ jobs:
           # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
           # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
           # 手の検品の組: 固定の見本（library/handqc）の同じ絵で、前と後の検品を比べる（描き直さないので 1 組で足りる）
-          - name: handgen-open
+          # 見本は本番に近い 25 歩で描く（12 歩の絵はぼやけて、目で見た判定がぶれた）。60 分の上限に掛からないよう種を 3 つずつに分ける
+          - name: handgen-open-a
             size: 640x960
-            steps: "12"
+            steps: "25"
             ways: handgen-open
-            seeds: "11,12,13,14,15,16"
-          - name: handgen-fist
+            seeds: "11,12,13"
+          - name: handgen-open-b
             size: 640x960
-            steps: "12"
+            steps: "25"
+            ways: handgen-open
+            seeds: "14,15,16"
+          - name: handgen-fist-a
+            size: 640x960
+            steps: "25"
             ways: handgen-fist
-            seeds: "11,12,13,14,15,16"
-          - name: handgen-peace
+            seeds: "11,12,13"
+          - name: handgen-fist-b
             size: 640x960
-            steps: "12"
+            steps: "25"
+            ways: handgen-fist
+            seeds: "14,15,16"
+          - name: handgen-peace-a
+            size: 640x960
+            steps: "25"
             ways: handgen-peace
-            seeds: "11,12,13,14,15,16"
-          - name: handgen-holding
+            seeds: "11,12,13"
+          - name: handgen-peace-b
             size: 640x960
-            steps: "12"
+            steps: "25"
+            ways: handgen-peace
+            seeds: "14,15,16"
+          - name: handgen-holding-a
+            size: 640x960
+            steps: "25"
             ways: handgen-holding
-            seeds: "11,12,13,14,15,16"
-          - name: handgen-face
+            seeds: "11,12,13"
+          - name: handgen-holding-b
             size: 640x960
-            steps: "12"
+            steps: "25"
+            ways: handgen-holding
+            seeds: "14,15,16"
+          - name: handgen-face-a
+            size: 640x960
+            steps: "25"
             ways: handgen-face
-            seeds: "11,12,13,14,15,16"
+            seeds: "11,12,13"
+          - name: handgen-face-b
+            size: 640x960
+            steps: "25"
+            ways: handgen-face
+            seeds: "14,15,16"
           - name: handqc
             size: 640x960
             steps: "12"

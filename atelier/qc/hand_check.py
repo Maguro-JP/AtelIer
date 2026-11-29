@@ -276,7 +276,54 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     out["bad"] += bad
     if why:
         out["feet_reason"] = why
-    return _drop_face_hands(_add_face(out, im, asked), im)
+    return _drop_non_hands(_drop_face_hands(_add_face(out, im, asked), im), im)
+
+
+NOT_HAND_ARM = 0.08   # 読めない手の枠のうち、部位分けの腕（手を含む）がこの割合に満たない物は、手ではない物（髪・顔・服）とみる（私の推測）
+
+
+def _drop_non_hands(out: dict, im=None, seg=None) -> dict:
+    """手の形が読めない枠・手らしさの低い枠のうち、部位分けで腕（手を含む）がほとんど入っていない物を、手ではない物として外す。
+    上半身の絵で、髪・顔・耳・服を手と読み、35 枠のうち 12 枠が手ではなかった（run 46223220663）。精度優先は、
+    その枠を手として描き直すので、髪や服を壊した。崩れた手は腕の先にあるので残る。部位分けが読めなければ何も外さない"""
+    if getattr(_hands(), "RULES", "v2") == "v1" or not out.get("hands"):
+        return out
+    doubtful = [i for i, hd in enumerate(out["hands"], 1)
+                if hd.get("unreadable") or hd.get("missed") or not hd.get("seen", True)
+                or any(str(b).startswith(("読めない", "presence", "手の形が読めない")) for b in hd.get("bad", []))]
+    if not doubtful:
+        return out
+    if seg is None:
+        try:
+            import tempfile
+            import numpy as np
+            from PIL import Image
+            from atelier.files.paths import use_tools_gen
+            use_tools_gen()
+            import edit
+            src = Path(tempfile.mkdtemp()) / "hands.png"
+            im.convert("RGB").save(src)
+            seg = np.asarray(edit.parts(str(src)).resize(im.size, Image.NEAREST))
+        except Exception:   # noqa: BLE001  部位分けが読めなければ外さない（見逃しを増やさない）
+            return out
+    import numpy as np
+    arms = np.isin(seg, (14, 15))   # tools/gen/edit.py の left_arm・right_arm（手を含む）
+    h, w = arms.shape
+    keep, drop = [], set()
+    for i, hd in enumerate(out["hands"], 1):
+        x0, y0, x1, y1 = (int(v) for v in hd["box"])
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        share = float(arms[y0:y1, x0:x1].mean()) if x1 > x0 and y1 > y0 else 0.0
+        hd["arm_share"] = round(share, 3)
+        if i in doubtful and share < NOT_HAND_ARM:
+            drop.add(i)
+        else:
+            keep.append(hd)
+    if drop:
+        out["hands"] = keep
+        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {i}:") for i in drop)]
+        out["not_hands"] = sorted(drop)
+    return out
 
 
 WRIST_REACH = 0.15   # 手首がこの枠の大きさの割合だけ外にあっても、枠に届いているとみる（私の推測）。0.5 では、顎のすぐ下にある両手の手首（枠の端から 0.2〜0.24）を顔の枠に届くと読み、顔を手として残した（run 46222858876 の種 4）
