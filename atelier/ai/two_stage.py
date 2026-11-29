@@ -248,7 +248,11 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     rounds, best = [], None
-    for k in range(COMPOSE_TRIES):
+    from atelier.ai.stall import Stall
+    watch = Stall(STALL)
+    k = -1
+    while True:   # 回数では切らない。崩れが減らない構図が STALL 回続いたら止める（atelier/ai/stall.py）
+        k += 1
         s_k = seed + 1000 * k
 
         def step(p, i, _t, kw, k=k):
@@ -267,13 +271,15 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
             best = (im, bad)
         if res["readable"] and not bad:
             break
+        if not watch.step(len(bad)):
+            print(f"構図: {STALL} 回続けて崩れが減らなかったので止めます", flush=True)
+            break
     best[0].save(path)
     Path(path).with_name("compose-rounds.json").write_text(json.dumps(rounds, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"構図を保存: {time.time() - t:.0f} 秒（{len(rounds)} 回描いた）", flush=True)
 
 
-COMPOSE_TRIES = 6   # 構図を描き直す回数の上限（速い機械で 1 回 約 4 分）
-FIX_ROUNDS = 6      # 質が先。仕上げのあと、崩れた手を直して検品し直す回数の上限
+STALL = 3   # 構図の描き直しと手の直しは回数で切らず、崩れが減らない回がこれだけ続いたら止める（atelier/ai/stall.py）
 
 
 REFINE_SCALE, REFINE_STRENGTH = 1.5, 0.35
@@ -306,7 +312,7 @@ def refine(pipe, image, prompt: str, negative: str, seed: int, steps: int, guida
 
 
 def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, guidance: float, keep: Path, name: str):
-    """仕上げた絵の手を検品し、崩れた手の所だけを直して、もう一度検品する。崩れが消えるか FIX_ROUNDS 回で止める。
+    """仕上げた絵の手を検品し、崩れた手の所だけを直して、もう一度検品する。崩れが消えるか、崩れが減らない直しが STALL 回続いたら止める。
     直すのは手の枠の中だけで、枠の外は 1 画素も変えない（直した絵の枠の外を、元の絵の画素に戻す）。どの回も残す"""
     import torch
     from PIL import Image, ImageChops, ImageDraw, ImageFilter
@@ -315,8 +321,13 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
     inpaint = None
     rounds = []
     best = None   # (崩れの数, 絵, 検品の結果)。直しで崩れが増えた絵は使わず、崩れの一番少ない絵から直し直す
-    for r in range(FIX_ROUNDS + 1):
+    from atelier.ai.stall import Stall
+    watch = Stall(STALL)
+    r = -1
+    while True:
+        r += 1
         res = handcheck.check(image, asked=prompt)
+        going = watch.step(len(res["bad"]))
         rounds.append({"round": r, "bad": res["bad"], "readable": res["readable"]})
         print(f"仕上げの検品 {r}回目: {handcheck.summary(res)}", flush=True)
         if best is None or len(res["bad"]) < best[0]:
@@ -324,7 +335,7 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
         elif len(res["bad"]) > best[0]:
             image, res = best[1], best[2]
         regions = handcheck.bad_regions(res)   # 手・足・顔のうち、崩れの見つかった所
-        if not regions or r == FIX_ROUNDS:
+        if not regions or not going:
             break
         if inpaint is None:
             parts = {k: v for k, v in pipe.components.items() if k in ("vae", "text_encoder", "text_encoder_2", "tokenizer", "tokenizer_2",

@@ -27,8 +27,9 @@ class ParseTest(unittest.TestCase):
         p = chatplan.parse("猫耳の少女を5枚描いて良いのを残して")
         self.assertEqual((p.body, p.steps, p.repeat, p.keep_best), ("猫耳の少女", ["draw"], 5, True))
 
-    def test_repeat_capped(self):
-        self.assertEqual(chatplan.parse("100回描いて").repeat, chatplan.MAX_REPEAT)
+    def test_repeat_not_capped(self):
+        # 枚数は上限で縛らない（工程の数や回数に上限を決めない）
+        self.assertEqual(chatplan.parse("100回描いて").repeat, 100)
 
     def test_chain_in_written_order(self):
         p = chatplan.parse("この絵を2倍にしてから透過して")
