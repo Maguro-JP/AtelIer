@@ -6,7 +6,7 @@
 その崩れが決まった工程まで戻って直す。次の工程は、前の工程で決めた物を土台にして壊さずに足す。線画は色を塗る前の工程で、色のついた絵に上から線を引かない。
 
 設計の決まり（工程の管理の設計は docs/knowledge/drawing-phases.md の「工程の管理の設計」）:
-- 9 の工程（PHASES）は人の描き方の段。段の中を、描く工程・確かめる工程（項目ごと、atelier/ai/phase_items.py）・
+- 10 の工程（PHASES）は人の描き方の段。段の中を、描く工程・確かめる工程（項目ごと、atelier/ai/phase_items.py）・
   直す工程（崩れ 1 つにつき 1 つ）・確かめ直す工程（直した項目だけ）・聞く工程に分け、計画（atelier/ai/phase_plan.py）の表に並べる。
   確かめる工程が崩れを見つけたら、直す工程と確かめ直す工程を表に差し込む。表示・一時停止・聞く所・記録は全部この表から出す
 - 描く工程は測らない・直さない。測るのは確かめる工程、直すのは直す工程だけ（前は 1 つの工程の中で描く・測る・直すを全部していた）
@@ -26,7 +26,7 @@
 - 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（サムネイル・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
 - 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
-- 確かめ（confirm）を渡すと、9 の工程の 1 つが終わるたびに呼び、「進める」「この工程を描き直す」「言葉を足して描き直す」を受ける
+- 確かめ（confirm）を渡すと、10 の工程の 1 つが終わるたびに呼び、「進める」「この工程を描き直す」「言葉を足して描き直す」を受ける
 - 止める旗が立ったら、工程の区切りで止まる
 """
 from __future__ import annotations
@@ -92,15 +92,15 @@ BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用
 
 PHASES = [
     ("目的", "何を一番見せるか（主役）", "頼み", "頼みの言葉の数、主役の言葉"),
-    ("サムネイル", "ラフ画（線で構図を 1 枚直接描いて決める）", "白と黒の塊、画面の重さ", "人数、描かれていない物、重さの片寄り（weight_x）"),
-    ("アタリ", "構図の調整と下描き（体の形・顔・手・足・服・髪・持ち物）", "立てるか、等身、体の形、手・足・顔、頼んだ物", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数、描かれていない物"),
-    ("線画", "ペンでなぞって描き、清書で仕上げる（パーツの検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、手・足・顔、頼んだ物", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、手・足・顔の崩れの数、描かれていない物"),
+    ("サムネイル", "小さなラフで構図を 1 枚描いて決める", "白と黒の塊、画面の重さ", "人数、描かれていない物、重さの片寄り（weight_x）"),
+    ("アタリ", "構図の調整と下描き（主役と物の形・大きさ・位置。人や動物なら体・顔・手足、物なら輪郭と部品、風景なら地平線と奥行き）", "主役の形と位置、頼んだ物（人や動物なら立てるか・等身・手・足・顔）", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数、描かれていない物"),
+    ("線画", "ペンでなぞって描き、清書で仕上げる（形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、手・足・顔の崩れの数、描かれていない物"),
     ("下塗り", "部位ごとの色", "色の塊、色の数", "色の数（colors）"),
     ("光源", "光の向き 1 つ", "光の来る側", "左右・上下の明るさの差（dx, dy）"),
-    ("影 2 段", "影 1 段目・2 段目", "影の向きのそろい、影が光より明るくないか", "影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
-    ("光・艶・目のハイライト", "目の光、髪の艶、水の光、葉のつや", "目の中の光、水の光、葉のつや", "両目の一番明るい画素（eye_max）、水の明るさの広がり、葉の明るさの広がり"),
-    ("ディテール", "質感・小さい印・汚し・影の締め（仕上げの直前。消す直しはしない）", "ディテールの量、影の締まり", "主役の内側の質感の密度（detail_density）、影と光の明るさの差（shade_minus_lit）"),
-    ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、タイヤの丸み、左右対称、遠近の収束", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
+    ("影", "影 1 段目・2 段目", "影の向きのそろい、影が光より明るくないか", "影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
+    ("ハイライト", "光と艶（物の艶、水の光、葉のつや。目のある物は目の光）", "目の中の光、水の光、葉のつや", "両目の一番明るい画素（eye_max）、水の明るさの広がり、葉の明るさの広がり"),
+    ("ディテール", "前の工程から増えた汚れの見張り（模型で描き重ねない。新しい物も質感の言葉も足さない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
+    ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
 ]
 NAMES = [p[0] for p in PHASES]
 # サムネイルは土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、サムネイルだけの大きさ・工程の数の割合は持たない。
@@ -491,7 +491,7 @@ def _grow(mask, r):
     return mask if r <= 0 else grow_image(mask, 2 * r + 1)
 
 
-DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、アタリ、線画、下塗り、影 2 段、ディテール）。ほかは測るだけで、描く工程を表に置かない
+DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、アタリ、線画、下塗り、影、ディテール）。ほかは測るだけで、描く工程を表に置かない
 
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
@@ -501,7 +501,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
     返るのは全部の工程が検品を通ったときか、利用者に聞いて止まったとき（asked）だけ。止めるのは利用者の「止める」（Stopped）だけ。
-    confirm(i, 名前, 絵, 記録) は工程（9 の工程の 1 つ）の最後に呼び、"go"・"redo"・("words", 足す言葉の訳) を返す。
+    confirm(i, 名前, 絵, 記録) は工程（10 の工程の 1 つ）の最後に呼び、"go"・"redo"・("words", 足す言葉の訳) を返す。
     pause_key があれば、打ち切られたとき・聞いて止まったときに、計画と位置と土台を atelier/files/pause_keep.py に残す。
     続きから描くのは resume=True のときだけ（窓の「再開」と、聞いて止まった工程への答え）。
     resume でない呼び直しは新しい描画で、残っていた途中は引き継がず白い紙から描く
@@ -1099,24 +1099,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return pt.keep_clean(img, out, pt.face_box(st.get("points") or {})), True
 
     def d_detail(v):
-        """ディテール: 仕上げの直前に、質感と小さい印を足して整える。消す直しはしない
-        （清書より後に消すと、足した表現まで消える）。足すことで影や汚しなどの表現が
-        潰れるくらいなら、弱い強さで試し直し、それでも駄目なら足さずに元の絵で進む"""
+        """ディテール: 模型で描き重ねない。前は頼んでいない質感の言葉（DETAIL_WORDS）を足して絵全体を描き重ね、
+        斑点やブツブツを撒いて絵を汚した（汚す工程になっていた）。今は入り口の絵を残して汚れの見張りの基準にし、
+        頼みに網点・トーンがあるときだけ影の側に柄を入れる"""
         img = st["image"]
         if img is None:
             return {"image": img}
         st["detail_entry"] = img   # ディテール工程に入ったときの絵。工程全体で増えた斑点の見張りの基準
-        out = detail_pass(img, SHINE, st["seed"] + v * 1000)
-        if out is None:
-            out = detail_pass(img, SHINE / 2, st["seed"] + v * 1000 + 1)
-        if out is None:
-            say("ディテールを足すと影や細部が潰れるので、元の絵のまま進みます")
-            img, _toned = tone_pattern(img)
-            return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}}
-        say("ディテールを足しています（質感・小さい印。消す直しはしません）")
-        out, _toned = tone_pattern(out)
-        return {"image": out, "words": [detail_prompt()],
-                "numbers": {"detail": pt.detail_density(out).get("density")}}
+        img, toned = tone_pattern(img)
+        say("ディテール: 絵を描き重ねずに、影の締まりと汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
+        return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}}
 
     def draws(i):
         return i in DRAWS or (line_art and i == 4)   # 線の仕上げも描く工程
@@ -1395,14 +1387,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws, numbers = [], {}
         dd = pt.detail_density(img)
         if dd.get("readable"):
-            numbers["detail"] = dd["density"]
-            if dd["density"] < DETAIL_LEAST:
-                flaws.append(f"ディテールが薄い（{dd['density']}）")
+            numbers["detail"] = dd["density"]   # 質感の量は記録だけ。薄いからと描き重ねると、絵を汚した
+        entry = st.get("detail_entry")
+        if entry is not None and entry.size == img.size:
+            ns, nb = pt.new_specks(entry, img), pt.new_bumps(entry, img)
+            numbers.update({"new_specks": ns, "new_bumps": nb})
+            if ns > SPECKS_MOST or nb > SPECKS_MOST:
+                flaws.append(f"ディテールで汚れが増えた（斑点 {ns}、ブツブツ {nb}）")
         sh = pt.shadows(img, st.get("light") or {})
         if sh.get("readable"):
-            numbers["shade_minus_lit"] = sh["shade_minus_lit"]
-            if sh["shade_minus_lit"] > 0:
-                flaws.append(f"影の締まりが弱い（影が光より明るい {sh['shade_minus_lit']}）")
+            numbers["shade_minus_lit"] = sh["shade_minus_lit"]   # 影の向きと締まりは影の工程で直す。ここで描き直すと絵を汚した
         d = pt.dust(img)
         if d.get("readable"):
             numbers["dust"] = d["count"]
@@ -1608,7 +1602,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         "phase_left": phase_left, "need": plan.need(), **(extra or {})})
 
     def phase_row(i):
-        """今の工程（9 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
+        """今の工程（10 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
         row = final.get(i)
         if row is None or row.get("visit") != visits[i] or row.get("closed"):
             row = {"phase": names[i], "decides": phase_info[i][1], "checks": phase_info[i][2], "numbers_of": phase_info[i][3],
@@ -1794,11 +1788,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item == "線の強弱":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "thicken"})]
         if item == "ディテール":
-            # 質感の締め直し（純粋な操作）。新しい物は描かないし、何も消さない
+            # 増えた汚れを工程の入り口の色に戻す（純粋な操作）。新しい物は描かない
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "detail"})]
         if item == "影の締まり":
-            # 弱い強さでディテールを描き直す（潰れの見張りを通らなければ元のまま＝直らなかった扱い）
-            return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "detail_retry"})]
+            # 影の側だけを描き直す（影の工程と同じ直し）。前は質感の言葉を足して絵全体を描き重ね、絵を汚した
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "shadow_side"})]
         if item == "影":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "shadow_side"})]
         if item == "水の光":
@@ -2118,7 +2112,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
                                      "shine": "光を付ける", "catchlight": "目に光を置く", "mirror": "鏡写し",
-                                     "detail": "質感を締める", "detail_retry": "弱く描き直す",
+                                     "detail": "汚れを戻す", "detail_retry": "弱く描き直す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる"}[op]
                         if cur is None:
@@ -2171,14 +2165,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 dd = diff(cur, tried, mask)
                                 changed = (dd["inside"] or 0) >= 10
                         elif op == "detail":
-                            say(f"質感を締め直しています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried = pt.keep_clean(cur, pt.enhance_detail(cur), pt.face_box(st.get("points") or {}))
+                            say("増えた汚れを、ディテールの工程に入る前の色に戻しています: " + "、".join(s.get("flaws", [])[:3]))
                             dentry = st.get("detail_entry")   # 名前は entry にしない（draw の工程の入り口の記録と別物）
-                            if (dentry is not None and dentry.size == tried.size
-                                    and (pt.new_specks(dentry, tried) > SPECKS_MOST or pt.new_bumps(dentry, tried) > SPECKS_MOST)):
-                                say("質感の締め直しで、ディテール工程に入ってから増えた斑点が境目を超えたので、採用しません")
-                                tried = cur   # 工程全体で増えた斑点の見張り（1 回ごとでは境目未満でも積み重なる）
-                            tried = pt.restore_new_marks(cur, tried)
+                            # 前はアンシャープで質感を締めていたが、粒も一緒に強めて絵を汚した。今は増えた斑点だけを戻す
+                            tried = pt.restore_new_marks(dentry, cur) if dentry is not None and dentry.size == cur.size else cur
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN

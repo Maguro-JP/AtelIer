@@ -354,3 +354,5 @@
 - 2026-12-01: 光・艶の直しは、色の面の外を変えず、明るさを白へ柔らかく寄せる足し方にする（葉は塊の上から薄れる重み、水は横にぼかした筋）。一律の倍率や格子の点は機械の模様になって絵を壊したため（触る場所: atelier/ai/phase_tools.py の shine_leaf、shine_water、_soft_light）
 - 2026-12-01: 目の光の直しは、模型で目を描き直さず、瞳の上に小さな光の点を置く操作にする。直すたびに強さと囲みが上がり、顔が描き替わったため（触る場所: atelier/ai/phase_tools.py の add_catchlights、atelier/ai/phases.py の「目の光」）
 - 2026-12-01: 窓が隠れている間は、筆の見せ方の絵を作らず時間だけ進める（触る場所: atelier/paint/brush_reveal.py の Player._on_screen）
+- 2026-12-01: 精度優先の工程は AtelIer の一般の描き方として名前と中身を決める（「影 2 段」は「影」、「光・艶・目のハイライト」は「ハイライト」。アタリ・線画・仕上げも人物専用の書き方にしない）。CharacterDesigner から移したままの人物用の名前が残っていたため（触る場所: atelier/ai/phases.py の PHASES、atelier/ai/phase_items.py）
+- 2026-12-01: ディテールの工程は模型で描き重ねず、増えた汚れを工程の入り口の色に戻すだけにする。頼んでいない質感の言葉（DETAIL_WORDS）で絵全体を描き重ね、アンシャープで粒も強め、斑点を撒いて絵を汚していたため。影の締まりは影の工程で直す（触る場所: atelier/ai/phases.py の d_detail、m_detail、「ディテール」の直し）
