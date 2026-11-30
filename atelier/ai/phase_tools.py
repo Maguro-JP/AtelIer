@@ -1295,7 +1295,11 @@ def shade_second(image, lit: dict, keep=None, subject=None):
         return image, 0
     cx = xs.mean()
     if subject is None and float(m.mean()) > SHADE2_SCENE:
-        m = np.ones_like(m)
+        # 背景のある絵で主役の形が読めない。前は絵の全体を主役とみて、壁や空まで半分暗くしていた（背景に影の段が付いた）。
+        # なだらかな壁の上では、明るさの境が横の縞と粒になって出た（本物の工程の絵で、縦の隣の差が 1.39 から 3.39 に増えた）。
+        # 形が分からない物に影は置かない（測れなかったことを測れたことにしない）。明るさを均して重みを決める案は、
+        # 暗い服の隣の背景と白い襟まで暗くしたので採らない
+        return image, 0
     cols = np.arange(m.shape[1], dtype=np.float32)[None, :]
     ramp = max(1.0, SHADE2_SIDE_RAMP * float(xs.max() - xs.min() + 1))   # 左右の境をなだらかにする幅（画素）
     toward = (cx - cols) if lit["dx"] > 0 else (cols - cx)                # 影の側へ進むほど大きい

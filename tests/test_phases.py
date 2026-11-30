@@ -4369,7 +4369,13 @@ class ShadeSecondSmoothTest(unittest.TestCase):
         import numpy as np
         im = self.scene()
         self.assertGreater(float(pt.silhouette(im).mean()), pt.SHADE2_SCENE)   # 紙の無い絵（背景のある絵）
-        out, hit = pt.shade_second(im, {"readable": True, "dx": -30.0, "dy": 0.0})
+        # 主役の形が読めない背景のある絵には、影を置かない（前は絵の全体を暗くして、壁に横の縞と粒が出た）
+        same, none = pt.shade_second(im, {"readable": True, "dx": -30.0, "dy": 0.0})
+        self.assertEqual(none, 0)
+        self.assertEqual(same.tobytes(), im.tobytes())
+        subject = np.zeros((im.height, im.width), bool)
+        subject[40:160, 44:84] = True
+        out, hit = pt.shade_second(im, {"readable": True, "dx": -30.0, "dy": 0.0}, subject=subject)
         self.assertGreater(hit, 0)
         ratio = pt.luminance(out).astype(float) / np.maximum(pt.luminance(im).astype(float), 1.0)
         step_x = np.abs(np.diff(ratio, axis=1))
