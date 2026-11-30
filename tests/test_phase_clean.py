@@ -58,5 +58,23 @@ class DetailKeepsCleanTest(unittest.TestCase):
         self.assertGreater(int(np.abs(a - b)[5:30, 5:30].max()), 0)
 
 
+class NewMarksTest(unittest.TestCase):
+    def test_restores_few_new_marks_without_erasing_existing_ink_or_tint(self):
+        from atelier.ai import phase_tools as pt
+        before = Image.new("RGB", (96, 96), (200, 180, 155))
+        ImageDraw.Draw(before).line((20, 10, 20, 80), fill="black", width=2)
+        after = before.point(lambda v: min(255, v + 4))
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((35, 35, 37, 37), fill=(20, 20, 20))
+        draw.rectangle((55, 55, 57, 57), fill=(235, 125, 160))
+
+        out = pt.restore_new_marks(before, after)
+
+        self.assertEqual(out.getpixel((36, 36)), before.getpixel((36, 36)))
+        self.assertEqual(out.getpixel((56, 56)), before.getpixel((56, 56)))
+        self.assertEqual(out.getpixel((20, 40)), after.getpixel((20, 40)))
+        self.assertEqual(out.getpixel((75, 75)), after.getpixel((75, 75)))
+
+
 if __name__ == "__main__":
     unittest.main()

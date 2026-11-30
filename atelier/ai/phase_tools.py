@@ -640,47 +640,69 @@ def local_texture(image, mask) -> float:
     return float(lum[m].std())
 
 
-def new_specks(before, after) -> int:
-    """前には無かった、暗い小さな塊（点・短い線）の数。仕上げ系の描き重ねが
-    ゴミの線を散らかしていないかを見る（利用者の指摘: ゴミの線をばらまいて、
-    壊すことを仕上げだと思ってる）。既にある暗さに重なる・つながる物は数えない"""
+def _mark_components(mask, minimum):
     import numpy as np
-    try:
-        from scipy import ndimage
-    except Exception:   # noqa: BLE001  scipy が無ければ数えられない（0 を返し、止めない）
-        return 0
-    lb = luminance(before) < 80
-    la = luminance(after) < 80
-    new = la & ~ndimage.binary_dilation(lb, iterations=1)
-    lab, n = ndimage.label(new)
-    if not n:
-        return 0
-    sizes = ndimage.sum(new, lab, range(1, n + 1))
-    return int((sizes <= DUST_MAX_PIXELS).sum())
+    from scipy import ndimage
+
+    labels, count = ndimage.label(mask)
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    keep = (sizes >= minimum) & (sizes <= DUST_MAX_PIXELS)
+    keep[0] = False
+    return labels, keep
 
 
-def new_bumps(before, after) -> int:
-    """滑らかだった所に新しくできた、小さな強い変化の塊の数。ディテールの
-    描き重ねが、肌などの滑らかな面にブツブツ（でき物）を足していないかを見る。
-    滑らかな所への強い小さな変化は、質感ではなく汚れ・でき物（利用者の指摘）"""
+def _speck_components(before, after):
+    from scipy import ndimage
+
+    old_dark = luminance(before) < 80
+    new_dark = luminance(after) < 80
+    return _mark_components(new_dark & ~ndimage.binary_dilation(old_dark, iterations=1), 1)
+
+
+def _bump_components(before, after):
     import numpy as np
-    try:
-        from scipy import ndimage
-    except Exception:   # noqa: BLE001  scipy が無ければ数えられない（0 を返し、止めない）
-        return 0
+    from scipy import ndimage
+
     a = np.asarray(before.convert("RGB"), np.int16)
     b = np.asarray(after.convert("RGB"), np.int16)
     diff = np.abs(a - b).max(axis=2) > 36
     lum = luminance(before).astype(np.float32)
     mean = ndimage.uniform_filter(lum, size=5)
     var = ndimage.uniform_filter(lum * lum, size=5) - mean * mean
-    smooth = var < 36.0   # 前の絵で滑らかだった所（ばらつき 6 未満）
-    mask = diff & smooth
-    lab, n = ndimage.label(mask)
-    if not n:
+    return _mark_components(diff & (var < 36.0), 2)
+
+
+def new_specks(before, after) -> int:
+    """元の暗い画素につながらない、新しい小さな暗い塊の数。"""
+    try:
+        _, keep = _speck_components(before, after)
+        return int(keep.sum())
+    except ImportError:
         return 0
-    sizes = ndimage.sum(mask, lab, range(1, n + 1))
-    return int(((sizes >= 2) & (sizes <= DUST_MAX_PIXELS)).sum())
+
+
+def new_bumps(before, after) -> int:
+    """元は滑らかだった所にできた、小さな強い変化の塊の数。"""
+    try:
+        _, keep = _bump_components(before, after)
+        return int(keep.sum())
+    except ImportError:
+        return 0
+
+
+def restore_new_marks(before, after):
+    """検出した新しい点や斑点の画素を、候補を作る前の色に戻す。"""
+    import numpy as np
+    from PIL import Image
+
+    if before is after or before.size != after.size:
+        return after
+    specks, dark = _speck_components(before, after)
+    bumps, contrast = _bump_components(before, after)
+    mask = dark[specks] | contrast[bumps]
+    if not mask.any():
+        return after
+    return Image.composite(before.convert("RGB"), after.convert("RGB"), Image.fromarray(np.uint8(mask) * 255))
 
 
 def grain(image) -> float:

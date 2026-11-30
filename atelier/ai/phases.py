@@ -1055,7 +1055,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         通った結果だけを返す。通らなければ None（呼び出し側は元の絵のまま進む）"""
         if not can_refine or img is None:
             return None
-        out = painter.refine(detail_prompt(), seed, img, strength=strength, on_step=on_step, **pv)
+        out = painter.refine(detail_prompt(), seed, img, strength=strength, on_step=on_step)
         if out is None or out.size != img.size:
             return None
         out = keep_tone(out, img, "ディテール")
@@ -1080,6 +1080,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return None   # 工程の中で斑点が積み重なっている。採用しない
         # 見張りを通った描き重ねでも、前の工程の綺麗な所（線と顔）は元の絵のまま。質感は線と顔の外にだけ足す。
         # 見張りは描き重ねそのもので測る（守ったあとの絵で測ると、潰れた影を見逃す）
+        out = pt.restore_new_marks(img, out)
         return pt.keep_clean(img, out, pt.face_box(st.get("points") or {}))
 
     TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
@@ -2170,6 +2171,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     and (pt.new_specks(dentry, tried) > SPECKS_MOST or pt.new_bumps(dentry, tried) > SPECKS_MOST)):
                                 say("質感の締め直しで、ディテール工程に入ってから増えた斑点が境目を超えたので、採用しません")
                                 tried = cur   # 工程全体で増えた斑点の見張り（1 回ごとでは境目未満でも積み重なる）
+                            tried = pt.restore_new_marks(cur, tried)
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN
@@ -2370,6 +2372,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     tried = cur
                                     dd = diff(cur, tried, m)
                                     s["rejected"] = True
+                                elif names[i] == "仕上げ" and how.get("mask") != "pen":
+                                    tried = pt.restore_new_marks(cur, tried)
+                                    dd = diff(cur, tried, m)
                                 attempted = True
                         if attempted:
                             s.update({"strength": strength, "diff": dd["mean"], "outside": dd["outside"], "inside": dd["inside"],

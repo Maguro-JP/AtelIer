@@ -2685,8 +2685,7 @@ class DetailAccumulationTest(unittest.TestCase):
         self.assertGreaterEqual(painter.detail_calls, 2)   # ディテールの描き重ねが複数回走った
         self.assertIsNotNone(painter.before_detail)
         specks = pt.new_specks(painter.before_detail, got["image"])
-        self.assertLessEqual(specks, phases.SPECKS_MOST,
-                             f"ディテール工程で斑点が {specks} 個まで積み重なった")
+        self.assertEqual(specks, 0, f"ディテール工程で新しい斑点が {specks} 個残った")
 
 
 class EraseThenDrawOrderTest(unittest.TestCase):

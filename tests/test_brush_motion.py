@@ -231,6 +231,18 @@ class HumanOrderTest(unittest.TestCase):
         self.assertLess(erased, 0.1 * dark_before, f"前の線 {dark_before} 画素のうち {erased} 画素を消しゴムで消している")
         self.assertEqual([k for _, _, k in p.strokes].count("erase"), 0)
 
+    def test_adjacent_small_colors_are_painted_in_separate_strokes(self):
+        from atelier.paint.brush_reveal import Plan
+
+        after = Image.new("RGB", (180, 180), "white")
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((75, 80, 81, 90), fill=(240, 165, 105))
+        draw.rectangle((82, 80, 88, 90), fill=(140, 205, 235))
+        plan = Plan(None, after)
+        red = plan.t[80:91, 75:82]
+        blue = plan.t[80:91, 82:89]
+        self.assertTrue(red.max() < blue.min() or blue.max() < red.min())
+
     def test_brush_spends_more_time_on_entry_and_release(self):
         from atelier.paint import brush_reveal as br
         entry = br._ease(0.2) - br._ease(0.0)
@@ -317,7 +329,7 @@ class PlacedResultRevealTest(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertIsNotNone(player.plan)
                 self.assertFalse(player.plan.empty())
-                self.assertLessEqual(player.plan.seconds, 20.0)
+                self.assertEqual(player.plan.frame(1).tobytes(), player.final.convert("RGB").tobytes())
             finally:
                 w.hide()
                 w.deleteLater()

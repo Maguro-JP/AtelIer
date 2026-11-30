@@ -233,7 +233,9 @@ class Plan:
                 s2 = pad[4 + dy:4 + dy + hh, 4 + dx:4 + dx + ww]
                 out |= (s1 - g > 20) & (s2 - g > 20)
             return out
-        ridge_a = ridge_of(lum_a) & dark
+        # 明るい有彩色の細い面を、黒線や鉛筆線と一緒になぞらない。
+        chroma = self.A.max(axis=2) - self.A.min(axis=2)
+        ridge_a = ridge_of(lum_a) & dark & ((lum_a < 145) | (chroma < 24))
         ridge_b = ridge_of(lum_b)
         # 消すのは、前の工程から消えた所だけ。明るくなっても、すぐそばに新しい線がある所は
         # 「同じ線を引き直した」所なので消しゴムで消さず、新しい線をなぞる筆が通ったときに入れ替える。
@@ -439,11 +441,15 @@ class Plan:
         t0 = len(segs)
         trace(minors)
         stages.append(("line", t0, len(segs)))
-        # 4. 細かい所: 残りの差を近いものどうしでまとめ、まとまりごとに小さい筆で往復する
+        # 5. 細かい所: 色が同じ範囲を一箇所ずつ塗り切る。
         t0 = len(segs)
         small = rest & ~taken
         if small.any():
-            run_zig("fill", clumps(small, sr * 2), lambda n_: sr)
+            palette = self.A.astype(np.int32) // 32
+            small_key = palette[..., 0] * 64 + palette[..., 1] * 8 + palette[..., 2]
+            groups = [group for color in np.unique(small_key[small])
+                      for group in clumps(small & (small_key == color), sr * 0.5)]
+            run_zig("fill", groups, lambda n_: sr)
         stages.append(("detail", t0, len(segs)))
 
         # 筆で描かない小さな差は、一番近いストロークの画素の仲間にする（そのストロークの筆が通ったときに一緒に入れ替える）
