@@ -392,6 +392,42 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.deleteLater()
                 spin()
 
+    def test_hidden_window_skips_frames_but_keeps_time(self):
+        """窓が隠れているときは毎コマの絵を作らず、時間だけ進める（見えない絵の計算を省く）"""
+        from tempfile import TemporaryDirectory
+        from unittest import mock
+
+        from tests.test_uifix import spin
+        from tests.test_works import window
+        from atelier.paint.brush_reveal import Plan, Player
+        with TemporaryDirectory() as d:
+            w = window(d)
+            pl = Player(w.canvas)
+            try:
+                before = Image.new("RGB", (64, 64), "white")
+                after = before.copy()
+                ImageDraw.Draw(after).line((8, 16, 48, 16), fill="black", width=3)
+                plan = Plan(before, after)
+                plan.fill()
+                pl.plan, pl.t, pl.seconds, pl.final = plan, 0.1, 2.0, after
+                pl.timer.start()
+                with mock.patch.object(pl, "_on_screen", return_value=False), \
+                        mock.patch.object(pl, "_overlay") as over, mock.patch.object(plan, "frame", wraps=plan.frame) as fr:
+                    pl._tick()
+                    self.assertGreater(pl.t, 0.1)
+                    over.assert_not_called()
+                    fr.assert_not_called()
+                with mock.patch.object(pl, "_on_screen", return_value=True), mock.patch.object(pl, "_overlay") as over:
+                    pl._tick()
+                    over.assert_called_once()
+                w.hide()
+                self.assertFalse(pl._on_screen())
+            finally:
+                pl.finish()
+                w.hide()
+                w.deleteLater()
+                spin()
+
     def test_unchanged_stage_does_not_drop_the_next_picture(self):
         import time
         from tempfile import TemporaryDirectory

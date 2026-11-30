@@ -1085,7 +1085,8 @@ class Painter:
         loaded_as = getattr(self, "placed", None) if self._pipe is not None else None
         return mb.choose(gb, want, family, b, cuda, loaded_as=loaded_as, single_file=single, fp32=fp32,
                          light=self.low_memory, step=getattr(fam(family), "multiple", 64),
-                         allow_shrink=allow_shrink, quantized=getattr(self, "quantized", False))
+                         allow_shrink=allow_shrink, quantized=getattr(self, "quantized", False),
+                         floor_area=trained_area_of(self.model, self._pipe))
 
     def memory_guard(self, size=None):
         """読む前に、RAM と VRAM の予算に収まる置き方と大きさを決める。前は空いている RAM だけを見て、GPU に収まる模型でも

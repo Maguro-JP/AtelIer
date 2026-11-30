@@ -18,7 +18,7 @@ from __future__ import annotations
 from atelier.ai.phase_items import PHASE_ITEMS
 
 KIND_WORDS = {"draw": "描く", "check": "確かめる", "mend": "直す", "recheck": "確かめ直す", "ask": "聞く"}
-SEP = "／"   # 工程の名前と工程の中身の区切り（工程の名前「影 2 段」に空白があるので空白では区切らない）
+SEP = "／"   # 工程の名前と工程の中身の区切り（工程の名前に空白を含めてもよいように、空白では区切らない）
 
 
 def step(kind: str, phase: int, item: str = "", **more) -> dict:

@@ -338,7 +338,7 @@ class PhasesTest(unittest.TestCase):
 
     def test_nine_phases_in_order(self):
         self.assertEqual(phases.NAMES, ["目的", "サムネイル", "アタリ", "線画",
-                                        "下塗り", "光源", "影 2 段", "光・艶・目のハイライト", "ディテール", "仕上げ"])
+                                        "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"])
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
 
@@ -382,6 +382,21 @@ class PhasesTest(unittest.TestCase):
         # 土台の一発の絵は工程の数を減らさない（AI モードの 1 枚と同じ描き方）
         self.assertEqual(sorted(x[2] for x in paints), [20])
         self.assertIn("picked", got["phases"][1]["numbers"])
+
+    def test_detail_phase_does_not_paint_over_the_picture(self):
+        """ディテールの工程は模型で描き重ねない（頼んでいない質感の言葉で絵全体を描き重ね、斑点を撒いて汚した）"""
+        class P(Painter):
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                self.log.append(("refine", seed, strength, prompt))
+                return image.copy()
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            painter = P()
+            phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=hand_only_checks(bad_times=0))
+        self.assertFalse([x for x in painter.log if x[0] == "refine" and phases.DETAIL_WORDS in str(x[-1])], painter.log)
+        self.assertIn("ディテール", phases.NAMES)
+        self.assertIn("影", phases.NAMES)
+        self.assertIn("ハイライト", phases.NAMES)
+        self.assertFalse(any("汚し" in p[1] for p in phases.PHASES))
 
     def test_back_to_draft_fixes_regions_only_and_stronger(self):
         """手の崩れで下描きへ戻ったら、絵全体を描き重ね直さず、崩れた枠の中だけを前より強く直す"""
@@ -2202,7 +2217,7 @@ class DegradationGuardTest(unittest.TestCase):
 
     def test_dust_mask_is_the_specks_themselves(self):
         """ゴミの囲みは塊そのものだけ。枠の円で広げると、細い線の欠片が集まった所（顔など）まで
-        紙の色で消えて、平らな塊になる（実測: 影 2 段の絵で円の囲みは頭の 19% を覆った）"""
+        紙の色で消えて、平らな塊になる（実測: 影の絵で円の囲みは頭の 19% を覆った）"""
         import numpy as np
         from PIL import Image, ImageDraw
         im = Image.new("RGB", (256, 384), "white")
@@ -2648,7 +2663,7 @@ class ColoringDefectsTest(unittest.TestCase):
         self.assertFalse(mends[0].get("changed"), mends)   # 斑点を散らかした描き直しは採用されていない
         self.assertTrue(any(m.get("mend") == "塗り残しを埋める" and m.get("changed") for m in mends), mends)
         self.assertLessEqual(pt.coverage_mask(got["image"])[1], phases.COVERAGE_MOST)
-        for x, y in ((20, 54), (26, 60), (38, 66), (44, 72)):   # 散らかった斑点の位置に黒は無い（影 2 段で影の側は 1 段暗くなるので、斑点の黒と分ける境は 100）
+        for x, y in ((20, 54), (26, 60), (38, 66), (44, 72)):   # 散らかった斑点の位置に黒は無い（影で影の側は 1 段暗くなるので、斑点の黒と分ける境は 100）
             self.assertGreater(got["image"].getpixel((x, y))[0], 100, (x, y))
 
 
@@ -2682,10 +2697,8 @@ class DetailAccumulationTest(unittest.TestCase):
                 mock.patch.object(pt, "shadows", lambda *_a, **_k: {"readable": True, "shade_minus_lit": 5}):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               checks=hand_only_checks(bad_times=0))
-        self.assertGreaterEqual(painter.detail_calls, 2)   # ディテールの描き重ねが複数回走った
-        self.assertIsNotNone(painter.before_detail)
-        specks = pt.new_specks(painter.before_detail, got["image"])
-        self.assertEqual(specks, 0, f"ディテール工程で新しい斑点が {specks} 個残った")
+        # ディテールは模型で描き重ねないので、斑点を撒く描き重ね自体が走らない（前は描き重ねて汚した）
+        self.assertEqual(painter.detail_calls, 0, painter.log)
 
 
 class EraseThenDrawOrderTest(unittest.TestCase):
@@ -2735,10 +2748,10 @@ class LineIntegrityExitTest(unittest.TestCase):
             line_row = next(r for r in got["phases"] if r["phase"] == "線画")
             from PIL import Image
             line_img = Image.open(line_row["image"]).convert("RGB")
-            mend_files = [m["image"] for r in got["history"] if r["phase"] == "影 2 段"
+            mend_files = [m["image"] for r in got["history"] if r["phase"] == "影"
                           for m in r.get("mends", []) if m.get("image")]
             mend_imgs = [Image.open(p).convert("RGB") for p in mend_files]
-        shadow_mends = [m for r in got["history"] if r["phase"] == "影 2 段" for m in r.get("mends", [])]
+        shadow_mends = [m for r in got["history"] if r["phase"] == "影" for m in r.get("mends", [])]
         self.assertTrue(shadow_mends)   # 影の直し（線を埋める描き直し）が走った
         import numpy as np
         dark_l = pt.luminance(line_img) < 80
@@ -3333,10 +3346,9 @@ class FinishGuardsTest(unittest.TestCase):
                 hits = sorted(keep.glob(f"*-{name}.png"))
                 return Image.open(hits[-1]).convert("RGB") if hits else None
 
-            before = phase_img("影 2 段")   # ディテールの直前の、描く工程の絵
+            before = phase_img("影")   # ディテールの直前の、描く工程の絵
             after = phase_img("ディテール")
-        self.assertGreater(painter.speckled, 0)   # ディテールの描き重ね自体は呼ばれた
-        self.assertTrue(any("元の絵のまま" in s or "前の絵を使います" in s for s in said), said)   # 散らかした結果は採用されず、元の絵で進んだ
+        self.assertEqual(painter.speckled, 0)   # ディテールは模型で描き重ねない（前は描き重ねて斑点を撒いた）
         if after is not None and before is not None:
             self.assertEqual(pt.new_specks(before, after), 0)   # ゴミは増えていない
 
@@ -3386,7 +3398,7 @@ class DustOnlyAtCleanStageTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
         self.assertEqual(pt.dust(got["image"])["count"], 1)   # 仕上げで消されていない
-        late = [m for r in got["history"] if r["phase"] in ("下塗り", "光源", "影 2 段", "光・艶・目のハイライト", "仕上げ")
+        late = [m for r in got["history"] if r["phase"] in ("下塗り", "光源", "影", "ハイライト", "仕上げ")
                 for m in r.get("mends", []) if m.get("item") == "ゴミ"]
         self.assertEqual(late, [])
 
@@ -3990,7 +4002,7 @@ class DetailPhaseTest(PhasesTest):
         from atelier.ai import phase_items as items
         self.assertEqual(phases.NAMES[8], "ディテール")
         self.assertEqual(phases.NAMES[9], "仕上げ")
-        self.assertEqual(items.PHASE_ITEMS[8], ["ディテール", "影の締まり"])
+        self.assertEqual(items.PHASE_ITEMS[8], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
         for i in range(4, len(items.PHASE_ITEMS)):
             self.assertNotIn("ゴミ", items.PHASE_ITEMS[i])   # 清書より後の工程は、ゴミを消す項目を持たない
 
@@ -4009,7 +4021,8 @@ class DetailPhaseTest(PhasesTest):
                     return image.filter(ImageFilter.GaussianBlur(4))   # 質感も影の締まりも潰す結果
                 return image.copy()
         got, painter, seen, said, files = self.run_phases(always_bad=False, painter=WashPainter())
-        self.assertTrue(any("潰れるので、元の絵のまま" in s for s in said), said[-6:])
+        self.assertTrue(any("描き重ねずに" in s for s in said), said[-6:])   # ディテールは描き重ねないので、潰す結果も出ない
+        self.assertFalse(any("detailed texture" in str(x) for x in painter.log), painter.log)
 
     def test_restore_missing_lines_bridges_cuts_but_not_moved_lines(self):
         from PIL import Image, ImageDraw

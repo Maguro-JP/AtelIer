@@ -788,8 +788,27 @@ class Player:
         if self.t >= 1.0:
             self._advance()
             return
+        if not self._on_screen():
+            return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
         self._overlay(self.plan.frame(self.t))
         self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+
+    def _on_screen(self) -> bool:
+        """キャンバスが画面に見えているか。見えないときに毎コマ絵全体を作って Qt の絵に替えると、
+        33 ミリ秒ごとに約 10 ミリ秒の計算が裏で回り続けた。分からないときは見えているとする"""
+        try:
+            c = self.canvas
+            if hasattr(c, "isVisible") and not c.isVisible():
+                return False
+            win = c.window() if hasattr(c, "window") else None
+            if win is not None and hasattr(win, "isMinimized") and win.isMinimized():
+                return False
+            vp = c.viewport() if hasattr(c, "viewport") else None
+            if vp is not None and hasattr(vp, "visibleRegion") and vp.visibleRegion().isEmpty():
+                return False
+        except Exception:   # noqa: BLE001  確かめられなければ今までどおり見せる
+            return True
+        return True
 
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
