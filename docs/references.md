@@ -166,19 +166,19 @@ OpenRAIL-M は、生成物の利用を認め、違法・有害な用途を禁じ
 - CLIP STUDIO PAINT の AI の機能: https://tips.clip-studio.com/en-us/articles/2434
 - CLIP STUDIO PAINT ポーズスキャナー: https://celsys.com/en/topic/20190228
 - CLIP STUDIO PAINT 画像生成のパレットの見直し: https://www.clipstudio.net/ja/news/202211/29_01/
-## 仕上げ（綺麗化）の道具の目録（`chatdraw/finishers.py`、2026-11-01）
+## 仕上げ（綺麗化）の道具の目録（`atelier/ai/finishers.py`、2026-11-01）
 
 目録に入れるのは、許諾が配布に合う物だけ。重みは同梱せず、模型の管理か初めて使うときに共有の置き場へ取る。
 
 | 道具 | 中身 | 許諾 | 出典 |
 |---|---|---|---|
-| 塗りのむらを均す | 中央値で平らな所を均し、輪郭は元の画素を戻す | このリポジトリのコード | `chatdraw/finishers.py` |
+| 塗りのむらを均す | 中央値で平らな所を均し、輪郭は元の画素を戻す | このリポジトリのコード | `atelier/ai/finishers.py` |
 | アニメ向けに拡大して整える | realesr-animevideov3（2.4MB、先に使う）、RealESRGAN_x4plus_anime_6B（18MB、取れないとき） | BSD-3-Clause | https://github.com/xinntao/Real-ESRGAN |
 | 顔を整える・低い強さで描き直して仕上げる | 取得済みの直しに使える絵の模型で、強さ 0.25〜0.3 の範囲の描き直し | 使う絵の模型の許諾（CreativeML OpenRAIL++-M など） | 上の表の模型 |
 
 CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので目録に入れない。
 
-## スタンプの大きさ（`chatdraw/logo.py` の SPECS、2026-11-01）
+## スタンプの大きさ（`atelier/ai/logo_maker.py` の SPECS、2026-11-01）
 
 - LINE Creators Market 制作ガイドライン（スタンプ 最大 370×320、メイン 240×240、タブ 96×74、余白 10px ぐらい、PNG、背景は透過、1 個 1MB 以下、個数 8・16・24・32・40）: https://creator.line.me/ja/guideline/sticker/
 - Telegram の Stickers（片方の辺がちょうど 512px、もう片方は 512px 以下、PNG か WEBP）: https://core.telegram.org/stickers
@@ -190,7 +190,7 @@ CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので�
 - comfyanonymous/ComfyUI の README（キーの表、変わった所だけを動かし直す）: https://github.com/comfyanonymous/ComfyUI
 - Comfy-Org/ComfyUI_frontend の README（v1.2.0 Queue/History の欄、v1.3.7 キーの変更）: https://github.com/Comfy-Org/ComfyUI_frontend
 
-## 構図（`docs/knowledge/composition.md`、`chatdraw/composition.py`、2026-11-14）
+## 構図（`docs/knowledge/composition.md`、`atelier/ai/composition.py`、2026-11-14）
 
 - National Gallery of Art, The Elements of Art: Line（対角線は動きと勢い、水平・垂直は落ち着きと秩序）: https://www.nga.gov/educational-resources/elements-art/elements-art-line
 - Getty Museum, Understanding Formal Analysis（水平は休息、垂直は高さ、対角線は動き、水平と垂直の組は安定）: https://www.getty.edu/education/teachers/building_lessons/formal_analysis.html
@@ -200,7 +200,7 @@ CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので�
 - Oklahoma State University, Introduction to Film & TV: Cinematography（カメラの角度の定義）: https://open.library.okstate.edu/introfilmtv/part/cinematography/
 - Eastern Arizona College, Film and Media Studies: Camera Angles（俯瞰は弱く、あおりは強く、傾きは不安）: https://eac.libguides.com/c.php?g=723550&p=5287250
 
-## 画風の加工（`docs/knowledge/restyle-styles.md`、`chatdraw/restyle.py`、2026-11-14）
+## 画風の加工（`docs/knowledge/restyle-styles.md`、`atelier/ai/restyle.py`、2026-11-14）
 
 - Hugging Face Diffusers, Image-to-image（strength が低いほど元の絵を残す。0.5 なら後ろ半分の工程だけを回す）: https://huggingface.co/docs/diffusers/v0.31.0/en/using-diffusers/img2img
 - ComfyUI の ControlNet の手引き（img2img と ControlNet を組む。構図を保って画風を変えるときの強さの幅）: https://www.mintlify.com/Comfy-Org/ComfyUI/guides/controlnet
@@ -217,7 +217,7 @@ CodeFormer（S-Lab License 1.0、商用不可）は配布に合わないので�
 - G. Loy, J.-O. Eklundh「Detecting Symmetry and Symmetric Constellations of Features」ECCV 2006（反転した記述との突き合わせと軸への投票）
 - SmilingWolf/wd-vit-tagger-v3 のタグ一覧（mirror、reflection、reflective water、reflective floor）
 
-## 人の描き方の工程（`docs/knowledge/drawing-phases.md`、`chatdraw/phases.py`、2026-11-14）
+## 人の描き方の工程（`docs/knowledge/drawing-phases.md`、`atelier/ai/phases.py`、2026-11-14）
 
 - CLIP STUDIO PAINT の講座、イラストメイキング（下描きで構図・形・シルエットを決め、反転して釣り合いを見る。線画は外を太く内を細く、縮めて見直す。下塗りは塗り残しを見る。影は縮めて全体を見る。最後に色調を整える）: https://www.clipstudio.net/oekaki/archives/153260
 - CLIP STUDIO PAINT の講座、人物の本体（肌・髪・目）を塗る（下塗りのあとに部位ごとに塗る）: https://www.clipstudio.net/oekaki/archives/151587

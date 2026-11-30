@@ -68,156 +68,156 @@
 流用元は `Maguro-JP/CharacterDesigner` の `chatdraw/`（2026-11-21 時点の main、コミット 4a9e809）。
 中身は、import の先と、製品名・設定の置き場・環境変数（`CD_*` を `ATELIER_*` に）を替えただけで移している。
 
-| 流用元（chatdraw/） | AtelIer（atelier/） |
+| 流用元（chatdraw/） | AtelIer |
 |---|---|
-| `app.py` | `app/main_window.py`（起動と `Window.__init__`）と `app/window/`（役目ごとの mixin と部品） |
-| `settings.py` | `app/settings.py` |
-| `keys.py` | `app/key_bindings.py` |
-| `modes.py` | `app/modes.py` |
-| `crashlog.py` | `app/crash_log.py` |
-| `debuglog.py` | `app/debug_log.py` |
-| `updater.py` | `app/updater.py` |
-| `migrate.py` | `app/migrate.py` |
-| `canvas.py` | `paint/canvas.py` |
-| `brush.py` | `paint/brush.py` |
-| `assist.py` | `paint/drawing_assist.py` |
-| `redpen.py` | `paint/redpen.py` |
-| `timelapse.py` | `paint/timelapse.py` |
-| （AtelIer で足した） | `paint/brush_reveal.py`（AI の絵を筆で描き込んで見せる） |
-| （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
-| `colorpanel.py` | `panels/color_panel.py` |
-| `layerpanel.py` | `panels/layer_panel.py` |
-| `brushpreview.py` | `panels/brush_preview.py` |
-| `activity.py` | `panels/activity_panel.py` |
-| `aipanel.py` | `panels/ai_panel.py` |
-| `chatpanel.py` | `panels/chat_panel.py` |
-| `librarypanel.py` | `panels/library_panel.py` |
-| `wordpanel.py` | `panels/word_panel.py` |
-| `favpanel.py` | `panels/favorite_models_panel.py` |
-| `civitaipanel.py` | `panels/civitai_panel.py` |
-| `presetdialog.py` | `panels/preset_dialog.py` |
-| `userstats.py` | `panels/user_stats.py` |
-| `loradialog.py` | `panels/lora_dialog.py` |
-| `themes.py` | `ui/themes.py` |
-| `themeedit.py` | `ui/theme_editor.py` |
-| `icons.py` | `ui/icons.py` |
-| `i18n.py` | `ui/i18n.py` |
-| `fit.py` | `ui/window_fit.py` |
-| `wheelguard.py` | `ui/wheel_guard.py` |
-| `typeguard.py` | `ui/type_guard.py` |
-| `flowlayout.py` | `ui/flow_layout.py` |
-| `popup.py` | `ui/popup.py` |
-| `motion.py` | `ui/motion.py` |
-| `notice.py` | `ui/notice.py` |
-| `ribbon.py` | `ui/ribbon.py` |
-| `backdrop.py` | `ui/backdrop.py` |
-| `look.py` | `ui/look.py` |
-| `menuedit.py` | `ui/menu_editor.py` |
-| `tabdock.py` | `ui/tab_dock.py` |
-| `layouts.py` | `ui/layouts.py` |
-| `confirm.py` | `ui/confirm.py` |
-| `tour.py` | `ui/tour.py` |
-| `tours.py` | `ui/tours.py` |
-| `helpview.py` | `ui/help_view.py` |
-| `share.py` | `ui/share.py` |
-| `paths.py` | `files/paths.py` |
-| `project.py` | `files/project_file.py` |
-| `workkeep.py` | `files/work_keep.py` |
-| `trash.py` | `files/trash.py` |
-| `folders.py` | `files/folders.py` |
-| `library.py` | `files/library.py` |
-| `fetchfile.py` | `files/fetch_file.py` |
-| `sent.py` | `files/sent.py` |
-| `pausekeep.py` | `files/pause_keep.py` |
-| `redpenclean.py` | `files/redpen_clean.py` |
-| `engine.py` | `ai/engine.py` |
-| `membudget.py` | `ai/memory_budget.py` |
-| `twostage.py` | `ai/two_stage.py` |
-| `phases.py` | `ai/phases.py` |
-| `phasetools.py` | `ai/phase_tools.py` |
-| `omakase.py` | `ai/omakase.py` |
-| `choose.py` | `ai/choose.py` |
-| `composition.py` | `ai/composition.py` |
-| `director.py` | `ai/director.py` |
-| `variety.py` | `ai/variety.py` |
-| `lora.py` | `ai/lora.py` |
-| `refs.py` | `ai/references.py` |
-| `restyle.py` | `ai/restyle.py` |
-| `upscale.py` | `ai/upscale.py` |
-| `postfx.py` | `ai/post_effects.py` |
-| `seamfix.py` | `ai/seam_fix.py` |
-| `finishers.py` | `ai/finishers.py` |
-| `edittools.py` | `ai/edit_tools.py` |
-| `autosel.py` | `ai/auto_select.py` |
-| `facefeat.py` | `ai/face_features.py` |
-| `fixmenu.py` | `ai/fix_menu.py` |
-| `fixrequests.py` | `ai/fix_requests.py` |
-| `shortcuts.py` | `ai/shortcuts.py` |
-| `ownstyle.py` | `ai/own_style.py` |
-| `to3d.py` | `ai/to_3d.py` |
-| `logo.py` | `ai/logo_maker.py` |
-| `batch.py` | `ai/batch.py` |
-| `models.py` | `models/catalog.py` |
-| `setup.py` | `models/first_setup.py` |
-| `manager.py` | `models/manager.py` |
-| `hfadd.py` | `models/hugging_face_add.py` |
-| `civitai.py` | `models/civitai.py` |
-| `favmodels.py` | `models/favorites.py` |
-| `ratings.py` | `models/ratings.py` |
-| `popular.py` | `models/popular.py` |
-| `modeldoc.py` | `models/model_doc.py` |
-| `jaterms.py` | `words/japanese_terms.py` |
-| `worddict.py` | `words/dictionary.py` |
-| `wordlearn.py` | `words/learning.py` |
-| `chatwords.py` | `words/chat_words.py` |
-| `childsafe.py` | `words/child_safety.py` |
-| `body.py` | `words/body_words.py` |
-| `handcheck.py` | `qc/hand_check.py` |
-| `bodycheck.py` | `qc/body_check.py` |
-| `mirrorcheck.py` | `qc/mirror_check.py` |
-| `origqc.py` | `qc/original_qc.py` |
-| `sanity.py` | `qc/sanity.py` |
-| `requestcheck.py` | `qc/request_check.py` |
-| `qcmanual.py` | `qc/manual_check.py` |
-| `qcparts.py` | `qc/parts.py` |
-| `assistant.py` | `agent/assistant.py` |
-| `chatplan.py` | `agent/chat_plan.py` |
-| `commands.py` | `agent/commands.py` |
-| `scheduler.py` | `agent/scheduler.py` |
-| `intent.py` | `agent/intent.py` |
-| `voice.py` | `agent/voice.py` |
-| （AtelIer で足した） | `agent/chat_ops.py`（チャットの一言を決まった形の操作に読む） |
-| （AtelIer で足した） | `ai/draw_tools.py`（AI が使う描く道具。ブラシ・色・柄・図形） |
-| （AtelIer で足した） | `ai/morphology.py`（白黒の型を四角に広げる・削る。速い形） |
-| （AtelIer で足した） | `ai/phase_items.py`（精度優先の確かめる工程の項目） |
-| （AtelIer で足した） | `ai/phase_plan.py`（精度優先の計画。工程の並びの表） |
-| （AtelIer で足した） | `ai/stall.py`（描き直しと直しを、進みが止まったら止める見張り） |
-| （AtelIer で足した） | `ai/subject_parts.py`（人物以外の絵の面分けと、題材ごとの工程の段） |
-| （AtelIer で足した） | `ai/thinker.py`（考える役。思考の模型が直しの手順を考える） |
-| （AtelIer で足した） | `app/usage.py`（デバッグモードで出す CPU とメモリの使用率） |
-| （AtelIer で足した） | `app/window/fullscreen.py`（キャンバスの全画面） |
-| （AtelIer で足した） | `app/window/group_window.py`（欄と帯をまとめた別の窓） |
-| （AtelIer で足した） | `bench/subject_bench.py`（人物以外の題材の検品の確かめ） |
-| （AtelIer で足した） | `bench/thinker_bench.py`（考える役の確かめ） |
-| （AtelIer で足した） | `paint/materials.py`（素材。ブラシの穂先と柄） |
-| （AtelIer で足した） | `ui/notice_rules.py`（通知の出し方を種類ごとに決める） |
-| （AtelIer で足した） | `ui/phase_display.py`（精度優先の工程を、見せる番号と名前に直す） |
-| （AtelIer で足した） | `__main__.py`（`python -m atelier` の入口） |
-| `adherebench.py` | `bench/adherence_bench.py` |
-| `autoselbench.py` | `bench/auto_select_bench.py` |
-| `bench_finish.py` | `bench/finish_bench.py` |
-| `perfbench.py` | `bench/performance_bench.py` |
-| `phasebench.py` | `bench/phase_bench.py` |
-| `verify_models.py` | `bench/verify_models.py` |
-| `fix_verify.py` | `bench/fix_verify.py` |
-| `restyle_verify.py` | `bench/restyle_verify.py` |
-| `e2e.py` | `bench/end_to_end.py` |
-| `windraw.py` | `bench/windows_draw.py` |
-| `draw_one.py` | `bench/draw_one.py` |
+| `app.py` | `atelier/app/main_window.py`（起動と `Window.__init__`）と `atelier/app/window/`（役目ごとの mixin と部品） |
+| `settings.py` | `atelier/app/settings.py` |
+| `keys.py` | `atelier/app/key_bindings.py` |
+| `modes.py` | `atelier/app/modes.py` |
+| `crashlog.py` | `atelier/app/crash_log.py` |
+| `debuglog.py` | `atelier/app/debug_log.py` |
+| `updater.py` | `atelier/app/updater.py` |
+| `migrate.py` | `atelier/app/migrate.py` |
+| `canvas.py` | `atelier/paint/canvas.py` |
+| `brush.py` | `atelier/paint/brush.py` |
+| `assist.py` | `atelier/paint/drawing_assist.py` |
+| `redpen.py` | `atelier/paint/redpen.py` |
+| `timelapse.py` | `atelier/paint/timelapse.py` |
+| （AtelIer で足した） | `atelier/paint/brush_reveal.py`（AI の絵を筆で描き込んで見せる） |
+| （AtelIer で足した） | `atelier/paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
+| `colorpanel.py` | `atelier/panels/color_panel.py` |
+| `layerpanel.py` | `atelier/panels/layer_panel.py` |
+| `brushpreview.py` | `atelier/panels/brush_preview.py` |
+| `activity.py` | `atelier/panels/activity_panel.py` |
+| `aipanel.py` | `atelier/panels/ai_panel.py` |
+| `chatpanel.py` | `atelier/panels/chat_panel.py` |
+| `librarypanel.py` | `atelier/panels/library_panel.py` |
+| `wordpanel.py` | `atelier/panels/word_panel.py` |
+| `favpanel.py` | `atelier/panels/favorite_models_panel.py` |
+| `civitaipanel.py` | `atelier/panels/civitai_panel.py` |
+| `presetdialog.py` | `atelier/panels/preset_dialog.py` |
+| `userstats.py` | `atelier/panels/user_stats.py` |
+| `loradialog.py` | `atelier/panels/lora_dialog.py` |
+| `themes.py` | `atelier/ui/themes.py` |
+| `themeedit.py` | `atelier/ui/theme_editor.py` |
+| `icons.py` | `atelier/ui/icons.py` |
+| `i18n.py` | `atelier/ui/i18n.py` |
+| `fit.py` | `atelier/ui/window_fit.py` |
+| `wheelguard.py` | `atelier/ui/wheel_guard.py` |
+| `typeguard.py` | `atelier/ui/type_guard.py` |
+| `flowlayout.py` | `atelier/ui/flow_layout.py` |
+| `popup.py` | `atelier/ui/popup.py` |
+| `motion.py` | `atelier/ui/motion.py` |
+| `notice.py` | `atelier/ui/notice.py` |
+| `ribbon.py` | `atelier/ui/ribbon.py` |
+| `backdrop.py` | `atelier/ui/backdrop.py` |
+| `look.py` | `atelier/ui/look.py` |
+| `menuedit.py` | `atelier/ui/menu_editor.py` |
+| `tabdock.py` | `atelier/ui/tab_dock.py` |
+| `layouts.py` | `atelier/ui/layouts.py` |
+| `confirm.py` | `atelier/ui/confirm.py` |
+| `tour.py` | `atelier/ui/tour.py` |
+| `tours.py` | `atelier/ui/tours.py` |
+| `helpview.py` | `atelier/ui/help_view.py` |
+| `share.py` | `atelier/ui/share.py` |
+| `paths.py` | `atelier/files/paths.py` |
+| `project.py` | `atelier/files/project_file.py` |
+| `workkeep.py` | `atelier/files/work_keep.py` |
+| `trash.py` | `atelier/files/trash.py` |
+| `folders.py` | `atelier/files/folders.py` |
+| `library.py` | `atelier/files/library.py` |
+| `fetchfile.py` | `atelier/files/fetch_file.py` |
+| `sent.py` | `atelier/files/sent.py` |
+| `pausekeep.py` | `atelier/files/pause_keep.py` |
+| `redpenclean.py` | `atelier/files/redpen_clean.py` |
+| `engine.py` | `atelier/ai/engine.py` |
+| `membudget.py` | `atelier/ai/memory_budget.py` |
+| `twostage.py` | `atelier/ai/two_stage.py` |
+| `phases.py` | `atelier/ai/phases.py` |
+| `phasetools.py` | `atelier/ai/phase_tools.py` |
+| `omakase.py` | `atelier/ai/omakase.py` |
+| `choose.py` | `atelier/ai/choose.py` |
+| `composition.py` | `atelier/ai/composition.py` |
+| `director.py` | `atelier/ai/director.py` |
+| `variety.py` | `atelier/ai/variety.py` |
+| `lora.py` | `atelier/ai/lora.py` |
+| `refs.py` | `atelier/ai/references.py` |
+| `restyle.py` | `atelier/ai/restyle.py` |
+| `upscale.py` | `atelier/ai/upscale.py` |
+| `postfx.py` | `atelier/ai/post_effects.py` |
+| `seamfix.py` | `atelier/ai/seam_fix.py` |
+| `finishers.py` | `atelier/ai/finishers.py` |
+| `edittools.py` | `atelier/ai/edit_tools.py` |
+| `autosel.py` | `atelier/ai/auto_select.py` |
+| `facefeat.py` | `atelier/ai/face_features.py` |
+| `fixmenu.py` | `atelier/ai/fix_menu.py` |
+| `fixrequests.py` | `atelier/ai/fix_requests.py` |
+| `shortcuts.py` | `atelier/ai/shortcuts.py` |
+| `ownstyle.py` | `atelier/ai/own_style.py` |
+| `to3d.py` | `atelier/ai/to_3d.py` |
+| `logo.py` | `atelier/ai/logo_maker.py` |
+| `batch.py` | `atelier/ai/batch.py` |
+| `models.py` | `atelier/models/catalog.py` |
+| `setup.py` | `atelier/models/first_setup.py` |
+| `manager.py` | `atelier/models/manager.py` |
+| `hfadd.py` | `atelier/models/hugging_face_add.py` |
+| `civitai.py` | `atelier/models/civitai.py` |
+| `favmodels.py` | `atelier/models/favorites.py` |
+| `ratings.py` | `atelier/models/ratings.py` |
+| `popular.py` | `atelier/models/popular.py` |
+| `modeldoc.py` | `atelier/models/model_doc.py` |
+| `jaterms.py` | `atelier/words/japanese_terms.py` |
+| `worddict.py` | `atelier/words/dictionary.py` |
+| `wordlearn.py` | `atelier/words/learning.py` |
+| `chatwords.py` | `atelier/words/chat_words.py` |
+| `childsafe.py` | `atelier/words/child_safety.py` |
+| `body.py` | `atelier/words/body_words.py` |
+| `handcheck.py` | `atelier/qc/hand_check.py` |
+| `bodycheck.py` | `atelier/qc/body_check.py` |
+| `mirrorcheck.py` | `atelier/qc/mirror_check.py` |
+| `origqc.py` | `atelier/qc/original_qc.py` |
+| `sanity.py` | `atelier/qc/sanity.py` |
+| `requestcheck.py` | `atelier/qc/request_check.py` |
+| `qcmanual.py` | `atelier/qc/manual_check.py` |
+| `qcparts.py` | `atelier/qc/parts.py` |
+| `assistant.py` | `atelier/agent/assistant.py` |
+| `chatplan.py` | `atelier/agent/chat_plan.py` |
+| `commands.py` | `atelier/agent/commands.py` |
+| `scheduler.py` | `atelier/agent/scheduler.py` |
+| `intent.py` | `atelier/agent/intent.py` |
+| `voice.py` | `atelier/agent/voice.py` |
+| （AtelIer で足した） | `atelier/agent/chat_ops.py`（チャットの一言を決まった形の操作に読む） |
+| （AtelIer で足した） | `atelier/ai/draw_tools.py`（AI が使う描く道具。ブラシ・色・柄・図形） |
+| （AtelIer で足した） | `atelier/ai/morphology.py`（白黒の型を四角に広げる・削る。速い形） |
+| （AtelIer で足した） | `atelier/ai/phase_items.py`（精度優先の確かめる工程の項目） |
+| （AtelIer で足した） | `atelier/ai/phase_plan.py`（精度優先の計画。工程の並びの表） |
+| （AtelIer で足した） | `atelier/ai/stall.py`（描き直しと直しを、進みが止まったら止める見張り） |
+| （AtelIer で足した） | `atelier/ai/subject_parts.py`（人物以外の絵の面分けと、題材ごとの工程の段） |
+| （AtelIer で足した） | `atelier/ai/thinker.py`（考える役。思考の模型が直しの手順を考える） |
+| （AtelIer で足した） | `atelier/app/usage.py`（デバッグモードで出す CPU とメモリの使用率） |
+| （AtelIer で足した） | `atelier/app/window/fullscreen.py`（キャンバスの全画面） |
+| （AtelIer で足した） | `atelier/app/window/group_window.py`（欄と帯をまとめた別の窓） |
+| （AtelIer で足した） | `atelier/bench/subject_bench.py`（人物以外の題材の検品の確かめ） |
+| （AtelIer で足した） | `atelier/bench/thinker_bench.py`（考える役の確かめ） |
+| （AtelIer で足した） | `atelier/paint/materials.py`（素材。ブラシの穂先と柄） |
+| （AtelIer で足した） | `atelier/ui/notice_rules.py`（通知の出し方を種類ごとに決める） |
+| （AtelIer で足した） | `atelier/ui/phase_display.py`（精度優先の工程を、見せる番号と名前に直す） |
+| （AtelIer で足した） | `atelier/__main__.py`（`python -m atelier` の入口） |
+| `adherebench.py` | `atelier/bench/adherence_bench.py` |
+| `autoselbench.py` | `atelier/bench/auto_select_bench.py` |
+| `bench_finish.py` | `atelier/bench/finish_bench.py` |
+| `perfbench.py` | `atelier/bench/performance_bench.py` |
+| `phasebench.py` | `atelier/bench/phase_bench.py` |
+| `verify_models.py` | `atelier/bench/verify_models.py` |
+| `fix_verify.py` | `atelier/bench/fix_verify.py` |
+| `restyle_verify.py` | `atelier/bench/restyle_verify.py` |
+| `e2e.py` | `atelier/bench/end_to_end.py` |
+| `windraw.py` | `atelier/bench/windows_draw.py` |
+| `draw_one.py` | `atelier/bench/draw_one.py` |
 | `charadesign.py`、`charafile.py`、`app.py` のキャラクターデザインの操作、`batch.py` の `chara_jobs` と `run_charas`、`logo.py` の `expressions`、`library_panel.py` のキャラクターのタブ、`modes.py` の designer | AtelIer には無い。CharacterDesigner の `character_designer/`（`chara_design.py`、`chara_file.py`、`window_part.py`、`chara_batch.py`、`extension.py`） |
-| `catalog.json` | `models/catalog.json` |
-| `fixrequests.json` | `ai/fixrequests.json` |
-| `help` | `ui/help` |
-| `icon` | `ai/icon` |
-| `styleprev` | `app/styleprev` |
+| `catalog.json` | `atelier/models/catalog.json` |
+| `fixrequests.json` | `atelier/ai/fixrequests.json` |
+| `help` | `atelier/ui/help` |
+| `icon` | `atelier/ai/icon` |
+| `styleprev` | `atelier/app/styleprev` |
 | `tests/` | `tests/`（ファイル名は同じ） |
