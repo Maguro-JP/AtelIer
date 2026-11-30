@@ -4438,3 +4438,96 @@ class LinesAreUnderdrawingTest(unittest.TestCase):
     def test_manga_keeps_lines(self):
         got, calls = self.run_with("1girl, manga, red scarf")
         self.assertTrue(calls, "漫画の頼みで、清書の線を守る処理が呼ばれていない")
+
+
+class SmallBoxMendChangedTest(unittest.TestCase):
+    """小さい枠の中だけが変わる描き直しを「変わらなかった」と捨てない。
+    変わったかの判定が全体の平均だった頃は、枠の中の平均が 5 でも全体では
+    DIFF_MIN 未満になり、囲みを広げて描き直す世代が差し込まれていた
+    （検証 #44 の手・足の枠直し: inside 4.6〜5.6 に対して mean 0.062〜0.068）"""
+
+    def test_small_box_change_counts_as_changed(self):
+        class SmallPainter(Painter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.log.append(("redraw", seed, kw.get("strength")))
+                self.masks = getattr(self, "masks", []) + [mask]
+                # 囲みの中だけを一律 5 暗くする（枠の中の平均は 5、全体の平均は DIFF_MIN 未満）
+                from PIL import Image, ImageChops
+                darker = ImageChops.subtract(image.convert("RGB"), Image.new("RGB", image.size, (5, 5, 5)))
+                return Image.composite(darker, image.convert("RGB"), mask.convert("L"))
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            painter = SmallPainter()
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                              checks=hand_only_checks(bad_times=1))
+        mends = [m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手"]
+        self.assertEqual(len(mends), 1)   # 広げ直しの世代が差し込まれていない
+        m = mends[0]
+        self.assertLess(m["diff"], phases.DIFF_MIN)   # 全体の平均は DIFF_MIN 未満（この条件で起きていた無駄）
+        self.assertGreaterEqual(m["inside"], 4.9)     # 枠の中は確かに変わっている
+        self.assertTrue(m["changed"])
+
+
+class RegionKindMendTest(unittest.TestCase):
+    """手・足の直しは、その種類の枠だけを直す。枠を項目の種類で絞らなかった頃は、
+    手と足それぞれに同じ 4 枠（手・手・足・足）の直しが作られ、計 8 世代になっていた（検証 #44）"""
+
+    def test_region_mends_filtered_by_kind(self):
+        boxes = {"hand": [[24, 40, 30, 50], [34, 40, 40, 50]], "foot": [[24, 78, 30, 88], [34, 78, 40, 88]]}
+
+        def still_bad(image, box):
+            """その枠がまだ直されていないか。直しの描き直しは囲みの中（枠より少し広い）だけを
+            ずらすので、枠の中と、囲みの届かない少し上の帯の平均の差で分かる
+            （本物の検品が絵そのものを見るのと同じ作り）"""
+            import numpy as np
+            a = np.asarray(image.convert("L"), dtype=np.int16)
+            x0, y0, x1, y1 = box
+            inner = a[y0:y1, x0:x1].mean()
+            band = a[y0 - 5:y0 - 2, x0:x1].mean()
+            return abs(inner - band) < 3
+
+        class C:
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                        "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                bad, hands, feet = [], [], []
+                for j, b in enumerate(boxes["hand"]):
+                    if still_bad(image, b):
+                        bad.append(f"手 {j + 1}: 指が 6 本")
+                        hands.append({"box": list(b), "bad": ["指が 6 本"], "seen": True})
+                for j, b in enumerate(boxes["foot"]):
+                    if still_bad(image, b):
+                        bad.append(f"足 {j + 1}: 形が読めない")
+                        feet.append({"box": list(b), "bad": ["形が読めない"], "seen": True})
+                return {"readable": True, "bad": bad, "hands": hands, "feet": feet, "faces": []}
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+        steps = [s for s in got["plan"] if s["kind"] == "mend" and s["phase"] == 2
+                 and (s.get("how") or {}).get("mask") == "regions" and s["item"] in ("手", "足")]
+        self.assertEqual(len(steps), 4)   # 手 2 + 足 2（種類で絞らないと 8 になる）
+        by_item = {}
+        for s in steps:
+            by_item.setdefault(s["item"], []).extend(t for _b, t in s["how"]["regions"])
+        self.assertEqual(sorted(by_item.get("手", [])), ["hand", "hand"])
+        self.assertEqual(sorted(by_item.get("足", [])), ["foot", "foot"])
+        boxes = [tuple(b) for s in steps for b, _t in s["how"]["regions"]]
+        self.assertEqual(len(set(boxes)), 4)   # 各枠は 1 回だけ使われる

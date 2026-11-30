@@ -1736,7 +1736,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         目の光は目の囲みで 1 つ、ゴミ・にじみは紙の色で消し、位置ずれは離れた物の枠、画角は回し、背景は背景の所、線の強弱は太らせ、
         影は影の側、ほかは崩れ 1 つにつき 1 つ。直す工程には、必ず対応する検品がある（検品の無い直しは入れない）"""
         if item in items.REGION_ITEMS and res.get("regions"):
-            regs = [[list(b), t] for b, t in res["regions"] if t in ("hand", "foot", "face")]
+            # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
+            # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。
+            # その種類の枠が無ければ regs が空になり、下の汎用の直しに落ちる（直し自体は消えない）
+            kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
+            regs = [[list(b), t] for b, t in res["regions"] if t == kind]
             if regs:
                 # 枠ごとに 1 つずつ直す。全部の枠を一度に消して描くと変化が大きくて崩れる。
                 # 1 枠ずつ小さく消して描いてを繰り返すと、変化が小さいので崩れずに整っていく（利用者の指摘）
@@ -2374,8 +2378,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     dd = diff(cur, tried, m)
                                 attempted = True
                         if attempted:
+                            # 変わったかの判定は、囲みのある直しは囲みの中の差（inside）で見る。
+                            # 全体の平均（mean）で見ると、小さい囲みの中が大きく変わっても
+                            # 「変わらなかった」扱いになり、囲みを広げて描き直す世代が無駄に
+                            # 差し込まれる（検証 #44 の手・足の枠直し）。消す系の直しと同じ物差し。
+                            # 絵全体の描き直し（full）は囲みが無いので全体の平均のまま
+                            changed = ((dd["mean"] if full else dd["inside"]) or 0) >= DIFF_MIN
                             s.update({"strength": strength, "diff": dd["mean"], "outside": dd["outside"], "inside": dd["inside"],
-                                      "words": [words], "changed": (dd["mean"] or 0) >= DIFF_MIN,
+                                      "words": [words], "changed": changed,
                                       **({"complement": how["hint"]} if how.get("hint") else {})})
                             mrow = {"phase": names[i], "mend": "赤ペン" if how.get("mask") == "pen" else k + 1, "item": item,
                                     "strength": strength, "found": list(s.get("flaws", [])), "diff": dd["mean"], "outside": dd["outside"],
