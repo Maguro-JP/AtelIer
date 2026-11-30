@@ -49,3 +49,18 @@ class LibraryCheck(unittest.TestCase):
         bad = lc.feedback_groups([f"{base}/r5-coat/coat-s1" + ".jpg", f"{base}/r5-coat/r5-coat-sheet" + ".jpg"])
         self.assertEqual(len(bad), 4, bad)  # 組の名前・種・README×2
         self.assertTrue(any(rx.match(f"{base}/sheet.jpg") for rx, _ in lc.RULES))
+
+
+class StructureMapTest(unittest.TestCase):
+    """atelier/ の部品は、どれも docs/STRUCTURE.md の地図に載っている（足した部品を地図に書き忘れない）"""
+
+    def test_every_module_is_on_the_map(self):
+        text = (ROOT / "docs" / "STRUCTURE.md").read_text(encoding="utf-8")
+        missing = []
+        for path in sorted((ROOT / "atelier").rglob("*.py")):
+            if path.name == "__init__.py" or "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(ROOT / "atelier").as_posix()
+            if rel not in text and path.stem not in text:
+                missing.append(rel)
+        self.assertEqual(missing, [], "docs/STRUCTURE.md の対応表に足してください")

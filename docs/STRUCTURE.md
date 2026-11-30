@@ -187,6 +187,22 @@
 | `intent.py` | `agent/intent.py` |
 | `voice.py` | `agent/voice.py` |
 | （AtelIer で足した） | `agent/chat_ops.py`（チャットの一言を決まった形の操作に読む） |
+| （AtelIer で足した） | `ai/draw_tools.py`（AI が使う描く道具。ブラシ・色・柄・図形） |
+| （AtelIer で足した） | `ai/morphology.py`（白黒の型を四角に広げる・削る。速い形） |
+| （AtelIer で足した） | `ai/phase_items.py`（精度優先の確かめる工程の項目） |
+| （AtelIer で足した） | `ai/phase_plan.py`（精度優先の計画。工程の並びの表） |
+| （AtelIer で足した） | `ai/stall.py`（描き直しと直しを、進みが止まったら止める見張り） |
+| （AtelIer で足した） | `ai/subject_parts.py`（人物以外の絵の面分けと、題材ごとの工程の段） |
+| （AtelIer で足した） | `ai/thinker.py`（考える役。思考の模型が直しの手順を考える） |
+| （AtelIer で足した） | `app/usage.py`（デバッグモードで出す CPU とメモリの使用率） |
+| （AtelIer で足した） | `app/window/fullscreen.py`（キャンバスの全画面） |
+| （AtelIer で足した） | `app/window/group_window.py`（欄と帯をまとめた別の窓） |
+| （AtelIer で足した） | `bench/subject_bench.py`（人物以外の題材の検品の確かめ） |
+| （AtelIer で足した） | `bench/thinker_bench.py`（考える役の確かめ） |
+| （AtelIer で足した） | `paint/materials.py`（素材。ブラシの穂先と柄） |
+| （AtelIer で足した） | `ui/notice_rules.py`（通知の出し方を種類ごとに決める） |
+| （AtelIer で足した） | `ui/phase_display.py`（精度優先の工程を、見せる番号と名前に直す） |
+| （AtelIer で足した） | `__main__.py`（`python -m atelier` の入口） |
 | `adherebench.py` | `bench/adherence_bench.py` |
 | `autoselbench.py` | `bench/auto_select_bench.py` |
 | `bench_finish.py` | `bench/finish_bench.py` |
