@@ -187,6 +187,10 @@ def fits(p: dict, b: Budget) -> bool:
     return all(r <= b.ram and v <= b.vram + 1e-9 for r, v in p.values())
 
 
+def _area(size) -> int:
+    return int(size[0]) * int(size[1])
+
+
 def _shrunk(size, k: float, step: int = 64, floor: int = 512):
     w, h = size
     if k >= 1.0:
@@ -196,7 +200,7 @@ def _shrunk(size, k: float, step: int = 64, floor: int = 512):
 
 def choose(weights_gb: float, size, family: str, b: Budget, cuda: bool, loaded_as: str | None = None,
            single_file: bool = False, fp32: bool = False, light: bool = False, step: int = 64,
-           allow_shrink: bool = True, quantized: bool = False) -> Plan:
+           allow_shrink: bool = True, quantized: bool = False, floor_area: int | None = None) -> Plan:
     """予算に収まる中で、一番速く品質の高い置き方と大きさを選ぶ。
     順は、置き方（全部 GPU → 部品の出し入れ → 少しずつ → CPU）× 軽さ（そのまま → 注意を分ける → VAE を分ける → 途中の絵をやめる）。
     どれも入らなければ、大きさを段で下げる（頼んだ大きさに戻す）。それでも入らなければ ok=False で、理由と軽い代わりを持つ。
@@ -212,6 +216,11 @@ def choose(weights_gb: float, size, family: str, b: Budget, cuda: bool, loaded_a
     shrinks = (SHRINK if allow_shrink else (1.0,))
     if light and allow_shrink:
         shrinks = tuple(k for k in SHRINK if k <= 0.7)
+    if floor_area:
+        # 模型が学んだ画素の数より小さく描くと、SDXL は横の帯の繰り返しや格子に割れた絵になった（thinker-bench run 46251454115。
+        # 続けて描くうちに空きが減り、3 枚目から 0.6 倍の大きさで描いて崩れた）。学んだ大きさより下には下げず、
+        # 収まらないときは置き方と軽い設定で描く（_check_budget と描く途中の見張りが守る）
+        shrinks = tuple(k for k in shrinks if _area(_shrunk(want, k, step)) >= min(floor_area, _area(want))) or (1.0,)
     for k in shrinks:
         s = _shrunk(want, k, step)
         for pl in order:
