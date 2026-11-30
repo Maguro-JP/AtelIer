@@ -898,29 +898,6 @@ def detail_density(image) -> dict:
             "sharp": round(float(grad[inside].mean()), 2)}
 
 
-def enhance_detail(image):
-    """質感の締め直し: 主役の内側だけ、輪郭と質感を締める純粋な加工。
-    新しい物は描かないし、何も消さない。模型の描き直しと違ってゴミを撒かない"""
-    import numpy as np
-    from PIL import Image, ImageFilter
-    sharp = image.filter(ImageFilter.UnsharpMask(radius=2, percent=60, threshold=2))
-    got = _components(image)
-    if got is None:
-        return sharp
-    lab, sizes, big = got
-    if big == 0 or len(sizes) == 0:
-        return sharp
-    from scipy import ndimage
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
-    inside = ndimage.binary_fill_holes(anchor) if anchor.any() else anchor
-    if not inside.any():
-        return sharp
-    a = np.asarray(image).astype(float)
-    b = np.asarray(sharp).astype(float)
-    out = np.where(inside[..., None], b, a)
-    return Image.fromarray(np.clip(out, 0, 255).astype("uint8"))
-
-
 def edge_leftovers(before, after, mask):
     """消して描き直す直しの後始末: 囲みの縁の外に残った、消した物の欠片の囲み（L の絵）を返す。
     欠片 = 直す前の絵で囲みに掛かっていた物の成分が、直した絵でも囲みの外にだけ残り、

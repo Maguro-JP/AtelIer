@@ -392,7 +392,7 @@ class PhasesTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = P()
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=hand_only_checks(bad_times=0))
-        self.assertFalse([x for x in painter.log if x[0] == "refine" and phases.DETAIL_WORDS in str(x[-1])], painter.log)
+        self.assertFalse([x for x in painter.log if x[0] == "refine" and "detailed texture" in str(x[-1])], painter.log)
         self.assertIn("ディテール", phases.NAMES)
         self.assertIn("影", phases.NAMES)
         self.assertIn("ハイライト", phases.NAMES)
@@ -3958,21 +3958,6 @@ class DetailToolsTest(unittest.TestCase):
         d_busy = pt.detail_density(busy)
         self.assertTrue(d_flat["readable"] and d_busy["readable"])
         self.assertGreater(d_busy["density"], d_flat["density"])
-
-    def test_enhance_detail_sharpens_only_inside_subject(self):
-        from PIL import Image, ImageDraw, ImageFilter
-        import numpy as np
-        img = Image.new("RGB", (120, 120), (255, 255, 255))
-        dr = ImageDraw.Draw(img)
-        dr.rectangle([30, 30, 90, 90], fill=(100, 100, 100))
-        dr.rectangle([45, 45, 75, 75], fill=(180, 180, 180))
-        soft = img.filter(ImageFilter.GaussianBlur(2))
-        before = pt.detail_density(soft)["sharp"]
-        out = pt.enhance_detail(soft)
-        after = pt.detail_density(out)["sharp"]
-        self.assertGreater(after, before)
-        # 主役の外（紙）は変えない
-        self.assertEqual(np.asarray(out)[5, 5].tolist(), [255, 255, 255])
 
     def test_edge_leftovers_finds_orphaned_fragment(self):
         from PIL import Image, ImageDraw

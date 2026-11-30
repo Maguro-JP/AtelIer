@@ -143,7 +143,7 @@ def _kind_of(item: str, regions) -> str:
         if t in types:
             return t
     table = {"手": "hand", "足": "foot", "顔": "face", "目の光": "eyes", "頼んだ物": "wear", "線の強弱": "line",
-             "線の途切れ": "line", "影": "shadow", "影の締まり": "shadow", "色の差": "color", "塗り残し": "color",
+             "線の途切れ": "line", "影": "shadow", "色の差": "color", "塗り残し": "color",
              "ディテール": "detail", "遠近の収束": "perspective", "背景": "background", "光": "light"}
     for k, v in table.items():
         if k in str(item):

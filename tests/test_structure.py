@@ -64,3 +64,15 @@ class StructureMapTest(unittest.TestCase):
             if rel not in text and path.stem not in text:
                 missing.append(rel)
         self.assertEqual(missing, [], "docs/STRUCTURE.md の対応表に足してください")
+
+
+class PhaseDocTest(unittest.TestCase):
+    """工程の文書の表は、コードの工程（PHASES）と同じ名前・同じ順（文書だけ古いままにしない）"""
+
+    def test_phase_table_matches_code(self):
+        from atelier.ai import phases
+        text = (ROOT / "docs" / "knowledge" / "drawing-phases.md").read_text(encoding="utf-8")
+        part = text.split("## 今の 10 の工程", 1)[1].split("\n## ", 1)[0]
+        names = [line.split("|")[1].strip().split(" ", 1)[1] for line in part.splitlines()
+                 if line.startswith("| ") and line.split("|")[1].strip()[:1].isdigit()]
+        self.assertEqual(names, list(phases.NAMES))

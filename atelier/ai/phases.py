@@ -44,7 +44,6 @@ NO_PREVIEW = ("目的", "サムネイル", "アタリ")   # 描いている途�
 SHOW_FROM = "サムネイル"   # ラフ（サムネイル）から先の絵は、描けたら窓の作業用のレイヤーに筆で描き込んで見せる（線画・塗り・仕上げも同じ）
 ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。サムネイル・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
-DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
 GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
 WATERCOLOR_WORDS = "watercolor painting, soft translucent color washes, wet edges, paper texture"   # 画材に水彩の指定があったときだけ使う言葉
 BRUSH_WORDS = {"pencil": ROUGH_WORDS, "pen": PEN_WORDS, "gpen": GPEN_WORDS, "watercolor": WATERCOLOR_WORDS}   # 画材（draw_tools の BRUSHES の名前）→ 模型に渡す描き方の言葉
@@ -115,13 +114,10 @@ FIX = 0.55            # 顔・手・足の直し: 崩れた枠の中だけを描
 FIXES = (0.45, 0.5, 0.55, 0.6)   # 直しの強さは少しずつだけ上げる。同じ強さでは崩れた指の形をなぞって同じ崩れが残った（昔の記録）が、
                       # 一気に強くすると囲みの中を丸ごと描き直す形になり、変化が大きくて崩れる。小さい変化を繰り返すと
                       # 崩れずに整っていく（利用者の指摘: 一気に消して一気に描くと崩れやすい）
-SHINE = 0.35          # 目の光の直し: 目の囲みの中だけを描き直す強さ
-DETAIL_LEAST = 0.03   # ディテール: 主役の内側の質感の密度がこれ未満なら、ディテールが薄い（私の推測）
+SHINE = 0.35          # 線の仕上げ（清書）の描き重ねの強さ。前は目の光の直しにも使った（今の目の光は描き直さない）
 SPECKS_MOST = 8       # ディテール: 描き重ねで増えた新しい暗い塊（ゴミの線・点）がこれを超えたら採用しない
 FLAT_KEEP = 0.35      # 直し: 囲みの中の質感（明るさのばらつき）が直す前のこれ未満になったら、塗りつぶしとみて採用しない
 FORM_CRUSH = 0.5      # 完成の判定: 最後の絵の質感の密度と鋭さが、両方とも土台のこれ未満なら、形が潰れたとみる
-TONE_CRUSH = 0.85     # ディテール: 描き重ねでコントラストが元のこの割合を切ったら、影や濃い細部が潰れたとみて採用しない（私の推測）
-DETAIL_CRUSH = 0.7    # ディテール: 描き重ねで質感の密度が元のこの割合を切ったら、細部が潰れたとみて採用しない（私の推測）
 COLORS_MOST = 14      # 下塗り: 人物の 2% 以上を占める色がこれより多ければ、色が散っている（私の推測）
 COVERAGE_MORE = 0.02  # 下塗り: 紙の色のままの割合が、土台よりこれだけ増えたら塗り残し（白い服や靴下は土台でも紙の色。私の推測）
 COVERAGE_MOST = 0.10  # 下塗り: 主役の輪郭の内側で紙の色のままの割合がこれを超えたら、塗り残し（私の推測）
@@ -597,10 +593,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """清書を描く言葉（頼みの訳に、清書の画材の言葉を足した物）。線の仕上げで使う"""
         return f"{st['prompt']}, {BRUSH_WORDS[clean_brush]}"
 
-    def detail_prompt():
-        """ディテールを足す言葉（頼みの訳に、質感の足し方だけの言葉を足した物）。新しい物は足さない"""
-        return f"{st['prompt']}, {DETAIL_WORDS}"
-
     def line_words(i):
         """線の工程の、線の描き方だけの言葉（頼みの訳は入れない）。その工程の画材の言葉"""
         return BRUSH_WORDS[rough_brush] if i <= 2 else BRUSH_WORDS[pen_brush] if i == 3 else ""
@@ -1049,40 +1041,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         out, hit = pt.shade_second(img, lit, keep_m, subject)
         return {"image": out, "numbers": {"pixels": hit}}
 
-    def detail_pass(img, strength, seed):
-        """ディテールの描き重ね。色と明るさの見張り（keep_tone）と、潰れの見張り
-        （コントラストと暗さが元の絵から大きく落ちたら、影や濃い細部が潰れたとみる）を
-        通った結果だけを返す。通らなければ None（呼び出し側は元の絵のまま進む）"""
-        if not can_refine or img is None:
-            return None
-        out = painter.refine(detail_prompt(), seed, img, strength=strength, on_step=on_step)
-        if out is None or out.size != img.size:
-            return None
-        out = keep_tone(out, img, "ディテール")
-        tb, ta = pt.tone(img), pt.tone(out)
-        if ta["contrast"] < tb["contrast"] * TONE_CRUSH or ta["dark"] > tb["dark"] + 25:
-            return None   # 影や濃い細部が潰れている。採用しない
-        db, da = pt.detail_density(img), pt.detail_density(out)
-        if (db.get("readable") and da.get("readable")
-                and (da["density"] < db["density"] * DETAIL_CRUSH
-                     or da["sharp"] < db["sharp"] * DETAIL_CRUSH)):
-            return None   # 質感が潰れている（ぼやけ等）。採用しない
-        if pt.new_specks(img, out) > SPECKS_MOST:
-            return None   # 新しいゴミ（暗い点・短い線の塊）が増えている。足すはずが散らかしている。採用しない
-        if pt.new_bumps(img, out) > SPECKS_MOST:
-            return None   # 滑らかだった所にブツブツ（でき物）が増えている。質感ではなく汚れ。採用しない
-        entry = st.get("detail_entry")
-        if entry is not None and entry.size == out.size:
-            # 工程全体の見張り: 1 回ごとの見張りだけだと、境目未満の斑点を何度も足して
-            # 積み重ねられる（描く・弱く描き直す・質感の締め直しが同じ工程で繰り返される）。
-            # 工程に入ったときの絵と比べて、増えた斑点の合計でも見る
-            if pt.new_specks(entry, out) > SPECKS_MOST or pt.new_bumps(entry, out) > SPECKS_MOST:
-                return None   # 工程の中で斑点が積み重なっている。採用しない
-        # 見張りを通った描き重ねでも、前の工程の綺麗な所（線と顔）は元の絵のまま。質感は線と顔の外にだけ足す。
-        # 見張りは描き重ねそのもので測る（守ったあとの絵で測ると、潰れた影を見逃す）
-        out = pt.restore_new_marks(img, out)
-        return pt.keep_clean(img, out, pt.face_box(st.get("points") or {}))
-
     TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
 
     def tone_pattern(img):
@@ -1099,7 +1057,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return pt.keep_clean(img, out, pt.face_box(st.get("points") or {})), True
 
     def d_detail(v):
-        """ディテール: 模型で描き重ねない。前は頼んでいない質感の言葉（DETAIL_WORDS）を足して絵全体を描き重ね、
+        """ディテール: 模型で描き重ねない。前は頼んでいない質感の言葉を足して絵全体を描き重ね、
         斑点やブツブツを撒いて絵を汚した（汚す工程になっていた）。今は入り口の絵を残して汚れの見張りの基準にし、
         頼みに網点・トーンがあるときだけ影の側に柄を入れる"""
         img = st["image"]
@@ -1107,7 +1065,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"image": img}
         img, toned = tone_pattern(img)
         st["detail_entry"] = img   # 汚れの見張りの基準。頼みの網点を入れた後の絵にする（頼んだ柄を汚れと数えて戻さない）
-        say("ディテール: 絵を描き重ねずに、影の締まりと汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
+        say("ディテール: 絵を描き重ねずに、汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
         return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}}
 
     def draws(i):
@@ -1381,7 +1339,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": flaws, "eyes": eyes, "numbers": numbers, "readable": True}
 
     def m_detail(img):
-        """ディテールの検品: 量と、影の締まりだけを見る。他の工程の検品一式は背負わない
+        """ディテールの検品: 工程の入り口から増えた汚れだけを見る（質感の量と影の明るさの差は記録だけ）。他の工程の検品一式は背負わない
         （線画がアタリの検品を背負って直しが膨らんだ事故の再発防止）。ゴミは数えるだけ
         （消すのは清書だけ。ディテール追加の後に消すと、足した表現まで消える）"""
         flaws, numbers = [], {}
@@ -1491,7 +1449,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               ["光の向き"],
               ["影"],
               ["目の光", "水の光", "葉のつや"],
-              ["ディテール", "影の締まり"],
+              ["ディテール"],
               ["手", "足", "顔", "骨組みの比", "反転して見る", "縮めて見る", "タイヤの丸み", "左右対称", "遠近の収束"]]
     if line_art:
         # 線の仕上げ（工程 4）は、線画と同じ物差しで測り、線画の項目に線の強弱を足して扱う
@@ -1794,9 +1752,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item == "ディテール":
             # 増えた汚れを工程の入り口の色に戻す（純粋な操作）。新しい物は描かない
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "detail"})]
-        if item == "影の締まり":
-            # 影の側だけを描き直す（影の工程と同じ直し）。前は質感の言葉を足して絵全体を描き重ね、絵を汚した
-            return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "shadow_side"})]
         if item == "影":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "shadow_side"})]
         if item == "水の光":
@@ -2108,7 +2063,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
                         how = {"mask": "boxes", "regions": how["regions"]}
                         op = None
-                    if op in ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "detail_retry", "erase_detached",
+                    if op in ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
                               "blotch", "cover", "posterize"):
                         # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
                         tried = None
@@ -2116,7 +2071,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
                                      "shine": "光を付ける", "catchlight": "目に光を置く", "mirror": "鏡写し",
-                                     "detail": "汚れを戻す", "detail_retry": "弱く描き直す",
+                                     "detail": "汚れを戻す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる"}[op]
                         if cur is None:
@@ -2176,13 +2131,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             dentry = st.get("detail_entry")   # 名前は entry にしない（draw の工程の入り口の記録と別物）
                             # 前はアンシャープで質感を締めていたが、粒も一緒に強めて絵を汚した。今は増えた斑点だけを戻す
                             tried = pt.restore_new_marks(dentry, cur) if dentry is not None and dentry.size == cur.size else cur
-                            dd = diff(cur, tried)
-                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
-                            changed = (dd["mean"] or 0) >= DIFF_MIN
-                        elif op == "detail_retry":
-                            say(f"影を潰さないよう、弱い強さでディテールを描き直しています: " + "、".join(s.get("flaws", [])[:3]))
-                            got2 = detail_pass(cur, SHINE / 2, st["seed"] + k * 77)
-                            tried = got2 if got2 is not None else cur
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN
@@ -2369,7 +2317,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     dd = diff(cur, tried, m)
                                     s["rejected"] = True
                                 # 斑点の見張り: 描き直しで新しい暗い塊やブツブツが増えていたら採用しない。
-                                # 今までこの見張りはディテールの描き重ね（detail_pass）の中だけにあり、
+                                # 前はこの見張りがディテールの描き重ねの中だけにあり、
                                 # 下塗りの色の直し・影・目の直しなどは斑点を散らかしても採用されていた
                                 if pt.new_specks(cur, tried) > SPECKS_MOST or pt.new_bumps(cur, tried) > SPECKS_MOST:
                                     say(f"「{item}」の描き直しで斑点（新しい暗い塊・ブツブツ）が増えたので、採用しません")
