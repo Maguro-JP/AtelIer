@@ -78,3 +78,19 @@ class CatchlightTest(unittest.TestCase):
         out, hit = pt.add_catchlights(im, [(15, 15, 45, 45)])
         self.assertEqual(hit, 0)
         self.assertEqual(out.tobytes(), im.tobytes())
+
+    def test_face_top_box_puts_dots_on_eyes_not_on_hair(self):
+        """囲みが顔の上半分のとき（動物など）、光の点は髪や毛の大きな暗い塊ではなく、目の大きさの塊に置く"""
+        im = Image.new("RGB", (120, 120), (190, 160, 140))
+        d = ImageDraw.Draw(im)
+        d.rectangle((20, 10, 100, 30), fill=(30, 20, 20))
+        d.ellipse((35, 40, 47, 52), fill=(40, 30, 60))
+        d.ellipse((73, 40, 85, 52), fill=(40, 30, 60))
+        out, hit = pt.add_catchlights(im, [(20, 10, 100, 60)], eye_sized=True)
+        self.assertGreater(hit, 0)
+        ys, xs = np.nonzero(np.abs(np.asarray(out).astype(int) - np.asarray(im).astype(int)).sum(axis=2))
+        self.assertGreaterEqual(int(ys.min()), 40, "髪の上に光の点を置いた")
+        self.assertTrue((xs < 60).any() and (xs > 60).any(), "両目に置いていない")
+        only_hair = Image.new("RGB", (120, 120), (190, 160, 140))
+        ImageDraw.Draw(only_hair).rectangle((20, 10, 100, 30), fill=(30, 20, 20))
+        self.assertEqual(pt.add_catchlights(only_hair, [(20, 10, 100, 60)], eye_sized=True)[1], 0)
