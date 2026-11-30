@@ -1,0 +1,80 @@
+"""艶・光の直しが絵を壊さない: 格子の点や縁の硬い帯を付けず、色の面の外は 1 画素も変えず、つやの検品は通る"""
+import unittest
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from atelier.ai import phase_tools as pt
+
+
+def leaf_picture():
+    im = Image.new("RGB", (160, 120), (235, 230, 220))
+    d = ImageDraw.Draw(im)
+    d.ellipse((20, 20, 90, 100), fill=(60, 140, 60))
+    d.ellipse((95, 30, 150, 95), fill=(50, 120, 55))
+    d.rectangle((0, 105, 160, 120), fill=(200, 60, 60))   # 葉ではない所
+    return im
+
+
+def water_picture():
+    im = Image.new("RGB", (160, 120), (230, 220, 200))
+    ImageDraw.Draw(im).rectangle((0, 64, 160, 120), fill=(40, 70, 150))
+    return im
+
+
+def max_step(a, mask):
+    """色の面の内側（縁から 2 画素より内）で、隣の画素との明るさの差の一番大きい値（縁の硬い帯・格子の点の粒）"""
+    from scipy import ndimage
+    L = a.astype(np.float32).mean(axis=2)
+    inner = ndimage.binary_erosion(mask, iterations=2)
+    dx = np.abs(np.diff(L, axis=1))[inner[:, 1:] & inner[:, :-1]]
+    dy = np.abs(np.diff(L, axis=0))[inner[1:, :] & inner[:-1, :]]
+    return max(float(dx.max(initial=0)), float(dy.max(initial=0)))
+
+
+class ShineSoft(unittest.TestCase):
+    def check(self, im, fn, mask_fn, measure, least):
+        out, hit = fn(im)
+        a, b = np.asarray(im), np.asarray(out)
+        m = mask_fn(im)
+        self.assertGreater(hit, 0)
+        self.assertTrue((a[~m] == b[~m]).all(), "色の面の外を変えた")
+        self.assertLess(max_step(b, m), 12, "格子の点や縁の硬い帯が出た")
+        self.assertGreater(measure(out)["spread"], least)
+
+    def test_leaf_gloss_is_soft(self):
+        self.check(leaf_picture(), pt.shine_leaf, pt.leaf_mask, pt.leaf_gloss, pt.LEAF_GLOSS_LEAST)
+
+    def test_water_light_is_soft(self):
+        self.check(water_picture(), pt.shine_water, pt.water_mask, pt.water_light, pt.WATER_LIGHT_LEAST)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class CatchlightTest(unittest.TestCase):
+    def test_dot_only_inside_eye_box_and_measured(self):
+        im = Image.new("RGB", (120, 80), (180, 150, 130))   # 目の囲みに 200 を超える画素が無い（検品が目の光が無いと言う絵）
+        d = ImageDraw.Draw(im)
+        d.ellipse((20, 30, 40, 50), fill=(40, 30, 60))
+        d.ellipse((70, 30, 90, 50), fill=(40, 30, 60))
+        boxes = [(15, 25, 45, 55), (65, 25, 95, 55)]
+        out, hit = pt.add_catchlights(im, boxes)
+        self.assertGreater(hit, 0)
+        a, b = np.asarray(im), np.asarray(out)
+        inside = np.zeros(a.shape[:2], bool)
+        for x0, y0, x1, y1 in boxes:
+            inside[y0:y1, x0:x1] = True
+        self.assertTrue((a[~inside] == b[~inside]).all(), "目の囲みの外を変えた")
+        for x0, y0, x1, y1 in boxes:
+            self.assertGreaterEqual(int(np.asarray(out.convert("L"))[y0:y1, x0:x1].max()), pt.CATCHLIGHT)
+        self.assertLess(hit, 0.1 * sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in boxes), "点ではなく目を塗り替えた")
+
+    def test_eye_with_light_is_left_alone(self):
+        im = Image.new("RGB", (60, 60), (240, 220, 200))
+        ImageDraw.Draw(im).ellipse((20, 20, 40, 40), fill=(40, 30, 60))
+        im.putpixel((26, 25), (255, 255, 255))
+        out, hit = pt.add_catchlights(im, [(15, 15, 45, 45)])
+        self.assertEqual(hit, 0)
+        self.assertEqual(out.tobytes(), im.tobytes())

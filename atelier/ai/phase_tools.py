@@ -132,17 +132,18 @@ def eye_tilt(points: dict) -> float | None:
 
 
 def _erode(m, r):
-    from PIL import Image, ImageFilter
+    """MinFilter(2r+1) と画素まで同じ。PIL のフィルターは r の 2 乗で遅く、精度優先の線の数え（line_loss、r=24）で
+    1 回 4.8 秒かかっていた。横と縦に分けて取る（atelier/ai/morphology.py）"""
     import numpy as np
-    img = Image.fromarray((m * 255).astype("uint8"))
-    return np.asarray(img.filter(ImageFilter.MinFilter(2 * r + 1))) > 127
+    from atelier.ai.morphology import min_filter
+    return min_filter(np.asarray(m, dtype=bool), 2 * int(r) + 1)
 
 
 def _dilate(m, r):
-    from PIL import Image, ImageFilter
+    """MaxFilter(2r+1) と画素まで同じ（_erode の訳を見る）"""
     import numpy as np
-    img = Image.fromarray((m * 255).astype("uint8"))
-    return np.asarray(img.filter(ImageFilter.MaxFilter(2 * r + 1))) > 127
+    from atelier.ai.morphology import max_filter
+    return max_filter(np.asarray(m, dtype=bool), 2 * int(r) + 1)
 
 
 def _max_gap_run(edge, near):
@@ -1354,6 +1355,46 @@ def catchlights(image, points: dict) -> dict:
     return {"readable": True, "eye_max": best, "boxes": boxes}
 
 
+def add_catchlights(image, boxes):
+    """目の光の直し: 目の囲みごとに、瞳（囲みの中の一番暗い塊）の上側へ小さな白い光の点を柔らかく置く。
+    前は目の囲みを模型で描き直し、直らないたびに強さを上げて囲みも広げたので、目と顔が描き替わって崩れた。
+    点の外は 1 画素も変えない。もう光がある目（CATCHLIGHT 以上の画素がある）には足さない。返すのは (絵, 変えた画素の数)"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    a = np.asarray(image.convert("RGB"), dtype=np.float32)
+    L = a.mean(axis=2)
+    h, w = L.shape
+    hit_all = np.zeros((h, w), bool)
+    for box in boxes or []:
+        x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 - x0 < 3 or y1 - y0 < 3:
+            continue
+        part = L[y0:y1, x0:x1]
+        if part.max() >= CATCHLIGHT:
+            continue
+        lo = float(part.min())
+        dark = part <= lo + (float(np.median(part)) - lo) * 0.5   # 瞳（囲みの中の暗い所）。一色の瞳でも空にならない
+        lab, n = ndimage.label(dark)
+        if n == 0:
+            continue
+        sizes = ndimage.sum(dark, lab, index=np.arange(1, n + 1))
+        k = int(np.argmax(sizes)) + 1
+        ys, xs = np.nonzero(lab == k)
+        bh, bw = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
+        cy = y0 + ys.min() + bh * 0.3
+        cx = x0 + xs.min() + bw * 0.35
+        r = max(1.0, min(bh, bw) * 0.12)
+        yy, xx = np.ogrid[:h, :w]
+        dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
+        dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0
+        m = dot > 0
+        a[m] = a[m] + (250.0 - a[m]) * dot[m][..., None]
+        hit_all |= m
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit_all.sum())
+
+
 def shrink_view(image) -> dict:
     """縮めて見る: 1/8 に縮め、人物と紙の明るさの差（主役が目立つか）"""
     from PIL import Image
@@ -1629,9 +1670,23 @@ def leaf_gloss(image) -> dict:
     return {"readable": True, "spread": spread, "share": round(float(m.mean()), 3), "box": box}
 
 
+def _soft_light(a, alpha, amount):
+    """明るさを柔らかく足す（スクリーンに近い足し方）。alpha は 0〜1 の重み。白へ寄せるだけで色相は変えない。
+    前は画素を一律に 1.6〜1.8 倍していて、縁の硬い帯や格子の点になり、色も飛んで絵を壊した"""
+    import numpy as np
+    k = (np.clip(alpha, 0, 1) * amount)[..., None]
+    return a + (255.0 - a) * k
+
+
+def _blur_field(m, sigma):
+    import numpy as np
+    from scipy import ndimage
+    return ndimage.gaussian_filter(m.astype(np.float32), sigma)
+
+
 def shine_water(image):
-    """水の光の直し: 水の所に、光の筋（縦の明るい帯）を付ける。水の真ん中に筋を置き、
-    地平線（水の上の端）で一番明るく、下へ行くほど薄くする（光の反射は地平線で強い）。返すのは (絵, 変えた画素の数)"""
+    """水の光の直し: 水の所に、光の筋を柔らかく足す。水の真ん中の筋を横にぼかし、地平線（水の上の端）で一番明るく、
+    下へ行くほど薄くする（光の反射は地平線で強い）。水の外（空・服・人）は 1 画素も変えない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
@@ -1644,31 +1699,44 @@ def shine_water(image):
     ys, xs = np.nonzero(m)
     y0, y1 = int(ys.min()), int(ys.max())
     x0, x1 = int(xs.min()), int(xs.max())
-    cx = (x0 + x1) // 2
-    half = max(2, (x1 - x0) // 12)
-    yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
-    band = (np.abs(xx - cx) <= half) & m
-    depth = np.clip((yy - y0) / max(y1 - y0, 1), 0, 1)   # 0=地平線、1=下
-    factor = 1.0 + 0.8 * (1.0 - depth)   # 地平線で 1.8 倍、下で 1.0 倍
-    hit = band
-    a[hit] = np.clip(a[hit] * factor[hit][..., None], 0, 255)
-    return Image.fromarray(a.astype("uint8")), int(hit.sum())
+    cx = (x0 + x1) / 2.0
+    half = max(3.0, (x1 - x0) / 10.0)
+    yy, xx = np.mgrid[0:h, 0:w]
+    across = np.exp(-((xx - cx) / half) ** 2)   # 筋の中心で 1、横へ滑らかに 0 へ
+    depth = np.clip((yy - y0) / max(y1 - y0, 1), 0, 1)
+    alpha = across * (1.0 - 0.7 * depth) * _blur_field(m, 3.0) * m   # 水の縁はぼかして段を付けない
+    out = _soft_light(a, alpha, 0.45)
+    hit = alpha > 0.02
+    a[hit] = out[hit]
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit.sum())
 
 
 def shine_leaf(image):
-    """葉のつやの直し: 葉に、つやの点を散らす（葉の画素のうち、座標で決まる散らばった所だけを明るくする）。
-    葉が均一な色だと、明るい所だけを明るくしても全部が同じ色で広がりが出ないので、散らして点を付ける。
-    返すのは (絵, 変えた画素の数)"""
+    """葉のつやの直し: 葉の塊ごとに、上側（光の来る側）へ柔らかいつやを足す。前は座標で決めた格子の点を一律に明るくしていて、
+    葉に機械の模様が出て絵を壊した。塊の上から半ばへ滑らかに薄れる重みにし、葉の外は 1 画素も変えない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
+    from scipy import ndimage
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
     m = leaf_mask(image)
     if m.sum() < 50:
         return image, 0
-    yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
-    hit = m & (((xx * 5 + yy * 11) % 13) < 2)   # 葉の約 15% を散らして選ぶ
-    a[hit] = np.clip(a[hit] * 1.6, 0, 255)
-    return Image.fromarray(a.astype("uint8")), int(hit.sum())
+    lab, n = ndimage.label(m)
+    if n == 0:
+        return image, 0
+    yy = np.mgrid[0:m.shape[0], 0:m.shape[1]][0]
+    top = ndimage.minimum(yy, lab, index=np.arange(1, n + 1))
+    bot = ndimage.maximum(yy, lab, index=np.arange(1, n + 1))
+    t = np.concatenate([[0.0], np.asarray(top, np.float32)])[lab]
+    b = np.concatenate([[1.0], np.asarray(bot, np.float32)])[lab]
+    pos = np.clip((yy - t) / np.maximum(b - t, 1.0), 0, 1)   # 塊の中の高さ（0=上、1=下）
+    fade = np.clip(1.0 - pos / 0.5, 0, 1) ** 2   # 塊の上で一番強く、半ばまでに滑らかに 0 へ（段を作らない）
+    sigma = max(3.0, min(m.shape) / 40.0)   # 葉の縁にも段を付けない
+    alpha = fade * _blur_field(m, sigma) * m
+    out = _soft_light(a, alpha, 0.4)
+    hit = alpha > 0.02
+    a[hit] = out[hit]
+    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit.sum())
 
 
 def _dark_blobs(image, lum_max=50):
