@@ -1355,7 +1355,7 @@ def catchlights(image, points: dict) -> dict:
     return {"readable": True, "eye_max": best, "boxes": boxes}
 
 
-def add_catchlights(image, boxes):
+def add_catchlights(image, boxes, eye_sized: bool = False):
     """目の光の直し: 目の囲みごとに、瞳（囲みの中の一番暗い塊）の上側へ小さな白い光の点を柔らかく置く。
     前は目の囲みを模型で描き直し、直らないたびに強さを上げて囲みも広げたので、目と顔が描き替わって崩れた。
     点の外は 1 画素も変えない。もう光がある目（CATCHLIGHT 以上の画素がある）には足さない。返すのは (絵, 変えた画素の数)"""
@@ -1379,20 +1379,39 @@ def add_catchlights(image, boxes):
         lab, n = ndimage.label(dark)
         if n == 0:
             continue
-        sizes = ndimage.sum(dark, lab, index=np.arange(1, n + 1))
-        k = int(np.argmax(sizes)) + 1
-        ys, xs = np.nonzero(lab == k)
-        bh, bw = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
-        cy = y0 + ys.min() + bh * 0.3
-        cx = x0 + xs.min() + bw * 0.35
-        r = max(1.0, min(bh, bw) * 0.12)
-        yy, xx = np.ogrid[:h, :w]
-        dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
-        dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0
-        m = dot > 0
-        a[m] = a[m] + (250.0 - a[m]) * dot[m][..., None]
-        hit_all |= m
+        sizes = np.asarray(ndimage.sum(dark, lab, index=np.arange(1, n + 1)))
+        picks = [int(np.argmax(sizes)) + 1]
+        if eye_sized:
+            # 囲みが目そのものではなく顔の上半分のとき（動物・ロボットなど）。一番大きい暗い塊は髪や毛なので、
+            # 目の大きさの塊（囲みの幅の 45% 以下、高さの 80% 以下）だけを大きい順に 2 つまで選ぶ。無ければ置かない
+            W, H = x1 - x0, y1 - y0
+            ok = []
+            for j, sl in enumerate(ndimage.find_objects(lab), 1):
+                hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+                if sizes[j - 1] >= 6 and ww <= W * 0.45 and hh <= H * 0.8:
+                    ok.append((sizes[j - 1], j))
+            picks = [j for _s, j in sorted(ok, reverse=True)[:2]]
+        for k in picks:
+            hit_all |= _catch_dot(a, lab == k, (x0, y0, x1, y1))
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit_all.sum())
+
+
+def _catch_dot(a, blob, box):
+    """瞳の塊（囲みの中の座標）の上側に、小さな光の点を置く。変えた画素の型を返す"""
+    import numpy as np
+    x0, y0, x1, y1 = box
+    h, w = a.shape[:2]
+    ys, xs = np.nonzero(blob)
+    bh, bw = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
+    cy = y0 + ys.min() + bh * 0.3
+    cx = x0 + xs.min() + bw * 0.35
+    r = max(1.0, min(bh, bw) * 0.12)
+    yy, xx = np.ogrid[:h, :w]
+    dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
+    dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0
+    m = dot > 0
+    a[m] = a[m] + (250.0 - a[m]) * dot[m][..., None]
+    return m
 
 
 def shrink_view(image) -> dict:

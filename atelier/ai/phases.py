@@ -1105,8 +1105,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": img}
-        st["detail_entry"] = img   # ディテール工程に入ったときの絵。工程全体で増えた斑点の見張りの基準
         img, toned = tone_pattern(img)
+        st["detail_entry"] = img   # 汚れの見張りの基準。頼みの網点を入れた後の絵にする（頼んだ柄を汚れと数えて戻さない）
         say("ディテール: 絵を描き重ねずに、影の締まりと汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
         return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}}
 
@@ -1376,7 +1376,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         eye_box = (x0, y0, x1, eye_y1)
         if best < pt.CATCHLIGHT:
             flaws.append(f"目の光が無い（{best}）")
-        eyes = [(eye_box, "eye")]
+        eyes = [(eye_box, "face_top")]   # 目そのものの囲みではない。光の点は目の大きさの塊にだけ置く
         numbers["eye_max"] = [best]
         return {"flaws": flaws, "eyes": eyes, "numbers": numbers, "readable": True}
 
@@ -2142,7 +2142,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "catchlight":
                             say("瞳の上に小さな光の点を置いています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.add_catchlights(cur, [b for b, _t in how.get("regions", [])])
+                            regs = how.get("regions", [])
+                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t != "face_top"])
+                            tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
+                            _hit += hit2
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0

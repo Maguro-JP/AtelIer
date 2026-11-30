@@ -356,3 +356,4 @@
 - 2026-12-01: 窓が隠れている間は、筆の見せ方の絵を作らず時間だけ進める（触る場所: atelier/paint/brush_reveal.py の Player._on_screen）
 - 2026-12-01: 精度優先の工程は AtelIer の一般の描き方として名前と中身を決める（「影 2 段」は「影」、「光・艶・目のハイライト」は「ハイライト」。アタリ・線画・仕上げも人物専用の書き方にしない）。CharacterDesigner から移したままの人物用の名前が残っていたため（触る場所: atelier/ai/phases.py の PHASES、atelier/ai/phase_items.py）
 - 2026-12-01: ディテールの工程は模型で描き重ねず、増えた汚れを工程の入り口の色に戻すだけにする。頼んでいない質感の言葉（DETAIL_WORDS）で絵全体を描き重ね、アンシャープで粒も強め、斑点を撒いて絵を汚していたため。影の締まりは影の工程で直す（触る場所: atelier/ai/phases.py の d_detail、m_detail、「ディテール」の直し）
+- 2026-12-01: 目の光の点は、囲みが目そのもの（体の点から取った囲み）のときは一番大きい暗い塊に、顔の上半分のときは目の大きさの塊だけに置く。顔の上半分では一番大きい暗い塊が髪や毛になるため（触る場所: atelier/ai/phase_tools.py の add_catchlights の eye_sized、atelier/ai/phases.py の face_top）
