@@ -231,6 +231,14 @@ class HumanOrderTest(unittest.TestCase):
         self.assertLess(erased, 0.1 * dark_before, f"前の線 {dark_before} 画素のうち {erased} 画素を消しゴムで消している")
         self.assertEqual([k for _, _, k in p.strokes].count("erase"), 0)
 
+    def test_brush_spends_more_time_on_entry_and_release(self):
+        from atelier.paint import brush_reveal as br
+        entry = br._ease(0.2) - br._ease(0.0)
+        middle = br._ease(0.6) - br._ease(0.4)
+        release = br._ease(1.0) - br._ease(0.8)
+        self.assertGreater(entry, middle)
+        self.assertGreater(release, middle)
+
     def test_big_shapes_come_before_details(self):
         """大きな外形の線を先に、目や毛筋のような細部を後に描く"""
         from atelier.paint import brush_reveal as br
@@ -328,6 +336,8 @@ class PlacedResultRevealTest(unittest.TestCase):
         from tests.test_works import window
         with TemporaryDirectory() as d:
             w = window(d)
+            old_output = w.settings.get("output_dir")
+            w.settings.set("output_dir", d)
             try:
                 pb = Path(d) / "b.png"
                 scenes()["加工"][0].save(pb)
@@ -342,6 +352,59 @@ class PlacedResultRevealTest(unittest.TestCase):
                 next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
                 self.assertTrue(w._phase_player.active())
             finally:
+                w.settings.set("output_dir", old_output)
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_visible_brush_radius_matches_canvas_scale(self):
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import spin
+        from tests.test_works import window
+        from atelier.paint.brush_reveal import Player
+        with TemporaryDirectory() as d:
+            w = window(d)
+            pl = Player(w.canvas)
+            try:
+                w.canvas.resetTransform()
+                w.canvas.scale(2, 2)
+                pl.final = Image.new("RGB", w.canvas.size_px(), "white")
+                pl._tip((50, 50, 30))
+                self.assertEqual(pl.tip_item.rect().width(), 120)
+                pl._tip((50, 50, 30), drawing=False)
+                self.assertEqual(pl.tip_item.brush().color().alpha(), 0)
+            finally:
+                pl.finish()
+                w.hide()
+                w.deleteLater()
+                spin()
+
+    def test_unchanged_stage_does_not_drop_the_next_picture(self):
+        import time
+        from tempfile import TemporaryDirectory
+
+        from tests.test_uifix import app, spin
+        from tests.test_works import window
+        from atelier.paint.brush_reveal import Player
+        with TemporaryDirectory() as d:
+            w = window(d)
+            pl = Player(w.canvas)
+            try:
+                before = Image.new("RGB", (64, 64), "white")
+                after = before.copy()
+                ImageDraw.Draw(after).line((8, 16, 48, 16), fill="black", width=3)
+                pl.show(before, before, keep=True)
+                pl.show(before, after, keep=True)
+                for _ in range(100):
+                    if pl.final is after or not pl.active():
+                        break
+                    app().processEvents()
+                    time.sleep(0.01)
+                self.assertIs(pl.final, after)
+                self.assertTrue(pl.active())
+            finally:
+                pl.finish()
                 w.hide()
                 w.deleteLater()
                 spin()

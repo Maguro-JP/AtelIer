@@ -1320,10 +1320,13 @@ class BrokenChecksTest(unittest.TestCase):
         from atelier.ai import phase_tools as pt
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), checks=Boom)
-        self.assertEqual(len(raised), BAD_TIMES)   # 落ちずに描き続け、検品できなかった絵は直して描き直した
-        self.assertTrue(got["complete"])
+        self.assertEqual(len(raised), BAD_TIMES)
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertGreater(got["fixes"], 0)
         self.assertIsNotNone(got["image"])
+        self.assertFalse(got["complete"])
+        self.assertFalse(got["checked"])
+        self.assertIn("土台と最後の絵を検品で比較できなかった", got["left"])
 
 
 class WindowFlowTest(unittest.TestCase):
@@ -2285,10 +2288,10 @@ class GreyPaperPainter(LayerBasePainter):
 class LayerTest(unittest.TestCase):
     """レイヤー管理: 線画をレイヤーに残し、清書して、色は別レイヤーに塗る"""
 
-    def run_layered(self):
-        painter = LayerBasePainter()
+    def run_layered(self, prompt="1girl, manga, red scarf", painter=None):
+        painter = painter if painter is not None else LayerBasePainter()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+            got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k",
                               checks=hand_only_checks(bad_times=0))
             rows = {r["phase"]: r for r in got["phases"]}
             img = None
@@ -2305,6 +2308,50 @@ class LayerTest(unittest.TestCase):
         self.assertIsNotNone(img)
         self.assertLess(img.getpixel((32, 48))[0], 60, "線が色に埋もれている")   # 線の所
         self.assertGreater(img.getpixel((8, 48))[0], 180, "色が付いていない")   # 線の無い所
+
+    def test_default_base_coat_does_not_burn_sketch_lines_into_color(self):
+        from PIL import Image
+        painter = LayerBasePainter()
+        refine = painter.refine
+
+        def flat_base(prompt, seed, image, strength=0.5, **kwargs):
+            if strength == phases.BASE_OVER:
+                return Image.new("RGB", image.size, (225, 175, 125))
+            return refine(prompt, seed, image, strength=strength, **kwargs)
+
+        with mock.patch.object(painter, "refine", flat_base):
+            _got, rows, img = self.run_layered("1girl, red scarf", painter)
+        self.assertIn("清書", rows["下塗り"]["numbers"]["layers"])
+        self.assertEqual(img.getpixel((32, 48)), (225, 175, 125))
+
+    def test_unreadable_final_comparison_marks_result_incomplete(self):
+        C = hand_only_checks(bad_times=0)
+        request = C.request
+        calls = []
+
+        def inspect(image, prompt):
+            calls.append(image)
+            return request(image, prompt)
+
+        def run(check_request):
+            with TemporaryDirectory() as d, mock.patch.object(C, "request", side_effect=check_request), \
+                    mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+                return phases.draw(LayerBasePainter(), "1girl, manga, red scarf", 5, (64, 96),
+                                   Path(d) / "k", checks=C)
+
+        baseline = run(inspect)
+        self.assertTrue(baseline["complete"], baseline["left"])
+        last = len(calls)
+        calls.clear()
+
+        def unreadable_final(image, prompt):
+            result = inspect(image, prompt)
+            return {"readable": False} if len(calls) == last else result
+
+        got = run(unreadable_final)
+        self.assertIsNone(got["final_severity"])
+        self.assertFalse(got["complete"])
+        self.assertFalse(got["checked"])
 
     def test_layers_are_recorded(self):
         """下塗りの記録に、残したレイヤー（ラフ・線画・清書・下塗り）が出る"""

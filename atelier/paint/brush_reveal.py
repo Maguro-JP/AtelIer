@@ -172,7 +172,7 @@ def _ease(u):
     """ストロークの中の進み（0〜1）を時刻へ写す。入りと抜きはゆっくり、真ん中は速い（人の筆の緩急）。
     単調に増えるので、筆先が通る順は変わらない"""
     u = np.clip(u, 0.0, 1.0)
-    return u - 0.5 * np.sin(2 * np.pi * u) / (2 * np.pi)
+    return u + 0.5 * np.sin(2 * np.pi * u) / (2 * np.pi)
 
 
 class Plan:
@@ -515,14 +515,20 @@ class Plan:
         for (kind, ys, xs, pos, L, tps, r), (c0, c1) in zip(segs, spans):
             a0, a1 = c0 / natural, c1 / natural
             t[ys, xs] = (a0 + (a1 - a0) * _ease(np.clip(pos / L, 0.0, 1.0))).astype(np.float32)
-            for pp, yy, xx in tps:
-                tips.append((a0 + (a1 - a0) * float(_ease(min(1.0, pp / L))), xx, yy))
-                meta.append((r, kind))
+            # 長い直線で筆先の点が疎でも、入り抜きの緩急と画素が出る時刻をそろえる。
+            path = np.asarray(tps, np.float64)
+            sample = np.union1d(path[:, 0], np.linspace(0, path[-1, 0], 17))
+            tx = np.interp(sample, path[:, 0], path[:, 2])
+            ty = np.interp(sample, path[:, 0], path[:, 1])
+            times = a0 + (a1 - a0) * _ease(sample / L)
+            tips.extend(zip(times, tx, ty))
+            meta.extend([(r, kind)] * len(sample))
             self.strokes.append((a0, a1, kind))
         o = sorted(range(len(tips)), key=lambda i: tips[i][0])
         self.tips = [tips[i] for i in o]
         self._meta = [meta[i] for i in o]
         self._ttimes = [tp[0] for tp in self.tips]
+        self._stroke_starts = [start for start, _, _ in self.strokes]
         self.t = t
         self.stage = {}
         for name, s0, s1 in stages:
@@ -573,6 +579,13 @@ class Plan:
             wy = min(self.size[1] - 1, max(0, int(y)))
             r = min(12.0, max(3.0, float(self._line_width[wy, wx]) / 2.0))
         return x / self.scale, y / self.scale, r / self.scale
+
+    def is_drawing(self, t: float) -> bool:
+        """この時刻に筆先が紙に触れているか。"""
+        from bisect import bisect_right
+
+        index = bisect_right(self._stroke_starts, t) - 1
+        return index >= 0 and t <= self.strokes[index][1]
 
     def tip_kind(self, t: float) -> str:
         """時刻 t に動いている道具（erase は消しゴム、それ以外は筆）"""
@@ -659,7 +672,7 @@ def strokes(before: Image.Image | None, after: Image.Image, n: int = 18, work_si
 
 class Player:
     """キャンバスの上で筆の運びを再生する。canvas は atelier/paint/canvas.py の Canvas。
-    show(before, after, keep) を呼ぶたびに、見せている途中の物は最後まで飛ばして次へ進む（遅れて溜めない）。
+    見せている途中に次の絵が届いたら、今の絵を描き切ってから最新の絵へ進む。
     keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。True は途中の絵で、最後に重ね絵として残す"""
 
     SECONDS = SECONDS   # 線の無い移りの長さ（秒）。線のある移りは Plan.seconds（線の量で決まる）を使う
@@ -756,7 +769,7 @@ class Player:
             if tok != self.token:
                 return
             if plan is None or plan.empty():
-                self.finish()
+                self._advance()
                 return
             self.plan, self.t = plan, 0.0
             self._dur_done = False
@@ -767,14 +780,17 @@ class Player:
             self.seconds = getattr(self.plan, "seconds", self.seconds)
         self.t = min(1.0, self.t + self.TICK_MS / 1000.0 / self.seconds)
         if self.t >= 1.0:
-            done, pend = self.final, self._pending
-            self._pending = None
-            self.finish()
-            if pend is not None:   # 描き切った絵から、届いていた次の絵へ続けて描く
-                self._start(done, pend[0], pend[1])
+            self._advance()
             return
         self._overlay(self.plan.frame(self.t))
-        self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t))
+        self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+
+    def _advance(self):
+        """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
+        done, pending = self.final, self._pending
+        self.finish()
+        if pending is not None:
+            self._start(done, *pending)
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
@@ -797,9 +813,8 @@ class Player:
         from atelier.app.window.image_convert import qimage_from_pil
         self.canvas.show_overlay(qimage_from_pil(im))
 
-    def _tip(self, pos, kind: str = "fill"):
-        """筆先の丸。pos は (x, y, 太さ)（元の絵の大きさの座標）。線の色で塗った丸にする。
-        前は縁だけの薄い丸で、線をなぞっているのが見えなかった"""
+    def _tip(self, pos, kind: str = "fill", drawing: bool = True):
+        """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
         from PySide6.QtGui import QBrush, QColor, QPen
         from PySide6.QtWidgets import QGraphicsEllipseItem
         if self.tip_item is None:
@@ -815,14 +830,23 @@ class Player:
             self.tip_item.setVisible(False)
             return
         x, y, r = pos
-        if kind == "erase":   # 消しゴムは白い大きな丸（筆と見分けられるように）
-            self.tip_item.setBrush(QBrush(QColor(255, 255, 255, 170)))
+        if not drawing:
+            color = QColor(0, 0, 0, 0)
+        elif kind == "erase":
+            color = QColor(255, 255, 255, 130)
+        elif self.plan is not None:
+            fw, fh = self.plan.full
+            rgb = self.plan.A_full[min(fh - 1, max(0, round(y))), min(fw - 1, max(0, round(x)))]
+            red, green, blue = map(int, rgb)
+            color = QColor(red, green, blue, 110)
         else:
-            self.tip_item.setBrush(QBrush(QColor(30, 30, 30, 150)))
+            color = QColor(30, 30, 30, 110)
+        self.tip_item.setBrush(QBrush(color))
         w, h = self.canvas.size_px()
         fw, fh = self.final.size if self.final is not None else (w, h)
         z = self.canvas.transform().m11() if hasattr(self.canvas, "transform") else 1.0
-        rr = max(3.0, min(40.0, r * (w / fw) * z))   # 線の太さに合わせた筆の太さ（画面の画素）
-        self.tip_item.setRect(-rr, -rr, 2 * rr, 2 * rr)
+        rx = max(1.0, r * (w / fw) * z)
+        ry = max(1.0, r * (h / fh) * z)
+        self.tip_item.setRect(-rx, -ry, 2 * rx, 2 * ry)
         self.tip_item.setPos(x * w / fw, y * h / fh)
         self.tip_item.setVisible(True)

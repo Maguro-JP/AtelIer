@@ -955,9 +955,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
-        レイヤーで管理する: 色は「下塗り」レイヤーとして別に塗り、絵は色の上に清書レイヤーを
-        乗せた合成にする。線画に直接描き重ねると色が線を薄くする（検証 45696035067 で、
-        良い線画が下塗りと仕上げの直しで壊れた）。線はレイヤーに残るので、色を塗り直しても壊れない。
+        色は「下塗り」レイヤーに置き、清書は別に保存する。線を強調する画風では、清書の線を色の上に残す。
         keep_tone は掛けない。pt.guard は色を土台（線の絵）に合わせて戻すので、せっかくのせた色が消える。
         途中の絵（on_preview）は渡さない。色をのせた絵がそのまま工程の絵になるので、途中の絵と工程の絵が同じになり、同じ絵を続けて出すことになる"""
         img, words = st["image"], []
@@ -1014,20 +1012,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 色の絵の線を全部消して清書の線を乗せ直すと、線の周りの色まで埋めて顔と輪郭を潰した（検証 46127844791）ので、
             # 線が残っている所は色の絵のまま触らない
             numbers.update({"line_lost_color": round(pt.line_loss(line, color), 3)})
-            out = pt.restore_lost_lines(color, line) if pt.line_like(line) else color
+            out = pt.restore_lost_lines(color, line) if strong_lines and pt.line_like(line) else color
             numbers.update({"line_lost": round(pt.line_loss(line, out), 3)})
             st["layers"]["下塗り"] = color
             for lname, limg in st["layers"].items():
                 limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
             return {"image": out, "words": words, "numbers": {"layers": list(st["layers"]), **numbers}}
-        if pt.line_like(line):
+        if strong_lines and pt.line_like(line):
             # 色の絵が自分で描いた線は消してから乗せる。乗算の合成は色の暗さを消せず、
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
             # 線は清書レイヤーだけが持ち、下塗りレイヤーは色だけにする
             color = pt.strip_own_lines(color, line)
             out = pt.over_lines(color, line)
         else:
-            say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
+            if strong_lines:
+                say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
             out = color
         st["layers"]["下塗り"] = color
         for lname, limg in st["layers"].items():   # レイヤーはファイルにも残す（表示には出さない。あとで線画が残っているか確かめられる）
@@ -1096,7 +1095,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return img, False
         out = dt.pattern_fill(img, mask, kind="halftone", fg=(40, 40, 40), scale=10)
         say("頼みの網点を、影の側に道具で入れています")
-        return out, True
+        return pt.keep_clean(img, out, pt.face_box(st.get("points") or {})), True
 
     def d_detail(v):
         """ディテール: 仕上げの直前に、質感と小さい印を足して整える。消す直しはしない
@@ -2165,7 +2164,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 changed = (dd["inside"] or 0) >= 10
                         elif op == "detail":
                             say(f"質感を締め直しています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried = pt.enhance_detail(cur)
+                            tried = pt.keep_clean(cur, pt.enhance_detail(cur), pt.face_box(st.get("points") or {}))
                             dentry = st.get("detail_entry")   # 名前は entry にしない（draw の工程の入り口の記録と別物）
                             if (dentry is not None and dentry.size == tried.size
                                     and (pt.new_specks(dentry, tried) > SPECKS_MOST or pt.new_bumps(dentry, tried) > SPECKS_MOST)):
@@ -2526,6 +2525,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if base_sev is not None and st.get("image") is not None:
         got_f = measure_base(st["image"])
         final_sev = None if got_f is None else got_f["severity"]
+    comparison_unreadable = base_rec.get("image") is not None and (base_sev is None or final_sev is None)
+    if comparison_unreadable:
+        say("土台と最後の絵を検品で比較できなかったため、未完成として残します")
     not_better = None
     if base_sev is not None and final_sev is not None and final_sev >= base_sev and (base_sev > 0 or final_sev > 0):
         not_better = f"最初の絵より良くなっていない（崩れの重さ {base_sev} → {final_sev}）"
@@ -2544,11 +2546,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("最後の絵は最初の絵より形が潰れています（塗りつぶされて原型が残っていない）。崩れの数が減っても、完成にはしません")
     unresolved = (list(asked["left"]) if asked else []) + passed_over + [f for fl in remaining.values() for f in fl] + ([not_better] if not_better else [])
     unresolved += [f for f in final_check["flaws"] if f not in unresolved]
+    if comparison_unreadable:
+        unresolved.append("土台と最後の絵を検品で比較できなかった")
     complete = not unresolved
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
-    out = {"phases": rows, "history": history, "plan": plan.rows(), "left": unresolved, "checked": True, "complete": complete,
+    out = {"phases": rows, "history": history, "plan": plan.rows(), "left": unresolved, "checked": not comparison_unreadable, "complete": complete,
            "asked": asked, "backs": backs, "total": total, "need": plan.need(), "fixes": fixes,
            "remaining": [f for fl in remaining.values() for f in fl],
            "base": {"severity": base_sev, "flaws": list(base_rec.get("flaws", [])), "kind": base_rec.get("kind")},

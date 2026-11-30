@@ -121,6 +121,33 @@ class GuardTest(unittest.TestCase):
         finishers.guard("clean", src, out)
         self.assertGreater(finishers.LAST_QC["line"] + finishers.LAST_QC["color"], 0)
 
+    def test_partial_edge_cell_is_checked_and_fully_restored(self):
+        from atelier.ai import finishers
+        src = Image.new("RGB", (73, 71), (180, 180, 180))
+        out = src.point(lambda v: v + 5)
+        out.paste((0, 0, 0), (64, 64, 73, 71))
+
+        got = finishers.guard("clean", src, out)
+
+        self.assertEqual(finishers.LAST_QC["cells"], 9)
+        self.assertEqual(finishers.LAST_QC["broken"], 1)
+        self.assertIsNone(ImageChops.difference(src, got).crop((64, 64, 73, 71)).getbbox())
+        self.assertEqual(got.getpixel((40, 40)), out.getpixel((40, 40)))
+
+    def test_small_selection_damage_is_not_diluted(self):
+        from atelier.ai import finishers
+        src = Image.new("RGB", (23, 19), (180, 180, 180))
+        out = src.copy()
+        out.paste((0, 0, 0), (12, 12, 16, 16))
+        mask = Image.new("L", src.size)
+        mask.paste(255, (12, 12, 16, 16))
+
+        got = finishers.guard("clean", src, out, mask)
+
+        self.assertEqual(finishers.LAST_QC["color"], 1)
+        self.assertTrue(finishers.LAST_QC["rejected"])
+        self.assertIsNone(ImageChops.difference(src, got).getbbox())
+
     def test_effects_and_ink_are_not_checked(self):
         from atelier.ai import finishers
         src = big((320, 320))

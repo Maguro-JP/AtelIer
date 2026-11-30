@@ -891,24 +891,38 @@ LAST_QC: dict = {}
 KEEP_GROUPS = {"clean", "detail", "redraw"}   # 清書（ink）は線画に変えるのが仕事なので入れない
 
 
-def breakage(a, b):
-    """a（元）と b（加工のあと、同じ大きさ）の区画ごとの崩れ（区画の数の bool の配列）と、理由ごとの区画の数"""
+def _cell_sum(values):
+    """右端と下端の 32 画素未満の区画も集計する。"""
+    import numpy as np
+    rows = np.arange(0, values.shape[0], QC_CELL)
+    cols = np.arange(0, values.shape[1], QC_CELL)
+    return np.add.reduceat(np.add.reduceat(values, rows, axis=0), cols, axis=1)
+
+
+def _cell_pixels(cells, height, width):
+    return cells.repeat(QC_CELL, axis=0).repeat(QC_CELL, axis=1)[:height, :width]
+
+
+def breakage(a, b, selected=None):
+    """元と加工後を比較し、選択範囲内の崩れを区画ごとに返す。"""
     import numpy as np
     a = np.asarray(a, np.float32)
     b = np.asarray(b, np.float32)
-    H, W = a.shape[0] // QC_CELL * QC_CELL, a.shape[1] // QC_CELL * QC_CELL
-    if H == 0 or W == 0:
-        return np.zeros((0, 0), bool), dict(color=0, line=0)
-    shp = (H // QC_CELL, QC_CELL, W // QC_CELL, QC_CELL)
-    res = []
+    if selected is None:
+        selected = np.ones(a.shape[:2], bool)
+    counts = _cell_sum(selected)
+    color = np.zeros(counts.shape, bool)
     for c in range(3):
-        x, y = a[:H, :W, c], b[:H, :W, c]
-        xs, ys = x[::4, ::4].ravel().astype(np.float64), y[::4, ::4].ravel().astype(np.float64)
+        x, y = a[..., c], b[..., c]
+        sampled = x[::4, ::4]
+        xs = sampled.ravel().astype(np.float64)
+        # 選択範囲外を基準に含め、狭い囲みの色飛びを全体の補正と読み違えない。
+        ys = np.where(selected[::4, ::4], y[::4, ::4], sampled).ravel().astype(np.float64)
         k, c0 = np.polyfit(xs, ys, 1) if xs.std() > 1e-6 else (1.0, float((ys - xs).mean()))
-        res.append(np.abs((y - (k * x + c0)).reshape(shp).mean((1, 3))))
-    color = np.max(res, 0) > QC_LOCAL
+        residual = np.abs(y - (k * x + c0))
+        color |= _cell_sum(np.where(selected, residual, 0)) > QC_LOCAL * counts
     w = np.float32([0.299, 0.587, 0.114])
-    ya, yb = a[:H, :W] @ w, b[:H, :W] @ w
+    ya, yb = a @ w, b @ w
     la = ya < 90
     # 主線の消えは、線（つながった暗い所）の消えだけを見る。白い紙の上の小さな黒い点（ほこり）は線ではないので、消えても
     # 主線の消えに数えない。数えると、ほこりを消す「綺麗にする」が主線を消したことになり、守りが加工そのものを採らない
@@ -923,9 +937,11 @@ def breakage(a, b):
         pass
     # 消えた線は、明るさ 90 を越えただけでなく QC_LIFT より明るくなった画素だけを数える。暗い平らな塗り（明るさ 88〜90）が
     # 塗りのむらを均す 6 の揺れで 90 を越えただけで、線が消えたと数え、外套の暗い地の 14 区画を元に戻していた
-    lost = (la & (yb >= 90) & (yb - ya > QC_LIFT)).reshape(shp).sum((1, 3))
-    have = la.reshape(shp).sum((1, 3))
-    line = (have >= QC_LINE_MIN) & (lost > QC_LINE * np.maximum(have, 1))
+    la &= selected
+    lost = _cell_sum(la & (yb >= 90) & (yb - ya > QC_LIFT))
+    have = _cell_sum(la)
+    minimum = np.maximum(1, np.ceil(QC_LINE_MIN * counts / QC_CELL**2))
+    line = (have >= minimum) & (lost > QC_LINE * have)
     return color | line, dict(color=int(color.sum()), line=int(line.sum()))
 
 
@@ -940,31 +956,26 @@ def guard(name: str, src, out, mask=None):
     t0 = time.time()
     try:
         import numpy as np
-        from PIL import Image, ImageFilter
+        from PIL import Image, ImageChops, ImageFilter
     except ImportError:
         LAST_QC.update(name=name, label=f.label, measured=False)
         return out
     s = src.convert("RGB")
     o = out.convert("RGB")
     same = o.size == s.size
-    bad, why = breakage(s, o if same else o.resize(s.size, Image.LANCZOS))
-    n, nb = int(bad.size), int(bad.sum())
-    if mask is not None and n:   # 囲みの外は変えていないので、囲みに掛かる区画だけを数える
-        H, W = bad.shape
-        m = np.asarray(binary(mask, s.size))[:H * QC_CELL, :W * QC_CELL]
-        inside = m.reshape(H, QC_CELL, W, QC_CELL).max((1, 3)) > 0
-        n, nb = max(1, int(inside.sum())), int((bad & inside).sum())
+    selected = np.asarray(binary(mask, s.size)) > 0 if mask is not None else None
+    bad, why = breakage(s, o if same else o.resize(s.size, Image.LANCZOS), selected)
+    n = int(bad.size if selected is None else np.count_nonzero(_cell_sum(selected)))
+    nb = int(bad.sum())
     LAST_QC.update(name=name, label=f.label, measured=True, cells=n, broken=nb, rejected=False, **why)
     back = s if same else s.resize(o.size, Image.LANCZOS)
     if nb and nb > QC_REJECT * n:
         LAST_QC.update(rejected=True, seconds=round(time.time() - t0, 2))
         return back
     if nb:
-        H, W = bad.shape
-        cell = Image.fromarray((bad * 255).astype("uint8")).resize((W * QC_CELL, H * QC_CELL), Image.NEAREST)
-        full = Image.new("L", s.size, 0)
-        full.paste(cell, (0, 0))
-        full = full.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(3))   # 区画の角が見えないよう縁をぼかす
+        core = Image.fromarray(_cell_pixels(bad, s.height, s.width).astype("uint8") * 255)
+        feather = core.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(3))
+        full = ImageChops.lighter(core, feather)
         o = Image.composite(back, o, full if same else full.resize(o.size, Image.BILINEAR))
         if mask is not None:
             o = keep_outside(s, o, mask) if same else o
