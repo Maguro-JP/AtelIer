@@ -1069,6 +1069,21 @@ class ToolsTest(unittest.TestCase):
         d.rectangle([186, 200, 206, 224], outline=(20, 20, 20), width=3)    # 主役から 15 画素離れた塊は、今まで通り数える
         self.assertEqual(pt.detached(im)["count"], 1, pt.detached(im))
 
+    def test_detached_ignores_separate_finger_strokes_and_edge_blobs(self):
+        """位置ずれ: 1 本ずつ別の線で描かれた指（主役の線からは遠いが、隣の指のすぐ隣）と、絵の端に触れる背景の塊
+        （手すり）は、体から離れた物にしない。本物のアタリで指 3 本と手すりを数え、直しても直らなかった"""
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+        im = Image.new("RGB", (768, 1152), "white")
+        d = ImageDraw.Draw(im)
+        d.rectangle([300, 200, 460, 1000], outline=(20, 20, 20), width=5)                 # 主役
+        for i in range(3):
+            d.line([470 + i * 13, 200, 470 + i * 13, 245], fill=(20, 20, 20), width=4)    # 指。隣との隙間は 9 画素
+        d.rectangle([0, 640, 200, 1100], outline=(20, 20, 20), width=5)                   # 絵の端に触れる手すり
+        self.assertEqual(pt.detached(im)["count"], 0, pt.detached(im))
+        d.rectangle([225, 500, 265, 560], outline=(20, 20, 20), width=4)                  # 手すりの隣に浮いた塊は数える
+        self.assertEqual(pt.detached(im)["count"], 1, pt.detached(im))
+
     def test_horizon_tilt_and_flat(self):
         """画角: 傾いた地平線の傾きを測る。水平な地平線は 0 度。地平線の無い絵は読めない"""
         from atelier.ai import phase_tools as pt
