@@ -19,6 +19,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from atelier.ai.engine import Studio  # noqa: E402
+from atelier.app.settings import AI_MODE, PRECISE, SELECT  # noqa: E402
 from atelier.panels.proposal_dialog import ADOPT, NONE, REDO, ProposalDialog, label  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app  # noqa: E402
@@ -69,6 +70,11 @@ class NoRefinePainter(SeedPainter):
     refine = None
 
 
+def choose(w, way):
+    """描き方を値で選ぶ（欄の並びの番号に頼らない）"""
+    w.way_pick.setCurrentIndex(w.way_pick.findData(way))
+
+
 class Flow(unittest.TestCase):
     """窓を作り、描く・選ぶ窓を押す・落ち着くまで待つ、の手順を持つ土台（試験は持たない）"""
     painter_class = SeedPainter
@@ -82,7 +88,7 @@ class Flow(unittest.TestCase):
         self.w = Window(Studio(FakeWords(), self.painter, self.d))
         self.w.settings.set("output_dir", str(self.d / "out"))
         self.w.check_ai = lambda: {"torch": True, "image": True, "words": True, "reason": ""}
-        self.w.way_pick.setCurrentIndex(2)   # Select モード
+        choose(self.w, SELECT)
         self.w.ai_panel.seed.setValue(100)
         self.w.ai_panel.seed_lock.setChecked(True)
         self.w.resize(1200, 800)
@@ -95,7 +101,7 @@ class Flow(unittest.TestCase):
 
     def tearDown(self):
         self.painter.gate.set()
-        self.w.way_pick.setCurrentIndex(0)
+        choose(self.w, AI_MODE)
         self.w.closing_checked = True
         self.w.close()
         self.tmp.cleanup()
@@ -169,7 +175,7 @@ class ProposalsTest(Flow):
     def test_ai_mode_is_as_before(self):
         """AI モードは提案数があっても今までどおり 1 回で、頼まれた大きさ・設定の工程の数で描き、選ぶ窓を出さない"""
         self.w.proposal_spin.setValue(3)
-        self.w.way_pick.setCurrentIndex(0)
+        choose(self.w, AI_MODE)
         self.draw()
         self.assertIsNone(self.box())
         self.assertEqual(self.paints(), [100])
@@ -360,7 +366,7 @@ class ProposalsTest(Flow):
 
     def test_proposal_box_only_in_select_mode(self):
         """提案数の欄は Select モードのときだけ出し、幅が潰れない。studio の描き方は AI モードと同じ"""
-        from atelier.app.settings import SELECT, studio_way
+        from atelier.app.settings import studio_way
         self.assertTrue(self.w.proposal_spin.isVisible())
         self.assertFalse(self.w.ai_panel.count_spin.isVisible())   # Select モードでは使わない枚数の欄を出さない
         self.assertFalse(self.w.count_label.isVisible())
@@ -368,8 +374,8 @@ class ProposalsTest(Flow):
         self.assertEqual(self.w.proposal_spin.minimum(), 2)
         self.assertEqual(self.w.settings.get("draw_way"), SELECT)
         self.assertEqual(studio_way(SELECT, "おまかせ"), "auto")
-        for i in (0, 1):
-            self.w.way_pick.setCurrentIndex(i)
+        for way in (AI_MODE, PRECISE):
+            choose(self.w, way)
             self.assertFalse(self.w.proposal_spin.isVisible())
             self.assertFalse(self.w.proposal_label.isVisible())
             self.assertEqual(self.w._proposals(), 1)
@@ -378,9 +384,8 @@ class ProposalsTest(Flow):
 
     def test_old_precise_name_is_read_as_pro_mode(self):
         """前の版の呼び名（精度優先）で保存された描き方は、Pro モードとして読む。欄の見出しは「Pro モード」"""
-        from atelier.app.settings import PRECISE
         self.assertTrue(PRECISE.startswith("Pro モード"))
-        self.assertEqual(self.w.way_pick.itemText(1), "Pro モード")
+        self.assertEqual(self.w.way_pick.itemText(self.w.way_pick.findData(PRECISE)), "Pro モード")
         self.w.settings.set("draw_way", "精度優先（工程に分けて描く）")
         self.assertEqual(self.w.settings.get("draw_way"), PRECISE)
 
@@ -406,7 +411,7 @@ class ProposalsTest(Flow):
             self.assertEqual(self.paints(), [100, 101, 102])
             self.assertEqual(calls, [])                      # 案の回も、採用した案の仕上げも検品を呼ばない
             self.assertFalse(self.w.studio.proposal)         # 回が終わったら元に戻る
-            self.w.way_pick.setCurrentIndex(0)
+            choose(self.w, AI_MODE)
             self.draw()
             self.assertIn("頼んだ物", calls)                 # AI モードは今までどおり検品する
         finally:
