@@ -84,6 +84,12 @@ class AiResultsMixin:
         from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
 
+    def choose_way(self, value: str):
+        """描き方の欄を値で選ぶ（並びの番号に頼らない）"""
+        i = self.way_pick.findData(value)
+        if i >= 0:
+            self.way_pick.setCurrentIndex(i)
+
     def _pick_way(self, _i=None):
         """描くボタンの横の描き方を設定に残し、今の描き手にすぐ効かせる（模型は読み直さない）"""
         from atelier.app.settings import studio_way

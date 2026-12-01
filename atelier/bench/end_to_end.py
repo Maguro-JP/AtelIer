@@ -302,7 +302,8 @@ def main():
     win: dict = {}
 
     def press_draw(w, text, way_index):
-        w.way_pick.setCurrentIndex(way_index)   # 0: AI モード、1: Pro モード
+        from atelier.app.settings import AI_MODE, PRECISE
+        w.choose_way((AI_MODE, PRECISE)[way_index])   # 0: AI モード、1: Pro モード（欄の並びの番号ではない）
         w.mode.setCurrentIndex(0)
         w.entry.setText(text)
         w.send()
@@ -419,7 +420,8 @@ def main():
         w = win.get("w") or open_window()
         win["w"] = w
         w._two_parts_asked = True
-        w.way_pick.setCurrentIndex(1)
+        from atelier.app.settings import PRECISE
+        w.choose_way(PRECISE)
         w.mode.setCurrentIndex(0)
         w.entry.setText("1girl, red hair")
         n0, m0 = len(said), len(status)

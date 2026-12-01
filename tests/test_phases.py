@@ -1464,12 +1464,12 @@ class WindowFlowTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), Painter(), Path(d.name)))
         old = w.settings.store.value("draw_way")
         try:
-            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["AI モード", "Pro モード", "Select モード"])
+            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["Pro モード", "Select モード", "AI モード"])   # 並びは Pro・Select・AI
             self.assertTrue(w.way_pick.toolTip())
-            w.way_pick.setCurrentIndex(1)
+            w.choose_way(PRECISE)
             self.assertEqual(w.studio.way, "phases")
             self.assertEqual(w.settings.get("draw_way"), PRECISE)
-            w.way_pick.setCurrentIndex(0)
+            w.choose_way(AI_MODE)
             self.assertNotEqual(w.studio.way, "phases")
             self.assertEqual(w.settings.get("draw_way"), AI_MODE)
         finally:
