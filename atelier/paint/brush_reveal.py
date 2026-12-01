@@ -46,6 +46,40 @@ BRUSH_R_MAX = 24.0        # 大きな面を塗る筆の半径の上限。太い�
 SMALL_R = 7.0             # 細かい所を描く筆の半径
 
 
+WHITE_LEAST = 225        # 白い物: RGB の一番小さい値がこれ以上の所を白とする（私の推測）
+WHITE_AREA_MIN = 4       # 白い物: 計算の大きさでこれより小さい白い塊は筆を通さない（線の間の隙間。私の推測）
+
+
+def _line_like(arr) -> bool:
+    """線の絵（紙の白が大半で、中間の灰色が少なく、色が付いていない）か。atelier/ai/phase_tools.py の line_like と同じ物差し
+    （見せ方の部品は描く側の部品に頼らないので、ここに写しを持つ）"""
+    lum = arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114
+    mid = float(((lum > 40) & (lum < 200)).mean())
+    sat = float((arr.max(axis=2) - arr.min(axis=2)).mean())
+    return mid <= 0.10 and sat <= 15.0
+
+
+def _white_paint(A, B, before_is_paper: bool, opaque):
+    """前の絵では紙だった所に、次の絵が白を塗った所（白い服・白い靴下・白目）。前の絵と同じ白なので差が無く、
+    差だけで筆を通すと白い物だけ筆が通らず、いきなりそこにある絵になった。白は描く色で、紙（何も描いていない所）とは違う。
+    白く塗った所とみるのは、色の付いた次の絵の中で、描いた物に囲まれた白（絵の縁につながる白は紙のまま）で、
+    前の絵がそこを紙のままにしていた（前の絵が無いか、前の絵が線の絵）とき。色の絵から色の絵への移りでは、
+    白い物はもう塗ってあるので、もう一度筆を通さない。透明な所（opaque が偽）には通さない"""
+    from scipy import ndimage
+    if not before_is_paper or _line_like(A):
+        return np.zeros(A.shape[:2], bool)
+    white = (A.min(axis=2) >= WHITE_LEAST) & (B.min(axis=2) >= WHITE_LEAST) & opaque
+    lab, n = ndimage.label(white)
+    if not n:
+        return white
+    edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    sizes = np.bincount(lab.ravel(), minlength=n + 1)
+    keep = sizes >= WHITE_AREA_MIN
+    keep[edge] = False   # 絵の縁につながる白は紙
+    keep[0] = False
+    return keep[lab]
+
+
 def _greedy(items, start):
     """items は (重心 y, x) の表。start から一番近い物へ順につなぐ順（移動の道のりを短くする）"""
     left = list(range(len(items)))
@@ -214,6 +248,12 @@ class Plan:
         self.B_full = (np.full_like(self.A_full, 255) if before is None
                        else np.asarray(before.convert("RGB").resize(a.size, Image.LANCZOS) if before.size != a.size
                                        else before.convert("RGB"), np.uint8))
+        alpha = np.asarray(after.getchannel("A"), np.uint8) if after.mode in ("RGBA", "LA") else None
+        if alpha is not None:
+            # 透明な所は何も描いていない所。次の絵として見えるのは前の絵なので、前の絵のまま残し、筆も通さない
+            k_ = (alpha.astype(np.float32) / 255.0)[..., None]
+            self.A_full = np.clip(self.A_full * k_ + self.B_full * (1.0 - k_) + 0.5, 0, 255).astype(np.uint8)
+            a = Image.fromarray(self.A_full)
         s = min(1.0, work_side / max(a.size))
         self.scale = s
         w, h = max(1, round(a.width * s)), max(1, round(a.height * s))
@@ -243,8 +283,13 @@ class Plan:
         # 一緒に入れ替える相手のストロークが無いと、最初か最後にいきなり出てしまう
         from scipy.ndimage import distance_transform_edt as _edt
         far = all_ & ((_edt(~strong) > 6) if strong.any() else True)
-        self.diff = strong | far          # 筆で描く差
-        self.diff_all = all_              # 見せ終えるまでに入れ替える差の全部
+        # 白い物: 前の絵の紙の上に白を塗った所にも筆を通す（差が無くても描いている）。透明な所には通さない
+        opaque = np.ones((h, w), bool)
+        if alpha is not None:
+            opaque = np.asarray(Image.fromarray(alpha).resize((w, h), Image.NEAREST)) > 0
+        self.white = _white_paint(self.A, self.B, before is None or _line_like(self.B), opaque) & ~all_
+        self.diff = strong | far | self.white          # 筆で描く差
+        self.diff_all = all_ | self.white               # 見せ終えるまでに入れ替える差の全部
         self._k = work_side / WORK_SIDE if s < 1 else max(w, h) / WORK_SIDE   # 筆の大きさを絵の大きさに合わせる
         gray = a.convert("L")
         dark = np.asarray(ImageChops.subtract(gray.filter(ImageFilter.MaxFilter(5)), gray)) > 28

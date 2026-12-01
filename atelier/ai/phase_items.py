@@ -64,7 +64,7 @@ KEYWORDS = [
 # 工程ごとに、計画に初めから並べる確かめる項目（phases.PHASES と同じ順）。崩れが出た項目がこの表に無ければ、その工程の確かめの最後に足す
 PHASE_ITEMS = [
     ["頼み"],                                       # 目的
-    ["人数", "頼んだ物", "画面の重さ"],              # サムネイル
+    ["人数", "頼んだ物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],   # サムネイル（形・構図・数を全部ここで確かめ、崩れていれば種を替えて描き直す）
     ["人数", "重心と等身", "骨組みの比", "手", "足", "顔", "頼んだ物", "位置ずれ", "画角", "背景"],   # アタリ（構図の調整と下描き）
     ["ゴミ", "線の途切れ"],   # 線画（ペンで描く+清書）。線画が直すのは線の事だけ。パーツ（手・足・顔・頼んだ物）は
     # 線画でも測る（状態の把握と、清書までに検品を済ませるため）が、直しはしない。線画はただの
@@ -76,11 +76,69 @@ PHASE_ITEMS = [
     ["影"],                                          # 影
     ["目の光", "水の光", "葉のつや"],                # ハイライト
     ["ディテール"],                                  # ディテール（模型で描き重ねない。増えた汚れを工程の入り口の色に戻す）
-    ["手", "足", "顔", "骨組みの比", "縮めて見る", "反転して見る", "タイヤの丸み", "左右対称", "遠近の収束"],   # 仕上げ（ゴミは数えるだけ。消すのは清書だけ）
+    ["縮めて見る", "反転して見る", "タイヤの丸み", "左右対称", "遠近の収束"],   # 仕上げ（ゴミは数えるだけ。消すのは清書だけ）。
+    # 手・足・顔・骨組みの比は形の項目なので、仕上げでは直さない（サムネイルとアタリで直しきる。後の工程が崩したら、その工程の出力を採らない）
 ]
 
 # 検品の枠（手・足・顔の箱）で囲んで直す項目
 REGION_ITEMS = ("手", "足", "顔")
+
+# 形・構図・数の項目。サムネイルとアタリで直しきり、線画から後の工程では直さない。
+# 後の工程で直そうとすると、色の付いた絵の上で同じ崩れを何度も囲み、直しが空振りして絵を崩した（本物の回の記録で、
+# アタリで直りきらなかった手の指が仕上げでもう一度見つかり、仕上げの直しも空振りして未完成で終わった）。
+# 線画から後で新しく出たら、その工程が崩した物なので、その工程の出力を採らずに前の絵で進む
+SHAPE_ITEMS = ("人数", "頼んだ物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角")
+
+# 頼みの言葉のうち、人数を決める言葉（1girl、2boys、solo など）
+PEOPLE_TAG = re.compile(r"^(\d+\+?(girl|boy|other)s?|solo|multiple (girls|boys)|no humans)$")
+
+
+def checklist(prompt: str, kind: str, thumb_flaws=(), base_hands=None, points=None) -> list[dict]:
+    """アタリを描き始める前に作る、アタリで確かめる物の一覧。返すのは {"item", "what", "from"} の並び。
+
+    項目は 3 つの出どころから作る。頼みの言葉（何人、頼んだ物・服・色・ポーズの言葉 1 つずつ）、
+    題材の種類で決まる形の項目（人なら手・足・顔・重心と等身・骨組みの比・位置ずれ・画角）、
+    サムネイルの絵の検品の結果（見つけた崩れ、土台で読めた手・足・顔の数と位置、体の点の数）。
+    アタリの確かめは、この一覧の項目が全部通るまで直しと描き直しを続ける（線画へ持ち越さない）"""
+    rows: list[dict] = []
+    tags = [t.strip() for t in str(prompt or "").split(",") if t.strip()]
+    for t in tags:
+        if PEOPLE_TAG.match(t.lower()):
+            rows.append({"item": "人数", "what": t, "from": "頼み"})
+        else:
+            rows.append({"item": "頼んだ物", "what": t, "from": "頼み"})
+    if kind == "person":
+        shape = [("手", "指の数と形"), ("足", "指の数と形"), ("顔", "目の高さと形"), ("重心と等身", "立てるか・等身"),
+                 ("骨組みの比", "腕と脚の長さ"), ("位置ずれ", "体から離れた物が無いか"), ("画角", "地平線の傾き")]
+    elif kind == "face":
+        shape = [("足", "指の数と形"), ("顔", "目の高さと形"), ("位置ずれ", "体から離れた物が無いか"), ("画角", "地平線の傾き")]
+    else:
+        shape = [("画面の重さ", "重さの片寄り"), ("位置ずれ", "離れた物が無いか"), ("画角", "地平線の傾き")]
+    rows += [{"item": it, "what": what, "from": "形"} for it, what in shape]
+    seen = base_hands if isinstance(base_hands, dict) else {}
+    for key, name in (("hands", "手"), ("feet", "足"), ("faces", "顔")):
+        got = [x for x in (seen.get(key) or []) if isinstance(x, dict)]
+        if got and (kind == "person" or name != "手"):
+            where = "、".join(str([int(v) for v in x["box"]]) for x in got if x.get("box"))
+            rows.append({"item": name, "what": f"{len(got)} つ" + (f"（位置 {where}）" if where else ""), "from": "サムネイル"})
+    if points:
+        rows.append({"item": "骨組みの比" if kind == "person" else "位置ずれ", "what": f"体の点 {len(points)} 個", "from": "サムネイル"})
+    for f in thumb_flaws or ():
+        rows.append({"item": item_of(f), "what": str(f), "from": "サムネイルの崩れ"})
+    return rows
+
+
+def checklist_line(rows) -> str:
+    """一覧を 1 行の知らせにする（項目ごとにまとめる）"""
+    order: list[str] = []
+    what: dict[str, list[str]] = {}
+    for r in rows:
+        if r["item"] not in what:
+            order.append(r["item"])
+            what[r["item"]] = []
+        if r["what"] not in what[r["item"]]:
+            what[r["item"]].append(r["what"])
+    return "アタリで確かめる物: " + "、".join(f"{it}（{'・'.join(what[it])}）" for it in order)
 
 
 # 手・足・顔の検品の文は「手 2: …」「足 1: …」「顔 1: …」と、頭に部位と番号が付く。頭で決まる文は、中の語では決めない
