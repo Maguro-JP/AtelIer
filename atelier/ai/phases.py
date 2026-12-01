@@ -179,12 +179,11 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "detail_retry", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text")
+            "blotch", "cover", "posterize", "fill_text", "eye_color")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
-# 残った崩れとして最後に出す（完成にしない）。透けた脚・左右で違う目の色を模型の描き直しで直すと、絵の形と顔を崩す。
+# 残った崩れとして最後に出す（完成にしない）。透けた脚を模型の描き直しで直すと、絵の形を崩す（左右で違う目の色は、瞳の画素の色合いをそろえる純粋な操作で直す）。
 # 端の縦の筋は背景の描き直しになり、仕上げの絵を崩す（どれも私の推測。直す手を作ったら、ここから外す）
 REPORT_ONLY = {"透け": "透けた所を直す手はまだありません。知らせて残します",
-               "目の色": "左右の目の色をそろえる手はまだありません。知らせて残します",
                "端の筋": "端の縦の筋を直す手はまだありません。知らせて残します"}
 
 
@@ -1767,8 +1766,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ec = pf.eye_colors(img, pts or {})
             if ec.get("readable"):
                 numbers["eye_color_diff"] = ec["diff"]
-                if ec["bad"]:
+                # 左右で違う目の色（heterochromia）を頼んだ絵では、色の違いは頼んだ通り
+                if ec["bad"] and "heterochromia" not in st["prompt"].lower():
                     flaws.append(f"左右の目の色が違う（差 {ec['diff']}）")
+                    regions += [(b, "eye_color") for b in ec.get("boxes", [])]
             else:
                 unread["目の色"] = ec.get("reason", "目の色を測れません")
         return flaws, regions, numbers, unread
@@ -2148,6 +2149,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item == "目の光" and res.get("eyes"):
             # 目の光は瞳の上に小さな白い点を置く（純粋な操作）。模型で目を描き直すと、直すたびに強さと囲みが上がって顔が崩れた
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "catchlight", "regions": [[list(b), t] for b, t in res["eyes"]]})]
+        if item == "目の色":
+            # 左右の目の色は、違う方の瞳の画素だけを、もう片方の色合いに寄せる（純粋な操作）。模型で目を描き直すと顔が崩れた
+            regs = [[list(b), t] for b, t in res.get("regions", []) if t == "eye_color"]
+            if len(regs) == 2:
+                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "eye_color", "regions": regs})]
         if item in ("ゴミ", "色のにじみ"):
             # ゴミ・にじみは、検品の枠の中を紙の色で消す（模型で描き直さない）
             kind = "dust" if item == "ゴミ" else "bleed"
@@ -2827,7 +2833,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         dd = None
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
-                                     "shine": "光を付ける", "catchlight": "目に光を置く", "mirror": "鏡写し",
+                                     "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "mirror": "鏡写し",
                                      "detail": "汚れを戻す", "detail_retry": "弱く描き直す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める"}[op]
@@ -2863,6 +2869,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
                             _hit += hit1 + hit2
+                            dd = diff(cur, tried)
+                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
+                            changed = _hit > 0
+                        elif op == "eye_color":
+                            say("左右の目の色を、片方の瞳の色合いにそろえています: " + "、".join(s.get("flaws", [])[:3]))
+                            tried, _hit = pt.match_eye_color(cur, [b for b, _t in how.get("regions", [])], st["prompt"])
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0

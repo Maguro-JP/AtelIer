@@ -207,9 +207,10 @@ def eye_colors(image, points: dict) -> dict:
     except Exception:   # noqa: BLE001  探せなければ体の点のまま見る（下で乗っていなければ読めないと返す）
         pass
     r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
-    cols, shares = [], []
+    cols, shares, boxes = [], [], []
     for x, y in ((lx, ly), (rx, ry)):
         x0, x1, y0, y1 = max(0, int(x) - r), min(w, int(x) + r + 1), max(0, int(y) - r), min(h, int(y) + r + 1)
+        boxes.append((x0, y0, x1, y1))
         p = a[y0:y1, x0:x1].reshape(-1, 3)
         if not len(p):
             return {"readable": False, "reason": "目の点が絵の外です"}
@@ -224,4 +225,4 @@ def eye_colors(image, points: dict) -> dict:
         return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares]}
     diff = float(np.linalg.norm(cols[0] - cols[1]))
     return {"readable": True, "left": [round(float(v)) for v in cols[0]], "right": [round(float(v)) for v in cols[1]],
-            "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST, "shares": [round(s, 2) for s in shares]}
+            "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST, "shares": [round(s, 2) for s in shares], "boxes": boxes}
