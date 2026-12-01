@@ -144,7 +144,11 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "face": "correct face, anatomically correct face",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
-COMPOSITION_ITEMS = ("頼んだ物", "位置ずれ")   # アタリの構図の崩れ。囲みの中だけでは直せない（腕の位置・物の配置は全体で決まる）
+COMPOSITION_ITEMS = ("頼んだ物", "位置ずれ")
+# 絵全体の形・数・骨組みの項目。サムネイルとアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
+# 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
+FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
+LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）   # アタリの構図の崩れ。囲みの中だけでは直せない（腕の位置・物の配置は全体で決まる）
 
 
 def fix_words(regions):
@@ -1752,6 +1756,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """崩れを直す工程を作る。手・足・顔は検品の枠ごと（枠と崩れの数が合わなければ枠をまとめて 1 つ）、頼んだ物は服・髪・持ち物の所、
         目の光は目の囲みで 1 つ、ゴミ・にじみは紙の色で消し、位置ずれは離れた物の枠、画角は回し、背景は背景の所、線の強弱は太らせ、
         影は影の側、ほかは崩れ 1 つにつき 1 つ。直す工程には、必ず対応する検品がある（検品の無い直しは入れない）"""
+        if i >= LATE_FROM and (item in FORM_ITEMS or (item in items.REGION_ITEMS and not res.get("regions"))):
+            # 形・数・骨組みはサムネイルとアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
+            # （仕上げの「骨組みの比」の直しが、絵の形を描き替えた）。後の工程では確かめて知らせるだけにする
+            return []
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
             # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。

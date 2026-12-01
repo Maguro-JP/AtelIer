@@ -3671,6 +3671,44 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertNotIn("線画", self.mend_phases(got, "手"))   # 線画では直さない
         self.assertIn("仕上げ", self.mend_phases(got, "手"))     # 仕上げで直す
 
+    def test_skeleton_is_not_redrawn_after_line_phase(self):
+        """骨組みの比（絵全体の形）は、サムネイルとアタリで決める。線画から後（仕上げを含む）では描き直さず、
+        確かめて知らせるだけにする。前は仕上げの「骨組みの比」の直しが、出来た絵の形を描き替えて崩した"""
+        seen = {"pose": 0, "calls": []}
+        LATE_POSE = 2   # 2 回目の測り（アタリのあと）から崩れを言う
+
+        class C:
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15),
+                        "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+            @staticmethod
+            def pose(image):
+                seen["pose"] += 1
+                late = seen["pose"] > LATE_POSE
+                # アタリまでは通り、後の工程（色の付いた絵）で初めて崩れを言う
+                return {"readable": True, "bad": ["骨組み: 腕が胴より長い"] if late else [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                return dict(CLEAN_HAND)
+
+        got = self.run_draw(Painter(), "1girl, red scarf", C)
+        late = [p for p in self.mend_phases(got, "骨組みの比") if p not in ("サムネイル", "アタリ")]
+        self.assertEqual(late, [], self.mend_phases(got, "骨組みの比"))   # 線画から後では描き直さない
+        self.assertTrue(seen["pose"])                                       # 確かめはする
+
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
         seen = {"hands": 0}
 
