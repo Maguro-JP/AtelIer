@@ -94,3 +94,13 @@ class CatchlightTest(unittest.TestCase):
         only_hair = Image.new("RGB", (120, 120), (190, 160, 140))
         ImageDraw.Draw(only_hair).rectangle((20, 10, 100, 30), fill=(30, 20, 20))
         self.assertEqual(pt.add_catchlights(only_hair, [(20, 10, 100, 60)], eye_sized=True)[1], 0)
+
+    def test_box_on_bangs_and_brow_gets_no_dot(self):
+        """目の囲みが眉や前髪の高さにずれたとき（体の点はアニメの顔で目を高く読む）、髪や眉に光の点を置かない"""
+        im = Image.new("RGB", (80, 80), (190, 160, 140))
+        d = ImageDraw.Draw(im)
+        d.polygon([(20, 0), (60, 0), (60, 28), (45, 40), (20, 22)], fill=(30, 20, 25))   # 囲みの上から下がる前髪
+        d.line((26, 48, 40, 46), fill=(30, 20, 25), width=3)                            # 眉（横に細長い）
+        out, hit = pt.add_catchlights(im, [(22, 20, 56, 54)])
+        self.assertEqual(hit, 0, "瞳の無い囲みに光の点を置いた")
+        self.assertEqual(out.tobytes(), im.tobytes())

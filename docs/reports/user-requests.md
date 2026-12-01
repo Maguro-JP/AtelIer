@@ -409,3 +409,4 @@
 | F39 | 工程ごとに全部消して描き直さず、変わった所だけを描き足す。大きい物（形を取る線・大きな面）から描き、細部は最後。アタリの線を点々でなく、つながった線で描く（2026-11-29） | 直した | atelier/paint/brush_reveal.py、tests/test_brush_motion.py、tests/test_brush_reveal.py |
 | F40 | 下塗りで線画の線を崩さない（線は塗りの上、塗りは線の内側）。仕上げとディテールで絵を汚さない（2026-11-29） | 直した | atelier/ai/phases.py、atelier/ai/phase_tools.py、tests/test_phase_clean.py |
 | F41 | 描く・塗る・消すの動きをプリンターのようにしない。出た画素を筆先の帯の中だけにし、緩急を付け、顔の線を外形から切り離して後に描く（2026-11-29） | 直した | atelier/paint/brush_reveal.py、tests/test_brush_motion.py |
+| F42 | 目の光の点を前髪や眉の上に置かない（2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phase_tools.py、tests/test_shine_soft.py |
