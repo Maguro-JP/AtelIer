@@ -329,7 +329,8 @@ class PictureFlawsTest(unittest.TestCase):
         odd = pf.eye_colors(face((150, 70, 30), (40, 70, 150)), pts)
         self.assertTrue(odd["readable"] and odd["bad"], odd)
         off = pf.eye_colors(face((150, 70, 30), (150, 70, 30)), {"left_eye": (70, 80), "right_eye": (130, 140)})
-        self.assertFalse(off["readable"], off)   # 点が肌に乗った絵を、目の色の違いと読み違えない
+        # 点が肌に乗った絵を、目の色の違いと読み違えない（絵の中の瞳を見つけ直せれば、その色で比べて読める）
+        self.assertFalse(off.get("bad"), off)
 
     def test_finish_flags_and_fills_stray_text(self):
         class TextPainter(Painter):
