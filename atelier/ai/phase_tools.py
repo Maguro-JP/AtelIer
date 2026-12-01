@@ -45,6 +45,9 @@ SHADE2_SCENE = 0.6       # 影の 2 段目: 紙でない所が絵のこの割合
 SHADE2_SIDE_RAMP = 0.15  # 影の 2 段目: 左右の境をなだらかにする幅（人物の幅の割合。私の推測）
 SHADE2_LUM_RAMP = 24.0   # 影の 2 段目: 明るさの境をなだらかにする幅（0〜255。私の推測）
 CATCHLIGHT = 200      # 目の中にこれより明るい画素が無ければ、目の光が無い
+EYE_BLOB_WIDE = 1.6   # 目の光を置く瞳の塊: 幅が高さのこの倍を超える塊は眉・まつ毛とみなす（本物の絵の眉の欠片は 2.5。私の推測）
+EYE_BLOB_AREA = 0.04  # 目の光を置く瞳の塊: 囲みの面積のこの割合より小さい塊は瞳ではない（私の推測）
+EYE_BLOB_FILL = 0.4   # 目の光を置く瞳の塊: 枠に占める割合がこれ未満の細い塊は線とみなす（私の推測）
 SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
 FLIP_MOST = 0.32      # 顔を左右に反転して重ねた差（0〜1）がこれを超えたら、顔が片側に歪んでいる
@@ -1384,7 +1387,16 @@ def add_catchlights(image, boxes, eye_sized: bool = False):
         if n == 0:
             continue
         sizes = np.asarray(ndimage.sum(dark, lab, index=np.arange(1, n + 1)))
-        picks = [int(np.argmax(sizes)) + 1]
+        # 目の囲み（体の点から作る）は、眉や前髪の高さにずれることがある。囲みの縁に触れる暗い塊は前髪や眉の続き、
+        # 横に細長い塊は眉やまつ毛で、瞳ではない。そこへ点を置くと髪の上に白い粒が付いた。瞳らしい塊が無ければ置かない
+        picks = []
+        for j, sl in enumerate(ndimage.find_objects(lab), 1):
+            hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            edge = sl[0].start == 0 or sl[1].start == 0 or sl[0].stop == y1 - y0 or sl[1].stop == x1 - x0
+            big = sizes[j - 1] >= max(6, (y1 - y0) * (x1 - x0) * EYE_BLOB_AREA)
+            if not edge and big and ww <= hh * EYE_BLOB_WIDE and sizes[j - 1] >= hh * ww * EYE_BLOB_FILL:
+                picks.append((sizes[j - 1], j))
+        picks = [j for _s, j in sorted(picks, reverse=True)[:1]]
         if eye_sized:
             # 囲みが目そのものではなく顔の上半分のとき（動物・ロボットなど）。一番大きい暗い塊は髪や毛なので、
             # 目の大きさの塊（囲みの幅の 45% 以下、高さの 80% 以下）だけを大きい順に 2 つまで選ぶ。無ければ置かない
