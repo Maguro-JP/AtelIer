@@ -49,6 +49,7 @@ class HistoryMixin:
         m.addAction("保存した場所を開く", lambda: self.open_folder(path))
         m.addAction("3D に進む…", lambda: self.open_3d(path)).setToolTip("この絵から骨付きの 3D キャラ（VRM・glTF）や板の模型を作る")
         m.addAction("動画用に書き出す…", lambda: self.export_movie_keyframes(path)).setToolTip("工程の絵をキーフレーム一式に書き出し、MovieMaker で描く過程の動画にする")
+        m.addAction("GIFで書き出す…", lambda: self.export_gif_animation(path)).setToolTip("描く過程をアニメーション GIF に書き出す（工程の絵を筆の運びでつないだ再構成）")
         from atelier.ui import share
         sns = m.addMenu("SNS に送る")
         for name in share.SERVICES:
@@ -266,6 +267,27 @@ class HistoryMixin:
             return
         QMessageBox.information(self, "動画用に書き出しました",
                                 f"キーフレーム一式を書き出しました:\n{out}\n\nMovieMaker でこのフォルダを指定すると、描く過程の動画が作れます")
+
+    def export_gif_animation(self, path: str):
+        """描く過程をアニメーション GIF に書き出す（atelier/ai/to_movie.py の export_gif）。
+        工程の絵を筆の運びでつないだ再構成が既定。工程の絵が 1 枚しか無い絵は
+        工程の絵をそのままつなぐ簡易版になり、その旨を結果に出す"""
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from atelier.ai.to_movie import export_gif
+        dst, _ = QFileDialog.getSaveFileName(self, "描く過程を GIF に書き出す",
+                                             str(Path(path).parent / f"{Path(path).stem}-process.gif"), "GIF (*.gif)")
+        if not dst:
+            return
+        try:
+            out, source = export_gif(path, dst)
+        except (ValueError, OSError) as e:
+            QMessageBox.warning(self, "GIFで書き出せません", str(e))
+            return
+        if source == "strokes":
+            note = "工程の絵を筆の運びでつないだ、描く過程の GIF です"
+        else:
+            note = "この絵は工程の絵が 1 枚しか残っていないため、工程の絵をそのままつないだ簡易版です"
+        QMessageBox.information(self, "GIFで書き出しました", f"GIF を書き出しました:\n{out}\n\n{note}")
 
     def chara3d_from_canvas(self):
         """キャラデザのメニューの入口。今の絵を 1 枚に重ねて保存し、3D に進む画面を開く。絵が無ければ選ばせる"""
