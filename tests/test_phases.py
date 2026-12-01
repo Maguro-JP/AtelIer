@@ -4323,6 +4323,20 @@ class FromBaseTest(unittest.TestCase):
         self.assertLessEqual(int(run.sum()), 2, "1 画素の線が太った")
         self.assertTrue(run.any())
 
+    def test_ink_levels_firms_faint_lines(self):
+        """線をそろえる: 濃い線と薄い線が混ざった線画でも、薄い線（指の線）を黒まで引き上げる。紙のむらは線にしない。
+        前は明るさを伸ばすだけで薄い線が薄いまま残り、外の輪郭だけが太くなって指が消えた"""
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (64, 96), (250, 250, 250))
+        d = ImageDraw.Draw(im)
+        d.rectangle([10, 0, 13, 96], fill=(10, 10, 10))                  # 濃い線（外の輪郭）
+        d.rectangle([30, 0, 32, 96], fill=(150, 150, 150))               # 薄い線（指の線）
+        d.rectangle([50, 0, 52, 96], fill=(236, 236, 236))               # 紙のむら
+        out = pt.ink_levels(im)
+        self.assertLess(out.getpixel((11, 48))[0], 10)
+        self.assertLess(out.getpixel((31, 48))[0], 10, out.getpixel((31, 48)))     # 薄い線も黒になる（前は 148 のまま）
+        self.assertGreater(out.getpixel((51, 48))[0], 250)                         # 紙のむらは紙に戻る
+
     def test_ink_levels_makes_pen_lines(self):
         """線をペンの線にそろえる: 灰色の紙は白、薄い線は黒、色の面は紙に戻す。線の無い絵は触らない"""
         from PIL import Image, ImageDraw

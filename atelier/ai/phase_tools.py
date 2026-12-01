@@ -35,6 +35,8 @@ LINE_FROM_LOW = 2.0       # 線を抜く: 周りより暗い分（0〜255）が�
 LINE_FROM_HIGH = 10.0     # 線を抜く: 周りより暗い分がこれ以上なら線の黒（832x1216 の色の絵で、外の輪郭の途切れ 0.195・一番長い途切れ 0.007）
 INK_SAT_FROM = 30.0       # 線をそろえる: 色の濃さ（RGB の最大と最小の差）がこれを超えた所から紙に戻し始める（私の推測）
 INK_SAT_SPAN = 40.0       # 線をそろえる: 色の濃さがこの幅だけ上がると、完全に紙に戻す（私の推測）
+INK_FIRM_FROM = 0.10      # 線をそろえる: 紙からの暗さがこの割合までは紙に戻す（紙のむらを線にしない。私の推測）
+INK_FIRM_FULL = 0.40      # 線をそろえる: 紙からの暗さがこの割合に届いた線は黒にする（薄い線を黒まで引き上げる。私の推測）
 LINE_THIN_LOW = 30.0      # 線を抜く: 細い線を埋めた絵との差がこれ以下なら紙（私の推測）
 LINE_THIN_HIGH = 90.0     # 線を抜く: 細い線を埋めた絵との差がこれ以上なら線の黒（私の推測）
 ROUGH_DARKNESS = 0.6      # ラフを抜く: 鉛筆の線の濃さ（ペンの黒を 1 として。私の推測）
@@ -334,7 +336,11 @@ def ink_levels(image):
     ink = float(np.percentile(v, 0.5))
     if paper - ink < LINE_CONTRAST_LEAST:
         return image
-    out = np.clip((v - ink) / (paper - ink), 0, 1) * 255.0
+    dark = 1.0 - np.clip((v - ink) / (paper - ink), 0, 1)   # 紙が 0、一番濃い線が 1
+    # 薄い線も黒まで引き上げる。明るさを伸ばすだけだと、模型が薄く描いた線（指の線、脚の線）は薄いまま残り、
+    # 清書が外の輪郭だけを太く濃くするので、指が消えたように見え、次の下塗りで指が減った（検証 46568213320 の線画）
+    dark = np.clip((dark - INK_FIRM_FROM) / (INK_FIRM_FULL - INK_FIRM_FROM), 0, 1)
+    out = (1.0 - dark) * 255.0
     return Image.fromarray(out.astype("uint8")).convert("RGB")
 
 

@@ -412,3 +412,4 @@
 | F42 | 目の光の点を前髪や眉の上に置かない（2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phase_tools.py、tests/test_shine_soft.py |
 | F43 | 検品が、描けている物を「描かれていない」「頼んでいない」と言わない（線の絵の色の付いた物、制服の一部。2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phases.py、tools/gen/tagger.py、tests/test_extra_items.py |
 | F44 | 検品が、線で 1 本ずつ描かれた指と絵の端の背景を「体から離れている物」と言わない（2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
+| F45 | 線画の線が弱くて指が消えるのを直す（2026-12-01） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
