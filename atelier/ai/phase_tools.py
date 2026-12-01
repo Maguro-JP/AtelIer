@@ -885,6 +885,9 @@ def coverage_mask(image):
     return Image.fromarray((hole * 255).astype("uint8")), share
 
 
+POSTERIZE_FRAGMENT = 0.0005   # 色を寄せる: 主役の面積のこの割合より小さい欠片だけを寄せる（768 画素の人物で約 30 画素。私の推測）
+
+
 def posterize_base(image, most):
     """色が散っている下塗りを、近い色同士を寄せて色数を減らした絵にする。
     色の差の崩れには、今まで模型の描き直ししか手が無く、描き直すたびに色数が
@@ -923,14 +926,40 @@ def posterize_base(image, most):
         if len(centers) <= most:
             break
         step *= 1.5
+    # 必要な所だけ動かす。寄せるのは、近い色の中に散った小さな欠片（斑点・粒・色の飛び）だけにする。
+    # 広くつながった面（陰影の階調、服や髪の面）は 1 画素も動かさない。寄せ先は、まとまりの中で一番多い色。
+    # 前はまとまりの全部の画素を 1 つの平均の色で塗りつぶし、陰影が段になって、肌や服に輪と縁のギザギザが出た
+    # （直すための処理が絵を汚していた）。ずらす量はなめらかにぼかし、欠片の縁に段を作らない
+    from scipy import ndimage
     arr = np.asarray(im).astype(np.float32)
-    for center, members in centers or []:
-        wsum = sum(counts[i] for i in members)
-        col = sum(pal[i] * counts[i] for i in members) / max(wsum, 1.0)
-        sel = m & np.isin(idx, members)
-        arr[sel] = col
+    shift = np.zeros_like(arr)
+    frag = max(12, int(m.sum() * POSTERIZE_FRAGMENT))
+    for _center, members in centers or []:
+        keep = max(members, key=lambda i: counts[i])
+        for i in members:
+            if i == keep:
+                continue
+            lab, n = ndimage.label(m & (idx == i))
+            if not n:
+                continue
+            sizes = np.bincount(lab.ravel())
+            small = (sizes < frag)
+            small[0] = False
+            shift[small[lab]] = pal[keep] - pal[i]
+    if not shift.any():
+        return im
+    sigma = max(1.0, min(im.size) / 400.0)   # ぼかしの幅（768 画素で約 2 画素。私の推測）
+    w = ndimage.gaussian_filter(m.astype(np.float32), sigma)
+    for c in range(3):
+        shift[..., c] = ndimage.gaussian_filter(shift[..., c], sigma) / np.maximum(w, 1e-3)
+    shift[~m] = 0
     from PIL import Image as _Image
-    return _Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8))
+    out = _Image.fromarray(np.clip(arr + shift, 0, 255).astype(np.uint8))
+    # 直しで汚れが増えるなら、直さない（必要な分だけ変え、絵を壊さない）
+    from atelier.ai import phase_dirt
+    if phase_dirt.worse(phase_dirt.dirt(im), phase_dirt.dirt(out)):
+        return im
+    return out
 
 
 def detail_density(image) -> dict:

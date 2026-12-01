@@ -420,6 +420,7 @@
 | F52 | AI が描く様子で、線を下から上へ引かない（線は上の端から。2026-12-01） | 直した | atelier/paint/brush_reveal.py、tests/test_reveal_human.py |
 | F53 | Pro モードの途中の工程で絵を汚さない。どの工程・直しも、前より汚い絵を次へ渡さない（汚すことが無くなれば、工程が進むほど奇麗になるだけになる。2026-12-01） | 直した（本物の模型での確かめは Actions で。影から仕上げが絵を足していない件は docs/knowledge/phase-dirt.md に一覧） | atelier/ai/phase_dirt.py、atelier/ai/phases.py、atelier/ai/phase_tools.py、tests/test_phase_dirt.py、docs/knowledge/phase-dirt.md |
 | F54 | Pro モードが工程を飛ばして未完成で終わるのを直し、検品を通って完成するところまで描けるようにする（2026-12-01） | 進めている（崩れた土台の描き直し、目の囲みの置き直しと目の光、手の崩れの項目の分け方、知らせの言い方を入れた。偽の描き手と本物の最後の絵 4 枚で確かめた。本物の模型で最後まで通るかは確かめていない） | atelier/ai/phases.py、atelier/ai/phase_tools.py、atelier/ai/phase_items.py、tests/test_finish_base.py、tests/test_finish_eyes.py、tests/test_finish_steps.py、tests/test_phases.py |
+| F60 | 下塗りの「色の差」の直しで絵を汚さない。必要な分だけ変え、壊さない（2026-12-01） | 直した | atelier/ai/phase_tools.py、tests/test_posterize_clean.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_reveal_brush.py、tests/test_brush_reveal.py |
 | F49 | AI が描く様子の見せ方を本物の筆で描く形にする（2026-12-01） | 入れた | atelier/paint/brush_reveal.py、tests/test_reveal_brush.py |
 | F48 | ツールそのもの（線、塗り、消しゴム、動きの軽さ）の質を、市販のペイントソフトに近い水準まで上げる（2026-12-01） | 進めている | atelier/paint/brush.py、atelier/paint/canvas.py、atelier/paint/drawing_assist.py、atelier/bench/paint_quality_bench.py、tests/test_paint_quality.py、docs/knowledge/paint-quality.md |

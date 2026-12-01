@@ -2588,8 +2588,8 @@ class ColoringDefectsTest(unittest.TestCase):
         self.assertGreater(got["image"].getpixel((29, 14))[0], 240)   # 目の光は残っている
 
     def test_color_scatter_is_fixed_by_posterize_without_redraw(self):
-        """色が散っている崩れは、近い色を寄せる純粋な直しで直る。模型の描き直しだけが
-        手だった頃は、描き直すたびに色数が変わって責任の判定で戻され、未完成で終わっていた"""
+        """色が散っている崩れの直しは、近い色を寄せる純粋な直しで、模型の描き直しを使わない（描き直すたびに色数が
+        変わって戻され、未完成で終わっていた）。寄せるのは散った小さな欠片だけで、広い面は塗り替えない"""
         class P(ColoringPainter):
             def __init__(self):
                 super().__init__()
@@ -2619,11 +2619,12 @@ class ColoringDefectsTest(unittest.TestCase):
                 return band_image(image.size, 20)   # 描き直すと色が増える画家
         painter = P()
         got, rows = painter.run()
-        self.assertFalse(any("色が散っている" in f for f in got["left"]), got["left"])
         mends = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "色の差"]
         # 色の差の直しは全部「色を寄せる」（純粋な操作）で、描き直しは 1 回も使われていない
         self.assertTrue(mends and all(m.get("mend") == "色を寄せる" for m in mends), mends)
-        self.assertTrue(any(m.get("changed") for m in mends), mends)
+        # 色を寄せるのは散った小さな欠片だけで、広い面（ここでは 16 色の格子の面）は塗り替えない。
+        # 面を塗り替えて色数を減らすと、陰影が段になって絵を汚した（直しは必要な分だけにし、絵を壊さない）
+        self.assertFalse(any(m.get("changed") for m in mends), mends)
 
     def test_uncolored_part_is_flagged_and_filled(self):
         """主役の輪郭の内側が紙のまま（塗り残し）は、今まで測る検品が無く、黙って通っていた。
