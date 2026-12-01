@@ -30,6 +30,7 @@ SYMMETRY = {"lr": "左右（縦の軸）", "ud": "上下（横の軸）", "both"
 AXIS_GRIP = 7   # 軸をつかむ丸の半径（画面の画素）
 STABILIZER_MAX = 100   # 手ぶれ補正の強さの上限
 QUICKSHAPE_MS = 500    # 描いて止めてから形を整えるまでの時間（ミリ秒）
+TRAIL_WAIT_MS = 40     # 入力が止まってから、待っていた最後の区切りを描くまでの時間（ミリ秒）
 
 
 @dataclass
@@ -206,6 +207,8 @@ class Canvas(QGraphicsView):
         self.brush = self.brushes["ペン"]
         self.dabs = Dabs()
         self.buffer: QImage | None = None
+        self._buffer_rect: QRectF | None = None   # 線の下書きに描いた四角。None は分からない（全面を重ねる）
+        self._spare: QImage | None = None         # 使い終えて消してある下書き（次の線で使い回す）
         self.carry = 0.0
         self.undo_stack: list[tuple] = []
         self.undo_names: list[str] = []
@@ -213,6 +216,9 @@ class Canvas(QGraphicsView):
         self.redo_stack: list[tuple] = []
         self.last: QPointF | None = None
         self.pressure = 1.0
+        self._stroke_pressure: float | None = None   # 線の中で、前の区切りの終わりの筆圧（区切りの中でなめらかに変える）
+        self._trail: list[tuple] = []     # 曲線でつなぐために覚える、直前の入力の点と筆圧（多くて 2 つ）
+        self._trail_tan = None            # まだ描いていない区切りの、始めの点での線の向き
         self.angle = 0.0
         self.stabilizer = 0           # 手ぶれ補正（0 で無し、大きいほど線が遅れてなめらかになる）
         self.steady: QPointF | None = None
@@ -300,6 +306,10 @@ class Canvas(QGraphicsView):
         self.qs_timer = QTimer(self)
         self.qs_timer.setSingleShot(True)
         self.qs_timer.timeout.connect(self.quick_shape)
+        # 曲線でつなぐために最後の 1 区切りは次の点を待って描く。手を止めたら待たずに描く（線がカーソルに届かないまま残さない）
+        self._trail_timer = QTimer(self)
+        self._trail_timer.setSingleShot(True)
+        self._trail_timer.timeout.connect(self._trail_pause)
 
     def _hide_cursor(self):
         if self.last is None and self.drag_start is None and self.pan_from is None and self.underMouse():
@@ -419,6 +429,7 @@ class Canvas(QGraphicsView):
 
     def _reset(self, layers: list[Layer], current: int):
         self.layers, self.current = layers, current
+        self._spare = None
         self._phase_layers = []   # 絵を替えたら、前の絵の工程レイヤーの記録も外す（実物は積み重ねごと替わっている）
         self.sym_center = None   # 新しい絵では軸を真ん中に戻す
         self._clear_marks()
@@ -1087,14 +1098,17 @@ class Canvas(QGraphicsView):
             self.size = diameter
             self.begin_stroke()
             self.stroke(parsed[0], parsed[0], pressure_values[0])
+            self._trail_begin(parsed[0], pressure_values[0])
             for i in range(1, len(parsed)):
-                self.stroke(parsed[i - 1], parsed[i], pressure_values[i])
+                self._trail_add(parsed[i], pressure_values[i])
+            self._trail_flush()
             self.end_stroke()
             self.items[layer_index].update()
             self._push(("one", layer_index, before))
             self.stroke_done.emit()
             return len(parsed)
         except Exception:
+            self._trail_drop()
             if self.buffer is not None:
                 self.items[layer_index].buffer = None
                 self.items[layer_index].update()
@@ -1111,21 +1125,37 @@ class Canvas(QGraphicsView):
         """線の描き始め。消しゴムはレイヤーから直接消し、ほかは線用の下書きに描く"""
         self.carry = 0.0
         self.stroke_len = 0.0
+        self._stroke_pressure = None
         if self.tool not in ("eraser", "blur", "smudge"):
             w, h = self.size_px()
-            self.buffer = blank(w, h)
+            # 前の線で使った下書きを使い回す（描いた四角だけ消してある）。大きな絵で毎回作り直すと、描き始めが数十ミリ秒遅れた
+            spare, self._spare = self._spare, None
+            self.buffer = spare if spare is not None and spare.size() == QSize(w, h) else blank(w, h)
+            self._buffer_rect = QRectF()
             it = self.items[self.current]
             it.buffer, it.buffer_opacity = self.buffer, self.paint_opacity()
 
     def end_stroke(self):
         """手を離したら、下書きの線を濃さを掛けてレイヤーへ重ねる"""
+        self._stroke_pressure = None
         if self.buffer is not None:
+            # 線を描いた四角が分かっていれば、そこだけを重ねる（大きな絵で全面を重ねると、離すたびに数十ミリ秒止まった）
+            area, self._buffer_rect = self._buffer_rect, None
+            box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
             p = QPainter(self.layers[self.current].image)
             if self.selection is not None:
                 p.setClipPath(self.selection_path())
+            if box is not None:
+                p.setClipRect(box, Qt.IntersectClip)
             p.setOpacity(self.paint_opacity())
             p.drawImage(0, 0, self.buffer)
             p.end()
+            if box is not None:
+                p = QPainter(self.buffer)
+                p.setCompositionMode(QPainter.CompositionMode_Clear)
+                p.fillRect(box, Qt.transparent)
+                p.end()
+                self._spare = self.buffer
             it = self.items[self.current]
             it.buffer = None
             it.update()
@@ -1152,6 +1182,7 @@ class Canvas(QGraphicsView):
         if alone:
             self.begin_stroke()
         carry = self.carry
+        before = pressure if self._stroke_pressure is None else self._stroke_pressure
         for i, (a2, b2) in enumerate(self._mirrored(a, b)):
             if i:
                 self.carry = carry   # 折り返した線も同じ間隔で点を置く
@@ -1160,10 +1191,71 @@ class Canvas(QGraphicsView):
             elif self.tool == "smudge":
                 self.smudge(a2, b2)
             else:
-                self._paint(a2, b2, pressure)
+                self._paint(a2, b2, pressure, before)
+        self._stroke_pressure = pressure
         self.stroke_len += ((b.x() - a.x()) ** 2 + (b.y() - a.y()) ** 2) ** 0.5
         if alone:
             self.end_stroke()
+
+    # ---- 入力の点の間を曲線でつなぐ ----
+    def _trail_begin(self, pos: QPointF, pressure: float):
+        """線の始めの点を覚える（始めの点そのものは、呼ぶ側が stroke で置いている）"""
+        self._trail_timer.stop()
+        self._trail, self._trail_tan = [(QPointF(pos), pressure)], None
+
+    def _trail_add(self, pos: QPointF, pressure: float):
+        """入力の次の点。1 つ前の区切りを、この点から分かる向きで曲線にして描く（今の区切りは次の点を待つ）"""
+        from atelier.paint import drawing_assist as assist
+        if not self._trail:
+            self._trail_begin(pos, pressure)
+            return
+        last = self._trail[-1][0]
+        if last == pos:
+            self.stroke(pos, pos, pressure)   # 同じ所で筆圧だけ変わった（押し込んで点を太らせる）
+            return
+        self._trail.append((QPointF(pos), pressure))
+        if len(self._trail) == 3:
+            (p0, _r0), (p1, r1), (p2, _r2) = self._trail
+            tan = assist.curve_tangent((p0.x(), p0.y()), (p1.x(), p1.y()), (p2.x(), p2.y()))
+            self._curve(p0, p1, r1, self._trail_tan, tan)
+            self._trail_tan = tan
+            self._trail.pop(0)
+
+    def _trail_flush(self):
+        """待っていた最後の区切りを描く（手を離したとき、手を止めたとき）。続きは、今の点から新しく始める"""
+        self._trail_timer.stop()
+        if len(self._trail) == 2:
+            (p0, _r0), (p1, r1) = self._trail
+            self._curve(p0, p1, r1, self._trail_tan, None)
+            self._trail, self._trail_tan = [(p1, r1)], None
+
+    def _trail_pause(self):
+        """入力が止まった。線を引いている途中なら、待っていた区切りを描く（線を終えたあとに時計が鳴っても描かない）"""
+        if self.last is not None and self.qs_shape is None:
+            self._trail_flush()
+            self.items[self.current].update()
+        else:
+            self._trail_drop()
+
+    def _trail_drop(self):
+        self._trail_timer.stop()
+        self._trail, self._trail_tan = [], None
+
+    def _curve(self, a: QPointF, b: QPointF, pressure: float, ta, tb):
+        """a から b までを曲線でつないで描く。筆圧は a での値（前の区切りの終わり）から pressure へなめらかに変える"""
+        from atelier.paint import drawing_assist as assist
+        pts, ks = assist.curve_points((a.x(), a.y()), (b.x(), b.y()), ta, tb)
+        start = pressure if self._stroke_pressure is None else self._stroke_pressure
+        prev = a
+        for q, k in zip(pts, ks):
+            cur = QPointF(*q)
+            self.stroke(prev, cur, start + (pressure - start) * k)
+            prev = cur
+
+    def _scene_pos(self, e) -> QPointF:
+        """入力の位置を、小数のまま絵の座標にする。画面の画素に丸めると、ペンタブレットの細かい位置が捨てられ、
+        ゆっくり引いた線が画面の 1 画素ごとの階段になった"""
+        return self.viewportTransform().inverted()[0].map(QPointF(e.position()))
 
     def axis_center(self) -> QPointF:
         if self.sym_center is not None:
@@ -1252,7 +1344,7 @@ class Canvas(QGraphicsView):
         """線・形・塗りを重ねるときの濃さ。ブラシの濃さと、色の欄の透明度を掛けた値"""
         return self.brush_opacity * self.color.alphaF()
 
-    def _paint(self, a: QPointF, b: QPointF, pressure: float):
+    def _paint(self, a: QPointF, b: QPointF, pressure: float, pressure_from: float | None = None):
         erase = self.tool == "eraser"
         target = self.layers[self.current].image if erase else self.buffer
         if self.tool == "spray":
@@ -1261,7 +1353,10 @@ class Canvas(QGraphicsView):
             brush = self.brushes["消しゴム"] if erase and self.brush.name != "消しゴム" else self.brush
             size = self.size * (2 if erase and brush is not self.brush else 1)
             color = QColor(0, 0, 0) if erase else self.stroke_color()
-            dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase)
+            dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
+                                      pressure_from=pressure_from)
+        if not erase and self._buffer_rect is not None:
+            self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self.current].update(dirty)   # 線を引いた四角だけ描き直す
 
     def spray(self, target: QImage, pos: QPointF, pressure: float = 1.0) -> QRectF:
@@ -1449,9 +1544,11 @@ class Canvas(QGraphicsView):
         shape = assist.recognize(self.qs_points, min_size=max(12.0, 3 * self.size))
         if shape is None:
             return False
+        self._trail_drop()
         self.qs_raw = self.buffer.copy()
         self.buffer.fill(Qt.transparent)
         self.carry = 0.0
+        self._stroke_pressure = None
         pts = [QPointF(*q) for q in assist.shape_points(shape)]
         for a, b in zip(pts, pts[1:]):
             self.stroke(a, b, self.pressure)
@@ -1467,7 +1564,10 @@ class Canvas(QGraphicsView):
             # 手ぶれ補正で、線の終わりが離した所まで届かずに短く切れていた
             end = self.assisted(pos)
             if (end - self.last).manhattanLength() > 0.01:
-                self.stroke(self.last, end, self.pressure)
+                self._brush_to(end)
+        if self.qs_shape is None:
+            self._trail_flush()
+        self._trail_drop()
         if self.qs_shape is not None and self.qs_raw is not None and self.undo_stack and self.undo_stack[-1][0] == "one":
             before = self.undo_stack[-1][2]
             shaped, self.buffer = self.buffer, self.qs_raw
@@ -1558,10 +1658,12 @@ class Canvas(QGraphicsView):
                     row = near[ny, lx:rx + 1] & ~mask[ny, lx:rx + 1]
                     starts = np.flatnonzero(row & np.concatenate(([True], ~row[:-1])))   # 続きの始まりだけ積む
                     stack.extend((lx + int(k), ny) for k in starts)
+        edge, part = self._fill_edge(arr, mask, (x, y))
         sel = self.selection_mask()
         if sel is not None:
             keep = np.frombuffer(sel.constBits(), np.uint8).reshape(h, sel.bytesPerLine())[:, :w] > 127
             mask &= keep
+            edge &= keep
         self.snapshot()
         c = self.opaque()
         c.setAlphaF(self.paint_opacity())
@@ -1571,7 +1673,88 @@ class Canvas(QGraphicsView):
         p = QPainter(self.layers[self.current].image)
         p.drawImage(0, 0, overlay)
         p.end()
+        if edge.any():
+            self._fill_under_edge(edge, part, arr[y, x, :3], c)
         self.items[self.current].update()
+
+    FILL_EDGE = 4   # 塗りを線の薄い縁へ伸ばす幅の上限（画素）
+
+    def _fill_edge(self, arr, mask, seed):
+        """塗る範囲 mask の外側の、線の薄い縁（アンチエイリアスの画素）を探す。返すのは縁の画素と、その画素に残っている
+        押した所の色の割合（0〜1）。色の近さだけで塗ると、線の縁の薄い画素が塗られずに、線の内側に白い輪が残った。
+        縁は、塗る範囲から押した所の色との差が増える向きにだけたどる（細い線を越えて向こう側へは伸ばさない）"""
+        import numpy as np
+        h, w = mask.shape
+        ys, xs = np.nonzero(mask)
+        if ys.size == 0:
+            return np.zeros_like(mask), np.zeros(mask.shape, np.float32)
+        k = self.FILL_EDGE
+        y0, y1, x0, x1 = max(0, ys.min() - k - 1), min(h, ys.max() + k + 2), max(0, xs.min() - k - 1), min(w, xs.max() + k + 2)
+        diff = np.abs(arr[y0:y1, x0:x1] - arr[seed[1], seed[0]]).max(axis=2)   # 押した所の色との差（透明度も見る）
+        far = np.int16(32767)
+
+        def around(a, fill, pick):
+            """上下左右の隣の値を pick（最小か最大）でまとめる"""
+            q = np.pad(a, 1, constant_values=fill)
+            return pick(pick(q[:-2, 1:-1], q[2:, 1:-1]), pick(q[1:-1, :-2], q[1:-1, 2:]))
+        top = diff.copy()   # 近く（縁の幅の中）でいちばん差の大きい所。線の芯の色との差にあたる
+        for _ in range(k):
+            top = np.maximum(top, around(top, 0, np.maximum))
+        part = np.clip(1.0 - diff / np.maximum(top, 1), 0.0, 1.0).astype(np.float32)
+        inside = mask[y0:y1, x0:x1].copy()
+        level = np.where(inside, diff, far)
+        grown = np.zeros_like(inside)
+        for _ in range(k):
+            low = around(level, far, np.minimum)
+            step = ~inside & (low <= diff) & (low < far) & (part > 0)
+            if not step.any():
+                break
+            inside |= step
+            grown |= step
+            level[step] = diff[step]
+        edge = np.zeros_like(mask)
+        edge[y0:y1, x0:x1] = grown
+        full = np.zeros(mask.shape, np.float32)
+        full[y0:y1, x0:x1] = part
+        return edge, full
+
+    def _fill_under_edge(self, edge, part, seed_rgb, color: QColor):
+        """線の薄い縁の画素へ、塗る色を線の下に入れる。
+        - 今のレイヤーのその画素が不透明なら（線を同じ不透明の絵に描いた）、押した所の色の分だけを塗る色に入れ替える
+        - 半透明なら（透明なレイヤーに描いた線の縁）、線の下に塗る色を敷く
+        - 透明で、上のレイヤーに線があるなら、線の下に塗る色を敷く。上に何も無ければ（線が下のレイヤー）、残っている割合だけ塗る
+          （全部塗ると、下の線の縁を塗りつぶして線が細く角ばる）"""
+        import numpy as np
+        img = self.layers[self.current].image
+        h, w = edge.shape
+        buf = np.frombuffer(img.bits(), np.uint8).reshape(h, img.bytesPerLine() // 4, 4)[:, :w]   # 前乗算の青・緑・赤・濃さ
+        above = np.zeros((h, w), np.float32)
+        if any(layer.visible for layer in self.layers[self.current + 1:]):
+            top = blank(w, h)
+            q = QPainter(top)
+            for layer in self.layers[self.current + 1:]:
+                if layer.visible:
+                    q.setOpacity(layer.opacity)
+                    q.drawImage(0, 0, layer.image)
+            q.end()
+            above = np.frombuffer(top.constBits(), np.uint8).reshape(h, top.bytesPerLine() // 4, 4)[:, :w, 3].astype(np.float32) / 255
+        px = buf[edge].astype(np.float32) / 255            # 縁の画素だけ取り出す
+        a_own, a_part, a_above = px[:, 3], part[edge], above[edge]
+        fill = np.array([color.blue(), color.green(), color.red()], np.float32) / 255
+        seed = np.array([seed_rgb[2], seed_rgb[1], seed_rgb[0]], np.float32) / 255
+        strength = color.alphaF()
+        solid = a_own >= 0.99
+        out = px.copy()
+        # 不透明の画素: 押した所の色の分を、塗る色に入れ替える
+        swap = (strength * a_part)[:, None] * (fill - seed)[None, :]
+        out[solid, :3] = np.clip(px[solid, :3] + swap[solid], 0.0, 1.0)
+        # それ以外: 今ある色の下に、塗る色を敷く
+        cover = np.where((a_own > 0.02) | (a_above > 0.02), 1.0, a_part) * strength
+        under = (1.0 - a_own) * cover
+        soft = ~solid
+        out[soft, :3] = px[soft, :3] + under[soft, None] * fill[None, :]
+        out[soft, 3] = a_own[soft] + under[soft]
+        buf[edge] = np.rint(np.clip(out, 0.0, 1.0) * 255).astype(np.uint8)
 
     def blur(self, a: QPointF, b: QPointF):
         """なぞった所をぼかす。筆の大きさの円の中を、縮めて戻した絵で置き換える"""
@@ -1894,11 +2077,21 @@ class Canvas(QGraphicsView):
         if self.qs_shape is not None:
             return   # 形に整えたあとは、離すまで線を足さない
         pos = self.assisted(self.steadied(pos))
-        self.stroke(self.last, pos, self.pressure)
+        self._brush_to(pos)
         self.last = pos
         if self.quickshape and self.tool == "pen":
             self.qs_points.append((pos.x(), pos.y()))
             self.qs_timer.start(QUICKSHAPE_MS)   # 動かすたびに数え直し、止めて少したったら整える
+
+    def _brush_to(self, pos: QPointF):
+        """なぞる道具を今の所まで進める。点を並べて描く道具（ペン・消しゴム）は曲線でつなぐ。
+        ぼかし・指先・スプレーは区切りごとに掛かる強さが決まるので、細かく分けずに真っすぐ進める"""
+        if self.tool in ("pen", "eraser"):
+            self._trail_add(pos, self.pressure)
+            if len(self._trail) == 2:
+                self._trail_timer.start(TRAIL_WAIT_MS)
+        else:
+            self.stroke(self.last, pos, self.pressure)
 
     def _press(self, pos: QPointF, pressure: float):
         if self.tool == "redpen" and self.layers and self.redpen_shape != "free":
@@ -1960,6 +2153,7 @@ class Canvas(QGraphicsView):
             if self.tool not in ("move", "select", "lasso"):
                 w, h = self.size_px()
                 self.buffer = blank(w, h)
+                self._buffer_rect = None   # 図形とグラデーションは描いた四角を追わない（全面を重ねる）
                 it = self.items[self.current]
                 it.buffer, it.buffer_opacity = self.buffer, self.paint_opacity()
             self.drag_start = pos
@@ -1974,6 +2168,7 @@ class Canvas(QGraphicsView):
             self.steady = QPointF(pos)
             self.last = pos
             self.stroke(pos, pos, pressure)
+            self._trail_begin(pos, pressure)
             return True
         return False
 
@@ -1995,9 +2190,9 @@ class Canvas(QGraphicsView):
             self._axis_drag = True   # 軸の丸をつかんだら、描かずに軸を動かす
             return
         self.zoom_out = bool(e.modifiers() & Qt.ShiftModifier) or e.button() == Qt.RightButton and self.tool == "zoom"
-        if self.tool == "zoom" and e.button() == Qt.RightButton and self._press(self.mapToScene(e.position().toPoint()), 1.0):
+        if self.tool == "zoom" and e.button() == Qt.RightButton and self._press(self._scene_pos(e), 1.0):
             return
-        if e.button() == Qt.LeftButton and self._press(self.mapToScene(e.position().toPoint()), 1.0):
+        if e.button() == Qt.LeftButton and self._press(self._scene_pos(e), 1.0):
             return
         super().mousePressEvent(e)
 
@@ -2021,7 +2216,7 @@ class Canvas(QGraphicsView):
                 self.shape_points.pop()
             self.finish_shape()
             return
-        n = self.redpen.number_at(self.mapToScene(e.position().toPoint()), self.zoom())
+        n = self.redpen.number_at(self._scene_pos(e), self.zoom())
         if n:
             self.redpen.drawing = None
             self.note_wanted.emit(n)
@@ -2053,7 +2248,7 @@ class Canvas(QGraphicsView):
                 self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
                 self.pan_from = now
             return
-        pos = self.mapToScene(e.position().toPoint())
+        pos = self._scene_pos(e)
         self.shift = bool(e.modifiers() & Qt.ShiftModifier)
         if self._ruler_drag >= 0:
             self.set_ruler_point(self._ruler_drag, pos)
@@ -2109,7 +2304,7 @@ class Canvas(QGraphicsView):
                 QTimer.singleShot(0, lambda: self.menu_wanted.emit(at))
             return
         if self._shape_from is not None and e.button() == Qt.LeftButton:
-            self._shape_end(self.mapToScene(e.position().toPoint()))
+            self._shape_end(self._scene_pos(e))
             return
         if self.redpen.drawing is not None:
             short = len(self.redpen.drawing) < 3
@@ -2121,12 +2316,12 @@ class Canvas(QGraphicsView):
             return
         if self.drag_start is not None:
             self.shift = bool(e.modifiers() & Qt.ShiftModifier)
-            self.end_drag(self.drag_start, self.mapToScene(e.position().toPoint()))
+            self.end_drag(self.drag_start, self._scene_pos(e))
             self.drag_start = None
             self.stroke_done.emit()
             return
         if self.last is not None:
-            self._end_brush(self.mapToScene(e.position().toPoint()))
+            self._end_brush(self._scene_pos(e))
             self.last = None
             self.pressure = 1.0
             self.stroke_done.emit()
@@ -2137,7 +2332,7 @@ class Canvas(QGraphicsView):
 
     def tabletEvent(self, e):
         # ペンタブレットの筆圧で太さと濃さを変える
-        pos = self.mapToScene(e.position().toPoint())
+        pos = self._scene_pos(e)
         self.pressure = max(0.05, e.pressure())
         self._ring(pos)
         t = e.type()
