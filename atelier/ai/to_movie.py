@@ -103,3 +103,91 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     return out
+
+
+def _gif_target(size: tuple[int, int], max_size: int) -> tuple[int, int]:
+    """GIF のキャンバスの大きさ。長い辺が max_size を超えるときだけ、比を保って縮める"""
+    w, h = size
+    scale = min(1.0, max_size / max(w, h))
+    return max(1, round(w * scale)), max(1, round(h * scale))
+
+
+def _on_canvas(path: Path, target: tuple[int, int]):
+    """絵を GIF のキャンバスに載せる。透明な所は紙（白）で埋め、比を保って中央に置く"""
+    from PIL import Image
+    with Image.open(path) as im:
+        rgba = im.convert("RGBA")
+    paper = Image.new("RGBA", rgba.size, "white")
+    paper.alpha_composite(rgba)
+    rgb = paper.convert("RGB")
+    rgb.thumbnail(target)
+    canvas = Image.new("RGB", target, "white")
+    canvas.paste(rgb, ((target[0] - rgb.width) // 2, (target[1] - rgb.height) // 2))
+    return canvas
+
+
+def _stroke_frames(images: list, total_frames: int) -> list | None:
+    """工程の絵の列を、brush_reveal の筆の運びでつないだフレームにする。
+    白紙から最初の工程へ、工程から工程へ、最後の工程から完成へと、前の絵から
+    次の絵への Plan を作り、筆の進みに沿って等間隔に絵を取る。線が筆先から
+    伸び、塗りが広がる、連続した過程になる。差の無い移りは飛ばす。
+    再構成できないとき（部品が無い・全ての移りに差が無い）は None"""
+    try:
+        from PIL import Image
+        from atelier.paint import brush_reveal
+        plans = []
+        prev = Image.new("RGB", images[0].size, "white")
+        for im in images:
+            plan = brush_reveal.Plan(prev, im)
+            if not plan.empty():
+                plans.append(plan)
+            prev = im
+        if not plans:
+            return None
+        weights = [max(1, len(p.strokes)) for p in plans]
+        whole = sum(weights)
+        frames = []
+        for plan, wgt in zip(plans, weights):
+            m = max(3, round(total_frames * wgt / whole))
+            frames.extend(plan.frame(j / m) for j in range(1, m + 1))
+        return frames
+    except Exception:   # noqa: BLE001  再構成が使えない絵・環境では簡易版に落とす（呼び側がその旨を出す）
+        return None
+
+
+def export_gif(src: str | Path, out_path: str | Path | None = None, *,
+               max_size: int = 512, frame_ms: int = 90, stage_ms: int = 600,
+               final_ms: int = 2000, total_frames: int = 120) -> tuple[Path, str]:
+    """描く過程をアニメーション GIF に書き出す。返すのは (GIF の置き場, 作り方)。
+
+    作り方は "strokes"（工程の絵の列を筆の運びでつないだ再構成。線が伸びて
+    塗りが広がる連続した過程）か "stages"（工程の絵をそのままつないだ簡易版）。
+    簡易版になるのは、工程の絵が 1 枚しか残っていない絵や、再構成できない
+    絵だけ。呼び側は "stages" のとき、その旨を利用者に出すこと。
+    最後のフレームは完成した絵そのもので、final_ms だけ長く止める。
+    工程の記録が無い絵は collect と同じく ValueError で断る"""
+    _meta, picked, src = collect(src)
+    out = Path(out_path) if out_path else src.parent / f"{src.stem}-process.gif"
+    paths = [p for _, p in picked]
+    if paths[-1].read_bytes() != src.read_bytes():
+        paths.append(src)   # 最後は完成した絵そのもの（キーフレーム一式と同じ並び）
+    from PIL import Image
+    with Image.open(src) as im:
+        target = _gif_target(im.size, max_size)
+    images = [_on_canvas(p, target) for p in paths]
+    frames = _stroke_frames(images, total_frames) if len(picked) >= 2 else None
+    if frames:
+        source = "strokes"
+        kept = frames[:1]
+        for f in frames[1:]:   # 何も変わっていないフレームは足さない（タイムラプスの記録と同じ）
+            if f.tobytes() != kept[-1].tobytes():
+                kept.append(f)
+        frames = kept
+        durations = [frame_ms] * (len(frames) - 1) + [final_ms]
+    else:
+        source = "stages"
+        frames = images
+        durations = [stage_ms] * (len(frames) - 1) + [final_ms]
+    frames[0].save(out, save_all=True, append_images=frames[1:],
+                   duration=durations, loop=0, optimize=True)
+    return out, source

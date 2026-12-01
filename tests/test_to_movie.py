@@ -108,5 +108,129 @@ class ExportTest(unittest.TestCase):
         self.assertTrue((out / "manifest.json").is_file())
 
 
+def frame_color(im: Image.Image, i: int):
+    im.seek(i)
+    return im.convert("RGB").getpixel((1, 1))
+
+
+def near(pixel, color, tol=24) -> bool:
+    return all(abs(a - b) <= tol for a, b in zip(pixel, color))
+
+
+def frames_of(path: Path):
+    with Image.open(path) as im:
+        out = []
+        for i in range(im.n_frames):
+            im.seek(i)
+            out.append((im.convert("RGB").copy(), im.info.get("duration")))
+        return out, im.info.get("loop")
+
+
+def mean_jump(a: Image.Image, b: Image.Image) -> float:
+    import numpy as np
+    return float(np.abs(np.asarray(a, np.int16) - np.asarray(b, np.int16)).mean())
+
+
+def dark_count(im: Image.Image) -> int:
+    import numpy as np
+    return int((np.asarray(im.convert("L")) < 100).sum())
+
+
+class GifExportTest(ExportTest):
+    """工程の絵からアニメーション GIF を作る（atelier/ai/to_movie.py の export_gif）。
+    既定は工程の絵の列を brush_reveal で筆の順につないだ再構成（"strokes"）で、
+    工程写真のスライドショーではないこと。工程が 1 枚しか無い絵は写真を
+    つなぐ簡易版（"stages"）に落ち、その旨が返ること。大きさの上限と、
+    工程の記録が無い絵を断ることも確かめる"""
+
+    def test_gif_stroke_level_is_continuous_not_slideshow(self):
+        src = self.final_png(self.meta(), color=(200, 200, 30))   # 完成は仕上げと違う絵
+        out, source = to_movie.export_gif(src, self.d / "process.gif")
+        self.assertEqual(source, "strokes")
+        frames, loop = frames_of(out)
+        self.assertEqual(loop, 0)
+        self.assertGreater(len(frames), 6)   # 工程写真 4 枚より多い（筆の途中の絵がある）
+        durations = [d for _, d in frames]
+        self.assertEqual(durations[:-1], [90] * (len(frames) - 1))
+        self.assertEqual(durations[-1], 2000)   # 最後の絵で長く止める
+        # 隣り合うフレームの差は、工程写真どうしの差（単色の全面入れ替え）よりずっと小さい
+        direct = mean_jump(Image.new("RGB", (16, 24), (200, 30, 30)),
+                           Image.new("RGB", (16, 24), (30, 200, 30)))
+        jumps = [mean_jump(a, b) for (a, _), (b, _) in zip(frames, frames[1:])]
+        self.assertLess(max(jumps), direct / 2)
+        # 最初のフレームは白紙に描き始め（全面が最初の工程の色にはなっていない）
+        first = frames[0][0]
+        self.assertFalse(near(first.getpixel((1, 1)), (200, 30, 30), tol=8)
+                         and near(first.getpixel((14, 22)), (200, 30, 30), tol=8))
+        # 最後のフレームは完成した絵そのもの
+        self.assertTrue(near(frames[-1][0].getpixel((8, 12)), (200, 200, 30)))
+
+    def test_gif_line_grows_partially(self):
+        # 線が途中まで引かれたフレームがあること（線画が一気に出ないこと）
+        keep = self.keep
+        white = Image.new("RGB", (24, 24), (255, 255, 255))
+        white.save(keep / "001-02-サムネイル.png")
+        lined = white.copy()
+        for y in range(10, 14):
+            for x in range(24):
+                lined.putpixel((x, y), (0, 0, 0))
+        lined.save(keep / "002-04-線画.png")
+        done = lined.copy()
+        for y in range(18, 24):
+            for x in range(18, 24):
+                done.putpixel((x, y), (200, 30, 30))
+        done.save(keep / "003-10-仕上げ.png")
+        rows = [{"phase": "サムネイル", "image": str(keep / "001-02-サムネイル.png")},
+                {"phase": "線画", "image": str(keep / "002-04-線画.png")},
+                {"phase": "仕上げ", "image": str(keep / "003-10-仕上げ.png")}]
+        src = self.final_png(self.meta(phases=rows))
+        Image.new("RGB", (24, 24), (255, 255, 255)).save(src)   # 記録を埋め直す（大きさ 24×24）
+        info = PngImagePlugin.PngInfo()
+        info.add_itxt(KEY, json.dumps(self.meta(phases=rows), ensure_ascii=False))
+        done.save(src, pnginfo=info)
+        out, source = to_movie.export_gif(src, self.d / "process.gif")
+        self.assertEqual(source, "strokes")
+        frames, _ = frames_of(out)
+        full = dark_count(done)
+        counts = [dark_count(f) for f, _ in frames]
+        self.assertIn(full, counts)                       # 線が全部出る所はある
+        self.assertTrue(any(0 < c < full for c in counts))   # 途中まで引かれた所もある
+        self.assertEqual(counts[-1], full)                # 最後は完成と一致
+
+    def test_gif_fallback_when_only_one_stage(self):
+        rows = [{"phase": "仕上げ", "image": str(self.finish)}]
+        src = self.final_png(self.meta(phases=rows), color=(200, 200, 30))
+        out, source = to_movie.export_gif(src, self.d / "process.gif")
+        self.assertEqual(source, "stages")   # 簡易版であることが返る
+        frames, _ = frames_of(out)
+        self.assertEqual(len(frames), 2)     # 仕上げ＋完成
+        self.assertEqual([d for _, d in frames], [600, 2000])
+        self.assertTrue(near(frames[-1][0].getpixel((8, 12)), (200, 200, 30)))
+
+    def test_gif_size_cap(self):
+        for name, color in (("001-02-サムネイル.png", (200, 30, 30)),
+                            ("002-04-線画.png", (30, 200, 30)),
+                            ("003-10-仕上げ.png", (30, 30, 200))):
+            Image.new("RGB", (120, 240), color).save(self.keep / name)
+        info = PngImagePlugin.PngInfo()
+        info.add_itxt(KEY, json.dumps(self.meta(), ensure_ascii=False))
+        src = self.d / "20261202-000000-5.png"
+        Image.new("RGB", (120, 240), (30, 30, 200)).save(src, pnginfo=info)
+        out, _ = to_movie.export_gif(src, self.d / "process.gif", max_size=60)
+        with Image.open(out) as im:
+            self.assertEqual(im.size, (30, 60))
+
+    def test_gif_picture_without_phase_record_is_refused(self):
+        src = solid(self.d / "plain.png", (1, 2, 3))
+        with self.assertRaises(ValueError):
+            to_movie.export_gif(src, self.d / "process.gif")
+
+    def test_gif_default_out_path_next_to_picture(self):
+        src = self.final_png(self.meta())
+        out, _ = to_movie.export_gif(src)
+        self.assertEqual(out, src.parent / f"{src.stem}-process.gif")
+        self.assertTrue(out.is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
