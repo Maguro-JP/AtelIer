@@ -250,6 +250,47 @@ def merge(user_words: str, extra: str) -> str:
     return f"{user_words}, {', '.join(add)}" if add and user_words else (user_words or ", ".join(add))
 
 
+BELONG_SYSTEM = ("You judge whether items read from a drawing belong to what the request asks for. "
+                 "Reply with one JSON array only: the items from the given list that are naturally part of, or included in, "
+                 "the requested things (for example parts of a requested outfit), judged from the request itself in context. "
+                 "List only items given to you. If none belong, reply [].")
+
+
+def parse_belong(reply, candidates) -> set | None:
+    """答えの JSON 配列から、候補に挙がっていた物だけを取る。形に合わなければ None（判断できなかった）"""
+    m = re.search(r"\[.*\]", str(reply), re.S)
+    if not m:
+        return None
+    try:
+        items = json.loads(m.group(0))
+    except ValueError:
+        return None
+    if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+        return None
+    have = {str(c).lower(): c for c in candidates}
+    return {have[x.strip().lower()] for x in items if x.strip().lower() in have}
+
+
+def judge_belong(prompt, candidates, model="auto") -> set | None:
+    """絵から読めた物が頼みの一部かを、思考の模型にその回の頼みで判断させる。返すのは一部と判断された物の組。
+    模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
+    「制服にはスカートが含まれる」のような語の意味は、検品側に固定した定義として持たない
+    （利用者の指示、2026-12-01: それを思考モデルが判断できるなら問題はない。検品用を作って固定するからぶつかる）"""
+    candidates = [str(c) for c in candidates]
+    if not candidates:
+        return set()   # 判断する物が無い。模型は呼ばない
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(BELONG_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
+                          max_tokens=120, one_line=False)
+    except Exception:   # 模型が落ちても検品の流れを止めない
+        return None
+    return parse_belong(reply, candidates)
+
+
 # 調べて検品する: 検品の表に無い題材（知らない機材、特定の建物など）を、正しく描けているか確かめる項目を作る。
 # 人物以外の検品（atelier/qc の下）へのつなぎ口は research(subject) -> checklist。項目の形は
 #   {"name": 確かめる物, "kind": count|shape|ratio|order, "expect": 期待（数・形の語・比の数・並びの語の列）, "source": "words_model"|"web"}

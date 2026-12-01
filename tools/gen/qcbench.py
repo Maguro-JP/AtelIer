@@ -100,7 +100,8 @@ def tags_of(path: Path) -> dict:
 
 
 def request_of(path: Path, asked: str) -> dict:
-    """頼んだ物の検品（atelier/qc/request_check.py と同じ missing / extras / people）を、貯めたタグで流す"""
+    """頼んだ物の検品を、貯めたタグで流す。missing / people は request_check と同じ。
+    extra は tagger の候補まで（思考の模型の「頼みの一部か」の判断は台では入れない）"""
     from atelier.qc import request_check as requestcheck
     if not asked:
         return {}

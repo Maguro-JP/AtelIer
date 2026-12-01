@@ -25,11 +25,13 @@ class ExtraItems(unittest.TestCase):
         got = {"white bikini": 0.9, "white shirt": 0.37, "open clothes": 0.48, "jewelry": 0.95}
         self.assertEqual(tagger.extras("1girl, white bikini, beach", got), ["open clothes", "white shirt"])
 
-    def test_parts_of_asked_uniform_are_not_extras(self):
-        # 制服を頼んだ絵のスカートと上着は、頼んだ服の一部（本物の工程で「頼んでいない」と残り続けた）
+    def test_check_side_does_not_decide_what_a_uniform_includes(self):
+        # 制服のスカートが頼みの一部かは、検品側の固定した一覧では決めない。ここは候補を出すまでで、
+        # 一部かの判断は思考の模型がその回の頼みでする（tests/test_request_belong.py。利用者の指示、2026-12-01）
         got = {"skirt": 0.9, "pleated skirt": 0.8, "jacket": 0.7, "school uniform": 0.9, "hat": 0.6}
-        self.assertEqual(tagger.extras("1girl, solo, red scarf, school uniform", got), ["hat"])
-        # 語の途中の一致では含まれる物にしない（水着に上着は頼んでいない物のまま）
+        self.assertEqual(tagger.extras("1girl, solo, red scarf, school uniform", got),
+                         ["skirt", "pleated skirt", "jacket", "hat"])
+        # 語の途中の一致では頼んだ物にしない（水着に上着は候補のまま）
         self.assertEqual(tagger.extras("1girl, swimsuit", {"jacket": 0.7}), ["jacket"])
 
 

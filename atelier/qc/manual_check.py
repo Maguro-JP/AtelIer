@@ -48,7 +48,8 @@ def _tags(image, asked: str) -> tuple[dict | None, dict]:
                       if asked else {})
     if not asked:
         return got, {}
-    return got, {"readable": True, "missing": tg.missing(asked, got), "extra": tg.extras(asked, got),
+    extra, _belong = requestcheck.judged_extras(asked, tg.extras(asked, got))   # 一部かの判断は requestcheck と同じ経路
+    return got, {"readable": True, "missing": tg.missing(asked, got), "extra": extra,
                  "people": requestcheck.people(asked, got)}
 
 

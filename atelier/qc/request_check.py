@@ -45,8 +45,26 @@ def people(tags: str, got: dict) -> list[str]:
     return out
 
 
-def check(image, tags: str, fetch: bool = False) -> dict:
-    """image（道か PIL）から読めなかった頼みのタグ（missing）。模型か部品が無ければ readable を False にして理由を返す"""
+def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str], list[str]]:
+    """頼んでいない物の候補から、思考の模型が「頼みの一部」と判断した物を外す。(残す候補, 一部と判断された物)。
+    判断はその回の頼みの言葉でする。検品側に「制服にはスカートが含まれる」のような固定した定義は置かない
+    （利用者の指示、2026-12-01）。判断できなかった（模型が無い・答えが形に合わない）ときは、定義で埋めず
+    候補をそのまま返す（読めた語と頼みの語の突き合わせのまま）"""
+    if not extra:
+        return extra, []
+    try:
+        from atelier.ai import thinker
+        belong = thinker.judge_belong(tags, extra, model=model)
+    except Exception:   # 判断の部品が無くても検品は止めない
+        belong = None
+    if belong is None:
+        return extra, []
+    return [e for e in extra if e not in belong], sorted(belong)
+
+
+def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
+    """image（道か PIL）から読めなかった頼みのタグ（missing）。模型か部品が無ければ readable を False にして理由を返す。
+    頼んでいない物（extra）は、思考の模型が頼みの一部と判断した物を除いた残り。一部と判断された物は belong に返す"""
     if os.environ.get("ATELIER_CHECK") == "off":
         return {"readable": False, "missing": [], "extra": [], "reason": "検品を止めています（ATELIER_CHECK=off）"}
     try:
@@ -59,7 +77,8 @@ def check(image, tags: str, fetch: bool = False) -> dict:
             image = tmp
         got = tg.read(str(image))
         from atelier.qc import body_check as bodycheck
-        return {"readable": True, "missing": tg.missing(tags, got), "extra": tg.extras(tags, got), "read": got,
+        extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
+        return {"readable": True, "missing": tg.missing(tags, got), "extra": extra, "belong": belong, "read": got,
                 "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
