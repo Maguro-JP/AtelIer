@@ -425,8 +425,6 @@ class OtherWaysTest(Base):
         from atelier.app.settings import AI_MODE, SELECT
         w.choose_way(SELECT)
         self.addCleanup(lambda: w.choose_way(AI_MODE))
-        w.way_pick.setCurrentIndex(w.way_pick.findData(SELECT))   # 値で選ぶ（欄の並びの番号に頼らない）
-        self.addCleanup(lambda: w.way_pick.setCurrentIndex(w.way_pick.findData(AI_MODE)))
         w.proposal_spin.setValue(2)
         self.start()
         box = w._pick_box
