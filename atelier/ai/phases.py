@@ -988,7 +988,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        if can_refine:
+        if can_line and pt.line_like(base_in):
+            # 線に沿って塗る。前は土台（最初に描いた色の絵）を描き重ねて下塗りにしていたので、線画で直した形
+            # （指の数など）が色の絵に伝わらず、線画では 5 本の指が下塗りで 4 本に減った（検証 46573412289）。
+            # 線に沿う部品のある模型では、清書の線を形の決まりにして色をのせる
+            say("線画に、初めて色を下塗りしています（線に沿って塗ります）")
+            tell(st["prompt"])
+            words.append(st["prompt"])
+            color = painter.paint(st["prompt"], s, on_step=on_step, base=base_in, strength=LINE_STRENGTH, size=(w, h))
+        elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
             if base_img is not None and base_img.size == img.size:
