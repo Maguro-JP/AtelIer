@@ -1109,7 +1109,12 @@ class Player:
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
-        self._pending.clear()   # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きも見せない
+        # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きの筆も見せない。ただし行き着く形は、待っていた最後の絵の形にする。
+        # 途中の絵（keep）を見せている間に、出来た絵（置いてあって keep でない）が待ちに入っていると、待ちを捨てるだけでは
+        # 途中の絵の重ね絵が出来た絵の上に残り、描くのが途中で止まったように見えた
+        if self._pending:
+            self.final, self.keep = self._pending[-1]
+        self._pending.clear()
         if not self.timer.isActive() and self.final is None:
             return
         self.timer.stop()
