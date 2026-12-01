@@ -227,6 +227,9 @@ class ResultsAndProgressMixin:
         from atelier.ai import engine
         t0 = time.time()
         engine.STOP.set()
+        player = getattr(self, "_phase_player", None)
+        if player is not None:
+            player.finish()   # 見せている筆と、順番を待っている工程の絵も止める（止めたあとに古い工程を見せ続けない）
         for st in (self.studio, getattr(self, "job_studio", None)):
             painter = getattr(st, "painter", None)
             if painter is not None:

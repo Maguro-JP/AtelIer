@@ -77,12 +77,16 @@ class BrushRevealTest(unittest.TestCase):
         # 人の描き方の順: 形（長い線）→ 大きな面。面は 1 つずつ塗る
         self.assertLessEqual(plan.stage["outline"][1], plan.stage["fill"][0] + 1e-6)
         fills = [s_ for s_ in plan.strokes if s_[2] == "fill"]
-        t = fills[0][1]   # 1 つ目の面を塗り終えた時刻には、2 つ目の面はまだ出ていない
-        a = np.asarray(plan.frame(t).convert("RGB"), np.int16)
-        red = (np.abs(a - (220, 60, 60)).max(axis=2) < 30).sum()
-        blue = (np.abs(a - (60, 120, 220)).max(axis=2) < 30).sum()
-        # 線と接する縁の数画素は線と一緒に出るので、もう一方の面は面積の 1 割未満であること
         area = 41 * 41
+        # 1 つの面は何本かの筆で塗る。1 つ目の面を塗り終えた時刻（面の半分を超えた最初の筆の終わり）には、
+        # 2 つ目の面はまだ出ていない
+        for _a0, t, _k in fills:
+            a = np.asarray(plan.frame(t).convert("RGB"), np.int16)
+            red = (np.abs(a - (220, 60, 60)).max(axis=2) < 30).sum()
+            blue = (np.abs(a - (60, 120, 220)).max(axis=2) < 30).sum()
+            if max(red, blue) > 0.5 * area:
+                break
+        # 線と接する縁の数画素は線と一緒に出るので、もう一方の面は面積の 1 割未満であること
         self.assertTrue(min(red, blue) < 0.1 * area, (red, blue))
         self.assertGreater(max(red, blue), 0.5 * area)
 
