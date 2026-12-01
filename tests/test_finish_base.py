@@ -121,6 +121,20 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
         self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
 
+    def test_base_with_bad_body_shape_is_redrawn_not_the_thumbnail(self):
+        """手の通った土台でも、骨組みの比が崩れていれば土台を選ぶときに描き直す（サムネイルで落とすと土台探しからやり直す）"""
+        painter = SeedPainter()
+        C = checks_with(painter, set())
+
+        def pose(image):
+            return {"readable": True, "bad": ["腕の長さが左右で違う"] if painter.base_seed == SEED else []}
+        C.pose = staticmethod(pose)
+        got, said = self.draw(painter, C)
+        seeds = [x[1] for x in scratch_paints(painter)]
+        self.assertEqual(seeds[:2], [SEED, SEED + phases.BASE_RESEED], painter.log)
+        self.assertTrue(any("土台を描き直しています（2 枚目、理由: 腕の長さが左右で違う" in s for s in said), said)
+        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}

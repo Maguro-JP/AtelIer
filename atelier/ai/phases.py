@@ -786,7 +786,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if broken:
                 return [], "、".join(r for _n, r in broken)
             return [items.UNREADABLE + "（手・足・顔）"], None
-        return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
+        bad = list(res.get("bad", [])) if kind == "person" else _face_bad(res)
+        if bad or kind != "person" or not THUMB_SHAPE:
+            return bad, None
+        # 手の通った土台だけ、サムネイルで見る体の形（重心・等身・骨組みの比・体の形）も先に見る。サムネイルで落ちると
+        # 土台探しを初めからやり直すため（位置ずれと同じ理由）。読めなかった項目はサムネイルと同じく崩れにせず、アタリで測る
+        return body_shape(img, req.get("read") if req.get("readable") else None), None
+
+    def body_shape(raw, tags):
+        """人の土台の体の形の崩れ（重心・等身・骨組みの比・体の形）。m_thumbs と同じ測り方"""
+        flaws = []
+        pts = points(raw)
+        bal = pt.balance(raw)
+        if bal.get("readable") and bal["balance"] > pt.BALANCE_MOST:
+            flaws.append(f"重心が足の上に無い（{bal['balance']}）")
+        full = "left_ankle" in pts and "right_ankle" in pts
+        hd = pt.heads(pts, bal.get("height", 0)) if bal.get("readable") and full else None
+        if hd is not None and not (pt.HEADS[0] <= hd <= pt.HEADS[1]):
+            flaws.append(f"等身が外れている（{hd}）")
+        pz, bd = checks.pose(raw), checks.body(raw, st["prompt"], tags=tags)
+        flaws += (list(pz.get("bad", [])) if pz.get("readable") else []) + (list(bd.get("bad", [])) if bd.get("readable") else [])
+        return flaws
 
     def sound_base(raw, s):
         """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
