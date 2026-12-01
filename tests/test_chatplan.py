@@ -187,9 +187,25 @@ class WordsTest(unittest.TestCase):
 
 class WindowPlanTest(unittest.TestCase):
     def _window(self):
+        import types
+        from unittest import mock
         from tests.test_draw import FakePainter, FakeWords
         from atelier.app.main_window import Window
         from atelier.ai.engine import Studio
+        from atelier.app.window import ai_drawing
+        # 描き手は偽物なので、描く部品（diffusers, torch）が入っていない機械でも描く道を通す
+        # （tests/test_backui.py と同じ手当て）。check は部品が読めるかを先に見るので、
+        # 入っていない機械では偽物の描き手に聞く前に「描く部品が読めません」で止まり、
+        # 段取りの描くが 1 回も走らなかった（部品の入った機械でしか通らない試験だった）
+        real = ai_drawing.check
+
+        def with_parts(painter=None, words=None):
+            stubs = {n: types.ModuleType(n) for n in ("diffusers", "torch") if n not in sys.modules}
+            with mock.patch.dict(sys.modules, stubs):
+                return real(painter, words)
+        patcher = mock.patch.object(ai_drawing, "check", with_parts)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         app = QApplication.instance() or QApplication([])
         self.tmp = TemporaryDirectory()
         w = Window(Studio(FakeWords(), FakePainter(), Path(self.tmp.name)))
