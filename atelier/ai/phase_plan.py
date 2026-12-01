@@ -122,15 +122,16 @@ class Plan:
                 last = k
         return last
 
-    def restart(self, phase: int, draws):
-        """今の工程のあとの残りを捨て、phase の工程から先を初めの並びで積み直す（利用者が選んだ描き直し）"""
+    def restart(self, phase: int, draws, items_by_phase=None):
+        """今の工程のあとの残りを捨て、phase の工程から先を初めの並びで積み直す（利用者が選んだ描き直しと、
+        アタリで直りきらない形・数の崩れの描き直し）。items_by_phase は initial と同じ差し替え（線画の頼みの線の仕上げなど）"""
         for s in self.steps[self.pos + 1:]:
             s["status"] = "dropped"
         kept = self.steps[:self.pos + 1]
         dropped = self.steps[self.pos + 1:]
         self.steps = kept
         for i in range(phase, len(self.names)):
-            self.steps += phase_steps(i, draws(i))
+            self.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i))
         return dropped
 
     def rows(self) -> list[dict]:
