@@ -175,6 +175,34 @@ class ProposalsTest(unittest.TestCase):
         self.w.settings.set("draw_way", "精度優先（工程に分けて描く）")
         self.assertEqual(self.w.settings.get("draw_way"), PRECISE)
 
+    def test_proposals_are_drawn_without_inspection(self):
+        """案は描くだけで、1 枚ずつの検品と直しをしない（選ばれない案まで検品して直すと、案の数だけ待たされた）。
+        AI モードの 1 枚は今までどおり検品する"""
+        from atelier.qc import request_check, sanity
+        calls = []
+        real_req, real_san = request_check.check, sanity.check
+
+        def req(img, prompt, *a, **k):
+            calls.append("頼んだ物")
+            return real_req(img, prompt, *a, **k)
+
+        def san(img, prompt, *a, **k):
+            calls.append("崩れ")
+            return real_san(img, prompt, *a, **k)
+        request_check.check, sanity.check = req, san
+        try:
+            self.w.proposal_spin.setValue(3)
+            self.answers = [(ADOPT, 0)]
+            self.draw()
+            self.assertEqual(self.paints(), [100, 101, 102])
+            self.assertEqual(calls, [])                      # 案の回は検品を呼ばない
+            self.assertFalse(self.w.studio.proposal)         # 回が終わったら元に戻る
+            self.w.way_pick.setCurrentIndex(0)
+            self.draw()
+            self.assertIn("頼んだ物", calls)                 # AI モードは今までどおり検品する
+        finally:
+            request_check.check, sanity.check = real_req, real_san
+
     def test_dialog_choices(self):
         from PySide6.QtGui import QImage
         ims = [QImage(64, 96, QImage.Format_RGB32) for _ in range(3)]

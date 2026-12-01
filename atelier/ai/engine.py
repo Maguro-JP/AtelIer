@@ -1892,6 +1892,8 @@ class Studio:
         from atelier.models.favorites import FAV
         return "auto" if self.image_auto else FAV if self.use_favorites else "single"
 
+    proposal = False   # 案を並べて選ぶ回か。窓の描くワーカーが 1 回の間だけ立てる（案は描くだけで、検品と直しをしない）
+
     def draw(self, text: str, seed: int, on_status=None, base=None, strength: float = 1.0, size=None,
              on_preview=None, style: str = "", reference=None, ref_scale: float = 0.6, meta: dict | None = None,
              resume: bool = False, on_base=None) -> tuple[str, Path]:
@@ -2050,6 +2052,14 @@ class Studio:
                 image = self.painter.paint(prompt, s_k, on_step=lambda i, n: say(f"描いています（{i}/{n}）"),
                                            base=base, strength=strength, size=size, on_preview=on_preview, **extra)
                 plan.done("描く", f"種 {s_k}")
+            if getattr(self, "proposal", False):
+                # 案を並べて選ぶ回（Select モード）。選ばれない案まで 1 枚ずつ検品して直すと、案の数だけ待つことになる。
+                # 案は描くだけにし、直しは採用したあとに利用者が赤ペンで頼む（選ぶ → 赤ペン → また選ぶ、がこの描き方の流れ）
+                asked = odd = {"readable": False}
+                left, self.hand_rounds = [], []
+                redraws.append({"seed": s_k, "bad": []})
+                best = (image, [], s_k)
+                break
             plan.enter("検品")
             # サボり（色だけ・ぼかしだけ・ノイズだけの絵）は知らせて記録するだけ。描き直しの理由には入れない
             lazy = director.slack(image)
@@ -2121,6 +2131,8 @@ class Studio:
         checked = asked["readable"] and odd["readable"]
         if left:   # 通らなかった絵を、出来た絵として渡さない。残った崩れを先に見せる
             say(f"検品を通る絵が {len(redraws)} 回描いても出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
+        elif getattr(self, "proposal", False):
+            say("案なので、検品と直しはしていません（採用したあと、赤ペンで直せます）")
         elif not checked:
             say("検品できなかったので、通ったかは分かりません（途中）")
         plan.finish(f"残った崩れ {len(left)} 件" if left else "保存しました")
@@ -2129,7 +2141,8 @@ class Studio:
                                             director=plan.record()))
         self._learn(path, text, asked_prompt, left, missing_all, checked and not left, explored, style=style,
                     size=getattr(image, "size", None))
-        self._inspect(path, say)
+        if not getattr(self, "proposal", False):
+            self._inspect(path, say)
         return prompt, path
 
     def _learn(self, path, text, asked_prompt, left, missing, passed, explored, style="", size=None):
