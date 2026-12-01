@@ -20,6 +20,17 @@ from atelier.ai import finishers  # noqa: E402
 atelier.ui.motion.MOTION = False   # 試験は動きを切って、結果だけを見る（動きは MotionTest で見る）
 
 
+def _have_models() -> bool:
+    import importlib.util
+    return all(importlib.util.find_spec(n) is not None for n in ("torch", "diffusers"))
+
+
+# torch と diffusers が無い環境では落ちる試験（描く部品が無いと Studio が描かない、または torch を直に使う）。
+# 部品の無い環境で 1 本ずつ見分けた（空の torch・diffusers を置くと、描かない 12 本は通り、torch を直に使う 8 本だけが残る）。
+# ファイルごと tests/needs_models.txt に入れると、部品の要らない 100 本余りまで流れなくなるので、この 20 本だけを飛ばす
+needs_models = unittest.skipUnless(_have_models(), "torch と diffusers が要る（tests/needs_models.txt と同じ扱い）")
+
+
 def sweep_windows():
     """前の試験が開いたまま残したウィンドウを片付ける。テーマはアプリ全体の見た目（setStyleSheet）を替えるので、
     残ったウィンドウが 100 枚近くあると 1 回の切り替えに何分もかかり、一式が時間切れで止まった"""
@@ -102,6 +113,7 @@ class EngineTest(unittest.TestCase):
 
 
 class WindowTest(unittest.TestCase):
+    @needs_models
     def test_chat_shows_image(self):
         from PySide6.QtWidgets import QApplication
         from atelier.app.main_window import Window
@@ -200,6 +212,7 @@ class PreviewTest(unittest.TestCase):
         self.assertGreater(out.getpixel((100, 150))[0], 200)        # 薄い線も線になる（縦横比を保って中央）
         self.assertEqual(out.getpixel((100, 20)), (0, 0, 0))        # 正方形の外の余り
 
+    @needs_models
     def test_latent_preview_shape(self):
         import torch
         from atelier.ai.engine import latent_preview
@@ -1154,6 +1167,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(m.pixelColor(60, 60).value(), 255)          # 囲んだ中も直す所
         self.assertEqual(m.pixelColor(150, 140).value(), 0)          # 外は直さない
 
+    @needs_models
     def test_redpen_fix_makes_layer_and_clears_marks(self):
         from PIL import Image
         self.circle(50, 50, 20)
@@ -1177,6 +1191,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(layer.pixelColor(5, 150).alpha(), 0)         # 直していない所は透かす（下のレイヤーを隠さない）
         self.assertEqual(layer.pixelColor(50, 50).alpha(), 255)
 
+    @needs_models
     def test_fix_without_marks_draws_new(self):
         """直す所が無いのに「直す」のままの頼みは、止めずに新しく描く（赤ペンに引っ張られ続けないように）"""
         self.w.mode.setCurrentIndex(2)
@@ -1185,6 +1200,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(self.w.mode.currentIndex(), 0)
         self.assertIsNotNone(self.w.thread)
 
+    @needs_models
     def test_selection_fix(self):
         from PySide6.QtCore import QRect
         self.w.canvas.set_selection(QRect(10, 10, 40, 40))
@@ -1194,6 +1210,7 @@ class FixAndBatchTest(unittest.TestCase):
         wait_idle(self.app, self.w)
         self.assertEqual([c for c in self.painter.calls if c[0] == "redraw"], [("redraw", "1girl, red scarf", self.w.ai_panel.seed.value() + 1)])
 
+    @needs_models
     def test_batch_seed_meta_and_redo(self):
         import json
         self.w.ai_panel.set_count(4)
@@ -1220,12 +1237,14 @@ class FixAndBatchTest(unittest.TestCase):
         wait_idle(self.app, self.w)
         self.assertNotEqual([c[1] for c in self.painter.calls], [seeds[2]])   # 次からは別の種（同じ絵ばかりにならない）
 
+    @needs_models
     def test_count_from_words(self):
         self.w.entry.setText("猫耳の少女を2枚")
         self.w.send()
         wait_idle(self.app, self.w)
         self.assertEqual(len(self.painter.calls), 2)
 
+    @needs_models
     def test_reference_asks_before_fetching(self):
         """参考画像の部品が無ければ、取る前に大きさを出して聞く。断れば参考画像なしで描く"""
         from unittest import mock
@@ -1243,6 +1262,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertTrue(asked.called)
         self.assertNotIn("reference", self.painter.kw)
 
+    @needs_models
     def test_reference_reaches_painter(self):
         from PIL import Image
         ref = self.dir / "ref.png"
@@ -1298,6 +1318,7 @@ class FixAndBatchTest(unittest.TestCase):
         ghost = Image.blend(img, erased, 0.55)                          # 元の形が薄く透ける
         self.assertIn("元の形が薄く残る", " ".join(flaws(img, Image.composite(ghost, img, m), m)))
 
+    @needs_models
     def test_fix_with_flaws_is_shown_and_reported(self):
         from PIL import Image
         from atelier.ai.engine import erase
@@ -1325,6 +1346,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertTrue(self.w.studio.last_flaws)
         self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 1)   # 直し続けない
 
+    @needs_models
     def test_redraw_keeps_picture_outside_marks(self):
         """直すのは囲んだ所の中だけ。絵全体を 1.5 倍に広げて描かせ、元の大きさに戻し、外の画素は 1 つも変えない"""
         from types import SimpleNamespace
@@ -1423,6 +1445,7 @@ class SystemTest(unittest.TestCase):
         pen.end()
         pen.texts[-1] = note
 
+    @needs_models
     def test_notes_written_on_picture_need_no_chat(self):
         from atelier.paint.redpen import merge
         self.assertEqual(merge(["笑顔に", ""], "2: 帽子を青に"), ["笑顔に", "帽子を青に"])
@@ -1497,6 +1520,7 @@ class SystemTest(unittest.TestCase):
         self.assertIsNone(updater.check(feed.as_uri()))
         self.assertIsNone(updater.check("http://127.0.0.1:9/none"))     # 確かめられないときは黙る
 
+    @needs_models
     def test_pixel_and_chibi(self):
         n = len(self.w.canvas.layers)
         self.w.make_pixel(long=32, colors=8)
@@ -1510,6 +1534,7 @@ class SystemTest(unittest.TestCase):
         self.assertIn("ちびキャラ", [l.name for l in self.w.canvas.layers])
         self.assertTrue(self.w.canvas.layers[self.w.canvas.current].visible)   # 絵全体を描き替える加工は、崩れの検査で隠さない
 
+    @needs_models
     def test_library_learns_taste(self):
         from atelier.files.library import DISLIKE, LIKE
         lib = self.w.library
@@ -1822,6 +1847,7 @@ class SmallScreenTest(unittest.TestCase):
 class TwoStageTest(unittest.TestCase):
     """2 段で描く仕組みの段の分け方と縛りの渡し方（模型は読まない）"""
 
+    @needs_models
     def test_render_passes_only_named_controls(self):
         from PIL import Image
         from atelier.ai import two_stage as twostage
@@ -1980,6 +2006,7 @@ class TwoStageAppTest(unittest.TestCase):
 class CpuDtypeTest(unittest.TestCase):
     """CPU で読む型を、bf16 の速さとメモリの量で選ぶか"""
 
+    @needs_models
     def test_choice(self):
         import torch
         from unittest import mock
@@ -2031,6 +2058,7 @@ class UsabilityFixTest(unittest.TestCase):
     def _chips(self, w):
         return [w.tips.itemAt(i).widget().text() for i in range(w.tips.count()) if w.tips.itemAt(i).widget()]
 
+    @needs_models
     def test_recent_words_replace_examples_and_favorites_stay(self):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
@@ -2059,6 +2087,7 @@ class UsabilityFixTest(unittest.TestCase):
             w.settings.store.remove(w.PROMPT_KEY)
             w.settings.store.remove(w.FAV_KEY)
 
+    @needs_models
     def test_new_drawings_replace_and_undo_restores(self):
         with TemporaryDirectory() as d:
             app, w = self._window(d)
@@ -2178,6 +2207,7 @@ class ViewingTest(unittest.TestCase):
             layouts.recommended(w)
             self.assertEqual(w.canvas.tool, "hand")
 
+    @needs_models
     def test_new_image_shows_unless_pinned_and_unpin_shows_latest(self):
         with TemporaryDirectory() as d:
             app, w = self._window(d)
@@ -2389,6 +2419,7 @@ class ConveyTest(unittest.TestCase):
 class EditFamilyTest(unittest.TestCase):
     """FLUX.2 klein は、ラフと参考画像を頼みと一緒に絵として渡す（別の部品を取らない）"""
 
+    @needs_models
     def test_flux2_passes_images(self):
         from unittest import mock
         from PIL import Image

@@ -30,28 +30,23 @@ concurrency:
 jobs:
   regression:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: 部品
-        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml   # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る
-      - name: 綺麗にする加工の回帰試験
+        # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は
+        # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（tests/needs_models.txt の試験は飛ばす）
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
+      - name: torch の要らない試験の全部
         env:
           QT_QPA_PLATFORM: offscreen
           ATELIER_CHECK: "off"
-        run: |
-          # Qt の QApplication を使うテスト群を別プロセスに分ける。
-          # 1 プロセスにまとめると、テスト間の Qt オブジェクト破棄順で runner が segfault する。
-          python -m unittest -v tests.test_finish_quality.CleanKeepsOriginalTest
-          python -m unittest -v tests.test_shortcuts.GroupTest tests.test_shortcuts.MenuTest tests.test_shortcuts.ModelFreeTest
-          python -m unittest -v tests.test_finish2.FinishMenuTest
-          python -m unittest -v tests.test_omakase
-          python -m unittest -v tests.test_origqc
-          python -m unittest -v tests.test_phases
-          python -m unittest -v tests.test_draw_api
+        # .claude/hooks/test.sh（マージ前に流す物）と同じ一覧を、同じ道具で流す。1 ファイルずつ別の処理で流す
+        # （1 つの処理にまとめると、試験の間の Qt の後始末の順で落ちる）。前はこの段は 7 本しか流していなかった
+        run: python scripts/run_tests.py -j 4
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

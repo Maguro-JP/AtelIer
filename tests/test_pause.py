@@ -62,6 +62,11 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
+        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
+        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
+        t = mock.patch.object(phases, "THUMB_SHAPE", False)
+        t.start()
+        self.addCleanup(t.stop)
         C, _ = checks(False)
         painter = FailingPainter(3, exc)
         said = []
@@ -107,6 +112,11 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
+        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
+        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
+        t = mock.patch.object(phases, "THUMB_SHAPE", False)
+        t.start()
+        self.addCleanup(t.stop)
         C, _ = checks(False)
         painter = FailingPainter(3, membudget.MemoryDanger("危ない"))
         k = pausekeep.key("phases", "t", 5)
