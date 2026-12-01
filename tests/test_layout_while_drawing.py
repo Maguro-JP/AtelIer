@@ -421,21 +421,24 @@ class OtherWaysTest(Base):
         self.stray_keys()
 
     def test_select_mode(self):
-        from atelier.panels.proposal_dialog import ADOPT
         w = self.w
         from atelier.app.settings import AI_MODE, SELECT
         w.choose_way(SELECT)
         self.addCleanup(lambda: w.choose_way(AI_MODE))
         w.proposal_spin.setValue(2)
-        asked = []
-        w.ask_pick = lambda images, fix: (asked.append(len(images)), (ADOPT, 1))[1]
         self.start()
+        box = w._pick_box
+        self.assertTrue(box.isVisible())   # 選ぶ窓は描き始めにすぐ出る（案は描けた物から足す）
         for name in CHANGES:
             self.change(name)
+        self.assertIs(w._pick_box, box)    # 配置を変えても、選ぶ窓は出たまま
         self.finish()
-        self.assertEqual(asked, [2])   # 案が 2 枚そろってから、選ぶ窓が 1 回出る
-        self.assert_drawn(2)
-        self.assertEqual(w._placed, w.images[1])   # 選んだ案が置かれる
+        self.assertEqual(box.ready(), 2)
+        box.list.setCurrentRow(1)
+        QTest.mouseClick(box.adopt, Qt.LeftButton)
+        self.finish()
+        self.assert_drawn(1)               # 描いた絵として残るのは、採用して仕上げた 1 枚
+        self.assertEqual(w._placed, w.images[0])   # 選んだ案が置かれる
 
     def test_redpen_fix(self):
         w = self.w

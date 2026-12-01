@@ -40,6 +40,11 @@ class ResultsAndProgressMixin:
             self.show_phase_work(img, img.info[PHASE_TAG])
             return
         q = qimage_from_pil(img)
+        box = getattr(self, "_pick_box", None)
+        if box is not None and box.ready():
+            # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない
+            self.progress_popup.set_thumb(q)
+            return
         # 描いている途中の絵も筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
         player = getattr(self, "_phase_player", None)
@@ -228,6 +233,28 @@ class ResultsAndProgressMixin:
         2. 旗を見ない重い工程（模型の読み込み、言葉の模型の答え待ち、検品、仕上げ）の裏の糸へ Stopped を投げ込む
         3. 裏の糸の終わりを待たずに、画面をすぐ待機に戻す。止めた回の答えは捨てる（キャンバスは元のまま）
         4. 裏の糸が終わったら、メモリを返す（_reap）"""
+        t0 = time.time()
+        if not self._halt("止めました"):
+            return
+        if getattr(self, "_adopting", None):   # 採用した案を仕上げている途中で止めた。小さい案は履歴に残っている
+            self._adopting = None
+            self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
+        if hasattr(self, "_pick_settle"):
+            self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
+        stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
+        if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
+            self.progress_popup.tell(stopped[0], stopped[1])
+            self.notify(stopped[0], "info", stopped[1])
+        else:
+            self.progress_popup.tell("止めました", "キャンバスは元のままです")
+            self.notify("止めました", "info", "")
+        self.hide_progress_if_idle()
+        self.last_stop_ui = time.time() - t0
+        self.statusBar().showMessage(f"止めました（{self.last_stop_ui:.2f} 秒）", 4000)
+
+    def _halt(self, end: str = "止めました") -> bool:
+        """裏で動いている 1 回分を止めて、画面をすぐ待機に戻す（stop の 1〜3）。知らせは呼び手が出す。
+        止める物が無ければ False。案を選んだときに残りの案を描くのを止めるのにも使う（end は進みの欄に出す終わりの言葉）"""
         from atelier.ai import engine
         t0 = time.time()
         engine.STOP.set()
@@ -249,7 +276,7 @@ class ResultsAndProgressMixin:
         if worker is None:
             self.statusBar().showMessage("止めました" if getattr(self, "asking", None) is False else "動いている処理はありません", 3000)
             self.activity.idle_check()
-            return
+            return False
         engine.kill_thread(getattr(obj, "tid", None))
         if obj is not None:
             obj.failed.connect(worker.quit)
@@ -262,19 +289,10 @@ class ResultsAndProgressMixin:
         self.thread, self._worker = None, None
         self.canvas.show_overlay(None)
         if self.activity.started is not None:
-            self.activity.end("止めました")
+            self.activity.end(end)
         self.stop_button.setEnabled(False)
         self.button.setEnabled(True)
-        stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
-        if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
-            self.progress_popup.tell(stopped[0], stopped[1])
-            self.notify(stopped[0], "info", stopped[1])
-        else:
-            self.progress_popup.tell("止めました", "キャンバスは元のままです")
-            self.notify("止めました", "info", "")
-        self.hide_progress_if_idle()
-        self.last_stop_ui = time.time() - t0
-        self.statusBar().showMessage(f"止めました（{self.last_stop_ui:.2f} 秒）", 4000)
+        return True
 
     def finish_threads_before_close(self, wait_ms: int = 5000) -> bool:
         """描いている途中に閉じたら、止めて裏の糸の終わりを待つ。動いている QThread を消すと、Qt がアプリごと落とす
@@ -380,6 +398,9 @@ class ResultsAndProgressMixin:
         if getattr(self, "_fix_hid", None):
             self._end_fix_only()
         self.canvas.show_overlay(None)
+        self._adopting = None
+        if hasattr(self, "_pick_settle"):
+            self._pick_settle()   # 案を描いている途中で落ちたら、描けた案だけを選ぶ窓に残す
         why = (why or "うまくいきませんでした").strip().splitlines()[0]   # 何が起きたかを 1 行で出す（「描けませんでした」の決まり文句は出さない）
         if why.startswith(PAUSED_HEAD) or "一時停止" in why:   # 止めて捨てずに残した。進みの欄に「再開」を出す
             self.offer_paused()

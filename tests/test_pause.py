@@ -55,6 +55,16 @@ class FailingPainter(Painter):
 
 
 class PhasesPauseTest(KeepDir):
+    def setUp(self):
+        super().setUp()
+        # この試験は一時停止と再開の工程の番号を見る。偽の検品は「何回目で通るか」の回数で組んであり、
+        # サムネイルで形を全部確かめて描き直すと（F64）、サムネイルの番号が描き直しの回数だけ並ぶ。
+        # サムネイルの確かめと描き直しは tests/test_atari_first.py が見るので、ここでは切る
+        from unittest import mock
+        p = mock.patch.object(phases, "THUMB_SHAPE", False)
+        p.start()
+        self.addCleanup(p.stop)
+
     def run_with(self, exc):
         # 偽の絵は線の輪郭の検品を通らないので、ほかの工程の試験と同じく輪郭は通す（通らない崩れは聞いて止まるため、再開を最後まで見られない）
         from unittest import mock
