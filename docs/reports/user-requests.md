@@ -414,4 +414,5 @@
 | F44 | 検品が、線で 1 本ずつ描かれた指と絵の端の背景を「体から離れている物」と言わない（2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
 | F45 | 線画の線が弱くて指が消えるのを直す（2026-12-01） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
 | F46 | 案を複数描いて利用者が選び、選んだ絵に赤ペンで指示してまた案を出す流れ（Select モード。提案数は枚数と別で Select モードのときだけ出す。窓は描き方で使う欄だけを出す。2026-12-01） | 入れた | atelier/panels/proposal_dialog.py、atelier/app/window/ai_results.py、tests/test_proposals.py |
-| F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_brush_reveal.py |
+| F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_reveal_brush.py、tests/test_brush_reveal.py |
+| F49 | AI が描く様子の見せ方を本物の筆で描く形にする（2026-12-01） | 入れた | atelier/paint/brush_reveal.py、tests/test_reveal_brush.py |
