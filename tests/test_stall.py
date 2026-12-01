@@ -84,7 +84,8 @@ class FixHandsEndsTest(unittest.TestCase):
                 mock.patch.object(hand_check, "detail_regions", fake.detail_regions), \
                 mock.patch.object(phase_tools, "on_subject_regions", lambda im, r: r), \
                 mock.patch("atelier.models.catalog.family", lambda f: type("F", (), {"inpaint": True})()), \
-                mock.patch("atelier.models.catalog.image_model", lambda m: type("M", (), {"family": "sdxl"})()):
+                mock.patch("atelier.models.catalog.image_model", lambda m: type("M", (), {"family": "sdxl"})()), \
+                mock.patch.dict("os.environ", {"ATELIER_CHECK": "on"}):   # 試験の流し役（scripts/run_tests.py）は検品を切って流すので、ここだけ戻す
             studio._fix_hands(img, "1girl", 1, lambda m: None)
         # 崩れが減らないので、STALL 回の直しのあとに止まる（回数の上限ではなく、進みが止まったことで止まる）
         self.assertEqual(studio.painter.redraws, engine.Studio.STALL)

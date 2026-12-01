@@ -6,19 +6,25 @@
 
     python3 scripts/run_tests.py            全部（部品が無ければ、要るファイルを飛ばす）
     python3 scripts/run_tests.py test_brushtools test_canvasfix
+    python3 scripts/run_tests.py -j 4       4 つの処理を並べて流す（1 ファイルは 1 つの処理のまま）
+    python3 scripts/run_tests.py --changed origin/main   変えたファイルに関係する試験だけ（.claude/hooks/test.sh の止まる前の確かめ）
+
+並べて流しても、1 ファイルを 1 つの処理で流す決まりは変えない（窓のメモリが溜まって落ちるのを避ける）。
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT = 300   # 1 ファイルの上限（秒）
+TIMEOUT = 1500   # 1 ファイルの上限（秒）。test_draw は 4 つ並べると 14 分ほどかかる（前の 300 秒では途中で切られた）
 
 
 def needs_models() -> set[str]:
@@ -42,25 +48,67 @@ def run(name: str) -> tuple[bool, str]:
     return done.returncode == 0, last if done.returncode == 0 else "\n".join(lines[-40:])
 
 
+def changed_files(base: str) -> list[str]:
+    """base から今の作業の木までに変えたファイル（まだコミットしていない物と、新しく足した物も含む）"""
+    def git(*a):
+        r = subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, errors="replace")
+        return r.stdout.splitlines() if r.returncode == 0 else []
+    files = set(git("diff", "--name-only", base)) | set(git("ls-files", "--others", "--exclude-standard"))
+    return sorted(f for f in files if f)
+
+
+def related(files: list[str]) -> list[str]:
+    """変えたファイルに関係する試験。変えた試験そのものと、変えた atelier の部品（モジュールの名前）を読み込む試験。
+    部品の名前で選ぶので、間接に使う試験は漏れる。マージの前は全部を流す（.claude/hooks/test.sh を引数なしで）"""
+    tests = sorted(p.stem for p in (ROOT / "tests").glob("test_*.py"))
+    picked = {Path(f).stem for f in files if f.startswith("tests/test_") and f.endswith(".py")}
+    mods = [f[:-3].replace("/", ".") for f in files if f.startswith("atelier/") and f.endswith(".py")]
+    if mods:
+        words = []
+        for m in mods:
+            pkg, _, leaf = m.rpartition(".")
+            words += [re.escape(m), rf"from {re.escape(pkg)} import[^\n]*\b{re.escape(leaf)}\b"]
+        pat = re.compile("|".join(words))
+        for t in tests:
+            text = (ROOT / "tests" / f"{t}.py").read_text(encoding="utf-8", errors="replace")
+            if pat.search(text):
+                picked.add(t)
+    return sorted(t for t in picked if t in tests)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("names", nargs="*", help="流すテストのファイルの名前（.py は付けない）")
     parser.add_argument("--all", action="store_true", help="モデルの部品が無くても、全部流す")
+    parser.add_argument("-j", "--jobs", type=int, default=1, help="並べて流す処理の数（既定 1）")
+    parser.add_argument("--changed", metavar="BASE", help="BASE から変えたファイルに関係する試験だけを流す")
     args = parser.parse_args()
-    names = args.names or sorted(p.stem for p in (ROOT / "tests").glob("test_*.py"))
+    if args.changed:
+        names = related(changed_files(args.changed))
+        if not names:
+            print("変えたファイルに関係する試験はありません")
+            return 0
+    else:
+        names = args.names or sorted(p.stem for p in (ROOT / "tests").glob("test_*.py"))
     skip = set() if (args.all or args.names or have_models()) else needs_models()
-    failed, skipped, start = [], [], time.time()
-    for name in names:
-        if name in skip:
-            skipped.append(name)
-            continue
+    failed, start = [], time.time()
+    skipped = [n for n in names if n in skip]
+    todo = [n for n in names if n not in skip]
+
+    def one(name):
+        t0 = time.time()
         ok, text = run(name)
-        print(f"{'OK  ' if ok else 'FAIL'} {name}" + ("" if ok else f"\n{text}"), flush=True)
-        if not ok:
-            failed.append(name)
-    ran = len(names) - len(skipped)
+        return name, ok, text, time.time() - t0
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for name, ok, text, sec in pool.map(one, todo):
+            print(f"{'OK  ' if ok else 'FAIL'} {name}（{sec:.0f} 秒）" + ("" if ok else f"\n{text}"), flush=True)
+            if not ok:
+                failed.append(name)
+    ran = len(todo)
     print(f"\n{ran} ファイルを流し、{len(failed)} ファイルが落ちた（{time.time() - start:.0f} 秒）。"
           + (f"モデルの部品が無いので {len(skipped)} ファイルを飛ばした。" if skipped else ""))
+    if failed:
+        print("落ちたファイル: " + " ".join(failed))
     return 1 if failed else 0
 
 

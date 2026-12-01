@@ -243,8 +243,12 @@ class AiResultsMixin:
             self._refresh_layers()
         for r in rows:
             left = r["after"] if r["fixed"] else r["found"]
-            self.say(f"「{r['phase']}」{r['seconds']} 秒: " + ("崩れは見つかりませんでした" if not left else "残った崩れ " + "、".join(left[:3]))
-                     + ("（1 回直しました）" if r["fixed"] else ""))
+            # この工程では直さない崩れ・読めなかった検品（phases の deferred_of）も出す。無いときだけ「見つかりませんでした」
+            other = list(r.get("deferred") or []) + [f"読めなかった検品 {u}" for u in (r.get("unread") or [])]
+            text = "残った崩れ " + "、".join(left[:3]) if left else ("崩れは見つかりませんでした" if not other else "この工程で直す崩れは残っていません")
+            if other:
+                text += "。" + "、".join(other[:3])
+            self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
     def _put_stopped_phases(self):
         """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵を一番上のレイヤーに、工程ごとの絵を隠したレイヤーに置く。

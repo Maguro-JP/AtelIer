@@ -160,6 +160,10 @@ def by_rules(text: str) -> Op | None:
     want = draw_request(t)
     if want is not None and not region:
         return Op("draw", want)
+    if not region and re.fullmatch(r"\s*(今の(描くワード|描く内容)で)?\s*(描いて|描く|かいて|描け)(ください|下さい)?\s*[。！!]*\s*", t):
+        # 描く物の無い「描いて」は、今の描くワードで描く（arg が空の draw）。前は決まりで読めず、言葉の模型が無い環境では
+        # 「どの操作にするかが分かりませんでした」と返して描かなかった（窓の側の「描いて」の扱いまで届かなかった）
+        return Op("draw", "")
     # 調整（色・明るさ）。「背景を暖かく」も調整にする（囲みがあれば窓が囲みの中だけにする）
     for kind, pat in _ADJUST_RULES:
         if re.search(pat, body, re.I) and not re.search(r"(レイヤー|テーマ|ブラシ)", body):

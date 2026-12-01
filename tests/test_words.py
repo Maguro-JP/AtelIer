@@ -370,13 +370,14 @@ class WindowTest(unittest.TestCase):
             wait_bg(app(), w)
             self.assertTrue(w.images, [m for m in getattr(w, 'said', [])][-5:] or w.activity.detail.text())
             sent = painter.calls[0][0]
-            for t in ("tea", "carrying", "maid", "bench", "sitting", "red scarf"):
+            # 読めなかった「ブランコ」は上で swing に直した語（0.1.31 で頼みの文をベンチからブランコに替えたとき、ここだけ bench のまま残っていた）
+            for t in ("tea", "carrying", "maid", "swing", "sitting", "red scarf"):
                 self.assertIn(t, sent)
             self.assertNotRegex(sent, r"[぀-ヿ一-鿿]")
             log = wordlearn.rows()
             self.assertEqual(len(log), 1)
-            self.assertIn("bench", log[0]["tags"])
-            self.assertEqual(worddict._load()["words"]["bench"]["used"], 1)
+            self.assertIn("swing", log[0]["tags"])
+            self.assertEqual(worddict._load()["words"]["swing"]["used"], 1)
             # 履歴の右クリック → 判定 → 良い
             w.history.setCurrentRow(0)
             pos = w.history.visualItemRect(w.history.item(0)).center()
@@ -395,8 +396,8 @@ class WindowTest(unittest.TestCase):
             from atelier.panels.word_panel import WordDialog
             dlg = next(x for x in app().topLevelWidgets() if isinstance(x, WordDialog) and x.isVisible())
             words = [dlg.map.item(i, 0).text() for i in range(dlg.map.rowCount())]
-            self.assertIn("ベンチ", words)
-            self.assertEqual(dlg.map.item(words.index("ベンチ"), 1).text(), "bench")
+            self.assertIn("ブランコ", words)
+            self.assertEqual(dlg.map.item(words.index("ブランコ"), 1).text(), "swing")
             tags = [dlg.table.item(i, 1).text() for i in range(dlg.table.rowCount())]
             self.assertIn("bench", tags)
             i = tags.index("bench")

@@ -223,3 +223,5 @@ Actions の phase-bench（`atelier/bench/phase_bench.py`）で比べる。数字
 
 速い確かめ（`.github/workflows/precise-fast.yml`、`phase_bench` の `BENCH_WAYS=draws`）は、描く工程だけを 1 回ずつ流して工程の絵と数字を出す。
 768x1152・15 歩で 28 分 30 秒かかった（土台 588 秒、アタリ 139 秒、線画 207 秒、下塗り 276 秒）。640x960・12 歩の組と、画素の検品も流す組（`BENCH_WAYS=pixels`）を並べて流す。
+
+仕上げで見る絵の面の崩れ（透け・頼んでいない文字・左右の目の色・端の縦の筋）の物差しと数字は [picture-flaws.md](picture-flaws.md)。

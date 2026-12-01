@@ -22,6 +22,10 @@ KEYWORDS = [
     (READABLE, ("検品できません",)),
     ("反転して見る", ("反転",)),
     ("縮めて見る", ("縮める",)),
+    # 絵の面の崩れ（atelier/qc/picture_flaws.py）。文に「脚」「目」「線」を含むので、骨組み・顔・線より先に見る
+    ("透け", ("透けている所",)),
+    ("目の色", ("目の色",)),
+    ("端の筋", ("縦の筋",)),
     ("人数", ("人数",)),
     ("頼んだ物", ("描かれていない", "頼んでいない", "追加指示")),
     ("頼み", ("頼み",)),
@@ -142,8 +146,12 @@ def checklist_line(rows) -> str:
 
 
 # 手・足・顔の検品の文は「手 2: …」「足 1: …」「顔 1: …」と、頭に部位と番号が付く。頭で決まる文は、中の語では決めない
-# （「手 2: 指が足りない」は「足りない」の「足」に当たって足の項目に入り、足の枠で直そうとして手が直らなかった）
-PART_HEAD = re.compile(r"^(手|足|顔) ?\d+ ?[:：]")
+# （「手 2: 指が足りない」は「足りない」の「足」に当たって足の項目に入り、足の枠で直そうとして手が直らなかった）。
+# 番号の無い頭（手で見た検品の「顔: …」など、atelier/qc/manual_check.py）も同じに扱う
+PART_HEAD = re.compile(r"^(手|足|顔) ?\d* ?[:：]")
+# 「足りる・足りない」の「足」は部位の足ではない。語で振り分けるときは外して見る
+# （頭の無い「目が足りない」「指が足りない」が足の項目に入っていた）
+NOT_FOOT = re.compile(r"足り|足す|足し|足さ|付け足")
 
 
 def item_of(flaw: str) -> str:
@@ -151,8 +159,9 @@ def item_of(flaw: str) -> str:
     head = PART_HEAD.match(text)
     if head:
         return head.group(1)
+    plain = NOT_FOOT.sub("", text)
     for item, words in KEYWORDS:
-        if any(w in text for w in words):
+        if any(w in plain for w in words):
             return item
     return OTHER
 

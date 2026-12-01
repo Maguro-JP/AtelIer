@@ -20,6 +20,7 @@ EXEMPT = {
     ".claude/skills/content-audit/references/checklist.md",
     ".claude/skills/follow-instructions/SKILL.md",
     ".claude/skills/lessons/LESSONS.md",
+    ".claude/skills/no-fake/SKILL.md",
 }
 
 PATTERNS = {
