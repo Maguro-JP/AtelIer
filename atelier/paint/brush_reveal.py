@@ -963,21 +963,43 @@ class Player:
         return round(p * 20) / 20
 
     def stamp_path(self, target, kind: str, points, pressures, size: float, carry: float = 0.0, first: bool = True):
-        """点の列を、本物の筆で target（QImage）に描く。Canvas.draw_stroke と同じ順で同じ関数（brush.stamp）を呼ぶ:
-        初めの点に 1 つ置き、あとは前の点から次の点へ間隔をそろえて並べる。描いた四角と持ち越す距離を返す"""
+        """点の列を、本物の筆で target（QImage）に描く。Canvas.draw_stroke と同じ手順を通す:
+        初めの点に 1 つ置き、点の間は同じ曲線（drawing_assist.curve_tangent・curve_points）でつなぎ、筆圧は前の区切りの
+        終わりから次の値へなめらかに変えて、同じ関数（brush.stamp）で間隔をそろえて並べる。描いた四角と持ち越す距離を返す。
+        人の筆の補間や筆圧の直しが、見せ方にもそのまま効くようにするため、ここで別の描き方を持たない"""
         from PySide6.QtCore import QPointF, QRectF
         from PySide6.QtGui import QColor
+        from atelier.paint import drawing_assist as assist
         from atelier.paint.brush import stamp
         brush, dabs, ink = self._brush(kind), self._dabs(), QColor(0, 0, 0)
-        pts = [QPointF(float(x), float(y)) for x, y in points]
+        pts = [(float(x), float(y)) for x, y in points]
         dirty = QRectF()
-        if first and pts:
+        if not pts:
+            return dirty, carry
+        last = float(pressures[0])   # 1 つ前に置いた筆圧（Canvas の _stroke_pressure と同じ役目）
+        if first:
             carry = 0.0
-            rect, carry = stamp(target, brush, dabs, pts[0], pts[0], size, ink, pressures[0], carry)
+            a = QPointF(*pts[0])
+            rect, carry = stamp(target, brush, dabs, a, a, size, ink, last, carry, pressure_from=last)
             dirty = dirty.united(rect)
-        for i in range(1, len(pts)):
-            rect, carry = stamp(target, brush, dabs, pts[i - 1], pts[i], size, ink, pressures[i], carry)
-            dirty = dirty.united(rect)
+        n = len(pts)
+        tans = [None] * n   # 点ごとの線の向き。端と大きく折れた角は None（そこで曲線を切る）
+        for k in range(1, n - 1):
+            if pts[k - 1] != pts[k] and pts[k] != pts[k + 1]:
+                tans[k] = assist.curve_tangent(pts[k - 1], pts[k], pts[k + 1])
+        for k in range(1, n):
+            a, b, want = pts[k - 1], pts[k], float(pressures[k])
+            if a == b:   # 同じ所で筆圧だけ変わった
+                q = QPointF(*b)
+                rect, carry = stamp(target, brush, dabs, q, q, size, ink, want, carry, pressure_from=last)
+                dirty, last = dirty.united(rect), want
+                continue
+            mid, ks = assist.curve_points(a, b, tans[k - 1], tans[k])
+            start, prev = last, QPointF(*a)
+            for q, t in zip(mid, ks):
+                cur, now = QPointF(*q), start + (want - start) * t
+                rect, carry = stamp(target, brush, dabs, prev, cur, size, ink, now, carry, pressure_from=last)
+                dirty, prev, last = dirty.united(rect), cur, now
         return dirty, carry
 
     def _begin_art(self):
