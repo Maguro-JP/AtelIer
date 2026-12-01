@@ -1629,10 +1629,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pts = points(img)   # 目の光は今の絵から読んだ座標だけで確かめる（古い目の位置で通さない）
         cl = pt.catchlights(img, pts)
         if cl.get("readable"):
-            flaws += [f"目の光が無い（{x}）" for x in cl.get("eye_max", []) if x < pt.CATCHLIGHT]
+            found = cl.get("found") or [False] * len(cl.get("boxes", []))
+            flaws += [f"目の光が無い（{x}）" for x, f in zip(cl.get("eye_max", []), found) if f and x < pt.CATCHLIGHT]
+            if any(found) and not all(found):
+                # 片目だけ瞳を見つけられない目は、囲みの中の肌（明るさ 230 前後）を目の光と読んで通していた（本物の絵で片目 234）。
+                # 読めない目を「光がある」にしない。両目とも瞳が無い絵（閉じた目・後ろ姿）は、光を置く瞳が無いので崩れにしない
+                unread["目の光"] = f"瞳を見つけられない目があります（{sum(1 for f in found if not f)} つ）"
             # 絵の中の瞳が見つかった目は "eye"、体の点の当たりのままの囲みは "eye_guess"（前髪や眉に掛かっていることがある。
             # 光を置く直しは、当たりの囲みでは縁に触れない瞳らしい塊があるときだけ置く）
-            found = cl.get("found") or [False] * len(cl.get("boxes", []))
             eyes = [(b, "eye" if f else "eye_guess") for b, f in zip(cl.get("boxes", []), found)]
             numbers["eye_max"] = cl.get("eye_max")
             return {"flaws": flaws, "eyes": eyes, "numbers": numbers, "readable": True, "unread": unread}

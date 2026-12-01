@@ -196,7 +196,16 @@ def eye_colors(image, points: dict) -> dict:
         return {"readable": False, "reason": "目の点がありません"}
     a = np.asarray(image.convert("RGB")).astype(float)
     h, w = a.shape[:2]
-    (lx, ly), (rx, ry) = points["left_eye"], points["right_eye"]
+    (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
+    # アニメの顔では体の点の目が眉の高さにずれ、囲みが肌に乗って読めなかった（本物の絵で「目の点が瞳に乗っていません」）。
+    # 絵の中の瞳が両目とも見つかれば、その真ん中で見る（目の光の検品と同じ探し方。atelier/ai/phase_tools.eyes_on）
+    try:
+        from atelier.ai import phase_tools as pt
+        eyes = pt.eyes_on(image, points)
+        if len(eyes) == 2 and all(f for _b, f in eyes):
+            (lx, ly), (rx, ry) = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) for b, _f in eyes]
+    except Exception:   # noqa: BLE001  探せなければ体の点のまま見る（下で乗っていなければ読めないと返す）
+        pass
     r = max(3, int(np.hypot(lx - rx, ly - ry) * 0.22))
     cols, shares = [], []
     for x, y in ((lx, ly), (rx, ry)):

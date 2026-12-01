@@ -65,6 +65,9 @@ EYE_SEEK_UP = 0.6     # 目を探す: 体の点の目から上へ、目の距離
 EYE_SEEK_DOWN = 0.8   # 目を探す: 体の点の目から下へ、目の距離のこの割合まで見る（アニメの顔では体の点が眉の高さにずれ、本物の絵で目の距離の 0.54 倍だけ下に目があった）
 EYE_SEEK_SIDE = 0.45  # 目を探す: 体の点の目から左右へ、目の距離のこの割合まで見る（両目の窓が重ならない幅。私の推測）
 EYE_PUPIL_LEAST = 0.1   # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より小さければ瞳ではない（鼻・口の点。私の推測）
+EYE_PAIR_PAD = 0.8     # 両目を一緒に探す窓: 両目の点の外へ、目の距離のこの倍まで見る（体の点の目の幅は本物の絵で実際の 0.7〜1.4 倍。私の推測）
+EYE_PAIR_TILT = 0.4    # 両目を一緒に探す: 2 つの瞳の縦のずれが横の離れのこの倍を超える組は目ではない（私の推測）
+EYE_PAIR_SIZE = 2.5    # 両目を一緒に探す: 2 つの瞳の面積の比がこれを超える組は目ではない（私の推測）
 EYE_PUPIL_MOST = 0.5    # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より大きければ瞳ではない（髪の束。私の推測）
 SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
@@ -1679,29 +1682,91 @@ def eyes_on(image, points: dict) -> list[tuple[tuple[int, int, int, int], bool]]
     r = max(3, int(abs(lx - rx) * 0.3))
     out = []
     for (px, py), kbox in zip(((lx, ly), (rx, ry)), boxes):
-        x0, x1 = int(max(0, px - EYE_SEEK_SIDE * d)), int(min(w, px + EYE_SEEK_SIDE * d))
-        y0, y1 = int(max(0, py - EYE_SEEK_UP * d)), int(min(h, py + EYE_SEEK_DOWN * d + r))
         found = None
-        if x1 - x0 >= 6 and y1 - y0 >= 6:
-            cands = _eye_blobs(L, (x0, y0, x1, y1), skin * EYE_DARK, 6, max(2, int(round(2 * r * EYE_HAIR))),
-                               max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * d, EYE_PUPIL_MOST * d))
-            # 大きい塊のうち、一番下にある物を目にする（前髪の切れ端は目より上にある）
-            most = max((a for a, _m in cands), default=0)
-            rows = []
-            for area, m in cands:
-                if area * 2 < most:
-                    continue
-                ys, xs = np.nonzero(m)
-                rows.append((int(ys.max()), (xs.min() + xs.max() + 1) / 2.0 + x0, (ys.min() + ys.max() + 1) / 2.0 + y0))
-            for _bottom, cx, cy in sorted(rows, reverse=True):
-                box = (int(round(cx - r)), int(round(cy - r)), int(round(cx + r)), int(round(cy + r)))
-                box = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
-                # 置き直した囲みで、検品と直しが使う瞳の探し方（_pupil）が瞳を見つけることを確かめる
-                if _pupil(L, box, sure=True) is not None:
-                    found = box
-                    break
+        # 体の点の目の幅が実際の目より狭い・広い絵では、この窓と大きさで瞳を見つけられず、目の光の検品が囲みの中の肌
+        # （明るさ 234 前後）を目の光と読んで通し、光を置く直しも空振りした（本物の絵で片目 234・片目 163、6 回直して絵が変わらず）。
+        # 片目でも見つからなければ、下で両目を一緒に広い窓で探し直す（_seek_pair）
+        found = _seek_eye(L, px, py, d, r, skin, w, h)
         out.append((found or kbox, found is not None))
+    if len(out) == 2 and not (out[0][1] and out[1][1]):
+        pair = _seek_pair(L, (lx, ly), (rx, ry), d, skin, w, h)
+        if pair is not None:
+            out = [(b, True) for b in pair]
     return out
+
+
+def _seek_pair(L, left, right, d, skin, w, h):
+    """両目を 1 つの広い窓（両目の点の外へ目の距離の EYE_PAIR_PAD 倍）で一緒に探す。瞳らしい塊の中から、横に並んだ
+    （縦のずれが横の離れの EYE_PAIR_TILT 倍以下）、大きさの近い（EYE_PAIR_SIZE 倍以内）2 つを、目の距離に一番近い離れで選ぶ。
+    返すのは体の点の順（left, right）に合わせた 2 つの囲み。無ければ None"""
+    import numpy as np
+    (lx, ly), (rx, ry) = left, right
+    pad = EYE_PAIR_PAD * d
+    x0, x1 = int(max(0, min(lx, rx) - pad)), int(min(w, max(lx, rx) + pad))
+    y0, y1 = int(max(0, min(ly, ry) - pad)), int(min(h, max(ly, ry) + pad * 1.5))
+    if x1 - x0 < 12 or y1 - y0 < 12:
+        return None
+    blobs = []
+    for size in (d * 0.7, d, d * 1.4):
+        r = max(3, int(size * 0.3))
+        for area, m in _eye_blobs(L, (x0, y0, x1, y1), skin * EYE_DARK, 6, max(2, int(round(2 * r * EYE_HAIR))),
+                                  max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * size, EYE_PUPIL_MOST * size)):
+            ys, xs = np.nonzero(m)
+            blobs.append((area, (xs.min() + xs.max() + 1) / 2.0 + x0, (ys.min() + ys.max() + 1) / 2.0 + y0, r))
+    best = None
+    for i, a in enumerate(blobs):
+        for b in blobs[i + 1:]:
+            dx, dy = abs(a[1] - b[1]), abs(a[2] - b[2])
+            if dx < 2 * max(a[3], b[3]) or dy > dx * EYE_PAIR_TILT:
+                continue
+            if max(a[0], b[0]) > EYE_PAIR_SIZE * min(a[0], b[0]):
+                continue
+            score = abs(dx - d) / d - 0.1 * min(a[0], b[0]) / max(1.0, d * d * 0.05)
+            if best is None or score < best[0]:
+                best = (score, a, b)
+    if best is None:
+        return None
+    _s, a, b = best
+    r = max(3, int(abs(a[1] - b[1]) * 0.3))
+    boxes = []
+    for _area, cx, cy, _r in (a, b):
+        box = (int(round(cx - r)), int(round(cy - r)), int(round(cx + r)), int(round(cy + r)))
+        box = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
+        if _pupil(L, box, sure=True) is None:
+            return None
+        boxes.append(box)
+    # 体の点の順にそろえる（left の点に近い方を先に）
+    if (lx < rx) != (a[1] < b[1]):
+        boxes.reverse()
+    return boxes
+
+
+def _seek_eye(L, px, py, d, r, skin, w, h):
+    """体の点の目（px, py）の周りの窓で瞳を探し、瞳の真ん中に置いた半径 r の囲みを返す。無ければ None。
+    d は窓と瞳の大きさを決める目の距離"""
+    import numpy as np
+    x0, x1 = int(max(0, px - EYE_SEEK_SIDE * d)), int(min(w, px + EYE_SEEK_SIDE * d))
+    y0, y1 = int(max(0, py - EYE_SEEK_UP * d)), int(min(h, py + EYE_SEEK_DOWN * d + r))
+    found = None
+    if x1 - x0 >= 6 and y1 - y0 >= 6:
+        cands = _eye_blobs(L, (x0, y0, x1, y1), skin * EYE_DARK, 6, max(2, int(round(2 * r * EYE_HAIR))),
+                           max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * d, EYE_PUPIL_MOST * d))
+        # 大きい塊のうち、一番下にある物を目にする（前髪の切れ端は目より上にある）
+        most = max((a for a, _m in cands), default=0)
+        rows = []
+        for area, m in cands:
+            if area * 2 < most:
+                continue
+            ys, xs = np.nonzero(m)
+            rows.append((int(ys.max()), (xs.min() + xs.max() + 1) / 2.0 + x0, (ys.min() + ys.max() + 1) / 2.0 + y0))
+        for _bottom, cx, cy in sorted(rows, reverse=True):
+            box = (int(round(cx - r)), int(round(cy - r)), int(round(cx + r)), int(round(cy + r)))
+            box = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
+            # 置き直した囲みで、検品と直しが使う瞳の探し方（_pupil）が瞳を見つけることを確かめる
+            if _pupil(L, box, sure=True) is not None:
+                found = box
+                break
+    return found
 
 
 def eye_boxes_on(image, points: dict) -> list[tuple[int, int, int, int]]:

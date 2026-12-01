@@ -140,3 +140,47 @@ class CatchlightOnEyeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def scaled_points(scale, dy=-EYE_UP):
+    """体の点の目の幅が、本物の目の幅の scale 倍にずれた点（両目の真ん中は同じ）"""
+    mx, my = (LEFT[0] + RIGHT[0]) / 2, (LEFT[1] + RIGHT[1]) / 2
+    return {"left_eye": (mx + (LEFT[0] - mx) * scale, my + (LEFT[1] - my) * scale + dy),
+            "right_eye": (mx + (RIGHT[0] - mx) * scale, my + (RIGHT[1] - my) * scale + dy)}
+
+
+class EyeWidthTest(unittest.TestCase):
+    """体の点の目の幅が本物の目より狭い・広い絵。本物の絵で片目を見失い、見失った目の囲みの中の肌（明るさ 234）を
+    目の光と読んで通し、もう片目は 6 回直しても光が置けずに残った（precise-real 0.1.76）"""
+
+    def test_narrow_and_wide_points_find_both_eyes(self):
+        im = face()
+        for scale in (0.6, 0.75, 1.0, 1.3):
+            for dy in (-EYE_UP, -15, 0):
+                eyes = pt.eyes_on(im, scaled_points(scale, dy))
+                for (box, found), (cx, cy) in zip(eyes, (LEFT, RIGHT)):
+                    self.assertTrue(found, (scale, dy))
+                    self.assertTrue(box[0] <= cx < box[2] and box[1] <= cy < box[3], (scale, dy, box))
+
+    def test_light_is_put_in_both_eyes(self):
+        im = face()
+        pts = scaled_points(0.6)
+        boxes = [b for b, _f in pt.eyes_on(im, pts)]
+        done, hit = pt.add_catchlights(im, boxes, sure=True)
+        self.assertGreater(hit, 0)
+        self.assertTrue(all(v >= pt.CATCHLIGHT for v in pt.catchlights(done, pts)["eye_max"]))
+
+    def test_unfound_eye_is_not_read_as_light(self):
+        """瞳の無い肌だけの所では、目は見つからない。見つからない目を、肌の明るさで「光がある」にしない"""
+        im = Image.new("RGB", (280, 300), (240, 225, 215))
+        cl = pt.catchlights(im, points())
+        self.assertEqual(cl["found"], [False, False])
+
+
+class EyeColorPointsTest(unittest.TestCase):
+    def test_eye_color_reads_the_found_pupils(self):
+        """目の色の検品も、体の点が眉の高さにずれた絵で、見つけた瞳の色を読む（前は肌に乗って読めなかった）"""
+        from atelier.qc import picture_flaws as pf
+        ec = pf.eye_colors(face(), points())
+        self.assertTrue(ec["readable"], ec)
+        self.assertFalse(ec["bad"], ec)
