@@ -116,6 +116,14 @@ class MemoryRetryTest(unittest.TestCase):
 
 
 class AppSurvivesTest(unittest.TestCase):
+    def setUp(self):
+        # 偽の模型で描く試験。描く部品（torch）の有無を見る確かめは別の試験の役目なので、ここでは「使える」にする
+        # （部品の無い機械では描く前に止まり、描き始めないまま 4 件が落ちていた）
+        from atelier.app.main_window import Window
+        ready = mock.patch.object(Window, "check_ai", return_value={"torch": True, "image": True, "words": True, "reason": ""})
+        ready.start()
+        self.addCleanup(ready.stop)
+
     def run_draw(self, painter):
         from atelier.app.main_window import Window
         a = app()
