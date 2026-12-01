@@ -749,13 +749,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": flaws, "severity": _compare_severity(flaws), "kind": kind}
 
     def base_parts(img):
-        """土台の、後の工程では直せない崩れ（手の指・足の指・顔）。返すのは (崩れ, 検品が壊れていて読めなかった訳か None)。
+        """土台の、後の工程では直せない崩れ（手の指・足の指・顔）と、サムネイルで落ちる頼んだ物の崩れ。返すのは (崩れ, 検品が壊れていて読めなかった訳か None)。
         下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には
         伝わらない（本物の回: 線画は両手 5 本、下塗りで右手が 4 本。囲みの直しは 3 回空振りして未完成で終わった）。
         検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す"""
         req = checks.request(img, st["prompt"])
         kind = subject_kind(st["prompt"], req if req.get("readable") else None)
         memo["base_parts"] = (img, st["prompt"], req, None)
+        if THUMB_SHAPE and req.get("readable"):
+            # サムネイルは土台から作り、頼んだ物（人数・描かれていない物・頼んでいない物）も土台の読みで確かめる。土台を手だけで
+            # 選ぶと、手の通った土台がサムネイルの「頼んだ物」で落ち、土台を選び直していた（本物の回: 土台 81 枚のうち 4 回の選び直し、
+            # 合わせて約 190 分）。頼んだ物も土台を選ぶときに見て、手の検品より先に落とす（手の検品の時間も省ける）
+            asked = _people(req) + _missing(req) + _extra(req)
+            if asked:
+                return asked, None
         if kind not in ("person", "face"):
             return [], None   # 物・風景は手・足・顔を見ない（工程の検品と同じ分け方）
         before = len(checks.failures)
@@ -769,7 +776,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
     def sound_base(raw, s):
-        """土台の手・足・顔が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
+        """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
         回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は頼みの訳のまま変えない。
         回り続けないための手当ては 3 つ: 検品が壊れている（部品が無い・例外）ときは描き直さない。種を替えても前と 1 画素も違わない絵が
         描かれたら（種を使わない模型）描き直さない。同じ形の崩れが BASE_SAME_MOST 枚続いたら、種に加えて描く工程の数も増やし、

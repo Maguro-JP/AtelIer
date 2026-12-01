@@ -225,9 +225,11 @@ class ThumbnailFirstTest(unittest.TestCase):
 
         got, said, kept = run(painter, C)
         redo = [m for m in said if "サムネイルを描き直します" in m]
-        self.assertEqual(len(redo), 3, redo)
+        # 土台を選ぶときにも人数を見る。この偽の描き手は土台の描き直しの種で同じ絵を返すので、土台の描き直しはやめて
+        # サムネイルで描き直す（人数で 1 回、腕で 1 回）
+        self.assertEqual(len(redo), 2, redo)
         self.assertTrue(any("人数が違う" in m for m in redo) and any("腕が 3 本" in m for m in redo), redo)
-        self.assertIn("4 枚目", redo[-1])
+        self.assertIn("3 枚目", redo[-1])
         self.assertLess(max(said.index(m) for m in redo), next(k for k, m in enumerate(said) if m.startswith("アタリで確かめる物")))
         self.assertEqual({g["at"] for g in got["redo"]}, {"サムネイル"})
         self.assertTrue(got["complete"], got["left"])
