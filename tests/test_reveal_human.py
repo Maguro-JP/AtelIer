@@ -325,3 +325,40 @@ class PlanEndTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishWithPendingTest(unittest.TestCase):
+    def test_touch_while_interim_plays_ends_at_last_pending(self):
+        """途中の絵を見せている間に出来た絵が待ちに入り、そこで切り上げたら、途中の絵の重ね絵を残さない。
+        前は待ちを捨てるだけで、途中の絵が出来た絵の上に残り、描くのが途中で止まったように見えた"""
+        from PIL import Image
+        from atelier.paint.brush_reveal import Player
+
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+        app()
+        c = Canvas()
+        c.new_canvas(64, 96)
+        pl = Player(c)
+        blank, mid, done = (Image.new("RGB", (64, 96), col) for col in ("white", (90, 90, 160), (200, 60, 60)))
+        pl.show(blank, mid, keep=True)      # 途中の絵（重ね絵として残す）
+        pl.show(mid, done, keep=False)      # 出来た絵（レイヤーに置いてあるので、見せ終えたら重ね絵を外す）
+        self.assertEqual(len(pl._pending), 1)
+        pl.finish()
+        self.assertFalse(c.overlay.isVisible())   # 重ね絵は外れ、置いてある出来た絵が見える
+        self.assertFalse(pl._pending)
+        pl.show(blank, mid, keep=True)
+        pl.show(mid, done, keep=True)       # 待ちの最後も途中の絵なら、その絵を重ね絵として残す
+        pl.finish()
+        self.assertTrue(c.overlay.isVisible())
+
+
+class TopDownTest(unittest.TestCase):
+    """人は線を上から下へ引く。線を下から上へ引く動きにしない"""
+
+    def test_line_starts_at_upper_or_left_end(self):
+        from atelier.paint import brush_reveal as br
+        tall = {(y, 5) for y in range(3, 40)}
+        self.assertEqual(br._walk(tall, (39, 5))[0], (3, 5))      # 筆が下にあっても、縦の線は上の端から
+        wide = {(7, x) for x in range(2, 50)}
+        self.assertEqual(br._walk(wide, (7, 49))[0], (7, 2))      # 横の線は左の端から

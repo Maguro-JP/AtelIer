@@ -355,7 +355,7 @@ class FixWordsForRegions(unittest.TestCase):
 
 class PhantomRegionFixTest(unittest.TestCase):
     """AIモードの直しも、主役の絵に全く重ならない検品の枠は直さない。
-    背景の何も無い所を囲んで描き直すと、直しがそこに手を描いてしまう（精度優先と同じ欠陥）"""
+    背景の何も無い所を囲んで描き直すと、直しがそこに手を描いてしまう（Pro モードと同じ欠陥）"""
 
     def test_region_outside_subject_is_not_redrawn(self):
         from PIL import ImageDraw

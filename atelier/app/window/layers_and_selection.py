@@ -105,10 +105,10 @@ class LayersAndSelectionMixin:
             if panel is not None:
                 panel.refresh()
 
-    INTERIM_KEY = "cleanup/phase_interim_0117"   # 精度優先の途中の絵を聞き終えた印（1 回だけ聞く）
+    INTERIM_KEY = "cleanup/phase_interim_0117"   # Pro モードの途中の絵を聞き終えた印（1 回だけ聞く）
 
     def sweep_phase_interim(self):
-        """0.1.16 までの版は、精度優先で崩れが残って聞いて止まるたびに、その途中の絵をライブラリーに足していた。
+        """0.1.16 までの版は、Pro モードで崩れが残って聞いて止まるたびに、その途中の絵をライブラリーに足していた。
         起動のときに、見分けられる途中の絵（atelier/files/library.py の phase_interim）があれば 1 回だけ聞き、
         「移す」ならごみ箱へ移す（ごみ箱から戻せる）。黙って消さない。見分けられない絵には触らない"""
         if getattr(self, "_io_closed", False) or self.settings.store.value(self.INTERIM_KEY) or getattr(self, "_interim_busy", False):
@@ -126,11 +126,11 @@ class LayersAndSelectionMixin:
             if confirm.ask(self, "phase_interim", "描いている途中の絵",
                            f"描いている途中の絵が {len(found)} 枚、ライブラリーに入っています。ゴミ箱へ移しますか",
                            [("yes", "ゴミ箱へ移す")], cancel="そのままにする",
-                           detail="精度優先で崩れが残って止まったときの絵です。「ファイル」→「ごみ箱…」から戻せます") != "yes":
+                           detail="Pro モードで崩れが残って止まったときの絵です。「ファイル」→「ごみ箱…」から戻せます") != "yes":
                 return
             items = self.library.take(found)
             try:
-                key = self.trash.put(found, items, label="精度優先の途中の絵")
+                key = self.trash.put(found, items, label="Pro モードの途中の絵")
             except OSError as e:
                 self.library.put_back(items)
                 self.notify("ゴミ箱へ移せませんでした", "error", str(e))
@@ -143,7 +143,7 @@ class LayersAndSelectionMixin:
             self.library_panel.drop(found)
             self._trash_changed()
             self.notify(f"途中の絵 {len(found)} 枚をゴミ箱へ移しました", "ok", "押すと戻します", on_click=lambda: self.restore_trash(key))
-        self.run_io(self.library.phase_interim, done, "精度優先の途中の絵を探す")
+        self.run_io(self.library.phase_interim, done, "Pro モードの途中の絵を探す")
 
     def trash_layer_file(self, path: str):
         """AI の結果のレイヤーを消したら、その画像ファイルもごみ箱へ移し、履歴とライブラリーから外す（聞かない。ごみ箱から戻せる）。

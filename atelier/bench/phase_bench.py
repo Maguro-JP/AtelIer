@@ -7,7 +7,7 @@
   python -m atelier.bench.phase_bench 出力の置き場
   環境変数: BENCH_MODEL、BENCH_PROMPT、BENCH_SEED、BENCH_STEPS、BENCH_SIZE（幅x高さ）、BENCH_WAYS（one,phases）
 
-BENCH_WAYS=draws は速い確かめ（Actions の precise-fast）。精度優先の描く工程だけを、検品と直しの繰り返し無しで 1 回ずつ流し、
+BENCH_WAYS=draws は速い確かめ（Actions の precise-fast）。Pro モードの描く工程だけを、検品と直しの繰り返し無しで 1 回ずつ流し、
 工程ごとの絵と数字（線の途切れ、彩度、紙の明るさ）を draws/ と bench.json とログに出す。同じ頼み・同じ種の 1 回描き
 （AI モードの初めの 1 枚と同じ呼び方）も並べる。描く工程が絵を壊していないかを、数時間の precise-real を待たずに見る。
 BENCH_WAYS=pixels は、それに画素を数える検品とその直し（線、ゴミ、色、影など）を足した確かめ。模型を使う検品は崩れ無しで通す。
@@ -46,7 +46,7 @@ def final_check(path: Path, prompt: str) -> dict:
     bad = list(hands.get("bad", [])) + list(body.get("bad", []))
     unread = []
     if req.get("readable"):
-        # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（精度優先と同じ扱い）
+        # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（Pro モードと同じ扱い）
         from atelier.ai import phases as _ph
         try:
             pts = handcheck._keypoints(Image.open(path).convert("RGB"))
@@ -64,10 +64,10 @@ def final_check(path: Path, prompt: str) -> dict:
                 miss.append(m)
         bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
     eye_colors = None
-    try:   # 左右の目の色の違い（精度優先の最終チェックと同じ物差し）
+    try:   # 左右の目の色の違い（Pro モードの最終チェックと同じ物差し）
         from atelier.ai import phase_tools as _pt2
         ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
-        eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。精度優先の最終チェックと同じ）
+        eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。Pro モードの最終チェックと同じ）
     except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
         eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
@@ -182,7 +182,7 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
 
 
 def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
-    """精度優先の囲みの直し（clean=True、強さ FIXES[0]）を、本物の模型で頭・手・足の囲みに掛け、描き直されたかと、
+    """Pro モードの囲みの直し（clean=True、強さ FIXES[0]）を、本物の模型で頭・手・足の囲みに掛け、描き直されたかと、
     囲みの中の色（明るさ・彩度）がどれだけ変わったかを測る。手・足の囲みは手の検品の枠を使う"""
     import numpy as np
     from PIL import Image, ImageDraw
@@ -454,12 +454,12 @@ def run(out: Path):
         result["runs"].append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "said"}, ensure_ascii=False), flush=True)
         (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    # BENCH_REQUIRE_COMPLETE=1 のときは、精度優先が最後の工程まで検品を通らなければ落とす（precise-real.yml の段）
+    # BENCH_REQUIRE_COMPLETE=1 のときは、Pro モードが最後の工程まで検品を通らなければ落とす（precise-real.yml の段）
     if os.environ.get("BENCH_REQUIRE_COMPLETE") == "1":
         rows = [r for r in result["runs"] if r["way"] == "phases"]
         bad = [r.get("summary") for r in rows if not (r.get("summary") or {}).get("passed")]
         if not rows or bad:
-            print("精度優先が最後の工程まで検品を通らなかった: " + json.dumps(bad, ensure_ascii=False), flush=True)
+            print("Pro モードが最後の工程まで検品を通らなかった: " + json.dumps(bad, ensure_ascii=False), flush=True)
             sys.exit(1)
 
 

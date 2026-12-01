@@ -1,4 +1,5 @@
-"""描く補助の計算。図形の角度の固定（Shift）、正多角形の角、定規（平行線・同心円・放射・パース）、描いた線の形の認識。
+"""描く補助の計算。図形の角度の固定（Shift）、正多角形の角、定規（平行線・同心円・放射・パース）、描いた線の形の認識、
+入力の点の間を曲線でつなぐ計算。
 
 画面の部品に頼らない数の計算だけを置き、キャンバス（atelier/paint/canvas.py）から呼ぶ。点は (x, y) の組で受け、組で返す。
 形の認識は、描き終えて止めたときに線を直線・円・楕円・四角・三角に整えるためのもの（作画ソフトの QuickShape と同じ働き）。
@@ -102,6 +103,55 @@ def ruler_guides(kind, pts, w, h):
                 t = 2 * math.pi * i / 24
                 out.append((c[0], c[1], c[0] + big * math.cos(t), c[1] + big * math.sin(t)))
     return out
+
+
+# ---- 入力の点の間を曲線でつなぐ ----
+# 速く引いた線は入力の点が 20〜40 画素おきにしか届かない。点の間を真っすぐつなぐと、曲線が多角形に見えた。
+# 点を通る曲線（前後の点から向きを決める 3 次の補間）でつなぐ。点は必ず通るので、描いた所から線がずれない。
+
+CORNER_DEG = 40.0    # これより大きく折れた点は、わざと付けた角として残す（丸めると四角や折れ線が崩れる）
+CURVE_STEP = 3.0     # 曲線を真っすぐな短い区切りに分ける長さ（画素）
+CURVE_MIN = 4.0      # これより短い区切りは曲げない（ゆっくり描いた線は点が詰まっていて、折れが見えない）
+
+
+def curve_tangent(prev, cur, nxt):
+    """cur での線の向き（長さ 1 あたりの進み）。前後の点までの距離で重みを付ける（間隔が違っても行き過ぎない）。
+    大きく折れた角と、重なった点では None（そこで曲線を切り、角のまま残す）"""
+    ax, ay = cur[0] - prev[0], cur[1] - prev[1]
+    bx, by = nxt[0] - cur[0], nxt[1] - cur[1]
+    da, db = math.hypot(ax, ay), math.hypot(bx, by)
+    if da == 0 or db == 0:
+        return None
+    cos = (ax * bx + ay * by) / (da * db)
+    if cos < math.cos(math.radians(CORNER_DEG)):
+        return None
+    return ((ax / da * db + bx / db * da) / (da + db), (ay / da * db + by / db * da) / (da + db))
+
+
+def curve_points(a, b, ta, tb, step=CURVE_STEP):
+    """a から b までを、a での向き ta と b での向き tb に沿う曲線でつないだ点の列（a は入れず、b で終わる）。
+    向きが片方だけ分かるときは、もう片方を同じ曲がり具合になる向きにする（線の端と角の手前）。
+    どちらも分からないとき、短い区切りのときは真っすぐ（b だけを返す）。返す 2 つ目は、点ごとの a から b への進み（0〜1）"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = math.hypot(dx, dy)
+    if d < CURVE_MIN or (ta is None and tb is None):
+        return [(b[0], b[1])], [1.0]
+    ux, uy = dx / d, dy / d
+    if ta is None:
+        ta = (2 * ux - tb[0], 2 * uy - tb[1])
+    if tb is None:
+        tb = (2 * ux - ta[0], 2 * uy - ta[1])
+    n = max(2, min(64, int(math.ceil(d / step))))
+    pts, ks = [], []
+    for i in range(1, n + 1):
+        s = i / n
+        s2, s3 = s * s, s * s * s
+        h00, h10, h01, h11 = 2 * s3 - 3 * s2 + 1, s3 - 2 * s2 + s, -2 * s3 + 3 * s2, s3 - s2
+        pts.append((h00 * a[0] + h10 * d * ta[0] + h01 * b[0] + h11 * d * tb[0],
+                    h00 * a[1] + h10 * d * ta[1] + h01 * b[1] + h11 * d * tb[1]))
+        ks.append(s)
+    pts[-1] = (b[0], b[1])
+    return pts, ks
 
 
 # ---- 描いた線の形の認識 ----

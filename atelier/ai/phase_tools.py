@@ -139,7 +139,7 @@ def eye_tilt(points: dict) -> float | None:
 
 
 def _erode(m, r):
-    """MinFilter(2r+1) と画素まで同じ。PIL のフィルターは r の 2 乗で遅く、精度優先の線の数え（line_loss、r=24）で
+    """MinFilter(2r+1) と画素まで同じ。PIL のフィルターは r の 2 乗で遅く、Pro モードの線の数え（line_loss、r=24）で
     1 回 4.8 秒かかっていた。横と縦に分けて取る（atelier/ai/morphology.py）"""
     import numpy as np
     from atelier.ai.morphology import min_filter
@@ -288,7 +288,7 @@ def weight_lines(image, r=None):
 def lines_from(image, darkness: float = 1.0, coarse: float = 1.0):
     """色の絵から、線だけを白い紙の上に抜いた絵を返す（周りより暗い細い所が線になる）。
 
-    精度優先の線の工程は、前は「鉛筆のラフ」の言葉で別の絵を白紙から描かせ、その線に
+    Pro モードの線の工程は、前は「鉛筆のラフ」の言葉で別の絵を白紙から描かせ、その線に
     色を描き重ねていた。白い紙の線画からの描き重ねは、紙の白をほとんど動かせず、
     最後まで灰色の紙に破線の絵になった（検証 46089737769。彩度 6.4、紙の明るさ 170）。
     線は土台の色の絵から抜く。線と色が同じ絵から出るので、線の位置と色の位置がずれない。

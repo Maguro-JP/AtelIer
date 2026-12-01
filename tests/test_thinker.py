@@ -158,7 +158,7 @@ class PhasesRecordTest(unittest.TestCase):
         self.assertEqual(rec0["complements"], [])
 
     def test_request_words_unchanged_and_complement_separate(self):
-        """精度優先で直しが入っても、頼みの言葉（request_words）は渡した頼みのままで、補完は別の欄に残る"""
+        """Pro モードで直しが入っても、頼みの言葉（request_words）は渡した頼みのままで、補完は別の欄に残る"""
         import json
         from tempfile import TemporaryDirectory
         from tests import test_phases as tp

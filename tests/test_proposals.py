@@ -167,6 +167,14 @@ class ProposalsTest(unittest.TestCase):
             self.assertTrue(self.w.ai_panel.count_spin.isVisible())
             self.assertTrue(self.w.count_label.isVisible())
 
+    def test_old_precise_name_is_read_as_pro_mode(self):
+        """前の版の呼び名（精度優先）で保存された描き方は、Pro モードとして読む。欄の見出しは「Pro モード」"""
+        from atelier.app.settings import PRECISE
+        self.assertTrue(PRECISE.startswith("Pro モード"))
+        self.assertEqual(self.w.way_pick.itemText(1), "Pro モード")
+        self.w.settings.set("draw_way", "精度優先（工程に分けて描く）")
+        self.assertEqual(self.w.settings.get("draw_way"), PRECISE)
+
     def test_dialog_choices(self):
         from PySide6.QtGui import QImage
         ims = [QImage(64, 96, QImage.Format_RGB32) for _ in range(3)]

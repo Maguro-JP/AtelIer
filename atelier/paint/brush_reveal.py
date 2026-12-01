@@ -10,8 +10,14 @@
 前は、塗りが全部の塊で同時に真ん中から広がり（何百本の筆が同時に動く見え方）、はらいの斜線が塊の中に一斉に出、
 仕上げと消す所が画面の上から 1 行ずつ走る（レーザープリンタのような機械の動き）見え方だった。
 
-見せるのはキャンバスの上の重ね絵（overlay）と筆先の丸だけで、レイヤーの画素には触らない。見せ終えたキャンバスは
-AI の絵と 1 画素も違わない。運びの計算は裏の糸で行い、再生は画面の糸のタイマーで追いかける。
+見せるのはキャンバスの上の重ね絵（overlay）と筆先の丸だけで、レイヤーの画素にも「元に戻す」の履歴にも触らない。
+見せ終えたキャンバスは AI の絵と 1 画素も違わない。運びの計算は裏の糸で行い、再生は画面の糸のタイマーで追いかける。
+
+画面に出す絵は、人が描くときと同じ筆（atelier/paint/brush.py の stamp。Canvas.draw_stroke が通る経路と同じ関数）で
+1 筆ずつ描く。筆が作る濃さの型（点の連なり、縁の柔らかさ、間隔、筆圧での太さと濃さ、入り抜き）を、描き上がった絵を
+のぞかせる窓として使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
+段々の型）で出すと、縁が 3〜4 画素の階段になり、カクカクして見えた。筆が通り終えた所に残った差は、その筆を
+上げたときに埋める（Plan の時刻の表）。
 """
 from __future__ import annotations
 
@@ -389,8 +395,12 @@ class Plan:
                 yy, xx = np.nonzero(lab[ys, xs] == i + 1)
                 comps.append((yy + ys.start, xx + xs.start))
         # 線の長さ（画素の数）で、形を取る線（輪郭・主役の外形）と細部の線（目・指・模様・髪の毛筋）に分ける
-        majors = [i for i, c_ in enumerate(comps) if len(c_[0]) >= major_px]
-        minors = [i for i, c_ in enumerate(comps) if 0 < len(c_[0]) < major_px]
+        # 画素の数が多くても、差し渡しの短い濃い塊（塗った瞳など）は形を取る線ではない。細部に回す。
+        # 前は塗った瞳が外形の線として最初に出た
+        def long_enough(c_):
+            return len(c_[0]) >= major_px and max(np.ptp(c_[0]), np.ptp(c_[1])) >= major_px / 2
+        majors = [i for i, c_ in enumerate(comps) if long_enough(c_)]
+        minors = [i for i, c_ in enumerate(comps) if len(c_[0]) and not long_enough(c_)]
 
         def trace(ids):
             """線をつながった 1 本のストロークとしてなぞる。順は、長い線から始め、あとは今の位置から近い線"""
@@ -472,14 +482,12 @@ class Plan:
         by_color = {}
         for v, ys, xs in big:
             by_color.setdefault(v, []).append((ys, xs))
-        self.faces = []   # 塗った順の (色の番号, 画素の数)。順を確かめるために残す
         for v in sorted(by_color, key=lambda c_: -sum(weight(*g) for g in by_color[c_])):
             for ys, xs in sorted(by_color[v], key=lambda g: -weight(*g)):
                 r_ = min(br_max, max(sr, np.sqrt(len(ys)) / 4))
                 for idx, pos, L, tps in _sweep(ys, xs, r_, cur):
                     segs.append(("fill", ys[idx], xs[idx], pos, L, tps, r_))
                     cur[0], cur[1] = tps[-1][1], tps[-1][2]
-                self.faces.append((v, len(ys)))
         stages.append(("fill", t0, len(segs)))
         # 4. 細部の線（目・指・模様・髪の毛筋）は、面のあと
         t0 = len(segs)
@@ -577,12 +585,14 @@ class Plan:
             spans.append((clock, clock + d_ * fd_))
             clock += d_ * fd_
         t = np.full((h, w), np.inf, np.float32)
+        lift = np.full((h, w), np.inf, np.float32)   # その画素を描く筆を上げる時刻（再生で、筆の跡に残った差を埋める時刻）
         tips = []
         meta = []   # 筆先の点ごとの (半径, 種類)
         self.strokes = []
         for (kind, ys, xs, pos, L, tps, r), (c0, c1) in zip(segs, spans):
             a0, a1 = c0 / natural, c1 / natural
             t[ys, xs] = (a0 + (a1 - a0) * _ease(np.clip(pos / L, 0.0, 1.0))).astype(np.float32)
+            lift[ys, xs] = a1
             # 長い直線で筆先の点が疎でも、入り抜きの緩急と画素が出る時刻をそろえる。
             path = np.asarray(tps, np.float64)
             sample = np.union1d(path[:, 0], np.linspace(0, path[-1, 0], 17))
@@ -598,6 +608,7 @@ class Plan:
         self._ttimes = [tp[0] for tp in self.tips]
         self._stroke_starts = [start for start, _, _ in self.strokes]
         self.t = t
+        self.lift = lift
         self.stage = {}
         for name, s0, s1 in stages:
             if s1 > s0:
@@ -610,6 +621,58 @@ class Plan:
 
     def empty(self) -> bool:
         return not self.diff_all.any()
+
+    def prepare_play(self):
+        """再生（Player）が使う物を作る。重いので裏の糸で 1 度だけ呼ぶ。
+        A32・B32 は次の絵と前の絵（画面の絵と同じ並びの 4 バイト）。order は筆で描く画素を出る時刻の順に並べた番号で、
+        筆を上げたときに、その筆までの画素をまとめて埋めるのに使う（毎コマ絵全体を調べない）"""
+        if getattr(self, "order", None) is not None:
+            return
+        h, w = self.A_full.shape[:2]
+
+        def bgrx(a):
+            out = np.empty((h, w, 4), np.uint8)
+            out[..., 0], out[..., 1], out[..., 2], out[..., 3] = a[..., 2], a[..., 1], a[..., 0], 255
+            return out
+        self.A32, self.B32 = bgrx(self.A_full), bgrx(self.B_full)
+        tf = self._lift_full().ravel()
+        idx = np.nonzero(np.isfinite(tf))[0]
+        o = np.argsort(tf[idx], kind="stable")
+        self.order = idx[o]
+        self.order_times = tf[idx][o]
+
+    def _lift_full(self):
+        """筆を上げる時刻の表を、絵の大きさへ引き伸ばす。筆ごとの境が升の段々（3〜4 画素の階段）にならないよう、
+        なめらかに引き伸ばした値に一番近い、まわりの升の時刻を取る（2 つの筆の境が斜めのなめらかな線になる）。
+        差のある升の中の画素は、必ずその升か隣の升の筆で埋める（見せ終わりまで残さない）"""
+        own = self.lift[self._ry][:, self._rx]
+        hh, ww = self.lift.shape
+        H, W = own.shape
+        if (H, W) == (hh, ww):
+            return own
+        far = 4.0   # 変わらない升の印（時刻は 0〜1 なので、どの筆よりも後）
+        src = np.where(np.isfinite(self.lift), self.lift, far).astype(np.float32)
+        soft = np.asarray(Image.fromarray(src, "F").resize((W, H), Image.BILINEAR), np.float32)
+        fy = (np.arange(H) + 0.5) * hh / H - 0.5
+        fx = (np.arange(W) + 0.5) * ww / W - 0.5
+        y0 = np.clip(np.floor(fy).astype(np.int64), 0, hh - 1); y1 = np.clip(y0 + 1, 0, hh - 1)
+        x0 = np.clip(np.floor(fx).astype(np.int64), 0, ww - 1); x1 = np.clip(x0 + 1, 0, ww - 1)
+        best = src[y0][:, x0]
+        err = np.abs(best - soft)
+        for ya, xa in ((y0, x1), (y1, x0), (y1, x1)):
+            cand = src[ya][:, xa]
+            e = np.abs(cand - soft)
+            better = e < err
+            best = np.where(better, cand, best)
+            err = np.where(better, e, err)
+        best = np.where((best >= far) & np.isfinite(own), own, best)
+        return np.where(best >= far, np.inf, best).astype(np.float32)
+
+    def stroke_at(self, t: float) -> int:
+        """時刻 t に筆が紙に触れているストロークの番号（触れていなければ -1）"""
+        from bisect import bisect_right
+        i = bisect_right(self._stroke_starts, t) - 1
+        return i if i >= 0 and t <= self.strokes[i][1] else -1
 
     def frame(self, t: float) -> Image.Image:
         """時刻 t（0〜1）の途中の絵。t>=1 は次の絵そのもの"""
@@ -662,6 +725,14 @@ class Plan:
         return self._meta[self._at(t)][1]
 
 
+def _upper_end(a, b):
+    """2 つの端（y, x）のうち、筆を入れる側。縦に伸びる線は上の端、横に寝た線（縦の差が横の差の半分より小さい）は左の端"""
+    dy, dx = abs(a[0] - b[0]), abs(a[1] - b[1])
+    if dy * 2 < dx:
+        return a if (a[1], a[0]) <= (b[1], b[0]) else b
+    return a if (a[0], a[1]) <= (b[0], b[1]) else b
+
+
 def _walk(cells: set, seed):
     """線の升を、ペンが線に沿って前へ進む順にたどる。始まりは seed に近い線の端。
     升ごとに、隣の升のうち始まりから一番近い（まだ進んでいない）物へ進むので、線の幅の中を
@@ -687,7 +758,9 @@ def _walk(cells: set, seed):
     far = max(d0, key=d0.get)
     df = bfs(far)
     end2 = max(df, key=df.get)
-    start = end2 if d0.get(end2, 0) <= d0.get(far, 0) else far
+    # 線の 2 つの端のうち、上の端から始める（横に寝た線は左の端から）。人は線を上から下へ、左から右へ引く。
+    # 前は今の筆の位置に近い端から始めたので、下から上へ引く線が多く、人の描き方に見えなかった
+    start = _upper_end(far, end2)
     dist = bfs(start)
     for c in cells:   # つながっていない升（無いはず）は後に回す
         dist.setdefault(c, 10 ** 9)
@@ -729,8 +802,11 @@ class Player:
 
     SECONDS = SECONDS   # 線の無い移りの長さ（秒）。線のある移りは Plan.seconds（線の量で決まる）を使う
     MID_SECONDS = 1.0   # 前は途中の絵の移りをこの秒に縮めていた。今は縮めない（呼ぶ側の互換のために残す）
-    TICK_MS = 33
+    TICK_MS = 16         # 再生の間隔。33 では速い筆の先が 1 コマで絵の長い辺の 3 割を跳び、カクカクして見えた
     CATCH_UP_MAX = 8.0   # 待ちがたまったときに筆を速める倍率の上限
+    MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
+    SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
+    BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆
 
     def __init__(self, canvas):
         from PySide6.QtCore import QObject, QTimer
@@ -747,7 +823,8 @@ class Player:
         self.seconds = self.SECONDS   # 今の移りの長さ（秒）。運びが決まったら Plan.seconds にする
         self._pending: deque = deque()   # 見せている途中に届いた次の絵（描き切ってから、届いた順に続けて見せる）
         self.rate = 1.0        # 今の筆の速さの倍率（待ちがたまると上がり、追い付くと 1 に戻る）
-        self.shown_log: deque = deque(maxlen=32)   # 見せ始めた絵の順（順に見せたことを確かめるために残す）
+        self._last = None      # 前のコマの実の時刻（time.monotonic）
+        self._art = None       # 今の移りの画面の絵と筆の跡（_begin_art で作る）
         self.placing = False   # AI の結果を置いている間は True。置いたことでレイヤーが変わっても、今の筆を飛ばさない
         self.token = 0
         self.tip_item = None
@@ -797,7 +874,6 @@ class Player:
         self.final = after
         self.keep = keep
         self.shown = None
-        self.shown_log.append(after)
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
 
@@ -808,13 +884,15 @@ class Player:
                 plan = None
             # 前の移りの計算が遅れて後から届くと、入れ物（1 つだけ持つ）が新しい物を押し出して、
             # 新しい移りが始まらなかった。今の移りの物だけを入れる
-            if tok == self.token:
-                self.queue.append((tok, plan))
             if plan is not None:
                 try:
                     plan.fill()
+                    if not plan.empty():
+                        plan.prepare_play()
                 except Exception:
-                    plan.ready = True
+                    plan = None
+            if tok == self.token:
+                self.queue.append((tok, plan))
         threading.Thread(target=work, daemon=True).start()
         self.t = -1.0
         self.timer.start()
@@ -830,6 +908,7 @@ class Player:
                 self._advance()
                 return
             self.plan, self.t = plan, 0.0
+            self._last, self._art = None, None
             self._dur_done = False
             self.seconds = getattr(plan, "seconds", self.SECONDS)
         if self.plan is not None and self.plan.ready and not self._dur_done:
@@ -839,14 +918,179 @@ class Player:
         # 待ちが 2 枚以上たまったら速めて追い付く。倍率は少しずつ変える（急に速くならないように）
         want = 1.0 if len(self._pending) < 2 else min(self.CATCH_UP_MAX, float(len(self._pending)))
         self.rate += (want - self.rate) * 0.15
-        self.t = min(1.0, self.t + self.TICK_MS / 1000.0 / self.seconds * self.rate)
+        # 実際に経った時間で進める。決まった刻み（33 ミリ秒）ずつ進めると、コマが遅れた分だけ筆が遅くなり、
+        # 裏で模型が描いている間は見せる長さが 1.5〜2 倍に延びた
+        import time
+        now = time.monotonic()
+        dt = self.TICK_MS / 1000.0 if self._last is None else min(self.MAX_LAG, max(0.0, now - self._last))
+        self._last = now
+        t0 = self.t
+        self.t = min(1.0, self.t + dt / self.seconds * self.rate)
         if self.t >= 1.0:
             self._advance()
             return
         if not self._on_screen():
             return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
-        self._overlay(self.plan.frame(self.t))
-        self._tip(self.plan.tip(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+        self._overlay(self._paint(t0, self.t))
+        self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+
+    # ---- 本物の筆で描く ----
+    def _brush(self, kind: str):
+        from atelier.paint.brush import PRESETS
+        name = self.BRUSH.get(kind, "筆")
+        got = getattr(self.canvas, "brushes", {}).get(name)
+        return got or next(b_ for b_ in PRESETS if b_.name == name)
+
+    def _dabs(self):
+        from atelier.paint.brush import Dabs
+        dabs = getattr(self.canvas, "dabs", None)
+        if dabs is None:
+            dabs = self._own_dabs = getattr(self, "_own_dabs", None) or Dabs()
+        return dabs
+
+    def tip_at(self, t: float):
+        """時刻 t の筆の先（x, y, 半径）。Plan の道筋は計算の升の真ん中を結んでいて、升ごとに数画素ずつ左右に揺れる。
+        前後 10 ミリ秒の位置とならして、線の上をなめらかに進める（同じストロークの中だけでならす。端は動かさない）"""
+        p = self.plan
+        here = p.tip(t)
+        i = p.stroke_at(t)
+        if here is None or i < 0:
+            return here
+        a0, a1, _k = p.strokes[i]
+        d = min(0.010 / max(self.seconds, 1e-6), t - a0, a1 - t)
+        if d <= 0:
+            return here
+        pts = [p.tip(t + d * f) for f in (-1.0, -0.5, 0.5, 1.0)]
+        pts = [q for q in pts if q is not None] + [here]
+        return (sum(q[0] for q in pts) / len(pts), sum(q[1] for q in pts) / len(pts), here[2])
+
+    @staticmethod
+    def pressure(u: float) -> float:
+        """ストロークの中の進み（0〜1）での筆圧。入りと抜きは弱く、真ん中は強い（入り抜き）。
+        点の作り置きが増えすぎないよう、0.05 刻みにする"""
+        import math
+        p = 0.3 + 0.7 * math.sin(math.pi * min(1.0, max(0.0, u))) ** 0.6
+        return round(p * 20) / 20
+
+    def stamp_path(self, target, kind: str, points, pressures, size: float, carry: float = 0.0, first: bool = True):
+        """点の列を、本物の筆で target（QImage）に描く。Canvas.draw_stroke と同じ手順を通す:
+        初めの点に 1 つ置き、点の間は同じ曲線（drawing_assist.curve_tangent・curve_points）でつなぎ、筆圧は前の区切りの
+        終わりから次の値へなめらかに変えて、同じ関数（brush.stamp）で間隔をそろえて並べる。描いた四角と持ち越す距離を返す。
+        人の筆の補間や筆圧の直しが、見せ方にもそのまま効くようにするため、ここで別の描き方を持たない"""
+        from PySide6.QtCore import QPointF, QRectF
+        from PySide6.QtGui import QColor
+        from atelier.paint import drawing_assist as assist
+        from atelier.paint.brush import stamp
+        brush, dabs, ink = self._brush(kind), self._dabs(), QColor(0, 0, 0)
+        pts = [(float(x), float(y)) for x, y in points]
+        dirty = QRectF()
+        if not pts:
+            return dirty, carry
+        last = float(pressures[0])   # 1 つ前に置いた筆圧（Canvas の _stroke_pressure と同じ役目）
+        if first:
+            carry = 0.0
+            a = QPointF(*pts[0])
+            rect, carry = stamp(target, brush, dabs, a, a, size, ink, last, carry, pressure_from=last)
+            dirty = dirty.united(rect)
+        n = len(pts)
+        tans = [None] * n   # 点ごとの線の向き。端と大きく折れた角は None（そこで曲線を切る）
+        for k in range(1, n - 1):
+            if pts[k - 1] != pts[k] and pts[k] != pts[k + 1]:
+                tans[k] = assist.curve_tangent(pts[k - 1], pts[k], pts[k + 1])
+        for k in range(1, n):
+            a, b, want = pts[k - 1], pts[k], float(pressures[k])
+            if a == b:   # 同じ所で筆圧だけ変わった
+                q = QPointF(*b)
+                rect, carry = stamp(target, brush, dabs, q, q, size, ink, want, carry, pressure_from=last)
+                dirty, last = dirty.united(rect), want
+                continue
+            mid, ks = assist.curve_points(a, b, tans[k - 1], tans[k])
+            start, prev = last, QPointF(*a)
+            for q, t in zip(mid, ks):
+                cur, now = QPointF(*q), start + (want - start) * t
+                rect, carry = stamp(target, brush, dabs, prev, cur, size, ink, now, carry, pressure_from=last)
+                dirty, prev, last = dirty.united(rect), cur, now
+        return dirty, carry
+
+    def _begin_art(self):
+        """今の移りの画面の絵（前の絵から始める）と、筆の跡を溜める絵（透明から始める）を用意する"""
+        from PySide6.QtGui import QImage
+        p = self.plan
+        p.prepare_play()   # ふつうは裏の糸で済んでいる。済んでいれば何もしない
+        h, w = p.A32.shape[:2]
+        shown = p.B32.copy()
+        cover = np.zeros((h, w, 4), np.uint8)
+        fmt = QImage.Format_ARGB32_Premultiplied
+
+        def wrap(a):
+            return QImage(a.data, w, h, w * 4, fmt)
+        self._art = {"shown": shown, "cover": cover, "q_shown": wrap(shown), "q_cover": wrap(cover),
+                     "q_a": wrap(p.A32), "q_b": wrap(p.B32), "settled": 0, "stroke": -1, "carry": 0.0}
+
+    def _paint(self, t0: float, t1: float):
+        """時刻 t0 から t1 までの筆の動きを、本物の筆で描き足した画面の絵（QImage）を返す。
+        作り直すのは筆が通った四角の中だけ。絵全体を毎コマ作って変換すると、1200×1600 で 1 コマ 26 ミリ秒かかった"""
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPainter
+        p, art = self.plan, self._art
+        if art is None:
+            self._begin_art()
+            art = self._art
+        h, w = p.A32.shape[:2]
+        # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
+        n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
+        ts = set(np.linspace(t0, t1, n + 1).tolist())
+        for a0, a1, _k in p.strokes[max(0, p.stroke_at(t0)):]:
+            if a0 > t1:
+                break
+            ts.update(x for x in (a0, a1) if t0 < x < t1)
+        ts = sorted(ts)
+        dirty = None
+        for ta, tb in zip(ts, ts[1:]):
+            i = p.stroke_at((ta + tb) / 2)
+            if i < 0:
+                continue
+            a0, a1, kind = p.strokes[i]
+            pa, pb = self.tip_at(max(a0, ta)), self.tip_at(min(a1, tb))
+            if pa is None or pb is None:
+                continue
+            size = max(2.0, 2.0 * pb[2] * (1.15 if kind != "line" else 1.0))
+            first = art["stroke"] != i
+            art["stroke"] = i
+            span = max(a1 - a0, 1e-9)
+            pr = [self.pressure((max(a0, ta) - a0) / span), self.pressure((min(a1, tb) - a0) / span)]
+            rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
+            dirty = rect if dirty is None else dirty.united(rect)
+        # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
+        if dirty is not None:
+            r = dirty.toAlignedRect().intersected(QRect(0, 0, w, h))
+            if not r.isEmpty():
+                piece = art["q_a"].copy(r)
+                q = QPainter(piece)
+                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                q.drawImage(0, 0, art["q_cover"], r.x(), r.y(), r.width(), r.height())
+                q.end()
+                q = QPainter(art["q_shown"])
+                q.setCompositionMode(QPainter.CompositionMode_Source)
+                q.drawImage(r.topLeft(), art["q_b"], r)
+                q.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                q.drawImage(r.topLeft(), piece)
+                q.end()
+        # 3. 上げ終えた筆の画素を埋める（筆の縁の薄い所や、筆の丸から少し外れた画素を残さない）
+        done = p.stroke_at(t1)
+        from bisect import bisect_right
+        last = bisect_right(p._stroke_starts, t1) - 1
+        if done >= 0:
+            last -= 1   # 今描いている筆は、まだ埋めない
+        if last >= 0:
+            # 時刻の表は 32 ビットの小数なので、丸めの分（1e-6）だけ先まで取る（筆と筆の間は 1e-3 より長い）
+            k = int(np.searchsorted(p.order_times, p.strokes[last][1] + 1e-6, side="right"))
+            if k > art["settled"]:
+                idx = p.order[art["settled"]:k]
+                art["shown"].reshape(-1, 4).view(np.uint32).ravel()[idx] = p.A32.reshape(-1, 4).view(np.uint32).ravel()[idx]
+                art["cover"].reshape(-1, 4).view(np.uint32).ravel()[idx] = 0xFFFFFFFF
+                art["settled"] = k
+        return art["q_shown"]
 
     def _on_screen(self) -> bool:
         """キャンバスが画面に見えているか。見えないときに毎コマ絵全体を作って Qt の絵に替えると、
@@ -875,12 +1119,18 @@ class Player:
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
-        self._pending.clear()   # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きも見せない
+        # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きの筆も見せない。ただし行き着く形は、待っていた最後の絵の形にする。
+        # 途中の絵（keep）を見せている間に、出来た絵（置いてあって keep でない）が待ちに入っていると、待ちを捨てるだけでは
+        # 途中の絵の重ね絵が出来た絵の上に残り、描くのが途中で止まったように見えた
+        if self._pending:
+            self.final, self.keep = self._pending[-1]
+        self._pending.clear()
         if not self.timer.isActive() and self.final is None:
             return
         self.timer.stop()
         self.token += 1
         self.plan = None
+        self._art = None
         self._tip(None)
         if self.final is not None and self.keep:
             self._overlay(self.final)
@@ -890,9 +1140,10 @@ class Player:
             self.shown = None
         self.final = None
 
-    def _overlay(self, im: Image.Image):
+    def _overlay(self, im):
+        """重ね絵を置く。im は PIL の絵か、もう画面の形になっている QImage"""
         from atelier.app.window.image_convert import qimage_from_pil
-        self.canvas.show_overlay(qimage_from_pil(im))
+        self.canvas.show_overlay(qimage_from_pil(im) if isinstance(im, Image.Image) else im)
 
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""

@@ -38,7 +38,7 @@ DIALOGS = {"ウィンドウ / リボンの並びを変える…", "ウィンド�
 
 
 class GatePhasePainter(TP.Painter):
-    """精度優先の偽の模型。初めの 1 回だけ門で待つ（そのあとの工程は続けて描く）"""
+    """Pro モードの偽の模型。初めの 1 回だけ門で待つ（そのあとの工程は続けて描く）"""
 
     def __init__(self):
         super().__init__()
@@ -192,7 +192,7 @@ class EveryEntranceTest(LW.Base):
 
 
 class PreciseTest(LW.Base):
-    """精度優先。工程の絵が次々に置かれている間に配置を替えても、全部の工程が終わる"""
+    """Pro モード。工程の絵が次々に置かれている間に配置を替えても、全部の工程が終わる"""
     painter_class = GatePhasePainter
 
     def test_precise_mode(self):

@@ -104,7 +104,7 @@ class BrokenHandOnTheFaceTest(unittest.TestCase):
 
 class BodyModelsRepairTest(unittest.TestCase):
     """体の検品が使う人の枠と部位分けの模型は、起動のときに足りなければ入れ直す（無いと体の検品がいつも読めず、
-    精度優先が「検品できませんでした」で落ちた。run 46198115578）"""
+    Pro モードが「検品できませんでした」で落ちた。run 46198115578）"""
 
     def test_missing_body_models_are_repaired_at_startup(self):
         from atelier.qc import parts

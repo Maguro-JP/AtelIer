@@ -262,7 +262,7 @@ class AddedChecksTest(unittest.TestCase):
 
 
 class KeepPersonTest(unittest.TestCase):
-    """人物の検品と精度優先の今までの流れを変えない。人物の頼みでは題材の検品は何も足さない"""
+    """人物の検品とPro モードの今までの流れを変えない。人物の頼みでは題材の検品は何も足さない"""
 
     def test_person_adds_nothing(self):
         for p in ("1girl, solo, standing, full body, waving, red scarf", "1boy, solo, sitting, city street, windows",
