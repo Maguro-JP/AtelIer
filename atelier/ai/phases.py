@@ -15,6 +15,8 @@
   工程の仕事は、その 80 点を 100 点へ磨き上げること。土台は検品一式（頼んだ物・手足顔・体・ゴミ）で測って崩れの重さを基準として持ち、
   最後の絵の重さが土台より小さくなければ完成にしない。土台の絵は画面に出さず、工程の絵として保存もしない
   （見せるのは、白い紙から段階の絵が筆で描き上がる今の流れだけ。土台をいきなり完成品として見せることはしない）
+- 土台の手・足・顔が崩れていたら、ラフを抜く前に、種を替えて土台を描き直す（sound_base。言葉は変えない。回数の上限は置かない）。
+  色は線画ではなく土台に描き重ねて作るので、土台の指の崩れは線の工程では直せず、色の絵に必ず戻ってくる
 - 色の工程は、線の段階の絵を土台として確かめてから始める。下塗りの直前に線画のゴミを測り、残っていれば塊そのものだけを消してから色を塗る
   （汚れた土台の上に下塗りを始めると、汚れが色に焼き付く）
 - 直しは鉛筆と消しゴムと同じ。今の絵をそのまま土台に、崩れの場所（検品の枠、部位分け、人物の形）だけを囲み、その中だけを描き直す
@@ -90,6 +92,9 @@ def request_medium(prompt):
 BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描き重ねの強さ（線を残して色を付ける。私の推測）
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
+BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
+BASE_SAME_MOST = 3    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
+BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
 PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。窓はこの印のある絵を途中の絵ではなく工程の絵として置く
 BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用の渡し口で窓へ渡す（preview には流さない）。この印は、万一 preview に土台が混ざっても窓が出さないための受け止め用に残す
 
@@ -685,14 +690,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         full=False は候補のふるい用: 一番重い体の検品（部位分け・人数の模型）だけを省き、アタリの物差し
         （頼んだ物・手足顔・ゴミ）で測る。体の検品には、頼んだ物の検品が読んだタグを使い回す
         （同じ絵のタグを 2 度読まない）"""
-        req = checks.request(img, st["prompt"])
+        seen = memo.get("base_parts")   # 土台を描いたときの確かめ（base_parts）が同じ絵で読んだ結果。同じ絵を 2 度読まない
+        seen = seen if seen is not None and seen[0] is img and seen[1] == st["prompt"] else None
+        req = seen[2] if seen is not None else checks.request(img, st["prompt"])
         if not req.get("readable"):
             return None
         flaws = _people(req) + _missing(req) + _extra(req)
         kind = subject_kind(st["prompt"], req)
         st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
         if kind == "person":
-            res = hands_of(img, req.get("read"))
+            res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
             if res.get("readable"):
                 flaws += list(res.get("bad", []))
             if full:
@@ -700,13 +707,87 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if bd.get("readable"):
                     flaws += list(bd.get("bad", []))
         elif kind == "face":
-            res = hands_of(img, req.get("read"))
+            res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
             if res.get("readable"):
                 flaws += _face_bad(res)
         d = pt.dust(img)
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
         return {"flaws": flaws, "severity": _compare_severity(flaws), "kind": kind}
+
+    def base_parts(img):
+        """土台の、後の工程では直せない崩れ（手の指・足の指・顔）。返すのは (崩れ, 検品が壊れていて読めなかった訳か None)。
+        下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には
+        伝わらない（本物の回: 線画は両手 5 本、下塗りで右手が 4 本。囲みの直しは 3 回空振りして未完成で終わった）。
+        検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す"""
+        req = checks.request(img, st["prompt"])
+        kind = subject_kind(st["prompt"], req if req.get("readable") else None)
+        memo["base_parts"] = (img, st["prompt"], req, None)
+        if kind not in ("person", "face"):
+            return [], None   # 物・風景は手・足・顔を見ない（工程の検品と同じ分け方）
+        before = len(checks.failures)
+        res = hands_of(img, req.get("read") if req.get("readable") else None)
+        memo["base_parts"] = (img, st["prompt"], req, res)
+        if not res.get("readable"):
+            broken = checks.failures[before:]
+            if broken:
+                return [], "、".join(r for _n, r in broken)
+            return [items.UNREADABLE + "（手・足・顔）"], None
+        return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
+
+    def sound_base(raw, s):
+        """土台の手・足・顔が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
+        回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は頼みの訳のまま変えない。
+        回り続けないための手当ては 3 つ: 検品が壊れている（部品が無い・例外）ときは描き直さない。種を替えても前と 1 画素も違わない絵が
+        描かれたら（種を使わない模型）描き直さない。同じ形の崩れが BASE_SAME_MOST 枚続いたら、種に加えて描く工程の数も増やし、
+        何を替えたかを知らせる"""
+        import hashlib
+        words, n, same, level, last = [], 1, 0, 0, None
+        seen = {hashlib.sha1(raw.tobytes()).hexdigest()}
+        s_now, s_raw, steps0 = s, s, getattr(painter, "steps", None)   # s_raw は、いま持っている土台（raw）を描いた種
+        try:
+            while True:
+                stop()
+                flaws, broken = base_parts(raw)
+                if broken:
+                    say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
+                    break
+                if not flaws:
+                    if n > 1:
+                        say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
+                    break
+                shape = tuple(sorted(_shape(flaws)))
+                same = same + 1 if shape == last else 1
+                last = shape
+                change = "種"
+                if same >= BASE_SAME_MOST:
+                    same = 0
+                    if isinstance(steps0, int):
+                        level += 1
+                        more = max(steps0 + level, int(round(steps0 * (1 + BASE_STEPS_MORE * level))))
+                        say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いたので、種に加えて、描く工程の数を {painter.steps}→{more} に増やします")
+                        painter.steps = more
+                        change = "種と描く工程の数"
+                    else:
+                        say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
+                n += 1
+                s_now = s + BASE_RESEED * (n - 1)
+                say(f"土台を描き直しています（{n} 枚目、理由: {'、'.join(flaws[:3])}。替える物: {change}。種 {s_now}）")
+                tell(st["prompt"])
+                words.append(st["prompt"])
+                stop()   # 確かめている間に止められていたら、次の 1 枚を描き始めない
+                again = painter.paint(st["prompt"], s_now, on_step=on_step, size=(w, h))
+                key = hashlib.sha1(again.tobytes()).hexdigest()
+                if key in seen:
+                    # 測った絵（raw）のまま進む。同じ絵なので、読んだ検品の結果もそのまま使える
+                    say("種を替えても前と同じ絵が描かれたので、土台の描き直しをやめ、この土台で進みます（崩れは後の工程で囲んで直します）")
+                    break
+                seen.add(key)
+                raw, s_raw = again, s_now
+        finally:
+            if isinstance(steps0, int):
+                painter.steps = steps0
+        return raw, s_raw, words
 
     def paint_base():
         """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のサムネイル）。工程はこの絵を 100 点へ磨き上げる。
@@ -788,11 +869,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tell(st["prompt"])
         words.append(st["prompt"])
         raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
+
+        def thumb_of(base_img):
+            """土台から抜いたラフと、その構図の測り（崩れは確かめる工程が項目ごとに出す）"""
+            rough = pt.rough_from(base_img)
+            req_ = checks.request(rough, st["prompt"])
+            wt_ = pt.thumb_weight(rough)
+            return rough, req_, wt_
+
+        img, req, wt = thumb_of(raw)
+        if not only_draw:
+            # 土台の手・足・顔が崩れていたら、土台を描き直し、ラフも描き直した土台から抜き直す。ラフ・アタリ・線・色は全部この土台から
+            # 出るので、替えるならここ（アタリより後で土台だけ替えると、線と色の構図がずれる）。種も替えた種に合わせる
+            first = raw
+            raw, s, more = sound_base(raw, s)
+            words += more
+            if raw is not first:
+                img, req, wt = thumb_of(raw)
         st["base_raw"], st["base"] = raw, None   # 土台の検品はアタリの頭で行う（paint_base）
-        img = pt.rough_from(raw)
         memo["thumbs"][(st["prompt"], s)] = img   # アタリはこの絵に描き重ねる（描き直さない）
-        req = checks.request(img, st["prompt"])   # 構図を測る。崩れは確かめる工程が項目ごとに出す
-        wt = pt.thumb_weight(img)
         flaws = _people(req) + _missing(req, lineart=True) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
         rows = [{"seed": s, **wt, "flaws": len(flaws), "score": [len(flaws), wt["weight_x"]]}]
         st["thumb"], st["seed_pick"] = img, s
@@ -1094,7 +1189,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         subject = (seg > 0) if seg is not None and (seg > 0).sum() >= 50 else None
         out, hit = pt.shade_second(img, lit, keep_m, subject)
         out = admit(img, out, "影")
-        return {"image": out, "numbers": {"pixels": hit if out is not img else 0}}
+        if out is img:
+            hit = 0
+        idle = None
+        if not hit:
+            # 影を置けなかった訳。影は光の向きと主役の形の両方が読めたときだけ置く（読めない形に置くと背景に影の段が付いた）
+            idle = ("光の向きが読めなかったので、影の 2 段目は置いていません" if not lit.get("readable")
+                    else "主役の形（部位分け）が読めなかったので、影の 2 段目は置いていません" if subject is None
+                    else "影の側に、一段暗くする所がありませんでした")
+        return {"image": out, "numbers": {"pixels": hit}, "idle": idle}
 
     def detail_pass(img, strength, seed):
         """ディテールの描き重ね。色と明るさの見張り（keep_tone）と、潰れの見張り
@@ -1157,7 +1260,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st["detail_entry"] = img   # 汚れの見張りの基準。頼みの網点を入れた後の絵にする（頼んだ柄を汚れと数えて戻さない）
         say("ディテール: 絵を描き重ねずに、影の締まりと汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
         # 頼みの網点は利用者が頼んだ柄。点の柄は物差しでは斑点に見えるので、工程の出口の門では比べない
-        return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}, "gate": not toned}
+        return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}, "gate": not toned,
+                "idle": None if toned else "頼みに柄の指定が無いので、この工程で足す物はありません（模型で描き重ねず、汚れが増えていないかを次の確かめで見ます）"}
 
     def draws(i):
         return i in DRAWS or (line_art and i == 4)   # 線の仕上げも描く工程
@@ -1406,7 +1510,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cl = pt.catchlights(img, pts)
         if cl.get("readable"):
             flaws += [f"目の光が無い（{x}）" for x in cl.get("eye_max", []) if x < pt.CATCHLIGHT]
-            eyes = [(b, "eye") for b in cl.get("boxes", [])]
+            # 絵の中の瞳が見つかった目は "eye"、体の点の当たりのままの囲みは "eye_guess"（前髪や眉に掛かっていることがある。
+            # 光を置く直しは、当たりの囲みでは縁に触れない瞳らしい塊があるときだけ置く）
+            found = cl.get("found") or [False] * len(cl.get("boxes", []))
+            eyes = [(b, "eye" if f else "eye_guess") for b, f in zip(cl.get("boxes", []), found)]
             numbers["eye_max"] = cl.get("eye_max")
             return {"flaws": flaws, "eyes": eyes, "numbers": numbers, "readable": True}
         if _is_person():
@@ -2043,7 +2150,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = save_img(got.get("display") or img, i, names[i])
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
                     elif before is not None and img is not None:
-                        say(f"「{names[i]}」は絵を変えなかったので、工程として数えません")
+                        # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
+                        say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
+                            + "。絵は前のまま、この工程の確かめへ進みます")
                     s["status"] = "done"
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))
@@ -2201,9 +2310,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         elif op == "catchlight":
                             say("瞳の上に小さな光の点を置いています: " + "、".join(s.get("flaws", [])[:3]))
                             regs = how.get("regions", [])
-                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t != "face_top"])
+                            tried, _hit = pt.add_catchlights(cur, [b for b, t in regs if t == "eye"], sure=True)
+                            tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
-                            _hit += hit2
+                            _hit += hit1 + hit2
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0
