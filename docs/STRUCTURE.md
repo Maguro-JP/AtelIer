@@ -23,7 +23,7 @@
 | `atelier/words/` | 頼みの言葉。日本語の語の表、単語辞書、学び |
 | `atelier/qc/` | 検品。手・体・左右・頼んだ物・数字の検品と、人物以外の題材の検品（subject_check）、その場で調べて検品する形（research_check） |
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
-| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す） |
+| `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
 | `atelier/assets/` | ロゴとアイコン（SVG） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
