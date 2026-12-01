@@ -375,6 +375,7 @@ class FilesMixin:
         self.activity.begin(job.get("text", ""), "再開")
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
+        self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio

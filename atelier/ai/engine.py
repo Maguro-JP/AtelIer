@@ -342,6 +342,31 @@ def native_size(size, family: str, trained_area: int | None = None):
     return (max(256, round(w * k / m) * m), max(256, round(h * k / m) * m))
 
 
+# Select モードの案は、選ぶための下見として小さく粗く描く。採用した 1 枚だけを頼まれた大きさに仕上げる。
+# 値はどれも私の推測（本物の模型で、案が見比べられる出来か・速さがどれだけ変わるかを測って直す）
+PROPOSAL_SCALE = 0.5       # 案の辺の長さ。模型が描く大きさの半分（画素の数は 4 分の 1）
+PROPOSAL_MIN_SIDE = 256    # 案の短い辺の下限。これより小さいと何が描かれたか見分けにくい
+PROPOSAL_STEPS = 0.5       # 案の描く工程の数。設定の半分
+PROPOSAL_MIN_STEPS = 8     # 工程の数の下限。もともと少ない模型（数歩で描く物）は減らさない
+PROPOSAL_FINISH = 0.45     # 採用した案を仕上げる描き重ねの強さ。構図は残し、線と細部を描き足す
+
+
+def proposal_size(size, family: str = "sdxl", trained_area: int | None = None):
+    """案を描く大きさ。模型が描く大きさ（native_size）の辺を PROPOSAL_SCALE 倍にし、縦横比のまま世代の倍数にそろえる"""
+    from atelier.models.catalog import family as fam
+    w, h = native_size(size, family, trained_area)
+    m = min(fam(family).multiple, 32)   # 64 の倍数にそろえると 416×608 が 448×576 になり、縦横比がずれる
+    k = PROPOSAL_SCALE
+    if min(w, h) * k < PROPOSAL_MIN_SIDE:
+        k = min(1.0, PROPOSAL_MIN_SIDE / min(w, h))
+    return (max(m, round(w * k / m) * m), max(m, round(h * k / m) * m))
+
+
+def proposal_steps(steps: int) -> int:
+    """案を描く工程の数。設定の約半分。下限より少ない設定はそのまま"""
+    return max(min(int(steps), PROPOSAL_MIN_STEPS), round(int(steps) * PROPOSAL_STEPS))
+
+
 def trained_area_of(model: str, pipe=None) -> int | None:
     """模型が学んだ画素の数（UNet の sample_size × 8）。読んだ模型からか、置き場の unet/config.json から。分からなければ None"""
     try:
@@ -1034,6 +1059,8 @@ class Painter:
     # 止める旗は全体で 1 つ（STOP）。立てるのは利用者の「止める」、戻すのは裏の 1 回分を始めるときだけ
     stop = property(lambda self: STOP.is_set(), lambda self, on: STOP.set() if on else None)
 
+    exact_size = False   # 渡された大きさのまま描いて返すか。案を小さく描く回の間だけ Studio が立てる（Studio._drafting）
+
     def __init__(self, model: str = IMAGE_MODEL, steps: int = 24, size: tuple[int, int] = (832, 1216), guidance: float = 5.0):
         self.model, self.steps, self.size, self.guidance = model, steps, size, guidance
         self._pipe = None
@@ -1506,7 +1533,11 @@ class Painter:
         size = native_size(asked, info.family, trained_area_of(self.model, pipe))
         # SDXL は学んだ大きさで描いて、頼んだ大きさ（キャンバス）に戻す。新しい世代は今までどおり学んだ大きさのまま返す
         want = asked if info.family == "sdxl" else size
-        if plan is not None and base is None and not f.edit:
+        exact = getattr(self, "exact_size", False) and base is None
+        if exact:
+            # 案を描く回（Select モード）。学んだ大きさへ戻すと小さく頼んでも速くならないので、渡された大きさのまま描いて返す
+            size = want = asked
+        elif plan is not None and base is None and not f.edit:
             size = tuple(plan.size)   # 予算に収まる大きさで描いて、頼んだ大きさに戻す（キャンバスの大きさは変えない）
         elif self.low_memory and base is None:
             size = low_memory_size(size, info.family)
@@ -1943,7 +1974,10 @@ class Studio:
         # 精度の流れ: おまかせ・お気に入り・プリセット・細かい頼みは、役目ごとの模型で工程を分けて描く（atelier/ai/omakase.py）。
         # 速い流れ: 模型を 1 つ選んで短く頼んだときは、その模型で 1 回描くだけ。ラフ・参考画像は、その機能のある模型 1 つで描く下の道を通る
         precise = favmodels.precise(mode, text, (meta or {}).get("preset", ""))
-        if precise and base is None and reference is None and self.way == "auto":
+        draft = bool(getattr(self, "proposal", False))
+        # 案を並べる回（Select モード）は、工程を分ける流れ・2 段の流れを通さず、選んだ模型で 1 回だけ小さく描く。
+        # 工程を分けると、選ばれない案まで構図・仕上げ・検品・直しを回し、案の数だけ待つことになった
+        if precise and base is None and reference is None and self.way == "auto" and not draft:
             from atelier.ai import omakase
             if mode == "single":
                 m = image_model(getattr(self.painter, "model", ""))
@@ -1985,7 +2019,7 @@ class Studio:
             return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base)
         # 模型を 1 つ選んだ速い流れは、選んだ模型だけで描く（前は 2 段の部品があると構図を別の模型で描き、選んだ模型が上書きされた）。
         # 「構図と仕上げを分けて描く」を選んだときだけ 2 段にする
-        two = None if fast and self.way != "two" else self._two_stage_models(base, reference, say)
+        two = None if draft or (fast and self.way != "two") else self._two_stage_models(base, reference, say)
         if two is not None:
             return self._draw_two(text, seed, two, style, size, say, meta)
         # 担当編集者: 工程の記録と知らせだけ（atelier/ai/director.py）。検品の結果で描き直しには繋げない
@@ -2049,8 +2083,9 @@ class Studio:
                 # 描くのは 1 回だけ。2 回目からは描き直すのではなく、検品した絵をその場で直す（下の検品のあと）
                 plan.enter("描く")
                 plan.sent("描く", prompt, getattr(self.painter, "avoid", "") or "")
-                image = self.painter.paint(prompt, s_k, on_step=lambda i, n: say(f"描いています（{i}/{n}）"),
-                                           base=base, strength=strength, size=size, on_preview=on_preview, **extra)
+                with self._drafting(size, base) as small:
+                    image = self.painter.paint(prompt, s_k, on_step=lambda i, n: say(f"描いています（{i}/{n}）"),
+                                               base=base, strength=strength, size=small, on_preview=on_preview, **extra)
                 plan.done("描く", f"種 {s_k}")
             if getattr(self, "proposal", False):
                 # 案を並べて選ぶ回（Select モード）。選ばれない案まで 1 枚ずつ検品して直すと、案の数だけ待つことになる。
@@ -2160,6 +2195,80 @@ class Studio:
             worddict.record([t.strip() for t in asked_prompt.split(",")], passed, words)
         except Exception:
             pass
+
+    def _drafting(self, size, base=None):
+        """案を描く回（proposal）の間だけ、描き手を小さい大きさ・少ない工程の数にする。with で返すのは描く大きさ。
+        ラフから描く回（base あり）とほかの描き方では何も変えない"""
+        import contextlib
+
+        @contextlib.contextmanager
+        def run():
+            p = self.painter
+            if not getattr(self, "proposal", False) or base is not None:
+                yield size
+                return
+            from atelier.models.catalog import image_model
+            model = getattr(p, "model", "") or ""
+            full = tuple(size or getattr(p, "size", None) or (832, 1216))
+            small = proposal_size(full, image_model(model).family, trained_area_of(model, getattr(p, "_pipe", None)))
+            steps0, exact0 = getattr(p, "steps", None), getattr(p, "exact_size", False)
+            try:
+                if isinstance(steps0, int):
+                    p.steps = proposal_steps(steps0)
+                p.exact_size = True
+                yield small
+            finally:
+                if isinstance(steps0, int):
+                    p.steps = steps0
+                p.exact_size = exact0
+        return run()
+
+    def finish_proposal(self, path, prompt: str, size, on_status=None, on_step=None) -> tuple[Path, str]:
+        """採用した案（小さく描いた絵）を、頼まれた大きさに仕上げて保存する。返すのは (仕上げた絵の置き場, 知らせ)。
+        案を頼まれた大きさへ引き伸ばし、案を描いたときと同じ言葉・同じ種で描き重ねて細部を描き足す（言葉は足さない・変えない）。
+        描き重ねの無い描き手と、描き重ねが落ちたときは、引き伸ばした案をそのまま渡して理由を知らせに書く（絵を渡さずに終えない）。
+        同じ種で頼まれた大きさに描き直す形はとらない（大きさが変わると構図が変わり、選んだ案と違う絵になる）"""
+        from PIL import Image
+        from atelier.ai import finishers
+        say = on_status or (lambda msg: None)
+        path = Path(path)
+        meta = finishers.embedded(path)
+        with Image.open(path) as im:
+            small = im.convert("RGB")
+        size = tuple(int(v) for v in size)
+        if small.size == size:
+            return path, ""   # もう頼まれた大きさで描いてある（ラフから描いた案など）
+        try:
+            seed = int(meta.get("seed") or 0)
+        except (TypeError, ValueError):
+            seed = 0
+        model = meta.get("model") or ""
+        if model and isinstance(self.painter, Painter) and model != self.painter.model:
+            from atelier.models.catalog import image_model
+            self._swap_painter(image_model(model), say)   # おまかせで案ごとに模型が替わっても、その案を描いた模型で仕上げる
+        if hasattr(self.painter, "on_note"):
+            self.painter.on_note = say
+        say("案を頼まれた大きさに広げています")
+        out = small.resize(size, Image.LANCZOS)
+        note = ""
+        refine = getattr(self.painter, "refine", None)
+        if refine is None:
+            note = "この模型は描き重ねができないので、案を引き伸ばして置きました"
+        else:
+            say("細部を描き足しています")
+            try:
+                got = refine(prompt, seed, out, strength=PROPOSAL_FINISH, on_step=on_step)
+                check_stop()
+                out = got if got.size == size else got.resize(size, Image.LANCZOS)
+            except Stopped:
+                raise
+            except Exception as e:   # noqa: BLE001  仕上げが落ちても、選んだ案は渡す
+                if STOP.is_set() or getattr(self.painter, "stop", False) is True:
+                    raise Stopped("止めました") from e
+                note = f"細部の描き足しができなかったので、案を引き伸ばして置きました（{explain(e)}）"
+        keep = {k: v for k, v in meta.items() if k != "proposal"}
+        new = self._save(out, seed, dict(keep, size=list(size), finished_from=str(path), finish_note=note), tag="-finish")
+        return new, note
 
     def _swap_painter(self, m, say=lambda msg: None):
         """絵の模型を替える。前の模型は降ろしてから読み、禁止ワードは引き継ぐ"""
@@ -2552,7 +2661,7 @@ class Studio:
         from atelier.ai import finishers
         finishers.write_record(path, "check.json", res)
 
-    def _save(self, image, seed: int, meta: dict, where: Path | None = None) -> Path:
+    def _save(self, image, seed: int, meta: dict, where: Path | None = None, tag: str = "") -> Path:
         """絵を残し、頼み・描く言葉・種・作風・模型を PNG の文字の欄に埋める。履歴から同じ設定で描き直すため。
         保存先には絵だけを置く（隣に .json を書くと、利用者には中身の分からないファイルが絵の数だけ並んだ）"""
         import json
@@ -2561,7 +2670,8 @@ class Studio:
         from atelier.ai.finishers import KEY
         day = Path(where) if where is not None else self.out / time.strftime("%Y-%m-%d")   # 日付ごとのフォルダに分ける。前に保存した絵は動かさない
         day.mkdir(parents=True, exist_ok=True)
-        path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}.png"   # 種を固定して描き直しても前の絵を消さない
+        # 種を固定して描き直しても前の絵を消さない。tag は同じ種の別の絵（案を仕上げた絵）を、元の絵と同じ秒でも別の名前にする
+        path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}.png"
         info = PngImagePlugin.PngInfo()
         info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False, default=str))
         image.save(path, pnginfo=info)

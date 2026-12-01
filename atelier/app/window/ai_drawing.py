@@ -289,6 +289,7 @@ class AiDrawingMixin:
         seeds = self.ai_panel.seeds()
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
         # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
+        self._dismiss_pick()   # 前の回の選ぶ窓が開いたままなら片付ける（どれも採用しなかった扱い）
         self._picking = self._proposals() > 1
         if self._picking:
             seeds = [seeds[0] + i for i in range(self._proposals())]
@@ -327,6 +328,8 @@ class AiDrawingMixin:
         self.job.done.connect(self.finish)
         self.job.failed.connect(self.fail)
         self.gc_guard()
+        if self._picking:   # 描き始めたらすぐ選ぶ窓を出す。案は 1 枚描けるたびにそこへ足す（全部描き終わるのを待たせない）
+            self._open_pick(len(seeds), mode == 2, text)
         self.thread.start()
 
     def _keep_original(self, text: str) -> str | None:
