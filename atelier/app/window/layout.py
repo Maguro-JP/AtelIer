@@ -673,6 +673,81 @@ class LayoutMixin:
         if on:
             self.statusBar().showMessage("欄を隠しました。Tab でまた出します", 6000)
 
+    def guard_stop_focus(self):
+        """止めるボタン（AI の欄の ■、緊急停止の帯・進みの欄・右下のポップアップ）を、キーの受け手にしない。
+        描いている途中に Tab で欄を隠す・配置を替える・欄を閉じると、キーを受けていた部品が隠れ、Qt は残った部品の中から
+        次の受け手を選ぶ。それが緊急停止のボタンになり、絵を動かすつもりで押した Space で描くのが止まった。
+        止めるのは、ボタンを押したときと Shift+Esc だけにする"""
+        from PySide6.QtWidgets import QAbstractButton
+        act = getattr(self, "emergency_stop", None)
+        found = [getattr(self, "stop_button", None)]
+        if act is not None:
+            found += [b for b in self.findChildren(QAbstractButton)
+                      if b.objectName() == "emergencyStop" or getattr(b, "defaultAction", lambda: None)() is act]
+        for b in found:
+            if b is not None:
+                b.setFocusPolicy(Qt.NoFocus)
+
+    def watch_focus(self):
+        """欄や帯が隠れてキーの受け手が押し出されたら、キャンバスに渡す（_focus_pushed）"""
+        QApplication.instance().focusChanged.connect(self._focus_pushed)
+
+    def unwatch_focus(self):
+        try:
+            QApplication.instance().focusChanged.disconnect(self._focus_pushed)
+        except (RuntimeError, TypeError):
+            pass   # もう外れている
+
+    def _focus_pushed(self, old, new):
+        """キーの受け手だった部品の欄・帯が隠れて、Qt が次の受け手を選んだとき。選ばれるのは残った部品の並びで
+        たまたま次にあるボタンで、Space や Enter がそのボタンを押してしまう。隠れたのが欄か帯のとき（配置が変わった
+        とき）だけ、配置を替え終えてから受け手を決め直す。元の部品がまた見えていれば元に戻し（書いていた欄で書き続け
+        られる）、隠れたままならキャンバスにする（Space は絵を動かす、ほかのキーは道具）。利用者が自分で移した受け手、
+        欄の中のタブの切り替え、ダイアログの開け閉めには触らない"""
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QWidget
+        pending = getattr(self, "_focus_from", None) is not None
+        try:
+            if not isinstance(old, QWidget) or old.isVisible():
+                return
+            if pending and old is self._focus_to:
+                self._focus_to = new   # 選ばれた次の受け手も、続けて隠れた
+                return
+            if new is self.canvas:
+                return
+            box = old
+            while box is not None and not isinstance(box, (QDockWidget, QToolBar)):
+                box = box.parentWidget()
+            if box is None or box.isVisible() or not self._is_mine(box) or (new is not None and not self._is_mine(new)):
+                return
+        except RuntimeError:
+            return   # 消えた部品
+        self._focus_to = new
+        if not pending:
+            self._focus_from = old   # 並べ直しの間に何回か押し出されても、戻す先は初めの部品
+            QTimer.singleShot(0, self._focus_settle)   # 隠している最中に受け手を替えない（配置を替え終えてから）
+
+    def _focus_settle(self):
+        old, new = getattr(self, "_focus_from", None), getattr(self, "_focus_to", None)
+        self._focus_from = self._focus_to = None
+        try:
+            if QApplication.focusWidget() is not new:
+                return   # そのあと利用者が受け手を移した
+            if old is not None and old.isVisible() and old.isEnabled():
+                old.setFocus(Qt.OtherFocusReason)
+            elif self.canvas.isVisible():
+                self.canvas.setFocus(Qt.OtherFocusReason)
+        except RuntimeError:
+            pass   # 窓を閉じたあと、消えた部品
+
+    def _is_mine(self, w) -> bool:
+        """この窓の部品か（別ウィンドウにした欄と、まとめた窓の中も含む）"""
+        while w is not None:
+            if w is self:
+                return True
+            w = w.parentWidget()
+        return False
+
     def _all_bars(self):
         return [d for d, _area in self.panels.values()] + [self.tools, self.options, self.panel_bar,
                                                            self.bottom_bar, self.ribbon_bar]
@@ -722,6 +797,7 @@ class LayoutMixin:
         self.wait_io()   # 裏で書いている保存を書き終えてから閉じる（書きかけの作業ファイルを残さない）
         # アプリ全体で効くキー（緊急停止、操作を探す）は、閉じた窓の分を外す。残すと、閉じた窓の動作が
         # キーの一覧に残り続け、窓を何度も開け閉めしたあとにキーを押すとアプリごと落ちた
+        self.unwatch_focus()
         from PySide6.QtGui import QKeySequence
         for a in (getattr(self, "emergency_stop", None), getattr(self, "palette_action", None)):
             if a is not None:

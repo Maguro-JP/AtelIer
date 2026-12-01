@@ -415,3 +415,4 @@
 | F45 | 線画の線が弱くて指が消えるのを直す（2026-12-01） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
 | F46 | 案を複数描いて利用者が選び、選んだ絵に赤ペンで指示してまた案を出す流れ（Select モード。提案数は枚数と別で Select モードのときだけ出す。窓は描き方で使う欄だけを出す。2026-12-01） | 入れた | atelier/panels/proposal_dialog.py、atelier/app/window/ai_results.py、tests/test_proposals.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_brush_reveal.py |
+| F50 | 描いている途中にレイアウトが変わって止まる不具合を直す。ショートカットキーなどで描いている最中にレイアウトが変わっても、描くのが止まらないようにする（2026-12-01） | 直した（窓の試験で再現した止まり方は、配置が変わってキーの受け手が緊急停止のボタンに移り、Space で止まる形。配置を変える操作そのものでは止まらなかった。Windows の実機では確かめていない） | atelier/app/window/layout.py、atelier/app/main_window.py、tests/test_layout_while_drawing.py、tests/test_layout_entrances.py |

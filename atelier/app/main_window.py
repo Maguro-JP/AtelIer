@@ -174,6 +174,7 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         self.stop_button.setFixedWidth(40)
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop)
+        self.stop_button.setFocusPolicy(Qt.NoFocus)   # 理由は LayoutMixin.guard_stop_focus
         self.entry.setMinimumWidth(120)
         row = QHBoxLayout()
         row.addWidget(self.button, 1)
@@ -419,6 +420,7 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         self.addToolBar(Qt.TopToolBarArea, sbar)
         self.stop_bar = sbar
         self.activity.stop_tool.setDefaultAction(self.emergency_stop)
+        self.guard_stop_focus()
 
         # 下: 進み
         self.progress = self.activity.bar   # 進みは描いた絵の欄に出す
@@ -942,6 +944,7 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         self.panel_bar = bar
         from atelier.ui.popup import ProgressPopup
         self.progress_popup = ProgressPopup(self)   # 進みは右下のポップアップに出す（上の欄は「ウィンドウ」から出せる）
+        self.guard_stop_focus()   # ポップアップの中の緊急停止も、キーの受け手にしない
         win = self.menuBar().addMenu("ウィンドウ")
         keys = {"brushes": "F3", "color": "F5", "chat": "F6", "history": "F7", "layers": "F8", "view": "F9", "talk": "F10",
                 "progress": "F11", "library": "F12"}
@@ -1104,6 +1107,7 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         # 起動したときの道具。初めは手（絵を動かして見る）。描くときにペンを選ぶ。設定でペンにもできる
         self.select_tool("pen" if self.settings.get("first_tool") == "ペン" else "hand")
         self.apply_debug_mode()   # デバッグモード（既定はオフ。オンなら下に「記録」の欄を出す）
+        self.watch_focus()   # 欄や帯が隠れてキーの受け手が押し出されたら、キャンバスに渡す
 
 
 
