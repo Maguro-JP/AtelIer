@@ -114,7 +114,7 @@ class SettingsAndDebugMixin:
             self.apply_debug_mode()
             from atelier.app.settings import PRECISE
             self.way_pick.blockSignals(True)   # 設定で替えた描き方を、描くボタンの横の欄にも出す
-            self.way_pick.setCurrentIndex(1 if g("draw_way") == PRECISE else 0)
+            self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(g("draw_way"))))
             self.way_pick.blockSignals(False)
             self.statusBar().showMessage("設定を保存しました")
 

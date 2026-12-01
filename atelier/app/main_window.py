@@ -256,15 +256,18 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         count_label.setToolTip(self.ai_panel.count_spin.toolTip())
         self.count_label = count_label
         # 描き方のモード（AI モード / 精度優先）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
-        from atelier.app.settings import AI_MODE, PRECISE
+        from atelier.app.settings import AI_MODE, PRECISE, SELECT
         self.way_pick = QComboBox()
         self.way_pick.addItem("AI モード", AI_MODE)
         self.way_pick.addItem("精度優先", PRECISE)
         self.way_pick.setItemData(0, AI_MODE, Qt.ToolTipRole)
         self.way_pick.setItemData(1, PRECISE + "。構図 → 体型と姿勢 → 線画 → 塗り → 仕上げの順に、工程ごとに検品して描く", Qt.ToolTipRole)
-        self.way_pick.setToolTip("描き方。AI モード: 今までの描き方で速く描く。精度優先: 工程に分けて描き、工程ごとに検品する")
+        self.way_pick.setToolTip("描き方。AI モード: 今までの描き方で速く描く。精度優先: 工程に分けて描き、工程ごとに検品する。"
+                                 "Select モード: 案を並べて、採用する 1 枚を選ぶ")
         self.way_pick.setAccessibleName("描き方")
-        self.way_pick.setCurrentIndex(1 if self.settings.get("draw_way") == PRECISE else 0)
+        self.way_pick.addItem("Select モード", SELECT)   # 並びの 3 つ目に足す（前の 2 つの番号を変えない）
+        self.way_pick.setItemData(2, SELECT + "。A 案、B 案…と描いて並べ、採用する 1 枚を選ぶ。赤ペンの直しも案を並べる", Qt.ToolTipRole)
+        self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
         self.way_pick.currentIndexChanged.connect(self._pick_way)
         # 描くボタンの帯に並べると、狭い欄で描くボタンが幅 0 に潰れたので、帯のすぐ上の 1 行に置く
         way_row = QHBoxLayout()
@@ -274,6 +277,21 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         way_label.setToolTip(self.way_pick.toolTip())
         way_row.addWidget(way_label)
         way_row.addWidget(self.way_pick, 1)
+        # 提案数。描く枚数とは別の数で、Select モードのときだけ出す
+        self.proposal_spin = QSpinBox()
+        self.proposal_spin.setRange(2, 26)   # 選べる数から（2）、A 案から Z 案まで（26）
+        self.proposal_spin.setValue(int(self.settings.get("proposals") or 3))
+        self.proposal_spin.setAccessibleName("提案数")
+        self.proposal_spin.setToolTip("提案数。一度に並べる案の数です（描く枚数とは別の数）。赤ペンの直しも同じ数の案を並べます")
+        # 幅を決めておく（決めないと、欄を狭くしても崩れないようにする処理 fit_narrow が幅 0 まで縮めた）
+        self.proposal_spin.setFixedWidth(self.proposal_spin.fontMetrics().horizontalAdvance("99") + 40)
+        self.proposal_spin.valueChanged.connect(lambda n: self.settings.set("proposals", int(n)))
+        self.proposal_label = QLabel("提案数")
+        self.proposal_label.setBuddy(self.proposal_spin)
+        self.proposal_label.setToolTip(self.proposal_spin.toolTip())
+        way_row.addWidget(self.proposal_label)
+        way_row.addWidget(self.proposal_spin)
+        self._sync_proposals()
         outer = self.ai_panel.layout()
         outer.insertLayout(max(0, outer.indexOf(line)), way_row)
         # 枚数は描くボタンのすぐ左に置く（利用者が決めた並び。離すと見つからなかった）

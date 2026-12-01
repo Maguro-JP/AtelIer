@@ -92,13 +92,17 @@ class Job(QObject):
     def _run(self):
         try:
             if self.regions is not None:
-                prompts, path = self.studio.fix(self.base, self.regions, self.seeds[0], on_status=self._say,
-                                                style=self.style, strength=self.strength, reference=self.reference,
-                                                ref_scale=self.ref_scale, check=self.check,
-                                                **({"source": self.meta["source"]} if self.meta.get("source") else {}))
-                self._stopped()
-                preload(path)
-                self.one.emit(" / ".join(prompts), str(path))
+                # 種が 2 つ以上なら、同じ所を種ごとに直して案として返す（窓の側で並べて選ぶ）
+                for i, seed in enumerate(self.seeds, 1):
+                    if len(self.seeds) > 1:
+                        self.status.emit(f"{i}/{len(self.seeds)} 枚目を直します")
+                    prompts, path = self.studio.fix(self.base, self.regions, seed, on_status=self._say,
+                                                    style=self.style, strength=self.strength, reference=self.reference,
+                                                    ref_scale=self.ref_scale, check=self.check,
+                                                    **({"source": self.meta["source"]} if self.meta.get("source") else {}))
+                    self._stopped()
+                    preload(path)
+                    self.one.emit(" / ".join(prompts), str(path))
             else:
                 self._draw_all()
             self.done.emit()
