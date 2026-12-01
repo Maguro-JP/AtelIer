@@ -37,6 +37,7 @@ INK_SAT_FROM = 30.0       # 線をそろえる: 色の濃さ（RGB の最大と�
 INK_SAT_SPAN = 40.0       # 線をそろえる: 色の濃さがこの幅だけ上がると、完全に紙に戻す（私の推測）
 INK_FIRM_FROM = 0.10      # 線をそろえる: 紙からの暗さがこの割合までは紙に戻す（紙のむらを線にしない。私の推測）
 INK_FIRM_FULL = 0.40      # 線をそろえる: 紙からの暗さがこの割合に届いた線は黒にする（薄い線を黒まで引き上げる。私の推測）
+INK_SPECK_SIDE = 18       # 線をそろえる: 塊の長い辺（周りを 2 画素ふくらませて測る）がこれ以下の孤立した欠片は、濃さを引き上げない（私の推測）
 LINE_THIN_LOW = 30.0      # 線を抜く: 細い線を埋めた絵との差がこれ以下なら紙（私の推測）
 LINE_THIN_HIGH = 90.0     # 線を抜く: 細い線を埋めた絵との差がこれ以上なら線の黒（私の推測）
 ROUGH_DARKNESS = 0.6      # ラフを抜く: 鉛筆の線の濃さ（ペンの黒を 1 として。私の推測）
@@ -212,7 +213,7 @@ def outline_radius(image) -> int:
 def weight_lines(image, r=None):
     """線の強弱: 外の輪郭に掛かっている線だけを暗くし、外の輪郭の線を太らせる（手前・外側を太く濃く、内側の細い線はそのまま）。
     太らせるのは線の周り（内側と外側の紙）。線画は細い線だけなので、内側だけでは太らせる所が無い。
-    太らせた所は線の色にする。遠くの紙は変えない。r は太らせる幅（画素）。無ければ絵の大きさから決める。
+    太らせた所は、線の濃さを丸い形で広げた濃さにする（1 色で塗らない。縁の中間の明るさを残す）。遠くの紙は変えない。r は太らせる幅（画素）。無ければ絵の大きさから決める。
     返すのは (絵, 変えた画素の数)。
     対応する検品（lines の weight）が通っている線には掛けない。太らせるのは「線の強弱が無い」と
     検品で出たときだけの直しで、清書（clean_lines）が検品を見ずに毎回掛けると、正常な線画まで
@@ -263,26 +264,44 @@ def weight_lines(image, r=None):
         lab, n = ndimage.label(same, structure=np.ones((3, 3), bool))
         if n:
             hit = np.isin(lab, np.unique(lab[hit & (lab > 0)])) & (lab > 0)
-    a[hit] *= OUTER_DARK
     r = outline_radius(image) if r is None else max(1, int(r))
+    if not hit.any():
+        return image, 0
+    from scipy import ndimage
+    # 太らせ方（2026-12-01 に作り直した）。前は、選んだ線の画素を一律に暗くし、四角く膨らませた周りを線の色の中央値で
+    # 塗っていた。縁に中間の明るさが無いので階段のギザギザになり、薄い線では芯より周りが目立つ輪のような跡になり、
+    # 外の輪郭の帯を出た所で線が急に細くなった（検証 46568213320 の線画の両手）。今は線の濃さ（紙を 0、黒を 1）を
+    # 丸い形で広げ、濃さを掛けて重ねる。縁の中間の明るさは線が持っていた物がそのまま広がり、太らせた所は芯と同じ濃さになる。
+    # 帯の端では、広げる濃さを少しずつ弱める（線の途中から急に太くしない）
+    v = np.clip((paper - lum.astype(np.float32)) / max(paper, 1.0), 0.0, 1.0)   # 線の濃さ
+    ink = v > (LINE_CONTRAST_LEAST / max(paper, 1.0)) * 0.5
+    sigma = 1.5 * r + 1.0
+    near_hit = ndimage.gaussian_filter(hit.astype(np.float32), sigma)
+    near_ink = ndimage.gaussian_filter((ink | hit).astype(np.float32), sigma)
+    soft = np.clip(near_hit / np.maximum(near_ink, 1e-6), 0.0, 1.0)   # 近くの線のうち、外の輪郭の線の割合（帯の端で 0 へ下がる）
+    soft = np.clip(soft * 2.0, 0.0, 1.0) * hit                         # 選んだ線の芯だけを広げる元にする（縁のぼけまで広げると、線がにじむ）
     # 既に十分太い線は、これ以上太らせない。太らせる直しを繰り返すたびに太り続けて、
     # 正常な線画が 10 倍ぐらいの太さになった（利用者の指摘）。今の線の太さは、暗い線の
     # 中での「線でない所までの距離」から見積もる（細長い線では、平均距離の 4 倍が太さの目安）。
+    # 太さの見積もりは、暗い画素ぜんぶで見る（輪郭の帯の画素だけで見ると浅く見積もり、極太になった）。
     # 狙いの太さ（細い線 2 画素 + 両側に r ずつ）に達していたら、膨らませるのは止める
-    thick = np.zeros_like(hit)
-    if hit.any():
-        from scipy import ndimage
-        dist = ndimage.distance_transform_edt(dark & m)
-        # 太さの見積もりは、暗い画素ぜんぶで見る。輪郭の帯の画素だけで見ると、線の
-        # 縁の浅い所ばかり拾って太さを浅く見積もり、太らせる処理を何度も重ねて
-        # 線が極太になった（利用者の指摘）
-        width_now = 4.0 * float(dist[dark & m].mean())
-        if width_now < 2 * r + 3:
-            thick = _dilate(hit, r) & ~hit   # 線の周り（内側と外側の紙）を太らせる。内側の細い線は太らせない
-    if thick.any() and hit.any():
-        line_col = np.median(a[hit], axis=0)   # 線の色（暗くした外の輪郭の線の色の中央）
-        a[thick] = line_col
-    return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit.sum() + thick.sum())
+    dist = ndimage.distance_transform_edt(dark & m)
+    width_now = 4.0 * float(dist[dark & m].mean())
+    src = v * soft
+    spread = src
+    if width_now < 2 * r + 3:
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        disk = (xx * xx + yy * yy) <= (r + 0.5) ** 2   # 丸い形で広げる（四角く広げると、斜めの線の縁が階段になる）
+        spread = ndimage.grey_dilation(src, footprint=disk)
+    new = np.maximum(v, spread)
+    # 外の輪郭の線を濃くする分。芯も広げた所も同じ割合で濃くする（芯だけ濃くすると、周りとの段が輪の跡になる）
+    deepen = 1.0 - (1.0 - OUTER_DARK) * np.clip(spread, 0.0, 1.0)
+    factor = (1.0 - new) / np.maximum(1.0 - v, 0.02) * deepen
+    changed = factor < 0.98
+    if not changed.any():
+        return image, 0
+    out = np.clip(a * np.minimum(factor, 1.0)[..., None], 0, 255).astype("uint8")
+    return Image.fromarray(out), int(changed.sum())
 
 
 def lines_from(image, darkness: float = 1.0, coarse: float = 1.0):
@@ -338,8 +357,26 @@ def ink_levels(image):
         return image
     dark = 1.0 - np.clip((v - ink) / (paper - ink), 0, 1)   # 紙が 0、一番濃い線が 1
     # 薄い線も黒まで引き上げる。明るさを伸ばすだけだと、模型が薄く描いた線（指の線、脚の線）は薄いまま残り、
-    # 清書が外の輪郭だけを太く濃くするので、指が消えたように見え、次の下塗りで指が減った（検証 46568213320 の線画）
-    dark = np.clip((dark - INK_FIRM_FROM) / (INK_FIRM_FULL - INK_FIRM_FROM), 0, 1)
+    # 清書が外の輪郭だけを太く濃くするので、指が消えたように見え、次の下塗りで指が減った（検証 46568213320 の線画）。
+    # 引き上げる倍率は、画素ごとの濃さではなく、その線の芯の濃さ（近くの一番濃い所）で決める。画素ごとに決めると
+    # （0.1.65）、線の縁の中間の明るさまで黒になって線が太り、縁が階段になった（本物のアタリの絵で、中間の明るさを
+    # 挟まない縁の割合が 0.25 → 0.55。docs/knowledge/phase-dirt.md）。芯で決めれば、芯は同じだけ黒くなり、縁の中間の明るさは同じ割合のまま残る
+    from scipy import ndimage
+    peak = ndimage.gaussian_filter(ndimage.maximum_filter(dark, size=5), 1.0)
+    peak = np.maximum(peak, dark)
+    target = np.clip((peak - INK_FIRM_FROM) / (INK_FIRM_FULL - INK_FIRM_FROM), 0, 1)
+    gain = target / np.maximum(peak, 1e-6)
+    # 孤立した小さな欠片（髪の筋の切れ端、紙の上の点）は、濃さを引き上げない。黒まで上げると、薄くて目立たなかった
+    # 欠片が黒い斑点になる（本物のアタリの絵で、孤立した斑点が 2 個から 19 個に増えた）。消しもしない（消すのはゴミ消しの仕事）
+    faint = dark > INK_FIRM_FROM
+    if faint.any():
+        lab, n = ndimage.label(_dilate(faint, 2), structure=np.ones((3, 3), bool))
+        if n:
+            small = np.zeros(n + 1, bool)
+            for j, sl in enumerate(ndimage.find_objects(lab), 1):
+                small[j] = max(sl[0].stop - sl[0].start, sl[1].stop - sl[1].start) <= INK_SPECK_SIDE
+            gain = np.where(small[lab], np.minimum(gain, 1.0), gain)
+    dark = np.clip(dark * gain, 0, 1)
     out = (1.0 - dark) * 255.0
     return Image.fromarray(out.astype("uint8")).convert("RGB")
 
