@@ -48,6 +48,7 @@ class HistoryMixin:
         m.addAction("絵をコピー", lambda: self.copy_image(path))
         m.addAction("保存した場所を開く", lambda: self.open_folder(path))
         m.addAction("3D に進む…", lambda: self.open_3d(path)).setToolTip("この絵から骨付きの 3D キャラ（VRM・glTF）や板の模型を作る")
+        m.addAction("動画用に書き出す…", lambda: self.export_movie_keyframes(path)).setToolTip("工程の絵をキーフレーム一式に書き出し、MovieMaker で描く過程の動画にする")
         from atelier.ui import share
         sns = m.addMenu("SNS に送る")
         for name in share.SERVICES:
@@ -249,6 +250,22 @@ class HistoryMixin:
     def open_3d(self, path: str):
         from atelier.ai.to_3d import To3DDialog
         To3DDialog(path, self).show()
+
+    def export_movie_keyframes(self, path: str):
+        """工程の絵を MovieMaker 用のキーフレーム一式に書き出す（atelier/ai/to_movie.py）。
+        書き出し先を聞き、できなければ理由を出す。動画そのものは MovieMaker で作る"""
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from atelier.ai.to_movie import export_keyframes
+        folder = QFileDialog.getExistingDirectory(self, "キーフレーム一式の書き出し先", str(Path(path).parent))
+        if not folder:
+            return
+        try:
+            out = export_keyframes(path, Path(folder) / f"{Path(path).stem}-movie")
+        except (ValueError, OSError) as e:
+            QMessageBox.warning(self, "動画用に書き出せません", str(e))
+            return
+        QMessageBox.information(self, "動画用に書き出しました",
+                                f"キーフレーム一式を書き出しました:\n{out}\n\nMovieMaker でこのフォルダを指定すると、描く過程の動画が作れます")
 
     def chara3d_from_canvas(self):
         """キャラデザのメニューの入口。今の絵を 1 枚に重ねて保存し、3D に進む画面を開く。絵が無ければ選ばせる"""
