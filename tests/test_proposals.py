@@ -16,6 +16,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from atelier.ai.engine import Studio  # noqa: E402
+from atelier.app.settings import AI_MODE as AI_WAY, PRECISE as PRO_WAY, SELECT as SELECT_WAY  # noqa: E402
 from atelier.panels.proposal_dialog import ADOPT, NONE, REDO, ProposalDialog, label  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app  # noqa: E402
@@ -47,7 +48,7 @@ class ProposalsTest(unittest.TestCase):
         self.w = Window(Studio(FakeWords(), self.painter, self.d))
         self.w.settings.set("output_dir", str(self.d / "out"))
         self.w.check_ai = lambda: {"torch": True, "image": True, "words": True, "reason": ""}
-        self.w.way_pick.setCurrentIndex(2)   # Select モード
+        self.w.choose_way(SELECT_WAY)   # Select モード
         self.w.ai_panel.seed.setValue(100)
         self.w.ai_panel.seed_lock.setChecked(True)
         self.w.resize(1200, 800)
@@ -61,7 +62,7 @@ class ProposalsTest(unittest.TestCase):
         self.w.ask_pick = ask
 
     def tearDown(self):
-        self.w.way_pick.setCurrentIndex(0)
+        self.w.choose_way(AI_WAY)
         self.w.closing_checked = True
         self.w.close()
         self.tmp.cleanup()
@@ -102,7 +103,7 @@ class ProposalsTest(unittest.TestCase):
     def test_ai_mode_is_as_before(self):
         """AI モードは提案数があっても今までどおり 1 回で描き、選ぶ窓を出さない"""
         self.w.proposal_spin.setValue(3)
-        self.w.way_pick.setCurrentIndex(0)
+        self.w.choose_way(AI_WAY)
         self.draw()
         self.assertEqual(self.asked, [])
         self.assertEqual(self.paints(), [100])
@@ -159,8 +160,8 @@ class ProposalsTest(unittest.TestCase):
         self.assertEqual(self.w.proposal_spin.minimum(), 2)
         self.assertEqual(self.w.settings.get("draw_way"), SELECT)
         self.assertEqual(studio_way(SELECT, "おまかせ"), "auto")
-        for i in (0, 1):
-            self.w.way_pick.setCurrentIndex(i)
+        for way in (AI_WAY, PRO_WAY):
+            self.w.choose_way(way)
             self.assertFalse(self.w.proposal_spin.isVisible())
             self.assertFalse(self.w.proposal_label.isVisible())
             self.assertEqual(self.w._proposals(), 1)
@@ -171,7 +172,7 @@ class ProposalsTest(unittest.TestCase):
         """前の版の呼び名（精度優先）で保存された描き方は、Pro モードとして読む。欄の見出しは「Pro モード」"""
         from atelier.app.settings import PRECISE
         self.assertTrue(PRECISE.startswith("Pro モード"))
-        self.assertEqual(self.w.way_pick.itemText(1), "Pro モード")
+        self.assertEqual(self.w.way_pick.itemText(0), "Pro モード")   # 並びは Pro・Select・AI
         self.w.settings.set("draw_way", "精度優先（工程に分けて描く）")
         self.assertEqual(self.w.settings.get("draw_way"), PRECISE)
 
@@ -197,7 +198,7 @@ class ProposalsTest(unittest.TestCase):
             self.assertEqual(self.paints(), [100, 101, 102])
             self.assertEqual(calls, [])                      # 案の回は検品を呼ばない
             self.assertFalse(self.w.studio.proposal)         # 回が終わったら元に戻る
-            self.w.way_pick.setCurrentIndex(0)
+            self.w.choose_way(AI_WAY)
             self.draw()
             self.assertIn("頼んだ物", calls)                 # AI モードは今までどおり検品する
         finally:

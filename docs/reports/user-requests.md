@@ -419,6 +419,7 @@
 | F51 | 「精度優先」の呼び名を「Pro モード」にする（2026-12-01） | 入れた | atelier/app/settings.py、atelier/app/main_window.py |
 | F52 | AI が描く様子で、線を下から上へ引かない（線は上の端から。2026-12-01） | 直した | atelier/paint/brush_reveal.py、tests/test_reveal_human.py |
 | F55 | Select モードが遅いのを直す（案は描くだけにして、検品と直しは採用のあと。2026-12-01） | 直した | atelier/ai/engine.py、atelier/app/window/jobs.py、tests/test_proposals.py |
+| F57 | 描き方の欄の並びを Pro、Select、AI の順にする（2026-12-01） | 直した | atelier/app/main_window.py、tests/test_phases.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_reveal_brush.py、tests/test_brush_reveal.py |
 | F49 | AI が描く様子の見せ方を本物の筆で描く形にする（2026-12-01） | 入れた | atelier/paint/brush_reveal.py、tests/test_reveal_brush.py |
 | F48 | ツールそのもの（線、塗り、消しゴム、動きの軽さ）の質を、市販のペイントソフトに近い水準まで上げる（2026-12-01） | 進めている | atelier/paint/brush.py、atelier/paint/canvas.py、atelier/paint/drawing_assist.py、atelier/bench/paint_quality_bench.py、tests/test_paint_quality.py、docs/knowledge/paint-quality.md |

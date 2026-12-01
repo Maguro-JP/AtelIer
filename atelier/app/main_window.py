@@ -256,18 +256,19 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         count_label.setBuddy(self.ai_panel.count_spin)
         count_label.setToolTip(self.ai_panel.count_spin.toolTip())
         self.count_label = count_label
-        # 描き方のモード（AI モード / Pro モード）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
+        # 描き方のモード（Pro モード / Select モード / AI モード）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
         from atelier.app.settings import AI_MODE, PRECISE, SELECT
         self.way_pick = QComboBox()
-        self.way_pick.addItem("AI モード", AI_MODE)
+        # 並びは Pro・Select・AI の順（利用者の決定）。番号では選ばず、値（findData）で選ぶ
         self.way_pick.addItem("Pro モード", PRECISE)
-        self.way_pick.setItemData(0, AI_MODE, Qt.ToolTipRole)
-        self.way_pick.setItemData(1, PRECISE + "。構図 → 体型と姿勢 → 線画 → 塗り → 仕上げの順に、工程ごとに検品して描く", Qt.ToolTipRole)
-        self.way_pick.setToolTip("描き方。AI モード: 今までの描き方で速く描く。Pro モード: 工程に分けて描き、工程ごとに検品する。"
-                                 "Select モード: 案を並べて、採用する 1 枚を選ぶ")
+        self.way_pick.setItemData(0, PRECISE + "。構図 → 体型と姿勢 → 線画 → 塗り → 仕上げの順に、工程ごとに検品して描く", Qt.ToolTipRole)
+        self.way_pick.addItem("Select モード", SELECT)
+        self.way_pick.setItemData(1, SELECT + "。A 案、B 案…と描いて並べ、採用する 1 枚を選ぶ。赤ペンの直しも案を並べる", Qt.ToolTipRole)
+        self.way_pick.addItem("AI モード", AI_MODE)
+        self.way_pick.setItemData(2, AI_MODE, Qt.ToolTipRole)
+        self.way_pick.setToolTip("描き方。Pro モード: 工程に分けて描き、工程ごとに検品する。"
+                                 "Select モード: 案を並べて、採用する 1 枚を選ぶ。AI モード: 今までの描き方で速く描く")
         self.way_pick.setAccessibleName("描き方")
-        self.way_pick.addItem("Select モード", SELECT)   # 並びの 3 つ目に足す（前の 2 つの番号を変えない）
-        self.way_pick.setItemData(2, SELECT + "。A 案、B 案…と描いて並べ、採用する 1 枚を選ぶ。赤ペンの直しも案を並べる", Qt.ToolTipRole)
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
         self.way_pick.currentIndexChanged.connect(self._pick_way)
         # 描くボタンの帯に並べると、狭い欄で描くボタンが幅 0 に潰れたので、帯のすぐ上の 1 行に置く

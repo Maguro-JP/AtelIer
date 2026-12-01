@@ -423,8 +423,9 @@ class OtherWaysTest(Base):
     def test_select_mode(self):
         from atelier.panels.proposal_dialog import ADOPT
         w = self.w
-        w.way_pick.setCurrentIndex(2)
-        self.addCleanup(lambda: w.way_pick.setCurrentIndex(0))
+        from atelier.app.settings import AI_MODE, SELECT
+        w.choose_way(SELECT)
+        self.addCleanup(lambda: w.choose_way(AI_MODE))
         w.proposal_spin.setValue(2)
         asked = []
         w.ask_pick = lambda images, fix: (asked.append(len(images)), (ADOPT, 1))[1]
