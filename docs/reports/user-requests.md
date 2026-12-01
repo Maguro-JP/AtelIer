@@ -414,3 +414,4 @@
 | F44 | 検品が、線で 1 本ずつ描かれた指と絵の端の背景を「体から離れている物」と言わない（2026-12-01、本物の工程の絵で見つけた） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
 | F45 | 線画の線が弱くて指が消えるのを直す（2026-12-01） | 直した | atelier/ai/phase_tools.py、tests/test_phases.py |
 | F46 | 案を複数描いて利用者が選び、選んだ絵に赤ペンで指示してまた案を出す流れ（Select モード。提案数は枚数と別で Select モードのときだけ出す。窓は描き方で使う欄だけを出す。2026-12-01） | 入れた | atelier/panels/proposal_dialog.py、atelier/app/window/ai_results.py、tests/test_proposals.py |
+| F48 | ツールそのもの（線、塗り、消しゴム、動きの軽さ）の質を、市販のペイントソフトに近い水準まで上げる（2026-12-01） | 進めている | atelier/paint/brush.py、atelier/paint/canvas.py、atelier/paint/drawing_assist.py、atelier/bench/paint_quality_bench.py、tests/test_paint_quality.py、docs/knowledge/paint-quality.md |
