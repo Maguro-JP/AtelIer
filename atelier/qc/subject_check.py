@@ -11,7 +11,7 @@
 - 模様: 繰り返しのそろい
 - 背景だけの絵: 頼んでいない人
 測れなかった物は readable を False にし、「崩れが無い」とは返さない。部品はあるのに絵から読めない物は unreadable（工程の崩れ。
-精度優先は直して確かめ直す）、部品が無い物は missing_parts（絵の崩れではない。利用者に「この検品は部品が無くて読めていない」と出す）に分ける。
+Pro モードは直して確かめ直す）、部品が無い物は missing_parts（絵の崩れではない。利用者に「この検品は部品が無くて読めていない」と出す）に分ける。
 線の読み取りは phase_tools の Hough（_hough_lines）と塊（_components）を使い回し、同じ計算を 2 度作らない。
 閾値は合成の絵と Actions の絵で決めた。動かすときは docs/knowledge/subject-qc.md の数字と比べる。
 """
@@ -453,7 +453,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
 
 
 def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> dict:
-    """精度優先の工程から呼ぶ入口。題材の検品と、表に無い題材のときのその場の調べ物を 1 つにする。
+    """Pro モードの工程から呼ぶ入口。題材の検品と、表に無い題材のときのその場の調べ物を 1 つにする。
     人物は今の検品（手・足・顔・骨組み）が見るので、ここでは何もしない。どの例外でも描く流れを止めない"""
     try:
         tags = (req or {}).get("read") if (req or {}).get("readable") else None

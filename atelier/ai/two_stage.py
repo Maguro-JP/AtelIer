@@ -106,7 +106,7 @@ _KEPT_POSE: tuple = (None, None)   # (画素まで同じかの鍵, 結果)。rel
 
 
 def _exact_key(image) -> tuple:
-    """絵の大きさと全部の画素の md5。精度優先は手の検品で模型を離したすぐあとに、同じ絵で骨組みを読み、VitPose（約 350MB）を読み直していた"""
+    """絵の大きさと全部の画素の md5。Pro モードは手の検品で模型を離したすぐあとに、同じ絵で骨組みを読み、VitPose（約 350MB）を読み直していた"""
     import hashlib
     rgb = image.convert("RGB")
     return (rgb.size, hashlib.md5(rgb.tobytes()).hexdigest())

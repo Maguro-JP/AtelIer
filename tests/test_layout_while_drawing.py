@@ -4,7 +4,7 @@
 Qt が次の受け手に緊急停止のボタンを選んだ。そのあと絵を動かすつもりで押した Space が緊急停止を押し、描くのが止まった。
 
 ここは、起きていた不具合（StrayKeyTest）、1 つのキーの割り当て（KeysTest）、Select モードと赤ペンの直し（OtherWaysTest）。
-配置を変える入口を全部回す試験と精度優先は tests/test_layout_entrances.py（1 ファイルの時間の上限に収めるために分けた）。
+配置を変える入口を全部回す試験とPro モードは tests/test_layout_entrances.py（1 ファイルの時間の上限に収めるために分けた）。
 """
 import os
 import sys

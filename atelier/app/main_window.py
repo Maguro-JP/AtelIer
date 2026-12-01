@@ -256,14 +256,14 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         count_label.setBuddy(self.ai_panel.count_spin)
         count_label.setToolTip(self.ai_panel.count_spin.toolTip())
         self.count_label = count_label
-        # 描き方のモード（AI モード / 精度優先）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
+        # 描き方のモード（AI モード / Pro モード）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
         from atelier.app.settings import AI_MODE, PRECISE, SELECT
         self.way_pick = QComboBox()
         self.way_pick.addItem("AI モード", AI_MODE)
-        self.way_pick.addItem("精度優先", PRECISE)
+        self.way_pick.addItem("Pro モード", PRECISE)
         self.way_pick.setItemData(0, AI_MODE, Qt.ToolTipRole)
         self.way_pick.setItemData(1, PRECISE + "。構図 → 体型と姿勢 → 線画 → 塗り → 仕上げの順に、工程ごとに検品して描く", Qt.ToolTipRole)
-        self.way_pick.setToolTip("描き方。AI モード: 今までの描き方で速く描く。精度優先: 工程に分けて描き、工程ごとに検品する。"
+        self.way_pick.setToolTip("描き方。AI モード: 今までの描き方で速く描く。Pro モード: 工程に分けて描き、工程ごとに検品する。"
                                  "Select モード: 案を並べて、採用する 1 枚を選ぶ")
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.addItem("Select モード", SELECT)   # 並びの 3 つ目に足す（前の 2 つの番号を変えない）
@@ -876,7 +876,7 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         # 0.5.19 までの版が書いた赤ペンの直しだけの絵を、履歴・ライブラリーから外してごみ箱へ移す（開いたあと裏で 1 度だけ）
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, self, self.sweep_old_redpen)   # 窓に結ぶ（先に閉じて消えた窓では呼ばない）
-        QTimer.singleShot(0, self, self.sweep_phase_interim)   # 前の版が溜めた精度優先の途中の絵を、1 回だけ聞いてごみ箱へ
+        QTimer.singleShot(0, self, self.sweep_phase_interim)   # 前の版が溜めたPro モードの途中の絵を、1 回だけ聞いてごみ箱へ
         if studio is None:
             QTimer.singleShot(0, self, self.sweep_missing_library)   # 登録の道に無い絵を自動で探して付け替える（本番のライブラリーだけ）
         self.library_panel = LibraryPanel(self)

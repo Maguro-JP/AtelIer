@@ -136,7 +136,7 @@ REPAIR_KEYS = ("person", "parts")   # 起動のときに入れ直す模型。体
 
 def repair_missing() -> list[Part]:
     """起動のときに入れ直す、足りない部品。pip の部品（文字の読み）に加えて、体の検品が使う人の枠と部位分けの模型。
-    人の枠が無い機械では、体の検品が「人の数: Can't load image processor」で毎回読めず、精度優先のアタリと仕上げが
+    人の枠が無い機械では、体の検品が「人の数: Can't load image processor」で毎回読めず、Pro モードのアタリと仕上げが
     「検品できませんでした」で落ちた（run 46198115578。台が取っていなかったのと同じ形が、後から部品が増えた利用者の機械でも起きる）"""
     return [p for p in PARTS if (p.pip or p.key in REPAIR_KEYS) and not ready(p)]
 

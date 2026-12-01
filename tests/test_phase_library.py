@@ -1,4 +1,4 @@
-"""精度優先で 1 回描くごとに、ライブラリーに増えるのは利用者が見る最後の絵 1 枚だけかを、本物の窓の経路（offscreen、偽の模型）で数える。
+"""Pro モードで 1 回描くごとに、ライブラリーに増えるのは利用者が見る最後の絵 1 枚だけかを、本物の窓の経路（offscreen、偽の模型）で数える。
 0.1.16 までは、崩れが残って聞いて止まるたびに途中の絵がライブラリーと履歴に足され、描き続けると溜まった。
 溜まった分は、起動のときに 1 回だけ聞いてごみ箱へ移せる（戻せる）ことも確かめる"""
 from __future__ import annotations
@@ -195,7 +195,7 @@ class PhaseLibraryTest(unittest.TestCase):
                 w.sweep_phase_interim()   # 2 度目は聞かない
                 self.qapp.processEvents()
                 self.assertEqual(len(asked), 1)
-            entries = [x for x in w.trash.entries() if x.get("label") == "精度優先の途中の絵"]
+            entries = [x for x in w.trash.entries() if x.get("label") == "Pro モードの途中の絵"]
             self.assertEqual(len(entries), 1)
             self.assertTrue(w.restore_trash(entries[0]["key"]))
             self.assertTrue(a.exists() and b.exists() and c.exists())

@@ -186,13 +186,13 @@ class SettingsAndDebugMixin:
         dock.visibilityChanged.connect(
             lambda v: self._usage_timer.start() if v else self._usage_timer.stop())
         lay.addWidget(self.debug_usage_label)
-        # 土台の絵の重ね表示（デバッグ専用）: 精度優先の基準にした土台の絵を、今の絵に
+        # 土台の絵の重ね表示（デバッグ専用）: Pro モードの基準にした土台の絵を、今の絵に
         # 薄く重ねて、何を直そうとしているのかを見られるようにする。通常の見せ方では出さない
         from PySide6.QtWidgets import QSlider
         base_row = QHBoxLayout()
         self.base_overlay_btn = QPushButton("土台の絵を薄く重ねる")
         self.base_overlay_btn.setCheckable(True)
-        self.base_overlay_btn.setToolTip("精度優先の基準にした土台の絵（80 点の一発の絵）を、今描いている絵に薄く重ねます")
+        self.base_overlay_btn.setToolTip("Pro モードの基準にした土台の絵（80 点の一発の絵）を、今描いている絵に薄く重ねます")
         self.base_overlay_btn.toggled.connect(self._toggle_base_overlay)
         self.base_overlay_slider = QSlider(Qt.Horizontal)
         self.base_overlay_slider.setRange(10, 80)

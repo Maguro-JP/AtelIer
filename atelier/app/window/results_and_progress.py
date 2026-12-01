@@ -60,7 +60,7 @@ class ResultsAndProgressMixin:
     WORK_LAYER = "描いている絵"
 
     def show_phase_work(self, img, tag: dict):
-        """精度優先で線画から先の工程が描けたら、その絵を一番上の作業用のレイヤー（描いている絵）に置き、
+        """Pro モードで線画から先の工程が描けたら、その絵を一番上の作業用のレイヤー（描いている絵）に置き、
         前の工程の絵から筆で描き込む様子を見せる（atelier/paint/brush_reveal.py）。
         前は検品を全部通るまで何も出さず、何十分も「描いています」のまま何も見えなかった。
         レイヤーは初めの 1 回だけ「元に戻す」に積んで足し（元に戻すで消せる。元の絵には触らない）、2 回目からは中身だけを差し替える"""
@@ -262,7 +262,7 @@ class ResultsAndProgressMixin:
         self.stop_button.setEnabled(False)
         self.button.setEnabled(True)
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
-        if stopped:   # 精度優先で描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
+        if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
         else:

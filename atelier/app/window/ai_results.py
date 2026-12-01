@@ -26,7 +26,7 @@ class AiResultsMixin:
         if self.job_kind == "fix":
             self._on_fixed(path)
             return
-        # 精度優先で聞いて止まった回の絵は途中の絵。隠したレイヤーにだけ置き、ライブラリーと描いた絵の履歴には入れない
+        # Pro モードで聞いて止まった回の絵は途中の絵。隠したレイヤーにだけ置き、ライブラリーと描いた絵の履歴には入れない
         interim = self._phases_asked()
         if not interim:
             self.images.append(path)
@@ -41,7 +41,7 @@ class AiResultsMixin:
             elif first and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and self._phases_undone():
-                # 精度優先で検品を通っていない絵（聞いて止まった・アタリで止まった絵）はキャンバスに出さない。
+                # Pro モードで検品を通っていない絵（聞いて止まった・アタリで止まった絵）はキャンバスに出さない。
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
@@ -124,7 +124,7 @@ class AiResultsMixin:
         return "go"
 
     def offer_phase_ways(self, ask: dict):
-        """精度優先が崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。
+        """Pro モードが崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。
         窓は閉じずに置く（赤ペンで囲む間もキャンバスを触れるように、ほかの操作を塞がない）"""
         from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
         old = getattr(self, "_phase_ways", None)
@@ -210,12 +210,12 @@ class AiResultsMixin:
         return self._resume_phase(ask["key"], (REDPEN, str(path)))
 
     def _phases_undone(self) -> bool:
-        """精度優先で描き、全部の工程が検品を通らずに返った回（聞いて止まった回）なら True"""
+        """Pro モードで描き、全部の工程が検品を通らずに返った回（聞いて止まった回）なら True"""
         studio = getattr(self, "job_studio", None) or self.studio
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and getattr(studio, "last_passed", None) is False
 
     def _phases_asked(self) -> bool:
-        """精度優先で、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
+        """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
         studio = getattr(self, "job_studio", None) or self.studio
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(getattr(studio, "last_asked", None))
 
@@ -240,9 +240,9 @@ class AiResultsMixin:
                      + ("（1 回直しました）" if r["fixed"] else ""))
 
     def _put_stopped_phases(self):
-        """精度優先で描いている途中に「止める」を押されたら、止めた所までの絵を一番上のレイヤーに、工程ごとの絵を隠したレイヤーに置く。
+        """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵を一番上のレイヤーに、工程ごとの絵を隠したレイヤーに置く。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
-        返りは (見出し, 説明)。精度優先の回でなければ None"""
+        返りは (見出し, 説明)。Pro モードの回でなければ None"""
         import json
         if getattr(self, "job_kind", None) != "draw":
             return None
@@ -342,7 +342,7 @@ class AiResultsMixin:
 
     # ---- 案を並べて選ぶ（Select モード）----
     def _proposals(self) -> int:
-        """提案数。Select モードのときだけ効く。AI モードと精度優先は 1（今までどおり）"""
+        """提案数。Select モードのときだけ効く。AI モードとPro モードは 1（今までどおり）"""
         from atelier.app.settings import SELECT
         return max(2, self.proposal_spin.value()) if self.settings.get("draw_way") == SELECT else 1
 
@@ -460,7 +460,7 @@ class AiResultsMixin:
                 it.setToolTip(f"{result}\n{it.toolTip()}")
         studio = getattr(self, "job_studio", None) or self.studio
         undone = self.job_kind == "draw" and getattr(studio, "last_phases", None) and getattr(studio, "last_passed", None) is False
-        if undone:   # 精度優先で検品を通らなかった回は「描けました」と出さない（出来たかは利用者が決める）
+        if undone:   # Pro モードで検品を通らなかった回は「描けました」と出さない（出来たかは利用者が決める）
             result = "未完成です（崩れが残っています）"
             bad = list(getattr(studio, "last_left", []) or ["検品を通っていません"])
         job = getattr(self, "job", None)
@@ -473,7 +473,7 @@ class AiResultsMixin:
         self.activity.end(result, None, record=False)
         if undone:
             ask = getattr(studio, "last_asked", None) or {}
-            # 精度優先は直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
+            # Pro モードは直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
             how = ("。「" + ask["phase"] + "」で止めました。直し方: " + "、".join(ask.get("choices") or [])) if ask.get("phase") else ""
             self.say("未完成です。残った崩れ: " + "、".join(bad[:5]) + how)
             if ask.get("key"):

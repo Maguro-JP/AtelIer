@@ -1374,7 +1374,7 @@ class BrokenChecksTest(unittest.TestCase):
 
 
 class WindowFlowTest(unittest.TestCase):
-    """本物の窓の経路（offscreen の Window、偽の模型）で精度優先を流す。1 工程目のあとに帯が満ちて終わったように見えた"""
+    """本物の窓の経路（offscreen の Window、偽の模型）でPro モードを流す。1 工程目のあとに帯が満ちて終わったように見えた"""
 
     def test_progress_runs_through_all_phases(self):
         import time
@@ -1464,7 +1464,7 @@ class WindowFlowTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), Painter(), Path(d.name)))
         old = w.settings.store.value("draw_way")
         try:
-            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["AI モード", "精度優先", "Select モード"])
+            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["AI モード", "Pro モード", "Select モード"])
             self.assertTrue(w.way_pick.toolTip())
             w.way_pick.setCurrentIndex(1)
             self.assertEqual(w.studio.way, "phases")
@@ -1565,7 +1565,7 @@ class CountLimitTest(unittest.TestCase):
 
 
 class PreviewTest(unittest.TestCase):
-    """精度優先でも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）"""
+    """Pro モードでも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）"""
 
     def test_each_phase_image_is_shown(self):
         shown, now, phases_shown = [], [""], []
@@ -1779,7 +1779,7 @@ class NoWholeRedrawTest(unittest.TestCase):
 
 
 class UndoneNotOnCanvasTest(unittest.TestCase):
-    """精度優先で検品を通らずに返った絵（聞いて止まった絵）はキャンバスに出さず、隠したレイヤーにだけ置く。通った絵だけを出す"""
+    """Pro モードで検品を通らずに返った絵（聞いて止まった絵）はキャンバスに出さず、隠したレイヤーにだけ置く。通った絵だけを出す"""
 
     def run_one(self, passed):
         from PIL import Image

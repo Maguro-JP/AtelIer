@@ -1923,7 +1923,7 @@ class Studio:
         say = on_status or (lambda msg: None)
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）
         self.last_asked = None   # 聞いて止まった回の印も、回ごとに戻す（AI モードの絵を途中の絵と取り違えない）
-        self.last_plan = None   # 精度優先の工程の並び（atelier/ai/phase_plan.py）
+        self.last_plan = None   # Pro モードの工程の並び（atelier/ai/phase_plan.py）
         self.last_phase_keep = None   # 工程に分けて描いている回の工程の絵の置き場（止めたときに窓が読む）
         if refused(text):
             raise ValueError("子どもを性的に描く頼みは描きません")
@@ -2292,7 +2292,7 @@ class Studio:
             return ans
         return confirm
 
-    phase_answer = None   # 精度優先が止めて聞いた工程に、窓の 4 つのボタンで選んだ答え（再開の 1 回だけ使う）
+    phase_answer = None   # Pro モードが止めて聞いた工程に、窓の 4 つのボタンで選んだ答え（再開の 1 回だけ使う）
 
     def _phase_answer(self, as_tags):
         """窓で選んだ答えを取り出す（使ったら消す）。足した言葉は頼みと同じく訳してから模型に渡す"""
@@ -2459,7 +2459,7 @@ class Studio:
         from PIL import Image, ImageDraw
         from atelier.qc import hand_check as handcheck
         from atelier.ai import phase_tools as pt
-        from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（精度優先の直しと同じ決まり）
+        from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（Pro モードの直しと同じ決まり）
         best = None   # (崩れの数, 絵, 崩れ, 検品の結果)。直しで崩れが増えた回の絵は使わない（直すたびに別の所が崩れることがあった）
 
         def done(img):
@@ -2505,7 +2505,7 @@ class Studio:
                         cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
                         d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
                     # 渡す言葉は、その囲みの直す内容の言葉だけ。依頼の文をそのまま渡すと、
-                    # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。精度優先の直しと同じ決まり）
+                    # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。Pro モードの直しと同じ決まり）
                     tried = self.painter.redraw(fix_words(detail) or prompt, seed + 991, image, mask, strength=0.4)
                     again = handcheck.check(tried, asked=prompt)
                     self.hand_rounds.append({"round": r, "detail": True, "bad": again["bad"]})

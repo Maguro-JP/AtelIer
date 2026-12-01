@@ -725,6 +725,14 @@ class Plan:
         return self._meta[self._at(t)][1]
 
 
+def _upper_end(a, b):
+    """2 つの端（y, x）のうち、筆を入れる側。縦に伸びる線は上の端、横に寝た線（縦の差が横の差の半分より小さい）は左の端"""
+    dy, dx = abs(a[0] - b[0]), abs(a[1] - b[1])
+    if dy * 2 < dx:
+        return a if (a[1], a[0]) <= (b[1], b[0]) else b
+    return a if (a[0], a[1]) <= (b[0], b[1]) else b
+
+
 def _walk(cells: set, seed):
     """線の升を、ペンが線に沿って前へ進む順にたどる。始まりは seed に近い線の端。
     升ごとに、隣の升のうち始まりから一番近い（まだ進んでいない）物へ進むので、線の幅の中を
@@ -750,7 +758,9 @@ def _walk(cells: set, seed):
     far = max(d0, key=d0.get)
     df = bfs(far)
     end2 = max(df, key=df.get)
-    start = end2 if d0.get(end2, 0) <= d0.get(far, 0) else far
+    # 線の 2 つの端のうち、上の端から始める（横に寝た線は左の端から）。人は線を上から下へ、左から右へ引く。
+    # 前は今の筆の位置に近い端から始めたので、下から上へ引く線が多く、人の描き方に見えなかった
+    start = _upper_end(far, end2)
     dist = bfs(start)
     for c in cells:   # つながっていない升（無いはず）は後に回す
         dist.setdefault(c, 10 ** 9)

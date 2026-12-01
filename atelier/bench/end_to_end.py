@@ -14,7 +14,7 @@
 7. 窓から、利用者が押すのと同じメソッドを通す。
    描いた絵がキャンバスの一番上のレイヤーになるか、
    赤ペンの囲みの中だけが直るか（囲みの外の画素の変わった数を数える）、検品の結果が返るか、
-   作業ファイルに保存して窓を開き直し、レイヤーの数と絵が同じか、精度優先で描いて工程ごとの絵が出るか
+   作業ファイルに保存して窓を開き直し、レイヤーの数と絵が同じか、Pro モードで描いて工程ごとの絵が出るか
 
 模型は数 GB あるので、形が同じで小さい試験用の SDXL（hf-internal-testing/tiny-stable-diffusion-xl-pipe）を使う。絵の出来は見ない。
 結果は report.json に書き、1 つでも落ちたら終了コード 1 で終わる。
@@ -302,7 +302,7 @@ def main():
     win: dict = {}
 
     def press_draw(w, text, way_index):
-        w.way_pick.setCurrentIndex(way_index)   # 0: AI モード、1: 精度優先
+        w.way_pick.setCurrentIndex(way_index)   # 0: AI モード、1: Pro モード
         w.mode.setCurrentIndex(0)
         w.entry.setText(text)
         w.send()
@@ -412,7 +412,7 @@ def main():
         return detail
 
     def precise_draw():
-        # 小さな模型は人を描けず、精度優先の検品を通る絵が出来ない（最後まで通ることは、人を描ける模型の段 precise-real で見る）。
+        # 小さな模型は人を描けず、Pro モードの検品を通る絵が出来ない（最後まで通ることは、人を描ける模型の段 precise-real で見る）。
         # ここでは決めた時間だけ描かせて「止める」を押し、描いている間ずっと見えるレイヤーを見張る。
         # 途中のアタリや検品を通っていない絵が見えるレイヤーに出たら落とし、聞いて止まったら落とし、通っていないのに「描けました」が出たら落とす
         import re as _re
@@ -460,9 +460,9 @@ def main():
         if seen_visible:
             raise RuntimeError(f"描いている途中・検品を通っていない絵がキャンバスの見えるレイヤーに出た: {detail}")
         if any("直し方を選んでください" in m or "崩れが残ったので止めました" in m for m in st):
-            raise RuntimeError(f"精度優先が聞いて止まった: {detail}")
+            raise RuntimeError(f"Pro モードが聞いて止まった: {detail}")
         if any("前の工程の絵を土台に" in m for m in st):
-            raise RuntimeError(f"精度優先が絵の全体を描き直した: {detail}")
+            raise RuntimeError(f"Pro モードが絵の全体を描き直した: {detail}")
         if any("描けました" in m for m in ran) and not passed:
             raise RuntimeError(f"検品を通っていないのに「描けました」と出た: {detail}")
         work = [n for n in after if n.startswith(w.WORK_LAYER)]
@@ -509,7 +509,7 @@ def main():
         ok = step("窓で描き、絵が一番上のレイヤーになる", draw_in_window) and ok
         ok = step("赤ペンで囲んだ中だけを直す", redpen_fix) and ok
         ok = step("描いた絵を検品する", inspect) and ok
-        ok = step("精度優先で描き、工程ごとの絵が出る", precise_draw) and ok
+        ok = step("Pro モードで描き、工程ごとの絵が出る", precise_draw) and ok
     report["said"] = said[-40:]
     if win.get("w") is not None:
         win["w"].close()

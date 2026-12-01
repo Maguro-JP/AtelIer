@@ -416,6 +416,8 @@
 | F46 | 案を複数描いて利用者が選び、選んだ絵に赤ペンで指示してまた案を出す流れ（Select モード。提案数は枚数と別で Select モードのときだけ出す。窓は描き方で使う欄だけを出す。2026-12-01） | 入れた | atelier/panels/proposal_dialog.py、atelier/app/window/ai_results.py、tests/test_proposals.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_brush_reveal.py |
 | F50 | 描いている途中にレイアウトが変わって止まる不具合を直す。ショートカットキーなどで描いている最中にレイアウトが変わっても、描くのが止まらないようにする（2026-12-01） | 直した（窓の試験で再現した止まり方は、配置が変わってキーの受け手が緊急停止のボタンに移り、Space で止まる形。配置を変える操作そのものでは止まらなかった。Windows の実機では確かめていない） | atelier/app/window/layout.py、atelier/app/main_window.py、tests/test_layout_while_drawing.py、tests/test_layout_entrances.py |
+| F51 | 「精度優先」の呼び名を「Pro モード」にする（2026-12-01） | 入れた | atelier/app/settings.py、atelier/app/main_window.py |
+| F52 | AI が描く様子で、線を下から上へ引かない（線は上の端から。2026-12-01） | 直した | atelier/paint/brush_reveal.py、tests/test_reveal_human.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_reveal_brush.py、tests/test_brush_reveal.py |
 | F49 | AI が描く様子の見せ方を本物の筆で描く形にする（2026-12-01） | 入れた | atelier/paint/brush_reveal.py、tests/test_reveal_brush.py |
 | F48 | ツールそのもの（線、塗り、消しゴム、動きの軽さ）の質を、市販のペイントソフトに近い水準まで上げる（2026-12-01） | 進めている | atelier/paint/brush.py、atelier/paint/canvas.py、atelier/paint/drawing_assist.py、atelier/bench/paint_quality_bench.py、tests/test_paint_quality.py、docs/knowledge/paint-quality.md |

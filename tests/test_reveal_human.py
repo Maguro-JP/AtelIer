@@ -351,3 +351,14 @@ class FinishWithPendingTest(unittest.TestCase):
         pl.show(mid, done, keep=True)       # 待ちの最後も途中の絵なら、その絵を重ね絵として残す
         pl.finish()
         self.assertTrue(c.overlay.isVisible())
+
+
+class TopDownTest(unittest.TestCase):
+    """人は線を上から下へ引く。線を下から上へ引く動きにしない"""
+
+    def test_line_starts_at_upper_or_left_end(self):
+        from atelier.paint import brush_reveal as br
+        tall = {(y, 5) for y in range(3, 40)}
+        self.assertEqual(br._walk(tall, (39, 5))[0], (3, 5))      # 筆が下にあっても、縦の線は上の端から
+        wide = {(7, x) for x in range(2, 50)}
+        self.assertEqual(br._walk(wide, (7, 49))[0], (7, 2))      # 横の線は左の端から

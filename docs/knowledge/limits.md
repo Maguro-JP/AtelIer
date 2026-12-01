@@ -14,7 +14,7 @@
 
 | 場所 | 前 | 今 |
 |---|---|---|
-| 精度優先の囲みの直し（phases.py） | MENDS = 3 回で次の工程へ進む | 進まなかった直しが NO_PROGRESS 回続いたら止める |
+| Pro モードの囲みの直し（phases.py） | MENDS = 3 回で次の工程へ進む | 進まなかった直しが NO_PROGRESS 回続いたら止める |
 | AI モードの直し（engine.py の draw） | REDRAW_TRIES = 1 | Stall |
 | 2 段の描き直し（engine.py） | REDRAW_TRIES = 1 | Stall |
 | 手の直し（engine.py の _fix_hands、two_stage.fix_hands） | FIX_ROUNDS = 6 | Stall |
