@@ -7,6 +7,8 @@
 """
 from __future__ import annotations
 
+import re
+
 UNREADABLE = "検品できませんでした"   # 読めない絵は崩れとして扱う（「崩れが無い」にしない）
 OTHER = "ほかの崩れ"
 READABLE = "読めるか"
@@ -81,8 +83,16 @@ PHASE_ITEMS = [
 REGION_ITEMS = ("手", "足", "顔")
 
 
+# 手・足・顔の検品の文は「手 2: …」「足 1: …」「顔 1: …」と、頭に部位と番号が付く。頭で決まる文は、中の語では決めない
+# （「手 2: 指が足りない」は「足りない」の「足」に当たって足の項目に入り、足の枠で直そうとして手が直らなかった）
+PART_HEAD = re.compile(r"^(手|足|顔) ?\d+ ?[:：]")
+
+
 def item_of(flaw: str) -> str:
     text = str(flaw)
+    head = PART_HEAD.match(text)
+    if head:
+        return head.group(1)
     for item, words in KEYWORDS:
         if any(w in text for w in words):
             return item

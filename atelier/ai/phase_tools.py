@@ -52,6 +52,19 @@ CATCHLIGHT = 200      # 目の中にこれより明るい画素が無ければ�
 EYE_BLOB_WIDE = 1.6   # 目の光を置く瞳の塊: 幅が高さのこの倍を超える塊は眉・まつ毛とみなす（本物の絵の眉の欠片は 2.5。私の推測）
 EYE_BLOB_AREA = 0.04  # 目の光を置く瞳の塊: 囲みの面積のこの割合より小さい塊は瞳ではない（私の推測）
 EYE_BLOB_FILL = 0.4   # 目の光を置く瞳の塊: 枠に占める割合がこれ未満の細い塊は線とみなす（私の推測）
+EYE_OPEN = 0.08       # 瞳を探す: 暗い所から、囲みの短い辺のこの割合より細い所（まつ毛・眉・髪の筋）を外して、瞳と前髪・まつ毛のつながりを切る（私の推測）
+EYE_HAIR = 0.35       # 瞳を探す: 囲みの短い辺のこの割合の半径の円が入る暗い所は、瞳ではなく太い髪の塊とみて外す（瞳の幅は囲みの半分ほど。私の推測）
+EYE_ROUND_AT = 0.75   # 瞳を探す: 髪を外した残りの塊は、上からこの割合の高さの幅を見る（私の推測）
+EYE_ROUND_LOW = 0.5   # 瞳を探す: その高さの幅が一番広い所のこの割合より狭い塊は、下へ尖る前髪の先とみなす（半円は 0.66、三角は 0.25。私の推測）
+EYE_ROUND_FILL = 0.5  # 瞳を探す: 髪を外した残りの塊（穴を埋めた形）が枠に占める割合がこれ未満なら、瞳ではない（半円は 0.79。本物の絵の、まつ毛と前髪の切れ端が付いた瞳は 0.6 前後。私の推測）
+EYE_TALL = 1.2        # 瞳を探す: 髪を外した残りの塊は、下から、それまでの一番広い幅のこの倍の高さで切る（瞳の見えている所は幅より大きくは高くない。上はまつ毛と前髪。私の推測）
+EYE_NECK = 0.7        # 瞳を探す: 幅がそれまでの一番広い幅のこの割合より狭くなった所を、瞳と上の物（まつ毛・前髪の筋）の間のくびれとみて切る（私の推測）
+EYE_DARK = 0.62       # 目を探す: 肌の明るさのこの割合より暗い所を、瞳・まつ毛・髪の候補にする（私の推測）
+EYE_SEEK_UP = 0.6     # 目を探す: 体の点の目から上へ、目の距離のこの割合まで見る（体の点が正しい顔では、目は体の点の上下に目の距離の 0.25 倍ずつ広がる。体の点が目より少し下に出ても、目の上の端が窓の縁に触れない幅。私の推測）
+EYE_SEEK_DOWN = 0.8   # 目を探す: 体の点の目から下へ、目の距離のこの割合まで見る（アニメの顔では体の点が眉の高さにずれ、本物の絵で目の距離の 0.54 倍だけ下に目があった）
+EYE_SEEK_SIDE = 0.45  # 目を探す: 体の点の目から左右へ、目の距離のこの割合まで見る（両目の窓が重ならない幅。私の推測）
+EYE_PUPIL_LEAST = 0.1   # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より小さければ瞳ではない（鼻・口の点。私の推測）
+EYE_PUPIL_MOST = 0.5    # 目を探す: 瞳の塊の幅と高さが、目の距離のこの割合より大きければ瞳ではない（髪の束。私の推測）
 SHRINK = 8            # 縮めて見る倍率
 SHRINK_CONTRAST = 12  # 縮めた絵で人物と紙の明るさの差がこれより小さければ、主役が目立たない
 FLIP_MOST = 0.32      # 顔を左右に反転して重ねた差（0〜1）がこれを超えたら、顔が片側に歪んでいる
@@ -1367,6 +1380,7 @@ def shade_second(image, lit: dict, keep=None, subject=None):
 
 
 def eye_boxes(points: dict) -> list[tuple[int, int, int, int]]:
+    """体の点の目から作る囲み。アニメの顔では体の点が眉の高さにずれるので、絵があるときは eye_boxes_on を使う"""
     if "left_eye" not in points or "right_eye" not in points:
         return []
     (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
@@ -1374,29 +1388,228 @@ def eye_boxes(points: dict) -> list[tuple[int, int, int, int]]:
     return [(int(x - r), int(y - r), int(x + r), int(y + r)) for x, y in ((lx, ly), (rx, ry))]
 
 
-def catchlights(image, points: dict) -> dict:
-    """目の光: 両目の囲みの中の一番明るい画素"""
-    lum = luminance(image)
+def _disk(r: int):
+    import numpy as np
+    yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
+    return (yy * yy + xx * xx) <= r * r + 1
+
+
+def _round_bottom(blob):
+    """暗い塊の、下の丸い所（瞳）だけを残した型。瞳にまつ毛や前髪の筋が上から付いた塊は、下から見ると、
+    瞳の幅まで広がったあと、くびれるか、瞳の幅より高く上へ伸びる。下から行ごとの幅を見て、くびれた所
+    （それまでの一番広い幅の EYE_NECK 倍より狭い）か、高さがそれまでの一番広い幅の EYE_TALL 倍を超えた所で切る"""
+    import numpy as np
+    out = np.zeros_like(blob)
+    rows = np.nonzero(blob.any(axis=1))[0]
+    widest = 0
+    for y in rows[::-1]:
+        wd = int(blob[y].sum())
+        tall = rows[-1] - y + 1
+        if widest and (tall > widest * EYE_TALL or (tall > widest * 0.5 and wd < widest * EYE_NECK)):
+            break
+        widest = max(widest, wd)
+        out[y] = blob[y]
+    return out
+
+
+def _eye_blobs(L, win, dark_below, least_area, hair_r, thin_r, sizes=None, deep=True):
+    """窓（x0, y0, x1, y1）の中の、瞳らしい暗い塊。返すのは [(画素の数, 窓の中の座標の真偽の配列)] で、確かな探し方の順。
+    1. 暗い所（dark_below より暗い）の塊そのもの。deep=False はここまで。
+    2. 細い所（まつ毛・眉・髪の筋。半径 thin_r）を外して、瞳と縁のつながりを切った塊。
+    3. 太い髪の塊（半径 hair_r の円が入る暗い所。窓の外まで見る）を外した残りの、下の丸い所。瞳がまつ毛ごと前髪に埋まっている目は、
+       前髪から下へ突き出た半島になっていて、1 と 2 では髪と一つながりのまま窓の縁に触れる。3 は前髪の先（下へ尖る）も
+       切り出すので、下の方まで幅のある丸い塊（瞳の底は丸い）だけを採る。
+    どれも、窓の縁に触れる塊（前髪や横の髪の続き）、横に細長い塊（眉・まつ毛）、細い線の塊は採らない。
+    sizes=(一番小さい辺, 一番大きい辺) があれば、塊の幅と高さをその間に限る"""
+    import numpy as np
+    from scipy import ndimage
+    x0, y0, x1, y1 = win
+    h, w = L.shape
+    hb, wb = y1 - y0, x1 - x0
+    ex0, ey0, ex1, ey1 = max(0, x0 - hair_r), max(0, y0 - hair_r), min(w, x1 + hair_r), min(h, y1 + hair_r)
+    dark_ext = L[ey0:ey1, ex0:ex1] < dark_below
+    if deep:
+        # 暗い所に囲まれた小さな明るい所（瞳の中の光）は、瞳の一部として埋めてから探す。埋めないと、光のある瞳は輪になり、
+        # 細い所を外す探し方で輪ごと消えて、光を置く前と後で違う塊を瞳と読んだ（置いた光を検品が見つけられなかった）。
+        # 白目や肌は外の肌とつながっているので埋まらない
+        holes = ndimage.binary_fill_holes(dark_ext) & ~dark_ext
+        hl, _hn = ndimage.label(holes)
+        small = np.concatenate([[False], np.bincount(hl.ravel())[1:] <= max(4, hair_r * hair_r)])
+        dark_ext = dark_ext | small[hl]
+    crop = (slice(y0 - ey0, y1 - ey0), slice(x0 - ex0, x1 - ex0))
+    dark = dark_ext[crop]
+
+    def pick(mask, round_bottom=False):
+        lab, _n = ndimage.label(mask)
+        found = []
+        for j, sl in enumerate(ndimage.find_objects(lab), 1):
+            blob = np.zeros((hb, wb), bool)
+            blob[sl] = lab[sl] == j
+            if round_bottom:
+                if sl[1].start == 0 or sl[0].stop == hb or sl[1].stop == wb:
+                    continue   # 横と下の縁に触れる塊は髪の続き。上の縁だけに触れる塊は、下の丸い所を切り出して見る
+                blob = _round_bottom(blob)
+            ys, xs = np.nonzero(blob)
+            if not len(ys):
+                continue
+            hh, ww = int(ys.max() - ys.min() + 1), int(xs.max() - xs.min() + 1)
+            if ys.min() == 0 or xs.min() == 0 or ys.max() == hb - 1 or xs.max() == wb - 1:
+                continue
+            area = int(blob.sum())
+            if area < least_area or ww > hh * EYE_BLOB_WIDE or area < hh * ww * EYE_BLOB_FILL:
+                continue
+            if sizes is not None and not (sizes[0] <= ww <= sizes[1] and sizes[0] <= hh <= sizes[1]):
+                continue
+            if round_bottom:
+                solid = ndimage.binary_fill_holes(blob[ys.min():ys.max() + 1, xs.min():xs.max() + 1])
+                widths = solid.sum(axis=1)
+                low = widths[min(hh - 1, int(hh * EYE_ROUND_AT))]
+                if solid.sum() < hh * ww * EYE_ROUND_FILL or low < widths.max() * EYE_ROUND_LOW:
+                    continue
+            found.append((area, blob))
+        return sorted(found, key=lambda t: -t[0])
+
+    out = pick(dark)
+    if not deep:
+        return out
+    thin = _disk(max(1, thin_r))
+    out += pick(ndimage.binary_opening(dark, structure=thin))
+    # 見ている範囲の外へ続く暗い所は、外でも暗いとみる（前髪は範囲の上へ続く。範囲で切れた髪を細い物と見誤ると、瞳と一つながりのまま残る）
+    big = _disk(max(2, hair_r))
+    hair = ndimage.binary_dilation(ndimage.binary_erosion(dark_ext, structure=big, border_value=1), structure=big)
+    if hair.any():
+        rest = ndimage.binary_opening(dark_ext & ~ndimage.binary_dilation(hair, iterations=1), structure=thin)
+        out += pick(rest[crop], round_bottom=True)
+    return out
+
+
+def _pupil(L, box, sure: bool = False):
+    """目の囲みの中の瞳の塊（囲みの中の座標の真偽の配列）。L は絵全体の明るさ、box は絵の中に収めた囲み。瞳らしい塊が無ければ None。
+    囲みの縁に触れる暗い塊は前髪や眉の続き、横に細長い塊は眉やまつ毛で、瞳ではない（そこへ光の点を置くと髪の上に白い粒が付いた）。
+    sure は、囲みが絵の中の目に合わせて置き直した物（eyes_on が瞳を見つけた囲み）のとき。そのときだけ、まつ毛や前髪とつながった瞳を
+    切り出す探し方まで使う。体の点から作っただけの囲みは前髪や眉に掛かっていることがあり、切り出す探し方は髪の切れ端を瞳と見誤る"""
+    import numpy as np
+    x0, y0, x1, y1 = box
+    part = L[y0:y1, x0:x1]
+    hb, wb = part.shape
+    if hb < 3 or wb < 3:
+        return None
+    side = min(hb, wb)
+    least = max(6, hb * wb * EYE_BLOB_AREA)
+    hair_r, thin_r = max(2, int(round(side * EYE_HAIR))), max(1, int(round(side * EYE_OPEN)))
+    if sure:
+        # 暗さの境は肌の明るさ（囲みの明るい側）から決める。囲みの中ほどの明るさ（中央の値）から決めると、囲みの半分より多くが
+        # 前髪の目では中央の値が髪の暗さになり、境が下がって瞳が輪郭の線だけになった（本物の絵の右目で、中央の値 84・境 48）
+        got = _eye_blobs(L, box, float(np.percentile(part, 90)) * EYE_DARK, least, hair_r, thin_r)
+    else:
+        # 囲みの中ほどの明るさ（中央の値）と一番暗い所の間より暗い所。一色の瞳でも空にならない
+        lo = float(part.min())
+        below = float(np.nextafter(np.float32(lo + (float(np.median(part)) - lo) * 0.5), np.float32(np.inf)))
+        got = _eye_blobs(L, box, below, least, hair_r, thin_r, deep=False)
+    return got[0][1] if got else None
+
+
+def _whiteness(image):
+    """白さ: RGB の一番小さい値。白い光の点は 3 色とも明るい。色の付いた明るい所（橙の瞳、肌）は一番小さい色が低い"""
+    import numpy as np
+    return np.asarray(image.convert("RGB"), dtype=np.float32).min(axis=2)
+
+
+def _pupil_area(blob):
+    """瞳の塊に、塊が囲んでいる所を足した型。瞳の中の光は暗い塊の穴になるので、光があるかはこの型の中で見る"""
+    from scipy import ndimage
+    return ndimage.binary_fill_holes(blob)
+
+
+def eyes_on(image, points: dict) -> list[tuple[tuple[int, int, int, int], bool]]:
+    """絵の中の目に合わせた囲みと、瞳が見つかったか。体の点の目は当たりとして使い、その上下（上は目の距離の EYE_SEEK_UP 倍、
+    下は EYE_SEEK_DOWN 倍まで）で、肌より暗く、まつ毛や髪の筋より太く、窓の縁（上の前髪・横の髪）に触れない塊（瞳）を探して、
+    囲みを瞳の真ん中に置き直す。アニメの絵では体の点の目が眉の高さにずれ、囲みが前髪と眉に掛かって、目の光の検品が目でない所を読み、
+    光を置く直しが空振りした（768×1152 の本物の絵で約 30 画素上）。見つからない目は体の点の囲みのまま、見つからなかったとして返す
+    （読めない目を読めたことにしない。検品と直しは前と同じ動きになる）"""
+    import numpy as np
     boxes = eye_boxes(points)
-    if not boxes:
+    if not boxes or image is None:
+        return [(b, False) for b in boxes]
+    (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
+    d = float(np.hypot(lx - rx, ly - ry))
+    L = luminance(image)
+    h, w = L.shape
+    # 肌の明るさ: 両目の間から下（鼻の所）。体の点が眉の高さでも目の高さでも、ここは肌
+    mx, my = (lx + rx) / 2.0, (ly + ry) / 2.0
+    sx0, sx1 = int(max(0, mx - 0.2 * d)), int(min(w, mx + 0.2 * d))
+    sy0, sy1 = int(max(0, my + 0.45 * d)), int(min(h, my + 0.9 * d))
+    if d < 12 or sx1 - sx0 < 2 or sy1 - sy0 < 2:   # 小さすぎる顔では瞳の塊を読めない
+        return [(b, False) for b in boxes]
+    skin = float(np.median(L[sy0:sy1, sx0:sx1]))
+    r = max(3, int(abs(lx - rx) * 0.3))
+    out = []
+    for (px, py), kbox in zip(((lx, ly), (rx, ry)), boxes):
+        x0, x1 = int(max(0, px - EYE_SEEK_SIDE * d)), int(min(w, px + EYE_SEEK_SIDE * d))
+        y0, y1 = int(max(0, py - EYE_SEEK_UP * d)), int(min(h, py + EYE_SEEK_DOWN * d + r))
+        found = None
+        if x1 - x0 >= 6 and y1 - y0 >= 6:
+            cands = _eye_blobs(L, (x0, y0, x1, y1), skin * EYE_DARK, 6, max(2, int(round(2 * r * EYE_HAIR))),
+                               max(1, int(round(2 * r * EYE_OPEN))), sizes=(EYE_PUPIL_LEAST * d, EYE_PUPIL_MOST * d))
+            # 大きい塊のうち、一番下にある物を目にする（前髪の切れ端は目より上にある）
+            most = max((a for a, _m in cands), default=0)
+            rows = []
+            for area, m in cands:
+                if area * 2 < most:
+                    continue
+                ys, xs = np.nonzero(m)
+                rows.append((int(ys.max()), (xs.min() + xs.max() + 1) / 2.0 + x0, (ys.min() + ys.max() + 1) / 2.0 + y0))
+            for _bottom, cx, cy in sorted(rows, reverse=True):
+                box = (int(round(cx - r)), int(round(cy - r)), int(round(cx + r)), int(round(cy + r)))
+                box = (max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3]))
+                # 置き直した囲みで、検品と直しが使う瞳の探し方（_pupil）が瞳を見つけることを確かめる
+                if _pupil(L, box, sure=True) is not None:
+                    found = box
+                    break
+        out.append((found or kbox, found is not None))
+    return out
+
+
+def eye_boxes_on(image, points: dict) -> list[tuple[int, int, int, int]]:
+    """絵の中の目に合わせた囲みだけ（eyes_on の囲み）"""
+    return [b for b, _found in eyes_on(image, points)]
+
+
+def catchlights(image, points: dict) -> dict:
+    """目の光: 両目の瞳の中の一番明るい画素。囲みは絵の中の目に合わせて置き直す（eyes_on）。
+    瞳が見つかった目は、瞳（と瞳が囲む所）の中だけを、白さ（RGB の一番小さい値）で見る。囲みの中の肌や白目の明るさも、
+    瞳の色そのものの明るさ（橙や黄の瞳の下側は明るさが 200 を超える）も、目の光と数えない。
+    瞳が見つからない目は、前と同じく体の点の囲みの中の一番明るい画素。found は目ごとの、瞳が見つかったか"""
+    lum = luminance(image)
+    white = _whiteness(image)
+    eyes = eyes_on(image, points)
+    if not eyes:
         return {"readable": False}
     h, w = lum.shape
     best = []
-    for x0, y0, x1, y1 in boxes:
-        part = lum[max(0, y0):min(h, y1), max(0, x0):min(w, x1)]
-        best.append(int(part.max()) if part.size else 0)
-    return {"readable": True, "eye_max": best, "boxes": boxes}
+    for (x0, y0, x1, y1), found in eyes:
+        box = (max(0, x0), max(0, y0), min(w, x1), min(h, y1))
+        part = lum[box[1]:box[3], box[0]:box[2]]
+        blob = _pupil(lum, box, sure=True) if found else None
+        if blob is not None:
+            best.append(int(white[box[1]:box[3], box[0]:box[2]][_pupil_area(blob)].max()))
+        else:
+            best.append(int(part.max()) if part.size else 0)
+    return {"readable": True, "eye_max": best, "boxes": [b for b, _f in eyes], "found": [f for _b, f in eyes]}
 
 
-def add_catchlights(image, boxes, eye_sized: bool = False):
-    """目の光の直し: 目の囲みごとに、瞳（囲みの中の一番暗い塊）の上側へ小さな白い光の点を柔らかく置く。
+def add_catchlights(image, boxes, eye_sized: bool = False, sure: bool = False):
+    """目の光の直し: 目の囲みごとに、瞳（囲みの中の暗い塊。_pupil）の上側へ小さな白い光の点を柔らかく置く。
     前は目の囲みを模型で描き直し、直らないたびに強さを上げて囲みも広げたので、目と顔が描き替わって崩れた。
-    点の外は 1 画素も変えない。もう光がある目（CATCHLIGHT 以上の画素がある）には足さない。返すのは (絵, 変えた画素の数)"""
+    点の外は 1 画素も変えない。もう光がある目（瞳の中に CATCHLIGHT 以上の画素がある）には足さない。
+    sure は、囲みが絵の中の目に合わせて置き直した物（eyes_on が瞳を見つけた囲み）のとき。光があるかを囲みの全体で見ると、
+    目に合った囲みでは肌や白目の明るさで「もう光がある」になり、いつも置かなかったので、sure では瞳の中だけで見る。
+    瞳らしい塊が無い囲み（前髪・眉に掛かった囲み）には置かない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
-    L = a.mean(axis=2)
+    L = a.mean(axis=2) if not sure else luminance(image)   # sure では検品（catchlights）と同じ明るさで瞳を探す
     h, w = L.shape
     hit_all = np.zeros((h, w), bool)
     for box in boxes or []:
@@ -1405,49 +1618,52 @@ def add_catchlights(image, boxes, eye_sized: bool = False):
         if x1 - x0 < 3 or y1 - y0 < 3:
             continue
         part = L[y0:y1, x0:x1]
-        if part.max() >= CATCHLIGHT:
+        if not sure and part.max() >= CATCHLIGHT:
             continue
-        lo = float(part.min())
-        dark = part <= lo + (float(np.median(part)) - lo) * 0.5   # 瞳（囲みの中の暗い所）。一色の瞳でも空にならない
-        lab, n = ndimage.label(dark)
-        if n == 0:
-            continue
-        sizes = np.asarray(ndimage.sum(dark, lab, index=np.arange(1, n + 1)))
-        # 目の囲み（体の点から作る）は、眉や前髪の高さにずれることがある。囲みの縁に触れる暗い塊は前髪や眉の続き、
-        # 横に細長い塊は眉やまつ毛で、瞳ではない。そこへ点を置くと髪の上に白い粒が付いた。瞳らしい塊が無ければ置かない
-        picks = []
-        for j, sl in enumerate(ndimage.find_objects(lab), 1):
-            hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
-            edge = sl[0].start == 0 or sl[1].start == 0 or sl[0].stop == y1 - y0 or sl[1].stop == x1 - x0
-            big = sizes[j - 1] >= max(6, (y1 - y0) * (x1 - x0) * EYE_BLOB_AREA)
-            if not edge and big and ww <= hh * EYE_BLOB_WIDE and sizes[j - 1] >= hh * ww * EYE_BLOB_FILL:
-                picks.append((sizes[j - 1], j))
-        picks = [j for _s, j in sorted(picks, reverse=True)[:1]]
         if eye_sized:
             # 囲みが目そのものではなく顔の上半分のとき（動物・ロボットなど）。一番大きい暗い塊は髪や毛なので、
             # 目の大きさの塊（囲みの幅の 45% 以下、高さの 80% 以下）だけを大きい順に 2 つまで選ぶ。無ければ置かない
+            lo = float(part.min())
+            dark = part <= lo + (float(np.median(part)) - lo) * 0.5
+            lab, n = ndimage.label(dark)
+            if n == 0:
+                continue
+            sizes = np.asarray(ndimage.sum(dark, lab, index=np.arange(1, n + 1)))
             W, H = x1 - x0, y1 - y0
             ok = []
             for j, sl in enumerate(ndimage.find_objects(lab), 1):
                 hh, ww = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
                 if sizes[j - 1] >= 6 and ww <= W * 0.45 and hh <= H * 0.8:
                     ok.append((sizes[j - 1], j))
-            picks = [j for _s, j in sorted(ok, reverse=True)[:2]]
-        for k in picks:
-            hit_all |= _catch_dot(a, lab == k, (x0, y0, x1, y1))
+            for _s, k in sorted(ok, reverse=True)[:2]:
+                hit_all |= _catch_dot(a, lab == k, (x0, y0, x1, y1))
+            continue
+        blob = _pupil(L, (x0, y0, x1, y1), sure=sure)
+        if blob is None or (sure and a[y0:y1, x0:x1].min(axis=2)[_pupil_area(blob)].max() >= CATCHLIGHT):
+            continue
+        hit_all |= _catch_dot(a, blob, (x0, y0, x1, y1))
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8")), int(hit_all.sum())
 
 
 def _catch_dot(a, blob, box):
-    """瞳の塊（囲みの中の座標）の上側に、小さな光の点を置く。変えた画素の型を返す"""
+    """瞳の塊（囲みの中の座標）の上側に、小さな光の点を置く。変えた画素の型を返す。
+    点の真ん中は、狙い（塊の枠の左上寄り）に一番近い、塊の縁から点の半径より内側の画素にする。塊の枠で決めた狙いのままだと、
+    三日月の形の瞳では点が塊の縁や外（肌・白目）に掛かり、置いたあとの検品（瞳の中の一番明るい画素）が点を見つけられなかった。
+    画素の真ん中に置くので、点の一番明るい所は必ず 250 になる"""
     import numpy as np
+    from scipy import ndimage
     x0, y0, x1, y1 = box
     h, w = a.shape[:2]
     ys, xs = np.nonzero(blob)
     bh, bw = ys.max() - ys.min() + 1, xs.max() - xs.min() + 1
-    cy = y0 + ys.min() + bh * 0.3
-    cx = x0 + xs.min() + bw * 0.35
+    ty = ys.min() + bh * 0.3
+    tx = xs.min() + bw * 0.35
     r = max(1.0, min(bh, bw) * 0.12)
+    depth = ndimage.distance_transform_edt(blob)
+    deep = depth >= min(float(depth.max()), 1.3 * r + 1.0)   # 点の全体が塊の中に収まる所。そこまで深い所が無い細い塊では、一番深い所
+    dy, dx = np.nonzero(deep)
+    k = int(np.argmin((dy - ty) ** 2 + (dx - tx) ** 2))
+    cy, cx = y0 + int(dy[k]), x0 + int(dx[k])
     yy, xx = np.ogrid[:h, :w]
     dot = np.clip(1.3 - np.sqrt(((yy - cy) / r) ** 2 + ((xx - cx) / r) ** 2), 0, 1)
     dot[:y0], dot[y1:], dot[:, :x0], dot[:, x1:] = 0, 0, 0, 0

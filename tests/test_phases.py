@@ -215,7 +215,10 @@ class Painter(FakePainter):
         im = figure(kw.get("size") or (64, 96))
         from PIL import ImageChops
         # 描き重ね（base あり）は土台の絵を元に描くので、白紙からの描きとは違う絵になる。本物の模型と同じく、base の有無で絵を変える
-        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else seed % 23
+        # 土台の描き直しの種（BASE_RESEED の倍数を足した種）では絵を変えない。この偽物は「種を替えても同じ土台しか描けない模型」の役で、
+        # 土台の描き直しは 1 枚で止まる。回数で決まる偽の検品は絵を見ないので、描き直しが続くと「何回目で通る」の回数を土台で使い切り、
+        # 工程の直しの試験にならない。崩れた土台を描き直して崩れの無い土台で進む流れは tests/test_finish_base.py が見る
+        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else (seed % phases.BASE_RESEED) % 23
         im = ImageChops.add(im, im.point(lambda _v: shift))
         if kw.get("on_preview"):
             # 途中の絵は拡散の途中の絵で、最後の絵とは違う。本物の模型と同じく、途中の絵を最後の絵と別の物にする
@@ -376,11 +379,12 @@ class PhasesTest(unittest.TestCase):
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)
         paints = [x for x in painter.log if x[0] == "paint" and not x[3]]   # 下描きの線に沿う描き（base あり）は除く
-        # ゼロから描くのは土台の一発の絵の 1 枚だけ（画面には出さない）。サムネイルはその絵から抜いたラフで、そのままアタリにする。
+        # ゼロから描くのは土台の一発の絵（画面には出さない）と、手が崩れていた土台の描き直しだけ。サムネイルはその絵から抜いたラフで、そのままアタリにする。
+        # この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる（合わせて 2 枚）。
         # 前は「鉛筆のラフ」の言葉で別の 1 枚を描いていた。土台と別の構図になり、線に土台の色を敷けなかった（検証 46089737769）
-        self.assertEqual(len(paints), 1, painter.log)
+        self.assertEqual([x[1] for x in paints], [5, 5 + phases.BASE_RESEED], painter.log)
         # 土台の一発の絵は工程の数を減らさない（AI モードの 1 枚と同じ描き方）
-        self.assertEqual(sorted(x[2] for x in paints), [20])
+        self.assertEqual(sorted(x[2] for x in paints), [20, 20])
         self.assertIn("picked", got["phases"][1]["numbers"])
 
     def test_detail_phase_does_not_paint_over_the_picture(self):
@@ -449,8 +453,7 @@ class PhasesTest(unittest.TestCase):
                 phases.draw(painter, "1girl", 1, (64, 96), Path(d) / "k", checks=C)
             got = json.loads((Path(d) / "k" / "progress.json").read_text(encoding="utf-8"))
             self.assertEqual(got["state"], "stopped")
-            self.assertEqual(got["phase"], "アタリ")   # 手を見る最初の工程で止まった
-            self.assertTrue(got["image"] and Path(got["image"]).exists())   # 止めた所までの絵が残る
+            self.assertEqual(got["phase"], "サムネイル")   # 手を見る最初の所（土台の手・足・顔の確かめ）で止まった
 
     def test_draft_blocks_when_landmark_inspection_is_unreadable(self):
         base, _ = checks(always_bad=False)
@@ -1706,7 +1709,11 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertFalse(any(m.get("whole") for r in got["history"] for m in r["mends"]))
         for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、どれも絵の半分以下（全体の描き直しにしない）
             self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
-        self.assertEqual(sum(1 for x in painter.log if x[0] == "paint" and not x[3]), 1)   # ゼロから描いたのは土台の一発の絵だけ（サムネイルは土台から抜く。土台は画面に出さず、作業中の絵を描き直すものではない）
+        # ゼロから描いたのは土台の一発の絵と、手・足・顔が崩れていた土台の描き直しだけ（どちらもサムネイルより前。サムネイルは土台から抜く。
+        # 土台は画面に出さず、作業中の絵を描き直すものではない）。この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる
+        scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
+        self.assertEqual(scratch, [5, 5 + phases.BASE_RESEED][:len(scratch)], painter.log)
+        self.assertLessEqual(len(scratch), 2, painter.log)
 
     def test_people_unenclosable_is_carried_not_redrawn(self):
         import numpy as np

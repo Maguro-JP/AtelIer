@@ -1,0 +1,156 @@
+"""土台（頼みの言葉そのままの一発の絵）の手・足・顔が崩れていたら、土台を描き直してから工程を進める。
+
+下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には伝わらず、
+囲みの直しが空振りして未完成で終わった。偽の描き手は種ごとに違う絵を描き、偽の検品は「どの種で描いた土台か」で手の崩れを決める
+（本物の検品と同じく、同じ絵には同じ答えを返す）"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT))
+
+from atelier.ai import phases  # noqa: E402
+from atelier.ai import phase_tools as pt  # noqa: E402
+from atelier.ai.engine import Stopped  # noqa: E402
+from tests import test_phases as tp  # noqa: E402
+
+PROMPT = "1girl, red scarf"
+SEED = 5
+
+
+class SeedPainter(tp.Painter):
+    """ゼロから描いた絵（土台）が種ごとに違う描き手。どの種の土台かを覚えておき、偽の検品がそれで手の崩れを決める"""
+
+    def __init__(self):
+        super().__init__()
+        self.base_seed = None
+        self.prompts = []
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        scratch = kw.get("base") is None
+        if scratch:
+            self.base_seed = seed
+            self.prompts.append(prompt)
+        im = super().paint(prompt, seed, on_step=on_step, **kw)
+        if scratch:
+            # 種ごとに必ず違う絵にする（元の偽物は、土台の描き直しの種では同じ絵を返す）
+            im.putpixel((0, 0), (seed % 251, (seed // 251) % 251, 7))
+        return im
+
+
+def checks_with(painter, bad_seeds, hand=None, calls=None):
+    """手の検品だけが、崩れた種の土台（とその土台から作った絵）で崩れを返す検品"""
+    C = tp.hand_only_checks(bad_times=0)
+
+    def hands(image, prompt):
+        if calls is not None:
+            calls.append(painter.base_seed)
+        return dict(hand or tp.HAND) if painter.base_seed in bad_seeds else dict(tp.CLEAN_HAND)
+    C.hands = staticmethod(hands)
+    return C
+
+
+def scratch_paints(painter):
+    return [x for x in painter.log if x[0] == "paint" and not x[3]]
+
+
+class BrokenBaseTest(unittest.TestCase):
+    def draw(self, painter, C, prompt=PROMPT):
+        said = []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, prompt, SEED, (64, 96), Path(d) / "k", checks=C, say=said.append)
+        return got, said
+
+    def test_broken_base_is_redrawn_and_the_sound_base_is_used(self):
+        painter = SeedPainter()
+        got, said = self.draw(painter, checks_with(painter, {SEED}))
+        seeds = [x[1] for x in scratch_paints(painter)]
+        self.assertEqual(seeds, [SEED, SEED + phases.BASE_RESEED], painter.log)   # 崩れた土台の次に、種を替えた土台を 1 枚
+        self.assertTrue(any("土台を描き直しています（2 枚目、理由: 手 1: 指が 6 本" in s for s in said), said)
+        self.assertTrue(any("崩れが無い土台が描けました" in s for s in said), said)
+        # 崩れの無い土台で先へ進む: サムネイルの種は描き直した土台の種、土台の崩れに手の崩れが無い、アタリで手を直していない
+        self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
+        self.assertFalse([f for f in got["base"]["flaws"] if "指" in f], got["base"])
+        self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手"])
+        self.assertTrue(got["complete"], got["left"])
+
+    def test_words_are_not_changed_by_the_redraw(self):
+        painter = SeedPainter()
+        bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}
+        self.draw(painter, checks_with(painter, bad))
+        self.assertEqual(len(painter.prompts), 4)
+        self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉そのまま。直しの言葉も足さない
+
+    def test_stop_ends_the_redraw(self):
+        painter = SeedPainter()
+        C = checks_with(painter, {SEED + k * phases.BASE_RESEED for k in range(1000)})   # 何枚描いても崩れている
+        orig = C.hands
+        seen = []
+
+        def hands(image, prompt):
+            seen.append(1)
+            if len(seen) >= 3:
+                painter.stop = True   # 3 枚目を確かめた所で、利用者が止める
+            return orig(image, prompt)
+        C.hands = staticmethod(hands)
+        with TemporaryDirectory() as d:
+            with self.assertRaises(Stopped):
+                phases.draw(painter, PROMPT, SEED, (64, 96), Path(d) / "k", checks=C)
+        self.assertEqual(len(scratch_paints(painter)), 3, painter.log)   # 止めたあとは 1 枚も描かない
+
+    def test_same_flaw_in_a_row_changes_steps_and_says_so(self):
+        painter = SeedPainter()
+        bad = {SEED + k * phases.BASE_RESEED for k in range(phases.BASE_SAME_MOST + 1)}
+        got, said = self.draw(painter, checks_with(painter, bad))
+        steps = [x[2] for x in scratch_paints(painter)]
+        self.assertEqual(steps[:phases.BASE_SAME_MOST], [20] * phases.BASE_SAME_MOST, steps)
+        self.assertGreater(steps[phases.BASE_SAME_MOST], 20, steps)   # 同じ崩れが続いたら、種に加えて描く工程の数を増やす
+        self.assertTrue(any("同じ崩れが" in s and "描く工程の数を 20→" in s for s in said), said)
+        self.assertTrue(any("替える物: 種と描く工程の数" in s for s in said), said)
+        self.assertEqual(painter.steps, 20)   # 土台のあとの工程には持ち越さない
+        self.assertTrue(got["complete"], got["left"])
+
+    def test_broken_checker_does_not_redraw(self):
+        """手の検品そのものが例外で落ちるときは、絵を替えても読めない。描き直しを続けない"""
+        painter = SeedPainter()
+        C = tp.hand_only_checks(bad_times=0)
+
+        def hands(image, prompt):
+            raise RuntimeError("手の模型がありません")
+        C.hands = staticmethod(hands)
+        _got, said = self.draw(painter, C)
+        self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
+        self.assertTrue(any("土台の手・足・顔を検品できませんでした" in s for s in said), said)
+
+    def test_unreadable_parts_are_a_flaw(self):
+        """検品が動いて読めなかった手・足・顔は崩れとして扱い、描き直す"""
+        painter = SeedPainter()
+        C = checks_with(painter, {SEED}, hand={"readable": False, "bad": []})
+        _got, said = self.draw(painter, C)
+        self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED, SEED + phases.BASE_RESEED])
+        self.assertTrue(any("理由: 検品できませんでした（手・足・顔）" in s for s in said), said)
+
+    def test_object_subject_is_not_checked_for_hands(self):
+        painter = SeedPainter()
+        calls = []
+        C = checks_with(painter, {SEED}, calls=calls)
+        self.draw(painter, C, prompt="red car")
+        self.assertEqual(len(scratch_paints(painter)), 1, painter.log)   # 物・風景は手・足・顔で土台を描き直さない
+        self.assertEqual(calls, [])
+
+    def test_model_that_ignores_the_seed_stops_after_one_redraw(self):
+        """種を替えても 1 画素も違わない絵しか描けない模型では、描き直しても変わらない。1 枚で止めて、後の工程の直しへ進む"""
+        painter = tp.Painter()   # 土台の描き直しの種では同じ絵を返す偽物
+        _got, said = self.draw(painter, tp.hand_only_checks(bad_times=2))
+        self.assertEqual(len(scratch_paints(painter)), 2, painter.log)
+        self.assertTrue(any("種を替えても前と同じ絵が描かれた" in s for s in said), said)
+
+
+if __name__ == "__main__":
+    unittest.main()
