@@ -80,6 +80,32 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手"])
         self.assertTrue(got["complete"], got["left"])
 
+    def test_base_with_wrong_request_is_redrawn_not_the_thumbnail(self):
+        """頼んだ物（頼んでいない物・描かれていない物）が崩れた土台は、土台を選ぶときに描き直す。前は手だけで土台を選び、
+        手の通った土台がサムネイルの「頼んだ物」で落ちて土台を選び直していた（本物の回: 土台 81 枚、約 190 分）"""
+        painter = SeedPainter()
+        C = checks_with(painter, set())
+
+        def request(image, prompt):
+            wrong = painter.base_seed == SEED
+            return {"readable": True, "missing": ["waving"] if wrong else [], "extra": ["bag 0.8"] if wrong else [],
+                    "people": [], "body": []}
+        C.request = staticmethod(request)
+        calls = []
+        orig = C.hands
+
+        def hands(image, prompt):
+            calls.append(painter.base_seed)
+            return orig(image, prompt)
+        C.hands = staticmethod(hands)
+        got, said = self.draw(painter, C)
+        seeds = [x[1] for x in scratch_paints(painter)]
+        self.assertEqual(seeds[:2], [SEED, SEED + phases.BASE_RESEED], painter.log)
+        self.assertTrue(any("土台を描き直しています（2 枚目、理由:" in s and "頼んでいない: bag" in s for s in said), said)
+        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertNotIn(SEED, calls)   # 頼んだ物で落ちた土台は、手の検品をしない
+        self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}
