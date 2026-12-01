@@ -97,6 +97,19 @@ def silhouette(image):
     return np.sqrt(((a - paper) ** 2).sum(axis=2)) > BG_DIFF
 
 
+def subject_mask(image):
+    """主役の形（真偽の配列）。紙との差で取った形（silhouette）の、描いた物に囲まれた穴を埋めた物。
+    白い服・白い靴下・白目は紙と同じ白でも描いた物で、主役の一部。紙との差だけで取ると、白い物の所が主役から欠け、
+    影を置く所・直す枠が主役に重なるかの判定から外れた。囲まれていない白（主役の外の紙）は入れない。
+    scipy が無ければ silhouette と同じ"""
+    m = silhouette(image)
+    try:
+        from scipy import ndimage
+        return ndimage.binary_fill_holes(m)
+    except Exception:   # noqa: BLE001  scipy が無ければ、穴を埋められない
+        return m
+
+
 def parts(image):
     """部位分けの番号の配列。部位分けの模型が無いときは None（測れなかったことを測れたことにしない）"""
     try:
@@ -195,6 +208,20 @@ def _filled_silhouette(image):
         return ndimage.binary_fill_holes(m)
     except Exception:   # noqa: BLE001  scipy が無ければ、穴を埋められない
         return m
+
+
+def outline_weight(image):
+    """外の輪郭の強さ（lines の weight と同じ値）。読めなければ None。清書で線の強弱が足りているかを決めるのに使う
+    （lines を呼ぶと、線の途切れの確かめと同じ物差しを清書の中でもう 1 度数えることになるので、要る値だけを測る）"""
+    import numpy as np
+    m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    lum = luminance(image)
+    filled = _filled_silhouette(image)
+    dark = lum <= np.percentile(lum[m], 20)
+    band = _dilate(filled, 1) & ~_erode(filled, 2)
+    return round(float((band & dark).sum()) / max(int(band.sum()), 1), 3)
 
 
 def lines(image) -> dict:
@@ -440,6 +467,42 @@ def line_loss(line, image) -> float:
     r = max(2, round(min(image.size) / 32))   # この近さに暗い画素があれば、線はそこにある
     present = _dilate(luminance(image) < 80, r)
     return float((core & ~present).sum()) / total
+
+
+LINE_KEPT_STEP = 25.0   # 線が残っているか: 両側（3 画素先）の両方よりこれだけ暗い画素を線とみる（色の面の境は線に数えない。私の推測）
+LINE_KEPT_NEAR = 2      # 線が残っているか: 線画の線の芯からこの画素数の内に線か縁があれば、線はそこにある（私の推測）
+
+
+def _ridge(lum, step, reach=3):
+    """線の尾根: 両側（reach 画素先）の両方より step 以上暗い画素。色の面の境（片側だけ暗い縁）は入らない"""
+    import numpy as np
+    h, w = lum.shape
+    pad = np.pad(lum, reach, mode="edge")
+    out = np.zeros(lum.shape, bool)
+    for dy, dx in ((0, reach), (reach, 0), (reach, reach), (reach, -reach)):
+        s1 = pad[reach - dy:reach - dy + h, reach - dx:reach - dx + w]
+        s2 = pad[reach + dy:reach + dy + h, reach + dx:reach + dx + w]
+        out |= (s1 - lum >= step) & (s2 - lum >= step)
+    return out
+
+
+def line_kept(line, image) -> float:
+    """線画の線（線の芯）のうち、絵の中でも同じ所に線が残っている割合（0〜1）。線が無ければ 1。
+
+    line_loss は暗さ（明るさ 80 未満）で見るので、色の付いた線（茶色の線、肌の縁）で描いた色の絵では、線が同じ所に
+    あっても埋もれたと数えた（本物の下塗りで 35〜37%）。ここでは両側より暗いか（線の尾根）で見る。色の面の境（片側だけ暗い縁）は、
+    線を塗りつぶしたあとにも残るので線に数えない。
+    本物の工程の絵で、線画と下塗りは 0.97〜0.99、線画を 20 画素ずらすと 0.44、下塗りをぼかすと 0.42（docs/knowledge/line-keep.md）"""
+    from scipy import ndimage
+    if line.size != image.size:
+        line = line.convert("RGB").resize(image.size)
+    core = line_pixels(line)
+    total = int(core.sum())
+    if not total:
+        return 1.0
+    lum = luminance(image).astype("float32")
+    there = ndimage.binary_dilation(_ridge(lum, LINE_KEPT_STEP) | (lum < 80), iterations=LINE_KEPT_NEAR)
+    return float((core & there).sum()) / total
 
 
 def line_fattening(line, before, after) -> float:
@@ -863,10 +926,13 @@ def area_fill(image, mask):
     return Image.fromarray(arr)
 
 
-def coverage_mask(image):
+def coverage_mask(image, ref=None):
     """塗り残しの囲みと割合を返す: 主役の輪郭の内側なのに、紙の色のままの所。
     色の数を数える範囲（紙でない所）には、色の付いていない所は入らないので、
     今まで塗り残しは測れなかった。輪郭で囲まれた内側を埋めた形と比べて測る。
+    ref（同じ構図の色の絵。Pro モードでは土台）を渡すと、ref でも白い所は白く描いた物（白い服・白い靴下・白目）として外す。
+    白は描く色で、紙（何も描いていない所）とは違う。外さないと、白い服が塗り残しに数えられ、
+    塗り残しを埋める直しが白い服を周りの色で塗りつぶした。
     囲みが無ければ (None, 0.0)"""
     import numpy as np
     from PIL import Image
@@ -879,6 +945,8 @@ def coverage_mask(image):
         return None, 0.0
     filled = ndimage.binary_fill_holes(sil)
     hole = filled & ~sil
+    if ref is not None and ref.size == image.size:
+        hole &= silhouette(ref)   # ref でも紙の色の所は、白く描いた物（塗り残しではない）
     if not hole.any():
         return None, 0.0
     share = float(hole.sum()) / max(int(filled.sum()), 1)
@@ -1296,7 +1364,7 @@ def shadow_side_mask(image, lit: dict):
     from PIL import Image
     if not lit.get("readable"):
         return None
-    m = silhouette(image)
+    m = subject_mask(image)   # 白い服・白い靴下も主役の一部（影の側の白い物も影の直しの範囲に入れる）
     ys, xs = np.nonzero(m)
     if len(xs) < 50:
         return None
@@ -1784,7 +1852,7 @@ def wear_mask(image, protect_boxes=()):
     if p is not None:
         m = np.isin(p, list(HAIR | WEAR))
     else:
-        m = silhouette(image)
+        m = subject_mask(image)   # 白い服も描いてよい所に入れる（紙との差だけで取ると白い服の所が外れる）
     m = _dilate(m, 3)
     mask = Image.fromarray((m * 255).astype("uint8"))
     d = ImageDraw.Draw(mask)

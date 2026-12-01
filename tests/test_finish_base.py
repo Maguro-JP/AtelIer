@@ -148,8 +148,11 @@ class BrokenBaseTest(unittest.TestCase):
         """種を替えても 1 画素も違わない絵しか描けない模型では、描き直しても変わらない。1 枚で止めて、後の工程の直しへ進む"""
         painter = tp.Painter()   # 土台の描き直しの種では同じ絵を返す偽物
         _got, said = self.draw(painter, tp.hand_only_checks(bad_times=2))
-        self.assertEqual(len(scratch_paints(painter)), 2, painter.log)
+        self.assertEqual([x[1] for x in scratch_paints(painter)][:2], [SEED, SEED + phases.BASE_RESEED], painter.log)
         self.assertTrue(any("種を替えても前と同じ絵が描かれた" in s for s in said), said)
+        # 土台の描き直しは 1 枚で止まる。崩れの残った土台から抜いたサムネイルは、サムネイルの確かめが崩れを見つけ、
+        # サムネイル（土台）を別の種で描き直す（F64。崩れたサムネイルのままアタリへ進まない）
+        self.assertTrue(any("サムネイルを描き直します" in s for s in said), said)
 
 
 if __name__ == "__main__":
