@@ -106,6 +106,21 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertNotIn(SEED, calls)   # 頼んだ物で落ちた土台は、手の検品をしない
         self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
 
+    def test_base_with_detached_piece_is_redrawn_not_the_thumbnail(self):
+        """ラフで体から離れた物が出る土台は、土台を選ぶときに描き直す。前はサムネイルで落ち、土台探しからやり直していた
+        （本物の回: 土台 38 枚・85 分で選んだ土台が、サムネイルの位置ずれで捨てられた）"""
+        painter = SeedPainter()
+        C = checks_with(painter, set())
+        def detached(image):
+            return {"readable": True, "count": 2 if painter.base_seed == SEED else 0, "regions": []}
+        with mock.patch.object(pt, "detached", detached):
+            got, said = self.draw(painter, C)
+        seeds = [x[1] for x in scratch_paints(painter)]
+        self.assertEqual(seeds[:2], [SEED, SEED + phases.BASE_RESEED], painter.log)
+        self.assertTrue(any("土台を描き直しています（2 枚目、理由: 体から離れている物がある（2 個）" in s for s in said), said)
+        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}

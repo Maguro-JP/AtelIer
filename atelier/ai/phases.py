@@ -763,6 +763,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             asked = _people(req) + _missing(req) + _extra(req)
             if asked:
                 return asked, None
+        if THUMB_SHAPE:
+            # サムネイルの位置ずれ・画角も、土台から抜いたラフで先に見る。サムネイルで落ちると土台探しからやり直しになり、
+            # 本物の回では土台 38 枚（85 分）で選んだ土台が、サムネイルの「体から離れている物（2 個）」で捨てられた。
+            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る
+            shape = []
+            det = pt.detached(pt.rough_from(img))
+            if det.get("readable") and det["count"]:
+                shape.append(f"体から離れている物がある（{det['count']} 個）")
+            hz = pt.horizon(img)
+            if hz.get("readable") and abs(hz["tilt"]) > pt.HORIZON_TILT_MOST:
+                shape.append(f"地平線が傾いている（{hz['tilt']} 度）")
+            if shape:
+                return shape, None
         if kind not in ("person", "face"):
             return [], None   # 物・風景は手・足・顔を見ない（工程の検品と同じ分け方）
         before = len(checks.failures)
