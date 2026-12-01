@@ -331,8 +331,25 @@ def motion_check(word, points) -> bool | None:
     return min(wr) < min(sh)   # 画像は上が小さい。手首が肩より上なら、手を上げている
 
 
-def _missing(req: dict) -> list[str]:
-    return [f"描かれていない: {m}" for m in req.get("missing", [])] if req.get("readable") else []
+# 色の言葉。色の無い線の絵（サムネイル・アタリ）では、色の付いた物の言葉（red scarf）を色抜き（scarf）で確かめる
+COLOR_WORDS = ("red", "blue", "green", "yellow", "orange", "purple", "pink", "brown", "black", "white", "grey", "gray",
+               "blonde", "silver", "gold", "golden", "aqua", "cyan", "beige", "navy")
+
+
+def _missing(req: dict, lineart: bool = False) -> list[str]:
+    """頼んだのに描かれていない物。lineart は色の無い線の絵のとき。線の絵から色は読めないので、色の言葉を除いた物
+    （red scarf なら scarf）が読めていれば描けているとする。前は線の絵で赤いマフラーを「描かれていない」と言い続け、
+    アタリを 2 回描き直しても直らず、色の付いた最後の絵にマフラーがあっても残った崩れとして出ていた"""
+    if not req.get("readable"):
+        return []
+    read = req.get("read") or {}
+    out = []
+    for m in req.get("missing", []):
+        first, _, rest = str(m).partition(" ")
+        if lineart and rest and first in COLOR_WORDS and read.get(rest, 0.0) >= 0.2:
+            continue
+        out.append(f"描かれていない: {m}")
+    return out
 
 
 def _extra(req: dict) -> list[str]:
@@ -755,7 +772,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["thumbs"][(st["prompt"], s)] = img   # アタリはこの絵に描き重ねる（描き直さない）
         req = checks.request(img, st["prompt"])   # 構図を測る。崩れは確かめる工程が項目ごとに出す
         wt = pt.thumb_weight(img)
-        flaws = _people(req) + _missing(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
+        flaws = _people(req) + _missing(req, lineart=True) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
         rows = [{"seed": s, **wt, "flaws": len(flaws), "score": [len(flaws), wt["weight_x"]]}]
         st["thumb"], st["seed_pick"] = img, s
         say(f"サムネイルを直接描きました（種 {s}、崩れ {len(flaws)}）")
@@ -1125,7 +1142,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def m_thumbs(img):
         req = checks.request(img, st["prompt"])
         wt = pt.thumb_weight(img)
-        return {"flaws": _people(req) + _missing(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else []),
+        return {"flaws": _people(req) + _missing(req, lineart=True) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else []),
                 "numbers": wt, "readable": bool(req.get("readable"))}
 
     told_missing: set = set()
@@ -1147,8 +1164,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 頼んだ物があるかの確かめ（request）は 1 回だけ呼び、結果を使い回す
         req = checks.request(img, st["prompt"])
         st["kind"] = subject_kind(st["prompt"], req)
-        flaws = _people(req) + _missing(req) + _extra(req)
-        numbers = {"missing": len(_missing(req)), "extra": len(_extra(req))}
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req)
+        numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req))}
         if st["prompt"] != prompt and not can_fix:
             flaws.append("追加指示を反映できません（この模型は描き直し不可）")
         # どの種類でも見る物：地平線の傾き（画角）、背景、体から離れた物（位置ずれ）

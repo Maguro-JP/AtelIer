@@ -1055,6 +1055,20 @@ class ToolsTest(unittest.TestCase):
         d.rectangle([5, 5, 12, 12], fill=(60, 60, 80))  # 遠くの塊
         self.assertEqual(pt.detached(far)["count"], 0)
 
+    def test_detached_ignores_background_lines_and_touching_parts(self):
+        """位置ずれ: 絵の端から端まで渡る背景の線と、主役の線のすぐ隣の物（袖口から出た手）は、体から離れた物にしない。
+        本物の線画で、扉の線と手を離れた物と数え、アタリを何度描き直しても直らなかった"""
+        from PIL import Image, ImageDraw
+        from atelier.ai import phase_tools as pt
+        im = Image.new("RGB", (256, 384), "white")
+        d = ImageDraw.Draw(im)
+        d.rectangle([90, 60, 170, 330], outline=(20, 20, 20), width=4)      # 主役
+        d.line([0, 350, 255, 350], fill=(20, 20, 20), width=3)              # 床の線（端から端）
+        d.rectangle([172, 100, 192, 124], outline=(20, 20, 20), width=3)    # 主役の線との隙間が 1 画素の手
+        self.assertEqual(pt.detached(im)["count"], 0, pt.detached(im))
+        d.rectangle([186, 200, 206, 224], outline=(20, 20, 20), width=3)    # 主役から 15 画素離れた塊は、今まで通り数える
+        self.assertEqual(pt.detached(im)["count"], 1, pt.detached(im))
+
     def test_horizon_tilt_and_flat(self):
         """画角: 傾いた地平線の傾きを測る。水平な地平線は 0 度。地平線の無い絵は読めない"""
         from atelier.ai import phase_tools as pt

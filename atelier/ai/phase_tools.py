@@ -25,6 +25,8 @@ DUST_PATTERN_MIN = 8       # ゴミ: 同じくらいの大きさの小さい塊�
 DUST_PATTERN_SPAN = 0.25   # ゴミ: 模様とみなすには、塊の集まりが絵の幅・高さのこの割合以上に広がっていること（私の推測）。一か所に固まった欠片は模様ではない
 DETAIL_RANGE = 24          # ディテール: 局所の明暗の変化がこれを超えた画素をディテールとする（私の推測）
 DETACH_MOST = 0.08         # 位置ずれ: 主役から離れた塊が、短い辺のこの割合より近くにあれば体から離れた部位（私の推測）
+DETACH_TOUCH = 0.004       # 位置ずれ: 主役の線との隙間が短い辺のこの割合以内の塊は、つながっている物とみなす（768 画素で 3 画素。本物の線画で、袖口と手の隙間は 2〜3 画素。私の推測）
+DETACH_SPAN_MOST = 0.9     # 位置ずれ: 枠が絵の幅か高さのこの割合以上に渡る塊は背景の線とみなす（私の推測）
 DETACH_ERASE_MOST = 0.06   # 位置ずれ: 枠の長い辺が短い辺のこの割合以下なら、部位ではなく欠片とみなして線画で消して扱う（私の推測）
 HORIZON_TILT_MOST = 2.0    # 画角: 地平線の傾きがこれ（度）を超えたら傾いている（私の推測）
 BLEED_SAT = 60             # 色のにじみ: 紙の上の画素の彩度がこれ以上なら色がはみ出している（私の推測）
@@ -1054,6 +1056,7 @@ def detached(image) -> dict:
     # 小さな塊はディテール」と同じ扱いにする）
     filled = ndimage.binary_fill_holes(lab == big)
     near = min(h, w) * DETACH_MOST
+    touch = ndimage.binary_dilation(lab == big, iterations=int(round(min(h, w) * DETACH_TOUCH)) + 1)
     boxes = []
     for k, sl in enumerate(objs, 1):
         if k == big or sl is None:
@@ -1064,6 +1067,10 @@ def detached(image) -> dict:
             continue   # ゴミの大きさの物は、ゴミの方で扱う
         if filled[sl][lab[sl] == k].all():
             continue   # 主役の輪郭の内側の線は、離れた物ではない
+        if box[2] - box[0] >= w * DETACH_SPAN_MOST or box[3] - box[1] >= h * DETACH_SPAN_MOST:
+            continue   # 絵の端から端まで渡る線は背景（床・壁・扉の線）で、体から離れた部位ではない
+        if (lab[sl] == k)[touch[sl]].any():
+            continue   # 主役の線のすぐ隣にある物（袖口から出た手など）は、線の絵では別の塊になるだけで、離れていない
         # 枠の距離（主役の枠から。0 なら重なっている）。枠の距離で見るのは、正確な画素の距離は重いため
         dx = max(bx0 - box[2], box[0] - bx1, 0)
         dy = max(by0 - box[3], box[1] - by1, 0)
