@@ -124,16 +124,26 @@ EXTRA_WATCH = ("shirt", "jacket", "coat", "hoodie", "sweater", "cardigan", "vest
 EXTRA_COUNT = {"dual wielding": 0.2}
 
 
+# 頼んだ服の言葉に含まれる物（私の推測の一覧）。制服を頼んだ絵のスカートと上着を「頼んでいない」と数え、
+# アタリを描き直しても直らない崩れとして残っていた（school uniform を頼んで skirt、pleated skirt、jacket）
+IMPLIED = {"school uniform": ("skirt", "jacket", "shirt", "necktie", "vest", "sweater", "cardigan", "pants"),
+           "serafuku": ("skirt", "shirt"),
+           "suit": ("jacket", "pants", "shirt", "necktie", "vest", "skirt"),
+           "maid": ("dress", "apron")}
+
+
 def extras(prompt: str, got: dict, least: float = 0.3) -> list[str]:
     """頼みに無い服・持ち物のうち、絵から読めたもの（確からしさ least 以上）。頼みに同じ語があれば数えない。
     薄い羽織りは確からしさが低く出る（白い開いたシャツが 0.37）ので、least は低めにして描き直しの側に倒す"""
     low = prompt.lower()
+    asked = [x.strip() for x in low.split(",")]   # 語の途中の一致では数えない（swimsuit は suit ではない）
+    implied = {w for k, ws in IMPLIED.items() if any(a == k or a.endswith(" " + k) for a in asked) for w in ws}
     out = []
     for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
         if p < least or t in low:
             continue
         words = t.replace("_", " ").split()
-        if words and words[-1] in EXTRA_WATCH and words[-1] not in low:
+        if words and words[-1] in EXTRA_WATCH and words[-1] not in low and words[-1] not in implied:
             out.append(t)
     for t, least in EXTRA_COUNT.items():
         if got.get(t, 0.0) >= least and t not in low and t not in out and "multiple" not in low:
