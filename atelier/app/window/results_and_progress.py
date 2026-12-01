@@ -31,8 +31,12 @@ class ResultsAndProgressMixin:
             if getattr(self, "_base_overlay_on", False):
                 self._refresh_base_overlay()
             return
-        from atelier.ai.phases import PHASE_TAG
+        from atelier.ai.phases import NO_PREVIEW, PHASE_TAG
         if PHASE_TAG in getattr(img, "info", {}):
+            if (img.info[PHASE_TAG] or {}).get("phase") in NO_PREVIEW:
+                # ラフ（サムネイル）とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
+                # 工程の側でも渡さないが、万一届いても窓で受け止める。絵は描き終えたら隠したレイヤーにだけ置く
+                return
             self.show_phase_work(img, img.info[PHASE_TAG])
             return
         q = qimage_from_pil(img)

@@ -624,7 +624,9 @@ class NonPersonTest(unittest.TestCase):
                 seen["hands"] += 1
                 return dict(CLEAN_HAND)
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(Painter(), "mountain, lake", 1, (64, 64), Path(d), checks=C)
+            # 頼みは「山と野原」。前は「mountain, lake」だったが、この偽の絵には水が無く、水の光の検品が読めない。
+            # 読めない検品は崩れとして扱い完成にしない（F66）ので、この試験が見る「人物の検品を呼ばない」と関係の無い所で落ちる
+            got = phases.draw(Painter(), "mountain, field", 1, (64, 64), Path(d), checks=C)
         self.assertTrue(got["complete"], got.get("left"))
         self.assertEqual(seen["hands"], 0, seen)   # 手・顔・体を見る模型は呼ばない
         self.assertEqual(seen["body"], 0, seen)
@@ -815,7 +817,8 @@ class NewChecksFlowTest(unittest.TestCase):
         """画角: 傾いた地平線を回して直し、確かめ直しで通る"""
         C, _seen = _clean_checks()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(LandPainter(), "mountain, lake", 5, (128, 96), Path(d) / "k", checks=C)
+            # 「lake」を外した理由は test_landscape_skips_character_checks と同じ（水の無い偽の絵では水の光が読めない）
+            got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k", checks=C)
         self.assertTrue(got["complete"], got.get("left"))
         mends = self.mends_of(got, "画角")
         self.assertTrue(mends, got["history"])
@@ -1587,7 +1590,8 @@ class CountLimitTest(unittest.TestCase):
 
 
 class PreviewTest(unittest.TestCase):
-    """Pro モードでも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）"""
+    """Pro モードでも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）。
+    ただし渡すのは線画から先だけ。ラフ（サムネイル）とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）"""
 
     def test_each_phase_image_is_shown(self):
         shown, now, phases_shown = [], [""], []
@@ -1603,9 +1607,10 @@ class PreviewTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=say, checks=checks(False)[0], on_preview=show)
         self.assertTrue(shown)
-        # ラフ（サムネイル）から筆で見せる。最初の絵はサムネイルのときで、アタリも見せる
-        self.assertTrue(phases_shown[0].startswith("サムネイル"), phases_shown)
-        self.assertTrue(any(p.startswith("アタリ") for p in phases_shown), phases_shown)
+        # 前はラフ（サムネイル）から筆で見せ、アタリも見せていた。利用者の決まり（精度優先で描いている途中に、アタリとその前の
+        # ラフをキャンバスに表示しない）に合わせ、最初に見せるのは線画からで、サムネイルとアタリの絵は 1 枚も渡さない
+        self.assertTrue(phases_shown[0].startswith("線画"), phases_shown)
+        self.assertFalse(any(p.startswith(("サムネイル", "アタリ", "目的")) for p in phases_shown), phases_shown)
         same = [k for k in range(1, len(shown)) if list(shown[k].getdata()) == list(shown[k - 1].getdata())]
         self.assertEqual(same, [])   # 同じ絵を続けて出さない
         # 出すのは、描いている途中の絵と、絵が変わった工程だけ
@@ -1613,7 +1618,7 @@ class PreviewTest(unittest.TestCase):
 
 
 class PhaseWorkShownTest(unittest.TestCase):
-    """サムネイル（ラフ）から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。筆はラフからとる。
+    """線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。サムネイル（ラフ）とアタリの絵は渡さない（利用者の決まり）。
     「工程 i/N」は 1 から順に、飛ばずに進む"""
 
     def test_drawn_phases_tagged_and_numbers_in_order(self):
@@ -1625,11 +1630,11 @@ class PhaseWorkShownTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=said.append, checks=checks(False)[0], on_preview=show)
         first = phases.NAMES.index(phases.SHOW_FROM)
-        self.assertTrue(tagged)   # サムネイルから先の絵が窓に届かないと落ちる
-        self.assertEqual(tagged[0]["phase"], "サムネイル", tagged)   # 筆はラフからとる
+        self.assertTrue(tagged)   # 線画から先の絵が窓に届かないと落ちる
+        self.assertEqual(phases.SHOW_FROM, "線画")
+        self.assertEqual(tagged[0]["phase"], "線画", tagged)   # 前はサムネイルからだった。ラフとアタリは出さない決まりに戻した
         self.assertTrue(all(phases.NAMES.index(t["phase"]) >= first for t in tagged), tagged)
-        # 絵が変わった工程が印を付けて届く。線画は微調整だけの工程で、変化が小さく別画像にならないことがある（weight_lines は黒い線にはほぼ効かない）
-        self.assertTrue(any(t["phase"] == "アタリ" for t in tagged), tagged)
+        self.assertFalse(any(t["phase"] in phases.NO_PREVIEW for t in tagged), tagged)
         self.assertTrue(any(t["phase"] == "下塗り" for t in tagged), tagged)
         self.assertIn("線画", [r["phase"] for r in got["history"]])   # 線画の工程は回っている
         from atelier.ui.phase_display import relabel
