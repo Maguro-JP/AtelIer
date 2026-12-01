@@ -1464,7 +1464,7 @@ class WindowFlowTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), Painter(), Path(d.name)))
         old = w.settings.store.value("draw_way")
         try:
-            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["AI モード", "精度優先"])
+            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["AI モード", "精度優先", "Select モード"])
             self.assertTrue(w.way_pick.toolTip())
             w.way_pick.setCurrentIndex(1)
             self.assertEqual(w.studio.way, "phases")
@@ -1486,7 +1486,8 @@ class WaySettingTest(unittest.TestCase):
         from PySide6.QtCore import QSettings
         from atelier.app.settings import AI_MODE, FIELDS, PRECISE, Settings, studio_way
         field = next(f for f in FIELDS if f[0] == "draw_way")
-        self.assertEqual(field[3], f"choice:{AI_MODE},{PRECISE}")
+        from atelier.app.settings import SELECT
+        self.assertEqual(field[3], f"choice:{AI_MODE},{PRECISE},{SELECT}")   # Select モードは AI モードと同じ描き方で、案を並べて選ぶ
         self.assertEqual(field[4], AI_MODE)   # 既定は AI モード
         self.assertEqual(studio_way(PRECISE, "おまかせ"), "phases")
         self.assertEqual(studio_way(AI_MODE, "おまかせ"), "auto")

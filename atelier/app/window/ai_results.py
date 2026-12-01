@@ -45,6 +45,8 @@ class AiResultsMixin:
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
+            elif first and getattr(self, "_picking", False):
+                pass   # 案を並べて選ぶ回は、選ばれるまでキャンバスに置かない（全部描けてから窓で選ぶ）
             elif first:
                 self.activity.status("キャンバスに置いています")
                 self.place(path)
@@ -86,6 +88,7 @@ class AiResultsMixin:
         """描くボタンの横の描き方を設定に残し、今の描き手にすぐ効かせる（模型は読み直さない）"""
         from atelier.app.settings import studio_way
         self.settings.set("draw_way", self.way_pick.currentData())
+        self._sync_proposals()
         if getattr(self, "studio", None) is not None:
             self.studio.way = studio_way(self.settings.get("draw_way"), self.settings.get("ai_way"))
 
@@ -303,6 +306,13 @@ class AiResultsMixin:
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
         （レイヤーを消せば何も残らない）。崩れが見つかっても隠さずに見せ、崩れは会話に書いて判断を利用者に渡す"""
         self.batch.append(path)
+        if getattr(self, "_picking", False):   # 案を並べて選ぶ回は、選ばれるまでレイヤーに置かない。印も残す
+            self._fix_cands.append(path)
+            return
+        self._apply_fix(path)
+
+    def _apply_fix(self, path: str):
+        """直しの結果 1 枚を、直した所だけのレイヤーにして置き、印を消す"""
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
@@ -330,11 +340,90 @@ class AiResultsMixin:
         if whole.get("left"):   # 全体の確かめは 1 回だけ測って知らせる（直し直しには繋げない）
             self.say(whole["note"])
 
+    # ---- 案を並べて選ぶ（Select モード）----
+    def _proposals(self) -> int:
+        """提案数。Select モードのときだけ効く。AI モードと精度優先は 1（今までどおり）"""
+        from atelier.app.settings import SELECT
+        return max(2, self.proposal_spin.value()) if self.settings.get("draw_way") == SELECT else 1
+
+    def _sync_proposals(self):
+        """提案数の欄は Select モードのときだけ出す（ほかの描き方では効かないので、見せない）"""
+        from atelier.app.settings import SELECT
+        on = self.way_pick.currentData() == SELECT
+        self.proposal_spin.setVisible(on)
+        self.proposal_label.setVisible(on)
+        # 描き方で使わない欄は出さない。Select モードは提案数の案を描くので、描く枚数は使わない
+        self.ai_panel.count_spin.setVisible(not on)
+        self.count_label.setVisible(not on)
+        self.button.setToolTip("提案数の案を描いて並べます。採用する 1 枚を選べます（Enter）" if on else "AI で描く（Enter）")
+
+    def _drop_fix_cands(self):
+        """採用されなかった直しの案を保存先から消す（赤ペンの直しは、レイヤーのほかに何も残さない）"""
+        for p in getattr(self, "_fix_cands", []):
+            Path(p).unlink(missing_ok=True)
+        self._fix_cands = []
+
+    def ask_pick(self, images, fix: bool):
+        """案を並べた窓を出し、(採用・やり直す・採用しない, 番号) を返す。押した案はキャンバスに大きく出す"""
+        from atelier.panels.proposal_dialog import ProposalDialog
+        dlg = ProposalDialog(images, fix=fix, parent=self, on_preview=self.canvas.show_overlay)
+        dlg.exec()
+        self.canvas.show_overlay(None)
+        return dlg.choice
+
+    def _fix_view(self, path: str):
+        """直しの案を、今の絵に重ねた見た目（選ぶ窓に出す絵）にする"""
+        from PySide6.QtGui import QImage, QPainter
+        view = self.canvas.flatten().copy()
+        q = QPainter(view)
+        q.drawImage(0, 0, QImage(path).scaled(view.size()))
+        q.end()
+        return view
+
+    def _pick_step(self):
+        """案を並べて選んでもらう。採用なら置く。やり直すなら、同じ頼みをもう一度描く関数を返す（finish が終わってから呼ぶ）"""
+        from atelier.panels.proposal_dialog import ADOPT, REDO, label
+        if not getattr(self, "_picking", False):
+            return None
+        self._picking = False
+        fix = self.job_kind == "fix"
+        if self.job_kind not in ("draw", "fix"):
+            return None
+        paths = list(self._fix_cands) if fix else list(self.batch)
+        if not paths:
+            return None
+        mode, only, text = self.mode.currentIndex(), getattr(self, "_fix_only", 0), getattr(self, "last_text", "")
+        how, i = self.ask_pick([self._fix_view(p) for p in paths] if fix else paths, fix)
+        if how == ADOPT:
+            if fix:
+                self._fix_cands.remove(paths[i])
+                self._apply_fix(paths[i])
+            else:
+                self.place(paths[i])
+                self._placed = paths[i]
+                for row in range(self.history.count()):
+                    if self.history.item(row).data(Qt.UserRole) == paths[i]:
+                        self.history.setCurrentRow(row)
+                        break
+            self.say(f"{label(i)}を採用しました。直したい所は赤ペンで囲んで指示を書くと、また案を並べます。満足ならこれで完成です")
+        elif how != REDO:
+            self.say("どの案も採用しませんでした。" + ("赤ペンの印は残しています" if fix else "描いた案は履歴に残っています"))
+        self._drop_fix_cands()
+        if how != REDO:
+            return None
+
+        def again():
+            self.mode.setCurrentIndex(mode)   # ラフから描いた回は終わると「新規」に戻るので、同じ描き方に戻してから描く
+            if fix and only and only <= len(self.canvas.redpen.marks):
+                self._begin_fix_only(only)
+            self._draw_now(text)
+        return again
+
     def show_final(self):
         """描き終えたら、1 枚目の絵をキャンバスに出して履歴で選ぶ。途中の絵（重ねた下描き）は必ず消す。
         途中の絵の知らせが絵の知らせより後に届くと、仕上がった絵の上に途中の絵が残り、出来た絵が見えなかった"""
         self.canvas.show_overlay(None)
-        if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked():
+        if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
         if self._phases_undone():   # 検品を通っていない絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
@@ -349,10 +438,13 @@ class AiResultsMixin:
     def finish(self):
         if self._stale():
             return
-        if getattr(self, "_fix_hid", None):   # 直しが置かれずに終わったときも、隠した印を戻す
-            self._end_fix_only()
         self._show_model()   # おまかせで選んだ模型を出す
         self.show_final()
+        again = self._pick_step()   # 案を並べて選ぶ回は、ここで採用する 1 枚を選んでもらう
+        if getattr(self, "_fix_hid", None):   # 直しが置かれずに終わったときも、隠した印を戻す
+            self._end_fix_only()
+        if again:
+            QTimer.singleShot(0, again)
         if self.job_kind == "draw" and self.mode.currentIndex() == 1:
             # ラフから描き終えたら「新規」に戻す。キャンバスはもう AI の絵に置き換わっているので、「ラフから」のままだと
             # 次の頼みが前に描いた絵を下描きにして描かれ、新しい頼みが前の絵に引っ張られた。もう一度ラフから描くときは選び直す

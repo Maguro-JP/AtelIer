@@ -269,7 +269,7 @@ class AiDrawingMixin:
         self.stop_button.setEnabled(True)
         self.feature_tour("draw")
         self.activity.begin(text, self.mode.currentText())
-        self.activity.set_sheet(1, 1 if self.mode.currentIndex() == 2 else self.ai_panel.count())
+        self.activity.set_sheet(1, self._proposals() if self._proposals() > 1 else 1 if self.mode.currentIndex() == 2 else self.ai_panel.count())
         self.activity.status("AI が使えるかを確かめました")
         m = re.search(r"([124１２４一二四])\s*枚", text)
         if m:   # 「4 枚描いて」のように枚数を書いたら、その枚数で描く
@@ -286,7 +286,15 @@ class AiDrawingMixin:
         mode = self.mode.currentIndex()
         base = qimage_to_pil(self.canvas.flatten()) if mode in (1, 2) else None
         regions = self.fix_regions(text) if mode == 2 else None
-        seeds = self.ai_panel.seeds()[:1 if mode == 2 else None]
+        seeds = self.ai_panel.seeds()
+        # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
+        # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
+        self._picking = self._proposals() > 1
+        if self._picking:
+            seeds = [seeds[0] + i for i in range(self._proposals())]
+        elif mode == 2:
+            seeds = seeds[:1]
+        self._drop_fix_cands()
         self.ai_panel.seed.setValue(seeds[0])   # 使った種を見せる（固定すれば同じ絵を描き直せる）
         self.batch, self.batch_items = [], []
         self.job_kind = "fix" if mode == 2 else "draw"
