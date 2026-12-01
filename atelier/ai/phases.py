@@ -179,12 +179,11 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "detail_retry", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
-# 残った崩れとして最後に出す（完成にしない）。透けた脚を模型の描き直しで直すと、絵の形を崩す（左右で違う目の色は、瞳の画素の色合いをそろえる純粋な操作で直す）。
-# 端の縦の筋は背景の描き直しになり、仕上げの絵を崩す（どれも私の推測。直す手を作ったら、ここから外す）
-REPORT_ONLY = {"透け": "透けた所を直す手はまだありません。知らせて残します",
-               "端の筋": "端の縦の筋を直す手はまだありません。知らせて残します"}
+# 残った崩れとして最後に出す（完成にしない）。透けた脚を模型の描き直しで直すと、絵の形を崩す（私の推測。直す手を作ったら、ここから外す）。
+# 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。どちらも純粋な操作で直す
+REPORT_ONLY = {"透け": "透けた所を直す手はまだありません。知らせて残します"}
 
 
 def fix_words(regions):
@@ -2149,6 +2148,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item == "目の光" and res.get("eyes"):
             # 目の光は瞳の上に小さな白い点を置く（純粋な操作）。模型で目を描き直すと、直すたびに強さと囲みが上がって顔が崩れた
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "catchlight", "regions": [[list(b), t] for b, t in res["eyes"]]})]
+        if item == "端の筋":
+            # 端の縦の筋は、筋の区画の中だけを横にならす（純粋な操作）。模型で背景を描き直すと仕上げの絵を崩した
+            regs = [[list(b), t] for b, t in res.get("regions", []) if t == "streak"]
+            if regs:
+                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "streak", "regions": regs})]
         if item == "目の色":
             # 左右の目の色は、違う方の瞳の画素だけを、もう片方の色合いに寄せる（純粋な操作）。模型で目を描き直すと顔が崩れた
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "eye_color"]
@@ -2833,7 +2837,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         dd = None
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
-                                     "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "mirror": "鏡写し",
+                                     "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす", "mirror": "鏡写し",
                                      "detail": "汚れを戻す", "detail_retry": "弱く描き直す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める"}[op]
@@ -2869,6 +2873,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             tried, hit1 = pt.add_catchlights(tried, [b for b, t in regs if t not in ("eye", "face_top")])
                             tried, hit2 = pt.add_catchlights(tried, [b for b, t in regs if t == "face_top"], eye_sized=True)
                             _hit += hit1 + hit2
+                            dd = diff(cur, tried)
+                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
+                            changed = _hit > 0
+                        elif op == "streak":
+                            say("画面の端の縦の筋を、筋の所だけ横にならしています: " + "、".join(s.get("flaws", [])[:3]))
+                            tried, _hit = pt.smooth_streaks(cur, [b for b, _t in how.get("regions", [])])
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0

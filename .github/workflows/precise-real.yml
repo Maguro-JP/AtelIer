@@ -14,9 +14,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  # atelier-e2e と別の組にし、Release の段を待たせない。新しい回が来たら古い回を取り消す（最新の main だけを見れば足りる）
+  # atelier-e2e と別の組にし、Release の段を待たせない。動いている回は最後まで流す（取り消すと、main へのマージが
+  # 続く日は 1 回も終わらず、直した結果を測れなかった）。待っている回は新しい物 1 つだけが残る
   group: precise-real-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   # 精度優先が最後の工程まで検品を通るかを、人を描ける模型で見る（windows-heavy の小さな模型は人を描けず、検品を通る絵が出来ない）。
   # 模型は目録の推奨で点の一番高い cagliostrolab/animagine-xl-4.0（私の推測。phase-bench の既定と同じ）。

@@ -2620,3 +2620,35 @@ def match_eye_color(image, boxes, prompt: str = ""):
     out[y0:y1, x0:x1] = part
     changed = int((np.abs(out - a).max(2) >= 1).sum())
     return Image.fromarray(out.round().astype(np.uint8)), changed
+
+
+def smooth_streaks(image, boxes):
+    """端の縦の筋の直し: 筋の区画（picture_flaws.edge_streaks の枠）の中だけを、横にならして筋をなくす。縦の向きの
+    明るさの移り変わり（空のグラデーション、壁の陰）は残す。模型で背景を描き直すと仕上げの絵を崩した（REPORT_ONLY に
+    置いていた訳）ので、純粋な操作にする。区画の上下の継ぎ目は、なだらかに元の絵へ戻す。枠の外は 1 画素も変えない。
+    返すのは (絵, 変えた画素の数)"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    a = np.asarray(image.convert("RGB")).astype(np.float32)
+    h, w = a.shape[:2]
+    out = a.copy()
+    for box in boxes or []:
+        x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        bw, bh = x1 - x0, y1 - y0
+        if bw < 4 or bh < 4:
+            continue
+        part = out[y0:y1, x0:x1]
+        flat = ndimage.uniform_filter1d(part, size=max(7, bw * 2) | 1, axis=1, mode="nearest")
+        # 上下の継ぎ目: 隣の区画も筋なら、その区画もならすので継ぎ目は出ない。端の 1/6 だけ元へ戻す
+        feather = max(2, bh // 6)
+        wt = np.ones(bh, np.float32)
+        ramp = np.linspace(0.0, 1.0, feather + 1, dtype=np.float32)[1:]
+        if y0 > 0:
+            wt[:feather] = ramp
+        if y1 < h:
+            wt[-feather:] = np.minimum(wt[-feather:], ramp[::-1])
+        out[y0:y1, x0:x1] = part * (1 - wt[:, None, None]) + flat * wt[:, None, None]
+    changed = int((np.abs(out.round() - a).max(2) >= 1).sum())
+    return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed
