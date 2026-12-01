@@ -816,6 +816,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words, n, same, level, last = [], 1, 0, 0, None
         seen = {hashlib.sha1(raw.tobytes()).hexdigest()}
         s_now, s_raw, steps0 = s, s, getattr(painter, "steps", None)   # s_raw は、いま持っている土台（raw）を描いた種
+        # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
+        # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
+        avoid0, unasked = getattr(painter, "avoid", None), []
         try:
             while True:
                 stop()
@@ -841,6 +844,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         change = "種と描く工程の数"
                     else:
                         say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
+                bp = memo.get("base_parts")
+                req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
+                new = [e for e in (req_b.get("extra") or []) if req_b.get("readable") and e not in unasked]
+                if new and isinstance(avoid0, str):
+                    unasked += new
+                    painter.avoid = ", ".join(a for a in [avoid0] + unasked if a)
+                    change += "（頼んでいない物を描かない物として渡す）"
                 n += 1
                 s_now = s + BASE_RESEED * (n - 1)
                 say(f"土台を描き直しています（{n} 枚目、理由: {'、'.join(flaws[:3])}。替える物: {change}。種 {s_now}）")
@@ -858,6 +868,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         finally:
             if isinstance(steps0, int):
                 painter.steps = steps0
+            if unasked:
+                painter.avoid = avoid0
         return raw, s_raw, words
 
     def paint_base():
