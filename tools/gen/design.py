@@ -107,14 +107,14 @@ XL_CREATURE_SUFFIX = (", full body, creature design, 2d anime style illustration
 XL_CREATURE_NEGATIVE = ("human, humanoid, anthro, 1girl, extra heads, extra legs, extra wings, extra tails, "
                         "fused animals, two animals, cropped, text, watermark, nsfw")
 # 生き物でない物（卵、道具）。モンスターの決まり文句（feral、creature design、作品の「鋭い目」）を付けると、
-# 卵に目と脚が生えて生き物になった（DigiMon の卵、2026-10-03）。kind: "item" は SDXL 系で、物として描く
+# 卵に目と脚が生えて生き物になった（別の作品の卵、2026-10-03）。kind: "item" は SDXL 系で、物として描く
 XL_ITEM_SUFFIX = (", single object, still life, centered, full view, 2d game item illustration, cel shading, "
                   "clean lineart, flat colors, white background")
 XL_ITEM_NEGATIVE = ("eyes, face, mouth, creature, animal, character, person, legs, feet, arms, hands, wings, tail, "
                     "multiple objects, cropped, text, watermark")
 # 手足の無い塊の生き物（幼年期のスライム形態など）。生き物の決まり文句（creature design、full body、feral）で
 # 描くと、「腕なし、脚なし」と書いても腕・脚・翼・尾が付いた。物の決まり文句なら塊になったが、物の打ち消しに
-# 目と顔があるので顔と胸の印が出なかった（DigiMon の幼年期、2026-10-06）。kind: "blob" は物の文で形を取り、
+# 目と顔があるので顔と胸の印が出なかった（別の作品の幼年期、2026-10-06）。kind: "blob" は物の文で形を取り、
 # 顔は打ち消さず、手足だけを打ち消す
 XL_BLOB_SUFFIX = (", single round creature, full view, centered, 2d game monster illustration, cel shading, "
                   "clean lineart, flat colors, white background")
@@ -252,7 +252,7 @@ def split_weighted(tok, text, size=75):
 def encode_xl(pipe, prompt, negative):
     """SDXL 系の2つの文章の読み手それぞれで、長い指示文を 75 トークン以下の区切り（読点で切る）に分けて読み、つなげて渡す。
 
-    SDXL 系も 77 トークンまでしか読まない。DigiMon の作風（鋭い目、角張った輪郭）を共通に足したら
+    SDXL 系も 77 トークンまでしか読まない。別の作品の作風（鋭い目、角張った輪郭）を共通に足したら
     41 枚すべてで後ろの「2D アニメの塗り、白い背景」が切れ、背景の入った絵になった。
     返すのは (指示文, 打ち消し, 指示文の要約, 打ち消しの要約)。要約（pooled）は最初の区切りから取る。
     """
@@ -879,7 +879,7 @@ def pixel(src, out, height, colors, heads=None, smooth=0, mode=False):
     grid = [[None] * W for _ in range(H)]
     if mode:
         # 先に大きいまま減色し、区画の中でいちばん多い色を取る。平均して縮めると境目に中間色が生まれ、
-        # 細かい色の粒になった（孤立ドット率 0.067 → 0.013、DigiMon の5体、高さ 64）
+        # 細かい色の粒になった（孤立ドット率 0.067 → 0.013、別の作品の5体、高さ 64）
         from collections import Counter
         a = im.getchannel("A").load()
         q = im.convert("RGB").quantize(colors=colors, method=Image.Quantize.MEDIANCUT).convert("RGB").load()
