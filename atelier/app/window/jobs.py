@@ -90,6 +90,13 @@ class Job(QObject):
         guarded(self, self._run)
 
     def _run(self):
+        self.studio.proposal = bool(self.meta.get("proposal"))   # 案を並べる回は、案を描くだけにして速く出す
+        try:
+            self._run_job()
+        finally:
+            self.studio.proposal = False
+
+    def _run_job(self):
         try:
             if self.regions is not None:
                 # 種が 2 つ以上なら、同じ所を種ごとに直して案として返す（窓の側で並べて選ぶ）

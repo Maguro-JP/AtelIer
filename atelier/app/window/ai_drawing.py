@@ -302,6 +302,8 @@ class AiDrawingMixin:
                     size=list(self.size_pick.currentData()), strength=self.strength.value())
         if mode == 2:
             meta["source"] = self.fix_source()
+        elif self._picking:
+            meta["proposal"] = True   # 案は描くだけにして速く出す（検品と直しは、採用したあとに赤ペンで）
         self._apply_avoid()
         self.job_studio = self._fix_studio() if mode == 2 else self.studio
         self._work_layer = None   # Pro モードで描けた工程の絵を置く作業用のレイヤー（回ごとに新しく足す）
