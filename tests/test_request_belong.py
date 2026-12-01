@@ -39,7 +39,8 @@ def run_check(tags, got, model):
     fake = types.SimpleNamespace(read=lambda path, threshold=0.35: dict(got),
                                  missing=lambda prompt, read: [], extras=tagger.extras)
     from PIL import Image
-    with mock.patch.object(requestcheck, "_tagger", lambda fetch: fake):
+    # 試験を流す仕組み（scripts/run_tests.py）は検品を切って流す（ATELIER_CHECK=off）。この試験は検品そのものを見るので外す
+    with mock.patch.object(requestcheck, "_tagger", lambda fetch: fake), mock.patch.dict("os.environ", {"ATELIER_CHECK": ""}):
         return requestcheck.check(Image.new("RGB", (8, 8), "white"), tags, model=model)
 
 
