@@ -2297,10 +2297,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if redraw_from_thumbs(item, flaws, why):
                 grew(old)
                 return
+        new = mends_for(i, item, flaws, res, k) if why is None else []
+        if why is None and not new:
+            # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す
+            # （空振りは進まなかった直しに数えないので、前の「3 回で諦める」にも届かない）。残った崩れにする
+            why = "この崩れを直す手がありません"
+            if i == 2 and item in items.SHAPE_ITEMS and not only_draw and redraw_from_thumbs(item, flaws, why):
+                grew(old)
+                return
         if why is None:
             if i == 2 and item in ("頼んだ物", "人数"):
                 composition_mended.add(item)
-            new = mends_for(i, item, flaws, res, k)
             at = plan.last_pending(("mend",), i, item)
             at = plan.pos + 1 if at is None else at + 1
             plan.insert(new + ([] if plan.pending("recheck", i, item) else [step("recheck", i, item)]), at)

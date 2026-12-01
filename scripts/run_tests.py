@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TIMEOUT = 300   # 1 ファイルの上限（秒）
+TIMEOUT = 1500   # 1 ファイルの上限（秒）。test_draw は 4 つ並べると 14 分ほどかかる（前の 300 秒では途中で切られた）
 
 
 def needs_models() -> set[str]:
