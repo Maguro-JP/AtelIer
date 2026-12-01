@@ -1049,10 +1049,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tried = admit(img, tried, "服・髪・持ち物")
         return {"image": tried, "words": words, "numbers": {"by_parts": by_parts}}
 
-    def clean_lines(img, kind="gpen"):
+    def clean_lines(img, kind="gpen", base=None):
         """清書の実務: ゴミを塊そのものだけ消す。線の強弱は Gペンの画材（kind）のときだけ付ける
         （入り抜きと強弱は Gペンの線の質そのもの。鉛筆など他の画材の指定があるときは、
         その画材の線の質感のままにして強弱付けをしない）。
+        base（土台・ラフ）を渡すと、出どころの規則で土台に最初からあった印
+        （星・汗マーク・模様）は消さない。消すのは土台になかった新しい塊だけ。
         返すのは (絵, 太らせた画素の数, 消す前のゴミの数。読めなければ None)"""
         ow = pt.outline_weight(img) if kind == "gpen" else None
         enough = ow is not None and ow >= pt.LINE_WEIGHT_LEAST
@@ -1063,10 +1065,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線の強弱で汚れが増える絵（線が太って潰れる、縁が荒れる）には掛けない
             out = admit(img, out, "清書（線の強弱）")
             hit = hit if out is not img else 0
-        d = pt.dust(out)
+        d = pt.dust(out, base=base)
         cleaned = out
         if d.get("readable") and d["count"]:
-            mask = pt.dust_mask(out)
+            mask = pt.dust_mask(out, base=base)
             if mask is not None and mask.getextrema()[1] != 0:
                 cleaned = admit(out, pt.erase_fill(out, mask), "清書（ゴミ消し）")
         return cleaned, hit, (d.get("count") if d.get("readable") else None)
@@ -1078,6 +1080,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": img}
+        entry_img = img   # 出どころの基準（この工程に入ったときの絵）
         words = []
         if can_refine:
             say("線の仕上げをしています（色には進まず、線の質を上げます）")
@@ -1090,7 +1093,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 img = admit(img, raw, "線の仕上げ")
         say("清書しています（線の強弱を付け、ゴミを消す）")
-        cleaned, hit, dust_count = clean_lines(img, clean_brush)
+        # 出どころの基準は、この工程に入ったときの絵（清書済みの線画）。
+        # ラフのレイヤーがあればそちらが原点
+        base = st["layers"].get("ラフ") or entry_img
+        cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return {"image": cleaned, "words": words,
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
 
@@ -1126,9 +1132,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 img = admit(img, pt.over_lines(img, base_line), "線画（線の暗さを戻す）")
         if img is not None and pen_brush in ("pen", "gpen"):
             img = admit(img, pt.ink_levels(img), "線画（線をそろえる）")   # ペンの線にそろえる（紙は白、線は黒、色の面は紙に戻す）。線のレイヤーは色の上に乗せるので、薄い線・灰色の紙・色の面を残さない
-        # 清書: 線の強弱を付け、残ったゴミを塊そのものだけ消して、線を仕上げる
+        # 清書: 線の強弱を付け、残ったゴミを塊そのものだけ消して、線を仕上げる。
+        # 出どころの基準はなぞる前のラフ（base_line）。ラフにあった印は消さない
         say("清書しています（線の強弱を付け、ゴミを消す）")
-        cleaned, hit, dust_count = clean_lines(img, clean_brush)
+        cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base_line)
         # 表示用の合成: ラフのレイヤーがあれば、薄くして線の下に敷く。返す絵（検品と
         # 次の工程の土台）は線のレイヤーそのもの。工程の絵だけが合成になる。
         # 下に敷くラフは、ゴミだけ消した写しを使う。清書まで終わった工程の絵に
@@ -1509,7 +1516,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
             if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
-        d = pt.dust(img)
+        d = pt.dust(img, base=st["layers"].get("ラフ"))   # 出どころの規則: ラフにあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
             regions += [(b, "dust") for b in d["boxes"]]
@@ -2909,7 +2916,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if how.get("what") == "dust":
                                 # ゴミは塊そのものだけを消す。枠の円で広げると、線の欠片が集まった所（顔など）が
                                 # 紙の色の塊で覆われる（検証 45696035067 の仕上げ: 円の囲みが頭の 19% を覆った）
-                                mask = pt.dust_mask(cur)
+                                # 出どころの規則: ラフに最初からあった印は消さない
+                                mask = pt.dust_mask(cur, base=st["layers"].get("ラフ"))
                                 if mask is not None and (mask.getextrema()[1] == 0 or _share(mask) > GROW_MOST):
                                     mask = None
                             else:
@@ -2978,7 +2986,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 unsteps(s0)
                             # 下描きの描き重ねと同じ守りを掛ける。守りが無いと、直しのたびに霞んで色が薄くなり、
                             # 汚れが広がって良いアタリが壊れる（検証 45696035067: アタリの直しのあとで対比 35.9 → 12.8）
-                            tried = admit(cur, keep_tone(raw, cur, "構図の直し"), "構図の直し")
+                            kept = keep_tone(raw, cur, "構図の直し")
+                            # 発生源の見張り: 全体の描き直しで新しく出た小さい塊だけを、
+                            # 直す前の絵に戻す。本題の直しは残す（ゴミ監査の直し）。
+                            # ただし斑点を戻すと直し自体が消えてしまう場合は、生の描き直しを
+                            # そのまま門と責任判定に渡す
+                            cleaned, nrev = pt.revert_new_specks(cur, kept)
+                            if nrev and (diff(cur, cleaned)["mean"] or 0) >= DIFF_MIN:
+                                kept = cleaned
+                                say(f"描き直しで新しく出た小さい塊（{nrev} 個）だけを、直す前の絵に戻しました")
+                            tried = admit(cur, kept, "構図の直し")
                             if tried is cur:
                                 s["rejected"] = True
                             dd = diff(cur, tried)

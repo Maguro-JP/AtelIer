@@ -625,7 +625,16 @@ def over_lines(color, line):
     import numpy as np
     from PIL import Image
     c = _np(color).astype(np.float32)
-    ln = _np(line.convert("RGB").resize(color.size)).astype(np.float32) / 255.0
+    src = line.convert("RGB").resize(color.size)
+    dm = dust_mask(src)
+    if dm is not None and dm.getextrema()[1] != 0:
+        # 暗さの出どころ（ラフ等）自身のゴミは、乗算で線画に乗り移らせない。
+        # ゴミの所は紙の白にしておけば、乗せても暗くならない（ゴミ監査の直し）。
+        # 線そのものはゴミ判定に入らないので、濃さ戻し自体はそのまま効く
+        la = np.asarray(src).copy()
+        la[np.asarray(dm) > 0] = (255, 255, 255)
+        src = Image.fromarray(la.astype("uint8"))
+    ln = _np(src).astype(np.float32) / 255.0
     return Image.fromarray(np.clip(c * ln, 0, 255).astype("uint8"))
 
 
@@ -677,10 +686,14 @@ def _component_boxes(lab, sizes, big, keep):
     return boxes
 
 
-def _dust_labels(image):
+def _dust_labels(image, base=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
     ディテールなのでゴミにしない（必要な線までゴミとして消される事故の再発防止）。
+    base（土台・ラフ）を渡すと、出どころの規則が効く: 土台の中で場面の物として
+    守られる印（模様・主役の近くの効果印など、_base_scene_mask）と重なる塊は
+    ゴミにしない。土台になかった塊と、土台自身のゴミ（隅の孤立点）はゴミのまま
+    （ゴミ監査 2026-11-27 の直し）。
     主役が読めなければ None"""
     import numpy as np
     got = _components(image)
@@ -696,6 +709,11 @@ def _dust_labels(image):
     anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
     inside = ndimage.binary_fill_holes(anchor) if anchor.any() else np.zeros(lab.shape, bool)
     dist = ndimage.distance_transform_edt(~anchor) if anchor.any() else None
+    bmask = None
+    if base is not None and base.size == image.size:
+        # 土台の中で場面の物として守られる印（_base_scene_mask は少し広げて返すので、
+        # なぞりで線がずれても同じ印とみなす）
+        bmask = _base_scene_mask(base)
     cand = []
     for k, sl in enumerate(ndimage.find_objects(lab), 1):
         if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
@@ -704,6 +722,8 @@ def _dust_labels(image):
         if max(box[3] - box[1], box[2] - box[0]) > limit:
             continue
         comp = lab[sl] == k
+        if bmask is not None and (comp & bmask[sl]).any():
+            continue   # 土台に最初からあった印は意図した物（星・汗・模様）。ゴミにしない
         if inside[sl][comp].any():
             continue   # 主役の中の小さな塊はディテール（目・ボタン・模様）
         if dist is not None and float(dist[sl][comp].min()) <= margin:
@@ -725,11 +745,51 @@ def _dust_labels(image):
     return lab, cand
 
 
-def dust(image) -> dict:
+def _base_scene_mask(base):
+    """土台（ラフ）の中で「場面の物」として守られる小さい塊の画素（無ければ None）。
+
+    出どころの規則の対象は、土台に最初から描かれていた意図した印だけにする:
+    - 土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・模様の仲間）
+    - 主役の近くにある小さい塊（汗マーク・キラキラなど、主役に付随する効果の印）
+    土台の隅に孤立した点は、土台自身のゴミなので守らない。それは清書で消す対象
+    （清書の本来の仕事）で、出どころの規則で守ると二度と消えなくなる"""
+    import numpy as np
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001  scipy が無ければ出どころは見られない
+        return None
+    got = _dust_labels(base)
+    comps = _components(base)
+    if got is None or comps is None:
+        return None
+    lab, cand = got
+    _lab, sizes, big = comps
+    if big == 0 or len(sizes) == 0:
+        return None
+    cand = set(cand)
+    keep = {k for k in range(1, len(sizes) + 1)
+            if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand}
+    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
+    if anchor.any():
+        filled = ndimage.binary_fill_holes(anchor)
+        dist = ndimage.distance_transform_edt(~filled)
+        halo = max(4, int(min(lab.shape) * 0.08))
+        for k, sl in enumerate(ndimage.find_objects(lab), 1):
+            if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
+                continue
+            if float(dist[sl][lab[sl] == k].min()) <= halo:
+                keep.add(k)   # 主役の近くの小さい塊は、効果の印として守る
+    if not keep:
+        return None
+    return ndimage.binary_dilation(np.isin(lab, list(keep)), iterations=2)
+
+
+def dust(image, base=None) -> dict:
     """ゴミ: 主役から離れた所に孤立した、小さな暗い塊（点・汚れ）。主役の中や線の近くの
     小さな塊はディテールなので数えない。主役が無ければ読めない。
+    base（土台・ラフ）を渡すと、土台に最初からあった塊は数えない（出どころの規則）。
     返すのは {"readable", "boxes", "count"}。boxes は (x0, y0, x1, y1)"""
-    got = _dust_labels(image)
+    got = _dust_labels(image, base)
     if got is None:
         return {"readable": False, "boxes": [], "count": 0}
     lab, keep = got
@@ -742,14 +802,15 @@ def dust(image) -> dict:
     return {"readable": True, "boxes": boxes, "count": len(boxes)}
 
 
-def dust_mask(image):
+def dust_mask(image, base=None):
     """ゴミの塊そのものの囲み（L の絵）。dust と同じ物差しで選んだ塊の画素だけを囲む。
     枠の円で囲むと塊より何倍も広くなり、細い線の欠片が集まった所（顔など）では円が重なって広い面になる。
     その面を紙の色で消すと、絵が平らな塊に覆われる（検証 45696035067 の仕上げ）。
+    base（土台・ラフ）を渡すと、土台に最初からあった塊は囲まない（出どころの規則）。
     主役が読めなければ None"""
     import numpy as np
     from PIL import Image
-    got = _dust_labels(image)
+    got = _dust_labels(image, base)
     if got is None:
         return None
     lab, keep = got
@@ -807,6 +868,36 @@ def new_specks(before, after) -> int:
         return int(keep.sum())
     except ImportError:
         return 0
+
+
+def revert_new_specks(before, after):
+    """描き直しで新しく出た小さい暗い塊だけを、直す前の絵の画素に戻す（発生源の見張り）。
+    直し全体は残す。斑点を理由に直しを捨てると、本題の直しまで無くなる
+    （ゴミ監査 2026-11-27 の直し: 全体を描き直した直後に、前には無かった新しい
+    小さい塊だけを前の絵に戻す）。数え方は new_specks と同じ物差し。
+    返すのは (絵, 戻した塊の数)。測れなければ (after, 0)"""
+    import numpy as np
+    from PIL import Image
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001  scipy が無ければ戻せない（そのまま返す）
+        return after, 0
+    if before is None or after is None or before.size != after.size:
+        return after, 0
+    lb = luminance(before) < 80
+    la = luminance(after) < 80
+    new = la & ~ndimage.binary_dilation(lb, iterations=1)
+    lab, n = ndimage.label(new)
+    if not n:
+        return after, 0
+    sizes = ndimage.sum(new, lab, range(1, n + 1))
+    keep = [k + 1 for k in range(n) if sizes[k] <= DUST_MAX_PIXELS]
+    if not keep:
+        return after, 0
+    m = np.isin(lab, keep)
+    a = np.asarray(after.convert("RGB")).copy()
+    a[m] = np.asarray(before.convert("RGB"))[m]
+    return Image.fromarray(a.astype("uint8")), len(keep)
 
 
 def new_bumps(before, after) -> int:

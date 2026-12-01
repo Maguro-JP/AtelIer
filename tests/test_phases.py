@@ -4669,3 +4669,199 @@ class RegionKindMendTest(unittest.TestCase):
         self.assertEqual(sorted(by_item.get("足", [])), ["foot", "foot"])
         boxes = [tuple(b) for s in steps for b, _t in s["how"]["regions"]]
         self.assertEqual(len(set(boxes)), 4)   # 各枠は 1 回だけ使われる
+class DustAuditFixesTest(unittest.TestCase):
+    """ゴミ監査（2026-11-27）の 4 つの直し: 出どころの規則・発生源の見張り・
+    濃さ戻しでゴミを乗り移らせない・模様の保護。土台（ラフ）の中で場面の物
+    （模様・主役の近くの効果印）は意図した物で、清書のゴミ取りで消してはならない。
+    土台自身のゴミ（隅の孤立点）と、途中で新しく出た小さい塊がゴミ"""
+
+    def _scene(self, size=(256, 384)):
+        """ラフ画（人物の輪郭）に、意図した印と、ラフ自身のゴミを足した絵。
+        雪の点（模様）・汗マーク・細い線の印は場面の物。隅の孤立点はラフ自身のゴミ"""
+        from PIL import ImageDraw
+        im = sketch(size)
+        d = ImageDraw.Draw(im)
+        for (x, y) in ((16, 16), (90, 16), (170, 14), (238, 16), (16, 130),
+                       (238, 130), (16, 250), (238, 250), (16, 360), (238, 360)):
+            d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))   # 雪の点（模様）
+        d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))    # 汗マーク（頭の横）
+        d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))  # 細い線の印（体の横の短い線）
+        d.rectangle([16, 352, 18, 354], fill=(0, 0, 0))    # ラフ自身のゴミ（隅の孤立点）
+        return im
+
+    def test_base_scene_marks_are_not_dust_with_base(self):
+        """出どころの規則: 土台の中で場面の物（模様・主役の近くの効果印）はゴミに
+        数えない。ただし土台自身のゴミ（隅の孤立点）は、土台にあってもゴミのまま
+        ——それが清書で消す対象。土台を渡さなければ、汗と細い線も数える"""
+        scene = self._scene()
+        self.assertEqual(pt.dust(scene)["count"], 3, pt.dust(scene))   # 汗・細い線・隅の点（模様は守られる）
+        got = pt.dust(scene, base=scene)
+        self.assertEqual(got["count"], 1, got)          # 残るのは土台自身のゴミだけ
+        self.assertEqual(got["boxes"], [(16, 352, 19, 355)], got)
+        import numpy as np
+        m = np.asarray(pt.dust_mask(scene, base=scene))
+        self.assertTrue(m[353, 17] > 0)                 # 土台のゴミは消す範囲に入る
+        self.assertEqual(int(m[34, 175]), 0)            # 汗マークは入らない
+        self.assertEqual(int(m[122, 174]), 0)           # 細い線の印は入らない
+        self.assertEqual(int(m[17, 17]), 0)             # 雪の点は入らない
+
+    def test_new_blob_not_in_base_is_still_dust(self):
+        """土台に無い新しい塊は、土台を渡してもゴミのまま（消す対象）"""
+        from PIL import ImageDraw
+        scene = self._scene()
+        traced = scene.copy()
+        ImageDraw.Draw(traced).rectangle([240, 200, 242, 202], fill=(0, 0, 0))   # なぞる途中で出た新しい点
+        got = pt.dust(traced, base=scene)
+        self.assertEqual(got["count"], 2, got)          # 土台のゴミ + 新しい点
+        import numpy as np
+        m = np.asarray(pt.dust_mask(traced, base=scene))
+        self.assertTrue(m[201, 241] > 0)                # 新しい点は消す範囲に入る
+        self.assertEqual(int(m[34, 175]), 0)            # 汗マークは入らない
+        self.assertEqual(int(m[17, 17]), 0)             # 雪の点は入らない
+
+    def test_pattern_not_in_base_is_protected_and_lone_blob_is_dust(self):
+        """模様の保護: 土台に無くても、同じ大きさの点が広く並べば模様（星・雪）で守る。
+        大きさの違う孤立した塊はゴミのまま"""
+        from PIL import Image, ImageDraw
+        im = Image.new("RGB", (200, 200), (255, 255, 255))
+        dr = ImageDraw.Draw(im)
+        dr.rectangle([20, 20, 80, 160], fill=(40, 40, 40))   # 主役
+        for i in range(12):
+            x, y = 120 + (i % 4) * 20, 20 + (i // 4) * 45
+            dr.rectangle([x, y, x + 2, y + 2], fill=(30, 30, 30))   # 雪の模様（土台には無い想定で、base は渡さない）
+        dr.rectangle([150, 170, 154, 174], fill=(30, 30, 30))       # 模様と大きさの違う孤立した塊
+        got = pt.dust(im)
+        self.assertEqual(got["count"], 1, got)          # 模様は数えず、孤立した塊だけ
+
+    def test_over_lines_does_not_import_rough_dust(self):
+        """濃さ戻し: 土台（ラフ）の暗さを乗せて線の濃さを戻すとき、ラフ自身のゴミは
+        線画に乗り移らない。線の濃さ自体は戻る"""
+        from PIL import Image, ImageDraw
+        rough = sketch((64, 96))
+        ImageDraw.Draw(rough).rectangle([4, 4, 5, 5], fill=(0, 0, 0))   # ラフの隅のゴミ
+        faded = Image.new("RGB", (64, 96), "white")
+        d = ImageDraw.Draw(faded)
+        d.rectangle([22, 24, 42, 91], outline=(210, 210, 210), width=1)  # 薄くなった体の輪郭
+        d.ellipse([24, 5, 40, 24], outline=(210, 210, 210), width=1)
+        out = pt.over_lines(faded, rough)
+        self.assertLess(out.getpixel((22, 50))[0], 100)     # 線の濃さは戻っている
+        self.assertGreater(out.getpixel((4, 4))[0], 200)    # ラフのゴミは乗り移っていない
+
+    def test_revert_new_specks_keeps_the_mend_change(self):
+        """発生源の見張り: 描き直しで新しく出た小さい塊だけを直す前の絵に戻し、
+        直しの本題（描いた物）は残す"""
+        from PIL import Image, ImageDraw
+        before = figure((64, 96))
+        after = before.copy()
+        d = ImageDraw.Draw(after)
+        d.rectangle([28, 30, 36, 34], fill=(220, 40, 40))   # 直しの本題（マフラー）
+        for (x, y) in ((2, 2), (60, 2), (2, 92)):           # 散らかった斑点
+            d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))
+        out, n = pt.revert_new_specks(before, after)
+        self.assertEqual(n, 3)
+        self.assertEqual(out.getpixel((32, 32)), (220, 40, 40))   # 本題は残る
+        for (x, y) in ((2, 2), (60, 2), (2, 92)):
+            self.assertGreater(out.getpixel((x, y))[0], 200, (x, y))   # 斑点だけ戻る
+
+    def test_clean_spares_base_marks_and_removes_new_speck(self):
+        """清書（線画工程）: 土台の雪の点（模様）・汗・細い線は残り、なぞる途中で出た新しい点だけ消える。
+        大きさは (256, 384)。(64, 96) では線の強弱付けが線を太らせすぎて、ゴミの
+        判定そのものが消えてしまう（小さい試験絵での強弱付けの癖）"""
+        from PIL import ImageDraw
+
+        def big_scene(size=(256, 384)):
+            im = sketch(size)
+            d = ImageDraw.Draw(im)
+            for (x, y) in ((16, 16), (90, 16), (170, 14), (238, 16), (16, 130),
+                           (238, 130), (16, 250), (238, 250), (16, 360), (238, 360)):
+                d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))   # 雪の点（模様）
+            d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))     # 汗マーク（頭の横）
+            d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))   # 細い線の印（体の横）
+            return im
+
+        scene = big_scene()
+
+        class MarkedPainter(Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
+                return scene.copy()
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                self.log.append(("refine", seed, strength))
+                out = image.copy()
+                if "lineart" in prompt:   # ペンなぞり: 印は残すが、新しいゴミが 1 個入る
+                    ImageDraw.Draw(out).rectangle([232, 352, 235, 355], fill=(0, 0, 0))
+                return out
+
+        C = hand_only_checks(bad_times=0)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(MarkedPainter(), "1girl, red scarf, 線画", 5, (256, 384), Path(d) / "k", checks=C)
+        img = got["image"]
+        self.assertLess(img.getpixel((17, 17))[0], 128)     # 雪の点は残っている（消されれば紙の白になる。線をそろえる処理で端の画素は少し薄くなる）
+        self.assertLess(img.getpixel((239, 17))[0], 128)    # 雪の点（右上）も残っている
+        self.assertLess(img.getpixel((175, 34))[0], 128)    # 汗マークは残っている
+        self.assertLess(img.getpixel((174, 122))[0], 128)   # 細い線の印は残っている
+        self.assertGreater(img.getpixel((233, 353))[0], 200)  # 新しい点だけ消えている
+        rows = {r["phase"]: r for r in got["phases"]}
+        self.assertEqual(rows["線画"]["numbers"]["dust"], 1, rows["線画"])   # 検品も新しい点だけを数える
+
+    def test_composition_mend_reverts_scattered_specks(self):
+        """アタリの構図の直し（全体の描き直し）: 描かれていない物を描く本題は残り、
+        描き直しで散らかった斑点だけが直す前の絵に戻る"""
+        class ScatterPainter(Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
+                return sketch(kw.get("size") or (64, 96))
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                self.log.append(("refine", seed, strength))
+                out = image.copy()
+                if prompt.startswith("red scarf"):   # 構図の直し（描かれていない物が言葉の頭に来る）
+                    from PIL import ImageDraw
+                    d = ImageDraw.Draw(out)
+                    d.rectangle([28, 30, 36, 34], fill=(220, 40, 40))   # マフラー（直しの本題）
+                    for (x, y) in ((2, 2), (60, 2), (2, 92), (60, 92), (58, 50)):
+                        d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))   # 散らかった斑点
+                return out
+
+        calls = {"request": 0}
+
+        class C:
+            @staticmethod
+            def request(image, prompt):
+                calls["request"] += 1
+                # アタリの確かめ（3 回目）から、ずっと欠けている（CompositionMendScopeTest と同じ形）
+                missing = ["red scarf"] if calls["request"] >= 3 else []
+                return {"readable": True, "missing": missing, "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {"left_eye": (w * 0.45, h * 0.15), "right_eye": (w * 0.55, h * 0.15),
+                                                     "nose": (w * 0.5, h * 0.18), "left_ear": (w * 0.4, h * 0.15),
+                                                     "left_shoulder": (w * 0.4, h * 0.27), "right_shoulder": (w * 0.6, h * 0.27)}}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                return dict(CLEAN_HAND)
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(ScatterPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+            mends = [m for r in got["history"] if r["phase"] == "アタリ"
+                     for m in r.get("mends", []) if m.get("full")]
+            self.assertTrue(mends, got["history"])
+            self.assertTrue(mends[0].get("changed"), mends)
+            from PIL import Image
+            img = Image.open(mends[0]["image"]).convert("RGB")
+            img.load()
+        self.assertEqual(img.getpixel((32, 32)), (220, 40, 40))   # 本題（マフラー）は残っている
+        for (x, y) in ((2, 2), (60, 2), (2, 92), (60, 92), (58, 50)):
+            self.assertGreater(img.getpixel((x, y))[0], 200, (x, y))   # 斑点は戻っている
