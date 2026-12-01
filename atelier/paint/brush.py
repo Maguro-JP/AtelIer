@@ -8,8 +8,8 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QRadialGradient
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QColor, QImage, QPainter
 
 
 @dataclass
@@ -37,68 +37,113 @@ PRESETS = [
 ]
 
 
+PHASES_SMALL, PHASES_MID = 4, 2   # 点を画素の中のどこに置くかの刻み（1 辺あたり）。小さい点ほど細かくする
+MIN_DIAMETER = 0.5                # これより細い点は作らない（弱い筆圧の線が消えないように）
+CACHE_BYTES = 96_000_000          # 作り置きの点に使うメモリの上限
+
+
+def quantize_diameter(diameter: float) -> float:
+    """点の太さを作り置きの刻みに丸める。32 画素までは 1/8 画素、それより太い点は太さの 1/128〜1/256 の刻み。
+    整数に丸めると、筆圧で太さが 1 画素ずつ段になって見えた"""
+    d = max(MIN_DIAMETER, float(diameter))
+    step = 0.125 if d < 32 else 2.0 ** math.floor(math.log2(d)) / 256
+    return max(MIN_DIAMETER, round(d / step) * step)
+
+
+def phases_for(diameter: float) -> int:
+    """点の位置の端数を何段に分けて作り置きするか。太い点は端数の違いが縁に出にくいので段を減らし、メモリを抑える"""
+    return PHASES_SMALL if diameter < 64 else PHASES_MID if diameter < 256 else 1
+
+
 class Dabs:
-    """点の絵を大きさ・硬さ・色ごとに作り置きする（同じ点を何度も作らない）"""
+    """点の絵を大きさ・硬さ・色・画素の中の位置ごとに作り置きする（同じ点を何度も作らない）。
+    濃さは作り置きに入れず、置くときに掛ける（筆圧で濃さの変わる筆が、濃さの段ごとに点を作り直さないように）"""
 
     def __init__(self):
         self.cache: dict = {}
+        self.bytes = 0
 
-    def get(self, diameter: float, hardness: float, color: QColor, alpha: float, grain: float) -> QImage:
-        d = max(1, int(round(diameter)))
-        key = (d, round(hardness, 2), color.rgb(), round(alpha, 2), round(grain, 2))
+    def tip(self, diameter: float, hardness: float, color: QColor, grain: float, x: float, y: float) -> tuple[QImage, int, int]:
+        """絵の座標 (x, y) を中心にした点の絵と、それを置く左上の画素（整数）を返す。
+        点の中心を画素の境目に丸めず、端数ごとの絵を使う。丸めると、斜めの線や曲線の縁が 1 画素の階段になった"""
+        d = quantize_diameter(diameter)
+        n = phases_for(d)
+        ix, iy = math.floor(x), math.floor(y)
+        kx, ky = int(round((x - ix) * n)), int(round((y - iy) * n))
+        if kx == n:
+            ix, kx = ix + 1, 0
+        if ky == n:
+            iy, ky = iy + 1, 0
+        key = (d, round(hardness, 2), color.rgb(), round(grain, 2), n, kx, ky)
         img = self.cache.get(key)
+        side = int(math.ceil(d)) + 3
+        mid = side // 2
         if img is None:
-            img = QImage(d + 2, d + 2, QImage.Format_ARGB32_Premultiplied)
-            img.fill(Qt.transparent)
-            p = QPainter(img)
-            p.setRenderHint(QPainter.Antialiasing)
-            r = d / 2
-            c = QColor(color)
-            c.setAlphaF(max(0.0, min(1.0, alpha)))
-            g = QRadialGradient(QPointF(r + 1, r + 1), r)
-            edge = QColor(c)
-            edge.setAlphaF(0)
-            g.setColorAt(0, c)
-            g.setColorAt(max(0.0, min(0.999, hardness)), c)
-            g.setColorAt(1, edge)
-            p.setPen(Qt.NoPen)
-            p.setBrush(g)
-            p.drawEllipse(QPointF(r + 1, r + 1), r, r)
-            p.end()
-            if grain > 0 and d > 2:
-                # 紙の目: 点のいくつかの画素を薄くして、鉛筆のようなざらつきを出す（numpy でまとめて計算する）
-                import numpy as np
-                buf = np.frombuffer(img.bits(), np.uint8).reshape(img.height(), img.bytesPerLine() // 4, 4)
-                rng = np.random.default_rng(d)
-                hit = rng.random(buf.shape[:2]) < grain * 0.5
-                buf[hit] = (buf[hit] * (1 - grain)).astype(np.uint8)   # 前乗算の色なので 4 つとも同じ割合で薄める
-            if len(self.cache) > 512:
+            img = self._make(d, hardness, color, grain, side, mid + kx / n, mid + ky / n)
+            if self.bytes > CACHE_BYTES:
                 self.cache.clear()
+                self.bytes = 0
             self.cache[key] = img
+            self.bytes += side * side * 4
+        return img, ix - mid, iy - mid
+
+    @staticmethod
+    def _make(d: float, hardness: float, color: QColor, grain: float, side: int, cx: float, cy: float) -> QImage:
+        """点の絵を作る。芯（半径の hardness 倍まで）は濃さ 1、そこから縁へ真っすぐ薄くなる丸。
+        濃さは画素の中を細かく分けた平均で決める。絵の部品の放射グラデーションで描くと、細い点（1〜3 画素）は
+        中心の端数で面積が 0〜8 割まで変わり、細い線が途切れたり太さがむらになったりした"""
+        import numpy as np
+        r = d / 2
+        sub = 4 if d <= 16 else 2 if d <= 64 else 1
+        ramp = max(r * (1.0 - max(0.0, min(1.0, hardness))), 1.0 / sub)   # 縁の薄くなる幅（細かく分けた 1 つより狭くしない）
+        mid = r * (1.0 + max(0.0, min(1.0, hardness))) / 2                # 濃さが半分になる半径
+        at = (np.arange(side * sub) + 0.5) / sub
+        rho = np.hypot((at - cx)[None, :], (at - cy)[:, None])
+        alpha = np.clip((mid - rho) / ramp + 0.5, 0.0, 1.0)
+        if sub > 1:
+            alpha = alpha.reshape(side, sub, side, sub).mean(axis=(1, 3))
+        if grain > 0 and d > 2:
+            # 紙の目: 点のいくつかの画素を薄くして、鉛筆のようなざらつきを出す
+            hit = np.random.default_rng(side).random(alpha.shape) < grain * 0.5
+            alpha[hit] *= 1 - grain
+        img = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
+        buf = np.frombuffer(img.bits(), np.uint8).reshape(side, img.bytesPerLine() // 4, 4)
+        # 前乗算の色（青・緑・赤・濃さの順）
+        buf[:, :side, 0] = np.rint(alpha * color.blue())
+        buf[:, :side, 1] = np.rint(alpha * color.green())
+        buf[:, :side, 2] = np.rint(alpha * color.red())
+        buf[:, :side, 3] = np.rint(alpha * 255)
         return img
 
 
 def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size: float, color: QColor,
-          pressure: float, carry: float, erase: bool = False) -> tuple[QRectF, float]:
-    """a から b まで点を並べて描く。carry は前の区切りから持ち越した距離（間隔をそろえるため）。描いた四角と次の carry を返す"""
-    psize = size * (max(brush.min_size, pressure) if brush.size_pressure else 1.0)
-    alpha = brush.flow * (max(0.05, pressure) if brush.opacity_pressure else 1.0)
-    dab = dabs.get(psize, brush.hardness, color, alpha, brush.grain)
-    step = max(0.5, psize * brush.spacing)
-    dist = math.hypot(b.x() - a.x(), b.y() - a.y())
+          pressure: float, carry: float, erase: bool = False, pressure_from: float | None = None) -> tuple[QRectF, float]:
+    """a から b まで点を並べて描く。carry は前の区切りから持ち越した距離（間隔をそろえるため）。描いた四角と次の carry を返す。
+    pressure_from を渡すと、a での筆圧 pressure_from から b での筆圧 pressure へ、点ごとになめらかに変える
+    （区切りごとに同じ筆圧で描くと、太さと濃さが区切りの境で段になった）"""
+    p0 = pressure if pressure_from is None else pressure_from
+    dx, dy = b.x() - a.x(), b.y() - a.y()
+    dist = math.hypot(dx, dy)
     p = QPainter(target)
     if erase:
         p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
-    half = dab.width() / 2
+    widest = 0.0
+
+    def put(x: float, y: float, pr: float) -> float:
+        nonlocal widest
+        psize = size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
+        img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y)
+        p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
+        p.drawImage(ox, oy, img)
+        widest = max(widest, img.width())
+        return max(0.5, psize * brush.spacing)
+
     t = carry
     if dist == 0:
-        p.drawImage(QPointF(a.x() - half, a.y() - half), dab)
-        t = step
+        t = put(a.x(), a.y(), pressure)
     while t <= dist:
-        x = a.x() + (b.x() - a.x()) * t / dist
-        y = a.y() + (b.y() - a.y()) * t / dist
-        p.drawImage(QPointF(x - half, y - half), dab)
-        t += step
+        k = t / dist
+        t += put(a.x() + dx * k, a.y() + dy * k, p0 + (pressure - p0) * k)
     p.end()
-    pad = half + 2
+    pad = widest / 2 + 2
     return QRectF(a, b).normalized().adjusted(-pad, -pad, pad, pad), t - dist
