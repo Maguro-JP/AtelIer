@@ -10,6 +10,7 @@ from dataclasses import asdict, dataclass
 
 from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QImage, QPainter
+from PIL import Image
 
 
 @dataclass
@@ -22,9 +23,27 @@ class Brush:
     opacity_pressure: bool = False   # 筆圧で濃さが変わる
     grain: float = 0.0           # 紙の目（鉛筆のざらつき）。0 で無し
     min_size: float = 0.15       # 筆圧が弱いときの太さの下限（太さに対する割合）
+    tip: Image.Image | None = None   # 穂先の画像（素材）。灰色の値がそのまま濃さになる。None なら丸い点
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        # 穂先の画像は辞書にできない（素材ファイルの側で持つ）ので、形だけ返す
+        from dataclasses import fields
+        return {f.name: getattr(self, f.name) for f in fields(self) if f.name != "tip"}
+
+
+def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
+    """読み込んだ素材（materials.load_material の結果）からブラシを作る。
+    params のうちブラシの項目だけを土台のブラシに上書きし、穂先の画像を付ける。
+    他の道具のブラシ形式を取り込む変換も、素材の辞書を作ればここに差し込める"""
+    src = base if base is not None else PRESETS[0]
+    b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
+    params = material.get("params") or {}
+    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size"):
+        if k in params:
+            setattr(b, k, params[k])
+    tip = material.get("tip")
+    b.tip = tip if tip is not None else src.tip
+    return b
 
 
 PRESETS = [
@@ -87,6 +106,46 @@ class Dabs:
             self.bytes += side * side * 4
         return img, ix - mid, iy - mid
 
+    def tip_dab(self, diameter: float, tip: Image.Image, color: QColor, grain: float, x: float, y: float) -> tuple[QImage, int, int]:
+        """穂先の画像から点を作る。穂先の灰色の値がそのまま点の濃さになる（硬さは穂先の形が決める）。
+        置き方は tip() と同じ（絵の座標 (x, y) が中心、端数ごとの位置）。濃さは作り置きに入れず置くときに掛ける"""
+        d = quantize_diameter(diameter)
+        n = phases_for(d)
+        ix, iy = math.floor(x), math.floor(y)
+        kx, ky = int(round((x - ix) * n)), int(round((y - iy) * n))
+        if kx == n:
+            ix, kx = ix + 1, 0
+        if ky == n:
+            iy, ky = iy + 1, 0
+        key = ("tip", d, hash(tip.tobytes()), tip.size, color.rgb(), round(grain, 2), n, kx, ky)
+        img = self.cache.get(key)
+        side = int(math.ceil(d)) + 3
+        mid = side // 2
+        if img is None:
+            import numpy as np
+            canvas = Image.new("L", (side, side), 0)
+            t = tip.convert("L")
+            dd = max(1, int(round(d)))
+            if t.size != (dd, dd):
+                t = t.resize((dd, dd), Image.LANCZOS)
+            canvas.paste(t, (int(round(mid + kx / n - dd / 2)), int(round(mid + ky / n - dd / 2))))
+            alpha = np.asarray(canvas).astype(np.float32) / 255.0
+            if grain > 0 and d > 2:
+                hit = np.random.default_rng(side).random(alpha.shape) < grain * 0.5
+                alpha[hit] *= 1 - grain
+            img = QImage(side, side, QImage.Format_ARGB32_Premultiplied)
+            buf = np.frombuffer(img.bits(), np.uint8).reshape(side, img.bytesPerLine() // 4, 4)
+            buf[:, :side, 0] = np.rint(alpha * color.blue())
+            buf[:, :side, 1] = np.rint(alpha * color.green())
+            buf[:, :side, 2] = np.rint(alpha * color.red())
+            buf[:, :side, 3] = np.rint(alpha * 255)
+            if self.bytes > CACHE_BYTES:
+                self.cache.clear()
+                self.bytes = 0
+            self.cache[key] = img
+            self.bytes += side * side * 4
+        return img, ix - mid, iy - mid
+
     @staticmethod
     def _make(d: float, hardness: float, color: QColor, grain: float, side: int, cx: float, cy: float) -> QImage:
         """点の絵を作る。芯（半径の hardness 倍まで）は濃さ 1、そこから縁へ真っすぐ薄くなる丸。
@@ -132,7 +191,10 @@ def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size
     def put(x: float, y: float, pr: float) -> float:
         nonlocal widest
         psize = size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
-        img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y)
+        if brush.tip is not None:
+            img, ox, oy = dabs.tip_dab(psize, brush.tip, color, brush.grain, x, y)
+        else:
+            img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y)
         p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
         p.drawImage(ox, oy, img)
         widest = max(widest, img.width())
