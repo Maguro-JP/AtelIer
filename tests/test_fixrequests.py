@@ -20,7 +20,7 @@ from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from atelier.ai.engine import Studio  # noqa: E402
-from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
+from tests.test_draw import FakePainter, FakeWords, assume_parts, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
 
 
@@ -81,6 +81,7 @@ class FixRequestWindowTest(unittest.TestCase):
     def setUp(self):
         from atelier.app.main_window import Window
         self.qapp = app()
+        assume_parts(self)   # 偽の描き手で直しを走らせる。torch の無い機械でも直しの道を通す
         self.tmp = TemporaryDirectory()
         self.d = Path(self.tmp.name)
         self.old_home = os.environ.get("ATELIER_HOME")

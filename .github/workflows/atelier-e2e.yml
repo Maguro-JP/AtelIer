@@ -5,6 +5,9 @@
 # 目安: main に入ってから Release まで 約 12 分（組む 約 3 分、入れる・起動・描く・保存・取る 約 6 分（キャッシュが効けば 約 3 分）、release 1 分）。
 # 前は 約 50〜60 分（組む 3 分、入れる・取る 3〜10 分、描く・精度優先・利用者の操作の段 25 分まで、アンインストール、release）。
 # Windows の機械を作業ブランチの回と取り合わないよう、Windows の段は main への push と手で起こしたときだけ流す。
+# PR の回（pull_request）は置かない。作業ブランチの push と同じ試験が 2 回流れるのを避ける。
+# 作業ブランチの回は、中身が main に入っている commit（マージ済みのブランチ、main を取り込んだだけの commit）では
+# 試験を流さず、APK は android/ を変えたときだけ組む（scripts/ci_gate.sh）。
 name: atelier-e2e
 on:
   push:
@@ -32,21 +35,30 @@ jobs:
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # 1 台で全部を流すと約 9 分かかり、Release までの一番長い段だった。4 台に分けて並べて流す
+    # 1 台で全部を流すと約 9 分かかり、Release までの一番長い段だった。4 台に分けて並べて流す。
+    # 組は tests/shard_seconds.json の秒の合計が釣り合うように分ける（前は名前の順に配り、1 組目だけ約 7 分かかった）
     strategy:
       fail-fast: false
       matrix:
         shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - uses: actions/checkout@v4
+      - name: 流すかを決める
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci_gate.sh
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.11"
       - name: 部品
+        if: steps.gate.outputs.run == 'true'
         # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は
         # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（tests/needs_models.txt の試験は飛ばす）
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
       - name: torch の要らない試験の全部
+        if: steps.gate.outputs.run == 'true'
         env:
           QT_QPA_PLATFORM: offscreen
           ATELIER_CHECK: "off"
@@ -58,9 +70,18 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: 流すかを決める
+        # 作業ブランチでは Setup.exe を artifact に置く。中身が main に入っている commit では組まない
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci_gate.sh
       - run: sudo apt-get update -q && sudo apt-get install -y -q nsis python3-pil  # build.sh がアイコンの .ico を作るのに使う
+        if: steps.gate.outputs.run == 'true'
       - run: sh packaging/build.sh
+        if: steps.gate.outputs.run == 'true'
       - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           name: setup
           path: dist/AtelIer-Setup.exe
@@ -71,25 +92,36 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: 流すかを決める
+        # 作業ブランチでは android/ を変えたときだけ組む（APK は Release に付けるだけで、作業ブランチでは使わない）
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/ci_gate.sh android/ .github/workflows/atelier-e2e.yml
       - uses: actions/setup-java@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           gradle-version: "8.10.2"
       # Maven Central は混むと 429（Too Many Requests）を返し、依存を取れずに落ちる（main で 1 度起きた）。間を空けて 3 回まで組み直す
-      - run: |
+      - if: steps.gate.outputs.run == 'true'
+        run: |
           for i in 1 2 3; do
             gradle -p android assembleRelease --no-daemon && exit 0
             echo "組めませんでした（$i 回目）。$((i * 60)) 秒待って組み直します"
             sleep $((i * 60))
           done
           exit 1
-      - run: |
+      - if: steps.gate.outputs.run == 'true'
+        run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/AtelIer-Remote-$(cat VERSION).apk"
       - uses: actions/upload-artifact@v4
+        if: steps.gate.outputs.run == 'true'
         with:
           name: apk
           path: dist/*.apk

@@ -3,6 +3,8 @@
 # 2026-12-01 に 1 本ずつ見分け直した。空の torch・diffusers を置いて流すと、ここの物は描かない所の失敗が全部消える
 # （残るのは torch を直に使う所だけ）。test_pause は部品と関係なく落ちていた（サムネイルの描き直しと試験の食い違い）ので
 # 直して外した。部品の要らない試験の多い test_draw は、ファイルごと入れずに、部品の要る 20 本だけを試験の中で飛ばす。
+# 2026-12-02 に test_fixrequests・test_redpen3・test_stop を外した。偽の描き手なのに Window の check_ai が部品の有無で止めていただけなので、
+# 試験の中で部品の有無だけを埋める（tests/test_draw.py の assume_parts）。Actions の regression でも流れる。
 test_aitabs
 test_autosel
 test_backui
@@ -11,7 +13,6 @@ test_chatplan
 test_confirm
 test_detailtimelapse
 test_director
-test_fixrequests
 test_layerkeep
 test_memory
 test_menuaudit
@@ -20,10 +21,8 @@ test_panels
 test_presetui
 test_qcmanual
 test_ratefreeze
-test_redpen3
 test_redpenfix
 test_shortcuts
-test_stop
 test_uifix
 test_voicechat
 test_words
