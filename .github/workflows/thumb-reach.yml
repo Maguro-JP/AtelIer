@@ -18,6 +18,18 @@ jobs:
   reach:
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: uniform
+            prompt: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+          - name: knight
+            prompt: "1boy, solo, knight, armor, holding sword, full body, castle, snow"
+          - name: maid
+            prompt: "1girl, solo, maid, maid headdress, holding tray, smile, upper body"
+          - name: sitting
+            prompt: "1girl, solo, sitting, chair, reading book, cardigan, glasses, indoors"
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -35,7 +47,7 @@ jobs:
           ATELIER_HOME: ${{ runner.temp }}/cd
           ATELIER_FETCH: "1"
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
-          BENCH_PROMPT: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+          BENCH_PROMPT: ${{ matrix.prompt }}
           BENCH_STEPS: "15"
           BENCH_SIZE: 768x1152
           BENCH_SEED: "7"
@@ -44,6 +56,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: thumb-reach
+          name: thumb-reach-${{ matrix.name }}
           path: reach-out/bench.json
           retention-days: 7
