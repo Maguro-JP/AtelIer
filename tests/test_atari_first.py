@@ -235,6 +235,21 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertTrue(got["complete"], got["left"])
         self.assertFalse(any(s.get("status") == "listed" for s in got["plan"]))   # 崩れたサムネイルを一覧に回して先へ進んでいない
 
+    def test_thumbnail_that_never_gets_better_moves_on_to_atari(self):
+        """何枚描いても同じ崩れのサムネイルで、描き直し続けない。THUMB_PATIENCE 回続けて崩れが減らなければ、
+        描き直しをやめてアタリで直す（前はサムネイルから先へ進めなかった）"""
+        painter = BasePainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの絵でも崩れている
+
+        got, said, kept = run(painter, C)
+        redo = [m for m in said if "サムネイルを描き直します" in m]
+        self.assertLessEqual(len(redo), phases.THUMB_PATIENCE, redo)
+        self.assertTrue(any("崩れが減らなくなったので、描き直しをやめて先へ進みます" in m for m in said), said[-20:])
+
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
         """検品の部品が無くて読めないサムネイルは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
