@@ -181,7 +181,9 @@ class AiDrawingMixin:
                 if token != self._ask_token:
                     return   # 止めた回の答え
                 self.asking = False
-                self.button.setEnabled(True)
+                # 聞いている間に始めた拡大などの作業が動いていれば、描くボタンは止めたままにする（その作業の _end が戻す）。
+                # 見ずに戻すと、描かずに戻る（_draw_now の見張り）のにボタンだけが押せる形になり、押すたびに「描いている途中です」が出た
+                self.button.setEnabled(self.thread is None)
                 self._send_after(text, None if isinstance(picked, BaseException) else picked, once is not None)
             self.in_background(lambda: commands.by_model(text, words), got, "言葉の模型の答え待ち")
             return

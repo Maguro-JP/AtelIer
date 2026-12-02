@@ -93,6 +93,31 @@ class AnswerWhileBusyTest(Base):
             busy.set()
             self.finish(w)
 
+    def test_words_model_answer_keeps_draw_button_off_while_other_work_runs(self):
+        """言葉の模型の答えが拡大などの作業中に届くと、描かずに戻るのに描くボタンだけが押せる形に戻り、
+        押すたびに「描いている途中です」が出た。作業中は描くボタンを止めたままにし、作業が終われば戻す"""
+        import threading
+        w = self.window()
+        release = threading.Event()
+
+        def slow_answer(text, words):
+            release.wait(20)
+            return None
+        busy = threading.Event()
+        with mock.patch("atelier.agent.commands.needs_model", lambda *a, **k: True), \
+                mock.patch("atelier.agent.commands.by_model", slow_answer):
+            w.entry.setText("赤いマフラーの女の子")
+            w.send()
+            w._run_task(lambda step: busy.wait(20) or 1, lambda _r: w._end("拡大しました"))
+            self.assertFalse(w.button.isEnabled())
+            release.set()
+            self.assertTrue(self.wait(w, lambda: not w.asking, 20), "言葉の模型の答えが届かない")
+            self.assertIsNotNone(w.thread)
+            self.assertFalse(w.button.isEnabled(), "作業中なのに描くボタンが押せる形に戻った")
+            busy.set()
+            self.assertTrue(self.wait(w, lambda: w.thread is None, 20))
+        self.assertTrue(w.button.isEnabled(), "作業が終わっても描くボタンが戻らない")
+
 
 if __name__ == "__main__":
     unittest.main()
