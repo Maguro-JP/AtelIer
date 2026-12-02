@@ -161,6 +161,7 @@
  "test_lineart": 1,
  "test_local_llm": 3,
  "test_logo": 10,
+ "test_logo_designer_extension": 7,
  "test_loop": 1,
  "test_lora": 2,
  "test_materials": 0,

@@ -99,6 +99,35 @@ EN.update({
     "選択範囲の中だけを、指示の欄の言葉で AI が直します": "AI fixes only inside the selection, using the prompt words",
 })
 
+# 同梱の拡張のロゴデザイン（atelier/bundled/logo_designer/extension.py）。表に無いと、英語の画面でもヘルプの近くに
+# 日本語のメニューと窓だけが残った。選ぶ欄の中身は、ほかの欄と同じく換えない
+EN.update({
+    "ロゴデザイン": "Logo Design", "ロゴを作る…": "Create Logo…", "ロゴを作る": "Create Logo", "ロゴを作れません": "Cannot Create Logo",
+    "ブランド名と形・色からロゴを作り、SVG / PNG で保存します":
+        "Create a logo from a brand name, shape and colors, and save it as SVG or PNG",
+    "ブランド名": "Brand Name", "タグライン": "Tagline", "形": "Shape", "スタイル": "Style", "レイアウト": "Layout",
+    "メイン色": "Main Color", "アクセント色": "Accent Color", "文字色": "Text Color", "背景色": "Background Color", "大きさ": "Size",
+    "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…",
+    "ロゴに書く名前です（30 文字まで）。マークの中には頭文字を書きます":
+        "The name written in the logo (up to 30 characters). The mark shows its initials",
+    "名前の下に小さく添える言葉です（60 文字まで。空でもかまいません）":
+        "A short line under the name (up to 60 characters, may be empty)",
+    "マークの外の形です": "The outline of the mark",
+    "マークの塗り方です。モノグラムはメイン色で塗り、バッジはアクセント色で縁取り、ミニマルはメイン色の線だけ、幾何学はアクセント色で塗って小さな丸を添えます":
+        "How the mark is filled: Monogram fills with the main color, Badge adds an accent outline, "
+        "Minimal draws only a main-color line, Geometric fills with the accent color and adds a small dot",
+    "マークと名前の並べ方です。文字のみではマークを描きません": "How the mark and the name are arranged. Text only draws no mark",
+    "マークの色です。#RRGGBB の形で書きます（例: #2563eb）": "The color of the mark, written as #RRGGBB (e.g. #2563eb)",
+    "縁取りや飾りの色です。#RRGGBB の形で書きます": "The color of outlines and accents, written as #RRGGBB",
+    "名前とタグラインの色です。#RRGGBB の形で書きます": "The color of the name and tagline, written as #RRGGBB",
+    "#RRGGBB の形で書きます。透明にするときは transparent と書きます": "Written as #RRGGBB. Write transparent for a clear background",
+    "保存する絵の一辺の画素の数です（128〜2048）": "The width and height of the saved image in pixels (128 to 2048)",
+    "ロゴを SVG のファイルに保存します。拡大しても線が崩れません": "Save the logo as an SVG file. Lines stay sharp when enlarged",
+    "ロゴを「大きさ」の画素の PNG に保存します。背景色を transparent にすると透明になります":
+        "Save the logo as a PNG of the chosen size. A transparent background color gives a clear background",
+    "この窓を閉じます": "Close this window",
+})
+
 
 def ja(text: str) -> str:
     """英語の見出しを、元の日本語の名前に戻す（保存や引き当ては日本語の名前で行うため）。表に無ければそのまま"""
