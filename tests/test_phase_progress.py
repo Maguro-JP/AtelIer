@@ -38,6 +38,16 @@ class PercentTest(unittest.TestCase):
         p.status("工程 3/4「アタリ／描く」（直し 0 回）: 描く")
         self.assertEqual(self.sent[-1], 50)
 
+    def test_next_sheet_does_not_show_last_phase_of_previous_sheet(self):
+        """何枚も描くとき、2 枚目を始めたら、1 枚目の最後の工程（仕上げ・99%）を出したままにしない"""
+        p = self.p
+        p.status("1/2 枚目を描きます")
+        p.status("工程 3/3「仕上げ／描く」（直し 0 回）: 描く")
+        p.status("2/2 枚目を描きます")
+        self.assertIsNone(p.phase)
+        self.assertNotIn("仕上げ", p.state.text())
+        self.assertEqual(p.stage, 0)
+
 
 class ConfirmNumberTest(unittest.TestCase):
     def test_confirm_window_uses_same_number_as_panel(self):

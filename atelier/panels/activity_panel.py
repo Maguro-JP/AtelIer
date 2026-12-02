@@ -269,6 +269,12 @@ class ActivityPanel(QWidget):
             self.phase = (self.phase[0], int(a.group(2)), self.phase[2])
         m = re.match(r"(\d+)/(\d+) 枚目", msg)
         if m:
+            if (int(m.group(1)), int(m.group(2))) != getattr(self, "sheet", (1, 1)):
+                # 次の 1 枚を始めた。前の枚の工程（最後の「仕上げ」と 99%）を出したままにすると、次の枚の準備の間も
+                # 前の枚の最後の工程で止まって見えたので、工程の覚えを戻して頭から数え直す
+                self.phase, self.phase_last, self.phase_pct, self.phase_total = None, None, None, None
+                self._mark(0)
+                self._busy(True)
             self.set_sheet(int(m.group(1)), int(m.group(2)))
         if msg.startswith("担当編集者:"):
             self.editor_log.append(msg)
