@@ -177,5 +177,27 @@ class JapaneseCountWordTest(unittest.TestCase):
         self.assertEqual(sc.asked_count("十個の林檎"), 10)
 
 
+class BackgroundPlaceTest(unittest.TestCase):
+    """背景の検品は、頼んだ場所が読めず別の場所が強く読めた絵を「背景が違う」にする。場所の語を部分一致で探していたので、
+    knight の中の night を頼んだ場所と読み、頼んだ雪と城が描けた騎士の絵を「knight を頼んだのに snow が描かれている」とした。
+    頼んだ場所どうし（雪が読めて城が弱い）も「別の場所」と数えていた。城が読めないことは頼んだ物の検品が見る"""
+
+    def flaws(self, prompt, read):
+        from atelier.ai import phases
+        return phases._background_flaws(prompt, {"readable": True, "read": read})
+
+    def test_knight_is_not_night(self):
+        read = {"snow": 0.9, "castle": 0.8, "armor": 0.9, "1other": 0.8}
+        self.assertEqual(self.flaws("1boy, solo, knight, armor, holding sword, full body, castle, snow", read), [])
+
+    def test_other_asked_place_is_not_a_different_place(self):
+        self.assertEqual(self.flaws("1boy, castle, snow", {"snow": 0.9, "castle": 0.1}), [])
+
+    def test_different_place_is_still_a_flaw(self):
+        got = self.flaws("1girl, beach", {"beach": 0.1, "mountain": 0.9})
+        self.assertEqual(len(got), 1)
+        self.assertIn("mountain", got[0])
+
+
 if __name__ == "__main__":
     unittest.main()
