@@ -29,6 +29,10 @@ DETACH_TOUCH = 0.015       # 位置ずれ: つながっている物との隙間�
 DETACH_SPAN_MOST = 0.9     # 位置ずれ: 枠が絵の幅か高さのこの割合以上に渡る塊は背景の線とみなす（私の推測）
 DETACH_ERASE_MOST = 0.06   # 位置ずれ: 枠の長い辺が短い辺のこの割合以下なら、部位ではなく欠片とみなして線画で消して扱う（私の推測）
 HORIZON_TILT_MOST = 2.0    # 画角: 地平線の傾きがこれ（度）を超えたら傾いている（私の推測）
+HORIZON_COVER = 0.6        # 画角: 絵の幅のこの割合以上を 1 本の直線で渡る横の段だけを地平線の候補にする（人物に隠れる分を残す。私の推測）
+HORIZON_SIDE = 0.6         # 画角: 地平線の候補は、左右の 3 分の 1 のそれぞれでもこの割合以上に段がある（人物は真ん中に立つので、端では地平線が見える）。0.8 では本物の絵を 5〜8 度回した絵の 57 枚のうち 17 枚しか傾きを拾えず、0.6 で 34 枚（崩れの無い絵 305 枚の取り違えは 9 枚→12 枚）
+HORIZON_SPAN = 20.0        # 画角: 測る傾きの範囲（度）
+HORIZON_STEP = 0.5         # 画角: 傾きを振る刻み（度）
 BLEED_SAT = 60             # 色のにじみ: 紙の上の画素の彩度がこれ以上なら色がはみ出している（私の推測）
 BLEED_MOST = 0.005         # 色のにじみ: はみ出した色の画素が絵全体のこの割合を超えたらにじんでいる（私の推測）
 LINE_FROM_LOW = 2.0       # 線を抜く: 周りより暗い分（0〜255）がこれ以下なら紙（色のむらを線にしない。私の推測）
@@ -557,14 +561,15 @@ def strip_own_lines(color, line):
     filled_l = _filled_silhouette(line)
     near2 = _dilate(near, 2)
     thin = []
-    for k in range(n):
-        if maxd[k] > 3:
+    # 塊の枠の中だけで比べる（塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）
+    for k, sl in enumerate(ndimage.find_objects(lab)):
+        if sl is None or maxd[k] > 3:
             continue   # 一番太い所でも線らしい細さの塊だけ
-        comp = lab == k + 1
+        comp = lab[sl] == k + 1
         # 消すのは、描き直された線らしい物だけ: 清書の線に接しているか、主役の輪郭の
         # 内側にある物。背景に離れてある暗い点はゴミで、清書よりあとでは消さない
         # （ゴミ取りは清書だけ、という利用者の規則）。数えるだけにする
-        if (comp & near2).any() or (comp & filled_l).sum() > comp.sum() / 2:
+        if (comp & near2[sl]).any() or (comp & filled_l[sl]).sum() > comp.sum() / 2:
             thin.append(k + 1)
     if not thin:
         return color
@@ -969,20 +974,31 @@ def blotch_mask(image):
     lum = luminance(image)
     keep = np.zeros(cand.shape, bool)
     count = 0
-    for k in range(1, n + 1):
-        comp = lab == k
+    h, w = cand.shape
+    # 塊ごとに絵全体の配列を作り直すと、塊の数 x 画素の数の計算になり、832x1216 の粒の多い絵で 37 秒かかった。
+    # 塊の枠を 1 画素広げた所だけで測る。広げた縁は塊の外（0）なので、穴埋めと距離は絵全体で測るのと同じになる
+    # （絵の端に触れる側は広げない。絵の外を 0 とみなすと距離が変わるため）
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        ys, xs = sl
+        if (ys.stop - ys.start) * (xs.stop - xs.start) < 9:
+            continue   # 枠が 9 画素未満なら、穴を埋めても面積は 9 に届かない
+        y0, y1 = max(ys.start - 1, 0), min(ys.stop + 1, h)
+        x0, x1 = max(xs.start - 1, 0), min(xs.stop + 1, w)
+        comp = lab[y0:y1, x0:x1] == k
         filled = ndimage.binary_fill_holes(comp)
         area = int(filled.sum())
         if area < 9 or area > 1024:
             continue
         if ndimage.distance_transform_edt(filled).max() < 3:
             continue   # 中身の無い細い形（線の一部）
-        px = b[filled]
+        px = b[y0:y1, x0:x1][filled]
         if px.min(axis=1).mean() > 240:
             continue   # 紙に近い白（目の光など）は斑点ではない
-        if lum[filled].mean() < 50:
+        if lum[y0:y1, x0:x1][filled].mean() < 50:
             continue   # インクの暗さ（線の一部）は斑点ではない
-        keep |= filled
+        keep[y0:y1, x0:x1] |= filled
         count += 1
     if not count:
         return None, 0
@@ -1196,24 +1212,20 @@ def edge_leftovers(before, after, mask):
     ring = ndimage.binary_dilation(m, iterations=3) & ~m
     out = np.zeros(lab_a.shape, bool)
     n = 0
+    # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
+    in_mask_b = set(np.unique(lab_b[m]).tolist())
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
         if sl is None or sizes_a[k - 1] > DUST_MAX_PIXELS:
             continue
-        comp_full = lab_a == k
-        if comp_full[m].any():
-            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
-        if not comp_full[ring].any():
-            continue   # 縁の近くにある物だけを見る
         comp = lab_a[sl] == k
+        if comp[m[sl]].any():
+            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
+        if not comp[ring[sl]].any():
+            continue   # 縁の近くにある物だけを見る
         prev = lab_b[sl][comp]
-        hit = False
-        for pk in np.unique(prev):
-            if pk and (lab_b == pk)[m].any():
-                hit = True
-                break
-        if not hit:
+        if not any(pk and pk in in_mask_b for pk in np.unique(prev).tolist()):
             continue   # 直す前から囲みと無関係だった物は、直しの残りではない
-        out |= comp_full
+        out[sl] |= comp
         n += 1
     if not n:
         return None
@@ -1243,7 +1255,7 @@ def line_pixels(image):
         if area < 16:
             continue
         bbox_area = comp.size
-        if area / bbox_area > 0.7 and float(edt[lab == idx].max()) >= 3:
+        if area / bbox_area > 0.7 and float(edt[sl][comp].max()) >= 3:
             keep[idx] = False   # 枠を埋める太い塊は線ではない
     keep[0] = False
     return keep[lab]
@@ -1383,28 +1395,45 @@ def detached_erasure_mask(image):
 
 
 def horizon(image) -> dict:
-    """画角: 地平線の傾き。列ごとに一番強い横の線（地平線）の高さを読み、左と右の高さの差から傾き（度）を測る。
-    横に長い線が無ければ読めない（人物だけの絵では地平線は無い）。返すのは {"readable", "tilt", "row"}"""
+    """画角: 地平線の傾き。横の明るさの段（横の線）が、絵の幅のほとんどを 1 本の直線で渡る所を地平線とし、その傾き（度）を測る。
+    傾きの候補を HORIZON_SPAN 度まで HORIZON_STEP 度ずつ振り、各候補で、直線の上に段のある列の割合を数える。
+    幅の HORIZON_COVER 以上を渡り、左右の 3 分の 1 の HORIZON_SIDE 以上にも段がある直線だけを地平線の候補にし、
+    候補のうち一番水平に近い物を地平線とする（横に長い線が無ければ読めない。人物だけの絵に地平線は無い）。
+
+    前は列ごとに一番強い段の高さを読み、左右の 3 分の 1 の中央値の差から傾きを出していた。列で一番強い段は人物の縁・服の線・
+    背景の物の縁で、列ごとに別の物を拾うので、地平線の無い絵でも数十度の傾きが出た（library の人物の絵 305 枚のうち 168 枚で
+    2 度を超えた）。1 本の直線として幅を渡ることを求め、遠近で斜めに見える机・腰掛けの縁より水平な線を先に取ると、
+    同じ 305 枚で 12 枚になった。カメラが傾いた絵では水平な長い線そのものが無いので、傾いた地平線は今まで通り読める。
+    返すのは {"readable", "tilt", "row"}（row は絵の横の真ん中での地平線の高さ）"""
     import numpy as np
     lum = luminance(image)
     h, w = lum.shape
-    gy = np.abs(np.diff(lum, axis=0))   # 縦の明るさの変化（横の線）
-    col_max = gy.max(axis=0)
-    col_arg = gy.argmax(axis=0)
-    # 列ごとに、横の線として強い変化があるか。強い列が横に長く続くのが地平線
-    strong = col_max > 20
-    if strong.mean() < 0.6:
-        return {"readable": False}   # 横に長い線ではない（人物の縁など）
-    ys = col_arg[strong]
-    xs = np.nonzero(strong)[0]
-    # 左の 3 分の 1 と右の 3 分の 1 で、地平線の高さ（中央値）を比べる。中央値で、山などの凹凸に強くする
-    left = ys[xs < w // 3]
-    right = ys[xs >= 2 * w // 3]
-    if len(left) < 3 or len(right) < 3:
+    if h < 3 or w < 6:
         return {"readable": False}
-    yl, yr = float(np.median(left)), float(np.median(right))
-    tilt = float(np.degrees(np.arctan2(yr - yl, (5 * w // 6) - (w // 6))))
-    return {"readable": True, "tilt": round(tilt, 2), "row": int(np.median(ys))}
+    edge = np.abs(np.diff(lum, axis=0)) > 20   # 縦の明るさの変化（横の線）
+    band = edge.copy()
+    band[1:] |= edge[:-1]   # 1 画素の段差の階段で途切れないよう、上下 1 画素まで同じ線とみる
+    band[:-1] |= edge[1:]
+    he = band.shape[0]
+    xs = np.arange(w)
+    left, right = xs < w // 3, xs >= w - w // 3
+    found = []   # (幅を渡る割合, 傾き, 真ん中の高さ)
+    for a in np.arange(-HORIZON_SPAN, HORIZON_SPAN + HORIZON_STEP / 2, HORIZON_STEP):
+        dy = np.round(np.tan(np.radians(a)) * (xs - w / 2)).astype(int)
+        rows = np.arange(he)[:, None] + dy[None, :]
+        inside = (rows >= 0) & (rows < he)
+        on = inside & band[np.clip(rows, 0, he - 1), xs[None, :]]
+        cover = on.mean(axis=1)
+        ok = (cover >= HORIZON_COVER) & (on[:, left].mean(axis=1) >= HORIZON_SIDE) & (on[:, right].mean(axis=1) >= HORIZON_SIDE)
+        found += [(float(cover[r]), float(a), int(r)) for r in np.nonzero(ok)[0]]
+    if not found:
+        return {"readable": False}
+    level = min(found, key=lambda f: (abs(f[1]), -f[0]))
+    # 一番水平な線と同じ線（真ん中の高さが近い候補）のうち、一番よく重なる傾きを、その線の傾きとする。上下 1 画素を同じ線とみるので、
+    # 本当の傾きの隣の傾きも候補に入り、一番水平な候補をそのまま取ると傾きを少なく読む。傾きの幅を 2 度に狭めると、回した絵 57 枚で読めた傾きが 34→30 枚に減った
+    same = [f for f in found if abs(f[2] - level[2]) <= 2 and abs(f[1] - level[1]) <= 3.5]
+    cover, tilt, row = max(same, key=lambda f: (f[0], -abs(f[1])))
+    return {"readable": True, "tilt": round(tilt, 2), "row": row}
 
 
 def bleed(image) -> dict:
@@ -1433,7 +1462,7 @@ def bleed(image) -> dict:
         if k == big or sl is None:
             continue
         # その塊の中に、彩度の高い画素があるか
-        part_sat = sat[lab == k]
+        part_sat = sat[sl][lab[sl] == k]   # 塊の枠の中だけを見る（絵全体の配列を塊ごとに作らない）
         if part_sat.size == 0 or (part_sat > BLEED_SAT).mean() < 0.5:
             continue
         if sizes[k - 1] > 200:   # 大きな色の塊は別の物（花など）で、にじみではない
@@ -2165,7 +2194,8 @@ def restore_border(image, ref, band: int):
     from PIL import Image, ImageDraw, ImageFilter
     w, h = image.size
     m = Image.new("L", (w, h), 255)
-    ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
+    if w - 1 - band * 2 >= band * 2 and h - 1 - band * 2 >= band * 2:   # 帯が絵より太いときは全部が縁（内側の四角を描くと落ちた）
+        ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
     m = m.filter(ImageFilter.GaussianBlur(band))
     return Image.composite(ref.convert("RGB").resize((w, h)), image.convert("RGB"), m)
 
@@ -2377,15 +2407,25 @@ def _dark_blobs(image, lum_max=50):
     m = dark & lower
     lab, n = ndimage.label(m)
     out = []
-    for k in range(1, n + 1):
-        comp = ndimage.binary_fill_holes(lab == k)
+    # 塊の枠を 1 画素広げた所だけで測る（blotch_mask と同じ。塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）。
+    # 広げた縁は塊の外（0）で、絵の端の側は広げないので、穴埋めと削りは絵全体で測るのと同じになる
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        if (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) < 50:
+            continue   # 枠が 50 画素未満なら、穴を埋めても面積は 50 に届かない
+        y0, y1 = max(sl[0].start - 1, 0), min(sl[0].stop + 1, h)
+        x0, x1 = max(sl[1].start - 1, 0), min(sl[1].stop + 1, w)
+        comp = ndimage.binary_fill_holes(lab[y0:y1, x0:x1] == k)
         area = int(comp.sum())
         if area < 50 or area > h * w * 0.15:
             continue
         ys, xs = np.nonzero(comp)
+        ys, xs = ys + y0, xs + x0
         cy, cx = ys.mean(), xs.mean()
         er = ndimage.binary_erosion(comp)
         by, bx = np.nonzero(comp & ~er)
+        by, bx = by + y0, bx + x0
         if len(bx) < 8:
             continue
         r = np.hypot(bx - cx, by - cy)

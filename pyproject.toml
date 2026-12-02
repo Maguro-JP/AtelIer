@@ -27,4 +27,4 @@ atelier = "atelier.app.main_window:main"
 include = ["atelier*"]
 
 [tool.setuptools.package-data]
-atelier = ["assets/*.svg", "models/*.json", "ai/*.json", "ai/icon/*", "ui/help/*", "app/styleprev/*"]
+atelier = ["assets/*.svg", "assets/phone/*", "models/*.json", "ai/*.json", "ai/icon/*", "ui/help/*", "app/styleprev/*"]

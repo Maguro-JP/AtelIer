@@ -5,13 +5,22 @@ PAGE = """<!doctype html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>AtelIer に頼む</title>
+<!-- ホーム画面に入れて、アプリのように全画面で開く（iPhone は Safari の共有 →「ホーム画面に追加」） -->
+<meta name="theme-color" content="#17181b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AtelIer">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest?k={{K}}">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <style>
 :root { --bg:#fafafa; --fg:#111; --sub:#666; --line:#ddd; --accent:#d9381e; --card:#fff; }
 @media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --sub:#aaa; --line:#333; --card:#1b1b1b; } }
 * { box-sizing: border-box; }
-body { margin:0; padding:16px; background:var(--bg); color:var(--fg);
+body { margin:0; padding:16px; padding-top:max(16px, env(safe-area-inset-top)); background:var(--bg); color:var(--fg);
        font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
 h1 { font-size:20px; margin:0 0 12px; letter-spacing:.02em; }
 h1 b { color:var(--accent); font-weight:700; }
@@ -20,6 +29,7 @@ textarea { width:100%; min-height:96px; padding:12px; font-size:16px; border:1px
 button { width:100%; margin-top:8px; padding:14px; font-size:17px; border:0; border-radius:10px;
          background:var(--accent); color:#fff; }
 button:disabled { opacity:.5; }
+#home { margin:4px 0 0; color:var(--sub); font-size:13px; }
 #msg { min-height:1.4em; margin:8px 0 0; color:var(--sub); font-size:14px; }
 .card { margin-top:16px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card); }
 .card h2 { font-size:14px; margin:0 0 6px; color:var(--sub); font-weight:600; }
@@ -35,6 +45,7 @@ button:disabled { opacity:.5; }
 <textarea id="ask" placeholder="描いてほしい絵を書きます（例: 海辺で麦わら帽子の女の子）"></textarea>
 <button id="go">描く</button>
 <p id="msg"></p>
+<p id="home" hidden>ホーム画面に入れると、アプリのように開けます（iPhone は Safari の共有から「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」）。</p>
 <div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div></div>
 <div class="card"><h2>出来た絵（押すと元の大きさ）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
 <script>
@@ -72,6 +83,8 @@ async function poll() {
     }
   } catch (e) { document.getElementById("title").textContent = "PC の AtelIer に届きません"; }
 }
+// ホーム画面から開いたとき（全画面）は、入れ方の案内を出さない
+document.getElementById("home").hidden = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 poll(); setInterval(poll, 3000);
 </script>
 </body>
