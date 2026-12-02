@@ -1038,6 +1038,39 @@ def region_mask(size, regions):
     return mask
 
 
+def extra_people_mask(image):
+    """人の塊のうち、一番大きい塊（頼まれた本人）を除いた塊の枠のマスク（L の絵）。
+    Pro モードの phases.extra_people_mask と同じ考え方を、AI モードの直しでも使うためにここにも持つ。
+
+    塊が 1 つだけ（消す相手がいない）、人の範囲が絵の半分を超える（背景まで人と読んでいて分けられない）、
+    余分の塊が塵ほど小さいときは None を返し、消さない。頼まれた人を消す直しにはしない"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from atelier.ai import phase_tools as pt
+    seg = pt.parts(image)
+    m = (seg > 0) if seg is not None else np.asarray(pt.subject_mask(image), bool)   # 白い物も主役の一部
+    if not m.any() or m.mean() > 0.5:
+        return None
+    try:
+        from scipy import ndimage
+    except ImportError:
+        return None
+    lab, n = ndimage.label(m)
+    if n < 2:
+        return None
+    sizes = ndimage.sum(m, lab, range(1, n + 1))
+    big = int(np.argmax(sizes)) + 1
+    small = max(50, int(m.size * 0.002))   # 塵は人として数えない
+    mask = Image.new("L", image.size, 0)
+    d = ImageDraw.Draw(mask)
+    boxes = 0
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        if k != big and sl is not None and sizes[k - 1] >= small:
+            d.rectangle([sl[1].start, sl[0].start, sl[1].stop - 1, sl[0].stop - 1], fill=255)
+            boxes += 1
+    return mask if boxes else None
+
+
 class Stopped(Exception):
     """利用者が「止める」を押した"""
 
@@ -1891,6 +1924,18 @@ def has_background(prompt: str) -> bool:
     return any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low) for w in BACKGROUND_WORDS)
 
 
+def background_words(prompt: str) -> str:
+    """頼みの言葉から背景・場所の言葉だけを残す。余分な人を消した所の描き直しに使う。
+    人の言葉を渡すと、消した所に人を描き戻してしまう。背景の言葉が無ければ "background, scenery" """
+    import re
+    kept = []
+    for tag in prompt.split(","):
+        tag = tag.strip()
+        if tag and any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", tag.lower()) for w in BACKGROUND_WORDS):
+            kept.append(tag)
+    return ", ".join(kept) or "background, scenery"
+
+
 def vary_background(prompt: str, seed: int, tags: bool = True, text: str = "") -> str:
     """頼みに書かれていない所（背景・ポーズ・髪・構図・光）を足さず、頼みをそのまま返す。
     前は種で選んで足していたため、頼んでいない場所・座り方・髪の色・下からの構図が入り、頼んだ通りに描かれなかった"""
@@ -2163,6 +2208,11 @@ class Studio:
                 plan.redo(left, "検品した絵の崩れた所を直す")
                 try:
                     image = self._fix_hands(image, asked_prompt, s_k, say)
+                except Exception as e:   # 直しで落ちても、描いた絵は渡す
+                    say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
+                try:
+                    # 手・足・顔の枠では届かない崩れ（描かれていない物・人数違い）も、その場で直す
+                    image = self._fix_found(image, asked, asked_prompt, s_k, say)
                 except Exception as e:   # 直しで落ちても、描いた絵は渡す
                     say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
                 if self.hand_rounds:
@@ -2686,6 +2736,82 @@ class Studio:
             else:
                 image = tried
         return done(image)
+
+    def _fix_found(self, image, asked: dict, prompt: str, seed: int, say):
+        """検品が見つけた「描かれていない物」と「人数違い」を直す。手・足・顔の枠しか直せない
+        _fix_hands では届かず、報告だけで残っていた崩れ（2026-12-02 の申し送り）。
+        直すのは検品が見つけた物だけ: 頼まれていない物は足さないし、頼まれた人は消さない。
+        記録は hand_rounds に足すので、_draw の「直したら検品し直す」流れにそのまま乗る。
+        精度優先は AI モードの工程の細分化なので、直しはここ（共有の仕組み）にだけ置く"""
+        if getattr(self, "hand_rounds", None) is None:
+            self.hand_rounds = []
+        if asked.get("missing"):
+            image = self._fix_missing(image, prompt, list(asked["missing"]), seed, say)
+        if asked.get("people"):
+            image = self._fix_extra_people(image, prompt, seed, say)
+        return image
+
+    def _fix_missing(self, image, prompt: str, missing: list[str], seed: int, say):
+        """頼んだのに描かれていない物を、その場で描き足す。
+        囲みは服・髪・持ち物の所（Pro モードの頼んだ物の直しと同じ wear の囲み。部位分けが無ければ主役の形）、
+        言葉は欠けた物を先頭に置く（描かれていない物は言葉の頭に置く決まり。場面の言葉も残す）。
+        強さは共有の梯子（FIX_STRENGTHS）で回し、形を壊す直しは flaws の門で戻して、その直しの失敗として記録する"""
+        import os
+        from atelier.models.catalog import family as fam, image_model
+        if not missing or os.environ.get("ATELIER_CHECK") == "off" \
+                or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
+            return image
+        from atelier.ai import phase_tools as pt
+        mask, _by_parts = pt.wear_mask(image)
+        if mask is None or not mask.getbbox():
+            say("描き足す範囲が取れないので、描き足しません")
+            return image
+        words = ", ".join(list(missing) + [prompt])   # 欠けた物が先頭
+        say(f"描かれていない物を描き足しています（{'、'.join(missing)}）")
+        made: list[str] = []
+        for r, strength in enumerate(FIX_STRENGTHS):
+            if getattr(self.painter, "stop", False):
+                break
+            tried = self.painter.redraw(words, seed + 331 * (r + 1), image, mask, strength=strength)
+            made = flaws(image, tried, mask)   # 採用の門: 検品の数が減っても、形を壊す直しは採らない
+            if not made:
+                self.hand_rounds.append({"round": "missing", "bad": []})
+                return tried
+        self.hand_rounds.append({"round": "missing", "bad": made})
+        if made:
+            say("描き足しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
+        return image
+
+    def _fix_extra_people(self, image, prompt: str, seed: int, say):
+        """検品で見つかった余分な人だけを消す。本人（一番大きい人の塊）は囲まない（extra_people_mask）。
+        消し方は平らな塗りつぶしではなく、周りの色から消して（erase）、その絵を土台に背景だけの
+        言葉で描き直す（消してから描く）。人の言葉は渡さない。
+        採用の門は flaws（消した絵と描き直した絵で見る）: 平らな塗りや段差の出る直しは戻す"""
+        import os
+        from atelier.models.catalog import family as fam, image_model
+        if os.environ.get("ATELIER_CHECK") == "off" \
+                or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
+            return image
+        mask = extra_people_mask(image)
+        if mask is None:
+            say("余分な人の範囲が分けられないので、消しません")
+            return image
+        erased = erase(image, mask)
+        words = background_words(prompt)
+        say("余分な人を消しています")
+        made: list[str] = []
+        for r, strength in enumerate(FIX_STRENGTHS):
+            if getattr(self.painter, "stop", False):
+                break
+            tried = self.painter.redraw(words, seed + 557 * (r + 1), erased, mask, strength=strength)
+            made = flaws(erased, tried, mask)
+            if not made:
+                self.hand_rounds.append({"round": "extra_people", "bad": []})
+                return tried
+        self.hand_rounds.append({"round": "extra_people", "bad": made})
+        if made:
+            say("人を消す直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
+        return image
 
     def _inspect(self, path: Path, say):
         """描いた絵の手と指を検品し、結果をアプリのデータの置き場の記録に残す（atelier/qc/hand_check.py。保存先には書かない）"""
