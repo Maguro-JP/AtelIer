@@ -98,16 +98,39 @@ def style_bodoni():
     return word(font("BodoniModa-Italic.ttf", 236 * S, 900), (W / 2, W - 110 * S), "mb", rim=True)
 
 
-def style_italiana():
-    """細いローマン体を字間を空けて並べ、下に細い帯を敷く"""
+def band(f, spacing: int, stroke: int = 0) -> Image.Image:
+    """下に黒い帯を敷き、白い字で名前を載せる（A と I は差し色）。帯は地によらず暗いので、字は白にする"""
     lay = Image.new("RGBA", (W, W), (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    d.rectangle([0, W - 270 * S, W, W - 100 * S], fill=(12, 12, 14, 205))   # 帯は地によらず暗くし、字は白にする
-    global DARK
-    keep, DARK = DARK, True
-    lay.alpha_composite(word(font("Italiana-Regular.ttf", 140 * S), (W / 2, W - 185 * S), "mm", spacing=20 * S))
-    DARK = keep
+    ImageDraw.Draw(lay).rectangle([0, W - 300 * S, W, W - 90 * S], fill=(10, 10, 12, 232))
+    m = Image.new("L", (W, W), 0)
+    txt = Image.new("RGBA", (W, W), (0, 0, 0, 0))
+    widths = [f.getlength(c) + spacing for c in NAME]
+    x = W / 2 - (sum(widths) - spacing) / 2
+    y = W - 195 * S
+    dm, dt = ImageDraw.Draw(m), ImageDraw.Draw(txt)
+    for c, w in zip(NAME, widths):
+        col = (255, 128, 40) if c in "AI" else WHITE
+        dm.text((x, y), c, font=f, fill=255, anchor="lm", stroke_width=stroke)
+        dt.text((x, y), c, font=f, fill=col, anchor="lm", stroke_width=stroke, stroke_fill=col)
+        x += w
+    lay.alpha_composite(glow(m, 10 * S, 0.25, 0))
+    lay.alpha_composite(txt)
     return lay
+
+
+def style_italiana():
+    """細いローマン体を字間を空けて並べる（線を太らせて読めるようにする）"""
+    return band(font("Italiana-Regular.ttf", 170 * S), 14 * S, stroke=3 * S)
+
+
+def style_band_bodoni():
+    """黒い帯に、太いセリフ体の名前"""
+    return band(font("BodoniModa.ttf", 170 * S, 700), 10 * S)
+
+
+def style_band_inter():
+    """黒い帯に、字間を空けた太めのゴシック体の名前"""
+    return band(font("/usr/share/fonts/opentype/inter/InterDisplay-SemiBold.otf", 150 * S), 16 * S)
 
 
 def style_marker():
@@ -139,7 +162,7 @@ def style_lilita():
     return word(font("LilitaOne-Regular.ttf", 210 * S), (W / 2, W - 100 * S), "mb", base=WHITE, rim=True)
 
 
-STYLES = {"inter": style_inter, "bodoni": style_bodoni, "italiana": style_italiana,
+STYLES = {"inter": style_inter, "bodoni": style_bodoni, "italiana": style_italiana, "band_bodoni": style_band_bodoni, "band_inter": style_band_inter,
           "marker": style_marker, "syne": style_syne,
           "bungee": style_bungee, "lilita": style_lilita}
 
