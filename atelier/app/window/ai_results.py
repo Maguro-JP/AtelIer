@@ -351,8 +351,14 @@ class AiResultsMixin:
             self.canvas.redpen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            for _ in range(len(self.canvas.redpen.marks)):
-                self.canvas.redpen.undo()
+            # 直した印（送ったときに見えていた印。fix_regions が覚える）だけを消す。前は undo() を印の数だけ呼んでいたが、
+            # undo() は「最後の操作を戻す」ので、前に消した印が戻り、直した印が残り、直していない隠した印まで外れた。
+            # 印は番号でなく物そのもので見分ける（直している間に印を消す・足すと番号がずれる）。後ろから消して番号をずらさない
+            pen = self.canvas.redpen
+            fixed = {id(m) for m in getattr(self, "_fix_marks", [])}
+            for n in range(len(pen.marks), 0, -1):
+                if id(pen.marks[n - 1]) in fixed:
+                    pen.remove(n)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

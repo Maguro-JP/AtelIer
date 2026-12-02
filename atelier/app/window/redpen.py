@@ -300,6 +300,8 @@ class RedpenMixin:
         from atelier.paint.redpen import merge
         marks = self.canvas.redpen.masks()
         shown = self.canvas.redpen.shown()   # 欄で隠した印は直さない
+        # 直し終えたときに、直した印だけを消せるよう覚えておく（_apply_fix。隠した印は直さないので残す）
+        self._fix_marks = [self.canvas.redpen.marks[i - 1] for i in shown]
         regions = [(gray_to_pil(m), n) for i, (m, n) in enumerate(zip(marks, merge(self.canvas.redpen.texts, text)), 1) if i in shown]
         sel = self.canvas.selection_mask()
         if sel is not None:

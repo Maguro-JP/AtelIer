@@ -625,6 +625,77 @@ class RedPen3Test(Base):
         self.assertEqual(pen.texts, ["髪を整える"], "直した印だけを消し、ほかの印は残す")
         self.assertEqual(pen.shown(), [1], "隠したほかの印が戻っていない")
 
+    # ---- 直し終わりの印の片付け ----
+    # 片付けを「元に戻す」の回数で行うと、印の操作の並びの最後が「1 つ消す」のとき、消した印が戻り、直した印が残った
+    def fix_all(self, w):
+        from unittest import mock
+        with mock.patch.object(w, "_keep_original", lambda text: text):
+            w.send()
+            self.wait(w)
+        self.settle(w)
+
+    def test_fix_after_fix_only_leaves_no_marks(self):
+        """印 1 だけを直したあと、残りを「描く」で直すと、印は 1 つも残らない（直し終えた印をもう一度直さない）"""
+        from unittest import mock
+        w = self.w
+        w.show_history_image(str(self.a))
+        self.settle(w)
+        c = w.canvas
+        c.set_tool("redpen")
+        pen = c.redpen
+        self.mark(pen, 10, 10, 40, 40)
+        self.mark(pen, 50, 80, 90, 120)
+        pen.set_text(2, "髪を整える")
+        w.show()
+        dlg = w.open_text_instruction(1)
+        dlg.edit.setText("目を大きく")
+        with mock.patch.object(w, "_keep_original", lambda text: text):
+            dlg.run.click()
+            self.wait(w)
+        self.settle(w)
+        self.assertEqual(pen.texts, ["髪を整える"])
+        w.mode.setCurrentIndex(2)
+        self.fix_all(w)
+        print("2 回目の直しのあとの印:", pen.texts)
+        self.assertEqual(pen.marks, [], "直し終えた印が残った・消した印が戻った")
+
+    def test_fix_keeps_removed_mark_removed(self):
+        """欄の「－」と同じ remove で消した印は、ほかの印を直したあとも戻らない"""
+        w = self.w
+        w.show_history_image(str(self.a))
+        self.settle(w)
+        c = w.canvas
+        c.set_tool("redpen")
+        pen = c.redpen
+        for i, (x, y) in enumerate(((10, 10), (50, 10), (10, 80))):
+            self.mark(pen, x, y, x + 30, y + 30)
+            pen.set_text(i + 1, "目を大きく")
+        pen.remove(1)
+        w.show()
+        w.mode.setCurrentIndex(2)
+        self.fix_all(w)
+        print("消した印のあとの直しで残った印:", len(pen.marks))
+        self.assertEqual(pen.marks, [], "消した印が戻った・直した印が残った")
+
+    def test_fix_keeps_hidden_mark(self):
+        """隠した印は直さないので、直したあとも隠したまま残す（レイヤーの欄で出し直せる）"""
+        w = self.w
+        w.show_history_image(str(self.a))
+        self.settle(w)
+        c = w.canvas
+        c.set_tool("redpen")
+        pen = c.redpen
+        for i, (x, y) in enumerate(((10, 10), (50, 10), (10, 80))):
+            self.mark(pen, x, y, x + 30, y + 30)
+            pen.set_text(i + 1, f"印 {i + 1}")
+        pen.set_hidden(2, True)
+        w.show()
+        w.mode.setCurrentIndex(2)
+        self.fix_all(w)
+        print("隠した印のあとの直しで残った印:", pen.texts, pen.hidden)
+        self.assertEqual(pen.texts, ["印 2"], "直していない隠した印が消えた・直した印が残った")
+        self.assertEqual(pen.hidden, [True], "隠した印が出てきた")
+
 
 if __name__ == "__main__":
     unittest.main()
