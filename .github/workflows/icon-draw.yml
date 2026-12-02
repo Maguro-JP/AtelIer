@@ -48,6 +48,8 @@ jobs:
           curl -fsSL -o Italiana-Regular.ttf "$base/ofl/italiana/Italiana-Regular.ttf"
           curl -fsSL -o PermanentMarker-Regular.ttf "$base/apache/permanentmarker/PermanentMarker-Regular.ttf"
           curl -fsSL -o Syne.ttf "$base/ofl/syne/Syne%5Bwght%5D.ttf"
+          curl -fsSL -o Bungee-Regular.ttf "$base/ofl/bungee/Bungee-Regular.ttf"
+          curl -fsSL -o LilitaOne-Regular.ttf "$base/ofl/lilitaone/LilitaOne-Regular.ttf"
           cd .. && python tools/icon/atelier_icon.py icon-out/splash*-s*[0-9].png
       - uses: actions/upload-artifact@v4
         if: always()

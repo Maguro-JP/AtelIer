@@ -40,7 +40,7 @@ def shadow(mask: Image.Image, blur: int, alpha: float, grow: int = 0) -> Image.I
     return out
 
 
-def word(f, xy, anchor, spacing: int = 0, accent=ORANGE, base=None) -> Image.Image:
+def word(f, xy, anchor, spacing: int = 0, accent=ORANGE, base=None, rim: bool = False) -> Image.Image:
     """AtelIer を 1 字ずつ置き、A と I だけ差し色にする。下に影（明るい地では白いにじみ）を敷く"""
     base = base or (WHITE if DARK else INK)
     lay = Image.new("RGBA", (W, W), (0, 0, 0, 0))
@@ -56,6 +56,10 @@ def word(f, xy, anchor, spacing: int = 0, accent=ORANGE, base=None) -> Image.Ima
         d.text((x, xy[1]), c, font=f, fill=accent if c in "AI" else base, anchor="l" + anchor[1])
         x += w
     out = shadow(m, 14 * S, 0.55, 5) if DARK else glow(m, 14 * S, 0.9, 9)
+    if rim:   # 絵の色と字の色が近くても読めるよう、字の周りに縁を付ける
+        edge = Image.new("RGBA", (W, W), (INK if base == WHITE else WHITE) + (0,))
+        edge.putalpha(m.filter(ImageFilter.MaxFilter(13)))
+        out.alpha_composite(edge)
     out.alpha_composite(lay)
     return out
 
@@ -68,12 +72,12 @@ def glow(mask: Image.Image, blur: int, alpha: float, grow: int = 0) -> Image.Ima
     return white
 
 
-def gradient_letters(text, f, xy, anchor="rb", top=(255, 138, 31), bottom=(224, 58, 47), rim=25) -> Image.Image:
+def gradient_letters(text, f, xy, anchor="rb", top=(255, 138, 31), bottom=(224, 58, 47), rim=25, rim_color=WHITE) -> Image.Image:
     m = Image.new("L", (W, W), 0)
     ImageDraw.Draw(m).text(xy, text, font=f, fill=255, anchor=anchor)
     lay = shadow(m, 10 * S, 0.6, 9)
     if rim:
-        wh = Image.new("RGBA", (W, W), WHITE + (0,))
+        wh = Image.new("RGBA", (W, W), rim_color + (0,))
         wh.putalpha(m.filter(ImageFilter.MaxFilter(rim)))
         lay.alpha_composite(wh)
     g = np.zeros((W, W, 4), np.uint8)
@@ -91,17 +95,17 @@ def style_inter():
 
 def style_bodoni():
     """細い線と太い線の差の大きいセリフの斜体で、名前を下に横書き"""
-    return word(font("BodoniModa-Italic.ttf", 236 * S, 800), (W / 2, W - 110 * S), "mb")
+    return word(font("BodoniModa-Italic.ttf", 236 * S, 900), (W / 2, W - 110 * S), "mb", rim=True)
 
 
 def style_italiana():
     """細いローマン体を字間を空けて並べ、下に細い帯を敷く"""
     lay = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     d = ImageDraw.Draw(lay)
-    d.rectangle([0, W - 250 * S, W, W - 110 * S], fill=(12, 12, 14, 170))   # 帯は地によらず暗くし、字は白にする
+    d.rectangle([0, W - 270 * S, W, W - 100 * S], fill=(12, 12, 14, 205))   # 帯は地によらず暗くし、字は白にする
     global DARK
     keep, DARK = DARK, True
-    lay.alpha_composite(word(font("Italiana-Regular.ttf", 120 * S), (W / 2, W - 180 * S), "mm", spacing=22 * S))
+    lay.alpha_composite(word(font("Italiana-Regular.ttf", 140 * S), (W / 2, W - 185 * S), "mm", spacing=20 * S))
     DARK = keep
     return lay
 
@@ -110,13 +114,13 @@ def style_marker():
     """ペンキで書いたような手書きの AI を右下に"""
     top, bottom = (WHITE, (255, 230, 210)) if DARK else (INK, (60, 40, 36))
     return gradient_letters("AI", font("PermanentMarker-Regular.ttf", 300 * S), (W - 100 * S, W - 70 * S),
-                            top=top, bottom=bottom, rim=0)
+                            top=top, bottom=bottom, rim=17, rim_color=INK if DARK else WHITE)
 
 
 def style_syne():
     """絵の上に大きな AI を半透明の白で重ね、絵が字の中に透けて見える形"""
     m = Image.new("L", (W, W), 0)
-    ImageDraw.Draw(m).text((W / 2, W / 2 + 10 * S), "AI", font=font("Syne.ttf", 560 * S, 800), fill=255, anchor="mm")
+    ImageDraw.Draw(m).text((W / 2, W / 2 + 10 * S), "AI", font=font("Syne.ttf", 460 * S, 800), fill=255, anchor="mm")
     lay = shadow(m, 18 * S, 0.35)
     wh = Image.new("RGBA", (W, W), (WHITE if DARK else INK) + (0,))
     wh.putalpha(m.point(lambda a: int(a * (0.82 if DARK else 0.72))))
@@ -124,8 +128,20 @@ def style_syne():
     return lay
 
 
+def style_bungee():
+    """角の立った太い書体の AI。白い字に墨の縁と影"""
+    return gradient_letters("AI", font("Bungee-Regular.ttf", 260 * S), (W - 100 * S, W - 80 * S), top=WHITE, bottom=WHITE,
+                            rim=21, rim_color=INK)
+
+
+def style_lilita():
+    """丸みのある太い書体で名前を下に。白い字に墨の縁、A と I は差し色"""
+    return word(font("LilitaOne-Regular.ttf", 210 * S), (W / 2, W - 100 * S), "mb", base=WHITE, rim=True)
+
+
 STYLES = {"inter": style_inter, "bodoni": style_bodoni, "italiana": style_italiana,
-          "marker": style_marker, "syne": style_syne}
+          "marker": style_marker, "syne": style_syne,
+          "bungee": style_bungee, "lilita": style_lilita}
 
 
 def icon(base: Path, style: str) -> Path:
