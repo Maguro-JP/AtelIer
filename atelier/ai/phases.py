@@ -799,6 +799,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return [items.UNREADABLE + "（手・足・顔）"], None
         return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
+    def count_extras(img, req):
+        """土台 1 枚に描かれた頼んでいない物を数え、種を替えても EXTRA_SAME_MOST 枚描かれた物を、模型がこの頼みと一緒に描く物として
+        st["extra_ok"] に入れる。数は描き直しをまたいで memo に持ち、同じ絵は 2 度数えない。
+        前は数える所が土台の手の描き直し（sound_base）の中だけで、手・足・顔の崩れの無い土台は数えずに抜けたので、
+        サムネイルの「頼んでいない」で描き直すたびに数が 0 から始まり、通らないままサムネイルとアタリを行き来した"""
+        import hashlib
+        if not isinstance(req, dict) or not req.get("readable"):
+            return
+        done = memo.setdefault("extra_counted", set())
+        key = hashlib.sha1(img.tobytes()).hexdigest()
+        if key in done:
+            return
+        done.add(key)
+        seen_ = memo.setdefault("extra_seen", {})
+        ok = st.setdefault("extra_ok", set())
+        for e in req.get("extra") or []:
+            seen_[e] = seen_.get(e, 0) + 1
+            if seen_[e] >= EXTRA_SAME_MOST and e not in ok:
+                ok.add(e)
+                say(f"「{e}」は種を替えても {seen_[e]} 枚続けて描かれたので、この頼みと一緒に描かれる物として通します")
+
     def sound_base(raw, s):
         """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
         回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は頼みの訳のまま変えない。
@@ -811,7 +832,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s_now, s_raw, steps0 = s, s, getattr(painter, "steps", None)   # s_raw は、いま持っている土台（raw）を描いた種
         # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
         # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
-        avoid0, unasked, extra_seen, counted = getattr(painter, "avoid", None), [], {}, None
+        avoid0, unasked, counted = getattr(painter, "avoid", None), [], None
         watch, best = Stall(BASE_PATIENCE), None   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
         try:
             while True:
@@ -850,13 +871,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 種を替えても EXTRA_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
                 # 落とし続けると先へ進めない（制服のスカート・上着で、土台を 40 枚以上描き直し続けた）
                 ok = st.setdefault("extra_ok", set())
-                fresh = counted is not raw   # 同じ土台を測り直したときは数え直さない
                 counted = raw
-                for e in (req_b.get("extra") or []) if req_b.get("readable") and fresh else []:
-                    extra_seen[e] = extra_seen.get(e, 0) + 1
-                    if extra_seen[e] >= EXTRA_SAME_MOST and e not in ok:
-                        ok.add(e)
-                        say(f"「{e}」は種を替えても {extra_seen[e]} 枚続けて描かれたので、この頼みと一緒に描かれる物として通します")
+                count_extras(raw, req_b)   # 同じ土台を測り直したときは数え直さない（count_extras が絵で見分ける）
                 if any(f.startswith("頼んでいない: ") and f[len("頼んでいない: "):] in ok for f in flaws):
                     continue   # 通した物を除いて、同じ土台を測り直す（頼んだ物のほかの検品もここから見る）
                 new = [e for e in (req_b.get("extra") or []) if req_b.get("readable") and req_b.get("judged", True)
@@ -982,6 +998,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             first = raw
             raw, s, more = sound_base(raw, s)
             words += more
+            bp = memo.get("base_parts")
+            if bp is not None and bp[0] is raw:
+                # 手・足・顔の通った土台も、頼んでいない物を数える。サムネイルの検品（m_thumbs）が読む前に数え、
+                # 種を替えても描かれ続けた物を「頼んでいない」で落として描き直し続けない
+                count_extras(raw, bp[2])
             if raw is not first:
                 img, req, wt = thumb_of(raw)
         st["base_raw"], st["base"] = raw, None   # 土台の検品はアタリの頭で行う（paint_base）
