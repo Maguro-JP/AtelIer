@@ -309,9 +309,15 @@ def build_svg(spec) -> str:
             cx, cy, r = size * 0.22, size / 2, size * 0.18
         else:
             cx, cy, r = size / 2, size / 2, size * 0.32
+        if s["shape"] == "triangle":
+            # 三角の右上は図形の外になり、文字の右端にも近い。頂点の下の細い所は
+            # 文字を下へ逃がしたあと空くので、丸は三角の中のそこに置く。
+            dot_x, dot_y, dot_r = cx, cy - r * 0.35, r * 0.12
+        else:
+            dot_x, dot_y, dot_r = cx + r * 0.55, cy - r * 0.55, r * 0.16
         parts.append(
-            f'<circle cx="{_num(cx + r * 0.55)}" cy="{_num(cy - r * 0.55)}" '
-            f'r="{_num(r * 0.16)}" fill="{s["primary"]}"/>')
+            f'<circle cx="{_num(dot_x)}" cy="{_num(dot_y)}" '
+            f'r="{_num(dot_r)}" fill="{s["primary"]}"/>')
 
     parts.append("</svg>")
     return "".join(parts)
@@ -323,9 +329,31 @@ def _initials_text(cx: float, cy: float, r: float, init: str, spec: dict) -> str
         fill = spec["primary"]
     else:
         fill = "#ffffff"
+    if spec["shape"] == "triangle":
+        return _triangle_initials_text(cx, cy, r, init, fill)
     font_size = r * 0.9 if len(init) == 1 else r * 0.7
     return (
         f'<text x="{_num(cx)}" y="{_num(cy)}" text-anchor="middle" '
         f'dominant-baseline="central" font-family="system-ui, sans-serif" '
+        f'font-size="{_num(font_size)}" font-weight="700" fill="{fill}">{init}</text>'
+    )
+
+
+def _triangle_initials_text(cx: float, cy: float, r: float, init: str, fill: str) -> str:
+    """三角形の重心より下の、幅の広い所にイニシャルを置く。
+
+    三角の中心（cy）に置くと、文字の上の端では三角の幅が足りずに左右へはみ出す。
+    三角の幅は頂点（cy - r）から底辺（cy + 0.8r）まで直線で広がり、高さ y での
+    半分の幅は 0.5 * (y - cy + r) になる。ベースラインを底辺の少し上（cy + 0.62r）に
+    置き、字の上の端（ベースライン - 約 0.72 * 字の大きさ）でも 2 文字の半分の幅
+    （約 0.65 * 字の大きさ）より三角の方が広い大きさにする。
+    dominant-baseline は描く道具によって効かない（Qt の SVG は無視する）ので、
+    ベースラインの位置で置いて、どの道具でも同じ所に出るようにする。
+    """
+    font_size = r * 0.75 if len(init) == 1 else r * 0.6
+    baseline = cy + r * 0.62
+    return (
+        f'<text x="{_num(cx)}" y="{_num(baseline)}" text-anchor="middle" '
+        f'font-family="system-ui, sans-serif" '
         f'font-size="{_num(font_size)}" font-weight="700" fill="{fill}">{init}</text>'
     )

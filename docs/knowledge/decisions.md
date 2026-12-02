@@ -420,3 +420,4 @@
 - 2026-12-02: 頼んでいない物は、思考の模型が頼みの一部ではないと判断できた物だけを、土台・サムネイル・工程の絵を落とす理由にする（判断できなかった物は数えない。request_check の judged）。判断できた物でも、種を替えて BASE_SAME_MOST 枚続けて描かれた物は、模型がその頼みと一緒に描く物として通す（st の extra_ok）。固定した「制服にはスカートが含まれる」の表は置かない（前の決まりのまま） | 制服のスカート・上着を頼んでいない物と数え、土台を 40 枚以上描き直し続けて先へ進めなかったため | `atelier/ai/phases.py`（_extra、sound_base）、`atelier/qc/request_check.py`
 - 2026-12-02: サムネイルと土台の描き直しは、回数ではなく進みで止める（atelier/ai/stall.py の Stall）。土台は崩れの数が BASE_PATIENCE 回、サムネイルは THUMB_PATIENCE 回続けて減らなければ止め、一番崩れの少ない絵で進んで、残った崩れはアタリで直す。サムネイルからやり直しても、通した頼んでいない物（extra_ok）は忘れない | 減らない崩れで描き直し続け、サムネイルから先へ進めなかったため（決まりの「止めるのは進みが止まったとき」） | `atelier/ai/phases.py`
 
+- 2026-12-02: LogoDesigner の三角形は、頭文字を重心より下の幅の広い所（ベースラインを cy + 0.62r、字の大きさを 2 文字で 0.6r）に置き、geometric の差し色の丸は頂点の下の三角の中に置く。ほかの形の SVG は変えない | 中心に置いた 2 文字が三角の左右へはみ出し、右上の丸が三角の外で文字に近かったため。dominant-baseline は Qt の SVG で効かないので、三角ではベースラインの位置で置く | `atelier/bundled/logo_designer/logo_core.py`、`tests/test_logo_designer_triangle.py`
