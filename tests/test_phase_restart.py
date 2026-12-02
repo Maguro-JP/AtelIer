@@ -3,6 +3,7 @@
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
 - アタリからサムネイルへ戻る描き直しの種は、初めの種から決まる（途中の直しの種で初めの種を上書きしない）
 - アタリからサムネイルへ戻る見張りは、アタリの崩れ全部の数で進みを見る（崩れが減っている間は諦めない）
+- 前の工程から描き直したら、間の工程も新しい回として記録し、入り口の絵と直しの数えを持ち越さない
 """
 import os
 import sys
@@ -79,6 +80,26 @@ class AtariBackCountsAllFlawsTest(unittest.TestCase):
         self.assertFalse(any("描き直しても崩れが減らなくなったので" in m for m in said), [m for m in said if "減らなく" in m])
         self.assertEqual(len([m for m in said if "アタリからサムネイルへ戻る" in m]), 3)
         self.assertTrue(got["complete"], got["left"])
+
+
+
+class RedoRenewsLaterPhasesTest(unittest.TestCase):
+    def test_words_at_detail_renew_phases_between(self):
+        """「ディテール」で言葉を足してアタリから描き直したら、線画から影・ハイライトまでの工程も新しい回の記録になる。
+        前は描き直した工程の記録だけを閉じ、間の工程（線画〜ハイライト）は前の回の記録に積み足していた。
+        そのため工程の入り口の絵（形と線の見張りが戻す先）が描き直す前の絵のまま残り、直しの数えも前の回から持ち越していた"""
+        answers = {8: [("words", "blue ribbon"), "go"]}
+
+        def confirm(i, name, image, row):
+            q = answers.get(i)
+            return q.pop(0) if q else "go"
+        C, _seen = checks(False)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, confirm=confirm)
+        rows = [r["phase"] for r in got["history"]]
+        again = rows[len(rows) - 1 - rows[::-1].index("アタリ"):]   # 描き直したアタリから後の記録
+        for name in ("線画", "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"):
+            self.assertIn(name, again, rows)
 
 
 if __name__ == "__main__":

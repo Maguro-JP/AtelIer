@@ -2100,6 +2100,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             moved.difference_update({x for x in moved if x.startswith(f"{i}:")})
         return row
 
+    def close_rows(start):
+        """工程 start から後の記録を閉じる（前の工程から描き直すとき）。閉じた工程は次に入ったときに新しい回の記録になり
+        （phase_row）、入り口の絵（entry）と直しの数え（no_progress・best・idle）もそこで新しくなる。
+        描き直す工程の記録だけを閉じると、間の工程は前の回の記録に積み足され、形と線の見張りが描き直す前の入り口の絵へ戻していた"""
+        for k_ in range(start, n):
+            row_k = final.get(k_)
+            if row_k is not None:
+                row_k["closed"] = True
+
     def mend_mask(img, how):
         """直す工程の囲み（L の絵）。囲めなければ None"""
         import numpy as np
@@ -2424,10 +2433,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"サムネイルの「{item}」が崩れています: " + "、".join(list(flaws)[:3])
                 + f"。サムネイルを描き直します（{visits[1] + 2} 枚目。見た物: {phase_info[1][2]}。替える物: 種 {old_seed}→{new_seed}。言葉は変えません）")
         redo_log.append({"at": at, "item": item, "flaws": list(flaws)[:5], "why": why, "seed": new_seed, "times": r})
-        for k_ in (1, 2):
-            row_k = final.get(k_)
-            if row_k is not None and (k_ == 2 or at == "サムネイル"):
-                row_k["closed"] = True
+        close_rows(1 if at == "サムネイル" else 2)
         ok = set(st.get("extra_ok") or ())   # 種を替えても描かれ続けて通した物は、やり直しても通したままにする
         st.clear()
         st.update(entry.get(1) or entry_step)
@@ -2761,6 +2767,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             entry[target]["image"] = st["image"]   # 戻っても、今の絵を土台にする（前の工程の絵に巻き戻さない）
         say(f"描き直しを頼まれたので「{names[target]}」から順に進めます")
         row["closed"] = True
+        close_rows(target)
         st.clear()
         st.update(entry[target])
         visits[target] += 1
@@ -3373,6 +3380,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["status"] = "done"
                         backs += 1
                         row["closed"] = True
+                        close_rows(1)
                         st.clear()
                         st.update(entry[1])
                         st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
