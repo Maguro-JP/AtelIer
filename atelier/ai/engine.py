@@ -2235,7 +2235,7 @@ class Studio:
                         say(requestcheck.summary(asked))
                         left += [f"描かれていない: {m}" for m in asked["missing"]]
                         missing_all.extend(m for m in asked["missing"] if m not in missing_all)
-                        extras = requestcheck.counted_extras(asked)   # 頼みの一部かを判断できなかった物は、崩れにも描かない物にもしない
+                        extras = requestcheck.counted_extras(asked)   # 頼んでいない物は全部数える（判断できなかった物も突き合わせのまま）
                         left += [f"頼んでいない: {e}" for e in extras]
                         unasked.extend(e for e in extras if e not in unasked)
                         # 頼んでいない 2 人目と、基準の体から外れた体は、描かない物に足す

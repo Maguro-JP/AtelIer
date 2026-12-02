@@ -80,16 +80,34 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手"])
         self.assertTrue(got["complete"], got["left"])
 
-    def test_unjudged_unasked_thing_does_not_fail_the_base(self):
-        """頼みの一部かを思考の模型が判断できなかった物（judged が False）は、土台を落とす理由にしない"""
+    def test_unasked_thing_drawn_every_time_is_counted_and_still_moves_on(self):
+        """種を替えても描かれ続ける頼んでいない物は、通したことにせず崩れとして数え続ける。
+        土台では手・足・顔だけを見て（#106）、頼んだ物はサムネイル以降の検品が数える。先へ進めるのは
+        数え落としではなく、各段の見張りが「減らなくなったら一番良い物で進む」役目。
+        前は 2 枚続けて描かれた物を通し、その回の全工程と最終の確かめでも数えなくなっていた（検品のすり抜け）"""
+        painter = SeedPainter()
+        painter.avoid = "text"
+        C = checks_with(painter, set())
+        C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["skirt"], "people": [], "body": []})
+        got, said = self.draw(painter, C)
+        self.assertIn("頼んでいない: skirt", got["base"]["flaws"])   # 土台の記録にも崩れとして残る
+        self.assertTrue(any("頼んでいない: skirt" in f for f in got["left"]), got["left"])   # 最後まで数え続け、残った崩れに残る
+        self.assertFalse([x for x in said if "として通します" in x], said)   # 通したことにする知らせは出ない
+        self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉は変えない
+
+    def test_unjudged_unasked_thing_is_counted_not_passed(self):
+        """頼みの一部かを思考の模型が判断できなかった物（judged が False）も、突き合わせのまま崩れとして数える。
+        判断できなかったことを理由に通すと、判断の模型が落ちた回は頼んでいない物が検品をすり抜ける"""
         painter = SeedPainter()
         C = checks_with(painter, set())
         C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["skirt"], "judged": False,
                                                          "people": [], "body": []})
         got, said = self.draw(painter, C)
-        self.assertFalse([x for x in said if "土台を描き直しています" in x], said)
-        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), [])
-        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}, {"skirt"}), ["頼んでいない: bag"])
+        self.assertIn("頼んでいない: skirt", got["base"]["flaws"])
+        self.assertTrue(any("頼んでいない: skirt" in f for f in got["left"]), got["left"])
+        self.assertFalse([x for x in said if "として通します" in x], said)
+        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), ["頼んでいない: skirt"])
+        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}), ["頼んでいない: skirt", "頼んでいない: bag"])
 
     def test_base_that_never_gets_better_moves_on_with_the_best_one(self):
         """どの種でも同じ崩れが残る（減らない）土台で、描き直し続けない。BASE_PATIENCE 回続けて減らなければ、

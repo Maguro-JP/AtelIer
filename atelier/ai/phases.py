@@ -105,7 +105,6 @@ BASE_PATIENCE = 2    # 土台の描き直し: 崩れの数がこれだけ続け�
 THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れの数が 2 回続けて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
 ATARI_BACK_PATIENCE = 2   # アタリからサムネイルへ戻る描き直し: 同じ項目の崩れの数がこれだけ続けて減らなかったら、戻るのをやめて残った崩れにする。
                           # 見張りが無いと、種を替えても直らない崩れで、アタリとサムネイルの間を回り続けて線画へ進めなかった（私の推測の値）
-EXTRA_SAME_MOST = 2  # 種を替えてもこの枚数続けて描かれた頼んでいない物は、頼みと一緒に描かれる物として通す（私の推測の値）
 BASE_SAME_MOST = 2    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
 BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
 THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れていれば描き直す（F64）。偽の検品の回数で組んだ前からの試験
@@ -415,12 +414,14 @@ def _missing(req: dict, lineart: bool = False) -> list[str]:
     return out
 
 
-def _extra(req: dict, ok=()) -> list[str]:
-    """絵を落とす理由にする頼んでいない物。頼みの一部かを判断できなかった物（judged が False）と、
-    種を替えても描かれ続けて通した物（ok）は数えない。数えると、どの種でも落ちて先へ進めなかった"""
-    if not req.get("readable") or not req.get("judged", True):
+def _extra(req: dict) -> list[str]:
+    """絵を落とす理由にする頼んでいない物。読めた語と頼みの語の突き合わせで残った物は全部数える。
+    頼みの一部かを判断できなかった物（judged が False）も、種を替えても描かれ続けた物も、通したことにしない
+    （判断できなかった・消せなかったことは、合格ではなく崩れのまま残す。先へ進めるのは見張りが
+    一番崩れの少ない土台で進める役目で、数え落としで進めるのではない）"""
+    if not req.get("readable"):
         return []
-    return [f"頼んでいない: {e}" for e in req.get("extra", []) if e not in ok]
+    return [f"頼んでいない: {e}" for e in req.get("extra", [])]
 
 
 PERSON_WORDS = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "character", "portrait",
@@ -756,7 +757,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req = seen[2] if seen is not None else checks.request(img, st["prompt"])
         if not req.get("readable"):
             return None
-        flaws = _people(req) + _missing(req) + _extra(req, st.get("extra_ok", ()))
+        flaws = _people(req) + _missing(req) + _extra(req)
         kind = subject_kind(st["prompt"], req)
         st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
         if kind == "person":
@@ -811,7 +812,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s_now, s_raw, steps0 = s, s, getattr(painter, "steps", None)   # s_raw は、いま持っている土台（raw）を描いた種
         # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
         # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
-        avoid0, unasked, extra_seen, counted = getattr(painter, "avoid", None), [], {}, None
+        avoid0, unasked, counted = getattr(painter, "avoid", None), [], None
         watch, best = Stall(BASE_PATIENCE), None   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
         try:
             while True:
@@ -847,20 +848,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
                 bp = memo.get("base_parts")
                 req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-                # 種を替えても EXTRA_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
-                # 落とし続けると先へ進めない（制服のスカート・上着で、土台を 40 枚以上描き直し続けた）
-                ok = st.setdefault("extra_ok", set())
-                fresh = counted is not raw   # 同じ土台を測り直したときは数え直さない
-                counted = raw
-                for e in (req_b.get("extra") or []) if req_b.get("readable") and fresh else []:
-                    extra_seen[e] = extra_seen.get(e, 0) + 1
-                    if extra_seen[e] >= EXTRA_SAME_MOST and e not in ok:
-                        ok.add(e)
-                        say(f"「{e}」は種を替えても {extra_seen[e]} 枚続けて描かれたので、この頼みと一緒に描かれる物として通します")
-                if any(f.startswith("頼んでいない: ") and f[len("頼んでいない: "):] in ok for f in flaws):
-                    continue   # 通した物を除いて、同じ土台を測り直す（頼んだ物のほかの検品もここから見る）
-                new = [e for e in (req_b.get("extra") or []) if req_b.get("readable") and req_b.get("judged", True)
-                       and e not in unasked and e not in ok]
+                counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
+                # 頼んでいない物は、種を替えても描かれ続けても通したことにしない。描き直しが終わるのは、
+                # 崩れが減らなくなったとき一番崩れの少ない土台で進む見張りの役目（残った崩れは後の工程で直す）
+                new = [e for e in (req_b.get("extra") or []) if req_b.get("readable") and e not in unasked]
                 if new and isinstance(avoid0, str):
                     unasked += new
                     painter.avoid = ", ".join(a for a in [avoid0] + unasked if a)
@@ -1447,7 +1438,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers["unread"] に残し、アタリで必ず測る（読めない検品は崩れとして扱い、通ったことにしない）"""
         req = checks.request(img, st["prompt"]) if req is None else req
         wt = pt.thumb_weight(img)
-        flaws = _people(req) + _missing(req, lineart=True) + _extra(req, st.get("extra_ok", ())) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
         numbers = dict(wt)
         readable = bool(req.get("readable"))
         raw = st.get("base_raw")
@@ -1459,7 +1450,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         kind = subject_kind(st["prompt"], reqb if reqb.get("readable") else None)
         if reqb.get("readable"):
             # 人数・頼んだ物は色の絵の方がよく読める（線の絵では色の言葉を読めない）。線の絵で欠けた物も、色の絵で描けていれば通す
-            got = _people(reqb) + _missing(reqb) + _extra(reqb, st.get("extra_ok", ()))
+            got = _people(reqb) + _missing(reqb) + _extra(reqb)
             flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
         else:
             unread.append("頼んだ物")
@@ -1514,8 +1505,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 頼んだ物があるかの確かめ（request）は 1 回だけ呼び、結果を使い回す
         req = checks.request(img, st["prompt"])
         st["kind"] = subject_kind(st["prompt"], req)
-        flaws = _people(req) + _missing(req, lineart=True) + _extra(req, st.get("extra_ok", ()))
-        numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req, st.get("extra_ok", ())))}
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req)
+        numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req))}
         if st["prompt"] != prompt and not can_fix:
             flaws.append("追加指示を反映できません（この模型は描き直し不可）")
         # どの種類でも見る物：地平線の傾き（画角）、背景、体から離れた物（位置ずれ）
@@ -2413,11 +2404,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             row_k = final.get(k_)
             if row_k is not None and (k_ == 2 or at == "サムネイル"):
                 row_k["closed"] = True
-        ok = set(st.get("extra_ok") or ())   # 種を替えても描かれ続けて通した物は、やり直しても通したままにする
         st.clear()
         st.update(entry.get(1) or entry_step)
-        if ok:
-            st["extra_ok"] = ok | set(st.get("extra_ok") or ())
         st["layers"] = {}   # 前の土台から抜いたレイヤーは、描き直す土台と構図が違うので持ち越さない
         st["seed"] = new_seed
         visits[1] += 1
@@ -2573,7 +2561,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req = checks.request(img, st["prompt"])
         out = None
         if req.get("readable"):
-            fl = _people(req) + _missing(req, lineart=lineish) + _extra(req, st.get("extra_ok", ()))
+            fl = _people(req) + _missing(req, lineart=lineish) + _extra(req)
             ok = True
             if _has_face() and not lineish:
                 bp = memo.get("base_parts")
