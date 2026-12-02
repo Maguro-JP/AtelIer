@@ -793,6 +793,8 @@ class LayoutMixin:
         if not self.finish_threads_before_close():
             e.ignore()
             return
+        self.stop_company_link()   # Company の口を閉じ、登録簿から自分の口を消す
+        self.stop_phone()   # スマホの受け口を閉じ、糸の終わりを待ってから閉じる（残すと閉じたあとに頼みが届く）
         self.work_save()   # 今の絵の作業を残す（開き直して同じ絵を出せば元のとおりに戻る）
         self.wait_io()   # 裏で書いている保存を書き終えてから閉じる（書きかけの作業ファイルを残さない）
         # アプリ全体で効くキー（緊急停止、操作を探す）は、閉じた窓の分を外す。残すと、閉じた窓の動作が

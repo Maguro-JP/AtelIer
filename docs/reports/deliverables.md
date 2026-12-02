@@ -12,3 +12,4 @@
 | 4 | AI が操作する窓口 | 外の処理から「新しいキャンバス、線を引く、書き出す」を呼んで PNG が出来るテストが通る | 未着手 | `Canvas.draw_stroke` と `agent/commands.py` の操作の一覧をそろえる | 2026-11-21 |
 | 5 | CI | pull_request で `python3 scripts/run_tests.py` が Linux で流れ、緑になる | 未着手 | 1 回の所要分を測ってからワークフローを足す | 2026-11-21 |
 | 6 | 仕事の進み具合の表示（CharacterDesigner の成果物 2、依頼 E2 を引き継いだ） | 描いている間、画面に経過した分と、精度優先の「工程 i/N 名前」と何回目かが出る。`tests/` の進み具合の試験で、工程が進むたびに表示が変わる | 未着手 | 流用元の docs/app/PLAN.md の M2 と、0.5.20 の工程ごとの秒（A14）を読み、今の表示と比べる | 2026-11-22 |
+| 7 | スマホから頼む・Company から頼む・APK（依頼 F62、F73、F74） | `python3 -m unittest tests.test_phone_request` が通り、「ファイル」→「スマホから頼む」で開いた URL へ頼みを POST すると窓の描く入口に同じ言葉が届き、合言葉の違う頼みは 403 になり、閉じたあとに受け口の糸が残らない。スマホ幅（iPhone 13）でページが横にはみ出さない。`tests.test_company_link` が通り、Company の partners から atelier の口を見つけて draw で頼みが届く。atelier-e2e の apk の段で APK が組め、Release に付く | 確認待ち | 本物の模型で描いた絵がスマホ・Company に届くところと、実機の Android で開くところは確かめていない | 2026-12-02 |

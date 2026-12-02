@@ -100,6 +100,7 @@ from atelier.app.window.widgets import Navigator, NoteEdit, PanelTitle, Referenc
 from atelier.app.window.ai_drawing import AiDrawingMixin  # noqa: E402
 from atelier.app.window.ai_results import AiResultsMixin  # noqa: E402
 from atelier.app.window.canvas_menu import CanvasMenuMixin  # noqa: E402
+from atelier.app.window.company import CompanyMixin  # noqa: E402
 from atelier.app.window.chat import ChatMixin  # noqa: E402
 from atelier.app.window.files import FilesMixin  # noqa: E402
 from atelier.app.window.fullscreen import FullscreenMixin  # noqa: E402
@@ -110,6 +111,7 @@ from atelier.app.window.layers_and_selection import LayersAndSelectionMixin  # n
 from atelier.app.window.layout import LayoutMixin  # noqa: E402
 from atelier.app.window.models import ModelsMixin  # noqa: E402
 from atelier.app.window.modes_and_logos import ModesAndLogosMixin  # noqa: E402
+from atelier.app.window.phone import PhoneMixin  # noqa: E402
 from atelier.app.window.prompts import PromptsMixin  # noqa: E402
 from atelier.app.window.redpen import RedpenMixin  # noqa: E402
 from atelier.app.window.results_and_progress import ResultsAndProgressMixin  # noqa: E402
@@ -120,7 +122,7 @@ from atelier.app.window.tour import TourMixin  # noqa: E402
 __all__ = ['Bridge', 'Job', 'MARK_OK', 'Navigator', 'NoteEdit', 'PANEL', 'PANEL_ORDER', 'PAUSED_HEAD', 'PanelTitle', 'PhaseAsk', 'REDPEN_SHAPES', 'Reference', 'SHAPE_TIPS', 'TOOLS', 'Task', '_BIG_ICON_STYLE', '_big_icon_style', 'crashed_before', 'exec_once', 'fit_size', 'fresh_stop', 'gray_to_pil', 'guarded', 'pid_alive', 'qimage_from_pil', 'qimage_to_pil', 'qimage_to_pil_rgba', 'QFileDialog', 'Window', 'dark', 'main', 'THEME', 'DATA', 'ROOT']
 
 
-class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, QMainWindow):
+class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, QMainWindow):
     """作画ソフトの並び: 左に頼みの欄、真ん中に絵、右に描いた絵の一覧、下に進み"""
 
     def __init__(self, studio: Studio | None = None):
@@ -449,6 +451,21 @@ class Window(FilesMixin, AiDrawingMixin, AiResultsMixin, ChatMixin, PromptsMixin
         take = QAction("ほかのアプリから引き継ぐ…", self, triggered=lambda: __import__("atelier.app.migrate_dialog", fromlist=["x"]).open_import(self))
         take.setToolTip("CharacterDesigner の設定・模型の好み・ライブラリー・描く部品を、選んで引き継ぎます")
         file.addAction(take)
+        # スマホから頼む: 既定は切ってある。入れたときだけ、同じ Wi-Fi の中に頼みの受け口を開く
+        self.phone_action = QAction("スマホから頼む", self, checkable=True, toggled=self.toggle_phone)
+        self.phone_action.setToolTip("同じ Wi-Fi のスマホのブラウザから頼みを送り、出来た絵をスマホで見ます。入れると開く URL を出します")
+        file.addAction(self.phone_action)
+        # Company から頼む: 既定は入れてある。口はこの PC の中（127.0.0.1）だけに開き、Company の登録簿に自分の口を書く
+        self.company_action = QAction("Company から頼めるようにする", self, checkable=True)
+        self.company_action.setToolTip("Company の役職の AI から、AtelIer に絵を頼めるようにします。口はこの PC の中だけに開きます")
+        self.company_action.setChecked(self.company_link_wanted())
+        self.company_action.toggled.connect(self.toggle_company_link)
+        file.addAction(self.company_action)
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QGuiApplication
+        if self.company_action.isChecked() and QGuiApplication.platformName() != "offscreen":
+            # 画面の無い試験では開かない（試験のたびに利用者の登録簿を書き換えないため）
+            QTimer.singleShot(0, self.start_company_link)
         out = file.addMenu("書き出す")
         out.addAction(QAction("PNG（重ねた 1 枚）…", self, shortcut="Ctrl+E", triggered=self.save_as))
         out.addAction(QAction("PSD（レイヤーごと）…", self, triggered=self.export_psd))
