@@ -102,5 +102,25 @@ class StoppedNumberTest(unittest.TestCase):
         self.assertIn("工程 5/45「線画／描く」", head)
 
 
+class FixStepTest(unittest.TestCase):
+    def test_fix_step_is_counted(self):
+        """赤ペンの直しの描画の知らせ（描いています（i/n・k/m か所目））でも、進みの帯と見出しに i/n を出す。
+        前は「（i/n）」の形しか読まず、直しの間は帯が往復したまま、何歩目かが出なかった"""
+        from tempfile import TemporaryDirectory
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        w = Window(Studio(FakeWords(), FakePainter(), Path(d.name)))
+        w.closing_checked = True
+        w.activity.begin("赤いマフラー", "直す")
+        w.on_status("描いています（3/24・1/1 か所目）")
+        self.assertEqual((getattr(w.activity, "steps_done", None), getattr(w.activity, "steps_total", None)), (3, 24))
+        self.assertIn("3/24", w.activity.state.text())
+
+
 if __name__ == "__main__":
     unittest.main()
