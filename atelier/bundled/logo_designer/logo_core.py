@@ -358,7 +358,7 @@ def _triangle_initials_text(cx: float, cy: float, r: float, init: str, fill: str
     dominant-baseline は描く道具によって効かない（Qt の SVG は無視する）ので、
     ベースラインの位置で置いて、どの道具でも同じ所に出るようにする。
     """
-    font_size = r * 0.75 if len(init) == 1 else r * 0.6
+    font_size = r * 0.75 if len(init) == 1 else r * 0.5   # 2 文字は字体で幅が変わる。0.6 では Actions の字体で幅の広い「MW」が三角の外へはみ出した
     baseline = cy + r * 0.62
     return (
         f'<text x="{_num(cx)}" y="{_num(baseline)}" text-anchor="middle" '
