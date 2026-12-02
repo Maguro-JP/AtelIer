@@ -58,6 +58,46 @@ class ReadThresholdTest(unittest.TestCase):
         self.assertNotIn("hat", res["read"])
 
 
+class StrayHandsInfoTest(unittest.TestCase):
+    """手首から離れた手（stray_hands）は記録だけの検品なのに、測れない（片方の手首が枠の外・背中の後ろ）と体の検品全体を
+    「読めない」にし、工程は読めない絵として描き直していた（上半身の絵、片手を後ろに回した絵）"""
+
+    def run_body(self, stray, people=None):
+        import os
+        import tempfile
+        import numpy as np
+        import scipy.ndimage  # noqa: F401  sys.modules を差し替える前に読む（差し替えの間に読むと、戻すときに消えて読み直せない）
+        from PIL import Image
+        from atelier.qc import hand_check as handcheck
+        from atelier.qc import sanity
+        d = Path(tempfile.mkdtemp())
+        (d / "model.onnx").write_bytes(b"")
+        fake_tg = types.SimpleNamespace(DIR=d, read=lambda path, threshold=0.35: {"1girl": 0.9})
+        seg = np.zeros((64, 64), int)
+        seg[5:15, 25:35] = sanity.FACE
+        kp = {"left_shoulder": (20, 20), "left_elbow": (18, 30), "left_wrist": (17, 40),
+              "right_shoulder": (40, 20), "right_elbow": (42, 30), "right_wrist": (43, 40),
+              "left_hip": (25, 40), "left_knee": (25, 50), "left_ankle": (25, 60),
+              "right_hip": (35, 40), "right_knee": (35, 50), "right_ankle": (35, 60)}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                mock.patch.dict(sys.modules, {"tagger": fake_tg, "edit": types.SimpleNamespace()}), \
+                mock.patch.object(handcheck, "parts_of", return_value=seg), \
+                mock.patch.object(handcheck, "_keypoints", return_value=kp), \
+                mock.patch.object(sanity, "count_people", **(people or {"return_value": 1})), \
+                mock.patch.object(sanity, "stray_hands", **stray):
+            return sanity.check(Image.new("RGB", (64, 64), "white"), "1girl, solo, upper body", tags={"1girl": 0.9})
+
+    def test_unmeasured_stray_hands_does_not_make_body_unreadable(self):
+        res = self.run_body({"side_effect": RuntimeError("手首が 2 つ読めない")})
+        self.assertTrue(res["readable"], res.get("reason"))
+        self.assertTrue(any("手首から離れた手" in x for x in res.get("info", [])), res.get("info"))
+
+    def test_other_checks_still_make_it_unreadable(self):
+        # 弱めていないこと: 崩れを決める検品（人の数）が読めなければ、今まで通り読めない
+        res = self.run_body({"return_value": []}, people={"side_effect": RuntimeError("模型なし")})
+        self.assertFalse(res["readable"])
+        self.assertTrue(self.run_body({"return_value": []})["readable"])
+
 
 if __name__ == "__main__":
     unittest.main()
