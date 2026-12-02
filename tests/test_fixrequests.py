@@ -143,6 +143,68 @@ class FixRequestWindowTest(unittest.TestCase):
         self.assertAlmostEqual(calls[0][1], req["strength"])
         self.assertEqual(len([c for c in calls if req["prompt"] in c[0]]), 1)   # 1 回だけ
 
+    def _two_marks_pick_on_1(self, other: str, entry: str):
+        """印を 2 つ描き、印 1 の番号の丸の上で右クリックしたメニューの「印 1 に修正依頼」から「指を 5 本に」を押す。
+        返すのは、直しで模型に渡った囲みの指示の並び（fix_regions の回ごと）と、模型の redraw の言葉"""
+        src = self.d / "wide.png"
+        figure((320, 200)).save(src)   # 印 2 つが絵の中に収まる幅
+        self.w.canvas.replace_with_image(str(src))
+        QTest.qWait(30)
+        self.mark(-80)
+        self.mark(80)
+        c = self.w.canvas
+        pen = c.redpen
+        self.assertEqual(len(pen.marks), 2)
+        if other:
+            pen.set_text(2, other)
+        self.w.entry.setText(entry)   # 書く欄に前の描くワードが残っている場合も見る
+        regions = []
+        real_fr = self.w.fix_regions
+        self.w.fix_regions = lambda text: (lambda r: (regions.append([t for _m, t in r]), r)[1])(real_fr(text))
+        from PySide6.QtCore import QPointF
+        r = 13 / max(0.05, c.zoom())
+        gpos = c.viewport().mapToGlobal(c.mapFromScene(pen.marks[0][0] + QPointF(-r, -r)))   # 印 1 の番号の丸
+        self.menu = self.w.build_canvas_menu(gpos)
+        sub = next((a.menu() for a in self.menu.actions() if a.menu() and a.text() == "印 1 に修正依頼"), None)
+        self.assertIsNotNone(sub, "印 1 の右クリックに「印 1 に修正依頼」が無い")
+        act = _find(sub, "指を 5 本に")
+        self.assertIsNotNone(act)
+        before = len(self.painter.calls)
+        act.trigger()
+        wait_idle(self.qapp, self.w, 60)
+        wait_bg(self.qapp, self.w)
+        redraws = [p for p in self.painter.calls[before:] if p[0] == "redraw"]
+        from atelier.ai import fix_requests as fixrequests
+        req = fixrequests.lookup("指を 5 本に")
+        for p in redraws:
+            self.assertIn(req["prompt"], p[1])   # 用意した言葉が模型に渡る（印 1 つだけの道でも）
+            self.assertNotIn("指を", p[1])       # 日本語のまま渡さない
+        return regions, redraws
+
+    def test_request_on_mark_n_fixes_mark_n_while_other_mark_empty(self):
+        # 印 2 の指示が空でも、印 1 の修正依頼は印 1 だけを直す（前は「ほかの印にも指示を書いてください」で止まった）
+        regions, redraws = self._two_marks_pick_on_1("", "")
+        self.assertEqual(regions, [["指を 5 本に"]])
+        self.assertEqual(len(redraws), 1)
+        pen = self.w.canvas.redpen
+        self.assertEqual(pen.texts, [""])        # 印 2 は直さずに残る（直した印 1 だけを片付ける）
+        self.assertEqual(pen.shown(), [1])       # 直している間だけ隠した印 2 は見える形に戻る
+
+    def test_request_on_mark_n_leaves_other_marked_instruction(self):
+        # 印 2 に指示があっても、印 1 の修正依頼で印 2 を一緒に直さない
+        regions, redraws = self._two_marks_pick_on_1("目を大きく", "")
+        self.assertEqual(regions, [["指を 5 本に"]])
+        self.assertEqual(len(redraws), 1)
+        self.assertEqual(self.w.canvas.redpen.texts, ["目を大きく"])
+
+    def test_request_on_mark_n_does_not_use_leftover_entry(self):
+        # 書く欄に残った描くワードを、指示の空の印 2 の直しの指示にしない（描くワードと直しの指示は別の物）
+        regions, redraws = self._two_marks_pick_on_1("", "赤いマフラーの子")
+        self.assertEqual(regions, [["指を 5 本に"]])
+        self.assertEqual(len(redraws), 1)
+        self.assertEqual(self.w.canvas.redpen.texts, [""])
+        self.assertEqual(self.w.entry.text(), "赤いマフラーの子")   # 描くワードの欄は書き換えない
+
     def test_user_request_appears_in_both_menus(self):
         from atelier.ai import fix_menu as fixmenu
         from atelier.ai import fix_requests as fixrequests
