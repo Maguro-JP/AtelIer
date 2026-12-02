@@ -110,6 +110,57 @@ class StopFlagTest(unittest.TestCase):
             jobs.Job(Studio(FakeWords(), FakePainter(), Path(d)), "頼み", 1)
             self.assertFalse(engine.STOP.is_set())
 
+    def _wait_behind_slow_cleanup(self, make, stop_while_waiting):
+        """止めた前の回が後片付けで鍵（WORK）を 0.2 秒より長く持つ間に、次の回（案の採用の Task、やり直しの Job）を作って待たせる。
+        _halt と同じく、全体の旗と描き手の旗を立ててから次の回を作る"""
+        import threading
+        import time
+        from PySide6.QtCore import Qt
+        from atelier.app.window import jobs
+        with TemporaryDirectory() as d:
+            studio = Studio(FakeWords(), FakePainter(), Path(d))
+            self.assertTrue(engine.WORK.acquire(timeout=5))
+            held = True
+            try:
+                engine.STOP.set()
+                studio.painter.stop = True
+                job = make(jobs, studio)
+                said, failed, ran = [], [], []
+                job.status.connect(said.append, Qt.DirectConnection)
+                job.failed.connect(failed.append, Qt.DirectConnection)
+                t = threading.Thread(target=jobs.guarded, args=(job, lambda: ran.append(1)), daemon=True)
+                t.start()
+                t0 = time.time()
+                while not said and time.time() - t0 < 5:
+                    time.sleep(0.01)
+                self.assertEqual(said, ["前の処理の後片付けを待っています"])
+                if stop_while_waiting:
+                    engine.STOP.set()   # 待っている間に、もう一度「止める」
+                time.sleep(0.5)   # 鍵を待つ 1 回（0.2 秒）を 2 回は回る長さ、前の回の後片付けが続く
+                engine.WORK.release()
+                held = False
+                t.join(5)
+                self.assertFalse(t.is_alive())
+                return failed, ran
+            finally:
+                if held:
+                    engine.WORK.release()
+
+    def test_job_made_after_stop_runs_when_previous_cleanup_is_slow(self):
+        makers = {"案の採用（Task）": lambda jobs, studio: jobs.Task(lambda step: "仕上げた絵"),
+                  "やり直す（Job）": lambda jobs, studio: jobs.Job(studio, "次の頼み", 1)}
+        for name, make in makers.items():
+            with self.subTest(name):
+                engine.STOP.clear()
+                failed, ran = self._wait_behind_slow_cleanup(make, stop_while_waiting=False)
+                self.assertEqual(failed, [], "前の回のために立てた旗で、止めていない次の回が止まった")
+                self.assertEqual(ran, [1])
+
+    def test_stop_pressed_while_waiting_behind_slow_cleanup_stops(self):
+        failed, ran = self._wait_behind_slow_cleanup(lambda jobs, studio: jobs.Job(studio, "次の頼み", 1), stop_while_waiting=True)
+        self.assertEqual(failed, ["止めました"])
+        self.assertEqual(ran, [])
+
 
 class DrawStateTest(unittest.TestCase):
     def setUp(self):
