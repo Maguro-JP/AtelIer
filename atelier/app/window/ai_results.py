@@ -112,7 +112,12 @@ class AiResultsMixin:
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
-        text = ((f"工程 {j}「{name}」" if j else f"「{name}」") + "が終わりました。"
+        head = f"工程 {j}「{name}」" if j else f"「{name}」"
+        now = getattr(getattr(self, "activity", None), "phase", None)
+        if now and str(now[2]).split("／")[0] == name:
+            # 進みの欄と同じ「工程 i/N」で出す。工程の種類の番号で出すと、欄の「工程 4/45」と窓の「工程 1」が食い違った
+            head = f"工程 {now[0]}/{now[1]}「{name}」"
+        text = (head + "が終わりました。"
                 + f"\n決めた物: {row.get('decides', '')}\n"
                 + ("崩れは見つかりませんでした" if not left else "残った崩れ: " + "、".join(left[:4])))
         box = QMessageBox(QMessageBox.Question, "工程ごとに確かめる", text, parent=self)

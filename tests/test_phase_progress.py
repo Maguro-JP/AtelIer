@@ -39,5 +39,28 @@ class PercentTest(unittest.TestCase):
         self.assertEqual(self.sent[-1], 50)
 
 
+class ConfirmNumberTest(unittest.TestCase):
+    def test_confirm_window_uses_same_number_as_panel(self):
+        """工程の確かめの窓の番号は、進みの欄の「工程 i/N」と同じにする"""
+        from tempfile import TemporaryDirectory
+        from PySide6.QtWidgets import QMessageBox
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        w = Window(Studio(FakeWords(), FakePainter(), Path(d.name)))
+        w.closing_checked = True
+        w.activity.begin("赤いマフラーの女の子", "Pro モード")
+        w.activity.status("工程 4/45「サムネイル／確かめる 画面の重さ」（直し 0 回）: 見る物: 画面の重さ")
+        shown = []
+        with mock.patch.object(QMessageBox, "exec", lambda box: shown.append(box.text()) or 0):
+            w.ask_phase(1, "サムネイル", None, {"found": []})
+        self.assertTrue(shown)
+        self.assertIn("工程 4/45「サムネイル」", shown[0])
+
+
 if __name__ == "__main__":
     unittest.main()
