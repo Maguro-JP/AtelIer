@@ -561,14 +561,15 @@ def strip_own_lines(color, line):
     filled_l = _filled_silhouette(line)
     near2 = _dilate(near, 2)
     thin = []
-    for k in range(n):
-        if maxd[k] > 3:
+    # 塊の枠の中だけで比べる（塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）
+    for k, sl in enumerate(ndimage.find_objects(lab)):
+        if sl is None or maxd[k] > 3:
             continue   # 一番太い所でも線らしい細さの塊だけ
-        comp = lab == k + 1
+        comp = lab[sl] == k + 1
         # 消すのは、描き直された線らしい物だけ: 清書の線に接しているか、主役の輪郭の
         # 内側にある物。背景に離れてある暗い点はゴミで、清書よりあとでは消さない
         # （ゴミ取りは清書だけ、という利用者の規則）。数えるだけにする
-        if (comp & near2).any() or (comp & filled_l).sum() > comp.sum() / 2:
+        if (comp & near2[sl]).any() or (comp & filled_l[sl]).sum() > comp.sum() / 2:
             thin.append(k + 1)
     if not thin:
         return color
@@ -973,20 +974,31 @@ def blotch_mask(image):
     lum = luminance(image)
     keep = np.zeros(cand.shape, bool)
     count = 0
-    for k in range(1, n + 1):
-        comp = lab == k
+    h, w = cand.shape
+    # 塊ごとに絵全体の配列を作り直すと、塊の数 x 画素の数の計算になり、832x1216 の粒の多い絵で 37 秒かかった。
+    # 塊の枠を 1 画素広げた所だけで測る。広げた縁は塊の外（0）なので、穴埋めと距離は絵全体で測るのと同じになる
+    # （絵の端に触れる側は広げない。絵の外を 0 とみなすと距離が変わるため）
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        ys, xs = sl
+        if (ys.stop - ys.start) * (xs.stop - xs.start) < 9:
+            continue   # 枠が 9 画素未満なら、穴を埋めても面積は 9 に届かない
+        y0, y1 = max(ys.start - 1, 0), min(ys.stop + 1, h)
+        x0, x1 = max(xs.start - 1, 0), min(xs.stop + 1, w)
+        comp = lab[y0:y1, x0:x1] == k
         filled = ndimage.binary_fill_holes(comp)
         area = int(filled.sum())
         if area < 9 or area > 1024:
             continue
         if ndimage.distance_transform_edt(filled).max() < 3:
             continue   # 中身の無い細い形（線の一部）
-        px = b[filled]
+        px = b[y0:y1, x0:x1][filled]
         if px.min(axis=1).mean() > 240:
             continue   # 紙に近い白（目の光など）は斑点ではない
-        if lum[filled].mean() < 50:
+        if lum[y0:y1, x0:x1][filled].mean() < 50:
             continue   # インクの暗さ（線の一部）は斑点ではない
-        keep |= filled
+        keep[y0:y1, x0:x1] |= filled
         count += 1
     if not count:
         return None, 0
@@ -1200,24 +1212,20 @@ def edge_leftovers(before, after, mask):
     ring = ndimage.binary_dilation(m, iterations=3) & ~m
     out = np.zeros(lab_a.shape, bool)
     n = 0
+    # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
+    in_mask_b = set(np.unique(lab_b[m]).tolist())
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
         if sl is None or sizes_a[k - 1] > DUST_MAX_PIXELS:
             continue
-        comp_full = lab_a == k
-        if comp_full[m].any():
-            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
-        if not comp_full[ring].any():
-            continue   # 縁の近くにある物だけを見る
         comp = lab_a[sl] == k
+        if comp[m[sl]].any():
+            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
+        if not comp[ring[sl]].any():
+            continue   # 縁の近くにある物だけを見る
         prev = lab_b[sl][comp]
-        hit = False
-        for pk in np.unique(prev):
-            if pk and (lab_b == pk)[m].any():
-                hit = True
-                break
-        if not hit:
+        if not any(pk and pk in in_mask_b for pk in np.unique(prev).tolist()):
             continue   # 直す前から囲みと無関係だった物は、直しの残りではない
-        out |= comp_full
+        out[sl] |= comp
         n += 1
     if not n:
         return None
@@ -1247,7 +1255,7 @@ def line_pixels(image):
         if area < 16:
             continue
         bbox_area = comp.size
-        if area / bbox_area > 0.7 and float(edt[lab == idx].max()) >= 3:
+        if area / bbox_area > 0.7 and float(edt[sl][comp].max()) >= 3:
             keep[idx] = False   # 枠を埋める太い塊は線ではない
     keep[0] = False
     return keep[lab]
@@ -1454,7 +1462,7 @@ def bleed(image) -> dict:
         if k == big or sl is None:
             continue
         # その塊の中に、彩度の高い画素があるか
-        part_sat = sat[lab == k]
+        part_sat = sat[sl][lab[sl] == k]   # 塊の枠の中だけを見る（絵全体の配列を塊ごとに作らない）
         if part_sat.size == 0 or (part_sat > BLEED_SAT).mean() < 0.5:
             continue
         if sizes[k - 1] > 200:   # 大きな色の塊は別の物（花など）で、にじみではない
@@ -2186,7 +2194,8 @@ def restore_border(image, ref, band: int):
     from PIL import Image, ImageDraw, ImageFilter
     w, h = image.size
     m = Image.new("L", (w, h), 255)
-    ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
+    if w - 1 - band * 2 >= band * 2 and h - 1 - band * 2 >= band * 2:   # 帯が絵より太いときは全部が縁（内側の四角を描くと落ちた）
+        ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
     m = m.filter(ImageFilter.GaussianBlur(band))
     return Image.composite(ref.convert("RGB").resize((w, h)), image.convert("RGB"), m)
 
@@ -2398,15 +2407,25 @@ def _dark_blobs(image, lum_max=50):
     m = dark & lower
     lab, n = ndimage.label(m)
     out = []
-    for k in range(1, n + 1):
-        comp = ndimage.binary_fill_holes(lab == k)
+    # 塊の枠を 1 画素広げた所だけで測る（blotch_mask と同じ。塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）。
+    # 広げた縁は塊の外（0）で、絵の端の側は広げないので、穴埋めと削りは絵全体で測るのと同じになる
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        if (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) < 50:
+            continue   # 枠が 50 画素未満なら、穴を埋めても面積は 50 に届かない
+        y0, y1 = max(sl[0].start - 1, 0), min(sl[0].stop + 1, h)
+        x0, x1 = max(sl[1].start - 1, 0), min(sl[1].stop + 1, w)
+        comp = ndimage.binary_fill_holes(lab[y0:y1, x0:x1] == k)
         area = int(comp.sum())
         if area < 50 or area > h * w * 0.15:
             continue
         ys, xs = np.nonzero(comp)
+        ys, xs = ys + y0, xs + x0
         cy, cx = ys.mean(), xs.mean()
         er = ndimage.binary_erosion(comp)
         by, bx = np.nonzero(comp & ~er)
+        by, bx = by + y0, bx + x0
         if len(bx) < 8:
             continue
         r = np.hypot(bx - cx, by - cy)
