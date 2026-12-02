@@ -78,8 +78,12 @@ def people(tags: str, got: dict) -> list[str]:
         return []
     same = "1other" if stand_in(tags, got) else None   # 男女の読めない頼んだ 1 人は、2 人目に数えない
     out = [f"{t} {got[t]}" for t, least in MANY.items() if got.get(t, 0.0) >= least and t not in asked and t != same]
-    if "solo" in asked and got and got.get("solo", 0.0) < 0.2 and not out:
-        out.append(f"solo {got.get('solo', 0.0)}")
+    solo = got.get("solo", 0.0)
+    # 0.2〜0.35 の弱い solo を通すのは、ほかの人の印が 1 つも読めないときだけにする。弱い solo を 0.2 で通しながら
+    # 2 人目の印を 0.35 で見ていたので、どちらも弱い絵（2 人の体が混ざった絵の solo 0.2・multiple girls 0.18）が崩れ 0 件で通った
+    other = any(got.get(t, 0.0) >= READ_LOW for t in MANY if t not in asked and t != same)
+    if "solo" in asked and got and not out and (solo < 0.2 or (solo < READ_LEAST and other)):
+        out.append(f"solo {solo}")
     return out
 
 

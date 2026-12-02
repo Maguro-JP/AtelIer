@@ -46,6 +46,16 @@ class ReadThresholdTest(unittest.TestCase):
         res = run_check("1girl, solo", {"1girl": 0.95, "solo": 0.28})
         self.assertEqual(res["people"], [])
 
+    def test_weak_solo_with_weak_second_girl_is_wrong_people(self):
+        # solo を 0.2 で通しながら 2 人目の印を 0.35 で見ると、どちらも弱い 2 人の絵が崩れ 0 件で通る
+        res = run_check("1girl, solo", {"1girl": 0.9, "solo": 0.3, "2girls": 0.3, "multiple girls": 0.25})
+        self.assertNotEqual(res["people"], [])
+
+    def test_mixed_bodies_with_weak_solo_is_wrong_people(self):
+        # 2 人の体が混ざった絵の読み（tools/gen/qc.py の not_solo、tests/test_not_solo.py と同じ値）
+        res = run_check("1girl, solo", {"1girl": 0.73, "solo": 0.2, "multiple girls": 0.18})
+        self.assertNotEqual(res["people"], [])
+
     def test_really_missing_tag_is_still_missing(self):
         # 弱めていないこと: 0.2 未満の頼んだ物と solo は、今まで通り崩れ
         res = run_check("1girl, solo, red scarf", {"1girl": 0.95, "solo": 0.1, "red scarf": 0.1})
