@@ -33,6 +33,22 @@ class SampleTest(unittest.TestCase):
         self.assertIn("3.2 GB", line)
         self.assertIn("68%", line)
 
+    def test_successive_samples_reflect_load(self):
+        """負荷をかけると、次のサンプルの CPU が 0 でなくなる（実測で変わること）"""
+        import time
+        m = usage.CpuMeter()
+        usage.sample(m)   # 初回は差分の起点だけ
+        time.sleep(0.2)
+        idle = usage.sample(m)["cpu_pct"]
+        end = time.monotonic() + 0.6
+        x = 0
+        while time.monotonic() < end:
+            x += sum(range(10000))
+        busy = usage.sample(m)["cpu_pct"]
+        self.assertIsNotNone(busy)
+        self.assertGreater(busy, 0.0)
+        self.assertGreater(busy, idle)
+
     def test_format_line_before_first_cpu_sample(self):
         line = usage.format_line({"cpu_pct": None, "proc_mb": 100.0, "sys_mem_pct": 50.0})
         self.assertIn("使用率", line)
