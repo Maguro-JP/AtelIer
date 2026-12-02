@@ -504,6 +504,26 @@ class MouthTest(Base):
             i18n.EN.pop("見本の項目", None)
             i18n._JA.clear()
 
+    def test_modes_work_in_english(self):
+        """英語を選ぶとメニューの見出しが英語になり、モードの出し分け（日本語の名前で引く）がどのメニューにも当たらず、
+        どのモードでも全部のメニューが出ていた"""
+        from atelier.ui import i18n
+        extensions.register(self.sample(mode="logo", words={"見本": "Sample"}))
+        w = self.window()
+        try:
+            i18n.translate_menus(w.menuBar(), "English")
+            w.set_mode("illustrator", tour=False)
+            self.assertFalse(w.sample_menu.menuAction().isVisible())
+            self.assertFalse(w.logo_menu.menuAction().isVisible())
+            self.assertTrue(w.finish_menu.menuAction().isVisible())
+            w.set_mode("logo", tour=False)
+            self.assertTrue(w.sample_menu.menuAction().isVisible())
+            self.assertTrue(w.logo_menu.menuAction().isVisible())
+            self.assertFalse(w.finish_menu.menuAction().isVisible())
+        finally:
+            i18n.EN.pop("見本", None)
+            i18n._JA.clear()
+
     def test_every_menu_shows_its_tooltips(self):
         """AI・設定・選択範囲・ウィンドウ・配置・ヘルプのメニューは、項目に付けたツールチップが出なかった（toolTipsVisible が False のまま）"""
         from PySide6.QtWidgets import QApplication, QMenu

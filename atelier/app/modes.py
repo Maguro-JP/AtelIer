@@ -93,9 +93,12 @@ def apply(w, key: str):
     w.app_mode = key
     show = set(visible_menus(key))
     managed = all_menus()
+    from atelier.ui import i18n
     for a in w.menuBar().actions():
-        if a.menu() is not None and a.text().replace("&", "") in managed:
-            a.setVisible(a.text().replace("&", "") in show)
+        # 英語を選ぶと見出しが英語になるので、日本語の名前に戻してから引く（戻さないと、どのモードでも全部のメニューが出た）
+        name = i18n.ja(a.text().replace("&", ""))
+        if a.menu() is not None and name in managed:
+            a.setVisible(name in show)
     hidden = set(m["hide_panels"])
     before = getattr(w, "_mode_hidden", set())
     for k, (dock, _area) in getattr(w, "panels", {}).items():
