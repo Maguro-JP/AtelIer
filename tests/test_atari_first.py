@@ -203,6 +203,42 @@ class AtariUntilFixedTest(unittest.TestCase):
         self.assertTrue(any("サムネイル" in m and "描き直します" in m for m in said))
 
 
+class UniquePainter(BasePainter):
+    """白紙から描くたびに違う絵を返す描き手（本物の模型と同じく、種を替えれば土台も変わる）。
+    BasePainter は色の数が限られていて、何回か描くと前と同じ土台に戻り「種を替えても同じ土台」で止まってしまう"""
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        im = super().paint(prompt, seed, on_step=on_step, **kw)
+        if kw.get("base") is None:
+            n = len(self.bases)
+            w, h = im.size
+            im.putpixel((0, h - 1), (255, 255 - n % 4, 255 - (n // 4) % 4))
+            im.putpixel((1, h - 1), (255, 255 - (n // 16) % 4, 255 - (n // 64) % 4))
+        return im
+
+
+class AtariBackStallTest(unittest.TestCase):
+    def test_atari_does_not_go_back_to_thumbnail_forever(self):
+        """種を替えて描き直しても直らないアタリの崩れで、アタリとサムネイルの間を回り続けない。
+        ATARI_BACK_PATIENCE 回続けて崩れが減らなければ、戻るのをやめて残った崩れとして線画へ進む（前は戻り続けて線画へ進めなかった）"""
+        painter = UniquePainter()
+        C, _seen = atari_only_missing(painter, 10 ** 6)   # アタリでは何度描いても頼んだ物が欠ける
+
+        class Said(list):
+            """戻り続けたら試験を落とす（直しを外したときに、終わらない試験にしない）"""
+            def append(self, m):
+                super().append(m)
+                if "アタリからサムネイルへ戻る" in m and sum("アタリからサムネイルへ戻る" in x for x in self) > 3 * phases.ATARI_BACK_PATIENCE + 3:
+                    raise AssertionError("アタリとサムネイルの間を回り続けています")
+        got, said, _kept = run(painter, C, said=Said())
+        backs = [m for m in said if "アタリからサムネイルへ戻る" in m]
+        self.assertLessEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
+        self.assertTrue(any("描き直しても崩れが減らなくなったので" in m for m in said), said[-20:])
+        self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
+        self.assertTrue(any("red scarf" in f for f in got["left"]), got["left"])
+        self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
+
+
 class ThumbnailFirstTest(unittest.TestCase):
     def test_wrong_thumbnail_is_redrawn_before_atari(self):
         """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
@@ -292,3 +328,4 @@ class LaterPhaseShapeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
