@@ -64,6 +64,27 @@ class ReadThresholdTest(unittest.TestCase):
         self.assertNotIn("hat", res["read"])
 
 
+class AskedGenderThresholdTest(unittest.TestCase):
+    """頼んだ男女（1girl・1boy・1other）の欠けは GENDER_LEAST（0.35）で決める。タグを低い所まで読むようにしたとき、
+    頼んだ物の欠けを男女にも 0.2 で決めていたので、頼んだ男女が 0.2〜0.35 で逆の男女に寄った絵（1girl 0.3・1boy 0.45）を
+    「描かれている」とし、人数違い（1boy は 0.5 から）にもならず、男女の取り違えが崩れ 0 件で通った"""
+
+    def test_asked_girl_read_weak_and_leaning_boy_is_missing(self):
+        res = run_check("1girl, school uniform", {"1girl": 0.3, "1boy": 0.45, "school uniform": 0.9})
+        self.assertEqual(res["missing"], ["1girl"])
+        res = run_check("1girl, solo, school uniform", {"1girl": 0.3, "1boy": 0.45, "solo": 0.9, "school uniform": 0.9})
+        self.assertEqual(res["missing"], ["1girl"])
+
+    def test_asked_boy_read_weak_and_leaning_girl_is_missing(self):
+        res = run_check("1boy, school uniform", {"1boy": 0.25, "1girl": 0.48, "school uniform": 0.9})
+        self.assertEqual(res["missing"], ["1boy"])
+
+    def test_asked_gender_read_at_gender_least_is_drawn(self):
+        # 崩れに倒しすぎていないこと: 0.35 以上で読めた頼んだ男女は、今まで通り描かれている
+        res = run_check("1girl, solo, school uniform", {"1girl": 0.36, "solo": 0.9, "school uniform": 0.9})
+        self.assertEqual(res["missing"], [])
+
+
 class StrayHandsInfoTest(unittest.TestCase):
     """手首から離れた手（stray_hands）は記録だけの検品なのに、測れない（片方の手首が枠の外・背中の後ろ）と体の検品全体を
     「読めない」にし、工程は読めない絵として描き直していた（上半身の絵、片手を後ろに回した絵）"""

@@ -114,7 +114,11 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
         # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
         sub = stand_in(tags, full)
-        missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
+        # 頼んだ男女（1girl・1boy・1other）の欠けは、ほかの頼んだ物の 0.2 ではなく GENDER_LEAST で決める。
+        # 0.2 で決めると、頼んだ男女が 0.2〜0.35 で逆の男女に寄った絵（1girl 0.3・1boy 0.45）を「描かれている」とし、
+        # 人数違い（1boy は 0.5 から）にもならず、男女の取り違えが崩れ 0 件で通った
+        seen = {t: p for t, p in full.items() if t not in ("1girl", "1boy", "1other") or p >= GENDER_LEAST}
+        missing = [m for m in tg.missing(tags, seen) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
         return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
                 "judged": belong is not None, "read": got,
                 "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
