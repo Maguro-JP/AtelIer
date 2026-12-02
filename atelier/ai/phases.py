@@ -426,6 +426,7 @@ def _extra(req: dict, ok=()) -> list[str]:
 PERSON_WORDS = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "character", "portrait",
                 "child", "baby", "lady", "figure", "女の子", "男の子", "女性", "男性", "キャラクター", "人物", "少女", "少年")
 # 頼みの言葉に人物を表す言葉（英語の訳・日本語とも）
+FRAMING_WORDS = ("portrait",)   # 人物の言葉のうち、構図の言葉でもある物（動物の portrait もある）
 ANIMAL_WORDS = ("dog", "cat", "bird", "horse", "animal", "fox", "wolf", "bear", "rabbit", "deer", "lion", "tiger",
                 "elephant", "monkey", "mouse", "fish", "owl", "snake", "frog", "pig", "cow", "sheep", "goat",
                 "chicken", "duck", "penguin", "dolphin", "whale", "shark", "octopus", "spider", "butterfly", "bee",
@@ -482,7 +483,9 @@ def subject_kind(prompt, req=None) -> str:
     ロボットは人型か箱型か分からなければ人型とみなす（箱型は「箱」などの言葉で物になる）。
     タガーが読めて、人物・動物・生き物を見つけなければ物。決め手が無ければ曖昧なので人として扱う（検品を全部回す側に倒す）"""
     low = str(prompt).lower()
-    if _has_word(low, PERSON_WORDS):
+    # portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ると、犬の portrait を人として扱い、
+    # 人の手の検品（動物に人の手は無い）が読めない絵として描き直させる。描く物の言葉が無いときだけ人の印にする
+    if _has_word(low, tuple(w for w in PERSON_WORDS if w not in FRAMING_WORDS)):
         return "person"
     if _has_word(low, ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS):
         return "face"
@@ -490,6 +493,8 @@ def subject_kind(prompt, req=None) -> str:
         return "object"
     if _has_word(low, ROBOT_WORDS):
         return "face"
+    if _has_word(low, FRAMING_WORDS):
+        return "person"
     if req is not None and req.get("readable"):
         if req.get("people"):
             return "person"
