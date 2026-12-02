@@ -120,5 +120,24 @@ class MissedHandOutOfFrameTest(unittest.TestCase):
         self.assertEqual(len(out["bad"]), 1)
 
 
+class WaistUpCropTest(unittest.TestCase):
+    """腰から上だけの構図（close-up・portrait・upper body）では腰から下の服は画面に入らないのに、頼んだスカートを
+    「描かれていない」とし、描き直しで寄せた構図を崩そうとした（「親しみのある」の頼みには構図の言葉 close-up が足される）。
+    足元の言葉（靴）は前から数えていない。膝まで入る構図（cowboy shot）のスカートは今まで通り数える"""
+
+    def missing(self, prompt, got):
+        with mock.patch.object(tagger, "vocabulary", lambda: {"1girl", "pleated skirt", "loafers", "red scarf", "black pantyhose"}):
+            return tagger.missing(prompt, got)
+
+    def test_skirt_not_required_in_close_up(self):
+        got = {"1girl": 0.9, "red scarf": 0.8}
+        self.assertEqual(self.missing("1girl, red scarf, pleated skirt, black pantyhose, loafers, close-up, eye level", got), [])
+
+    def test_skirt_still_required_when_it_can_be_seen(self):
+        got = {"1girl": 0.9, "red scarf": 0.8}
+        self.assertEqual(self.missing("1girl, red scarf, pleated skirt, cowboy shot", got), ["pleated skirt"])
+        self.assertEqual(self.missing("1girl, red scarf, pleated skirt", got), ["pleated skirt"])
+
+
 if __name__ == "__main__":
     unittest.main()
