@@ -143,6 +143,30 @@ class FixRequestWindowTest(unittest.TestCase):
         self.assertAlmostEqual(calls[0][1], req["strength"])
         self.assertEqual(len([c for c in calls if req["prompt"] in c[0]]), 1)   # 1 回だけ
 
+    def test_selection_only_request_keeps_draw_words(self):
+        # 赤ペンの印が無く四角の選択だけのとき、修正依頼の名前で描くワードの欄を上書きしていた。
+        # 直し終えても欄は戻らず、次に「新規」で描くと依頼の名前で描かれた
+        from PySide6.QtCore import QRect
+        from atelier.ai import fix_requests as fixrequests
+        words = "赤いマフラーの女の子 全身"
+        self.w.entry.setText(words)
+        w, h = self.w.canvas.size_px()
+        self.w.canvas.set_selection(QRect(w // 4, h // 4, w // 2, h // 2))
+        self.assertFalse(self.w.canvas.redpen.marks)
+        calls = []
+        real = self.painter.redraw
+        self.painter.redraw = lambda prompt, *a, **k: (calls.append(prompt), real(prompt, *a, **k))[1]
+        menu = self.w.ai_panel.fixreq_menu   # AI の欄の「修正依頼」から選ぶ
+        menu.aboutToShow.emit()
+        _find(menu, "指を 5 本に").trigger()
+        self.assertEqual(self.w.entry.text(), words)   # 直している間も欄は利用者の描くワードのまま
+        wait_idle(self.qapp, self.w, 60)
+        wait_bg(self.qapp, self.w)
+        req = fixrequests.lookup("指を 5 本に")
+        self.assertTrue(calls, "直しが走っていない")
+        self.assertIn(req["prompt"], calls[0])   # 直しには依頼の言葉が渡る
+        self.assertEqual(self.w.entry.text(), words)   # 直し終えたあとも欄は利用者の描くワードのまま
+
     def test_user_request_appears_in_both_menus(self):
         from atelier.ai import fix_menu as fixmenu
         from atelier.ai import fix_requests as fixrequests

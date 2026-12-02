@@ -79,12 +79,16 @@ def apply_request(win, req: dict, n: int = 0) -> bool:
             win.notify("ほかの印にも指示を書いてください", "info",
                        f"印 {', '.join(map(str, left))} に指示がありません。指示を書くか、修正依頼を選ぶと直します")
             return False
-    else:
-        win.entry.setText(req["name"])   # 四角の選択だけのときは、選択の指示は AI の欄の文になる
     if win.thread:
         win.statusBar().showMessage("描いている途中です。終わってから選んでください", 6000)
         return False
-    win.fix_marked()   # 「描く」を直すにして押すのと同じ道を 1 回だけ通す
+    if pen.marks:
+        win.fix_marked()   # 「描く」を直すにして押すのと同じ道を 1 回だけ通す
+    else:
+        # 四角の選択だけのときは、依頼の名前をこの回だけの指示として同じ道に渡す。描くワードの欄に書くと、
+        # 直し終えても欄が依頼の名前のまま残り、次に「新規」で描くとその名前で描かれた（チャットの直しと同じく欄は書き換えない）
+        win.mode.setCurrentIndex(2)
+        win.send(req["name"])
     return True
 
 
