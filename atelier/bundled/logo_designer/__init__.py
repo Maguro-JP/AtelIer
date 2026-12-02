@@ -1,1 +1,1 @@
-"""LogoDesigner の AtelIer 拡張パッケージ。本体（AtelIer）からは読まれず、拡張の置き場から読まれる"""
+"""AtelIer に同梱する LogoDesigner の拡張パッケージ。本体は atelier/extensions.py の BUNDLED に書いた名前で extension を読む"""
