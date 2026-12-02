@@ -557,14 +557,15 @@ def strip_own_lines(color, line):
     filled_l = _filled_silhouette(line)
     near2 = _dilate(near, 2)
     thin = []
-    for k in range(n):
-        if maxd[k] > 3:
+    # 塊の枠の中だけで比べる（塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）
+    for k, sl in enumerate(ndimage.find_objects(lab)):
+        if sl is None or maxd[k] > 3:
             continue   # 一番太い所でも線らしい細さの塊だけ
-        comp = lab == k + 1
+        comp = lab[sl] == k + 1
         # 消すのは、描き直された線らしい物だけ: 清書の線に接しているか、主役の輪郭の
         # 内側にある物。背景に離れてある暗い点はゴミで、清書よりあとでは消さない
         # （ゴミ取りは清書だけ、という利用者の規則）。数えるだけにする
-        if (comp & near2).any() or (comp & filled_l).sum() > comp.sum() / 2:
+        if (comp & near2[sl]).any() or (comp & filled_l[sl]).sum() > comp.sum() / 2:
             thin.append(k + 1)
     if not thin:
         return color
@@ -1207,24 +1208,20 @@ def edge_leftovers(before, after, mask):
     ring = ndimage.binary_dilation(m, iterations=3) & ~m
     out = np.zeros(lab_a.shape, bool)
     n = 0
+    # 囲みに掛かっていた直す前の塊の番号を先に 1 回だけ集める。塊ごとに絵全体の配列を作ると、粒の多い絵で塊の数 x 画素の数になる
+    in_mask_b = set(np.unique(lab_b[m]).tolist())
     for k, sl in enumerate(ndimage.find_objects(lab_a), 1):
         if sl is None or sizes_a[k - 1] > DUST_MAX_PIXELS:
             continue
-        comp_full = lab_a == k
-        if comp_full[m].any():
-            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
-        if not comp_full[ring].any():
-            continue   # 縁の近くにある物だけを見る
         comp = lab_a[sl] == k
+        if comp[m[sl]].any():
+            continue   # 囲みの中の新しい絵につながっている（線の続き）ので残す
+        if not comp[ring[sl]].any():
+            continue   # 縁の近くにある物だけを見る
         prev = lab_b[sl][comp]
-        hit = False
-        for pk in np.unique(prev):
-            if pk and (lab_b == pk)[m].any():
-                hit = True
-                break
-        if not hit:
+        if not any(pk and pk in in_mask_b for pk in np.unique(prev).tolist()):
             continue   # 直す前から囲みと無関係だった物は、直しの残りではない
-        out |= comp_full
+        out[sl] |= comp
         n += 1
     if not n:
         return None
@@ -1254,7 +1251,7 @@ def line_pixels(image):
         if area < 16:
             continue
         bbox_area = comp.size
-        if area / bbox_area > 0.7 and float(edt[lab == idx].max()) >= 3:
+        if area / bbox_area > 0.7 and float(edt[sl][comp].max()) >= 3:
             keep[idx] = False   # 枠を埋める太い塊は線ではない
     keep[0] = False
     return keep[lab]
@@ -1446,7 +1443,7 @@ def bleed(image) -> dict:
         if k == big or sl is None:
             continue
         # その塊の中に、彩度の高い画素があるか
-        part_sat = sat[lab == k]
+        part_sat = sat[sl][lab[sl] == k]   # 塊の枠の中だけを見る（絵全体の配列を塊ごとに作らない）
         if part_sat.size == 0 or (part_sat > BLEED_SAT).mean() < 0.5:
             continue
         if sizes[k - 1] > 200:   # 大きな色の塊は別の物（花など）で、にじみではない
