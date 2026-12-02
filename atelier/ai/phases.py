@@ -2447,13 +2447,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             here = st.get("image")
             if memo.get("atari_back_seen") is not here or here is None:
                 memo["atari_back_seen"] = here
-                # 渡すのはこのアタリの崩れ全部の数（サムネイルの見張りと同じ）。最初に描き直しを決めた項目の数だけを渡すと、
-                # 描き直しごとに別の項目の数を比べ、崩れが 3→2→1 と減っていても「減らなくなった」と数えて諦めていた
-                got = memo["measured"].get(2)
-                whole = got[2].get("flaws") if got is not None and got[0] is here else None
-                memo["atari_back_go"] = watch.step(len(whole) if whole else len(list(flaws)))
+                # 渡すのは、戻ると決めた 1 項目の数ではなく、このアタリの形・数の崩れ全部の数（サムネイルの見張りと同じ）。
+                # 項目の数を渡すと、描き直しごとに別の項目の数を比べ、崩れが 3→2→1 と減っていても「減らなくなった」と数えて諦め、
+                # 合計が減らなくても戻る項目が替わっただけ（頼んだ物 2 件 → 人数 1 件）で進んだと数えて行き来を続けた
+                m2 = memo["measured"].get(2)
+                if m2 is not None and m2[0] is here:
+                    by_item = m2[2].get("by_item") or {}
+                    shape = [f for k_, fl in by_item.items() if k_ in items.SHAPE_ITEMS for f in fl] if by_item \
+                        else list(m2[2].get("flaws") or [])
+                else:
+                    shape = list(flaws)
+                memo["atari_back_go"] = watch.step(len(shape) if shape else len(list(flaws)))
             if not memo["atari_back_go"]:
-                say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
+                # 回数は実際にアタリから戻った回数で言う。見張りの回数（rounds）は、止まったあとに別の項目で見張りを読んだ回も数える
+                say(f"「アタリ」の「{item}」は、サムネイルと土台から {memo.get('back_from_atari', 0)} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
                 return False
         memo["redo"] = memo.get("redo", 0) + 1

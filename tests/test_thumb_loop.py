@@ -62,5 +62,30 @@ class HopelessRequestCheckTest(unittest.TestCase):
         self.assertTrue(any("土台の手・足・顔を検品できませんでした（検品の部品がありません" in s for s in said), said)
 
 
+class AtariBackWatchTest(unittest.TestCase):
+    def test_atari_back_watch_weighs_all_shape_flaws_of_the_atari(self):
+        """アタリからサムネイルへ戻る見張りには、そのアタリの形・数の崩れ全部の数を渡す。前は戻ると決めた 1 項目の崩れの数を
+        渡していたので、崩れの合計が 2 件のまま変わらなくても、戻る項目が「頼んだ物（2 件）」から「人数（1 件）」に替わっただけで
+        進んだと数え、ATARI_BACK_PATIENCE 回より多く行き来した。
+        土台 3 枚目まで: 描かれていない物が 2 つ。4 枚目から: 描かれていない物が 1 つと人数の違い。どちらも形・数の崩れは 2 件"""
+        painter = fb.SeedPainter()
+        C = fb.checks_with(painter, set())
+
+        def request(image, prompt):
+            k = len(fb.scratch_paints(painter)) - 1
+            if k < 3:
+                return {"readable": True, "missing": ["hat", "bag"], "extra": [], "people": [], "body": []}
+            return {"readable": True, "missing": ["hat"], "extra": [], "people": ["2"], "body": []}
+        C.request = staticmethod(request)
+        got, said = fb.BrokenBaseTest().draw(painter, C)
+        backs = [s for s in said if "アタリからサムネイルへ戻るのは" in s]
+        self.assertEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
+        gave_up = [s for s in said if "サムネイルと土台から" in s and "描き直しても崩れが減らなくなった" in s]
+        self.assertTrue(gave_up, said)
+        for s in gave_up:   # 言った回数は、実際にアタリから戻った回数と同じ
+            self.assertIn(f"サムネイルと土台から {len(backs)} 回描き直しても", s)
+        self.assertFalse(got["complete"])
+
+
 if __name__ == "__main__":
     unittest.main()
