@@ -207,6 +207,13 @@ def bone_ratio(kp: dict, chain, most: float = 2.2) -> float | None:
 BONE_MOST = 2.2
 
 
+def bone_off(r) -> bool:
+    """骨の比が外れているか。長い方（3 本目の腕をまたいだ骨）も、短い方（前腕が上腕の
+    1/4 しかない。検証 #44 の left_elbow 0.25）も外れている。体の検品は前は長い方しか
+    見ておらず、0.25 が通っていた（工程の骨組み検品だけが両方を見ていた）"""
+    return r is not None and (r > BONE_MOST or r < 1 / BONE_MOST)
+
+
 ARM_CHAINS = (("left_shoulder", "left_elbow", "left_wrist"), ("right_shoulder", "right_elbow", "right_wrist"))
 LEG_CHAINS = (("left_hip", "left_knee", "left_ankle"), ("right_hip", "right_knee", "right_ankle"))
 
@@ -357,7 +364,7 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
                 for chain in chains:
                     r = bone_ratio(kp, chain)
                     res.setdefault("bone_ratio", {})[chain[0]] = r
-                    if r is not None and r > BONE_MOST:
+                    if bone_off(r):
                         res["bad"].append(f"{word}が多いか、つながりがあり得ない（{chain[0].split('_')[0]} の骨の比 {r}）")
         except Exception as e:
             res["why"].append(f"骨から離れた腕・脚: {type(e).__name__}: {e}")

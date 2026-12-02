@@ -214,6 +214,10 @@ def check_feet(im, fetch: bool = True, asked: str = "", tags: dict | None = None
         return [], [], f"足の検品の部品がありません（{e}）"
     bad = []
     covered = any(c in asked.lower() for c in COVERED_FEET) or shod(tags)
+    if not found and not covered and any(w in asked.lower() for w in ("full body", "fullbody", "全身")):
+        # 全身を頼んだのに足が 1 つも見つからない。指の点を置けないほど崩れた足は、数える対象そのものが
+        # 無くなり、検品が黙って通していた（読めない足を通さない、と同じ理由で崩れにする）
+        bad.append("足が見つからない（指が読めないほど崩れているか、描かれていない）")
     side = int(sum(f["box"][2] - f["box"][0] for f in found) / len(found)) if found else 64
     try:
         ref = feet.sharp_reference(im, side) or 1.0
