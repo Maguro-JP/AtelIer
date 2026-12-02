@@ -582,6 +582,23 @@ class AiResultsMixin:
     def finish(self):
         if self._stale():
             return
+        try:
+            self._finish()
+        except Exception as e:   # noqa: BLE001  終わりの片付けで落ちても、窓を「描いている途中」のまま残さない
+            self._end_after_crash("描き終わりの片付け", e)
+
+    def _end_after_crash(self, where: str, e: BaseException):
+        """描き終わり・裏の処理の受け取りが落ちたときの片付け。落ちた所から先の _end が走らないと、
+        進みの欄は工程の途中のまま、描くボタンは押せず、裏の糸も残って、閉じるとアプリごと落ちた"""
+        from atelier.app import debug_log as debuglog
+        self.job_trace = debuglog.exception(where, e)
+        self.canvas.show_overlay(None)
+        why = f"{where}でうまくいきませんでした（{e}）。描けた絵は履歴から押すと出せます"
+        self.say(why)
+        self.notify(why, "error", "")
+        self._end(why)
+
+    def _finish(self):
         self._show_model()   # おまかせで選んだ模型を出す
         self.show_final()
         # 案を並べて選ぶ回は、選ぶ窓がもう出ている。空の枠を外し、選ぶのを待つ（窓は操作を止めないので、ここでは待たない）
@@ -845,4 +862,7 @@ class AiResultsMixin:
             return
         then, self._task_then = getattr(self, "_task_then", None), None
         if then is not None:
-            then(result)
+            try:
+                then(result)
+            except Exception as e:   # noqa: BLE001  受け取りで落ちても、裏の糸とボタンを片付ける（finish と同じ）
+                self._end_after_crash("結果の受け取り", e)
