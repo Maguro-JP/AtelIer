@@ -30,7 +30,7 @@ CASES = (
     ("atelier.bundled.stamp_maker.extension", "stamp-maker", "スタンプデザイン", "StampDialog", "svg"),
     ("atelier.bundled.designer3d.extension", "3d-designer", "3Dデザイン", "MeshDialog", "obj"),
     ("atelier.bundled.fashion_designer.extension", "fashion-designer", "ファッションデザイン", "MeshDialog", "obj"),
-    ("atelier.bundled.virtual_designer.extension", "virtual-designer", "バーチャルデザイン", "VirtualDesignerDialog", "avatar"),
+    ("atelier.bundled.virtual_designer.extension", "virtual-designer", "バーチャルデザイン", "VirtualDesignerDialog", "tabs"),
 )
 
 
@@ -40,8 +40,12 @@ def generate(mod, dialog, kind):
         return dialog.current_svg()
     if kind == "obj":
         return dialog.current_obj()
-    if kind == "avatar":
-        return dialog.avatar_tab.current_svg()
+    if kind == "tabs":
+        # アバター・空間・道具の 3 つのタブで作る窓は、タブごとに 1 つずつ作る（アバターだけでは残りの 2 つを確かめなかった）
+        outs = [dialog.tabs.widget(i).current_svg() for i in range(dialog.tabs.count())]
+        if len(outs) != 3 or not all(o.lstrip().startswith("<svg") and len(o) > 100 for o in outs):
+            raise AssertionError([o[:60] for o in outs])
+        return "\n".join(outs)
     raise AssertionError(kind)
 
 
@@ -146,7 +150,7 @@ class BundledWindowTest(unittest.TestCase):
                 out = generate(mod, dialog, kind)
                 self.assertIsInstance(out, str)
                 self.assertGreater(len(out), 100)
-                if kind in ("svg", "avatar"):
+                if kind in ("svg", "tabs"):
                     self.assertTrue(out.lstrip().startswith("<svg"), out[:60])
                 dialog.close()
                 self.qapp.processEvents()
@@ -159,9 +163,13 @@ class BundledWindowTest(unittest.TestCase):
             with self.subTest(module=module):
                 mod = importlib.import_module(module)
                 dialog = getattr(mod, dialog_name)(None)
-                core_file = Path(dialog.core.__file__).resolve() if hasattr(dialog, "core") else None
-                if core_file is not None:
-                    self.assertIn("atelier/bundled", core_file.as_posix())
+                # 核を持たない窓で何も確かめずに通らないよう、窓かタブ（バーチャルデザイン）の核を必ず 1 つ以上見る
+                tabs = getattr(dialog, "tabs", None)
+                cores = [dialog.core] if hasattr(dialog, "core") else \
+                    [tabs.widget(i).core for i in range(tabs.count())] if tabs is not None else []
+                self.assertTrue(cores, f"{module}: 核が見つからない")
+                for core in cores:
+                    self.assertIn("atelier/bundled", Path(core.__file__).resolve().as_posix())
                 dialog.close()
 
 

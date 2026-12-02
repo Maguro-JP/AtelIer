@@ -250,3 +250,55 @@ def install(app, lang: str | None = None):
         app.installEventFilter(app._i18n_watcher)
     app._i18n_watcher.lang = lang
     return app._i18n_watcher
+
+
+# 同梱の拡張のバーチャルデザイン（atelier/bundled/virtual_designer/extension.py）。表に無いと、英語の画面でも
+# 本体のメニューの横にこのメニューと窓だけが日本語のまま残った。選ぶ欄の中身は、ほかの欄と同じく換えない
+EN.update({
+    "バーチャルデザイン": "Virtual Design", "アバター・空間・道具を作る…": "Create Avatars, Spaces and Items…",
+    "アバター・空間・道具を作る": "Create Avatars, Spaces and Items",
+    "アバター・空間・道具を作れません": "Cannot Create Avatars, Spaces and Items",
+    "アバターを作れません": "Cannot Create the Avatar", "空間を作れません": "Cannot Create the Space",
+    "道具を作れません": "Cannot Create the Item",
+    "アバターの見た目、部屋、道具をパーツと色で作り、SVG / PNG で保存します":
+        "Create an avatar's look, rooms and items from parts and colors, and save them as SVG / PNG",
+    "バーチャルデザイナー": "Virtual Designer", "アバター、空間、道具の SVG・PNG": "Avatars, spaces and items as SVG and PNG",
+    "アバターの見た目、部屋、道具をパーツと色で作り、SVG・PNG で保存します":
+        "Create an avatar's look, rooms and items from parts and colors, and save them as SVG and PNG",
+    "アバター": "Avatar", "空間": "Space",
+    "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…", "この窓を閉じます": "Close this window",
+    "今のタブの物を SVG のファイルに保存します。拡大しても線が崩れません":
+        "Save the current tab as an SVG file. Lines stay sharp when enlarged",
+    "今のタブの物を PNG に保存します。大きさは、タブの「大きさ」か「幅」の画素です":
+        "Save the current tab as a PNG. Its size in pixels is the tab's Size or Width",
+    "顔の形": "Face Shape", "肌の色": "Skin Color", "髪型": "Hairstyle", "髪の色": "Hair Color", "目の形": "Eye Shape",
+    "瞳の色": "Eye Color", "眉": "Eyebrows", "鼻": "Nose", "口": "Mouth", "髭": "Facial Hair", "眼鏡": "Glasses",
+    "耳飾り": "Earrings", "帽子": "Hat", "髪飾り": "Hair Accessory", "服": "Outfit", "服の色": "Outfit Color",
+    "服の差し色": "Outfit Accent Color", "背景の種類": "Background Type", "背景色": "Background Color",
+    "背景色2": "Background Color 2", "背景の柄": "Background Pattern", "大きさ": "Size",
+    "メイン色": "Main Color", "差し色": "Accent Color", "模様": "Decoration",
+    "部屋の名前": "Room Name", "壁の色": "Wall Color", "壁の柄": "Wall Pattern", "床の色": "Floor Color",
+    "床の柄": "Floor Pattern", "窓": "Window", "ドア": "Door", "照明": "Lighting", "幅": "Width",
+    "配置した物": "Placed Items", "置く物": "Item to Place", "x（横 %）": "x (horizontal %)", "y（奥行き %）": "y (depth %)",
+    "左右反転": "Flip Horizontally", "追加": "Add", "削除": "Delete",
+    "色を #RRGGBB の形で書きます（例: #4a6fd4）": "A color written as #RRGGBB (e.g. #4a6fd4)",
+    "保存する絵の一辺の画素の数です（128〜2048）": "The width and height of the saved image in pixels (128 to 2048)",
+    "保存する絵の横の画素の数です（128〜2048）。縦は横の 3/4 です":
+        "The width of the saved image in pixels (128 to 2048). The height is 3/4 of the width",
+    "絵の下に書く名前です（30 文字まで。空なら書きません）":
+        "A name written under the picture (up to 30 characters; nothing is written when empty)",
+    "絵の上に書く名前です（30 文字まで。空なら書きません）":
+        "A name written at the top of the picture (up to 30 characters; nothing is written when empty)",
+    "グラデーションと柄は、背景色と背景色2 の 2 色で描きます":
+        "Gradient and Pattern are drawn with the two colors Background Color and Background Color 2",
+    "背景の種類が「柄」のときの柄です": "The pattern used when the background type is Pattern",
+    "選んだ配置の物です。「追加」はここで選んだ物を足します":
+        "The item of the selected placement. Add places the item chosen here",
+    "左端を 0、右端を 100 とした横の位置です": "Horizontal position, from 0 at the left edge to 100 at the right edge",
+    "床の上の位置です。奥（壁の際）を 0、手前を 100 とし、手前の物ほど前に描きます":
+        "Position on the floor, from 0 at the wall to 100 at the front. Items nearer the front are drawn in front",
+    "物の大きさの倍率です（0.3〜3.0）": "How much to scale the item (0.3 to 3.0)",
+    "物の向きを左右で入れ替えます": "Mirror the item left to right",
+    "上の欄の物を、配置に 1 つ足します": "Add one placement with the item set above",
+    "選んだ配置を消します": "Delete the selected placement",
+})

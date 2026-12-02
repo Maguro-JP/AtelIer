@@ -11,16 +11,17 @@ from __future__ import annotations
 
 import random
 
-try:
-    from vd_common import (EYE_COLORS, HAIR_COLORS, SKIN_TONES, VDError,
-                           background_elements, escape, num, require_choice,
-                           require_int, require_text, shade, validate_background,
-                           validate_hex)
-except ImportError:   # パッケージとして読まれたとき（AtelIer 同梱）
+if __package__:   # AtelIer に同梱したパッケージの中では、同じパッケージの物を読む。素の名前で先に探すと、
+    # sys.path の上の拡張の置き場にある VirtualDesigner の同じ名前の物（vd_common など）に当たるため
     from .vd_common import (EYE_COLORS, HAIR_COLORS, SKIN_TONES, VDError,
                             background_elements, escape, num, require_choice,
                             require_int, require_text, shade, validate_background,
                             validate_hex)
+else:   # VirtualDesigner のリポジトリで、単体のモジュールとして読むとき
+    from vd_common import (EYE_COLORS, HAIR_COLORS, SKIN_TONES, VDError,
+                           background_elements, escape, num, require_choice,
+                           require_int, require_text, shade, validate_background,
+                           validate_hex)
 
 __all__ = ["FORMAT", "FACE_SHAPES", "HAIR_STYLES", "EYE_SHAPES", "BROW_STYLES",
            "NOSE_STYLES", "MOUTH_STYLES", "FACIAL_HAIRS", "GLASSES", "EARRINGS",
@@ -206,8 +207,8 @@ def _mouth(s) -> str:
         return (f'<path d="M 236 267 Q 256 291 276 267 Q 256 278 236 267 Z" fill="#ffffff" '
                 f'stroke="{_LIP}" stroke-width="2.6"/>')
     if style == "open":
-        return (f'<ellipse cx="256" cy="276" rx="9" ry="12" fill="#7c2d2d"/>'
-                f'<ellipse cx="256" cy="282" rx="6" ry="4.6" fill="#d96a6a"/>')
+        return ('<ellipse cx="256" cy="276" rx="9" ry="12" fill="#7c2d2d"/>'
+                '<ellipse cx="256" cy="282" rx="6" ry="4.6" fill="#d96a6a"/>')
     if style == "flat":
         return f'<path d="M 242 274 L 270 274" stroke="{_LIP}" stroke-width="3.4" stroke-linecap="round"/>'
     if style == "small":
@@ -360,11 +361,11 @@ def _hair_accessory(s) -> str:
                 f'<path d="M 322 126 L 352 108 L 348 140 Z" fill="{accent}"/>'
                 f'<circle cx="322" cy="126" r="8" fill="{shade(accent, 0.8)}"/></g>')
     if style == "hairpin":
-        return (f'<g stroke="#d9a441" stroke-width="3.4" stroke-linecap="round">'
-                f'<path d="M 296 138 L 322 158"/><path d="M 288 148 L 314 168"/></g>')
-    return (f'<g><circle cx="326" cy="128" r="6.4" fill="#ffffff"/><circle cx="338" cy="138" r="6.4" fill="#ffffff"/>'
-            f'<circle cx="330" cy="150" r="6.4" fill="#ffffff"/><circle cx="316" cy="146" r="6.4" fill="#ffffff"/>'
-            f'<circle cx="314" cy="132" r="6.4" fill="#ffffff"/><circle cx="326" cy="140" r="5" fill="#f5c542"/></g>')
+        return ('<g stroke="#d9a441" stroke-width="3.4" stroke-linecap="round">'
+                '<path d="M 296 138 L 322 158"/><path d="M 288 148 L 314 168"/></g>')
+    return ('<g><circle cx="326" cy="128" r="6.4" fill="#ffffff"/><circle cx="338" cy="138" r="6.4" fill="#ffffff"/>'
+            '<circle cx="330" cy="150" r="6.4" fill="#ffffff"/><circle cx="316" cy="146" r="6.4" fill="#ffffff"/>'
+            '<circle cx="314" cy="132" r="6.4" fill="#ffffff"/><circle cx="326" cy="140" r="5" fill="#f5c542"/></g>')
 
 
 def _hat(s) -> str:

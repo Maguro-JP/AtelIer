@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import random
 
-try:
-    from vd_common import (VDError, escape, num, require_choice, require_int,
-                           require_text, shade, validate_hex)
-    from item_core import CATALOG, ITEMS, item_group
-except ImportError:   # パッケージとして読まれたとき（AtelIer 同梱）
+if __package__:   # AtelIer に同梱したパッケージの中では、同じパッケージの物を読む。素の名前で先に探すと、
+    # sys.path の上の拡張の置き場にある VirtualDesigner の同じ名前の物（vd_common など）に当たるため
     from .vd_common import (VDError, escape, num, require_choice, require_int,
                             require_text, shade, validate_hex)
     from .item_core import CATALOG, ITEMS, item_group
+else:   # VirtualDesigner のリポジトリで、単体のモジュールとして読むとき
+    from vd_common import (VDError, escape, num, require_choice, require_int,
+                           require_text, shade, validate_hex)
+    from item_core import CATALOG, ITEMS, item_group
 
 __all__ = ["FORMAT", "WALL_PATTERNS", "FLOOR_PATTERNS", "WINDOWS", "DOORS",
            "LIGHTINGS", "validate_spec", "build_svg", "random_spec", "PRESETS"]

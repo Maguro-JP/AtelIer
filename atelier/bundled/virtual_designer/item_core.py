@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import random
 
-try:
-    from vd_common import (VDError, background_elements, escape, num, require_choice,
-                           require_int, require_text, shade, validate_background,
-                           validate_hex)
-except ImportError:   # パッケージとして読まれたとき（AtelIer 同梱）
+if __package__:   # AtelIer に同梱したパッケージの中では、同じパッケージの物を読む。素の名前で先に探すと、
+    # sys.path の上の拡張の置き場にある VirtualDesigner の同じ名前の物（vd_common など）に当たるため
     from .vd_common import (VDError, background_elements, escape, num, require_choice,
                             require_int, require_text, shade, validate_background,
                             validate_hex)
+else:   # VirtualDesigner のリポジトリで、単体のモジュールとして読むとき
+    from vd_common import (VDError, background_elements, escape, num, require_choice,
+                           require_int, require_text, shade, validate_background,
+                           validate_hex)
 
 __all__ = ["FORMAT", "ITEMS", "ITEM_LABELS", "CATEGORIES", "DECORATIONS",
            "CATALOG", "validate_spec", "build_svg", "draw_item",
@@ -142,7 +143,7 @@ def _bed(m, a):
     return [
         f'<rect x="-48" y="-78" width="10" height="62" rx="3" fill="{shade(m, 0.8)}"/>',
         f'<rect x="-48" y="-42" width="96" height="26" rx="4" fill="{m}"/>',
-        f'<rect x="-44" y="-58" width="30" height="18" rx="5" fill="#ffffff"/>',
+        '<rect x="-44" y="-58" width="30" height="18" rx="5" fill="#ffffff"/>',
         f'<path d="M -12 -44 L 48 -44 L 48 -18 L -12 -18 Z" fill="{a}"/>',
         f'<rect x="-48" y="-16" width="96" height="5" fill="{shade(m, 0.75)}"/>',
     ]
@@ -200,16 +201,16 @@ def _lamp(m, a):
         f'<path d="M -20 -100 L 20 -100 L 30 -68 L -30 -68 Z" fill="{a}"/>',
         f'<rect x="-3" y="-68" width="6" height="52" fill="{shade(m, 0.8)}"/>',
         f'<ellipse cx="0" cy="-14" rx="20" ry="5" fill="{m}"/>',
-        f'<circle cx="0" cy="-84" r="6" fill="#ffe9a8"/>',
+        '<circle cx="0" cy="-84" r="6" fill="#ffe9a8"/>',
     ]
 
 
 def _clock(m, a):
     return [
         f'<rect x="-24" y="-98" width="48" height="62" rx="6" fill="{m}"/>',
-        f'<circle cx="0" cy="-67" r="22" fill="#ffffff"/>',
+        '<circle cx="0" cy="-67" r="22" fill="#ffffff"/>',
         f'<circle cx="0" cy="-67" r="22" fill="none" stroke="{a}" stroke-width="3"/>',
-        f'<path d="M 0 -67 L 0 -80 M 0 -67 L 10 -62" stroke="#333333" stroke-width="3" stroke-linecap="round"/>',
+        '<path d="M 0 -67 L 0 -80 M 0 -67 L 10 -62" stroke="#333333" stroke-width="3" stroke-linecap="round"/>',
         f'<rect x="-14" y="-32" width="8" height="26" fill="{shade(m, 0.8)}"/>',
         f'<rect x="6" y="-32" width="8" height="26" fill="{shade(m, 0.8)}"/>',
         f'<path d="M -14 -6 L -20 0 M 14 -6 L 20 0" stroke="{shade(m, 0.8)}" stroke-width="4" stroke-linecap="round"/>',
@@ -222,7 +223,7 @@ def _book(m, a):
         f'<rect x="-34" y="-26" width="6" height="14" fill="{shade(a, 0.75)}"/>',
         f'<rect x="-28" y="-44" width="62" height="15" rx="2" fill="{m}"/>',
         f'<rect x="-28" y="-44" width="6" height="15" fill="{shade(m, 0.75)}"/>',
-        f'<rect x="-20" y="-38" width="26" height="3" fill="#ffffff" opacity="0.75"/>',
+        '<rect x="-20" y="-38" width="26" height="3" fill="#ffffff" opacity="0.75"/>',
         f'<rect x="-26" y="-62" width="44" height="15" rx="2" fill="{shade(m, 1.25)}"/>',
         f'<rect x="-26" y="-62" width="6" height="15" fill="{shade(m, 0.95)}"/>',
     ]
@@ -273,7 +274,7 @@ def _staff(m, a):
         f'<rect x="-3" y="-72" width="6" height="66" rx="3" fill="{m}"/>',
         f'<circle cx="0" cy="-84" r="13" fill="{a}"/>',
         f'<circle cx="0" cy="-84" r="18" fill="none" stroke="{shade(a, 0.8)}" stroke-width="2.6"/>',
-        f'<circle cx="-4" cy="-88" r="4" fill="#ffffff" opacity="0.65"/>',
+        '<circle cx="-4" cy="-88" r="4" fill="#ffffff" opacity="0.65"/>',
         f'<path d="M -10 -66 L 0 -74 L 10 -66" stroke="{shade(a, 0.8)}" stroke-width="2.6" fill="none"/>',
     ]
 
@@ -289,11 +290,11 @@ def _key(m, a):
 
 def _tv(m, a):
     return [
-        f'<rect x="-46" y="-88" width="92" height="58" rx="5" fill="#22242c"/>',
+        '<rect x="-46" y="-88" width="92" height="58" rx="5" fill="#22242c"/>',
         f'<rect x="-41" y="-83" width="82" height="48" rx="3" fill="{a}"/>',
-        f'<path d="M -41 -83 L -8 -83 L -28 -35 L -41 -35 Z" fill="#ffffff" opacity="0.16"/>',
-        f'<rect x="-3" y="-30" width="6" height="12" fill="#22242c"/>',
-        f'<rect x="-18" y="-17" width="36" height="4" rx="2" fill="#22242c"/>',
+        '<path d="M -41 -83 L -8 -83 L -28 -35 L -41 -35 Z" fill="#ffffff" opacity="0.16"/>',
+        '<rect x="-3" y="-30" width="6" height="12" fill="#22242c"/>',
+        '<rect x="-18" y="-17" width="36" height="4" rx="2" fill="#22242c"/>',
         f'<circle cx="40" cy="-33" r="2" fill="{m}"/>',
     ]
 
