@@ -41,10 +41,11 @@ class LineStageHandCheckTest(unittest.TestCase):
             phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
         self.assertTrue(calls)
         self.assertTrue(all(t == {"loafers": 0.9} for _im, t in calls), [t for _im, t in calls])
-        # 土台の計測と、アタリの確かめの両方で、土台の色の絵が渡っている（線の絵を手の模型に渡していない）
+        # 土台の色の絵が手の模型に渡っている（線の絵を渡していない）。アタリの確かめは、崩れの無い土台の計測を
+        # 使い回すので（同じ絵を 2 度読まない。84648b7）、土台の色の絵を読むのは 1 回以上でよい
         base = base_seen[0]
         same = [im for im, _t in calls if np.array_equal(np.asarray(im.convert("RGB")), np.asarray(base.convert("RGB")))]
-        self.assertGreaterEqual(len(same), 2, len(calls))
+        self.assertGreaterEqual(len(same), 1, len(calls))
 
 
 class HandColorTest(unittest.TestCase):
