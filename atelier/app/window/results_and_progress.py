@@ -119,7 +119,8 @@ class ResultsAndProgressMixin:
             self._phase_player.show(before, qimage_to_pil(canvas.flatten()), keep=False)
         except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
-        self.progress_popup.set_thumb(q)
+        # 進みのポップアップに工程の絵をそのまま小さく出さない。キャンバスでは筆で描いている途中なのに、
+        # 隅の小さい絵で出来上がった工程の絵が先に見え、描き上がっていない絵が見えたことになった
         self.recorder.add(img)
 
     def put_result(self, path: str, name: str, replace: bool = False) -> bool:

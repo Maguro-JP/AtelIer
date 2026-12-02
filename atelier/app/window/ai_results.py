@@ -102,6 +102,11 @@ class AiResultsMixin:
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
+        from atelier.ai.phases import NO_PREVIEW
+        if name in NO_PREVIEW:
+            # 目的・サムネイル・アタリの絵は描いている途中に見せない決まり（土台と土台から出た絵は画面に出さない）。
+            # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
+            image = None
         if image is not None:
             self.canvas.show_overlay(qimage_from_pil(image))
         left = row["after"] if row.get("fixed") else row.get("found", [])
