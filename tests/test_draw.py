@@ -31,6 +31,25 @@ def _have_models() -> bool:
 needs_models = unittest.skipUnless(_have_models(), "torch と diffusers が要る（tests/needs_models.txt と同じ扱い）")
 
 
+
+def assume_parts(test: unittest.TestCase):
+    """偽の描き手で描く道を通す試験のために、描く部品（diffusers, torch）がそろっていることにする。
+    Window の check_ai は、描き手が偽物でも部品が無いと「描く部品が読めません」で描く前に止まる（製品として正しい止まり方）。
+    そのままでは torch の無い機械（Actions の regression を含む）で試験が描き始めず、tests/needs_models.txt で飛ばすしかなかった。
+    部品の有無だけを空の部品で埋め、描き手の ready() などほかの確かめは本物の check をそのまま通す（tests/test_backui.py と同じ）"""
+    from unittest import mock
+    from atelier.app.window import ai_drawing
+    real = ai_drawing.check
+
+    def with_parts(painter=None, words=None):
+        import types
+        stubs = {n: types.ModuleType(n) for n in ("diffusers", "torch") if n not in sys.modules}
+        with mock.patch.dict(sys.modules, stubs):
+            return real(painter, words)
+    patcher = mock.patch.object(ai_drawing, "check", with_parts)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
 def sweep_windows():
     """前の試験が開いたまま残したウィンドウを片付ける。テーマはアプリ全体の見た目（setStyleSheet）を替えるので、
     残ったウィンドウが 100 枚近くあると 1 回の切り替えに何分もかかり、一式が時間切れで止まった"""
