@@ -194,6 +194,37 @@ class OffSubjectBoxTest(unittest.TestCase):
         self.assertFalse(got["complete"])
 
 
+class DraftFragmentTest(unittest.TestCase):
+    def test_draft_fragment_is_erased_from_the_line_only(self):
+        """下描き（直し終えたラフへの 1 回の描き重ね）が出した小さい欠片は、アタリの線だけから、その欠片の所だけを消す。
+        土台（色の絵）は変えず、模型で描き直さない。前は欠片の手（erase_fragments）が無く、直す手が無いまま残っていた"""
+        from PIL import Image, ImageDraw
+
+        class P(tp.Painter):
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                self.log.append(("refine", seed, strength))
+                out = image.convert("RGB").copy()
+                if strength in (phases.REFINE,) + phases.DRAFT_STRENGTHS and "rough" in prompt:
+                    ImageDraw.Draw(out).rectangle([70, 200, 83, 201], fill=(0, 0, 0))   # 体の近くの小さい欠片（下描きだけに出る）
+                return out
+        painter = P()
+        said = []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, PROMPT, 5, (256, 384), Path(d) / "k", checks=tp.hand_only_checks(bad_times=0), say=said.append)
+            fixed = [m for m in mends(got, "下描きの欠片") if m.get("changed") and m.get("image")]
+            self.assertTrue(fixed, mends(got))
+            last = Image.open(fixed[-1]["image"]).convert("L")   # 欠片を消したあとのアタリの線
+            last.load()
+        edits = [e for e in got["edits"] if e["item"] == "下描きの欠片"]
+        self.assertEqual([e["tool"] for e in edits], ["erase_fragments"], got["edits"])
+        x0, y0, x1, y1 = edits[0]["box"]
+        self.assertLessEqual((x1 - x0) * (y1 - y0), 16 * 4)   # 欠片の所だけ（広く消さない）
+        self.assertFalse([x for x in painter.log if x[0] == "redraw"], painter.log)   # 模型で描き直さない
+        self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1)
+        self.assertGreater(min(last.getpixel((x, 200)) for x in range(70, 84)), 128)   # アタリの線から欠片が消えている
+        self.assertTrue(got["complete"], got["left"])
+
+
 class NoInpaintModelTest(unittest.TestCase):
     def test_model_without_inpaint_does_not_paste_a_whole_refine(self):
         """囲みの中だけを描けない模型（描き重ねはできる）では、模型の囲みの直しも、絵全体を描き重ねて囲みを貼る直しもしない。

@@ -2494,6 +2494,43 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         edit = {"phase": "アタリ", "item": item, "tool": tool, "hand": how.get("hand")}
         flaws = list(s.get("flaws", []))
         new, changed, move, sent, amount = None, None, None, "", None
+        if tool in ("erase_fragments", "draft_back"):
+            # 下描き（アタリの線）だけの直し。土台（色の絵）は変えない（下描きの欠片とずれは、線の描き重ねが出した物で、土台には無い）
+            line = st.get("atari_line") if st.get("atari_line") is not None else st["image"]
+            rough = st.get("rough")
+            if line is None or rough is None or line.size != rough.size:
+                return "none", "下描きがありません"
+            if tool == "erase_fragments":
+                m = pt.detached_erasure_mask(line)
+                if m is None:
+                    return "none", "消せる欠片がありません"
+                a = np.asarray(m.convert("L")) > 0
+                r = pt.detached_erasure_mask(rough)
+                if r is not None:
+                    a &= ~_grow_bool(np.asarray(r.convert("L")) > 0, 3)   # ラフに初めからあった印は消さない（土台から抜いた線）
+                if not a.any():
+                    return "none", "下描きが出した欠片はありません（ラフにあった印は消しません）"
+                m = _to_l(a)
+                # 間違った線（欠片）だけを、近い外の画素を写して消す（消しゴムでなぞる。広く消さない）
+                new_line = admit(line, pt.erase_fill(line, m), f"「{item}」の直し（欠片を消す）")
+                if new_line is line:
+                    return "idle", "門で採りませんでした"
+                if (diff(line, new_line, m)["outside"] or 0) > 0:
+                    return "idle", "囲みの外を変えたので採りませんでした"
+                changed = m
+            else:
+                moved, ok = align_draft(line, rough)
+                # 下描きを動かして合わなければ、ラフそのものをアタリの線にする（土台と構図の合わないアタリを線画へ渡さない）
+                new_line = moved if ok and moved is not line else rough
+                if new_line is line:
+                    return "idle", "下描きを動かしても合いませんでした"
+                changed = _to_l(np.ones((H, W), bool))
+            dd = diff(line, new_line, changed)
+            edit.update({"amount": None, "words": "", "box": list(changed.getbbox() or ()),
+                         "pixels": int((np.asarray(changed.convert("L")) > 0).sum())})
+            set_state(f"直しを採る: {item}", image=new_line, atari=new_line, edit=edit)   # 門を通した線（上の admit か、ラフ・動かした下描き）
+            s.update({"strength": None, "words": [], "diff": dd["mean"], "inside": dd["inside"], "outside": 0})
+            return "applied", ""
         if tool in ("redraw", "erase") and how.get("where") == "people":
             mask = extra_people_mask(base_img)
             if mask is None:
@@ -3216,6 +3253,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     s["words"] = list(got.get("words", []))
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
+                        if draft:
+                            # 下描きの線を状態に持つ。持たないと、下描きのあとの直しを採ったとき（commit_base）、線ではなくラフを今の絵にしていた
+                            set_state("下描き", atari=img)
                     row["words"] += s["words"]
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
