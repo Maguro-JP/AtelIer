@@ -2761,7 +2761,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st.update(entry[target])
         visits[target] += 1
         old = plan.need()
-        plan.restart(target, draws)
+        # 積み直しも初めの計画と同じ項目の差し替えで並べる。渡さないと、線画の頼みの「線の仕上げ」に色の項目が並び、
+        # 測る台（only_draw）の描き直しに確かめる工程が戻った
+        plan.restart(target, draws, items_by_phase)
         grew(old)
         return True
 
