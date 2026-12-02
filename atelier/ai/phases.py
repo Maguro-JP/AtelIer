@@ -914,7 +914,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             takes = inner is not None and "tags" in inspect.signature(inner).parameters
         except (TypeError, ValueError):
             takes = False
-        return checks.hands(img, st["prompt"], tags=tags) if takes and tags is not None else checks.hands(img, st["prompt"])
+        res = checks.hands(img, st["prompt"], tags=tags) if takes and tags is not None else checks.hands(img, st["prompt"])
+        if _parts_missing(res):
+            # 部品が無くて読めない手の検品は、例外で落ちた検品と同じく、絵を直しても読めない。直す理由にしない（工程の確かめが訳で見分ける）
+            checks.failures.append(("hands", str(res.get("reason"))))
+        return res
 
     def points(img):
         got = checks.points(img)
@@ -2442,7 +2446,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return float(lum.std()) < FLAT_RING
 
     def atari_hand_step(item, s, res):
-        """アタリの直す工程 1 つ: 手の表の手を土台に掛ける。返すのは "applied"（土台に入れた）か "idle"（空振り）か "none"（手が使えない）。
+        """アタリの直す工程 1 つ: 手の表の手を土台に掛ける。返すのは "applied"（土台に入れた）か "idle"（空振り）か "none"（この手が使えない）か
+        "gone"（場所が読めない・頼みの通りで、どの手も掛けられない）。
         土台に入れるのは門と changed の外の差を通った物だけ（commit_base）。進んだかの判定と数えは judge が 1 回だけ行う"""
         import numpy as np
         from atelier.ai import phase_moves as mv
@@ -2456,7 +2461,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if tool in ("redraw", "erase") and how.get("where") == "people":
             mask = extra_people_mask(base_img)
             if mask is None:
-                return "none", "余分な人を本人と分けて囲めません（人がつながっています）"
+                return "gone", "余分な人を本人と分けて囲めません（人がつながっています）"
             if tool == "erase":
                 if not flat_around(base_img, mask):
                     return "idle", "余分な人の周りに模様があるので、消すだけでは埋まりません"
@@ -2476,7 +2481,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 m = _box_mask(base_img.size, [[cx - bw * f / 2, cy - bh * f / 2, cx + bw * f / 2, cy + bh * f / 2]])
             else:
                 if int(how.get("hand", 0)):
-                    return "none", "思考の模型が置き場を答えないので、服・髪・持ち物の所に描く手しかありません"
+                    return "gone", "思考の模型が置き場を答えないので、服・髪・持ち物の所に描く手しかありません"
                 protect = [b for b in [pt.face_box(st.get("points") or {})] if b]
                 m, _by = pt.wear_mask(base_img, protect)   # 思考の模型が答えないときは今までどおり服・髪・持ち物の所
             if m is None or m.getbbox() is None:
@@ -2486,7 +2491,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif tool == "redraw" and how.get("where") == "unasked":
             m = unasked_mask(base_img, res)
             if m is None:
-                return "none", "頼んでいない物の場所を読めません（または服・靴の所で、消すと物が変わります）"
+                return "gone", "頼んでいない物の場所を読めません（または服・靴の所で、消すと物が変わります）"
             avoid = [str(x) for x in (res.get("extra_things") or [])]
             new, sent, amount = redraw_base(item, how, m, flaws, avoid)
             changed = m
@@ -2513,7 +2518,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif tool == "rotate_canvas":
             tilt = (res.get("numbers") or {}).get("horizon_tilt")
             if tilt is None or not ask_fine("地平線の傾き"):
-                return "none", "傾きを測れないか、傾きは頼みの通りです"
+                return "gone", "傾きを測れないか、傾きは頼みの通りです"
             new, changed, holes = mv.rotate_canvas(base_img, float(tilt))
             new = fill_holes(item, new, holes)
             new = admit(base_img, new, f"「{item}」の直し（回す）")
@@ -2549,7 +2554,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             nums = res.get("numbers") or {}
             subj = part_limit(base_img)
             if subj is None or nums.get("balance") is None or not ask_fine("重心が足の上に無い"):
-                return "none", "主役の形か重心を読めないか、その姿勢は頼みの通りです"
+                return "gone", "主役の形か重心を読めないか、その姿勢は頼みの通りです"
             got_ = pt.balance(base_img, subj)
             if not got_.get("readable") or got_.get("feet_x") is None:
                 return "none", "足の位置を読めません"
@@ -2566,7 +2571,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             hd = nums.get("heads")
             head = head_mask(base_img)
             if hd is None or head is None:
-                return "none", "等身か頭の形を読めません"
+                return "gone", "等身か頭の形を読めません"
             # 頭を f 倍にすると等身はおよそ 1/f 倍になる。近い方の範囲の端をちょうど越える最小の倍率にする
             goal = pt.HEADS[1] - 0.05 if hd > pt.HEADS[1] else pt.HEADS[0] + 0.05
             f = max(0.5, min(2.0, hd / goal))
@@ -2777,6 +2782,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if outcome != "applied":
             hs["fails"] += 1
             hs["h"] += 1
+            if outcome == "gone":
+                hs["fails"] = max(hs["fails"], hand_count(i, item))   # 場所が読めない・頼みの通り: どの手も掛けられない
             s["result"] = "空振り"
             return "空振り"
         after = measure(i, fresh=True)
@@ -3266,7 +3273,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = mrow["image"] = save_img(st["image"], i, f"{names[i]}-直し")
                         s["status"] = "done"
                     else:
-                        s["status"] = "skipped" if outcome == "none" else "unchanged"
+                        s["status"] = "skipped" if outcome in ("none", "gone") else "unchanged"
                         say(f"「{item}」の手 {int(how.get('hand', 0)) + 1}（{how.get('tool')}）は使えませんでした（{why_}）。次の手へ移ります")
                     mrow["result"] = judge(i, item, s, snap, before_res, outcome, user=how.get("where") == "pen")
                     if s.get("reverted"):

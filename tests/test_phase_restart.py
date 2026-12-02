@@ -1,8 +1,7 @@
 """Pro モード（atelier/ai/phases.py の draw）の、描き直しと直しの並びの不具合を偽の描き手と偽の検品で止める試験。
 
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
-- アタリからサムネイルへ戻る描き直しの種は、初めの種から決まる（途中の直しの種で初めの種を上書きしない）
-- アタリからサムネイルへ戻る見張りは、アタリの崩れ全部の数で進みを見る（崩れが減っている間は諦めない）
+- 白紙から描き直すのは、利用者が選んだときだけ。サムネイルで「この工程を描き直す」を選ぶと、種は 初めの種 + 1000 で 1 枚だけ描く
 - 前の工程から描き直したら、間の工程も新しい回として記録し、入り口の絵と直しの数えを持ち越さない
 """
 import os
@@ -40,47 +39,21 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
 
 
 
-class RedrawSeedTest(unittest.TestCase):
-    def test_redraw_seed_comes_from_first_seed(self):
-        """アタリの直し（模型の描き直し）のあとでサムネイルから描き直しても、n 回目の種は 初めの種 + BASE_RESEED × n。
-        前は直しの種を draw の引数 seed に代入していて、描き直しの種が直しの回数で変わっていた（同じ頼みと種で同じ絵に戻らない）"""
-        from tests.test_atari_first import UniquePainter, atari_only_missing, run
-        painter = UniquePainter()
-        C, _seen = atari_only_missing(painter, 10 ** 6)
-        got, _said, _kept = run(painter, C)
-        redo = [r for r in got["redo"] if r["at"] == "アタリ"]
-        self.assertTrue(redo)
-        self.assertEqual([r["seed"] for r in redo], [5 + phases.BASE_RESEED * r["times"] for r in redo])
+class UserRedoOnlyTest(unittest.TestCase):
+    def test_redo_at_thumbnail_paints_once_more(self):
+        """白紙から描き直すのは、利用者が選んだ「この工程を描き直す」だけ。サムネイルで描き直すと、種は 初めの種 + 1000 で、
+        ほかに白紙から描く所は無い（前はアタリの崩れで AI が種を替えてサムネイルと土台を描き直していた）"""
+        answers = {1: ["redo"]}
 
-
-
-class AtariBackCountsAllFlawsTest(unittest.TestCase):
-    def test_back_watch_sees_whole_atari(self):
-        """アタリの崩れが 3（人数 1 + 骨組み 2）→ 2 → 1 → 0 と描き直すたびに減るなら、諦めずに崩れの無いアタリまで描き直す。
-        前は描き直しを決めた項目の数（人数 1 → 骨組み 2 → 骨組み 1）を比べ、減っているのに 3 枚目で「減らなくなった」と諦めた"""
-        from tests.test_atari_first import CLEAN_HAND, UniquePainter, base_checks, run
-        painter = UniquePainter()
-        plan = {1: (True, 2), 2: (False, 2), 3: (False, 1)}   # 土台の枚数 → (人数の崩れ, 骨組みの崩れの数)
-
-        def atari(image):
-            return not any(image is b for b in painter.bases) and not pt.line_like(image)
-
-        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
-            @staticmethod
-            def request(image, prompt):
-                bad = atari(image) and plan.get(len(painter.bases), (False, 0))[0]
-                return {"readable": True, "missing": [], "extra": [], "people": ["multiple girls 0.9"] if bad else [], "body": []}
-
-            @staticmethod
-            def body(image, prompt, tags=None):
-                nb = plan.get(len(painter.bases), (False, 0))[1]
-                return {"readable": True, "bad": ["腕が 3 本", "脚が 3 本"][:nb] if atari(image) else [], "avoid": []}
-
-        got, said, _kept = run(painter, C)
-        self.assertFalse(any("描き直しても崩れが減らなくなったので" in m for m in said), [m for m in said if "減らなく" in m])
-        self.assertEqual(len([m for m in said if "アタリからサムネイルへ戻る" in m]), 3)
-        self.assertTrue(got["complete"], got["left"])
-
+        def confirm(i, name, image, row):
+            q = answers.get(i)
+            return q.pop(0) if q else "go"
+        painter = Painter()
+        C, _seen = checks(False)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, confirm=confirm)
+        scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
+        self.assertEqual(scratch, [5, 5 + 1000], painter.log)
 
 
 class RedoRenewsLaterPhasesTest(unittest.TestCase):
