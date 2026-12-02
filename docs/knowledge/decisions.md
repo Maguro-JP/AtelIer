@@ -425,3 +425,4 @@
 - 2026-12-02: 同梱の LogoDesigner の頭文字は、1 語の名前の中のキャメルケースの切れ目（小文字のあとの大文字）を語の頭として拾う（AtelIer → AI、CharacterDesigner → CD）。空白で分かれた名前、全部大文字、切れ目の無い名前は今まで通り | 製品名 AtelIer は A と I を差し色にする決まりで、先頭 2 文字の「AT」では名前の形と合わないため | `atelier/bundled/logo_designer/logo_core.py`、`tests/test_logo_initials.py`
 
 - 2026-12-02: LogoDesigner の三角形は、頭文字を重心より下の幅の広い所（ベースラインを cy + 0.62r、字の大きさを 2 文字で 0.6r）に置き、geometric の差し色の丸は頂点の下の三角の中に置く。ほかの形の SVG は変えない | 中心に置いた 2 文字が三角の左右へはみ出し、右上の丸が三角の外で文字に近かったため。dominant-baseline は Qt の SVG で効かないので、三角ではベースラインの位置で置く | `atelier/bundled/logo_designer/logo_core.py`、`tests/test_logo_designer_triangle.py`
+- 2026-12-02: サムネイルと土台の「体から離れている物」は、線だけのラフではなく土台の色の絵で測る。地平線の傾きは、絵の幅と左右の端を 1 本の直線で渡る横の段だけを地平線とし、一番水平な物を取る | library の人物の崩れの無い絵 305 枚のうち、ラフの位置ずれで 171 枚、列ごとの段の地平線で 168 枚を落とし、良い土台を捨て続けたため（直したあと 24 枚と 12 枚。docs/knowledge/accuracy.md） | `atelier/ai/phases.py`（base_parts、m_thumbs）、`atelier/ai/phase_tools.py`（horizon）
