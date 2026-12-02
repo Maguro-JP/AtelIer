@@ -111,7 +111,9 @@ class BundledLoadTest(unittest.TestCase):
         self.assertIn("同梱が壊れている", err.getvalue())
 
 
-class BundledWindowTest(unittest.TestCase):
+class WindowBase(unittest.TestCase):
+    """同梱を読み、窓を作る土台（試験は持たない。継いだ組で同じ試験が 2 回流れないように）"""
+
     def setUp(self):
         self.qapp = app()
         self.tmp = TemporaryDirectory()
@@ -149,6 +151,8 @@ class BundledWindowTest(unittest.TestCase):
         self.windows.append(w)
         return w
 
+
+class BundledWindowTest(WindowBase):
     def test_each_bundled_extension_works_in_the_window(self):
         import importlib
         w = self.window()
@@ -180,7 +184,7 @@ class BundledWindowTest(unittest.TestCase):
                 dialog.close()
 
 
-class BundledPathTest(BundledWindowTest):
+class BundledPathTest(WindowBase):
     """利用者の通る道（メニューの項目を押す、モードを替える、保存する）で見る"""
 
     @staticmethod
