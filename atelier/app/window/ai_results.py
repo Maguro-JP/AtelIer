@@ -485,7 +485,7 @@ class AiResultsMixin:
         elif how != REDO:
             self.say("どの案も採用しませんでした。" + ("赤ペンの印は残しています" if fix else "描いた案は履歴に残っています"))
         self._drop_fix_cands()
-        if getattr(self, "_fix_hid", None):
+        if getattr(self, "_fix_hid", None) or getattr(self, "_fix_only", 0):   # 印が 1 つだけの回は _fix_hid が空なので、_fix_only も見る
             self._end_fix_only()
         if how != REDO:
             return
@@ -588,7 +588,8 @@ class AiResultsMixin:
         picking = getattr(self, "_pick_box", None) is not None and self.job_kind in ("draw", "fix")
         if picking:
             self._pick_settle()
-        if getattr(self, "_fix_hid", None):   # 直しが置かれずに終わったときも、隠した印を戻す
+        # 直しが置かれずに終わったときも、隠した印を戻す。印が 1 つだけの回は _fix_hid が空なので、_fix_only も見る
+        if getattr(self, "_fix_hid", None) or getattr(self, "_fix_only", 0):
             self._end_fix_only()
         if self.job_kind == "draw" and self.mode.currentIndex() == 1:
             # ラフから描き終えたら「新規」に戻す。キャンバスはもう AI の絵に置き換わっているので、「ラフから」のままだと

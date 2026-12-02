@@ -396,7 +396,8 @@ class ResultsAndProgressMixin:
     def fail(self, why: str):
         if self._stale():
             return
-        if getattr(self, "_fix_hid", None):
+        # 印が 1 つだけの回は隠した印が無い（_fix_hid が空）ので、_fix_only も見て戻す。残ると次の全部の直しで直した印が残った
+        if getattr(self, "_fix_hid", None) or getattr(self, "_fix_only", 0):
             self._end_fix_only()
         self.canvas.show_overlay(None)
         self._adopting = None

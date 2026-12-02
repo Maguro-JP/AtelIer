@@ -625,6 +625,42 @@ class RedPen3Test(Base):
         self.assertEqual(pen.texts, ["髪を整える"], "直した印だけを消し、ほかの印は残す")
         self.assertEqual(pen.shown(), [1], "隠したほかの印が戻っていない")
 
+    def test_fix_only_one_mark_fail_then_fix_all(self):
+        """印が 1 つだけのときの「その印だけ直す」が落ちても、「その印だけ」の覚えを残さない。
+        残ると、次に印を足して「描く」で全部を直したとき、前の番号の印だけを消し、直し終えた印が絵の上に残った"""
+        w = self.w
+        w.show_history_image(str(self.a))
+        self.settle(w)
+        c = w.canvas
+        c.set_tool("redpen")
+        pen = c.redpen
+        self.mark(pen, 10, 10, 40, 40)
+        pen.set_text(1, "目を大きく")
+        w.show()
+
+        def boom(*a, **kw):
+            raise RuntimeError("偽の失敗")
+        with mock.patch.object(w.studio.painter, "redraw", boom), \
+                mock.patch.object(w, "_keep_original", lambda text: text):
+            w.fix_with_text("目を大きく", mark=1)
+            self.wait(w)
+            self.settle(w)
+        print("落ちたあと: _fix_only =", getattr(w, "_fix_only", 0), "印の数 =", len(pen.marks), "見える印 =", pen.shown())
+        self.assertEqual(getattr(w, "_fix_only", 0), 0, "落ちた回の「その印だけ直す」が残っている")
+        self.assertEqual(len(pen.marks), 1, "落ちた回に印を消した")
+        # 印を足して「描く」で全部を直す（アプリの経路そのまま）。直し終えた印は全部消える
+        c.set_tool("redpen")
+        self.mark(pen, 50, 80, 90, 120)
+        pen.set_text(2, "髪を整える")
+        w.mode.setCurrentIndex(2)
+        w.entry.setText("直して")
+        with mock.patch.object(w, "_keep_original", lambda text: text):
+            w.send()
+            self.wait(w)
+        self.settle(w)
+        print("全部を直したあと: 印の数 =", len(pen.marks), "残った指示 =", pen.texts)
+        self.assertEqual(pen.texts, [], "全部を直したのに、直し終えた印が残った")
+
 
 if __name__ == "__main__":
     unittest.main()
