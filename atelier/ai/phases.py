@@ -846,9 +846,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if n > 1:
                         say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
                     break
-                if counted is not raw and (best is None or len(flaws) < len(best[2])):
+                # 崩れは文の数ではなく重さ（_severity）で比べる。「体から離れている物がある（6 個）」と「（1 個）」はどちらも
+                # 1 文なので、文の数で比べると減っても進まなかったと数え、同じ数なら先に描いた重い土台を選んでいた
+                # （本物の回: 6 個の土台を選び、1 個の土台を捨てた）
+                if counted is not raw and (best is None or _severity(flaws) < _severity(best[2])):
                     best = (raw, s_raw, list(flaws))
-                if counted is not raw and not watch.step(len(flaws)):
+                if counted is not raw and not watch.step(_severity(flaws)):
                     raw, s_raw = best[0], best[1]
                     say(f"土台を {n} 枚描いても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
                         f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
