@@ -20,7 +20,7 @@ from atelier.ai.engine import STOP, Studio  # noqa: E402
 from test_draw import FakePainter, FakeWords, sweep_windows  # noqa: E402
 
 
-class StopIdleMessageTest(unittest.TestCase):
+class WindowBase(unittest.TestCase):
     def setUp(self):
         self.app = QApplication.instance() or QApplication([])
         self.d = TemporaryDirectory()
@@ -33,6 +33,8 @@ class StopIdleMessageTest(unittest.TestCase):
         sweep_windows()
         self.d.cleanup()
 
+
+class StopIdleMessageTest(WindowBase):
     def test_idle_after_asking_once_says_nothing_running(self):
         w = self.w
         w.asking = False   # 前に言葉の模型に聞き終えた
@@ -47,6 +49,24 @@ class StopIdleMessageTest(unittest.TestCase):
         self.assertEqual(w.statusBar().currentMessage(), "止めました")
         self.assertFalse(w.asking)
         self.assertTrue(w.button.isEnabled())
+
+
+class UnloadAfterStopTest(WindowBase):
+    """「模型をメモリから降ろす」で止めた回の後片付け（_reap）が、次に始めた回の模型を降ろさないか。
+    止めた回の裏の糸が終わる前に次の頼みを始めると、次の回が模型を読んで描いている最中に降ろしていた"""
+
+    def test_reap_does_not_unload_while_next_job_runs(self):
+        w = self.w
+        unloaded = []
+        w.studio.painter.unload = lambda: unloaded.append(1)
+        w._unload_after, w._zombies = True, []
+        w.thread = object()   # 次の回が描いている
+        w._reap()
+        self.assertEqual(unloaded, [])
+        self.assertTrue(w._unload_after)   # 次の回が終わったら降ろす（_end）
+        w.thread = None
+        w._end("できました")
+        self.assertEqual(unloaded, [1])
 
 
 if __name__ == "__main__":

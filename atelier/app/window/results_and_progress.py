@@ -342,7 +342,8 @@ class ResultsAndProgressMixin:
             except Exception:   # noqa: BLE001  返せなくても止めたことは変わらない
                 pass
         self.gc_guard()
-        if getattr(self, "_unload_after", False) and not left:
+        # 次の回がもう描いていれば、ここでは降ろさない（描いている最中の模型を降ろしてしまう）。次の回の _end で降ろす
+        if getattr(self, "_unload_after", False) and not left and self.thread is None:
             self._unload_after = False
             self.studio.painter.unload()
 
