@@ -96,13 +96,13 @@ class BaseHandsReuseTest(unittest.TestCase):
 
 class BaseBodyReuseTest(unittest.TestCase):
     def test_base_body_not_remeasured_by_measure_base(self):
-        """W2: 土台の体の検品は、体の形を見たとき（body_shape）とサムネイルの確かめ（m_thumbs）の 2 回だけ。
-        土台の計測（measure_base）が同じ絵・同じタグで 3 回目を回さない"""
+        """W2: 土台の体の検品は、体の形を見たとき（body_shape）の 1 回だけ。サムネイルの確かめ（m_thumbs）と
+        土台の計測（measure_base）は、同じ絵・同じタグの結果を使い回し、読み直さない（0.1.93 の使い回しで 2 回目も消えた）"""
         C, seen = counting_checks()
         run_draw(C, Painter())
         self.assertTrue(seen["body"])
         base = seen["body"][0]   # 最初の body は土台の体の形（body_shape）
-        self.assertEqual(sum(1 for im in seen["body"] if im is base), 2, seen["body"])
+        self.assertEqual(sum(1 for im in seen["body"] if im is base), 1, seen["body"])
 
 
 class RefinePainter(Painter):
