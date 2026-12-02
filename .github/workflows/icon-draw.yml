@@ -1,5 +1,5 @@
 # AtelIer のアイコンを、CharacterDesigner のアイコンと同じ作り方で描く。
-# Animagine XL 4.0 で絵画の道具の絵を描き（tools/icon/draw_tools.py）、「AI」の字を重ねる（tools/icon/atelier_icon.py）。
+# 絵の模型でペンキをぶちまけたアートを描き（tools/icon/draw_tools.py）、「AI」の字を重ねる（tools/icon/atelier_icon.py）。
 # 題材ごとに並べて描く。1 題材 2 枚で 約 30〜60 分（CPU、模型の取得を含む。私の見積もり）。
 name: icon-draw
 on:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        subject: ["1", "2", "3", "4"]
+        subject: ["1", "2", "3", "4", "5", "6"]
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
