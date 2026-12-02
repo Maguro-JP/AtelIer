@@ -279,7 +279,7 @@ class LayoutMixin:
                 ("trash", "trash", "ごみ箱…", self.open_trash, "", "消した絵を見て、元に戻すか本当に消します"),
                 ("undo", "undo", "元に戻す", c.undo, "Ctrl+Z", ""),
                 ("redo", "redo", "やり直す", c.redo, "Ctrl+Y", ""),
-                ("redpen_clear", "", "赤ペンの印を全部消す", c.redpen.clear, "Ctrl+Shift+Backspace", ""),
+                ("redpen_clear", "", "赤ペンの印を全部消す", self.clear_redpen_marks, "Ctrl+Shift+Backspace", ""),
                 ("inspect", "", "検品する", self.inspect_now, "",
                  "今の絵の手・足・顔を検品し、崩れた所を赤ペンで囲みます。直しはしません（直すのは「囲んだ所を直す」）"),
                 ("select_all", "select", "すべてを選択", c.select_all, "Ctrl+A", ""),

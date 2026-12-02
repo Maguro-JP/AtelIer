@@ -318,6 +318,10 @@ class ModelsMixin:
         fix_menu.aboutToShow.connect(lambda: self._fill_fix_menu(fix_menu))
         self._fill_fix_menu(fix_menu)
         menu.addAction(QAction("模型の管理…", self, triggered=self.manage_models))
+        # 検品（手・足・顔を AI が調べて赤ペンで囲む）は、検品の部品と並べて AI のメニューに置く。
+        # 窓の持つ共用の操作なので、作り直しの clear() では消えない
+        menu.addSeparator()
+        menu.addAction(self.shared["inspect"])
         qc = QAction("検品の部品を取り直す", self, triggered=lambda: __import__("atelier.models.first_setup", fromlist=["x"]).refetch_qc_parts(self))
         qc.setToolTip("手・足・顔・部位分け・人の枠の検品に使う部品のうち、無い物を取ります")
         menu.addAction(qc)

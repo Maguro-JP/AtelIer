@@ -72,7 +72,10 @@ class QcManualTest(unittest.TestCase):
 
     def test_menu_marks_flaws_without_fixing(self):
         self.fake(hand_flaw())
-        acts = [a for a in self.w.menuBar().actions() if a.text() == "編集"][0].menu().actions()
+        # 検品は AI のメニューに置く（編集の元に戻す・コピー・貼り付けとは意味が違う）
+        top = {a.text(): a.menu() for a in self.w.menuBar().actions()}
+        self.assertNotIn("検品する", [a.text() for a in top["編集"].actions()])
+        acts = top["AI"].actions()
         [a for a in acts if a.text() == "検品する"][0].trigger()
         self.settle()
         pen = self.w.canvas.redpen

@@ -134,6 +134,21 @@ class RedPenInputTest(unittest.TestCase):
         self.assertTrue(self.w.tool_actions["redpen"].isChecked())
         self.assertEqual(self.w.mode.currentIndex(), 0)
 
+    def test_clear_all_answers_when_no_marks(self):
+        """印の無い絵で「編集」の「赤ペンの印を全部消す」を押しても、何も起きないままにしない。印があれば全部消す"""
+        said = []
+        self.w.notify = lambda title, kind="", body="", **k: said.append(f"{title} {body}")
+        edit = [a for a in self.w.menuBar().actions() if a.text() == "編集"][0].menu()
+        act = [a for a in edit.actions() if a.text() == "赤ペンの印を全部消す"][0]
+        self.assertEqual(self.w.canvas.redpen.marks, [])
+        act.trigger()
+        self.assertTrue(any("赤ペンの印がありません" in s for s in said), said)
+        self.draw_mark()
+        before = len(said)
+        act.trigger()
+        self.assertEqual(self.w.canvas.redpen.marks, [])
+        self.assertEqual(len(said), before, said)   # 消した物があるときは「無い」と言わない
+
 
 if __name__ == "__main__":
     unittest.main()

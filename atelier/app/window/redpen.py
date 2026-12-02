@@ -35,6 +35,15 @@ class RedpenMixin:
             self.tool_actions["redpen"].trigger()
         self.canvas.redpen_all()
 
+    def clear_redpen_marks(self):
+        """「赤ペンの印を全部消す」（メニューと Ctrl+Shift+Backspace）。
+        印の無い絵で押すと何も変わらず、押せたのかどうかも分からなかったので、消す物が無いと知らせる"""
+        pen = self.canvas.redpen
+        if not pen.marks and pen.preview is None:
+            self.notify("消す赤ペンの印がありません", "info", "赤ペン（T）で直したい所を囲むと印になります")
+            return
+        pen.clear()
+
     def run_autosel(self, point, box, target: str):
         """自動選択を裏の糸で回す（模型は 1 回で十数秒かかる）。答えは autosel_done で画面の糸に返す"""
         if getattr(self, "_autosel_busy", False):

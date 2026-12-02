@@ -52,8 +52,8 @@ def red(c, layer=None):
 class LayerOpsTest(unittest.TestCase):
     def test_menus_have_layer_ops_with_keys(self):
         w = window()
-        for top, text, key in (("編集", "レイヤーをコピー", "Ctrl+Alt+C"), ("編集", "レイヤーを切り取り", "Ctrl+Alt+X"),
-                               ("編集", "レイヤーを貼り付け", "Ctrl+Alt+V"), ("編集", "同じ位置に貼り付け", "Ctrl+Shift+V"),
+        for top, text, key in (("レイヤー", "レイヤーをコピー", "Ctrl+Alt+C"), ("レイヤー", "レイヤーを切り取り", "Ctrl+Alt+X"),
+                               ("レイヤー", "レイヤーを貼り付け", "Ctrl+Alt+V"), ("編集", "同じ位置に貼り付け", "Ctrl+Shift+V"),
                                ("編集", "結合してコピー", "Ctrl+Shift+C"), ("レイヤー", "レイヤーを複製", ""),
                                ("レイヤー", "選択範囲をコピーして新しいレイヤーへ", "Ctrl+J"),
                                ("レイヤー", "選択範囲を切り取って新しいレイヤーへ", "Ctrl+Shift+J"),

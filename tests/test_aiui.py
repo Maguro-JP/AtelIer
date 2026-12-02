@@ -297,6 +297,9 @@ class AiMenuFreshTest(unittest.TestCase):
                 walk(a.menu())
             self.assertEqual(texts.count("並びを初めの形に戻す"), 1)
             self.assertNotIn("整列（初期の配置に戻す）", texts)
+            # レイヤーの切り取り・コピー・貼り付けはレイヤーのメニューの 1 か所（編集にも同じ項目が並んでいた）
+            for t in ("レイヤーを切り取り", "レイヤーをコピー", "レイヤーを貼り付け"):
+                self.assertEqual(texts.count(t), 1, t)
             w.closing_checked = True
             w.close()
 

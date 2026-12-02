@@ -486,17 +486,14 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         edit.addAction(S["undo"])
         edit.addAction(S["redo"])
         edit.addAction(S["redpen_clear"])
-        edit.addAction(S["inspect"])
+        # 検品は AI のメニューに置く（AI が手・足・顔を調べる操作で、元に戻す・コピー・貼り付けの編集とは意味が違う）。
+        # レイヤーの切り取り・コピー・貼り付けはレイヤーのメニューの 1 か所に置く（編集にも並べると、同じ項目が 2 か所に出た）
         edit.addSeparator()
         edit.addAction(S["cut"])
         edit.addAction(S["copy"])
         edit.addAction(S["copy_merged"])
         edit.addAction(S["paste"])
         edit.addAction(S["paste_in_place"])
-        edit.addSeparator()
-        edit.addAction(S["layer_cut"])
-        edit.addAction(S["layer_copy"])
-        edit.addAction(S["layer_paste"])
 
         # 左端: 道具
         tools = QToolBar("道具", self)
