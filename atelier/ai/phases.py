@@ -262,8 +262,9 @@ SAME_KEEP = 12   # 使い回すために覚えておく結果の数。絵を持�
 class _Safe:
     """検品の 1 つが例外を出したら（部品が無い・試験の偽物に無い検品も）、その検品を「読めなかった」にして次へ進む"""
 
-    def __init__(self, inner):
+    def __init__(self, inner, stop=None):
         self.inner = inner
+        self.stop = stop     # 利用者の「止める」を見る関数。検品の模型 1 つ分の待ちで止まれるよう、検品を呼ぶ前に見る
         self.failures = []   # (検品の名前, 読めなかった理由)。部品が無い・例外で落ちた検品だけを記録する
         self.seen = []       # 同じ絵（同じ物）を同じ検品で測った結果。新しい順に SAME_KEEP 件まで
 
@@ -271,6 +272,8 @@ class _Safe:
         fn = getattr(self.inner, name, None)
 
         def call(*a, **k):
+            if self.stop is not None:
+                self.stop()   # 前は検品の間は止まらず、確かめる工程が終わるまで検品の模型を何本も回し続けた
             if fn is None:
                 reason = f"検品 {name} がありません"
                 self.failures.append((name, reason))
@@ -298,6 +301,12 @@ class _Safe:
                 del self.seen[SAME_KEEP:]
             return got
         return call
+
+
+def items_table(item):
+    """アタリの手の表（phase_items.HANDS）。試験と記録が、試した手の数を読むのに使う"""
+    from atelier.ai import phase_items
+    return list(phase_items.HANDS.get(item) or [])
 
 
 def abilities(painter) -> tuple[bool, bool]:
@@ -641,7 +650,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     pv = {"on_preview": on_preview} if on_preview is not None else {}   # 描いている途中の絵を窓に渡す
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
-    checks = _Safe(checks)
+    checks = _Safe(checks, stop=lambda: stop())
     motion_told: set = set()
     _plain_request = checks.request
 
@@ -936,8 +945,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tell(st["prompt"])
         raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
         got = None if only_draw else measure_base(raw)
-        st["base"] = {"image": raw, "first": raw, "flaws": [] if got is None else got["flaws"],
-                      "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
+        first = {"image": raw, "first": raw, "flaws": [] if got is None else got["flaws"],
+                 "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
+        # このあと土台を変えるのは set_state だけで、門を通した絵だけを渡す
+        st["base"] = first   # 門の外: 白紙から描いた初めの 1 枚（比べる前の絵が無い）
         if on_base is not None:
             # 土台の絵は画面に出さないのが決まり。preview（見せる絵の通り道）には流さず、デバッグモードで「何を直そうとしているのか」を
             # 薄く重ねて見るためだけに、専用の渡し口（on_base）で窓へ渡す（受け側が印を見落としても画面とタイムラプスに出ない）
@@ -1018,7 +1029,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return moved, True
         return img, False
 
-    def part_lines_back(img, base_img):
+    def part_lines_back(img, base_img, pen=False):
         """手・足・顔の枠の中で、下描き・線画の線が土台から抜いた線と合っていなければ、その枠の中の線を土台から抜き直した線に替え、
         継ぎ目をなじませる。描き重ねは指の形を変えることがあり、アタリで直した手が線の工程で崩れて色の絵に戻らなかった"""
         if img is None or base_img is None or img.size != base_img.size or not _has_face():
@@ -1039,7 +1050,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if pt.line_kept(ref.crop(box), out.crop(box)) >= PART_LINE_KEEP:
                 continue
             m = _grow(_box_mask(img.size, [box]), 2)
-            new = Image.composite(rough if pt.line_like(out) else ref, out, m)
+            new = Image.composite(ref if pen or not pt.line_like(out) else rough, out, m)
             new, _tries = seam_fix.settle(out, new, m)
             out, n_ = new, n_ + 1
         if n_:
@@ -1204,6 +1215,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 出どころの基準はなぞる前のラフ（base_line）。ラフにあった印は消さない
         say("清書しています（線の強弱を付け、ゴミを消す）")
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base_line)
+        if strong_lines and (st.get("base") or {}).get("image") is not None:
+            # 線を残す画風・線画で終わる頼みでは、線が完成の一部。手・足・顔の枠の中の線が土台から抜いた線と合っていなければ、
+            # 枠の中だけを土台から抜き直した線に替える（ペンなぞりが指の形を変えても、形は直さず線だけを土台に合わせる）
+            cleaned = admit(cleaned, part_lines_back(cleaned, st["base"]["image"], pen=True)[0], "線画（手・足・顔の線）")
         # 表示用の合成: ラフのレイヤーがあれば、薄くして線の下に敷く。返す絵（検品と
         # 次の工程の土台）は線のレイヤーそのもの。工程の絵だけが合成になる。
         # 下に敷くラフは、ゴミだけ消した写しを使う。清書まで終わった工程の絵に
@@ -2339,10 +2354,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def ask_fine(question):
         """傾き・前かがみが頼みの通りかを思考の模型に聞く。"none"（直さない）と答えたら False。答えが無ければ True（直す）"""
         try:
-            how = thinker.complement(st["prompt"], names[2], question, [question], [], [], st.get("negative") or (), model=think_model).get("how")
+            got = thinker.complement(st["prompt"], names[2], question, [question], [], [], st.get("negative") or (), model=think_model)
         except Exception:   # noqa: BLE001
-            how = None
-        return how != "none"
+            got = {}
+        # 思考の模型が答えて「直さない」と言ったときだけ直さない（模型が無い・答えない空の答えも how は "none" なので、出どころで見分ける）
+        return not (got.get("source") == "thinker" and got.get("how") == "none")
 
     def part_limit(base_img):
         """囲みを広げてよい所（部位の画素）。部位分けが無ければ主役の形。主役の形が絵の大半を覆うなら None（広げない）"""
@@ -2373,6 +2389,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if hand["tool"] == "redraw" and hand.get("where") == "parts":
             kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
             regs = [[list(b), t] for b, t in (res.get("regions") or []) if t == kind]
+            # 検品の枠が主役の絵に全く重なっていない物は直さない。背景の何も無い所を「崩れた手」と読んだ枠を描き直すと、
+            # そこに手を描いてしまう（関係ない所に手足が量産される）。主役が絵の大半を覆って切り分けられないときは今までどおり直す
+            subj = part_limit(st["base"]["image"])
+            if subj is not None:
+                kept = []
+                for b, t in regs:
+                    x0, y0, x1, y1 = (int(c) for c in b)
+                    if subj[max(0, y0):max(0, y1), max(0, x0):max(0, x1)].any():
+                        kept.append([b, t])
+                    else:
+                        say(f"検品の枠 {list(b)} は主役の絵に重なっていないので、誤検出として直しません")
+                regs = kept
             if not regs:
                 return []
             if len(regs) == len(flaws):
@@ -2750,18 +2778,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return LATE_HANDS
 
     def others_worse(i, item, after):
-        """この直しで、ほかの項目が悪くなったか。この工程で一番良かった形（項目ごとの一番小さい距離）の合計と比べる
-        （直す前とだけ比べると、少しずつの悪化が積もった）。距離は項目の細かさで割ってそろえてから足す"""
+        """この直しで、ほかの項目が悪くなったか。この工程で一番良かった形（項目ごとの一番小さい距離）と比べる
+        （直す前とだけ比べると、少しずつの悪化が積もった）。距離は項目の細かさで割ってそろえる。一番良かった形で崩れの無かった項目は 0。
+        どれか 1 つが 1 細かさより悪くなったか、合計が 1 細かさより悪くなったら、悪くなったとする"""
         bestd = phase_best.setdefault(i, {})
         now = {k2: items.distance(k2, fl, after.get("numbers")) / items.fine(k2)
                for k2, fl in (after.get("by_item") or {}).items() if k2 != item}
-        for k2 in set(now) | set(bestd):
-            if k2 == item:
-                continue
-            now.setdefault(k2, 0.0)
-        worse = [k2 for k2, v in now.items() if v > bestd.get(k2, v) + 1.0 - 1e-9]
-        if sum(now.values()) > sum(bestd.get(k2, now[k2]) for k2 in now) + 1.0 - 1e-9 and not worse:
-            worse = [k2 for k2 in now if now[k2] > bestd.get(k2, now[k2])]
+        worse = [k2 for k2, v in now.items() if v > bestd.get(k2, 0.0) + 1.0 + 1e-9]
+        if not worse and sum(now.values()) > sum(bestd.get(k2, 0.0) for k2 in now) + 1.0 + 1e-9:
+            worse = [k2 for k2, v in now.items() if v > bestd.get(k2, 0.0)]
         return worse
 
     def remember_best(i, res):
@@ -2968,8 +2993,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return
         new = [f for f in after_f if f not in before_f] or list(after_f)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
+        # 新しく出た崩れに場所（手・足・顔の枠）があれば、その枠を GROW 広げた囲みの中だけを入り口の絵へ戻して縁をなじませ、測り直す。
+        # 工程の出力を丸ごと捨てると、その工程で塗った色・置いた影まで全部消えた
+        boxes = [b for b, _k in handcheck.bad_regions(hands_of(cur, st.get("base_tags")))] if _has_face() else []
+        if boxes:
+            m = _grow(_box_mask(cur.size, boxes), GROW)
+            back, _tries = seam_fix.settle(cur, Image.composite(ref, cur, m), m)
+            again = shape_of(back)
+            if again is not None and _severity(again) <= _severity(before_f) + 0.5:
+                say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、崩した所（{len(boxes)} か所）だけを前の絵に戻しました")
+                set_state(f"形の見張りの部分戻し: {names[i]}", image=back)   # 崩した所だけを入り口の絵へ戻した絵（門と同じ考え）
+                row["shape_back"] = new
+                if row.get("image"):
+                    row["image"] = save_img(back, i, f"{names[i]}-崩した所を戻す")
+                return
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        set_state(f"形の見張り: {names[i]}", image=ref)   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
         row["shape_back"] = new
         if row.get("image"):
             row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
@@ -3001,8 +3040,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
+        # 線が消えた所だけを入り口の絵へ戻せるなら、そこだけ戻す（工程の出力を丸ごと捨てない）
+        core = pt.line_pixels(line)
+        lum = pt.luminance(cur).astype("float32")
+        there = pt._dilate((lum < 80) | pt._ridge(lum, pt.LINE_KEPT_STEP), pt.LINE_KEPT_NEAR)
+        lost = core & ~there
+        if lost.any() and lost.mean() < GROW_MOST / 4:
+            m = _grow(Image.fromarray((lost * 255).astype("uint8")), max(2, GROW // 3))
+            back, _tries = seam_fix.settle(cur, Image.composite(ref, cur, m), m)
+            if pt.line_kept(line, back) >= before_k - LINE_KEPT_DROP:
+                say(f"「{names[i]}」で線画の線が消えた所（{int(lost.sum())} 画素）だけを、前の絵に戻しました")
+                set_state(f"線の見張りの部分戻し: {names[i]}", image=back)   # 線の消えた所だけを入り口の絵へ戻した絵（門と同じ考え）
+                row["line_back"] = [round(before_k, 3), round(after_k, 3)]
+                if row.get("image"):
+                    row["image"] = save_img(back, i, f"{names[i]}-線を戻す")
+                return
         say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        set_state(f"線の見張り: {names[i]}", image=ref)   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):
             row["image"] = save_img(ref, i, f"{names[i]}-前の絵")

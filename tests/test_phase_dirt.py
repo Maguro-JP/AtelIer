@@ -338,20 +338,25 @@ class GateInPhasesTest(unittest.TestCase):
         painter = P(lambda im, n: with_specks(im, 400, seed=n, dark=120))
         said = []
         with TemporaryDirectory() as d:
-            got = phases.draw(painter, "1girl, red scarf", 5, SIZE, Path(d) / "k", say=said.append, checks=Checks)
+            # 直らない手はアタリで止まって聞く。「このまま進む」と答えて、最後の工程まで進むことを見る
+            got = phases.draw(painter, "1girl, red scarf", 5, SIZE, Path(d) / "k", say=said.append, checks=Checks,
+                              ask=lambda *a: phases.GO_ON)
         self.assertGreater(painter.calls, 0)
-        self.assertTrue([g for g in got["gate"] if "直し" in g["where"]], got["gate"])
-        self.assertTrue([m for m in said if "直し: 前の絵より汚れが増えるので" in m])
+        # アタリの直しは土台（色の絵）に掛ける。斑点の見張り（前の絵との差）か門（1 枚ずつ測る物差し）のどちらかで採らない
+        spotted = [m for m in said if "斑点（新しい暗い塊・ブツブツ）が増えたので、採用しません" in m]
+        gated = [g for g in got["gate"] if "直し" in g["where"]]
+        self.assertTrue(spotted or gated, (got["gate"], said[-10:]))
+        self.assertFalse([e for e in got["edits"] if e["item"] == "手"], got["edits"])   # 汚した直しは土台に入れていない
         self.assertLessEqual(pd.dirt(got["image"])["specks"], 10)
         self.assertIsNone(got.get("asked"))
 
     def test_every_exit_goes_through_the_gate(self):
-        """絵を次へ渡す所（st["image"] への代入）は、門（admit）を通した絵か、直す前の絵へ戻す所か、
-        門の外と理由を書いた所だけ。通していない出口が増えたら落ちる"""
+        """絵を次へ渡す所（st["image"] への代入）と、土台を変える所（st["base"] への代入。アタリの直しは土台に掛ける）は、
+        門（admit）を通した絵か、直す前の絵へ戻す所か、門の外と理由を書いた所だけ。通していない出口が増えたら落ちる"""
         src = (ROOT / "atelier" / "ai" / "phases.py").read_text(encoding="utf-8")
         loose = []
         for no, line in enumerate(src.splitlines(), 1):
-            if re.search(r'st\["image"\]\s*=[^=]', line):
+            if re.search(r'st\["(image|base)"\]\s*=[^=]', line):
                 if "admit(" in line or "memo[(" in line or "門" in line:
                     continue
                 loose.append(f"{no}: {line.strip()}")

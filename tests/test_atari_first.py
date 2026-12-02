@@ -223,7 +223,10 @@ class AtariBackStallTest(unittest.TestCase):
         色の工程へ進まずにアタリで止めて聞く（前はサムネイルと土台を種を替えて描き直し、アタリとサムネイルの間を行き来した）"""
         painter = UniquePainter()
         C, _seen = missing_until_drawn(painter, never=True)
-        got, said, _kept = run(painter, C)
+        from atelier.ai import thinker
+        # 思考の模型が置き場（首の周り）を答える。答えがあれば、表の手（強さと囲みの段）を全部試す
+        with mock.patch.object(thinker, "ask_place", lambda prompt, thing, model="auto": (0.3, 0.2, 0.7, 0.4)):
+            got, said, _kept = run(painter, C)
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
         self.assertEqual(len([s_ for s_ in got["plan"] if s_["phase"] == 1 and s_["kind"] == "draw"]), 1)
         self.assertEqual((got["asked"] or {}).get("phase"), "アタリ", got["asked"])

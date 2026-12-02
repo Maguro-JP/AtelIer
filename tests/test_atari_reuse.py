@@ -1,11 +1,11 @@
-"""アタリの使い回し: 同じ土台の絵への同じ検品を 2 度回さない（速さのための使い回し。検品の結果は変えない）。
+"""アタリの使い回し: 同じ状態（土台・ラフ・アタリの組）への同じ検品を 2 度回さない（速さのための使い回し。検品の結果は変えない）。
 
-- W1: 土台の手・足・顔は、土台を描いたときの確かめ（base_parts）が読んだ結果を、アタリの確かめが使い回す。
-  使い回すのは土台の計測に崩れが無かったときだけ。崩れのある計測は直しの起点なので、従来どおり測り直す
+- W1: 土台の手・足・顔は、状態が変わらない間（直しを採るまで）は 1 回だけ読み、サムネイルとアタリの確かめが使い回す。
+  直しを採って状態が変わったら（set_state）、新しい土台を測り直す（古い結果で次の直しを始めない）
 - W2: 土台の体の検品は、サムネイルで体の形を見たときの結果を、土台の計測（measure_base）が使い回す
-- W3: 候補選びの土台との重なりは、土台の主役マスクを候補の数だけ作り直さず、1 回作って使い回す
+- W3: 下描きは、直し終えたラフに 1 回だけ描き重ねる（候補を何枚も描いて土台との重なりで選ばない）
 
-どれも「同じ絵・同じ頼み・同じタグ」のときだけ使い回し、違えば従来どおり読み直す"""
+どれも「同じ絵・同じ頼み・同じタグ」のときだけ使い回し、違えば読み直す"""
 import os
 import sys
 import unittest
@@ -66,32 +66,31 @@ def counting_checks(hands_bad=()):
     return C, seen
 
 
-def run_draw(C, painter):
-    with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", True), \
-            mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-        return phases.draw(painter, PROMPT, 5, (64, 96), Path(d) / "k", say=lambda m: None, checks=C)
+def run_draw(C, painter, say=lambda m: None, **kw):
+    with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        return phases.draw(painter, PROMPT, 5, (64, 96), Path(d) / "k", say=say, checks=C, **kw)
 
 
 class BaseHandsReuseTest(unittest.TestCase):
     def test_base_hands_read_once(self):
-        """W1: 土台の手・足・顔は 1 回だけ読む。アタリの確かめ（と線画での再確かめ）は、
-        土台と同じ構図の間は base_parts の結果を使い回す"""
+        """W1: 土台の手・足・顔は 1 回だけ読む。状態が変わらない間（直しを採るまで）は、サムネイルとアタリの確かめが同じ結果を使い回す"""
         C, seen = counting_checks()
         run_draw(C, Painter())
         self.assertTrue(seen["hands"])
-        base = seen["hands"][0]   # 最初の hands は土台の確かめ（base_parts）
+        base = seen["hands"][0]   # 最初の hands は土台（サムネイルで描いた 1 枚）の計測
         self.assertEqual(sum(1 for im in seen["hands"] if im is base), 1, seen["hands"])
 
-    def test_flawed_base_hands_are_remeasured(self):
-        """W1 の絞り: 土台の計測に崩れがあったら使い回さない。アタリの確かめは従来どおり土台を測り直す
-        （崩れのある計測は直しの起点。使い回して古い結果で直し始めない）。
-        手はずっと崩れている物差しにし、残った土台が base_parts とアタリの確かめの 2 回測られることを見る"""
-        from collections import Counter
-        C, seen = counting_checks(hands_bad="all")
-        run_draw(C, Painter())
-        self.assertTrue(seen["hands"])
-        per_image = Counter(id(im) for im in seen["hands"])
-        self.assertGreaterEqual(max(per_image.values()), 2, seen["hands"])
+    def test_changed_state_is_remeasured(self):
+        """W1 の絞り: アタリで直しを採って状態が変わったら、新しい土台を測り直す（古い計測で次の直しを始めない）。
+        前の土台は測り直さない（同じ組は 1 回だけ）。手の崩れは土台の計測とサムネイルの確かめ（通し 1〜2 回目）だけで、直した土台では消える"""
+        C, seen = counting_checks(hands_bad={1, 2})
+        got = run_draw(C, Painter())
+        fixed = [e for e in got["edits"] if e["item"] == "手"]
+        self.assertTrue(fixed, got["edits"])   # 手の直しを採った（状態が変わった）
+        first = seen["hands"][0]
+        self.assertEqual(sum(1 for im in seen["hands"] if im is first), 1, seen["hands"])
+        self.assertTrue(any(im is not first and im.size == first.size and not pt.line_like(im) for im in seen["hands"]),
+                        "直した土台を測り直していない")
 
 
 class BaseBodyReuseTest(unittest.TestCase):
@@ -113,24 +112,29 @@ class RefinePainter(Painter):
         return image.copy()
 
 
-class DraftMaskReuseTest(unittest.TestCase):
-    def test_base_mask_made_once_for_all_candidates(self):
-        """W3: 候補選びで土台の主役マスクを候補ごとに作り直さない。mask_overlap へ同じマスクを渡す。
-        ふるいの hands は候補 4 枚の計測（通し 2〜5 回目）だけ崩れを返し、重さが並ぶようにする"""
+class DraftOnceTest(unittest.TestCase):
+    def test_draft_is_one_refine_not_candidates(self):
+        """W3: 下描きは、直し終えたラフに refine を 1 回だけ掛ける（候補を描いて選ばない。くじ引きになる）。
+        前は最大 4 枚の候補を描き、土台の主役マスクとの重なりで 1 枚を選んでいた（前の W3 は候補ごとのマスクの作り直しを見ていた）"""
         C, _seen = counting_checks(hands_bad={2, 3, 4, 5})
+        painter = RefinePainter()
+        said = []
         calls = []
         real = ag.mask_overlap
 
         def recording(a, b, *args, **kw):
-            calls.append((a, b, args))
+            calls.append((a, b))
             return real(a, b, *args, **kw)
-
         with mock.patch.object(ag, "mask_overlap", recording):
-            run_draw(C, RefinePainter())
-        self.assertGreaterEqual(len(calls), 3, calls)   # 最初の候補 + 描き足した候補で、重なりを比べている
-        for _a, _b, args in calls:
-            self.assertEqual(len(args), 1, calls)   # 土台マスクを渡している
-            self.assertIs(args[0], calls[0][2][0])   # 全部同じ 1 枚のマスク
+            run_draw(C, painter, say=said.append)
+        drafts = [m for m in said if "下描きを描いています" in m]
+        self.assertEqual(len(drafts), 1, drafts)
+        self.assertEqual(calls, [])   # 候補どうしを土台との重なりで比べない
+        line_at = next(k for k, m in enumerate(said) if m.startswith("工程 ") and "「線画" in m)
+        self.assertLess(said.index(drafts[0]), line_at)   # 下描きはアタリの中（線画の前）
+        # 下描きと線画のペンなぞりの強さの描き重ねは、下描き 1 回と線画 1 回の 2 回だけ（前は下描きの候補だけで最大 4 回）
+        lines = [x for x in painter.log if x[0] == "refine" and x[2] in (phases.REFINE,) + phases.DRAFT_STRENGTHS]
+        self.assertEqual(len(lines), 2, painter.log)
 
 
 class MaskOverlapTest(unittest.TestCase):

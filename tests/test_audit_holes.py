@@ -1,6 +1,6 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
-1. 進まなかった直しの数え（no_progress）は工程ごと。絵が変わらない直し（空振り）は試した数に入れず、次の手へ進み、無限には回らない
+1. 直しの数えは工程と項目ごと。絵が変わらない直し（空振り）は進まなかった直しと同じに次の手へ移り、表の手の数で尽きる（無限には回らない）
 2. 精度優先で描いている途中に、ラフ（サムネイル）とアタリの絵をキャンバスに出さない
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
 4. 読めない検品を「崩れなし」と出さない
@@ -10,7 +10,6 @@
 8. scripts/unmerged_fixes.py が、コミットの題の語に頼らず main に無い変更を全部挙げる
 """
 import os
-import re
 import subprocess
 import sys
 import unittest
@@ -27,18 +26,6 @@ from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_items as items  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from tests.test_phases import HAND, CLEAN_HAND, Painter  # noqa: E402
-
-_THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
-
-
-def setUpModule():
-    # tests/test_phases.py と同じく、サムネイルの形の描き直し（tests/test_atari_first.py が見る）は切って、アタリから後を見る
-    _THUMB.start()
-
-
-def tearDownModule():
-    _THUMB.stop()
-
 
 POINTS = {"left_eye": (0.45, 0.15), "right_eye": (0.55, 0.15), "nose": (0.5, 0.18), "left_ear": (0.4, 0.15),
           "left_shoulder": (0.4, 0.27), "right_shoulder": (0.6, 0.27)}
@@ -85,37 +72,38 @@ def mends(got, item=None):
 
 
 class NoProgressPerPhaseTest(unittest.TestCase):
-    """1. 数えは工程ごと。前はアタリで数えた 3 回が線画・仕上げに持ち越され、後の工程の直しを 1 度も試さずに諦めていた"""
+    """1. 数えは工程と項目ごと。空振り（絵が変わらない直し）は「進まなかった」と同じに扱って次の手へ移り、表の手の数で必ず尽きる"""
 
-    def test_later_phase_tries_its_own_mends(self):
-        got, said = run(Painter(), make_checks(body_bad=["体が崩れている"]))
-        other = mends(got, items.OTHER)
-        self.assertTrue(any(m["phase"] == "アタリ" for m in other), other)
-        # アタリで 3 回進まずに諦めた同じ崩れを、線画は自分の工程の直しとして試す
-        self.assertTrue(any(m["phase"] != "アタリ" for m in other), [m["phase"] for m in other])
-        late_index = next(k for k, s in enumerate(said) if re.match(r"工程 \d+/\d+「線画", s))
-        before_try = [s for s in said[late_index:] if "「線画」の「ほかの崩れ」は直りませんでした" in s]
-        tried = [k for k, s in enumerate(said[late_index:]) if "崩れた所の囲みの中だけを直しています" in s]
-        self.assertTrue(tried, "線画で直しを 1 度も試していない")
-        if before_try:
-            self.assertGreater(said[late_index:].index(before_try[0]), tried[0])   # 試す前に諦めない
+    def test_unlocated_body_flaw_is_not_redrawn_whole(self):
+        """場所の無い体の崩れ（ほかの崩れ）は、人の形全体を囲んで描き直さない（人の形全体の描き直しは絵全体の描き直しと同じで物が変わる）。
+        どの工程でも直したことにせず、黙って捨てずに残った崩れとして出す。
+        前はアタリと線画のそれぞれで人の形全体を囲んで描き直し、工程ごとに数えて試していた"""
+        painter = Painter()
+        got, said = run(painter, make_checks(body_bad=["体が崩れている"]))
+        self.assertEqual(mends(got, items.OTHER), [])
+        self.assertFalse(any(x[0] == "redraw" for x in painter.log), painter.log)
+        self.assertTrue(any("体が崩れている" in x for x in got["left"]), got["left"])
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("囲めない崩れ" in s_ or "直す手がありません" in s_ for s_ in said), said)
 
-    def test_unchanged_mend_is_not_counted_as_tried_and_ends(self):
+    def test_unchanged_mend_is_tried_once_per_hand_and_ends(self):
+        """何度直しても絵が変わらない（空振り）手の崩れは、手の表の手を 1 つずつ 1 回だけ試して尽き、アタリで止まる。
+        利用者が「このまま進む」を選べば、最後の工程まで進む（無限には回らない）"""
         class Idle(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 self.log.append(("redraw", seed, kw.get("strength")))
                 return image.convert("RGB")   # 何度直しても絵が変わらない
-        got, said = run(Idle(), make_checks(body_bad=["体が崩れている"]))
-        atari = [m for m in mends(got, items.OTHER) if m["phase"] == "アタリ"]
-        # 空振りは試した数に入れず、強さと種を替えた次の手で直し直す。替える手は IDLE_MOST で尽きる（無限には回らない）
-        self.assertEqual(len(atari), phases.IDLE_MOST, [m["strength"] for m in atari])
+        got, said = run(Idle(), make_checks(hands=HAND), ask=lambda *a: phases.GO_ON)
+        atari = [m for m in mends(got, "手") if m["phase"] == "アタリ"]
+        self.assertEqual(len(atari), len(items.HANDS["手"]), [m["mend"] for m in atari])
         self.assertTrue(all(not m["changed"] for m in atari))
-        self.assertEqual(len({m["mend"] for m in atari}), phases.IDLE_MOST)   # 毎回、次の段の手（同じ手を繰り返さない）
-        gave_up = [s for s in said if "「アタリ」の「ほかの崩れ」は直りませんでした" in s]
-        self.assertTrue(gave_up)
-        self.assertIn("絵が変わりませんでした", gave_up[0])          # 空振りを知らせる
-        self.assertNotIn("崩れの重さが変わりませんでした", gave_up[0])   # 進まなかった直しとは数えない
-        self.assertEqual(len(got["phases"]), len(phases.PHASES))      # 工程は最後まで進む
+        self.assertEqual(len({m["mend"] for m in atari}), len(items.HANDS["手"]))   # 毎回、次の手（同じ手を繰り返さない）
+        self.assertTrue(all(m.get("result") == "空振り" for m in atari), [m.get("result") for m in atari])
+        self.assertTrue(any("絵がほとんど変わりませんでした" in s_ for s_ in said))   # 空振りを知らせる
+        gave_up = [s_ for s_ in said if "「アタリ」の「手」は、手を全部試しても直りませんでした" in s_]
+        self.assertEqual(len(gave_up), 1, gave_up)
+        self.assertEqual(len(got["phases"]), len(phases.PHASES))      # 利用者が「このまま進む」を選び、工程は最後まで進む
+        self.assertFalse(got["complete"])
 
 
 class NoRoughOnCanvasTest(unittest.TestCase):
@@ -162,7 +150,8 @@ class NothingDroppedTest(unittest.TestCase):
     """3. 工程の covers に無い項目の崩れ、サムネイルからアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
 
     def setUp(self):
-        self.got, self.said = run(Painter(), make_checks(hands=HAND))
+        # 直らない手の崩れはアタリで止まって聞く。「このまま進む」と答えて、線画と仕上げが同じ崩れをどう扱うかを見る
+        self.got, self.said = run(Painter(), make_checks(hands=HAND), ask=lambda *a: phases.GO_ON)
 
     def summary(self, name):
         return [s for s in self.said if s.startswith(f"「{name}」の検品:")]
@@ -176,10 +165,9 @@ class NothingDroppedTest(unittest.TestCase):
         self.assertTrue(any("手 1" in x for x in row["deferred"]), row["deferred"])
 
     def test_thumbnail_handover_is_reported(self):
-        # サムネイルで形を確かめる作り（THUMB_SHAPE）で、種を替えても同じ土台しか描かない模型（この偽の画家）は、
-        # サムネイルを描き直せず、崩れをアタリで確かめる物の一覧へ渡す。前は渡したあと崩れを空にして「見つかりませんでした」と出した
-        with mock.patch.object(phases, "THUMB_SHAPE", True):
-            _got, said = run(Painter(), make_checks(hands=HAND))
+        # サムネイルは描いて測るだけで直さず、見つけた崩れをアタリで確かめる物の一覧へ渡す。
+        # 前は渡したあと崩れを空にして「見つかりませんでした」と出した
+        _got, said = run(Painter(), make_checks(hands=HAND))
         thumbs = [s for s in said if s.startswith("「サムネイル」の検品:")]
         self.assertTrue(thumbs)
         self.assertNotIn("崩れは見つかりませんでした", thumbs[-1])
@@ -224,7 +212,7 @@ class ItemOfTest(unittest.TestCase):
     def test_items(self):
         cases = {"手 2: 指が足りない（親指の外に 3 本。4 本のはず）": "手", "顔 1: 目が足りない": "顔", "顔: 目が足りない": "顔",
                  "手: 指が足りない": "手", "目が足りない": "顔", "指が足りない（親指の外に 3 本）": "手",
-                 "足 1: 指が 6 本": "足", "重心が足の上に無い（0.7）": "重心と等身", "足 2: 指を数えられない": "足",
+                 "足 1: 指が 6 本": "足", "重心が足の上に無い（0.7）": "重心", "足 2: 指を数えられない": "足",
                  "透けている所がある（脚の輪郭が背景に溶けている。縦 120 画素）": "透け", "左右の目の色が違う（差 50）": "目の色",
                  "画面の端に縦の筋がある（2 か所、筋の割合 0.5）": "端の筋", "署名のような崩れた文字がある（1 行）": "文字"}
         for text, want in cases.items():

@@ -57,13 +57,6 @@ class FailingPainter(Painter):
 class PhasesPauseTest(KeepDir):
     def setUp(self):
         super().setUp()
-        # この試験は一時停止と再開の工程の番号を見る。偽の検品は「何回目で通るか」の回数で組んであり、
-        # サムネイルで形を全部確かめて描き直すと（F64）、サムネイルの番号が描き直しの回数だけ並ぶ。
-        # サムネイルの確かめと描き直しは tests/test_atari_first.py が見るので、ここでは切る
-        from unittest import mock
-        p = mock.patch.object(phases, "THUMB_SHAPE", False)
-        p.start()
-        self.addCleanup(p.stop)
 
     def run_with(self, exc):
         # 偽の絵は線の輪郭の検品を通らないので、ほかの工程の試験と同じく輪郭は通す（通らない崩れは聞いて止まるため、再開を最後まで見られない）
@@ -72,11 +65,6 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
-        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
-        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
-        t = mock.patch.object(phases, "THUMB_SHAPE", False)
-        t.start()
-        self.addCleanup(t.stop)
         C, _ = checks(False)
         painter = FailingPainter(3, exc)
         said = []
@@ -122,11 +110,6 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
-        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
-        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
-        t = mock.patch.object(phases, "THUMB_SHAPE", False)
-        t.start()
-        self.addCleanup(t.stop)
         C, _ = checks(False)
         painter = FailingPainter(3, membudget.MemoryDanger("危ない"))
         k = pausekeep.key("phases", "t", 5)
