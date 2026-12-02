@@ -179,6 +179,47 @@ class FixRequestWindowTest(unittest.TestCase):
         self.assertEqual(len(c.layers), n)
         self.assertEqual(qimage_to_pil(c.flatten()).convert("RGB").tobytes(), before.tobytes())
 
+    def _transparent_picture(self, skin: bool):
+        """背景が透明の絵（透過した絵・透明の PNG）。真ん中に薄い赤の物、灰色の点 2 つ。skin なら左半分を不透明の肌の色にする"""
+        im = Image.new("RGBA", (96, 128), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        if skin:
+            d.rectangle((0, 0, 47, 127), fill=(240, 230, 220, 255))
+        d.ellipse((44, 60, 54, 70), fill=(250, 150, 150, 255))
+        for x, y in ((58, 74), (36, 52)):
+            d.rectangle((x, y, x + 1, y + 1), fill=(200, 200, 200, 255))
+        src = self.d / ("skin.png" if skin else "clear.png")
+        im.save(src)
+        return src
+
+    def test_tools_do_not_paint_transparent_as_black(self):
+        """透明の所は絵の無い所。黒として道具に渡すと、消すは黒で埋め、ゴミの点は黒で置き換え、線を整えるは黒を線として塗った"""
+        import numpy as np
+        from atelier.app.main_window import qimage_to_pil_rgba
+        c = self.w.canvas
+        cases = [(False, "囲んだ物を消す"), (False, "ゴミの点を消す"), (False, "線を整える"), (True, "囲んだ物を消す")]
+        for skin, label in cases:
+            with self.subTest(skin=skin, tool=label):
+                c.show_image(str(self._transparent_picture(skin)))
+                QTest.qWait(20)
+                self.w.tool_actions["redpen"].trigger()
+                self.mark()
+                mask = np.asarray(self.w._region_mask().resize(c.size_px()).convert("L")) > 127
+                for x, y in ((49, 65), (58, 74), (36, 52)):
+                    self.assertTrue(mask[y, x], (x, y))   # 物と点が囲みの中にある（試験の絵の置き方の確かめ）
+                before = np.asarray(qimage_to_pil_rgba(c.flatten())).astype(int)
+                self.menu = self.w.build_canvas_menu(None)
+                _find(self.menu, label).trigger()
+                QTest.qWait(20)
+                after = np.asarray(qimage_to_pil_rgba(c.flatten())).astype(int)
+                self.assertTrue((after[~mask] == before[~mask]).all())   # 囲みの外は 1 画素も変えない
+                dark_after = (after[..., 3] >= 32) & (after[..., :3].max(axis=2) < 80)
+                dark_before = (before[..., 3] >= 32) & (before[..., :3].max(axis=2) < 80)
+                self.assertEqual(int((dark_after & ~dark_before).sum()), 0)   # 黒い塊・黒い点・黒い線を足さない
+                if not skin:   # 周りが全部透明なら、透明の所に色を置かない
+                    clear = before[..., 3] == 0
+                    self.assertEqual(int((after[..., 3][clear] > 0).sum()), 0)
+
     def test_panel_buttons_visible(self):
         from PySide6.QtWidgets import QPushButton
         btns = {b.text(): b for b in self.w.findChildren(QPushButton)}
