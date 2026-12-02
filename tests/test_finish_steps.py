@@ -29,7 +29,7 @@ class PartItemTest(unittest.TestCase):
         self.assertEqual(items.item_of("足 1: 指が 6 本"), "足")
         self.assertEqual(items.item_of("足 2: 指が足りない"), "足")
         self.assertEqual(items.item_of("顔 1: 手に隠れている"), "顔")
-        self.assertEqual(items.item_of("重心が足の上に無い（0.7）"), "重心と等身")
+        self.assertEqual(items.item_of("重心が足の上に無い（0.7）"), "重心")
         self.assertEqual(items.item_of("目の光が無い（168）"), "目の光")
         self.assertEqual(items.item_of("手の形が読めない"), "手")
 
