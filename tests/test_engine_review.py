@@ -179,8 +179,28 @@ class DrawStateTest(unittest.TestCase):
                     mock.patch.object(Studio, "_fix_found", lambda self, image, *a: image), \
                     mock.patch("atelier.models.favorites.precise", return_value=True), \
                     mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
-                studio.draw("a girl", 1)
-            self.assertEqual(len(calls), 1, f"同じ絵を {len(calls)} 回測った")
+                _prompt, path = studio.draw("a girl", 1)
+            from atelier.ai import finishers
+            rounds = len(finishers.sidecar(path)["redraws"])
+            self.assertGreater(rounds, 1)
+            # 直したあとの検品は回ごとに 1 回（直したら確かめる）。前は回の頭でも同じ絵を測り直し、回の数の 2 倍測っていた
+            self.assertLessEqual(len(calls), rounds + 1, f"{rounds} 回の直しで同じ絵を {len(calls)} 回測った")
+
+    def test_rejected_hand_fix_does_not_measure_same_image_again(self):
+        from PIL import Image
+        with TemporaryDirectory() as d:
+            p = engine.Painter("cagliostrolab/animagine-xl-4.0")
+            studio = Studio(FakeWords(), p, Path(d))
+            bad = {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]}
+            tried = []
+            with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                    mock.patch("atelier.qc.hand_check.check", return_value=bad) as hc, \
+                    mock.patch.object(engine, "flaws", return_value=["塗りつぶした"]), \
+                    mock.patch("atelier.ai.phase_tools.on_subject_regions", side_effect=lambda im, r: r), \
+                    mock.patch.object(p, "redraw", side_effect=lambda pr, seed, im, mask, strength: tried.append(seed) or im.copy()):
+                studio._fix_hands(Image.new("RGB", (64, 64)), "1girl", 7, lambda m: None)
+            self.assertGreater(len(tried), 1, "直しを繰り返していない")
+            self.assertEqual(hc.call_count, 1, f"直しを戻して同じままの絵を {hc.call_count} 回測った")
 
     def test_hand_check_memo_and_inspect_reuse(self):
         from PIL import Image
@@ -190,8 +210,6 @@ class DrawStateTest(unittest.TestCase):
             res = {"readable": True, "bad": [], "hands": []}
             with mock.patch("atelier.qc.hand_check.check", return_value=res) as hc:
                 self.assertIs(studio._hand_check(img, "p"), res)
-                self.assertIs(studio._hand_check(img, "p"), res)
-                self.assertEqual(hc.call_count, 1, "同じ絵を同じ頼みで測り直した")
                 path = Path(d) / "a.png"
                 img.save(path)
                 with mock.patch("atelier.ai.finishers.write_record"):

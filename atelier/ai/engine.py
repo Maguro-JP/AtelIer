@@ -2275,11 +2275,9 @@ class Studio:
                         say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
                     if self.hand_rounds:
                         # 直した絵をもう一度検品して、残った崩れを数え直す。直しが残した手・足・顔の崩れも入れる
-                        if seen is not None and seen[0] is image:   # 直しが全部戻されて絵が同じなら、測り直さない
-                            asked, odd, left = seen[1], seen[2], list(seen[3])
-                        else:
-                            asked, odd, left = check_image(image)
-                            seen = (image, asked, odd, list(left))
+                        # 直したあとは必ず検品し直す（直したら確かめる）。結果は次の回の頭で使い回す
+                        asked, odd, left = check_image(image)
+                        seen = (image, asked, odd, list(left))
                         left += [b for b in self.hand_rounds[-1].get("bad", []) if b not in left]
                 redraws.append({"seed": s_k, "bad": left})
                 if best is None or len(left) < len(best[1]):
@@ -2741,10 +2739,14 @@ class Studio:
         from atelier.ai.stall import Stall
         watch = Stall(self.STALL)
         r = -1
+        carry = None   # 前の回の直しを戻して絵が変わらなかったときの、その絵の検品の結果（同じ絵を測り直さない）
         while True:
             r += 1
-            say(f"検品しています（手と指・{r + 1} 回目）")
-            res = self._hand_check(image, prompt)
+            if carry is not None:
+                res, carry = carry, None
+            else:
+                say(f"検品しています（手と指・{r + 1} 回目）")
+                res = self._hand_check(image, prompt)
             if not res.get("readable"):
                 # 読めない検品を「崩れ 0 件の回」として記録・採用しない。読めなかっただけの回が hand_rounds に残ると、
                 # draw が直った物として検品し直し、最初に見つけた崩れ（枠の外の物まで）が記録から消えて通ったことになっていた
@@ -2805,6 +2807,7 @@ class Studio:
             made = flaws(before_round, tried, mask)
             if made:
                 say("直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
+                carry = res   # 絵は直す前のまま。次の回はこの結果で種を変えて直し直す（前は同じ絵を毎回測り直していた）
             else:
                 image = tried
         return done(image)
@@ -2885,19 +2888,15 @@ class Studio:
             say("人を消す直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
         return image
 
-    HAND_MEMO = 4   # 手の検品の結果を覚えておく絵の数（直しの回で戻した絵・最後に渡す絵を測り直さないため）
+    HAND_MEMO = 4   # 手の検品の結果を覚えておく絵の数（描き終えたあとの検品で、渡す絵を測り直さないため）
 
     def _hand_check(self, image, prompt: str = ""):
-        """手・足・顔の検品（hand_check.check）。同じ絵（同じ物）を同じ頼みで測った結果があれば使い回す。
-        前は、直しを戻した回（形を壊す直しは採らない）・崩れの一番少ない絵へ戻した回のたびに同じ絵を測り直し、
-        描き終えたあとの検品（_inspect）でも渡す絵をもう一度測っていた。検品は 1 回に数秒かかる"""
+        """手・足・顔の検品（hand_check.check）。測った絵と結果を覚え、描き終えたあとの検品（_inspect）が
+        同じ絵を測り直さないようにする（前は渡す絵をもう一度測っていた。検品は 1 回に数秒かかる）"""
         from atelier.qc import hand_check as handcheck
         memo = getattr(self, "_hand_memo", None)
         if memo is None:
             memo = self._hand_memo = []
-        for img, asked, res in memo:
-            if img is image and asked == prompt:
-                return res
         res = handcheck.check(image, asked=prompt)
         memo.append((image, prompt, res))
         del memo[:-self.HAND_MEMO]
