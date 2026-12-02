@@ -66,15 +66,16 @@ class BelongJudgment(unittest.TestCase):
         self.assertEqual(res["extra"], ["white shirt", "open shirt"])
 
     def test_no_judgment_falls_back_to_the_read_words(self):
-        # 模型が答えられないときは、固定した定義で埋めず、読めた語と頼みの語の突き合わせのまま返す
+        # 模型が答えられないときは、固定した定義で埋めず、読めた語と頼みの語の突き合わせのまま返す。
+        # 突き合わせのまま「数える」のが戻し先（2026-12-01 の決まり）。判断できなかったことを理由に全部通すと、
+        # 判断の模型が落ちた回は頼んでいない物が検品をすり抜ける（0.1.84〜0.1.85 の数え落としを戻した）
         res = run_check(UNIFORM, GOT_UNIFORM, Boom())
         self.assertEqual(res["extra"], ["skirt", "pleated skirt", "jacket", "hat"])
-        # ただし判断できなかった物は、崩れにも描かない物にもしない（数えると制服のスカートで描き直し続け、
-        # 描かない物に足すと頼んだ制服のスカートまで描かれなくなる）
         self.assertFalse(res["judged"])
-        self.assertEqual(requestcheck.counted_extras(res), [])
+        self.assertEqual(requestcheck.counted_extras(res), ["skirt", "pleated skirt", "jacket", "hat"])
         from atelier.ai import phases
-        self.assertEqual(phases._extra(res), [])
+        self.assertEqual(phases._extra(res), ["頼んでいない: skirt", "頼んでいない: pleated skirt",
+                                              "頼んでいない: jacket", "頼んでいない: hat"])
 
     def test_judged_extras_are_counted(self):
         res = run_check(UNIFORM, GOT_UNIFORM, Reply('["skirt", "pleated skirt", "jacket"]'))

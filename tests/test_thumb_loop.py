@@ -17,20 +17,19 @@ from tests import test_finish_base as fb  # noqa: E402
 
 
 class UnaskedThingAcrossThumbsTest(unittest.TestCase):
-    def test_unasked_thing_drawn_on_every_thumb_is_let_through(self):
-        """手・足・顔の崩れの無い土台に、種を替えても同じ頼んでいない物（bag）が描かれ続けるとき、
-        EXTRA_SAME_MOST 枚で頼みと一緒に描かれる物として通し、サムネイルとアタリを行き来し続けない。
-        前は数える所が土台の手の描き直し（sound_base）の中だけで、手が崩れていない土台では数えず、
-        サムネイルを 3 枚、アタリから 2 回戻って 5 枚描き、最後は「頼んでいない: bag」で未完成になった"""
+    def test_unasked_thing_drawn_on_every_thumb_is_counted_and_the_drawing_ends(self):
+        """手・足・顔の崩れの無い土台に、種を替えても同じ頼んでいない物（bag）が描かれ続けても、通したことにはしない
+        （2026-12-02 の決定: 描かれ続けた物も崩れとして数える）。描き直しは見張りが止め、描画は終わり、
+        bag は残った崩れとして出る（未完成）。サムネイルとアタリの間を回り続けない"""
         painter = fb.SeedPainter()
         C = fb.checks_with(painter, set())
         C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["bag"],
                                                          "people": [], "body": []})
         got, said = fb.BrokenBaseTest().draw(painter, C)
-        self.assertEqual(len(fb.scratch_paints(painter)), phases.EXTRA_SAME_MOST, painter.log)
-        self.assertTrue(any("「bag」は種を替えても" in s and "一緒に描かれる物として通します" in s for s in said), said)
-        self.assertFalse([s for s in said if "アタリからサムネイルへ戻る" in s], said)
-        self.assertTrue(got["complete"], got["left"])
+        self.assertFalse([s for s in said if "一緒に描かれる物として通します" in s], said)
+        self.assertLessEqual(len([s for s in said if "アタリからサムネイルへ戻る" in s]), phases.ATARI_BACK_PATIENCE, said)
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("bag" in f for f in got["left"]), got["left"])
 
 
 class HopelessRequestCheckTest(unittest.TestCase):

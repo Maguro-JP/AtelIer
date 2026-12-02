@@ -111,8 +111,9 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         got = {t: p for t, p in full.items() if p >= READ_LEAST}
         from atelier.qc import body_check as bodycheck
         extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
-        # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
-        # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
+        # judged: 頼みの一部かを思考の模型が判断できたか（記録のためだけに残す）。
+        # 判断できなかった物も、突き合わせのまま extra に残して数える（2026-12-01 の決まり）。
+        # 判断できなかったことを理由に数え落とすと、判断の模型が落ちた回は検品がすり抜ける
         sub = stand_in(tags, full)
         missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
         return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
@@ -123,9 +124,9 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
 
 
 def counted_extras(res: dict) -> list[str]:
-    """崩れとして数え、描かない物に足してよい頼んでいない物。頼みの一部かを思考の模型が判断できなかった物は数えない
-    （制服のスカートを頼んでいない物と数え、描かない物に足すと、頼んだ制服のスカートまで描かれなくなる）"""
-    if not res.get("readable") or not res.get("judged", True):
+    """崩れとして数え、描かない物に足してよい頼んでいない物。読めた物は全部数える。
+    頼みの一部かを判断できなかった物も、突き合わせのまま数える（判断できなかったことは合格ではない）"""
+    if not res.get("readable"):
         return []
     return list(res.get("extra", []))
 
