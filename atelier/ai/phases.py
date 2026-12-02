@@ -494,18 +494,28 @@ def subject_kind(prompt, req=None) -> str:
     ロボットは人型か箱型か分からなければ人型とみなす（箱型は「箱」などの言葉で物になる）。
     タガーが読めて、人物・動物・生き物を見つけなければ物。決め手が無ければ曖昧なので人として扱う（検品を全部回す側に倒す）"""
     low = str(prompt).lower()
-    # portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ると、犬の portrait を人として扱い、
-    # 人の手の検品（動物に人の手は無い）が読めない絵として描き直させる。描く物の言葉が無いときだけ人の印にする
-    if _has_word(low, tuple(w for w in PERSON_WORDS if w not in FRAMING_WORDS)):
+    persons = tuple(w for w in PERSON_WORDS if w not in FRAMING_WORDS)
+    if _has_word(low, persons):
         return "person"
+    # portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ると、犬の portrait を人として扱い、
+    # 人の手の検品（動物に人の手は無い）が読めない絵として描き直させる。ただし人の印から外すのは動物の言葉があるときだけにする。
+    # 乗り物・建物・亜人の言葉は人の肖像にもよく付き（pilot と airplane、samurai と house、elf）、外すと人の肖像を
+    # 物・顔のある物として扱い、人の手の指・体の検品が外れて崩れた手を通した。動物の言葉があっても（猫耳の人の cat ears）、
+    # タガーが人を読めば人にする。タガーの portrait のタグは構図の印なので、人の印に数えない（犬の portrait を人に戻さない）
+    if _has_word(low, FRAMING_WORDS):
+        if not _has_word(low, ANIMAL_WORDS):
+            return "person"
+        if req is not None and req.get("readable"):
+            read = req.get("read", {}) or {}
+            tags = " ".join(k.lower() for k, v in read.items() if v >= 0.3)
+            if req.get("people") or _has_word(tags, persons):
+                return "person"
     if _has_word(low, ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS):
         return "face"
     if _has_word(low, NON_HUMANOID_WORDS):
         return "object"
     if _has_word(low, ROBOT_WORDS):
         return "face"
-    if _has_word(low, FRAMING_WORDS):
-        return "person"
     if req is not None and req.get("readable"):
         if req.get("people"):
             return "person"

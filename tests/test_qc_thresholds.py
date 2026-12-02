@@ -161,6 +161,32 @@ class PortraitOfAnimalTest(unittest.TestCase):
         self.assertEqual(phases.subject_kind("portrait", {"readable": True, "people": [], "read": {}}), "person")
 
 
+class PortraitOfPersonWithThingsTest(unittest.TestCase):
+    """portrait を人の印から外す範囲を広く取ったので、乗り物・建物・亜人の言葉が付いた人の肖像（pilot と airplane、
+    samurai と house、elf）を物・顔のある物として扱い、人の手の指・体の検品を回さずに崩れた手を通した。
+    人の言葉の表に無い職業の語（pilot・sailor・samurai・maid）の人の肖像は、ほかの語に引かれずに人のままにする"""
+
+    def test_portrait_with_vehicle_building_or_elf_is_person(self):
+        from atelier.ai import phases
+        tags = {"readable": True, "people": [], "read": {"1girl": 0.9, "airplane": 0.6}}
+        for prompt in ("portrait, pilot, airplane, smile", "a portrait of a sailor on a ship",
+                       "portrait, samurai, house", "portrait, elf, pointy ears"):
+            self.assertEqual(phases.subject_kind(prompt), "person", prompt)
+            self.assertEqual(phases.subject_kind(prompt, tags), "person", prompt)
+
+    def test_portrait_with_animal_ears_is_person_when_tagger_reads_a_person(self):
+        from atelier.ai import phases
+        tags = {"readable": True, "people": [], "read": {"1girl": 0.9, "cat ears": 0.8}}
+        self.assertEqual(phases.subject_kind("portrait, maid, cat ears", tags), "person")
+
+    def test_animal_portrait_stays_animal_when_tagger_reads_the_portrait_tag(self):
+        # タガーの portrait のタグ（寄りの構図）は人の印にしない。人の印にすると、犬の portrait を人に戻してしまう
+        from atelier.ai import phases
+        tags = {"readable": True, "people": [], "read": {"dog": 0.9, "portrait": 0.8, "no humans": 0.9}}
+        self.assertEqual(phases.subject_kind("dog, portrait", tags), "face")
+        self.assertEqual(phases.subject_kind("portrait of a cat", tags), "face")
+
+
 class JapaneseCountWordTest(unittest.TestCase):
     """頼んだ物の数を日本語の数の語で部分一致で探していたので、「三つ編み」「十字」の中の数を頼んだ数と読み、
     塊の数と比べて「物の数が違う」としていた。数の語のすぐ後に漢字が続く（言葉の一部）ときは数えない。助数詞は数える"""
