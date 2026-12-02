@@ -136,6 +136,60 @@ class FixStepTest(unittest.TestCase):
         self.assertEqual((getattr(w.activity, "steps_done", None), getattr(w.activity, "steps_total", None)), (3, 24))
         self.assertIn("3/24", w.activity.state.text())
 
+    def test_fix_progress_does_not_go_back_across_regions_and_seams(self):
+        """2 か所を囲んで直すと、欄の帯と外へ出す割合は囲みと継ぎ目をまたいでも戻らず、全体の進みで満ちる。
+        前は描画の i/n だけを読み、1 か所目で 100% まで満ちたあと、2 か所目と継ぎ目の描き直しで頭へ戻っていた"""
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+
+        class StepPainter(FakePainter):
+            """本物と同じく、強さに合わせた歩数で on_step を呼ぶ（atelier/ai/engine.py の _redraw）"""
+            def redraw(self, prompt, seed, image, mask, on_step=None, strength=0.75, **kw):
+                total = int(32 * strength)
+                for i in range(1, total + 1):
+                    if on_step:
+                        on_step(i, total)
+                return super().redraw(prompt, seed, image, mask, **kw)
+
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        studio = Studio(FakeWords(), StepPainter(), Path(d.name))
+        w = Window(studio)
+        w.closing_checked = True
+        w.activity.begin("赤いマフラー", "直す")
+        emitted, bars, after_first = [], [], []
+        w.activity.changed.connect(lambda _text, pct: emitted.append(pct))
+
+        def on_status(msg):
+            w.on_status(msg)
+            bar = w.activity.bar
+            if bar.maximum() > 0:
+                bars.append((msg, bar.value() / bar.maximum()))
+            if msg.startswith("描いています（24/24・1/2 か所目）"):
+                after_first.append(emitted[-1])
+
+        image = Image.new("RGB", (64, 96), "white")
+        regions = []
+        for box in ((4, 4, 30, 30), (34, 50, 60, 90)):
+            mask = Image.new("L", image.size, 0)
+            mask.paste(255, box)
+            regions.append((mask, "赤いマフラー"))
+        # 継ぎ目が残ったことにして、囲みごとに継ぎ目の描き直し（「…か所目の継ぎ目」）も通す
+        with mock.patch("atelier.ai.engine.seams", side_effect=lambda before, after, mask: mask.convert("L")):
+            studio.fix(image, regions, 1, on_status=on_status, strength=0.75, check=False)
+        shown = [p for p in emitted if p >= 0]
+        backs = [(a, b) for a, b in zip(shown, shown[1:]) if b < a]
+        self.assertEqual(backs, [], f"外へ出す割合が戻りました: {shown}")
+        bar_backs = [(m1, a, m2, b) for (m1, a), (m2, b) in zip(bars, bars[1:]) if b < a]
+        self.assertEqual(bar_backs, [], "欄の帯が戻りました")
+        self.assertEqual(after_first, [50], "1 か所目の描画が終わった所は、2 か所のうちの半分")
+        self.assertEqual(shown[-1], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

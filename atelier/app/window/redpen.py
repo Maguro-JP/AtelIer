@@ -312,4 +312,19 @@ class RedpenMixin:
         # 直しの描画は「描いています（i/n・k/m か所目）」と囲みの番号が続くので、「・」の前で切れる形も読む。
         # 「（i/n）」だけを読んでいたときは、直しの間ずっと帯が往復したまま何歩目かが出なかった
         m = re.search(r"（(\d+)/(\d+)[）・]", msg)
-        self.activity.status(msg, *(int(m.group(1)), int(m.group(2))) if m else (None, None))
+        step, total = (int(m.group(1)), int(m.group(2))) if m else (None, None)
+        part = re.search(r"・(\d+)/(\d+) か所目(の継ぎ目)?）", msg) if m else None
+        if part and total:
+            # 描画の i/n は囲みごとに 1 から数え直すので、そのまま帯に入れると 1 か所目で満ちたあと 2 か所目で頭へ戻った。
+            # k/m か所目を使い、(k-1)/m に i/(n*m) を足した全体の進みにする
+            k, count = int(part.group(1)), int(part.group(2))
+            if part.group(3):
+                # 継ぎ目の描き直しは、その囲みの描画が終わったあとに足される。歩数が前もって分からないので、
+                # 帯はその囲みの終わりで止め（戻さない）、何歩目かは詳細の文で出す
+                seen = getattr(self, "_fix_region_steps", None)
+                n = seen[1] if seen and seen[0] == (k, count) else total
+                step, total = k * n, count * n
+            else:
+                self._fix_region_steps = ((k, count), total)
+                step, total = (k - 1) * total + step, count * total
+        self.activity.status(msg, step, total)
