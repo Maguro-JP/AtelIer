@@ -178,6 +178,15 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), [])
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}, {"skirt"}), ["頼んでいない: bag"])
 
+    def test_base_that_never_gets_better_moves_on_with_the_best_one(self):
+        """どの種でも同じ崩れが残る（減らない）土台で、描き直し続けない。BASE_PATIENCE 回続けて減らなければ、
+        一番崩れの少ない土台で先へ進む（前はサムネイルから先へ進めなかった）"""
+        painter = SeedPainter()
+        C = checks_with(painter, {SEED + k * phases.BASE_RESEED for k in range(1000)})   # 何枚描いても崩れている
+        got, said = self.draw(painter, C)
+        self.assertLessEqual(len(scratch_paints(painter)), phases.BASE_PATIENCE + 2, painter.log)
+        self.assertTrue(any("崩れが減らなくなったので、一番崩れの少ない土台" in x for x in said), said)
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}

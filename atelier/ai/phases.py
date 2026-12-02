@@ -101,7 +101,10 @@ BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
 BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
-BASE_SAME_MOST = 3    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
+BASE_PATIENCE = 2    # 土台の描き直し: 崩れの数がこれだけ続けて減らなかったら、一番崩れの少ない土台で進む（atelier/ai/stall.py）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
+THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れの数が 2 回続けて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
+EXTRA_SAME_MOST = 2  # 種を替えてもこの枚数続けて描かれた頼んでいない物は、頼みと一緒に描かれる物として通す（私の推測の値）
+BASE_SAME_MOST = 2    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
 BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
 THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れていれば描き直す（F64）。偽の検品の回数で組んだ前からの試験
                      # （tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
@@ -577,6 +580,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
     from atelier.ai.phase_plan import Plan, step
+    from atelier.ai.stall import Stall
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
@@ -826,6 +830,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
         # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
         avoid0, unasked, extra_seen, counted = getattr(painter, "avoid", None), [], {}, None
+        watch, best = Stall(BASE_PATIENCE), None   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
         try:
             while True:
                 stop()
@@ -836,6 +841,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if not flaws:
                     if n > 1:
                         say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
+                    break
+                if counted is not raw and (best is None or len(flaws) < len(best[2])):
+                    best = (raw, s_raw, list(flaws))
+                if counted is not raw and not watch.step(len(flaws)):
+                    raw, s_raw = best[0], best[1]
+                    say(f"土台を {n} 枚描いても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
+                        f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
                     break
                 shape = tuple(sorted(_shape(flaws)))
                 same = same + 1 if shape == last else 1
@@ -853,14 +865,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
                 bp = memo.get("base_parts")
                 req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-                # 種を替えても BASE_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
+                # 種を替えても EXTRA_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
                 # 落とし続けると先へ進めない（制服のスカート・上着で、土台を 40 枚以上描き直し続けた）
                 ok = st.setdefault("extra_ok", set())
                 fresh = counted is not raw   # 同じ土台を測り直したときは数え直さない
                 counted = raw
                 for e in (req_b.get("extra") or []) if req_b.get("readable") and fresh else []:
                     extra_seen[e] = extra_seen.get(e, 0) + 1
-                    if extra_seen[e] >= BASE_SAME_MOST and e not in ok:
+                    if extra_seen[e] >= EXTRA_SAME_MOST and e not in ok:
                         ok.add(e)
                         say(f"「{e}」は種を替えても {extra_seen[e]} 枚続けて描かれたので、この頼みと一緒に描かれる物として通します")
                 if any(f.startswith("頼んでいない: ") and f[len("頼んでいない: "):] in ok for f in flaws):
@@ -2406,8 +2418,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             row_k = final.get(k_)
             if row_k is not None and (k_ == 2 or at == "サムネイル"):
                 row_k["closed"] = True
+        ok = set(st.get("extra_ok") or ())   # 種を替えても描かれ続けて通した物は、やり直しても通したままにする
         st.clear()
         st.update(entry.get(1) or entry_step)
+        if ok:
+            st["extra_ok"] = ok | set(st.get("extra_ok") or ())
         st["layers"] = {}   # 前の土台から抜いたレイヤーは、描き直す土台と構図が違うので持ち越さない
         st["seed"] = new_seed
         visits[1] += 1
@@ -2895,13 +2910,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
+                        thumb_watch = memo.setdefault("thumb_stall", Stall(THUMB_PATIENCE))
                         if i == 1 and not only_draw and THUMB_SHAPE and (set(got_flaws) != {items.UNREADABLE} or not hopeless) \
+                                and thumb_watch.step(len(got_flaws)) \
                                 and redraw_from_thumbs(item, got_flaws, "サムネイルの検品", at="サムネイル"):
                             # サムネイルは軽いので、直すより描き直す。崩れの無いサムネイルが描けるまで先へ進まない（回数の上限は置かない）
                             pass
                         elif i <= 1:
                             # 目的は直さずに次へ進む。サムネイルの崩れで描き直せない物（部品が無くて読めない検品、種を替えても同じ土台しか
                             # 描かない模型）は、アタリで確かめる物の一覧（make_checklist）に入れ、アタリで必ず測って直しきる
+                            if i == 1 and thumb_watch.exhausted:
+                                say(f"サムネイルを {thumb_watch.rounds} 回見ても崩れが減らなくなったので、描き直しをやめて先へ進みます。"
+                                    "残った崩れはアタリで直します")
                             if hopeless:
                                 say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(hopeless)}）。アタリで必ず測ります")
                             say(f"「{names[i]}」の崩れは、アタリで確かめる物に入れて、アタリで直しきります")

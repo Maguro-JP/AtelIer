@@ -265,7 +265,7 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
         res = handcheck.check(im, asked=tags)
         asked = requestcheck.check(im, tags, fetch=True) if tags else {"readable": False, "missing": []}
         print(f"構図 {k + 1}回目（種 {s_k}）: {handcheck.summary(res)}　{requestcheck.summary(asked)}", flush=True)
-        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in asked.get("extra", [])]
+        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in requestcheck.counted_extras(asked)]
         rounds.append({"try": k + 1, "seed": s_k, "bad": bad, "readable": res["readable"]})
         if best is None or len(bad) < len(best[1]):
             best = (im, bad)

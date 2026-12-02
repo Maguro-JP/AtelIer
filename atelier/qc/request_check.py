@@ -87,6 +87,14 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
 
+def counted_extras(res: dict) -> list[str]:
+    """崩れとして数え、描かない物に足してよい頼んでいない物。頼みの一部かを思考の模型が判断できなかった物は数えない
+    （制服のスカートを頼んでいない物と数え、描かない物に足すと、頼んだ制服のスカートまで描かれなくなる）"""
+    if not res.get("readable") or not res.get("judged", True):
+        return []
+    return list(res.get("extra", []))
+
+
 def summary(res: dict) -> str:
     if not res["readable"]:
         return f"検品: {res.get('reason', '頼んだ物を読めませんでした')}"
