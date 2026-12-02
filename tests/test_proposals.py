@@ -325,9 +325,12 @@ class ProposalsTest(Flow):
         self.start()
         self.until(lambda: self.box() is not None and self.box().ready() == 1)
         first = self.box()
-        self.painter.hold = set()
         self.asked.append((first.ready(), first.fix))
         QTest.mouseClick(first.redo, Qt.LeftButton)
+        # 2 枚目を描いている途中のまま押す。前は押す前に止めを外していて、機械が混むと押すまでに 2 枚目が描き終わり、
+        # 3 枚目（102）を描き始めてから押していた（並びが [100, 101, 102, 100, 101, 102] になって落ちた）。
+        # 押したら止めた回の糸は窓が止めるので、ここで外すのは、やり直した回の 2 枚目を止めないため
+        self.painter.hold = set()
         self.until(lambda: self.box() is not None and self.box() is not first)
         self.pick(NONE)
         self.assertEqual(self.paints(), [100, 101, 100, 101, 102])
