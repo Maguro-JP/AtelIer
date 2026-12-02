@@ -70,6 +70,40 @@ class CanvasFixTest(unittest.TestCase):
         self.assertEqual(len(c.redpen.marks), 1)
         self.assertEqual(c.redpen.texts, ["手を直して"])
 
+    def test_hidden_mark_stays_hidden_after_undo(self):
+        """隠した印は、消して元に戻しても、足して元に戻してやり直しても、隠したまま戻る。
+        前は見える印として戻り、次の直しで隠したはずの所まで直していた"""
+        c = self.w.canvas
+        c.replace_with_image(str(self.src))
+        c.set_tool("redpen")
+        mark(c.redpen, 10, 10)
+        mark(c.redpen, 100, 100)
+        self.w.layer_panel.refresh()
+        self.pen_rows()[0].setCheckState(Qt.Unchecked)   # 欄で「赤ペン 2」を隠す
+        self.assertEqual(c.redpen.hidden, [False, True])
+        self.w.layer_panel.refresh()
+        self.w.layer_panel.list.setCurrentItem(self.pen_rows()[0])
+        self.w.layer_panel._delete()   # 「－」で印 2 を消す
+        self.assertEqual(len(c.redpen.marks), 1)
+        c.undo()   # 消した印 2 を戻す
+        self.assertEqual(len(c.redpen.marks), 2)
+        self.assertEqual(c.redpen.hidden, [False, True])
+        self.assertEqual(c.redpen.shown(), [1])
+        self.assertEqual(len(self.w.fix_regions("")), 1)
+        self.w.layer_panel.refresh()
+        self.assertEqual(self.pen_rows()[0].checkState(), Qt.Unchecked)   # 欄でも隠したまま
+        c.redo()   # もう一度消して、また戻す
+        self.assertEqual(c.redpen.hidden, [False])
+        c.undo()
+        self.assertEqual(c.redpen.hidden, [False, True])
+        c.undo()   # 足した印 2 を外して、やり直すで戻す
+        self.assertEqual(len(c.redpen.marks), 1)
+        c.redo()
+        self.assertEqual(len(c.redpen.marks), 2)
+        self.assertEqual(c.redpen.hidden, [False, True])
+        self.assertEqual(c.redpen.shown(), [1])
+        self.assertEqual(len(self.w.fix_regions("")), 1)
+
     def test_fix_from_menu(self):
         c = self.w.canvas
         c.replace_with_image(str(self.src))
