@@ -443,3 +443,4 @@
 | F72 | Pro モードで、頼んでいない物で落ちた土台が同じ物で落ち続けるのを、次の土台で打ち消して減らす（2026-12-02、本物の確かめ 46735353281 から） | 直した（0.1.82） |
 | F73 | Company から AtelIer に頼めるようにする（2026-12-02） | 入れた（本物の Company の partners から口を見つけて draw を呼び、頼みが届くことを確かめた。Company から頼んで本物の模型で描き終えるところは確かめていない） | atelier/app/company_link.py、atelier/app/window/company.py、tests/test_company_link.py |
 | F74 | スマホから頼む仕組みを AtelIer 単体でも入れ、APK も Release に付ける（2026-12-02） | 入れた（APK は Actions で組む。実機の Android に入れて開くところは確かめていない） | android/、.github/workflows/atelier-e2e.yml、atelier/app/phone_server.py |
+| F77 | サムネイルの段階の検品で落としまくって進めない。改悪（2026-12-02） | 直した（頼みの一部かを判断できなかった物と、種を替えても 3 枚続けて描かれた物では、土台を落とさない。直しを外した試験は終わらずに止まり、直すと通る。本物の模型では確かめていない） | atelier/ai/phases.py、atelier/qc/request_check.py、tests/test_finish_base.py |
