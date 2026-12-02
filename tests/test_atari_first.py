@@ -329,3 +329,57 @@ class LaterPhaseShapeTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+class SameImageCheckTest(unittest.TestCase):
+    def test_same_image_is_not_measured_twice_by_the_same_check(self):
+        """同じ絵を、姿勢・体・手・体の点の模型で 2 度読まない（前は 1 枚の描画で、姿勢 9 回のうち 4 回が同じ絵の読み直しだった）"""
+        log = {"pose": [], "body": [], "points": [], "hands": []}
+        B = base_checks(lambda _im: dict(CLEAN_HAND))
+
+        def wrap(name):
+            f = getattr(B, name)
+
+            def g(image, *a, **k):
+                log[name].append(image)
+                return f(image, *a, **k)
+            return staticmethod(g)
+
+        class C(B):
+            pose, body, points, hands = wrap("pose"), wrap("body"), wrap("points"), wrap("hands")
+
+        got, said, _kept = run(BasePainter(), C)
+        self.assertTrue(all(log.values()), {k: len(v) for k, v in log.items()})
+        for name, seen in log.items():
+            again = [i for i, im in enumerate(seen) if any(im is x for x in seen[:i])]
+            self.assertEqual(again, [], f"{name} が同じ絵を読み直しています")
+
+    def test_failed_check_is_not_remembered(self):
+        """例外で読めなかった検品は覚えない。測るたびに読めなかった理由を残す（理由で、描き直しても読めない検品かを決めている）"""
+        calls = {"n": 0}
+
+        class C:
+            @staticmethod
+            def pose(image):
+                calls["n"] += 1
+                raise RuntimeError("壊れている")
+
+        safe = phases._Safe(C)
+        from PIL import Image
+        im = Image.new("RGB", (8, 8))
+        self.assertFalse(safe.pose(im)["readable"])
+        self.assertFalse(safe.pose(im)["readable"])
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(len(safe.failures), 2)
+
+    def test_remembered_result_is_a_copy(self):
+        """使い回す結果を呼んだ側が書き換えても、次に読む結果は変わらない"""
+        class C:
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": []}
+
+        safe = phases._Safe(C)
+        from PIL import Image
+        im = Image.new("RGB", (8, 8))
+        safe.body(im, "p")["readable"] = False
+        self.assertTrue(safe.body(im, "p")["readable"])
