@@ -2391,7 +2391,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             here = st.get("image")
             if memo.get("atari_back_seen") is not here or here is None:
                 memo["atari_back_seen"] = here
-                memo["atari_back_go"] = watch.step(len(list(flaws)))
+                # 渡すのはこのアタリの崩れ全部の数（サムネイルの見張りと同じ）。最初に描き直しを決めた項目の数だけを渡すと、
+                # 描き直しごとに別の項目の数を比べ、崩れが 3→2→1 と減っていても「減らなくなった」と数えて諦めていた
+                got = memo["measured"].get(2)
+                whole = got[2].get("flaws") if got is not None and got[0] is here else None
+                memo["atari_back_go"] = watch.step(len(whole) if whole else len(list(flaws)))
             if not memo["atari_back_go"]:
                 say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")

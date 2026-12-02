@@ -2,6 +2,7 @@
 
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
 - アタリからサムネイルへ戻る描き直しの種は、初めの種から決まる（途中の直しの種で初めの種を上書きしない）
+- アタリからサムネイルへ戻る見張りは、アタリの崩れ全部の数で進みを見る（崩れが減っている間は諦めない）
 """
 import os
 import sys
@@ -50,6 +51,34 @@ class RedrawSeedTest(unittest.TestCase):
         self.assertTrue(redo)
         self.assertEqual([r["seed"] for r in redo], [5 + phases.BASE_RESEED * r["times"] for r in redo])
 
+
+
+class AtariBackCountsAllFlawsTest(unittest.TestCase):
+    def test_back_watch_sees_whole_atari(self):
+        """アタリの崩れが 3（人数 1 + 骨組み 2）→ 2 → 1 → 0 と描き直すたびに減るなら、諦めずに崩れの無いアタリまで描き直す。
+        前は描き直しを決めた項目の数（人数 1 → 骨組み 2 → 骨組み 1）を比べ、減っているのに 3 枚目で「減らなくなった」と諦めた"""
+        from tests.test_atari_first import CLEAN_HAND, UniquePainter, base_checks, run
+        painter = UniquePainter()
+        plan = {1: (True, 2), 2: (False, 2), 3: (False, 1)}   # 土台の枚数 → (人数の崩れ, 骨組みの崩れの数)
+
+        def atari(image):
+            return not any(image is b for b in painter.bases) and not pt.line_like(image)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                bad = atari(image) and plan.get(len(painter.bases), (False, 0))[0]
+                return {"readable": True, "missing": [], "extra": [], "people": ["multiple girls 0.9"] if bad else [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                nb = plan.get(len(painter.bases), (False, 0))[1]
+                return {"readable": True, "bad": ["腕が 3 本", "脚が 3 本"][:nb] if atari(image) else [], "avoid": []}
+
+        got, said, _kept = run(painter, C)
+        self.assertFalse(any("描き直しても崩れが減らなくなったので" in m for m in said), [m for m in said if "減らなく" in m])
+        self.assertEqual(len([m for m in said if "アタリからサムネイルへ戻る" in m]), 3)
+        self.assertTrue(got["complete"], got["left"])
 
 
 if __name__ == "__main__":
