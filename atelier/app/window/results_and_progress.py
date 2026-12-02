@@ -282,14 +282,13 @@ class ResultsAndProgressMixin:
             self.activity.idle_check()
             return False
         engine.kill_thread(getattr(obj, "tid", None))
-        if obj is not None:
-            obj.failed.connect(worker.quit)
-            obj.done.connect(worker.quit)
         self._zombies = getattr(self, "_zombies", [])
         self._zombies.append((worker, obj, t0))
         worker.finished.connect(self._reap)
-        if not worker.isRunning():
-            worker.quit()
+        # quit はすぐ呼ぶ。前は done/failed に quit をつないで待ったが、描き終わった直後に止めると done はもう出たあとで
+        # 届かず、exec が回り続けて糸が終わらなかった（メモリが返らず、閉じても裏の処理が残った）。
+        # run は started の中で走るので、run の最中に呼んだ quit は run が戻ったあとの exec をすぐ終わらせる
+        worker.quit()
         self.thread, self._worker = None, None
         self.canvas.show_overlay(None)
         if self.activity.started is not None:
