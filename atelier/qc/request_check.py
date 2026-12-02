@@ -34,6 +34,11 @@ SOLO = ("solo", "1girl", "1boy", "1other")
 
 
 GENDER_LEAST = 0.2   # この値より低ければ、頼んだ男女の印は絵から読めなかったとみる（missing と同じ値）
+# タグは低い確からしさまで読む。missing（0.2）・solo（0.2）・GENDER_LEAST（0.2）は 0.35 未満の値で決めてあるのに、
+# 読む側が 0.35 未満を捨てていたので、0.2〜0.35 で読めた頼んだ物を「描かれていない」、solo を「人数が違う（solo 0.0）」とした。
+# 他の検品に渡す read は、今まで通り READ_LEAST 以上だけにする（人がいるかの見方などを変えない）
+READ_LOW = 0.05      # tools/gen/tagger.py の check と同じ
+READ_LEAST = 0.35    # tools/gen/tagger.py の read の既定
 
 
 def stand_in(tags: str, got: dict) -> str | None:
@@ -95,20 +100,21 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
             try:
                 tmp = Path(d) / "check.png"
                 image.save(tmp, compress_level=1)   # 画素は同じ。書く時間を縮める
-                got = tg.read(str(tmp))
+                full = tg.read(str(tmp), threshold=READ_LOW)
             finally:
                 shutil.rmtree(d, ignore_errors=True)   # 1 枚ごとに書く絵を一時の置き場に溜めない
         else:
-            got = tg.read(str(image))
+            full = tg.read(str(image), threshold=READ_LOW)
+        got = {t: p for t, p in full.items() if p >= READ_LEAST}
         from atelier.qc import body_check as bodycheck
         extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
         # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
         # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
-        sub = stand_in(tags, got)
-        missing = [m for m in tg.missing(tags, got) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
+        sub = stand_in(tags, full)
+        missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
         return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
                 "judged": belong is not None, "read": got,
-                "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
+                "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
