@@ -48,6 +48,24 @@ class FinishGuardTest(Base):
         self.assertIsNone(w.activity.started)
         self.assertTrue(w.button.isEnabled())
 
+    def test_fail_cleanup_failure_does_not_leave_window_busy(self):
+        """描けなかったときの片付け（一時停止の件を読み直すなど）が落ちても、裏の糸を片付けてボタンを戻す。
+        一時停止の置き場を読む間にファイルが消えると、読み直しが OSError で落ちた"""
+        w = self.window()
+        w.choose_way(AI_MODE)
+        w._pick_way()
+
+        def broken(*a, **k):   # 理由に「一時停止」を含む回は、fail が一時停止の件を読み直す（offer_paused）
+            raise RuntimeError("メモリが足りないので一時停止しました")
+        with mock.patch.object(w.studio, "draw", broken), mock.patch.object(w.studio, "draw_anyway", broken, create=True), \
+                mock.patch.object(type(w), "offer_paused", side_effect=OSError("消えた")), \
+                mock.patch("atelier.agent.commands.needs_model", lambda *a, **k: False):
+            w.entry.setText("赤いマフラーの女の子")
+            w.send()
+            self.assertTrue(self.wait(w, lambda: w.thread is None, 20), "描けなかったときの片付けで止まった")
+        self.assertIsNone(w.activity.started)
+        self.assertTrue(w.button.isEnabled())
+
 
 if __name__ == "__main__":
     unittest.main()

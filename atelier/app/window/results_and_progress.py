@@ -400,6 +400,12 @@ class ResultsAndProgressMixin:
     def fail(self, why: str):
         if self._stale():
             return
+        try:
+            self._fail(why)
+        except Exception as e:   # noqa: BLE001  片付けの途中で落ちても、窓を「描いている途中」のまま残さない（finish と同じ）
+            self._end_after_crash("描けなかったときの片付け", e)
+
+    def _fail(self, why: str):
         if getattr(self, "_fix_hid", None):
             self._end_fix_only()
         self.canvas.show_overlay(None)
