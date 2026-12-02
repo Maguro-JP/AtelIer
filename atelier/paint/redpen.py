@@ -317,15 +317,17 @@ def notes(text: str, count: int) -> list[str]:
     """チャットの文から、印の番号ごとの指示を取り出す。番号の無い文は、すべての印に付ける"""
     per: dict[int, list[str]] = {}
     common: list[str] = []
-    for part in re.split(r"[\n、。]|(?=[①-⑳])|(?=(?<!\d)\d+\s*[:：.)）番\s])", text):
+    # 数字は、後ろに区切り（: . ) 番）が付いたときだけ印の番号とみなす。空白だけの「目を 2 倍に」「5 本の指に」は
+    # 指示の中の数で、番号として切ると指示がちぎれ、修正依頼の名前とも一致しなくなる
+    for part in re.split(r"[\n、。]|(?=[①-⑳])|(?=(?<!\d)\d+\s*[:：.)）番])", text):
         part = part.strip()
         if not part:
             continue
-        m = re.match(r"^([①-⑳]|\d+)\s*(?:番(?:目)?(?:は|を)?|[:：.)）])?\s*(.*)$", part)
-        if m and (m.group(1) in CIRCLED or m.group(1).isdigit()) and m.group(2):
+        m = re.match(r"^([①-⑳]|\d+)\s*(番(?:目)?(?:は|を)?|[:：.)）])?\s*(.*)$", part)
+        if m and (m.group(1) in CIRCLED or m.group(2)) and m.group(3):
             n = CIRCLED.index(m.group(1)) + 1 if m.group(1) in CIRCLED else int(m.group(1))
             if 1 <= n <= count:
-                per.setdefault(n, []).append(m.group(2).strip())
+                per.setdefault(n, []).append(m.group(3).strip())
                 continue
         common.append(part)
     return ["、".join(per.get(n, []) + common) for n in range(1, count + 1)]

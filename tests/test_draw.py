@@ -1189,6 +1189,16 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(notes("①指を5本に②目を大きく", 2), ["指を5本に", "目を大きく"])
         self.assertEqual(notes("もっときれいに", 2), ["もっときれいに", "もっときれいに"])
 
+    def test_notes_keep_counts_in_words(self):
+        """指示の中の数（「2 倍」「5 本」）は印の番号ではない。ちぎって印ごとに分けると、模型に半分の指示しか届かない"""
+        from atelier.paint.redpen import merge, notes
+        self.assertEqual(notes("目を 2 倍に大きく", 2), ["目を 2 倍に大きく"] * 2)
+        self.assertEqual(notes("指を 5 本に", 5), ["指を 5 本に"] * 5)
+        self.assertEqual(notes("脚を 2 本に分ける", 2), ["脚を 2 本に分ける"] * 2)
+        self.assertEqual(notes("5 本の指に", 5), ["5 本の指に"] * 5)
+        self.assertEqual(merge(["", ""], "目を 2 倍に大きく"), ["目を 2 倍に大きく"] * 2)
+        self.assertEqual(notes("1 番は手を直して 2: 帽子を青に", 2), ["手を直して", "帽子を青に"])
+
     def test_circle_mask_fills_inside(self):
         self.circle(60, 60, 30)
         m = self.w.canvas.redpen.masks()[0]
