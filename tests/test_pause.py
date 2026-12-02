@@ -124,6 +124,38 @@ class PhasesPauseTest(KeepDir):
         self.assertTrue(first.startswith("工程 0/"), first)   # 最初の工程（目的）から描き直している
         self.assertEqual([r["phase"] for r in got["phases"]], phases.NAMES)
 
+    def test_old_record_without_base_asks_before_redrawing(self):
+        """前の版の一時停止の記録（土台の絵が無い）から再開すると、アタリから後は土台に直しを掛けるので続きからは描けない。
+        黙って描き直さず、知らせて聞き、利用者が「構図から描き直す」を選んだときだけ白紙から描き直す。聞けないときは止める"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        from atelier.ai.engine import Stopped
+        from atelier.ai.phase_plan import Plan
+        p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
+        p.start()
+        self.addCleanup(p.stop)
+        C, _ = checks(False)
+        painter = FailingPainter(3, membudget.MemoryDanger("危ない"))
+        k = pausekeep.key("phases", "t", 5)
+        with self.assertRaises(pausekeep.Paused):
+            phases.draw(painter, "1girl", 5, (64, 96), self.d / "k", checks=C, pause_key=k, pause_job={"text": "t"})
+        kept = pausekeep.state(k)
+        self.assertGreaterEqual(Plan.load(phases.NAMES, phases.HIDDEN, kept["plan"]).current()["phase"], 2)
+        kept["st"].pop("base", None)   # 前の版の記録には土台が無い
+        pausekeep.save(k, "phases", "前の版", {"text": "t"}, kept)
+        n0, log0 = painter.n_paint, len(painter.log)
+        with self.assertRaises(Stopped):   # 聞けない（ask が無い）ときは、黙って描き直さずに止める
+            phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", checks=C, pause_key=k, resume=True)
+        self.assertEqual(painter.n_paint, n0)
+        said = []
+        got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k3", checks=C, pause_key=k, resume=True,
+                          ask=lambda *a: phases.RESTART, say=said.append)
+        self.assertTrue(any("土台の絵がありません" in m for m in said), said[:4])
+        self.assertTrue(any("構図から描き直します" in m for m in said))
+        scratch = [x for x in painter.log[log0:] if x[0] == "paint" and not x[3]]
+        self.assertEqual(len(scratch), 1, painter.log)   # 白紙から描くのは、選んだ描き直しの 1 回だけ
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
+
     def test_memory_danger_pauses_and_resumes_same_phase(self):
         self.run_with(membudget.MemoryDanger("危ない"))
 

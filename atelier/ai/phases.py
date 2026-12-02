@@ -3206,6 +3206,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         grew(old)
         return True
 
+    if saved is not None and not only_draw and (plan.current() or {}).get("phase", 0) >= 2 \
+            and (st.get("base") or {}).get("image") is None:
+        # 前の版の一時停止の記録には土台（色の絵）が無い。アタリから後は土台に直しを掛けるので、続きからは描けない。
+        # 黙って描き直さず、知らせて利用者に選んでもらう（構図から描き直すのは、利用者が選んだときだけ）
+        say("この一時停止の記録には土台の絵がありません（前の版の記録です）。続きからは描けないので、構図から描き直すかを選んでください")
+        ans = ask(plan.current()["phase"], names[plan.current()["phase"]], ["土台の絵がありません"], ["構図から描き直す", "止める"]) \
+            if ask is not None else None
+        if (ans[0] if isinstance(ans, (tuple, list)) else ans) != RESTART:
+            raise Stopped("土台の無い前の版の記録なので、続きからは描けません")
+        say("構図から描き直します（利用者が選びました）")
+        close_rows(1)
+        st["seed"] = st.get("seed", seed) + RESTART_RESEED * (visits[1] + 1)
+        visits[1] += 1
+        hands.clear()
+        atari_stalled.clear()
+        plan.restart(1, draws, items_by_phase)
+        plan.current()["status"] = "dropped"   # 止めた工程は描かない（積み直したサムネイルから始める）
+        plan.advance()
     entry_step = dict(st)
     left_now: list = []
     try:
