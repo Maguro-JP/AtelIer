@@ -269,13 +269,16 @@ class ResultsAndProgressMixin:
                     painter.stop = True
                 except AttributeError:
                     pass
-        if getattr(self, "asking", False):   # 言葉の模型に頼みの種類を聞いている途中
+        was_asking = bool(getattr(self, "asking", False))
+        if was_asking:   # 言葉の模型に頼みの種類を聞いている途中
             self.asking = False
             self._ask_token = getattr(self, "_ask_token", 0) + 1   # 返ってきた答えは捨てる
             self.button.setEnabled(True)
         worker, obj = self.thread, getattr(self, "_worker", None)
         if worker is None:
-            self.statusBar().showMessage("止めました" if getattr(self, "asking", None) is False else "動いている処理はありません", 3000)
+            # 聞いている途中に押したときだけ「止めました」。前は一度でも聞いたことがあると（asking が False で残る）、
+            # 何も動いていなくても「止めました」と出した
+            self.statusBar().showMessage("止めました" if was_asking else "動いている処理はありません", 3000)
             self.activity.idle_check()
             return False
         engine.kill_thread(getattr(obj, "tid", None))
