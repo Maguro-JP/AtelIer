@@ -2384,9 +2384,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"この模型は種を替えても前と同じ土台しか描かないので、サムネイルの「{item}」を描き直しで直せません")
             return False
         if at == "アタリ":
-            # 戻る回数の上限は置かず、進みで止める。種を替えて描き直しても、この項目の崩れが減らなくなったら戻らない
-            watch = memo.setdefault("atari_back", {}).setdefault(item, Stall(ATARI_BACK_PATIENCE))
-            if not watch.step(len(list(flaws))):
+            # 戻る回数の上限は置かず、進みで止める。種を替えて描き直しても、アタリの形の崩れが減らなくなったら戻らない。
+            # 見張りは項目ごとではなく 1 つにし、1 枚のアタリにつき 1 度だけ数える。項目ごとに見張ると、人数・頼んだ物・骨組み・
+            # 手…のそれぞれが戻る回数を持ち、項目の数だけサムネイルとアタリを行き来し続けた（利用者の画面で「サムネイル アタリ」が繰り返し出た）
+            watch = memo.setdefault("atari_back", Stall(ATARI_BACK_PATIENCE))
+            here = st.get("image")
+            if memo.get("atari_back_seen") is not here or here is None:
+                memo["atari_back_seen"] = here
+                memo["atari_back_go"] = watch.step(len(list(flaws)))
+            if not memo["atari_back_go"]:
                 say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
                 return False

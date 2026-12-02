@@ -239,6 +239,37 @@ class AtariBackStallTest(unittest.TestCase):
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
 
+class AtariBackManyItemsTest(unittest.TestCase):
+    def test_many_broken_items_do_not_each_go_back(self):
+        """アタリで人数・頼んだ物・骨組みの 3 項目が何度描き直しても崩れたままでも、戻るのは全部で ATARI_BACK_PATIENCE 回まで。
+        前は項目ごとに戻る回数を持ち、項目の数だけサムネイルとアタリを行き来した"""
+        painter = UniquePainter()
+
+        def atari(image):
+            return not any(image is b for b in painter.bases) and not pt.line_like(image)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                bad = atari(image)
+                return {"readable": True, "missing": ["red scarf"] if bad else [], "extra": [],
+                        "people": ["multiple girls 0.9"] if bad else [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"] if atari(image) else [], "avoid": []}
+
+        class Said(list):
+            def append(self, m):
+                super().append(m)
+                if sum("アタリからサムネイルへ戻る" in x for x in self) > 3 * phases.ATARI_BACK_PATIENCE + 3:
+                    raise AssertionError("アタリとサムネイルの間を回り続けています")
+        got, said, _kept = run(painter, C, said=Said())
+        backs = [m for m in said if "アタリからサムネイルへ戻る" in m]
+        self.assertLessEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
+        self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
+
+
 class ThumbnailFirstTest(unittest.TestCase):
     def test_wrong_thumbnail_is_redrawn_before_atari(self):
         """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
