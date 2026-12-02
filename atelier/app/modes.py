@@ -4,7 +4,8 @@
 モードごとに、その仕事に要るメニュー・欄・AI のプリセットだけを出す。モードを替えても、作業中の絵とレイヤーはそのまま
 （隠すのはメニューと欄だけで、キャンバスには触らない）。
 選んだモードは覚え、「次から聞かない」を付けたら次からは窓を出さずにそのモードで開く。表示のメニューからいつでも替えられる。
-拡張（atelier/extensions.py）は register でモードを足す。ここには本体のモードだけを書く。
+拡張（atelier/extensions.py）は register でモードを足し、add_menus で既にあるモードに自分のメニューを足す。
+ここには本体のモードだけを書く。
 """
 from __future__ import annotations
 
@@ -48,6 +49,22 @@ def unregister(key: str):
     """足したモードを外す。本体の初めのモード（DEFAULT）は外さない"""
     if key != DEFAULT:
         MODES.pop(key, None)
+
+
+def add_menus(key: str, menus: tuple[str, ...]):
+    """既にあるモード（ロゴ・エンブレム・スタンプなど）に、拡張のメニューを足す。
+    register は同じ鍵を丸ごと入れ替えるので、本体のモードに拡張のメニューだけを足す口が無く、モードを持たない
+    拡張のメニューはどのモードでも出て、メニューの数が増え続けた（このモジュールが避けた形に戻った）"""
+    if key not in MODES:
+        return
+    have = MODES[key]["menus"]
+    MODES[key] = dict(MODES[key], menus=have + tuple(m for m in menus if m not in have))
+
+
+def remove_menus(key: str, menus: tuple[str, ...]):
+    """add_menus で足したメニューを外す（拡張の unload で呼ぶ）"""
+    if key in MODES:
+        MODES[key] = dict(MODES[key], menus=tuple(m for m in MODES[key]["menus"] if m not in menus))
 
 
 def stored(store) -> tuple[str, bool]:

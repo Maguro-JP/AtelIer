@@ -16,7 +16,7 @@
 | `atelier/app/window/` | 窓（`main_window.py` の `Window`）を役目ごとに分けた mixin と部品。ファイルの開閉と保存（`files.py`）、AI の描画（`ai_drawing.py`）と結果（`ai_results.py`）、チャット（`chat.py`）、描く言葉（`prompts.py`）、赤ペン（`redpen.py`）、キャンバスの右クリック（`canvas_menu.py`）、レイヤーと選択（`layers_and_selection.py`）、画像の加工（`image_editing.py`）、模型（`models.py`）、履歴（`history.py`）、モードとロゴ（`modes_and_logos.py`）、設定とデバッグ（`settings_and_debug.py`）、結果の置き方と進み（`results_and_progress.py`）、欄と帯の配置（`layout.py`）、ツアー（`tour.py`）、スマホから頼む（`phone.py`）、Company から頼む（`company.py`）。補助は `jobs.py`、`widgets.py`、`image_convert.py`、`process_check.py`、`constants.py`。`main_window.py` には起動の準備、`Window.__init__`、`main` が残り、前の名前を再輸出する |
 | `atelier/paint/` | 作画の中核。キャンバス、ブラシ、描く補助、赤ペンの印、タイムラプス |
 | `atelier/panels/` | 欄。カラー、ブラシの見本、レイヤー、AI、チャット、ライブラリー、進みと履歴 |
-| `atelier/ui/` | 見た目と操作の土台。テーマ、アイコン、ロゴ、言語、欄の配置、メニューの編集、知らせ、ツアー、ヘルプ |
+| `atelier/ui/` | 見た目と操作の土台。テーマ、アイコン、ロゴ、言語、欄の配置、メニューの編集、メニューのツールチップ（`menu_tooltips.py`）、知らせ、ツアー、ヘルプ |
 | `atelier/files/` | 置き場とファイル。作業ファイル、ごみ箱、ライブラリー、取得、一時停止の記録 |
 | `atelier/ai/` | AI を使う。絵のモデルで描く・直す・加工する・拡大する・画風を替える・自動選択。`phase_dirt.py` は Pro モードの汚れの物差しと、前より汚い絵を次へ渡さない門 |
 | `atelier/models/` | モデルの一覧と管理。目録、初回の取得、お気に入り、評価 |
@@ -25,6 +25,7 @@
 | `atelier/agent/` | AI が使う。チャット、言葉での操作、予約、音声 |
 | `atelier/bench/` | モデルを動かして確かめる台本（Actions から流す）。`paint_quality_bench.py` はモデルを使わず、人が描く道具の描き味（線の折れ、縁、筆圧、塗りつぶしの縁、軽さ）を数字で測る |
 | `atelier/extensions.py` | 拡張の登録口。外の部品が、窓にメニュー・モード・欄・ファイルの種類を足す入口 |
+| `atelier/bundled/` | 同梱の拡張（Designer 家族の 6 つ）。`logo_designer`、`emblem_designer`、`stamp_maker`、`designer3d`、`fashion_designer`、`virtual_designer` の各パッケージが `extension.py` と核（`*_core.py`）を持ち、自己完結する。本体は `extensions.BUNDLED` の名前で読むだけで、中身を知らない |
 | `atelier/assets/` | ロゴとアイコン（SVG） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
@@ -42,21 +43,26 @@
 - CharacterDesigner はキャラクターデザイン（設定資料、三面図、表情差分、キャラクターファイル）だけを持ち、AtelIer の上に載る
 - 本体はキャラクターデザインのパッケージを読まない。読んでいないことは `tests/test_extensions.py` が見張る
 - キャラクターデザインは CharacterDesigner のリポジトリの `character_designer` パッケージにあり、拡張として窓に付く。CharacterDesigner の `pyproject.toml` が entry points の `atelier.extensions` の組に `character_designer.extension:EXTENSION` を書き、起動のときに `atelier/extensions.py` の `load_entry_points` が読む
-- 同梱の拡張（`BUNDLED`）はいまは無い。CharacterDesigner を入れていなければ、本体だけの形で起動する
+- 同梱の拡張（`BUNDLED`）は `atelier/bundled/` の Designer 家族の 6 つで、キャラクターデザインは同梱しない。CharacterDesigner を入れていなければ、キャラクターデザインの無い形で起動する。`ATELIER_NO_BUNDLED_EXTENSIONS=1` で同梱も読まない（本体だけで動くかを確かめる）
+- 同梱の拡張は、同じ製品が置き場か entry points で同じ `name` の拡張を出すと、そちらに入れ替わる（並びの位置は変えない）
 - キャラクターデザインの資料（`bible/`、`designs/`、`templates/`）とキャラクターデザインのテストも CharacterDesigner にある
 
 ### 拡張が使う窓の口
 
 | 口 | 何を足すか |
 |---|---|
-| `menuBar()`、`logo_menu` など | メニュー。`insertMenu` で位置を決める |
+| `extensions.add_menu(window, menu)` と `menu_extension_anchor` | 上のメニュー。本体の決めた置き場（「ロゴ・スタンプ」の前）に `insertMenu` で入れ、項目のツールチップを出す。拡張どうしは付けた順に並ぶ |
+| `extensions.guard(window, 名前, 関数)` | 項目を押したときの関数を包む。中の失敗を窓の知らせ（`notify`）に出す（Qt のスロットの中の例外は `attach_all` では拾えないため） |
 | `file_menu`、`file_extension_anchor` | ファイルのメニューの項目。保存と書き出しの間の区切り（anchor）の前に足す |
 | `add_mode(key)` と `modes.register(key, spec, after=)` | モード。`modes.MODES` の順に「表示」の「モード」へ入る |
+| `modes.add_menus(key, menus)` と `modes.remove_menus` | 既にあるモード（`logo` など）に拡張のメニューを足す。モードに入れないメニューはどのモードでも出る |
+| 拡張の `words` | 英語を選んだときの言葉（日本語 → 英語の dict）。付ける前に `atelier/ui/i18n.py` の表へ足す（本体の言葉は上書きしない） |
 | `studio_hooks` | 描く仕組み（Studio）を作り直すたびに呼ぶ関数 |
 | `expression_sources` | 表情差分の絵を返す関数（ロゴ・スタンプの「表情差分をまとめてスタンプにする」が使う） |
 | `library_panel.tabs`、`library_panel.refresh_hooks` | ライブラリーの欄のタブと、並べ直しのときに呼ぶ関数 |
 
 拡張を付けるのは `Window.__init__` の、メニューと欄を作り終えたあとで、メニューの言葉の引き換え・欄の並びを戻す・キーの割り当て・メニューの編集より前。
+読めなかった拡張と付けられなかった拡張は、stderr に理由を出し、付け終えたあとに窓の知らせで 1 回だけ出す（Windows の pythonw.exe では stderr は記録のファイルにしか行かないため）。
 
 ## まだ直していない所
 

@@ -12,38 +12,43 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 
+# 窓の物の名前で呼ばず、QWidget の関数として呼ぶ。拡張のダイアログが self.width・self.height（欄）や self.size・
+# self.layout・self.window を属性で上書きしていると、w.width() が TypeError で落ち、画面に収める処理が効かなかった
+W = QWidget
+
+
 def available(w: QWidget) -> QRect:
-    screen = w.screen() or QGuiApplication.screenAt(w.frameGeometry().center()) or QGuiApplication.primaryScreen()
+    screen = W.screen(w) or QGuiApplication.screenAt(W.frameGeometry(w).center()) or QGuiApplication.primaryScreen()
     return screen.availableGeometry()
 
 
 def fit(w: QWidget):
     """w を画面の使える範囲に収める。最大化・全画面のときは OS に任せる（その大きさは OS が使える範囲で決める）"""
-    if not w.isWindow() or w.isMaximized() or w.isFullScreen() or w.isMinimized():
+    if not W.isWindow(w) or W.isMaximized(w) or W.isFullScreen(w) or W.isMinimized(w):
         return
-    if w.windowType() in (Qt.Popup, Qt.ToolTip, Qt.SplashScreen):
+    if W.windowType(w) in (Qt.Popup, Qt.ToolTip, Qt.SplashScreen):
         return   # メニュー、一覧の開き、ツールチップは Qt が画面に合わせて出すので触らない
     area = available(w)
-    frame = w.frameGeometry()
-    extra_w = frame.width() - w.width()     # 枠と見出しの分
-    extra_h = frame.height() - w.height()
+    frame = W.frameGeometry(w)
+    extra_w = frame.width() - W.width(w)     # 枠と見出しの分
+    extra_h = frame.height() - W.height(w)
     max_w, max_h = area.width() - extra_w, area.height() - extra_h
     # 元の最小の大きさを覚えておき、画面に収まる分だけ使う。下げたままにすると、広い画面に戻しても戻らなかった
-    orig = w.property("fit_min0")
+    orig = W.property(w, "fit_min0")
     if orig is None:
-        orig = (w.minimumWidth(), w.minimumHeight())
-        w.setProperty("fit_min0", orig)
+        orig = (W.minimumWidth(w), W.minimumHeight(w))
+        W.setProperty(w, "fit_min0", orig)
     want = (min(orig[0], max_w), min(orig[1], max_h))
-    if want != (w.minimumWidth(), w.minimumHeight()):
-        w.setMinimumSize(*want)
-    width, height = min(w.width(), max_w), min(w.height(), max_h)
-    if (width, height) != (w.width(), w.height()):
-        w.resize(width, height)
-    frame = w.frameGeometry()
+    if want != (W.minimumWidth(w), W.minimumHeight(w)):
+        W.setMinimumSize(w, *want)
+    width, height = min(W.width(w), max_w), min(W.height(w), max_h)
+    if (width, height) != (W.width(w), W.height(w)):
+        W.resize(w, width, height)
+    frame = W.frameGeometry(w)
     x = min(max(frame.x(), area.left()), area.right() - frame.width() + 1)
     y = min(max(frame.y(), area.top()), area.bottom() - frame.height() + 1)
     if (x, y) != (frame.x(), frame.y()):
-        w.move(x, y)
+        W.move(w, x, y)
 
 
 class ScreenFit(QObject):
@@ -51,7 +56,7 @@ class ScreenFit(QObject):
 
     def eventFilter(self, obj, e):
         t = e.type()
-        if t in (QEvent.Show, QEvent.Resize, QEvent.WindowStateChange, QEvent.ScreenChangeInternal) and isinstance(obj, QWidget) and obj.isWindow():
+        if t in (QEvent.Show, QEvent.Resize, QEvent.WindowStateChange, QEvent.ScreenChangeInternal) and isinstance(obj, QWidget) and W.isWindow(obj):
             if not getattr(obj, "_fit_pending", False):
                 obj._fit_pending = True
 

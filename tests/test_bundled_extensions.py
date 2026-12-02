@@ -3,6 +3,9 @@
 同梱の条件: 本体の窓に付いてメニューが出る、ダイアログが開いて実際に 1 つ作れる、
 窓が壊れない、ATELIER_NO_BUNDLED_EXTENSIONS=1 で全部止まる、壊れた同梱があっても読み込みが止まらない。
 核は各パッケージの中の物を使う（リポジトリの根や置き場に頼らない）ことも、核の出どころで見る。
+利用者の通る道でも見る: メニューの項目を押すとダイアログが開く、メニューは「ロゴ・スタンプ」の前に BUNDLED の順で並ぶ、
+項目のツールチップが出る、モードごとに合うメニューだけが出る、作った物を保存できる、保存できないときと核が読めないときは
+画面で知らせる、窓を画面に収める見張りが落ちない、英語を選んだときの言葉がある。
 """
 from __future__ import annotations
 
@@ -29,9 +32,21 @@ CASES = (
     ("atelier.bundled.emblem_designer.extension", "emblem-designer", "エンブレムデザイン", "EmblemDialog", "svg"),
     ("atelier.bundled.stamp_maker.extension", "stamp-maker", "スタンプデザイン", "StampDialog", "svg"),
     ("atelier.bundled.designer3d.extension", "3d-designer", "3Dデザイン", "MeshDialog", "obj"),
-    ("atelier.bundled.fashion_designer.extension", "fashion-designer", "ファッションデザイン", "MeshDialog", "obj"),
+    ("atelier.bundled.fashion_designer.extension", "fashion", "ファッションデザイン", "MeshDialog", "obj"),
     ("atelier.bundled.virtual_designer.extension", "virtual-designer", "バーチャルデザイン", "VirtualDesignerDialog", "avatar"),
 )
+
+
+# 保存の口: (ダイアログの中の保存する物, 関数の名前, 拡張子)。virtual は「アバター」のタブで見る
+SAVES = {
+    "svg": (lambda d: d, (("_save_svg", ".svg"), ("_save_png", ".png"))),
+    "obj": (lambda d: d, (("_save_obj", ".obj"), ("_save_glb", ".glb"))),
+    "avatar": (lambda d: d.avatar_tab, (("_save_svg", ".svg"), ("_save_png", ".png"))),
+}
+
+
+def package(module: str) -> str:
+    return module.split(".")[2]
 
 
 def generate(mod, dialog, kind):
@@ -163,6 +178,178 @@ class BundledWindowTest(unittest.TestCase):
                 if core_file is not None:
                     self.assertIn("atelier/bundled", core_file.as_posix())
                 dialog.close()
+
+
+class BundledPathTest(BundledWindowTest):
+    """利用者の通る道（メニューの項目を押す、モードを替える、保存する）で見る"""
+
+    @staticmethod
+    def top_menus(w, visible_only=False):
+        return [a.text() for a in w.menuBar().actions()
+                if a.menu() is not None and (a.isVisible() or not visible_only)]
+
+    def open_dialogs(self, w, module, dialog_name):
+        """メニューの項目を押して開いたダイアログを返す（exec は差し替えて止めない）"""
+        import importlib
+        mod = importlib.import_module(module)
+        cls = getattr(mod, dialog_name)
+        opened = []
+        with mock.patch.object(cls, "exec", lambda dlg: opened.append(dlg) or 0):
+            menu = getattr(w, f"{package(module)}_menu")
+            menu.actions()[0].trigger()
+            self.qapp.processEvents()
+        return opened
+
+    def test_each_menu_item_opens_its_dialog(self):
+        w = self.window()
+        for module, _name, _menu, dialog_name, _kind in CASES:
+            with self.subTest(module=module):
+                opened = self.open_dialogs(w, module, dialog_name)
+                self.assertEqual(len(opened), 1)
+                self.assertEqual(type(opened[0]).__name__, dialog_name)
+                opened[0].close()
+
+    def test_menus_sit_before_logo_menu_in_bundled_order(self):
+        """拡張のメニューが addMenu で「ヘルプ」の後ろに並んでいた。本体の置き場（ロゴ・スタンプの前）に BUNDLED の順で入れる"""
+        w = self.window()
+        bar = self.top_menus(w)
+        at = [bar.index(c[2]) for c in CASES]
+        self.assertEqual(at, list(range(at[0], at[0] + len(CASES))), bar)
+        self.assertEqual(bar[at[-1] + 1], "ロゴ・スタンプ", bar)
+        self.assertLess(at[-1], bar.index("ヘルプ"))
+
+    def test_menus_show_tooltips(self):
+        """項目にツールチップを付けても、メニューの toolTipsVisible が False のままで出なかった"""
+        w = self.window()
+        for module, *_ in CASES:
+            with self.subTest(module=module):
+                menu = getattr(w, f"{package(module)}_menu")
+                self.assertTrue(menu.toolTipsVisible())
+                tip = menu.actions()[0].toolTip()
+                self.assertNotEqual(tip, menu.actions()[0].text())
+
+    def test_modes_show_only_their_menus(self):
+        """モードを持たない拡張のメニューはどのモードでも出て、上のメニューが 17 本になり、1280 の幅では「»」の奥に隠れた"""
+        from atelier.app import modes
+        w = self.window()
+        w.resize(1280, 800)
+        where = {c[2]: [] for c in CASES}
+        for key in modes.MODES:
+            with self.subTest(mode=key):
+                w.set_mode(key, tour=False)
+                self.qapp.processEvents()
+                shown = self.top_menus(w, visible_only=True)
+                for title in where:
+                    if title in shown:
+                        where[title].append(key)
+                self.assertLessEqual(len(shown), 14, shown)
+                bar = w.menuBar()
+                cut = [a.text() for a in bar.actions() if a.menu() is not None and a.isVisible()
+                       and (bar.actionGeometry(a).isEmpty() or bar.actionGeometry(a).right() > bar.width())]
+                self.assertEqual(cut, [], f"{key}: 幅 {bar.width()} に入らないメニュー")
+        # どのメニューも、ちょうど 1 つのモードで出る（どのモードでも出ない、全部で出る、を止める）
+        self.assertEqual({t: len(k) for t, k in where.items()}, {t: 1 for t in where}, where)
+        self.assertEqual(where["ロゴデザイン"], ["logo"])
+        self.assertEqual(where["エンブレムデザイン"], ["logo"])
+        self.assertEqual(where["スタンプデザイン"], ["logo"])
+
+    def test_unload_takes_the_modes_back(self):
+        from atelier.app import modes
+        self.window()
+        before = dict(modes.MODES)
+        for e in extensions.registered():
+            extensions.unregister(e)
+        self.assertEqual(list(modes.MODES), ["illustrator", "logo"])
+        self.assertEqual(modes.MODES["logo"]["menus"], ("ロゴ・スタンプ",))
+        self.assertGreater(len(before), 2)
+
+    def test_core_failure_is_told_on_the_window(self):
+        """核が読めないときに項目を押すと、ImportError が crash.log に書かれるだけで、画面には何も出なかった"""
+        import importlib
+        w = self.window()
+        for module, _name, _menu, _dialog_name, _kind in CASES:
+            with self.subTest(module=module):
+                mod = importlib.import_module(module)
+                loader = "load_core" if hasattr(mod, "load_core") else "load_cores"
+                said, hooked = [], []
+                with mock.patch.object(mod, loader, mock.Mock(side_effect=ImportError("核が見つかりません"))), \
+                        mock.patch.object(type(w), "notify", lambda _w, *a, **k: said.append(a)), \
+                        mock.patch.object(sys, "excepthook", lambda *a: hooked.append(a)), redirect_stderr(io.StringIO()):
+                    getattr(w, f"{package(module)}_menu").actions()[0].trigger()
+                    self.qapp.processEvents()
+                self.assertEqual(hooked, [])
+                self.assertEqual(len(said), 1, said)
+                self.assertEqual(said[0][1], "error")
+                self.assertIn("核が見つかりません", said[0][2])
+
+    def test_save_writes_a_file_and_warns_when_it_cannot(self):
+        """書けない場所に保存すると、SVG・OBJ・GLB は FileNotFoundError が外へ出て、PNG は img.save の False を黙って捨てていた"""
+        import importlib
+        w = self.window()
+        for module, _name, _menu, dialog_name, kind in CASES:
+            mod = importlib.import_module(module)
+            dialog = getattr(mod, dialog_name)(w)
+            owner, saves = SAVES[kind]
+            target = owner(dialog)
+            for fn, ext in saves:
+                with self.subTest(module=module, save=fn):
+                    good = self.d / f"{package(module)}{fn}{ext}"
+                    bad = self.d / "no" / "such" / "dir" / f"x{ext}"
+                    for path, ok in ((good, True), (bad, False)):
+                        warned, hooked = [], []
+                        with mock.patch.object(mod.QFileDialog, "getSaveFileName", lambda *a, p=path, **k: (str(p), "")), \
+                                mock.patch.object(mod.QMessageBox, "warning", lambda *a, **k: warned.append(a)), \
+                                mock.patch.object(sys, "excepthook", lambda *a: hooked.append(a)):
+                            getattr(target, fn)()
+                        self.assertEqual(hooked, [])
+                        if ok:
+                            self.assertTrue(path.is_file() and path.stat().st_size > 0, path)
+                            self.assertEqual(warned, [])
+                        else:
+                            self.assertFalse(path.exists())
+                            self.assertEqual(len(warned), 1, warned)
+                            self.assertIn(str(path.name), warned[0][2])
+            dialog.close()
+
+    def test_fit_does_not_break_on_dialog_attributes(self):
+        """3Dデザインとファッションデザインの窓は self.width・self.height を欄で上書きしていて、窓を画面に収める見張りが
+        TypeError で落ち、収める処理が効かなかった"""
+        import importlib
+        from atelier.ui import window_fit as fit
+        w = self.window()
+        area = w.screen().availableGeometry()
+        for module, _name, _menu, dialog_name, _kind in CASES:
+            with self.subTest(module=module):
+                dialog = getattr(importlib.import_module(module), dialog_name)(w)
+                dialog.show()
+                dialog.resize(400, area.height() * 3)
+                fit.fit(dialog)   # 落ちずに、画面の高さに収める
+                self.assertLessEqual(dialog.frameGeometry().height(), area.height())
+                dialog.close()
+
+    def test_words_for_english(self):
+        """英語を選んだとき、拡張のメニューと項目が日本語のまま残らないよう、拡張が自分の言葉を表に足す"""
+        from atelier.ui import i18n
+        w = self.window()
+        for module, _name, menu_title, _dialog, _kind in CASES:
+            with self.subTest(module=module):
+                item = getattr(w, f"{package(module)}_menu").actions()[0]
+                self.assertNotEqual(i18n.t(menu_title, "English"), menu_title)
+                self.assertNotEqual(i18n.t(item.text(), "English"), item.text())
+
+    def test_product_extension_replaces_the_bundled_one_in_place(self):
+        """FashionDesigner の本物の拡張（name が fashion）を入れると、同梱の「ファッションデザイン」と 2 本並んでいた"""
+        class Product:
+            name = "fashion"
+
+            def attach(self, window) -> None:
+                pass
+
+        product = Product()
+        extensions.register(product)
+        names = [e.name for e in extensions.registered()]
+        self.assertEqual(names.count("fashion"), 1)
+        self.assertIs(extensions.registered()[[c[1] for c in CASES].index("fashion")], product)
 
 
 if __name__ == "__main__":

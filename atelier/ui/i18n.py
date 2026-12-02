@@ -100,6 +100,13 @@ EN.update({
 })
 
 
+def add_words(words: dict[str, str]):
+    """拡張が自分の言葉（日本語 → 英語）を表に足す。本体の言葉は上書きしない（拡張が本体の見出しを替えないように）"""
+    for k, v in words.items():
+        EN.setdefault(k, v)
+    _JA.clear()   # 英語から日本語へ戻す表は EN から作り直す
+
+
 def ja(text: str) -> str:
     """英語の見出しを、元の日本語の名前に戻す（保存や引き当ては日本語の名前で行うため）。表に無ければそのまま"""
     if not _JA:

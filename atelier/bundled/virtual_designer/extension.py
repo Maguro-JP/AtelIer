@@ -1,8 +1,8 @@
 """VirtualDesigner を AtelIer の拡張として付ける（atelier/extensions.py の口）。
 
-本体はこのパッケージを読まない。拡張の置き場（ProgramData\\AtelIer\\extensions\\VirtualDesigner\\）に
-extension.json と一緒に置かれ、本体の窓に「バーチャルデザイン」のメニューと、
-アバター・空間・道具の 3 つのタブを持つダイアログを足す。
+AtelIer に同梱し（atelier/extensions.py の BUNDLED）、本体の窓の「ロゴ・スタンプ」の前に「バーチャルデザイン」のメニューと、
+アバター・空間・道具を作るダイアログを足す。合う本体のモードが無いので、「バーチャルデザイナー」のモードを足し、メニューはそのモードで出す。
+VirtualDesigner の製品が同じ name の拡張を置き場か entry points で出すと、そちらに入れ替わる。
 生成は VirtualDesigner 本体の各 core（検証と SVG 生成、標準ライブラリのみ）を使う。
 このファイルは AtelIer の中で動くので、画面には AtelIer と同じ PySide6 を使う。
 """
@@ -21,6 +21,21 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QForm
                                QTabWidget, QVBoxLayout, QWidget)
 
 MENU = "バーチャルデザイン"
+MODE = "virtual"
+MODE_SPEC = dict(name="バーチャルデザイナー", sub="アバター、空間、道具の SVG・PNG",
+                 tip="アバターの見た目、部屋、道具をパーツと色で作り、SVG・PNG で保存します",
+                 menus=(MENU,), hide_panels=(), presets=("標準",))
+
+
+def _mode_tour(w) -> list:
+    """モードの短いツアー（atelier/app/modes.py の tour が呼ぶ）。無いと本体のイラストレーターのツアーが出た"""
+    from atelier.ui.tour import Step
+    bar = lambda: w.menuBar()   # noqa: E731
+    return [
+        Step(lambda: None, "バーチャルデザイナーのモード", "アバター・空間・道具を、パーツと色で作るモードです。"),
+        Step(bar, MENU, "「バーチャルデザイン」の「アバター・空間・道具を作る…」で、タブごとに作る物を選びます。"),
+        Step(bar, "保存", "「SVGで保存…」「PNGで保存…」で書き出します。\nモードは「表示」の「モード」で替えられます。"),
+    ]
 
 FACE_LABELS = (("round", "丸"), ("oval", "卵"), ("square", "四角"), ("sharp", "シャープ"))
 HAIR_LABELS = (("none", "無し"), ("buzz", "坊主"), ("short", "ショート"), ("bob", "ボブ"),
@@ -96,6 +111,19 @@ def _render_preview(label: QLabel, svg: str, width: int, height: int) -> None:
     label.setPixmap(pix)
 
 
+def _write(parent, title: str, path: str, write) -> None:
+    """保存する。書けない場所（無いフォルダー、権限の無い所）でも例外を外へ出さず、理由を窓に出す。
+    前は OSError がスロットの外へ出て crash.log に書かれるだけで、PNG は書けなくても何も言わなかった"""
+    try:
+        ok = write()
+    except OSError as e:
+        ok, why = False, e.strerror or str(e)
+    else:
+        why = "書き込めませんでした"
+    if ok is False:
+        QMessageBox.warning(parent, title, f"{path} に保存できませんでした（{why}）")
+
+
 class _BaseTab(QWidget):
     """プレビューと保存を持つタブの共通部分。"""
 
@@ -160,7 +188,7 @@ class _BaseTab(QWidget):
             return
         path, _ = QFileDialog.getSaveFileName(self, "SVGで保存", self.filename, "SVG (*.svg)")
         if path:
-            Path(path).write_text(svg, encoding="utf-8")
+            _write(self, "作れません", path, lambda: Path(path).write_text(svg, encoding="utf-8"))
 
     def _save_png(self):
         try:
@@ -178,7 +206,7 @@ class _BaseTab(QWidget):
             painter = QPainter(img)
             renderer.render(painter)
             painter.end()
-            img.save(path, "PNG")
+            _write(self, "作れません", path, lambda: img.save(path, "PNG"))
 
 
 class AvatarTab(_BaseTab):
@@ -479,15 +507,31 @@ class VirtualDesignerDialog(QDialog):
 
 class VirtualDesignerExtension:
     name = "virtual-designer"
+    words = {MENU: "Virtual Design", "アバター・空間・道具を作る…": "Create Avatars, Spaces and Items…",
+             "アバターの見た目、部屋、道具をパーツと色で作り、SVG / PNG で保存します":
+                 "Create an avatar's look, rooms and items from parts and colors, and save them as SVG / PNG",
+             "バーチャルデザイナー": "Virtual Designer", "アバター": "Avatar", "空間": "Space",
+             "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…"}
 
     def attach(self, window) -> None:
+        # 本体の口は、付けるときに読む（モジュールの頭で読むのは PySide6 と標準ライブラリだけにし、本体が無くても import できる形を保つ）
+        from atelier import extensions
+        from atelier.app import modes
         menu = QMenu(MENU, window)
         act = QAction("アバター・空間・道具を作る…", window)
         act.setToolTip("アバターの見た目、部屋、道具をパーツと色で作り、SVG / PNG で保存します")
-        act.triggered.connect(lambda _=False: VirtualDesignerDialog(window).exec())
+        # 押したときの失敗（核が読めないなど）は、crash.log だけでなく窓の知らせに出す
+        act.triggered.connect(extensions.guard(window, "アバター・空間・道具を作る…", lambda: VirtualDesignerDialog(window).exec()))
         menu.addAction(act)
-        window.menuBar().addMenu(menu)
+        extensions.add_menu(window, menu)     # 本体の決めた置き場（「ロゴ・スタンプ」の前）。「ヘルプ」の後ろに足さない
+        # 自分のモードでだけ出す（どのモードでも出すとメニューが増え続けた）。並びは同梱の順（after）
+        modes.register(MODE, dict(MODE_SPEC, tour=_mode_tour), after="fashion")
+        window.add_mode(MODE)
         window.virtual_designer_menu = menu   # 窓に参照を持たせる（メニューが消えないように）
+
+    def unload(self) -> None:
+        from atelier.app import modes
+        modes.unregister(MODE)
 
 
 EXTENSION = VirtualDesignerExtension()

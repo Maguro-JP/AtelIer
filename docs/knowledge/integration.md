@@ -9,14 +9,14 @@ AtelIer は道具（ペイントソフト）の本体で、キャラクターデ
 |---|---|---|
 | AtelIer | 描く・直す・加工する道具、AI で描く仕組み、作業ファイル、配布（Setup.exe） | 本体 |
 | CharacterDesigner | 設定資料、三面図、表情差分、キャラクターファイル（.chara）。拡張のパッケージ `character_designer` | AtelIer の拡張として載る（entry points の `atelier.extensions`） |
-| FashionDesigner | 服の輪郭の抽出、型紙の図面（SVG・JSON・OBJ）、服の画像生成の窓口 | 当面はファイルで受け渡す。あとで拡張として載せる |
+| FashionDesigner | 服の輪郭の抽出、型紙の図面（SVG・JSON・OBJ）、服の画像生成の窓口。拡張のパッケージ `fashion_designer`（name は `fashion`、メニューは「服飾」） | AtelIer の拡張として載る（拡張の置き場か entry points）。AtelIer も同じ name の拡張（「ファッションデザイン」）を同梱していて、製品を入れるとそちらに入れ替わる |
 
 ## AtelIer が今できること（コードで確かめた物）
 
 - 開ける形: PNG、JPEG、WebP、作業ファイル（`.atelier`、CharacterDesigner の `.cdproj`）。`atelier/files/project_file.py`
 - 書き出せる形: PNG（重ねた 1 枚）、PSD（レイヤーごと）、作業ファイル。`atelier/app/main_window.py` の `save_as`、`export_psd`
 - 外から開く: `python -m atelier --open <ファイル>`（起動して、そのファイルを開く）。`atelier/app/main_window.py` の `main`
-- 拡張の登録口: `atelier/extensions.py`。拡張は `name` と `attach(window)` を持ち、`register()` か entry points（`atelier.extensions`）で足す。窓の口は `docs/STRUCTURE.md` に書いた
+- 拡張の登録口: `atelier/extensions.py`。拡張は `name` と `attach(window)` を持ち、同梱（`BUNDLED`）・拡張の置き場・entry points（`atelier.extensions`）のどれかで入る。窓の口は `docs/STRUCTURE.md` に書いた
 - 人の筆と同じ経路で線を引く入口: `Canvas.draw_stroke`（`atelier/paint/canvas.py`）
 
 SVG・JSON・OBJ（FashionDesigner の出力）は、まだ開けない。
@@ -57,7 +57,8 @@ C:\ProgramData\AtelIer\extensions\<名前>\<パッケージ>\__init__.py ...
 
 - `path` は sys.path に足す所で、`<名前>\` からの道（既定は `.`）。AtelIer はそこを sys.path の後ろに足し（AtelIer と同じ名前の物は AtelIer の物が先に読まれる。CharacterDesigner の `tools/gen` は AtelIer の `tools/gen` と同じ名前の台本が多いので、拡張の中からは `character_designer` の下の道で読む）、`module` を import して `attr` を取る
 - `attr` は `name` と `attach(window)` を持つ物か、そのクラス（引数なしで作る）。既定は `EXTENSION`
-- 読めない拡張は stderr に理由を出して飛ばし、本体とほかの拡張は動く
+- 読めない拡張は stderr に理由を出して飛ばし、本体とほかの拡張は動く。読めなかったことは、最初に開いた窓の知らせでも 1 回出す
+- `extension.json` は BOM 付きの UTF-8 でも読む。モジュールの名前は拡張ごとに別にする（2 つの拡張が `atelier_extension` のような同じ名前を使うと、2 つ目は読めない拡張として知らせる）
 - 消すときは `<名前>\` を丸ごと消す。CharacterDesigner のアンインストーラーは自分の置いた `<名前>\` だけを消す
 - 拡張の依存は `<名前>\` の中に一緒に置く（AtelIer の Python に無い物は読めない）
 

@@ -1,7 +1,8 @@
 """EmblemDesigner を AtelIer の拡張として付ける（atelier/extensions.py の口）。
 
-本体はこのパッケージを読まない。拡張の置き場（ProgramData\\AtelIer\\extensions\\EmblemDesigner\\）に
-extension.json と一緒に置かれ、本体の窓に「エンブレムデザイン」のメニューと、エンブレムを作るダイアログを足す。
+AtelIer に同梱し（atelier/extensions.py の BUNDLED）、本体の窓の「ロゴ・スタンプ」の前に「エンブレムデザイン」のメニューと、
+エンブレムを作るダイアログを足す。メニューは本体の「ロゴ・エンブレム・スタンプ」のモードで出す。
+EmblemDesigner の製品が同じ name の拡張を置き場か entry points で出すと、そちらに入れ替わる。
 エンブレムの生成は EmblemDesigner 本体の emblem_core（検証と SVG 生成、標準ライブラリのみ）を使う。
 このファイルは AtelIer の中で動くので、画面には AtelIer と同じ PySide6 を使う。
 """
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
                                QVBoxLayout)
 
 MENU = "エンブレムデザイン"
+MODE = "logo"   # 本体のモード「ロゴ・エンブレム・スタンプ」（atelier/app/modes.py）
 
 CREST_LABELS = (("shield", "盾（シールド）"), ("crest", "クレスト"), ("circle-badge", "サークルバッジ"),
                 ("laurel", "月桂樹"), ("star", "スター"))
@@ -40,6 +42,19 @@ def load_core():
             spec.loader.exec_module(mod)
             return mod
     raise ImportError("emblem_core.py が見つかりません")
+
+
+def _write(parent, title: str, path: str, write) -> None:
+    """保存する。書けない場所（無いフォルダー、権限の無い所）でも例外を外へ出さず、理由を窓に出す。
+    前は OSError がスロットの外へ出て crash.log に書かれるだけで、PNG は書けなくても何も言わなかった"""
+    try:
+        ok = write()
+    except OSError as e:
+        ok, why = False, e.strerror or str(e)
+    else:
+        why = "書き込めませんでした"
+    if ok is False:
+        QMessageBox.warning(parent, title, f"{path} に保存できませんでした（{why}）")
 
 
 class EmblemDialog(QDialog):
@@ -142,7 +157,7 @@ class EmblemDialog(QDialog):
             return
         path, _ = QFileDialog.getSaveFileName(self, "SVGで保存", "emblem.svg", "SVG (*.svg)")
         if path:
-            Path(path).write_text(svg, encoding="utf-8")
+            _write(self, "エンブレムを作れません", path, lambda: Path(path).write_text(svg, encoding="utf-8"))
 
     def _save_png(self):
         try:
@@ -159,20 +174,33 @@ class EmblemDialog(QDialog):
             p = QPainter(img)
             renderer.render(p)
             p.end()
-            img.save(path, "PNG")
+            _write(self, "エンブレムを作れません", path, lambda: img.save(path, "PNG"))
 
 
 class EmblemExtension:
     name = "emblem-designer"
+    words = {MENU: "Emblem Design", "エンブレムを作る…": "Create an Emblem…", "エンブレムを作る": "Create an Emblem",
+             "名前と紋章の形・色からエンブレムを作り、SVG / PNG で保存します":
+                 "Create an emblem from a name, crest shape and colors, and save it as SVG / PNG",
+             "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…"}
 
     def attach(self, window) -> None:
+        # 本体の口は、付けるときに読む（モジュールの頭で読むのは PySide6 と標準ライブラリだけにし、本体が無くても import できる形を保つ）
+        from atelier import extensions
+        from atelier.app import modes
         menu = QMenu(MENU, window)
         act = QAction("エンブレムを作る…", window)
         act.setToolTip("名前と紋章の形・色からエンブレムを作り、SVG / PNG で保存します")
-        act.triggered.connect(lambda _=False: EmblemDialog(window).exec())
+        # 押したときの失敗（核が読めないなど）は、crash.log だけでなく窓の知らせに出す
+        act.triggered.connect(extensions.guard(window, "エンブレムを作る…", lambda: EmblemDialog(window).exec()))
         menu.addAction(act)
-        window.menuBar().addMenu(menu)
+        extensions.add_menu(window, menu)     # 本体の決めた置き場（「ロゴ・スタンプ」の前）。「ヘルプ」の後ろに足さない
+        modes.add_menus(MODE, (MENU,))        # ロゴ・エンブレム・スタンプのモードでだけ出す（どのモードでも出すとメニューが増え続けた）
         window.emblem_designer_menu = menu   # 窓に参照を持たせる（メニューが消えないように）
+
+    def unload(self) -> None:
+        from atelier.app import modes
+        modes.remove_menus(MODE, (MENU,))
 
 
 EXTENSION = EmblemExtension()

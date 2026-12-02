@@ -1,7 +1,8 @@
 """LogoDesigner を AtelIer の拡張として付ける（atelier/extensions.py の口）。
 
-本体はこのパッケージを読まない。拡張の置き場（ProgramData\\AtelIer\\extensions\\LogoDesigner\\）に
-extension.json と一緒に置かれ、本体の窓に「ロゴデザイン」のメニューと、ロゴを作るダイアログを足す。
+AtelIer に同梱し（atelier/extensions.py の BUNDLED）、本体の窓の「ロゴ・スタンプ」の前に「ロゴデザイン」のメニューと、
+ロゴを作るダイアログを足す。メニューは本体の「ロゴ・エンブレム・スタンプ」のモードで出す。
+LogoDesigner の製品が同じ name の拡張を置き場か entry points で出すと、そちらに入れ替わる。
 ロゴの生成は LogoDesigner 本体の logo_core（検証と SVG 生成、標準ライブラリのみ）を使う。
 このファイルは AtelIer の中で動くので、画面には AtelIer と同じ PySide6 を使う。
 """
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
                                QVBoxLayout)
 
 MENU = "ロゴデザイン"
+MODE = "logo"   # 本体のモード「ロゴ・エンブレム・スタンプ」（atelier/app/modes.py）
 
 SHAPE_LABELS = (("circle", "円"), ("rounded-square", "角丸四角"), ("hexagon", "六角形"),
                 ("shield", "盾"), ("triangle", "三角形"), ("badge", "バッジ"))
@@ -40,6 +42,19 @@ def load_core():
             spec.loader.exec_module(mod)
             return mod
     raise ImportError("logo_core.py が見つかりません")
+
+
+def _write(parent, title: str, path: str, write) -> None:
+    """保存する。書けない場所（無いフォルダー、権限の無い所）でも例外を外へ出さず、理由を窓に出す。
+    前は OSError がスロットの外へ出て crash.log に書かれるだけで、PNG は書けなくても何も言わなかった"""
+    try:
+        ok = write()
+    except OSError as e:
+        ok, why = False, e.strerror or str(e)
+    else:
+        why = "書き込めませんでした"
+    if ok is False:
+        QMessageBox.warning(parent, title, f"{path} に保存できませんでした（{why}）")
 
 
 class LogoDialog(QDialog):
@@ -142,7 +157,7 @@ class LogoDialog(QDialog):
             return
         path, _ = QFileDialog.getSaveFileName(self, "SVGで保存", "logo.svg", "SVG (*.svg)")
         if path:
-            Path(path).write_text(svg, encoding="utf-8")
+            _write(self, "ロゴを作れません", path, lambda: Path(path).write_text(svg, encoding="utf-8"))
 
     def _save_png(self):
         try:
@@ -159,20 +174,33 @@ class LogoDialog(QDialog):
             p = QPainter(img)
             renderer.render(p)
             p.end()
-            img.save(path, "PNG")
+            _write(self, "ロゴを作れません", path, lambda: img.save(path, "PNG"))
 
 
 class LogoExtension:
     name = "logo-designer"
+    words = {MENU: "Logo Design", "ロゴを作る…": "Create a Logo…", "ロゴを作る": "Create a Logo",
+             "ブランド名と形・色からロゴを作り、SVG / PNG で保存します":
+                 "Create a logo from a brand name, shape and colors, and save it as SVG / PNG",
+             "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…"}
 
     def attach(self, window) -> None:
+        # 本体の口は、付けるときに読む（モジュールの頭で読むのは PySide6 と標準ライブラリだけにし、本体が無くても import できる形を保つ）
+        from atelier import extensions
+        from atelier.app import modes
         menu = QMenu(MENU, window)
         act = QAction("ロゴを作る…", window)
         act.setToolTip("ブランド名と形・色からロゴを作り、SVG / PNG で保存します")
-        act.triggered.connect(lambda _=False: LogoDialog(window).exec())
+        # 押したときの失敗（核が読めないなど）は、crash.log だけでなく窓の知らせに出す
+        act.triggered.connect(extensions.guard(window, "ロゴを作る…", lambda: LogoDialog(window).exec()))
         menu.addAction(act)
-        window.menuBar().addMenu(menu)
+        extensions.add_menu(window, menu)     # 本体の決めた置き場（「ロゴ・スタンプ」の前）。「ヘルプ」の後ろに足さない
+        modes.add_menus(MODE, (MENU,))        # ロゴ・エンブレム・スタンプのモードでだけ出す（どのモードでも出すとメニューが増え続けた）
         window.logo_designer_menu = menu   # 窓に参照を持たせる（メニューが消えないように）
+
+    def unload(self) -> None:
+        from atelier.app import modes
+        modes.remove_menus(MODE, (MENU,))
 
 
 EXTENSION = LogoExtension()

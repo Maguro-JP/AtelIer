@@ -821,6 +821,9 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.rescan_models()
         self.logo_menu = QMenu("ロゴ・スタンプ", self)   # ロゴ・マーク、スタンプを作る。atelier/ai/logo_maker.py
         self.menuBar().addMenu(self.logo_menu)
+        # 拡張の上のメニューの置き場（extensions.add_menu がこの前に入れる）。ファイルのメニューの file_extension_anchor と
+        # 同じ役目。拡張ごとに本体のメニューを印として借りると、本体の並びを変えたときに拡張の置き場がばらけるため
+        self.menu_extension_anchor = self.logo_menu.menuAction()
         self.logo_menu.aboutToShow.connect(self._fill_logo_menu)
         self._fill_logo_menu()
         # 加工（綺麗にする・ディテール・拡大・画風など）。右クリックと同じ項目を、メニューバーからも選べるようにする。
@@ -1075,6 +1078,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         from atelier import extensions
         extensions.attach_all(self)
         self._fill_logo_menu()   # 拡張が表情差分の出どころ（expression_sources）を足すと項目が増えるので、付けたあとに作り直す
+        from atelier.ui import menu_tooltips
+        menu_tooltips.show_all(self.menuBar())   # 本体と拡張の全部のメニューで、項目に付けた説明（ツールチップ）を出す
         lang = self.settings.get("language")
         i18n.translate_menus(self.menuBar(), lang)   # 英語を選んだときだけ換える（表に無い言葉は日本語のまま）
         # ボタン・欄・ツールチップ・ダイアログ・右クリックのメニューは、出すたびに引き換える（前はメニューだけが英語になった）
