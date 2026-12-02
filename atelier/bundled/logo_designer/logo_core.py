@@ -138,7 +138,8 @@ def validate_spec(data) -> dict:
 def initials(brand: str) -> str:
     """ブランド名から 1〜2 文字のイニシャルを返す。
 
-    複数語の場合は最初の 2 語の頭文字、1 語の場合は先頭 2 文字。
+    複数語の場合は最初の 2 語の頭文字、1 語の場合はキャメルケースの切れ目があれば
+    先頭と切れ目の大文字（AtelIer → AI）、無ければ先頭 2 文字。
     日本語など ASCII 英字で始まらない場合は先頭 1 文字をそのまま返す。
     """
     if not isinstance(brand, str) or not brand.strip():
@@ -156,6 +157,13 @@ def initials(brand: str) -> str:
                     letters.append(ch.upper())
                     break
     else:
+        # 1 語の中の大文字（小文字のあとに来る大文字、キャメルケースの切れ目）は語の頭として扱う。
+        # 「AtelIer」は A と I を差し色にする製品名で、先頭 2 文字の「AT」では名前の形が消えるため。
+        # 全部大文字（IBM）や切れ目の無い語は、今まで通り先頭 2 文字にする。
+        alpha = [ch for ch in words[0] if ch.isascii() and ch.isalpha()]
+        for prev, ch in zip(alpha, alpha[1:]):
+            if prev.islower() and ch.isupper():
+                return alpha[0].upper() + ch
         for ch in words[0]:
             if ch.isascii() and ch.isalpha():
                 letters.append(ch.upper())

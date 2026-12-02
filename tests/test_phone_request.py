@@ -75,6 +75,18 @@ class PhoneServerTest(unittest.TestCase):
             self.assertEqual(get(self.base + "image/1?k=secret-token")[0], 404)   # 絵でないファイルは渡さない
             self.assertEqual(get(self.base + "image/9?k=secret-token")[0], 404)
 
+    def test_home_screen_icon_and_manifest(self):
+        code, body = get(self.base + "?k=secret-token")
+        page = body.decode()
+        self.assertIn('rel="apple-touch-icon" href="/icon-180.png"', page)   # iPhone のホーム画面のアイコン
+        self.assertIn("/manifest.webmanifest?k=secret-token", page)
+        for n in (180, 192, 512):
+            code, png = get(self.base + f"icon-{n}.png")   # アイコンは合言葉が無くても渡す
+            self.assertEqual((code, png[:4]), (200, b"\x89PNG"))
+        m = json.loads(get(self.base + "manifest.webmanifest?k=secret-token")[1])
+        self.assertEqual((m["start_url"], m["display"]), ("/?k=secret-token", "standalone"))
+        self.assertEqual(get(self.base + "manifest.webmanifest")[0], 403)   # 合言葉の入った manifest は合言葉が無いと渡さない
+
     def test_ask_is_passed_as_written_and_refused_while_drawing(self):
         self.assertEqual(post(self.base + "ask?k=secret-token", "海辺で麦わら帽子の女の子")[0], 202)
         self.assertEqual(self.asked, ["海辺で麦わら帽子の女の子"])   # 言葉を足さず・変えずに渡す
