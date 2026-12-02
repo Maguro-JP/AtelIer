@@ -1,0 +1,49 @@
+# 精度優先が、本物の模型と本物の検品で、サムネイルを抜けてアタリを描き始めるまでを測る（BENCH_WAYS=reach）。
+# サムネイルの検品が絵を落とし続けて先へ進めない不具合を、最後の工程まで待たずに確かめる。目安 約 30〜90 分（私の見積もり）。
+name: thumb-reach
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "atelier/ai/phases.py"
+      - "atelier/qc/request_check.py"
+      - "atelier/bench/phase_bench.py"
+      - ".github/workflows/thumb-reach.yml"
+permissions:
+  contents: read
+concurrency:
+  group: thumb-reach-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  reach:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
+      - name: サムネイルを抜けてアタリまで描く
+        env:
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          BENCH_MODEL: cagliostrolab/animagine-xl-4.0
+          BENCH_PROMPT: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+          BENCH_STEPS: "15"
+          BENCH_SIZE: 768x1152
+          BENCH_SEED: "7"
+          BENCH_WAYS: reach
+        run: python -u -m atelier.bench.phase_bench reach-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: thumb-reach
+          path: reach-out/bench.json
+          retention-days: 7
