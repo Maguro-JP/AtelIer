@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from typing import Any
 from xml.sax.saxutils import escape as _escape
 
@@ -106,23 +107,70 @@ def validate_spec(data: Any) -> dict:
 def initials(name: str) -> str:
     """Return 1-2 initials for a name.
 
-    Latin names use the first letters of the first two words
-    (``Maguro JP`` -> ``MJ``). Non-Latin names fall back to the
-    first character (``将史`` -> ``将``).
+    The first characters of the first two words that start with a letter
+    or digit are used (``Maguro JP`` -> ``MJ``, ``東京 FC`` -> ``東F``,
+    ``3D Lab`` -> ``3L``). Words are not skipped for their script, so the
+    initials always start where the name starts. Names with no ASCII
+    letter or digit keep a single character (``将史`` -> ``将``,
+    ``山田 太郎`` -> ``山``), as two kanji read as a different word.
     """
     words = str(name).strip().split()
     if not words:
         return ""
-    latin = [w[0].upper() for w in words if w and w[0].isalpha() and w[0].isascii()]
-    if len(latin) >= 2:
-        return latin[0] + latin[1]
-    if latin:
-        return latin[0]
-    return words[0][0]
+    heads = [w[0] for w in words if w[0].isalnum()]
+    if not heads:
+        return words[0][0]
+    if not any(c.isascii() for c in heads):
+        return heads[0]
+    return "".join(c.upper() for c in heads[:2])
 
 
 def _fmt(value: float) -> str:
     return f"{value:.2f}".rstrip("0").rstrip(".")
+
+
+# Widest advance (in em) of each printable ASCII character across common
+# sans-serif faces (Inter, DejaVu Sans, Liberation Sans / Arial; bold and
+# italic), rounded up to 0.1. The SVG names system fonts, so the real width
+# is unknown here; estimating from the widest face keeps the text inside
+# the emblem on any viewer, and text that already fits keeps its size.
+_ASCII_EM = {ch: em for em, chars in (
+    (0.4, "'ijl |I,./\\:;"),
+    (0.5, "f!()[]-tr`"),
+    (0.6, '"_*zJcs'),
+    (0.7, "?LxvykaeTEFo0123456789$"),
+    (0.8, "hnu{}bdgpqSZYPCBRXAVK"),
+    (0.9, "UGDHN#+<=>^~OQ&"),
+    (1.0, "wM"),
+    (1.1, "%@mW"),
+) for ch in chars}
+CANVAS_MARGIN = 40      # keep text this far from the left and right edges
+RIBBON_PADDING = 30     # keep the motto this far inside the ribbon
+
+
+def _char_em(ch: str) -> float:
+    if ch in _ASCII_EM:
+        return _ASCII_EM[ch]
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 1.05   # kanji and kana are 1 em; some faces are a little wider
+    return 1.0
+
+
+def text_em(text: str) -> float:
+    """Estimated width of ``text`` in em (an upper bound for common fonts)."""
+    return sum(_char_em(ch) for ch in text)
+
+
+def fit_font_size(text: str, base: float, width: float) -> float:
+    """``base`` if ``text`` fits in ``width``, otherwise the size that fits.
+
+    Names (30 characters) and mottos (60 characters) that pass validation
+    used to run past the edge of the emblem or off the ribbon.
+    """
+    em = text_em(text)
+    if em <= 0:
+        return base
+    return min(base, width / em)
 
 
 def _star_points(cx: float, cy: float, outer: float, inner: float) -> str:
@@ -153,29 +201,49 @@ def _shield_path(cx: float, cy: float, r: float) -> str:
 
 
 def _laurel_leaves(cx: float, cy: float, r: float, fill: str) -> list[str]:
-    """Two curved laurel branches flanking the centre.
+    """Two laurel branches, open at the top like a wreath.
 
-    Each branch is a row of small ellipses placed along an arc.
-    This is a stylised approximation, not a botanical drawing.
+    Each branch is a stem curving up one side from the bottom, with pairs of
+    leaves pointing towards its tip and one leaf at the tip. A single ring
+    of loose leaves read as a dotted circle rather than as branches. This is
+    a stylised approximation, not a botanical drawing.
     """
-    leaves: list[str] = []
+    parts: list[str] = []
+    stem_r = r * 0.91
+    tilt = math.radians(35)          # leaves lean out of the stem towards the tip
     for side in (-1, 1):
-        # Left branch sweeps 110..250 degrees, right branch -70..70,
-        # passing through 180 (left) / 0 (right). Angles are in SVG
-        # coordinates, where positive y points down.
-        start = 110 if side < 0 else -70
-        for i in range(6):
-            angle_deg = start + i * 28
-            angle = math.radians(angle_deg)
-            x = cx + r * 0.95 * math.cos(angle)
-            y = cy + r * 0.95 * math.sin(angle)
-            rotation = angle_deg + 90
-            leaves.append(
-                f'<ellipse cx="{_fmt(x)}" cy="{_fmt(y)}" rx="{_fmt(r * 0.13)}" '
-                f'ry="{_fmt(r * 0.05)}" fill="{fill}" '
-                f'transform="rotate({_fmt(rotation)} {_fmt(x)} {_fmt(y)})"/>'
-            )
-    return leaves
+        # Angles are in SVG coordinates, where positive y points down: 90 is the
+        # bottom, 180 the left and 270 the top. The left stem grows 105 -> 228
+        # degrees, the right one 75 -> -48, leaving the top open.
+        start, end = (105.0, 228.0) if side < 0 else (75.0, -48.0)
+        a0, a1 = math.radians(start), math.radians(end)
+        parts.append(
+            f'<path d="M {_fmt(cx + stem_r * math.cos(a0))} {_fmt(cy + stem_r * math.sin(a0))} '
+            f'A {_fmt(stem_r)} {_fmt(stem_r)} 0 0 {1 if side < 0 else 0} '
+            f'{_fmt(cx + stem_r * math.cos(a1))} {_fmt(cy + stem_r * math.sin(a1))}" fill="none" '
+            f'stroke="{fill}" stroke-width="{_fmt(r * 0.025)}" stroke-linecap="round"/>'
+        )
+
+        def leaf(angle: float, lean: float, scale: float) -> str:
+            px, py = cx + stem_r * math.cos(angle), cy + stem_r * math.sin(angle)
+            # Direction of growth along the stem, and the outward direction.
+            tx, ty = (-math.sin(angle), math.cos(angle)) if side < 0 else (math.sin(angle), -math.cos(angle))
+            ox, oy = math.cos(angle), math.sin(angle)
+            dx = tx * math.cos(lean) + ox * math.sin(lean)
+            dy = ty * math.cos(lean) + oy * math.sin(lean)
+            rx, ry = r * 0.12 * scale, r * 0.045 * scale
+            x, y = px + dx * rx, py + dy * rx          # the leaf's base touches the stem
+            rotation = math.degrees(math.atan2(dy, dx))
+            return (f'<ellipse cx="{_fmt(x)}" cy="{_fmt(y)}" rx="{_fmt(rx)}" ry="{_fmt(ry)}" fill="{fill}" '
+                    f'transform="rotate({_fmt(rotation)} {_fmt(x)} {_fmt(y)})"/>')
+
+        for f in (0.1, 0.3, 0.5, 0.7, 0.9):
+            angle = a0 + (a1 - a0) * f
+            scale = 1.0 - 0.25 * f        # smaller towards the tip
+            parts.append(leaf(angle, tilt, scale))
+            parts.append(leaf(angle, -tilt, scale))
+        parts.append(leaf(a1, 0.0, 0.75))
+    return parts
 
 
 def _crest_elements(spec: dict, cx: float, cy: float, r: float) -> list[str]:
@@ -202,7 +270,10 @@ def _crest_elements(spec: dict, cx: float, cy: float, r: float) -> list[str]:
         stroke_width = 8 if style == "classic" else 0
         inner_fill = "#ffffff"
 
-    def shape_element(scale: float = 1.0, fill_value: str | None = None, stroke_value: str | None = None) -> str:
+    def shape_element(scale: float = 1.0, fill_value: str | None = None, stroke_value: str | None = None,
+                      outline_only: bool = False) -> str:
+        """The crest form. ``outline_only`` draws just the outer outline (for the vintage double border),
+        leaving out the star, the leaves and the inner ring so they are drawn once."""
         f = fill if fill_value is None else fill_value
         s = stroke if stroke_value is None else stroke_value
         w = stroke_width * scale
@@ -213,9 +284,11 @@ def _crest_elements(spec: dict, cx: float, cy: float, r: float) -> list[str]:
         if crest == "shield":
             return f'<path d="{_shield_path(cx, cy, rr)}" {attrs}/>'
         if crest == "circle-badge":
+            outer = f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(rr)}" {attrs}/>'
+            if outline_only:
+                return outer
             return (
-                f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(rr)}" {attrs}/>'
-                f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(rr * 0.82)}" '
+                outer + f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(rr * 0.82)}" '
                 f'fill="none" stroke="{accent}" stroke-width="{_fmt(w * 0.6)}"/>'
             )
         if crest == "star":
@@ -223,17 +296,21 @@ def _crest_elements(spec: dict, cx: float, cy: float, r: float) -> list[str]:
         if crest == "laurel":
             # Laurel is drawn as branches plus a centre disc.
             parts = [f'<circle cx="{_fmt(cx)}" cy="{_fmt(cy)}" r="{_fmt(rr * 0.72)}" {attrs}/>']
-            parts.extend(_laurel_leaves(cx, cy, rr, primary if style == "minimal" else accent))
+            if not outline_only:
+                parts.extend(_laurel_leaves(cx, cy, rr, primary if style == "minimal" else accent))
             return "".join(parts)
         # crest: shield with a star above it
-        shield = _shield_path(cx, cy + rr * 0.12, rr * 0.88)
+        shield = f'<path d="{_shield_path(cx, cy + rr * 0.12, rr * 0.88)}" {attrs}/>'
+        if outline_only:
+            return shield
         star = _star_points(cx, cy - rr * 0.78, rr * 0.28, rr * 0.12)
-        return f'<path d="{shield}" {attrs}/><polygon points="{star}" fill="{accent}"/>'
+        return f'{shield}<polygon points="{star}" fill="{accent}"/>'
 
     elements = [shape_element()]
     if style == "vintage":
-        # Double border: a smaller copy of the outline, stroke only.
-        elements.append(shape_element(0.86, fill_value="none", stroke_value=accent))
+        # Double border: a smaller copy of the outline only. Copying the whole form drew a second,
+        # shifted star on the crest and a second ring of leaves on the laurel.
+        elements.append(shape_element(0.86, fill_value="none", stroke_value=accent, outline_only=True))
     font_size = r * 0.62 if len(init) <= 1 else r * 0.5
     elements.append(
         f'<text x="{_fmt(cx)}" y="{_fmt(cy + font_size * 0.36)}" '
@@ -257,8 +334,10 @@ def _ribbon(spec: dict, cx: float, y: float, width: float) -> list[str]:
         f'<polygon points="{_fmt(x + width)},{_fmt(y)} {_fmt(x + width + 42)},{_fmt(y + height / 2)} '
         f'{_fmt(x + width)},{_fmt(y + height)}" fill="{accent}"/>',
         f'<rect x="{_fmt(x)}" y="{_fmt(y)}" width="{_fmt(width)}" height="{_fmt(height)}" fill="{primary}"/>',
+        # The motto is white, so any part outside the ribbon would vanish on a white background.
         f'<text x="{_fmt(cx)}" y="{_fmt(y + 54)}" text-anchor="middle" '
-        f'font-family="system-ui, sans-serif" font-size="40" font-style="italic" '
+        f'font-family="system-ui, sans-serif" '
+        f'font-size="{_fmt(fit_font_size(spec["motto"], 40, width - 2 * RIBBON_PADDING))}" font-style="italic" '
         f'fill="#ffffff">{_escape(spec["motto"])}</text>',
     ]
     return parts
@@ -276,17 +355,24 @@ def build_svg(data: Any) -> str:
 
     layout = spec["layout"]
     name = _escape(spec["name"])
+    motto = _escape(spec["motto"])
     text_color = spec["text_color"]
+    # Centred text may use the width between the margins; crest-left text starts right of the crest.
+    centred = 1000 - 2 * CANVAS_MARGIN
+    beside = 1000 - CANVAS_MARGIN - 580
+
+    def size(text: str, base: float, width: float) -> str:
+        return _fmt(fit_font_size(text, base, width))
 
     if layout == "text-only":
         parts.append(
             f'<text x="500" y="480" text-anchor="middle" font-family="system-ui, sans-serif" '
-            f'font-size="96" font-weight="700" fill="{text_color}">{name}</text>'
+            f'font-size="{size(spec["name"], 96, centred)}" font-weight="700" fill="{text_color}">{name}</text>'
         )
         if spec["motto"]:
             parts.append(
                 f'<text x="500" y="580" text-anchor="middle" font-family="system-ui, sans-serif" '
-                f'font-size="44" font-style="italic" fill="{text_color}">{_escape(spec["motto"])}</text>'
+                f'font-size="{size(spec["motto"], 44, centred)}" font-style="italic" fill="{text_color}">{motto}</text>'
             )
     elif layout == "crest-only":
         parts.extend(_crest_elements(spec, 500, 500, 340))
@@ -294,18 +380,18 @@ def build_svg(data: Any) -> str:
         parts.extend(_crest_elements(spec, 280, 500, 240))
         parts.append(
             f'<text x="580" y="480" font-family="system-ui, sans-serif" '
-            f'font-size="84" font-weight="700" fill="{text_color}">{name}</text>'
+            f'font-size="{size(spec["name"], 84, beside)}" font-weight="700" fill="{text_color}">{name}</text>'
         )
         if spec["motto"]:
             parts.append(
                 f'<text x="580" y="560" font-family="system-ui, sans-serif" '
-                f'font-size="42" font-style="italic" fill="{text_color}">{_escape(spec["motto"])}</text>'
+                f'font-size="{size(spec["motto"], 42, beside)}" font-style="italic" fill="{text_color}">{motto}</text>'
             )
     else:  # crest-top
         parts.extend(_crest_elements(spec, 500, 360, 260))
         parts.append(
             f'<text x="500" y="740" text-anchor="middle" font-family="system-ui, sans-serif" '
-            f'font-size="88" font-weight="700" fill="{text_color}">{name}</text>'
+            f'font-size="{size(spec["name"], 88, centred)}" font-weight="700" fill="{text_color}">{name}</text>'
         )
         if spec["motto"]:
             parts.extend(_ribbon(spec, 500, 800, 620))

@@ -32,6 +32,39 @@ EN = {
     "ライブラリー": "Library", "言語": "Language", "閉じる": "Close", "消す": "Delete", "使う": "Use", "名前": "Name", "言葉": "Words",
 }
 
+# 同梱の拡張のエンブレムデザイン（atelier/bundled/emblem_designer/extension.py）。表に無いと、英語の画面でも
+# 本体の「ロゴ・スタンプ」の隣に日本語のメニューと窓だけが残った。選ぶ欄の中身は、ほかの欄と同じく換えない
+EN.update({
+    "エンブレムデザイン": "Emblem Design", "エンブレムを作る…": "Create Emblem…", "エンブレムを作る": "Create Emblem",
+    "エンブレムを作れません": "Cannot Create Emblem",
+    "名前と紋章の形・色からエンブレムを作り、SVG / PNG で保存します":
+        "Create an emblem from a name, crest shape and colors, and save it as SVG or PNG",
+    "モットー": "Motto", "紋章の形": "Crest Shape", "スタイル": "Style", "レイアウト": "Layout",
+    "メイン色": "Main Color", "アクセント色": "Accent Color", "文字色": "Text Color", "背景色": "Background Color", "大きさ": "Size",
+    "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…",
+    "エンブレムに書く名前です（30 文字まで）。紋章の中には頭文字を書きます":
+        "The name written on the emblem (up to 30 characters). The crest shows its initials",
+    "紋章上では名前の下の帯に、紋章左と文字のみでは名前の下に書く言葉です（60 文字まで。空でもかまいません）":
+        "A short line under the name, on a ribbon when the crest is on top (up to 60 characters, may be empty)",
+    "紋章の外の形です": "The outline of the crest",
+    "紋章の塗り方です。クラシックはアクセント色で縁取り、モダンは縁取りなし、ミニマルはメイン色の線だけ、ヴィンテージは縁を二重にします":
+        "How the crest is drawn: Classic adds an accent outline, Modern has no outline, "
+        "Minimal draws only a main-color line, Vintage doubles the border",
+    "紋章と名前の並べ方です。紋章のみでは名前とモットーを書かず、文字のみでは紋章を描きません":
+        "How the crest and the name are arranged. Crest only writes no name or motto; text only draws no crest",
+    "紋章の色です。#RRGGBB の形で書きます（例: #132c45）": "The color of the crest, written as #RRGGBB (e.g. #132c45)",
+    "縁取り・星・葉・帯の端の色です。#RRGGBB の形で書きます":
+        "The color of outlines, the star, the leaves and the ribbon ends, written as #RRGGBB",
+    "名前とモットーの色です。#RRGGBB の形で書きます": "The color of the name and motto, written as #RRGGBB",
+    "#RRGGBB の形で書きます。透明にするときは transparent と書きます": "Written as #RRGGBB. Write transparent for a clear background",
+    "保存する絵の一辺の画素の数です（128〜2048）": "The width and height of the saved image in pixels (128 to 2048)",
+    "エンブレムを SVG のファイルに保存します。拡大しても線が崩れません":
+        "Save the emblem as an SVG file. Lines stay sharp when enlarged",
+    "エンブレムを「大きさ」の画素の PNG に保存します。背景色を transparent にすると透明になります":
+        "Save the emblem as a PNG of the chosen size. A transparent background color gives a clear background",
+    "この窓を閉じます": "Close this window",
+})
+
 
 # メニューの外（ボタン・欄・ツールチップ・ダイアログ）。画面で目に入る順に足す
 EN.update({
