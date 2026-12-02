@@ -76,12 +76,31 @@ def related(files: list[str]) -> list[str]:
     return sorted(t for t in picked if t in tests)
 
 
+# 1 本で数分かかる大きな試験のファイルは、組（TestCase）ごとに分けて別の組に配る。分けないと、
+# このファイルだけで試験の段の長さが決まった（test_draw は 1 本で約 400 秒）
+SPLIT = ("test_draw",)
+
+
+def shard(todo: list[str], i: int, n: int) -> list[str]:
+    """試験を n 組に分けた i 組目（1 から）。大きなファイルは組ごとに分け、名前の順に順番に配る"""
+    import re
+    units = []
+    for name in todo:
+        if name in SPLIT:
+            text = (ROOT / "tests" / f"{name}.py").read_text(encoding="utf-8")
+            units += [f"{name}.{c}" for c in re.findall(r"^class (\w+)\(.*TestCase\)", text, re.M)]
+        else:
+            units.append(name)
+    return units[i - 1::n]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("names", nargs="*", help="流すテストのファイルの名前（.py は付けない）")
     parser.add_argument("--all", action="store_true", help="モデルの部品が無くても、全部流す")
     parser.add_argument("-j", "--jobs", type=int, default=1, help="並べて流す処理の数（既定 1）")
     parser.add_argument("--changed", metavar="BASE", help="BASE から変えたファイルに関係する試験だけを流す")
+    parser.add_argument("--shard", metavar="I/N", help="全部の試験を N 組に分けた I 組目（1 から）だけを流す。Actions で並べて流すため")
     args = parser.parse_args()
     if args.changed:
         names = related(changed_files(args.changed))
@@ -94,6 +113,9 @@ def main() -> int:
     failed, start = [], time.time()
     skipped = [n for n in names if n in skip]
     todo = [n for n in names if n not in skip]
+    if args.shard:
+        i, n = (int(x) for x in args.shard.split("/"))
+        todo = shard(todo, i, n)
 
     def one(name):
         t0 = time.time()
