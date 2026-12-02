@@ -273,7 +273,8 @@ class Fetcher(QObject):
             while not done.wait(2):
                 got = folder_gb(HUB) - start
                 self.progress.emit(f"{m.name} を取っています（{got:.1f} / 約 {m.gb:.1f}GB）", min(99, int(got / max(m.gb, 0.1) * 100)))
-        threading.Thread(target=watch, daemon=True).start()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
         try:
             # 取ってある分は飛ばし、新しい版があればその差分だけを取る
             folder = Path(snapshot_download(m.hub, cache_dir=str(HUB), **m.files))
@@ -290,6 +291,9 @@ class Fetcher(QObject):
                 snapshot_download(repo, cache_dir=str(HUB), **files)   # ラフから描く部品（約 0.15〜0.3GB）
         finally:
             done.set()
+            # 見張りの糸が終わるのを待つ。待たずに戻ると、処理を閉じる途中で見張りの糸が Qt の信号を出しかけて
+            # 落ちた（Actions の regression で「terminate called without an active exception」）。done を立てたので、すぐ終わる
+            watcher.join(5)
 
     def _parts(self, m: ImageModel, folder: Path):
         """model_index.json の部品が全部そろったかを見て、取る型に当たらずに抜けた部品を足して取る。
