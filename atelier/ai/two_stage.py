@@ -265,7 +265,9 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
         res = handcheck.check(im, asked=tags)
         asked = requestcheck.check(im, tags, fetch=True) if tags else {"readable": False, "missing": []}
         print(f"構図 {k + 1}回目（種 {s_k}）: {handcheck.summary(res)}　{requestcheck.summary(asked)}", flush=True)
-        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in requestcheck.counted_extras(asked)]
+        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in requestcheck.counted_extras(asked)] \
+            + [f"物の重複: {e}" for e in requestcheck.counted_duplicates(asked)] \
+            + [f"架空の物が描かれていない: {e}" for e in requestcheck.counted_fictional(asked)]
         rounds.append({"try": k + 1, "seed": s_k, "bad": bad, "readable": res["readable"]})
         if best is None or len(bad) < len(best[1]):
             best = (im, bad)
@@ -417,7 +419,8 @@ def finish(tags: str, seed: int, render_model: str, size, composition_path, keep
         checked = not res.get("reason") and asked.get("readable", False) and odd["readable"]
         # 読めなかった検品がある絵は、崩れが無く見えても通ったことにしない（engine.draw の passed と同じ決まり。
         # 前は頼んだ物の検品が読めていない回でも passed が立ち、検品していない絵が通った絵として残った）
-        passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra")
+        passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra") \
+            and not requestcheck.counted_duplicates(asked) and not requestcheck.counted_fictional(asked)
         (keep / f"result-{v['name']}.json").write_text(json.dumps({"passed": passed, "seed": seed, "bad": res["bad"],
                                                                    "missing": asked["missing"], "readable": res["readable"],
                                                                    "checked": checked},

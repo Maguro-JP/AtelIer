@@ -295,6 +295,58 @@ def judge_belong(prompt, candidates, model="auto") -> set | None:
     return parse_belong(reply, candidates)
 
 
+MULTIPLICITY_SYSTEM = ("You judge whether drawing more than one of an item is part of what the request asks for. "
+                       "Reply with one JSON array only: the items from the given list whose multiplicity is part of, or "
+                       "included in, the request (for example a requested two-sword fighting style or a pair of matching "
+                       "items), judged from the request itself in context. List only items given to you. If none, reply [].")
+
+
+def judge_multiplicity(prompt, candidates, model="auto") -> set | None:
+    """同じ物を複数描いたことが頼みの一部かを、思考の模型にその回の頼みで判断させる。返すのは一部と判断された物の組。
+    judge_belong と同じ作りで、模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
+    「二刀流は剣が 2 本で頼みのとおり」のような数の意味も、検品側に固定した定義として持たない（2026-12-01 の決まり）"""
+    candidates = [str(c) for c in candidates]
+    if not candidates:
+        return set()   # 判断する物が無い。模型は呼ばない
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(MULTIPLICITY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
+                          max_tokens=120, one_line=False)
+    except Exception:   # 模型が落ちても検品の流れを止めない
+        return None
+    return parse_belong(reply, candidates)
+
+
+THING_SYSTEM = ("You judge which of the given words name a physical thing or a creature that would be visible if it "
+                "were drawn, including imaginary things and creatures from stories. Reply with one JSON array only: "
+                "the words from the given list that name such a thing or creature, judged from the request itself in "
+                "context. Styles, quality words, actions, moods and abstract words do not count. "
+                "List only words given to you. If none, reply [].")
+
+
+def judge_things(prompt, candidates, model="auto") -> set | None:
+    """頼みの語が、描けば見える物や生き物を指す語かを、思考の模型にその回の頼みで判断させる。返すのは物と判断された語の組。
+    タグの模型が知らない語（架空の生き物・架空の道具など）が頼みにあったとき、その語が物かどうかを確かめるために使う。
+    「物とは何か」も検品側に固定した定義として持たない（2026-12-01 の決まりと同じ考え方）。
+    模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）"""
+    candidates = [str(c) for c in candidates]
+    if not candidates:
+        return set()   # 判断する物が無い。模型は呼ばない
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(THING_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
+                          max_tokens=120, one_line=False)
+    except Exception:   # 模型が落ちても検品の流れを止めない
+        return None
+    return parse_belong(reply, candidates)
+
+
 # 調べて検品する: 検品の表に無い題材（知らない機材、特定の建物など）を、正しく描けているか確かめる項目を作る。
 # 人物以外の検品（atelier/qc の下）へのつなぎ口は research(subject) -> checklist。項目の形は
 #   {"name": 確かめる物, "kind": count|shape|ratio|order, "expect": 期待（数・形の語・比の数・並びの語の列）, "source": "words_model"|"web"}

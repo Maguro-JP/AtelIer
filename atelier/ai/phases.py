@@ -176,7 +176,7 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "face": "correct face, anatomically correct face",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
-COMPOSITION_ITEMS = ("頼んだ物", "位置ずれ")
+COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 絵全体の形・数・骨組みの項目。サムネイルとアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
@@ -422,6 +422,23 @@ def _extra(req: dict) -> list[str]:
     if not req.get("readable"):
         return []
     return [f"頼んでいない: {e}" for e in req.get("extra", [])]
+
+
+def _duplicates(req: dict) -> list[str]:
+    """同じ物が頼んだ数より多く描かれた物（物の重複）。頼んでいない物とは別に数える。
+    頼みの一部かを判断できなかった物も、突き合わせのまま数える（_extra と同じ決まり）"""
+    if not req.get("readable"):
+        return []
+    return [f"物の重複: {e}" for e in req.get("duplicates", [])]
+
+
+def _fictional(req: dict) -> list[str]:
+    """タガーが知らない頼んだ物（架空の生き物・架空の道具など）のうち、検出器が探して見つからなかった物。
+    語彙に無い語は missing にも extra にも入らないので、ここで数えなければ描けたことになっていた。
+    確かめられなかった物（unknown_unverified）は崩れに数えない代わりに、検品の知らせに残る"""
+    if not req.get("readable"):
+        return []
+    return [f"架空の物が描かれていない: {e}" for e in req.get("fictional", [])]
 
 
 PERSON_WORDS = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "character", "portrait",
@@ -757,7 +774,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req = seen[2] if seen is not None else checks.request(img, st["prompt"])
         if not req.get("readable"):
             return None
-        flaws = _people(req) + _missing(req) + _extra(req)
+        flaws = _people(req) + _missing(req) + _extra(req) + _duplicates(req) + _fictional(req)
         kind = subject_kind(st["prompt"], req)
         st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
         if kind == "person":
@@ -850,8 +867,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
                 counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
                 # 頼んでいない物は、種を替えても描かれ続けても通したことにしない。描き直しが終わるのは、
-                # 崩れが減らなくなったとき一番崩れの少ない土台で進む見張りの役目（残った崩れは後の工程で直す）
-                new = [e for e in (req_b.get("extra") or []) if req_b.get("readable") and e not in unasked]
+                # 崩れが減らなくなったとき一番崩れの少ない土台で進む見張りの役目（残った崩れは後の工程で直す）。
+                # 物の重複も、タグの形の物だけを描かない物に足す（検出器の文章の理由は避け言葉にしない）
+                new = [e for e in (req_b.get("extra") or []) + (req_b.get("duplicates_avoid") or [])
+                       if req_b.get("readable") and e not in unasked]
                 if new and isinstance(avoid0, str):
                     unasked += new
                     painter.avoid = ", ".join(a for a in [avoid0] + unasked if a)
@@ -1438,7 +1457,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers["unread"] に残し、アタリで必ず測る（読めない検品は崩れとして扱い、通ったことにしない）"""
         req = checks.request(img, st["prompt"]) if req is None else req
         wt = pt.thumb_weight(img)
-        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
         numbers = dict(wt)
         readable = bool(req.get("readable"))
         raw = st.get("base_raw")
@@ -1450,7 +1469,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         kind = subject_kind(st["prompt"], reqb if reqb.get("readable") else None)
         if reqb.get("readable"):
             # 人数・頼んだ物は色の絵の方がよく読める（線の絵では色の言葉を読めない）。線の絵で欠けた物も、色の絵で描けていれば通す
-            got = _people(reqb) + _missing(reqb) + _extra(reqb)
+            got = _people(reqb) + _missing(reqb) + _extra(reqb) + _duplicates(reqb) + _fictional(reqb)
             flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
         else:
             unread.append("頼んだ物")
@@ -1505,8 +1524,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 頼んだ物があるかの確かめ（request）は 1 回だけ呼び、結果を使い回す
         req = checks.request(img, st["prompt"])
         st["kind"] = subject_kind(st["prompt"], req)
-        flaws = _people(req) + _missing(req, lineart=True) + _extra(req)
-        numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req))}
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req)
+        numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req)),
+                   "duplicates": len(_duplicates(req)), "fictional": len(_fictional(req))}
         if st["prompt"] != prompt and not can_fix:
             flaws.append("追加指示を反映できません（この模型は描き直し不可）")
         # どの種類でも見る物：地平線の傾き（画角）、背景、体から離れた物（位置ずれ）
@@ -1540,6 +1560,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append("画面の重さが片寄っている")
             return {"flaws": flaws, "regions": regions, "numbers": numbers,
                     "missing": list(req.get("missing", [])) if req.get("readable") else [],
+                    "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
                     "tilt": tilt_h, "readable": bool(req.get("readable")) and not sc_unread}
         # 顔・目・足がある物（人・動物・人型ロボット・架空の生き物）は、重心と顔・目・足を見る
         pc = checks.points(img)
@@ -1600,6 +1621,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers.update({"balance": bal.get("balance"), "eye_tilt": tilt, "bad": len(res.get("bad", []))})
         return {"flaws": flaws, "regions": regions, "numbers": numbers, "show": show,
                 "missing": list(req.get("missing", [])) if req.get("readable") else [],
+                "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
                 "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
 
     def m_lines(img):
@@ -1931,9 +1953,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
     # 「消えた」ことにしない（持ち越した崩れが黙って外れる事故の再発防止）
-    atari_covers = ["人数", "頼んだ物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
+    atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
     covers = [["頼み"],
-              ["人数", "頼んだ物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],
+              ["人数", "頼んだ物", "物の重複", "架空の物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],
               atari_covers,
               # 線画が扱うのは、線の事だけ（途切れとゴミ）。構図の項目（画角・背景・位置ずれ・
               # 等身・骨組み・画面の重さ・人数）はアタリの仕事、パーツ（手・足・顔・頼んだ物）の
@@ -2219,6 +2241,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": [r]}) for r in regs]
         if item == "頼んだ物" and i == 2:
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": list(res.get("missing", []))})]
+        if item == "架空の物" and i == 2:
+            # 描かれていない架空の物は、頼んだ物と同じく言葉を頭に置くアタリ全体の描き直しで直す
+            # （COMPOSITION_ITEMS に入っているので、実行側で全体の描き直しになる）
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": list(res.get("fictional", []))})]
+        if item == "物の重複" and i == 2:
+            # 重なった物は持ち物・服の所にある。頼んだ物の直しと同じく、その所を囲んで消してから描き直す
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": []})]
         if item == "目の光" and res.get("eyes"):
             # 目の光は瞳の上に小さな白い点を置く（純粋な操作）。模型で目を描き直すと、直すたびに強さと囲みが上がって顔が崩れた
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "catchlight", "regions": [[list(b), t] for b, t in res["eyes"]]})]
@@ -2561,7 +2590,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req = checks.request(img, st["prompt"])
         out = None
         if req.get("readable"):
-            fl = _people(req) + _missing(req, lineart=lineish) + _extra(req)
+            fl = _people(req) + _missing(req, lineart=lineish) + _extra(req) + _duplicates(req) + _fictional(req)
             ok = True
             if _has_face() and not lineish:
                 bp = memo.get("base_parts")

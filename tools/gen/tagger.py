@@ -122,6 +122,33 @@ EXTRA_WATCH = ("shirt", "jacket", "coat", "hoodie", "sweater", "cardigan", "vest
                "bracelet", "bangle", "wristband", "wristwatch", "watch", "polearm", "spear", "lance", "shield")
 # 物の数の取り違え。1 本を頼んで 2 本描いた絵（剣を両手に 1 本ずつ）は、タグでは dual wielding が 0.25〜0.3 で読めた
 EXTRA_COUNT = {"dual wielding": 0.2}
+# 同じ物を頼んだ数より多く描いたと読めるタグと、その下限。物差しは tools/gen/qc.py の held_items と同じ実測
+# （dual wielding は上の 0.2。ほかの「multiple 〜」は held_items の下限 0.5 に判断の幅 0.8 を掛けた 0.4）
+MANY_COUNT = {"dual wielding": 0.2, "multiple swords": 0.4, "multiple weapons": 0.4,
+              "multiple cups": 0.4, "multiple bottles": 0.4, "multiple books": 0.4}
+
+
+def duplicates(prompt: str, got: dict) -> list[str]:
+    """同じ物を複数描いたと読めるタグ（物の重複の候補）。頼み自体が複数を頼んでいれば候補にしない
+    （tools/gen/qc.py の held_items と同じ見方: 頼みに two や multiple があれば、複数形の読みは頼みのとおり）。
+    候補が崩れになるかは、頼みの一部かを思考の模型が判断してから決める（atelier/qc/request_check.duplicates_of）"""
+    low = prompt.lower()
+    if "two " in low or "multiple" in low:
+        return []
+    return [t for t, least in MANY_COUNT.items() if got.get(t, 0) >= least]
+
+
+def unknown(prompt: str, vocab: set | None = None) -> list[str]:
+    """頼みの語のうち、タグの模型の語彙に無い語。missing() は語彙に無い語を数えない作りなので、
+    架空の生き物・架空の道具のような頼みは、描けていなくても崩れにならなかった（台帳 #5 の穴）。
+    物でない言葉（SKIP の画風・品質の語、MOTION の動きの語）は物の候補にしない。
+    候補が本当に物や生き物を指すかは、思考の模型がその回の頼みで判断する（atelier/qc/request_check.fictional_of）"""
+    vocab = vocabulary() if vocab is None else vocab
+    out = []
+    for t in (x.strip().lower() for x in prompt.split(",")):
+        if t and t not in vocab and t not in MOTION and not any(w in t for w in SKIP):
+            out.append(t)
+    return out
 
 
 def extras(prompt: str, got: dict, least: float = 0.3) -> list[str]:

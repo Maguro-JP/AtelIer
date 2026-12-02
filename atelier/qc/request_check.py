@@ -80,36 +80,149 @@ def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str],
     return [e for e in extra if e not in belong], sorted(belong)
 
 
+def _dup_candidates(tg, tags: str, got: dict) -> list[str]:
+    """タグの複数形の読み（物の重複の候補）。読む側に duplicates が無い・落ちたときは候補なしで続ける"""
+    fn = getattr(tg, "duplicates", None)
+    if not callable(fn):
+        return []
+    try:
+        return list(fn(tags, got) or [])
+    except Exception:   # noqa: BLE001  読みの補助が落ちても検品は止めない
+        return []
+
+
+def _detector_duplicates(path, tags: str) -> list[str]:
+    """文字で物を探す検出器（tools/gen/pieces）が取ってあれば、頼んだ物が離れた 2 か所以上に無いかを見る。
+    検出器は任意の部品で、アプリの部品目録（atelier/qc/parts.py）には入れていない（約 600MB を初回の設定で
+    全員に取らせないため）。無い・落ちたときは見ない（タグの読みが本体の検品で、検出器は数えの補助）"""
+    try:
+        from atelier.files.paths import use_tools_gen
+        use_tools_gen()
+        import pieces
+        if not pieces.ready():
+            return []
+        return list(pieces.count_extra(path, tags))
+    except Exception:   # noqa: BLE001
+        return []
+
+
+FIND_LEAST = 0.25   # 検出器に「描かれているか」を聞くときの下限（私の推測。count_extra の 0.2 より少し上）
+
+
+def _detector_find(path, word: str):
+    """検出器にその物があるかを聞く。見つかれば True、探して見つからなければ False、
+    部品が無い・落ちたら None（確かめられなかった。描けたことにも描けていないことにもしない）"""
+    try:
+        from atelier.files.paths import use_tools_gen
+        use_tools_gen()
+        import pieces
+        if not pieces.ready():
+            return None
+        return bool(pieces.detect(path, [f"a {word}", word], least=FIND_LEAST))
+    except Exception:   # noqa: BLE001
+        return None
+
+
+def duplicates_of(tg, tags: str, got: dict, path=None, cands=None, model="auto") -> dict:
+    """物の重複の検品の本体（check と manual_check が同じ経路で使う。台帳 #3）。
+    タグの複数形の読みと、部品があるときだけ検出器の数えを合わせ、複数形の読みは思考の模型の判断を通す。
+    重複の候補は頼んでいない物（extra）には入れない（二重に数えない）。
+    返すのは {"duplicates": 崩れとして数える重複, "belong": 頼みの一部と判断された物,
+    "judged": 判断できたか, "avoid": 描かない物に足せるタグの形の重複（検出器の文章の理由は入れない）}"""
+    cands = _dup_candidates(tg, tags, got) if cands is None else list(cands)
+    keep, belong, judged = list(cands), [], True
+    if cands:
+        try:
+            from atelier.ai import thinker
+            ok = thinker.judge_multiplicity(tags, cands, model=model)
+        except Exception:   # noqa: BLE001  判断の入口が落ちても検品は止めない
+            ok = None
+        if ok is None:
+            judged = False   # 判断できなかった物は突き合わせのまま数える（判断できなかったことは合格ではない）
+        else:
+            belong = [c for c in cands if c in ok]
+            keep = [c for c in cands if c not in ok]
+    found = _detector_duplicates(path, tags) if path else []
+    return {"duplicates": keep + [f for f in found if f not in keep], "belong": belong,
+            "judged": judged, "avoid": list(keep)}
+
+
+def fictional_of(tg, tags: str, path=None, model="auto") -> dict:
+    """架空の物の検品の本体（台帳 #5）。タグの模型が知らない頼みの語のうち、物や生き物を指す語を
+    思考の模型にその回の頼みで判断させ、部品があるときだけ検出器で描かれているか確かめる。
+    返すのは {"fictional": 探して見つからなかった物（崩れとして数える）,
+    "unverified": 検出器が無くて確かめられなかった物, "drawn": 描かれていた物}。
+    確かめられなかった物を、描けたことにしない（結果と summary に残す）"""
+    empty = {"fictional": [], "unverified": [], "drawn": []}
+    fn = getattr(tg, "unknown", None)
+    if not callable(fn) or not path:
+        return empty
+    try:
+        words = list(fn(tags) or [])
+    except Exception:   # noqa: BLE001  語彙の読みが落ちても検品は止めない
+        return empty
+    if not words:
+        return empty
+    try:
+        from atelier.ai import thinker
+        things = thinker.judge_things(tags, words, model=model)
+    except Exception:   # noqa: BLE001
+        things = None
+    if things is not None:
+        words = [w for w in words if w in things]   # 判断できなかった語は、検出器の確かめにそのまま進める
+    fictional, unverified, drawn = [], [], []
+    for w in words:
+        found = _detector_find(path, w)
+        if found is True:
+            drawn.append(w)
+        elif found is False:
+            fictional.append(w)
+        else:
+            unverified.append(w)
+    return {"fictional": fictional, "unverified": unverified, "drawn": drawn}
+
+
 def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
     """image（道か PIL）から読めなかった頼みのタグ（missing）。模型か部品が無ければ readable を False にして理由を返す。
-    頼んでいない物（extra）は、思考の模型が頼みの一部と判断した物を除いた残り。一部と判断された物は belong に返す"""
+    頼んでいない物（extra）は、思考の模型が頼みの一部と判断した物を除いた残り。一部と判断された物は belong に返す。
+    物の重複（duplicates）は頼んでいない物とは別に数える。架空の物（fictional）は、タガーが知らない頼んだ物のうち
+    検出器が探して見つからなかった物。検出器が無くて確かめられなかった物は unknown_unverified に残す"""
     if os.environ.get("ATELIER_CHECK") == "off":
         return {"readable": False, "missing": [], "extra": [], "reason": "検品を止めています（ATELIER_CHECK=off）"}
     try:
         __import__('importlib').import_module("onnxruntime")   # 無ければ ImportError で読めないと返す
         tg = _tagger(fetch)
-        if not isinstance(image, (str, Path)):
-            import shutil
-            import tempfile
-            d = tempfile.mkdtemp()
-            try:
-                tmp = Path(d) / "check.png"
-                image.save(tmp, compress_level=1)   # 画素は同じ。書く時間を縮める
-                got = tg.read(str(tmp))
-            finally:
+        import shutil
+        import tempfile
+        d = None
+        try:
+            if isinstance(image, (str, Path)):
+                path = str(image)
+            else:
+                d = tempfile.mkdtemp()
+                path = str(Path(d) / "check.png")
+                image.save(path, compress_level=1)   # 画素は同じ。書く時間を縮める
+            got = tg.read(path)
+            from atelier.qc import body_check as bodycheck
+            dup_cands = _dup_candidates(tg, tags, got)
+            extra, belong = judged_extras(tags, [e for e in tg.extras(tags, got) if e not in dup_cands], model=model)
+            # judged: 頼みの一部かを思考の模型が判断できたか（記録のためだけに残す）。
+            # 判断できなかった物も、突き合わせのまま extra に残して数える（2026-12-01 の決まり）。
+            # 判断できなかったことを理由に数え落とすと、判断の模型が落ちた回は検品がすり抜ける
+            dups = duplicates_of(tg, tags, got, path, dup_cands, model=model)
+            fict = fictional_of(tg, tags, path, model=model)
+            sub = stand_in(tags, got)
+            missing = [m for m in tg.missing(tags, got) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
+            return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
+                    "duplicates": dups["duplicates"], "dup_belong": dups["belong"], "dup_judged": dups["judged"],
+                    "duplicates_avoid": dups["avoid"],
+                    "fictional": fict["fictional"], "unknown_unverified": fict["unverified"],
+                    "unknown_drawn": fict["drawn"],
+                    "judged": belong is not None, "read": got,
+                    "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
+        finally:
+            if d is not None:
                 shutil.rmtree(d, ignore_errors=True)   # 1 枚ごとに書く絵を一時の置き場に溜めない
-        else:
-            got = tg.read(str(image))
-        from atelier.qc import body_check as bodycheck
-        extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
-        # judged: 頼みの一部かを思考の模型が判断できたか（記録のためだけに残す）。
-        # 判断できなかった物も、突き合わせのまま extra に残して数える（2026-12-01 の決まり）。
-        # 判断できなかったことを理由に数え落とすと、判断の模型が落ちた回は検品がすり抜ける
-        sub = stand_in(tags, got)
-        missing = [m for m in tg.missing(tags, got) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
-        return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
-                "judged": belong is not None, "read": got,
-                "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
@@ -122,6 +235,22 @@ def counted_extras(res: dict) -> list[str]:
     return list(res.get("extra", []))
 
 
+def counted_duplicates(res: dict) -> list[str]:
+    """崩れとして数える物の重複。頼みの一部かを判断できなかった物も、突き合わせのまま数える
+    （counted_extras と同じ決まり）"""
+    if not res.get("readable"):
+        return []
+    return list(res.get("duplicates", []))
+
+
+def counted_fictional(res: dict) -> list[str]:
+    """崩れとして数える架空の物（検出器が探して見つからなかった、タガーが知らない頼んだ物）。
+    確かめられなかった物（unknown_unverified）はここには入れない。崩れではないが、描けたことにもしない"""
+    if not res.get("readable"):
+        return []
+    return list(res.get("fictional", []))
+
+
 def summary(res: dict) -> str:
     if not res["readable"]:
         return f"検品: {res.get('reason', '頼んだ物を読めませんでした')}"
@@ -130,6 +259,13 @@ def summary(res: dict) -> str:
         parts.append("頼んだのに描かれていない物 " + str(len(res["missing"])) + " 件（" + "、".join(res["missing"]) + "）")
     if res.get("extra"):
         parts.append("頼んでいない物 " + str(len(res["extra"])) + " 件（" + "、".join(res["extra"]) + "）")
+    if res.get("duplicates"):
+        parts.append("物の重複 " + str(len(res["duplicates"])) + " 件（" + "、".join(res["duplicates"]) + "）")
+    if res.get("fictional"):
+        parts.append("架空の物が描かれていない " + str(len(res["fictional"])) + " 件（" + "、".join(res["fictional"]) + "）")
+    if res.get("unknown_unverified"):
+        parts.append("タガーが知らない物で、検出器が無く確かめられていない物 " + str(len(res["unknown_unverified"]))
+                     + " 件（" + "、".join(res["unknown_unverified"]) + "）")
     if res.get("people"):
         parts.append("頼んだ人数と違う（" + "、".join(res["people"]) + "）")
     if res.get("body"):

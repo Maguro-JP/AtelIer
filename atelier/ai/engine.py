@@ -2238,6 +2238,14 @@ class Studio:
                         extras = requestcheck.counted_extras(asked)   # 頼んでいない物は全部数える（判断できなかった物も突き合わせのまま）
                         left += [f"頼んでいない: {e}" for e in extras]
                         unasked.extend(e for e in extras if e not in unasked)
+                        # 物の重複は頼んでいない物とは別に数える。タグの形の物だけを描かない物に足す
+                        dups = requestcheck.counted_duplicates(asked)
+                        left += [f"物の重複: {e}" for e in dups]
+                        unasked.extend(e for e in asked.get("duplicates_avoid", []) if e not in unasked)
+                        # 架空の物（タガーが知らない頼んだ物で、検出器が探して見つからなかった物）は描かれていない物として数える
+                        fict = requestcheck.counted_fictional(asked)
+                        left += [f"架空の物が描かれていない: {e}" for e in fict]
+                        missing_all.extend(m for m in fict if m not in missing_all)
                         # 頼んでいない 2 人目と、基準の体から外れた体は、描かない物に足す
                         left += [f"人数が違う: {p}" for p in asked.get("people", [])]
                         left += list(asked.get("body", []))

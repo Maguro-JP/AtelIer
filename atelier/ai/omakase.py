@@ -204,6 +204,8 @@ def _default_check(image, prompt):
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
     bad += [f"人数が違う: {x}" for x in asked.get("people", [])]
+    bad += [f"物の重複: {x}" for x in requestcheck.counted_duplicates(asked)]
+    bad += [f"架空の物が描かれていない: {x}" for x in requestcheck.counted_fictional(asked)]
     # 共有の体の検品（余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色）。ほかの描く流れ（engine.draw、
     # two_stage.finish）は全部通しているのに、おまかせだけ抜けていて、余分な腕のある絵が通っていた
     odd = sanity.check(image, prompt, tags=asked.get("read") if asked.get("readable") else None)
