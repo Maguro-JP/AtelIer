@@ -301,13 +301,14 @@ def alignment(image, base) -> float:
     return float((ink & near).sum() / total)
 
 
-def mask_overlap(a_img, b_img) -> float:
-    """2 枚の絵の主役の形の重なり（IoU）。候補の絵が土台とどれだけ同じ構図かを見る"""
+def mask_overlap(a_img, b_img, b_mask=None) -> float:
+    """2 枚の絵の主役の形の重なり（IoU）。候補の絵が土台とどれだけ同じ構図かを見る。
+    b_mask（b_img の主役マスク）を渡すと、b_img 側は作り直さない（同じ土台を何枚も比べるとき用）"""
     import numpy as np
     from PIL import Image
     from atelier.ai import phase_tools as pt
     ma = pt.subject_mask(a_img)
-    mb = pt.subject_mask(b_img)
+    mb = pt.subject_mask(b_img) if b_mask is None else b_mask
     if ma.shape != mb.shape:
         mb = np.asarray(Image.fromarray((mb * 255).astype("uint8")).resize((ma.shape[1], ma.shape[0]), Image.NEAREST)) > 0
     union = int((ma | mb).sum())

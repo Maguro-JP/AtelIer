@@ -28,7 +28,7 @@
 | `atelier/assets/` | ロゴとアイコン（SVG） |
 | `tools/gen/`、`tools/engine/` | アプリが読む道具の台本（仕上げ、検品の測り方、3D）。置き場を `sys.path` に足して読む |
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
-| `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける |
+| `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける。ホーム画面のアイコンは `android/app/src/main/res/mipmap-*/` に置く |
 | `packaging/` | Windows の Setup.exe の組み方（CharacterDesigner のまま。AtelIer 用にはまだ直していない） |
 | `tests/` | テスト。見本の絵は `tests/fixtures/` |
 | `scripts/run_tests.py` | テストをファイルごとに別の処理で流す |

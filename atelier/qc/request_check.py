@@ -49,7 +49,7 @@ def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str],
     """頼んでいない物の候補から、思考の模型が「頼みの一部」と判断した物を外す。(残す候補, 一部と判断された物)。
     判断はその回の頼みの言葉でする。検品側に「制服にはスカートが含まれる」のような固定した定義は置かない
     （利用者の指示、2026-12-01）。判断できなかった（模型が無い・答えが形に合わない）ときは、定義で埋めず
-    候補をそのまま返す（読めた語と頼みの語の突き合わせのまま）"""
+    候補をそのまま返す（読めた語と頼みの語の突き合わせのまま）。判断できなかったときの 2 つ目は None"""
     if not extra:
         return extra, []
     try:
@@ -58,7 +58,7 @@ def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str],
     except Exception:   # 判断の部品が無くても検品は止めない
         belong = None
     if belong is None:
-        return extra, []
+        return extra, None
     return [e for e in extra if e not in belong], sorted(belong)
 
 
@@ -78,7 +78,10 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         got = tg.read(str(image))
         from atelier.qc import body_check as bodycheck
         extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
-        return {"readable": True, "missing": tg.missing(tags, got), "extra": extra, "belong": belong, "read": got,
+        # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
+        # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
+        return {"readable": True, "missing": tg.missing(tags, got), "extra": extra, "belong": belong or [],
+                "judged": belong is not None, "read": got,
                 "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}

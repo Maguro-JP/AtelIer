@@ -1973,6 +1973,64 @@ def shrink_view(image) -> dict:
     return {"readable": True, "contrast": round(abs(float(lum[m].mean() - lum[~m].mean())), 1)}
 
 
+PROMINENCE_DARK = 0.82   # 主役を際立たせる直し: 主役の画素の明るさをこの倍率にする（私の推測）
+
+
+def prominence_fix(image, dark: float = PROMINENCE_DARK):
+    """主役を際立たせる（「縮めると主役が目立たない」の直し）。主役（紙でない所）の画素だけを
+    少し暗くし、紙との明るさの差を付ける。新しい物は描かない決まった操作。
+    検証 #44 では模型の全体描き直しが 2 回とも差 0.0（絵が変わらない）で終わり、直しが無かった。
+    返す: (絵, 変えた画素があったか)"""
+    import numpy as np
+    from PIL import Image
+    m = silhouette(image)
+    if m.sum() < 50:
+        return image, False
+    a = np.asarray(image.convert("RGB"), dtype=np.float32)
+    b = a.copy()
+    b[m] = np.clip(b[m] * dark, 0, 255)
+    hit = bool((np.abs(b - a).max(axis=2)[m] >= 1).any())
+    return (Image.fromarray(b.astype("uint8")), hit) if hit else (image, False)
+
+
+COLOR_SAT = 50            # 色が付いた画素とする彩度の下限（HSV の S、0〜255。私の推測）
+COLOR_SHARE_LEAST = 0.25  # 主役のうち色の付いた所がこの割合未満なら、色が付いていない（私の推測）
+
+
+def colored_share(image):
+    """主役（紙でない所）のうち、色の付いた画素（彩度 COLOR_SAT 以上）の割合。
+    主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
+    灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた"""
+    import numpy as np
+    m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    sat = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
+    return round(float((sat[m] >= COLOR_SAT).mean()), 3)
+
+
+SATURATE_GAIN = 1.6   # 色を濃くする直し: 主役の彩度をこの倍率にする（私の推測）
+
+
+def saturate_subject(image, gain: float = SATURATE_GAIN):
+    """色を濃くする（「色が付いていない」の最初の直し）。主役の画素の彩度だけを上げる。
+    色相の無い灰色には色を付けられないので、それで足りなければ次の手（服・髪・持ち物の
+    描き直し）に進む。返す: (絵, 変えた画素があったか)"""
+    import numpy as np
+    from PIL import Image
+    m = silhouette(image)
+    if m.sum() < 50:
+        return image, False
+    hsv = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)
+    s = hsv[..., 1]
+    target = np.where(m & (s >= 8), np.clip(s * gain, 0, 255), s)
+    hit = bool((np.abs(target - s) >= 1).any())
+    if not hit:
+        return image, False
+    hsv[..., 1] = target
+    return Image.fromarray(hsv.astype("uint8"), "HSV").convert("RGB"), True
+
+
 def flip_view(image, box) -> dict:
     """反転して見る: 顔の囲みを左右に反転して重ね、差の平均（0〜1）。人は反転すると片側に寄った歪みに気づく"""
     import numpy as np

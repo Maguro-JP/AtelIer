@@ -1709,12 +1709,16 @@ class NoWholeRedrawTest(unittest.TestCase):
     """どの工程でも絵の全体を描き直さない。囲めない崩れは、余分な人の枠・読めなかった部位の枠で囲み、
     それでも囲めなければ絵を前のまま残して、残った崩れとして次の工程へ進む（聞いて止まらない）"""
 
-    def draw(self, C, silhouette=None, painter=None):
+    def draw(self, C, subject=None, painter=None):
         painter = painter or Painter()
         said = []
         patches = [mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), mock.patch.object(pt, "parts", lambda _im: None)]
-        if silhouette is not None:
-            patches.append(mock.patch.object(pt, "silhouette", silhouette))
+        if subject is not None:
+            # 人の形は subject_mask で差し替える（人の枠を作る _person が実際に読む出どころ）。
+            # silhouette を差し替えると「紙でない所＝主役」という共有の物差しまで変わり、関係ない検品が
+            # 別の絵として測ってしまう（検証 #44 で足した「主役のうち色の付いた所」は、紙まで主役に数えて
+            # 0.578 → 0.151 に薄まり、人数とは関係ない彩度の直しが発火した）
+            patches.append(mock.patch.object(pt, "subject_mask", subject))
         with TemporaryDirectory() as d:
             for pa in patches:
                 pa.start()
@@ -1752,7 +1756,7 @@ class NoWholeRedrawTest(unittest.TestCase):
                 return {"readable": True, "missing": [], "extra": [], "people": ["multiple girls 0.78"], "body": []}
 
         whole = lambda im: np.ones((im.height, im.width), bool)   # noqa: E731  背景まで人と読む（塊を分けられない）
-        got, painter, said = self.draw(C, silhouette=whole)
+        got, painter, said = self.draw(C, subject=whole)
         # 人数は形・数の項目。囲めなくても持ち越さず、サムネイルと土台から描き直す（F58）。この偽の模型は 23 通りの土台しか
         # 描かないので、前と同じ土台が描かれたところで描き直しをやめ、残った崩れとして最後まで進む
         self.assert_no_whole(got, painter, redrawn=True)
@@ -1779,7 +1783,7 @@ class NoWholeRedrawTest(unittest.TestCase):
             m[h * 30 // 96:h * 90 // 96, w * 10 // 64:w * 30 // 64] = True
             m[h * 5 // 96:h * 20 // 96, w * 45 // 64:w * 60 // 64] = True
             return m
-        got, painter, said = self.draw(C, silhouette=two)
+        got, painter, said = self.draw(C, subject=two)
         self.assert_no_whole(got, painter)
         masks = getattr(painter, "masks", [])
         self.assertTrue(masks)
@@ -1802,7 +1806,7 @@ class NoWholeRedrawTest(unittest.TestCase):
             m = np.zeros((h, w), bool)
             m[h * 20 // 96:h * 80 // 96, w * 20 // 64:w * 40 // 64] = True
             return m
-        got, painter, said = self.draw(C, silhouette=person)
+        got, painter, said = self.draw(C, subject=person)
         self.assert_no_whole(got, painter)
         self.assertTrue(got["complete"], said[-4:])
         a = np.asarray(painter.masks[0].convert("L")) > 0
@@ -2328,8 +2332,17 @@ class LayerBasePainter(Painter):
             import numpy as np
             from PIL import Image
             w, h = image.size
-            grad = np.tile(np.linspace(195, 230, w, dtype=np.uint8), (h, 1))   # 薄い色（右が明るい）
-            out = np.stack([grad, grad, grad], axis=2)
+            # 薄い色の下塗り: 地は右が明るい薄い暖色、主役の所ははっきりした色で塗る。
+            # 前は全面を灰色（無彩色）の階調で塗っていたが、それでは検証 #44 で足した「主役のうち
+            # 色の付いた所」の検品が「色が付いていない（0.0）」と判定してしまう。全面一様な塗りは
+            # 四隅の色＝紙という共有の物差しでは地と主役を分けられず、主役が黒い線だけになって
+            # その読みは正しい（灰色だけの下塗りは #44 の崩れそのもの）。検品の方が正しいので、
+            # 画家の側で主役に色を塗る形にする。線を薄くする壊れ方（この画家の役目）は保つ
+            r = np.tile(np.linspace(210, 238, w, dtype=np.uint8), (h, 1))
+            g = np.tile(np.linspace(175, 203, w, dtype=np.uint8), (h, 1))
+            b = np.tile(np.linspace(160, 188, w, dtype=np.uint8), (h, 1))
+            out = np.stack([r, g, b], axis=2)
+            out[:, w * 3 // 10:w * 7 // 10] = (214, 118, 118)   # 主役の色（線の帯を含む中央）
             if strength == phases.BASE_OVER:   # 線のある土台からの描き重ねは、土台の線を残す（本物の描き重ねと同じ）
                 a = np.asarray(image.convert("RGB"))
                 dark = a.mean(axis=2) < 80
@@ -3215,7 +3228,9 @@ class MendResponsibilityTest(unittest.TestCase):
             @staticmethod
             def hands(image, prompt):
                 seen["hands"] += 1
-                return dict(HAND) if seen["hands"] >= 2 else dict(CLEAN_HAND)   # アタリの確かめ以降ずっと手が崩れている（直しは別の所を壊すので直らない）
+                return dict(HAND)   # 土台の計測からずっと手が崩れている（直しは別の所を壊すので直らない）。
+                # 土台の計測が清いと、アタリの確かめは土台と同じ構図の間その計測を使い回すので、
+                # アタリで直す崩れは土台の計測から出しておく
 
         said = []
         with TemporaryDirectory() as d:
@@ -3876,14 +3891,16 @@ class LineStageRedrawScaleTest(unittest.TestCase):
         return painter.scales
 
     def test_line_stage_mends_do_not_upscale(self):
-        # hands の呼び出し順: 1=土台の計測, 2=アタリの確かめ, 3=線画の確かめ, 4=仕上げの確かめ
-        got = self.run_with(2)   # 手がずっと崩れる。アタリで直りきらないので、サムネイルと土台から描き直して何度も直す（F58）
+        # hands の呼び出し順: 1=土台の計測（アタリの確かめは土台と同じ構図の間、この計測を使い回す）, 2=線画の確かめ, 3=仕上げの確かめ
+        got = self.run_with(1)   # 手がずっと崩れる。アタリで直りきらないので、サムネイルと土台から描き直して何度も直す（F58）
         self.assertTrue(got)
         self.assertEqual(set(got), {1.0})                      # アタリの直しは広げない
         self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しも広げない（パーツは線画で直さない）
 
     def test_finish_stage_mends_keep_the_upscale(self):
-        self.assertEqual(self.run_with(10 ** 6, shrink=True), [None, None, None])   # 仕上げの直しは今までどおり広げる
+        # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
+        # 模型の描き直しが 2 回とも差 0.0 だったため）。描き直しに進んだ分は今までどおり広げる
+        self.assertEqual(self.run_with(10 ** 6, shrink=True), [None, None])
 
 
 class StageStepsTest(unittest.TestCase):
@@ -3936,7 +3953,7 @@ class StageStepsTest(unittest.TestCase):
         return painter
 
     def test_atari_mends_are_light_and_previewed(self):
-        painter = self.run_with(2, on_step=lambda *_a: None)
+        painter = self.run_with(1, on_step=lambda *_a: None)   # 崩れは土台の計測（1 回目）から。アタリの確かめは土台と同じ構図の間、その計測を使い回す
         self.assertTrue(painter.seen_steps)
         self.assertTrue(all(s == 10 for s in painter.seen_steps), painter.seen_steps)   # アタリの直しは半分の速さ
         self.assertTrue(all(painter.seen_preview))   # 直しの間も途中の絵が出る（筆が止まらない）

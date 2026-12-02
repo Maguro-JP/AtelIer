@@ -5,9 +5,9 @@
 
 | 絵 | 判定 | 言葉・種 | 崩れ |
 |---|---|---|---|
-| splash5-s11-base.jpg | 土台（スマホ） | 題材 5（多色のインクが中心から弾ける）、種 11 | 無し |
-| splash6-s11-base.jpg | 土台（PC） | 題材 6（流れる多色のインク）、種 11 | 無し |
-| splash5-mobile-s11.jpg | 採用（スマホ・タブレット用、atelier/ai/icon/mobile.png、atelier/assets/phone/、APK） | 同上 | 64 画素以下では帯の字がつぶれる |
-| splash6-pc-s11.jpg | 採用（PC 用、atelier/ai/icon/app.png） | 同上 | 48 画素以下では帯の字がつぶれる |
+| splash-5-s11-base.jpg | 土台（スマホ） | 題材 5（多色のインクが中心から弾ける）、種 11 | 無し |
+| splash-6-s11-base.jpg | 土台（PC） | 題材 6（流れる多色のインク）、種 11 | 無し |
+| splash-5-mobile-s11.jpg | 採用（スマホ・タブレット用、atelier/ai/icon/mobile.png、atelier/assets/phone/、APK） | 同上 | 64 画素以下では帯の字がつぶれる |
+| splash-6-pc-s11.jpg | 採用（PC 用、atelier/ai/icon/app.png） | 同上 | 48 画素以下では帯の字がつぶれる |
 
 戻した物: 図形の印、ペン先の A、拡張（LogoDesigner など）の図形と字、道具（筆・パレット・イーゼル）の絵、橙と赤だけのぶちまけ、丸を並べた模様になった絵（題材 5・6 の種 12）。

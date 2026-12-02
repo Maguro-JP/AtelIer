@@ -191,28 +191,37 @@ def _decode_sample_pixels(body: bytes, pos: int, w: int, h: int, depth: int, com
     return Image.fromarray(arr, "L")
 
 
-def _abr_samples(payload: bytes, subversion: int) -> list[tuple[str, Image.Image]]:
-    """samp セクションから (ID, 穂先画像) の並びを取り出す"""
+def _abr_samples(payload: bytes, subversion: int) -> tuple[list[tuple[str, Image.Image]], list[tuple[int, str]]]:
+    """samp セクションから (ID, 穂先画像) の並びを取り出す。壊れた項目は全体を止めず、
+    (何番目か, 理由) を skipped に入れて飛ばす（レガシー経路と同じ流儀。_packbits の
+    struct.error のような素の例外が漏れて取り込み全体が落ちていた）"""
     preamble = 264 if subversion == 2 else 10
     out: list[tuple[str, Image.Image]] = []
+    skipped: list[tuple[int, str]] = []
     pos = 0
+    idx = 0
     while pos + 4 <= len(payload):
+        idx += 1
         elen = struct.unpack('>I', payload[pos:pos + 4])[0]
         body = payload[pos + 4:pos + 4 + elen]
         if len(body) < elen:
             break   # 途中で切れたファイルは、読めた所までで止める
-        cur = _Cursor(body)
-        idlen = cur.u8()
-        sid = cur.take(idlen).decode('latin1')
-        cur.take(preamble)
-        top, left, bottom, right = cur.i32(), cur.i32(), cur.i32(), cur.i32()
-        depth = cur.u16()
-        comp = cur.u8()
-        img = _decode_sample_pixels(body, cur.p, right - left, bottom - top, depth, comp)
-        out.append((sid, img))
+        try:
+            cur = _Cursor(body)
+            idlen = cur.u8()
+            sid = cur.take(idlen).decode('latin1')
+            cur.take(preamble)
+            top, left, bottom, right = cur.i32(), cur.i32(), cur.i32(), cur.i32()
+            depth = cur.u16()
+            comp = cur.u8()
+            img = _decode_sample_pixels(body, cur.p, right - left, bottom - top, depth, comp)
+        except Exception as e:   # noqa: BLE001  壊れた項目だけを飛ばす
+            skipped.append((idx, f"穂先の読みに失敗しました（{e}）"))
+        else:
+            out.append((sid, img))
         pos += 4 + elen
         pos = (pos + 3) & ~3
-    return out
+    return out, skipped
 
 
 # ---- desc セクション（Action Descriptor）。名前と穂先への参照だけ拾えればよいが、
@@ -328,7 +337,7 @@ def _read_abr_modern(data: bytes, subversion: int, stem: str) -> list[ImportedBr
     sections = _abr_sections(data)
     if 'samp' not in sections:
         raise BrushImportError("穂先の画像（samp）が入っていません")
-    samples = _abr_samples(sections['samp'], subversion)
+    samples, skipped_samples = _abr_samples(sections['samp'], subversion)
     by_id = dict(samples)
     presets: list[dict] = []
     if 'desc' in sections:
@@ -359,6 +368,8 @@ def _read_abr_modern(data: bytes, subversion: int, stem: str) -> list[ImportedBr
     for i, (sid, img) in enumerate(samples):
         if sid not in used:
             out.append(ImportedBrush(name=f"{stem}の穂先{i + 1}", tip=img))
+    for idx, reason in skipped_samples:
+        out.append(ImportedBrush(name=f"{stem}の穂先{idx}", skip_reason=reason))
     return out
 
 
@@ -464,7 +475,12 @@ def read_procreate(path) -> list[ImportedBrush]:
     folders.sort(key=lambda f: (order.index(f) if f in order else len(order), f))
     out: list[ImportedBrush] = []
     for folder in folders:
-        scalars = _archive_scalars(z.read(f"{folder}Brush.archive"))
+        try:
+            scalars = _archive_scalars(z.read(f"{folder}Brush.archive"))
+        except Exception as e:   # noqa: BLE001  壊れたブラシだけを飛ばし、他は取り込む
+            out.append(ImportedBrush(name=f"{set_name}のブラシ",
+                                     skip_reason=f"ブラシの設定（Brush.archive）が読めませんでした（{e}）"))
+            continue
         name = scalars.get('name') or f"{set_name}のブラシ"
         params: dict = {}
         spacing = scalars.get('plotSpacing')
@@ -474,12 +490,20 @@ def read_procreate(path) -> list[ImportedBrush]:
             params['author'] = str(scalars['authorName'])
         tip = None
         if f"{folder}Shape.png" in names:
-            tip = _shape_density(Image.open(io.BytesIO(z.read(f"{folder}Shape.png"))))
-            if scalars.get('shapeInverted'):
-                tip = Image.fromarray(255 - np.asarray(tip), "L")
+            try:
+                tip = _shape_density(Image.open(io.BytesIO(z.read(f"{folder}Shape.png"))))
+                if scalars.get('shapeInverted'):
+                    tip = Image.fromarray(255 - np.asarray(tip), "L")
+            except Exception as e:   # noqa: BLE001  壊れた穂先はこのブラシだけ飛ばす
+                out.append(ImportedBrush(name=name, params=params,
+                                         skip_reason=f"穂先の画像（Shape.png）が読めませんでした（{e}）"))
+                continue
         grain = None
         if f"{folder}Grain.png" in names:
-            grain = Image.open(io.BytesIO(z.read(f"{folder}Grain.png"))).copy()
+            try:
+                grain = Image.open(io.BytesIO(z.read(f"{folder}Grain.png"))).copy()
+            except Exception:   # noqa: BLE001  柄が読めなくても穂先は取り込む
+                grain = None
         if tip is None:
             out.append(ImportedBrush(name=name, params=params,
                                      skip_reason="穂先の画像（Shape.png）が入っていません（内蔵の形を使うブラシ）"))
