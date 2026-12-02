@@ -116,6 +116,35 @@ class StoppedNumberTest(unittest.TestCase):
         head, _detail = w._put_stopped_phases()
         self.assertIn("工程 5/45「線画／描く」", head)
 
+    def test_stopped_layer_uses_same_number_as_head(self):
+        """止めた所までの絵のレイヤー名も、見出し・進みの欄と同じ「工程 i/N「名前」」で出す。
+        前は見出しだけを直し、レイヤー名は累計の数で「工程 7「線画」」と出て、見出しの「工程 5/45」と食い違った"""
+        import json
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        s = Studio(FakeWords(), FakePainter(), Path(d.name))
+        w = Window(s)
+        w.closing_checked = True
+        keep = Path(d.name) / ".stages" / "x-phases"
+        keep.mkdir(parents=True)
+        img = keep / "007-04-線画.png"
+        Image.new("RGB", (32, 32), "white").save(img)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "drawing", "phase": "線画", "step": "線画／描く", "no": 5, "total": 7, "need": 45, "left": [],
+             "images": [str(img)], "names": ["線画"], "image": str(img)}, ensure_ascii=False), encoding="utf-8")
+        s.last_phase_keep = keep
+        w.job_kind, w.job_studio = "draw", s
+        w._put_stopped_phases()
+        stopped = [l.name for l in w.canvas.layers if l.name.startswith("止めた所までの絵")]
+        self.assertEqual(stopped, ["止めた所までの絵（工程 5/45「線画／描く」）"])
+
 
 class FixStepTest(unittest.TestCase):
     def test_fix_step_is_counted(self):

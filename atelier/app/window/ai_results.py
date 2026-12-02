@@ -279,9 +279,12 @@ class AiResultsMixin:
         studio.last_phase_keep = None   # 同じ回を 2 度置かない
         total, need, left = got.get("total", 0), got.get("need", 0), list(got.get("left") or [])
         if got.get("no"):
-            # 進みの欄と同じ「工程 i/N「名前」」で出す。累計の数（描いた絵の数）で出すと、欄の番号と食い違った
-            head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
+            # 進みの欄と同じ「工程 i/N「名前」」で出す。累計の数（描いた絵の数）で出すと、欄の番号と食い違った。
+            # 見出しとレイヤー名で同じ文を使い、片方だけ累計の番号に残らないようにする
+            where = f"工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」"
+            head = f"止めました（{where}で止めました）"
         else:   # 番号を書いていない前の版の記録
+            where = f"工程 {total}「{got.get('phase', '')}」"
             head = f"止めました（工程 {total} で止めました）"
         try:
             if got.get("image") and self.canvas.layers:
@@ -289,7 +292,7 @@ class AiResultsMixin:
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                                             + [(f"止めた所までの絵（{where}）", got["image"])])
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
