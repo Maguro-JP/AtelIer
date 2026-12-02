@@ -281,5 +281,65 @@ class RefusalTest(unittest.TestCase):
                 bi.read_abr(p)
 
 
+def _samp_entry_broken_rle(sid: str) -> bytes:
+    """RLE の行ごとのバイト数が実データより巨大な、壊れた samp 項目。
+    _packbits がバッファの外を読んで struct.error を漏らしていた（バグ捜し 2026-12-02 の AtelIer #2）"""
+    body = bytearray()
+    body.append(len(sid))
+    body += sid.encode('latin1')
+    body += bytes(264)                       # 副版 2 の前置き
+    body += struct.pack('>iiii', 0, 0, 6, 6)
+    body += struct.pack('>H', 8)             # 深さ 8
+    body.append(1)                           # RLE
+    body += b''.join(struct.pack('>H', 0xFFFF) for _ in range(6))
+    body += bytes(4)                         # 実データは少しだけ
+    return struct.pack('>I', len(body)) + bytes(body)
+
+
+class AbrCorruptEntryTest(unittest.TestCase):
+    def test_broken_sample_is_skipped_and_the_rest_imported(self):
+        """壊れた穂先は理由つきで飛ばし、読める穂先は取り込む（レガシー経路と同じ流儀）"""
+        with TemporaryDirectory() as d:
+            p = Path(d) / 'mixed.abr'
+            tip = Image.new('L', (10, 8), 0)
+            ImageDraw.Draw(tip).ellipse([1, 1, 8, 6], fill=255)
+            e1 = _samp_entry('good-id', tip, rle=False)
+            e2 = _samp_entry_broken_rle('bad-id')
+            samp = e1 + bytes((-len(e1)) % 4) + e2 + bytes((-len(e2)) % 4)
+            p.write_bytes(struct.pack('>HH', 6, 2) + _section('samp', samp))
+            brushes = bi.read_abr(p)
+        tips = [b for b in brushes if b.tip is not None]
+        skips = [b for b in brushes if b.tip is None]
+        self.assertEqual(len(tips), 1)
+        self.assertTrue(np.array_equal(np.asarray(tips[0].tip), np.asarray(tip)))
+        self.assertEqual(len(skips), 1)
+        self.assertTrue(skips[0].skip_reason)
+
+
+class BrushsetCorruptShapeTest(unittest.TestCase):
+    def test_broken_shape_is_skipped_and_the_rest_imported(self):
+        """Shape.png が壊れたブラシだけを飛ばし、他のブラシは取り込む"""
+        with TemporaryDirectory() as d:
+            src = Path(d) / 'mixed.brushset'
+            good = '11111111-2222-3333-4444-555555555555'
+            bad = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+            shape = Image.new('L', (16, 16), 0)
+            ImageDraw.Draw(shape).ellipse([2, 2, 13, 13], fill=255)
+            with zipfile.ZipFile(src, 'w') as z:
+                z.writestr('brushset.plist', plistlib.dumps(
+                    {'name': '混ぜたセット', 'brushes': [good, bad]}))
+                z.writestr(f'{good}/Brush.archive', _archive('良い筆'))
+                buf = io.BytesIO()
+                shape.save(buf, 'PNG')
+                z.writestr(f'{good}/Shape.png', buf.getvalue())
+                z.writestr(f'{bad}/Brush.archive', _archive('壊れた筆'))
+                z.writestr(f'{bad}/Shape.png', 'これは PNG ではない'.encode('utf-8'))
+            _fmt, brushes = bi.read_brush_file(src)
+        by_name = {b.name: b for b in brushes}
+        self.assertIsNotNone(by_name['良い筆'].tip)
+        self.assertIsNone(by_name['壊れた筆'].tip)
+        self.assertIn('Shape.png', by_name['壊れた筆'].skip_reason)
+
+
 if __name__ == '__main__':
     unittest.main()

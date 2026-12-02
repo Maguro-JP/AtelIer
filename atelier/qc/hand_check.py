@@ -194,11 +194,28 @@ SHOD_LEAST = 0.5   # 絵のタグで靴・靴下がこれ以上で、素足・�
 SHOD_TAGS = ("shoes", "boots", "sneakers", "high heels", "loafers", "sandals", "footwear", "socks", "thighhighs", "pantyhose", "kneehighs")
 
 
+def _norm_tag(k: str) -> str:
+    return k.strip().lower().replace("_", " ")
+
+
+def _tag_matches(tag: str, words) -> bool:
+    """タグ単位の照合。その言葉そのもののタグか、その言葉で終わる複合タグ（"high heels"・
+    "brown shoes"）だけを当てる。部分文字列や単なる末尾一致だと "wheels" に "heels"、
+    "horseshoes" に "shoes" が当たってしまう"""
+    t = _norm_tag(tag)
+    return any(t == w or t.endswith(" " + w) for w in words)
+
+
+def _asked_tags(asked: str) -> set[str]:
+    """頼み文をタグの集合にする（カンマ区切り。正規化した形で持つ）"""
+    return {_norm_tag(p) for p in (asked or "").replace(";", ",").split(",") if p.strip()}
+
+
 def shod(tags: dict | None) -> bool:
     """絵のタグで靴を履いているか。頼みの言葉だけで見ていたため、頼まずに描かれた長靴の先を指 2 本と数え、
     崩れの無い袴の絵などで足を崩れと言っていた（人の判定の台で、足の崩れの無い 66 枚のうち 46 枚）"""
     t = tags or {}
-    worn = max((v for k, v in t.items() if any(k.endswith(w) for w in SHOD_TAGS)), default=0.0)
+    worn = max((v for k, v in t.items() if _tag_matches(k, SHOD_TAGS)), default=0.0)
     bare = max(t.get("barefoot", 0.0), t.get("toes", 0.0), t.get("feet", 0.0))
     return worn >= SHOD_LEAST and bare < 0.3
 
@@ -213,8 +230,11 @@ def check_feet(im, fetch: bool = True, asked: str = "", tags: dict | None = None
     except Exception as e:   # 模型か部品が無い。手の検品は続ける
         return [], [], f"足の検品の部品がありません（{e}）"
     bad = []
-    covered = any(c in asked.lower() for c in COVERED_FEET) or shod(tags)
-    if not found and not covered and any(w in asked.lower() for w in ("full body", "fullbody", "全身")):
+    asked_tags = _asked_tags(asked)
+    # 頼み文を部分文字列で見ると "wheels"（車輪）に "heels" が当たり、足の検品が丸ごと無効になった。
+    # タグ単位で見る（タグそのものか、その言葉で終わる複合タグだけを当てる）
+    covered = any(_tag_matches(t, COVERED_FEET) for t in asked_tags) or shod(tags)
+    if not found and not covered and ("full body" in asked_tags or "fullbody" in asked_tags or "全身" in asked):
         # 全身を頼んだのに足が 1 つも見つからない。指の点を置けないほど崩れた足は、数える対象そのものが
         # 無くなり、検品が黙って通していた（読めない足を通さない、と同じ理由で崩れにする）
         bad.append("足が見つからない（指が読めないほど崩れているか、描かれていない）")

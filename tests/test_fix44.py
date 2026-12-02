@@ -84,6 +84,46 @@ class FeetNotFoundTest(unittest.TestCase):
         self.assertEqual(bad, [])
 
 
+class FeetTagMatchTest(unittest.TestCase):
+    """足の「覆われている」判定はタグ単位で見る。頼み文の部分文字列で見ると "wheels" に
+    "heels" が当たって足の検品が丸ごと無効になり、タグの末尾一致では "horseshoes" が
+    靴扱いになった（バグ捜し 2026-12-02 の AtelIer #1）"""
+
+    def _feet_module(self, found):
+        m = types.ModuleType("feet")
+        m.count_toes = lambda im: found
+        m.public = lambda fs: [dict(f) for f in fs]
+        m.sharp_reference = lambda im, side: 1.0
+        m.sharpness = lambda im, box: 1.0
+        return m
+
+    def _check(self, asked, tags):
+        im = Image.new("RGB", (64, 96), "white")
+        with mock.patch.object(hand_check, "ensure_feet_model", lambda fetch=True: True), \
+                mock.patch.dict(sys.modules, {"feet": self._feet_module([])}):
+            return hand_check.check_feet(im, fetch=False, asked=asked, tags=tags)
+
+    def test_wheels_in_prompt_does_not_cover_feet(self):
+        """車輪（wheels）を頼んでも足の検品は無効にならない"""
+        _found, bad, _why = self._check("1girl, full body, bicycle, wheels", {})
+        self.assertTrue(any("足が見つからない" in b for b in bad), bad)
+
+    def test_horseshoes_tag_does_not_count_as_shod(self):
+        """蹄鉄（horseshoes）のタグは靴ではない"""
+        self.assertFalse(hand_check.shod({"horseshoes": 0.9}))
+        _found, bad, _why = self._check("1girl, full body, standing", {"horseshoes": 0.9})
+        self.assertTrue(any("足が見つからない" in b for b in bad), bad)
+
+    def test_real_shoe_tags_still_cover_feet(self):
+        """本物の靴タグでは従来どおり覆われているものとして扱う"""
+        self.assertTrue(hand_check.shod({"shoes": 0.9}))
+        self.assertTrue(hand_check.shod({"brown_shoes": 0.9}))   # 複合タグも靴
+        _found, bad, _why = self._check("1girl, full body, shoes", {})
+        self.assertEqual(bad, [])
+        _found, bad, _why = self._check("1girl, full body, high heels", {})
+        self.assertEqual(bad, [])
+
+
 class ProminenceTest(unittest.TestCase):
     def pale_figure(self):
         im = Image.new("RGB", (120, 160), (200, 200, 200))
