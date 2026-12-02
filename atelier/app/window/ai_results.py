@@ -278,7 +278,11 @@ class AiResultsMixin:
             return None
         studio.last_phase_keep = None   # 同じ回を 2 度置かない
         total, need, left = got.get("total", 0), got.get("need", 0), list(got.get("left") or [])
-        head = f"止めました（工程 {total} で止めました）"
+        if got.get("no"):
+            # 進みの欄と同じ「工程 i/N「名前」」で出す。累計の数（描いた絵の数）で出すと、欄の番号と食い違った
+            head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
+        else:   # 番号を書いていない前の版の記録
+            head = f"止めました（工程 {total} で止めました）"
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く

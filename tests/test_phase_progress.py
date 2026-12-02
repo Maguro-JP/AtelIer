@@ -72,5 +72,35 @@ class ConfirmNumberTest(unittest.TestCase):
         self.assertIn("工程 4/45「サムネイル」", shown[0])
 
 
+class StoppedNumberTest(unittest.TestCase):
+    def test_stop_message_uses_same_number_as_panel(self):
+        """Pro モードを止めたときの見出しも、進みの欄と同じ「工程 i/N「名前」」で出す。
+        前は累計の工程の数（描いた絵の数）で「工程 7 で止めました」と出し、欄の「工程 5/45」と食い違った"""
+        import json
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        s = Studio(FakeWords(), FakePainter(), Path(d.name))
+        w = Window(s)
+        w.closing_checked = True
+        keep = Path(d.name) / ".stages" / "x-phases"
+        keep.mkdir(parents=True)
+        img = keep / "007-04-線画.png"
+        Image.new("RGB", (32, 32), "white").save(img)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "drawing", "phase": "線画", "step": "線画／描く", "no": 5, "total": 7, "need": 45, "left": [],
+             "images": [str(img)], "names": ["線画"], "image": str(img)}, ensure_ascii=False), encoding="utf-8")
+        s.last_phase_keep = keep
+        w.job_kind, w.job_studio = "draw", s
+        head, _detail = w._put_stopped_phases()
+        self.assertIn("工程 5/45「線画／描く」", head)
+
+
 if __name__ == "__main__":
     unittest.main()
