@@ -13,17 +13,17 @@ from pathlib import Path
 import torch
 from diffusers import EulerAncestralDiscreteScheduler, StableDiffusionXLPipeline
 
-QUALITY = "abstract art, fine art, vivid colors, high detail, masterpiece, best quality"
-# 土台はペンキをぶちまけたアート。道具は描かない
+QUALITY = "vivid neon colors, high saturation, glossy wet ink, bold and playful, pop art, masterpiece, best quality"
+# 土台はインクをぶちまけたアート。色を多く、派手に。道具は描かない
 SUBJECTS = {
-    "1": "explosive splash of orange and red paint thrown onto a white canvas, dynamic splatter, drips, action painting",
-    "2": "neon orange and red paint splash exploding on a pure black background, glossy liquid paint, splatter droplets",
-    "3": "drip painting, layered splatters of orange, red, black and white paint, energetic gestural art",
-    "4": "fluid acrylic pour art, marbled swirls of orange, red, black and white paint, cells and lacing",
-    "5": "ink and paint splash on white paper, bold red and black splatter, sumi-e brush energy, minimal",
-    "6": "colorful paint explosion in the shape of a burst, orange red yellow and magenta splatter on dark charcoal background",
+    "1": "colorful ink splatter explosion, hot pink, lime green, cyan, electric purple, orange and yellow ink splats overlapping",
+    "2": "big glossy splats of neon pink and lime green ink colliding on a white wall, droplets flying",
+    "3": "graffiti style paint splatter, rainbow colored ink splashes, drips, street art energy, white background",
+    "4": "neon ink splats on a deep navy background, magenta, turquoise, yellow, orange, purple blobs and droplets",
+    "5": "paint ball splatter, many bright colors, orange, teal, pink, yellow, violet ink blots radiating from the center",
+    "6": "liquid ink explosion, swirling neon colors, cyan and magenta and lime and orange, glossy droplets, dynamic",
 }
-AVOID = "text, letters, watermark, signature, frame, border, blurry, lowres, worst quality, low quality, person, hands, paintbrush, palette, easel, tools"
+AVOID = "text, letters, watermark, signature, frame, border, blurry, lowres, worst quality, low quality, person, character, hands, paintbrush, palette, easel, tools, dull colors, monochrome"
 MODEL = os.environ.get("ICON_MODEL", "stabilityai/stable-diffusion-xl-base-1.0")   # 商用可。アニメの模型は抽象のアートに向かない
 
 
