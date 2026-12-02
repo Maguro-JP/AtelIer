@@ -1,13 +1,14 @@
-# AtelIer のアイコンを、AtelIer のロゴを描く機能と本物の絵の模型で描く（tools/icon/draw_atelier_icon.py）。
-# 案ごとに並べて描く。1 案 2 枚で 約 30〜60 分（CPU、模型の取得を含む。私の見積もり）。
-# 描いた絵はアーティファクトに置き、選んだ物を atelier/ai/icon/app.png に入れる。
+# AtelIer のアイコンを、CharacterDesigner のアイコンと同じ作り方で描く。
+# Animagine XL 4.0 で絵画の道具の絵を描き（tools/icon/draw_tools.py）、「AI」の字を重ねる（tools/icon/atelier_icon.py）。
+# 題材ごとに並べて描く。1 題材 2 枚で 約 30〜60 分（CPU、模型の取得を含む。私の見積もり）。
 name: icon-draw
 on:
   workflow_dispatch:
   push:
     branches-ignore: [main]
     paths:
-      - "tools/icon/draw_atelier_icon.py"
+      - "tools/icon/draw_tools.py"
+      - "tools/icon/atelier_icon.py"
       - ".github/workflows/icon-draw.yml"
 permissions:
   contents: read
@@ -17,11 +18,11 @@ concurrency:
 jobs:
   draw:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        concept: ["1", "2", "3", "4", "5"]
+        subject: ["1", "2", "3", "4"]
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
@@ -31,19 +32,16 @@ jobs:
           python-version: "3.12"
       - name: 部品
         run: |
+          sudo apt-get update -q && sudo apt-get install -y -q fonts-inter
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy
       - name: 描く
-        env:
-          LLM_HOME: ${{ runner.temp }}/llm
-          ATELIER_HOME: ${{ runner.temp }}/home
-          ATELIER_FETCH: "1"
-          ICON_STEPS: "25"
-          ICON_SIZE: 1024x1024
-        run: python -u tools/icon/draw_atelier_icon.py icon-out ${{ matrix.concept }} 7 11
+        run: python -u tools/icon/draw_tools.py icon-out ${{ matrix.subject }} 11 12
+      - name: 字を重ねる
+        run: python tools/icon/atelier_icon.py icon-out/*.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: icon-${{ matrix.concept }}
+          name: icon-${{ matrix.subject }}
           path: icon-out
           retention-days: 7
