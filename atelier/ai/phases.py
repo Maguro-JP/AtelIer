@@ -2427,9 +2427,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             here = st.get("image")
             if memo.get("atari_back_seen") is not here or here is None:
                 memo["atari_back_seen"] = here
-                memo["atari_back_go"] = watch.step(len(list(flaws)))
+                # 渡すのは、戻ると決めた 1 項目の数ではなく、このアタリの形・数の崩れ全部の数。項目の数を渡すと、合計が減らなくても
+                # 戻る項目が替わっただけ（頼んだ物 2 件 → 人数 1 件）で進んだと数え、見張りが止めずに行き来を続けた
+                m2 = memo["measured"].get(2)
+                shape = [f for k_, fl in (m2[2].get("by_item") or {}).items() if k_ in items.SHAPE_ITEMS for f in fl] \
+                    if m2 is not None and m2[0] is here else list(flaws)
+                memo["atari_back_go"] = watch.step(len(shape))
             if not memo["atari_back_go"]:
-                say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
+                # 回数は実際にアタリから戻った回数で言う。見張りの回数（rounds）は、止まったあとに別の項目で見張りを読んだ回も数える
+                say(f"「アタリ」の「{item}」は、サムネイルと土台から {memo.get('back_from_atari', 0)} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
                 return False
         memo["redo"] = memo.get("redo", 0) + 1
