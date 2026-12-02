@@ -103,6 +103,8 @@ BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこ
 BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
 BASE_PATIENCE = 2    # 土台の描き直し: 崩れの数がこれだけ続けて減らなかったら、一番崩れの少ない土台で進む（atelier/ai/stall.py）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
 THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れの数が 2 回続けて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
+ATARI_BACK_PATIENCE = 2   # アタリからサムネイルへ戻る描き直し: 同じ項目の崩れの数がこれだけ続けて減らなかったら、戻るのをやめて残った崩れにする。
+                          # 見張りが無いと、種を替えても直らない崩れで、アタリとサムネイルの間を回り続けて線画へ進めなかった（私の推測の値）
 EXTRA_SAME_MOST = 2  # 種を替えてもこの枚数続けて描かれた頼んでいない物は、頼みと一緒に描かれる物として通す（私の推測の値）
 BASE_SAME_MOST = 2    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
 BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
@@ -772,11 +774,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if asked:
                 return asked, None
         if THUMB_SHAPE:
-            # サムネイルの位置ずれ・画角も、土台から抜いたラフで先に見る。サムネイルで落ちると土台探しからやり直しになり、
+            # サムネイルの位置ずれ・画角も、土台で先に見る。サムネイルで落ちると土台探しからやり直しになり、
             # 本物の回では土台 38 枚（85 分）で選んだ土台が、サムネイルの「体から離れている物（2 個）」で捨てられた。
-            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る
+            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る。体から離れた物は、ラフではなく土台の色の絵で測る。
+            # ラフは線だけの絵で、服のしわ・背景の線が 1 本ずつ別の塊になり、枠で切れた人物は輪郭が閉じないので、内側の線まで
+            # 「離れた物」と数えていた（library の人物の絵 305 枚のうち 171 枚を落とした。色の絵で測ると 24 枚）
             shape = []
-            det = pt.detached(pt.rough_from(img))
+            det = pt.detached(img)
             if det.get("readable") and det["count"]:
                 shape.append(f"体から離れている物がある（{det['count']} 個）")
             hz = pt.horizon(img)
@@ -1481,7 +1485,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
         else:
             unread.append("頼んだ物")
-        det = pt.detached(img)
+        det = pt.detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
         hz = pt.horizon(raw)
@@ -2401,6 +2405,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 say(f"この模型は種を替えても前と同じ土台しか描かないので、サムネイルの「{item}」を描き直しで直せません")
             return False
+        if at == "アタリ":
+            # 戻る回数の上限は置かず、進みで止める。種を替えて描き直しても、この項目の崩れが減らなくなったら戻らない
+            watch = memo.setdefault("atari_back", {}).setdefault(item, Stall(ATARI_BACK_PATIENCE))
+            if not watch.step(len(list(flaws))):
+                say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
+                    "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
+                return False
         memo["redo"] = memo.get("redo", 0) + 1
         r = memo["redo"]
         old_seed = st.get("seed", seed)
@@ -2911,8 +2922,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
                         thumb_watch = memo.setdefault("thumb_stall", Stall(THUMB_PATIENCE))
+                        if i == 1 and memo.get("thumb_stepped") is not st.get("image"):
+                            # 見張りに渡すのは 1 枚のサムネイルの崩れ全部の数を 1 度だけ。項目ごとの数を渡すと、別の項目の数を比べて
+                            # 進んだ回を進まなかった回と数え、同じサムネイルを項目の数だけ「進まなかった」と数えて早く諦めていた
+                            memo["thumb_stepped"] = st.get("image")
+                            memo["thumb_go"] = thumb_watch.step(len(res.get("flaws") or got_flaws))
                         if i == 1 and not only_draw and THUMB_SHAPE and (set(got_flaws) != {items.UNREADABLE} or not hopeless) \
-                                and thumb_watch.step(len(got_flaws)) \
+                                and memo.get("thumb_go", True) \
                                 and redraw_from_thumbs(item, got_flaws, "サムネイルの検品", at="サムネイル"):
                             # サムネイルは軽いので、直すより描き直す。崩れの無いサムネイルが描けるまで先へ進まない（回数の上限は置かない）
                             pass

@@ -32,6 +32,11 @@ jobs:
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # 1 台で全部を流すと約 9 分かかり、Release までの一番長い段だった。4 台に分けて並べて流す
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/4", "2/4", "3/4", "4/4"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -47,7 +52,7 @@ jobs:
           ATELIER_CHECK: "off"
         # .claude/hooks/test.sh（マージ前に流す物）と同じ一覧を、同じ道具で流す。1 ファイルずつ別の処理で流す
         # （1 つの処理にまとめると、試験の間の Qt の後始末の順で落ちる）。前はこの段は 7 本しか流していなかった
-        run: python scripts/run_tests.py -j 4
+        run: python scripts/run_tests.py -j 4 --shard ${{ matrix.shard }}
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20

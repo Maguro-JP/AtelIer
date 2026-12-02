@@ -57,7 +57,7 @@ class Job(QObject):
         self.resume = resume   # 一時停止の続きから描く回か。新しい描画は、同じ頼み・種でも前の途中を引き継がない
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
         self._last_preview = 0.0
-        fresh_stop(studio)
+        fresh_stop(studio, self)
 
     PREVIEW_GAP = 0.4   # 途中の絵を画面に渡す間（秒）
 
@@ -183,8 +183,21 @@ class Job(QObject):
 PAUSED_HEAD = "一時停止しました: "   # fail がこの頭を見て「再開」のボタンを出す
 
 
-def fresh_stop(studio=None):
-    """裏の 1 回分を始める前に、止める旗を戻す（戻すのはここだけ）"""
+def fresh_stop(studio=None, obj=None):
+    """裏の 1 回分を始める前に、止める旗を戻す（戻すのはここと guarded だけ）。
+    前の回が止めたあとの後片付け中（WORK を持っている）なら、ここでは戻さない。戻すと後片付け中の前の回の旗まで消え、
+    前の回が最後まで描き続けて、新しい回はその間ずっと待たされた。そのときは guarded が WORK を取ってから戻す"""
+    from atelier.ai.engine import STOP, WORK
+    if obj is not None:
+        obj._stop_seen = getattr(STOP, "count", 0)   # 作った時点までに押された「止める」の数。これより後の「止める」はこの回に効かせる
+    if WORK.locked():
+        if obj is not None:
+            obj._clear_later = True
+        return
+    _clear_stop(studio)
+
+
+def _clear_stop(studio=None):
     from atelier.ai.engine import STOP
     STOP.clear()
     painter = getattr(studio, "painter", None)
@@ -196,7 +209,7 @@ def guarded(obj, body):
     """裏の 1 回分を、1 つずつ・止められる形で走らせる。前の回が止めたあとの後片付け中なら終わるのを待つ。
     緊急停止が投げ込む Stopped は、どこで届いても failed で返す"""
     import threading
-    from atelier.ai.engine import WORK, Stopped
+    from atelier.ai.engine import STOP, WORK, Stopped
     try:
         if not WORK.acquire(blocking=False):
             obj.status.emit("前の処理の後片付けを待っています")
@@ -207,6 +220,13 @@ def guarded(obj, body):
                 if STOP.is_set() or getattr(painter, "stop", False) is True:
                     raise Stopped("止めました")
         try:
+            if getattr(obj, "_clear_later", False):
+                # 前の回の後片付けを待っていた。待つ間に押された「止める」はこの回へのものなので、そのときは始めずに止める。
+                # 押されていなければ、前の回のために立てた旗をここで戻す
+                obj._clear_later = False
+                if getattr(STOP, "count", 0) != getattr(obj, "_stop_seen", 0):
+                    raise Stopped("止めました")
+                _clear_stop(getattr(obj, "studio", None))
             obj.tid = threading.get_ident()
             body()
         finally:
@@ -230,7 +250,7 @@ class Task(QObject):
         super().__init__()
         self.fn = fn
         self.tid = None
-        fresh_stop()
+        fresh_stop(None, self)
 
     def _step(self, i, n):
         from atelier.ai.engine import check_stop
