@@ -101,9 +101,10 @@ BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
 BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
-BASE_PATIENCE = 6    # 土台の描き直し: 崩れの数がこれだけ続けて減らなかったら、一番崩れの少ない土台で進む（atelier/ai/stall.py。私の推測の値）
-THUMB_PATIENCE = 3   # サムネイルの描き直し: 崩れの数がこれだけ続けて減らなかったら、描き直しをやめてアタリで直す（私の推測の値）
-BASE_SAME_MOST = 3    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
+BASE_PATIENCE = 2    # 土台の描き直し: 崩れの数がこれだけ続けて減らなかったら、一番崩れの少ない土台で進む（atelier/ai/stall.py）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
+THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れの数が 2 回続けて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
+EXTRA_SAME_MOST = 2  # 種を替えてもこの枚数続けて描かれた頼んでいない物は、頼みと一緒に描かれる物として通す（私の推測の値）
+BASE_SAME_MOST = 2    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
 BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
 THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れていれば描き直す（F64）。偽の検品の回数で組んだ前からの試験
                      # （tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
@@ -866,14 +867,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
                 bp = memo.get("base_parts")
                 req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-                # 種を替えても BASE_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
+                # 種を替えても EXTRA_SAME_MOST 枚描かれ続けた頼んでいない物は、模型がこの頼みと一緒に描く物として通す。
                 # 落とし続けると先へ進めない（制服のスカート・上着で、土台を 40 枚以上描き直し続けた）
                 ok = st.setdefault("extra_ok", set())
                 fresh = counted is not raw   # 同じ土台を測り直したときは数え直さない
                 counted = raw
                 for e in (req_b.get("extra") or []) if req_b.get("readable") and fresh else []:
                     extra_seen[e] = extra_seen.get(e, 0) + 1
-                    if extra_seen[e] >= BASE_SAME_MOST and e not in ok:
+                    if extra_seen[e] >= EXTRA_SAME_MOST and e not in ok:
                         ok.add(e)
                         say(f"「{e}」は種を替えても {extra_seen[e]} 枚続けて描かれたので、この頼みと一緒に描かれる物として通します")
                 if any(f.startswith("頼んでいない: ") and f[len("頼んでいない: "):] in ok for f in flaws):
