@@ -3242,7 +3242,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if how.get("mask") != "pen":
                                     hint = how.get("hint") or thinker.complement(
                                         st["prompt"], names[i], item, s.get("flaws", []), how.get("missing") or [],
-                                        how.get("regions") or [], st.get("negative") or (), model=think_model)
+                                        how.get("regions") or [], st.get("negative") or (), model=think_model, say=say)
                                     how["hint"] = hint
                                     if hint.get("source") == "thinker" and hint.get("strength") and how.get("mask") != "regions":
                                         strength = hint["strength"]

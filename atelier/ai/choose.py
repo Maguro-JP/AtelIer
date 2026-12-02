@@ -63,7 +63,7 @@ def merit(m: ImageModel, need: str) -> float:
 
 
 def choose_image(text: str, prompt: str, words=None, have: list[ImageModel] | None = None,
-                 seed: int | None = None) -> tuple[ImageModel | None, str]:
+                 seed: int | None = None, say=None) -> tuple[ImageModel | None, str]:
     """手元の模型から、頼みに合い点の高い物を選ぶ。返すのは (模型, 理由)。非表示にした物は、ほかに無いときだけ使う。
     seed を渡すと、頼みに同じだけ合う模型の中から種で選び直す（omakase.explore と同じ重み）。渡さないと毎回同じ物"""
     from atelier.models.ratings import is_hidden
@@ -80,6 +80,10 @@ def choose_image(text: str, prompt: str, words=None, have: list[ImageModel] | No
     if need == "anime" and words is not None and getattr(words, "ready", lambda: False)():
         # はっきりした言葉が無いときだけ、言葉の模型に説明を見せて選ばせる。既定は点と合い方で決めた物
         options = "\n".join(f"{i}. {m.en}" for i, m in enumerate(have, 1))
+        if say is not None:
+            # 言葉の模型の読み込みと答えは数十秒〜数分かかる。知らせずに問うと、描き始めの進みが「確認中」のまま止まって見えた
+            from atelier.ai.engine import words_loaded
+            say("頼みに合う絵の模型を言葉の模型で選んでいます" + ("" if words_loaded(words) else "（言葉の模型を読んでいます。初めの 1 回は時間がかかります）"))
         try:
             hit = re.search(r"\d+", words.ask(PICK.format(options=options, default=have.index(best) + 1), f"{text}\n{prompt}", max_tokens=4))
             if hit and 1 <= int(hit.group()) <= len(have):

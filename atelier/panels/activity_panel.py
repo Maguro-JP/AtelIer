@@ -15,6 +15,12 @@ STAGES = (("確かめる", "AI が使えるか"), ("言葉", "頼みを描く言
 
 STAGE_TITLE = {0: "確認中", 1: "言葉に変換中", 2: "模型を準備中", 3: "描画中", 4: "仕上げ中"}
 
+# STAGES の見出しでは始まらないが、工程の前に長くかかる処理の知らせ（文の頭 → 工程の番号）。
+# 結び付けないと、絵の模型を選ぶ間（言葉の模型の読み込みと答えを含む）も「確認中」のまま止まって見えた
+MORE_HEADS = (("頼みに合う絵の模型を", 2), ("お気に入りの絵の模型を", 2), ("絵の模型: ", 2), ("おまかせで選べる絵の模型", 2))
+# 待っている間の知らせ。見出しは「確認中」ではなく、待っている物を出す
+WAIT_TITLE = (("前の処理の後片付けを待っています", "前の処理の終わりを待っています"),)
+
 
 def fmt(sec: float) -> str:
     sec = int(sec)
@@ -267,10 +273,13 @@ class ActivityPanel(QWidget):
             self.editor_log.append(msg)
             self.editor.setText(msg)
             self.editor.setToolTip("\n".join(self.editor_log[-12:]))
-        for i, (_short, head) in enumerate(STAGES):
+        heads = [(head, i) for i, (_short, head) in enumerate(STAGES)] + list(MORE_HEADS)
+        for head, i in heads:
             if msg.startswith(head) and i != self.stage:
                 self._mark(i)
                 self.step_started = time.time()
+                break
+        waiting = next((title for head, title in WAIT_TITLE if msg.startswith(head)), None)
         pct = int(step * 100 / total) if step is not None and total else -1
         if self.phase:
             # 工程の中の描画の i/n を、全体（工程の数）の中の進みに直す。前は 1 工程目の i/n で帯が満ち、
@@ -296,7 +305,8 @@ class ActivityPanel(QWidget):
                 self.bar.setValue(step)
                 self.steps_done, self.steps_total = step, total
             n = f"工程 {self.stage + 1}/{len(STAGES)}　" if 0 <= self.stage < len(STAGES) else ""
-            self.state.setText(n + STAGE_TITLE.get(self.stage, "準備中") + (f"  {step}/{total}" if step is not None and total else ""))
+            self.state.setText(n + (waiting or STAGE_TITLE.get(self.stage, "準備中"))
+                               + (f"  {step}/{total}" if step is not None and total else ""))
         self.last_step = time.time()
         self.detail.setText(msg)   # 今している事を文でも出す（帯だけでは止まって見える）
         self.changed.emit(f"{self.mode}: {self.state.text()}", pct)

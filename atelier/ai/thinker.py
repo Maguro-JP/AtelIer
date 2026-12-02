@@ -214,7 +214,7 @@ def _default_model():
 NONE = {"area": "", "how": "none", "words": "", "strength": None, "source": "none", "dropped": [], "note": ""}
 
 
-def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), negative=(), model="auto") -> dict:
+def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), negative=(), model="auto", say=None) -> dict:
     """直しの手順と AI の補完の指示を返す。
     返す欄: area・how・words（補完の言葉、頼みと照らし済み）・strength・source（thinker か rules）・dropped（捨てた語）・note"""
     if not list(flaws) and not list(missing):
@@ -228,6 +228,10 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
     # 今までと同じ言葉で描く（決まった手順の言葉も足さない。思考の模型が答えたときの土台にだけ使う）
     if model is None:
         return {**NONE, "note": "思考の模型が無いので、補完はしません"}
+    if say is not None:
+        from atelier.ai.engine import words_loaded
+        if hasattr(model, "path") and not words_loaded(model):   # 読むのに数十秒〜数分かかる。知らせないと、進みが止まって見えた
+            say("思考の模型（言葉の模型）を読んでいます。初めの 1 回は時間がかかります")
     try:
         ans = parse(ask_model(model, prompt, phase, item, flaws, missing, regions))
     except Exception as e:   # 模型が落ちても描く流れを止めない
