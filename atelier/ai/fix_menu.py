@@ -28,7 +28,7 @@ def _sub(menu, title):
 def add_to_menu(win, menu, n: int = 0):
     """右クリックのメニューに「修正依頼」と「整える・揃える・消す」を足す。n は右クリックした印の番号（0 なら印の上ではない）"""
     fill_requests(win, _sub(menu, f"印 {n} に修正依頼" if n else "修正依頼"), n)
-    fill_tools(win, _sub(menu, "整える・揃える・消す"))
+    fill_tools(win, _sub(menu, "整える・揃える・消す"), n)
 
 
 def fill_requests(win, menu, n: int = 0):
@@ -45,10 +45,13 @@ def fill_requests(win, menu, n: int = 0):
         "よく使う指示を名前を付けて足します。足した指示はこの一覧の「自分の指示」に出ます")
 
 
-def fill_tools(win, menu):
+def fill_tools(win, menu, n: int = 0):
+    """n は右クリックした印の番号。印の上から開いたら、その囲みの中だけに掛ける（ほかの印や選択範囲まで消さないように）。
+    揃える 2 つは 1 つ目と見比べるので 2 つ以上の囲みが要り、印 1 つだけでは掛けられない。揃えるだけは今まで通り見えている全部の印を使う"""
     menu.setToolTipsVisible(True)
     for key, (label, tip) in TOOLS.items():
-        menu.addAction(label, lambda k=key: apply_tool(win, k)).setToolTip(tip)
+        k_n = 0 if key in ("align", "align_height") else n
+        menu.addAction(label, lambda k=key, m=k_n: apply_tool(win, k, m)).setToolTip(tip)
 
 
 def _targets(win, n: int) -> list[int]:

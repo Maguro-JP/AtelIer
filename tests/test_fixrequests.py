@@ -179,6 +179,44 @@ class FixRequestWindowTest(unittest.TestCase):
         self.assertEqual(len(c.layers), n)
         self.assertEqual(qimage_to_pil(c.flatten()).convert("RGB").tobytes(), before.tobytes())
 
+    def test_tool_from_mark_number_stays_in_that_mark(self):
+        """印 1 の番号の丸を右クリックして「囲んだ物を消す」を押すと、印 1 の中だけが変わり、印 2 の中は 1 画素も変えない
+        （同じメニューの「印 1 に修正依頼」の「余計な物を消す」と同じ所に掛かる）"""
+        from PIL import ImageChops
+        from PySide6.QtCore import QPointF, QRectF
+        from PySide6.QtGui import QPainterPath
+        from atelier.app.main_window import qimage_to_pil
+        im = Image.new("RGB", (400, 300), (240, 230, 220))
+        d = ImageDraw.Draw(im)
+        d.ellipse((40, 100, 120, 180), fill=(30, 30, 200))   # 印 1 で囲む物
+        d.ellipse((260, 80, 360, 200), fill=(230, 180, 150), outline=(20, 20, 20), width=3)   # 印 2 で囲む顔
+        src = self.d / "two.png"
+        im.save(src)
+        c = self.w.canvas
+        c.replace_with_image(str(src))
+        QTest.qWait(30)
+        pen = c.redpen
+        p1 = QPainterPath()
+        p1.addRect(QRectF(30, 90, 100, 100))
+        p2 = QPainterPath()
+        p2.addRect(QRectF(250, 70, 120, 140))
+        pen.add_shape(p1)
+        pen.add_shape(p2)
+        pen.set_text(2, "顔を直す")   # 印 2 は、あとで模型で直すつもりの印
+        before = qimage_to_pil(c.flatten()).convert("RGB")
+        z = c.zoom()
+        r = 13 / max(0.05, z)
+        gpos = c.viewport().mapToGlobal(c.mapFromScene(pen.marks[0][0] + QPointF(-r, -r)))   # 印 1 の番号の丸
+        self.menu = self.w.build_canvas_menu(gpos)
+        self.assertIsNotNone(_find(self.menu, "印 1 に修正依頼"))   # 番号の丸の上のメニューを開いている
+        tools = next(a.menu() for a in self.menu.actions() if a.text() == "整える・揃える・消す")
+        next(a for a in tools.actions() if a.text() == "囲んだ物を消す").trigger()
+        QTest.qWait(30)
+        after = qimage_to_pil(c.flatten()).convert("RGB")
+        diff = ImageChops.difference(before, after).convert("L").point(lambda v: 255 if v else 0)
+        self.assertIsNotNone(diff.crop((30, 90, 130, 190)).getbbox())   # 印 1 の中は消えた
+        self.assertIsNone(diff.crop((250, 70, 370, 210)).getbbox())     # 印 2 の中は 1 画素も変えない
+
     def test_panel_buttons_visible(self):
         from PySide6.QtWidgets import QPushButton
         btns = {b.text(): b for b in self.w.findChildren(QPushButton)}
