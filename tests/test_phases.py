@@ -469,28 +469,54 @@ class PhasesTest(unittest.TestCase):
             self.assertEqual(got["phase"], "サムネイル")   # 手を見る最初の所（土台の手・足・顔の確かめ）で止まった
 
     def test_draft_blocks_when_landmark_inspection_is_unreadable(self):
-        base, _ = checks(always_bad=False)
+        """体の点を読めない絵は、崩れとして直し、読める絵になるまで先へ進まない。
+        読めないかどうかは絵ごとに決める（最初の BAD_TIMES 枚は読めない）。呼んだ回数で決めると、同じ絵の読み直しを
+        減らしただけで読めない答えが別の絵に移り、見たい流れ（読めない絵を直す）を通らなくなる。ほかの検品はいつも通す"""
+        _base, _ = checks(always_bad=False)
+        unreadable = []   # 読めないと答えた絵
 
         class NoLandmarks:
-            request = staticmethod(base.request)
-            body = staticmethod(base.body)
-            pose = staticmethod(base.pose)
-            hands = staticmethod(base.hands)
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                return dict(CLEAN_HAND)
 
             @staticmethod
             def points(image):
-                tries.append(1)
-                if len(tries) <= BAD_TIMES:
+                if any(image is x for x in unreadable):
                     return {"readable": False, "points": {}, "reason": "ランドマーク検出失敗"}
-                return base.points(image)
+                if len(unreadable) < BAD_TIMES:
+                    unreadable.append(image)
+                    return {"readable": False, "points": {}, "reason": "ランドマーク検出失敗"}
+                return _base.points(image)
 
-        tries = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=NoLandmarks)
-        self.assertTrue(got["complete"])   # 読めない検品は崩れとして直し、読めて通るまで続ける
+        self.assertEqual(len(unreadable), BAD_TIMES)
+        self.assertTrue(got["complete"], got["left"])   # 読めない検品は崩れとして直し、読めて通るまで続ける
         unread = [m for r in got["history"] for m in r.get("mends", []) if "検品できませんでした" in m["found"]]
         self.assertTrue(unread)   # 読めなかった絵は崩れとして囲んで直した
         self.assertGreater(got["fixes"], 0)
+        # 読めなかった確かめを、崩れなしで通していない
+        for s in got["plan"]:
+            if s["kind"] in ("check", "recheck") and s.get("status") == "done" and s.get("readable") is False and s.get("item") == "読めるか":
+                self.assertTrue(s.get("found"), s)
+        # アタリの最後の「読めるか」の確かめは、読めた絵で通っている
+        last = [s for s in got["plan"] if s["phase"] == 2 and s.get("item") == "読めるか" and s["kind"] in ("check", "recheck")
+                and s.get("status") == "done"][-1]
+        self.assertTrue(last.get("readable"), last)
+        self.assertEqual(last.get("found"), [])
 
     def test_without_line_or_fix_still_finishes(self):
         painter = Painter()
@@ -2431,7 +2457,10 @@ class LayerTest(unittest.TestCase):
             return request(image, prompt)
 
         def run(check_request):
+            # 最後の比較の検品を「何回目の呼び出しか」で選ぶ試験なので、同じ絵の結果の使い回し（phases.SAME_CHECKS）を切る。
+            # 使い回すと、最後の比較は仕上げで読んだ同じ絵の結果を使い、偽の検品が呼ばれない（本物の模型では同じ絵は同じ結果）
             with TemporaryDirectory() as d, mock.patch.object(C, "request", side_effect=check_request), \
+                    mock.patch.object(phases, "SAME_CHECKS", ()), \
                     mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
                 return phases.draw(LayerBasePainter(), "1girl, manga, red scarf", 5, (64, 96),
                                    Path(d) / "k", checks=C)
@@ -4612,7 +4641,10 @@ class SmallBoxMendChangedTest(unittest.TestCase):
                 darker = ImageChops.subtract(image.convert("RGB"), Image.new("RGB", image.size, (5, 5, 5)))
                 return Image.composite(darker, image.convert("RGB"), mask.convert("L"))
 
-        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        # 手の検品は呼んだ回数で崩れを返す偽物（hand_only_checks）なので、同じ絵の結果の使い回し（phases.SAME_CHECKS）を切る。
+        # 使い回すと、土台の手の崩れがアタリの確かめにも同じ絵の結果として届き、崩れを返す回が後ろの直しへずれる
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(phases, "SAME_CHECKS", ()):
             painter = SmallPainter()
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               checks=hand_only_checks(bad_times=1))
