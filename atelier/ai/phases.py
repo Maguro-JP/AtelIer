@@ -368,6 +368,17 @@ def _mask(size, regions):
     return mask
 
 
+def _parts_missing(res) -> bool:
+    """検品が部品（模型・ライブラリ）を持たずに読めなかったか。手の検品・頼んだ物の検品は部品が無いとき例外を出さず、
+    readable を偽にして訳（「検品の部品がありません」）を返す。例外で落ちた検品（_Safe.failures）と同じく、絵を替えても
+    読めるようにはならないので、描き直しの理由にしない。前は例外だけを故障と数え、返された訳を絵の崩れにして、
+    土台とサムネイルを見張りが止めるまで描き直していた。「目の点がありません」のような絵の中身の訳は含めない"""
+    if not isinstance(res, dict) or res.get("readable"):
+        return False
+    why = str(res.get("reason") or "")
+    return bool(res.get("missing_part")) or "部品がありません" in why or "模型がありません" in why
+
+
 def _people(req: dict) -> list[str]:
     if not req.get("readable"):
         return []
@@ -796,6 +807,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             broken = checks.failures[before:]
             if broken:
                 return [], "、".join(r for _n, r in broken)
+            if _parts_missing(res):
+                return [], str(res.get("reason"))
             return [items.UNREADABLE + "（手・足・顔）"], None
         return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
@@ -1015,7 +1028,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         out = img.resize((w, h))
         st["thumb"], st["seed_pick"] = img, s
         got_m = m_thumbs(out, req)   # 形・構図・数を全部ここで測る（確かめる工程は、この結果を項目ごとに読む）
-        broken = checks.failures[before_failures:]   # 部品が無い・例外で読めなかった検品（描き直しても読めない）
+        broken = checks.failures[before_failures:] + list(got_m.get("hopeless") or [])   # 部品が無い・例外で読めなかった検品（描き直しても読めない）
         flaws = got_m["flaws"]
         rows = [{"seed": s, **wt, "flaws": len(flaws), "score": [len(flaws), wt["weight_x"]]}]
         say(f"サムネイルを直接描きました（{visits[1] + 1} 枚目、種 {s}、崩れ {len(flaws)}）")
@@ -1471,9 +1484,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws = _people(req) + _missing(req, lineart=True) + _extra(req, st.get("extra_ok", ())) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
         numbers = dict(wt)
         readable = bool(req.get("readable"))
+        # 部品が無くて読めない頼んだ物の検品は、描き直しても読めない。d_thumbs が例外の故障と同じ「描き直しても読めない」訳に入れる
+        hopeless = [("request", str(req.get("reason")))] if _parts_missing(req) else []
         raw = st.get("base_raw")
         if only_draw or raw is None or not THUMB_SHAPE:
-            return {"flaws": flaws, "numbers": numbers, "readable": readable}
+            return {"flaws": flaws, "numbers": numbers, "readable": readable, "hopeless": hopeless}
         unread = []
         bp = memo.get("base_parts")
         reqb = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else checks.request(raw, st["prompt"])
@@ -1514,7 +1529,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 unread.append("体の形")
             numbers.update({"points": len(pts), "heads": hd})
         numbers["unread"] = unread
-        return {"flaws": flaws, "numbers": numbers, "readable": readable}
+        return {"flaws": flaws, "numbers": numbers, "readable": readable, "hopeless": hopeless}
 
     told_missing: set = set()
 
@@ -1998,7 +2013,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             res = measurer[i](img)
             # この計測の間に部品不足・例外で読めなかった検品（理由つき）。検品が動いて
             # 「読めない」と返した物はここには入らない（そちらは絵を直せば読めることがある）
-            new_failures = checks.failures[before_failures:]
+            new_failures = checks.failures[before_failures:] + list(res.get("hopeless") or [])   # 部品が無いと返した検品（m_thumbs）も
             if new_failures and not res.get("readable"):
                 res["unreadable"] = new_failures
         flaws = list(res.get("flaws", []))
