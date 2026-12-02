@@ -38,7 +38,17 @@ jobs:
       - name: 描く
         run: python -u tools/icon/draw_tools.py icon-out ${{ matrix.subject }} 11 12
       - name: 字を重ねる
-        run: python tools/icon/atelier_icon.py icon-out/*.png
+        env:
+          ICON_FONTS: fonts
+        run: |
+          # 書体は OFL の Google Fonts から取る（リポジトリに書体を置かない）
+          mkdir -p fonts && cd fonts
+          base=https://raw.githubusercontent.com/google/fonts/main
+          curl -fsSL -o BodoniModa-Italic.ttf "$base/ofl/bodonimoda/BodoniModa-Italic%5Bopsz,wght%5D.ttf"
+          curl -fsSL -o Italiana-Regular.ttf "$base/ofl/italiana/Italiana-Regular.ttf"
+          curl -fsSL -o PermanentMarker-Regular.ttf "$base/apache/permanentmarker/PermanentMarker-Regular.ttf"
+          curl -fsSL -o Syne.ttf "$base/ofl/syne/Syne%5Bwght%5D.ttf"
+          cd .. && python tools/icon/atelier_icon.py icon-out/splash*-s*[0-9].png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
