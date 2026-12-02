@@ -778,35 +778,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": flaws, "severity": _compare_severity(flaws), "kind": kind}
 
     def base_parts(img):
-        """土台の、後の工程では直せない崩れ（手の指・足の指・顔）と、サムネイルで落ちる頼んだ物の崩れ。返すのは (崩れ, 検品が壊れていて読めなかった訳か None)。
+        """土台の、後の工程では直せない崩れ（手の指・足の指・顔）。返すのは (崩れ, 検品が壊れていて読めなかった訳か None)。
         下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には
         伝わらない（本物の回: 線画は両手 5 本、下塗りで右手が 4 本。囲みの直しは 3 回空振りして未完成で終わった）。
-        検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す"""
+        検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す。
+        人数・頼んだ物・位置ずれ・地平線・体の形はここでは見ない。サムネイルの検品（F64）が見て、直らなければアタリへ持ち越す。
+        0.1.78〜0.1.93 は土台でもこれらを見て、どれか 1 つで土台を描き直し続け、サムネイルの段から先へ進まなかった（改悪を戻した）"""
         req = checks.request(img, st["prompt"])
         kind = subject_kind(st["prompt"], req if req.get("readable") else None)
         memo["base_parts"] = (img, st["prompt"], req, None)
-        if THUMB_SHAPE and req.get("readable"):
-            # サムネイルは土台から作り、頼んだ物（人数・描かれていない物・頼んでいない物）も土台の読みで確かめる。土台を手だけで
-            # 選ぶと、手の通った土台がサムネイルの「頼んだ物」で落ち、土台を選び直していた（本物の回: 土台 81 枚のうち 4 回の選び直し、
-            # 合わせて約 190 分）。頼んだ物も土台を選ぶときに見て、手の検品より先に落とす（手の検品の時間も省ける）
-            asked = _people(req) + _missing(req) + _extra(req, st.get("extra_ok", ()))
-            if asked:
-                return asked, None
-        if THUMB_SHAPE:
-            # サムネイルの位置ずれ・画角も、土台で先に見る。サムネイルで落ちると土台探しからやり直しになり、
-            # 本物の回では土台 38 枚（85 分）で選んだ土台が、サムネイルの「体から離れている物（2 個）」で捨てられた。
-            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る。体から離れた物は、ラフではなく土台の色の絵で測る。
-            # ラフは線だけの絵で、服のしわ・背景の線が 1 本ずつ別の塊になり、枠で切れた人物は輪郭が閉じないので、内側の線まで
-            # 「離れた物」と数えていた（library の人物の絵 305 枚のうち 171 枚を落とした。色の絵で測ると 24 枚）
-            shape = []
-            det = pt.detached(img)
-            if det.get("readable") and det["count"]:
-                shape.append(f"体から離れている物がある（{det['count']} 個）")
-            hz = pt.horizon(img)
-            if hz.get("readable") and abs(hz["tilt"]) > pt.HORIZON_TILT_MOST:
-                shape.append(f"地平線が傾いている（{hz['tilt']} 度）")
-            if shape:
-                return shape, None
         if kind not in ("person", "face"):
             return [], None   # 物・風景は手・足・顔を見ない（工程の検品と同じ分け方）
         before = len(checks.failures)
@@ -817,28 +797,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if broken:
                 return [], "、".join(r for _n, r in broken)
             return [items.UNREADABLE + "（手・足・顔）"], None
-        bad = list(res.get("bad", [])) if kind == "person" else _face_bad(res)
-        if bad or kind != "person" or not THUMB_SHAPE:
-            return bad, None
-        # 手の通った土台だけ、サムネイルで見る体の形（重心・等身・骨組みの比・体の形）も先に見る。サムネイルで落ちると
-        # 土台探しを初めからやり直すため（位置ずれと同じ理由）。読めなかった項目はサムネイルと同じく崩れにせず、アタリで測る
-        return body_shape(img, req.get("read") if req.get("readable") else None), None
-
-    def body_shape(raw, tags):
-        """人の土台の体の形の崩れ（重心・等身・骨組みの比・体の形）。m_thumbs と同じ測り方"""
-        flaws = []
-        pts = points(raw)
-        bal = pt.balance(raw)
-        if bal.get("readable") and bal["balance"] > pt.BALANCE_MOST:
-            flaws.append(f"重心が足の上に無い（{bal['balance']}）")
-        full = "left_ankle" in pts and "right_ankle" in pts
-        hd = pt.heads(pts, bal.get("height", 0)) if bal.get("readable") and full else None
-        if hd is not None and not (pt.HEADS[0] <= hd <= pt.HEADS[1]):
-            flaws.append(f"等身が外れている（{hd}）")
-        pz, bd = checks.pose(raw), checks.body(raw, st["prompt"], tags=tags)
-        memo["base_body"] = (raw, tags, bd)   # 土台の体の検品の結果は残す。土台の計測（measure_base）が同じ絵・同じタグで読み直さないため
-        flaws += (list(pz.get("bad", [])) if pz.get("readable") else []) + (list(bd.get("bad", [])) if bd.get("readable") else [])
-        return flaws
+        return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
     def sound_base(raw, s):
         """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
