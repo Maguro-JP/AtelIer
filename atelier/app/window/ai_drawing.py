@@ -271,6 +271,17 @@ class AiDrawingMixin:
         self.activity.begin(text, self.mode.currentText())
         self.activity.set_sheet(1, self._proposals() if self._proposals() > 1 else 1 if self.mode.currentIndex() == 2 else self.ai_panel.count())
         self.activity.status("AI が使えるかを確かめました")
+        try:
+            self._start_job(text)
+        except Exception as e:   # noqa: BLE001  描き始めで落ちても、進みの欄を「確認中」のまま残さない
+            from atelier.app import debug_log as debuglog
+            self.job_trace = debuglog.exception("描き始め", e)
+            if self.thread is not None and not self.thread.isRunning():
+                self.thread = None   # 始めていない糸は待たずに外す
+            self.fail(f"描き始められませんでした: {e}")
+
+    def _start_job(self, text: str):
+        """描く仕事を作って裏の糸で始める（_draw_now の続き。進みの欄はもう 1 回分を始めている）"""
         m = re.search(r"([124１２４一二四])\s*枚", text)
         if m:   # 「4 枚描いて」のように枚数を書いたら、その枚数で描く
             self.ai_panel.set_count({"１": 1, "一": 1, "２": 2, "二": 2, "４": 4, "四": 4}.get(m.group(1)) or int(m.group(1)))
@@ -382,7 +393,8 @@ class AiDrawingMixin:
     def offer_two_stage_parts(self):
         """2 段で描ける模型がそろっていて、部品（約 2.9GB）だけが無いときに、取るかを聞く。
         取らないと、おまかせでは黙って 1 つの模型で描き、崩れにくい描き方が使われないままになる"""
-        if self.studio.way == "one" or self.mode.currentIndex() != 0 or getattr(self, "_two_parts_asked", False):
+        # Pro モード（phases）は 2 段の描き方を使わない。聞くと、描き始めの進みが「確認中」のまま窓の答えを待って止まって見えた
+        if self.studio.way in ("one", "phases") or self.mode.currentIndex() != 0 or getattr(self, "_two_parts_asked", False):
             return
         from atelier.ai import two_stage as twostage
         try:

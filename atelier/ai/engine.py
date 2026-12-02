@@ -640,6 +640,11 @@ _LOADED: dict[str, object] = {}
 CTX = 4096   # 言葉の模型に一度に渡せるトークンの数（指示・頼み・答えの合計）。2048 ではチャットに今の絵の様子と会話を渡すと溢れた
 
 
+def words_loaded(words) -> bool:
+    """言葉の模型がもう読んであるか。読んでいなければ、問う前に「言葉の模型を読んでいます」と知らせる（読むのに数十秒〜数分かかる）"""
+    return str(getattr(words, "path", "")) in _LOADED
+
+
 def _llm_for(path: Path):
     key = str(path)
     if key not in _LOADED:
@@ -2093,6 +2098,7 @@ class Studio:
         if mode == favmodels.FAV and not self.image_auto:
             # お気に入りでラフ・参考画像から描くときは、その機能のある世代のお気に入り（仕上げ → 構図の順）を使う
             from atelier.ai.choose import installed_images
+            say("お気に入りの絵の模型を選んでいます")   # 手元の模型を数える間も、進みの欄が「確認中」のまま止まって見えないように
             have = [m for m in installed_images()
                     if (base is None or fam(m.family).sketch) and (reference is None or fam(m.family).reference)]
             m = favmodels.resolve("finish", have) or favmodels.resolve("compose", have)
@@ -2107,7 +2113,7 @@ class Studio:
             say("頼みに合う絵の模型を選んでいます")
             have = [m for m in installed_images()
                     if (base is None or fam(m.family).sketch) and (reference is None or fam(m.family).reference)]
-            m, why = choose_image(text, text, self.words, have=have, seed=seed)
+            m, why = choose_image(text, text, self.words, have=have, seed=seed, say=say)
             if m is not None:
                 if m.repo != self.painter.model:
                     avoid = getattr(self.painter, "avoid", "")
