@@ -231,6 +231,28 @@ class HumanOrderTest(unittest.TestCase):
         self.assertLess(erased, 0.1 * dark_before, f"前の線 {dark_before} 画素のうち {erased} 画素を消しゴムで消している")
         self.assertEqual([k for _, _, k in p.strokes].count("erase"), 0)
 
+    def test_edge_eraser_path_stays_on_the_canvas(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = Image.new("RGB", (300, 300), "white")
+        after = before.copy()
+        ImageDraw.Draw(before).line((0, 0, 0, 290), fill="black", width=2)
+        plan = Plan(before, after)
+        self.assertIn("erase", plan.stage)
+        self.assertTrue(all(0 <= x < 300 and 0 <= y < 300 for _, x, y in plan.tips))
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
+    def test_shifted_sketch_keeps_matching_lines_until_replaced(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = self.sketch(ink=165, width=3)
+        after = self.sketch(shift=6, ink=55, width=3)
+        ImageDraw.Draw(before).line((16, 30, 16, 70), fill=0, width=2)
+        plan = Plan(before, after)
+        self.assertGreater(plan.erase[30:71, 14:19].sum(), 0)
+        self.assertLess(plan.erase[:, 35:].sum(), 100)
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
     def test_adjacent_small_colors_are_painted_in_separate_strokes(self):
         from atelier.paint.brush_reveal import Plan
 
@@ -427,6 +449,40 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.hide()
                 w.deleteLater()
                 spin()
+
+    def test_brush_radius_does_not_draw_outside_the_paper(self):
+        from PySide6.QtCore import QPointF
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        canvas.resize(370, 370)
+        canvas.new_canvas(100, 100)
+        canvas.show()
+        qapp.processEvents()
+        canvas.setSceneRect(0, 0, 100, 100)
+        canvas.resetTransform()
+        canvas.scale(2, 2)
+        qapp.processEvents()
+        player = Player(canvas)
+        try:
+            off_paper = canvas.mapFromScene(QPointF(-10, 50))
+            on_paper = canvas.mapFromScene(QPointF(10, 50))
+            before = canvas.viewport().grab().toImage()
+            self.assertTrue(before.rect().contains(off_paper))
+            self.assertTrue(before.rect().contains(on_paper))
+            player._tip((0, 50, 15))
+            after = canvas.viewport().grab().toImage()
+            self.assertNotEqual(after.pixelColor(on_paper), before.pixelColor(on_paper))
+            self.assertEqual(after.pixelColor(off_paper), before.pixelColor(off_paper))
+        finally:
+            player._tip(None)
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
 
     def test_unchanged_stage_does_not_drop_the_next_picture(self):
         import time

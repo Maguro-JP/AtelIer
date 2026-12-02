@@ -313,9 +313,15 @@ class Plan:
         # 「同じ線を引き直した」所なので消しゴムで消さず、新しい線をなぞる筆が通ったときに入れ替える。
         # 前は工程が変わるたびに少しずれた線を全部消してから描き直し、全部消して描き直しているように見えた
         from scipy.ndimage import distance_transform_edt
-        d_new = distance_transform_edt(~ridge_a)
         brighter = self.diff & (lum_a - lum_b > 25)
-        moved = (d_new <= 4) & ndimage.binary_dilation(ridge_b, iterations=2)   # 前の線が、すぐそばに引き直された所
+        sketch = ((lum_a > WHITE_LEAST).mean() > 0.65 and (lum_b > WHITE_LEAST).mean() > 0.65
+                  and _line_like(self.A) and _line_like(self.B))
+        self._match_radius = max(4.0, 12.0 * self._k) if sketch else 4.0
+        moved = np.zeros_like(brighter)
+        if ridge_a.any() and ridge_b.any():
+            near_new = distance_transform_edt(~ridge_a) <= self._match_radius
+            moved = near_new & ndimage.binary_dilation(ridge_b, iterations=2)
+        self._replaced = brighter & moved
         erase = brighter & ~moved
         # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す
         erase = erase | (self.diff & (lum_a > lum_b) & ~moved & ndimage.binary_dilation(erase, iterations=3))
@@ -428,7 +434,7 @@ class Plan:
         if n:
             from scipy.ndimage import distance_transform_edt
             dl, (iy, ix) = distance_transform_edt(~self.line, return_indices=True)
-            near = rest & (dl <= 2)
+            near = rest & ((dl <= 2) | (self._replaced & (dl <= self._match_radius + 2)))
             taken = taken | near
             ny, nx = np.nonzero(near)
             nlab = lab[iy[ny, nx], ix[ny, nx]]
@@ -584,13 +590,22 @@ class Plan:
             if not len(ys_) or not tps_:
                 continue
             tp = np.array(tps_, np.float64)
+            # 端の塗りや消し跡では、帯の中心が紙の外へ出ることがある。
+            # 紙に収めた道のりから、筆の速さと画素を出す時刻を求め直す。
+            y, x = tp[:, 1], tp[:, 2]
+            if ((y < 0) | (y > h - 1) | (x < 0) | (x > w - 1)).any():
+                np.clip(y, 0, h - 1, out=y)
+                np.clip(x, 0, w - 1, out=x)
+                tp[0, 0] = 0
+                tp[1:, 0] = np.cumsum(np.hypot(np.diff(y), np.diff(x)))
+                L_ = max(1.0, float(tp[-1, 0]))
             n_ = max(2, int(np.ceil(max(L_, 1.0))) + 1)
             dp = np.linspace(tp[0, 0], tp[-1, 0], n_) if tp[-1, 0] > tp[0, 0] else np.array([tp[0, 0]])
             dy_ = np.interp(dp, tp[:, 0], tp[:, 1]) if len(dp) > 1 else tp[:1, 1]
             dx_ = np.interp(dp, tp[:, 0], tp[:, 2]) if len(dp) > 1 else tp[:1, 2]
             dist_, idx_ = cKDTree(np.stack([dy_, dx_], 1)).query(np.stack([ys_, xs_], 1).astype(np.float64))
             r_eff = max(float(r_) if r_ is not None else 0.0, float(np.max(dist_)) + 0.75)
-            segs[si] = (k_, ys_, xs_, dp[idx_], L_, tps_, r_eff if (r_ is not None or k_ != "line") else -r_eff)
+            segs[si] = (k_, ys_, xs_, dp[idx_], L_, tp, r_eff if (r_ is not None or k_ != "line") else -r_eff)
         # 時刻を割り当てる。ストロークは 1 本ずつ、間は描かずに移る
         speed = {"erase": ERASE_PX_PER_SEC, "fill": FILL_PX_PER_SEC, "line": LINE_PX_PER_SEC}
         sk = max(0.25, self._k)
@@ -1192,17 +1207,23 @@ class Player:
 
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
+        from PySide6.QtCore import Qt
         from PySide6.QtGui import QBrush, QColor, QPen
-        from PySide6.QtWidgets import QGraphicsEllipseItem
+        from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsRectItem
         if self.tip_item is None:
             if pos is None:
                 return
-            self.tip_item = QGraphicsEllipseItem()
-            self.tip_item.setZValue(1e8 + 1)
+            paper = QGraphicsRectItem()
+            paper.setPen(QPen(Qt.NoPen))
+            paper.setFlag(QGraphicsRectItem.ItemClipsChildrenToShape)
+            paper.setAcceptedMouseButtons(Qt.NoButton)
+            paper.setZValue(1e8 + 1)
+            self.canvas.scene().addItem(paper)
+            self.tip_item = QGraphicsEllipseItem(paper)
+            self.tip_item.setAcceptedMouseButtons(Qt.NoButton)
             self.tip_item.setPen(QPen(QColor(30, 30, 30, 200)))
             self.tip_item.setBrush(QBrush(QColor(30, 30, 30, 150)))
             self.tip_item.setFlag(QGraphicsEllipseItem.ItemIgnoresTransformations, True)
-            self.canvas.scene().addItem(self.tip_item)
         if pos is None:
             self.tip_item.setVisible(False)
             return
@@ -1220,6 +1241,7 @@ class Player:
             color = QColor(30, 30, 30, 110)
         self.tip_item.setBrush(QBrush(color))
         w, h = self.canvas.size_px()
+        self.tip_item.parentItem().setRect(0, 0, w, h)
         fw, fh = self.final.size if self.final is not None else (w, h)
         z = self.canvas.transform().m11() if hasattr(self.canvas, "transform") else 1.0
         rx = max(1.0, r * (w / fw) * z)

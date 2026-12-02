@@ -1349,6 +1349,38 @@ class PhaseLayersTest(unittest.TestCase):
 class ManualRedoTest(unittest.TestCase):
     """確認画面の描き直しは、頼まれた回数だけ直しの工程を足し、頼まれなくなったら先へ進んで完了する。"""
 
+    def test_atari_redo_keeps_the_current_atari_as_its_base(self):
+        from PIL import ImageChops
+
+        for answer in (phases.REDO, (phases.WORDS, "blue ribbon")):
+            with self.subTest(answer=answer):
+                confirmed, retry_inputs = [], []
+
+                class RetryingPainter(Painter):
+                    def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                        if "pencil" in prompt and strength == phases.REFINE:
+                            if confirmed:
+                                retry_inputs.append(image.tobytes())
+                                return image.copy()
+                            return ImageChops.add(image, image.point(lambda _v: 20))
+                        return image.copy()
+
+                def confirm(i, _name, image, _row):
+                    if i == 2:
+                        confirmed.append(image.tobytes())
+                        if len(confirmed) == 1:
+                            return answer
+                    return phases.GO
+
+                painter = RetryingPainter()
+                with TemporaryDirectory() as d, mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+                    phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                                checks=hand_only_checks(bad_times=0), confirm=confirm)
+                self.assertEqual(len(confirmed), 2)
+                self.assertTrue(retry_inputs)
+                self.assertEqual(retry_inputs[0], confirmed[0])
+                self.assertEqual(len([call for call in painter.log if call[0] == "paint" and not call[3]]), 1)
+
     def test_manual_redo_adds_phases(self):
         asked = []
 

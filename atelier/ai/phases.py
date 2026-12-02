@@ -1021,8 +1021,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             words += paint_base()
         base = st["image"]
         s = st.get("seed_pick", st["seed"])
+        retry = st.pop("atari_retry", False) and base is not None
         got = memo["thumbs"].get((st["prompt"], s))
-        if got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたサムネイルがあれば、それがそのままアタリ（描き直さない）
+        if retry:
+            say("今のアタリを土台に描き直します")
+            img = base
+        elif got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたサムネイルがあれば、それがそのままアタリ（描き直さない）
             say(f"サムネイル（種 {s}）をそのままアタリにします")
             img = got
         else:
@@ -1053,7 +1057,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             names_ = [ag.ELEMENTS_JA.get(n, n) for n in ginfo["elements"]]
             say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}）")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
-        st["atari_mended"] = False
+        st["atari_mended"] = retry and st.get("atari_mended", False)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
         try:
             d = d_draft(v)
@@ -2763,8 +2767,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             entry[target]["image"] = st["image"]   # 戻っても、今の絵を土台にする（前の工程の絵に巻き戻さない）
         say(f"描き直しを頼まれたので「{names[target]}」から順に進めます")
         row["closed"] = True
+        # アタリ自身の描き直しは、直し済みの現在の絵を土台にして差分だけを出す。
+        atari = {key: st.get(key) for key in ("image", "base", "atari_mended")} if i == target == 2 else {}
         st.clear()
         st.update(entry[target])
+        if atari:
+            st.update(atari, atari_retry=True)
         visits[target] += 1
         old = plan.need()
         plan.restart(target, draws)
