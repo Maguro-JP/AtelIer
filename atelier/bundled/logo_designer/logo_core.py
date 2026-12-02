@@ -138,7 +138,8 @@ def validate_spec(data) -> dict:
 def initials(brand: str) -> str:
     """ブランド名から 1〜2 文字のイニシャルを返す。
 
-    複数語の場合は最初の 2 語の頭文字、1 語の場合は先頭 2 文字。
+    複数語の場合は最初の 2 語の頭文字、1 語の場合はキャメルケースの切れ目があれば
+    先頭と切れ目の大文字（AtelIer → AI）、無ければ先頭 2 文字。
     日本語など ASCII 英字で始まらない場合は先頭 1 文字をそのまま返す。
     """
     if not isinstance(brand, str) or not brand.strip():
@@ -156,6 +157,13 @@ def initials(brand: str) -> str:
                     letters.append(ch.upper())
                     break
     else:
+        # 1 語の中の大文字（小文字のあとに来る大文字、キャメルケースの切れ目）は語の頭として扱う。
+        # 「AtelIer」は A と I を差し色にする製品名で、先頭 2 文字の「AT」では名前の形が消えるため。
+        # 全部大文字（IBM）や切れ目の無い語は、今まで通り先頭 2 文字にする。
+        alpha = [ch for ch in words[0] if ch.isascii() and ch.isalpha()]
+        for prev, ch in zip(alpha, alpha[1:]):
+            if prev.islower() and ch.isupper():
+                return alpha[0].upper() + ch
         for ch in words[0]:
             if ch.isascii() and ch.isalpha():
                 letters.append(ch.upper())
@@ -309,9 +317,15 @@ def build_svg(spec) -> str:
             cx, cy, r = size * 0.22, size / 2, size * 0.18
         else:
             cx, cy, r = size / 2, size / 2, size * 0.32
+        if s["shape"] == "triangle":
+            # 三角の右上は図形の外になり、文字の右端にも近い。頂点の下の細い所は
+            # 文字を下へ逃がしたあと空くので、丸は三角の中のそこに置く。
+            dot_x, dot_y, dot_r = cx, cy - r * 0.35, r * 0.12
+        else:
+            dot_x, dot_y, dot_r = cx + r * 0.55, cy - r * 0.55, r * 0.16
         parts.append(
-            f'<circle cx="{_num(cx + r * 0.55)}" cy="{_num(cy - r * 0.55)}" '
-            f'r="{_num(r * 0.16)}" fill="{s["primary"]}"/>')
+            f'<circle cx="{_num(dot_x)}" cy="{_num(dot_y)}" '
+            f'r="{_num(dot_r)}" fill="{s["primary"]}"/>')
 
     parts.append("</svg>")
     return "".join(parts)
@@ -323,9 +337,31 @@ def _initials_text(cx: float, cy: float, r: float, init: str, spec: dict) -> str
         fill = spec["primary"]
     else:
         fill = "#ffffff"
+    if spec["shape"] == "triangle":
+        return _triangle_initials_text(cx, cy, r, init, fill)
     font_size = r * 0.9 if len(init) == 1 else r * 0.7
     return (
         f'<text x="{_num(cx)}" y="{_num(cy)}" text-anchor="middle" '
         f'dominant-baseline="central" font-family="system-ui, sans-serif" '
+        f'font-size="{_num(font_size)}" font-weight="700" fill="{fill}">{init}</text>'
+    )
+
+
+def _triangle_initials_text(cx: float, cy: float, r: float, init: str, fill: str) -> str:
+    """三角形の重心より下の、幅の広い所にイニシャルを置く。
+
+    三角の中心（cy）に置くと、文字の上の端では三角の幅が足りずに左右へはみ出す。
+    三角の幅は頂点（cy - r）から底辺（cy + 0.8r）まで直線で広がり、高さ y での
+    半分の幅は 0.5 * (y - cy + r) になる。ベースラインを底辺の少し上（cy + 0.62r）に
+    置き、字の上の端（ベースライン - 約 0.72 * 字の大きさ）でも 2 文字の半分の幅
+    （約 0.65 * 字の大きさ）より三角の方が広い大きさにする。
+    dominant-baseline は描く道具によって効かない（Qt の SVG は無視する）ので、
+    ベースラインの位置で置いて、どの道具でも同じ所に出るようにする。
+    """
+    font_size = r * 0.75 if len(init) == 1 else r * 0.6
+    baseline = cy + r * 0.62
+    return (
+        f'<text x="{_num(cx)}" y="{_num(baseline)}" text-anchor="middle" '
+        f'font-family="system-ui, sans-serif" '
         f'font-size="{_num(font_size)}" font-weight="700" fill="{fill}">{init}</text>'
     )

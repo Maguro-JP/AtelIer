@@ -71,11 +71,17 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         __import__('importlib').import_module("onnxruntime")   # 無ければ ImportError で読めないと返す
         tg = _tagger(fetch)
         if not isinstance(image, (str, Path)):
+            import shutil
             import tempfile
-            tmp = Path(tempfile.mkdtemp()) / "check.png"
-            image.save(tmp)
-            image = tmp
-        got = tg.read(str(image))
+            d = tempfile.mkdtemp()
+            try:
+                tmp = Path(d) / "check.png"
+                image.save(tmp, compress_level=1)   # 画素は同じ。書く時間を縮める
+                got = tg.read(str(tmp))
+            finally:
+                shutil.rmtree(d, ignore_errors=True)   # 1 枚ごとに書く絵を一時の置き場に溜めない
+        else:
+            got = tg.read(str(image))
         from atelier.qc import body_check as bodycheck
         extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
         # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
