@@ -727,25 +727,34 @@ class MotionTest(unittest.TestCase):
             self.assertEqual(w.dockWidgetArea(w.panels[k][0]), _Qt.BottomDockWidgetArea)
         menu = w.panels["layers"][0].titleBarWidget().place_menu()   # 見出しの「⋯」から選べる
         self.assertIn("下に置く", [a.text() for a in menu.actions()])
+        from PySide6.QtCore import QAbstractAnimation
+
+        def until_moved(widget):
+            """widget の動きが終わるまで画面の糸を回す。壁の時計の秒で打ち切らない。
+            同じ処理で前の試験の窓が 20 枚ほど残っていると、機械が混んだときに processEvents の 1 回が 8〜10 秒かかり、
+            秒で打ち切ると、動きの次のコマを 1 度も回さないうちに終わって落ちた（動きは 160 ミリ秒で終わる）"""
+            anim = getattr(widget, "_motion", None)
+            end = time.time() + 120   # 止まったときの安全のためだけ（動きの長さの基準ではない）
+            while anim is not None and anim.state() != QAbstractAnimation.Stopped and time.time() < end:
+                app.processEvents()
+            app.processEvents()   # 動きの終わりで変えた高さを、欄の並びに反映する
         motion.MOTION = True
         try:
             w.panels["brushes"][0].show()
             title = w.panels["color"][0].titleBarWidget()
             title.toggle()                                               # 畳むと高さが動いて縮む
-            # 動きは時計で進むので、機械が忙しいと 1 秒では終わらなかった。畳み終わるまで（最長 8 秒）待つ
-            end = time.time() + 8
-            while time.time() < end and not (w.panels["color"][0].height() < 60 and w.panels["color"][0].widget().isHidden()):
-                app.processEvents()
+            until_moved(w.panels["color"][0].widget())
             self.assertLess(w.panels["color"][0].height(), 60)
             self.assertTrue(w.panels["color"][0].widget().isHidden())
             n = w.notify("描けました", "ok")
             self.assertIsNotNone(n.graphicsEffect())                     # 出る途中は透明から見えるまで動く
-            end = time.time() + 1
-            while time.time() < end:
-                app.processEvents()
+            until_moved(n)
             self.assertIsNone(n.graphicsEffect())
         finally:
             motion.MOTION = False
+            w.closing_checked = True   # 保存を聞く窓を出さない
+            w.close()          # この窓を次の試験に残さない（残った窓の分だけ、あとの試験の processEvents が重くなる）
+            w.deleteLater()
 
 
 class LayoutsTest(unittest.TestCase):
@@ -2529,9 +2538,11 @@ class FreezeTest(unittest.TestCase):
         slow = Slow()
         self.w.studio.words = slow
         self.w.entry.setText("消しゴムにして")
-        t0 = time.time()
+        t0, c0 = time.time(), time.thread_time()
         self.w.send()
-        self.assertLess(time.time() - t0, 0.5)     # 画面の糸は止めない
+        # 画面の糸は止めない。測るのは画面の糸が自分で使った時間（壁の時計は、機械が混むと順番を待つ間も進む）。
+        # 画面の糸で模型に聞いて待つ（眠る）間違いは、下の「聞いたなら裏の糸」で見る
+        self.assertLess(time.thread_time() - c0, 0.5, f"壁の時計 {time.time() - t0:.2f} 秒")
         while time.time() - t0 < 10 and getattr(self.w, "asking", False):
             self.app.processEvents()
             time.sleep(0.01)
@@ -2549,13 +2560,13 @@ class FreezeTest(unittest.TestCase):
         texts = ["", " ", "赤いスカーフの女の子", "あ" * 5000, "((((" * 500, "\\" * 2000, "🙂" * 1000, "a" * 20000,
                  "長い黒髪の剣士、鎧、夕焼け、" * 200, "#ff0000" * 500, "、" * 5000]
         for t in texts:
-            t0 = time.time()
+            t0 = time.thread_time()   # この処理が使った時間（壁の時計は、機械が混むと順番を待つ間も進む）
             jaterms.tags_from(t)
             jaterms.leftover(t)
             refused(t)
             words.to_prompt(t)
             commands.by_words(t)
-            self.assertLess(time.time() - t0, 1.0, t[:20])
+            self.assertLess(time.thread_time() - t0, 1.0, t[:20])
 
     def test_crash_marker_is_pid_and_stale_safe(self):
         import os
