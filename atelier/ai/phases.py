@@ -2938,8 +2938,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
                         thumb_watch = memo.setdefault("thumb_stall", Stall(THUMB_PATIENCE))
+                        if i == 1 and memo.get("thumb_stepped") is not st.get("image"):
+                            # 見張りに渡すのは 1 枚のサムネイルの崩れ全部の数を 1 度だけ。項目ごとの数を渡すと、別の項目の数を比べて
+                            # 進んだ回を進まなかった回と数え、同じサムネイルを項目の数だけ「進まなかった」と数えて早く諦めていた
+                            memo["thumb_stepped"] = st.get("image")
+                            memo["thumb_go"] = thumb_watch.step(len(res.get("flaws") or got_flaws))
                         if i == 1 and not only_draw and THUMB_SHAPE and (set(got_flaws) != {items.UNREADABLE} or not hopeless) \
-                                and thumb_watch.step(len(got_flaws)) \
+                                and memo.get("thumb_go", True) \
                                 and redraw_from_thumbs(item, got_flaws, "サムネイルの検品", at="サムネイル"):
                             # サムネイルは軽いので、直すより描き直す。崩れの無いサムネイルが描けるまで先へ進まない（回数の上限は置かない）
                             pass

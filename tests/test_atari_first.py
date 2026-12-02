@@ -286,6 +286,32 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertLessEqual(len(redo), phases.THUMB_PATIENCE, redo)
         self.assertTrue(any("崩れが減らなくなったので、描き直しをやめて先へ進みます" in m for m in said), said[-20:])
 
+    def test_thumbnail_watch_counts_each_thumbnail_once(self):
+        """サムネイルの描き直しの見張りは、1 枚のサムネイルを 1 回として数える。項目ごとに数えると、同じサムネイルを
+        何度も「進まなかった」と数え、別の項目の崩れの数を比べて、減っているのに早く諦めていた"""
+        painter = BasePainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": ["首が長すぎる（2.0）"], "map": image}
+
+        got, said, kept = run(painter, C)
+        drawn = 0
+        told = []
+        for m in said:
+            if m.startswith("サムネイルを直接描きました"):
+                drawn += 1
+            if "回見ても崩れが減らなくなった" in m:
+                told.append((m.split("サムネイルを ")[1].split(" 回")[0], drawn))
+        self.assertTrue(told, said[-20:])
+        for seen, n in told:
+            self.assertEqual(int(seen), n, told)
+
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
         """検品の部品が無くて読めないサムネイルは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
