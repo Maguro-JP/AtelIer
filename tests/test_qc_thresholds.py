@@ -99,5 +99,26 @@ class StrayHandsInfoTest(unittest.TestCase):
         self.assertTrue(self.run_body({"return_value": []})["readable"])
 
 
+class MissedHandOutOfFrameTest(unittest.TestCase):
+    """手首と肘が枠の下の端に見え、手が枠の外にある絵（腕を下ろした上半身の絵）で、手の模型が手を見つけないのは当たり前なのに、
+    枠の外の所を「手の形が読めない」崩れの手として足し、工程が描き直していた。枠の中の見逃した手は今まで通り崩れにする"""
+
+    def missed(self, kp):
+        from PIL import Image
+        from atelier.qc import hand_check as handcheck
+        out = {"hands": [], "bad": []}
+        with mock.patch.object(handcheck, "_keypoints", return_value=kp):
+            handcheck._add_missed_hands(out, Image.new("RGB", (400, 400)))
+        return out
+
+    def test_hand_beyond_the_frame_is_not_a_broken_hand(self):
+        out = self.missed({"left_wrist": (60, 392), "left_elbow": (60, 300)})
+        self.assertEqual(out["bad"], [])
+
+    def test_hand_inside_the_frame_is_still_a_broken_hand(self):
+        out = self.missed({"left_wrist": (60, 250), "left_elbow": (60, 170)})
+        self.assertEqual(len(out["bad"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
