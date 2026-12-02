@@ -241,6 +241,7 @@
  "test_skin_grain": 1,
  "test_speed_same": 4,
  "test_stall": 1,
+ "test_stamp_maker_extension": 20,
  "test_stray_color": 1,
  "test_structure": 2,
  "test_subject_check": 1,

@@ -32,6 +32,30 @@ EN = {
     "ライブラリー": "Library", "言語": "Language", "閉じる": "Close", "消す": "Delete", "使う": "Use", "名前": "Name", "言葉": "Words",
 }
 
+# 同梱の拡張のスタンプデザイン（atelier/bundled/stamp_maker/extension.py）。表に無いと、英語の画面でも
+# 拡張のメニューと窓だけが日本語のまま残った。選ぶ欄の中身は、ほかの欄と同じく換えない
+EN.update({
+    "スタンプデザイン": "Stamp Design", "印影を作る…": "Create a Seal Impression…", "印影を作る": "Create a Seal Impression",
+    "印影を作れません": "Cannot Create Seal Impression",
+    "名前と形・色から印影（はんこ）を作り、SVG / PNG で保存します":
+        "Create a seal impression (hanko) from a name, shape and colors, and save it as SVG / PNG",
+    "形": "Shape", "枠": "Border", "印影の色": "Seal Color", "背景色": "Background Color", "大きさ": "Size",
+    "SVGで保存…": "Save as SVG…", "PNGで保存…": "Save as PNG…",
+    "印影に入れる文字です（1〜4 文字）。2・3 文字は縦に 1 列、4 文字は右の列の上から下、次に左の列の上から下の順に並べます":
+        "The characters on the seal (1 to 4). Two or three are set in one column; "
+        "four are set right column first, each column from top to bottom",
+    "印影の外の形です": "The outline of the seal",
+    "外の枠を二重にするか一重にするかです": "Whether the outer border is double or single",
+    "枠と文字の色です。#RRGGBB の形で書きます（例: #c73e2c）": "The color of the border and characters, written as #RRGGBB (e.g. #c73e2c)",
+    "#RRGGBB の形で書きます。透明にするときは「透明」と書きます":
+        "Written as #RRGGBB. Write transparent for a clear background",
+    "保存する絵の一辺の画素の数です（128〜2048 px）": "The width and height of the saved image in pixels (128 to 2048 px)",
+    "印影を SVG のファイルに保存します。拡大しても線が崩れません": "Save the seal as an SVG file. Lines stay sharp when enlarged",
+    "印影を「大きさ」の画素の PNG に保存します。背景色を「透明」にすると透明になります":
+        "Save the seal as a PNG of the chosen size. A transparent background color gives a clear background",
+    "この窓を閉じます": "Close this window",
+})
+
 
 # メニューの外（ボタン・欄・ツールチップ・ダイアログ）。画面で目に入る順に足す
 EN.update({

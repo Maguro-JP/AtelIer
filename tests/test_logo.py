@@ -179,11 +179,17 @@ class AppTest(unittest.TestCase):
             w.thread.wait(5000)
 
     def test_menu_after_ai(self):
-        # キャラクターデザインの拡張（CharacterDesigner）を入れると、AI とロゴ・スタンプの間に入る
+        # 拡張のメニュー（同梱のロゴデザインなど、CharacterDesigner のキャラクターデザイン）は、AI とロゴ・スタンプの間に入る。
+        # その間に本体のメニューは入らない
+        import importlib
+        from atelier import extensions
+        extension_menus = {getattr(importlib.import_module(m), "MENU", None) for m in extensions.BUNDLED} | {"キャラクターデザイン"}
         with TemporaryDirectory() as d:
             app, w = self._window(d)
             titles = [a.text() for a in w.menuBar().actions()]
-            self.assertEqual(titles[titles.index("AI") + 1], "ロゴ・スタンプ")
+            self.assertGreater(titles.index("ロゴ・スタンプ"), titles.index("AI"), titles)
+            between = titles[titles.index("AI") + 1:titles.index("ロゴ・スタンプ")]
+            self.assertLessEqual(set(between), extension_menus, titles)
             acts = [a for a in w.logo_menu.actions() if a.text()]
             self.assertEqual(len(acts), len(logo.menu_items(w)))
             self.assertTrue(all(a.toolTip() for a in acts))          # 説明はツールチップ
