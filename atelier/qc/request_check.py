@@ -39,7 +39,9 @@ SOLO = ("solo", "1girl", "1boy", "1other")
 GENDER_LEAST = 0.35
 # タグは低い確からしさまで読む。missing（0.2）・solo（0.2）は 0.35 未満の値で決めてあるのに、
 # 読む側が 0.35 未満を捨てていたので、0.2〜0.35 で読めた頼んだ物を「描かれていない」、solo を「人数が違う（solo 0.0）」とした。
-# 他の検品に渡す read は、今まで通り READ_LEAST 以上だけにする（人がいるかの見方などを変えない）
+# 他の検品に渡す read は、今まで通り READ_LEAST 以上だけにする（人がいるかの見方などを変えない）。
+# 0.2 で比べる検品（線の絵の色抜き、背景）には、低い所まで読んだ read_low を別に渡す。read で比べると 0.2 が 0.35 として働き、
+# missing では描けたとする物を「描かれていない」「背景が違う」とした
 READ_LOW = 0.05      # tools/gen/tagger.py の check と同じ
 READ_LEAST = 0.35    # tools/gen/tagger.py の read の既定
 
@@ -116,7 +118,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         sub = stand_in(tags, full)
         missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
         return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
-                "judged": belong is not None, "read": got,
+                "judged": belong is not None, "read": got, "read_low": full,
                 "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}

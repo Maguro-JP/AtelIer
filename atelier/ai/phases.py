@@ -416,7 +416,8 @@ def _missing(req: dict, lineart: bool = False) -> list[str]:
     アタリを 2 回描き直しても直らず、色の付いた最後の絵にマフラーがあっても残った崩れとして出ていた"""
     if not req.get("readable"):
         return []
-    read = req.get("read") or {}
+    # 0.2 で比べるので、0.35 未満を捨てた read ではなく低い所まで読んだ read_low を見る（missing と同じ 0.2 で決める）
+    read = req.get("read_low") or req.get("read") or {}
     out = []
     for m in req.get("missing", []):
         first, _, rest = str(m).partition(" ")
@@ -557,8 +558,11 @@ def _background_flaws(prompt, req) -> list[str]:
     if not wanted:
         return []
     out = []
+    # 頼んだ場所は 0.2 で比べるので、0.35 未満を捨てた read ではなく低い所まで読んだ read_low を見る（missing と同じ 0.2 で決める）。
+    # 代わりに描かれた別の場所（0.5 以上）は今まで通り read から選ぶ
+    low = req.get("read_low") or read
     for loc in wanted:
-        if read.get(loc, 0.0) >= 0.2:
+        if low.get(loc, 0.0) >= 0.2:
             continue   # 頼んだ場所が読めている
         # 頼んだ別の場所（城を頼んで読めた雪）は「代わりに描かれた別の場所」ではない
         others = [t for t, v in read.items()

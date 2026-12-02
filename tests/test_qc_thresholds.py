@@ -244,5 +244,37 @@ class BackgroundPlaceTest(unittest.TestCase):
         self.assertIn("mountain", got[0])
 
 
+class LowReadInLineartAndBackgroundTest(unittest.TestCase):
+    """線の絵の色抜き（red scarf を scarf で確かめる）と背景の検品は「0.2 以上で読めた物は描かれている」と比べるのに、
+    渡す read が 0.35 以上だけだったので、0.2〜0.35 で読めた scarf・beach を読めなかったとし、missing では描けたとする
+    物を「描かれていない」「背景が違う」の崩れにしていた"""
+
+    def test_colorless_word_read_low_is_drawn_in_lineart(self):
+        from atelier.ai import phases
+        res = run_check("1girl, red scarf", {"1girl": 0.95, "scarf": 0.28, "red scarf": 0.1})
+        self.assertEqual(res["missing"], ["red scarf"])
+        self.assertEqual(phases._missing(res, lineart=True), [])
+
+    def test_colorless_word_not_read_is_still_missing_in_lineart(self):
+        # 弱めていないこと: 色抜きの語も 0.2 未満なら、今まで通り崩れ
+        from atelier.ai import phases
+        res = run_check("1girl, red scarf", {"1girl": 0.95, "scarf": 0.1, "red scarf": 0.1})
+        self.assertEqual(phases._missing(res, lineart=True), ["描かれていない: red scarf"])
+
+    def test_asked_place_read_low_is_not_a_different_place(self):
+        from atelier.ai import phases
+        res = run_check("1girl, beach", {"1girl": 0.95, "beach": 0.28, "ocean": 0.6})
+        self.assertEqual(res["missing"], [])
+        self.assertEqual(phases._background_flaws("1girl, beach", res), [])
+
+    def test_asked_place_not_read_is_still_a_different_place(self):
+        # 弱めていないこと: 頼んだ場所が 0.2 未満で別の場所が読めたら、今まで通り背景が違う
+        from atelier.ai import phases
+        res = run_check("1girl, beach", {"1girl": 0.95, "beach": 0.1, "ocean": 0.6})
+        got = phases._background_flaws("1girl, beach", res)
+        self.assertEqual(len(got), 1)
+        self.assertIn("ocean", got[0])
+
+
 if __name__ == "__main__":
     unittest.main()
