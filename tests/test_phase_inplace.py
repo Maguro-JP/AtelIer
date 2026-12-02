@@ -176,6 +176,24 @@ class AtariExitTest(unittest.TestCase):
         self.assertTrue(any("指が 6 本" in f for f in got["left"]), got["left"])
 
 
+class OffSubjectBoxTest(unittest.TestCase):
+    def test_hand_box_off_the_subject_does_not_stop_at_atari(self):
+        """検品の手の枠が主役の絵に全く重なっていない（背景の何も無い所を手と読んだ）ときは、誤検出とみて描かず、
+        その崩れのためにアタリで止めない。黙って消さず、残った崩れとして最後に出す（完成にしない）"""
+        class C(tp.hand_only_checks(bad_times=0)):
+            @staticmethod
+            def hands(image, prompt):
+                return {"readable": True, "bad": ["手 1: 指が 6 本"], "feet": [], "faces": [],
+                        "hands": [{"box": [0, 80, 8, 94], "bad": ["指が 6 本"], "seen": True}]}   # 左下の背景（人物の外）
+        painter = fb.SeedPainter()
+        got, said = run(painter, C)
+        self.assertIsNone(got["asked"])
+        self.assertFalse(painter.redraws)   # 背景に手を描かない
+        self.assertTrue(any("誤検出" in m for m in said))
+        self.assertTrue(any("指が 6 本" in f for f in got["left"]), got["left"])
+        self.assertFalse(got["complete"])
+
+
 class NoInpaintModelTest(unittest.TestCase):
     def test_model_without_inpaint_does_not_paste_a_whole_refine(self):
         """囲みの中だけを描けない模型（描き重ねはできる）では、模型の囲みの直しも、絵全体を描き重ねて囲みを貼る直しもしない。

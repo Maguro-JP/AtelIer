@@ -1484,7 +1484,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             "chains": chains, "feet_x": bal.get("feet_x"), "feet_y": bal.get("feet_y")})
             if not bd.get("readable") and bd.get("reason"):
                 numbers["body_reason"] = bd["reason"]   # 体の検品が読めなかった訳（「検品できませんでした」だけでは原因を追えなかった）
-            show = pz.get("map")
+            # 骨組みを重ねた確かめの絵は、測った絵の上に描かれる。土台（色の絵）を測ったときは残さない（土台は画面にも工程の絵にも出さない）
+            show = pz.get("map") if tgt is img else None
             note = "" if pz.get("readable") else pz.get("reason", "骨組みを読めませんでした")
             readable = bool(req.get("readable")) and bool(bal.get("readable")) and bool(pz.get("readable")) and bool(bd.get("readable")) \
                 and bool(res.get("readable")) and bool(pc.get("readable"))
@@ -1980,6 +1981,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     unreadable_hopeless: set = set()
     phase_best: dict = {}   # 工程ごとの、項目ごとの一番小さい距離（細かさで割った値）。ほかの項目が悪くなったかを比べる相手
     told_once: set = set()  # 1 度だけ出す知らせ
+    off_subject: set = set()  # 検品の枠が全部、主役の絵に重なっていなかった項目（誤検出とみて直さない。アタリでは止めずに残った崩れにする）
 
     def tkey(i, item):
         return f"{i}:{item}"
@@ -2106,6 +2108,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 mask = extra_people_mask(img)   # 余分な人の枠だけ（本人は囲まない）
             elif items.UNREADABLE in words or "検品できません" in words:
                 mask = unreadable_mask(img, how)   # 読めなかった部位の枠（手なら手、顔なら顔。体の点から作った部位の大きさの枠）
+            elif "輪郭が途切れ" in words or "線が途中で" in words:
+                mask = pt.line_gap_mask(img)   # 線の無い輪郭の所だけ（描けている線は囲まない）
             # 骨組み・重心・体などを人の形全体で囲む直しはしない（人の形全体を描き直すのは、絵全体の描き直しと同じで物が変わる）。
             # 形の直しはアタリが土台の囲みと変形で行い、線画から後は形を直さない
         if mask is None or np.asarray(mask.convert("L")).max() == 0:
@@ -2400,6 +2404,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         kept.append([b, t])
                     else:
                         say(f"検品の枠 {list(b)} は主役の絵に重なっていないので、誤検出として直しません")
+                if regs and not kept:
+                    off_subject.add(item)
+                elif kept:
+                    off_subject.discard(item)
                 regs = kept
             if not regs:
                 return []
@@ -2780,12 +2788,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def others_worse(i, item, after):
         """この直しで、ほかの項目が悪くなったか。この工程で一番良かった形（項目ごとの一番小さい距離）と比べる
         （直す前とだけ比べると、少しずつの悪化が積もった）。距離は項目の細かさで割ってそろえる。一番良かった形で崩れの無かった項目は 0。
-        どれか 1 つが 1 細かさより悪くなったか、合計が 1 細かさより悪くなったら、悪くなったとする"""
+        どれか 1 つが 1 細かさ以上悪くなったか、合計が 1 細かさ以上悪くなったら、悪くなったとする
+        （数の項目で崩れが 1 つ新しく出たのは、ちょうど 1 細かさの悪化。これを悪化に数えないと、直しが離れた塊を 1 つ増やしても採った）"""
         bestd = phase_best.setdefault(i, {})
         now = {k2: items.distance(k2, fl, after.get("numbers")) / items.fine(k2)
                for k2, fl in (after.get("by_item") or {}).items() if k2 != item}
-        worse = [k2 for k2, v in now.items() if v > bestd.get(k2, 0.0) + 1.0 + 1e-9]
-        if not worse and sum(now.values()) > sum(bestd.get(k2, 0.0) for k2 in now) + 1.0 + 1e-9:
+        worse = [k2 for k2, v in now.items() if v >= bestd.get(k2, 0.0) + 1.0 - 1e-9]
+        if not worse and sum(now.values()) >= sum(bestd.get(k2, 0.0) for k2 in now) + 1.0 - 1e-9:
             worse = [k2 for k2, v in now.items() if v > bestd.get(k2, 0.0)]
         return worse
 
@@ -2889,9 +2898,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             for x in list(plan.steps[plan.pos + 1:]):
                 if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
                     plan.steps.remove(x)
-            if i == 2 and item in items.SHAPE_ITEMS and not only_draw:
+            if i == 2 and item in items.SHAPE_ITEMS and not only_draw and item not in off_subject:
                 atari_exit(item, flaws, why)
             else:
+                if i == 2 and item in off_subject:
+                    # 枠が主役の絵の外（背景の何も無い所）にしか無い崩れは、検品の誤検出とみる。誤検出のために色の工程の前で止めない。
+                    # ただし黙って消さず、残った崩れとして最後に出す（完成にしない）
+                    why = "検品の枠が主役の絵に重なっていないので、誤検出とみて直しません"
                 remaining[item] = [f"{names[i]}: {f}" for f in flaws]
                 say(f"「{names[i]}」の「{item}」は直りませんでした（{why}）。絵は前のまま残し、残った崩れとして次の工程へ進みます: "
                     + "、".join(flaws[:3]))
@@ -3669,6 +3682,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 elif kind == "ask":
                     why = s.get("why", "")
                     atari_ask = i == 2 and item == ATARI_ASK
+                    if atari_ask and atari_stalled:
+                        # 手が尽きた項目でも、あとの項目の直し（同じ囲みの中）で崩れが消えていることがある。聞く前に今の土台で測り直し、
+                        # 消えた項目では止めない（消えた崩れを理由に色の工程へ進まないのは、止める理由の無い止まり）
+                        now_by = measure(2).get("by_item") or {}
+                        for it_ in list(atari_stalled):
+                            if not now_by.get(it_):
+                                atari_stalled.pop(it_, None)
+                                remaining.pop(it_, None)
+                            else:
+                                atari_stalled[it_] = list(now_by[it_])
                     flaws = ([f"{it_}: {f}" for it_, fl in atari_stalled.items() for f in fl] if atari_ask else list(s.get("flaws", [])))
                     if atari_ask and not flaws:
                         s["status"] = "done"   # 聞く前に、ほかの直しで崩れが消えていた
@@ -3704,6 +3727,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             visits[1] += 1
                             hands.clear()
                             atari_stalled.clear()
+                            off_subject.clear()
                             old = plan.need()
                             plan.restart(1, draws, items_by_phase)
                             grew(old)
@@ -3719,6 +3743,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 visits[2] += 1
                                 hands.clear()
                                 atari_stalled.clear()
+                                off_subject.clear()
                                 plan.restart(2, draws, items_by_phase)
                             else:
                                 hands.pop(tkey(i, item), None)

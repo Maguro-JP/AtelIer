@@ -292,6 +292,23 @@ def lines(image) -> dict:
             "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3)}
 
 
+def line_gap_mask(image, grow: int = 3):
+    """外の輪郭のうち、線（暗い画素）の無い所だけの囲み（L の絵）。lines が数える途切れと同じ物差し。
+    線の途切れを直すのは、途切れた所だけを囲んで描き直す（人の形全体を囲むと、描けている線まで描き替えた）。無ければ None"""
+    import numpy as np
+    lum = luminance(image)
+    m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    filled = _filled_silhouette(image)
+    edge = filled & ~_erode(filled, 1)
+    dark = lum <= np.percentile(lum[m], 20)
+    gap = edge & ~_dilate(dark, 2)
+    if not gap.any():
+        return None
+    return Image.fromarray((_dilate(gap, grow) * 255).astype("uint8"), "L")
+
+
 def outline_radius(image) -> int:
     """外の輪郭を太らせる幅（画素）。絵の短い辺に比例する（64 画素なら 1 画素、1216 画素なら 5 画素）"""
     return max(1, round(min(image.size) * OUTLINE_GROW))
