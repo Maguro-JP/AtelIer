@@ -160,17 +160,27 @@ def extruded_mesh(
     return vertices, faces
 
 
-def export_obj(values: Iterable[Sequence[float]], depth: float) -> str:
+def export_obj(values: Iterable[Sequence[float]], depth: float, units: str = "input units") -> str:
+    """Write a Wavefront OBJ. OBJ has no unit field, so ``units`` is recorded as a header comment."""
     vertices, faces = extruded_mesh(values, depth)
-    lines = ["# 3DDesigner mesh export", "# units: input units"]
+    lines = ["# 3DDesigner mesh export", f"# units: {units}"]
     lines.extend(f"v {x:.6f} {y:.6f} {z:.6f}" for x, y, z in vertices)
     lines.extend(f"f {a + 1} {b + 1} {c + 1}" for a, b, c in faces)
     return "\n".join(lines) + "\n"
 
 
-def export_glb(values: Iterable[Sequence[float]], depth: float) -> bytes:
-    """Write a standards-shaped glTF 2.0 binary (GLB) with one indexed mesh."""
+def export_glb(values: Iterable[Sequence[float]], depth: float, meters_per_unit: float = 1.0) -> bytes:
+    """Write a standards-shaped glTF 2.0 binary (GLB) with one indexed mesh.
+
+    glTF 2.0 reads every length in meters. ``meters_per_unit`` converts the outline's units
+    (0.001 for millimeters); the default keeps the input numbers as they are.
+    """
+    # 画面の mm をそのまま書くと、glTF を読む道具では 1000 倍の大きさ（幅 100 mm が 100 m）で開いた。
+    # 輪郭の検査（点の重なり・面積の閾値）は入力の単位のまま行い、書く直前の頂点だけを換える
+    if not math.isfinite(meters_per_unit) or meters_per_unit <= 0:
+        raise GeometryError("meters_per_unit must be a positive finite number")
     vertices, faces = extruded_mesh(values, depth)
+    vertices = [(x * meters_per_unit, y * meters_per_unit, z * meters_per_unit) for x, y, z in vertices]
     positions = [component for vertex in vertices for component in vertex]
     indices = [index for face in faces for index in face]
 

@@ -32,6 +32,31 @@ EN = {
     "ライブラリー": "Library", "言語": "Language", "閉じる": "Close", "消す": "Delete", "使う": "Use", "名前": "Name", "言葉": "Words",
 }
 
+# 同梱の拡張の 3Dデザイン（atelier/bundled/designer3d/extension.py）のメニューと窓。表に無いと、英語の画面でも
+# メニューバーの中にこのメニューと窓だけが日本語で残った。選ぶ欄の中身（長方形など）は、ほかの欄と同じく換えない
+EN.update({
+    "3Dデザイン": "3D Design", "3Dモデルを作る…": "Create 3D Model…", "3Dモデルを作る": "Create 3D Model",
+    "3Dモデルを作れません": "Cannot Create 3D Model",
+    "輪郭の形と厚みから押し出しメッシュを作り、OBJ / GLB で保存します":
+        "Extrude a mesh from an outline shape and thickness, and save it as OBJ or GLB",
+    "形": "Shape", "幅": "Width", "高さ": "Height", "厚み": "Thickness",
+    "押し出す輪郭の形です": "The outline shape to extrude",
+    "輪郭の左右の長さです（mm）。保存した形の X の向きの大きさになります":
+        "The left-to-right length of the outline (mm). It becomes the size along X in the saved shape",
+    "輪郭の上下の長さです（mm）。保存した形の Y の向き（上向き）の大きさになります":
+        "The top-to-bottom length of the outline (mm). It becomes the size along Y (up) in the saved shape",
+    "輪郭を押し出す長さです（mm）。保存した形の Z の向きの大きさになります":
+        "How far the outline is extruded (mm). It becomes the size along Z in the saved shape",
+    "OBJで保存…": "Save as OBJ…", "GLBで保存…": "Save as GLB…",
+    "形を OBJ のファイルに保存します。長さは mm の数のまま書きます（OBJ には単位の決まりが無いので、読み込む道具で mm を選んでください）":
+        "Save the shape as an OBJ file. Lengths are written as millimeters "
+        "(OBJ has no unit field, so choose millimeters in the app that opens it)",
+    "形を GLB（glTF 2.0 のバイナリー）のファイルに保存します。glTF の決まりに合わせて長さをメートルに直して書くので、読み込む道具で同じ大きさで開きます":
+        "Save the shape as a GLB (binary glTF 2.0) file. Lengths are converted to meters as glTF requires, "
+        "so it opens at the same size in other apps",
+    "この窓を閉じます": "Close this window",
+})
+
 
 # メニューの外（ボタン・欄・ツールチップ・ダイアログ）。画面で目に入る順に足す
 EN.update({

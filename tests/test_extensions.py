@@ -152,6 +152,8 @@ class WithExtensionTest(Base):
 
     def test_sample_extension_adds_a_mode(self):
         from atelier.app import modes
+        # 見本の拡張だけを付ける。同梱の拡張（3Dデザインなど）も自分のモードを足すので、読ませると並びが前の試験の順で変わった
+        os.environ[extensions.NO_BUNDLED_ENV] = "1"
 
         class WithMode:
             name = "with-mode"

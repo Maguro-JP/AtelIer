@@ -41,6 +41,8 @@
  "test_crossrefs": 1,
  "test_cycle_refs": 1,
  "test_debug_overlay": 0,
+ "test_designer3d_extension": 17,
+ "test_designer3d_units": 0,
  "test_detail_regions": 0,
  "test_device": 0,
  "test_draw.ButtonTipTest": 1,
