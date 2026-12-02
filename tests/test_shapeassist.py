@@ -331,6 +331,17 @@ class TabletTest(Base):
         self.stroke([(50, 50)])
         self.assertEqual(len(self.c.redpen.marks), 0)
 
+    def test_tablet_tap_with_redpen_keeps_redo(self):
+        """ペンで押しただけでも、元に戻した印のやり直すは消えず、押した所の点の印もやり直すに入らない"""
+        self.tool("redpen")
+        self.stroke([(40, 40), (80, 40), (80, 80), (40, 80)])
+        drawn = [(p.x(), p.y()) for p in self.c.redpen.marks[0]]
+        self.c.undo()
+        self.stroke([(150, 150)])
+        self.assertEqual(self.c.redpen.marks, [])
+        self.c.redo()
+        self.assertEqual([[(p.x(), p.y()) for p in m] for m in self.c.redpen.marks], [drawn])
+
     def test_tablet_stabilized_line_reaches_end(self):
         self.w.stabilizer.setValue(100)
         self.tool("pen")

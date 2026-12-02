@@ -134,6 +134,24 @@ class RedPenInputTest(unittest.TestCase):
         self.assertTrue(self.w.tool_actions["redpen"].isChecked())
         self.assertEqual(self.w.mode.currentIndex(), 0)
 
+    def test_tap_keeps_redo(self):
+        """印を元に戻したあとに 1 回押しただけでは、やり直すで戻す印が変わらない。
+        前は押しただけの片付けがやり直すの控えを空にし、やり直すで押した所に点の印が出て、そこが直す所になった"""
+        edit = self.draw_mark()
+        c = self.w.canvas
+        drawn = [(p.x(), p.y()) for p in c.redpen.marks[0]]
+        QTest.keyClick(edit, Qt.Key_Escape)
+        c.setFocus()
+        QTest.keyClick(c, Qt.Key_Z, Qt.ControlModifier)
+        self.assertEqual(c.redpen.marks, [])
+        QTest.mouseClick(c.viewport(), Qt.LeftButton, Qt.NoModifier, c.mapFromScene(c.sceneRect().center()) + QPoint(80, 80))
+        QTest.qWait(20)
+        self.assertEqual(c.redpen.marks, [])
+        c.setFocus()
+        QTest.keyClick(c, Qt.Key_Y, Qt.ControlModifier)
+        self.assertEqual(len(c.redpen.marks), 1)
+        self.assertEqual([(p.x(), p.y()) for p in c.redpen.marks[0]], drawn)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2307,11 +2307,10 @@ class Canvas(QGraphicsView):
             self._shape_end(self._scene_pos(e))
             return
         if self.redpen.drawing is not None:
-            short = len(self.redpen.drawing) < 3
-            self.redpen.end()
-            if short:
-                self.redpen.undo()   # 押しただけ（ダブルクリックの 1 回目など）は印にしない
+            if len(self.redpen.drawing) < 3:
+                self.redpen.discard()   # 押しただけ（ダブルクリックの 1 回目など）は印にしない。やり直すの控えは残す
             else:
+                self.redpen.end()
                 self.note_wanted.emit(len(self.redpen.marks))   # 囲んだらすぐ、その横に指示を書ける
             return
         if self.drag_start is not None:
@@ -2357,11 +2356,10 @@ class Canvas(QGraphicsView):
         elif t == e.Type.TabletMove and self.redpen.drawing is not None:
             self.redpen.add(pos)
         elif t == e.Type.TabletRelease and self.redpen.drawing is not None:
-            short = len(self.redpen.drawing) < 3
-            self.redpen.end()
-            if short:
-                self.redpen.undo()   # マウスと同じく、押しただけは印にしない（前はペンでだけ点の印が残った）
+            if len(self.redpen.drawing) < 3:
+                self.redpen.discard()   # マウスと同じく、押しただけは印にしない（前はペンでだけ点の印が残った）
             else:
+                self.redpen.end()
                 self.note_wanted.emit(len(self.redpen.marks))
         elif t == e.Type.TabletMove and self.drag_start is not None:
             self.drag(self.drag_start, pos)

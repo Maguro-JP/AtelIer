@@ -124,6 +124,21 @@ class RedPen(QGraphicsItem):
         self.update()
         self._changed()
 
+    def discard(self):
+        """描きかけの印を、元に戻す・やり直すの控えに触れずに捨てる（押しただけを印にしないため）。
+        end のあとに undo で消すと、end がやり直すの控えを空にし、undo が押した 1 点の印をやり直すに積んでいた。
+        そのため戻した印がやり直すで戻らず、押した所に点の印が出て、そこが直す所になった"""
+        if self.drawing is None:
+            return
+        i = next((k for k, m in enumerate(self.marks) if m is self.drawing), len(self.marks) - 1)
+        self.drawing = None
+        if 0 <= i < len(self.marks):
+            for seq in (self.marks, self.texts, self.shapes, self.hidden):
+                if i < len(seq):
+                    seq.pop(i)
+        self.update()
+        self._changed()
+
     def _changed(self):
         if self.on_change is not None:
             self.on_change()
