@@ -154,6 +154,30 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertEqual(painter.avoid, "text")   # 描き終えたら元の禁止ワードに戻す
         self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉は変えない
 
+    def test_unasked_thing_drawn_every_time_is_tolerated_not_redrawn_forever(self):
+        """種を替えても描かれ続ける頼んでいない物（制服のスカートなど）で、土台を落とし続けない。
+        前は本物の回で土台を 40 枚以上描き直し続け、サムネイルから先へ進めなかった"""
+        painter = SeedPainter()
+        painter.avoid = "text"
+        C = checks_with(painter, set())
+        C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["skirt"], "people": [], "body": []})
+        got, said = self.draw(painter, C)
+        bases = [x for x in scratch_paints(painter)]
+        self.assertLessEqual(len(bases), phases.BASE_SAME_MOST + 1, painter.log)   # 3 枚で通し、描き直し続けない
+        self.assertTrue(any("「skirt」は種を替えても" in x for x in said), said)
+        self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉は変えない
+
+    def test_unjudged_unasked_thing_does_not_fail_the_base(self):
+        """頼みの一部かを思考の模型が判断できなかった物（judged が False）は、土台を落とす理由にしない"""
+        painter = SeedPainter()
+        C = checks_with(painter, set())
+        C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["skirt"], "judged": False,
+                                                         "people": [], "body": []})
+        got, said = self.draw(painter, C)
+        self.assertFalse([x for x in said if "土台を描き直しています" in x], said)
+        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), [])
+        self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}, {"skirt"}), ["頼んでいない: bag"])
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}
