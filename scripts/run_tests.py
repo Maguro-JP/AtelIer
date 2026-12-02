@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import re
 import subprocess
@@ -76,22 +77,55 @@ def related(files: list[str]) -> list[str]:
     return sorted(t for t in picked if t in tests)
 
 
-# 1 本で数分かかる大きな試験のファイルは、組（TestCase）ごとに分けて別の組に配る。分けないと、
-# このファイルだけで試験の段の長さが決まった（test_draw は 1 本で約 400 秒）
-SPLIT = ("test_draw",)
+# 1 本で数分かかる大きな試験のファイルは、組（TestCase）ごとか試験（test_ の関数）ごとに分けて別の組に配る。分けないと、
+# このファイルだけで試験の段の長さが決まった（test_draw は 1 本で約 400 秒、test_layout_entrances は約 360 秒）
+SPLIT = {"test_draw": "class", "test_layout_entrances": "method"}
+# 単位（ファイル、または分けたファイルの組か試験）ごとの、Actions で -j 4 で流したときの秒。組の分け方にだけ使う。
+# 表に無い物は中くらいの重さ（表の中央値）とみなす。測り直すときは --save-seconds を付けて全部を流す
+SECONDS = ROOT / "tests" / "shard_seconds.json"
 
 
-def shard(todo: list[str], i: int, n: int) -> list[str]:
-    """試験を n 組に分けた i 組目（1 から）。大きなファイルは組ごとに分け、名前の順に順番に配る"""
-    import re
-    units = []
-    for name in todo:
-        if name in SPLIT:
-            text = (ROOT / "tests" / f"{name}.py").read_text(encoding="utf-8")
-            units += [f"{name}.{c}" for c in re.findall(r"^class (\w+)\(.*TestCase\)", text, re.M)]
-        else:
-            units.append(name)
-    return units[i - 1::n]
+def units(name: str) -> list[str]:
+    """1 つの試験のファイルを、別の処理で流す単位に分ける。SPLIT に無いファイルはファイルそのものが 1 単位"""
+    how = SPLIT.get(name)
+    if not how:
+        return [name]
+    out, cls = [], None
+    for line in (ROOT / "tests" / f"{name}.py").read_text(encoding="utf-8").splitlines():
+        m = re.match(r"class (\w+)\(", line)
+        if m:
+            cls = m.group(1)
+            continue
+        m = re.match(r"    def (test\w*)\(", line)
+        if m and cls:
+            unit = f"{name}.{cls}" if how == "class" else f"{name}.{cls}.{m.group(1)}"
+            if unit not in out:
+                out.append(unit)
+    return out
+
+
+def load_seconds() -> dict[str, float]:
+    try:
+        return {k: float(v) for k, v in json.loads(SECONDS.read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError):
+        return {}
+
+
+def shard(todo: list[str], i: int, n: int, seconds: dict[str, float] | None = None) -> list[str]:
+    """試験を n 組に分けた i 組目（1 から）。重い順に、今の秒の合計が一番少ない組へ配る。
+    どの組の処理も同じ一覧と同じ表から同じ分け方を出す。組の中は重い順に並べ、長い物から先に始める"""
+    seconds = load_seconds() if seconds is None else seconds
+    every = [u for name in todo for u in units(name)]
+    known = sorted(seconds.values())
+    middle = known[len(known) // 2] if known else 1.0
+    cost = {u: seconds.get(u, middle) for u in every}
+    groups: list[list[str]] = [[] for _ in range(n)]
+    total = [0.0] * n
+    for u in sorted(every, key=lambda u: (-cost[u], u)):
+        k = min(range(n), key=lambda k: (total[k], k))
+        groups[k].append(u)
+        total[k] += cost[u]
+    return groups[i - 1]
 
 
 def main() -> int:
@@ -101,6 +135,7 @@ def main() -> int:
     parser.add_argument("-j", "--jobs", type=int, default=1, help="並べて流す処理の数（既定 1）")
     parser.add_argument("--changed", metavar="BASE", help="BASE から変えたファイルに関係する試験だけを流す")
     parser.add_argument("--shard", metavar="I/N", help="全部の試験を N 組に分けた I 組目（1 から）だけを流す。Actions で並べて流すため")
+    parser.add_argument("--save-seconds", action="store_true", help="流した単位の秒を tests/shard_seconds.json に書き足す（組の分け方に使う）")
     args = parser.parse_args()
     if args.changed:
         names = related(changed_files(args.changed))
@@ -121,11 +156,16 @@ def main() -> int:
         t0 = time.time()
         ok, text = run(name)
         return name, ok, text, time.time() - t0
+    took = {}
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
         for name, ok, text, sec in pool.map(one, todo):
             print(f"{'OK  ' if ok else 'FAIL'} {name}（{sec:.0f} 秒）" + ("" if ok else f"\n{text}"), flush=True)
+            took[name] = round(sec)
             if not ok:
                 failed.append(name)
+    if args.save_seconds:
+        table = load_seconds() | took
+        SECONDS.write_text(json.dumps(dict(sorted(table.items())), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     ran = len(todo)
     print(f"\n{ran} ファイルを流し、{len(failed)} ファイルが落ちた（{time.time() - start:.0f} 秒）。"
           + (f"モデルの部品が無いので {len(skipped)} ファイルを飛ばした。" if skipped else ""))
