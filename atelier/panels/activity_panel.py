@@ -228,6 +228,7 @@ class ActivityPanel(QWidget):
         self.stop_tool.show()
         self.sheet = (1, 1)
         self.phase, self.phase_last, self.words_log = None, None, []
+        self.phase_pct = None
         self.detail.setToolTip("")
         self.started = time.time()
         self.text, self.mode = text, mode
@@ -294,6 +295,12 @@ class ActivityPanel(QWidget):
                 self.phase_last = (i, n)
             if step is not None and total:
                 self.steps_done, self.steps_total = step, total
+            # 同じ工程の中では、外へ出す割合を戻さない。描画の i/n のあとに文だけの知らせが届くと、工程の頭の値へ戻り、
+            # 進みのポップアップの帯と窓の題名が行ったり来たりして、戻った・止まったように見えた
+            seen = getattr(self, "phase_pct", None)
+            if seen is not None and seen[0] == (i, n):
+                pct = max(pct, seen[1])
+            self.phase_pct = ((i, n), pct)
             run = getattr(self, "phase_total", None)
             self.state.setText(f"工程 {i}/{n}　{name}" + (f"（累計 {run} 工程）" if run else "")
                                + (f"  {step}/{total}" if step is not None and total else ""))
@@ -407,7 +414,7 @@ class ActivityPanel(QWidget):
         if not self.background:
             self.tick.stop()
         self.steps_done = 0
-        self.phase, self.phase_last = None, None
+        self.phase, self.phase_last, self.phase_pct = None, None, None
         self.bar.setRange(0, 1)
         self.bar.setValue(1 if path else 0)
         self._mark(len(STAGES) if path or not record else -1)
