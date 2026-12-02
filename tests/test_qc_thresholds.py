@@ -109,12 +109,12 @@ class MissedHandOutOfFrameTest(unittest.TestCase):
     """手首と肘が枠の下の端に見え、手が枠の外にある絵（腕を下ろした上半身の絵）で、手の模型が手を見つけないのは当たり前なのに、
     枠の外の所を「手の形が読めない」崩れの手として足し、工程が描き直していた。枠の中の見逃した手は今まで通り崩れにする"""
 
-    def missed(self, kp):
+    def missed(self, kp, size=(400, 400)):
         from PIL import Image
         from atelier.qc import hand_check as handcheck
         out = {"hands": [], "bad": []}
         with mock.patch.object(handcheck, "_keypoints", return_value=kp):
-            handcheck._add_missed_hands(out, Image.new("RGB", (400, 400)))
+            handcheck._add_missed_hands(out, Image.new("RGB", size))
         return out
 
     def test_hand_beyond_the_frame_is_not_a_broken_hand(self):
@@ -124,6 +124,14 @@ class MissedHandOutOfFrameTest(unittest.TestCase):
     def test_hand_inside_the_frame_is_still_a_broken_hand(self):
         out = self.missed({"left_wrist": (60, 250), "left_elbow": (60, 170)})
         self.assertEqual(len(out["bad"]), 1)
+
+    def test_raised_hand_with_the_wrist_well_inside_is_still_a_broken_hand(self):
+        # 上げた手で、前腕の延長の見当は枠の上の外でも、手首は枠の上の端から 60 画素中に入っている。手首を曲げた手（手を振る手）は
+        # 枠の中に描かれるので、手の模型が見つけなければ読めない手として崩れにする
+        out = self.missed({"right_wrist": (420, 60), "right_elbow": (400, 330)}, size=(832, 1216))
+        self.assertEqual(len(out["bad"]), 1, out)
+        x0, y0, x1, y1 = out["hands"][0]["box"]
+        self.assertTrue(x0 <= 420 <= x1 and y0 <= 60 <= y1, out["hands"][0]["box"])
 
 
 class WaistUpCropTest(unittest.TestCase):

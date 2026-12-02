@@ -436,6 +436,9 @@ def _drop_face_hands(out: dict, im=None, kp=None) -> dict:
     return out
 
 
+WRIST_AT_EDGE = 0.15   # 手首から枠の端までがこの前腕の割合以内なら、手首は枠の端にあるとみる（私の推測）。手の幅の半分ほどで、これより端に寄った手首では、端に沿わせて曲げた手も半分が枠の外に切れる
+
+
 def _add_missed_hands(out: dict, im) -> None:
     """体の点で手首と肘が見えているのに、手の模型が手を見つけなかった所を、崩れた手として足す。
     指がくっついた手、透けてぼやけた手は手の模型に見つからず、検品にも直しにも回らないまま通っていた（Windows の描画で 2 枚）"""
@@ -452,8 +455,12 @@ def _add_missed_hands(out: dict, im) -> None:
         fore = max(((wx - ex) ** 2 + (wy - ey) ** 2) ** 0.5, min(w, h) * 0.04)
         # 手は手首から前腕の向きに、前腕の半分ほど先にある
         cx, cy = wx + (wx - ex) / fore * fore * 0.4, wy + (wy - ey) / fore * fore * 0.4
-        if not (0 <= cx < w and 0 <= cy < h):
-            continue   # 手は枠の外（腕を下ろした上半身の絵）。描かれていない手を、崩れた手として描き直させない
+        # 手首が枠の端にあり、手の見当が枠の外なら、手は枠の外（腕を下ろした上半身の絵）。描かれていない手を、崩れた手として描き直させない。
+        # 見当が枠の外でも、手首が端から離れていれば飛ばさない。手首を曲げた手（手を振る手、顔の横に寄せた手）は枠の中に描かれ、
+        # 見当だけで決めると、前腕の 0.4 倍の帯にある手首の手を、読めない手のまま検品から外した
+        beyond = [d for d, out_of in ((wx, cx < 0), (w - wx, cx >= w), (wy, cy < 0), (h - wy, cy >= h)) if out_of]
+        if beyond and min(beyond) <= fore * WRIST_AT_EDGE:
+            continue
         if any(x0 - fore * 0.3 <= cx <= x1 + fore * 0.3 and y0 - fore * 0.3 <= cy <= y1 + fore * 0.3
                for x0, y0, x1, y1 in (hd["box"] for hd in out["hands"])):
             continue
