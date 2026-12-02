@@ -3179,7 +3179,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 next_hand(i, item, s, how, k, pure=True)
                     else:
                         k = int(s.get("k", 0))
-                        seed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
+                        # 直しの種は別の名前に置く。draw の引数 seed に代入すると、あとの描き直し（redraw_from_thumbs の
+                        # 初めの種 + BASE_RESEED × n）がこの直しの種から数えてしまい、同じ頼みと種で同じ絵に戻らなかった
+                        mseed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
                         full = False
                         attempted = False
                         if i == 2 and item in COMPOSITION_ITEMS and can_refine:
@@ -3196,7 +3198,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             tell(words)
                             s0 = steps(stage_steps(i))
                             try:
-                                raw = painter.refine(words, seed, cur, strength=strength, on_step=on_step)
+                                raw = painter.refine(words, mseed, cur, strength=strength, on_step=on_step)
                             finally:
                                 unsteps(s0)
                             # 下描きの描き重ねと同じ守りを掛ける。守りが無いと、直しのたびに霞んで色が薄くなり、
@@ -3271,7 +3273,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
                                 s0 = steps(stage_steps(i))
                                 try:
-                                    raw = painter.redraw(sent, seed, cur, m, strength=strength, clean=clean, on_step=on_step,
+                                    raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step,
                                                          max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
                                 finally:
                                     unsteps(s0)

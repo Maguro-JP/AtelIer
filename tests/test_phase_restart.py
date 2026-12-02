@@ -1,6 +1,7 @@
 """Pro モード（atelier/ai/phases.py の draw）の、描き直しと直しの並びの不具合を偽の描き手と偽の検品で止める試験。
 
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
+- アタリからサムネイルへ戻る描き直しの種は、初めの種から決まる（途中の直しの種で初めの種を上書きしない）
 """
 import os
 import sys
@@ -34,6 +35,20 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
         late = [r for r in got["plan"] if r["phase"] == 4 and r["kind"] == "check" and r.get("status") != "dropped"]
         self.assertTrue(late)
         self.assertFalse({r["item"] for r in late} & {"色の差", "色のにじみ", "斑点", "塗り残し", "色の薄さ"}, late)
+
+
+
+class RedrawSeedTest(unittest.TestCase):
+    def test_redraw_seed_comes_from_first_seed(self):
+        """アタリの直し（模型の描き直し）のあとでサムネイルから描き直しても、n 回目の種は 初めの種 + BASE_RESEED × n。
+        前は直しの種を draw の引数 seed に代入していて、描き直しの種が直しの回数で変わっていた（同じ頼みと種で同じ絵に戻らない）"""
+        from tests.test_atari_first import UniquePainter, atari_only_missing, run
+        painter = UniquePainter()
+        C, _seen = atari_only_missing(painter, 10 ** 6)
+        got, _said, _kept = run(painter, C)
+        redo = [r for r in got["redo"] if r["at"] == "アタリ"]
+        self.assertTrue(redo)
+        self.assertEqual([r["seed"] for r in redo], [5 + phases.BASE_RESEED * r["times"] for r in redo])
 
 
 
