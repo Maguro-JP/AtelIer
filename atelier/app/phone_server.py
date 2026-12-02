@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
+from urllib.parse import quote
 from urllib.parse import urlparse
 import hmac
 import json
@@ -19,9 +20,19 @@ import threading
 
 from atelier.app.phone_page import PAGE
 
+ICON_DIR = Path(__file__).resolve().parents[1] / "assets" / "phone"
+ICONS = {"/icon-180.png", "/icon-192.png", "/icon-512.png"}   # ホーム画面のアイコン。合言葉が無くても渡す（iPhone はアイコンを合言葉なしで取りに来る）
+
 DEFAULT_PORT = 8771   # Company は 8765、拡張の窓口は 8766・8768・8770 を使うので、重ならない番号にする
 MAX_ASK_BYTES = 4000   # 頼みの言葉は短い。大きな本文で糸を塞がれないように切る
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+
+def manifest(k: str) -> dict:
+    return {"name": "AtelIer に頼む", "short_name": "AtelIer", "lang": "ja", "start_url": f"/?k={k}", "scope": "/",
+            "display": "standalone", "background_color": "#17181b", "theme_color": "#17181b",
+            "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                      {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
 
 
 def new_token() -> str:
@@ -125,11 +136,18 @@ class PhoneServer:
                 self.wfile.write(body)
 
             def do_GET(self):
+                path = urlparse(self.path).path
+                if path in ICONS:
+                    self._send(200, "image/png", (ICON_DIR / path[1:]).read_bytes())
+                    return
                 if not self._allowed():
                     return
-                path = urlparse(self.path).path
+                k = quote(server.token)
                 if path == "/":
-                    self._send(200, "text/html; charset=utf-8", PAGE.encode())
+                    self._send(200, "text/html; charset=utf-8", PAGE.replace("{{K}}", k).encode())
+                elif path == "/manifest.webmanifest":
+                    # 始めの URL に合言葉を入れ、ホーム画面から開いたときも合言葉付きで開く
+                    self._send(200, "application/manifest+json; charset=utf-8", json.dumps(manifest(k), ensure_ascii=False).encode())
                 elif path == "/status":
                     self._send(200, "application/json; charset=utf-8", json.dumps(server._snapshot(), ensure_ascii=False).encode())
                 elif path.startswith("/image/") and path[7:].isdigit():
