@@ -135,6 +135,25 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertTrue(any("土台を描き直しています（2 枚目、理由: 腕の長さが左右で違う" in s for s in said), said)
         self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
 
+    def test_unasked_thing_is_avoided_on_the_next_base_and_restored(self):
+        """頼んでいない物で落ちた土台のあと、次の土台ではその物を描かない物として渡し、描き終えたら元に戻す。
+        頼みの言葉には足さない（利用者の頼みは変えない）"""
+        painter = SeedPainter()
+        painter.avoid = "text"
+        C = checks_with(painter, set())
+        seen = {}
+
+        def request(image, prompt):
+            seen.setdefault(painter.base_seed, painter.avoid)   # 土台を選ぶときの 1 回目の読み
+            wrong = painter.base_seed == SEED
+            return {"readable": True, "missing": [], "extra": ["bag"] if wrong else [], "people": [], "body": []}
+        C.request = staticmethod(request)
+        got, said = self.draw(painter, C)
+        self.assertEqual(seen[SEED], "text")
+        self.assertEqual(seen[SEED + phases.BASE_RESEED], "text, bag")
+        self.assertEqual(painter.avoid, "text")   # 描き終えたら元の禁止ワードに戻す
+        self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉は変えない
+
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
         bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}
