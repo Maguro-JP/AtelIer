@@ -571,6 +571,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_dirt as pd
     from atelier.ai import draw_tools as dt
     from atelier.ai import phase_items as items
+    from atelier.ai import atari_guides as ag
     from atelier.ai.phase_plan import Plan, step
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
@@ -1009,6 +1010,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも途中の絵を出さない（NO_PREVIEW）
             finally:
                 unsteps(s0)
+        # アタリのガイドは、土台の絵（完成形）そのものから起こす。土台と別の絵を描くと最初から
+        # 構図がずれ、候補を何枚選んでも共通のずれは直せない（利用者の指摘）。部位ごとに色分けした
+        # ガイドをアタリのレイヤーとして残し、工程の絵では下描きの下に敷いて見せ、候補選びでは
+        # 土台との構図の一致を物差しにする。ガイドの色を下描きの絵そのものに混ぜない: 混ぜると
+        # 色の画素が線画の線・ゴミの出どころ・離れた物の数えに伝わり、絵を壊す（線のレイヤーと
+        # 表示用の合成を分ける、この工程の既存の分離と同じ）
+        guides, ginfo = None, None
+        base_img = (st.get("base") or {}).get("image")
+        if base_img is not None:
+            try:
+                guides, ginfo = ag.derived_atari(base_img)
+            except Exception:   # noqa: BLE001  ガイドが作れなくても、アタリの工程は土台とラフで続ける
+                guides, ginfo = None, None
+        if guides is not None and ginfo is not None:
+            if guides.size != img.size:
+                guides = guides.resize(img.size)
+            st["layers"]["アタリ"] = guides
+            names_ = [ag.ELEMENTS_JA.get(n, n) for n in ginfo["elements"]]
+            say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}）")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = False
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
@@ -1031,7 +1051,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rough = st["layers"].get("ラフ")
         if rough is not None and rough.size == img.size:
             display = pt.underlay(img, rough)
-        return {"image": img, "display": display, "words": words, "numbers": {"brush": rough_brush}}
+        elif guides is not None and guides.size == img.size:
+            display = pt.underlay(img, guides)   # 色分けしたガイドを下に敷いて見せる（アタリはガイドの上に描く物）
+        numbers = {"brush": rough_brush}
+        if ginfo is not None:
+            numbers["atari"] = {"source": ginfo["source"], "elements": sorted(ginfo["elements"])}
+        return {"image": img, "display": display, "words": words, "numbers": numbers}
 
     def d_draft(v):
         img, words, note = st["image"], [], ""
@@ -1052,7 +1077,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # で足り、採った 1 枚は直後の工程の確かめ（m_atari）が一式で測る
                 first = measure_base(img, full=False)
                 if first is not None:
-                    best, best_sev, drawn = img, first["severity"], 1
+                    # 崩れの重さが同じなら、土台（完成形）と構図が合っている方を採る。重さだけでは
+                    # 全候補に共通する構図のずれを見分けられない（アタリは土台から起こすのが決まり）
+                    base_img = (st.get("base") or {}).get("image")
+
+                    def align(cand):
+                        if base_img is None or cand is None:
+                            return 0.0
+                        try:
+                            return ag.mask_overlap(cand, base_img)
+                        except Exception:   # noqa: BLE001  形が読めなければ、重さだけで選ぶ
+                            return 0.0
+
+                    best, best_sev, best_al, drawn = img, first["severity"], align(img), 1
                     for extra in (500, 501, 502):   # 合わせて最大 4 枚。崩れの無い物が描けたら、そこで止める
                         if best_sev <= 0:
                             break
@@ -1061,8 +1098,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if alt is None or alt.size != img.size:
                             continue
                         got = measure_base(alt, full=False)
-                        if got is not None and got["severity"] < best_sev:
-                            best, best_sev = alt, got["severity"]
+                        if got is not None and (got["severity"] < best_sev
+                                                or (got["severity"] == best_sev and align(alt) > best_al)):
+                            best, best_sev, best_al = alt, got["severity"], align(alt)
                     if drawn > 1:
                         say(f"アタリを {drawn} 枚描いて、一番崩れの少ない物を選びました（崩れの重さ {best_sev}）")
                         img = best

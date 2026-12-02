@@ -76,6 +76,7 @@ class OmakaseUsesOriginalQcTest(unittest.TestCase):
              mock.patch("atelier.qc.hand_check.bad_regions", lambda res: []), \
              mock.patch("atelier.qc.hand_check.detail_regions", lambda res: []), \
              mock.patch("atelier.qc.request_check.check", lambda im, p: {"readable": True, "missing": [], "people": []}), \
+             mock.patch("atelier.qc.sanity.check", lambda im, p, tags=None: {"readable": True, "bad": []}), \
              mock.patch.object(origqc, "check", lambda im, p: own):
             res = omakase._default_check(Image.new("RGB", (8, 8)), "1girl")
         self.assertEqual(len(res["bad"]), 2)

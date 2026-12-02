@@ -272,5 +272,30 @@ class ReselectTest(unittest.TestCase):
             w.close()
             a.processEvents()
 
+class DefaultCheckSanityTest(unittest.TestCase):
+    """おまかせの検品（_default_check）も、共有の体の検品（sanity: 余分な腕・顔の外の目）を通す。
+    手・頼んだ物・数字だけ見ていたので、余分な腕のある絵がおまかせでは通っていた"""
+
+    def _run(self, odd):
+        from atelier.qc import hand_check, original_qc, request_check, sanity
+        im = Image.new("RGB", (64, 64), "white")
+        with mock.patch.object(hand_check, "check", return_value={"readable": True, "bad": []}), \
+                mock.patch.object(hand_check, "bad_regions", return_value=[]), \
+                mock.patch.object(hand_check, "detail_regions", return_value=[]), \
+                mock.patch.object(request_check, "check", return_value={"readable": True, "missing": [], "people": []}), \
+                mock.patch.object(original_qc, "check", return_value={"readable": True, "measured": True, "bad": [], "regions": [], "notes": []}), \
+                mock.patch.object(sanity, "check", return_value=odd):
+            return omakase._default_check(im, "1girl")
+
+    def test_sanity_flaw_is_included(self):
+        res = self._run({"readable": True, "bad": ["腕が多い（extra arms 0.60）"], "avoid": ["extra arms"]})
+        self.assertIn("腕が多い（extra arms 0.60）", res["bad"])
+        self.assertTrue(res["readable"])
+
+    def test_sanity_unreadable_is_not_pass(self):
+        res = self._run({"readable": False, "bad": [], "reason": "タグ: 模型がありません"})
+        self.assertFalse(res["readable"])
+
+
 if __name__ == "__main__":
     unittest.main()

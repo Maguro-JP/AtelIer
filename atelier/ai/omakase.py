@@ -195,19 +195,25 @@ def _mask(size, boxes):
 
 
 def _default_check(image, prompt):
-    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
+    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
     from atelier.qc import hand_check as handcheck
     from atelier.qc import original_qc as origqc
     from atelier.qc import request_check as requestcheck
+    from atelier.qc import sanity
     res = handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
     bad += [f"人数が違う: {x}" for x in asked.get("people", [])]
+    # 共有の体の検品（余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色）。ほかの描く流れ（engine.draw、
+    # two_stage.finish）は全部通しているのに、おまかせだけ抜けていて、余分な腕のある絵が通っていた
+    odd = sanity.check(image, prompt, tags=asked.get("read") if asked.get("readable") else None)
+    bad += list(odd.get("bad", []))
     # AtelIer 独自の作画監督（tools/gen/measure.py の数字と、利用者の判定から学んだ基準）。顔の外れは顔の囲みを直す所にする
     own = origqc.check(image, prompt)
     bad += own["bad"]
     regions = handcheck.bad_regions(res) + [r for r in own["regions"] if r not in handcheck.bad_regions(res)]
-    return {"readable": bool(res.get("readable", False)) and bool(asked.get("readable")) and bool(own.get("readable")) and own.get("measured") is True, "bad": bad,
+    return {"readable": bool(res.get("readable", False)) and bool(asked.get("readable")) and bool(odd.get("readable"))
+            and bool(own.get("readable")) and own.get("measured") is True, "bad": bad,
             "regions": regions, "detail": handcheck.detail_regions(res), "notes": own.get("notes", [])}
 
 

@@ -62,7 +62,9 @@ def negative(prompt: str = "") -> str:
 def asked_people(prompt: str) -> int:
     """頼んだ人数。2girls や multiple なら多い数、決まりが無ければ 1"""
     low = prompt.lower()
-    nums = [int(n) for n in re.findall(r"\b(\d)(?:girls|boys|others)\b", low)]
+    # 単数のタグ（1girl・1boy・1other）も数える。前は複数形だけだったので「1girl, 1boy」の頼みを 1 人と読み、
+    # 2 人描いた絵を「体が多い」にしたり、逆に人数の門がずれた
+    nums = [int(n) for n in re.findall(r"\b(\d)(?:girls?|boys?|others?)\b", low)]
     if nums:
         return sum(nums)
     if any(w in low for w in ("multiple girls", "multiple boys", "group", "couple", "crowd", "twins", "multiple views")):
@@ -284,22 +286,33 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
         __import__('importlib').import_module("edit")   # 部位分けの置き場（HF_HOME）を、transformers を読む前に決める
     except Exception:
         pass
+    tg, got = None, tags
     try:
-        import tagger as tg
-        if not (tg.DIR / "model.onnx").exists():
+        import tagger as _tg
+        if not (_tg.DIR / "model.onnx").exists():
             from atelier.qc.request_check import _tagger
-            tg = _tagger(False)
-        got = tags if tags is not None else tg.read(src)
+            _tg = _tagger(False)
+        tg = _tg
+    except Exception as e:   # noqa: BLE001  タグの模型が無い。タグが手元にあるときは、タグで読める検品まで止めない
+        if got is None:
+            res["why"].append(f"タグ: {type(e).__name__}: {e}")
+    if got is None and tg is not None:
+        try:
+            got = tg.read(src)
+        except Exception as e:   # noqa: BLE001
+            res["why"].append(f"タグ: {type(e).__name__}: {e}")
+    if got is not None:
         res["bad"] += from_tags(got, prompt)
-        # 鏡・水面の映り込みと元の物の食い違い（同じタグを使い回す。映り込みのタグが無い絵では何もしない）
+        # 鏡・水面の映り込みと元の物の食い違い（同じタグを使い回す。映り込みのタグが無い絵では何もしない）。
+        # 見つけた矛盾は崩れ（bad）に入れる。前は mirror の欄に置くだけで、手で呼ぶ検品しか拾わず、
+        # 描く流れ（AI モードも Pro モードも、この bad を見る）では捨てられていた
         try:
             from atelier.qc import mirror_check as mirrorcheck
             res["mirror"] = mirrorcheck.check(im, got)
+            for f in res["mirror"].get("flaws", []):
+                res["bad"] += [b for b in f.get("bad", []) if b not in res["bad"]]
         except Exception as e:   # noqa: BLE001
             res["mirror"] = {"flaws": [], "reason": f"映り込みを比べられませんでした（{type(e).__name__}: {e}）"}
-    except Exception as e:
-        tg, got = None, {}
-        res["why"].append(f"タグ: {type(e).__name__}: {e}")
     people = asked_people(prompt)
     seg = None
     try:
@@ -310,16 +323,17 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
         res["counts"] = parts["counts"]
         # 塊の数も記録だけにする。膝に置いた手で腕が 2 つに切れ、外れ 1・当たり 0 だった（library の 44 枚）
         res["info"] = list(parts["extra"])
-        if tg is not None:
-            hidden, faces = face_hidden(im, seg)
-            if faces:
-                p = tmp / "hidden.png"
-                hidden.save(p)
-                outside = eyes_outside(tg.read(str(p)), prompt)
-                if outside:
-                    res["bad"].append("顔の外に目（" + "、".join(outside) + "）")
-            else:
-                res["why"].append("顔が見つからず、顔の外の目を見ていない")
+        hidden, faces = face_hidden(im, seg)
+        if not faces:
+            res["why"].append("顔が見つからず、顔の外の目を見ていない")
+        elif tg is None:
+            res["why"].append("顔の外の目: タグの模型が無く、顔を隠した絵を読み直せません")
+        else:
+            p = tmp / "hidden.png"
+            hidden.save(p)
+            outside = eyes_outside(tg.read(str(p)), prompt)
+            if outside:
+                res["bad"].append("顔の外に目（" + "、".join(outside) + "）")
     except Exception as e:
         res["why"].append(f"部位分け: {type(e).__name__}: {e}")
     try:

@@ -315,9 +315,11 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
     """仕上げた絵の手を検品し、崩れた手の所だけを直して、もう一度検品する。崩れが消えるか、崩れが減らない直しが STALL 回続いたら止める。
     直すのは手の枠の中だけで、枠の外は 1 画素も変えない（直した絵の枠の外を、元の絵の画素に戻す）。どの回も残す"""
     import torch
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter
+    from PIL import Image, ImageChops, ImageFilter
     from diffusers import StableDiffusionXLInpaintPipeline
     from atelier.qc import hand_check as handcheck
+    from atelier.ai.engine import FIX_STRENGTHS, flaws as mend_flaws, region_mask
+    from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（AI モード本体と同じ決まり）
     inpaint = None
     rounds = []
     best = None   # (崩れの数, 絵, 検品の結果)。直しで崩れが増えた絵は使わず、崩れの一番少ない絵から直し直す
@@ -341,22 +343,27 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
             parts = {k: v for k, v in pipe.components.items() if k in ("vae", "text_encoder", "text_encoder_2", "tokenizer", "tokenizer_2",
                                                                          "unet", "scheduler")}
             inpaint = StableDiffusionXLInpaintPipeline(**parts)   # 読んだ模型の部品をそのまま使う（模型を 2 度読まない）
-        mask = Image.new("L", image.size, 0)
-        d = ImageDraw.Draw(mask)
-        for (x0, y0, x1, y1), _kind in regions:
-            cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
-            d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
+        mask = region_mask(image.size, regions)   # 枠に沿った楕円。枠の外を大きく塗り直さない（engine.region_mask）
         # なじませるのは囲みの内側だけ。囲みをぼかして外へ広げると、囲みの外の画素まで変わった
         soft = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)), mask)
-        # 直しの言葉は頼みの訳だけ（five fingers などの頼んでいない言葉を足さない）
+        # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）をそのまま渡すと、
+        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。AI モード本体の _fix_hands と同じ決まり）
+        words = fix_words(regions) or prompt
         from atelier.files import sent
-        sent.record("手の直し", prompt, negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes")
-        out = inpaint(prompt=prompt,
+        sent.record("手の直し", words, negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes")
+        out = inpaint(prompt=words,
                       negative_prompt=negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes",
-                      image=image, mask_image=soft, width=image.width, height=image.height, strength=(0.55, 0.65, 0.75, 0.85, 0.9, 0.95)[min(r, 5)],
+                      image=image, mask_image=soft, width=image.width, height=image.height,
+                      strength=FIX_STRENGTHS[min(r, len(FIX_STRENGTHS) - 1)],   # 上限 0.7。それ以上は囲みの中が作り直しになる
                       num_inference_steps=steps, guidance_scale=guidance,
                       generator=torch.Generator("cpu").manual_seed(seed + 77 * (r + 1))).images[0].resize(image.size)
-        image = Image.composite(out, image, soft)   # 枠の外は元の絵のまま
+        tried = Image.composite(out, image, soft)   # 枠の外は元の絵のまま
+        # 採用の門: 検品の数が減っても、囲みの中を塗りつぶす・線を切る・元の形を薄く残す直しは採らない（engine.flaws）
+        made = mend_flaws(image, tried, mask)
+        if made:
+            print(f"手の直し {r + 1} 回目: 直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]), flush=True)
+        else:
+            image = tried
         image.save(keep / f"3-{name}-s{seed}-fix{r + 1}.png")
     if best is not None and best[1] is not image:
         image = best[1]   # 最後に見た絵より崩れの少ない絵があれば、そちらを使う
@@ -406,9 +413,11 @@ def finish(tags: str, seed: int, render_model: str, size, composition_path, keep
         asked = requestcheck.check(out, tags, fetch=True)
         odd = sanity.check(out, tags, tags=asked.get("read"))   # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色
         res["bad"] = res["bad"] + odd["bad"]
-        passed = res["readable"] and odd["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra")
         # checked: 検品の部品がそろって読めたか。そろっていなければ、描き直しても検品を通らないので描き直さない
         checked = not res.get("reason") and asked.get("readable", False) and odd["readable"]
+        # 読めなかった検品がある絵は、崩れが無く見えても通ったことにしない（engine.draw の passed と同じ決まり。
+        # 前は頼んだ物の検品が読めていない回でも passed が立ち、検品していない絵が通った絵として残った）
+        passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra")
         (keep / f"result-{v['name']}.json").write_text(json.dumps({"passed": passed, "seed": seed, "bad": res["bad"],
                                                                    "missing": asked["missing"], "readable": res["readable"],
                                                                    "checked": checked},

@@ -22,8 +22,11 @@ def inspect(image, asked: str = "") -> dict:
         odd = sanity.check(image, asked, tags=tags)
     except Exception as e:   # noqa: BLE001  体の検品が落ちても、手・足・顔の結果は返す
         odd = {"readable": False, "bad": [], "reason": f"体の検品で止まりました（{e}）"}
-    res["body_bad"] = list(odd.get("bad", [])) + (sanity.legs_cut(tags, asked) if tags else [])
     res["mirror"] = odd.get("mirror") or {}
+    # 映り込みの矛盾は sanity の bad にも入る（描く流れのため）。ここでは枠つきで印にするので、
+    # 場所の分からない崩れ（body_bad）からは外して二重に数えない
+    mirror_bad = [b for f in res["mirror"].get("flaws") or [] for b in f.get("bad", [])]
+    res["body_bad"] = [b for b in odd.get("bad", []) if b not in mirror_bad] + (sanity.legs_cut(tags, asked) if tags else [])
     if not odd.get("readable", True) and odd.get("reason"):
         res["body_reason"] = odd["reason"]
     return res

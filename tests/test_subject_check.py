@@ -330,6 +330,23 @@ class WheelTest(unittest.TestCase):
         ImageDraw.Draw(one).ellipse([20, 90, 100, 170], outline=(20, 20, 20), width=4)
         self.assertTrue(any("車輪の数" in f for f in sc.check(one, "a red bicycle, side view")["flaws"]))
 
+    def test_wheels_with_frame(self):
+        """フレームのある自転車。フレームの角に立つ円の幽霊（投票の割合 0.5 以下）が数を膨らませ、
+        車輪の欠けた絵を「車輪の数が違う」と言えずに通していた。本物の車輪は割合 1.8 以上だった"""
+        def bike(wheels):
+            im = Image.new("RGB", (300, 200), "white")
+            d = ImageDraw.Draw(im)
+            for x in (40, 190)[:wheels]:
+                d.ellipse([x, 110, x + 70, 180], outline=(20, 20, 20), width=5)
+            d.line([75, 145, 150, 80], fill=(20, 20, 20), width=4)
+            d.line([150, 80, 225, 145], fill=(20, 20, 20), width=4)
+            d.line([75, 145, 225, 145], fill=(20, 20, 20), width=4)
+            return im
+        self.assertEqual(sc.wheel_circles(bike(2))["count"], 2)
+        self.assertEqual(sc.wheel_circles(bike(1))["count"], 1)
+        self.assertFalse(any("車輪の数" in f for f in sc.check(bike(2), "a red bicycle, side view")["flaws"]))
+        self.assertTrue(any("車輪の数" in f for f in sc.check(bike(1), "a red bicycle, side view")["flaws"]))
+
 
 class OcrPartTest(unittest.TestCase):
     """文字の読みの部品は、検品の部品の目録にあり、無ければ起動で入れ直す（前に描く部品を入れた人も使えるように）"""

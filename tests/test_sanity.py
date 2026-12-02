@@ -156,5 +156,34 @@ class RedrawTest(unittest.TestCase):
         self.assertFalse(r["readable"])
 
 
+class AskedPeopleMixedTest(unittest.TestCase):
+    """単数と複数のタグの混ざった頼み（1girl, 1boy は Danbooru の普通の書き方）でも人数を数える"""
+
+    def test_mixed_singular_tags(self):
+        self.assertEqual(sanity.asked_people("1girl, 1boy"), 2)
+        self.assertEqual(sanity.asked_people("2girls, 1boy"), 3)
+        self.assertEqual(sanity.asked_people("1girl, 1boy, 1other"), 3)
+        self.assertEqual(sanity.asked_people("1girl, solo"), 1)
+
+
+class MirrorInBodyTest(unittest.TestCase):
+    """タグが手元にあるときは、タグの模型が読めなくても、タグで読める検品（余分な部位・映り込み）を止めない。
+    映り込みの矛盾は描く流れの崩れ（bad）に入る（手で呼ぶ検品だけが拾い、描く流れでは捨てられていた）"""
+
+    def test_mirror_flaw_reaches_bad_without_tagger(self):
+        import sys
+        from tests.test_mirrorcheck import scene
+        im = scene("color")
+        tags = {"mirror": 0.8, "extra arms": 0.6}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                mock.patch.dict(sys.modules, {"tagger": None}), \
+                mock.patch.object(sanity, "count_people", side_effect=RuntimeError("模型なし")), \
+                mock.patch.object(sanity, "stray_hands", side_effect=RuntimeError("模型なし")):
+            res = sanity.check(im, "1girl, mirror", tags=tags)
+        self.assertTrue(any("腕が多い" in b for b in res["bad"]), res["bad"])
+        self.assertTrue(any("矛盾: 鏡の中の色が違う" in b for b in res["bad"]), res["bad"])
+        self.assertTrue(any("矛盾" in b for b in (res.get("mirror") or {}).get("flaws", [])[0]["bad"]), res.get("mirror"))
+
+
 if __name__ == "__main__":
     unittest.main()

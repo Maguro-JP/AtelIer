@@ -17,7 +17,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from atelier.qc import manual_check as qcmanual  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
-from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
+from tests.test_draw import FakePainter, FakeWords, needs_models, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
 
 
@@ -143,7 +143,10 @@ class QcManualTest(unittest.TestCase):
         QTest.mouseRelease(vp, Qt.LeftButton, Qt.NoModifier, start + QPoint(60, 60))
         QTest.qWait(20)
 
+    @needs_models
     def test_empty_note_inspects_inside_and_fixes_once(self):
+        # 直しまで通すので、描く部品（diffusers）の有無を入口で見る check_ai を通る。部品の無い環境では飛ばす
+        # （tests/test_draw.py の needs_models と同じ扱い。部品を置いた環境では通ることを別に確かめた）
         self.fake(hand_flaw((2, 2, 20, 20)))
         self.mark()
         n = len(self.w.canvas.layers)

@@ -593,9 +593,13 @@ def extra_checks(image, prompt: str, k: str) -> tuple[list, dict, list]:
     return flaws, numbers, unreadable
 
 
+WHEEL_SHARE_MIN = 1.0   # 車輪と数える円の、投票の割合の下限（フレームの角の幽霊は 0.5 以下、本物の車輪は 1.8 以上）
+
+
 def wheel_circles(image, side: int = 192) -> dict:
     """車輪の数。縁の画素から、勾配の向きに沿って円の中心に投票する（円のハフ変換）。半径は絵の短い辺の 8〜30%。
-    円周の 35% 以上に縁が乗る円を、重ならないように強い順に数える。phase_tools のタイヤの塊は暗い小さな塊も数え、
+    円周の 35% 以上に縁が乗る円を候補にし、重ならないように強い順に残したあと、投票の割合が
+    WHEEL_SHARE_MIN 以上の物だけを車輪と数える（フレームの角の幽霊を除く）。phase_tools のタイヤの塊は暗い小さな塊も数え、
     細い輪の自転車の車輪を数えられなかった（Actions の自転車の絵で 8 個）"""
     import numpy as np
     from scipy import ndimage
@@ -631,5 +635,9 @@ def wheel_circles(image, side: int = 192) -> dict:
     for s_, x, y, r in found:
         if all(np.hypot(x - kx, y - ky) > 0.9 * (r + kr) for _s, kx, ky, kr in keep):   # 車輪どうしは重ならない
             keep.append((s_, x, y, r))
+    # フレームの角や模様の曲がりに立つ円の幽霊（投票の割合 0.5 以下）を数えない。本物の車輪は、
+    # 輪の内と外の 2 本の縁が同じ中心に投票するので割合が 1.8 以上だった（試験の自転車で測った）。
+    # 幽霊を数えると車輪の数が膨らみ、車輪の欠けた絵を「数が違う」と言えずに通していた
+    keep = [c for c in keep if c[0] >= WHEEL_SHARE_MIN]
     boxes = [[int((x - r) / k), int((y - r) / k), int((x + r) / k), int((y + r) / k)] for _s, x, y, r in keep]
     return {"readable": True, "count": len(keep), "boxes": boxes, "shares": [round(s_, 3) for s_, _x, _y, _r in keep]}

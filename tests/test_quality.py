@@ -121,6 +121,23 @@ class FixKeepsBest(unittest.TestCase):
         self.assertEqual(studio.hand_rounds[-1]["bad"], [])
 
 
+class FixUnreadableCheck(unittest.TestCase):
+    """手の検品が読めない（部品が無い）とき、_fix_hands は「崩れ 0 件の回」を記録せず、絵をそのまま返す。
+    読めなかった回が hand_rounds に残ると、draw が直った物として検品し直し、最初に見つけた崩れが消えて通ったことになっていた"""
+
+    def test_unreadable_hand_check_records_no_round(self):
+        painter = FakePainter()
+        studio = engine.Studio(painter=painter, out=Path("."))
+        first = Image.new("RGB", (64, 64), (9, 9, 9))
+        unreadable = {"readable": False, "bad": [], "hands": [], "feet": [], "faces": [],
+                      "reason": "検品の部品がありません"}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                mock.patch.object(handcheck, "check", return_value=unreadable):
+            out = studio._fix_hands(first, "1girl", 1, lambda m: None)
+        self.assertIs(out, first)
+        self.assertEqual(studio.hand_rounds, [])
+
+
 class AskedComesFirst(unittest.TestCase):
     def test_draws_once_with_request_as_is(self):
         painter = FakePainter()
@@ -196,7 +213,10 @@ class TwoStageFixOutside(unittest.TestCase):
                 pass
 
             def __call__(self, image, mask_image, width, height, **kw):
-                return types.SimpleNamespace(images=[Image.new("RGB", image.size, (255, 255, 255))])
+                # 形（きめ）を残したまま少しだけ明るくする描き直し。真っ白な塗りつぶしは、
+                # 直しの採用の門（engine.flaws）が形を壊す直しとして弾くようになったので使わない
+                brighter = Image.fromarray(np.clip(np.asarray(image).astype(int) + 3, 0, 255).astype(np.uint8))
+                return types.SimpleNamespace(images=[brighter])
         diffusers = types.ModuleType("diffusers")
         diffusers.StableDiffusionXLInpaintPipeline = FakeInpaint
         pipe = types.SimpleNamespace(components={})
@@ -212,10 +232,9 @@ class TwoStageFixOutside(unittest.TestCase):
             fixed = seen[1]
         self.assertIs(out, src)   # 崩れが減らなかったので元の絵
         a, b = np.asarray(src), np.asarray(fixed)
-        # 囲み（枠の中心から枠の長い辺の 0.6 倍の円）の外は、元の絵とバイト単位で同じ
-        cx, cy, rr = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2, max(box[2] - box[0], box[3] - box[1]) * 0.6
-        yy, xx = np.mgrid[0:a.shape[0], 0:a.shape[1]]
-        outside = (xx - cx) ** 2 + (yy - cy) ** 2 > (rr + 1) ** 2
+        # 囲み（枠に沿った楕円。engine.region_mask）の外は、元の絵とバイト単位で同じ
+        from atelier.ai.engine import region_mask
+        outside = np.asarray(region_mask(src.size, [(box, "hand")])) == 0
         self.assertTrue((a[outside] == b[outside]).all(), int((a[outside] != b[outside]).any(axis=1).sum()))
         self.assertFalse((a == b).all())   # 囲みの中は直した
 

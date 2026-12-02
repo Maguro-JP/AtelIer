@@ -1016,6 +1016,28 @@ def flaws(before, after, mask) -> list[str]:
     return found
 
 
+# 直しの強さの梯子。Pro モードの囲みの直し（phases.MEND）とそろえる。
+# 前は AI モードだけ 0.55 から 0.95 まで上げていて、0.85 以上では囲みの中がほぼ作り直しになり、
+# 検品の数が減っても形は壊れた絵が採られていた（指が消えた手を「直った」ことにした）
+FIX_STRENGTHS = (0.45, 0.5, 0.55, 0.6, 0.65, 0.7)
+
+
+def region_mask(size, regions):
+    """検品の枠（(x0, y0, x1, y1), 種類）から、直しの囲み（L のマスク）を作る。
+
+    枠に沿った楕円にする（半軸は枠の幅・高さの 0.55 倍ずつ）。前は中心から長い辺の 0.6 倍の円で、
+    縦長の枠（足 60x140）では枠の 2.6 倍の面積になり、枠の外の服や背景まで描き直していた。
+    楕円なら面積は枠の 0.95 倍ほどで、はみ出しは枠の 1 割に収まる"""
+    from PIL import Image, ImageDraw
+    mask = Image.new("L", size, 0)
+    d = ImageDraw.Draw(mask)
+    for (x0, y0, x1, y1), _kind in regions:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        rx, ry = (x1 - x0) * 0.55, (y1 - y0) * 0.55
+        d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], fill=255)
+    return mask
+
+
 class Stopped(Exception):
     """利用者が「止める」を押した"""
 
@@ -2578,7 +2600,7 @@ class Studio:
         self.hand_rounds = []
         if os.environ.get("ATELIER_CHECK") == "off" or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
             return image
-        from PIL import Image, ImageDraw
+        from PIL import Image
         from atelier.qc import hand_check as handcheck
         from atelier.ai import phase_tools as pt
         from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（Pro モードの直しと同じ決まり）
@@ -2601,6 +2623,11 @@ class Studio:
             r += 1
             say(f"検品しています（手と指・{r + 1} 回目）")
             res = handcheck.check(image, asked=prompt)
+            if not res.get("readable"):
+                # 読めない検品を「崩れ 0 件の回」として記録・採用しない。読めなかっただけの回が hand_rounds に残ると、
+                # draw が直った物として検品し直し、最初に見つけた崩れ（枠の外の物まで）が記録から消えて通ったことになっていた
+                say(f"手の検品が読めなかったので、直しません（{res.get('reason') or '理由なし'}）")
+                return done(image)
             going = watch.step(len(res["bad"]))
             self.hand_rounds.append({"round": r, "bad": res["bad"]})
             if best is None or len(res["bad"]) < best[0]:
@@ -2621,32 +2648,43 @@ class Studio:
                 detail = pt.on_subject_regions(image, handcheck.detail_regions(res))
                 if detail:
                     say(f"細部を描き直しています（手・足・顔 {len(detail)} か所）")
-                    mask = Image.new("L", image.size, 0)
-                    d = ImageDraw.Draw(mask)
-                    for (x0, y0, x1, y1), _kind in detail:
-                        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
-                        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
+                    mask = region_mask(image.size, detail)
                     # 渡す言葉は、その囲みの直す内容の言葉だけ。依頼の文をそのまま渡すと、
                     # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。Pro モードの直しと同じ決まり）
                     tried = self.painter.redraw(fix_words(detail) or prompt, seed + 991, image, mask, strength=0.4)
                     again = handcheck.check(tried, asked=prompt)
-                    self.hand_rounds.append({"round": r, "detail": True, "bad": again["bad"]})
-                    if not again["bad"]:
-                        image = tried
-                        best = (0, image, [], again)
+                    if not again.get("readable"):
+                        # 読めない検品で「崩れ 0 件」と読んで描き直しを採用しない（見ていない物を通ったことにしない）
+                        say(f"細部の検品が読めなかったので、前の絵を使います（{again.get('reason') or '理由なし'}）")
                     else:
-                        say("細部の描き直しで崩れが出たので、前の絵を使います: " + "、".join(again["bad"][:3]))
+                        # 検品の数が減っても、囲みの中を塗りつぶす・線を切る・元の形を薄く残す直しは採らない（flaws が見る）
+                        made = flaws(image, tried, mask)
+                        self.hand_rounds.append({"round": r, "detail": True, "bad": again["bad"]})
+                        if not again["bad"] and not made:
+                            image = tried
+                            best = (0, image, [], again)
+                        elif made:
+                            say("細部の描き直しで別の崩れが出たので、前の絵を使います: " + "、".join(made[:3]))
+                        else:
+                            say("細部の描き直しで崩れが出たので、前の絵を使います: " + "、".join(again["bad"][:3]))
             if not regions or not going or getattr(self.painter, "stop", False):
                 return done(image)
             say(f"崩れた所を直しています（{len(regions)} か所・{r + 1} 回目）: " + "、".join(res["bad"][:3]))
-            mask = Image.new("L", image.size, 0)
-            d = ImageDraw.Draw(mask)
-            for (x0, y0, x1, y1), _kind in regions:
-                cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
-                d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
-            # 回を重ねるほど強く描き直す（弱いままだと崩れた指の形をなぞり、何回直しても同じ崩れが残った）
+            mask = region_mask(image.size, regions)
+            # 回を重ねるほど強く描き直す（弱いままだと崩れた指の形をなぞり、何回直しても同じ崩れが残った）。
+            # ただし上限は Pro モードの直しと同じ 0.7（FIX_STRENGTHS）。それ以上は囲みの中が作り直しになり、形が壊れる
             # 渡す言葉は、その囲みの直す内容の言葉だけ（依頼の文は渡さない。囲みの外の絵が場面を教える）
-            image = self.painter.redraw(fix_words(regions) or prompt, seed + 77 * (r + 1), image, mask, strength=(0.55, 0.65, 0.75, 0.85, 0.9, 0.95)[min(r, 5)])
+            before_round = image
+            tried = self.painter.redraw(fix_words(regions) or prompt, seed + 77 * (r + 1), image, mask,
+                                        strength=FIX_STRENGTHS[min(r, len(FIX_STRENGTHS) - 1)])
+            # 採用の門: 検品の数が減っても、囲みの中を塗りつぶす・線を切る・元の形を薄く残す・縁に段差を作る
+            # 直しは採らない（flaws が見る。赤ペンの直しで使っているのと同じ物差し）。
+            # 数だけ見て採ると、指を消して平らにした絵が「崩れ 0 件」として残り、化け物が量産された
+            made = flaws(before_round, tried, mask)
+            if made:
+                say(f"直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
+            else:
+                image = tried
         return done(image)
 
     def _inspect(self, path: Path, say):

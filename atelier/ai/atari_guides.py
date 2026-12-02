@@ -1,0 +1,314 @@
+"""アタリ（構図のガイド）を、土台の絵（完成形の一発の絵）そのものから起こす。
+
+前のアタリは、土台とは別の絵を模型に描かせ直す所があり、最初から構図がずれていた。
+候補を何枚描いて一番良い物を選んでも、全候補に共通するずれは直せない（利用者の指摘、2026-11-27）。
+完成形は土台として最初から中にあるのだから、アタリはその絵から機械的に取り出す:
+主役の形・等身の区切り・部位の場所を土台から測り、部位ごとに色分けしたガイド線にする。
+土台から取る以上、ガイドが土台とずれることはない。
+
+部位の取り方は 2 通り。部位分けの模型（segformer）が使えればその部位をそのまま色分けし、
+使えなければ主役の形と色の塊から部位を分ける（精度は落ちるが、土台から取る点は同じ）。
+頭・胴・腕・脚・服・持ち物の色分けは、作画のアタリで部位を色で分ける描き方に合わせた。
+"""
+from __future__ import annotations
+
+# 部位ごとのガイドの色。部位同士で見分けが付くよう、互いに離れた色にする
+GUIDE_COLORS = {
+    "face": (230, 40, 40),      # 顔・頭: 赤
+    "hair": (160, 50, 190),     # 髪: 紫
+    "hat": (240, 110, 170),     # 帽子: 桃
+    "upper": (40, 90, 230),     # 上着: 青
+    "torso": (245, 140, 30),    # 胴（肌の胴）: 橙
+    "arms": (30, 175, 85),      # 腕: 緑
+    "skirt": (0, 185, 205),     # スカート: 水色
+    "pants": (45, 60, 160),     # ズボン: 紺
+    "dress": (215, 45, 140),    # ワンピース: 紅紫
+    "legs": (150, 95, 45),      # 脚: 茶
+    "shoes": (70, 70, 70),      # 靴: 灰
+    "props": (235, 200, 25),    # 持ち物: 黄
+    "scarf": (140, 200, 40),    # マフラー: 黄緑
+    "axis": (120, 120, 120),    # 中心線などの組み立て線: 灰
+}
+
+ELEMENTS_JA = {"face": "顔", "hair": "髪", "hat": "帽子", "upper": "上着", "torso": "胴",
+               "arms": "腕", "skirt": "スカート", "pants": "ズボン", "dress": "ワンピース",
+               "legs": "脚", "shoes": "靴", "props": "持ち物", "scarf": "マフラー", "axis": "中心線"}
+
+# 部位分けの模型の番号（tools/gen/edit.py の LABELS）→ ガイドの部位名
+_LABEL_TO_ELEMENT = {1: "hat", 2: "hair", 3: "props", 4: "upper", 5: "skirt", 6: "pants",
+                     7: "dress", 8: "upper", 9: "shoes", 10: "shoes", 11: "face",
+                     12: "legs", 13: "legs", 14: "arms", 15: "arms", 16: "props", 17: "scarf"}
+
+
+def _box(mask):
+    import numpy as np
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return None
+    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def _outline(mask, width):
+    """領域の輪郭（太さ width に広げた真偽の配列）"""
+    import numpy as np
+    from scipy import ndimage
+    inner = ndimage.binary_erosion(mask, structure=np.ones((3, 3), int))
+    edge = mask & ~inner
+    if width > 1:
+        edge = ndimage.binary_dilation(edge, iterations=width - 1)
+    return edge
+
+
+def _skin_like(rgb) -> bool:
+    r, g, b = (float(rgb[0]), float(rgb[1]), float(rgb[2]))
+    return r > 110 and r >= g >= b and r - b >= 25 and r - g >= 10
+
+
+def _regions_from_labels(labels):
+    """部位分けの番号の配列 → 部位名ごとの領域（真偽の配列）の辞書"""
+    import numpy as np
+    regions: dict[str, object] = {}
+    for num, name in _LABEL_TO_ELEMENT.items():
+        m = labels == num
+        if m.any():
+            regions[name] = m if name not in regions else (regions[name] | m)
+    return regions
+
+
+def _regions_from_mask(base):
+    """部位分けが無いとき: 主役の形と色の塊から部位を分ける。
+
+    頭の区切りは形の幅の profile（首で細くなる所）、腰の区切りは主役の高さの割合で決め、
+    各帯の中で色の塊ごとに部位を割り当てる。体から離れた小さな塊は持ち物とする。
+    分けきれない小さな欠片はガイドにしない（無い部位をあることにしない）"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import phase_tools as pt
+    a = np.asarray(base.convert("RGB"), dtype=np.float32)
+    mask = pt.subject_mask(base)
+    total = int(mask.sum())
+    if total < 30:
+        return {}, mask
+    ys, xs = np.nonzero(mask)
+    y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
+    sh = y1 - y0 + 1
+    # 首の位置: 頭の下の方で、形の幅が一番細くなる行。頭と胴の間に紙がある絵では幅 0 の行になる
+    widths = mask.sum(axis=1)
+    lo, hi = y0 + max(2, int(sh * 0.10)), y0 + int(sh * 0.40)
+    head_bottom = int(np.argmin(widths[lo:hi])) + lo if hi > lo else y0 + int(sh * 0.22)
+    if widths[head_bottom] > 0.6 * widths[y0:y0 + max(2, int(sh * 0.1))].max():
+        head_bottom = y0 + int(sh * 0.22)   # 細くなる所が無ければ、割合で区切る
+    hip_y = y0 + int(sh * 0.58)
+    # 色の塊: 色を粗く量子化し、塊（連結成分）ごとに部位を割り当てる
+    bins = (a // 48).astype(np.int32)
+    key = bins[..., 0] * 36 + bins[..., 1] * 6 + bins[..., 2]
+    min_blob = max(15, int(total * 0.0015))
+    blobs = []   # (塊の真偽の配列, 平均色, 枠)
+    for k in np.unique(key[mask]):
+        sub = mask & (key == k)
+        if sub.sum() < min_blob:
+            continue
+        lab, n = ndimage.label(sub, structure=np.ones((3, 3), int))
+        for j in range(1, n + 1):
+            m = lab == j
+            if m.sum() >= min_blob:
+                blobs.append((m, a[m].mean(axis=0), _box(m)))
+    if not blobs:
+        return {}, mask
+    big_i = max(range(len(blobs)), key=lambda i: int(blobs[i][0].sum()))
+    big = blobs[big_i]
+    # 塊同士のつながり: 少し広げて重なる塊は同じ体の一部とする（首や関節の細い所で
+    # 色が分かれても、体は 1 つ）。一番大きい塊を含む集まりが体で、そこから離れた
+    # 小さな集まりだけを持ち物とする。脚や靴は胴から色の塊としては離れるので、
+    # 「一番大きい塊に触れているか」で分けると脚まで持ち物になった
+    parent = list(range(len(blobs)))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    wide = [ndimage.binary_dilation(m, iterations=3) for m, _rgb, _box in blobs]
+    for i in range(len(blobs)):
+        for j in range(i + 1, len(blobs)):
+            if (wide[i] & blobs[j][0]).any():
+                parent[find(i)] = find(j)
+    body_root = find(big_i)
+    regions: dict[str, object] = {}
+
+    def put(name, m):
+        regions[name] = m if name not in regions else (regions[name] | m)
+
+    rest = []
+    for i, (m, rgb, box) in enumerate(blobs):
+        if find(i) != body_root and m.sum() < 0.35 * big[0].sum():
+            put("props", m)   # 体から離れた小さな塊は持ち物
+        else:
+            rest.append((m, rgb, box))
+    legs_band = []
+    for m, rgb, box in rest:
+        bx0, by0, bx1, by1 = box
+        cy = (by0 + by1) / 2
+        if cy < head_bottom:
+            lum = float(rgb @ np.array([0.299, 0.587, 0.114]))
+            if by0 <= y0 + 2 and lum < 170 and not _skin_like(rgb):
+                put("hair", m)   # 頭の帯の一番上で、肌でない濃い塊は髪
+            else:
+                put("face", m)
+        elif cy < hip_y:
+            center = (x0 + x1) / 2
+            if bx0 <= center <= bx1:
+                put("torso" if _skin_like(rgb) else "upper", m)
+            else:
+                put("arms", m)   # 中心をまたがない横の塊は腕
+        else:
+            legs_band.append((m, rgb, box))
+    if legs_band:
+        legs_band.sort(key=lambda b: b[2][1])
+        top = legs_band[0]
+        below = legs_band[1:]
+        if below and (top[2][2] - top[2][0]) >= 1.6 * max(b[2][2] - b[2][0] for b in below):
+            put("skirt", top[0])   # 脚の帯の一番上で、下の脚よりずっと広い塊はスカート
+            legs_band = below
+        for m, rgb, box in legs_band:
+            if (box[1] + box[3]) / 2 > y1 - sh * 0.10 and not _skin_like(rgb):
+                put("shoes", m)   # 一番下の帯の、肌でない塊は靴
+            else:
+                put("legs", m)
+    return regions, mask
+
+
+def _draw(size, regions, subject):
+    """部位の輪郭を色分けして白い紙に引く。組み立て線（中心線・肩・腰・目の線、頭の円）も足す"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", size, "white")
+    a = np.asarray(img).copy()
+    lw = max(2, min(size) // 220)
+    for name, m in regions.items():
+        edge = _outline(m, lw)
+        a[edge] = GUIDE_COLORS[name]
+    img = Image.fromarray(a)
+    d = ImageDraw.Draw(img)
+    sbox = _box(subject)
+    if sbox is None:
+        return img
+    x0, y0, x1, y1 = sbox
+    med_x = None
+    ys, xs = np.nonzero(subject)
+    if len(xs):
+        med_x = int(np.median(xs))
+    if med_x is not None:   # 中心線（破線）: 主役の真ん中を縦に通す
+        for y in range(y0, y1, 14):
+            d.line([med_x, y, med_x, min(y + 8, y1)], fill=GUIDE_COLORS["axis"], width=1)
+    head = None
+    for name in ("face", "hair"):
+        if name in regions:
+            b = _box(regions[name])
+            if b is not None:
+                head = b if head is None else (min(head[0], b[0]), min(head[1], b[1]), max(head[2], b[2]), max(head[3], b[3]))
+    if head is not None:   # 頭の円と目の線
+        d.ellipse([head[0], head[1], head[2] - 1, head[3] - 1], outline=GUIDE_COLORS["face"], width=lw)
+        if "face" in regions:
+            fb = _box(regions["face"])
+            ey = fb[1] + int((fb[3] - fb[1]) * 0.45)
+            d.line([fb[0], ey, fb[2] - 1, ey], fill=GUIDE_COLORS["face"], width=1)
+        shoulder_y = head[3]
+        row = subject[min(shoulder_y, subject.shape[0] - 1)]
+        cols = np.nonzero(row)[0]
+        if len(cols):   # 肩の線: 頭の下で、主役の幅いっぱいに引く
+            d.line([int(cols.min()), shoulder_y, int(cols.max()), shoulder_y], fill=GUIDE_COLORS.get("upper", GUIDE_COLORS["axis"]), width=1)
+    low = None
+    for name in ("skirt", "pants", "legs"):
+        if name in regions:
+            b = _box(regions[name])
+            if b is not None:
+                low = b[1] if low is None else min(low, b[1])
+    if low is not None:   # 腰の線: 脚・スカートの始まりの高さ
+        row = subject[min(low, subject.shape[0] - 1)]
+        cols = np.nonzero(row)[0]
+        if len(cols):
+            d.line([int(cols.min()), low, int(cols.max()), low], fill=GUIDE_COLORS["legs"], width=1)
+    return img
+
+
+def derived_atari(base, labels=None):
+    """土台の絵から、アタリのガイド（部位ごとに色分けした線の絵）と、その内訳を返す。
+
+    labels（部位分けの番号の配列）を渡せばそれを使い、渡さなければ部位分けの模型を引き、
+    模型が無ければ形と色から分ける。返す内訳: {"source": "parts"|"mask",
+    "elements": {部位名: {"color", "box", "pixels"}}, "subject": 主役の枠}"""
+    from atelier.ai import phase_tools as pt
+    base = base.convert("RGB")
+    if labels is None:
+        labels = pt.parts(base)
+    if labels is not None:
+        import numpy as np
+        labels = np.asarray(labels)
+        if labels.shape != (base.height, base.width):
+            from PIL import Image
+            labels = np.asarray(Image.fromarray(labels.astype("uint8")).resize(base.size, Image.NEAREST))
+        regions = _regions_from_labels(labels)
+        subject = labels > 0
+        source = "parts"
+    else:
+        regions, subject = _regions_from_mask(base)
+        source = "mask"
+    img = _draw(base.size, regions, subject)
+    elements = {}
+    for name, m in regions.items():
+        elements[name] = {"color": GUIDE_COLORS[name], "box": _box(m), "pixels": int(m.sum())}
+    return img, {"source": source, "elements": elements, "subject": _box(subject)}
+
+
+def overlay_guides(rough, guides):
+    """ラフの上にガイドを重ねた絵。ガイドの線がある所はガイドの色、それ以外はラフのまま。
+    下描き（模型の描き重ね）はこの絵から描くので、描き重ねの出発点が土台とずれない"""
+    import numpy as np
+    from PIL import Image
+    g = guides.convert("RGB")
+    if g.size != rough.size:
+        g = g.resize(rough.size, Image.NEAREST)
+    ga = np.asarray(g, dtype=np.int16)
+    ink = (255 - ga).max(axis=2) > 20
+    out = np.asarray(rough.convert("RGB")).copy()
+    out[ink] = ga[ink]
+    return Image.fromarray(out)
+
+
+def guide_pixels(image):
+    """絵の中のガイドの線（紙でない所）の真偽の配列"""
+    from atelier.ai import phase_tools as pt
+    return pt.silhouette(image)
+
+
+def alignment(image, base) -> float:
+    """絵の線が、土台の主役の形の上にどれだけ乗っているか（0〜1）。
+    土台から起こしたガイドは 1 に近く、土台と別の構図で描いた絵は下がる"""
+    import numpy as np
+    from scipy import ndimage
+    ink = guide_pixels(image)
+    total = int(ink.sum())
+    if total == 0:
+        return 0.0
+    from atelier.ai import phase_tools as pt
+    mask = pt.subject_mask(base)
+    if mask.shape != ink.shape:
+        from PIL import Image
+        mask = np.asarray(Image.fromarray((mask * 255).astype("uint8")).resize((ink.shape[1], ink.shape[0]), Image.NEAREST)) > 0
+    near = ndimage.binary_dilation(mask, iterations=2)
+    return float((ink & near).sum() / total)
+
+
+def mask_overlap(a_img, b_img) -> float:
+    """2 枚の絵の主役の形の重なり（IoU）。候補の絵が土台とどれだけ同じ構図かを見る"""
+    import numpy as np
+    from PIL import Image
+    from atelier.ai import phase_tools as pt
+    ma = pt.subject_mask(a_img)
+    mb = pt.subject_mask(b_img)
+    if ma.shape != mb.shape:
+        mb = np.asarray(Image.fromarray((mb * 255).astype("uint8")).resize((ma.shape[1], ma.shape[0]), Image.NEAREST)) > 0
+    union = int((ma | mb).sum())
+    return float((ma & mb).sum() / union) if union else 0.0
