@@ -306,6 +306,76 @@ def judge_belong(prompt, candidates, model="auto") -> set | None:
     return parse_belong(reply, candidates)
 
 
+PLACE_SYSTEM = ("You place one missing item in a drawing made from the given request. Reply with one JSON object only: "
+                '{"box": [x0, y0, x1, y1]} with fractions of the picture width and height (0 to 1), the smallest box where the item '
+                "naturally belongs in this request (for example a hat on the head, a held item in the hand). If you cannot tell, reply {}.")
+LABEL_SYSTEM = ("You match one item read from a drawing to one body or clothing part label where it appears. "
+                'Reply with one JSON object only: {"label": number} using a number from the given labels. If none fits, reply {}.')
+
+
+def parse_place(reply):
+    """答えの JSON から枠（0〜1 の割合）を取る。形に合わない・幅や高さの無い枠は None"""
+    m = re.search(r"\{.*\}", str(reply), re.S)
+    if not m:
+        return None
+    try:
+        got = json.loads(m.group(0))
+    except ValueError:
+        return None
+    box = got.get("box") if isinstance(got, dict) else None
+    if not isinstance(box, list) or len(box) != 4 or not all(isinstance(v, (int, float)) for v in box):
+        return None
+    x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in box)
+    if x1 - x0 < 0.01 or y1 - y0 < 0.01:
+        return None
+    return (x0, y0, x1, y1)
+
+
+def ask_place(prompt, thing, model="auto"):
+    """描かれていない物（足りない物・足した物）を描く置き場と大きさを、思考の模型にその回の頼みで 1 問だけ聞く（judge_belong と同じ形）。
+    返すのは (x0, y0, x1, y1)（絵の幅と高さの割合）か None（模型が無い・落ちた・答えが形に合わない）。
+    語を場所へ引く固定の表は持たない（制服にスカートが含まれるかを表で固定してぶつかったのと同じことになる）"""
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(PLACE_SYSTEM, json.dumps({"request": str(prompt), "item": str(thing)}, ensure_ascii=False),
+                          max_tokens=60, one_line=False)
+    except Exception as e:   # 模型が落ちても描く流れを止めない
+        _pass_stop(e)
+        return None
+    return parse_place(reply)
+
+
+def pick_label(prompt, thing, labels, model="auto"):
+    """頼んでいない物が、部位分けのどの札（帽子・鞄など）に当たるかを思考の模型に選ばせる。返すのは札の番号か None"""
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(LABEL_SYSTEM, json.dumps({"request": str(prompt), "item": str(thing),
+                                                    "labels": {str(k): v for k, v in dict(labels).items()}}, ensure_ascii=False),
+                          max_tokens=30, one_line=False)
+    except Exception as e:
+        _pass_stop(e)
+        return None
+    m = re.search(r"\{.*\}", str(reply), re.S)
+    if not m:
+        return None
+    try:
+        got = json.loads(m.group(0))
+    except ValueError:
+        return None
+    lab = got.get("label") if isinstance(got, dict) else None
+    try:
+        lab = int(lab)
+    except (TypeError, ValueError):
+        return None
+    return lab if lab in dict(labels) else None
+
+
 # 調べて検品する: 検品の表に無い題材（知らない機材、特定の建物など）を、正しく描けているか確かめる項目を作る。
 # 人物以外の検品（atelier/qc の下）へのつなぎ口は research(subject) -> checklist。項目の形は
 #   {"name": 確かめる物, "kind": count|shape|ratio|order, "expect": 期待（数・形の語・比の数・並びの語の列）, "source": "words_model"|"web"}

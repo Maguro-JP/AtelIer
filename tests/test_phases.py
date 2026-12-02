@@ -214,11 +214,9 @@ class Painter(FakePainter):
         # 頼み・種によらず同じ絵を返すと、同じ工程の繰り返しを見分けられない。種ごとに人物の色を変える
         im = figure(kw.get("size") or (64, 96))
         from PIL import ImageChops
-        # 描き重ね（base あり）は土台の絵を元に描くので、白紙からの描きとは違う絵になる。本物の模型と同じく、base の有無で絵を変える
-        # 土台の描き直しの種（BASE_RESEED の倍数を足した種）では絵を変えない。この偽物は「種を替えても同じ土台しか描けない模型」の役で、
-        # 土台の描き直しは 1 枚で止まる。回数で決まる偽の検品は絵を見ないので、描き直しが続くと「何回目で通る」の回数を土台で使い切り、
-        # 工程の直しの試験にならない。崩れた土台を描き直して崩れの無い土台で進む流れは tests/test_finish_base.py が見る
-        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else (seed % phases.BASE_RESEED) % 23
+        # 描き重ね（base あり）は土台の絵を元に描くので、白紙からの描きとは違う絵になる。本物の模型と同じく、base の有無で絵を変える。
+        # 白紙から描くのはサムネイルの 1 回と、利用者が選んだ描き直しだけ（種ごとに人物の色を変える）
+        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else seed % 23
         im = ImageChops.add(im, im.point(lambda _v: shift))
         if kw.get("on_preview"):
             # 途中の絵は拡散の途中の絵で、最後の絵とは違う。本物の模型と同じく、途中の絵を最後の絵と別の物にする
@@ -289,20 +287,6 @@ def checks(always_bad: bool):
 
 
 N = len(phases.PHASES)
-
-_THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
-
-
-def setUpModule():
-    # この試験の偽の検品は「何回目で通るか」の回数で組んである。サムネイルで形を全部確かめて描き直すと（F64）、
-    # 崩れの回をサムネイルで使い切り、アタリから後の直しを確かめられない。サムネイルの確かめと描き直しは
-    # tests/test_atari_first.py が見るので、ここでは切る
-    _THUMB.start()
-
-
-def tearDownModule():
-    _THUMB.stop()
-
 
 def changed(got):
     """絵が変わった回の数（工程の記録と、その中の直しの回）"""
@@ -392,12 +376,12 @@ class PhasesTest(unittest.TestCase):
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)
         paints = [x for x in painter.log if x[0] == "paint" and not x[3]]   # 下描きの線に沿う描き（base あり）は除く
-        # ゼロから描くのは土台の一発の絵（画面には出さない）と、手が崩れていた土台の描き直しだけ。サムネイルはその絵から抜いたラフで、そのままアタリにする。
-        # この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる（合わせて 2 枚）。
+        # ゼロから描くのは土台の一発の絵（画面には出さない）の 1 回だけ。崩れた手は土台を描き直さず、アタリで土台の囲みの中だけを直す。
+        # サムネイルはその絵から抜いたラフで、アタリはそのラフから始める。
         # 前は「鉛筆のラフ」の言葉で別の 1 枚を描いていた。土台と別の構図になり、線に土台の色を敷けなかった（検証 46089737769）
-        self.assertEqual([x[1] for x in paints], [5, 5 + phases.BASE_RESEED], painter.log)
+        self.assertEqual([x[1] for x in paints], [5], painter.log)
         # 土台の一発の絵は工程の数を減らさない（AI モードの 1 枚と同じ描き方）
-        self.assertEqual(sorted(x[2] for x in paints), [20, 20])
+        self.assertEqual([x[2] for x in paints], [20])
         self.assertIn("picked", got["phases"][1]["numbers"])
 
     def test_detail_phase_does_not_paint_over_the_picture(self):
@@ -1764,15 +1748,10 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertFalse(any(m.get("whole") for r in got["history"] for m in r["mends"]))
         for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、どれも絵の半分以下（全体の描き直しにしない）
             self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
-        # ゼロから描いたのは土台の一発の絵と、手・足・顔が崩れていた土台の描き直しだけ（どちらもサムネイルより前。サムネイルは土台から抜く。
-        # 土台は画面に出さず、作業中の絵を描き直すものではない）。この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる
+        # ゼロから描いたのは土台の一発の絵の 1 回だけ（サムネイルより前。サムネイルは土台から抜く）。
+        # 直らない形・数の崩れでも、種を替えて土台から描き直さない（くじの引き直しにしない。アタリで止めて聞く）
         scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
-        if redrawn:
-            # アタリで直りきらない形・数の崩れは、サムネイルと土台から種を替えて描き直す（F58）。種は毎回違う
-            self.assertEqual(len(scratch), len(set(scratch)), painter.log)
-            return
-        self.assertEqual(scratch, [5, 5 + phases.BASE_RESEED][:len(scratch)], painter.log)
-        self.assertLessEqual(len(scratch), 2, painter.log)
+        self.assertEqual(scratch, [5], painter.log)
 
     def test_people_unenclosable_is_carried_not_redrawn(self):
         import numpy as np
