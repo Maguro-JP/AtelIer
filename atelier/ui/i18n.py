@@ -99,6 +99,28 @@ EN.update({
     "選択範囲の中だけを、指示の欄の言葉で AI が直します": "AI fixes only inside the selection, using the prompt words",
 })
 
+# 同梱の拡張のファッションデザイン（atelier/bundled/fashion_designer/extension.py）。表に無いと、英語の画面でも
+# 拡張のメニューと窓だけが日本語のまま残った。選ぶ欄（形）の中身は、ほかの欄と同じく換えない
+EN.update({
+    "ファッションデザイン": "Fashion Design", "衣服の形を作る…": "Create a Garment Shape…",
+    "衣服の形を作る": "Create a Garment Shape", "衣服の形を作れません": "Cannot Create a Garment Shape",
+    "衣服の輪郭の形と厚みから立体メッシュを作り、OBJ / GLB で保存します":
+        "Build a solid mesh from a garment outline and thickness, and save it as OBJ / GLB",
+    "ファッションデザイナー": "Fashion Designer",
+    "衣服の輪郭の形と厚みから立体、OBJ・GLB": "Solid shapes from a garment outline and thickness, OBJ / GLB",
+    "衣服の輪郭の形と厚みから立体の形を作り、OBJ・GLB で保存します":
+        "Build a solid shape from a garment outline and thickness, and save it as OBJ / GLB",
+    "形": "Shape", "幅": "Width", "高さ": "Height", "厚み": "Thickness",
+    "押し出す輪郭の形です": "The outline shape to extrude",
+    "輪郭の横の長さです（10〜1000）。単位の無い数で、OBJ・GLB の座標にそのまま書きます（GLB を開くソフトの多くは 1 を 1 m として読みます）": "The width of the outline (10 to 1000). A number without a unit, written as is into the OBJ / GLB coordinates (most software that opens GLB reads 1 as 1 m)",
+    "輪郭の縦の長さです（10〜1000）。単位の無い数で、OBJ・GLB の座標にそのまま書きます（GLB を開くソフトの多くは 1 を 1 m として読みます）": "The height of the outline (10 to 1000). A number without a unit, written as is into the OBJ / GLB coordinates (most software that opens GLB reads 1 as 1 m)",
+    "輪郭を押し出す奥行きです（1〜500）。単位の無い数で、OBJ・GLB の座標にそのまま書きます（GLB を開くソフトの多くは 1 を 1 m として読みます）": "How far the outline is extruded (1 to 500). A number without a unit, written as is into the OBJ / GLB coordinates (most software that opens GLB reads 1 as 1 m)",
+    "OBJで保存…": "Save as OBJ…", "GLBで保存…": "Save as GLB…",
+    "形を OBJ のファイルに保存します。多くの 3D のソフトで開けます": "Save the shape as an OBJ file. Most 3D software can open it",
+    "形を GLB（glTF の 1 ファイルの形）に保存します": "Save the shape as GLB (glTF in a single file)",
+    "この窓を閉じます": "Close this window",
+})
+
 
 def ja(text: str) -> str:
     """英語の見出しを、元の日本語の名前に戻す（保存や引き当ては日本語の名前で行うため）。表に無ければそのまま"""

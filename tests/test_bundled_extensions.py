@@ -29,7 +29,8 @@ CASES = (
     ("atelier.bundled.emblem_designer.extension", "emblem-designer", "エンブレムデザイン", "EmblemDialog", "svg"),
     ("atelier.bundled.stamp_maker.extension", "stamp-maker", "スタンプデザイン", "StampDialog", "svg"),
     ("atelier.bundled.designer3d.extension", "3d-designer", "3Dデザイン", "MeshDialog", "obj"),
-    ("atelier.bundled.fashion_designer.extension", "fashion-designer", "ファッションデザイン", "MeshDialog", "obj"),
+    # ファッションデザインの name は FashionDesigner の製品の拡張（服飾）と同じ fashion。製品を入れると入れ替わり、2 本並ばない
+    ("atelier.bundled.fashion_designer.extension", "fashion", "ファッションデザイン", "MeshDialog", "obj"),
     ("atelier.bundled.virtual_designer.extension", "virtual-designer", "バーチャルデザイン", "VirtualDesignerDialog", "avatar"),
 )
 

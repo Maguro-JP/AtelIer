@@ -145,7 +145,7 @@ class WithExtensionTest(Base):
         extensions.load_bundled(again=True)   # 同梱の Designer 家族が登録される（中身の動作は test_bundled_extensions で見る）
         self.assertEqual([e.name for e in extensions.registered()],
                          ["logo-designer", "emblem-designer", "stamp-maker",
-                          "3d-designer", "fashion-designer", "virtual-designer"])
+                          "3d-designer", "fashion", "virtual-designer"])
         w = self.window()
         self.assertNotIn(CHARA_MENU, self.menus(w))
         self.assertIn("ロゴデザイン", self.menus(w))
