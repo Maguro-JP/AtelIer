@@ -143,6 +143,40 @@ def picture_numbers(image) -> dict:
             "max_gap": ln.get("max_gap"), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
 
 
+class Reached(Exception):
+    """精度優先がサムネイルを抜けてアタリを描き始めた（BENCH_WAYS=reach の止め所）"""
+
+
+def run_reach(out: Path, painter, prompt: str, seed: int, size) -> dict:
+    """本物の検品で精度優先を流し、サムネイルを抜けてアタリを描き始めるまでを測る（BENCH_WAYS=reach）。
+    サムネイルの検品が絵を落とし続けて先へ進めない不具合を、最後の工程まで待たずに確かめるための短い確かめ。
+    土台とサムネイルの描き直しの回数と理由を残す"""
+    import re
+    from atelier.ai import phases
+    keep = out / "reach" / "work"
+    keep.mkdir(parents=True, exist_ok=True)
+    said, t = [], time.perf_counter()
+
+    def say(m):
+        print(f"[reach] {m}", flush=True)
+        said.append(m)
+        if re.search(r"工程 \d+/\d+「アタリ／描く」", m):
+            raise Reached(m)
+    reached = False
+    try:
+        phases.draw(painter, prompt, seed, size, keep, say=say)
+    except Reached:
+        reached = True
+    secs = round(time.perf_counter() - t, 1)
+    bases = [m for m in said if "土台を描き直しています" in m]
+    thumbs = [m for m in said if "サムネイルを描き直します" in m]
+    row = {"way": "reach", "reached": reached, "secs": secs, "base_redraws": len(bases), "thumb_redraws": len(thumbs),
+           "reasons": [m for m in bases + thumbs][:60], "moved_on": [m for m in said if "減らなくなった" in m or "通します" in m]}
+    print(f"[reach] アタリまで {'届いた' if reached else '届かなかった'}: {secs} 秒、土台の描き直し {len(bases)} 回、"
+          f"サムネイルの描き直し {len(thumbs)} 回", flush=True)
+    return row
+
+
 def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draws") -> dict:
     """速い確かめ。描く工程だけを 1 回ずつ流し（draws）、工程ごとの絵と数字を残す。1 回描きの絵も同じ数字で並べる。
     pixels は、画素を数える検品とその直しも流す（模型を使う検品は崩れ無しで通す）"""
@@ -414,6 +448,13 @@ def run(out: Path):
             seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
             result["runs"].append(run_handqc(out, painter, prompt, seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way == "reach":
+            row = run_reach(out, painter, prompt, seed, (w, h))
+            result["runs"].append(row)
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            if not row["reached"]:
+                raise SystemExit("精度優先がアタリまで届きませんでした")
             continue
         if way in ("draws", "pixels"):
             result["runs"].append(run_draws(out, painter, prompt, seed, (w, h), way))
