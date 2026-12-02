@@ -518,17 +518,23 @@ def _background_flaws(prompt, req) -> list[str]:
     頼んだ場所が読めず、代わりに別の場所が高く読めたら、背景が違う。頼んだ場所が読めないだけなら、頼んだ物の検品が見る"""
     if not req.get("readable"):
         return []
+    import re
     read = req.get("read", {}) or {}
     asked = [t.strip().lower() for t in str(prompt).split(",") if t.strip()]
-    wanted = [t for t in asked if any(w in t for w in LOCATION_WORDS)]
+
+    def place(t):
+        # 場所の語は語の頭から当てる。部分一致では knight の中の night を場所と読んだ（snowing・cityscape は今まで通り当てる）
+        return any(re.search(r"(?<![a-z])" + re.escape(w), t) for w in LOCATION_WORDS)
+    wanted = [t for t in asked if place(t)]
     if not wanted:
         return []
     out = []
     for loc in wanted:
         if read.get(loc, 0.0) >= 0.2:
             continue   # 頼んだ場所が読めている
+        # 頼んだ別の場所（城を頼んで読めた雪）は「代わりに描かれた別の場所」ではない
         others = [t for t, v in read.items()
-                  if v >= 0.5 and any(w in t.lower() for w in LOCATION_WORDS) and t.lower() != loc]
+                  if v >= 0.5 and place(t.lower()) and t.lower() not in asked]
         if others:
             out.append(f"背景が違う: {loc} を頼んだのに {others[0]} が描かれている")
     return out
