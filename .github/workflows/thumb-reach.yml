@@ -1,5 +1,5 @@
 # 精度優先が、本物の模型と本物の検品で、サムネイルを抜けてアタリを描き始めるまでを測る（BENCH_WAYS=reach）。
-# サムネイルの検品が絵を落とし続けて先へ進めない不具合を、最後の工程まで待たずに確かめる。目安 約 30〜90 分（私の見積もり）。
+# サムネイルの検品が絵を落とし続けて先へ進めない不具合を、最後の工程まで待たずに確かめる。目安は速い機械で約 30 分、bf16 の命令の無い機械では約 10 倍（実測）。
 name: thumb-reach
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   reach:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:

@@ -108,6 +108,15 @@ class People(unittest.TestCase):
                          ["multiple views 0.87"])
         self.assertEqual(requestcheck.people("1girl, solo", {"1girl": 0.99, "solo": 0.05}), ["solo 0.05"])
 
+    def test_same_one_person_read_as_another_kind(self):
+        """鎧で顔の隠れた騎士は 1boy ではなく 1other と読める。1 人なので人数の崩れにしない（1boy が読めないことは
+        頼んだ物の検品が「描かれていない」として残す）。頼んだ 1 人と別の 1 人が両方読めたときだけ 2 人目と数える"""
+        from atelier.qc import request_check as requestcheck
+        self.assertEqual(requestcheck.people("1boy, solo, knight, armor", {"1other": 0.85, "solo": 0.9}), [])
+        self.assertEqual(requestcheck.people("1boy, solo, knight", {"1boy": 0.9, "1other": 0.85, "solo": 0.9}),
+                         ["1other 0.85"])
+        self.assertEqual(requestcheck.people("1girl, solo", {"1girl": 0.95, "1boy": 0.7}), ["1boy 0.7"])
+
     def test_asked_many_or_solo_drawn(self):
         from atelier.qc import request_check as requestcheck
         self.assertEqual(requestcheck.people("2girls, beach", {"2girls": 0.9}), [])

@@ -39,7 +39,13 @@ def people(tags: str, got: dict) -> list[str]:
     many = any(t in asked for t in MANY if not t.startswith("1")) or sum(t in asked for t in ("1girl", "1boy", "1other")) > 1
     if not any(t in SOLO for t in asked) or many:
         return []
-    out = [f"{t} {got[t]}" for t, least in MANY.items() if got.get(t, 0.0) >= least and t not in asked]
+    # 1girl・1boy・1other は 1 人の読み方の違い。頼んでいない 1 人の印は、頼んだ 1 人の印も読めたとき（2 人いる）だけ
+    # 2 人目と数える。頼んだ印が読めずに別の印だけが読めたのは、同じ 1 人を別に読んだもので、人数は合っている。
+    # 前は鎧で顔の隠れた騎士（1boy を頼み、1other と読めた）を「人数が違う」とし、どの種の土台も落としていた
+    # （本物の回: 騎士の頼みで土台の描き直しの理由の大半）。性別が読めないことは「描かれていない: 1boy」として残る
+    one_read = any(got.get(t, 0.0) >= 0.5 for t in ("1girl", "1boy", "1other") if t in asked)
+    out = [f"{t} {got[t]}" for t, least in MANY.items() if got.get(t, 0.0) >= least and t not in asked
+           and (not t.startswith("1") or one_read)]
     if "solo" in asked and got and got.get("solo", 0.0) < 0.2 and not out:
         out.append(f"solo {got.get('solo', 0.0)}")
     return out
