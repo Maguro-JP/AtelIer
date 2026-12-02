@@ -67,5 +67,32 @@ class FinishGuardTest(Base):
         self.assertTrue(w.button.isEnabled())
 
 
+class AnswerWhileBusyTest(Base):
+    def test_words_model_answer_does_not_replace_running_work(self):
+        """言葉の模型の答えを待つ間に別の AI の作業（拡大など）を始めると、答えが来たときに描く仕事を始めて、
+        動いている裏の糸を上書きした（動いている QThread が消され、アプリごと落ちる）。答えが来たときに作業中なら描かない"""
+        import threading
+        w = self.window()
+        release = threading.Event()
+
+        def slow_answer(text, words):
+            release.wait(20)
+            return None   # 操作の頼みではない（絵を描く頼み）
+        busy = threading.Event()
+        with mock.patch("atelier.agent.commands.needs_model", lambda *a, **k: True), \
+                mock.patch("atelier.agent.commands.by_model", slow_answer):
+            w.entry.setText("赤いマフラーの女の子")
+            w.send()
+            self.assertTrue(w.asking)
+            w._run_task(lambda step: busy.wait(20) or 1, lambda _r: w._end("拡大しました"))
+            running = w.thread
+            self.assertIsNotNone(running)
+            release.set()
+            self.wait(w, lambda: not w.asking, 20)
+            self.assertIs(w.thread, running, "動いている裏の糸を上書きした")
+            busy.set()
+            self.finish(w)
+
+
 if __name__ == "__main__":
     unittest.main()
