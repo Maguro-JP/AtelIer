@@ -443,3 +443,4 @@
 | F72 | Pro モードで、頼んでいない物で落ちた土台が同じ物で落ち続けるのを、次の土台で打ち消して減らす（2026-12-02、本物の確かめ 46735353281 から） | 直した（0.1.82） |
 | F73 | Company から AtelIer に頼めるようにする（2026-12-02） | 入れた（本物の Company の partners から口を見つけて draw を呼び、頼みが届くことを確かめた。Company から頼んで本物の模型で描き終えるところは確かめていない） | atelier/app/company_link.py、atelier/app/window/company.py、tests/test_company_link.py |
 | F74 | スマホから頼む仕組みを AtelIer 単体でも入れ、APK も Release に付ける（2026-12-02） | 入れた（APK は Actions で組む。実機の Android に入れて開くところは確かめていない） | android/、.github/workflows/atelier-e2e.yml、atelier/app/phone_server.py |
+| F75 | iPhone でもスマホから頼めるようにする（ホーム画面に入れる形）。AdaptiveAIStudio にも同じ物を入れる（2026-12-02） | AtelIer に入れた（試験とスマホ幅の写しで確かめた。実機の iPhone では確かめていない） | atelier/app/phone_page.py、atelier/app/phone_server.py、atelier/assets/phone/、tests/test_phone_request.py |
