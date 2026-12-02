@@ -38,6 +38,21 @@ class PercentTest(unittest.TestCase):
         p.status("工程 3/4「アタリ／描く」（直し 0 回）: 描く")
         self.assertEqual(self.sent[-1], 50)
 
+    def test_bar_does_not_go_back_when_drawing_runs_twice_in_one_phase(self):
+        """1 つの工程の中で描画を 2 回回すとき（アタリの paint のあとの refine など）、2 回目の 1/n で欄の帯を工程の頭の値へ
+        戻さない。前は外へ出す割合だけを押さえ、欄の帯には押さえる前の値を入れたので、帯だけが戻り、ポップアップと題名の値と食い違った"""
+        p = self.p
+        bars = []
+        p.status("工程 3/10「アタリ／描く」（直し 0 回）: 描く")
+        for k in range(1, 5):
+            p.status(f"描いています（{k}/4）", k, 4)
+            bars.append(p.bar.value())
+        for k in range(1, 3):
+            p.status(f"描いています（{k}/2）", k, 2)
+            bars.append(p.bar.value())
+            self.assertEqual(p.bar.value(), self.sent[-1], "欄の帯と外へ出す割合が食い違った")
+        self.assertEqual(bars, sorted(bars), f"同じ工程の中で欄の帯が戻った: {bars}")
+
     def test_next_sheet_does_not_show_last_phase_of_previous_sheet(self):
         """何枚も描くとき、2 枚目を始めたら、1 枚目の最後の工程（仕上げ・99%）を出したままにしない"""
         p = self.p

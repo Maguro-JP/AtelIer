@@ -294,6 +294,14 @@ class ActivityPanel(QWidget):
             i, n, name = self.phase
             frac = (step / total) if step is not None and total else 0.0
             pct = int(((i - 1) + min(frac, 1.0)) * 100 / n)
+            # 同じ工程の中では、割合を戻さない。描画の i/n のあとに文だけの知らせが届くと、工程の頭の値へ戻り、
+            # 進みのポップアップの帯と窓の題名が行ったり来たりして、戻った・止まったように見えた。
+            # 欄の帯にも押さえたあとの値を入れる。1 つの工程の中で描画を 2 回回す所（アタリの paint のあとの refine など）で、
+            # 帯だけが工程の頭へ戻り、ポップアップと題名の値と食い違ったため、帯を入れる前に押さえる
+            seen = getattr(self, "phase_pct", None)
+            if seen is not None and seen[0] == (i, n):
+                pct = max(pct, seen[1])
+            self.phase_pct = ((i, n), pct)
             if self.phase_last != (i, n) or step is not None:
                 self._busy(False)
                 self.bar.setRange(0, 100)
@@ -301,12 +309,6 @@ class ActivityPanel(QWidget):
                 self.phase_last = (i, n)
             if step is not None and total:
                 self.steps_done, self.steps_total = step, total
-            # 同じ工程の中では、外へ出す割合を戻さない。描画の i/n のあとに文だけの知らせが届くと、工程の頭の値へ戻り、
-            # 進みのポップアップの帯と窓の題名が行ったり来たりして、戻った・止まったように見えた
-            seen = getattr(self, "phase_pct", None)
-            if seen is not None and seen[0] == (i, n):
-                pct = max(pct, seen[1])
-            self.phase_pct = ((i, n), pct)
             run = getattr(self, "phase_total", None)
             self.state.setText(f"工程 {i}/{n}　{name}" + (f"（累計 {run} 工程）" if run else "")
                                + (f"  {step}/{total}" if step is not None and total else ""))
