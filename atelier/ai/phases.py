@@ -3607,8 +3607,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 hand_state(tkey(i, item))["idle_op"] = op   # 同じ操作は同じ絵しか出さない。次は別の操作だけ
                     else:
                         k = int(s.get("k", 0))
-                        # 直しの種は別の名前に置く。draw の引数 seed に代入すると、あとの描き直し（redraw_from_thumbs の
-                        # 初めの種 + BASE_RESEED × n）がこの直しの種から数えてしまい、同じ頼みと種で同じ絵に戻らなかった
+                        # 直しの種は別の名前に置く。draw の引数 seed に代入すると、利用者が選んだ構図からの描き直し
+                        # （初めの種 + RESTART_RESEED × n）がこの直しの種から数えてしまい、同じ頼みと種で同じ絵に戻らなかった
                         mseed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
                         full = False
                         attempted = False
