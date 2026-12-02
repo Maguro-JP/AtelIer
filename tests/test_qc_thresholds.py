@@ -187,6 +187,25 @@ class PortraitOfPersonWithThingsTest(unittest.TestCase):
         self.assertEqual(phases.subject_kind("portrait of a cat", tags), "face")
 
 
+class PortraitWithAnimalEarsTest(unittest.TestCase):
+    """portrait を人の印にするのを動物の言葉が無いときだけにしたので、動物の言葉が人の飾り（猫耳の cat ears、狐の尻尾の
+    fox tail）や人が抱える物（holding cat）に入っているだけの人の肖像を、タガーが人を読めないとき顔のある物とし、
+    人の手の指・体の検品を回さずに崩れた指を通した。動物そのものの portrait（犬・猫）は今まで通り顔のある物にする"""
+
+    def test_portrait_with_animal_ears_or_held_animal_is_person_without_a_person_tag(self):
+        from atelier.ai import phases
+        no_person = {"readable": True, "people": [], "read": {"cat ears": 0.8, "animal ears": 0.8}}
+        for prompt in ("portrait, cat ears, maid", "portrait, fox ears", "portrait, wolf ears, smile",
+                       "portrait, holding cat", "portrait, animal ears", "portrait, rabbit ears", "portrait, fox tail"):
+            self.assertEqual(phases.subject_kind(prompt), "person", prompt)
+            self.assertEqual(phases.subject_kind(prompt, no_person), "person", prompt)
+
+    def test_animal_itself_in_portrait_stays_animal(self):
+        from atelier.ai import phases
+        for prompt in ("dog, portrait", "portrait of a cat", "portrait, cat", "portrait of a cat holding a fish"):
+            self.assertEqual(phases.subject_kind(prompt), "face", prompt)
+
+
 class JapaneseCountWordTest(unittest.TestCase):
     """頼んだ物の数を日本語の数の語で部分一致で探していたので、「三つ編み」「十字」の中の数を頼んだ数と読み、
     塊の数と比べて「物の数が違う」としていた。数の語のすぐ後に漢字が続く（言葉の一部）ときは数えない。助数詞は数える"""

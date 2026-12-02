@@ -503,7 +503,14 @@ def subject_kind(prompt, req=None) -> str:
     # 物・顔のある物として扱い、人の手の指・体の検品が外れて崩れた手を通した。動物の言葉があっても（猫耳の人の cat ears）、
     # タガーが人を読めば人にする。タガーの portrait のタグは構図の印なので、人の印に数えない（犬の portrait を人に戻さない）
     if _has_word(low, FRAMING_WORDS):
-        if not _has_word(low, ANIMAL_WORDS):
+        # 動物の言葉が人の飾り（猫耳の cat ears、狐の尻尾の fox tail）や人が抱える物（holding cat）に入っているだけなら、
+        # 描く物は動物ではない。動物として数えると、人の言葉の無い猫耳の人の肖像を、タガーが人を読めないとき顔のある物とし、
+        # 人の手の指・体の検品を回さずに崩れた指を通した。動物そのもの（portrait of a cat holding a fish の cat）は数え続ける
+        import re
+        names = "|".join(re.escape(w) for w in ANIMAL_WORDS if w.isascii())
+        beast = re.sub(rf"(?<![a-z])(?:{names})s?[\s_-]+(?:ear|tail)s?(?![a-z])", " ", low)
+        beast = re.sub(rf"(?<![a-z])holding[\s_-]+(?:(?:a|an|the)\s+)?(?:{names})s?(?![a-z])", " ", beast)
+        if not _has_word(beast, ANIMAL_WORDS):
             return "person"
         if req is not None and req.get("readable"):
             read = req.get("read", {}) or {}
