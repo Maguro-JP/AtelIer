@@ -232,5 +232,128 @@ class GifExportTest(ExportTest):
         self.assertTrue(out.is_file())
 
 
+def band(path: Path, color, size=(24, 24), vertical=True, lo=10, hi=14) -> Path:
+    """白い絵に色の帯を 1 本引いた絵（アタリの線・ガイドの線の代わり）"""
+    im = Image.new("RGB", size, (255, 255, 255))
+    for a in range(lo, hi):
+        for b in range(size[0] if vertical else size[1]):
+            im.putpixel((a, b) if vertical else (b, a), color)
+    im.save(path)
+    return path
+
+
+def color_count(im: Image.Image, color, tol=30) -> int:
+    import numpy as np
+    a = np.asarray(im.convert("RGB"), np.int16)
+    return int((np.abs(a - np.array(color, np.int16)).max(axis=2) <= tol).sum())
+
+
+class AtariSequenceTest(unittest.TestCase):
+    """アタリのある絵の見せ方: 一式も GIF も、土台（サムネイル）を見せず、
+    白紙からアタリを筆の順に描く。アタリの絵は、土台から起こした色分け
+    ガイドのレイヤーが残っていればそちらを使う"""
+
+    GUIDE = (30, 175, 85)    # ガイドの色分けの 1 色（腕=緑）
+    THUMB = (200, 30, 30)
+
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        self.keep = self.d / ".stages" / "run-phases"
+        self.keep.mkdir(parents=True)
+        solid(self.keep / "001-02-サムネイル.png", self.THUMB, size=(24, 24))
+        # アタリの工程の絵は黒い帯、ガイドのレイヤーは緑の帯（どちらが使われたか見分けられるように）
+        band(self.keep / "002-03-アタリ.png", (0, 0, 0), vertical=False)
+        band(self.keep / "layer-05-アタリ.png", self.GUIDE, vertical=True)
+        lined = Image.new("RGB", (24, 24), (255, 255, 255))
+        for y in range(10, 14):
+            for x in range(24):
+                lined.putpixel((x, y), (0, 0, 0))
+        for y in range(18, 24):
+            for x in range(18, 24):
+                lined.putpixel((x, y), (30, 30, 200))
+        lined.save(self.keep / "003-04-線画.png")
+        done = lined.copy()
+        for y in range(0, 6):
+            for x in range(0, 6):
+                done.putpixel((x, y), (30, 30, 200))
+        done.save(self.keep / "004-10-仕上げ.png")
+        self.rows = [
+            {"phase": "サムネイル", "image": str(self.keep / "001-02-サムネイル.png")},
+            {"phase": "アタリ", "image": str(self.keep / "002-03-アタリ.png")},
+            {"phase": "線画", "image": str(self.keep / "003-04-線画.png")},
+            {"phase": "仕上げ", "image": str(self.keep / "004-10-仕上げ.png")},
+        ]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def final_png(self, color=(200, 200, 30)) -> Path:
+        path = self.d / "20261202-000000-5.png"
+        info = PngImagePlugin.PngInfo()
+        meta = {"text": "赤いマフラーの子", "way": "phases",
+                "stages": str(self.keep), "phases": self.rows}
+        info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False))
+        Image.new("RGB", (24, 24), color).save(path, pnginfo=info)
+        return path
+
+    def test_package_starts_blank_then_atari_steps(self):
+        src = self.final_png()
+        out = to_movie.export_keyframes(src, self.d / "pkg")
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        names = [s["name"] for s in manifest["stages"]]
+        self.assertEqual(names[0], "白紙")
+        self.assertNotIn("サムネイル", names)          # 土台は見せない
+        self.assertGreaterEqual(names.count("アタリ"), 2)   # アタリは途中の絵に分かれる
+        self.assertEqual(names[names.index("アタリ"):][-4:], ["アタリ", "線画", "仕上げ", "完成"])
+        self.assertEqual(manifest["final"], "final.png")
+        self.assertEqual((out / "final.png").read_bytes(), src.read_bytes())
+        # 先頭は白紙そのもの
+        with Image.open(out / manifest["stages"][0]["file"]) as im:
+            self.assertEqual(color_count(im, (255, 255, 255), tol=0), 24 * 24)
+        # アタリの絵はガイドのレイヤー（緑の帯）で、工程の絵（黒い帯）ではない。
+        # 緑の画素はアタリの並びの中で増えていき、最後はガイドの全面になる
+        atari_files = [s["file"] for s in manifest["stages"] if s["name"] == "アタリ"]
+        greens, blacks = [], []
+        for f in atari_files:
+            with Image.open(out / f) as im:
+                greens.append(color_count(im, self.GUIDE))
+                blacks.append(color_count(im, (0, 0, 0)))
+        self.assertEqual(greens, sorted(greens))
+        self.assertEqual(greens[-1], 4 * 24)
+        self.assertTrue(any(0 < g < 4 * 24 for g in greens))   # 途中まで描かれたアタリがある
+        self.assertEqual(blacks[-1], 0)
+
+    def test_package_without_guide_layer_uses_atari_stage_image(self):
+        (self.keep / "layer-05-アタリ.png").unlink()
+        src = self.final_png()
+        out = to_movie.export_keyframes(src, self.d / "pkg")
+        manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+        names = [s["name"] for s in manifest["stages"]]
+        self.assertEqual(names[0], "白紙")
+        self.assertNotIn("サムネイル", names)
+        last_atari = [s["file"] for s in manifest["stages"] if s["name"] == "アタリ"][-1]
+        with Image.open(out / last_atari) as im:
+            self.assertEqual(color_count(im, (0, 0, 0)), 4 * 24)   # 工程の絵の黒い帯
+
+    def test_gif_draws_atari_from_blank_and_never_shows_thumbnail(self):
+        src = self.final_png()
+        out, source = to_movie.export_gif(src, self.d / "process.gif")
+        self.assertEqual(source, "strokes")
+        frames, _ = frames_of(out)
+        self.assertGreater(len(frames), 6)
+        # 最初は白紙（描かれた画素が無い）
+        self.assertEqual(color_count(frames[0][0], (255, 255, 255), tol=8), 24 * 24)
+        # 土台（サムネイルの全面の色）はどのフレームにも出ない
+        for f, _d in frames:
+            self.assertLess(color_count(f, self.THUMB), 24 * 24 // 2)
+        # ガイドの緑が、途中まで描かれた状態を経て全面になる
+        greens = [color_count(f, self.GUIDE) for f, _ in frames]
+        self.assertEqual(max(greens), 4 * 24)
+        self.assertTrue(any(0 < g < 4 * 24 for g in greens))
+        # 最後は完成した絵そのもの
+        self.assertTrue(near(frames[-1][0].getpixel((8, 12)), (200, 200, 30)))
+
+
 if __name__ == "__main__":
     unittest.main()

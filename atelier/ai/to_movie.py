@@ -12,6 +12,12 @@ MovieMaker は一式の manifest.json を読んで、工程の絵をキーフレ
 置き場と工程の記録が埋めてある（atelier/ai/engine.py の _save）ので、
 保存済みの絵からでも一式を作れる。工程で描いていない絵（工程の記録が
 無い絵）は、過程の動画にはできないので、その旨を言って断る。
+
+見せ方の並び（一式・GIF 共通）: アタリのある絵では、土台（サムネイル）は
+見せない。土台は内側の基準で、最初から完成に近い絵を見せることになる
+（利用者の決まり）。過程は白紙から始めて、アタリ（土台から起こした
+色分けガイドのレイヤーが残っていれば、その絵）を筆の順に描き、
+それ以降の工程を順に重ねる。
 """
 from __future__ import annotations
 
@@ -21,6 +27,9 @@ from pathlib import Path
 
 FORMAT = "atelier.keyframes.v1"   # 一式の形式の名前。MovieMaker 側と合わせる
 FINAL_NAME = "完成"               # 工程の絵と完成した絵が違うときに、最後に足す絵の名前
+ATARI_NAME = "アタリ"             # 過程の見せ方の起点になる工程
+PAPER_NAME = "白紙"               # 一式の先頭に置く、まだ何も描かれていない紙の絵の名前
+ATARI_PARTS = 6                   # アタリを白紙から何枚に分けて見せるか（途中の枚数。完成したアタリは別に足す）
 
 
 def _phase_rows(meta: dict, keep: Path | None) -> list[dict]:
@@ -68,10 +77,61 @@ def collect(src: str | Path) -> tuple[dict, list[tuple[str, Path]], Path]:
     return meta, picked, src
 
 
+def _atari_guide(meta: dict) -> Path | None:
+    """アタリのガイド（土台の絵から起こした、部位ごとに色分けしたガイド）の絵。
+
+    工程の作業置き場にレイヤーのファイル（layer-*-アタリ.png）として残っている
+    （atelier/ai/phases.py が下塗りのときにレイヤーをファイルにも残す）。
+    無ければ None（アタリの工程の絵を使う）"""
+    keep = Path(str(meta.get("stages") or "")) if meta.get("stages") else None
+    if keep is None or not keep.is_dir():
+        return None
+    found = sorted(keep.glob("layer-*-アタリ.png"))
+    return found[-1] if found else None
+
+
+def _process_sequence(meta: dict, picked: list[tuple[str, Path]]) -> list[tuple[str, Path]] | None:
+    """過程の見せ方の並び。アタリのある絵では土台（サムネイル）を見せないので、
+    最初はアタリ（ガイドのレイヤーが残っていればその絵）で、残りはアタリより
+    後の工程にする。アタリの無い絵では None（今までの並びを使う）"""
+    for i, (name, _p) in enumerate(picked):
+        if name == ATARI_NAME:
+            guide = _atari_guide(meta)
+            return [(ATARI_NAME, guide if guide is not None else picked[i][1])] + picked[i + 1:]
+    return None
+
+
+def _atari_steps(atari, parts: int = ATARI_PARTS) -> list | None:
+    """白紙からアタリの絵までを、筆の順（brush_reveal）に分けた途中の絵。
+
+    [白紙, 途中…, アタリの絵] を返す。線は 1 本ずつ順に現れる（Plan の決まり）。
+    再構成できないとき（部品が無い・差が無い）は None"""
+    try:
+        from PIL import Image
+        from atelier.paint import brush_reveal
+        paper = Image.new("RGB", atari.size, "white")
+        plan = brush_reveal.Plan(paper, atari)
+        if plan.empty():
+            return None
+        frames = [paper]
+        for j in range(1, parts + 1):
+            f = plan.frame(j / (parts + 1))
+            if f.tobytes() != frames[-1].tobytes():
+                frames.append(f)
+        if frames[-1].tobytes() != atari.tobytes():
+            frames.append(atari)
+        return frames if len(frames) >= 3 else None
+    except Exception:   # noqa: BLE001  再構成が使えない環境では、白紙→アタリの 2 枚で出す（呼び側）
+        return None
+
+
 def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path:
     """工程の絵と完成した絵を、MovieMaker 用の一式（フォルダ）に書き出す。
 
     一式の中身: 工程の順の PNG（01-工程名.png …）と manifest.json。
+    アタリのある絵では見せ方の並びにする: 先頭は白紙、次にアタリを筆の順に
+    分けた途中の絵（アタリの名前で複数枚）、それ以降の工程が続き、土台
+    （サムネイル）は入れない。アタリの無い絵では工程の絵をそのまま並べる。
     最後のキーフレームは完成した絵そのものにする: 最後の工程の絵が
     完成した絵とバイト単位で同じならそれを最後とし、違うなら完成した
     絵を final.png として足す。返すのは一式のフォルダ"""
@@ -81,18 +141,39 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
     out = Path(out_dir) if out_dir else src.parent / f"{src.stem}-movie"
     out.mkdir(parents=True, exist_ok=True)
     final_bytes = src.read_bytes()
+    with Image.open(src) as im:
+        size = [im.width, im.height]
     stages: list[dict] = []
-    for i, (name, p) in enumerate(picked):
-        fname = f"{i + 1:02d}-{name}.png"
-        shutil.copyfile(p, out / fname)
+
+    def put(name: str, path: Path | None = None, image=None) -> None:
+        fname = f"{len(stages) + 1:02d}-{name}.png"
+        if image is not None:
+            image.save(out / fname)
+        else:
+            shutil.copyfile(path, out / fname)
         stages.append({"name": name, "file": fname})
+
+    seq = _process_sequence(meta, picked)
+    if seq is not None:
+        # 見せ方: 白紙から、アタリを筆の順に 1 本ずつ描き、それ以降の工程を重ねる。
+        # 土台（サムネイル）は内側の基準なので一式には入れない
+        atari_img = _on_canvas(seq[0][1], (size[0], size[1]))
+        steps = _atari_steps(atari_img)
+        if steps is None:   # 筆の再構成が使えないときも、出だしは白紙にする
+            steps = [Image.new("RGB", (size[0], size[1]), "white"), atari_img]
+        put(PAPER_NAME, image=steps[0])
+        for f in steps[1:]:
+            put(ATARI_NAME, image=f)
+        rest = seq[1:]
+    else:
+        rest = picked
+    for name, p in rest:
+        put(name, path=p)
     if (out / stages[-1]["file"]).read_bytes() == final_bytes:
         stages[-1]["final"] = True
     else:
         shutil.copyfile(src, out / "final.png")
         stages.append({"name": FINAL_NAME, "file": "final.png", "final": True})
-    with Image.open(src) as im:
-        size = [im.width, im.height]
     manifest = {
         "format": FORMAT,
         "request": str(meta.get("text") or ""),
@@ -137,6 +218,7 @@ def _stroke_frames(images: list, total_frames: int) -> list | None:
         from atelier.paint import brush_reveal
         plans = []
         prev = Image.new("RGB", images[0].size, "white")
+        first = prev   # 過程は白紙から始まる。先頭の 1 枚はまだ何も描かれていない紙
         for im in images:
             plan = brush_reveal.Plan(prev, im)
             if not plan.empty():
@@ -146,7 +228,7 @@ def _stroke_frames(images: list, total_frames: int) -> list | None:
             return None
         weights = [max(1, len(p.strokes)) for p in plans]
         whole = sum(weights)
-        frames = []
+        frames = [first]
         for plan, wgt in zip(plans, weights):
             m = max(3, round(total_frames * wgt / whole))
             frames.extend(plan.frame(j / m) for j in range(1, m + 1))
@@ -164,18 +246,22 @@ def export_gif(src: str | Path, out_path: str | Path | None = None, *,
     塗りが広がる連続した過程）か "stages"（工程の絵をそのままつないだ簡易版）。
     簡易版になるのは、工程の絵が 1 枚しか残っていない絵や、再構成できない
     絵だけ。呼び側は "stages" のとき、その旨を利用者に出すこと。
+    並びは一式と同じ見せ方: アタリのある絵では土台（サムネイル）を出さず、
+    白紙からアタリ（ガイドのレイヤーがあればその絵）を描き始める。
     最後のフレームは完成した絵そのもので、final_ms だけ長く止める。
     工程の記録が無い絵は collect と同じく ValueError で断る"""
     _meta, picked, src = collect(src)
     out = Path(out_path) if out_path else src.parent / f"{src.stem}-process.gif"
-    paths = [p for _, p in picked]
+    seq = _process_sequence(_meta, picked)
+    base = seq if seq is not None else picked
+    paths = [p for _, p in base]
     if paths[-1].read_bytes() != src.read_bytes():
         paths.append(src)   # 最後は完成した絵そのもの（キーフレーム一式と同じ並び）
     from PIL import Image
     with Image.open(src) as im:
         target = _gif_target(im.size, max_size)
     images = [_on_canvas(p, target) for p in paths]
-    frames = _stroke_frames(images, total_frames) if len(picked) >= 2 else None
+    frames = _stroke_frames(images, total_frames) if len(base) >= 2 else None
     if frames:
         source = "strokes"
         kept = frames[:1]
