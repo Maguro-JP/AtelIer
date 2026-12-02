@@ -969,20 +969,31 @@ def blotch_mask(image):
     lum = luminance(image)
     keep = np.zeros(cand.shape, bool)
     count = 0
-    for k in range(1, n + 1):
-        comp = lab == k
+    h, w = cand.shape
+    # 塊ごとに絵全体の配列を作り直すと、塊の数 x 画素の数の計算になり、832x1216 の粒の多い絵で 37 秒かかった。
+    # 塊の枠を 1 画素広げた所だけで測る。広げた縁は塊の外（0）なので、穴埋めと距離は絵全体で測るのと同じになる
+    # （絵の端に触れる側は広げない。絵の外を 0 とみなすと距離が変わるため）
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        ys, xs = sl
+        if (ys.stop - ys.start) * (xs.stop - xs.start) < 9:
+            continue   # 枠が 9 画素未満なら、穴を埋めても面積は 9 に届かない
+        y0, y1 = max(ys.start - 1, 0), min(ys.stop + 1, h)
+        x0, x1 = max(xs.start - 1, 0), min(xs.stop + 1, w)
+        comp = lab[y0:y1, x0:x1] == k
         filled = ndimage.binary_fill_holes(comp)
         area = int(filled.sum())
         if area < 9 or area > 1024:
             continue
         if ndimage.distance_transform_edt(filled).max() < 3:
             continue   # 中身の無い細い形（線の一部）
-        px = b[filled]
+        px = b[y0:y1, x0:x1][filled]
         if px.min(axis=1).mean() > 240:
             continue   # 紙に近い白（目の光など）は斑点ではない
-        if lum[filled].mean() < 50:
+        if lum[y0:y1, x0:x1][filled].mean() < 50:
             continue   # インクの暗さ（線の一部）は斑点ではない
-        keep |= filled
+        keep[y0:y1, x0:x1] |= filled
         count += 1
     if not count:
         return None, 0
@@ -1388,6 +1399,8 @@ def horizon(image) -> dict:
     import numpy as np
     lum = luminance(image)
     h, w = lum.shape
+    if h < 2 or w < 3:
+        return {"readable": False}   # 縦の変化を測れない（1 行の絵で max が空の配列になり落ちた）
     gy = np.abs(np.diff(lum, axis=0))   # 縦の明るさの変化（横の線）
     col_max = gy.max(axis=0)
     col_arg = gy.argmax(axis=0)
@@ -2165,7 +2178,8 @@ def restore_border(image, ref, band: int):
     from PIL import Image, ImageDraw, ImageFilter
     w, h = image.size
     m = Image.new("L", (w, h), 255)
-    ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
+    if w - 1 - band * 2 >= band * 2 and h - 1 - band * 2 >= band * 2:   # 帯が絵より太いときは全部が縁（内側の四角を描くと落ちた）
+        ImageDraw.Draw(m).rectangle([band * 2, band * 2, w - 1 - band * 2, h - 1 - band * 2], fill=0)
     m = m.filter(ImageFilter.GaussianBlur(band))
     return Image.composite(ref.convert("RGB").resize((w, h)), image.convert("RGB"), m)
 
@@ -2377,15 +2391,25 @@ def _dark_blobs(image, lum_max=50):
     m = dark & lower
     lab, n = ndimage.label(m)
     out = []
-    for k in range(1, n + 1):
-        comp = ndimage.binary_fill_holes(lab == k)
+    # 塊の枠を 1 画素広げた所だけで測る（blotch_mask と同じ。塊ごとに絵全体の配列を作ると、線の欠片の多い絵で塊の数 x 画素の数になる）。
+    # 広げた縁は塊の外（0）で、絵の端の側は広げないので、穴埋めと削りは絵全体で測るのと同じになる
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        if (sl[0].stop - sl[0].start) * (sl[1].stop - sl[1].start) < 50:
+            continue   # 枠が 50 画素未満なら、穴を埋めても面積は 50 に届かない
+        y0, y1 = max(sl[0].start - 1, 0), min(sl[0].stop + 1, h)
+        x0, x1 = max(sl[1].start - 1, 0), min(sl[1].stop + 1, w)
+        comp = ndimage.binary_fill_holes(lab[y0:y1, x0:x1] == k)
         area = int(comp.sum())
         if area < 50 or area > h * w * 0.15:
             continue
         ys, xs = np.nonzero(comp)
+        ys, xs = ys + y0, xs + x0
         cy, cx = ys.mean(), xs.mean()
         er = ndimage.binary_erosion(comp)
         by, bx = np.nonzero(comp & ~er)
+        by, bx = by + y0, bx + x0
         if len(bx) < 8:
             continue
         r = np.hypot(bx - cx, by - cy)
