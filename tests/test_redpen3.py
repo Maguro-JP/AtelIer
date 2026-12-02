@@ -25,7 +25,7 @@ from PIL import Image, ImageChops  # noqa: E402
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 
 from atelier.ai.engine import Studio  # noqa: E402
-from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests.test_draw import FakePainter, FakeWords, assume_parts  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
 
 
@@ -48,6 +48,7 @@ class Base(unittest.TestCase):
         # 前の試験の回（止めた回など）が残した仮のファイルは数えない。この回に増えた物だけを見る
         self._tmp_before = set(Path(tempfile.gettempdir()).glob("cd-redpen-*.png"))
         self.qapp = app()
+        assume_parts(self)   # 偽の描き手で直しを走らせる。torch の無い機械でも直しの道を通す
         self.tmp = TemporaryDirectory()
         self.d = Path(self.tmp.name)
         self.out = self.d / "out"
