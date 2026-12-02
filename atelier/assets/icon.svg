@@ -1,7 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="AtelIer のアイコン">
   <title>AtelIer</title>
-  <rect width="256" height="256" rx="48" fill="#17181b"/>
-  <text x="128" y="176" text-anchor="middle" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif"
-        font-size="150" font-weight="700" fill="#ff5a1f">AI</text>
-  <rect x="48" y="200" width="160" height="10" rx="5" fill="#e5322d"/>
+  <!-- ペン先の形が A、ペン先の割れ目と空気穴が I（AI）。インクの光で AI を添える -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a2b31"/>
+      <stop offset="1" stop-color="#0b0c0e"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.55" r="0.45">
+      <stop offset="0" stop-color="#ff5a1f" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ff5a1f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="nib" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#ffc85a"/>
+      <stop offset="0.5" stop-color="#ff641f"/>
+      <stop offset="1" stop-color="#e0261f"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0.3">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0.0"/>
+    </linearGradient>
+    <clipPath id="clip"><use href="#A"/></clipPath>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <rect width="256" height="256" rx="56" fill="url(#halo)"/>
+  <!-- ペン先の形の A（先が上、下を切り欠いて 2 本の足にする） -->
+  <path id="A" d="M128 30 L200 204 Q203 214 193 214 L162 214 Q156 214 154 208 L128 166 L102 208 Q100 214 94 214 L63 214 Q53 214 56 204 Z"
+        fill="url(#nib)" stroke="url(#nib)" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="0" y="0" width="256" height="256" fill="url(#sheen)" clip-path="url(#clip)"/>
+  <!-- I: ペン先の割れ目と空気穴 -->
+  <path d="M128 46 L128 120" stroke="#141518" stroke-width="5.5" stroke-linecap="round"/>
+  <circle cx="128" cy="132" r="9" fill="#141518"/>
+  <!-- インクの光（AI） -->
+  <path d="M186 40 L189.5 50.5 L200 54 L189.5 57.5 L186 68 L182.5 57.5 L172 54 L182.5 50.5 Z" fill="#ffffff"/>
 </svg>
