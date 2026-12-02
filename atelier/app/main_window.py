@@ -445,33 +445,26 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         edit_open.setToolTip("手元の絵を開き、赤ペンで囲んだ所だけを AI に直させます。囲みの外は変えません")
         file.addAction(edit_open)
         file.addAction(S["save"])
-        file.addAction(QAction("名前を付けて保存…", self, shortcut="Ctrl+Shift+S", triggered=lambda: self.save_project(ask=True)))
+        file.addAction(QAction("名前を付けて保存…", self, shortcut="Ctrl+Shift+S", triggered=lambda: self.save_project(ask=True),
+                               toolTip="名前と置き場を選んで、作業ファイル（レイヤー・赤ペンの印ごと）に保存します（Ctrl+Shift+S）"))
         # 保存と書き出しの間。拡張はこの区切りの前に、自分のファイルの種類の項目を足す
         self.file_extension_anchor = file.addSeparator()
         take = QAction("ほかのアプリから引き継ぐ…", self, triggered=lambda: __import__("atelier.app.migrate_dialog", fromlist=["x"]).open_import(self))
         take.setToolTip("CharacterDesigner の設定・模型の好み・ライブラリー・描く部品を、選んで引き継ぎます")
         file.addAction(take)
-        # スマホから頼む: 既定は切ってある。入れたときだけ、同じ Wi-Fi の中に頼みの受け口を開く
-        self.phone_action = QAction("スマホから頼む", self, checkable=True, toggled=self.toggle_phone)
-        self.phone_action.setToolTip("同じ Wi-Fi のスマホのブラウザから頼みを送り、出来た絵をスマホで見ます。入れると開く URL を出します")
-        file.addAction(self.phone_action)
-        # Company から頼む: 既定は入れてある。口はこの PC の中（127.0.0.1）だけに開き、Company の登録簿に自分の口を書く
-        self.company_action = QAction("Company から頼めるようにする", self, checkable=True)
-        self.company_action.setToolTip("Company の役職の AI から、AtelIer に絵を頼めるようにします。口はこの PC の中だけに開きます")
-        self.company_action.setChecked(self.company_link_wanted())
-        self.company_action.toggled.connect(self.toggle_company_link)
-        file.addAction(self.company_action)
-        from PySide6.QtCore import QTimer
-        from PySide6.QtGui import QGuiApplication
-        if self.company_action.isChecked() and QGuiApplication.platformName() != "offscreen":
-            # 画面の無い試験では開かない（試験のたびに利用者の登録簿を書き換えないため）
-            QTimer.singleShot(0, self.start_company_link)
         out = file.addMenu("書き出す")
-        out.addAction(QAction("PNG（重ねた 1 枚）…", self, shortcut="Ctrl+E", triggered=self.save_as))
-        out.addAction(QAction("PSD（レイヤーごと）…", self, triggered=self.export_psd))
+        # 書き出しは形ごとに残る物が違う（重ねた 1 枚か、レイヤーごとか、記録が要るか）ので、選ぶ前にツールチップで分かるようにする
+        out.setToolTipsVisible(True)
+        out.addAction(QAction("PNG（重ねた 1 枚）…", self, shortcut="Ctrl+E", triggered=self.save_as,
+                              toolTip="見えているレイヤーを重ねた 1 枚の PNG に書き出します。透明な所は透明のまま残します（Ctrl+E）"))
+        out.addAction(QAction("PSD（レイヤーごと）…", self, triggered=self.export_psd,
+                              toolTip="レイヤーを分けたまま PSD に書き出します。レイヤーの名前・表示・不透明度も残します"))
         # タイムラプスは表示のメニューの奥にしか書き出しが無く、見つからなかった。ファイルの「書き出す」からも出せるようにする
-        out.addAction(QAction("タイムラプスを GIF に…", self, triggered=lambda: self.export_timelapse(False)))
-        out.addAction(QAction("タイムラプスを動画（MP4）に…", self, triggered=lambda: self.export_timelapse(True)))
+        record_hint = "記録が無いときは書き出せません（「表示」→「タイムラプス」→「タイムラプスを記録する」で記録します）"
+        out.addAction(QAction("タイムラプスを GIF に…", self, triggered=lambda: self.export_timelapse(False),
+                              toolTip="線を引いたり AI が描いたりした過程の記録を、動く GIF に書き出します。" + record_hint))
+        out.addAction(QAction("タイムラプスを動画（MP4）に…", self, triggered=lambda: self.export_timelapse(True),
+                              toolTip="描いた過程の記録を MP4 の動画に書き出します。MP4 を作れない PC では動く WebP にします。" + record_hint))
         # 置き場はボタンを並べず、1 つの下の段にまとめる（開くたびに作り直し、保存先を変えたらすぐ合うようにする）
         from atelier.files import folders
         self.folder_menu = file.addMenu("ディレクトリを開く")
@@ -480,7 +473,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         file.addSeparator()
         file.addAction(S["trash"])
         file.addSeparator()
-        file.addAction(QAction("終了", self, shortcut="Ctrl+Q", triggered=self.close))
+        file.addAction(QAction("終了", self, shortcut="Ctrl+Q", triggered=self.close,
+                               toolTip="AtelIer を閉じます。作業ファイルに保存していない変更があれば、閉じる前に保存するかを聞きます（Ctrl+Q）"))
         edit = self.menuBar().addMenu("編集")
         edit.setToolTipsVisible(True)
         edit.addAction(S["undo"])
@@ -832,6 +826,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         from atelier.models import ratings
         ratings.on_change(self._models_changed)
         setting_menu = self.menuBar().addMenu("設定")
+        # 説明はツールチップに出す（この段だけ出さない設定で、受け口の切り替えに書いた「入れると何が開くか」が見えなかった）
+        setting_menu.setToolTipsVisible(True)
         setting_menu.addAction(QAction("設定…", self, shortcut="Ctrl+,", triggered=self.open_settings))
         setting_menu.addAction(QAction("キーの設定…", self, triggered=self.open_keys))
         setting_menu.addAction(QAction("作風の登録…", self, triggered=self.open_favorites,
@@ -843,6 +839,25 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         setting_menu.addAction(QAction("確かめの窓をまた出す", self, triggered=self.reset_confirms,
                                        toolTip="「次から聞かない」を選んだ確かめの窓を、また出すようにします"))
         setting_menu.addAction(QAction("予約を全部消す", self, triggered=lambda: (self.scheduler.clear(), self.say("予約を全部消しました"))))
+        # 外から頼む受け口の入り切り。開く・保存・書き出しのファイルの操作ではなく、入れたままを覚える設定なので「設定」に置く
+        # （前は「ファイル」に並び、ファイルの操作と紛れた）
+        setting_menu.addSeparator()
+        # スマホから頼む: 既定は切ってある。入れたときだけ、同じ Wi-Fi の中に頼みの受け口を開く
+        self.phone_action = QAction("スマホから頼む", self, checkable=True, toggled=self.toggle_phone)
+        self.phone_action.setToolTip("同じ Wi-Fi のスマホのブラウザから頼みを送り、出来た絵をスマホで見ます。入れると開く URL を出します")
+        setting_menu.addAction(self.phone_action)
+        # Company から頼む: 既定は入れてある。口はこの PC の中（127.0.0.1）だけに開き、Company の登録簿に自分の口を書く
+        self.company_action = QAction("Company から頼めるようにする", self, checkable=True)
+        self.company_action.setToolTip("Company の役職の AI から、AtelIer に絵を頼めるようにします。口はこの PC の中だけに開きます")
+        self.company_action.setChecked(self.company_link_wanted())
+        self.company_action.toggled.connect(self.toggle_company_link)
+        setting_menu.addAction(self.company_action)
+        setting_menu.addSeparator()   # 後から足す項目（言葉の模型を選ぶ…）と切り替えを分ける
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QGuiApplication
+        if self.company_action.isChecked() and QGuiApplication.platformName() != "offscreen":
+            # 画面の無い試験では開かない（試験のたびに利用者の登録簿を書き換えないため）
+            QTimer.singleShot(0, self.start_company_link)
         sel = self.menuBar().addMenu("選択範囲")
         sel.addAction(S["select_all"])
         sel.addAction(S["deselect"])

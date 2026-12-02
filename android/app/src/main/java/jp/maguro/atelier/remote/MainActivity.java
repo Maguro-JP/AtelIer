@@ -20,7 +20,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 /**
- * PC の AtelIer（「ファイル」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
+ * PC の AtelIer（「設定」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
  * 次からはアプリを開くだけでそのページを出す。頼む・進み具合を見る・出来た絵を見るのは、PC が出すページがそのまま行う。
  * アプリは住所を覚えて開くだけにし、頼みの中身には触らない（PC の側を直せば、アプリを入れ直さずに済む）。
  */
@@ -62,7 +62,7 @@ public class MainActivity extends Activity {
         box.addView(title);
 
         TextView how = new TextView(this);
-        how.setText("PC の AtelIer で「ファイル」→「スマホから頼む」を入れると URL が出ます。"
+        how.setText("PC の AtelIer で「設定」→「スマホから頼む」を入れると URL が出ます。"
                 + "スマホと PC を同じ Wi-Fi につなぎ、その URL をここに打ちます（Company の「スマホをつなぐ」の URL も開けます）。");
         how.setTextSize(15);
         how.setPadding(0, dp(12), 0, dp(12));

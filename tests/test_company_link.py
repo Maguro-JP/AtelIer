@@ -105,7 +105,7 @@ class CompanyWindowTest(unittest.TestCase):
             self.assertFalse(w.company_on())   # 画面の無い試験では自動で開かない
             sent = []
             w.send = lambda once=None: sent.append(once)
-            action = menu_action(w, "ファイル", "Company から頼めるようにする")
+            action = menu_action(w, "設定", "Company から頼めるようにする")
             self.assertIsNotNone(action)
             action.setChecked(False)
             action.setChecked(True)

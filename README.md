@@ -24,8 +24,8 @@ CharacterDesigner の描画アプリから、キャラクターデザイン以�
 - AI が使う: 人の筆と同じ経路で線を引く入口（`Canvas.draw_stroke`）と、チャットの言葉でアプリを操作する仕組み
 - ファイル: 作業ファイル（`.atelier`、レイヤーごと）、PNG と PSD の書き出し、自動保存、ごみ箱、タイムラプス
 - 見た目: 7 つのテーマ、欄の配置の保存、メニューと帯の並べ替え
-- スマホから頼む: 「ファイル」→「スマホから頼む」で出る URL を、同じ Wi-Fi のスマホで開くと、頼みを送り、進み具合と出来た絵を見られる（既定は切ってある）。Android ではアプリ（Release の `AtelIer-Remote-<版>.apk`）でも開け、iPhone は Safari の「ホーム画面に追加」でアプリのように開ける
-- Company から頼む: 起動すると、この PC の中だけに MCP の口を開き、共有の登録簿に書く。Company の役職の AI が `atelier__draw` で頼み、`atelier__status` で進み具合を見る（「ファイル」→「Company から頼めるようにする」で切れる）
+- スマホから頼む: 「設定」→「スマホから頼む」で出る URL を、同じ Wi-Fi のスマホで開くと、頼みを送り、進み具合と出来た絵を見られる（既定は切ってある）。Android ではアプリ（Release の `AtelIer-Remote-<版>.apk`）でも開け、iPhone は Safari の「ホーム画面に追加」でアプリのように開ける
+- Company から頼む: 起動すると、この PC の中だけに MCP の口を開き、共有の登録簿に書く。Company の役職の AI が `atelier__draw` で頼み、`atelier__status` で進み具合を見る（「設定」→「Company から頼めるようにする」で切れる）
 
   ![スマホの画面に、頼む欄と「描く」のボタン、今の工程、出来た絵の一覧が並んでいるページ](docs/images/phone-request-page.png)
 
