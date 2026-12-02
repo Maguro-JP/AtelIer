@@ -69,6 +69,17 @@ class BelongJudgment(unittest.TestCase):
         # 模型が答えられないときは、固定した定義で埋めず、読めた語と頼みの語の突き合わせのまま返す
         res = run_check(UNIFORM, GOT_UNIFORM, Boom())
         self.assertEqual(res["extra"], ["skirt", "pleated skirt", "jacket", "hat"])
+        # ただし判断できなかった物は、崩れにも描かない物にもしない（数えると制服のスカートで描き直し続け、
+        # 描かない物に足すと頼んだ制服のスカートまで描かれなくなる）
+        self.assertFalse(res["judged"])
+        self.assertEqual(requestcheck.counted_extras(res), [])
+        from atelier.ai import phases
+        self.assertEqual(phases._extra(res), [])
+
+    def test_judged_extras_are_counted(self):
+        res = run_check(UNIFORM, GOT_UNIFORM, Reply('["skirt", "pleated skirt", "jacket"]'))
+        self.assertTrue(res["judged"])
+        self.assertEqual(requestcheck.counted_extras(res), ["hat"])
 
 
 class JudgeBelong(unittest.TestCase):
