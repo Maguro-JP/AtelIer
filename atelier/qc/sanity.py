@@ -277,16 +277,24 @@ def eyes_outside(got: dict, prompt: str = "") -> list[str]:
 def check(image, prompt: str = "", tags: dict | None = None) -> dict:
     """描いた絵（道か PIL）を検品する。bad は崩れの説明、avoid は次に描くときの打ち消しに足す言葉。
     部品が無ければ readable を False にして返す（見ていない絵を、通ったことにしない）"""
-    from PIL import Image
     if os.environ.get("ATELIER_CHECK") == "off":
         return {"readable": False, "bad": [], "avoid": [], "reason": "検品を止めています（ATELIER_CHECK=off）"}
+    import shutil
     import tempfile
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        return _check(image, prompt, tags, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)   # 1 枚ごとに書く絵（約 2MB）を残さない。前は消さずに一時の置き場に溜めていた
+
+
+def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
+    from PIL import Image
     im = Image.open(image).convert("RGB") if isinstance(image, (str, Path)) else image.convert("RGB")
     res: dict = {"readable": True, "bad": [], "avoid": [], "why": []}
-    tmp = Path(tempfile.mkdtemp())
     src = str(image) if isinstance(image, (str, Path)) else str(tmp / "sanity.png")
     if not isinstance(image, (str, Path)):
-        im.save(src)
+        im.save(src, compress_level=1)   # 画素は同じ。タグの模型が道で読むので書く
     from atelier.files.paths import use_tools_gen
     use_tools_gen()
     try:
@@ -325,7 +333,11 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
     try:
         import numpy as np
         import edit
-        seg = np.asarray(edit.parts(src).resize(im.size, Image.NEAREST))
+        if isinstance(image, (str, Path)):
+            seg = np.asarray(edit.parts(src).resize(im.size, Image.NEAREST))   # 絵の隣の .parts.png を使い回す
+        else:
+            from atelier.qc import hand_check as handcheck
+            seg = handcheck.parts_of(im)   # 手の検品が同じ絵で作った部位分けを使い回す
         parts = count_parts(seg, people)
         res["counts"] = parts["counts"]
         # 塊の数も記録だけにする。膝に置いた手で腕が 2 つに切れ、外れ 1・当たり 0 だった（library の 44 枚）
@@ -337,7 +349,7 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
             res["why"].append("顔の外の目: タグの模型が無く、顔を隠した絵を読み直せません")
         else:
             p = tmp / "hidden.png"
-            hidden.save(p)
+            hidden.save(p, compress_level=1)
             outside = eyes_outside(tg.read(str(p)), prompt)
             if outside:
                 res["bad"].append("顔の外に目（" + "、".join(outside) + "）")

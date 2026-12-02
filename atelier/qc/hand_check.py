@@ -48,10 +48,58 @@ def ensure_models(fetch: bool = True) -> bool:
 LEAST = 0.3   # 手のひらの確からしさの下限。拾った手は measure の手らしさ（0.5 以上）で確かめる
 
 
+def exact_key(im) -> tuple:
+    """絵の大きさと全部の画素の md5（832x1216 で約 5 ミリ秒）。縮めた絵の指紋では、囲みの中だけを直した絵を前の絵と取り違える"""
+    import hashlib
+    rgb = im.convert("RGB")
+    return (rgb.size, hashlib.md5(rgb.tobytes()).hexdigest())
+
+
+_FOUND: dict = {}   # (画素まで同じかの鍵, 下限, 探す関数) → 見つけた手のひら。手の検品と体の検品（sanity.stray_hands）が同じ絵で 2 度探していた
+_PARTS: dict = {}   # (画素まで同じかの鍵, 部位分けの関数) → 部位分けの配列。手の検品と体の検品が、別々の一時ファイルに書いて 2 度作っていた
+
+
+def parts_of(im):
+    """部位分け（tools/gen/edit.py の parts）の番号の配列を、同じ絵につき 1 回だけ作る。
+    edit.parts は絵の隣の .parts.png を使い回すが、PIL の絵は呼ぶたびに新しい一時の置き場に書いていたので、使い回せず、
+    一時の置き場も消さずに残していた。模型か部品が無ければ例外をそのまま上げる（失敗は覚えない）"""
+    import shutil
+    import tempfile
+    import numpy as np
+    from PIL import Image
+    from atelier.files.paths import use_tools_gen
+    use_tools_gen()
+    import edit
+    key = (exact_key(im), edit.parts)
+    if key not in _PARTS:
+        d = tempfile.mkdtemp()
+        try:
+            src = Path(d) / "parts.png"
+            im.convert("RGB").save(src, compress_level=1)   # 画素は同じ（PNG は縮めても画素を変えない）。書く時間を縮める
+            seg = np.asarray(edit.parts(str(src)).resize(im.size, Image.NEAREST))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+        seg.setflags(write=False)   # 2 つの検品で同じ配列を渡すので、書き換えられないようにする
+        _PARTS.clear()
+        _PARTS[key] = seg
+    return _PARTS[key]
+
+
 def find_hands(hands, im, keep: bool = True):
     """絵全体と、重ねて切った区画（一辺 = 短い辺の 6 割）の両方で手のひらを探す。
     手のひらを探す模型は絵を 192 画素に縮めて読むので、全身の絵では手が数画素になり、
-    仕上げたビキニの絵では 2 つの手のうち 1 つも見つからなかった。区画で探すと手が大きく写る"""
+    仕上げたビキニの絵では 2 つの手のうち 1 つも見つからなかった。区画で探すと手が大きく写る。
+    同じ絵（画素まで同じ）では探し直さない（区画ごとに模型を通すので、1 枚で区画の数だけ模型を回す）"""
+    key = (exact_key(im), LEAST, getattr(hands, "detect_palms", None))
+    if key not in _FOUND:
+        _FOUND.clear()
+        _FOUND[key] = _find_palms(hands, im)
+    found = list(_FOUND[key])
+    # keep=False は (中心 x, 中心 y, 枠) をそのまま返す（手首から離れた手を数える atelier/qc/sanity.py が使う）
+    return keep_hands(im, found) if keep else found
+
+
+def _find_palms(hands, im) -> list:
     w, h = im.size
     found: list[tuple[float, float, str]] = []
 
@@ -72,8 +120,7 @@ def find_hands(hands, im, keep: bool = True):
             tile = im.crop((x, y, min(w, x + side), min(h, y + side)))
             for b in hands.detect_palms(tile, LEAST):
                 add(b, x, y)
-    # keep=False は (中心 x, 中心 y, 枠) をそのまま返す（手首から離れた手を数える atelier/qc/sanity.py が使う）
-    return keep_hands(im, found) if keep else found
+    return found
 
 
 _KP: dict = {}
@@ -319,15 +366,7 @@ def _drop_non_hands(out: dict, im=None, seg=None, kp=None) -> dict:
         return out
     if seg is None:
         try:
-            import tempfile
-            import numpy as np
-            from PIL import Image
-            from atelier.files.paths import use_tools_gen
-            use_tools_gen()
-            import edit
-            src = Path(tempfile.mkdtemp()) / "hands.png"
-            im.convert("RGB").save(src)
-            seg = np.asarray(edit.parts(str(src)).resize(im.size, Image.NEAREST))
+            seg = parts_of(im)
         except Exception:   # noqa: BLE001  部位分けが読めなければ外さない（見逃しを増やさない）
             return out
     import numpy as np
