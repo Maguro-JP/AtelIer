@@ -52,6 +52,12 @@ class ReadThresholdTest(unittest.TestCase):
         self.assertEqual(res["missing"], ["red scarf"])
         self.assertEqual(res["people"], ["solo 0.1"])
 
+    def test_helmet_knight_with_weak_gender_read_stays_one_person(self):
+        # 低い所まで読んでも、兜の騎士（男女の読めない 1other）を 2 人目に数え直さない
+        res = run_check("1boy, solo, knight, armor", {"1other": 0.8, "1boy": 0.27, "solo": 0.9, "knight": 0.8, "armor": 0.9})
+        self.assertEqual(res["people"], [])
+        self.assertEqual(res["missing"], [])
+
     def test_returned_read_keeps_the_old_threshold(self):
         # 他の検品（人がいるか、体の数と目）に渡す read は、今まで通り 0.35 以上だけ
         res = run_check("1girl, solo", {"1girl": 0.95, "solo": 0.9, "hat": 0.3})
@@ -66,7 +72,7 @@ class StrayHandsInfoTest(unittest.TestCase):
         import os
         import tempfile
         import numpy as np
-        import scipy.ndimage  # noqa: F401  sys.modules を差し替える前に読む（差し替えの間に読むと、戻すときに消えて読み直せない）
+        __import__("importlib").import_module("scipy.ndimage")   # sys.modules を差し替える前に読む（差し替えの間に読むと、戻すときに消えて読み直せない）
         from PIL import Image
         from atelier.qc import hand_check as handcheck
         from atelier.qc import sanity
@@ -137,6 +143,38 @@ class WaistUpCropTest(unittest.TestCase):
         got = {"1girl": 0.9, "red scarf": 0.8}
         self.assertEqual(self.missing("1girl, red scarf, pleated skirt, cowboy shot", got), ["pleated skirt"])
         self.assertEqual(self.missing("1girl, red scarf, pleated skirt", got), ["pleated skirt"])
+
+
+class PortraitOfAnimalTest(unittest.TestCase):
+    """portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ていたので、犬の portrait を人として扱い、
+    人の手の検品（犬に人の手は無いので読めない）で読めない絵として描き直し続けた"""
+
+    def test_animal_portrait_is_animal(self):
+        from atelier.ai import phases
+        self.assertEqual(phases.subject_kind("dog, portrait"), "face")
+        self.assertEqual(phases.subject_kind("portrait of a cat"), "face")
+
+    def test_person_portrait_is_person(self):
+        from atelier.ai import phases
+        self.assertEqual(phases.subject_kind("1girl, portrait"), "person")
+        self.assertEqual(phases.subject_kind("portrait"), "person")
+        self.assertEqual(phases.subject_kind("portrait", {"readable": True, "people": [], "read": {}}), "person")
+
+
+class JapaneseCountWordTest(unittest.TestCase):
+    """頼んだ物の数を日本語の数の語で部分一致で探していたので、「三つ編み」「十字」の中の数を頼んだ数と読み、
+    塊の数と比べて「物の数が違う」としていた。数の語のすぐ後に漢字が続く（言葉の一部）ときは数えない。助数詞は数える"""
+
+    def test_number_inside_a_word_is_not_a_count(self):
+        from atelier.qc import subject_check as sc
+        self.assertIsNone(sc.asked_count("三つ編みの猫"))
+        self.assertIsNone(sc.asked_count("十字の模様のカップ"))
+
+    def test_counts_are_still_read(self):
+        from atelier.qc import subject_check as sc
+        self.assertEqual(sc.asked_count("林檎が三つ"), 3)
+        self.assertEqual(sc.asked_count("三つの林檎"), 3)
+        self.assertEqual(sc.asked_count("十個の林檎"), 10)
 
 
 if __name__ == "__main__":
