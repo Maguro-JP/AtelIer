@@ -31,7 +31,8 @@
 | `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける。ホーム画面のアイコンは `android/app/src/main/res/mipmap-*/` に置く |
 | `packaging/` | Windows の Setup.exe の組み方（CharacterDesigner のまま。AtelIer 用にはまだ直していない） |
 | `tests/` | テスト。見本の絵は `tests/fixtures/` |
-| `scripts/run_tests.py` | テストをファイルごとに別の処理で流す |
+| `scripts/run_tests.py` | テストをファイルごとに別の処理で流す。Actions の 4 組（`--shard I/4`）は `tests/shard_seconds.json` の秒の合計が釣り合うように分ける |
+| `scripts/ci_gate.sh` | Actions の作業ブランチの回で、中身が main に入っている commit の試験と組み立てを飛ばす（atelier-e2e が呼ぶ） |
 | `scripts/unmerged_fixes.py`、`scripts/validate.sh` | 作業ブランチで直した不具合のうち main に無い物を注意に出す（precheck と Actions の unmerged-fixes が呼ぶ） |
 | `docs/` | 決めたこと（knowledge/decisions.md）、この地図、モデルの一覧（models.md）、画像 |
 

@@ -2,14 +2,10 @@
 # 絵の模型でペンキをぶちまけたアートを描き（tools/icon/draw_tools.py）、「AI」の字を重ねる（tools/icon/atelier_icon.py）。
 # 題材ごとに並べて描く。1 題材 2 枚で 約 30〜60 分（CPU、模型の取得を含む。私の見積もり）。
 name: icon-draw
+# アイコンは決まったので、手で動かしたときだけ描く。前は push の paths で動き、main を取り込んだマージのコミットでも
+# 関係の無いブランチごとに 6 台 × 30〜60 分の機械を取っていた
 on:
   workflow_dispatch:
-  push:
-    branches-ignore: [main]
-    paths:
-      - "tools/icon/draw_tools.py"
-      - "tools/icon/atelier_icon.py"
-      - ".github/workflows/icon-draw.yml"
 permissions:
   contents: read
 concurrency:

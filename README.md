@@ -108,6 +108,7 @@ python -m atelier
 ```bash
 python3 scripts/run_tests.py                 # テストを、ファイルごとに別の処理で流します
 python3 scripts/run_tests.py test_brushtools # 1 ファイルだけ流します
+python3 scripts/run_tests.py -j 4 --shard 1/1 --save-seconds  # 全部を流し、Actions の組の分け方に使う秒を測り直します
 python3 -m pyflakes atelier                  # 静的な検査
 python3 scripts/unmerged_fixes.py            # 作業ブランチの直しで main に無い物を出します
 ```
