@@ -262,5 +262,34 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertTrue(any("サムネイルを描き直します" in s for s in said), said)
 
 
+class Picked(Exception):
+    """土台を選んだ所で止める（この試験はサムネイルより先を見ない）"""
+
+
+class BaseWeightTest(unittest.TestCase):
+    def test_best_base_is_chosen_by_weight_not_by_number_of_lines(self):
+        """「体から離れている物がある（6 個）」と「（1 個）」はどちらも 1 文。文の数で比べると、減っても進まなかったと数え、
+        同じ数なら先に描いた 6 個の土台を選んでいた（本物の回: 座って読書の頼みで、1 個の土台を捨てて 6 個の土台で進んだ）。
+        崩れの重さで比べ、1 個の土台を選ぶ"""
+        painter = SeedPainter()
+        count = {SEED: 6, SEED + phases.BASE_RESEED: 1}
+        said = []
+
+        def detached(_img):
+            return {"readable": True, "count": count.get(painter.base_seed, 6)}
+
+        def say(m):
+            said.append(m)
+            if "一番崩れの少ない土台" in m:
+                raise Picked(m)
+        C = tp.hand_only_checks(bad_times=0)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "detached", detached), mock.patch.object(phases, "THUMB_SHAPE", True):
+            with self.assertRaises(Picked) as got:
+                phases.draw(painter, PROMPT, SEED, (64, 96), Path(d) / "k", checks=C, say=say)
+        self.assertIn(f"種 {SEED + phases.BASE_RESEED}、", str(got.exception))
+        self.assertIn("（1 個）", str(got.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
