@@ -7,11 +7,23 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "SmilingWolf/wd-vit-tagger-v3"
 FILES = ["model.onnx", "selected_tags.csv"]
+
+
+def pass_stop(e: BaseException):
+    """「止める」の知らせ（engine.Stopped）だけは捨てずに外へ通す。検品の except は部品や模型が無くても描く流れを
+    止めないためのもので、緊急停止が裏の糸へ 1 回だけ投げ込んだ Stopped まで捨てると、止めたのに次の重い検品
+    （手・足・顔の模型、2 回目の言葉の模型）へ進み、止まるまで次の頼みが待たされた。
+    engine を読み込まずに比べる（torch の無い機械でも except の中で落ちない）。engine が読まれていなければ、
+    Stopped を投げる所（kill_thread・check_stop）も無いので、通す物も無い"""
+    eng = sys.modules.get("atelier.ai.engine")
+    if eng is not None and isinstance(e, eng.Stopped):
+        raise e
 
 
 def _tagger(fetch: bool):
@@ -81,7 +93,8 @@ def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str],
     try:
         from atelier.ai import thinker
         belong = thinker.judge_belong(tags, extra, model=model)
-    except Exception:   # 判断の部品が無くても検品は止めない
+    except Exception as e:   # 判断の部品が無くても検品は止めない
+        pass_stop(e)
         belong = None
     if belong is None:
         return extra, None
@@ -125,6 +138,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
                 "judged": belong is not None, "read": got,
                 "people": people(tags, full), "body": bodycheck.from_tags(full, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
+        pass_stop(e)
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
 

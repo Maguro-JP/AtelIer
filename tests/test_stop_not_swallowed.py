@@ -76,5 +76,77 @@ class ThinkerTest(unittest.TestCase):
         self.assertEqual(thinker.research("自転車", model=BrokenModel())["checklist"], [])
 
 
+class QcCallersTest(unittest.TestCase):
+    """検品の呼び手（頼んだ物の検品・調べて検品する形）が、judge_belong・research の通した Stopped を捨てないか。
+    精度優先の工程は requestcheck.check と subject_check.phase_flaws を通して思考の模型を呼ぶので、
+    thinker だけが通しても、呼び手の「部品が無くても検品は止めない」except で捨てられると止まらない"""
+
+    def _check(self, read, model):
+        import types
+        from unittest import mock
+        from PIL import Image
+        from atelier.qc import request_check as requestcheck
+        sys.path.insert(0, str(ROOT / "tools" / "gen"))
+        import tagger
+        fake = types.SimpleNamespace(read=read, missing=lambda prompt, got: [], extras=tagger.extras)
+        with mock.patch.object(requestcheck, "_tagger", lambda fetch: fake), \
+                mock.patch.dict(sys.modules, {"onnxruntime": sys.modules.get("onnxruntime") or types.ModuleType("onnxruntime")}), \
+                mock.patch.dict("os.environ", {"ATELIER_CHECK": ""}):
+            return requestcheck.check(Image.new("RGB", (8, 8), "white"), "1girl, solo, school uniform", model=model)
+
+    def test_stop_while_judged_extras(self):
+        from atelier.qc import request_check as requestcheck
+        with self.assertRaises(Stopped):
+            requestcheck.judged_extras("1girl, uniform", ["skirt"], model=StoppingModel())
+
+    def test_stop_while_request_check_judges(self):
+        with self.assertRaises(Stopped):
+            self._check(lambda path, threshold=0.35: {"skirt": 0.9, "1girl": 0.9, "solo": 0.9}, StoppingModel())
+
+    def test_stop_while_request_check_reads(self):
+        def read(path, threshold=0.35):
+            raise Stopped()   # tagger の読み込み中・読み取り中に投げ込まれた「止める」
+        with self.assertRaises(Stopped):
+            self._check(read, BrokenModel())
+
+    def test_broken_judge_still_checks(self):
+        res = self._check(lambda path, threshold=0.35: {"skirt": 0.9, "1girl": 0.9, "solo": 0.9}, BrokenModel())
+        self.assertTrue(res["readable"])
+        self.assertFalse(res["judged"])
+
+    def _stopping_research(self, subject, ask_web=None, fetch=None):
+        raise Stopped()
+
+    def test_stop_while_checklist_for(self):
+        import tempfile
+        from atelier.qc import research_check
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(Stopped):
+                research_check.checklist_for("penny-farthing", research=self._stopping_research, path=Path(d) / "s.json")
+
+    def test_stop_while_phase_flaws_researches(self):
+        import tempfile
+        from unittest import mock
+        from PIL import Image
+        from atelier.qc import research_check, subject_check
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(research_check, "_store", lambda: Path(d) / "s.json"):
+            with self.assertRaises(Stopped):
+                subject_check.phase_flaws(Image.new("RGB", (64, 64), "white"), "hasselblad 500c/m",
+                                          research=self._stopping_research)
+
+    def test_broken_research_does_not_stop_flow(self):
+        import tempfile
+        from unittest import mock
+        from PIL import Image
+        from atelier.qc import research_check, subject_check
+
+        def broken(subject, ask_web=None, fetch=None):
+            raise RuntimeError("壊れた")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(research_check, "_store", lambda: Path(d) / "s.json"):
+            self.assertIn("RuntimeError", research_check.checklist_for("x", research=broken)["note"])
+            res = subject_check.phase_flaws(Image.new("RGB", (64, 64), "white"), "hasselblad 500c/m", research=broken)
+        self.assertTrue(res["missing_parts"])
+
+
 if __name__ == "__main__":
     unittest.main()

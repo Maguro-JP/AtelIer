@@ -474,6 +474,8 @@ def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> d
             res["numbers"].update({f"調べた項目 {k}": v for k, v in rc["numbers"].items()})
         return res
     except Exception as e:   # noqa: BLE001  検品の部品が落ちても描く流れを止めない。読めなかったと残す
+        from atelier.qc.request_check import pass_stop
+        pass_stop(e)   # 「止める」だけは通す（調べ物の中で投げ込まれた Stopped を、ここで捨てない）
         return {"flaws": [], "regions": [], "numbers": {}, "missing_parts": [],
                 "unreadable": [f"題材の検品が落ちました（{type(e).__name__}）"]}
 

@@ -88,6 +88,8 @@ def checklist_for(subject: str, research=None, ask_web=None, fetch=None, path: P
     try:
         res = fn(subject, ask_web=ask_web, fetch=fetch)
     except Exception as e:   # noqa: BLE001  調べ物が落ちても描く流れを止めない
+        from atelier.qc.request_check import pass_stop
+        pass_stop(e)   # 「止める」だけは通す。捨てると止めたあとも検品の続きを測り続けた
         return {"subject": subject, "checklist": [], "source": "none", "note": f"調べられませんでした（{type(e).__name__}）"}
     items = remember(subject, res.get("checklist"), res.get("source", "none"), path)
     return {"subject": subject, "checklist": items, "source": res.get("source", "none") if items else "none",
