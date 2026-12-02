@@ -33,13 +33,31 @@ MANY = {"2girls": 0.35, "3girls": 0.35, "4girls": 0.35, "multiple girls": 0.35, 
 SOLO = ("solo", "1girl", "1boy", "1other")
 
 
+GENDER_LEAST = 0.2   # この値より低ければ、頼んだ男女の印は絵から読めなかったとみる（missing と同じ値）
+
+
+def stand_in(tags: str, got: dict) -> str | None:
+    """1 人（1boy か 1girl）を頼み、絵からはその男女が読めず 1other（男女の分からない 1 人）だけが読めたときの、頼んだ側の語。
+    兜をかぶった騎士は顔が隠れて男女が読めず、1other と読まれた。人数違いと「1boy が描かれていない」の 2 つで土台を落とし、
+    騎士の頼みはサムネイルの段から先へ進まなかった（本物の確かめ run 46891286644。土台 3 枚とも 1other 0.65〜0.84）。
+    頼んだ男女も読めている絵の 1other は 2 人目なので、ここでは代わりにしない"""
+    asked = [t.strip().lower() for t in tags.split(",")]
+    single = [t for t in ("1girl", "1boy") if t in asked]
+    if len(single) != 1 or "1other" in asked or got.get("1other", 0.0) < MANY["1other"]:
+        return None
+    if any(got.get(t, 0.0) >= GENDER_LEAST for t in ("1girl", "1boy")):
+        return None
+    return single[0]
+
+
 def people(tags: str, got: dict) -> list[str]:
     """頼んだ人数（solo / 1girl）と違う人数を描いた印。2 人目は手・足・顔の検品では崩れと読めず、描き直されずに残った"""
     asked = [t.strip().lower() for t in tags.split(",")]
     many = any(t in asked for t in MANY if not t.startswith("1")) or sum(t in asked for t in ("1girl", "1boy", "1other")) > 1
     if not any(t in SOLO for t in asked) or many:
         return []
-    out = [f"{t} {got[t]}" for t, least in MANY.items() if got.get(t, 0.0) >= least and t not in asked]
+    same = "1other" if stand_in(tags, got) else None   # 男女の読めない頼んだ 1 人は、2 人目に数えない
+    out = [f"{t} {got[t]}" for t, least in MANY.items() if got.get(t, 0.0) >= least and t not in asked and t != same]
     if "solo" in asked and got and got.get("solo", 0.0) < 0.2 and not out:
         out.append(f"solo {got.get('solo', 0.0)}")
     return out
@@ -86,7 +104,9 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
         # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
         # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
-        return {"readable": True, "missing": tg.missing(tags, got), "extra": extra, "belong": belong or [],
+        sub = stand_in(tags, got)
+        missing = [m for m in tg.missing(tags, got) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
+        return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
                 "judged": belong is not None, "read": got,
                 "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す

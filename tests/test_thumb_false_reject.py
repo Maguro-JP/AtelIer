@@ -107,7 +107,7 @@ class DetachedOnColorTest(unittest.TestCase):
 
 class ThumbnailDetachedUsesBaseTest(unittest.TestCase):
     def test_base_and_thumbnail_measure_detached_on_the_color_base(self):
-        """土台の検品（base_parts）とサムネイルの確かめ（m_thumbs）は、体から離れた物をラフではなく土台の色の絵で測る"""
+        """サムネイルの確かめ（m_thumbs）は、体から離れた物をラフではなく土台の色の絵で測る（土台の検品は離れた物を見ない）"""
         painter = fb.SeedPainter()
         bases = []
         paint = painter.paint
@@ -126,9 +126,8 @@ class ThumbnailDetachedUsesBaseTest(unittest.TestCase):
         C = fb.checks_with(painter, set())
         with mock.patch.object(pt, "detached", detached):
             self._draw(painter, C)
-        self.assertGreaterEqual(len(seen), 2, len(seen))
-        self.assertIn(seen[0], bases)   # 土台の検品
-        self.assertIn(seen[1], bases)   # サムネイルの確かめ
+        self.assertGreaterEqual(len(seen), 1, len(seen))
+        self.assertIn(seen[0], bases)   # 最初に測るのはサムネイルの確かめで、土台の色の絵で測る（後はアタリの絵）
 
     def _draw(self, painter, C):
         from tempfile import TemporaryDirectory

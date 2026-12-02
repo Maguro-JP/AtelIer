@@ -108,6 +108,19 @@ class People(unittest.TestCase):
                          ["multiple views 0.87"])
         self.assertEqual(requestcheck.people("1girl, solo", {"1girl": 0.99, "solo": 0.05}), ["solo 0.05"])
 
+    def test_helmet_knight_read_as_1other_is_the_asked_one(self):
+        # 兜の騎士は男女が読めず 1other と読まれた。人数違いにも「1boy が無い」にもしない（本物の確かめ run 46891286644）
+        from atelier.qc import request_check as requestcheck
+        knight = "1boy, solo, knight, armor, holding sword, full body, castle, snow"
+        got = {"1other": 0.838, "solo": 0.9, "armor": 0.9}
+        self.assertEqual(requestcheck.people(knight, got), [])
+        self.assertEqual(requestcheck.stand_in(knight, got), "1boy")
+        # 頼んだ男女も読めている 1other は 2 人目なので、今まで通り人数違いにする
+        self.assertEqual(requestcheck.people(knight, {"1boy": 0.9, "1other": 0.7, "solo": 0.9}), ["1other 0.7"])
+        self.assertIsNone(requestcheck.stand_in(knight, {"1boy": 0.9, "1other": 0.7}))
+        # 反対の男女が読めた絵は、頼んだ人ではないので代わりにしない
+        self.assertIsNone(requestcheck.stand_in(knight, {"1girl": 0.6, "1other": 0.7}))
+
     def test_asked_many_or_solo_drawn(self):
         from atelier.qc import request_check as requestcheck
         self.assertEqual(requestcheck.people("2girls, beach", {"2girls": 0.9}), [])

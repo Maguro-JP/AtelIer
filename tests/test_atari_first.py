@@ -239,6 +239,37 @@ class AtariBackStallTest(unittest.TestCase):
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
 
+class AtariBackManyItemsTest(unittest.TestCase):
+    def test_many_broken_items_do_not_each_go_back(self):
+        """アタリで人数・頼んだ物・骨組みの 3 項目が何度描き直しても崩れたままでも、戻るのは全部で ATARI_BACK_PATIENCE 回まで。
+        前は項目ごとに戻る回数を持ち、項目の数だけサムネイルとアタリを行き来した"""
+        painter = UniquePainter()
+
+        def atari(image):
+            return not any(image is b for b in painter.bases) and not pt.line_like(image)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                bad = atari(image)
+                return {"readable": True, "missing": ["red scarf"] if bad else [], "extra": [],
+                        "people": ["multiple girls 0.9"] if bad else [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"] if atari(image) else [], "avoid": []}
+
+        class Said(list):
+            def append(self, m):
+                super().append(m)
+                if sum("アタリからサムネイルへ戻る" in x for x in self) > 3 * phases.ATARI_BACK_PATIENCE + 3:
+                    raise AssertionError("アタリとサムネイルの間を回り続けています")
+        got, said, _kept = run(painter, C, said=Said())
+        backs = [m for m in said if "アタリからサムネイルへ戻る" in m]
+        self.assertLessEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
+        self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
+
+
 class ThumbnailFirstTest(unittest.TestCase):
     def test_wrong_thumbnail_is_redrawn_before_atari(self):
         """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
@@ -261,11 +292,10 @@ class ThumbnailFirstTest(unittest.TestCase):
 
         got, said, kept = run(painter, C)
         redo = [m for m in said if "サムネイルを描き直します" in m]
-        # 土台を選ぶときにも人数を見る。この偽の描き手は土台の描き直しの種で同じ絵を返すので、土台の描き直しはやめて
-        # サムネイルで描き直す（人数で 1 回、腕で 1 回）
-        self.assertEqual(len(redo), 2, redo)
+        # 人数と体の形は土台では見ず、サムネイルで見て描き直す（人数で 2 回、腕で 1 回。0.1.78〜0.1.93 は土台で見ていた）
+        self.assertEqual(len(redo), 3, redo)
         self.assertTrue(any("人数が違う" in m for m in redo) and any("腕が 3 本" in m for m in redo), redo)
-        self.assertIn("3 枚目", redo[-1])
+        self.assertIn("4 枚目", redo[-1])
         self.assertLess(max(said.index(m) for m in redo), next(k for k, m in enumerate(said) if m.startswith("アタリで確かめる物")))
         self.assertEqual({g["at"] for g in got["redo"]}, {"サムネイル"})
         self.assertTrue(got["complete"], got["left"])

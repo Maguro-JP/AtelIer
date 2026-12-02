@@ -1493,7 +1493,8 @@ class WindowFlowTest(unittest.TestCase):
                 N = heads[-1][1]
                 for st, v, mx, msg in seen[:ends[0]]:
                     self.assertFalse(mx > 0 and v >= mx, f"終わる前に帯が満ちた: {st} {msg}")
-                    self.assertNotIn("完成", st + msg)
+                    # 「未完成として出します」は途中の知らせで、完成と言ってはいない。完成と言った行だけを止める
+                    self.assertIsNone(re.search(r"(?<!未)完成", st + msg), st + msg)
                     self.assertNotIn("完了", st + msg)
                 last5 = max(k for k, (st, *_r) in enumerate(seen) if st.startswith(f"工程 {N}/{N}"))
                 first1 = min(k for k, (st, *_r) in enumerate(seen) if st.startswith("工程 1/"))
