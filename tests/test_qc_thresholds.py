@@ -85,6 +85,33 @@ class AskedGenderThresholdTest(unittest.TestCase):
         self.assertEqual(res["missing"], [])
 
 
+class LowLeastExtraTest(unittest.TestCase):
+    """頼んでいない物（tagger.extras の 0.3、dual wielding の 0.2）と体（body_check の gigantic breasts 0.3）は
+    0.35 未満の値で決めてあるのに、check() は 0.35 以上だけのタグを渡していたので、決めた値では働かなかった
+    （剣を 1 本頼んで 2 本描いた絵の dual wielding 0.28、白いビキニに羽織った薄いシャツの 0.32 を見逃した）"""
+
+    def test_dual_wielding_read_low_is_extra(self):
+        res = run_check("1boy, holding sword", {"1boy": 0.9, "sword": 0.9, "dual wielding": 0.28})
+        self.assertIn("dual wielding", res["extra"])
+
+    def test_thin_overshirt_read_low_is_extra(self):
+        res = run_check("1girl, white bikini, beach",
+                        {"1girl": 0.9, "white bikini": 0.9, "beach": 0.9, "open shirt": 0.32, "white shirt": 0.33})
+        self.assertEqual(sorted(res["extra"]), ["open shirt", "white shirt"])
+
+    def test_exaggerated_body_read_low_is_body_flaw(self):
+        res = run_check("1girl, solo", {"1girl": 0.9, "solo": 0.9, "gigantic breasts": 0.32})
+        self.assertEqual(len(res["body"]), 1, res["body"])
+        self.assertIn("gigantic breasts", res["body"][0])
+
+    def test_below_the_decided_values_is_not_counted(self):
+        # 崩れに倒しすぎていないこと: 決めた値より低い読みは、今まで通り数えない
+        res = run_check("1girl, solo, holding sword",
+                        {"1girl": 0.9, "solo": 0.9, "sword": 0.9, "dual wielding": 0.15, "open shirt": 0.25, "gigantic breasts": 0.25})
+        self.assertEqual(res["extra"], [])
+        self.assertEqual(res["body"], [])
+
+
 class StrayHandsInfoTest(unittest.TestCase):
     """手首から離れた手（stray_hands）は記録だけの検品なのに、測れない（片方の手首が枠の外・背中の後ろ）と体の検品全体を
     「読めない」にし、工程は読めない絵として描き直していた（上半身の絵、片手を後ろに回した絵）"""

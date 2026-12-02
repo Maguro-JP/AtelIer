@@ -110,7 +110,9 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
             full = tg.read(str(image), threshold=READ_LOW)
         got = {t: p for t, p in full.items() if p >= READ_LEAST}
         from atelier.qc import body_check as bodycheck
-        extra, belong = judged_extras(tags, tg.extras(tags, got), model=model)
+        # 頼んでいない物（0.3、dual wielding は 0.2）と体（gigantic breasts 0.3）も 0.35 未満の値で決めてあるので、
+        # 低い所まで読んだ full を渡す。got を渡すと、2 本目の剣（dual wielding 0.28）や薄い羽織り（0.32）を見逃した
+        extra, belong = judged_extras(tags, tg.extras(tags, full), model=model)
         # judged: 頼みの一部かを思考の模型が判断できたか。判断できなかった頼んでいない物は、絵を落とす理由にしない
         # （制服のスカートを頼んでいない物と数え、土台を 40 枚以上描き直し続けた。本物の確かめの回）
         sub = stand_in(tags, full)
@@ -121,7 +123,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
         missing = [m for m in tg.missing(tags, seen) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
         return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
                 "judged": belong is not None, "read": got,
-                "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
+                "people": people(tags, full), "body": bodycheck.from_tags(full, tags)}
     except Exception as e:   # 部品か模型が無い。描いた絵は止めず、検品が無いことを返す
         return {"readable": False, "missing": [], "extra": [], "reason": f"頼んだ物の検品の部品がありません（{e}）"}
 
