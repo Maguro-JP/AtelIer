@@ -111,7 +111,7 @@ class PhoneWindowTest(unittest.TestCase):
         w = window()
         sent = []
         w.send = lambda once=None: sent.append(once)
-        action = menu_action(w, "ファイル", "スマホから頼む")
+        action = menu_action(w, "設定", "スマホから頼む")
         self.assertIsNotNone(action)
         self.assertFalse(action.isChecked())   # 既定は切ってある
         with mock.patch.object(QMessageBox, "exec", lambda self: 0):

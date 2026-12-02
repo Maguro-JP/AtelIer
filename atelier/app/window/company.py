@@ -17,7 +17,7 @@ class CompanyAsks(QObject):
 
 
 class CompanyMixin:
-    """「ファイル」→「Company から頼めるようにする」。既定は入れてある（口は 127.0.0.1 だけで、家の中のほかの機械からも届かない）"""
+    """「設定」→「Company から頼めるようにする」。既定は入れてある（口は 127.0.0.1 だけで、家の中のほかの機械からも届かない）"""
 
     def company_on(self) -> bool:
         link = getattr(self, "_company", None)

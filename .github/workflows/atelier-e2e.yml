@@ -264,4 +264,4 @@ jobs:
           tag="v$(cat VERSION)"
           gh release view "$tag" >/dev/null 2>&1 && { echo "$tag は公開済み"; exit 0; }
           gh release create "$tag" dist/*.exe dist/*.apk --target "$GITHUB_SHA" --title "AtelIer $tag" \
-            --notes "Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールを通した版です。アプリの「ヘルプ」の「更新を確かめる」から入れられます。AtelIer-Remote の APK は、スマホから頼むアプリです（Android に入れ、PC の「ファイル」→「スマホから頼む」に出た URL を打ちます）。"
+            --notes "Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールを通した版です。アプリの「ヘルプ」の「更新を確かめる」から入れられます。AtelIer-Remote の APK は、スマホから頼むアプリです（Android に入れ、PC の「設定」→「スマホから頼む」に出た URL を打ちます）。"

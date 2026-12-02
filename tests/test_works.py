@@ -257,6 +257,67 @@ class TimelapseEmptyTest(unittest.TestCase):
             w.deleteLater()
 
 
+def no_tip(a) -> bool:
+    """説明を書いていない項目か。Qt は説明の無い項目に、見出しから「&」と「…」を除いた文字を返す（メニューには何も出ない）"""
+    plain = a.text().replace("&", "").replace("…", "").replace("...", "").strip()
+    return not a.toolTip() or a.toolTip() == plain
+
+
+def leaves(menu, path=()):
+    """メニューの項目を、下の段の中まで (道, 項目, 項目の入っている段) で並べる。下の段は開いたことにしてから辿る"""
+    _KEEP.append(menu)
+    out = []
+    for a in menu.actions():
+        if a.isSeparator():
+            continue
+        p = path + (a.text(),)
+        if a.menu() is not None:
+            a.menu().aboutToShow.emit()
+            out += leaves(a.menu(), p)
+        else:
+            out.append((p, a, menu))
+    return out
+
+
+def top_menu(w, name):
+    return next(a.menu() for a in w.menuBar().actions() if a.text() == name)
+
+
+class FileMenuTipTest(unittest.TestCase):
+    """「ファイル」の項目は全部、カーソルを合わせると何をするかがツールチップに出る（説明は項目の中に書かない）。
+    前は「書き出す」の段がツールチップを出さない設定で、PNG・PSD・タイムラプスの 4 項目にも説明が無く、
+    「名前を付けて保存…」「終了」にも説明が無かった。
+    受け口を開く・閉じる切り替え（スマホ、Company）は開く・保存・書き出しではないので、ファイルではなく「設定」に置く"""
+
+    def test_every_file_item_shows_a_tooltip(self):
+        with TemporaryDirectory() as d:
+            w = window(d)
+            got = {p: (a, m) for p, a, m in leaves(top_menu(w, "ファイル"))}
+            for p in (("名前を付けて保存…",), ("終了",), ("書き出す", "PNG（重ねた 1 枚）…"), ("書き出す", "PSD（レイヤーごと）…"),
+                      ("書き出す", "タイムラプスを GIF に…"), ("書き出す", "タイムラプスを動画（MP4）に…")):
+                self.assertIn(p, got)
+            for p, (a, m) in got.items():
+                with self.subTest(item=" / ".join(p)):
+                    self.assertTrue(m.toolTipsVisible(), "段がツールチップを出さない")
+                    self.assertFalse(no_tip(a), "説明が無い")
+            w.hide()
+            w.deleteLater()
+
+    def test_request_switches_are_in_settings_not_file(self):
+        with TemporaryDirectory() as d:
+            w = window(d)
+            files = [a.text() for _p, a, _m in leaves(top_menu(w, "ファイル"))]
+            settings = top_menu(w, "設定")
+            for a in (w.phone_action, w.company_action):
+                with self.subTest(item=a.text()):
+                    self.assertNotIn(a.text(), files)
+                    self.assertIn(a, settings.actions())
+                    self.assertFalse(no_tip(a))
+            self.assertTrue(settings.toolTipsVisible(), "設定の段がツールチップを出さない")
+            w.hide()
+            w.deleteLater()
+
+
 class TrashPickTest(unittest.TestCase):
     """「ファイル」→「ごみ箱…」で、絵を選ぶ前は「戻す」「本当に消す…」を押せない形にし、選び方をツールチップに出す。
     前は押せるのに、選んでいないと何も起きなかった"""
