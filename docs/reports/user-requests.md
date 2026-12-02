@@ -427,7 +427,7 @@
 | F58 | Pro モードの検品はサムネイルからアタリの段階で済ませる。アタリを描き始める前に、確かめる物を一覧にする（間違いをアタリで直さないまま後へ持ち越して、絵を崩さない。2026-12-01） | 直した（偽の描き手と偽の検品で確かめた。本物の模型でアタリが直りきるまで描き直して完成するかは確かめていない） | atelier/ai/phases.py、atelier/ai/phase_items.py、atelier/ai/phase_plan.py、tests/test_atari_first.py、tests/test_phases.py |
 | F59 | 透明は描かないが、白は描く。白い物（白い服・白い靴下・白目など）を紙や透明と同じに扱わず、色として描く・塗る・見せる（2026-12-01） | 直した（塗り残しの検品と埋める直し、主役の形、描く様子の筆。本物の絵での確かめは Actions で） | atelier/ai/phases.py、atelier/ai/phase_tools.py、atelier/paint/brush_reveal.py、tests/test_white_not_paper.py |
 | F61 | Pro モードは、後で直す前提にせず、最初から奇麗な線を描く。奇麗な線を後の工程で壊さない。塗って汚してから塗り直す流れにしない（2026-12-01） | 進めている（線の強弱は足りないときだけ、線を消した工程の出力は採らない、下塗りの粒は増えた分だけ消す、を入れた。ペンでなぞる描き重ねそのものが汚す分は模型の中で、まだ直していない。数字は docs/knowledge/line-keep.md） | atelier/ai/phases.py、atelier/ai/phase_tools.py、tests/test_line_keep.py、docs/knowledge/line-keep.md |
-| F62 | スマホから AtelIer に依頼を出す仕組み（手が空いたときに作る。2026-12-01） | 後で | （未着手） |
+| F62 | スマホから AtelIer に依頼を出す仕組み（手が空いたときに作る。2026-12-01） | 入れた（受け口とメニューからの経路を試験で確かめた。本物の模型で描いてスマホに絵が届くところと、実機のスマホでは確かめていない） | atelier/app/phone_server.py、atelier/app/phone_page.py、atelier/app/window/phone.py、tests/test_phone_request.py |
 | F64 | Pro モードのサムネイルで形・構図・数を全部確かめ、崩れていれば種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む。アタリで直りが止まったらサムネイルへ戻る。形・数の崩れをアタリより後へ持ち越さない（2026-12-01） | 直した（偽の描き手と偽の検品で確かめた。本物の模型で何枚目のサムネイルで通るかは確かめていない） | atelier/ai/phases.py、atelier/ai/phase_items.py、tests/test_atari_first.py、tests/test_finish_base.py |
 | F47 | 描く様子の見せ方を人の筆の動きにし（機械的な動きをやめる）、見せている間も裏で次の工程を描き進める。塗りは大きい所・主役・多い色から。ハイライトは後の工程で足す（2026-12-01） | 直した（ハイライトを後の工程で足す所は、この行の変更に入っていない） | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/test_reveal_human.py、tests/test_reveal_brush.py、tests/test_brush_reveal.py |
 | F49 | AI が描く様子の見せ方を本物の筆で描く形にする（2026-12-01） | 入れた | atelier/paint/brush_reveal.py、tests/test_reveal_brush.py |
@@ -441,3 +441,5 @@
 | F70 | Pro モードで、左右の目の色の違いを直す手が無く残った崩れになるのを直す（2026-12-02） | 直した（0.1.80） |
 | F71 | Pro モードで、画面の端の縦の筋を直す手が無く残った崩れになるのを直す（2026-12-02） | 直した（0.1.81） |
 | F72 | Pro モードで、頼んでいない物で落ちた土台が同じ物で落ち続けるのを、次の土台で打ち消して減らす（2026-12-02、本物の確かめ 46735353281 から） | 直した（0.1.82） |
+| F73 | Company から AtelIer に頼めるようにする（2026-12-02） | 入れた（本物の Company の partners から口を見つけて draw を呼び、頼みが届くことを確かめた。Company から頼んで本物の模型で描き終えるところは確かめていない） | atelier/app/company_link.py、atelier/app/window/company.py、tests/test_company_link.py |
+| F74 | スマホから頼む仕組みを AtelIer 単体でも入れ、APK も Release に付ける（2026-12-02） | 入れた（APK は Actions で組む。実機の Android に入れて開くところは確かめていない） | android/、.github/workflows/atelier-e2e.yml、atelier/app/phone_server.py |
