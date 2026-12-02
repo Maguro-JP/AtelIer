@@ -192,6 +192,63 @@ class ViewToolsTest(unittest.TestCase):
             w2.close()
         self.assertEqual([r.tabText(k) for k in range(r.count())], names)
 
+    def test_redpen_number_keeps_size_when_flipped_or_rotated(self):
+        """左右反転・回転で見ても、赤ペンの番号の丸は同じ大きさに出て、見えている丸の所だけが当たる。
+        前は拡大率を m11 から取っていたため、反転（m11 が負）と 90 度（m11 が 0）で 0.05 に切り上げられ、
+        丸が 10 倍になって絵を覆い、離れた所にカーソルを置いても指示の札が出ていた"""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QGraphicsSceneHoverEvent
+        pen = self.c.redpen
+        # 1 点だけの印にして、測る赤を番号の丸にほぼ限る（長い線は斜めにすると縁のぼけで数が変わる）
+        pen.begin(QPointF(120, 120))
+        pen.end()
+        self.c.set_zoom(0.5)
+
+        def red():
+            """画面に出た不透明の赤（番号の丸と印の点）の画素の数と、外接矩形の幅と高さ（小さい順）"""
+            self.c.centerOn(100, 100)
+            self.qapp.processEvents()
+            img = self.c.viewport().grab().toImage().convertToFormat(QImage.Format_ARGB32)
+            xs, ys = [], []
+            for y in range(img.height()):
+                for x in range(img.width()):
+                    col = img.pixelColor(x, y)
+                    if col.red() > 240 and col.green() < 60 and col.blue() < 60:
+                        xs.append(x)
+                        ys.append(y)
+            self.assertTrue(xs)
+            return len(xs), sorted((max(xs) - min(xs), max(ys) - min(ys)))
+
+        def hover(pos):
+            e = QGraphicsSceneHoverEvent(QEvent.GraphicsSceneHoverMove)
+            e.setPos(pos)
+            pen.hoverMoveEvent(e)
+            return pen.focus
+
+        start = pen.marks[0][0]
+        r = 13 / self.c.zoom()   # 番号の丸の半径（絵の画素）
+        circle = start + QPointF(-r, -r)
+        far = start + QPointF(-200, -200)   # 丸の中心から画面で 120 画素ほど離れた所
+        count, dims = red()
+        self.assertEqual((hover(circle), hover(far)), (1, 0))
+        self.c.flip_view(True)
+        self.assertLess(self.c.transform().m11(), 0)
+        got, got_dims = red()
+        self.assertLess(abs(got - count), count * 0.15, "反転で番号の丸の大きさが変わった")
+        for a, b in zip(got_dims, dims):
+            self.assertLessEqual(abs(a - b), 3)
+        self.assertEqual((hover(circle), hover(far)), (1, 0))   # 見えている丸だけが当たる
+        self.c.flip_view(False)
+        for angle in (45, 90):
+            self.c.set_angle(angle)
+            got, got_dims = red()
+            self.assertLess(abs(got - count), count * 0.15, f"{angle} 度で番号の丸の大きさが変わった")
+            if angle == 90:
+                for a, b in zip(got_dims, dims):
+                    self.assertLessEqual(abs(a - b), 3)
+            self.assertEqual((hover(circle), hover(far)), (1, 0))
+
     def test_redpen_note_has_mic(self):
         pen = self.c.redpen
         pen.begin(QPointF(10, 10))
