@@ -73,7 +73,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.10.2"
-      - run: gradle -p android assembleRelease --no-daemon
+      # Maven Central は混むと 429（Too Many Requests）を返し、依存を取れずに落ちる（main で 1 度起きた）。間を空けて 3 回まで組み直す
+      - run: |
+          for i in 1 2 3; do
+            gradle -p android assembleRelease --no-daemon && exit 0
+            echo "組めませんでした（$i 回目）。$((i * 60)) 秒待って組み直します"
+            sleep $((i * 60))
+          done
+          exit 1
       - run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/AtelIer-Remote-$(cat VERSION).apk"
