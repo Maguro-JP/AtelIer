@@ -250,12 +250,17 @@ class Checks:
         return handcheck.check(image, asked=prompt, tags=tags)
 
 
+SAME_CHECKS = ("request", "body", "points", "pose", "hands")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
+SAME_KEEP = 12   # 使い回すために覚えておく結果の数。絵を持つので、多すぎるとメモリを使う（832x1216 の絵 1 枚で約 3 MB。私の推測の値）
+
+
 class _Safe:
     """検品の 1 つが例外を出したら（部品が無い・試験の偽物に無い検品も）、その検品を「読めなかった」にして次へ進む"""
 
     def __init__(self, inner):
         self.inner = inner
         self.failures = []   # (検品の名前, 読めなかった理由)。部品が無い・例外で落ちた検品だけを記録する
+        self.seen = []       # 同じ絵（同じ物）を同じ検品で測った結果。新しい順に SAME_KEEP 件まで
 
     def __getattr__(self, name):
         fn = getattr(self.inner, name, None)
@@ -265,14 +270,28 @@ class _Safe:
                 reason = f"検品 {name} がありません"
                 self.failures.append((name, reason))
                 return {"readable": False, "bad": [], "reason": reason}
+            key = None
+            if name in SAME_CHECKS and a:
+                # 同じ絵を同じ検品で 2 度測らない（サムネイルの体の形と土台の体の形、アタリと形の見張り、仕上げと最後の比較が、
+                # 同じ絵で姿勢・体・手・頼んだ物の模型を読み直していた。1 枚の描画で姿勢 9 回のうち 4 回が同じ絵の読み直し）。
+                # 絵は物（id）で見分け、絵を持っておくので、別の絵が同じ id を使い回すことは無い
+                key = (name, id(a[0]), repr(a[1:]), repr(sorted(k.items())))
+                for k_, img_, got_ in self.seen:
+                    if k_ == key and img_ is a[0]:
+                        return dict(got_) if isinstance(got_, dict) else got_
             try:
-                return fn(*a, **k)
+                got = fn(*a, **k)
             except Exception as e:   # noqa: BLE001  見ていない物を通ったことにしない（readable を False にする）
                 if type(e).__name__ == "Stopped":
                     raise
                 reason = f"検品できませんでした（{type(e).__name__}: {e}）"
                 self.failures.append((name, reason))
-                return {"readable": False, "bad": [], "reason": reason}
+                return {"readable": False, "bad": [], "reason": reason}   # 例外の結果は覚えない（測るたびに理由を残す）
+            if key is not None and not (isinstance(got, dict) and got.get("readable") is False):
+                # 読めなかった結果は覚えない。読めない検品を、同じ絵の読み直しで読めたことにも、読めないままにも決めつけない
+                self.seen.insert(0, (key, a[0], dict(got) if isinstance(got, dict) else got))
+                del self.seen[SAME_KEEP:]
+            return got
         return call
 
 
