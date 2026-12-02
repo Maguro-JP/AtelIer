@@ -29,6 +29,10 @@ DETACH_TOUCH = 0.015       # 位置ずれ: つながっている物との隙間�
 DETACH_SPAN_MOST = 0.9     # 位置ずれ: 枠が絵の幅か高さのこの割合以上に渡る塊は背景の線とみなす（私の推測）
 DETACH_ERASE_MOST = 0.06   # 位置ずれ: 枠の長い辺が短い辺のこの割合以下なら、部位ではなく欠片とみなして線画で消して扱う（私の推測）
 HORIZON_TILT_MOST = 2.0    # 画角: 地平線の傾きがこれ（度）を超えたら傾いている（私の推測）
+HORIZON_COVER = 0.6        # 画角: 絵の幅のこの割合以上を 1 本の直線で渡る横の段だけを地平線の候補にする（人物に隠れる分を残す。私の推測）
+HORIZON_SIDE = 0.6         # 画角: 地平線の候補は、左右の 3 分の 1 のそれぞれでもこの割合以上に段がある（人物は真ん中に立つので、端では地平線が見える）。0.8 では本物の絵を 5〜8 度回した絵の 57 枚のうち 17 枚しか傾きを拾えず、0.6 で 34 枚（崩れの無い絵 305 枚の取り違えは 9 枚→12 枚）
+HORIZON_SPAN = 20.0        # 画角: 測る傾きの範囲（度）
+HORIZON_STEP = 0.5         # 画角: 傾きを振る刻み（度）
 BLEED_SAT = 60             # 色のにじみ: 紙の上の画素の彩度がこれ以上なら色がはみ出している（私の推測）
 BLEED_MOST = 0.005         # 色のにじみ: はみ出した色の画素が絵全体のこの割合を超えたらにじんでいる（私の推測）
 LINE_FROM_LOW = 2.0       # 線を抜く: 周りより暗い分（0〜255）がこれ以下なら紙（色のむらを線にしない。私の推測）
@@ -1383,28 +1387,45 @@ def detached_erasure_mask(image):
 
 
 def horizon(image) -> dict:
-    """画角: 地平線の傾き。列ごとに一番強い横の線（地平線）の高さを読み、左と右の高さの差から傾き（度）を測る。
-    横に長い線が無ければ読めない（人物だけの絵では地平線は無い）。返すのは {"readable", "tilt", "row"}"""
+    """画角: 地平線の傾き。横の明るさの段（横の線）が、絵の幅のほとんどを 1 本の直線で渡る所を地平線とし、その傾き（度）を測る。
+    傾きの候補を HORIZON_SPAN 度まで HORIZON_STEP 度ずつ振り、各候補で、直線の上に段のある列の割合を数える。
+    幅の HORIZON_COVER 以上を渡り、左右の 3 分の 1 の HORIZON_SIDE 以上にも段がある直線だけを地平線の候補にし、
+    候補のうち一番水平に近い物を地平線とする（横に長い線が無ければ読めない。人物だけの絵に地平線は無い）。
+
+    前は列ごとに一番強い段の高さを読み、左右の 3 分の 1 の中央値の差から傾きを出していた。列で一番強い段は人物の縁・服の線・
+    背景の物の縁で、列ごとに別の物を拾うので、地平線の無い絵でも数十度の傾きが出た（library の人物の絵 305 枚のうち 168 枚で
+    2 度を超えた）。1 本の直線として幅を渡ることを求め、遠近で斜めに見える机・腰掛けの縁より水平な線を先に取ると、
+    同じ 305 枚で 12 枚になった。カメラが傾いた絵では水平な長い線そのものが無いので、傾いた地平線は今まで通り読める。
+    返すのは {"readable", "tilt", "row"}（row は絵の横の真ん中での地平線の高さ）"""
     import numpy as np
     lum = luminance(image)
     h, w = lum.shape
-    gy = np.abs(np.diff(lum, axis=0))   # 縦の明るさの変化（横の線）
-    col_max = gy.max(axis=0)
-    col_arg = gy.argmax(axis=0)
-    # 列ごとに、横の線として強い変化があるか。強い列が横に長く続くのが地平線
-    strong = col_max > 20
-    if strong.mean() < 0.6:
-        return {"readable": False}   # 横に長い線ではない（人物の縁など）
-    ys = col_arg[strong]
-    xs = np.nonzero(strong)[0]
-    # 左の 3 分の 1 と右の 3 分の 1 で、地平線の高さ（中央値）を比べる。中央値で、山などの凹凸に強くする
-    left = ys[xs < w // 3]
-    right = ys[xs >= 2 * w // 3]
-    if len(left) < 3 or len(right) < 3:
+    if h < 3 or w < 6:
         return {"readable": False}
-    yl, yr = float(np.median(left)), float(np.median(right))
-    tilt = float(np.degrees(np.arctan2(yr - yl, (5 * w // 6) - (w // 6))))
-    return {"readable": True, "tilt": round(tilt, 2), "row": int(np.median(ys))}
+    edge = np.abs(np.diff(lum, axis=0)) > 20   # 縦の明るさの変化（横の線）
+    band = edge.copy()
+    band[1:] |= edge[:-1]   # 1 画素の段差の階段で途切れないよう、上下 1 画素まで同じ線とみる
+    band[:-1] |= edge[1:]
+    he = band.shape[0]
+    xs = np.arange(w)
+    left, right = xs < w // 3, xs >= w - w // 3
+    found = []   # (幅を渡る割合, 傾き, 真ん中の高さ)
+    for a in np.arange(-HORIZON_SPAN, HORIZON_SPAN + HORIZON_STEP / 2, HORIZON_STEP):
+        dy = np.round(np.tan(np.radians(a)) * (xs - w / 2)).astype(int)
+        rows = np.arange(he)[:, None] + dy[None, :]
+        inside = (rows >= 0) & (rows < he)
+        on = inside & band[np.clip(rows, 0, he - 1), xs[None, :]]
+        cover = on.mean(axis=1)
+        ok = (cover >= HORIZON_COVER) & (on[:, left].mean(axis=1) >= HORIZON_SIDE) & (on[:, right].mean(axis=1) >= HORIZON_SIDE)
+        found += [(float(cover[r]), float(a), int(r)) for r in np.nonzero(ok)[0]]
+    if not found:
+        return {"readable": False}
+    level = min(found, key=lambda f: (abs(f[1]), -f[0]))
+    # 一番水平な線と同じ線（真ん中の高さが近い候補）のうち、一番よく重なる傾きを、その線の傾きとする。上下 1 画素を同じ線とみるので、
+    # 本当の傾きの隣の傾きも候補に入り、一番水平な候補をそのまま取ると傾きを少なく読む。傾きの幅を 2 度に狭めると、回した絵 57 枚で読めた傾きが 34→30 枚に減った
+    same = [f for f in found if abs(f[2] - level[2]) <= 2 and abs(f[1] - level[1]) <= 3.5]
+    cover, tilt, row = max(same, key=lambda f: (f[0], -abs(f[1])))
+    return {"readable": True, "tilt": round(tilt, 2), "row": row}
 
 
 def bleed(image) -> dict:

@@ -771,11 +771,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if asked:
                 return asked, None
         if THUMB_SHAPE:
-            # サムネイルの位置ずれ・画角も、土台から抜いたラフで先に見る。サムネイルで落ちると土台探しからやり直しになり、
+            # サムネイルの位置ずれ・画角も、土台で先に見る。サムネイルで落ちると土台探しからやり直しになり、
             # 本物の回では土台 38 枚（85 分）で選んだ土台が、サムネイルの「体から離れている物（2 個）」で捨てられた。
-            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る
+            # どちらも絵だけで測る軽い検品なので、手の検品より先に見る。体から離れた物は、ラフではなく土台の色の絵で測る。
+            # ラフは線だけの絵で、服のしわ・背景の線が 1 本ずつ別の塊になり、枠で切れた人物は輪郭が閉じないので、内側の線まで
+            # 「離れた物」と数えていた（library の人物の絵 305 枚のうち 171 枚を落とした。色の絵で測ると 24 枚）
             shape = []
-            det = pt.detached(pt.rough_from(img))
+            det = pt.detached(img)
             if det.get("readable") and det["count"]:
                 shape.append(f"体から離れている物がある（{det['count']} 個）")
             hz = pt.horizon(img)
@@ -1480,7 +1482,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
         else:
             unread.append("頼んだ物")
-        det = pt.detached(img)
+        det = pt.detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
         hz = pt.horizon(raw)
