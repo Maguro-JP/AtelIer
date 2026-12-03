@@ -578,9 +578,7 @@ class Plan:
             done = np.zeros((h, w), bool)
             for sg in segs:
                 done[sg[1], sg[2]] = True
-            d_, (yy, xx) = _edt_s(~done, return_indices=True)
-            distinct = solid & (np.abs(self.A - self.A[yy, xx]).max(axis=2) > STROKE_MIN)
-            small = small & ((d_ > 2.5) | distinct)
+            small = small & ((_edt_s(~done) > 2.5) | accent)
         if small.any():
             groups = [group for color in np.unique(small_key[small])
                       for group in clumps(small & (small_key == color), sr * 0.5)]

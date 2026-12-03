@@ -303,13 +303,14 @@ class QueueTest(unittest.TestCase):
             pics = stage_pictures((240, 240))
             pl = br.Player(w.canvas)
             ends = []
-            real_finish = pl.finish
+            show_overlay = pl._overlay
 
-            def spy():
-                if pl.plan is not None and pl.t >= 1.0:
-                    ends.append((np.asarray(pl.plan.frame(pl.t)), np.asarray(pl.final.convert("RGB"))))
-                real_finish()
-            pl.finish = spy
+            def record(frame):
+                if isinstance(frame, Image.Image):
+                    ends.append(frame.convert("RGB").tobytes())
+                show_overlay(frame)
+
+            pl._overlay = record
             pl.show(None, pics[0], keep=True)
             for im in pics[1:]:
                 pl.show(None, im, keep=True)
@@ -317,10 +318,10 @@ class QueueTest(unittest.TestCase):
             while pl.active() and time.time() - t0 < 90:
                 app().processEvents()
                 time.sleep(0.002)
-            self.assertEqual(len(ends), len(pics))
-            for (frame, final), want in zip(ends, pics):
-                self.assertTrue(np.array_equal(frame, final))
-                self.assertTrue(np.array_equal(final, np.asarray(want)))
+            self.assertEqual(ends[0], Image.new("RGB", pics[0].size, "white").tobytes())
+            self.assertEqual(len(ends[1:]), len(pics))
+            for frame, want in zip(ends[1:], pics):
+                self.assertEqual(frame, want.convert("RGB").tobytes())
             self.assertTrue(np.array_equal(np.asarray(pl.shown.convert("RGB")), np.asarray(pics[-1])))
         self._run(body)
 
