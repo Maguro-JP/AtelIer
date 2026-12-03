@@ -1005,6 +1005,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
                                                    "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
+        # 描き直しをやめて先へ進むときのため、一番崩れの少ない 1 枚を覚えておく（土台選びの sound_base と同じ。
+        # 最後の 1 枚で進むと、描き直すたびに悪くなった分まで持ち越す）。絵と土台と測った結果を対で残す
+        snap = {"image": out, "base_raw": raw, "thumb": img, "seed_pick": s,
+                "measured": memo["measured"][1], "severity": _severity(flaws),
+                "repeat": bool(st.get("base_repeat"))}
+        if memo.get("thumb_best") is None or snap["severity"] < memo["thumb_best"]["severity"]:
+            memo["thumb_best"] = snap
         return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush}}
 
     def d_atari(v):
@@ -2467,6 +2474,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         for it in list(remaining):
             if it in items.SHAPE_ITEMS:
                 remaining.pop(it, None)
+        if at == "アタリ":
+            memo.pop("thumb_best", None)   # アタリから戻る描き直しは新しい土台探し。前の探しの一番良い 1 枚を持ち越すと、直らなかった構図に戻ってしまう
         plan.restart(1, draws, items_by_phase)
         memo["restarted_at"] = plan.pos   # この工程の中で続けて呼ばれた直しの差し込みを、積み直した並びに混ぜない
         return True
@@ -2970,6 +2979,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if i == 1 and thumb_watch.exhausted:
                                 say(f"サムネイルを {thumb_watch.rounds} 回見ても崩れが減らなくなったので、描き直しをやめて先へ進みます。"
                                     "残った崩れはアタリで直します")
+                                best = memo.get("thumb_best")
+                                if best is not None and best["image"] is not st.get("image"):
+                                    # 進むのは最後の 1 枚ではなく、描き直した中で一番崩れの少ない 1 枚（d_thumbs が覚えている）
+                                    say(f"描き直した中で一番崩れの少ないサムネイル（崩れの重さ {best['severity']}）に戻して進みます")
+                                    st["image"], st["base_raw"] = best["image"], best["base_raw"]
+                                    st["thumb"], st["seed_pick"] = best["thumb"], best["seed_pick"]
+                                    st["base_repeat"] = best["repeat"]
+                                    memo["measured"][1] = best["measured"]
+                                    memo["thumbs"][(st["prompt"], best["seed_pick"])] = best["thumb"]
+                                    memo["thumb_stepped"] = best["image"]   # 戻した絵を、後続の項目が新しい 1 枚として見張りに数え直さない
+                                    res = best["measured"][2]
+                                    got_flaws = list(res["by_item"].get(item, []))
                             if hopeless:
                                 say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(hopeless)}）。アタリで必ず測ります")
                             say(f"「{names[i]}」の崩れは、アタリで確かめる物に入れて、アタリで直しきります")

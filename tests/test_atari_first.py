@@ -342,6 +342,53 @@ class ThumbnailFirstTest(unittest.TestCase):
         for seen, n in told:
             self.assertEqual(int(seen), n, told)
 
+    def test_thumbnail_trickling_improvement_does_not_redraw_forever(self):
+        """崩れの数が 2 枚に 1 件ずつ減り続けるサムネイルで、描き直しが際限なく続かない。
+        見張りは「新しい最小が出た」だけで進んだと数え直していたので、重さ 30 のサムネイルでは
+        60 回描き直してもアタリへ進まなかった（実測。実機では 1 回が全ステップ描画＋検品一式で、
+        サムネイルを描く所で止まって見える）。確かな下がりが無い回は進まなかった回に数え、
+        描き直しをやめてアタリへ進む"""
+        painter = UniquePainter()
+
+        def nth(image):
+            return next((k for k, b in enumerate(painter.bases) if image is b), None)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                k = nth(image)
+                n = 0 if k is None else max(0, 30 - k // 2)   # 2 枚に 1 件ずつ減る
+                return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
+
+        got, said, _kept = run(painter, C)
+        redo = [m for m in said if "サムネイルを描き直します" in m]
+        self.assertLessEqual(len(redo), 5, redo)
+        self.assertLessEqual(len(painter.bases), 8, len(painter.bases))
+        self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
+
+    def test_thumbnail_moves_on_with_the_best_one(self):
+        """描き直しをやめて先へ進むとき、進むのは最後に描いた 1 枚ではなく、描き直した中で
+        一番崩れの少ない 1 枚（土台選びの sound_base と同じ）。最後の 1 枚で進むと、
+        描き直すたびに悪くなった分までアタリへ持ち越していた"""
+        painter = UniquePainter()
+        counts = [3, 1, 2, 2, 2, 2, 2, 2]
+
+        def nth(image):
+            return next((k for k, b in enumerate(painter.bases) if image is b), None)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                k = nth(image)
+                n = 0 if k is None else counts[min(k, len(counts) - 1)]
+                return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
+
+        got, said, _kept = run(painter, C)
+        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
+        checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
+        self.assertIn("ほかの崩れ（崩れ0）", checklist)
+        self.assertNotIn("崩れ1", checklist)
+
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
         """土台の絵で手・足・顔の検品が読めなかったサムネイルは、その場で残った崩れにせず、
         読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、
