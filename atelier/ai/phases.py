@@ -1985,9 +1985,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               ["影"],
               ["目の光", "水の光", "葉のつや"],
               ["ディテール", "影の締まり"],
-              # 仕上げは形・数の項目（手・足・顔・骨組みの比）を直さない。測るのは状態の把握だけで、
-              # 新しく出た形・数の崩れは工程の出口（shape_guard）で、崩した工程の出力を採らない形で扱う
-              ["反転して見る", "縮めて見る", "タイヤの丸み", "左右対称", "遠近の収束", "文字", "端の筋", "透け", "目の色"]]
+              # 仕上げは、形・数の項目（人数・骨組みの比など）は直さない（新しく出た物は工程の出口の
+              # shape_guard で、崩した工程の出力を採らない形で扱う）。ただしパーツ（手・足・顔）は
+              # 囲みの中だけを直す小さな直しなので、仕上げでも直す（利用者の規則: パーツの直しは
+              # アタリと仕上げでやる）。m_finish は手・足・顔を実際に測って枠も返している
+              ["反転して見る", "縮めて見る", "タイヤの丸み", "左右対称", "遠近の収束", "文字", "端の筋", "透け", "目の色", "手", "足", "顔"]]
     if line_art:
         # 線の仕上げ（工程 4）は、線画と同じ物差しで測り、線画の項目に線の強弱を足して扱う
         measurer = measurer[:4] + [m_lines]
@@ -2489,10 +2491,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = f"この工程で手を替えて {idle[tkey(i, item)]} 回直しても、絵が変わりませんでした"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
-        if i >= 3 and item in items.SHAPE_ITEMS and not only_draw:
+        if i >= 3 and item in items.SHAPE_ITEMS and not only_draw \
+                and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
             # 線画から後の工程では形・数の項目を直さない（アタリで直しきっている。後の工程で新しく出た形の崩れは、
             # 工程の出口の shape_guard がその工程の出力を採らない形で扱う）。直そうとすると色の絵の上で空振りして絵を崩した。
-            # ただし黙って捨てない。見つけた崩れは知らせ、残った崩れとして最後に出す（完成にしない）
+            # ただしパーツ（手・足・顔）は別。囲みの中だけを直す小さな直しなので、仕上げでも直す
+            # （利用者の規則: パーツの直しはアタリと仕上げでやる）。仕上げの直しにも門・責任の判定・
+            # 進まなかった直しの数えが効くので、空振りすれば戻して残った崩れにする（無制限には繰り返さない）。
+            # 黙って捨てない。見つけた崩れは知らせ、残った崩れとして最後に出す（完成にしない）
             remaining[item] = [f"{names[i]}: {f}" for f in flaws]
             say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数はサムネイルとアタリで直す。線画から後は確かめるだけ）。"
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
@@ -2703,6 +2709,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """この工程で直さない崩れを、どこで直す・確かめるか（知らせの言葉）"""
         if i <= 1:
             return "アタリで確かめて直す"
+        if item in items.REGION_ITEMS:
+            return "パーツはアタリと仕上げで直す。線画から後は確かめるだけ" + ("" if i >= n - 1 else "で、仕上げで直す")
         if item in items.SHAPE_ITEMS:
             return "形・数はサムネイルとアタリで直す。線画から後は確かめるだけ" + ("" if i >= n - 1 else "で、仕上げでも確かめる")
         later = [names[j] for j in range(i + 1, n) if item in covers[j]]
