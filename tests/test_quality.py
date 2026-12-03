@@ -59,8 +59,11 @@ class Background(unittest.TestCase):
 
 class Emphasize(unittest.TestCase):
     def test_missing_moves_forward_after_people(self):
+        # 描かれていない物は言葉の頭に置く（利用者の規則）。前は「頼みの並びを変えない」として
+        # emphasize が無力化され、wear の直しで欠けた物が後ろに埋もれたままだった（2026-12-03 の裁定で戻した）
         p = "1girl, solo, smile, red dress, holding umbrella"
-        self.assertEqual(engine.emphasize(p, ["holding umbrella", "red dress"]), p)   # 頼みの並びを変えない
+        self.assertEqual(engine.emphasize(p, ["holding umbrella", "red dress"]),
+                         "1girl, solo, red dress, holding umbrella, smile")
 
     def test_nothing_missing(self):
         self.assertEqual(engine.emphasize("1girl, smile", []), "1girl, smile")

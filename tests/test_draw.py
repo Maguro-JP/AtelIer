@@ -1347,7 +1347,10 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertIn("元の形が薄く残る", " ".join(flaws(img, Image.composite(ghost, img, m), m)))
 
     @needs_models
-    def test_fix_with_flaws_is_shown_and_reported(self):
+    def test_fix_with_flaws_is_reverted_and_reported(self):
+        """直しで崩れが出たら、その直しの失敗として直す前の絵に戻し、戻したことを知らせる（責任判定を
+        利用者の赤ペンの直しにも広げた。2026-12-03 の裁定。前は崩れた直しを「崩れあり」と名付けて
+        そのまま見せ、判断を利用者に渡していた）"""
         from PIL import Image
         from atelier.ai.engine import erase
 
@@ -1362,6 +1365,8 @@ class FixAndBatchTest(unittest.TestCase):
             p.setPen(QColor(90, 50, 40))
             p.drawLine(x, 0, x + 40, 160)
         p.end()
+        from atelier.app.main_window import qimage_to_pil
+        before = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
         from PySide6.QtCore import QRect
         self.w.canvas.set_selection(QRect(60, 40, 70, 70))
         self.w.mode.setCurrentIndex(2)
@@ -1369,9 +1374,12 @@ class FixAndBatchTest(unittest.TestCase):
         self.w.send()
         wait_idle(self.app, self.w)
         top = self.w.canvas.layers[self.w.canvas.current]
-        self.assertIn("崩れあり", top.name)
-        self.assertTrue(top.visible)                                   # 崩れがあっても隠さず一番上に見せ、判断は利用者に渡す
-        self.assertTrue(self.w.studio.last_flaws)
+        self.assertNotIn("崩れあり", top.name)                         # 戻した直しは崩れとして残さない
+        self.assertTrue(top.visible)                                   # 結果（直す前の絵）はいつもどおり一番上に見せる
+        after = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
+        self.assertEqual(after.tobytes(), before.tobytes())            # 絵は直す前と変わらない（戻した）
+        self.assertEqual(self.w.studio.last_flaws, [])                 # 残った崩れは無い
+        self.assertTrue(self.w.studio.last_reverted)                   # 戻した崩れは記録に残る
         self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 1)   # 直し続けない
 
     @needs_models

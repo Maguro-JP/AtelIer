@@ -299,7 +299,7 @@ class LearnTest(unittest.TestCase):
             st = wordlearn.stats()
             self.assertLessEqual(wordlearn.weight("umbrella", st), wordlearn.MAX_WEIGHT)
             self.assertEqual(wordlearn.weight("red scarf", st), 0.0)
-            out, moved, explored = wordlearn.adjust("1girl, red scarf, umbrella", "m", random.Random(1))
+            out, moved, explored = wordlearn.adjust("1girl, red scarf, umbrella", "m", random.Random(2))   # Random(2) は学びを使う側（EXPLORE に当たらない）
             if not explored:
                 self.assertEqual(moved, ["umbrella"])
                 self.assertEqual(out, "1girl, umbrella, red scarf")
@@ -331,7 +331,8 @@ class LearnTest(unittest.TestCase):
                 self.assertEqual(sorted(t.strip() for t in out.split(",")), sorted(t.strip() for t in asked.split(",")))
                 self.assertNotIn("pink hair", out)
                 self.assertNotIn("maid", out)
-            self.assertEqual(explored, 500)   # 学びで頼みの並びも効きも変えない（毎回そのまま渡す）
+            self.assertGreater(explored, 0)   # 学びを使わない回も混ざる（EXPLORE）
+            self.assertLess(explored, 500)    # 残りの回は学びで並べ替える。前は adjust が無力化され毎回そのまま渡していた（2026-12-03 の裁定で戻した）。並べ替えても頼みの語は足しも消しもしない（上の assertEqual で見る）
             st = wordlearn.stats()
             self.assertLessEqual(wordlearn.weight("maid", st), wordlearn.MAX_WEIGHT)
             self.assertEqual(wordlearn.weight("pink hair", st), 0.0)   # 「良い」はタグを強めない

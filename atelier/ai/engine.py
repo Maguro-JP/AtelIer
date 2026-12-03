@@ -1777,7 +1777,8 @@ class Painter:
         線だけの絵に細部の画素数は要らず、広げた分だけ 1 回の直しが重くなる（知識の記録でも、
         広げたときの出来の差は実際の模型で測られていない）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
-        clean でも囲みを丸ごと消さない（redraw_base の訳を見る）。
+        clean のときは囲みを消してから描き（redraw_base の訳を見る）、消した土台でも描けるように
+        強さを CLEAN_STRENGTH まで上げる。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1789,6 +1790,10 @@ class Painter:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
         image = redraw_base(image, mask, clean)
+        if clean:
+            # 消した土台は、元の絵を土台にする直しの強さ（0.35〜0.7）では模型がほとんど動けず、
+            # 消した跡の平らな色面がそのまま返る。消してから描く直しでは強さを上げて描けるようにする
+            strength = max(strength, CLEAN_STRENGTH)
         # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
         # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、
         # 直す工程が少なくとも 1 つ残る数まで増やす
@@ -1909,14 +1914,21 @@ def mb_rss() -> float:
     return rss_gb()
 
 
+CLEAN_STRENGTH = 0.9   # 消してから描く直しの強さの下限。消した土台は低い強さでは描けない（redraw_base の訳）
+
+
 def redraw_base(image, mask, clean: bool = False):
-    """囲みの描き直しに渡す土台。clean（消してから描く）でも、囲みを丸ごと消さずに元の絵をそのまま土台にする。
-    囲みを丸ごと消してから直しの強さ（0.45〜0.6）で描くと、模型は消した跡をほとんど動かせず、頭の囲みが
-    肌色の四角や白い塊のまま返った。強さを 0.9 に上げると描けるが、髪の色が変わり囲みの縁が見えた（run 46166441393。
-    消さずに 0.45 で描き直した絵だけが、元の髪・目・マフラーのまま顔を描き直した）。間違えた線だけを消し、そこだけを
-    描き直す（広く消さない）という利用者の決まりにも合わせる。消すのは、検品が崩れと指した線を消す直しの側で行う"""
-    del mask, clean   # 囲みと消す指定は受けるが、土台は変えない（呼ぶ側の形を変えない）
-    return image
+    """囲みの描き直しに渡す土台。clean（消してから描く、利用者の規則）のときは、囲みの中を消しゴムで消して
+    から渡す（erase: 周りの色を内へ広げて埋め、元の線や形は残さない。消すのは囲みの中だけで、外は変えない）。
+    消さないときは元の絵をそのまま土台にする。
+    前は「消すと描けない」を理由に clean を無視して元の絵をそのまま土台にしていたが、描けなかったのは消すこと
+    自体ではなく強さの問題（丸ごと消して直しの強さ 0.45〜0.6 で描くと、模型は消した跡をほとんど動かせず、頭の
+    囲みが肌色の四角や白い塊のまま返った。0.9 に上げると描けた）なので、消すのは字義どおりに戻し、強さは
+    _redraw で CLEAN_STRENGTH まで上げて解く（run 46166441393 の記録。2026-12-03 の裁定: 実測上の都合で
+    利用者の指示を無効化しない）。消した物の欠片や二重線は、描き直し後の検品の門と後始末で受ける"""
+    if not clean:
+        return image
+    return erase(image, mask)
 
 
 def hires_inpaint(image, mask, run, scale: float = 1.5):
@@ -1996,7 +2008,6 @@ def vary_background(prompt: str, seed: int, tags: bool = True, text: str = "") -
 def emphasize(prompt: str, missing: list[str]) -> str:
     """頼んだのに描かれなかったタグを、描く言葉の前に出す。模型は前の言葉ほど強く効かせるので、
     後ろに埋もれた頼み（持ち物、服の色）は種を変えても描かれないままだった。人数のタグ（1girl, solo）は先頭に残す"""
-    return prompt   # 頼みの並びも変えない
     items = [t.strip() for t in prompt.split(",") if t.strip()]
     want = {m.strip().lower() for m in missing}
     lead = [t for t in items if t.lower() in ("1girl", "1boy", "1other", "solo")]
@@ -3020,6 +3031,7 @@ class Studio:
         from atelier.ai import seam_fix as seamfix
         prompts = []
         self.last_flaws = []   # 直したあとに見つけた崩れ（空なら見つからなかった。出来たかどうかは利用者が決める）
+        self.last_reverted = []   # 直しで崩れが出て、直す前の絵に戻した崩れ（戻したことは say で知らせる）
         self.last_seam = []    # 境目の数字（色の差、線のずれ、SSIM）。直した所ごと
         self.last_whole = {}   # 全体の確かめの数字（1 回だけ測って知らせる）
         result = image.convert("RGB")
@@ -3048,7 +3060,8 @@ class Studio:
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
             # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。
-            # 見つけた崩れは知らせるだけで、直すかどうかは利用者が決める（もう一度囲んで直せる）
+            # ただし直しで別の所が壊れたら、その直しの失敗として直す前の絵に戻して知らせる（責任判定。
+            # 自動の直しと同じ門を、利用者の赤ペンの直しにも広げた。2026-12-03 の裁定）
             if req and req.get("strength"):
                 power = float(req["strength"])
             else:
@@ -3066,9 +3079,17 @@ class Studio:
                 result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
                 self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))
             best_flaws = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, result, mask)] if check else []
-            say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）")
+            if best_flaws:
+                # 責任判定: 直しで崩れが出たら、その直しの失敗として直す前の絵に戻す。戻したことは隠さず
+                # 知らせる（前は知らせるだけで、崩れた直しをそのまま残していた）。戻した崩れは、
+                # 残った崩れ（last_flaws）には数えない
+                result = before
+                self.last_reverted += best_flaws
+                say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）。直しで崩れが出たので、直す前の絵に戻しました: "
+                    + " / ".join(best_flaws))
+            else:
+                say(f"確かめました（{k} か所目・崩れ 0 件）")
             prompts.append(prompt)
-            self.last_flaws += best_flaws
         if check:   # 最後に絵の全体を 1 回だけ測って知らせる（直し直しには繋げない）
             self.last_whole = seamfix.whole_check(image, result, touched)
             say(self.last_whole["note"])
