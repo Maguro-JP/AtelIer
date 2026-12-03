@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -1171,6 +1172,9 @@ def main():
     crashed = crashed_before(w.layout_store)   # 前の回が正しく閉じたか。offer_restore が印を書き換える前に見る
     opened = sys.argv[sys.argv.index("--open") + 1] if "--open" in sys.argv[:-1] else None
     if opened:
+        # 自動保存の確認を飛ばす起動でも、強制終了を次の起動で検出する。
+        w.layout_store.setValue("running", os.getpid())
+        w.layout_store.sync()
         w.open_path(opened)   # AI の結果を別ファイルで開くとき。自動保存から戻すかは聞かない
     else:
         w.offer_restore()
