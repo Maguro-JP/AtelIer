@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtGui import QColor  # noqa: E402
+from tests.test_draw import assume_parts  # noqa: E402
 from tests.test_presetui import window  # noqa: E402
 
 
@@ -142,6 +143,7 @@ class LayerTest(unittest.TestCase):
             self.assertFalse(c.layers[len(c.layers) - 1].visible)
 
     def test_ai_picture_replaces_and_undo_restores(self):
+        assume_parts(self)   # 偽の描き手で描く道を通す。torch の無い機械でも描き始められるよう、部品の有無だけを埋める（check_ai の止まり方は製品として正しい）
         with TemporaryDirectory() as d:
             w = shown(d)
             c = w.canvas

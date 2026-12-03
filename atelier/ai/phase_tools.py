@@ -18,6 +18,11 @@ LINE_CONTRAST_LEAST = 40   # 線の強弱で暗くする画素は、紙（明る
 LINE_PIECE_LEAST = 12     # 線の強弱で暗くする塊の最小の画素数。これより小さい点は紙の目やハッチングの粒で、太らせると破線になる（私の推測）
 LINE_WEIGHT_LEAST = 0.45   # 外の輪郭の帯のうち暗い画素の割合がこれ未満なら、線の強弱が無い（細い 1 画素の線は 0.32、太らせると 0.6。私の推測）   # 外の輪郭の帯のうち暗い画素の割合がこれ未満なら、線の強弱が無い（外の輪郭が細く薄い。私の推測）
 LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一番長い区間がこれを超えたら、線が途中でずれている（私の推測）
+LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
+LINE_GAP_GAIN_SHARE = 0.08   # 線の端点どうしをつないで新しく囲まれる面積が、形の枠のこの割合以上なら、そのつなぎを輪郭の欠けとみる（私の推測）
+LINE_GAP_SPAN = 0.9          # つなぐ端点どうしの距離は、形の枠の対角のこの割合まで（私の推測）
+LINE_GAP_TESTS = 24          # 穴埋めで確かめる端点の組の上限（測る速さを保つため。長い組から確かめる）
+LINE_GAP_BRIDGES = 4         # 輪郭の欠けとしてつなぐ本数の上限（私の推測）
 OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合。64 画素なら 1 画素、768 画素なら 1 画素、1216 画素なら 2 画素。私の推測）。0.004（768 画素で 3 画素）では線が 8 画素になり、顔の幅 130 画素の全身の絵で輪郭が潰れて見えた（検証 46127844791）
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
 DUST_SIZE_MOST = 0.05      # ゴミ: 塊の長い辺が短い辺のこの割合以下（ただし 3 画素以上）ならゴミ（私の推測）
@@ -226,6 +231,116 @@ def _filled_silhouette(image):
     return ndimage.binary_fill_holes(m)
 
 
+def _chord_mask(shape, p1, p2, width):
+    """2 点を結ぶ直線の画素（真偽の配列）。輪郭の欠けをつなぐ線を描くのに使う"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    im = Image.new("L", (shape[1], shape[0]), 0)
+    ImageDraw.Draw(im).line([p1[0], p1[1], p2[0], p2[1]], fill=1, width=width)
+    return np.asarray(im) > 0
+
+
+def _outline_bridges(m):
+    """線の絵の輪郭に長い途切れがあるとき、基準の形を取り戻すためのつなぎをした形（穴埋めした物）を返す。
+    _filled_silhouette の物差し（線を太らせて切れ目をつないでから埋める）は、太らせた幅の 2 倍より
+    長い区間では穴埋めが漏れて基準が残った線だけに崩れる。辺が丸ごと無いような長い途切れほど、
+    基準から消えて測れなくなる。そこで、漏れた疑いのあるときだけ、残った線の端点どうしを直線で
+    つないでみて、中身が大きく囲まれるようになる組だけを輪郭の欠けとして数え、形を取り戻す。
+    髪の先のような小さい輪は囲まれる面積が小さいので拾わない。今ある線を横切る組も使わない。
+    つなげる物が無ければ None。大きい絵は縮めて探し（つなぎの判定は大きさによらない）、
+    決まったつなぎだけ元の大きさで引き直す"""
+    import numpy as np
+    from scipy import ndimage
+    h, w = m.shape
+    scale = max(1, int(np.ceil(max(h, w) / 320)))
+    if scale > 1:
+        # 縮小はブロックの最大値で取る。平均で縮めると細い線が途切れて、端点だらけになる
+        ph, pw = (scale - h % scale) % scale, (scale - w % scale) % scale
+        padded = np.pad(m, ((0, ph), (0, pw)))
+        sm = padded.reshape(padded.shape[0] // scale, scale, padded.shape[1] // scale, scale).max(axis=(1, 3))
+    else:
+        sm = m
+    net = _dilate(sm, 2)   # 線を少し太らせ、画素の隙間で端点が増えないようにする
+    lab, n = ndimage.label(net)
+    if n == 0:
+        return None
+    sizes = ndimage.sum(net, lab, range(1, n + 1))
+    keep = np.zeros(n + 1, bool)
+    keep[1:] = sizes >= max(16, float(sizes.max()) * 0.08)   # 小さい塊（目などの内側の線）は輪郭の網に入れない
+    keep[0] = False
+    net = keep[lab]
+    if not net.any():
+        return None
+    ys, xs = np.nonzero(sm)
+    bbox = float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+    diag = float(np.hypot(xs.max() - xs.min(), ys.max() - ys.min())) or 1.0
+    thin = _erode(net, 2)   # 太らせた分を戻して線の芯にする
+    # 端点: 芯の画素のうち、周りの輪で線の塊が 1 つだけの物（交差数 1）。隣の数だけでは、
+    # 角に斜めに接した短い残りが角と一緒になって端点にならない
+    pad = np.pad(thin, 1)
+    ring = [pad[1 + dy:1 + dy + thin.shape[0], 1 + dx:1 + dx + thin.shape[1]]
+            for dy, dx in ((-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1), (-1, -1))]
+    cross = np.zeros(thin.shape, int)
+    for i in range(8):
+        cross += (~ring[i]) & ring[(i + 1) % 8]
+    elab, en = ndimage.label(thin & (cross == 1), structure=np.ones((3, 3), bool))
+    points = []
+    for k in range(1, en + 1):
+        ey, ex = np.nonzero(elab == k)
+        if len(ex):
+            points.append((float(ex.mean()), float(ey.mean())))   # 端点の固まりは重心を端点とする
+    if len(points) < 2 or len(points) > 80:
+        return None
+    wall = net.copy()
+    filled = ndimage.binary_fill_holes(wall)
+    bridges = []
+    tested = 0
+    while len(bridges) < LINE_GAP_BRIDGES and len(points) >= 2 and tested < LINE_GAP_TESTS:
+        pairs = []
+        for i in range(len(points)):
+            for j in range(i + 1, len(points)):
+                d = float(np.hypot(points[j][0] - points[i][0], points[j][1] - points[i][1]))
+                if 6 <= d <= diag * LINE_GAP_SPAN:
+                    pairs.append((d, i, j))
+        pairs.sort(reverse=True)   # 長い途切れを探す物差しなので、長い組から確かめる
+        best = None
+        for _d, i, j in pairs:
+            if tested >= LINE_GAP_TESTS:
+                break
+            chord = _chord_mask(wall.shape, points[i], points[j], 5)
+            mid = chord.copy()
+            for px, py in (points[i], points[j]):
+                yy, xx = np.ogrid[:wall.shape[0], :wall.shape[1]]
+                mid &= (xx - px) ** 2 + (yy - py) ** 2 > 49   # 両端の近くは線の端に重なるので除く
+            if (mid & wall).sum() > 2:
+                continue   # 今ある線を横切る組は、輪郭の欠けではない
+            tested += 1
+            cand = wall | chord
+            f2 = ndimage.binary_fill_holes(cand)
+            gain = int(f2.sum()) - int(filled.sum())
+            if gain >= bbox * LINE_GAP_GAIN_SHARE and (best is None or gain > best[0]):
+                best = (gain, cand, f2, i, j)
+        if best is None:
+            break
+        _, wall, filled, i, j = best
+        bridges.append((points[i], points[j]))
+        points = [p for k, p in enumerate(points) if k not in (i, j)]
+    if not bridges:
+        return None
+    if scale == 1:
+        return filled
+    # 元の大きさで作り直す。縮めた絵の端点は元の画素ではずれるので、つなぎは少し伸ばして線に重ねる
+    wall = _dilate(m, 2)
+    for (x1, y1), (x2, y2) in bridges:
+        dx, dy = x2 - x1, y2 - y1
+        d = float(np.hypot(dx, dy)) or 1.0
+        ext = scale * 1.5
+        p1 = (x1 * scale - dx / d * ext, y1 * scale - dy / d * ext)
+        p2 = (x2 * scale + dx / d * ext, y2 * scale + dy / d * ext)
+        wall |= _chord_mask(wall.shape, p1, p2, 5)
+    return ndimage.binary_fill_holes(wall)
+
+
 def outline_weight(image):
     """外の輪郭の強さ（lines の weight と同じ値）。読めなければ None。清書で線の強弱が足りているかを決めるのに使う
     （lines を呼ぶと、線の途切れの確かめと同じ物差しを清書の中でもう 1 度数えることになるので、要る値だけを測る）"""
@@ -250,7 +365,19 @@ def lines(image) -> dict:
     if m.sum() < 50:
         return {"readable": False}
     filled = _filled_silhouette(image)   # 外の輪郭だけを見る（内側の細い線は外の輪郭ではない）
-    edge = filled & ~_erode(filled, 1)
+    ref = filled
+    if _erode(m, 1).sum() < m.sum() * 0.65:
+        # 線の絵で、穴埋めで増えた面積が形の枠の割合に届かないときは、輪郭の長い途切れで
+        # 穴埋めが漏れた疑いがある（漏れると基準が残った線だけに崩れ、一番長い途切れほど
+        # 測れなくなる）。線の端点どうしをつないで基準を取り戻せたときだけ、そちらで測る。
+        # 線の強弱（weight）は今までどおり埋めた形で測る
+        ys, xs = np.nonzero(m)
+        bbox_area = (int(xs.max()) - int(xs.min()) + 1) * (int(ys.max()) - int(ys.min()) + 1)
+        if filled.sum() - int(m.sum()) < bbox_area * LINE_GAP_FILL_SHARE:
+            bridged = _outline_bridges(m)
+            if bridged is not None and bridged.sum() > filled.sum():
+                ref = bridged
+    edge = ref & ~_erode(ref, 1)
     dark = lum <= np.percentile(lum[m], 20)   # 線は一番暗い所。真っ黒な線だけのとき 20 パーセント点が 0 になるので、< ではなく <= で見る
     near = _dilate(dark, 2)
     gap = 1.0 - float((edge & near).sum()) / max(int(edge.sum()), 1)
@@ -2799,5 +2926,42 @@ def smooth_streaks(image, boxes):
         if y1 < h:
             wt[-feather:] = np.minimum(wt[-feather:], ramp[::-1])
         out[y0:y1, x0:x1] = part * (1 - wt[:, None, None]) + flat * wt[:, None, None]
+    changed = int((np.abs(out.round() - a).max(2) >= 1).sum())
+    return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed
+
+
+def outline_legs(image, boxes, parts_arr=None):
+    """透けた脚の直し: 脚と背景の境（picture_flaws.see_through が見る縁）の画素だけを暗くして、背景に溶けた輪郭を戻す。
+    透けは「縁に輪郭線が無く、脚の色が背景に近い」ことが原因なので、境に暗い線を戻せば検品の物差し（縁の暗さ）で直る。
+    模型で脚を描き直すと仕上げの絵の形を崩すので、純粋な操作にする（目の色・端の筋と同じ型）。
+    色は割合で暗くするので色味は残る。脚の内側にもう 1 画素だけ弱く広げて、線が細切れにならないようにする。
+    枠の外と、脚と背景の境でない所は 1 画素も変えない。部位分けが読めなければ何もしない。
+    返すのは (絵, 変えた画素の数)"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    if parts_arr is None:
+        parts_arr = parts(image)
+    if parts_arr is None or not boxes:
+        return image, 0
+    from atelier.qc import picture_flaws as pf
+    p = np.asarray(parts_arr)
+    a = np.asarray(image.convert("RGB")).astype(np.float32)
+    h, w = a.shape[:2]
+    if p.shape[:2] != (h, w):
+        return image, 0
+    leg = np.isin(p, pf.LEGS)
+    bg = p == pf.BACKGROUND
+    edge = leg & ~ndimage.binary_erosion(leg) & ndimage.binary_dilation(bg)   # 検品と同じ縁の作り方
+    halo = (leg & ndimage.binary_dilation(edge)) & ~edge   # 輪郭の脚側の隣。弱く暗くして線をつなぐ
+    in_box = np.zeros((h, w), bool)
+    for box in boxes:
+        x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
+        in_box[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = True
+    out = a.copy()
+    core = edge & in_box
+    side = halo & in_box
+    out[core] = np.clip(out[core] * 0.42 - 6, 0, 255)
+    out[side] = np.clip(out[side] * 0.7, 0, 255)
     changed = int((np.abs(out.round() - a).max(2) >= 1).sum())
     return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed

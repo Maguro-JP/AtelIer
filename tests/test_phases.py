@@ -1088,6 +1088,25 @@ class ToolsTest(unittest.TestCase):
         self.assertGreater(opened["max_gap"], closed["max_gap"])
         self.assertGreater(opened["gap"], closed["gap"])
 
+    def test_lines_gap_finds_long_missing_side(self):
+        """線の途切れ: 輪郭の辺が丸ごと無い（長い途切れ）と、途切れとして数えられる。
+        形を太らせてつないでから埋める物差しでは、太らせた幅の 2 倍より長い区間は
+        穴埋めが漏れて基準が残った線だけに崩れ、辺が丸ごと無い絵が閉じた絵と
+        同じ数字（途切れ 0）になっていた。短い途切れの試験だけでは漏れる"""
+        from atelier.ai import phase_tools as pt
+        from PIL import ImageDraw
+        sk = sketch((64, 96))
+        closed = pt.lines(sk)
+        self.assertEqual(closed["max_gap"], 0.0)
+        broken = sketch((64, 96))
+        d = ImageDraw.Draw(broken)
+        x = int(64 * 0.65)
+        d.line([x, 25, x, 90], fill=(255, 255, 255), width=3)   # 体の輪郭の右辺を丸ごと消す（線が完全に無い長い区間）
+        opened = pt.lines(broken)
+        self.assertGreater(opened["max_gap"], pt.LINE_MAX_GAP_MOST)
+        self.assertGreater(opened["max_gap"], closed["max_gap"])
+        self.assertGreater(opened["gap"], closed["gap"])
+
     def test_dust_finds_specks(self):
         """ゴミ: 主役から離れた小さな点をゴミと見る。きれいな絵は 0 個"""
         from PIL import ImageDraw
@@ -3231,6 +3250,27 @@ class LineIntegrityExitTest(unittest.TestCase):
                              f"影の出口で帯の線の {missing:.0%} が埋もれたまま")
 
 
+    def test_line_integrity_covers_every_color_phase_exit(self):
+        """線の完全性の確かめ（line_integrity）は、下塗りから仕上げまでの色の工程すべての出口で呼ぶ。
+        ディテール（8）だけが集合から抜けていた。今のディテールは描き重ねないので埋もれは起きないが、
+        描き重ねの機械（detail_pass・detail_retry）は残っており、戻したときに出口の見張りが
+        無言で欠ける形にしないため、呼び出しの集合をここで固定する（配線の試験。
+        tests/test_phase_dirt.py の門の配線試験と同じ流儀）"""
+        import re
+        lines = Path(phases.__file__).read_text(encoding="utf-8").splitlines()
+        covered = None
+        for no, line in enumerate(lines):
+            if line.strip() == "line_integrity(i, row)":
+                for back in lines[max(0, no - 6):no]:
+                    m = re.search(r"if i in \(([0-9, ]+)\)", back)
+                    if m:
+                        covered = {int(x) for x in m.group(1).split(",")}
+                break
+        self.assertIsNotNone(covered, "finish_phase の line_integrity 呼び出しが見つからない")
+        self.assertEqual(covered, {4, 5, 6, 7, 8, 9},
+                         f"線の完全性を見る工程の集合が、下塗り〜仕上げの全部になっていない: {sorted(covered)}")
+
+
 class CompareSeverityTest(unittest.TestCase):
     """土台と比べる重さ: ゴミの個数で完成が決まらないこと"""
 
@@ -4145,6 +4185,52 @@ class PhaseScopeTest(unittest.TestCase):
         late = [p for p in self.mend_phases(got, "骨組みの比") if p not in ("サムネイル", "アタリ")]
         self.assertEqual(late, [], self.mend_phases(got, "骨組みの比"))   # 線画から後では描き直さない
         self.assertTrue(seen["pose"])                                       # 確かめはする
+
+    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
+        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
+        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+        seen = {"horizon": 0}
+
+        def fake_horizon(_im):
+            seen["horizon"] += 1
+            # 1 回目=サムネイル、2 回目=アタリは水平。3 回目=線画で初めて 12 度の傾きが見つかる。
+            # 描き直し後の 4 回目以降は水平に戻る
+            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 3 else 0.0}
+
+        class LP(ScenePainter):
+            scene = staticmethod(lambda size: tilted_land(size, slope=0.0))
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "horizon", fake_horizon):
+            got = phases.draw(LP(), "mountain, field", 5, (128, 96), Path(d) / "k",
+                              say=lambda _s: None, checks=_scene_checks())
+        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
+        self.assertTrue(got["complete"], got.get("left"))
+        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
+
+    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
+        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
+        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+        seen = {"horizon": 0}
+
+        def fake_horizon(_im):
+            seen["horizon"] += 1
+            # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
+            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
+            # 12 度の傾きが見つかる。描き直しのあとの 3 回目以降は水平に戻る
+            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
+
+        # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
+        # 色・仕上げの場面の検品が通らない（test_horizon_tilt_rotated_and_recheck_passes と同じ事情）
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "horizon", fake_horizon):
+            got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
+                              say=lambda _s: None, checks=_scene_checks())
+        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
+        self.assertTrue(got["complete"], got.get("left"))
+        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
 
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
         seen = {"hands": 0}

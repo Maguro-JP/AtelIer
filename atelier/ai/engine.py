@@ -647,6 +647,43 @@ def words_loaded(words) -> bool:
     return str(getattr(words, "path", "")) in _LOADED
 
 
+# 1 回の生成の見切り（秒）。生成は llama_cpp の同期呼び出しで、模型が固まると呼び出し側
+# （思考の模型を使う描く流れ全体）が永久に止まる。生成だけを別の糸で走らせ、見切りを過ぎたら
+# 呼び出し側は諦めて TimeoutError にする。糸の中で固まったネイティブの呼び出し自体は殺せない
+# ため、固まった模型は _LOADED から外して次回は読み直させる（中の状態が生成の途中かもしれない
+# 物に触り直さない）。見捨てた糸はデーモンなので、アプリの終了は妨げない
+GEN_BASE_SECONDS = 60.0    # 問いの読み込み（prefill）ぶんの余裕
+GEN_PER_TOKEN = 2.0        # 1 トークンあたりの余裕。遅い機械の普通の生成を切らないための幅（私の推測）
+GEN_MIN_SECONDS = 180.0
+GEN_MAX_SECONDS = 900.0
+
+
+def gen_timeout(max_tokens: int) -> float:
+    """1 回の生成の見切り（秒）。作らせる量に比例させ、下限と上限で幅を持たせる"""
+    return min(GEN_MAX_SECONDS, max(GEN_MIN_SECONDS, GEN_BASE_SECONDS + GEN_PER_TOKEN * max(0, int(max_tokens))))
+
+
+def _run_with_timeout(fn, seconds: float):
+    """fn を別の糸で走らせ、seconds を過ぎたら TimeoutError。終わったときの例外はそのまま上げる"""
+    import threading
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except BaseException as e:   # noqa: BLE001  模型側の例外は呼び出し側の扱いに任せる
+            box["error"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    t.join(seconds)
+    if t.is_alive():
+        raise TimeoutError(f"言葉の模型の生成が {seconds:.0f} 秒を過ぎても終わりませんでした")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def _llm_for(path: Path):
     key = str(path)
     if key not in _LOADED:
@@ -709,6 +746,14 @@ class Words:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, one_line)
 
+    def _generate(self, call, max_tokens: int):
+        """1 回の生成を見切りつきで走らせる。見切りを過ぎたら、固まった模型を捨てて TimeoutError にする"""
+        try:
+            return _run_with_timeout(call, gen_timeout(max_tokens))
+        except TimeoutError:
+            _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（生成の途中の状態に触り直さない）
+            raise
+
     def chat(self, messages: list[dict], max_tokens: int = 200, one_line: bool = False) -> str:
         """会話の問い。履歴は利用者と模型の発言に分けて渡す（1 つの文にまとめると、小さい模型は前の発言を今の頼みと取り違えた）"""
         import re
@@ -724,32 +769,58 @@ class Words:
             # 指示の部分は毎回同じなので、llama.cpp が前回の KV を使い回し、読み直すのは頼みの分だけになる
             prompt = ("".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages) + "<|im_start|>assistant\n"
                       + ("<think>\n\n</think>\n\n" if "think" in template else ""))
-            out = llm.create_completion(prompt, stop=stop, **sampling)
+            out = self._generate(lambda: llm.create_completion(prompt, stop=stop, **sampling), max_tokens)
             reply = out["choices"][0]["text"]
         else:
-            out = llm.create_chat_completion(messages=messages, stop=stop, **sampling)
+            out = self._generate(lambda: llm.create_chat_completion(messages=messages, stop=stop, **sampling), max_tokens)
             reply = out["choices"][0]["message"]["content"] or ""
         self.tokens = (out.get("usage") or {}).get("completion_tokens", 0)
         reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S)   # 閉じていない考えも捨てる
         return reply.strip()
 
     def stream(self, messages: list[dict], max_tokens: int = 300):
-        """会話の問いを、出来た所から少しずつ返す（チャットの返事を流しながら出す）。chat と同じ形で組む"""
+        """会話の問いを、出来た所から少しずつ返す（チャットの返事を流しながら出す）。chat と同じ形で組む。
+        流れにも見切りを付ける: 断片を 1 つ取るたびに別の糸で待ち、生成全体の見切り（gen_timeout）を
+        過ぎたら TimeoutError にして、固まった模型は捨てる（chat の _generate と同じ扱い）。
+        見切りが無かったときは、固まった模型に読み手（チャットの裏の糸）が止められっぱなしになった"""
+        import time
         llm = _llm_for(self.path)
         sampling = dict(temperature=0.3, max_tokens=max_tokens, repeat_penalty=1.3, presence_penalty=0.5, stream=True)
         template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template", "")
         stop = ["<|im_end|>", "<|endoftext|>"]
-        n = 0
         if "<|im_start|>" in template:
             prompt = ("".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages) + "<|im_start|>assistant\n"
                       + ("<think>\n\n</think>\n\n" if "think" in template else ""))
-            for part in llm.create_completion(prompt, stop=stop, **sampling):
-                n += 1
-                yield part["choices"][0].get("text") or ""
+            parts = llm.create_completion(prompt, stop=stop, **sampling)
+            pick = lambda part: part["choices"][0].get("text") or ""   # noqa: E731
         else:
-            for part in llm.create_chat_completion(messages=messages, stop=stop, **sampling):
-                n += 1
-                yield (part["choices"][0].get("delta") or {}).get("content") or ""
+            parts = llm.create_chat_completion(messages=messages, stop=stop, **sampling)
+            pick = lambda part: (part["choices"][0].get("delta") or {}).get("content") or ""   # noqa: E731
+        it = iter(parts)
+        end = object()
+
+        def pull():
+            try:
+                return next(it)
+            except StopIteration:
+                return end
+
+        deadline = time.monotonic() + gen_timeout(max_tokens)
+        n = 0
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（_generate と同じ）
+                raise TimeoutError(f"言葉の模型の生成が {gen_timeout(max_tokens):.0f} 秒を過ぎても終わりませんでした")
+            try:
+                part = _run_with_timeout(pull, left)
+            except TimeoutError:
+                _LOADED.pop(str(self.path), None)
+                raise
+            if part is end:
+                break
+            n += 1
+            yield pick(part)
         self.tokens = n
 
     def to_prompt(self, text: str, tags: bool = True) -> str:
@@ -2851,14 +2922,21 @@ class Studio:
         words = ", ".join(list(missing) + [prompt])   # 欠けた物が先頭
         say(f"描かれていない物を描き足しています（{'、'.join(missing)}）")
         made: list[str] = []
+        ran = False   # 直しが 1 回でも走ったか（止められていて 0 回の回を、成功と見分けの付かない記録にしないため）
         for r, strength in enumerate(FIX_STRENGTHS):
             if getattr(self.painter, "stop", False):
                 break
+            ran = True
             tried = self.painter.redraw(words, seed + 331 * (r + 1), image, mask, strength=strength)
             made = flaws(image, tried, mask)   # 採用の門: 検品の数が減っても、形を壊す直しは採らない
             if not made:
                 self.hand_rounds.append({"round": "missing", "bad": []})
                 return tried
+        if not ran:
+            # 止められていて直しが 1 回も走っていない。made が空のまま {"bad": []} を残すと成功した直しと
+            # 見分けが付かず、そのまま PNG のメタデータと学習側に渡る。直していない回は記録せず、言葉で伝える
+            say("止められているので、描き足しません")
+            return image
         self.hand_rounds.append({"round": "missing", "bad": made})
         if made:
             say("描き足しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
@@ -2882,14 +2960,21 @@ class Studio:
         words = background_words(prompt)
         say("余分な人を消しています")
         made: list[str] = []
+        ran = False   # 直しが 1 回でも走ったか（止められていて 0 回の回を、成功と見分けの付かない記録にしないため）
         for r, strength in enumerate(FIX_STRENGTHS):
             if getattr(self.painter, "stop", False):
                 break
+            ran = True
             tried = self.painter.redraw(words, seed + 557 * (r + 1), erased, mask, strength=strength)
             made = flaws(erased, tried, mask)
             if not made:
                 self.hand_rounds.append({"round": "extra_people", "bad": []})
                 return tried
+        if not ran:
+            # 止められていて直しが 1 回も走っていない。made が空のまま {"bad": []} を残すと成功した直しと
+            # 見分けが付かず、そのまま PNG のメタデータと学習側に渡る。直していない回は記録せず、言葉で伝える
+            say("止められているので、人を消しません")
+            return image
         self.hand_rounds.append({"round": "extra_people", "bad": made})
         if made:
             say("人を消す直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))

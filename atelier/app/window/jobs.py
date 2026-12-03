@@ -217,7 +217,13 @@ def guarded(obj, body):
             from atelier.ai.engine import STOP
             painter = getattr(getattr(obj, "studio", None), "painter", None)
             while not WORK.acquire(timeout=0.2):
-                if STOP.is_set() or getattr(painter, "stop", False) is True:
+                # この回が作られたあとに押された「止める」だけを、この回への物とする。作られる前に押された分は
+                # 前の回への物で、旗が残っていてもこの回を止めない（_stop_seen と count の照合。_clear_later と同じ物差し。
+                # 前は旗が立っているだけで止めていたので、前の回を止めた押下が残っていると、新しい回が待った瞬間に
+                # 「止めました」になって本体が走らなかった。バグ捜し 2026-12-03 の項目7）
+                pressed = getattr(STOP, "count", 0) != getattr(obj, "_stop_seen", 0)
+                own = painter is not None and "stop" in vars(painter) and getattr(painter, "stop", False) is True
+                if pressed or own:
                     raise Stopped("止めました")
         try:
             if getattr(obj, "_clear_later", False):

@@ -469,3 +469,157 @@ class WindowTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WordsTimeoutTest(unittest.TestCase):
+    """言葉の模型の生成が固まっても、呼び出し側（描く流れ）が返ること。
+
+    生成は llama_cpp の同期呼び出しで、時間切れが無かった。模型が固まると、その問いを使う
+    描画全体が止まったままになった。生成には見切りを付け、過ぎたら呼び出し側は諦めて
+    例外にし、固まった模型は捨てて次回は読み直させる（中の状態が生成の途中かもしれないので、
+    同じ模型に触り直さない）
+    """
+
+    def setUp(self):
+        import types
+        from atelier.ai import engine
+        self.engine = engine
+        self.slept = []
+
+        class WedgedLlama:
+            """固まった模型の代わり。生成に入ったまま戻らない"""
+            metadata = {"tokenizer.chat_template": "<|im_start|>{% if enable_thinking %}<think>{% endif %}"}
+
+            def __init__(self, **kw):
+                pass
+
+            def create_completion(self, prompt, **kw):
+                time.sleep(10)
+                return {"choices": [{"text": "late answer"}], "usage": {"completion_tokens": 2}}
+
+        class WedgedChatLlama:
+            """固まった模型の代わり（会話の形の問い）"""
+            metadata = {}
+
+            def __init__(self, **kw):
+                pass
+
+            def create_chat_completion(self, messages, **kw):
+                time.sleep(10)
+                return {"choices": [{"message": {"content": "late answer"}}]}
+
+        self.wedged = (WedgedLlama, WedgedChatLlama)
+        self.fake = types.ModuleType("llama_cpp")
+        self.fake.Llama = WedgedLlama
+        self.saved = sys.modules.get("llama_cpp")
+        sys.modules["llama_cpp"] = self.fake
+        engine._LOADED.clear()
+        # 見切りは試験用に短くする（既定の幅は、遅い機械の普通の生成を切らないための物）
+        self._had_timeout = hasattr(engine, "gen_timeout")
+        if self._had_timeout:
+            self._saved_timeout = engine.gen_timeout
+            engine.gen_timeout = lambda max_tokens: 0.5
+
+    def tearDown(self):
+        self.engine._LOADED.clear()
+        if self._had_timeout:
+            self.engine.gen_timeout = self._saved_timeout
+        if self.saved is None:
+            sys.modules.pop("llama_cpp", None)
+        else:
+            sys.modules["llama_cpp"] = self.saved
+
+    def test_wedged_model_times_out_and_is_dropped(self):
+        from atelier.ai.engine import Words
+        p = Path(__file__)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            Words(p).ask("s", "t", max_tokens=32)
+        self.assertLess(time.monotonic() - started, 5, "見切りを過ぎても呼び出しが返らなかった")
+        self.assertNotIn(str(p), self.engine._LOADED, "固まった模型が残り、次回も同じ模型に触ってしまう")
+
+    def test_wedged_chat_model_times_out(self):
+        from atelier.ai.engine import Words
+        self.fake.Llama = self.wedged[1]
+        self.engine._LOADED.clear()
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            Words(Path(__file__)).chat([{"role": "user", "content": "t"}], max_tokens=32)
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_thinker_falls_back_when_model_wedged(self):
+        """思考の模型が固まっても、直しの手順を返す側（描く流れ）が止まらない"""
+        from atelier.ai import thinker
+        from atelier.ai.engine import Words
+        started = time.monotonic()
+        out = thinker.complement("海辺の女の子", "線画", "手", flaws=["手の指が6本ある"], model=Words(Path(__file__)))
+        self.assertLess(time.monotonic() - started, 5, "固まった思考の模型に描く流れが止められた")
+        self.assertEqual(out["source"], "none")   # 補完はせず、決まった形で返す（黙って合格にしない）
+        self.assertIn("TimeoutError", out["note"])
+
+    def test_recovers_with_a_fresh_model_after_timeout(self):
+        """見切りで捨てた後は、読み直した模型で問い直せる"""
+        from atelier.ai.engine import Words
+
+        class FastLlama:
+            metadata = {"tokenizer.chat_template": "<|im_start|>{% if enable_thinking %}<think>{% endif %}"}
+
+            def __init__(self, **kw):
+                pass
+
+            def create_completion(self, prompt, **kw):
+                return {"choices": [{"text": "fresh answer"}], "usage": {"completion_tokens": 2}}
+        p = Path(__file__)
+        with self.assertRaises(TimeoutError):
+            Words(p).ask("s", "t", max_tokens=32)
+        self.fake.Llama = FastLlama
+        self.assertEqual(Words(p).ask("s", "t", max_tokens=32), "fresh answer")
+        self.assertIn(str(p), self.engine._LOADED, "普通に答えた模型まで捨ててしまった")
+
+    def test_wedged_stream_times_out_and_is_dropped(self):
+        """流す問い（stream）でも、模型が固まれば見切りで返り、固まった模型は捨てる。
+        stream は生成を直接ループで読んでいて、見切りの付いた chat と違い止まりっぱなしになった"""
+        from atelier.ai.engine import Words
+
+        class WedgedStreamLlama:
+            metadata = {"tokenizer.chat_template": "<|im_start|>{% if enable_thinking %}<think>{% endif %}"}
+
+            def __init__(self, **kw):
+                pass
+
+            def create_completion(self, prompt, **kw):
+                def gen():
+                    time.sleep(10)
+                    yield {"choices": [{"text": "late"}]}
+                return gen()
+        self.fake.Llama = WedgedStreamLlama
+        self.engine._LOADED.clear()
+        p = Path(__file__)
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            list(Words(p).stream([{"role": "user", "content": "t"}], max_tokens=32))
+        self.assertLess(time.monotonic() - started, 5, "見切りを過ぎても stream が返らなかった")
+        self.assertNotIn(str(p), self.engine._LOADED, "固まった模型が残り、次回も同じ模型に触ってしまう")
+
+    def test_healthy_stream_passes_through(self):
+        """普通に流れる模型は、見切りで切らずに全部返す"""
+        from atelier.ai.engine import Words
+
+        class FastStreamLlama:
+            metadata = {"tokenizer.chat_template": "<|im_start|>{% if enable_thinking %}<think>{% endif %}"}
+
+            def __init__(self, **kw):
+                pass
+
+            def create_completion(self, prompt, **kw):
+                return iter([{"choices": [{"text": "a"}]}, {"choices": [{"text": "b"}]}])
+        self.fake.Llama = FastStreamLlama
+        self.engine._LOADED.clear()
+        p = Path(__file__)
+        out = list(Words(p).stream([{"role": "user", "content": "t"}], max_tokens=32))
+        self.assertEqual("".join(out), "ab")
+        self.assertIn(str(p), self.engine._LOADED, "普通に流れた模型まで捨ててしまった")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -421,6 +421,44 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertIn("ほかの崩れ（崩れ0）", checklist)
         self.assertNotIn("崩れ1", checklist)
 
+    def test_thumbnail_moves_on_with_the_best_composition_when_flaws_tie(self):
+        """崩れの重さが同じ候補が並んだら、進むのは最初に描いた 1 枚ではなく、画面の重さ
+        （構図）が一番良い 1 枚。重さは今まで合否の境（WEIGHT_MOST を超えたら崩れ）として
+        しか使われず、同じ重さの候補の順位付けには使われていなかった。アタリの候補選び
+        （重さが同じなら構図の合っている方を採る）と同じ物差しを、サムネイルにも入れる"""
+        from PIL import ImageDraw
+
+        class BandPainter(UniquePainter):
+            """土台の候補ごとに、楕円に重なる暗い帯の位置を変える描き手。帯は候補の構図
+            （ラフの画面の重さ）だけを変え、他の検品（離れた物・地平線・重心）には触らない（実測）"""
+            bands = [56, 40, 24]   # 帯の中心 x（右寄り・中央・左寄り）。ラフの重さは [0.127, 0.004, 0.116]（実測）
+
+            def __init__(self):
+                super().__init__()
+                self.n_base = 0
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                if kw.get("base") is None:
+                    cx = self.bands[self.n_base] if self.n_base < len(self.bands) else 40
+                    self.n_base += 1
+                    ImageDraw.Draw(im).rectangle((cx - 5, 15, cx + 5, 85), fill=(20, 20, 20))
+                return im
+
+        painter = BandPainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの候補でも同じ崩れ（重さは並ぶ）
+
+        got, said, _kept = run(painter, C)
+        redo = [m for m in said if "サムネイルを描き直します" in m]
+        self.assertEqual(len(redo), phases.THUMB_PATIENCE, redo)   # 候補は 3 枚（最初の 1 枚＋描き直し 2 回）
+        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
+        atari = next(m for m in said if "をそのままアタリにします" in m)
+        self.assertIn("種 8924", atari)   # 進んだのは 2 枚目（種 5 + 7919（描き直し）+ 1000（2 枚目の通し番号）。重さ 0.004 で構図が一番良い候補）
+
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
         """土台の絵で手・足・顔の検品が読めなかったサムネイルは、その場で残った崩れにせず、
         読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、

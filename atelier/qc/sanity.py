@@ -344,8 +344,8 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         # 塊の数も記録だけにする。膝に置いた手で腕が 2 つに切れ、外れ 1・当たり 0 だった（library の 44 枚）
         res["info"] = list(parts["extra"])
         # 説明の付かない領域（名前の付けられない物の第2段）: 部位分けと骨組みで説明できる領域を塗り、
-        # 人物の輪郭の内側に囲まれて残った塊を記録する。直しには使わず、知らせて残すだけ
-        # （phases の REPORT_ONLY が「完成にしない理由」にする。誤検出率を本物の回で測る段階）
+        # 人物の輪郭の内側に囲まれて残った塊を記録する。枠は phases のアタリの直し
+        # （囲んで周りの色で埋める fill_unexplained）に渡る
         try:
             from atelier.qc import hand_check as handcheck
             from atelier.qc import unexplained

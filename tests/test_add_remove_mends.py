@@ -242,5 +242,65 @@ class FlatFillReverted(unittest.TestCase):
         self.assertEqual(studio.hand_rounds[-1]["round"], "extra_people")
 
 
+class StoppedPainter:
+    """stop が先に立っている偽の模型。描き直しが呼ばれたら試験を落とす"""
+    model = SDXL
+    stop = True
+    avoid = ""
+
+    def redraw(self, *a, **kw):
+        raise AssertionError("止められているのに描き直した")
+
+
+class StoppedBeforeMend(unittest.TestCase):
+    """止められていて直しが 1 回も走らなかった回を、成功（bad が空）として記録しない。
+    前は stop でループを抜けると made が空のまま {"bad": []} が残り、成功した直しと
+    見分けが付かないまま PNG のメタデータと学習側に渡っていた"""
+
+    def test_stopped_missing_mend_leaves_no_success_record(self):
+        studio = studio_with(StoppedPainter())
+        img = synth_subject()
+        asked = {"missing": ["red scarf"], "people": []}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
+            out = studio._fix_found(img, asked, "1girl, school uniform", 1, lambda m: None)
+        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))   # 絵はそのまま
+        self.assertEqual(studio.hand_rounds, [])                             # 直していない回は記録しない
+
+    def test_stopped_extra_people_mend_leaves_no_success_record(self):
+        studio = studio_with(StoppedPainter())
+        img = synth_two_people()
+        asked = {"missing": [], "people": ["2girls: 頼んだ人数と違う"]}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
+            out = studio._fix_found(img, asked, "1girl, outdoors, garden", 1, lambda m: None)
+        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))
+        self.assertEqual(person_blobs(out), 2)                               # 余分な人は残っている
+        self.assertEqual(studio.hand_rounds, [])
+
+
+class FlatThenStopPainter(FlatPainter):
+    """1 回だけ平らな直しをして、その直後に止められる偽の模型"""
+
+    def redraw(self, *a, **kw):
+        out = super().redraw(*a, **kw)
+        self.stop = True
+        return out
+
+
+class StoppedAfterAttemptStillRecordsFailure(unittest.TestCase):
+    """1 回でも直しが走って失敗した回は、止められてもその失敗を記録する（記録を消すのは 0 回のときだけ）"""
+
+    def test_missing_mend_stopped_after_failed_attempt(self):
+        painter = FlatThenStopPainter()
+        studio = studio_with(painter)
+        img = synth_subject()
+        asked = {"missing": ["red scarf"], "people": []}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
+            out = studio._fix_found(img, asked, "1girl, school uniform", 1, lambda m: None)
+        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))
+        self.assertEqual(len(painter.strengths), 1)                          # 直しは 1 回だけ走った
+        self.assertEqual(studio.hand_rounds[-1]["round"], "missing")
+        self.assertTrue(studio.hand_rounds[-1]["bad"])                       # 失敗として記録が残る
+
+
 if __name__ == "__main__":
     unittest.main()
