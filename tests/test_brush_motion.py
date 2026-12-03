@@ -265,6 +265,19 @@ class HumanOrderTest(unittest.TestCase):
         blue = plan.t[80:91, 82:89]
         self.assertTrue(red.max() < blue.min() or blue.max() < red.min())
 
+    def test_narrow_accent_waits_for_its_own_color(self):
+        from atelier.paint.brush_reveal import Plan
+
+        after = Image.new("RGB", (240, 240), "white")
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((45, 55, 140, 180), fill=(236, 173, 96))
+        draw.rectangle((85, 60, 86, 165), fill=(128, 205, 209))
+        plan = Plan(None, after)
+
+        orange, blue = np.asarray(after)[..., 0] == 236, np.asarray(after)[..., 0] == 128
+        self.assertLess(plan.lift[orange].max(), plan.t[blue].min())
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
     def test_brush_spends_more_time_on_entry_and_release(self):
         from atelier.paint import brush_reveal as br
         entry = br._ease(0.2) - br._ease(0.0)
@@ -326,6 +339,60 @@ class HumanOrderTest(unittest.TestCase):
 
 class PlacedResultRevealTest(unittest.TestCase):
     """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
+
+    def test_queued_stage_does_not_expose_a_later_stage_between_strokes(self):
+        from unittest import mock
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        first = Image.new("RGB", (32, 32), "orange")
+        second = Image.new("RGB", (32, 32), "green")
+        third = Image.new("RGB", (32, 32), "blue")
+        updates = []
+        canvas.changed.connect(lambda: updates.append(player.active()))
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, first, keep=True)
+            player.show(first, second, keep=True)
+            player.show(second, third, keep=True)
+            with mock.patch.object(player, "_overlay", wraps=player._overlay) as overlay:
+                player._advance()
+                overlay.assert_called_once_with(first)
+
+        self.assertTrue(player.active())
+        self.assertEqual(updates, [])
+        self.assertIs(player.final, second)
+        self.assertIs(player.visible(), third)
+        qapp.processEvents()
+
+    def test_new_canvas_clears_the_old_preview_and_pen(self):
+        from unittest import mock
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, Image.new("RGB", (80, 80), "orange"), keep=True)
+            player._tip((20, 20, 3))
+            canvas.new_canvas(40, 40)
+
+        self.assertFalse(player.active())
+        self.assertFalse(player.tip_item.isVisible())
+        self.assertFalse(canvas.overlay.isVisible())
+        self.assertIsNone(player.visible())
+        qapp.processEvents()
 
     def test_put_result_moves_the_brush(self):
         import time

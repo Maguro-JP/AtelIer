@@ -117,7 +117,7 @@ def _zigzag(ys, xs, r, cur):
             lane = np.floor((vv - vv.min()) / lw).astype(np.int32)
             first = lane == 0
             ulo = float(u[first].min())
-            sy, sx = m + ulo * su * e1 + (vv.min() + lw / 2) * sv * e2
+            sy, sx = m + ulo * su * e1 + float(vv[first].mean()) * sv * e2
             dd = (sy - cur[0]) ** 2 + (sx - cur[1]) ** 2
             if best is None or dd < best[0]:
                 best = (dd, su, sv, u, vv, lane)
@@ -131,16 +131,15 @@ def _zigzag(ys, xs, r, cur):
     tips = []
     acc = 0.0
     prev = None
-    vmin = float(vv.min())
     for k in range(nl):
         if not has[k]:
             continue
         a, b = (lo[k], hi[k]) if k % 2 == 0 else (hi[k], lo[k])
-        vc = vmin + (k + 0.5) * lw
+        sel = lane == k
+        vc = float(vv[sel].mean())
         p0 = m + a * su * e1 + vc * sv * e2
         if prev is not None:
             acc += float(np.hypot(*(p0 - prev)))
-        sel = lane == k
         pos[sel] = acc + np.abs(u[sel] - a)
         L = float(b - a) if b >= a else float(a - b)
         n = max(1, int(L / max(2.0, r)))
@@ -507,8 +506,16 @@ class Plan:
         # 3. 大きな面: 平塗りの色でつながった大きな塊を、輪郭から内へ塗る
         a = Image.fromarray(self.A.astype(np.uint8))
         flat = np.asarray(a.filter(ImageFilter.ModeFilter(7)).filter(ImageFilter.MedianFilter(5)), np.int32)
+        # 周りと違う色で塗られた細い部分を、平滑化で消えた縁のにじみと区別する。
+        high = ndimage.maximum_filter(self.A, size=(2, 2, 1))
+        low = ndimage.minimum_filter(self.A, size=(2, 2, 1))
+        solid = ndimage.maximum_filter((high - low).max(axis=2) <= DIFF_MIN, size=2, origin=-1)
+        accent = solid & (np.abs(self.A - flat).max(axis=2) > STROKE_MIN)
         q = flat // 32
         key = q[..., 0] * 64 + q[..., 1] * 8 + q[..., 2]
+        palette = self.A.astype(np.int32) // 32
+        small_key = palette[..., 0] * 64 + palette[..., 1] * 8 + palette[..., 2]
+        key[accent] = small_key[accent]
         big = []   # (色の番号, ys, xs)
         big_px = BIG_AREA * w * h
         free = rest & ~taken
@@ -555,10 +562,10 @@ class Plan:
             done = np.zeros((h, w), bool)
             for sg in segs:
                 done[sg[1], sg[2]] = True
-            small = small & (_edt_s(~done) > 2.5)
+            d_, (yy, xx) = _edt_s(~done, return_indices=True)
+            distinct = solid & (np.abs(self.A - self.A[yy, xx]).max(axis=2) > STROKE_MIN)
+            small = small & ((d_ > 2.5) | distinct)
         if small.any():
-            palette = self.A.astype(np.int32) // 32
-            small_key = palette[..., 0] * 64 + palette[..., 1] * 8 + palette[..., 2]
             groups = [group for color in np.unique(small_key[small])
                       for group in clumps(small & (small_key == color), sr * 0.5)]
             run_zig("fill", groups, lambda n_: sr)
@@ -903,6 +910,18 @@ class Player:
         canvas.viewport().installEventFilter(self._touch)
         if hasattr(canvas, "changed"):
             canvas.changed.connect(self._layers_changed)
+        if hasattr(canvas, "document_reset"):
+            canvas.document_reset.connect(self._document_reset)
+
+    def _document_reset(self):
+        if self.placing:
+            return
+        self._pending.clear()
+        self.keep = False
+        self.finish()
+        if self.shown is not None:
+            self.shown = None
+            self.canvas.show_overlay(None)
 
     def _layers_changed(self):
         """置いた絵を見せている途中にレイヤーが変わった（消した・隠した・元に戻した）ら、すぐ見せ終える。
@@ -938,6 +957,8 @@ class Player:
         self.final = after
         self.keep = keep
         self.shown = None
+        self.plan, self._art = None, None
+        self._tip(None)
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
 
@@ -1190,11 +1211,10 @@ class Player:
 
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
-        done, pending = self.final, list(self._pending)
-        self.finish()
-        if pending:
-            self._pending.extend(pending[1:])
-            self._start(done, *pending[0])
+        if self._pending:
+            self._start(self.final, *self._pending.popleft())
+        else:
+            self.finish()
 
     def cover(self, im):
         """今見えている絵で重ね絵を覆う。結果を置く前に呼ぶと、置いた絵が画面や

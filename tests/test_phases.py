@@ -4224,10 +4224,27 @@ class FinishPartsMendTest(unittest.TestCase):
                 seen["hands"] += 1
                 return dict(HAND) if seen["hands"] >= 3 else dict(CLEAN_HAND)   # 仕上げの確かめで初めて手が崩れている
 
-        got = self.run_draw(Painter(), "1girl, red scarf", C)
+        from PIL import Image
+        outside = Image.new("L", (64, 96))
+        outside.paste(255, (0, 0, 8, 8))
+        erase = pt.erase_fill
+
+        def erase_leftover(image, mask):
+            if mask is outside:
+                altered = image.copy()
+                altered.paste((220, 236, 245), outside.getbbox())
+                return altered
+            return erase(image, mask)
+
+        with mock.patch.object(pt, "edge_leftovers", return_value=outside), \
+                mock.patch.object(pt, "erase_fill", side_effect=erase_leftover):
+            got = self.run_draw(Painter(), "1girl, red scarf", C)
         self.assertEqual(len(got["phases"]), N)                                  # 工程は最後まで進む
         mended = self.mend_phases(got, "手")
         self.assertIn("仕上げ", mended)                                           # 仕上げで直しを試す
+        finish_hand = [m for r in got["history"] if r["phase"] == "仕上げ" for m in r["mends"] if m["item"] == "手"]
+        self.assertTrue(any(m["changed"] for m in finish_hand), finish_hand)
+        self.assertTrue(all(m["outside"] == 0 for m in finish_hand), finish_hand)
         self.assertTrue(all(p in ("サムネイル", "アタリ", "仕上げ") for p in mended), mended)   # 間の工程では直さない
         self.assertTrue(any("手" in f for f in got["left"]))                      # 直し切れない崩れは、残った崩れとして正直に残る（黙って合格にしない）
 

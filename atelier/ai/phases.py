@@ -681,7 +681,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     n = len(phase_info)
     st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
           "layers": {}}   # レイヤー: 線画・清書・下塗りを別々に残す。表示と検品は合成した st["image"] で行う
-    memo = {"thumbs": {}, "measured": {}, "check": False}   # 描いた絵と測った結果を使い回す（同じ絵を 2 度描かない・測らない）
+    memo = {"measured": {}, "check": False}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
     # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
@@ -994,7 +994,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         keys = memo.setdefault("base_keys", set())
         st["base_repeat"] = key in keys   # 前に描いた土台と同じ絵（種を使わない模型）。アタリの形の描き直し（redraw_from_thumbs）が見る
         keys.add(key)
-        memo["thumbs"][(st["prompt"], s)] = img   # アタリはこの絵に描き重ねる（描き直さない）
         out = img.resize((w, h))
         st["thumb"], st["seed_pick"] = img, s
         got_m = m_thumbs(out, req)   # 形・構図・数を全部ここで測る（確かめる工程は、この結果を項目ごとに読む）
@@ -1023,7 +1022,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base = st["image"]
         s = st.get("seed_pick", st["seed"])
         retry = st.pop("atari_retry", False) and base is not None
-        got = memo["thumbs"].get((st["prompt"], s))
+        got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
             img = base
@@ -2475,7 +2474,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         moved.clear()
         mend_before.clear()
         composition_mended.clear()
-        memo["thumbs"].clear()
         for it in list(remaining):
             if it in items.SHAPE_ITEMS:
                 remaining.pop(it, None)
@@ -2996,7 +2994,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     st["thumb"], st["seed_pick"] = best["thumb"], best["seed_pick"]
                                     st["base_repeat"] = best["repeat"]
                                     memo["measured"][1] = best["measured"]
-                                    memo["thumbs"][(st["prompt"], best["seed_pick"])] = best["thumb"]
                                     memo["thumb_stepped"] = best["image"]   # 戻した絵を、後続の項目が新しい 1 枚として見張りに数え直さない
                                     res = best["measured"][2]
                                     got_flaws = list(res["by_item"].get(item, []))
@@ -3345,15 +3342,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
                                 tried = _inside(raw, cur, m)
-                                if clean:
+                                if clean and how.get("mask") not in ("boxes", "regions"):
                                     # 後始末の検品: 消して描き直した直しで、消した物の欠片が
-                                    # 囲みの縁の外に残っていたら、その直しの中で消す
+                                    # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
+                                    # 検品で場所が決まった直しは、囲みの外の線と塗りに触れない。
                                     left = pt.edge_leftovers(cur, tried, m)
                                     if left is not None:
                                         say("消した物の欠片が囲みの縁に残っていたので、後始末で消します")
                                         tried = pt.erase_fill(tried, left)
-                                        if i == 2 and how.get("mask") == "boxes":
-                                            tried = _inside(tried, cur, m)
                                 dd = diff(cur, tried, m)
                                 # 塗りつぶしの見張り: 囲みの中に線や質感があったのに、描き直しで
                                 # 平らになっていたら、それは直しではなく塗りつぶして誤魔化した物。
@@ -3440,7 +3436,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
                         visits[1] += 1
                         tries.clear()
-                        memo["thumbs"].clear()
                         old = plan.need()
                         plan.restart(1, draws, items_by_phase)
                         grew(old)

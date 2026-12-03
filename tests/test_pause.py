@@ -147,6 +147,33 @@ class PhasesPauseTest(KeepDir):
     def test_timeout_pauses_and_resumes_same_phase(self):
         self.run_with(TimeoutError("時間切れ"))
 
+    def test_atari_resumes_from_the_saved_thumbnail(self):
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+
+        class AtariPainter(Painter):
+            paused = False
+
+            def refine(self, prompt, seed, image, **kwargs):
+                if not self.paused:
+                    self.paused = True
+                    raise TimeoutError("atari")
+                return image.copy()
+
+        painter = AtariPainter()
+        c, _ = checks(False)
+        key = pausekeep.key("phases", "atari", 5)
+        args = (painter, "1girl", 5, (64, 96), self.d / "k")
+        with mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+            with self.assertRaises(pausekeep.Paused):
+                phases.draw(*args, checks=c, pause_key=key)
+            kept = pausekeep.state(key)
+            thumb = kept["st"]["thumb"]
+            with mock.patch.object(painter, "refine", wraps=painter.refine) as refine:
+                phases.draw(*args, checks=c, pause_key=key, resume=True)
+
+        self.assertEqual(refine.call_args_list[0].args[2].tobytes(), thumb.tobytes())
+
     def test_emergency_stop_is_not_kept(self):
         C, _ = checks(False)
         k = pausekeep.key("phases", "stop")
