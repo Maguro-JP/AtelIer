@@ -207,14 +207,23 @@ def _max_gap_run(edge, near):
 
 def _filled_silhouette(image):
     """シルエットの穴を埋めた物（外の輪郭を取るときに使う）。線画は輪郭だけの絵で、中の紙が穴になる。穴を埋めないと、内側の細い線まで外の輪郭と見てしまう。
+    線の絵（形の画素がほとんど縁だけの細い線の集まり）では、輪郭の線に完全に無い区間（紙に戻った所）が
+    あると、穴埋めがそこから漏れて形が残った線だけに崩れてしまう。崩れた形を基準に外の輪郭を測ると、
+    途切れた所ほど基準から消えて、輪郭の途切れが測れない（短い区間でも形全体が崩れる）。
+    そこで線の絵は、埋める前に線を少し太らせて切れ目をつないでから埋める。太らせるのは形の基準だけで、
+    測る線そのものは変えない。つなげるのは太らせた幅の 2 倍までの区間。それより長い区間は漏れたままになる。
     scipy が無ければ、埋めていないシルエットを返す"""
     import numpy as np
     m = silhouette(image)
     try:
         from scipy import ndimage
-        return ndimage.binary_fill_holes(m)
     except Exception:   # noqa: BLE001  scipy が無ければ、穴を埋められない
         return m
+    if m.sum() >= 50 and _erode(m, 1).sum() < m.sum() * 0.65:
+        # 線の絵: 形の画素の多くが縁（細い線）。面で塗られた絵（色の絵）は中身が詰まっているので触らない
+        r = max(2, round(min(image.size) * 0.05))
+        m = _erode(_dilate(m, r), r)   # 切れ目をつなぐ（閉じる）。形の外へは広げない
+    return ndimage.binary_fill_holes(m)
 
 
 def outline_weight(image):
