@@ -766,7 +766,10 @@ class Words:
                 return english_only(text)   # 拾えなければ英語の所だけ。日本語のまま渡すと読めずに別の物を描いた
             return ", ".join(picked) if tags else sentence(picked)
         if not tags:
-            out = self.ask(ASK_SENTENCE, text, max_tokens=96)
+            try:
+                out = self.ask(ASK_SENTENCE, text, max_tokens=96)
+            except Exception:
+                out = ""   # 模型が落ちても描く流れは止めない。表で拾った語の文にする
             if has_japanese(out):
                 self.untranslated = [out]
                 out = ""
@@ -779,9 +782,15 @@ class Words:
             sent = ""
         if sent and not has_japanese(sent):
             self.english = sent
-            raw = self.ask(ASK_EN_TAGS, sent)
+            try:
+                raw = self.ask(ASK_EN_TAGS, sent)
+            except Exception:
+                raw = ""   # タグ化で落ちても、表で拾った語だけで描く（下の _clean_tags と語ごとの訳で埋める）
         else:
-            raw = self.ask(ASK, text)
+            try:
+                raw = self.ask(ASK, text)
+            except Exception:
+                raw = ""
         keep, neg, ja = _clean_tags(raw)
         # 表で読めなかった語は、1 語ずつ言葉の模型に訳させて確かめる（文ごとの訳では、語が黙って抜けることがあった）。
         # 訳せた語は利用者の辞書に覚え、次からは表と同じに引く。訳せなかった語は読めなかった語として画面に出す

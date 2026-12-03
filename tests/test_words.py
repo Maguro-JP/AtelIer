@@ -180,6 +180,59 @@ class SentenceFirstTest(unittest.TestCase):
             self.assertEqual(w.english, "")
 
 
+class ModelFailureFallbackTest(unittest.TestCase):
+    """言葉の模型が途中で落ちても、描く流れを止めず、表で拾った語で続ける。
+    文への訳が通ったあとのタグ化で落ちる、文に訳せず直のタグ化で落ちる、文の訳そのもので落ちる、の 3 つの落ち方"""
+
+    def fake(self, fail_at):
+        from atelier.ai.engine import ASK, ASK_EN_TAGS, ASK_SENTENCE, Words
+
+        class Fake(Words):
+            def __init__(self):
+                self.asked = []
+
+            def ready(self):
+                return True
+
+            def ask(self, system, text, max_tokens=64, one_line=True):
+                self.asked.append(system)
+                if system == fail_at:
+                    raise RuntimeError("模型が落ちた")
+                if system == ASK_SENTENCE:
+                    return "A girl standing in front of a school in the evening."
+                if system == ASK_EN_TAGS:
+                    return "1girl, standing, school building"
+                if system == ASK:
+                    return "1girl, standing"
+                return "none"   # ASK_WORD は訳せなかった扱い（_word が None を返す）
+        return Fake(), ASK, ASK_EN_TAGS, ASK_SENTENCE
+
+    def test_tags_ask_failure_falls_back_to_table(self):
+        from atelier.ai.engine import ASK_EN_TAGS
+        with Home():
+            w, _a, _e, _s = self.fake(ASK_EN_TAGS)
+            out = w.to_prompt("夕暮れに学校の前に立つ少女")
+            self.assertIn("school", [t.strip() for t in out.split(",")])   # 表で拾った語で描く
+
+    def test_direct_tags_failure_falls_back_to_table(self):
+        from atelier.ai.engine import ASK, ASK_SENTENCE
+        with Home():
+            w, _a, _e, _s = self.fake(ASK)
+            # 文への訳が日本語のまま返ると、直のタグ化に回る。そのタグ化で落ちる形
+            w.ask = lambda system, text, max_tokens=64, one_line=True: (
+                (_ for _ in ()).throw(RuntimeError("模型が落ちた")) if system == ASK
+                else "学校の前に立つ少女" if system == ASK_SENTENCE else "none")
+            out = w.to_prompt("夕暮れに学校の前に立つ少女")
+            self.assertIn("school", [t.strip() for t in out.split(",")])
+
+    def test_sentence_failure_falls_back_to_table(self):
+        from atelier.ai.engine import ASK_SENTENCE
+        with Home():
+            w, _a, _e, _s = self.fake(ASK_SENTENCE)
+            out = w.to_prompt("夕暮れに学校の前に立つ少女", tags=False)
+            self.assertIn("school", out)   # 表の語を文の形にして渡す
+
+
 class PlaceWordsTest(unittest.TestCase):
     """場所の語が黙って落ちない（言葉の模型が無い機械の表の道）。落ちた語は読めなかった語として出る"""
     CASES = {"夕暮れの教室": ["evening", "classroom"], "放課後の学校": ["after school", "school"],

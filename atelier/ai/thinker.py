@@ -202,9 +202,37 @@ def parse(reply: str) -> dict | None:
     return {"area": d["area"], "how": d["how"], "words": d.get("words", ""), "strength": s}
 
 
+def _chosen_words() -> tuple[bool, str]:
+    """利用者が言葉の模型を選んだか（「使わない」を含む）と、その値（"auto"・""・模型の道）。
+    設定はアプリと同じ置き場（QSettings）から読む。読めない環境では (False, "auto") として、
+    今までどおり目録から選ぶ（選んだことにはしない）"""
+    try:
+        from PySide6.QtCore import QSettings
+        store = QSettings("AtelIer", "atelier-settings")
+        if not int(store.value("words_chosen", 0) or 0):
+            return False, "auto"
+        return True, str(store.value("words_model", "") or "")
+    except Exception:   # noqa: BLE001  設定の部品が無い機械では、選んでいないものとして扱う
+        return False, "auto"
+
+
 def _default_model():
     try:
-        from atelier.ai.engine import Words
+        from pathlib import Path
+
+        from atelier.ai.engine import Words, _LOADED
+        if _LOADED:
+            # 既に読んである模型を使う。その模型は、利用者が選んだ物か、頼みに合わせて選ばれて読まれた物。
+            # ここで目録の先頭を出すと、読み直しに 100 秒以上かかり、読んであった物も捨てられる（_LOADED は 1 つだけ）
+            w = Words(Path(next(iter(_LOADED))))
+            return w if w.ready() else None
+        chosen, value = _chosen_words()
+        if chosen:
+            if not value:
+                return None   # 「使わない」を選んだ。思考の模型も使わない（選んだ物は勝手に替えない）
+            if value != "auto":
+                w = Words(Path(value))
+                return w if w.ready() else None
         w = Words()
         return w if w.ready() else None
     except Exception:   # 言葉の模型の部品が無い機械でも、決まった手順で進める
