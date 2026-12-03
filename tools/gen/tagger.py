@@ -151,6 +151,32 @@ def unknown(prompt: str, vocab: set | None = None) -> list[str]:
     return out
 
 
+# 人数の読みは request_check.people() が数える。棚卸しの候補にはしない（二重に数えない）
+PEOPLE_TAGS = ("1girl", "1boy", "1other", "2girls", "3girls", "4girls", "5girls", "6girls",
+               "2boys", "3boys", "multiple girls", "multiple boys", "multiple views")
+INVENTORY_LEAST = 0.35   # 棚卸しの下限。見張り表の extras（0.3）より高めに置く（私の推測。候補が増える分、仕分けの質に依存するため）
+INVENTORY_MOST = 12      # 候補の上限（私の推測。多いと判断の答えの形が崩れやすい。確からしさの高い順に残す）
+
+
+def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
+    """タガーが読めた全タグのうち、頼みにも見張り表の仕組み（人数・重複）にも無い物（棚卸しの候補）。
+    extras() は見張り表（EXTRA_WATCH、服・持ち物）に当たる物しか候補にしないため、椅子・木・動物のように
+    名前は付いているのに表に無い頼んでいない物が、黙って捨てられていた（名前の付けられない物の漏れの大部分）。
+    ここでは絞りをやめて全量を候補にし、「頼みの一部か・頼んだ場所に当たり前にある物か」は思考の模型が
+    その回の頼みで判断する（atelier/qc/request_check.inventory_of。言葉の意味を検品側に固定しない）。
+    ここでする除外は、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ"""
+    low = prompt.lower()
+    taken = set(EXTRA_COUNT) | set(MANY_COUNT)
+    out = []
+    for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
+        if p < least or t in low or t in PEOPLE_TAGS or t in taken or any(w in t for w in SKIP):
+            continue
+        out.append(t)
+        if len(out) >= INVENTORY_MOST:
+            break
+    return out
+
+
 def extras(prompt: str, got: dict, least: float = 0.3) -> list[str]:
     """頼みに無い服・持ち物のうち、絵から読めたもの（確からしさ least 以上）。頼みに同じ語があれば数えない。
     ここで返すのは候補まで。「頼んだ服の一部か」（制服のスカートなど、語の意味で決まる所）は検品側に固定した

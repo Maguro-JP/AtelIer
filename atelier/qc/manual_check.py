@@ -52,12 +52,14 @@ def _tags(image, asked: str) -> tuple[dict | None, dict]:
     if not asked:
         return got, {}
     dup_cands = requestcheck._dup_candidates(tg, asked, got)
-    extra, _belong = requestcheck.judged_extras(asked, [e for e in tg.extras(asked, got) if e not in dup_cands])   # 一部かの判断は requestcheck と同じ経路
+    extra_cands = [e for e in tg.extras(asked, got) if e not in dup_cands]
+    extra, _belong = requestcheck.judged_extras(asked, extra_cands)   # 一部かの判断は requestcheck と同じ経路
     dups = requestcheck.duplicates_of(tg, asked, got, str(tmp), dup_cands)
     fict = requestcheck.fictional_of(tg, asked, str(tmp))
+    inv = requestcheck.inventory_of(tg, asked, got, taken=set(extra_cands) | set(dup_cands))   # 見張り表に無い頼んでいない物も、同じ経路で棚卸しする
     return got, {"readable": True, "missing": tg.missing(asked, got), "extra": extra,
                  "duplicates": dups["duplicates"], "fictional": fict["fictional"],
-                 "unknown_unverified": fict["unverified"],
+                 "unknown_unverified": fict["unverified"], "inventory": inv["inventory"],
                  "people": requestcheck.people(asked, got)}
 
 
@@ -85,6 +87,7 @@ def unplaced(res: dict) -> list[str]:
     req = res.get("request") or {}
     rest += [f"頼んだのに描かれていない: {m}" for m in req.get("missing") or []]
     rest += [f"頼んでいない物: {e}" for e in req.get("extra") or []]
+    rest += [f"棚卸しで見つけた頼んでいない物: {e}" for e in req.get("inventory") or []]
     rest += [f"物の重複: {e}" for e in req.get("duplicates") or []]
     rest += [f"架空の物が描かれていない: {e}" for e in req.get("fictional") or []]
     rest += [f"頼んだ人数と違う: {p}" for p in req.get("people") or []]

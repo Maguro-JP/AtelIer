@@ -295,6 +295,34 @@ def judge_belong(prompt, candidates, model="auto") -> set | None:
     return parse_belong(reply, candidates)
 
 
+INVENTORY_SYSTEM = ("You sort items read from a drawing. Reply with one JSON array only: the items from the given list "
+                    "that are part of what the request asks for (including parts, clothing, held items and attributes of "
+                    "requested people or things), or that naturally belong to the place or scene the request describes "
+                    "(for example the sea at a beach, desks in a classroom). Judged from the request itself in context. "
+                    "List only items given to you. If none qualify, reply [].")
+
+
+def judge_inventory(prompt, candidates, model="auto") -> set | None:
+    """絵から読めた物の全量が、頼みの一部か・頼んだ場所に当たり前にある物かを、思考の模型にその回の頼みで判断させる。
+    返すのは「頼みの一部か、場所に当たり前」と判断された物の組（崩れにしない側）。
+    judge_belong と同じ作りで、模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
+    見張り表に無い物（椅子・木・動物など）まで候補にする棚卸し（atelier/qc/request_check.inventory_of）で使う。
+    「何が物の名前か」「何がその場所に当たり前か」も、検品側に固定した定義として持たない（2026-12-01 の決まり）"""
+    candidates = [str(c) for c in candidates]
+    if not candidates:
+        return set()   # 判断する物が無い。模型は呼ばない
+    if model == "auto":
+        model = _default_model()
+    if model is None:
+        return None
+    try:
+        reply = model.ask(INVENTORY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
+                          max_tokens=200, one_line=False)
+    except Exception:   # 模型が落ちても検品の流れを止めない
+        return None
+    return parse_belong(reply, candidates)
+
+
 MULTIPLICITY_SYSTEM = ("You judge whether drawing more than one of an item is part of what the request asks for. "
                        "Reply with one JSON array only: the items from the given list whose multiplicity is part of, or "
                        "included in, the request (for example a requested two-sword fighting style or a pair of matching "

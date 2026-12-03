@@ -2238,6 +2238,10 @@ class Studio:
                         extras = requestcheck.counted_extras(asked)   # 頼んでいない物は全部数える（判断できなかった物も突き合わせのまま）
                         left += [f"頼んでいない: {e}" for e in extras]
                         unasked.extend(e for e in extras if e not in unasked)
+                        # 棚卸しで見つけた、見張り表に無い頼んでいない物も、頼んでいない物と同じく数えて描かない物に足す
+                        inv = requestcheck.counted_inventory(asked)
+                        left += [f"頼んでいない: {e}" for e in inv]
+                        unasked.extend(e for e in inv if e not in unasked)
                         # 物の重複は頼んでいない物とは別に数える。タグの形の物だけを描かない物に足す
                         dups = requestcheck.counted_duplicates(asked)
                         left += [f"物の重複: {e}" for e in dups]
