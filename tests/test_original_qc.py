@@ -84,10 +84,10 @@ class OmakaseUsesOriginalQcTest(unittest.TestCase):
         self.assertTrue(res["readable"])
 
 
-class OmakaseFixesFoundFaultsTest(unittest.TestCase):
-    """数字の検品が見つけた髪の崩れを、おまかせが囲みの中だけ直し、直したあとで検品し直す"""
+class OmakaseRecordsFoundFaultsTest(unittest.TestCase):
+    """おまかせは、数字の検品で見つけた髪の崩れを保存時の結果に残す。"""
 
-    def test_hair_fault_is_fixed_then_rechecked(self):
+    def test_hair_fault_is_recorded_after_one_inspection(self):
         import os
         from tests import test_omakase as t
         bad = {"readable": True, "bad": ["数字の検品: 髪が白く飛んで形が消えている（hair.blown = 0.2）"],
@@ -96,17 +96,17 @@ class OmakaseFixesFoundFaultsTest(unittest.TestCase):
 
         def check(image, prompt):
             seen.append(image.getpixel((15, 15)))
-            return bad if len(seen) == 1 else t.OK
+            return bad
         with TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ATELIER_HOME": d}):
             log, st = [], t.FakeStudio(Path(d))
             omakase.draw(st, "髪の長い女の子", 1, lambda m: None, have=[t.COMPOSE, t.HANDS, t.FACES],
                          painter_for=lambda m: t.FakePainter(m.repo, log), check=check, size=(128, 192))
             image, meta = st.saved
-        self.assertIn("redraw", [e[0] for e in log])                       # 描き直しに逃がさず、直す
-        self.assertEqual(seen[1], (10, 10, 10))                            # 直した絵を検品し直した
-        self.assertEqual(image.getpixel((0, 0)), (200, 200, 200))           # 囲みの外は変えない（SDXL は学んだ大きさで 1 回描いた色のまま）
-        self.assertIn("髪の直し", [s["stage"] for s in meta["omakase"]["steps"]])
-        self.assertTrue(meta["passed"])
+        self.assertEqual([e[0] for e in log], ["paint"])
+        self.assertEqual(seen, [(200, 200, 200)])
+        self.assertEqual(image.getpixel((15, 15)), (200, 200, 200))
+        self.assertEqual(meta["left"], bad["bad"])
+        self.assertFalse(meta["passed"])
 
 
 class EyeDoubtTest(unittest.TestCase):

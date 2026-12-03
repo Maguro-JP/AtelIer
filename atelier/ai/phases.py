@@ -2873,17 +2873,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))
                     got_flaws = list(res["by_item"].get(item, []))
-                    # この工程の検品がその項目を実際に測っているか。測っていない項目は、崩れが
-                    # 出なかったのではなく見ていないだけなので、持ち越した崩れを外さない
-                    covered = item in (res.get("covers") or ()) or bool(got_flaws)
                     s["found"] = got_flaws
                     s["numbers"] = res.get("numbers", {})
                     s["readable"] = bool(res.get("readable"))
                     s["status"] = "done"
-                    row["readable"] = bool(res.get("readable"))
-                    row["numbers"].update(res.get("numbers") or {})
-                    if res.get("note"):
-                        row["note"] = res["note"]
                     if kind == "check" and not row["found"] and not row.get("measured"):
                         row["found"] = list(res["flaws"])   # 工程で初めに見つけた崩れ（全部の項目）
                         row["measured"] = True
@@ -2912,14 +2905,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 仕事ではなく、この直しが壊した物。直す前の絵に戻し、この直しの
                         # 失敗として数える（壊した分を別の直しに回して「直った」ことに
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
-                        beforeby = memo.get(("beforeby", i, item))
-                        if beforeby is not None and memo.get(("before", i, item)) is not None:
+                        before = memo.pop(("before", i, item), None)
+                        if before is not None:
+                            beforeby = before[0]["by_item"]
                             afterby = res.get("by_item") or {}
                             others_worse = [k2 for k2, fl in afterby.items()
                                             if k2 != item and _severity(fl) > _severity(beforeby.get(k2, [])) + 0.5]
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
-                                st["image"] = memo[("before", i, item)]
                                 got_flaws = prev
                                 s["reverted"] = True
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
@@ -2935,12 +2928,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 best.setdefault(kk, low)
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
-                        if prev and _severity(got_flaws) > _severity(prev) and memo.get(("before", i, item)) is not None:
+                        if prev and _severity(got_flaws) > _severity(prev) and before is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
                             say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
-                            st["image"] = memo[("before", i, item)]
                             got_flaws = prev
                             s["reverted"] = True
+                        if s.get("reverted") and before is not None:
+                            # 絵と検品結果を一緒に戻す。捨てた絵の枠で次の直しを組まない。
+                            res, original = before
+                            st.clear()
+                            st.update(original)
+                            memo["measured"][i] = (st["image"], st["prompt"], res)
+                    row["readable"] = bool(res.get("readable"))
+                    row["numbers"].update(res.get("numbers") or {})
+                    if res.get("note"):
+                        row["note"] = res["note"]
+                    # 測っていない項目で持ち越した崩れを外さない。
+                    covered = item in (res.get("covers") or ()) or bool(got_flaws)
                     unread_why = (res.get("unread") or {}).get(item)
                     if unread_why and not got_flaws:
                         # この項目は測れなかった。崩れが無いのではないので、「崩れは見つかりませんでした」と出さず、
@@ -2955,8 +2959,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         covered = False   # 持ち越した崩れを、読めなかった確かめで外さない
                     elif covered:
                         phase_left.setdefault(str(i), {})[item] = got_flaws
-                    memo.pop(("before", i, item), None)
-                    memo.pop(("beforeby", i, item), None)
                     if not (unread_why and not got_flaws):
                         left_now = got_flaws
                         say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
@@ -3224,8 +3226,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if changed:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                memo.setdefault(("before", i, item), cur)
-                                memo.setdefault(("beforeby", i, item), measure(i)["by_item"])   # 責任の判定用: 直す前の項目別の崩れ
+                                memo.setdefault(("before", i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3399,8 +3400,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if s["changed"]:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                memo.setdefault(("before", i, item), cur)
-                                memo.setdefault(("beforeby", i, item), measure(i)["by_item"])   # 責任の判定用: 直す前の項目別の崩れ
+                                memo.setdefault(("before", i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）

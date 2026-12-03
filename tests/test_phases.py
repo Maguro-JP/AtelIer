@@ -2356,6 +2356,45 @@ class DegradationGuardTest(unittest.TestCase):
         self.assertEqual(painter.used_mask.getbbox(), box)
         self.assertEqual(attempts[0]["outside"], 0)
 
+    def test_atari_retry_uses_regions_from_the_restored_image(self):
+        from PIL import ImageDraw
+        from atelier.ai import phase_dirt
+
+        original = (13, 25, 23, 35)
+        false_regions = [(48, 62, 57, 73), (49, 75, 58, 86)]
+        color = (220, 145, 95)
+
+        class RejectedPainter(Painter):
+            atari_started = False
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                if "pencil" in prompt and strength == phases.REFINE:
+                    self.atari_started = True
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.masks = getattr(self, "masks", []) + [mask]
+                out = image.copy()
+                ImageDraw.Draw(out).rectangle((15, 27, 20, 32), fill=color)
+                return out
+
+        painter = RejectedPainter()
+
+        def detached(image):
+            boxes = []
+            if painter.atari_started:
+                boxes = false_regions if image.getpixel((18, 29)) == color else [original]
+            return {"readable": True, "count": len(boxes), "boxes": boxes}
+
+        said = []
+        with mock.patch.object(pt, "detached", side_effect=detached), \
+                mock.patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})):
+            self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), said)
+        self.assertTrue(any("位置ずれ" in msg and "直す前の絵に戻します" in msg for msg in said))
+        self.assertGreaterEqual(len(painter.masks), 2)
+        self.assertGreater(painter.masks[1].getpixel((18, 29)), 0)
+        self.assertEqual(painter.masks[1].getpixel((52, 67)), 0)
+
     def test_atari_keeps_the_sketch_when_boxed_position_repairs_do_not_change_it(self):
         class NoOpPainter(Painter):
             atari_started = False
