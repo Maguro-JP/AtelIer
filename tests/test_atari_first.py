@@ -342,6 +342,23 @@ class ThumbnailFirstTest(unittest.TestCase):
         for seen, n in told:
             self.assertEqual(int(seen), n, told)
 
+    def test_unreadable_hands_on_base_are_not_passed_at_thumbnail(self):
+        """土台の絵で手・足・顔の検品が読めなかったサムネイルは、読めなかった項目を通ったことにしない。
+        前は読めなかった訳が numbers の中に埋もれて誰にも読まれず、手・足・顔の確かめが
+        「崩れは見つかりませんでした」と出て通っていた（読めない検品は崩れとして扱う決まり）。
+        アタリでは線の絵で読めるので、持ち越した崩れはそこで測り直される"""
+        painter = BasePainter()
+
+        def hands(image):
+            return {"readable": False} if any(image is b for b in painter.bases) else dict(CLEAN_HAND)
+
+        got, said, _kept = run(painter, base_checks(hands))
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        noted = [f for f in thumb["after"] if "検品できませんでした" in f and "手" in f]
+        self.assertTrue(noted, thumb["after"])   # 読めなかったことが、サムネイルの残った崩れとして記録される
+        self.assertTrue(any("読めませんでした" in m for m in said), said[-20:])
+        self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # アタリで読めたので、最後には残らない
+
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
         """検品の部品が無くて読めないサムネイルは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
