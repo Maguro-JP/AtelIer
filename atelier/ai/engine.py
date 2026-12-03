@@ -2209,11 +2209,8 @@ class Studio:
             avoid0, unasked, missing_all = getattr(self.painter, "avoid", ""), [], []
             if negative and hasattr(self.painter, "avoid"):   # 「帽子なし」の帽子は、描かない物に入れて描かせない
                 self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
-            from atelier.ai.stall import Stall
-            watch = Stall(self.STALL)
-            seen = None   # (絵, asked, odd, left)。直したあとに検品した絵と結果。次の回の頭で同じ絵なら使い回す
             k = -1
-            while True:   # 速い流れは 1 回描くだけ（検品の結果は出す）。ほかは進みが止まるまで直す
+            while True:   # AI モードは一発（利用者の決まり、2026-12-03）。1 回描いて検品を 1 回したら、必ず下の break で抜ける
                 k += 1
                 if unasked:
                     self.painter.avoid = ", ".join([a for a in [avoid0] + negative + unasked if a])
@@ -2240,10 +2237,9 @@ class Studio:
                 if lazy["bad"]:
                     say("担当編集者: " + "、".join(lazy["bad"]) + "（記録だけ。直すときは赤ペンか描き直しで）")
                 plan.done("検品", "、".join(lazy["bad"]) or "サボりは見つかりませんでした")
-                # 検品で崩れが見つかったら、絵を捨てて最初から描き直すのではなく、検品した絵をその場で直す。
-                # 全体の描き直しを繋げるのはしない（繋げると直りきらずに回り続け、描けなくなった）。
-                # 直すのは手・足・顔の崩れた所だけで（_fix_hands）、回数に上限があり、崩れが増えた回は使わない。
-                # 赤ペンの直しは今まで通り、利用者が別に呼ぶ
+                # 検品は最低限の確認として 1 回だけ。崩れが見つかっても、ここでは直さない（精密な直しは
+                # Pro モードの工程と、利用者が赤ペンで頼む直しの仕事）。直しと検品をここで繰り返すと、
+                # 崩れが消えない頼みで何度も繰り返し、一発の速さが無くなり、完走もしなかった
                 from atelier.qc import request_check as requestcheck
                 from atelier.qc import sanity
 
@@ -2285,49 +2281,12 @@ class Studio:
                     return asked, odd, left
 
                 left, self.hand_rounds = [], []
-                round_image = image
-                if seen is not None and seen[0] is image:
-                    # 前の回の終わりに、直した同じ絵をもう検品してある。同じ絵を同じ検品で 2 度測らない
-                    # （頼んだ物の読み取りと崩れの検品は 1 回に数秒〜十数秒かかり、直しの回ごとに 2 度ずつ走っていた）
-                    asked, odd, left = seen[1], seen[2], list(seen[3])
-                else:
-                    asked, odd, left = check_image(image)
-                    seen = (image, asked, odd, list(left))
-                if left and asked["readable"] and odd["readable"] and not getattr(self.painter, "stop", False):
-                    # 検品が読めた絵だけ直す。読めなかった絵は崩れが無いのではなく見ていないだけなので、直す理由にしない
-                    if unasked and hasattr(self.painter, "avoid"):
-                        self.painter.avoid = ", ".join([a for a in [avoid0] + negative + unasked if a])
-                    plan.redo(left, "検品した絵の崩れた所を直す")
-                    try:
-                        image = self._fix_hands(image, asked_prompt, s_k, say)
-                    except Stopped:
-                        raise   # 止めたのに「直しで落ちました」として続けない（止めたあとも次の直しを回していた）
-                    except Exception as e:   # 直しで落ちても、描いた絵は渡す
-                        say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
-                    try:
-                        # 手・足・顔の枠では届かない崩れ（描かれていない物・人数違い）も、その場で直す
-                        image = self._fix_found(image, asked, asked_prompt, s_k, say)
-                    except Stopped:
-                        raise
-                    except Exception as e:   # 直しで落ちても、描いた絵は渡す
-                        say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
-                    if self.hand_rounds:
-                        # 直した絵をもう一度検品して、残った崩れを数え直す。直しが残した手・足・顔の崩れも入れる
-                        # 直したあとは必ず検品し直す（直したら確かめる）。結果は次の回の頭で使い回す
-                        asked, odd, left = check_image(image)
-                        left += [b for b in self.hand_rounds[-1].get("bad", []) if b not in left]
-                        # 使い回しの保存は、手の崩れを足したあとにする。足す前に保存すると、次の回で
-                        # 使い回したときに手の崩れだけが消えて、崩れの残った絵が合格で保存される
-                        seen = (image, asked, odd, list(left))
+                asked, odd, left = check_image(image)
+                # ここで直さない。検品で見つけた崩れは、残った崩れとして記録して渡す（直しは Pro モードと赤ペンの仕事）
                 redraws.append({"seed": s_k, "bad": left})
                 if best is None or len(left) < len(best[1]):
                     best = (image, left, s_k)
-                if not left or fast or getattr(self.painter, "stop", False) or not self.hand_rounds:   # 直せなかった回は、繰り返しても絵が変わらない
-                    break
-                # 絵が本当に変わったかで数える。直しが全部戻された回（形を壊す直しは採らない）は絵が同じなので、進まなかった回にする
-                if not watch.step(len(left), changed=image is not round_image):
-                    say(f"{watch.patience} 回続けて直しても崩れが減らなかったので、直しを止めます（{watch.rounds} 回見ました）")
-                    break
+                break   # 一発で終わる。崩れが残っていても、検品と直しを繰り返さない
             if hasattr(self.painter, "avoid"):
                 self.painter.avoid = avoid0
             if guidance0 is not None:
@@ -2338,7 +2297,7 @@ class Studio:
             # 直しが呼ばれない描く流れでは checked が常に偽になり、通った絵も「検品できなかった」になっていた
             checked = asked["readable"] and odd["readable"]
             if left:   # 通らなかった絵を、出来た絵として渡さない。残った崩れを先に見せる
-                say(f"検品を通る絵が {len(redraws)} 回描いても出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
+                say("検品を通らなかったので、この絵で終わります（途中）。残った崩れ: " + "、".join(left[:5]))
             elif getattr(self, "proposal", False):
                 say("案なので、検品と直しはしていません（採用したあと、赤ペンで直せます）")
             elif not checked:

@@ -1,4 +1,4 @@
-"""おまかせ（atelier/ai/omakase.py）: 工程ごとに得意な模型を選び、落ちた部位を別の模型で囲みの中だけ直す"""
+"""おまかせ（atelier/ai/omakase.py）: 段取りで模型を選び、AI モードとして一発で描く（描く 1 回・検品 1 回・直し無し）"""
 import json
 import os
 import unittest
@@ -46,8 +46,6 @@ class FakePainter:
 
 
 class FakeStudio:
-    REDRAW_TRIES, FIX_ROUNDS = 3, 2
-
     def __init__(self, out):
         self.words, self.painter, self.out, self.saved = FakeWords(), FakePainter("x/now", []), out, None
 
@@ -106,48 +104,29 @@ class OmakaseTest(unittest.TestCase):
         self.assertIn("剣", p.parts["items"][0])
         self.assertEqual(omakase.plan("看板の文字", [COMPOSE, DIT]).compose[0][0], DIT)   # 文字は文字の得意な模型
 
-    def test_failed_part_goes_to_another_model_inside_the_mask(self):
+    def test_failed_part_is_not_fixed_in_ai_mode(self):
+        """AI モードは一発（利用者の決まり、2026-12-03）。落ちた部位を別の模型で直さず、
+        残った崩れとして記録して終わる。直しは Pro モードと赤ペンの仕事"""
         log, st, said = self.run_draw([COMPOSE, HANDS, FACES], [BAD_HAND, OK])
-        self.assertEqual(log, [("paint", "c/compose"), ("redraw", "h/hands")])
+        self.assertEqual(log, [("paint", "c/compose")])
         image, meta = st.saved
-        self.assertEqual(image.getpixel((0, 0)), (200, 200, 200))             # 囲みの外は直す前の絵のまま（SDXL は学んだ大きさで 1 回描くので、描いた色のまま）
-        # 仕上げのレベル補正（retouch の levels）が絵全体の明るさの幅を 1 段ずらすことがあるので、2 までの差は許す
-        self.assertTrue(all(abs(v - 10) <= 2 for v in image.getpixel((15, 15))))
-        stages = [(s["stage"], s.get("model")) for s in meta["omakase"]["steps"] if s["stage"] != "検品"]
-        # 検品を通ったあとに、形を変えない仕上げ（塗りのむらを均す、線と塗りを整える）だけが掛かる
-        self.assertEqual(stages[:3], [("構図", "c/compose"), ("描く", "c/compose"), ("手の直し", "h/hands")])
-        self.assertEqual(stages[3:], [])   # 検品後の自動仕上げは行わず、生成画像を保持する
-        self.assertTrue(meta["passed"])
-        self.assertTrue(any(m.startswith("手の直し: H/HANDS") for m in said))
+        self.assertEqual(image.getpixel((15, 15)), (200, 200, 200))   # 描いた絵のまま（囲みの直しで塗られていない）
+        self.assertFalse(meta["passed"])
+        self.assertIn("指が 6 本", meta["left"])
+        self.assertFalse(any(m.startswith("手の直し:") for m in said))   # 段取りの説明文ではなく、直しの実行の知らせが無いこと
 
-    def test_redraws_composition_with_another_model_when_fix_fails(self):
+    def test_composition_is_not_redrawn_when_check_fails(self):
+        """検品を通らなくても、構図を別の模型で描き直さない（一発で終わる）"""
         log, st, _ = self.run_draw([COMPOSE, HANDS], [BAD_HAND, BAD_HAND, BAD_HAND, OK])
         paints = [m for k, m in log if k == "paint"]
-        self.assertEqual(paints, ["c/compose", "h/hands"])
-        self.assertTrue(st.saved[1]["passed"])
-
-    def test_tries_next_repair_model_after_first_model_does_not_fix(self):
-        from types import SimpleNamespace
-        fake_plan = SimpleNamespace(
-            compose=[(COMPOSE, "構図")],
-            fix={"hand": [(HANDS, "手"), (FACES, "顔")], "face": [], "foot": []},
-            notes=[], parts={}, finish=[], summary=lambda: "test plan",
-        )
-        with mock.patch.object(omakase, "plan", return_value=fake_plan):
-            log, st, _ = self.run_draw(
-                [COMPOSE, HANDS, FACES],
-                [BAD_HAND, BAD_HAND, OK],
-            )
-        # 1回目の修正が失敗したら、2回目は別の候補模型に切り替わる。
-        # 実際の候補リストを固定し、候補の循環順序だけを検証する。
-        self.assertEqual([m for k, m in log if k == "redraw"], ["h/hands", "f/faces"])
-        self.assertTrue(st.saved[1]["passed"])
-
+        self.assertEqual(paints, ["c/compose"])
+        self.assertFalse(st.saved[1]["passed"])
 
     def test_works_with_one_installed_model(self):
         log, st, _ = self.run_draw([HANDS], [BAD_HAND, OK])
-        self.assertEqual(log, [("paint", "h/hands"), ("redraw", "h/hands")])
-        self.assertTrue(st.saved[1]["passed"])
+        self.assertEqual(log, [("paint", "h/hands")])
+        self.assertFalse(st.saved[1]["passed"])
+        self.assertIn("指が 6 本", st.saved[1]["left"])
 
     def test_unreadable_check_is_not_passed_and_finish_skipped_without_finishers(self):
         log, st, said = self.run_draw([COMPOSE], [{"readable": False, "bad": [], "regions": []}] * 3)

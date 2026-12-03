@@ -101,12 +101,10 @@ BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
 BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
-BASE_PATIENCE = 2    # 土台の描き直し: 崩れの数がこれだけ続けて減らなかったら、一番崩れの少ない土台で進む（atelier/ai/stall.py）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
-THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れの数が 2 回続けて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
-ATARI_BACK_PATIENCE = 2   # アタリからサムネイルへ戻る描き直し: 同じ項目の崩れの数がこれだけ続けて減らなかったら、戻るのをやめて残った崩れにする。
+BASE_PATIENCE = 2    # 土台の描き直し: 崩れがこれだけ続けて目に見えて減らなかったら、一番崩れの少ない土台で進む（見張りは atelier/ai/stall.py、重さは resample_weight）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
+THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れが 2 回続けて目に見えて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
+ATARI_BACK_PATIENCE = 2   # アタリからサムネイルへ戻る描き直し: 同じ項目の崩れがこれだけ続けて目に見えて減らなかったら、戻るのをやめて残った崩れにする。
                           # 見張りが無いと、種を替えても直らない崩れで、アタリとサムネイルの間を回り続けて線画へ進めなかった（私の推測の値）
-BASE_SAME_MOST = 2    # 土台の描き直し: 同じ形の崩れがこの枚数続いたら、種に加えて描く工程の数（模型の steps）も増やす（私の推測）
-BASE_STEPS_MORE = 0.25   # 土台の描き直し: 描く工程の数を、1 段ごとに初めの数のこの割合だけ増やす（私の推測）
 THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れていれば描き直す（F64）。偽の検品の回数で組んだ前からの試験
                      # （tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
 PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。窓はこの印のある絵を途中の絵ではなく工程の絵として置く
@@ -326,11 +324,6 @@ def release() -> float:
         return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
     except Exception:   # noqa: BLE001
         return 0.0
-
-
-def _shape(flaws) -> list[str]:
-    """崩れの文から数字を外した形。「0.745」と「0.759」のように値だけ違う崩れを同じ崩れとして比べる"""
-    return [re.sub(r"\d+(?:\.\d+)?", "#", str(f)) for f in flaws]
 
 
 def _severity(flaws) -> float:
@@ -629,7 +622,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
     from atelier.ai.phase_plan import Plan, step
-    from atelier.ai.stall import Stall
+    from atelier.ai.stall import Stall, resample_weight
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
@@ -831,16 +824,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
         回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は頼みの訳のまま変えない。
         回り続けないための手当ては 3 つ: 検品が壊れている（部品が無い・例外）ときは描き直さない。種を替えても前と 1 画素も違わない絵が
-        描かれたら（種を使わない模型）描き直さない。同じ形の崩れが BASE_SAME_MOST 枚続いたら、種に加えて描く工程の数も増やし、
-        何を替えたかを知らせる"""
+        描かれたら（種を使わない模型）描き直さない。崩れが目に見えて減らなくなったら、一番崩れの少ない土台で進む
+        （見張りの重さは stall.resample_weight。1 つ減っただけは標本のばらつきでも起こるので進んだうちに入れない。
+        それを進んだと数えると、少しずつ減る相手で描き直しが終わらなかった）。
+        替えるのは種だけ（描く工程の数は増やさない。増やすと、崩れが続くほど 1 枚が遅くなり、困っている所で一番待たされた）。
+        見張りは memo に置いて、サムネイルの描き直しやアタリからの戻りで土台を選び直すたびに持ち越す。呼び出しごとに
+        作り直すと、減らないことが分かっている崩れを、戻りの回数だけ描き直して確かめ直し、土台だけで何十枚も描いた。
+        崩れが本当に減れば進んだとして数え直すので、回数の上限ではない（thumb_stall・atari_back と同じ持ち越し方）"""
         import hashlib
-        words, n, same, level, last = [], 1, 0, 0, None
+        words, n = [], 1
         seen = {hashlib.sha1(raw.tobytes()).hexdigest()}
-        s_now, s_raw, steps0 = s, s, getattr(painter, "steps", None)   # s_raw は、いま持っている土台（raw）を描いた種
+        s_now, s_raw = s, s   # s_raw は、いま持っている土台（raw）を描いた種
         # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
         # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
         avoid0, unasked, counted = getattr(painter, "avoid", None), [], None
-        watch, best = Stall(BASE_PATIENCE), None   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
+        watch = memo.setdefault("base_watch", Stall(BASE_PATIENCE))   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
+        best = None
         try:
             while True:
                 stop()
@@ -854,25 +853,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     break
                 if counted is not raw and (best is None or len(flaws) < len(best[2])):
                     best = (raw, s_raw, list(flaws))
-                if counted is not raw and not watch.step(len(flaws)):
+                if counted is not raw and not watch.step(resample_weight(len(flaws))):
                     raw, s_raw = best[0], best[1]
-                    say(f"土台を {n} 枚描いても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
+                    say(f"土台を {watch.rounds} 枚見ても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
                         f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
                     break
-                shape = tuple(sorted(_shape(flaws)))
-                same = same + 1 if shape == last else 1
-                last = shape
                 change = "種"
-                if same >= BASE_SAME_MOST:
-                    same = 0
-                    if isinstance(steps0, int):
-                        level += 1
-                        more = max(steps0 + level, int(round(steps0 * (1 + BASE_STEPS_MORE * level))))
-                        say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いたので、種に加えて、描く工程の数を {painter.steps}→{more} に増やします")
-                        painter.steps = more
-                        change = "種と描く工程の数"
-                    else:
-                        say(f"土台に同じ崩れが {BASE_SAME_MOST} 枚続いています。この模型は描く工程の数を替えられないので、種だけを替え続けます")
                 bp = memo.get("base_parts")
                 req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
                 counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
@@ -900,8 +886,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 seen.add(key)
                 raw, s_raw = again, s_now
         finally:
-            if isinstance(steps0, int):
-                painter.steps = steps0
             if unasked:
                 painter.avoid = avoid0
         return raw, s_raw, words
@@ -923,9 +907,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                       "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
         if on_base is not None:
             # 土台の絵は画面に出さないのが決まり。preview（見せる絵の通り道）には流さず、
-            # 専用の渡し口（on_base）で渡す。窓は受け取っても表示しない（デバッグモードで
-            # 薄く重ねて出す仕組みがあったが、土台を表に出すこと自体が改悪として利用者に
-            # 戻された）。この渡し口は、検証（bench）が土台を測るために使う
+            # デバッグモードで「何を直そうとしているのか」を薄く重ねて見るためだけに、
+            # 専用の渡し口（on_base）で窓へ渡す。前は印を付けて preview に流していたが、
+            # 受け側が印を見落とすと土台がそのまま画面とタイムラプスに出た（0.1.28）。
+            # 通り道自体を分ければ、見落としでは出ない
             on_base(img.copy())
         if got is None:
             say("土台の絵を検品できませんでした（良くなったかを比べる基準は無しで進めます）")
@@ -2445,7 +2430,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             here = st.get("image")
             if memo.get("atari_back_seen") is not here or here is None:
                 memo["atari_back_seen"] = here
-                memo["atari_back_go"] = watch.step(len(list(flaws)))
+                memo["atari_back_go"] = watch.step(resample_weight(len(list(flaws))))
             if not memo["atari_back_go"]:
                 say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
@@ -2973,7 +2958,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 見張りに渡すのは 1 枚のサムネイルの崩れ全部の数を 1 度だけ。項目ごとの数を渡すと、別の項目の数を比べて
                             # 進んだ回を進まなかった回と数え、同じサムネイルを項目の数だけ「進まなかった」と数えて早く諦めていた
                             memo["thumb_stepped"] = st.get("image")
-                            memo["thumb_go"] = thumb_watch.step(len(res.get("flaws") or got_flaws))
+                            memo["thumb_go"] = thumb_watch.step(resample_weight(len(res.get("flaws") or got_flaws)))
                         if i == 1 and not only_draw and THUMB_SHAPE and (set(got_flaws) != {items.UNREADABLE} or not hopeless) \
                                 and memo.get("thumb_go", True) \
                                 and redraw_from_thumbs(item, got_flaws, "サムネイルの検品", at="サムネイル"):
