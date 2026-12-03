@@ -1,4 +1,4 @@
-"""デバッグモードの土台の重ね表示: 土台の絵を薄くする処理と、土台の受け渡しの試験"""
+"""土台の絵は窓で表示しない: 受け渡しは preview と別の通り道で、窓は受け取っても捨てる"""
 import sys
 import unittest
 from pathlib import Path
@@ -8,26 +8,15 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from atelier.app.window.settings_and_debug import SettingsAndDebugMixin, faded_base   # noqa: E402
-
-
-class FadedBaseTest(unittest.TestCase):
-    def test_alpha_is_scaled(self):
-        img = Image.new("RGB", (4, 4), (200, 100, 50))
-        out = faded_base(img, 0.35)
-        self.assertEqual(out.mode, "RGBA")
-        self.assertEqual(out.getpixel((0, 0)), (200, 100, 50, int(255 * 0.35)))
-
-    def test_alpha_clamps(self):
-        img = Image.new("RGB", (2, 2), (10, 10, 10))
-        self.assertEqual(faded_base(img, 2.0).getpixel((0, 0))[3], 255)
-        self.assertEqual(faded_base(img, 0.0).getpixel((0, 0))[3], 0)
+from atelier.app.window.settings_and_debug import SettingsAndDebugMixin   # noqa: E402
 
 
 class BaseHandoverTest(unittest.TestCase):
-    """土台の絵は preview（見せる絵の通り道）とは別の通り道で窓へ渡る:
+    """土台の絵は preview（見せる絵の通り道）とは別の通り道で渡る:
     Job の on_base → base_thumb シグナル → 窓の _stash_base。
-    preview に混ぜると、受け側の見落としで土台が画面に出る（0.1.28 で起きた）"""
+    preview に混ぜると、受け側の見落としで土台が画面に出る（0.1.28 で起きた）。
+    窓は土台を受け取っても表示しない（デバッグモードで薄く重ねて出す仕組みは、
+    土台を表に出すこと自体が改悪として利用者の指示で取り除いた）"""
 
     def test_job_hands_base_over_on_base_not_preview(self):
         from PySide6.QtWidgets import QApplication
@@ -54,11 +43,16 @@ class BaseHandoverTest(unittest.TestCase):
         self.assertEqual(bases[0].getpixel((0, 0)), (255, 0, 255))
         self.assertEqual(previews, [])   # 土台は preview には出ない
 
-    def test_window_stashes_base_without_showing(self):
+    def test_window_discards_base_without_showing(self):
         win = SettingsAndDebugMixin.__new__(SettingsAndDebugMixin)
         img = Image.new("RGB", (2, 2), (255, 0, 255))
-        win._stash_base(img)   # 重ね表示オフのときは、取っておくだけで何も出さない
-        self.assertIs(win._base_thumb, img)
+        win._stash_base(img)   # 受け取っても取っておかず、表示もしない
+        self.assertIsNone(win._base_thumb)
+
+    def test_no_base_overlay_display_remains(self):
+        # 土台を薄く重ねて出す表示の仕組みが残っていないこと
+        self.assertFalse(hasattr(SettingsAndDebugMixin, "_refresh_base_overlay"))
+        self.assertFalse(hasattr(SettingsAndDebugMixin, "_toggle_base_overlay"))
 
 
 if __name__ == "__main__":

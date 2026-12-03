@@ -25,11 +25,7 @@ class ResultsAndProgressMixin:
             return
         from atelier.ai.phases import BASE_TAG
         if BASE_TAG in getattr(img, "info", {}):
-            # 土台の絵は見せ方の決まりで出さない。デバッグモードの重ね表示（土台を薄く
-            # 重ねる）のためだけに取っておく
-            self._base_thumb = img
-            if getattr(self, "_base_overlay_on", False):
-                self._refresh_base_overlay()
+            # 土台の絵は見せ方の決まりで出さない。窓では一切表示せず、取ってもおかない
             return
         from atelier.ai.phases import NO_PREVIEW, PHASE_TAG
         if PHASE_TAG in getattr(img, "info", {}):

@@ -923,10 +923,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                       "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
         if on_base is not None:
             # 土台の絵は画面に出さないのが決まり。preview（見せる絵の通り道）には流さず、
-            # デバッグモードで「何を直そうとしているのか」を薄く重ねて見るためだけに、
-            # 専用の渡し口（on_base）で窓へ渡す。前は印を付けて preview に流していたが、
-            # 受け側が印を見落とすと土台がそのまま画面とタイムラプスに出た（0.1.28）。
-            # 通り道自体を分ければ、見落としでは出ない
+            # 専用の渡し口（on_base）で渡す。窓は受け取っても表示しない（デバッグモードで
+            # 薄く重ねて出す仕組みがあったが、土台を表に出すこと自体が改悪として利用者に
+            # 戻された）。この渡し口は、検証（bench）が土台を測るために使う
             on_base(img.copy())
         if got is None:
             say("土台の絵を検品できませんでした（良くなったかを比べる基準は無しで進めます）")
