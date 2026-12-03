@@ -253,6 +253,19 @@ class HumanOrderTest(unittest.TestCase):
         self.assertLess(plan.erase[:, 35:].sum(), 100)
         self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
 
+    def test_slightly_darker_paper_is_not_painted_like_a_background(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = Image.new("RGB", (512, 512), "white")
+        after = Image.new("RGB", before.size, (232, 232, 232))
+        ImageDraw.Draw(after).ellipse((182, 182, 330, 330), outline=(20, 20, 20), width=4)
+        plan = Plan(before, after)
+
+        self.assertTrue(plan.strokes)
+        self.assertNotIn("fill", plan.stage)
+        self.assertTrue(all(175 <= x / plan.scale <= 337 and 175 <= y / plan.scale <= 337 for _, x, y in plan.tips))
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
     def test_adjacent_small_colors_are_painted_in_separate_strokes(self):
         from atelier.paint.brush_reveal import Plan
 

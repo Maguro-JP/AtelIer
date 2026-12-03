@@ -261,7 +261,21 @@ class Plan:
         self.size = (w, h)
         self.A = np.asarray(a, np.float32)
         self.B = np.asarray(b, np.float32)
+        gray = a.convert("L")
+        lum_a = np.asarray(gray, np.float32)
+        lum_b = np.asarray(b.convert("L"), np.float32)
+        sketch = ((lum_a > WHITE_LEAST).mean() > 0.65 and (lum_b > WHITE_LEAST).mean() > 0.65
+                  and _line_like(self.A) and _line_like(self.B))
         absd = np.abs(self.A - self.B).max(axis=2)
+        paper = None
+        if sketch:
+            # 線を描く間、紙の白さの違いだけで余白全部に筆を運ばない。
+            paper_a, paper_b = (np.median(np.concatenate((p[0], p[-1], p[:, 0], p[:, -1])), axis=0)
+                                for p in (self.A, self.B))
+            if min(paper_a.min(), paper_b.min()) >= WHITE_LEAST and np.abs(paper_a - paper_b).max() > DIFF_MIN:
+                paper = ((np.abs(self.A - paper_a).max(axis=2) <= DIFF_MIN / 2)
+                         & (np.abs(self.B - paper_b).max(axis=2) <= DIFF_MIN / 2))
+                absd[paper] = 0
         weak = absd > DIFF_MIN
         weak = ndimage.binary_closing(weak, iterations=1) | weak
         diff = absd > STROKE_MIN
@@ -270,6 +284,13 @@ class Plan:
         self._rx = np.minimum((np.arange(self.full[0]) * w) // self.full[0], w - 1)
         # 縮めた絵では拾えない細かい差も、その画素の入る計算の升に印を付けて同じ筆で描く
         fda = np.abs(self.A_full.astype(np.int16) - self.B_full.astype(np.int16)).max(axis=2)
+        if paper is not None:
+            still_paper = paper[self._ry][:, self._rx]
+            for full, tone in ((self.A_full, paper_a), (self.B_full, paper_b)):
+                for channel, value in enumerate(tone):
+                    still_paper &= full[..., channel] >= value - DIFF_MIN / 2
+                    still_paper &= full[..., channel] <= value + DIFF_MIN / 2
+            fda[still_paper] = 0
         fy, fx = np.nonzero(fda > DIFF_MIN)
         cells_all = np.zeros((h, w), bool)
         cells_all[self._ry[fy], self._rx[fx]] = True
@@ -290,10 +311,7 @@ class Plan:
         self.diff = strong | far | self.white          # 筆で描く差
         self.diff_all = all_ | self.white               # 見せ終えるまでに入れ替える差の全部
         self._k = work_side / WORK_SIDE if s < 1 else max(w, h) / WORK_SIDE   # 筆の大きさを絵の大きさに合わせる
-        gray = a.convert("L")
         dark = np.asarray(ImageChops.subtract(gray.filter(ImageFilter.MaxFilter(5)), gray)) > 28
-        lum_b = np.asarray(b.convert("L"), np.float32)
-        lum_a = np.asarray(gray, np.float32)
         def ridge_of(g):
             """両側より暗い所（線の尾根）。面の縁は片側だけが明るいので入らない"""
             hh, ww = g.shape
@@ -313,8 +331,6 @@ class Plan:
         # 前は工程が変わるたびに少しずれた線を全部消してから描き直し、全部消して描き直しているように見えた
         from scipy.ndimage import distance_transform_edt
         brighter = self.diff & (lum_a - lum_b > 25)
-        sketch = ((lum_a > WHITE_LEAST).mean() > 0.65 and (lum_b > WHITE_LEAST).mean() > 0.65
-                  and _line_like(self.A) and _line_like(self.B))
         self._match_radius = max(4.0, 12.0 * self._k) if sketch else 4.0
         moved = np.zeros_like(brighter)
         if ridge_a.any() and ridge_b.any():

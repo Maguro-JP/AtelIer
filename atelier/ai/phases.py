@@ -2030,6 +2030,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     # 計画と記録
     saved = pausekeep.state(pause_key) if (pause_key and resume) else None
+    resample_keys = ("redo", "back_from_atari", "base_keys", "atari_back", "atari_back_seen", "atari_back_go",
+                     "thumb_stall", "thumb_stepped", "thumb_go", "thumb_best")
     mend_before: dict = {}
     moved: set = set()   # 前の確かめから後に、絵を変えた直しのあった工程と項目の組。空振りだけの間は進みを比べない
     if saved and "plan" in saved:   # 一時停止した工程から続ける。済んだ工程の絵と記録はそのまま使う
@@ -2040,6 +2042,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         remaining = dict(saved.get("remaining") or {})
         mend_before.update(saved.get("mend_before") or {})
         moved.update(saved.get("moved") or ())
+        memo.update(saved.get("resample") or {})
+        memo.setdefault("redo", visits[1])   # 古い途中保存でも、同じ種に戻らない。
+        redo_log.extend(saved.get("redo_log") or [])
         st.clear()
         st.update(saved["st"])
         if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
@@ -2112,6 +2117,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
+                        "resample": {key: memo[key] for key in resample_keys if key in memo}, "redo_log": redo_log,
                         "need": plan.need(), **(extra or {})})
 
     def phase_row(i):

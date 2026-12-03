@@ -271,6 +271,38 @@ class AtariBackManyItemsTest(unittest.TestCase):
 
 
 class ThumbnailFirstTest(unittest.TestCase):
+    def test_resume_keeps_thumbnail_retry_seeds_and_progress(self):
+        from atelier.files import pause_keep
+
+        class PausePainter(UniquePainter):
+            paused = False
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                if kw.get("base") is None and len(self.bases) == 2 and not self.paused:
+                    self.paused = True
+                    raise TimeoutError("thumbnail")
+                return super().paint(prompt, seed, on_step=on_step, **kw)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
+
+        def draw(painter, directory, **kwargs):
+            return phases.draw(painter, PROMPT, 5, (64, 96), directory, checks=C, **kwargs)
+
+        baseline = UniquePainter()
+        resumed = PausePainter()
+        with TemporaryDirectory() as d, mock.patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+            uninterrupted = draw(baseline, Path(d) / "uninterrupted")
+            with self.assertRaises(pause_keep.Paused):
+                draw(resumed, Path(d) / "resumed", pause_key="thumb")
+            continued = draw(resumed, Path(d) / "resumed", pause_key="thumb", resume=True)
+
+        self.assertEqual([r["seed"] for r in continued["redo"]], [r["seed"] for r in uninterrupted["redo"]])
+        self.assertEqual(len(resumed.bases), len(baseline.bases))
+
     def test_wrong_thumbnail_is_redrawn_before_atari(self):
         """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
         painter = BasePainter()
