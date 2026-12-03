@@ -792,8 +792,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if res.get("readable"):
                 flaws += list(res.get("bad", []))
             if full:
-                cached = memo.get("base_body")   # サムネイルで体の形を見たとき（body_shape）が同じ絵・同じタグで読んだ体の検品。同じ物を 2 度読まない
-                bd = cached[2] if cached is not None and cached[0] is img and cached[1] == req.get("read") else checks.body(img, st["prompt"], tags=req.get("read"))
+                # 体の検品の使い回しは _Safe のキャッシュ（SAME_CHECKS に body を含む）が担う。同じ絵は 2 度読まない
+                bd = checks.body(img, st["prompt"], tags=req.get("read"))
                 if bd.get("readable"):
                     flaws += list(bd.get("bad", []))
         elif kind == "face":

@@ -163,6 +163,38 @@ class DrawStateTest(unittest.TestCase):
             twice = [i for i in set(ids) if ids.count(i) > 1]
             self.assertEqual(twice, [], f"同じ絵を同じ検品で 2 度測った（{len(calls)} 回測って、絵は {len(set(ids))} 枚）")
 
+    def test_hand_flaw_left_by_fix_survives_into_next_round(self):
+        from PIL import Image
+        with TemporaryDirectory() as d:
+            studio = Studio(FakeWords(), FakePainter(), Path(d))
+            studio.way = "one"
+            calls = {"n": 0}
+
+            def req_check(img, prompt):
+                calls["n"] += 1
+                if calls["n"] == 1:   # 1 回目だけ頼んだ物の崩れがあり、直しの工程に入る
+                    return {"readable": True, "missing": ["red scarf"], "extra": [], "people": [], "body": [], "read": {}}
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}}
+
+            def fix_hands(self, image, prompt, seed, say):
+                self.hand_rounds = [{"round": 0, "bad": ["手 1: 指が 4 本"]}]   # 直しても手の崩れが 1 件残った
+                return Image.new("RGB", image.size, (10, 20, 30))              # 直した新しい絵
+            with mock.patch("atelier.qc.request_check.check", side_effect=req_check), \
+                    mock.patch("atelier.qc.request_check.summary", return_value=""), \
+                    mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
+                    mock.patch("atelier.qc.sanity.summary", return_value=""), \
+                    mock.patch.object(Studio, "_fix_hands", fix_hands), \
+                    mock.patch.object(Studio, "_fix_found", lambda self, image, *a: image), \
+                    mock.patch("atelier.models.favorites.precise", return_value=True), \
+                    mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
+                _prompt, path = studio.draw("a girl", 1)
+            from atelier.ai import finishers
+            side = finishers.sidecar(path)
+            self.assertGreaterEqual(len(side["redraws"]), 2, "直しの回が続いていない")
+            self.assertIn("手 1: 指が 4 本", side["redraws"][1]["bad"],
+                          "手の直しの残り崩れが、次の回で使い回したときに消えた")
+            self.assertFalse(side["passed"], "手の崩れが残ったのに合格で保存された")
+
     def test_rejected_fix_does_not_measure_same_image_again(self):
         with TemporaryDirectory() as d:
             studio = Studio(FakeWords(), FakePainter(), Path(d))

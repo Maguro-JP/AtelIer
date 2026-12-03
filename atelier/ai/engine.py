@@ -2295,8 +2295,10 @@ class Studio:
                         # 直した絵をもう一度検品して、残った崩れを数え直す。直しが残した手・足・顔の崩れも入れる
                         # 直したあとは必ず検品し直す（直したら確かめる）。結果は次の回の頭で使い回す
                         asked, odd, left = check_image(image)
-                        seen = (image, asked, odd, list(left))
                         left += [b for b in self.hand_rounds[-1].get("bad", []) if b not in left]
+                        # 使い回しの保存は、手の崩れを足したあとにする。足す前に保存すると、次の回で
+                        # 使い回したときに手の崩れだけが消えて、崩れの残った絵が合格で保存される
+                        seen = (image, asked, odd, list(left))
                 redraws.append({"seed": s_k, "bad": left})
                 if best is None or len(left) < len(best[1]):
                     best = (image, left, s_k)
