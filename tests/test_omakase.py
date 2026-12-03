@@ -297,5 +297,30 @@ class DefaultCheckSanityTest(unittest.TestCase):
         self.assertFalse(res["readable"])
 
 
+class DefaultCheckExtrasTest(unittest.TestCase):
+    """おまかせの検品（_default_check）も、頼んでいない物を崩れとして数える。
+    頼んだ物の検品の extra（見張り表の物）と inventory（棚卸しで見つけた物）を bad に入れていなかったので、
+    頼んでいない物だけが問題の絵がおまかせでは「崩れなし」で通っていた（ほかの描く流れは全部数えている）"""
+
+    def _run(self, asked):
+        from atelier.qc import hand_check, original_qc, request_check, sanity
+        im = Image.new("RGB", (64, 64), "white")
+        with mock.patch.object(hand_check, "check", return_value={"readable": True, "bad": []}), \
+                mock.patch.object(hand_check, "bad_regions", return_value=[]), \
+                mock.patch.object(hand_check, "detail_regions", return_value=[]), \
+                mock.patch.object(request_check, "check", return_value=asked), \
+                mock.patch.object(original_qc, "check", return_value={"readable": True, "measured": True, "bad": [], "regions": [], "notes": []}), \
+                mock.patch.object(sanity, "check", return_value={"readable": True, "bad": [], "avoid": []}):
+            return omakase._default_check(im, "1girl")
+
+    def test_extra_is_counted(self):
+        res = self._run({"readable": True, "missing": [], "people": [], "extra": ["sword"], "inventory": []})
+        self.assertTrue(any("sword" in b for b in res["bad"]), res["bad"])
+
+    def test_inventory_is_counted(self):
+        res = self._run({"readable": True, "missing": [], "people": [], "extra": [], "inventory": ["chair"]})
+        self.assertTrue(any("chair" in b for b in res["bad"]), res["bad"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -203,6 +203,10 @@ def _default_check(image, prompt):
     res = handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
+    # 頼んでいない物も崩れとして数える（ほかの描く流れは全部数えているのに、おまかせだけ抜けていて、
+    # 頼んでいない物だけが問題の絵が「崩れなし」で通っていた）。判断できなかった物も突き合わせのまま数える
+    bad += [f"頼んでいない: {x}" for x in requestcheck.counted_extras(asked)]
+    bad += [f"頼んでいない: {x}" for x in requestcheck.counted_inventory(asked)]
     bad += [f"人数が違う: {x}" for x in asked.get("people", [])]
     bad += [f"物の重複: {x}" for x in requestcheck.counted_duplicates(asked)]
     bad += [f"架空の物が描かれていない: {x}" for x in requestcheck.counted_fictional(asked)]
