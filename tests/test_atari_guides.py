@@ -31,6 +31,42 @@ def base_figure(size=(128, 192)):
     return im
 
 
+def base_trousers(size=(128, 192)):
+    """土台の絵（ズボンの人物）。ズボンは腰から足首まで 1 つの塊で、下の方は左右 2 本に分かれる"""
+    w, h = size
+    im = Image.new("RGB", (w, h), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse([w * 0.36, h * 0.03, w * 0.64, h * 0.13], fill=(90, 60, 40))      # 髪
+    d.ellipse([w * 0.38, h * 0.08, w * 0.62, h * 0.24], fill=(232, 190, 160))   # 顔
+    d.rectangle([w * 0.40, h * 0.26, w * 0.60, h * 0.58], fill=(60, 90, 200))   # 上着
+    d.rectangle([w * 0.30, h * 0.27, w * 0.38, h * 0.55], fill=(232, 190, 160))  # 左腕
+    d.rectangle([w * 0.62, h * 0.27, w * 0.70, h * 0.55], fill=(232, 190, 160))  # 右腕
+    d.rectangle([w * 0.40, h * 0.58, w * 0.60, h * 0.75], fill=(70, 70, 120))    # ズボン（腰）
+    d.rectangle([w * 0.42, h * 0.75, w * 0.48, h * 0.92], fill=(70, 70, 120))    # ズボン（左脚）
+    d.rectangle([w * 0.52, h * 0.75, w * 0.58, h * 0.92], fill=(70, 70, 120))    # ズボン（右脚）
+    d.rectangle([w * 0.41, h * 0.92, w * 0.49, h * 0.97], fill=(40, 40, 40))     # 左靴
+    d.rectangle([w * 0.51, h * 0.92, w * 0.59, h * 0.97], fill=(40, 40, 40))     # 右靴
+    d.rectangle([w * 0.78, h * 0.42, w * 0.90, h * 0.56], fill=(40, 160, 60))    # 鞄
+    return im
+
+
+def base_dress(size=(128, 192)):
+    """土台の絵（ワンピースの人物）。服は胴から裾まで 1 つの塊で、腰を越えて下まで続く"""
+    w, h = size
+    im = Image.new("RGB", (w, h), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse([w * 0.36, h * 0.03, w * 0.64, h * 0.13], fill=(90, 60, 40))      # 髪
+    d.ellipse([w * 0.38, h * 0.08, w * 0.62, h * 0.24], fill=(232, 190, 160))   # 顔
+    d.polygon([(w * 0.40, h * 0.26), (w * 0.60, h * 0.26), (w * 0.66, h * 0.72), (w * 0.34, h * 0.72)], fill=(200, 50, 120))  # ワンピース
+    d.rectangle([w * 0.30, h * 0.27, w * 0.38, h * 0.55], fill=(232, 190, 160))  # 左腕
+    d.rectangle([w * 0.62, h * 0.27, w * 0.70, h * 0.55], fill=(232, 190, 160))  # 右腕
+    d.rectangle([w * 0.42, h * 0.72, w * 0.48, h * 0.92], fill=(232, 190, 160))  # 左脚
+    d.rectangle([w * 0.52, h * 0.72, w * 0.58, h * 0.92], fill=(232, 190, 160))  # 右脚
+    d.rectangle([w * 0.41, h * 0.92, w * 0.49, h * 0.97], fill=(40, 40, 40))     # 左靴
+    d.rectangle([w * 0.51, h * 0.92, w * 0.59, h * 0.97], fill=(40, 40, 40))     # 右靴
+    return im
+
+
 def labels_of(size=(128, 192)):
     """部位分けの模型が返す番号の配列（tools/gen/edit.py の LABELS と同じ並び）を、土台の絵に合わせて作る"""
     w, h = size
@@ -91,6 +127,26 @@ class FromMaskTest(unittest.TestCase):
         for name in ("hair", "face", "upper", "arms", "legs", "shoes", "props"):
             self.assertIn(name, info["elements"], info["elements"])
             self.assertGreater(color_share(img, ag.GUIDE_COLORS[name]), 0.0005, name)
+
+    def test_trousers_are_pants_not_skirt(self):
+        """腰から足首まで 1 つの塊のズボンを、スカートと色分けしない。下の方が左右 2 本に
+        分かれているのがズボンで、スカートは下まで 1 枚の広がり（下に脚が見える）"""
+        img, info = self.derive(base_trousers())
+        self.assertEqual(info["source"], "mask")
+        self.assertIn("pants", info["elements"], info["elements"])
+        self.assertNotIn("skirt", info["elements"], info["elements"])
+        self.assertGreater(color_share(img, ag.GUIDE_COLORS["pants"]), 0.0005)
+        self.assertIn("shoes", info["elements"], info["elements"])
+
+    def test_dress_is_dress_not_upper(self):
+        """胴から裾まで 1 つの塊で、腰よりずっと下まで続く服はワンピース。全部を上着として
+        色分けすると、腰から下の部分が部位の色分けから消える"""
+        img, info = self.derive(base_dress())
+        self.assertEqual(info["source"], "mask")
+        self.assertIn("dress", info["elements"], info["elements"])
+        self.assertNotIn("upper", info["elements"], info["elements"])
+        self.assertGreater(color_share(img, ag.GUIDE_COLORS["dress"]), 0.0005)
+        self.assertIn("legs", info["elements"], info["elements"])
 
     def test_guides_sit_on_the_base_subject(self):
         base = base_figure()

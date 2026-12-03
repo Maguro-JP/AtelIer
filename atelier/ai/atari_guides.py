@@ -64,6 +64,32 @@ def _skin_like(rgb) -> bool:
     return r > 110 and r >= g >= b and r - b >= 25 and r - g >= 10
 
 
+def _two_legged(m, box) -> bool:
+    """塊の下の方が左右 2 本に分かれているか。ズボンは足首の方が 2 本に分かれ、
+    スカートは下まで 1 枚の広がりで、その下に脚が別に見える。塊の広がりの最大幅が、
+    下の 2 本を合わせた幅よりずっと広い物は、脚の上に広がるスカートとして扱う
+    （スカートと脚が同じ色の塊になっている場合に、ズボンと取り違えないため）"""
+    import numpy as np
+    _bx0, by0, _bx1, by1 = box
+    hh = by1 - by0
+    if hh < 8:
+        return False
+    rows = list(range(by1 - max(2, int(hh * 0.25)), by1))
+    split, span = 0, 0
+    for y in rows:
+        xs = np.nonzero(m[y])[0]
+        if len(xs) < 2:
+            continue
+        span = max(span, int(xs.max()) - int(xs.min()) + 1)
+        if (np.diff(xs) > 4).any():
+            split += 1
+    if span == 0 or split * 2 < len(rows):
+        return False
+    upper = m[by0:by0 + max(2, int(hh * 0.6))]
+    widest = int(upper.sum(axis=1).max())
+    return widest <= span * 1.45
+
+
 def _regions_from_labels(labels):
     """部位分けの番号の配列 → 部位名ごとの領域（真偽の配列）の辞書"""
     import numpy as np
@@ -159,11 +185,29 @@ def _regions_from_mask(base):
         elif cy < hip_y:
             center = (x0 + x1) / 2
             if bx0 <= center <= bx1:
-                put("torso" if _skin_like(rgb) else "upper", m)
+                if _skin_like(rgb):
+                    put("torso", m)
+                elif by1 > hip_y + int(sh * 0.10):
+                    # 腰よりずっと下まで続く 1 枚の服はワンピース。全部を上着にすると、
+                    # 腰から下の部分が部位の色分けから消える
+                    put("dress", m)
+                else:
+                    put("upper", m)
             else:
                 put("arms", m)   # 中心をまたがない横の塊は腕
         else:
             legs_band.append((m, rgb, box))
+    if legs_band:
+        # 腰から足首まで 1 つの塊で、下の方が左右 2 本に分かれた肌でない塊はズボン。
+        # スカートの見分け（脚の帯の一番上の広い塊）より先に抜く: ズボンの塊は脚の帯の
+        # 一番上に来て、下の靴よりずっと広いので、そのままではスカートになっていた
+        rest_band = []
+        for m, rgb, box in legs_band:
+            if not _skin_like(rgb) and _two_legged(m, box):
+                put("pants", m)
+            else:
+                rest_band.append((m, rgb, box))
+        legs_band = rest_band
     if legs_band:
         legs_band.sort(key=lambda b: b[2][1])
         top = legs_band[0]
