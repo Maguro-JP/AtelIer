@@ -450,6 +450,69 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.deleteLater()
                 spin()
 
+    def test_real_eraser_leaves_an_adjoining_shifted_line_visible(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (180, 180), "white")
+            after = before.copy()
+            draw = ImageDraw.Draw(before)
+            draw.line((92, 35, 92, 145), fill=(55, 55, 55))
+            draw.line((94, 35, 94, 145), fill=(55, 55, 55), width=2)
+            ImageDraw.Draw(after).line((99, 35, 99, 145), fill=(55, 55, 55), width=2)
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            self.assertTrue(plan.erase[90, 92])
+            self.assertFalse(plan.erase[90, 94])
+            frame = player._paint(0.0, plan.stage["erase"][1] - 0.0001)
+            self.assertGreater(frame.pixelColor(92, 90).red(), 55)
+            self.assertEqual(frame.pixelColor(94, 90).red(), 55)
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
+    def test_real_brush_keeps_the_next_color_off_the_paper(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (180, 180), "white")
+            after = before.copy()
+            draw = ImageDraw.Draw(after)
+            draw.rectangle((83, 90, 89, 104), fill=(240, 165, 105))
+            draw.rectangle((90, 90, 96, 104), fill=(140, 205, 235))
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            start, end, _ = plan.strokes[0]
+            future = (plan.lift > np.float32(end)) & np.isfinite(plan.lift)
+            self.assertTrue(future.any())
+            middle = (start + end) / 2
+            frame = player._paint(start, middle)
+            active_y, active_x = np.nonzero(plan.lift == np.float32(end))
+            future_y, future_x = np.nonzero(future)
+            self.assertTrue(any(frame.pixelColor(int(x), int(y)).red() < 255 for y, x in zip(active_y, active_x)))
+            self.assertTrue(all(frame.pixelColor(int(x), int(y)).red() == 255 for y, x in zip(future_y, future_x)))
+            next_start, next_end, _ = plan.strokes[1]
+            pause = (end + next_start) / 2
+            frame = player._paint(middle, pause)
+            self.assertTrue(all(frame.pixelColor(int(x), int(y)).red() == 255 for y, x in zip(future_y, future_x)))
+            frame = player._paint(pause, (next_start + next_end) / 2)
+            self.assertTrue(any(frame.pixelColor(int(x), int(y)).red() < 255 for y, x in zip(future_y, future_x)))
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
     def test_brush_radius_does_not_draw_outside_the_paper(self):
         from PySide6.QtCore import QPointF
 

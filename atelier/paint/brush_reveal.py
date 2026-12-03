@@ -695,7 +695,8 @@ class Plan:
             out[..., 0], out[..., 1], out[..., 2], out[..., 3] = a[..., 2], a[..., 1], a[..., 0], 255
             return out
         self.A32, self.B32 = bgrx(self.A_full), bgrx(self.B_full)
-        tf = self._lift_full().ravel()
+        self.pixel_lift = self._lift_full()
+        tf = self.pixel_lift.ravel()
         idx = np.nonzero(np.isfinite(tf))[0]
         o = np.argsort(tf[idx], kind="stable")
         self.order = idx[o]
@@ -1090,8 +1091,11 @@ class Player:
     def _paint(self, t0: float, t1: float):
         """時刻 t0 から t1 までの筆の動きを、本物の筆で描き足した画面の絵（QImage）を返す。
         作り直すのは筆が通った四角の中だけ。絵全体を毎コマ作って変換すると、1200×1600 で 1 コマ 26 ミリ秒かかった"""
+        from bisect import bisect_right
+
         from PySide6.QtCore import QRect
         from PySide6.QtGui import QPainter
+
         p, art = self.plan, self._art
         if art is None:
             self._begin_art()
@@ -1100,12 +1104,15 @@ class Player:
         # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
         n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
         ts = set(np.linspace(t0, t1, n + 1).tolist())
-        for a0, a1, _k in p.strokes[max(0, p.stroke_at(t0)):]:
+        start = max(0, bisect_right(p._stroke_starts, t0) - 1)
+        for index in range(start, len(p.strokes)):
+            a0, a1, _kind = p.strokes[index]
             if a0 > t1:
                 break
             ts.update(x for x in (a0, a1) if t0 < x < t1)
         ts = sorted(ts)
-        dirty = None
+        bounds = QRect(0, 0, w, h)
+        dirty = QRect()
         for ta, tb in zip(ts, ts[1:]):
             i = p.stroke_at((ta + tb) / 2)
             if i < 0:
@@ -1120,25 +1127,28 @@ class Player:
             span = max(a1 - a0, 1e-9)
             pr = [self.pressure((max(a0, ta) - a0) / span), self.pressure((min(a1, tb) - a0) / span)]
             rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
-            dirty = rect if dirty is None else dirty.united(rect)
-        # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
-        if dirty is not None:
-            r = dirty.toAlignedRect().intersected(QRect(0, 0, w, h))
+            r = rect.toAlignedRect().intersected(bounds)
             if not r.isEmpty():
-                piece = art["q_a"].copy(r)
-                q = QPainter(piece)
-                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-                q.drawImage(0, 0, art["q_cover"], r.x(), r.y(), r.width(), r.height())
-                q.end()
-                q = QPainter(art["q_shown"])
-                q.setCompositionMode(QPainter.CompositionMode_Source)
-                q.drawImage(r.topLeft(), art["q_b"], r)
-                q.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                q.drawImage(r.topLeft(), piece)
-                q.end()
+                # 隣の色や引き直す線に穂先がかかっても、後の筆に割り当てた画素はまだ塗らない。
+                region = np.s_[r.top():r.bottom() + 1, r.left():r.right() + 1]
+                cover = art["cover"][region]
+                cover[p.pixel_lift[region] > np.float32(a1)] = 0
+                dirty = dirty.united(r)
+        # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
+        if not dirty.isEmpty():
+            piece = art["q_a"].copy(dirty)
+            q = QPainter(piece)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(0, 0, art["q_cover"], dirty.x(), dirty.y(), dirty.width(), dirty.height())
+            q.end()
+            q = QPainter(art["q_shown"])
+            q.setCompositionMode(QPainter.CompositionMode_Source)
+            q.drawImage(dirty.topLeft(), art["q_b"], dirty)
+            q.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            q.drawImage(dirty.topLeft(), piece)
+            q.end()
         # 3. 上げ終えた筆の画素を埋める（筆の縁の薄い所や、筆の丸から少し外れた画素を残さない）
         done = p.stroke_at(t1)
-        from bisect import bisect_right
         last = bisect_right(p._stroke_starts, t1) - 1
         if done >= 0:
             last -= 1   # 今描いている筆は、まだ埋めない

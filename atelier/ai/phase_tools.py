@@ -947,14 +947,14 @@ def flatten_base(image):
     return image.convert("RGB").filter(ImageFilter.ModeFilter(5))
 
 
-def blotch_mask(image):
+def blotch_mask(image, protect_boxes=()):
     """下塗りの面にできた斑点（でき物のような塊）の囲み（L の絵）と数を返す。無ければ (None, 0)。
 
     粒の物差し（grain）は 3x3 の中央値との差なので、縁のくっきりした塊は中の画素の
     中央値が塊自身の色になって測れない。ここでは平らにした絵と比べて、滑らかだった
     所にできた強い変化の塊を、その塊の形（穴を埋めた形）で見る。
     目の光のような紙に近い白と、線のインクのような暗い塊は、斑点ではなく絵の一部
-    として数えない。細い線（口など中身の無い形）も数えない"""
+    として数えない。細い線（口など中身の無い形）と、目の囲みに触れる塊も数えない"""
     import numpy as np
     from PIL import Image, ImageFilter
     try:
@@ -975,6 +975,9 @@ def blotch_mask(image):
     keep = np.zeros(cand.shape, bool)
     count = 0
     h, w = cand.shape
+    protected = np.zeros(cand.shape, bool) if protect_boxes else None
+    for x0, y0, x1, y1 in protect_boxes:
+        protected[max(0, y0):max(0, min(h, y1)), max(0, x0):max(0, min(w, x1))] = True
     # 塊ごとに絵全体の配列を作り直すと、塊の数 x 画素の数の計算になり、832x1216 の粒の多い絵で 37 秒かかった。
     # 塊の枠を 1 画素広げた所だけで測る。広げた縁は塊の外（0）なので、穴埋めと距離は絵全体で測るのと同じになる
     # （絵の端に触れる側は広げない。絵の外を 0 とみなすと距離が変わるため）
@@ -988,6 +991,8 @@ def blotch_mask(image):
         x0, x1 = max(xs.start - 1, 0), min(xs.stop + 1, w)
         comp = lab[y0:y1, x0:x1] == k
         filled = ndimage.binary_fill_holes(comp)
+        if protected is not None and (filled & protected[y0:y1, x0:x1]).any():
+            continue
         area = int(filled.sum())
         if area < 9 or area > 1024:
             continue

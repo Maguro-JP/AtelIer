@@ -880,6 +880,7 @@ def _mask_box(mask, size):
 # 線画にする（清書）と、光・質感を足す（別のレイヤーに置く）は、絵を変えるのが目的なので検品しない
 QC_CELL = 32
 QC_LOCAL = 28.0     # 区画の平均の色の、説明できない変わりの上限（0〜255）。retouch.LOCAL（14）は工程 1 つ分の上限なので倍にした
+QC_CONTRAST_KEEP = 0.2   # 大きな色面どうしの差がほぼ消える全体の塗りつぶしを検出する
 QC_LINE = 0.5       # 区画の主線のうち、消えてよい割合
 QC_LIFT = 12.0      # 主線の画素が、これより明るくなったときだけ消えたと数える（0〜255）
 QC_LINE_MIN = 24    # 主線がこれだけ（画素）ある区画だけ線の消えを見る
@@ -911,6 +912,7 @@ def breakage(a, b, selected=None):
     if selected is None:
         selected = np.ones(a.shape[:2], bool)
     counts = _cell_sum(selected)
+    inside = counts > 0
     color = np.zeros(counts.shape, bool)
     for c in range(3):
         x, y = a[..., c], b[..., c]
@@ -919,6 +921,15 @@ def breakage(a, b, selected=None):
         # 選択範囲外を基準に含め、狭い囲みの色飛びを全体の補正と読み違えない。
         ys = np.where(selected[::4, ::4], y[::4, ::4], sampled).ravel().astype(np.float64)
         k, c0 = np.polyfit(xs, ys, 1) if xs.std() > 1e-6 else (1.0, float((ys - xs).mean()))
+        if k < QC_CONTRAST_KEEP and inside.any():
+            # 係数がゼロに近いと、塗りつぶしまで全体の色調補正で説明できてしまう。
+            # 区画内の粒ではなく、区画どうしの色の差が消えたときだけ加工全体を戻す。
+            before_means = _cell_sum(np.where(selected, x, 0))[inside] / counts[inside]
+            after_means = _cell_sum(np.where(selected, y, 0))[inside] / counts[inside]
+            span = float(np.ptp(before_means))
+            if span > QC_LOCAL and np.ptp(after_means) < QC_CONTRAST_KEEP * span:
+                color |= inside
+                break
         residual = np.abs(y - (k * x + c0))
         color |= _cell_sum(np.where(selected, residual, 0)) > QC_LOCAL * counts
     w = np.float32([0.299, 0.587, 0.114])
@@ -1070,7 +1081,9 @@ def scores(src, out) -> dict:
     la, lb = a @ w, b @ w
     try:
         from skimage.metrics import structural_similarity
-        ss = float(structural_similarity(la, lb, data_range=255))
+        side = min(la.shape)
+        win_size = min(7, side if side % 2 else side - 1)
+        ss = float(structural_similarity(la, lb, data_range=255, win_size=win_size)) if win_size >= 3 else None
     except ImportError:
         ss = None
     try:

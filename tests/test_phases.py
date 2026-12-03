@@ -2305,6 +2305,40 @@ class DegradationGuardTest(unittest.TestCase):
             got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", say=said.append, checks=checks)
         return got
 
+    def test_atari_detached_part_uses_the_reported_box(self):
+        from PIL import Image
+
+        box = (13, 25, 23, 35)
+
+        class BoxPainter(Painter):
+            atari_started = False
+            used_mask = None
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                if "pencil" in prompt and strength == phases.REFINE:
+                    self.atari_started = True
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.used_mask = mask
+                return Image.new("RGB", image.size, "white")
+
+        painter = BoxPainter()
+
+        def detached(_image):
+            boxes = [box] if painter.atari_started and painter.used_mask is None else []
+            return {"readable": True, "count": len(boxes), "boxes": boxes}
+
+        with mock.patch.object(pt, "detached", side_effect=detached):
+            got = self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), [])
+        attempts = [m for r in got["history"] if r["phase"] == "アタリ"
+                    for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
+        self.assertTrue(attempts)
+        self.assertFalse(any(m.get("full") for m in attempts))
+        self.assertIsNotNone(painter.used_mask)
+        self.assertEqual(painter.used_mask.getbbox(), box)
+        self.assertEqual(attempts[0]["outside"], 0)
+
     def test_composition_mend_keeps_tone(self):
         """アタリの構図の直し（全体の描き直し）が霞んだ絵を返しても、色と明るさの守りが掛かり、霞んだ絵を採らない。
         下描きの描き重ねには守りがあったが、構図の直しには無く、直しのたびに色が薄くなり汚れが広がった"""
@@ -2343,7 +2377,10 @@ class DegradationGuardTest(unittest.TestCase):
                 return im
 
         said = []
-        got = self.run_draw(BlobPainter(), "1girl, red scarf", hand_only_checks(bad_times=0), said)
+        detect = pt.detached
+        # 枠を読めなかったときだけ、位置ずれを絵全体で直す。
+        with mock.patch.object(pt, "detached", side_effect=lambda image: {**detect(image), "boxes": []}):
+            got = self.run_draw(BlobPainter(), "1girl, red scarf", hand_only_checks(bad_times=0), said)
         self.assertTrue(any("位置ずれ" in m and "戻します" in m for m in said), said)
         self.assertLessEqual(pt.detached(got["image"])["count"], 4, pt.detached(got["image"]))   # 塊が積み上がっていない
 

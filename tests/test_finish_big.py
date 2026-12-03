@@ -113,6 +113,25 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(ImageChops.difference(src, got).getbbox())
         self.assertIn("掛けずに元の絵のまま", finishers.qc_note())
 
+    def test_flat_result_cannot_pass_as_a_global_color_correction(self):
+        from atelier.ai import finishers
+
+        src = Image.new("RGB", (96, 96), (226, 184, 160))
+        src.paste((120, 166, 215), (48, 0, 96, 96))
+        out = Image.new("RGB", src.size, (12, 12, 12))
+        got = finishers.guard("clean", src, out)
+
+        self.assertTrue(finishers.LAST_QC["rejected"])
+        self.assertIsNone(ImageChops.difference(src, got).getbbox())
+
+    def test_scores_accept_tiny_images(self):
+        from atelier.ai import finishers
+
+        for size, expected in [((1, 3), None), ((6, 5), 1.0)]:
+            with self.subTest(size=size):
+                src = Image.new("RGB", size, "gray")
+                self.assertEqual(finishers.scores(src, src)["ssim"], expected)
+
     def test_lost_lines_are_breakage(self):
         from atelier.ai import finishers
         src = big((640, 640))

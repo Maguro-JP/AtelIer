@@ -1674,6 +1674,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         counts = np.bincount(a.ravel(), minlength=32) / max(a.size, 1)
         return int((counts >= 0.02).sum())
 
+    def coat_blotches(img):
+        eyes = pt.eye_boxes_on(img, st.get("points") or {})
+        return pt.blotch_mask(img, protect_boxes=eyes)
+
     def coat_base():
         """土台の絵の、色の数・斑点の数・紙の色のままの割合。下塗りは土台の色から描き重ねた絵なので、
         土台が初めから持っている分は崩れに数えない。色の数 14・斑点 0・塗り残し 1 割の境は、白い紙の線画に
@@ -1685,7 +1689,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"colors": 0, "blotches": 0, "uncolored": 0.0}
         got = memo.get("coat_base")
         if got is None or got[0] is not base_img:
-            got = (base_img, {"colors": coat_colors(base_img) or 0, "blotches": pt.blotch_mask(base_img)[1],
+            got = (base_img, {"colors": coat_colors(base_img) or 0, "blotches": coat_blotches(base_img)[1],
                               "uncolored": pt.coverage_mask(base_img)[1]})
             memo["coat_base"] = got
         return got[1]
@@ -1713,7 +1717,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 色の数だけでは、灰色の濃淡も「色」として数えてしまい、色が付いていない絵が通る
                 # （検証 #44 の最終絵: 色の数は 20 でも、色の付いた所は主役の 0.07 だけだった）
                 flaws.append(f"色が付いていない（主役のうち色の付いた所 {colored}）")
-        _bm, blotches = pt.blotch_mask(img)
+        _bm, blotches = coat_blotches(img)
         if ref["colors"] or ref["blotches"] or ref["uncolored"]:
             numbers["base"] = dict(ref)   # 土台が初めから持っている分（この分は崩れに数えない）
         if blotches > ref["blotches"]:
@@ -3083,7 +3087,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "blotch":
                             say(f"色の面の斑点を、周りの色で埋めて消しています: " + "、".join(s.get("flaws", [])[:3]))
-                            mask, _n = pt.blotch_mask(cur)
+                            mask, _n = coat_blotches(cur)
                             if mask is None:
                                 tried = cur
                                 dd = diff(cur, tried)
@@ -3194,9 +3198,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         seed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
                         full = False
                         attempted = False
-                        if i == 2 and item in COMPOSITION_ITEMS and can_refine:
-                            # 構図の崩れ（頼んだ物が無い・物が離れている）は、囲みの中だけでは直せない。
-                            # 腕の位置や物の配置はアタリ全体で決まるので、アタリ全体を描き直す（絵から絵）。囲みは要らない
+                        has_region = how.get("mask") in ("boxes", "regions", "pen")
+                        if i == 2 and item in COMPOSITION_ITEMS and can_refine and not has_region:
+                            # 描くべき場所が分からない構図の崩れだけ、アタリ全体で物の配置を直す。
+                            # 検品で枠が分かるときや利用者が囲んだときは、枠の中だけを直す。
                             strength = MEND[min(k, len(MEND) - 1)]
                             words = phase_prompt(i)
                             missing = how.get("missing") or []
@@ -3297,6 +3302,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     if left is not None:
                                         say("消した物の欠片が囲みの縁に残っていたので、後始末で消します")
                                         tried = pt.erase_fill(tried, left)
+                                        if i == 2 and how.get("mask") == "boxes":
+                                            tried = _inside(tried, cur, m)
                                 dd = diff(cur, tried, m)
                                 # 塗りつぶしの見張り: 囲みの中に線や質感があったのに、描き直しで
                                 # 平らになっていたら、それは直しではなく塗りつぶして誤魔化した物。
