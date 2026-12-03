@@ -1019,7 +1019,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rows = [{"seed": s, **wt, "flaws": len(flaws), "score": [len(flaws), wt["weight_x"]]}]
         say(f"サムネイルを直接描きました（{visits[1] + 1} 枚目、種 {s}、崩れ {len(flaws)}）")
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
-                                                   "readable": got_m["readable"], "unread": got_m.get("unread") or {},
+                                                   "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
         return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush}}
 
@@ -1468,29 +1468,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         手・足・顔の数と位置、位置ずれ、画角、画面の重さ）。前は人数・頼んだ物・画面の重さだけを見て、明らかに間違った
         サムネイルが通り、間違いがアタリから後へ積もった。サムネイルの絵（土台から抜いた鉛筆のラフ）は小さく粗く、
         手の指や体の点は線の絵から読めないので、同じ構図の土台（色の絵）で測る。土台で読めなかった項目は
-        項目ごとの訳（unread）に残し、アタリで必ず測る（読めない検品は崩れとして扱い、通ったことにしない）。
-        前は訳を numbers["unread"] の名前の並びにだけ残していて、確かめる工程が読む項目ごとの訳
-        （res["unread"]）には渡らなかったので、読めなかった手・足・顔が「崩れは見つかりませんでした」で通っていた"""
+        numbers["unread"] に名前を残し、アタリで必ず測る。サムネイルの段階では残った崩れにしない
+        （0.1.105 で残った崩れにする形にしたら、土台で読めない項目があるたびに流れが止まり、
+        アタリまで進まなくなった。利用者の指示で戻した。判定と直しはアタリ以降の適所で効かせる）。
+        全量棚卸し（頼んでいない物の棚卸し）も同じ扱いで、サムネイルでは数えて numbers に残すだけにし、
+        崩れとして数えるのはアタリからにする（0.1.97 で土台・サムネイルにも効かせた分を戻した）"""
         req = checks.request(img, st["prompt"]) if req is None else req
         wt = pt.thumb_weight(img)
-        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req) + _inventory(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
+        flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
+        numbers_inv = len(_inventory(req))   # 棚卸しはサムネイルでは数えるだけ（崩れにするのはアタリから）
         numbers = dict(wt)
         readable = bool(req.get("readable"))
         raw = st.get("base_raw")
         if only_draw or raw is None or not THUMB_SHAPE:
             return {"flaws": flaws, "numbers": numbers, "readable": readable}
         unread = []
-        unread_map: dict = {}   # 確かめる工程が項目ごとに読む訳（他の measurer と同じ形）。numbers["unread"] の名前の並びと対にする
         bp = memo.get("base_parts")
         reqb = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else checks.request(raw, st["prompt"])
         kind = subject_kind(st["prompt"], reqb if reqb.get("readable") else None)
         if reqb.get("readable"):
             # 人数・頼んだ物は色の絵の方がよく読める（線の絵では色の言葉を読めない）。線の絵で欠けた物も、色の絵で描けていれば通す
-            got = _people(reqb) + _missing(reqb) + _extra(reqb) + _duplicates(reqb) + _fictional(reqb) + _inventory(reqb)
+            got = _people(reqb) + _missing(reqb) + _extra(reqb) + _duplicates(reqb) + _fictional(reqb)
             flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
+            numbers_inv = len(_inventory(reqb))
         else:
             unread.append("頼んだ物")
-            unread_map["頼んだ物"] = "土台の絵で頼んだ物を読めません"
         det = pt.detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
@@ -1504,8 +1506,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 numbers.update({"hands": len(res.get("hands") or []), "feet": len(res.get("feet") or []), "faces": len(res.get("faces") or [])})
             else:
                 unread.append("手・足・顔")
-                for it in ("手", "足", "顔"):
-                    unread_map[it] = "土台の絵で手・足・顔を読めません"
         if kind == "person":
             pts = points(raw)
             bal = pt.balance(raw)
@@ -1519,13 +1519,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws += (list(pz.get("bad", [])) if pz.get("readable") else []) + (list(bd.get("bad", [])) if bd.get("readable") else [])
             if not pz.get("readable"):
                 unread.append("骨組みの比")
-                unread_map["骨組みの比"] = "土台の絵で骨組みを読めません"
             if not bd.get("readable"):
                 unread.append("体の形")
-                unread_map["体の形"] = "土台の絵で体の形を読めません"
             numbers.update({"points": len(pts), "heads": hd})
         numbers["unread"] = unread
-        return {"flaws": flaws, "numbers": numbers, "readable": readable, "unread": unread_map}
+        numbers["inventory"] = numbers_inv   # 棚卸しで見つけた頼んでいない物の数（サムネイルでは数えるだけ）
+        return {"flaws": flaws, "numbers": numbers, "readable": readable}
 
     told_missing: set = set()
 

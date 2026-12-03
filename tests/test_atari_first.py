@@ -342,11 +342,11 @@ class ThumbnailFirstTest(unittest.TestCase):
         for seen, n in told:
             self.assertEqual(int(seen), n, told)
 
-    def test_unreadable_hands_on_base_are_not_passed_at_thumbnail(self):
-        """土台の絵で手・足・顔の検品が読めなかったサムネイルは、読めなかった項目を通ったことにしない。
-        前は読めなかった訳が numbers の中に埋もれて誰にも読まれず、手・足・顔の確かめが
-        「崩れは見つかりませんでした」と出て通っていた（読めない検品は崩れとして扱う決まり）。
-        アタリでは線の絵で読めるので、持ち越した崩れはそこで測り直される"""
+    def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
+        """土台の絵で手・足・顔の検品が読めなかったサムネイルは、その場で残った崩れにせず、
+        読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、
+        土台で読めない項目があるたびに流れが止まってアタリまで進まなくなったため、利用者の指示で戻した。
+        アタリでは線の絵で読めるので、持ち越した項目はそこで測り直される"""
         painter = BasePainter()
 
         def hands(image):
@@ -354,10 +354,29 @@ class ThumbnailFirstTest(unittest.TestCase):
 
         got, said, _kept = run(painter, base_checks(hands))
         thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
-        noted = [f for f in thumb["after"] if "検品できませんでした" in f and "手" in f]
-        self.assertTrue(noted, thumb["after"])   # 読めなかったことが、サムネイルの残った崩れとして記録される
-        self.assertTrue(any("読めませんでした" in m for m in said), said[-20:])
+        self.assertFalse([f for f in thumb["after"] if "検品できませんでした" in f], thumb["after"])   # サムネイルでは残った崩れにしない
+        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 読めなかった記録は残る
+        self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
         self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # アタリで読めたので、最後には残らない
+
+    def test_inventory_is_counted_at_thumbnail_and_judged_at_atari(self):
+        """全量棚卸しで見つけた頼んでいない物は、サムネイルでは数えるだけで描き直さず、
+        崩れとして数えるのはアタリからにする（0.1.97 でサムネイルにも効かせた分を利用者の指示で戻した）"""
+        painter = BasePainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": [],
+                        "inventory": ["chair"]}
+
+        got, said, _kept = run(painter, C)
+        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)   # サムネイルは描き直さない
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertEqual(thumb["numbers"].get("inventory"), 1, thumb["numbers"])   # 数は記録に残る
+        self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
+        atari = next(r for r in got["phases"] if r["phase"] == "アタリ")
+        self.assertTrue(any("chair" in f for f in atari["found"]), atari["found"])   # アタリでは崩れとして扱われる
 
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
         """検品の部品が無くて読めないサムネイルは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
