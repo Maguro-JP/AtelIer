@@ -867,6 +867,7 @@ class Player:
     CATCH_UP_MAX = 8.0   # 待ちがたまったときに筆を速める倍率の上限
     MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
     SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
+    DAB_LEAD = 0.04     # 穂先の縁は、その画素を通る時刻の少し手前から描ける
     BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆
 
     def __init__(self, canvas):
@@ -1114,6 +1115,7 @@ class Player:
             ts.update(x for x in (a0, a1) if t0 < x < t1)
         ts = sorted(ts)
         bounds = QRect(0, 0, w, h)
+        dab_lead = self.DAB_LEAD / self.seconds
         dirty = QRect()
         for ta, tb in zip(ts, ts[1:]):
             i = p.stroke_at((ta + tb) / 2)
@@ -1131,10 +1133,15 @@ class Player:
             rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
             r = rect.toAlignedRect().intersected(bounds)
             if not r.isEmpty():
-                # 隣の色や引き直す線に穂先がかかっても、後の筆に割り当てた画素はまだ塗らない。
-                region = np.s_[r.top():r.bottom() + 1, r.left():r.right() + 1]
-                cover = art["cover"][region]
-                cover[p.pixel_lift[region] > np.float32(a1)] = 0
+                # 曲がった線の向こう側に穂先が重なっても、そこを通るまでは描かない。
+                rows, cols = slice(r.top(), r.bottom() + 1), slice(r.left(), r.right() + 1)
+                owner = p.pixel_lift[rows, cols]
+                end = np.float32(a1)
+                cells = np.ix_(p._ry[rows], p._rx[cols])
+                # 滑らかに拡大した筆の境では、同じ筆の計算の升からだけ時刻を読む。
+                ahead = (owner == end) & (p.lift[cells] == end) & (p.t[cells] > tb + dab_lead)
+                cover = art["cover"][rows, cols]
+                cover[(owner > end) | ahead] = 0
                 dirty = dirty.united(r)
         # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
         if not dirty.isEmpty():

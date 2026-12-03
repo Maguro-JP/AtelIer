@@ -2395,6 +2395,54 @@ class DegradationGuardTest(unittest.TestCase):
         self.assertGreater(painter.masks[1].getpixel((18, 29)), 0)
         self.assertEqual(painter.masks[1].getpixel((52, 67)), 0)
 
+    def test_resume_rechecks_against_the_image_before_the_mend(self):
+        from PIL import ImageDraw
+        from atelier.ai import phase_dirt
+        from atelier.files import pause_keep
+
+        color = (220, 145, 95)
+
+        class PainterWithBadMend(Painter):
+            atari_started = False
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                if "pencil" in prompt and strength == phases.REFINE:
+                    self.atari_started = True
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                out = image.copy()
+                ImageDraw.Draw(out).rectangle((15, 27, 20, 32), fill=color)
+                return out
+
+        painter = PainterWithBadMend()
+        failed = False
+
+        def detached(image):
+            nonlocal failed
+            boxes = []
+            if painter.atari_started:
+                boxes = [(13, 25, 23, 35)]
+                if image.getpixel((18, 29)) == color:
+                    if not failed:
+                        failed = True
+                        raise TimeoutError("recheck timed out")
+                    boxes = [(48, 62, 57, 73), (49, 75, 58, 86)]
+            return {"readable": True, "count": len(boxes), "boxes": boxes}
+
+        with TemporaryDirectory() as d, mock.patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                mock.patch.object(pt, "detached", side_effect=detached), \
+                mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
+                mock.patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})):
+            args = (painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k")
+            opts = {"checks": hand_only_checks(bad_times=0), "pause_key": "mend-recheck"}
+            with self.assertRaises(pause_keep.Paused):
+                phases.draw(*args, **opts)
+            got = phases.draw(*args, **opts, resume=True)
+
+        recheck = next(s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "位置ずれ")
+        self.assertTrue(recheck.get("reverted"), recheck)
+
     def test_atari_keeps_the_sketch_when_boxed_position_repairs_do_not_change_it(self):
         class NoOpPainter(Painter):
             atari_started = False

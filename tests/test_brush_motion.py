@@ -477,6 +477,35 @@ class PlacedResultRevealTest(unittest.TestCase):
             canvas.deleteLater()
             qapp.processEvents()
 
+    def test_real_brush_leaves_the_far_side_of_a_bend_until_reached(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (300, 300), "white")
+            after = before.copy()
+            ImageDraw.Draw(after).line([(150, 10), (150, 280), (157, 280), (157, 10)], fill="black", width=5)
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            start, end, _ = plan.strokes[0]
+            middle = (start + end) / 2
+            y, x = np.nonzero((plan.lift == np.float32(end)) & (plan.t > middle + 0.05 / plan.seconds))
+            self.assertTrue(len(y))
+            waiting = list(zip(x.tolist(), y.tolist()))
+            frame = player._paint(start, middle)
+            self.assertTrue(all(frame.pixelColor(x, y).red() == 255 for x, y in waiting))
+            pause = (end + plan.strokes[1][0]) / 2
+            frame = player._paint(middle, pause)
+            self.assertTrue(all(frame.pixelColor(x, y).getRgb()[:3] == after.getpixel((x, y)) for x, y in waiting))
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
     def test_real_brush_keeps_the_next_color_off_the_paper(self):
         from atelier.paint.brush_reveal import Plan, Player
         from atelier.paint.canvas import Canvas

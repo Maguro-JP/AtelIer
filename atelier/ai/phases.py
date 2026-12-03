@@ -2031,12 +2031,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     # 計画と記録
     saved = pausekeep.state(pause_key) if (pause_key and resume) else None
+    mend_before: dict = {}
+    moved: set = set()   # 前の確かめから後に、絵を変えた直しのあった工程と項目の組。空振りだけの間は進みを比べない
     if saved and "plan" in saved:   # 一時停止した工程から続ける。済んだ工程の絵と記録はそのまま使う
         plan = Plan.load(names, HIDDEN, saved["plan"])
         final, history, entry, visits = saved["final"], saved["history"], saved["entry"], saved["visits"]
         backs, total, fixes = saved["backs"], saved["total"], saved["fixes"]
         tries, passed_over, phase_left = saved["tries"], saved["passed_over"], saved["phase_left"]
         remaining = dict(saved.get("remaining") or {})
+        mend_before.update(saved.get("mend_before") or {})
+        moved.update(saved.get("moved") or ())
         st.clear()
         st.update(saved["st"])
         if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
@@ -2063,7 +2067,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     no_progress: dict = {}
     best: dict = {}   # 工程と項目の組ごとの、それまでで一番軽い崩れの重さ（進んだかどうかを比べる相手）
     idle: dict = {}   # 工程と項目の組ごとの、絵が変わらなかった直し（空振り）の数。進まなかった直しには数えない
-    moved: set = set()   # 前の確かめから後に、絵を変えた直しのあった工程と項目の組。空振りだけの間は進みを比べない
     # アタリで実際に直しをかけた構成の項目。アタリで手を尽くした構成を、線画以降で
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
@@ -2109,7 +2112,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pausekeep.save(pause_key, "phases", why_label, pause_job,
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
-                        "phase_left": phase_left, "need": plan.need(), **(extra or {})})
+                        "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
+                        "need": plan.need(), **(extra or {})})
 
     def phase_row(i):
         """今の工程（10 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
@@ -2469,6 +2473,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         best.clear()
         idle.clear()
         moved.clear()
+        mend_before.clear()
         composition_mended.clear()
         memo["thumbs"].clear()
         for it in list(remaining):
@@ -2819,6 +2824,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             s = plan.current()
             i, item, kind = s["phase"], s.get("item", ""), s["kind"]
             entry_step = dict(st)   # 打ち切られたら、この工程に入ったときの土台から続ける
+            step_mend_before = mend_before.copy()
+            step_moved = moved.copy()
             row = phase_row(i)
             if not row["steps"] and not resumed:
                 entry[i] = dict(st)   # 利用者の「この工程を描き直す」は、この工程に入ったときの土台から描く
@@ -2905,7 +2912,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 仕事ではなく、この直しが壊した物。直す前の絵に戻し、この直しの
                         # 失敗として数える（壊した分を別の直しに回して「直った」ことに
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
-                        before = memo.pop(("before", i, item), None)
+                        before = mend_before.pop((i, item), None)
                         if before is not None:
                             beforeby = before[0]["by_item"]
                             afterby = res.get("by_item") or {}
@@ -3226,7 +3233,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if changed:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                memo.setdefault(("before", i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3400,7 +3407,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if s["changed"]:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                memo.setdefault(("before", i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3473,7 +3480,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     raise
                 st.clear()
                 st.update(entry_step)
-                keep_pause(f"「{label}」で一時停止")
+                keep_pause(f"「{label}」で一時停止", {"mend_before": step_mend_before, "moved": step_moved})
                 progress("paused")
                 raise pausekeep.Paused(f"「{label}」で一時停止しました（{type(e).__name__}: {e}）。"
                                        "途中まで保存したので、「再開」でこの工程から続けます", pause_key) from e
