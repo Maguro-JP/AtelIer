@@ -97,6 +97,7 @@ class LayerPanel(QWidget):
         lay.addWidget(self.list, 1)
         lay.addWidget(self.opacity)
         lay.addLayout(row)
+        self._icons = {}   # レイヤーごとに、表示してよいときに作った縮小図（見せ方の最中に欄へ先出ししないため）
         # 線を引くたびに縮小図を作り直すと重いので、手を離してから少し待って 1 回だけ作る
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -106,6 +107,17 @@ class LayerPanel(QWidget):
         canvas.stroke_done.connect(self.timer.start)
         canvas.history_changed.connect(self.timer.start)
         self.refresh()
+
+    def _icon(self, layer, held: bool) -> QIcon:
+        """レイヤーの縮小図。見せ方の最中（held）は、置いた完成絵を欄に先に出さないよう、
+        前に表示してよいときに作った縮小図のままにする（まだ無ければ空の印にする）。
+        キャンバスで筆が描いている最中の絵が、欄の小さい絵で先に見えてしまうため"""
+        got = self._icons.get(id(layer))
+        if held:
+            return got[1] if got is not None and got[0] is layer else QIcon()
+        icon = QIcon(thumbnail(layer.image))
+        self._icons[id(layer)] = (layer, icon)
+        return icon
 
     def row_of(self, index: int) -> int:
         pen = getattr(self.canvas, "redpen", None)
@@ -136,10 +148,11 @@ class LayerPanel(QWidget):
             self.list.addItem(item)
             if keep == -n:
                 keep_item = item
+        presenting = getattr(c, "overlay", None) is not None and c.overlay.isVisible()
         for i in reversed(range(len(c.layers))):
             layer = c.layers[i]
             on = i == c.current
-            item = QListWidgetItem(QIcon(thumbnail(layer.image)), layer.name)
+            item = QListWidgetItem(self._icon(layer, presenting and i == len(c.layers) - 1), layer.name)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(ROLE_INDEX, i)

@@ -1346,6 +1346,51 @@ class FixAndBatchTest(unittest.TestCase):
         ghost = Image.blend(img, erased, 0.55)                          # 元の形が薄く透ける
         self.assertIn("元の形が薄く残る", " ".join(flaws(img, Image.composite(ghost, img, m), m)))
 
+    def test_flaws_flat_check_compares_with_before(self):
+        """平らな塗りの門は、直す前と比べる。元々平らな面を横切る細い帯（赤ペンの直し）では、
+        変えていない絵でも「平らな塗り」と言わない。前は直したあとの中と周りだけを比べていたため、
+        周りに輪郭や線がある細い帯では、絵をそのまま返しても崩れになり、直しが毎回戻されていた"""
+        from PIL import Image, ImageDraw
+        from atelier.ai.engine import flaws
+        from tests.test_editing import figure
+        img = figure()                                                  # 平らな面（楕円）＋周りの輪郭とざらつき
+        m = Image.new("L", img.size, 0)
+        ImageDraw.Draw(m).line((18, 34, 78, 94), fill=255, width=16)    # 赤ペンの帯（中心を通る細い帯）
+        self.assertEqual(flaws(img, img, m), [])                        # 変えていない絵は崩れなし
+        # きめのある所を平らに塗れば、今までどおり見つける（門を緩めたのではない）
+        tex = Image.new("RGB", (200, 160), (235, 190, 170))
+        d = ImageDraw.Draw(tex)
+        for x in range(0, 200, 9):
+            d.line((x, 0, x + 40, 160), fill=(90, 50, 40), width=2)
+        blob = Image.new("L", tex.size, 0)
+        ImageDraw.Draw(blob).ellipse((70, 50, 130, 110), fill=255)
+        flat = tex.copy()
+        flat.paste((200, 40, 40), (0, 0), blob)
+        self.assertIn("平らな塗り", " ".join(flaws(tex, flat, blob)))
+
+    def test_fix_reverts_a_fix_that_flattens(self):
+        """直しが中のきめを消したら（平らな塗り）、責任判定で直す前の絵に戻し、戻したことを知らせる。
+        戻す門が本当に働くことの確かめ（平らな塗りの判定を直す前に比べる形に直しても、門は残る）"""
+        from PIL import Image, ImageDraw
+        from atelier.ai.engine import Studio as RealStudio
+        img = Image.new("RGB", (200, 160), (235, 190, 170))
+        d = ImageDraw.Draw(img)
+        for x in range(0, 200, 9):
+            d.line((x, 0, x + 40, 160), fill=(90, 50, 40), width=2)
+        m = Image.new("L", img.size, 0)
+        ImageDraw.Draw(m).ellipse((70, 50, 130, 110), fill=255)
+
+        class Flat(FakePainter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                out = image.copy()
+                out.paste((200, 40, 40), (0, 0), mask)                 # 中のきめを消す直し
+                return out
+        st = RealStudio(FakeWords(), Flat(), self.dir)
+        said = []
+        st.fix(img, [(m, "笑顔に")], 5, on_status=said.append)
+        self.assertTrue(st.last_reverted)                               # 戻した崩れが記録される
+        self.assertTrue(any("戻しました" in t for t in said))           # 戻したことは隠さず知らせる
+
     @needs_models
     def test_fix_with_flaws_is_reverted_and_reported(self):
         """直しで崩れが出たら、その直しの失敗として直す前の絵に戻し、戻したことを知らせる（責任判定を

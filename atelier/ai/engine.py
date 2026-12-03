@@ -359,6 +359,8 @@ def native_size(size, family: str, trained_area: int | None = None):
 
 # Select モードの案は、選ぶための下見として小さく粗く描く。採用した 1 枚だけを頼まれた大きさに仕上げる。
 # 値はどれも私の推測（本物の模型で、案が見比べられる出来か・速さがどれだけ変わるかを測って直す）
+REFINE_TAG = "atelier_refine"   # refine（描き重ね）の完成した出力に付ける印（Image.info）。途中の絵の渡し口（preview）で
+                                # 流れても、窓が「拡散の途中の絵」と見分けて、進みポップアップに完成した現状の絵を先に出さないため
 PROPOSAL_SCALE = 0.5       # 案の辺の長さ。模型が描く大きさの半分（画素の数は 4 分の 1）
 PROPOSAL_MIN_SIDE = 256    # 案の短い辺の下限。これより小さいと何が描かれたか見分けにくい
 PROPOSAL_STEPS = 0.5       # 案の描く工程の数。設定の半分
@@ -992,7 +994,7 @@ def flaws(before, after, mask) -> list[str]:
 
     実際に出た崩れから作った検査（docs/knowledge/decisions.md の 2026-10-24）。直した所（mask）の 1 か所ずつ、縁と中だけを見る。
     - 縁の段差: 縁のすぐ内側の色が元の絵から大きく変わり、直した所の輪郭が見える（消した跡が丸く残った）
-    - 平らな塗り: 中の塗りのきめが、周りより大きく減った
+    - 平らな塗り: 中の塗りのきめが、直す前より大きく減った（元々平らな所は、周りと比べて平らでも数えない）
     - 線が切れた: 外から縁へ入っていた線（髪の毛など）が、縁の内側で途切れた
     - 元の形が薄く残る: 元の絵の線が、消えきらずに薄く残った（目を閉じたのに元の目の輪郭が透ける）
     """
@@ -1017,7 +1019,7 @@ def flaws(before, after, mask) -> list[str]:
 
     lb, la = (np.asarray(i.convert("L"), dtype=np.float32) for i in (before, after))
     cb, ca = (np.asarray(i.convert("RGB").filter(ImageFilter.GaussianBlur(3)), dtype=np.float32) for i in (before, after))
-    gb, ga, da = grad(lb), grad(la), detail(la)
+    gb, ga, da, db = grad(lb), grad(la), detail(la), detail(lb)
     found = []
     for k in range(1, n + 1):
         part = Image.fromarray(((labels == k) * 255).astype(np.uint8), "L")
@@ -1032,7 +1034,11 @@ def flaws(before, after, mask) -> list[str]:
         if np.abs(ca - cb)[band].mean() > 6:
             found.append(f"{where}: 縁の段差（直した所の輪郭が見える）")
         ring = da[outer].mean()
-        if ring > 1.0 and da[core].mean() < ring * 0.45:
+        # 平らな塗りは「直しで中のきめが消えた」こと。元々平らな所（平らな面を横切る細い帯の中など）は
+        # 直す前からきめが無いので、周りと比べて平らなだけでは数えない。直す前の中のきめと比べて、
+        # 大きく減ったときだけ崩れにする（前は直したあとだけを見ていたため、変えていない絵でも
+        # 「平らな塗り」になり、細い赤ペンの直しが毎回戻されていた）
+        if ring > 1.0 and da[core].mean() < ring * 0.45 and da[core].mean() < db[core].mean() * 0.45:
             found.append(f"{where}: 平らな塗り（中の塗りのきめが消えた）")
         crossing = (gb > 18)[band].mean()
         if crossing > 0.04 and (ga > 18)[band].mean() < crossing * 0.5:
@@ -1881,6 +1887,7 @@ class Painter:
         if self.stop:
             raise Stopped("止めました")
         if on_preview is not None:
+            out.info[REFINE_TAG] = True   # 完成した現状の絵だと分かるよう印を付ける（窓がポップアップに先に出さないため）
             on_preview(out)
         return out
 
@@ -2163,8 +2170,11 @@ class Studio:
         prompt = self._with_character(self.words.to_prompt(text, tags=as_tags))
         # 頼んだ物の検品は頼みの言葉だけで見る（足した背景は頼みではないので、描かれなくても描き直しの理由にしない）
         asked_prompt = prompt
-        # 学んだ描かれにくさで頼みのタグを並べ替え、通りにくい模型は頼みの効きを少し上げる（atelier/words/learning.py）。
-        # 足しも消しもしない。一定の割合で学びを使わずに描き、学びが好みに偏らないようにする
+        # 学んだ描かれにくさで頼みのタグを並べ替える（atelier/words/learning.py）。足しも消しもしない。
+        # 一定の割合で学びを使わずに描き、学びが好みに偏らないようにする。
+        # 頼みの効き（guidance）は学びで変えない。利用者が決めた効きをそのまま模型に渡す。前の頼みの
+        # 通らなかった記録で次の頼みの効きが上がると、前の頼みの結果が次の頼みに漏れる（tests.test_pull の契約。
+        # 1 回目の記録が残っただけで 5.0 → 5.11 に変わり、回帰試験が落ち続けていた）
         from atelier.words import learning as wordlearn
         # 描く間だけ描き手に入れる禁止ワードと効きの強さは、途中で止めても落ちても必ず元に戻す。
         # 前は戻すのが最後の 1 か所だけで、止めた・メモリで落ちた回の禁止ワード（打ち消し・頼んでいない物）と強さが描き手に残り、
@@ -2176,8 +2186,7 @@ class Studio:
             explored, guidance0 = True, getattr(self.painter, "guidance", None)
             try:
                 prompt, moved, explored = wordlearn.adjust(prompt, getattr(self.painter, "model", ""))
-                if guidance0 is not None and not explored:
-                    self.painter.guidance = wordlearn.guidance(getattr(self.painter, "model", ""), guidance0)
+                # 効き（guidance）は変えない（上のコメント。学びで上げると前の頼みの結果が次の頼みに漏れる）
             except Exception as e:   # 記録が読めなくても描く
                 say(f"学んだ記録を読めませんでした（{e}）。学びを使わずに描きます")
             if base is None and reference is None:   # ラフや参考画像の絵は、その絵の背景を活かす
@@ -2576,8 +2585,7 @@ class Studio:
         explored, guidance0 = True, getattr(self.painter, "guidance", None)
         try:
             prompt, _moved, explored = wordlearn.adjust(prompt, getattr(self.painter, "model", ""))
-            if guidance0 is not None and not explored:
-                self.painter.guidance = wordlearn.guidance(getattr(self.painter, "model", ""), guidance0)
+            # 効き（guidance）は変えない（_draw と同じ。学びで上げると前の頼みの結果が次の頼みに漏れる）
         except Exception as e:   # noqa: BLE001  学んだ記録が読めなくても描く
             say(f"学んだ記録を読めませんでした（{e}）。学びを使わずに描きます")
         from atelier.ai import composition

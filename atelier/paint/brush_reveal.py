@@ -1189,6 +1189,11 @@ class Player:
             self._pending.extend(pending[1:])
             self._start(done, *pending[0])
 
+    def cover(self, im):
+        """今見えている絵で重ね絵を覆う。結果を置く前に呼ぶと、置いた絵が画面や
+        レイヤーの欄に先に出ない（置く処理の途中で画面の更新が走っても覆いが効く）"""
+        self._overlay(im)
+
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
         # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きの筆も見せない。ただし行き着く形は、待っていた最後の絵の形にする。
@@ -1211,6 +1216,12 @@ class Player:
             self.canvas.show_overlay(None)
             self.shown = None
         self.final = None
+        try:
+            changed = getattr(self.canvas, "changed", None)
+            if changed is not None:
+                changed.emit()   # 見せ方が終わったことをレイヤーの欄などへ知らせる（縮小図が今の絵に追い付く）
+        except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
+            pass
 
     def _overlay(self, im):
         """重ね絵を置く。im は PIL の絵か、もう画面の形になっている QImage"""

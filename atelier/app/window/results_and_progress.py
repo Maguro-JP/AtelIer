@@ -59,7 +59,11 @@ class ResultsAndProgressMixin:
                 player.show(before, img, keep=True)
             except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
                 self.canvas.show_overlay(q)
-        self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
+        from atelier.ai.engine import REFINE_TAG
+        if REFINE_TAG not in getattr(img, "info", {}):
+            # refine（描き重ね）の完成した出力は、工程の絵と同じくポップアップに先に出さない
+            # （キャンバスでは筆で描いている途中なのに、隅の小さい絵で現状の完成絵が見えてしまう）
+            self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
         self.recorder.add(img)
 
     WORK_LAYER = "描いている絵"
@@ -76,9 +80,13 @@ class ResultsAndProgressMixin:
         name = f"{self.WORK_LAYER}（工程 {tag.get('no', '')}/{tag.get('need', '')}「{tag.get('phase', '')}」）"
         layer = next((l for l in canvas.layers if l is getattr(self, "_work_layer", None)), None)
         player = getattr(self, "_phase_player", None)
-        if player is not None:
-            player.placing = True   # 工程の絵を置き換えても、描いている筆を飛ばさない
-        before = (player.visible() if player is not None else None) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        if player is None:
+            from atelier.paint.brush_reveal import Player
+            player = self._phase_player = Player(canvas)
+        player.placing = True   # 工程の絵を置き換えても、描いている筆を飛ばさない
+        before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        if before is not None and not player.active():
+            player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         q = qimage_from_pil(img.convert("RGBA"))
         try:
             if layer is None:
@@ -131,16 +139,22 @@ class ResultsAndProgressMixin:
         return True
 
     def _reveal_start(self):
-        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする"""
+        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする。
+        見せ方が止まっているときは、置く前にその絵で重ね絵を覆っておく。置く処理の途中で
+        画面やレイヤーの欄の更新が走っても、置いた完成絵が先に出ないようにするため"""
         try:
             from atelier.app.window.image_convert import qimage_to_pil
+            from atelier.paint.brush_reveal import Player
             player = getattr(self, "_phase_player", None)
-            if player is not None:
-                player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
-            shown = player.visible() if player is not None else None
-            if shown is not None:
-                return shown
-            return qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
+            if player is None:
+                player = Player(self.canvas)
+                self._phase_player = player
+            player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
+            shown = player.visible()
+            before = shown if shown is not None else (qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None)
+            if before is not None and not player.active():
+                player.cover(before)
+            return before
         except Exception:   # noqa: BLE001  見せ方の失敗で置くのを止めない
             return None
 
