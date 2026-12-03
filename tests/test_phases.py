@@ -1071,6 +1071,23 @@ class ToolsTest(unittest.TestCase):
         self.assertGreater(pt.lines(broken)["max_gap"], pt.LINE_MAX_GAP_MOST)
         self.assertGreater(pt.lines(broken)["max_gap"], pt.lines(sk)["max_gap"])
 
+    def test_lines_gap_finds_missing_segment(self):
+        """線の途切れ: 輪郭の線が完全に無い区間（紙に戻った所）があると、途切れとして数えられる。
+        形の穴埋めが切れ目から漏れて形が残った線だけに崩れると、崩れた形が基準になり、
+        途切れた所ほど基準から消えて永遠に測れない（薄い線の試験だけでは漏れる）"""
+        from atelier.ai import phase_tools as pt
+        from PIL import ImageDraw
+        sk = sketch((64, 96))
+        closed = pt.lines(sk)
+        self.assertEqual(closed["max_gap"], 0.0)
+        broken = sketch((64, 96))
+        d = ImageDraw.Draw(broken)
+        x = int(64 * 0.65)
+        d.line([x, 54, x, 59], fill=(255, 255, 255), width=1)   # 体の輪郭の右辺の 6 画素を消す（線が完全に無い）
+        opened = pt.lines(broken)
+        self.assertGreater(opened["max_gap"], closed["max_gap"])
+        self.assertGreater(opened["gap"], closed["gap"])
+
     def test_dust_finds_specks(self):
         """ゴミ: 主役から離れた小さな点をゴミと見る。きれいな絵は 0 個"""
         from PIL import ImageDraw
