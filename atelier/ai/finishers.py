@@ -1427,17 +1427,28 @@ def run_chain(names, image, mask=None, say=None):
             raise KeyError(n)
     LAST_CHAIN.clear()
     out = image.convert("RGB")
-    # 顔の印は綺麗にする工程（soften）と、顔を残す細部・質感・空気感（hold_face）が使う。どちらも無い組み合わせでは測らない。
-    # 前は綺麗にする工程だけで測り、ディテール追加を 1 つだけ掛けたとき顔を残せなかった（目の色 80.3）
-    face = face_keep(out) if any(REGISTRY[n].group in {"clean"} | FACE_HOLD_GROUPS for n in names) else None
+    face_groups = {"clean"} | FACE_HOLD_GROUPS
+    keep_geometry = face_groups | {"enlarge"}
+    face = _NO_FACE
     for i, n in enumerate(names):
+        group = REGISTRY[n].group
+        if group in face_groups and face is _NO_FACE:
+            face = face_keep(out)
+
         def tell(text, i=i):
             if say is not None:
                 say(f"{i + 1}/{len(names)} {text}" if len(names) > 1 else text)
-        out = run(n, out, mask, tell, face)
+
+        before = out
+        candidate = run(n, before, mask, tell, face)
         LAST_CHAIN.append(dict(LAST_QC, name=n))
-        if i + 1 < len(names) and out.size == image.size:
-            _reuse_parts(image, out)
+        if LAST_QC.get("rejected"):
+            continue
+        out = candidate
+        if group not in keep_geometry:
+            face = _NO_FACE
+        elif i + 1 < len(names) and out.size == before.size:
+            _reuse_parts(before, out)
     return out
 
 

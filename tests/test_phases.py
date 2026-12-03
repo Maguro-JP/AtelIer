@@ -2339,6 +2339,34 @@ class DegradationGuardTest(unittest.TestCase):
         self.assertEqual(painter.used_mask.getbbox(), box)
         self.assertEqual(attempts[0]["outside"], 0)
 
+    def test_atari_keeps_the_sketch_when_boxed_position_repairs_do_not_change_it(self):
+        class NoOpPainter(Painter):
+            atari_started = False
+
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                if "pencil" in prompt and strength == phases.REFINE:
+                    self.atari_started = True
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                return image.copy()
+
+        painter = NoOpPainter()
+
+        def detached(_image):
+            boxes = [(13, 25, 23, 35)] if painter.atari_started else []
+            return {"readable": True, "count": len(boxes), "boxes": boxes}
+
+        with mock.patch.object(pt, "detached", side_effect=detached):
+            got = self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), [])
+        attempts = [m for r in got["history"] if r["phase"] == "アタリ"
+                    for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
+        self.assertTrue(attempts)
+        self.assertTrue(all(not m["changed"] for m in attempts))
+        self.assertFalse(any(r["at"] == "アタリ" and r["item"] == "位置ずれ" for r in got["redo"]))
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("体から離れている物がある" in f for f in got["left"]))
+
     def test_composition_mend_keeps_tone(self):
         """アタリの構図の直し（全体の描き直し）が霞んだ絵を返しても、色と明るさの守りが掛かり、霞んだ絵を採らない。
         下描きの描き重ねには守りがあったが、構図の直しには無く、直しのたびに色が薄くなり汚れが広がった"""

@@ -576,6 +576,52 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.deleteLater()
                 spin()
 
+    def test_stale_worker_cannot_displace_the_new_brush_plan(self):
+        from collections import deque
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from atelier.paint import brush_reveal as br
+        from tests.test_uifix import spin
+        from tests.test_works import window
+
+        prepared = []
+        before = Image.new("RGB", (64, 64), "white")
+        first, second = before.copy(), before.copy()
+        ImageDraw.Draw(first).line((10, 10, 48, 10), fill="black", width=3)
+        ImageDraw.Draw(second).line((10, 48, 48, 48), fill="black", width=3)
+
+        def defer(*, target, daemon):
+            prepared.append(target)
+            return SimpleNamespace(start=lambda: None)
+
+        class Mailbox(deque):
+            def append(self, value):
+                if value[0] == first_token:
+                    # 古い糸が結果を入れる直前に、新しい移りの計算まで終わる。
+                    player.finish()
+                    player.show(before, second, keep=True)
+                    prepared.pop(0)()
+                super().append(value)
+
+        with TemporaryDirectory() as d:
+            w = window(d)
+            with patch.object(br, "deque", Mailbox), patch.object(br.threading, "Thread", side_effect=defer):
+                player = br.Player(w.canvas)
+                try:
+                    player.show(before, first, keep=True)
+                    first_token = player.token
+                    prepared.pop(0)()
+                    player._tick()
+                    self.assertIs(player.final, second)
+                    self.assertIsNotNone(player.plan)
+                finally:
+                    player.finish()
+                    w.hide()
+                    w.deleteLater()
+                    spin()
+
     def test_next_picture_waits_until_the_brush_finishes(self):
         """見せている途中に次の絵が届いても、今の移りを飛ばさずに描き切ってから続けて見せる"""
         import time

@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -131,6 +132,55 @@ class GuardTest(unittest.TestCase):
             with self.subTest(size=size):
                 src = Image.new("RGB", size, "gray")
                 self.assertEqual(finishers.scores(src, src)["ssim"], expected)
+
+    def test_chain_skips_the_output_of_a_rejected_upscale(self):
+        from atelier.ai import finishers
+
+        src = Image.new("RGB", (96, 96), (226, 184, 160))
+        src.paste((120, 166, 215), (48, 0, 96, 96))
+        enlarge = finishers.Finisher(
+            "test_enlarge", "拡大", "", "", "", lambda: True, lambda: "",
+            lambda image: Image.new("RGB", (2 * image.width, 2 * image.height), "black"), group="enlarge",
+        )
+        tint = finishers.Finisher(
+            "test_tint", "色", "", "", "", lambda: True, lambda: "",
+            lambda image: image.point(lambda value: value + 5), group="style",
+        )
+        with patch.dict(finishers.REGISTRY, {enlarge.name: enlarge, tint.name: tint}):
+            got = finishers.run_chain([enlarge.name, tint.name], src)
+
+        self.assertTrue(finishers.LAST_CHAIN[0]["rejected"])
+        self.assertEqual(got.size, src.size)
+        self.assertEqual(got.getpixel((10, 10)), (231, 189, 165))
+
+    def test_chain_finds_the_face_in_the_restyled_image(self):
+        from atelier.ai import finishers
+
+        src = Image.new("RGB", (96, 96), (160, 100, 80))
+        styled = src.copy()
+        styled.paste((175, 110, 100), (56, 20, 79, 44))
+        style = finishers.Finisher(
+            "test_style", "画風", "", "", "", lambda: True, lambda: "", lambda _image: styled, group="style",
+        )
+        tint = finishers.Finisher(
+            "test_light", "光", "", "", "", lambda: True, lambda: "",
+            lambda image: image.point(lambda value: value + 10), group="air",
+        )
+
+        def face_of(image):
+            mask = Image.new("L", image.size)
+            if image is styled:
+                mask.paste(255, (56, 20, 79, 44))
+            else:
+                mask.paste(255, (16, 20, 39, 44))
+            return mask
+
+        with patch.dict(finishers.REGISTRY, {style.name: style, tint.name: tint}), \
+                patch.object(finishers, "face_keep", side_effect=face_of):
+            got = finishers.run_chain([style.name, tint.name], src)
+
+        self.assertEqual(got.getpixel((67, 32)), styled.getpixel((67, 32)))
+        self.assertEqual(got.getpixel((27, 32)), (170, 110, 90))
 
     def test_lost_lines_are_breakage(self):
         from atelier.ai import finishers

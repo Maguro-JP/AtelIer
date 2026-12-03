@@ -2498,8 +2498,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
-        if why is not None and i == 2 and item in items.SHAPE_ITEMS and not only_draw:
-            # 形・数の崩れはアタリで直しきる。囲めない・手を替え尽くした崩れも線画へ持ち越さず、サムネイルと土台から描き直す
+        # 場所を特定できた位置ずれは、局所修正で直らなくても全体を捨てずに未解決として残す。
+        boxed_position = item == "位置ずれ" and any(kind == "part" for _, kind in res.get("regions", []))
+        can_restart = i == 2 and item in items.SHAPE_ITEMS and not only_draw and not boxed_position
+        if why is not None and can_restart:
             if redraw_from_thumbs(item, flaws, why):
                 grew(old)
                 return
@@ -2508,7 +2510,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す
             # （空振りは進まなかった直しに数えないので、前の「3 回で諦める」にも届かない）。残った崩れにする
             why = "この崩れを直す手がありません"
-            if i == 2 and item in items.SHAPE_ITEMS and not only_draw and redraw_from_thumbs(item, flaws, why):
+            if can_restart and redraw_from_thumbs(item, flaws, why):
                 grew(old)
                 return
         if why is None:

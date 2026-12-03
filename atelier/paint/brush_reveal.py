@@ -932,6 +932,8 @@ class Player:
     def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
+        # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
+        self.queue = ready = deque(maxlen=1)
         self.final = after
         self.keep = keep
         self.shown = None
@@ -953,7 +955,7 @@ class Player:
                 except Exception:
                     plan = None
             if tok == self.token:
-                self.queue.append((tok, plan))
+                ready.append((tok, plan))
         threading.Thread(target=work, daemon=True).start()
         self.t = -1.0
         self.timer.start()
