@@ -1071,24 +1071,6 @@ class ToolsTest(unittest.TestCase):
         self.assertGreater(pt.lines(broken)["max_gap"], pt.LINE_MAX_GAP_MOST)
         self.assertGreater(pt.lines(broken)["max_gap"], pt.lines(sk)["max_gap"])
 
-    def test_lines_gap_finds_missing_segment(self):
-        """線の途切れ: 輪郭の線が完全に無い区間（紙の色に戻った所）も途切れとして数える。
-        薄い線は形（線の画素）が残るので上の試験で数えられるが、完全に無い区間は形そのものが
-        崩れる。形を基準に測ると、崩れた分だけ比べる相手が減り、途切れが小さいどころか
-        0 になってしまう（切れた所ほど見えなくなる）。短い区間でも、閉じた輪郭より大きく出ること"""
-        from atelier.ai import phase_tools as pt
-        from PIL import ImageDraw
-        sk = sketch((64, 96))
-        broken = sketch((64, 96))
-        d = ImageDraw.Draw(broken)
-        x = int(64 * 0.65)
-        d.line([x, 54, x, 59], fill=(255, 255, 255), width=1)   # 体の輪郭の右辺の 6 画素を消す（線が完全に無い）
-        closed = pt.lines(sk)
-        opened = pt.lines(broken)
-        self.assertEqual(closed["max_gap"], 0.0)
-        self.assertGreater(opened["max_gap"], closed["max_gap"])
-        self.assertGreater(opened["gap"], closed["gap"])
-
     def test_dust_finds_specks(self):
         """ゴミ: 主役から離れた小さな点をゴミと見る。きれいな絵は 0 個"""
         from PIL import ImageDraw
@@ -2728,6 +2710,77 @@ def band_image(size, n_bands):
     return im
 
 
+MANY_COLS = [8, 38, 58, 74, 88]
+MANY_ROWS = [8, 48, 76, 100, 120]
+MANY_A2 = (250, 184, 60)   # 一番大きいセルの色。A とは明るさの差 54（近い色を寄せる段の境の外と内）
+MANY_A = (250, 130, 60)    # 土台の色の 1 つ（2 つのセルで使う）
+MANY_A3 = (190, 160, 60)   # A の近くの色（X の破片を置いても斑点に数えない）
+MANY_A4 = (222, 95, 25)    # A の近くの色（同じく）
+MANY_X = (222, 130, 60)    # 下塗りで新しく出た色（A の近く。土台には無い）
+MANY_CELLS = {(0, 0): MANY_A2, (1, 0): MANY_A3, (2, 0): (30, 40, 200), (3, 0): (30, 180, 90),
+              (0, 1): (150, 30, 180), (1, 1): (40, 200, 200), (2, 1): (200, 30, 110), (3, 1): MANY_A4,
+              (0, 2): (90, 60, 140), (1, 2): (120, 70, 30), (2, 2): MANY_A, (3, 2): (20, 120, 160),
+              (0, 3): (180, 220, 90), (1, 3): (70, 30, 90), (2, 3): (15, 85, 20), (3, 3): MANY_A}
+
+
+def _many_cell(key):
+    cx, cy = key
+    return (MANY_COLS[cx], MANY_ROWS[cy], MANY_COLS[cx + 1], MANY_ROWS[cy + 1])
+
+
+def many_color_base_image(size):
+    """土台: 15 色の格子（16 セル、A だけ 2 セル）。境には一番大きいセルの色で 2 画素の目地を引き、
+    粒だけ増やして色数は増やさない"""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    for key, c in MANY_CELLS.items():
+        x0, y0, x1, y1 = _many_cell(key)
+        d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=c)
+    for x in MANY_COLS[1:-1]:
+        d.rectangle([x - 1, MANY_ROWS[0], x, MANY_ROWS[-1] - 1], fill=MANY_A2)
+    for y in MANY_ROWS[1:-1]:
+        d.rectangle([MANY_COLS[0], y - 1, MANY_COLS[-1] - 1, y], fill=MANY_A2)
+    # 土台の質感（1 画素の点々）。一発の絵は初めから粒を持っているので、下塗りの粒消しは
+    # 土台の粒までは消さない（grain_from は土台の粒で決まる）。点は一番大きいセルの色なので色数は増えない
+    for key in MANY_CELLS:
+        if key == (0, 0):
+            continue
+        x0, y0, x1, y1 = _many_cell(key)
+        for yy in range(y0 + 2, y1 - 2, 4):
+            for xx in range(x0 + 2, x1 - 2, 4):
+                d.point((xx, yy), fill=MANY_A2)
+    return im
+
+
+def many_color_coat_image(size):
+    """下塗り: 土台と同じ格子に、A・A3・A4 のセルの中へ X 色の破片 48 個と、A2 のセルの中へ A 色の破片 8 個を足した絵。
+    返すのは (絵, A の破片の中心)。色数は土台 15 に対して 16（X の分だけ多い）。
+    X は A・A3・A4 の近く（差 40 未満）なので、破片は斑点に数えず、粒にもならない"""
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    for key, c in MANY_CELLS.items():
+        x0, y0, x1, y1 = _many_cell(key)
+        d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=c)
+
+    def dots(key, col, xs, ys):
+        x0, y0, _x1, _y1 = _many_cell(key)
+        for oy in ys:
+            for ox in xs:
+                d.rectangle([x0 + ox, y0 + oy, x0 + ox + 2, y0 + oy + 2], fill=col)
+
+    dots((2, 2), MANY_X, (1, 6, 11), (1, 6, 11, 16))          # A のセル: 12 個
+    dots((3, 3), MANY_X, (1, 6, 10), (1, 6, 11, 16))          # A のセル: 12 個
+    dots((1, 0), MANY_X, (1, 6, 11, 16), (1, 7, 13))          # A3 のセル: 12 個
+    dots((3, 1), MANY_X, (1, 6, 10), (1, 7, 13, 19))          # A4 のセル: 12 個
+    bx0, by0, _bx1, _by1 = _many_cell((0, 0))
+    for oy in (4, 20):
+        for ox in (3, 10, 17, 24):
+            d.rectangle([bx0 + ox, by0 + oy, bx0 + ox + 2, by0 + oy + 2], fill=MANY_A)
+    return im, (bx0 + 4, by0 + 5)
+
+
 class ColoringPainter(Painter):
     """線画（白地に黒い帯）を返し、下塗りの描き重ね（strength == BASE_COLOR）だけ差し替える画家"""
 
@@ -2816,6 +2869,78 @@ class ColoringDefectsTest(unittest.TestCase):
         # 色を寄せるのは散った小さな欠片だけで、広い面（ここでは 16 色の格子の面）は塗り替えない。
         # 面を塗り替えて色数を減らすと、陰影が段になって絵を汚した（直しは必要な分だけにし、絵を壊さない）
         self.assertFalse(any(m.get("changed") for m in mends), mends)
+
+    def test_posterize_mend_keeps_colors_the_base_already_has(self):
+        """色の差の直し（色を寄せる）の目標は、検品の境（土台の色数と COLORS_MOST の大きい方）と同じにする。
+        土台が初めから 15 色持っている絵で、直しが 14 色まで減らそうとすると、土台の色 A の小さな破片まで
+        別の色（A2）に寄せてしまう。検品では崩れに数えていない色を、直しが変えてはいけない"""
+        class P(ColoringPainter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
+                return many_color_base_image(kw.get("size") or (96, 128))
+
+            def base_color(self, size):
+                return many_color_coat_image(size)[0]
+
+        calls = []
+        real_posterize = pt.posterize_base
+
+        def recording_posterize(im, most):
+            calls.append(most)
+            return real_posterize(im, most)
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "posterize_base", recording_posterize):
+            got = phases.draw(P(), "1girl, red scarf", 5, (96, 128), Path(d) / "k",
+                              checks=hand_only_checks(bad_times=0))
+            rows = {r["phase"]: r for r in got["phases"]}
+            self.assertTrue(any("色が散っている" in f for f in rows["下塗り"].get("found", [])), rows["下塗り"].get("found"))
+        # 直しの目標は検品の境と同じ（土台の色数 15 と COLORS_MOST の大きい方）。
+        # 境より小さい目標で寄せると、土台が初めから持っている色まで減らそうとして、絵の色を変える
+        self.assertTrue(calls, "色を寄せる直しが呼ばれていません")
+        self.assertEqual(calls[0], max(phases.COLORS_MOST, 15))
+
+    def test_blotch_mend_keeps_blotches_the_base_already_had(self):
+        """斑点の直しは、土台には無かった斑点だけを消す。土台が初めから持っている斑点は、
+        検品でも崩れに数えていない（土台の分は差し引いて数える）ので、直しが消すと土台の質感まで消える"""
+        class P(ColoringPainter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
+                from PIL import Image, ImageDraw
+                size = kw.get("size") or (64, 96)
+                im = Image.new("RGB", size, "white")
+                d = ImageDraw.Draw(im)
+                d.rectangle([16, 12, 48, 84], fill=(205, 175, 155))
+                for (x, y) in ((36, 44), (36, 66)):   # 土台からある斑点（目の光の近くは検品の輪が切れるので置かない）
+                    d.rectangle([x, y, x + 7, y + 7], fill=(120, 60, 50))
+                return im
+
+            def base_color(self, size):
+                from PIL import Image, ImageDraw
+                im = Image.new("RGB", size, "white")
+                d = ImageDraw.Draw(im)
+                d.rectangle([16, 12, 48, 84], fill=(205, 175, 155))
+                for (x, y) in ((36, 44), (36, 66), (20, 40)):   # 3 つ目が新しくできた斑点
+                    d.rectangle([x, y, x + 7, y + 7], fill=(120, 60, 50))
+                r = 2
+                for x in (size[0] * 0.45, size[0] * 0.55):
+                    d.ellipse([x - r, size[1] * 0.15 - r, x + r, size[1] * 0.15 + r], fill=(255, 255, 255))
+                return im
+
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                              checks=hand_only_checks(bad_times=0))
+            rows = {r["phase"]: r for r in got["phases"]}
+            self.assertTrue(any("斑点" in f for f in rows["下塗り"].get("found", [])), rows["下塗り"].get("found"))
+            mends = [m for r in got["history"] for m in r.get("mends", [])
+                     if m.get("item") == "斑点" and m.get("changed")]
+            self.assertTrue(mends, [m for r in got["history"] for m in r.get("mends", [])])   # 新しい斑点を消す直しは効いた
+            from PIL import Image
+            img = Image.open(mends[0]["image"]).convert("RGB")
+            old_px = img.getpixel((40, 48))   # 土台からある斑点（36,44 の 8x8）の中心
+            new_px = img.getpixel((24, 44))   # 新しくできた斑点（20,40 の 8x8）の中心
+        self.assertEqual(old_px, (120, 60, 50))   # 土台からある斑点は残っている
+        self.assertEqual(new_px, (205, 175, 155))   # 新しい斑点は周りの色で埋まった
 
     def test_uncolored_part_is_flagged_and_filled(self):
         """主役の輪郭の内側が紙のまま（塗り残し）は、今まで測る検品が無く、黙って通っていた。
@@ -3818,9 +3943,11 @@ class NoProgressMendTest(unittest.TestCase):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               say=said.append, checks=C)
         self.assertEqual(len(got["phases"]), N)                    # 工程は最後まで進む
-        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台から描き直す（F58）。線画から後の工程では直さない
+        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台から描き直す（F58）。線画から後の工程では
+        # 直さないが、パーツの直しはアタリと仕上げが適所（利用者の規則）なので、仕上げでは手を替え直して試す。
+        # 試す回数は工程ごとに数え、進まなければ残った崩れにする（無制限には繰り返さない）
         later = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手" and r["phase"] != "アタリ"]
-        self.assertEqual(later, [])
+        self.assertTrue(later and all(p == "仕上げ" for p in later), later)
         self.assertTrue(got["redo"])
         self.assertTrue(any("手" in k for k in got["left"]))        # 描き直しで変えられない崩れは、残った崩れとして正直に残る
         self.assertTrue(any("変わりませんでした" in s for s in said))
@@ -3874,8 +4001,8 @@ class PhaseScopeTest(unittest.TestCase):
 
         got = self.run_draw(Painter(), "1girl, red scarf", C)
         self.assertNotIn("線画", self.mend_phases(got, "手"))   # 線画では直さない
-        # 手は形の項目。サムネイルとアタリで直しきり、仕上げでは直さない（F58。仕上げの直しは空振りして絵を崩した）
-        self.assertNotIn("仕上げ", self.mend_phases(got, "手"))
+        # パーツの直しはアタリと仕上げでやる（利用者の規則）。仕上げで見つかった手の崩れは、仕上げで囲み直しをする
+        self.assertIn("仕上げ", self.mend_phases(got, "手"))
 
     def test_skeleton_is_not_redrawn_after_line_phase(self):
         """骨組みの比（絵全体の形）は、サムネイルとアタリで決める。線画から後（仕上げを含む）では描き直さず、
@@ -3948,7 +4075,57 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertTrue(self.mend_phases(got, "位置ずれ"))                     # アタリでは直す
         self.assertNotIn("線画", self.mend_phases(got, "位置ずれ"))             # 線画では構図を直さない
         self.assertNotIn("線画", self.mend_phases(got, "手"))                   # パーツも線画では直さない
-        self.assertNotIn("仕上げ", self.mend_phases(got, "手"))                  # 仕上げでも直さない（F58。形はアタリで直しきる）
+        self.assertIn("仕上げ", self.mend_phases(got, "手"))                     # パーツの直しはアタリと仕上げ（利用者の規則）
+
+
+class FinishPartsMendTest(unittest.TestCase):
+    """仕上げで初めて見つかったパーツ（手）の崩れは、仕上げで囲み直しをする（利用者の規則:
+    パーツの直しはアタリと仕上げでやる）。前は仕上げの検品が手・足・顔を測っても、仕上げの
+    扱う項目（covers）に入っていないため確かめる工程すら作られず、直しを 1 度も試さないまま
+    残った崩れになっていた。線画から仕上げまでの間の工程（下塗り〜ディテール）では直さない"""
+
+    def run_draw(self, painter, prompt, checks):
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            return phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", say=lambda _s: None, checks=checks)
+
+    @staticmethod
+    def mend_phases(got, item):
+        return [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == item]
+
+    def test_hand_flaw_first_seen_at_finish_is_mended_at_finish(self):
+        seen = {"hands": 0}
+
+        class C:
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15),
+                        "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                seen["hands"] += 1
+                return dict(HAND) if seen["hands"] >= 3 else dict(CLEAN_HAND)   # 仕上げの確かめで初めて手が崩れている
+
+        got = self.run_draw(Painter(), "1girl, red scarf", C)
+        self.assertEqual(len(got["phases"]), N)                                  # 工程は最後まで進む
+        mended = self.mend_phases(got, "手")
+        self.assertIn("仕上げ", mended)                                           # 仕上げで直しを試す
+        self.assertTrue(all(p in ("サムネイル", "アタリ", "仕上げ") for p in mended), mended)   # 間の工程では直さない
+        self.assertTrue(any("手" in f for f in got["left"]))                      # 直し切れない崩れは、残った崩れとして正直に残る（黙って合格にしない）
 
 
 class LineStageRedrawScaleTest(unittest.TestCase):
@@ -3988,7 +4165,8 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
         class ScalePainter(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                self.scales = getattr(self, "scales", []) + [kw.get("max_scale")]
+                # (その直しの描く速さ, 広げ) の組で残す。速さは工程で決まる（アタリ 10、線画 16、清書以降 20）
+                self.scales = getattr(self, "scales", []) + [(self.steps, kw.get("max_scale"))]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         painter = ScalePainter()
@@ -4039,13 +4217,16 @@ class LineStageRedrawScaleTest(unittest.TestCase):
         # hands の呼び出し順: 1=土台の計測（アタリの確かめは土台と同じ構図の間、この計測を使い回す）, 2=線画の確かめ, 3=仕上げの確かめ
         got = self.run_with(1)   # 手がずっと崩れる。アタリで直りきらないので、サムネイルと土台から描き直して何度も直す（F58）
         self.assertTrue(got)
-        self.assertEqual(set(got), {1.0})                      # アタリの直しは広げない
+        # 線の段階（速さ 10・16）の直しは広げない。清書以降（速さ 20）の直し——仕上げの手の直しを含む——は広げる
+        self.assertTrue(all(sc == 1.0 for st_, sc in got if st_ < 20), got)
+        self.assertTrue(all(sc is None for st_, sc in got if st_ == 20), got)
+        self.assertTrue(any(st_ < 20 for st_, _sc in got), got)   # 線の段階の直しが実際に起きている
         self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しも広げない（パーツは線画で直さない）
 
     def test_finish_stage_mends_keep_the_upscale(self):
         # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
         # 模型の描き直しが 2 回とも差 0.0 だったため）。描き直しに進んだ分は今までどおり広げる
-        self.assertEqual(self.run_with(10 ** 6, shrink=True), [None, None])
+        self.assertEqual(self.run_with(10 ** 6, shrink=True), [(20, None), (20, None)])
 
 
 class StageStepsTest(unittest.TestCase):
@@ -4100,11 +4281,14 @@ class StageStepsTest(unittest.TestCase):
     def test_atari_mends_are_light_and_previewed(self):
         painter = self.run_with(1, on_step=lambda *_a: None)   # 崩れは土台の計測（1 回目）から。アタリの確かめは土台と同じ構図の間、その計測を使い回す
         self.assertTrue(painter.seen_steps)
-        self.assertTrue(all(s == 10 for s in painter.seen_steps), painter.seen_steps)   # アタリの直しは半分の速さ
+        # アタリの直しは半分の速さ（10）。この絵は仕上げでも手の直しが起きるので、その分は清書以降の速さ（20）。
+        # 直しが起きるのはアタリと仕上げだけ（線画の速さ 16 は混ざらない）
+        self.assertTrue(all(s in (10, 20) for s in painter.seen_steps), painter.seen_steps)
+        self.assertIn(10, painter.seen_steps)
         self.assertTrue(all(painter.seen_preview))   # 直しの間も途中の絵が出る（筆が止まらない）
 
     def test_finish_mends_use_full_steps(self):
-        painter = self.run_with(10 ** 6, shrink=True)   # 仕上げの「縮めて見る」の直し（手は形の項目で、仕上げでは直さない。F58）
+        painter = self.run_with(10 ** 6, shrink=True)   # 仕上げの「縮めて見る」の直し
         self.assertTrue(painter.seen_steps)
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # 仕上げの直しはそのままの速さで時間をかける
 

@@ -1688,6 +1688,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         eyes = pt.eye_boxes_on(img, st.get("points") or {})
         return pt.blotch_mask(img, protect_boxes=eyes)
 
+    def coat_new_blotches(img):
+        """下塗りの斑点のうち、土台には無かった物だけの囲みと数。土台が初めから持っている斑点は
+        検品でも崩れに数えない（coat_base の分は差し引く）ので、直しでも消さない。
+        土台と重なる斑点を消すと、土台の質感まで消して絵を変える"""
+        base_img = (st.get("base") or {}).get("image")
+        eyes = pt.eye_boxes_on(img, st.get("points") or {})
+        return pt.new_blotch_mask(img, base_img, protect_boxes=eyes)
+
     def coat_base():
         """土台の絵の、色の数・斑点の数・紙の色のままの割合。下塗りは土台の色から描き重ねた絵なので、
         土台が初めから持っている分は崩れに数えない。色の数 14・斑点 0・塗り残し 1 割の境は、白い紙の線画に
@@ -3107,7 +3115,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "blotch":
                             say(f"色の面の斑点を、周りの色で埋めて消しています: " + "、".join(s.get("flaws", [])[:3]))
-                            mask, _n = coat_blotches(cur)
+                            mask, _n = coat_new_blotches(cur)
                             if mask is None:
                                 tried = cur
                                 dd = diff(cur, tried)
@@ -3159,7 +3167,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = _hit and (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "posterize":
                             say(f"散らかった色を、近い色同士で寄せて減らしています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried = pt.posterize_base(cur, COLORS_MOST)
+                            # 寄せる目標は検品の境と同じにする（土台の色数と COLORS_MOST の大きい方）。
+                            # 境より小さい目標で寄せると、土台が初めから持っている色まで減らそうとして絵の色を変える
+                            tried = pt.posterize_base(cur, max(COLORS_MOST, coat_base()["colors"]))
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN

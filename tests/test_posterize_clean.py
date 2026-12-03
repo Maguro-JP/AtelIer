@@ -71,5 +71,33 @@ class PosterizeCleanTest(unittest.TestCase):
         self.assertLess(float(moved.mean()), 0.05)   # 動かしたのは欠片とそのまわりだけ
 
 
+class NewBlotchMaskTest(unittest.TestCase):
+    """斑点の直しが、土台からある斑点を消さないこと。検品は土台の分を差し引いて数えるので、
+    直しも新しい分だけを対象にする（土台の質感まで消すと、直しが絵を変える）"""
+
+    def _image(self, spots):
+        im = Image.new("RGB", (64, 96), "white")
+        d = ImageDraw.Draw(im)
+        d.rectangle([16, 12, 48, 84], fill=(205, 175, 155))
+        for (x, y) in spots:
+            d.rectangle([x, y, x + 7, y + 7], fill=(120, 60, 50))
+        return im
+
+    def test_only_new_blotches_are_returned(self):
+        ref = self._image(((36, 44), (36, 66)))
+        img = self._image(((36, 44), (36, 66), (20, 40)))
+        mask, n = pt.new_blotch_mask(img, ref)
+        self.assertEqual(n, 1)
+        a = np.asarray(mask) > 0
+        self.assertTrue(a[44, 24])   # 新しい斑点（20,40）の中心は囲みに入る
+        self.assertFalse(a[48, 40])   # 土台からある斑点（36,44）は入らない
+        self.assertFalse(a[70, 40])   # 土台からある斑点（36,66）は入らない
+
+    def test_no_ref_returns_all_blotches(self):
+        img = self._image(((36, 44), (20, 40)))
+        _mask, n = pt.new_blotch_mask(img, None)
+        self.assertEqual(n, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

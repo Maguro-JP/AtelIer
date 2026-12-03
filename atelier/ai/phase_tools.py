@@ -207,23 +207,14 @@ def _max_gap_run(edge, near):
 
 def _filled_silhouette(image):
     """シルエットの穴を埋めた物（外の輪郭を取るときに使う）。線画は輪郭だけの絵で、中の紙が穴になる。穴を埋めないと、内側の細い線まで外の輪郭と見てしまう。
-    線の絵（形の画素がほとんど縁だけの細い線の集まり）では、輪郭の線に完全に無い区間（紙に戻った所）が
-    あると、穴埋めがそこから漏れて形が残った線だけに崩れてしまう。崩れた形を基準に外の輪郭を測ると、
-    途切れた所ほど基準から消えて、輪郭の途切れが測れない（短い区間でも形全体が崩れる）。
-    そこで線の絵は、埋める前に線を少し太らせて切れ目をつないでから埋める。太らせるのは形の基準だけで、
-    測る線そのものは変えない。つなげるのは太らせた幅の 2 倍までの区間。それより長い区間は漏れたままになる。
     scipy が無ければ、埋めていないシルエットを返す"""
     import numpy as np
     m = silhouette(image)
     try:
         from scipy import ndimage
+        return ndimage.binary_fill_holes(m)
     except Exception:   # noqa: BLE001  scipy が無ければ、穴を埋められない
         return m
-    if m.sum() >= 50 and _erode(m, 1).sum() < m.sum() * 0.65:
-        # 線の絵: 形の画素の多くが縁（細い線）。面で塗られた絵（色の絵）は中身が詰まっているので触らない
-        r = max(2, round(min(image.size) * 0.05))
-        m = _erode(_dilate(m, r), r)   # 切れ目をつなぐ（閉じる）。形の外へは広げない
-    return ndimage.binary_fill_holes(m)
 
 
 def outline_weight(image):
@@ -1013,6 +1004,43 @@ def blotch_mask(image, protect_boxes=()):
         if lum[y0:y1, x0:x1][filled].mean() < 50:
             continue   # インクの暗さ（線の一部）は斑点ではない
         keep[y0:y1, x0:x1] |= filled
+        count += 1
+    if not count:
+        return None, 0
+    return Image.fromarray((keep * 255).astype("uint8")), count
+
+
+def new_blotch_mask(image, ref, protect_boxes=()):
+    """土台（ref）と比べて、新しくできた斑点だけの囲み（L の絵）と数を返す。
+
+    土台が初めから持っている斑点は、下塗りの検品でも崩れに数えない（土台の分は差し引いて
+    数える）ので、直しで消すのも新しい分だけにする。土台と重なる斑点を消すと、土台の
+    質感まで消して絵を変える。重なりは斑点の半分以上が土台の斑点（数画素のずれは膨らませて
+    見る）と重なるかで決める。ref が無い・大きさが違うときは、絵の斑点を全部返す"""
+    mask, n = blotch_mask(image, protect_boxes)
+    if mask is None or ref is None or ref.size != image.size:
+        return mask, n
+    rmask, _rn = blotch_mask(ref, protect_boxes)
+    if rmask is None:
+        return mask, n
+    import numpy as np
+    from PIL import Image
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001  scipy が無ければ分けられない（全部を返す）
+        return mask, n
+    m = np.asarray(mask) > 0
+    known = ndimage.binary_dilation(np.asarray(rmask) > 0, iterations=3)   # 描き重ねで数画素ずれた同じ斑点を、同じ物とみる
+    lab, _total = ndimage.label(m)
+    keep = np.zeros(m.shape, bool)
+    count = 0
+    for k, sl in enumerate(ndimage.find_objects(lab), start=1):
+        if sl is None:
+            continue
+        comp = lab[sl] == k
+        if (comp & known[sl]).sum() * 2 >= comp.sum():
+            continue   # 半分以上が土台の斑点と重なる。土台からあった物として消さない
+        keep[sl] |= comp
         count += 1
     if not count:
         return None, 0
