@@ -244,6 +244,11 @@ class ResultsAndProgressMixin:
         2. 旗を見ない重い工程（模型の読み込み、言葉の模型の答え待ち、検品、仕上げ）の裏の糸へ Stopped を投げ込む
         3. 裏の糸の終わりを待たずに、画面をすぐ待機に戻す。止めた回の答えは捨てる（キャンバスは元のまま）
         4. 裏の糸が終わったら、メモリを返す（_reap）"""
+        player = getattr(self, "_phase_player", None)
+        if self.thread is None and not getattr(self, "asking", False) and player is not None and player.active():
+            player.finish()
+            self.statusBar().showMessage("筆の表示を止めました", 4000)
+            return
         t0 = time.time()
         if not self._halt("止めました"):
             return
@@ -531,17 +536,22 @@ class ResultsAndProgressMixin:
         if tray is not None:
             tray.showMessage(title, text, tray.icon(), 8000)
 
+    def _replay_finished(self):
+        if self.thread is None and not getattr(self, "asking", False):
+            self.stop_button.setEnabled(False)
+
     def _end(self, msg: str):
         self.statusBar().showMessage(msg, 4000)
         # 加工などで始めた進みの表示も終える。終えないと「確認中」のまま止まって見えた
         act = getattr(self, "activity", None)
         if act is not None and getattr(act, "started", None):
             act.end(msg, None, record=False)
-        self.stop_button.setEnabled(False)
         if self.thread is not None:
             self.thread.quit()
             self.thread.wait()
             self.thread = None
+        player = getattr(self, "_phase_player", None)
+        self.stop_button.setEnabled(player is not None and player.active())
         self.button.setEnabled(True)
         self.hide_progress_if_idle()
         if getattr(self, "_unload_after", False):

@@ -129,6 +129,7 @@ class LayerItem(QGraphicsItem):
 class Canvas(QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
     document_reset = Signal()   # 別の絵に替えるので、前の絵の一時表示を外す
+    replay_finished = Signal()  # 描画結果を見せる筆が止まった
     color_picked = Signal(QColor)
     zoomed = Signal(float)
     brush_changed = Signal(int)

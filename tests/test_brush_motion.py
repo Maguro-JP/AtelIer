@@ -353,6 +353,25 @@ class HumanOrderTest(unittest.TestCase):
 class PlacedResultRevealTest(unittest.TestCase):
     """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
 
+    def test_destroying_the_canvas_disposes_of_the_replay_timer(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from shiboken6 import isValid
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        player.show(None, Image.new("RGB", (80, 80), "orange"), keep=True)
+        canvas.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        self.assertFalse(isValid(canvas))
+        self.assertFalse(isValid(player.timer))
+        qapp.processEvents()
+
     def test_queued_stage_does_not_expose_a_later_stage_between_strokes(self):
         from unittest import mock
 

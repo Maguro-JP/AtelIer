@@ -2059,6 +2059,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     # 計画と記録
     saved = pausekeep.state(pause_key) if (pause_key and resume) else None
+    if pause_key and resume and not (isinstance(saved, dict) and "plan" in saved):
+        raise pausekeep.Paused("途中保存の工程が読めないため、再開できません。途中保存を残しました", pause_key)
     resample_keys = ("redo", "back_from_atari", "base_keys", "atari_back", "atari_back_seen", "atari_back_go",
                      "thumb_stall", "thumb_stepped", "thumb_go", "thumb_best")
     mend_before: dict = {}
@@ -2123,22 +2125,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError:
             pass
 
-    def save_img(img, i, name_tail, shown=None):
-        """工程の絵を保存し、線画から先なら窓に渡す。shown は窓に渡す絵（既定は img）。
-        線画の工程の絵は薄いラフを下に敷いた表示用の合成なので、窓にはラフを敷かない線の絵（shown）を渡す
-        （ラフをキャンバスに出さない決まり。合成の絵は保存して、隠したレイヤーにだけ置く）"""
-        nonlocal total
-        total += 1
-        path = keep / f"{total:03d}-{i + 1:02d}-{name_tail}.png"   # 累計の順の名前。絵が変わった工程だけ保存する
-        img.save(path)
+    def show_phase(img, i):
+        """線画から先の絵を窓に渡す。"""
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 線画から先の絵だけを、描けたら筆で見せる
             try:
-                shown = (shown if shown is not None else img).copy()
+                shown = img.copy()
                 j, nn = plan.number()
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total}
                 on_preview(shown)
             except Exception:   # noqa: BLE001  見せるだけ。描く流れは止めない
                 pass
+
+    def save_img(img, i, name_tail, shown=None, publish=True):
+        """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。"""
+        nonlocal total
+        total += 1
+        path = keep / f"{total:03d}-{i + 1:02d}-{name_tail}.png"   # 累計の順の名前。絵が変わった工程だけ保存する
+        img.save(path)
+        if publish:
+            show_phase(shown if shown is not None else img, i)
         return str(path)
 
     def keep_pause(why_label, extra=None):
@@ -2826,6 +2831,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i in (4, 5, 6, 7, 8, 9):   # 下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
+        # 仕上げは、個々の直しを確かめた後に工程全体でも線と形を守れたか見る。
+        # 出口の検品で戻す前の絵を、窓の筆の待ち行列に入れない。
+        if i == n - 1 and row.get("readable") and st.get("image") is not (entry.get(i) or {}).get("image"):
+            show_phase(st["image"], i)
         left = [f for fl in phase_left.get(str(i), {}).values() for f in fl]
         row["after"] = list(left)
         row["fixed"] = bool(row["mends"]) or row["fixed"]
@@ -3007,6 +3016,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
+                        elif i < n - 1 and before is not None and res.get("readable"):
+                            show_phase(st["image"], i)
                     row["readable"] = bool(res.get("readable"))
                     row["numbers"].update(res.get("numbers") or {})
                     if res.get("note"):
@@ -3319,7 +3330,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                             st["base"]["image"] = pt.erase_fill(bimg, bmask)
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し")
+                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
@@ -3492,7 +3503,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し")
+                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）

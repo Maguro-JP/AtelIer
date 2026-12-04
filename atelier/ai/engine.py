@@ -2163,15 +2163,18 @@ class Studio:
             if lora0 is not None:
                 p.lora = lora0
 
-    def _draw(self, text: str, seed: int, on_status=None, base=None, strength: float = 1.0, size=None,
-              on_preview=None, style: str = "", reference=None, ref_scale: float = 0.6, meta: dict | None = None,
-              resume: bool = False, on_base=None) -> tuple[str, Path]:
-        say = on_status or (lambda msg: None)
+    def _reset_draw_record(self):
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）
         self.last_asked = None   # 聞いて止まった回の印も、回ごとに戻す（AI モードの絵を途中の絵と取り違えない）
         self.last_plan = None   # Pro モードの工程の並び（atelier/ai/phase_plan.py）
         self.last_phase_keep = None   # 工程に分けて描いている回の工程の絵の置き場（止めたときに窓が読む）
         self._hand_memo = []   # 前の回（止めた・落ちた回）の検品の覚えを持ち越さない
+
+    def _draw(self, text: str, seed: int, on_status=None, base=None, strength: float = 1.0, size=None,
+              on_preview=None, style: str = "", reference=None, ref_scale: float = 0.6, meta: dict | None = None,
+              resume: bool = False, on_base=None) -> tuple[str, Path]:
+        say = on_status or (lambda msg: None)
+        self._reset_draw_record()
         if refused(text):
             raise ValueError("子どもを性的に描く頼みは描きません")
         if hasattr(self.painter, "on_note"):
@@ -2646,7 +2649,43 @@ class Studio:
             return ("words", self.words.to_prompt(str(ans[1]), tags=as_tags))
         return ans
 
-    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None):
+    def resume_phases(self, key: str, on_status=None, on_preview=None, on_base=None) -> tuple[str, Path]:
+        """選んだ途中保存を、保存した模型と工程から再開する。今のモードやおまかせの選び直しは通さない。"""
+        from atelier.files import pause_keep
+        from atelier.models.catalog import image_model
+        from atelier.models.first_setup import has_image
+
+        self._reset_draw_record()
+        rec = pause_keep.info(key)
+        if rec is None or rec.get("kind") != "phases":
+            raise pause_keep.Paused("Pro モードの途中保存が読めないため、再開できません", key)
+        job = rec.get("job") or {}
+        text, seed = job.get("text", ""), (job.get("seeds") or [0])[0]
+        if refused(text):
+            raise ValueError("子どもを性的に描く頼みは描きません")
+        say = on_status or (lambda _msg: None)
+        prev = self.painter
+        model = job.get("model")
+        if model:
+            info = image_model(model)
+            same_model = model == getattr(prev, "model", "")
+            ready = prev.ready() if same_model else has_image(info)
+            if not ready:
+                raise pause_keep.Paused(f"途中保存に使った絵の模型「{info.name}」が手元にありません。途中保存を残しました", key)
+            if not same_model:
+                self._swap_painter(info, say)
+        try:
+            if hasattr(self.painter, "on_note"):
+                self.painter.on_note, self.painter.partial_dir = say, self.out
+            return self._draw_phases(text, seed, job.get("style", ""), tuple(job["size"]) if job.get("size") else None,
+                                     say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key)
+        finally:
+            painter = self.painter
+            if painter is not prev:
+                self.painter = prev
+                painter.unload()
+
+    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
         """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
         渡す言葉は AI モードと同じ作り方（頼みの訳に、学んだ並べ替えと意図の構図を足す）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
@@ -2691,7 +2730,7 @@ class Studio:
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
+                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
                               resume=resume, on_base=on_base)
         finally:
             if hasattr(self.painter, "avoid"):

@@ -1711,6 +1711,57 @@ class PreviewTest(unittest.TestCase):
         # 出すのは、描いている途中の絵と、絵が変わった工程だけ
         self.assertLessEqual(len(shown), 2 * got["total"])
 
+    def test_finishing_preview_waits_for_inspection(self):
+        marker = (213, 141, 89)
+        point = (20, 20)
+        shrink_view = pt.shrink_view
+
+        for rejected_by in (None, "recheck", "line_guard"):
+            with self.subTest(rejected_by=rejected_by):
+                finishing = False
+                shown = []
+
+                class Checks(hand_only_checks(bad_times=0)):
+                    @staticmethod
+                    def hands(image, prompt):
+                        if rejected_by == "recheck" and image.getpixel(point) == marker:
+                            return dict(HAND)
+                        return dict(CLEAN_HAND)
+
+                def confirm(_i, name, _image, _row):
+                    nonlocal finishing
+                    if name == "ディテール":
+                        finishing = True
+
+                def shrink(image):
+                    if finishing:
+                        contrast = 50.0 if image.getpixel(point) == marker else 0.1
+                        return {"readable": True, "contrast": contrast}
+                    return shrink_view(image)
+
+                def prominence(image):
+                    corrected = image.copy()
+                    corrected.paste(marker, (16, 16, 25, 25))
+                    return corrected, True
+
+                def line_kept(_line, image):
+                    return 0.0 if rejected_by == "line_guard" and image.getpixel(point) == marker else 1.0
+
+                with TemporaryDirectory() as d, \
+                        mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
+                        mock.patch.object(pt, "line_kept", side_effect=line_kept), \
+                        mock.patch.object(pt, "shrink_view", side_effect=shrink), \
+                        mock.patch.object(pt, "prominence_fix", side_effect=prominence):
+                    got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), checks=Checks,
+                                      confirm=confirm, on_preview=shown.append)
+
+                recheck = next(s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "縮めて見る")
+                self.assertEqual(bool(recheck.get("reverted")), rejected_by == "recheck")
+                self.assertEqual(bool(got["phases"][-1].get("line_back")), rejected_by == "line_guard")
+                marked = [im for im in shown if im.getpixel(point) == marker]
+                self.assertEqual(len(marked), 1 if rejected_by is None else 0)
+                self.assertEqual(got["image"].getpixel(point) == marker, rejected_by is None)
+
 
 class PhaseWorkShownTest(unittest.TestCase):
     """線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。サムネイル（ラフ）とアタリの絵は渡さない（利用者の決まり）。

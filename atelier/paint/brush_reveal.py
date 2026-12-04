@@ -894,7 +894,7 @@ class Player:
     def __init__(self, canvas):
         from PySide6.QtCore import QObject, QTimer
         self.canvas = canvas
-        self.timer = QTimer()
+        self.timer = QTimer(canvas if isinstance(canvas, QObject) else None)
         self.timer.setInterval(self.TICK_MS)
         self.timer.timeout.connect(self._tick)
         self.queue: deque = deque(maxlen=1)   # 裏の糸で計算し終えた運び（新しい物だけを残す）
@@ -916,7 +916,7 @@ class Player:
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
                 from PySide6.QtCore import QEvent
-                if self.active() and e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress):
+                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active():
                     self.finish()
                 return False
         self._touch = _Touch()
@@ -944,7 +944,8 @@ class Player:
             self.finish()
 
     def active(self) -> bool:
-        return self.timer.isActive()
+        from shiboken6 import isValid
+        return isValid(self.timer) and self.timer.isActive()
 
     def visible(self) -> Image.Image | None:
         """次の移りの出発点になる絵（無ければ None）。見せている途中なら、飛ばさずに今描いている先の絵を返す"""
@@ -1261,6 +1262,9 @@ class Player:
             changed = getattr(self.canvas, "changed", None)
             if changed is not None:
                 changed.emit()   # 見せ方が終わったことをレイヤーの欄などへ知らせる（縮小図が今の絵に追い付く）
+            finished = getattr(self.canvas, "replay_finished", None)
+            if finished is not None:
+                finished.emit()
         except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
             pass
 

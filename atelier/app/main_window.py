@@ -149,6 +149,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.bg_pending = 0   # 裏の糸で回している、画面に答えを返す前の処理の数
 
         self.canvas = Canvas()
+        self.canvas.replay_finished.connect(self._replay_finished)
         self.canvas.set_cursor_style(self.settings.get("cursor"))
         self.canvas.new_canvas()
         self.setCentralWidget(self.canvas)
