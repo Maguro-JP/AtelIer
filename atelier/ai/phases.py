@@ -2227,13 +2227,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 mask = extra_people_mask(img)   # 余分な人の枠だけ（本人は囲まない）
             elif items.UNREADABLE in words or "検品できません" in words:
                 mask = unreadable_mask(img, how)   # 読めなかった部位の枠（手なら手、体なら体）
-            elif any(k in words for k in ("腕", "脚", "頭", "骨", "重心", "等身", "体", "輪郭", "線", "色", "影", "光", "主役",
-                                          "手", "指", "足")):
-                seg = pt.parts(img)   # 部位分けがあれば人の所だけ。無ければ紙でない所
-                m = (seg > 0) if seg is not None else pt.silhouette(img)
-                # 人の形が絵の半分を超えたら、背景まで人と読んでいる。広く直すと物が変わるので、ここでは囲まない（残った崩れにする）
-                if m.sum() >= 50 and m.mean() <= GROW_MOST:
-                    mask = Image.fromarray((m * 255).astype("uint8"))
+            # ほかの崩れ（重心と等身、骨組みの比、輪郭の途切れ、線のずれ、色の散り、枠の無い手・足など）は、崩れた所の枠が
+            # 無いので囲まない（None）。queue_fix が囲めない崩れとして扱い、アタリの形の項目はサムネイルと土台から描き直し、
+            # ほかは絵を前のまま残して残った崩れにする。崩れの文の語だけで人の所全体を囲んで消して描き直すと、
+            # 直しが修正ではなく人物の描き替えになり、物が変わる（直しは崩れた所の囲みの中だけを少しずつ直す）
         if mask is None or np.asarray(mask.convert("L")).max() == 0:
             return None
         if _share(mask) > GROW_MOST:   # 絵の半分を超える囲みは絵全体の描き直しと同じ。直さずに残った崩れにする
@@ -2374,10 +2371,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "saturate"})]
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear"})]
         if item == "縮めて見る":
-            if k == 0:
-                # 主役を際立たせる（純粋な操作）。模型の全体描き直しは #44 で 2 回とも差 0.0 だった
-                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "prominence"})]
-            # 純粋な操作で足りなければ、下の汎用の描き直しに落とす
+            # 主役が目立たない崩れには、崩れた所の枠が無い。主役（紙でない所）全体を暗くする操作は囲みの無い絵全体の直しで、
+            # 顔・肌・髪・服の色まで変えた。汎用の直しに落とすと、崩れの文の「目立たない」の「目」で顔を囲んで描き直した。
+            # どちらもしない。直す手は無く、絵を前のまま残して残った崩れとして知らせる
+            return []
         if item == "色の差":
             if k == 0:
                 # 近い色を寄せて色数を減らす（純粋な操作）。描き直しだけだと、色数が
@@ -2418,11 +2415,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if regs:
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": regs})]
         if item == "左右対称":
-            # 左右のタイヤがそろっていない：小さいタイヤの枠を描き直す。車体が対称でない：鏡写しで直す
+            # 左右のタイヤがそろっていない：小さいタイヤの枠を描き直す。車体が対称でない：崩れた所の枠が無いので直さない。
+            # 多い側の鏡写しで反対側を置き換えると、囲みの無いまま主役の半分ほどを描き替え、車の形まで変わった。
+            # 直す手は無く、絵を前のまま残して残った崩れとして知らせる
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "tire"]
             if regs:
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": regs})]
-            return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "mirror"})]
+            return []
         if item == "遠近の収束":
             # 収束しない線の所を消してから、遠近の言葉で描き直す
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "perspective"]
@@ -3438,14 +3437,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
                                 tried = _inside(raw, cur, m)
-                                if clean and how.get("mask") not in ("boxes", "regions"):
-                                    # 後始末の検品: 消して描き直した直しで、消した物の欠片が
-                                    # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
-                                    # 検品で場所が決まった直しは、囲みの外の線と塗りに触れない。
-                                    left = pt.edge_leftovers(cur, tried, m)
-                                    if left is not None:
-                                        say("消した物の欠片が囲みの縁に残っていたので、後始末で消します")
-                                        tried = pt.erase_fill(tried, left)
+                                # 囲みの縁の外に残った元の線の欠片を消す後始末はしない。縁の外は囲みの外で、どの直しも
+                                # 1 画素も変えない（後始末が囲みの外にある正しい線の端まで消していた）
                                 dd = diff(cur, tried, m)
                                 # 塗りつぶしの見張り: 囲みの中に線や質感があったのに、描き直しで
                                 # 平らになっていたら、それは直しではなく塗りつぶして誤魔化した物。
