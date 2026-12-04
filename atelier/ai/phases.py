@@ -65,12 +65,15 @@ MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
                 ("pencil", ("鉛筆", "色鉛筆", "pencil")),
                 ("watercolor", ("水彩", "watercolor")),
                 ("pen", ("ペン", "pen")))   # 頼みの言葉の中の画材の指定。Gペンは「ペン」を含むので先に見る
-LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
+# 線画で終わる頼みの言葉。線画で終えるのは線画を頼んだときだけ（利用者の規則）。白黒・モノクロ（monochrome、greyscale）は
+# 色の決め方で、灰色の陰影まで描く頼みなので入れない（入れていた間は、白黒の頼みとプリセット「モノクロ」が陰影の無い線画で終わった）
+LINE_ART_WORDS = ("線画", "線だけ", "line art", "lineart")
 
 
 def wants_line_art(prompt) -> bool:
     """線画で終わる頼みか。線画・清書はスタートラインで、指定が無いのに線画で終わることは
-    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）"""
+    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）。
+    作風（画風）のタグは頼みではないので、作風を足す前の頼みで決める（draw の line_art、engine の _draw_phases）"""
     p = (prompt or "").lower()
     return any(w in p for w in LINE_ART_WORDS)
 
@@ -618,7 +621,7 @@ DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、�
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto") -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", line_art: bool | None = None) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -629,7 +632,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     resume でない呼び直しは新しい描画で、残っていた途中は引き継がず白い紙から描く
     （同じ頼み・種の新しい描画が、前の絵の上に描き始める事故があった。利用者の報告、2026-11-27）。
     only_draw=True は測る台（phase_bench の draws）だけが使う。確かめる工程を計画に置かず（光源の測りだけは残す）、描く工程だけを 1 回ずつ流す
-    （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）"""
+    （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）。
+    line_art は線画で終える頼みか（呼ぶ側が作風を足す前の頼みで決めた物）。None なら prompt から決める"""
     from PIL import Image
     from atelier.ai.engine import Stopped, emphasize
     from atelier.qc import hand_check as handcheck
@@ -679,8 +683,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return req
     checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
-    # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程
-    line_art = wants_line_art(prompt)
+    # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程。
+    # 作風のタグ（「アニメ」の clean lineart など）は線画の頼みではないので、呼ぶ側が作風を足す前の頼みで決めた物を使う
+    line_art = wants_line_art(prompt) if line_art is None else bool(line_art)
     strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
     phase_info = list(PHASES)
@@ -1719,7 +1724,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"flaws": [], "readable": False, "numbers": {}}
         ref = coat_base()
         colored = pt.colored_share(img)
-        mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "lineart", "白黒", "モノクロ"))
+        # 色を付けない頼み（灰色の陰影で描く白黒）だけ、色の付いた所の少なさを崩れにしない。lineart は入れない:
+        # 線画の頼みは色の工程に来ず、ここに来る lineart は作風「アニメ」の clean lineart（色を付ける頼み）なので、入れると検品が飛ぶ
+        mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "白黒", "モノクロ"))
         p = pt.parts(img)
         flaws = [f"色が散っている（{colors} 色）"] if colors > max(COLORS_MOST, ref["colors"]) else []
         regions = []

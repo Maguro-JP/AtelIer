@@ -2717,6 +2717,9 @@ class Studio:
         if negative and hasattr(self.painter, "avoid"):
             say("描かない物: " + ", ".join(negative))
             self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
+        # 線画で終えるかは作風を足す前の頼みで決める。作風「アニメ」のタグ（clean lineart）やプリセット「モノクロ」の
+        # 言葉は画風で線画の頼みではないのに、足したあとの言葉で決めていたため、色の工程が丸ごと消えて線画で終わった
+        line_art = phases.wants_line_art(prompt)
         if style:
             prompt = f"{prompt}, {style}"
         if refused(prompt):
@@ -2731,7 +2734,7 @@ class Studio:
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base)
+                              resume=resume, on_base=on_base, line_art=line_art)
         finally:
             if hasattr(self.painter, "avoid"):
                 self.painter.avoid = avoid0
