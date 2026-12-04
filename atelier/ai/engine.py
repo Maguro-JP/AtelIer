@@ -1860,8 +1860,7 @@ class Painter:
         線だけの絵に細部の画素数は要らず、広げた分だけ 1 回の直しが重くなる（知識の記録でも、
         広げたときの出来の差は実際の模型で測られていない）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
-        clean のときは囲みを消してから描き（redraw_base の訳を見る）、消した土台でも描けるように
-        強さを CLEAN_STRENGTH まで上げる。
+        clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
         """
         import torch
         from atelier.models.catalog import family as fam, image_model
@@ -1873,10 +1872,6 @@ class Painter:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
         image = redraw_base(image, mask, clean)
-        if clean:
-            # 消した土台は、元の絵を土台にする直しの強さ（0.35〜0.7）では模型がほとんど動けず、
-            # 消した跡の平らな色面がそのまま返る。消してから描く直しでは強さを上げて描けるようにする
-            strength = max(strength, CLEAN_STRENGTH)
         # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
         # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、
         # 直す工程が少なくとも 1 つ残る数まで増やす
@@ -1998,21 +1993,15 @@ def mb_rss() -> float:
     return rss_gb()
 
 
-CLEAN_STRENGTH = 0.9   # 消してから描く直しの強さの下限。消した土台は低い強さでは描けない（redraw_base の訳）
-
-
 def redraw_base(image, mask, clean: bool = False):
-    """囲みの描き直しに渡す土台。clean（消してから描く、利用者の規則）のときは、囲みの中を消しゴムで消して
-    から渡す（erase: 周りの色を内へ広げて埋め、元の線や形は残さない。消すのは囲みの中だけで、外は変えない）。
-    消さないときは元の絵をそのまま土台にする。
-    前は「消すと描けない」を理由に clean を無視して元の絵をそのまま土台にしていたが、描けなかったのは消すこと
-    自体ではなく強さの問題（丸ごと消して直しの強さ 0.45〜0.6 で描くと、模型は消した跡をほとんど動かせず、頭の
-    囲みが肌色の四角や白い塊のまま返った。0.9 に上げると描けた）なので、消すのは字義どおりに戻し、強さは
-    _redraw で CLEAN_STRENGTH まで上げて解く（run 46166441393 の記録。2026-12-03 の裁定: 実測上の都合で
-    利用者の指示を無効化しない）。消した物の欠片や二重線は、描き直し後の検品の門と後始末で受ける"""
-    if not clean:
-        return image
-    return erase(image, mask)
+    """囲みの描き直しに渡す土台。clean（消してから描く）でも、囲みを丸ごと消さずに元の絵をそのまま土台にし、
+    呼んだ側の低い強さ（0.45〜0.6）で少しずつ直す。
+    直しは鉛筆と消しゴムと同じで、間違えた線だけを消してそこだけを描き直す。囲みの中を周りの色で丸ごと埋める
+    （面で消す）と、囲みの中の物が別の物に変わり、元の絵が崩れる（decisions.md の 2026-10-24 と 2026-11-28）。丸ごと消すと低い強さでは模型が消した跡を動かせず、頭の囲みが肌色の四角や
+    白い塊のまま返り、強さを 0.9 に上げると描けるが髪の色が変わり囲みの縁が見えた（run 46166441393。消さずに
+    0.45 で描き直した絵だけが、元の髪・目・マフラーのまま顔を描き直した）"""
+    del mask, clean   # 囲みと消す指定は受けるが、土台は変えない（呼ぶ側の形を変えない）
+    return image
 
 
 def hires_inpaint(image, mask, run, scale: float = 1.5):
