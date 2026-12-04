@@ -304,6 +304,15 @@ class ModesAndLogosMixin:
             layer = finishers.effect_layer(base, out)
             if clip is not None:   # 赤ペンの印から掛けたエフェクトも、囲みの外は 1 画素も変えない
                 layer = self._clip_to_region(layer, clip)
+            if self.settings.get("result_place") == "別ファイル":
+                # ほかの加工と同じく設定に従い、今のキャンバスには触らずに別の窓で開く。開くのはエフェクトを掛けた絵全体
+                # （変わった画素だけのレイヤーを開くと、透明だらけの絵になる）。囲みの外は元の絵のまま
+                whole = base.convert("RGBA")
+                whole.alpha_composite(layer.convert("RGBA"))
+                self._save_out(whole, path)
+                self.put_result(str(path), f"エフェクト: {f.label}")
+                self.notify("エフェクトを掛けた絵を別ファイルで開きました", "ok", "今の絵は変えていません")
+                return path
             layer.save(path)
             from atelier.paint.canvas import preload
             preload(path)

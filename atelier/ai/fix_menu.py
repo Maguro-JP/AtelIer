@@ -144,6 +144,14 @@ def apply_tool(win, key: str, n: int = 0) -> bool:
         win.notify(f"{label}: 変わる所がありませんでした", "info", "囲む所を変えるか、ほかの道具を試してください")
         return False
     path = win._finished_path(key)
+    settings = getattr(win, "settings", None)
+    if settings is not None and settings.get("result_place") == "別ファイル":
+        # ほかの加工と同じく設定「AI の結果の置き場」に従い、今のキャンバスには触らずに別の窓で開く。
+        # 開くのは道具を掛けた絵全体（変わった画素だけのレイヤーを開くと、透明だらけの絵になる）。囲みの外は道具が変えない
+        out.save(path)
+        win.put_result(str(path), label)
+        win.notify(f"{label}（別ファイル）", "ok", f"{count} 画素を変えた絵を別ファイルで開きました。今の絵は変えていません")
+        return True
     finishers.effect_layer(base, out).save(path)
     from atelier.paint.canvas import preload
     preload(str(path))
