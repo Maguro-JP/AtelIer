@@ -7,6 +7,8 @@
 利用者の指示（頼みの言葉）と AI の補完の指示は別の物として持つ。
 - 補完の言葉は、その工程の、その囲みの中の描き直しにだけ足す。頼みの言葉・描くワード・履歴には足さない
 - 補完は頼みと食い違ってはいけない。頼みに無い人物・動物、頼みと違う場所、打ち消した物を含む語は捨てる（check_words）
+- 補完の言葉は、思考の模型がその回に答えた語のうち、頼みにある語と、直す崩れの形を正す語だけ。決まった表から語を足さない。
+  頼みに無い物（その場所に当たり前にある物も）と、質のタグに近い好みの語は、表に載っていても通さない
 - 思考の模型が無い・答えない・形に合わない答えを返したときは、決まった手順（rules）が代わりを務める
 - 思考の模型は間違える前提で扱う。答えは形・値の幅・頼みとの照らし合わせを通った物だけを使う
 - 役目は間違いの直しだけ。直す間違い（検品の崩れ、描かれていない物）が 1 つも紐づかない補完は出さない。
@@ -23,7 +25,8 @@ AREAS = ("regions", "background", "person", "shape", "whole")   # 囲む所: 検
 STRENGTH = (0.2, 0.85)   # 強さの幅。これより弱いと変わらず、強いと物が変わった（phases の MEND・FIXES の幅に合わせた。私の推測）
 MOST_WORDS = 8           # 補完の言葉の数の上限。多いと頼みの言葉が埋もれる（私の推測）
 
-# 場所ごとに、その場所に当たり前にある物の言葉。頼みにその場所があるときだけ、補完に使ってよい
+# 場所の語の表。頼みにある場所を見分ける（places）ために使う。表の物の言葉は、頼みに無ければ補完に使わない
+# （場所に当たり前にある物でも、頼んでいない物を描く模型に足さない）
 SCENE = {
     "school": ["school building", "windows"], "学校": ["school building", "windows"],
     "classroom": ["classroom", "desks", "chalkboard", "windows"], "教室": ["classroom", "desks", "chalkboard", "windows"],
@@ -47,14 +50,15 @@ SCENE = {
     "mountain": ["mountain", "sky"], "山": ["mountain", "sky"], "river": ["river", "water"], "川": ["river", "water"],
     "night": ["night", "night sky"], "夜": ["night", "night sky"],
 }
-# 部位や崩れの種類ごとに、形を正す言葉。頼みの中身を変えない（物を足さない）言葉だけを置く
+# 部位や崩れの種類ごとに、形を正す言葉。その種類の崩れを直すときだけ通す（直す崩れに紐づかない語は足さない）。
+# 頼みの中身を変えない（物を足さない）言葉だけを置き、質のタグに近い好みの語（detailed、fine、neat、symmetrical など）は置かない。
+# 線の clean lines は、線を強調する画風の頼みのときだけ通る（line_style）
 PART = {
-    "hand": ["correct hand", "five fingers"], "foot": ["correct foot"], "face": ["correct face", "symmetrical eyes"],
-    "eyes": ["detailed eyes", "eye highlights"], "hair": ["neat hair strands"], "wear": ["clean clothing folds"],
-    "line": ["clean lines"], "light": [], "shadow": [], "color": ["clean coloring"],
-    "detail": ["fine details"], "perspective": ["correct perspective"], "background": [],
+    "hand": ["correct hand", "five fingers"], "foot": ["correct foot"], "face": ["correct face"],
+    "eyes": ["eye highlights"], "hair": [], "wear": [],
+    "line": ["clean lines"], "light": [], "shadow": [], "color": [],
+    "detail": [], "perspective": ["correct perspective"], "background": [],
 }
-NEUTRAL = {w for ws in PART.values() for w in ws}   # 雰囲気・画風・光の演出の語（high quality、warm light など）は置かない
 
 # 頼みに書いてある物を変えないための組。同じ組の別の語が頼みにあれば、その語は捨てる（青空の頼みに夕焼けを足さない）
 CLASH = [
@@ -88,12 +92,9 @@ def places(prompt) -> list[str]:
     return out
 
 
-def allowed(prompt) -> set[str]:
-    """補完に使ってよい言葉: 頼みのタグ、頼みの場所に当たり前にある物、形を正す言葉"""
-    ok = set(_tags(prompt)) | NEUTRAL
-    for p in places(prompt):
-        ok |= set(SCENE[p])
-    return ok
+def allowed(prompt, fix=()) -> set[str]:
+    """補完に使ってよい言葉: 頼みのタグと、直す崩れの形を正す言葉（fix）だけ。頼みに無い物と好みの語は入れない"""
+    return set(_tags(prompt)) | {str(w).strip().lower() for w in fix if str(w).strip()}
 
 
 # 線を残し強める語。線は下絵として扱い色で消えてよいので、線を強調する画風（漫画・線画など）の頼みのときだけ使う
@@ -107,12 +108,12 @@ def line_style(prompt) -> bool:
     return any(w in low for w in LINE_STYLES)
 
 
-def check_words(words, prompt, negative=()) -> tuple[list[str], list[str]]:
-    """補完の言葉を頼みと照らす。(使う語, 捨てた語と理由)。
-    捨てるのは、頼みに無い人物・動物（新しい人物）、頼みに無い場所（違う場所）、打ち消した物、許す語の表に無い語（頼んでいない物）"""
+def check_words(words, prompt, negative=(), fix=()) -> tuple[list[str], list[str]]:
+    """補完の言葉を頼みと照らす。(使う語, 捨てた語と理由)。fix は、直す崩れの形を正す言葉（PART のその種類の語）。
+    捨てるのは、頼みに無い人物・動物（新しい人物）、頼みに無い場所（違う場所）、打ち消した物、頼みにも fix にも無い語（頼んでいない物・好み）"""
     low_prompt = str(prompt).lower()
     neg = [n.strip().lower() for n in negative if str(n).strip()]
-    ok = allowed(prompt)
+    ok = allowed(prompt, fix)
     keep, drop = [], []
     asked = set(_tags(prompt))
     for w in _tags(words):
@@ -163,16 +164,17 @@ def rules(prompt, phase: str, item: str, flaws=(), missing=(), regions=()) -> di
     else:
         area = "regions" if regions else "shape"
     words += [m for m in miss if m in _tags(prompt)]   # 描かれていない頼みの語は、補完ではなく頼みの語として強める
-    words += PART.get(_kind_of(item, regions), [])
-    keep, _drop = check_words(", ".join(words), prompt)
+    fix = PART.get(_kind_of(item, regions), [])
+    words += fix
+    keep, _drop = check_words(", ".join(words), prompt, fix=fix)   # 場所の表の物は、頼みに無ければここで落ちる
     return {"area": area, "how": "erase_redraw", "words": ", ".join(keep), "strength": None, "source": "rules"}
 
 
 SYSTEM = ("You assist an image model that repairs one area of a picture. Reply with one JSON object only: "
           '{"area": one of ' + "|".join(AREAS) + ', "how": one of ' + "|".join(HOWS) +
           ', "words": "short english tags for what should appear inside the repaired area", "strength": 0.2-0.85}. '
-          "Use only things the request already contains or that naturally belong to its place. "
-          "Never add people, animals, places or objects the request does not contain.")
+          "Use only things the request already contains, or words that correct the broken shape. "
+          "Never add people, animals, places, objects, styles or quality words the request does not contain.")
 
 
 def ask_model(model, prompt, phase, item, flaws, missing, regions) -> str:
@@ -249,7 +251,6 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
         # 直す間違いが 1 つも無い所には、何も指示しない（好みを足して絵の向きを寄せない）
         return {"area": "", "how": "none", "words": "", "strength": None, "source": "none", "dropped": [],
                 "note": "直す間違いが無いので、補完の指示はありません"}
-    base = rules(prompt, phase, item, flaws, missing, regions)
     if model == "auto":
         model = _default_model()
     # 壊さないことが先: 思考の模型が無い・落ちた・形の合わない答え・頼みと食い違う答えのときは、補完を 0 件にし、
@@ -266,12 +267,13 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
         return {**NONE, "note": f"思考の模型が答えませんでした（{type(e).__name__}）。補完はしません"}
     if ans is None:
         return {**NONE, "note": "思考の模型の答えが決まった形に合わないので、補完はしません"}
-    keep, drop = check_words(ans["words"], prompt, negative)
+    # 通すのは、思考の模型がこの回に答えた語のうち、頼みにある語と、直す崩れの種類の形を正す語だけ。
+    # 決まった表の語（場所に当たり前にある物、部位の好みの語）を先頭に足していたときは、神社の背景の直しに
+    # 頼んでいない torii・stone path・lanterns が、目の直しに detailed eyes が、毎回描く模型へ渡った
+    keep, drop = check_words(ans["words"], prompt, negative, fix=PART.get(_kind_of(item, regions), []))
     if drop and not keep:
         return {**NONE, "dropped": drop, "note": "思考の模型の言葉が頼みと食い違うので、補完はしません"}
-    # 決まった手順の言葉（場所・部位）を土台にし、思考の模型の言葉は照らし合わせを通った物だけ足す
-    words = list(dict.fromkeys(_tags(base["words"]) + keep))[:MOST_WORDS]
-    return {"area": ans["area"], "how": ans["how"], "words": ", ".join(words), "strength": ans["strength"],
+    return {"area": ans["area"], "how": ans["how"], "words": ", ".join(keep), "strength": ans["strength"],
             "source": "thinker", "dropped": drop, "note": ""}
 
 

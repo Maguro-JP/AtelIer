@@ -848,59 +848,45 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words, n = [], 1
         seen = {hashlib.sha1(raw.tobytes()).hexdigest()}
         s_now, s_raw = s, s   # s_raw は、いま持っている土台（raw）を描いた種
-        # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
-        # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
-        avoid0, unasked, counted = getattr(painter, "avoid", None), [], None
+        # 土台は種だけを替えて描き直し、禁止ワード（painter.avoid）には何も足さない。模型に渡るのは頼みの訳と利用者が禁止ワードに
+        # 書いた物だけ（打ち消しは禁止ワードに書いた物だけ）。前は土台で読めた頼んでいない物を打ち消しに足していて、
+        # 思考の模型が頼みの一部か判断できなかった物（制服のスカートなど）まで描かせなくなった
+        counted = None
         watch = memo.setdefault("base_watch", Stall(BASE_PATIENCE))   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
         best = None
-        try:
-            while True:
-                stop()
-                flaws, broken = base_parts(raw)
-                if broken:
-                    say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
-                    break
-                if not flaws:
-                    if n > 1:
-                        say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
-                    break
-                if counted is not raw and (best is None or len(flaws) < len(best[2])):
-                    best = (raw, s_raw, list(flaws))
-                if counted is not raw and not watch.step(resample_weight(len(flaws))):
-                    raw, s_raw = best[0], best[1]
-                    say(f"土台を {watch.rounds} 枚見ても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
-                        f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
-                    break
-                change = "種"
-                bp = memo.get("base_parts")
-                req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-                counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
-                # 頼んでいない物は、種を替えても描かれ続けても通したことにしない。描き直しが終わるのは、
-                # 崩れが減らなくなったとき一番崩れの少ない土台で進む見張りの役目（残った崩れは後の工程で直す）。
-                # 物の重複も、タグの形の物だけを描かない物に足す（検出器の文章の理由は避け言葉にしない）
-                new = [e for e in (req_b.get("extra") or []) + (req_b.get("duplicates_avoid") or [])
-                       if req_b.get("readable") and e not in unasked]
-                if new and isinstance(avoid0, str):
-                    unasked += new
-                    painter.avoid = ", ".join(a for a in [avoid0] + unasked if a)
-                    change += "（頼んでいない物を描かない物として渡す）"
-                n += 1
-                s_now = s + BASE_RESEED * (n - 1)
-                say(f"土台を描き直しています（{n} 枚目、理由: {'、'.join(flaws[:3])}。替える物: {change}。種 {s_now}）")
-                tell(st["prompt"])
-                words.append(st["prompt"])
-                stop()   # 確かめている間に止められていたら、次の 1 枚を描き始めない
-                again = painter.paint(st["prompt"], s_now, on_step=on_step, size=(w, h))
-                key = hashlib.sha1(again.tobytes()).hexdigest()
-                if key in seen:
-                    # 測った絵（raw）のまま進む。同じ絵なので、読んだ検品の結果もそのまま使える
-                    say("種を替えても前と同じ絵が描かれたので、土台の描き直しをやめ、この土台で進みます（崩れは後の工程で囲んで直します）")
-                    break
-                seen.add(key)
-                raw, s_raw = again, s_now
-        finally:
-            if unasked:
-                painter.avoid = avoid0
+        while True:
+            stop()
+            flaws, broken = base_parts(raw)
+            if broken:
+                say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
+                break
+            if not flaws:
+                if n > 1:
+                    say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
+                break
+            if counted is not raw and (best is None or len(flaws) < len(best[2])):
+                best = (raw, s_raw, list(flaws))
+            if counted is not raw and not watch.step(resample_weight(len(flaws))):
+                raw, s_raw = best[0], best[1]
+                say(f"土台を {watch.rounds} 枚見ても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
+                    f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
+                break
+            change = "種"
+            counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
+            n += 1
+            s_now = s + BASE_RESEED * (n - 1)
+            say(f"土台を描き直しています（{n} 枚目、理由: {'、'.join(flaws[:3])}。替える物: {change}。種 {s_now}）")
+            tell(st["prompt"])
+            words.append(st["prompt"])
+            stop()   # 確かめている間に止められていたら、次の 1 枚を描き始めない
+            again = painter.paint(st["prompt"], s_now, on_step=on_step, size=(w, h))
+            key = hashlib.sha1(again.tobytes()).hexdigest()
+            if key in seen:
+                # 測った絵（raw）のまま進む。同じ絵なので、読んだ検品の結果もそのまま使える
+                say("種を替えても前と同じ絵が描かれたので、土台の描き直しをやめ、この土台で進みます（崩れは後の工程で囲んで直します）")
+                break
+            seen.add(key)
+            raw, s_raw = again, s_now
         return raw, s_raw, words
 
     def paint_base():
