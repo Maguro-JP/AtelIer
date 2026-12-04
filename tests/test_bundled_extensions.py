@@ -1,12 +1,15 @@
-"""同梱の拡張（atelier/bundled/ の Designer 家族 6 つ）が、真面に動くこと。
+"""atelier/bundled/ の Designer 家族 6 つの拡張パッケージが、拡張の置き場から入れたときに真面に動くこと。
 
-同梱の条件: 本体の窓に付いてメニューが出る、ダイアログが開いて実際に 1 つ作れる、
-窓が壊れない、ATELIER_NO_BUNDLED_EXTENSIONS=1 で全部止まる、壊れた同梱があっても読み込みが止まらない。
-核は各パッケージの中の物を使う（リポジトリの根や置き場に頼らない）ことも、核の出どころで見る。
+本体の起動はこの 6 つを読まない（同梱しない）。AtelIer はほかのアプリの中身を知らない形にし、ほかのアプリとは
+拡張の置き場とインストーラーでつなぐため（docs/knowledge/decisions.md の 2026-11-21）。そこで、ほかのアプリの
+インストーラーと同じ形（置き場の extension.json）で入れたときに、本体の窓に付いてメニューが出る、ダイアログが開いて
+実際に 1 つ作れる、窓が壊れない、を見る。同梱の読み込みの口は、ATELIER_NO_BUNDLED_EXTENSIONS=1 で止まることと、
+壊れた物があっても止まらないことを見る。核は各パッケージの中の物を使う（リポジトリの根に頼らない）ことも、核の出どころで見る。
 """
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
 import unittest
@@ -34,6 +37,15 @@ CASES = (
 )
 
 
+def place_in_dropins(root: Path) -> Path:
+    """6 つを、ほかのアプリのインストーラーと同じ形で拡張の置き場に置く（extension.json だけを置き、中身はこのリポジトリの物を読む）"""
+    for i, (module, name, *_rest) in enumerate(CASES):
+        folder = root / f"{i}-{name}"   # 置き場はフォルダーの名前の順に読むので、番号で CASES の順にそろえる
+        folder.mkdir(parents=True)
+        (folder / extensions.MANIFEST).write_text(json.dumps({"module": module, "path": str(ROOT)}), encoding="utf-8")
+    return root
+
+
 def generate(mod, dialog, kind):
     """ダイアログ自身の口で 1 つ作り、出力を返す"""
     if kind == "svg":
@@ -46,8 +58,9 @@ def generate(mod, dialog, kind):
 
 
 class BundledListTest(unittest.TestCase):
-    def test_bundled_is_the_six_designers(self):
-        self.assertEqual(extensions.BUNDLED, tuple(c[0] for c in CASES))
+    def test_designers_are_not_bundled(self):
+        """6 つは同梱に入れない。起動のたびに足すと、置き場から入った同じアプリの拡張とメニューが二重に並ぶ"""
+        self.assertEqual([c[0] for c in CASES if c[0] in extensions.BUNDLED], [])
 
     def test_packages_are_self_contained(self):
         """各同梱パッケージは、中に拡張と核を持つ（外のファイルに頼らない）"""
@@ -72,8 +85,13 @@ class BundledLoadTest(unittest.TestCase):
         for e in extensions.registered():
             extensions.unregister(e)
 
-    def test_load_bundled_registers_all_six(self):
+    def test_dropins_register_all_six(self):
+        """起動の同梱の読み込みでは 1 つも入らず、拡張の置き場に置いたときに 6 つとも入る"""
         extensions.load_bundled(again=True)
+        self.assertEqual(extensions.registered(), ())
+        with TemporaryDirectory() as td:
+            names = extensions.load_dropins(place_in_dropins(Path(td)))
+        self.assertEqual(names, [c[1] for c in CASES])
         self.assertEqual([e.name for e in extensions.registered()], [c[1] for c in CASES])
 
     def test_no_bundled_env_skips_all(self):
@@ -109,7 +127,7 @@ class BundledWindowTest(unittest.TestCase):
             p.start()
         for e in extensions.registered():
             extensions.unregister(e)
-        extensions.load_bundled(again=True)
+        extensions.load_dropins(place_in_dropins(self.d / "extensions"))
         self.windows = []
 
     def tearDown(self):
