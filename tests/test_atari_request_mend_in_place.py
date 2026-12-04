@@ -1,0 +1,108 @@
+"""アタリで描かれていない頼んだ物・架空の物の直しを、絵全体（アタリ全体）の描き直しにしない。
+
+利用者の決まり: AI の直しは修正・微調整にし、囲んだ所の中だけを少しずつ直す。囲みの外は 1 画素も変えず、絵全体を
+描き直さない（CLAUDE.md の「ユーザーの決めたこと」、docs/knowledge/decisions.md の 2026-10-24・11-23・11-28）。
+頼んだ物は服・髪・持ち物の囲みの中だけを消してから描く。前はアタリの頼んだ物・架空の物の直しが、模型の絵から絵
+（refine）でアタリ全体を描き直し、赤いマフラー 1 つのために姿勢・顔・手・構図ごと描き替えていた。
+
+もう 1 つの決まり: 頼みを正確に模型へ渡し、勝手に変えない（並べ替えもしない）。前は描かれていない物を言葉の頭へ
+並べ替え、同じ語を二重に渡していた（"red scarf, 1girl, red scarf, ..."）。囲みの直しへ移っても、この形を持ち込まない。
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT / ".cache" / "simple" / "lib"))
+sys.path.insert(0, str(ROOT))
+
+from atelier.ai import phases  # noqa: E402
+from atelier.ai import phase_tools as pt  # noqa: E402
+from tests.test_phases import CLEAN_HAND, RecordingPainter, missing_item_checks  # noqa: E402
+
+
+def fictional_checks():
+    """頼んだ架空の物（検出器が探して見つからなかった物）だけをいつも欠かす検品"""
+    class C:
+        @staticmethod
+        def request(image, prompt):
+            return {"readable": True, "missing": [], "fictional": ["dragon"], "extra": [], "people": [], "body": []}
+
+        @staticmethod
+        def body(image, prompt, tags=None):
+            return {"readable": True, "bad": [], "avoid": []}
+
+        @staticmethod
+        def points(image):
+            w, h = image.size
+            return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                    "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                    "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+        @staticmethod
+        def pose(image):
+            return {"readable": True, "bad": [], "map": image}
+
+        @staticmethod
+        def hands(image, prompt):
+            return dict(CLEAN_HAND)
+    return C
+
+
+class AtariRequestMendInPlaceTest(unittest.TestCase):
+    def run_draw(self, prompt, checks):
+        painter = RecordingPainter()   # 絵から絵（refine）も描ける模型。前はこの模型でアタリ全体を描き直していた
+        with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
+                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", checks=checks)
+        return painter, got
+
+    @staticmethod
+    def atari_mends(got, item):
+        return [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("item") == item]
+
+    def assert_in_place(self, painter, mends, word):
+        self.assertTrue(mends)
+        # 絵全体の描き直し（full）が 1 回も無く、どの直しも囲みの外の差が 0
+        self.assertFalse(any(m.get("full") for m in mends), mends)
+        self.assertTrue(all(m.get("outside") == 0 for m in mends), [m.get("outside") for m in mends])
+        # 頼んだ物を描く直しは、囲みの描き直し（redraw）で、囲みの中を消してから描く（消してから描くのが順番）
+        redraws = [(p, c) for (p, c, _s) in painter.redraw_calls if word in p]
+        self.assertTrue(redraws, painter.redraw_calls)
+        self.assertTrue(all(c for (_p, c) in redraws), redraws)
+        # 囲みは絵の半分を超えない（絵全体を囲んで描き直すのと同じにしない）
+        for m in getattr(painter, "masks", []):
+            self.assertLessEqual(_share(m), phases.GROW_MOST)
+
+    def assert_words_kept(self, mends, word):
+        for m in mends:
+            for words in m.get("words", []):
+                tags = [t.strip() for t in words.split(",") if t.strip()]
+                self.assertEqual(tags.count(word), 1, words)            # 同じ語を二重に渡さない
+                self.assertLess(tags.index("1girl"), tags.index(word), words)   # 頼みの並びのまま（頭へ並べ替えない）
+
+    def test_missing_item_is_mended_inside_the_box(self):
+        painter, got = self.run_draw("1girl, red scarf", missing_item_checks())
+        mends = self.atari_mends(got, "頼んだ物")
+        self.assert_in_place(painter, mends, "red scarf")
+        self.assert_words_kept(mends, "red scarf")
+
+    def test_fictional_item_is_mended_inside_the_box(self):
+        painter, got = self.run_draw("1girl, dragon", fictional_checks())
+        mends = self.atari_mends(got, "架空の物")
+        self.assert_in_place(painter, mends, "dragon")
+        self.assert_words_kept(mends, "dragon")
+
+
+def _share(mask):
+    import numpy as np
+    return float((np.asarray(mask.convert("L")) > 0).mean())
+
+
+if __name__ == "__main__":
+    unittest.main()

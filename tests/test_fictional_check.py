@@ -114,18 +114,24 @@ class FictionalCheckTest(unittest.TestCase):
 
 
 class FictionalRunTest(unittest.TestCase):
-    """工程を通す試験: 架空の物が最後まで崩れとして残り、アタリで言葉を頭に置いて全体を描き直す"""
+    """工程を通す試験: 架空の物が最後まで崩れとして残り、アタリでは服・髪・持ち物の囲みの中だけを消してから描く。
+    絵全体（アタリ全体）は描き直さず、頼みの言葉は並びのまま渡す（頭へ並べ替えない・二重に渡さない。利用者の決まり）"""
 
     def test_fictional_thing_stays_counted_and_is_redrawn_at_atari(self):
         class RecPainter(tp.Painter):
             def __init__(self):
                 super().__init__()
                 self.refined = []
+                self.redrawn = []
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.refined.append(prompt)
                 from PIL import ImageChops
                 return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 5 + seed % 7))
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.redrawn.append((prompt, kw.get("clean")))
+                return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         painter = RecPainter()
         C = tp.hand_only_checks(bad_times=0)
@@ -137,7 +143,18 @@ class FictionalRunTest(unittest.TestCase):
         self.assertTrue(any("架空の物が描かれていない: gryphon" in f for f in got["left"]), got["left"])
         mended = [m["item"] for r in got["history"] for m in r.get("mends", [])]
         self.assertIn("架空の物", mended, got["history"])
-        self.assertTrue(any(w.startswith("gryphon,") for w in painter.refined), painter.refined)
+        atari = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m["item"] == "架空の物"]
+        self.assertTrue(atari, got["history"])
+        self.assertFalse(any(m.get("full") for m in atari), atari)   # アタリ全体の描き直しではない
+        self.assertTrue(all(m.get("outside") == 0 for m in atari), atari)   # 囲みの外は変えていない
+        drawn = [(w, c) for (w, c) in painter.redrawn if "gryphon" in w]
+        self.assertTrue(drawn, painter.redrawn)   # 囲みの描き直しで描く
+        self.assertTrue(all(c for (_w, c) in drawn), drawn)   # 囲みの中を消してから描く
+        self.assertFalse(any(w.startswith("gryphon,") for w in painter.refined), painter.refined)
+        for w, _c in drawn:
+            tags = [t.strip() for t in w.split(",") if t.strip()]
+            self.assertEqual(tags.count("gryphon"), 1, w)   # 二重に渡さない
+            self.assertLess(tags.index("1girl"), tags.index("gryphon"), w)   # 頼みの並びのまま
 
 
 if __name__ == "__main__":

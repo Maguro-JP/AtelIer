@@ -2157,7 +2157,7 @@ class RecordingPainter(Painter):
 
 
 def missing_item_checks():
-    """頼んだ物だけをいつも欠落させる検品。構図の直し（アタリ全体の描き直し）を単独で試す。
+    """頼んだ物だけをいつも欠落させる検品。アタリの頼んだ物の直し（服・髪・持ち物の囲みの中）を単独で試す。
     欠落はずっと残るので、直しは MENDS 回まで重ねてから聞く工程へ進む（完了は見ない）"""
     class C:
         @staticmethod
@@ -2187,8 +2187,8 @@ def missing_item_checks():
 
 class MendFixTest(unittest.TestCase):
     """直しが直せない欠陥の回帰試験。手・足・顔の形の崩れは、崩れた形をなぞらないよう消してから描き直し、
-    直す内容の言葉を渡す。構図の崩れ（頼んだ物が無い・物が離れている）は、囲みの中だけでは直せないので
-    アタリ全体を描き直す（絵から絵）。"""
+    直す内容の言葉を渡す。頼んだ物が無い崩れも、服・髪・持ち物の囲みの中を消してから描き、絵全体
+    （アタリ全体）は描き直さない（利用者の決まり: 囲みの外は 1 画素も変えず、絵全体を描き直さない）。"""
 
     def test_hand_mend_erases_and_names_the_fix(self):
         """手の形の崩れの直しは、囲みの中を消してから描き直し、言葉に指の直しを入れる。
@@ -2203,18 +2203,20 @@ class MendFixTest(unittest.TestCase):
         # 囲みの中の直しは、依頼の文を渡さない。直す内容の言葉だけを渡す
         self.assertTrue(all("red scarf" not in p for (p, _c, _s) in hand_redraws), painter.redraw_calls)
 
-    def test_composition_mend_redraws_whole_atari(self):
-        """アタリで頼んだ物が無い崩れの直しは、囲みの描き直しではなくアタリ全体の描き直し（絵から絵）になる"""
+    def test_composition_mend_redraws_inside_the_box(self):
+        """アタリで頼んだ物が無い崩れの直しは、絵全体（アタリ全体）の描き直しではなく、囲みの中を消してから描く直しになる。
+        渡す言葉は頼みの並びのまま（描かれていない物を頭へ並べ替えない）"""
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = RecordingPainter()
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=missing_item_checks())
         mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])
                  if m.get("item") == "頼んだ物"]
         self.assertTrue(mends, got["history"])
-        self.assertTrue(any(m.get("full") for m in mends), mends)
-        self.assertTrue(any("red scarf" in p for (p, _s) in painter.refine_calls), painter.refine_calls)
-        # 描かれていない物は、言葉の頭に置いて強く出す。後ろに足すだけでは埋もれて、模型は同じ物を描かない
-        self.assertTrue(any(p.startswith("red scarf") for (p, _s) in painter.refine_calls), painter.refine_calls)
+        self.assertFalse(any(m.get("full") for m in mends), mends)
+        self.assertTrue(all(m.get("outside") == 0 for m in mends), mends)
+        scarf = [(p, c) for (p, c, _s) in painter.redraw_calls if "red scarf" in p]
+        self.assertTrue(scarf and all(c for (_p, c) in scarf), painter.redraw_calls)   # 囲みの中を消してから描く
+        self.assertFalse(any(p.startswith("red scarf") for (p, _c) in scarf), scarf)
 
 
 class BrushUpBaseTest(unittest.TestCase):
@@ -2542,10 +2544,10 @@ class DegradationGuardTest(unittest.TestCase):
         self.assertTrue(any("体から離れている物がある" in f for f in got["left"]))
 
     def test_composition_mend_keeps_tone(self):
-        """アタリの構図の直し（全体の描き直し）が霞んだ絵を返しても、色と明るさの守りが掛かり、霞んだ絵を採らない。
-        下描きの描き重ねには守りがあったが、構図の直しには無く、直しのたびに色が薄くなり汚れが広がった"""
+        """アタリの頼んだ物の直し（服・髪・持ち物の囲みの中）が霞んだ絵を返しても、色と明るさの守りが掛かり、霞んだ絵を採らない。
+        守りが無いと、直しのたびに色が薄くなり汚れが広がった"""
         class WashPainter(Painter):
-            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 from PIL import Image
                 return Image.blend(image.convert("RGB"), Image.new("RGB", image.size, (235, 235, 235)), 0.8)
 
@@ -2553,36 +2555,32 @@ class DegradationGuardTest(unittest.TestCase):
         got = self.run_draw(WashPainter(), "1girl, red scarf", missing_item_checks(), said)
         mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("item") == "頼んだ物"]
         self.assertTrue(mends, got["history"])
-        self.assertTrue(any("構図の直し" in m for m in said), said)   # 守り（keep_tone）が構図の直しにも掛かった
+        self.assertTrue(any(m.startswith("服・髪・持ち物:") for m in said), said)   # 守り（keep_tone）が頼んだ物の直しに掛かった
         self.assertTrue(all(not m["changed"] for m in mends), mends)   # 霞んだ絵は採られなかった
 
     def test_detached_growth_is_reverted(self):
         """位置ずれの直しで離れた物が増えたら、文に埋まった数を見て直す前の絵に戻す。
-        前は文の数（いつも 1 本）だけを見ていたので、2 個 → 124 個に増えても戻らなかった"""
+        前は文の数（いつも 1 本）だけを見ていたので、2 個 → 124 個に増えても戻らなかった。
+        直しは離れた物の枠の中だけで、絵全体は描き直さない（利用者の決まり）。枠の中に新しい塊を散らかす直しで確かめる"""
         class BlobPainter(Painter):
-            def __init__(self):
-                super().__init__()
-                self.n = 0
-
             def paint(self, prompt, seed, on_step=None, **kw):
                 im = super().paint(prompt, seed, on_step=on_step, **kw)
                 from PIL import ImageDraw
                 ImageDraw.Draw(im).rectangle([16, 26, 20, 30], fill=(60, 60, 80))   # 体から離れた塊 1 つ
                 return im
 
-            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                self.n += 1
-                im = image.convert("RGB").copy()
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                import numpy as np
                 from PIL import ImageDraw
-                y = 26 + (self.n % 5) * 13
-                ImageDraw.Draw(im).rectangle([16, y, 20, y + 4], fill=(60, 60, 80))   # 描き重ねるたびに塊が 1 つ増える
+                im = image.convert("RGB").copy()
+                inside = np.asarray(mask.convert("L")) > 127
+                # 離れた塊の 2 画素下に、もう 1 つ離れた塊を描く（囲みがそこまで広がった回だけ。囲みの外には描かない）
+                if inside[33:38, 16:21].all():
+                    ImageDraw.Draw(im).rectangle([16, 33, 20, 37], fill=(60, 60, 80))
                 return im
 
         said = []
-        detect = pt.detached
-        # 枠を読めなかったときだけ、位置ずれを絵全体で直す。
-        with mock.patch.object(pt, "detached", side_effect=lambda image: {**detect(image), "boxes": []}):
-            got = self.run_draw(BlobPainter(), "1girl, red scarf", hand_only_checks(bad_times=0), said)
+        got = self.run_draw(BlobPainter(), "1girl, red scarf", hand_only_checks(bad_times=0), said)
         self.assertTrue(any("位置ずれ" in m and "戻します" in m for m in said), said)
         self.assertLessEqual(pt.detached(got["image"])["count"], 4, pt.detached(got["image"]))   # 塊が積み上がっていない
 
@@ -4237,40 +4235,17 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertEqual(late, [], self.mend_phases(got, "骨組みの比"))   # 線画から後では描き直さない
         self.assertTrue(seen["pose"])                                       # 確かめはする
 
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
-        seen = {"horizon": 0}
-
-        def fake_horizon(_im):
-            seen["horizon"] += 1
-            # 1 回目=サムネイル、2 回目=アタリは水平。3 回目=線画で初めて 12 度の傾きが見つかる。
-            # 描き直し後の 4 回目以降は水平に戻る
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 3 else 0.0}
-
-        class LP(ScenePainter):
-            scene = staticmethod(lambda size: tilted_land(size, slope=0.0))
-
-        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                mock.patch.object(pt, "horizon", fake_horizon):
-            got = phases.draw(LP(), "mountain, field", 5, (128, 96), Path(d) / "k",
-                              say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
-
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+    def test_large_horizon_tilt_found_at_line_phase_is_not_mended(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
+        サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
+        （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
         seen = {"horizon": 0}
 
         def fake_horizon(_im):
             seen["horizon"] += 1
             # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
             # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
-            # 12 度の傾きが見つかる。描き直しのあとの 3 回目以降は水平に戻る
+            # 12 度の傾きが見つかる。3 回目以降は水平
             return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
 
         # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
@@ -4279,9 +4254,32 @@ class PhaseScopeTest(unittest.TestCase):
                 mock.patch.object(pt, "horizon", fake_horizon):
             got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
                               say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
+        self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
+        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
+
+    def test_large_horizon_tilt_found_at_line_phase_is_not_mended(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
+        サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
+        （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
+        seen = {"horizon": 0}
+
+        def fake_horizon(_im):
+            seen["horizon"] += 1
+            # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
+            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
+            # 12 度の傾きが見つかる。3 回目以降は水平
+            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
+
+        # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
+        # 色・仕上げの場面の検品が通らない（test_horizon_tilt_rotated_and_recheck_passes と同じ事情）
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "horizon", fake_horizon):
+            got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
+                              say=lambda _s: None, checks=_scene_checks())
+        self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
+        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
 
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
         seen = {"hands": 0}
@@ -5414,17 +5412,23 @@ class DustAuditFixesTest(unittest.TestCase):
         self.assertEqual(rows["線画"]["numbers"]["dust"], 1, rows["線画"])   # 検品も新しい点だけを数える
 
     def test_composition_mend_reverts_scattered_specks(self):
-        """アタリの構図の直し（全体の描き直し）: 描かれていない物を描く本題は残り、
-        描き直しで散らかった斑点だけが直す前の絵に戻る"""
+        """アタリの頼んだ物の直し: 描かれていない物を描く本題は囲みの中に残り、模型が囲みの外に
+        散らかした斑点は絵に入らない。直しは服・髪・持ち物の囲みの中だけで、囲みの外は 1 画素も変えない
+        （利用者の決まり）。前はアタリ全体を絵から絵で描き直し、散らかった斑点を後から戻していた"""
         class ScatterPainter(Painter):
+            def __init__(self):
+                super().__init__()
+                self.masks = []
+
             def paint(self, prompt, seed, on_step=None, **kw):
                 self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
                 return sketch(kw.get("size") or (64, 96))
 
-            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                self.log.append(("refine", seed, strength))
-                out = image.copy()
-                if prompt.startswith("red scarf"):   # 構図の直し（描かれていない物が言葉の頭に来る）
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.log.append(("redraw", seed, kw.get("strength")))
+                out = image.convert("RGB").copy()
+                if "red scarf" in prompt:   # 頼んだ物の直し
+                    self.masks.append(mask)
                     from PIL import ImageDraw
                     d = ImageDraw.Draw(out)
                     d.rectangle([28, 30, 36, 34], fill=(220, 40, 40))   # マフラー（直しの本題）
@@ -5461,15 +5465,22 @@ class DustAuditFixesTest(unittest.TestCase):
             def hands(image, prompt):
                 return dict(CLEAN_HAND)
 
+        painter = ScatterPainter()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(ScatterPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
             mends = [m for r in got["history"] if r["phase"] == "アタリ"
-                     for m in r.get("mends", []) if m.get("full")]
+                     for m in r.get("mends", []) if m.get("item") == "頼んだ物" and m.get("changed")]
             self.assertTrue(mends, got["history"])
-            self.assertTrue(mends[0].get("changed"), mends)
+            self.assertFalse(any(m.get("full") for m in mends), mends)   # アタリ全体の描き直しではない
+            self.assertTrue(all(m.get("outside") == 0 for m in mends), mends)   # 囲みの外は 1 画素も変えていない
             from PIL import Image
             img = Image.open(mends[0]["image"]).convert("RGB")
             img.load()
-        self.assertEqual(img.getpixel((32, 32)), (220, 40, 40))   # 本題（マフラー）は残っている
+        import numpy as np
+        inside = np.asarray(painter.masks[0].convert("L")) > 127
+        scarf = [(x, y) for x in range(28, 37) for y in range(30, 35) if inside[y, x]]
+        self.assertTrue(scarf)   # マフラーを描く所は囲みの中にある（試験が本題を確かめられる形になっている）
+        self.assertTrue(all(img.getpixel(p) == (220, 40, 40) for p in scarf), scarf)   # 本題（マフラー）は囲みの中に残っている
         for (x, y) in ((2, 2), (60, 2), (2, 92), (60, 92), (58, 50)):
-            self.assertGreater(img.getpixel((x, y))[0], 200, (x, y))   # 斑点は戻っている
+            self.assertFalse(inside[y, x], (x, y))   # 斑点は囲みの外に散らかした
+            self.assertGreater(img.getpixel((x, y))[0], 200, (x, y))   # 囲みの外の斑点は絵に入っていない

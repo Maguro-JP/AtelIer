@@ -174,7 +174,6 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "face": "correct face, anatomically correct face",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
-COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 絵全体の形・数・骨組みの項目。サムネイルとアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
@@ -2006,9 +2005,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               # 等身・骨組み・画面の重さ・人数）はアタリの仕事、パーツ（手・足・顔・頼んだ物）の
               # 直しはアタリと仕上げの仕事。線画はただのスタートラインで、ここで完成にしようと
               # しない（利用者の指摘）。測ること自体は状態の把握に使うが、直すのは適所でだけにする。
-              # 例外は画角: 線画の検品（m_lines）も地平線の傾きを測っていて、大きく傾いた物は回して
-              # 直せないので、queue_fix がサムネイルと土台からの描き直し（適所）へ送る。扱う項目に
-              # 入っていないと、見つけた傾きに確かめる工程すら作られず、黙って捨てられていた
+              # 画角は線画の検品（m_lines）も地平線の傾きを測っているので、確かめる工程を作る。ただし直さない
+              # （線画から後は形の項目を直さず、確かめて知らせるだけ）。queue_fix が知らせて残った崩れにする。
+              # 扱う項目に入っていないと、見つけた傾きは知らせるだけで、最後の残った崩れに入らなかった
               ["線の途切れ", "ゴミ", "画角"],
               ["色の差", "色のにじみ", "斑点", "塗り残し", "色の薄さ"],
               ["光の向き"],
@@ -2311,8 +2310,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item == "頼んだ物" and i == 2:
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": list(res.get("missing", []))})]
         if item == "架空の物" and i == 2:
-            # 描かれていない架空の物は、頼んだ物と同じく言葉を頭に置くアタリ全体の描き直しで直す
-            # （COMPOSITION_ITEMS に入っているので、実行側で全体の描き直しになる）
+            # 描かれていない架空の物は、頼んだ物と同じく服・髪・持ち物の囲みの中だけを消してから描く（絵全体は描き直さない）
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": list(res.get("fictional", []))})]
         if item == "物の重複" and i == 2:
             # 重なった物は持ち物・服の所にある。頼んだ物の直しと同じく、その所を囲んで消してから描き直す
@@ -2479,13 +2477,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は変えない（替えるのは種だけ）。
         種を替えても前に描いた土台と同じ絵しか描かない模型では、描き直しても変わらないので、描き直さずに残った崩れにする"""
         if st.get("base_repeat"):
-            if at != "サムネイル":
-                say(f"この模型は種を替えても前と同じ土台しか描かないので、「{at}」の「{item}」を描き直しで直せません。"
+            if at == "アタリ":
+                say(f"この模型は種を替えても前と同じ土台しか描かないので、「アタリ」の「{item}」を描き直しで直せません。"
                     "残った崩れとして次の工程へ進みます（未完成として出します）")
             else:
                 say(f"この模型は種を替えても前と同じ土台しか描かないので、サムネイルの「{item}」を描き直しで直せません")
             return False
-        if at != "サムネイル":
+        if at == "アタリ":
             # 戻る回数の上限は置かず、進みで止める。種を替えて描き直しても、アタリの形の崩れが減らなくなったら戻らない。
             # 見張りは項目ごとではなく 1 つにし、1 枚のアタリにつき 1 度だけ数える。項目ごとに見張ると、人数・頼んだ物・骨組み・
             # 手…のそれぞれが戻る回数を持ち、項目の数だけサムネイルとアタリを行き来し続けた（3 項目が崩れたままの試験で 6 回）
@@ -2495,20 +2493,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 memo["atari_back_seen"] = here
                 memo["atari_back_go"] = watch.step(resample_weight(len(list(flaws))))
             if not memo["atari_back_go"]:
-                say(f"「{at}」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
+                say(f"「アタリ」の「{item}」は、サムネイルと土台から {watch.rounds - 1} 回描き直しても崩れが減らなくなったので、"
                     "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
                 return False
         memo["redo"] = memo.get("redo", 0) + 1
         r = memo["redo"]
         old_seed = st.get("seed", seed)
         new_seed = seed + BASE_RESEED * r
-        if at != "サムネイル":
+        if at == "アタリ":
             memo["back_from_atari"] = memo.get("back_from_atari", 0) + 1
-            # アタリの文言は元のままにする（言い回しを確かめる試験がある）。
-            # 他の工程から戻るときは「線画へ」とは言わず、同じ形で伝える。
-            carry = "線画へ持ち越さずに" if at == "アタリ" else "持ち越さずに"
-            say(f"「{at}」の「{item}」が直りきりません（{why}）: " + "、".join(list(flaws)[:3])
-                + f"。{carry}、サムネイルと土台から描き直します（{at}からサムネイルへ戻るのは {memo['back_from_atari']} 回目。"
+            say(f"「アタリ」の「{item}」が直りきりません（{why}）: " + "、".join(list(flaws)[:3])
+                + f"。線画へ持ち越さずに、サムネイルと土台から描き直します（アタリからサムネイルへ戻るのは {memo['back_from_atari']} 回目。"
                 + f"替える物: 種 {old_seed}→{new_seed}。言葉は変えません）")
         else:
             say(f"サムネイルの「{item}」が崩れています: " + "、".join(list(flaws)[:3])
@@ -2533,8 +2528,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         for it in list(remaining):
             if it in items.SHAPE_ITEMS:
                 remaining.pop(it, None)
-        if at != "サムネイル":
-            memo.pop("thumb_best", None)   # アタリや線画から戻る描き直しは新しい土台探し。前の探しの一番良い 1 枚を持ち越すと、直らなかった構図に戻ってしまう
+        if at == "アタリ":
+            memo.pop("thumb_best", None)   # アタリから戻る描き直しは新しい土台探し。前の探しの一番良い 1 枚を持ち越すと、直らなかった構図に戻ってしまう
         plan.restart(1, draws, items_by_phase)
         memo["restarted_at"] = plan.pos   # この工程の中で続けて呼ばれた直しの差し込みを、積み直した並びに混ぜない
         return True
@@ -2560,18 +2555,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = REPORT_ONLY[item]
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
-            # 例外は大きく傾いた画角だけ: 回す直しが効くのは ROTATE_MOST までで、それを超えた傾きは
-            # mends_for が直しを返せない。線画で初めて見つかった大きな傾きを残った崩れで終わらせず、
-            # サムネイルと土台からの描き直しへ送る（描き直しが進まなくなれば、redraw_from_thumbs の
-            # 見張りが止め、サムネイルの一番良い候補で進む出口が残る）
-            tilt = res.get("tilt")
-            if item == "画角" and tilt is not None and abs(tilt) > ROTATE_MOST:
-                row_now = final.get(i)
-                if row_now is not None:
-                    row_now["closed"] = True   # 描き直し後のこの工程は、新しい回として記録する
-                if redraw_from_thumbs(item, flaws, "大きく傾いた画角は回して直せないため", at=names[i]):
-                    grew(old)
-                    return
+            # 大きく傾いた画角も例外にしない。線画で見つかった傾きからサムネイルと土台へ戻って描き直すと、
+            # 筆で見せ終えた線画が別の構図の絵に替わり、工程もサムネイルへ戻る（描いている途中で別の絵にしない、
+            # どの工程でも絵の全体を描き直さない、線画から後は画角を直さず確かめて知らせるだけ: 利用者の決まり）
             # 線画から後の工程では形・数の項目を直さない（アタリで直しきっている。後の工程で新しく出た形の崩れは、
             # 工程の出口の shape_guard がその工程の出力を採らない形で扱う）。直そうとすると色の絵の上で空振りして絵を崩した。
             # ただしパーツ（手・足・顔）は別。囲みの中だけを直す小さな直しなので、仕上げでも直す
@@ -3339,153 +3325,117 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     else:
                         k = int(s.get("k", 0))
                         seed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
-                        full = False
                         attempted = False
-                        has_region = how.get("mask") in ("boxes", "regions", "pen")
-                        if i == 2 and item in COMPOSITION_ITEMS and can_refine and not has_region:
-                            # 描くべき場所が分からない構図の崩れだけ、アタリ全体で物の配置を直す。
-                            # 検品で枠が分かるときや利用者が囲んだときは、枠の中だけを直す。
-                            strength = MEND[min(k, len(MEND) - 1)]
+                        mask = mend_mask(cur, how) if cur is not None else None
+                        if mask is None:
+                            s["status"] = "skipped"
+                            queue_fix(i, item, s.get("flaws", []), {}, s.get("k", 0), why="囲めない崩れです")
+                        else:
+                            if how.get("mask") == "pen":
+                                strength, m = MEND[0], mask
+                            else:
+                                strength = (FIXES[min(k, len(FIXES) - 1)] if how.get("mask") == "regions"
+                                            else (REPAINT if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "wear"
+                                            else (SHINE if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "eyes"
+                                            else MEND[min(k, len(MEND) - 1)])
+                                m = _grow(mask, GROW * k)
+                                r = GROW * k
+                                while r > 0 and _share(m) > max(_share(mask), GROW_MOST):   # 広げすぎて絵全体の描き直しにならないようにする
+                                    r //= 2
+                                    m = _grow(mask, r)
+                            # 描かれていない物を描く直し（服・髪・持ち物の囲み）も、頼みの言葉を並びのまま渡す（頭へ並べ替えない・
+                            # 二重に渡さない）。頼みを勝手に変えない決まり。描く場所は囲みが決め、囲みの外は元の絵のまま
                             words = phase_prompt(i)
-                            missing = how.get("missing") or []
-                            if missing:
-                                # 描かれていない物は言葉の頭に置く。後ろに足すだけでは埋もれて、模型は同じ物を描かない。
-                                # 頭の言葉ほど拡散で重みが大きい
-                                words = f"{', '.join(str(x) for x in missing)}, {words}"
-                            say(f"アタリ全体を描き直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
+                            # 消してから描くのが順番（利用者の規則、2026-11-27）。形を変える直しを
+                            # 古い形の上に描くと、古い線が薄く残って二重になり、検品に残り続ける。
+                            # 前は手・足・顔（regions）だけが消してから描いていて、アタリの骨組み・
+                            # 位置ずれ・頼んだ物などは上に描いていた。目（光を足す）・影の側（調子）・
+                            # 赤ペン（利用者の印）だけは、元の絵を土台に描き重ねる
+                            clean = how.get("mask") not in ("eyes", "shadow_side", "pen")
+                            if how.get("mask") == "regions":
+                                # 手・足・顔の形の崩れ：囲みの中を消してから描き直す。
+                                # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
+                                # 依頼の文（場面の説明）は渡さない。囲みの外の絵が場面を教える。
+                                # 線の工程では線の言葉だけを足して、線画の調子を保つ。
+                                fw = fix_words(how.get("regions"))
+                                if fw:
+                                    words = f"{fw}, {line_words(i)}" if i <= 3 else fw
+                            # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
+                            # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
+                            hint = None
+                            if how.get("mask") != "pen":
+                                hint = how.get("hint") or thinker.complement(
+                                    st["prompt"], names[i], item, s.get("flaws", []), how.get("missing") or [],
+                                    how.get("regions") or [], st.get("negative") or (), model=think_model, say=say)
+                                how["hint"] = hint
+                                if hint.get("source") == "thinker" and hint.get("strength") and how.get("mask") != "regions":
+                                    strength = hint["strength"]
+                            sent = thinker.merge(words, hint["words"]) if hint and hint.get("words") else words
+                            say(f"崩れた所の囲みの中だけを直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
                             tell(words)
+                            if sent != words:
+                                say(f"{COMPLEMENT_NOTE}{hint['words']}")
+                            # 線の段階（〜線画。線画モードの「線の仕上げ」も）の直しは、絵を広げずに
+                            # 描く。線だけの絵に細部の画素数を稼ぐ広げは要らず、広げた分だけ
+                            # 1 回の直しが重くなる（画素数 2.25 倍）。色の段階の直しは今までどおり広げる。
+                            # 速さも工程ごとに分ける（序盤は軽く、清書以降はそのまま）。
+                            # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
                             s0 = steps(stage_steps(i))
                             try:
-                                raw = painter.refine(words, seed, cur, strength=strength, on_step=on_step)
+                                raw = painter.redraw(sent, seed, cur, m, strength=strength, clean=clean, on_step=on_step,
+                                                     max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
                             finally:
                                 unsteps(s0)
-                            # 下描きの描き重ねと同じ守りを掛ける。守りが無いと、直しのたびに霞んで色が薄くなり、
-                            # 汚れが広がって良いアタリが壊れる（検証 45696035067: アタリの直しのあとで対比 35.9 → 12.8）
-                            kept = keep_tone(raw, cur, "構図の直し")
-                            # 発生源の見張り: 全体の描き直しで新しく出た小さい塊だけを、
-                            # 直す前の絵に戻す。本題の直しは残す（ゴミ監査の直し）。
-                            # ただし斑点を戻すと直し自体が消えてしまう場合は、生の描き直しを
-                            # そのまま門と責任判定に渡す
-                            cleaned, nrev = pt.revert_new_specks(cur, kept)
-                            if nrev and (diff(cur, cleaned)["mean"] or 0) >= DIFF_MIN:
-                                kept = cleaned
-                                say(f"描き直しで新しく出た小さい塊（{nrev} 個）だけを、直す前の絵に戻しました")
-                            tried = admit(cur, kept, "構図の直し")
-                            if tried is cur:
-                                s["rejected"] = True
-                            dd = diff(cur, tried)
-                            full = True
-                            attempted = True
-                        else:
-                            mask = mend_mask(cur, how) if cur is not None else None
-                            if mask is None:
-                                s["status"] = "skipped"
-                                queue_fix(i, item, s.get("flaws", []), {}, s.get("k", 0), why="囲めない崩れです")
-                            else:
-                                if how.get("mask") == "pen":
-                                    strength, m = MEND[0], mask
-                                else:
-                                    strength = (FIXES[min(k, len(FIXES) - 1)] if how.get("mask") == "regions"
-                                                else (REPAINT if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "wear"
-                                                else (SHINE if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "eyes"
-                                                else MEND[min(k, len(MEND) - 1)])
-                                    m = _grow(mask, GROW * k)
-                                    r = GROW * k
-                                    while r > 0 and _share(m) > max(_share(mask), GROW_MOST):   # 広げすぎて絵全体の描き直しにならないようにする
-                                        r //= 2
-                                        m = _grow(mask, r)
-                                words = emphasize(phase_prompt(i), how["missing"]) if how.get("mask") == "wear" and how.get("missing") else phase_prompt(i)
-                                # 消してから描くのが順番（利用者の規則、2026-11-27）。形を変える直しを
-                                # 古い形の上に描くと、古い線が薄く残って二重になり、検品に残り続ける。
-                                # 前は手・足・顔（regions）だけが消してから描いていて、アタリの骨組み・
-                                # 位置ずれ・頼んだ物などは上に描いていた。目（光を足す）・影の側（調子）・
-                                # 赤ペン（利用者の印）だけは、元の絵を土台に描き重ねる
-                                clean = how.get("mask") not in ("eyes", "shadow_side", "pen")
-                                if how.get("mask") == "regions":
-                                    # 手・足・顔の形の崩れ：囲みの中を消してから描き直す。
-                                    # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
-                                    # 依頼の文（場面の説明）は渡さない。囲みの外の絵が場面を教える。
-                                    # 線の工程では線の言葉だけを足して、線画の調子を保つ。
-                                    fw = fix_words(how.get("regions"))
-                                    if fw:
-                                        words = f"{fw}, {line_words(i)}" if i <= 3 else fw
-                                # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
-                                # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
-                                hint = None
-                                if how.get("mask") != "pen":
-                                    hint = how.get("hint") or thinker.complement(
-                                        st["prompt"], names[i], item, s.get("flaws", []), how.get("missing") or [],
-                                        how.get("regions") or [], st.get("negative") or (), model=think_model, say=say)
-                                    how["hint"] = hint
-                                    if hint.get("source") == "thinker" and hint.get("strength") and how.get("mask") != "regions":
-                                        strength = hint["strength"]
-                                sent = thinker.merge(words, hint["words"]) if hint and hint.get("words") else words
-                                say(f"崩れた所の囲みの中だけを直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
-                                tell(words)
-                                if sent != words:
-                                    say(f"{COMPLEMENT_NOTE}{hint['words']}")
-                                # 線の段階（〜線画。線画モードの「線の仕上げ」も）の直しは、絵を広げずに
-                                # 描く。線だけの絵に細部の画素数を稼ぐ広げは要らず、広げた分だけ
-                                # 1 回の直しが重くなる（画素数 2.25 倍）。色の段階の直しは今までどおり広げる。
-                                # 速さも工程ごとに分ける（序盤は軽く、清書以降はそのまま）。
-                                # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
-                                s0 = steps(stage_steps(i))
-                                try:
-                                    raw = painter.redraw(sent, seed, cur, m, strength=strength, clean=clean, on_step=on_step,
-                                                         max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
-                                finally:
-                                    unsteps(s0)
-                                if how.get("mask") == "wear":
-                                    raw = keep_tone(raw, cur, "服・髪・持ち物", m)
-                                tried = _inside(raw, cur, m)
-                                if clean and how.get("mask") not in ("boxes", "regions"):
-                                    # 後始末の検品: 消して描き直した直しで、消した物の欠片が
-                                    # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
-                                    # 検品で場所が決まった直しは、囲みの外の線と塗りに触れない。
-                                    left = pt.edge_leftovers(cur, tried, m)
-                                    if left is not None:
-                                        say("消した物の欠片が囲みの縁に残っていたので、後始末で消します")
-                                        tried = pt.erase_fill(tried, left)
+                            if how.get("mask") == "wear":
+                                raw = keep_tone(raw, cur, "服・髪・持ち物", m)
+                            tried = _inside(raw, cur, m)
+                            if clean and how.get("mask") not in ("boxes", "regions"):
+                                # 後始末の検品: 消して描き直した直しで、消した物の欠片が
+                                # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
+                                # 検品で場所が決まった直しは、囲みの外の線と塗りに触れない。
+                                left = pt.edge_leftovers(cur, tried, m)
+                                if left is not None:
+                                    say("消した物の欠片が囲みの縁に残っていたので、後始末で消します")
+                                    tried = pt.erase_fill(tried, left)
+                            dd = diff(cur, tried, m)
+                            # 塗りつぶしの見張り: 囲みの中に線や質感があったのに、描き直しで
+                            # 平らになっていたら、それは直しではなく塗りつぶして誤魔化した物。
+                            # 採用せず元の絵のままにする（形を無くして、判定だけ良く見せない）
+                            tex_b = pt.local_texture(cur, m)
+                            if tex_b >= 10 and pt.local_texture(tried, m) < tex_b * FLAT_KEEP:
+                                say(f"「{item}」の描き直しが囲みの中を塗りつぶしたので、採用しません（形を無くして良く見せる直しはしません）")
+                                tried = cur
                                 dd = diff(cur, tried, m)
-                                # 塗りつぶしの見張り: 囲みの中に線や質感があったのに、描き直しで
-                                # 平らになっていたら、それは直しではなく塗りつぶして誤魔化した物。
-                                # 採用せず元の絵のままにする（形を無くして、判定だけ良く見せない）
-                                tex_b = pt.local_texture(cur, m)
-                                if tex_b >= 10 and pt.local_texture(tried, m) < tex_b * FLAT_KEEP:
-                                    say(f"「{item}」の描き直しが囲みの中を塗りつぶしたので、採用しません（形を無くして良く見せる直しはしません）")
+                                s["rejected"] = True
+                            # 斑点の見張り: 描き直しで新しい暗い塊やブツブツが増えていたら採用しない。
+                            # 今までこの見張りはディテールの描き重ね（detail_pass）の中だけにあり、
+                            # 下塗りの色の直し・影・目の直しなどは斑点を散らかしても採用されていた
+                            # 前の絵との差で数える見張り（new_specks・new_bumps）は、色の絵のときだけ使う。線の絵では、
+                            # 線を描き直しただけで「新しい暗い塊」に数えられる（本物の線の絵どうしで 1047 個。アタリの手の直しが、
+                            # この見張りで 4 回採られなかった記録がある）。線の絵は、下の門（1 枚ずつ測る物差し）だけで見る
+                            colored = not pt.line_like(cur)
+                            if colored and (pt.new_specks(cur, tried) > SPECKS_MOST or pt.new_bumps(cur, tried) > SPECKS_MOST):
+                                say(f"「{item}」の描き直しで斑点（新しい暗い塊・ブツブツ）が増えたので、採用しません")
+                                tried = cur
+                                dd = diff(cur, tried, m)
+                                s["rejected"] = True
+                            elif names[i] == "仕上げ" and how.get("mask") != "pen":
+                                tried = pt.restore_new_marks(cur, tried)
+                                dd = diff(cur, tried, m)
+                            if tried is not cur and how.get("mask") != "pen":
+                                # 門: 囲みの描き直しも、前より汚くなるなら採らない（赤ペンは利用者が囲んだ指示なので、そのまま採る）
+                                gated = admit(cur, tried, f"「{item}」の直し")
+                                if gated is cur:
                                     tried = cur
                                     dd = diff(cur, tried, m)
                                     s["rejected"] = True
-                                # 斑点の見張り: 描き直しで新しい暗い塊やブツブツが増えていたら採用しない。
-                                # 今までこの見張りはディテールの描き重ね（detail_pass）の中だけにあり、
-                                # 下塗りの色の直し・影・目の直しなどは斑点を散らかしても採用されていた
-                                # 前の絵との差で数える見張り（new_specks・new_bumps）は、色の絵のときだけ使う。線の絵では、
-                                # 線を描き直しただけで「新しい暗い塊」に数えられる（本物の線の絵どうしで 1047 個。アタリの手の直しが、
-                                # この見張りで 4 回採られなかった記録がある）。線の絵は、下の門（1 枚ずつ測る物差し）だけで見る
-                                colored = not pt.line_like(cur)
-                                if colored and (pt.new_specks(cur, tried) > SPECKS_MOST or pt.new_bumps(cur, tried) > SPECKS_MOST):
-                                    say(f"「{item}」の描き直しで斑点（新しい暗い塊・ブツブツ）が増えたので、採用しません")
-                                    tried = cur
-                                    dd = diff(cur, tried, m)
-                                    s["rejected"] = True
-                                elif names[i] == "仕上げ" and how.get("mask") != "pen":
-                                    tried = pt.restore_new_marks(cur, tried)
-                                    dd = diff(cur, tried, m)
-                                if tried is not cur and how.get("mask") != "pen":
-                                    # 門: 囲みの描き直しも、前より汚くなるなら採らない（赤ペンは利用者が囲んだ指示なので、そのまま採る）
-                                    gated = admit(cur, tried, f"「{item}」の直し")
-                                    if gated is cur:
-                                        tried = cur
-                                        dd = diff(cur, tried, m)
-                                        s["rejected"] = True
-                                attempted = True
+                            attempted = True
                         if attempted:
                             # 変わったかの判定は、囲みのある直しは囲みの中の差（inside）で見る。
                             # 全体の平均（mean）で見ると、小さい囲みの中が大きく変わっても
                             # 「変わらなかった」扱いになり、囲みを広げて描き直す世代が無駄に
-                            # 差し込まれる（検証 #44 の手・足の枠直し）。消す系の直しと同じ物差し。
-                            # 絵全体の描き直し（full）は囲みが無いので全体の平均のまま
-                            changed = ((dd["mean"] if full else dd["inside"]) or 0) >= DIFF_MIN
+                            # 差し込まれる（検証 #44 の手・足の枠直し）。消す系の直しと同じ物差し
+                            changed = (dd["inside"] or 0) >= DIFF_MIN
                             s.update({"strength": strength, "diff": dd["mean"], "outside": dd["outside"], "inside": dd["inside"],
                                       "words": [words], "changed": changed,
                                       **({"complement": how["hint"]} if how.get("hint") else {})})
@@ -3493,8 +3443,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     "strength": strength, "found": list(s.get("flaws", [])), "diff": dd["mean"], "outside": dd["outside"],
                                     "inside": dd["inside"], "words": [words], "readable": True, "image": None, "changed": s["changed"],
                                     "visit": visits[i], **({"pen": True} if how.get("mask") == "pen" else {}),
-                                    **({"complement": how["hint"]} if how.get("hint") else {}),
-                                    **({"full": True} if full else {})}
+                                    **({"complement": how["hint"]} if how.get("hint") else {})}
                             row["mends"].append(mrow)
                             if s["changed"]:
                                 fixes += 1
