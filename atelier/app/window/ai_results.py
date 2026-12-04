@@ -227,7 +227,7 @@ class AiResultsMixin:
         return self._resume_phase(ask["key"], (REDPEN, str(path)))
 
     def _phases_undone(self) -> bool:
-        """Pro モードで描き、全部の工程が検品を通らずに返った回（聞いて止まった回）なら True"""
+        """Pro モードで描き、検品を通らずに返った回（残った崩れのある回と、前の版の聞く工程で止まった回）なら True"""
         studio = getattr(self, "job_studio", None) or self.studio
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and getattr(studio, "last_passed", None) is False
 
@@ -654,7 +654,8 @@ class AiResultsMixin:
         self.activity.end(result, None, record=False)
         if undone:
             ask = getattr(studio, "last_asked", None) or {}
-            # Pro モードは直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
+            # Pro モードは直せない崩れでも聞いて止まらず、残った崩れとして最後まで描いて返る（ask は空）。
+            # ask が入るのは、前の版（0.1.11〜0.1.14）で聞いて止まった一時停止を再開した回だけ。そのときは設定の「Pro モードで崩れが残ったとき」で続け方を決める
             how = ("。「" + ask["phase"] + "」で止めました。直し方: " + "、".join(ask.get("choices") or [])) if ask.get("phase") else ""
             self.say("未完成です。残った崩れ: " + "、".join(bad[:5]) + how)
             if ask.get("key"):
