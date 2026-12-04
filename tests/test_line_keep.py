@@ -71,13 +71,13 @@ class LinePainter(Painter):
         return outlines(image.size)
 
 
-def run(painter, said, patches=(), lines=None):
+def run(painter, said, patches=(), lines=None, prompt="1girl, red dress"):
     lines = lines or (lambda _im: {"readable": True, "gap": 0.0})
     with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lines), mock.patch.object(pt, "parts", lambda _im: None):
         for pa in patches:
             pa.start()
         try:
-            return phases.draw(painter, "1girl, red dress", 5, SIZE, Path(d) / "k", say=said.append,
+            return phases.draw(painter, prompt, 5, SIZE, Path(d) / "k", say=said.append,
                                checks=base_checks(lambda _im: dict(CLEAN_HAND)))
         finally:
             for pa in patches:
@@ -98,14 +98,16 @@ class CleanLinesFirstTest(unittest.TestCase):
 
 class LineGuardTest(unittest.TestCase):
     def test_shadow_that_erases_lines_is_not_taken(self):
-        """影の工程の出力が線画の線を消したら（色の側が線を上書き）、その出力を採らず前の絵で進む"""
+        """線を強調する画風（漫画）の頼みで、影の工程の出力が線画の線を消したら（色の側が線を上書き）、その出力を採らず前の絵で進む。
+        線を強調しない画風では、線は下絵で色で消えてよいので採る（tests/test_lines_as_sketch.py）"""
         def wipe(image, lit, keep=None, subject=None):
             a = np.asarray(image.convert("RGB")).copy()
             dark = pt.luminance(image) < 80
             a[dark] = (200, 60, 60)   # 線を周りの色で塗りつぶす
             return Image.fromarray(a), int(dark.sum())
         said = []
-        got = run(LinePainter(), said, [mock.patch.object(pt, "shade_second", wipe)])
+        self.assertTrue(phases.wants_strong_lines("1girl, manga, red dress"))
+        got = run(LinePainter(), said, [mock.patch.object(pt, "shade_second", wipe)], prompt="1girl, manga, red dress")
         self.assertTrue(any("「影」で線画の線が消えたので" in m for m in said), [m for m in said if "影" in m][:10])
         self.assertGreater(pt.line_kept(outlines(), got["image"]), 0.9)
 

@@ -2558,6 +2558,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = f"この工程で手を替えて {idle[tkey(i, item)]} 回直しても、絵が変わりませんでした"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
+        if why is None and item == "透け" and not strong_lines:
+            # 透けの直し（pt.outline_legs）は脚と背景の境に暗い輪郭線を描き足す。線を残し強めるのは線を強調する画風の
+            # ときだけ（利用者の決まり）なので、ほかの画風では線を足さず、知らせて残す（0.1.116 までと同じ扱い）
+            why = "線を強調しない画風なので、脚に輪郭線を描き足しません。知らせて残します"
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
             # 例外は大きく傾いた画角だけ: 回す直しが効くのは ROTATE_MOST までで、それを超えた傾きは
@@ -2775,6 +2779,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                        line, gone.convert("L"))
         before_k, after_k = pt.line_kept(line, ref), pt.line_kept(line, cur)
         row.setdefault("numbers", {})["line_kept"] = round(after_k, 3)
+        if not strong_lines:
+            # 線は下絵で、色で消えてよい（利用者の決まり）。線を強調しない画風では、色が線を覆った工程の出力を捨てない。
+            # 残る割合は測って記録だけする（line_integrity・下塗りの線の戻しと同じく、線を守るのは線を強調する画風のときだけ）
+            return
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})

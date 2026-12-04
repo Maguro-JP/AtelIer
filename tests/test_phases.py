@@ -1752,7 +1752,10 @@ class PreviewTest(unittest.TestCase):
                         mock.patch.object(pt, "line_kept", side_effect=line_kept), \
                         mock.patch.object(pt, "shrink_view", side_effect=shrink), \
                         mock.patch.object(pt, "prominence_fix", side_effect=prominence):
-                    got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), checks=Checks,
+                    # 線の見張り（line_guard）が線の消えた出力を採らないのは、線を強調する画風の頼みのときだけ
+                    # （線は下絵で、色で消えてよい。利用者の決まり）。その道は漫画の頼みで見る
+                    prompt = "1girl, manga, red scarf" if rejected_by == "line_guard" else "1girl, red scarf"
+                    got = phases.draw(Painter(), prompt, 5, (64, 96), Path(d), checks=Checks,
                                       confirm=confirm, on_preview=shown.append)
 
                 recheck = next(s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "縮めて見る")

@@ -6,6 +6,9 @@
 （目の色・端の筋と同じ型）。枠の外は 1 画素も変えない。
 直しが尽きたら（部位分けが読めない等で直しが絵を変えられないとき）、工程は止まらずに
 一番良い候補のまま最後まで進むことも確かめる。
+輪郭を戻す直しは暗い輪郭線を描き足すので、線を強調する画風（phases.wants_strong_lines）の頼みのときだけ掛ける
+（線は下絵で、線を残し強めるのは線を強調する画風のときだけ、という利用者の決まり）。流れの試験は漫画の頼みで見る。
+ほかの画風で線を足さないことは tests/test_lines_as_sketch.py が見る。
 """
 import tempfile
 import unittest
@@ -125,7 +128,10 @@ def tearDownModule():
     _THUMB.stop()
 
 
-def run_flow(ghost=True):
+STRONG = "1girl, manga, red scarf"   # 線を強調する画風の頼み
+
+
+def run_flow(ghost=True, prompt=STRONG):
     class P(ScenePainter):
         pass
     P.scene = staticmethod(lambda size: scene(size, ghost=ghost)[0])
@@ -133,13 +139,14 @@ def run_flow(ghost=True):
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
             mock.patch.object(pt, "parts", side_effect=lambda image: scene(image.size, ghost=ghost)[1]):
-        got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+        got = phases.draw(P(), prompt, 5, (64, 96), Path(d) / "k",
                           say=lambda m: None, checks=make_checks())
     return got
 
 
 class SeeThroughFlowTest(unittest.TestCase):
     def test_see_through_is_mended_and_flow_completes(self):
+        self.assertTrue(phases.wants_strong_lines(STRONG))
         got = run_flow()
         self.assertEqual(len(got["phases"]), len(phases.PHASES))   # 完走した
         mended = [m for row in got["history"] for m in row["mends"] if m["item"] == "透け"]
