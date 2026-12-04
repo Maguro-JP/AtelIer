@@ -831,10 +831,10 @@ def _dust_labels(image, base=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
     ディテールなのでゴミにしない（必要な線までゴミとして消される事故の再発防止）。
-    base（土台・ラフ）を渡すと、出どころの規則が効く: 土台の中で場面の物として
-    守られる印（模様・主役の近くの効果印など、_base_scene_mask）と重なる塊は
-    ゴミにしない。土台になかった塊と、土台自身のゴミ（隅の孤立点）はゴミのまま
-    （ゴミ監査 2026-11-27 の直し）。
+    base（土台・ラフ）を渡すと、出どころの規則が効く: 土台自身のゴミ判定でゴミに
+    ならなかった印（主役の中・線の近く・模様の仲間、_base_scene_mask）と重なる塊は
+    ゴミにしない。土台になかった塊と、土台自身のゴミ（主役の近くの斑点も含む）は
+    ゴミのまま。
     主役が読めなければ None"""
     import numpy as np
     got = _components(image)
@@ -889,11 +889,13 @@ def _dust_labels(image, base=None):
 def _base_scene_mask(base):
     """土台（ラフ）の中で「場面の物」として守られる小さい塊の画素（無ければ None）。
 
-    出どころの規則の対象は、土台に最初から描かれていた意図した印だけにする:
-    - 土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・模様の仲間）
-    - 主役の近くにある小さい塊（汗マーク・キラキラなど、主役に付随する効果の印）
-    土台の隅に孤立した点は、土台自身のゴミなので守らない。それは清書で消す対象
-    （清書の本来の仕事）で、出どころの規則で守ると二度と消えなくなる"""
+    守るのは、土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・
+    模様の仲間）だけ。なぞりで線が少しずれて、線の近くの欠片や模様の仲間が線画で
+    孤立して見えても、同じ物としてゴミにしない。
+    土台自身の物差しでゴミになる塊は、主役の近くにあっても守らない。ラフの汚れを
+    なぞった斑点は線画のゴミで、清書で消し、検品で数える対象（清書の本来の仕事）。
+    主役の近くの塊を「効果の印」として守ると、ラフの汚れが線画に残り、検品にも
+    出なくなった（832×1216 で主役から 66 画素以内の斑点が、数えられず消えなかった）"""
     import numpy as np
     try:
         from scipy import ndimage
@@ -910,16 +912,6 @@ def _base_scene_mask(base):
     cand = set(cand)
     keep = {k for k in range(1, len(sizes) + 1)
             if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand}
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
-    if anchor.any():
-        filled = ndimage.binary_fill_holes(anchor)
-        dist = ndimage.distance_transform_edt(~filled)
-        halo = max(4, int(min(lab.shape) * 0.08))
-        for k, sl in enumerate(ndimage.find_objects(lab), 1):
-            if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
-                continue
-            if float(dist[sl][lab[sl] == k].min()) <= halo:
-                keep.add(k)   # 主役の近くの小さい塊は、効果の印として守る
     if not keep:
         return None
     return ndimage.binary_dilation(np.isin(lab, list(keep)), iterations=2)
@@ -928,7 +920,8 @@ def _base_scene_mask(base):
 def dust(image, base=None) -> dict:
     """ゴミ: 主役から離れた所に孤立した、小さな暗い塊（点・汚れ）。主役の中や線の近くの
     小さな塊はディテールなので数えない。主役が無ければ読めない。
-    base（土台・ラフ）を渡すと、土台に最初からあった塊は数えない（出どころの規則）。
+    base（土台・ラフ）を渡すと、土台自身のゴミ判定でゴミでなかった印と重なる塊は数えない
+    （出どころの規則）。土台自身のゴミをなぞった塊は数える。
     返すのは {"readable", "boxes", "count"}。boxes は (x0, y0, x1, y1)"""
     got = _dust_labels(image, base)
     if got is None:
@@ -947,7 +940,8 @@ def dust_mask(image, base=None):
     """ゴミの塊そのものの囲み（L の絵）。dust と同じ物差しで選んだ塊の画素だけを囲む。
     枠の円で囲むと塊より何倍も広くなり、細い線の欠片が集まった所（顔など）では円が重なって広い面になる。
     その面を紙の色で消すと、絵が平らな塊に覆われる（検証 45696035067 の仕上げ）。
-    base（土台・ラフ）を渡すと、土台に最初からあった塊は囲まない（出どころの規則）。
+    base（土台・ラフ）を渡すと、土台自身のゴミ判定でゴミでなかった印と重なる塊は囲まない
+    （出どころの規則）。土台自身のゴミをなぞった塊は囲む。
     主役が読めなければ None"""
     import numpy as np
     from PIL import Image

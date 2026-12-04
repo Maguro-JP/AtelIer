@@ -1210,8 +1210,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """清書の実務: ゴミを塊そのものだけ消す。線の強弱は Gペンの画材（kind）のときだけ付ける
         （入り抜きと強弱は Gペンの線の質そのもの。鉛筆など他の画材の指定があるときは、
         その画材の線の質感のままにして強弱付けをしない）。
-        base（土台・ラフ）を渡すと、出どころの規則で土台に最初からあった印
-        （星・汗マーク・模様）は消さない。消すのは土台になかった新しい塊だけ。
+        base（土台・ラフ）を渡すと、出どころの規則で、土台自身のゴミ判定でゴミでなかった印
+        （主役の中・線の近く・模様）は消さない。土台になかった新しい塊と、土台の汚れを
+        なぞった塊は消す。
         返すのは (絵, 太らせた画素の数, 消す前のゴミの数。読めなければ None)"""
         ow = pt.outline_weight(img) if kind == "gpen" else None
         enough = ow is not None and ow >= pt.LINE_WEIGHT_LEAST
@@ -1290,7 +1291,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img is not None and pen_brush in ("pen", "gpen"):
             img = admit(img, pt.ink_levels(img), "線画（線をそろえる）")   # ペンの線にそろえる（紙は白、線は黒、色の面は紙に戻す）。線のレイヤーは色の上に乗せるので、薄い線・灰色の紙・色の面を残さない
         # 清書: 線の強弱を付け、残ったゴミを塊そのものだけ消して、線を仕上げる。
-        # 出どころの基準はなぞる前のラフ（base_line）。ラフにあった印は消さない
+        # 出どころの基準はなぞる前のラフ（base_line）。ラフでもゴミでなかった印は消さず、ラフの汚れをなぞった塊は消す
         say("清書しています（線の強弱を付け、ゴミを消す）")
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base_line)
         # 表示用の合成: ラフのレイヤーがあれば、薄くして線の下に敷く。返す絵（検品と
@@ -1675,7 +1676,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
             if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
-        d = pt.dust(img, base=st["layers"].get("ラフ"))   # 出どころの規則: ラフにあった印はゴミに数えない（清書の消し方と物差しをそろえる）
+        d = pt.dust(img, base=st["layers"].get("ラフ"))   # 出どころの規則: ラフでもゴミでなかった印は数えず、ラフの汚れをなぞった塊は数える（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
             regions += [(b, "dust") for b in d["boxes"]]
