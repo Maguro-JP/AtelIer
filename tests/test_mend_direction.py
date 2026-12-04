@@ -11,8 +11,8 @@
 - 囲みの中には、その囲みの直す内容の言葉だけを渡す
 
 担い手は 2 段の直し（two_stage.fix_hands）と Pro モードの工程（phases）。
-前は engine の _fix_hands で確かめていたが、その直しは本体から取り除き、
-同じ門（engine.flaws）と同じ梯子（FIX_STRENGTHS）を使う two_stage 側へ移した。
+AI モード本体（engine の _fix_hands）の直しの向きは tests/test_ai_mode_hand_mends.py が確かめ、
+ここでは同じ門（engine.flaws）と同じ梯子（FIX_STRENGTHS）を使う two_stage 側を確かめる。
 
 模型は読まない（描く所と検品は偽物に替える）。
 """

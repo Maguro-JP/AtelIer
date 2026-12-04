@@ -350,7 +350,7 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
         # なじませるのは囲みの内側だけ。囲みをぼかして外へ広げると、囲みの外の画素まで変わった
         soft = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)), mask)
         # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）をそのまま渡すと、
-        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。phases の fix_words と同じ決まり）
+        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。AI モード本体の _fix_hands と同じ決まり）
         words = fix_words(regions) or prompt
         from atelier.files import sent
         sent.record("手の直し", words, negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes")
