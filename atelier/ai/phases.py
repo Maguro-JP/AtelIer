@@ -121,7 +121,7 @@ PHASES = [
     ("光源", "光の向き 1 つ", "光の来る側", "左右・上下の明るさの差（dx, dy）"),
     ("影", "影 1 段目・2 段目", "影の向きのそろい、影が光より明るくないか", "影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
     ("ハイライト", "光と艶（物の艶、水の光、葉のつや。目のある物は目の光）", "目の中の光、水の光、葉のつや", "両目の一番明るい画素（eye_max）、水の明るさの広がり、葉の明るさの広がり"),
-    ("ディテール", "前の工程から増えた汚れの見張り（模型で描き重ねない。新しい物も質感の言葉も足さない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
+    ("ディテール", "頼みの言葉だけで質感と小さい印を描き足す（線と顔の枠は前の絵のまま。新しい物も質感の言葉も足さず、前より汚れる描き重ねは採らない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
     ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
 ]
 NAMES = [p[0] for p in PHASES]
@@ -1411,19 +1411,59 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say("頼みの網点を、影の側に道具で入れています")
         return pt.keep_clean(img, out, pt.face_box(st.get("points") or {})), True
 
+    def detail_pass(img, seed):
+        """ディテールの描き重ね。返すのは (採った絵か None, 採らなかった訳)。
+        模型に渡すのは頼みの言葉だけ（phase_prompt。前は頼んでいない質感の言葉 DETAIL_WORDS を足して描き重ね、斑点を撒いた）。
+        色と明るさの見張り（keep_tone）、潰れの見張り、増えた斑点・ブツブツの見張りを描き重ねそのもので測り（守ったあとの絵で
+        測ると潰れた影を見逃す）、通った物も線（暗い画素と外の 1 画素）と顔の枠は前の工程の絵のままにして、最後に門（admit）を通す。
+        汚さないために描くことをやめると、工程として数えるのに絵が変わらない空の工程になるので、汚さずに足した物だけを採る形にする"""
+        if not can_refine:
+            return None, "この模型は絵に描き重ねられないので、この工程で足す物はありません"
+        say("ディテールを描き足しています（頼みの言葉だけで、線と顔の枠は前の絵のまま）")
+        tell(phase_prompt(8))
+        out = painter.refine(phase_prompt(8), seed, img, strength=SHINE, on_step=on_step)
+        if out is None or out.size != img.size:
+            return None, "模型が描き重ねた絵を返さなかったので、この工程で足す物はありません"
+        n_tones = len(tones)
+        out = keep_tone(out, img, "ディテール")
+        if out is img or (len(tones) > n_tones and tones[-1].get("kept_ref")):
+            # 色合わせでも霞み・枠・色褪せが残り、見張りが前の絵に戻した。描き足した物は残っていないので、採らなかったと知らせる
+            return None, "描き足すと色と明るさが前の絵から崩れるので、描き足した絵は採りません"
+        tb, ta = pt.tone(img), pt.tone(out)
+        if ta["contrast"] < tb["contrast"] * TONE_CRUSH or ta["dark"] > tb["dark"] + 25:
+            return None, "描き足すと影や濃い細部が潰れるので、描き足した絵は採りません"
+        db, da = pt.detail_density(img), pt.detail_density(out)
+        if (db.get("readable") and da.get("readable")
+                and (da["density"] < db["density"] * DETAIL_CRUSH or da["sharp"] < db["sharp"] * DETAIL_CRUSH)):
+            return None, "描き足すと質感が潰れる（ぼやける）ので、描き足した絵は採りません"
+        if pt.new_specks(img, out) > SPECKS_MOST or pt.new_bumps(img, out) > SPECKS_MOST:
+            return None, "描き足すと斑点やブツブツが増えて前の絵より汚れるので、描き足した絵は採りません"
+        out = pt.restore_new_marks(img, out)   # 境目未満の新しい点も、前の絵の色に戻す
+        out = pt.keep_clean(img, out, pt.face_box(st.get("points") or {}))
+        out = admit(img, out, "ディテール")
+        if out is img:
+            return None, "描き足すと前の絵より汚れるので、描き足した絵は採りません"
+        return out, ""
+
     def d_detail(v):
-        """ディテール: 模型で描き重ねない。前は頼んでいない質感の言葉（DETAIL_WORDS）を足して絵全体を描き重ね、
-        斑点やブツブツを撒いて絵を汚した（汚す工程になっていた）。今は入り口の絵を残して汚れの見張りの基準にし、
-        頼みに網点・トーンがあるときだけ影の側に柄を入れる"""
+        """ディテール: 前の工程の絵に、頼みの言葉だけで質感と小さい印を描き足す。線と顔の枠は前の絵のまま残し、
+        前より汚れる描き重ねは採らない（仕上げとディテールで絵を汚さない。汚さなければ工程が進むほど奇麗になる）。
+        頼みに網点・トーンがあれば、描き足した後に影の側へ柄を入れる"""
         img = st["image"]
         if img is None:
             return {"image": img}
-        img, toned = tone_pattern(img)
-        st["detail_entry"] = img   # 汚れの見張りの基準。頼みの網点を入れた後の絵にする（頼んだ柄を汚れと数えて戻さない）
-        say("ディテール: 絵を描き重ねずに、影の締まりと汚れが増えていないかを確かめます" + ("（頼みの網点を入れました）" if toned else ""))
+        out, why = detail_pass(img, st["seed"] + v * 1000)
+        drawn = out is not None
+        if not drawn:
+            out = img
+        out, toned = tone_pattern(out)
+        # 汚れの見張りの基準。描き足した分は detail_pass の中で入り口の絵と比べたので、入り口の絵にする。
+        # 頼みの網点を入れたときは入れた後の絵にする（頼んだ柄を汚れと数えて戻さない）
+        st["detail_entry"] = out if toned else img
         # 頼みの網点は利用者が頼んだ柄。点の柄は物差しでは斑点に見えるので、工程の出口の門では比べない
-        return {"image": img, "numbers": {"detail": pt.detail_density(img).get("density")}, "gate": not toned,
-                "idle": None if toned else "頼みに柄の指定が無いので、この工程で足す物はありません（模型で描き重ねず、汚れが増えていないかを次の確かめで見ます）"}
+        return {"image": out, "words": [phase_prompt(8)] if can_refine else [],   # 採らなかった回も、模型に渡した言葉は残す
+                "numbers": {"detail": pt.detail_density(out).get("density")}, "gate": not toned,
+                "idle": None if (drawn or toned) else f"{why}（汚れが増えていないかを次の確かめで見ます）"}
 
     def draws(i):
         return i in DRAWS or (line_art and i == 4)   # 線の仕上げも描く工程
