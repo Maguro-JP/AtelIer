@@ -30,29 +30,20 @@ class EngineOneShotTest(unittest.TestCase):
             checks["n"] += 1
             return {"readable": True, "missing": ["hand up"], "extra": [], "people": [], "body": [], "read": {}}
 
-        fixes = {"n": 0}
-
-        def fix(self, image, *a, **k):
-            # 本物の直しと同じく、新しい絵を返して直しの記録を残す（が、検品の崩れは消えない）
-            fixes["n"] += 1
-            self.hand_rounds = [{"round": 0, "bad": []}]
-            return Image.new("RGB", image.size, (10, 20, 30))
-
         with mock.patch("atelier.qc.request_check.check", side_effect=req_check), \
                 mock.patch("atelier.qc.request_check.summary", return_value=""), \
                 mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
                 mock.patch("atelier.qc.sanity.summary", return_value=""), \
                 mock.patch("atelier.ai.director.slack", return_value={"bad": []}), \
-                mock.patch.object(Studio, "_fix_hands", fix), \
-                mock.patch.object(Studio, "_fix_found", lambda self, image, *a, **k: image):
+                mock.patch.object(painter, "redraw", wraps=painter.redraw) as redraw:
             _prompt, path = s.draw("1girl, hand up", 7)
-        return painter, checks, fixes, finishers.sidecar(path)
+        return painter, checks, redraw, finishers.sidecar(path)
 
     def test_one_paint_one_check_no_fixes(self):
-        painter, checks, fixes, meta = self._draw_with_always_bad_check()
+        painter, checks, redraw, meta = self._draw_with_always_bad_check()
         self.assertEqual(len(painter.calls), 1, "AI モードで 2 回以上描いた")
         self.assertEqual(checks["n"], 1, "AI モードで検品を繰り返した")
-        self.assertEqual(fixes["n"], 0, "AI モードで直しが呼ばれた")
+        redraw.assert_not_called()
         self.assertEqual(len(meta["redraws"]), 1)
         self.assertIn("描かれていない: hand up", meta["redraws"][0]["bad"])
         self.assertFalse(meta["passed"], "崩れが残ったのに合格で保存された")
