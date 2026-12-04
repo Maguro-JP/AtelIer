@@ -292,6 +292,9 @@ class Canvas(QGraphicsView):
             self.ruler_handles.append(hd)
         from atelier.paint.redpen import RedPen
         self.redpen = RedPen()   # 赤ペン先生の印。レイヤーとは別に持ち、保存する絵にも AI に渡す絵にも入れない
+        # 印の操作がどの絵の操作のあとかを覚えさせる（元に戻す・やり直すで、印と絵の操作を新しい方から戻すため）
+        self.redpen.where = lambda: (self.undo_stack[-1] if self.undo_stack else None,
+                                     self.redo_stack[-1] if self.redo_stack else None)
         self.scene().addItem(self.redpen)
         self.redpen_shape = "free"   # 赤ペンの印の取り方（free・ellipse・rect・auto）
         self._shape_from: QPointF | None = None   # 丸・四角・自動選択を引き始めた所
@@ -819,17 +822,22 @@ class Canvas(QGraphicsView):
             self.rebuild()
 
     def undo(self):
-        # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）
-        if self.tool == "redpen" and self.redpen.undo():
-            self.history_changed.emit()
-            return
+        # 赤ペンの印の操作（足す・1 つ消す・全部消す・指示の書き直し）は絵の操作と 1 つの並びにし、どの道具でも新しい方から戻す。
+        # 前は道具が赤ペンのときだけ印を戻したので、レイヤーの欄で消した印が戻らず、代わりに前の絵の操作が戻っていた。
+        # 記録の無い印（作業ファイルから開いた印）は、今までどおり赤ペンの道具のときだけ外す
+        pen = self.redpen
+        if pen.ahead(self.undo_stack[-1] if self.undo_stack else None) or (
+                not pen.ops and self.tool == "redpen" and pen.marks):
+            if pen.undo():
+                self.history_changed.emit()
+                return
         if self.undo_stack:
             self._apply(self.undo_stack.pop(), self.redo_stack)
             self.redo_names.append(self.undo_names.pop())
             self.history_changed.emit()
 
     def redo(self):
-        if self.tool == "redpen" and self.redpen.redo():
+        if self.redpen.redo_ahead(self.redo_stack[-1] if self.redo_stack else None) and self.redpen.redo():
             self.history_changed.emit()
             return
         if self.redo_stack:

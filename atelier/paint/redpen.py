@@ -33,10 +33,16 @@ class RedPen(QGraphicsItem):
         self.focus = 0   # 指示を見せる印の番号（カーソルを合わせた・欄で選んだ印だけ。札を出しっぱなしにすると絵が隠れる）
         self.drawing: list[QPointF] | None = None
         self.size = (0, 0)
-        self.undone: list[tuple] = []   # 元に戻した印（やり直すで戻す）
-        # 印の操作の並び。("add",) は足した印、("rm", 番号, 点, 指示, 形) は 1 つずつ消した印。
+        # 元に戻した操作（やり直すで戻す）。どれも最後の値に、その時の絵のやり直すの一番上（_at(1)）を持つ
+        self.undone: list[tuple] = []
+        # 印の操作の並び。("add", …) は足した印、("rm", 番号, 点, 指示, 形, …) は 1 つずつ消した印、
+        # ("clear", 印, 指示, 形, 隠す, …) は全部消した印、("text", 番号, 前の指示, …) は書き直した指示。
+        # どれも最後の値に、その時の絵の元に戻すの一番上（_at(0)）を持つ。
         # 元に戻すは最後の操作を戻す。前は最後の印を外すだけで、消した印は戻らず、残っていた別の印まで消えた
         self.ops: list[tuple] = []
+        # 絵の元に戻す・やり直すの一番上（無ければ None）を返す。キャンバスが渡す。
+        # 印の操作と絵の操作を 1 つの並びにし、新しい方から戻すため、操作ごとにその時の一番上を覚える
+        self.where = None
         self.on_change = None   # 印が増えた・消えたときに呼ぶ（レイヤーの欄に「赤ペン」を出し入れする）
         self.setZValue(1e9 - 2)
         self.setAcceptHoverEvents(True)
@@ -62,9 +68,15 @@ class RedPen(QGraphicsItem):
             self.hidden[n - 1] = hidden
             self.update()
 
-    def set_text(self, n: int, note: str):
+    def set_text(self, n: int, note: str, keep_undone: bool = False):
+        """番号 n（1 から）の印の指示を書き直す。元に戻すで前の指示に戻る"""
         if 1 <= n <= len(self.texts):
+            old = self.texts[n - 1]
             self.texts[n - 1] = note.strip()
+            if self.texts[n - 1] != old:
+                if not keep_undone:
+                    self.undone.clear()
+                self.ops.append(("text", n, old, self._at(0)))
             self.update()
 
     def shown(self) -> list[int]:
@@ -103,7 +115,7 @@ class RedPen(QGraphicsItem):
         self.shapes.append(path)
         self.hidden.append(False)
         self.undone.clear()
-        self.ops.append(("add",))
+        self.ops.append(("add", self._at(0)))
         self.update()
         self._changed()
         return len(self.marks)
@@ -120,7 +132,7 @@ class RedPen(QGraphicsItem):
     def end(self):
         self.drawing = None
         self.undone.clear()
-        self.ops.append(("add",))
+        self.ops.append(("add", self._at(0)))
         self.update()
         self._changed()
 
@@ -128,11 +140,42 @@ class RedPen(QGraphicsItem):
         if self.on_change is not None:
             self.on_change()
 
+    def _at(self, k: int):
+        """絵の元に戻す（k=0）・やり直す（k=1）の今の一番上"""
+        return self.where()[k] if self.where is not None else None
+
+    def ahead(self, top) -> bool:
+        """最後の印の操作が、絵の元に戻すの一番上（top）より新しいか（元に戻すで先に戻すのは印か）"""
+        return bool(self.ops) and (top is None or self.ops[-1][-1] is top)
+
+    def redo_ahead(self, top) -> bool:
+        """最後に元に戻した印の操作が、絵のやり直すの一番上（top）より新しいか（やり直すで先に戻すのは印か）"""
+        return bool(self.undone) and (top is None or self.undone[-1][-1] is top)
+
     def undo(self) -> bool:
-        """最後の操作を戻す。1 つずつ消した直後なら消した印を戻し、そうでなければ最後の印を外す（やり直すで戻せる）"""
-        last = self.ops.pop() if self.ops else ("add",)
+        """最後の操作を戻す。1 つずつ消した・全部消した直後なら消した印を戻し、指示を書き直した直後なら前の指示に戻し、
+        そうでなければ最後の印を外す（やり直すで戻せる）"""
+        last = self.ops.pop() if self.ops else ("add", None)
+        if last[0] == "text":
+            _k, n, old, _a = last
+            if 1 <= n <= len(self.texts):
+                self.undone.append(("text", n, self.texts[n - 1], self._at(1)))
+                self.texts[n - 1] = old
+            self.update()
+            self._changed()
+            return True
+        if last[0] == "clear":
+            _k, marks, texts, shapes, hidden, _a = last
+            self._fill_shapes()
+            while len(self.hidden) < len(self.marks):
+                self.hidden.append(False)
+            self.marks[:0], self.texts[:0], self.shapes[:0], self.hidden[:0] = marks, texts, shapes, hidden
+            self.undone.append(("clear", self._at(1)))
+            self.update()
+            self._changed()
+            return True
         if last[0] == "rm":
-            _k, n, pts, note, shape = last
+            _k, n, pts, note, shape, _a = last
             n = min(n, len(self.marks) + 1)
             self._fill_shapes()
             self.marks.insert(n - 1, pts)
@@ -141,13 +184,14 @@ class RedPen(QGraphicsItem):
             while len(self.hidden) < len(self.marks) - 1:
                 self.hidden.append(False)
             self.hidden.insert(n - 1, False)
-            self.undone.append(("remove", n))
+            self.undone.append(("remove", n, self._at(1)))
             self.update()
             self._changed()
             return True
         if not self.marks:
             return False
-        self.undone.append((self.marks.pop(), self.texts.pop(), self.shapes.pop() if self.shapes else None))
+        self._fill_shapes()
+        self.undone.append(("add", self.marks.pop(), self.texts.pop(), self.shapes.pop(), self._at(1)))
         self.hidden.pop()
         self.update()
         self._changed()
@@ -156,17 +200,28 @@ class RedPen(QGraphicsItem):
     def redo(self) -> bool:
         if not self.undone:
             return False
-        if self.undone[-1] and self.undone[-1][0] == "remove":   # 戻した「1 つ消す」をもう一度消す
-            _k, n = self.undone.pop()
+        kind = self.undone[-1][0]
+        if kind == "remove":   # 戻した「1 つ消す」をもう一度消す
+            _k, n, _a = self.undone.pop()
             undone = list(self.undone)
             self.remove(n)
             self.undone = undone
             return True
-        pts, note, *rest = self.undone.pop()
-        self.ops.append(("add",))
+        if kind == "clear":    # 戻した「全部消す」をもう一度消す
+            self.undone.pop()
+            self.remove_all(keep_undone=True)
+            return True
+        if kind == "text":     # 戻した指示の書き直しをもう一度書く
+            _k, n, note, _a = self.undone.pop()
+            self.set_text(n, note, keep_undone=True)
+            self._changed()
+            return True
+        _k, pts, note, shape, _a = self.undone.pop()
+        self._fill_shapes()
+        self.ops.append(("add", self._at(0)))
         self.marks.append(pts)
         self.texts.append(note)
-        self.shapes.append(rest[0] if rest else None)
+        self.shapes.append(shape)
         self.hidden.append(False)
         self.update()
         self._changed()
@@ -176,14 +231,37 @@ class RedPen(QGraphicsItem):
         """番号 n（1 から）の印だけを消す。元に戻すで戻せる"""
         if 1 <= n <= len(self.marks):
             self._fill_shapes()
-            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1)))
+            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1), self._at(0)))
             if n - 1 < len(self.hidden):   # 隠す印の並びが短いときに消すと、ここで落ちていた
                 self.hidden.pop(n - 1)
             self.focus = 0
             self.update()
             self._changed()
 
+    def remove_all(self, keep_undone: bool = False):
+        """印を全部消す（利用者の「赤ペンの印を全部消す」）。1 つの操作として覚え、元に戻すで印と指示が全部戻り、
+        やり直すでまた消える。前は clear で消していたので元に戻すの記録が無く、元に戻すが代わりに絵の操作を戻していた"""
+        if not self.marks:
+            return
+        self._fill_shapes()
+        while len(self.hidden) < len(self.marks):
+            self.hidden.append(False)
+        if not keep_undone:
+            self.undone.clear()
+        self.ops.append(("clear", list(self.marks), list(self.texts), list(self.shapes), list(self.hidden), self._at(0)))
+        self.marks.clear()
+        self.texts.clear()
+        self.shapes.clear()
+        self.preview = None
+        self.hidden.clear()
+        self.focus = 0
+        self.drawing = None
+        self.update()
+        self._changed()
+
     def clear(self):
+        """絵を替えたときに印を捨てる。元に戻すの記録も残さない（前の絵の印を新しい絵の上で戻さないため）。
+        利用者が押す「全部消す」は remove_all"""
         self.ops.clear()
         self.marks.clear()
         self.texts.clear()

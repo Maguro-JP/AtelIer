@@ -351,8 +351,10 @@ class AiResultsMixin:
             self.canvas.redpen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            for _ in range(len(self.canvas.redpen.marks)):
-                self.canvas.redpen.undo()
+            # 印が無くなるまで戻す。指示の書き直しも元に戻すの並びに入ったので、印の数だけ戻すと指示だけが戻って印が残る
+            pen = self.canvas.redpen
+            while pen.marks and pen.undo():
+                pass
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
