@@ -13,6 +13,7 @@ from __future__ import annotations
 import cdhome
 import csv
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -155,7 +156,27 @@ def unknown(prompt: str, vocab: set | None = None) -> list[str]:
 PEOPLE_TAGS = ("1girl", "1boy", "1other", "2girls", "3girls", "4girls", "5girls", "6girls",
                "2boys", "3boys", "multiple girls", "multiple boys", "multiple views")
 INVENTORY_LEAST = 0.35   # 棚卸しの下限。見張り表の extras（0.3）より高めに置く（私の推測。候補が増える分、仕分けの質に依存するため）
-INVENTORY_MOST = 12      # 候補の上限（私の推測。多いと判断の答えの形が崩れやすい。確からしさの高い順に残す）
+# 棚卸しでは SKIP の語を語として見る。部分一致では heart（art）・shotgun（shot）・flashlight（light）・drink（ink）・
+# bodysuit（body）のような物の名前まで捨て、読めた頼んでいない物を数え落としていた
+_SKIP_WORDS = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in SKIP) + r")\b")
+# 名詞の句を閉じる語（前置詞・接続詞と、missing() が知っている持ち方の言い方）。頼みの句の中で、この語の前に来る語が
+# 頼んだ物そのもの（sword on back の sword）。英語の文法の語で、物の意味の表ではない
+_PHRASE_END = ("on", "in", "at", "with", "from", "over", "under", "behind", "between", "near", "by", "of", "and",
+               "for", "to", "into", "onto", "around", "against", "beside", "across", "inside", "through", "above",
+               "below", "holding", "wearing", "carrying")
+
+
+def _asked_itself(t: str, asked: list[str]) -> bool:
+    """読めたタグ t が、頼みのどれかの句で頼んだ物そのものか。句の終わり（red scarf の scarf、holding sword の sword）か、
+    名詞の句を閉じる語の前（sword on back の sword）にあれば頼んだ物そのもの。前は頼みの文字列との部分一致で外していたので、
+    cat ears を頼んで描かれた猫（cat）や、cathedral の中の cat まで、頼んだことにして数え落としていた。
+    句の頭の飾りの語（cat ears の cat）は頼んだ物そのものではないので候補に残し、頼みの一部かは思考の模型が判断する。
+    -ing の語は後ろに目的の語を取る動き（holding sword の holding、drinking tea の drinking）で、頼んだ動きそのもの"""
+    end = r"(?:$|\s+(?:" + "|".join(_PHRASE_END) + r")\b)"
+    head = re.compile(r"(?:^|\s)" + re.escape(t) + end)
+    whole = re.compile(r"(?:^|\s)" + re.escape(t) + r"(?=\s|$)")
+    verb = t.endswith("ing")
+    return any(head.search(a) or (verb and whole.search(a)) for a in asked)
 
 
 def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
@@ -164,16 +185,17 @@ def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[st
     名前は付いているのに表に無い頼んでいない物が、黙って捨てられていた（名前の付けられない物の漏れの大部分）。
     ここでは絞りをやめて全量を候補にし、「頼みの一部か・頼んだ場所に当たり前にある物か」は思考の模型が
     その回の頼みで判断する（atelier/qc/request_check.inventory_of。言葉の意味を検品側に固定しない）。
-    ここでする除外は、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ"""
-    low = prompt.lower()
+    ここでする除外は、頼んだ物そのものと、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ。
+    件数では打ち切らない。上限の件数で切ると、アニメ絵では髪・目・表情・服のタグで枠が埋まり、
+    低めに読めた椅子・鉢植え・猫が候補に入らなかった（読めた頼んでいない物は全部数える決まり）"""
+    # 読めたタグは下線を空白にしてある（_load）。頼みも同じ書き方にそろえて比べる（red_scarf と書いた頼みの scarf）
+    asked = [x.strip() for x in prompt.lower().replace("_", " ").split(",") if x.strip()]
     taken = set(EXTRA_COUNT) | set(MANY_COUNT)
     out = []
     for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
-        if p < least or t in low or t in PEOPLE_TAGS or t in taken or any(w in t for w in SKIP):
+        if p < least or t in PEOPLE_TAGS or t in taken or _asked_itself(t, asked) or _SKIP_WORDS.search(t):
             continue
         out.append(t)
-        if len(out) >= INVENTORY_MOST:
-            break
     return out
 
 

@@ -343,9 +343,14 @@ def judge_inventory(prompt, candidates, model="auto") -> set | None:
         model = _default_model()
     if model is None:
         return None
+    # 答えは候補の一部を並べた JSON の配列なので、候補を全部並べても収まる長さを渡す。棚卸しは読めた物を全部
+    # 候補にするので、決まった 200 では候補が多い回に答えが途中で切れ、判断できなかった扱いになって、頼みの一部の物
+    # まで崩れに数えていた。トークンは 1 バイト以上なので、全部を字下げ付きで並べたバイト数を超えない（余りの 32 は
+    # 答えを囲む ``` の分）
+    room = len(json.dumps(candidates, ensure_ascii=False, indent=2).encode("utf-8")) + 32
     try:
         reply = model.ask(INVENTORY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
-                          max_tokens=200, one_line=False)
+                          max_tokens=max(200, room), one_line=False)
     except Exception:   # 模型が落ちても検品の流れを止めない
         return None
     return parse_belong(reply, candidates)
