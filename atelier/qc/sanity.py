@@ -344,8 +344,9 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         # 塊の数も記録だけにする。膝に置いた手で腕が 2 つに切れ、外れ 1・当たり 0 だった（library の 44 枚）
         res["info"] = list(parts["extra"])
         # 説明の付かない領域（名前の付けられない物の第2段）: 部位分けと骨組みで説明できる領域を塗り、
-        # 人物の輪郭の内側に囲まれて残った塊を記録する。枠は phases のアタリの直し
-        # （囲んで周りの色で埋める fill_unexplained）に渡る
+        # 人物の輪郭の内側に囲まれて残った塊を記録するだけにし、bad には入れない。腕と胴の間の背景のような
+        # 描けている所も拾う（誤検出が多い）ので、bad に入れると AI モード・2 段・手動の検品・Pro モードが
+        # 正しい絵を崩れとして数え、描き直させて壊す。測り方が直るまでは記録（unexplained）と知らせだけに使う
         try:
             from atelier.qc import hand_check as handcheck
             from atelier.qc import unexplained
@@ -356,8 +357,6 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
                 kp = {}
             un = unexplained.regions(seg, bones=unexplained.bones_of(kp))
             res["unexplained"] = {"available": True, "regions": un}
-            if un:
-                res["bad"].append(f"説明の付かない領域がある（{len(un)} か所）")
         except Exception:   # noqa: BLE001  部品が無い環境では黙って無効（記録は available が False のまま）
             pass
         hidden, faces = face_hidden(im, seg)
