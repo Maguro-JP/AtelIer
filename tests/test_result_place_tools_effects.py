@@ -71,6 +71,32 @@ class ResultPlaceToolsEffectsTest(unittest.TestCase):
         self.assertEqual(opened.convert("RGBA").getchannel("A").getextrema(), (255, 255))   # 透明だらけの絵を開かない
         return opened.convert("RGB")
 
+    def separate_failed(self, run):
+        """「別ファイル」で開けなかったとき、キャンバスに触らず、開けなかったことだけを知らせ、開いたとは知らせないことを見る。
+        PySide6 の静的な startDetached は (成否, pid) の組を返す（開けないと (False, -1)）。run の返りを返す"""
+        c = self.w.canvas
+        self.w.settings.set("result_place", "別ファイル")
+        names = [l.name for l in c.layers]
+        with mock.patch("PySide6.QtCore.QProcess.startDetached", return_value=(False, -1)), \
+                mock.patch.object(self.w, "notify") as said:
+            got = run()
+        self.assertEqual([l.name for l in c.layers], names)                    # 今のキャンバスには触らない
+        kinds = [(a.args[0], a.args[1] if len(a.args) > 1 else a.kwargs.get("kind", "info")) for a in said.call_args_list]
+        self.assertIn(("別ファイルで開けませんでした", "error"), kinds)
+        self.assertEqual([k for k in kinds if k[1] == "ok"], [])                 # 開けなかったのに開いたと知らせない
+        return got
+
+    def test_fix_tool_separate_file_failed_does_not_say_opened(self):
+        from atelier.ai import fix_menu
+        self.mark()
+        self.assertFalse(self.separate_failed(lambda: fix_menu.apply_tool(self.w, "erase")))
+
+    def test_effect_separate_file_failed_does_not_say_opened(self):
+        base = figure()
+        out = base.copy()
+        out.paste((0, 200, 0), (10, 10, 40, 40))
+        self.separate_failed(lambda: self.w._place_finished("detail", base, out))
+
     def test_fix_tool_opens_whole_result_in_separate_file(self):
         from atelier.ai import fix_menu
         self.mark()

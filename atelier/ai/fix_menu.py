@@ -149,7 +149,8 @@ def apply_tool(win, key: str, n: int = 0) -> bool:
         # ほかの加工と同じく設定「AI の結果の置き場」に従い、今のキャンバスには触らずに別の窓で開く。
         # 開くのは道具を掛けた絵全体（変わった画素だけのレイヤーを開くと、透明だらけの絵になる）。囲みの外は道具が変えない
         out.save(path)
-        win.put_result(str(path), label)
+        if not win.open_in_new_file(str(path)):   # 開けなかったことは open_in_new_file が知らせる。「開きました」と偽らない
+            return False
         win.notify(f"{label}（別ファイル）", "ok", f"{count} 画素を変えた絵を別ファイルで開きました。今の絵は変えていません")
         return True
     finishers.effect_layer(base, out).save(path)

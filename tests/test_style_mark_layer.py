@@ -91,6 +91,32 @@ class StyleMarkLayerTest(unittest.TestCase):
         self.assertEqual(alpha.getpixel((25, 25)), 255)            # 囲みの中は描き替えた絵
         self.assertEqual(getattr(self.w, "_mark_only", 0), 0)      # 印だけに掛ける印は、掛けたあとに戻す
 
+    def test_style_from_mark_opens_whole_picture_in_separate_file(self):
+        """設定「別ファイル」なら、今のキャンバスに触らずに、元の絵に囲みの中だけ画風を掛けた絵全体を別のウィンドウで開く。
+        囲みの中だけのレイヤー（囲みの外が透明）を開くと、透明だらけの絵になる"""
+        from atelier.app.main_window import qimage_to_pil
+        c = self.w.canvas
+        self.mark((10, 10, 40, 40))
+        before = qimage_to_pil(c.flatten()).convert("RGB")
+        inside = finishers.binary(qimage_to_pil(c.redpen.masks()[0]).convert("L"), before.size)
+        self.w.settings.set("result_place", "別ファイル")
+        names = [l.name for l in c.layers]
+        with mock.patch.object(finishers, "run_chain", fake_chain), \
+                mock.patch.object(type(self.w), "_finisher_ready", lambda *_: (True, "")), \
+                mock.patch("PySide6.QtCore.QProcess.startDetached", return_value=(True, 1)) as start:
+            self.w.style_mark("style_anime", 1)
+            self.wait()
+        self.assertEqual([l.name for l in c.layers], names)                    # 今のキャンバスには触らない
+        self.assertTrue(start.called, "別ファイルで開いていません")
+        args = start.call_args[0][1]
+        self.assertEqual(args[-2], "--open")
+        opened = Image.open(args[-1]).convert("RGBA")
+        self.assertEqual(opened.getchannel("A").getextrema(), (255, 255))       # 透明だらけの絵を開かない
+        opened = opened.convert("RGB")
+        self.assertEqual(opened.getpixel((25, 25)), (0, 200, 0))                # 囲みの中は描き替えた絵
+        outside = ImageChops.multiply(ImageChops.difference(before, opened).convert("L"), ImageChops.invert(inside))
+        self.assertIsNone(outside.getbbox())                                    # 囲みの外は元の絵のまま
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -480,8 +480,9 @@ class CanvasMenuMixin:
             # 大きさの変わらない加工なので、透過と同じく一番上の新しいレイヤーに置き、設定「別ファイル」なら別の窓で開く。
             # キャンバスを置き換えると、利用者のレイヤーが 1 枚に潰れ、赤ペンの印は元に戻すでも戻らなかった
             if self.settings.get("result_place") == "別ファイル":
-                self.put_result(str(got), "背景を消した絵")
-                self.notify("背景を消した絵を別ファイルで開きました", "ok", "今の絵は変えていません")
+                # 開けなかったときは open_in_new_file が知らせる。そのときに「開きました」と重ねて偽らない
+                if self.open_in_new_file(str(got)):
+                    self.notify("背景を消した絵を別ファイルで開きました", "ok", "今の絵は変えていません")
                 return
             before = self._reveal_start()
             self.canvas.place_result(str(got), "背景を消した絵", hide_below=True)   # 下を隠さないと、消した背景が下の絵で埋まって見える
