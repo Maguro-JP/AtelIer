@@ -521,6 +521,7 @@ class AiResultsMixin:
         self.activity.status(f"{name}を仕上げています" if finish else f"{name}を検品しています")
         self.before_heavy(getattr(studio, "painter", None))
         self._adopting = path
+        self._adopting_step = "仕上げ" if finish else "検品"   # 止めたときの知らせに使う（仕上げずに検品だけの回で「仕上げを止めました」と出さない）
 
         def work(on_step):
             task = self.task

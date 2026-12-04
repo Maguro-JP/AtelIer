@@ -252,9 +252,10 @@ class ResultsAndProgressMixin:
         t0 = time.time()
         if not self._halt("止めました"):
             return
-        if getattr(self, "_adopting", None):   # 採用した案を仕上げている途中で止めた。小さい案は履歴に残っている
+        if getattr(self, "_adopting", None):   # 採用した案を仕上げている（検品している）途中で止めた。案は履歴に残っている
             self._adopting = None
-            self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
+            step = getattr(self, "_adopting_step", "仕上げ")
+            self.say(f"{step}を止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None

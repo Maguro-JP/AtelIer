@@ -2465,7 +2465,7 @@ class Studio:
 
     def inspect_adopted(self, path, on_status=None) -> dict:
         """採用した案（仕上げた絵）を、AI モードの 1 枚と同じ検品（頼んだ物・体の数と目・手と指）に 1 回だけ通す。
-        返すのは {"left": 残った崩れ, "checked": 頼んだ物と体の数と目を読めたか, "hands": 手と指の検品の結果}。
+        返すのは {"left": 残った崩れ, "checked": 3 つの検品がどれも走ったか, "hands": 手と指の検品の結果}。
         案は描くだけで検品しない（選ばれない案まで検品すると、案の数だけ待つ）ので、検品は採用した 1 枚にここで掛ける。
         仕上げは絵全体に描き重ねて新しい絵を作るので、案ではなく仕上げた絵を見る（描き重ねで出た崩れを見逃さない）。
         ここでは直さない（AI モードと同じく 1 回。直しは採用のあとに赤ペンで頼む）。検品で落ちても採用した絵は渡し、
@@ -2488,7 +2488,12 @@ class Studio:
         except Exception as e:   # noqa: BLE001  検品で落ちても、採用した絵は渡す
             say(f"検品で止まりました（{explain(e)}）")
         self._inspect(path, say)
-        return {"left": left, "checked": checked, "hands": self.last_check}
+        hands = self.last_check
+        if not isinstance(hands, dict) or hands.get("reason"):
+            # 手と指の検品が部品の無さや例外で走らなかった（reason がある）絵は、手と指を見ていないだけで崩れが無いのではない。
+            # 頼んだ物と体の数と目を読めても「検品できた」にしない（崩れ 0 件として「キャンバスに出しました」で渡していた）
+            checked = False
+        return {"left": left, "checked": checked, "hands": hands}
 
     def _swap_painter(self, m, say=lambda msg: None):
         """絵の模型を替える。前の模型は降ろしてから読み、禁止ワードは引き継ぐ"""
