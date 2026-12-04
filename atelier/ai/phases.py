@@ -28,7 +28,8 @@
   次の直す工程は囲みを広げ、強さを上げる。回数では切らない。崩れの重さがそれまでの一番軽い所より PROGRESS_MIN 以上
   下がらない直し（進まなかった直し）が NO_PROGRESS 回続いたら、替える手が無くなったとして聞く工程で利用者に聞く。
   重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
-- 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（サムネイル・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
+- 模型に渡す言葉は、どの工程でも頼みを訳した言葉だけ。線の工程にも画材の言葉（鉛筆・ペン・Gペン・水彩）や背景の言葉（white background）を足さない。
+  鉛筆・ペン・Gペンの見た目は画素の処理（rough_from、ink_levels、clean_lines の強弱）で作る。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
 - 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
 - 描く処理・清書・直し・後処理の出力は、全部 1 つの門（draw の中の admit。物差しは atelier/ai/phase_dirt.py）を通してから次へ渡す。
@@ -55,12 +56,7 @@ NO_PREVIEW = ("目的", "サムネイル", "アタリ")   # 描いている途�
 SHOW_FROM = "線画"   # 線画から先の絵は、描けたら窓の作業用のレイヤーに筆で描き込んで見せる（塗り・仕上げも同じ）。
 # ラフ（サムネイル）とアタリ、骨組みを重ねた確かめの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
 # 工程の絵として保存し、描き終えたら隠したレイヤーにだけ置く（atelier/app/window/ai_results.py の _put_phases）
-ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。サムネイル・アタリで頼みの訳に足す
-PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
 DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
-GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
-WATERCOLOR_WORDS = "watercolor painting, soft translucent color washes, wet edges, paper texture"   # 画材に水彩の指定があったときだけ使う言葉
-BRUSH_WORDS = {"pencil": ROUGH_WORDS, "pen": PEN_WORDS, "gpen": GPEN_WORDS, "watercolor": WATERCOLOR_WORDS}   # 画材（draw_tools の BRUSHES の名前）→ 模型に渡す描き方の言葉
 MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
                 ("pencil", ("鉛筆", "色鉛筆", "pencil")),
                 ("watercolor", ("水彩", "watercolor")),
@@ -723,7 +719,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     memo = {"measured": {}, "check": False}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
-    # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
+    # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く。
+    # 道具は画素の処理（clean_lines の強弱など）と記録の brush にだけ使い、模型に渡す言葉にはしない
     medium = request_medium(prompt)
     rough_brush = medium or "pencil"   # ラフ（サムネイル・アタリ）
     pen_brush = medium or "pen"        # 線画のペンなぞり
@@ -732,28 +729,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def tell(words):
         say(f"{WORDS_NOTE}{words}")
 
+    # 線の工程でも、模型に渡すのは頼みの訳だけ。前は頼みの訳の後ろに画材の言葉と「white background, no color」を
+    # 足していて、場所を頼んだ絵（教室、海辺）にも白い背景の言葉が渡り、頼みと食い違う言葉で描いていた
     def rough_prompt():
-        """ラフ画を描く言葉（頼みの訳に、ラフの画材の言葉を足した物）。サムネイル・アタリで使う"""
-        return f"{st['prompt']}, {BRUSH_WORDS[rough_brush]}"
+        """ラフ画（アタリ）を描く言葉。頼みの訳だけ（鉛筆のラフは、サムネイルで土台から画素の処理 rough_from で抜く）"""
+        return st["prompt"]
 
     def pen_prompt():
-        """線画を描く言葉（頼みの訳に、線画の画材の言葉を足した物）。線画で使う"""
-        return f"{st['prompt']}, {BRUSH_WORDS[pen_brush]}"
+        """線画を描く言葉。頼みの訳だけ（ペンの線の濃さは画素の処理で作る）"""
+        return st["prompt"]
 
     def gpen_prompt():
-        """清書を描く言葉（頼みの訳に、清書の画材の言葉を足した物）。線の仕上げで使う"""
-        return f"{st['prompt']}, {BRUSH_WORDS[clean_brush]}"
-
-    def line_words(i):
-        """線の工程の、線の描き方だけの言葉（頼みの訳は入れない）。その工程の画材の言葉"""
-        return BRUSH_WORDS[rough_brush] if i <= 2 else BRUSH_WORDS[pen_brush] if i == 3 else ""
+        """清書（線の仕上げ）を描く言葉。頼みの訳だけ（Gペンの強弱は画素の処理で付ける）"""
+        return st["prompt"]
 
     def phase_prompt(i):
-        """工程 i で直すときに模型に渡す言葉。ラフの工程（サムネイル・アタリ）は鉛筆のラフの言葉、線画はペンの言葉、色の工程（下塗りから）は頼みの訳だけ"""
-        if i <= 2:
-            return rough_prompt()
-        if i == 3:
-            return pen_prompt()
+        """工程 i で直すときに模型に渡す言葉。どの工程でも頼みの訳だけ"""
         return st["prompt"]
 
     def _kind():
@@ -3454,10 +3445,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     # 手・足・顔の形の崩れ：囲みの中を消してから描き直す。
                                     # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
                                     # 依頼の文（場面の説明）は渡さない。囲みの外の絵が場面を教える。
-                                    # 線の工程では線の言葉だけを足して、線画の調子を保つ。
+                                    # 線の工程でも画材の言葉や背景の言葉は足さない（線画の調子は画素の処理で保つ）。
                                     fw = fix_words(how.get("regions"))
                                     if fw:
-                                        words = f"{fw}, {line_words(i)}" if i <= 3 else fw
+                                        words = fw
                                 # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
                                 # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
                                 hint = None
