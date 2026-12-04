@@ -1,4 +1,4 @@
-"""AI モードの直しの向きの試験。
+"""直しの向きの試験。
 
 検品の数だけ見て直しを採ると、囲みの中を平らに塗りつぶして形を無くした直しでも
 「崩れが減った」ことになって採られ、化け物が量産された（2026-12-02 の利用者の指摘）。
@@ -8,7 +8,11 @@
 - 形を残す直し（切れた線をつなぐ）は採る
 - 囲みは検品の枠に沿い、枠の外を大きく塗り直さない
 - 直しの強さは Pro モードの直しと同じ上限（0.7）を超えない
-- 2 段の直しも、囲みの中にはその囲みの直す内容の言葉だけを渡し、形を壊す直しは採らない
+- 囲みの中には、その囲みの直す内容の言葉だけを渡す
+
+担い手は 2 段の直し（two_stage.fix_hands）と Pro モードの工程（phases）。
+前は engine の _fix_hands で確かめていたが、その直しは本体から取り除き、
+同じ門（engine.flaws）と同じ梯子（FIX_STRENGTHS）を使う two_stage 側へ移した。
 
 模型は読まない（描く所と検品は偽物に替える）。
 """
@@ -72,20 +76,6 @@ def gap_left(img):
     return int((g < 110).sum()) < 10
 
 
-class FlatPainter:
-    """囲みの中を平らに塗りつぶして返す偽の模型（形を壊す直しの再現）。呼ばれた強さを記録する"""
-    model = SDXL
-    stop = False
-    avoid = ""
-
-    def __init__(self):
-        self.strengths = []
-
-    def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-        self.strengths.append(strength)
-        return Image.composite(Image.new("RGB", image.size, SKIN), image, mask)
-
-
 def gaming_check(image, asked=""):
     """指の縞が残っていれば崩れ 2 件、平らになって指が消えれば崩れ 0 件と返す偽の検品。
     数だけ見ると、形を壊す直しほど「直った」ことになる"""
@@ -94,44 +84,59 @@ def gaming_check(image, asked=""):
             "hands": [{"box": list(BOX), "bad": bad, "seen": True}], "feet": [], "faces": []}
 
 
+def run_two_stage_fix(img, check, inpaint_image):
+    """2 段の手の直し（two_stage.fix_hands）を偽の inpaint で回す。
+    inpaint_image(image, mask) が描き直しの絵を返す。戻り値は (返った絵, inpaint へ渡った kwargs の列, 直しの記録)"""
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        raise unittest.SkipTest("torch が無い")
+    import json
+    calls = []
+
+    class FakeInpaint:
+        def __init__(self, **kw):
+            pass
+
+        def __call__(self, image, mask_image, width, height, **kw):
+            calls.append(kw)
+            return types.SimpleNamespace(images=[inpaint_image(image, mask_image)])
+
+    diffusers = types.ModuleType("diffusers")
+    diffusers.StableDiffusionXLInpaintPipeline = FakeInpaint
+    pipe = types.SimpleNamespace(components={})
+    with TemporaryDirectory() as t, mock.patch.dict(sys.modules, {"diffusers": diffusers}), \
+            mock.patch.object(handcheck, "check", side_effect=check):
+        out = twostage.fix_hands(pipe, img, "1girl", "", 1, 4, 5.0, Path(t), "v")
+        rounds = json.loads((Path(t) / "fix-rounds-v.json").read_text(encoding="utf-8"))
+    return out, calls, rounds
+
+
 class FlatRedrawRejected(unittest.TestCase):
     def test_flat_fill_is_not_adopted_even_when_count_drops(self):
-        painter = FlatPainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
         img = synth_hand()
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
-                mock.patch.object(handcheck, "check", side_effect=gaming_check):
-            out = studio._fix_hands(img, "1girl", 1, lambda m: None)
-        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))   # 塗りつぶしは採らず、元の絵のまま
-        self.assertEqual(stripes(out), 5)                                    # 指は残っている
-        self.assertEqual(len(studio.hand_rounds[-1]["bad"]), 2)              # 崩れが減ったことにもしない
+        out, calls, rounds = run_two_stage_fix(
+            img, gaming_check, lambda image, mask: Image.new("RGB", image.size, SKIN))   # 囲みの中を平らに塗りつぶす描き直し
+        self.assertTrue(calls)                                                       # 直しは試みた
+        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))            # 塗りつぶしは採らず、元の絵のまま
+        self.assertEqual(stripes(out), 5)                                            # 指は残っている
+        self.assertTrue(all(len(r["bad"]) == 2 for r in rounds))                     # 崩れが減ったことにもしない
 
 
 class GoodRedrawAdopted(unittest.TestCase):
     def test_line_repair_is_adopted(self):
         fixed = synth_hand(gap=False)
 
-        class RepairPainter:
-            model = SDXL
-            stop = False
-            avoid = ""
-
-            def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-                return Image.composite(fixed, image, mask)   # 切れた線をつないだ絵を返す
-
         def check(image, asked=""):
             bad = ["手 1: 指の線が切れている"] * 2 if gap_left(image) else []
             return {"readable": True, "bad": bad,
                     "hands": [{"box": list(BOX), "bad": bad, "seen": True}], "feet": [], "faces": []}
 
-        studio = engine.Studio(painter=RepairPainter(), out=Path("."))
         img = synth_hand(gap=True)
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
-                mock.patch.object(handcheck, "check", side_effect=check):
-            out = studio._fix_hands(img, "1girl", 1, lambda m: None)
+        out, calls, rounds = run_two_stage_fix(img, check, lambda image, mask: fixed)   # 切れた線をつないだ絵を返す
         self.assertFalse(gap_left(out))                    # 切れ目はつながった
         self.assertEqual(stripes(out), 5)                  # 指の形は残っている
-        self.assertEqual(studio.hand_rounds[-1]["bad"], [])
+        self.assertEqual(rounds[-1]["bad"], [])            # 最後の検品で崩れは無い
 
 
 class RegionMaskFitsBox(unittest.TestCase):
@@ -150,36 +155,24 @@ class RegionMaskFitsBox(unittest.TestCase):
 
 class StrengthCapped(unittest.TestCase):
     def test_strengths_follow_the_mend_ladder(self):
-        class StubbornPainter:
-            model = SDXL
-            stop = False
-            avoid = ""
-
-            def __init__(self):
-                self.strengths = []
-
-            def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-                self.strengths.append(strength)
-                brighter = Image.fromarray(np.clip(np.asarray(image).astype(int) + 3, 0, 255).astype(np.uint8))
-                return Image.composite(brighter, image, mask)   # 形は残すが、崩れは消えない直し
+        def stubborn(image, mask):
+            brighter = Image.fromarray(np.clip(np.asarray(image).astype(int) + 3, 0, 255).astype(np.uint8))
+            return Image.composite(brighter, image, mask)   # 形は残すが、崩れは消えない直し
 
         def check(image, asked=""):
             bad = ["手 1: 指の形が崩れている"] * 2
             return {"readable": True, "bad": bad,
                     "hands": [{"box": list(BOX), "bad": bad, "seen": True}], "feet": [], "faces": []}
 
-        painter = StubbornPainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
-                mock.patch.object(handcheck, "check", side_effect=check):
-            studio._fix_hands(synth_hand(), "1girl", 1, lambda m: None)
-        self.assertTrue(painter.strengths)
-        self.assertEqual(painter.strengths[0], 0.45)          # Pro モードの直し（phases.MEND）と同じ梯子
-        self.assertLessEqual(max(painter.strengths), 0.7)     # 0.85 や 0.95 まで上げて形を作り直さない
+        _out, calls, _rounds = run_two_stage_fix(synth_hand(), check, stubborn)
+        strengths = [kw["strength"] for kw in calls]
+        self.assertTrue(strengths)
+        self.assertEqual(strengths[0], 0.45)          # Pro モードの直し（phases.MEND）と同じ梯子（engine.FIX_STRENGTHS）
+        self.assertLessEqual(max(strengths), 0.7)     # 0.85 や 0.95 まで上げて形を作り直さない
 
 
 class TwoStageMendDirection(unittest.TestCase):
-    """2 段の直し（twostage.fix_hands）も、囲みの言葉と採用の門を AI モード本体とそろえる"""
+    """2 段の直し（twostage.fix_hands）も、囲みの言葉と採用の門を工程側の直しとそろえる"""
 
     def test_fix_words_and_flat_rejected(self):
         try:

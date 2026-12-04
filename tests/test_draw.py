@@ -2362,28 +2362,26 @@ class HandCheckTest(unittest.TestCase):
 
 
 class HandRoundsTest(unittest.TestCase):
-    """描いて終わりにせず、検品と手の直しを崩れが消えるまで回すか（Studio._fix_hands）"""
+    """描いて終わりにせず、検品と手の直しを崩れが消えるまで回すか。
+    前は Studio._fix_hands の輪で確かめていたが、その直しは本体から取り除いたので、
+    担い手の工程（phases.draw）で確かめる。通ったあとの細部の描き直しは、工程側では
+    ディテールの独立した工程の仕事なので、ここでは見ない"""
 
     def test_rounds_until_clean(self):
         import tempfile
         from unittest import mock
-        from PIL import Image
-        from atelier.qc import hand_check as handcheck
-        from atelier.ai.engine import Painter
-        s = Studio(FakeWords(), Painter("cagliostrolab/animagine-xl-4.0"), Path(tempfile.mkdtemp()))
-        results = iter([
-            {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]},
-            {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]},
-            {"readable": True, "bad": [], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": []}]},
-            {"readable": True, "bad": [], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": []}]},   # 細部の描き直しのあと
-        ])
-        calls = []
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=lambda im, **k: next(results)), \
-                mock.patch.object(s.painter, "redraw", side_effect=lambda p, seed, im, mask, strength: calls.append(seed) or im):
-            s._fix_hands(Image.new("RGB", (64, 64)), "1girl", 7, lambda m: None)
-        self.assertEqual(len(calls), 3)          # 2 回直して崩れが消え、通ったあとも細部を 1 回描き直した
-        self.assertTrue(s.hand_rounds[-1].get("detail"))
-        self.assertEqual([r["bad"] for r in s.hand_rounds][-1], [])
+        from atelier.ai import phase_tools as pt
+        from atelier.ai import phases
+        from tests.test_phases import Painter, hand_only_checks
+        painter = Painter()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                              say=lambda m: None, checks=hand_only_checks(bad_times=5))
+        # bad_times は土台の種替えで消費される分（2 回）より多くし、囲みの直しまで届かせる（test_phases の MendFixTest と同じ数）
+        self.assertTrue(got["complete"])       # 崩れが消えるまで直して、最後は通る
+        self.assertEqual(got["left"], [])
+        self.assertGreater(got["fixes"], 0)    # 直しは実際に走った
+        self.assertTrue([x for x in painter.log if x[0] == "redraw"])
 
 
 class RequestCheckTest(unittest.TestCase):
@@ -2435,7 +2433,7 @@ class RedrawFixTest(unittest.TestCase):
                 mock.patch.object(requestcheck, "summary", return_value="検品: 頼んだ物はすべて描かれていました"), \
                 mock.patch.object(sanity, "check", return_value={"readable": True, "bad": [], "avoid": [], "why": []}), \
                 mock.patch.object(sanity, "summary", return_value="検品: 崩れはありませんでした"), \
-                mock.patch.object(Studio, "_fix_hands", fake_fix):
+                mock.patch.object(Studio, "_fix_hands", fake_fix, create=True):   # _fix_hands は本体から取り除き済み。create=True は「呼ばれたら記録する」見張りとして残す
             prompt, path = s.draw("1girl, hand up", 7, said.append)
         # 描くのは 1 回だけ。種を変えて描き直さない
         self.assertEqual(len(painter.calls), 1)

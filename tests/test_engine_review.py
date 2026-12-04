@@ -129,7 +129,9 @@ class DrawStateTest(unittest.TestCase):
 
     def test_ai_mode_draw_does_not_call_fixes(self):
         """AI モードは一発（利用者の決まり、2026-12-03）。検品で崩れが見つかっても、描く流れの中で
-        直し（_fix_hands / _fix_found）を呼ばず、検品も 1 回だけで終わる"""
+        直しを呼ばず、検品も 1 回だけで終わる。
+        直しのメソッド（_fix_hands / _fix_found）は本体から取り除いたので、patch は create=True で
+        置く: 呼ばれれば落ちる見張りとして残し、再び直しが描く流れに紛れ込むことを防ぐ"""
         with TemporaryDirectory() as d:
             studio = Studio(FakeWords(), FakePainter(), Path(d))
             studio.way = "one"
@@ -137,8 +139,8 @@ class DrawStateTest(unittest.TestCase):
             for x in patches:
                 x.start()
             self.addCleanup(lambda: [x.stop() for x in patches])
-            with mock.patch.object(Studio, "_fix_hands", side_effect=AssertionError("AI モードで手の直しが呼ばれた")), \
-                    mock.patch.object(Studio, "_fix_found", side_effect=AssertionError("AI モードで直しが呼ばれた")), \
+            with mock.patch.object(Studio, "_fix_hands", side_effect=AssertionError("AI モードで手の直しが呼ばれた"), create=True), \
+                    mock.patch.object(Studio, "_fix_found", side_effect=AssertionError("AI モードで直しが呼ばれた"), create=True), \
                     mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
                 _prompt, path = studio.draw("a girl", 1)
             self.assertEqual(len(calls), 1, "一発のはずが検品を繰り返した")
@@ -196,21 +198,13 @@ class DrawStateTest(unittest.TestCase):
                           "検品で見つけた崩れが記録から落ちた")
             self.assertFalse(side["passed"], "崩れが残ったのに合格で保存された")
 
-    def test_rejected_hand_fix_does_not_measure_same_image_again(self):
-        from PIL import Image
-        with TemporaryDirectory() as d:
-            p = engine.Painter("cagliostrolab/animagine-xl-4.0")
-            studio = Studio(FakeWords(), p, Path(d))
-            bad = {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]}
-            tried = []
-            with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
-                    mock.patch("atelier.qc.hand_check.check", return_value=bad) as hc, \
-                    mock.patch.object(engine, "flaws", return_value=["塗りつぶした"]), \
-                    mock.patch("atelier.ai.phase_tools.on_subject_regions", side_effect=lambda im, r: r), \
-                    mock.patch.object(p, "redraw", side_effect=lambda pr, seed, im, mask, strength: tried.append(seed) or im.copy()):
-                studio._fix_hands(Image.new("RGB", (64, 64)), "1girl", 7, lambda m: None)
-            self.assertGreater(len(tried), 1, "直しを繰り返していない")
-            self.assertEqual(hc.call_count, 1, f"直しを戻して同じままの絵を {hc.call_count} 回測った")
+    # test_rejected_hand_fix_does_not_measure_same_image_again は削除した。
+    # あの試験が固定していた「直しが戻されて同じ絵になったら、同じ絵を測り直さない」は、
+    # _fix_hands が _hand_check のメモ経由で得ていた振る舞いだった。_fix_hands は本体から
+    # 取り除き、メモその物の契約（測った絵は覚えて使い回す）は下の
+    # test_hand_check_memo_and_inspect_reuse が _hand_check と _inspect で固定している。
+    # 直しの輪の側の担い手は工程（phases）と 2 段（two_stage）に移り、同じ絵の測り直しの
+    # 振る舞いはそちらの試験（tests/test_phases.py ほか）が見る。
 
     def test_hand_check_memo_and_inspect_reuse(self):
         from PIL import Image

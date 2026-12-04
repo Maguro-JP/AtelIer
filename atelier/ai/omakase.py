@@ -184,7 +184,7 @@ def plan(text: str, have: list[ImageModel], seed: int | None = None) -> Plan:
 
 
 def _mask(size, boxes):
-    """直す所の囲み（楕円）。Studio._fix_hands と同じ形にそろえる"""
+    """直す所の囲み（楕円）。工程側の直し（phases）の囲みと同じ形にそろえる"""
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
     d = ImageDraw.Draw(mask)
@@ -225,7 +225,7 @@ def _default_check(image, prompt):
 
 SMALL = 0.67      # 構図を描く大きさ（仕上がりの何倍か）。小さく描くと人と物の配置がまとまり、手足の数が崩れにくい
 HIRES_STRENGTH = 0.35   # 広げたあとの描き直しの強さ。構図は残し、線と細部だけを描き込ませる
-DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込みの強さ（Studio._fix_hands の細部の描き直しと同じ）
+DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込み（細部の描き直し）の強さ
 
 
 def small_size(size, m: ImageModel):

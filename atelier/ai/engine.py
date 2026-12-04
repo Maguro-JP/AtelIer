@@ -780,22 +780,29 @@ class Words:
 
     def stream(self, messages: list[dict], max_tokens: int = 300):
         """会話の問いを、出来た所から少しずつ返す（チャットの返事を流しながら出す）。chat と同じ形で組む。
-        流れにも見切りを付ける: 断片を 1 つ取るたびに別の糸で待ち、生成全体の見切り（gen_timeout）を
-        過ぎたら TimeoutError にして、固まった模型は捨てる（chat の _generate と同じ扱い）。
-        見切りが無かったときは、固まった模型に読み手（チャットの裏の糸）が止められっぱなしになった"""
+        流れにも見切りを付ける: 生成を始める呼び出し（create_*）も、断片を 1 つ取るたびの待ちも、
+        別の糸で待ち、生成全体の見切り（gen_timeout）を過ぎたら TimeoutError にして、固まった模型は
+        捨てる（chat の _generate と同じ扱い）。開始の呼び出しが見切りの外にあると、締切の計算に
+        たどり着く前に止まり、断片側の見切りがあっても読み手（チャットの裏の糸）が止められっぱなしになった"""
         import time
         llm = _llm_for(self.path)
         sampling = dict(temperature=0.3, max_tokens=max_tokens, repeat_penalty=1.3, presence_penalty=0.5, stream=True)
         template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template", "")
         stop = ["<|im_end|>", "<|endoftext|>"]
+        deadline = time.monotonic() + gen_timeout(max_tokens)   # 締切は生成を始める前から数える
         if "<|im_start|>" in template:
             prompt = ("".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages) + "<|im_start|>assistant\n"
                       + ("<think>\n\n</think>\n\n" if "think" in template else ""))
-            parts = llm.create_completion(prompt, stop=stop, **sampling)
+            create = lambda: llm.create_completion(prompt, stop=stop, **sampling)   # noqa: E731
             pick = lambda part: part["choices"][0].get("text") or ""   # noqa: E731
         else:
-            parts = llm.create_chat_completion(messages=messages, stop=stop, **sampling)
+            create = lambda: llm.create_chat_completion(messages=messages, stop=stop, **sampling)   # noqa: E731
             pick = lambda part: (part["choices"][0].get("delta") or {}).get("content") or ""   # noqa: E731
+        try:
+            parts = _run_with_timeout(create, deadline - time.monotonic())
+        except TimeoutError:
+            _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（_generate と同じ）
+            raise
         it = iter(parts)
         end = object()
 
@@ -805,7 +812,6 @@ class Words:
             except StopIteration:
                 return end
 
-        deadline = time.monotonic() + gen_timeout(max_tokens)
         n = 0
         while True:
             left = deadline - time.monotonic()
@@ -2790,195 +2796,6 @@ class Studio:
     # 質が先で、速さは後。時間がかかっても、崩れが消えるまで直して描き直す（3 回ずつでは崩れの残った絵を渡していた）。
     # 回数の上限は置かない。検品が読み違え続けて止まらなくなるのは、進みが止まったら止める見張りで防ぐ
     STALL = 3          # 続けて崩れが減らなかった回がこれだけ続いたら、手を替え尽くしたとして止める（atelier/ai/stall.py）
-
-    def _fix_hands(self, image, prompt: str, seed: int, say):
-        """1 回描いて終わりにしない。描いた絵の手・足・顔を検品し、崩れた所だけを直して、もう一度検品する。
-        崩れが消えるか、崩れが減らない直しが STALL 回続いたら止める。直すのは手の枠の中だけで、枠の外は元の絵のまま（Painter.redraw）"""
-        import os
-        from atelier.models.catalog import family as fam, image_model
-        self.hand_rounds = []
-        if os.environ.get("ATELIER_CHECK") == "off" or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
-            return image
-        from atelier.qc import hand_check as handcheck
-        from atelier.ai import phase_tools as pt
-        from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（Pro モードの直しと同じ決まり）
-        best = None   # (崩れの数, 絵, 崩れ, 検品の結果)。直しで崩れが増えた回の絵は使わない（直すたびに別の所が崩れることがあった）
-
-        def done(img):
-            # 最後の回の絵ではなく、崩れの一番少なかった回の絵を返す。engine.draw は hand_rounds の最後を残った崩れとして読む
-            self._detail_done = False
-            if best is None:
-                return img
-            if best[1] is not img:
-                say(f"崩れの一番少ない回の絵（崩れ {best[0]} 件）を使います")
-            if self.hand_rounds[-1]["bad"] != best[2]:
-                self.hand_rounds.append({"round": "best", "bad": best[2]})
-            return best[1]
-        from atelier.ai.stall import Stall
-        watch = Stall(self.STALL)
-        r = -1
-        carry = None   # 前の回の直しを戻して絵が変わらなかったときの、その絵の検品の結果（同じ絵を測り直さない）
-        while True:
-            r += 1
-            if carry is not None:
-                res, carry = carry, None
-            else:
-                say(f"検品しています（手と指・{r + 1} 回目）")
-                res = self._hand_check(image, prompt)
-            if not res.get("readable"):
-                # 読めない検品を「崩れ 0 件の回」として記録・採用しない。読めなかっただけの回が hand_rounds に残ると、
-                # draw が直った物として検品し直し、最初に見つけた崩れ（枠の外の物まで）が記録から消えて通ったことになっていた
-                say(f"手の検品が読めなかったので、直しません（{res.get('reason') or '理由なし'}）")
-                return done(image)
-            going = watch.step(len(res["bad"]))
-            self.hand_rounds.append({"round": r, "bad": res["bad"]})
-            if best is None or len(res["bad"]) < best[0]:
-                best = (len(res["bad"]), image, list(res["bad"]), res)
-            elif len(res["bad"]) > best[0]:
-                # 崩れが増えた直しは消しゴムで消す: 崩れの一番少ない絵に戻し、その絵の崩れた所を種を変えて直し直す
-                say(f"直しで崩れが増えた（{best[0]} → {len(res['bad'])} 件）ので、前の絵に戻して直し直します")
-                image, res = best[1], best[3]
-            regions = handcheck.bad_regions(res)   # 手・足・顔のうち、崩れの見つかった所
-            kept = pt.on_subject_regions(image, regions)
-            if len(kept) < len(regions):
-                say(f"主役の絵に重なっていない検品の枠 {len(regions) - len(kept)} 件は、誤検出として直しません")
-            regions = kept
-            if not regions and not getattr(self, "_detail_done", False) and not getattr(self.painter, "stop", False):
-                # 検品を通っても終わりにしない。人は細部を必ず見るので、手・足・顔の枠の中だけをもう一度丁寧に描かせ、
-                # 検品し直して崩れが増えなければ使う（検品は、くっついた指や薄く出た指をまだ見逃す）
-                self._detail_done = True
-                detail = pt.on_subject_regions(image, handcheck.detail_regions(res))
-                if detail:
-                    say(f"細部を描き直しています（手・足・顔 {len(detail)} か所）")
-                    mask = region_mask(image.size, detail)
-                    # 渡す言葉は、その囲みの直す内容の言葉だけ。依頼の文をそのまま渡すと、
-                    # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。Pro モードの直しと同じ決まり）
-                    tried = self.painter.redraw(fix_words(detail) or prompt, seed + 991, image, mask, strength=0.4)
-                    again = self._hand_check(tried, prompt)
-                    if not again.get("readable"):
-                        # 読めない検品で「崩れ 0 件」と読んで描き直しを採用しない（見ていない物を通ったことにしない）
-                        say(f"細部の検品が読めなかったので、前の絵を使います（{again.get('reason') or '理由なし'}）")
-                    else:
-                        # 検品の数が減っても、囲みの中を塗りつぶす・線を切る・元の形を薄く残す直しは採らない（flaws が見る）
-                        made = flaws(image, tried, mask)
-                        self.hand_rounds.append({"round": r, "detail": True, "bad": again["bad"]})
-                        if not again["bad"] and not made:
-                            image = tried
-                            best = (0, image, [], again)
-                        elif made:
-                            say("細部の描き直しで別の崩れが出たので、前の絵を使います: " + "、".join(made[:3]))
-                        else:
-                            say("細部の描き直しで崩れが出たので、前の絵を使います: " + "、".join(again["bad"][:3]))
-            if not regions or not going or getattr(self.painter, "stop", False):
-                return done(image)
-            say(f"崩れた所を直しています（{len(regions)} か所・{r + 1} 回目）: " + "、".join(res["bad"][:3]))
-            mask = region_mask(image.size, regions)
-            # 回を重ねるほど強く描き直す（弱いままだと崩れた指の形をなぞり、何回直しても同じ崩れが残った）。
-            # ただし上限は Pro モードの直しと同じ 0.7（FIX_STRENGTHS）。それ以上は囲みの中が作り直しになり、形が壊れる
-            # 渡す言葉は、その囲みの直す内容の言葉だけ（依頼の文は渡さない。囲みの外の絵が場面を教える）
-            before_round = image
-            tried = self.painter.redraw(fix_words(regions) or prompt, seed + 77 * (r + 1), image, mask,
-                                        strength=FIX_STRENGTHS[min(r, len(FIX_STRENGTHS) - 1)])
-            # 採用の門: 検品の数が減っても、囲みの中を塗りつぶす・線を切る・元の形を薄く残す・縁に段差を作る
-            # 直しは採らない（flaws が見る。赤ペンの直しで使っているのと同じ物差し）。
-            # 数だけ見て採ると、指を消して平らにした絵が「崩れ 0 件」として残り、化け物が量産された
-            made = flaws(before_round, tried, mask)
-            if made:
-                say("直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
-                carry = res   # 絵は直す前のまま。次の回はこの結果で種を変えて直し直す（前は同じ絵を毎回測り直していた）
-            else:
-                image = tried
-        return done(image)
-
-    def _fix_found(self, image, asked: dict, prompt: str, seed: int, say):
-        """検品が見つけた「描かれていない物」と「人数違い」を直す。手・足・顔の枠しか直せない
-        _fix_hands では届かず、報告だけで残っていた崩れ（2026-12-02 の申し送り）。
-        直すのは検品が見つけた物だけ: 頼まれていない物は足さないし、頼まれた人は消さない。
-        記録は hand_rounds に足すので、_draw の「直したら検品し直す」流れにそのまま乗る。
-        精度優先は AI モードの工程の細分化なので、直しはここ（共有の仕組み）にだけ置く"""
-        if getattr(self, "hand_rounds", None) is None:
-            self.hand_rounds = []
-        if asked.get("missing"):
-            image = self._fix_missing(image, prompt, list(asked["missing"]), seed, say)
-        if asked.get("people"):
-            image = self._fix_extra_people(image, prompt, seed, say)
-        return image
-
-    def _fix_missing(self, image, prompt: str, missing: list[str], seed: int, say):
-        """頼んだのに描かれていない物を、その場で描き足す。
-        囲みは服・髪・持ち物の所（Pro モードの頼んだ物の直しと同じ wear の囲み。部位分けが無ければ主役の形）、
-        言葉は欠けた物を先頭に置く（描かれていない物は言葉の頭に置く決まり。場面の言葉も残す）。
-        強さは共有の梯子（FIX_STRENGTHS）で回し、形を壊す直しは flaws の門で戻して、その直しの失敗として記録する"""
-        import os
-        from atelier.models.catalog import family as fam, image_model
-        if not missing or os.environ.get("ATELIER_CHECK") == "off" \
-                or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
-            return image
-        from atelier.ai import phase_tools as pt
-        mask, _by_parts = pt.wear_mask(image)
-        if mask is None or not mask.getbbox():
-            say("描き足す範囲が取れないので、描き足しません")
-            return image
-        words = ", ".join(list(missing) + [prompt])   # 欠けた物が先頭
-        say(f"描かれていない物を描き足しています（{'、'.join(missing)}）")
-        made: list[str] = []
-        ran = False   # 直しが 1 回でも走ったか（止められていて 0 回の回を、成功と見分けの付かない記録にしないため）
-        for r, strength in enumerate(FIX_STRENGTHS):
-            if getattr(self.painter, "stop", False):
-                break
-            ran = True
-            tried = self.painter.redraw(words, seed + 331 * (r + 1), image, mask, strength=strength)
-            made = flaws(image, tried, mask)   # 採用の門: 検品の数が減っても、形を壊す直しは採らない
-            if not made:
-                self.hand_rounds.append({"round": "missing", "bad": []})
-                return tried
-        if not ran:
-            # 止められていて直しが 1 回も走っていない。made が空のまま {"bad": []} を残すと成功した直しと
-            # 見分けが付かず、そのまま PNG のメタデータと学習側に渡る。直していない回は記録せず、言葉で伝える
-            say("止められているので、描き足しません")
-            return image
-        self.hand_rounds.append({"round": "missing", "bad": made})
-        if made:
-            say("描き足しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
-        return image
-
-    def _fix_extra_people(self, image, prompt: str, seed: int, say):
-        """検品で見つかった余分な人だけを消す。本人（一番大きい人の塊）は囲まない（extra_people_mask）。
-        消し方は平らな塗りつぶしではなく、周りの色から消して（erase）、その絵を土台に背景だけの
-        言葉で描き直す（消してから描く）。人の言葉は渡さない。
-        採用の門は flaws（消した絵と描き直した絵で見る）: 平らな塗りや段差の出る直しは戻す"""
-        import os
-        from atelier.models.catalog import family as fam, image_model
-        if os.environ.get("ATELIER_CHECK") == "off" \
-                or not fam(image_model(getattr(self.painter, "model", "")).family).inpaint:
-            return image
-        mask = extra_people_mask(image)
-        if mask is None:
-            say("余分な人の範囲が分けられないので、消しません")
-            return image
-        erased = erase(image, mask)
-        words = background_words(prompt)
-        say("余分な人を消しています")
-        made: list[str] = []
-        ran = False   # 直しが 1 回でも走ったか（止められていて 0 回の回を、成功と見分けの付かない記録にしないため）
-        for r, strength in enumerate(FIX_STRENGTHS):
-            if getattr(self.painter, "stop", False):
-                break
-            ran = True
-            tried = self.painter.redraw(words, seed + 557 * (r + 1), erased, mask, strength=strength)
-            made = flaws(erased, tried, mask)
-            if not made:
-                self.hand_rounds.append({"round": "extra_people", "bad": []})
-                return tried
-        if not ran:
-            # 止められていて直しが 1 回も走っていない。made が空のまま {"bad": []} を残すと成功した直しと
-            # 見分けが付かず、そのまま PNG のメタデータと学習側に渡る。直していない回は記録せず、言葉で伝える
-            say("止められているので、人を消しません")
-            return image
-        self.hand_rounds.append({"round": "extra_people", "bad": made})
-        if made:
-            say("人を消す直しで別の崩れが出たので、直す前の絵のままにします: " + "、".join(made[:3]))
-        return image
 
     HAND_MEMO = 4   # 手の検品の結果を覚えておく絵の数（描き終えたあとの検品で、渡す絵を測り直さないため）
 
