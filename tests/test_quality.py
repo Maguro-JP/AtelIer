@@ -418,11 +418,11 @@ class RealImages(unittest.TestCase):
 
 
 class FixWordsForRegions(unittest.TestCase):
-    """工程の直し: 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
-    依頼の文をそのまま渡すと、小さな囲みの中で場面全体を描こうとして崩れる。
+    """工程の直し: 手・足・顔の囲みの中にも、頼みの訳をそのまま渡す。
+    決まった直しの言葉（five fingers など）に置き換えると、頼みの服や持ち物が囲みの中に渡らず消える。
     前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
-    def test_redraw_gets_fix_words_not_the_request(self):
+    def test_redraw_gets_the_request_not_fixed_words(self):
         seen = {"n": 0}
 
         def hands(image):
@@ -433,8 +433,8 @@ class FixWordsForRegions(unittest.TestCase):
                  for w in m.get("words", [])]
         self.assertTrue(words)   # 手の直しは実際に走った
         for w in words:
-            self.assertIn("correct hand", w)       # 囲みの直す内容の言葉だけ
-            self.assertNotIn("red scarf", w)       # 依頼の文は渡さない
+            self.assertIn("1girl, red scarf, school uniform", w)   # 頼みの訳を渡す
+            self.assertNotIn("five fingers", w)                    # 決まった直しの言葉に置き換えない・足さない
 
 
 class PhantomRegionFixTest(unittest.TestCase):

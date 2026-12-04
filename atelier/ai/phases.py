@@ -169,11 +169,6 @@ MENDS = NO_PROGRESS  # 前の名前。今は回数の上限ではなく、続け
 PROGRESS_MIN = 0.5   # 崩れの重さ（_severity）がこれ以上下がった直しだけを「進んだ」と数える。わずかな揺れで回り続けない
 # 直しの回数は精度のために削らない（利用者の指摘: 問題は回数ではなく速度）。
 # 序盤で時間をかけないのは、回数ではなく 1 回の直しを速くすることで守る
-FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
-             "foot": "correct foot, five toes, anatomically correct toes",
-             "face": "correct face, anatomically correct face",
-             "tire": "correct round tire, circular wheel, round tire",
-             "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
 COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 絵全体の形・数・骨組みの項目。サムネイルとアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
@@ -189,16 +184,6 @@ PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "deta
 # 説明の付かない物は、アタリで囲んで周りの色で埋める直し（fill_unexplained）ができたので、ここからは外した
 # （検品には必ず効く直しを用意する。知らせるだけでは、検出されたら必ず未完成で終わる欠陥だった）
 REPORT_ONLY = {}
-
-
-def fix_words(regions):
-    """枠の種類（hand/foot/face）から、直す内容の言葉を作る。直す言葉が無い種類は入れない"""
-    seen = []
-    for _b, t in regions or []:
-        w = FIX_WORDS.get(t)
-        if w and w not in seen:
-            seen.append(w)
-    return ", ".join(seen)
 COMPLEMENT_NOTE = "AI の補完の指示: "   # 思考の模型が足した言葉。利用者の頼みの言葉とは別に、詳細にだけ出す
 WORDS_NOTE = "模型に渡す言葉: "   # この頭の知らせは会話に出さず、進み具合の欄の詳細にだけ置く（atelier/panels/activity_panel.py）
 GO, REDO, WORDS = "go", "redo", "words"   # 工程の確かめの答え
@@ -721,10 +706,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def gpen_prompt():
         """清書を描く言葉（頼みの訳に、清書の画材の言葉を足した物）。線の仕上げで使う"""
         return f"{st['prompt']}, {BRUSH_WORDS[clean_brush]}"
-
-    def line_words(i):
-        """線の工程の、線の描き方だけの言葉（頼みの訳は入れない）。その工程の画材の言葉"""
-        return BRUSH_WORDS[rough_brush] if i <= 2 else BRUSH_WORDS[pen_brush] if i == 3 else ""
 
     def phase_prompt(i):
         """工程 i で直すときに模型に渡す言葉。ラフの工程（サムネイル・アタリ）は鉛筆のラフの言葉、線画はペンの言葉、色の工程（下塗りから）は頼みの訳だけ"""
@@ -3401,14 +3382,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 位置ずれ・頼んだ物などは上に描いていた。目（光を足す）・影の側（調子）・
                                 # 赤ペン（利用者の印）だけは、元の絵を土台に描き重ねる
                                 clean = how.get("mask") not in ("eyes", "shadow_side", "pen")
-                                if how.get("mask") == "regions":
-                                    # 手・足・顔の形の崩れ：囲みの中を消してから描き直す。
-                                    # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
-                                    # 依頼の文（場面の説明）は渡さない。囲みの外の絵が場面を教える。
-                                    # 線の工程では線の言葉だけを足して、線画の調子を保つ。
-                                    fw = fix_words(how.get("regions"))
-                                    if fw:
-                                        words = f"{fw}, {line_words(i)}" if i <= 3 else fw
+                                # 手・足・顔・タイヤ・遠近の囲み（regions）も、渡すのは頼みの訳（線の工程は画材の言葉付き）のまま。
+                                # 決まった直しの言葉（five fingers など）に置き換えると、頼みの物（手袋・靴・持ち物）が
+                                # 囲みの中に渡らず、消してから描く直しで消える。直しを助ける言葉は、下の思考の模型の
+                                # 補完として利用者の言葉の後ろにだけ足す（模型が無いときは足さない）
                                 # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
                                 # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
                                 hint = None
