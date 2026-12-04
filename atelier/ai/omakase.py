@@ -325,8 +325,15 @@ class Omakase:
         s_k = seed
         painter = self.studio.painter
         prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+        # 訳した直後に、伝わらない語と頼みの打ち消し（帽子なし → hat）を取る（2 段の構図が to_prompt を呼び直すと消えるため）。
+        # 前はどちらも読まず、精度の流れだけ「眼帯」が黙って落ち、「帽子なし」の帽子が描かない物に入らなかった
+        from atelier.ai.engine import tell_lost, vary_background
+        words = self.studio.words
+        tell_lost(self.studio, getattr(words, "untranslated", []), say)
+        negative = list(getattr(words, "negative", []) or [])
+        if negative:
+            say("描かない物: " + ", ".join(negative))
         # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
-        from atelier.ai.engine import vary_background
         prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
         from atelier.ai import composition  # 意図の言葉が書かれていたときだけ構図を足す
         prompt, note = composition.add(text, prompt, tags=fam(m.family).tags if m is not None else True)
@@ -354,7 +361,15 @@ class Omakase:
         if image is None:
             painter = self.painter_for(m) if m is not None else self.studio.painter
             self._note(say, "構図", m, why, seed=s_k)
-            image = self.hires(painter, m, prompt, s_k, size, say)
+            # 頼みの打ち消しは描く間だけ描かない物に足す（速い流れ・Pro・2 段と同じ）。止めた・落ちた回も元に戻し、次の頼みに持ち越さない
+            avoid0 = getattr(painter, "avoid", None)
+            if negative and avoid0 is not None:
+                painter.avoid = ", ".join(a for a in [avoid0] + negative if a)
+            try:
+                image = self.hires(painter, m, prompt, s_k, size, say)
+            finally:
+                if avoid0 is not None:
+                    painter.avoid = avoid0
         res = self.check(image, prompt)   # 最低限の確認は 1 回だけ。崩れが残っても直さず、残った崩れとして返す
         for note in res.get("notes", []):
             say(note)
