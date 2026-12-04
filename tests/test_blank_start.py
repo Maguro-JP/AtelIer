@@ -142,13 +142,24 @@ class PhaseWorkPopupTest(unittest.TestCase):
                 spin()
 
 
+class PenPainter(Painter):
+    """ペンでなぞる描き（線画の言葉と下の絵を渡された描き）では、下の絵の線を濃いペンの線にして返す。
+    本物の模型と同じく、なぞった線画はアタリと違う絵になる（アタリのまま返すと、なぞれなかった回として窓に出さない）"""
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        im = super().paint(prompt, seed, on_step=on_step, **kw)
+        if prompt.endswith(", " + phases.PEN_WORDS) and kw.get("base") is not None:
+            return kw["base"].convert("RGB").point(lambda v: v if v > 200 else v // 3)
+        return im
+
+
 class PresentationStartsBlankTest(unittest.TestCase):
     """窓へ渡る絵と筆の運び: 最初に出るのは線画からで、運びは白い紙から始まり序盤は土台に似ない"""
 
     def test_first_shown_is_line_art_and_reveal_starts_from_paper(self):
         shown, bases = [], []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+            phases.draw(PenPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                         say=lambda m: None, checks=checks(False),
                         on_preview=lambda im: shown.append(im.copy()), on_base=lambda im: bases.append(im.copy()))
         self.assertTrue(bases, "土台が渡ってこない（測る相手が無い）")

@@ -1255,6 +1255,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         finally:
             unsteps(s0)
+        # ペンでなぞった線を採れたか。門や色合わせの見張りがなぞりを採らなかった回（描き重ねられない模型も）は、
+        # このあとの線をそろえる処理と清書が、アタリの鉛筆の線を黒くしただけの絵を作る。それは描いている途中に
+        # 出さないアタリそのものなので、窓には渡さない（show_phase。工程の絵としては保存し、隠したレイヤーにだけ置く）
+        untraced = base_line is None or img is None or (diff(base_line, img)["mean"] or 0.0) < DIFF_MIN
         if base_line is not None and img is not None:
             # 線の濃さの見張り。色と明るさの見張り（keep_tone）は暗い所の下位 5% を見るので、
             # 細い線が薄くなる崩れを見逃す。濃い線の割合が土台の 6 割を切ったら、土台の線の
@@ -1281,7 +1285,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if rmask is not None and rmask.getextrema()[1] != 0:
                 under = pt.erase_fill(rough, rmask)   # 門の外: 見せるための下敷きだけに使う（次の工程へは渡さない）
             display = pt.underlay(cleaned, under)
-        return {"image": cleaned, "display": display, "words": words,
+        return {"image": cleaned, "display": display, "words": words, "untraced": untraced,
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": pen_brush, "clean_brush": clean_brush}}
 
     def d_base(v):
@@ -1316,8 +1320,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             words.append(st["prompt"])
             color = painter.refine(st["prompt"], s, under, strength=strength, on_step=on_step)
             if over_base and color is not None:
-                # 色の絵に描き重ねた下塗りが、描き重ねる前の色の絵より汚ければ、描き重ねる前の色の絵をそのまま下塗りにする
-                color = admit(under, color, "下塗り")
+                # 色の絵に描き重ねた下塗りは、線の絵とは比べられないので、描き重ねる前の色の絵（土台）と比べる（ref）。
+                # 汚ければ、入り口の絵（線画）のまま進む。土台そのものを下塗りにはしない: 土台は内側の基準だけに使い、
+                # 画面にも工程の絵にも出さない決まりで、下塗りにすると筆で窓に描き込まれ、工程の絵として保存された
+                color = admit(img, color, "下塗り", ref=under)
+                if color is img:
+                    # 前より汚い絵は次へ渡さず、直らない崩れは絵を前のまま残して次へ進み、最後に知らせる（完成にしない）
+                    remaining["下塗り"] = ["下塗り: 土台に描き重ねた色が土台より汚れたので、色を塗らずに線画のまま進みました"]
+                    return {"image": img, "words": words, "idle": "土台に描き重ねた色が汚れたので、色は採りませんでした",
+                            "note": "土台に描き重ねた色が土台より汚れたので、線画のまま色を確かめます"}
         elif can_line:
             say("線画に、初めて色を下塗りしています")
             tell(st["prompt"])
@@ -2127,6 +2138,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def show_phase(img, i):
         """線画から先の絵を窓に渡す。"""
+        at_lines = names.index(SHOW_FROM)
+        if (final.get(at_lines) or {}).get("untraced") and (i == at_lines or pt.line_like(img)):
+            # ペンでなぞれなかった回の線画は、アタリの線を黒くそろえただけの絵。アタリは描いている途中に出さない（d_lines）。
+            # 色を塗れずにその線の絵のまま進んだ後の工程の絵（下塗りの門が線画へ戻した絵など）も同じなので出さない
+            return
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 線画から先の絵だけを、描けたら筆で見せる
             try:
                 shown = img.copy()
@@ -2724,17 +2740,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はサムネイルとアタリで直しきっているので、
         新しく出たのはこの工程が崩した物。その工程の出力を採らずに、工程の入り口の絵で進む（門 admit と同じ考え。止めない・聞かない）。
-        線の絵に初めて色を付けた工程（下塗り）は、線の絵とは比べられないので、同じ構図の色の絵（土台）と比べ、
-        崩したときは d_base の門と同じく土台の絵を下塗りにする。読めない絵どうしは比べない"""
+        線の絵に初めて色を付けた工程（下塗り）は、線の絵とは比べられないので、同じ構図の色の絵（土台）と比べる。
+        土台は比べる相手にだけ使い、下塗りにはしない（土台は画面にも工程の絵にも出さない）。下塗りで崩したときも
+        入り口の絵（線画）へ戻し、色を塗れなかったことを残った崩れとして最後に知らせる。読めない絵どうしは比べない"""
         if only_draw or i < 3:
             return
         ent = (entry.get(i) or {}).get("image")
         cur = st.get("image")
         if ent is None or cur is None or cur is ent or cur.size != ent.size:
             return
-        ref = ent
+        ref, coat = ent, False
         if pt.line_like(ent) and not pt.line_like(cur):
-            ref = (st.get("base") or {}).get("image")
+            ref, coat = (st.get("base") or {}).get("image"), True
             if ref is None or ref.size != cur.size:
                 return
         before_f = shape_of(ref)
@@ -2746,16 +2763,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         new = [f for f in after_f if f not in before_f] or list(after_f)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        st["image"] = ent   # 門と同じ: この工程が崩した出力を採らず、入り口の絵へ戻す（下塗りも土台ではなく線画へ）
         row["shape_back"] = new
+        if coat:
+            # 直らない崩れは絵を前のまま残して次へ進み、最後に知らせる（色を塗れていない絵を完成にしない）
+            remaining[names[i]] = [f"{names[i]}: 色を塗ると形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、色を塗らずに線画のまま進みました"]
         if row.get("image"):
-            row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
+            # 線画の入り口の絵はアタリ。アタリは描いている途中に窓へ出さないので、線画から戻したときは保存だけにする
+            row["image"] = save_img(ent, i, f"{names[i]}-前の絵", publish=i > names.index(SHOW_FROM))
 
     def line_guard(i, row):
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
         工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
-        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べ、土台より線を残せていなければ土台を下塗りにする
-        （d_base の門と同じ）。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
+        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べる。土台は比べる相手にだけ使い、下塗りにはしない
+        （土台は画面にも工程の絵にも出さない）。下塗りで線が減ったときは、土台に描き重ねた色の絵のまま進んで知らせる。
+        線を強調しない画風では線は色で消えてよく、線を強調する画風では d_base と出口の line_integrity が清書の線を戻すため。
+        線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
         if only_draw or i < 4:
             return
         line = (st.get("layers") or {}).get("清書")
@@ -2763,9 +2786,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cur = st.get("image")
         if line is None or ent is None or cur is None or cur is ent or cur.size != ent.size or line.size != cur.size:
             return
-        ref = ent
+        ref, coat = ent, False
         if pt.line_like(ent) and not pt.line_like(cur):
-            ref = (st.get("base") or {}).get("image")
+            ref, coat = (st.get("base") or {}).get("image"), True
             if ref is None or ref.size != cur.size:
                 return
         for gone in st.get("text_erased") or []:
@@ -2777,12 +2800,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         row.setdefault("numbers", {})["line_kept"] = round(after_k, 3)
         if after_k >= before_k - LINE_KEPT_DROP:
             return
+        if coat:
+            # 色で線が隠れるのは線を強調しない画風では崩れではなく、線を強調する画風では線を戻す処理が別にある。
+            # 線画へ戻して色を捨てることも、土台（画面にも工程の絵にも出さない）を代わりに置くこともしない
+            say(f"「{names[i]}」で線画の線が残る割合が下がりました（{before_k:.0%} → {after_k:.0%}）。色は採ったまま、線は出口の確かめに任せます")
+            return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
         say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        st["image"] = ent   # 門と同じ: この工程が崩した出力を採らず、入り口の絵へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):
-            row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
+            row["image"] = save_img(ent, i, f"{names[i]}-前の絵")
 
     def where_fixed(i, item):
         """この工程で直さない崩れを、どこで直す・確かめるか（知らせの言葉）"""
@@ -2937,6 +2965,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
+                    if "untraced" in got:
+                        row["untraced"] = bool(got["untraced"])   # 線画をなぞれなかった回は、この回の線画の絵を窓に渡さない（show_phase）
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
