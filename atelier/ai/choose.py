@@ -88,8 +88,11 @@ def choose_image(text: str, prompt: str, words=None, have: list[ImageModel] | No
             hit = re.search(r"\d+", words.ask(PICK.format(options=options, default=have.index(best) + 1), f"{text}\n{prompt}", max_tokens=4))
             if hit and 1 <= int(hit.group()) <= len(have):
                 best, why = have[int(hit.group()) - 1], "AI が頼みから選びました"
-        except Exception:
-            pass   # 言葉の模型が動かなくても、言葉で決めて描く
+        except Exception as e:   # noqa: BLE001
+            from atelier.ai.engine import Stopped
+            if isinstance(e, Stopped):
+                raise   # 「止める」は捨てない。捨てると止めたのに絵の模型の読み込みへ進み、止まるまで長く待たされた
+            # 言葉の模型が動かなくても、言葉で決めて描く
     if seed is not None:
         # ラフ・参考画像・1 つの模型で描くときのおまかせ。いつも 1 位（言葉の模型の選びも毎回同じ答え）で描くと、
         # おまかせなのに模型が固定された。頼みに同じだけ合い、低い評価の付いていない物の中から選び直す
