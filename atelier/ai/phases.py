@@ -1998,7 +1998,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
     # 「消えた」ことにしない（持ち越した崩れが黙って外れる事故の再発防止）
-    atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "説明の付かない物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
+    # 人物以外の題材の形・数（items.SUBJECT_SHAPE_ITEMS）も m_atari が測るので、アタリで確かめて直す（形・数はアタリまでで直しきる）
+    atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "説明の付かない物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"] \
+        + list(items.SUBJECT_SHAPE_ITEMS)
     covers = [["頼み"],
               ["人数", "頼んだ物", "物の重複", "架空の物", "説明の付かない物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],
               atari_covers,
