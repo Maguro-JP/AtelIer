@@ -360,8 +360,12 @@ class AiResultsMixin:
             self.canvas.redpen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            for _ in range(len(self.canvas.redpen.marks)):
-                self.canvas.redpen.undo()
+            # 直しに使った印（見えている印）だけを、後ろの番号から 1 つずつ消す。前は印の数だけ undo を呼んでいたが、
+            # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
+            # 隠した印は直していないので、隠したまま残す
+            pen = self.canvas.redpen
+            for i in reversed(pen.shown()):
+                pen.remove(i)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
