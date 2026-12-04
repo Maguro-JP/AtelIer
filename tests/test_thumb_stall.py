@@ -53,6 +53,10 @@ class ThumbnailSlowLeakTest(unittest.TestCase):
             n = 8 - (k % 8)   # 8,7,6,…,1,8,7,… と 1 つずつ減っては戻る
             res = dict(CLEAN_HAND)
             res["bad"] = [f"手の崩れ {j}" for j in range(n)]
+            # 本物の手の検品と同じく、崩れた手には枠を付ける。枠が無いと、アタリへ持ち越した手の崩れは囲めない崩れになり、
+            # サムネイルと土台からの描き直しへ戻る（直しは崩れた所の囲みの中だけ）。この試験が見るのは土台とサムネイルの
+            # 描き直しが暴走しないことで、アタリの手は枠の中の直しで済ませる
+            res["hands"] = [{"box": [10, 10, 30, 30], "bad": list(res["bad"]), "seen": True}]
             res["readable"] = True
             return res
 
