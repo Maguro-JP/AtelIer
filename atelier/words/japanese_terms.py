@@ -74,9 +74,11 @@ for _k, _v in {"紅茶": "tea", "お茶": "tea", "コーヒー": "coffee", "ケ�
                "金魚すくい": "goldfish scooping", "金魚": "goldfish", "船": "ship", "電車": "train", "車": "car", "自転車": "bicycle",
                "前": "", "上": "", "辺": "", "使い": "", "の上": "", "の前": "", "横": "", "隣": "", "中": "",
                "ベッド": "bed", "椅子": "chair", "机": "desk", "階段": "stairs", "橋": "bridge", "庭": "garden", "台所": "kitchen",
-               # 場所の語で、表に無く黙って落ちていた語（夕暮れの教室が教室だけ、公園のベンチがベンチ無し、工場が空の頼み）
-               "夕暮れ": "evening", "放課後": "after school", "ホーム": "platform", "境内": "", "ベンチ": "bench",
-               "商店街": "shopping street, storefront", "工場": "factory", "雪の降る": "snowing", "降る": "", "降": "",
+               # 場所の語で、表に無く黙って落ちていた語（夕暮れの教室が教室だけ、公園のベンチがベンチ無し、工場が空の頼み）。
+               # 訳の無い語（境内、降る・降りる）を空のタグで置くと、描く物を変えない言い回しとして拾われ、模型に渡らないのに
+               # 読めなかった語の欄にも 1 語ずつの訳にも回らなくなる。表に置かず、読めなかった語として出す。1 語には 1 つの訳だけを渡す
+               "夕暮れ": "evening", "放課後": "after school", "ホーム": "platform", "ベンチ": "bench",
+               "商店街": "shopping street", "工場": "factory", "雪の降る": "snowing",
                "学校": "school", "遊園地": "amusement park", "水族館": "aquarium", "ステージ": "stage", "教会": "church", "廃墟": "ruins",
                "雲": "cloud", "虹": "rainbow", "雷": "lightning", "風": "wind", "霧": "fog", "光": "light rays", "影": "shadow",
                "春": "spring (season)", "秋": "autumn", "冬": "winter", "紅葉": "autumn leaves", "向日葵": "sunflower", "ひまわり": "sunflower", "薔薇": "rose", "バラ": "rose",
