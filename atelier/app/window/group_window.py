@@ -160,8 +160,6 @@ class GroupMixin:
             area = Qt.RightToolBarArea
         if b is getattr(self, "bottom_bar", None):
             area = Qt.BottomToolBarArea
-        if b is getattr(self, "ribbon_bar", None):
-            b.setMovable(False)
         self.addToolBar(area, b)
         b.show()
         if close_empty:

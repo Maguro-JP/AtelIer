@@ -528,7 +528,8 @@ class LayoutMixin:
             lambda pos: self._ribbon_menu().exec(r.tabBar().mapToGlobal(pos)))
         bar = QToolBar("リボン", self)
         bar.setObjectName("ribbonbar")
-        bar.setMovable(False)
+        # リボンもほかの帯と同じく利用者が動かして置ける。止めるかどうかは「帯を固定する」で利用者が決める
+        bar.setMovable(True)
         bar.addWidget(r)
         self.insertToolBar(self.options, bar)     # リボンを道具の設定の帯の前に入れ、
         self.insertToolBarBreak(self.options)     # 道具の設定の帯はリボンの下の段に置く
@@ -547,6 +548,9 @@ class LayoutMixin:
 
     def place_bar(self, bar: QToolBar, area):
         self.feature_tour("bars")
+        if bar is getattr(self, "ribbon_bar", None):
+            # リボンは初めの並び（arrange）と同じく自分の段に置く。ほかの帯の段に詰めると、中身が潰れて端が隠れた
+            self.addToolBarBreak(area)
         self.addToolBar(area, bar)
         bar.show()
 
