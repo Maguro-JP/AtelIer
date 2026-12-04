@@ -5,7 +5,8 @@
 動かすと頼みの効き方が変わり、頼みを勝手に変えることになる（CLAUDE.md の「頼んでいない言葉を勝手に足さない・
 変えない・消さない」、依頼の一覧の R1。並べ替えは流用元の 0.5.24 と 0.5.29 で外した物）。
 見るのは模型が受け取った言葉で、経路は AI モードで描く・2 段の描き直し・Pro モードの服と持ち物の直しの 3 つ。
-Pro モードの土台の言葉（_draw_phases）は tests/test_phases.py の AskedOrderKeptTest が見る"""
+Pro モードの土台の言葉（_draw_phases）は tests/test_phases.py の AskedOrderKeptTest が見る。
+あわせて、単語辞書の「学び」のタブの説明が、学びで頼みを並べ替えるかのように書いていないことを見る"""
 import json
 import os
 import sys
@@ -115,6 +116,28 @@ class ProWearMendOrderTest(unittest.TestCase):
         self.assertTrue(mends, said)   # その直しで、頼みの言葉を描き直しに渡した
         for w in mends + [p for p, _s in painter.calls if isinstance(p, str)]:
             self.assertEqual(asked_order(w, self.ASKED), tags(self.ASKED), w)   # red scarf を smile の前へ動かさない
+
+
+class LearnTabTextTest(unittest.TestCase):
+    """単語辞書の「学び」のタブの説明が、今の動き（学んだ描かれにくさで頼みの並びを変えない）と合っている。
+    説明が「前に出して描きます」のままだと、利用者は学びで描く言葉が変わると読み、表示が動きと食い違う"""
+
+    def test_tooltip_does_not_claim_reordering(self):
+        from PySide6.QtWidgets import QApplication, QLineEdit
+        from atelier.panels.word_panel import WordDialog
+        from atelier.words import learning as wordlearn
+        self.qt = QApplication.instance() or QApplication([])   # 窓を作る間、アプリを手放さない
+        with TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ATELIER_HOME": d}):
+            for i in range(12):   # 描かれにくいタグがある状態で開く（タブに出るタグが、描く言葉に効くかのように読まれないか）
+                wordlearn.record(f"/x/{i}.png", "1girl, holding umbrella", "fake", 1, ["holding umbrella"], False)
+            dlg = WordDialog(QLineEdit("1girl, holding umbrella"))
+            try:
+                self.assertIn("holding umbrella", dlg.learn.text())   # 学んだ描かれにくいタグはタブに出す
+                tip = dlg.learn.toolTip()
+                self.assertNotIn("前に出", tip)            # 学びで頼みのタグを前へ動かすとは書かない
+                self.assertIn("描く言葉は変えません", tip)   # 描く言葉に戻さないことを書く
+            finally:
+                dlg.deleteLater()
 
 
 if __name__ == "__main__":

@@ -236,7 +236,9 @@ class WordDialog(QDialog):
         self.learn = QLabel("")
         self.learn.setWordWrap(True)
         self.learn.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.learn.setToolTip("描いた絵ごとの記録から学んだ、描かれにくいタグです。前に出して描きます（足しも消しもしません）")
+        # 学んだ描かれにくさは描く言葉に戻さない（atelier/words/learning.py の adjust は頼みをそのまま返す）。
+        # 説明に「前に出して描く」と書くと、学びで頼みが変わると読まれ、表示が動きと食い違う
+        self.learn.setToolTip("描いた絵ごとの記録から学んだ、描かれにくいタグです（描く言葉は変えません）")
         self.tabs.addTab(self.learn, "学び")
         close = QPushButton("閉じる")
         close.setToolTip("単語辞書を閉じます")
