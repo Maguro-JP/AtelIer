@@ -617,6 +617,40 @@ class PhasesTest(unittest.TestCase):
             self.assertFalse(any("マフラー" in w for w in words), words)   # 日本語のまま模型に渡さない
 
 
+class AskedOrderKeptTest(unittest.TestCase):
+    """Pro モード（工程に分けて描く）は、頼みの訳を書かれた順のまま模型へ渡す。学んだ記録
+    （atelier/words/learning.py の描かれにくいタグ）で頼みの並びを変えない。並べ替えると、土台の一発の絵から
+    利用者の書いた順と違う言葉で描き、乱数で並べ替えを飛ばす回も混ざるので、同じ頼みと同じ種でも回ごとに
+    模型へ渡る言葉が変わり、描き直しが再現できない"""
+
+    ASKED = "1girl, red dress, smiling, holding umbrella, park"
+
+    def test_learning_does_not_reorder_request(self):
+        from atelier.words import learning as wordlearn
+        seen = []
+
+        class Captured(Exception):
+            pass
+
+        def draw(_painter, prompt, *_a, **_k):
+            seen.append(prompt)   # 工程に渡る言葉だけを見る（工程そのものは PhasesTest が見る）
+            raise Captured
+
+        with TemporaryDirectory() as d, \
+                mock.patch("atelier.words.learning.log_file", lambda: Path(d) / "draw_log.jsonl"), \
+                mock.patch("atelier.words.learning.random", mock.Mock(random=lambda: 0.99)), \
+                mock.patch.object(phases, "draw", side_effect=draw):
+            for i in range(12):   # 傘を持つ所が描かれなかった記録を溜め、学びが並べ替える側に入る状態にする
+                wordlearn.record(f"/x/{i}.png", self.ASKED, "fake", 1, ["holding umbrella"], False)
+            self.assertGreaterEqual(wordlearn.weight("holding umbrella"), wordlearn.MIN_WEIGHT)
+            s = Studio(FakeWords(), Painter(), Path(d))
+            s.way = "phases"
+            for _ in range(3):
+                with self.assertRaises(Captured):
+                    s.draw(self.ASKED, 7, lambda m: None)
+        self.assertEqual(seen, [self.ASKED] * 3)   # 3 回とも、頼みの訳を書かれた順のまま渡す
+
+
 class NonPersonTest(unittest.TestCase):
     """人物以外（風景・物）の頼みでは、手・顔・体を見る模型を使わず、構図・色・光・背景だけを見る"""
 
