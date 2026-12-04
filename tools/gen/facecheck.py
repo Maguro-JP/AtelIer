@@ -6,7 +6,8 @@
 closed eyes・faceless・no eyes は目が無い印として使う。
 
 - 閉じた目を頼んだ絵（closed eyes、sleeping、wink など）では、閉じた目を崩れにしない
-- 顔が写っていない・小さすぎる・人でないと読めたときは「読めない」を返す。読めない絵を崩れにしない（誤りの警告で描き直しが止まらなくなる）
+- 顔の点が無い・人でないと読めたときは「読めない」を返し、崩れにしない（顔の無い絵に顔の崩れを言わない）
+- 顔の点があるのに目を読めない顔と、目のぼかし・虹色を測れなかった顔は、大きさによらず崩れとして返す（読めない顔を通さない）
 - 目の帯の暗い画素の割合（eye_dark）も控える。今は判定に使わず、数字を貯めて閾値を決めるために残す
 """
 from __future__ import annotations
@@ -199,7 +200,8 @@ def eye_smear(im, keypoints: dict | None, box=None, precise: bool = False) -> li
 
 def check_face(image, keypoints: dict | None = None, asked: str = "", precise: bool = False) -> dict:
     """絵（PIL か道）の顔を測る。box は顔の枠、readable が False なら顔を読めなかった。
-    鼻と目の点があるのに小さくて目を読めない顔は、bad に崩れとして返す（読めない顔を通さない）"""
+    鼻と目の点があるのに目を読めない顔（小さい顔も普通の大きさの顔も）と、目のごまかしを測れなかった顔は、
+    bad に崩れとして返す（読めない顔を通さない）"""
     from PIL import Image
     im = Image.open(image).convert("RGB") if isinstance(image, (str, Path)) else image.convert("RGB")
     out = {"box": None, "readable": False, "bad": [], "tags": {}, "eye_dark": None}
@@ -236,13 +238,21 @@ def check_face(image, keypoints: dict | None = None, asked: str = "", precise: b
     if tags.get("no humans", 0.0) >= 0.5:
         out["reason"] = "顔の枠に人が読めません"
         return out
+    if not readable_eyes(tags) and not any(a in asked.lower() for a in CLOSED_ASKED):
+        # 小さい顔と同じく、目を読めない顔は崩れとして顔の枠の中を描き直させる。普通の大きさの顔だけ通すと、
+        # 同じタグでも顔が大きいだけで目の消えた顔・溶けた目が検品を逃れた。
+        # 閉じた目・目隠しを頼んだ顔は目の色が読めないのが頼んだ通りなので、ここでは崩れにしない（judge と同じ扱い）
+        out.update(reason="顔の目を読めません", bad=["顔: 目を読めない（読めない顔は崩れとして直す）"])
+        return out
     out["readable"] = True
     out["eye_dark"] = eye_dark(im, keypoints)
     out["bad"] = judge(tags, asked)
     try:
         out["bad"] += eye_smear(im, keypoints, box, precise=precise)
-    except Exception as e:   # noqa: BLE001  測れなかったことは残し、タグの検品の結果は返す
+    except Exception as e:   # noqa: BLE001  タグの検品の結果は返す
+        # 目のぼかし・虹色を測れなかった顔を、測れて崩れが無かった顔と同じに通さない（検品できなかった所は崩れとして直す）
         out["smear_reason"] = f"目のごまかしを測れませんでした（{e}）"
+        out["bad"].append("顔: 目のぼかし・虹色を測れない（測れない目は崩れとして直す）")
     return out
 
 
