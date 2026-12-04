@@ -66,19 +66,62 @@ def _clash(a, b) -> bool:
     return any((ta & x and tb & y) or (ta & y and tb & x) for x, y in OPPOSED)
 
 
-def _find(text: str, ja: tuple, en: tuple) -> int:
-    """意図の言葉が最初に出た位置。無ければ -1"""
-    best = -1
+# 意図の語が頼みの中の人の表情・場所・動きの様子を書いているときは、絵の構図の頼みではない（「穏やかな笑顔」「静かな図書館で」
+# 「安らかに眠る」）。語の部分一致だけで拾うと、笑顔を頼んだ絵に横からの構図を足して横向きの絵にし、頼んでいない構図で絵が変わった。
+# 語のすぐ後ろのつなぎ（な・そうな・の・のある・に）と、つないだ先の語で見分ける。
+_LINK = re.compile(r"(?:そう|げ)?(のある|ある|な|の|に|とした)?")
+_HAVE = re.compile(r"(?:満ち|あふれ|溢れ)(?:た|る|て)?")   # 迫力に満ちた、躍動感にあふれる（「に」でも物を飾るつなぎ）
+_DRAW = ("描", "見せ", "表現", "仕上")                      # 静かに描いて（「に」が飾るのが、絵を描くこと自体）
+_NOUN = re.compile(r"[一-鿿々ァ-ヴー]+")
+# 絵そのものを書いた語。ここに付いた意図は絵の意図として読む（静かな雰囲気で、迫力のある構図）
+_PICTURE = ("絵", "画", "イラスト", "構図", "雰囲気", "印象", "空気", "場面", "シーン", "光景", "感じ", "世界観", "作品", "一枚",
+            "色", "トーン", "タッチ")
+# 表情を書いた語。語の中に含まれていれば表情とみる（笑顔、横顔、顔立ち、表情、目つき、眼差し、口元）
+_FACE = ("顔", "表情", "目", "瞳", "眼差", "笑", "口元", "眉", "声")
+_FACE_KANA = ("まなざし", "ほほえ")
+# 動きの起きる所として書く印（図書館で、海辺に立つ、森の中、道を歩く）。「で」は様子の印にもなるので、
+# 姿勢や動きの語（躍動感のあるポーズで）は場所とみない
+_PLACE_MARK = re.compile(r"(?:で|の中|の奥|に(?:い|立|座|佇|寝|腰)|を(?:歩|散歩|走|進)|へ)")
+_POSE = ("ポーズ", "姿", "動き", "構え", "仕草")
+
+
+def _describes(text: str, end: int) -> bool:
+    """text[:end] の終わりにある意図の語が、表情・場所・動きの様子を書いているか"""
+    rest = text[end:]
+    link = _LINK.match(rest)
+    joint = link.group(1) or ""
+    rest = rest[link.end():]
+    if joint == "に":
+        have = _HAVE.match(rest)
+        if have:
+            rest = rest[have.end():]
+        else:
+            return not rest.startswith(_DRAW)   # 安らかに眠る、不安そうに見つめる: 動きの様子
+    noun = _NOUN.match(rest)
+    word = noun.group() if noun else ""
+    if word.startswith(_PICTURE):
+        return False
+    if any(f in word for f in _FACE) or rest.startswith(_FACE_KANA):
+        return True
+    return bool(word) and not word.startswith(_POSE) and bool(_PLACE_MARK.match(rest[len(word):]))
+
+
+def _find(text: str, ja: tuple, en: tuple) -> tuple[int, str]:
+    """意図の言葉が最初に出た位置と、その語。無ければ (-1, "")。表情・場所・動きの様子を書いた所は飛ばし、後ろに書いた意図を探す"""
+    best, found = -1, ""
     low = text.lower()
     for w in ja:
-        i = text.find(w)
-        if i >= 0 and (best < 0 or i < best):
-            best = i
+        for m in re.finditer(re.escape(w), text):
+            if _describes(text, m.end()):
+                continue
+            if best < 0 or m.start() < best:
+                best, found = m.start(), w
+            break
     for w in en:
         m = re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low)
         if m and (best < 0 or m.start() < best):
-            best = m.start()
-    return best
+            best, found = m.start(), w
+    return best, found
 
 
 def pick(text: str) -> list[tuple[str, Composition]]:
@@ -87,9 +130,8 @@ def pick(text: str) -> list[tuple[str, Composition]]:
         return []
     hits = []
     for ja, en, comp in TABLE:
-        i = _find(text, ja, en)
+        i, word = _find(text, ja, en)
         if i >= 0:
-            word = next((w for w in ja + en if text.lower().find(w.lower()) == i), "")
             hits.append((i, word or text[i:i + 4], comp))
     hits.sort(key=lambda h: h[0])
     out, seen = [], set()
