@@ -798,10 +798,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws = _people(req) + _missing(req) + _extra(req) + _duplicates(req) + _fictional(req) + _inventory(req)
         kind = subject_kind(st["prompt"], req)
         st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
+        # 手・足・顔の崩れは、手の検品の readable に関係なく数える（shape_of と同じ）。readable は「形を読めた手が 1 つでも
+        # あるか」なので、見つけた手が全部読めない絵や手の写っていない絵で偽になる。そこで崩れを捨てると、読めない手も
+        # 読めた顔・足の崩れも数えず、土台と最後の比べ・アタリの候補の順位で、手を読めない絵ほど崩れが軽く見えた
         if kind == "person":
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
-            if res.get("readable"):
-                flaws += list(res.get("bad", []))
+            flaws += list(res.get("bad", []))
             if full:
                 # 体の検品の使い回しは _Safe のキャッシュ（SAME_CHECKS に body を含む）が担う。同じ絵は 2 度読まない
                 bd = checks.body(img, st["prompt"], tags=req.get("read"))
@@ -809,8 +811,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     flaws += list(bd.get("bad", []))
         elif kind == "face":
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
-            if res.get("readable"):
-                flaws += _face_bad(res)
+            flaws += _face_bad(res)
         d = pt.dust(img)
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
