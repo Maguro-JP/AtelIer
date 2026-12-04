@@ -2201,41 +2201,75 @@ def prominence_fix(image, dark: float = PROMINENCE_DARK):
 
 
 COLOR_SAT = 50            # 色が付いた画素とする彩度の下限（HSV の S、0〜255。私の推測）
-COLOR_SHARE_LEAST = 0.25  # 主役のうち色の付いた所がこの割合未満なら、色が付いていない（私の推測）
+COLOR_SHARE_LEAST = 0.25  # 色が乗った割合（colored_share）がこれ未満なら、色が付いていない（私の推測）
 
 
-def colored_share(image):
-    """主役（紙でない所）のうち、色の付いた画素（彩度 COLOR_SAT 以上）の割合。
-    主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
-    灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた"""
+def _saturation(image):
+    """HSV の S（0〜255）の配列"""
     import numpy as np
+    return np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
+
+
+def _had_color(image, ref):
+    """ref（同じ構図の色の絵。Pro モードでは土台）で色の付いていた所（紙でなく、彩度 COLOR_SAT 以上）の真偽の配列。
+    ref と比べられなければ None"""
+    if ref is None or ref.size != image.size:
+        return None
+    return silhouette(ref) & (_saturation(ref) >= COLOR_SAT)
+
+
+def colored_share(image, ref=None):
+    """色が乗った割合。主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
+    灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた。
+    ref（同じ構図の色の絵。Pro モードでは土台）を渡すと、ref で色の付いていた所のうち、image でも色の付いている割合。
+    白・黒・銀・灰は描く色で、頼んで無彩色に描いた物（白い服・黒い服・銀髪・灰色の動物）は ref でも無彩色なので数えない。
+    主役全体の割合で測ると、描けている無彩色を「色が付いていない」と数え、直しが主役全体の彩度を上げて肌や服の色を変えた。
+    ref に色の付いた所が無ければ（無彩色を描いた絵）、失った色は無いので 1.0。
+    ref と比べられないとき（無い、大きさが違う）は、主役（紙でない所）のうち色の付いた画素（彩度 COLOR_SAT 以上）の割合"""
     m = silhouette(image)
     if m.sum() < 50:
         return None
-    sat = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
+    sat = _saturation(image)
+    had = _had_color(image, ref)
+    if had is not None:
+        # 主役の形（image の紙でない所）で絞らない。土台で色のあった所が下塗りで紙の色になったのも、色が乗らなかった所
+        if had.sum() < 50:
+            return 1.0
+        return round(float((sat[had] >= COLOR_SAT).mean()), 3)
     return round(float((sat[m] >= COLOR_SAT).mean()), 3)
 
 
 SATURATE_GAIN = 1.6   # 色を濃くする直し: 主役の彩度をこの倍率にする（私の推測）
 
 
-def saturate_subject(image, gain: float = SATURATE_GAIN):
+def saturate_subject(image, gain: float = SATURATE_GAIN, ref=None):
     """色を濃くする（「色が付いていない」の最初の直し）。主役の画素の彩度だけを上げる。
     色相の無い灰色には色を付けられないので、それで足りなければ次の手（服・髪・持ち物の
-    描き直し）に進む。返す: (絵, 変えた画素があったか)"""
+    描き直し）に進む。返す: (絵, 変えた画素があったか)
+    ref（土台）を渡すと、ref で色が付いていたのに色の抜けた所だけを上げる。主役全体を上げると、色の抜けていない肌
+    （(255,228,210) が (255,210,183) の橙寄り）や、頼んで無彩色に描いた銀髪・黒い服まで色が変わった。
+    彩度を上げた画素だけを書き戻す。HSV の往復は値を丸めるので、絵全体を戻すと触っていない画素まで 1 ずれた"""
     import numpy as np
     from PIL import Image
     m = silhouette(image)
     if m.sum() < 50:
         return image, False
+    rgb = np.asarray(image.convert("RGB"))
     hsv = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)
     s = hsv[..., 1]
-    target = np.where(m & (s >= 8), np.clip(s * gain, 0, 255), s)
-    hit = bool((np.abs(target - s) >= 1).any())
-    if not hit:
+    touch = m & (s >= 8)
+    had = _had_color(image, ref)
+    if had is not None:
+        touch &= had & (s < COLOR_SAT)
+    target = np.where(touch, np.clip(s * gain, 0, 255), s)
+    changed = np.abs(target - s) >= 1
+    if not changed.any():
         return image, False
     hsv[..., 1] = target
-    return Image.fromarray(hsv.astype("uint8"), "HSV").convert("RGB"), True
+    back = np.asarray(Image.fromarray(hsv.astype("uint8"), "HSV").convert("RGB"))
+    out = rgb.copy()
+    out[changed] = back[changed]
+    return Image.fromarray(out), True
 
 
 def flip_view(image, box) -> dict:
