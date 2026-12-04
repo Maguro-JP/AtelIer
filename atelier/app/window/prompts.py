@@ -9,7 +9,9 @@ class PromptsMixin:
     """描く言葉と禁止の言葉の履歴・お気に入り・候補（Window が継承する）"""
 
     PROMPT_KEY, FAV_KEY, PROMPT_MAX = "prompts/history", "prompts/favorites", 20
-    EXAMPLES = ("赤いマフラーの女の子", "鎧の騎士 全身", "猫耳の少女 笑顔", "夕暮れの街", "レイヤーを足して")
+    # 描くワードの欄の例は、描画の模型へ渡す絵の言葉だけにする。操作の頼みはチャットで受ける物で、
+    # 例に操作の言葉を並べると、押して「描く」を押しても絵は描かれずに操作が行われた（tests/test_draw_word_examples.py）
+    EXAMPLES = ("赤いマフラーの女の子", "鎧の騎士 全身", "猫耳の少女 笑顔", "夕暮れの街")
 
     def _list(self, key: str) -> list[str]:
         saved = self.settings.store.value(key, []) or []
