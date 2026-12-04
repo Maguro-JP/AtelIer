@@ -179,9 +179,12 @@ COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
-# 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
-PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "fill_unexplained", "eye_color", "streak", "prominence", "saturate", "see_through")
+# 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある。
+# 鏡写し（mirror）・主役を際立たせる（prominence）・色を濃くする（saturate）は、囲みを作らずに主役の半分や全体の色と形を
+# 変える直しだったので外した。前の版で保存した続きの予定にこの操作が残っていても、ここに無ければ囲みの直しの側へ回り、
+# 囲めない崩れとして残る（絵全体を変える操作を、続きから描いたときにも走らせない）
+PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "detail", "erase_detached",
+            "blotch", "cover", "posterize", "fill_text", "fill_unexplained", "eye_color", "streak", "see_through")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -2365,11 +2368,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 描き直しで直らなければ、輪郭の内側の紙のままの所を周りの色で埋める（純粋な操作）
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "cover"})]
         if item == "色の薄さ":
-            if k == 0:
-                # まず彩度を上げる（純粋な操作）。色相の無い灰色には効かないので、足りなければ
-                # 次の手で服・髪・持ち物の所を頼みの言葉で描き直す
-                return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "saturate"})]
-            return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear"})]
+            # 色が付いていない崩れには、崩れた所の枠が無い。主役（紙でない所）全体の彩度を上げる操作は囲みの無い絵全体の直しで、
+            # 肌・髪・服の色まで変えた。服・髪・持ち物の所を消して描き直すと、部位分けが無い絵では人物の形の 8 割ほど（試験の絵で 78〜84%）を
+            # 消して描き直し、広く消して物が変わる。どちらもしない。直す手は無く、絵を前のまま残して残った崩れとして知らせる
+            return []
         if item == "縮めて見る":
             # 主役が目立たない崩れには、崩れた所の枠が無い。主役（紙でない所）全体を暗くする操作は囲みの無い絵全体の直しで、
             # 顔・肌・髪・服の色まで変えた。汎用の直しに落とすと、崩れの文の「目立たない」の「目」で顔を囲んで描き直した。
@@ -3119,11 +3121,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         dd = None
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
-                                     "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす", "mirror": "鏡写し",
+                                     "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす",
                                      "detail": "汚れを戻す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める", "fill_unexplained": "説明の付かない物を周りで埋める",
-                                     "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す"}[op]
+                                     "see_through": "脚の輪郭を戻す"}[op]
                         if cur is None:
                             s["status"] = "skipped"
                             queue_fix(i, item, s.get("flaws", []), {}, k, why="絵がありません")
@@ -3177,12 +3179,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
                             changed = _hit > 0
-                        elif op == "mirror":
-                            say(f"左右対称になるよう、鏡写しで直しています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.mirror_fix(cur)
-                            dd = diff(cur, tried)
-                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
-                            changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "erase_detached":
                             say(f"部位とは言えない小さい離れた欠片を消しています: " + "、".join(s.get("flaws", [])[:3]))
                             mask = pt.detached_erasure_mask(cur)
@@ -3257,18 +3253,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 tried = pt.erase_fill(cur, mask)
                                 dd = diff(cur, tried, mask)
                                 changed = (dd["inside"] or 0) >= 10
-                        elif op == "prominence":
-                            say(f"主役（紙でない所）だけを少し暗くして、紙との差を付けています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.prominence_fix(cur)
-                            dd = diff(cur, tried)
-                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
-                            changed = _hit and (dd["mean"] or 0) >= DIFF_MIN
-                        elif op == "saturate":
-                            say(f"主役の色の彩度を上げています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.saturate_subject(cur)
-                            dd = diff(cur, tried)
-                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
-                            changed = _hit and (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "posterize":
                             say(f"散らかった色を、近い色同士で寄せて減らしています: " + "、".join(s.get("flaws", [])[:3]))
                             # 寄せる目標は検品の境と同じにする（土台の色数と COLORS_MOST の大きい方）。

@@ -2187,6 +2187,7 @@ def prominence_fix(image, dark: float = PROMINENCE_DARK):
     """主役を際立たせる（「縮めると主役が目立たない」の直し）。主役（紙でない所）の画素だけを
     少し暗くし、紙との明るさの差を付ける。新しい物は描かない決まった操作。
     検証 #44 では模型の全体描き直しが 2 回とも差 0.0（絵が変わらない）で終わり、直しが無かった。
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役全体（顔・肌・髪・服）の色を変えたため。
     返す: (絵, 変えた画素があったか)"""
     import numpy as np
     from PIL import Image
@@ -2222,7 +2223,8 @@ SATURATE_GAIN = 1.6   # 色を濃くする直し: 主役の彩度をこの倍率
 def saturate_subject(image, gain: float = SATURATE_GAIN):
     """色を濃くする（「色が付いていない」の最初の直し）。主役の画素の彩度だけを上げる。
     色相の無い灰色には色を付けられないので、それで足りなければ次の手（服・髪・持ち物の
-    描き直し）に進む。返す: (絵, 変えた画素があったか)"""
+    描き直し）に進む。返す: (絵, 変えた画素があったか)
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役全体（肌・髪・服）の色を変えたため"""
     import numpy as np
     from PIL import Image
     m = silhouette(image)
@@ -2672,7 +2674,8 @@ def mirror_fix(image):
     """左右対称の直し: シルエットの画素の多い方（より完全な方）を、少ない方に鏡写しする。軸は絵の真ん中
     （構図は主役を真ん中に置く。検品の mirror_symmetry と同じ軸にする）。
     鏡像の所は鏡像の色、鏡像に物が無くてこちらに物がある所は紙の色にする（片側だけの出っ張りを消す）。
-    返すのは (絵, 変えた画素の数)"""
+    返すのは (絵, 変えた画素の数)
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役の半分ほどを描き替え、車の形まで変えたため"""
     import numpy as np
     from PIL import Image
     a = np.asarray(image.convert("RGB")).copy()

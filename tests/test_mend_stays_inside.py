@@ -179,5 +179,80 @@ class ProminenceMendTest(unittest.TestCase):
         self.assertFalse(got["complete"])
 
 
+class ColorThinMendTest(unittest.TestCase):
+    """下塗りの「色が付いていない」は、崩れた所の枠が無い崩れ。主役（紙でない所）全体の彩度を上げる操作は囲みの無い
+    絵全体の直しで、肌・髪・服の色まで変える。人物の広い所を消して描き直すことも、広く消すことになる（物が変わる）。
+    どちらもせず、絵を前のまま残して残った崩れとして知らせる"""
+
+    class Rec(Painter):
+        def __init__(self):
+            super().__init__()
+            self.covers = []   # 直しの囲みが人物の形の何割を覆ったか
+
+        def redraw(self, words, seed, image, mask, on_step=None, **kw):
+            import numpy as np
+            m = np.asarray(mask.convert("L")) > 0
+            person = np.asarray(pt.subject_mask(image), bool)
+            self.covers.append(round(float((m & person).sum()) / max(1, int(person.sum())), 3))
+            return super().redraw(words, seed, image, mask, on_step=on_step, **kw)
+
+    def test_uncolored_flaw_does_not_saturate_whole_subject(self):
+        said = []
+        painter = self.Rec()
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "colored_share", lambda _im: 0.05), \
+                mock.patch.object(pt, "saturate_subject", wraps=pt.saturate_subject) as saturate:
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=said.append,
+                              checks=hand_only_checks(bad_times=0))
+        self.assertTrue(any("色が付いていない" in s for s in said), said)   # 崩れは見つかっている（試験の前提）
+        saturate.assert_not_called()
+        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        wide = [c for c in painter.covers if c >= 0.5]
+        self.assertEqual(wide, [], f"人物の形の半分以上を囲んで描き直した（覆った割合: {painter.covers}）")
+        self.assertTrue(any("色が付いていない" in f for f in got["left"]), got["left"])   # 残った崩れとして知らせる
+        self.assertFalse(got["complete"])
+
+
+class ResumeOldOpsTest(unittest.TestCase):
+    """前の版で一時停止した途中保存の予定に、囲みを作らずに絵全体を変える直し（鏡写し・主役を際立たせる・色を濃くする）の
+    段が残っていても、再開したときにその操作を走らせない。囲めない崩れとして知らせ、囲みの外は 1 画素も変えない"""
+
+    def test_resumed_plan_does_not_run_whole_picture_ops(self):
+        from atelier.files import pause_keep as pausekeep
+        from atelier.ai.phase_plan import Plan, step
+        from tests.test_pause import FailingPainter
+        from tests.test_phases import checks
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            d = Path(d)
+            old_root, pausekeep.ROOT = pausekeep.ROOT, d / "paused"
+            self.addCleanup(setattr, pausekeep, "ROOT", old_root)
+            C, _ = checks(False)
+            painter = FailingPainter(3, MemoryError("メモリが足りません"))
+            k = pausekeep.key("phases", "t", 5)
+            with self.assertRaises(pausekeep.Paused):
+                phases.draw(painter, "1girl", 5, (64, 96), d / "k", checks=C, pause_key=k, pause_job={"text": "t"})
+            kept = pausekeep.state(k)
+            plan = Plan.load(phases.NAMES, phases.HIDDEN, kept["plan"])
+            i = plan.current()["phase"]
+            old = [step("mend", i, "色の薄さ", flaws=["色が付いていない（主役のうち色の付いた所 0.05）"], k=0, how={"op": "saturate"}),
+                   step("mend", i, "縮めて見る", flaws=["縮めると主役が目立たない"], k=0, how={"op": "prominence"}),
+                   step("mend", i, "左右対称", flaws=["左右対称でない"], k=0, how={"op": "mirror"})]
+            plan.steps[plan.pos + 1:plan.pos + 1] = old
+            kept["plan"] = plan.state()
+            pausekeep.save(k, "phases", "t", {"text": "t"}, kept)
+            said = []
+            with mock.patch.object(pt, "saturate_subject", wraps=pt.saturate_subject) as sat, \
+                    mock.patch.object(pt, "prominence_fix", wraps=pt.prominence_fix) as pro, \
+                    mock.patch.object(pt, "mirror_fix", wraps=pt.mirror_fix) as mir:
+                got = phases.draw(painter, "1girl", 5, (64, 96), d / "k2", say=said.append, checks=C, pause_key=k, resume=True)
+        sat.assert_not_called()
+        pro.assert_not_called()
+        mir.assert_not_called()
+        self.assertEqual([m for m in mends(got) if m["item"] in ("色の薄さ", "縮めて見る", "左右対称")], [])
+        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        for item in ("色の薄さ", "縮めて見る", "左右対称"):   # 黙って捨てない。囲めない崩れとして知らせる
+            self.assertTrue(any(f"「{item}」は直りませんでした（囲めない崩れです）" in s for s in said), said)
+
+
 if __name__ == "__main__":
     unittest.main()
