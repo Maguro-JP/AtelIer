@@ -5,7 +5,8 @@
 AtelIer の置き場に残した。それを避けるため、黙って写す入口は持たない（窓は atelier/app/migrate_dialog.py）。
 
 引き継ぐ物の組（KINDS）
-- settings: 画面の設定（QSettings）と、置き場・言葉・直しの頼みの設定のファイル
+- settings: 画面の設定（QSettings）と、言葉・直しの頼みの設定のファイル。CharacterDesigner の places.json（模型の置き場の選び）は
+  写さない。写すと AtelIer の模型の置き場が CharacterDesigner の選んだ所に変わり、共通の置き場へ移した言葉の模型が見えなくなった
 - prefs: ★・非表示・役目・自分で足した模型、学んだ基準
 - library: ライブラリーと参考の絵の組。一覧（index.json）の道は CharacterDesigner の置き場や保存先（Pictures\\CharacterDesigner）を
   指しているので、絵のファイルも AtelIer の置き場へ写し、道を AtelIer の置き場の道に直して、AtelIer の一覧に足す
@@ -32,7 +33,7 @@ SKIP = (".part", ".lock")                         # 取りかけの物は写さ�
 
 # 組ごとの、置き場の一段目の名前
 KIND_NAMES: dict[str, tuple[str, ...]] = {
-    "settings": ("places.json", "words.json", "fixrequests.user.json"),
+    "settings": ("words.json", "fixrequests.user.json"),
     "prefs": ("model_prefs.json", "favorites.json", "model_roles.json", "user_models.json", "learn"),
     "library": ("library", "refsets.json"),
     "records": ("chat.json", "draw_log.jsonl", "work"),
@@ -47,9 +48,13 @@ LABELS = {
     "parts": "描く部品（取り直さずに済みます）",
     "gguf": "言葉の模型（共通の置き場へ移します）",
 }
-# AtelIer が自分の置き場で使う一段目の名前。片付けでは、これに当たる物を消す候補にしない
+# AtelIer が自分の置き場で使う一段目の名前。片付けでは、これに当たる物を消す候補にしない。
+# 引き継ぐ組の名前だけでは足りない。AtelIer が自分で書く物（places.json は paths.config_file、records は finishers.record_dir、
+# datasets は own_style と references、refsets は references、assets は tools/gen の tagger と assets、engine は demi）も
+# 丸ごと写した機械では CharacterDesigner の置き場に同じ名前があり、「使わない物」として印付きで出してごみ箱へ移していた
 ATELIER_USES = frozenset(n for names in KIND_NAMES.values() for n in names) | {
     "trash", "autosave", "work", "updates", "backup", "manual", "extensions", "huggingface", "gguf",
+    "places.json", "records", "datasets", "refsets", "assets", "engine",
     "README.txt", "setup.log", "atelier.log", "migrate.log", "crash.log", "logs"} | set(OLD_MARKS)
 
 
