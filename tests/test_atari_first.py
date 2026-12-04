@@ -22,7 +22,22 @@ from atelier.ai import phase_items as items  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 from atelier.ai.engine import Stopped  # noqa: E402
-from tests.test_phases import CLEAN_HAND, HAND, Painter  # noqa: E402
+from tests.test_phases import CLEAN_HAND, HAND, Painter, surface_read  # noqa: E402
+
+
+_SURFACE = surface_read()
+
+
+def setUpModule():
+    # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（理由は tests/test_phases.surface_read）
+    for p in _SURFACE:
+        p.start()
+
+
+def tearDownModule():
+    for p in _SURFACE:
+        p.stop()
+
 
 PROMPT = "1girl, red scarf"
 MARK = (1, 2, 3)   # 下塗りの出力に付ける印（左上の 1 画素）。印のある絵だけ手が崩れて見える偽の検品に使う

@@ -20,6 +20,21 @@ from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai.engine import Stopped  # noqa: E402
 from tests import test_phases as tp  # noqa: E402
 
+
+_SURFACE = tp.surface_read()
+
+
+def setUpModule():
+    # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（理由は tests/test_phases.surface_read）
+    for p in _SURFACE:
+        p.start()
+
+
+def tearDownModule():
+    for p in _SURFACE:
+        p.stop()
+
+
 PROMPT = "1girl, red scarf"
 SEED = 5
 

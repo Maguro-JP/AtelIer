@@ -1932,6 +1932,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req_numbers = {"missing": len(miss), "extra": len(extra), "duplicates": len(dup),
                        "fictional": len(fict), "inventory": len(inv)}
         req_unread = {} if req.get("readable") else {"頼んだ物": req.get("reason", "頼んだ物の検品が読めません")}
+        if req.get("readable") and req.get("unknown_unverified"):
+            # タガーの知らない頼んだ物を、検出器が無くて確かめられなかった。崩れとは数えないが、描けたことにもしない。
+            # 読めなかった項目として残し、利用者に知らせて完成にしない（前は誰も読まず、黙って完成になっていた）
+            req_unread["架空の物"] = ("タガーが知らない物（" + "、".join(req["unknown_unverified"])
+                                     + "）は、検出器が無く確かめられていません")
         req_missing = list(req.get("missing", [])) if req.get("readable") else []
         req_fictional = list(req.get("fictional", [])) if req.get("readable") else []
         sv = pt.shrink_view(img)
@@ -3014,7 +3019,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # その場で直し始めて、適所でない直しが膨らみ、絵も壊れる
                         planned = {x.get("item") for x in plan.steps[:plan.end_of_phase(i)] if x["phase"] == i
                                    and x["kind"] == "check" and x.get("visit", visits[i]) == visits[i]}
-                        extra = [it for it in res["by_item"] if it not in planned
+                        # 崩れは出ていないが読めなかった項目（unread だけの項目）にも確かめる工程を足す。
+                        # 足さないと、下の「読めなかった項目を残った崩れにする」所へ届かず、仕上げの透け・目の色・
+                        # 確かめられなかった架空の物が、読めないまま完成になっていた（検品できなかった絵は崩れとして扱う）
+                        seen_items = list(res["by_item"]) + [u for u in (res.get("unread") or {}) if u not in res["by_item"]]
+                        extra = [it for it in seen_items if it not in planned
                                  and (it in (res.get("covers") or ()) or it in (items.OTHER, items.READABLE))]
                         if extra:
                             old = plan.need()

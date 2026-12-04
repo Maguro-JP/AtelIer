@@ -19,7 +19,21 @@ sys.path.insert(0, str(ROOT))
 
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
-from tests.test_phases import Painter, checks  # noqa: E402
+from tests.test_phases import Painter, checks, surface_read  # noqa: E402
+
+
+_SURFACE = surface_read()
+
+
+def setUpModule():
+    # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（理由は tests/test_phases.surface_read）
+    for p in _SURFACE:
+        p.start()
+
+
+def tearDownModule():
+    for p in _SURFACE:
+        p.stop()
 
 
 class RedoKeepsPhaseItemsTest(unittest.TestCase):

@@ -2372,9 +2372,13 @@ class HandRoundsTest(unittest.TestCase):
         from unittest import mock
         from atelier.ai import phase_tools as pt
         from atelier.ai import phases
-        from tests.test_phases import Painter, hand_only_checks
+        from contextlib import ExitStack
+        from tests.test_phases import Painter, hand_only_checks, surface_read
         painter = Painter()
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                ExitStack() as stack:
+            for p in surface_read():   # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（tests/test_phases.surface_read）
+                stack.enter_context(p)
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               say=lambda m: None, checks=hand_only_checks(bad_times=5))
         # bad_times は土台の種替えで消費される分（2 回）より多くし、囲みの直しまで届かせる（test_phases の MendFixTest と同じ数）
