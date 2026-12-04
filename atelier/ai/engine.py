@@ -2166,6 +2166,11 @@ class Studio:
     def _reset_draw_record(self):
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）
         self.last_asked = None   # 聞いて止まった回の印も、回ごとに戻す（AI モードの絵を途中の絵と取り違えない）
+        # 検品を通ったか（None は検品していない回: 案・落ちた回）と残った崩れ。どの描き方でも回ごとに戻して書き直す。
+        # 窓はこれを見て、通らなかった絵に「描けました」と出さない（前は Pro モードの回だけが書いていたので、
+        # AI モード・おまかせ・2 段で通らなかった絵にも「描けました」と出ていた）
+        self.last_passed = None
+        self.last_left = []
         self.last_plan = None   # Pro モードの工程の並び（atelier/ai/phase_plan.py）
         self.last_phase_keep = None   # 工程に分けて描いている回の工程の絵の置き場（止めたときに窓が読む）
         self._hand_memo = []   # 前の回（止めた・落ちた回）の検品の覚えを持ち越さない
@@ -2391,7 +2396,9 @@ class Studio:
                 say("案なので、検品と直しはしていません（採用したあと、赤ペンで直せます）")
             elif not checked:
                 say("検品できなかったので、通ったかは分かりません（途中）")
-            plan.finish(f"残った崩れ {len(left)} 件" if left else "保存しました")
+            plan.finish(f"残った崩れ {len(left)} 件" if left else "保存しました", passed=checked and not left)
+            if not getattr(self, "proposal", False):   # 案は描くだけで検品しない決まりなので、通った・通らないを書かない
+                self.last_passed, self.last_left = bool(checked and not left), list(left)
             path = self._save(image, seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style, model=self.painter.model,
                                                 hand_rounds=getattr(self, "hand_rounds", []), redraws=redraws, passed=checked and not left,
                                                 director=plan.record()))
@@ -2811,6 +2818,11 @@ class Studio:
                                        say=say, stopped=lambda: self.painter.stop, negative=avoid)
             result = twostage.read_result(keep, variant["name"])
             left = list(result.get("bad", [])) + [f"描かれていない: {m}" for m in result.get("missing", [])]
+            # 仕上げの検品が passed を偽にした頼んでいない物・棚卸しの物・物の重複・架空の物も、残った崩れに数える
+            # （1 つの模型で描く道の check_image と同じ書き方）。数えないと崩れ 0 件の回になり、描き直しが止まった
+            left += [f"頼んでいない: {e}" for e in list(result.get("extra", [])) + list(result.get("inventory", []))]
+            left += [f"物の重複: {e}" for e in result.get("duplicates", [])]
+            left += [f"架空の物が描かれていない: {e}" for e in result.get("fictional", [])]
             missing_all += [m for m in result.get("missing", []) if m not in missing_all]
             redraws.append({"seed": s_k, "bad": left, "stages": str(keep)})
             if best is None or len(left) < len(best[1]):
@@ -2823,6 +2835,7 @@ class Studio:
         path, left, seed, keep, tags, sentence, result = best
         if left:
             say(f"検品を通る絵が {len(redraws)} 回描いても出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
+        self.last_passed, self.last_left = bool(result.get("passed")), list(left)   # 窓が通らなかった絵に「描けました」と出さない
         from PIL import Image
         image = Image.open(path)
         saved = self._save(image, seed, dict(meta or {}, text=text, prompt=tags, sentence=sentence, seed=seed, style=style,
