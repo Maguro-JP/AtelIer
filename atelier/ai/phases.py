@@ -3411,14 +3411,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                         words = f"{fw}, {line_words(i)}" if i <= 3 else fw
                                 # 考える役（atelier/ai/thinker.py）: 思考の模型が、この囲みを直す AI の補完の指示を決める。
                                 # 利用者の指示（頼みの言葉）が主で、補完はこの囲みの描き直しにだけ足す。頼みの言葉と記録の words には混ぜない
+                                # 強さは上で決めた段（MEND・REPAINT・SHINE）のまま少しずつ上げる。思考の模型の強さ（0.2〜0.85）で
+                                # 置き換えると、1 回目から 0.85 で囲みの中を大きく描き替え、段が進んでも少しずつ上がらなくなる。
+                                # 思考の模型の役目は直しの言葉だけなので、答えた強さは記録（complement）にだけ残す
                                 hint = None
                                 if how.get("mask") != "pen":
                                     hint = how.get("hint") or thinker.complement(
                                         st["prompt"], names[i], item, s.get("flaws", []), how.get("missing") or [],
                                         how.get("regions") or [], st.get("negative") or (), model=think_model, say=say)
                                     how["hint"] = hint
-                                    if hint.get("source") == "thinker" and hint.get("strength") and how.get("mask") != "regions":
-                                        strength = hint["strength"]
                                 sent = thinker.merge(words, hint["words"]) if hint and hint.get("words") else words
                                 say(f"崩れた所の囲みの中だけを直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
                                 tell(words)
