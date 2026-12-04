@@ -51,8 +51,15 @@ def _tags(image, asked: str) -> tuple[dict | None, dict]:
                       if asked else {})
     if not asked:
         return got, {}
-    extra, _belong = requestcheck.judged_extras(asked, tg.extras(asked, got))   # 一部かの判断は requestcheck と同じ経路
+    dup_cands = requestcheck._dup_candidates(tg, asked, got)
+    extra_cands = [e for e in tg.extras(asked, got) if e not in dup_cands]
+    extra, _belong = requestcheck.judged_extras(asked, extra_cands)   # 一部かの判断は requestcheck と同じ経路
+    dups = requestcheck.duplicates_of(tg, asked, got, str(tmp), dup_cands)
+    fict = requestcheck.fictional_of(tg, asked, str(tmp))
+    inv = requestcheck.inventory_of(tg, asked, got, taken=set(extra_cands) | set(dup_cands))   # 見張り表に無い頼んでいない物も、同じ経路で棚卸しする
     return got, {"readable": True, "missing": tg.missing(asked, got), "extra": extra,
+                 "duplicates": dups["duplicates"], "fictional": fict["fictional"],
+                 "unknown_unverified": fict["unverified"], "inventory": inv["inventory"],
                  "people": requestcheck.people(asked, got)}
 
 
@@ -80,6 +87,9 @@ def unplaced(res: dict) -> list[str]:
     req = res.get("request") or {}
     rest += [f"頼んだのに描かれていない: {m}" for m in req.get("missing") or []]
     rest += [f"頼んでいない物: {e}" for e in req.get("extra") or []]
+    rest += [f"棚卸しで見つけた頼んでいない物: {e}" for e in req.get("inventory") or []]
+    rest += [f"物の重複: {e}" for e in req.get("duplicates") or []]
+    rest += [f"架空の物が描かれていない: {e}" for e in req.get("fictional") or []]
     rest += [f"頼んだ人数と違う: {p}" for p in req.get("people") or []]
     return rest + list(res.get("body_bad", []))
 
@@ -99,6 +109,8 @@ def missed(res: dict) -> list[str]:
     req = res.get("request") or {}
     if req and not req.get("readable"):
         out.append("頼んだ物: " + (req.get("reason") or "頼んだ物を読めませんでした"))
+    if req.get("unknown_unverified"):
+        out.append("頼んだ物: タガーが知らない物（" + "、".join(req["unknown_unverified"]) + "）は、検出器が無く確かめられていません")
     if (res.get("mirror") or {}).get("reason"):
         out.append("映り込み: " + res["mirror"]["reason"])
     for k, name in (("legs_reason", "脚"), ("body_reason", "体")):

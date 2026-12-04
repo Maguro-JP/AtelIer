@@ -271,6 +271,38 @@ class AtariBackManyItemsTest(unittest.TestCase):
 
 
 class ThumbnailFirstTest(unittest.TestCase):
+    def test_resume_keeps_thumbnail_retry_seeds_and_progress(self):
+        from atelier.files import pause_keep
+
+        class PausePainter(UniquePainter):
+            paused = False
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                if kw.get("base") is None and len(self.bases) == 2 and not self.paused:
+                    self.paused = True
+                    raise TimeoutError("thumbnail")
+                return super().paint(prompt, seed, on_step=on_step, **kw)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
+
+        def draw(painter, directory, **kwargs):
+            return phases.draw(painter, PROMPT, 5, (64, 96), directory, checks=C, **kwargs)
+
+        baseline = UniquePainter()
+        resumed = PausePainter()
+        with TemporaryDirectory() as d, mock.patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
+                mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+            uninterrupted = draw(baseline, Path(d) / "uninterrupted")
+            with self.assertRaises(pause_keep.Paused):
+                draw(resumed, Path(d) / "resumed", pause_key="thumb")
+            continued = draw(resumed, Path(d) / "resumed", pause_key="thumb", resume=True)
+
+        self.assertEqual([r["seed"] for r in continued["redo"]], [r["seed"] for r in uninterrupted["redo"]])
+        self.assertEqual(len(resumed.bases), len(baseline.bases))
+
     def test_wrong_thumbnail_is_redrawn_before_atari(self):
         """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
         painter = BasePainter()
@@ -341,6 +373,127 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertTrue(told, said[-20:])
         for seen, n in told:
             self.assertEqual(int(seen), n, told)
+
+    def test_thumbnail_trickling_improvement_does_not_redraw_forever(self):
+        """崩れの数が 2 枚に 1 件ずつ減り続けるサムネイルで、描き直しが際限なく続かない。
+        見張りは「新しい最小が出た」だけで進んだと数え直していたので、重さ 30 のサムネイルでは
+        60 回描き直してもアタリへ進まなかった（実測。実機では 1 回が全ステップ描画＋検品一式で、
+        サムネイルを描く所で止まって見える）。確かな下がりが無い回は進まなかった回に数え、
+        描き直しをやめてアタリへ進む"""
+        painter = UniquePainter()
+
+        def nth(image):
+            return next((k for k, b in enumerate(painter.bases) if image is b), None)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                k = nth(image)
+                n = 0 if k is None else max(0, 30 - k // 2)   # 2 枚に 1 件ずつ減る
+                return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
+
+        got, said, _kept = run(painter, C)
+        redo = [m for m in said if "サムネイルを描き直します" in m]
+        self.assertLessEqual(len(redo), 5, redo)
+        self.assertLessEqual(len(painter.bases), 8, len(painter.bases))
+        self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
+
+    def test_thumbnail_moves_on_with_the_best_one(self):
+        """描き直しをやめて先へ進むとき、進むのは最後に描いた 1 枚ではなく、描き直した中で
+        一番崩れの少ない 1 枚（土台選びの sound_base と同じ）。最後の 1 枚で進むと、
+        描き直すたびに悪くなった分までアタリへ持ち越していた"""
+        painter = UniquePainter()
+        counts = [3, 1, 2, 2, 2, 2, 2, 2]
+
+        def nth(image):
+            return next((k for k, b in enumerate(painter.bases) if image is b), None)
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                k = nth(image)
+                n = 0 if k is None else counts[min(k, len(counts) - 1)]
+                return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
+
+        got, said, _kept = run(painter, C)
+        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
+        checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
+        self.assertIn("ほかの崩れ（崩れ0）", checklist)
+        self.assertNotIn("崩れ1", checklist)
+
+    def test_thumbnail_moves_on_with_the_best_composition_when_flaws_tie(self):
+        """崩れの重さが同じ候補が並んだら、進むのは最初に描いた 1 枚ではなく、画面の重さ
+        （構図）が一番良い 1 枚。重さは今まで合否の境（WEIGHT_MOST を超えたら崩れ）として
+        しか使われず、同じ重さの候補の順位付けには使われていなかった。アタリの候補選び
+        （重さが同じなら構図の合っている方を採る）と同じ物差しを、サムネイルにも入れる"""
+        from PIL import ImageDraw
+
+        class BandPainter(UniquePainter):
+            """土台の候補ごとに、楕円に重なる暗い帯の位置を変える描き手。帯は候補の構図
+            （ラフの画面の重さ）だけを変え、他の検品（離れた物・地平線・重心）には触らない（実測）"""
+            bands = [56, 40, 24]   # 帯の中心 x（右寄り・中央・左寄り）。ラフの重さは [0.127, 0.004, 0.116]（実測）
+
+            def __init__(self):
+                super().__init__()
+                self.n_base = 0
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                if kw.get("base") is None:
+                    cx = self.bands[self.n_base] if self.n_base < len(self.bands) else 40
+                    self.n_base += 1
+                    ImageDraw.Draw(im).rectangle((cx - 5, 15, cx + 5, 85), fill=(20, 20, 20))
+                return im
+
+        painter = BandPainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの候補でも同じ崩れ（重さは並ぶ）
+
+        got, said, _kept = run(painter, C)
+        redo = [m for m in said if "サムネイルを描き直します" in m]
+        self.assertEqual(len(redo), phases.THUMB_PATIENCE, redo)   # 候補は 3 枚（最初の 1 枚＋描き直し 2 回）
+        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
+        atari = next(m for m in said if "をそのままアタリにします" in m)
+        self.assertIn("種 8924", atari)   # 進んだのは 2 枚目（種 5 + 7919（描き直し）+ 1000（2 枚目の通し番号）。重さ 0.004 で構図が一番良い候補）
+
+    def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
+        """土台の絵で手・足・顔の検品が読めなかったサムネイルは、その場で残った崩れにせず、
+        読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、
+        土台で読めない項目があるたびに流れが止まってアタリまで進まなくなったため、利用者の指示で戻した。
+        アタリでは線の絵で読めるので、持ち越した項目はそこで測り直される"""
+        painter = BasePainter()
+
+        def hands(image):
+            return {"readable": False} if any(image is b for b in painter.bases) else dict(CLEAN_HAND)
+
+        got, said, _kept = run(painter, base_checks(hands))
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertFalse([f for f in thumb["after"] if "検品できませんでした" in f], thumb["after"])   # サムネイルでは残った崩れにしない
+        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 読めなかった記録は残る
+        self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
+        self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # アタリで読めたので、最後には残らない
+
+    def test_inventory_is_counted_at_thumbnail_and_judged_at_atari(self):
+        """全量棚卸しで見つけた頼んでいない物は、サムネイルでは数えるだけで描き直さず、
+        崩れとして数えるのはアタリからにする（0.1.97 でサムネイルにも効かせた分を利用者の指示で戻した）"""
+        painter = BasePainter()
+
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": [],
+                        "inventory": ["chair"]}
+
+        got, said, _kept = run(painter, C)
+        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)   # サムネイルは描き直さない
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertEqual(thumb["numbers"].get("inventory"), 1, thumb["numbers"])   # 数は記録に残る
+        self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
+        atari = next(r for r in got["phases"] if r["phase"] == "アタリ")
+        self.assertTrue(any("chair" in f for f in atari["found"]), atari["found"])   # アタリでは崩れとして扱われる
 
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
         """検品の部品が無くて読めないサムネイルは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""

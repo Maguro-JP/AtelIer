@@ -291,7 +291,8 @@ def check(image, prompt: str = "", tags: dict | None = None) -> dict:
 def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
     from PIL import Image
     im = Image.open(image).convert("RGB") if isinstance(image, (str, Path)) else image.convert("RGB")
-    res: dict = {"readable": True, "bad": [], "avoid": [], "why": []}
+    res: dict = {"readable": True, "bad": [], "avoid": [], "why": [],
+                 "unexplained": {"available": False, "regions": []}}   # 説明の付かない領域（第2段）の記録。部位分けが無い環境では available が False のまま
     src = str(image) if isinstance(image, (str, Path)) else str(tmp / "sanity.png")
     if not isinstance(image, (str, Path)):
         im.save(src, compress_level=1)   # 画素は同じ。タグの模型が道で読むので書く
@@ -342,6 +343,23 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
         res["counts"] = parts["counts"]
         # 塊の数も記録だけにする。膝に置いた手で腕が 2 つに切れ、外れ 1・当たり 0 だった（library の 44 枚）
         res["info"] = list(parts["extra"])
+        # 説明の付かない領域（名前の付けられない物の第2段）: 部位分けと骨組みで説明できる領域を塗り、
+        # 人物の輪郭の内側に囲まれて残った塊を記録する。枠は phases のアタリの直し
+        # （囲んで周りの色で埋める fill_unexplained）に渡る
+        try:
+            from atelier.qc import hand_check as handcheck
+            from atelier.qc import unexplained
+            kp = {}
+            try:
+                kp = handcheck._keypoints(im)
+            except Exception:   # noqa: BLE001  体の点が無くても、部位分けだけで測る
+                kp = {}
+            un = unexplained.regions(seg, bones=unexplained.bones_of(kp))
+            res["unexplained"] = {"available": True, "regions": un}
+            if un:
+                res["bad"].append(f"説明の付かない領域がある（{len(un)} か所）")
+        except Exception:   # noqa: BLE001  部品が無い環境では黙って無効（記録は available が False のまま）
+            pass
         hidden, faces = face_hidden(im, seg)
         if not faces:
             res["why"].append("顔が見つからず、顔の外の目を見ていない")

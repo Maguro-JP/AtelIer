@@ -1346,8 +1346,56 @@ class FixAndBatchTest(unittest.TestCase):
         ghost = Image.blend(img, erased, 0.55)                          # 元の形が薄く透ける
         self.assertIn("元の形が薄く残る", " ".join(flaws(img, Image.composite(ghost, img, m), m)))
 
+    def test_flaws_flat_check_compares_with_before(self):
+        """平らな塗りの門は、直す前と比べる。元々平らな面を横切る細い帯（赤ペンの直し）では、
+        変えていない絵でも「平らな塗り」と言わない。前は直したあとの中と周りだけを比べていたため、
+        周りに輪郭や線がある細い帯では、絵をそのまま返しても崩れになり、直しが毎回戻されていた"""
+        from PIL import Image, ImageDraw
+        from atelier.ai.engine import flaws
+        from tests.test_editing import figure
+        img = figure()                                                  # 平らな面（楕円）＋周りの輪郭とざらつき
+        m = Image.new("L", img.size, 0)
+        ImageDraw.Draw(m).line((18, 34, 78, 94), fill=255, width=16)    # 赤ペンの帯（中心を通る細い帯）
+        self.assertEqual(flaws(img, img, m), [])                        # 変えていない絵は崩れなし
+        # きめのある所を平らに塗れば、今までどおり見つける（門を緩めたのではない）
+        tex = Image.new("RGB", (200, 160), (235, 190, 170))
+        d = ImageDraw.Draw(tex)
+        for x in range(0, 200, 9):
+            d.line((x, 0, x + 40, 160), fill=(90, 50, 40), width=2)
+        blob = Image.new("L", tex.size, 0)
+        ImageDraw.Draw(blob).ellipse((70, 50, 130, 110), fill=255)
+        flat = tex.copy()
+        flat.paste((200, 40, 40), (0, 0), blob)
+        self.assertIn("平らな塗り", " ".join(flaws(tex, flat, blob)))
+
+    def test_fix_reverts_a_fix_that_flattens(self):
+        """直しが中のきめを消したら（平らな塗り）、責任判定で直す前の絵に戻し、戻したことを知らせる。
+        戻す門が本当に働くことの確かめ（平らな塗りの判定を直す前に比べる形に直しても、門は残る）"""
+        from PIL import Image, ImageDraw
+        from atelier.ai.engine import Studio as RealStudio
+        img = Image.new("RGB", (200, 160), (235, 190, 170))
+        d = ImageDraw.Draw(img)
+        for x in range(0, 200, 9):
+            d.line((x, 0, x + 40, 160), fill=(90, 50, 40), width=2)
+        m = Image.new("L", img.size, 0)
+        ImageDraw.Draw(m).ellipse((70, 50, 130, 110), fill=255)
+
+        class Flat(FakePainter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                out = image.copy()
+                out.paste((200, 40, 40), (0, 0), mask)                 # 中のきめを消す直し
+                return out
+        st = RealStudio(FakeWords(), Flat(), self.dir)
+        said = []
+        st.fix(img, [(m, "笑顔に")], 5, on_status=said.append)
+        self.assertTrue(st.last_reverted)                               # 戻した崩れが記録される
+        self.assertTrue(any("戻しました" in t for t in said))           # 戻したことは隠さず知らせる
+
     @needs_models
-    def test_fix_with_flaws_is_shown_and_reported(self):
+    def test_fix_with_flaws_is_reverted_and_reported(self):
+        """直しで崩れが出たら、その直しの失敗として直す前の絵に戻し、戻したことを知らせる（責任判定を
+        利用者の赤ペンの直しにも広げた。2026-12-03 の裁定。前は崩れた直しを「崩れあり」と名付けて
+        そのまま見せ、判断を利用者に渡していた）"""
         from PIL import Image
         from atelier.ai.engine import erase
 
@@ -1362,6 +1410,8 @@ class FixAndBatchTest(unittest.TestCase):
             p.setPen(QColor(90, 50, 40))
             p.drawLine(x, 0, x + 40, 160)
         p.end()
+        from atelier.app.main_window import qimage_to_pil
+        before = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
         from PySide6.QtCore import QRect
         self.w.canvas.set_selection(QRect(60, 40, 70, 70))
         self.w.mode.setCurrentIndex(2)
@@ -1369,9 +1419,12 @@ class FixAndBatchTest(unittest.TestCase):
         self.w.send()
         wait_idle(self.app, self.w)
         top = self.w.canvas.layers[self.w.canvas.current]
-        self.assertIn("崩れあり", top.name)
-        self.assertTrue(top.visible)                                   # 崩れがあっても隠さず一番上に見せ、判断は利用者に渡す
-        self.assertTrue(self.w.studio.last_flaws)
+        self.assertNotIn("崩れあり", top.name)                         # 戻した直しは崩れとして残さない
+        self.assertTrue(top.visible)                                   # 結果（直す前の絵）はいつもどおり一番上に見せる
+        after = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
+        self.assertEqual(after.tobytes(), before.tobytes())            # 絵は直す前と変わらない（戻した）
+        self.assertEqual(self.w.studio.last_flaws, [])                 # 残った崩れは無い
+        self.assertTrue(self.w.studio.last_reverted)                   # 戻した崩れは記録に残る
         self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 1)   # 直し続けない
 
     @needs_models
@@ -2309,28 +2362,26 @@ class HandCheckTest(unittest.TestCase):
 
 
 class HandRoundsTest(unittest.TestCase):
-    """描いて終わりにせず、検品と手の直しを崩れが消えるまで回すか（Studio._fix_hands）"""
+    """描いて終わりにせず、検品と手の直しを崩れが消えるまで回すか。
+    前は Studio._fix_hands の輪で確かめていたが、その直しは本体から取り除いたので、
+    担い手の工程（phases.draw）で確かめる。通ったあとの細部の描き直しは、工程側では
+    ディテールの独立した工程の仕事なので、ここでは見ない"""
 
     def test_rounds_until_clean(self):
         import tempfile
         from unittest import mock
-        from PIL import Image
-        from atelier.qc import hand_check as handcheck
-        from atelier.ai.engine import Painter
-        s = Studio(FakeWords(), Painter("cagliostrolab/animagine-xl-4.0"), Path(tempfile.mkdtemp()))
-        results = iter([
-            {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]},
-            {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]},
-            {"readable": True, "bad": [], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": []}]},
-            {"readable": True, "bad": [], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": []}]},   # 細部の描き直しのあと
-        ])
-        calls = []
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=lambda im, **k: next(results)), \
-                mock.patch.object(s.painter, "redraw", side_effect=lambda p, seed, im, mask, strength: calls.append(seed) or im):
-            s._fix_hands(Image.new("RGB", (64, 64)), "1girl", 7, lambda m: None)
-        self.assertEqual(len(calls), 3)          # 2 回直して崩れが消え、通ったあとも細部を 1 回描き直した
-        self.assertTrue(s.hand_rounds[-1].get("detail"))
-        self.assertEqual([r["bad"] for r in s.hand_rounds][-1], [])
+        from atelier.ai import phase_tools as pt
+        from atelier.ai import phases
+        from tests.test_phases import Painter, hand_only_checks
+        painter = Painter()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                              say=lambda m: None, checks=hand_only_checks(bad_times=5))
+        # bad_times は土台の種替えで消費される分（2 回）より多くし、囲みの直しまで届かせる（test_phases の MendFixTest と同じ数）
+        self.assertTrue(got["complete"])       # 崩れが消えるまで直して、最後は通る
+        self.assertEqual(got["left"], [])
+        self.assertGreater(got["fixes"], 0)    # 直しは実際に走った
+        self.assertTrue([x for x in painter.log if x[0] == "redraw"])
 
 
 class RequestCheckTest(unittest.TestCase):
@@ -2357,9 +2408,10 @@ class RequestCheckTest(unittest.TestCase):
 
 
 class RedrawFixTest(unittest.TestCase):
-    """検品で崩れが見つかったら、検品した絵をその場で直す（最初から描き直さない）"""
+    """AI モードは一発（利用者の決まり、2026-12-03）。検品で崩れが見つかっても、描く流れの中では
+    直さず、残った崩れとして記録して終わる。精密な直しは Pro モードと赤ペンの仕事"""
 
-    def test_redraw_fixes_checked_image_in_place(self):
+    def test_flaw_is_recorded_not_fixed_in_ai_mode(self):
         import tempfile
         from unittest import mock
         from atelier.qc import request_check as requestcheck
@@ -2367,16 +2419,6 @@ class RedrawFixTest(unittest.TestCase):
         painter = FakePainter()
         s = Studio(FakeWords(), painter, Path(tempfile.mkdtemp()))
         said = []
-        painted = []
-        orig_paint = painter.paint
-
-        def paint_and_record(prompt, seed, on_step=None, **kw):
-            img = orig_paint(prompt, seed, on_step=on_step, **kw)
-            painted.append(img)
-            return img
-
-        painter.paint = paint_and_record
-        # 1 回目の検品で崩れがあり、直したあとの検品で通る
         asked = iter([
             {"readable": True, "missing": ["hand up"], "extra": [], "people": [], "body": [], "read": {}},
             {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}},
@@ -2385,28 +2427,22 @@ class RedrawFixTest(unittest.TestCase):
 
         def fake_fix(self, image, prompt, seed, say):
             fix_calls.append((image, prompt, seed))
-            self.hand_rounds = [{"round": 0, "bad": []}]
             return image
 
         with mock.patch.object(requestcheck, "check", side_effect=lambda im, t: next(asked)), \
                 mock.patch.object(requestcheck, "summary", return_value="検品: 頼んだ物はすべて描かれていました"), \
                 mock.patch.object(sanity, "check", return_value={"readable": True, "bad": [], "avoid": [], "why": []}), \
                 mock.patch.object(sanity, "summary", return_value="検品: 崩れはありませんでした"), \
-                mock.patch.object(Studio, "_fix_hands", fake_fix):
+                mock.patch.object(Studio, "_fix_hands", fake_fix, create=True):   # _fix_hands は本体から取り除き済み。create=True は「呼ばれたら記録する」見張りとして残す
             prompt, path = s.draw("1girl, hand up", 7, said.append)
         # 描くのは 1 回だけ。種を変えて描き直さない
-        self.assertEqual(len(painted), 1)
+        self.assertEqual(len(painter.calls), 1)
         self.assertEqual(painter.calls, [(prompt, 7)])
-        # 検品した絵をその場で直す（描いた絵と同じ物を直す）
-        self.assertEqual(len(fix_calls), 1)
-        self.assertIs(fix_calls[0][0], painted[0])
-        # 直したあと通る
+        # 直しは呼ばれない。崩れは残った崩れとして記録され、合格にはならない
+        self.assertEqual(fix_calls, [])
         meta = finishers.sidecar(path)
-        self.assertTrue(meta["passed"])
-        self.assertEqual([r["bad"] for r in meta["redraws"]], [[]])
-        stages = {st["name"]: st for st in meta["director"]["stages"]}
-        self.assertEqual(stages["描き直す"]["tries"], 1)
-        self.assertNotIn("種を変えて描き直しています", "\n".join(said))
+        self.assertFalse(meta["passed"])
+        self.assertEqual([r["bad"] for r in meta["redraws"]], [["描かれていない: hand up"]])
 
     def test_passed_when_check_finds_no_flaws(self):
         import tempfile

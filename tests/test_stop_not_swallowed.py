@@ -69,6 +69,15 @@ class ThinkerTest(unittest.TestCase):
         with self.assertRaises(Stopped):
             thinker.research("自転車", model=StoppingModel())
 
+    def test_stop_while_judging_inventory_multiplicity_things(self):
+        """棚卸し・物の重複・架空の物の判断（main で足された 3 つ）も、judge_belong と同じく止める知らせを通す"""
+        from atelier.ai import thinker
+        for judge in (thinker.judge_inventory, thinker.judge_multiplicity, thinker.judge_things):
+            with self.subTest(judge=judge.__name__), self.assertRaises(Stopped):
+                judge("1girl, uniform", ["chair"], model=StoppingModel())
+            with self.subTest(judge=judge.__name__, broken=True):
+                self.assertIsNone(judge("1girl, uniform", ["chair"], model=BrokenModel()))
+
     def test_broken_model_does_not_stop_flow(self):
         from atelier.ai import thinker
         self.assertEqual(thinker.complement("1girl", "線画", "手", flaws=["指の数"], model=BrokenModel())["source"], "none")

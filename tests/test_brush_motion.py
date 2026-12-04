@@ -231,6 +231,41 @@ class HumanOrderTest(unittest.TestCase):
         self.assertLess(erased, 0.1 * dark_before, f"前の線 {dark_before} 画素のうち {erased} 画素を消しゴムで消している")
         self.assertEqual([k for _, _, k in p.strokes].count("erase"), 0)
 
+    def test_edge_eraser_path_stays_on_the_canvas(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = Image.new("RGB", (300, 300), "white")
+        after = before.copy()
+        ImageDraw.Draw(before).line((0, 0, 0, 290), fill="black", width=2)
+        plan = Plan(before, after)
+        self.assertIn("erase", plan.stage)
+        self.assertTrue(all(0 <= x < 300 and 0 <= y < 300 for _, x, y in plan.tips))
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
+    def test_shifted_sketch_keeps_matching_lines_until_replaced(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = self.sketch(ink=165, width=3)
+        after = self.sketch(shift=6, ink=55, width=3)
+        ImageDraw.Draw(before).line((16, 30, 16, 70), fill=0, width=2)
+        plan = Plan(before, after)
+        self.assertGreater(plan.erase[30:71, 14:19].sum(), 0)
+        self.assertLess(plan.erase[:, 35:].sum(), 100)
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
+    def test_slightly_darker_paper_is_not_painted_like_a_background(self):
+        from atelier.paint.brush_reveal import Plan
+
+        before = Image.new("RGB", (512, 512), "white")
+        after = Image.new("RGB", before.size, (232, 232, 232))
+        ImageDraw.Draw(after).ellipse((182, 182, 330, 330), outline=(20, 20, 20), width=4)
+        plan = Plan(before, after)
+
+        self.assertTrue(plan.strokes)
+        self.assertNotIn("fill", plan.stage)
+        self.assertTrue(all(175 <= x / plan.scale <= 337 and 175 <= y / plan.scale <= 337 for _, x, y in plan.tips))
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
     def test_adjacent_small_colors_are_painted_in_separate_strokes(self):
         from atelier.paint.brush_reveal import Plan
 
@@ -242,6 +277,19 @@ class HumanOrderTest(unittest.TestCase):
         red = plan.t[80:91, 75:82]
         blue = plan.t[80:91, 82:89]
         self.assertTrue(red.max() < blue.min() or blue.max() < red.min())
+
+    def test_narrow_accent_waits_for_its_own_color(self):
+        from atelier.paint.brush_reveal import Plan
+
+        after = Image.new("RGB", (240, 240), "white")
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((45, 55, 140, 180), fill=(236, 173, 96))
+        draw.rectangle((85, 60, 86, 165), fill=(128, 205, 209))
+        plan = Plan(None, after)
+
+        orange, blue = np.asarray(after)[..., 0] == 236, np.asarray(after)[..., 0] == 128
+        self.assertLess(plan.lift[orange].max(), plan.t[blue].min())
+        self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
 
     def test_brush_spends_more_time_on_entry_and_release(self):
         from atelier.paint import brush_reveal as br
@@ -304,6 +352,79 @@ class HumanOrderTest(unittest.TestCase):
 
 class PlacedResultRevealTest(unittest.TestCase):
     """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
+
+    def test_destroying_the_canvas_disposes_of_the_replay_timer(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from shiboken6 import isValid
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        player.show(None, Image.new("RGB", (80, 80), "orange"), keep=True)
+        canvas.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+        self.assertFalse(isValid(canvas))
+        self.assertFalse(isValid(player.timer))
+        qapp.processEvents()
+
+    def test_queued_stage_does_not_expose_a_later_stage_between_strokes(self):
+        from unittest import mock
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        first = Image.new("RGB", (32, 32), "orange")
+        second = Image.new("RGB", (32, 32), "green")
+        third = Image.new("RGB", (32, 32), "blue")
+        updates = []
+        canvas.changed.connect(lambda: updates.append(player.active()))
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, first, keep=True)
+            player.show(first, second, keep=True)
+            player.show(second, third, keep=True)
+            with mock.patch.object(player, "_overlay", wraps=player._overlay) as overlay:
+                player._advance()
+                overlay.assert_called_once_with(first)
+
+        self.assertTrue(player.active())
+        self.assertEqual(updates, [])
+        self.assertIs(player.final, second)
+        self.assertIs(player.visible(), third)
+        qapp.processEvents()
+
+    def test_new_canvas_clears_the_old_preview_and_pen(self):
+        from unittest import mock
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, Image.new("RGB", (80, 80), "orange"), keep=True)
+            player._tip((20, 20, 3))
+            canvas.new_canvas(40, 40)
+
+        self.assertFalse(player.active())
+        self.assertFalse(player.tip_item.isVisible())
+        self.assertFalse(canvas.overlay.isVisible())
+        self.assertIsNone(player.visible())
+        qapp.processEvents()
 
     def test_put_result_moves_the_brush(self):
         import time
@@ -428,6 +549,132 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.deleteLater()
                 spin()
 
+    def test_real_eraser_leaves_an_adjoining_shifted_line_visible(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (180, 180), "white")
+            after = before.copy()
+            draw = ImageDraw.Draw(before)
+            draw.line((92, 35, 92, 145), fill=(55, 55, 55))
+            draw.line((94, 35, 94, 145), fill=(55, 55, 55), width=2)
+            ImageDraw.Draw(after).line((99, 35, 99, 145), fill=(55, 55, 55), width=2)
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            self.assertTrue(plan.erase[90, 92])
+            self.assertFalse(plan.erase[90, 94])
+            frame = player._paint(0.0, plan.stage["erase"][1] - 0.0001)
+            self.assertGreater(frame.pixelColor(92, 90).red(), 55)
+            self.assertEqual(frame.pixelColor(94, 90).red(), 55)
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
+    def test_real_brush_leaves_the_far_side_of_a_bend_until_reached(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (300, 300), "white")
+            after = before.copy()
+            ImageDraw.Draw(after).line([(150, 10), (150, 280), (157, 280), (157, 10)], fill="black", width=5)
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            start, end, _ = plan.strokes[0]
+            middle = (start + end) / 2
+            y, x = np.nonzero((plan.lift == np.float32(end)) & (plan.t > middle + 0.05 / plan.seconds))
+            self.assertTrue(len(y))
+            waiting = list(zip(x.tolist(), y.tolist()))
+            frame = player._paint(start, middle)
+            self.assertTrue(all(frame.pixelColor(x, y).red() == 255 for x, y in waiting))
+            pause = (end + plan.strokes[1][0]) / 2
+            frame = player._paint(middle, pause)
+            self.assertTrue(all(frame.pixelColor(x, y).getRgb()[:3] == after.getpixel((x, y)) for x, y in waiting))
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
+    def test_real_brush_keeps_the_next_color_off_the_paper(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        try:
+            before = Image.new("RGB", (180, 180), "white")
+            after = before.copy()
+            draw = ImageDraw.Draw(after)
+            draw.rectangle((83, 90, 89, 104), fill=(240, 165, 105))
+            draw.rectangle((90, 90, 96, 104), fill=(140, 205, 235))
+            plan = Plan(before, after)
+            player.plan, player.seconds = plan, plan.seconds
+            start, end, _ = plan.strokes[0]
+            future = (plan.lift > np.float32(end)) & np.isfinite(plan.lift)
+            self.assertTrue(future.any())
+            middle = (start + end) / 2
+            frame = player._paint(start, middle)
+            active_y, active_x = np.nonzero(plan.lift == np.float32(end))
+            future_y, future_x = np.nonzero(future)
+            self.assertTrue(any(frame.pixelColor(int(x), int(y)).red() < 255 for y, x in zip(active_y, active_x)))
+            self.assertTrue(all(frame.pixelColor(int(x), int(y)).red() == 255 for y, x in zip(future_y, future_x)))
+            next_start, next_end, _ = plan.strokes[1]
+            pause = (end + next_start) / 2
+            frame = player._paint(middle, pause)
+            self.assertTrue(all(frame.pixelColor(int(x), int(y)).red() == 255 for y, x in zip(future_y, future_x)))
+            frame = player._paint(pause, (next_start + next_end) / 2)
+            self.assertTrue(any(frame.pixelColor(int(x), int(y)).red() < 255 for y, x in zip(future_y, future_x)))
+        finally:
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
+    def test_brush_radius_does_not_draw_outside_the_paper(self):
+        from PySide6.QtCore import QPointF
+
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        canvas.resize(370, 370)
+        canvas.new_canvas(100, 100)
+        canvas.show()
+        qapp.processEvents()
+        canvas.setSceneRect(0, 0, 100, 100)
+        canvas.resetTransform()
+        canvas.scale(2, 2)
+        qapp.processEvents()
+        player = Player(canvas)
+        try:
+            off_paper = canvas.mapFromScene(QPointF(-10, 50))
+            on_paper = canvas.mapFromScene(QPointF(10, 50))
+            before = canvas.viewport().grab().toImage()
+            self.assertTrue(before.rect().contains(off_paper))
+            self.assertTrue(before.rect().contains(on_paper))
+            player._tip((0, 50, 15))
+            after = canvas.viewport().grab().toImage()
+            self.assertNotEqual(after.pixelColor(on_paper), before.pixelColor(on_paper))
+            self.assertEqual(after.pixelColor(off_paper), before.pixelColor(off_paper))
+        finally:
+            player._tip(None)
+            canvas.close()
+            canvas.deleteLater()
+            qapp.processEvents()
+
     def test_unchanged_stage_does_not_drop_the_next_picture(self):
         import time
         from tempfile import TemporaryDirectory
@@ -456,6 +703,52 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.hide()
                 w.deleteLater()
                 spin()
+
+    def test_stale_worker_cannot_displace_the_new_brush_plan(self):
+        from collections import deque
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from atelier.paint import brush_reveal as br
+        from tests.test_uifix import spin
+        from tests.test_works import window
+
+        prepared = []
+        before = Image.new("RGB", (64, 64), "white")
+        first, second = before.copy(), before.copy()
+        ImageDraw.Draw(first).line((10, 10, 48, 10), fill="black", width=3)
+        ImageDraw.Draw(second).line((10, 48, 48, 48), fill="black", width=3)
+
+        def defer(*, target, daemon):
+            prepared.append(target)
+            return SimpleNamespace(start=lambda: None)
+
+        class Mailbox(deque):
+            def append(self, value):
+                if value[0] == first_token:
+                    # 古い糸が結果を入れる直前に、新しい移りの計算まで終わる。
+                    player.finish()
+                    player.show(before, second, keep=True)
+                    prepared.pop(0)()
+                super().append(value)
+
+        with TemporaryDirectory() as d:
+            w = window(d)
+            with patch.object(br, "deque", Mailbox), patch.object(br.threading, "Thread", side_effect=defer):
+                player = br.Player(w.canvas)
+                try:
+                    player.show(before, first, keep=True)
+                    first_token = player.token
+                    prepared.pop(0)()
+                    player._tick()
+                    self.assertIs(player.final, second)
+                    self.assertIsNotNone(player.plan)
+                finally:
+                    player.finish()
+                    w.hide()
+                    w.deleteLater()
+                    spin()
 
     def test_next_picture_waits_until_the_brush_finishes(self):
         """見せている途中に次の絵が届いても、今の移りを飛ばさずに描き切ってから続けて見せる"""

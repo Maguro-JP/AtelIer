@@ -75,6 +75,22 @@ class NewMarksTest(unittest.TestCase):
         self.assertEqual(out.getpixel((20, 40)), after.getpixel((20, 40)))
         self.assertEqual(out.getpixel((75, 75)), after.getpixel((75, 75)))
 
+    def test_blotch_repair_keeps_a_colored_eye(self):
+        from atelier.ai import phase_tools as pt
+
+        img = Image.new("RGB", (80, 80), "white")
+        draw = ImageDraw.Draw(img)
+        draw.rectangle((10, 10, 70, 70), fill=(210, 177, 155))
+        draw.rectangle((25, 20, 32, 27), fill=(40, 105, 170))
+        draw.rectangle((45, 55, 52, 62), fill=(40, 105, 170))
+        self.assertEqual(pt.blotch_mask(img)[1], 2)
+        mask, count = pt.blotch_mask(img, protect_boxes=[(24, 19, 34, 29)])
+        self.assertEqual(count, 1)
+
+        repaired = pt.area_fill(img, mask)
+        self.assertEqual(repaired.getpixel((28, 23)), img.getpixel((28, 23)))
+        self.assertEqual(repaired.getpixel((48, 58)), img.getpixel((48, 70)))
+
 
 if __name__ == "__main__":
     unittest.main()

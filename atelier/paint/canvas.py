@@ -128,6 +128,8 @@ class LayerItem(QGraphicsItem):
 
 class Canvas(QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
+    document_reset = Signal()   # 別の絵に替えるので、前の絵の一時表示を外す
+    replay_finished = Signal()  # 描画結果を見せる筆が止まった
     color_picked = Signal(QColor)
     zoomed = Signal(float)
     brush_changed = Signal(int)
@@ -428,6 +430,7 @@ class Canvas(QGraphicsView):
         self.rebuild()
 
     def _reset(self, layers: list[Layer], current: int):
+        self.document_reset.emit()
         self.layers, self.current = layers, current
         self._spare = None
         self._phase_layers = []   # 絵を替えたら、前の絵の工程レイヤーの記録も外す（実物は積み重ねごと替わっている）

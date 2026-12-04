@@ -142,15 +142,16 @@ class BrokenBaseTest(unittest.TestCase):
                 phases.draw(painter, PROMPT, SEED, (64, 96), Path(d) / "k", checks=C)
         self.assertEqual(len(scratch_paints(painter)), 3, painter.log)   # 止めたあとは 1 枚も描かない
 
-    def test_same_flaw_in_a_row_changes_steps_and_says_so(self):
+    def test_same_flaw_in_a_row_keeps_steps_and_changes_seed_only(self):
+        """同じ崩れが続いても、替えるのは種だけ。描く工程の数は増やさない
+        （増やすと崩れが続くほど 1 枚が遅くなる。速さの直しは tests/test_base_speed.py が見る）"""
         painter = SeedPainter()
-        bad = {SEED + k * phases.BASE_RESEED for k in range(phases.BASE_SAME_MOST + 1)}
+        bad = {SEED + k * phases.BASE_RESEED for k in range(3 + 1)}
         got, said = self.draw(painter, checks_with(painter, bad))
         steps = [x[2] for x in scratch_paints(painter)]
-        self.assertEqual(steps[:phases.BASE_SAME_MOST], [20] * phases.BASE_SAME_MOST, steps)
-        self.assertGreater(steps[phases.BASE_SAME_MOST], 20, steps)   # 同じ崩れが続いたら、種に加えて描く工程の数を増やす
-        self.assertTrue(any("同じ崩れが" in s and "描く工程の数を 20→" in s for s in said), said)
-        self.assertTrue(any("替える物: 種と描く工程の数" in s for s in said), said)
+        self.assertEqual(steps, [20] * len(steps), steps)   # どの土台も初めの工程数のまま
+        self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)
+        self.assertTrue(any("替える物: 種。" in s for s in said), said)
         self.assertEqual(painter.steps, 20)   # 土台のあとの工程には持ち越さない
         self.assertTrue(got["complete"], got["left"])
 

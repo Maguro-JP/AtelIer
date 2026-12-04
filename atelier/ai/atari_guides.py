@@ -64,6 +64,32 @@ def _skin_like(rgb) -> bool:
     return r > 110 and r >= g >= b and r - b >= 25 and r - g >= 10
 
 
+def _two_legged(m, box) -> bool:
+    """塊の下の方が左右 2 本に分かれているか。ズボンは足首の方が 2 本に分かれ、
+    スカートは下まで 1 枚の広がりで、その下に脚が別に見える。塊の広がりの最大幅が、
+    下の 2 本を合わせた幅よりずっと広い物は、脚の上に広がるスカートとして扱う
+    （スカートと脚が同じ色の塊になっている場合に、ズボンと取り違えないため）"""
+    import numpy as np
+    _bx0, by0, _bx1, by1 = box
+    hh = by1 - by0
+    if hh < 8:
+        return False
+    rows = list(range(by1 - max(2, int(hh * 0.25)), by1))
+    split, span = 0, 0
+    for y in rows:
+        xs = np.nonzero(m[y])[0]
+        if len(xs) < 2:
+            continue
+        span = max(span, int(xs.max()) - int(xs.min()) + 1)
+        if (np.diff(xs) > 4).any():
+            split += 1
+    if span == 0 or split * 2 < len(rows):
+        return False
+    upper = m[by0:by0 + max(2, int(hh * 0.6))]
+    widest = int(upper.sum(axis=1).max())
+    return widest <= span * 1.45
+
+
 def _regions_from_labels(labels):
     """部位分けの番号の配列 → 部位名ごとの領域（真偽の配列）の辞書"""
     import numpy as np
@@ -75,12 +101,168 @@ def _regions_from_labels(labels):
     return regions
 
 
+def _brim_split(m, face):
+    """帽子と髪が同色で 1 つの塊に溶けているとき、つばの段差で上下に分ける。
+
+    つばは頭頂より幅が広く、その下では顔の横の髪だけが残って幅が急に細くなる。
+    頭の形そのもの（髪）は一番上が一番広く、上に細い部分が無いので、「上に細い
+    頭頂があり、顔より広い帯があり、その下で急に細くなって髪が続く」形だけを
+    帽子とする。決め手が無ければ分けず、塊のまま返す（帽子とは言わない）"""
+    import numpy as np
+    fx0, fy0, fx1, fy1 = face
+    box = _box(m)
+    if box is None:
+        return None
+    _bx0, by0, _bx1, _by1 = box
+    widths = m[by0:_by1].sum(axis=1)
+    if len(widths) < 5:
+        return None
+    wmax = int(widths.max())
+    if wmax < (fx1 - fx0) * 1.15:
+        return None   # つばは顔より幅が広い
+    band = np.nonzero(widths >= 0.92 * wmax)[0]
+    top, bottom = int(band.min()), int(band.max())
+    if top < 3 or int(widths[:top].max()) > 0.8 * wmax:
+        return None   # 上に細い頭頂が無ければ、頭の形そのもの（髪）
+    if by0 + bottom >= (fy0 + fy1) / 2:
+        return None   # つばは顔の真ん中より上にある
+    below = widths[bottom + 1:]
+    if len(below) < max(2, int((fy1 - fy0) * 0.15)):
+        return None   # 下に髪が続いていなければ分けない
+    # 帯のすぐ下の 1 行は、つば自体の下端が顔の上端に隠れて細くなった行のことが
+    # ある（帯の検出から漏れる）。その行は除いて、その下が細い髪だけかを見る。
+    # 実測では、この 1 行（幅 46、最大幅 52）だけで分割が棄却されていた
+    if int(below[1:].max()) > 0.7 * wmax:
+        return None   # 下に細い髪が続いていなければ分けない
+    hat = m.copy()
+    hat[by0 + bottom + 1:, :] = False
+    hair = m.copy()
+    hair[:by0 + bottom + 1, :] = False
+    if hat.sum() < 10 or hair.sum() < 10:
+        return None
+    return hat, hair
+
+
+def _merged_hat_unreadable(m, face) -> bool:
+    """つばの段差では分けられないが、つばの無い帽子が同色で溶けた形と
+    見分けの付かない頭の塊かどうか。
+
+    幅のプロファイルを実測すると、ドーム状の帽子（ニット帽など）と髪が
+    同色で溶けた塊と、髪その物の塊は、広い塊が顔の前で終わり横の髪だけが
+    続く点では同じ形になる。推測で帽子とは言わず塊は髪のままにする。
+    ただし「帽子は無い」とも断定できない形なので、帽子が読めないもの
+    として True を返す。
+    判定の物差しは _brim_split と同じで、違うのは「帯の上に細い頭頂が
+    あるか」の条件が逆なことだけ（細い頭頂があればつばとして分けられる。
+    無くドーム状に広がる形が、帽子と髪の見分けの付かない形）。
+    もう 1 つの決め手は帯の下端の段差: 帽子の縁は真っ直ぐな作り物なので、
+    幅は 1〜2 行で細い髪だけの幅へ落ちる。髪その物の丸い塊は、幅が
+    何行もかけてゆっくり細くなる（実測: 帽子 40→20、髪 36→30→26→24）。
+    ゆっくり細くなる形には帽子の縁が隠れようが無いので、対象にしない。
+    真っ直ぐに切った前髪の下端は、帽子の縁と同じ段差になるので、
+    前髪も「読めない」に入る（形だけでは本当に見分けが付かない）"""
+    import numpy as np
+    fx0, fy0, fx1, fy1 = face
+    box = _box(m)
+    if box is None:
+        return False
+    _bx0, by0, _bx1, _by1 = box
+    widths = m[by0:_by1].sum(axis=1)
+    if len(widths) < 5:
+        return False
+    wmax = int(widths.max())
+    if wmax < (fx1 - fx0) * 1.15:
+        return False   # つばと同じく、顔より幅の広い塊でなければ帽子の乗りようが無い
+    band = np.nonzero(widths >= 0.92 * wmax)[0]
+    top, bottom = int(band.min()), int(band.max())
+    if top >= 3 and int(widths[:top].max()) <= 0.8 * wmax:
+        return False   # 上に細い頭頂がある形は、つばとして分けられる側（ここではない）
+    if by0 + bottom >= (fy0 + fy1) / 2:
+        return False   # 広い帯の下端は顔の真ん中より上にある
+    below = widths[bottom + 1:]
+    if len(below) < max(2, int((fy1 - fy0) * 0.15)):
+        return False   # 下に髪が続いていなければ、溶けた形ではない
+    drop = None
+    for i, w in enumerate(below[:2]):
+        if int(w) <= 0.7 * wmax:
+            drop = i
+            break
+    if drop is None:
+        return False   # ゆっくり細くなる形は、帽子の縁の段差ではない
+    if int(below[drop:].max()) > 0.7 * wmax:
+        return False   # 落ちた先でまた広がるなら、横の髪だけが続く形ではない
+    return True
+
+
+def _head_assignments(blobs, y0):
+    """頭の帯の塊を、顔（肌の塊）を錨に顔・髪・帽子へ分ける。
+
+    顔の真ん中より下まで、顔の横に沿って下りている肌でない塊は髪で、その上に
+    乗っている別の塊（頭の真ん中を覆い、髪の幅ほど広い物）は帽子とする。
+    帽子と髪が同色で 1 つの塊に溶けているときは、つばの段差で上下に割る（_brim_split）。
+    つばの段差で割れず、つばの無い帽子が溶けた形と見分けの付かない塊は、
+    髪のままにするが「帽子は読めない」と返す（_merged_hat_unreadable）。
+    髪が見えないときは、下端が広く平らで顔より幅の広い塊（つば）だけを帽子とし、
+    頭に沿う丸い塊は髪とする。決め手の無い物を帽子とは言わない。
+    顔が錨にできないときは今までどおりで、一番上の濃い塊だけを髪とする。
+    返すのは (割り当て, 読めなかった部位名のリスト)"""
+    import numpy as np
+    out = []
+    unread = []
+    skin = [b for b in blobs if _skin_like(b[1])]
+    for m, _rgb, _bb in skin:   # 枠の変数名で _box 関数を隠さない（隠すと、つば分割が成功したときに _box(hair_m) で落ちる）
+        out.append(("face", m))
+    others = [b for b in blobs if not _skin_like(b[1])]
+    if not skin:
+        for m, rgb, box in others:
+            lum = float(rgb @ np.array([0.299, 0.587, 0.114]))
+            out.append(("hair" if box[1] <= y0 + 2 and lum < 170 else "face", m))
+        return out, unread
+    fx0 = min(b[2][0] for b in skin)
+    fy0 = min(b[2][1] for b in skin)
+    fx1 = max(b[2][2] for b in skin)
+    fy1 = max(b[2][3] for b in skin)
+    fcy, fcx = (fy0 + fy1) / 2, (fx0 + fx1) / 2
+    hair = []
+    for m, rgb, box in others:
+        if box[3] <= fcy:
+            continue
+        split = _brim_split(m, (fx0, fy0, fx1, fy1))   # 同色で溶けた塊は、つばの段差で割る
+        if split is not None:
+            hat_m, hair_m = split
+            out.append(("hat", hat_m))
+            hair.append((hair_m, rgb, _box(hair_m)))
+        else:
+            if "hat" not in unread and _merged_hat_unreadable(m, (fx0, fy0, fx1, fy1)):
+                unread.append("hat")   # つばの無い帽子が溶けていても見分けが付かない形
+            hair.append((m, rgb, box))
+    for m, _rgb, _bb in hair:
+        out.append(("hair", m))   # 顔の横に沿って下りている塊は髪
+    hair_span = (max(b[2][2] for b in hair) - min(b[2][0] for b in hair)) if hair else 0
+    for m, _rgb, box in others:
+        bx0, by0, bx1, by1 = box
+        if by1 > fcy:
+            continue   # 髪として分けた
+        if hair and bx0 <= fcx <= bx1 and (bx1 - bx0) >= 0.9 * hair_span:
+            out.append(("hat", m))   # 髪の上に乗っている塊は帽子
+            continue
+        widths = m[by0:by1].sum(axis=1)
+        wmax = int(widths.max()) if len(widths) else 0
+        tail = widths[int(len(widths) * 0.8):] if len(widths) else widths
+        if wmax and len(tail) and int(tail.min()) >= 0.85 * wmax and wmax >= (fx1 - fx0) * 1.15:
+            out.append(("hat", m))   # 下端が広く平らな塊は、つばのある帽子
+        else:
+            out.append(("hair", m))   # 頭に沿う塊は髪
+    return out, unread
+
+
 def _regions_from_mask(base):
     """部位分けが無いとき: 主役の形と色の塊から部位を分ける。
 
     頭の区切りは形の幅の profile（首で細くなる所）、腰の区切りは主役の高さの割合で決め、
     各帯の中で色の塊ごとに部位を割り当てる。体から離れた小さな塊は持ち物とする。
-    分けきれない小さな欠片はガイドにしない（無い部位をあることにしない）"""
+    分けきれない小さな欠片はガイドにしない（無い部位をあることにしない）。
+    返すのは (部位ごとの領域, 主役の形, 読めなかった部位名のリスト)"""
     import numpy as np
     from scipy import ndimage
     from atelier.ai import phase_tools as pt
@@ -88,7 +270,7 @@ def _regions_from_mask(base):
     mask = pt.subject_mask(base)
     total = int(mask.sum())
     if total < 30:
-        return {}, mask
+        return {}, mask, []
     ys, xs = np.nonzero(mask)
     y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
     sh = y1 - y0 + 1
@@ -114,7 +296,7 @@ def _regions_from_mask(base):
             if m.sum() >= min_blob:
                 blobs.append((m, a[m].mean(axis=0), _box(m)))
     if not blobs:
-        return {}, mask
+        return {}, mask, []
     big_i = max(range(len(blobs)), key=lambda i: int(blobs[i][0].sum()))
     big = blobs[big_i]
     # 塊同士のつながり: 少し広げて重なる塊は同じ体の一部とする（首や関節の細い所で
@@ -146,24 +328,42 @@ def _regions_from_mask(base):
             put("props", m)   # 体から離れた小さな塊は持ち物
         else:
             rest.append((m, rgb, box))
+    # 頭の帯の塊はまとめて取り出し、顔を錨に帽子・髪・顔へ分ける
+    head_band = [b for b in rest if (b[2][1] + b[2][3]) / 2 < head_bottom]
+    rest = [b for b in rest if (b[2][1] + b[2][3]) / 2 >= head_bottom]
+    head_assigned, unread = _head_assignments(head_band, y0)
+    for name, m in head_assigned:
+        put(name, m)
     legs_band = []
     for m, rgb, box in rest:
         bx0, by0, bx1, by1 = box
         cy = (by0 + by1) / 2
-        if cy < head_bottom:
-            lum = float(rgb @ np.array([0.299, 0.587, 0.114]))
-            if by0 <= y0 + 2 and lum < 170 and not _skin_like(rgb):
-                put("hair", m)   # 頭の帯の一番上で、肌でない濃い塊は髪
-            else:
-                put("face", m)
-        elif cy < hip_y:
+        if cy < hip_y:
             center = (x0 + x1) / 2
             if bx0 <= center <= bx1:
-                put("torso" if _skin_like(rgb) else "upper", m)
+                if _skin_like(rgb):
+                    put("torso", m)
+                elif by1 > hip_y + int(sh * 0.10):
+                    # 腰よりずっと下まで続く 1 枚の服はワンピース。全部を上着にすると、
+                    # 腰から下の部分が部位の色分けから消える
+                    put("dress", m)
+                else:
+                    put("upper", m)
             else:
                 put("arms", m)   # 中心をまたがない横の塊は腕
         else:
             legs_band.append((m, rgb, box))
+    if legs_band:
+        # 腰から足首まで 1 つの塊で、下の方が左右 2 本に分かれた肌でない塊はズボン。
+        # スカートの見分け（脚の帯の一番上の広い塊）より先に抜く: ズボンの塊は脚の帯の
+        # 一番上に来て、下の靴よりずっと広いので、そのままではスカートになっていた
+        rest_band = []
+        for m, rgb, box in legs_band:
+            if not _skin_like(rgb) and _two_legged(m, box):
+                put("pants", m)
+            else:
+                rest_band.append((m, rgb, box))
+        legs_band = rest_band
     if legs_band:
         legs_band.sort(key=lambda b: b[2][1])
         top = legs_band[0]
@@ -176,7 +376,7 @@ def _regions_from_mask(base):
                 put("shoes", m)   # 一番下の帯の、肌でない塊は靴
             else:
                 put("legs", m)
-    return regions, mask
+    return regions, mask, unread
 
 
 def _draw(size, regions, subject):
@@ -238,7 +438,10 @@ def derived_atari(base, labels=None):
 
     labels（部位分けの番号の配列）を渡せばそれを使い、渡さなければ部位分けの模型を引き、
     模型が無ければ形と色から分ける。返す内訳: {"source": "parts"|"mask",
-    "elements": {部位名: {"color", "box", "pixels"}}, "subject": 主役の枠}"""
+    "elements": {部位名: {"color", "box", "pixels"}}, "subject": 主役の枠,
+    "unread": [読めなかった部位名]}。unread は形と色からの経路でのみ入り、
+    つばの無い帽子が髪と同色で溶けた形のように、あるとも無いとも言えない
+    部位を正直に残す（無いことにしない代わり、あることにもしない）"""
     from atelier.ai import phase_tools as pt
     base = base.convert("RGB")
     if labels is None:
@@ -252,14 +455,15 @@ def derived_atari(base, labels=None):
         regions = _regions_from_labels(labels)
         subject = labels > 0
         source = "parts"
+        unread = []
     else:
-        regions, subject = _regions_from_mask(base)
+        regions, subject, unread = _regions_from_mask(base)
         source = "mask"
     img = _draw(base.size, regions, subject)
     elements = {}
     for name, m in regions.items():
         elements[name] = {"color": GUIDE_COLORS[name], "box": _box(m), "pixels": int(m.sum())}
-    return img, {"source": source, "elements": elements, "subject": _box(subject)}
+    return img, {"source": source, "elements": elements, "subject": _box(subject), "unread": unread}
 
 
 def overlay_guides(rough, guides):

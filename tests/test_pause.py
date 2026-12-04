@@ -147,6 +147,33 @@ class PhasesPauseTest(KeepDir):
     def test_timeout_pauses_and_resumes_same_phase(self):
         self.run_with(TimeoutError("時間切れ"))
 
+    def test_atari_resumes_from_the_saved_thumbnail(self):
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+
+        class AtariPainter(Painter):
+            paused = False
+
+            def refine(self, prompt, seed, image, **kwargs):
+                if not self.paused:
+                    self.paused = True
+                    raise TimeoutError("atari")
+                return image.copy()
+
+        painter = AtariPainter()
+        c, _ = checks(False)
+        key = pausekeep.key("phases", "atari", 5)
+        args = (painter, "1girl", 5, (64, 96), self.d / "k")
+        with mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}):
+            with self.assertRaises(pausekeep.Paused):
+                phases.draw(*args, checks=c, pause_key=key)
+            kept = pausekeep.state(key)
+            thumb = kept["st"]["thumb"]
+            with mock.patch.object(painter, "refine", wraps=painter.refine) as refine:
+                phases.draw(*args, checks=c, pause_key=key, resume=True)
+
+        self.assertEqual(refine.call_args_list[0].args[2].tobytes(), thumb.tobytes())
+
     def test_emergency_stop_is_not_kept(self):
         C, _ = checks(False)
         k = pausekeep.key("phases", "stop")
@@ -298,6 +325,137 @@ class ResumeButtonTest(KeepDir):
         self.assertTrue(btn.isVisibleTo(pv))   # 進み具合の欄の中で見えている
         w.dirty = False
         w.close()
+
+    def test_resume_button_restores_pro_checkpoint_after_switching_to_ai_mode(self):
+        import time
+        from contextlib import ExitStack
+        from unittest import mock
+
+        from atelier.ai import phase_tools as pt
+        from atelier.app.main_window import Window
+        from atelier.app.settings import AI_MODE, PRECISE
+        from tests.test_atari_first import base_checks
+        from tests.test_draw import FakeWords
+        from tests.test_phases import CLEAN_HAND
+        from tests.test_uifix import app
+
+        class AtariPainter(Painter):
+            def __init__(self):
+                super().__init__()
+                self.roughs = []
+
+            def refine(self, prompt, seed, image, **_kwargs):
+                self.roughs.append(image.tobytes())
+                if len(self.roughs) == 1:
+                    raise TimeoutError("アタリの処理が時間切れ")
+                return image.copy()
+
+        def wait_for_job():
+            end = time.monotonic() + 25
+            while w.thread is not None and time.monotonic() < end:
+                a.processEvents()
+                time.sleep(0.01)
+            self.assertIsNone(w.thread)
+
+        painter = AtariPainter()
+        studio = engine.Studio(FakeWords(), painter, self.d)
+        a = app()
+        w = Window(studio)
+        original = w.settings.get("draw_way"), w.settings.get("phase_confirm")
+        w.show()
+        try:
+            w.choose_way(PRECISE)
+            w.settings.set("phase_confirm", 0)
+            w._two_parts_asked = True
+            w.mode.setCurrentIndex(0)
+            w.size_pick.addItem("試験", (64, 96))
+            w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
+            C = base_checks(lambda _im: dict(CLEAN_HAND))
+            with ExitStack() as patches:
+                for name in ("request", "body", "points", "pose", "hands"):
+                    patches.enter_context(mock.patch.object(phases.Checks, name, staticmethod(getattr(C, name))))
+                patches.enter_context(mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}))
+                patches.enter_context(mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}))
+                patches.enter_context(mock.patch("atelier.agent.commands.needs_model", return_value=False))
+                w.entry.setText("1girl, red scarf")
+                w.button.click()
+                self.assertIsNotNone(w.thread)
+                wait_for_job()
+                rec, = pausekeep.listing()
+                self.assertIn("アタリ", rec["label"])
+                thumb = pausekeep.state(rec["key"])["st"]["thumb"].tobytes()
+                self.assertFalse(w.activity.resume_tool.isHidden())
+
+                w.choose_way(AI_MODE)
+                current_way = studio.way
+                self.assertNotEqual(current_way, "phases")
+                w.activity.resume_tool.click()
+                self.assertIsNotNone(w.thread)
+                wait_for_job()
+
+            self.assertEqual(studio.way, current_way)
+            self.assertEqual([r["phase"] for r in studio.last_phases or []], phases.NAMES)
+            self.assertEqual(painter.roughs[1], thumb)
+            self.assertEqual(pausekeep.listing(), [])
+        finally:
+            w.settings.set("draw_way", original[0])
+            w.settings.set("phase_confirm", original[1])
+            w.dirty = False
+            w.close()
+
+
+class ResumeModelTest(KeepDir):
+    def test_resume_with_unreadable_state_does_not_start_a_new_drawing(self):
+        from tests.test_draw import FakeWords
+
+        painter = Painter()
+        studio = engine.Studio(FakeWords(), painter, self.d)
+        key = "no-phase-state"
+        pausekeep.save(key, "phases", "アタリ", {"model": painter.model, "text": "1girl", "seeds": [5]})
+        with self.assertRaisesRegex(pausekeep.Paused, "工程が読めない") as raised:
+            studio.resume_phases(key)
+
+        self.assertEqual(raised.exception.key, key)
+        self.assertIsNotNone(pausekeep.info(key))
+        self.assertFalse(painter.calls)
+
+    def test_resume_with_unavailable_saved_model_keeps_checkpoint(self):
+        from unittest import mock
+        from tests.test_draw import FakeWords
+
+        studio = engine.Studio(FakeWords(), Painter(), self.d)
+        key = "model-paused"
+        pausekeep.save(key, "phases", "アタリ", {"model": "local/demo", "text": "1girl", "seeds": [5]}, {"plan": []})
+        with mock.patch("atelier.models.first_setup.has_image", return_value=False), \
+                self.assertRaisesRegex(pausekeep.Paused, "模型.*local/demo.*手元にありません") as raised:
+            studio.resume_phases(key)
+
+        self.assertEqual(raised.exception.key, key)
+        self.assertEqual(pausekeep.state(key), {"plan": []})
+
+    def test_resume_temporarily_uses_the_saved_model_and_checkpoint_key(self):
+        from unittest import mock
+        from tests.test_draw import FakeWords
+
+        current = Painter()
+        studio = engine.Studio(FakeWords(), current, self.d)
+        key = "a-different-checkpoint-key"
+        pausekeep.save(key, "phases", "アタリ", {"model": "local/demo", "text": "1girl", "seeds": [5]}, {"plan": []})
+        saved = mock.Mock(model="local/demo")
+
+        def resumed(*_args, **kwargs):
+            self.assertIs(studio.painter, saved)
+            self.assertEqual(kwargs["pause_key"], key)
+            self.assertTrue(kwargs["resume"])
+            return "done", self.d / "result.png"
+
+        with mock.patch("atelier.models.first_setup.has_image", return_value=True), \
+                mock.patch.object(engine, "Painter", return_value=saved), \
+                mock.patch.object(studio, "_draw_phases", side_effect=resumed):
+            self.assertEqual(studio.resume_phases(key)[0], "done")
+
+        self.assertIs(studio.painter, current)
+        saved.unload.assert_called_once()
 
 
 if __name__ == "__main__":

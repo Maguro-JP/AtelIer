@@ -21,7 +21,7 @@ DARK = 96             # 斑点のつながりを見るとき、これより暗�
 DARK_SHARE = 0.4      # 二重の輪郭と太さを測るとき、一番暗い所から紙までの幅のこの割合より暗い画素を線・暗い面とする（鉛筆の薄い線でも測れるように、決まった明るさでは切らない）
 HARD_STEP = 0.6       # 隣の画素との明るさの差が、紙と線の差のこの割合を超えた縁を「硬い縁」（ギザギザ）とする
 SOFT_STEP = 0.2       # 縁として数える最小の差（同じ割合）
-FLAT_SLOPE = 1.5      # ぼかした明るさの傾きがこれ未満の所を平らな面とする
+FLAT_SLOPE = 1.5      # ぼかした明るさ・色の傾きがこれ未満の所を平らな面とする
 SIDE_LEAST = 200      # 短い辺がこれ未満の絵は門で比べない。線 1 本が数画素の絵では、線と斑点、縁の階段と形の区別が付かず、物差しが絵の中身で揺れる（描く絵は短い辺 512 以上）
 
 # 門の許す幅（前の絵の値 + max(絶対の幅, 前の値 × 割合) を超えたら「汚れが増えた」。どれも私の推測）
@@ -33,12 +33,6 @@ ALLOW = {
     "width": (0.5, 0.30),     # 線の太さ（線の絵どうしのときだけ比べる）
 }
 NAMES = {"specks": "斑点", "hard": "縁のギザギザ", "double": "二重の輪郭", "mottle": "色むら", "width": "線の太り"}
-
-
-def _lum(image):
-    import numpy as np
-    a = np.asarray(image.convert("RGB"), np.float32)
-    return a @ np.array([0.299, 0.587, 0.114], np.float32)
 
 
 def speck_mask(image):
@@ -74,13 +68,13 @@ def dirt(image) -> dict:
     specks: 孤立した小さな印の数（斑点、ブツブツ、粒、破線の欠片）
     hard: 縁のうち、中間の明るさを挟まずに 1 画素で切り替わる縁の割合（縁のギザギザ）
     double: 暗い画素どうしの細い隙間の量（二重の輪郭、輪のような跡）。暗い所の縁の長さあたり
-    mottle: 平らな面の中の明るさのむら（色むら、にじみの粒）
+    mottle: 平らな面の中の明るさ・色のむら（色むら、にじみの粒）
     width: 暗い所の太さの平均（線の絵どうしのときだけ、線の太りとして比べる）
     line: 線の絵（白い紙に線だけ）かどうか"""
     import numpy as np
     from scipy import ndimage
-    lum = _lum(image)
-    h, w = lum.shape
+    a = np.asarray(image.convert("RGB"), np.float32)
+    lum = a @ np.array([0.299, 0.587, 0.114], np.float32)
     _mask, specks = speck_mask(image)
     # 縁のギザギザ: 紙と線の差に対する、隣り合う画素の明るさの段
     low = float(np.percentile(lum, 1))
@@ -103,9 +97,17 @@ def dirt(image) -> dict:
     gy, gx = np.gradient(ndimage.gaussian_filter(lum, 2.0))
     flat = np.hypot(gx, gy) < FLAT_SLOPE
     mottle = float(np.abs(lum - ndimage.uniform_filter(lum, 5))[flat].mean()) if int(flat.sum()) > 100 else 0.0
-    a = np.asarray(image.convert("RGB"), np.float32)
     mid = float(((lum > 40) & (lum < 200)).mean())
     sat = float((a.max(axis=2) - a.min(axis=2)).mean())
+    if sat and int(flat.sum()) > 100:
+        # 明るさが同じ色どうしの粒も拾い、なだらかな色の変化や面の境目は除く。
+        for channel in (0, 2):
+            chroma = a[..., channel] - lum
+            cy, cx = np.gradient(ndimage.gaussian_filter(chroma, 2.0))
+            color_flat = flat & (np.hypot(cx, cy) < FLAT_SLOPE)
+            if int(color_flat.sum()) > 100:
+                color_mottle = np.abs(chroma - ndimage.uniform_filter(chroma, 5))[color_flat].mean()
+                mottle = max(mottle, float(color_mottle))
     return {"specks": int(specks), "hard": round(hard, 3), "double": round(double, 3),
             "mottle": round(mottle, 2), "width": round(width, 2), "line": bool(mid <= 0.10 and sat <= 15.0)}
 

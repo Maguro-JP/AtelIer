@@ -42,53 +42,52 @@ class StallTest(unittest.TestCase):
         self.assertLess(run([10 - 0.01 * k for k in range(1000)]), 10)
 
 
-class FakeHands:
-    """いつまでも同じ崩れを返す検品"""
-    def __init__(self):
-        self.calls = 0
+class MendEndsTest(unittest.TestCase):
+    """いつまでも同じ手の崩れを返す検品でも、工程の直しは進みの見張りで終わる。
+    前は engine の _fix_hands の輪で確かめていたが、その直しは本体から取り除いたので、
+    担い手の工程（phases.draw）で確かめる。回数の上限ではなく、進みが止まったことで止まる"""
 
-    def check(self, image, asked=""):
-        self.calls += 1
-        return {"bad": ["指が 6 本"], "readable": True}
-
-    @staticmethod
-    def bad_regions(res):
-        return [((0, 0, 8, 8), "hand")]
-
-    @staticmethod
-    def detail_regions(res):
-        return []
-
-
-class FixHandsEndsTest(unittest.TestCase):
-    def test_fix_hands_with_endless_flaw_terminates(self):
+    def test_hand_mend_with_endless_flaw_terminates(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
         from unittest import mock
-        from PIL import Image
-        from atelier.ai import engine
-        from atelier.qc import hand_check
-        from atelier.ai import phase_tools
+        from atelier.ai import phase_tools as pt
+        from atelier.ai import phases
+        from tests.test_phases import HAND, Painter
 
-        class Painter:
-            model, stop, redraws = "x", False, 0
+        class C:
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
 
-            def redraw(self, prompt, seed, image, mask, strength=0.5):
-                self.redraws += 1
-                return image
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
 
-        studio = engine.Studio.__new__(engine.Studio)
-        studio.painter = Painter()
-        fake = FakeHands()
-        img = Image.new("RGB", (16, 16))
-        with mock.patch.object(hand_check, "check", fake.check), \
-                mock.patch.object(hand_check, "bad_regions", fake.bad_regions), \
-                mock.patch.object(hand_check, "detail_regions", fake.detail_regions), \
-                mock.patch.object(phase_tools, "on_subject_regions", lambda im, r: r), \
-                mock.patch("atelier.models.catalog.family", lambda f: type("F", (), {"inpaint": True})()), \
-                mock.patch("atelier.models.catalog.image_model", lambda m: type("M", (), {"family": "sdxl"})()), \
-                mock.patch.dict("os.environ", {"ATELIER_CHECK": "on"}):   # 試験の流し役（scripts/run_tests.py）は検品を切って流すので、ここだけ戻す
-            studio._fix_hands(img, "1girl", 1, lambda m: None)
-        # 崩れが減らないので、STALL 回の直しのあとに止まる（回数の上限ではなく、進みが止まったことで止まる）
-        self.assertEqual(studio.painter.redraws, engine.Studio.STALL)
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                        "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                return dict(HAND)   # いつまでも同じ崩れ
+
+        painter = Painter()
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl", 5, (64, 96), Path(d) / "k", say=lambda m: None, checks=C)
+        # ここに届くこと自体が、直しが終わる証拠。崩れは合格にせず、残った崩れとして返る
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("手" in f for f in got["left"]), got["left"])
+        redraws = [x for x in painter.log if x[0] == "redraw"]
+        self.assertTrue(redraws)              # 直しは試みた
+        self.assertLess(len(redraws), 100)    # 見張りで止まる（無制限には回らない）
 
 
 if __name__ == "__main__":

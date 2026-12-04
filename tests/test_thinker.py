@@ -182,6 +182,75 @@ class PhasesRecordTest(unittest.TestCase):
                     self.assertNotIn("five fingers, correct hand, soft clouds", str(w))
 
 
+class DefaultModelTest(unittest.TestCase):
+    """思考の模型の既定の選び。利用者が選んだ言葉の模型（「使わない」を含む）と、
+    既に読んである模型を守る。目録の先頭を常に出すと、選んだ模型と違う模型で検品の判断をし、
+    「使わない」を選んでも模型を読み、読んである模型を捨てて読み直しで待たせた"""
+
+    def _stage(self, tmp):
+        from unittest import mock
+        import atelier.ai.engine as engine
+        catalog_first = Path(tmp) / "catalog-first.gguf"
+        catalog_first.write_bytes(b"gguf")
+        other = Path(tmp) / "other.gguf"
+        other.write_bytes(b"gguf")
+
+        class FakeWords:
+            def __init__(self, path=None):
+                self.path = catalog_first if path is None else Path(path)
+
+            def ready(self):
+                return self.path.is_file()
+
+        return mock, engine, FakeWords, catalog_first, other
+
+    def test_loaded_model_reused(self):
+        """既に読んである模型があるときは、その模型を使う（読み直しで待たせない）"""
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            mock, engine, FakeWords, _first, loaded = self._stage(tmp)
+            with mock.patch.object(engine, "Words", FakeWords), \
+                    mock.patch.object(engine, "_LOADED", {str(loaded): object()}), \
+                    mock.patch.object(thinker, "_chosen_words", lambda: (False, "auto"), create=True):
+                got = thinker._default_model()
+            self.assertIsNotNone(got)
+            self.assertEqual(got.path, loaded)
+
+    def test_user_chose_no_words(self):
+        """「使わない」を選んだ利用者には、思考の模型も出さない"""
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            mock, engine, FakeWords, _first, _other = self._stage(tmp)
+            with mock.patch.object(engine, "Words", FakeWords), \
+                    mock.patch.object(engine, "_LOADED", {}), \
+                    mock.patch.object(thinker, "_chosen_words", lambda: (True, ""), create=True):
+                self.assertIsNone(thinker._default_model())
+
+    def test_user_chosen_model_used(self):
+        """利用者が選んだ模型が、目録の先頭より先に使われる"""
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            mock, engine, FakeWords, _first, chosen = self._stage(tmp)
+            with mock.patch.object(engine, "Words", FakeWords), \
+                    mock.patch.object(engine, "_LOADED", {}), \
+                    mock.patch.object(thinker, "_chosen_words", lambda: (True, str(chosen)), create=True):
+                got = thinker._default_model()
+            self.assertIsNotNone(got)
+            self.assertEqual(got.path, chosen)
+
+    def test_not_chosen_falls_back_to_catalog(self):
+        """選んでいない・読んでもいないときは、今までどおり目録の先頭"""
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            mock, engine, FakeWords, first, _other = self._stage(tmp)
+            with mock.patch.object(engine, "Words", FakeWords), \
+                    mock.patch.object(engine, "_LOADED", {}), \
+                    mock.patch.object(thinker, "_chosen_words", lambda: (False, "auto"), create=True):
+                got = thinker._default_model()
+            self.assertIsNotNone(got)
+            self.assertEqual(got.path, first)
+
+
 if __name__ == "__main__":
     unittest.main()
 

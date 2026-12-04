@@ -157,6 +157,35 @@ class EmergencyStopTest(unittest.TestCase):
             self.assertIs(w.progress_popup.stop.defaultAction(), w.emergency_stop)  # 右下の進みにもある
             w.close()
 
+    def test_stop_button_stays_available_until_finished_result_is_revealed(self):
+        from PIL import Image, ImageDraw
+        from atelier.app.main_window import Window
+
+        a = app()
+        with TemporaryDirectory() as d:
+            w = Window(Studio(FakeWords(), FakePainter(), Path(d)))
+            try:
+                result = Path(d) / "result.png"
+                image = Image.new("RGB", (96, 96), "white")
+                ImageDraw.Draw(image).ellipse((20, 20, 75, 75), fill="navy")
+                image.save(result)
+                w.put_result(str(result), "完成した絵", replace=True)
+                w._end("描きました")
+                player = w._phase_player
+                self.assertTrue(player.active())
+                self.assertTrue(w.stop_button.isEnabled())
+
+                w.stop_button.click()
+                a.processEvents()
+
+                self.assertFalse(player.active())
+                self.assertFalse(w.stop_button.isEnabled())
+                self.assertIn("筆の表示を止めました", w.statusBar().currentMessage())
+                self.assertEqual(w.canvas.flatten().pixelColor(48, 48).getRgb()[:3], (0, 0, 128))
+            finally:
+                w.dirty = False
+                w.close()
+
 
 class ProgressTest(unittest.TestCase):
     def test_shows_stage_elapsed_last_step_and_background(self):

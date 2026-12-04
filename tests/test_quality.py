@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
+from scipy import ndimage  # noqa: E402,F401   # 工程の試験で後から読むと numpy の二重読み込みで落ちるので、先に読んでおく
 
 from atelier.ai import engine
 from atelier.qc import hand_check as handcheck
@@ -59,8 +60,11 @@ class Background(unittest.TestCase):
 
 class Emphasize(unittest.TestCase):
     def test_missing_moves_forward_after_people(self):
+        # 描かれていない物は言葉の頭に置く（利用者の規則）。前は「頼みの並びを変えない」として
+        # emphasize が無力化され、wear の直しで欠けた物が後ろに埋もれたままだった（2026-12-03 の裁定で戻した）
         p = "1girl, solo, smile, red dress, holding umbrella"
-        self.assertEqual(engine.emphasize(p, ["holding umbrella", "red dress"]), p)   # 頼みの並びを変えない
+        self.assertEqual(engine.emphasize(p, ["holding umbrella", "red dress"]),
+                         "1girl, solo, red dress, holding umbrella, smile")
 
     def test_nothing_missing(self):
         self.assertEqual(engine.emphasize("1girl, smile", []), "1girl, smile")
@@ -90,52 +94,119 @@ def hand_result(n):
                      [{"box": [10, 10, 30, 30], "bad": [], "seen": True}], "feet": [], "faces": []}
 
 
+def run_two_stage_fix(img, check, inpaint_image, prompt="1girl"):
+    """2 段の手の直し（two_stage.fix_hands）を偽の inpaint で回す。
+    inpaint_image(image) が描き直しの絵を返す。戻り値は (返った絵, inpaint へ渡った kwargs の列, 直しの記録)"""
+    try:
+        import torch  # noqa: F401
+    except ImportError:
+        raise unittest.SkipTest("torch が無い")
+    calls = []
+
+    class FakeInpaint:
+        def __init__(self, **kw):
+            pass
+
+        def __call__(self, image, mask_image, width, height, **kw):
+            calls.append(kw)
+            return types.SimpleNamespace(images=[inpaint_image(image)])
+
+    diffusers = types.ModuleType("diffusers")
+    diffusers.StableDiffusionXLInpaintPipeline = FakeInpaint
+    pipe = types.SimpleNamespace(components={})
+    with TemporaryDirectory() as t, mock.patch.dict(sys.modules, {"diffusers": diffusers}), \
+            mock.patch.object(handcheck, "check", side_effect=check):
+        out = twostage.fix_hands(pipe, img, prompt, "", 1, 4, 5.0, Path(t), "v")
+        rounds = json.loads((Path(t) / "fix-rounds-v.json").read_text(encoding="utf-8"))
+    return out, calls, rounds
+
+
+def phases_checks(hands):
+    """体・構図・頼んだ物は合格させ、手の検品だけ hands(image) で決める検品（tests/test_phases.py の形）"""
+    class C:
+        @staticmethod
+        def request(image, prompt):
+            return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+        @staticmethod
+        def body(image, prompt, tags=None):
+            return {"readable": True, "bad": [], "avoid": []}
+
+        @staticmethod
+        def points(image):
+            w, h = image.size
+            return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                    "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                    "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+        @staticmethod
+        def pose(image):
+            return {"readable": True, "bad": [], "map": image}
+
+        @staticmethod
+        def hands(image, prompt):
+            return hands(image)
+    return C
+
+
+def run_phases(hands, painter=None, prompt="1girl, red scarf"):
+    """工程（phases.draw）を偽の検品と偽の描き手で通し、(結果, 描き手, 知らせの列) を返す"""
+    from atelier.ai import phase_tools as pt
+    from atelier.ai import phases
+    from tests.test_phases import Painter
+    painter = painter or Painter()
+    said = []
+    with TemporaryDirectory() as t, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        got = phases.draw(painter, prompt, 5, (64, 96), Path(t) / "k", say=said.append, checks=phases_checks(hands))
+    return got, painter, said
+
+
 class FixKeepsBest(unittest.TestCase):
+    """直しで崩れが増えたら、崩れの一番少ない絵に戻す。前は engine の _fix_hands で確かめていたが、
+    その直しは本体から取り除いたので、同じ「一番良い絵を返す」作りの 2 段の直し（two_stage.fix_hands）で確かめる"""
+
     def test_worse_fix_is_undone(self):
         # 描いた絵は崩れ 2 件。直すと 5 件に増え、その次からは 3 件のまま。崩れ 2 件の元の絵を返す
-        painter = FakePainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
         counts = {}
 
         def check(image, asked=""):
-            key = image.getpixel((0, 0))
+            key = image.getpixel((20, 20))   # 枠の中心。描き直しで色が変わる所
             if key not in counts:
                 counts[key] = 2 if not counts else (5 if len(counts) == 1 else 3)
             return hand_result(counts[key])
+        n = {"i": 0}
+
+        def inpaint(image):
+            n["i"] += 1
+            return Image.new("RGB", image.size, (0, n["i"], 0))
         first = Image.new("RGB", (64, 64), (9, 9, 9))
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=check):
-            out = studio._fix_hands(first, "1girl", 1, lambda m: None)
-        self.assertIs(out, first)
-        self.assertEqual(studio.hand_rounds[-1]["bad"], hand_result(2)["bad"])
-        self.assertEqual(painter.redraws, studio.STALL)   # 崩れが減らない直しが STALL 回続いて止まる
+        out, calls, rounds = run_two_stage_fix(first, check, inpaint)
+        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(first)))   # 崩れの一番少ない元の絵を返す
+        self.assertEqual(rounds[0]["bad"], hand_result(2)["bad"])
+        self.assertGreaterEqual(len(calls), 2)   # 悪くなっても 1 回で諦めず、強さを替えて試す
 
     def test_better_fix_is_used(self):
-        painter = FakePainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
-
         def check(image, asked=""):
-            return hand_result(0 if image.getpixel((0, 0))[1] >= 1 else 2)
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=check):
-            out = studio._fix_hands(Image.new("RGB", (64, 64)), "1girl", 1, lambda m: None)
-        self.assertGreaterEqual(out.getpixel((0, 0))[1], 1)   # 直した絵（崩れ 0 のあとの細部の描き直しを含む）
-        self.assertEqual(studio.hand_rounds[-1]["bad"], [])
+            return hand_result(0 if image.getpixel((20, 20))[1] >= 1 else 2)
+        out, calls, rounds = run_two_stage_fix(Image.new("RGB", (64, 64)), check,
+                                               lambda image: Image.new("RGB", image.size, (0, 1, 0)))
+        self.assertGreaterEqual(out.getpixel((20, 20))[1], 1)   # 直した絵が返る
+        self.assertEqual(rounds[-1]["bad"], [])
 
 
 class FixUnreadableCheck(unittest.TestCase):
-    """手の検品が読めない（部品が無い）とき、_fix_hands は「崩れ 0 件の回」を記録せず、絵をそのまま返す。
-    読めなかった回が hand_rounds に残ると、draw が直った物として検品し直し、最初に見つけた崩れが消えて通ったことになっていた"""
+    """手の検品が読めない（部品が無い）とき、読めなかったことを「崩れなし」にしない。
+    前は _fix_hands が「崩れ 0 件の回」を記録しないことを確かめていた（読めなかった回が記録に残ると、
+    直った物として検品し直され、最初に見つけた崩れが消えて通ったことになっていた）。
+    _fix_hands は取り除き、担い手の工程（phases）では、読めない検品は「検品できませんでした」という
+    崩れとして残り、完成にはならないことを確かめる"""
 
-    def test_unreadable_hand_check_records_no_round(self):
-        painter = FakePainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
-        first = Image.new("RGB", (64, 64), (9, 9, 9))
+    def test_unreadable_hand_check_is_not_a_pass(self):
         unreadable = {"readable": False, "bad": [], "hands": [], "feet": [], "faces": [],
                       "reason": "検品の部品がありません"}
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
-                mock.patch.object(handcheck, "check", return_value=unreadable):
-            out = studio._fix_hands(first, "1girl", 1, lambda m: None)
-        self.assertIs(out, first)
-        self.assertEqual(studio.hand_rounds, [])
+        got, _painter, _said = run_phases(lambda image: dict(unreadable))
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("検品できませんでした" in f for f in got["left"]), got["left"])
 
 
 class AskedComesFirst(unittest.TestCase):
@@ -147,11 +218,10 @@ class AskedComesFirst(unittest.TestCase):
             asked = iter([{"readable": True, "missing": ["holding umbrella"], "extra": []},
                           {"readable": True, "missing": [], "extra": []}])
 
-            def fix(image, prompt, seed, say):
-                studio.hand_rounds = [{"round": 0, "bad": []}]
-                return image
-            with mock.patch.object(studio, "_fix_hands", side_effect=fix), \
-                    mock.patch("atelier.qc.request_check.check", side_effect=lambda *a, **k: next(asked)), \
+            # 前は _fix_hands を偽物に替えて「直しが呼ばれても描くのは 1 回」を確かめていた。
+            # _fix_hands は本体から取り除き、AI モードの描く流れは直しを呼ばない作りになったので、
+            # 替える物は無い（呼ばれれば AttributeError で落ちる）。確かめるのは描く回数と言葉だけ
+            with mock.patch("atelier.qc.request_check.check", side_effect=lambda *a, **k: next(asked)), \
                     mock.patch.object(studio, "_inspect"):
                 studio.draw("1girl, solo, smile, holding umbrella", 4)
         self.assertEqual(len(painter.prompts), 1)   # 描くのは 1 回。検品で描き直しを繋げない
@@ -348,47 +418,39 @@ class RealImages(unittest.TestCase):
 
 
 class FixWordsForRegions(unittest.TestCase):
-    """AIモードの直し: 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
-    依頼の文をそのまま渡すと、小さな囲みの中で場面全体を描こうとして崩れる"""
+    """工程の直し: 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。
+    依頼の文をそのまま渡すと、小さな囲みの中で場面全体を描こうとして崩れる。
+    前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
     def test_redraw_gets_fix_words_not_the_request(self):
-        painter = FakePainter()
-        seen_prompts = []
-        orig_redraw = painter.redraw
+        seen = {"n": 0}
 
-        def redraw(prompt, seed, image, mask, strength=0.45, **kw):
-            seen_prompts.append(prompt)
-            return orig_redraw(prompt, seed, image, mask, strength=strength, **kw)
-        painter.redraw = redraw
-        studio = engine.Studio(painter=painter, out=Path("."))
-
-        def check(image, asked=""):
-            return hand_result(0 if painter.redraws else 2)
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=check):
-            studio._fix_hands(Image.new("RGB", (64, 64)), "1girl, red scarf, school uniform", 1, lambda m: None)
-        self.assertTrue(seen_prompts)
-        for p in seen_prompts:
-            self.assertIn("correct hand", p)
-            self.assertNotIn("red scarf", p)
+        def hands(image):
+            seen["n"] += 1
+            return hand_result(2 if seen["n"] <= 4 else 0)   # 最初のうちだけ手の崩れを返す
+        got, _painter, _said = run_phases(hands, prompt="1girl, red scarf, school uniform")
+        words = [w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"
+                 for w in m.get("words", [])]
+        self.assertTrue(words)   # 手の直しは実際に走った
+        for w in words:
+            self.assertIn("correct hand", w)       # 囲みの直す内容の言葉だけ
+            self.assertNotIn("red scarf", w)       # 依頼の文は渡さない
 
 
 class PhantomRegionFixTest(unittest.TestCase):
-    """AIモードの直しも、主役の絵に全く重ならない検品の枠は直さない。
-    背景の何も無い所を囲んで描き直すと、直しがそこに手を描いてしまう（Pro モードと同じ欠陥）"""
+    """工程の直しも、主役の絵に全く重ならない検品の枠は直さない。
+    背景の何も無い所を囲んで描き直すと、直しがそこに手を描いてしまう。
+    前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
     def test_region_outside_subject_is_not_redrawn(self):
-        from PIL import ImageDraw
-        painter = FakePainter()
-        studio = engine.Studio(painter=painter, out=Path("."))
-        img = Image.new("RGB", (64, 64), (255, 255, 255))
-        d = ImageDraw.Draw(img)
-        d.rectangle([22, 16, 42, 60], fill=(60, 60, 80))   # 主役の体。隅 (0,0)-(8,8) は白い紙
-
-        def check(image, asked=""):
+        def hands(image):
             return {"readable": True, "bad": ["手 1: 指が 6 本"],
                     "hands": [{"box": [0, 0, 8, 8], "bad": ["指が 6 本"], "seen": True}],
                     "feet": [], "faces": []}
 
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), mock.patch.object(handcheck, "check", side_effect=check):
-            studio._fix_hands(img, "1girl", 1, lambda m: None)
-        self.assertEqual(painter.redraws, 0)   # 隅の白い所を囲んだ直しは一度も走らない
+        got, painter, said = run_phases(hands)
+        # 隅 (0,0)-(8,8) は白い紙で、主役の絵に重ならない。その枠を囲んだ直しは一度も走らない
+        for mask in getattr(painter, "masks", []):
+            self.assertEqual(int(np.asarray(mask)[0:8, 0:8].max()), 0)
+        self.assertTrue(any("誤検出として直しません" in s for s in said), said)
+        self.assertFalse(got["complete"])   # 直さなかった崩れは、合格にせず残った崩れとして返す

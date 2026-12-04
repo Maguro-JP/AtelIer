@@ -47,7 +47,7 @@ class Job(QObject):
 
     def __init__(self, studio: Studio, text: str, seeds, base=None, strength: float = 0.6, size=None, style: str = "",
                  regions=None, reference=None, ref_scale: float = 0.6, meta: dict | None = None, check: bool = True,
-                 resume: bool = False):
+                 resume: bool = False, phase_resume: str | None = None):
         super().__init__()
         self.seeds = [seeds] if isinstance(seeds, int) else list(seeds)
         self.studio, self.text, self.style = studio, text, style
@@ -55,6 +55,7 @@ class Job(QObject):
         self.regions, self.reference, self.ref_scale, self.meta = regions, reference, ref_scale, meta or {}
         self.check = check
         self.resume = resume   # 一時停止の続きから描く回か。新しい描画は、同じ頼み・種でも前の途中を引き継がない
+        self.phase_resume = phase_resume   # Pro は選んだ途中保存の鍵で再開する
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
         self._last_preview = 0.0
         fresh_stop(studio, self)
@@ -139,11 +140,14 @@ class Job(QObject):
         return k
 
     def _draw_one(self, seed):
-        extra = dict(reference=self.reference, ref_scale=self.ref_scale) if self.reference is not None else {}
-        # 落ちても止めず、軽い設定・小さい大きさ・別の模型・別の種と段を下げて描く（engine.Studio.draw_anyway）
-        draw = getattr(self.studio, "draw_anyway", None) or self.studio.draw   # 段を下げる形を持たない描き手（試験の偽物など）はそのまま描く
-        prompt, path = draw(self.text, seed, on_status=self._say, base=self.base, strength=self.strength, size=self.size,
-                            on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta, resume=self.resume, **extra)
+        if self.phase_resume is not None:
+            prompt, path = self.studio.resume_phases(self.phase_resume, on_status=self._say, on_preview=self._preview, on_base=self._base)
+        else:
+            extra = dict(reference=self.reference, ref_scale=self.ref_scale) if self.reference is not None else {}
+            # 落ちても止めず、軽い設定・小さい大きさ・別の模型・別の種と段を下げて描く（engine.Studio.draw_anyway）
+            draw = getattr(self.studio, "draw_anyway", None) or self.studio.draw   # 段を下げる形を持たない描き手（試験の偽物など）はそのまま描く
+            prompt, path = draw(self.text, seed, on_status=self._say, base=self.base, strength=self.strength, size=self.size,
+                                on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta, resume=self.resume, **extra)
         self._stopped()
         preload(path)   # 置くときに画面の糸で絵を読まないよう、ここ（裏の糸）で先に読む
         self.one.emit(prompt, str(path))
@@ -217,7 +221,13 @@ def guarded(obj, body):
             from atelier.ai.engine import STOP
             painter = getattr(getattr(obj, "studio", None), "painter", None)
             while not WORK.acquire(timeout=0.2):
-                if STOP.is_set() or getattr(painter, "stop", False) is True:
+                # この回が作られたあとに押された「止める」だけを、この回への物とする。作られる前に押された分は
+                # 前の回への物で、旗が残っていてもこの回を止めない（_stop_seen と count の照合。_clear_later と同じ物差し。
+                # 前は旗が立っているだけで止めていたので、前の回を止めた押下が残っていると、新しい回が待った瞬間に
+                # 「止めました」になって本体が走らなかった。バグ捜し 2026-12-03 の項目7）
+                pressed = getattr(STOP, "count", 0) != getattr(obj, "_stop_seen", 0)
+                own = painter is not None and "stop" in vars(painter) and getattr(painter, "stop", False) is True
+                if pressed or own:
                     raise Stopped("止めました")
         try:
             if getattr(obj, "_clear_later", False):

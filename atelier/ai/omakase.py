@@ -184,7 +184,7 @@ def plan(text: str, have: list[ImageModel], seed: int | None = None) -> Plan:
 
 
 def _mask(size, boxes):
-    """直す所の囲み（楕円）。Studio._fix_hands と同じ形にそろえる"""
+    """直す所の囲み（楕円）。工程側の直し（phases）の囲みと同じ形にそろえる"""
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
     d = ImageDraw.Draw(mask)
@@ -203,7 +203,13 @@ def _default_check(image, prompt):
     res = handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
+    # 頼んでいない物も崩れとして数える（ほかの描く流れは全部数えているのに、おまかせだけ抜けていて、
+    # 頼んでいない物だけが問題の絵が「崩れなし」で通っていた）。判断できなかった物も突き合わせのまま数える
+    bad += [f"頼んでいない: {x}" for x in requestcheck.counted_extras(asked)]
+    bad += [f"頼んでいない: {x}" for x in requestcheck.counted_inventory(asked)]
     bad += [f"人数が違う: {x}" for x in asked.get("people", [])]
+    bad += [f"物の重複: {x}" for x in requestcheck.counted_duplicates(asked)]
+    bad += [f"架空の物が描かれていない: {x}" for x in requestcheck.counted_fictional(asked)]
     # 共有の体の検品（余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色）。ほかの描く流れ（engine.draw、
     # two_stage.finish）は全部通しているのに、おまかせだけ抜けていて、余分な腕のある絵が通っていた
     odd = sanity.check(image, prompt, tags=asked.get("read") if asked.get("readable") else None)
@@ -219,7 +225,7 @@ def _default_check(image, prompt):
 
 SMALL = 0.67      # 構図を描く大きさ（仕上がりの何倍か）。小さく描くと人と物の配置がまとまり、手足の数が崩れにくい
 HIRES_STRENGTH = 0.35   # 広げたあとの描き直しの強さ。構図は残し、線と細部だけを描き込ませる
-DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込みの強さ（Studio._fix_hands の細部の描き直しと同じ）
+DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込み（細部の描き直し）の強さ
 
 
 def small_size(size, m: ImageModel):
@@ -302,10 +308,11 @@ class Omakase:
         # 囲みの外は 1 画素も変えない（模型の直しが外へ漏れても、元の絵を戻す）
         return Image.composite(out.convert(image.mode), image, mask), m
 
-    def run(self, text: str, seed: int, say, size=None, tries: int | None = None, rounds: int | None = None):
-        """描く → 検品 → 落ちた部位を別の模型で直す → 検品、を通るまで回す。通らなければ構図を別の模型で描き直す。
-        tries と rounds が None なら回数では切らず、崩れが減らない回が続いたら止める（atelier/ai/stall.py）。
-        数を渡したときだけ、その回数で切る（試験で回る回数を決めるため）
+    def run(self, text: str, seed: int, say, size=None):
+        """AI モードは一発で出す物（利用者の決まり、2026-12-03）。段取りの先頭の模型で 1 回描き、検品を 1 回して終わる。
+        落ちた部位を別の模型で直す回も、構図を描き直す回も、ここには無い。精密な直しは Pro モード（工程）の仕事で、
+        AI モードに流れ込むと一発の速さが無くなり、崩れが消えない頼みでは何分も回り続けた。
+        残った崩れは直さずにそのまま返し、保存側が「途中」として正直に記録する。
         返すのは (絵, 頼みの言葉, 残った崩れ, 検品できたか, 種, 構図の模型)"""
         self.plan = plan(text, self.have, seed)
         if self.adjust is not None:   # お気に入り・選んだ模型で、役目ごとの模型を置き換える（atelier/models/favorites.py）
@@ -314,90 +321,45 @@ class Omakase:
                 say("お気に入りを使う役目: " + "、".join(used))
         say(("段取り: " if self.adjust is not None else "おまかせの段取り: ") + self.plan.summary())
         compose = self.plan.compose or [(None, "取得済みの模型が無いので今の模型")]
-        best = None
-        from atelier.ai.stall import Stall
-        watch = Stall()
-        k = -1
-        while tries is None or k + 1 < tries:
-            k += 1
-            m, why = compose[k % len(compose)]   # 落ちたら次に合う模型で構図から描き直す。一周したら種を変えて最初から
-            s_k = seed + 1000 * k
-            if k:
-                say(f"検品を通らなかったので、構図を描き直しています（{k + 1}" + (f"/{tries}" if tries else "") + " 回目）")
-            # 模型は 1 つの模型で描くときだけ、描く直前に読む。2 段は別の処理で模型を読むので、先に読むと数 GB を無駄に置いたまま
-            # 2 段の模型も読むことになり、メモリが足りずに落ちた・遅くなった
-            painter = self.studio.painter
-            prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
-            # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
-            from atelier.ai.engine import vary_background
-            prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
-            from atelier.ai import composition  # 意図の言葉が書かれていたときだけ構図を足す
-            prompt, note = composition.add(text, prompt, tags=fam(m.family).tags if m is not None else True)
-            if note and not k:
-                say(note)
-            image = None
-            # 2 段の部品も候補の 1 つ。毎回 2 段で描くと構図の模型が固定されたので、ほかの模型があれば半分は 1 つの模型で描く
-            use_two = self.two is not None and k == 0 and (self.two_fixed or len(compose) < 2
-                                                           or random.Random(f"two-{seed}").random() < 0.5)
-            if use_two:
-                # 構図と仕上げを分ける 2 段の部品がそろっていれば、最初の構図はそれで描く（atelier/ai/two_stage.py）
-                try:
-                    comp, render = self.two
-                    from atelier.ai.two_stage import COMPOSERS
-                    if not self.two_fixed and m is not None and m.family in COMPOSERS:
-                        # 構図は段取りで選んだ模型を使う。前は点の一番高い構図の模型に固定され、おまかせなのに同じ模型ばかりになった
-                        comp = m
-                        self.two = (comp, render)
-                    self._note(say, "構図（2 段）", comp, f"文で頼める模型で構図、{render.name} で仕上げ", seed=s_k)
-                    image, prompt = self.compose_two(text, s_k, size, say)
-                    m = render
-                except Exception as e:
-                    say(f"2 段の構図で止まったので、1 つの模型で描きます（{e}）")
-                    image = None
-            if image is None:
-                painter = self.painter_for(m) if m is not None else self.studio.painter
-                self._note(say, "構図", m, why, seed=s_k)
-                image = self.hires(painter, m, prompt, s_k, size, say)
-            res = self.check(image, prompt)
-            for note in res.get("notes", []) if k == 0 else []:
-                say(note)
-            fixing = Stall()
-            fixing.step(len(res["bad"]))
-            r = -1
-            while rounds is None or r + 1 < rounds:
-                r += 1
-                if not res["bad"] or not res.get("regions") or getattr(painter, "stop", False):
-                    break
-                by_kind = {}
-                for box, kind in res["regions"]:
-                    by_kind.setdefault(kind, []).append(box)
-                tried = image
-                for kind, boxes in by_kind.items():
-                    tried, _fm = self.fix_region(tried, kind, boxes, text, s_k + 77 * (r + 1), m.repo if m else "", say,
-                                                               attempt=r)
-                again = self.check(tried, prompt)
-                self.log.append(dict(stage="検品", round=r, bad=list(again["bad"])))
-                if len(again["bad"]) > len(res["bad"]):   # 直しで崩れが増えたら、その直しは消しゴムで消す
-                    say("直しで崩れが増えたので、前の絵に戻します")
-                    break
-                image, res = tried, again
-                if rounds is None and not fixing.step(len(res["bad"])):
-                    break   # 直しても崩れが減らない回が続いた。手を替え尽くしたので、構図の描き直しへ進む
-            # 検品に合格した画像への顔・手・足の自動再描画は行わない。
-            # detail_regions は「検出された部位」であり「描き直しが必要な欠陥」ではない。
-            # 元画像より良くなる保証がないため、部分描画は利用者が明示的に依頼した場合に限る。
-            self.log.append(dict(stage="検品", seed=s_k, bad=list(res["bad"]), readable=res["readable"]))
-            # 検品できなかった絵は崩れが無いのではなく見ていないだけなので、崩れ 1 つとして数えて比べる。
-            # 前は読めない絵（崩れ 0）が、読めて崩れが 1 つの絵より先に選ばれ、崩れを逃がした
-            flaws = len(res["bad"]) + (0 if res["readable"] else 1)
-            if best is None or flaws < len(best[2]) + (0 if best[3] else 1):
-                best = (image, prompt, list(res["bad"]), res["readable"], s_k, m)
-            if (not res["bad"] and res["readable"]) or getattr(painter, "stop", False):
-                break
-            if tries is None and not watch.step(flaws):
-                say(f"{watch.patience} 回続けて描き直しても崩れが減らなかったので、描き直しを止めます")
-                break
-        image, prompt, left, readable, s_k, m = best
+        m, why = compose[0]   # 一発なので、段取りの先頭の模型で描く。落ちても別の模型で描き直さない
+        s_k = seed
+        painter = self.studio.painter
+        prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+        # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
+        from atelier.ai.engine import vary_background
+        prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
+        from atelier.ai import composition  # 意図の言葉が書かれていたときだけ構図を足す
+        prompt, note = composition.add(text, prompt, tags=fam(m.family).tags if m is not None else True)
+        if note:
+            say(note)
+        image = None
+        # 2 段の部品も候補の 1 つ。毎回 2 段で描くと構図の模型が固定されたので、ほかの模型があれば半分は 1 つの模型で描く
+        use_two = self.two is not None and (self.two_fixed or len(compose) < 2
+                                            or random.Random(f"two-{seed}").random() < 0.5)
+        if use_two:
+            # 構図と仕上げを分ける 2 段の部品がそろっていれば、構図はそれで描く（atelier/ai/two_stage.py）
+            try:
+                comp, render = self.two
+                from atelier.ai.two_stage import COMPOSERS
+                if not self.two_fixed and m is not None and m.family in COMPOSERS:
+                    # 構図は段取りで選んだ模型を使う。前は点の一番高い構図の模型に固定され、おまかせなのに同じ模型ばかりになった
+                    comp = m
+                    self.two = (comp, render)
+                self._note(say, "構図（2 段）", comp, f"文で頼める模型で構図、{render.name} で仕上げ", seed=s_k)
+                image, prompt = self.compose_two(text, s_k, size, say)
+                m = render
+            except Exception as e:
+                say(f"2 段の構図で止まったので、1 つの模型で描きます（{e}）")
+                image = None
+        if image is None:
+            painter = self.painter_for(m) if m is not None else self.studio.painter
+            self._note(say, "構図", m, why, seed=s_k)
+            image = self.hires(painter, m, prompt, s_k, size, say)
+        res = self.check(image, prompt)   # 最低限の確認は 1 回だけ。崩れが残っても直さず、残った崩れとして返す
+        for note in res.get("notes", []):
+            say(note)
+        self.log.append(dict(stage="検品", seed=s_k, bad=list(res["bad"]), readable=res["readable"]))
+        left, readable = list(res["bad"]), res["readable"]
         if not left and readable:
             image = self.finish(image, say)
         return image, prompt, left, readable, s_k, m
@@ -513,8 +475,7 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
     if two is not None:
         o.two = two
         o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say)
-    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size, tries=getattr(studio, "REDRAW_TRIES", None),
-                                                   rounds=getattr(studio, "FIX_ROUNDS", None))
+    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size)
     if left:
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:

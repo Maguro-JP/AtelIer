@@ -1,14 +1,14 @@
-"""AI モードの「描かれていない物を足す直し」と「余分な人を消す直し」の試験。
+"""「描かれていない物を足す直し」と「余分な人を消す直し」の試験（工程・phases 側）。
 
-検品（request_check）は欠けた物と人数違いを見つけていたのに、AI モードの直しは
-_fix_hands（手・足・顔の枠）しか無く、この 2 つは報告だけで残っていた（2026-12-02 の申し送り）。
-ここでは模型と検品を偽物にして、直しの向きを数字で確かめる。
+検品（request_check）は欠けた物と人数違いを見つけていたのに、直しは
+手・足・顔の枠しか無く、この 2 つは報告だけで残っていた（2026-12-02 の申し送り）。
+前は engine の _fix_found で確かめていたが、その直しは本体から取り除き、
+担い手は工程（phases）の直しになった。ここでは模型と検品を偽物にして、直しの向きを数字で確かめる。
 
-- 欠けた物は、言葉の先頭に置いて描き足され、囲みの外は変わらない
-- 余分な人は小さい塊だけが消え、頼まれた人（一番大きい塊）は変わらない。
-  消し方は消してから背景だけの言葉で描く（人の言葉は渡さない）
+- 欠けた物は、言葉の前の方に置いて描き足され、囲みの外は変わらない
+- 余分な人は小さい塊だけが消え、頼まれた人（一番大きい塊）は変わらない
 - 検品が見つけていなければ、どちらも描き直しを呼ばない
-- 形を壊す直し（平らな塗りつぶし）は、flaws の門で戻される
+- 形を壊す直し（平らな塗りつぶし）は、質感の見張りで戻される
 
 模型は読まない（描く所は偽物に替える）。
 """
@@ -16,6 +16,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,54 +29,32 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 from scipy import ndimage  # noqa: E402
 
-from atelier.ai import engine
 from atelier.ai import phase_tools as pt
+from atelier.ai import phases
+from tests.test_phases import CLEAN_HAND, Painter
 
-SDXL = "Laxhar/noobai-XL-Vpred-1.0"   # 範囲の直しができる世代（sdxl）の模型
-SKIN = (232, 184, 152)
-BLUE = (90, 120, 200)
-BOX = [80, 70, 180, 190]        # 欠けた物の試験の主役の枠（100 x 120）
-BIG = [30, 60, 110, 200]        # 頼まれた人（一番大きい塊）
-SMALL = [170, 80, 215, 170]     # 余分な人（小さい塊）
-
-
-def paper(seed=3):
-    rng = np.random.RandomState(seed)
-    base = np.clip(205 + rng.randint(-14, 14, (256, 256, 1)), 0, 255).astype(np.uint8)
-    return Image.fromarray(np.repeat(base, 3, axis=2))
+PROMPT = "1girl, red scarf, school uniform"
+BIG = (0.35, 0.25, 0.65, 0.95)     # 頼まれた人（一番大きい塊）の範囲（割合）
+SMALL = (0.72, 0.62, 0.94, 0.95)   # 余分な人（小さい塊）の範囲（割合）
 
 
-def synth_subject():
-    """ノイズのある紙に、縞のある主役を描いた作り絵（マフラーは無い）"""
-    img = paper()
-    d = ImageDraw.Draw(img)
-    d.rectangle(BOX, fill=SKIN)
-    for i in range(5):
-        x = 96 + i * 18
-        d.line([(x, 120), (x, 182)], fill=(70, 45, 40), width=3)
-    return img
-
-
-def synth_two_people():
-    """大きい人（頼まれた人）と小さい人（余分な人）がいる作り絵"""
-    img = paper()
-    d = ImageDraw.Draw(img)
-    d.rectangle(BIG, fill=SKIN)
-    for i in range(4):
-        x = BIG[0] + 12 + i * 18
-        d.line([(x, BIG[1] + 30), (x, BIG[3] - 18)], fill=(70, 45, 40), width=3)
-    d.rectangle(SMALL, fill=BLUE)
-    for i in range(2):
-        x = SMALL[0] + 10 + i * 18
-        d.line([(x, SMALL[1] + 20), (x, SMALL[3] - 14)], fill=(30, 40, 90), width=3)
-    return img
-
-
-def scarf_missing(img):
-    """偽の検品: 主役の所に赤いマフラーの帯が無ければ「描かれていない」"""
-    a = np.asarray(img.convert("RGB")).astype(int)
-    red = (a[..., 0] > 150) & (a[..., 1] < 80) & (a[..., 2] < 80)
-    return int(red[BOX[1]:BOX[3], BOX[0]:BOX[2]].sum()) < 100
+def scene_image(scene, size=(64, 96)):
+    """白い紙に人物を描いた作り絵。scene="two" なら右下に小さい人（余分な人）も描く。
+    体には縞を入れる（平らな塗りつぶしと見分けられる質感にする）"""
+    w, h = size
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    d.rectangle([w * 0.35, h * 0.25, w * 0.5, h * 0.95], fill=(60, 60, 80))
+    d.rectangle([w * 0.5, h * 0.25, w * 0.65, h * 0.95], fill=(150, 150, 170))
+    d.ellipse([w * 0.38, h * 0.05, w * 0.62, h * 0.25], fill=(120, 100, 90))
+    for x in range(int(w * 0.38), int(w * 0.62), 6):
+        d.line([x, h * 0.35, x, h * 0.9], fill=(30, 30, 40), width=2)
+    r = max(1, int(min(w, h) * 0.025))
+    for x in (w * 0.45, w * 0.55):
+        d.ellipse([x - r, h * 0.15 - r, x + r, h * 0.15 + r], fill=(255, 255, 255))
+    if scene == "two":
+        d.rectangle([w * SMALL[0], h * SMALL[1], w * SMALL[2], h * SMALL[3]], fill=(40, 40, 60))
+    return im
 
 
 def person_blobs(img):
@@ -88,158 +67,168 @@ def person_blobs(img):
     return int((sizes >= max(50, int(m.size * 0.002))).sum())
 
 
-def studio_with(painter):
-    studio = engine.Studio(painter=painter, out=Path("."))
-    studio.hand_rounds = []
-    return studio
+def rect_of(img, frac):
+    w, h = img.size
+    return np.asarray(img)[int(h * frac[1]):int(h * frac[3]), int(w * frac[0]):int(w * frac[2])]
 
 
-class AddPainter:
-    """囲みの中に赤いマフラーの帯を描き足して返す偽の模型。呼ばれた言葉と囲みと強さを記録する"""
-    model = SDXL
-    stop = False
-    avoid = ""
+class ScenePainter(Painter):
+    """場面の絵を返し、直しの描き直しを記録する描き手。
+    mend_fill があればそれを描き直しの絵にし、無ければ質感を残す描き足しを返す"""
 
-    def __init__(self):
-        self.calls = []
+    def __init__(self, scene="one", mend_fill=None):
+        super().__init__()
+        self.scene = scene
+        self.mend_fill = mend_fill
+        self.mend_calls = []
+        self.scarf_drawn = False
 
-    def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-        self.calls.append({"prompt": prompt, "mask": mask, "strength": strength})
-        fixed = image.copy()
+    def paint(self, prompt, seed, on_step=None, **kw):
+        self.log.append(("paint", seed, self.steps, kw.get("base") is not None, kw.get("size")))
+        return scene_image(self.scene, kw.get("size") or (64, 96))
+
+    def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+        self.log.append(("redraw", seed, kw.get("strength")))
+        self.masks = getattr(self, "masks", []) + [mask]
+        self.mend_calls.append({"prompt": prompt, "mask": mask, "strength": kw.get("strength")})
+        if "red scarf" in prompt:
+            self.scarf_drawn = True
+        if self.mend_fill is not None:
+            return self.mend_fill(image, mask)
+        # 既定の描き直し: 質感（縞）は残したまま少し明るくし、胸の所に赤いマフラーの帯を描き足す
+        from PIL import ImageChops
+        fixed = ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 8))
         d = ImageDraw.Draw(fixed)
-        d.rectangle([BOX[0] + 6, 128, BOX[2] - 6, 142], fill=(215, 30, 30))
+        w, h = image.size
+        d.rectangle([w * 0.3, h * 0.28, w * 0.7, h * 0.36], fill=(215, 30, 30))
         return Image.composite(fixed, image, mask)
+
+
+def make_checks(painter, missing_mode="never", people_mode="never"):
+    """体・構図・手は合格させ、頼んだ物の検品だけを指示どおりにする偽の検品。
+    missing_mode="until_drawn": マフラーが描き足されるまで「描かれていない」を返す。"always": 常に返す。
+    people_mode="from_image": 絵の塊の数が 2 以上なら人数違いを返す。"always": 絵によらず人数違いを返す"""
+    class C:
+        @staticmethod
+        def request(image, prompt):
+            missing = ["red scarf"] if missing_mode == "always" or (missing_mode == "until_drawn" and not painter.scarf_drawn) else []
+            if people_mode == "from_image":
+                people = ["2girls: 頼んだ人数と違う"] if person_blobs(image) >= 2 else []
+            elif people_mode == "always":
+                people = ["2girls: 頼んだ人数と違う"]
+            else:
+                people = []
+            return {"readable": True, "missing": missing, "extra": [], "people": people, "body": []}
+
+        @staticmethod
+        def body(image, prompt, tags=None):
+            return {"readable": True, "bad": [], "avoid": []}
+
+        @staticmethod
+        def points(image):
+            w, h = image.size
+            return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                    "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                    "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+        @staticmethod
+        def pose(image):
+            return {"readable": True, "bad": [], "map": image}
+
+        @staticmethod
+        def hands(image, prompt):
+            return dict(CLEAN_HAND)
+    return C
+
+
+def run(painter, checks, prompt=PROMPT):
+    said = []
+    with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", say=said.append, checks=checks)
+    return got, said
+
+
+def mends_of(got, item):
+    return [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == item]
 
 
 class MissingItemAdded(unittest.TestCase):
     def test_missing_item_is_drawn_in(self):
-        painter = AddPainter()
-        studio = studio_with(painter)
-        img = synth_subject()
-        self.assertTrue(scarf_missing(img))   # 直す前は検品が見つける
-        asked = {"missing": ["red scarf"], "people": []}
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, asked, "1girl, school uniform", 1, lambda m: None)
-        self.assertTrue(painter.calls)
-        call = painter.calls[0]
-        self.assertTrue(call["prompt"].startswith("red scarf"))   # 欠けた物は言葉の先頭
-        self.assertIn("school uniform", call["prompt"])           # 場面の言葉も残る
-        self.assertLessEqual(call["strength"], 0.7)               # 強さは共有の梯子の中
-        mask = np.asarray(call["mask"]) > 0
-        before = np.asarray(img)
-        after = np.asarray(out)
-        self.assertTrue(np.array_equal(after[~mask], before[~mask]))   # 囲みの外は 1 画素も変わらない
-        self.assertFalse(np.array_equal(after[mask], before[mask]))    # 中は描き足された
-        self.assertFalse(scarf_missing(out))                           # 直した絵では検品が通る
-        self.assertEqual(studio.hand_rounds[-1], {"round": "missing", "bad": []})
-
-
-class BgPainter:
-    """囲みの中を紙のノイズで埋めて返す偽の模型（背景の描き直し）。呼ばれた言葉を記録する"""
-    model = SDXL
-    stop = False
-    avoid = ""
-
-    def __init__(self):
-        self.calls = []
-
-    def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-        self.calls.append({"prompt": prompt, "mask": mask, "strength": strength})
-        return Image.composite(paper(seed=7), image, mask)
+        painter = ScenePainter("one")
+        got, _said = run(painter, make_checks(painter, missing_mode="until_drawn"))
+        mends = mends_of(got, "頼んだ物")
+        self.assertTrue(mends)   # 欠けた物の直しが実際に走った
+        words = mends[0]["words"][0]
+        self.assertLess(words.index("red scarf"), words.index("school uniform"))   # 欠けた物は言葉の前の方
+        self.assertIn("school uniform", words)                                      # 場面の言葉も残る
+        self.assertTrue(all(m["strength"] <= 0.7 for m in mends))                   # 強さは共有の梯子の中
+        self.assertTrue(all(m["outside"] == 0 for m in mends))                      # 囲みの外は 1 画素も変わらない
+        self.assertFalse(any("描かれていない: red scarf" in f for f in got["left"]), got["left"])   # 直した絵では検品が通る
 
 
 class ExtraPersonRemoved(unittest.TestCase):
     def test_extra_person_is_removed_requested_person_untouched(self):
-        painter = BgPainter()
-        studio = studio_with(painter)
-        img = synth_two_people()
-        self.assertEqual(person_blobs(img), 2)   # 直す前は 2 人
-        asked = {"missing": [], "people": ["2girls: 頼んだ人数と違う"]}
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, asked, "1girl, red scarf, outdoors, garden", 1, lambda m: None)
-        self.assertTrue(painter.calls)
-        call = painter.calls[0]
-        self.assertIn("outdoors", call["prompt"])        # 背景の言葉だけ
-        self.assertIn("garden", call["prompt"])
-        self.assertNotIn("1girl", call["prompt"])        # 人の言葉は渡さない（消した所に人を描き戻さない）
-        self.assertNotIn("scarf", call["prompt"])
-        before = np.asarray(img)
-        after = np.asarray(out)
-        self.assertTrue(np.array_equal(after[BIG[1]:BIG[3], BIG[0]:BIG[2]],
-                                       before[BIG[1]:BIG[3], BIG[0]:BIG[2]]))   # 頼まれた人は変わらない
-        self.assertFalse(np.array_equal(after[SMALL[1]:SMALL[3], SMALL[0]:SMALL[2]],
-                                        before[SMALL[1]:SMALL[3], SMALL[0]:SMALL[2]]))   # 余分な人は消えた
-        self.assertEqual(person_blobs(out), 1)           # 直した絵では人数が合う
-        self.assertEqual(studio.hand_rounds[-1], {"round": "extra_people", "bad": []})
+        def erase(image, mask):
+            return Image.composite(Image.new("RGB", image.size, (238, 238, 238)), image, mask)   # 囲みの中を紙の色で消す
+
+        painter = ScenePainter("two", mend_fill=erase)
+        self.assertEqual(person_blobs(scene_image("two")), 2)   # 直す前は 2 人
+        got, _said = run(painter, make_checks(painter, people_mode="from_image"))
+        self.assertTrue(mends_of(got, "人数"))   # 人数の直しが実際に走った
+        out = got["image"]
+        before = scene_image("two", out.size)
+
+        def dark(frac_img, frac):
+            a = rect_of(frac_img, frac).astype(int)
+            return int((a.sum(axis=2) < 400).sum())
+        self.assertGreater(dark(out, BIG), dark(before, BIG) * 0.5)   # 頼まれた人は残っている（後の工程の塗りで画素は変わる）
+        self.assertLess(dark(out, SMALL), dark(before, SMALL) * 0.2)  # 余分な人は消えた
+        self.assertEqual(person_blobs(out), 1)                          # 直した絵では人数が合う
+        # 直しの囲みは小さい塊だけを覆い、頼まれた人には掛からない
+        w, h = out.size
+        big_mask = np.zeros((h, w), dtype=bool)
+        big_mask[int(h * BIG[1]):int(h * BIG[3]), int(w * BIG[0]):int(w * BIG[2])] = True
+        small_mask = np.zeros((h, w), dtype=bool)
+        small_mask[int(h * SMALL[1]):int(h * SMALL[3]), int(w * SMALL[0]):int(w * SMALL[2])] = True
+        hit = [np.asarray(mk) > 0 for mk in painter.masks if (np.asarray(mk) > 0).any()]
+        self.assertTrue(any(m[small_mask].any() and not m[big_mask].any() for m in hit))
 
 
 class NoFindingNoMend(unittest.TestCase):
     def test_nothing_found_nothing_redrawn(self):
-        class ExplodingPainter:
-            model = SDXL
-            stop = False
-            avoid = ""
-
-            def redraw(self, *a, **kw):
-                raise AssertionError("検品が見つけていないのに描き直した")
-
-        studio = studio_with(ExplodingPainter())
-        img = synth_two_people()
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, {"missing": [], "people": []}, "1girl", 1, lambda m: None)
-        self.assertIs(out, img)
-        self.assertEqual(studio.hand_rounds, [])
+        painter = ScenePainter("two")   # 絵には 2 人いるが、検品が見つけていない
+        got, _said = run(painter, make_checks(painter))
+        self.assertFalse(mends_of(got, "頼んだ物"))
+        self.assertFalse(mends_of(got, "人数"))
+        # 頼んだ物の検品由来の崩れは残らない（作り絵への別の検品の結果は、この試験の対象ではない）
+        self.assertFalse(any("描かれていない" in f or "人数が違う" in f for f in got["left"]), got["left"])
 
     def test_single_person_is_never_removed(self):
-        painter = BgPainter()
-        studio = studio_with(painter)
-        img = synth_subject()   # 人は 1 人だけ
-        asked = {"missing": [], "people": ["2girls: 頼んだ人数と違う"]}   # 検品が誤っても、塊が 1 つなら消さない
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, asked, "1girl, outdoors", 1, lambda m: None)
-        self.assertFalse(painter.calls)
-        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))
-
-
-class FlatPainter:
-    """囲みの中を平らに塗りつぶして返す偽の模型（形を壊す直し）。呼ばれた強さを記録する"""
-    model = SDXL
-    stop = False
-    avoid = ""
-
-    def __init__(self):
-        self.strengths = []
-
-    def redraw(self, prompt, seed, image, mask, strength=0.45, **kw):
-        self.strengths.append(strength)
-        return Image.composite(Image.new("RGB", image.size, (180, 180, 180)), image, mask)
+        painter = ScenePainter("one")   # 人は 1 人だけ
+        got, _said = run(painter, make_checks(painter, people_mode="always"))   # 検品が誤って人数違いを返しても
+        w, h = got["image"].size
+        person = np.zeros((h, w), dtype=bool)
+        person[int(h * 0.35):int(h * 0.9), int(w * 0.4):int(w * 0.6)] = True
+        for mk in getattr(painter, "masks", []):   # 塊が 1 つなら囲めないので、人の所を囲んだ直しは走らない
+            self.assertFalse((np.asarray(mk) > 0)[person].any())
+        self.assertTrue(any("人数が違う" in f for f in got["left"]), got["left"])   # 消さず、残った崩れとして返す
+        self.assertFalse(got["complete"])
 
 
 class FlatFillReverted(unittest.TestCase):
     def test_flat_missing_mend_is_reverted(self):
-        painter = FlatPainter()
-        studio = studio_with(painter)
-        img = synth_subject()
-        asked = {"missing": ["red scarf"], "people": []}
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, asked, "1girl, school uniform", 1, lambda m: None)
-        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))   # 門で戻され、元の絵のまま
-        self.assertTrue(studio.hand_rounds[-1]["bad"])                      # その直しの失敗として記録される
-        self.assertEqual(studio.hand_rounds[-1]["round"], "missing")
-        self.assertEqual(painter.strengths[0], engine.FIX_STRENGTHS[0])     # 梯子を下から試す
-        self.assertLessEqual(max(painter.strengths), 0.7)
+        def flat(image, mask):
+            return Image.composite(Image.new("RGB", image.size, (180, 180, 180)), image, mask)
 
-    def test_flat_extra_people_mend_is_reverted(self):
-        painter = FlatPainter()
-        studio = studio_with(painter)
-        img = synth_two_people()
-        asked = {"missing": [], "people": ["2girls: 頼んだ人数と違う"]}
-        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}):
-            out = studio._fix_found(img, asked, "1girl, outdoors, garden", 1, lambda m: None)
-        self.assertTrue(np.array_equal(np.asarray(out), np.asarray(img)))   # 平らな塗りは採らず、元の絵のまま
-        self.assertEqual(person_blobs(out), 2)
-        self.assertTrue(studio.hand_rounds[-1]["bad"])
-        self.assertEqual(studio.hand_rounds[-1]["round"], "extra_people")
+        painter = ScenePainter("one", mend_fill=flat)
+        got, _said = run(painter, make_checks(painter, missing_mode="always"))
+        self.assertTrue(painter.mend_calls)   # 直しは試みた
+        out = got["image"]
+        torso = rect_of(out, (0.38, 0.35, 0.62, 0.9))
+        dark = int((torso.sum(axis=2) < 200).sum())
+        self.assertGreater(dark, 20)   # 体の縞（質感）は残っている。平らな塗りは採用されていない
+        self.assertTrue(any("描かれていない: red scarf" in f for f in got["left"]), got["left"])   # その直しの失敗として残る
+        self.assertFalse(got["complete"])
 
 
 if __name__ == "__main__":

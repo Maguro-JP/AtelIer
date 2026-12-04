@@ -176,6 +176,32 @@ class AdmitTest(unittest.TestCase):
         self.assertIs(out, before)
         self.assertTrue(why)
 
+    def test_equal_brightness_color_grain_is_rejected(self):
+        import numpy as np
+        from PIL import Image
+        before = color_figure()
+        colors = np.asarray(before).copy()
+        patch = colors[30:310, 10:55]
+        grain = np.random.default_rng(8).choice([-1, 1], size=patch.shape[:2])
+        patch[:] = patch + grain[..., None] * np.array([18, -9, -1])
+
+        out, why, _n = pd.admit(before, Image.fromarray(colors))
+
+        self.assertIs(out, before)
+        self.assertTrue(any("色むら" in reason for reason in why), why)
+
+    def test_equal_brightness_color_boundary_passes(self):
+        import numpy as np
+        from PIL import Image
+        before = color_figure()
+        colors = np.asarray(before).copy()
+        colors[:, :40] = (236, 152, 138)
+        after = Image.fromarray(colors)
+
+        out, why, _n = pd.admit(before, after)
+
+        self.assertIs(out, after, why)
+
     def test_right_addition_passes(self):
         before, after = color_figure(), color_figure(shadow=True)
         out, why, _n = pd.admit(before, after)

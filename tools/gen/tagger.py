@@ -129,6 +129,59 @@ EXTRA_WATCH = ("shirt", "jacket", "coat", "hoodie", "sweater", "cardigan", "vest
                "bracelet", "bangle", "wristband", "wristwatch", "watch", "polearm", "spear", "lance", "shield")
 # 物の数の取り違え。1 本を頼んで 2 本描いた絵（剣を両手に 1 本ずつ）は、タグでは dual wielding が 0.25〜0.3 で読めた
 EXTRA_COUNT = {"dual wielding": 0.2}
+# 同じ物を頼んだ数より多く描いたと読めるタグと、その下限。物差しは tools/gen/qc.py の held_items と同じ実測
+# （dual wielding は上の 0.2。ほかの「multiple 〜」は held_items の下限 0.5 に判断の幅 0.8 を掛けた 0.4）
+MANY_COUNT = {"dual wielding": 0.2, "multiple swords": 0.4, "multiple weapons": 0.4,
+              "multiple cups": 0.4, "multiple bottles": 0.4, "multiple books": 0.4}
+
+
+def duplicates(prompt: str, got: dict) -> list[str]:
+    """同じ物を複数描いたと読めるタグ（物の重複の候補）。頼み自体が複数を頼んでいれば候補にしない
+    （tools/gen/qc.py の held_items と同じ見方: 頼みに two や multiple があれば、複数形の読みは頼みのとおり）。
+    候補が崩れになるかは、頼みの一部かを思考の模型が判断してから決める（atelier/qc/request_check.duplicates_of）"""
+    low = prompt.lower()
+    if "two " in low or "multiple" in low:
+        return []
+    return [t for t, least in MANY_COUNT.items() if got.get(t, 0) >= least]
+
+
+def unknown(prompt: str, vocab: set | None = None) -> list[str]:
+    """頼みの語のうち、タグの模型の語彙に無い語。missing() は語彙に無い語を数えない作りなので、
+    架空の生き物・架空の道具のような頼みは、描けていなくても崩れにならなかった（台帳 #5 の穴）。
+    物でない言葉（SKIP の画風・品質の語、MOTION の動きの語）は物の候補にしない。
+    候補が本当に物や生き物を指すかは、思考の模型がその回の頼みで判断する（atelier/qc/request_check.fictional_of）"""
+    vocab = vocabulary() if vocab is None else vocab
+    out = []
+    for t in (x.strip().lower() for x in prompt.split(",")):
+        if t and t not in vocab and t not in MOTION and not any(w in t for w in SKIP):
+            out.append(t)
+    return out
+
+
+# 人数の読みは request_check.people() が数える。棚卸しの候補にはしない（二重に数えない）
+PEOPLE_TAGS = ("1girl", "1boy", "1other", "2girls", "3girls", "4girls", "5girls", "6girls",
+               "2boys", "3boys", "multiple girls", "multiple boys", "multiple views")
+INVENTORY_LEAST = 0.35   # 棚卸しの下限。見張り表の extras（0.3）より高めに置く（私の推測。候補が増える分、仕分けの質に依存するため）
+INVENTORY_MOST = 12      # 候補の上限（私の推測。多いと判断の答えの形が崩れやすい。確からしさの高い順に残す）
+
+
+def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
+    """タガーが読めた全タグのうち、頼みにも見張り表の仕組み（人数・重複）にも無い物（棚卸しの候補）。
+    extras() は見張り表（EXTRA_WATCH、服・持ち物）に当たる物しか候補にしないため、椅子・木・動物のように
+    名前は付いているのに表に無い頼んでいない物が、黙って捨てられていた（名前の付けられない物の漏れの大部分）。
+    ここでは絞りをやめて全量を候補にし、「頼みの一部か・頼んだ場所に当たり前にある物か」は思考の模型が
+    その回の頼みで判断する（atelier/qc/request_check.inventory_of。言葉の意味を検品側に固定しない）。
+    ここでする除外は、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ"""
+    low = prompt.lower()
+    taken = set(EXTRA_COUNT) | set(MANY_COUNT)
+    out = []
+    for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
+        if p < least or t in low or t in PEOPLE_TAGS or t in taken or any(w in t for w in SKIP):
+            continue
+        out.append(t)
+        if len(out) >= INVENTORY_MOST:
+            break
+    return out
 
 
 def extras(prompt: str, got: dict, least: float = 0.3) -> list[str]:

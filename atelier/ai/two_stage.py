@@ -265,7 +265,10 @@ def compose(sentence: str, seed: int, compose_model: str, size, path, tags: str 
         res = handcheck.check(im, asked=tags)
         asked = requestcheck.check(im, tags, fetch=True) if tags else {"readable": False, "missing": []}
         print(f"構図 {k + 1}回目（種 {s_k}）: {handcheck.summary(res)}　{requestcheck.summary(asked)}", flush=True)
-        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in requestcheck.counted_extras(asked)]
+        bad = res["bad"] + [f"描かれていない: {m}" for m in asked["missing"]] + [f"頼んでいない: {e}" for e in requestcheck.counted_extras(asked)] \
+            + [f"物の重複: {e}" for e in requestcheck.counted_duplicates(asked)] \
+            + [f"架空の物が描かれていない: {e}" for e in requestcheck.counted_fictional(asked)] \
+            + [f"頼んでいない: {e}" for e in requestcheck.counted_inventory(asked)]
         rounds.append({"try": k + 1, "seed": s_k, "bad": bad, "readable": res["readable"]})
         if best is None or len(bad) < len(best[1]):
             best = (im, bad)
@@ -347,7 +350,7 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
         # なじませるのは囲みの内側だけ。囲みをぼかして外へ広げると、囲みの外の画素まで変わった
         soft = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)), mask)
         # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）をそのまま渡すと、
-        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。AI モード本体の _fix_hands と同じ決まり）
+        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。phases の fix_words と同じ決まり）
         words = fix_words(regions) or prompt
         from atelier.files import sent
         sent.record("手の直し", words, negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes")
@@ -417,7 +420,9 @@ def finish(tags: str, seed: int, render_model: str, size, composition_path, keep
         checked = not res.get("reason") and asked.get("readable", False) and odd["readable"]
         # 読めなかった検品がある絵は、崩れが無く見えても通ったことにしない（engine.draw の passed と同じ決まり。
         # 前は頼んだ物の検品が読めていない回でも passed が立ち、検品していない絵が通った絵として残った）
-        passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra")
+        passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra") \
+            and not requestcheck.counted_duplicates(asked) and not requestcheck.counted_fictional(asked) \
+            and not requestcheck.counted_inventory(asked)
         (keep / f"result-{v['name']}.json").write_text(json.dumps({"passed": passed, "seed": seed, "bad": res["bad"],
                                                                    "missing": asked["missing"], "readable": res["readable"],
                                                                    "checked": checked},

@@ -117,7 +117,7 @@ def _zigzag(ys, xs, r, cur):
             lane = np.floor((vv - vv.min()) / lw).astype(np.int32)
             first = lane == 0
             ulo = float(u[first].min())
-            sy, sx = m + ulo * su * e1 + (vv.min() + lw / 2) * sv * e2
+            sy, sx = m + ulo * su * e1 + float(vv[first].mean()) * sv * e2
             dd = (sy - cur[0]) ** 2 + (sx - cur[1]) ** 2
             if best is None or dd < best[0]:
                 best = (dd, su, sv, u, vv, lane)
@@ -131,16 +131,15 @@ def _zigzag(ys, xs, r, cur):
     tips = []
     acc = 0.0
     prev = None
-    vmin = float(vv.min())
     for k in range(nl):
         if not has[k]:
             continue
         a, b = (lo[k], hi[k]) if k % 2 == 0 else (hi[k], lo[k])
-        vc = vmin + (k + 0.5) * lw
+        sel = lane == k
+        vc = float(vv[sel].mean())
         p0 = m + a * su * e1 + vc * sv * e2
         if prev is not None:
             acc += float(np.hypot(*(p0 - prev)))
-        sel = lane == k
         pos[sel] = acc + np.abs(u[sel] - a)
         L = float(b - a) if b >= a else float(a - b)
         n = max(1, int(L / max(2.0, r)))
@@ -262,7 +261,21 @@ class Plan:
         self.size = (w, h)
         self.A = np.asarray(a, np.float32)
         self.B = np.asarray(b, np.float32)
+        gray = a.convert("L")
+        lum_a = np.asarray(gray, np.float32)
+        lum_b = np.asarray(b.convert("L"), np.float32)
+        sketch = ((lum_a > WHITE_LEAST).mean() > 0.65 and (lum_b > WHITE_LEAST).mean() > 0.65
+                  and _line_like(self.A) and _line_like(self.B))
         absd = np.abs(self.A - self.B).max(axis=2)
+        paper = None
+        if sketch:
+            # 線を描く間、紙の白さの違いだけで余白全部に筆を運ばない。
+            paper_a, paper_b = (np.median(np.concatenate((p[0], p[-1], p[:, 0], p[:, -1])), axis=0)
+                                for p in (self.A, self.B))
+            if min(paper_a.min(), paper_b.min()) >= WHITE_LEAST and np.abs(paper_a - paper_b).max() > DIFF_MIN:
+                paper = ((np.abs(self.A - paper_a).max(axis=2) <= DIFF_MIN / 2)
+                         & (np.abs(self.B - paper_b).max(axis=2) <= DIFF_MIN / 2))
+                absd[paper] = 0
         weak = absd > DIFF_MIN
         weak = ndimage.binary_closing(weak, iterations=1) | weak
         diff = absd > STROKE_MIN
@@ -271,6 +284,13 @@ class Plan:
         self._rx = np.minimum((np.arange(self.full[0]) * w) // self.full[0], w - 1)
         # 縮めた絵では拾えない細かい差も、その画素の入る計算の升に印を付けて同じ筆で描く
         fda = np.abs(self.A_full.astype(np.int16) - self.B_full.astype(np.int16)).max(axis=2)
+        if paper is not None:
+            still_paper = paper[self._ry][:, self._rx]
+            for full, tone in ((self.A_full, paper_a), (self.B_full, paper_b)):
+                for channel, value in enumerate(tone):
+                    still_paper &= full[..., channel] >= value - DIFF_MIN / 2
+                    still_paper &= full[..., channel] <= value + DIFF_MIN / 2
+            fda[still_paper] = 0
         fy, fx = np.nonzero(fda > DIFF_MIN)
         cells_all = np.zeros((h, w), bool)
         cells_all[self._ry[fy], self._rx[fx]] = True
@@ -291,10 +311,7 @@ class Plan:
         self.diff = strong | far | self.white          # 筆で描く差
         self.diff_all = all_ | self.white               # 見せ終えるまでに入れ替える差の全部
         self._k = work_side / WORK_SIDE if s < 1 else max(w, h) / WORK_SIDE   # 筆の大きさを絵の大きさに合わせる
-        gray = a.convert("L")
         dark = np.asarray(ImageChops.subtract(gray.filter(ImageFilter.MaxFilter(5)), gray)) > 28
-        lum_b = np.asarray(b.convert("L"), np.float32)
-        lum_a = np.asarray(gray, np.float32)
         def ridge_of(g):
             """両側より暗い所（線の尾根）。面の縁は片側だけが明るいので入らない"""
             hh, ww = g.shape
@@ -313,9 +330,13 @@ class Plan:
         # 「同じ線を引き直した」所なので消しゴムで消さず、新しい線をなぞる筆が通ったときに入れ替える。
         # 前は工程が変わるたびに少しずれた線を全部消してから描き直し、全部消して描き直しているように見えた
         from scipy.ndimage import distance_transform_edt
-        d_new = distance_transform_edt(~ridge_a)
         brighter = self.diff & (lum_a - lum_b > 25)
-        moved = (d_new <= 4) & ndimage.binary_dilation(ridge_b, iterations=2)   # 前の線が、すぐそばに引き直された所
+        self._match_radius = max(4.0, 12.0 * self._k) if sketch else 4.0
+        moved = np.zeros_like(brighter)
+        if ridge_a.any() and ridge_b.any():
+            near_new = distance_transform_edt(~ridge_a) <= self._match_radius
+            moved = near_new & ndimage.binary_dilation(ridge_b, iterations=2)
+        self._replaced = brighter & moved
         erase = brighter & ~moved
         # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す
         erase = erase | (self.diff & (lum_a > lum_b) & ~moved & ndimage.binary_dilation(erase, iterations=3))
@@ -428,7 +449,7 @@ class Plan:
         if n:
             from scipy.ndimage import distance_transform_edt
             dl, (iy, ix) = distance_transform_edt(~self.line, return_indices=True)
-            near = rest & (dl <= 2)
+            near = rest & ((dl <= 2) | (self._replaced & (dl <= self._match_radius + 2)))
             taken = taken | near
             ny, nx = np.nonzero(near)
             nlab = lab[iy[ny, nx], ix[ny, nx]]
@@ -501,8 +522,16 @@ class Plan:
         # 3. 大きな面: 平塗りの色でつながった大きな塊を、輪郭から内へ塗る
         a = Image.fromarray(self.A.astype(np.uint8))
         flat = np.asarray(a.filter(ImageFilter.ModeFilter(7)).filter(ImageFilter.MedianFilter(5)), np.int32)
+        # 周りと違う色で塗られた細い部分を、平滑化で消えた縁のにじみと区別する。
+        high = ndimage.maximum_filter(self.A, size=(2, 2, 1))
+        low = ndimage.minimum_filter(self.A, size=(2, 2, 1))
+        solid = ndimage.maximum_filter((high - low).max(axis=2) <= DIFF_MIN, size=2, origin=-1)
+        accent = solid & (np.abs(self.A - flat).max(axis=2) > STROKE_MIN)
         q = flat // 32
         key = q[..., 0] * 64 + q[..., 1] * 8 + q[..., 2]
+        palette = self.A.astype(np.int32) // 32
+        small_key = palette[..., 0] * 64 + palette[..., 1] * 8 + palette[..., 2]
+        key[accent] = small_key[accent]
         big = []   # (色の番号, ys, xs)
         big_px = BIG_AREA * w * h
         free = rest & ~taken
@@ -549,10 +578,8 @@ class Plan:
             done = np.zeros((h, w), bool)
             for sg in segs:
                 done[sg[1], sg[2]] = True
-            small = small & (_edt_s(~done) > 2.5)
+            small = small & ((_edt_s(~done) > 2.5) | accent)
         if small.any():
-            palette = self.A.astype(np.int32) // 32
-            small_key = palette[..., 0] * 64 + palette[..., 1] * 8 + palette[..., 2]
             groups = [group for color in np.unique(small_key[small])
                       for group in clumps(small & (small_key == color), sr * 0.5)]
             run_zig("fill", groups, lambda n_: sr)
@@ -584,13 +611,22 @@ class Plan:
             if not len(ys_) or not tps_:
                 continue
             tp = np.array(tps_, np.float64)
+            # 端の塗りや消し跡では、帯の中心が紙の外へ出ることがある。
+            # 紙に収めた道のりから、筆の速さと画素を出す時刻を求め直す。
+            y, x = tp[:, 1], tp[:, 2]
+            if ((y < 0) | (y > h - 1) | (x < 0) | (x > w - 1)).any():
+                np.clip(y, 0, h - 1, out=y)
+                np.clip(x, 0, w - 1, out=x)
+                tp[0, 0] = 0
+                tp[1:, 0] = np.cumsum(np.hypot(np.diff(y), np.diff(x)))
+                L_ = max(1.0, float(tp[-1, 0]))
             n_ = max(2, int(np.ceil(max(L_, 1.0))) + 1)
             dp = np.linspace(tp[0, 0], tp[-1, 0], n_) if tp[-1, 0] > tp[0, 0] else np.array([tp[0, 0]])
             dy_ = np.interp(dp, tp[:, 0], tp[:, 1]) if len(dp) > 1 else tp[:1, 1]
             dx_ = np.interp(dp, tp[:, 0], tp[:, 2]) if len(dp) > 1 else tp[:1, 2]
             dist_, idx_ = cKDTree(np.stack([dy_, dx_], 1)).query(np.stack([ys_, xs_], 1).astype(np.float64))
             r_eff = max(float(r_) if r_ is not None else 0.0, float(np.max(dist_)) + 0.75)
-            segs[si] = (k_, ys_, xs_, dp[idx_], L_, tps_, r_eff if (r_ is not None or k_ != "line") else -r_eff)
+            segs[si] = (k_, ys_, xs_, dp[idx_], L_, tp, r_eff if (r_ is not None or k_ != "line") else -r_eff)
         # 時刻を割り当てる。ストロークは 1 本ずつ、間は描かずに移る
         speed = {"erase": ERASE_PX_PER_SEC, "fill": FILL_PX_PER_SEC, "line": LINE_PX_PER_SEC}
         sk = max(0.25, self._k)
@@ -680,7 +716,8 @@ class Plan:
             out[..., 0], out[..., 1], out[..., 2], out[..., 3] = a[..., 2], a[..., 1], a[..., 0], 255
             return out
         self.A32, self.B32 = bgrx(self.A_full), bgrx(self.B_full)
-        tf = self._lift_full().ravel()
+        self.pixel_lift = self._lift_full()
+        tf = self.pixel_lift.ravel()
         idx = np.nonzero(np.isfinite(tf))[0]
         o = np.argsort(tf[idx], kind="stable")
         self.order = idx[o]
@@ -851,12 +888,13 @@ class Player:
     CATCH_UP_MAX = 8.0   # 待ちがたまったときに筆を速める倍率の上限
     MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
     SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
+    DAB_LEAD = 0.04     # 穂先の縁は、その画素を通る時刻の少し手前から描ける
     BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆
 
     def __init__(self, canvas):
         from PySide6.QtCore import QObject, QTimer
         self.canvas = canvas
-        self.timer = QTimer()
+        self.timer = QTimer(canvas if isinstance(canvas, QObject) else None)
         self.timer.setInterval(self.TICK_MS)
         self.timer.timeout.connect(self._tick)
         self.queue: deque = deque(maxlen=1)   # 裏の糸で計算し終えた運び（新しい物だけを残す）
@@ -878,7 +916,7 @@ class Player:
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
                 from PySide6.QtCore import QEvent
-                if self.active() and e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress):
+                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active():
                     self.finish()
                 return False
         self._touch = _Touch()
@@ -886,6 +924,18 @@ class Player:
         canvas.viewport().installEventFilter(self._touch)
         if hasattr(canvas, "changed"):
             canvas.changed.connect(self._layers_changed)
+        if hasattr(canvas, "document_reset"):
+            canvas.document_reset.connect(self._document_reset)
+
+    def _document_reset(self):
+        if self.placing:
+            return
+        self._pending.clear()
+        self.keep = False
+        self.finish()
+        if self.shown is not None:
+            self.shown = None
+            self.canvas.show_overlay(None)
 
     def _layers_changed(self):
         """置いた絵を見せている途中にレイヤーが変わった（消した・隠した・元に戻した）ら、すぐ見せ終える。
@@ -894,7 +944,8 @@ class Player:
             self.finish()
 
     def active(self) -> bool:
-        return self.timer.isActive()
+        from shiboken6 import isValid
+        return isValid(self.timer) and self.timer.isActive()
 
     def visible(self) -> Image.Image | None:
         """次の移りの出発点になる絵（無ければ None）。見せている途中なら、飛ばさずに今描いている先の絵を返す"""
@@ -916,9 +967,13 @@ class Player:
     def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
+        # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
+        self.queue = ready = deque(maxlen=1)
         self.final = after
         self.keep = keep
         self.shown = None
+        self.plan, self._art = None, None
+        self._tip(None)
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
 
@@ -937,7 +992,7 @@ class Player:
                 except Exception:
                     plan = None
             if tok == self.token:
-                self.queue.append((tok, plan))
+                ready.append((tok, plan))
         threading.Thread(target=work, daemon=True).start()
         self.t = -1.0
         self.timer.start()
@@ -1075,8 +1130,11 @@ class Player:
     def _paint(self, t0: float, t1: float):
         """時刻 t0 から t1 までの筆の動きを、本物の筆で描き足した画面の絵（QImage）を返す。
         作り直すのは筆が通った四角の中だけ。絵全体を毎コマ作って変換すると、1200×1600 で 1 コマ 26 ミリ秒かかった"""
+        from bisect import bisect_right
+
         from PySide6.QtCore import QRect
         from PySide6.QtGui import QPainter
+
         p, art = self.plan, self._art
         if art is None:
             self._begin_art()
@@ -1085,12 +1143,16 @@ class Player:
         # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
         n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
         ts = set(np.linspace(t0, t1, n + 1).tolist())
-        for a0, a1, _k in p.strokes[max(0, p.stroke_at(t0)):]:
+        start = max(0, bisect_right(p._stroke_starts, t0) - 1)
+        for index in range(start, len(p.strokes)):
+            a0, a1, _kind = p.strokes[index]
             if a0 > t1:
                 break
             ts.update(x for x in (a0, a1) if t0 < x < t1)
         ts = sorted(ts)
-        dirty = None
+        bounds = QRect(0, 0, w, h)
+        dab_lead = self.DAB_LEAD / self.seconds
+        dirty = QRect()
         for ta, tb in zip(ts, ts[1:]):
             i = p.stroke_at((ta + tb) / 2)
             if i < 0:
@@ -1105,25 +1167,33 @@ class Player:
             span = max(a1 - a0, 1e-9)
             pr = [self.pressure((max(a0, ta) - a0) / span), self.pressure((min(a1, tb) - a0) / span)]
             rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
-            dirty = rect if dirty is None else dirty.united(rect)
-        # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
-        if dirty is not None:
-            r = dirty.toAlignedRect().intersected(QRect(0, 0, w, h))
+            r = rect.toAlignedRect().intersected(bounds)
             if not r.isEmpty():
-                piece = art["q_a"].copy(r)
-                q = QPainter(piece)
-                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-                q.drawImage(0, 0, art["q_cover"], r.x(), r.y(), r.width(), r.height())
-                q.end()
-                q = QPainter(art["q_shown"])
-                q.setCompositionMode(QPainter.CompositionMode_Source)
-                q.drawImage(r.topLeft(), art["q_b"], r)
-                q.setCompositionMode(QPainter.CompositionMode_SourceOver)
-                q.drawImage(r.topLeft(), piece)
-                q.end()
+                # 曲がった線の向こう側に穂先が重なっても、そこを通るまでは描かない。
+                rows, cols = slice(r.top(), r.bottom() + 1), slice(r.left(), r.right() + 1)
+                owner = p.pixel_lift[rows, cols]
+                end = np.float32(a1)
+                cells = np.ix_(p._ry[rows], p._rx[cols])
+                # 滑らかに拡大した筆の境では、同じ筆の計算の升からだけ時刻を読む。
+                ahead = (owner == end) & (p.lift[cells] == end) & (p.t[cells] > tb + dab_lead)
+                cover = art["cover"][rows, cols]
+                cover[(owner > end) | ahead] = 0
+                dirty = dirty.united(r)
+        # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
+        if not dirty.isEmpty():
+            piece = art["q_a"].copy(dirty)
+            q = QPainter(piece)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(0, 0, art["q_cover"], dirty.x(), dirty.y(), dirty.width(), dirty.height())
+            q.end()
+            q = QPainter(art["q_shown"])
+            q.setCompositionMode(QPainter.CompositionMode_Source)
+            q.drawImage(dirty.topLeft(), art["q_b"], dirty)
+            q.setCompositionMode(QPainter.CompositionMode_SourceOver)
+            q.drawImage(dirty.topLeft(), piece)
+            q.end()
         # 3. 上げ終えた筆の画素を埋める（筆の縁の薄い所や、筆の丸から少し外れた画素を残さない）
         done = p.stroke_at(t1)
-        from bisect import bisect_right
         last = bisect_right(p._stroke_starts, t1) - 1
         if done >= 0:
             last -= 1   # 今描いている筆は、まだ埋めない
@@ -1156,11 +1226,15 @@ class Player:
 
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
-        done, pending = self.final, list(self._pending)
-        self.finish()
-        if pending:
-            self._pending.extend(pending[1:])
-            self._start(done, *pending[0])
+        if self._pending:
+            self._start(self.final, *self._pending.popleft())
+        else:
+            self.finish()
+
+    def cover(self, im):
+        """今見えている絵で重ね絵を覆う。結果を置く前に呼ぶと、置いた絵が画面や
+        レイヤーの欄に先に出ない（置く処理の途中で画面の更新が走っても覆いが効く）"""
+        self._overlay(im)
 
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
@@ -1184,6 +1258,15 @@ class Player:
             self.canvas.show_overlay(None)
             self.shown = None
         self.final = None
+        try:
+            changed = getattr(self.canvas, "changed", None)
+            if changed is not None:
+                changed.emit()   # 見せ方が終わったことをレイヤーの欄などへ知らせる（縮小図が今の絵に追い付く）
+            finished = getattr(self.canvas, "replay_finished", None)
+            if finished is not None:
+                finished.emit()
+        except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
+            pass
 
     def _overlay(self, im):
         """重ね絵を置く。im は PIL の絵か、もう画面の形になっている QImage"""
@@ -1192,17 +1275,23 @@ class Player:
 
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
+        from PySide6.QtCore import Qt
         from PySide6.QtGui import QBrush, QColor, QPen
-        from PySide6.QtWidgets import QGraphicsEllipseItem
+        from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsRectItem
         if self.tip_item is None:
             if pos is None:
                 return
-            self.tip_item = QGraphicsEllipseItem()
-            self.tip_item.setZValue(1e8 + 1)
+            paper = QGraphicsRectItem()
+            paper.setPen(QPen(Qt.NoPen))
+            paper.setFlag(QGraphicsRectItem.ItemClipsChildrenToShape)
+            paper.setAcceptedMouseButtons(Qt.NoButton)
+            paper.setZValue(1e8 + 1)
+            self.canvas.scene().addItem(paper)
+            self.tip_item = QGraphicsEllipseItem(paper)
+            self.tip_item.setAcceptedMouseButtons(Qt.NoButton)
             self.tip_item.setPen(QPen(QColor(30, 30, 30, 200)))
             self.tip_item.setBrush(QBrush(QColor(30, 30, 30, 150)))
             self.tip_item.setFlag(QGraphicsEllipseItem.ItemIgnoresTransformations, True)
-            self.canvas.scene().addItem(self.tip_item)
         if pos is None:
             self.tip_item.setVisible(False)
             return
@@ -1220,6 +1309,7 @@ class Player:
             color = QColor(30, 30, 30, 110)
         self.tip_item.setBrush(QBrush(color))
         w, h = self.canvas.size_px()
+        self.tip_item.parentItem().setRect(0, 0, w, h)
         fw, fh = self.final.size if self.final is not None else (w, h)
         z = self.canvas.transform().m11() if hasattr(self.canvas, "transform") else 1.0
         rx = max(1.0, r * (w / fw) * z)

@@ -25,11 +25,7 @@ class ResultsAndProgressMixin:
             return
         from atelier.ai.phases import BASE_TAG
         if BASE_TAG in getattr(img, "info", {}):
-            # 土台の絵は見せ方の決まりで出さない。デバッグモードの重ね表示（土台を薄く
-            # 重ねる）のためだけに取っておく
-            self._base_thumb = img
-            if getattr(self, "_base_overlay_on", False):
-                self._refresh_base_overlay()
+            # 土台の絵は見せ方の決まりで出さない。窓では一切表示せず、取ってもおかない
             return
         from atelier.ai.phases import NO_PREVIEW, PHASE_TAG
         if PHASE_TAG in getattr(img, "info", {}):
@@ -63,7 +59,11 @@ class ResultsAndProgressMixin:
                 player.show(before, img, keep=True)
             except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
                 self.canvas.show_overlay(q)
-        self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
+        from atelier.ai.engine import REFINE_TAG
+        if REFINE_TAG not in getattr(img, "info", {}):
+            # refine（描き重ね）の完成した出力は、工程の絵と同じくポップアップに先に出さない
+            # （キャンバスでは筆で描いている途中なのに、隅の小さい絵で現状の完成絵が見えてしまう）
+            self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
         self.recorder.add(img)
 
     WORK_LAYER = "描いている絵"
@@ -80,9 +80,13 @@ class ResultsAndProgressMixin:
         name = f"{self.WORK_LAYER}（工程 {tag.get('no', '')}/{tag.get('need', '')}「{tag.get('phase', '')}」）"
         layer = next((l for l in canvas.layers if l is getattr(self, "_work_layer", None)), None)
         player = getattr(self, "_phase_player", None)
-        if player is not None:
-            player.placing = True   # 工程の絵を置き換えても、描いている筆を飛ばさない
-        before = (player.visible() if player is not None else None) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        if player is None:
+            from atelier.paint.brush_reveal import Player
+            player = self._phase_player = Player(canvas)
+        player.placing = True   # 工程の絵を置き換えても、描いている筆を飛ばさない
+        before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        if before is not None and not player.active():
+            player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         q = qimage_from_pil(img.convert("RGBA"))
         try:
             if layer is None:
@@ -135,16 +139,22 @@ class ResultsAndProgressMixin:
         return True
 
     def _reveal_start(self):
-        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする"""
+        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする。
+        見せ方が止まっているときは、置く前にその絵で重ね絵を覆っておく。置く処理の途中で
+        画面やレイヤーの欄の更新が走っても、置いた完成絵が先に出ないようにするため"""
         try:
             from atelier.app.window.image_convert import qimage_to_pil
+            from atelier.paint.brush_reveal import Player
             player = getattr(self, "_phase_player", None)
-            if player is not None:
-                player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
-            shown = player.visible() if player is not None else None
-            if shown is not None:
-                return shown
-            return qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
+            if player is None:
+                player = Player(self.canvas)
+                self._phase_player = player
+            player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
+            shown = player.visible()
+            before = shown if shown is not None else (qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None)
+            if before is not None and not player.active():
+                player.cover(before)
+            return before
         except Exception:   # noqa: BLE001  見せ方の失敗で置くのを止めない
             return None
 
@@ -234,6 +244,11 @@ class ResultsAndProgressMixin:
         2. 旗を見ない重い工程（模型の読み込み、言葉の模型の答え待ち、検品、仕上げ）の裏の糸へ Stopped を投げ込む
         3. 裏の糸の終わりを待たずに、画面をすぐ待機に戻す。止めた回の答えは捨てる（キャンバスは元のまま）
         4. 裏の糸が終わったら、メモリを返す（_reap）"""
+        player = getattr(self, "_phase_player", None)
+        if self.thread is None and not getattr(self, "asking", False) and player is not None and player.active():
+            player.finish()
+            self.statusBar().showMessage("筆の表示を止めました", 4000)
+            return
         t0 = time.time()
         if not self._halt("止めました"):
             return
@@ -531,17 +546,22 @@ class ResultsAndProgressMixin:
         if tray is not None:
             tray.showMessage(title, text, tray.icon(), 8000)
 
+    def _replay_finished(self):
+        if self.thread is None and not getattr(self, "asking", False):
+            self.stop_button.setEnabled(False)
+
     def _end(self, msg: str):
         self.statusBar().showMessage(msg, 4000)
         # 加工などで始めた進みの表示も終える。終えないと「確認中」のまま止まって見えた
         act = getattr(self, "activity", None)
         if act is not None and getattr(act, "started", None):
             act.end(msg, None, record=False)
-        self.stop_button.setEnabled(False)
         if self.thread is not None:
             self.thread.quit()
             self.thread.wait()
             self.thread = None
+        player = getattr(self, "_phase_player", None)
+        self.stop_button.setEnabled(player is not None and player.active())
         self.button.setEnabled(True)
         self.hide_progress_if_idle()
         if getattr(self, "_unload_after", False):
