@@ -302,6 +302,11 @@ class _Safe:
                 reason = f"検品できませんでした（{type(e).__name__}: {e}）"
                 self.failures.append((name, reason))
                 return {"readable": False, "bad": [], "reason": reason}   # 例外の結果は覚えない（測るたびに理由を残す）
+            if isinstance(got, dict) and got.get("readable") is False and "部品がありません" in str(got.get("reason") or ""):
+                # 本物の検品（request_check・hand_check）は、部品が無いとき例外を出さず、読めないことと
+                # 「…の部品がありません」の理由を返す。例外のときと同じく部品不足として記録する。記録しないと、工程は
+                # 部品の無い読めなさを絵の崩れと取り違え、人物の枠を描き直し続け、土台も種を替えて描き直し続けた
+                self.failures.append((name, str(got["reason"])))
             if key is not None and not (isinstance(got, dict) and got.get("readable") is False):
                 # 読めなかった結果は覚えない。読めない検品を、同じ絵の読み直しで読めたことにも、読めないままにも決めつけない
                 self.seen.insert(0, (key, a[0], _copy_result(got)))
