@@ -2454,10 +2454,14 @@ class RedrawFixTest(unittest.TestCase):
         said = []
         clean_asked = {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}}
         clean_odd = {"readable": True, "bad": [], "avoid": [], "why": []}
+        # 手・足・顔の検品も合否に入る（指は毎回数え、読めなかった検品は通さない）。崩れの無い絵として、手も読めて崩れ 0 にする
+        clean_hands = {"readable": True, "bad": [], "hands": [{"box": [0, 0, 4, 4], "bad": [], "seen": True}], "feet": [], "faces": []}
+        from atelier.qc import hand_check as handcheck
         with mock.patch.object(requestcheck, "check", return_value=clean_asked), \
                 mock.patch.object(requestcheck, "summary", return_value="検品: 頼んだ物はすべて描かれていました"), \
                 mock.patch.object(sanity, "check", return_value=clean_odd), \
-                mock.patch.object(sanity, "summary", return_value="検品: 崩れはありませんでした"):
+                mock.patch.object(sanity, "summary", return_value="検品: 崩れはありませんでした"), \
+                mock.patch.object(handcheck, "check", return_value=clean_hands):
             prompt, path = s.draw("1girl, hand up", 7, said.append)
         meta = finishers.sidecar(path)
         self.assertTrue(meta["passed"])
