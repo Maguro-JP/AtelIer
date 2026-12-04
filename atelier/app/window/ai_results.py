@@ -322,6 +322,9 @@ class AiResultsMixin:
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
         （レイヤーを消せば何も残らない）。崩れが見つかっても隠さずに見せ、崩れは会話に書いて判断を利用者に渡す"""
         self.batch.append(path)
+        lost = getattr(getattr(self, "job_studio", None) or self.studio, "last_fix_lost", None)
+        if len(self.batch) == 1 and lost:   # 描く回と同じく、伝わらなかった語を知らせて言い換えられるようにする（案を並べる回も同じ指示なので 1 回だけ）
+            self.say("模型に伝わらなかった言葉: " + "、".join(lost))
         if getattr(self, "_picking", False):   # 案を並べて選ぶ回は、選ばれるまでレイヤーに置かない。印も残す
             self._fix_cands.append(path)
             self._pick_paths.append(path)
