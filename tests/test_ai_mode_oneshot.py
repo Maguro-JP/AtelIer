@@ -43,8 +43,9 @@ class EngineOneShotTest(unittest.TestCase):
                 mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
                 mock.patch("atelier.qc.sanity.summary", return_value=""), \
                 mock.patch("atelier.ai.director.slack", return_value={"bad": []}), \
-                mock.patch.object(Studio, "_fix_hands", fix), \
-                mock.patch.object(Studio, "_fix_found", lambda self, image, *a, **k: image):
+                mock.patch.object(Studio, "_fix_hands", fix, create=True), \
+                mock.patch.object(Studio, "_fix_found", lambda self, image, *a, **k: image, create=True):
+            # _fix_hands / _fix_found は本体から取り除き済み。create=True は「呼ばれたら記録する」見張りとして残す
             _prompt, path = s.draw("1girl, hand up", 7)
         return painter, checks, fixes, finishers.sidecar(path)
 
