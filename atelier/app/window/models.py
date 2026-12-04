@@ -173,7 +173,7 @@ class ModelsMixin:
 
     def ask_words_once(self, pick=None, force: bool = False):
         """言葉の模型を選んでもらう。起動のときは聞かない（初めての起動で確かめの窓が 3 枚続いたため。
-        選ぶまでは点のいちばん高い物を使う。upgrade_models）。「設定」の「言葉の模型を選ぶ…」と試験（pick）から開く。
+        選ぶまでは点のいちばん高い物を使う。upgrade_models）。「AI」の「言葉の模型を選ぶ…」と試験（pick）から開く。
         閉じたときは「今は選ばない」で、「使わない」とは覚えない。
         pick は試験で窓の代わりに答えを返す関数（items を受けて 1 つ返す。None はやめた）"""
         from atelier.models.manager import choose_words, words_chosen
@@ -317,6 +317,10 @@ class ModelsMixin:
         fix_menu.setToolTipsVisible(True)
         fix_menu.aboutToShow.connect(lambda: self._fill_fix_menu(fix_menu))
         self._fill_fix_menu(fix_menu)
+        # 言葉の模型も絵の模型と同じ「AI」で、模型の管理の隣で選ぶ。「設定」に置くと、模型を選ぶ入口が
+        # 2 つのメニューに分かれるため（「設定」には模型を置かない）
+        menu.addAction(QAction("言葉の模型を選ぶ…", self, triggered=lambda: self.ask_words_once(force=True),
+                               toolTip="日本語の頼みとチャットに使う模型を選びます。選ぶまでは点のいちばん高い物を使います"))
         menu.addAction(QAction("模型の管理…", self, triggered=self.manage_models))
         qc = QAction("検品の部品を取り直す", self, triggered=lambda: __import__("atelier.models.first_setup", fromlist=["x"]).refetch_qc_parts(self))
         qc.setToolTip("手・足・顔・部位分け・人の枠の検品に使う部品のうち、無い物を取ります")
