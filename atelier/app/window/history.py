@@ -126,6 +126,15 @@ class HistoryMixin:
         self._record()
 
     # ---- 絵ごとの作業を残す・戻す（atelier/files/work_keep.py） ----
+    @property
+    def work_key(self):
+        """今の絵の作業を残す置き場の鍵。キャンバスが持ち、絵が丸ごと替わる 1 手と一緒に元に戻す・やり直す（Canvas.work_key）"""
+        return getattr(self.canvas, "work_key", None)
+
+    @work_key.setter
+    def work_key(self, key):
+        self.canvas.work_key = key
+
     def work_save(self, wait: bool = False):
         """今の絵の作業を残す。絵を替える前と閉じる前に呼ぶ。隠した赤ペンの直しのレイヤーも、元に戻した直しのやり直すの記録も、
         そのまま残す（隠すのは利用者が見比べるための操作で、消すのは利用者がレイヤーの欄で消したときだけ。
@@ -170,7 +179,7 @@ class HistoryMixin:
                 return False
         c = self.canvas
         if not getattr(self, "work_key", None) and c.layers:
-            c.snapshot_all()
+            c.snapshot_all()   # 鍵（None）も一緒に積む。元に戻すでこの絵へ戻れば鍵も外れ、開いた絵の作業にこの絵を書かない
             u, un, r, rn = undo if undo is not None else ((), (), (), ())
             undo = (list(c.undo_stack) + list(u), list(c.undo_names) + list(un), list(r), list(rn))
         workkeep.apply(c, state, undo)

@@ -215,6 +215,10 @@ class Canvas(QGraphicsView):
         self._buffer_rect: QRectF | None = None   # 線の下書きに描いた四角。None は分からない（全面を重ねる）
         self._spare: QImage | None = None         # 使い終えて消してある下書き（次の線で使い回す）
         self.carry = 0.0
+        # 今の絵の作業を残す置き場の鍵（絵の道。窓が決める。絵ごとの作業に残さない絵は None）。並びの丸ごとの 1 手に一緒に積み、
+        # 元に戻す・やり直すで絵の境目をまたいだら、戻った絵の鍵に戻す。窓が別に持つと、元に戻すで前の絵へ戻っても鍵が開いた絵のまま残り、
+        # 絵を替える・閉じるときの保存が前の絵を開いた絵の作業に書いて、残っていた作業を上書きした
+        self.work_key = None
         self.undo_stack: list[tuple] = []
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
@@ -788,7 +792,7 @@ class Canvas(QGraphicsView):
         self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
     def snapshot_all(self):
-        self._push(("all", [layer.share() for layer in self.layers], self.current))
+        self._push(("all", [layer.share() for layer in self.layers], self.current, self.work_key))
 
     def _push(self, entry):
         self.undo_stack.append(entry)
@@ -832,9 +836,9 @@ class Canvas(QGraphicsView):
             self.items[i].sync()
             self.changed.emit()
         else:
-            _, layers, cur = entry
-            other.append(("all", [layer.share() for layer in self.layers], self.current))
-            self.layers, self.current = layers, cur
+            _, layers, cur, key = entry
+            other.append(("all", [layer.share() for layer in self.layers], self.current, self.work_key))
+            self.layers, self.current, self.work_key = layers, cur, key
             self.rebuild()
 
     def undo(self):

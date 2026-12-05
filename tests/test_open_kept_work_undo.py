@@ -33,7 +33,8 @@ class OpenKeptWorkUndoTest(unittest.TestCase):
 
     def tearDown(self):
         self.w.dirty = False   # 閉じるときの「保存しますか」の窓で止めない
-        self.w.close()
+        if not getattr(self, "closed", False):
+            self.w.close()
         self.tmp.cleanup()
 
     def keep_work_on_disk(self):
@@ -116,6 +117,72 @@ class OpenKeptWorkUndoTest(unittest.TestCase):
         self.assertTrue(seen)
         self.assertNotEqual(seen[0], with_line)   # 1 回目は戻った絵の線を外す（戻った絵の記録が残っている）
         self.assertTrue(any(img == drawn for img in seen), "全部元に戻しても、描いていた絵に戻らない")
+
+    def kept_size_on_disk(self, key) -> tuple | None:
+        """key の絵の隣に残っている作業の大きさ（無ければ None）"""
+        from atelier.files import work_keep
+        self.w.wait_io()
+        state = work_keep.read(str(key))
+        return tuple(state["info"]["size"]) if state else None
+
+    def open_then_undo_back(self):
+        """描いていた絵から作業の残っている絵を開き、元に戻すで描いていた絵へ戻る（戻ったあとも描き続ける）"""
+        from tests.test_draw import wait_bg
+        c = self.w.canvas
+        self.keep_work_on_disk()
+        self.draw_unsaved()
+        self.w.show_history_image(str(self.png))
+        wait_bg(self.app, self.w)
+        self.assertEqual(c.size_px(), (30, 20))
+        self.w.shared["undo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(c.size_px(), (64, 48))
+        c.draw_stroke([(8, 30), (50, 10)], color="#2040e0", size=4)
+        self.app.processEvents()
+        return c.flatten()
+
+    def test_undo_back_then_open_other_keeps_kept_work(self):
+        """元に戻すで描いていた絵へ戻ってから別の絵へ移っても、作業の残っていた絵の作業を描いていた絵で上書きしないこと。
+        別の絵（作業の無い絵）にも描いていた絵を書かず、描いていた絵は元に戻すで戻ること"""
+        from tests.test_draw import wait_bg
+        drawn = self.open_then_undo_back()
+        self.w.show_history_image(str(self.local))
+        wait_bg(self.app, self.w)
+        self.assertEqual(self.kept_size_on_disk(self.png), (30, 20), "作業の残っていた絵の作業が、描いていた絵で上書きされた")
+        self.assertEqual(self.w.canvas.size_px(), (40, 30))
+        self.w.shared["undo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(self.w.canvas.flatten(), drawn)
+        self.w.show_history_image(str(self.png))   # 作業の残っていた絵を出し直すと、残っていた作業が出る
+        wait_bg(self.app, self.w)
+        self.assertEqual(self.w.canvas.size_px(), (30, 20))
+        self.assertIsNone(self.kept_size_on_disk(self.local), "作業の無い絵に、描いていた絵を作業として書いた")
+
+    def test_undo_back_then_close_keeps_kept_work(self):
+        """元に戻すで描いていた絵へ戻ってからアプリを閉じても、作業の残っていた絵の作業を上書きしないこと"""
+        self.open_then_undo_back()
+        self.w.dirty = False   # 閉じるときの「保存しますか」の窓で止めない
+        self.w.close()
+        self.closed = True
+        self.assertEqual(self.kept_size_on_disk(self.png), (30, 20), "閉じると、作業の残っていた絵の作業が描いていた絵で上書きされた")
+
+    def test_new_canvas_after_history_picture_keeps_line_in_undo(self):
+        """履歴の絵を出してから新しいキャンバスに線を描き、作業の残っている絵を開いても、元に戻すで線に戻り、
+        前に出した履歴の絵の作業を新しいキャンバスで上書きしないこと"""
+        from tests.test_draw import wait_bg
+        w, c = self.w, self.w.canvas
+        self.keep_work_on_disk()
+        w.show_history_image(str(self.local))   # 作業の無い履歴の絵を出す
+        wait_bg(self.app, w)
+        self.assertEqual(c.size_px(), (40, 30))
+        drawn = self.draw_unsaved()
+        w.show_history_image(str(self.png))
+        wait_bg(self.app, w)
+        self.assertEqual(c.size_px(), (30, 20))
+        seen = self.undo_all()
+        self.assertTrue(any(img == drawn for img in seen), "全部元に戻しても、新しいキャンバスに描いた線に戻らない")
+        self.assertNotEqual(self.kept_size_on_disk(self.local), (64, 48), "前に出した履歴の絵の作業を、新しいキャンバスで上書きした")
+        self.assertEqual(self.kept_size_on_disk(self.png), (30, 20))
 
 
 if __name__ == "__main__":
