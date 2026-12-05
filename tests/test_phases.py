@@ -593,6 +593,18 @@ class PhasesTest(unittest.TestCase):
             s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertIsNone(s.last_phases)
 
+    def test_studio_phases_with_reference_tells_one_shot(self):
+        """Pro モードでも参考画像があると工程に分けない道を通る。黙って通ると、利用者には
+        Pro モードなのに工程も筆も出ず 1 回で絵が出たように見えた。分けないことを 1 行で知らせる"""
+        from PIL import Image
+        with TemporaryDirectory() as d:
+            s = Studio(FakeWords(), Painter(), Path(d))
+            s.way = "phases"
+            said = []
+            s.draw("赤いマフラーの子", 7, said.append, reference=Image.new("RGB", (32, 32)))
+            self.assertIsNone(s.last_phases)   # 工程に分けずに描いた（道そのものは変えない）
+            self.assertTrue(any("参考画像" in m and "工程に分けず" in m for m in said), said)
+
     def test_studio_confirm_translates_words(self):
         from atelier.ai import phase_tools as pt
         C, _ = checks(False)

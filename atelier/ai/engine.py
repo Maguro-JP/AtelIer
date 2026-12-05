@@ -2272,6 +2272,10 @@ class Studio:
                 say("おまかせで選べる絵の模型が手元にありません。今の模型で描きます")
         if self.way == "phases" and base is None and reference is None:
             return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base)
+        if self.way == "phases":
+            # 工程の流れはラフ・参考画像を受け取らない。黙って 1 回描きにすると、Pro モードなのに工程も筆も出ずに
+            # 絵だけが出て、壊れたように見えた（人物の参考画像は利用者が付けたと気づきにくい）
+            say(("参考画像" if reference is not None else "ラフ") + "から描くので、工程に分けずに 1 回で描きます")
         # 模型を 1 つ選んだ速い流れは、選んだ模型だけで描く（前は 2 段の部品があると構図を別の模型で描き、選んだ模型が上書きされた）。
         # 「構図と仕上げを分けて描く」を選んだときだけ 2 段にする
         two = None if draft or (fast and self.way != "two") else self._two_stage_models(base, reference, say)
