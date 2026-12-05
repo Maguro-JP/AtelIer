@@ -181,11 +181,10 @@ class PresentationStartsBlankTest(unittest.TestCase):
         # 序盤のコマは土台の絵に似ていない（完成に近い絵がチラつかない）。描き進むほど土台へ近づくのは構わない。
         # ラフ画は白い紙の上のまばらな鉛筆の線で、最後のコマも土台から遠い（F97）。なので最後のコマとの差ではなく、
         # 白い紙と土台の差の 8 割より土台から離れていること（土台の色や形が序盤に出ていないこと）で見る
+        # 濃い鉛筆の線は土台の明るい所に乗ると土台から遠ざかるので、最後のコマが序盤より土台から遠いことはある（比べない）
         early = mad(plan.frame(0.1), base)
-        late = mad(plan.frame(1.0), base)
         paper = mad(white, base)
         self.assertGreater(early, 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 白い紙 {paper:.1f}）")
-        self.assertGreaterEqual(early + 0.5, late, f"序盤のコマが最後のコマより土台に近い（序盤 {early:.1f} / 最後 {late:.1f}）")
         # 筆は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(plan.frame(0.5).convert("L"), np.float32)
         drawn = float((mid < 250).mean())

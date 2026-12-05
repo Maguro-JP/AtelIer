@@ -24,6 +24,7 @@ from atelier.ai import stroke_shapes as sh
 TOOL = "pencil"
 COLOR = (90, 90, 90)    # 黒鉛の灰（値は私の推測）
 WIDTH_SHARE = 0.004     # 太さは絵の短い辺の 0.4%（私の推測）
+MIN_WIDTH = 3.0         # 小さな絵（100 画素前後）でも、粒のある鉛筆の線が紙の白に負けて消えない太さ（私の推測。1.5 では暗い画素が 1% 未満だった）
 SEED = 20261206         # 揺れの種（固定）
 SILHOUETTE_STEP = 0.3   # 外形の点の間は頭の高さの 0.3 倍以上（細部を拾わない。私の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
@@ -184,7 +185,7 @@ def strokes(base, frame) -> list:
         return mass_strokes(base, frame)
     w, h = base.size
     H = frame["head_h"]
-    lw = max(1.5, min(w, h) * WIDTH_SHARE)
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     bx0, by0, bx1, by1 = frame["subject_box"]
     pad = OUTSIDE_MOST * H
     box = (bx0 - pad, by0 - pad, bx1 + pad, by1 + pad)
@@ -270,7 +271,7 @@ def mass_strokes(base, frame) -> list:
     sbox = frame.get("subject_box")
     if sbox is None:
         return []
-    lw = max(1.5, min(w, h) * WIDTH_SHARE)
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     bh = max(1.0, sbox[3] - sbox[1])
     pad = 0.05 * bh
     box = (sbox[0] - pad, sbox[1] - pad, sbox[2] + pad, sbox[3] + pad)
