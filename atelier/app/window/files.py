@@ -139,12 +139,15 @@ class FilesMixin:
         from PySide6.QtGui import QColor
         from atelier.paint.canvas import Layer, blank
         self.work_save()   # 前の絵の作業（描いた線・レイヤー・赤ペンの印）を残してから替える（open_path と同じ）
-        self.work_key = None   # 白いキャンバスは絵ごとの作業の置き場を使わない。使うと前の絵の作業のファイルに白いキャンバスを書き、出し直すとそれが出た
         c = self.canvas
         if not c.layers:
+            self.work_key = None
             c.new_canvas(w, h)
         else:
-            c.snapshot_all(whole=True)   # 消す前の印と保存先も積み、元に戻すで前の絵へ戻ったらその印と保存先に戻す（show_image と同じ）
+            # 消す前の印と保存先も積み、元に戻すで前の絵へ戻ったらその印と保存先に戻す（show_image と同じ）。
+            # 鍵を外す前に積む。外してから積むと 1 手の鍵が None になり、前の絵へ戻っても鍵が戻らず、戻った絵に描いた線が絵ごとの作業に残らなかった
+            c.snapshot_all(whole=True)
+            self.work_key = None   # 白いキャンバスは絵ごとの作業の置き場を使わない。使うと前の絵の作業のファイルに白いキャンバスを書き、出し直すとそれが出た
             c._clear_marks()   # replace_with_image と同じく、前の絵の赤ペンの枠を残さない
             c.layers = [Layer("背景", blank(w, h, QColor("white"))), Layer("レイヤー 1", blank(w, h))]
             c.current = 1
@@ -155,8 +158,9 @@ class FilesMixin:
         self.project_path, self.source_path = None, None
         self.statusBar().showMessage("新しいキャンバスにしました（元に戻すで前の絵に戻せます）", 4000)
 
-    def blank_for_new_drawing(self):
-        """「新規」で描く仕事を始めるとき、キャンバスを描く大きさの白紙にする（new_blank と同じ 1 手で、元に戻すで前の絵・印・保存先に戻る）。
+    def blank_for_new_drawing(self, size: tuple | None = None):
+        """「新規」で描く仕事を始めるとき、キャンバスを描く大きさ（size。無ければ大きさの欄の値）の白紙にする
+        （new_blank と同じ 1 手で、元に戻すで前の絵・印・保存先に戻る）。
         前は前の絵を残したまま描き始め、途中の絵（重ね絵・Pro モードの筆）が前の絵の上に重なって、上書きしているように見えた。
         結果を別ファイルで開く設定と、表示する絵を固定しているときは、新しい絵がキャンバスに来ないので白紙にしない"""
         self._reveal_end()   # 前の回の筆と重ね絵を外す（残すと、筆の出発点が前の絵になる）
@@ -166,7 +170,7 @@ class FilesMixin:
         if self._blank_untouched():
             return   # この前の回が作った白紙のまま（案のやり直しなど）。白紙の 1 手を積み増さない
         had = bool(self.canvas.layers)
-        w, h = self.size_pick.currentData()
+        w, h = size or self.size_pick.currentData()
         self.new_blank(w, h)
         c = self.canvas
         self._blank_turn = (c.undo_stack[-1], self._layer_keys()) if had and c.undo_stack else None
@@ -440,12 +444,16 @@ class FilesMixin:
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
+        size = tuple(job["size"]) if job.get("size") else self.size_pick.currentData()
+        # 続きも「新規」で描く仕事なので白紙から描く。一時停止で落ちた回は前の絵へ戻しているので、白紙にしないと
+        # Pro モードの筆の出発点が前の絵になった
+        self.blank_for_new_drawing(size)
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
-                       meta=job.get("meta") or {}, size=tuple(job["size"]) if job.get("size") else self.size_pick.currentData(),
+                       meta=job.get("meta") or {}, size=size,
                        resume=True, phase_resume=k if kind == "phases" else None)
         self._worker = self.job
         self.job.moveToThread(self.thread)
