@@ -68,14 +68,23 @@ def _clash(a, b) -> bool:
 
 # 意図の語が頼みの中の人の表情・場所・動きの様子を書いているときは、絵の構図の頼みではない（「穏やかな笑顔」「静かな図書館で」
 # 「安らかに眠る」）。語の部分一致だけで拾うと、笑顔を頼んだ絵に横からの構図を足して横向きの絵にし、頼んでいない構図で絵が変わった。
-# 語のすぐ後ろのつなぎ（な・そうな・の・のある・に）と、つないだ先の語で見分ける。
-_LINK = re.compile(r"(?:そう|げ)?(のある|ある|な|の|に|とした)?")
+# 語のすぐ後ろのつなぎ（な・そうな・の・のある・に）と、つないだ先の語で見分ける。「不安感のある表情」「穏やかさのある笑顔」
+# 「親しみやすい笑顔」のように語の後ろに「感」「さ」「やすい」が付いた形も、同じつなぎとして読む（付いた所で読むのをやめると、
+# 表情の様子から構図を足していた）
+_LINK = re.compile(r"(?:そう|げ|感|さ|やすい)?(のある|ある|な|の|に|とした)?")
 _HAVE = re.compile(r"(?:満ち|あふれ|溢れ)(?:た|る|て)?")   # 迫力に満ちた、躍動感にあふれる（「に」でも物を飾るつなぎ）
 _DRAW = ("描", "見せ", "表現", "仕上")                      # 静かに描いて（「に」が飾るのが、絵を描くこと自体）
+# 「に」の後ろが文の終わり・して・する・なる なら、絵をそうしてという頼み（穏やかにして、もっと穏やかに）。
+# 動きの様子（安らかに眠る）は「に」の後ろに動く語が続くときだけで、ここを動きとして読むと絵の意図まで落とした
+_MAKE = re.compile(r"(?:$|[、。，．,.!！?？\s・）)」]|し(?:て|た|ろ)|する|させ|な(?:る|って|った))")
 _NOUN = re.compile(r"[一-鿿々ァ-ヴー]+")
-# 絵そのものを書いた語。ここに付いた意図は絵の意図として読む（静かな雰囲気で、迫力のある構図）
+# 「に」の前が絵の語に付いた を・は・が・も なら、絵そのものをそうしてという頼み（絵を静かに、雰囲気を静かに保って）
+_PICTURE_BEFORE = re.compile(r"([一-鿿々ァ-ヴー]+)(?:を|は|が|も)(?:もっと|もう少し|少し|より|とても|さらに)?$")
+# 絵そのものを書いた語。ここに付いた意図は絵の意図として読む（静かな雰囲気で、迫力のある構図、勢いのある線で、迫力のある筆致で）
 _PICTURE = ("絵", "画", "イラスト", "構図", "雰囲気", "印象", "空気", "場面", "シーン", "光景", "感じ", "世界観", "作品", "一枚",
-            "色", "トーン", "タッチ")
+            "風景", "景色", "色", "トーン", "タッチ", "全体", "背景", "表現", "線", "筆", "描", "塗", "作風", "陰影", "明暗", "光", "影",
+            "仕上")
+_NOT_PICTURE = ("線路", "画廊")   # 絵の語で始まるが、場所を書いた語（静かな線路で、静かな画廊で）
 # 表情を書いた語。語の中に含まれていれば表情とみる（笑顔、横顔、顔立ち、表情、目つき、眼差し、口元）
 _FACE = ("顔", "表情", "目", "瞳", "眼差", "笑", "口元", "眉", "声")
 _FACE_KANA = ("まなざし", "ほほえ")
@@ -85,8 +94,12 @@ _PLACE_MARK = re.compile(r"(?:で|の中|の奥|に(?:い|立|座|佇|寝|腰)|�
 _POSE = ("ポーズ", "姿", "動き", "構え", "仕草")
 
 
-def _describes(text: str, end: int) -> bool:
-    """text[:end] の終わりにある意図の語が、表情・場所・動きの様子を書いているか"""
+def _picture(word: str) -> bool:
+    return word.startswith(_PICTURE) and not word.startswith(_NOT_PICTURE)
+
+
+def _describes(text: str, start: int, end: int) -> bool:
+    """text[start:end] にある意図の語が、表情・場所・動きの様子を書いているか"""
     rest = text[end:]
     link = _LINK.match(rest)
     joint = link.group(1) or ""
@@ -96,31 +109,65 @@ def _describes(text: str, end: int) -> bool:
         if have:
             rest = rest[have.end():]
         else:
-            return not rest.startswith(_DRAW)   # 安らかに眠る、不安そうに見つめる: 動きの様子
+            before = _PICTURE_BEFORE.search(text[:start])
+            if rest.startswith(_DRAW) or _MAKE.match(rest) or (before and _picture(before.group(1))):
+                return False
+            return True   # 安らかに眠る、不安そうに見つめる: 動きの様子
     noun = _NOUN.match(rest)
     word = noun.group() if noun else ""
-    if word.startswith(_PICTURE):
+    if _picture(word):
         return False
     if any(f in word for f in _FACE) or rest.startswith(_FACE_KANA):
         return True
     return bool(word) and not word.startswith(_POSE) and bool(_PLACE_MARK.match(rest[len(word):]))
 
 
+# 英語の頼みも同じ決まりで見る（構図を勝手に足さない決まりは、頼みの言語を問わない）。形容詞のすぐ後ろが表情の語なら表情の様子
+# （a peaceful smile、a calm expression）、前に場所の前置詞があれば場所の様子（in a quiet library）。ただし前置詞の後ろでも、
+# 絵・姿勢・出来事・時を書いた語（in a dynamic pose、in a quiet mood、in a dynamic battle、on a calm day）は、前と同じく意図として読む
+_EN_FACE = ("smile", "smiles", "smiling", "expression", "expressions", "face", "faces", "faced", "eyes", "eye", "eyed",
+            "gaze", "glance", "stare", "voice", "mouth", "lips", "eyebrows", "brows")
+_EN_KEEP = ("picture", "image", "illustration", "painting", "drawing", "artwork", "art", "composition", "atmosphere", "mood",
+            "ambience", "ambiance", "feel", "feeling", "impression", "scene", "scenery", "shot", "view", "frame", "framing",
+            "tone", "tones", "color", "colors", "colour", "colours", "palette", "style", "touch", "line", "lines", "linework",
+            "stroke", "strokes", "brushwork", "lighting", "light", "background", "landscape", "pose", "poses", "posture", "stance",
+            "motion", "movement", "action", "gesture", "battle", "fight", "duel", "moment", "day", "night", "morning", "evening",
+            "afternoon")
+_EN_NEXT = re.compile(r"[\s-]+([a-z]+)")
+_EN_PLACE_BEFORE = re.compile(r"(?<![a-z])(?:in|at|on|inside|into|through|across|along|near|beside|within|around|under)\s+"
+                              r"(?:(?:a|an|the|this|that|some)\s+)?(?:(?:very|really|so|quite|rather|more)\s+)?$")
+
+
+def _describes_en(low: str, start: int, end: int) -> bool:
+    """low[start:end] にある英語の意図の語が、表情・場所の様子を書いているか（low は小文字にした頼み）"""
+    nxt = _EN_NEXT.match(low, end)
+    word = nxt.group(1) if nxt else ""
+    if word in _EN_FACE:
+        return True
+    return word not in _EN_KEEP and bool(_EN_PLACE_BEFORE.search(low[:start]))
+
+
 def _find(text: str, ja: tuple, en: tuple) -> tuple[int, str]:
     """意図の言葉が最初に出た位置と、その語。無ければ (-1, "")。表情・場所・動きの様子を書いた所は飛ばし、後ろに書いた意図を探す"""
     best, found = -1, ""
+    # 表の長い語の中に入っている短い語（躍動感の中の躍動、勢いのあるの中の勢い）は、長い語の判定に従う。
+    # 短い語を別に見ると、長い語を様子と判定した所で短い語が判定を通り、表情の様子から構図を足していた
+    spans = [(m.start(), m.end(), w) for w in ja for m in re.finditer(re.escape(w), text)]
+    spans.sort(key=lambda s: (s[0], s[0] - s[1]))
+    for s, e, w in spans:
+        if any(s2 <= s and e <= e2 and e2 - s2 > e - s for s2, e2, _w in spans):
+            continue
+        if not _describes(text, s, e):
+            best, found = s, w
+            break
     low = text.lower()
-    for w in ja:
-        for m in re.finditer(re.escape(w), text):
-            if _describes(text, m.end()):
+    for w in en:
+        for m in re.finditer(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low):
+            if _describes_en(low, m.start(), m.end()):
                 continue
             if best < 0 or m.start() < best:
                 best, found = m.start(), w
             break
-    for w in en:
-        m = re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low)
-        if m and (best < 0 or m.start() < best):
-            best, found = m.start(), w
     return best, found
 
 
