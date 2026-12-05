@@ -63,6 +63,31 @@ class UnreadableEyesTest(unittest.TestCase):
             with self.subTest(asked=asked):
                 self.assertEqual(_check({"1girl": 0.9, "blindfold": 0.9}, _kp(1.5), asked=asked)["bad"], [])
 
+    def test_asked_eye_covering_items_are_not_redrawn(self):
+        # サングラス・ゴーグル・兜・バイザーを頼んだ顔も、目の色が読めないのが頼んだ通り。崩れにすると、土台を描き直し続け、
+        # 顔の枠を「correct face」で描き直して頼んだ物を消す（直す前の版は、この頼みを崩れ無しで通していた）
+        for item in ("sunglasses", "goggles", "helmet", "visor"):
+            with self.subTest(item=item):
+                r = _check({"1girl": 0.9, item: 0.9}, _kp(1.5), asked=f"1girl, {item}")
+                self.assertEqual(r["bad"], [], r)
+
+    def test_colorless_rough_is_not_bad_for_missing_eye_colour(self):
+        # 色の無い鉛筆のラフ（アタリ）では、目の色のタグはまず出ない。目の色が無いことで顔を崩れにすると、
+        # アタリの顔を直しても消えず、先へ進めなくなる（線は下絵として扱い、色で消えてよい）
+        tagged = _check({"monochrome": 0.9, "greyscale": 0.9, "sketch": 0.8}, _kp(1.5))
+        self.assertEqual(tagged["bad"], [], tagged)
+        grey = Image.new("RGB", (832, 1216), (235, 235, 235))   # タグが白黒と言わなくても、画素に色が無いラフ
+        with mock.patch.object(facecheck, "_read_tags", lambda crop: {"1girl": 0.9, "sketch": 0.8}), \
+                mock.patch.object(facecheck, "eye_smear", lambda *a, **k: []):
+            pixels = facecheck.check_face(grey, keypoints=_kp(1.5), asked="1girl")
+        self.assertEqual(pixels["bad"], [], pixels)
+
+    def test_unreadable_face_keeps_eye_dark(self):
+        # 目の帯の暗さ（eye_dark）は閾値を決めるために貯める数字。目を読めない顔こそ要るので、崩れにしても控える
+        r = _check(NO_EYE_TAGS, _kp(1.5))
+        self.assertTrue(r["bad"], r)
+        self.assertIsNotNone(r["eye_dark"], r)
+
 
 class SmearNotMeasuredTest(unittest.TestCase):
     def test_failed_smear_check_is_bad(self):

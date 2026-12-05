@@ -7,7 +7,9 @@ closed eyes・faceless・no eyes は目が無い印として使う。
 
 - 閉じた目を頼んだ絵（closed eyes、sleeping、wink など）では、閉じた目を崩れにしない
 - 顔の点が無い・人でないと読めたときは「読めない」を返し、崩れにしない（顔の無い絵に顔の崩れを言わない）
-- 顔の点があるのに目を読めない顔と、目のぼかし・虹色を測れなかった顔は、大きさによらず崩れとして返す（読めない顔を通さない）
+- 顔の点があるのに目を読めない顔と、目のぼかし・虹色を測れなかった顔は、大きさによらず崩れとして返す（読めない顔を通さない）。
+  ただし普通の大きさの顔で、閉じた目・目隠し・目を隠す物（サングラスなど）を頼んだときと、色の無い絵（ラフ・アタリ）のときは、
+  目の色が読めないのが当たり前なので「目を読めない」の崩れにしない
 - 目の帯の暗い画素の割合（eye_dark）も控える。今は判定に使わず、数字を貯めて閾値を決めるために残す
 """
 from __future__ import annotations
@@ -33,6 +35,16 @@ NO_EYES_AT = 0.4
 ONE_EYE = ("hair over one eye", "one eye covered")
 ONE_EYE_AT = 0.4
 ONE_EYE_ASKED = ("hair over one eye", "one eye covered", "eyepatch", "covering one eye", "hair over eyes", "covering eyes")
+# 目を隠す物を頼んだ顔。目の色が読めないのが頼んだ通りなので、「目を読めない」の崩れにしない（CLOSED_ASKED に足して見る）。
+# 崩れにすると、土台を描き直し続け、顔の枠を「correct face」で描き直して頼んだサングラス・ゴーグルを消した。
+# 目を隠さない物（口の覆い、日よけのバイザー）まで当たるが、そのときは直す前の版と同じく崩れにしないだけで、頼みは変えない
+COVER_ASKED = ("sunglasses", "goggles", "helmet", "visor", "mask", "opaque glasses", "tinted eyewear", "covered eyes",
+               "hat over eyes", "head-mounted display")
+# 色の無い絵（鉛筆のラフ・アタリ）。目の色のタグはまず出ないので、目の色が無いことを「目を読めない」の崩れにしない
+# （線は下絵として扱い、色で消えてよい）。白黒のタグか、顔の枠の画素に色が無いことで見る
+COLORLESS_TAGS = ("monochrome", "greyscale")
+COLORLESS_AT = 0.5        # 白黒のタグがこれ以上なら色の無い絵とする（私の推測。本物のタガーで測っていない）
+COLORLESS_SPREAD = 15.0   # 顔の枠の画素の色の濃さ（RGB の最大と最小の差）の平均がこれ以下なら色の無い絵とする（phase_tools.line_like の色の基準と同じ値）
 
 
 FACE_NAMES = ("nose", "left_eye", "right_eye", "left_ear", "right_ear")
@@ -134,6 +146,15 @@ def readable_eyes(tags: dict) -> bool:
 
 COLORS = ("brown", "black", "blue", "red", "green", "grey", "purple", "pink", "yellow", "orange", "aqua", "white",
           "silver", "gold", "amber", "golden", "multicolored", "heterochromia")
+
+
+def colorless(crop, tags: dict) -> bool:
+    """顔の切り出しが色の無い絵か（白黒のタグか、画素に色が無い）。色の無い絵では目の色のタグが出ないのが当たり前"""
+    import numpy as np
+    if max(tags.get(t, 0.0) for t in COLORLESS_TAGS) >= COLORLESS_AT:
+        return True
+    a = np.asarray(crop.convert("RGB"), dtype=np.float32)
+    return a.size > 0 and float((a.max(axis=2) - a.min(axis=2)).mean()) <= COLORLESS_SPREAD
 
 
 SMEAR_SHARP = 0.35   # 目の枠の線の鋭さが顔のはっきりした所のこの倍より低ければぼかした目とする（台の正しい目は 0.85 以上、ぼかした目は 0.08 以下）
@@ -238,14 +259,17 @@ def check_face(image, keypoints: dict | None = None, asked: str = "", precise: b
     if tags.get("no humans", 0.0) >= 0.5:
         out["reason"] = "顔の枠に人が読めません"
         return out
-    if not readable_eyes(tags) and not any(a in asked.lower() for a in CLOSED_ASKED):
+    # 目の帯の暗さは、目を読めない顔でも控える（閾値を決めるのに一番要るのは読めない顔の数字）
+    out["eye_dark"] = eye_dark(im, keypoints)
+    low = asked.lower()
+    if not readable_eyes(tags) and not any(a in low for a in CLOSED_ASKED + COVER_ASKED) and not colorless(im.crop(box), tags):
         # 小さい顔と同じく、目を読めない顔は崩れとして顔の枠の中を描き直させる。普通の大きさの顔だけ通すと、
         # 同じタグでも顔が大きいだけで目の消えた顔・溶けた目が検品を逃れた。
-        # 閉じた目・目隠しを頼んだ顔は目の色が読めないのが頼んだ通りなので、ここでは崩れにしない（judge と同じ扱い）
+        # 閉じた目・目隠し・目を隠す物を頼んだ顔と、色の無い絵（ラフ・アタリ）の顔は、目の色が読めないのが当たり前なので、
+        # ここでは崩れにしない（直す前の版と同じく judge で見る）
         out.update(reason="顔の目を読めません", bad=["顔: 目を読めない（読めない顔は崩れとして直す）"])
         return out
     out["readable"] = True
-    out["eye_dark"] = eye_dark(im, keypoints)
     out["bad"] = judge(tags, asked)
     try:
         out["bad"] += eye_smear(im, keypoints, box, precise=precise)
