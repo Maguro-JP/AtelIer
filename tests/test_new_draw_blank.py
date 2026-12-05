@@ -393,12 +393,20 @@ class ProStopAndResumeTest(Base):
         self.assertIn("ラフ画", str(notes[-1]))
         self.assertNotIn("キャンバスは元のまま", str(notes[-1]))
         w.canvas.set_tool("pen")
-        while len(w.canvas.undo_stack) > self.prev_undo:
+        # 何手で前の絵に戻るかを数で見る。1 手目で隠したレイヤー（止めた所までの絵）だけが外れてラフ画は残り、
+        # 2 手目で Pro のレイヤー（ラフ画）が外れて白紙に、3 手目で白紙にした 1 手が戻って前の絵になる。
+        # 前の版は線画の前にキャンバスへ何も描かなかったので、止めた回は白紙ごと戻して元に戻す 1 回で前の絵に戻った。
+        # ラフ画をレイヤーに描く今は 3 手になる（手の数が増えた・減った・戻らないを、ここで止める）
+        steps = []
+        while len(w.canvas.undo_stack) > self.prev_undo and len(steps) < 10:
             w.shared["undo"].trigger()
             self.qapp.processEvents()
-        names = [layer.name for layer in w.canvas.layers]
-        self.assert_previous("止めたあと元に戻すを重ねたあと")
-        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻しても隠したレイヤーが外れない")
+            steps.append([layer.name for layer in w.canvas.layers])
+        self.assertEqual(len(steps), 3, f"止めたあと前の絵に戻るまでの元に戻すの手の数が 3 でない: {steps}")
+        self.assertFalse(any(n.startswith("止めた所までの絵") for n in steps[0]), f"元に戻すの 1 手目で隠したレイヤーが外れない: {steps[0]}")
+        self.assertIn("ラフ画", steps[0], f"元に戻すの 1 手目でラフ画まで外れた: {steps[0]}")
+        self.assertNotIn("ラフ画", steps[1], f"元に戻すの 2 手目でラフ画のレイヤーが外れない: {steps[1]}")
+        self.assert_previous("止めたあと元に戻す 3 手")
 
     def _pause_at(self, n: int):
         """n 回目の paint で落として一時停止させ、残った件を返す"""

@@ -132,5 +132,51 @@ class UndoneTurnTest(RP.Base):
         self.assert_idle()
 
 
+class StepNumberTest(RP.Base):
+    """崩れが最後まで残る回でも、進みの見出しの「工程 i/N」で今の工程 i が要る工程の数 N を超えない。
+    仕上げの手の直しが囲めずに飛ばされると（skipped）、その工程は数から外れ、待っていた確かめ直しも捨てられる。
+    前は「要る工程 a→b」で N だけが減り、i は飛ばされた工程の番号のまま残って「工程 55/54　仕上げ／直す 手」と出た"""
+    painter_class = LE.GatePhasePainter
+
+    def test_current_step_never_exceeds_the_need(self):
+        import re
+        from atelier.ai import phase_tools as pt
+        from atelier.ai import phases
+        from atelier.app.settings import PRECISE
+        w = self.w
+        self.way(PRECISE)
+        C, _ = TP.checks(False)
+        patches = [mock.patch.object(w, "_keep_original", lambda x: x),
+                   mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose")]
+        patches += [mock.patch.object(phases.Checks, "hands", staticmethod(hands_never_fixed()))]
+        heads = []
+        status = type(w.activity).status
+
+        def spy(panel, msg, step=None, total=None):
+            out = status(panel, msg, step, total)
+            heads.append((msg, panel.state.text()))
+            return out
+        patches.append(mock.patch.object(type(w.activity), "status", spy))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.start()
+        self.painter.gate.set()
+        end = time.time() + 600
+        while w.thread is not None and time.time() < end:
+            self.pump(50)
+        self.assertIsNone(w.thread, "Pro モードの回が終わらない")
+        wait_bg(self.qapp, w)
+        self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
+        shown = [(m, t, re.match(r"工程 (\d+)/(\d+)", t)) for m, t in heads]
+        shown = [(m, t, int(g.group(1)), int(g.group(2))) for m, t, g in shown if g]
+        self.assertTrue(shown, "工程の見出しが 1 度も出ていない")
+        over = [(m, t) for m, t, i, n in shown if i > n]
+        self.assertEqual(over, [], f"今の工程の番号が要る工程の数を超えた（{len(over)} 回）: {over[:3]}")
+        # 飛ばされた工程（数から外れる）が実際にあった回か。無ければこの試験の場面になっていない
+        self.assertTrue(any("要る工程" in m for m, _t, _i, _n in shown), "要る工程が変わる場面になっていない")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2687,10 +2687,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return [step("mend", i, item, flaws=[f], k=k, how={"mask": "shape", "flaws": [f], **({"regions": regs} if regs else {})})
                 for f in flaws]
 
+    said_no = [0]   # 窓に最後に知らせた今の工程の番号（「工程 i/N」と「今の工程 i/N」）
+
     def grew(old):
+        """要る工程の数が変わったら知らせる。今の工程が飛ばされて数から外れ、前に知らせた番号が要る工程の数を超えたときは、
+        今の工程の番号も知らせ直す。要る工程の数だけを知らせると、窓の見出しは前に知らせた番号のまま N だけが減り、
+        「工程 55/54」と出た。超えないときは番号を知らせ直さない（見出しの番号が 1 つ戻って見えるのを避ける。
+        次の工程の知らせが飛ばした工程と同じ番号で続く）"""
         new = plan.need()
+        cur = plan.current()
+        now = plan.reached() if cur is not None and plan.shown(cur) else 0
+        fix = f"（今の工程 {now}/{new}）" if now and said_no[0] > new else ""
+        if now and fix:
+            said_no[0] = now
         if new != old:
-            say(f"要る工程 {old}→{new}")
+            say(f"要る工程 {old}→{new}{fix}")
+        elif fix:
+            say(fix.strip("（）"))
 
     def make_checklist(row):
         """アタリを描き始める前に、アタリで確かめる物の一覧を作る（atelier/ai/phase_items.py の checklist）。
@@ -3078,6 +3091,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 entry[i] = dict(st)   # 利用者の「この工程を描き直す」は、この工程に入ったときの土台から描く
             resumed = False
             j, nn = plan.number()
+            said_no[0] = j
             label = plan.label(s)
             say(f"工程 {j}/{nn}「{label}」（直し {fixes} 回）: "
                 + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
