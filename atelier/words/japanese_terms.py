@@ -269,8 +269,10 @@ def coverage(text: str) -> tuple[int, int]:
 
 def merge(prompt: str, tags: list[str]) -> str:
     """言葉の模型が直した英語に、表で拾った語のうち抜けた物を足す"""
-    have = prompt.lower()
-    extra = [t for t in tags if t.lower() not in have]
+    # タグを , で区切った単位で比べる。文字列の部分一致では「cat ears」があると「cat」を、「rainbow」があると「rain」を
+    # 足し直さず、言葉の模型が落とした語が黙って落ちていた
+    have = {t.strip().lower() for t in prompt.split(",")}
+    extra = [t for t in tags if t.strip().lower() not in have]
     return ", ".join([prompt] + extra) if extra and prompt else prompt or ", ".join(tags)
 
 
