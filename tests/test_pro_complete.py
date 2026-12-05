@@ -1,0 +1,76 @@
+"""Pro モードが完成しない原因のうち、直しの採り方の物を、本物の回 47509159553 と同じ形で確かめる。
+
+- 責任の判定: 透けの直し（脚と背景の境だけを暗くする純粋な操作）は手の画素に触れないのに、手の検品の読みが
+  「指が 2 本にしか見えない」から別の文に揺れただけで「手が壊れた」とされ、2 回とも戻されて透けが残った。
+  直した画素と場所の重ならない手・足・顔の読みの揺れは、その直しの失敗に数えない（最後の検品は全部を測り直すので、
+  手の崩れは残った崩れとして正直に残る）。
+"""
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from atelier.ai import phase_tools as pt
+from atelier.ai import phases
+from tests.test_phases import ScenePainter
+from tests.test_see_through_fix import make_checks, scene
+
+HAND_BOX = [2, 16, 12, 28]   # 脚の囲み（下半分）から離れた所の手
+BEFORE = "手 1: 指を数えられない（指が 2 本にしか見えない（重なって隠れている））"
+AFTER = "手 1: 指を数えられない（数が揺れる（4 本と同じ線が 2 本））"   # 同じ手の、読みの揺れた文（重さが増える）
+
+
+def outlined(image) -> bool:
+    """透けの直し（outline_legs）が脚の境を暗くした絵か。手の検品の読みは、手と関係の無いこの違いで揺れる"""
+    w, h = image.size
+    x, y = int(w * 0.36), int(h * 0.80)
+    r, g, b = image.convert("RGB").getpixel((x, y))
+    return (r + g + b) / 3 < 120
+
+
+def hands_reading(image, prompt=None):
+    bad = AFTER if outlined(image) else BEFORE
+    return {"readable": True, "bad": [bad], "hands": [{"box": list(HAND_BOX), "bad": [bad], "seen": True}],
+            "feet": [], "faces": []}
+
+
+def run_flow(said):
+    class P(ScenePainter):
+        def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+            self.log.append(("redraw", seed, kw.get("strength")))
+            return image.convert("RGB")   # 手の直しは絵を変えない（手は直らないまま残る）
+
+    P.scene = staticmethod(lambda size: scene(size)[0])
+    C = make_checks()
+    C.hands = staticmethod(hands_reading)
+    with tempfile.TemporaryDirectory() as d, \
+            mock.patch.object(phases, "THUMB_SHAPE", False), \
+            mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
+            mock.patch.object(pt, "parts", side_effect=lambda image: scene(image.size)[1]):
+        return phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=said.append, checks=C)
+
+
+class BlameOutsideTheMendTest(unittest.TestCase):
+    def test_reading_wobble_far_from_the_mend_does_not_revert_it(self):
+        said = []
+        got = run_flow(said)
+        self.assertEqual(len(got["phases"]), len(phases.PHASES))   # 完走した
+        mended = [m for row in got["history"] for m in row["mends"] if m["item"] == "透け"]
+        self.assertTrue(mended, "仕上げで透けの直しが走っていない")
+        self.assertFalse(any("「透け」の直しで「手」が壊れた" in s for s in said),
+                         [s for s in said if "壊れた" in s])
+        self.assertFalse(any("透け" in x for x in got["left"]), got["left"])   # 透けは直った
+        self.assertTrue(any("手" in x for x in got["left"]), got["left"])      # 直らなかった手は、残った崩れとして正直に残る
+        self.assertFalse(got["complete"])
+
+    def test_mend_that_touches_the_hand_is_still_blamed(self):
+        """手の囲みに掛かる所を変えた直しは、今までどおり壊した直しとして戻す（検品を弱めない）"""
+        from atelier.ai.phases import _blame_far
+        self.assertFalse(_blame_far((10, 20, 30, 40), [[(20, 30, 50, 60), "hand"]]))   # 重なる: 責任を問う
+        self.assertTrue(_blame_far((10, 20, 30, 40), [[(60, 70, 80, 90), "hand"]]))    # 離れている: 読みの揺れ
+        self.assertFalse(_blame_far((10, 20, 30, 40), []))   # 場所が分からない: 今までどおり責任を問う
+        self.assertFalse(_blame_far(None, [[(60, 70, 80, 90), "hand"]]))   # 変えた所が分からない: 責任を問う
+
+
+if __name__ == "__main__":
+    unittest.main()

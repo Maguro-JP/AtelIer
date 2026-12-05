@@ -368,6 +368,38 @@ def _compare_severity(flaws) -> float:
     return total
 
 
+REGION_KIND = {"手": "hand", "足": "foot", "顔": "face"}   # 検品の枠の種類（hand_check.bad_regions）と項目の対応
+
+
+def _changed_box(before, after):
+    """2 枚の絵で画素が 1 つでも変わった所を囲む枠 (x0, y0, x1, y1)。大きさが違う・読めないときは None、変わっていなければ ()"""
+    try:
+        import numpy as np
+        if before is None or after is None or before.size != after.size:
+            return None
+        moved = (np.asarray(before.convert("RGB")) != np.asarray(after.convert("RGB"))).any(2)
+    except Exception:   # noqa: BLE001  比べられなければ場所が分からない（責任の判定は今までどおり問う）
+        return None
+    if not moved.any():
+        return ()
+    ys, xs = np.nonzero(moved)
+    return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
+
+
+def _blame_far(changed, regions, margin=GROW) -> bool:
+    """直しで変わった所（changed の枠）と、崩れの増えた手・足・顔の枠（regions）が、margin 画素広げても 1 つも重ならないか。
+    重ならなければ、その項目の読みの揺れは直しのせいではない（直しの囲みの外は 1 画素も変わらないので、手の画素は直す前と同じ）。
+    変えた所か枠が分からないとき（None・空）は False を返し、今までどおり直しの責任を問う"""
+    if not changed or not regions:
+        return False
+    x0, y0, x1, y1 = changed
+    for box, _kind in regions:
+        bx0, by0, bx1, by1 = (float(v) for v in list(box)[:4])
+        if bx0 - margin < x1 and x0 < bx1 + margin and by0 - margin < y1 and y0 < by1 + margin:
+            return False
+    return True
+
+
 def _mask(size, regions):
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
@@ -2847,6 +2879,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             afterby = res.get("by_item") or {}
                             others_worse = [k2 for k2, fl in afterby.items()
                                             if k2 != item and _severity(fl) > _severity(beforeby.get(k2, [])) + 0.5]
+                            if others_worse:
+                                # 手・足・顔は検品の枠がある。直しで変わった画素がその枠と重ならなければ、その項目の画素は直す前と同じで、
+                                # 崩れの文が変わったのは読みの揺れ（本物の回 47509159553: 脚の境だけを暗くした透けの直しが、
+                                # 手の読みの「指が 2 本」→「数が揺れる」で 2 回とも戻され、透けが残った）。その直しの失敗には数えない。
+                                # 最後の検品は全部の項目を測り直すので、手の崩れは残った崩れとして残る（検品は弱めない）
+                                changed = _changed_box(before[1].get("image"), st.get("image"))
+                                was_regs = list(before[0].get("regions") or []) + list(res.get("regions") or [])
+                                others_worse = [k2 for k2 in others_worse
+                                                if not (k2 in REGION_KIND and _blame_far(
+                                                    changed, [r for r in was_regs if r[1] == REGION_KIND[k2]]))]
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
