@@ -81,8 +81,8 @@ class AtariRequestMendInPlaceTest(unittest.TestCase):
 
     def assert_in_place(self, painter, mends, word):
         self.assertTrue(mends)
-        # 絵全体の描き直し（full）が 1 回も無く、どの直しも囲みの外の差が 0
-        self.assertFalse(any(m.get("full") for m in mends), mends)
+        # 絵全体の描き直しが 1 回も無く（囲みの無い描き直しは囲みの中の差 inside を測れず None になる）、どの直しも囲みの外の差が 0
+        self.assertTrue(all(m.get("inside") is not None for m in mends), [m.get("inside") for m in mends])
         self.assertTrue(all(m.get("outside") == 0 for m in mends), [m.get("outside") for m in mends])
         # 頼んだ物を描く直しは、囲みの描き直し（redraw）で、囲みの中を消してから描く（消してから描くのが順番）
         redraws = [(p, c) for (p, c, _s) in painter.redraw_calls if word in p]

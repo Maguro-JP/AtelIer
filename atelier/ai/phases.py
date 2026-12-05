@@ -2613,14 +2613,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
-        # 場所を特定できた位置ずれ（体から離れた物の枠が分かる）は、囲みの描き直しで直らなくても、サムネイルと土台を
-        # 種を替えて描き直さない（くじの引き直しで、直したい所と一緒に頼んだ物や手の形まで別の絵に変わる）。
-        # 残った崩れとして線画へ持ち越す前に、アタリのずれは絵そのものを動かして直す決まりどおり、離れた物を切り取って
-        # 体のそばへ貼り直す（模型を使わない直しなので、同じアタリの絵に 2 度掛けても同じ絵しか出ない。1 枚のアタリにつき 1 度）
+        # 場所を特定できた位置ずれ（体から離れた物の枠が分かる）が囲みの描き直しで直らなかったら、サムネイルと土台を
+        # 種を替えて描き直す前に、アタリのずれは書き直さず絵そのものを動かして直す決まり（利用者の決まり、2026-11-28）どおり、
+        # 離れた物を切り取って体のそばへ貼り直す。それでも直らなければ、ほかの形の項目と同じく線画へ持ち越さず、
+        # サムネイルと土台から描き直す（形・数の崩れをアタリより後へ持ち越さない: 利用者の決まり、2026-12-01）。
+        # 切り貼りは模型を使わない直しで、同じアタリの絵に 2 度掛けても同じ絵しか出ないので、1 枚のアタリにつき 1 度にする。
+        # アタリの番号（visits[2]）はサムネイルから描き直しても増えないので、サムネイルの番号と組にして 1 枚を見分ける
+        # （組にしないと、描き直したアタリで切り貼りを試さずに、また種を替えて描き直す）
         boxed_position = item == "位置ずれ" and any(kind == "part" for _, kind in res.get("regions", []))
         pulled = memo.setdefault("pulled_in", [])
-        if why is not None and boxed_position and i == 2 and not only_draw and visits[i] not in pulled:
-            pulled.append(visits[i])
+        atari_now = (visits[1], visits[i])
+        if why is not None and boxed_position and i == 2 and not only_draw and atari_now not in pulled:
+            pulled.append(atari_now)
             for x in list(plan.steps[plan.pos + 1:]):
                 if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
                     plan.steps.remove(x)
@@ -2631,7 +2635,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                          step("recheck", i, item)], plan.pos + 1)
             grew(old)
             return
-        can_restart = i == 2 and item in items.SHAPE_ITEMS and not only_draw and not boxed_position
+        # 枠の分かる位置ずれがサムネイルへ戻るのは、このアタリで切り貼りを試したあとだけ（戻る回り過ぎは redraw_from_thumbs の見張りが止める）
+        can_restart = i == 2 and item in items.SHAPE_ITEMS and not only_draw and not (boxed_position and atari_now not in pulled)
         if why is not None and can_restart:
             if redraw_from_thumbs(item, flaws, why):
                 grew(old)

@@ -145,7 +145,7 @@ class FictionalRunTest(unittest.TestCase):
         self.assertIn("架空の物", mended, got["history"])
         atari = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m["item"] == "架空の物"]
         self.assertTrue(atari, got["history"])
-        self.assertFalse(any(m.get("full") for m in atari), atari)   # アタリ全体の描き直しではない
+        self.assertTrue(all(m.get("inside") is not None for m in atari), atari)   # アタリ全体の描き直しではない（全体は囲みの中を測れない）
         self.assertTrue(all(m.get("outside") == 0 for m in atari), atari)   # 囲みの外は変えていない
         drawn = [(w, c) for (w, c) in painter.redrawn if "gryphon" in w]
         self.assertTrue(drawn, painter.redrawn)   # 囲みの描き直しで描く

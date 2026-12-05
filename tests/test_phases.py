@@ -830,8 +830,8 @@ class NewChecksFlowTest(unittest.TestCase):
 
     def test_detached_part_carried_not_redrawn(self):
         """位置ずれ: 体から離れた物を崩れとし、直す工程が回る。偽の模型の囲みの描き直しでは消せないので、アタリのずれは絵そのものを
-        動かして直す決まりどおり、離れた物を切り取って体のそばへ貼り直して直す（サムネイルと土台を種を替えて描き直すくじの引き直しも、
-        残った崩れとしての持ち越しもしない）。直しきれたので、最後の工程まで進んで complete になる"""
+        動かして直す決まりどおり、離れた物を切り取って体のそばへ貼り直して直す（切り貼りで直したので、サムネイルと土台を種を替えて
+        描き直すことも、残った崩れとしての持ち越しもしない）。直しきれたので、最後の工程まで進んで complete になる"""
         C, _seen = checks(always_bad=False)
         got = self.run_draw(DetachedPainter(), "1girl, red scarf", C)
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
@@ -2216,7 +2216,7 @@ class MendFixTest(unittest.TestCase):
         mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])
                  if m.get("item") == "頼んだ物"]
         self.assertTrue(mends, got["history"])
-        self.assertFalse(any(m.get("full") for m in mends), mends)
+        self.assertTrue(all(m.get("inside") is not None for m in mends), mends)   # 絵全体の描き直しは囲みの中を測れず None になる
         self.assertTrue(all(m.get("outside") == 0 for m in mends), mends)
         scarf = [(p, c) for (p, c, _s) in painter.redraw_calls if "red scarf" in p]
         self.assertTrue(scarf and all(c for (_p, c) in scarf), painter.redraw_calls)   # 囲みの中を消してから描く
@@ -2427,7 +2427,7 @@ class DegradationGuardTest(unittest.TestCase):
         attempts = [m for r in got["history"] if r["phase"] == "アタリ"
                     for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
         self.assertTrue(attempts)
-        self.assertFalse(any(m.get("full") for m in attempts))
+        self.assertTrue(all(m.get("inside") is not None for m in attempts), attempts)   # 絵全体の描き直しは囲みの中を測れず None になる
         self.assertIsNotNone(painter.used_mask)
         self.assertEqual(painter.used_mask.getbbox(), box)
         self.assertEqual(attempts[0]["outside"], 0)
@@ -2520,6 +2520,10 @@ class DegradationGuardTest(unittest.TestCase):
         self.assertTrue(recheck.get("reverted"), recheck)
 
     def test_atari_keeps_the_sketch_when_boxed_position_repairs_do_not_change_it(self):
+        """枠の分かる位置ずれの直し（囲みの描き直し、切り貼り）が絵を変えなければ、変わらない直しは採らずにアタリの絵を残す。
+        直らない位置ずれは、ほかの形の項目と同じく線画へ持ち越さず、切り貼りを試したあとでサムネイルと土台から描き直す
+        （形・数の崩れをアタリより後へ持ち越さない: 利用者の決まり、2026-12-01）。描き直しても減らなければ、見張りが
+        戻るのを止めて残った崩れにする（完成にしない）"""
         class NoOpPainter(Painter):
             atari_started = False
 
@@ -2543,7 +2547,8 @@ class DegradationGuardTest(unittest.TestCase):
                     for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
         self.assertTrue(attempts)
         self.assertTrue(all(not m["changed"] for m in attempts))
-        self.assertFalse(any(r["at"] == "アタリ" and r["item"] == "位置ずれ" for r in got["redo"]))
+        self.assertTrue(any(m.get("mend") == "切り貼りで寄せる" for m in attempts), attempts)   # 先に絵を動かして直そうとした
+        self.assertTrue(any(r["at"] == "アタリ" and r["item"] == "位置ずれ" for r in got["redo"]), got["redo"])
         self.assertFalse(got["complete"])
         self.assertTrue(any("体から離れている物がある" in f for f in got["left"]))
 
@@ -3536,7 +3541,8 @@ class CarriedFlawGuardTest(unittest.TestCase):
         painter = DetachedPainter()
         C, _seen = checks(False)
         # 離れた物がずっと残る絵（アタリで直しても消えない）にする。アタリは囲みの描き直しで直らない離れた物を切り貼りで体のそばへ
-        # 寄せて直すので、寄せる道具が何も見つけない（枠に合う塊が無い）形にして、アタリから持ち越す崩れを作る
+        # 寄せて直すので、寄せる道具が何も見つけない（枠に合う塊が無い）形にする。そのうえでサムネイルと土台から描き直しても
+        # 減らないので、見張り（ATARI_BACK_PATIENCE）が戻るのを止め、アタリから持ち越す崩れになる
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "detached_pull", lambda _im, _boxes: []), \
                 mock.patch.object(phase_plan, "PHASE_ITEMS", patched):
@@ -5481,7 +5487,7 @@ class DustAuditFixesTest(unittest.TestCase):
             mends = [m for r in got["history"] if r["phase"] == "アタリ"
                      for m in r.get("mends", []) if m.get("item") == "頼んだ物" and m.get("changed")]
             self.assertTrue(mends, got["history"])
-            self.assertFalse(any(m.get("full") for m in mends), mends)   # アタリ全体の描き直しではない
+            self.assertTrue(all(m.get("inside") is not None for m in mends), mends)   # アタリ全体の描き直しではない（全体は囲みの中を測れない）
             self.assertTrue(all(m.get("outside") == 0 for m in mends), mends)   # 囲みの外は 1 画素も変えていない
             from PIL import Image
             img = Image.open(mends[0]["image"]).convert("RGB")
