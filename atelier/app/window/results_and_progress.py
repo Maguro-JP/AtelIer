@@ -284,13 +284,16 @@ class ResultsAndProgressMixin:
                     painter.stop = True
                 except AttributeError:
                     pass
-        if getattr(self, "asking", False):   # 言葉の模型に頼みの種類を聞いている途中
+        was_asking = bool(getattr(self, "asking", False))
+        if was_asking:   # 言葉の模型に頼みの種類を聞いている途中
             self.asking = False
             self._ask_token = getattr(self, "_ask_token", 0) + 1   # 返ってきた答えは捨てる
             self.button.setEnabled(True)
         worker, obj = self.thread, getattr(self, "_worker", None)
         if worker is None:
-            self.statusBar().showMessage("止めました" if getattr(self, "asking", None) is False else "動いている処理はありません", 3000)
+            # 聞いている途中に押したときだけ「止めました」。前は一度でも聞いたことがあると（asking が False で残る）、
+            # 何も動いていなくても「止めました」と出した
+            self.statusBar().showMessage("止めました" if was_asking else "動いている処理はありません", 3000)
             self.activity.idle_check()
             return False
         engine.kill_thread(getattr(obj, "tid", None))
@@ -354,7 +357,8 @@ class ResultsAndProgressMixin:
             except Exception:   # noqa: BLE001  返せなくても止めたことは変わらない
                 pass
         self.gc_guard()
-        if getattr(self, "_unload_after", False) and not left:
+        # 次の回がもう描いていれば、ここでは降ろさない（描いている最中の模型を降ろしてしまう）。次の回の _end で降ろす
+        if getattr(self, "_unload_after", False) and not left and self.thread is None:
             self._unload_after = False
             self.studio.painter.unload()
 
@@ -411,6 +415,12 @@ class ResultsAndProgressMixin:
     def fail(self, why: str):
         if self._stale():
             return
+        try:
+            self._fail(why)
+        except Exception as e:   # noqa: BLE001  片付けの途中で落ちても、窓を「描いている途中」のまま残さない（finish と同じ）
+            self._end_after_crash("描けなかったときの片付け", e)
+
+    def _fail(self, why: str):
         if getattr(self, "_fix_hid", None):
             self._end_fix_only()
         self.canvas.show_overlay(None)

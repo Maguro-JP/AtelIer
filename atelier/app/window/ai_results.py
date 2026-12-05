@@ -112,7 +112,12 @@ class AiResultsMixin:
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
-        text = ((f"工程 {j}「{name}」" if j else f"「{name}」") + "が終わりました。"
+        head = f"工程 {j}「{name}」" if j else f"「{name}」"
+        now = getattr(getattr(self, "activity", None), "phase", None)
+        if now and str(now[2]).split("／")[0] == name:
+            # 進みの欄と同じ「工程 i/N」で出す。工程の種類の番号で出すと、欄の「工程 4/45」と窓の「工程 1」が食い違った
+            head = f"工程 {now[0]}/{now[1]}「{name}」"
+        text = (head + "が終わりました。"
                 + f"\n決めた物: {row.get('decides', '')}\n"
                 + ("崩れは見つかりませんでした" if not left else "残った崩れ: " + "、".join(left[:4])))
         box = QMessageBox(QMessageBox.Question, "工程ごとに確かめる", text, parent=self)
@@ -273,7 +278,11 @@ class AiResultsMixin:
             return None
         studio.last_phase_keep = None   # 同じ回を 2 度置かない
         total, need, left = got.get("total", 0), got.get("need", 0), list(got.get("left") or [])
-        head = f"止めました（工程 {total} で止めました）"
+        if got.get("no"):
+            # 進みの欄と同じ「工程 i/N「名前」」で出す。累計の数（描いた絵の数）で出すと、欄の番号と食い違った
+            head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
+        else:   # 番号を書いていない前の版の記録
+            head = f"止めました（工程 {total} で止めました）"
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
@@ -582,6 +591,23 @@ class AiResultsMixin:
     def finish(self):
         if self._stale():
             return
+        try:
+            self._finish()
+        except Exception as e:   # noqa: BLE001  終わりの片付けで落ちても、窓を「描いている途中」のまま残さない
+            self._end_after_crash("描き終わりの片付け", e)
+
+    def _end_after_crash(self, where: str, e: BaseException):
+        """描き終わり・裏の処理の受け取りが落ちたときの片付け。落ちた所から先の _end が走らないと、
+        進みの欄は工程の途中のまま、描くボタンは押せず、裏の糸も残って、閉じるとアプリごと落ちた"""
+        from atelier.app import debug_log as debuglog
+        self.job_trace = debuglog.exception(where, e)
+        self.canvas.show_overlay(None)
+        why = f"{where}でうまくいきませんでした（{e}）。描けた絵は履歴から押すと出せます"
+        self.say(why)
+        self.notify(why, "error", "")
+        self._end(why)
+
+    def _finish(self):
         self._show_model()   # おまかせで選んだ模型を出す
         self.show_final()
         # 案を並べて選ぶ回は、選ぶ窓がもう出ている。空の枠を外し、選ぶのを待つ（窓は操作を止めないので、ここでは待たない）
@@ -845,4 +871,7 @@ class AiResultsMixin:
             return
         then, self._task_then = getattr(self, "_task_then", None), None
         if then is not None:
-            then(result)
+            try:
+                then(result)
+            except Exception as e:   # noqa: BLE001  受け取りで落ちても、裏の糸とボタンを片付ける（finish と同じ）
+                self._end_after_crash("結果の受け取り", e)
