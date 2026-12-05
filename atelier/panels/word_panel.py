@@ -297,7 +297,9 @@ class WordDialog(QDialog):
         m.exec(self.table.viewport().mapToGlobal(pos))
 
     def fix_row(self, i: int, tags: str | None = None):
-        word = self.rows[i]["word"]
+        # 描かない物の行は、打ち消しを除いた語（帽子なし → 帽子）にタグを付ける。打ち消しは頼みの文に残るので、
+        # 次に読むときも描かない物に回る。打ち消しまで含めた語で覚えると、帽子を描かない頼みが帽子を描く頼みになった
+        word = self.rows[i].get("base") or self.rows[i]["word"]
         if tags is None:
             tags, ok = QInputDialog.getText(self, "タグを直す", f"「{word}」を絵の模型に渡すタグ（英語、, で区切る）",
                                             text=", ".join(self.rows[i]["tags"]))

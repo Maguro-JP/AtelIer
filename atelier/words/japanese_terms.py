@@ -133,8 +133,10 @@ def user_terms() -> dict[str, str]:
         return {}
 
 
-def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[int, int, str, bool]], list[bool]]:
-    """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す"""
+def _spans(text: str, extra: dict[str, str] | None = None,
+           heads: dict[int, int] | None = None) -> tuple[list[tuple[int, int, str, bool]], list[bool]]:
+    """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す。
+    heads を渡すと、打ち消しの語の始めごとに、打ち消しを除いた語の終わりを書き込む"""
     spans: list[tuple[int, int, str, bool]] = []
     taken = [False] * len(text)
 
@@ -143,6 +145,8 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
             return
         m = re.match(_NEG, text[end:]) or re.match(_NEG_VERB, text[end:])
         if m:   # すぐ後ろが打ち消しなら、描かない物に回す
+            if heads is not None:
+                heads[start] = end
             end += m.end()
         for i in range(start, end):
             taken[i] = True
@@ -253,10 +257,14 @@ def leftover(text: str) -> list[str]:
 def align(text: str) -> list[dict]:
     """頼みを語ごとに分け、どの語がどのタグになったかを頼みの順で返す。
     kind は draw（描く物）、neg（描かない物）、quiet（描く物を変えない言い回し）、lost（読めなかった語）。
-    読めなかった語は捨てずに返し、画面で利用者が直せるようにする（黙って落とすと、頼みと違う絵になった）"""
-    spans, taken = _spans(text)
+    読めなかった語は捨てずに返し、画面で利用者が直せるようにする（黙って落とすと、頼みと違う絵になった）。
+    neg の行の base は、打ち消しを除いた語（帽子なし → 帽子）。画面でタグを直すときは base を辞書に覚える。
+    打ち消しまで含めた語を覚えると、次から利用者の語として先に拾われ、後ろに打ち消しが無いので描く物になった"""
+    heads: dict[int, int] = {}
+    spans, taken = _spans(text, heads=heads)
     rows = [(a, {"word": text[a:b], "tags": [t for t in tag.split(", ") if t],
-                 "kind": "neg" if neg else ("draw" if tag else "quiet")}) for a, b, tag, neg in spans]
+                 "kind": "neg" if neg else ("draw" if tag else "quiet"),
+                 **({"base": text[a:heads[a]]} if neg and a in heads else {})}) for a, b, tag, neg in spans]
     rows += [(a, {"word": w, "tags": [], "kind": "lost"}) for a, w in _gaps(text, taken)]
     return [r for _a, r in sorted(rows, key=lambda x: x[0])]
 
