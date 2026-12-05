@@ -787,8 +787,28 @@ class Canvas(QGraphicsView):
     def snapshot(self):
         self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
-    def snapshot_all(self):
-        self._push(("all", [layer.share() for layer in self.layers], self.current))
+    def snapshot_all(self, marks: bool = False):
+        """並びの丸ごとを積む。marks なら赤ペンの印も積む（作業ファイルを開くなど、印ごと替わる操作）。
+        印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った"""
+        entry = ("all", [layer.share() for layer in self.layers], self.current)
+        self._push(entry + (self._marks_state(),) if marks else entry)
+
+    def _marks_state(self) -> tuple:
+        pen = self.redpen
+        return ([list(pts) for pts in pen.marks], list(pen.texts), list(pen.hidden), list(pen.shapes))
+
+    def _put_marks(self, state: tuple):
+        """積んでおいた赤ペンの印に替える。印の元に戻す・やり直すの控えは替える前の印の物なので外す（_clear_marks と同じ）"""
+        marks, texts, hidden, shapes = state
+        pen = self.redpen
+        pen.undone.clear()
+        pen.clear()
+        pen.marks.extend(list(pts) for pts in marks)
+        pen.texts.extend(texts)
+        pen.hidden.extend(hidden)
+        pen.shapes.extend(shapes)
+        pen.update()
+        pen._changed()   # レイヤーの欄の「赤ペン」の行を、戻した印に合わせる
 
     def _push(self, entry):
         self.undo_stack.append(entry)
@@ -832,10 +852,12 @@ class Canvas(QGraphicsView):
             self.items[i].sync()
             self.changed.emit()
         else:
-            _, layers, cur = entry
-            other.append(("all", [layer.share() for layer in self.layers], self.current))
+            _, layers, cur, *marks = entry
+            other.append(("all", [layer.share() for layer in self.layers], self.current, *([self._marks_state()] if marks else [])))
             self.layers, self.current = layers, cur
             self.rebuild()
+            if marks:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
+                self._put_marks(marks[0])
 
     def undo(self):
         # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）
