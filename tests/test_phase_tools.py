@@ -408,5 +408,85 @@ class OldPauseRecordTest(unittest.TestCase):
         self.assertEqual(len(saved["visits"]), 5)
 
 
+class PenResultIsTakenTest(unittest.TestCase):
+    """線画の細いペンと清書の G ペンの結果を、門（汚れの物差し）で捨てない（B-145、一覧の 7・8）。
+    v0.1.67 は、ペンでなぞった線・線の暗さの戻し・線をそろえる処理・G ペンの描き重ねを、線が薄くならない限りそのまま採っていた。
+    v0.1.74 から全部を門に通し、G ペンの線は線画より太るので「線の太り」、線をそろえた黒い線は「縁のギザギザ」で捨てられ、
+    清書が線画と同じ絵のまま、線画が灰色の線のままになっていた。門で比べるには 200 画素以上の絵が要るので、大きさは 256x384"""
+
+    SIZE = (256, 384)
+
+    class Pens(Rec):
+        """白紙からは線の人の形を描く。線画の言葉（細いペン）は灰色の細い線を、清書の言葉（G ペン）は gpen で線を変える"""
+
+        def __init__(self, gpen):
+            super().__init__()
+            self.gpen = gpen
+
+        def paint(self, prompt, seed, on_step=None, **kw):
+            from tests.test_phase_dirt import line_figure
+            self.rec.append({"op": "paint", "prompt": prompt, "seed": seed, "steps": self.steps, "base": False, "strength": None})
+            return line_figure(kw.get("size") or PenResultIsTakenTest.SIZE)
+
+        def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+            from PIL import ImageFilter
+            from tests.test_phase_dirt import line_figure
+            self.rec.append({"op": "refine", "prompt": prompt, "seed": seed, "steps": self.steps, "strength": strength})
+            if prompt.endswith(phases.PEN_WORDS):
+                return line_figure(image.size, ink=70).filter(ImageFilter.GaussianBlur(0.6))   # 模型が少し薄く描いた細いペンの線
+            if prompt.endswith(phases.GPEN_WORDS):
+                return self.gpen(image)
+            return image.copy()
+
+    def draw(self, gpen):
+        """1 枚描き、(工程ごとの絵 {名前: 絵}, 知らせ, 結果) を返す。工程の絵は一時の置き場が消える前に読む"""
+        from PIL import Image
+        said = []
+        with TemporaryDirectory() as d:
+            got = phases.draw(self.Pens(gpen), P, 7, self.SIZE, Path(d) / "k", say=said.append, checks=Clean)
+            imgs = {r["phase"]: Image.open(r["image"]).convert("RGB") for r in got["phases"] if r.get("image")}
+        return imgs, said, got
+
+    @staticmethod
+    def dark(img):
+        return float((np.asarray(img.convert("L")) < 80).mean())
+
+    def test_gpen_lines_are_taken(self):
+        """G ペンの線（線画より太い線）を清書の絵として採り、清書の絵が線画の絵と違う絵になる"""
+        from PIL import ImageFilter
+        imgs, said, got = self.draw(lambda im: im.filter(ImageFilter.MinFilter(3)))
+        self.assertIn("清書", imgs, [r["phase"] for r in got["phases"]])
+        self.assertGreater(self.dark(imgs["清書"]), self.dark(imgs["線画"]) * 1.3, "G ペンの太い線が清書に残っていない")
+        self.assertEqual([g for g in got["gate"] if "清書" in g["where"]], [], got["gate"])
+        self.assertEqual([m for m in said if m.startswith("清書") and "前の絵のまま" in m], [])
+
+    def test_pen_lines_are_inked(self):
+        """線画は、線をそろえる処理（ink_levels）で黒くした細いペンの線を採る（灰色の線のまま次へ渡さない）"""
+        from PIL import ImageFilter
+        imgs, _said, got = self.draw(lambda im: im.filter(ImageFilter.MinFilter(3)))
+        self.assertLess(float(np.percentile(np.asarray(imgs["線画"].convert("L")), 0.5)), 40, "線画の線が灰色のまま")
+        self.assertEqual([g for g in got["gate"] if "線画" in g["where"]], [], got["gate"])
+
+    def test_thin_gpen_is_dropped_with_reason(self):
+        """G ペンの描き重ねで線が薄くなったら採らず、訳（濃い線の割合）を知らせに出して記録にも残す（黙って線画のままにしない）。
+        色と明るさの見張り（keep_tone）は線が絵の 2〜3% しかないと線の薄れを見ないので、線の濃さの見張りだけを見るために
+        その見張りを素通しにする"""
+        from unittest import mock
+        from atelier.ai import phase_tools
+        with mock.patch.object(phase_tools, "guard", lambda img, ref, mask=None: (img, {"raw_flaws": [], "kept_ref": False})):
+            imgs, said, got = self.draw(lambda im: im.point(lambda v: max(v, 100)))   # 線を灰色（明るさ 100）に薄めた G ペン
+        notes = [m for m in said if m.startswith("清書: ") and "線が薄くなる" in m]
+        self.assertTrue(notes, [m for m in said if m.startswith("清書")])
+        self.assertIn("→", notes[0])
+        self.assertTrue([g for g in got["gate"] if g["where"] == "清書" and "濃い線" in g["why"][0]], got["gate"])
+        self.assertGreaterEqual(self.dark(imgs.get("清書", imgs["線画"])), self.dark(imgs["線画"]) * 0.9)
+
+    def test_faded_gpen_is_dropped_with_reason(self):
+        """線がほとんど消える G ペンの描き重ねは、色と明るさの見張りが前の絵に戻し、その訳を知らせに出す"""
+        from PIL import ImageFilter
+        imgs, said, _got = self.draw(lambda im: im.filter(ImageFilter.MaxFilter(3)))
+        self.assertTrue([m for m in said if m.startswith("清書: ") and "前の絵を使います" in m], [m for m in said if m.startswith("清書")])
+        self.assertGreaterEqual(self.dark(imgs.get("清書", imgs["線画"])), self.dark(imgs["線画"]) * 0.9)
+
 if __name__ == "__main__":
     unittest.main()
