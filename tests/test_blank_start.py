@@ -160,8 +160,13 @@ class PresentationStartsBlankTest(unittest.TestCase):
         self.assertTrue(tagged, "工程の絵が渡ってこない")
         first = tagged[0]
         self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "ラフ画")
-        # 渡るラフ画は土台から抜いた線の絵で、色の付いた土台そのものではない。次に渡るのは描けたアタリ（新規レイヤーに描く）
-        self.assertEqual(first.tobytes(), pt.rough_from(base).tobytes())
+        # 渡るラフ画は、土台の骨組みと大きな形から作った鉛筆のストロークを白い紙に描いた絵（F97）で、色の付いた土台そのものでも、
+        # 土台から抜いた線（なぞり書き）でもない。次に渡るのは描けたアタリ（新規レイヤーに描く）
+        from atelier.paint import stroke_render
+        strokes = first.info[phases.PHASE_TAG].get("strokes")
+        self.assertTrue(strokes, "ラフ画の印にストロークが無い")
+        self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
+        self.assertNotEqual(first.tobytes(), pt.rough_from(base).tobytes())
         order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
         self.assertEqual(next(x for x in order if x != "ラフ画"), "アタリ")
         self.assertNotIn("目的", order)
@@ -173,10 +178,14 @@ class PresentationStartsBlankTest(unittest.TestCase):
         f0 = plan.frame(0.0)
         white = Image.new("RGB", first.size, "white")
         self.assertLess(mad(f0, white), 1.0, "最初のコマが白い紙でない")
-        # 序盤のコマは土台の絵に似ていない（完成に近い絵がチラつかない）。描き進むほど土台へ近づくのは構わない
+        # 序盤のコマは土台の絵に似ていない（完成に近い絵がチラつかない）。描き進むほど土台へ近づくのは構わない。
+        # ラフ画は白い紙の上のまばらな鉛筆の線で、最後のコマも土台から遠い（F97）。なので最後のコマとの差ではなく、
+        # 白い紙と土台の差の 8 割より土台から離れていること（土台の色や形が序盤に出ていないこと）で見る
         early = mad(plan.frame(0.1), base)
         late = mad(plan.frame(1.0), base)
-        self.assertGreater(early, late + 5.0, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 最後 {late:.1f}）")
+        paper = mad(white, base)
+        self.assertGreater(early, 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 白い紙 {paper:.1f}）")
+        self.assertGreaterEqual(early + 0.5, late, f"序盤のコマが最後のコマより土台に近い（序盤 {early:.1f} / 最後 {late:.1f}）")
         # 筆は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(plan.frame(0.5).convert("L"), np.float32)
         drawn = float((mid < 250).mean())
