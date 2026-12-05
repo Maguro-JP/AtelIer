@@ -272,6 +272,47 @@ class ReadAgainTest(unittest.TestCase):
         self.assertEqual(self._read([(["thumb 0.7"], 4)] + [([], 4)] * self._agree(), rules="v5"), ["thumb 0.7"])
 
 
+WALL_LEFT = np.array([176.0, 151.0, 135.0])    # 肌に近い壁の色（手のひらの色との差の和が 120 より小さい）
+WALL_RIGHT = np.array([167.0, 140.0, 122.0])   # 同じ壁の、少し暗い右の方（差の和が 120 を超える）
+PALM = np.array([219.0, 175.0, 170.0])
+
+
+def wall_hand(n: int, spread: bool = True):
+    """肌に近い壁の前で、指を開いた手（親指の外に n 本）。指は暗い輪郭で囲み、指の間から壁が見える。
+    n=3 のときは、模型が点を置くように、中指と薬指の点を 2 本目の指の両側に置き、人差し指と 2 本目の指の間の
+    壁が中指の点のすぐ外に来るようにする（本物の Pro モードの回の最後の絵の右の手と同じ並び）"""
+    a = np.empty((448, 448, 3))
+    width = 24
+    xs = [180, 230, 300] if n == 3 else [170, 214, 258, 302]
+    edge = xs[1] + width // 2 + 3   # 壁は 2 本目の指の右から暗くなる（本物の絵の壁も右へ暗くなっていた）
+    a[:, :edge] = WALL_LEFT
+    a[:, edge:] = WALL_RIGHT
+    a[262:400, xs[0] - width // 2 - 2:xs[-1] + width // 2 + 2] = PALM
+    for x in xs:
+        x0 = x - width // 2
+        a[110:264, x0 - 2:x0 + width + 2] = LINE
+        a[112:264, x0:x0 + width] = PALM
+    lm = _lm([xs[0], xs[1] - 8, xs[1] + 8, xs[2]] if n == 3 else xs, base=262, step=48)
+    return a, lm, PALM
+
+
+class WallBehindFingersTest(unittest.TestCase):
+    """肌に近い壁の前の手で、指の間から見える壁を指と数えない（B-173）。
+    本物の回の最後の絵の右の手（親指と指 3 本）は、人差し指と 2 本目の指の間の壁（手のひらの色との差の和 102）を
+    暗い輪郭に挟まれた手の色の筋と読み、指 4 本と数えて崩れを言わなかった"""
+
+    def test_three_fingers_are_not_counted_as_four(self):
+        from hands import count_fingers
+        a, lm, palm = wall_hand(3)
+        self.assertNotEqual(count_fingers(a, lm, palm)["count"], 4)
+
+    def test_four_fingers_in_front_of_the_wall_are_counted(self):
+        """直しで、壁の前の正しい手（親指の外に 4 本）を数えられなくしない"""
+        from hands import count_fingers
+        a, lm, palm = wall_hand(4)
+        self.assertEqual(count_fingers(a, lm, palm)["count"], 4)
+
+
 def _images():
     """描いた絵で確かめる。絵はリポジトリに置かないので、ATELIER_FINGER_IMAGES に置き場があるときだけ流す"""
     d = os.environ.get("ATELIER_FINGER_IMAGES")

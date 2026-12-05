@@ -100,8 +100,9 @@ def length(lm, ids):
 SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
 LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
 HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
-RULES = "v6"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）。v5 は v4 に、指の数の読み直し（_order_read）を足した版。
-# v6 は v5 に、ほかの切り出しでの読み直し（read）と、線の絵で線に囲まれた手の形を数える読み方（line_inside）を足した版
+RULES = "v7"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）。v5 は v4 に、指の数の読み直し（_order_read）を足した版。
+# v6 は v5 に、ほかの切り出しでの読み直し（read）と、線の絵で線に囲まれた手の形を数える読み方（line_inside）を足した版。
+# v7 は v6 に、指の間から見えた背景（扇の外の色に近い筋）を指と数えない決まり（_is_back）を足した版
 
 
 def _ver() -> int:
@@ -393,6 +394,7 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07, inside=None):
         if lum[i] <= lum[i - 1] and lum[i] <= lum[i + 1]:
             if min(lum[max(0, i - w):i].max(), lum[i + 1:i + 1 + w].max()) - lum[i] > depth * lp:
                 cut[i] = True
+    backs = _backs(col, q, L[-1], s * ext, palm_col) if inside is None and _ver() >= 7 else []
     out, i = [], 0
     while i < n:
         if cut[i]:
@@ -401,10 +403,37 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07, inside=None):
         j = i
         while j < n and not cut[j]:
             j += 1
-        if i > 0 and j < n and j - i >= 0.2 * s:
+        if i > 0 and j < n and j - i >= 0.2 * s and not _is_back(col[i:j], palm_col, backs):
             out.append((xy[(i + j) // 2], float(j - i)))
         i = j
     return out
+
+
+BACK_APART = 60   # 扇の外の色が手のひらの色とこの差（RGB の差の和）以上離れているときだけ、背景の色として比べる（ghost_fingers と同じ）
+BACK_END = 0.6    # 切る線の両端の、指の点より外へ延ばした長さのうち、外のこの割合を扇の外の色として取る（内の残りは端の指の半分に掛かる）
+
+
+def _backs(col, q, length, ext_len, palm_col):
+    """v7: 切る線の両端（端の指の点より外）の色のうち、手のひらの色から BACK_APART 以上離れた物を、背景の色として返す。
+    端が親指や体の肌に掛かったときは手のひらの色に近いので使わない"""
+    out = []
+    for piece in (q < ext_len * BACK_END, q > length - ext_len * BACK_END):
+        if piece.any():
+            b = np.median(col[piece], axis=0)
+            if np.abs(b - palm_col).sum() >= BACK_APART:
+                out.append(b)
+    return out
+
+
+def _is_back(cols, palm_col, backs) -> bool:
+    """v7: 筋の色（真ん中の値）が、手のひらの色より扇の外の背景の色に近ければ、指の間から見えた背景とする。
+    肌に近い壁の前の手で、指の間の壁（手のひらとの差の和 102）を、暗い輪郭に挟まれた手の色の筋と読み、
+    親指と指 3 本の手を指 4 本と数えて崩れを言わなかった（本物の Pro モードの回の最後の絵の右の手）"""
+    if not backs:
+        return False
+    m = np.median(cols, axis=0)
+    near_palm = float(np.abs(m - palm_col).sum())
+    return any(float(np.abs(m - b).sum()) < near_palm for b in backs)
 
 
 def _order_read(rows):
