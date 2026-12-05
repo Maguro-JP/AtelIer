@@ -98,7 +98,8 @@ class CleanLinesFirstTest(unittest.TestCase):
 
 class LineGuardTest(unittest.TestCase):
     def test_shadow_that_erases_lines_is_not_taken(self):
-        """影の工程の出力が線画の線を消したら（色の側が線を上書き）、その出力を採らず前の絵で進む"""
+        """影の工程の出力が線画の線を消したら（色の側が線を上書き）、線が消えた所だけを前の絵に戻す（戻し切れなければ、
+        その出力を採らず前の絵で進む）。前は場所があっても工程の出力を丸ごと捨て、その工程で置いた影まで消えた"""
         def wipe(image, lit, keep=None, subject=None):
             a = np.asarray(image.convert("RGB")).copy()
             dark = pt.luminance(image) < 80
@@ -106,8 +107,8 @@ class LineGuardTest(unittest.TestCase):
             return Image.fromarray(a), int(dark.sum())
         said = []
         got = run(LinePainter(), said, [mock.patch.object(pt, "shade_second", wipe)])
-        self.assertTrue(any("「影」で線画の線が消えたので" in m for m in said), [m for m in said if "影" in m][:10])
-        self.assertGreater(pt.line_kept(outlines(), got["image"]), 0.9)
+        self.assertTrue(any("「影」で線画の線が消えた" in m for m in said), [m for m in said if "影" in m][:10])
+        self.assertGreater(pt.line_kept(outlines(), got["image"]), 0.9)   # 線は残っている
 
     def test_line_kept_tells_kept_moved_and_covered_lines(self):
         line, color = outlines(), painted()

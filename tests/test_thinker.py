@@ -141,10 +141,7 @@ class PhasesRecordTest(unittest.TestCase):
                 self.calls.append(("redraw", prompt, seed, kw.get("strength")))
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
         painter = Rec()
-        from unittest import mock
-        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、この偽の検品の手の崩れをサムネイルで使い切り、
-        # 囲みの直し（redraw）まで届かない。tests/test_phases.py と同じく切って、直しに渡る言葉を見る
-        with TemporaryDirectory() as d, mock.patch.object(tp.phases, "THUMB_SHAPE", False):
+        with TemporaryDirectory() as d:
             tp.phases.draw(painter, "1girl, solo, classroom, sunset", 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
                            thinker_model=model)
             rec = json.loads((Path(d) / "phases.json").read_text(encoding="utf-8"))

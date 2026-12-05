@@ -6,8 +6,10 @@ run 46166441393: 丸ごと消して 0.45 で描くと頭が肌色の四角にな
 見えた。消さずに 0.45 で描き直した絵だけが、元の髪・目のまま顔を描き直した。
 模型に渡る土台と強さを本物の _redraw の道で見る試験は test_redraw_original_base。
 囲みの中を消す erase そのものは、利用者が囲んだ所を消す加工（edit_tools.erase）で使い続けている"""
+import ast
 import inspect
 import unittest
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -63,6 +65,22 @@ class RedrawKeepsTheOriginalTest(unittest.TestCase):
         self.assertIn("redraw_base(", src)
         self.assertNotIn("erase(image, mask)", src)
         self.assertFalse(hasattr(engine, "CLEAN_STRENGTH"))
+
+
+class PhasesMendKeepsTheOriginalTest(unittest.TestCase):
+    def test_atari_mends_do_not_wipe_the_box(self):
+        """精度優先のアタリの直し（土台の囲みの中の描き直し・回して空いた角・継ぎ目の帯）も、囲みを先に消さない（clean=False を渡す）。
+        色の絵の囲みを丸ごと消して描くと、肌色の四角や白い塊のまま返った（上の run と同じ）"""
+        from atelier.ai import phases
+        tree = ast.parse(Path(phases.__file__).read_text(encoding="utf-8"))
+        funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        for name in ("redraw_base", "fill_holes", "seam_redraw"):
+            calls = [c for c in ast.walk(funcs[name]) if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                     and c.func.attr == "redraw" and isinstance(c.func.value, ast.Name) and c.func.value.id == "painter"]
+            self.assertTrue(calls, name)
+            for c in calls:
+                clean = [k.value for k in c.keywords if k.arg == "clean"]
+                self.assertTrue(clean and isinstance(clean[0], ast.Constant) and clean[0].value is False, name)
 
 
 if __name__ == "__main__":

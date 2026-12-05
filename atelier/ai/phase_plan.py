@@ -15,7 +15,7 @@
 """
 from __future__ import annotations
 
-from atelier.ai.phase_items import PHASE_ITEMS
+from atelier.ai.phase_items import DRAFT, DRAFT_ITEMS, PHASE_ITEMS
 
 KIND_WORDS = {"draw": "描く", "check": "確かめる", "mend": "直す", "recheck": "確かめ直す", "ask": "聞く"}
 SEP = "／"   # 工程の名前と工程の中身の区切り（工程の名前に空白を含めてもよいように、空白では区切らない）
@@ -25,10 +25,20 @@ def step(kind: str, phase: int, item: str = "", **more) -> dict:
     return {"kind": kind, "phase": phase, "item": item, "status": "todo", **more}
 
 
+DRAFT_PHASE = 2   # 下描きを置く工程（アタリ）
+
+
 def phase_steps(phase: int, draws: bool, items=None) -> list[dict]:
-    """1 つの工程の初めの並び。描く工程（描く工程だけ）と、確かめる項目ごとの確かめる工程"""
+    """1 つの工程の初めの並び。描く工程（描く工程だけ）と、確かめる項目ごとの確かめる工程。
+    アタリは、ラフから始めて形・構図・数を直し終えてから、下描きを 1 回だけ描き重ね、線の絵で読める物（下描きのずれと欠片）を確かめる
+    （直す前に下描きを描くと、直したあとの土台と線の形がずれる）"""
     out = [step("draw", phase)] if draws else []
-    return out + [step("check", phase, it) for it in (items if items is not None else PHASE_ITEMS[phase])]
+    listed = list(items if items is not None else PHASE_ITEMS[phase])
+    out += [step("check", phase, it) for it in listed if it not in DRAFT_ITEMS]
+    if phase == DRAFT_PHASE and draws:
+        out += [step("draw", phase, DRAFT)]
+        out += [step("check", phase, it) for it in (DRAFT_ITEMS if items is None else [x for x in listed if x in DRAFT_ITEMS])]
+    return out
 
 
 class Plan:
@@ -66,7 +76,7 @@ class Plan:
     def label(self, s: dict) -> str:
         head = self.names[s["phase"]]
         if s["kind"] == "draw":
-            return f"{head}{SEP}描く"
+            return f"{head}{SEP}描く" + (f" {s['item']}" if s.get("item") else "")
         return f"{head}{SEP}{KIND_WORDS[s['kind']]} {s.get('item', '')}".rstrip()
 
     def shown(self, s: dict) -> bool:
@@ -101,6 +111,17 @@ class Plan:
             k += 1
             at = k
         return at
+
+    def before_draft(self, phase: int) -> int:
+        """今の位置から先で、その工程の下描きの描く工程の前の位置（下描きが無ければ工程の最後のあと）。
+        アタリの直しと確かめは、下描きより前に置く（直してから下描きを描く）"""
+        for k in range(self.pos + 1, len(self.steps)):
+            s = self.steps[k]
+            if s["phase"] != phase:
+                break
+            if s["kind"] == "draw" and s.get("item") == DRAFT and s["status"] == "todo":
+                return k
+        return self.end_of_phase(phase)
 
     def pending(self, kind: str, phase: int, item: str) -> int | None:
         """今の位置から先に、同じ工程・同じ項目・同じ種類の工程が待っていればその位置"""

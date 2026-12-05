@@ -123,7 +123,7 @@ class ThumbnailDetachedUsesBaseTest(unittest.TestCase):
         def detached(image):
             seen.append(image.tobytes())
             return {"readable": True, "count": 0, "boxes": []}
-        C = fb.checks_with(painter, set())
+        C = fb.tp.hand_only_checks(bad_times=0)   # 崩れの無い検品（この試験が見るのは、離れた物をどの絵で測るか）
         with mock.patch.object(pt, "detached", detached):
             self._draw(painter, C)
         self.assertGreaterEqual(len(seen), 1, len(seen))

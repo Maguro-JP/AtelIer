@@ -85,6 +85,12 @@ FLIP_MOST = 0.32      # 顔を左右に反転して重ねた差（0〜1）がこ
 SKIN = {11, 12, 13, 14, 15}            # 部位分け（facefeat.seg）の顔・脚・腕
 HAIR = {2}
 WEAR = {1, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17}   # 帽子・眼鏡・服・靴・鞄・マフラー
+# 部位分け（segformer_b3_clothes）の札の名前。頼んでいない物がどの札に当たるかを思考の模型に選ばせるときに渡す（語を札へ引く固定の表は持たない）
+PART_NAMES = {1: "hat", 2: "hair", 3: "sunglasses", 4: "upper clothes", 5: "skirt", 6: "pants", 7: "dress", 8: "belt",
+              9: "left shoe", 10: "right shoe", 11: "face", 12: "left leg", 13: "right leg", 14: "left arm", 15: "right arm",
+              16: "bag", 17: "scarf"}
+# 消さない札: 服（4〜7）と靴（9、10）と体（顔・脚・腕・髪）。そこにある頼んでいない物を消すと体が出て物が変わる（広く消さない決まり）
+KEEP_LABELS = {2, 4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15}
 
 
 def _np(image):
@@ -140,7 +146,8 @@ def thumb_weight(image) -> dict:
     total = float(a.sum()) or 1.0
     ys, xs = np.mgrid[0:a.shape[0], 0:a.shape[1]]
     cx, cy = float((a * xs).sum() / total) / a.shape[1], float((a * ys).sum() / total) / a.shape[0]
-    return {"weight_x": round(abs(cx - 0.5), 3), "weight_y": round(cy, 3), "ink": round(total / a.size / 255, 3)}
+    # cx は符号のある重心の位置（0〜1）。画面の重さを寄せる直しが、どちらへどれだけ寄せるかを決めるのに使う
+    return {"weight_x": round(abs(cx - 0.5), 3), "weight_y": round(cy, 3), "ink": round(total / a.size / 255, 3), "cx": round(cx, 3)}
 
 
 def balance(image, mask=None) -> dict:
@@ -155,7 +162,9 @@ def balance(image, mask=None) -> dict:
     feet = xs[ys >= y0]
     mid, width = (feet.min() + feet.max()) / 2, max(feet.max() - feet.min(), m.shape[1] * 0.1)
     off = abs(float(xs.mean()) - mid) / width
-    return {"readable": True, "balance": round(off, 3), "height": int(y1 - ys.min())}
+    # 重心の直し（足の中心を軸に回す）が使う、符号のあるずれ（画素）・足の中心・重心の高さ
+    return {"readable": True, "balance": round(off, 3), "height": int(y1 - ys.min()), "offset_px": round(float(xs.mean()) - mid, 2),
+            "feet_x": float(mid), "feet_y": float(y1), "cy": round(float(ys.mean()), 2), "width": float(width)}
 
 
 def heads(points: dict, height: int) -> float | None:
@@ -167,6 +176,37 @@ def heads(points: dict, height: int) -> float | None:
     sh = (points["left_shoulder"][1] + points["right_shoulder"][1]) / 2
     head = abs(sh - eye) * 1.3
     return round(height / head, 2) if head > 1 else None
+
+
+PART_POINTS = {"hand": ("left_wrist", "right_wrist"), "foot": ("left_ankle", "right_ankle"), "face": ("left_eye", "right_eye", "nose")}
+
+
+def part_boxes_from_points(points: dict, kind: str) -> list:
+    """体の点の周りに作った、部位の大きさの枠（読めない手・足・顔の囲み）。手と足は点ごとに 1 つ、顔は目と鼻をまとめて 1 つ。
+    大きさは両目の距離から決める（人の外枠で囲むと体全体を描き直した）。点が無ければ空"""
+    pts = [points[k] for k in PART_POINTS.get(kind, ()) if k in points]
+    if not pts:
+        return []
+    if "left_eye" in points and "right_eye" in points:
+        unit = max(6.0, abs(float(points["right_eye"][0]) - float(points["left_eye"][0])))
+    elif "left_shoulder" in points and "right_shoulder" in points:
+        unit = max(6.0, abs(float(points["right_shoulder"][0]) - float(points["left_shoulder"][0])) / 2.5)
+    else:
+        unit = 16.0
+    half = unit * (1.6 if kind == "face" else 1.2)   # 顔は目の距離の 3 倍ほど、手と足は 2.4 倍ほどの枠（私の推測の比）
+    groups = [pts] if kind == "face" else [[q] for q in pts]
+    out = []
+    for g in groups:
+        xs = [float(q[0]) for q in g]
+        ys = [float(q[1]) for q in g]
+        out.append([int(min(xs) - half), int(min(ys) - half), int(max(xs) + half) + 1, int(max(ys) + half) + 1])
+    return out
+
+
+def part_box_from_points(points: dict, kind: str):
+    """part_boxes_from_points の初めの 1 つ（顔の枠を 1 つだけ欲しいとき）。点が無ければ None"""
+    got = part_boxes_from_points(points, kind)
+    return got[0] if got else None
 
 
 def eye_tilt(points: dict) -> float | None:
@@ -386,6 +426,24 @@ def lines(image) -> dict:
     weight = float((band & dark).sum()) / max(int(band.sum()), 1)
     return {"readable": True, "gap": round(gap, 3), "contrast": round(contrast, 1),
             "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3)}
+
+
+def line_gap_mask(image, grow: int = 3):
+    """外の輪郭のうち、線（暗い画素）の無い所だけの囲み（L の絵）。lines が数える途切れと同じ物差し。
+    線の途切れを直すのは、途切れた所だけを囲んで描き直す（人の形全体を囲むと、描けている線まで描き替えた）。無ければ None"""
+    import numpy as np
+    from PIL import Image
+    lum = luminance(image)
+    m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    filled = _filled_silhouette(image)
+    edge = filled & ~_erode(filled, 1)
+    dark = lum <= np.percentile(lum[m], 20)
+    gap = edge & ~_dilate(dark, 2)
+    if not gap.any():
+        return None
+    return Image.fromarray((_dilate(gap, grow) * 255).astype("uint8"), "L")
 
 
 def outline_radius(image) -> int:
