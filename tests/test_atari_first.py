@@ -22,7 +22,7 @@ from atelier.ai import phase_items as items  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 from atelier.ai.engine import Stopped  # noqa: E402
-from tests.test_phases import CLEAN_HAND, HAND, Painter, silhouette_ink_off  # noqa: E402
+from tests.test_phases import CLEAN_HAND, HAND, Painter  # noqa: E402
 
 PROMPT = "1girl, red scarf"
 MARK = (1, 2, 3)   # 下塗りの出力に付ける印（左上の 1 画素）。印のある絵だけ手が崩れて見える偽の検品に使う
@@ -152,8 +152,7 @@ class AtariUntilFixedTest(unittest.TestCase):
         前は「残った崩れとして次の工程へ進みます」で線画へ持ち越し、仕上げでまた同じ崩れを直そうとして空振りした"""
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
-        with silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
-            got, said, kept = run(painter, C)
+        got, said, kept = run(painter, C)
         back = [g for g in got["redo"] if g["at"] == "アタリ"]
         self.assertTrue(back, said)
         self.assertTrue(any("線画へ持ち越さずに、サムネイルと土台から描き直します（アタリからサムネイルへ戻るのは 1 回目" in m for m in said))
@@ -323,8 +322,7 @@ class ThumbnailFirstTest(unittest.TestCase):
                 k = nth(image)
                 return {"readable": True, "bad": ["腕が 3 本"] if k is not None and k < 3 else [], "avoid": []}
 
-        with silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
-            got, said, kept = run(painter, C)
+        got, said, kept = run(painter, C)
         redo = [m for m in said if "サムネイルを描き直します" in m]
         # 人数と体の形は土台では見ず、サムネイルで見て描き直す（人数で 2 回、腕で 1 回。0.1.78〜0.1.93 は土台で見ていた）
         self.assertEqual(len(redo), 3, redo)

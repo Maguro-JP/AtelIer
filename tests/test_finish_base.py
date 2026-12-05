@@ -69,8 +69,7 @@ class BrokenBaseTest(unittest.TestCase):
 
     def test_broken_base_is_redrawn_and_the_sound_base_is_used(self):
         painter = SeedPainter()
-        with tp.silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
-            got, said = self.draw(painter, checks_with(painter, {SEED}))
+        got, said = self.draw(painter, checks_with(painter, {SEED}))
         seeds = [x[1] for x in scratch_paints(painter)]
         self.assertEqual(seeds, [SEED, SEED + phases.BASE_RESEED], painter.log)   # 崩れた土台の次に、種を替えた土台を 1 枚
         self.assertTrue(any("土台を描き直しています（2 枚目、理由: 手 1: 指が 6 本" in s for s in said), said)
@@ -148,8 +147,7 @@ class BrokenBaseTest(unittest.TestCase):
         （増やすと崩れが続くほど 1 枚が遅くなる。速さの直しは tests/test_base_speed.py が見る）"""
         painter = SeedPainter()
         bad = {SEED + k * phases.BASE_RESEED for k in range(3 + 1)}
-        with tp.silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
-            got, said = self.draw(painter, checks_with(painter, bad))
+        got, said = self.draw(painter, checks_with(painter, bad))
         steps = [x[2] for x in scratch_paints(painter)]
         self.assertEqual(steps, [20] * len(steps), steps)   # どの土台も初めの工程数のまま
         self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)

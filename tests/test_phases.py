@@ -4,7 +4,6 @@
 利用者に聞いて止まらず、絵の全体も描き直さない。絵を前のまま残し、残った崩れとして次の工程へ進み、最後に知らせる。
 累計は絵が変わった回だけを数える。
 偽の検品は必ず「何回目かで通る」形にして、試験が終わらなくならないようにする"""
-import contextlib
 import os
 import re
 import sys
@@ -236,23 +235,6 @@ class Painter(FakePainter):
         return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 5 + seed % 7))
 
 
-@contextlib.contextmanager
-def silhouette_ink_off():
-    """Painter の清書を、下塗りで色の上に乗せない（下塗りの線の乗せ方とは別の物を見る試験で使う。with でも、試験の飾りでも使える）。
-
-    Painter（と、それを継いで場面の絵を返す偽物）は線を描かず、どの工程でも色の薄い暗い面のある絵（figure など）を返す。
-    線画の工程の「線をそろえる」（pt.ink_levels）は色の薄い暗い面を線とみて黒にするので、この偽物の清書は線ではなく、
-    主役を塗りつぶした黒い影になる。下塗りでは画風を問わず清書の線を色の上に残す（利用者の決まり）ので、この影を乗せると
-    主役が黒く埋まり、別の物を見る試験（アタリ・サムネイル・土台の描き直し、文字・タイヤ・地平線の検品など）が
-    「下塗り: 色が付いていない」で止まる。
-    線を色の上に残す動きは、線画らしい清書を描く偽物で tests/test_base_coat_keeps_lines.py と tests/test_line_keep.py が見るので、
-    ここでは下塗りで線を乗せる・戻す所（pt.over_lines・pt.restore_lost_lines）だけを素通しにする。
-    pt.over_lines は線画の工程の「線の暗さを戻す」でも使うが、Painter の線画は濃い線が減らないので、そこは通らない"""
-    with mock.patch.object(pt, "over_lines", lambda color, line: color), \
-            mock.patch.object(pt, "restore_lost_lines", lambda color, line: color):
-        yield
-
-
 class ScenePainter(Painter):
     """描くたびに、決めた場面の絵を返す画家。場面は paint のたびに同じ絵（直しの描き直しは Painter の redraw がずらす）"""
 
@@ -376,7 +358,6 @@ class PhasesTest(unittest.TestCase):
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_flaws_add_fix_phases_until_passed(self):
         got, painter, seen, said, files = self.run_phases(always_bad=True)
         self.assertTrue(got["complete"])   # 全部の工程が検品を通ったときだけ完了として返る
@@ -453,7 +434,6 @@ class PhasesTest(unittest.TestCase):
         self.assertGreaterEqual(len(fixes), 1, got["history"])
         self.assertEqual(fixes, sorted(fixes))   # 直しを重ねるたびに強くする
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_clean_after_first_fix(self):
         got, painter, seen, said, files = self.run_phases(always_bad=False)
         self.assertEqual(got["left"], [])
@@ -488,7 +468,6 @@ class PhasesTest(unittest.TestCase):
             self.assertEqual(got["state"], "stopped")
             self.assertEqual(got["phase"], "サムネイル")   # 手を見る最初の所（土台の手・足・顔の確かめ）で止まった
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_draft_blocks_when_landmark_inspection_is_unreadable(self):
         """体の点を読めない絵は、崩れとして直し、読める絵になるまで先へ進まない。
         読めないかどうかは絵ごとに決める（最初の BAD_TIMES 枚は読めない）。呼んだ回数で決めると、同じ絵の読み直しを
@@ -550,7 +529,6 @@ class PhasesTest(unittest.TestCase):
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertFalse(any(x[0] == "redraw" for x in painter.log))
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_fix_masks_are_regions_only(self):
         """直しは囲みの中だけ（外は 1 画素も変えない）。手を替え尽くしても消えない崩れは聞いて止まらず、
         絵を前のまま残して残った崩れとして次の工程へ進み、最後まで描いて残った崩れを返す"""
@@ -584,7 +562,6 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(any("blue ribbon" in w for r in got["history"] for w in r["words"]))
         self.assertTrue(any("言葉を足しました" in s for s in said))
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_words_added_at_final_phase_return_to_drawing_stage(self):
         asked = {8: [("words", "blue ribbon"), "go"]}
 
@@ -643,7 +620,6 @@ class PhasesTest(unittest.TestCase):
 class NonPersonTest(unittest.TestCase):
     """人物以外（風景・物）の頼みでは、手・顔・体を見る模型を使わず、構図・色・光・背景だけを見る"""
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_landscape_skips_character_checks(self):
         seen = {"hands": 0, "body": 0, "pose": 0, "points": 0, "request": 0}
 
@@ -812,7 +788,6 @@ class NewChecksFlowTest(unittest.TestCase):
     def mends_of(self, got, item):
         return [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == item]
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_line_strength_not_checked_at_line_phase(self):
         """線の強弱は線画の確かめでは見ない（線画までは細い線で十分。強弱は清書の描く工程で
         付ける物で、線画で太らせる直しを繰り返すのは適所ではない）"""
@@ -831,7 +806,6 @@ class NewChecksFlowTest(unittest.TestCase):
         rows = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "線の強弱"]
         self.assertEqual(set(rows), {"線の仕上げ"})
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_line_shift_flagged_then_fixed(self):
         """線のズレ: 線が途中でずれているのを崩れとし、直し、確かめ直しで通る"""
         C, _seen = checks(always_bad=False)
@@ -840,7 +814,6 @@ class NewChecksFlowTest(unittest.TestCase):
         mends = self.mends_of(got, "線の途切れ")
         self.assertTrue(mends, got["history"])
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_dust_erased_and_recheck_passes(self):
         """ゴミ: 清書（線画の仕上げ）で小さなゴミを塊そのものだけ消す。線画の時点でゴミは無い。
         色の工程に入ってから出たゴミは仕上げで消さない（ゴミ取りは清書だけ、という利用者の規則）"""
@@ -866,11 +839,17 @@ class NewChecksFlowTest(unittest.TestCase):
         self.assertTrue(all(m["outside"] == 0 for m in mends))   # 囲みの外は 1 画素も変えない
         self.assertTrue(any("離れている" in f for f in got["left"]), got["left"])   # 直せないので残った崩れになる
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_horizon_tilt_rotated_and_recheck_passes(self):
         """画角: 傾いた地平線を回して直し、確かめ直しで通る"""
         C, _seen = _clean_checks()
-        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        from PIL import Image
+        # LandPainter はアタリまで風景を描き、そのあとは人物を描く偽物なので、清書は風景の線（傾いた地面と枠）、下塗りの色は
+        # 人物の絵になる。本物の流れでは清書と色の絵は同じ構図から出る（土台か線画に描き重ねる）。下塗りでは画風を問わず清書の
+        # 線を色の上に残すので、別の絵の線を人物に乗せると、主役の囲みが枠いっぱいに広がって「色が付いていない」になる。
+        # この試験はアタリの画角の直しを見る物なので、下塗りで乗せる線（pt.ink_lines_only の出す線）だけを白にする
+        no_ink = lambda line: Image.new("RGB", line.size, "white")   # noqa: E731
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "ink_lines_only", no_ink):
             # 「lake」を外した理由は test_landscape_skips_character_checks と同じ（水の無い偽の絵では水の光が読めない）
             got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k", checks=C)
         self.assertTrue(got["complete"], got.get("left"))
@@ -911,7 +890,6 @@ class NewChecksFlowTest(unittest.TestCase):
         self.assertTrue(any("背景が違う" in f for f in got["left"]), got["left"])
         self.assertFalse(any(m["item"] == "背景" and m.get("changed") for r in got["history"] for m in r.get("mends", [])))
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_animal_runs_face_feet_checks(self):
         """動物: 顔・目・足の検品を回す。人の手の指・服・等身・骨組みの検品は回さない"""
         C, seen = _clean_checks()
@@ -922,7 +900,6 @@ class NewChecksFlowTest(unittest.TestCase):
         self.assertEqual(seen["pose"], 0, seen)   # 人の骨組みの検品は使わない
         self.assertTrue(self.mends_of(got, "足"), got["history"])   # 足の崩れを直す工程が回った
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_robot_humanoid_runs_face_checks(self):
         """人型ロボット: 顔・目・足の検品を回す（動物と同じ）"""
         C, seen = _clean_checks()
@@ -932,7 +909,6 @@ class NewChecksFlowTest(unittest.TestCase):
         self.assertEqual(seen["body"], 0, seen)
         self.assertEqual(seen["pose"], 0, seen)
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_robot_box_is_object(self):
         """箱型ロボット: 物と同じ扱いで、顔・目・足の検品は回さない"""
         C, seen = _clean_checks()
@@ -976,7 +952,6 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertEqual(mends[0]["mend"], "光を付ける")
         self.assertGreaterEqual(mends[0]["diff"], phases.DIFF_MIN)
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_tire_roundness_flagged_then_redrawn(self):
         """タイヤの丸み: 丸くないタイヤを崩れとし、タイヤの枠を描き直す。直す言葉に丸いタイヤを入れる"""
         def counting_tire(_im):
@@ -1010,7 +985,6 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertEqual(mends[0]["mend"], "鏡写し")
         self.assertGreaterEqual(mends[0]["diff"], phases.DIFF_MIN)
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_tire_pair_flagged_then_redrawn(self):
         """左右のタイヤの大きさ: そろっていないタイヤを崩れとし、小さいタイヤの枠を描き直す"""
         def counting_sym(_im):
@@ -1025,7 +999,6 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         mends = self.mends_of(got, "左右対称")
         self.assertTrue(mends, got["history"])
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_vanishing_flagged_then_redrawn(self):
         """遠近の収束: 収束しない線を崩れとし、線の所の枠を描き直す。直す言葉に遠近を入れる"""
         def counting_vanish(_im):
@@ -1451,7 +1424,6 @@ class ManualRedoTest(unittest.TestCase):
                 self.assertEqual(retry_inputs[0], confirmed[0])
                 self.assertEqual(len([call for call in painter.log if call[0] == "paint" and not call[3]]), 1)
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_manual_redo_adds_phases(self):
         asked = []
 
@@ -1662,7 +1634,6 @@ seen = []
 class MissingBackRouteTest(unittest.TestCase):
     """欠陥を検出した工程が戻り先を返し忘れても、そのまま次工程へ流さない。"""
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_detected_thumbnail_defect_uses_default_route(self):
         class C:
             @staticmethod
@@ -1932,7 +1903,6 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertEqual(scratch, [5, 5 + phases.BASE_RESEED][:len(scratch)], painter.log)
         self.assertLessEqual(len(scratch), 2, painter.log)
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_people_unenclosable_is_carried_not_redrawn(self):
         import numpy as np
 
@@ -1953,7 +1923,6 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertTrue(any("人数が違う" in f for f in got["left"]))
         self.assertTrue(any("残った崩れとして次の工程へ進みます" in m for m in said))
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_extra_person_box_is_the_mask(self):
         import numpy as np
         state = {"n": 0}
@@ -1978,7 +1947,6 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertTrue(a[5:20, 45:60].all())   # 余分な人の枠を囲んだ
         self.assertFalse(a[30:90, 10:30].any())   # 本人は囲まない
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_unreadable_body_box_is_the_mask(self):
         import numpy as np
         seen = {"body": 0}
@@ -2001,7 +1969,6 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertTrue(a[20:80, 20:40].all())   # 読めなかった体の枠を囲んだ
         self.assertFalse(a[:, 45:].any())
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_every_scenario_keeps_outside(self):
         for always_bad in (False, True):
             C, _seen = checks(always_bad)
@@ -3121,10 +3088,11 @@ class ColoringDefectsTest(unittest.TestCase):
         self.assertTrue(calls, "色を寄せる直しが呼ばれていません")
         self.assertEqual(calls[0], max(phases.COLORS_MOST, 15))
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_blotch_mend_keeps_blotches_the_base_already_had(self):
         """斑点の直しは、土台には無かった斑点だけを消す。土台が初めから持っている斑点は、
         検品でも崩れに数えていない（土台の分は差し引いて数える）ので、直しが消すと土台の質感まで消える"""
+        SKIN = [8, 12, 56, 84]
+
         class P(ColoringPainter):
             def paint(self, prompt, seed, on_step=None, **kw):
                 self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
@@ -3132,7 +3100,11 @@ class ColoringDefectsTest(unittest.TestCase):
                 size = kw.get("size") or (64, 96)
                 im = Image.new("RGB", size, "white")
                 d = ImageDraw.Draw(im)
-                d.rectangle([16, 12, 48, 84], fill=(205, 175, 155))
+                # 肌の四角は、斑点から 9 画素より離れた所に縁を置く。この絵の清書には四角の輪郭が線として残り、下塗りでは画風を
+                # 問わず、色に埋もれた清書の線を塗りの上に戻す。斑点の検品は 9 画素の窓で平らにした絵と比べるので、戻した線が斑点の
+                # 縁から 4 画素の内にあると、線とつながって線の一部になるか、平らにした色が斑点の色に寄って縁が切れ、斑点に数えない
+                # （四角を x 16〜48 に置いたときは、3 つとも数えなかった）。この試験は直しが土台の斑点を残すかを見る物
+                d.rectangle(SKIN, fill=(205, 175, 155))
                 for (x, y) in ((36, 44), (36, 66)):   # 土台からある斑点（目の光の近くは検品の輪が切れるので置かない）
                     d.rectangle([x, y, x + 7, y + 7], fill=(120, 60, 50))
                 return im
@@ -3141,7 +3113,7 @@ class ColoringDefectsTest(unittest.TestCase):
                 from PIL import Image, ImageDraw
                 im = Image.new("RGB", size, "white")
                 d = ImageDraw.Draw(im)
-                d.rectangle([16, 12, 48, 84], fill=(205, 175, 155))
+                d.rectangle(SKIN, fill=(205, 175, 155))
                 for (x, y) in ((36, 44), (36, 66), (20, 40)):   # 3 つ目が新しくできた斑点
                     d.rectangle([x, y, x + 7, y + 7], fill=(120, 60, 50))
                 r = 2
@@ -3282,7 +3254,6 @@ class EraseThenDrawOrderTest(unittest.TestCase):
     書いてから消す順番になっている）。前は手・足・顔だけが消してから描いていて、
     アタリの骨組み・線の途切れなどは古い線の上に描いていた（薄く残って二重になる）"""
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_form_mends_erase_before_drawing(self):
         class Rec(Painter):
             def __init__(self):
@@ -4309,7 +4280,6 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertTrue(got["complete"], got.get("left"))
         self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
         """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
         大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
@@ -4497,9 +4467,13 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
             @staticmethod
             def points(image):
+                # 正面の顔として両耳を置く。片耳だけだと顔の囲み（pt.face_box）が顔の中心から 1 画素ずれ、反転して見る検品で
+                # 髪の黒い縁が重ならない。下塗りでは画風を問わず清書の線を色の上に残すので、この偽物の清書の髪の塊（64×96 の
+                # 絵では線の太さに収まる）が色の上に乗り、ずれた囲みでは反転の差が境（pt.FLIP_MOST）を越えて仕上げの直しが起きる。
+                # この試験は直しの広げを見る物で、反転の検品は見ない
                 w, h = image.size
                 return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
-                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15),
+                        "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
                         "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
 
             @staticmethod
@@ -4521,7 +4495,6 @@ class LineStageRedrawScaleTest(unittest.TestCase):
                         say=lambda _s: None, checks=C)
         return painter.scales
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_line_stage_mends_do_not_upscale(self):
         # hands の呼び出し順: 1=土台の計測（アタリの確かめは土台と同じ構図の間、この計測を使い回す）, 2=線画の確かめ, 3=仕上げの確かめ
         got = self.run_with(1)   # 手がずっと崩れる。アタリで直りきらないので、サムネイルと土台から描き直して何度も直す（F58）
@@ -4532,7 +4505,6 @@ class LineStageRedrawScaleTest(unittest.TestCase):
         self.assertTrue(any(st_ < 20 for st_, _sc in got), got)   # 線の段階の直しが実際に起きている
         self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しも広げない（パーツは線画で直さない）
 
-    @silhouette_ink_off()   # 清書が塗りつぶしの影になる偽物で、下塗りの線の乗せ方とは別の物を見る試験
     def test_finish_stage_mends_keep_the_upscale(self):
         # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
         # 模型の描き直しが 2 回とも差 0.0 だったため）。描き直しに進んだ分は今までどおり広げる

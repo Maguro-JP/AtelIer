@@ -842,6 +842,41 @@ def over_lines(color, line):
     return Image.fromarray(np.clip(c * ln, 0, 255).astype("uint8"))
 
 
+LINE_FILL_REACH = 4      # 線と塗りつぶした面の境: 暗い所の縁からこの画素数より奥まで暗い所を、塗りつぶした面の候補とみる
+                         # （太さ 8 画素までは線に数える。本物の線画の線の太さは 3〜5 画素。docs/knowledge/line-keep.md。私の推測）
+LINE_FILL_SHARE = 0.002  # 同じ所: 奥の画素の塊が絵の面積のこの割合に満たない物は、線の太い所や線どうしの交わりとみて線に残す
+                         # （本物の清書 run46161 の 768×1152 で一番大きい奥は 282 画素、面積の 0.03%。私の推測）
+
+
+def ink_lines_only(line):
+    """線のレイヤーから、塗りつぶした暗い面（影や髪を黒で塗った所）を紙の白にした絵を返す。線だけが残る。
+
+    下塗りで色の上に残すのは線で、面の色は色の絵が決める（線は塗りの上、塗りは線の内側）。清書の塗りつぶした面まで
+    色の上に乗せると、そこの色が黒く埋まる（線画の工程の「線をそろえる」は色の薄い暗い面も黒にするので、清書が主役を
+    塗りつぶした影になることがある）。面は、暗い画素（明るさ 128 未満）のうち縁から LINE_FILL_REACH 画素より奥にある所が
+    絵の面積の LINE_FILL_SHARE 以上の塊になった物と、そこから面の縁まで。小さな奥（太い線、線の交わり）は線に残す。
+    面の縁の 1 画素の滲みも白にする（乗算で面の形の薄い輪郭が残らないように）"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    src = line.convert("RGB")
+    dark = np.asarray(luminance(src)) < 128
+    if not dark.any():
+        return src
+    deep = ndimage.distance_transform_edt(dark) > LINE_FILL_REACH
+    if not deep.any():
+        return src
+    lab, n = ndimage.label(deep)
+    sizes = ndimage.sum(deep, lab, range(1, n + 1))
+    deep = np.isin(lab, np.flatnonzero(np.asarray(sizes) >= LINE_FILL_SHARE * dark.size) + 1)
+    if not deep.any():
+        return src
+    fill = ndimage.distance_transform_edt(~deep) <= LINE_FILL_REACH + 1
+    a = np.asarray(src).copy()
+    a[fill] = 255
+    return Image.fromarray(a)
+
+
 def underlay(line, rough, strength=0.35):
     """線のレイヤーの下に、ラフを薄くして敷いた、見せるための合成。
 

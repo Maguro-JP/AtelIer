@@ -150,7 +150,7 @@ COVERAGE_MOST = 0.10  # 下塗り: 主役の輪郭の内側で紙の色のまま
 LINE_FAT_MOST = 0.5    # 下塗り: 描き重ねで線のすぐ外側に増えた暗い画素が、線の画素のこの割合を超えたら、線が太ったとみる（私の推測）
 LINE_KEPT_DROP = 0.03  # 線画から後の工程の出口: 清書の線が残る割合（pt.line_kept）が入り口の絵よりこれだけ下がったら、その工程の出力を採らない（私の推測）
 LINE_SMEAR_MOST = 0.15  # 線を強調しない画風の、下塗りより後の工程の出口: 消えた線の墨のうち線のすぐ外側へ移った割合（pt.line_smear）がこれを超えたら、色で覆ったのではなく線をぼかした・少しずらしたとみて、その工程の出力を採らない（私の推測）
-LINE_MOVED_MOST = 0.3  # 同じ所: 線の消えた所の近くに新しく出た線の割合（pt.line_moved）がこれを超えたら、線がずれた・二重になったとみて採らない（私の推測）
+LINE_MOVED_MOST = 0.3  # 同じ所と下塗り（画風を問わない）: 線の消えた所の近くに新しく出た線の割合（pt.line_moved）がこれを超えたら、線がずれた・二重になったとみて採らない（私の推測）
 LINE_LOSS_MOST = 0.02  # 色・仕上げの工程の出口: 清書の線のうち、合成で暗く残っていない割合がこれを超えたら埋もれ（私の推測）
 PEN_SKIP = ("hard", "width")   # 門で比べない項目: 鉛筆のラフをペンでなぞる所。ペンの線は鉛筆より縁が締まり、太くなるのが正しい
 LINE_SKIP = ("hard",)          # 門で比べない項目: 色の絵に清書の線を戻す・乗せる所。色の面に黒い線が乗ると、縁の明るさの段は必ず大きくなる（下塗りは画風を問わず、下塗りより後は線を強調する画風の頼みのときだけ通る所）
@@ -1313,7 +1313,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
         色は「下塗り」レイヤーに置き、清書は別に保存する。下塗りでは画風を問わず、清書の線を色の上に残す
-        （線は塗りの上、塗りは線の内側）。色で線が消えてよいのは、下塗りより後の工程で、線を強調しない画風のときだけ。
+        （線は塗りの上、塗りは線の内側）。線を強調しない画風で残すのは線だけで、清書の塗りつぶした面は色の絵の色にする。
+        描き重ねが線をずらした色の絵は、線を戻すと二重になるので採らず、土台を下塗りにする。
+        色で線が消えてよいのは、下塗りより後の工程で、線を強調しない画風のときだけ。
         keep_tone は掛けない。pt.guard は色を土台（線の絵）に合わせて戻すので、せっかくのせた色が消える。
         途中の絵（on_preview）は渡さない。色をのせた絵がそのまま工程の絵になるので、途中の絵と工程の絵が同じになり、同じ絵を続けて出すことになる"""
         img, words = st["image"], []
@@ -1370,6 +1372,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("下塗りの色に粒が出たので、面の色に寄せて平らにします（下塗りはベタ塗り）")
                 color = admit(color, flat, "下塗り（粒を平らにする）")
         line = pt.whiten_paper(st["layers"].get("清書") or img)
+        # 色の上に残すのは清書の線だけ。清書の塗りつぶした面（影・黒い塊）まで乗せると、そこの色が黒く埋まる。
+        # 線を強調しない画風では線は下絵で、面の色は色の絵が決める（塗りは線の内側）。線を強調する画風は、清書をそのまま乗せる
+        ink = line if strong_lines else pt.ink_lines_only(line)
         numbers = {}
         if over_base and color.size == line.size:
             # 色の絵が線画の線を埋めた所だけ、線画の線を塗りの上に戻す。前は色の絵の線をそのまま使い、
@@ -1377,8 +1382,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 色の絵の線を全部消して清書の線を乗せ直すと、線の周りの色まで埋めて顔と輪郭を潰した（検証 46127844791）ので、
             # 線が残っている所は色の絵のまま触らない
             numbers.update({"line_lost_color": round(pt.line_loss(line, color), 3)})
+            if pt.line_like(line):
+                # 描き重ねが線画の線を消して、その近くに線を描き直した（線がずれた）色の絵に、埋もれた線だけを戻すと、
+                # ずれた線の隣に清書の線が並んで二重になる（本物の下塗り pr1201b で手の輪郭が二重になった。門は通った）。
+                # 線を崩した下塗りは採らず、描き重ねる前の色の絵（土台。線は清書と同じ所にある）を下塗りにする。画風を問わない
+                kept_under, kept_color = pt.line_kept(ink, under), pt.line_kept(ink, color)
+                moved = pt.line_moved(ink, under, color)
+                numbers.update({"line_kept_color": round(kept_color, 3), "line_moved_color": round(moved, 3)})
+                # ずれは、線画の線が土台より LINE_KEPT_DROP より多く消えたときだけ見る（line_guard と同じ）。消えた線が数画素だけだと
+                # 割合の分母が小さく、目の光が瞼の線に掛かった所のような、ずれではない明るさの変わり目でも割合が大きくなる
+                # （偽の絵で、消えた線 4 画素・近くの新しい線 4 画素で 1.0 になった）
+                if kept_color < kept_under - LINE_KEPT_DROP and moved > LINE_MOVED_MOST:
+                    gate_log.append({"where": "下塗り（線のずれ）", "why": [f"線画の線が残る割合 {kept_under:.3f} → {kept_color:.3f}",
+                                                                      f"線画の線の近くに新しく出た線の割合 {moved:.3f}"]})
+                    say("下塗りで線画の線がずれたので（埋もれた線を戻すと二重になります）、描き重ねる前の色の絵を下塗りにします")
+                    color = under
             # 下塗りで線画の線を崩さないのは画風を問わない決まりなので、線を強調しない画風でも戻す
-            out = admit(color, pt.restore_lost_lines(color, line), "下塗り（線を戻す）", skip=LINE_SKIP) if pt.line_like(line) else color
+            out = admit(color, pt.restore_lost_lines(color, ink), "下塗り（線を戻す）", skip=LINE_SKIP) if pt.line_like(line) else color
             numbers.update({"line_lost": round(pt.line_loss(line, out), 3)})
             st["layers"]["下塗り"] = color
             for lname, limg in st["layers"].items():
@@ -1389,7 +1409,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
             # 線は清書レイヤーだけが持ち、下塗りレイヤーは色だけにする（画風を問わない。上の土台に描き重ねた所と同じ決まり）
             color = pt.strip_own_lines(color, line)
-            out = admit(color, pt.over_lines(color, line), "下塗り（線を乗せる）", skip=LINE_SKIP)
+            out = admit(color, pt.over_lines(color, ink), "下塗り（線を乗せる）", skip=LINE_SKIP)
         else:
             say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
             out = color

@@ -26,7 +26,7 @@ sys.path.insert(0, str(ROOT))
 from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_items as items  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
-from tests.test_phases import HAND, CLEAN_HAND, Painter, silhouette_ink_off  # noqa: E402
+from tests.test_phases import HAND, CLEAN_HAND, Painter  # noqa: E402
 
 _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
@@ -337,8 +337,7 @@ class PictureFlawsTest(unittest.TestCase):
             def paint(self, prompt, seed, on_step=None, **kw):
                 im = super().paint(prompt, seed, on_step=on_step, **kw)
                 return sign(im, int(im.width * 0.68), 20, 13, fill=(60, 60, 60))   # 右上の紙の所に、頼んでいない文字
-        with silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
-            got, said = run(TextPainter(), make_checks(), size=(256, 384))
+        got, said = run(TextPainter(), make_checks(), size=(256, 384))
         text_mends = mends(got, "文字")
         self.assertTrue(text_mends, [s for s in said if "文字" in s][:5])
         self.assertTrue(all(m["mend"] == "文字を背景で埋める" for m in text_mends))   # 模型で描き直さない
