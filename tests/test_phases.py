@@ -906,17 +906,22 @@ class NewChecksFlowTest(unittest.TestCase):
             from PIL import Image
             self.assertEqual(pt.dust(Image.open(row["image"]))["count"], 0)
 
-    def test_detached_part_carried_not_redrawn(self):
-        """位置ずれ: 体から離れた物を崩れとし、アタリで直す工程（欠片を消す・体へ寄せる）が回る。偽の模型では直せないので、
-        アタリで止めて聞く（全体の描き直しはしない）。利用者が「このまま進む」を選べば最後の工程まで進み、残った崩れとして出す"""
+    def test_detached_part_pulled_in_not_redrawn(self):
+        """位置ずれ: 体から離れた物を崩れとし、アタリで直す工程が回る。アタリのずれは絵そのものを動かして直す決まりどおり、
+        離れた物を切り取って体のそばへ貼り直して直す（部位分けの模型が無いこの試験では、位置ずれの検品が数えた塊そのものを寄せる）。
+        サムネイルと土台を種を替えて描き直すくじの引き直しも、全体の描き直しも、残った崩れとしての持ち越しもしない。
+        直しきれたので、最後の工程まで進んで complete になる"""
         C, _seen = checks(always_bad=False)
-        got = self.run_draw(DetachedPainter(), "1girl, red scarf", C, ask=lambda *a: phases.GO_ON)
-        self.assertFalse(got["complete"])
+        painter = DetachedPainter()
+        got = self.run_draw(painter, "1girl, red scarf", C, ask=lambda *a: phases.GO_ON)
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         mends = self.mends_of(got, "位置ずれ")
         self.assertTrue(mends, got["history"])
-        self.assertTrue(all(m["outside"] in (0, None) for m in mends))   # 囲みの外は 1 画素も変えない（空振りの手は外の差を持たない）
-        self.assertTrue(any("離れている" in f for f in got["left"]), got["left"])   # 直せないので残った崩れになる
+        self.assertTrue(all(m["outside"] in (0, None) for m in mends))   # 切り取った所と貼った所の外は 1 画素も変えない（空振りの手は外の差を持たない）
+        self.assertTrue(any(m.get("tool") == "pull_in" and m["changed"] for m in mends), mends)
+        self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)   # 白紙から描くのは 1 回だけ
+        self.assertFalse(any("離れている" in f for f in got["left"]), got["left"])
+        self.assertTrue(got["complete"], got["left"])
 
     def test_horizon_tilt_rotated_and_recheck_passes(self):
         """画角: 傾いた地平線を回して直し、確かめ直しで通る"""
@@ -2258,7 +2263,7 @@ class RecordingPainter(Painter):
 
 
 def missing_item_checks():
-    """頼んだ物だけをいつも欠落させる検品。構図の直し（アタリ全体の描き直し）を単独で試す。
+    """頼んだ物だけをいつも欠落させる検品。アタリの頼んだ物の直し（服・髪・持ち物の囲みの中）を単独で試す。
     欠落はずっと残るので、直しは MENDS 回まで重ねてから聞く工程へ進む（完了は見ない）"""
     class C:
         @staticmethod
@@ -2287,9 +2292,9 @@ def missing_item_checks():
 
 
 class MendFixTest(unittest.TestCase):
-    """直しが直せない欠陥の回帰試験。手・足・顔の形の崩れは、崩れた形をなぞらないよう消してから描き直す。
-    渡す言葉は頼みの訳のまま（決まった直しの言葉に置き換えない）。構図の崩れ（頼んだ物が無い・物が離れている）は、
-    囲みの中だけでは直せないのでアタリ全体を描き直す（絵から絵）。"""
+    """直しが直せない欠陥の回帰試験。手・足・顔の形の崩れの直しに渡す言葉は頼みの訳のまま（決まった直しの言葉に置き換えない）。
+    頼んだ物が無い崩れも、土台の囲みの中だけを描き直し、絵全体（アタリ全体）は描き直さない
+    （利用者の決まり: 囲みの外は 1 画素も変えず、絵全体を描き直さない）。"""
 
     def test_hand_mend_keeps_the_request_and_does_not_erase_color(self):
         """手の形の崩れの直しは、アタリで色の絵（土台）の囲みの中を、先に消さずに描き直す（囲みを丸ごと消して描くと、
@@ -3671,9 +3676,12 @@ class CarriedFlawGuardTest(unittest.TestCase):
         from atelier.ai import phase_plan
         patched = [list(x) for x in phase_plan.PHASE_ITEMS]
         patched[4] = patched[4] + ["位置ずれ"]   # 下塗りの並びに位置ずれを足す（が、下塗りの検品は離れた物を測らない）
-        painter = DetachedPainter()   # 離れた物がずっと残る絵（アタリで直しても消えない）
+        painter = DetachedPainter()
         C, _seen = checks(False)
+        # 離れた物がずっと残る絵（アタリで直しても消えない）にする。アタリは囲みの描き直しで直らない離れた物を切り貼りで体のそばへ
+        # 寄せて直すので、寄せる道具が何も見つけない（枠に合う塊が無い）形にして、アタリから持ち越す崩れを作る
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "detached_pull", lambda _im, _boxes: []), \
                 mock.patch.object(phase_plan, "PHASE_ITEMS", patched):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
         self.assertFalse(got["complete"])
@@ -4399,18 +4407,21 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertEqual(late, [], self.mend_phases(got, "骨組みの比"))   # 線画から後では描き直さない
         self.assertTrue(seen["pose"])                                       # 確かめはする
 
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+    def test_large_horizon_tilt_found_at_line_phase_of_a_landscape_is_not_mended(self):
+        """画角（人物の無い風景のまま最後まで描く絵）: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
+        サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
+        （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
         seen = {"horizon": 0}
 
         def fake_horizon(_im):
             seen["horizon"] += 1
-            # 1 回目=サムネイル、2 回目=アタリは水平。3 回目=線画で初めて 12 度の傾きが見つかる。
-            # 描き直し後の 4 回目以降は水平に戻る
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 3 else 0.0}
+            # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
+            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
+            # 12 度の傾きが見つかる。3 回目以降は水平
+            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
 
+        # 画家は最後まで傾いていない風景を返す（下の試験の LandPainter は 3 回目から人物の絵になる）。
+        # 色・仕上げの場面の検品が通らなくても、線画の傾きを直さず、戻らず、残った崩れに入れることは確かめられる
         class LP(ScenePainter):
             scene = staticmethod(lambda size: tilted_land(size, slope=0.0))
 
@@ -4418,21 +4429,21 @@ class PhaseScopeTest(unittest.TestCase):
                 mock.patch.object(pt, "horizon", fake_horizon):
             got = phases.draw(LP(), "mountain, field", 5, (128, 96), Path(d) / "k",
                               say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
+        self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
+        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
 
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+    def test_large_horizon_tilt_found_at_line_phase_is_not_mended(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
+        サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
+        （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
         seen = {"horizon": 0}
 
         def fake_horizon(_im):
             seen["horizon"] += 1
             # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
             # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
-            # 12 度の傾きが見つかる。描き直しのあとの 3 回目以降は水平に戻る
+            # 12 度の傾きが見つかる。3 回目以降は水平
             return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
 
         # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
@@ -4441,9 +4452,9 @@ class PhaseScopeTest(unittest.TestCase):
                 mock.patch.object(pt, "horizon", fake_horizon):
             got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
                               say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
+        self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
+        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
 
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
         seen = {"hands": 0}

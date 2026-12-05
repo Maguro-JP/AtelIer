@@ -3024,15 +3024,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return _grow(_to_l(m), REDRAW_PAD)
 
     def pull_in(base_img, res):
-        """体から離れた大きい塊のうち、部位分けで人の部位（1〜17）と読めた物だけを、体へ一番近い画素まで寄せる（ペット・背景の物は動かさない）。
-        返すのは (新しい土台, changed, 同じ変形の関数) か None"""
+        """体から離れた大きい塊を、描き直さずに切り取って体へ一番近い画素まで寄せる（切り貼り）。
+        部位分けの模型があれば、人の部位（1〜17）と読めた物だけを寄せる（ペット・背景の物は動かさない）。
+        部位分けの模型が無いときは、位置ずれの検品（detached）が今の土台で数えた塊そのもの（枠と同じ大きさの塊）だけを寄せる
+        （phase_tools.detached_pull。枠に重なるだけの体の内側の線や隣の指は動かさない）。前は部位分けの模型が無いと寄せる手が無く、
+        離れた物を直さずにアタリで止まった。返すのは (新しい土台, changed, 同じ変形の関数) か None"""
         import numpy as np
         from scipy import ndimage
         from atelier.ai import phase_moves as mv
-        seg = pt.parts(base_img)
         boxes = [b for b, t in (res.get("regions") or []) if t == "part"]
-        if seg is None or not boxes:
+        if not boxes:
             return None
+        seg = pt.parts(base_img)
+        if seg is None:
+            pulls = pt.detached_pull(base_img, boxes)
+            if not pulls:
+                return None
+            from PIL import ImageChops
+            new, changed, moves = base_img, None, []
+            for _b, piece, dx, dy in pulls:
+                new, ch = mv.cut_place(new, piece, dx=dx, dy=dy)
+                changed = ch if changed is None else ImageChops.lighter(changed, ch)
+                moves.append((piece, dx, dy))
+
+            def move(im, moves=tuple(moves)):
+                for piece, dx, dy in moves:
+                    im = mv.cut_place(im, piece, dx=dx, dy=dy)[0]
+                return im
+            return seam_redraw("位置ずれ", new, mv.seam_band(changed, 3)), changed, move
         person = seg > 0
         lab, n_ = ndimage.label(person)
         if n_ < 2:
