@@ -2196,10 +2196,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 工程をまたいで持ち越さない（工程に入るたびに phase_row が、その工程の分を消す）
     no_progress: dict = {}
     best: dict = {}   # 工程と項目の組ごとの、それまでで一番軽い崩れの重さ（進んだかどうかを比べる相手）
-    # 工程と項目の組ごとの、直しを戻した見張りの理由（"斑点"、"責任"）。同じ理由で戻された直しを、同じ系統のやり方
+    # 工程と項目の組ごとの、直しを戻した見張りの理由（"斑点"、"門の斑点"、"責任"）。同じ理由で戻された直しを、同じ系統のやり方
     # （囲みを広げ・強さを上げ・種を替えた描き直し）のまま繰り返さず、次の試しを理由に合うやり方に替える合図にする。
     # 本物の模型の回で、仕上げの手の直しが 3 回とも斑点の見張りで戻され、同じ描き直しを繰り返して 43 分かかった（帳簿 B-175）
     turned: dict = {}
+    # 斑点で戻された直しの絵（工程と項目の組ごとに 1 枚、(直す前の絵, 戻された絵, 囲み, 強さ)）。次の試しは模型で描き直さず、
+    # この絵の新しい塊だけを直す前の画素に戻して確かめる。描き直しは 1 回 12〜16 分かかり、同じ模型の描き直しは同じように塊を散らす
+    held: dict = {}
     # アタリで実際に直しをかけた構成の項目。アタリで手を尽くした構成を、線画以降で
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
@@ -2262,7 +2265,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             final[i] = row
             history.append(row)
             phase_left[str(i)] = {}
-            for counts in (no_progress, best, turned):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
+            for counts in (no_progress, best, turned, held):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
                 for key in [x for x in counts if x.startswith(f"{i}:")]:
                     counts.pop(key, None)
             moved.difference_update({x for x in moved if x.startswith(f"{i}:")})
@@ -3427,16 +3430,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 1 回の直しが重くなる（画素数 2.25 倍）。色の段階の直しは今までどおり広げる。
                                 # 速さも工程ごとに分ける（序盤は軽く、清書以降はそのまま）。
                                 # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
-                                s0 = steps(stage_steps(i))
-                                try:
-                                    raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step,
-                                                         max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
-                                finally:
-                                    unsteps(s0)
-                                if how.get("mask") == "wear":
-                                    raw = keep_tone(raw, cur, "服・髪・持ち物", m)
-                                tried = _inside(raw, cur, m)
-                                if clean and how.get("mask") not in ("boxes", "regions"):
+                                reuse = held.pop(tkey(i, item), None) if how.get("mask") != "pen" else None
+                                if reuse is not None and (reuse[0] is not cur or turned.get(tkey(i, item)) not in ("斑点", "門の斑点")):
+                                    # 間に別の項目の直しが採られて絵が替わった（前の試しの絵は今の絵の直しではない）か、
+                                    # 最後に戻した理由が斑点ではない（塊を戻しても同じ理由では通らない）
+                                    reuse = None
+                                if reuse is not None:
+                                    # 前の試しが斑点で戻された。同じ模型の描き直しは同じように塊を散らすので、模型で描き直さず
+                                    # （囲みを広げず・強さを上げず・種も替えず）、前の試しで描いた絵の新しい塊だけを下で直す前の画素に戻す
+                                    _c, tried, m, strength = reuse
+                                    say(f"「{item}」は模型で描き直さず、前の試しで描いた絵を使います")
+                                else:
+                                    s0 = steps(stage_steps(i))
+                                    try:
+                                        raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step,
+                                                             max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
+                                    finally:
+                                        unsteps(s0)
+                                    if how.get("mask") == "wear":
+                                        raw = keep_tone(raw, cur, "服・髪・持ち物", m)
+                                    tried = _inside(raw, cur, m)
+                                if reuse is None and clean and how.get("mask") not in ("boxes", "regions"):
                                     # 後始末の検品: 消して描き直した直しで、消した物の欠片が
                                     # 自動で作った囲みの縁の外に残っていたら、その直しの中で消す。
                                     # 検品で場所が決まった直しは、囲みの外の線と塗りに触れない。
@@ -3461,17 +3475,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 線を描き直しただけで「新しい暗い塊」に数えられる（本物の線の絵どうしで 1047 個。アタリの手の直しが、
                                 # この見張りで 4 回採られなかった記録がある）。線の絵は、下の門（1 枚ずつ測る物差し）だけで見る
                                 colored = not pt.line_like(cur)
-                                if colored and tried is not cur and turned.get(tkey(i, item)) == "斑点":
-                                    # 前の試しが斑点の見張りで戻された。囲みを広げ・強さを上げ・種を替えた描き直しも、同じ模型の描き直しで
-                                    # 同じように塊を散らす。見張りにかける前に、新しい塊とブツブツだけを直す前の画素に戻す（囲みの外は
-                                    # _inside で元のまま、囲みの中も前の画素へ戻すだけで消さない）。直しの本体は残る
-                                    back = pt.restore_new_marks(cur, tried)
+                                back_why = turned.get(tkey(i, item)) if colored and tried is not cur else None
+                                if back_why in ("斑点", "門の斑点"):
+                                    # 前の試しが斑点で戻された。見張りにかける前に、戻した物差しで新しく出た塊だけを直す前の画素に戻す
+                                    # （斑点の見張りは差で数える物差し restore_new_marks、門は 1 枚ずつ測る物差し restore_new_specks。
+                                    # 囲みの外は _inside で元のまま、囲みの中も前の画素へ戻すだけで消さない）。直しの本体は残る
+                                    back = (pt.restore_new_marks(cur, tried) if back_why == "斑点"
+                                            else pd.restore_new_specks(cur, tried, m))
                                     if back is not tried:
                                         say(f"「{item}」の直しは前に斑点で戻されたので、新しい塊だけを直す前の絵に戻してから確かめます")
                                         tried = back
                                         dd = diff(cur, tried, m)
                                 if colored and (pt.new_specks(cur, tried) > SPECKS_MOST or pt.new_bumps(cur, tried) > SPECKS_MOST):
                                     say(f"「{item}」の描き直しで斑点（新しい暗い塊・ブツブツ）が増えたので、採用しません")
+                                    if back_why != "斑点" and reuse is None:
+                                        held[tkey(i, item)] = (cur, tried, m, strength)   # 塊を戻していない描き直し。次の試しで塊だけを戻す
                                     tried = cur
                                     dd = diff(cur, tried, m)
                                     s["rejected"] = True
@@ -3484,7 +3502,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     gated = admit(cur, tried, f"「{item}」の直し")
                                     if gated is cur:
                                         if colored and any(w.startswith("斑点") for w in gate_log[-1]["why"]):
-                                            turned[tkey(i, item)] = "斑点"   # 門も斑点で戻した。次の試しは斑点の見張りと同じく塊を戻す
+                                            # 門が斑点で戻した。次の試しは、門の物差しで新しく出た塊を戻す（見張りの物差しでは戻しきれない）
+                                            if back_why != "門の斑点" and reuse is None:
+                                                held[tkey(i, item)] = (cur, tried, m, strength)
+                                            turned[tkey(i, item)] = "門の斑点"
                                         tried = cur
                                         dd = diff(cur, tried, m)
                                         s["rejected"] = True
