@@ -737,6 +737,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.addDockWidget(Qt.RightDockWidgetArea, ldock)
         self.canvas.marked.connect(lambda: self.mode.setCurrentIndex(2))
         self.canvas.redpen.on_change = self._redpen_changed   # 赤ペンで囲んだら、AI の欄を「直す」にする
+        self.canvas.file_state = (self._files_now, self._files_back)   # 元に戻すで前の絵に戻ったら保存先も戻す
         self.canvas.note_wanted.connect(self.edit_note)
         self.canvas.autosel_wanted.connect(self.run_autosel)
         self.canvas.layer_deleted.connect(self.trash_layer_file)

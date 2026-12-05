@@ -91,7 +91,9 @@ def _strength(w, arg):
 def _canvas_size(w, arg):
     nums = [int(n) for n in re.findall(r"\d+", str(arg))]
     if len(nums) >= 2:
-        w.canvas.new_canvas(nums[0], nums[1])
+        # メニューの新しいキャンバスと同じ道で替える。canvas.new_canvas は元に戻すの記録ごと消して保存先も残すので、
+        # 描いた絵が戻らず、続けて保存すると前の作業ファイルを白い絵で上書きした
+        w.new_blank(nums[0], nums[1])
 
 
 COMMANDS: list[Command] = [

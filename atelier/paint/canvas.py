@@ -55,19 +55,22 @@ class Layer:
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
 
 
-def preload(path) -> None:
+def preload(path) -> bool:
     """絵を裏の糸で先に読んでおく（PNG を戻すのに 832×1216 で 25〜50 ミリ秒かかり、置くたびに画面が止まった）。
-    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない"""
+    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない。
+    読めたかを返す。絵を開く前に、今の絵を置き換えてよいかを 1 回の読み込みで決めるため（2 度読まない）"""
     import os
     try:
         stamp = os.stat(path).st_mtime_ns
     except OSError:
-        return
+        return False
     img = QImage(str(path))
-    if not img.isNull():
-        _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
-        while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
-            _PRELOADED.pop(next(iter(_PRELOADED)))
+    if img.isNull():
+        return False
+    _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
+    while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
+        _PRELOADED.pop(next(iter(_PRELOADED)))
+    return True
 
 
 def _load(path: str) -> QImage:
@@ -212,10 +215,22 @@ class Canvas(QGraphicsView):
         self._buffer_rect: QRectF | None = None   # 線の下書きに描いた四角。None は分からない（全面を重ねる）
         self._spare: QImage | None = None         # 使い終えて消してある下書き（次の線で使い回す）
         self.carry = 0.0
+        # 今の絵の作業を残す置き場の鍵（絵の道。窓が決める。絵ごとの作業に残さない絵は None）。並びの丸ごとの 1 手に一緒に積み、
+        # 元に戻す・やり直すで絵の境目をまたいだら、戻った絵の鍵に戻す（_work_back）。窓が別に持つと、元に戻すで前の絵へ戻っても鍵が開いた絵のまま残り、
+        # 絵を替える・閉じるときの保存が前の絵を開いた絵の作業に書いて、残っていた作業を上書きした。
+        # 鍵には絵を置いた回の番号を添える（work_key の setter）。その絵をあとで置き直して作業が先へ進んでいれば、前の回の状態に戻っても鍵は戻さない
+        self._work_key: str | None = None
+        self._work_turn = 0                       # 今の鍵の絵を置いた回の番号（鍵が無ければ 0）
+        self._work_turns = 0                      # これまでに振った回の番号の数
+        self._work_newest: dict[str, int] = {}    # 絵ごとの、一番新しく置いた回の番号
         self.undo_stack: list[tuple] = []
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
         self.redo_stack: list[tuple] = []
+        # 窓の保存先（作業ファイル・開いた画像の道）を読む関数と戻す関数の組。窓が渡す（無いときは保存先を積まない）。
+        # 絵が丸ごと替わる 1 手（snapshot_all の whole）に保存先も積み、元に戻すで前の絵に戻ったら保存先も前の物に戻す。
+        # 戻さないと保存先が開いた作業ファイルのまま残り、続けて保存すると、開いた作業ファイルを前の絵で確かめも無く上書きした
+        self.file_state = None
         self.last: QPointF | None = None
         self.pressure = 1.0
         self._stroke_pressure: float | None = None   # 線の中で、前の区切りの終わりの筆圧（区切りの中でなめらかに変える）
@@ -334,9 +349,16 @@ class Canvas(QGraphicsView):
         self._reset([Layer("背景", blank(w, h, QColor("white"))), Layer("レイヤー 1", blank(w, h))], 1)
 
     def show_image(self, path: str):
-        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す"""
-        img = QImage(path).convertToFormat(QImage.Format_ARGB32_Premultiplied)
-        self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1)
+        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す。
+        読めない絵（壊れた・Qt の読み込みの上限を超える）は _load が止める。前は確かめずに 0×0 のキャンバスにし、
+        元に戻すの履歴も消していたので、前の絵に戻れなかった。
+        前の絵は 1 手として積み、「元に戻す」で戻せる（新しいキャンバス・replace_with_image と同じ）。
+        前は元に戻すの記録ごと消していたので、開くだけで保存していない絵が確かめも無く捨てられ、戻せなかった"""
+        img = _load(path)
+        keep = bool(self.layers)
+        if keep:
+            self.snapshot_all()
+        self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1, keep_undo=keep)
 
     def replace_with_image(self, path: str, name: str = "AI の絵"):
         """AI が新しく描いた絵に、キャンバスを置き換える。一番下に透明の「レイヤー 1」、その上に AI の絵を置く。
@@ -354,11 +376,12 @@ class Canvas(QGraphicsView):
         self.rebuild()
         self.fit()
 
-    def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False):
+    def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False, whole: bool = False):
         """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置いて選ぶ。
         前は結果を一番下に入れて空のレイヤーを上に選んでいたため、結果が出たことに気づけなかった。
         replace は新しく描いた絵・大きさの変わる結果（拡大・広げる）で、キャンバスを結果 1 枚に置き換える
-        （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる"""
+        （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる。
+        whole は新しく描いた絵のように別の絵になる置き換えで、赤ペンの印と窓の保存先も 1 手に積む（元に戻すで保存先も戻る）"""
         img = _load(path)
         if not self.layers:
             self._reset([Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)], 1)
@@ -366,7 +389,7 @@ class Canvas(QGraphicsView):
         resized = (img.width(), img.height()) != self.size_px()
         if not replace and resized:
             return self.add_image_layer(path, name)   # 大きさだけ違う結果は、キャンバスに合わせて一番上に重ねる
-        self.snapshot_all()
+        self.snapshot_all(whole=whole)
         if replace:   # 一番下は透明の土台、その上に結果（replace_with_image と同じ並び）
             self._clear_marks()
             self.layers = [Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)]
@@ -413,6 +436,13 @@ class Canvas(QGraphicsView):
         レイヤーに溜まっていった（利用者の指摘、2026-11-27）"""
         if not self.layers:
             return
+        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵)）は番号で持つので、
+        # 記録を積まずにずらすと、元に戻すで並びの外を読んで落ちるか、隠した工程の絵へ前の絵を書き戻していた。
+        # 並びを変えるほかの操作と同じく、変える前の並びを積む。積まないのは、番号で今の並びを指す記録が無いとき
+        # （いちばん新しい記録が並びの丸ごとで、やり直すも無い。描いた絵や描いている絵を置いた直後がこれに当たる）だけ。
+        # そのときにも積むと、描いた絵を元に戻すのに、隠したレイヤーだけが消える見えない 1 手が増える
+        if (self.undo_stack and self.undo_stack[-1][0] != "all") or self.redo_stack:
+            self.snapshot_all()
         cur_layer = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
         for old in getattr(self, "_phase_layers", []):
             self.layers[:] = [l for l in self.layers if l is not old]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
@@ -429,7 +459,8 @@ class Canvas(QGraphicsView):
         self.current = next((idx for idx, l in enumerate(self.layers) if l is cur_layer), len(self.layers) - 1)
         self.rebuild()
 
-    def _reset(self, layers: list[Layer], current: int):
+    def _reset(self, layers: list[Layer], current: int, keep_undo: bool = False):
+        """絵を替える。keep_undo なら元に戻すの記録を残す（呼び手が前の絵を先に積んでおく）"""
         self.document_reset.emit()
         self.layers, self.current = layers, current
         self._spare = None
@@ -437,10 +468,11 @@ class Canvas(QGraphicsView):
         self.sym_center = None   # 新しい絵では軸を真ん中に戻す
         self._clear_marks()
         self.set_selection(None)
-        self.undo_stack.clear()
-        self.redo_stack.clear()
-        self.undo_names.clear()
-        self.redo_names.clear()
+        if not keep_undo:
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.undo_names.clear()
+            self.redo_names.clear()
         self.history_changed.emit()
         self.rebuild()
         w, h = self.size_px()
@@ -768,8 +800,72 @@ class Canvas(QGraphicsView):
     def snapshot(self):
         self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
-    def snapshot_all(self):
-        self._push(("all", [layer.share() for layer in self.layers], self.current))
+    def snapshot_all(self, whole: bool = False):
+        """並びの丸ごとを積む。絵ごとの作業の置き場の鍵もいつも一緒に積む（_work_back）。
+        whole なら赤ペンの印と窓の保存先も積む（作業ファイルを開くなど、絵が丸ごと替わる操作）。
+        印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った。
+        保存先を積まないと、前の絵に戻っても保存先が開いた作業ファイルのままで、保存すると前の絵で上書きした"""
+        entry = ("all", [layer.share() for layer in self.layers], self.current, self._work_tag())
+        self._push(entry + (self._whole_state(),) if whole else entry)
+
+    # ---- 絵ごとの作業の置き場の鍵（窓の work_key はこれを読み書きする） ----
+    @property
+    def work_key(self):
+        return self._work_key
+
+    @work_key.setter
+    def work_key(self, key):
+        """窓が絵を置いた（開いた・残っていた作業を戻した・描いた絵を置いた）。置いたのはその絵の一番新しい作業なので、
+        回の番号を振り、その絵の一番新しい回として覚える。None は絵ごとの作業に残さない絵"""
+        self._work_key = key
+        if key is None:
+            self._work_turn = 0
+            return
+        self._work_turns += 1
+        self._work_turn = self._work_newest[key] = self._work_turns
+
+    def work_kept(self):
+        """窓が今の絵の作業を残した。残した作業がその絵の一番新しい作業になるので、回の番号を振り直す。
+        元に戻すで戻った絵（置き直していない）に描き足して離れると、その絵の前の状態がほかの絵の記録に同じ回の番号で残っていて、
+        そこへ戻ったときに鍵も戻し、描き足した作業を古い絵で上書きしたため"""
+        if self._work_key is not None:
+            self.work_key = self._work_key
+
+    def _work_tag(self) -> tuple:
+        return self._work_key, self._work_turn
+
+    def _work_back(self, tag: tuple):
+        """元に戻す・やり直すで戻った並びの鍵に替える。戻った絵がその絵の一番新しく置いた回の物なら、鍵も戻す。
+        絵ごとの作業に残さない絵（None）と、あとで置き直して作業が先へ進んだ絵の前の回の状態は、鍵を外す
+        （どの絵の作業にも書かない。その絵は元に戻すの記録に残る）。前は前の回の古い状態にもその絵の鍵を付けて戻したので、
+        絵を替える・閉じるときの保存がその絵の新しい作業を古い絵で上書きし、あとから描き足した線が元に戻すでもやり直すでも戻らなかった"""
+        key, turn = tag
+        if key == self._work_key:
+            return   # 同じ絵の中の手（レイヤーの並べ替えなど）。鍵はそのまま
+        if key is not None and self._work_newest.get(key) == turn:
+            self._work_key, self._work_turn = key, turn
+        else:
+            self._work_key, self._work_turn = None, 0
+
+    def _whole_state(self) -> tuple:
+        pen = self.redpen
+        marks = ([list(pts) for pts in pen.marks], list(pen.texts), list(pen.hidden), list(pen.shapes))
+        return marks, (self.file_state[0]() if self.file_state else None)
+
+    def _put_whole(self, state: tuple):
+        """積んでおいた赤ペンの印と保存先に替える。印の元に戻す・やり直すの控えは替える前の印の物なので外す（_clear_marks と同じ）"""
+        (marks, texts, hidden, shapes), files = state
+        if files is not None and self.file_state:
+            self.file_state[1](files)
+        pen = self.redpen
+        pen.undone.clear()
+        pen.clear()
+        pen.marks.extend(list(pts) for pts in marks)
+        pen.texts.extend(texts)
+        pen.hidden.extend(hidden)
+        pen.shapes.extend(shapes)
+        pen.update()
+        pen._changed()   # レイヤーの欄の「赤ペン」の行を、戻した印に合わせる
 
     def _push(self, entry):
         self.undo_stack.append(entry)
@@ -813,10 +909,14 @@ class Canvas(QGraphicsView):
             self.items[i].sync()
             self.changed.emit()
         else:
-            _, layers, cur = entry
-            other.append(("all", [layer.share() for layer in self.layers], self.current))
+            _, layers, cur, tag, *whole = entry
+            other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
+                          *([self._whole_state()] if whole else [])))
             self.layers, self.current = layers, cur
+            self._work_back(tag)
             self.rebuild()
+            if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
+                self._put_whole(whole[0])
 
     def undo(self):
         # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）
