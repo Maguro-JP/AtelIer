@@ -1,7 +1,7 @@
 """「新規」で全く違う絵を頼んだら、前の絵に重ねずに白紙から描くことを、窓の経路で確かめる。
 
 決まり: 全く違う絵は白紙から描く。描く仕事を始めるときに、キャンバスを描く大きさの白紙にし、前の絵（保存先ごと）は
-元に戻すの 1 手に積む。描いている途中の絵（AI モードの重ね絵、Pro モードの筆）は白紙を出発点にする。
+元に戻すの 1 手に積む。AI モードは描いている間も白紙のままで、仕上がった絵を 1 回で置く。Pro モードの筆は白紙を出発点にする。
 絵を 1 枚も置かずに終わった回（失敗した・止めた）は、利用者が白紙に何も描いていなければ前の絵へ自動で戻す。
 「ラフから」「直す」はキャンバスの絵を元にする描き方なので、白紙にしない。
 
@@ -91,12 +91,18 @@ class Base(RP.Base):
 class AiModeTest(Base):
     def test_draws_from_blank_and_undo_goes_back(self):
         w = self.w
+        frames = len(w.recorder.frames)
         self.start()
         self.assert_blank_while_drawing("AI モードで描いている途中")
-        self.assertEqual(RP.center(RP.on_screen(w)), RP.MID)   # 途中の絵は白紙の上に重ね絵で出る
+        # 途中の絵が窓に届いた（タイムラプスに残った）のを見てから確かめる。届く前に見ると、出していないように見えるだけになる
+        self.wait(lambda: len(w.recorder.frames) > frames, "途中の絵が窓に届いていない")
+        self.assertFalse(RP.overlay_on(w), "AI モードの途中の絵を重ね絵で出している（仕上がった絵を 1 回で置く）")
+        self.assertTrue(is_white(RP.on_screen(w)), "AI モードで描いている間の画面が白紙でない")
+        undo_while = len(w.canvas.undo_stack)
         self.finish()
         self.assertEqual(self.failed, [])
         self.assertEqual(RP.center(RP.flat(w)), RP.DONE)
+        self.assertEqual(len(w.canvas.undo_stack), undo_while + 1, "仕上がった絵を 1 回で置いていない")
         self.assertFalse(has_prev(RP.flat(w)), "描き終えた絵に前の絵が残っている")
         self.assertNotIn("絵", [layer.name for layer in w.canvas.layers], "前の絵のレイヤーが残っている")
         self.assertIsNone(w.project_path, "前の絵の作業ファイルの道が残っている（保存すると新しい絵で上書きする）")
