@@ -1,6 +1,8 @@
-"""筆で描き込む見せ方（atelier/paint/brush_reveal.py の Player）が動くのは、Pro モードで描いている回だけかを、窓の経路で確かめる。
+"""道具で描く見せ方（atelier/paint/tool_queue.py）が動くのは、Pro モードで描いている回だけかを、窓の経路で確かめる。
 
-決まり: 筆で魅せるのは、Pro モード（工程に分けて描く）で描いている回の工程の絵と、その回の結果だけ。
+決まり: 道具で描いて魅せるのは、Pro モード（工程に分けて描く）で描いている回の工程の絵と、その回の結果だけ。
+Pro モードの回の絵は手本で、模型の絵を重ね絵にも結果の置き場（put_result）にも出さず、道具が工程のレイヤーに描く。
+筆の形の窓でのぞかせる見せ方（atelier/paint/brush_reveal.py の Player）は、どの回でも使わない。
 AI モード・Select モードで描いた結果、加工（透過・エフェクト・整える道具など）の結果、修正（赤ペンの直し）の結果は、
 置いたら筆を通さず、その場でキャンバスに出す。途中の絵は重ね絵でそのまま出す。描き方の設定が Pro モードのままでも、
 加工・修正の結果は筆を通さない。前の Pro モードの回の筆が動いている所・覆いが残っている所へ置くときは、
@@ -33,6 +35,7 @@ from tests import test_layout_while_drawing as LW  # noqa: E402
 from tests import test_phases as TP  # noqa: E402
 from tests.test_draw import wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import figure  # noqa: E402
+from tests.test_pro_draw_with_tools import drain  # noqa: E402
 
 DONE = LW.DONE          # 偽の模型（LW.GatePainter）が描き終えた絵の色
 MID = (90, 90, 160)     # 同じ偽の模型が、描いている途中に 1 枚だけ出す途中の絵の色
@@ -390,16 +393,17 @@ class OldBrushTest(Base):
     """(e) 前の Pro モードの回の筆が動いている・覆いが残っている所へ、Pro モード以外の結果を置く。筆が終わり、結果が隠れない"""
 
     def brush_running(self):
-        """Pro モードの工程の絵を 2 枚続けて置いた所（1 枚目を筆で描いていて、2 枚目が待っている）。
-        筆の時計だけを止めて、試験が結果を置くまで「動いている最中」のままにする（見せ方の道筋は変えない）"""
+        """Pro モードの工程の絵を 2 枚続けて渡した所（1 枚目を道具で描いていて、2 枚目が待っている）。
+        道具の時計だけを止めて、試験が結果を置くまで「描いている最中」のままにする（描く道筋は変えない）"""
         w = self.w
         self.open_picture(Image.new("RGB", (96, 128), "white"))
         for i, im in enumerate(stages(w.canvas.size_px()), 1):
             w.show_phase_work(im, {"no": i, "need": 2, "phase": "線画" if i == 1 else "塗り"})
         player = w._phase_player
-        player.timer.setInterval(600_000)
-        self.assertTrue(player.active(), "Pro モードの工程の絵で筆が動いていない")
-        self.assertTrue(overlay_on(w))
+        self.qapp.processEvents()   # 1 枚目を描き始める（工程は次のコマから始まる）
+        player.player.timer.setInterval(600_000)
+        self.assertTrue(player.active(), "Pro モードの工程の絵で道具が描いていない")
+        self.assertFalse(overlay_on(w), "Pro モードの工程の絵を重ね絵で出した")
         return player
 
     def assert_ended(self, player, shows: int, seen: Watch, what: str):
@@ -408,7 +412,7 @@ class OldBrushTest(Base):
         self.assertFalse(overlay_on(w), f"{what}: 重ね絵が残って、置いた結果を隠している")
         self.assertEqual(len(seen.shows), shows, f"{what}: 置いた結果に筆の見せ方を通した")
         self.assertEqual(seen.placed[-1], (False, False), f"{what}: 置いた直後の（重ね絵, 筆）が {seen.placed[-1]}")
-        self.assertIsNone(player.visible(), f"{what}: 前の回の絵を、次の見せ方の出発点に残している")
+        self.assertEqual(player.waiting(), 0, f"{what}: 前の回の工程が順番を待ったまま（置いた結果の上に描き出す）")
         self.assertTrue(np.array_equal(np.asarray(on_screen(w)), np.asarray(flat(w))))
 
     def test_put_result_ends_the_old_brush(self):
@@ -416,7 +420,8 @@ class OldBrushTest(Base):
         with Watch(w) as seen:
             player = self.brush_running()
             shows = len(seen.shows)
-            self.assertGreaterEqual(shows, 2)
+            # 工程の絵は道具が描く。模型の絵を筆の窓（brush_reveal.Player）でのぞかせない
+            self.assertEqual(shows, 0, "Pro モードの工程の絵を筆の窓でのぞかせた")
             out = ImageChops.invert(stages(w.canvas.size_px())[1])
             path = self.d / "out.png"
             out.save(path)
@@ -440,10 +445,20 @@ class OldBrushTest(Base):
         from PySide6.QtWidgets import QMenu
 
         from atelier.ai import fix_menu
+        from PySide6.QtGui import QColor, QPainter
         w = self.w
         with Watch(w) as seen:
             player = self.brush_running()
             shows = len(seen.shows)
+            # 道具は描き始めたばかりで、紙はまだほとんど白い。消す物を利用者が描いた形にして一番上のレイヤーに置く
+            # （前の作りは工程の絵を窓でのぞかせていたので、白い紙の上にも消す物が見えていた）
+            w.canvas.add_layer()
+            top = w.canvas.layers[w.canvas.current]
+            g = QPainter(top.image)
+            g.setBrush(QColor(40, 60, 160))
+            g.drawEllipse(30, 40, 36, 50)
+            g.end()
+            w.canvas.rebuild()
             cw, ch = w.canvas.size_px()
             shape = QPainterPath()
             shape.addEllipse(QRectF(cw * 0.2, ch * 0.15, cw * 0.6, ch * 0.7))
@@ -477,12 +492,13 @@ class OldBrushTest(Base):
         self.assertEqual(center(on_screen(w)), (200, 120, 90))
 
     def test_left_cover_is_removed(self):
-        """筆は止まっているが、重ね絵（置く前の覆い・見せ終えた途中の絵）が残っている所へ置く"""
+        """道具は止まっているが、重ね絵（前の AI モードの回の途中の絵）が残っている所へ置く"""
+        from atelier.app.window.image_convert import qimage_from_pil
         w = self.w
         with Watch(w) as seen:
             player = self.brush_running()
             player.finish()
-            player.cover(stages(w.canvas.size_px())[0])
+            w.canvas.show_overlay(qimage_from_pil(stages(w.canvas.size_px())[0]))
             self.assertTrue(overlay_on(w))
             shows = len(seen.shows)
             out = ImageChops.invert(stages(w.canvas.size_px())[1])
@@ -529,8 +545,8 @@ def hands_on_figure():
 
 
 class ProModeTest(Base):
-    """(d) Pro モードで描く回は、今までどおり工程の絵とその回の結果を筆で見せる。
-    その回の最中・あとに置く加工の結果は、筆を通さない"""
+    """(d) Pro モードで描く回は、工程の絵とその回の結果を手本にして道具で描く（模型の絵を貼らない・のぞかせない）。
+    その回の最中・あとに置く加工の結果は、道具を通さずにそのまま出す"""
     painter_class = LE.GatePhasePainter
 
     def test_phase_pictures_and_result_are_shown_by_the_brush(self):
@@ -569,18 +585,21 @@ class ProModeTest(Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
-            # 工程の絵（線画から先）は筆で見せる
-            self.assertIn(("ほか", False), seen.shows, "Pro モードの工程の絵を筆で見せていない")
-            # その回の結果も筆で見せる。置いた直後は筆が動いていて、出来た絵はまだ重ね絵の下にある
-            self.assertIn(("結果", False), seen.shows, "Pro モードの回の結果を筆で見せていない")
-            self.assertEqual(seen.put, [("AI の絵 1", True, True)])
-            # 見せ終えたら、置いてある絵がそのまま見える
-            player = w._phase_player
-            player.timer.setInterval(1)
-            self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
-            self.pump(30)
+            # 工程の絵と、その回の結果は、筆の窓でのぞかせず（Player を通さず）、結果の置き場にも貼らない
+            self.assertEqual(seen.shows, [], "Pro モードの絵を筆の窓でのぞかせた")
+            self.assertEqual(seen.put, [], "Pro モードの回の結果を、道具を通さずにキャンバスへ置いた")
             self.assertFalse(overlay_on(w))
-            self.assert_canvas_is(Image.open(w.images[0]), "Pro モードの回の結果")
+            # 道具が工程のレイヤーに描く。描き終えたら、見えている絵はその回の結果に近い
+            player = w._phase_player
+            drain(w)
+            self.assertFalse(player.active())
+            self.assertTrue(player.log, "Pro モードの工程を道具で描いていない")
+            self.assertTrue(all(r["error"] is None for r in player.log), player.log)
+            self.assertFalse(overlay_on(w))
+            from atelier.paint import pro_layers as pro
+            want = pro.fit(Image.open(w.images[0]), w.canvas.size_px()).convert("RGB")
+            diff = float(np.abs(np.asarray(flat(w).convert("RGB"), np.float32) - np.asarray(want, np.float32)).mean())
+            self.assertLess(diff, 16.0, "道具で描いた絵が、その回の結果から遠い")
             seen.clear()
             with self.subTest("Pro モードの回のあとに置いた加工の結果は、筆を通さない（描き手に前の回の工程の記録が残っていても）"):
                 ImageChops.invert(flat(w)).save(extra)
@@ -631,8 +650,9 @@ class ProModeTest(Base):
             self.assertIsNone(self.studio.last_phases)
             self.assertEqual(w.images, [], "1 枚目がもう置かれている（知らせを積んだままにできていない）")
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
-            self.assertEqual(seen.put, [("AI の絵 1", True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
-            self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])
+            # 2 枚目を描き始めたあとに届いた 1 枚目も Pro モードの回の絵として扱い、結果の置き場に貼らず、道具の順番待ちに入れる
+            self.assertEqual(seen.put, [], "2 枚目を描き始めたあとに置いた 1 枚目が、道具を通らずに出た")
+            self.assertEqual(seen.shows, [])
             release.set()
             end = time.time() + 600
             while w.thread is not None and time.time() < end:
@@ -641,11 +661,11 @@ class ProModeTest(Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertEqual(len(w.images), 2)
-            self.assertEqual([name for name, _ov, _br in seen.put], ["AI の絵 1"])   # 2 枚目は履歴に入るだけ
+            self.assertEqual(seen.put, [])   # 2 枚目は履歴に入るだけ
             player = w._phase_player
-            player.timer.setInterval(1)
-            self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
-            self.pump(30)
+            drain(w)
+            self.assertFalse(player.active())
+            self.assertIn("塗り", [r["name"] for r in player.log])   # 1 枚目の結果へ道具で近づけた
             self.assertFalse(overlay_on(w))
         self.assert_idle()
 

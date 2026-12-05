@@ -126,6 +126,20 @@ def fit(img: Image.Image, size: tuple[int, int]) -> Image.Image:
     return out
 
 
+COLOR_SHARE = 0.005   # 線の絵とみるのは、線だけの見え方と違う所がこの割合より少ない絵（私の推測の値）
+
+
+def is_line_picture(img: Image.Image) -> bool:
+    """線だけの絵（白い紙の上の線）か。線だけにした見え方（line_layer を白に重ねた物）と違う所が少なければ線の絵。
+    線で終わる頼みの描き終わりの絵は、塗りの筆ではなく一番上の線のレイヤーに線の道具で描く"""
+    rgb = img.convert("RGB")
+    lines = line_layer(rgb)
+    paper = Image.new("RGBA", rgb.size, (255, 255, 255, 255))
+    paper.alpha_composite(lines)
+    differ = np.asarray(paint_layer(rgb, paper.convert("RGB")))[..., 3] > 0
+    return float(differ.mean()) < COLOR_SHARE
+
+
 def is_blank(img: Image.Image) -> bool:
     """白いだけ（か透明だけ）の絵か。前の絵が無いキャンバスでは紙を足さない"""
     a = np.asarray(img.convert("RGBA"))

@@ -91,9 +91,8 @@ class RefineThumbTest(unittest.TestCase):
         w.show_preview(im)
         thumb = w.progress_popup.thumb
         self.assertTrue(thumb.isHidden() or thumb.pixmap() is None or thumb.pixmap().isNull())
-        player = getattr(w, "_phase_player", None)
-        self.assertIsNotNone(player)                              # キャンバスの見せ方は行う
-        self.addCleanup(player.finish)
+        ov = getattr(w.canvas, "overlay", None)
+        self.assertFalse(ov is not None and ov.isVisible())         # キャンバスにも重ね絵で出さない（Pro モードは道具が描く）
 
     def test_plain_preview_still_in_popup_thumb(self):
         w = self.make_window()

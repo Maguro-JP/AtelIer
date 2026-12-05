@@ -429,11 +429,10 @@ class PlacedResultRevealTest(unittest.TestCase):
 
     def test_put_result_moves_the_brush_only_for_a_pro_turn(self):
         """加工・修正・AI モードの結果（reveal なし）は筆を通さず、置いたらそのまま出る。
-        Pro モードで描いている回の結果（reveal。窓の place が立てる）は、置く前の絵から筆で描き込んで見せ、置いた絵で終わる"""
-        import time
+        reveal を立てた結果も、筆の窓でのぞかせずにそのまま置く（Pro モードの回の結果は、窓の place が道具で描く）"""
         from tempfile import TemporaryDirectory
 
-        from tests.test_uifix import app, spin
+        from tests.test_uifix import spin
         from tests.test_works import window
         with TemporaryDirectory() as d:
             w = window(d)
@@ -447,16 +446,13 @@ class PlacedResultRevealTest(unittest.TestCase):
                 self.assertFalse(player is not None and player.active(), "Pro モードの回ではない結果を筆で見せている")
                 self.assertFalse(w.canvas.overlay.isVisible(), "置いた結果が重ね絵の下に隠れている")
                 self.assertEqual(w.canvas.layers[-1].name, "元の絵")
+                # reveal を立てても、模型の絵を筆の窓でのぞかせない（Pro モードの回の結果は、窓の place が道具で描く。
+                # atelier/app/window/results_and_progress.py の _put_pro_final）。put_result はそのまま置く
                 self.assertTrue(w.put_result(str(pa), "Pro モードの回の結果", reveal=True))
-                player = w._phase_player
-                self.assertTrue(player.active())
-                t0 = time.time()
-                while time.time() - t0 < 20 and player.plan is None:   # 裏の計算は、ほかの試験の糸と並ぶと遅れる
-                    app().processEvents()
-                    time.sleep(0.02)
-                self.assertIsNotNone(player.plan)
-                self.assertFalse(player.plan.empty())
-                self.assertEqual(player.plan.frame(1).tobytes(), player.final.convert("RGB").tobytes())
+                player = getattr(w, "_phase_player", None)
+                self.assertFalse(player is not None and player.active(), "結果を筆の窓でのぞかせている")
+                self.assertFalse(w.canvas.overlay.isVisible())
+                self.assertEqual(w.canvas.layers[-1].name, "Pro モードの回の結果")
             finally:
                 w.hide()
                 w.deleteLater()

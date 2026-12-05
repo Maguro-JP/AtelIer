@@ -531,5 +531,525 @@ class NewBrushesTest(unittest.TestCase):
         self.assertGreater(int((np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))[..., 3] > 0).sum()), 200)
 
 
+# ---- 本物の窓で、Pro モードの 1 回を流して測る ----
+WW, WH = 128, 192
+
+
+def _figure(width, color, perspective=False):
+    im = Image.new("RGB", (WW, WH), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse([20, 15, 108, 100], outline=color, width=width)
+    g.rectangle([35, 100, 93, 180], outline=color, width=width)
+    if perspective:
+        g.line([(0, WH - 1), (WW // 2, 40)], fill=(40, 90, 220), width=1)
+        g.line([(WW // 2, 15), (WW // 2, 180)], fill=(220, 60, 60), width=1)
+    return im
+
+
+def _painted():
+    im = Image.new("RGB", (WW, WH), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse([20, 15, 108, 100], fill=(240, 200, 170), outline=(20, 20, 20), width=3)
+    g.rectangle([35, 100, 93, 180], fill=(80, 90, 200), outline=(20, 20, 20), width=3)
+    return im
+
+
+# (工程, 手本, レイヤー, 道具)。描く側（atelier/ai/phases.py）が付ける印と同じ組
+WINDOW_SEQ = [("ラフ画", _figure(2, (150, 150, 150)), "ラフ画", "pencil"),
+              ("アタリ", _figure(2, (200, 60, 60), perspective=True), "アタリ", "color_pencil"),
+              ("線画", _figure(1, (30, 30, 30)), "線画", "pen"),
+              ("清書", _figure(3, (0, 0, 0)), "清書", "gpen"),
+              ("下塗り", _painted(), "塗り", "brush")]
+
+
+def drain(win, rate: float = 50.0, limit: int = 2_000_000) -> int:
+    """窓の道具の順番待ち（ToolQueue）を、描き終えるまでコマを進める（試験は PRO_TOOL_THREADED を外して使う）。
+    rate は全体の速さの倍率で、操作は捨てない（何本描いたかは変わらない）。進めたコマの数を返す"""
+    pl = getattr(win, "_phase_player", None)
+    if pl is None or not hasattr(pl, "step"):
+        return 0
+    pl.rate = rate
+    if getattr(pl, "threaded", False):
+        # 本物の回（画面のタイマーと裏のスレッドで進む形）を試験の中で最後まで進める。タイマーを止めて step で進め、
+        # 裏で計算中の操作は届くまで待つ（届く前にコマを空回りさせると、描き終わらないまま上限に達した）
+        pl.threaded = pl.player.threaded = False
+        pl.player.timer.stop()
+        pl._kick.stop()
+    n = 0
+    while pl.active() and n < limit:
+        p = pl.player
+        if p.phase == "wait" and not p._ready and p.job is not None:
+            end = time.time() + 120
+            while not p._ready and time.time() < end:
+                time.sleep(0.002)
+        pl.step(DT)
+        n += 1
+    return n
+
+
+class WindowDriver:
+    """窓の Pro モードの描く道を 1 コマずつ進め、道具の経路が受けた点・重ね絵・レイヤーを立てたコマを取る。
+    新しい作り（ToolQueue）は step(DT) で進め、前の作り（brush_reveal.Player のタイマー）は実の時間を DT ずつ流して進める"""
+
+    def __init__(self, win, qapp):
+        self.w, self.qapp, self.canvas = win, qapp, win.canvas
+        self.frame = None
+        self.stroke_id = -1
+        self.cur = None
+        self.overlays = 0
+        self.last = None
+        self.setup = False
+        c = self.canvas
+        orig_begin, orig_to, orig_end = (getattr(c, k, None) for k in ("tool_stroke_begin", "tool_stroke_to", "tool_stroke_end"))
+        orig_overlay, orig_rebuild = c.show_overlay, c.rebuild
+
+        def begin(x, y, brush, color, size, pressure=1.0):
+            orig_begin(x, y, brush, color, size, pressure)
+            self.stroke_id += 1
+            self.cur = (c.brushes[brush], float(size), None if brush == "消しゴム" else tuple(color))
+            self.live = True
+            self._add(x, y, pressure)
+
+        def to(x, y, pressure=1.0):
+            orig_to(x, y, pressure)
+            self._add(x, y, pressure)
+
+        def end():
+            self.live = False
+            orig_end()
+
+        def overlay(img):
+            if img is not None:
+                self.overlays += 1
+            orig_overlay(img)
+
+        def rebuild():
+            self.setup = True   # レイヤーの並びを変えた（工程のレイヤーを立てた）コマ
+            orig_rebuild()
+        self.live = False
+        if hasattr(c, "tool_stroke_begin"):   # 道具の経路の無い前の作り（窓でのぞかせる筆）も同じ物差しで測る
+            c.tool_stroke_begin, c.tool_stroke_to, c.tool_stroke_end = begin, to, end
+        c.show_overlay, c.rebuild = overlay, rebuild
+
+    def _add(self, x, y, pressure):
+        b, size, color = self.cur
+        k = max(b.min_size, pressure) if b.size_pressure else 1.0
+        f = self.frame
+        r = size * k / 2 + TIP_PAD
+        self.last = (x, y, r)
+        f.path.append((x, y))
+        f.radii.append(r)
+        f.strokes.add(self.stroke_id)
+        f.colors[self.stroke_id] = color
+
+    def player(self):
+        return getattr(self.w, "_phase_player", None)
+
+    def active(self):
+        p = self.player()
+        return p is not None and p.active()
+
+    def step(self):
+        self.frame = f = Frame()
+        f.setup = False
+        self.setup = False
+        p = self.player()
+        if self.live and self.last is not None:
+            x, y, r = self.last
+            f.path.append((x, y))
+            f.radii.append(r)
+        if p is not None and hasattr(p, "step"):
+            p.step(DT)
+        else:
+            time.sleep(DT)
+            self.qapp.processEvents()
+        f.setup = self.setup
+        st = p.player.tip_state() if p is not None and hasattr(p, "player") else None
+        if st is not None:
+            f.tip, f.drawing, f.tool = (st[0], st[1]), st[5], st[4]
+        f.drawing = f.drawing or bool(f.strokes)
+        return f
+
+    def tip_items(self):
+        t = getattr(self.canvas, "_tool_tip", None)
+        return [] if t is None else [t.paper]
+
+
+def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
+    """窓の Pro モードの描く道を最後まで進め、N1〜N7・N9 を数える（レイヤーを立てたコマは別に数える）。
+    on_frame(コマの番号, Frame) はコマごとに呼ぶ（写しを撮る台本が使う）"""
+    import atelier.paint.canvas as cmod
+    canvas = driver.canvas
+    real = cmod.stamp
+    rects = []
+
+    def spy(target, *a, **k):
+        r = real(target, *a, **k)
+        if target is canvas.buffer or any(target is L.image for L in canvas.layers):
+            rects.append(r[0].toAlignedRect())
+        return r
+    cmod.stamp = spy
+    n = {"N1": 0, "N2": 0, "N3": 0, "N4": 0, "N9": 0, "frames": 0, "drawing_frames": 0, "setup_frames": 0,
+         "setup_with_strokes": 0, "setup_changed_px": 0, "N6_seen": 0, "N6_checked": 0, "N6_screen_px": [], "N7_mm_s": {}, "N7_jump_px": 0.0,
+         "frame_ms": []}
+    stroke_before, stroke_after = {}, {}
+    try:
+        prev = visible(canvas, driver.tip_items())
+        last_tip = None
+        while driver.active() and n["frames"] < max_frames:
+            rects.clear()
+            t0 = time.perf_counter()
+            f = driver.step()
+            n["frame_ms"].append((time.perf_counter() - t0) * 1000)
+            n["frames"] += 1
+            w, h = canvas.size_px()
+            cur = visible(canvas, driver.tip_items())
+            if cur.shape != prev.shape:
+                prev = cur
+                n["setup_frames"] += 1
+                continue
+            ch = np.abs(cur - prev).max(axis=2) > CHANGE
+            n["drawing_frames"] += int(f.drawing)
+            n["N4"] = max(n["N4"], len(f.strokes))
+            if f.setup and f.strokes:
+                n["setup_with_strokes"] += 1   # レイヤーを立てたコマでストロークも進めた（見え方の変化がストロークに混ざる）
+            if f.setup and not f.strokes:
+                # 工程のレイヤーを立てた・下を薄くした・隠したコマ（見え方は変わるが、レイヤーの画素は置いていない）
+                n["setup_frames"] += 1
+                n["setup_changed_px"] += int(ch.sum())
+            elif ch.any():
+                if not f.drawing:
+                    n["N3"] += int(ch.sum())
+                inside = capsule_mask(ch.shape, f.path, f.radii) if f.path else np.zeros_like(ch)
+                n["N1"] += int((ch & ~inside).sum())
+                stamped = np.zeros_like(ch)
+                for r in rects:
+                    stamped[max(0, r.top()):r.bottom() + 1, max(0, r.left()):r.right() + 1] = True
+                n["N9"] += int((ch & ~stamped).sum())
+                ys, xs = np.nonzero(ch)
+                ids = sorted(f.strokes)
+                if len(ids) == 1 and f.colors.get(ids[0]) is not None:
+                    n["N2"] += int(off_color(prev[ys, xs], cur[ys, xs], f.colors[ids[0]]).sum())
+                elif len(ids) != 1:
+                    n["N2"] += int(ch.sum())
+                for i in ids:
+                    stroke_before.setdefault(i, prev.copy())
+                    stroke_after[i] = cur
+            if f.drawing and f.tip is not None:
+                px_mm = max(w, h) / 257.0   # tool_motion.px_per_mm と同じ（前の作りにも当てるので直に書く）
+                if last_tip is not None:
+                    jump = float(np.hypot(f.tip[0] - last_tip[0], f.tip[1] - last_tip[1]))
+                    n["N7_jump_px"] = max(n["N7_jump_px"], jump)
+                    tool = getattr(f, "tool", "?")
+                    n["N7_mm_s"][tool] = round(max(n["N7_mm_s"].get(tool, 0.0), jump / DT / px_mm), 1)
+                if grab_every and n["drawing_frames"] % grab_every == 1:
+                    seen, size = tip_on_screen(canvas, f.tip, driver.tip_items())
+                    n["N6_checked"] += 1
+                    n["N6_seen"] += int(seen)
+                    n["N6_screen_px"].append(size)
+            last_tip = f.tip if f.drawing else None
+            prev = cur
+            if on_frame is not None:
+                on_frame(n["frames"], f)
+    finally:
+        cmod.stamp = real
+    n["N5"] = max([color_count(stroke_before[i].reshape(-1, 3).astype(np.float64), stroke_after[i].reshape(-1, 3).astype(np.float64))
+                   for i in stroke_after] or [0])
+    n["overlays"] = driver.overlays
+    n["N6_share"] = (n["N6_seen"] / n["N6_checked"]) if n["N6_checked"] else None
+    n["N6_screen_px"] = round(float(np.median(n["N6_screen_px"])), 1) if n["N6_screen_px"] else None
+    ms = n.pop("frame_ms")
+    n["frame_ms_median"] = round(float(np.median(ms)), 2) if ms else None
+    n["frame_ms_max"] = round(float(np.max(ms)), 2) if ms else None
+    n["N7_jump_px"] = round(n["N7_jump_px"], 2)
+    return n
+
+
+class ProWindowDrawsWithToolsTest(unittest.TestCase):
+    """本物の窓（offscreen の Window）で Pro モードの 1 回を流す。工程の絵（手本）は描いている途中の窓に届き、
+    描き終わりの絵も置く。見えている絵を置いたのが道具だけかを、コマごとに数える"""
+
+    def setUp(self):
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from tests.test_draw import FakePainter, FakeWords
+        from tests.test_editing import app
+        from tempfile import TemporaryDirectory
+        self.qapp = app()
+        self.d = Path(self.enterContext(TemporaryDirectory()))
+        self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
+        self.w.tour_first = lambda *a, **k: False
+        self.w.PRO_TOOL_THREADED = False   # 試験はコマを自分で進める（画面のタイマーを使わない）
+        self.w.resize(1100, 760)
+        self.w.show()
+        self.qapp.processEvents()
+        self.addCleanup(self._close)
+
+    def _close(self):
+        pl = getattr(self.w, "_phase_player", None)
+        if pl is not None:
+            pl.finish()
+        self.w.thread = None
+        self.w.dirty = False
+        self.w.close()
+
+    def begin_run(self):
+        """描いている途中の Pro モードの回にする（描く仕事・工程に分けて描いている）"""
+        class FakeJob:
+            phased = True
+        w = self.w
+        w.mode.setCurrentIndex(0)
+        w._pro_reset()
+        w.job = w._worker = FakeJob()
+        w.thread = object()
+        w.job_kind = "draw"
+
+    def send(self, phase, img, k, layer, tool):
+        from atelier.ai import phases
+        img = img.copy()
+        img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(WINDOW_SEQ), "total": k, "layer": layer, "tool": tool}
+        self.w.show_preview(img)
+
+    def run_all(self, final=None, grab_every=0):
+        from atelier.paint import pro_layers as pro
+        w = self.w
+        self.begin_run()
+        undo0 = len(w.canvas.undo_stack)
+        drv = WindowDriver(w, self.qapp)
+        for k, (phase, img, layer, tool) in enumerate(WINDOW_SEQ, 1):
+            self.send(phase, img, k, layer, tool)
+        if final is not None:
+            path = self.d / "final.png"
+            final.save(path)
+            w.place(str(path))
+        w.thread = None   # 模型は描き終えた。道具は順番待ちの工程を描き続ける
+        n = window_measure(drv, grab_every=grab_every)
+        n["undo_steps"] = len(w.canvas.undo_stack) - undo0
+        n["layers"] = [(l.name, round(l.opacity, 2), l.visible) for l in w.canvas.layers if l.name in pro.KINDS]
+        player = getattr(w, "_phase_player", None)
+        n["log"] = [] if player is None or not hasattr(player, "log") else player.log
+        return n
+
+    def test_every_visible_pixel_is_put_by_a_tool(self):
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        n = self.run_all(final=_painted(), grab_every=11)
+        self.assertEqual(0, n["overlays"], "模型の絵を重ね絵で出した")
+        self.assertEqual(0, n["N1"], n)
+        self.assertEqual(0, n["N2"], n)
+        self.assertEqual(0, n["N3"], n)
+        self.assertEqual(1, n["N4"], n)
+        self.assertEqual(1, n["N5"], n)
+        self.assertEqual(0, n["N9"], n)
+        self.assertEqual(1.0, n["N6_share"], n)
+        from atelier.paint import tool_motion
+        for tool, v in n["N7_mm_s"].items():
+            self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
+        # 工程ごとの新しいレイヤーと、下を薄くする・色を置くときに下描きを隠す決まりは今までどおり
+        self.assertEqual([x[0] for x in n["layers"]], list(pro.KINDS), n["layers"])
+        self.assertEqual(n["layers"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+                                       ("清書", 1.0, True), ("塗り", 1.0, True)])
+        # 工程ごとに、その工程の道具で描いた（描いた工程の記録）。描き終わりの絵は塗りの筆で近づけた
+        names = [r["name"] for r in n["log"]]
+        self.assertEqual(names[:5], ["ラフ画", "アタリ", "線画", "清書", "塗り"], names)
+        for r in n["log"]:
+            self.assertIsNone(r["error"], r)
+        # 見えている絵は描き終わりの絵に近い（道具で描いたので同じにはならない。色の差の平均で見る）
+        flat = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB"), np.float32)
+        diff = float(np.abs(flat - np.asarray(_painted(), np.float32)).mean())
+        self.assertLess(diff, 12.0, diff)
+        # 元に戻すは工程 1 つぶんが 1 手。新しく描いた回は、描き終わりに前の絵を外す 1 手が増える（道具は描かない）
+        self.assertEqual(n["undo_steps"], len(n["log"]) + 1, n)
+
+    def test_stop_keeps_what_was_drawn_and_draws_nothing_after(self):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        self.begin_run()
+        for k, (phase, img, layer, tool) in enumerate(WINDOW_SEQ, 1):
+            self.send(phase, img, k, layer, tool)
+        pl = w._phase_player
+        for _ in range(200):
+            pl.step(DT)
+        self.assertEqual("ラフ画", pl.current)
+        w.thread = None   # 模型は描き終え、道具だけが描いている所で「止める」を押す
+        w.stop()   # 描いている途中の線はそこで道具を上げる（引いた所までがレイヤーに入る）
+        self.assertFalse(pl.active())
+        layers = [(l, np.asarray(qimage_to_pil_rgba(l.image)).copy()) for l in w.canvas.layers]
+        drawn = sum(int((a[..., 3] > 0).sum()) for l, a in layers if l.name == "ラフ画")
+        self.assertGreater(drawn, 0, "止める前に道具が描いていない")
+        self.assertEqual(["ラフ画"], [l.name for l, _a in layers if l.name in ("ラフ画", "アタリ", "線画", "清書", "塗り")],
+                         "まだ描いていない工程のレイヤーが立っている")
+        for _ in range(50):
+            pl.step(DT)
+            self.qapp.processEvents()
+        for l, a in layers:   # 止めたあとはどのレイヤーの画素も変わらない（模型の絵を貼らない、まとめて描き終えない）
+            self.assertTrue(np.array_equal(a, np.asarray(qimage_to_pil_rgba(l.image))), l.name)
+        self.assertFalse(getattr(w.canvas, "overlay", None) is not None and w.canvas.overlay.isVisible())
+
+    def test_pause_and_resume_continue_the_same_stroke(self):
+        w = self.w
+        self.begin_run()
+        self.send(*[WINDOW_SEQ[2][i] for i in (0, 1)], 1, "線画", "pen")
+        pl = w._phase_player
+        for _ in range(40):
+            pl.step(DT)
+        pl.pause()
+        from atelier.app.window.image_convert import qimage_to_pil
+        before = np.asarray(qimage_to_pil(w.canvas.flatten())).copy()
+        for _ in range(40):
+            pl.step(DT)
+        self.assertTrue(np.array_equal(before, np.asarray(qimage_to_pil(w.canvas.flatten()))))
+        pl.resume()
+        while pl.active():
+            pl.step(DT)
+        self.assertGreater(pl.log[-1]["scores"][-1]["cover"], 0.9, pl.log)
+
+    def test_late_phases_are_all_drawn_in_order(self):
+        """描く方が遅れて工程の絵が次々届いても、捨てず・まとめず、届いた順に全部描く"""
+        w = self.w
+        self.begin_run()
+        for k, (phase, img, layer, tool) in enumerate(WINDOW_SEQ[:3], 1):
+            self.send(phase, img, k, layer, tool)
+        pl = w._phase_player
+        self.assertEqual(2, pl.waiting())
+        while pl.active():
+            pl.step(DT)
+        self.assertEqual([r["name"] for r in pl.log], ["ラフ画", "アタリ", "線画"])
+        self.assertTrue(all(r["strokes"] > 0 for r in pl.log), pl.log)
+
+    def test_ai_mode_preview_stays_plain(self):
+        """AI モードの途中の絵は今までどおり重ね絵で 1 回で出す（道具は動かない）"""
+        from atelier.app.window.image_convert import qimage_to_pil
+        w = self.w
+        w.thread = object()
+        w.job = w._worker = object()
+        w.job_kind = "draw"
+        w.show_preview(_painted())
+        self.assertTrue(w.canvas.overlay.isVisible())
+        pl = getattr(w, "_phase_player", None)
+        self.assertFalse(pl is not None and pl.active())
+        _ = qimage_to_pil
+
+
+class ReportedFailuresTest(unittest.TestCase):
+    """確かめで落ちた所を、1 つずつ再現する試験（配列と本物の Canvas）"""
+
+    def test_fill_next_to_a_line_does_not_draw_then_erase(self):
+        """線の隣の面を塗るとき、はみ出してから消しゴムで消さない（描いてから消す動きを出さない）。手本に近く、手本の外に置かない"""
+        from unittest import mock
+        from atelier.paint.canvas import Canvas
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        orig = Canvas.tool_stroke_begin
+        brushes = []
+
+        def begin(self_, x, y, brush, color, size, pressure=1.0):
+            brushes.append(brush)
+            return orig(self_, x, y, brush, color, size, pressure)
+        with mock.patch.object(Canvas, "tool_stroke_begin", begin):
+            sample = sample_line_next_to_red()
+            n, c, pl = run_tools(sample, "fill", "brush")
+        self.assertEqual(0, brushes.count("消しゴム"), "塗ってから消しゴムで消した")
+        self.assertGreaterEqual(n["N8"][-1]["close"], 0.98, n["N8"])
+        lay = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))
+        white = np.asarray(sample.convert("RGB")).min(axis=2) > 250
+        self.assertLess(float(((lay[..., 3] > 32) & white).mean()), 0.005, "手本の白い所に置いた")
+
+    def test_line_tool_width_follows_the_real_tool(self):
+        """線の道具の太さは本物の道具の太さの幅に収まる（細いペンで面を塗るような太さにしない）"""
+        from atelier.paint import tool_motion
+        from atelier.paint.line_ops import line_ops
+        sample = sample_line_next_to_red()
+        px_mm = tool_motion.px_per_mm(sample.size)
+        for tool in ("pen", "pencil", "color_pencil", "gpen"):
+            ops = line_ops(sample, tool)
+            hi = tool_motion.size_range_px(tool, px_mm)[1]
+            self.assertTrue(ops, tool)
+            self.assertLessEqual(max(op.size for op in ops), hi + 1e-6, (tool, max(op.size for op in ops), hi))
+
+    def test_noisy_fill_is_not_split_into_thousands_of_colors(self):
+        """ざらついた手本でも、色を 1 画素ごとに持ち替えない（数千色・数万本にしない）"""
+        from atelier.paint.fill_ops import fill_ops
+        rng = np.random.default_rng(7)
+        base = np.zeros((96, 96, 3), np.float32)
+        base[:, :48] = (200, 160, 120)
+        base[:, 48:] = (70, 80, 150)
+        noisy = np.clip(base + rng.normal(0, 12, base.shape), 0, 255).astype(np.uint8)
+        from atelier.paint.fill_ops import smooth_colors
+        ops = fill_ops(Image.fromarray(smooth_colors(noisy)), Image.new("RGB", (96, 96), "white"), "brush")
+        self.assertLessEqual(len({op.color for op in ops}), 24, len({op.color for op in ops}))
+        self.assertLessEqual(len(ops), 600, len(ops))
+
+    def test_tool_tip_is_shown_in_every_frame_while_drawing(self):
+        """描いている間（ストロークの間の持ち上げたコマも）道具の先が出ていて、画面で 18 画素より小さくしない"""
+        from atelier.paint import brush_tip
+        from atelier.paint.tool_player import ToolJob
+        self.assertGreaterEqual(2 * brush_tip.MIN_SCREEN_R, 18)
+        c = make_canvas(240, 240)
+        drv = ToolDriver(c, ToolJob(sample_five_lines(), "line", "pen"))
+        seen = []
+        while drv.active():
+            f = drv.step()
+            seen.append((drv.player.strokes_done, f.tip is not None, bool(f.path)))
+        first = next(i for i, s in enumerate(seen) if s[2])
+        last = max(i for i, s in enumerate(seen) if s[2])
+        missing = [i for i in range(first, last + 1) if not seen[i][1]]
+        self.assertEqual([], missing[:10], f"{len(missing)} コマで道具の先が消えた")
+
+
+class ReportedFailuresWindowTest(unittest.TestCase):
+    """確かめで落ちた所を、本物の窓で再現する試験"""
+    setUp = ProWindowDrawsWithToolsTest.setUp
+    _close = ProWindowDrawsWithToolsTest._close
+    begin_run = ProWindowDrawsWithToolsTest.begin_run
+    send = ProWindowDrawsWithToolsTest.send
+    run_all = ProWindowDrawsWithToolsTest.run_all
+
+    def _rows(self):
+        p = self.d / "phase.png"
+        _painted().save(p)
+        return [{"phase": "線画", "image": str(p), "fixed": False, "found": [], "after": [], "seconds": 1}], p
+
+    def test_phase_pictures_are_not_put_as_layers_in_pro(self):
+        """Pro モードの回は、模型の工程の絵を（隠したレイヤーでも）キャンバスに貼らない"""
+        import json
+        w = self.w
+        self.begin_run()
+        self.send(*WINDOW_SEQ[0][:1], WINDOW_SEQ[0][1], 1, *WINDOW_SEQ[0][2:])
+        calls = []
+        w.canvas.add_phase_layers = lambda pairs: calls.append(pairs)
+        rows, p = self._rows()
+        w.studio.last_phases = rows
+        w._put_phases()
+        self.assertEqual([], calls, "工程の絵をレイヤーに貼った（終わったとき）")
+        keep = self.d / "keep"
+        keep.mkdir()
+        (keep / "progress.json").write_text(json.dumps({"image": str(p), "names": ["線画"], "images": [str(p)],
+                                                         "total": 1, "need": 5, "no": 1, "phase": "線画"}), encoding="utf-8")
+        w.studio.last_phase_keep = str(keep)
+        w._put_stopped_phases()
+        self.assertEqual([], calls, "工程の絵をレイヤーに貼った（止めたとき）")
+
+    def test_confirm_box_does_not_show_the_model_picture_in_pro(self):
+        """Pro モードの回の「工程ごとに確かめる」窓に、模型の工程の絵を出さない（道具がまだ描いていない絵が先に見える）"""
+        from unittest import mock
+        from PySide6.QtWidgets import QMessageBox
+        w = self.w
+        self.begin_run()
+        self.send(*WINDOW_SEQ[0][:1], WINDOW_SEQ[0][1], 1, *WINDOW_SEQ[0][2:])
+        icons = []
+        with mock.patch.object(QMessageBox, "exec", lambda self_: 0), \
+                mock.patch.object(QMessageBox, "setIconPixmap", lambda self_, pm: icons.append(pm)):
+            w.ask_phase(2, "線画", _painted(), {"decides": "", "found": []})
+        self.assertEqual([], icons)
+
+    def test_bigger_final_resizes_the_canvas_without_model_pixels(self):
+        """描き終わりの絵が大きい（高画質）ときは、キャンバスをその大きさにする。重ね絵は出さず、準備のコマでストロークを進めない"""
+        final = _painted().resize((WW * 2, WH * 2), Image.NEAREST)
+        n = self.run_all(final=final)
+        self.assertEqual(tuple(final.size), tuple(self.w.canvas.size_px()))
+        self.assertEqual(0, n["overlays"], n)
+        self.assertEqual(0, n["setup_with_strokes"], n)
+
+
 if __name__ == "__main__":
     unittest.main()

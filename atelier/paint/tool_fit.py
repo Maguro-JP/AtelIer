@@ -1,0 +1,127 @@
+"""道具の穂先を、描いてはいけない所に掛けない（はみ出さない）ように、操作（tool_ops.Op）の太さと筆圧を合わせる。
+
+人は塗る所の縁では筆を立てて細くし、隣の色や紙の白に掛からないように運ぶ。はみ出してから消しゴムで消すと、
+消しゴムが隣の正しい色まで削り、また描き直すことになった（描いてから消す動き）。そこで、描く前に
+「描いてはいけない所（forbidden）」までの距離を測り、穂先の丸（点の縁の薄い所まで）がそこに届かないように、
+点ごとの筆圧で穂先を細くする。細くできない所（筆の一番細い太さでも届く所）は、そこで筆を上げてストロークを切る。
+切った所に残った塗り残しは、比べたあと（refine_ops）に細い道具で描き足す。
+
+点の丸の縁: brush.Dabs._make の点は、半径 R の外で濃さ 0、半径 R·(1+硬さ)/2 で半分。だから描いてはいけない画素の
+真ん中が R より遠ければ、その画素には色が付かない（画素の広がりの分 MARGIN を引く）。
+距離は正方形と十字を交互に使って太らせた回数（八角形で近い距離。scipy は配る版に無いので numpy だけで測る）。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from atelier.paint.stroke_marks import _shift_or
+
+MARGIN = 0.6    # 描いてはいけない画素の真ん中から、穂先の丸の縁までに空ける幅（画素の広がりと点の位置の端数）
+
+
+def _grow(mask: np.ndarray, square: bool) -> np.ndarray:
+    if square:
+        return _shift_or(_shift_or(mask, 1, 0), 1, 1)
+    out = _shift_or(mask, 1, 0)
+    out |= _shift_or(mask, 1, 1)
+    return out
+
+
+def distance_to(forbidden: np.ndarray, rmax: float) -> np.ndarray:
+    """画素ごとの、描いてはいけない画素（bool）までの距離（画素。描いてはいけない画素は 0）。rmax より遠い所は rmax + 1"""
+    forbidden = np.asarray(forbidden, bool)
+    h, w = forbidden.shape
+    far = float(rmax) + 1.0
+    dist = np.full((h, w), far, np.float32)
+    if not forbidden.any():
+        return dist
+    dist[forbidden] = 0.0
+    reach = forbidden.copy()
+    k = 0
+    while k < int(np.ceil(rmax)) + 1:
+        k += 1
+        nxt = _grow(reach, square=(k % 2 == 0))
+        new = nxt & ~reach
+        if not new.any():
+            break
+        dist[new] = float(k)
+        reach = nxt
+    return dist
+
+
+def solid_share(brush) -> float:
+    """点の半径のうち、1 つの点でほぼ塗りつぶせる所の割合（硬さから。縁の薄い所を除く）"""
+    h = max(0.0, min(1.0, float(getattr(brush, "hardness", 1.0))))
+    return max(0.3, (1.0 + h) / 2.0 - 0.35 * (1.0 - h))
+
+
+def _at(dist: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """点の位置の距離を、まわりの 4 画素の真ん中の距離から線形に補って読む。一番近い画素の値で読むと、点が画素の中で
+    描いてはいけない側へ寄っている分（最大 0.7 画素）を見落とし、隣の白い画素に薄い色が付いた"""
+    h, w = dist.shape
+    x = np.clip(pts[:, 0], 0.0, w - 1.0)
+    y = np.clip(pts[:, 1], 0.0, h - 1.0)
+    x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
+    x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, h - 1)
+    fx, fy = x - x0, y - y0
+    top = dist[y0, x0] * (1 - fx) + dist[y0, x1] * fx
+    bot = dist[y1, x0] * (1 - fx) + dist[y1, x1] * fx
+    return top * (1 - fy) + bot * fy
+
+
+def densify(points: np.ndarray, pressures: np.ndarray, step: float):
+    """点の間を step 画素より細かくする（間の点でも穂先の太さを確かめるため）"""
+    if len(points) < 2:
+        return points, pressures
+    out_p, out_r = [points[:1]], [pressures[:1]]
+    for i in range(1, len(points)):
+        a, b = points[i - 1], points[i]
+        n = max(1, int(np.ceil(float(np.hypot(*(b - a))) / max(0.5, step))))
+        t = (np.arange(1, n + 1) / n)[:, None]
+        out_p.append(a + (b - a) * t)
+        out_r.append(pressures[i - 1] + (pressures[i] - pressures[i - 1]) * t[:, 0])
+    return np.vstack(out_p), np.concatenate(out_r)
+
+
+def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
+    """ops を、描いてはいけない所までの距離 dist に合わせる。brushes は {ブラシの名前: brush.Brush}（PRESETS）。
+    穂先が届いてしまう所は、そこだけ細い太さに替えたストロークにする（筆を上げて、細い筆で続きを運ぶ）。太さは 2 倍ごとの段で
+    分け、同じ段の続く所を 1 本にする。筆圧は変えない（筆圧を下げて細くすると、筆圧で濃さの変わる筆は色が薄くなり、
+    縁に薄い筋が残った）。点の一番細い太さ（0.5 画素）でも届く所では筆を上げる。返すのは新しい操作の列（色・道具は変えない）"""
+    from atelier.paint.tool_ops import Op
+    out = []
+    for op in ops:
+        b = brushes.get(op.brush)
+        if b is None:
+            out.append(op)
+            continue
+        R = op.size / 2.0
+        pts, prs = densify(op.points, op.pressures, max(0.75, R / 3.0))
+        room = np.maximum(0.0, _at(dist, pts) - MARGIN)    # その点で穂先の丸に許される半径
+        k = np.maximum(float(b.min_size), prs) if b.size_pressure else np.ones(len(prs))
+        size_i = np.minimum(op.size, 2.0 * room / np.maximum(k, 1e-6))
+        if np.all(size_i >= op.size - 1e-9):
+            out.append(op)
+            continue
+        ok = size_i * k >= 0.5
+        band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
+        band[~ok] = -99
+        start = 0
+        for i in range(1, len(pts) + 1):
+            if i < len(pts) and band[i] == band[start]:
+                continue
+            if band[start] != -99:
+                s = float(op.size if band[start] == 99 else max(0.5, size_i[start:i].min()))
+                out.append(Op(op.tool, op.color, s, pts[start:i], prs[start:i], op.kind))
+            start = i
+    return out
+
+
+def _runs(ok: np.ndarray):
+    """True の続く区間 [(始め, 終わり)]"""
+    if not len(ok):
+        return []
+    edges = np.diff(np.concatenate([[0], ok.astype(np.int8), [0]]))
+    starts = np.nonzero(edges == 1)[0]
+    ends = np.nonzero(edges == -1)[0]
+    return list(zip(starts.tolist(), ends.tolist()))

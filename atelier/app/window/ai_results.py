@@ -105,12 +105,13 @@ class AiResultsMixin:
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
-        if name in ("目的", "アタリ"):
+        if name in ("目的", "アタリ") or bool(getattr(self, "_pro_src", None)):
+            # Pro モードの回は、キャンバスに見える物を全部アプリの道具が描く。模型の工程の絵はこの窓にも出さない
+            # （道具がまだ描いていない絵が先に見えてしまう）。描けた所はキャンバスとレイヤーで見る
             # 目的とアタリの確かめで渡る絵は、色分けのガイドを敷いた絵（アタリの display）や土台で、見せない決まりの物。
             # 確かめる窓では絵を出さず、記録の文だけで選んでもらう（描けたアタリの線は「アタリ」のレイヤーで見える）
             image = None
-        if image is not None:
-            self.canvas.show_overlay(qimage_from_pil(image))
+        # 工程の絵はキャンバスに重ねない（Pro モードのキャンバスに見える物は、全部アプリの道具が描く）。確かめる窓の中に小さく出す
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
@@ -238,21 +239,31 @@ class AiResultsMixin:
         studio = getattr(self, "job_studio", None) or self.studio
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(getattr(studio, "last_asked", None))
 
+    def _pro_tooled(self) -> bool:
+        """この回の工程を、Pro モードでアプリの道具で描いた（描いている）か。そうなら模型の工程の絵をレイヤーに貼らない
+        （隠したレイヤーでも、レイヤーの欄の小さい絵と目の印で見えてしまい、道具がまだ描いていない絵が先に出た）。
+        工程の絵は記録のフォルダー（工程の記録）に残っている"""
+        if getattr(self, "_pro_src", None):
+            return True
+        return hasattr(self, "_pro_live") and bool(self._pro_live())
+
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程に分けて描いた回は、工程ごとの絵を描いた絵の下に隠したレイヤーで置き、工程ごとの検品を会話に出す（atelier/ai/phases.py）。
-        also=(絵, 名前) は、キャンバスに出さない絵（検品を通っていない絵）を同じく隠したレイヤーに足す"""
+        also=(絵, 名前) は、キャンバスに出さない絵（検品を通っていない絵）を同じく隠したレイヤーに足す。
+        Pro モードで道具が描いた回は、どちらもレイヤーに貼らず、検品の言葉だけを出す（_pro_tooled）"""
         studio = getattr(self, "job_studio", None) or self.studio
         rows = getattr(studio, "last_phases", None) if self.job_kind == "draw" else None
         if not rows:
             return
         from atelier.ui.phase_display import drawn
         rows = drawn(rows)   # 描かない工程（目的）は番号にもレイヤーにも出さない
-        pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
-        if also is not None:
-            pairs.append((also[1], also[0]))
-        self.canvas.add_phase_layers(pairs)
-        if also is not None and hasattr(self, "_refresh_layers"):
-            self._refresh_layers()
+        if not self._pro_tooled():
+            pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
+            if also is not None:
+                pairs.append((also[1], also[0]))
+            self.canvas.add_phase_layers(pairs)
+            if also is not None and hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
         for r in rows:
             left = r["after"] if r["fixed"] else r["found"]
             # この工程では直さない崩れ・読めなかった検品（phases の deferred_of）も出す。無いときだけ「見つかりませんでした」
@@ -263,7 +274,8 @@ class AiResultsMixin:
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
     def _put_stopped_phases(self):
-        """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵を一番上のレイヤーに、工程ごとの絵を隠したレイヤーに置く。
+        """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵と工程ごとの絵を隠したレイヤーに置く
+        （Pro モードで道具が描いた回は貼らず、道具が描いた所までをそのまま残す）。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
         返りは (見出し, 説明)。Pro モードの回でなければ None"""
         import json
@@ -293,8 +305,9 @@ class AiResultsMixin:
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
                 if self.settings.get("result_place") != "別ファイル":
                     self._put_pro_final(got["image"], replace=False, reveal=False)
-                self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                if not self._pro_tooled():
+                    self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
+                                                 + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")

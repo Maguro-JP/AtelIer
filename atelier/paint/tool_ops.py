@@ -19,6 +19,8 @@ BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペ�
 # アタリを色鉛筆で引くときの 1 本の色（水色。下描きを水色の色鉛筆で取る描き方が多い。値は私の推測）。
 # 頼みに色の指定があれば指定が勝つ。決めるのは呼ぶ側（どの色で引くかを line_ops の color に渡す）
 ATARI_COLOR = (70, 150, 220)
+# 鉛筆の芯の 1 色（黒鉛の濃い灰色。濃さは筆圧と紙の目で変わる。値は私の推測）。ラフ画の鉛筆は手本の色を使わず、この 1 色で引く
+PENCIL_COLOR = (70, 70, 70)
 INK_DROP = 22    # 線の手本で、紙の明るさよりこれだけ暗い所を線とみる（これより薄い所は紙のトーンや線の縁のごく薄い所）
 INK_LUM = 235   # 紙が明るくても、これより明るい所は線とみない
 
@@ -87,17 +89,30 @@ def taper(u: np.ndarray, low: float) -> np.ndarray:
     return low + (1.0 - low) * np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 0.6
 
 
-def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | None = None, min_size: float = 1.0) -> Op:
+def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | None = None, min_size: float = 1.0,
+                 px_mm: float | None = None) -> Op:
     """stroke_paths.Stroke（通り道と、その道が受け持つ画素）を操作にする。太さは道が受け持つ画素までの距離（need）から決め、
-    筆圧は点ごとの need の割合と入り抜き（道具の low）を掛ける。筆圧で太さの変わらない道具（細いペン）は、太さだけが効く"""
+    筆圧は点ごとの need の割合と入り抜き（道具の low）を掛ける。筆圧で太さの変わらない道具（細いペン）は、太さだけが効く。
+    px_mm を渡すと、太さを道具の実物の太さの範囲（tool_motion.size_range_px）に収める。塗り（fill）は、点の縁の薄い所で
+    受け持つ画素が塗り残らないよう、点のほぼ塗りつぶせる半径（tool_fit.solid_share）で need を覆う太さにする"""
     st.settle(width)
     need = np.maximum(np.asarray(st.need, np.float64) - 0.5, 0.5)
     if not len(need):
         need = np.array([0.5])
     half = float(np.percentile(need, 70))
-    size = max(min_size, 2.0 * half)
+    reach = half
+    if kind == "fill":
+        from atelier.paint.brush import PRESETS
+        from atelier.paint.tool_fit import solid_share
+        b = next((x for x in PRESETS if x.name == BRUSH_OF.get(tool, "")), None)
+        if b is not None:
+            reach = half / solid_share(b)
+    size = max(min_size, 2.0 * reach)
     if size_cap is not None:
         size = max(min_size, min(size, size_cap))
+    if px_mm is not None:
+        lo, hi = tool_motion.size_range_px(tool, px_mm)
+        size = max(min(min_size, lo), min(size, hi))
     t = tool_motion.TOOLS.get(tool, tool_motion.TOOLS["pen"])
     if len(st.path) > 1 and st.length > 0:
         u = st.arc / st.length

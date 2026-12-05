@@ -146,12 +146,11 @@ class BrushRevealTest(unittest.TestCase):
 
 class MidDrawBrushTest(unittest.TestCase):
     def test_mid_preview_moves_the_brush(self):
-        """Pro モードで描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
-        前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった。
-        Pro モードで描いている回でなければ、途中の絵は筆を通さず、重ね絵でそのまま出す"""
+        """Pro モードで描いている回の、工程の印の無い途中の絵（描き重ねの出力など）はキャンバスに出さない（見える物は道具が描く。
+        前は途中の絵を筆の窓からのぞかせていた）。Pro モードで描いている回でなければ、途中の絵は重ね絵でそのまま出す"""
         from tempfile import TemporaryDirectory
 
-        from tests.test_uifix import app, spin
+        from tests.test_uifix import spin
         from tests.test_works import window
         with TemporaryDirectory() as d:
             w = window(d)
@@ -161,23 +160,16 @@ class MidDrawBrushTest(unittest.TestCase):
                 player = getattr(w, "_phase_player", None)
                 self.assertFalse(player is not None and player.active(), "Pro モードの回ではない途中の絵を筆で見せている")
                 self.assertTrue(w.canvas.overlay.isVisible())   # 途中の絵は重ね絵でそのまま出ている
+                w.canvas.show_overlay(None)   # AI モードの途中の絵を片付けてから、Pro モードの回にする
                 # Pro モードで描いている最中にする（描く仕事が裏で動いていて、描き手が工程に分けて描いている）
                 w.job = w._worker = object()
                 w.job_kind = "draw"
                 w.studio.last_phase_keep = Path(d) / "phases"
                 w.show_preview(line_art())
+                # 工程の印の無い途中の絵は、キャンバスにも重ね絵にも出さない（Pro モードで見える物は道具が描く）
                 player = getattr(w, "_phase_player", None)
-                self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
-                self.assertTrue(player.active())
-                # 移りは手数のままで縮めない（上限で筆を速めない）
-                import time
-                for _ in range(100):
-                    app().processEvents()
-                    if player.plan is not None:
-                        break
-                    time.sleep(0.02)
-                self.assertIsNotNone(player.plan)
-                self.assertAlmostEqual(player.seconds, player.plan.seconds)
+                self.assertFalse(player is not None and player.active(), "工程の印の無い途中の絵を描いた・のぞかせた")
+                self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの途中の絵を重ね絵で出した")
             finally:
                 w.hide()
                 w.deleteLater()

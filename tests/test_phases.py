@@ -1806,7 +1806,7 @@ class PhaseWorkShownTest(unittest.TestCase):
 
 
 class WorkLayerTest(unittest.TestCase):
-    """窓は印の付いた工程の絵を、種類ごとのレイヤー（ラフ画・アタリ・線画・塗り）に置いて見せる。元の絵は変えず、元に戻す 1 回で消せる
+    """窓は印の付いた工程の絵を手本にして、種類ごとのレイヤー（ラフ画・アタリ・線画・塗り）に道具で描く。元の絵は変えず、元に戻す（工程ごとに 1 手）で消せる
     （前は作業用のレイヤー 1 枚の中身を差し替えていた。レイヤー分けの細かい確かめは tests/test_pro_layers.py）"""
 
     def test_work_layer_on_top_and_undoable(self):
@@ -1829,16 +1829,18 @@ class WorkLayerTest(unittest.TestCase):
             im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
             w.show_preview(im)
             qapp.processEvents()
-            if getattr(w, "_phase_player", None) is not None:
-                w._phase_player.finish()
         w.thread = None
+        from tests.test_pro_draw_with_tools import drain
+        drain(w)   # 工程の絵は手本。道具が工程のレイヤーに描き終えるまで進める
         names = [l.name for l in w.canvas.layers]
         self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」の中身を替える（増やさない）
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
-        self.assertEqual(top.image.pixelColor(30, 30).red(), 210)   # 3 回目の絵に置き直した
+        # 3 回目の絵（赤 210）へ道具で描き足した。道具で描くので同じ値にはならない（色の差の許し COLOR_TOL の内）
+        self.assertLessEqual(abs(top.image.pixelColor(30, 30).red() - 210), 24, top.image.pixelColor(30, 30).getRgb())
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:len(before)]], before)   # 元のレイヤーはそのまま
-        w.canvas.undo()
+        for _ in range(3):   # 元に戻すは工程 1 つぶんで 1 手（道具で描いた 3 つの工程。docs/knowledge/decisions.md 2026-12-06）
+            w.canvas.undo()
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
 
 
