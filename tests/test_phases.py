@@ -215,10 +215,8 @@ class Painter(FakePainter):
         im = figure(kw.get("size") or (64, 96))
         from PIL import ImageChops
         # 描き重ね（base あり）は土台の絵を元に描くので、白紙からの描きとは違う絵になる。本物の模型と同じく、base の有無で絵を変える
-        # 土台の描き直しの種（BASE_RESEED の倍数を足した種）では絵を変えない。この偽物は「種を替えても同じ土台しか描けない模型」の役で、
-        # 土台の描き直しは 1 枚で止まる。回数で決まる偽の検品は絵を見ないので、描き直しが続くと「何回目で通る」の回数を土台で使い切り、
-        # 工程の直しの試験にならない。崩れた土台を描き直して崩れの無い土台で進む流れは tests/test_finish_base.py が見る
-        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else (seed % phases.BASE_RESEED) % 23
+        # 白紙からの絵は種 7919 の倍数ごとに同じ絵にする（利用者が選ぶ構図からの描き直しの種の足し方。同じ構図に戻る模型の役）
+        shift = (seed + 11) % 23 if ("base" in kw and kw["base"] is not None) else (seed % 7919) % 23
         im = ImageChops.add(im, im.point(lambda _v: shift))
         if kw.get("on_preview"):
             # 途中の絵は拡散の途中の絵で、最後の絵とは違う。本物の模型と同じく、途中の絵を最後の絵と別の物にする
@@ -392,12 +390,12 @@ class PhasesTest(unittest.TestCase):
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)
         paints = [x for x in painter.log if x[0] == "paint" and not x[3]]   # 下描きの線に沿う描き（base あり）は除く
-        # ゼロから描くのは土台の一発の絵（画面には出さない）と、手が崩れていた土台の描き直しだけ。サムネイルはその絵から抜いたラフで、そのままアタリにする。
-        # この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる（合わせて 2 枚）。
+        # ゼロから描くのは土台の一発の絵（画面には出さない）の 1 枚だけ。手が崩れていても描き直さない。
+        # サムネイルはその絵から抜いたラフで、そのままアタリにする。
         # 前は「鉛筆のラフ」の言葉で別の 1 枚を描いていた。土台と別の構図になり、線に土台の色を敷けなかった（検証 46089737769）
-        self.assertEqual([x[1] for x in paints], [5, 5 + phases.BASE_RESEED], painter.log)
+        self.assertEqual([x[1] for x in paints], [5], painter.log)
         # 土台の一発の絵は工程の数を減らさない（AI モードの 1 枚と同じ描き方）
-        self.assertEqual(sorted(x[2] for x in paints), [20, 20])
+        self.assertEqual(sorted(x[2] for x in paints), [20])
         self.assertIn("picked", got["phases"][1]["numbers"])
 
     def test_detail_phase_does_not_paint_over_the_picture(self):
@@ -1481,15 +1479,10 @@ class BrokenChecksTest(unittest.TestCase):
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertGreater(got["fixes"], 0)
         self.assertIsNotNone(got["image"])
-        # アタリで直りきらない手の崩れは線画へ持ち越さず、サムネイルと土台から描き直す（F58）。描き直した土台は
-        # 直った検品で測り直すので、初めの土台を測れなかったことは残らない。描き直しが無ければ、前と同じく比べられなかったと残す
-        if got["redo"]:
-            self.assertTrue(got["checked"])
-            self.assertNotIn("土台と最後の絵を検品で比較できなかった", got["left"])
-        else:
-            self.assertFalse(got["complete"])
-            self.assertFalse(got["checked"])
-            self.assertIn("土台と最後の絵を検品で比較できなかった", got["left"])
+        # 土台は描き直さないので、初めの土台を測れなかったことは、比べられなかったとして残す（黙って完成にしない）
+        self.assertFalse(got["complete"])
+        self.assertFalse(got["checked"])
+        self.assertIn("土台と最後の絵を検品で比較できなかった", got["left"])
 
 
 class WindowFlowTest(unittest.TestCase):
@@ -1875,7 +1868,7 @@ class NoWholeRedrawTest(unittest.TestCase):
                     pa.stop()
         return got, painter, said
 
-    def assert_no_whole(self, got, painter, redrawn=False):
+    def assert_no_whole(self, got, painter):
         import numpy as np
         self.assertFalse(any(s["kind"] == "ask" for s in got["plan"]))
         self.assertIsNone(got["asked"])
@@ -1883,15 +1876,9 @@ class NoWholeRedrawTest(unittest.TestCase):
         self.assertFalse(any(m.get("whole") for r in got["history"] for m in r["mends"]))
         for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、どれも絵の半分以下（全体の描き直しにしない）
             self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
-        # ゼロから描いたのは土台の一発の絵と、手・足・顔が崩れていた土台の描き直しだけ（どちらもサムネイルより前。サムネイルは土台から抜く。
-        # 土台は画面に出さず、作業中の絵を描き直すものではない）。この偽の模型は種を替えても同じ土台を描くので、描き直しは 1 枚で止まる
+        # ゼロから描いたのは土台の一発の絵の 1 枚だけ（サムネイルは土台から抜く。土台は崩れていても描き直さない）
         scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
-        if redrawn:
-            # アタリで直りきらない形・数の崩れは、サムネイルと土台から種を替えて描き直す（F58）。種は毎回違う
-            self.assertEqual(len(scratch), len(set(scratch)), painter.log)
-            return
-        self.assertEqual(scratch, [5, 5 + phases.BASE_RESEED][:len(scratch)], painter.log)
-        self.assertLessEqual(len(scratch), 2, painter.log)
+        self.assertEqual(scratch, [5], painter.log)
 
     def test_people_unenclosable_is_carried_not_redrawn(self):
         import numpy as np
@@ -1903,11 +1890,9 @@ class NoWholeRedrawTest(unittest.TestCase):
 
         whole = lambda im: np.ones((im.height, im.width), bool)   # noqa: E731  背景まで人と読む（塊を分けられない）
         got, painter, said = self.draw(C, subject=whole)
-        # 人数は形・数の項目。囲めなくても持ち越さず、サムネイルと土台から描き直す（F58）。この偽の模型は 23 通りの土台しか
-        # 描かないので、前と同じ土台が描かれたところで描き直しをやめ、残った崩れとして最後まで進む
-        self.assert_no_whole(got, painter, redrawn=True)
-        self.assertTrue(got["redo"])
-        self.assertTrue(any("線画へ持ち越さずに" in m for m in said))
+        # 人数は形・数の項目。囲めなくてもサムネイルと土台へ戻って描き直さず、残った崩れとして最後まで進む
+        self.assert_no_whole(got, painter)
+        self.assertFalse([m for m in said if "サムネイルへ戻る" in m or "線画へ持ち越さずに" in m], said)
         self.assertFalse(got["complete"])
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertTrue(any("人数が違う" in f for f in got["left"]))
@@ -2537,7 +2522,7 @@ class DegradationGuardTest(unittest.TestCase):
                     for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
         self.assertTrue(attempts)
         self.assertTrue(all(not m["changed"] for m in attempts))
-        self.assertFalse(any(r["at"] == "アタリ" and r["item"] == "位置ずれ" for r in got["redo"]))
+        self.assertLessEqual(len(attempts), phases.NO_PROGRESS, attempts)   # 空振りも進まなかった直しに数える
         self.assertFalse(got["complete"])
         self.assertTrue(any("体から離れている物がある" in f for f in got["left"]))
 
@@ -4138,12 +4123,12 @@ class NoProgressMendTest(unittest.TestCase):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               say=said.append, checks=C)
         self.assertEqual(len(got["phases"]), N)                    # 工程は最後まで進む
-        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台から描き直す（F58）。線画から後の工程では
+        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台へ戻らずに残った崩れにする。線画から後の工程では
         # 直さないが、パーツの直しはアタリと仕上げが適所（利用者の規則）なので、仕上げでは手を替え直して試す。
         # 試す回数は工程ごとに数え、進まなければ残った崩れにする（無制限には繰り返さない）
         later = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手" and r["phase"] != "アタリ"]
         self.assertTrue(later and all(p == "仕上げ" for p in later), later)
-        self.assertTrue(got["redo"])
+        self.assertFalse([m for m in said if "サムネイルへ戻る" in m], said)
         self.assertTrue(any("手" in k for k in got["left"]))        # 描き直しで変えられない崩れは、残った崩れとして正直に残る
         self.assertTrue(any("変わりませんでした" in s for s in said))
 
@@ -4237,51 +4222,29 @@ class PhaseScopeTest(unittest.TestCase):
         self.assertEqual(late, [], self.mend_phases(got, "骨組みの比"))   # 線画から後では描き直さない
         self.assertTrue(seen["pose"])                                       # 確かめはする
 
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
-        seen = {"horizon": 0}
-
-        def fake_horizon(_im):
-            seen["horizon"] += 1
-            # 1 回目=サムネイル、2 回目=アタリは水平。3 回目=線画で初めて 12 度の傾きが見つかる。
-            # 描き直し後の 4 回目以降は水平に戻る
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 3 else 0.0}
-
-        class LP(ScenePainter):
-            scene = staticmethod(lambda size: tilted_land(size, slope=0.0))
-
-        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                mock.patch.object(pt, "horizon", fake_horizon):
-            got = phases.draw(LP(), "mountain, field", 5, (128, 96), Path(d) / "k",
-                              say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
-
-    def test_large_horizon_tilt_found_at_line_phase_redraws_from_thumbs(self):
-        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台から描き直す。
-        大きな傾きは mends_for が直しを返せない（ROTATE_MOST 超過）ため、残った崩れにして終わらせない。
-        描き直したあとの地平線が水平なら、最後まで進んで完成する"""
+    def test_large_horizon_tilt_found_at_line_phase_is_left(self):
+        """画角: 線画で初めて大きく傾いた地平線が見つかったら、回して直さず、サムネイルと土台へ戻って描き直しもしない。
+        残った崩れとして知らせ、最後まで進んで未完成で出す（戻る描き直しは 1 枚の時間を何倍にも延ばした）"""
         seen = {"horizon": 0}
 
         def fake_horizon(_im):
             seen["horizon"] += 1
             # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
-            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
-            # 12 度の傾きが見つかる。描き直しのあとの 3 回目以降は水平に戻る
+            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて 12 度の傾きが見つかる
             return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
 
+        said = []
         # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
         # 色・仕上げの場面の検品が通らない（test_horizon_tilt_rotated_and_recheck_passes と同じ事情）
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "horizon", fake_horizon):
             got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
-                              say=lambda _s: None, checks=_scene_checks())
-        self.assertTrue(any(r.get("item") == "画角" for r in got["redo"]), got["redo"])   # 描き直しへ送られた
-        self.assertTrue(got["complete"], got.get("left"))
-        self.assertFalse(any("地平線が傾いている" in f for f in got["left"]), got["left"])
+                              say=said.append, checks=_scene_checks())
+        self.assertFalse([m for m in said if "サムネイルへ戻る" in m or "持ち越さずに" in m], said)
+        self.assertEqual(got["backs"], 0)
+        self.assertEqual(len(got["phases"]), N)   # 最後まで進む
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("地平線が傾いている" in f for f in got["left"]), got["left"])
 
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
         seen = {"hands": 0}

@@ -1,8 +1,8 @@
 """Pro モード（atelier/ai/phases.py の draw）の、描き直しと直しの並びの不具合を偽の描き手と偽の検品で止める試験。
 
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
-- アタリからサムネイルへ戻る描き直しの種は、初めの種から決まる（途中の直しの種で初めの種を上書きしない）
-- アタリからサムネイルへ戻る見張りは、アタリの崩れ全部の数で進みを見る（崩れが減っている間は諦めない）
+- 直しの種で初めの種を上書きしない（直らないアタリでも、白紙から描くのは初めの種の 1 枚だけ）
+- 直しで崩れが減っている間は、進まなかった直しを数え直し、NO_PROGRESS 回で諦めない
 - 前の工程から描き直したら、間の工程も新しい回として記録し、入り口の絵と直しの数えを持ち越さない
 """
 import os
@@ -41,46 +41,41 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
 
 
 class RedrawSeedTest(unittest.TestCase):
-    def test_redraw_seed_comes_from_first_seed(self):
-        """アタリの直し（模型の描き直し）のあとでサムネイルから描き直しても、n 回目の種は 初めの種 + BASE_RESEED × n。
+    def test_mend_seed_does_not_replace_the_first_seed(self):
+        """アタリの直し（模型の描き直し）を重ねても、白紙から描くのは初めの種（5）の土台 1 枚だけで、サムネイルへ戻らない。
         前は直しの種を draw の引数 seed に代入していて、描き直しの種が直しの回数で変わっていた（同じ頼みと種で同じ絵に戻らない）"""
         from tests.test_atari_first import UniquePainter, atari_only_missing, run
         painter = UniquePainter()
         C, _seen = atari_only_missing(painter, 10 ** 6)
-        got, _said, _kept = run(painter, C)
-        redo = [r for r in got["redo"] if r["at"] == "アタリ"]
-        self.assertTrue(redo)
-        self.assertEqual([r["seed"] for r in redo], [5 + phases.BASE_RESEED * r["times"] for r in redo])
+        got, said, _kept = run(painter, C)
+        self.assertEqual([x[1] for x in painter.log if x[0] == "paint" and not x[3]], [5])
+        self.assertTrue([x for x in painter.log if x[0] == "redraw"])   # 直しは試している
+        self.assertFalse([m for m in said if "サムネイルへ戻る" in m], said)
 
 
-
-class AtariBackCountsAllFlawsTest(unittest.TestCase):
-    def test_back_watch_sees_whole_atari(self):
-        """アタリの崩れが 3（人数 1 + 骨組み 2）→ 2 → 1 → 0 と描き直すたびに減るなら、諦めずに崩れの無いアタリまで描き直す。
-        前は描き直しを決めた項目の数（人数 1 → 骨組み 2 → 骨組み 1）を比べ、減っているのに 3 枚目で「減らなくなった」と諦めた"""
-        from tests.test_atari_first import CLEAN_HAND, UniquePainter, base_checks, run
-        painter = UniquePainter()
-        plan = {1: (True, 2), 2: (False, 2), 3: (False, 1)}   # 土台の枚数 → (人数の崩れ, 骨組みの崩れの数)
+class ProgressKeepsMendingTest(unittest.TestCase):
+    def test_mends_continue_while_flaws_shrink(self):
+        """直すたびにアタリの崩れが 1 つずつ減るなら、進んだ直しとして数え直し、NO_PROGRESS 回で諦めずに崩れが無くなるまで直す
+        （回数では切らない。止めるのは進みが止まったときだけ）"""
+        from tests.test_atari_first import CLEAN_HAND, BasePainter, base_checks, run
+        painter = BasePainter()
 
         def atari(image):
             return not any(image is b for b in painter.bases) and not pt.line_like(image)
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
-            def request(image, prompt):
-                bad = atari(image) and plan.get(len(painter.bases), (False, 0))[0]
-                return {"readable": True, "missing": [], "extra": [], "people": ["multiple girls 0.9"] if bad else [], "body": []}
-
-            @staticmethod
             def body(image, prompt, tags=None):
-                nb = plan.get(len(painter.bases), (False, 0))[1]
-                return {"readable": True, "bad": ["腕が 3 本", "脚が 3 本"][:nb] if atari(image) else [], "avoid": []}
+                fixed = len([x for x in painter.log if x[0] == "redraw"])
+                n = max(0, 5 - fixed) if atari(image) else 0
+                return {"readable": True, "bad": [f"腕の崩れ {k}" for k in range(n)], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        self.assertFalse(any("描き直しても崩れが減らなくなったので" in m for m in said), [m for m in said if "減らなく" in m])
-        self.assertEqual(len([m for m in said if "アタリからサムネイルへ戻る" in m]), 3)
-        self.assertTrue(got["complete"], got["left"])
-
+        atari_mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])]
+        self.assertGreater(len(atari_mends), phases.NO_PROGRESS, atari_mends)
+        self.assertFalse([m for m in said if "「アタリ」の" in m and "直りませんでした" in m], said)
+        last = [s for s in got["plan"] if s["phase"] == 2 and s["kind"] == "recheck" and s["status"] == "done"][-1]
+        self.assertEqual(last.get("found"), [])
 
 
 class RedoRenewsLaterPhasesTest(unittest.TestCase):

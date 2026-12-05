@@ -1,8 +1,9 @@
-"""土台（頼みの言葉そのままの一発の絵）の手・足・顔が崩れていたら、土台を描き直してから工程を進める。
+"""土台（頼みの言葉そのままの一発の絵）は 1 回だけ描く。手・足・顔が崩れていたら知らせて、描き直さずに先へ進む。
 
-下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には伝わらず、
-囲みの直しが空振りして未完成で終わった。偽の描き手は種ごとに違う絵を描き、偽の検品は「どの種で描いた土台か」で手の崩れを決める
-（本物の検品と同じく、同じ絵には同じ答えを返す）"""
+種を替えて土台を描き直す輪は、崩れの減らない頼みで土台とサムネイルを何枚も描き、本物の模型で 1 枚を 42 分から
+208〜284 分に延ばした（docs/knowledge/tech/pro-time-restore.md）。土台の崩れはアタリで確かめる物に入れて囲みで直しにいき、
+直りきらなければ残った崩れとして未完成で出す。偽の描き手は種ごとに違う絵を描き、偽の検品は「どの種で描いた土台か」で
+手の崩れを決める（本物の検品と同じく、同じ絵には同じ答えを返す）"""
 import os
 import sys
 import unittest
@@ -67,18 +68,19 @@ class BrokenBaseTest(unittest.TestCase):
             got = phases.draw(painter, prompt, SEED, (64, 96), Path(d) / "k", checks=C, say=said.append)
         return got, said
 
-    def test_broken_base_is_redrawn_and_the_sound_base_is_used(self):
+    def test_broken_base_is_drawn_once_reported_and_mended_in_atari(self):
+        """崩れた土台は描き直さない。崩れを知らせ、アタリで手の直しを試し、直りきらなければ残った崩れとして未完成で出す"""
         painter = SeedPainter()
         got, said = self.draw(painter, checks_with(painter, {SEED}))
         seeds = [x[1] for x in scratch_paints(painter)]
-        self.assertEqual(seeds, [SEED, SEED + phases.BASE_RESEED], painter.log)   # 崩れた土台の次に、種を替えた土台を 1 枚
-        self.assertTrue(any("土台を描き直しています（2 枚目、理由: 手 1: 指が 6 本" in s for s in said), said)
-        self.assertTrue(any("崩れが無い土台が描けました" in s for s in said), said)
-        # 崩れの無い土台で先へ進む: サムネイルの種は描き直した土台の種、土台の崩れに手の崩れが無い、アタリで手を直していない
-        self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED + phases.BASE_RESEED)
-        self.assertFalse([f for f in got["base"]["flaws"] if "指" in f], got["base"])
-        self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手"])
-        self.assertTrue(got["complete"], got["left"])
+        self.assertEqual(seeds, [SEED], painter.log)   # 土台は 1 枚だけ
+        self.assertTrue(any("土台に崩れがあります（手 1: 指が 6 本" in s for s in said), said)
+        self.assertFalse([s for s in said if "土台を描き直しています" in s], said)
+        self.assertEqual(got["phases"][1]["numbers"]["picked"], SEED)
+        self.assertTrue([f for f in got["base"]["flaws"] if "指" in f], got["base"])
+        self.assertTrue([m for r in got["history"] for m in r.get("mends", []) if m["item"] == "手" and m["phase"] == "アタリ"])
+        self.assertFalse(got["complete"])   # この検品では手が直らないので、黙って完成にしない
+        self.assertTrue(any("指が 6 本" in f for f in got["left"]), got["left"])
 
     def test_unasked_thing_drawn_every_time_is_counted_and_still_moves_on(self):
         """種を替えても描かれ続ける頼んでいない物は、通したことにせず崩れとして数え続ける。
@@ -109,25 +111,25 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), ["頼んでいない: skirt"])
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}), ["頼んでいない: skirt", "頼んでいない: bag"])
 
-    def test_base_that_never_gets_better_moves_on_with_the_best_one(self):
-        """どの種でも同じ崩れが残る（減らない）土台で、描き直し続けない。BASE_PATIENCE 回続けて減らなければ、
-        一番崩れの少ない土台で先へ進む（前はサムネイルから先へ進めなかった）"""
+    def test_base_that_never_gets_better_is_not_redrawn(self):
+        """どの種でも崩れる土台でも、描き直さずに 1 枚で先へ進み、最後まで終わる"""
         painter = SeedPainter()
-        C = checks_with(painter, {SEED + k * phases.BASE_RESEED for k in range(1000)})   # 何枚描いても崩れている
+        C = checks_with(painter, {SEED + k * 7919 for k in range(1000)})   # 何枚描いても崩れている
         got, said = self.draw(painter, C)
-        self.assertLessEqual(len(scratch_paints(painter)), phases.BASE_PATIENCE + 2, painter.log)
-        self.assertTrue(any("崩れが減らなくなったので、一番崩れの少ない土台" in x for x in said), said)
+        self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
+        self.assertEqual(len(got["phases"]), len(phases.PHASES))   # 工程は最後まで進む
+        self.assertFalse(got["complete"])
 
     def test_words_are_not_changed_by_the_redraw(self):
         painter = SeedPainter()
-        bad = {SEED, SEED + phases.BASE_RESEED, SEED + 2 * phases.BASE_RESEED}
-        self.draw(painter, checks_with(painter, bad))
-        self.assertEqual(len(painter.prompts), 4)
+        self.draw(painter, checks_with(painter, {SEED}))
+        self.assertEqual(len(painter.prompts), 1)
         self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉そのまま。直しの言葉も足さない
 
-    def test_stop_ends_the_redraw(self):
+    def test_stop_ends_the_drawing(self):
+        """崩れの残る回でも、利用者が止めたら止まり、止めたあとは 1 枚も描かない"""
         painter = SeedPainter()
-        C = checks_with(painter, {SEED + k * phases.BASE_RESEED for k in range(1000)})   # 何枚描いても崩れている
+        C = checks_with(painter, {SEED + k * 7919 for k in range(1000)})   # 何枚描いても崩れている
         orig = C.hands
         seen = []
 
@@ -140,20 +142,16 @@ class BrokenBaseTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             with self.assertRaises(Stopped):
                 phases.draw(painter, PROMPT, SEED, (64, 96), Path(d) / "k", checks=C)
-        self.assertEqual(len(scratch_paints(painter)), 3, painter.log)   # 止めたあとは 1 枚も描かない
+        self.assertEqual(len(scratch_paints(painter)), 1, painter.log)   # 止めたあとは 1 枚も描かない
 
-    def test_same_flaw_in_a_row_keeps_steps_and_changes_seed_only(self):
-        """同じ崩れが続いても、替えるのは種だけ。描く工程の数は増やさない
-        （増やすと崩れが続くほど 1 枚が遅くなる。速さの直しは tests/test_base_speed.py が見る）"""
+    def test_broken_base_keeps_steps(self):
+        """土台が崩れていても、描く工程の数は増やさない（増やすと崩れが続くほど 1 枚が遅くなる）"""
         painter = SeedPainter()
-        bad = {SEED + k * phases.BASE_RESEED for k in range(3 + 1)}
-        got, said = self.draw(painter, checks_with(painter, bad))
+        got, said = self.draw(painter, checks_with(painter, {SEED}))
         steps = [x[2] for x in scratch_paints(painter)]
-        self.assertEqual(steps, [20] * len(steps), steps)   # どの土台も初めの工程数のまま
+        self.assertEqual(steps, [20], steps)   # 土台は初めの工程数のまま
         self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)
-        self.assertTrue(any("替える物: 種。" in s for s in said), said)
         self.assertEqual(painter.steps, 20)   # 土台のあとの工程には持ち越さない
-        self.assertTrue(got["complete"], got["left"])
 
     def test_broken_checker_does_not_redraw(self):
         """手の検品そのものが例外で落ちるときは、絵を替えても読めない。描き直しを続けない"""
@@ -168,12 +166,13 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertTrue(any("土台の手・足・顔を検品できませんでした" in s for s in said), said)
 
     def test_unreadable_parts_are_a_flaw(self):
-        """検品が動いて読めなかった手・足・顔は崩れとして扱い、描き直す"""
+        """検品が動いて読めなかった手・足・顔は崩れとして知らせる（描き直さない。崩れが無いとは扱わない）"""
         painter = SeedPainter()
         C = checks_with(painter, {SEED}, hand={"readable": False, "bad": []})
-        _got, said = self.draw(painter, C)
-        self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED, SEED + phases.BASE_RESEED])
-        self.assertTrue(any("理由: 検品できませんでした（手・足・顔）" in s for s in said), said)
+        got, said = self.draw(painter, C)
+        self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED])
+        self.assertTrue(any("土台に崩れがあります（検品できませんでした（手・足・顔）" in s for s in said), said)
+        self.assertFalse(got["complete"])
 
     def test_object_subject_is_not_checked_for_hands(self):
         painter = SeedPainter()
@@ -183,15 +182,13 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)   # 物・風景は手・足・顔で土台を描き直さない
         self.assertEqual(calls, [])
 
-    def test_model_that_ignores_the_seed_stops_after_one_redraw(self):
-        """種を替えても 1 画素も違わない絵しか描けない模型では、描き直しても変わらない。1 枚で止めて、後の工程の直しへ進む"""
-        painter = tp.Painter()   # 土台の描き直しの種では同じ絵を返す偽物
+    def test_broken_thumbnail_is_not_redrawn(self):
+        """崩れの残った土台から抜いたサムネイルも描き直さない。崩れはアタリで確かめる物に入れて、アタリで直しにいく"""
+        painter = tp.Painter()
         _got, said = self.draw(painter, tp.hand_only_checks(bad_times=2))
-        self.assertEqual([x[1] for x in scratch_paints(painter)][:2], [SEED, SEED + phases.BASE_RESEED], painter.log)
-        self.assertTrue(any("種を替えても前と同じ絵が描かれた" in s for s in said), said)
-        # 土台の描き直しは 1 枚で止まる。崩れの残った土台から抜いたサムネイルは、サムネイルの確かめが崩れを見つけ、
-        # サムネイル（土台）を別の種で描き直す（F64。崩れたサムネイルのままアタリへ進まない）
-        self.assertTrue(any("サムネイルを描き直します" in s for s in said), said)
+        self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)
+        self.assertFalse([s for s in said if "サムネイルを描き直します" in s or "土台を描き直しています" in s], said)
+        self.assertTrue(any("アタリで確かめる物に入れて" in s for s in said), said)
 
 
 if __name__ == "__main__":
