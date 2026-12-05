@@ -123,6 +123,26 @@ _MALE = ("男性", "男の人", "男の子", "少年", "男")
 
 _STEM_END = "るうくぐすつぬぶむ"
 
+# 「本」は 1 字なので、どの語の中からも拾っていた。「日本刀」「日本の着物」の日本、「一本」「2本」の数え方、「本物」「本気」は
+# 本ではなく、拾うと頼んでいない book が描く言葉に入った。前が漢字か数字、または後ろが漢字なら拾わず、読めなかった語として
+# 画面と 1 語ずつの訳に回す。本そのものの語（絵本、古本、本棚、本屋）だけは今までどおり book にする
+_BOOK_KINDS = ("絵本", "古本", "文庫本", "単行本", "漫画本", "台本")
+_BOOK_HEADS = ("本棚", "本屋", "本箱")
+_NOT_HEAD = r"[一-鿿々0-9０-９]"   # 前に付くと本でなくなる字（日本、一本、2本、基本）
+
+
+def _lone_book(text: str, start: int, end: int) -> bool:
+    """text[start:end] の「本」が、本（book）の語として立っているか"""
+    if start > 0 and re.match(_NOT_HEAD, text[start - 1]) and not any(text.endswith(w, 0, end) for w in _BOOK_KINDS):
+        return False   # 日本、一本、2本、基本
+    if end < len(text) and re.match(r"[一-鿿々]", text[end]) and not text.startswith(_BOOK_HEADS, start):
+        return False   # 本物、本気、本当
+    return True        # 本を読む、絵本、本棚
+
+
+# 前後を見てから拾う語。ほかの語の中の字を取らないようにする
+_GUARDS = {"本": _lone_book}
+
 
 def user_terms() -> dict[str, str]:
     """利用者が画面で直した語（読めなかった語に付けたタグ）と、言葉の模型が 1 語ずつ訳した語。表より先に引く"""
@@ -167,6 +187,8 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
             keys.append(ja[:-1])
         for key in keys:
             for m in re.finditer(re.escape(key), text):
+                if key in _GUARDS and not _GUARDS[key](text, m.start(), m.end()):
+                    continue
                 take(m.start(), m.end(), en)
     # 日本語の頼みに混ぜた英語のタグ（単語のお気に入りから足した語、「猫耳の少女、red scarf」）はそのまま描く物にする（表の語の後に拾い、Tシャツの T を取らない）。
     # 前は日本語の語だけを表で拾い、混ぜた英語は黙って落ちていた
