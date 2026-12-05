@@ -332,12 +332,14 @@ THING_ONE = ("You judge whether a word names a physical thing or a creature that
              "quality words, actions, moods and abstract words do not count. Reply with yes or no only.")
 
 # 判断ごとの聞き方（Qwen3.5 2B で、atelier/bench/belong_bench.py の台の 68 組を測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
-# 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は "one"（1 件ずつ）か "list"（候補を配列で）。
-# - 1 件ずつの問いを 2 つ持つ判断は、両方が yes のときだけ yes。1 つの問いだけでは、頼みと一緒に描かれがちな別の物
-#   （頼んでいない持ち物）にも yes と答えた。片方でも答えが形に合わなければ判断できなかった物にする
-# - 数（multiplicity）と物の名前か（things）は配列のまま聞く。1 件ずつ聞くと、頼んでいない数にも yes と答えた
+# 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
+# - "one": 1 件ずつ はい・いいえ で聞く。棚卸し（inventory）は配列で聞くと、靴・髪の色・手を挙げた形まで一部と答えなかった
+# - "both": 1 件ずつ聞いて yes だった物だけを、もう一度配列で聞き、両方で yes の物を一部にする。頼みの一部か（belong）は
+#   1 件ずつだけでは、頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも yes と答え、配列だけでは並べ方で答えが変わり
+#   似た語の片方を落とした。どちらか一方でも no なら一部にしない（頼んでいない物を通す割合を上げないため）
+# - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、1 件ずつ聞くと頼んでいない数にも yes と答えた
 JUDGES = {
-    "judge_belong": (BELONG_SYSTEM, (BELONG_ONE, INVENTORY_ONE), 120, "one"),
+    "judge_belong": (BELONG_SYSTEM, (BELONG_ONE,), 120, "both"),
     "judge_inventory": (INVENTORY_SYSTEM, (INVENTORY_ONE,), 200, "one"),
     "judge_multiplicity": (MULTIPLICITY_SYSTEM, (MULTIPLICITY_ONE,), 120, "list"),
     "judge_things": (THING_SYSTEM, (THING_ONE,), 120, "list"),
@@ -436,7 +438,18 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         elif v:
             out.add(c)
     decided = len(candidates) - len(todo)
-    if how == "one":
+
+    def ask_list(items):
+        try:
+            return parse_belong(_ask(model, system, json.dumps({"request": request, "items": items}, ensure_ascii=False),
+                                     most), items)
+        except Exception as e:   # 模型が落ちても検品の流れを止めない
+            _pass_stop(e)
+            return None
+
+    verdict = {}   # 今回決まった物 → 一部か。決まらなかった物は入れない（覚えず、次に聞いたときにもう一度聞く）
+    if how in ("one", "both"):
+        yes = []
         for c in todo:
             text = json.dumps({"request": request, "item": c}, ensure_ascii=False)
             v = True
@@ -449,24 +462,25 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
                 if a is not True:
                     v = a
                     break
-            if v is None:
-                continue   # 覚えない。次に聞いたときにもう一度聞く
-            _remember((name, how, request, c.lower()), v)
-            decided += 1
-            if v:
-                out.add(c)
+            if v is True:
+                yes.append(c)
+            elif v is False:
+                verdict[c] = False
+        if how == "one":
+            verdict.update({c: True for c in yes})
+        elif yes:
+            got = ask_list(yes)   # 1 件ずつで yes だった物だけを、候補の並びのまま配列で聞き直す
+            if got is not None:
+                verdict.update({c: c in got for c in yes})
     elif todo:
-        try:
-            got = parse_belong(_ask(model, system, json.dumps({"request": request, "items": todo}, ensure_ascii=False),
-                                    most), todo)
-        except Exception as e:   # 模型が落ちても検品の流れを止めない
-            _pass_stop(e)
-            got = None
+        got = ask_list(todo)
         if got is not None:
-            for c in todo:
-                _remember((name, how, request, c.lower()), c in got)
-            decided += len(todo)
-            out |= got
+            verdict.update({c: c in got for c in todo})
+    for c, v in verdict.items():
+        _remember((name, how, request, c.lower()), v)
+        if v:
+            out.add(c)
+    decided += len(verdict)
     return out if decided else None
 
 
