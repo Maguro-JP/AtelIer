@@ -56,7 +56,10 @@ ATELIER_USES = frozenset(n for names in KIND_NAMES.values() for n in names) | {
 # tools/gen の部品（paths.use_tools_gen が置き場をここへ向ける）が書く。引き継ぐ組の名前だけでは、これらが
 # 「AtelIer では使わない物」として印付きで出てごみ箱へ移り、CharacterDesigner の無い機械では全部が出ていた
 ATELIER_WRITES = frozenset({"records", "refsets", "datasets", "qc", "assets", "app", "fonts", "engine", "qcbench"})
-ATELIER_USES = ATELIER_USES | ATELIER_WRITES
+# CharacterDesigner の拡張が AtelIer の置き場に書く物。設定資料集は bible/、キャラクターファイル（.chara）は characters/。
+# 単体の CharacterDesigner の置き場にも同じ名前があるので、入れていないと利用者のキャラクターの設定資料がごみ箱へ移った
+EXTENSION_WRITES = frozenset({"bible", "characters"})
+ATELIER_USES = ATELIER_USES | ATELIER_WRITES | EXTENSION_WRITES
 
 
 def source_home() -> Path | None:
@@ -367,8 +370,10 @@ def cleanup_candidates(home: Path, src: Path | None = None) -> list[tuple[Path, 
             continue
         if p.name == STRAY:
             why = "CharacterDesigner の前の版の置き場（cd）の写し。中の要る物は外にもあります"
-        elif src is not None and not (src / p.name).exists() and not (src / STRAY / p.name).exists():
-            continue   # CharacterDesigner から来た物でないなら触らない
+        elif src is None or (not (src / p.name).exists() and not (src / STRAY / p.name).exists()):
+            # CharacterDesigner から来た物と確かめられないなら触らない。置き場が無いと確かめる手がかりが無く、
+            # AtelIer の知らない名前（拡張のデータ、読めない設定の控え places.json.broken-<日時>）が全部候補に出ていた
+            continue
         else:
             why = "CharacterDesigner から写した、AtelIer では使わない物"
         try:
