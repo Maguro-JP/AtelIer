@@ -5,14 +5,20 @@
     python -m atelier.bench.adherence_bench score <置き場>...                               （描いた絵を読んで数える）
     python -m atelier.bench.adherence_bench table <前の数字.json> <後の数字.json>           （前と後を並べる）
 
-描く所は、言葉の模型の無いアプリと同じ（jaterms の表 → 書かれていない所を種で足す → Painter.paint）。
+描く言葉は、言葉の模型の無いアプリの AI モード（模型を 1 つ選んで描く。engine.Studio._draw）と同じ順で組む:
+jaterms の表 → 学びの並べ替え（learning.adjust）→ vary_background → 構図の言葉（composition.add）→ Painter.paint。
+台がこの順を外れると、描く言葉を変える変更を前の版と比べても差が出ないので、tests/test_adherence_bench_path.py が
+アプリと同じ言葉と禁止ワードが模型に渡ることを見る。学びを使わない回（learning.EXPLORE）は、アプリは全体の乱数で選ぶが、
+台は頼みの番号と種で決めた乱数で選ぶ（前と後で同じ回になり、比べが回ごとに揺れない）。学びの記録は作業の置き場
+（ATELIER_HOME）の draw_log.jsonl を読むので、記録の無い置き場では並べ替えは起きない。
+測らない物: 精度優先の流れ（omakase、phases の工程と直しの言葉）と、検品のあとの直し（two_stage.fix_hands）。
 draw は前の版と後の版のリポジトリでそれぞれ流し（作業の置き場をその版にする）、score は同じ版の読み方で両方を数える。
-描く言葉は Painter.paint の中で組む（質の決まり文句を頼みの後ろへ回す engine.lead_quality も通る）ので、前と後の差に頼みの並べ方も入る。
-重い（SDXL を CPU で 1 枚 10 分ほど）ので、手元ではなく GitHub Actions（adhere-bench.yml）で流す。
+重い（SDXL を CPU で 1 枚 10 分ほど）ので、手元ではなく GitHub Actions で流す。前と後を並べて流すワークフローは今は無い。
 """
 from __future__ import annotations
 
 import json
+import random
 import sys
 import time
 from pathlib import Path
@@ -33,26 +39,37 @@ def sentences() -> list[str]:
 def draw(out: Path, repo: str, shard: int, shards: int, seed: int = SEED):
     """組の番号 shard（0 から）に当たる頼みを描く。作業の置き場の版の言葉の直しと描く経路をそのまま使う"""
     out.mkdir(parents=True, exist_ok=True)
+    from atelier.ai import composition
     from atelier.ai.engine import Painter, Words, vary_background
     from atelier.models.catalog import family as fam, image_model
+    from atelier.words import learning as wordlearn
     m = image_model(repo)
+    as_tags = fam(m.family).tags
     painter = Painter(repo, steps=m.steps, size=fam(m.family).size, guidance=m.guidance)
     words = Words(Path(""))   # 言葉の模型は使わない（表の直しを測る。模型の訳は機械ごとに揺れる）
     for i, text in enumerate(sentences()):
         if i % shards != shard:
             continue
-        prompt = words.to_prompt(text)
+        prompt = words.to_prompt(text, tags=as_tags)
+        # ここから先は Studio._draw（AI モード）と同じ順に通す。学びを使わない回は、種と頼みの番号で決めた乱数で選ぶ
+        explored, learn_error = True, ""
         try:
-            prompt = vary_background(prompt, seed, tags=fam(m.family).tags, text=text)
+            prompt, _moved, explored = wordlearn.adjust(prompt, repo, rng=random.Random(seed * 1000 + i))
+        except Exception as e:   # アプリと同じく、記録が読めなくても描く（読めなかったことは絵の記録に残す）
+            learn_error = str(e)
+        try:
+            prompt = vary_background(prompt, seed, tags=as_tags, text=text)
         except TypeError:   # 0.5.17 より前の版は text を受けない（前の版と比べるときに落ちないように）
-            prompt = vary_background(prompt, seed, tags=fam(m.family).tags)
+            prompt = vary_background(prompt, seed, tags=as_tags)
+        prompt, _note = composition.add(text, prompt, tags=as_tags)
         painter.avoid = ", ".join(words.negative)
         t = time.time()
         im = painter.paint(prompt, seed)
         name = f"{i:02d}-s{seed}"
         im.save(out / f"{name}.png")
         (out / f"{name}.json").write_text(json.dumps({"index": i, "text": text, "prompt": prompt, "negative": painter.avoid,
-                                                      "seed": seed, "repo": repo, "seconds": round(time.time() - t, 1)},
+                                                      "seed": seed, "repo": repo, "explored": explored, "learn_error": learn_error,
+                                                      "seconds": round(time.time() - t, 1)},
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"{name}: {time.time() - t:.0f} 秒 {prompt}", flush=True)
 
