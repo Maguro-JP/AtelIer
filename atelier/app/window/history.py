@@ -133,11 +133,10 @@ class HistoryMixin:
         key = getattr(self, "work_key", None)
         if not key or not self.canvas.layers:
             return
-        trashed = self.__dict__.get("_work_trashed", set())
-        if key in trashed:
-            if not Path(key).is_file():
-                return   # 出したままごみ箱へ移した絵（work_forget）。絵の無い場所に作業のファイルだけを置かない
-            trashed.discard(key)   # ごみ箱から戻した絵は、いつものとおり残す
+        trashed = self.__dict__.get("_work_trashed", {})
+        gone = key in trashed and not Path(key).is_file()   # 出したままごみ箱へ移した絵（work_forget）
+        if key in trashed and not gone:
+            trashed.pop(key)   # ごみ箱から戻した絵は、いつものとおり残す
         workkeep.discard_unused_redpen(self.canvas)
         self._refresh_layers()
         state = workkeep.capture(self.canvas)
@@ -149,6 +148,15 @@ class HistoryMixin:
         base = self.__dict__.setdefault("_work_base", {})
         for k in [k for k in base if k not in mem]:
             base.pop(k)   # 開いたときの絵は、覚えている作業の分だけ持つ（忘れた絵はファイルから戻り、比べる相手が無いので残す側に倒れる）
+        if gone:
+            # 絵の無い場所には作業のファイルを置かない（ごみ箱を空にしても消えない）。移したあとに描いた線は覚えている作業にだけ残し、
+            # ごみ箱から戻したときに戻した絵の隣へ書く（work_restored）。それまではファイルに無いので、移したときから変わっていれば知らせる
+            before = trashed[key]   # 移す前に書いた作業。書けなかった（移す前に絵が無かった）ときは開いたときの絵と比べる
+            if not (workkeep.same(state, before) if before is not None else workkeep.plain(state, base.get(key))):
+                trashed[key] = state   # 同じ線で 2 度知らせない
+                self.notify("ごみ箱へ移した絵に描いた線は、まだ残していません", "warn",
+                            "「ファイル」→「ごみ箱…」からこの絵を戻すと残します。戻す前にアプリを閉じたり、ほかの絵を続けて出したりすると消えます")
+            return
         self._work_keep(key, state, wait)
 
     def _work_keep(self, key: str, state: dict, wait: bool = False):
@@ -182,23 +190,41 @@ class HistoryMixin:
         else:
             base.pop(key, None)
 
-    def work_save_before_trash(self):
+    def work_save_before_trash(self) -> dict | None:
         """出している絵をごみ箱へ移す直前に、その絵の作業を絵の隣へ書き終える（付属のファイルとして絵と一緒に移り、戻すと作業も戻る）。
+        書いた作業を返す（移したあとに描き足したかを、work_save がこれと比べて見分ける）。
         キャンバスには触らない。work_save は使っていない赤ペンの直しをキャンバスから捨てるので、移すのが落ちて絵が残ったときに、
         それが元に戻すで戻せない形で消える"""
         from atelier.files import work_keep as workkeep
         key = getattr(self, "work_key", None)
         if key and self.canvas.layers and Path(key).is_file():
-            self._work_keep(key, workkeep.capture(self.canvas), wait=True)
+            state = workkeep.capture(self.canvas)
+            self._work_keep(key, state, wait=True)
+            return state
+        return None
 
-    def work_forget(self, gone: set[str]):
+    def work_forget(self, gone: set[str], shown: dict | None = None):
         """ごみ箱へ移した絵の作業を、覚えている物から外す。出したまま移した絵には、このあと作業のファイルを書かない。
         書くと絵の無い場所に作業のファイルだけが残り、ごみ箱を空にしても消えない。出している絵の作業は、
-        delete_images が移す前に書き、付属のファイルとして絵と一緒にごみ箱へ移す（戻すと作業も戻る）"""
+        delete_images が移す前に書き（shown）、付属のファイルとして絵と一緒にごみ箱へ移す（戻すと作業も戻る）"""
         mem = self.__dict__.get("_work_mem", {})
+        trashed = self.__dict__.setdefault("_work_trashed", {})
         for p in gone:
             mem.pop(p, None)
-        self.__dict__.setdefault("_work_trashed", set()).update(gone)
+            trashed[p] = shown if p == getattr(self, "work_key", None) else None
+
+    def work_restored(self, key: str):
+        """ごみ箱から key の絵を戻した。出したまま移してから描き足し、覚えている作業があれば、戻した絵の隣へ書く
+        （絵と一緒に戻った作業のファイルは移す前の物なので、書かないと描き足した線がアプリを閉じたときに消える）。
+        出したままなら、いつものとおり絵を替えるときに書く"""
+        key = str(key)
+        trashed = self.__dict__.get("_work_trashed", {})
+        if key not in trashed:
+            return
+        trashed.pop(key)
+        kept = self.__dict__.get("_work_mem", {}).get(key)
+        if kept is not None and key != getattr(self, "work_key", None):
+            self._work_keep(key, kept[0])
 
     def work_open(self, key: str) -> bool:
         """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False"""

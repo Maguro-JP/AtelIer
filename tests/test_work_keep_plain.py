@@ -180,8 +180,9 @@ class WindowDeletedImageTest(_WindowCase):
         self.assertTrue(key)
         self.switch_to_b()
         self.assertEqual(self.work_files(self.a), [], "ごみ箱へ移した絵の場所に作業のファイルが残った")
-        self.assertNotIn(str(self.a), w._work_mem)
         self.assertTrue(w.restore_trash(key))
+        w.wait_io()
+        w._work_mem.clear()   # 覚えている作業ではなく、ごみ箱から絵と一緒に戻った作業のファイルで戻ることを見る
         w.show_history_image(str(self.a))
         self.assertEqual([l.name for l in c.layers], ["レイヤー 1", "AI の絵"])
         self.assertEqual(pixels(c.layers[1].image), drawn, "ごみ箱から戻した絵に、消す前に描いた線が無い")
@@ -293,6 +294,110 @@ class WindowDeleteQueuedTest(_WindowCase):
         w._work_mem.clear()
         w.show_history_image(str(x))
         self.assertEqual(pixels(c.layers[1].image), drawn, "ごみ箱から戻した絵に、描いた線が戻らない")
+
+
+class WindowNewCanvasTest(_WindowCase):
+    """新しいキャンバス（Ctrl+N と、チャットの「新しいキャンバス 幅 高さ」）にしても、前に出していた絵の作業のファイルに
+    白いキャンバスを書かない。書くと、その絵を履歴から出し直したときに元の絵ではなく白いキャンバスが出る"""
+
+    def _open_after(self, path: Path):
+        """覚えている作業を忘れてから（覚えておく数を超えた・開き直したのと同じ）、path を履歴から出す"""
+        self.w.wait_io()
+        self.qapp.processEvents()
+        self.w._work_mem.clear()
+        self.w.show_history_image(str(path))
+        return self.w.canvas.layers
+
+    def test_opened_only_then_new_blank(self):
+        from PySide6.QtGui import QImage
+        w = self.w
+        w.show_history_image(str(self.a))
+        w.new_blank(64, 64)
+        self.assertEqual([l.name for l in w.canvas.layers], ["背景", "レイヤー 1"])
+        self.switch_to_b()
+        self.assertEqual(self.work_files(self.a), [], "見ただけの絵の作業のファイルに、白いキャンバスを書いた")
+        layers = self._open_after(self.a)
+        now = QImage(str(self.a)).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        self.assertEqual([l.name for l in layers], ["レイヤー 1", "AI の絵"], "出し直した絵が白いキャンバスになった")
+        self.assertEqual(pixels(layers[1].image), pixels(now))
+
+    def test_opened_only_then_chat_new_canvas(self):
+        from atelier.agent import commands
+        w = self.w
+        w.show_history_image(str(self.a))
+        cmd = next(c for c in commands.COMMANDS if c.name == "new_canvas")
+        cmd.run(w, "64 64")
+        self.assertEqual(w.canvas.size_px(), (64, 64))
+        self.switch_to_b()
+        self.assertEqual(self.work_files(self.a), [], "見ただけの絵の作業のファイルに、白いキャンバスを書いた")
+        self.assertEqual([l.name for l in self._open_after(self.a)], ["レイヤー 1", "AI の絵"])
+
+    def test_drawn_then_new_blank_keeps_stroke(self):
+        """描いた線は、新しいキャンバスにする前に前の絵の作業として残す（白いキャンバスに描いた物はその絵に混ぜない）"""
+        w, c = self.w, self.w.canvas
+        w.show_history_image(str(self.a))
+        c.draw_stroke(STROKE, color="#10e020", size=6)
+        drawn = pixels(c.layers[1].image)
+        w.new_blank(64, 64)
+        c.draw_stroke([(5, 5), (40, 50)], color="#e01010", size=6)
+        self.switch_to_b()
+        layers = self._open_after(self.a)
+        self.assertEqual([l.name for l in layers], ["レイヤー 1", "AI の絵"])
+        self.assertEqual(pixels(layers[1].image), drawn, "新しいキャンバスにする前に描いた線が消えた")
+
+
+class WindowTrashedShownStrokeTest(_WindowCase):
+    """出している絵をごみ箱へ移したあとも、キャンバスにはその絵が残って描ける。そのあとに描いた線を黙って捨てない。
+    絵の無い場所には作業のファイルを置かず（ごみ箱を空にしても消えないため）、残していないことを知らせ、
+    ごみ箱から戻したときに戻した絵の隣へ書く"""
+
+    NOTICE = "ごみ箱へ移した絵に描いた線は、まだ残していません"
+
+    def setUp(self):
+        super().setUp()
+        self.seen = []
+        self.w.notify = lambda title, *a, **k: self.seen.append(title)
+
+    def test_stroke_after_trash_comes_back_with_restore(self):
+        w, c = self.w, self.w.canvas
+        w.show_history_image(str(self.a))
+        key = w.delete_images([str(self.a)], ask=False)
+        self.assertTrue(key)
+        c.draw_stroke(STROKE, color="#10e020", size=6)
+        drawn = pixels(c.layers[1].image)
+        self.switch_to_b()
+        self.assertIn(self.NOTICE, self.seen, "ごみ箱へ移した絵に描いた線を、知らせずに残さなかった")
+        self.assertEqual(self.work_files(self.a), [], "ごみ箱へ移した絵の場所に作業のファイルが残った")
+        self.assertTrue(w.restore_trash(key))
+        w.wait_io()
+        self.qapp.processEvents()
+        self.assertTrue(self.kept(self.a), "ごみ箱から戻した絵に、移したあとに描いた線の作業のファイルが無い")
+        w._work_mem.clear()   # 開き直したのと同じく、ファイルからだけ戻す
+        w.show_history_image(str(self.a))
+        self.assertEqual(pixels(c.layers[1].image), drawn, "ごみ箱から戻した絵に、移したあとに描いた線が無い")
+
+    def test_stroke_after_trash_comes_back_in_same_window(self):
+        """戻すまでは覚えている作業にある。戻してすぐ出せば、ファイルを読まずに線が出る"""
+        w, c = self.w, self.w.canvas
+        w.show_history_image(str(self.a))
+        key = w.delete_images([str(self.a)], ask=False)
+        c.draw_stroke(STROKE, color="#10e020", size=6)
+        drawn = pixels(c.layers[1].image)
+        self.switch_to_b()
+        self.assertIn(str(self.a), w._work_mem, "ごみ箱へ移したあとに描いた線を、覚えている作業からも捨てた")
+        self.assertTrue(w.restore_trash(key))
+        w.show_history_image(str(self.a))
+        self.assertEqual(pixels(c.layers[1].image), drawn)
+
+    def test_no_notice_without_new_stroke(self):
+        """移したあとに何も描いていなければ知らせない（描いた作業は絵と一緒にごみ箱にある）"""
+        w, c = self.w, self.w.canvas
+        w.show_history_image(str(self.a))
+        c.draw_stroke(STROKE, color="#10e020", size=6)
+        self.assertTrue(w.delete_images([str(self.a)], ask=False))
+        self.switch_to_b()
+        self.assertNotIn(self.NOTICE, self.seen)
+        self.assertEqual(self.work_files(self.a), [])
 
 
 class WindowDeleteFailedTest(_WindowCase):

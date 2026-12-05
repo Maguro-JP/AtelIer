@@ -151,6 +151,19 @@ def plain(state: dict, original) -> bool:
     return filled[0].convertToFormat(fmt) == original.convertToFormat(fmt)
 
 
+def same(a: dict, b: dict) -> bool:
+    """capture した 2 つの作業が同じか（レイヤーの画素・名前・表示・不透明度・ロックと、赤ペンの印と指示）。
+    表示の倍率・回転と選択範囲は描いた物ではないので見ない"""
+    la, lb = a["layers"], b["layers"]
+    if len(la) != len(lb):
+        return False
+    for x, y in zip(la, lb):
+        if (x.name, x.visible, x.opacity, x.locked, getattr(x, "redpen", False)) != \
+                (y.name, y.visible, y.opacity, y.locked, getattr(y, "redpen", False)) or x.image != y.image:
+            return False
+    return all(a["info"].get(k) == b["info"].get(k) for k in ("marks", "notes", "hidden", "shapes"))
+
+
 def _has_pixels(img) -> bool:
     from PySide6.QtGui import QImage
     a = img.convertToFormat(QImage.Format_Alpha8)   # 名前で持つ（一時の絵の constBits は、読む前に絵が消えて別の中身を指す）

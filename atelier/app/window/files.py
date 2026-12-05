@@ -123,6 +123,8 @@ class FilesMixin:
         （外さないと、続けて保存したとき前の作業ファイルを白い絵で上書きした）"""
         from PySide6.QtGui import QColor
         from atelier.paint.canvas import Layer, blank
+        self.work_save()   # 前の絵の作業（描いた線・レイヤー・赤ペンの印）を残してから替える（open_path と同じ）
+        self.work_key = None   # 白いキャンバスは絵ごとの作業の置き場を使わない。使うと前の絵の作業のファイルに白いキャンバスを書き、出し直すとそれが出た
         c = self.canvas
         if not c.layers:
             c.new_canvas(w, h)

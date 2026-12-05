@@ -24,10 +24,11 @@ class LayersAndSelectionMixin:
                            ("この絵" if n == 1 else f"{n} 枚の絵") + "をごみ箱へ移します。付属のファイル（頼みと設定）も一緒に移します。\n"
                            "「ファイル」→「ごみ箱…」から戻せます。", [("yes", "ごみ箱へ移す")]) != "yes":
                 return None
+        shown = None
         if str(getattr(self, "work_key", None) or "") in paths:
             # 出している絵の作業（描いた線・レイヤー・赤ペンの印）は、移す前に絵の隣へ書いて付属のファイルとして一緒に移す。
             # 移したあとに書くと、絵の無い場所に作業のファイルだけが残る（work_forget）。移すのが落ちても絵は残るので、キャンバスには触らない
-            self.work_save_before_trash()
+            shown = self.work_save_before_trash()
         self.wait_io()   # 前に出していた絵の作業の保存が裏の糸に並んでいれば、書き終えてから移す（移したあとに書くと同じく残る）
         items = self.library.take(paths)
         try:
@@ -37,7 +38,7 @@ class LayersAndSelectionMixin:
             self.notify("消せませんでした", "error", f"{e}\nほかのアプリでその絵を開いていれば閉じてから、もう一度消してください")
             return None
         gone = set(paths)
-        self.work_forget(gone)
+        self.work_forget(gone, shown)
         for row in reversed(range(self.history.count())):
             if self.history.item(row).data(Qt.UserRole) in gone:
                 self.history.takeItem(row)
@@ -185,6 +186,7 @@ class LayersAndSelectionMixin:
             self.library.put_back(m["library"])
             self.library_panel.refresh()
         for p in m["images"]:
+            self.work_restored(p)   # 出したまま移してから描き足した線を、戻した絵の隣へ書く
             if Path(p).exists() and not any(it.get("kind") == "doc" and it["path"] == p for it in m.get("library", [])):
                 self.activity.add(p, "")
                 if p not in self.images:
