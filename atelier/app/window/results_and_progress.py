@@ -127,14 +127,14 @@ class ResultsAndProgressMixin:
         # 隅の小さい絵で出来上がった工程の絵が先に見え、描き上がっていない絵が見えたことになった
         self.recorder.add(img)
 
-    def put_result(self, path: str, name: str, replace: bool = False) -> bool:
+    def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False) -> bool:
         """AI の結果を置く。設定「AI の結果の置き場」が「別ファイル」なら新しい作業ファイル（別のウィンドウ）で開き、
         今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置いて選ぶ。キャンバスに置いたら True"""
         if self.settings.get("result_place") == "別ファイル":
             self.open_in_new_file(path)
             return False
         before = self._reveal_start()
-        self.canvas.place_result(path, name, replace=replace)
+        self.canvas.place_result(path, name, replace=replace, whole=whole)
         self._reveal_placed(before)
         return True
 
@@ -229,8 +229,11 @@ class ResultsAndProgressMixin:
             # 新しく描いた絵は、いつも同じ形で置く（キャンバスを置き換え、前の状態は元に戻すで戻せる）。
             # 前は、キャンバスの状態で置き換えたり上に重ねたりが変わり、大きさの違う絵が重なった
             self.work_save()   # 前の絵の作業を残してから置き換える
-            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True):
+            # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
+            # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
+            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True):
                 self.work_opened(path)
+                self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
             self.put_result(path, f"AI の絵 {len(self.images)}")

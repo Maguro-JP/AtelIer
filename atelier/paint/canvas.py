@@ -376,11 +376,12 @@ class Canvas(QGraphicsView):
         self.rebuild()
         self.fit()
 
-    def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False):
+    def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False, whole: bool = False):
         """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置いて選ぶ。
         前は結果を一番下に入れて空のレイヤーを上に選んでいたため、結果が出たことに気づけなかった。
         replace は新しく描いた絵・大きさの変わる結果（拡大・広げる）で、キャンバスを結果 1 枚に置き換える
-        （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる"""
+        （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる。
+        whole は新しく描いた絵のように別の絵になる置き換えで、赤ペンの印と窓の保存先も 1 手に積む（元に戻すで保存先も戻る）"""
         img = _load(path)
         if not self.layers:
             self._reset([Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)], 1)
@@ -388,7 +389,7 @@ class Canvas(QGraphicsView):
         resized = (img.width(), img.height()) != self.size_px()
         if not replace and resized:
             return self.add_image_layer(path, name)   # 大きさだけ違う結果は、キャンバスに合わせて一番上に重ねる
-        self.snapshot_all()
+        self.snapshot_all(whole=whole)
         if replace:   # 一番下は透明の土台、その上に結果（replace_with_image と同じ並び）
             self._clear_marks()
             self.layers = [Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)]
