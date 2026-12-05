@@ -175,7 +175,8 @@ class ChatMixin:
             return
         from atelier.agent import chat_ops
         rule = chat_ops.by_rules(text)
-        if (rule is None or rule.kind in ("draw", "chat") or self._compound(text)) and self.chat_plan(text):
+        if (self._named_plan(text) or rule is None or rule.kind in ("draw", "chat") or self._compound(text)) \
+                and self.chat_plan(text):
             return   # 文の頼み（繰り返し・予約・書き出し・加工の並び・参考画像・お気に入り）は段取りにして行う
         words = getattr(getattr(self, "studio", None), "words", None)
         self.asking = True
@@ -270,6 +271,15 @@ class ChatMixin:
         p = chatplan.parse(text)
         return p.scheduled or p.export is not None or len([s for s in p.steps if s != "draw"]) >= 2 \
             or (p.repeat > 1 and bool(p.body))
+
+    def _named_plan(self, text: str) -> bool:
+        """名前で呼ぶ段取り（参考画像を探す・お気に入りに残す・登録した指示を呼ぶ）の文か。言葉の決まりより先に段取りに渡す。
+        決まりは「参考画像を探して」を欄を出す操作に、「「目を大きく」で直して」を呼んだ文そのものでの直しに、
+        「お気に入りに登録「明るい」: 明るく」を明るさの調整に読むので、決まりを先にすると段取りが黙って別の操作になる"""
+        from atelier.agent import chat_plan as chatplan
+        if self._FIND_REF.search(text) or self._FAV_ADD.search(text) or chatplan._CALL.search(text):
+            return True
+        return len(chatplan.find_prompts(text, self.shortcut_store().prompts())) == 1
 
     def run_chat_op(self, op, text: str = "") -> str:
         """決まった形の操作（chat_ops.Op）を行い、行ったことを 1 行でチャットと帯に知らせる。返すのはその 1 行"""
