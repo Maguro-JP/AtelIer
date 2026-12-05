@@ -183,9 +183,10 @@ LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2�
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある。
 # 鏡写し（mirror）・主役を際立たせる（prominence）・色を濃くする（saturate）は、囲みを作らずに主役の半分や全体の色と形を
 # 変える直しだったので外した。前の版で保存した続きの予定にこの操作が残っていても、ここに無ければ囲みの直しの側へ回り、
-# 囲めない崩れとして残る（絵全体を変える操作を、続きから描いたときにも走らせない）
+# 囲めない崩れとして残る（絵全体を変える操作を、続きから描いたときにも走らせない）。
+# 説明の付かない物を囲みごと周りの色で埋める直し（fill_unexplained）も外した（囲んだ物や腕の縁まで消して、物が変わった）
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "fill_unexplained", "eye_color", "streak", "see_through")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "see_through")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -3776,7 +3777,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす",
                                      "detail": "汚れを戻す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
-                                     "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める", "fill_unexplained": "説明の付かない物を周りで埋める",
+                                     "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
                                      "see_through": "脚の輪郭を戻す"}[op]
                         if cur is None:
                             s["status"] = "skipped"
@@ -3891,20 +3892,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 消した文字は清書のレイヤーにも線として残っている。線の見張り（line_guard）がこの所を
                                 # 「線が消えた」と数えて直しを捨てないよう、消した所を覚えておく（清書のレイヤーは書き換えない）
                                 st.setdefault("text_erased", []).append(mask)
-                        elif op == "fill_unexplained":
-                            say("説明の付かない物を、囲んだ所の周りの色で埋めています: " + "、".join(s.get("flaws", [])[:3]))
-                            boxes = [b for b, _t in how.get("regions", [])]
-                            mask = _box_mask(cur.size, [[b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3] for b in boxes]) if boxes else None
-                            if mask is None:
-                                tried = cur
-                                dd = diff(cur, tried)
-                                dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
-                                changed = False
-                            else:
-                                # アタリ（線のレイヤーができる前）でだけ使うので、文字の直しのような線の見張りへの覚え書きは要らない
-                                tried = pt.erase_fill(cur, mask)
-                                dd = diff(cur, tried, mask)
-                                changed = (dd["inside"] or 0) >= 10
                         elif op == "posterize":
                             say(f"散らかった色を、近い色同士で寄せて減らしています: " + "、".join(s.get("flaws", [])[:3]))
                             # 寄せる目標は検品の境と同じにする（土台の色数と COLORS_MOST の大きい方）。
