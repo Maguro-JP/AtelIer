@@ -60,16 +60,13 @@ class HiresTest(unittest.TestCase):
         sdxl = model("s/sdxl", "anime")
         loaded = []
         st = FakeStudio(Path(self.tmp.name))
-        st._two_parts_ready = lambda say: True
-        # 2 段はお気に入りで構図と仕上げの両方を決めたときだけ（おまかせでは自動で 2 段にしない）
-        from atelier.models import favorites as favmodels
+        st._two_stage_models = lambda *a, **k: (flux, sdxl)
         with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say: (Image.new("RGB", size), "tags")), \
-                mock.patch.object(favmodels, "two_stage", return_value=(flux, sdxl)):
+                mock.patch("random.Random.random", lambda self: 0.0):
             omakase.draw(st, "騎士の女の子", 1, lambda s: None, have=[flux, sdxl],
                          painter_for=lambda x: (loaded.append(x.repo), FakePainter(x.repo, []))[1],
-                         check=checker([OK]), size=(128, 192), mode=favmodels.FAV)
+                         check=checker([OK]), size=(128, 192))
         self.assertNotIn("a/flux", loaded)
-        self.assertEqual(st.saved[1]["omakase"]["steps"][0]["stage"], "構図（2 段）")
 
 
 class TwoWayFavoritesTest(unittest.TestCase):

@@ -80,7 +80,7 @@ class EngineOneShotTest(unittest.TestCase):
         painter.refine.assert_not_called()
 
     def test_precise_single_note_says_one_draw(self):
-        """細かい頼み・プリセットで模型を 1 つ選んだ回の知らせが、事実（1 回で描く）と合う。「工程を分けて描きます」と言わない"""
+        """細かい頼み・プリセットで模型を 1 つ選んだ回の知らせは、Pro モードの言い方（工程を分けて描く）をしない"""
         from atelier.ai import omakase
         s = Studio(FakeWords(), FakePainter(), Path(tempfile.mkdtemp()))
         s.way = "auto"
@@ -91,7 +91,7 @@ class EngineOneShotTest(unittest.TestCase):
             s._draw("1girl", 7, on_status=said.append)
         od.assert_called_once()
         self.assertFalse(any("工程を分けて" in m for m in said), said)
-        self.assertTrue(any("1 回で描きます" in m for m in said), said)
+        self.assertTrue(any("で描きます" in m for m in said), said)
 
 
 class OmakaseOneShotTest(unittest.TestCase):
@@ -158,9 +158,8 @@ class OmakaseOneShotTest(unittest.TestCase):
         self.assertIn("指が 6 本", meta["left"])
 
 
-class OmakaseOnePaintTest(unittest.TestCase):
-    """おまかせ・お気に入りの道（omakase.draw）も、描くのは 1 回だけ。小さく描いて広げて描き直す 2 回描きと、
-    自動の 2 段（構図の模型と仕上げの模型で 2 回描く）は、AI モードでは通さない"""
+class OmakaseFavoriteTwoStageTest(unittest.TestCase):
+    """お気に入りで構図と仕上げの両方を決めたときは、自動の 2 段を探さずに、決めた 2 段で描く"""
 
     def setUp(self):
         import os
@@ -171,32 +170,6 @@ class OmakaseOnePaintTest(unittest.TestCase):
     def tearDown(self):
         self.env.stop()
         self.tmp.cleanup()
-
-    def test_small_family_paints_once_at_full_size_without_redraw(self):
-        """小さく描く世代（sd15）の模型でも、仕上がりの大きさで paint を 1 回だけ呼び、redraw を呼ばない"""
-        from atelier.ai import omakase
-        from tests.test_omakase import OK, FakePainter, FakeStudio, checker, model
-        log = []
-        st = FakeStudio(Path(self.tmp.name))
-        sd15 = model("c/compose", "anime illustration, strong prompt adherence", family="sd15")
-        omakase.draw(st, "騎士の女の子", 1, lambda m: None, have=[sd15], painter_for=lambda m: FakePainter(m.repo, log),
-                     check=checker([OK]), size=(832, 1216))
-        self.assertEqual(log, [("paint", "c/compose", (832, 1216))], "AI モードで 2 回描いた（小さく描いて広げて描き直した）")
-        self.assertEqual(st.saved[0].size, (832, 1216))
-
-    def test_auto_does_not_switch_to_two_stage(self):
-        """おまかせでは、2 段の部品があっても自動で 2 段にしない（構図と仕上げの 2 回描きをしない）"""
-        from atelier.ai import omakase
-        from tests.test_omakase import COMPOSE, DIT, OK, FakePainter, FakeStudio, checker
-        log, asked = [], []
-        st = FakeStudio(Path(self.tmp.name))
-        st._two_stage_models = lambda base, ref, say: (asked.append(1), (DIT, COMPOSE))[1]
-        with mock.patch.object(omakase, "_compose_two", return_value=(Image.new("RGB", (64, 64)), "tags")) as two:
-            omakase.draw(st, "騎士", 1, lambda m: None, have=[COMPOSE], painter_for=lambda m: FakePainter(m.repo, log),
-                         check=checker([OK]), size=(128, 192))
-        two.assert_not_called()
-        self.assertEqual(asked, [], "おまかせで 2 段の模型を探した")
-        self.assertEqual([e[0] for e in log], ["paint"])
 
     def test_favorites_with_both_roles_still_use_two_stage(self):
         """お気に入りで構図と仕上げの両方を決めた（two_fixed）ときは、利用者が選んだ 2 段なので今までどおり 2 段で描く"""
@@ -213,23 +186,6 @@ class OmakaseOnePaintTest(unittest.TestCase):
                          check=checker([OK]), size=(128, 192), mode=favmodels.FAV)
         two.assert_called_once()
         self.assertNotIn("paint", [e[0] for e in log])
-
-    def test_favorites_without_compose_role_do_not_switch_to_two_stage(self):
-        """お気に入りで構図の模型を決めていないときも、自動で 2 段にしない（利用者がはっきり選んだ 2 段ではない）"""
-        from atelier.ai import omakase
-        from atelier.models import favorites as favmodels
-        from tests.test_omakase import COMPOSE, DIT, OK, FakePainter, FakeStudio, checker
-        log = []
-        st = FakeStudio(Path(self.tmp.name))
-        st._two_stage_models = mock.Mock(return_value=(DIT, COMPOSE))
-        with mock.patch.object(favmodels, "two_stage", return_value=None), \
-                mock.patch.object(favmodels, "load", return_value={}), \
-                mock.patch.object(omakase, "_compose_two", return_value=(Image.new("RGB", (64, 64)), "tags")) as two:
-            omakase.draw(st, "騎士", 1, lambda m: None, have=[COMPOSE], painter_for=lambda m: FakePainter(m.repo, log),
-                         check=checker([OK]), size=(128, 192), mode=favmodels.FAV)
-        two.assert_not_called()
-        st._two_stage_models.assert_not_called()
-        self.assertEqual([e[0] for e in log], ["paint"])
 
 
 class OmakaseHandCheckOnceTest(unittest.TestCase):

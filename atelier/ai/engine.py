@@ -2225,7 +2225,7 @@ class Studio:
         from atelier.models.catalog import family as fam, image_model
         from atelier.models import favorites as favmodels
         mode = self.image_mode()
-        # 精度の流れ: おまかせ・お気に入り・プリセット・細かい頼みは、段取りで選んだ模型で 1 回描く（atelier/ai/omakase.py。AI モードは一発で出す）。
+        # 精度の流れ: おまかせ・お気に入り・プリセット・細かい頼みは、段取りで選んだ模型で描く（atelier/ai/omakase.py）。
         # 速い流れ: 模型を 1 つ選んで短く頼んだときは、その模型で 1 回描くだけ。ラフ・参考画像は、その機能のある模型 1 つで描く下の道を通る
         precise = favmodels.precise(mode, text, (meta or {}).get("preset", ""))
         draft = bool(getattr(self, "proposal", False))
@@ -2235,7 +2235,7 @@ class Studio:
             from atelier.ai import omakase
             if mode == "single":
                 m = image_model(getattr(self.painter, "model", ""))
-                say(f"細かい頼み・プリセットなので、{m.name} で 1 回で描きます")
+                say(f"細かい頼み・プリセットなので、{m.name} で描きます")
                 return omakase.draw(self, text, seed, say, size=size, meta=meta, style=style, mode="single", single=m)
             return omakase.draw(self, text, seed, say, size=size, meta=meta, style=style, mode=mode)
         fast = mode == "single" and not precise
