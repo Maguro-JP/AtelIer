@@ -181,14 +181,16 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "fill_unexplained", "eye_color", "streak", "prominence", "saturate", "see_through")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
 # どれも純粋な操作で直す（直す手が出来た物から、ここを外して直しに回す）
-# 説明の付かない物は、アタリで囲んで周りの色で埋める直し（fill_unexplained）ができたので、ここからは外した
-# （検品には必ず効く直しを用意する。知らせるだけでは、検出されたら必ず未完成で終わる欠陥だった）
-REPORT_ONLY = {}
+# 説明の付かない物は、腕と胴の間の背景のような描けている所も拾う検品で、体の検品（sanity）はもう崩れの言葉を
+# 出さず、サムネイルとアタリが件数を記録して知らせるだけにしている（工程の項目にも入れない）。ここに残すのは、
+# この言葉がどこから届いても直さないため。枠を四角ごと周りの色で埋めると抱えた持ち物や腕の縁まで消え、
+# 項目の無い崩れは模型の描き直しに落ちる（間違えた線だけを消し、広く消さない）
+REPORT_ONLY = {"説明の付かない物": "説明の付かない領域を直す手はまだありません。知らせて残します（誤検出率を測る段階）"}
 
 
 def fix_words(regions):
@@ -1468,6 +1470,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"サムネイル: 棚卸しで頼んでいない物が {len(inv_names)} 件あります（{'、'.join(inv_names[:5])}）。"
                 "この段階では数えて知らせるだけで描き直さず、判定と直しはアタリで行います")
 
+    def _say_unexplained(at, regions):
+        """説明の付かない領域を、件数で知らせる。崩れには数えず、描き直しも、枠を埋める直しもしない。
+        腕と胴の間の背景のような描けている所も拾う検品で、崩れにすると正しい絵を描き直させ、
+        埋めると抱えた持ち物や腕の縁まで消した。黙って捨てずに、利用者が確かめられるよう知らせる"""
+        if regions:
+            say(f"{at}: 説明の付かない領域が {len(regions)} か所あります。腕と胴の間の背景も拾う検品なので、"
+                "崩れには数えず、描き直しも直しもしません（記録に残します）")
+
     def m_thumbs(img, req=None):
         """サムネイルの確かめ。形・構図・数を全部ここで見る（人数、頼んだ物、頼んでいない物、重心と等身、骨組みの比、
         手・足・顔の数と位置、位置ずれ、画角、画面の重さ）。前は人数・頼んだ物・画面の重さだけを見て、明らかに間違った
@@ -1533,6 +1543,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 unread.append("骨組みの比")
             if not bd.get("readable"):
                 unread.append("体の形")
+            else:
+                # 説明の付かない領域は、棚卸しと同じくサムネイルでは数えて知らせるだけ（描き直さない）
+                unx = (bd.get("unexplained") or {}).get("regions") or []
+                numbers["unexplained"] = len(unx)
+                _say_unexplained("サムネイル", unx)
             numbers.update({"points": len(pts), "heads": hd})
         numbers["unread"] = unread
         numbers["inventory"] = numbers_inv   # 棚卸しで見つけた頼んでいない物の数（サムネイルでは数えるだけ）
@@ -1631,12 +1646,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             flaws += (list(pz.get("bad", [])) if pz.get("readable") else []) + (list(bd.get("bad", [])) if bd.get("readable") else [])
             flaws += list(res.get("bad", []))
             regions += list(handcheck.bad_regions(res))
-            unx = (bd.get("unexplained") or {}).get("regions") or []
-            if unx:
-                # 説明の付かない領域の枠。アタリで囲んで周りの色で埋める直し（mends_for の fill_unexplained）に渡す。
-                # 前は枠を捨てて知らせるだけだったので、検出されたら直しようがなく必ず未完成で終わっていた
-                regions += [(list(b), "unexplained") for b in unx]
+            if bd.get("readable"):
+                # 説明の付かない領域は件数を記録して知らせるだけにする。枠は直しに渡さない（崩れに数えない訳は _say_unexplained）
+                unx = (bd.get("unexplained") or {}).get("regions") or []
                 numbers["unexplained"] = len(unx)
+                _say_unexplained("アタリ", unx)
             numbers.update({"heads": hd, "points": len(pts)})
             if not bd.get("readable") and bd.get("reason"):
                 numbers["body_reason"] = bd["reason"]   # 体の検品が読めなかった訳（「検品できませんでした」だけでは原因を追えなかった）
@@ -2024,9 +2038,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
     # 「消えた」ことにしない（持ち越した崩れが黙って外れる事故の再発防止）
-    atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "説明の付かない物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
+    atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
     covers = [["頼み"],
-              ["人数", "頼んだ物", "物の重複", "架空の物", "説明の付かない物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],
+              ["人数", "頼んだ物", "物の重複", "架空の物", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔", "位置ずれ", "画角"],
               atari_covers,
               # 線画が扱うのは、線の事だけ（途切れとゴミ）。構図の項目（背景・位置ずれ・
               # 等身・骨組み・画面の重さ・人数）はアタリの仕事、パーツ（手・足・顔・頼んだ物）の
@@ -2425,14 +2439,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if regs:
                 # 頼んでいない文字は、囲んだ所を周りの背景で埋めて消す（模型で描き直さない。描き直すと別の文字が出る）
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "fill_text", "regions": regs})]
-        if item == "説明の付かない物":
-            if i == 2:
-                regs = [[list(b), t] for b, t in res.get("regions", []) if t == "unexplained"]
-                if regs:
-                    # 名前の付けられない物は、囲んだ所を周りの色で埋めて消す（模型で描き直さない。描き直すと別の名前の無い物が出る）。
-                    # 直すのはアタリだけ（形を決める工程。線画から後は形の項目と同じく直さない）
-                    return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "fill_unexplained", "regions": regs})]
-            return []   # 枠が取れない・適所でないときは直しようがない（残った崩れとして正直に出す）
         if item == "ディテール":
             # 増えた汚れを工程の入り口の色に戻す（純粋な操作）。新しい物は描かない
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "detail"})]
@@ -3170,7 +3176,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす", "mirror": "鏡写し",
                                      "detail": "汚れを戻す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
-                                     "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める", "fill_unexplained": "説明の付かない物を周りで埋める",
+                                     "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す"}[op]
                         if cur is None:
                             s["status"] = "skipped"
@@ -3291,20 +3297,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 消した文字は清書のレイヤーにも線として残っている。線の見張り（line_guard）がこの所を
                                 # 「線が消えた」と数えて直しを捨てないよう、消した所を覚えておく（清書のレイヤーは書き換えない）
                                 st.setdefault("text_erased", []).append(mask)
-                        elif op == "fill_unexplained":
-                            say("説明の付かない物を、囲んだ所の周りの色で埋めています: " + "、".join(s.get("flaws", [])[:3]))
-                            boxes = [b for b, _t in how.get("regions", [])]
-                            mask = _box_mask(cur.size, [[b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3] for b in boxes]) if boxes else None
-                            if mask is None:
-                                tried = cur
-                                dd = diff(cur, tried)
-                                dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
-                                changed = False
-                            else:
-                                # アタリ（線のレイヤーができる前）でだけ使うので、文字の直しのような線の見張りへの覚え書きは要らない
-                                tried = pt.erase_fill(cur, mask)
-                                dd = diff(cur, tried, mask)
-                                changed = (dd["inside"] or 0) >= 10
                         elif op == "prominence":
                             say(f"主役（紙でない所）だけを少し暗くして、紙との差を付けています: " + "、".join(s.get("flaws", [])[:3]))
                             tried, _hit = pt.prominence_fix(cur)
@@ -3366,15 +3358,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
-                                if op == "fill_unexplained":
-                                    # 下塗りは土台の色を下に敷く（d_base）。土台に残したままでは、消した物が色の絵に
-                                    # 戻って仕上げの検品にまた出るので、土台（表には出ない内側の絵）の同じ所も周りの色で埋める
-                                    bimg = (st.get("base") or {}).get("image")
-                                    boxes = [b for b, _t in how.get("regions", [])]
-                                    if bimg is not None and boxes and bimg.size == tried.size and bimg is not tried:
-                                        bmask = _box_mask(bimg.size, [[b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3] for b in boxes])
-                                        if bmask is not None:
-                                            st["base"]["image"] = pt.erase_fill(bimg, bmask)
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
