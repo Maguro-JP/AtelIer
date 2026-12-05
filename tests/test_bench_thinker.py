@@ -122,6 +122,53 @@ class BenchRecordTest(unittest.TestCase):
         self.assertEqual(got["belong_undecided"], 1)    # 判断できなかった回数
         self.assertEqual(got["belong"][0]["belong"], ["jacket", "skirt"])
 
+    def test_bench_json_counts_the_inventory_and_multiplicity_questions_too(self):
+        """同じ request_check.check の中で、棚卸し（judge_inventory）と重複（judge_multiplicity）も思考の模型に
+        頼みの一部かを聞いている。judge_belong だけを数えると、聞いた回数と判断できなかった回数が実際より少なくなった
+        （回 47564902241 の same: 記録の判断できなかった回数 1、棚卸しの判断できなかった絵がもう 1 枚）"""
+        from atelier.ai import thinker
+        from atelier.bench import phase_bench
+        from atelier.qc import request_check
+
+        class Tagger:
+            def inventory(self, tags, got):
+                return ["chair", "shoes"]
+
+        class FakeStudio:
+            def __init__(self, words, painter, out):
+                self.out, self.last_phases, self.last_passed, self.last_asked = Path(out), None, False, None
+
+            def draw(self, prompt, seed, on_status=None, size=None, on_preview=None):
+                request_check.judged_extras(prompt, ["skirt"])                        # 一部と答える
+                request_check.inventory_of(Tagger(), prompt, {})                      # shoes を一部と答える
+                request_check.inventory_of(Tagger(), prompt, {})                      # 形に合わない答え
+                request_check.duplicates_of(Tagger(), prompt, {}, cands=["sword"])    # 一部でない
+                self.out.mkdir(parents=True, exist_ok=True)
+                path = self.out / "got.png"
+                Image.new("RGB", (8, 8), "white").save(path)
+                return prompt, path
+
+        model = FakeModel("/x/Qwen3.5-2B-Q4_K_M.gguf", ['["skirt"]', '["shoes"]', "わかりません", "[]"])
+        with TemporaryDirectory() as d, mock.patch.dict(os.environ, {"BENCH_WAYS": "phases"}), \
+                mock.patch("atelier.ai.engine.Studio", FakeStudio), \
+                mock.patch.object(thinker, "_default_model", lambda: model), \
+                mock.patch.object(phase_bench, "final_check", lambda *a, **k: {}):
+            for p in _fakes(d):
+                p.start()
+            try:
+                phase_bench.run(Path(d))
+            finally:
+                mock.patch.stopall()
+            got = json.loads((Path(d) / "bench.json").read_text(encoding="utf-8"))["thinker"]
+        self.assertEqual((got["belong_asked"], got["belong_items"], got["belong_yes"], got["belong_undecided"]), (1, 1, 1, 0))
+        self.assertEqual((got["inventory_asked"], got["inventory_items"], got["inventory_yes"], got["inventory_undecided"]),
+                         (2, 4, 1, 1))
+        self.assertEqual(got["inventory"][0], {"items": ["chair", "shoes"], "belong": ["shoes"]})
+        self.assertEqual((got["multiplicity_asked"], got["multiplicity_items"], got["multiplicity_yes"],
+                          got["multiplicity_undecided"]), (1, 1, 0, 0))
+        # 3 つの聞き方を合わせた数（頼みの一部かを聞いた回数・聞いた物・一部と答えた数・判断できなかった回数）
+        self.assertEqual((got["asked"], got["items"], got["yes"], got["undecided"]), (4, 6, 2, 1))
+
     def test_bench_json_says_when_there_is_no_thinker(self):
         from atelier.ai import thinker
         from atelier.bench import phase_bench

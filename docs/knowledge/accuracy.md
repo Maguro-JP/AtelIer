@@ -151,7 +151,7 @@ precise-real と precise-fast には言葉の模型が入っておらず、頼�
 | 聞いた物の数・一部と答えた数 | 0・0 | 29・9 | 31・9 |
 | 判断できなかった回数 | （全部が判断できなかった扱い） | 1（アタリ） | 1（1 回描き） |
 | 制服の部品が一部と判断された数（頼んでいない物と棚卸しの両方） | 0 | 12 | 9 |
-| 制服の部品で残った「頼んでいない物」 | 全部 | 42 | 52 |
+| 制服の部品で残った「頼んでいない物」 | 全部 | 42 | 56 |
 
 - 制服の部品として数えたのは skirt・pleated skirt・jacket・blazer・色の付いた skirt と jacket・loafers・shoes・socks・white socks・kneehighs・long sleeves・pantyhose・serafuku です（どれを制服の部品と見るかは数えるための私の推測で、検品には入れていません）。
 - 同じ絵の中でも判断が揃いません。最後の絵（same）では pleated skirt と blue jacket を一部と答え、skirt と jacket は一部でないと答えました。同じ skirt でも絵によって答えが変わります。

@@ -65,40 +65,54 @@ def fetch_words() -> Path | None:
 
 
 class ThinkerTally:
-    """思考の模型に「頼みの一部か」（thinker.judge_belong）を聞いた回数と答えを数える。判定には触らない
-    （同じ関数を呼んで返すだけ）。台に思考の模型が無く、アプリと違う判定で測っていたのに記録から分からなかった（B-178）"""
+    """思考の模型に「頼みの一部か」を聞いた回数と答えを数える。判定には触らない（同じ関数を呼んで返すだけ）。
+    台に思考の模型が無く、アプリと違う判定で測っていたのに記録から分からなかった（B-178）。
+    頼んだ物の検品（request_check.check）は、頼んでいない物の候補（judge_belong）のほかに、読めた物の棚卸し
+    （judge_inventory）と同じ物の重複（judge_multiplicity）でも頼みの一部かを聞く。judge_belong だけを数えると、
+    聞いた回数と判断できなかった回数が実際より少なく残った（回 47564902241 の same）ので、3 つとも数え、合わせた数も出す"""
+
+    KINDS = (("belong", "judge_belong"), ("inventory", "judge_inventory"), ("multiplicity", "judge_multiplicity"))
+    FIELDS = ("asked", "items", "yes", "undecided")
 
     def __init__(self):
         from atelier.ai import thinker
         self.thinker = thinker
-        self.inner = thinker.judge_belong
+        self.inner = {kind: getattr(thinker, name) for kind, name in self.KINDS}
         try:
             m = thinker._default_model()
         except Exception:   # noqa: BLE001  模型を探せなかったことも記録に残す（下の model が None）
             m = None
         self.record = {"model": Path(m.path).name if m is not None and getattr(m, "path", None) else None,
-                       "belong_asked": 0, "belong_items": 0, "belong_yes": 0, "belong_undecided": 0, "belong": []}
+                       **{f: 0 for f in self.FIELDS}}
+        for kind, _name in self.KINDS:
+            self.record.update({f"{kind}_{f}": 0 for f in self.FIELDS})
+            self.record[kind] = []
 
-    def judge_belong(self, prompt, candidates, model="auto"):
-        got = self.inner(prompt, candidates, model=model)
-        items = [str(c) for c in candidates]
-        if items:   # 候補が無いときは模型を呼ばない（judge_belong と同じ）ので、聞いた回数に入れない
-            r = self.record
-            r["belong_asked"] += 1
-            r["belong_items"] += len(items)
-            if got is None:
-                r["belong_undecided"] += 1
-            else:
-                r["belong_yes"] += len(got)
-            r["belong"].append({"items": items, "belong": None if got is None else sorted(got)})
-        return got
+    def wrap(self, kind):
+        inner = self.inner[kind]
+
+        def judge(prompt, candidates, model="auto"):
+            got = inner(prompt, candidates, model=model)
+            items = [str(c) for c in candidates]
+            if items:   # 候補が無いときは模型を呼ばない（judge_* と同じ）ので、聞いた回数に入れない
+                r = self.record
+                add = {"asked": 1, "items": len(items), "yes": 0 if got is None else len(got),
+                       "undecided": 1 if got is None else 0}
+                for f, n in add.items():
+                    r[f"{kind}_{f}"] += n
+                    r[f] += n
+                r[kind].append({"items": items, "belong": None if got is None else sorted(got)})
+            return got
+        return judge
 
     def __enter__(self):
-        self.thinker.judge_belong = self.judge_belong
+        for kind, name in self.KINDS:
+            setattr(self.thinker, name, self.wrap(kind))
         return self.record
 
     def __exit__(self, *exc):
-        self.thinker.judge_belong = self.inner
+        for kind, name in self.KINDS:
+            setattr(self.thinker, name, self.inner[kind])
         return False
 
 
@@ -517,7 +531,8 @@ def run(out: Path):
         try:
             _runs(out, model, prompt, seed, steps, (w, h), ways, thinking, Painter, Studio)
         finally:
-            print("THINKER_TALLY " + json.dumps({k: v for k, v in thinking.items() if k != "belong"}, ensure_ascii=False), flush=True)
+            print("THINKER_TALLY " + json.dumps({k: v for k, v in thinking.items() if not isinstance(v, list)}, ensure_ascii=False),
+                  flush=True)
 
 
 def _runs(out: Path, model, prompt, seed, steps, size, ways, thinking, Painter, Studio):
