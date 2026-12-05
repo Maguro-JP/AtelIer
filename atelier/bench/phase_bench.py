@@ -65,7 +65,14 @@ def use_thinker(settings=None, env=None) -> dict | None:
             fetcher = first_setup.Fetcher()
             ends = []
             fetcher.finished.connect(ends.append)
-            fetcher.progress.connect(lambda msg, pct: print(f"[thinker] {msg}", flush=True) if pct in (-1, 0, 50, 99) else None)
+            seen = set()   # 取得の進みは 25% ごとに 1 行だけ出す（毎回出すと、同じ行がログに数十行並んだ）
+
+            def say(msg, pct):
+                step = "note" + msg if pct < 0 else pct // 25
+                if step not in seen:
+                    seen.add(step)
+                    print(f"[thinker] {msg}", flush=True)
+            fetcher.progress.connect(say)
             fetcher.run(None, m, qc=False)
             info["fetch_seconds"] = round(time.perf_counter() - t, 1)
             if ends and ends[-1]:
