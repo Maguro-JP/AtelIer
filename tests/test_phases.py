@@ -1691,7 +1691,7 @@ class CountLimitTest(unittest.TestCase):
 
 class PreviewTest(unittest.TestCase):
     """Pro モードでも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）。
-    ただし渡すのは線画から先だけ。ラフ画とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）"""
+    最初に渡すのはラフ画で、アタリの線も渡す（利用者の決まり、2026-12-05）。目的の工程の絵は渡さない"""
 
     def test_each_phase_image_is_shown(self):
         shown, now, phases_shown = [], [""], []
@@ -1707,10 +1707,11 @@ class PreviewTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=say, checks=checks(False)[0], on_preview=show)
         self.assertTrue(shown)
-        # 前はラフ画から筆で見せ、アタリも見せていた。利用者の決まり（精度優先で描いている途中に、アタリとその前の
-        # ラフをキャンバスに表示しない）に合わせ、最初に見せるのは線画からで、ラフ画とアタリの絵は 1 枚も渡さない
-        self.assertTrue(phases_shown[0].startswith("線画"), phases_shown)
-        self.assertFalse(any(p.startswith(("ラフ画", "アタリ", "目的")) for p in phases_shown), phases_shown)
+        # 2026-12-01 の決まり（ラフ画とアタリを出さない）は、2026-12-05 の決まり（ラフ画を描いたらアタリを新規レイヤーに描いて見せる）で
+        # 置き換わった。最初に見せるのはラフ画で、アタリの線も見せ、目的の工程の絵は出さない
+        self.assertTrue(phases_shown[0].startswith("ラフ画"), phases_shown)
+        self.assertTrue(any(p.startswith("アタリ") for p in phases_shown), phases_shown)
+        self.assertFalse(any(p.startswith("目的") for p in phases_shown), phases_shown)
         same = [k for k in range(1, len(shown)) if list(shown[k].getdata()) == list(shown[k - 1].getdata())]
         self.assertEqual(same, [])   # 同じ絵を続けて出さない
         # 出すのは、描いている途中の絵と、絵が変わった工程だけ
