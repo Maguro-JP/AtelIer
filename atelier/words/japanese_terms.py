@@ -325,8 +325,8 @@ def _fix_rules(text: str) -> list[tuple[int, int, str]]:
     for m in re.finditer(rf"指(?:を|は|が)?([{nums}])本|([{nums}])本(?:の)?指", text):
         n = (m.group(1) or m.group(2)).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
         take(m, f"{_NUM.get(n, n)} fingers")
-    # 部位＋色（髪を赤くして、目を青に）
-    for m in re.finditer(rf"({parts}){soft}({colors})(?:色)?(?:く|に)", text):
+    # 部位＋色（髪を赤くして、目を青に、髪の色を赤に）。「髪の色を赤に」は前は「色」「赤」が訳せず、直しに赤い髪が届かなかった
+    for m in re.finditer(rf"({parts})(?:の?色)?{soft}({colors})(?:色)?(?:く|に)", text):
         take(m, f"{COLORS[m.group(2)]} {_PARTS[m.group(1)]}")
     # 部位＋形（目を大きく、髪を長く）
     for m in re.finditer(rf"({parts}){soft}({'|'.join(_CHANGE)})", text):
