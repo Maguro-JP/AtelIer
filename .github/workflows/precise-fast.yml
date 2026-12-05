@@ -28,15 +28,12 @@ jobs:
           mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
             https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
           ls -la m
-      - name: 原因を 1 つずつ変えて測る
-        run: python -u try_judge.py m/Qwen3.5-2B-Q4_K_M.gguf try.json "${{ inputs.variants }}"
-      - name: 製品のままの台
-        run: python -u -m atelier.bench.belong_bench m/Qwen3.5-2B-Q4_K_M.gguf --repeats 2 --out bench.json
+      - name: 直す前と後を測り比べる（確かめる側）
+        run: python -u verify_judge.py m/Qwen3.5-2B-Q4_K_M.gguf verify.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: judge-try
+          name: judge-verify
           path: |
-            try.json
-            bench.json
+            verify.json
           retention-days: 7
