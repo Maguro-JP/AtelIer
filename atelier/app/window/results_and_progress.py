@@ -302,9 +302,11 @@ class ResultsAndProgressMixin:
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
+            self._blank_turn = None   # 工程の絵は、描く仕事が作った白紙の上に置いたまま残す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
         else:
+            self.back_from_blank()   # 何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す
             self.progress_popup.tell("止めました", "キャンバスは元のままです")
             self.notify("止めました", "info", "")
         self.hide_progress_if_idle()
@@ -470,6 +472,7 @@ class ResultsAndProgressMixin:
         self._adopting = None
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で落ちたら、描けた案だけを選ぶ窓に残す
+        self.back_from_blank()   # 絵を置けずに落ちた回は、描く仕事が作った白紙を前の絵に戻す
         why = (why or "うまくいきませんでした").strip().splitlines()[0]   # 何が起きたかを 1 行で出す（「描けませんでした」の決まり文句は出さない）
         if why.startswith(PAUSED_HEAD) or "一時停止" in why:   # 止めて捨てずに残した。進みの欄に「再開」を出す
             self.offer_paused()

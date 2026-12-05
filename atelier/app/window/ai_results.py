@@ -492,6 +492,8 @@ class AiResultsMixin:
             else:
                 self._adopt(paths[i], label(i))
         elif how != REDO:
+            if not fix:
+                self.back_from_blank()   # どの案も採用しなければ、描く仕事が作った白紙を前の絵に戻す（キャンバスは元のまま）
             self.say("どの案も採用しませんでした。" + ("赤ペンの印は残しています" if fix else "描いた案は履歴に残っています"))
         self._drop_fix_cands()
         if getattr(self, "_fix_hid", None):
@@ -616,6 +618,10 @@ class AiResultsMixin:
             self._pick_settle()
         if getattr(self, "_fix_hid", None):   # 直しが置かれずに終わったときも、隠した印を戻す
             self._end_fix_only()
+        if not picking:   # 案を並べる回は、案のやり直しで同じ白紙から描けるように白紙の控えを残す
+            if self.job_kind == "draw" and not self.batch:
+                self.back_from_blank()   # 1 枚も描けずに終わった回は、描く仕事が作った白紙を前の絵に戻す
+            self._blank_turn = None
         if self.job_kind == "draw" and self.mode.currentIndex() == 1:
             # ラフから描き終えたら「新規」に戻す。キャンバスはもう AI の絵に置き換わっているので、「ラフから」のままだと
             # 次の頼みが前に描いた絵を下描きにして描かれ、新しい頼みが前の絵に引っ張られた。もう一度ラフから描くときは選び直す
