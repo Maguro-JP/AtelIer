@@ -142,6 +142,14 @@ class SentenceLostWords(EyepatchWords):
         return "1girl, smile" if tags else "A girl smiling."
 
 
+class TagLostWords(EyepatchWords):
+    """頼みのタグ（2 段の仕上げの模型に渡す英語のタグ）にだけ、訳しそこねた「眼帯」が残る Words の代わり"""
+
+    def to_prompt(self, text, tags=True):
+        self.untranslated = ["眼帯"] if tags and "眼帯" in text else []
+        return "1girl, smile" if tags else "A girl smiling."
+
+
 class LostWordsTest(Base):
     """模型に伝わらない頼みの言葉を、どの流れでも知らせ、前の回の言葉を今の絵の物として出さない"""
 
@@ -159,15 +167,19 @@ class LostWordsTest(Base):
         self.assertFalse([s for s in self.said if "模型に伝わらない言葉" in s])
 
     def test_two_stage_flow_tells_lost_words(self):
-        st = self.studio(EyepatchWords())
-        st.way = "two"   # 「構図と仕上げを分けて描く」を選んだ速い流れ
-        st.last_lost = ["前の回の言葉"]
-        comp = SimpleNamespace(name="構図", repo="c/compose")
-        render = SimpleNamespace(name="仕上げ", repo="r/render")
-        self.draw(st, "眼帯の少女、笑顔", two=(comp, render))
-        self.assertTrue(any("2 段で描きます" in s for s in self.said), "2 段の流れを通っていない")
-        self.assertTrue(self.told("眼帯"), self.said)
-        self.assertEqual(st.last_lost, ["眼帯"])
+        """2 段の流れは、構図の模型に渡す文と、仕上げの模型に渡すタグの両方を見る（片方でだけ伝わらない語も知らせる）"""
+        for words in (EyepatchWords, SentenceLostWords, TagLostWords):
+            with self.subTest(words.__name__):
+                self.said.clear()
+                st = self.studio(words())
+                st.way = "two"   # 「構図と仕上げを分けて描く」を選んだ速い流れ
+                st.last_lost = ["前の回の言葉"]
+                comp = SimpleNamespace(name="構図", repo="c/compose")
+                render = SimpleNamespace(name="仕上げ", repo="r/render")
+                self.draw(st, "眼帯の少女、笑顔", two=(comp, render))
+                self.assertTrue(any("2 段で描きます" in s for s in self.said), "2 段の流れを通っていない")
+                self.assertTrue(self.told("眼帯"), self.said)
+                self.assertEqual(st.last_lost, ["眼帯"])
 
     def test_precise_two_stage_tells_words_lost_in_sentence(self):
         """精度の流れの中の 2 段（構図の模型には文で頼む）でも、文で伝わらなかった語を知らせる"""
@@ -243,6 +255,47 @@ class AvoidTranslateTest(Base):
         self.assertEqual(lost, [])
         self.assertEqual(words.to_prompt("眼鏡の男の子、笑顔"), before)
         self.assertEqual(words.untranslated, [])
+
+
+class AvoidEveryRoundTest(Base):
+    """訳せない禁止ワードは、最初の 1 回だけでなく、描く・直すの回ごとに知らせる。
+    前は 1 回目に painter.avoid を表の訳（hat）で書き換えたので、同じ頼みの 2 枚目と、描いたあとの赤ペンでは「眼帯」が
+    painter.avoid から消え、知らせも last_lost も空になった（窓が禁止ワードを painter.avoid に入れ直すのは、頼み 1 回に 1 回だけ）"""
+
+    def test_unread_avoid_word_is_told_on_every_draw_and_fix(self):
+        st = self.studio(engine.Words(Path("")), avoid=self.panel_words("眼帯の帽子"))   # 言葉の模型なし
+        for name in ("1 枚目", "同じ頼みの 2 枚目"):
+            with self.subTest(name):
+                self.said.clear()
+                st.painter.calls = []
+                self.draw(st, "女の子、笑顔")
+                self.assertTrue([s for s in self.said if "禁止ワード" in s and "伝わらない" in s and "眼帯" in s], self.said)
+                self.assertEqual(st.last_lost, ["眼帯"])
+                sent = self.sent(st.painter)
+                self.assertTrue(sent, "描いていない")
+                for got in sent:
+                    self.assertEqual(got, ["hat"])   # 表で読めた語は届き、日本語は模型に渡らない
+        self.said.clear()
+        st.last_lost = []
+        st.painter.calls = []
+        mask = Image.new("L", (64, 64), 0)
+        mask.paste(255, (8, 8, 40, 40))
+        st.fix(Image.new("RGB", (64, 64), (200, 200, 200)), [(mask, "目を大きく")], 3, on_status=self.said.append)   # 描いたあとの赤ペン
+        self.assertTrue([s for s in self.said if "禁止ワード" in s and "伝わらない" in s and "眼帯" in s], self.said)
+        self.assertEqual(st.last_lost, ["眼帯"])
+        sent = self.sent(st.painter)
+        self.assertTrue(sent, "描き直していない")
+        for got in sent:
+            self.assertEqual(got, ["hat"])
+
+
+class AskCounter(LlmWords):
+    """言葉の模型に問い合わせた回数を数える"""
+    asked = 0
+
+    def ask(self, system, text, max_tokens=64, one_line=True):
+        type(self).asked += 1
+        return super().ask(system, text, max_tokens, one_line)
 
 
 class AvoidEveryPathTest(Base):
@@ -343,6 +396,45 @@ class AvoidEveryPathTest(Base):
                     self.assertEqual(got[:3], self.TABLE)
                     self.assertNotIn("T", got)
                 self.assert_told(st)
+
+    def test_window_finish_tells_unread_words_every_time(self):
+        """窓が禁止ワードを入れ直さないまま模型で描き直す加工を続けて掛けても、訳せない語を毎回知らせる"""
+        w, st = self.window(engine.Words(Path("")))
+        w.on_status = lambda text: self.said.append(text)
+        self.set_avoid(w, self.TEXT)
+        for name, background in (("1 回目（画面の糸）", False), ("2 回目（裏の糸）", True), ("3 回目（画面の糸）", False)):
+            with self.subTest(name):
+                self.said.clear()
+                st.last_lost = []
+                st.painter.calls = []
+                w.finish_with("refine", background=background)
+                self.wait(w)
+                sent = self.sent(st.painter)
+                self.assertTrue(sent, "描いていない")
+                for got in sent:
+                    self.assertEqual(got, self.TABLE)
+                self.assert_told(st)
+
+    def test_window_finish_without_model_leaves_avoid_alone(self):
+        """絵の模型を使わない加工（清書・質感・塗りのむらを均す）は禁止ワードを読まないので、訳さず、知らせず、言葉の模型にも問い合わせない"""
+        for words in (engine.Words(Path("")), AskCounter(Path(""))):
+            w, st = self.window(words)
+            w.on_status = lambda text: self.said.append(text)
+            self.set_avoid(w, self.TEXT)
+            for name in ("ink", "mat_metal", "clean"):
+                for background in (False, True):
+                    with self.subTest(words=type(words).__name__, name=name, background=background):
+                        self.said.clear()
+                        st.last_lost = []
+                        st.painter.calls = []
+                        AskCounter.asked = 0
+                        w.finish_with(name, background=background)
+                        self.wait(w)
+                        self.assertEqual(st.painter.calls, [])   # 絵の模型を 1 回も呼んでいない加工
+                        self.assertFalse([s for s in self.said if "伝わらない" in s], self.said)
+                        self.assertEqual(st.last_lost, [])
+                        self.assertEqual(AskCounter.asked, 0)
+                        self.assertEqual(st.painter.avoid, self.panel_words(self.TEXT))   # 禁止ワードは書いたまま（次に模型で描くときに訳す）
 
 
 if __name__ == "__main__":

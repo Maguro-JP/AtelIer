@@ -931,7 +931,9 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     訳した句は利用者の辞書に覚えない。辞書は頼みの訳でも表より先に引かれるので、「眼鏡の男」を覚えると、
     頼みの「眼鏡の男の子」が man with glasses（大人の男）になり、「子」が伝わらなくなった。
     訳せない語は知らせる（絵の模型に渡る直前の english_only が落とすので、知らせないと黙って消えたことが分からなかった）。
-    表で一部を読めた区切りは表の語だけを渡す（書いたまま足すと、english_only が「文字入りのTシャツ」から頼んでいない T を残した）。
+    表で一部を読めた区切りは、表の語と、読めなかった語（日本語の字だけのまとまり）を残す。模型には english_only を通って表の語だけが届く
+    （区切りを書いたまま足すと、english_only が「文字入りのTシャツ」から頼んでいない T を残した）。読めなかった語を捨てて表の語だけにすると、
+    次の回（同じ頼みの 2 枚目、描いたあとの赤ペン・加工）には禁止ワードから消えていて、知らせも last_lost も空になった。
     表で何も読めない区切りは、前の AI の欄と同じく書いたまま渡す（english_only が日本語を落とし、利用者が書いた英字だけが残る）"""
     import re
     from atelier.words.japanese_terms import leftover, tags_from
@@ -950,7 +952,7 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
                     got = [t.strip() for t in said.split(",") if t.strip()] + got
                 elif said is None:
                     lost += rest if got else [entry]
-                    got = got or [entry]
+                    got = got + rest if got else [entry]   # 読めなかった語は禁止ワードに残し、回ごとに知らせる（上の説明）
         out += [t for t in got if t not in out]
     return ", ".join(out), list(dict.fromkeys(lost))
 
@@ -2220,7 +2222,8 @@ class Studio:
         訳せない語は「模型に伝わらない言葉」として知らせ、この回の last_lost に足す。描く流れが分かれる前に 1 回だけ行い、
         どの流れ（模型を替える流れも、禁止ワードを引き継ぐ）にも訳した禁止ワードが渡るようにする。
         描く以外の経路（赤ペン・ちびキャラ・案の仕上げ・加工・綺麗にする・広げる・ロゴ）も painter.avoid を読むので、
-        どれも描く前にここを通す（通さないと、AI の欄が書いたまま渡した語が english_only で黙って落ちた）"""
+        どれも描く前にここを通す（通さないと、AI の欄が書いたまま渡した語が english_only で黙って落ちた）。
+        訳せなかった語は日本語のまま painter.avoid に残るので、次に通ったとき（同じ頼みの 2 枚目、描いたあとの赤ペン・加工）も知らせる"""
         avoid = getattr(self.painter, "avoid", None)
         if not isinstance(avoid, str) or not has_japanese(avoid):
             return
