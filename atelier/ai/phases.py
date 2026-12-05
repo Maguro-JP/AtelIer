@@ -2253,6 +2253,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             pass
 
     shown_last = [None]   # 前に窓へ渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    mend_shown: set = set()   # 確かめ直しで採った直しの絵を窓へ渡した工程。出口で戻したときに戻した絵を渡すのに使う
+
+    def line_kept_at_exit(i):
+        """今の絵が、工程の出口の線の見張り（line_guard）を通るか。比べられないときは通るとする（見張りも何もしない）"""
+        got = line_drop(i)
+        return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
     def show_phase(img, i, layer=None):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
@@ -2801,29 +2807,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if row.get("image"):
             row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
 
-    def line_guard(i, row):
-        """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
-        工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
-        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べ、土台より線を残せていなければ土台を下塗りにする
-        （d_base の門と同じ）。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
+    def line_drop(i):
+        """線の見張り（line_guard）が比べる (入り口の線の残り, 今の線の残り, 戻す先の絵)。比べられなければ None。
+        絵は変えない。仕上げの直しを窓に渡す前に、出口の線の見張りが捨てる絵かどうかを見るのにも使う"""
         if only_draw or i < 4:
-            return
+            return None
         line = (st.get("layers") or {}).get("清書")
         ent = (entry.get(i) or {}).get("image")
         cur = st.get("image")
         if line is None or ent is None or cur is None or cur is ent or cur.size != ent.size or line.size != cur.size:
-            return
+            return None
         ref = ent
         if pt.line_like(ent) and not pt.line_like(cur):
             ref = (st.get("base") or {}).get("image")
             if ref is None or ref.size != cur.size:
-                return
+                return None
         for gone in st.get("text_erased") or []:
             # 頼んでいない文字を背景で埋めた所は、線画の線として比べない（消したのは崩れで、線を壊したのではない）
             if gone.size == line.size:
                 line = Image.composite(Image.new(line.mode, line.size, pt.paper_color(line) if line.mode == "RGB" else 255),
                                        line, gone.convert("L"))
-        before_k, after_k = pt.line_kept(line, ref), pt.line_kept(line, cur)
+        return pt.line_kept(line, ref), pt.line_kept(line, cur), ref
+
+    def line_guard(i, row):
+        """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
+        工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
+        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べ、土台より線を残せていなければ土台を下塗りにする
+        （d_base の門と同じ）。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
+        got = line_drop(i)
+        if got is None:
+            return
+        before_k, after_k, ref = got
         row.setdefault("numbers", {})["line_kept"] = round(after_k, 3)
         if after_k >= before_k - LINE_KEPT_DROP:
             return
@@ -2881,9 +2895,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
-        # 仕上げは、個々の直しを確かめた後に工程全体でも線と形を守れたか見る。
-        # 出口の検品で戻す前の絵を、窓の筆の待ち行列に入れない。
-        if i == n - 1 and row.get("readable") and st.get("image") is not (entry.get(i) or {}).get("image"):
+        # 仕上げは、個々の直しを確かめた後に工程全体でも線と形を守れたか見る。出口の見張りが通した絵（戻したなら戻した絵）を渡す。
+        # 確かめ直しで採った直しを渡していた工程は、出口で戻したときも窓が戻した絵になるよう、読めたかによらず渡す
+        # （show_phase は前に渡した絵と画素が同じなら渡さない）
+        shown_mends = i in mend_shown
+        mend_shown.discard(i)
+        if i == n - 1 and st.get("image") is not None and (
+                shown_mends or (row.get("readable") and st.get("image") is not (entry.get(i) or {}).get("image"))):
             show_phase(st["image"], i)
         left = [f for fl in phase_left.get(str(i), {}).values() for f in fl]
         row["after"] = list(left)
@@ -3076,8 +3094,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
-                        elif i < n - 1 and before is not None and res.get("readable"):
+                        elif before is not None and res.get("readable") and (i < n - 1 or line_kept_at_exit(i)):
+                            # 確かめ直しで採った直しを、採った時点で窓へ渡す（v0.1.119 までの、仕上げでも直しごとに筆で見せる動き。
+                            # v0.1.120 は仕上げだけ工程の最後の 1 回にして、長い直しの間、画面が止まって見えた）。
+                            # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
                             show_phase(st["image"], i)
+                            mend_shown.add(i)
                     row["readable"] = bool(res.get("readable"))
                     row["numbers"].update(res.get("numbers") or {})
                     if res.get("note"):
