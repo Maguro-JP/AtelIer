@@ -196,9 +196,10 @@ class ProModeTest(Base):
         befores = []
         show = br.Player.show
 
-        def spy(player, before, after, keep=False, max_seconds=None):
+        def spy(player, before, after, keep=False, max_seconds=None, **kw):
+            # kw は工程の画材（tool）など。受け取らないと工程の絵の筆が TypeError で落ち、控えに残らなかった
             befores.append(before.copy() if before is not None else None)
-            return show(player, before, after, keep, max_seconds)
+            return show(player, before, after, keep, max_seconds, **kw)
         patches.append(mock.patch.object(br.Player, "show", spy))
         for p in patches:
             p.start()
@@ -353,39 +354,47 @@ class ProStopAndResumeTest(Base):
         show = br.Player.show
         befores = self.befores
 
-        def spy(player, before, after, keep=False, max_seconds=None):
+        def spy(player, before, after, keep=False, max_seconds=None, **kw):
+            # kw は工程の画材（tool）など。受け取らないと工程の絵の筆が TypeError で落ち、控えに残らなかった
             befores.append(before.copy() if before is not None else None)
-            return show(player, before, after, keep, max_seconds)
+            return show(player, before, after, keep, max_seconds, **kw)
         patches.append(mock.patch.object(br.Player, "show", spy))
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
 
     def test_stop_before_anything_is_shown_goes_back(self):
-        """線画がキャンバスに出る前（サムネイル・アタリの間）に止めたら、前の絵へ戻し、止めた所までの絵は隠したレイヤーに置く。
-        前は白紙のまま残し、知らせには「キャンバスは元のままです」と出ていた。隠したレイヤーは元に戻すの 1 手として積む"""
+        """ラフ画をキャンバスに描いたあと、線画の前（アタリを描く模型を待っている間）に止めた回。
+        ラフ画はアタリの模型を呼ぶ前に工程のレイヤーへ描く（2026-12-05 の決まり）ので、止めた時点で白紙はもう変わっている。
+        白紙が変わった回は前の絵へ戻さず、描けたラフ画をレイヤーに残し、止めた所までの絵は隠したレイヤーに置く（back_from_blank の決まり）。
+        元に戻すを重ねると、前の絵（大きさ・画素・保存先）まで戻れる。
+        前の版（ラフ画とアタリを描いている間はキャンバスに何も出さなかった版）では、この場面は前の絵へ戻す場面だった。
+        白紙のまま「キャンバスは元のままです」と出す誤りは、ラフ画のレイヤーがあることと知らせの文で見る"""
         w = self.w
         notes = []
         orig = w.notify
         w.notify = lambda *a, **k: (notes.append(a), orig(*a, **k))[1]
         self.painter.hold_at = 2   # 土台（1 回目）を描いたあと、次に模型を呼ぶ所で待つ。土台とラフ画は 1 回だけ描くので、2 回目はまだ線画が出る前
         self.start()
-        self.pump(400)
-        self.assertIsNone(getattr(w, "_work_layer", None), "この試験の前提: まだ工程の絵がキャンバスに出ていない")
+        self.wait(lambda: "ラフ画" in w._pro_live(), "この試験の前提: ラフ画が工程のレイヤーに描かれていない")
+        self.assertNotIn("線画", w._pro_live(), "この試験の前提: まだ線画がキャンバスに出ていない")
         w.stop()
         self.qapp.processEvents()
         wait_idle(self.qapp, w, 60)
         wait_bg(self.qapp, w)
-        self.assert_previous("絵が出る前に止めたあと")
         names = [layer.name for layer in w.canvas.layers]
+        self.assertIn("ラフ画", names, "描けたラフ画のレイヤーが残っていない")
+        self.assertFalse(has_prev(RP.flat(w)), "止めたあとに前の絵と描けたラフ画が混ざっている")
         self.assertTrue(any(n.startswith("止めた所までの絵") for n in names), f"止めた所までの絵が隠したレイヤーに無い: {names}")
-        self.assertIn("キャンバスは元のまま", str(notes[-1]))
+        self.assertIn("ラフ画", str(notes[-1]))
+        self.assertNotIn("キャンバスは元のまま", str(notes[-1]))
         w.canvas.set_tool("pen")
-        w.shared["undo"].trigger()
-        self.qapp.processEvents()
+        while len(w.canvas.undo_stack) > self.prev_undo:
+            w.shared["undo"].trigger()
+            self.qapp.processEvents()
         names = [layer.name for layer in w.canvas.layers]
-        self.assert_previous("止めたあと元に戻す 1 回")
-        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻すの 1 回で隠したレイヤーが外れない")
+        self.assert_previous("止めたあと元に戻すを重ねたあと")
+        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻しても隠したレイヤーが外れない")
 
     def test_resume_starts_the_brush_from_blank(self):
         """一時停止した回を再開するときも白紙から描く。一時停止で落ちた回は前の絵へ戻すので、白紙にしないまま再開すると、
@@ -401,7 +410,10 @@ class ProStopAndResumeTest(Base):
         wait_idle(self.qapp, w, 600)
         wait_bg(self.qapp, w)
         self.assertTrue(self.failed and "一時停止" in self.failed[-1], f"一時停止になっていない: {self.failed}")
-        self.assert_previous("一時停止したあと")
+        # 2 回目の模型（アタリ）で落ちる前に、ラフ画は工程のレイヤーに描いてある。白紙が変わった回は前の絵へ戻さない（back_from_blank）。
+        # 前の版（ラフ画をキャンバスに出さなかった版）では、ここは前の絵に戻る場面だった
+        self.assertIn("ラフ画", [layer.name for layer in w.canvas.layers], "一時停止の前に描けたラフ画のレイヤーが無い")
+        self.assertFalse(has_prev(RP.flat(w)), "一時停止したあとに前の絵と描けたラフ画が混ざっている")
         got = pausekeep.listing()
         self.assertTrue(got, "一時停止した回が残っていない")
         self.failed.clear()

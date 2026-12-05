@@ -107,13 +107,17 @@ class UndoneTurnTest(RP.Base):
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
             self.assertFalse(w._phases_asked())
             names = [n for n, _ov, _br in seen.put]
-            self.assertEqual(len(names), 1, f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
-            self.assertIn("検品を通っていない", names[0], "検品を通っていない絵を、通った絵と同じ名前で置いた")
+            # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final）。
+            # Pro のレイヤーの名前には印を付けられないので、検品を通っていないことは隠したレイヤー「検品を通っていない絵」で見分ける
+            self.assertEqual(names, ["Pro のレイヤー"], f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
+            hidden = [l for l in w.canvas.layers if l.name == "検品を通っていない絵"]
+            self.assertEqual(len(hidden), 1, "検品を通っていない絵を、通った絵と見分けられる形で残していない")
+            self.assertFalse(hidden[0].visible)
             self.assertIn(("結果", False), seen.shows, "崩れが残った回の絵を筆で見せていない")
             self.assertEqual(cut, [], "工程のレイヤーを足したときに、結果の筆が打ち切られた")
             top = w.canvas.layers[-1]
             self.assertTrue(top.visible)
-            self.assertIn("検品を通っていない", top.name)
+            self.assertIn(top.name, w.PRO_LAYERS, "描いた絵を Pro のレイヤーの一番上に置いていない")
             self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1, "置いた絵のレイヤーを選んでいない")
             player = w._phase_player
             player.timer.setInterval(1)

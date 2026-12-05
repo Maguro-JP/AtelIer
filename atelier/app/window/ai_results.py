@@ -56,8 +56,10 @@ class AiResultsMixin:
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
                 # 検品を通ったとは出さない（名前に書き、残った崩れは会話に出して判断を利用者に渡す）
                 self.activity.status("キャンバスに置いています")
-                self.place(path, note="（検品を通っていない）" if self._phases_undone() else "")
-                self._put_phases()
+                undone = self._phases_undone()
+                self.place(path, note="（検品を通っていない）" if undone else "")
+                # Pro のレイヤーに置いた回はレイヤーの名前に印を付けられないので、検品を通っていない絵は隠したレイヤーにも置いて見分ける
+                self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         if not interim:
