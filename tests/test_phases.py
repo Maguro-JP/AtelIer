@@ -309,6 +309,14 @@ def changed(got):
     return sum(bool(r.get("changed")) + bool(r.get("first_changed")) + sum(bool(m.get("changed")) for m in r.get("mends", []))
                for r in got["history"])
 
+def outside_kept(m) -> bool:
+    """直しの記録 1 行が囲みの外を変えていないか。絵に入れた直し（changed）は、外の差を測っていて 0。
+    入れなかった手（空振り・使えない手）は何も変えていないので、外の差は無い（None）か 0"""
+    if m.get("changed"):
+        return m.get("outside") == 0
+    return m.get("outside") in (0, None)
+
+
 def hand_only_checks(bad_times=BAD_TIMES - 1):
     """体・構図・依頼物は合格させ、手の検品だけを bad_times 回不合格にする。下描きの限定修正を単独で試す。"""
     seen = {"hands": 0}
@@ -562,7 +570,7 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(any("指が 6 本" in f for f in got["left"]))   # 残った崩れとして返る
         draft = next(r for r in got["history"] if r["phase"] == "アタリ")
         self.assertEqual([m["mend"] for m in draft["mends"]], list(range(1, len(phases.items_table("手")) + 1)))   # 手の表を 1 つずつ試した
-        self.assertTrue(all(m["outside"] in (0, None) for r in got["history"] for m in r["mends"]))
+        self.assertTrue(all(outside_kept(m) for r in got["history"] for m in r["mends"]))
         self.assertTrue(any("アタリで止めて" in m for m in said))
 
 
@@ -919,7 +927,7 @@ class NewChecksFlowTest(unittest.TestCase):
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         mends = self.mends_of(got, "位置ずれ")
         self.assertTrue(mends, got["history"])
-        self.assertTrue(all(m["outside"] in (0, None) for m in mends))   # 切り取った所と貼った所の外は 1 画素も変えない（空振りの手は外の差を持たない）
+        self.assertTrue(all(outside_kept(m) for m in mends))   # 切り取った所と貼った所の外は 1 画素も変えない（空振りの手は外の差を持たない）
         self.assertTrue(any(m.get("tool") == "pull_in" and m["changed"] for m in mends), mends)
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)   # 白紙から描くのは 1 回だけ
         self.assertFalse(any("離れている" in f for f in got["left"]), got["left"])
@@ -1985,7 +1993,7 @@ class NoWholeRedrawTest(unittest.TestCase):
 
     def assert_no_whole(self, got, painter, redrawn=False):
         import numpy as np
-        self.assertTrue(all(m["outside"] in (0, None) for r in got["history"] for m in r["mends"]))   # 囲みの外の差は 0（空振りの手は外の差を持たない）
+        self.assertTrue(all(outside_kept(m) for r in got["history"] for m in r["mends"]))   # 囲みの外の差は 0（空振りの手は外の差を持たない）
         self.assertFalse(any(m.get("whole") for r in got["history"] for m in r["mends"]))
         for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、どれも絵の半分以下（全体の描き直しにしない）
             self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
@@ -2332,7 +2340,7 @@ class MendFixTest(unittest.TestCase):
         self.assertFalse(any(m.get("full") for m in mends), mends)
         # 描いた直しは囲みの外を 1 画素も変えない（空振りの手は絵を変えないので外の差を持たない）
         self.assertTrue(any(m["changed"] and m["outside"] == 0 for m in mends), mends)
-        self.assertTrue(all(m["outside"] in (0, None) for m in mends), mends)
+        self.assertTrue(all(outside_kept(m) for m in mends), mends)
         self.assertFalse([s_ for (_p, s_) in painter.refine_calls if s_ in phases.MEND], painter.refine_calls)   # 直しの強さでの描き重ねは無い
         self.assertTrue(all(p.startswith("1girl, red scarf") for (p, _c, _s) in painter.redraw_calls), painter.redraw_calls)
 
