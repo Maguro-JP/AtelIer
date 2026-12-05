@@ -267,10 +267,28 @@ def coverage(text: str) -> tuple[int, int]:
     return len(rows), sum(r["kind"] == "lost" for r in rows)
 
 
+def _tag_words(tag: str) -> list[str]:
+    """タグを比べる語の並びにする。重みの括弧と「:1.2」、大文字と小文字、語の終わりの複数の s をそろえる"""
+    tag = re.sub(r":\s*[\d.]+\s*\)?\s*$", "", tag.strip().lower()).strip("()[]{} ")
+    return [w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in tag.split()]
+
+
+def _covered(tag: list[str], have: list[str]) -> bool:
+    """表の語 tag が、言葉の模型の語 have に含まれているか。語の単位で、同じ語・修飾が付いた形（white cat の cat）・
+    動きの語に物が付いた形（holding sword の holding）だけを含むと見る。cat ears は耳なので cat を含まない"""
+    n = len(tag)
+    if not n or n > len(have):
+        return False
+    return have == tag or have[-n:] == tag or (have[:n] == tag and tag[-1].endswith("ing"))
+
+
 def merge(prompt: str, tags: list[str]) -> str:
     """言葉の模型が直した英語に、表で拾った語のうち抜けた物を足す"""
-    have = prompt.lower()
-    extra = [t for t in tags if t.lower() not in have]
+    # 語の単位で比べる。文字列の部分一致では「cat ears」があると「cat」を、「rainbow」があると「rain」を
+    # 足し直さず、言葉の模型が落とした語が黙って落ちていた。タグの完全一致だけにすると、模型が「white cat」
+    # 「holding sword」と訳したのに cat・sword・holding を重ねて足し、模型に渡る言葉が変わった
+    have = [_tag_words(t) for t in prompt.split(",")]
+    extra = [t for t in tags if not any(_covered(_tag_words(t), h) for h in have)]
     return ", ".join([prompt] + extra) if extra and prompt else prompt or ", ".join(tags)
 
 
