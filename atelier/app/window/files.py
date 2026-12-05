@@ -94,10 +94,16 @@ class FilesMixin:
         if not Path(path).is_file():   # 消した・動かした絵。黙って白いキャンバスにしない
             self.notify("開けませんでした", "error", f"ファイルが見つかりません（{path}）")
             return
+        is_project = path.lower().endswith(project.READABLE)   # 前の形（CharacterDesigner の作業ファイル）も開ける
+        from atelier.paint.canvas import preload
+        if not is_project and not preload(path):
+            # 壊れた絵・大きすぎる絵（Qt の読み込みの上限）は、今の絵と作業の状態に触る前に止める。
+            # 前は 0×0 のキャンバスで置き換え、元に戻すの履歴も作業の置き場も外したので、前の絵に戻れなかった
+            self.notify("開けませんでした", "error", f"絵を読めません。ファイルが壊れているか、大きすぎる絵です（{path}）")
+            return
         self.work_save()
         self.inspect_prompt = ""   # 開いた絵は描いた言葉が分からない。前の絵の言葉で頼んだ物を検品しない
         self.work_key = None   # 作業ファイル・手元の絵は、そのファイルに保存する（絵ごとの作業の置き場は使わない）
-        is_project = path.lower().endswith(project.READABLE)   # 前の形（CharacterDesigner の作業ファイル）も開ける
         self._fix_from = None if is_project else path   # 記録の無い絵は、直すときに絵からタグを読む
         if is_project:
             # 読んで PNG を戻すのは裏の糸。置くのは画面の糸（レイヤーが多いと 0.1 秒を超えた）
@@ -117,12 +123,23 @@ class FilesMixin:
             self.source_path = str(path)
         self.dirty = False
 
+    def _files_now(self) -> tuple:
+        """保存先（作業ファイルと開いた画像の道）。絵が丸ごと替わる 1 手に積む（Canvas.file_state）"""
+        return getattr(self, "project_path", None), getattr(self, "source_path", None)
+
+    def _files_back(self, files: tuple):
+        """元に戻す・やり直すで替わった絵の保存先に戻す。開いた作業ファイルを保存先に残すと、
+        前の絵に戻してから保存したとき、開いた作業ファイルを前の絵で確かめも無く上書きした"""
+        self.project_path, self.source_path = files
+
     def new_blank(self, w: int = 1200, h: int = 1600):
         """白い新しいキャンバスにする。前は積み重ねごと消していたので、描いた絵が元に戻すで戻らなかった
         （説明には「戻せます」と書いてあった）。前の絵を 1 手として積み、作業ファイルの道も外す
         （外さないと、続けて保存したとき前の作業ファイルを白い絵で上書きした）"""
         from PySide6.QtGui import QColor
         from atelier.paint.canvas import Layer, blank
+        self.work_save()   # 前の絵の作業（描いた線・レイヤー・赤ペンの印）を残してから替える（open_path と同じ）
+        self.work_key = None   # 白いキャンバスは絵ごとの作業の置き場を使わない。使うと前の絵の作業のファイルに白いキャンバスを書き、出し直すとそれが出た
         c = self.canvas
         if not c.layers:
             c.new_canvas(w, h)
