@@ -484,7 +484,7 @@ def _finish(blocks, info):
     return blocks, info
 
 
-def mass_blocks(base, subject=None):
+def mass_blocks(base, subject=None, least_share=0.04, most=8):
     """体の点が無いときの塊: 人物（主役）の外形と、その中の大きな色の塊。名前は付けない（何かを当て推量しない）。
     subject は目印（body_frame.mass_frame）が取った主役の形（画素の真偽）。あればそれを外形にする: 縁で止める流し込みは、
     脚の間のように主役に囲まれた背景と、足元の明るい床を主役に入れた（両脚が 1 本の筒になり、床が外形に入った）"""
@@ -510,8 +510,8 @@ def mass_blocks(base, subject=None):
         return blocks, {"source": "color", "grid": f, "figure": fig, "unread": {"主役の塊": "主役の形を背景と分けられません"},
                         "taken": np.zeros((gh, gw), bool), "g": g}
     left = fig.copy()
-    least = max(BLOCK_LEAST * gh * gw, 0.04 * fig.sum())
-    for _ in range(8):
+    least = max(BLOCK_LEAST * gh * gw, least_share * fig.sum())   # least_share と most は、読む塊の小ささと数（靴まで読むときは小さく多く）
+    for _ in range(most):
         ys, xs = np.nonzero(opened(left, 2))
         if len(ys) == 0:
             break

@@ -8,6 +8,7 @@
 頭身の区切り → 頭の丸と十字 → 中心線 → 肩と腰の線 → 腕と脚の軸 → 関節の丸 → 手と足 → パースの線、の順。
 腕・脚は点のそろった側だけを描き、そろわない側は引かずに訳を残す。
 骨組みが無いとき（kind="mass"。物・動物・風景の頼みも）は、主役の塊を囲む箱・箱の上下の縁の中心の印・パースの線だけを描く。
+ただし部位分けの番号（labels）を渡されれば、部位の塊から測った骨組みを描く（測れた物だけ。腕は腕の塊が胴と分かれたときだけ）。
 
 パースの線（decisions 486 と F97 の取りまとめの決まり）:
 - 目の高さと地面は水平に引く。目の高さは地平線（phase_tools.horizon）が読めればその高さ。読めなければ、人物は首の付け根の
@@ -92,7 +93,7 @@ def perspective(base, frame, persp=None):
     return persp
 
 
-def strokes(base, frame, persp=None):
+def strokes(base, frame, persp=None, labels=None):
     """土台と目印から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"drawn": [描いた線の what], "unread": {線: 引かなかった訳}, "assumed": [仮に置いた物], "count", "perspective"}。
     perspective の drawn は実際に引いたパースの線だけにする（記録と絵を食い違わせない）"""
@@ -100,18 +101,25 @@ def strokes(base, frame, persp=None):
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     out, unread = [], {}
 
-    def add(pts, what):
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0))   # 色鉛筆の線は、測って引く線なので強めに（私の推測）
+    def add(pts, what, flat=None):
+        # 色鉛筆の線は、測って引く線なので強めに（私の推測）。長い真っ直ぐな目安の線（箱・床・地面・目の高さ）は筆圧を一定にする:
+        # 筆圧で太さが変わる筆では、長い線の途中で太さが段になって変わり、縮めて見ると線が切れて見えた
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0, flat=flat))
 
     persp = perspective(base, frame, persp)
     assumed = list(persp.get("assumed") or [])
+    skeleton = None
     if frame.get("kind") == "figure":
         _figure(frame, add, unread, w, h, lw)
     else:
         missing = [u for u in (frame.get("unread") or []) if u.startswith("体の点")]
-        unread["人物の骨組み"] = (missing[0] if missing else "体の点が読めません") + "。骨組みを描かず、主役の箱と中心の印だけにしました"
+        missing = missing[0] if missing else "体の点が読めません"
         sbox = frame.get("subject_box")
-        if sbox is not None:
+        skeleton = _parts_figure(labels, add, unread, w, h, lw) if labels is not None else None
+        if skeleton is not None:   # 体の点が無くても部位分けが読めた: 部位の塊から測った骨組み（測れた物だけ）
+            unread["人物の骨組み"] = missing + "。部位分けの塊から測った骨組みだけを描きました"
+        elif sbox is not None:
+            unread["人物の骨組み"] = missing + "。骨組みを描かず、主役の箱と中心の印だけにしました"
             bx0, by0, bx1, by1 = sbox
             for a, b in (((bx0, by0), (bx1, by0)), ((bx1, by0), (bx1, by1)), ((bx1, by1), (bx0, by1)), ((bx0, by1), (bx0, by0))):
                 add([a, b], "主役の箱")
@@ -120,6 +128,7 @@ def strokes(base, frame, persp=None):
             add([(cx, by0 - t), (cx, by0 + t)], "中心の印")
             add([(cx, by1 - t), (cx, min(h - 1.0, by1 + t))], "中心の印")
         else:
+            unread["人物の骨組み"] = missing + "。骨組みを描かず、主役の箱と中心の印だけにしました"
             unread["主役の箱"] = "主役の形を背景と分けられません"
     # パースの線
     drawn_p = []
@@ -127,14 +136,14 @@ def strokes(base, frame, persp=None):
     ground = persp.get("ground") if "ground" in persp["drawn"] else None
     body = _body_mask(frame, w, h)
     if ground is not None:
-        add(_row_line(w, ground["row"]), "地面")
+        add(_row_line(w, ground["row"]), "地面", flat=GUIDE_PRESSURE)
         drawn_p.append("ground")
     else:
         unread["地面"] = persp["unread"].get("ground", "足元を測れません")
     if eye is not None:
-        # 目の高さの線は、人物の後ろを通る線として人物の上では切る（人物の肩や胸を真横に横切らない）
-        for seg in _behind(body, eye["row"], w, lw * 3):
-            add(seg, "目の高さ")
+        # 目の高さの線は、画面の端から端まで 1 本の水平な線（アタリは目安の線なので、人物の上を通ってよい）。
+        # 前は人物の上で切っていたが、切れ目で線が何本にも分かれ、目安の線として読みにくかった（調べ物の決まり: 画面の幅の 90% 以上）
+        add(_row_line(w, eye["row"]), "目の高さ", flat=GUIDE_PRESSURE)
         drawn_p.append("eye_level")
     else:
         unread["目の高さ"] = persp["unread"].get("eye_level", "目の高さを測れません")
@@ -159,7 +168,102 @@ def strokes(base, frame, persp=None):
     for s in out:
         if s["what"] not in drawn:
             drawn.append(s["what"])
-    return out, {"drawn": drawn, "unread": unread, "assumed": assumed, "count": len(out), "perspective": persp}
+    return out, {"drawn": drawn, "unread": unread, "assumed": assumed, "count": len(out), "perspective": persp,
+                 **({"skeleton": skeleton} if skeleton is not None else {})}
+
+
+PART_LEAST = 0.0005   # 部位分けの塊とみる、絵の面積に対するこの割合（これより小さい番号の欠片は読めなかったことにする。担当の推測）
+# 部位分けの番号（tools/gen/edit.py の LABELS）。左右の向きは rough_blocks.LABEL_TO_BLOCK の靴と同じにする
+PART_HEAD, PART_FACE, PART_HAT = 2, 11, 1
+PART_TORSO = (4, 7)            # 上着、ワンピース
+PART_LOWER = (5, 6, 7)         # スカート、ズボン、ワンピース
+PART_LEGS = {"右": 12, "左": 13}
+PART_FEET = {"右": 9, "左": 10}
+PART_ARMS = {"右": 14, "左": 15}
+
+
+def _parts_figure(labels, add, unread, w, h, lw):
+    """体の点が無いときの骨組みを、部位分けの塊から測って引く: 頭の丸と十字、首から腰の中心線、肩の線、腰の線、脚の軸、足。
+    腕は腕の塊が胴と分かれて読めたときだけ。測れなかった物は引かず、訳を残す（でたらめな骨組みを描かない）。
+    頭と胴の塊が両方読めなければ None（箱と中心の印に戻る）。返すのは測った物の名前と出どころ"""
+    import numpy as np
+    lab = np.asarray(labels)
+    if lab.shape[:2] != (h, w):
+        from PIL import Image
+        lab = np.asarray(Image.fromarray(lab.astype(np.uint8)).resize((w, h), Image.NEAREST))
+    least = PART_LEAST * w * h
+
+    def part(nums):
+        m = np.isin(lab, nums)
+        return m if m.sum() >= least else None
+    head, torso = part([PART_HEAD, PART_FACE, PART_HAT]), part(list(PART_TORSO))
+    if head is None or torso is None:
+        return None
+    measured = []
+    # 頭の丸と十字: 頭（髪・顔・帽子）の塊の枠。十字の縦は顔の塊の真ん中（顔の向き）、横は頭の丸の真ん中
+    ys, xs = np.nonzero(head)
+    x0, top, x1, chin = float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)
+    add(sh.ellipse((x0 + x1) / 2, (top + chin) / 2, *head_radii(x1 - x0, chin - top), turns=1.0, n=56), "頭の丸")
+    face = part([PART_FACE])
+    fx = float(np.nonzero(face)[1].mean()) if face is not None else (x0 + x1) / 2
+    add([(fx, top), (fx, chin)], "十字・縦")
+    add([(x0, (top + chin) / 2), (x1, (top + chin) / 2)], "十字・横")
+    measured.append("頭")
+    # 中心線: 胴の塊の上の端の真ん中（首）から、下の服の上の端の真ん中（腰）まで
+    ty, tx = np.nonzero(torso)
+    t_top, t_bot = int(ty.min()), int(ty.max())
+
+    def mid_of(mask, row):
+        cols = np.nonzero(mask[row])[0]
+        return float(cols.mean()) if len(cols) else None
+    neck = (mid_of(torso, t_top), float(t_top))
+    lower = part(list(PART_LOWER))
+    hip_row = int(np.nonzero(lower)[0].min()) if lower is not None else t_bot
+    hip_x = mid_of(lower if lower is not None else torso, hip_row)
+    add([neck, (hip_x, float(hip_row))], "中心線")
+    # 肩の線: 胴の塊の上から 1 割の行の幅。腰の線: 下の服の上の端の行の幅
+    sh_row = t_top + max(1, int(round(0.1 * (t_bot - t_top))))
+    for name, mask, row in (("肩の線", torso, sh_row), ("腰の線", lower if lower is not None else torso, hip_row)):
+        cols = np.nonzero(mask[min(h - 1, row)])[0]
+        if len(cols) >= 2:
+            add([(float(cols.min()), float(row)), (float(cols.max()), float(row))], name)
+            measured.append(name)
+        else:
+            unread[name] = "部位分けの塊の幅を測れません"
+    # 脚の軸: 脚の塊の上の端の真ん中から下の端の真ん中まで。足: 靴の塊の枠の台形
+    for s in ("右", "左"):
+        leg = part([PART_LEGS[s]])
+        if leg is None:
+            unread[f"{s}脚の軸"] = "部位分けで脚の塊が読めません"
+        else:
+            ly = np.nonzero(leg)[0]
+            add([(mid_of(leg, int(ly.min())), float(ly.min())), (mid_of(leg, int(ly.max())), float(ly.max()))], f"{s}脚の軸")
+            measured.append(f"{s}脚")
+        foot = part([PART_FEET[s]])
+        if foot is None:
+            unread[f"{s}足"] = "部位分けで靴の塊が読めません"
+        else:
+            fy, fx_ = np.nonzero(foot)
+            b = (float(fx_.min()), float(fy.min()), float(fx_.max() + 1), float(fy.max() + 1))
+            fw, cx = b[2] - b[0], (b[0] + b[2]) / 2
+            quad = [(cx - fw * 0.3, b[1]), (cx + fw * 0.3, b[1]), (cx + fw * 0.5, b[3]), (cx - fw * 0.5, b[3])]
+            add(quad + [quad[0]], f"{s}足")
+            measured.append(f"{s}足")
+    # 腕: 腕の塊（袖から出た腕）が胴と分かれて読めたときだけ、その塊の長い向きの軸
+    for s in ("右", "左"):
+        arm = part([PART_ARMS[s]])
+        if arm is None:
+            unread[f"{s}腕の軸"] = "袖と胴が 1 つの塊で、腕を分けて読めません"
+            continue
+        ay, ax = np.nonzero(arm)
+        P = np.stack([ax, ay], axis=1).astype(float)
+        c = P.mean(axis=0)
+        vals, vecs = np.linalg.eigh(np.cov((P - c).T) + np.eye(2) * 1e-6)
+        u = vecs[:, 1]
+        proj = (P - c) @ u
+        add([tuple(c + u * float(proj.min())), tuple(c + u * float(proj.max()))], f"{s}腕の軸")
+        measured.append(f"{s}腕")
+    return {"source": "parts", "measured": measured}
 
 
 def _figure(frame, add, unread, w, h, lw):
@@ -171,7 +275,8 @@ def _figure(frame, add, unread, w, h, lw):
     sx0 = frame["subject_box"][0]
     # 1. 頭身の区切り: 人物の左の外に縦の目安線と、頭の高さおきの横の区切り
     rx = max(lw * 3, sx0 - FLOOR_SIDE * H - W * 0.25)   # 箱の縦の線（人物の箱の外 FLOOR_SIDE）と重ならない所
-    add([(rx, top), (rx, min(h - 1.0, bottom))], "頭身の区切り")
+    # 縦の目安線は長い真っ直ぐな線なので、箱の辺と同じく筆圧を一定にする（筆圧で点の太さが刻みをまたぐ所で、太さが段になった）
+    add([(rx, top), (rx, min(h - 1.0, bottom))], "頭身の区切り", flat=GUIDE_PRESSURE)
     end = min(h - 1.0, bottom)
     k = 0
     while top + k * H <= end + 0.05 * H:   # 区切りは足の裏（地面）より下へ出さない
@@ -232,11 +337,14 @@ def _figure(frame, add, unread, w, h, lw):
             add(quad + [quad[0]], f"{s}足")
 
 
+GUIDE_PRESSURE = 0.9   # 長い真っ直ぐな目安の線の一定の筆圧（強めの 0.75〜1.0 の間。担当の推測）
+FRONT_INSET = 0.05     # 床の四角の手前の辺は、絵の下の縁からこの倍（頭の高さ）以上内側に置く（取りまとめの決まり）
+MERGE_NEAR = 0.08      # 地面の線と床の四角の横の辺がこの倍（頭の高さ）より近いときは 1 本にまとめる（取りまとめの決まり）
 FLOOR_FRONT = 0.15   # 床の四角の手前の辺は、足の裏から頭の高さのこの倍だけ手前（下）（私の推測）
 FLOOR_BACK = 0.35    # 奥の辺は、足の裏から頭の高さのこの倍だけ奥（上）（私の推測）
 FLOOR_SIDE = 0.25    # 横は、人物の箱から頭の高さのこの倍だけ外（私の推測）
-TOWARD_VP = 0.35     # 床の横の辺を、奥の角から消失点へ残りの道のりのこの割合だけ伸ばす（私の推測）
-TOWARD_MOST = 0.3    # ただし奥の辺から頭の高さのこの倍より上へは伸ばさない（足元の周りに収める。私の推測）
+TOWARD_MOST = 0.3    # 消失点への線は、奥の辺から頭の高さのこの倍より上へ出さない（足元の周りに収める。私の推測）。
+                     # 今は横の辺を奥の辺の角で止めるので、奥の辺より上へは出ない
 LEG_SIDE = 0.3   # 床の奥の辺を切る列は、膝と足首の点の左右に頭の高さのこの倍まで（私の推測）
 
 
@@ -305,7 +413,12 @@ def _floor(frame, persp, eye, ground, w, h, body, add):
     else:
         vp, source = ((bx0 + bx1) / 2, e), "assumed"
         why = "背景に消失点を測れる線が無いので、正面から見た一点透視とみて人物の真ん中の真上の目の高さに消失点を仮に置きました"
-    front = min(h - 1.0, g + FLOOR_FRONT * H)
+    # 手前の辺は絵の下の縁に貼り付けない（縁と重なって、線なのか絵の端なのか分からなかった）。置けないか、地面の線に近すぎる
+    # ときは描かず、地面の線が手前の辺を兼ねる（同じ所に横の線が 2 本並んだ）
+    front = min(g + FLOOR_FRONT * H, h - 1.0 - FRONT_INSET * H)
+    front_drawn = front - g >= MERGE_NEAR * H
+    if not front_drawn:
+        front = g
     back = max(e + 0.1 * (g - e), g - FLOOR_BACK * H)
     fl, fr = max(0.0, bx0 - FLOOR_SIDE * H), min(w - 1.0, bx1 + FLOOR_SIDE * H)
 
@@ -313,20 +426,20 @@ def _floor(frame, persp, eye, ground, w, h, body, add):
         t = (row - p[1]) / (vp[1] - p[1]) if vp[1] != p[1] else 0.0
         return (p[0] + (vp[0] - p[0]) * t, row)
     bl, br = toward((fl, front), back), toward((fr, front), back)
-    add([(fl, front), (fr, front)], "床の四角")
+    if front_drawn:
+        add([(fl, front), (fr, front)], "床の四角", flat=GUIDE_PRESSURE)
     for seg in _behind(_legs_only(frame, body, H), back, w, 2, xs=(bl[0], br[0])):   # 奥の辺は人物の後ろを通るので、脚の上では切る
-        add(seg, "床の四角")
+        add(seg, "床の四角", flat=GUIDE_PRESSURE)
     ends = []
     for corner, far in (((fl, front), bl), ((fr, front), br)):
-        row = max(far[1] - (far[1] - vp[1]) * TOWARD_VP, back - TOWARD_MOST * H)   # 足元の周りだけ（膝の高さまで伸ばさない）
-        tip = toward(corner, row)
-        add([corner, far, tip], "消失点への線")
-        ends.append(tip)
+        # 横の辺は奥の辺の角で止める（奥の辺を越えて消失点へ伸ばすと、四角の角から線がはみ出して見えた）。伸ばせば消失点を通る
+        add([corner, far], "消失点への線", flat=GUIDE_PRESSURE)
+        ends.append(far)
     if frame.get("kind") == "figure":   # 体の点が無いときは主役の箱がこの役をする（箱を二重にしない）
         top = max(0.0, by0 - 0.1 * H)
-        add([(fl, front), (fl, top)], "箱の縦")
-        add([(fr, front), (fr, top)], "箱の縦")
-        add([(fl, top), (fr, top)], "箱の上")
+        add([(fl, front), (fl, top)], "箱の縦", flat=GUIDE_PRESSURE)
+        add([(fr, front), (fr, top)], "箱の縦", flat=GUIDE_PRESSURE)
+        add([(fl, top), (fr, top)], "箱の上", flat=GUIDE_PRESSURE)
     return {"source": source, "why": why, "vanishing_point": [round(vp[0], 1), round(vp[1], 1)],
-            "front": [round(fl, 1), round(front, 1), round(fr, 1)], "back": [round(bl[0], 1), round(back, 1), round(br[0], 1)],
+            "front": [round(fl, 1), round(front, 1), round(fr, 1)], "front_drawn": front_drawn, "back": [round(bl[0], 1), round(back, 1), round(br[0], 1)],
             "toward_vp": [[round(t[0], 1), round(t[1], 1)] for t in ends]}
