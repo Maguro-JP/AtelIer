@@ -244,6 +244,72 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 1.0)
 
 
+def _run_base():
+    from tests import test_reveal_pro_only as RP
+    return RP.Base
+
+
+class ProRunReachesLayersTest(_run_base()):
+    """描く側（phases.draw）が付けた印が窓まで届き、1 回の Pro モードの回で ラフ画・アタリ・線画・清書・塗り の
+    5 つのレイヤーが立つかを、偽の模型で窓の経路を通して確かめる（上の試験は印を自分で付けた絵を渡している）"""
+
+    def setUp(self):
+        from tests import test_layout_entrances as LE
+        self.painter_class = LE.GatePhasePainter
+        super().setUp()
+
+    def test_tags_from_the_drawer_make_five_layers(self):
+        from atelier.ai import phase_tools as pt
+        from atelier.app.settings import PRECISE
+        from atelier.app.window.results_and_progress import ResultsAndProgressMixin as ResultsAndProgress
+        from tests import test_phases as TP
+        from tests.test_draw import wait_bg
+        w = self.w
+        self.way(PRECISE)
+        C, _ = TP.checks(False)
+        tags = []
+        real = ResultsAndProgress.show_phase_work
+
+        def spy(win, img, tag):
+            tags.append(dict(tag))
+            return real(win, img, tag)
+        patches = [mock.patch.object(w, "_keep_original", lambda x: x),
+                   mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}),
+                   mock.patch.object(ResultsAndProgress, "show_phase_work", spy)]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k)))
+                    for k in ("request", "body", "points", "pose", "hands")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.start()
+        self.painter.gate.set()
+        end = time.time() + 900
+        while w.thread is not None and time.time() < end:
+            self.pump(50)
+        self.assertIsNone(w.thread, "Pro モードの回が終わらない")
+        wait_bg(self.qapp, w)
+        player = getattr(w, "_phase_player", None)
+        if player is not None:
+            player.finish()
+        self.assertEqual(self.failed, [])
+        # 描く側の印には layer と tool があり、約束の組（レイヤー → 画材）で届く
+        self.assertTrue(tags, "工程の絵が窓に届いていない")
+        for tag in tags:
+            self.assertIn(tag.get("layer"), pro.KINDS, tag)
+            self.assertIn("tool", tag, tag)
+        want = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
+        got = {}
+        for tag in tags:
+            got.setdefault(tag["layer"], set()).add(tag["tool"])
+        self.assertEqual(set(got), set(pro.KINDS), f"届いた印のレイヤー: {got}")
+        for kind, tool in want.items():
+            self.assertEqual(got[kind], {tool}, kind)
+        self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
+        # 窓には 5 つのレイヤーが下から順に 1 枚ずつ立っている
+        names = [l.name for l in w.canvas.layers if l.name in pro.KINDS]
+        self.assertEqual(names, list(pro.KINDS))
+
+
 class ToolStyleTest(unittest.TestCase):
     """画材ごとの筆の見せ方の数: 細いペンは一定の太さ、G ペンは入り抜き、鉛筆は細かく往復する。画材の無い移りは今までの筆"""
 

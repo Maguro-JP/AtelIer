@@ -2252,7 +2252,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError:
             pass
 
-    shown_last = [None]   # 前に窓へ渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    shown_last = [None]   # 前に窓へ渡した絵の (レイヤー, 大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    shown_layers = set()   # この回で絵を渡したレイヤー。描く工程で絵がほとんど変わらなくても、その工程のレイヤーは 1 度立てる
+
+    def own_layer(i):
+        """工程 i の絵を引数の layer なしで渡したときに置かれるレイヤー（アタリの工程の絵は鉛筆の下描きなのでラフ画）"""
+        return "ラフ画" if names[i] == "アタリ" else layer_of(names[i])
 
     def show_phase(img, i, layer=None):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
@@ -2262,20 +2267,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
-                key = (img.size, img.mode, img.tobytes())
+                lay = layer or own_layer(i)   # アタリの工程の絵は鉛筆の下描き（ラフ画）。アタリのレイヤーは色鉛筆の線だけ
+                # 同じ画素でもレイヤーが違えば渡す（清書が線画とほぼ同じ線でも、清書のレイヤーは立てる）
+                key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
                     return
                 shown_last[0] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                lay = layer or layer_of(names[i])
-                if layer is None and names[i] == "アタリ":
-                    lay = "ラフ画"   # アタリの鉛筆の下描き。アタリのレイヤーは色鉛筆の線だけ
                 tool = tool_of(names[i], medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool}
                 on_preview(shown)
+                shown_layers.add(lay)
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
@@ -3000,6 +3005,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
+                    elif img is not None and own_layer(i) not in shown_layers:
+                        # 描いたが前の工程の絵とほとんど変わらなかった（清書の G ペンが線画の線をほぼそのままなぞった など）。
+                        # 保存も記録も変えず、窓にだけ渡して、この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
+                        show_phase(img, i)
                     if got.get("lines") is not None:
                         # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。鉛筆の下描き（上の絵）とは別に、アタリのレイヤーへ渡す
                         show_phase(got["lines"], i, layer="アタリ")

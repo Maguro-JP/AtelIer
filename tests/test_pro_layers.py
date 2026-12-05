@@ -451,13 +451,18 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         self.assertLess(last_atari, first_line)
         self.assertEqual({t.get("phase") for t in early}, {"ラフ画", "アタリ"}, early)
         self.assertEqual(early[0]["phase"], "ラフ画")
-        self.assertEqual([t["layer"] for t in early], [t["phase"] for t in early])
+        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（tool pencil）、色鉛筆の線はアタリのレイヤー（tool color_pencil）
+        self.assertEqual([t["layer"] for t in early],
+                         ["ラフ画" if t["tool"] == "pencil" else t["phase"] for t in early], early)
+        self.assertEqual({(t["layer"], t["tool"]) for t in early}, {("ラフ画", "pencil"), ("アタリ", "color_pencil")}, early)
         # ラフ画は鉛筆の線だけ（色が無い）
         a = np.asarray(imgs[0].convert("RGB")).astype(np.int16)
         self.assertLess(float(((a.max(axis=2) - a.min(axis=2)) >= 15).mean()), 0.01)
-        # 同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）
-        for x, y in zip(imgs, imgs[1:]):
-            self.assertFalse(x.size == y.size and x.tobytes() == y.tobytes(), "同じ絵を続けて渡した")
+        # 同じレイヤーへ同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）。清書が線画とほぼ同じ線でも、
+        # 清書のレイヤーは立てるので、レイヤーが違えば同じ画素でも渡してよい
+        for (x, tx), (y, ty) in zip(zip(imgs, tags), zip(imgs[1:], tags[1:])):
+            self.assertFalse(tx.get("layer") == ty.get("layer") and x.size == y.size and x.tobytes() == y.tobytes(),
+                             "同じレイヤーへ同じ絵を続けて渡した")
         return tags
 
     def test_passing_run(self):
@@ -485,7 +490,7 @@ class PhaseTagTest(unittest.TestCase):
 
     def test_layer_of(self):
         self.assertEqual([phases.layer_of(n) for n in phases.NAMES[1:]],
-                         ["ラフ画", "アタリ", "線画", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
+                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
         self.assertEqual(phases.layer_of("線の仕上げ"), "線画")
         self.assertEqual(phases.layer_of("サムネイル"), "ラフ画")   # 前の名前の記録
         self.assertEqual(pro.kind_of({"phase": "影"}), "塗り")       # layer の無い前の版の印
