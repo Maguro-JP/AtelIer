@@ -92,6 +92,18 @@ _FACE_KANA = ("まなざし", "ほほえ")
 # 姿勢や動きの語（躍動感のあるポーズで）は場所とみない
 _PLACE_MARK = re.compile(r"(?:で|の中|の奥|に(?:い|立|座|佇|寝|腰)|を(?:歩|散歩|走|進)|へ)")
 _POSE = ("ポーズ", "姿", "動き", "構え", "仕草")
+# 出来事・動きの語（戦闘で、決闘で、ダンスで）と時の語（夜に佇む、朝に立つ、夜で）は、後ろに「で」「に立つ」が付いても場所ではない。
+# 場所と読むと、「迫力のある戦闘で剣を振る騎士」「静かな夜に佇む少女」のように前は足していた絵の意図の構図まで落とした
+# （英語の in a tense duel、on a quiet night と同じ扱いにする）。語の終わりで見る（空中戦、必殺技、一撃、真夜中、休日）
+_EVENT = ("戦", "闘", "撃", "技", "バトル", "アクション", "ダンス", "演奏", "演技", "演舞", "舞", "試合", "勝負", "対決", "ライブ",
+          "コンサート", "パフォーマンス", "ショー", "パレード", "レース", "ジャンプ", "跳躍", "疾走", "突進", "動作", "魔法", "儀式",
+          "合唱", "歌唱")
+_TIME = ("夜", "朝", "昼", "夕", "晩", "宵", "日", "時", "頃", "夕方", "朝方", "夜中", "黄昏", "午後", "午前", "曜", "春", "夏", "秋",
+         "冬", "季節", "瞬間", "時間")
+# 「穏やかで優しい笑顔」のように「で」で別の様子の語とつないだときは、その語を飛ばして、掛かる先の語で見る
+_AND_ADJ = re.compile(r"で(?:[一-鿿々]{1,3}[ぁ-ゖ]{0,3}|[ぁ-ゖ]{1,5})(?:い|な)(?=[一-鿿々ァ-ヴー])")
+# 「笑顔が穏やかな」「表情を穏やかにして」のように、表情の語を前に置いて が・は・も・を で受けたときも表情の様子
+_FACE_BEFORE = re.compile(r"([一-鿿々ァ-ヴー]+|まなざし|ほほえみ)(?:が|は|も|を)(?:もっと|もう少し|少し|より|とても|さらに)?$")
 
 
 def _picture(word: str) -> bool:
@@ -100,17 +112,27 @@ def _picture(word: str) -> bool:
 
 def _describes(text: str, start: int, end: int) -> bool:
     """text[start:end] にある意図の語が、表情・場所・動きの様子を書いているか"""
+    face = _FACE_BEFORE.search(text[:start])
+    if face and not _picture(face.group(1)) and (any(f in face.group(1) for f in _FACE) or face.group(1) in _FACE_KANA):
+        return True   # 色目を穏やかに は絵の色の頼みなので、絵の語は表情とみない
     rest = text[end:]
     link = _LINK.match(rest)
     joint = link.group(1) or ""
     rest = rest[link.end():]
+    if not joint:
+        chain = _AND_ADJ.match(rest)
+        if chain:
+            rest = rest[chain.end():]
     if joint == "に":
         have = _HAVE.match(rest)
         if have:
             rest = rest[have.end():]
         else:
             before = _PICTURE_BEFORE.search(text[:start])
-            if rest.startswith(_DRAW) or _MAKE.match(rest) or (before and _picture(before.group(1))):
+            after = _NOUN.match(rest)
+            # 「静かに背景を描いて」「穏やかに絵を仕上げて」のように「に」の後ろが絵の語なら、絵をそうしてという頼み
+            if rest.startswith(_DRAW) or _MAKE.match(rest) or (before and _picture(before.group(1))) or \
+                    (after and _picture(after.group())):
                 return False
             return True   # 安らかに眠る、不安そうに見つめる: 動きの様子
     noun = _NOUN.match(rest)
@@ -119,7 +141,9 @@ def _describes(text: str, start: int, end: int) -> bool:
         return False
     if any(f in word for f in _FACE) or rest.startswith(_FACE_KANA):
         return True
-    return bool(word) and not word.startswith(_POSE) and bool(_PLACE_MARK.match(rest[len(word):]))
+    if not word or word.startswith(_POSE) or word.endswith(_EVENT) or word.endswith(_TIME):
+        return False
+    return bool(_PLACE_MARK.match(rest[len(word):]))
 
 
 # 英語の頼みも同じ決まりで見る（構図を勝手に足さない決まりは、頼みの言語を問わない）。形容詞のすぐ後ろが表情の語なら表情の様子
@@ -132,14 +156,24 @@ _EN_KEEP = ("picture", "image", "illustration", "painting", "drawing", "artwork"
             "tone", "tones", "color", "colors", "colour", "colours", "palette", "style", "touch", "line", "lines", "linework",
             "stroke", "strokes", "brushwork", "lighting", "light", "background", "landscape", "pose", "poses", "posture", "stance",
             "motion", "movement", "action", "gesture", "battle", "fight", "duel", "moment", "day", "night", "morning", "evening",
-            "afternoon")
+            "afternoon",
+            # 出来事・動きと時の語も、日本語（_EVENT、_TIME）と同じく場所ではない（a dancer in a dynamic dance）
+            "dance", "dancing", "performance", "concert", "show", "fighting", "combat", "attack", "clash", "match", "contest",
+            "showdown", "chase", "race", "jump", "leap", "strike", "spell", "ritual", "parade", "dawn", "dusk", "twilight",
+            "midnight", "noon", "sunrise", "sunset", "season", "spring", "summer", "autumn", "winter", "time", "hour", "holiday",
+            "weekend")
 _EN_NEXT = re.compile(r"[\s-]+([a-z]+)")
+# 「a calm and peaceful smile」のように and・or でつないだ形容詞は飛ばして、掛かる先の語で見る
+_EN_AND = re.compile(r"(?:,?\s+(?:and|or|yet|but)\s+[a-z]+)+")
 _EN_PLACE_BEFORE = re.compile(r"(?<![a-z])(?:in|at|on|inside|into|through|across|along|near|beside|within|around|under)\s+"
                               r"(?:(?:a|an|the|this|that|some)\s+)?(?:(?:very|really|so|quite|rather|more)\s+)?$")
 
 
 def _describes_en(low: str, start: int, end: int) -> bool:
     """low[start:end] にある英語の意図の語が、表情・場所の様子を書いているか（low は小文字にした頼み）"""
+    chain = _EN_AND.match(low, end)
+    if chain:
+        end = chain.end()
     nxt = _EN_NEXT.match(low, end)
     word = nxt.group(1) if nxt else ""
     if word in _EN_FACE:

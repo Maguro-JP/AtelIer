@@ -16,11 +16,16 @@ DESCRIBING = ("穏やかな笑顔の女の子", "不安そうな顔の少年", "
               # 表の長い語（躍動感）の中の短い語（躍動）が、長い語の判定をすり抜けない
               "躍動感のある表情の少女", "躍動感のある海辺で踊る少女",
               # 語の後ろに「感」「さ」「やすい」が付いても、表情の様子として読む
-              "不安感のある表情", "孤独感のある目の少年", "穏やかさのある笑顔", "親しみやすい笑顔の店員")
+              "不安感のある表情", "孤独感のある目の少年", "穏やかさのある笑顔", "親しみやすい笑顔の店員",
+              # 「で」で別の様子の語とつないでから表情に掛かる形と、表情の語が前に来て「が・は・を」で受ける形
+              "穏やかで優しい笑顔の女の子", "穏やかでやさしい表情", "静かで小さな図書館で本を読む少女",
+              "笑顔が穏やかな女の子", "表情が不安そうな少年", "表情はとても穏やかな女性", "表情を穏やかにして")
 
 # 英語の頼みでも、表情（smile、expression）と場所（in a quiet library）の様子からは構図を足さない
 DESCRIBING_EN = ("a girl with a peaceful smile", "a girl reading in a quiet library", "a calm expression",
-                 "a boy with lonely eyes", "a girl sitting at a peaceful beach")
+                 "a boy with lonely eyes", "a girl sitting at a peaceful beach",
+                 # and でつないだ形容詞の後ろが表情の語でも、表情の様子として読む
+                 "a girl with a calm and peaceful smile", "a boy with a tense and uneasy expression")
 
 # 絵そのものの意図と、頼みの人や物そのものに付いた意図。前（567327d）と同じく構図を足す
 PICTURE_INTENT = {"静かな雰囲気で本を読む少女": "horizontal composition", "静かな場面": "horizontal composition",
@@ -34,7 +39,10 @@ PICTURE_INTENT = {"静かな雰囲気で本を読む少女": "horizontal composi
                   # 絵の線や筆致を書いた意図は、『で』があっても場所ではない
                   "勢いのある線で描いた剣士": "diagonal composition", "迫力のある筆致で": "from below",
                   "勢いのあるタッチで": "diagonal composition", "迫力のある線画": "from below",
-                  "親しみやすい店員": "close-up", "親しみやすい雰囲気": "close-up"}
+                  "親しみやすい店員": "close-up", "親しみやすい雰囲気": "close-up",
+                  # 「に」の後ろが絵の語のときと、前に置いた語が表情ではなく絵の色の語のときも、絵をそうしてという頼み
+                  "静かに背景を描いて": "horizontal composition", "穏やかに絵を仕上げて": "horizontal composition",
+                  "色目を穏やかにして": "horizontal composition"}
 
 PICTURE_INTENT_EN = {"a girl in a dynamic pose": "diagonal composition", "a quiet atmosphere": "horizontal composition",
                      "a peaceful scene": "horizontal composition", "a quiet girl": "horizontal composition",
