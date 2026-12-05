@@ -334,9 +334,10 @@ THING_ONE = ("You judge whether a word names a physical thing or a creature that
 # 判断ごとの聞き方（Qwen3.5 2B で、atelier/bench/belong_bench.py の台の 68 組を測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
 # 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
 # - "one": 1 件ずつ はい・いいえ で聞く。棚卸し（inventory）は配列で聞くと、靴・髪の色・手を挙げた形まで一部と答えなかった
-# - "both": 1 件ずつ聞いて yes だった物だけを、もう一度配列で聞き、両方で yes の物を一部にする。頼みの一部か（belong）は
-#   1 件ずつだけでは、頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも yes と答え、配列だけでは並べ方で答えが変わり
-#   似た語の片方を落とした。どちらか一方でも no なら一部にしない（頼んでいない物を通す割合を上げないため）
+# - "both": 1 件ずつ聞いて yes で、配列（候補の並びと逆の並びの 2 回）のどちらかにも挙がった物を一部にする。
+#   頼みの一部か（belong）は、1 件ずつだけでは頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも yes と答え、
+#   配列 1 回だけでは並べ方で答えが変わり、似た語の片方を落とした。1 件ずつで no なら配列は聞かず一部にしない
+#   （頼んでいない物を通す割合を上げないため）
 # - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、1 件ずつ聞くと頼んでいない数にも yes と答えた
 JUDGES = {
     "judge_belong": (BELONG_SYSTEM, (BELONG_ONE,), 120, "both"),
@@ -469,9 +470,13 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         if how == "one":
             verdict.update({c: True for c in yes})
         elif yes:
-            got = ask_list(yes)   # 1 件ずつで yes だった物だけを、候補の並びのまま配列で聞き直す
-            if got is not None:
-                verdict.update({c: c in got for c in yes})
+            # 配列は候補の全部を、候補の並びと逆の並びで 2 回聞き、どちらかで挙がった物を配列の yes にする。
+            # 配列で聞くと似た語の片方だけを選び、どちらを選ぶかは並びで変わった。yes の物だけを並べると、
+            # 頼みの一部の物どうしでも数個しか選ばなかった（甲冑の籠手・胸当て・鞘を 3 つとも落とした）
+            lists = [g for g in (ask_list(todo), ask_list(todo[::-1])) if g is not None]
+            if lists:
+                listed = set().union(*lists)
+                verdict.update({c: c in listed for c in yes})
     elif todo:
         got = ask_list(todo)
         if got is not None:
