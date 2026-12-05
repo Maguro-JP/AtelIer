@@ -2440,10 +2440,14 @@ class RedrawFixTest(unittest.TestCase):
             self.hand_rounds = [{"round": 0, "bad": []}]
             return image
 
+        # 手・足・顔の検品も合否に入る（読めなかった検品は通さない）。直したあとに通る絵として、手も読めて崩れ 0 にする
+        from atelier.qc import hand_check as handcheck
+        clean_hands = {"readable": True, "bad": [], "hands": [{"box": [0, 0, 4, 4], "bad": [], "seen": True}], "feet": [], "faces": []}
         with mock.patch.object(requestcheck, "check", side_effect=lambda im, t: next(asked)), \
                 mock.patch.object(requestcheck, "summary", return_value="検品: 頼んだ物はすべて描かれていました"), \
                 mock.patch.object(sanity, "check", return_value={"readable": True, "bad": [], "avoid": [], "why": []}), \
                 mock.patch.object(sanity, "summary", return_value="検品: 崩れはありませんでした"), \
+                mock.patch.object(handcheck, "check", return_value=clean_hands), \
                 mock.patch.object(Studio, "_fix_hands", fake_fix):
             prompt, path = s.draw("1girl, hand up", 7, said.append)
         # 描くのは 1 回だけ。種を変えて描き直さない
