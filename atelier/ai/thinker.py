@@ -297,6 +297,111 @@ BELONG_SYSTEM = ("You judge whether items read from a drawing belong to what the
                  "the requested things (for example parts of a requested outfit), judged from the request itself in context. "
                  "List only items given to you. If none belong, reply [].")
 
+INVENTORY_SYSTEM = ("You sort items read from a drawing. Reply with one JSON array only: the items from the given list "
+                    "that are part of what the request asks for (including parts, clothing, held items and attributes of "
+                    "requested people or things), or that naturally belong to the place or scene the request describes "
+                    "(for example the sea at a beach, desks in a classroom). Judged from the request itself in context. "
+                    "List only items given to you. If none qualify, reply [].")
+
+MULTIPLICITY_SYSTEM = ("You judge whether drawing more than one of an item is part of what the request asks for. "
+                       "Reply with one JSON array only: the items from the given list whose multiplicity is part of, or "
+                       "included in, the request (for example a requested two-sword fighting style or a pair of matching "
+                       "items), judged from the request itself in context. List only items given to you. If none, reply [].")
+
+THING_SYSTEM = ("You judge which of the given words name a physical thing or a creature that would be visible if it "
+                "were drawn, including imaginary things and creatures from stories. Reply with one JSON array only: "
+                "the words from the given list that name such a thing or creature, judged from the request itself in "
+                "context. Styles, quality words, actions, moods and abstract words do not count. "
+                "List only words given to you. If none, reply [].")
+
+# 1 件ずつ はい・いいえ で聞く形の問い。上の配列の問いと同じ基準を、1 つの物について聞く。
+# 配列で聞くと、似た語（skirt と pleated skirt）が同じ配列に並んだとき、小さい模型はどちらか片方だけを選び、
+# 回ごとに入れ替わった（本物の回 47515932338。atelier/bench/belong_bench.py で測った数字は docs/knowledge/tech/）
+BELONG_ONE = ("You judge whether one item read from a drawing belongs to what the request asks for: it is naturally part "
+              "of, or included in, the requested things (for example a part of a requested outfit), judged from the "
+              "request itself in context. Reply with yes or no only.")
+INVENTORY_ONE = ("You judge one item read from a drawing. Reply yes if it is part of what the request asks for (including "
+                 "parts, clothing, held items and attributes of requested people or things), or if it naturally belongs to "
+                 "the place or scene the request describes (for example the sea at a beach, desks in a classroom), judged "
+                 "from the request itself in context. Otherwise reply no. Reply with yes or no only.")
+MULTIPLICITY_ONE = ("You judge whether drawing more than one of an item is part of what the request asks for (for example a "
+                    "requested two-sword fighting style or a pair of matching items), judged from the request itself in "
+                    "context. Reply with yes or no only.")
+THING_ONE = ("You judge whether a word names a physical thing or a creature that would be visible if it were drawn, "
+             "including imaginary things and creatures from stories, judged from the request itself in context. Styles, "
+             "quality words, actions, moods and abstract words do not count. Reply with yes or no only.")
+
+# 判断ごとの聞き方（Qwen3.5 2B で、atelier/bench/belong_bench.py の台の 68 組を測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
+# 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
+# - "one": 1 件ずつ はい・いいえ で聞く。棚卸し（inventory）は配列で聞くと、靴・髪の色・手を挙げた形まで一部と答えなかった
+# - "both": 1 件ずつ聞いて yes で、配列（候補の並びと逆の並びの 2 回）のどちらかにも挙がった物を一部にする。
+#   頼みの一部か（belong）は、1 件ずつだけでは頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも yes と答え、
+#   配列 1 回だけでは並べ方で答えが変わり、似た語の片方を落とした。1 件ずつで no なら配列は聞かず一部にしない
+#   （頼んでいない物を通す割合を上げないため）
+# - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、1 件ずつ聞くと頼んでいない数にも yes と答えた
+JUDGES = {
+    "judge_belong": (BELONG_SYSTEM, (BELONG_ONE,), 120, "both"),
+    "judge_inventory": (INVENTORY_SYSTEM, (INVENTORY_ONE,), 200, "one"),
+    "judge_multiplicity": (MULTIPLICITY_SYSTEM, (MULTIPLICITY_ONE,), 120, "list"),
+    "judge_things": (THING_SYSTEM, (THING_ONE,), 120, "list"),
+}
+ONE_TOKENS = 4      # 1 件の答え（yes / no）に作らせる長さ
+
+# 判断の覚え: (模型、問い、頼み、物) → 一部か。同じ頼みと同じ物には、同じ回の中で同じ答えを返す。
+# 覚えるのはこの処理が動いている間だけで、ファイルにも次の既定にも残さない（何も積み上げない決まりのまま）。
+# 模型を替えたら全部捨てる。判断できなかった物は覚えない（次に聞いたときにもう一度聞く）
+MEMO_MOST = 4096    # 覚える数の上限。1 回の Pro の回で聞く物は数十件（私の推測で十分な余裕）
+_MEMO: dict = {}
+_MEMO_WHO: list = [None]
+
+
+def forget():
+    """判断の覚えを全部捨てる（測る台が揺れを測るとき、模型を替えたとき）"""
+    _MEMO.clear()
+    _MEMO_WHO[0] = None
+
+
+def _who(model):
+    """覚えの持ち主。本物の言葉の模型はファイルの道で、ほかは物そのもの（id は使い回されるので使わない）"""
+    path = getattr(model, "path", None)
+    return ("path", str(path)) if path is not None else ("object", model)
+
+
+def _recall(model, key):
+    who = _who(model)
+    if _MEMO_WHO[0] is None or _MEMO_WHO[0] != who:
+        forget()
+        _MEMO_WHO[0] = who
+        return None
+    return _MEMO.get(key)
+
+
+def _remember(key, value: bool):
+    if key in _MEMO:
+        _MEMO.pop(key)
+    _MEMO[key] = value
+    while len(_MEMO) > MEMO_MOST:
+        _MEMO.pop(next(iter(_MEMO)))   # 古い物から捨てる
+
+
+def _ask(model, system: str, text: str, max_tokens: int) -> str:
+    """判断の問いを模型に渡す。決まった答えを出す問い方（decide）があればそれを使う"""
+    decide = getattr(model, "decide", None)
+    if callable(decide):
+        return decide(system, text, max_tokens=max_tokens)
+    return model.ask(system, text, max_tokens=max_tokens, one_line=False)
+
+
+def parse_one(reply, item) -> bool | None:
+    """1 件の答え。yes / no で始まればその値。配列の形で答えたときは、その物が入っているか。どちらでもなければ None"""
+    text = str(reply).strip().strip("`\"'.。 ").lower()
+    if re.match(r"^(yes|true)\b", text):
+        return True
+    if re.match(r"^(no|false)\b", text):
+        return False
+    got = parse_belong(reply, [item])
+    return None if got is None else bool(got)
+
 
 def parse_belong(reply, candidates) -> set | None:
     """答えの JSON 配列から、候補に挙がっていた物だけを取る。形に合わなければ None（判断できなかった）"""
@@ -313,32 +418,84 @@ def parse_belong(reply, candidates) -> set | None:
     return {have[x.strip().lower()] for x in items if x.strip().lower() in have}
 
 
-def judge_belong(prompt, candidates, model="auto") -> set | None:
-    """絵から読めた物が頼みの一部かを、思考の模型にその回の頼みで判断させる。返すのは一部と判断された物の組。
-    模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
-    「制服にはスカートが含まれる」のような語の意味は、検品側に固定した定義として持たない
-    （利用者の指示、2026-12-01: それを思考モデルが判断できるなら問題はない。検品用を作って固定するからぶつかる）"""
-    candidates = [str(c) for c in candidates]
+def _judge(name: str, prompt, candidates, model) -> set | None:
+    """4 つの判断の共通の本体。返すのは「はい」と判断された物の組。候補が無ければ模型を呼ばずに空の組。
+    模型が無い・落ちた・答えが形に合わず、1 件も判断できなかったときは None（判断できなかった）。
+    1 件ずつ聞く形では、判断できなかった物は組に入れない（「はい」とは言っていないので、呼ぶ側では今までどおり数える）"""
+    candidates = list(dict.fromkeys(str(c) for c in candidates))
     if not candidates:
         return set()   # 判断する物が無い。模型は呼ばない
     if model == "auto":
         model = _default_model()
     if model is None:
         return None
-    try:
-        reply = model.ask(BELONG_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
-                          max_tokens=120, one_line=False)
-    except Exception as e:   # 模型が落ちても検品の流れを止めない
-        _pass_stop(e)
-        return None
-    return parse_belong(reply, candidates)
+    system, ones, most, how = JUDGES[name]
+    request = str(prompt)
+    out, todo = set(), []
+    for c in candidates:
+        v = _recall(model, (name, how, request, c.lower()))
+        if v is None:
+            todo.append(c)
+        elif v:
+            out.add(c)
+    decided = len(candidates) - len(todo)
+
+    def ask_list(items):
+        try:
+            return parse_belong(_ask(model, system, json.dumps({"request": request, "items": items}, ensure_ascii=False),
+                                     most), items)
+        except Exception as e:   # 模型が落ちても検品の流れを止めない
+            _pass_stop(e)
+            return None
+
+    verdict = {}   # 今回決まった物 → 一部か。決まらなかった物は入れない（覚えず、次に聞いたときにもう一度聞く）
+    if how in ("one", "both"):
+        yes = []
+        for c in todo:
+            text = json.dumps({"request": request, "item": c}, ensure_ascii=False)
+            v = True
+            for one in ones:   # 全部の問いが yes のときだけ yes。no が出たら残りは聞かない
+                try:
+                    a = parse_one(_ask(model, one, text, ONE_TOKENS), c)
+                except Exception as e:   # 模型が落ちても検品の流れを止めない
+                    _pass_stop(e)
+                    a = None
+                if a is not True:
+                    v = a
+                    break
+            if v is True:
+                yes.append(c)
+            elif v is False:
+                verdict[c] = False
+        if how == "one":
+            verdict.update({c: True for c in yes})
+        elif yes:
+            # 配列は候補の全部（覚えから引いた物も含む）を、候補の並びと逆の並びで 2 回聞き、どちらかで挙がった物を
+            # 配列の yes にする。配列で聞くと似た語の片方だけを選び、どちらを選ぶかは並びで変わった。yes の物や
+            # まだ覚えていない物だけを並べると、頼みの一部の物どうしでも数個しか選ばなかった（甲冑の籠手・胸当て・鞘を
+            # 3 つとも落とした。本物の回の 2 回目の組では、覚えていない blue skirt・grey skirt だけを並べて全部落とした）
+            lists = [g for g in (ask_list(candidates), ask_list(candidates[::-1])) if g is not None]
+            if lists:
+                listed = set().union(*lists)
+                verdict.update({c: c in listed for c in yes})
+    elif todo:
+        got = ask_list(todo)
+        if got is not None:
+            verdict.update({c: c in got for c in todo})
+    for c, v in verdict.items():
+        _remember((name, how, request, c.lower()), v)
+        if v:
+            out.add(c)
+    decided += len(verdict)
+    return out if decided else None
 
 
-INVENTORY_SYSTEM = ("You sort items read from a drawing. Reply with one JSON array only: the items from the given list "
-                    "that are part of what the request asks for (including parts, clothing, held items and attributes of "
-                    "requested people or things), or that naturally belong to the place or scene the request describes "
-                    "(for example the sea at a beach, desks in a classroom). Judged from the request itself in context. "
-                    "List only items given to you. If none qualify, reply [].")
+def judge_belong(prompt, candidates, model="auto") -> set | None:
+    """絵から読めた物が頼みの一部かを、思考の模型にその回の頼みで判断させる。返すのは一部と判断された物の組。
+    模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
+    「制服にはスカートが含まれる」のような語の意味は、検品側に固定した定義として持たない
+    （利用者の指示、2026-12-01: それを思考モデルが判断できるなら問題はない。検品用を作って固定するからぶつかる）"""
+    return _judge("judge_belong", prompt, candidates, model)
 
 
 def judge_inventory(prompt, candidates, model="auto") -> set | None:
@@ -347,53 +504,14 @@ def judge_inventory(prompt, candidates, model="auto") -> set | None:
     judge_belong と同じ作りで、模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
     見張り表に無い物（椅子・木・動物など）まで候補にする棚卸し（atelier/qc/request_check.inventory_of）で使う。
     「何が物の名前か」「何がその場所に当たり前か」も、検品側に固定した定義として持たない（2026-12-01 の決まり）"""
-    candidates = [str(c) for c in candidates]
-    if not candidates:
-        return set()   # 判断する物が無い。模型は呼ばない
-    if model == "auto":
-        model = _default_model()
-    if model is None:
-        return None
-    try:
-        reply = model.ask(INVENTORY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
-                          max_tokens=200, one_line=False)
-    except Exception as e:   # 模型が落ちても検品の流れを止めない
-        _pass_stop(e)
-        return None
-    return parse_belong(reply, candidates)
-
-
-MULTIPLICITY_SYSTEM = ("You judge whether drawing more than one of an item is part of what the request asks for. "
-                       "Reply with one JSON array only: the items from the given list whose multiplicity is part of, or "
-                       "included in, the request (for example a requested two-sword fighting style or a pair of matching "
-                       "items), judged from the request itself in context. List only items given to you. If none, reply [].")
+    return _judge("judge_inventory", prompt, candidates, model)
 
 
 def judge_multiplicity(prompt, candidates, model="auto") -> set | None:
     """同じ物を複数描いたことが頼みの一部かを、思考の模型にその回の頼みで判断させる。返すのは一部と判断された物の組。
     judge_belong と同じ作りで、模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）。
     「二刀流は剣が 2 本で頼みのとおり」のような数の意味も、検品側に固定した定義として持たない（2026-12-01 の決まり）"""
-    candidates = [str(c) for c in candidates]
-    if not candidates:
-        return set()   # 判断する物が無い。模型は呼ばない
-    if model == "auto":
-        model = _default_model()
-    if model is None:
-        return None
-    try:
-        reply = model.ask(MULTIPLICITY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
-                          max_tokens=120, one_line=False)
-    except Exception as e:   # 模型が落ちても検品の流れを止めない
-        _pass_stop(e)
-        return None
-    return parse_belong(reply, candidates)
-
-
-THING_SYSTEM = ("You judge which of the given words name a physical thing or a creature that would be visible if it "
-                "were drawn, including imaginary things and creatures from stories. Reply with one JSON array only: "
-                "the words from the given list that name such a thing or creature, judged from the request itself in "
-                "context. Styles, quality words, actions, moods and abstract words do not count. "
-                "List only words given to you. If none, reply [].")
+    return _judge("judge_multiplicity", prompt, candidates, model)
 
 
 def judge_things(prompt, candidates, model="auto") -> set | None:
@@ -401,20 +519,7 @@ def judge_things(prompt, candidates, model="auto") -> set | None:
     タグの模型が知らない語（架空の生き物・架空の道具など）が頼みにあったとき、その語が物かどうかを確かめるために使う。
     「物とは何か」も検品側に固定した定義として持たない（2026-12-01 の決まりと同じ考え方）。
     模型が無い・落ちた・答えが形に合わないときは None（判断できなかった）"""
-    candidates = [str(c) for c in candidates]
-    if not candidates:
-        return set()   # 判断する物が無い。模型は呼ばない
-    if model == "auto":
-        model = _default_model()
-    if model is None:
-        return None
-    try:
-        reply = model.ask(THING_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
-                          max_tokens=120, one_line=False)
-    except Exception as e:   # 模型が落ちても検品の流れを止めない
-        _pass_stop(e)
-        return None
-    return parse_belong(reply, candidates)
+    return _judge("judge_things", prompt, candidates, model)
 
 
 # 調べて検品する: 検品の表に無い題材（知らない機材、特定の建物など）を、正しく描けているか確かめる項目を作る。
