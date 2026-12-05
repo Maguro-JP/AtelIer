@@ -126,4 +126,5 @@ class Swimsuit(unittest.TestCase):
         """水着の高校生は止めない（漫画や設定資料に普通に出る。2026-11-08 の決定）。性的な語と並んだときだけ止める"""
         free_text.full_prompt("1girl, high school student, swimsuit")
         with self.assertRaises(ValueError):
-            free_text.full_prompt(f"{childsafe.MINOR[0]} {childsafe.SEXUAL[0]}")
+            # 描く直前の言葉（模型に渡る英語のタグ）で見る。日本語の語は訳の対応で、文の中からは探さない
+            free_text.full_prompt(", ".join(next(w for w in words if w.isascii()) for words in (childsafe.MINOR, childsafe.SEXUAL)))

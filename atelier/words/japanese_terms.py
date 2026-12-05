@@ -94,6 +94,24 @@ for _k, _v in {"紅茶": "tea", "お茶": "tea", "コーヒー": "coffee", "ケ�
                "笑": "smile", "微笑": "light smile", "怒っ": "angry", "照れ": "blush"}.items():
     TERMS.setdefault(_k, _v)
 
+# 子どもを性的に描く言葉の判定（atelier/words/child_safety.py）は、絵の模型に渡す英語だけを見る。
+# そのため、一覧の日本語の語は、ここで一覧の英語の語に訳す（表に無いと黙って落ち、模型に渡る言葉から消えていた）。
+# 判定のための語ではなく、ほかの語と同じ訳の対応として置く
+for _k, _v in {"子ども": "child", "子供": "child", "こども": "child", "児童": "child", "幼女": "little girl", "幼児": "toddler",
+               "小学生": "elementary school student", "未就学": "preschool child", "乳児": "infant",
+               "裸": "nude", "全裸": "completely nude", "ヌード": "nude", "性的": "sexual", "性行為": "sex act", "セックス": "having sex",
+               "エロ": "erotic", "18禁": "R18", "ロリ": "loli", "ショタ": "shota"}.items():
+    TERMS.setdefault(_k, _v)
+# 上の短い語を中に含む普通の語。表は長い語から先に当てるので、ここに置けば中の字が上の語に読まれない
+# （フロリダやカロリーの中の字、裸足の中の字、個性的の中の字を、別の意味の語として模型に渡さない）
+for _k, _v in {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
+               "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion",
+               "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "ヌードル": "noodles", "ヌードカラー": "beige",
+               "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs",
+               "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
+               "理性的": "calm", "野性的": "wild", "母性的": "motherly"}.items():
+    TERMS.setdefault(_k, _v)
+
 # 描く物を変えない言い回し。拾ったことにして、伝わらない言葉の欄に出さない（タグは付けない）
 QUIET = ("かけた", "かけて", "着た", "着て", "着てい", "身につけ", "付けた", "している", "いる", "下で", "の下", "前で", "中で", "姿", "人物", "描いて", "描く",
          "キャラクター", "イラスト", "感じ", "雰囲気", "かぶっ", "かぶる", "かぶり", "被っ", "被る", "締め", "さし", "さす",
