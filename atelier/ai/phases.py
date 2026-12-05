@@ -1751,7 +1751,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if colors is None:
             return {"flaws": [], "readable": False, "numbers": {}}
         ref = coat_base()
-        colored = pt.colored_share(img)
+        base_img = (st.get("base") or {}).get("image")
+        # 色が乗ったかは、土台で色の付いていた所で測る。土台でも白・黒・銀・灰の所は頼んで描いた無彩色で、色の抜けではない
+        colored = pt.colored_share(img, base_img)
         mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "lineart", "白黒", "モノクロ"))
         p = pt.parts(img)
         flaws = [f"色が散っている（{colors} 色）"] if colors > max(COLORS_MOST, ref["colors"]) else []
@@ -1767,14 +1769,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not mono and colored < pt.COLOR_SHARE_LEAST:
                 # 色の数だけでは、灰色の濃淡も「色」として数えてしまい、色が付いていない絵が通る
                 # （検証 #44 の最終絵: 色の数は 20 でも、色の付いた所は主役の 0.07 だけだった）
-                flaws.append(f"色が付いていない（主役のうち色の付いた所 {colored}）")
+                where = "土台で色の付いていた所のうち色の付いた所" if base_img is not None and base_img.size == img.size else "主役のうち色の付いた所"
+                flaws.append(f"色が付いていない（{where} {colored}）")
         _bm, blotches = coat_blotches(img)
         if ref["colors"] or ref["blotches"] or ref["uncolored"]:
             numbers["base"] = dict(ref)   # 土台が初めから持っている分（この分は崩れに数えない）
         if blotches > ref["blotches"]:
             flaws.append(f"色に斑点がある（{blotches} 個）")   # 粒の物差し（grain）では塊の斑点は測れない。平らにした絵と比べて測る
             numbers["blotches"] = blotches
-        base_img = (st.get("base") or {}).get("image")
         _cm, uncolored = pt.coverage_mask(img, base_img)   # 土台でも白い所は白く描いた物（塗り残しにしない）
         # 土台と比べられるときは、白く描いた物を初めから外して測るので、土台の紙の色の割合（白い服の分）を足した境は要らない。
         # 足したままだと、白い服の多い絵ほど本当の塗り残しを見逃す
@@ -3320,7 +3322,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = _hit and (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "saturate":
                             say(f"主役の色の彩度を上げています: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.saturate_subject(cur)
+                            # 土台で色があったのに抜けた所だけを濃くする（肌や頼んで描いた無彩色の色を変えない）
+                            tried, _hit = pt.saturate_subject(cur, ref=(st.get("base") or {}).get("image"))
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = _hit and (dd["mean"] or 0) >= DIFF_MIN
