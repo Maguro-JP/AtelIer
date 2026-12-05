@@ -266,13 +266,14 @@ class Omakase:
 
     def _painter(self, m: ImageModel):
         """模型を読む。読んである物はそのまま使い、替えるときは前の物を捨てる（模型は 1 つ数 GB）"""
-        from atelier.ai.engine import Painter
+        from atelier.ai.engine import Painter, carry_lora
         cur = self.studio.painter
         if getattr(cur, "model", None) == m.repo:
             return cur
         avoid = getattr(cur, "avoid", "")
         self.studio.painter = Painter(m.repo, m.steps, guidance=m.guidance)
         self.studio.painter.avoid = avoid
+        carry_lora(cur, self.studio.painter)   # LoRA も引き継ぐ（替えると自分の作風の LoRA が黙って外れていた）
         return self.studio.painter
 
     def _prompt(self, text: str, m: ImageModel) -> str:
