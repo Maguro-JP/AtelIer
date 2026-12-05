@@ -331,14 +331,17 @@ THING_ONE = ("You judge whether a word names a physical thing or a creature that
              "including imaginary things and creatures from stories, judged from the request itself in context. Styles, "
              "quality words, actions, moods and abstract words do not count. Reply with yes or no only.")
 
-# 判断ごとの問い（配列の形、1 件ずつの形、答えの長さ）
+# 判断ごとの聞き方（Qwen3.5 2B で、atelier/bench/belong_bench.py の台の 68 組を測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
+# 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は "one"（1 件ずつ）か "list"（候補を配列で）。
+# - 1 件ずつの問いを 2 つ持つ判断は、両方が yes のときだけ yes。1 つの問いだけでは、頼みと一緒に描かれがちな別の物
+#   （頼んでいない持ち物）にも yes と答えた。片方でも答えが形に合わなければ判断できなかった物にする
+# - 数（multiplicity）と物の名前か（things）は配列のまま聞く。1 件ずつ聞くと、頼んでいない数にも yes と答えた
 JUDGES = {
-    "judge_belong": (BELONG_SYSTEM, BELONG_ONE, 120),
-    "judge_inventory": (INVENTORY_SYSTEM, INVENTORY_ONE, 200),
-    "judge_multiplicity": (MULTIPLICITY_SYSTEM, MULTIPLICITY_ONE, 120),
-    "judge_things": (THING_SYSTEM, THING_ONE, 120),
+    "judge_belong": (BELONG_SYSTEM, (BELONG_ONE, INVENTORY_ONE), 120, "one"),
+    "judge_inventory": (INVENTORY_SYSTEM, (INVENTORY_ONE,), 200, "one"),
+    "judge_multiplicity": (MULTIPLICITY_SYSTEM, (MULTIPLICITY_ONE,), 120, "list"),
+    "judge_things": (THING_SYSTEM, (THING_ONE,), 120, "list"),
 }
-ONE_BY_ONE = True   # 1 件ずつ聞く。False なら今までどおり候補を配列で聞く（測る台で比べるために残す）
 ONE_TOKENS = 4      # 1 件の答え（yes / no）に作らせる長さ
 
 # 判断の覚え: (模型、問い、頼み、物) → 一部か。同じ頼みと同じ物には、同じ回の中で同じ答えを返す。
@@ -423,27 +426,32 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         model = _default_model()
     if model is None:
         return None
-    system, one, most = JUDGES[name]
+    system, ones, most, how = JUDGES[name]
     request = str(prompt)
     out, todo = set(), []
     for c in candidates:
-        v = _recall(model, (name, ONE_BY_ONE, request, c.lower()))
+        v = _recall(model, (name, how, request, c.lower()))
         if v is None:
             todo.append(c)
         elif v:
             out.add(c)
     decided = len(candidates) - len(todo)
-    if ONE_BY_ONE:
+    if how == "one":
         for c in todo:
-            try:
-                v = parse_one(_ask(model, one, json.dumps({"request": request, "item": c}, ensure_ascii=False),
-                                   ONE_TOKENS), c)
-            except Exception as e:   # 模型が落ちても検品の流れを止めない
-                _pass_stop(e)
-                v = None
+            text = json.dumps({"request": request, "item": c}, ensure_ascii=False)
+            v = True
+            for one in ones:   # 全部の問いが yes のときだけ yes。no が出たら残りは聞かない
+                try:
+                    a = parse_one(_ask(model, one, text, ONE_TOKENS), c)
+                except Exception as e:   # 模型が落ちても検品の流れを止めない
+                    _pass_stop(e)
+                    a = None
+                if a is not True:
+                    v = a
+                    break
             if v is None:
                 continue   # 覚えない。次に聞いたときにもう一度聞く
-            _remember((name, ONE_BY_ONE, request, c.lower()), v)
+            _remember((name, how, request, c.lower()), v)
             decided += 1
             if v:
                 out.add(c)
@@ -456,7 +464,7 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
             got = None
         if got is not None:
             for c in todo:
-                _remember((name, ONE_BY_ONE, request, c.lower()), c in got)
+                _remember((name, how, request, c.lower()), c in got)
             decided += len(todo)
             out |= got
     return out if decided else None
