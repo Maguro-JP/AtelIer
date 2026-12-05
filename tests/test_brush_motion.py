@@ -351,7 +351,8 @@ class HumanOrderTest(unittest.TestCase):
 
 
 class PlacedResultRevealTest(unittest.TestCase):
-    """加工・修正・描いた絵を置く所（put_result）も筆の見せ方を通る。前は結果がいきなり出た"""
+    """Pro モードで描いている回の結果を置く所（put_result の reveal）は筆の見せ方を通る。
+    加工・修正・AI モードの結果は筆を通さず、置いたらそのまま出る（筆で魅せるのは Pro モードだけ）"""
 
     def test_destroying_the_canvas_disposes_of_the_replay_timer(self):
         from PySide6.QtCore import QCoreApplication, QEvent
@@ -426,7 +427,9 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertIsNone(player.visible())
         qapp.processEvents()
 
-    def test_put_result_moves_the_brush(self):
+    def test_put_result_moves_the_brush_only_for_a_pro_turn(self):
+        """加工・修正・AI モードの結果（reveal なし）は筆を通さず、置いたらそのまま出る。
+        Pro モードで描いている回の結果（reveal。窓の place が立てる）は、置く前の絵から筆で描き込んで見せ、置いた絵で終わる"""
         import time
         from tempfile import TemporaryDirectory
 
@@ -439,9 +442,12 @@ class PlacedResultRevealTest(unittest.TestCase):
                 pb, pa = Path(d) / "b.png", Path(d) / "a.png"
                 b.save(pb)
                 a.save(pa)
-                w.put_result(str(pb), "元の絵")
-                w._phase_player.finish()
-                self.assertTrue(w.put_result(str(pa), "加工"))
+                self.assertTrue(w.put_result(str(pb), "元の絵"))
+                player = getattr(w, "_phase_player", None)
+                self.assertFalse(player is not None and player.active(), "Pro モードの回ではない結果を筆で見せている")
+                self.assertFalse(w.canvas.overlay.isVisible(), "置いた結果が重ね絵の下に隠れている")
+                self.assertEqual(w.canvas.layers[-1].name, "元の絵")
+                self.assertTrue(w.put_result(str(pa), "Pro モードの回の結果", reveal=True))
                 player = w._phase_player
                 self.assertTrue(player.active())
                 t0 = time.time()
@@ -456,8 +462,9 @@ class PlacedResultRevealTest(unittest.TestCase):
                 w.deleteLater()
                 spin()
 
-    def test_menu_fix_tool_moves_the_brush(self):
-        """「整える・揃える・消す」→「囲んだ物を消す」をメニューから押すと、置いた結果を筆（消しゴム）で見せる"""
+    def test_menu_fix_tool_shows_the_result_at_once(self):
+        """「整える・揃える・消す」→「囲んだ物を消す」をメニューから押すと、置いた結果を筆を通さずにそのまま出す
+        （加工の結果。筆で魅せるのは Pro モードで描いている回だけ）"""
         from tempfile import TemporaryDirectory
 
         from PySide6.QtCore import QRectF
@@ -475,7 +482,7 @@ class PlacedResultRevealTest(unittest.TestCase):
                 pb = Path(d) / "b.png"
                 scenes()["加工"][0].save(pb)
                 w.put_result(str(pb), "元の絵")
-                w._phase_player.finish()
+                layers = len(w.canvas.layers)
                 cw, ch = w.canvas.size_px()
                 path = QPainterPath()
                 path.addEllipse(QRectF(cw * 0.35, ch * 0.3, cw * 0.3, cw * 0.2))
@@ -483,7 +490,11 @@ class PlacedResultRevealTest(unittest.TestCase):
                 m = QMenu()
                 fix_menu.fill_tools(w, m)
                 next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
-                self.assertTrue(w._phase_player.active())
+                player = getattr(w, "_phase_player", None)
+                self.assertFalse(player is not None and player.active(), "加工の結果を筆で見せている")
+                self.assertFalse(w.canvas.overlay.isVisible(), "置いた結果が重ね絵の下に隠れている")
+                self.assertEqual(len(w.canvas.layers), layers + 1)   # 結果は一番上の新しいレイヤーに置かれている
+                self.assertEqual(w.canvas.layers[-1].name, "囲んだ物を消す")
             finally:
                 w.settings.set("output_dir", old_output)
                 w.hide()

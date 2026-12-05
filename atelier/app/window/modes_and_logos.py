@@ -307,9 +307,8 @@ class ModesAndLogosMixin:
             layer.save(path)
             from atelier.paint.canvas import preload
             preload(path)
-            before = self._reveal_start()
+            self._reveal_end()   # 加工の結果は筆を通さずにそのまま出す（前の Pro モードの回の筆・覆いは終わらせる）
             self.canvas.place_result(str(path), f"エフェクト: {f.label}")   # エフェクトはいつも今の絵の一番上のレイヤー
-            self._reveal_placed(before)
             s = finishers.LAST_STRENGTH.get("strength")
             self.notify("エフェクトを新しいレイヤーに置きました", "ok",
                         (f"この絵に合わせた強さ {s}。" if s else "") + "レイヤーの欄で表示・不透明度を変えたり、消したりできます")

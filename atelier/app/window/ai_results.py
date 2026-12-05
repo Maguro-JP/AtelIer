@@ -22,7 +22,7 @@ class AiResultsMixin:
         絵を置くのを先にする。前は検品の知らせを先に出していて、そこで落ちると絵が置かれず、途中の絵か何も無いままだった"""
         if self._stale():
             return
-        # 途中の絵はここでは外さない。置く所（put_result）が、見えている途中の絵から筆で描き込む
+        # 途中の絵はここでは外さない。置く所（put_result）が外して結果をそのまま出す（Pro モードで描いている回は、見えている途中の絵から筆で描き込む）
         if self.job_kind == "fix":
             self._on_fixed(path)
             return
