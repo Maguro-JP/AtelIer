@@ -688,9 +688,9 @@ class AiResultsMixin:
         self.feature_tour("chibi")
         base = qimage_to_pil(self.canvas.flatten())
         full = Image.new("L", base.size, 255)
-        self._start_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
-                                                       strength=0.7, style=postfx.CHIBI_TAGS,
-                                                       regions=[(full, postfx.CHIBI_NOTE)], check=False))
+        self._start_effect_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
+                                                              strength=0.7, style=postfx.CHIBI_TAGS,
+                                                              regions=[(full, postfx.CHIBI_NOTE)], check=False))
 
     def make_lineart(self):
         """今の絵から線だけを取り出した線画を、新しいレイヤーに重ねる（元の絵は残す）"""
@@ -746,7 +746,10 @@ class AiResultsMixin:
         self.statusBar().showMessage("ドット絵にしています…")
         self.in_background(work, done)
 
-    def _start_job(self, label: str, kind: str, job):
+    def _start_effect_job(self, label: str, kind: str, job):
+        """加工の仕事（作ってある job）を裏の糸で始める。
+        描く仕事を始める AiDrawingMixin._start_job(text) とは別の名前にする。同じ名前だと、窓では並びの先にある
+        描く方だけが残り、ここを呼んだ加工は引数が合わずに落ちて、押しても始まらなかった"""
         self.say(label, "あなた")
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
