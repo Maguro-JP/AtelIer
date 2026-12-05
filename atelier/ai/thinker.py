@@ -470,10 +470,11 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         if how == "one":
             verdict.update({c: True for c in yes})
         elif yes:
-            # 配列は候補の全部を、候補の並びと逆の並びで 2 回聞き、どちらかで挙がった物を配列の yes にする。
-            # 配列で聞くと似た語の片方だけを選び、どちらを選ぶかは並びで変わった。yes の物だけを並べると、
-            # 頼みの一部の物どうしでも数個しか選ばなかった（甲冑の籠手・胸当て・鞘を 3 つとも落とした）
-            lists = [g for g in (ask_list(todo), ask_list(todo[::-1])) if g is not None]
+            # 配列は候補の全部（覚えから引いた物も含む）を、候補の並びと逆の並びで 2 回聞き、どちらかで挙がった物を
+            # 配列の yes にする。配列で聞くと似た語の片方だけを選び、どちらを選ぶかは並びで変わった。yes の物や
+            # まだ覚えていない物だけを並べると、頼みの一部の物どうしでも数個しか選ばなかった（甲冑の籠手・胸当て・鞘を
+            # 3 つとも落とした。本物の回の 2 回目の組では、覚えていない blue skirt・grey skirt だけを並べて全部落とした）
+            lists = [g for g in (ask_list(candidates), ask_list(candidates[::-1])) if g is not None]
             if lists:
                 listed = set().union(*lists)
                 verdict.update({c: c in listed for c in yes})
