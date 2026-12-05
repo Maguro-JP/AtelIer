@@ -13,6 +13,9 @@ on:
   push:
     paths:
       - "atelier/**"
+      # 試験と、試験を流す台本だけを変えた push でも流す。無いと、試験だけを直した commit はどこでも確かめられない
+      - "tests/**"
+      - "scripts/**"
       - "tools/**"
       - "packaging/**"
       - "VERSION"
