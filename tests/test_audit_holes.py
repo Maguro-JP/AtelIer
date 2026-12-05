@@ -1,6 +1,6 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
-1. 進まなかった直しの数え（no_progress）は項目ごと（0.1.67 と同じ）。前の工程で尽きた項目は後の工程で繰り返さず、後の工程で初めて出た崩れは直す。
+1. 進まなかった直しの数え（no_progress）は工程と項目の組ごと。前の工程で尽きた項目は後の工程で 1 回だけ試し、後の工程で初めて出た崩れは直す。
    絵が変わらない直し（空振り）も進まなかった直しに数えて次の手へ進み、無限には回らない
 2. 精度優先で描いている途中に、ラフ（サムネイル）とアタリの絵をキャンバスに出さない
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
@@ -14,6 +14,7 @@ import os
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -85,16 +86,25 @@ def mends(got, item=None):
 
 
 class NoProgressPerPhaseTest(unittest.TestCase):
-    """1. 数えは項目ごとで、工程をまたいで持ち越す（0.1.67 と同じ）。工程ごとに数え直すと、アタリで 3 回進まずに諦めた崩れを
-    後の工程でもう一度 3 回ずつ直し、本物の模型では 1 回 11〜13 分の直しが最悪 9 回増えた（docs/knowledge/tech/pro-time-restore.md）。
-    ただし後の工程で初めて出た崩れは、その工程で直す（前の工程で数えていないので、試す前に諦めない）"""
+    """1. 数えは工程と項目の組ごと。前の工程で手を替え尽くした崩れは、後の工程では 1 回（SPENT_TRIES）だけ試す。
+    項目ごとに持ち越すと後の工程の直しを 1 度も試さずに諦め、工程ごとに数え直すだけだと、アタリで 3 回進まずに諦めた崩れを
+    後の工程でもう一度 3 回ずつ直した（本物の模型では 1 回 11〜13 分。docs/knowledge/tech/pro-time-restore.md）。
+    後の工程で初めて出た崩れは、その工程で NO_PROGRESS 回まで直す（前の工程で数えていないので、試す前に諦めない）"""
 
-    def test_item_given_up_earlier_is_not_mended_again(self):
+    def test_item_given_up_earlier_is_tried_once_later(self):
         got, said = run(Painter(), make_checks(body_bad=["体が崩れている"]))
         other = mends(got, items.OTHER)
         self.assertEqual(len([m for m in other if m["phase"] == "アタリ"]), phases.NO_PROGRESS, other)
-        self.assertEqual([m["phase"] for m in other if m["phase"] != "アタリ"], [])   # 尽きた手を後の工程で繰り返さない
+        later = Counter(s_["phase"] for s_ in got["plan"] if s_.get("kind") == "recheck" and s_.get("status") == "done"
+                        and s_.get("item") == items.OTHER and s_["phase"] > phases.NAMES.index("アタリ"))
+        self.assertTrue(later, "後の工程で 1 度も試していない")
+        self.assertFalse({k: v for k, v in later.items() if v > phases.SPENT_TRIES}, later)   # 尽きた崩れを後の工程で繰り返さない
         self.assertTrue([s for s in said if "「アタリ」の「ほかの崩れ」は直りませんでした" in s])
+        line_start = next(k for k, s in enumerate(said) if s.startswith("工程 ") and "「線画" in s)
+        tried = next(k for k, s in enumerate(said) if k > line_start and "「線画／直す ほかの崩れ」" in s)
+        gave_up = next(k for k, s in enumerate(said) if k > line_start and "「線画」の「ほかの崩れ」は直りませんでした" in s)
+        self.assertLess(tried, gave_up)   # 試す前に諦めない
+        self.assertIn("1 回だけ", said[gave_up])
         self.assertTrue(got["left"])   # 黙って通さず、残った崩れとして出す
         self.assertFalse(got["complete"])
 

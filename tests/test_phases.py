@@ -4123,13 +4123,16 @@ class NoProgressMendTest(unittest.TestCase):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                               say=said.append, checks=C)
         self.assertEqual(len(got["phases"]), N)                    # 工程は最後まで進む
-        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台へ戻らずに残った崩れにする。進まなかった直しの数えは
-        # 項目ごとに工程をまたいで持ち越す（0.1.67 と同じ）ので、アタリで尽きた手を仕上げでまた NO_PROGRESS 回直しにいかない。
-        # 工程ごとに数え直すと、本物の模型では 1 回 11〜13 分の仕上げの直しが手・足・顔で最悪 9 回増えた
+        # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台へ戻らずに残った崩れにする。線画から後の工程では
+        # 直さないが、パーツの直しはアタリと仕上げが適所（利用者の規則）なので、仕上げでは試す。前の工程で尽きた手なので、
+        # 仕上げで試すのは 1 回（SPENT_TRIES）だけで、進まなければ残った崩れにする（仕上げでもう NO_PROGRESS 回直さない）
         atari = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("item") == "手"]
         later = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手" and r["phase"] != "アタリ"]
         self.assertEqual(len(atari), phases.NO_PROGRESS, atari)
-        self.assertEqual(later, [])
+        self.assertTrue(later and all(p == "仕上げ" for p in later), later)
+        fin = [s_ for s_ in got["plan"] if s_.get("kind") == "recheck" and s_.get("status") == "done"
+               and s_.get("item") == "手" and s_["phase"] == phases.NAMES.index("仕上げ")]
+        self.assertEqual(len(fin), phases.SPENT_TRIES, fin)
         self.assertFalse([m for m in said if "サムネイルへ戻る" in m], said)
         self.assertTrue(any("手" in k for k in got["left"]))        # 描き直しで変えられない崩れは、残った崩れとして正直に残る
         self.assertTrue(any("変わりませんでした" in s for s in said))
@@ -4556,12 +4559,13 @@ class SmallMendCycleTest(unittest.TestCase):
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                         say=lambda _s: None, checks=C)
         masks = [np.asarray(m.convert("L")) > 0 for m in painter.masks]
-        # どの囲みも、2 つの枠（y 8〜44 と y 46〜94）をまたがない = 1 枠ずつ。最初の確かめ直しの前に、枠ごとの直しを
-        # 2 つ並べる（両方の枠を直しにいく）。直しは 1 つずつ進まなかった直しに数えるので、この崩れの減らない検品では
-        # 全部で NO_PROGRESS 回（直しを枠の数だけ並べ、確かめ直しを 1 回と数えると、NO_PROGRESS の 2 倍まで続いた）
-        self.assertEqual(len(masks), phases.NO_PROGRESS)
+        # どの囲みも、2 つの枠（y 8〜44 と y 46〜94）をまたがない = 1 枠ずつ。確かめ直しの前に、枠ごとの直しを
+        # 2 つずつ並べる（両方の枠を直しにいく）。数えは確かめ直し 1 回につき 1 つなので、この崩れの減らない検品では
+        # アタリで確かめ直し NO_PROGRESS 回、仕上げで SPENT_TRIES 回、どれも枠の数だけ直す（並べる直しを残りの数で切ると、
+        # 片方の枠に直しが届かないまま尽きた）
+        self.assertEqual(len(masks), 2 * (phases.NO_PROGRESS + phases.SPENT_TRIES))
         upper = [m for m in masks if np.nonzero(m)[0].max() < 45]
-        self.assertTrue(upper and len(upper) < len(masks), "片方の枠しか直していない")
+        self.assertEqual(len(upper) * 2, len(masks), "片方の枠にしか直しが届いていない")
         self.assertNotEqual(bool(np.nonzero(masks[0])[0].max() < 45), bool(np.nonzero(masks[1])[0].max() < 45))
         for m in masks:
             ys, _xs = np.nonzero(m)
