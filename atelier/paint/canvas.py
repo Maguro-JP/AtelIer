@@ -1231,6 +1231,123 @@ class Canvas(QGraphicsView):
             self.tool, self.brush, self.color, self.size, self.carry, self.stroke_len = old
             self._apply_cursor()
 
+    # ---- AI が道具で描く（人が筆で描くときと同じ経路を、1 本ずつ時間をかけて進める）----
+    # 1 本のストロークは tool_stroke_begin → tool_stroke_to（何回でも）→ tool_stroke_end。中は begin_stroke → stroke →
+    # _paint → brush.stamp → end_stroke で、人がマウスやペンで描くときと同じ。描く色はストロークごとに 1 つで、
+    # 消しゴムはレイヤーから直接消す。いくつものストロークを tool_work_begin と tool_work_end で挟むと、元に戻すは 1 手になる。
+    # 区切りの間を曲線でつながない（_trail を通さない）: 曲線でつなぐと、1 つ前の区切りを次の点が届いてから描くので、
+    # 線が筆先より 1 区切り遅れて出た。呼ぶ側が筆先の動きに合わせて細かく点を渡す
+    def tool_work_begin(self, layer: int | None = None):
+        """AI の道具の作業を始める。layer のレイヤー（省けば今のレイヤー）に描き、終わりに元に戻すの 1 手にまとめる"""
+        if not self.layers:
+            raise RuntimeError("描画先のキャンバスがありません")
+        if getattr(self, "_tool_work", None) is not None:
+            raise RuntimeError("別の道具の作業が進行中です")
+        i = self.current if layer is None else int(layer)
+        if not 0 <= i < len(self.layers):
+            raise ValueError(f"レイヤーの番号が範囲の外です: {i}")
+        if i != self.current:
+            self.select(i)
+        if not self.editable(i):
+            raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
+        self._tool_work = (i, QImage(self.layers[i].image), self.layers[i])
+
+    def tool_work_end(self) -> bool:
+        """AI の道具の作業を終える。描いたら元に戻すに 1 手として積み、True を返す"""
+        work, self._tool_work = getattr(self, "_tool_work", None), None
+        if work is None:
+            return False
+        if getattr(self, "_tool_live", None) is not None:
+            self.tool_stroke_end()
+        i, before, layer = work
+        if i >= len(self.layers) or self.layers[i] is not layer or self.layers[i].image == before:
+            return False
+        self._push(("one", i, before))
+        self.stroke_done.emit()
+        return True
+
+    def _tool_point(self, x, y) -> QPointF:
+        import math
+        w, h = self.size_px()
+        if isinstance(x, bool) or isinstance(y, bool) or not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            raise ValueError("座標は数値にしてください")
+        x, y = float(x), float(y)
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError("座標が数ではありません")
+        # 紙の端を越えて塗る筆の運び（往復の折り返し）は、人の筆と同じに紙の外へ出てよい（紙の外の点は描かれない）。
+        # 端に寄せて切り詰めると、運びと違う所（紙の縁に沿って）を塗った。遠くへ外れた点は誤りとして断る
+        m = max(w, h)
+        if not (-m <= x <= w + m and -m <= y <= h + m):
+            raise ValueError(f"座標がキャンバスから遠く外れています: ({x}, {y})")
+        return QPointF(x, y)
+
+    def tool_stroke_begin(self, x: float, y: float, brush: str, color, size: float, pressure: float = 1.0):
+        """1 本のストロークを (x, y) で紙に付けて始める。brush はブラシの欄の名前、color はこのストロークの 1 色、
+        size は太さ（画素）。対称・虹色・ブラシの濃さの設定は人の描き方の設定なので、このストロークの間は外す"""
+        if getattr(self, "_tool_work", None) is None:
+            raise RuntimeError("tool_work_begin を先に呼んでください")
+        if getattr(self, "_tool_live", None) is not None or self.buffer is not None:
+            raise RuntimeError("別の描画操作が進行中です")
+        if brush not in self.brushes:
+            raise ValueError(f"使えないブラシです: {brush}")
+        ink = QColor(color) if not isinstance(color, (tuple, list)) else QColor(*[int(v) for v in color[:3]])
+        if not ink.isValid():
+            raise ValueError(f"色を解釈できません: {color}")
+        ink.setAlpha(255)
+        if not 0.5 <= float(size) <= 500:
+            raise ValueError("ブラシの太さは 0.5〜500 画素にしてください")
+        p = self._tool_point(x, y)
+        self._tool_live = (self.tool, self.brush, QColor(self.color), self.size, self.carry, self.stroke_len,
+                           self.color_mode, self.brush_opacity, self.symmetry)
+        self.tool = "eraser" if brush == "消しゴム" else "pen"
+        self.brush = self.brushes[brush]
+        self.color = ink
+        self.size = float(size)
+        self.color_mode = COLOR_MODES[0]
+        self.brush_opacity = 1.0
+        self.symmetry = ""
+        self.begin_stroke()
+        pr = min(1.0, max(0.0, float(pressure)))
+        self.stroke(p, p, pr)
+        self._tool_last = p
+
+    def tool_stroke_to(self, x: float, y: float, pressure: float = 1.0):
+        """紙に付けたまま (x, y) まで動かす（その間を今の道具で描く）"""
+        if getattr(self, "_tool_live", None) is None:
+            raise RuntimeError("tool_stroke_begin を先に呼んでください")
+        p = self._tool_point(x, y)
+        self.stroke(self._tool_last, p, min(1.0, max(0.0, float(pressure))))
+        self._tool_last = p
+
+    def tool_stroke_end(self):
+        """筆を紙から上げる（線用の下書きをレイヤーへ重ねる）。人の設定を元に戻す"""
+        live, self._tool_live = getattr(self, "_tool_live", None), None
+        if live is None:
+            return
+        try:
+            self.end_stroke()
+        finally:
+            (self.tool, self.brush, self.color, self.size, self.carry, self.stroke_len,
+             self.color_mode, self.brush_opacity, self.symmetry) = live
+            self._apply_cursor()
+
+    def tool_tip(self):
+        """AI の道具の先を見せる部品（atelier/paint/brush_tip.py の TipView）。初めて使うときに作る"""
+        if getattr(self, "_tool_tip", None) is None:
+            from atelier.paint.brush_tip import TipView
+            self._tool_tip = TipView(self)
+        return self._tool_tip
+
+    def show_tool_tip(self, x: float, y: float, radius: float, color, tool: str, drawing: bool):
+        """AI の道具の先を (x, y)（絵の画素）に見せる。radius は穂先の半径（絵の画素）、color は紙に付いている間の 1 色、
+        tool は道具の種類（brush_tip.SHAPES の鍵）、drawing は紙に付いているか"""
+        w, h = self.size_px()
+        self.tool_tip().set(x, y, radius, tuple(int(v) for v in color[:3]), tool, drawing, (w, h), (w, h))
+
+    def hide_tool_tip(self):
+        if getattr(self, "_tool_tip", None) is not None:
+            self._tool_tip.hide()
+
     def begin_stroke(self):
         """線の描き始め。消しゴムはレイヤーから直接消し、ほかは線用の下書きに描く"""
         self.carry = 0.0

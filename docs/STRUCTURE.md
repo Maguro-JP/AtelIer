@@ -86,6 +86,15 @@
 | `redpen.py` | `paint/redpen.py` |
 | `timelapse.py` | `paint/timelapse.py` |
 | （AtelIer で足した） | `paint/brush_reveal.py`（Pro モードで描いている回の絵を筆で描き込んで見せる） |
+| （AtelIer で足した） | `paint/tool_player.py`（Pro モードの工程を、アプリの道具で 1 本ずつ描く。手本と比べて描き足し・消しを繰り返す） |
+| （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
+| （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |
+| （AtelIer で足した） | `paint/fill_ops.py`（色の手本を 1 色ずつの塗りのストロークに分ける） |
+| （AtelIer で足した） | `paint/refine_ops.py`（描いたレイヤーと手本を比べ、近さを数え、描き足し・消しの操作を作る） |
+| （AtelIer で足した） | `paint/stroke_marks.py`（手本の画素を、消す・線（インクの色の系統ごと）・面（1 色ずつ）の跡に分ける） |
+| （AtelIer で足した） | `paint/stroke_paths.py`（跡ごとの通り道（線をなぞる・面を往復する・点を置く）を決める） |
+| （AtelIer で足した） | `paint/tool_motion.py`（画材ごとの穂先の太さ・入り抜き・速さ） |
+| （AtelIer で足した） | `paint/brush_tip.py`（AI が使っている道具の先と柄を画面に出す） |
 | （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・ラフ画・アタリ・線画・清書・塗りのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | `colorpanel.py` | `panels/color_panel.py` |

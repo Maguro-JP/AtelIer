@@ -52,6 +52,13 @@ PRESETS = [
     Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3),
     Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0),
     Brush("マーカー", hardness=0.9, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
+    # 色鉛筆・細いペン・G ペンは実物の寸法と使い方から決めた（出典は docs/knowledge/tech/2026-12-06-drawing-tools.md）。
+    # 色鉛筆: ろうの芯は紙の目に引っかかって薄くざらつき、押すほど濃く少し太くなる（芯は 3.8 mm、削った先は細い）
+    Brush("色鉛筆", hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6),
+    # 細いペン（ミリペン・丸ペン）: 決まった太さ（0.2〜0.5 mm）の線が筆圧によらず出る
+    Brush("細いペン", hardness=0.95, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0),
+    # G ペン: 筆圧で線の太さが大きく変わる（弱いと 0.1 mm、強いと 1 mm ほど）。濃さは変わらない（インク）
+    Brush("G ペン", hardness=0.95, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.1),
     Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
 ]
 
