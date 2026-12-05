@@ -274,6 +274,11 @@ class Omakase:
         if getattr(cur, "model", None) == m.repo:
             return cur
         avoid = getattr(cur, "avoid", "")
+        # 新しい模型を作る前に前の模型を降ろす（Studio._swap_painter と同じ順）。Painter.load は予算を測ってから
+        # ほかの模型を降ろすので、載せたままだと前の模型の分だけ空きが少なく測られ、遅い置き方に落ちたり、
+        # 控えめに動かすでは読む前に止まって前の模型も残ったまま描けなかった
+        if hasattr(cur, "unload"):
+            cur.unload()
         self.studio.painter = Painter(m.repo, m.steps, guidance=m.guidance)
         self.studio.painter.avoid = avoid
         return self.studio.painter
