@@ -1412,16 +1412,15 @@ class Painter:
         import inspect
         if reference is None:
             if self._ref:
-                self._ref_holder(pipe).unload_ip_adapter()
-                self._ref = False
-                self._ref_pipe = None
+                self._unload_reference(pipe)
             return
         if "ip_adapter_image" not in inspect.signature(pipe.__call__).parameters:
             return   # この描き方（ラフから）は参考画像を受け取れない
         if self._ref and self._ref_holder(pipe) is not pipe:
             # 読んだのは別の pipeline。読んだ方から外してから今の pipeline に読み直す。
-            # UNet は両方で共有しているので、外さずに読むと寄せが二重に付き、画像の読み手もメモリに 2 つ残る
-            self._drop_reference(pipe)
+            # UNet は両方で共有しているので、外さずに読むと寄せが二重に付く。画像の読み手は捨てずに今の pipeline に渡す
+            # （load_ip_adapter は読み手が付いていればディスクから読み直さない。渡さないと、行き来するたびに読み手の重みを読み直す）
+            self._drop_reference(pipe, keep=pipe)
         if not self._ref:
             if self.family not in REFERENCE or not hasattr(pipe, "load_ip_adapter"):
                 self._note("この模型には参考画像の部品（IP-Adapter）がありません。参考画像なしで描きます")
@@ -1452,14 +1451,34 @@ class Painter:
         held = getattr(self, "_ref_pipe", None)
         return pipe if held is None else held
 
-    def _drop_reference(self, pipe):
-        """参考画像の部品を、読んだ pipeline から外す。共有の UNet の寄せと、その pipeline の画像の読み手が両方外れる"""
-        try:
-            self._ref_holder(pipe).unload_ip_adapter()
-        except Exception:   # noqa: BLE001  外せない版でも描くのは続ける
-            pass
+    def _unload_reference(self, pipe, keep=None):
+        """参考画像の部品を、読んだ pipeline から外す。共有の UNet の寄せと、その pipeline の画像の読み手が両方外れる。
+        from_pipe で作ったほかの部品（直す・描き重ねる）は、作った時点の画像の読み手を写して持つ。読んだ pipeline から
+        外しただけでは写しがメモリに残り、次に読むと読み手が 2 つになったので、同じ読み手の写しも外す。
+        keep の pipeline（今から読み直す部品）にだけは読み手を渡したまま残す"""
+        holder = self._ref_holder(pipe)
+        parts = {name: getattr(holder, name, None) for name in ("image_encoder", "feature_extractor")}
+        holder.unload_ip_adapter()
+        for other in (self._pipe, self._inpaint, getattr(self, "_img2img", None)):
+            if other is None or other is holder:
+                continue
+            for name, part in parts.items():
+                if part is None or getattr(holder, name, None) is not None:
+                    continue   # 読んだ pipeline でも外れなかった部品（safety_checker の使う feature_extractor）は残す
+                if other is keep and hasattr(other, name):
+                    setattr(other, name, part)
+                elif getattr(other, name, None) is part:
+                    setattr(other, name, None)
         self._ref = False
         self._ref_pipe = None
+
+    def _drop_reference(self, pipe, keep=None):
+        """_unload_reference の、外せない版でも描くのを続ける形"""
+        try:
+            self._unload_reference(pipe, keep)
+        except Exception:   # noqa: BLE001  外せない版でも描くのは続ける
+            self._ref = False
+            self._ref_pipe = None
 
     def loaded(self) -> bool:
         return any(x is not None for x in (self._pipe, self._sketch, self._inpaint))
@@ -1951,6 +1970,10 @@ class Painter:
         info = image_model(self.model)
         f = fam(info.family)
         pipe = self.load()
+        # 描き重ねは参考画像を渡さない。UNet は描く・直す部品と共有しているので、前の回の参考画像の部品（IP-Adapter）を
+        # 残したまま呼ぶと、diffusers の UNet は image_embeds が無いと言って止まる。描き重ねる部品を組む前に外す
+        # （外してから組めば、from_pipe が画像の読み手の写しを作らない）
+        self.clear_extras(pipe)
         if getattr(self, "_img2img", None) is None or getattr(self, "_img2img_of", None) is not pipe:
             from diffusers import AutoPipelineForImage2Image
             self._img2img = AutoPipelineForImage2Image.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う（読み直さない）
