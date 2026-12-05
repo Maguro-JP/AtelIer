@@ -18,6 +18,8 @@ way = sys.argv[6] if len(sys.argv) > 6 else ""
 repeat = float(sys.argv[7]) if len(sys.argv) > 7 else None
 if way:
     thinker.LISTING_WAY = way
+if len(sys.argv) > 8 and sys.argv[8] != "":
+    thinker.LISTING_CONTEXT = sys.argv[8] == "1"
 if repeat is not None:
     import atelier.ai.engine as _engine
     _engine.LISTING_REPEAT = repeat
@@ -155,11 +157,11 @@ for name in ("ask", "decide", "listing"):
                     calls["s"] += time.perf_counter() - t
                 try:
                     q = json.loads(text)
-                    if isinstance(q, dict) and "items" not in q:
-                        calls["listings"].append({"request": q["request"], "part": q.get("part"), "reply": r,
-                                                  "seconds": round(time.perf_counter() - t, 1)})
-                except Exception:   # noqa: BLE001
-                    pass
+                except Exception:   # noqa: BLE001  文で書かせる問いは JSON ではない
+                    q = {"request": text, "part": None}
+                if isinstance(q, dict) and "items" not in q and "request" in q:
+                    calls["listings"].append({"request": q["request"], "part": q.get("part"), "reply": r,
+                                              "seconds": round(time.perf_counter() - t, 1)})
                 return r
             return call
         setattr(w, name, wrap())
@@ -181,7 +183,7 @@ def ask(name, req, items):
     return (None if got is None else sorted(set(got) & set(items))), list(getattr(got, "undecided", ()) or ())
 
 
-res = {"code": code, "how": how, "way": way, "repeat": repeat, "reps": reps, "groups": [], "real": []}
+res = {"code": code, "how": how, "way": way, "repeat": repeat, "context": getattr(thinker, "LISTING_CONTEXT", None), "reps": reps, "groups": [], "real": []}
 t0 = time.perf_counter()
 rng = random.Random(7)
 for rep in range(reps):

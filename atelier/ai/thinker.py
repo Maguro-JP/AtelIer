@@ -342,7 +342,24 @@ LISTING_PART_SYSTEM = ("You list what one part of a drawing request includes, so
                        "Do not list separate things that are only often drawn together with it. "
                        "If the part is a count, a camera word or a style, reply [].")
 LISTING_PART_TOKENS = 160   # 頼みの語 1 つの答えの長さ（私の推測）
-LISTING_WAY = "tags"        # "tags": 頼みの語ごとに挙げさせる、"whole": 頼みの全体を 1 回で挙げさせる
+# 文で書かせる問い。JSON の配列で挙げさせると、小さい模型は頼みの語を並べ直すか、同じ語を繰り返し、部品まで届かなかった
+PROSE_PART_SYSTEM = ("You describe one part of a drawing request, so that tags read from the finished drawing can be checked "
+                     "against it. The part is a person, outfit, worn or held item, action, pose or place. In three to five "
+                     "plain English sentences, name every piece it is made of, the usual details of those pieces and their "
+                     "other common names; for a person, their body and appearance; for an action or pose, the body "
+                     "positions and gestures; for a place, the things that are always found there. Name only what belongs "
+                     "to it, never other things that are only often seen with it. If the part is a count, a camera word or "
+                     "a style, reply with the word none.")
+PROSE_SYSTEM = ("You describe what a drawing request includes, so that tags read from the finished drawing can be checked "
+                "against it. For every person, outfit, worn or held item, action, pose and place written in the request, "
+                "in plain English sentences, name every piece it is made of, the usual details of those pieces and their "
+                "other common names; for a person, their body and appearance; for an action or pose, the body positions "
+                "and gestures; for a place, the things that are always found there. Name only what belongs to them, "
+                "never other things that are only often seen with them.")
+PROSE_PART_TOKENS = 200
+PROSE_TOKENS = 400
+LISTING_WAY = "tags"        # tags・whole: JSON の配列で挙げさせる（語ごと・全体）、prose_tags・prose_whole: 文で書かせる
+LISTING_CONTEXT = True      # 語ごとに聞くとき、頼みの全体も一緒に渡すか
 
 # 判断ごとの聞き方（Qwen3.5 2B で測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
 # 欄: (配列の問い, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
@@ -553,16 +570,21 @@ def _ask_listing(model, system: str, text: str, max_tokens: int) -> str:
     return _ask(model, system, text, max_tokens)
 
 
-def _listed_once(model, key, system: str, text: dict, max_tokens: int) -> tuple | None:
-    """1 回の挙げさせる問い。同じ回の中では 1 回だけ聞いて使い回す。落ちた・形に合わない答えは None で、覚えない"""
+def _listed_once(model, key, system: str, text: str, max_tokens: int, prose: bool = False) -> tuple | None:
+    """1 回の挙げさせる問い。同じ回の中では 1 回だけ聞いて使い回す。落ちた・形に合わない答えは None で、覚えない。
+    文で書かせた答え（prose）は、文の語を 1 語ずつ照らす語にする"""
     got = _recall(model, key)
     if got is not None:
         return got
     try:
-        words = parse_listing(_ask_listing(model, system, json.dumps(text, ensure_ascii=False), max_tokens))
+        reply = _ask_listing(model, system, text, max_tokens)
     except Exception as e:   # 模型が落ちても検品の流れを止めない
         _pass_stop(e)
         return None
+    if prose:
+        words = list(dict.fromkeys(" ".join(t) for t in ((w,) for w in _terms(reply)))) or None
+    else:
+        words = parse_listing(reply)
     if words is None:
         return None
     got = tuple(words)
@@ -574,13 +596,20 @@ def _listing(model, request: str) -> tuple[tuple, bool] | None:
     """頼みに書かれた物が含む物を挙げさせる。返すのは (挙がった語と頼みの語, 全部の問いに答えが出たか)。
     1 つも答えが出なければ None（判断できなかった）。頼みの語そのものも照らす語に入れる（頼みに書いてある物）"""
     parts = request_parts(request)
-    if LISTING_WAY == "whole":
-        got = _listed_once(model, ("listing", request), LISTING_SYSTEM, {"request": request}, LISTING_TOKENS)
+    prose = LISTING_WAY.startswith("prose")
+    if LISTING_WAY in ("whole", "prose_whole"):
+        system, most = (PROSE_SYSTEM, PROSE_TOKENS) if prose else (LISTING_SYSTEM, LISTING_TOKENS)
+        text = f"Request: {request}" if prose else json.dumps({"request": request}, ensure_ascii=False)
+        got = _listed_once(model, ("listing", LISTING_WAY, request), system, text, most, prose)
         return None if got is None else (tuple(parts) + got, True)
+    system, most = (PROSE_PART_SYSTEM, PROSE_PART_TOKENS) if prose else (LISTING_PART_SYSTEM, LISTING_PART_TOKENS)
     words, ok, any_ok = list(parts), True, False
     for part in parts:
-        got = _listed_once(model, ("listing", request, part), LISTING_PART_SYSTEM, {"request": request, "part": part},
-                           LISTING_PART_TOKENS)
+        if prose:
+            text = (f"Request: {request}\nPart: {part}" if LISTING_CONTEXT else f"Part: {part}")
+        else:
+            text = json.dumps({"request": request, "part": part} if LISTING_CONTEXT else {"part": part}, ensure_ascii=False)
+        got = _listed_once(model, ("listing", LISTING_WAY, LISTING_CONTEXT, request, part), system, text, most, prose)
         if got is None:
             ok = False
         else:
