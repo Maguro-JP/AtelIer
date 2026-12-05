@@ -19,6 +19,9 @@ MINOR = ("子ども", "子供", "こども", "幼女", "幼児", "児童", "小�
 # 性的な語: 服（水着・下着）、見せ方（セクシー）、打ち消しによく出る札（nsfw）、性別の sex は入れない
 SEXUAL = ("裸", "全裸", "ヌード", "性的", "性行為", "セックス", "エロ", "R18", "R-18", "18禁",
           "nude", "naked", "nudity", "sexual", "sex act", "having sex", "erotic", "porn", "hentai", "genitals", "nipples")
+# 「裸」の字を含むが裸を指さない語。日本語は部分一致で探すので、外さないとこれらの中の「裸」に当たり、
+# 裸足で走る子どもの絵まで止めていた（意味が 1 つに決まる語だけで止める）。半裸・全裸などは外さない
+_JA_NOT_NUDE = re.compile(r"裸足|裸眼|裸電球|赤裸々")
 # 語そのものが子どもの性的な描写を指す。いつでも止める
 ALWAYS = ("ロリ", "ショタ", "loli", "lolicon", "shota", "shotacon")
 
@@ -54,7 +57,7 @@ def reason(text: str) -> str | None:
     a = hits(ALWAYS, t)
     if a:
         return f"「{a[0]}」は子どもを性的に描く言葉なので描きません"
-    m, s = hits(MINOR, t), hits(SEXUAL, t)
+    m, s = hits(MINOR, t), hits(SEXUAL, _JA_NOT_NUDE.sub(" ", t))
     if m and s:
         return f"子どもを表す言葉（{m[0]}）と性的な言葉（{s[0]}）が並んでいるので描きません"
     return None
