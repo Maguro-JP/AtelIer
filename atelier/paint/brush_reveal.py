@@ -952,6 +952,12 @@ class Player:
         self.failed = ""       # 最後に運びを作れなかった理由（作れたら空）
         self.tool = None       # 今の移りの画材（印の tool）。None は工程の画材の無い移り（途中の絵、描き終わりの絵）
         self._start_tool = None   # 次に始める移りの画材（_start の引数を変えずに渡す）
+        # 移りを描き終えた（飛ばして最後の絵にしたときも）ことを受け取る口。on_drawn(最後の絵, 印) で呼ぶ。
+        # 印（mark）を付けて show した移りだけを知らせる。窓は、筆がその工程を描き終えたあとの絵を進みのポップアップに出すのに使う
+        # （描いている途中に出来上がった工程の絵を隅に先に見せない）
+        self.on_drawn = None
+        self.mark = None
+        self._start_mark = None
         self._tool_brushes: dict = {}
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
@@ -995,17 +1001,18 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None):
+             tool: str | None = None, mark=None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
-        見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）"""
+        見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）。
+        mark を付けると、この移りを描き終えたときに on_drawn(after, mark) を呼ぶ"""
         if self.active():
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep, tool))
+            self._pending.append((after, keep, tool, mark))
             return
-        self._start_tool = tool
+        self._start_tool, self._start_mark = tool, mark
         self._start(before, after, keep)
 
     def style(self) -> ToolStyle | None:
@@ -1023,6 +1030,7 @@ class Player:
         self.token += 1
         tok = self.token
         self.tool, self._start_tool = self._start_tool, None
+        self.mark, self._start_mark = self._start_mark, None
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
         self.final = after
@@ -1328,7 +1336,8 @@ class Player:
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
-            after, keep, self._start_tool = self._pending.popleft()
+            self._drawn()
+            after, keep, self._start_tool, self._start_mark = self._pending.popleft()
             self._start(self.final, after, keep)
         else:
             self.finish()
@@ -1345,6 +1354,7 @@ class Player:
         # 途中の絵の重ね絵が出来た絵の上に残り、描くのが途中で止まったように見えた
         if self._pending:
             self.final, self.keep = self._pending[-1][:2]
+            self.mark = self._pending[-1][3]
         self._pending.clear()
         if not self.timer.isActive() and self.final is None:
             return
@@ -1359,6 +1369,7 @@ class Player:
         else:
             self.canvas.show_overlay(None)
             self.shown = None
+        self._drawn()
         self.final = None
         try:
             changed = getattr(self.canvas, "changed", None)
@@ -1367,6 +1378,16 @@ class Player:
             finished = getattr(self.canvas, "replay_finished", None)
             if finished is not None:
                 finished.emit()
+        except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
+            pass
+
+    def _drawn(self):
+        """今の移りを描き終えた。印の付いた移りなら on_drawn に最後の絵と印を渡す（1 つの移りで 1 回だけ）"""
+        mark, self.mark = self.mark, None
+        if mark is None or self.final is None or not callable(self.on_drawn):
+            return
+        try:
+            self.on_drawn(self.final, mark)
         except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
             pass
 

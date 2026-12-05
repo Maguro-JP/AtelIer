@@ -83,7 +83,18 @@ class ResultsAndProgressMixin:
             player = self._phase_player = Player(self.canvas)
         if getattr(player, "on_fail", None) is None:
             player.on_fail = self._brush_failed
+        if getattr(player, "on_drawn", None) is None:
+            player.on_drawn = self._phase_drawn
         return player
+
+    def _phase_drawn(self, picture, mark):
+        """筆が工程の絵を描き終えた（飛ばしたときも）。その時点の絵を進みのポップアップの縮小図に出す
+        （v0.1.23〜v0.1.82 は工程の絵を出していた。ffbacce・fce3eca で、筆より先に出来上がりが見えるので消していた）。
+        印（mark）は show_phase_work が付けた回の番号。次の回が前の回の筆を見せ終えさせたとき（_reveal_end、新しい回の
+        _document_reset）に、前の回の工程の絵を新しい回のポップアップに出さない。AI モードの回は 1 回で絵を置くので筆も印も無い"""
+        if mark != getattr(self, "_pro_run", 0) or not hasattr(self, "progress_popup"):
+            return
+        self.progress_popup.set_thumb(qimage_from_pil(picture.convert("RGB")))
 
     def _brush_failed(self, why: str):
         """筆の見せ方が失敗した。絵はもうレイヤーにあるので消さず、見せられなかったことだけを 1 行知らせる（1 回の描画で 1 度）"""
@@ -98,6 +109,7 @@ class ResultsAndProgressMixin:
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_run = getattr(self, "_pro_run", 0) + 1   # 回の番号。筆の描き終わりを、その回のポップアップにだけ出す（_phase_drawn）
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
@@ -134,12 +146,14 @@ class ResultsAndProgressMixin:
             return
         player.placing = False
         try:
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=pro.tool_of(tag))
+            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=pro.tool_of(tag),
+                        mark=getattr(self, "_pro_run", 0))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
-        # 進みのポップアップに工程の絵をそのまま小さく出さない。キャンバスでは筆で描いている途中なのに、
-        # 隅の小さい絵で出来上がった工程の絵が先に見え、描き上がっていない絵が見えたことになった
+            self._phase_drawn(qimage_to_pil(canvas.flatten()), getattr(self, "_pro_run", 0))
+        # 進みのポップアップには、筆がこの工程を描き終えたときに描き終えた絵を出す（_phase_drawn）。ここでそのまま出すと、
+        # キャンバスでは筆で描いている途中なのに、隅の小さい絵で出来上がった工程の絵が先に見えた
         self.recorder.add(img)
 
     def _pro_put(self, img, kind: str):
