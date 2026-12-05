@@ -4,14 +4,11 @@
 類・検出器の箱・骨組みの範囲で「説明できる領域」を塗り、人物の輪郭の内側に囲まれて残った領域を
 「説明の付かない領域」として枠付きで返す。部品（部位分け）が無い環境では黙って無効
 （available が False で、崩れにはしない）。
-直し: 初めは知らせるだけ（REPORT_ONLY）だったが、検品には必ず効く直しを用意するという利用者の
-決まりに反する（検出されたら直しが無く、必ず未完成で終わる）ため、アタリで囲んで周りの色で
-埋めて消す直しを用意した（頼んでいない文字を背景で埋める直しと同じ型。名前の無い物を模型で
-描き直すと、別の名前の無い物が出る）。枠が取れないときは直しようがないので、今までどおり
-残った崩れとして正直に出す。直しが尽きたら、形の項目と同じくサムネイルと土台からの描き直しに
-逃がし、それでも減らなければ一番良い候補で進む（未完成として出す）。
-正直な限界: 人物の輪郭の外へ突き出た物や背景と地続きの物は、背景とつながるので拾えない。
-腕と胴の間の背景のような、囲まれた背景も拾う（埋めても周りの背景色になるので、害は小さい）"""
+扱い: この検品は腕と胴の間の背景のような、描けている所も拾う（誤検出が多い）。誤った検品は正しい絵を
+描き直させて壊す不具合なので、測り方が直るまでは崩れに数えず、直しにも使わない。体の検品の結果に
+記録し、サムネイルとアタリで件数を知らせるだけにする（サムネイルで落としまくって進めないのは改悪。
+直しは間違えた線だけを消し、広く消さない。枠を四角ごと周りの色で埋めると、抱えた持ち物や腕の縁まで消えた）。
+正直な限界: 人物の輪郭の外へ突き出た物や背景と地続きの物は、背景とつながるので拾えない"""
 import os
 import sys
 import unittest
@@ -104,9 +101,10 @@ class CheckTest(unittest.TestCase):
 class SanityRecordTest(unittest.TestCase):
     """体の検品（sanity）の結果に、記録の形が残ること。形はここで固定する:
     res["unexplained"] = {"available": bool, "regions": [[x0, y0, x1, y1], ...]}。
-    領域があれば bad に「説明の付かない領域がある（N か所）」が入り、枠は phases の直し（アタリで囲んで埋める）に渡る"""
+    領域があっても bad には入れない（腕と胴の間の背景も拾う検品で、AI モード・2 段・手動の検品・Pro モードが
+    bad を崩れとして数え、正しい絵を「検品を通らなかった」にしていた）"""
 
-    def test_unexplained_is_recorded_in_sanity_result(self):
+    def test_unexplained_is_recorded_but_not_counted_as_a_flaw(self):
         im = Image.new("RGB", (100, 100), "white")
         # test_phases の import で ATELIER_CHECK=off が入るため、この試験だけ検品を有効に戻す
         # （test_sanity.py 等と同じ作法）。off のままだと sanity.check は記録を作らずに返す
@@ -114,95 +112,97 @@ class SanityRecordTest(unittest.TestCase):
                 mock.patch.object(handcheck, "parts_of", lambda _im: seg_with_pocket()):
             res = sanity.check(im, "1girl, solo", tags={"1girl": 0.9})
         self.assertEqual(res["unexplained"], {"available": True, "regions": [[45, 40, 55, 50]]})
-        self.assertTrue(any("説明の付かない領域がある（1 か所）" in b for b in res["bad"]), res["bad"])
+        self.assertFalse(any("説明の付かない" in b for b in res["bad"]), res["bad"])
 
 
-DOT = [4, 40, 16, 52]   # 人物の左の白い余白に置く、説明の付かない物の役の黒い塊
+DOT = [14, 40, 24, 52]   # 説明の付かない物の役の黒い塊。人物の体の左の縁に付けて置く
+# （体から離した所に置くと「体から離れている物」の崩れでサムネイルが描き直され、この検品の扱いを見分けられない）
 
 
 class DotPainter(tp.Painter):
-    """描く絵の白い余白に、説明の付かない物の役の黒い塊を置く画家。
-    埋める直しが効けば塊は周りの白で埋まって消える（検品の偽物は塊の中心の色で判定する）。
-    塊が下描きと土台の両方から消えたら、以後の描き重ねでは戻らない（実物の流れでも、消した物は
-    土台の色にも下描きにも残らないので、描き重ねで復活しない）。消えたかどうかは検品の偽物が
-    絵を見て画家に知らせる（dot_gone）"""
-
-    dot_gone = False
+    """描く絵の体の縁に、説明の付かない物の役の黒い塊を置く画家（描く絵には毎回置く）"""
 
     def paint(self, prompt, seed, on_step=None, **kw):
         im = super().paint(prompt, seed, on_step=on_step, **kw)
-        if not self.dot_gone:
-            from PIL import ImageDraw
-            ImageDraw.Draw(im).rectangle(DOT, fill=(0, 0, 0))
+        from PIL import ImageDraw
+        ImageDraw.Draw(im).rectangle(DOT, fill=(0, 0, 0))
         return im
 
 
-def dot_checks(painter):
-    """体の検品の偽物。黒い塊が絵に残っている間だけ、説明の付かない領域の崩れと枠を返す。
-    塊の消えた絵を見たら、画家にも知らせる（以後の描き重ねで塊は戻らない）"""
+def sanity_checks(pocket: bool):
+    """体の検品だけを本物の sanity で行う検品の偽物。部位分けは、黒い塊を人物の形で囲んだ物を返し、
+    pocket が真なら塊の所を部位分けのどの類でもない穴にする（説明の付かない領域が 1 つ出る）。
+    部品の無い環境では sanity が「読めない」を返すので、読めた扱いにし、bad は説明の付かない領域の
+    分だけを渡す（ほかの bad は環境の模型の有無で変わり、ここで見る物ではない）"""
     C = tp.hand_only_checks(bad_times=0)
 
+    def seg_of(image):
+        w, h = image.size
+        seg = np.zeros((h, w), dtype=int)
+        seg[DOT[1] - 8:DOT[3] + 8, 0:DOT[2] + 8] = 4
+        if pocket and sum(image.getpixel(((DOT[0] + DOT[2]) // 2, (DOT[1] + DOT[3]) // 2))) < 300:
+            seg[DOT[1]:DOT[3], DOT[0]:DOT[2]] = 0
+        return seg
+
     def body(image, prompt, tags=None):
-        cx, cy = (DOT[0] + DOT[2]) // 2, (DOT[1] + DOT[3]) // 2
-        if sum(image.getpixel((cx, cy))) < 300:
-            return {"readable": True, "bad": ["説明の付かない領域がある（1 か所）"], "avoid": [],
-                    "unexplained": {"available": True, "regions": [list(DOT)]}}
-        painter.dot_gone = True
-        return {"readable": True, "bad": [], "avoid": [], "unexplained": {"available": True, "regions": []}}
+        with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                mock.patch.object(handcheck, "parts_of", seg_of), \
+                mock.patch.object(handcheck, "_keypoints", lambda _im: {}):
+            got = sanity.check(image, prompt, tags={"1girl": 0.9})
+        return {"readable": True, "bad": [b for b in got["bad"] if "説明の付かない" in b], "avoid": [],
+                "unexplained": got["unexplained"]}
 
     C.body = staticmethod(body)
     return C
 
 
-class MendWiringTest(unittest.TestCase):
-    """検品には必ず効く直しを用意する（利用者の決まり）。知らせるだけの項目から外し、
-    アタリで囲んで周りの色で埋める直しを持たせる。形の項目に入れ、アタリで直しきれないときは
-    サムネイルと土台からの描き直し（一番良い候補で進む出口）にも逃がせるようにする"""
+class ReportOnlyWiringTest(unittest.TestCase):
+    """説明の付かない領域は、記録して知らせるだけにする。崩れに数えず、サムネイルを描き直さず、
+    アタリで枠を周りの色で埋めない（囲んだ物や腕の縁まで消して、物が変わった）"""
 
-    def test_item_is_measured_and_has_a_mend_now(self):
+    def test_item_is_recorded_not_judged(self):
         self.assertEqual(items.item_of("説明の付かない領域がある（1 か所）"), "説明の付かない物")
-        self.assertNotIn("説明の付かない物", phases.REPORT_ONLY)   # 知らせるだけの項目からは外す（直しができた）
-        self.assertIn("説明の付かない物", items.PHASE_ITEMS[1])   # サムネイルで測る
-        self.assertIn("説明の付かない物", items.PHASE_ITEMS[2])   # アタリで測る
-        self.assertIn("説明の付かない物", items.SHAPE_ITEMS)   # 形の項目（直しきれないときは描き直しで逃がす）
+        self.assertIn("説明の付かない物", phases.REPORT_ONLY)   # 崩れの言葉がどこから届いても、直さずに知らせて残す
+        self.assertNotIn("説明の付かない物", items.PHASE_ITEMS[1])   # サムネイルでは判定しない
+        self.assertNotIn("説明の付かない物", items.PHASE_ITEMS[2])   # アタリでも判定しない（測り方が直るまで）
+        self.assertNotIn("説明の付かない物", items.SHAPE_ITEMS)   # 形の項目にしない（サムネイルと土台からの描き直しに乗せない）
+        self.assertNotIn("fill_unexplained", phases.PURE_OPS)   # 枠を四角ごと周りの色で埋める直しは持たない
 
     def draw(self, C, painter=None):
         painter = painter or tp.Painter()
         said = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            return phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, say=said.append)
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, say=said.append)
+        return got, said
 
-    def test_unexplained_is_filled_at_atari_and_can_finish(self):
-        painter = DotPainter()
-        got = self.draw(dot_checks(painter), painter=painter)
-        mends = [m for r in got["history"] for m in r.get("mends", []) if m["item"] == "説明の付かない物"]
-        self.assertTrue(mends, got["history"])   # アタリで直しが入る（前は直しが無く、必ず残った崩れになった）
-        self.assertTrue(all(m["mend"] == "説明の付かない物を周りで埋める" for m in mends), mends)   # 模型で描き直さない
-        self.assertTrue(any(m["changed"] for m in mends), mends)   # 実際に絵が変わった直しがある
-        self.assertFalse(any("説明の付かない" in f for f in got["left"]), got["left"])   # 直って残った崩れにならない
-        cx, cy = (DOT[0] + DOT[2]) // 2, (DOT[1] + DOT[3]) // 2
-        self.assertGreater(sum(got["image"].getpixel((cx, cy))), 300)   # 塊は周りの色で埋まって消えている
+    def test_regions_do_not_change_the_picture(self):
+        # 同じ画家・同じ種で、説明の付かない領域が出る回と出ない回の絵は 1 画素も違わない
+        # （前はアタリで枠を 3 画素広げた四角ごと周りの色で埋め、塊が消えて絵が変わった）
+        found, _s1 = self.draw(sanity_checks(pocket=True), painter=DotPainter())
+        clean, _s2 = self.draw(sanity_checks(pocket=False), painter=DotPainter())
+        self.assertEqual(found["image"].tobytes(), clean["image"].tobytes())
+        mended = [m["item"] for r in found["history"] for m in r.get("mends", [])]
+        self.assertNotIn("説明の付かない物", mended, found["history"])
+        self.assertFalse(any("説明の付かない" in f for f in found["left"]), found["left"])   # 崩れとして残さない
 
-    def test_unexplained_without_regions_stays_left(self):
-        # 枠が取れない（検品が枠を返さない）ときは、囲んで消しようがない。正直に残った崩れとして出す
-        C = tp.hand_only_checks(bad_times=0)
-        C.body = staticmethod(lambda image, prompt, tags=None:
-                              {"readable": True, "bad": ["説明の付かない領域がある（1 か所）"], "avoid": []})
-        got = self.draw(C)
-        self.assertTrue(any("説明の付かない領域がある" in f for f in got["left"]), got["left"])
-        mended = [m["item"] for r in got["history"] for m in r.get("mends", [])]
-        self.assertNotIn("説明の付かない物", mended, got["history"])
+    def test_regions_do_not_redraw_the_thumbnail(self):
+        # サムネイルの段階の検品で落としまくって進めないのは改悪。説明の付かない領域ではサムネイルを描き直さない
+        _got, said = self.draw(sanity_checks(pocket=True), painter=DotPainter())
+        _got2, said_clean = self.draw(sanity_checks(pocket=False), painter=DotPainter())
+        thumbs = [m for m in said if m.startswith("サムネイルを直接描きました")]
+        self.assertEqual(len(thumbs), len([m for m in said_clean if m.startswith("サムネイルを直接描きました")]), thumbs)
+        self.assertEqual(len(thumbs), 1, thumbs)
 
-    def test_unexplained_that_survives_the_fill_is_left_after_trying(self):
-        # 埋めても消えない（検品が返し続ける）ときは、直しを試したうえで、残った崩れとして進む（止まらない）
+    def test_flaw_wording_is_left_and_never_mended(self):
+        # ほかの経路から「説明の付かない領域がある」が届いても、枠を埋めず、模型で描き直さず、知らせて残す
         C = tp.hand_only_checks(bad_times=0)
         C.body = staticmethod(lambda image, prompt, tags=None:
                               {"readable": True, "bad": ["説明の付かない領域がある（1 か所）"], "avoid": [],
                                "unexplained": {"available": True, "regions": [list(DOT)]}})
-        got = self.draw(C, painter=DotPainter())
+        got, _said = self.draw(C, painter=DotPainter())
         mended = [m["item"] for r in got["history"] for m in r.get("mends", [])]
-        self.assertIn("説明の付かない物", mended, got["history"])   # 直しは試した
-        self.assertTrue(any("説明の付かない領域がある" in f for f in got["left"]), got["left"])   # それでも残れば正直に残す
+        self.assertNotIn("説明の付かない物", mended, got["history"])
+        self.assertTrue(any("説明の付かない領域がある" in f for f in got["left"]), got["left"])
 
 
 if __name__ == "__main__":
