@@ -529,6 +529,8 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:
         say("検品できなかったので、通ったかは分かりません（途中）")
+    # 窓が通らなかった絵（検品できなかった絵も）に「描けました」と出さないよう、結果を Studio に残す（engine._reset_draw_record）
+    studio.last_passed, studio.last_left = bool(readable and not left), list(left)
     if m is not None:
         studio.chosen = (m.name, o.plan.summary())
     way = {"single": "precise", favmodels.FAV: "favorites"}.get(mode, "omakase")
