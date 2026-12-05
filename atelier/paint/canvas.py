@@ -55,19 +55,22 @@ class Layer:
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
 
 
-def preload(path) -> None:
+def preload(path) -> bool:
     """絵を裏の糸で先に読んでおく（PNG を戻すのに 832×1216 で 25〜50 ミリ秒かかり、置くたびに画面が止まった）。
-    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない"""
+    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない。
+    読めたかを返す。絵を開く前に、今の絵を置き換えてよいかを 1 回の読み込みで決めるため（2 度読まない）"""
     import os
     try:
         stamp = os.stat(path).st_mtime_ns
     except OSError:
-        return
+        return False
     img = QImage(str(path))
-    if not img.isNull():
-        _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
-        while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
-            _PRELOADED.pop(next(iter(_PRELOADED)))
+    if img.isNull():
+        return False
+    _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
+    while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
+        _PRELOADED.pop(next(iter(_PRELOADED)))
+    return True
 
 
 def _load(path: str) -> QImage:
@@ -334,8 +337,10 @@ class Canvas(QGraphicsView):
         self._reset([Layer("背景", blank(w, h, QColor("white"))), Layer("レイヤー 1", blank(w, h))], 1)
 
     def show_image(self, path: str):
-        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す"""
-        img = QImage(path).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す。
+        読めない絵（壊れた・Qt の読み込みの上限を超える）は _load が止める。前は確かめずに 0×0 のキャンバスにし、
+        元に戻すの履歴も消していたので、前の絵に戻れなかった"""
+        img = _load(path)
         self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1)
 
     def replace_with_image(self, path: str, name: str = "AI の絵"):
