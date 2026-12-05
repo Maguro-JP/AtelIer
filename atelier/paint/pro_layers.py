@@ -34,8 +34,15 @@ def kind_of(tag: dict) -> str:
     return layer_of((tag or {}).get("phase", ""))
 
 
-def paper_color(rgb: np.ndarray) -> np.ndarray:
-    """線の絵の紙の色（四隅の色の中央）。紙が真っ白でない線の絵でも、紙を透明にするため"""
+def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:
+    """線の絵の紙の色（四隅の色の中央）。紙が真っ白でない線の絵でも、紙を透明にするため。
+    given（各画素の不透明度）を渡すと、絵のある所（不透明な所）を囲む四角の四隅を見る。
+    キャンバスと大きさの違う工程の絵は fit が余白を透明な黒で埋めるので、キャンバスの四隅を読むと紙の色が黒になり、
+    線がほとんど全部透明になった（前の絵がある 300x300 のキャンバスで、ラフ画とアタリのレイヤーが空になった）"""
+    if given is not None:
+        ys, xs = np.nonzero(given > 0.5)
+        if len(ys):
+            rgb = rgb[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
     h, w = rgb.shape[:2]
     k = max(2, min(w, h) // 20)
     corners = np.concatenate([rgb[:k, :k].reshape(-1, 3), rgb[:k, -k:].reshape(-1, 3),
@@ -53,7 +60,7 @@ def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     if mono:
         gray = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
         rgb = np.repeat(gray[..., None], 3, axis=2)
-    paper = np.maximum(paper_color(rgb), 1.0)
+    paper = np.maximum(paper_color(rgb, given), 1.0)
     alpha = np.clip(((paper - rgb) / paper).max(axis=2), 0.0, 1.0) * given   # 紙より暗いほど濃い
     alpha[alpha * 255.0 < FAINT] = 0.0
     a = np.maximum(alpha, 1e-6)[..., None]

@@ -812,6 +812,7 @@ class AiResultsMixin:
         self.activity.begin(label, kind)
         self._dismiss_pick()
         self.batch, self.batch_items, self.job_kind = [], [], kind
+        self._pro_reset()   # 前の回の Pro のレイヤーに、この回の絵を入れない
         self.before_heavy(getattr(getattr(job, "studio", None), "painter", None))
         self.thread = QThread()
         self.job = self._worker = job

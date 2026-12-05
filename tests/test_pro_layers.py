@@ -265,6 +265,94 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertIn("scipy", told[0])
         self.assertIsNotNone(self.layer("ラフ画"))
 
+    def _prior(self, size):
+        """前の絵（赤）があるキャンバスにする"""
+        from PySide6.QtGui import QColor
+        self.w.canvas.new_canvas(*size)
+        self.w.canvas.layers[1].image.fill(QColor(200, 30, 30))
+        self.w.canvas.rebuild()
+
+    def test_lines_show_on_prior_picture_of_other_size(self):
+        """前の絵があり、工程の絵と大きさの違うキャンバス（300x300、384x256）でも、ラフ画・アタリ・線画のレイヤーに線が残り、
+        アタリの筆も動く。前は fit の透明な黒の余白を紙の色と読み、線がほとんど全部透明になって、線画の前は白い紙のままだった"""
+        for size in ((300, 300), (384, 256)):
+            with self.subTest(size=size):
+                self._prior(size)
+                self.w._pro_reset()
+                frames = {}
+                for k, (phase, img) in enumerate(SEQ[:3], 1):
+                    self.send(phase, img, k, frames)
+                    lay = self.layer(phase)
+                    from atelier.app.window.image_convert import qimage_to_pil_rgba
+                    alpha = np.asarray(qimage_to_pil_rgba(lay.image))[..., 3]
+                    # 同じ線の絵を白い余白で収めたときの線の画素の数（大きさが同じなら余白の色に関わらず同じになるはず）
+                    white = Image.new("RGB", size, "white")
+                    fitted = pro.fit(img, size)
+                    white.paste(fitted, (0, 0), fitted)
+                    expect = int((np.asarray(pro.line_layer(white, mono=phase in pro.PENCIL_KINDS))[..., 3] > 0).sum())
+                    self.assertGreater(expect, 500)
+                    self.assertEqual(int((alpha > 0).sum()), expect, (size, phase))
+                self.assertGreater(frames["2:アタリ"], 0)   # アタリの筆のこま
+                shown = np.asarray(self.flat().convert("L"), np.float32)
+                self.assertLess(float(shown.min()), 100.0)   # 線画の工程のあとの見えている絵に線がある（白い紙のままではない）
+
+    def test_line_art_ending_on_prior_picture_keeps_lines(self):
+        """キャンバスを元に描いた回（置き換えない）で、線画で終わる頼みを、大きさの違う前の絵の上に置いても、線画のレイヤーに線が残る"""
+        w = self.w
+        self._prior((300, 300))
+        for k, (phase, img) in enumerate(SEQ[:3], 1):
+            self.send(phase, img, k)
+        final = lines(5, 0)
+        path = self.d / "line.png"
+        final.save(path)
+        w.thread = None
+        w.job_kind = "draw"
+        w.mode.setCurrentIndex(1)
+        w.place(str(path))
+        w._phase_player.finish()
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        alpha = np.asarray(qimage_to_pil_rgba(self.layer("線画").image))[..., 3]
+        white = Image.new("RGB", (300, 300), "white")
+        fitted = pro.fit(final, (300, 300))
+        white.paste(fitted, (0, 0), fitted)
+        expect = int((np.asarray(pro.line_layer(white))[..., 3] > 0).sum())
+        self.assertGreater(expect, 1000)
+        self.assertEqual(int((alpha > 0).sum()), expect)
+        self.assertTrue(self.layer("線画").visible)
+        self.assertIsNone(self.layer("塗り"))   # 線だけで最後の絵と同じに見える（線を「塗り」で背負わない）
+
+    def test_next_run_after_pro_is_placed_as_ai_picture(self):
+        """Pro の回が描き終わったあと、_draw_now を通らない回（resume_paused で再開した 1 回描きの回）の絵は、
+        前の回の Pro のレイヤーに入れず、今までどおり「AI の絵 n」に置き換える"""
+        from PySide6.QtCore import QThread
+        from atelier.files import pause_keep
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ, 1):
+            self.send(phase, img, k)
+        w.thread = None
+        w.job_kind = "draw"
+        w.mode.setCurrentIndex(0)
+        first = self.d / "a.png"
+        colored(3).save(first)
+        w.place(str(first))
+        w._phase_player.finish()
+        self.assertIn("塗り", [l.name for l in w.canvas.layers])
+        rec = {"job": {"text": "x", "seeds": [1]}, "kind": "draw", "label": "x"}
+        with mock.patch.object(pause_keep, "info", lambda k: rec), mock.patch.object(pause_keep, "clear", lambda k: None), \
+                mock.patch.object(QThread, "start", lambda self_: None):
+            self.assertTrue(w.resume_paused("k"))
+        w.thread = None
+        second = self.d / "b.png"
+        Image.new("RGB", (200, 300), (10, 120, 60)).save(second)
+        w.place(str(second))
+        w._phase_player.finish()
+        names = [l.name for l in w.canvas.layers]
+        self.assertTrue(any(n.startswith("AI の絵") for n in names), names)
+        for k in ("紙", *pro.KINDS):
+            self.assertNotIn(k, names)
+        self.assertEqual(w.canvas.size_px(), (200, 300))
+        self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
+
 
 class PhaseTagTest(unittest.TestCase):
     """phases.py が窓へ渡す印に、描くレイヤーが入る"""

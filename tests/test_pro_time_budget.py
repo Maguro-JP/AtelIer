@@ -174,20 +174,27 @@ class ProTimeBudgetTest(unittest.TestCase):
             mends = [m for m in said if m.startswith("工程 ") and f"「{name}／直す 手" in m]
             self.assertTrue(mends, name)
             self.assertLessEqual(len(mends), 2, (name, mends))   # 同じ結果が 2 回続いたら、その手は尽きたとみる
+        # 2 回で止まったのは同じ結果を覚える仕組み（same_result）によるもので、ほかの訳で直しが起きなかったのではない
+        self.assertTrue([m for m in said if "「手」の同じ直しが、前と同じ結果（絵が変わらなかった）になりました" in m], said)
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertFalse(got["complete"])
         self.assertTrue(any("手" in f for f in got["left"]), got["left"])
 
-    def test_pale_color_mend_is_not_repeated(self):
-        """色の薄さを返し続ける回: 記録の「下塗り／直す 色の薄さ」（同じ直しを 6 回、数字は 0.228 のまま）と同じ形にならない"""
+    def test_pale_color_has_no_mend_and_is_left(self):
+        """色の薄さを返し続ける回（記録の「下塗り／直す 色の薄さ」は同じ直しを 6 回、数字は 0.228 のまま）:
+        色の薄さには直す手が無い（mends_for が空を返す。囲みの無い絵全体の直しや広い描き直しはしない決まり）ので、
+        直しを 1 回も掛けず、残った崩れとして知らせて最後まで進む。同じ直しを繰り返さない仕組み（same_result）は
+        test_unadopted_mends_are_not_repeated が見る（色の薄さでは直しが起きないので、ここでは確かめられない）"""
         painter = TimedPainter()
         with mock.patch.object(pt, "colored_share", lambda *_a, **_k: 0.228):
             got, counter, said = self.run_one(painter)
+        self.assertTrue([m for m in said if "「下塗り／確かめる 色の薄さ" in m], said)   # 色の薄さの崩れが出た回である
         mends = [m for m in said if m.startswith("工程 ") and "「下塗り／直す 色の薄さ" in m]
-        self.assertLessEqual(len(mends), 1, mends)
+        self.assertEqual(mends, [])
+        self.assertTrue([m for m in said if "「色の薄さ」は直りませんでした（この崩れを直す手がありません）" in m], said)
+        self.assertTrue(any(f.startswith("下塗り: ") and "色が付いていない" in f for f in got["left"]), got["left"])
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertFalse(got["complete"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,6 +86,12 @@ class ResultsAndProgressMixin:
         self._brush_told = key
         self.say(f"筆で描き込む様子を見せられませんでした（{why}）。絵はレイヤーに置いてあります")
 
+    def _pro_reset(self):
+        """新しい回を始める。Pro モードのレイヤー（紙・ラフ画・アタリ・線画・塗り）と元の工程の絵の覚えを空にする（回ごとに新しく足す）。
+        描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
+        _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
+        self._pro_layers, self._pro_src = {}, {}
+
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
         got = getattr(self, "_pro_layers", None) or {}
