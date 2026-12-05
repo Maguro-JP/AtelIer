@@ -123,7 +123,9 @@ class NoProgressPerPhaseTest(unittest.TestCase):
 
     def test_unchanged_mend_is_tried_once_per_hand_and_ends(self):
         """何度直しても絵が変わらない（空振り）手の崩れは、アタリでは直さず（手・足・顔は線画から後で直す）、
-        線画・ディテール・仕上げのそれぞれで、同じ手が同じ結果を 2 回返したら尽きたとみて、残った崩れとして次の工程へ進む。
+        線画・ディテール・仕上げのそれぞれで、同じ手（同じ囲み・同じ広げる量）が同じ結果を 2 回返したら尽きたとみて、表の次の手
+        （囲みを広げる手）へ移り、表の手が尽きたら残った崩れとして次の工程へ進む。前は崩れの枠だけで手を見分けたので、
+        6 通りの手が全部同じ手になり、2 回目で囲みを広げる手を試さずに「ほかの手もありません」と知らせた。
         止まって聞かずに最後の工程まで進み（無限には回らない）、完成とは出さない"""
         class Idle(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
@@ -136,9 +138,13 @@ class NoProgressPerPhaseTest(unittest.TestCase):
         for name in ("線画", "ディテール", "仕上げ"):
             here = [m for m in hand if m["phase"] == name]
             self.assertTrue(here, name)
-            self.assertLessEqual(len(here), 2, (name, [m["mend"] for m in here]))   # 同じ結果が 2 回で尽きる
+            self.assertLessEqual(len(here), phases.LATE_HANDS, (name, [m["mend"] for m in here]))   # 表の数で必ず終わる
+            reach = [m.get("grown") for m in here]
+            self.assertTrue(all(reach.count(r) <= 2 for r in reach), (name, reach))   # 同じ囲みの手は、同じ結果が 2 回で尽きる
+            self.assertGreater(len(set(reach)), 2, (name, reach))   # 囲みを広げる手も試す
             self.assertTrue(all(not m["changed"] and m.get("result") == "空振り" for m in here), here)
-            self.assertTrue(any(s_.startswith(f"「{name}」の「手」は直りませんでした（同じ直しを掛けても同じ結果が続き") for s_ in said), name)
+            self.assertTrue(any(s_.startswith(f"「{name}」の「手」は直りませんでした（") and f"{phases.LATE_HANDS} 通り" in s_
+                                for s_ in said), name)
         self.assertTrue(any("同じ直しは繰り返しません" in s_ for s_ in said))   # 同じ結果を知らせる
         self.assertEqual(asked, [])
         self.assertEqual(len(got["phases"]), len(phases.PHASES))      # 工程は最後まで進む

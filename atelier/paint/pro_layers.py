@@ -23,6 +23,9 @@ FADE = {"アタリ": {"ラフ画": 0.4}, "線画": {"アタリ": 0.4, "ラフ画
 HIDE = {"塗り": ("ラフ画", "アタリ")}   # 色を置くときに隠す（消さない）レイヤー
 SAME_MOST = 2   # 「塗り」で、下の見え方と同じとみる色の差の上限（0〜255 の各色。私の推測の値。見えている絵との差の平均は 1 未満に収まる）
 FAINT = 3       # 線のレイヤーで、これより薄い不透明度は紙のむらとみて透明にする（私の推測の値）
+PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色との差がこれ以下（線ではない所。私の推測の値）
+PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
+GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 
 
 def kind_of(tag: dict) -> str:
@@ -50,6 +53,89 @@ def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:
     return np.median(corners, axis=0).astype(np.float32)
 
 
+def _box_mean(a: np.ndarray, r: int) -> np.ndarray:
+    """(2r+1) 四方の箱の和（端は箱を縮める）。積分画像で絵の大きさに比例する時間で出す"""
+    h, w = a.shape[:2]
+    c = np.zeros((h + 1, w + 1) + a.shape[2:], np.float64)
+    c[1:, 1:] = a.cumsum(0).cumsum(1)
+    y0, y1 = np.clip(np.arange(h) - r, 0, h), np.clip(np.arange(h) + r + 1, 0, h)
+    x0, x1 = np.clip(np.arange(w) - r, 0, w), np.clip(np.arange(w) + r + 1, 0, w)
+    return c[y1][:, x1] - c[y0][:, x1] - c[y1][:, x0] + c[y0][:, x0]
+
+
+def _shrink(a: np.ndarray, f: int) -> np.ndarray:
+    """f 四方ずつの平均で縮める（端の余りは最後の升に入れずに捨てる）"""
+    h, w = (a.shape[0] // f) * f, (a.shape[1] // f) * f
+    a = a[:h, :w]
+    return a.reshape(h // f, f, w // f, f, *a.shape[2:]).mean(axis=(1, 3))
+
+
+def _grow(a: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """縮めた紙の色を、元の大きさへ滑らかに戻す（色ごとに双一次で）"""
+    return np.dstack([np.asarray(Image.fromarray(a[..., c].astype(np.float32), "F").resize(size, Image.BILINEAR))
+                      for c in range(a.shape[2])])
+
+
+def _spread(rgb: np.ndarray, near: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """near の画素だけを近くで平均した色（画素ごと）。近くに near が無い所は、広く平均した色で埋める"""
+    h, w = rgb.shape[:2]
+    f = max(1, min(w, h) // 96)
+    nf = near.astype(np.float32)
+    small_n, small_v = _shrink(nf, f), _shrink(rgb * nf[..., None], f)
+    sh, sw = small_n.shape
+    r = max(2, min(sw, sh) // 16)
+    paper = np.broadcast_to(base, small_v.shape).astype(np.float64)
+    known = np.zeros((sh, sw), bool)
+    for radius in (r, r * 4, max(sh, sw)):   # 近くに紙の見えない所（大きな黒い面など）は、広く平均した紙の色で埋める
+        weight, total = _box_mean(small_n, radius), _box_mean(small_v, radius)
+        fill = (weight > 0.25) & ~known
+        paper = np.where(fill[..., None], total / np.maximum(weight, 1e-6)[..., None], paper)
+        known |= fill
+        if known.all():
+            break
+    return np.maximum(_grow(paper, (w, h)) if f > 1 else paper, 1.0).astype(np.float32)
+
+
+def _lift(paper: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+    """紙より暗い量（0〜255）。線の不透明度と同じ物差し"""
+    return ((paper - rgb) / paper).max(axis=-1) * 255.0
+
+
+def _grain(lift: np.ndarray) -> float:
+    """紙の粒の大きさ（揺れの中央値からの散らばり。外れに強い見積もり）"""
+    if not lift.size:
+        return 0.0
+    return float(np.median(np.abs(lift - np.median(lift))) * 1.4826)
+
+
+def local_paper(rgb: np.ndarray, given: np.ndarray) -> tuple[np.ndarray, float]:
+    """画素ごとの紙の色と、紙の粒の大きさ（不透明度の 0〜255 の単位）。
+    四隅の色 1 つを紙にすると、周辺減光や左右の傾きのある紙では、四隅より暗い所の紙全体が薄い灰色として残った
+    （端 248・真ん中 236 の紙で、線の無い所の 8 割に不透明度が残った）。線ではない所（四隅の紙の色に近い所）だけを
+    近くで平均して紙の色にし、線の所は周りの紙から埋める。1 度目の平均には線の縁のぼかし（紙より少し暗い所）が入って
+    紙の色が暗くなるので、1 度目の紙の色より粒の揺れ以上に暗い所を外して、もう 1 度平均する。
+    窓の糸で工程の絵ごとに呼ぶので、紙の色は縮めた絵で求めてから戻す（832x1216 で元の大きさのままだと 1.6 秒かかった）"""
+    base = np.maximum(paper_color(rgb, given), 1.0)
+    near = (np.abs(rgb - base).max(axis=2) <= PAPER_NEAR) & (given > 0.5)
+    if near.sum() < 16:
+        return np.broadcast_to(base, rgb.shape).astype(np.float32), 0.0
+    ys, xs = np.nonzero(near)
+    step = max(1, len(ys) // 20000)   # 粒の見積もりは間引いた紙の画素で足りる（中央値の並べ替えを軽くする）
+    ys, xs = ys[::step], xs[::step]
+    first = _spread(rgb, near, base)
+    lift = _lift(first, rgb)
+    grain = _grain(lift[ys, xs])
+    near &= lift <= max(1.5, 2.5 * grain)
+    if near.sum() < 16:
+        return first, grain
+    paper = _spread(rgb, near, base)
+    # 四隅の紙の色との差が小さい所は四隅の色のままにする。白い紙の線の絵では、線の縁のぼかしで平均がわずかに暗くなり、
+    # 薄い縁が透明に切られて、白い紙に重ねた見え方が元の線の絵とずれた
+    paper = np.where((np.abs(paper - base).max(axis=2) <= PAPER_SNAP)[..., None], base.astype(np.float32), paper)
+    keep = near[ys, xs]
+    return paper, _grain(_lift(paper[ys, xs][keep], rgb[ys, xs][keep]))
+
+
 def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     """紙の上の線の絵を、線だけのレイヤー（RGBA）にする。紙は透明、線の暗さは不透明度にする。
     白い紙の上に重ねると、元の線の絵とほぼ同じに見える（紙が白でない絵は、紙のむらの分だけ明るくなる）。
@@ -60,9 +146,9 @@ def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     if mono:
         gray = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
         rgb = np.repeat(gray[..., None], 3, axis=2)
-    paper = np.maximum(paper_color(rgb, given), 1.0)
+    paper, grain = local_paper(rgb, given)
     alpha = np.clip(((paper - rgb) / paper).max(axis=2), 0.0, 1.0) * given   # 紙より暗いほど濃い
-    alpha[alpha * 255.0 < FAINT] = 0.0
+    alpha[alpha * 255.0 < max(FAINT, GRAIN_K * grain)] = 0.0
     a = np.maximum(alpha, 1e-6)[..., None]
     color = np.clip((rgb - 255.0 * (1.0 - a)) / a, 0.0, 255.0)   # 白の上に α で重ねて元の色になる色
     out = np.dstack([color, alpha * 255.0])

@@ -29,6 +29,9 @@ from PIL import Image, ImageChops, ImageFilter
 
 WORK_SIDE = 384          # 筆の運びを計算する大きさ（長い辺）。見せるだけなので縮めて速くする
 DIFF_MIN = 10            # これより小さい色の差は「変わっていない」とする（縮めたときの揺れ）
+FAINT_MIN = 3            # 絵全体の差がどこも DIFF_MIN に届かない移り（光源の弱い傾き、仕上げの調子など）では、
+                         # 一番大きい差の半分を「変わった」の境にする（一番大きい差がこの値に届かなければ変わっていない）。
+                         # DIFF_MIN のままだと運びが空になり、筆のこまが 1 つも進まず、知らせも無いまま最後の絵になった（私の推測の値）
 STROKE_MIN = 30          # これより小さい差は筆で描かず、一番近いストロークが通ったときに一緒に入れ替える。
                          # 工程の間の目に見えない揺れまで筆で描くと、絵全体を描き直しているように見えた
 MIN_LINE_PX = 5          # これより小さい塊は線としてなぞらない（細かい所の段で、まとまりごとに描く）
@@ -276,10 +279,6 @@ class Plan:
                 paper = ((np.abs(self.A - paper_a).max(axis=2) <= DIFF_MIN / 2)
                          & (np.abs(self.B - paper_b).max(axis=2) <= DIFF_MIN / 2))
                 absd[paper] = 0
-        weak = absd > DIFF_MIN
-        weak = ndimage.binary_closing(weak, iterations=1) | weak
-        diff = absd > STROKE_MIN
-        diff = ndimage.binary_closing(diff, iterations=1) | diff
         self._ry = np.minimum((np.arange(self.full[1]) * h) // self.full[1], h - 1)
         self._rx = np.minimum((np.arange(self.full[0]) * w) // self.full[0], w - 1)
         # 縮めた絵では拾えない細かい差も、その画素の入る計算の升に印を付けて同じ筆で描く
@@ -291,7 +290,13 @@ class Plan:
                     still_paper &= full[..., channel] >= value - DIFF_MIN / 2
                     still_paper &= full[..., channel] <= value + DIFF_MIN / 2
             fda[still_paper] = 0
-        fy, fx = np.nonzero(fda > DIFF_MIN)
+        top = int(fda.max()) if fda.size else 0
+        dmin = DIFF_MIN if top > DIFF_MIN or top < FAINT_MIN else max(FAINT_MIN - 1, top // 2)
+        weak = absd > dmin
+        weak = ndimage.binary_closing(weak, iterations=1) | weak
+        diff = absd > STROKE_MIN
+        diff = ndimage.binary_closing(diff, iterations=1) | diff
+        fy, fx = np.nonzero(fda > dmin)
         cells_all = np.zeros((h, w), bool)
         cells_all[self._ry[fy], self._rx[fx]] = True
         fy, fx = np.nonzero(fda > STROKE_MIN)
@@ -299,6 +304,14 @@ class Plan:
         cells[self._ry[fy], self._rx[fx]] = True
         strong = diff | cells
         all_ = weak | cells_all | strong
+        if dmin < DIFF_MIN:
+            # 小さい差だけの移りは、散った画素を 1 つずつなぞらず、まとまった面として往復で塗る（薄い色を全体に掛ける塗り方）。
+            # 散ったままだと細かいストロークが数千になり、仕上げの調子 1 つの見せ方に 30 秒かかった
+            # 差をならして、薄く変わった広がりを面として拾う（丸めの揺れで 1 画素ずつ散った差は、ならすと境を下回る）
+            spread = ndimage.uniform_filter(np.abs(self.A - self.B).max(axis=2), size=9) > max(1.0, top / 3)
+            all_ = ndimage.binary_fill_holes(ndimage.binary_opening(spread, iterations=2))
+            if not all_.any():   # 広がりが無い（小さな所だけが変わった）ときは、変わった所をそのまま描く
+                all_ = weak | cells_all
         # 小さな差でも、筆で描く差から離れている所（そこだけ薄く変わった所）は、それ自体を筆で描く。
         # 一緒に入れ替える相手のストロークが無いと、最初か最後にいきなり出てしまう
         from scipy.ndimage import distance_transform_edt as _edt

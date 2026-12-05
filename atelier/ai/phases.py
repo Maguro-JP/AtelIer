@@ -493,7 +493,7 @@ def _extra(req: dict) -> list[str]:
     """絵を落とす理由にする頼んでいない物。読めた語と頼みの語の突き合わせで残った物は全部数える。
     頼みの一部かを判断できなかった物（judged が False）も、消しても描かれ続けた物も、通したことにしない
     （判断できなかった・消せなかったことは、合格ではなく崩れのまま残す。数えた物はアタリで土台の囲みの中を直し、
-    直らなければアタリで止めて聞く。数え落としで先へ進めない）"""
+    直らなければ残った崩れとして先へ進み、最後に出す。数え落としで通したことにしない）"""
     if not req.get("readable"):
         return []
     return [f"頼んでいない: {e}" for e in req.get("extra", [])]
@@ -800,7 +800,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は補完をしない（頼みの言葉だけで直す）
     keep.mkdir(parents=True, exist_ok=True)
-    pv = {"on_preview": on_preview} if on_preview is not None else {}   # 描いている途中の絵を窓に渡す
+    # 模型の拡散の途中の絵（on_preview）は、どの工程でも描く手に渡さない。窓が印の無い絵として線の上に重ね、
+    # 描けていない絵が見えた（線画・線の仕上げでだけ渡していた）。窓に渡すのは show_phase の工程の絵だけ
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks, stop=lambda: stop())
@@ -1344,7 +1345,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("線の仕上げをしています（色には進まず、線の質を上げます）")
             tell(gpen_prompt())
             words.append(gpen_prompt())
-            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv), img, "線の仕上げ")
+            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step), img, "線の仕上げ")
             ink_before, ink_after = pt.ink_share(img), pt.ink_share(raw)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
                 say("仕上げの描き重ねで線が薄くなるので、元の線のまま清書だけします")
@@ -1370,12 +1371,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = admit(img, keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step), img, "線画"), "線画", skip=PEN_SKIP)
             elif can_line:
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = admit(img, keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), img, "線画"), "線画", skip=PEN_SKIP)
             else:
                 say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         finally:
@@ -2656,8 +2657,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not can_fix:
             # 囲みの中だけを描けない模型では、模型を使わない直し（純粋な操作）だけを使う。模型の能力は直し方ごとに見る
             kept = [x for x in got if (x.get("how") or {}).get("op") in PURE_OPS]
-            if got and not kept and "inpaint_late" not in told_once:
-                told_once.add("inpaint_late")
+            if got and not kept and "inpaint" not in told_once:   # 理由は 1 回の描画で 1 度だけ（アタリで言っていれば言わない）
+                told_once.add("inpaint")
                 say("この模型では囲みの中だけを直せません。模型を使わない直しだけを使います")
             return kept
         return got
@@ -3371,11 +3372,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if k2 not in (res.get("by_item") or {}):
                 bestd[k2] = 0.0
 
-    def hand_key(how, flaws=()):
-        """直しの手の見分け（どこに・何を掛けたか）。強さや種だけが違う直しは同じ手として扱う"""
+    def hand_key(how, flaws=(), k=0):
+        """直しの手の見分け（どこに・どれだけ広げて・何を掛けたか）。強さや種だけが違う直しは同じ手として扱う。
+        模型で囲みの中を描き直す直しは、手の番号 k ごとに囲みを GROW×k だけ広げる（広げすぎは半分に戻す）。広げ方の違う直しは
+        別の直し方なので別の手にする。前は崩れの枠だけで見分けたので、6 通りの手が全部同じ手になり、2 回目で尽きたとして
+        囲みを広げる手を試さず、「ほかの手もありません」と事実と違う知らせを出した。実際に広げた量（grown）があればそれで見分ける"""
         how = how or {}
         where = how.get("regions") or how.get("op") or how.get("mask") or ""
-        return json.dumps([where, [] if how.get("regions") or how.get("op") else list(flaws)[:1]], ensure_ascii=False, default=str)
+        reach = None
+        if how.get("mask") and not how.get("op") and how.get("mask") != "pen":
+            reach = int(how.get("grown", GROW * int(k or 0)))
+        return json.dumps([where, reach, [] if how.get("regions") or how.get("op") else list(flaws)[:1]], ensure_ascii=False, default=str)
 
     def same_result(i, item, s, sig):
         """採らなかった直しの結果を手ごとに覚え、同じ手が同じ結果をもう一度返したら、その手は尽きたとする（返すのは尽きたか）。
@@ -3385,7 +3392,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if i == 2 and not only_draw:
             return False
         hs = hand_state(tkey(i, item))
-        key = hand_key(s.get("how"), s.get("flaws", []))
+        key = hand_key(s.get("how"), s.get("flaws", []), s.get("k", 0))
         seen = hs.setdefault("seen", {})
         if seen.get(key) == sig:
             spent = hs.setdefault("spent", [])
@@ -3443,21 +3450,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s["reverted"] = True
         return "進まなかった"
 
-    def atari_exit(item, flaws, why):
-        """アタリの出口: 形・構図・数の崩れが、表の手を全部試しても直らない（進みが止まった）。色まで何時間もかけて塗らずに、アタリで止める。
-        止める所は聞く工程（下描きの前に 1 つだけ）。聞く工程は、残った崩れを項目と場所で出し、続きから描けるように一時停止の記録に残す"""
-        atari_stalled[item] = [f for f in flaws]
-        say(f"「アタリ」の「{item}」は、手を全部試しても直りませんでした（{why}）: " + "、".join(list(flaws)[:3])
-            + "。アタリで止めて、直し方を聞きます（色の工程へは進みません）")
-        if any(x["kind"] == "ask" and x["phase"] == 2 and x.get("item") == ATARI_ASK and x["status"] == "todo" for x in plan.steps[plan.pos + 1:]):
-            return
-        at = plan.before_draft(2)
-        plan.insert([step("ask", 2, ATARI_ASK, why="アタリで直りきらない形・数の崩れがあります", flaws=[])], at)
-
     def queue_fix(i, item, flaws, res, why=None):
         """崩れを直す工程（手の表の今の手）と、その項目の確かめ直しを差し込む。手の番号と数えは hand_state が持つ（judge が 1 回だけ数える）。
-        前に進んでから表の手を全部試しても進まなければ、進みが止まったとする。アタリの形・数の項目は、色の工程へ持ち越さずに
-        アタリで止めて聞く（atari_exit）。ほかは、絵を前のまま残し、「残った崩れ」として次の工程へ進む（絵の全体も描き直さない）"""
+        前に進んでから表の手を全部試しても進まなければ、進みが止まったとする。絵を前のまま残し、「残った崩れ」として次の工程へ進む
+        （絵の全体も描き直さない）。アタリの大きな形の崩れも同じ（設計 T「進まなければ、残った崩れとして先へ進む」）。
+        前はアタリで止めて聞く工程を差し込み、線画から後を 1 度も描かずに終わった"""
         old = plan.need()
         kk = tkey(i, item)
         hs = hand_state(kk)
@@ -3487,10 +3484,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if why is None:
             new = mends_for(i, item, flaws, res, hs["h"])
             if new and hs.get("spent"):
-                # 同じ結果を 2 度返した手（same_result）は掛け直さない。残りの手が無ければ、残った崩れとして次の工程へ進む
-                left_ = [x for x in new if hand_key(x.get("how"), x.get("flaws", [])) not in hs["spent"]]
+                # 同じ結果を 2 度返した手（same_result）は掛け直さない。尽きた手は飛ばして表の次の手へ移り、
+                # 表の手が全部尽きたときだけ、残った崩れとして次の工程へ進む
+                def fresh(cands):
+                    return [x for x in cands if hand_key(x.get("how"), x.get("flaws", []), x.get("k", 0)) not in hs["spent"]]
+                left_ = fresh(new)
+                while not left_ and hs["h"] + 1 < n_hands:
+                    hs["h"] += 1
+                    left_ = fresh(mends_for(i, item, flaws, res, hs["h"]))
                 if not left_:
-                    why = "同じ直しを掛けても同じ結果が続き、ほかの手もありません"
+                    why = f"同じ直しを掛けても同じ結果が続き、表の手（{n_hands} 通り）も全部試しました"
                 new = left_
             if why is None and hs.get("idle_op"):
                 # 模型を使わない直しは同じ入力から同じ絵しか出ない。空振りした操作を繰り返さず、別の操作だけにする。
@@ -3508,16 +3511,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             for x in list(plan.steps[plan.pos + 1:]):
                 if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
                     plan.steps.remove(x)
-            if i == 2 and item in items.SHAPE_ITEMS and not only_draw and item not in off_subject:
-                atari_exit(item, flaws, why)
-            else:
-                if i == 2 and item in off_subject:
-                    # 枠が主役の絵の外（背景の何も無い所）にしか無い崩れは、検品の誤検出とみる。誤検出のために色の工程の前で止めない。
-                    # ただし黙って消さず、残った崩れとして最後に出す（完成にしない）
-                    why = "検品の枠が主役の絵に重なっていないので、誤検出とみて直しません"
-                remaining[item] = [f"{names[i]}: {f}" for f in flaws]
-                say(f"「{names[i]}」の「{item}」は直りませんでした（{why}）。絵は前のまま残し、残った崩れとして次の工程へ進みます: "
-                    + "、".join(flaws[:3]))
+            if i == 2 and item in off_subject:
+                # 枠が主役の絵の外（背景の何も無い所）にしか無い崩れは、検品の誤検出とみる。
+                # ただし黙って消さず、残った崩れとして最後に出す（完成にしない）
+                why = "検品の枠が主役の絵に重なっていないので、誤検出とみて直しません"
+            remaining[item] = [f"{names[i]}: {f}" for f in flaws]
+            say(f"「{names[i]}」の「{item}」は直りませんでした（{why}）。絵は前のまま残し、残った崩れとして次の工程へ進みます: "
+                + "、".join(flaws[:3]))
         grew(old)
 
     def line_integrity(i, row):
@@ -3999,6 +3999,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if (it_ != item and it_ in remaining and it_ in (res.get("covers") or ())
                                     and not res["by_item"].get(it_) and it_ not in (res.get("unread") or {}) and res.get("readable")):
                                 remaining.pop(it_, None)
+                    if i == 2 and res.get("readable"):
+                        # アタリで手が尽きて残った崩れにした形・数の項目も、あとの項目の直し（同じ囲みの中）で消えていることがある。
+                        # この確かめの測りで崩れも読めなさも無ければ、残った崩れから外す（前はアタリで聞く前に測り直して外していた）
+                        for it_ in list(remaining):
+                            if (it_ != item and it_ in (res.get("covers") or ()) and not res["by_item"].get(it_)
+                                    and it_ not in (res.get("unread") or {})
+                                    and all(str(f).startswith(f"{names[2]}: ") for f in remaining[it_])):
+                                remaining.pop(it_, None)
                     if unread_why and got_flaws and i > 1 and item in covers[i]:
                         # 同じ項目に崩れと読めなかった訳が並ぶ回（仕上げの架空の物で、描かれていない物と、検出器が無くて
                         # 確かめられなかった物）。崩れの方だけを残すと、読めなかった訳は残った崩れに入らなかった。
@@ -4233,9 +4241,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 絵全体を描き直す直し（前の COMPOSITION_ITEMS の絵全体の refine）はしない。どの工程でも絵の全体を描き直さない（F19）
                         if True:
                             mask = mend_mask(cur, how) if cur is not None else None
+                            spent_ = False
+                            if mask is not None and how.get("mask") != "pen":
+                                m = _grow(mask, GROW * k)
+                                r = GROW * k
+                                while r > 0 and _share(m) > max(_share(mask), GROW_MOST):   # 広げすぎて絵全体の描き直しにならないようにする
+                                    r //= 2
+                                    m = _grow(mask, r)
+                                how["grown"] = r   # 実際に広げた量。同じ結果の手の見分け（hand_key）に使う
+                                # 広げすぎを戻した結果、前に同じ結果で尽きた手と同じ囲みになった。同じ手を同じ結果で繰り返さず、表の次の手へ移る
+                                spent_ = hand_key(how, s.get("flaws", []), k) in (hand_state(tkey(i, item)).get("spent") or [])
                             if mask is None:
                                 s["status"] = "skipped"
                                 queue_fix(i, item, s.get("flaws", []), {}, why="囲めない崩れです")
+                            elif spent_:
+                                s["status"] = "skipped"
+                                hs_ = hand_state(tkey(i, item))
+                                hs_["h"] = max(hs_["h"], k + 1)
+                                hs_["fails"] += 1   # 尽きた手と同じなので、試して進まなかった手と同じに数える（表の数で必ず終わる）
+                                if hs_["h"] >= hand_count(i, item):
+                                    queue_fix(i, item, s.get("flaws", []), before_res,
+                                              why=f"同じ直しを掛けても同じ結果が続き、表の手（{hand_count(i, item)} 通り）も全部試しました")
+                                else:
+                                    say(f"「{item}」の手 {k + 1} は、尽きた手と同じ囲み（広げる量 {r}）になるので掛けず、次の手へ移ります")
+                                    queue_fix(i, item, s.get("flaws", []), before_res)
                             else:
                                 if how.get("mask") == "pen":
                                     strength, m = MEND[0], mask
@@ -4244,11 +4273,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                 else (REPAINT if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "wear"
                                                 else (SHINE if k == 0 else MEND[min(k, len(MEND) - 1)]) if how.get("mask") == "eyes"
                                                 else MEND[min(k, len(MEND) - 1)])
-                                    m = _grow(mask, GROW * k)
-                                    r = GROW * k
-                                    while r > 0 and _share(m) > max(_share(mask), GROW_MOST):   # 広げすぎて絵全体の描き直しにならないようにする
-                                        r //= 2
-                                        m = _grow(mask, r)
                                 words = phase_prompt(i)   # 頼みの言葉はそのまま（頭に足さない・並べ替えない・重みを付けない）
                                 # 消してから描くのは、線の絵の上の間違った線だけ（利用者の規則、2026-11-27）。色の絵の囲みは先に消さない
                                 # （囲みを丸ごと消して描くと、肌色の四角や白い塊のまま返った。engine.redraw_base）。
@@ -4361,6 +4385,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     "strength": strength, "found": list(s.get("flaws", [])), "diff": dd["mean"], "outside": dd["outside"],
                                     "inside": dd["inside"], "words": [words], "readable": True, "image": None, "changed": s["changed"],
                                     "visit": visits[i], **({"pen": True} if how.get("mask") == "pen" else {}),
+                                    **({"grown": how["grown"]} if "grown" in how else {}),   # 囲みを広げた量（手の見分け）
                                     **({"complement": hint} if hint and hint.get("words") else {})}
                             row["mends"].append(mrow)
                             if s["changed"]:

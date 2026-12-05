@@ -132,7 +132,8 @@ class OthersWorseTest(unittest.TestCase):
         """手を直すたびに体の崩れが出る直しは採らず、1 回の直しを 1 回だけ数える。
         前は「ほかの項目が壊れた」と「崩れが増えた」の 2 か所で数え、手の表の半分で諦めていた。
         手は線画で直す（土台の囲みの中を描き直して線を抜き直す）ので、線画の体の検品（線の絵で測る）が、
-        手の所の線が変わるたびに体の崩れを返す形にする。同じ結果が 2 回続いたら、その手は尽きたとみる"""
+        手の所の線が変わるたびに体の崩れを返す形にする。同じ囲み（広げる量）の手が同じ結果を 2 回返したら、その手は尽きたとみる。
+        囲みを広げる手は別の直し方なので、表の数（LATE_HANDS）までは試す"""
         import numpy as np
         painter = fb.SeedPainter()
         C = fb.hand_checks(painter)
@@ -149,7 +150,9 @@ class OthersWorseTest(unittest.TestCase):
         hand = mends(got, "手")
         self.assertTrue(hand)
         self.assertEqual({m["phase"] for m in hand}, {"線画"}, hand)
-        self.assertLessEqual(len(hand), 2, hand)   # 1 回の直しは 1 回だけ数え、同じ結果が 2 回で尽きる
+        self.assertLessEqual(len(hand), phases.LATE_HANDS, hand)   # 1 回の直しは 1 回だけ数え、表の数で必ず終わる
+        reach = [m.get("grown") for m in hand]
+        self.assertTrue(all(reach.count(r) <= 2 for r in reach), reach)   # 同じ囲みの手は、同じ結果が 2 回で尽きる
         self.assertTrue(all(m.get("result") == "進まなかった" for m in hand), hand)
         self.assertEqual(len([m for m in said if "が悪くなったので、直す前の絵に戻します" in m]), len(hand), said)
         self.assertEqual(got["edits"], [])   # 悪くした直しは土台に入れていない

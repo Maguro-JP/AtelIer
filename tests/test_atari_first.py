@@ -2,7 +2,7 @@
 
 - アタリを描き始める前に、アタリで確かめる物の一覧（頼みの言葉とラフ画の検品の結果から）が出て、記録に残る
 - 形・数の崩れは、アタリで土台の囲みの中を直して直しきる。種を替えてラフ画と土台から描き直さない（白紙から描くのは 1 回だけ）
-- 手を全部試しても直らない形・数の崩れは、線画へ持ち越さず、計画を工程 1 へ積み直さずに、アタリで止めて聞く
+- 手を全部試しても直らない形・数の崩れは、計画を工程 1 へ積み直さず、止めて聞かずに、残った崩れとして線画から先へ進む（設計 T）
 - 線画から後で形・数の崩れが新しく出たら、その工程の出力を採らずに前の絵で進む
 - 止めるで止まる。模型に渡す言葉は変わらない
 """
@@ -223,7 +223,8 @@ class UniquePainter(BasePainter):
 class AtariBackStallTest(unittest.TestCase):
     def test_atari_does_not_go_back_to_thumbnail(self):
         """手を全部試しても描き足せない物で、計画を工程 1（ラフ画）へ積み直さない。白紙から描くのは 1 回だけで、
-        色の工程へ進まずにアタリで止めて聞く（前はラフ画と土台を種を替えて描き直し、アタリとラフ画の間を行き来した）"""
+        止めて聞かずに、残った崩れとして線画から先へ進む（設計 T。前はアタリで止めて聞き、線画から後を 1 度も描かなかった。
+        その前はラフ画と土台を種を替えて描き直し、アタリとラフ画の間を行き来した）"""
         painter = UniquePainter()
         C, _seen = missing_until_drawn(painter, never=True)
         from atelier.ai import thinker
@@ -232,17 +233,18 @@ class AtariBackStallTest(unittest.TestCase):
             got, said, _kept = run(painter, C)
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
         self.assertEqual(len([s_ for s_ in got["plan"] if s_["phase"] == 1 and s_["kind"] == "draw"]), 1)
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ", got["asked"])
+        self.assertIsNone(got["asked"])   # アタリで止めて聞かない
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any("red scarf" in f for f in got["left"]), got["left"])
-        self.assertFalse(any(r["phase"] == "線画" for r in got["history"]))   # 色の工程どころか線画へも進まない
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")   # 線画から仕上げまで描く
+        self.assertTrue(any("残った崩れとして次の工程へ進みます" in m and "アタリ" in m for m in said), said)
         tried = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "描かれていない物"]
         self.assertEqual(len(tried), len(items.HANDS["描かれていない物"]), tried)   # 手の表の数だけ試して止まる
 
 
 class AtariBackManyItemsTest(unittest.TestCase):
     def test_many_broken_items_ask_once(self):
-        """アタリで人数・頼んだ物・骨組みの 3 項目が直らなくても、工程 1 へ積み直さず、聞くのはまとめて 1 回だけ"""
+        """アタリで人数・頼んだ物・骨組みの 3 項目が直らなくても、工程 1 へ積み直さず、止めて聞かずに、3 つとも残った崩れとして先へ進む"""
         painter = UniquePainter()
 
         def color(image):
@@ -263,8 +265,9 @@ class AtariBackManyItemsTest(unittest.TestCase):
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
         self.assertEqual(len([s_ for s_ in got["plan"] if s_["phase"] == 1 and s_["kind"] == "draw"]), 1)
         asks = [s_ for s_ in got["plan"] if s_["kind"] == "ask"]
-        self.assertEqual(len(asks), 1, asks)
-        left = got["asked"]["left"]
+        self.assertEqual(asks, [])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
+        left = got["left"]
         for word in ("人数", "描かれていない", "腕が 3 本"):
             self.assertTrue(any(word in f for f in left), left)
 
@@ -311,7 +314,7 @@ class ThumbnailFirstTest(unittest.TestCase):
 
     def test_wrong_thumbnail_is_measured_not_redrawn(self):
         """明らかに間違ったラフ画（人数が違う、腕が 3 本）も、種を替えて描き直さない（くじの引き直しにしない）。
-        崩れはアタリで確かめる物の一覧に入れ、アタリで土台を直す。直す手が無ければアタリで止めて聞く"""
+        崩れはアタリで確かめる物の一覧に入れ、アタリで土台を直す。直す手が無ければ、残った崩れとして先へ進む"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -332,7 +335,8 @@ class ThumbnailFirstTest(unittest.TestCase):
         line = next(m for m in said if m.startswith("アタリで確かめる物"))
         self.assertIn("人数が違う", line)
         self.assertIn("腕が 3 本", line)
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")   # 囲めない人数・骨組みは、アタリで止めて聞く
+        self.assertIsNone(got["asked"])   # 囲めない人数・骨組みでも、アタリで止めて聞かない
+        self.assertTrue(any("人数" in f for f in got["left"]), got["left"])   # 残った崩れとして最後に出す
 
     def test_thumbnail_flaws_move_on_to_atari(self):
         """何度測っても同じ崩れのラフ画でも、ラフ画の段に留まらずアタリへ進む（直すのはアタリ）"""

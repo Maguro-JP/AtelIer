@@ -541,14 +541,15 @@ class PhasesTest(unittest.TestCase):
             if s["kind"] in ("check", "recheck") and s.get("status") == "done" and s.get("readable") is False and s.get("item") == "読めるか":
                 self.assertTrue(s.get("found"), s)
 
-    def test_without_line_or_fix_stops_at_atari(self):
+    def test_without_line_or_fix_goes_on_with_flaws(self):
         painter = Painter()
         painter.abilities = (False, False)
         got, painter, _seen, said, _files = self.run_phases(always_bad=True, painter=painter)
-        # 囲みの中だけを直せない模型では、全体を描き直して直したことにしない。模型を使わない直しだけを使い、
-        # それでも直らない形の崩れは、色の工程へ進まずにアタリで止めて聞く（理由を 1 度だけ添える）
+        # 囲みの中だけを直せない模型では、全体を描き直して直したことにしない。模型を使わない直しだけを使い（理由を 1 度だけ添える）、
+        # それでも直らない形の崩れは、止めて聞かずに残った崩れとして最後の工程まで進む（設計 T。前はアタリで止めて聞いた）
         self.assertFalse(got["complete"])
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")
+        self.assertIsNone(got["asked"])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertTrue(got["left"])
         self.assertFalse(any(x[0] == "redraw" for x in painter.log))
         self.assertEqual(len([m for m in said if "この模型では囲みの中だけを直せません" in m]), 1, said)
@@ -564,7 +565,8 @@ class PhasesTest(unittest.TestCase):
 
     def test_fix_masks_are_regions_only(self):
         """直しは囲みの中だけ（外は 1 画素も変えない）。消えない手の崩れは、アタリでは直さず止めず、線画・ディテール・仕上げの
-        それぞれで、同じ直しが同じ結果を 2 回返したら尽きたとみて、残った崩れとして次の工程へ進む（種だけを替えて同じ手を繰り返さない）"""
+        それぞれで、表の手（囲みを広げる手を含む）を試し、同じ囲みの手が同じ結果を 2 回返したら尽きたとみる。
+        手が尽きたら残った崩れとして次の工程へ進む（種だけを替えて同じ手を繰り返さない）"""
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = Painter()
             C = hand_only_checks(bad_times=10 ** 6)   # ずっと消えない手の崩れ
@@ -577,9 +579,11 @@ class PhasesTest(unittest.TestCase):
         self.assertFalse(next(r for r in got["history"] if r["phase"] == "アタリ")["mends"])
         for name in ("線画", "ディテール", "仕上げ"):
             row = next(r for r in got["history"] if r["phase"] == name)
-            self.assertTrue(1 <= len([m for m in row["mends"] if m["item"] == "手"]) <= 2, (name, row["mends"]))
+            reach = [m.get("grown") for m in row["mends"] if m["item"] == "手"]
+            self.assertTrue(1 <= len(reach) <= phases.LATE_HANDS, (name, row["mends"]))
+            self.assertTrue(all(reach.count(r) <= 2 for r in reach), (name, reach))   # 同じ囲みの手は 2 回まで
+            self.assertGreater(len(set(reach)), 1, (name, reach))   # 囲みを広げる手も試す
         self.assertTrue(all(outside_kept(m) for r in got["history"] for m in r["mends"]))
-        self.assertTrue(any("同じ直しは繰り返しません" in m for m in said))
 
 
     def test_confirm_redo_and_words(self):
@@ -1774,9 +1778,11 @@ class MissingBackRouteTest(unittest.TestCase):
         self.assertEqual(got["backs"], 0)   # 構図へ勝手に戻らない
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)   # 種を替えて描き直さない
         self.assertTrue(any("アタリで確かめる物に入れて" in msg for msg in said), said)   # ラフ画は直さずに、アタリの一覧に入れて次へ進む
-        # 同じ土台はアタリでも同じ答え（余分な人）を返す。本人と分けて囲めない人数の崩れは、アタリで止めて聞く（色の工程へ進まない）
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")
-        self.assertTrue(any("人数" in f for f in got["asked"]["left"]), got["asked"])
+        # 同じ土台はアタリでも同じ答え（余分な人）を返す。本人と分けて囲めない人数の崩れは、止めて聞かずに、
+        # 残った崩れとして最後の工程まで進み、最後に出す（設計 T）
+        self.assertIsNone(got["asked"])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
+        self.assertTrue(any("人数" in f for f in got["left"]), got["left"])
 
 
 class CountLimitTest(unittest.TestCase):
@@ -1826,6 +1832,10 @@ class PreviewTest(unittest.TestCase):
         first_line = next(i for i, p in enumerate(phases_shown) if p.startswith("線画"))
         self.assertFalse(any(p.startswith(("ラフ画", "アタリ")) for p in phases_shown[first_line:]), phases_shown)
         self.assertFalse(any(p.startswith("目的") for p in phases_shown), phases_shown)
+        # 窓に渡すのは印の付いた工程の絵だけ。模型の拡散の途中の絵（印が無い）は、線画でも渡さない。
+        # 前は線画・線の仕上げでだけ描く手に on_preview を渡し、窓が印の無い途中の絵を線の上に重ねた
+        untagged = [p for im, p in zip(shown, phases_shown) if phases.PHASE_TAG not in im.info]
+        self.assertEqual(untagged, [])
         layers = [(im.info.get(phases.PHASE_TAG) or {}).get("layer") for im in shown]
         self.assertIn("アタリ", layers)
         same = [k for k in range(1, len(shown)) if list(shown[k].getdata()) == list(shown[k - 1].getdata())]
@@ -2041,14 +2051,14 @@ class NoWholeRedrawTest(unittest.TestCase):
         for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、どれも絵の半分以下（全体の描き直しにしない）
             self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
         # ゼロから描いたのは土台の一発の絵の 1 回だけ（ラフ画より前。ラフ画は土台から抜く）。
-        # 直らない形・数の崩れでも、種を替えて土台から描き直さない（くじの引き直しにしない。アタリで止めて聞く）
+        # 直らない形・数の崩れでも、種を替えて土台から描き直さない（くじの引き直しにしない。残った崩れとして先へ進む）
         scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
         self.assertEqual(scratch, [5], painter.log)
 
     def test_people_unenclosable_is_carried_not_redrawn(self):
         """人がつながっていて余分な人を本人と分けて囲めない人数の崩れは、描き直さない（種を替えて土台から描き直さない）。
-        直す手が無いので色の工程へ進まずにアタリで止めて聞き、利用者が「このまま進む」を選べば最後まで進んで残った崩れとして出す。
-        前はラフ画と土台を種を替えて描き直し（F58）、同じ土台が出るまでくじを引き直していた"""
+        直す手が無いので、止めて聞かずに最後まで進んで残った崩れとして出す（設計 T。前はアタリで止めて聞いた）。
+        その前はラフ画と土台を種を替えて描き直し（F58）、同じ土台が出るまでくじを引き直していた"""
         import numpy as np
 
         class C(hand_only_checks(bad_times=0)):
@@ -2059,7 +2069,8 @@ class NoWholeRedrawTest(unittest.TestCase):
         whole = lambda im: np.ones((im.height, im.width), bool)   # noqa: E731  背景まで人と読む（塊を分けられない）
         got, painter, said = self.draw(C, subject=whole)
         self.assert_no_whole(got, painter)
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")
+        self.assertIsNone(got["asked"])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertTrue(any("本人と分けて囲めません" in m for m in said), said[-12:])
         self.assertFalse(getattr(painter, "masks", []))   # 囲めない所は描かない
         painter = Painter()
@@ -2378,7 +2389,20 @@ class MendFixTest(unittest.TestCase):
         （前はアタリ全体を描き重ね、直したい所と一緒に手や頼んだ物まで別の絵に変わった）。言葉の並びも変えない"""
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = RecordingPainter()
-            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=missing_item_checks())
+            # 描き重ねを、呼ばれたときの工程（「工程 i/N「アタリ／直す …」」の見出し）と一緒に覚える。直らない崩れは残った崩れとして
+            # 下描き・線画へ進むので、下描き・線画の描き重ね（REFINE はたまたま MEND の 1 段目と同じ強さ）と直しの描き重ねを分けて見る
+            step_now, by_step = [""], []
+            refine = painter.refine
+
+            def recording(prompt, seed, image, strength=0.5, **kw):
+                by_step.append((step_now[0], strength))
+                return refine(prompt, seed, image, strength=strength, **kw)
+            painter.refine = recording
+
+            def say(m):
+                if m.startswith("工程 ") and "「" in m:
+                    step_now[0] = m.split("「", 1)[1].split("」", 1)[0]
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=missing_item_checks(), say=say)
         mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])
                  if m.get("item") == "描かれていない物"]
         self.assertTrue(mends, got["history"])
@@ -2386,7 +2410,8 @@ class MendFixTest(unittest.TestCase):
         # 描いた直しは囲みの外を 1 画素も変えない（空振りの手は絵を変えないので外の差を持たない）
         self.assertTrue(any(m["changed"] and m["outside"] == 0 for m in mends), mends)
         self.assertTrue(all(outside_kept(m) for m in mends), mends)
-        self.assertFalse([s_ for (_p, s_) in painter.refine_calls if s_ in phases.MEND], painter.refine_calls)   # 直しの強さでの描き重ねは無い
+        self.assertTrue(by_step)
+        self.assertFalse([x for x in by_step if "直す" in x[0]], by_step)   # 直しの工程での描き重ね（絵全体の描き直し）は無い
         self.assertTrue(all(p.startswith("1girl, red scarf") for (p, _c, _s) in painter.redraw_calls), painter.redraw_calls)
 
 
@@ -4420,11 +4445,17 @@ class NoProgressMendTest(unittest.TestCase):
                               say=said.append, checks=C)
         # 手は線画・ディテール・仕上げ（PART_PHASES）で直す。アタリでは確かめも直しもしない（大きな形だけ）。
         # 同じ直しが同じ結果になったら尽きたとみて、その工程では繰り返さずに残った崩れとして次へ進む（止めて聞かない）
-        mended = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
+        rows = [(r["phase"], m) for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
+        mended = [p for p, _m in rows]
         self.assertTrue(mended)
         self.assertTrue(all(p in phases.PART_PHASES for p in mended), mended)
         for p in set(mended):
-            self.assertLessEqual(mended.count(p), 2, mended)   # 1 つの工程で同じ直しを何十回も重ねない（前は線画だけで 37 回）
+            # 1 つの工程で同じ直しを何十回も重ねない（前は線画だけで 37 回）。表の手（LATE_HANDS 通り）までで止まり、
+            # 同じ広げる量の囲みは 2 回までにする（広げる量が上限で揃うと同じになる）
+            self.assertLessEqual(mended.count(p), phases.LATE_HANDS, mended)
+            grown = [m.get("grown") for q, m in rows if q == p and m.get("grown") is not None]
+            for g in set(grown):
+                self.assertLessEqual(grown.count(g), 2, (p, grown))
         self.assertIsNone(got["asked"])
         self.assertEqual(len(got["phases"]), N)                    # 工程は最後まで進む
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)

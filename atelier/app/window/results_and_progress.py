@@ -92,6 +92,23 @@ class ResultsAndProgressMixin:
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
 
+    def _pro_keep_paused(self):
+        """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
+        残さないと再開した回が止める前のラフ画・アタリ・線画を知らず、その上に白い紙を重ねて塗りに線ごと入れ、描き終わりにそれらのレイヤーを捨てた"""
+        k = getattr(getattr(self, "job", None), "paused", None)
+        live = self._pro_live()
+        if k and live:
+            kept = getattr(self, "_pro_paused", None) or {}
+            kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}))
+            self._pro_paused = kept
+
+    def _pro_resume(self, k: str):
+        """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
+        got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
+        if got:
+            self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
+            self._pro_live()   # 元に戻すなどで消えたレイヤーは外す
+
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
         got = getattr(self, "_pro_layers", None) or {}
@@ -598,6 +615,7 @@ class ResultsAndProgressMixin:
             self._pick_settle()   # 案を描いている途中で落ちたら、描けた案だけを選ぶ窓に残す
         why = (why or "うまくいきませんでした").strip().splitlines()[0]   # 何が起きたかを 1 行で出す（「描けませんでした」の決まり文句は出さない）
         if why.startswith(PAUSED_HEAD) or "一時停止" in why:   # 止めて捨てずに残した。進みの欄に「再開」を出す
+            self._pro_keep_paused()
             self.offer_paused()
         stop = "止め" in why and "一時停止" not in why
         self.say(why)

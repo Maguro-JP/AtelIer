@@ -321,6 +321,44 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertTrue(self.layer("線画").visible)
         self.assertIsNone(self.layer("塗り"))   # 線だけで最後の絵と同じに見える（線を「塗り」で背負わない）
 
+    def test_resumed_run_keeps_drawing_on_its_own_layers(self):
+        """線画のあとで一時停止した回を resume_paused で再開すると、止める前のラフ画・アタリ・線画のレイヤーに続きを描く。
+        前は再開で覚えを空にしたので、線の上に白い紙を重ね、「塗り」に線ごと入れ、描き終わりは [紙, 塗り] だけになった"""
+        from types import SimpleNamespace
+        from PySide6.QtCore import QThread
+        from atelier.app.window.jobs import PAUSED_HEAD
+        from atelier.files import pause_keep
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ[:4], 1):
+            self.send(phase, img, k)
+        w.thread = None
+        w.job_kind = "draw"
+        w.job = SimpleNamespace(paused="pk")
+        with mock.patch.object(w, "offer_paused", lambda: None):
+            w._fail(PAUSED_HEAD + "メモリが足りません")
+        self.assertEqual([l.name for l in w.canvas.layers][-3:], ["ラフ画", "アタリ", "線画"])
+        rec = {"job": {"text": "x", "seeds": [1]}, "kind": "phases", "label": "x"}
+        with mock.patch.object(pause_keep, "info", lambda k: rec), mock.patch.object(QThread, "start", lambda self_: None):
+            self.assertTrue(w.resume_paused("pk"))
+        w.thread = None
+        for k, (phase, img) in enumerate(SEQ[4:], 5):
+            self.send(phase, img, k)
+            names = [l.name for l in w.canvas.layers]
+            self.assertNotIn("紙", names)   # 白いだけのキャンバスなので紙は足さない（線の上に紙を重ねない）
+            self.assertEqual(names[-4:], ["ラフ画", "アタリ", "線画", "塗り"])
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        paint = np.asarray(qimage_to_pil_rgba(self.layer("塗り").image))[..., 3]
+        self.assertLess(float((paint > 0).mean()), 0.9)   # 「塗り」は線の見え方と違う所だけ（線ごと全部を持たない）
+        final = colored(3)
+        path = self.d / "final.png"
+        final.save(path)
+        w.job_kind = "draw"
+        w.mode.setCurrentIndex(0)
+        w.place(str(path))
+        w._phase_player.finish()
+        self.assertEqual([l.name for l in w.canvas.layers], ["紙", "ラフ画", "アタリ", "線画", "塗り"])
+        self.assertLess(mad(self.flat(), final), 1.0)
+
     def test_next_run_after_pro_is_placed_as_ai_picture(self):
         """Pro の回が描き終わったあと、_draw_now を通らない回（resume_paused で再開した 1 回描きの回）の絵は、
         前の回の Pro のレイヤーに入れず、今までどおり「AI の絵 n」に置き換える"""
@@ -352,6 +390,52 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertNotIn(k, names)
         self.assertEqual(w.canvas.size_px(), (200, 300))
         self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
+
+
+class LineLayerPaperTest(unittest.TestCase):
+    """線のレイヤーは、むらのある紙（周辺減光・左右の傾き・粒）でも線の無い所を透明にし、線は全部残す。
+    前は紙の色を四隅の色 1 つで決めたので、四隅より暗い所の紙全体が薄い灰色として残った（端 248・真ん中 236 の紙で透明な画素 15.6%）"""
+
+    def test_uneven_paper_is_transparent(self):
+        w, h = 192, 288
+        yy, xx = np.mgrid[0:h, 0:w]
+        d = np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2))
+        rng = np.random.default_rng(3)
+        papers = {"白": np.full((h, w), 255.0), "周辺減光": 236 + 12 * d / d.max(),
+                  "左右の傾き": np.tile(np.linspace(244, 232, w), (h, 1)),
+                  "粒と傾き": 238 + rng.normal(0, 4, (h, w)) + np.linspace(-6, 6, w)[None, :]}
+        for name, paper in papers.items():
+            with self.subTest(paper=name):
+                im = Image.fromarray(np.repeat(np.clip(paper, 0, 255).astype(np.uint8)[..., None], 3, 2))
+                mask = Image.new("L", (w, h), 0)
+                for g, c in ((ImageDraw.Draw(im), (20, 20, 20)), (ImageDraw.Draw(mask), 255)):
+                    g.ellipse([60, 30, 132, 110], outline=c, width=3)
+                    g.rectangle([70, 110, 122, 260], outline=c, width=3)
+                line = np.asarray(mask) > 0
+                alpha = np.asarray(pro.line_layer(im))[..., 3]
+                self.assertEqual(int((alpha[line] > 0).sum()), int(line.sum()))   # 線は全部残る
+                self.assertLess(float((alpha[~line] > 0).mean()), 0.01)          # 線の無い所は透明
+
+
+@unittest.skipUnless(HAVE_SCIPY, "筆の運びは scipy で作る")
+class FaintBrushTest(unittest.TestCase):
+    """色の差がどこも小さい工程（光源の弱い傾き、仕上げの調子）でも、筆の運びは空にならず、長くなりすぎない。
+    前は差が 10 未満の画素を「変わっていない」としたので運びが空になり、筆のこまが 1 つも進まず、知らせも無かった"""
+
+    def test_faint_change_has_strokes(self):
+        import atelier.paint.brush_reveal as br
+        base = np.asarray(colored(0), np.float32)
+        light = base + np.linspace(8, -8, W)[None, :, None]       # 光源: 左右に ±8 の明るさの傾き
+        tone = base * 0.98 + 3                                     # 仕上げ: 全体の調子
+        for name, after in (("光源", light), ("仕上げ", tone)):
+            with self.subTest(phase=name):
+                plan = br.Plan(colored(0), Image.fromarray(np.clip(after, 0, 255).astype(np.uint8)))
+                plan.fill()
+                self.assertFalse(plan.empty())
+                self.assertLess(plan.seconds, 12.0, len(plan.strokes))
+        same = br.Plan(colored(0), colored(0))
+        same.fill()
+        self.assertTrue(same.empty())   # 変わっていない絵は、今までどおり筆を通さない
 
 
 class PhaseTagTest(unittest.TestCase):

@@ -145,8 +145,9 @@ class FixBaseInPlaceTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
 
     def test_hand_that_never_gets_fixed_stops_at_atari(self):
-        """直らない手は、アタリでは直さず止まらない。線画・ディテール・仕上げのそれぞれで、同じ直しが同じ結果を 2 回返したら
-        その手は尽きたとみて、残った崩れとして次の工程へ進み、最後まで描く（完成とは出さない）。白紙から描くのは 1 回だけ"""
+        """直らない手は、アタリでは直さず止まらない。線画・ディテール・仕上げのそれぞれで、表の手（囲みを広げる手を含む）を
+        試し、同じ囲みの手が同じ結果を 2 回返したらその手は尽きたとみる。手が尽きたら残った崩れとして次の工程へ進み、
+        最後まで描く（完成とは出さない）。白紙から描くのは 1 回だけ"""
         painter = SeedPainter()
         got, said = self.draw(painter, hand_checks(painter, never=True))
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
@@ -157,13 +158,15 @@ class FixBaseInPlaceTest(unittest.TestCase):
         hand = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
         self.assertFalse([m for m in hand if m["phase"] == "アタリ"], hand)
         for name in ("線画", "ディテール", "仕上げ"):
-            self.assertTrue(1 <= len([m for m in hand if m["phase"] == name]) <= 2, (name, hand))
+            reach = [m.get("grown") for m in hand if m["phase"] == name]
+            self.assertTrue(1 <= len(reach) <= phases.LATE_HANDS, (name, hand))
+            self.assertTrue(all(reach.count(r) <= 2 for r in reach), (name, reach))   # 同じ囲みの手は 2 回まで
         self.assertEqual(got["edits"], [])   # 進まなかった直しは採らないので、土台は初めのまま
         self.assertFalse(any("描けませんでした" in m for m in said))
 
     def test_model_that_ignores_the_seed_tries_each_hand_once_and_does_not_repaint(self):
-        """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、同じ結果の直しは工程ごとに 2 回で尽き、
-        最後の工程まで進む。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
+        """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、同じ囲みの手の同じ結果は工程ごとに
+        2 回で尽き、表の数で必ず終わって最後の工程まで進む。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
         前は土台を種を替えて描き直し、前と同じ絵が返ったら 1 枚で止めてラフ画の描き直しへ回していた"""
         from PIL import ImageChops
 
@@ -179,7 +182,9 @@ class FixBaseInPlaceTest(unittest.TestCase):
         self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)   # 白紙から描くのは初めの種の 1 回だけ
         hand = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
         for name in ("線画", "ディテール", "仕上げ"):
-            self.assertTrue(1 <= len([m for m in hand if m["phase"] == name]) <= 2, (name, hand))   # 同じ結果は 2 回で尽きる
+            reach = [m.get("grown") for m in hand if m["phase"] == name]
+            self.assertTrue(1 <= len(reach) <= phases.LATE_HANDS, (name, hand))
+            self.assertTrue(all(reach.count(r) <= 2 for r in reach), (name, reach))   # 同じ囲みの同じ結果は 2 回で尽きる
         seeds = [x[1] for x in painter.log if x[0] == "redraw"]
         self.assertNotIn(SEED, seeds, painter.log)   # 直しの種は初めの種と別（初めの種を書き換えない）
         self.assertIsNone(got["asked"])
