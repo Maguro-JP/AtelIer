@@ -31,6 +31,7 @@ jobs:
       - name: 原因を 1 つずつ変えて測る
         run: python -u try_judge.py m/Qwen3.5-2B-Q4_K_M.gguf try.json "${{ inputs.variants }}"
       - name: 製品のままの台
+        if: inputs.variants == ''
         run: python -u -m atelier.bench.belong_bench m/Qwen3.5-2B-Q4_K_M.gguf --repeats 3 --out bench.json
       - uses: actions/upload-artifact@v4
         if: always()
