@@ -641,12 +641,49 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         self.assertEqual(rough.size, (64, 96))
 
     def test_base_points_are_read_once(self):
-        """土台の体の点は 1 回だけ読む（ラフ画の確かめ・一覧・ラフ画とアタリのストロークが使い回す）"""
-        base = self.seen[0]
-        self.assertEqual(sum(1 for im in self.seen if im is base), 1, len(self.seen))
+        """どの道（測る台の only_draw、アプリの Pro モード、ラフ画の形を見ない設定）でも、ラフ画とアタリは土台の体の点から
+        人物の骨組み（figure）で描き、体の点の模型は土台 1 枚につき 1 回だけ呼ぶ。見せる絵は土台から抜いた線の絵（rough_from）
+        ではなく筆の絵。前は測る台の道で体の点を 1 度も読まず、本物の模型の回のラフ画とアタリが主役の塊の目印になった"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        for only_draw, shape in ((True, True), (False, True), (False, False)):
+            with self.subTest(only_draw=only_draw, thumb_shape=shape):
+                PointsClean.seen = []
+                bases = []
+
+                class Keep(Rec):
+                    def paint(self, prompt, seed, on_step=None, **kw):
+                        im = super().paint(prompt, seed, on_step=on_step, **kw)
+                        bases.append(im)
+                        return im
+
+                with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", shape):
+                    got = phases.draw(Keep(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=PointsClean,
+                                      only_draw=only_draw)
+                    rows = {r["phase"]: r for r in got["phases"]}
+                    shown = {k: np.asarray(Image.open(rows[k]["image"]).convert("RGB"), dtype=np.int16) for k in ("ラフ画", "アタリ")}
+                base = bases[0]
+                self.assertEqual(sum(1 for im in PointsClean.seen if im is base), 1, len(PointsClean.seen))
+                self.assertEqual(rows["ラフ画"]["numbers"]["rough"]["frame"], "figure")
+                self.assertEqual(rows["アタリ"]["numbers"]["atari"]["strokes"]["frame"], "figure")
+                cut = np.asarray(pt.rough_from(base).resize((64, 96)).convert("RGB"), dtype=np.int16)
+                for k, a in shown.items():
+                    self.assertGreater(int(np.abs(a - cut).max()), 40, k)   # 抜いた線の絵ではない
+                self.assertGreater(int((shown["アタリ"][..., 2] - shown["アタリ"][..., 0]).max()), 40)   # 水色の色鉛筆の線
+
+    def test_no_points_falls_back_to_mass_with_reason(self):
+        """体の点を返さない読み手では、ラフ画とアタリは主役の塊の目印（mass）になり、読めなかった訳が記録に残る（どちらの道でも）"""
+        for only_draw in (True, False):
+            with self.subTest(only_draw=only_draw), TemporaryDirectory() as d:
+                got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Clean, only_draw=only_draw)
+                rows = {r["phase"]: r["numbers"] for r in got["phases"]}
+                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "mass")
+                self.assertTrue(any("体の点" in u for u in rows["ラフ画"]["rough"]["unread"]), rows["ラフ画"]["rough"])
+                self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
+                self.assertIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
 
     def test_model_and_check_calls_stay_as_before(self):
-        """ラフ画とアタリをストロークにしても、模型と検品を呼ぶ回数は前の版（d42ea5a）と同じ。
+        """ラフ画とアタリをストロークにしても、模型と検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
         ラフ画とアタリは体の点から人物の骨組み（figure）で描く"""
         calls = {}
 
@@ -662,7 +699,9 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         painter = Rec()
         with TemporaryDirectory() as d:
             got = phases.draw(painter, P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Counting)
-        self.assertEqual(calls, {"body": 5, "hands": 4, "points": 5, "pose": 7, "request": 8})
+        # 画材とレイヤーの直し（e04c7bd）で土台の検品の結果を持ち続けるようになり、下塗りの出口で土台を姿勢・頼んだ物の模型で
+        # 読み直す 1 回ずつが無くなった（取り込む前は pose 7・request 8）。ラフ画とアタリの線はこの数を増やさない
+        self.assertEqual(calls, {"body": 5, "hands": 4, "points": 5, "pose": 6, "request": 7})
         self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 4)
         nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
         self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
@@ -686,21 +725,41 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         self.assertGreater(measure[0], first)
         self.assertGreater(lines_[0], measure[0])
 
-    def test_atari_mend_saves_the_color_pencil_picture(self):
-        """アタリを直した回に保存する工程の絵は色鉛筆の線の絵（鉛筆の下描きの人形ではない）"""
+    def test_atari_mend_saves_the_mended_picture_and_redraws_the_lines(self):
+        """アタリを直した回に保存する工程の絵は直した結果の絵（直す前の絵と違う画素がある）。利用者に見せるアタリのレイヤーは、
+        直したあとの下描きから引き直した色鉛筆の線で、窓へもアタリのレイヤーとして渡る（記録の絵と見せる絵を別に持つ）"""
+        first = []
+
         class Broken(PointsClean):
             @staticmethod
             def body(image, prompt, tags=None):
                 return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
 
+            @classmethod
+            def points(cls, image):
+                # 土台のあとの絵（直した下描き）では人物が右へ 8 画素動いたと読む。線が下描きに付いて動くかを見る
+                first.append(first[0] if first else image)
+                got = PointsClean.points.__func__(cls, image)
+                dx = 0 if image is first[0] else 8
+                return {"readable": True, "points": {k: (v[0] + dx, v[1]) for k, v in got["points"].items()}}
+
+        shown = []
         with TemporaryDirectory() as d:
-            got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Broken)
+            got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Broken,
+                              on_preview=lambda im: shown.append(im) if phases.PHASE_TAG in im.info else None)
             rows = [r for r in got["history"] if r["phase"] == "アタリ"]
             mends = [m["image"] for r in rows for m in r.get("mends", []) if m.get("image")]
-            self.assertTrue(mends, rows)
-            for path in mends:
-                a = np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
-                self.assertGreater(int((a[..., 2] - a[..., 0]).max()), 40, path)   # 水色の色鉛筆の線がある
+            self.assertGreaterEqual(len(mends), 2, rows)
+            pics = [np.asarray(Image.open(path).convert("RGB"), dtype=np.int16) for path in mends]
+        for a in pics:
+            self.assertLessEqual(int((a[..., 2] - a[..., 0]).max()), 40)   # 色鉛筆の線の絵ではなく、直した鉛筆の下描き
+        for a, b in zip(pics, pics[1:]):
+            self.assertGreater(int(np.abs(a - b).max()), 0)   # 直しごとに直した結果を残す（同じ線の絵を何度も保存しない）
+        atari = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] == "アタリ"]
+        self.assertGreaterEqual(len(atari), 2, len(atari))   # 描いた線と、直したあとに引き直した線
+        last = np.asarray(atari[-1].convert("RGB"), dtype=np.int16)
+        self.assertGreater(int((last[..., 2] - last[..., 0]).max()), 40)
+        self.assertTrue(atari[-1].info[phases.PHASE_TAG].get("strokes"))
 
     def test_base_is_not_called_rough_while_the_model_paints(self):
         """模型が土台を描いている間は「ラフ画を描いています」と言わない。鉛筆が描くときに言う"""
@@ -718,6 +777,27 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         pencil = [k for k, m in enumerate(said) if m.startswith("ラフ画を描いています（鉛筆で")]
         self.assertTrue(pencil, said)
         self.assertGreater(pencil[0], first)
+
+
+class BenchDrawsTest(unittest.TestCase):
+    """測る台の draws（Actions の precise-fast）が、利用者と同じ道でラフ画とアタリを描き、見せる絵と記録を残すこと。
+    前は体の点も「読めない」にする検品で流し、本物の模型の回のラフ画とアタリが必ず主役の塊の目印になった"""
+
+    def test_draws_read_points_and_keep_the_shown_pictures(self):
+        from unittest import mock
+        from atelier.bench import phase_bench as pb
+        self.assertIsNot(pb.DrawChecks.points, pb.NoChecks.points)   # 体の点だけは本物で読む
+        with TemporaryDirectory() as d, mock.patch.object(pb.DrawChecks, "points", PointsClean.points), \
+                mock.patch("builtins.print"):
+            got = pb.run_draws(Path(d), Rec(), P, 7, (64, 96))
+            rows = {r["phase"]: r for r in got["rows"]}
+            files = {k: (Path(d) / "draws" / rows[k]["file"]).is_file() for k in ("ラフ画", "アタリ")}
+        self.assertEqual(files, {"ラフ画": True, "アタリ": True})
+        self.assertEqual(rows["ラフ画"]["sketch"]["rough"]["frame"], "figure")
+        self.assertTrue(rows["ラフ画"]["sketch"]["rough"]["pencil"])
+        self.assertEqual(set(rows["ラフ画"]["sketch"]["rough_seconds"]), {"base", "checks", "frame", "strokes"})
+        self.assertEqual(rows["アタリ"]["sketch"]["atari"]["frame"], "figure")
+        self.assertTrue(rows["アタリ"]["sketch"]["atari"]["pencil"])
 
 
 class StrokeRenderTest(unittest.TestCase):
