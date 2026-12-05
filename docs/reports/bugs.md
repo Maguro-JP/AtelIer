@@ -1362,12 +1362,12 @@
 
 ## B-114 模型の要る試験 21 ファイル（tests/needs_models.txt）が、Actions の回帰の試験では飛ばされ、手元では落ちるので、どこでも流れていない
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 15:53
 - 知った所: 0.1.130 をまとめるときの確かめ（手元で落ちた 5 ファイルを Actions のログで探した）
 - 症状: Actions の regression は torch と diffusers を入れないので、scripts/run_tests.py が tests/needs_models.txt の 21 ファイル（test_layerkeep、test_redpenfix、test_words、test_works、test_backui など）を飛ばす。手元の torch の無い環境では、同じファイルのうち描かない所まで落ちる。赤ペン・レイヤー・言葉・欄の試験が、変更を確かめる所のどこでも流れていない。帳簿の B-100 の「Actions では通る」は誤りで、飛ばされている。空の torch と diffusers のフォルダーを PYTHONPATH に置くと、test_layerkeep と test_redpenfix は main でも通る
 - 再現の手順: Actions の regression のログで test_layerkeep を探す（出てこない。「モデルの部品が無いので 21 ファイルを飛ばした」と出る）
-- 直したコミット:
+- 直したコミット: ebbd331
 - 修正版:
 - 直した日:
 - 担当: bug-squad b-114（2026-12-05 15:53）
@@ -1377,7 +1377,7 @@
 - 状態: 未修正
 - 見つけた日: 2026-12-05 16:20
 - 知った所: 0.1.130 の PR の確かめ（試験だけのコミットに Actions の実行が無かった）
-- 症状: .github/workflows/atelier-e2e.yml の push の paths に tests/** が無い。試験だけを直した・足したコミットは、どこの Actions でも確かめられないままマージできる
+- 症状: .github/workflows/atelier-e2e.yml の push の paths に tests/** と scripts/** が無い。試験だけを直した・足したコミットは、どこの Actions でも確かめられないままマージできる
 - 再現の手順: tests/ の下だけを変えたコミットをブランチへ push し、そのコミットの Actions の実行が 1 本も無いことを見る
 - 直したコミット:
 - 修正版:
@@ -1434,6 +1434,63 @@
 - 知った所: 手元でほかの試験と並べて流したとき（落ちたときの出力は残していない）
 - 症状: 1 本だけで流すと 4 件とも通る。並べて流して負荷が高いときに落ちたことがあるが、落ち方を控えていないので、試験の待ち方の問題か、アプリの側の問題かは分かっていない
 - 再現の手順: ほかの試験を 4 本以上並べて流しながら、QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_hidden_redpen_kept を繰り返し流す
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-121 「ちびキャラにする」を押しても何も起きない（窓の _start_job が別の関数に隠れている）
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 16:39
+- 知った所: B-114 の担当（今まで流れていなかった tests.test_shortcuts.ModelTest.test_chibi が落ちた）
+- 症状: Window.make_chibi（atelier/app/window/ai_results.py）は self._start_job(label, kind, job) を 3 つの引数で呼ぶが、窓の _start_job は AiDrawingMixin._start_job(self, text)（atelier/app/window/ai_drawing.py。#99 で足した物）に決まり、AiResultsMixin._start_job(self, label, kind, job) を隠している。TypeError になり、加工が始まらない。3 つの引数で呼ぶ所はこの 1 か所
+- 再現の手順: B-114 の直しのブランチで QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_shortcuts.ModelTest.test_chibi を流し、TypeError: AiDrawingMixin._start_job() takes 2 positional arguments but 4 were given で落ちることを見る
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad b-121（2026-12-05 16:39）
+
+## B-122 日本語の書体が無い環境で、おすすめの配置（1280×720）の履歴の欄に縦の流す棒が出る
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 16:39
+- 知った所: B-114 の担当（今まで流れていなかった tests.test_panels.OverflowTest.test_no_scrollbars_in_presets が Actions で落ちた）
+- 症状: atelier/ui/layouts.py の fit_ai と settle は AI の欄の高さだけを見て配り直す。書体が DejaVu だけのとき、AI の欄が 438 から 458 に伸びたあと、履歴の欄が一番小さい高さ（140）より下の 122 になり、16 画素足りずに流す棒が出る。手元の書体では AI の欄をタブで重ねる道に入るので出ない。利用者の Windows の書体で出るかは確かめていない
+- 再現の手順: DejaVu だけの fonts.conf を FONTCONFIG_FILE に渡し、QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_panels.OverflowTest.test_no_scrollbars_in_presets を流す
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad b-122（2026-12-05 16:39）
+
+## B-123 tests/test_words.py に同じ名前の試験が 2 つあり、前の 1 つが流れていない
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 16:39
+- 知った所: B-114 の担当（pyflakes の警告）
+- 症状: WordsTimeoutTest に test_healthy_stream_passes_through が 2 つある。あとの定義が前の定義を隠すので、前の 1 本（def は 30、流れるのは 29）は一度も流れていない
+- 再現の手順: python3 -m pyflakes tests/test_words.py で、同じ名前の重なりの警告が出ることを見る
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-124 run_tests.py --save-seconds を一部のファイルだけで流すと、秒の表のほかの行まで書き換わる
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 16:39
+- 知った所: B-114 の担当
+- 症状: scripts/run_tests.py の --save-seconds は、流していないファイルの行の 3 を 3.0 に書き換える。差分に関わりの無い行が混ざる
+- 再現の手順: python3 scripts/run_tests.py --save-seconds test_version を流し、git diff tests/shard_seconds.json に流していないファイルの行が出ることを見る
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-125 試験の中で飛ばしている 72 本のうち、空の部品で流せる物が残っているかを見ていない
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 16:39
+- 知った所: B-114 の担当（流す台本の新しい表示で、飛ばしている本数が見えた）
+- 症状: Actions の回帰の試験 4 組で、試験の中で飛ばしている物が 6・13・16・37 の 72 本ある（B-114 で直した 21 ファイルの分は 4 本）。tests/test_draw.py の needs_models の 20 本など、描く部品の中身を使わないのに飛ばしている試験が残っているかもしれない
+- 再現の手順: python3 scripts/run_tests.py を流し、まとめの行の飛ばした本数と、ファイルごとの飛ばした訳を読む
 - 直したコミット:
 - 修正版:
 - 直した日:
