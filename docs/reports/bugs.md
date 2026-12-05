@@ -20,12 +20,12 @@
 
 ## B-001 IP-Adapter を読んだ印 _ref が _pipe と _inpaint で共有され、参考画像付きの描く・直すが AttributeError で落ちる
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（aimode、atelier/ai/engine.py:1807）
 - 症状: IP-Adapter を読んだ印 _ref が _pipe と _inpaint で共有され、参考画像付きの描く・直すが AttributeError で落ちる
 - 再現の手順: _pipe と _inpaint の偽物（load_ip_adapter で自分の image_encoder を立て、__call__ で ip_adapter_image を受けたら image_encoder が None なら AttributeError を出す物）を Painter に入れ、_use_reference(inpaint, ref) のあと _use_reference(pipe, ref) を呼び、pipe 側の load_ip_adapter が呼ばれることを確かめます。本物の経路は Actions の小さな SDXL で『参考画像付きの fix → 参考画像付きの paint』を流して落ちないことを見ます。
-- 直したコミット:
+- 直したコミット: 28f53c2
 - 修正版:
 - 直した日:
 - 担当: bug-squad aimode-1（2026-12-05 09:14）
@@ -44,12 +44,12 @@
 
 ## B-003 discard_unused_redpen がレイヤーを減らしても元に戻すの記録を直さないので、元に戻すで IndexError になるか、別のレイヤーが変わります
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（canvas、atelier/files/work_keep.py:56）
 - 症状: discard_unused_redpen がレイヤーを減らしても元に戻すの記録を直さないので、元に戻すで IndexError になるか、別のレイヤーが変わります
 - 再現の手順: 4 枚のキャンバスを作り、3 枚目に redpen=True と visible=False を付けます。4 枚目（番号 3）に snapshot() を積んで描いてから discard_unused_redpen(canvas) を呼び、そのあと undo() を呼びます。例外が出ないこと、そして len(undo_stack)==len(undo_names) であることを確かめます。
-- 直したコミット:
+- 直したコミット: 9c8e864
 - 修正版:
 - 直した日:
 - 担当: bug-squad canvas-3（2026-12-05 09:14）
@@ -68,12 +68,12 @@
 
 ## B-005 show_image が読めない絵を確かめないので、壊れた画像や 256MB を超える画像を開くと 0×0 のキャンバスになり、前の絵も戻せません
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（canvas、atelier/paint/canvas.py:336）
 - 症状: show_image が読めない絵を確かめないので、壊れた画像や 256MB を超える画像を開くと 0×0 のキャンバスになり、前の絵も戻せません
 - 再現の手順: 中身の壊れた .png（数バイトの文字だけのファイル）を作り、線を描いたキャンバスで open_path を呼びます。キャンバスの大きさが前のままであること、知らせが出ること、元に戻すで前の線へ戻れることを確かめます。QImageReader.setAllocationLimit(1) を設定して 1024×1024 の PNG を開いても同じことを確かめられます。
-- 直したコミット:
+- 直したコミット: d9301a3
 - 修正版:
 - 直した日:
 - 担当: bug-squad canvas-5（2026-12-05 09:14）
