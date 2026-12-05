@@ -28,8 +28,12 @@ def _n(s: str) -> int:
 
 
 _N = r"(\d+|[０-９]+|[一二三四五六七八九十])"
-# 繰り返し。「5 枚描いて」「3 回繰り返して」「4 回描き直して」。1・2・4 枚は AI の欄の枚数でも描けるが、文の頼みは順に描いて揃える
-_REPEAT = re.compile(_N + r"\s*(?:枚|回|times|pictures|images)")
+# 繰り返し。「5 枚描いて」「3 回繰り返して」「4 回描き直して」。1・2・4 枚は AI の欄の枚数でも描けるが、文の頼みは順に描いて揃える。
+# 「枚」「回」は、すぐ後に描く・繰り返す言葉が続くときだけ回数と読む。「6枚の翼を持つ天使」「3回転ジャンプ」の「枚」「回」は
+# 描く物を数える頼みの語で、どこにあっても回数と読むと、同じ絵を何枚も描き、頼みから数の語が消えて模型に渡っていた
+_REPEAT_VERB = (r"(?=\s*(?:ほど|くらい|ぐらい|ずつ|も|は)?\s*[、,]?\s*"
+                r"(?:描|書い|かいて|繰り返|繰返|くり返|くりかえ|生成|作っ|作成|つくっ|出力|お願い|ください|下さい))")
+_REPEAT = re.compile(_N + r"\s*(?:(?:枚|回)" + _REPEAT_VERB + r"|times|pictures|images)")
 _KEEP_BEST = re.compile(r"(良い|よい|いい|一番|いちばん|最も良い|ベスト|best)(の|もの|物|絵)?(を|だけ)?(残|選|取っ|keep|pick)\w*?(して|て)?", re.I)
 # 時刻。「10 分後に」「1 時間後に」「毎晩」「毎朝」「毎日 21 時に」
 _AFTER = re.compile(_N + r"\s*(分|時間)\s*(後|あと)|in\s+(\d+)\s*(minutes?|hours?)", re.I)
@@ -131,7 +135,8 @@ def parse(text: str, finishers=None, now: float | None = None) -> Plan:
     m = _REPEAT.search(text)
     if m and _n(m.group(1)) > 1:
         p.repeat = _n(m.group(1))   # 枚数は利用者の数のまま（枚数の欄と同じ。上限で縛らない。止めるのは利用者）
-        rest = rest.replace(m.group(0), " ")
+        # 見つけた所だけを抜く。replace で同じ字を全部消すと「3枚の翼の天使を3枚描いて」の物の数まで消えた
+        rest = rest[:m.start()] + " " + rest[m.end():]
     if _KEEP_BEST.search(text):
         p.keep_best = True
         rest = _KEEP_BEST.sub(" ", rest)
