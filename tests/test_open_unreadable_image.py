@@ -73,11 +73,12 @@ class WindowOpenUnreadableTest(unittest.TestCase):
 
     def _open_and_check(self, path: Path):
         keep = (self.w.work_key, self.w.inspect_prompt, self.w.source_path, self.w.dirty)
+        undo_before = len(self.w.canvas.undo_stack)   # 開いた絵（B-006 で前の絵を 1 手積む）と描いた線の分
         with mock.patch.object(self.w, "notify") as told:
             self.w.open_path(str(path))
         self.assertEqual(self.w.canvas.size_px(), (320, 240))
         self.assertEqual(self.w.canvas.flatten(), self.drawn)              # 前の絵がそのまま残る
-        self.assertEqual(len(self.w.canvas.undo_stack), 1)                # 元に戻すの履歴を消さない
+        self.assertEqual(len(self.w.canvas.undo_stack), undo_before)      # 元に戻すの履歴を消さず、増やしもしない
         self.assertEqual((self.w.work_key, self.w.inspect_prompt, self.w.source_path, self.w.dirty), keep)
         self.assertEqual(told.call_count, 1)                               # 開けなかったことを知らせる
         self.assertEqual(told.call_args.args[1], "error")

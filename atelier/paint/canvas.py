@@ -339,9 +339,14 @@ class Canvas(QGraphicsView):
     def show_image(self, path: str):
         """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す。
         読めない絵（壊れた・Qt の読み込みの上限を超える）は _load が止める。前は確かめずに 0×0 のキャンバスにし、
-        元に戻すの履歴も消していたので、前の絵に戻れなかった"""
+        元に戻すの履歴も消していたので、前の絵に戻れなかった。
+        前の絵は 1 手として積み、「元に戻す」で戻せる（新しいキャンバス・replace_with_image と同じ）。
+        前は元に戻すの記録ごと消していたので、開くだけで保存していない絵が確かめも無く捨てられ、戻せなかった"""
         img = _load(path)
-        self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1)
+        keep = bool(self.layers)
+        if keep:
+            self.snapshot_all()
+        self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1, keep_undo=keep)
 
     def replace_with_image(self, path: str, name: str = "AI の絵"):
         """AI が新しく描いた絵に、キャンバスを置き換える。一番下に透明の「レイヤー 1」、その上に AI の絵を置く。
@@ -441,7 +446,8 @@ class Canvas(QGraphicsView):
         self.current = next((idx for idx, l in enumerate(self.layers) if l is cur_layer), len(self.layers) - 1)
         self.rebuild()
 
-    def _reset(self, layers: list[Layer], current: int):
+    def _reset(self, layers: list[Layer], current: int, keep_undo: bool = False):
+        """絵を替える。keep_undo なら元に戻すの記録を残す（呼び手が前の絵を先に積んでおく）"""
         self.document_reset.emit()
         self.layers, self.current = layers, current
         self._spare = None
@@ -449,10 +455,11 @@ class Canvas(QGraphicsView):
         self.sym_center = None   # 新しい絵では軸を真ん中に戻す
         self._clear_marks()
         self.set_selection(None)
-        self.undo_stack.clear()
-        self.redo_stack.clear()
-        self.undo_names.clear()
-        self.redo_names.clear()
+        if not keep_undo:
+            self.undo_stack.clear()
+            self.redo_stack.clear()
+            self.undo_names.clear()
+            self.redo_names.clear()
         self.history_changed.emit()
         self.rebuild()
         w, h = self.size_px()
