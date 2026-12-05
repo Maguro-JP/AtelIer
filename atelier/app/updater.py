@@ -75,5 +75,11 @@ def download(url: str, on_progress=None) -> Path:
             got += len(chunk)
             if on_progress and total:
                 on_progress(got, total)
+    if total and got != total:
+        # http.client の read(amt) は、Content-Length に届く前に相手が閉じても例外を出さずに b"" を返す。
+        # 途中までの Setup.exe を置くと「取りました」と出て、壊れた物を開かせるので、置かずに止める。
+        # この取り方は続きから取らない（毎回始めから書く）ので、使い道の無い .part は消す
+        part.unlink(missing_ok=True)
+        raise ConnectionError(f"途中で切れました（{total} バイトのうち {got} バイト）。もう一度取ってください")
     part.replace(dest)
     return dest
