@@ -717,7 +717,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     n = len(phase_info)
     st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
           "layers": {}}   # レイヤー: 線画・清書・下塗りを別々に残す。表示と検品は合成した st["image"] で行う
-    memo = {"measured": {}, "check": False}   # 測った結果を使い回す（同じ絵を 2 度測らない）
+    memo = {"measured": {}, "check": False, "shape_unsure": []}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
     # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
@@ -2576,8 +2576,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if pz.get("readable"):
                         fl += list(pz.get("bad", []))
             out = [f for f in fl if items.item_of(f) in items.SHAPE_ITEMS] if ok else None
+            unsure = unjudged_of(req)
+            if out is not None:
+                # 入り口と出口の 2 枚を比べるので、新しい 2 枚だけを持つ（工程ごとの絵を溜めない）
+                memo["shape_unsure"] = [e for e in memo["shape_unsure"] if e[0] is not img][-1:] + [(img, [f for f in out if f in unsure])]
         memo["shape"] = (img, st["prompt"], out)
         return out
+
+    def unjudged_of(req):
+        """頼んでいない物のうち、頼みの一部かを思考の模型が判断できなかった物（request_check の judged・inv_judged が False）。
+        判断できた物の言葉と同じ文は外す（判断できた方を正にする）。崩れとしては数える物で、工程の出力を捨てる理由にだけしない"""
+        sure, unsure = set(), set()
+        for got, judged in ((_extra(req), req.get("judged", True)), (_inventory(req), req.get("inv_judged", True))):
+            (unsure if judged is False else sure).update(got)
+        return unsure - sure
+
+    def unsure_in(img, flaws):
+        """shape_of が測った img の崩れのうち、判断できなかった頼んでいない物"""
+        got = next((e[1] for e in memo["shape_unsure"] if e[0] is img), [])
+        return [f for f in flaws if f in got]
 
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はサムネイルとアタリで直しきっているので、
@@ -2599,9 +2616,26 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         after_f = shape_of(cur)
         if before_f is None or after_f is None:
             return
-        if _severity(after_f) <= _severity(before_f) + 0.5:
+        # 出力を捨てる理由にするのは、形・数そのものの崩れ（人数、手・足・顔、骨組み、物の数と重複、描かれていない物）と、
+        # 思考の模型が頼みの一部ではないと判断できた頼んでいない物だけ。判断できなかった頼んでいない物（線の絵と色の絵で
+        # タグの読みが揺れた顔や服の語: closed mouth、long sleeves）で工程の絵を丸ごと捨てると、線画が出ず下塗りが
+        # 土台に戻った（precise-real run 47510255575、B-148）。判断できなかった物は捨てずに、残った崩れとして数える（2026-12-02）
+        unsure_after = unsure_in(cur, after_f)
+        hard_before = [f for f in before_f if f not in unsure_in(ref, before_f)]
+        hard_after = [f for f in after_f if f not in unsure_after]
+        if _severity(hard_after) <= _severity(hard_before) + 0.5:
+            kept = [f for f in unsure_after if f not in before_f]
+            if kept:
+                row["shape_kept"] = kept
+                for f in kept:
+                    it = items.item_of(f)
+                    remaining.setdefault(it, [])
+                    if f"{names[i]}: {f}" not in remaining[it]:
+                        remaining[it].append(f"{names[i]}: {f}")
+                say(f"「{names[i]}」で頼みの一部か判断できなかった物が新しく読めました（{'、'.join(kept[:3])}）。"
+                    "工程の出力は採り、残った崩れとして数えます")
             return
-        new = [f for f in after_f if f not in before_f] or list(after_f)
+        new = [f for f in hard_after if f not in hard_before] or list(hard_after)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
         st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
