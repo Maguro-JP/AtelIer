@@ -1787,7 +1787,8 @@ class CountLimitTest(unittest.TestCase):
 
 class PreviewTest(unittest.TestCase):
     """Pro モードでも、描いている途中の絵と工程ごとの絵を窓に渡す（描いている所を画面に見せる）。
-    最初に渡すのは描けたラフ画で、その次は線画から先。土台（色の一発の絵）とアタリの絵は、キャンバスへ出さない（利用者の決まり）"""
+    最初に渡すのは描けたラフ画で、その次はアタリ（「アタリ」のレイヤーに描く）、その次が線画から先。
+    土台（色の一発の絵）と目的の絵は、キャンバスへ出さない（利用者の決まり）"""
 
     def test_each_phase_image_is_shown(self):
         shown, now, phases_shown = [], [""], []
@@ -1804,12 +1805,16 @@ class PreviewTest(unittest.TestCase):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=say, checks=checks(False)[0], on_preview=show)
         self.assertTrue(shown)
         # 最初に見せるのはラフ画。ラフ画の工程で渡すのは描けたラフ画の 1 枚だけで（土台と、模型の拡散の途中の絵は渡さない）、
-        # その次に渡すのは線画。アタリの絵は 1 枚も渡さない
+        # その次に渡すのはアタリで、線画はアタリより後。目的の絵は 1 枚も渡さない
         self.assertTrue(phases_shown[0].startswith("ラフ画"), phases_shown)
         self.assertEqual(len([p for p in phases_shown if p.startswith("ラフ画")]), 1, phases_shown)
         self.assertEqual((shown[0].info.get(phases.PHASE_TAG) or {}).get("phase"), "ラフ画")
-        self.assertTrue(next(p for p in phases_shown if not p.startswith("ラフ画")).startswith("線画"), phases_shown)
-        self.assertFalse(any(p.startswith(("アタリ", "目的")) for p in phases_shown), phases_shown)
+        self.assertTrue(next(p for p in phases_shown if not p.startswith("ラフ画")).startswith("アタリ"), phases_shown)
+        first_line = next(i for i, p in enumerate(phases_shown) if p.startswith("線画"))
+        self.assertFalse(any(p.startswith(("ラフ画", "アタリ")) for p in phases_shown[first_line:]), phases_shown)
+        self.assertFalse(any(p.startswith("目的") for p in phases_shown), phases_shown)
+        layers = [(im.info.get(phases.PHASE_TAG) or {}).get("layer") for im in shown]
+        self.assertIn("アタリ", layers)
         same = [k for k in range(1, len(shown)) if list(shown[k].getdata()) == list(shown[k - 1].getdata())]
         self.assertEqual(same, [])   # 同じ絵を続けて出さない
         # 出すのは、描いている途中の絵と、絵が変わった工程だけ
@@ -1882,7 +1887,7 @@ class PreviewTest(unittest.TestCase):
 
 
 class PhaseWorkShownTest(unittest.TestCase):
-    """ラフ画と、線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。アタリの絵は渡さない（利用者の決まり）。
+    """ラフ画・描けたアタリ・線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。印の layer は窓が描くレイヤー。目的の絵は渡さない。
     「工程 i/N」は 1 から順に、飛ばずに進む"""
 
     def test_drawn_phases_tagged_and_numbers_in_order(self):
@@ -1897,7 +1902,9 @@ class PhaseWorkShownTest(unittest.TestCase):
         self.assertTrue(tagged)   # 工程の絵が窓に届かないと落ちる
         self.assertEqual(phases.SHOW_FROM, "ラフ画")
         self.assertEqual(tagged[0]["phase"], "ラフ画", tagged)   # 最初に見せるのはラフ画
-        self.assertEqual(next(t["phase"] for t in tagged if t["phase"] != "ラフ画"), "線画", tagged)   # ラフ画の次は線画（アタリは出さない）
+        self.assertEqual(next(t["phase"] for t in tagged if t["phase"] != "ラフ画"), "アタリ", tagged)   # ラフ画の次は描けたアタリ（新規レイヤー）
+        self.assertEqual({t["phase"]: t["layer"] for t in tagged}.get("下塗り"), "塗り", tagged)   # 色の工程は「塗り」のレイヤーに描く
+        self.assertTrue(all(t["layer"] == phases.layer_of(t["phase"]) for t in tagged), tagged)
         self.assertEqual((tagged[0]["no"], tagged[0]["need"] > 1), (1, True), tagged[0])   # 進みの欄の「工程 1/N」と同じ番号を持つ
         self.assertTrue(all(phases.NAMES.index(t["phase"]) >= first for t in tagged), tagged)
         self.assertFalse(any(t["phase"] in phases.NO_PREVIEW for t in tagged), tagged)
@@ -1913,9 +1920,10 @@ class PhaseWorkShownTest(unittest.TestCase):
 
 
 class WorkLayerTest(unittest.TestCase):
-    """窓は印の付いた工程の絵を、一番上の作業用のレイヤー 1 枚に置き直して見せる。元の絵は変えず、元に戻すで消せる"""
+    """窓は印の付いた工程の絵を、種類ごとのレイヤー（アタリ・塗り など）に置いて見せる。元の絵は変えず、元に戻す 1 回で全部消せる
+    （細かい数え（不透明度、透明の割合、見えている絵の差、筆のこま）は tests/test_pro_layers.py）"""
 
-    def test_work_layer_on_top_and_undoable(self):
+    def test_pro_layers_on_top_and_undoable(self):
         from PIL import Image
         from atelier.app.main_window import Window
         from tests.test_editing import app
@@ -1926,20 +1934,23 @@ class WorkLayerTest(unittest.TestCase):
         w.canvas.new_canvas(64, 64) if hasattr(w.canvas, "new_canvas") else None
         before = [(l.name, l.visible) for l in w.canvas.layers]
         w.thread = object()   # 描いている間だけ受け取る
-        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り")), 1):
-            im = Image.new("RGB", (64, 64), c)
-            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k}
+        line = Image.new("RGB", (64, 64), "white")
+        line.paste((10, 10, 10), (10, 10, 54, 14))
+        for k, (im, name) in enumerate(((line, "アタリ"), (Image.new("RGB", (64, 64), (200, 50, 50)), "下塗り"),
+                                        (Image.new("RGB", (64, 64), (60, 50, 200)), "影")), 1):
+            im = im.copy()
+            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
             w.show_preview(im)
             qapp.processEvents()
         w.thread = None
+        w._phase_player.finish()
+        names = [l.name for l in w.canvas.layers]
+        self.assertEqual(names[len(before):], ["アタリ", "塗り"], names)   # 同じ種類（塗り）の 2 枚目でレイヤーを増やさない
         top = w.canvas.layers[-1]
-        self.assertTrue(top.visible and top.name.startswith(w.WORK_LAYER), [l.name for l in w.canvas.layers])
-        self.assertIn("下塗り", top.name)
-        self.assertEqual(sum(1 for l in w.canvas.layers if l.name.startswith(w.WORK_LAYER)), 1)
-        self.assertEqual(top.image.pixelColor(5, 5).red(), 200)   # 2 回目の絵に置き直した
-        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:-1]], before)   # 元のレイヤーはそのまま
+        self.assertEqual((top.image.pixelColor(5, 5).red(), top.image.pixelColor(5, 5).blue()), (60, 200))   # 2 回目の絵に置き直した
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:len(before)]], before)   # 元のレイヤーはそのまま
         w.canvas.undo()
-        self.assertFalse(any(l.name.startswith(w.WORK_LAYER) for l in w.canvas.layers))
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
 
 
 class NoSketchModelTest(unittest.TestCase):

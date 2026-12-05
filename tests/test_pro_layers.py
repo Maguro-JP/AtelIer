@@ -1,0 +1,281 @@
+"""Pro モードの 1 枚を、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・塗り）で描く（利用者の決まり、2026-12-05）。
+
+本物の窓（offscreen の Window）に、phases.draw が渡すのと同じ印の付いた工程の絵を順に流し、数で確かめる:
+- レイヤーの名前と順。紙は前の絵があるキャンバスにだけ足す。新規レイヤーは一番上に足し、名前に工程の番号を入れない
+- 各時点の不透明度と表示（アタリでラフ画 0.4、線画でアタリ 0.4・ラフ画 0.15、色でラフ画とアタリを隠す）
+- 線のレイヤーは線だけ（透明な画素が大半。前は白い紙ごとの不透明な絵で塗っていた）
+- 色の工程で見えている絵（canvas.flatten）は工程の絵と同じ（差の平均 1 未満）
+- 同じ種類の絵でレイヤーが増えない。描き終わりは Pro のレイヤーを残して前の絵を置き換え、元に戻すで戻る
+- 工程の絵が届くたびに筆（brush_reveal.Player）のこまが 1 つ以上進む。筆が動かせないときは黙らずに知らせる
+"""
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from atelier.ai import phases  # noqa: E402
+from atelier.paint import pro_layers as pro  # noqa: E402
+
+import importlib.util  # noqa: E402
+HAVE_SCIPY = importlib.util.find_spec("scipy") is not None   # 筆の運び（brush_reveal.Plan）は scipy で作る
+
+W, H = 128, 192
+
+
+def lines(width: int, gray: int) -> Image.Image:
+    im = Image.new("RGB", (W, H), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse([20, 15, 108, 100], outline=(gray,) * 3, width=width)
+    g.rectangle([35, 100, 93, 180], outline=(gray,) * 3, width=width)
+    return im
+
+
+def colored(k: int) -> Image.Image:
+    im = Image.new("RGB", (W, H), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse([20, 15, 108, 100], fill=(240, 200 - 20 * k, 170), outline=(20, 20, 20), width=2)
+    g.rectangle([35, 100, 93, 180], fill=(60 + 30 * k, 90, 200), outline=(20, 20, 20), width=2)
+    return im
+
+
+LAYER = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "線の仕上げ": "線画"}   # phases.layer_of と同じ（印は phases.py が付ける）
+SEQ = [("ラフ画", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20)), ("線画", lines(4, 10)),
+       ("下塗り", colored(0)), ("影", colored(1)), ("仕上げ", colored(2))]
+
+
+def mad(a: Image.Image, b: Image.Image) -> float:
+    x = np.asarray(a.convert("RGB").resize(b.size), np.float32)
+    return float(np.abs(x - np.asarray(b.convert("RGB"), np.float32)).mean())
+
+
+class ProLayersWindowTest(unittest.TestCase):
+    def setUp(self):
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from tests.test_draw import FakePainter, FakeWords
+        from tests.test_editing import app
+        self.qapp = app()
+        self.d = Path(self.enterContext(TemporaryDirectory()))
+        self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
+        self.w.tour_first = lambda *a, **k: False
+        self.w.resize(1100, 760)
+        self.w.show()
+        self.qapp.processEvents()
+        self.said = []
+        real_say = self.w.say
+        self.w.say = lambda text, *a, **k: (self.said.append(str(text)), real_say(text, *a, **k))[1]
+        self.addCleanup(self._close)
+
+    def _close(self):
+        pl = getattr(self.w, "_phase_player", None)
+        if pl is not None:
+            pl.finish()
+        self.w.thread = None
+        self.w.dirty = False
+        self.w.close()
+
+    def flat(self) -> Image.Image:
+        from atelier.app.window.image_convert import qimage_to_pil
+        return qimage_to_pil(self.w.canvas.flatten())
+
+    def layer(self, name):
+        return next((l for l in self.w.canvas.layers if l.name == name), None)
+
+    def state(self):
+        return [(l.name, round(l.opacity, 2), l.visible) for l in self.w.canvas.layers]
+
+    def send(self, phase, img, k, frames=None):
+        """工程の絵を 1 枚、描いている途中の窓に渡す（Job の preview と同じ入口）。筆のこまが 1 つ進むまで待ってから見せ終える"""
+        import atelier.paint.brush_reveal as br
+        img = img.copy()
+        img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": LAYER.get(phase, "塗り")}
+        count = {"n": 0}
+        real = br.Player._paint
+
+        def counting(player, t0, t1):
+            count["n"] += 1
+            return real(player, t0, t1)
+        self.w.thread = object()   # 描いている間だけ受け取る
+        with mock.patch.object(br.Player, "_paint", counting):
+            self.w.show_preview(img)
+            t = time.time()
+            while time.time() - t < 20 and count["n"] < 2 and self.w._phase_player.active():
+                self.qapp.processEvents()
+                time.sleep(0.005)
+        self.w._phase_player.finish()
+        self.qapp.processEvents()
+        if frames is not None:
+            frames[f"{k}:{phase}"] = count["n"]
+        return img
+
+    def test_phases_go_to_their_own_layers(self):
+        """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
+        w = self.w
+        base = [l.name for l in w.canvas.layers]
+        undo0 = len(w.canvas.undo_stack)
+        frames, seen = {}, {}
+        for k, (phase, img) in enumerate(SEQ, 1):
+            self.send(phase, img, k, frames)
+            seen[f"{k}:{phase}"] = (self.state(), self.flat(), img)
+        names = lambda st: [n for n, _o, _v in st]   # noqa: E731
+        # 1. ラフ画: 新規レイヤー「ラフ画」を一番上に足す（紙は足さない。工程の番号を名前に入れない）
+        st = seen["1:ラフ画"][0]
+        self.assertEqual(names(st), base + ["ラフ画"], st)
+        # 2. アタリ: ラフ画の不透明度を 0.4 に下げ、新規レイヤー「アタリ」
+        st = seen["2:アタリ"][0]
+        self.assertEqual(st[len(base):], [("ラフ画", 0.4, True), ("アタリ", 1.0, True)], st)
+        # 3. 線画: アタリ 0.4、ラフ画 0.15、新規レイヤー「線画」。2 枚目の線画ではレイヤーを増やさない
+        for key in ("3:線画", "4:線画"):
+            st = seen[key][0]
+            self.assertEqual(st[len(base):], [("ラフ画", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)], (key, st))
+        # 4. 色: ラフ画とアタリを隠し（消さない）、新規レイヤー「塗り」。影・仕上げでは増やさない
+        for key in ("5:下塗り", "6:影", "7:仕上げ"):
+            st = seen[key][0]
+            self.assertEqual(st[len(base):], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True), ("塗り", 1.0, True)],
+                             (key, st))
+        # 5. 色の工程では、見えている絵は工程の絵と同じ
+        for key in ("5:下塗り", "6:影", "7:仕上げ"):
+            _st, shown, img = seen[key]
+            self.assertLess(mad(shown, img), 1.0, key)
+        # 6. 線画の時点の見えている絵も線画の絵に近い（薄いラフ・アタリが透ける分だけ違う）
+        self.assertLess(mad(seen["4:線画"][1], SEQ[3][1]), 2.0)
+        # 7. 線のレイヤーは線だけ: 透明な画素が大半で、不透明な所は線の暗い所
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        for name in ("ラフ画", "アタリ", "線画"):
+            rgba = qimage_to_pil_rgba(self.layer(name).image)
+            self.assertGreater(pro.transparent_share(rgba), 0.8, name)
+            a = np.asarray(rgba)
+            inked = a[..., 3] > 0   # 鉛筆の薄い線は半透明になる（暗さを不透明度に移す）
+            self.assertTrue(inked.any(), f"{name} に線が無い")
+            self.assertLess(float(a[inked][:, :3].mean()), 160.0, f"{name} の線の所が白い")
+        # 8. 「塗り」は下の見え方と違う所だけ（白い紙の所は透明のまま）
+        paint = qimage_to_pil_rgba(self.layer("塗り").image)
+        self.assertGreater(pro.transparent_share(paint), 0.2)
+        self.assertEqual(paint.getpixel((2, 2))[3], 0)
+        # 9. 元に戻す 1 回で Pro のレイヤーは全部消え、前の大きさのキャンバスに戻る
+        self.assertEqual(len(w.canvas.undo_stack) - undo0, 1)
+        w.canvas.undo()
+        self.assertEqual([l.name for l in w.canvas.layers], base)
+        # 10. 筆: 工程の絵が届くたびに、こまが 1 つ以上進む（線画・塗りでも）
+        if HAVE_SCIPY:
+            self.assertTrue(all(n >= 1 for n in frames.values()), frames)
+
+    def test_paper_on_prior_picture_and_final_replaces_it(self):
+        """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻すで戻る）"""
+        from PySide6.QtGui import QColor
+        w = self.w
+        w.canvas.new_canvas(150, 150)
+        w.canvas.layers[1].image.fill(QColor(200, 30, 30))
+        w.canvas.rebuild()
+        before = [(l.name, l.visible) for l in w.canvas.layers]
+        for k, (phase, img) in enumerate(SEQ, 1):
+            self.send(phase, img, k)
+            if k == 1:
+                self.assertEqual([l.name for l in w.canvas.layers], [n for n, _v in before] + ["紙", "ラフ画"])
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:2]], before)   # 前の絵には触らない
+        # 紙の上なので、前の赤い絵は見えない（見えている絵は縦横比を保って収めた工程の絵）
+        shown = np.asarray(self.flat(), np.float32)
+        self.assertLess(float(shown[..., 0].mean() - shown[..., 1].mean()), 60.0)
+        final = colored(3)
+        path = self.d / "final.png"
+        final.save(path)
+        w.thread = None
+        w.job_kind = "draw"
+        w.mode.setCurrentIndex(0)
+        w.place(str(path))
+        w._phase_player.finish()
+        self.assertEqual(self.state(), [("紙", 1.0, True), ("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True),
+                                        ("塗り", 1.0, True)])
+        self.assertEqual(w.canvas.size_px(), final.size)
+        self.assertLess(mad(self.flat(), final), 1.0)   # 見えている絵は最後の絵と同じ
+        self.assertEqual(w.canvas.layers[w.canvas.current].name, "塗り")
+        w.canvas.undo()   # 置き換える前（前の絵の上に Pro のレイヤー）
+        self.assertEqual([l.name for l in w.canvas.layers][:2], [n for n, _v in before])
+        self.assertIn("塗り", [l.name for l in w.canvas.layers])
+        w.canvas.undo()   # 描き始める前
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
+
+    def test_line_art_ending_keeps_lines_only(self):
+        """線画で終わる頼み: 塗りを作らず、線画のレイヤーを最後の線にし、ラフ画とアタリを隠す。見えている絵は最後の絵と同じ"""
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ[:3], 1):
+            self.send(phase, img, k)
+        self.send("線の仕上げ", lines(5, 0), 4)
+        self.assertEqual([l.name for l in w.canvas.layers][-3:], ["ラフ画", "アタリ", "線画"])
+        final = lines(5, 0)
+        path = self.d / "line.png"
+        final.save(path)
+        w.thread = None
+        w.job_kind = "draw"
+        w.mode.setCurrentIndex(0)
+        w.place(str(path))
+        w._phase_player.finish()
+        self.assertEqual(self.state(), [("紙", 1.0, True), ("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True)])
+        self.assertLess(mad(self.flat(), final), 1.0)
+
+    def test_saved_work_file_keeps_the_layers(self):
+        """作業ファイルに保存して開き直しても、Pro のレイヤーの名前・不透明度・表示が残る"""
+        from atelier.files import project_file as project
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ[:5], 1):
+            self.send(phase, img, k)
+        want = self.state()
+        path = self.d / "work.atelier"
+        project.save(w.canvas, path)
+        w.canvas.new_canvas(32, 32)
+        project.load(w.canvas, path)
+        self.assertEqual(self.state(), want)
+
+    def test_stopped_note_names_the_layers(self):
+        """止めた・通らなかった回は、Pro のレイヤーを残し（今までの作業用のレイヤーと同じ決まり）、どこにあるかを 1 文で言う"""
+        for k, (phase, img) in enumerate(SEQ[:3], 1):
+            self.send(phase, img, k)
+        note = self.w._work_note()
+        self.assertIn("ラフ画・アタリ・線画", note)
+        self.assertIn("元に戻すで消せます", note)
+
+    def test_brush_failure_is_told(self):
+        """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""
+        import atelier.paint.brush_reveal as br
+
+        def broken(*a, **k):
+            raise ImportError("No module named 'scipy'")
+        with mock.patch.object(br, "Plan", broken):
+            self.w.thread = object()
+            img = SEQ[0][1].copy()
+            img.info[phases.PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 7, "total": 1, "layer": "ラフ画"}
+            self.w.show_preview(img)
+            t = time.time()
+            while time.time() - t < 10 and not [m for m in self.said if "筆で描き込む様子を見せられませんでした" in m]:
+                self.qapp.processEvents()
+                time.sleep(0.005)
+        told = [m for m in self.said if "筆で描き込む様子を見せられませんでした" in m]
+        self.assertEqual(len(told), 1, self.said[-3:])
+        self.assertIn("scipy", told[0])
+        self.assertIsNotNone(self.layer("ラフ画"))
+
+
+class PhaseTagTest(unittest.TestCase):
+    """phases.py が窓へ渡す印に、描くレイヤーが入る"""
+
+    def test_layer_of(self):
+        self.assertEqual([phases.layer_of(n) for n in phases.NAMES[1:]],
+                         ["ラフ画", "アタリ", "線画", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
+        self.assertEqual(phases.layer_of("線の仕上げ"), "線画")
+        self.assertEqual(phases.layer_of("サムネイル"), "ラフ画")   # 前の名前の記録
+        self.assertEqual(pro.kind_of({"phase": "影"}), "塗り")       # layer の無い前の版の印
+
+
+if __name__ == "__main__":
+    unittest.main()

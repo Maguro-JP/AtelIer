@@ -102,10 +102,9 @@ class AiResultsMixin:
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
-        from atelier.ai.phases import NO_PREVIEW
-        if name in NO_PREVIEW:
-            # 目的・アタリの絵は描いている途中に見せない決まり（土台とアタリの絵は画面に出さない。ラフ画は見せる）。
-            # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
+        if name in ("目的", "アタリ"):
+            # 目的とアタリの確かめで渡る絵は、色分けのガイドを敷いた絵（アタリの display）や土台で、見せない決まりの物。
+            # 確かめる窓では絵を出さず、記録の文だけで選んでもらう（描けたアタリの線は「アタリ」のレイヤーで見える）
             image = None
         if image is not None:
             self.canvas.show_overlay(qimage_from_pil(image))
@@ -300,8 +299,10 @@ class AiResultsMixin:
 
     def _work_note(self) -> str:
         """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
-        if getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers:
-            return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
+        live = self._pro_live() if hasattr(self, "_pro_live") else {}
+        if live:
+            names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
+            return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
     def _keep_stopped(self, got: dict, studio):
