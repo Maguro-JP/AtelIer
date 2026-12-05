@@ -127,13 +127,14 @@ class HistoryMixin:
 
     # ---- 絵ごとの作業を残す・戻す（atelier/files/work_keep.py） ----
     def work_save(self, wait: bool = False):
-        """今の絵の作業を残す。絵を替える前と閉じる前に呼ぶ。使っていない赤ペンの直し（隠した・元に戻した）はここで捨てる。
+        """今の絵の作業を残す。絵を替える前と閉じる前に呼ぶ。隠した赤ペンの直しのレイヤーも、元に戻した直しのやり直すの記録も、
+        そのまま残す（隠すのは利用者が見比べるための操作で、消すのは利用者がレイヤーの欄で消したときだけ。
+        前はここで黙って捨て、移って戻ると直しが無くなっていた）。
         書くのは裏の糸（wait なら書き終えるまで待つ）。アプリを開いている間は元に戻すの記録も覚える"""
         from atelier.files import work_keep as workkeep
         key = getattr(self, "work_key", None)
         if not key or not self.canvas.layers:
             return
-        workkeep.discard_unused_redpen(self.canvas)
         self._refresh_layers()
         state = workkeep.capture(self.canvas)
         mem = self.__dict__.setdefault("_work_mem", {})

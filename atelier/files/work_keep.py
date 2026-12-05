@@ -46,25 +46,6 @@ from atelier.files.redpen_clean import is_redpen_result, old_redpen_files  # noq
 _OLD_NAMES = (is_redpen_result, old_redpen_files)   # 前の版の呼び名を残す（tests/test_layerkeep.py などがここから読む）
 
 
-def discard_unused_redpen(canvas) -> int:
-    """使っていない赤ペンの直しのレイヤー（隠したもの）を捨て、元に戻した直しの入ったやり直すの記録も捨てる。
-    描いて残したレイヤーには触らない。捨てた枚数を返す"""
-    keep = [l for l in canvas.layers if not (getattr(l, "redpen", False) and not l.visible)]
-    dropped = len(canvas.layers) - len(keep)
-    if dropped and keep:
-        cur = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        canvas.layers = keep
-        canvas.current = next((i for i, l in enumerate(keep) if l is cur), len(keep) - 1)
-        canvas.rebuild()
-    elif dropped:
-        dropped = 0   # 全部が隠した直しなら、絵が無くなるので残す
-    if any(e[0] == "all" and any(getattr(l, "redpen", False) for l in e[1]) for e in canvas.redo_stack) or dropped:
-        canvas.redo_stack.clear()
-        canvas.redo_names.clear()
-    canvas.redpen.undone.clear()
-    return dropped
-
-
 def capture(canvas) -> dict:
     """今の作業を写す（画面の糸で呼ぶ。画素は写しなので、このあと描き続けても中身は変わらない）"""
     from atelier.paint.canvas import Layer
