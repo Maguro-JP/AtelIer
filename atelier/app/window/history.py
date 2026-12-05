@@ -112,7 +112,13 @@ class HistoryMixin:
             self.notify("絵を出せません", "error", f"{path}（消したか、動かした絵です）")
             return
         self.work_save()
-        if self.work_open(path):
+        try:
+            restored = self.work_open(path)
+        except ValueError as e:
+            # 作業を読めない絵は出さない。絵だけを出すと、次に絵を替えるときの保存が作業のファイルを消すか透明なレイヤーで上書きする
+            self.notify("絵を出せません", "error", f"{e}。この絵の作業（レイヤー・赤ペンの印）のファイルは書き換えずに残しています")
+            return
+        if restored:
             self._record()
             return
         try:
@@ -227,7 +233,9 @@ class HistoryMixin:
             self._work_keep(key, kept[0])
 
     def work_open(self, key: str) -> bool:
-        """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False"""
+        """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False。
+        残っているのに読めなければ、キャンバスに触らず ValueError（呼ぶ側は絵を出すのを止める。False と同じに扱って絵だけを出すと、
+        次の保存が読めなかった作業のファイルを消すか上書きする）"""
         from atelier.files import work_keep as workkeep
         mem = self.__dict__.setdefault("_work_mem", {}).get(str(key))
         state, undo = mem if mem else (None, None)
