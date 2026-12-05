@@ -32,7 +32,9 @@ from atelier.ai import atari_strokes, body_frame, rough_strokes  # noqa: E402
 from tests.test_phase_tools import P, Rec, Clean  # noqa: E402
 
 SIZE = (256, 384)
-SKIN, HAIR, COAT, SKIRT, SHOE = (232, 190, 160), (60, 40, 30), (60, 90, 200), (200, 50, 50), (40, 40, 40)
+SKIN, HAIR, COAT, SKIRT, SHOE = (232, 190, 160), (60, 40, 30), (60, 90, 200), (110, 110, 160), (40, 40, 40)
+SCARF = (225, 35, 50)
+WALL, FLOOR = (226, 206, 180), (150, 118, 92)
 
 # 人形の体の 17 点（人物から見た左右。right は画面の左）。腕を上げた形・脚を曲げた形・横向きを含む
 STAND = {"nose": (128, 52), "left_eye": (138, 46), "right_eye": (118, 46), "left_ear": (148, 50), "right_ear": (108, 50),
@@ -48,12 +50,20 @@ SIDE = {**STAND, "right_shoulder": (126, 96), "left_shoulder": (131, 96), "right
 HEAD = (102, 18, 154, 82)   # 人形の頭（髪を含む）の枠
 
 
-def doll(points, details=False):
-    """体の点から人形の土台の絵を描く。頭は HEAD の楕円、胴は肩と腰の四角、手足は関節を結ぶ太い線。
-    details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きならラフ画が変わる所）"""
+def doll(points, details=False, room=False):
+    """体の点から人形の土台の絵を描く。頭は HEAD の楕円、胴は肩と腰の四角、手足は関節を結ぶ太い線、首にマフラー。
+    details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きならラフ画が変わる所）。
+    room なら、白い紙ではなく壁と床（境は FLOOR_ROW の横の線）の前に立たせる"""
     im = Image.new("RGB", SIZE, "white")
     d = ImageDraw.Draw(im)
+    if room:
+        d.rectangle([0, 0, SIZE[0], FLOOR_ROW], fill=WALL)
+        d.rectangle([0, FLOOR_ROW, SIZE[0], SIZE[1]], fill=FLOOR)
     p = points
+    for s in ("right", "left"):   # 脚はスカートの下（スカートが太ももを覆う）
+        d.line([p[f"{s}_hip"], p[f"{s}_knee"], p[f"{s}_ankle"]], fill=SKIN, width=16)
+        a = p[f"{s}_ankle"]
+        d.polygon([(a[0] - 8, a[1]), (a[0] + 8, a[1]), (a[0] + 11, a[1] + 16), (a[0] - 11, a[1] + 16)], fill=SHOE)
     d.polygon([p["right_shoulder"], p["left_shoulder"], (p["left_hip"][0] + 4, p["left_hip"][1]),
                (p["right_hip"][0] - 4, p["right_hip"][1])], fill=COAT)
     d.polygon([(p["right_hip"][0] - 4, p["right_hip"][1] - 6), (p["left_hip"][0] + 4, p["left_hip"][1] - 6),
@@ -61,20 +71,23 @@ def doll(points, details=False):
     for s in ("right", "left"):
         d.line([p[f"{s}_shoulder"], p[f"{s}_elbow"], p[f"{s}_wrist"]], fill=COAT, width=14)
         d.ellipse([p[f"{s}_wrist"][0] - 9, p[f"{s}_wrist"][1] - 9, p[f"{s}_wrist"][0] + 9, p[f"{s}_wrist"][1] + 9], fill=SKIN)
-        d.line([p[f"{s}_hip"], p[f"{s}_knee"], p[f"{s}_ankle"]], fill=SKIN, width=16)
-        a = p[f"{s}_ankle"]
-        d.polygon([(a[0] - 8, a[1]), (a[0] + 8, a[1]), (a[0] + 11, a[1] + 16), (a[0] - 11, a[1] + 16)], fill=SHOE)
     d.ellipse(HEAD, fill=HAIR)
     d.ellipse([HEAD[0] + 7, HEAD[1] + 16, HEAD[2] - 7, HEAD[3]], fill=SKIN)
+    nx = (p["right_shoulder"][0] + p["left_shoulder"][0]) // 2
+    d.polygon([(nx - 20, 80), (nx + 20, 80), (nx + 22, 100), (nx - 22, 100)], fill=SCARF)   # 首に巻いた所
+    d.polygon([(nx + 4, 98), (nx + 16, 98), (nx + 18, 150), (nx + 6, 150)], fill=SCARF)     # 胸に垂れる帯
     if details:
-        for k in range(6):   # まつ毛
-            d.line([(114 + k * 5, 42), (116 + k * 5, 38)], fill=(10, 10, 10), width=1)
-        for k in range(8):   # ひだ
-            x = p["right_hip"][0] - 8 + k * 7
-            d.line([(x, p["right_hip"][1] + 2), (x - 3, p["right_hip"][1] + 30)], fill=(120, 20, 20), width=1)
-        for k in range(5):   # 模様
-            d.ellipse([110 + k * 8, 120, 114 + k * 8, 124], fill=(250, 250, 120))
+        for k in range(6):   # まつ毛（目の高さ。髪の生え際には掛けない）
+            d.line([(114 + k * 5, 56), (116 + k * 5, 52)], fill=(10, 10, 10), width=1)
+        for k in range(8):   # スカートのひだ（スカートの中だけ）
+            x = p["right_hip"][0] - 2 + k * 5
+            d.line([(x, p["right_hip"][1] + 2), (x - 3, p["right_hip"][1] + 30)], fill=(70, 70, 120), width=1)
+        for k in range(5):   # 上着の模様（胸に垂れるマフラーの帯より下）
+            d.ellipse([114 + k * 6, 170, 118 + k * 6, 174], fill=(250, 250, 120))
     return im
+
+
+FLOOR_ROW = 300
 
 
 def length(stroke):
@@ -156,12 +169,35 @@ class FrameFromPointsTest(unittest.TestCase):
         self.assertFalse([s for s in rough if s["what"].startswith("左") and ("腕" in s["what"] or s["what"] == "左手")])
 
 
+LOOSE = ("上着", "髪", "ワンピース")   # 少しずらして 2 回描く塊（rough_strokes.plan の loose）
+TRUE_COLOR = {"上着": COAT, "髪": HAIR, "マフラー": SCARF, "スカート": SKIRT}
+
+
+def filled(strokes, name):
+    """名前の塊の外形の線をつないだ輪を塗った真偽の配列（2 回描く塊は 1 回目の線だけ）"""
+    lines = [st["points"] for st in strokes if st["what"] == name]
+    if name in LOOSE:
+        lines = lines[:len(lines) // 2]
+    im = Image.new("L", SIZE, 0)
+    ring = [(x, y) for ln in lines for x, y, _p in ln]
+    if len(ring) >= 3:
+        ImageDraw.Draw(im).polygon(ring, fill=255)
+    return np.asarray(im) > 0
+
+
+def color_mask(base, color):
+    a = np.asarray(base.convert("RGB"), dtype=np.int16)
+    return (np.abs(a - np.array(color, dtype=np.int16)).max(axis=2) <= 6)
+
+
 class RoughStrokesTest(unittest.TestCase):
-    """ラフ画のストロークの決まり（大きな形・ゆるい重ね描き・細部なし・なぞり書きでない・主役の枠の中）"""
+    """ラフ画は絵全体の下書き: 人物の外形、髪・上着・マフラー・スカート・脚・靴の大きな塊、背景の大きな線を、大きい順に、
+    角を落とした長い線で描く。人形の卵形や手足の筒は、服の塊が取れた所では描かない（骨組みはアタリの役目）"""
 
     @classmethod
     def setUpClass(cls):
         cls.base, cls.frame, cls.strokes, _a = made(RAISED)
+        cls.whats = [s["what"] for s in cls.strokes]
 
     def test_count_and_long_lines(self):
         n = len(self.strokes)
@@ -172,46 +208,88 @@ class RoughStrokesTest(unittest.TestCase):
         short = sum(1 for v in lens if v < 0.15 * H)
         self.assertLessEqual(short, 0.1 * n, (short, n))
 
+    def test_the_parts_of_the_picture_are_drawn(self):
+        """土台に何が描いてあるかがラフ画から読める: 髪・上着・マフラー・スカート・左右の脚・左右の靴の塊がある"""
+        for need in ("外形", "髪", "上着", "マフラー", "スカート", "右脚", "左脚", "右靴", "左靴"):
+            self.assertIn(need, self.whats, self.whats)
+        self.assertEqual(self.whats.count("右脚"), 2)   # 脚は左右 1 本ずつの筒（外側と内側の線の対）
+        self.assertEqual(self.whats.count("左脚"), 2)
+
+    def test_doll_shapes_are_not_drawn_where_the_clothes_are_read(self):
+        """服の塊が取れた所では、人形の卵形（胸・骨盤）と上腕・太もも・すねの筒を描かない"""
+        self.assertFalse(set(self.whats) & {"頭", "胸", "骨盤", "右上腕", "左上腕", "右太もも", "左太もも", "右すね", "左すね"},
+                         self.whats)
+
+    def test_blocks_cover_the_parts_of_the_base(self):
+        """塊の線で囲んだ形と、土台のその部品の色の所の重なり（IoU）が 0.6 以上（なぞらず、外しもしない）"""
+        for name, color in TRUE_COLOR.items():
+            got = filled(self.strokes, name)
+            want = color_mask(self.base, color)
+            iou = (got & want).sum() / max(1, (got | want).sum())
+            self.assertGreaterEqual(iou, 0.6, (name, round(float(iou), 3)))
+
     def test_large_forms_first_details_last(self):
-        whats = [s["what"] for s in self.strokes]
-        self.assertEqual(whats[0], "動きの線")
-        self.assertEqual(whats[1], "頭")
-        last_body = max(k for k, w in enumerate(whats) if w in ("胸", "骨盤") or w.endswith(("上腕", "前腕", "太もも", "すね")))
-        hands = [k for k, w in enumerate(whats) if w.endswith(("手", "足"))]
-        sil = [k for k, w in enumerate(whats) if w.startswith(("髪", "服"))]
-        self.assertTrue(hands and sil, whats)
-        self.assertGreater(min(hands), last_body)
-        self.assertGreater(min(sil), last_body)
+        """動きの線と外形が最初、塊は土台の広い順、小さい物の印（目の位置・手の向き）が最後"""
+        self.assertEqual(self.whats[:2], ["動きの線", "外形"])
+        first = {w: self.whats.index(w) for w in TRUE_COLOR}
+        areas = {w: int(color_mask(self.base, c).sum()) for w, c in TRUE_COLOR.items()}
+        by_area = sorted(TRUE_COLOR, key=lambda w: -areas[w])
+        self.assertEqual(sorted(TRUE_COLOR, key=lambda w: first[w]), by_area, (first, areas))
+        marks = [k for k, w in enumerate(self.whats) if w == "目の位置" or w.endswith("手の向き")]
+        blocks = [k for k, w in enumerate(self.whats) if w in TRUE_COLOR or w.endswith(("脚", "靴"))]
+        self.assertTrue(marks)
+        self.assertGreater(min(marks), max(blocks))
 
     def test_nothing_inside_the_face(self):
-        """顔の中（目・まつ毛・口の所）に入るストロークが無い（頭の塊と動きの線は顔を囲む・通るので除く）"""
+        """顔の中（目・まつ毛・口の所）に入るストロークが無い（動きの線と、目の高さの位置の印 1 本は除く）"""
         fx0, fy0, fx1, fy1 = self.frame["face_box"]
         mx, my = (fx1 - fx0) * 0.2, (fy1 - fy0) * 0.2
+        self.assertEqual(self.whats.count("目の位置"), 1)
         for s in self.strokes:
-            if s["what"] in ("頭", "動きの線"):
+            if s["what"] in ("動きの線", "目の位置"):
                 continue
             for x, y, _p in s["points"]:
                 self.assertFalse(fx0 + mx < x < fx1 - mx and fy0 + my < y < fy1 - my, (s["what"], x, y))
 
     def test_stays_near_the_figure(self):
-        """主役の枠から頭の高さの 0.3 倍より外へ出ない（人物より大きい丸や、画面の端まで伸びる線を出さない）"""
+        """人物の線は主役の枠から頭の高さの 0.3 倍より外へ出ない（人物より大きい丸や、画面の端まで伸びる線を出さない）"""
         H = self.frame["head_h"]
         x0, y0, x1, y1 = self.frame["subject_box"]
         for s in self.strokes:
+            if s["what"].startswith("背景"):
+                continue
             for x, y, _p in s["points"]:
                 self.assertTrue(x0 - 0.3 * H - 0.5 <= x <= x1 + 0.3 * H + 0.5 and y0 - 0.3 * H - 0.5 <= y <= y1 + 0.3 * H + 0.5,
                                 (s["what"], x, y))
 
     def test_details_on_the_base_do_not_change_the_rough(self):
-        """土台にまつ毛・ひだ・模様を描き足しても、ラフ画のストロークは変わらない（土台の細かい縁をなぞらない）"""
+        """土台にまつ毛・ひだ・模様を描き足しても、ラフ画の線の本数と種類は変わらず、どの線も前の同じ物の線から頭の高さの 0.03 倍しか離れない
+        （土台の細かい縁をなぞらない。脚の縁は明るさの段差から探すので、脚を横切るひだの線で 1 画素ほど動く）"""
         busy = doll(RAISED, details=True)
         again = rough_strokes.strokes(busy, body_frame.measure(busy, points=RAISED))
-        self.assertEqual(again, self.strokes)
+        self.assertEqual([s["what"] for s in again], self.whats)
+        H = self.frame["head_h"]
+
+        def far(xs, ys):   # xs の線の点のうち、ys の同じ名前の線から一番離れた点の距離（点の数は角の落とし方で変わってよい）
+            segs = [(p, q) for st in ys for p, q in zip(st["points"], st["points"][1:])]
+
+            def to_seg(c, p, q):
+                vx, vy = q[0] - p[0], q[1] - p[1]
+                L = vx * vx + vy * vy
+                t = 0.0 if L == 0 else max(0.0, min(1.0, ((c[0] - p[0]) * vx + (c[1] - p[1]) * vy) / L))
+                return math.hypot(c[0] - p[0] - t * vx, c[1] - p[1] - t * vy)
+            return max(min(to_seg(c, p, q) for p, q in segs) for st in xs for c in st["points"])
+        for name in set(self.whats):
+            a = [s for s in again if s["what"] == name]
+            b = [s for s in self.strokes if s["what"] == name]
+            worst = max(far(a, b), far(b, a))
+            self.assertLessEqual(worst, 0.03 * H, (name, worst))
 
     def test_loose_overlap_on_main_forms(self):
-        whats = [s["what"] for s in self.strokes]
-        for name in ("頭", "胸", "髪"):
-            self.assertGreaterEqual(whats.count(name), 2, (name, whats))
+        for name in ("上着", "髪"):
+            lines = [s for s in self.strokes if s["what"] == name]
+            self.assertGreaterEqual(len(lines), 2, name)
+            self.assertEqual(len(lines) % 2, 0, name)   # 同じ外形を 2 回
 
     def test_pencil_gray_and_pressure_light_at_the_ends(self):
         for s in self.strokes:
@@ -224,6 +302,20 @@ class RoughStrokesTest(unittest.TestCase):
 
     def test_same_input_same_strokes(self):
         self.assertEqual(rough_strokes.strokes(self.base, self.frame), self.strokes)
+
+    def test_background_lines_only_when_the_background_has_them(self):
+        """壁と床の境がある土台では背景の横の線を描き、白い紙では背景の線を描かずに訳を残す"""
+        room = doll(STAND, room=True)
+        rough, info = rough_strokes.plan(room, body_frame.measure(room, points=STAND))
+        floor = [s for s in rough if s["what"] == "背景の横の線"]
+        self.assertTrue(floor, info)
+        for s in floor:
+            self.assertTrue(all(abs(y - FLOOR_ROW) <= 4 for _x, y, _p in s["points"]))
+        self.assertFalse([s for s in rough if s["what"] == "背景の縦の線"])
+        self.assertIn("髪", info["drawn"])   # 壁の前でも人物の塊は読める
+        _r, plain = rough_strokes.plan(self.base, self.frame)
+        self.assertIn("背景", plain["unread"])
+        self.assertFalse([w for w in self.whats if w.startswith("背景")])
 
 
 class AtariStrokesTest(unittest.TestCase):
@@ -288,6 +380,59 @@ class AtariStrokesTest(unittest.TestCase):
             self.assertFalse(closed, s["what"])
 
 
+    def test_floor_box_is_closed_and_both_feet_stand_inside(self):
+        """仮の床の四角は 4 辺がつながって閉じ、両足の裏が四角の中にある（辺が切れた形や、足のはみ出した床にしない）"""
+        edges = [s["points"] for s in self.strokes if s["what"] == "消失点への線"]
+        self.assertEqual(len(edges), 4, len(edges))
+        ends = [(e[0][:2], e[-1][:2]) for e in edges]
+        tol = 2 * self.strokes[0]["width"]
+        for a, b in ends:   # どの辺の両端も、別の辺の端とつながる
+            for c in (a, b):
+                near = [d for e2 in ends if (a, b) != e2 for d in e2 if math.hypot(c[0] - d[0], c[1] - d[1]) <= tol]
+                self.assertTrue(near, (c, ends))
+        corners = []
+        for a, b in ends:
+            for c in (a, b):
+                if all(math.hypot(c[0] - q[0], c[1] - q[1]) > tol for q in corners):
+                    corners.append(c)
+        self.assertEqual(len(corners), 4, corners)
+        cx = sum(c[0] for c in corners) / 4
+        cy = sum(c[1] for c in corners) / 4
+        ring = sorted(corners, key=lambda c: math.atan2(c[1] - cy, c[0] - cx))
+
+        def inside(x, y):
+            sign = None
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+                cr = (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)
+                if abs(cr) < 1e-9:
+                    continue
+                if sign is None:
+                    sign = cr > 0
+                elif (cr > 0) != sign:
+                    return False
+            return True
+        for s in ("右", "左"):
+            x0, _y0, x1, y1 = self.frame["feet"][s]
+            for x in (x0, (x0 + x1) / 2, x1):
+                self.assertTrue(inside(x, y1 - 1), (s, x, y1, ring))
+
+    def test_color_pencil_is_as_readable_as_the_pencil(self):
+        """白い紙に描いたとき、アタリの色鉛筆の線は、ラフ画の鉛筆の線の 0.6 倍以上の濃さと、同じくらいの太さで読める"""
+        from atelier.paint import stroke_render
+        rough = [s for s in made(STAND)[2] if s["what"] == "外形"]
+        atari = [s for s in self.strokes if s["what"] in ("中心線", "右脚の軸", "左脚の軸")]
+
+        def ink(strokes):
+            a = np.asarray(stroke_render.render(strokes, SIZE).convert("L"), dtype=np.float64)
+            dark = 255.0 - a
+            drawn = dark > 10
+            return float(dark[drawn].mean()), int(drawn.sum())
+        r_dark, _n = ink(rough)
+        a_dark, _m = ink(atari)
+        self.assertGreaterEqual(a_dark, 0.6 * r_dark, (a_dark, r_dark))
+        self.assertGreaterEqual(min(s["width"] for s in self.strokes), min(s["width"] for s in rough))
+
+
 class NoPointsTest(unittest.TestCase):
     """体の点が読めないとき（模型が無い、物の頼み）は人物の骨組みを当て推量で描かない"""
 
@@ -307,6 +452,26 @@ class NoPointsTest(unittest.TestCase):
         self.assertFalse(aw & {"頭の丸", "中心線", "肩の線", "右腕の軸"}, aw)
         self.assertIn("人物の骨組み", info["unread"])
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))
+
+    def test_mass_rough_draws_one_outline_and_the_color_blocks(self):
+        """点が無いときのラフ画は、人物の外形を 1 重だけ描き（同じ所に 2 本目の輪を重ねない）、中の大きな色の塊も描く"""
+        base = doll(STAND, room=True)
+        frame = body_frame.measure(base, points={})
+        rough = rough_strokes.strokes(base, frame)
+        whats = [s["what"] for s in rough]
+        self.assertIn("大きな色の塊", whats)
+        self.assertTrue(any(w.startswith("背景") for w in whats), whats)
+        outline = [s for s in rough if s["what"] == "主役の塊"]
+        self.assertTrue(outline)
+        # 外形の線を描いた順につないだ輪が、胴の中の 1 点の周りを何周するか（巻き数）。1 重なら 1 周、ずらして 2 回描けば 2 周
+        ys, xs = np.nonzero(color_mask(base, COAT))
+        cx, cy = float(xs.mean()), float(ys.mean())
+        ring = [(x, y) for st in outline for x, y, _p in st["points"]]
+        turn = 0.0
+        for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+            d = math.atan2(y1 - cy, x1 - cx) - math.atan2(y0 - cy, x0 - cx)
+            turn += (d + math.pi) % (2 * math.pi) - math.pi
+        self.assertEqual(round(abs(turn) / (2 * math.pi)), 1, turn)
 
 
 class PointsClean(Clean):

@@ -1,16 +1,22 @@
 """ラフ画を、鉛筆のストロークの並びとして作る。
 
 前のラフ画は、出来上がった絵（土台）の暗い所を全部線にした絵（phase_tools.rough_from）で、まつ毛やスカートのひだまで入った
-なぞり書きだった。ラフは絵の中身を大づかみにした下書きで、大きい形から、軽くゆるく重ねた線で描く
-（docs/knowledge/tech/rough-and-atari.md）。
+なぞり書きだった。その次の作りは、頭の丸・胸の卵形・手足の筒の「人形」で、アタリの骨組みを鉛筆でもう一度描いただけになり、
+土台に何が描いてあるか（どんな服の人物が、どんな所に立っているか）がラフ画から読めなかった。
+ラフは絵全体の下書きで、大きい形から、軽くゆるく重ねた線で描く（docs/knowledge/tech/rough-and-atari.md）。
 
-人物の骨組みが読めたとき（body_frame.measure の kind="figure"）は、動きの線 → 頭 → 胸と骨盤 → 腕と脚 → 手と足 →
-髪と服の大きなシルエット、の順に線を並べる。顔の中（目・まつ毛・口）、ひだ、指、模様、髪の毛筋は描かない。
-読めなかったとき（kind="mass"。物・動物・風景の頼みもここ）は、人物の骨組みを当て推量で描かず、主役と大きな物の塊の
-粗く丸めた外形と、構図の線（主役の中心の軸、足元の線）だけを描く。
+描く順（大きい物から、細部は最後）:
+1. 動きの線と、人物全体の外形（一番大きな塊）
+2. 大きな部品の塊を、広い順に: 髪・上着（袖も上着の続き）・マフラー・スカート・脚（左右 1 本ずつの筒）・靴・顔の形。
+   塊は rough_blocks が部位分けか色の塊から読む。外形は角を落とした長い線にし、土台の縁の点をなぞらない
+3. 背景の一番大きな線（床と壁の境、窓の枠）。無地の背景では描かず、訳を残す
+4. 小さい物の位置の印だけ（目の高さの短い線、手の指の向きの線）。顔の中・ひだ・指の 1 本ずつ・模様は描かない
+服の塊が取れなかった所だけ、人形の形（頭の楕円、胸の卵形、手足の筒）で代わりに描き、その訳を残す。
 
-どの線も主役の枠から頭の高さの 0.3 倍（塊の道では枠の高さの 0.05 倍）より外へ出さない。
-乱数は種を固定し、同じ土台からは同じ線になる（試験と測る台の数字を回ごとに変えない）。
+体の点が読めないとき（kind="mass"。物・動物・風景の頼みもここ）は、人物の骨組みを当て推量で描かず、主役の外形・その中の
+大きな色の塊・背景の線と構図の線（中心の軸、足元の線）だけを描く。
+
+人物の線は主役の枠から頭の高さの 0.3 倍より外へ出さない（背景の線は除く）。乱数は種を固定し、同じ土台からは同じ線になる。
 
 phase_tools.rough_from は消さない。模型の入力（アタリの下描きの描き重ね）と検品が測る絵として、内側で今のまま使う。
 ここで作るのは、ラフ画のレイヤーに置いて見せる絵と保存する工程の絵だけ。
@@ -26,7 +32,9 @@ COLOR = (90, 90, 90)    # 黒鉛の灰（値は私の推測）
 WIDTH_SHARE = 0.004     # 太さは絵の短い辺の 0.4%（私の推測）
 MIN_WIDTH = 3.0         # 小さな絵（100 画素前後）でも、粒のある鉛筆の線が紙の白に負けて消えない太さ（私の推測。1.5 では暗い画素が 1% 未満だった）
 SEED = 20261206         # 揺れの種（固定）
-SILHOUETTE_STEP = 0.3   # 外形の点の間は頭の高さの 0.3 倍以上（細部を拾わない。私の推測）
+OUTLINE_EPS = 0.04      # 塊の外形で落とす凹凸の大きさ（頭の高さの倍。指や髪の毛先、ひだを拾わず、塊の形は外さない。私の推測）
+FIGURE_EPS = 0.15       # 人物全体の外形で落とす凹凸（私の推測）
+LONGEST = 1.6           # 外形の 1 本の長さの目安（頭の高さの倍。私の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
 
 
@@ -67,122 +75,52 @@ def _side_lines(a, b, ra, rb, bow):
     return out
 
 
-def silhouette(mask, step):
-    """塊の大きな外形。重心から放射に一番遠い所を取り、半径をならして丸める（細かい凹凸を拾わない）。点が取れなければ None"""
-    import numpy as np
-    if mask is None or mask.sum() < 20:
-        return None
-    ys, xs = np.nonzero(mask)
-    cx, cy = float(xs.mean()), float(ys.mean())
-    ang = np.arctan2(ys - cy, xs - cx)
-    dist = np.hypot(xs - cx, ys - cy)
-    span = float(dist.max())
-    count = int(max(8, min(32, (2 * math.pi * span * 0.8) / max(step, 1.0))))
-    bins = ((ang + math.pi) / (2 * math.pi) * count).astype(int) % count
-    r = np.zeros(count)
-    for b in range(count):
-        sel = bins == b
-        r[b] = float(np.percentile(dist[sel], 95)) if sel.any() else 0.0
-    if (r == 0).any():
-        good = np.nonzero(r)[0]
-        if len(good) == 0:
-            return None
-        r = np.interp(np.arange(count), good, r[good], period=count)
-    r = (np.roll(r, 1) + 2 * r + np.roll(r, -1)) / 4   # 角を丸める
-    return [(cx + r[b] * math.cos(-math.pi + (b + 0.5) * 2 * math.pi / count),
-             cy + r[b] * math.sin(-math.pi + (b + 0.5) * 2 * math.pi / count)) for b in range(count)]
-
-
-def _hair_arch(mask, frame):
-    """髪の大きなシルエット: 頭の真ん中から放射に、主役の形の続く所の端（髪の外の端）を測った弧。左下（頬の横）から頭の上を通って
-    右下まで。端は頭の楕円の半径の 0.9〜1.3 倍に収め、隣と中央値でならす（背景の欠片や持ち物の端を拾わない）。
-    主役の形が無ければ頭の楕円を少し大きくした弧。点の間は頭の高さの 0.3 倍以上（細部を拾わない）"""
-    import numpy as np
-    x0, top, x1, chin = frame["head_box"]
+def _limb_tube(add, frame, s, a, b, ra, rb, name):
+    if a is None or b is None:
+        return
     H = frame["head_h"]
-    cx, cy = (x0 + x1) / 2, (top + chin) / 2
-    rx, ry = (x1 - x0) / 2, (chin - top) / 2
-    angles = np.radians(np.arange(135.0, 405.1, 15.0))
-    ks = []
-    for a in angles:
-        k = 1.08
-        if mask is not None:
-            h, w = mask.shape
-            k = 0.9
-            gap = 0
-            for t in np.arange(0.6, 1.3, 0.02):
-                x, y = cx + rx * t * math.cos(a), cy + ry * t * math.sin(a)
-                xi, yi = int(round(x)), int(round(y))
-                if not (0 <= xi < w and 0 <= yi < h):
-                    break
-                if mask[yi, xi]:
-                    k, gap = t, 0
-                else:
-                    gap += 1
-                    if gap > 2:
-                        break
-            k = min(1.3, max(0.9, k))
-        ks.append(k)
-    ks = np.array(ks)
-    if len(ks) >= 3:
-        pad = np.r_[ks[0], ks, ks[-1]]
-        ks = np.array([float(np.median(pad[i:i + 3])) for i in range(len(ks))])
-    pts = [(cx + rx * k * math.cos(a), cy + ry * k * math.sin(a)) for a, k in zip(angles, ks)]
-    keep = [pts[0]]
-    for q in pts[1:-1]:
-        if math.hypot(q[0] - keep[-1][0], q[1] - keep[-1][1]) >= H * SILHOUETTE_STEP:
-            keep.append(q)
-    keep.append(pts[-1])
-    return keep
+    for ln in _side_lines(a, b, ra * H, rb * H, 0.1):
+        add(ln, f"{s}{name}")
 
 
-def _run(row, x, reach):
-    """真偽の行で、x を含む（無ければ近い）一続きの左右の端。x ± reach の外は見ない"""
-    from atelier.ai.body_frame import _run_around
-    got = _run_around(row, int(x), int(x - reach), int(x + reach))
-    return None if got is None else (float(got[0]), float(got[1]))
+def _block_lines(mask, f, eps, longest):
+    """塊の外形の線。主線で切れた欠片（袖など）は、欠片ごとに外形を描く"""
+    from atelier.ai import rough_blocks as rb
+    out = []
+    parts = rb.components(mask)
+    for m, n in parts:
+        if n >= 0.1 * parts[0][1]:
+            out += sh.outline(m, f, eps, longest)
+    return out
 
 
-def _wear_sides(mask, frame):
-    """服の大きなシルエット: 肩から裾までの胴の左右の外形と、裾の線。主役の形の行ごとの胴の幅（肩・腰の幅に収めた）から取る"""
+TIE_SHARE = 0.9   # 広さの差がこの割合の内の塊どうしは、上にある物から描く（土台の細かい描き足しで順が入れ替わらない。私の推測）
+
+
+def _by_area(items, f):
+    """(広さ, 種類, 中身) の並びを広い順にする。広さがほぼ同じ塊の並びは上から下の順にして、順を揺らさない"""
     import numpy as np
-    if mask is None:
-        return []
-    H = frame["head_h"]
-    h, w = mask.shape
-    shs, hps = frame["shoulders"], frame["hips"]
-    y0 = (shs["右"][1] + shs["左"][1]) / 2 + H * 0.1
-    hip_y = (hps["右"][1] + hps["左"][1]) / 2
-    cx = frame["crotch"][0]
-    # 裾: 腰から下へ、脚の間（股の真下）が紙になる所。腰から頭の 0.6 倍より下へは探さない
-    hem = hip_y + 0.6 * H
-    for y in range(int(hip_y), int(min(h - 1, hip_y + 0.6 * H))):
-        if not mask[y, int(min(w - 1, max(0, cx)))]:
-            hem = float(y)
-            break
-    lo_sh, hi_sh = min(shs["右"][0], shs["左"][0]), max(shs["右"][0], shs["左"][0])
-    lo_hp, hi_hp = min(hps["右"][0], hps["左"][0]), max(hps["右"][0], hps["左"][0])
-    left, right = [], []
-    for y in np.arange(y0, hem + 0.1, max(2.0, H * SILHOUETTE_STEP)):
-        t = min(1.0, max(0.0, (y - y0) / max(1.0, hip_y - y0)))
-        allow = H * (0.15 + 0.35 * max(0.0, (y - hip_y) / max(1.0, hem - hip_y)))
-        lo = lo_sh + (lo_hp - lo_sh) * t - allow
-        hi = hi_sh + (hi_hp - hi_sh) * t + allow
-        row = mask[int(min(h - 1, max(0, y)))]
-        run = _run(row, (lo + hi) / 2, (hi - lo) / 2)
-        if run is None:
-            continue
-        left.append((max(lo, run[0]), float(y)))
-        right.append((min(hi, run[1]), float(y)))
-    if len(left) < 3:
-        return []
-    return [("服", left), ("服", right), ("服", [left[-1], ((left[-1][0] + right[-1][0]) / 2, left[-1][1] + H * 0.05), right[-1]])]
+
+    def top(t):
+        if t[1] == "leg":
+            return min(t[2][1][0][1], t[2][1][-1][1])
+        return float(np.nonzero(t[2]["mask"].any(axis=1))[0][0] * f)
+    items = sorted(items, key=lambda t: -t[0])
+    out, run = [], []
+    for t in items:
+        if run and t[0] < TIE_SHARE * run[0][0]:
+            out += sorted(run, key=top)
+            run = []
+        run.append(t)
+    return out + sorted(run, key=top)
 
 
-def strokes(base, frame) -> list:
-    """土台と目印（body_frame.measure）から、ラフ画の鉛筆のストロークを描く順に返す"""
+def plan(base, frame, labels=None):
+    """土台と目印（body_frame.measure）から、ラフ画の鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
+    内訳: {"source": 塊を読んだ道（parts|color）, "drawn": [描いた線の what], "unread": {物: 描かなかった訳}, "count"}"""
     if frame.get("kind") != "figure":
-        return mass_strokes(base, frame)
+        return _mass_plan(base, frame)
+    from atelier.ai import rough_blocks as rb
     w, h = base.size
     H = frame["head_h"]
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
@@ -191,109 +129,166 @@ def strokes(base, frame) -> list:
     box = (bx0 - pad, by0 - pad, bx1 + pad, by1 + pad)
     out = []
 
-    def add(pts, what, closed=False, smooth=True):
-        pts = sh.spline(pts, closed=closed) if smooth and len(pts) >= 3 else pts
-        pts = [(min(box[2], max(box[0], x)), min(box[3], max(box[1], y))) for x, y in pts]
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h))
+    def add(pts, what, smooth=False, low=0.3, high=0.8, keep_in=True):
+        pts = sh.spline(pts) if smooth and len(pts) >= 3 else pts
+        if keep_in:
+            pts = [(min(box[2], max(box[0], x)), min(box[3], max(box[1], y))) for x, y in pts]
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=low, high=high))
 
+    blocks, info = rb.figure_blocks(base, frame, labels=labels)
+    unread = dict(info["unread"])
+    f = info["grid"]
     x0, top, x1, chin = frame["head_box"]
     hcx, hcy = (x0 + x1) / 2, (top + chin) / 2
     neck, cr = frame["neck"], frame["crotch"]
     shs, hps = frame["shoulders"], frame["hips"]
     chest_mid = ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)
     hip_mid = ((hps["右"][0] + hps["左"][0]) / 2, (hps["右"][1] + hps["左"][1]) / 2)
-    # 1. 動きの線: 頭のてっぺんから首、胴の中心を通り、体重を乗せた脚（低い方の足首）まで
+    # 1. 動きの線: 頭のてっぺんから首、胴の中心を通り、体重を乗せた脚（低い方の足首）まで。とても軽く
     ank = {s: a for s, a in frame["ankles"].items() if a is not None}
     line = [(hcx, top), neck, ((chest_mid[0] + hip_mid[0]) / 2, (chest_mid[1] + hip_mid[1]) / 2), cr]
     if ank:
         line.append(max(ank.values(), key=lambda a: (a[1], -abs(a[0] - cr[0]))))
-    add(line, "動きの線")
-    # 2. 頭: 楕円を 2 回、少しずらして重ねる
-    rx, ry = (x1 - x0) / 2, (chin - top) / 2
-    for k in range(2):
-        g = _rng(k)
-        d = H * (0.02 + 0.02 * k)
-        pts = sh.ellipse(hcx + g.uniform(-d, d), hcy + g.uniform(-d, d), rx * (1 + 0.03 * k), ry * (1 - 0.02 * k),
-                         turns=1.08, start=-math.pi / 2 + 0.6 * k, wobble=0.03, rng=g)
-        add(pts, "頭", smooth=False)
-    # 3. 胸（卵形）を 2 回、骨盤を 1 回。どちらも肩の点と腰の点の間に収める
-    sh_half = math.hypot(shs["左"][0] - shs["右"][0], shs["左"][1] - shs["右"][1]) / 2
-    torso = max(H * 0.5, hip_mid[1] - chest_mid[1])
-    chest_top = neck[1]
-    chest_bottom = chest_mid[1] + torso * 0.62
-    for k in range(2):
-        g = _rng(10 + k)
-        d = H * (0.02 + 0.02 * k)
-        pts = _egg(chest_mid[0] + g.uniform(-d, d), chest_top + g.uniform(-d, d), chest_bottom + g.uniform(-d, d), sh_half * 0.9)
-        add(pts, "胸", smooth=False)
-    hp_half = math.hypot(hps["左"][0] - hps["右"][0], hps["左"][1] - hps["右"][1]) / 2
-    pel_cy = hip_mid[1] - torso * 0.08
-    pts = sh.ellipse(hip_mid[0], pel_cy, max(hp_half * 1.25, H * 0.35), max(torso * 0.22, H * 0.25), turns=1.05, wobble=0.03, rng=_rng(20))
-    add(pts, "骨盤", smooth=False)
-    # 4. 腕と脚: 関節から関節までの塊の両側を、長い線で（点のそろった所だけ）
-    limbs = (("上腕", shs, frame["elbows"], 0.15, 0.12), ("前腕", frame["elbows"], frame["wrists"], 0.12, 0.09),
-             ("太もも", hps, frame["knees"], 0.24, 0.16), ("すね", frame["knees"], frame["ankles"], 0.15, 0.09))
-    for name, a_, b_, ra, rb in limbs:
+    add(line, "動きの線", smooth=True, low=0.15, high=0.4)
+    # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で
+    for pts in sh.outline(info["figure"], f, FIGURE_EPS * H, 2.5 * H):
+        add(pts, "外形", low=0.2, high=0.5)
+    # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
+    names = {b["what"] for b in blocks}
+    items = [(b["area"] * f * f, "block", b) for b in blocks]
+    import numpy as np
+    taken = info["taken"]
+    gh, gw = taken.shape
+    start = {}
+    for s in ("右", "左"):
+        k, a = frame["knees"].get(s), frame["ankles"].get(s)
+        if k is None or a is None:
+            continue
+        # 脚の描き始めは、腰から下へ服の塊の下の端（股の高さより上なら股の高さ）
+        y = hps[s][1]
+        col = int(min(gw - 1, max(0, ((hps[s][0] + k[0]) / 2) // f)))
+        rows_ = np.nonzero(taken[:, col])[0]
+        below = [r_ for r_ in rows_ if r_ * f > hps[s][1] - 0.5 * H and r_ * f < k[1]]
+        if below:
+            y = (max(below) + 1) * f
+        start[s] = max(y, cr[1] - 0.1 * H) if not below else y
+    legs = rb.leg_sides(base, frame, start, avoid=taken, grid=f)
+    for s, (outer, inner) in legs.items():
+        ln = math.hypot(outer[-1][0] - outer[0][0], outer[-1][1] - outer[0][1])
+        items.append((ln * 0.4 * H, "leg", (s, outer, inner)))
+    items = _by_area(items, f)
+    loose = {"髪", "上着", "ワンピース"}
+    for _area, kind, it in items:
+        if kind == "leg":
+            s, outer, inner = it
+            add(outer, f"{s}脚", smooth=True)
+            add(inner, f"{s}脚", smooth=True)
+            continue
+        lines = _block_lines(it["mask"], f, OUTLINE_EPS * H, LONGEST * H)
+        for pts in lines:
+            add(pts, it["what"])
+        if it["what"] in loose:   # 主な塊は、少しずらしてもう一度ゆるく重ねる
+            g_ = _rng(len(out))
+            d = H * 0.025
+            for pts in lines:
+                add(_offset(pts, g_.uniform(-d, d), g_.uniform(-d, d)), it["what"], low=0.2, high=0.6)
+    # 服の塊が取れなかった所だけ、人形の形で代わりに描く
+    if "髪" not in names and "帽子" not in names:
+        rx, ry = (x1 - x0) / 2, (chin - top) / 2
+        add(sh.ellipse(hcx, hcy, rx, ry, turns=1.08, wobble=0.03, rng=_rng(1)), "頭")
+    if not names & {"上着", "ワンピース"}:
+        sh_half = math.hypot(shs["左"][0] - shs["右"][0], shs["左"][1] - shs["右"][1]) / 2
+        torso = max(H * 0.5, hip_mid[1] - chest_mid[1])
+        add(_egg(chest_mid[0], neck[1], chest_mid[1] + torso * 0.62, sh_half * 0.9), "胸")
         for s in ("右", "左"):
-            if a_.get(s) is None or b_.get(s) is None:
-                continue
-            for ln in _side_lines(a_[s], b_[s], ra * H, rb * H, 0.1):
-                add(ln, f"{s}{name}")
-    # 5. 手は楕円、足は台形（指は描かない）
-    for s in ("右", "左"):
-        b = frame["hands"].get(s)
-        if b is None:
+            _limb_tube(add, frame, s, shs[s], frame["elbows"].get(s), 0.15, 0.12, "上腕")
+        unread["上着の塊"] = "胴の服の塊が読めないので、胸の卵形と上腕の筒で代わりに描きました"
+    coat = [b["mask"] for b in blocks if b["what"] in ("上着", "ワンピース")]
+    for s in ("右", "左"):   # 袖の外の前腕（半袖、袖をまくった腕）
+        e, wr = frame["elbows"].get(s), frame["wrists"].get(s)
+        if e is None or wr is None:
             continue
-        add(sh.ellipse((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, max(H * 0.1, (b[2] - b[0]) / 2), max(H * 0.12, (b[3] - b[1]) / 2),
-                       turns=1.05, wobble=0.04, rng=_rng(30 + (s == "左"))), f"{s}手", smooth=False)
+        mx_, my_ = (e[0] + wr[0]) / 2, (e[1] + wr[1]) / 2
+        c = (int(min(gh - 1, max(0, my_ // f))), int(min(gw - 1, max(0, mx_ // f))))
+        if not any(m[c] for m in coat):
+            _limb_tube(add, frame, s, e, wr, 0.12, 0.09, "前腕")
     for s in ("右", "左"):
-        b = frame["feet"].get(s)
-        if b is None:
+        if s not in legs:
+            _limb_tube(add, frame, s, hps[s], frame["knees"].get(s), 0.24, 0.16, "太もも")
+            _limb_tube(add, frame, s, frame["knees"].get(s), frame["ankles"].get(s), 0.15, 0.09, "すね")
+            if frame["knees"].get(s) is not None:
+                unread[f"{s}脚の縁"] = "脚の縁を探せないので、筒で代わりに描きました"
+    # 3. 背景の一番大きな線
+    bg, why = rb.background_lines(base, rb.full_mask(info["figure"], (w, h), f))
+    for what, pts in bg:
+        add(pts, what, keep_in=False, low=0.25, high=0.6)
+    if why:
+        unread["背景"] = why
+    # 4. 小さい物の位置の印: 目の高さの短い線、手の指の向き
+    hw = frame["head_w"]
+    add([(frame["nose_x"] - hw * 0.28, frame["eye_y"]), (frame["nose_x"] + hw * 0.28, frame["eye_y"])], "目の位置", low=0.2, high=0.45)
+    for s in ("右", "左"):
+        b, wr = frame["hands"].get(s), frame["wrists"].get(s)
+        if b is None or wr is None:
             continue
-        fw = b[2] - b[0]
-        cx = (b[0] + b[2]) / 2
-        quad = [(cx - fw * 0.3, b[1]), (cx + fw * 0.3, b[1]), (cx + fw * 0.5, b[3]), (cx - fw * 0.5, b[3])]
-        add(quad + [quad[0]], f"{s}足", smooth=False)
-    # 6. 髪と服の大きなシルエット（体の塊より後）
-    mask = frame.get("mask")
-    hair = _hair_arch(mask, frame)
-    for k in range(2):
-        d = H * (0.02 + 0.015 * k)
-        add(_offset(hair, (-1) ** k * d, d * 0.5), "髪")
-    for what, pts in _wear_sides(mask, frame):
-        add(pts, what)
-    return out
+        c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+        dx, dy = c[0] - wr[0], c[1] - wr[1]
+        n = math.hypot(dx, dy) or 1.0
+        reach = max(0.35 * H, n * 1.6)
+        add([wr, (wr[0] + dx / n * reach, wr[1] + dy / n * reach)], f"{s}手の向き", low=0.25, high=0.55)
+    drawn = []
+    for st_ in out:
+        if st_["what"] not in drawn:
+            drawn.append(st_["what"])
+    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out)}
+
+
+def strokes(base, frame, labels=None) -> list:
+    """土台と目印から、ラフ画の鉛筆のストロークを描く順に返す（内訳は plan）"""
+    return plan(base, frame, labels=labels)[0]
+
+
+def _mass_plan(base, frame):
+    """体の点が無いときのラフ画: 主役の外形（1 回）、その中の大きな色の塊、背景の線、構図の線（中心の軸、足元の線）"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    w, h = base.size
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
+    out = []
+    blocks, info = rb.mass_blocks(base)
+    unread = dict(info["unread"])
+    f = info["grid"]
+    fig = info["figure"]
+    ys, xs = np.nonzero(fig)
+    if len(ys) == 0:
+        return out, {"source": info["source"], "drawn": [], "unread": unread, "count": 0}
+    sbox = (xs.min() * f, ys.min() * f, (xs.max() + 1) * f, (ys.max() + 1) * f)
+    bh = max(1.0, sbox[3] - sbox[1])
+    U = bh / 6   # 頭の高さの代わりの目安（主役の高さの 1/6。私の推測）
+
+    def add(pts, what, low=0.3, high=0.8):
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=low, high=high))
+
+    cx = (sbox[0] + sbox[2]) / 2
+    add([(cx, sbox[1]), (cx, sbox[3])], "中心の軸", low=0.15, high=0.4)
+    for pts in sh.outline(fig, f, FIGURE_EPS * U, 2.5 * U):
+        add(pts, "主役の塊")
+    for b in blocks:
+        for pts in _block_lines(b["mask"], f, OUTLINE_EPS * U, LONGEST * U):
+            add(pts, "大きな色の塊")
+    bg, why = rb.background_lines(base, rb.full_mask(fig, (w, h), f))
+    for what, pts in bg:
+        add(pts, what, low=0.25, high=0.6)
+    if why:
+        unread["背景"] = why
+    if sbox[3] < h - 3:
+        add([(sbox[0] - 0.05 * bh, sbox[3]), (sbox[2] + 0.05 * bh, sbox[3])], "足元の線")
+    drawn = []
+    for st_ in out:
+        if st_["what"] not in drawn:
+            drawn.append(st_["what"])
+    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out)}
 
 
 def mass_strokes(base, frame) -> list:
-    """体の点が無いときのラフ画: 主役と大きな物の塊の粗く丸めた外形（2 回ずらして重ねる）と、構図の線（中心の軸、足元の線）"""
-    w, h = base.size
-    sbox = frame.get("subject_box")
-    if sbox is None:
-        return []
-    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
-    bh = max(1.0, sbox[3] - sbox[1])
-    pad = 0.05 * bh
-    box = (sbox[0] - pad, sbox[1] - pad, sbox[2] + pad, sbox[3] + pad)
-    out = []
-
-    def add(pts, what, closed=False):
-        pts = sh.spline(pts, closed=closed) if len(pts) >= 3 else pts
-        pts = [(min(box[2], max(box[0], x)), min(box[3], max(box[1], y))) for x, y in pts]
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h))
-
-    cx = (sbox[0] + sbox[2]) / 2
-    add([(cx, sbox[1]), (cx, sbox[3])], "中心の軸")
-    step = bh * 0.08
-    for k, m in enumerate(frame.get("masses") or []):
-        ring = silhouette(m, step)
-        if ring is None:
-            continue
-        what = "主役の塊" if k == 0 else "大きな物の塊"
-        for j in range(2 if k == 0 else 1):
-            d = bh * 0.01 * (j + 1)
-            add(_offset(ring, (-1) ** j * d, d * 0.5), what, closed=True)
-    if frame.get("feet_y") is not None:
-        fy = frame["feet_y"]
-        add([(sbox[0] - pad, fy), (sbox[2] + pad, fy)], "足元の線")
-    return out
+    return _mass_plan(base, frame)[0]

@@ -22,23 +22,51 @@ import math
 from atelier.ai import stroke_shapes as sh
 
 TOOL = "color_pencil"
-COLOR = (90, 170, 230)   # 水色（non-photo blue）。値は私の推測、水色を使う理由は知識の文書の出典
-WIDTH_SHARE = 0.003      # 太さは絵の短い辺の 0.3%（私の推測）
+COLOR = (40, 120, 210)   # 水色の色鉛筆（non-photo blue の仲間）。白い紙の上で鉛筆の線と同じくらい読める濃さにした（値は私の推測、
+                         # 水色を使う理由は知識の文書の出典）。レイヤーを薄くして見せるのは窓の側の役目なので、線そのものは薄くしない
+WIDTH_SHARE = 0.004      # 太さは鉛筆のラフと同じく絵の短い辺の 0.4%（私の推測）
+MIN_WIDTH = 3.0          # 小さな絵でも、粒のある色鉛筆の線が紙の白に負けない太さ（鉛筆のラフと同じ。私の推測）
 JOINT_HEADS = 0.08       # 関節の丸の半径は頭の高さの 0.08 倍（私の推測）
 SHORT_LINE = 0.2         # 肩・腰の線が頭の幅のこの割合より短いときは、線を引かず関節の丸だけ（私の推測）
-VANISH_SPREAD = 1.2      # 消失点を測れないとき、足元の真ん中から画面の幅の何倍外の左右に仮に置くか（間は画面の幅より広い。私の推測）
-FLOOR_REACH = 0.5        # 仮の消失点へ向かう床の線の長さ（足元の幅に対する割合。私の推測）
+FLOOR_MARGIN = 0.15      # 仮の床の四角が、足の外へ取る余白（頭の高さの倍。私の推測）
 
 
 def _row_line(w, row):
     return [(0.0, float(row)), (w - 1.0, float(row))]
 
 
-def _toward(p, q, length):
-    """p から q へ向かって length だけ伸ばした線"""
-    dx, dy = q[0] - p[0], q[1] - p[1]
-    n = math.hypot(dx, dy) or 1.0
-    return [p, (p[0] + dx / n * length, p[1] + dy / n * length)]
+def _cross(p1, p2, p3, p4):
+    """p1→p2 の直線と p3→p4 の直線の交わる点（平行なら None）"""
+    d = (p2[0] - p1[0]) * (p4[1] - p3[1]) - (p2[1] - p1[1]) * (p4[0] - p3[0])
+    if abs(d) < 1e-9:
+        return None
+    t = ((p3[0] - p1[0]) * (p4[1] - p3[1]) - (p3[1] - p1[1]) * (p4[0] - p3[0])) / d
+    return (p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t)
+
+
+SPREADS = (1.2, 1.6, 2.2, 3.0, 4.0, 6.0, 8.0)   # 仮の消失点を置く、足元の真ん中から画面の幅の何倍外か（近い順に試す）
+
+
+def floor_quad(eye_row, mid, half, fy, w, h):
+    """足元の床の四角（二点透視）: 手前の角、左の角、奥の角、右の角の順。返すのは (四角, 消失点の左右)。
+    左右の角を足の裏の高さ fy に置き、そこで幅が足の幅（中心 mid から左右に half）になるようにして、両足が中に入るようにする。
+    手前の角が絵の下の縁より下に出るときは、消失点を遠くに置き直して四角を平たくする（絵の外へ出すと辺が切れて形が読めない）"""
+    import math
+    quad = vps = None
+    for spread in SPREADS:
+        vl, vr = (mid - spread * w, float(eye_row)), (mid + spread * w, float(eye_row))
+        theta = math.atan2(fy - eye_row, spread * w)   # 床の辺の傾き
+        r = half / max(1e-6, math.cos(theta))
+        front = (mid, fy + r * math.sin(theta))
+        left_c = (mid - half, fy)
+        right_c = (mid + half, fy)
+        back = _cross(left_c, vr, right_c, vl) or (mid, fy - r * math.sin(theta))
+        quad, vps = [front, left_c, back, right_c], (vl, vr)
+        if front[1] <= h - 2:
+            break
+    if quad[0][1] > h - 2:   # どの遠さでも収まらない: 手前の角を縁に寄せる
+        quad[0] = (quad[0][0], h - 2.0)
+    return quad, vps
 
 
 def perspective(base, frame, persp=None):
@@ -64,11 +92,11 @@ def strokes(base, frame, persp=None):
     """土台と目印から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"drawn": [描いた線の what], "unread": {線: 引かなかった訳}, "assumed": [仮に置いた物], "count", "perspective"}"""
     w, h = base.size
-    lw = max(1.5, min(w, h) * WIDTH_SHARE)
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     out, unread, assumed = [], {}, []
 
     def add(pts, what):
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.6, high=0.9))   # 色鉛筆の線は鉛筆のラフより見分けやすく濃く（私の推測）
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0))   # 色鉛筆の線は、測って引く線なので強めに（私の推測）
 
     persp = perspective(base, frame, persp)
     if frame.get("kind") == "figure":
@@ -102,27 +130,21 @@ def strokes(base, frame, persp=None):
         for sg in persp["vanish"].get("segments") or []:
             add([(sg[0], sg[1]), (sg[2], sg[3])], "消失点への線")
     elif eye is not None and ground is not None and sbox is not None and ground["row"] > eye["row"]:
-        # 背景から消失点を測れない: 目の高さの線の上の画面の外に 2 つ仮に置き、足元を囲む床の箱の辺だけを短く引く
+        # 背景から消失点を測れない: 目の高さの線の上の画面の外に 2 つ仮に置き、足元に床の四角（4 つの辺を閉じた形）を、
+        # 両足が中に入る大きさで引く。人物の上を横切る線は引かない
         fy = float(ground["row"])
         feet = [b for b in (frame.get("feet") or {}).values() if b is not None]
-        if feet:   # 足元を囲む床の箱は、手を広げた幅ではなく足の幅に取る
-            bx0, bx1 = min(b[0] for b in feet) - 0.3 * H, max(b[2] for b in feet) + 0.3 * H
+        if feet:   # 足元を囲む床の四角は、手を広げた幅ではなく足の幅に取る
+            fx0, fx1 = min(b[0] for b in feet) - FLOOR_MARGIN * H, max(b[2] for b in feet) + FLOOR_MARGIN * H
         else:
-            bx0, bx1 = float(sbox[0]), float(sbox[2])
-        mid = (bx0 + bx1) / 2
-        vl, vr = (mid - VANISH_SPREAD * w, float(eye["row"])), (mid + VANISH_SPREAD * w, float(eye["row"]))
-        reach = min(max(FLOOR_REACH * (bx1 - bx0), 0.4 * H), 0.5 * H)   # 床の箱が足元の周りに収まる長さ（頭の高さの 0.4〜0.5 倍。私の推測）
-        # 足元を囲む床の箱: 手前の角を足元の真ん中に置き、左右の消失点へ向かう 2 辺と、その先の角から反対の消失点へ向かう 2 辺
-        front = (mid, fy)
-        left_c = _toward(front, vl, reach)[1]
-        right_c = _toward(front, vr, reach)[1]
-        add([front, left_c], "消失点への線")
-        add([front, right_c], "消失点への線")
-        add(_toward(left_c, vr, reach), "消失点への線")
-        add(_toward(right_c, vl, reach), "消失点への線")
-        for c in (left_c, right_c):
+            fx0, fx1 = float(sbox[0]), float(sbox[2])
+        mid = (fx0 + fx1) / 2
+        quad, _vps = floor_quad(eye["row"], mid, (fx1 - fx0) / 2, fy, w, h)
+        for a_, b_ in zip(quad, quad[1:] + quad[:1]):
+            add([a_, b_], "消失点への線")
+        for c in (quad[1], quad[3]):   # 左右の角に箱の縦（目の高さの線に垂直）
             add([c, (c[0], c[1] - 0.4 * H)], "箱の縦")
-        assumed.append("消失点（背景に測れる直線が無いので、目の高さの線の上の画面の外の左右に仮に置き、床の箱の辺だけを引きました）")
+        assumed.append("消失点（背景に測れる直線が無いので、目の高さの線の上の画面の外の左右に仮に置き、足元の床の四角だけを引きました）")
     else:
         unread["消失点への線"] = persp["unread"].get("vanish", "目の高さか地面を測れないので、消失点を置けません")
     drawn = []

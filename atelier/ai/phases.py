@@ -1170,13 +1170,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         frame = stroke_frame(raw)
         if frame is not None:
             from atelier.ai import rough_strokes
-            rough_list = rough_strokes.strokes(raw, frame)
+            # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
+            # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
+            rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
             if rough_list:
                 say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
                     rough_pic = rough_pic.resize((w, h))
-            rough_rec = {"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or [])}
+            rough_rec = {"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or []),
+                         "source": rough_info["source"], "drawn": rough_info["drawn"], "not_drawn": rough_info["unread"]}
         got_d = {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush,
                                                            **({"rough": rough_rec} if rough_rec is not None else {})}}
         if rough_pic is not None:
