@@ -21,6 +21,7 @@ DARK = 96             # 斑点のつながりを見るとき、これより暗�
 DARK_SHARE = 0.4      # 二重の輪郭と太さを測るとき、一番暗い所から紙までの幅のこの割合より暗い画素を線・暗い面とする（鉛筆の薄い線でも測れるように、決まった明るさでは切らない）
 HARD_STEP = 0.6       # 隣の画素との明るさの差が、紙と線の差のこの割合を超えた縁を「硬い縁」（ギザギザ）とする
 SOFT_STEP = 0.2       # 縁として数える最小の差（同じ割合）
+THIN_STEP = 0.25      # 左右か上下の両隣より、紙と線の差のこの割合を超えて暗い画素を「1 画素の硬い線」とする（中間の濃さを挟まない線）
 FLAT_SLOPE = 1.5      # ぼかした明るさ・色の傾きがこれ未満の所を平らな面とする
 SIDE_LEAST = 200      # 短い辺がこれ未満の絵は門で比べない。線 1 本が数画素の絵では、線と斑点、縁の階段と形の区別が付かず、物差しが絵の中身で揺れる（描く絵は短い辺 512 以上）
 
@@ -31,8 +32,10 @@ ALLOW = {
     "double": (0.03, 0.10),   # 二重の輪郭・輪の跡（線と線の間の細い隙間）
     "mottle": (0.15, 0.15),   # 平らな面の色むら
     "width": (0.5, 0.30),     # 線の太さ（線の絵どうしのときだけ比べる）
+    "thin": (500.0, 1.0),     # 1 画素の硬い線の画素の数（色の絵どうしのときだけ比べる）。本物の影の絵で 133、脚の縁に階段の線を足した絵で 1058、滑らかな線で 417
 }
-NAMES = {"specks": "斑点", "hard": "縁のギザギザ", "double": "二重の輪郭", "mottle": "色むら", "width": "線の太り"}
+NAMES = {"specks": "斑点", "hard": "縁のギザギザ", "double": "二重の輪郭", "mottle": "色むら", "width": "線の太り",
+         "thin": "階段の細い線"}
 
 
 def speck_mask(image):
@@ -70,6 +73,8 @@ def dirt(image) -> dict:
     double: 暗い画素どうしの細い隙間の量（二重の輪郭、輪のような跡）。暗い所の縁の長さあたり
     mottle: 平らな面の中の明るさ・色のむら（色むら、にじみの粒）
     width: 暗い所の太さの平均（線の絵どうしのときだけ、線の太りとして比べる）
+    thin: 両隣より際立って暗い 1 画素の線の画素の数（部位分けの境をなぞった階段の線など）。縁のギザギザ（hard）は絵全体の縁に
+          対する割合なので、塗りの絵の脚の縁に 1 画素の黒い線を 1849 画素足しても 0.037 → 0.060 で門を通った（帳簿 B-147）
     line: 線の絵（白い紙に線だけ）かどうか"""
     import numpy as np
     from scipy import ndimage
@@ -83,6 +88,10 @@ def dirt(image) -> dict:
     dy = np.abs(np.diff(lum, axis=0)) / span
     soft = int((dx > SOFT_STEP).sum() + (dy > SOFT_STEP).sum())
     hard = float((dx > HARD_STEP).sum() + (dy > HARD_STEP).sum()) / soft if soft > 200 else 0.0
+    mid_ = lum[1:-1, 1:-1]
+    thin_x = np.minimum(lum[1:-1, :-2], lum[1:-1, 2:]) - mid_
+    thin_y = np.minimum(lum[:-2, 1:-1], lum[2:, 1:-1]) - mid_
+    thin = int(((thin_x > THIN_STEP * span) | (thin_y > THIN_STEP * span)).sum())
     # 二重の輪郭と太さ
     dark = lum < low + span * DARK_SHARE if span >= 40 else np.zeros(lum.shape, bool)
     nd = int(dark.sum())
@@ -109,7 +118,7 @@ def dirt(image) -> dict:
                 color_mottle = np.abs(chroma - ndimage.uniform_filter(chroma, 5))[color_flat].mean()
                 mottle = max(mottle, float(color_mottle))
     return {"specks": int(specks), "hard": round(hard, 3), "double": round(double, 3),
-            "mottle": round(mottle, 2), "width": round(width, 2), "line": bool(mid <= 0.10 and sat <= 15.0)}
+            "mottle": round(mottle, 2), "width": round(width, 2), "thin": thin, "line": bool(mid <= 0.10 and sat <= 15.0)}
 
 
 def worse(before: dict, after: dict, skip=()) -> list[str]:
@@ -121,6 +130,8 @@ def worse(before: dict, after: dict, skip=()) -> list[str]:
             continue
         if key == "width" and not (before.get("line") and after.get("line")):
             continue
+        if key == "thin" and (before.get("line") or after.get("line") or "thin" not in before):
+            continue   # 線の絵は 1 画素の線そのものが絵。前の版の測り（thin が無い）とは比べない
         b, a = float(before.get(key) or 0.0), float(after.get(key) or 0.0)
         if a > b + max(least, b * ratio):
             out.append(f"{NAMES[key]}が増えた（{b:g} → {a:g}）")

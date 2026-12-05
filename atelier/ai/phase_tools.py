@@ -2962,13 +2962,18 @@ def smooth_streaks(image, boxes):
     return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed
 
 
+LEG_LINE_SOFT = 1.5    # 脚の輪郭の線を引くとき、部位分けの 2 値の境をぼかす幅（画素）。ぼかした境の真ん中をなぞると階段が消える（私の推測）
+LEG_LINE_HALF = 0.22   # ぼかした境の値が 0.5 からこの幅の内を線にする（幅 2 画素ほど、両側へなだらかに薄くなる。私の推測）
+
+
 def outline_legs(image, boxes, parts_arr=None):
-    """透けた脚の直し: 脚と背景の境（picture_flaws.see_through が見る縁）の画素だけを暗くして、背景に溶けた輪郭を戻す。
+    """透けた脚の直し（線を強調する画風のときだけ使う）: 脚と背景の境に、滑らかな暗い線を戻す。
     透けは「縁に輪郭線が無く、脚の色が背景に近い」ことが原因なので、境に暗い線を戻せば検品の物差し（縁の暗さ）で直る。
     模型で脚を描き直すと仕上げの絵の形を崩すので、純粋な操作にする（目の色・端の筋と同じ型）。
-    色は割合で暗くするので色味は残る。脚の内側にもう 1 画素だけ弱く広げて、線が細切れにならないようにする。
-    枠の外と、脚と背景の境でない所は 1 画素も変えない。部位分けが読めなければ何もしない。
-    返すのは (絵, 変えた画素の数)"""
+    前は部位分けの 2 値の縁の 1 画素をそのまま暗くしていたので、斜めの縁が階段（ジャギー）の黒い線になり、奇麗な絵を壊した
+    （帳簿 B-147）。今は 2 値の境をぼかしてから、その真ん中をなぞる線の濃さを画素ごとに決める（縁の画素は中間の濃さになる）。
+    色は割合で暗くするので色味は残る。枠の外と、脚と背景の境から離れた所と、脚・背景でない部位は 1 画素も変えない。
+    部位分けが読めなければ何もしない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
@@ -2985,15 +2990,15 @@ def outline_legs(image, boxes, parts_arr=None):
     leg = np.isin(p, pf.LEGS)
     bg = p == pf.BACKGROUND
     edge = leg & ~ndimage.binary_erosion(leg) & ndimage.binary_dilation(bg)   # 検品と同じ縁の作り方
-    halo = (leg & ndimage.binary_dilation(edge)) & ~edge   # 輪郭の脚側の隣。弱く暗くして線をつなぐ
+    near = ndimage.binary_dilation(edge, iterations=3) & (leg | bg)   # 線が乗ってよい所: 脚と背景の境の近くの、脚か背景の画素
     in_box = np.zeros((h, w), bool)
     for box in boxes:
         x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
         in_box[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = True
-    out = a.copy()
-    core = edge & in_box
-    side = halo & in_box
-    out[core] = np.clip(out[core] * 0.42 - 6, 0, 255)
-    out[side] = np.clip(out[side] * 0.7, 0, 255)
+    soft = ndimage.gaussian_filter(leg.astype(np.float32), LEG_LINE_SOFT)
+    ink = np.clip(1.0 - np.abs(soft - 0.5) / LEG_LINE_HALF, 0.0, 1.0)
+    ink = np.where(near & in_box, ink, 0.0)[..., None]
+    out = a * (1.0 - 0.58 * ink) - 6.0 * ink
+    out = np.clip(out, 0, 255)
     changed = int((np.abs(out.round() - a).max(2) >= 1).sum())
     return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed
