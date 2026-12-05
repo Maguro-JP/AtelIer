@@ -609,3 +609,103 @@ def _spread(poly, gap):
         out.pop()
     return out
 
+
+
+SHAPE_MOST = 12    # 体の点が無いときに塊へ当てはめる 1 つの形の頂点の数の上限（間引く前。取りまとめの決まり）
+TUBE_LONG = 2.5    # 長さが幅のこの倍より長い塊は筒（2 本の側の線）にする（私の推測）
+
+
+def elongation(mask):
+    """塊の長さ / 幅（主な軸の向きの広がりの比）"""
+    import numpy as np
+    ys, xs = np.nonzero(np.asarray(mask, bool))
+    if len(ys) < 3:
+        return 1.0
+    vals = np.linalg.eigvalsh(np.cov(np.stack([xs, ys]).astype(float)) + np.eye(2) * 1e-6)
+    return float(math.sqrt(max(vals) / max(1e-6, min(vals))))
+
+
+def _raster(poly, shape, f):
+    """画素の多角形を、升目の真偽に塗る（当てはめの重なりを数えるため）"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    gh, gw = shape
+    im = Image.new("1", (gw, gh), 0)
+    if len(poly) >= 3:
+        ImageDraw.Draw(im).polygon([(x / f - 0.5, y / f - 0.5) for x, y in poly], fill=1)
+    return np.asarray(im, bool)
+
+
+def simple_shape(mask, f, U, depth=0):
+    """名前の分からない塊（体の点が無いとき）を、楕円・台形・筒のうち塊に一番重なる 1 つの単純な形にする。
+    返すのは [(閉じているか, 点の列)]。楕円は頂点 SHAPE_MOST 個の多角形の角を丸めた輪、台形は 4 つの角の輪、筒は 2 本の側の線。
+    塊の縁をなぞると、土台の輪郭に沿った線（なぞり書き）になった。形は塊の重心と主な軸の向きから作り、縁の点は使わない"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    ys, xs = np.nonzero(m)
+    if len(ys) < 3:
+        return []
+    P = np.stack([(xs + 0.5) * f, (ys + 0.5) * f], axis=1).astype(float)
+    c = P.mean(axis=0)
+    vals, vecs = np.linalg.eigh(np.cov((P - c).T) + np.eye(2) * 1e-6)
+    u, v = vecs[:, 1], vecs[:, 0]   # 主な軸（長い向き）と、それに直角の向き
+    if u[1] < 0:
+        u = -u
+    a, b = (P - c) @ u, (P - c) @ v
+    lo, hi = float(np.percentile(a, 2)), float(np.percentile(a, 98))
+    length = max(f, hi - lo)
+
+    def band(sel):
+        bb = b[sel] if sel.any() else b
+        return float(np.percentile(bb, 5)), float(np.percentile(bb, 95))
+    t0, t1 = band(a < lo + 0.25 * length), band(a > hi - 0.25 * length)
+    wl, wh = float(np.percentile(b, 5)), float(np.percentile(b, 95))
+    width = max(f, wh - wl)
+
+    def at(s, t):
+        return (float(c[0] + u[0] * s + v[0] * t), float(c[1] + u[1] * s + v[1] * t))
+    if length >= TUBE_LONG * width and length >= 0.5 * U:
+        return [(False, [at(lo, t0[0]), at(hi, t1[0])]), (False, [at(lo, t0[1]), at(hi, t1[1])])]
+    quad = [at(lo, t0[0]), at(lo, t0[1]), at(hi, t1[1]), at(hi, t1[0])]
+    mid, ra, rb = (lo + hi) / 2, length / 2, width / 2
+    oval = [at(mid + ra * math.cos(2 * math.pi * k / SHAPE_MOST), (wl + wh) / 2 + rb * math.sin(2 * math.pi * k / SHAPE_MOST))
+            for k in range(SHAPE_MOST)]
+
+    def overlap(poly):
+        r = _raster(poly, m.shape, f)
+        return (r & m).sum() / max(1, (r | m).sum())
+    oq, oo = overlap(quad), overlap(oval)
+    if max(oq, oo) < FIT_LEAST and depth < SPLIT_DEPTH and len(ys) * f * f >= (SPLIT_LEAST * U) ** 2:
+        # 1 つの形に重ならない塊（胴と上げた腕が 1 つの色の塊）は、2 つに分けてそれぞれに当てはめる。1 つの台形にすると、
+        # 胴と腕を斜めに渡る形になった
+        halves = two_means(P, a)
+        if halves is not None:
+            out = []
+            for sel in halves:
+                sub = np.zeros_like(m)
+                sub[ys[sel], xs[sel]] = True
+                out += simple_shape(sub, f, U, depth + 1)
+            return out
+    if oq > oo:
+        return [(True, quad + [quad[0]])]
+    return [(True, rounded_loop(oval, times=2))]
+
+
+FIT_LEAST = 0.7    # 当てはめた形と塊の重なり（共通 / 和）がこれより小さければ、塊を 2 つに分ける（担当の推測）
+SPLIT_LEAST = 0.4  # 分けるのは、広さが（主役の高さの 1/6 のこの倍）の 2 乗より広い塊だけ（靴のような小さな塊を細切れにしない。担当の推測）
+SPLIT_DEPTH = 2    # 分けるのは 2 段まで（1 つの塊から形は 4 つまで。担当の推測）
+
+
+def two_means(P, a):
+    """点の 2 つの組（k 平均。始めは主な軸の両端）。どちらかが 1 割に満たなければ None"""
+    import numpy as np
+    c0, c1 = P[int(np.argmin(a))].copy(), P[int(np.argmax(a))].copy()
+    sel = None
+    for _ in range(12):
+        sel = np.linalg.norm(P - c0, axis=1) <= np.linalg.norm(P - c1, axis=1)
+        if sel.all() or not sel.any():
+            return None
+        c0, c1 = P[sel].mean(axis=0), P[~sel].mean(axis=0)
+    if min(sel.sum(), (~sel).sum()) < 0.1 * len(P):
+        return None
+    return sel, ~sel
