@@ -225,11 +225,11 @@ class RoughStrokesTest(unittest.TestCase):
         頭の高さの 0.2 倍より離れない（なぞらず、外しもしない。人形の腕は角の欠けた太い線なので、肘を回る袖の弧が欠けた角から
         頭の高さの 0.2 倍まで離れる）。塊は大づかみの形（髪は頭を包む弧、胴は台形と袖の筒、
         スカートは台形、マフラーは首の帯と垂れる帯）で、閉じた輪とは限らないので、塗った形ではなく枠と距離で比べる。
-        上着は袖（右袖・左袖）と合わせて比べる（袖は上着の続き）"""
+        上着は袖（右袖・左袖と、袖の中の前腕の筒の右前腕・左前腕）と合わせて比べる（袖は上着の続き）"""
         from scipy import ndimage
         H = self.frame["head_h"]
         for name, color in TRUE_COLOR.items():
-            names = {name} | ({"右袖", "左袖"} if name == "上着" else set())
+            names = {name} | ({"右袖", "左袖", "右前腕", "左前腕"} if name == "上着" else set())
             pts = [(x, y) for st in self.strokes if st["what"] in names for x, y, _p in st["points"]]
             self.assertTrue(pts, name)
             want = color_mask(self.base, color)
@@ -390,23 +390,14 @@ class AtariStrokesTest(unittest.TestCase):
         ys = [p[1] for p in ground[0]["points"]]
         self.assertGreaterEqual(max(xs) - min(xs), 0.9 * SIZE[0])
         self.assertLessEqual(max(ys) - min(ys), 0.5)
-        # 目の高さは水平な線で、人物の後ろを通るので人物の上でだけ切れる（肩や胸を真横に横切らない）。切れ目のほかは絵の幅いっぱい
+        # 目の高さは画面の端から端まで 1 本の水平な線（アタリは目安の線なので人物の上を通ってよい。前は人物の上で切っていた）
         eyes = [s for s in self.strokes if s["what"] == "目の高さ"]
-        self.assertTrue(eyes)
+        self.assertEqual(len(eyes), 1)
         rows = {round(p[1], 1) for s in eyes for p in s["points"]}
         self.assertEqual(len(rows), 1, rows)
         eye = rows.pop()
-        body = np.asarray(self.frame["mask"], bool)[int(round(eye))]
-        covered = np.zeros(SIZE[0], bool)
-        for s in eyes:
-            a, b = int(round(s["points"][0][0])), int(round(s["points"][-1][0]))
-            covered[min(a, b):max(a, b) + 1] = True
-            self.assertFalse(body[min(a, b):max(a, b) + 1].any(), (a, b))   # 線は人物の上を通らない
-        lw = eyes[0]["width"]
-        near_body = np.zeros(SIZE[0], bool)
-        for x in np.nonzero(body)[0]:
-            near_body[max(0, int(x - 3 * lw - 2)):int(x + 3 * lw + 3)] = True
-        self.assertTrue((covered | near_body).all(), np.nonzero(~(covered | near_body))[0][:10])
+        exs = [p[0] for p in eyes[0]["points"]]
+        self.assertGreaterEqual(max(exs) - min(exs), 0.9 * SIZE[0])
         # 地平線の無い絵の目の高さは、首の付け根の少し下（調べ物の決まり）。顔の目の行（頭の十字・横）に重ねない
         H = self.frame["head_h"]
         self.assertAlmostEqual(eye, self.frame["neck"][1] + atari_strokes.EYE_BELOW_NECK * H, delta=1)
@@ -757,6 +748,193 @@ class StrokeRenderTest(unittest.TestCase):
         self.assertLess(dark[0], dark[-1])
         last = np.asarray(stroke_render.render(strokes, (120, 80)).convert("L"), dtype=np.int16)
         self.assertLess(float(np.abs(np.asarray(pics[-1].convert("L"), dtype=np.int16) - last).mean()), 1.0)
+
+# 4 回目の直しの人形: 折りたたんだ腕（肘が下、手首が肩の高さ）、靴が絵の下の縁の近く、上げた手へ漏れた細い髪の色
+FOLDED = {**STAND, "right_elbow": (96, 156), "right_wrist": (100, 104), "left_elbow": (160, 156), "left_wrist": (156, 104)}
+LOW_FEET = {**STAND, "right_knee": (114, 288), "left_knee": (142, 288), "right_ankle": (115, 362), "left_ankle": (141, 362)}
+
+
+def polyline(stroke):
+    return [(x, y) for x, y, _p in stroke["points"]]
+
+
+def inside_ring(ring, q):
+    x, y = q
+    c = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-12) + x1:
+            c = not c
+    return c
+
+
+def turns_near_ends(pts, H, span=0.3, step=0.05):
+    """線の両端の span*H の間で、端の向きから一番大きく変わった向きの角度（度）"""
+    worst = 0.0
+    for q in (pts, pts[::-1]):
+        r = [q[0]]
+        for b in q[1:]:
+            a = r[-1]
+            d = math.hypot(b[0] - a[0], b[1] - a[1])
+            while d >= step * H:
+                t = step * H / d
+                a = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+                r.append(a)
+                d = math.hypot(b[0] - a[0], b[1] - a[1])
+        r = r[:int(round(span / step)) + 1]
+        if len(r) < 3:
+            continue
+        d0 = math.atan2(r[1][1] - r[0][1], r[1][0] - r[0][0])
+        for a, b in zip(r[1:], r[2:]):
+            d = math.atan2(b[1] - a[1], b[0] - a[0])
+            worst = max(worst, math.degrees(abs((d - d0 + math.pi) % (2 * math.pi) - math.pi)))
+    return worst
+
+
+class RoundFourShapesTest(unittest.TestCase):
+    """ラフ画とアタリの絵の形（4 回目）: 前腕と手、スカートと上着の裾、髪の端、外形、床の四角、目の高さ、箱の辺"""
+
+    def test_forearm_is_drawn_to_the_wrist_and_the_hand_sits_on_it(self):
+        """S1: 折りたたんだ腕でも、両腕とも前腕（肘から手首までの筒）のストロークがあり、手の楕円の縁と前腕の筒の先の間が
+        頭の高さの 0.1 倍以下（手が袖の先から浮かない）"""
+        far_hand = {"hands": [{"box": [90, 51, 110, 77]}]}   # 手の検品の枠が手首から離れて上にある（本物の土台の折りたたんだ腕）
+        for pose, hands in ((STAND, None), (RAISED, None), (FOLDED, None), (FOLDED, far_hand)):
+            base = doll(pose)
+            frame = body_frame.measure(base, points=pose, hands=hands)
+            rough = rough_strokes.strokes(base, frame)
+            H = frame["head_h"]
+            for s in ("右", "左"):
+                fore = [st for st in rough if st["what"] == f"{s}前腕"]
+                self.assertGreaterEqual(len(fore), 2, (s, [st["what"] for st in rough]))
+                e, wr = frame["elbows"][s], frame["wrists"][s]
+                near_e = min(math.hypot(x - e[0], y - e[1]) for st in fore for x, y in polyline(st))
+                near_w = min(math.hypot(x - wr[0], y - wr[1]) for st in fore for x, y in polyline(st))
+                self.assertLessEqual(near_e, 0.3 * H, (s, near_e))
+                self.assertLessEqual(near_w, 0.3 * H, (s, near_w))
+                hand = polyline([st for st in rough if st["what"] == f"{s}手"][0])
+                gap = min(0.0 if inside_ring(hand, q) else min(math.hypot(q[0] - c[0], q[1] - c[1]) for c in hand)
+                          for st in fore for q in polyline(st))
+                self.assertLessEqual(gap, 0.1 * H, (s, gap / H))
+
+    def test_skirt_top_is_not_drawn_twice_with_the_coat_hem(self):
+        """S2: スカートの上の辺が上着の裾から 0.25H の内なら描かない。上着の裾からスカートの裾までの間の、スカートの幅の半分より
+        長い水平の線は 1 本だけ（ゆるく重ねた 2 本目は同じ線とみる）"""
+        # 上着の前は真ん中が裾（212）まで垂れ、脇ではスカートが裾より上（200）から見えている人形（本物の土台の制服の形）
+        base = doll(STAND)
+        a = np.asarray(base).copy()
+        a[color_mask(base, SKIRT)] = (200, 200, 215)   # 上着と色の離れた明るいスカート（色の塊が上着に続かない）
+        base = Image.fromarray(a)
+        ImageDraw.Draw(base).rectangle([120, 200, 136, 212], fill=COAT)
+        frame = body_frame.measure(base, points=STAND)
+        rough = rough_strokes.strokes(base, frame)
+        H = frame["head_h"]
+        sk = [p for st in rough if st["what"] == "スカート" for p in polyline(st)]
+        skw = max(p[0] for p in sk) - min(p[0] for p in sk)
+        bottom = max(p[1] for p in sk)
+        coat_hem = 212
+        ys = []
+        for st in rough:
+            q = polyline(st)
+            wd = max(p[0] for p in q) - min(p[0] for p in q)
+            ht = max(p[1] for p in q) - min(p[1] for p in q)
+            y = (max(p[1] for p in q) + min(p[1] for p in q)) / 2
+            if wd > 0.5 * skw and ht < 0.25 * wd and coat_hem - 0.25 * H <= y < bottom - 0.15 * H:
+                ys.append(y)
+        lines = []
+        for y in sorted(ys):
+            if not lines or y - lines[-1] > 0.06 * H:
+                lines.append(y)
+        self.assertEqual(len(lines), 1, (sorted(ys), H))
+
+    def test_hair_stays_in_the_hair_and_has_no_hooks(self):
+        """S3: 上げた手へ細く漏れた髪の色があっても、髪の線は髪の本体の外接の箱から 0.1H より外へ出ず、端から 0.3H の間で
+        向きを 60 度より大きく折り返さない"""
+        base = doll(RAISED)
+        ImageDraw.Draw(base).line([(150, 62), (205, 52)], fill=HAIR, width=8)   # 上げた手の方へ漏れた細い髪の色
+        frame = body_frame.measure(base, points=RAISED)
+        H = frame["head_h"]
+        hair = [polyline(st) for st in rough_strokes.strokes(base, frame) if st["what"] == "髪"]
+        self.assertTrue(hair)
+        for q in hair:
+            for x, y in q:
+                out = max(HEAD[0] - x, x - HEAD[2], HEAD[1] - y, y - HEAD[3], 0)
+                self.assertLessEqual(out, 0.1 * H, (x, y))
+            self.assertLessEqual(turns_near_ends(q, H), 60.0)
+
+    def test_outline_is_coarse_and_stops_above_the_legs(self):
+        """S4: 人物全体の外形は頂点 30 個以下（隣り合う頂点の間 0.3H 以上）の角を丸めた線で、脚の筒を描く所より下を通らない
+        （脚は筒だけ）"""
+        base, frame, _r, _a = made(STAND)
+        rough, info = rough_strokes.plan(base, frame)
+        H = frame["head_h"]
+        legs = [p for st in rough if st["what"].endswith("脚") for p in polyline(st)]
+        leg_top = min(p[1] for p in legs)
+        outline = [st for st in rough if st["what"] == "外形"]
+        self.assertTrue(outline)
+        for st in outline:
+            self.assertLessEqual(max(y for _x, y in polyline(st)), leg_top + 0.05 * H)
+        self.assertLessEqual(info.get("outline_vertices", 10 ** 6), rough_strokes.rf.OUTLINE_MOST)
+
+    def test_floor_box_is_inside_the_picture_and_its_sides_stop_at_the_back(self):
+        """S5: 床の四角の手前の辺を絵の下の縁に貼り付けない（0.05H 以上内側、置けなければ描かない）。地面の線と近すぎる辺は
+        1 本にまとめ、足元の 0.4H の帯に、幅の半分より長い水平の線は 2 本以下。横の辺の上の端は奥の辺の高さで止まる"""
+        for pose in (STAND, LOW_FEET):
+            base = doll(pose)
+            frame = body_frame.measure(base, points=pose)
+            atari, info = atari_strokes.strokes(base, frame)
+            H = frame["head_h"]
+            floor = info["perspective"]["floor"]
+            g = frame["feet_y"]
+            band = []
+            for st in atari:
+                q = polyline(st)
+                wd = max(p[0] for p in q) - min(p[0] for p in q)
+                ht = max(p[1] for p in q) - min(p[1] for p in q)
+                if wd > SIZE[0] / 2 and ht < 0.25 * wd and abs((max(p[1] for p in q) + min(p[1] for p in q)) / 2 - g) <= 0.2 * H:
+                    band.append(st["what"])
+            self.assertLessEqual(len(band), 2, (pose is LOW_FEET, band))
+            fronts = [st for st in atari if st["what"] == "床の四角" and abs(polyline(st)[0][1] - floor["front"][1]) < 0.5
+                      and floor["front"][1] > g + 0.5]
+            for st in fronts:
+                self.assertGreaterEqual(SIZE[1] - 1 - polyline(st)[0][1], 0.05 * H - 1e-6)
+            back = floor["back"][1]
+            for st in [st for st in atari if st["what"] == "消失点への線"]:
+                self.assertLessEqual(abs(min(y for _x, y in polyline(st)) - back), 2.0)
+        self.assertFalse(floor["front_drawn"])   # 足が下の縁に近い人形では、手前の辺を描かず地面の線が兼ねる
+
+    def test_eye_level_is_one_level_line_across_the_picture(self):
+        """S6: 目の高さの線は人物の上で切らず、画面の端から端まで 1 本の水平な線（幅の 90% 以上、傾き 1 度以内）"""
+        _b, _f, _r, (atari, _info) = made(STAND)
+        eyes = [polyline(st) for st in atari if st["what"] == "目の高さ"]
+        self.assertEqual(len(eyes), 1)
+        q = eyes[0]
+        self.assertGreaterEqual(max(p[0] for p in q) - min(p[0] for p in q), 0.9 * SIZE[0])
+        tilt = math.degrees(math.atan2(abs(q[-1][1] - q[0][1]), abs(q[-1][0] - q[0][0])))
+        self.assertLessEqual(tilt, 1.0)
+
+    def test_box_sides_are_whole_lines(self):
+        """S7: 箱の 4 辺（縦 2 本、上、手前の床の辺）は、それぞれ 1 本のつながった線で、途中で太さが段にならない
+        （筆圧で太さの変わる筆では、長い線の途中で太さが段になり、縮めて見ると切れて見えた）"""
+        from atelier.paint import stroke_render
+        _b, frame, _r, (atari, info) = made(STAND)
+        self.assertEqual(sum(1 for st in atari if st["what"] == "箱の縦"), 2)
+        self.assertEqual(sum(1 for st in atari if st["what"] == "箱の上"), 1)
+        front = info["perspective"]["floor"]["front"][1]
+        sides = [st for st in atari if st["what"] in ("箱の縦", "箱の上")] + \
+            [st for st in atari if st["what"] == "床の四角" and abs(polyline(st)[0][1] - front) < 0.5]
+        self.assertEqual(len(sides), 4)
+        for st in sides:
+            self.assertEqual(len({p for _x, _y, p in st["points"]}), 1, st["what"])   # 筆圧が一定
+            a = np.asarray(stroke_render.render([st], SIZE).convert("L"), dtype=np.float64)
+            q = polyline(st)
+            vertical = abs(q[0][0] - q[-1][0]) < 1
+            lo, hi = sorted((q[0][1], q[-1][1]) if vertical else (q[0][0], q[-1][0]))
+            c = int(round(q[0][0] if vertical else q[0][1]))
+            ink = np.array([(255 - (a[t, max(0, c - 4):c + 5] if vertical else a[max(0, c - 4):c + 5, t])).sum()
+                            for t in range(int(lo) + 6, int(hi) - 6)])
+            med = float(np.median(ink))
+            self.assertEqual(int((ink < 0.3 * med).sum()), 0, st["what"])   # 途切れが無い
+            self.assertEqual(int((np.abs(np.diff(ink)) > 0.1 * med).sum()), 0, st["what"])   # 太さの段が無い
+
 
 if __name__ == "__main__":
     unittest.main()

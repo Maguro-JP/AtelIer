@@ -138,6 +138,7 @@ def hair_arc(mask, f, frame):
         ys, xs = np.nonzero(c)
         if n >= 0.15 * comps[0][1] and abs(xs.mean() * f - hcx) < W:
             keep |= c
+    keep = hair_body(keep, f, H, frame["head_box"])
     hp = hull(cell_points(keep, f))
     if len(hp) < 3:
         return []
@@ -152,7 +153,80 @@ def hair_arc(mask, f, frame):
     bad = [facing(hp[i], hp[(i + 1) % n]) for i in range(n)]
     if all(bad) or not any(bad):
         return [chaikin_open(hp + [hp[0]], 3)]
-    # 顔の前の辺の次から始めて、次に顔の前の辺に当たるまでを 1 本にする（弧は 1 本か、左右の 2 本）
+    return [chaikin_open(_densify_corners(p), 3) for p in _hair_runs(hp, bad)]
+
+
+HOOK_SPAN = 0.3    # 線の端からこの倍（頭の高さ）の間で、
+HOOK_TURN = 60.0   # 向きがこの角度（度）より大きく折り返す所は、鉤の形として切り落とす（取りまとめの決まり）
+HAIR_THIN = 0.1    # 髪の塊から、この倍（頭の高さ）より細い出っ張り（毛先、上げた手の指へ漏れた色）を落とす（取りまとめの決まりの 0.1H。
+                   # 落とさないと、凸包が出っ張りの先まで伸び、髪の線が頭の外の手の上まで届いた）
+
+
+def hair_body(mask, f, H, head_box=None):
+    """髪の塊から、頭の枠の左右の外にある HAIR_THIN*H より細い出っ張りを落とした本体。頭の枠の内の細い髪（顔の脇に垂れる髪）は
+    落とさない。頭の枠が無いか、落とすと大半が消えるなら元のまま"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    m = np.asarray(mask, bool)
+    if head_box is None:
+        return m
+    r = max(1, int(round(HAIR_THIN * H / f)))
+    cols = np.arange(m.shape[1]) * f + f / 2
+    inside = (cols >= head_box[0]) & (cols <= head_box[2])
+    out = (m & inside[None, :]) | (rb.opened(m, r) & ~inside[None, :])
+    parts = rb.components(out)
+    if not parts:
+        return m
+    keep = np.zeros_like(m)
+    for c, n in parts:
+        if n >= 0.15 * parts[0][1]:
+            keep |= c
+    return keep if keep.sum() >= 0.5 * m.sum() else m
+
+
+def _resample(p, step):
+    """点の列を、step ごとの点に置き直す（最後の step に満たない残りは落とす）"""
+    out = [tuple(p[0])]
+    for b in p[1:]:
+        a = out[-1]
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        while d >= step:
+            t = step / d
+            a = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+            out.append(a)
+            d = math.hypot(b[0] - a[0], b[1] - a[1])
+    return out
+
+
+def unhook(p, H):
+    """線の両端の HOOK_SPAN*H の間で、端の向きから HOOK_TURN 度より大きく折り返す所があれば、その所から先の端を切り落とす。
+    凸包の弧の端は、顔の前で止める所で内側へ曲がり込み、鉤の形になった"""
+    step = 0.05 * H
+    if step <= 0 or len(p) < 3:
+        return p
+    n = int(round(HOOK_SPAN / 0.05))
+    for _ in range(2):   # 始めの端、終わりの端
+        for _k in range(6):
+            r = _resample(p, step)
+            if len(r) < 4:
+                break
+            d0 = math.atan2(r[1][1] - r[0][1], r[1][0] - r[0][0])
+            cut = None
+            for i in range(1, min(n, len(r) - 1)):
+                d = math.atan2(r[i + 1][1] - r[i][1], r[i + 1][0] - r[i][0])
+                if abs((d - d0 + math.pi) % (2 * math.pi) - math.pi) > math.radians(HOOK_TURN):
+                    cut = i
+                    break
+            if cut is None:
+                break
+            p = r[cut:]
+        p = p[::-1]
+    return p
+
+
+def _hair_runs(hp, bad):
+    """凸包の辺のうち、顔の前の辺（bad）で区切った続きの点の列（弧は 1 本か、左右の 2 本）"""
+    n = len(hp)
     out, cur = [], []
     start = next(i for i in range(n) if bad[i])
     for k in range(1, n + 1):
@@ -168,7 +242,7 @@ def hair_arc(mask, f, frame):
             cur.append(hp[(i + 1) % n])
     if cur:
         out.append(cur)
-    return [chaikin_open(_densify_corners(p), 3) for p in out if len(p) >= 2]
+    return [p for p in out if len(p) >= 2]
 
 
 def _densify_corners(p):
@@ -228,6 +302,22 @@ def offset_sides(axis, halves):
     return left, right
 
 
+def coat_hem(mask, f, frame):
+    """上着の裾の高さ（画素）。胴の真ん中の列での上着の一番下を、腰の少し上から股の下までに収める"""
+    import numpy as np
+    H = frame["head_h"]
+    shs, hps = frame["shoulders"], frame["hips"]
+    sw = math.hypot(shs["左"][0] - shs["右"][0], shs["左"][1] - shs["右"][1]) or H
+    cx = (shs["右"][0] + shs["左"][0] + hps["右"][0] + hps["左"][0]) / 4
+    m = np.asarray(mask, bool)
+    cols = np.arange(m.shape[1]) * f + f / 2
+    mid = np.abs(cols - cx) < 0.35 * sw
+    rows = np.nonzero(m[:, mid].any(axis=1))[0]
+    hip_y = (hps["右"][1] + hps["左"][1]) / 2
+    hem = float((rows.max() + 1) * f) if len(rows) else hip_y
+    return min(max(hem, hip_y - 0.3 * H), frame["crotch"][1] + 1.2 * H)
+
+
 def torso(mask, f, frame):
     """上着の胴を台形にする。肩の外から裾の角への脇の線（左右）と、首から肩への線、裾の線。
     返すのは [(what, 点の列)]。裾は胴の真ん中の列での上着の一番下、裾の幅は裾の少し上の行の上着の幅（肩幅の 0.45〜0.85 倍に収める）"""
@@ -237,15 +327,9 @@ def torso(mask, f, frame):
     R, L = shs["右"], shs["左"]
     sw = math.hypot(L[0] - R[0], L[1] - R[1]) or H
     neck = frame["neck"]
-    cr = frame["crotch"]
     cx = (R[0] + L[0] + frame["hips"]["右"][0] + frame["hips"]["左"][0]) / 4
     m = np.asarray(mask, bool)
-    cols = np.arange(m.shape[1]) * f + f / 2
-    mid = np.abs(cols - cx) < 0.35 * sw
-    rows = np.nonzero(m[:, mid].any(axis=1))[0]
-    hip_y = (frame["hips"]["右"][1] + frame["hips"]["左"][1]) / 2
-    hem = float((rows.max() + 1) * f) if len(rows) else hip_y
-    hem = min(max(hem, hip_y - 0.3 * H), cr[1] + 1.2 * H)
+    hem = coat_hem(m, f, frame)
     run = _row_run(m, f, hem - 0.15 * H, cx, 0.9 * sw)
     half = (run[1] - run[0]) / 2 if run else 0.6 * sw
     half = min(0.85 * sw, max(0.45 * sw, half))
@@ -313,8 +397,10 @@ def _elbow_arc(e, p, q, a, b):
 
 
 def sleeve(mask, f, frame, s):
-    """袖を、肩から肘の筒と、肘から手首の手前の筒にする。肘では同じ側の線どうしを交わる所で止めてつなぎ、曲がった 1 本の線にする
-    （2 本の筒を重ねただけでは、肘で線が X に交差した）。曲げが深くて交わる所が遠いときは、筒を分けたまま描く。袖口に短い線。
+    """袖を、肩から肘の筒（「袖」）と、肘から手首までの前腕の筒（「前腕」。手首に袖口の短い線）にする。肘では同じ側の線どうしを
+    交わる所で止めてつなぎ、曲がった 1 本に見えるようにする（2 本の筒を重ねただけでは、肘で線が X に交差した）。曲げが深くて
+    交わる所が遠いときは、上腕の線に肘のまわりの弧を付け、前腕の筒は肘から描く（折りたたんだ腕では上腕の筒に重なってよい）。
+    前は前腕を手首の手前で止め、手の楕円が袖の先から離れて浮き、折りたたんだ腕では前腕が描かれないことがあった。
     肘の点が無ければ []"""
     H = frame["head_h"]
     a, e, w = frame["shoulders"][s], frame["elbows"].get(s), frame["wrists"].get(s)
@@ -323,20 +409,22 @@ def sleeve(mask, f, frame, s):
     up = _tube(mask, f, a, e, 0.1 * H, 0.26 * H, w is None)
     if w is None:
         return [(f"{s}袖", p) for p in up]
-    dx, dy = w[0] - e[0], w[1] - e[1]
-    d = math.hypot(dx, dy) or 1.0
-    back = min(0.18 * H, 0.3 * d)
-    cuff = (w[0] - dx / d * back, w[1] - dy / d * back)
-    fo = _tube(mask, f, e, cuff, 0.09 * H, 0.22 * H, True)
+    fo = _tube(mask, f, e, w, 0.09 * H, 0.22 * H, True)
     out = []
+    starts = []
     for k in (0, 1):
         u, v = up[k], fo[k]
         m = _meet(u[0], u[-1], v[0], v[-1])
         if m is not None and math.hypot(m[0] - e[0], m[1] - e[1]) < ELBOW_CORNER * H:
-            out.append((f"{s}袖", [u[0], m, v[-1]]))
-        else:   # 深く曲げた肘の外側: 肘のまわりを回る弧でつなぐ（筒を重ねると X に交差した）
-            out.append((f"{s}袖", u[:-1] + _elbow_arc(e, u[-1], v[0], a, cuff) + v[1:]))
-    out.append((f"{s}袖", fo[2]))
+            out.append((f"{s}袖", [u[0], m]))
+            starts.append(m)
+        else:   # 深く曲げた肘の外側: 肘のまわりを回る弧（筒を重ねると X に交差した）
+            out.append((f"{s}袖", u[:-1] + _elbow_arc(e, u[-1], v[0], a, w)))
+            starts.append(v[0])
+    for k in (0, 1):
+        v = fo[k]
+        out.append((f"{s}前腕", [starts[k]] + list(v[1:])))
+    out.append((f"{s}前腕", fo[2]))
     return out
 
 
@@ -375,8 +463,14 @@ def scarf(mask, f, frame):
     return out
 
 
-def skirt(mask, f, frame):
-    """スカートを台形にする（腰の線、左右の脇、裾の線）。上の縁は上着の裾に隠れて波打つので写さず、真っ直ぐな腰の線にする"""
+HEM_SHARE = 0.25   # スカートの上の辺が上着の裾の線からこの倍（頭の高さ）の内なら、上の辺を描かない（裾の線が兼ねる。取りまとめの決まり）
+
+
+def skirt(mask, f, frame, hem=None):
+    """スカートを台形にする（腰の線、左右の脇、裾の線）。上の縁は上着の裾に隠れて波打つので写さず、真っ直ぐな腰の線にする。
+    hem（上着の裾の高さ、画素）が上の辺から HEM_SHARE*H の内なら、上の辺は描かず、脇の線は裾の線から始める
+    （上着の裾の線とスカートの上の辺が、少しずれた二重の横の線になった）。幅は塊の上のほう（見えている所）と下のほうで測り、
+    下が広がる形ならそのまま台形にする"""
     import numpy as np
     H = frame["head_h"]
     m = np.asarray(mask, bool)
@@ -391,20 +485,24 @@ def skirt(mask, f, frame):
     bot = float((np.percentile(bots, 70) + 1) * f)
     if bot - top < 0.3 * H:
         return []
-    r1 = _row_run(m, f, top + 0.12 * (bot - top), cx, 2 * H)
-    r2 = _row_run(m, f, bot - 0.12 * (bot - top), cx, 2.5 * H)
+    shared = hem is not None and abs(hem - top) <= HEM_SHARE * H and hem < bot - 0.3 * H
+    seen = max(top, hem) if shared else top   # 見えている所の上の端
+    r1 = _row_run(m, f, seen + 0.12 * (bot - seen), cx, 2 * H)
+    r2 = _row_run(m, f, bot - 0.12 * (bot - seen), cx, 2.5 * H)
     if r1 is None or r2 is None:
         return []
     tl, tr = r1
     bl, br = min(r2[0], tl), max(r2[1], tr)
-    out = [("スカート", [(tl, top), ((tl + tr) / 2, top + 0.03 * H), (tr, top)]),
-           ("スカート", [(tl, top), (bl, bot)]),
-           ("スカート", [(tr, top), (br, bot)]),
-           ("スカート", [(bl, bot), ((bl + br) / 2, bot + 0.05 * H), (br, bot)])]
+    out = []
+    if not shared:
+        out.append(("スカート", [(tl, top), ((tl + tr) / 2, top + 0.03 * H), (tr, top)]))
+    out += [("スカート", [(tl, seen), (bl, bot)]),
+            ("スカート", [(tr, seen), (br, bot)]),
+            ("スカート", [(bl, bot), ((bl + br) / 2, bot + 0.05 * H), (br, bot)])]
     return out
 
 
-def inside_outline(mask, f, eps, near):
+def inside_outline(mask, f, eps, near, simple_only=False):
     """升目の塊の外形を、凹凸 eps を落とした線にする。ただし単純にした線が塊から near（画素）より外へ出る所（頭と上げた手の間の
     くぼみを斜めに渡る所など）は、元の外形の点を足して塊に沿わせる。背景を横切る外形の線を出さない"""
     import numpy as np
@@ -448,6 +546,66 @@ def inside_outline(mask, f, eps, near):
     simple = simplify(ring[:k + 1])[:-1] + simplify(ring[k:] + [ring[0]])[:-1]
     if len(simple) < 3:
         return []
+    if simple_only:
+        return simple
     soft = sh.chaikin(simple, closed=True, times=3)
     return [soft + [soft[0]]]
+
+
+OUTLINE_MOST = 30   # 人物全体の外形の頂点の数の上限（取りまとめの決まり。土台の縁の 900 点ほどの線をなぞらない）
+OUTLINE_GAP = 0.3   # 外形の隣り合う頂点の間は、頭の高さのこの倍より狭くしない（取りまとめの決まり）
+
+
+def coarse_outline(mask, f, eps, near, H):
+    """人物全体の外形を、頂点 OUTLINE_MOST 個以下・頂点の間 OUTLINE_GAP*H 以上の多角形にし、角を丸めた閉じた輪にする。
+    返すのは ([輪], 頂点の数)。前は凹凸 0.15H だけを落とした線で、土台の輪郭に沿った 900 点ほどのなぞり書きになった。
+    頂点が多いうちは、落とす凹凸を大きくし、それでも多ければ人物の形に沿わせる幅（near）をゆるめる"""
+    from atelier.ai import stroke_shapes as sh
+    poly = []
+    e, nr = eps, near
+    for _ in range(16):
+        poly = inside_outline(mask, f, e, nr, simple_only=True)
+        poly = _spread(poly, OUTLINE_GAP * H)
+        if len(poly) <= OUTLINE_MOST:
+            break
+        e, nr = e * 1.35, nr * 1.15
+    if len(poly) < 3:
+        return [], len(poly)
+    soft = sh.chaikin(poly, closed=True, times=3)
+    return [soft + [soft[0]]], len(poly)
+
+
+def above(ring, y):
+    """閉じた輪のうち、高さ y より上の続きの部分（開いた線の並び。長い順）。輪が全部 y より上なら輪のまま"""
+    if all(p[1] < y for p in ring):
+        return [ring]
+    pts = ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else list(ring)
+    n = len(pts)
+    start = next((i for i in range(n) if pts[i][1] >= y), None)
+    if start is None:
+        return [ring]
+    runs, cur = [], []
+    for k in range(1, n + 1):
+        p = pts[(start + k) % n]
+        if p[1] < y:
+            cur.append(p)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return sorted([r for r in runs if len(r) >= 2], key=len, reverse=True)
+
+
+def _spread(poly, gap):
+    """閉じた多角形の頂点のうち、前に残した頂点から gap より近い物を落とす"""
+    if len(poly) < 3 or gap <= 0:
+        return list(poly)
+    out = [poly[0]]
+    for p in poly[1:]:
+        if math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) >= gap:
+            out.append(p)
+    while len(out) > 3 and math.hypot(out[-1][0] - out[0][0], out[-1][1] - out[0][1]) < gap:
+        out.pop()
+    return out
 

@@ -38,6 +38,7 @@ OUTLINE_EPS = 0.07      # 塊の外形で落とす凹凸の大きさ（頭の高
 SHORT_MOST = 0.15       # これより短い線（頭の高さの倍）は描かない（升目の欠片から出た小さなごみの線。調べ物の決まり）
 FIGURE_EPS = 0.15       # 人物全体の外形で落とす凹凸（私の推測）
 LONGEST = 1.6           # 外形の 1 本の長さの目安（頭の高さの倍。私の推測）
+LEG_EPS = 0.08          # 脚の縁の線で落とす凹凸（頭の高さの倍。膝の曲がりは残し、縁の波は落とす。担当の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
 NEAR_FIGURE = 0.12      # 外形の線は、人物の形から頭の高さのこの倍より離れて背景を渡らない（私の推測）
 
@@ -62,10 +63,18 @@ def _egg(cx, top, bottom, half_w, narrow_low=0.75, n=40):
 LOOSE = 0.05   # 塊の線を、土台の縁から法線の向きにゆるく外す揺れの大きさ（頭の高さの倍。調べ物の 0.02〜0.05H の重ね描きの幅の中。私の推測）
 
 
+LOOSE_SHORT = 0.04   # 揺れの大きさは、線の長さのこの倍までにする（担当の推測）
+
+
 def _loosen(pts, amp, rng):
     """線を、縁に沿ってなぞらないよう、法線の向きにゆっくり揺らす（線 1 本で 1〜2 回うねる程度。点ごとの細かい揺れではない）"""
     if len(pts) < 3 or amp <= 0:
         return pts
+    pts = [p for i, p in enumerate(pts) if i == 0 or math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 1e-6]
+    if len(pts) < 3:   # 同じ点が続く所は向きが決まらず、そこだけ揺らさずに線の端が鉤に折れた。続く同じ点は 1 つにする
+        return pts
+    # 短い線は、長さに見合う小さな揺れにする（頭の高さの 0.4 倍ほどの短い弧を同じ幅で揺らすと、端が鉤の形に折れた）
+    amp = min(amp, LOOSE_SHORT * sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])))
     k1, k2 = rng.uniform(0.6, 1.4), rng.uniform(1.6, 2.6)
     p1, p2 = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
     n = len(pts)
@@ -140,7 +149,7 @@ def _by_area(items, f):
     return out + sorted(run, key=top)
 
 
-def _forms(it, f, frame):
+def _forms(it, f, frame, others=None):
     """塊を、大づかみの形の線 [(what, 点の列)] にする（rough_forms）。形を作れない塊だけ、角を落とした外形で描く"""
     what, m = it["what"], it["mask"]
     out = []
@@ -154,7 +163,8 @@ def _forms(it, f, frame):
     elif what == "マフラー":
         out = rf.scarf(m, f, frame)
     elif what == "スカート":
-        out = rf.skirt(m, f, frame)
+        coat = (others or {}).get("上着")
+        out = rf.skirt(m, f, frame, hem=None if coat is None else rf.coat_hem(coat, f, frame))
     elif what != "ズボン":
         from atelier.ai import rough_blocks as rb
         comps = rb.components(m)
@@ -162,6 +172,29 @@ def _forms(it, f, frame):
     if not out:
         out = [(what, p) for p in _block_lines(m, f, OUTLINE_EPS * frame["head_h"], LONGEST * frame["head_h"])]
     return out
+
+
+HAND_SINK = 0.85   # 手の楕円を手首へ寄せるとき、楕円の縁が手首のこの割合の所に来るよう少し重ねる（離れて浮かない。私の推測）
+
+
+def hand_on_wrist(box, wrist, elbow=None):
+    """手の楕円（中心, 横の半径, 縦の半径）。手の枠の大きさのまま、楕円の縁が手首に掛かる所へ寄せる（前腕の筒の先に付ける）。
+    手の枠の真ん中が手首から離れていると、手が袖の先から浮いて見えた（本物の土台で、前腕の先から頭の高さの 0.13〜0.28 倍）。
+    向きは手首から手の枠の真ん中へ。重なっていて向きが決まらなければ、肘から手首の向き。手首が無ければ枠のまま"""
+    c = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+    rx, ry = max(1.0, (box[2] - box[0]) / 2), max(1.0, (box[3] - box[1]) / 2)
+    if wrist is None:
+        return c, rx, ry
+    dx, dy = c[0] - wrist[0], c[1] - wrist[1]
+    n = math.hypot(dx, dy)
+    if n < 1.0 and elbow is not None:
+        dx, dy = wrist[0] - elbow[0], wrist[1] - elbow[1]
+        n = math.hypot(dx, dy)
+    if n < 1e-6:
+        return c, rx, ry
+    ux, uy = dx / n, dy / n
+    reach = 1.0 / math.sqrt((ux / rx) ** 2 + (uy / ry) ** 2)   # 中心から、その向きの楕円の縁までの距離
+    return (wrist[0] + ux * reach * HAND_SINK, wrist[1] + uy * reach * HAND_SINK), rx, ry
 
 
 def plan(base, frame, labels=None):
@@ -199,11 +232,7 @@ def plan(base, frame, labels=None):
     if ank:
         line.append(max(ank.values(), key=lambda a: (a[1], -abs(a[0] - cr[0]))))
     add(line, "動きの線", smooth=True, low=0.15, high=0.4)
-    # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で
-    # 単純にした線が人物から離れて背景を渡る所（頭と上げた手の間のくぼみ）は、人物に沿わせる
-    for j, pts in enumerate(rf.inside_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H)):
-        add(_loosen(pts, LOOSE * H, _rng(50 + j)), "外形", low=0.2, high=0.5)
-    # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
+    # 脚の筒の描き始め（外形をどこで止めるかにも使うので、外形より先に測る）
     names = {b["what"] for b in blocks}
     items = [(b["area"] * f * f, "block", b) for b in blocks]
     import numpy as np
@@ -223,6 +252,16 @@ def plan(base, frame, labels=None):
             y = (max(below) + 1) * f
         start[s] = max(y, cr[1] - 0.1 * H) if not below else y
     legs = rb.leg_sides(base, frame, start, avoid=taken, grid=f)
+    # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で。脚の筒を描く所より下は描かない（脚は筒だけにする。外形を脚に沿わせると、
+    # 脚の筒に波打つ細い線が重なった）。単純にした線が人物から離れて背景を渡る所（頭と上げた手の間のくぼみ）は、人物に沿わせる
+    rings, outline_vertices = rf.coarse_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H, H)
+    cut = min((start[s] for s in legs), default=None)
+    k_ = 0
+    for pts in rings:
+        for run in (rf.above(pts, cut) if cut is not None else [pts]):
+            add(_loosen(run, LOOSE * H, _rng(50 + k_)), "外形", low=0.2, high=0.5)
+            k_ += 1
+    # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
     for s, (outer, inner) in legs.items():
         ln = math.hypot(outer[-1][0] - outer[0][0], outer[-1][1] - outer[0][1])
         items.append((ln * 0.4 * H, "leg", (s, outer, inner)))
@@ -231,13 +270,15 @@ def plan(base, frame, labels=None):
     for _area, kind, it in items:
         if kind == "block" and it["what"] == "顔":
             continue   # 顔は色の塊（前髪と目で欠けた小さな形になる）ではなく、下の顔の形の楕円で描く
-        if kind == "leg":
+        if kind == "leg":   # 脚は筒の 2 本の線だけ。縁の細かい波は落とす（土台の縁を探した点をそのまま結ぶと、波打つ細い線になった）
             s, outer, inner = it
-            add(outer, f"{s}脚", smooth=True)
-            add(inner, f"{s}脚", smooth=True)
+            add(sh.rdp(outer, LEG_EPS * H), f"{s}脚", smooth=True)
+            add(sh.rdp(inner, LEG_EPS * H), f"{s}脚", smooth=True)
             continue
-        shaped = _forms(it, f, frame)
+        shaped = _forms(it, f, frame, others={b["what"]: b["mask"] for b in blocks})
         lines = [(wh, _loosen(pts, LOOSE * H, _rng(100 + len(out) + j))) for j, (wh, pts) in enumerate(shaped)]
+        if it["what"] == "髪":   # 髪の弧の端の鉤（顔の前で止める所で内側へ曲がり込む）は、揺らした後の線で切り落とす
+            lines = [(wh, rf.unhook(pts, H)) for wh, pts in lines]
         for wh, pts in lines:
             add(pts, wh)
         if it["what"] in loose:   # 主な塊は、少しずらしてもう一度ゆるく重ねる
@@ -257,14 +298,11 @@ def plan(base, frame, labels=None):
             _limb_tube(add, frame, s, shs[s], frame["elbows"].get(s), 0.15, 0.12, "上腕")
         unread["上着の塊"] = "胴の服の塊が読めないので、胸の卵形と上腕の筒で代わりに描きました"
     coat = [b["mask"] for b in blocks if b["what"] in ("上着", "ワンピース")]
-    for s in ("右", "左"):   # 袖の外の前腕（半袖、袖をまくった腕）
+    for s in ("右", "左"):   # 上着の塊が無いときの前腕（上着があれば、袖の形 rough_forms.sleeve が肘から手首までの前腕の筒を描く）
         e, wr = frame["elbows"].get(s), frame["wrists"].get(s)
-        if e is None or wr is None:
+        if e is None or wr is None or coat:
             continue
-        mx_, my_ = (e[0] + wr[0]) / 2, (e[1] + wr[1]) / 2
-        c = (int(min(gh - 1, max(0, my_ // f))), int(min(gw - 1, max(0, mx_ // f))))
-        if not any(m[c] for m in coat):
-            _limb_tube(add, frame, s, e, wr, 0.12, 0.09, "前腕")
+        _limb_tube(add, frame, s, e, wr, 0.12, 0.09, "前腕")
     for s in ("右", "左"):
         if s not in legs:
             _limb_tube(add, frame, s, hps[s], frame["knees"].get(s), 0.24, 0.16, "太もも")
@@ -282,18 +320,20 @@ def plan(base, frame, labels=None):
     if why:
         unread["背景"] = why
     # 4. 小さい物: 手の塊（指を分けない楕円）、目の高さの短い線、手の指の向き
+    hand_at = {}
     for s in ("右", "左"):
         b = frame["hands"].get(s)
         if b is not None:
-            add(sh.ellipse((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2, turns=1.05,
-                           wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
+            c, rx, ry = hand_on_wrist(b, frame["wrists"].get(s), frame["elbows"].get(s))
+            hand_at[s] = c
+            add(sh.ellipse(c[0], c[1], rx, ry, turns=1.05, wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
     hw = frame["head_w"]
     add([(frame["nose_x"] - hw * 0.28, frame["eye_y"]), (frame["nose_x"] + hw * 0.28, frame["eye_y"])], "目の位置", low=0.2, high=0.45)
     for s in ("右", "左"):
         b, wr = frame["hands"].get(s), frame["wrists"].get(s)
         if b is None or wr is None:
             continue
-        c = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
+        c = hand_at[s]
         dx, dy = c[0] - wr[0], c[1] - wr[1]
         n = math.hypot(dx, dy) or 1.0
         reach = max(0.35 * H, n * 1.6)
@@ -303,7 +343,7 @@ def plan(base, frame, labels=None):
     for st_ in out:
         if st_["what"] not in drawn:
             drawn.append(st_["what"])
-    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out)}
+    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out), "outline_vertices": outline_vertices}
 
 
 def strokes(base, frame, labels=None) -> list:

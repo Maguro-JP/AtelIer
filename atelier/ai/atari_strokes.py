@@ -100,8 +100,10 @@ def strokes(base, frame, persp=None):
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     out, unread = [], {}
 
-    def add(pts, what):
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0))   # 色鉛筆の線は、測って引く線なので強めに（私の推測）
+    def add(pts, what, flat=None):
+        # 色鉛筆の線は、測って引く線なので強めに（私の推測）。長い真っ直ぐな目安の線（箱・床・地面・目の高さ）は筆圧を一定にする:
+        # 筆圧で太さが変わる筆では、長い線の途中で太さが段になって変わり、縮めて見ると線が切れて見えた
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0, flat=flat))
 
     persp = perspective(base, frame, persp)
     assumed = list(persp.get("assumed") or [])
@@ -127,14 +129,14 @@ def strokes(base, frame, persp=None):
     ground = persp.get("ground") if "ground" in persp["drawn"] else None
     body = _body_mask(frame, w, h)
     if ground is not None:
-        add(_row_line(w, ground["row"]), "地面")
+        add(_row_line(w, ground["row"]), "地面", flat=GUIDE_PRESSURE)
         drawn_p.append("ground")
     else:
         unread["地面"] = persp["unread"].get("ground", "足元を測れません")
     if eye is not None:
-        # 目の高さの線は、人物の後ろを通る線として人物の上では切る（人物の肩や胸を真横に横切らない）
-        for seg in _behind(body, eye["row"], w, lw * 3):
-            add(seg, "目の高さ")
+        # 目の高さの線は、画面の端から端まで 1 本の水平な線（アタリは目安の線なので、人物の上を通ってよい）。
+        # 前は人物の上で切っていたが、切れ目で線が何本にも分かれ、目安の線として読みにくかった（調べ物の決まり: 画面の幅の 90% 以上）
+        add(_row_line(w, eye["row"]), "目の高さ", flat=GUIDE_PRESSURE)
         drawn_p.append("eye_level")
     else:
         unread["目の高さ"] = persp["unread"].get("eye_level", "目の高さを測れません")
@@ -232,11 +234,14 @@ def _figure(frame, add, unread, w, h, lw):
             add(quad + [quad[0]], f"{s}足")
 
 
+GUIDE_PRESSURE = 0.9   # 長い真っ直ぐな目安の線の一定の筆圧（強めの 0.75〜1.0 の間。担当の推測）
+FRONT_INSET = 0.05     # 床の四角の手前の辺は、絵の下の縁からこの倍（頭の高さ）以上内側に置く（取りまとめの決まり）
+MERGE_NEAR = 0.08      # 地面の線と床の四角の横の辺がこの倍（頭の高さ）より近いときは 1 本にまとめる（取りまとめの決まり）
 FLOOR_FRONT = 0.15   # 床の四角の手前の辺は、足の裏から頭の高さのこの倍だけ手前（下）（私の推測）
 FLOOR_BACK = 0.35    # 奥の辺は、足の裏から頭の高さのこの倍だけ奥（上）（私の推測）
 FLOOR_SIDE = 0.25    # 横は、人物の箱から頭の高さのこの倍だけ外（私の推測）
-TOWARD_VP = 0.35     # 床の横の辺を、奥の角から消失点へ残りの道のりのこの割合だけ伸ばす（私の推測）
-TOWARD_MOST = 0.3    # ただし奥の辺から頭の高さのこの倍より上へは伸ばさない（足元の周りに収める。私の推測）
+TOWARD_MOST = 0.3    # 消失点への線は、奥の辺から頭の高さのこの倍より上へ出さない（足元の周りに収める。私の推測）。
+                     # 今は横の辺を奥の辺の角で止めるので、奥の辺より上へは出ない
 LEG_SIDE = 0.3   # 床の奥の辺を切る列は、膝と足首の点の左右に頭の高さのこの倍まで（私の推測）
 
 
@@ -305,7 +310,12 @@ def _floor(frame, persp, eye, ground, w, h, body, add):
     else:
         vp, source = ((bx0 + bx1) / 2, e), "assumed"
         why = "背景に消失点を測れる線が無いので、正面から見た一点透視とみて人物の真ん中の真上の目の高さに消失点を仮に置きました"
-    front = min(h - 1.0, g + FLOOR_FRONT * H)
+    # 手前の辺は絵の下の縁に貼り付けない（縁と重なって、線なのか絵の端なのか分からなかった）。置けないか、地面の線に近すぎる
+    # ときは描かず、地面の線が手前の辺を兼ねる（同じ所に横の線が 2 本並んだ）
+    front = min(g + FLOOR_FRONT * H, h - 1.0 - FRONT_INSET * H)
+    front_drawn = front - g >= MERGE_NEAR * H
+    if not front_drawn:
+        front = g
     back = max(e + 0.1 * (g - e), g - FLOOR_BACK * H)
     fl, fr = max(0.0, bx0 - FLOOR_SIDE * H), min(w - 1.0, bx1 + FLOOR_SIDE * H)
 
@@ -313,20 +323,20 @@ def _floor(frame, persp, eye, ground, w, h, body, add):
         t = (row - p[1]) / (vp[1] - p[1]) if vp[1] != p[1] else 0.0
         return (p[0] + (vp[0] - p[0]) * t, row)
     bl, br = toward((fl, front), back), toward((fr, front), back)
-    add([(fl, front), (fr, front)], "床の四角")
+    if front_drawn:
+        add([(fl, front), (fr, front)], "床の四角", flat=GUIDE_PRESSURE)
     for seg in _behind(_legs_only(frame, body, H), back, w, 2, xs=(bl[0], br[0])):   # 奥の辺は人物の後ろを通るので、脚の上では切る
-        add(seg, "床の四角")
+        add(seg, "床の四角", flat=GUIDE_PRESSURE)
     ends = []
     for corner, far in (((fl, front), bl), ((fr, front), br)):
-        row = max(far[1] - (far[1] - vp[1]) * TOWARD_VP, back - TOWARD_MOST * H)   # 足元の周りだけ（膝の高さまで伸ばさない）
-        tip = toward(corner, row)
-        add([corner, far, tip], "消失点への線")
-        ends.append(tip)
+        # 横の辺は奥の辺の角で止める（奥の辺を越えて消失点へ伸ばすと、四角の角から線がはみ出して見えた）。伸ばせば消失点を通る
+        add([corner, far], "消失点への線", flat=GUIDE_PRESSURE)
+        ends.append(far)
     if frame.get("kind") == "figure":   # 体の点が無いときは主役の箱がこの役をする（箱を二重にしない）
         top = max(0.0, by0 - 0.1 * H)
-        add([(fl, front), (fl, top)], "箱の縦")
-        add([(fr, front), (fr, top)], "箱の縦")
-        add([(fl, top), (fr, top)], "箱の上")
+        add([(fl, front), (fl, top)], "箱の縦", flat=GUIDE_PRESSURE)
+        add([(fr, front), (fr, top)], "箱の縦", flat=GUIDE_PRESSURE)
+        add([(fl, top), (fr, top)], "箱の上", flat=GUIDE_PRESSURE)
     return {"source": source, "why": why, "vanishing_point": [round(vp[0], 1), round(vp[1], 1)],
-            "front": [round(fl, 1), round(front, 1), round(fr, 1)], "back": [round(bl[0], 1), round(back, 1), round(br[0], 1)],
+            "front": [round(fl, 1), round(front, 1), round(fr, 1)], "front_drawn": front_drawn, "back": [round(bl[0], 1), round(back, 1), round(br[0], 1)],
             "toward_vp": [[round(t[0], 1), round(t[1], 1)] for t in ends]}
