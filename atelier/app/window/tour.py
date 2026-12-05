@@ -17,8 +17,10 @@ class TourMixin:
         # 欄と帯の案内は「ヘルプ」の「機能ごとの案内」（atelier/ui/tours.py の tour_panels・tour_bars）に分けた
         return [
             Step(lambda: None, "AtelIer へようこそ", "AI に頼んで描かせ、自分でも描き足せます。主な所を 5 枚で案内します。"),
-            Step(lambda: p["chat"][0], "AI の欄", "「描く内容」に描きたい絵を、「禁止ワード」に描かない物を書いて「描く」を押します。\n"
-                 "作風・模型・詳しい設定は見出しを押すと開きます。", show("chat")),
+            # 名前は AI の欄に今ある札とタブのとおりに書く（tests/test_tours_match_screen.py が画面と突き合わせる）。
+            # 主な描き方の Pro モードを選ぶ欄もここで知らせる（はじめのツアーは 5 枚までなので、この札にまとめる）
+            Step(lambda: p["chat"][0], "AI の欄", "「描くワード」に描きたい絵を、「禁止ワード」に描かない物を書いて「描く」を押します。\n"
+                 "「描く」の上の「描き方」で Pro・Select・AI のモードを選べます。作風や詳しい設定はタブを押すと開きます。", show("chat")),
             Step(lambda: self.canvas, "キャンバス", "描いている途中の絵がここに出ます。\nホイールで拡大、Space を押しながらドラッグで動かせます。"),
             Step(lambda: self.tools, "道具", "ペン・消しゴム・塗りつぶしなどを選びます。\nアイコンにカーソルを重ねると、名前とキーが出ます。"),
             Step(lambda: self.menuBar(), "ほかの案内", "欄・帯・配置の案内は「ヘルプ」の「機能ごとの案内」にあります。\n"
@@ -29,6 +31,12 @@ class TourMixin:
         """機能を初めて使うときの案内（atelier/ui/tours.py）。出したら閉じたあとに then を呼ぶ"""
         from atelier.ui import tours
         return tours.show(self, key, then)
+
+    def way_tour(self, _i=None):
+        """描き方の欄で利用者が選んだとき、その描き方の案内を初めての 1 回だけ出す。
+        activated に繋ぐ（利用者が選んだときだけ届く）。設定の窓や AI の操作が描き方を替えたときに、案内が急に出ないようにするため"""
+        from atelier.app.settings import SELECT
+        self.feature_tour("select_mode" if self.way_pick.currentData() == SELECT else "draw_way")
 
     def tour_first(self, key: str, then) -> bool:
         """初めてなら案内を出して True（閉じたあとに then）。出さなければ then を呼ばずに False"""
