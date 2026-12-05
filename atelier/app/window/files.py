@@ -155,6 +155,53 @@ class FilesMixin:
         self.project_path, self.source_path = None, None
         self.statusBar().showMessage("新しいキャンバスにしました（元に戻すで前の絵に戻せます）", 4000)
 
+    def blank_for_new_drawing(self):
+        """「新規」で描く仕事を始めるとき、キャンバスを描く大きさの白紙にする（new_blank と同じ 1 手で、元に戻すで前の絵・印・保存先に戻る）。
+        前は前の絵を残したまま描き始め、途中の絵（重ね絵・Pro モードの筆）が前の絵の上に重なって、上書きしているように見えた。
+        結果を別ファイルで開く設定と、表示する絵を固定しているときは、新しい絵がキャンバスに来ないので白紙にしない"""
+        self._reveal_end()   # 前の回の筆と重ね絵を外す（残すと、筆の出発点が前の絵になる）
+        if self.settings.get("result_place") == "別ファイル" or self.pin_action.isChecked():
+            self._blank_turn = None
+            return
+        if self._blank_untouched():
+            return   # この前の回が作った白紙のまま（案のやり直しなど）。白紙の 1 手を積み増さない
+        had = bool(self.canvas.layers)
+        w, h = self.size_pick.currentData()
+        self.new_blank(w, h)
+        c = self.canvas
+        self._blank_turn = (c.undo_stack[-1], self._layer_keys()) if had and c.undo_stack else None
+
+    def _layer_keys(self) -> list:
+        return [(id(layer), layer.image.cacheKey()) for layer in self.canvas.layers]
+
+    def _blank_untouched(self) -> bool:
+        """描く仕事が作った白紙が、そのまま（利用者が描いていない・何も置いていない）か"""
+        turn = getattr(self, "_blank_turn", None)
+        c = self.canvas
+        return turn is not None and bool(c.undo_stack) and c.undo_stack[-1] is turn[0] and not c.redo_stack \
+            and self._layer_keys() == turn[1]
+
+    def back_from_blank(self) -> bool:
+        """描く仕事が絵を 1 枚も置かずに終わった（落ちた・止めた）。白紙がそのままなら、白紙にした 1 手を戻して前の絵・印・保存先に戻す
+        （描けなかったのに前の絵が消えたように見せない）。利用者が白紙に描いていれば戻さない（前の絵は元に戻すで戻れる）。
+        案を選ぶ窓に描けた案が残っていれば戻さない（まだ採用できる）。戻したら True"""
+        box = getattr(self, "_pick_box", None)
+        if box is not None and box.ready():
+            return False
+        back = self._blank_untouched()
+        self._blank_turn = None
+        if not back:
+            return False
+        c = self.canvas
+        entry = c.undo_stack.pop()
+        c.undo_names.pop()
+        c._apply(entry, [])   # やり直すには積まない（描けなかった白紙へ進む手は要らない）
+        c.fit()
+        c.history_changed.emit()
+        if hasattr(self, "_refresh_layers"):
+            self._refresh_layers()
+        return True
+
     def save_project(self, ask: bool = False, wait: bool = False) -> bool:
         """作業ファイル（レイヤー・赤ペンの印ごと）に保存する。初めてか ask なら置き場を聞く。
         書くのは裏の糸（PNG に縮めるのに 1 枚 0.1〜0.3 秒かかり、その間描けなかった）。wait なら書き終えるまで待つ
