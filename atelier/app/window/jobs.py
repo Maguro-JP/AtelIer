@@ -222,7 +222,6 @@ def guarded(obj, body):
         if not WORK.acquire(blocking=False):
             obj.status.emit("前の処理の後片付けを待っています")
             # 待つ間も止める旗を見る。前は旗を見ずに待ち続け、前の回が終わらないと「止める」も効かずに止まって見えた
-            from atelier.ai.engine import STOP
             painter = getattr(getattr(obj, "studio", None), "painter", None)
             while not WORK.acquire(timeout=0.2):
                 # この回が作られたあとに押された「止める」だけを、この回への物とする。作られる前に押された分は

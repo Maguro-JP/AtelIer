@@ -2265,7 +2265,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             mask = _box_mask(img.size, [tuple(b) for b, _t in how["regions"]])
         elif kind == "background":
             # 背景（人物の外）。人物の範囲の反対。広すぎれば、後の割合の確かめで囲めないことになる
-            import numpy as np
             m = pt.silhouette(img)
             mask = Image.fromarray(((~m) * 255).astype("uint8"))
         elif kind == "shadow_side":
