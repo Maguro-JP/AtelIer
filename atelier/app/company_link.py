@@ -200,8 +200,16 @@ class CompanyLink:
                 if self.path != "/mcp":
                     self._send(404, {"error": "not found"})
                     return
-                if "application/json" not in (self.headers.get("Content-Type") or ""):
-                    self._send(415, {"error": "Content-Type は application/json にしてください"})   # フォームの送信で届かないようにする
+                if self.headers.get("Origin") is not None:
+                    # ブラウザは POST に必ず Origin を付け、Company の McpClient（urllib）は付けない。
+                    # 外のページから送られた頼みを、本文の型の確かめだけに頼らずに断る
+                    self._send(403, {"error": "ブラウザからの頼みは受けません"})
+                    return
+                media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if media != "application/json":
+                    # 部分一致では、ブラウザが事前確認なしで送れる型まで通ってしまう。
+                    # 媒体の型そのもの（; より前、大文字と小文字は区別しない）を比べ、フォームや text/plain の送信で届かないようにする
+                    self._send(415, {"error": "Content-Type は application/json にしてください"})
                     return
                 size = int(self.headers.get("Content-Length") or 0)
                 if size <= 0 or size > MAX_BODY:
