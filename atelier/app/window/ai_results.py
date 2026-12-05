@@ -351,10 +351,10 @@ class AiResultsMixin:
             self.canvas.redpen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            # 印が無くなるまで戻す。指示の書き直しも元に戻すの並びに入ったので、印の数だけ戻すと指示だけが戻って印が残る
-            pen = self.canvas.redpen
-            while pen.marks and pen.undo():
-                pass
+            # 直しのレイヤーの後の 1 つの操作として全部消す（元に戻す 1 回で印と指示が戻る）。
+            # 前は印を 1 つずつ元に戻して消していたので、印がやり直すの控えに入り、元に戻すでは戻らず、
+            # やり直すで直しのレイヤーの上に消えたはずの印が戻った
+            self.canvas.redpen.remove_all()
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

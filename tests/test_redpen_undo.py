@@ -234,6 +234,134 @@ class RedPenUndoTest(unittest.TestCase):
         self.redo()
         self.assertEqual(self.state(), after, "押しただけの点が、やり直すで印として出た")
 
+    def tablet(self, kind, x, y):
+        """ペンタブのペンで押す・離す（マウスとは別の離す処理を通る）"""
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QPointingDevice, QTabletEvent
+        vp = self.c.viewport()
+        p = QPointF(self.c.mapFromScene(x, y))
+        buttons = Qt.NoButton if kind == QTabletEvent.Type.TabletRelease else Qt.LeftButton
+        ev = QTabletEvent(kind, QPointingDevice.primaryPointingDevice(), p, QPointF(vp.mapToGlobal(p.toPoint())),
+                          0.5, 0.0, 0.0, 0.0, 0.0, 0.0, Qt.NoModifier, Qt.LeftButton, buttons)
+        self.c.tabletEvent(ev)
+
+    def test_tablet_tap_without_mark_does_not_come_back_with_redo(self):
+        """ペンタブで赤ペンを押しただけの点も印にしない。筆に替えてやり直すを押しても、筆で線を引いてから押しても、印として出ない"""
+        from PySide6.QtGui import QTabletEvent
+        self.open_and_add_layer()
+        self.w.tool_actions["redpen"].trigger()
+        self.pump()
+        self.tablet(QTabletEvent.Type.TabletPress, 40, 40)
+        self.tablet(QTabletEvent.Type.TabletRelease, 40, 40)
+        self.pump()
+        self.assertEqual(len(self.c.redpen.marks), 0)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        tapped = self.state()
+        self.redo()
+        self.assertEqual(self.state(), tapped, "ペンタブで押しただけの点が、やり直すで印として出た")
+        self.brush_stroke()
+        after = self.state()
+        self.redo()
+        self.assertEqual(self.state(), after, "ペンタブで押しただけの点が、やり直すで印として出た")
+
+    def test_remove_one_mark_drops_undone_marks(self):
+        """印を元に戻してから、レイヤーの欄で別の印を 1 つ消せば（新しい印の操作）、やり直すで前に元に戻した印は戻らない"""
+        self.open_and_add_layer()
+        self.draw_marks(2)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        self.undo()   # 印 2 の指示を戻す
+        self.undo()   # 印 2 を外す
+        self.assertEqual(self.c.redpen.texts, NOTES[:1])
+        self.layer_menu(self.pen_row(1), "赤ペン 1 を消す")
+        removed = self.state()
+        self.assertEqual(removed[:2], (0, []))
+        self.redo()
+        self.assertEqual(self.state(), removed, "1 つ消したあとのやり直すで、前に元に戻した印が戻った")
+        self.undo()
+        self.assertEqual(self.c.redpen.texts, NOTES[:1], "1 つ消した印が元に戻すで戻らない")
+
+    def test_new_mark_drops_picture_redo(self):
+        """絵の操作を元に戻してから印を足せば（新しい印の操作）、やり直すで前の絵の操作はやり直さない（1 つの並びの先が切れる）"""
+        self.open_and_add_layer()
+        self.brush_stroke()
+        self.undo()   # 筆の線を戻す
+        self.assertTrue(self.c.redo_stack)
+        self.draw_marks(1)
+        marked = self.state()
+        self.redo()
+        self.assertEqual(self.state(), marked, "印を足したあとのやり直すで、前に元に戻した絵の操作がやり直された")
+
+    def test_marks_cleared_by_fix_undo_in_order(self):
+        """直しのレイヤーを置いて印を消したあと（筆の道具）、元に戻すで消した印が戻り、もう 1 回で直しのレイヤーが外れる。
+        やり直すは直しのレイヤー、印を消す、の順にやり直し、直しのレイヤーの上に消えた印が戻らない"""
+        self.open_and_add_layer()
+        self.draw_marks(2)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        before = self.state()
+        png = self.d / "fix.png"
+        figure((160, 120)).save(png)
+        self.w._fix_only = 0
+        self.w._apply_fix(str(png))   # 直しの結果を受け取った所（直した所だけのレイヤーにして置き、印を消す）
+        self.pump()
+        fixed = self.state()
+        self.assertEqual(fixed, (0, [], before[2] + 1, before[3] + 1))
+        self.undo()
+        self.assertEqual(self.state(), (2, NOTES, before[2] + 1, before[3] + 1), "直しのあとの元に戻すで、消した印が戻らない")
+        self.undo()
+        self.assertEqual(self.state(), before, "元に戻す 2 回で、直しのレイヤーが外れない")
+        self.redo()
+        self.assertEqual(self.state(), (2, NOTES, before[2] + 1, before[3] + 1), "やり直すで、直しのレイヤーが戻らない")
+        self.redo()
+        self.assertEqual(self.state(), fixed, "やり直すで、印がまた消えない")
+        self.redo()
+        self.assertEqual(self.state(), fixed, "直しのレイヤーの上に、消えたはずの印がやり直すで戻った")
+
+    def test_mark_records_do_not_hold_dropped_pictures(self):
+        """元に戻すのメモリの上限（UNDO_BYTES）で捨てた絵の記録を、印の操作の記録が持ち続けない。
+        持ち続けると、筆と印を交互に使うほど、上限を超えて絵がメモリに残った。捨てたあとも新しい方から戻す"""
+        import atelier.paint.canvas as canvas_module
+        from PySide6.QtGui import QImage
+        self.open_and_add_layer()
+        old = canvas_module.UNDO_BYTES
+        canvas_module.UNDO_BYTES = self.c.layers[self.c.current].image.sizeInBytes() * 3   # 絵 3 枚分にして早く捨てさせる
+        self.addCleanup(setattr, canvas_module, "UNDO_BYTES", old)
+        for k in range(8):
+            # 筆で線を引く（上限で古い記録を捨てるので、brush_stroke の「元に戻すの数が 1 増える」は使えない）
+            self.w.tool_actions["pen"].trigger()
+            self.pump()
+            mouse(self.c, [(30 + k, 90), (60, 95), (90, 100), (120, 98)])
+            self.pump()
+            self.w.tool_actions["redpen"].trigger()
+            self.pump()
+            x = 10 + 15 * k
+            mouse(self.c, [(x, 20), (x + 10, 25), (x + 12, 40), (x + 2, 45), (x + 1, 22)])
+            self.pump()
+            self.w.note_box.hide()
+        self.assertEqual(len(self.c.redpen.marks), 8)
+        self.assertLess(len(self.c.undo_stack), 8, "上限で絵の記録を捨てていない（この試験の前提が崩れている）")
+
+        def pictures(obj, found):
+            """obj から辿れる絵（QImage）の cacheKey を集める"""
+            if isinstance(obj, QImage):
+                found.add(obj.cacheKey())
+            elif isinstance(obj, (tuple, list)):
+                for x in obj:
+                    pictures(x, found)
+            elif hasattr(obj, "image") and isinstance(obj.image, QImage):
+                found.add(obj.image.cacheKey())
+            return found
+        history = pictures([self.c.undo_stack, self.c.redo_stack], set())
+        held = pictures([self.c.redpen.ops, self.c.redpen.undone], set())
+        self.assertFalse(held - history, "元に戻すの上限で捨てた絵の記録を、印の操作の記録が持ち続けている")
+        marks, undo_count = len(self.c.redpen.marks), len(self.c.undo_stack)
+        self.undo()
+        self.assertEqual((len(self.c.redpen.marks), len(self.c.undo_stack)), (marks - 1, undo_count), "最後の印より先に絵の操作が戻った")
+        self.undo()
+        self.assertEqual((len(self.c.redpen.marks), len(self.c.undo_stack)), (marks - 1, undo_count - 1), "印の前の筆の線が戻らない")
+
     # ---- 検品が足した印 ----
     def test_flaw_mark_and_its_note_undo_at_once(self):
         """検品が足した崩れの印は、印と最初の指示が 1 つの操作。元に戻す 1 回で両方消え、やり直す 1 回で両方戻る"""

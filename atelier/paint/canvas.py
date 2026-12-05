@@ -216,6 +216,7 @@ class Canvas(QGraphicsView):
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
         self.redo_stack: list[tuple] = []
+        self._undo_dropped = 0   # 元に戻すのメモリの上限で、古い方から捨てた記録の数（赤ペンの印の操作が順を覚える番号に使う）
         self.last: QPointF | None = None
         self.pressure = 1.0
         self._stroke_pressure: float | None = None   # 線の中で、前の区切りの終わりの筆圧（区切りの中でなめらかに変える）
@@ -292,9 +293,12 @@ class Canvas(QGraphicsView):
             self.ruler_handles.append(hd)
         from atelier.paint.redpen import RedPen
         self.redpen = RedPen()   # 赤ペン先生の印。レイヤーとは別に持ち、保存する絵にも AI に渡す絵にも入れない
-        # 印の操作がどの絵の操作のあとかを覚えさせる（元に戻す・やり直すで、印と絵の操作を新しい方から戻すため）
-        self.redpen.where = lambda: (self.undo_stack[-1] if self.undo_stack else None,
-                                     self.redo_stack[-1] if self.redo_stack else None)
+        # 印の操作がどの絵の操作のあとかを覚えさせる（元に戻す・やり直すで、印と絵の操作を新しい方から戻すため）。
+        # 覚えるのは一番上の番号で、絵の記録そのものではない。記録を覚えると、上限で捨てた記録（レイヤーの絵）を印が握り続けた。
+        # 元に戻すの番号は捨てた数を足して数え、上限で古い方を捨てても番号がずれないようにする
+        self.redpen.where = lambda: (self._undo_dropped + len(self.undo_stack) if self.undo_stack else None,
+                                     len(self.redo_stack) if self.redo_stack else None)
+        self.redpen.cut = self._cut_redo
         self.scene().addItem(self.redpen)
         self.redpen_shape = "free"   # 赤ペンの印の取り方（free・ellipse・rect・auto）
         self._shape_from: QPointF | None = None   # 丸・四角・自動選択を引き始めた所
@@ -785,7 +789,16 @@ class Canvas(QGraphicsView):
         while len(self.undo_stack) > 1 and self._held_bytes() > UNDO_BYTES:
             self.undo_stack.pop(0)
             self.undo_names.pop(0)
+            self._undo_dropped += 1
         self.history_changed.emit()
+
+    def _cut_redo(self):
+        """新しい赤ペンの印の操作のときに、絵のやり直すの先を切る（印と絵の操作は 1 つの並び。
+        切らないと、絵の操作を元に戻してから印を足したあとのやり直すで、前の絵の操作がやり直された）"""
+        if self.redo_stack:
+            self.redo_stack.clear()
+            self.redo_names.clear()
+            self.history_changed.emit()
 
     def action_name(self, entry) -> str:
         """操作の履歴に出す名前。並びを変えた操作はレイヤー、ほかは今の道具の名前"""
@@ -829,8 +842,7 @@ class Canvas(QGraphicsView):
         # 前は道具が赤ペンのときだけ印を戻したので、レイヤーの欄で消した印が戻らず、代わりに前の絵の操作が戻っていた。
         # 記録の無い印（作業ファイルから開いた印）は、今までどおり赤ペンの道具のときだけ外す
         pen = self.redpen
-        if pen.ahead(self.undo_stack[-1] if self.undo_stack else None) or (
-                not pen.ops and self.tool == "redpen" and pen.marks):
+        if pen.ahead() or (not pen.ops and self.tool == "redpen" and pen.marks):
             if pen.undo():
                 self.history_changed.emit()
                 return
@@ -840,7 +852,7 @@ class Canvas(QGraphicsView):
             self.history_changed.emit()
 
     def redo(self):
-        if self.redpen.redo_ahead(self.redo_stack[-1] if self.redo_stack else None) and self.redpen.redo():
+        if self.redpen.redo_ahead() and self.redpen.redo():
             self.history_changed.emit()
             return
         if self.redo_stack:
@@ -2321,14 +2333,12 @@ class Canvas(QGraphicsView):
             self._shape_end(self._scene_pos(e))
             return
         if self.redpen.drawing is not None:
-            short = len(self.redpen.drawing) < 3
-            self.redpen.end()
-            if short:
-                # 押しただけ（ダブルクリックの 1 回目など）は印にしない。外した点はやり直すの控えにも残さない
+            if len(self.redpen.drawing) < 3:
+                # 押しただけ（ダブルクリックの 1 回目など）は印にしない。操作として覚えず、やり直すの控えにも残さない
                 # （残すと、やり直すで印にしなかった点が印として出た。やり直すは道具によらず印を戻すので、筆の道具でも出た）
-                if self.redpen.undo() and self.redpen.undone:
-                    self.redpen.undone.pop()
+                self.redpen.drop()
             else:
+                self.redpen.end()
                 self.note_wanted.emit(len(self.redpen.marks))   # 囲んだらすぐ、その横に指示を書ける
             return
         if self.drag_start is not None:
@@ -2374,11 +2384,11 @@ class Canvas(QGraphicsView):
         elif t == e.Type.TabletMove and self.redpen.drawing is not None:
             self.redpen.add(pos)
         elif t == e.Type.TabletRelease and self.redpen.drawing is not None:
-            short = len(self.redpen.drawing) < 3
-            self.redpen.end()
-            if short:
-                self.redpen.undo()   # マウスと同じく、押しただけは印にしない（前はペンでだけ点の印が残った）
+            if len(self.redpen.drawing) < 3:
+                # マウスと同じく、押しただけは印にしない（前はペンでだけ点の印が残った）。やり直すの控えにも残さない
+                self.redpen.drop()
             else:
+                self.redpen.end()
                 self.note_wanted.emit(len(self.redpen.marks))
         elif t == e.Type.TabletMove and self.drag_start is not None:
             self.drag(self.drag_start, pos)
