@@ -56,12 +56,12 @@
 
 ## B-004 ごみ箱へ移す途中で 1 つでも移せないと、先に移した絵が manifest の無い箱に残り、ごみ箱の画面からも元の場所からも消えます
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（canvas、atelier/files/trash.py:54）
 - 症状: ごみ箱へ移す途中で 1 つでも移せないと、先に移した絵が manifest の無い箱に残り、ごみ箱の画面からも元の場所からも消えます
 - 再現の手順: 一時のフォルダーに a.png と b.png を作り、shutil.move を mock で 2 回目だけ PermissionError にします。Trash.put([a, b]) が例外を出したあと、a.png が元の場所にあるか、または entries() に出て restore で戻せることを確かめます。今は a.png がどちらにもありません。
-- 直したコミット:
+- 直したコミット: 746da9c
 - 修正版:
 - 直した日:
 - 担当: bug-squad canvas-4（2026-12-05 09:14）
@@ -104,36 +104,36 @@
 
 ## B-008 1 つのファイルの模型を消すと、同じ Hugging Face の置き場にある別の模型も置き場ごと消える
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（models、atelier/models/manager.py:50）
 - 症状: 1 つのファイルの模型を消すと、同じ Hugging Face の置き場にある別の模型も置き場ごと消える
 - 再現の手順: 一時の LLM_HOME で HUB/models--cagliostrolab--animagine-xl-4.0/snapshots/x/ に model_index.json と animagine-xl-4.0-opt.safetensors を置き、installed() から key が ...opt.safetensors の Item を取って delete() を呼び、model_index.json が残っていることを確かめる試験にします。
-- 直したコミット:
+- 直したコミット: 8abd5fb
 - 修正版:
 - 直した日:
 - 担当: bug-squad models-1（2026-12-05 09:14）
 
 ## B-009 Company の口の受け付けの確かめに穴がある（詳しくは修正版を出したあとに書く）
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（remote、atelier/app/company_link.py:203）、確かめ前
 - 症状: Company の口の受け付けの確かめに穴がある（詳しくは修正版を出したあとに書く）
 - 再現の手順: （公開のリポジトリなので、修正版を出したあとに書き足す）
-- 直したコミット:
+- 直したコミット: 525b30a
 - 修正版:
 - 直した日:
 - 担当: bug-squad remote-1（2026-12-05 09:14）
 
 ## B-010 片付けの窓が AtelIer 自身のデータ（records・refsets・datasets・qc など）を「AtelIer では使わない物」として印付きで出し、ごみ箱へ移します
 - 重さ: 致命的
-- 状態: 未修正
+- 状態: 確認待ち
 - 見つけた日: 2026-12-05 09:13
 - 知った所: バグ探し（startup、atelier/app/migrate.py:51）
 - 症状: 片付けの窓が AtelIer 自身のデータ（records・refsets・datasets・qc など）を「AtelIer では使わない物」として印付きで出し、ごみ箱へ移します
 - 再現の手順: 一時の置き場に records/、refsets/ と refsets.json、datasets/、qc/、assets/ と印 imported-from-CharacterDesigner.txt を置きます。cleanup_candidates(home, None) と cleanup_candidates(home, src)（src にも同じ名前を置く）に、これらが出ないことを確かめる試験にします。あわせて、CleanupDialog の run で全部に印を付けたまま押したあとも、refsets.json が置き場に残ることを確かめます。
-- 直したコミット:
+- 直したコミット: 1ffecb8
 - 修正版:
 - 直した日:
 - 担当: bug-squad startup-1（2026-12-05 09:14）
@@ -1097,3 +1097,39 @@
 - 修正版:
 - 直した日:
 - 担当: bug-squad words-25（2026-12-05 09:14）
+
+## B-091 手元の origin/main で tests.test_panels の TrashTest 2 件と tests.test_works の TrashPickTest.test_buttons_follow_selection が IndexError などで落ちる（Actions では通る）
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 09:52
+- 知った所: バグ直しの確かめの担当（canvas-4・startup-1）
+- 症状: 手元の origin/main で tests.test_panels の TrashTest 2 件と tests.test_works の TrashPickTest.test_buttons_follow_selection が IndexError などで落ちる（Actions では通る）
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_panels tests.test_works を origin/main で 1 ファイルずつ流す
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad B-091（2026-12-05 09:52）
+
+## B-092 ごみ箱の一覧（trash.entries）が manifest の無い箱を飛ばすので、前の版でごみ箱へ移す途中に落ちた絵が、ごみ箱の画面にも元の場所にも出ない
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 09:52
+- 知った所: バグ直しの確かめの担当（canvas-4）
+- 症状: ごみ箱の一覧（trash.entries）が manifest の無い箱を飛ばすので、前の版でごみ箱へ移す途中に落ちた絵が、ごみ箱の画面にも元の場所にも出ない
+- 再現の手順: manifest.json の無い箱をごみ箱の置き場に作り、ごみ箱の画面を開く
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad B-092（2026-12-05 09:52）
+
+## B-093 片付けの窓（CleanupDialog.run）が、ごみ箱へ移せなかったときに利用者へ知らせない（記録は crash_log にだけ残る）
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 09:52
+- 知った所: バグ直しの確かめの担当（canvas-4）
+- 症状: 片付けの窓（CleanupDialog.run）が、ごみ箱へ移せなかったときに利用者へ知らせない（記録は crash_log にだけ残る）
+- 再現の手順: ごみ箱の置き場を書き込めなくして、片付けの窓で印を付けた物を移す
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad B-093（2026-12-05 09:52）
