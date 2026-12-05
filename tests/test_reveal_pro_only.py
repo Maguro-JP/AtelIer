@@ -509,6 +509,24 @@ class OldBrushTest(Base):
         self.assert_canvas_is(Image.open(w.images[0]), "AI モードで描いた絵")
 
 
+def hands_on_figure():
+    """偽の手の検品。初めの 2 回だけ「指が 6 本」を、絵の主役の上（真ん中）の枠で返し、そのあとは崩れを返さない。
+    tests.test_phases の HAND の枠（左上の 10〜30 画素）は、窓で描く大きさの絵では主役に重ならない。
+    土台・サムネイル・アタリを 1 回ずつ描く流れでは、その崩れがアタリまで届き、アタリの直しが主役に重ならない枠を
+    誤検出として直さずに残すので、回が検品を通らず、結果をキャンバスに置く所（この試験が見る所）まで行かなかった"""
+    calls = {"n": 0}
+
+    def hands(image, prompt):
+        calls["n"] += 1
+        if calls["n"] > 2:
+            return dict(TP.CLEAN_HAND)
+        w, h = image.size
+        box = [int(w * 0.4), int(h * 0.4), int(w * 0.6), int(h * 0.6)]
+        return {"readable": True, "bad": ["手 1: 指が 6 本"], "hands": [{"box": box, "bad": ["指が 6 本"], "seen": True}],
+                "feet": [], "faces": []}
+    return hands
+
+
 class ProModeTest(Base):
     """(d) Pro モードで描く回は、今までどおり工程の絵とその回の結果を筆で見せる。
     その回の最中・あとに置く加工の結果は、筆を通さない"""
@@ -524,7 +542,9 @@ class ProModeTest(Base):
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
-        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose")]
+        # 手の崩れは、主役の上の枠で返す（アタリで囲みの中を直して消える。回が検品を通り、結果を置く所まで進む）
+        patches += [mock.patch.object(phases.Checks, "hands", staticmethod(hands_on_figure()))]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
