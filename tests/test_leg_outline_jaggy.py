@@ -37,15 +37,20 @@ def leg_polygons(w, h):
     return out
 
 
-def painted(stripes=False, ghost=False):
+def painted(stripes=False, ghost=False, dots=False, show=0.5):
     """輪郭線の無い塗りの絵と部位分け。絵は 4 倍で描いて縮める（縁は滑らかで中間の色が入る）。
-    stripes のときは背景に横の暗い線の模様を入れ、ghost のときは脚の下半分を半分透かして背景の模様を脚の中に続ける"""
+    stripes のときは背景に横の暗い線の模様を、dots のときは水玉の模様を入れ、ghost のときは脚の下半分を透かして
+    背景の模様を脚の中に続ける（show は背景の見える割合）"""
     w, h = SIZE
     big = Image.new("RGB", (w * 4, h * 4), WALL)
     d = ImageDraw.Draw(big)
     if stripes:
         for y in range(0, h * 4, 48):
             d.rectangle([0, y, w * 4, y + 7], fill=(150, 112, 88))
+    if dots:
+        for y in range(0, h * 4, 36):
+            for x in range(0, w * 4, 36):
+                d.ellipse([x, y, x + 12, y + 12], fill=(140, 97, 69))
     bg = big.copy()
     legs = leg_polygons(w * 4, h * 4)
     for poly in legs:
@@ -55,7 +60,7 @@ def painted(stripes=False, ghost=False):
         mask = Image.new("L", big.size, 0)
         md = ImageDraw.Draw(mask)
         for poly in legs:
-            md.polygon(poly, fill=128)
+            md.polygon(poly, fill=int(255 * show))
         md.rectangle([0, 0, w * 4, int(h * 4 * 0.68)], fill=0)
         big = Image.composite(bg, big, mask)
     im = big.resize(SIZE, Image.LANCZOS).filter(ImageFilter.GaussianBlur(0.6))
@@ -100,6 +105,17 @@ class SeeThroughReadingTest(unittest.TestCase):
         self.assertTrue(got["bad"], got)
         clean, _p = painted(stripes=True, ghost=False)   # 同じ模様の壁でも、脚が透けていなければ透けにしない
         self.assertFalse(pf.see_through(clean, parts)["bad"])
+
+    def test_b2_faint_see_through_over_a_pattern_is_still_read(self):
+        """背景が 3〜5 割しか見えない薄い透けでも、背景の模様が脚の中に続いていれば透けと読む。薄い透けの模様の強さは
+        背景の約 0.35 倍で、ぼけでさらに下がるので、模様の続きを 0.35 倍以上で見ていた物差しは、直す前に読めていた
+        薄い透けを見逃した（横縞で 0.35、水玉で 0.35 と 0.5）。人の目では一目で透けている"""
+        for kw in (dict(stripes=True, show=0.35), dict(dots=True, show=0.35), dict(dots=True, show=0.5)):
+            with self.subTest(**kw):
+                im, parts = painted(ghost=True, **kw)
+                self.assertTrue(pf.see_through(im, parts)["bad"], pf.see_through(im, parts))
+                clean, _p = painted(ghost=False, **kw)   # 同じ模様の壁でも、透けていない脚は透けにしない
+                self.assertFalse(pf.see_through(clean, parts)["bad"])
 
 
 class StrongLineOutlineTest(unittest.TestCase):

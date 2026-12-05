@@ -503,6 +503,45 @@ class LaterPhaseShapeTest(unittest.TestCase):
         self.assertTrue(any("「下塗り」で形・数の崩れが新しく出たので" in m for m in said), said)
         self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)
 
+    @staticmethod
+    def _flip(word, judged_of, hands=lambda _im: dict(CLEAN_HAND)):
+        """どの絵にも「頼んでいない: word」が読めるが、判断できたか（judged）は絵の種類（line・marked・color）で揺れる検品"""
+        def kind(image):
+            if pt.line_like(image):
+                return "line"
+            return "marked" if image.convert("RGB").getpixel((0, 0)) == MARK else "color"
+
+        class C(base_checks(hands)):
+            @staticmethod
+            def request(image, prompt):
+                j = judged_of.get(kind(image))
+                if j is None:
+                    return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+                return {"readable": True, "missing": [], "extra": [word], "people": [], "body": [],
+                        "judged": j, "inv_judged": j}
+        return C
+
+    def test_flip_to_unjudged_does_not_hide_a_new_hand_flaw(self):
+        """入り口（土台）で判断できた語が出口（下塗り）で判断できなかった回でも、出口に新しく出た手の崩れで出力を採らない。
+        絵ごとの旗で決めると、入り口の語の重さが新しい手の崩れを相殺して通した"""
+        def hands(image):
+            return dict(HAND) if image.convert("RGB").getpixel((0, 0)) == MARK else dict(CLEAN_HAND)
+        got, said, kept = run(self._marking_painter(),
+                              self._flip("jacket", {"color": True, "marked": False}, hands=hands))
+        row = next(r for r in got["phases"] if r["phase"] == "下塗り")
+        self.assertEqual(row.get("shape_back"), ["手 1: 指が 6 本"], row)
+        self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)
+
+    def test_flip_to_judged_does_not_throw_away_an_unchanged_phase(self):
+        """入り口で判断できなかった語が出口で判断できた回に、何も新しく出ていない工程の出力を捨てない
+        （線画: アタリの色の絵と線画の線の絵、下塗り: 土台と下塗りの出力）"""
+        for judged_of, phase in (({"color": False, "line": True}, "線画"), ({"color": False, "marked": True}, "下塗り")):
+            with self.subTest(phase=phase):
+                got, said, kept = run(self._marking_painter(), self._flip("jacket", judged_of))
+                row = next(r for r in got["phases"] if r["phase"] == phase)
+                self.assertNotIn("shape_back", row)
+                self.assertFalse([g for g in kept["gate"] if g["where"] == f"「{phase}」の出口（形・数）"], kept["gate"])
+
     def test_finish_does_not_mend_shape_items(self):
         """仕上げの確かめる項目に、形・数の項目（手・足・顔・骨組みの比）は入らない"""
         for it in ("手", "足", "顔", "骨組みの比"):

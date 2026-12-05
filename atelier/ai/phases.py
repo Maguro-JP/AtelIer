@@ -2620,11 +2620,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 思考の模型が頼みの一部ではないと判断できた頼んでいない物だけ。判断できなかった頼んでいない物（線の絵と色の絵で
         # タグの読みが揺れた顔や服の語: closed mouth、long sleeves）で工程の絵を丸ごと捨てると、線画が出ず下塗りが
         # 土台に戻った（precise-real run 47510255575、B-148）。判断できなかった物は捨てずに、残った崩れとして数える（2026-12-02）
-        unsure_after = unsure_in(cur, after_f)
-        hard_before = [f for f in before_f if f not in unsure_in(ref, before_f)]
-        hard_after = [f for f in after_f if f not in unsure_after]
+        # 判断できなかったかは、入り口と出口の和で決め、同じ語を両方から外す。絵ごとの旗で決めると、言葉の模型の答えが
+        # 1 回だけ形に合わない・落ちる（judge_belong が None）と同じ語の判断が 2 枚で揺れ、入り口で判断できた語が重さに残って
+        # 出口の新しい手の崩れを相殺して通す・出口で判断できた語を新しい崩れと読んで何も変わっていない線画を捨てる、が起きた
+        unsure = set(unsure_in(ref, before_f)) | set(unsure_in(cur, after_f))
+        hard_before = [f for f in before_f if f not in unsure]
+        hard_after = [f for f in after_f if f not in unsure]
         if _severity(hard_after) <= _severity(hard_before) + 0.5:
-            kept = [f for f in unsure_after if f not in before_f]
+            kept = [f for f in after_f if f in unsure and f not in before_f]
             if kept:
                 row["shape_kept"] = kept
                 for f in kept:
