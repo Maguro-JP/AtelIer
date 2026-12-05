@@ -74,25 +74,35 @@ CASES = [
         "sky whale": True, "dreamy feeling": False}},
 ]
 
-# 本物の回の聞き方の並び（判断と候補、その組を聞いた回数）。覚えたまま流して、模型を呼んだ回数と秒を数える
+# 本物の回の聞き方（判断と候補、その組を聞いた回数。初めて聞いた順）。54 回、言葉の模型の秒の合計 170.3 秒、
+# 判断できなかった回 3。物 24 件のうち 14 件で答えが回ごとに入れ替わった。覚えたまま流して、模型を呼んだ回数と秒を数える
 REPLAY = [
     ("judge_belong", ["skirt", "pleated skirt", "jacket"], 15),
+    ("judge_inventory", ["shoes", "hands up", "blazer", "loafers", "long sleeves", "enpera", "short hair", "w arms", "blush"], 1),
     ("judge_belong", ["skirt", "jacket", "pleated skirt", "blue skirt", "blue jacket", "grey skirt"], 2),
+    ("judge_inventory", ["loafers", "black hair", "shoes", "brown eyes", "socks", "white socks", "smile", "blazer", "hands up"], 2),
+    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "long sleeves", "smile", "closed mouth", "short hair"], 3),
+    ("judge_inventory", ["shoes", "hands up", "blazer", "loafers", "long sleeves", "short hair", "enpera", "closed mouth",
+                         "tareme"], 1),
+    ("judge_inventory", ["shoes", "loafers", "hands up", "blazer", "smile", "closed mouth", "long sleeves", "blush",
+                         "hair between eyes"], 1),
+    ("judge_inventory", ["shoes", "loafers", "blazer", "hands up", "long sleeves", "smile", "closed mouth", "enpera"], 1),
+    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "smile", "long sleeves", "short hair", "closed mouth"], 2),
+    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "smile", "long sleeves", "closed mouth", "short hair"], 1),
+    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "smile", "short hair", "long sleeves", "closed mouth"], 1),
+    ("judge_inventory", ["smile", "shoes", "blazer", "loafers", "hands up", "blush", "long sleeves", "closed mouth",
+                         "short hair"], 1),
+    ("judge_inventory", ["shoes", "blazer", "loafers", "smile", "hands up", "long sleeves", "closed mouth", "short hair"], 1),
+    ("judge_inventory", ["shoes", "blazer", "hands up", "loafers", "long sleeves", "closed mouth", "smile", "short hair"], 1),
+    ("judge_inventory", ["shoes", "smile", "blazer", "hands up", "loafers", "closed mouth", "long sleeves", "short hair"], 1),
     ("judge_belong", ["skirt", "jacket", "pleated skirt", "blue skirt", "black jacket", "grey skirt"], 7),
-    ("judge_belong", ["skirt", "jacket", "pleated skirt", "black jacket", "blue skirt"], 2),
+    ("judge_inventory", ["loafers", "black hair", "shoes", "socks", "brown eyes", "white socks", "smile", "blazer", "hands up"], 1),
+    ("judge_inventory", ["loafers", "black hair", "shoes", "socks", "brown eyes", "white socks", "blazer", "hands up", "smile"], 6),
     ("judge_belong", ["skirt", "jacket", "pleated skirt", "black jacket", "blue skirt", "grey skirt"], 1),
-    ("judge_inventory", ["loafers", "black hair", "shoes", "socks", "brown eyes", "white socks", "blazer", "hands up",
-                         "smile"], 6),
-    ("judge_inventory", ["loafers", "black hair", "shoes", "brown eyes", "socks", "white socks", "smile", "blazer",
-                         "hands up"], 3),
-    ("judge_inventory", ["black hair", "loafers", "shoes", "brown eyes", "blazer", "hands up", "smile", "long sleeves",
-                         "socks"], 2),
-    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "long sleeves", "smile", "closed mouth",
-                         "short hair"], 6),
-    ("judge_inventory", ["shoes", "blazer", "loafers", "hands up", "smile", "long sleeves", "short hair",
-                         "closed mouth"], 3),
-    ("judge_inventory", ["shoes", "hands up", "blazer", "loafers", "long sleeves", "enpera", "short hair", "w arms",
-                         "blush"], 1),
+    ("judge_inventory", ["loafers", "black hair", "shoes", "socks", "brown eyes", "white socks", "hands up", "blazer",
+                         "long sleeves"], 1),
+    ("judge_belong", ["skirt", "jacket", "pleated skirt", "black jacket", "blue skirt"], 2),
+    ("judge_inventory", ["black hair", "loafers", "shoes", "brown eyes", "blazer", "hands up", "smile", "long sleeves", "socks"], 2),
 ]
 
 
@@ -184,9 +194,10 @@ def replay(model, request: str = REAL, plan=REPLAY, judge=None) -> dict:
     finally:
         for n in wrapped:
             delattr(model, n)
-    flips = sum(1 for a in seen.values() if len(set(a)) > 1)
+    flipped = sorted(f"{n}:{i}" for (n, i), a in seen.items() if len(set(a)) > 1)
     return {"asked": asked, "model_calls": counted["n"], "seconds": round(time.perf_counter() - t, 1),
-            "items": len(seen), "items_flipped": flips}
+            "items": len(seen), "items_flipped": len(flipped), "flipped": flipped,
+            "answers": {f"{n}:{i}": [a.count(True), a.count(False), a.count(None)] for (n, i), a in sorted(seen.items())}}
 
 
 def load(path=None):
