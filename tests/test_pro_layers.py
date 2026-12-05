@@ -494,8 +494,12 @@ class ProLayersWindowTest(unittest.TestCase):
         self._ended_with(final, undone=True)
         names = [l.name for l in self.w.canvas.layers]
         self.assertLess(mad(self.flat(), final), 1.0, names)
+        kinds = [n.split("（")[0] for n in names]   # 見えている一番上の Pro のレイヤーには「（検品を通っていない）」の印が付く
         for k in ("ラフ画", "アタリ", "線画", "塗り"):   # この回で描いた工程のレイヤーは全部残る（SEQ に清書の工程は無い）
-            self.assertIn(k, names)
+            self.assertIn(k, kinds)
+        top = self.w.canvas.layers[self.w.canvas.current]
+        self.assertTrue(top.visible)
+        self.assertEqual(top.name, "塗り（検品を通っていない）", "見えている一番上のレイヤーの名前で、検品を通っていないことが分からない")
         hidden = [l for l in self.w.canvas.layers if l.name == "検品を通っていない絵"]
         self.assertEqual(len(hidden), 1)
         self.assertFalse(hidden[0].visible)

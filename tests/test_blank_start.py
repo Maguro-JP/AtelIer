@@ -166,6 +166,66 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.hide()
                 w.deleteLater()
 
+    def test_rough_is_shown_as_pencil_lines(self):
+        """ラフ画の確かめ: 渡る絵（模型が描き重ねた、色の残る白い紙ごとの絵）を、そのままキャンバスに重ねない。
+        ラフ画のレイヤーがある回は、レイヤーの見え方（鉛筆の色の無い線）をそのまま窓に出し、キャンバスには重ねない。
+        レイヤーが無い回は、線にする処理（line_layer の mono）を通した色の無い線を、今のキャンバスの上に重ねる（白い紙で下を隠さない）。
+        前は色付きの絵を白い紙ごと重ね、鉛筆のラフ画のレイヤーがその下に隠れた"""
+        from atelier.ai.phases import PHASE_TAG
+        from atelier.app.window.image_convert import qimage_to_pil
+        from PySide6.QtGui import QColor
+        from tests.test_uifix import spin
+
+        def colored():
+            im = Image.new("RGB", (64, 96), "white")
+            d = ImageDraw.Draw(im)
+            d.ellipse([12, 10, 52, 50], fill=(230, 60, 40))   # 色の付いた人物（偽の描き手の絵と同じ形）
+            d.rectangle([20, 50, 44, 90], fill=(40, 90, 220))
+            return im
+
+        def saturated(img) -> int:
+            hsv = np.asarray(img.convert("RGB").convert("HSV"), np.int16)
+            return int((hsv[..., 1] >= 30).sum())
+        with TemporaryDirectory() as d:
+            w = self._window(d)
+            try:
+                # レイヤーが無い回: 色を抜いた線だけを、下の絵（緑一色）の上に重ねる
+                w.canvas.layers[0].image.fill(QColor(30, 160, 60))
+                w.canvas.rebuild()
+                w.canvas.show_overlay(None)
+                box = self._ask(w, 1, "ラフ画", colored())
+                self.assertFalse(box.pixmap is None or box.pixmap.isNull(), "「ラフ画」の絵が確かめる窓に出ない")
+                overlay = w.canvas.overlay
+                self.assertTrue(overlay.isVisible(), "「ラフ画」の絵がキャンバスに出ない")
+                over = qimage_to_pil(overlay.pixmap().toImage()).convert("RGB")
+                a = np.asarray(over, np.int16)
+                self.assertLess(int(abs(a[2, 2] - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {a[2, 2]}）")
+                red = (a[..., 0] - a[..., 1] > 80) & (a[..., 0] > 150)
+                self.assertEqual(int(red.sum()), 0, "ラフ画の確かめで、色の付いた絵をキャンバスに重ねた（鉛筆の線にしていない）")
+                w.canvas.show_overlay(None)
+                # ラフ画のレイヤーがある回: キャンバスに重ねず、窓にはレイヤーの見え方（色の無い線）を出す
+                w.canvas.layers[0].image.fill(QColor("white"))
+                w.canvas.rebuild()
+                rough = colored()
+                rough.info[PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 9, "total": 1, "layer": "ラフ画"}
+                w.show_phase_work(rough, rough.info[PHASE_TAG])
+                w._phase_player.finish()
+                spin()
+                self.assertIn("ラフ画", [l.name for l in w.canvas.layers], "この試験の前提: ラフ画のレイヤーが無い")
+                w.canvas.show_overlay(None)
+                box = self._ask(w, 1, "ラフ画", colored())
+                overlay = getattr(w.canvas, "overlay", None)
+                self.assertTrue(overlay is None or not overlay.isVisible(), "ラフ画のレイヤーがあるのに、渡った絵をキャンバスに重ねた")
+                shown = qimage_to_pil(box.pixmap.toImage()).convert("RGB")
+                self.assertLess(saturated(shown), 10, "確かめる窓のラフ画に色が残っている（鉛筆のレイヤーの見え方でない）")
+            finally:
+                pl = getattr(w, "_phase_player", None)
+                if pl is not None:
+                    pl.finish()
+                w.canvas.show_overlay(None)
+                w.hide()
+                w.deleteLater()
+
     def test_line_phase_image_is_shown(self):
         with TemporaryDirectory() as d:
             w = self._window(d)

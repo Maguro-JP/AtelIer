@@ -264,11 +264,15 @@ class ResultsAndProgressMixin:
         layer.image = qimage_from_pil(content).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         layer.path = ""
 
-    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True) -> bool:
+    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True, note: str = "", stopped: bool = False) -> bool:
         """Pro モードで描き終えた絵を置く。Pro のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま、
         replace なら前の絵を置き換える（元に戻すで戻せる）。見えている絵は最後の絵と同じにする（「塗り」に違う所を置く）。
-        崩れが残った回・止めた回も、replace を付けずにここを通し、見えている絵をその回で最後に描けた絵にそろえる。
+        崩れが残った回も、replace を付けずにここを通し、見えている絵をその回で最後に描けた絵にそろえる。
         reveal を外すと筆を動かさない（止めた回。止めたあとに筆が動き出さないように）。
+        note は見えている一番上のレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける。Pro のレイヤーでも名前で見分けられるように）。
+        stopped は止めた回: 止めた瞬間の見え方（レイヤーの表示と不透明度）を変えず、線で終わる頼みの処理も通さない
+        （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
+        元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
         live = self._pro_live()
         if not live:
@@ -283,7 +287,10 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         src = dict(getattr(self, "_pro_src", None) or {})
         before = self._reveal_start() if reveal else None
-        if not (replace and self._merge_pro_undo()):
+        if stopped:
+            if not self._fold_pro_undo():
+                canvas.snapshot_all()
+        elif not (replace and self._merge_pro_undo()):
             canvas.snapshot_all(whole=replace)
         if replace:
             canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
@@ -303,7 +310,7 @@ class ResultsAndProgressMixin:
         else:
             size, resized = canvas.size_px(), False
         picture = pro.fit(final, size)
-        if "塗り" not in live:
+        if "塗り" not in live and not stopped:
             # 線で終わる頼み: 最後の絵は線の絵。一番上の線（清書があれば清書、無ければ線画）のレイヤーを最後の線にし、
             # その下の線のレイヤーは隠す（消さない）
             top = pro.top_line(live)
@@ -316,20 +323,24 @@ class ResultsAndProgressMixin:
             self._set_layer_image(live[top], pro.line_layer(picture))
             live[top].visible = True
         paint = live.get("塗り")
+        shown = paint.visible if paint is not None else True
         if paint is not None:
             paint.visible = False
         below = qimage_to_pil(canvas.flatten())
         content = pro.paint_layer(picture, below)
-        if paint is None and content.getbbox() is not None:
+        if paint is None and content.getbbox() is not None and not stopped:
             # 線だけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを「塗り」に置いて合わせる
             paint = live["塗り"] = Layer("塗り", blank(*size))
             canvas.layers.append(paint)
         if paint is not None:
             self._set_layer_image(paint, content)
-            paint.visible = True
+            paint.visible = shown if stopped else True
         self._pro_layers = live
         top = max(i for i, x in enumerate(canvas.layers) if any(x is v for v in live.values()))
         canvas.current = top
+        kind = next((k for k, v in live.items() if v is canvas.layers[top]), None)
+        if note and kind is not None:
+            canvas.layers[top].name = kind + note   # 検品を通っていない絵は、見えている一番上のレイヤーの名前で見分ける
         canvas.rebuild()
         if resized:
             canvas.fit()
@@ -339,6 +350,25 @@ class ResultsAndProgressMixin:
             self._reveal_placed(before)
         else:
             canvas.show_overlay(None)
+        return True
+
+    def _fold_pro_undo(self) -> bool:
+        """止めた回で、この回の初めの 1 手（描く前の並び）のあとに積んだ並びの手を、その 1 手にまとめる。
+        元に戻す 1 回で、この回が置いた物（Pro のレイヤーと隠したレイヤー）を全部外すため。初めの 1 手はそのまま残す
+        （白紙の 1 手は別に残り、止めずに描き終えた回と同じ 2 手になる）。初めの 1 手が見つからないか、
+        そのあとに利用者の描いた 1 手がある回はまとめず False"""
+        canvas = self.canvas
+        first, self._pro_undo = getattr(self, "_pro_undo", None), None
+        stack = canvas.undo_stack
+        at = next((k for k, e in enumerate(stack) if e is first), None)
+        if at is None or any(e[0] != "all" for e in stack[at + 1:]):
+            return False
+        if len(stack) > at + 1:
+            del stack[at + 1:]
+            del canvas.undo_names[at + 1:]
+            canvas.history_changed.emit()
+        canvas.redo_stack.clear()
+        canvas.redo_names.clear()
         return True
 
     def _merge_pro_undo(self) -> bool:
@@ -498,13 +528,13 @@ class ResultsAndProgressMixin:
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
             # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま前の絵を置き換える（_put_pro_final）
-            if (self.settings.get("result_place") != "別ファイル" and self._put_pro_final(path, replace=True)) \
+            if (self.settings.get("result_place") != "別ファイル" and self._put_pro_final(path, replace=True, note=note)) \
                     or self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
-            if self.settings.get("result_place") == "別ファイル" or not self._put_pro_final(path, replace=False):
+            if self.settings.get("result_place") == "別ファイル" or not self._put_pro_final(path, replace=False, note=note):
                 self.put_result(path, f"AI の絵 {len(self.images)}{note}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path

@@ -468,13 +468,14 @@ def main():
             raise RuntimeError(f"Pro モードが絵の全体を描き直した: {detail}")
         if any("描けました" in m for m in ran) and not passed:
             raise RuntimeError(f"検品を通っていないのに「描けました」と出た: {detail}")
-        work = [n for n in after if n in w.PRO_LAYERS]
+        # 検品を通っていない回は、見えている一番上の Pro のレイヤーの名前に印（「（検品を通っていない）」）が付く。印の前の種類で見分ける
+        work = [n for n in after if n.split("（")[0] in w.PRO_LAYERS]
         drew = [m for m in st if _re.match(r"工程 \d+/\d+「(アタリ|線画|下塗り|光源|影|ハイライト|ディテール|仕上げ)", m)]
         detail["work_layer"] = work
         if any(_re.match(r"工程 \d+/\d+「(線画|下塗り)", m) for m in drew) and not work and not passed:
             # 線画に入ったのに、描けた絵が見えるレイヤーに無い（前は全部通るまで何も見えなかった）
             raise RuntimeError(f"線画から先の工程の絵が、見えるレイヤーに出なかった: {detail}")
-        after = [n for n in after if n not in w.PRO_LAYERS]
+        after = [n for n in after if n.split("（")[0] not in w.PRO_LAYERS]
         if not passed and after != before:
             raise RuntimeError(f"止めたあとにキャンバスの見えるレイヤーが変わった（{before} → {after}）: {detail}")
         return detail

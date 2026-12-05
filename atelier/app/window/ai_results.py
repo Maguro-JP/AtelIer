@@ -115,11 +115,12 @@ class AiResultsMixin:
         if name in NO_PREVIEW:
             # 目的の確かめで渡る絵は土台（色の付いた一発の絵）で、見せない決まりの物。絵を出さず、記録の文だけで選んでもらう
             image = overlay = None
-        elif name == "アタリ" and image is not None:
+        elif name in ("ラフ画", "アタリ") and image is not None:
             # アタリも絵を出す（v0.1.0〜v0.1.82 は出していた。ffbacce で消していた）。渡る絵（st["image"]）は鉛筆の下描きで、
             # 白い紙ごとの絵。そのまま重ねると、ラフ画とアタリ（色鉛筆の線）のレイヤーが白い紙で隠れる。
-            # 窓の絵もキャンバスも、描いている時と同じレイヤーの形で見せる（_atari_view）
-            image, overlay = self._atari_view(image)
+            # ラフ画も同じで、渡る絵は模型が描き重ねた色の残る絵。そのまま重ねると、鉛筆のラフ画のレイヤー（色の無い線）が
+            # 色付きの絵と白い紙で隠れた。窓の絵もキャンバスも、描いている時と同じレイヤーの形で見せる（_atari_view）
+            image, overlay = self._atari_view(image, name)
         if overlay is not None:
             self.canvas.show_overlay(qimage_from_pil(overlay))
         left = row["after"] if row.get("fixed") else row.get("found", [])
@@ -153,24 +154,25 @@ class AiResultsMixin:
             return ("words", add) if ok and add.strip() else "go"
         return "go"
 
-    def _atari_view(self, draft):
-        """アタリの確かめで見せる絵（確かめる窓の絵, キャンバスに重ねる絵）。
-        この回のアタリのレイヤー（色鉛筆の線）があれば、今のレイヤーの見え方（薄いラフ画の上に色の線）をそのまま窓に出し、
+    def _atari_view(self, draft, kind: str = "アタリ"):
+        """ラフ画・アタリの確かめで見せる絵（確かめる窓の絵, キャンバスに重ねる絵）。
+        この回のその工程のレイヤー（ラフ画は鉛筆の線、アタリは色鉛筆の線）があれば、今のレイヤーの見え方をそのまま窓に出し、
         キャンバスには何も重ねない（レイヤーがもう見えている。筆が描いている途中なら筆の見せ方を邪魔しない）。
-        アタリのレイヤーが無い回（Pro のレイヤーを作る前の版の途中保存から続けた回など）は、渡った下描きを線だけ
-        （紙を透明に。色は残す）にして今のキャンバスの上に重ねる。白い紙で下を隠さない"""
+        レイヤーが無い回（Pro のレイヤーを作る前の版の途中保存から続けた回など）は、渡った絵を線だけ
+        （紙を透明に。ラフ画は鉛筆なので色も抜き、アタリは色を残す。レイヤーと同じ line_layer）にして今のキャンバスの上に重ねる。
+        白い紙で下を隠さない"""
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
         live = self._pro_live() if hasattr(self, "_pro_live") else {}
-        if "アタリ" in live:
+        if kind in live:
             return qimage_to_pil(canvas.flatten()).convert("RGB"), None
         below = qimage_to_pil(canvas.flatten()).convert("RGBA") if canvas.layers else None
         size = below.size if below is not None else draft.size
         if below is None:
             from PIL import Image
             below = Image.new("RGBA", size, "white")
-        lines = pro.line_layer(pro.fit(draft, size), mono=False)
+        lines = pro.line_layer(pro.fit(draft, size), mono=kind in pro.PENCIL_KINDS)
         view = below.copy()
         view.alpha_composite(lines)
         view = view.convert("RGB")
@@ -335,10 +337,10 @@ class AiResultsMixin:
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
                 shown = self._work_layer_shown()
-                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
-                # （_put_pro_final が置く前の並びを 1 手として積む）
+                # 筆で描いてきた Pro のレイヤーがあれば、止めた瞬間の見え方のまま残す。筆は動かさない。
+                # 元に戻すの手は新しく積まず、この回の初めの 1 手にまとめる（_put_pro_final の stopped）。隠したレイヤーもその 1 手で外れる
                 if self.settings.get("result_place") != "別ファイル":
-                    self._put_pro_final(got["image"], replace=False, reveal=False)
+                    self._put_pro_final(got["image"], replace=False, reveal=False, stopped=True)
                 if not shown:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた

@@ -359,8 +359,11 @@ class ProRunReachesLayersTest(_run_base()):
             self.assertEqual(got[kind], {tool}, kind)
         self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
         # 窓には 5 つのレイヤーが下から順に 1 枚ずつ立っている
-        names = [l.name for l in w.canvas.layers if l.name in pro.KINDS]
+        # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
+        names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
         self.assertEqual(names, list(pro.KINDS))
+        if self.studio.last_passed is False:
+            self.assertIn("検品を通っていない", w.canvas.layers[w.canvas.current].name)
 
 
 class ToolStyleTest(unittest.TestCase):
