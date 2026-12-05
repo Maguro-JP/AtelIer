@@ -73,9 +73,12 @@ PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background
 DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
 GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
 WATERCOLOR_WORDS = "watercolor painting, soft translucent color washes, wet edges, paper texture"   # 画材に水彩の指定があったときだけ使う言葉
-BRUSH_WORDS = {"pencil": ROUGH_WORDS, "pen": PEN_WORDS, "gpen": GPEN_WORDS, "watercolor": WATERCOLOR_WORDS}   # 画材（draw_tools の BRUSHES の名前）→ 模型に渡す描き方の言葉
+# 画材（draw_tools の BRUSHES の名前と、色鉛筆の color_pencil）→ 模型に渡す描き方の言葉。色鉛筆の指定は、前に鉛筆として読んでいた頃と
+# 同じ言葉を渡す（模型へ渡す画材の言葉を増やさない）。色鉛筆として読むのは、窓の筆（tool）を色鉛筆にするため
+BRUSH_WORDS = {"pencil": ROUGH_WORDS, "color_pencil": ROUGH_WORDS, "pen": PEN_WORDS, "gpen": GPEN_WORDS, "watercolor": WATERCOLOR_WORDS}
 MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
-                ("pencil", ("鉛筆", "色鉛筆", "pencil")),
+                ("color_pencil", ("色鉛筆", "colored pencil", "coloured pencil", "color pencil", "colour pencil")),   # 鉛筆を含むので先に見る
+                ("pencil", ("鉛筆", "pencil")),
                 ("watercolor", ("水彩", "watercolor")),
                 ("pen", ("ペン", "pen")))   # 頼みの言葉の中の画材の指定。Gペンは「ペン」を含むので先に見る
 LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
@@ -803,6 +806,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         tool = tool_of(phase, medium)
 
         def tagged(im):
+            if tool in ("pen", "gpen"):
+                # 線画・清書の工程の絵は、描けたら色の無い黒い線にそろえる（ink_levels）。途中の絵も同じにそろえて見せる。
+                # 前は拡散の途中の色の付いた人物を細いペンの筆で描き込み、線画を描いている間に色の付いた絵が出ていた
+                info = dict(im.info)   # 描き手が付けた印（描き重ねの出来上がりの印など）は残す
+                im = pt.ink_levels(im)
+                im.info.update(info)
             im.info[TOOL_TAG] = tool
             on_preview(im)
         return {"on_preview": tagged}
@@ -1310,16 +1319,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         entry_img = img   # 出どころの基準（この工程に入ったときの絵）
         words = []
+        clean_phase = where == "清書"
+        raw = None
         if can_refine:
             say(start)
             tell(gpen_prompt())
             words.append(gpen_prompt())
             raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv_of(where)), img, where)
+        elif can_line and clean_phase:
+            # 描き重ね（refine）の無い模型でも、線に沿って描ける模型なら G ペンでなぞり直す（線画の工程の can_line と同じ道）。
+            # 前はここで何も描かず、清書の工程の絵が線画の絵と 1 画素も違わなかった。線画だけの頼みの線の仕上げは前のまま
+            say(start)
+            tell(gpen_prompt())
+            words.append(gpen_prompt())
+            raw = keep_tone(painter.paint(gpen_prompt(), st["seed"] + v * 1000, on_step=on_step, base=img, strength=SHINE,
+                                          size=(w, h), **pv_of(where)), img, where)
+        if raw is not None:
             ink_before, ink_after = pt.ink_share(img), pt.ink_share(raw)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
-                say("仕上げの描き重ねで線が薄くなるので、元の線のまま清書だけします")
+                if clean_phase:
+                    # 清書は 1 つの工程として見える（利用者の設計）。なぞり直した線を捨てず、線画の工程と同じく土台の線の暗さを戻す
+                    say("G ペンのなぞり直しで線が薄くなったので、線画の線の暗さを戻します")
+                    img = admit(img, pt.over_lines(raw, img), where)
+                else:
+                    say("仕上げの描き重ねで線が薄くなるので、元の線のまま清書だけします")
             else:
                 img = admit(img, raw, where)
+            if clean_phase and clean_brush in ("pen", "gpen"):
+                img = admit(img, pt.ink_levels(img), "清書（線をそろえる）")   # 線画の工程と同じく、G ペンの線も色の無い黒い線にそろえる
         say("清書しています（線の強弱を付け、ゴミを消す）")
         # 出どころの基準は、ラフのレイヤー（線画でなぞる前の絵）。無ければこの工程に入ったときの絵
         base = st["layers"].get("ラフ") or entry_img
@@ -3016,10 +3043,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
-                    if got.get("lines") is not None:
-                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。アタリのレイヤーにはこの線だけを渡す。
-                        # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため
-                        show_phase(got["lines"], i, layer="アタリ")
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
@@ -3036,6 +3059,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
                         show_phase(img, i)
+                    if got.get("lines") is not None:
+                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。アタリのレイヤーにはこの線だけを渡す。
+                        # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため。
+                        # 渡すのはアタリの絵を保存した（累計に数えた）あと。前は保存の前に渡し、印の total がラフ画の累計のままだった
+                        show_phase(got["lines"], i, layer="アタリ")
                     if not s["changed"] and before is not None and img is not None:
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")

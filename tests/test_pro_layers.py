@@ -451,9 +451,8 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         self.assertLess(last_atari, first_line)
         self.assertEqual({t.get("phase") for t in early}, {"ラフ画", "アタリ"}, early)
         self.assertEqual(early[0]["phase"], "ラフ画")
-        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（tool pencil）、色鉛筆の線はアタリのレイヤー（tool color_pencil）
-        self.assertEqual([t["layer"] for t in early],
-                         ["ラフ画" if t["tool"] == "pencil" else t["phase"] for t in early], early)
+        # ラフ画はラフ画のレイヤー（鉛筆）、アタリはアタリのレイヤーの色鉛筆の線だけ（鉛筆の下描きをラフ画のレイヤーへ漏らさない）
+        self.assertEqual([t["layer"] for t in early], [t["phase"] for t in early], early)
         self.assertEqual({(t["layer"], t["tool"]) for t in early}, {("ラフ画", "pencil"), ("アタリ", "color_pencil")}, early)
         # ラフ画は鉛筆の線だけ（色が無い）
         a = np.asarray(imgs[0].convert("RGB")).astype(np.int16)

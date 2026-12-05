@@ -219,7 +219,7 @@ class PhaseNoticeAndLayerTest(unittest.TestCase):
     def test_clean_phase_is_kept_even_when_lines_do_not_change(self):
         """清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった回も、
         清書の工程の絵を残し（描き終わりの隠しレイヤー「工程 n: 清書」になる）、累計の工程の数に数える"""
-        got, _p, shown, _said = run(P, painter=Painter())   # 描き重ねの無い模型: 清書は線の強弱とゴミ消しだけで、線画と同じ絵になる
+        got, _p, shown, _said = run(P, painter=Painter())   # 描き重ねの無い模型: 清書は線に沿って G ペンでなぞり直す（can_line の道）
         rows = {r["phase"]: r for r in got["phases"]}
         self.assertTrue(rows["清書"].get("image"), rows["清書"])
         totals = {im.info[phases.PHASE_TAG]["layer"]: im.info[phases.PHASE_TAG]["total"] for im in shown}
@@ -251,7 +251,7 @@ class ProgressToolTest(unittest.TestCase):
     def test_progress_pictures_carry_the_phase_tool(self):
         got = self.progress(P)
         self.assertTrue(got, "途中の絵が渡っていない")   # 偽の描き手は線画の描き重ね（base あり）で途中の絵を渡す
-        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen"})
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen", "gpen"})   # 線画は細いペン、清書は G ペン
         got = self.progress(f"{P}, 水彩")
         self.assertTrue(got)
         self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"watercolor"})
@@ -267,6 +267,62 @@ class LineArtNoticeTest(unittest.TestCase):
         self.assertTrue([m for m in line if "清書で仕上げる" in m], line[:3])
         _got, _p, _s, said = run(P)   # 清書の工程のある回は今の説明のまま
         self.assertTrue([m for m in said if m.startswith("工程 ") and "「線画／" in m and "次の清書" in m])
+
+
+class ReviewFindingsTest(unittest.TestCase):
+    """確かめで見つかった、清書が線画と同じ絵になる・色鉛筆の指定が鉛筆になる・アタリの印の累計が 1 つ少ない、の 3 つ"""
+
+    def by_phase(self, shown):
+        got = {}
+        for im in shown:
+            got[im.info[phases.PHASE_TAG]["phase"]] = im
+        return got
+
+    def test_clean_differs_from_line_art_without_refine(self):
+        """描き重ね（refine）の無い、線に沿って描ける模型でも、清書は G ペンでなぞり直す。前は清書の絵が線画の絵と
+        1 画素も違わず、同じ絵を 2 枚のレイヤーに置いていた。清書の線も色の無い線にそろえる"""
+        painter = Painter()
+        _got, _p, shown, _said = run(P, painter=painter)
+        pics = self.by_phase(shown)
+        a = np.asarray(pics["線画"].convert("RGB"), np.int16)
+        b = np.asarray(pics["清書"].convert("RGB"), np.int16)
+        self.assertGreater(int((np.abs(a - b).max(axis=2) > 0).sum()), 0)
+        self.assertEqual(int(((b.max(axis=2) - b.min(axis=2)) > 60).sum()), 0)   # 清書は色の無い線
+        self.assertEqual([c for c in painter.calls if c[0].endswith(phases.GPEN_WORDS)], [(f"{P}, {phases.GPEN_WORDS}", 7)])   # G ペンでなぞるのは 1 回
+
+    def test_color_pencil_request_is_color_pencil(self):
+        """頼みの「色鉛筆」は色鉛筆の指定として読む（前は鉛筆として読み、線の工程の筆が鉛筆になった）。
+        模型に渡る言葉は鉛筆の指定のときと同じ（画材の言葉を増やさない）"""
+        self.assertEqual(phases.request_medium("色鉛筆で描いた絵"), "color_pencil")
+        self.assertEqual(phases.request_medium("1girl, colored pencil"), "color_pencil")
+        self.assertEqual(phases.request_medium("鉛筆の画像"), "pencil")
+        _got, cp, shown, _said = run(f"{P}, 色鉛筆")
+        for im in shown:
+            t = im.info[phases.PHASE_TAG]
+            self.assertEqual(t["tool"], "brush" if t["layer"] == "塗り" else "color_pencil", t)
+        _got, pp, _s, _said = run(f"{P}, 鉛筆")
+        self.assertEqual([c[:1] + (c[1].replace("色鉛筆", "鉛筆"),) + c[2:] for c in brief(cp.rec)], brief(pp.rec))
+
+    def test_pen_progress_pictures_have_no_color(self):
+        """線画・清書（細いペン・G ペン）の途中の絵は、工程の絵と同じく色の無い線にそろえて渡す。前は拡散の途中の
+        色の付いた人物を細いペンの筆で描き込んでいた。画材の指定（水彩）のある回は色を残す（指定が勝つ）"""
+        def colored(prompt):
+            got = ProgressToolTest.progress(None, prompt)
+            self.assertTrue(got)
+            return max(int(((a.max(axis=2) - a.min(axis=2)) > 15).sum())
+                       for a in (np.asarray(im.convert("RGB"), np.int16) for im in got))
+        self.assertEqual(colored(P), 0)
+        self.assertGreater(colored(f"{P}, 水彩"), 0)
+
+    def test_atari_tag_counts_its_own_picture(self):
+        """アタリの色鉛筆の線の印の total は、アタリの絵を数えたあとの累計（前はラフ画の累計のまま渡していた）"""
+        got, _p, shown, _said = run(L)
+        rows = {r["phase"]: r for r in got["phases"]}
+        self.assertTrue(rows["アタリ"].get("changed"), rows["アタリ"])
+        tags = [im.info[phases.PHASE_TAG] for im in shown]
+        rough = max(t["total"] for t in tags if t["phase"] == "ラフ画")
+        atari = [t["total"] for t in tags if t["phase"] == "アタリ"]
+        self.assertEqual(atari, [rough + 1])
 
 
 class PerspectiveTest(unittest.TestCase):
