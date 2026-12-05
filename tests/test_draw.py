@@ -2637,6 +2637,12 @@ class FreezeTest(unittest.TestCase):
         s.setValue("running", os.getppid())        # 今も動いているプロセス（2 つ目の起動）
         self.assertFalse(crashed_before(s))
         self.w.offer_restore()
+        # 動いている起動の印は上書きしない（上書きすると、こちらを閉じたあとに向こうが落ちても気づけない）
+        self.assertEqual(int(s.value("running")), os.getppid())
+        s.setValue("running", 2 ** 22 + 12345)     # 落ちて居なくなった起動の印は、自分の番号で引き継ぐ
+        from unittest import mock
+        with mock.patch("atelier.files.project_file.autosave_path", return_value=Path("/nonexistent/autosave.atelier")):
+            self.w.offer_restore()                 # 自動保存が無いので聞かない
         self.assertEqual(int(s.value("running")), os.getpid())
 
 # 大人の女性の頼み 30 件。(頼み, 描く物に要るタグ, 描かない物に要るタグ)。言葉の模型が無い利用者の経路で、伝わり方を見る

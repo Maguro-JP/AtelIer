@@ -1169,7 +1169,7 @@ def main():
     w.ask_words_once()
     w.upgrade_models()
     w.check_ai()
-    from atelier.app.window.process_check import crashed_before
+    from atelier.app.window.process_check import clear_running, crashed_before
     crashed = crashed_before(w.layout_store)   # 前の回が正しく閉じたか。offer_restore が印を書き換える前に見る
     opened = sys.argv[sys.argv.index("--open") + 1] if "--open" in sys.argv[:-1] else None
     if opened:
@@ -1177,8 +1177,9 @@ def main():
     else:
         w.offer_restore()
         w.offer_paused()   # 前に一時停止した処理があれば「続きから」を出す
-    # closeEvent を通らずに終わる道（更新を入れて閉じるなど）でも、正しく閉じた印を残す
-    app.aboutToQuit.connect(lambda: (w.layout_store.setValue("running", 0), w.layout_store.sync()))
+    # closeEvent を通らずに終わる道（更新を入れて閉じるなど）でも、正しく閉じた印を残す。
+    # 印が自分の番号のときだけ消す（--open で開いた起動を閉じても、動いている起動の印を残す）
+    app.aboutToQuit.connect(lambda: (clear_running(w.layout_store), w.layout_store.sync()))
     # 前の回が落ちていたら、記録の場所を知らせる（次に直すときの手がかりにする）
     # 前に見た位置が無いときは None にして、積み上がった古い記録を出さない。知らせたら位置を進め、二度と出さない
     try:

@@ -9,8 +9,8 @@ from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.jobs import Bridge
 from atelier.app.window.jobs import Job
 from atelier.app.window.process_check import crashed_before
+from atelier.app.window.process_check import mark_running
 from pathlib import Path
-import os
 import time
 
 
@@ -418,7 +418,7 @@ class FilesMixin:
         """前に閉じずに終わっていて、自動保存が残っていれば、戻すかを聞く（自動保存は消さない）"""
         from atelier.files import project_file as project
         crashed = crashed_before(self.layout_store)
-        self.layout_store.setValue("running", os.getpid())
+        mark_running(self.layout_store)   # ほかの起動が動いていて印を持っていれば、その印を残す
         path = project.autosave_path()
         if not crashed or not path.exists():
             return False

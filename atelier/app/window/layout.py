@@ -849,7 +849,8 @@ class LayoutMixin:
             self._io_closed = True
             self._io_queue.put(None)
             self._io_queue = None
-        self.layout_store.setValue("running", 0)   # 正しく閉じた印（次の起動で戻すかを聞かない）
+        from atelier.app.window.process_check import clear_running
+        clear_running(self.layout_store)   # 正しく閉じた印（次の起動で戻すかを聞かない）。ほかの起動の印は残す
         # 次に開いたときも同じ並びにする
         self.layout_store.setValue("geometry9", self.saveGeometry())
         self.layout_store.setValue("state9", self.saveState())
