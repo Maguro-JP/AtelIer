@@ -476,18 +476,51 @@ class LaterPhaseShapeTest(unittest.TestCase):
                 return out
         return P()
 
-    def test_unjudged_unasked_word_does_not_throw_away_the_phase(self):
-        """頼みの一部かを判断できなかった「頼んでいない」の語（線の絵と色の絵でタグの読みが揺れただけの、顔や服の属性）が
-        新しく読めても、工程の出力は捨てない。崩れとしては数えたまま先へ進み、知らせと記録に残す（B-148）"""
-        got, said, kept = run(self._marking_painter(), self._unasked_on_mark("closed mouth", judged=False))
-        self.assertFalse([m for m in said if "「下塗り」で形・数の崩れが新しく出たので" in m], said)
-        self.assertFalse([g for g in kept["gate"] if g["where"] == "「下塗り」の出口（形・数）"], kept["gate"])
-        self.assertTrue(any("「下塗り」" in m and "closed mouth" in m and "残った崩れ" in m for m in said), said)
-        row = next(r for r in got["phases"] if r["phase"] == "下塗り")
-        self.assertNotIn("shape_back", row)   # 下塗りの出力を採った（後の工程が画素を少し動かすので、印そのものは見ない）
-        self.assertIn("頼んでいない: closed mouth", row.get("shape_kept", []), row)   # 記録に残る
-        self.assertTrue(any("closed mouth" in f for f in got["left"]), got["left"])   # 残った崩れとして数える
-        self.assertFalse(got["complete"])
+    @staticmethod
+    def _unasked_on_line(word, judged, field="extra"):
+        """線の絵（線画・清書の出力）だけ「頼んでいない: word」が読める検品。偽の流れのアタリは色の絵なので、線画で新しく出る"""
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                line = pt.line_like(image)
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": [],
+                        field: [word] if line else [], "judged": judged, "inv_judged": judged}
+        return C
+
+    def test_unjudged_unasked_word_does_not_throw_away_the_line_art(self):
+        """頼みの一部かを判断できなかった「頼んでいない」の語（線の絵でタグの読みが揺れただけの、顔や服の属性）が
+        線画で新しく読めても、線画の出力は捨てない。崩れとしては数えたまま先へ進み、知らせと記録に残す（B-148）。
+        本物の回の closed mouth・long sleeves は棚卸し（inventory）から来たので、棚卸しの形でも確かめる"""
+        for field in ("extra", "inventory"):
+            with self.subTest(field=field):
+                got, said, kept = run(self._marking_painter(), self._unasked_on_line("closed mouth", False, field))
+                self.assertFalse([m for m in said if "「線画」で形・数の崩れが新しく出たので" in m], said)
+                self.assertFalse([g for g in kept["gate"] if g["where"] == "「線画」の出口（形・数）"], kept["gate"])
+                row = next(r for r in got["phases"] if r["phase"] == "線画")
+                self.assertNotIn("shape_back", row)
+                self.assertIn("頼んでいない: closed mouth", row.get("shape_kept", []), row)   # 記録に残る
+                self.assertTrue(any("closed mouth" in f for f in got["left"]), got["left"])   # 残った崩れとして数える
+                self.assertFalse(got["complete"])
+
+    def test_unjudged_new_thing_on_a_colour_output_still_throws_away(self):
+        """色の絵の出口（下塗り）では、判断できなかった頼んでいない物が新しく出ても、今までどおりその工程の出力を採らない
+        （2026-12-01）。言葉の模型が無い回・判断の模型が落ちた回に、下塗りに新しく描かれた猫を採ると、猫の入った絵を
+        仕上げまで引き継ぎ、残った崩れのまま終わった（0.1.135 の確かめ）。採らなければ土台で進み、猫は残らない"""
+        for word, field in (("cat", "inventory"), ("closed mouth", "extra")):
+            with self.subTest(word=word):
+                class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+                    @staticmethod
+                    def request(image, prompt, word=word, field=field):
+                        marked = image.convert("RGB").getpixel((0, 0)) == MARK
+                        return {"readable": True, "missing": [], "extra": [], "people": [], "body": [],
+                                field: [word] if marked else [], "judged": False, "inv_judged": False}
+                got, said, kept = run(self._marking_painter(), C)
+                self.assertTrue(any("「下塗り」で形・数の崩れが新しく出たので" in m for m in said), said)
+                row = next(r for r in got["phases"] if r["phase"] == "下塗り")
+                self.assertEqual(row.get("shape_back"), [f"頼んでいない: {word}"], row)
+                self.assertNotIn("shape_kept", row)
+                self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)
+                self.assertFalse(any(word in f for f in got["left"]), got["left"])   # 採らなかったので最後の絵に残らない
 
     def test_judged_unasked_thing_still_throws_away_the_phase(self):
         """思考の模型が頼みの一部ではないと判断できた物が新しく出たら、今までどおりその工程の出力を採らない"""

@@ -37,13 +37,19 @@ def leg_polygons(w, h):
     return out
 
 
-def painted(stripes=False, ghost=False, dots=False, show=0.5):
+def painted(stripes=False, ghost=False, dots=False, show=0.5, wall=WALL, brick=False):
     """輪郭線の無い塗りの絵と部位分け。絵は 4 倍で描いて縮める（縁は滑らかで中間の色が入る）。
     stripes のときは背景に横の暗い線の模様を、dots のときは水玉の模様を入れ、ghost のときは脚の下半分を透かして
-    背景の模様を脚の中に続ける（show は背景の見える割合）"""
+    背景の模様を脚の中に続ける（show は背景の見える割合）。wall は壁の色、brick のときは細い目地のまばらなレンガの模様"""
     w, h = SIZE
-    big = Image.new("RGB", (w * 4, h * 4), WALL)
+    big = Image.new("RGB", (w * 4, h * 4), wall)
     d = ImageDraw.Draw(big)
+    if brick:
+        joint = tuple(int(c * 0.72) for c in wall)
+        for y in range(0, h * 4, 96):
+            d.rectangle([0, y, w * 4, y + 6], fill=joint)
+            for x in range(0 if (y // 96) % 2 == 0 else 96, w * 4, 192):
+                d.rectangle([x, y, x + 6, y + 96], fill=joint)
     if stripes:
         for y in range(0, h * 4, 48):
             d.rectangle([0, y, w * 4, y + 7], fill=(150, 112, 88))
@@ -116,6 +122,28 @@ class SeeThroughReadingTest(unittest.TestCase):
                 self.assertTrue(pf.see_through(im, parts)["bad"], pf.see_through(im, parts))
                 clean, _p = painted(ghost=False, **kw)   # 同じ模様の壁でも、透けていない脚は透けにしない
                 self.assertFalse(pf.see_through(clean, parts)["bad"])
+
+    def test_b3_leg_melting_into_a_plain_or_sparse_wall_is_read(self):
+        """背景が 7 割見える透けで、脚の色が壁の色へ溶けている絵は、模様の無い壁（色の差が 25〜45 になる）でも、
+        細い目地のまばらなレンガの壁（模様の強さが模様の境に届かない）でも透けと読む。直す前の物差しで読めていたのに、
+        0.1.135 の初めの直しで読めなくなっていた（合成の 128 枚で 9 枚）。人の目では一目で透けている。
+        同じ壁の前の透けていない脚は透けにしない"""
+        for kw in (dict(wall=(120, 140, 200)), dict(wall=(230, 230, 225)), dict(wall=(120, 140, 200), brick=True),
+                   dict(wall=(230, 230, 225), brick=True)):
+            with self.subTest(**kw):
+                im, parts = painted(ghost=True, show=0.7, **kw)
+                got = pf.see_through(im, parts)
+                self.assertTrue(got["bad"], got)
+                clean, _p = painted(ghost=False, **kw)
+                self.assertFalse(pf.see_through(clean, parts)["bad"])
+
+    def test_a2_painted_leg_on_similar_wall_is_still_not_see_through(self):
+        """脚の色が壁へ溶けているかを見る物差しを足しても、近い色の壁の前に立つだけの塗りの脚（B-147 の本物の絵の形）は
+        透けにしない（脚の色が上から下まで同じで、壁の色へ寄っていない）"""
+        for wall in (WALL, (190, 150, 125), (215, 180, 135)):   # 脚との色の差は 33・36・28（本物の絵の 25〜43 の幅）
+            with self.subTest(wall=wall):
+                im, parts = painted(wall=wall)
+                self.assertFalse(pf.see_through(im, parts)["bad"], pf.see_through(im, parts))
 
 
 class StrongLineOutlineTest(unittest.TestCase):

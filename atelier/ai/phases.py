@@ -2623,7 +2623,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 判断できなかったかは、入り口と出口の和で決め、同じ語を両方から外す。絵ごとの旗で決めると、言葉の模型の答えが
         # 1 回だけ形に合わない・落ちる（judge_belong が None）と同じ語の判断が 2 枚で揺れ、入り口で判断できた語が重さに残って
         # 出口の新しい手の崩れを相殺して通す・出口で判断できた語を新しい崩れと読んで何も変わっていない線画を捨てる、が起きた
-        unsure = set(unsure_in(ref, before_f)) | set(unsure_in(cur, after_f))
+        # 判断できなかった物を捨てる理由から外すのは、出口が線の絵の工程（線画・清書）だけにする。線の絵は色が無く、顔や服の
+        # 語の読みが絵ごとに揺れる（本物の回のアタリと線画の closed mouth・long sleeves）。色の絵の出口（下塗りから後）では、
+        # 判断できなかった物も今までどおり捨てる理由にする（2026-12-01）。言葉の模型が無い回・判断の模型が落ちた回に、
+        # 下塗りに新しく描かれた頼んでいない物（猫など）を採ると、その物が入った絵を仕上げまで引き継いで終わった
+        unsure = set()
+        if pt.line_like(cur):
+            unsure = set(unsure_in(ref, before_f)) | set(unsure_in(cur, after_f))
         hard_before = [f for f in before_f if f not in unsure]
         hard_after = [f for f in after_f if f not in unsure]
         if _severity(hard_after) <= _severity(hard_before) + 0.5:
