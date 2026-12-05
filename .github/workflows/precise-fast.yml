@@ -67,6 +67,8 @@ jobs:
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
+          # 窓の部品。言葉の模型の取得（Fetcher）と設定（QSettings）がアプリと同じ道を通るのに要る。アプリの初めての起動が入れる版と同じ
+          pip install -q PySide6-Essentials==6.9.3
           # 言葉の模型を動かす部品。アプリの初めての起動（atelier/models/first_setup.py の Fetcher._words）と同じ物を、
           # 同じ置き場（ATELIER_HOME/llm/lib）へ入れる。組み済みの配布物だけを使う（元から組むと数十分かかる）
           pip install -q --disable-pip-version-check --target "${{ runner.temp }}/cd/llm/lib" --only-binary llama-cpp-python \
@@ -78,6 +80,7 @@ jobs:
           ATELIER_FETCH: "1"
           # 思考の模型（言葉の模型）を利用者の機械と同じく入れる。無いと「頼みの一部か」の判断ができず、利用者の道と違う結果を測った
           BENCH_THINKER: "1"
+          QT_QPA_PLATFORM: offscreen
           BENCH_MODEL: cagliostrolab/animagine-xl-4.0
           BENCH_PROMPT: ${{ inputs.prompt || '1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer' }}
           BENCH_STEPS: ${{ matrix.steps }}
