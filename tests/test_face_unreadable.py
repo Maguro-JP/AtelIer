@@ -71,6 +71,24 @@ class UnreadableEyesTest(unittest.TestCase):
                 r = _check({"1girl": 0.9, item: 0.9}, _kp(1.5), asked=f"1girl, {item}")
                 self.assertEqual(r["bad"], [], r)
 
+    def test_asked_one_eye_hidden_is_not_redrawn(self):
+        # 片目を髪や手で隠す頼みは、見えている片目の色のタグが弱く出る（台の値は 0.33〜0.43 で閾値 0.3 のすぐ上）。
+        # 崩れにすると、顔の枠を頼みの言葉なしの「correct face」で描き直し、頼んだ髪の隠れを消す（直す前の版は崩れ無しで通していた）
+        for word in ("hair over one eye", "one eye covered", "covering one eye"):
+            with self.subTest(word=word):
+                r = _check({"1girl": 0.9, word: 0.8, "blue eyes": 0.2}, _kp(1.5), asked=f"1girl, {word}")
+                self.assertEqual(r["bad"], [], r)
+
+    def test_asked_colourless_eye_styles_are_not_redrawn(self):
+        # 点の目・ぐるぐるの目・記号の目は、描き方として目の色が無い。崩れにすると、頼んだ目の描き方を消す方へ描き直す
+        for word in ("dot eyes", "solid circle eyes", "spiral eyes", "@_@", "x_x", ">_<"):
+            with self.subTest(word=word):
+                r = _check(NO_EYE_TAGS, _kp(1.5), asked=f"1girl, {word}")
+                self.assertEqual(r["bad"], [], r)
+        # 外すのは色の無い描き方の頼みだけ。目の色や細かさを頼んだ顔で目を読めなければ、崩れのまま直す
+        r = _check(NO_EYE_TAGS, _kp(1.5), asked="1girl, blue eyes, detailed eyes")
+        self.assertTrue(r["bad"], r)
+
     def test_colorless_rough_is_not_bad_for_missing_eye_colour(self):
         # 色の無い鉛筆のラフ（アタリ）では、目の色のタグはまず出ない。目の色が無いことで顔を崩れにすると、
         # アタリの顔を直しても消えず、先へ進めなくなる（線は下絵として扱い、色で消えてよい）
