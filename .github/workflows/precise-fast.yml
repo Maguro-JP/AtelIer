@@ -30,33 +30,11 @@ jobs:
           mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
             https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
           ls -la m
-      - name: 直す前と後のコード
-        run: |
-          mkdir -p vold vnew
-          git archive 71f2d35 atelier | tar -x -C vold
-          cp -r atelier vnew/
-          cmp vold/atelier/ai/thinker.py atelier/ai/thinker_old.py && echo old-thinker-same
-          sha256sum vnew/atelier/ai/thinker.py vold/atelier/ai/thinker.py
-      - name: 後（df26064 と同じ thinker と Words）
-        env:
-          BB: ${{ github.workspace }}/atelier/bench/belong_bench.py
-        run: |
-          python -I -u vcheck/myverify.py "$PWD/vnew" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" new.json 3 --replay
-          python -I -u vcheck/myverify.py "$PWD/vnew" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" new_near.json 3 --near
-      - name: 前（71f2d35）
-        if: always()
-        env:
-          BB: ${{ github.workspace }}/atelier/bench/belong_bench.py
-        run: |
-          python -I -u vcheck/myverify.py "$PWD/vold" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" old.json 4 --replay
-          python -I -u vcheck/myverify.py "$PWD/vold" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" old_near.json 4 --near
+      - name: 判断の生の答えを集める
+        run: python -I -u sig/signals.py "$PWD" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" sig.json 3
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: judge-vcheck
-          path: |
-            new.json
-            new_near.json
-            old.json
-            old_near.json
+          name: judge-signals
+          path: sig.json
           retention-days: 7
