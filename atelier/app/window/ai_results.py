@@ -104,7 +104,7 @@ class AiResultsMixin:
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
         if name in NO_PREVIEW:
-            # 目的・サムネイル・アタリの絵は描いている途中に見せない決まり（土台と土台から出た絵は画面に出さない）。
+            # 目的・アタリの絵は描いている途中に見せない決まり（土台とアタリの絵は画面に出さない。ラフ画は見せる）。
             # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
             image = None
         if image is not None:
@@ -155,7 +155,7 @@ class AiResultsMixin:
         row = QHBoxLayout()
         tips = {"赤ペンで囲んで直す": "直したい所を赤ペンで囲み、指示の欄の「確定」を押すと、囲んだ中だけを直して続きから進めます",
                 "言葉を足して直す": "足す言葉を書くと、訳して模型に渡し、この工程の崩れの所を直して続けます",
-                "構図から描き直す": "サムネイル（構図）の工程から、種を変えて描き直します",
+                "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
                 "このまま進む": "残った崩れを記録に残して、次の工程へ進みます"}
         for name in ask.get("choices") or list(tips):
             b = QPushButton(name, box)

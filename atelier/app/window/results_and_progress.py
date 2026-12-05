@@ -30,7 +30,7 @@ class ResultsAndProgressMixin:
         from atelier.ai.phases import NO_PREVIEW, PHASE_TAG
         if PHASE_TAG in getattr(img, "info", {}):
             if (img.info[PHASE_TAG] or {}).get("phase") in NO_PREVIEW:
-                # ラフ（サムネイル）とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
+                # アタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり。最初に見せるのはラフ画で、次は線画）。
                 # 工程の側でも渡さないが、万一届いても窓で受け止める。絵は描き終えたら隠したレイヤーにだけ置く
                 return
             self.show_phase_work(img, img.info[PHASE_TAG])
@@ -69,8 +69,8 @@ class ResultsAndProgressMixin:
     WORK_LAYER = "描いている絵"
 
     def show_phase_work(self, img, tag: dict):
-        """Pro モードで線画から先の工程が描けたら、その絵を一番上の作業用のレイヤー（描いている絵）に置き、
-        前の工程の絵から筆で描き込む様子を見せる（atelier/paint/brush_reveal.py）。
+        """Pro モードでラフ画と、線画から先の工程が描けたら、その絵を一番上の作業用のレイヤー（描いている絵）に置き、
+        前の工程の絵から筆で描き込む様子を見せる（atelier/paint/brush_reveal.py。最初のラフ画は、今のキャンバスの紙から描き込む）。
         前は検品を全部通るまで何も出さず、何十分も「描いています」のまま何も見えなかった。
         レイヤーは初めの 1 回だけ「元に戻す」に積んで足し（元に戻すで消せる。元の絵には触らない）、2 回目からは中身だけを差し替える"""
         import os

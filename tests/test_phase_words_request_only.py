@@ -101,7 +101,7 @@ class RequestOnlyWordsTest(unittest.TestCase):
     def test_mends_get_no_line_words(self):
         """アタリの直し（工程の言葉で描き重ねる直しと、手の囲みの直し）にも、線の画材の言葉と背景の言葉を足さない"""
         prompt = "1girl, red scarf, on the beach"
-        # 偽の検品は「何回目で通るか」の回数で組んである。サムネイルで形を全部確かめると崩れの回をサムネイルで使い切り、
+        # 偽の検品は「何回目で通るか」の回数で組んである。ラフ画で形を全部確かめると崩れの回をラフ画で使い切り、
         # アタリの直しの経路を通らない（tests/test_phases.py の setUpModule と同じ理由）。描く処理では切らない
         for C, item in ((checks(always_bad=True)[0], "骨組みの比"), (hand_only_checks(bad_times=2), "手")):
             with self.subTest(item=item), mock.patch.object(phases, "THUMB_SHAPE", False):

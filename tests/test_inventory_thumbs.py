@@ -1,7 +1,7 @@
 """棚卸し検品の巻き戻し（0.1.106）の守りの試験のうち、現行 main に無い観点だけを残した物。
 
 監査班（AtelIer-noshow）の試験 4 件のうち:
-- 「棚卸しの崩れだけではサムネイルを描き直さない」「数は記録に残る」「判定はアタリで効く」は、
+- 「棚卸しの崩れだけではラフ画を描き直さない」「数は記録に残る」「判定はアタリで効く」は、
   現行 main の tests/test_atari_first.py の test_inventory_is_counted_at_thumbnail_and_judged_at_atari が
   既に見ているので、ここには入れない。
 - 「土台の段階で棚卸しの件数を知らせ文（say）でも知らせる」は、現行 main の実装では
@@ -9,7 +9,7 @@
   コードは取り込まない決まりのため、その試験はここには入れていない。
 - 残るこの 1 件は、巻き戻しで本来の形の崩れまで直さなくなる退行を防ぐ守りで、
   現行 main には「頼んだ物が描かれていない（missing）→ 直す」を流れ全体で見る試験が無かったため追加した。
-  精度優先の組み替えで、サムネイルは種を替えて描き直さなくなった（白紙から描くのは 1 回だけ）。
+  精度優先の組み替えで、ラフ画は種を替えて描き直さなくなった（白紙から描くのは 1 回だけ）。
   描かれていない物はアタリで確かめる物に入れ、アタリで土台の置き場の囲みの中に頼みの言葉で描く。
 """
 import os
@@ -59,13 +59,13 @@ def draw(req_fn):
 
 class InventoryThumbsGuardTest(unittest.TestCase):
     def test_missing_at_thumbs_is_mended_at_atari(self):
-        """守り: 本来の形の崩れ（頼んだ物が描かれていない）は、サムネイルで落とさず、アタリで確かめて直す。
-        サムネイルは種を替えて描き直さない（くじの引き直しにしない）"""
+        """守り: 本来の形の崩れ（頼んだ物が描かれていない）は、ラフ画で落とさず、アタリで確かめて直す。
+        ラフ画は種を替えて描き直さない（くじの引き直しにしない）"""
         painter, got, said = draw(lambda im, pr: dict(BASE_REQ, missing=["red scarf"]))
-        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertFalse([s for s in said if "ラフ画を描き直します" in s], said)
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)   # 白紙から描くのは 1 回だけ
         checklist = next(s for s in said if s.startswith("アタリで確かめる物"))
-        self.assertIn("描かれていない: red scarf", checklist)   # サムネイルの崩れはアタリで確かめる物に入る
+        self.assertIn("描かれていない: red scarf", checklist)   # ラフ画の崩れはアタリで確かめる物に入る
         mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m["item"] == "描かれていない物"]
         self.assertTrue(mends, got["history"])   # アタリで直しを試した
         self.assertTrue(all(m["tool"] == "redraw" for m in mends), mends)   # 土台の囲みの中の描き直し（白紙から描き直さない）

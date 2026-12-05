@@ -2,7 +2,7 @@
 
 絵を描くのは AtelIer、動画にするのは MovieMaker（Maguro-JP/MovieMaker）。
 ここはその受け渡し: Pro モード（工程で描く描き方）で描いた絵について、
-工程ごとの絵（サムネイル・アタリ・線画・下塗り・…・仕上げ）を工程の順に
+工程ごとの絵（ラフ画・アタリ・線画・下塗り・…・仕上げ）を工程の順に
 並べ、最後に完成した絵そのものを置いた一式をフォルダに書き出す。
 MovieMaker は一式の manifest.json を読んで、工程の絵をキーフレームにし、
 間を補完して「描く過程」の動画にする。
@@ -13,11 +13,14 @@ MovieMaker は一式の manifest.json を読んで、工程の絵をキーフレ
 保存済みの絵からでも一式を作れる。工程で描いていない絵（工程の記録が
 無い絵）は、過程の動画にはできないので、その旨を言って断る。
 
-見せ方の並び（一式・GIF 共通）: アタリのある絵では、土台（サムネイル）は
-見せない。土台は内側の基準で、最初から完成に近い絵を見せることになる
-（利用者の決まり）。過程は白紙から始めて、アタリ（土台から起こした
-色分けガイドのレイヤーが残っていれば、その絵）を筆の順に描き、
-それ以降の工程を順に重ねる。
+見せ方の並び（一式・GIF 共通）: 過程は白紙から始めて、最初に見せる絵の
+ラフ画を筆の順に描く（描いている画面と同じ）。アタリのある絵では、続けて
+アタリ（土台から起こした色分けガイドのレイヤーが残っていれば、その絵）を
+筆の順に描き、それ以降の工程を順に重ねる。土台（頼みの言葉そのままで
+描いた色の付いた一発の絵）は内側の基準で、最初から完成に近い絵を見せる
+ことになるので見せない（利用者の決まり。土台は工程の絵に入っていない）。
+前の版が残した記録は、ラフ画の工程を前の名前で持っている。読むときに
+今の名前に読み替える（atelier/ai/phases.py の phase_name）。
 """
 from __future__ import annotations
 
@@ -27,7 +30,8 @@ from pathlib import Path
 
 FORMAT = "atelier.keyframes.v1"   # 一式の形式の名前。MovieMaker 側と合わせる
 FINAL_NAME = "完成"               # 工程の絵と完成した絵が違うときに、最後に足す絵の名前
-ATARI_NAME = "アタリ"             # 過程の見せ方の起点になる工程
+ROUGH_NAME = "ラフ画"             # 最初に見せる工程の絵
+ATARI_NAME = "アタリ"             # ガイドのレイヤーに替えて、筆の順に描いて見せる工程
 PAPER_NAME = "白紙"               # 一式の先頭に置く、まだ何も描かれていない紙の絵の名前
 ATARI_PARTS = 6                   # アタリを白紙から何枚に分けて見せるか（途中の枚数。完成したアタリは別に足す）
 
@@ -65,13 +69,16 @@ def collect(src: str | Path) -> tuple[dict, list[tuple[str, Path]], Path]:
     order = {name: i for i, name in enumerate(phases.NAMES)}
     picked: list[tuple[str, Path]] = []
     seen: set[Path] = set()
+    def name_of(row) -> str:
+        return phases.phase_name(str(row.get("phase") or ""))   # 前の名前で残した記録も、今の名前の工程として並べる
+
     for row in sorted((r for r in rows if r.get("image")),
-                      key=lambda r: order.get(str(r.get("phase") or ""), len(order))):
+                      key=lambda r: order.get(name_of(r), len(order))):
         p = Path(str(row["image"]))
         if not p.is_file() or p in seen:
             continue   # 無くなった工程の絵は飛ばす（残りの工程で一式は作れる）
         seen.add(p)
-        picked.append((str(row.get("phase") or p.stem), p))
+        picked.append((name_of(row) or p.stem, p))
     if not picked:
         raise ValueError("この絵には工程の記録がありません。工程で描いた絵（Pro モード）だけが、過程の動画用に書き出せます")
     return meta, picked, src
@@ -91,25 +98,27 @@ def _atari_guide(meta: dict) -> Path | None:
 
 
 def _process_sequence(meta: dict, picked: list[tuple[str, Path]]) -> list[tuple[str, Path]] | None:
-    """過程の見せ方の並び。アタリのある絵では土台（サムネイル）を見せないので、
-    最初はアタリ（ガイドのレイヤーが残っていればその絵）で、残りはアタリより
-    後の工程にする。アタリの無い絵では None（今までの並びを使う）"""
+    """過程の見せ方の並び。アタリのある絵では、最初に見せるラフ画（あれば）、
+    アタリ（ガイドのレイヤーが残っていればその絵）、アタリより後の工程の順に
+    する。アタリの無い絵では None（工程の絵をそのまま並べる）"""
     for i, (name, _p) in enumerate(picked):
         if name == ATARI_NAME:
             guide = _atari_guide(meta)
-            return [(ATARI_NAME, guide if guide is not None else picked[i][1])] + picked[i + 1:]
+            rough = [x for x in picked[:i] if x[0] == ROUGH_NAME]
+            return rough + [(ATARI_NAME, guide if guide is not None else picked[i][1])] + picked[i + 1:]
     return None
 
 
-def _atari_steps(atari, parts: int = ATARI_PARTS) -> list | None:
-    """白紙からアタリの絵までを、筆の順（brush_reveal）に分けた途中の絵。
+def _atari_steps(atari, parts: int = ATARI_PARTS, before=None) -> list | None:
+    """前の絵（before。無ければ白紙）からアタリの絵までを、筆の順（brush_reveal）に
+    分けた途中の絵。ラフ画を白紙から描く所にも同じ分け方を使う。
 
-    [白紙, 途中…, アタリの絵] を返す。線は 1 本ずつ順に現れる（Plan の決まり）。
+    [前の絵, 途中…, アタリの絵] を返す。線は 1 本ずつ順に現れる（Plan の決まり）。
     再構成できないとき（部品が無い・差が無い）は None"""
     try:
         from PIL import Image
         from atelier.paint import brush_reveal
-        paper = Image.new("RGB", atari.size, "white")
+        paper = before if before is not None else Image.new("RGB", atari.size, "white")
         plan = brush_reveal.Plan(paper, atari)
         if plan.empty():
             return None
@@ -129,9 +138,9 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
     """工程の絵と完成した絵を、MovieMaker 用の一式（フォルダ）に書き出す。
 
     一式の中身: 工程の順の PNG（01-工程名.png …）と manifest.json。
-    アタリのある絵では見せ方の並びにする: 先頭は白紙、次にアタリを筆の順に
-    分けた途中の絵（アタリの名前で複数枚）、それ以降の工程が続き、土台
-    （サムネイル）は入れない。アタリの無い絵では工程の絵をそのまま並べる。
+    アタリのある絵では見せ方の並びにする: 先頭は白紙、次にラフ画（あれば）と
+    アタリを、それぞれ筆の順に分けた途中の絵（工程の名前で複数枚）、それ以降の
+    工程が続く。アタリの無い絵では工程の絵をそのまま並べる。
     最後のキーフレームは完成した絵そのものにする: 最後の工程の絵が
     完成した絵とバイト単位で同じならそれを最後とし、違うなら完成した
     絵を final.png として足す。返すのは一式のフォルダ"""
@@ -155,16 +164,18 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
 
     seq = _process_sequence(meta, picked)
     if seq is not None:
-        # 見せ方: 白紙から、アタリを筆の順に 1 本ずつ描き、それ以降の工程を重ねる。
-        # 土台（サムネイル）は内側の基準なので一式には入れない
-        atari_img = _on_canvas(seq[0][1], (size[0], size[1]))
-        steps = _atari_steps(atari_img)
-        if steps is None:   # 筆の再構成が使えないときも、出だしは白紙にする
-            steps = [Image.new("RGB", (size[0], size[1]), "white"), atari_img]
-        put(PAPER_NAME, image=steps[0])
-        for f in steps[1:]:
-            put(ATARI_NAME, image=f)
-        rest = seq[1:]
+        # 見せ方: 白紙から、ラフ画（あれば）とアタリを筆の順に 1 本ずつ描き、それ以降の工程を重ねる
+        k = next(j for j, (name, _p) in enumerate(seq) if name == ATARI_NAME)
+        prev = Image.new("RGB", (size[0], size[1]), "white")
+        put(PAPER_NAME, image=prev)
+        for name, p in seq[:k + 1]:
+            img = _on_canvas(p, (size[0], size[1]))
+            steps = _atari_steps(img, before=prev)
+            # 筆の再構成が使えないときも、出だしは白紙にして、工程の絵を 1 枚で足す
+            for f in (steps[1:] if steps is not None else [img]):
+                put(name, image=f)
+            prev = img
+        rest = seq[k + 1:]
     else:
         rest = picked
     for name, p in rest:
@@ -246,8 +257,8 @@ def export_gif(src: str | Path, out_path: str | Path | None = None, *,
     塗りが広がる連続した過程）か "stages"（工程の絵をそのままつないだ簡易版）。
     簡易版になるのは、工程の絵が 1 枚しか残っていない絵や、再構成できない
     絵だけ。呼び側は "stages" のとき、その旨を利用者に出すこと。
-    並びは一式と同じ見せ方: アタリのある絵では土台（サムネイル）を出さず、
-    白紙からアタリ（ガイドのレイヤーがあればその絵）を描き始める。
+    並びは一式と同じ見せ方: 白紙からラフ画を描き始め、アタリのある絵では
+    続けてアタリ（ガイドのレイヤーがあればその絵）を描く。
     最後のフレームは完成した絵そのもので、final_ms だけ長く止める。
     工程の記録が無い絵は collect と同じく ValueError で断る"""
     _meta, picked, src = collect(src)

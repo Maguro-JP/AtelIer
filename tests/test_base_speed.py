@@ -1,7 +1,7 @@
 """土台の速さ: 崩れが続いても遅くなる仕掛けと、同じ「減らない」ことを確かめ直す無駄を持たない（AI モードの「スピードもないし完成すらしない」への直し）。
 
 - 土台は白紙から 1 回だけ描き、崩れはアタリで土台の囲みの中だけを直す。種を替えて土台を描き直さない
-  （前は描き直すたびに同じ崩れを確かめ直し、サムネイルとアタリの戻りのたびに土台選びを丸ごと繰り返して、土台だけで 15 枚描いた）
+  （前は描き直すたびに同じ崩れを確かめ直し、ラフ画とアタリの戻りのたびに土台選びを丸ごと繰り返して、土台だけで 15 枚描いた）
 - 描く工程の数（steps）は増やさない。増やすと、崩れが続くほど 1 枚が遅くなり、困っている所で一番待たされる
   （速くするのが本筋。工程数を増やす根拠は推測だった）
 - 直らない崩れは、手の表を全部試したらアタリで止めて聞く。利用者が「このまま進む」を選べば、残った崩れとして最後まで進む
@@ -48,7 +48,7 @@ class BaseStepsTest(unittest.TestCase):
 
 class BaseWatchCarryTest(unittest.TestCase):
     def test_stalled_hand_and_bones_do_not_repaint_the_base(self):
-        """手の崩れ（土台）と骨組みの崩れ（サムネイル）が両方とも直らないとき、サムネイルと土台を描き直して確かめ直さない。
+        """手の崩れ（土台）と骨組みの崩れ（ラフ画）が両方とも直らないとき、ラフ画と土台を描き直して確かめ直さない。
         白紙から描くのは 1 回だけで、手の表を全部試したらアタリで止めて聞き、「このまま進む」なら最後の工程まで進む。
         前は戻りの回数だけ土台選びが丸ごと繰り返され、土台だけで 15 枚描いていた"""
         painter = SeedPainter()
@@ -58,7 +58,7 @@ class BaseWatchCarryTest(unittest.TestCase):
         said = []
         got = draw(painter, C, said, ask=lambda *a: phases.GO_ON)
         self.assertFalse([s for s in said if "土台を描き直しています" in s], said)
-        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertFalse([s for s in said if "ラフ画を描き直します" in s], said)
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 「このまま進む」で最後まで工程は進む

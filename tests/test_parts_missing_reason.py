@@ -98,7 +98,7 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertTrue(any("部品がありません" in x for x in got["left"]), got["left"])
         self.assert_told_once(said, REQUEST_NO_PARTS["reason"])
         # 仕上げのまとめを待たずに、途中の工程で知らせる
-        self.assertTrue(any("「サムネイル」" in s or "「アタリ」" in s for s in notices(said, REQUEST_NO_PARTS["reason"])), said)
+        self.assertTrue(any("「ラフ画」" in s or "「アタリ」" in s for s in notices(said, REQUEST_NO_PARTS["reason"])), said)
 
     def test_hands_without_parts_are_not_mended(self):
         """手の検品の部品が無いとき、手・足・顔の読めなさを直す工程を回さず、1 度知らせて未検品として残す"""
@@ -126,7 +126,7 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
 
     def test_base_is_not_redrawn_when_hand_parts_are_missing(self):
         """土台の手の検品の部品が無いときは、種を替えても読めないので土台を描き直さず、知らせてその土台で進む。
-        土台はサムネイルで 1 回だけ描き、その場で土台（色の絵）を測るので、知らせはサムネイルの確かめで出る"""
+        土台はラフ画で 1 回だけ描き、その場で土台（色の絵）を測るので、知らせはラフ画の確かめで出る"""
         painter = SeedPainter()   # 種ごとに違う土台を描く（同じ絵で描き直しが止まることに頼らない）
         C = tp.hand_only_checks(bad_times=0)
         C.hands = returns(HANDS_NO_PARTS)
@@ -134,8 +134,8 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
         told = notices(said, HANDS_NO_PARTS["reason"])
-        self.assertTrue(any("「サムネイル」" in s and "絵を直しても直らない" in s for s in told), said)
-        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertTrue(any("「ラフ画」" in s and "絵を直しても直らない" in s for s in told), said)
+        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
 
     def test_base_is_not_redrawn_when_animal_face_parts_are_missing(self):
@@ -147,8 +147,8 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
         told = notices(said, FACE_NO_PARTS["reason"])
-        self.assertTrue(any("「サムネイル」" in s and "絵を直しても直らない" in s for s in told), said)
-        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertTrue(any("「ラフ画」" in s and "絵を直しても直らない" in s for s in told), said)
+        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
 
 

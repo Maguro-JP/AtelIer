@@ -1,11 +1,12 @@
-"""描き始めは白い紙から（利用者の決まり）: 土台の絵と、土台から出たサムネイル・アタリの絵を、
+"""描き始めは白い紙から（利用者の決まり）: 土台の絵（色の付いた一発の絵）と、アタリの絵を、
 描いている途中の画面に出さない。工程ごとに確かめる窓（ask_phase）も、進みのポップアップも同じ。
+最初に見せる絵はラフ画（土台から抜いた鉛筆の線）で、白い紙から筆で描き込む。
 
-- ask_phase: 目的・サムネイル・アタリ（NO_PREVIEW の工程）は絵を出さず、文だけで選ぶ。線画から先は今までどおり絵を出す
+- ask_phase: 目的・アタリ（NO_PREVIEW の工程）は絵を出さず、文だけで選ぶ。ラフ画と、線画から先は絵を出す
 - show_phase_work: 工程の絵を進みのポップアップにそのまま出さない（キャンバスで筆が描いている途中に、
   隅の小さい絵で出来上がった工程の絵が先に見えた）
-- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物は線画の工程の絵で、その筆の運びは白い紙から始まり、
-  序盤のフレームは土台の絵に似ていない（描き始めに完成に近い絵がチラつかない）
+- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物はラフ画の工程の絵で、その筆の運びは白い紙から始まり、
+  序盤のフレームは土台の絵に似ていない（描き始めに完成に近い絵がチラつかない）。色の付いた土台そのものは渡らない
 """
 import os
 import sys
@@ -70,7 +71,7 @@ class FakeBox:
 
 
 class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
-    """工程ごとに確かめる窓でも、サムネイル・アタリの絵は出さない"""
+    """工程ごとに確かめる窓でも、目的・アタリの絵は出さない（ラフ画と、線画から先は出す）"""
 
     def _window(self, d):
         from tests.test_works import window
@@ -89,7 +90,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
             w = self._window(d)
             try:
                 img = Image.new("RGB", (64, 96), (200, 40, 40))
-                for i, name in ((0, "目的"), (1, "サムネイル"), (2, "アタリ")):
+                for i, name in ((0, "目的"), (2, "アタリ")):
                     w.canvas.show_overlay(None)
                     box = self._ask(w, i, name, img)
                     overlay = getattr(w.canvas, "overlay", None)
@@ -106,10 +107,12 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
             w = self._window(d)
             try:
                 img = Image.new("RGB", (64, 96), (40, 40, 200))
-                box = self._ask(w, 3, "線画", img)
-                overlay = getattr(w.canvas, "overlay", None)
-                self.assertTrue(overlay is not None and overlay.isVisible())
-                self.assertFalse(box.pixmap is None or box.pixmap.isNull())
+                for i, name in ((1, "ラフ画"), (3, "線画")):   # ラフ画は最初に見せる工程の絵。確かめる窓でも出す
+                    w.canvas.show_overlay(None)
+                    box = self._ask(w, i, name, img)
+                    overlay = getattr(w.canvas, "overlay", None)
+                    self.assertTrue(overlay is not None and overlay.isVisible(), f"「{name}」の絵がキャンバスに出ない")
+                    self.assertFalse(box.pixmap is None or box.pixmap.isNull(), f"「{name}」の絵が確かめる窓に出ない")
             finally:
                 w.canvas.show_overlay(None)
                 w.hide()
@@ -143,7 +146,7 @@ class PhaseWorkPopupTest(unittest.TestCase):
 
 
 class PresentationStartsBlankTest(unittest.TestCase):
-    """窓へ渡る絵と筆の運び: 最初に出るのは線画からで、運びは白い紙から始まり序盤は土台に似ない"""
+    """窓へ渡る絵と筆の運び: 最初に出るのはラフ画で、運びは白い紙から始まり序盤は土台に似ない"""
 
     def test_first_shown_is_line_art_and_reveal_starts_from_paper(self):
         shown, bases = [], []
@@ -156,7 +159,12 @@ class PresentationStartsBlankTest(unittest.TestCase):
         tagged = [im for im in shown if phases.PHASE_TAG in getattr(im, "info", {})]
         self.assertTrue(tagged, "工程の絵が渡ってこない")
         first = tagged[0]
-        self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "線画")
+        self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "ラフ画")
+        # 渡るラフ画は土台から抜いた線の絵で、色の付いた土台そのものではない。次に渡るのは線画（アタリは渡らない）
+        self.assertEqual(first.tobytes(), pt.rough_from(base).tobytes())
+        order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
+        self.assertEqual(next(x for x in order if x != "ラフ画"), "線画")
+        self.assertNotIn("アタリ", order)
         # 筆の運び（窓が show_phase_work で使う Player の Plan）: 白い紙から始める
         from atelier.paint.brush_reveal import Plan
         plan = Plan(None, first)

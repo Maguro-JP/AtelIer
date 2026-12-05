@@ -1,9 +1,9 @@
 """Pro モード（atelier/ai/phases.py の draw）の、描き直しと直しの並びの不具合を偽の描き手と偽の検品で止める試験。
 
 - 利用者の「この工程を描き直す」で積み直した計画も、初めの計画と同じ項目の差し替え（線画の頼みの線の仕上げ）を使う
-- 白紙から描き直すのは、利用者が選んだときだけ。サムネイルで「この工程を描き直す」を選ぶと、種は 初めの種 + 1000 で 1 枚だけ描く
+- 白紙から描き直すのは、利用者が選んだときだけ。ラフ画で「この工程を描き直す」を選ぶと、種は 初めの種 + 1000 で 1 枚だけ描く
 - 利用者が選んだ「構図から描き直す」の種は初めの種から決まり、その前に進んだ直しの数で変わらない
-- アタリの崩れが直しのたびに減っている間は諦めずに、土台の囲みの中で直しきる（サムネイルへ戻って描き直さない）
+- アタリの崩れが直しのたびに減っている間は諦めずに、土台の囲みの中で直しきる（ラフ画へ戻って描き直さない）
 - 前の工程から描き直したら、間の工程も新しい回として記録し、入り口の絵と直しの数えを持ち越さない
 """
 import os
@@ -43,8 +43,8 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
 
 class UserRedoOnlyTest(unittest.TestCase):
     def test_redo_at_thumbnail_paints_once_more(self):
-        """白紙から描き直すのは、利用者が選んだ「この工程を描き直す」だけ。サムネイルで描き直すと、種は 初めの種 + 1000 で、
-        ほかに白紙から描く所は無い（前はアタリの崩れで AI が種を替えてサムネイルと土台を描き直していた）"""
+        """白紙から描き直すのは、利用者が選んだ「この工程を描き直す」だけ。ラフ画で描き直すと、種は 初めの種 + 1000 で、
+        ほかに白紙から描く所は無い（前はアタリの崩れで AI が種を替えてラフ画と土台を描き直していた）"""
         answers = {1: ["redo"]}
 
         def confirm(i, name, image, row):
@@ -99,8 +99,8 @@ class UserRedoOnlyTest(unittest.TestCase):
 class AtariFlawsShrinkInPlaceTest(unittest.TestCase):
     def test_shrinking_atari_flaws_are_fixed_without_going_back(self):
         """アタリの描かれていない物が、土台の囲みの直しのたびに 2 → 1 → 0 と減るなら、諦めずに直しきって完成する。
-        直すのは土台の囲みの中だけで、サムネイルと土台を種を替えて描き直さない（白紙から描くのは 1 回だけ）。
-        前はアタリからサムネイルへ戻って種を替えて描き直し、その見張りが減っている崩れの数を見ていた"""
+        直すのは土台の囲みの中だけで、ラフ画と土台を種を替えて描き直さない（白紙から描くのは 1 回だけ）。
+        前はアタリからラフ画へ戻って種を替えて描き直し、その見張りが減っている崩れの数を見ていた"""
         from tests.test_atari_first import CLEAN_HAND, UniquePainter, base_checks, run
         painter = UniquePainter()
 
@@ -115,7 +115,7 @@ class AtariFlawsShrinkInPlaceTest(unittest.TestCase):
 
         got, said, _kept = run(painter, C)
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
-        self.assertFalse([m for m in said if "サムネイルへ戻る" in m or "減らなくなった" in m], said)
+        self.assertFalse([m for m in said if "ラフ画へ戻る" in m or "減らなくなった" in m], said)
         self.assertGreaterEqual(redraws(), 2, painter.log)
         self.assertTrue(got["complete"], got["left"])
 

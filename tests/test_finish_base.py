@@ -1,7 +1,7 @@
 """土台（頼みの言葉そのままの一発の絵）の手・足・顔の崩れは、種を替えて土台を描き直さずに、アタリで土台の囲みの中だけを直す。
 
 前は崩れた土台を種を替えて描き直していた（くじの引き直し）。描き直すたびに頼んだ物や手の形まで別の絵に変わり、
-サムネイルとアタリの間を行き来して終わらなかった。今は描くのはサムネイルの頭の 1 回だけで、崩れた手は、手の枠を広げた囲みの中だけを
+ラフ画とアタリの間を行き来して終わらなかった。今は描くのはラフ画の頭の 1 回だけで、崩れた手は、手の枠を広げた囲みの中だけを
 直し、囲みの外は土台もラフも 1 画素も変えない。直らない手は、手の表を全部試したらアタリで止めて利用者に聞く（色の工程へ進まない）。
 
 偽の描き手は、描いた絵と、囲みの直しに渡された絵・囲み・言葉を覚える。偽の検品は、手の枠の真ん中の画素が初めの土台のままなら
@@ -101,7 +101,7 @@ class FixBaseInPlaceTest(unittest.TestCase):
         return got, said
 
     def test_broken_hand_is_fixed_inside_the_hand_box(self):
-        """崩れた手は、手の枠を広げた囲みの中だけで直る。白紙から描くのはサムネイルの 1 回だけで、
+        """崩れた手は、手の枠を広げた囲みの中だけで直る。白紙から描くのはラフ画の 1 回だけで、
         土台もラフも囲みの外は 1 画素も変わらない"""
         painter = SeedPainter()
         seen, files = [], {}
@@ -118,8 +118,8 @@ class FixBaseInPlaceTest(unittest.TestCase):
         # 土台: 直す前の土台と直した後の土台は、囲みの外で 1 画素も違わない
         after = next(im for im in seen if im is not before and im.getpixel(HAND_AT) != before.getpixel(HAND_AT))
         self.assertEqual(outside(before, after, mask), 0)
-        # ラフ: サムネイルのラフとアタリの直しのあとのラフは、囲みを広げた所（ラフを抜き直す所）の外で 1 画素も違わない
-        thumb = files[next(k for k in files if k.endswith("-02-サムネイル.png"))]
+        # ラフ: ラフ画のラフとアタリの直しのあとのラフは、囲みを広げた所（ラフを抜き直す所）の外で 1 画素も違わない
+        thumb = files[next(k for k in files if k.endswith("-02-ラフ画.png"))]
         fixed = files[next(k for k in files if k.endswith("-03-アタリ-直し.png"))]
         self.assertEqual(outside(thumb, fixed, grow(mask, phases.ROUGH_GROW)), 0)
         self.assertNotEqual(np.asarray(thumb).tolist(), np.asarray(fixed).tolist())   # 囲みの中のラフは直した土台から抜き直した
@@ -160,7 +160,7 @@ class FixBaseInPlaceTest(unittest.TestCase):
     def test_model_that_ignores_the_seed_tries_each_hand_once_and_does_not_repaint(self):
         """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、手の表の手を 1 つずつ 1 回だけ試して
         アタリで止まる。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
-        前は土台を種を替えて描き直し、前と同じ絵が返ったら 1 枚で止めてサムネイルの描き直しへ回していた"""
+        前は土台を種を替えて描き直し、前と同じ絵が返ったら 1 枚で止めてラフ画の描き直しへ回していた"""
         from PIL import ImageChops
 
         class SameEveryTime(SeedPainter):
@@ -180,7 +180,7 @@ class FixBaseInPlaceTest(unittest.TestCase):
         self.assertEqual(got["asked"]["phase"], "アタリ")
         self.assertEqual(got["edits"], [])   # 進まなかった直しは採らない（土台は初めのまま）
         self.assertFalse(got["complete"])
-        self.assertFalse(any("サムネイルを描き直します" in m or "土台を描き直しています" in m for m in said), said)
+        self.assertFalse(any("ラフ画を描き直します" in m or "土台を描き直しています" in m for m in said), said)
 
     def test_unjudged_unasked_thing_is_counted_not_passed(self):
         """頼みの一部かを思考の模型が判断できなかった物（judged が False）も、突き合わせのまま崩れとして数える。

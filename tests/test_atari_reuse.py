@@ -1,8 +1,8 @@
 """アタリの使い回し: 同じ状態（土台・ラフ・アタリの組）への同じ検品を 2 度回さない（速さのための使い回し。検品の結果は変えない）。
 
-- W1: 土台の手・足・顔は、状態が変わらない間（直しを採るまで）は 1 回だけ読み、サムネイルとアタリの確かめが使い回す。
+- W1: 土台の手・足・顔は、状態が変わらない間（直しを採るまで）は 1 回だけ読み、ラフ画とアタリの確かめが使い回す。
   直しを採って状態が変わったら（set_state）、新しい土台を測り直す（古い結果で次の直しを始めない）
-- W2: 土台の体の検品は、サムネイルで体の形を見たときの結果を、土台の計測（measure_base）が使い回す
+- W2: 土台の体の検品は、ラフ画で体の形を見たときの結果を、土台の計測（measure_base）が使い回す
 - W3: 下描きは、直し終えたラフに 1 回だけ描き重ねる（候補を何枚も描いて土台との重なりで選ばない）
 
 どれも「同じ絵・同じ頼み・同じタグ」のときだけ使い回し、違えば読み直す"""
@@ -73,16 +73,16 @@ def run_draw(C, painter, say=lambda m: None, **kw):
 
 class BaseHandsReuseTest(unittest.TestCase):
     def test_base_hands_read_once(self):
-        """W1: 土台の手・足・顔は 1 回だけ読む。状態が変わらない間（直しを採るまで）は、サムネイルとアタリの確かめが同じ結果を使い回す"""
+        """W1: 土台の手・足・顔は 1 回だけ読む。状態が変わらない間（直しを採るまで）は、ラフ画とアタリの確かめが同じ結果を使い回す"""
         C, seen = counting_checks()
         run_draw(C, Painter())
         self.assertTrue(seen["hands"])
-        base = seen["hands"][0]   # 最初の hands は土台（サムネイルで描いた 1 枚）の計測
+        base = seen["hands"][0]   # 最初の hands は土台（ラフ画で描いた 1 枚）の計測
         self.assertEqual(sum(1 for im in seen["hands"] if im is base), 1, seen["hands"])
 
     def test_changed_state_is_remeasured(self):
         """W1 の絞り: アタリで直しを採って状態が変わったら、新しい土台を測り直す（古い計測で次の直しを始めない）。
-        前の土台は測り直さない（同じ組は 1 回だけ）。手の崩れは土台の計測とサムネイルの確かめ（通し 1〜2 回目）だけで、直した土台では消える"""
+        前の土台は測り直さない（同じ組は 1 回だけ）。手の崩れは土台の計測とラフ画の確かめ（通し 1〜2 回目）だけで、直した土台では消える"""
         C, seen = counting_checks(hands_bad={1, 2})
         got = run_draw(C, Painter())
         fixed = [e for e in got["edits"] if e["item"] == "手"]
@@ -95,7 +95,7 @@ class BaseHandsReuseTest(unittest.TestCase):
 
 class BaseBodyReuseTest(unittest.TestCase):
     def test_base_body_not_remeasured_by_measure_base(self):
-        """W2: 土台の体の検品は、体の形を見たとき（body_shape）の 1 回だけ。サムネイルの確かめ（m_thumbs）と
+        """W2: 土台の体の検品は、体の形を見たとき（body_shape）の 1 回だけ。ラフ画の確かめ（m_thumbs）と
         土台の計測（measure_base）は、同じ絵・同じタグの結果を使い回し、読み直さない（0.1.93 の使い回しで 2 回目も消えた）"""
         C, seen = counting_checks()
         run_draw(C, Painter())

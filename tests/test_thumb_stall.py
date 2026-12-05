@@ -1,12 +1,12 @@
-"""サムネイル工程で進まない症状の回帰試験（利用者の実機報告、2026-12-03）。
+"""ラフ画工程で進まない症状の回帰試験（利用者の実機報告、2026-12-03）。
 
-前は土台・サムネイルを種を替えて描き直し、見張り (stall.Stall) が崩れが 1 つでも減れば「進んだ」と数えて
+前は土台・ラフ画を種を替えて描き直し、見張り (stall.Stall) が崩れが 1 つでも減れば「進んだ」と数えて
 辛抱を数え直していた。崩れが 8→7→6→…と少しずつ減る（消えはしない）相手では、何枚でも描き直し続け、
-サムネイル工程だけで何十枚も描いて先へ進まなかった（実測: 崩れ 8→1 でサムネイル描き直し 9 回・描画 13 回。
+ラフ画工程だけで何十枚も描いて先へ進まなかった（実測: 崩れ 8→1 でラフ画描き直し 9 回・描画 13 回。
 土台の漏れと重なると描画 22 回）。
 
-今はサムネイルも土台も白紙から 1 回だけ描き、種を替えて描き直さない（くじの引き直しにしない）。
-サムネイルは測るだけで、崩れはアタリで確かめる物に入れ、アタリで土台の囲みの中だけを直す。
+今はラフ画も土台も白紙から 1 回だけ描き、種を替えて描き直さない（くじの引き直しにしない）。
+ラフ画は測るだけで、崩れはアタリで確かめる物に入れ、アタリで土台の囲みの中だけを直す。
 同じ絵の囲みの中の直しは新しい標本を引かないので、崩れが 1 つ減っただけでも進んだと数えて直しきる
 （種を替える描き直しのための重さ stall.resample_weight は、呼ぶ所が無くなったので外した）。
 """
@@ -18,7 +18,7 @@ from tests.test_phases import CLEAN_HAND
 
 class ThumbnailSlowLeakTest(unittest.TestCase):
     def test_thumbnail_flaws_shrinking_slowly_moves_on(self):
-        """崩れの多いサムネイルでも描き直さず、1 枚のままアタリへ進む。崩れはアタリで直す物として持ち越される"""
+        """崩れの多いラフ画でも描き直さず、1 枚のままアタリへ進む。崩れはアタリで直す物として持ち越される"""
         painter = BasePainter()
 
         def nth(image):
@@ -34,7 +34,7 @@ class ThumbnailSlowLeakTest(unittest.TestCase):
                 return {"readable": True, "bad": [f"体の崩れ {j}" for j in range(n)], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)
+        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)
         self.assertEqual(len(painter.bases), 1, painter.log)
         checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
         self.assertIn("体の崩れ 0", checklist)   # 崩れはアタリで確かめる物に入る
@@ -43,7 +43,7 @@ class ThumbnailSlowLeakTest(unittest.TestCase):
 
     def test_base_flaws_shrinking_slowly_moves_on(self):
         """土台の手の崩れが多くても、土台は描き直さず 1 枚だけで、アタリで手の枠の中を直して完走する。
-        前は土台の漏れとサムネイルの漏れが重なると、工程 1 つで描画が 20 回を超えた"""
+        前は土台の漏れとラフ画の漏れが重なると、工程 1 つで描画が 20 回を超えた"""
         painter = BasePainter()
 
         def hands(image):
@@ -63,7 +63,7 @@ class ThumbnailSlowLeakTest(unittest.TestCase):
 
         got, said, _kept = run(painter, C)
         self.assertFalse([m for m in said if "土台を描き直しています" in m], said)
-        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)
+        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)
         scratch = [e for e in painter.log if e[0] == "paint" and not e[3]]
         self.assertEqual(len(scratch), 1, painter.log)   # 白紙から描くのは 1 回だけ
         self.assertTrue(any(s.get("name", "").startswith("アタリ") and s.get("kind") == "draw"

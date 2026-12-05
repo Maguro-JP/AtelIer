@@ -47,7 +47,7 @@ class Reply:
 
 def draw_pro(prompt, thinker_model=None):
     """Pro モードを手の崩れだけの偽の検品で通し、(結果, 画家) を返す。
-    サムネイルで形を確かめる作り（THUMB_SHAPE）は手の崩れをサムネイルで使い切るので切り、囲みの直しまで届かせる"""
+    ラフ画で形を確かめる作り（THUMB_SHAPE）は手の崩れをラフ画で使い切るので切り、囲みの直しまで届かせる"""
     painter = RecordingPainter()
     with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
             mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):

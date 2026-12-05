@@ -1,7 +1,7 @@
 """アタリで体から離れた物（位置ずれ）は、描き直さずに切り取って体のそばへ貼り直して直す。
 
 利用者の決まり: アタリのずれは書き直さず、絵そのものをずらす・角度を変える・範囲指定で切り貼りして直す
-（CLAUDE.md の「ユーザーの決めたこと」、docs/knowledge/decisions.md の 2026-11-28）。サムネイル・土台・アタリを
+（CLAUDE.md の「ユーザーの決めたこと」、docs/knowledge/decisions.md の 2026-11-28）。ラフ画・土台・アタリを
 種を替えて描き直すのはくじの引き直しで、人の描き方（囲みの中だけを直す、ずらす・回す・切り貼り、消してから描く）
 にする（2026-12-03 の依頼）。形・数の崩れはアタリより後へ持ち越さない（2026-12-01 の依頼）。
 
@@ -99,7 +99,7 @@ class AtariDetachedPulledInTest(unittest.TestCase):
         self.assertTrue(pulled, atari)
         self.assertTrue(pulled[-1]["changed"], pulled)
         self.assertEqual(pulled[-1]["outside"], 0)   # 切り取った所と貼った所の外は変えない
-        # 種を替えたサムネイルと土台の描き直し（くじの引き直し）はしない。白紙から描くのは 1 回だけ
+        # 種を替えたラフ画と土台の描き直し（くじの引き直し）はしない。白紙から描くのは 1 回だけ
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
         # アタリで直しきり、残った崩れとして線画へ持ち越さない
         self.assertFalse(any("体から離れている物がある" in f for f in got["left"]), got["left"])

@@ -108,7 +108,7 @@ class ProWearMendOrderTest(unittest.TestCase):
         painter = Recorder()
         self.assertFalse(hasattr(painter, "refine"))
         # 色の絵（土台）で服・髪・持ち物の所が初めの土台のままなら、頼んだ物が描かれていないと返す検品。
-        # 組み替えた流れでは、サムネイルで見つけた描かれていない物を描き直さずに一覧へ載せ、アタリで土台の囲みの中を直す
+        # 組み替えた流れでは、ラフ画で見つけた描かれていない物を描き直さずに一覧へ載せ、アタリで土台の囲みの中を直す
         C, seen = missing_until_drawn(painter)
         said = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):

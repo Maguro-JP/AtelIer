@@ -47,7 +47,7 @@ READ_LEAST = 0.35    # tools/gen/tagger.py の read の既定
 def stand_in(tags: str, got: dict) -> str | None:
     """1 人（1boy か 1girl）を頼み、絵からはその男女が読めず 1other（男女の分からない 1 人）だけが読めたときの、頼んだ側の語。
     兜をかぶった騎士は顔が隠れて男女が読めず、1other と読まれた。人数違いと「1boy が描かれていない」の 2 つで土台を落とし、
-    騎士の頼みはサムネイルの段から先へ進まなかった（本物の確かめ run 46891286644。土台 3 枚とも 1other 0.65〜0.84）。
+    騎士の頼みはラフ画の段から先へ進まなかった（本物の確かめ run 46891286644。土台 3 枚とも 1other 0.65〜0.84）。
     頼んだ男女も読めている絵の 1other は 2 人目なので、ここでは代わりにしない"""
     asked = [t.strip().lower() for t in tags.split(",")]
     single = [t for t in ("1girl", "1boy") if t in asked]

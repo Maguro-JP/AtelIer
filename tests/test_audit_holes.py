@@ -1,7 +1,7 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
 1. 直しの数えは工程と項目ごと。絵が変わらない直し（空振り）は進まなかった直しと同じに次の手へ移り、表の手の数で尽きる（無限には回らない）
-2. 精度優先で描いている途中に、ラフ（サムネイル）とアタリの絵をキャンバスに出さない
+2. 精度優先で描いている途中に、アタリの絵と、ラフ画を描いている途中の絵（土台と拡散の途中）をキャンバスに出さない
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
 4. 読めない検品を「崩れなし」と出さない
 5. 「足りない」の「足」で、手・顔の崩れを足の項目に入れない
@@ -126,7 +126,8 @@ class NoProgressPerPhaseTest(unittest.TestCase):
 
 
 class NoRoughOnCanvasTest(unittest.TestCase):
-    """2. ラフ（サムネイル）とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）"""
+    """2. アタリの絵と、ラフ画を描いている途中の絵（土台と拡散の途中）は、キャンバスへ出さない（利用者の決まり）。
+    描けたラフ画は最初に見せる工程の絵として渡し、その次に渡すのは線画"""
 
     def test_no_rough_or_atari_preview(self):
         shown = []
@@ -141,9 +142,17 @@ class NoRoughOnCanvasTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), say=say, checks=make_checks(), on_preview=show)
         self.assertTrue(shown)
-        bad = [s for s in shown if str(s.get("phase", "")).startswith(("サムネイル", "アタリ", "目的"))]
+        bad = [s for s in shown if str(s.get("phase", "")).startswith(("アタリ", "目的"))]
         self.assertEqual(bad, [])
-        self.assertEqual(phases.SHOW_FROM, "線画")
+        # ラフ画の工程で渡すのは、描けたラフ画（工程の絵の印の付いた絵）だけ。印の無い絵（土台、拡散の途中）は渡さない
+        rough = [s for s in shown if str(s.get("phase", "")).startswith("ラフ画")]
+        self.assertEqual([s for s in rough if s.get("untagged")], [])
+        self.assertTrue(rough, "描けたラフ画が渡ってこない")
+        tagged = [s["phase"] for s in shown if not s.get("untagged")]
+        self.assertEqual(tagged[0], "ラフ画")
+        self.assertEqual(next(x for x in tagged if x != "ラフ画"), "線画")   # ラフ画の次に見えるのは線画
+        self.assertEqual(phases.SHOW_FROM, "ラフ画")
+        self.assertIn("アタリ", phases.NO_PREVIEW)
 
     def test_window_drops_rough_tag(self):
         from PIL import Image
@@ -166,7 +175,7 @@ class NoRoughOnCanvasTest(unittest.TestCase):
 
 
 class NothingDroppedTest(unittest.TestCase):
-    """3. 工程の covers に無い項目の崩れ、サムネイルからアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
+    """3. 工程の covers に無い項目の崩れ、ラフ画からアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
 
     def setUp(self):
         # 直らない手の崩れはアタリで止まって聞く。「このまま進む」と答えて、線画と仕上げが同じ崩れをどう扱うかを見る
@@ -184,10 +193,10 @@ class NothingDroppedTest(unittest.TestCase):
         self.assertTrue(any("手 1" in x for x in row["deferred"]), row["deferred"])
 
     def test_thumbnail_handover_is_reported(self):
-        # サムネイルは描いて測るだけで直さず、見つけた崩れをアタリで確かめる物の一覧へ渡す。
+        # ラフ画は描いて測るだけで直さず、見つけた崩れをアタリで確かめる物の一覧へ渡す。
         # 前は渡したあと崩れを空にして「見つかりませんでした」と出した
         _got, said = run(Painter(), make_checks(hands=HAND))
-        thumbs = [s for s in said if s.startswith("「サムネイル」の検品:")]
+        thumbs = [s for s in said if s.startswith("「ラフ画」の検品:")]
         self.assertTrue(thumbs)
         self.assertNotIn("崩れは見つかりませんでした", thumbs[-1])
         self.assertIn("アタリで確かめて直す", thumbs[-1])

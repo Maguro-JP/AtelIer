@@ -434,8 +434,9 @@ def main():
 
         def watch():
             for l in w.canvas.layers:
-                if l.visible and (l.name.startswith(("工程 ", "止めた所までの絵", "検品を通っていない絵")) or "アタリ" in l.name
-                                  or "サムネイル" in l.name):
+                # ラフ画は最初に見せる工程の絵なので、描いている絵のレイヤー（工程 i/N「ラフ画」）は見えていてよい。
+                # 隠して置く工程の絵（「工程 i: 名前」）とアタリが見えたら落とす
+                if l.visible and (l.name.startswith(("工程 ", "止めた所までの絵", "検品を通っていない絵")) or "アタリ" in l.name):
                     if l.name not in seen_visible:
                         seen_visible.append(l.name)
             return w.thread is None

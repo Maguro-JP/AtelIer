@@ -28,8 +28,8 @@ _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
 
 def setUpModule():
-    # tests/test_phases.py と同じく、サムネイルの形の確かめを切る。偽の検品は「何回目で崩れを返すか」の回数で組んであり、
-    # サムネイルで形を確かめると、その回をサムネイルで使い切ってアタリから後の直しを確かめられない
+    # tests/test_phases.py と同じく、ラフ画の形の確かめを切る。偽の検品は「何回目で崩れを返すか」の回数で組んであり、
+    # ラフ画で形を確かめると、その回をラフ画で使い切ってアタリから後の直しを確かめられない
     _THUMB.start()
 
 
@@ -51,7 +51,7 @@ def mends(got, item=None):
 
 class WholeFigureMaskTest(unittest.TestCase):
     """崩れた所の枠が無い崩れ（骨組みの比、重心、外の輪郭の途切れなど）を、人物の形全体の囲みで消して描き直さない。
-    囲めない崩れとして知らせ、決まった道（アタリの形の項目はサムネイルと土台から、ほかは残った崩れ）へ送る"""
+    囲めない崩れとして知らせ、決まった道（アタリの形の項目はラフ画と土台から、ほかは残った崩れ）へ送る"""
 
     class Rec(Painter):
         def __init__(self):

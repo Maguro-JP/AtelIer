@@ -1,4 +1,4 @@
-"""サムネイルと土台の段階の、画素だけで測る検品（地平線の傾き・体から離れた物）が、崩れの無い絵を落とさないこと。
+"""ラフ画と土台の段階の、画素だけで測る検品（地平線の傾き・体から離れた物）が、崩れの無い絵を落とさないこと。
 
 本物の模型の人物の絵（library の 305 枚）で、前の測り方は地平線の傾きで 168 枚、体から離れた物で 171 枚を落としていた。
 地平線は列ごとに一番強い段（人物の縁・服の線）を拾い、体から離れた物は線だけのラフで服のしわ・背景の線を数えていた。
@@ -93,7 +93,7 @@ def skirt_figure(size=(336, 512)):
 class DetachedOnColorTest(unittest.TestCase):
     def test_folds_inside_a_cut_off_figure_are_not_detached_on_the_color_base(self):
         """色の絵では、服のしわは服の塊の中にあるので離れた物にならない。線だけのラフでは、しわが 1 本ずつ別の塊になり、
-        枠で切れた人物は輪郭が閉じないので、しわを「体から離れた物」と数えていた（サムネイル・土台の取り違えの原因）"""
+        枠で切れた人物は輪郭が閉じないので、しわを「体から離れた物」と数えていた（ラフ画・土台の取り違えの原因）"""
         im = skirt_figure()
         self.assertGreater(pt.detached(pt.rough_from(im))["count"], 0)   # ラフで測ると取り違える（測る絵を色の絵に替えた理由）
         self.assertEqual(pt.detached(im)["count"], 0, pt.detached(im))
@@ -107,7 +107,7 @@ class DetachedOnColorTest(unittest.TestCase):
 
 class ThumbnailDetachedUsesBaseTest(unittest.TestCase):
     def test_base_and_thumbnail_measure_detached_on_the_color_base(self):
-        """サムネイルの確かめ（m_thumbs）は、体から離れた物をラフではなく土台の色の絵で測る（土台の検品は離れた物を見ない）"""
+        """ラフ画の確かめ（m_thumbs）は、体から離れた物をラフではなく土台の色の絵で測る（土台の検品は離れた物を見ない）"""
         painter = fb.SeedPainter()
         bases = []
         paint = painter.paint
@@ -127,7 +127,7 @@ class ThumbnailDetachedUsesBaseTest(unittest.TestCase):
         with mock.patch.object(pt, "detached", detached):
             self._draw(painter, C)
         self.assertGreaterEqual(len(seen), 1, len(seen))
-        self.assertIn(seen[0], bases)   # 最初に測るのはサムネイルの確かめで、土台の色の絵で測る（後はアタリの絵）
+        self.assertIn(seen[0], bases)   # 最初に測るのはラフ画の確かめで、土台の色の絵で測る（後はアタリの絵）
 
     def _draw(self, painter, C):
         from tempfile import TemporaryDirectory

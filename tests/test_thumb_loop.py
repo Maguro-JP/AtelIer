@@ -1,7 +1,7 @@
-"""サムネイルとアタリの段で、同じ所を回り続けない・進みが数えられること。
+"""ラフ画とアタリの段で、同じ所を回り続けない・進みが数えられること。
 
 偽の描き手は種ごとに違う土台を描き（tests/test_finish_base.py の SeedPainter）、偽の検品は同じ絵には同じ答えを返す。
-白紙から描くのはサムネイルの 1 回だけで、崩れはアタリで土台の囲みの中を直す。どの試験も、白紙から描いた回数で、回った回数を数える"""
+白紙から描くのはラフ画の 1 回だけで、崩れはアタリで土台の囲みの中を直す。どの試験も、白紙から描いた回数で、回った回数を数える"""
 import os
 import sys
 import unittest
@@ -75,14 +75,14 @@ class UnaskedThingTest(unittest.TestCase):
 class HopelessRequestCheckTest(unittest.TestCase):
     def test_request_check_without_parts_does_not_redraw_thumbs(self):
         """頼んだ物の検品が部品を持たず「部品がありません」と読めないとき、絵を替えても読めるようにはならない。
-        サムネイルを描き直さず、1 枚目のままアタリで測る物に入れる"""
+        ラフ画を描き直さず、1 枚目のままアタリで測る物に入れる"""
         painter = fb.SeedPainter()
         C = fb.hand_checks(painter)
         C.request = staticmethod(lambda image, prompt: {"readable": False, "missing": [], "extra": [],
                                                          "reason": "頼んだ物の検品の部品がありません（tagger）"})
         got, said = fb.FixBaseInPlaceTest().draw(painter, C)
         self.assertEqual(len(fb.scratch_paints(painter)), 1, painter.log)
-        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertFalse([s for s in said if "ラフ画を描き直します" in s], said)
         self.assertTrue(any("部品が無くて読めていません" in s for s in said), said)
         self.assertFalse(got["complete"])   # 読めない検品は通ったことにしない
 
@@ -102,9 +102,9 @@ class HopelessRequestCheckTest(unittest.TestCase):
 
 class AtariNoBackTest(unittest.TestCase):
     def test_shape_flaws_that_do_not_go_away_do_not_go_back_to_thumbs(self):
-        """アタリで直りきらない形・数の崩れがあっても、サムネイルと土台へ戻って種を替えて描き直さない（くじの引き直しにしない）。
-        前はアタリからサムネイルへ戻る見張り（ATARI_BACK_PATIENCE）が止めるまで土台を描き直していた。
-        今は白紙から描くのはサムネイルの 1 回だけで、手を全部試しても直らなければアタリで止めて聞き、残った崩れを渡す。
+        """アタリで直りきらない形・数の崩れがあっても、ラフ画と土台へ戻って種を替えて描き直さない（くじの引き直しにしない）。
+        前はアタリからラフ画へ戻る見張り（ATARI_BACK_PATIENCE）が止めるまで土台を描き直していた。
+        今は白紙から描くのはラフ画の 1 回だけで、手を全部試しても直らなければアタリで止めて聞き、残った崩れを渡す。
         どの土台にも描かれていない物が 2 つあり、人数も違う（形・数の崩れが減らない）"""
         painter = fb.SeedPainter()
         C = fb.hand_checks(painter)
@@ -112,8 +112,8 @@ class AtariNoBackTest(unittest.TestCase):
         C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": ["hat", "bag"], "extra": [],
                                                          "people": ["2"], "body": []})
         got, said = fb.FixBaseInPlaceTest().draw(painter, C)
-        self.assertEqual(len(fb.scratch_paints(painter)), 1, painter.log)   # 白紙から描いたのはサムネイルの 1 回だけ
-        self.assertFalse([s for s in said if "サムネイルへ戻る" in s or "サムネイルと土台から描き直します" in s], said)
+        self.assertEqual(len(fb.scratch_paints(painter)), 1, painter.log)   # 白紙から描いたのはラフ画の 1 回だけ
+        self.assertFalse([s for s in said if "ラフ画へ戻る" in s or "ラフ画と土台から描き直します" in s], said)
         self.assertFalse(got["complete"])
         self.assertEqual((got["asked"] or {}).get("phase"), "アタリ", got.get("asked"))
         self.assertTrue(any("hat" in f for f in got["asked"]["left"]), got["asked"])
