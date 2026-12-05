@@ -123,3 +123,73 @@ for name, spec in VARIANTS.items():
                                         "calls": m["calls"], "model_calls": m["model_calls"], "seconds": m["seconds"],
                                         "replay": m["replay"]}, ensure_ascii=False), flush=True)
     OUT.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+# 2 回目: 逆の問い（D）と、頼みをタグの並びで渡す問い（F）
+NOT = {
+    "judge_belong": ("You judge whether one item read from a drawing is something extra that the request did not ask for: "
+                     "it is not part of, or included in, any requested thing (for example a separate object, person or "
+                     "animal that the request does not name), judged from the request itself in context. "
+                     "Reply with yes or no only."),
+    "judge_inventory": ("You judge whether one item read from a drawing is something extra that the request did not ask "
+                        "for: it is not part of any requested person or thing (not their clothing, body or the form of a "
+                        "requested action) and it does not naturally belong to the place or scene the request describes, "
+                        "judged from the request itself in context. Reply with yes or no only."),
+    "judge_multiplicity": ("The item says that more than one of something was drawn. Reply yes if the request asks for "
+                           "only one of that thing or does not ask for more than one of it. Reply no if the request itself "
+                           "asks for more than one of it. Reply with yes or no only."),
+    "judge_things": ("You judge whether a word from the request is not a physical thing or creature: a style, a quality "
+                     "word, an action, a mood or an abstract word. Reply with yes or no only."),
+}
+F = {
+    "judge_belong": ("The request is a list of tags. Reply yes only if the item is one of the tags, or is a part of what "
+                     "one of the tags names (for example a part of a requested outfit). Reply no if no tag names it or "
+                     "names something it is a part of. Reply with yes or no only."),
+    "judge_inventory": ("The request is a list of tags. Reply yes only if the item is one of the tags, is a part, clothing "
+                        "or body attribute of what a tag names, is the form of an action a tag names, or naturally belongs "
+                        "to a place or scene a tag names. Reply no otherwise. Reply with yes or no only."),
+    "judge_multiplicity": ("The request is a list of tags. The item says that more than one of something was drawn. Reply "
+                           "yes only if a tag asks for more than one of that thing. Reply no otherwise. "
+                           "Reply with yes or no only."),
+    "judge_things": BASE["judge_things"][1],
+}
+
+
+def custom(model, kind):
+    def one(system, request, item):
+        return thinker.parse_one(model.ask(system, json.dumps({"request": request, "item": item}, ensure_ascii=False),
+                                           max_tokens=4), item)
+
+    def judge(name, request, items):
+        out = set()
+        for i in items:
+            if kind == "D":
+                a = one(BASE[name][1], request, i)
+                b = one(NOT[name], request, i)
+                if a is None or b is None:
+                    continue
+                if a and not b:
+                    out.add(i)
+            elif kind == "F":
+                tags = [t.strip() for t in request.split(",") if t.strip()]
+                if one(F[name], tags, i):
+                    out.add(i)
+        return out
+    return judge
+
+
+for name, kind in (("one_greedy_D", "D"), ("one_greedy_F", "F")):
+    if not ONLY or name not in ONLY:
+        continue
+    MODEL = Proxy(GREEDY)
+    t = time.perf_counter()
+    m = bb.measure(MODEL, 1, judge=custom(MODEL, kind))
+    m["model_calls"] = MODEL.calls
+    MODEL.calls = 0
+    m["replay"] = bb.replay(MODEL, judge=custom(MODEL, kind))
+    m["wall"] = round(time.perf_counter() - t, 1)
+    res[name] = m
+    print("VARIANT", name, json.dumps({"summary": m["summary"]["all"], "calls": m["calls"],
+                                        "model_calls": m["model_calls"], "seconds": m["seconds"],
+                                        "replay": m["replay"]}, ensure_ascii=False), flush=True)
+    OUT.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
