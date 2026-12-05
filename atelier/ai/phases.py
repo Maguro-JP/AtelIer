@@ -2480,7 +2480,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         nk = max(k + 1, tries.get(kk, 0) + 1)
         tries[kk] = nk
         if s.get("rejected") or no_progress[kk] >= NO_PROGRESS:
-            return
+            return False
         old = plan.need()
         flaws = list(s.get("flaws", []))
         if pure:
@@ -2492,11 +2492,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not alt:
                 no_progress[kk] = NO_PROGRESS   # 別の直し方が無い。同じ操作は同じ絵しか出さないので、これ以上は試さない
                 say(f"「{item}」は、この直し方では絵が変わらず、ほかの直し方もありません")
-                return
+                return False
             plan.insert(alt[:1])
         else:
             plan.insert([step("mend", i, item, flaws=flaws, k=nk, how=how)])
         grew(old)
+        return True
+
+    def unchanged_note(diff, retried):
+        """空振りの知らせ。next_hand が空振りを進まなかった直しに数えるので、知らせも数えたと言う
+        （数えないと言うと、NO_PROGRESS 回で直しをやめたときに、利用者には理由の分からない打ち切りに見える）"""
+        then = "次の手で直し直します" if retried else "替える手が尽きたので、確かめ直しで崩れが残れば残った崩れにします"
+        return f"直しで絵がほとんど変わらなかったので（差 {diff}）、進まなかった直しに数えて、{then}"
 
     def line_integrity(i, row):
         """色・仕上げの工程の出口で、清書の線が埋もれていないか確かめる（利用者の指摘、
@@ -3142,9 +3149,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
                                 s["status"] = "unchanged"
-                                next_hand(i, item, s, how, k, pure=True)
+                                say(unchanged_note(dd["mean"], next_hand(i, item, s, how, k, pure=True)))
                     else:
                         k = int(s.get("k", 0))
                         # 直しの種は別の名前に置く。draw の引数 seed に代入すると、利用者が選んだ構図からの描き直しの種が
@@ -3317,14 +3323,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
-                                # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、囲みを広げ、強さと種を替えて直し直します")
+                                # 絵がほとんど変わらなかった直しは進まなかった直しに数え、強さ・種・囲みを替えた次の段で直し直す
+                                # （同じ入力を繰り返さない）。赤ペンの直しは next_hand を通さないので、次の手を差し込まず数えもしない
                                 s["status"] = "unchanged"
                                 # 見張りに採用されなかった直しは、同じ手（囲みを広げ・強さを上げた描き直し）を
                                 # 繰り返さない。確かめ直しが次の手（mends_for の次の段）を差し込む。
                                 # 同じ手を繰り返すと、確実に効く手（塗り残しを埋める等）に永遠に届かない
                                 if how.get("mask") != "pen":
-                                    next_hand(i, item, s, how, k, pure=False)
+                                    say(unchanged_note(dd["mean"], next_hand(i, item, s, how, k, pure=False)))
+                                else:
+                                    say(f"直しで絵がほとんど変わりませんでした（差 {dd['mean']}）。赤ペンの直しは、進まなかった直しには数えません")
                 elif kind == "ask":
                     why = s.get("why", "")
                     flaws = list(s.get("flaws", []))

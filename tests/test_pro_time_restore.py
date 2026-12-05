@@ -101,6 +101,15 @@ class WorstCaseIdleTimeTest(WorstCaseTimeTest):
         self.assertTrue(any(m.get("changed") is False for r in self.got["history"] for m in (r.get("mends") or [])),
                         "空振りの直しが無い（この試験の前提が崩れている）")
 
+    def test_idle_note_says_it_is_counted(self):
+        """空振りの知らせは、進まなかった直しに数えたと言う（数えないと言うと、NO_PROGRESS 回でやめたときに
+        知らせと動きが食い違う）。手が尽きた回は「直し直します」と言わない"""
+        notes = [m for m in self.said if m.startswith("直しで絵がほとんど変わらなかった")]
+        self.assertTrue(notes, self.said)
+        self.assertFalse([m for m in notes if "試した数に入れず" in m], notes)
+        self.assertTrue(all("進まなかった直しに数えて" in m for m in notes), notes)
+        self.assertTrue([m for m in notes if "替える手が尽きた" in m], notes)
+
 
 if __name__ == "__main__":
     unittest.main()
