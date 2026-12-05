@@ -2256,18 +2256,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     shown_layers = set()   # この回で絵を渡したレイヤー。描く工程で絵がほとんど変わらなくても、その工程のレイヤーは 1 度立てる
 
     def own_layer(i):
-        """工程 i の絵を引数の layer なしで渡したときに置かれるレイヤー（アタリの工程の絵は鉛筆の下描きなのでラフ画）"""
-        return "ラフ画" if names[i] == "アタリ" else layer_of(names[i])
+        """工程 i の絵を引数の layer なしで渡したときに置かれるレイヤー"""
+        return layer_of(names[i])
 
     def show_phase(img, i, layer=None):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
-        アタリの工程の鉛筆の下描き（次の線画の土台）はラフ画のレイヤーの描き足し（鉛筆）として渡し、アタリのレイヤーには
-        色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡す。
+        アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
+        （次の線画の土台。アタリの直しの絵も）は渡さない。前は下描きをラフ画のレイヤーへ渡し、窓が同じ種類の絵として
+        ラフ画のレイヤーの中身を替えたので、ラフ画の工程の絵がレイヤーに残らなかった（工程ごとに新しいレイヤーに描く設計に反した）。
+        色鉛筆の線が作れなかった回（土台が無い）だけは、下描きをアタリのレイヤーに渡す（アタリのレイヤーを空にしない）。
         前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
+        if layer is None and names[i] == "アタリ" and st.get("layers", {}).get("アタリ") is not None:
+            return   # アタリのレイヤーは色鉛筆の線（d_atari が st["layers"]["アタリ"] に置いて、lines で渡す）
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
-                lay = layer or own_layer(i)   # アタリの工程の絵は鉛筆の下描き（ラフ画）。アタリのレイヤーは色鉛筆の線だけ
+                lay = layer or own_layer(i)
                 # 同じ画素でもレイヤーが違えば渡す（清書が線画とほぼ同じ線でも、清書のレイヤーは立てる）
                 key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
@@ -3000,19 +3004,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
+                    if got.get("lines") is not None:
+                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。アタリのレイヤーにはこの線だけを渡す。
+                        # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため
+                        show_phase(got["lines"], i, layer="アタリ")
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
+                    elif img is not None and names[i] == "清書":
+                        # 清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった
+                        # （線の強弱が足りていて太らせず、描き重ねも採らなかった）回も、清書の工程の絵として残し、累計に数える。
+                        # 残さないと、描き終わりの隠しレイヤーに「工程 n: 清書」が無く、清書のレイヤーだけが立っていた。
+                        # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
+                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
+                        row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
                     elif img is not None and own_layer(i) not in shown_layers:
-                        # 描いたが前の工程の絵とほとんど変わらなかった（清書の G ペンが線画の線をほぼそのままなぞった など）。
-                        # 保存も記録も変えず、窓にだけ渡して、この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
+                        # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
+                        # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
                         show_phase(img, i)
-                    if got.get("lines") is not None:
-                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。鉛筆の下描き（上の絵）とは別に、アタリのレイヤーへ渡す
-                        show_phase(got["lines"], i, layer="アタリ")
-                    elif before is not None and img is not None:
+                    if not s["changed"] and before is not None and img is not None:
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
                             + "。絵は前のまま、この工程の確かめへ進みます")

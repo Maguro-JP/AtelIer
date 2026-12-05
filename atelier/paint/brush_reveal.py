@@ -1012,13 +1012,6 @@ class Player:
         """今の移りの画材の筆の見せ方（工程の画材の無い移りと、知らない画材は None で、今までの筆）"""
         return self.STYLES.get(self.tool) if self.tool else None
 
-    def brush_name(self, kind: str = "line") -> str:
-        """今の移りで kind（line・fill・erase）を描く筆の名前。消すときはいつも消しゴム"""
-        st = self.style()
-        if st is None or kind == "erase":
-            return self.BRUSH.get(kind, "筆")
-        return st.name
-
     def _start(self, before, after, keep):
         self.token += 1
         tok = self.token

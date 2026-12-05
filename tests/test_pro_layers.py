@@ -172,7 +172,7 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertTrue(all(n >= 1 for n in frames.values()), frames)
 
     def test_paper_on_prior_picture_and_final_replaces_it(self):
-        """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻すで戻る）"""
+        """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻す 1 回で描く前に戻る）"""
         from PySide6.QtGui import QColor
         w = self.w
         w.canvas.new_canvas(150, 150)
@@ -200,11 +200,11 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(w.canvas.size_px(), final.size)
         self.assertLess(mad(self.flat(), final), 1.0)   # 見えている絵は最後の絵と同じ
         self.assertEqual(w.canvas.layers[w.canvas.current].name, "塗り")
-        w.canvas.undo()   # 置き換える前（前の絵の上に Pro のレイヤー）
-        self.assertEqual([l.name for l in w.canvas.layers][:2], [n for n, _v in before])
-        self.assertIn("塗り", [l.name for l in w.canvas.layers])
-        w.canvas.undo()   # 描き始める前
+        w.canvas.undo()   # 1 回で描き始める前に戻る（置き換えは初めの 1 枚の 1 手にまとめる。_merge_pro_undo）
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
+        w.canvas.redo()   # やり直すで描いた絵に戻る
+        self.assertIn("塗り", [l.name for l in w.canvas.layers])
+        self.assertLess(mad(self.flat(), final), 1.0)
 
     def test_line_art_ending_keeps_lines_only(self):
         """線画で終わる頼み: 塗りを作らず、線画のレイヤーを最後の線にし、ラフ画とアタリを隠す。見えている絵は最後の絵と同じ"""

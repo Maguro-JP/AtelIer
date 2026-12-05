@@ -98,6 +98,7 @@ class ResultsAndProgressMixin:
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
@@ -158,6 +159,7 @@ class ResultsAndProgressMixin:
         if not live:
             # この回の初めの 1 枚。ここだけ「元に戻す」に積み、紙も同じ 1 手で足す
             canvas.snapshot_all()
+            self._pro_undo = canvas.undo_stack[-1] if canvas.undo_stack else None
             if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
                 # 白いだけのキャンバスは、そのまま紙にする（紙を足さない）。新しく描く回は描き終えるとキャンバスを置き換えるので、
                 # 絵の大きさに合わせておく（余白や縦横の歪みの無い線を描ける）。元に戻すで前の大きさに戻る
@@ -233,7 +235,8 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         src = dict(getattr(self, "_pro_src", None) or {})
         before = self._reveal_start() if reveal else None
-        canvas.snapshot_all(whole=replace)
+        if not (replace and self._merge_pro_undo()):
+            canvas.snapshot_all(whole=replace)
         if replace:
             canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
             size = final.size
@@ -288,6 +291,25 @@ class ResultsAndProgressMixin:
             self._reveal_placed(before)
         else:
             canvas.show_overlay(None)
+        return True
+
+    def _merge_pro_undo(self) -> bool:
+        """描き終わりの置き換えを、この回の初めの 1 枚で積んだ 1 手（描く前の並び）にまとめる。元に戻す 1 回で描く前の絵に戻すため。
+        前は置き換えを別の 1 手で積んだので、1 回目の元に戻すは置き換えだけを戻し、Pro のレイヤーと描いた絵が残った。
+        まとめた 1 手には、置き換えと同じく赤ペンの印と保存先も持たせる（まだ前の絵の物。印を消す・保存先を替えるのはこのあと）。
+        初めの 1 手が見つからない（履歴の上限で押し出された）か、そのあとに利用者の描いた 1 手がある回はまとめず False"""
+        canvas = self.canvas
+        first, self._pro_undo = getattr(self, "_pro_undo", None), None
+        stack = canvas.undo_stack
+        at = next((k for k, e in enumerate(stack) if e is first), None)
+        if at is None or any(e[0] != "all" for e in stack[at + 1:]):
+            return False
+        del stack[at + 1:]
+        del canvas.undo_names[at + 1:]
+        stack[at] = tuple(first[:4]) + (canvas._whole_state(),)
+        canvas.redo_stack.clear()
+        canvas.redo_names.clear()
+        canvas.history_changed.emit()
         return True
 
     def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False, reveal: bool = False) -> bool:

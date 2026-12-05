@@ -120,7 +120,7 @@ class ProToolLayersTest(unittest.TestCase):
         real = br.Player._paint
 
         def counting(player, t0, t1):
-            names.append(player.brush_name("line"))
+            names.append(player._brush("line").name)   # こまを描く本物の筆（Brush）の名前
             return real(player, t0, t1)
         self.w.thread = object()   # 描いている間だけ受け取る
         with mock.patch.object(br.Player, "_paint", counting):
@@ -233,6 +233,24 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 1.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
 
+    def test_one_undo_returns_to_the_picture_before_the_run(self):
+        """描き終わりの絵を置いたあと、元に戻すを 1 回押すと、描く前の絵に戻る（履歴の欄の「元に戻すで前の絵に戻せます」のとおり）。
+        前は初めの工程の絵を置いた 1 手と、描き終わりの置き換えの 1 手が別に積まれ、1 回目は置き換えだけが戻って、
+        Pro のレイヤーと描いた絵が残った"""
+        w = self.w
+        base, before = [l.name for l in w.canvas.layers], self.flat()
+        undo0 = len(w.canvas.undo_stack)
+        for k, row in enumerate(SEQ, 1):
+            self.send(row[0], row[1], k)
+        self._place_final(painted())
+        self.assertEqual(len(w.canvas.undo_stack) - undo0, 1)
+        w.canvas.undo()
+        self.assertEqual([l.name for l in w.canvas.layers], base)
+        self.assertLess(mad(self.flat(), before), 1.0)
+        w.canvas.redo()   # やり直すで描いた絵に戻る
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertLess(mad(self.flat(), painted()), 1.0)
+
     def test_line_ending_puts_last_lines_on_clean_layer(self):
         """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに置き、線画・アタリ・ラフ画は隠す。塗りは作らない"""
         for k, row in enumerate(SEQ[:4], 1):
@@ -323,13 +341,17 @@ class ToolStyleTest(unittest.TestCase):
         self.assertEqual(TOOL_STYLES["pen"].wobble, 0)
         # 画材の無い移り（途中の絵、描き終わりの絵）は今までの名前と筆圧のまま
         p = Player.__new__(Player)
+        p.canvas, p._tool_brushes = None, {}   # 窓の筆の一覧が無いときは PRESETS の筆を使う
+
+        def names(*kinds):   # 移りで実際に描く筆（_brush の Brush）の名前
+            return tuple(p._brush(k).name for k in kinds)
         p.tool = None
-        self.assertEqual((p.brush_name("line"), p.brush_name("fill"), p.brush_name("erase")), ("ペン", "筆", "消しゴム"))
+        self.assertEqual(names("line", "fill", "erase"), ("ペン", "筆", "消しゴム"))
         self.assertEqual(p._press(0.0), Player.pressure(0.0))
         p.tool = "gpen"
-        self.assertEqual((p.brush_name("line"), p.brush_name("erase")), ("G ペン", "消しゴム"))
+        self.assertEqual(names("line", "erase"), ("G ペン", "消しゴム"))
         p.tool = "知らない画材"
-        self.assertEqual(p.brush_name("line"), "ペン")   # 知らない画材は落ちずに今までの筆
+        self.assertEqual(names("line"), ("ペン",))   # 知らない画材は落ちずに今までの筆
 
 
 if __name__ == "__main__":

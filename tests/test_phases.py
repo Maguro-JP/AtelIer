@@ -303,8 +303,9 @@ def tearDownModule():
 
 
 def changed(got):
-    """絵が変わった回の数（工程の記録と、その中の直しの回）"""
-    return sum(bool(r.get("changed")) + bool(r.get("first_changed")) + sum(bool(m.get("changed")) for m in r.get("mends", []))
+    """絵が変わった回の数（工程の記録と、その中の直しの回）。絵が変わらなくても工程の絵として保存した清書（kept）も数える"""
+    return sum(bool(r.get("changed")) + bool(r.get("first_changed")) + bool(r.get("kept"))
+               + sum(bool(m.get("changed")) for m in r.get("mends", []))
                for r in got["history"])
 
 def hand_only_checks(bad_times=BAD_TIMES - 1):
