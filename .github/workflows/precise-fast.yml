@@ -30,11 +30,11 @@ jobs:
           mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
             https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
           ls -la m
-      - name: 判断の生の答えを集める
-        run: python -I -u sig/signals.py "$PWD" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" sig.json 3
+      - name: 挙げさせて照らす聞き方
+        run: python -I -u sig/enum.py "$PWD" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" enum.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: judge-signals
-          path: sig.json
+          name: judge-enum
+          path: enum.json
           retention-days: 7
