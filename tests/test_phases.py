@@ -5420,38 +5420,40 @@ class RegionKindMendTest(unittest.TestCase):
         self.assertEqual(len(set(boxes)), 4)   # 各枠は 1 回だけ使われる
 class DustAuditFixesTest(unittest.TestCase):
     """ゴミ監査（2026-11-27）の 4 つの直し: 出どころの規則・発生源の見張り・
-    濃さ戻しでゴミを乗り移らせない・模様の保護。土台（ラフ）の中で場面の物
-    （模様・主役の近くの効果印）は意図した物で、清書のゴミ取りで消してはならない。
-    土台自身のゴミ（隅の孤立点）と、途中で新しく出た小さい塊がゴミ"""
+    濃さ戻しでゴミを乗り移らせない・模様の保護。土台（ラフ）の模様は、清書のゴミ取りで
+    消さない。土台自身の物差しでゴミになる塊（主役の近くの斑点や隅の孤立点）と、途中で
+    新しく出た小さい塊がゴミで、土台を渡しても数えて消す（線は下絵で、線画は奇麗な線にし、
+    検品は崩れを逃がさない）"""
 
     def _scene(self, size=(256, 384)):
-        """ラフ画（人物の輪郭）に、意図した印と、ラフ自身のゴミを足した絵。
-        雪の点（模様）・汗マーク・細い線の印は場面の物。隅の孤立点はラフ自身のゴミ"""
+        """ラフ画（人物の輪郭）に、雪の点（模様）と、ラフ自身のゴミを足した絵。
+        頭の横と体の横の小さい塊（頼みに無い）と隅の孤立点は、主役の外で線から離れた
+        ラフ自身のゴミ"""
         from PIL import ImageDraw
         im = sketch(size)
         d = ImageDraw.Draw(im)
         for (x, y) in ((16, 16), (90, 16), (170, 14), (238, 16), (16, 130),
                        (238, 130), (16, 250), (238, 250), (16, 360), (238, 360)):
             d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))   # 雪の点（模様）
-        d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))    # 汗マーク（頭の横）
-        d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))  # 細い線の印（体の横の短い線）
+        d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))    # 頭の横の小さい塊（ラフ自身のゴミ）
+        d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))  # 体の横の短い線の欠片（ラフ自身のゴミ）
         d.rectangle([16, 352, 18, 354], fill=(0, 0, 0))    # ラフ自身のゴミ（隅の孤立点）
         return im
 
-    def test_base_scene_marks_are_not_dust_with_base(self):
-        """出どころの規則: 土台の中で場面の物（模様・主役の近くの効果印）はゴミに
-        数えない。ただし土台自身のゴミ（隅の孤立点）は、土台にあってもゴミのまま
-        ——それが清書で消す対象。土台を渡さなければ、汗と細い線も数える"""
+    def test_base_own_dust_stays_dust_with_base(self):
+        """出どころの規則: 土台を渡しても、土台自身のゴミ（主役の近くの塊も隅の孤立点も）は
+        ゴミのまま数え、消す範囲に入れる。土台を渡さないときと同じ数と枠。模様は守る"""
         scene = self._scene()
-        self.assertEqual(pt.dust(scene)["count"], 3, pt.dust(scene))   # 汗・細い線・隅の点（模様は守られる）
+        alone = pt.dust(scene)
+        self.assertEqual(alone["count"], 3, alone)      # 頭の横・体の横・隅の点（模様は守られる）
         got = pt.dust(scene, base=scene)
-        self.assertEqual(got["count"], 1, got)          # 残るのは土台自身のゴミだけ
-        self.assertEqual(got["boxes"], [(16, 352, 19, 355)], got)
+        self.assertEqual(got["count"], 3, got)          # 土台を渡しても数え落とさない
+        self.assertEqual(sorted(got["boxes"]), sorted(alone["boxes"]), got)
         import numpy as np
         m = np.asarray(pt.dust_mask(scene, base=scene))
-        self.assertTrue(m[353, 17] > 0)                 # 土台のゴミは消す範囲に入る
-        self.assertEqual(int(m[34, 175]), 0)            # 汗マークは入らない
-        self.assertEqual(int(m[122, 174]), 0)           # 細い線の印は入らない
+        self.assertTrue(m[353, 17] > 0)                 # 隅の孤立点は消す範囲に入る
+        self.assertTrue(m[34, 175] > 0)                 # 頭の横の塊も消す範囲に入る
+        self.assertTrue(m[122, 174] > 0)                # 体の横の欠片も消す範囲に入る
         self.assertEqual(int(m[17, 17]), 0)             # 雪の点は入らない
 
     def test_new_blob_not_in_base_is_still_dust(self):
@@ -5461,11 +5463,11 @@ class DustAuditFixesTest(unittest.TestCase):
         traced = scene.copy()
         ImageDraw.Draw(traced).rectangle([240, 200, 242, 202], fill=(0, 0, 0))   # なぞる途中で出た新しい点
         got = pt.dust(traced, base=scene)
-        self.assertEqual(got["count"], 2, got)          # 土台のゴミ + 新しい点
+        self.assertEqual(got["count"], 4, got)          # 土台のゴミ 3 個 + 新しい点
         import numpy as np
         m = np.asarray(pt.dust_mask(traced, base=scene))
         self.assertTrue(m[201, 241] > 0)                # 新しい点は消す範囲に入る
-        self.assertEqual(int(m[34, 175]), 0)            # 汗マークは入らない
+        self.assertTrue(m[34, 175] > 0)                 # 土台のゴミ（頭の横の塊）も入る
         self.assertEqual(int(m[17, 17]), 0)             # 雪の点は入らない
 
     def test_pattern_not_in_base_is_protected_and_lone_blob_is_dust(self):
@@ -5512,8 +5514,9 @@ class DustAuditFixesTest(unittest.TestCase):
         for (x, y) in ((2, 2), (60, 2), (2, 92)):
             self.assertGreater(out.getpixel((x, y))[0], 200, (x, y))   # 斑点だけ戻る
 
-    def test_clean_spares_base_marks_and_removes_new_speck(self):
-        """清書（線画工程）: 土台の雪の点（模様）・汗・細い線は残り、なぞる途中で出た新しい点だけ消える。
+    def test_clean_removes_rough_dust_and_new_speck_and_spares_pattern(self):
+        """清書（線画工程）: 土台の雪の点（模様）は残り、土台の汚れをなぞった塊（頭の横・体の横）と、
+        なぞる途中で出た新しい点は消える。検品の数にも 3 個とも入る。
         大きさは (256, 384)。(64, 96) では線の強弱付けが線を太らせすぎて、ゴミの
         判定そのものが消えてしまう（小さい試験絵での強弱付けの癖）"""
         from PIL import ImageDraw
@@ -5524,8 +5527,8 @@ class DustAuditFixesTest(unittest.TestCase):
             for (x, y) in ((16, 16), (90, 16), (170, 14), (238, 16), (16, 130),
                            (238, 130), (16, 250), (238, 250), (16, 360), (238, 360)):
                 d.rectangle([x, y, x + 1, y + 1], fill=(0, 0, 0))   # 雪の点（模様）
-            d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))     # 汗マーク（頭の横）
-            d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))   # 細い線の印（体の横）
+            d.rectangle([174, 32, 177, 37], fill=(0, 0, 0))     # 頭の横の小さい塊（ラフの汚れ）
+            d.rectangle([174, 120, 175, 125], fill=(0, 0, 0))   # 体の横の短い線の欠片（ラフの汚れ）
             return im
 
         scene = big_scene()
@@ -5540,7 +5543,7 @@ class DustAuditFixesTest(unittest.TestCase):
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.log.append(("refine", seed, strength))
                 out = image.copy()
-                # ペンなぞり: 印は残すが、新しいゴミが 1 個入る。模型に渡す言葉は工程によらず頼みの訳だけなので、
+                # ペンなぞり: ラフの塊をそのままなぞり、新しいゴミが 1 個入る。模型に渡す言葉は工程によらず頼みの訳だけなので、
                 # ペンなぞりは言葉ではなく直前の知らせで見分ける
                 if self.last.startswith("ラフをペンでなぞって"):
                     ImageDraw.Draw(out).rectangle([232, 352, 235, 355], fill=(0, 0, 0))
@@ -5557,11 +5560,11 @@ class DustAuditFixesTest(unittest.TestCase):
         img = got["image"]
         self.assertLess(img.getpixel((17, 17))[0], 128)     # 雪の点は残っている（消されれば紙の白になる。線をそろえる処理で端の画素は少し薄くなる）
         self.assertLess(img.getpixel((239, 17))[0], 128)    # 雪の点（右上）も残っている
-        self.assertLess(img.getpixel((175, 34))[0], 128)    # 汗マークは残っている
-        self.assertLess(img.getpixel((174, 122))[0], 128)   # 細い線の印は残っている
-        self.assertGreater(img.getpixel((233, 353))[0], 200)  # 新しい点だけ消えている
+        self.assertGreater(img.getpixel((175, 34))[0], 200)   # ラフの汚れをなぞった頭の横の塊は消えている
+        self.assertGreater(img.getpixel((174, 122))[0], 200)  # 体の横の欠片も消えている
+        self.assertGreater(img.getpixel((233, 353))[0], 200)  # 新しい点も消えている
         rows = {r["phase"]: r for r in got["phases"]}
-        self.assertEqual(rows["線画"]["numbers"]["dust"], 1, rows["線画"])   # 検品も新しい点だけを数える
+        self.assertEqual(rows["線画"]["numbers"]["dust"], 3, rows["線画"])   # 清書の数は、ラフの汚れ 2 個と新しい点 1 個
 
     def test_composition_mend_reverts_scattered_specks(self):
         """アタリの構図の直し（全体の描き直し）: 描かれていない物を描く本題は残り、
