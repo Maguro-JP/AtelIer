@@ -54,10 +54,13 @@ from pathlib import Path
 # 工程の名前、決める物、見る物、判定の数字
 HIDDEN = ("目的",)   # 描かない工程。利用者に見せる番号と名前から外す（atelier/ui/phase_display.py と同じ）
 OLD_NAMES = {"サムネイル": "ラフ画"}   # 前の名前 → 今の名前。前の版が残した記録（途中保存、絵の横の工程の記録）を読むときに通す
-NO_PREVIEW = ("目的", "ラフ画", "アタリ")   # 描いている途中の絵（模型の拡散の途中）をキャンバスに出さない工程。描けた工程の絵は SHOW_FROM から出す
-SHOW_FROM = "線画"   # 線画から先の絵は、描けたら窓の作業用のレイヤーに筆で描き込んで見せる（塗り・仕上げも同じ）。
-# ラフ画とアタリ、骨組みを重ねた確かめの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
-# 工程の絵として保存し、描き終えたら隠したレイヤーにだけ置く（atelier/app/window/ai_results.py の _put_phases）
+NO_PREVIEW = ("目的",)   # 絵をキャンバスに出さない工程（描いている途中の絵も、描けた工程の絵も出さない）。描けた工程の絵は SHOW_FROM から出す
+SHOW_FROM = "ラフ画"   # 最初に見える絵はラフ画。描けたら窓が工程ごとのレイヤー（ラフ画・アタリ・線画・塗り）に筆で描き込んで見せる。
+# 描けたアタリの線も「アタリ」のレイヤーに描いて見せる（利用者の決まり、2026-12-05。ラフ画を描いたらアタリは新規レイヤーに描く）。
+# 土台（色の付いた一発の絵）、模型の拡散の途中の絵（ラフ画とアタリは模型に途中の絵を渡させない）、色分けのガイド（アタリの display）、
+# 骨組みを重ねた確かめの絵は、show_phase には渡さない。どの工程の絵も保存し、描き終えたら隠したレイヤーに置く
+# （atelier/app/window/ai_results.py の _put_phases）
+LAYER_OF = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "線の仕上げ": "線画"}   # 工程 → 窓が描くレイヤー。ほか（下塗り〜仕上げ）は「塗り」
 ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。ラフ画・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
 DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
@@ -642,6 +645,11 @@ def phase_name(name: str) -> str:
     return OLD_NAMES.get(name, name)
 
 
+def layer_of(phase: str) -> str:
+    """工程の絵を、窓のどのレイヤー（ラフ画・アタリ・線画・塗り）に描くか（atelier/paint/pro_layers.py が読む）"""
+    return LAYER_OF.get(phase_name(phase), "塗り")
+
+
 def read_old_label(text: str) -> str:
     """一時停止の見出し（「工程／…」で一時停止）に残っている工程の前の名前を、今の名前で返す"""
     for old, new in OLD_NAMES.items():   # 前の名前の読み替え
@@ -1046,7 +1054,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             try:
                 tell(rough_prompt())
                 words.append(rough_prompt())
-                img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも途中の絵を出さない（NO_PREVIEW）
+                img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも模型の拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
             finally:
                 unsteps(s0)
         # アタリのガイドは、土台の絵（完成形）そのものから起こす。土台と別の絵を描くと最初から
@@ -1106,7 +1114,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("アタリの絵に描き重ねて、顔・手・足を描き込んでいます")
             tell(rough_prompt())
             words.append(rough_prompt())
-            img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの途中の絵は出さない（NO_PREVIEW）
+            img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
             if v == 0 and img is not None:
                 # 最初のアタリは、複数枚描いて一番良い物を採る。枚数を惜しむ話ではない:
                 # 裏で何枚描いても良いから、一番崩れの少ないアタリで工程を終わらせる
@@ -2128,16 +2136,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError:
             pass
 
+    shown_last = [None]   # 前に窓へ渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+
     def show_phase(img, i):
-        """線画から先の絵を窓に渡す。"""
-        if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 線画から先の絵だけを、描けたら筆で見せる
+        """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・塗り）。
+        渡すのは工程の絵そのもの（アタリはガイドを敷く前の線、線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵・ガイドは渡さない。
+        前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
+        if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
+                key = (img.size, img.mode, img.tobytes())
+                if key == shown_last[0]:
+                    return
+                shown_last[0] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total}
+                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": layer_of(names[i])}
                 on_preview(shown)
-            except Exception:   # noqa: BLE001  見せるだけ。描く流れは止めない
-                pass
+            except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
+                say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
     def save_img(img, i, name_tail, shown=None, publish=True):
         """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。"""

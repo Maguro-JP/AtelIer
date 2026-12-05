@@ -1757,8 +1757,8 @@ class PreviewTest(unittest.TestCase):
 
 
 class PhaseWorkShownTest(unittest.TestCase):
-    """線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す。ラフ画（ラフ）とアタリの絵は渡さない（利用者の決まり）。
-    「工程 i/N」は 1 から順に、飛ばずに進む"""
+    """ラフ画・アタリ・線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す（利用者の決まり、2026-12-05。
+    前の「ラフ画とアタリは渡さない」を置き換えた）。印の layer は窓が描くレイヤー。「工程 i/N」は 1 から順に、飛ばずに進む"""
 
     def test_drawn_phases_tagged_and_numbers_in_order(self):
         tagged, said = [], []
@@ -1769,12 +1769,14 @@ class PhaseWorkShownTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=said.append, checks=checks(False)[0], on_preview=show)
         first = phases.NAMES.index(phases.SHOW_FROM)
-        self.assertTrue(tagged)   # 線画から先の絵が窓に届かないと落ちる
-        self.assertEqual(phases.SHOW_FROM, "線画")
-        self.assertEqual(tagged[0]["phase"], "線画", tagged)   # 前はラフ画からだった。ラフとアタリは出さない決まりに戻した
+        self.assertTrue(tagged)   # 工程の絵が窓に届かないと落ちる
+        self.assertEqual(phases.SHOW_FROM, "ラフ画")
+        self.assertEqual(tagged[0]["phase"], "ラフ画", tagged)   # 最初に見える絵はラフ画
+        self.assertIn("アタリ", [t["phase"] for t in tagged])   # アタリの線も渡す
         self.assertTrue(all(phases.NAMES.index(t["phase"]) >= first for t in tagged), tagged)
         self.assertFalse(any(t["phase"] in phases.NO_PREVIEW for t in tagged), tagged)
         self.assertTrue(any(t["phase"] == "下塗り" for t in tagged), tagged)
+        self.assertTrue(all(t["layer"] == phases.layer_of(t["phase"]) for t in tagged), tagged)
         self.assertIn("線画", [r["phase"] for r in got["history"]])   # 線画の工程は回っている
         from atelier.ui.phase_display import relabel
         said = [x for x in said if relabel(x) is not None]   # 進み具合の欄が見せる知らせ（描かない工程「目的」は出さない）
@@ -1786,7 +1788,8 @@ class PhaseWorkShownTest(unittest.TestCase):
 
 
 class WorkLayerTest(unittest.TestCase):
-    """窓は印の付いた工程の絵を、一番上の作業用のレイヤー 1 枚に置き直して見せる。元の絵は変えず、元に戻すで消せる"""
+    """窓は印の付いた工程の絵を、種類ごとのレイヤー（ラフ画・アタリ・線画・塗り）に置いて見せる。元の絵は変えず、元に戻す 1 回で消せる
+    （前は作業用のレイヤー 1 枚の中身を差し替えていた。レイヤー分けの細かい確かめは tests/test_pro_layers.py）"""
 
     def test_work_layer_on_top_and_undoable(self):
         from PIL import Image
@@ -1799,20 +1802,26 @@ class WorkLayerTest(unittest.TestCase):
         w.canvas.new_canvas(64, 64) if hasattr(w.canvas, "new_canvas") else None
         before = [(l.name, l.visible) for l in w.canvas.layers]
         w.thread = object()   # 描いている間だけ受け取る
-        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り")), 1):
-            im = Image.new("RGB", (64, 64), c)
-            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k}
+        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((210, 60, 60), "影")), 1):
+            im = Image.new("RGB", (64, 64), "white")
+            for x in range(8, 56):
+                for y in range(8, 56):
+                    if name != "アタリ" or x in (8, 55) or y in (8, 55):
+                        im.putpixel((x, y), c)
+            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
             w.show_preview(im)
             qapp.processEvents()
+            if getattr(w, "_phase_player", None) is not None:
+                w._phase_player.finish()
         w.thread = None
+        names = [l.name for l in w.canvas.layers]
+        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」の中身を替える（増やさない）
         top = w.canvas.layers[-1]
-        self.assertTrue(top.visible and top.name.startswith(w.WORK_LAYER), [l.name for l in w.canvas.layers])
-        self.assertIn("下塗り", top.name)
-        self.assertEqual(sum(1 for l in w.canvas.layers if l.name.startswith(w.WORK_LAYER)), 1)
-        self.assertEqual(top.image.pixelColor(5, 5).red(), 200)   # 2 回目の絵に置き直した
-        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:-1]], before)   # 元のレイヤーはそのまま
+        self.assertTrue(top.visible)
+        self.assertEqual(top.image.pixelColor(30, 30).red(), 210)   # 3 回目の絵に置き直した
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:len(before)]], before)   # 元のレイヤーはそのまま
         w.canvas.undo()
-        self.assertFalse(any(l.name.startswith(w.WORK_LAYER) for l in w.canvas.layers))
+        self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
 
 
 class NoSketchModelTest(unittest.TestCase):

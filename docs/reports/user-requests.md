@@ -452,3 +452,4 @@
 | F81 | バグを全部調べて全部直す。1 か所に 1 本の担当を着ける（2026-12-02） | 直している（担当 4 本の 26 件は PR #107。残りの 7 区分は探して直している途中） | tests/test_qc_thresholds.py、tests/test_finish_guard.py ほか |
 | F82 | メニューを直す。拡張機能を整える（2026-12-02） | 直している（メニューの全部の項目と拡張 6 つを動かして調べ、1 か所 1 本の担当が直している途中） | atelier/app/main_window.py、atelier/extensions.py、atelier/bundled/ |
 | F86 | 筆で描き込む様子を見せるのは Pro モードだけにする。AI モード・加工・修正は、生成した結果を筆を通さずにそのまま表示する（2026-12-05） | 直した（0.1.132。偽の模型と画面の無い窓の試験で確かめた。本物の模型と本物の窓の写しでは確かめていない） | atelier/app/window/results_and_progress.py（_pro_drawing、put_result、show_preview、place）、atelier/app/window/jobs.py、atelier/app/window/canvas_menu.py、atelier/app/window/modes_and_logos.py、atelier/ai/fix_menu.py、tests/test_reveal_pro_only.py |
+| F87 | Pro モードの最初に描く工程は「ラフ画」と呼ぶ。アタリを描かせ、描いている間にキャンバスへ筆で描かれていくようにする。ラフ画・アタリ・線画・塗りをそれぞれ新規レイヤーに描き、下のレイヤーは透かす。線画の前にレイヤーを白で塗らない（2026-12-05） | 直している（claude/FIX-atari-layers-20261205） |
