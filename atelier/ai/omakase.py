@@ -248,6 +248,11 @@ def draws_small(small, full, m: ImageModel) -> bool:
     return sw * sh < fw * fh * 0.85
 
 
+class Refused(ValueError):
+    """_prompt が子どもを性的に描く頼みを止めた印（判定は atelier/words/child_safety.py の 1 か所）。
+    直しや描き直しの模型の失敗を受けて前の絵を渡すときに、この止めまで「落ちました」として飲み込まないため、型を分ける"""
+
+
 class Omakase:
     """Studio の painter と words を借りて、工程ごとに模型を替えて描く。painter_for と check は試験で偽物に替える"""
 
@@ -283,7 +288,7 @@ class Omakase:
             p = self.studio.words.to_prompt(text, tags=tags)
             p = f"{p}, {self.style}" if self.style else p
             if refused(p):
-                raise ValueError("子どもを性的に描く頼みは描きません")
+                raise Refused("子どもを性的に描く頼みは描きません")
             self._prompts[tags] = p
         return self._prompts[tags]
 
@@ -325,6 +330,7 @@ class Omakase:
         say(("段取り: " if self.adjust is not None else "おまかせの段取り: ") + self.plan.summary())
         compose = self.plan.compose or [(None, "取得済みの模型が無いので今の模型")]
         best = None
+        from atelier.ai.engine import Stopped
         from atelier.ai.stall import Stall
         watch = Stall()
         k = -1
@@ -367,7 +373,17 @@ class Omakase:
             if image is None:
                 painter = self.painter_for(m) if m is not None else self.studio.painter
                 self._note(say, "構図", m, why, seed=s_k)
-                image = self.hires(painter, m, prompt, s_k, size, say)
+                try:
+                    image = self.hires(painter, m, prompt, s_k, size, say)
+                except (Stopped, Refused):
+                    raise   # 止めた・断った回を「描き直しで落ちました」として前の絵で保存しない
+                except Exception as e:
+                    if best is None:
+                        raise   # まだ 1 枚も描けていないので渡す絵が無い。呼ぶ側（draw_anyway）の描き直しに任せる
+                    # 前は 2 回目からの構図の模型が落ちると、描いて検品まで済んだ前の絵を捨てて抜け、保存もされなかった。
+                    # 次の模型へ進むと、全部の模型が落ちる機械では崩れの見張り（watch）が数えられずに回り続けるので、ここで止める
+                    say(f"構図の描き直しで落ちました（{e}）。前に描いて検品した絵を使います")
+                    break
             res = self.check(image, prompt)
             for note in res.get("notes", []) if k == 0 else []:
                 say(note)
@@ -382,9 +398,18 @@ class Omakase:
                 for box, kind in res["regions"]:
                     by_kind.setdefault(kind, []).append(box)
                 tried = image
-                for kind, boxes in by_kind.items():
-                    tried, _fm = self.fix_region(tried, kind, boxes, text, s_k + 77 * (r + 1), m.repo if m else "", say,
-                                                               attempt=r)
+                try:
+                    for kind, boxes in by_kind.items():
+                        tried, _fm = self.fix_region(tried, kind, boxes, text, s_k + 77 * (r + 1), m.repo if m else "", say,
+                                                                   attempt=r)
+                except (Stopped, Refused):
+                    raise   # 止めた・断った回を「直しで落ちました」として続けない
+                except Exception as e:
+                    # 直しの模型が落ちても（控えめに動かす設定の OverBudget、メモリの待ちの末の MemoryPaused、模型のファイルの欠け）、
+                    # 描いて検品した絵は渡す（1 つの模型の流れの Studio._draw と同じ）。前は絵を捨てて draw ごと抜けた。
+                    # 途中まで直した絵は検品していないので使わず、直す前の絵と崩れのままで次へ進む
+                    say(f"絵の直しで落ちました（{e}）。直す前の絵を使います")
+                    break
                 again = self.check(tried, prompt)
                 self.log.append(dict(stage="検品", round=r, bad=list(again["bad"])))
                 if len(again["bad"]) > len(res["bad"]):   # 直しで崩れが増えたら、その直しは消しゴムで消す
