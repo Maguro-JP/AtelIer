@@ -4124,10 +4124,15 @@ class NoProgressMendTest(unittest.TestCase):
                               say=said.append, checks=C)
         self.assertEqual(len(got["phases"]), N)                    # 工程は最後まで進む
         # 手は形の項目。アタリで手を替え尽くしたら、サムネイルと土台へ戻らずに残った崩れにする。線画から後の工程では
-        # 直さないが、パーツの直しはアタリと仕上げが適所（利用者の規則）なので、仕上げでは手を替え直して試す。
-        # 試す回数は工程ごとに数え、進まなければ残った崩れにする（無制限には繰り返さない）
+        # 直さないが、パーツの直しはアタリと仕上げが適所（利用者の規則）なので、仕上げでは試す。前の工程で尽きた手なので、
+        # 仕上げで試すのは 1 回（SPENT_TRIES）だけで、進まなければ残った崩れにする（仕上げでもう NO_PROGRESS 回直さない）
+        atari = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("item") == "手"]
         later = [r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手" and r["phase"] != "アタリ"]
+        self.assertEqual(len(atari), phases.NO_PROGRESS, atari)
         self.assertTrue(later and all(p == "仕上げ" for p in later), later)
+        fin = [s_ for s_ in got["plan"] if s_.get("kind") == "recheck" and s_.get("status") == "done"
+               and s_.get("item") == "手" and s_["phase"] == phases.NAMES.index("仕上げ")]
+        self.assertEqual(len(fin), phases.SPENT_TRIES, fin)
         self.assertFalse([m for m in said if "サムネイルへ戻る" in m], said)
         self.assertTrue(any("手" in k for k in got["left"]))        # 描き直しで変えられない崩れは、残った崩れとして正直に残る
         self.assertTrue(any("変わりませんでした" in s for s in said))
@@ -4554,9 +4559,14 @@ class SmallMendCycleTest(unittest.TestCase):
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                         say=lambda _s: None, checks=C)
         masks = [np.asarray(m.convert("L")) > 0 for m in painter.masks]
-        # 枠ごとに直すので、直しの回数は枠の数だけ増える（まとめて直す作りなら半分以下）。
-        # どの囲みも、2 つの枠（y 8〜44 と y 46〜94）をまたがない = 1 枠ずつ
-        self.assertGreaterEqual(len(masks), 4)
+        # どの囲みも、2 つの枠（y 8〜44 と y 46〜94）をまたがない = 1 枠ずつ。確かめ直しの前に、枠ごとの直しを
+        # 2 つずつ並べる（両方の枠を直しにいく）。数えは確かめ直し 1 回につき 1 つなので、この崩れの減らない検品では
+        # アタリで確かめ直し NO_PROGRESS 回、仕上げで SPENT_TRIES 回、どれも枠の数だけ直す（並べる直しを残りの数で切ると、
+        # 片方の枠に直しが届かないまま尽きた）
+        self.assertEqual(len(masks), 2 * (phases.NO_PROGRESS + phases.SPENT_TRIES))
+        upper = [m for m in masks if np.nonzero(m)[0].max() < 45]
+        self.assertEqual(len(upper) * 2, len(masks), "片方の枠にしか直しが届いていない")
+        self.assertNotEqual(bool(np.nonzero(masks[0])[0].max() < 45), bool(np.nonzero(masks[1])[0].max() < 45))
         for m in masks:
             ys, _xs = np.nonzero(m)
             self.assertTrue(ys.max() < 45 or ys.min() > 45, "2 つの枠をまとめて直している")

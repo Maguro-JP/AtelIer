@@ -40,7 +40,10 @@
 - 止める旗が立ったら、工程の区切りで止まる
 - 見つけた崩れは黙って捨てない。工程の項目（covers）に無い崩れは「この工程では直さない（〜で直す・確かめる）」として知らせと記録（deferred）に出し、
   読めなかった検品は項目ごとの訳（unread）で記録する。仕上げで見つけた物は残った崩れにする（deferred_of）
-- 進まなかった直しの数え（no_progress）は工程と項目の組ごと。工程をまたいで持ち越さない
+- 進まなかった直しの数え（no_progress）は工程と項目の組ごと（工程に入るたびにその工程の数えから始める）。数えるのは確かめ直し 1 回につき 1 つ
+  （空振りと採らなかった直しは 1 つずつ）。前の工程で手を替え尽くして残った崩れにした項目（spent）は、後の工程では 1 回だけ試し、
+  その 1 回で重さが PROGRESS_MIN 以上下がれば数えを戻して続け、下がらなければその工程でも残った崩れにする。
+  数えと spent は一時停止から続けても持ち越し、利用者が描き直しを頼んだとき（RESTART・REDO・WORDS）に消す
 """
 from __future__ import annotations
 
@@ -159,8 +162,10 @@ NO_PROGRESS = 3      # 替える手の数。進まなかった直し（絵が変
                      # 一番軽い所から下がらない直し）がこの回数続いたら、手を替え尽くしたとして残った崩れにする。空振りを別枠
                      # （前の IDLE_MOST = 6）で数えると、強さの段を全部試し、絵の変わらない 1 回 11〜13 分の直しが 6 回続いた。
                      # 進んでいる間は回数で切らない（私の推測の値）。
-                     # 数えは工程ごと（工程と項目の組）。前はアタリで数えた 3 回が仕上げに持ち越され、仕上げの直しを
-                     # 1 度も試さないまま「3 回続けて手を替えても変わりませんでした」と出ていた
+                     # 数えは工程と項目の組ごと。項目ごとに工程をまたいで持ち越すと、アタリで尽きた手を、パーツを直す決まりの
+                     # 仕上げで 1 度も試さなかった。前の工程で尽きた項目だけは、後の工程では 1 回（SPENT_TRIES）だけ試す
+SPENT_TRIES = 1      # 前の工程で手を替え尽くした項目を、後の工程で試す確かめ直しの回数。仕上げでもう NO_PROGRESS 回直すと、
+                     # 本物の模型では 1 回 11〜13 分の直しが項目ごとに 3 回（約 28 分）増えた
 MENDS = NO_PROGRESS  # 前の名前。今は回数の上限ではなく、続けて進まなかった直しの数を指す
 PROGRESS_MIN = 0.5   # 崩れの重さ（_severity）がこれ以上下がった直しだけを「進んだ」と数える。わずかな揺れで回り続けない
 # 直しの回数は精度のために削らない（利用者の指摘: 問題は回数ではなく速度）。
@@ -2045,9 +2050,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 部品不足・例外で読めなかった検品の理由のうち、直しを 1 度試した物。同じ理由で
     # 読めないままなら、それ以上は絵を直さない（検品の故障は絵を直しても直らない）
     unreadable_hopeless: set = set()
-    # 工程と項目の組（tkey）ごとに、絵を変えたのに崩れの重さが下がらなかった直しの回数。重さが下がれば数え直す。
-    # 工程をまたいで持ち越さない（工程に入るたびに phase_row が、その工程の分を消す）
-    no_progress: dict = {}
+    # 工程と項目の組（tkey）ごとの、進まなかった直しの回数。重さが下がれば数え直す。工程に入るたびに phase_row が、
+    # その工程の分を消す。一時停止から続けたときは持ち越す（続けるたびに 0 から数えると、同じ直しを何度でもやり直す）。
+    # 前の版の保存（項目だけの鍵）は工程が分からないので読まない
+    no_progress: dict = {k_: v_ for k_, v_ in ((saved or {}).get("no_progress") or {}).items() if ":" in str(k_)}
+    # 前の工程で手を替え尽くして残った崩れにした項目と、その工程の番号。後の工程では SPENT_TRIES 回だけ試す。
+    # 項目ごとに数えを持ち越すと、パーツを直す決まりの仕上げで尽きた手を 1 度も試さず、工程ごとに数え直すだけだと、
+    # アタリで直らなかった手を仕上げでもう NO_PROGRESS 回直した
+    spent: dict = dict((saved or {}).get("spent") or {})
     best: dict = {}   # 工程と項目の組ごとの、それまでで一番軽い崩れの重さ（進んだかどうかを比べる相手）
     # アタリで実際に直しをかけた構成の項目。アタリで手を尽くした構成を、線画以降で
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
@@ -2097,7 +2107,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pausekeep.save(pause_key, "phases", why_label, pause_job,
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
-                        "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
+                        "phase_left": phase_left, "mend_before": mend_before, "moved": moved, "no_progress": no_progress, "spent": spent,
                         "need": plan.need(), **(extra or {})})
 
     def phase_row(i):
@@ -2111,7 +2121,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             final[i] = row
             history.append(row)
             phase_left[str(i)] = {}
-            for counts in (no_progress, best):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
+            for counts in (no_progress, best):   # 数えと重さの比べる相手は工程ごと。前の工程（同じ工程の前の回も）の分を持ち込まない
                 for key in [x for x in counts if x.startswith(f"{i}:")]:
                     counts.pop(key, None)
             moved.difference_update({x for x in moved if x.startswith(f"{i}:")})
@@ -2430,8 +2440,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if why is None and item in composition_mended and i > 2:
             # アタリで手を尽くした構成は、線画以降では振り直さない（監査の結論）
             why = "構成の直しはアタリで終えているので、ここでは描き直しません"
-        if why is None and no_progress.get(tkey(i, item), 0) >= NO_PROGRESS:
-            why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
+        if why is None and no_progress.get(tkey(i, item), 0) >= allowed(i, item):
+            if allowed(i, item) < NO_PROGRESS:
+                why = (f"前の工程で手を替え尽くした項目なので、この工程では {SPENT_TRIES} 回だけ試しました。"
+                       "その 1 回でも崩れの重さが下がりませんでした")
+            else:
+                why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
+            spent[item] = i   # 後の工程では SPENT_TRIES 回だけ試す
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw \
@@ -2440,13 +2455,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 工程の出口の shape_guard がその工程の出力を採らない形で扱う）。直そうとすると色の絵の上で空振りして絵を崩した。
             # ただしパーツ（手・足・顔）は別。囲みの中だけを直す小さな直しなので、仕上げでも直す
             # （利用者の規則: パーツの直しはアタリと仕上げでやる）。仕上げの直しにも門・責任の判定・
-            # 進まなかった直しの数えが効くので、空振りすれば戻して残った崩れにする（無制限には繰り返さない）。
+            # 進まなかった直しの数え（工程と項目の組ごと）が効くので、空振りすれば戻して残った崩れにする（無制限には繰り返さない）。
+            # アタリで手を替え尽くしたパーツは、仕上げでは SPENT_TRIES 回だけ試す（allowed）。
             # 黙って捨てない。見つけた崩れは知らせ、残った崩れとして最後に出す（完成にしない）
             remaining[item] = [f"{names[i]}: {f}" for f in flaws]
             say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数はサムネイルとアタリで直す。線画から後は確かめるだけ）。"
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
+        # 崩れ 1 つに 1 つずつ並べる（残りの数で切らない）。切ると、離れた 2 つの崩れのある項目（左右の手）で
+        # 片方の崩れに直しが届かないまま尽き、0.1.67 で直っていた両手が残った
         new = mends_for(i, item, flaws, res, k) if why is None else []
         if why is None and not new:
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
@@ -2473,14 +2491,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         絵の変わらない直しが 6 回続いた。模型の描き直しは、強さ・種・囲みが k で変わるので同じ囲みを次の段で描き直す。
         模型を使わない直し（純粋な操作）は同じ入力から同じ絵しか出ないので、同じ操作を繰り返さず、
         mends_for の次の段にある別の直し方へ進む。別の直し方が無ければ替える手は尽きている。
-        門に採られなかった直しは、ここでは差し込まない（待っている確かめ直しが次の段を差し込む）。
-        no_progress が NO_PROGRESS に届いたら差し込まない。確かめ直しで同じ崩れが残れば、queue_fix が残った崩れにする（無限に回らない）"""
+        門に採られなかった直しは、ここでは差し込まない（待っている確かめ直しが queue_fix で次の段を差し込む）。
+        no_progress がその工程で試す数（allowed）に届いたら差し込まない。確かめ直しで同じ崩れが残れば、queue_fix が残った崩れにする（無限に回らない）。
+        返す値は知らせ（unchanged_note）に渡す: "retry" はここで次の手を差し込んだ、"recheck" は確かめ直しが次の手を差し込む、
+        "spent" は替える手が尽きた"""
         kk = tkey(i, item)
         no_progress[kk] = no_progress.get(kk, 0) + 1
         nk = max(k + 1, tries.get(kk, 0) + 1)
         tries[kk] = nk
-        if s.get("rejected") or no_progress[kk] >= NO_PROGRESS:
-            return
+        if no_progress[kk] >= allowed(i, item):
+            drop_mends(i, item)
+            return "spent"
+        if s.get("rejected"):
+            return "recheck"
         old = plan.need()
         flaws = list(s.get("flaws", []))
         if pure:
@@ -2491,12 +2514,37 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                    if (x.get("how") or {}).get("op") in PURE_OPS and (x.get("how") or {}).get("op") != how.get("op")]
             if not alt:
                 no_progress[kk] = NO_PROGRESS   # 別の直し方が無い。同じ操作は同じ絵しか出さないので、これ以上は試さない
+                drop_mends(i, item)
                 say(f"「{item}」は、この直し方では絵が変わらず、ほかの直し方もありません")
-                return
+                return "spent"
             plan.insert(alt[:1])
         else:
             plan.insert([step("mend", i, item, flaws=flaws, k=nk, how=how)])
         grew(old)
+        return "retry"
+
+    def drop_mends(i, item):
+        """手が尽きた項目の、まだ描いていない直しを外す（確かめ直しは残し、queue_fix が残った崩れにする）。
+        崩れの数だけ並べた直しを残すと、尽きたあとも並んだ分だけ直しを続けた"""
+        for x in list(plan.steps[plan.pos + 1:]):
+            if x["phase"] == i and x.get("item") == item and x["kind"] == "mend" and x["status"] == "todo":
+                plan.steps.remove(x)
+
+    def allowed(i, item):
+        """この工程でこの項目に試す、続けて進まなかった直しの数。前の工程で手を替え尽くした項目は SPENT_TRIES、
+        ほか（前の工程で尽きていない項目、後の工程で初めて出た項目）は NO_PROGRESS"""
+        return SPENT_TRIES if spent.get(item, i) < i else NO_PROGRESS
+
+    def unchanged_note(diff, nxt, rejected):
+        """空振りと、門や見張りが採らなかった直しの知らせ。next_hand がどちらも進まなかった直しに数えるので、知らせも数えたと言う
+        （数えないと言うと、NO_PROGRESS 回で直しをやめたときに、利用者には理由の分からない打ち切りに見える）。
+        続きは next_hand の返す値（nxt）どおりに言う。採らなかった直しは確かめ直しが次の手を差し込むので、
+        手が尽きていない間に「尽きた」と言うと、知らせと動きが逆になる"""
+        then = {"retry": "次の手で直し直します",
+                "recheck": "確かめ直しで崩れが残れば、次の手で直し直します"}.get(
+            nxt, "替える手が尽きたので、確かめ直しで崩れが残れば残った崩れにします")
+        why = "門や見張りが直しを採らなかったので" if rejected else f"直しで絵がほとんど変わらなかったので（差 {diff}）"
+        return f"{why}、進まなかった直しに数えて、{then}"
 
     def line_integrity(i, row):
         """色・仕上げの工程の出口で、清書の線が埋もれていないか確かめる（利用者の指摘、
@@ -2715,6 +2763,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if kind not in (REDO, WORDS):
             return False
         backs += 1   # 利用者が頼んだ描き直しだけは、この工程の土台から描く
+        no_progress.clear()   # 利用者が描き直しを頼んだので、尽きた手も描き直した絵では試し直す
+        spent.clear()
         added = False
         if kind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
             add = str(ans[1]).strip()
@@ -2858,8 +2908,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if _severity(got_flaws) <= low - PROGRESS_MIN:
                                 best[kk] = _severity(got_flaws)
                                 no_progress.pop(kk, None)
+                                spent.pop(item, None)   # 前の工程で尽きた項目も、進んだので今までどおり NO_PROGRESS 回まで続ける
                             else:
                                 best.setdefault(kk, low)
+                                # 確かめ直し 1 回につき 1 つ数える（0.1.67・c6715cb と同じ）。前に並べた直しを 1 つずつ数えると、
+                                # 離れた 2 つの崩れのある項目は、崩れ 1 つあたりの直しが NO_PROGRESS 回に届かないまま尽きた
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
                         if prev and _severity(got_flaws) > _severity(prev) and before is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
@@ -3142,9 +3195,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
                                 s["status"] = "unchanged"
-                                next_hand(i, item, s, how, k, pure=True)
+                                say(unchanged_note(dd["mean"], next_hand(i, item, s, how, k, pure=True), s.get("rejected")))
                     else:
                         k = int(s.get("k", 0))
                         # 直しの種は別の名前に置く。draw の引数 seed に代入すると、利用者が選んだ構図からの描き直しの種が
@@ -3317,14 +3369,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
-                                # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、囲みを広げ、強さと種を替えて直し直します")
+                                # 絵がほとんど変わらなかった直しは進まなかった直しに数え、強さ・種・囲みを替えた次の段で直し直す
+                                # （同じ入力を繰り返さない）。赤ペンの直しは next_hand を通さないので、次の手を差し込まず数えもしない
                                 s["status"] = "unchanged"
                                 # 見張りに採用されなかった直しは、同じ手（囲みを広げ・強さを上げた描き直し）を
                                 # 繰り返さない。確かめ直しが次の手（mends_for の次の段）を差し込む。
                                 # 同じ手を繰り返すと、確実に効く手（塗り残しを埋める等）に永遠に届かない
                                 if how.get("mask") != "pen":
-                                    next_hand(i, item, s, how, k, pure=False)
+                                    say(unchanged_note(dd["mean"], next_hand(i, item, s, how, k, pure=False), s.get("rejected")))
+                                else:
+                                    say(f"直しで絵がほとんど変わりませんでした（差 {dd['mean']}）。赤ペンの直しは、進まなかった直しには数えません")
                 elif kind == "ask":
                     why = s.get("why", "")
                     flaws = list(s.get("flaws", []))
@@ -3344,6 +3398,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
                         visits[1] += 1
                         tries.clear()
+                        no_progress.clear()   # 利用者が構図からの描き直しを選んだので、尽きた手も新しい構図では試し直す
+                        spent.clear()
                         old = plan.need()
                         plan.restart(1, draws, items_by_phase)
                         grew(old)
