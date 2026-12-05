@@ -190,6 +190,7 @@ class FixBaseInPlaceTest(unittest.TestCase):
         C.request = staticmethod(lambda image, prompt: {"readable": True, "missing": [], "extra": ["skirt"], "judged": False,
                                                          "people": [], "body": []})
         got, said = self.draw(painter, C)
+        self.assertIn("頼んでいない: skirt", got["base"]["flaws"])   # 土台（白紙から描いた 1 枚）の崩れにも数える
         left = list(got["left"]) + list((got.get("asked") or {}).get("left") or [])
         self.assertTrue(any("頼んでいない: skirt" in f for f in left), left)
         self.assertFalse([x for x in said if "として通します" in x], said)
