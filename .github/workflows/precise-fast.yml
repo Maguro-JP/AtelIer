@@ -1,98 +1,57 @@
-# 精度優先の描く工程が絵を壊していないかを、速く見る（小さい組は目安 20 分、precise-real と同じ大きさの組は 約 30 分。2 つを並べて流す）。
-# precise-real は検品と直しを最後まで回すので 1 回 2〜5 時間かかり、描く工程の直しを確かめるには遅すぎた。
-# ここでは人を描ける模型で、描く工程（サムネイル・アタリ・線画・下塗り・影・ディテール）だけを 1 回ずつ流し、
-# 工程ごとの絵と数字（線の途切れ、彩度、紙の明るさ）を artifact とログ（DRAWS の行）に出す。
-# 同じ頼み・同じ種の 1 回描き（AI モードの初めの 1 枚）も並べる。検品はしないので、合否は付けない（絵を目で見る）。
+# 捨てるブランチ（claude/TRY-judge-*）だけで使う形。B-137 の測りの台本だけを流す。マージしない
 name: precise-fast
 on:
   workflow_dispatch:
     inputs:
-      seed:
-        description: 種
-        default: "7"
-      prompt:
-        description: 頼み（英語のタグ）
-        default: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
-  push:
-    branches: ["claude/HOTFIX-precise-**"]
-    paths:
-      - "atelier/ai/phases.py"
-      - "atelier/ai/phase_tools.py"
-      - "atelier/bench/phase_bench.py"
-      - "atelier/qc/hand_check.py"
-      - "tools/gen/hands.py"
-      - "library/handqc/**"
-      - ".github/workflows/precise-fast.yml"
+      reps:
+        description: 繰り返し
+        default: "3"
 permissions:
   contents: read
-concurrency:
-  group: precise-fast-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  precise-fast:
+  judge:
     runs-on: ubuntu-latest
-    timeout-minutes: 180   # 25 歩の見本を種 3 つ描く組が 60 分で打ち切られた（run 46225651281）。中身は減らさず上限を延ばす
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
         include:
-          # 小さい組: 大きさと歩数を絞って速く見る（640x960、12 歩）
-          - name: small
-            size: 640x960
-            steps: "12"
-            ways: draws
-          # 画素の検品の組は外した。60 分の上限で毎回打ち切られ、結果が出なかった（run 46133315625）
-          # 同じ大きさの組: precise-real と同じ大きさ・歩数（768x1152、15 歩）
-          # 直しの組（mends）は、768x1152 で 60 分の上限に掛かるので、要るときに workflow_dispatch で流す
-          # 手の検品の組: 種 6 つの 1 回描きの手を、手の色の前の比べ方と新しい比べ方で測り、手の切り出しと並べて残す
-          # 手の検品の組: 固定の見本（library/handqc）の同じ絵で、前と後の検品を比べる（描き直さないので 1 組で足りる）
-          # 見本を描く組（handgen-<頼み>）は、見本を足すときだけ流す（集めた見本は library/handqc にある）
-          - name: handqc
-            size: 640x960
-            steps: "12"
-            ways: handqc
-            seeds: "1,2,3,4,5,6,7"
-          - name: same
-            size: 768x1152
-            steps: "15"
-            ways: draws
+          - {name: main, how: asis}
+          - {name: prev, how: asis}
+          - {name: enum, how: enum}
+          - {name: enum_list, how: enum_list}
     steps:
       - uses: actions/checkout@v4
-      - name: 置き場を空ける
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: 部品
         run: |
-          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
-          # 窓の部品。言葉の模型の取得（Fetcher）と設定（QSettings）がアプリと同じ道を通るのに要る。アプリの初めての起動が入れる版と同じ
-          sudo apt-get update -q && sudo apt-get install -y -q libegl1   # PySide6 の QtWidgets が読む（atelier-e2e と同じ）
-          pip install -q PySide6-Essentials==6.9.3
-          # 言葉の模型を動かす部品。アプリの初めての起動（atelier/models/first_setup.py の Fetcher._words）と同じ物を、
-          # 同じ置き場（ATELIER_HOME/llm/lib）へ入れる。組み済みの配布物だけを使う（元から組むと数十分かかる）
-          pip install -q --disable-pip-version-check --target "${{ runner.temp }}/cd/llm/lib" --only-binary llama-cpp-python \
+          nproc; free -g
+          pip install -q --disable-pip-version-check --only-binary llama-cpp-python \
             --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python>=0.3.16"
-      - name: 描く工程だけを 1 回ずつ流す
-        env:
-          LLM_HOME: ${{ runner.temp }}/llm
-          ATELIER_HOME: ${{ runner.temp }}/cd
-          ATELIER_FETCH: "1"
-          # 思考の模型（言葉の模型）を利用者の機械と同じく入れる。無いと「頼みの一部か」の判断ができず、利用者の道と違う結果を測った
-          BENCH_THINKER: "1"
-          QT_QPA_PLATFORM: offscreen
-          BENCH_MODEL: cagliostrolab/animagine-xl-4.0
-          BENCH_PROMPT: ${{ inputs.prompt || '1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer' }}
-          BENCH_STEPS: ${{ matrix.steps }}
-          BENCH_SIZE: ${{ matrix.size }}
-          BENCH_SEED: ${{ inputs.seed || '7' }}
-          BENCH_WAYS: ${{ matrix.ways }}
-          BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
-        run: python -u -m atelier.bench.phase_bench fast-out
+          python -c "import llama_cpp; print(llama_cpp.__version__)"
+      - name: 言葉の模型
+        run: |
+          mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
+            https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
+          ls -la m; sha256sum m/*.gguf
+      - name: コード
+        run: |
+          mkdir -p v
+          case "${{ matrix.name }}" in
+            main) git archive 381fdb5 atelier | tar -x -C v ;;
+            prev) git archive df26064 atelier | tar -x -C v ;;
+            *) cp -r atelier v/ ;;
+          esac
+          sha256sum v/atelier/ai/thinker.py v/atelier/ai/engine.py
+      - name: 測る
+        run: python -I -u vcheck/b137measure.py "$PWD/v" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" "${{ matrix.name }}.json" "${{ inputs.reps || '3' }}" "${{ matrix.how }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: precise-fast-${{ matrix.name }}
-          path: fast-out
+          name: b137-${{ matrix.name }}
+          path: ${{ matrix.name }}.json
           retention-days: 7
