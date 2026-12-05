@@ -1243,6 +1243,9 @@ class Painter:
     stop = property(lambda self: STOP.is_set(), lambda self, on: STOP.set() if on else None)
 
     exact_size = False   # 渡された大きさのまま描いて返すか。案を小さく描く回の間だけ Studio が立てる（Studio._drafting）
+    # 描き重ね（refine）と囲みの直し（redraw）で、設定の歩数をそのまま回すか。Pro モードの最初の工程（サムネイル）より後の
+    # 間だけ phases.draw が立て、抜けるときに必ず戻す。AI モード・赤ペン・加工・修正・2 段・おまかせでは立てない（denoise_steps）
+    full_steps = False
 
     def __init__(self, model: str = IMAGE_MODEL, steps: int = 24, size: tuple[int, int] = (832, 1216), guidance: float = 5.0):
         self.model, self.steps, self.size, self.guidance = model, steps, size, guidance
@@ -1911,10 +1914,7 @@ class Painter:
             from diffusers import AutoPipelineForInpainting
             self._inpaint = AutoPipelineForInpainting.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う
         image = redraw_base(image, mask, clean)
-        # 工程の数 × 強さが 1 に届かないと、diffusers は「the number of pipelinesteps is 0」で止まる。
-        # 工程の少ない模型（2 工程）や設定で工程を減らしたとき、顔を整える（0.3）・低い強さで仕上げる（0.25）が毎回落ちたので、
-        # 直す工程が少なくとも 1 つ残る数まで増やす
-        steps = max(self.steps, math.ceil(1 / strength)) if strength > 0 else self.steps
+        steps = denoise_steps(self.steps, strength, self.full_steps)
         # 描くときと同じ札の頼み方（質のタグ、CLIP の長さ、CLIP skip）で直す。直しだけ別の頼み方にすると、絵柄がずれた
         args = dict(prompt=fit_tokens(getattr(pipe, "tokenizer", None), "", english_only(prompt), ""),
                     negative_prompt=negative_for(info, self.avoid),
@@ -1973,7 +1973,7 @@ class Painter:
             from diffusers import AutoPipelineForImage2Image
             self._img2img = AutoPipelineForImage2Image.from_pipe(pipe)   # 読んだ模型の部品をそのまま使う（読み直さない）
             self._img2img_of = pipe
-        steps = max(self.steps, math.ceil(1 / strength)) if strength > 0 else self.steps
+        steps = denoise_steps(self.steps, strength, self.full_steps)
         args = dict(prompt=english_only(prompt), num_inference_steps=steps, strength=strength,
                     generator=torch.Generator("cpu").manual_seed(seed))
         if f.negative:
@@ -2029,6 +2029,22 @@ class Painter:
         self.redraw_plan = plan
         self._check_budget(plan, b)
         return 1.0
+
+
+def denoise_steps(steps: int, strength: float, full: bool = False) -> int:
+    """絵から絵（描き重ね・囲みの直し）で diffusers に渡す num_inference_steps。diffusers は int(渡した歩数 × 強さ) しか回さない。
+    工程の数 × 強さが 1 に届かないと「the number of pipelinesteps is 0」で止まるので（工程の少ない模型や、顔を整える 0.3・
+    低い強さで仕上げる 0.25 が毎回落ちた）、直す工程が少なくとも 1 つ残る数まで増やす。これが印の無いときの式で、前と同じ。
+    full（Pro モードの最初の工程より後）は、回る歩数が設定の歩数になるまで増やす。前は設定 15 歩でも強さ 0.45 の描き重ねは
+    6 歩しか回らず、アタリと線画の割合も掛かって、アタリは 3 歩・線画は 5 歩・下塗りは 7 歩だった（本物の回 47509159553）"""
+    if strength <= 0:
+        return steps
+    n = max(steps, math.ceil(1 / strength))
+    if full:
+        n = max(n, math.ceil(steps / strength))
+        while int(n * strength) < steps:   # 小数の丸めで 1 歩足りない形を残さない
+            n += 1
+    return n
 
 
 def mb_rss() -> float:

@@ -124,8 +124,10 @@ PHASES = [
 NAMES = [p[0] for p in PHASES]
 # サムネイルは土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、サムネイルだけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
-EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
-LINE_STEPS = 0.8      # 線画の描く速さ。清書以降（下塗り・光源・影・ディテール・仕上げ）は割合 1.0 で時間をかける
+EARLY_STEPS = 0.5     # 最初の工程（サムネイル）の描く速さ（工程の数の割合）。歩数を軽くしてよいのはこの工程だけ。
+                      # アタリから後は割合 1.0 で、描き重ね・囲みの直しも設定の歩数をそのまま回す（Painter.full_steps）。
+                      # 前はアタリ 0.5・線画 0.8 で、設定 15 歩の本物の回のアタリは 3 歩・線画は 5 歩しか回らなかった
+                      # （利用者の指示「サムネイル以降は高画質にしろ」、2026-12-05）
 LINE_STRENGTH = 0.6   # 下描き: アタリの線に沿う強さ（T2I-Adapter の効き。0.8 では霞みと枠が出た）
 LINE_INK_KEEP = 0.6   # 線画: ペンなぞりのあと、濃い線の割合が土台のこの割合を切ったら線の暗さを戻す（私の推測）
 REFINE = 0.45         # 下描き: アタリの絵に描き重ねる強さ（色と明るさを残す）
@@ -908,14 +910,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             painter.steps = s0
 
     def stage_steps(i):
-        """工程ごとの描く速さ（工程の数の割合）。序盤（サムネイル・アタリ）はラフで十分なので
-        軽くし、線画は少し軽く、清書以降（下塗り・光源・影・ディテール・仕上げ）は 1.0。
-        時間をかけるべきは線画以降、特に清書以降（利用者の指示、2026-11-27）"""
-        if i <= 2:
-            return EARLY_STEPS
-        if i == 3 or (line_art and i == 4):
-            return LINE_STEPS
-        return 1.0
+        """工程ごとの描く速さ（工程の数の割合）。軽くしてよいのは最初の工程（サムネイル）だけで、アタリから後は 1.0。
+        前はアタリ 0.5・線画 0.8 にしていたが、絵が完成しなかった（利用者の指示「サムネイル以降は高画質にしろ」、2026-12-05）"""
+        return EARLY_STEPS if i <= 1 else 1.0
 
     def hands_of(img, tags=None):
         """手・足・顔の検品。読んだタグ（靴を履いているか）を渡す。タグを渡さないと、靴の先を足の指として数え、
@@ -987,7 +984,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"サムネイル（種 {s}）をそのままアタリにします")
             img = got
         else:
-            s0 = steps(EARLY_STEPS)
+            s0 = steps(stage_steps(2))
             try:
                 tell(rough_prompt())
                 words.append(rough_prompt())
@@ -1015,7 +1012,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}）")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
-        s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
+        s0 = steps(stage_steps(2))   # アタリの下描きの描き重ねも、設定の歩数で描く（軽くしてよいのはサムネイルだけ）
         try:
             d = d_draft(v)
             img = d["image"]
@@ -1178,7 +1175,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, words = st["image"], []
         base_line = img   # ペンでなぞる前の線。なぞった絵の線が薄れたら、暗さをここから戻す
         s = st["seed"] + v * 1000
-        s0 = steps(LINE_STEPS)   # 線画は少し軽く描く。時間をかけるのは清書以降
+        s0 = steps(stage_steps(3))   # 線画も設定の歩数で描く（軽くしてよいのはサムネイルだけ）
         try:
             if can_refine:
                 say("ラフをペンでなぞって、線画を描いています")
@@ -2745,11 +2742,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     entry_step = dict(st)
     left_now: list = []
+    # 最初の工程（サムネイル）より後の描き重ね・囲みの直しは、設定の歩数をそのまま回す（Painter.full_steps）。
+    # 印は工程ごとに立て直し、抜けるとき（止める・例外を含む）は必ず前の値に戻す。AI モード・赤ペン・加工には残さない
+    had_full = "full_steps" in getattr(painter, "__dict__", {})
+    full_was = getattr(painter, "full_steps", None)
     try:
         while not plan.done():
             stop()
             s = plan.current()
             i, item, kind = s["phase"], s.get("item", ""), s["kind"]
+            painter.full_steps = i >= 2
             entry_step = dict(st)   # 打ち切られたら、この工程に入ったときの土台から続ける
             step_mend_before = mend_before.copy()
             step_moved = moved.copy()
@@ -3402,6 +3404,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                       "total": total, "need": plan.need()}, ensure_ascii=False, indent=1, default=str),
                                           encoding="utf-8")
         raise
+    finally:
+        if had_full:
+            painter.full_steps = full_was
+        else:
+            try:
+                del painter.full_steps   # 描き手が自分で持っていなかった印は消す（Painter は class の False に戻る）
+            except AttributeError:
+                pass
     rows = [final[k] for k in range(n) if final.get(k) is not None]
     # 最終チェック（仕上げの後、完成の前）: 清書より後の直しで消えた線が無いかを見る。
     # 線は清書のレイヤーに残っているので、途切れた線分（残っている線に両端がつながる物）

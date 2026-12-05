@@ -4371,6 +4371,17 @@ class FinishPartsMendTest(unittest.TestCase):
         self.assertTrue(any("手" in f for f in got["left"]))                      # 直し切れない崩れは、残った崩れとして正直に残る（黙って合格にしない）
 
 
+def _phase_now():
+    """呼び出し元の draw の主ループの工程の名前（主ループの外なら None）"""
+    import inspect
+    fr = inspect.currentframe()
+    while fr is not None:
+        if fr.f_code.co_name == "draw" and "plan" in fr.f_locals and "i" in fr.f_locals:
+            return phases.NAMES[fr.f_locals["i"]]
+        fr = fr.f_back
+    return None
+
+
 class LineStageRedrawScaleTest(unittest.TestCase):
     """線の段階（ラフ・アタリ・線画）の直しは、絵を広げずに描く。広げる（1.5 倍）のは
     細部の画素数を稼ぐためだが、線だけの絵にその理由は無く、画素数 2.25 倍の時間が
@@ -4408,8 +4419,9 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
         class ScalePainter(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                # (その直しの描く速さ, 広げ) の組で残す。速さは工程で決まる（アタリ 10、線画 16、清書以降 20）
-                self.scales = getattr(self, "scales", []) + [(self.steps, kw.get("max_scale"))]
+                # (その直しの工程の名前, 広げ) の組で残す。前は工程を描く速さ（アタリ 10、線画 16、清書以降 20）で見分けていたが、
+                # サムネイルより後は速さを割らなくなった（2026-12-05）ので、主ループの工程の番号で見分ける
+                self.scales = getattr(self, "scales", []) + [(_phase_now(), kw.get("max_scale"))]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         painter = ScalePainter()
@@ -4460,23 +4472,24 @@ class LineStageRedrawScaleTest(unittest.TestCase):
         # hands の呼び出し順: 1=土台の計測（アタリの確かめは土台と同じ構図の間、この計測を使い回す）, 2=線画の確かめ, 3=仕上げの確かめ
         got = self.run_with(1)   # 手がずっと崩れる。アタリで直りきらないので、サムネイルと土台から描き直して何度も直す（F58）
         self.assertTrue(got)
-        # 線の段階（速さ 10・16）の直しは広げない。清書以降（速さ 20）の直し——仕上げの手の直しを含む——は広げる
-        self.assertTrue(all(sc == 1.0 for st_, sc in got if st_ < 20), got)
-        self.assertTrue(all(sc is None for st_, sc in got if st_ == 20), got)
-        self.assertTrue(any(st_ < 20 for st_, _sc in got), got)   # 線の段階の直しが実際に起きている
+        # 線の段階（〜線画）の直しは広げない。清書以降の直し——仕上げの手の直しを含む——は広げる
+        line_stage = tuple(phases.NAMES[1:4])   # 最初の工程・アタリ・線画（工程の名前が変わっても番号で取る）
+        self.assertTrue(all(sc == 1.0 for ph, sc in got if ph in line_stage), got)
+        self.assertTrue(all(sc is None for ph, sc in got if ph not in line_stage), got)
+        self.assertTrue(any(ph in line_stage for ph, _sc in got), got)   # 線の段階の直しが実際に起きている
         self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しも広げない（パーツは線画で直さない）
 
     def test_finish_stage_mends_keep_the_upscale(self):
         # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
         # 模型の描き直しが 2 回とも差 0.0 だったため）。描き直しに進んだ分は今までどおり広げる
-        self.assertEqual(self.run_with(10 ** 6, shrink=True), [(20, None), (20, None)])
+        self.assertEqual(self.run_with(10 ** 6, shrink=True), [("仕上げ", None), ("仕上げ", None)])
 
 
 class StageStepsTest(unittest.TestCase):
-    """描く速さは工程で分ける。序盤（サムネイル・アタリ）はラフで十分なので軽くし、
-    線画は少し軽く、清書以降（仕上げなど）はそのまま。時間をかけるべきは線画以降、
-    特に清書以降で、序盤のアタリを線画や清書と同じレベルまで仕上げようとしない
-    （利用者の指示、2026-11-27）。直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
+    """描く速さを軽くしてよいのは最初の工程（サムネイル）だけ。アタリから後は設定の速さのまま描き、
+    描き重ね・囲みの直しも設定の歩数をそのまま回す（Painter.full_steps を立てる）。前はアタリ 0.5・線画 0.8 に割っていたが、
+    絵が完成しなかった（利用者の指示「サムネイル以降は高画質にしろ」、2026-12-05。前の指示 2026-11-27 の配分を置き換えた）。
+    直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
 
     def run_with(self, bad_from, on_step=None, shrink=False):
         seen = {"hands": 0}
@@ -4511,6 +4524,7 @@ class StageStepsTest(unittest.TestCase):
 
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 self.seen_steps = getattr(self, "seen_steps", []) + [self.steps]
+                self.seen_full = getattr(self, "seen_full", []) + [getattr(self, "full_steps", False)]
                 self.seen_preview = getattr(self, "seen_preview", []) + [on_step is not None]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -4521,14 +4535,15 @@ class StageStepsTest(unittest.TestCase):
                         say=lambda _s: None, checks=C, on_step=on_step)
         return painter
 
-    def test_atari_mends_are_light_and_previewed(self):
+    def test_atari_mends_use_full_steps_and_are_previewed(self):
         painter = self.run_with(1, on_step=lambda *_a: None)   # 崩れは土台の計測（1 回目）から。アタリの確かめは土台と同じ構図の間、その計測を使い回す
         self.assertTrue(painter.seen_steps)
-        # アタリの直しは半分の速さ（10）。この絵は仕上げでも手の直しが起きるので、その分は清書以降の速さ（20）。
-        # 直しが起きるのはアタリと仕上げだけ（線画の速さ 16 は混ざらない）
-        self.assertTrue(all(s in (10, 20) for s in painter.seen_steps), painter.seen_steps)
-        self.assertIn(10, painter.seen_steps)
+        # アタリの直しも仕上げの直しも、設定の速さ（20）のまま描き、設定の歩数をそのまま回す印が立っている
+        self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)
+        self.assertTrue(all(painter.seen_full), painter.seen_full)
         self.assertTrue(all(painter.seen_preview))   # 直しの間も途中の絵が出る（筆が止まらない）
+        self.assertEqual(painter.steps, 20)
+        self.assertFalse(getattr(painter, "full_steps", False))   # 描き終えたら印は戻る
 
     def test_finish_mends_use_full_steps(self):
         painter = self.run_with(10 ** 6, shrink=True)   # 仕上げの「縮めて見る」の直し
