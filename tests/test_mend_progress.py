@@ -8,6 +8,10 @@
 5. 進みの物差しを手の数にしても、見張り（出口の見張り、責任の判定、直しで崩れが増えたときの戻し、土台と最後の絵の比べ）は
    崩れた手の中の変わり方（新しい崩れ、指の本数のずれの広がり）を見逃さない。前は手の数だけで比べ、崩れた手に新しい崩れが
    出ても、4 本が 7 本になっても 1 → 1 で働かなかった
+6. 見張りは、1 つの手を直しきった直しを、残った手の文が揺れた（数えられない が 6 本 になった）ことで戻さない。
+   前の直しでは種類が入れ替わっただけで「崩れが増えた」と読み、本物の回の並びで崩れた手を 2 つ残して止まった
+7. 見張りは、前の版の物差しが働いていた変わり方（番号の無い手の文の数が増えた）と、前の版が見逃した変わり方
+   （親指の外に見える指が減った、6 本の手が読めなくなった）を見逃さない
 """
 import os
 import sys
@@ -59,7 +63,11 @@ class HandSeverityTest(unittest.TestCase):
         self.assertEqual(phases._severity(["体から離れている物がある（124 個）"]), 125.0)
         self.assertEqual(phases._severity(["ゴミがある（2349 個）"]), 2350.0)
         self.assertEqual(phases._compare_severity(["ゴミがある（758 個）"]), 1.0)
-        self.assertEqual(phases._severity(["足 1: 足の指 6 本"]), phases._severity(["足 1: 足の指 6 本"]))
+        # 足は手と違い、前の版と同じく（）の中の数を足す（1 文 + 6 = 7）
+        foot = ["足 1: 指が多い（6 本。5 本のはず）"]
+        self.assertEqual(items.item_of(foot[0]), "足")
+        self.assertEqual(phases._severity(foot), 7.0)
+        self.assertEqual(phases._severity(foot), phases._count_severity(foot))
         mixed = ["手 1: 指が 6 本", "体から離れている物がある（2 個）"]
         self.assertEqual(phases._severity(mixed), 1.0 + 3.0)
 
@@ -134,6 +142,70 @@ class HandWorseTest(unittest.TestCase):
         self.assertTrue(phases._worse([], ["手 1: 肌の手の色 0.31（0.4〜0.9）"]))
         self.assertTrue(phases._worse(["体から離れている物がある（2 個）"], ["体から離れている物がある（5 個）"]))
         self.assertFalse(phases._worse(["ゴミがある（10 個）"], ["ゴミがある（10 個）"]))
+
+
+COUNTLESS = "指を数えられない（指が 3 本にしか見えない）"
+
+
+class HandGuardAgreesWithProgressTest(unittest.TestCase):
+    def test_fixing_one_hand_is_not_worse_even_if_the_other_hand_reads_differently(self):
+        # 本物の回 47524766270 の job.log の並び: 2 つの手が数えられない → 手 2 だけが 6 本（手 1 は直った）
+        before = ["手 1: " + COUNTLESS, "手 2: " + COUNTLESS]
+        after = ["手 2: " + SIX[5:]]
+        self.assertLessEqual(phases._severity(after), phases._severity(before) - phases.PROGRESS_MIN)
+        self.assertFalse(phases._worse(before, after, 0.0))
+        # 前の版（0.1.134）の物差しも 8 → 7 で採っていた
+        self.assertLess(phases._count_severity(after), phases._count_severity(before))
+
+    def test_progress_and_revert_never_disagree_on_hands(self):
+        before = [SIX, "手 2: " + STUCK[5:]]
+        after = [UNREADABLE]
+        self.assertLessEqual(phases._severity(after), phases._severity(before) - phases.PROGRESS_MIN)
+        self.assertFalse(phases._worse(before, after, 0.0))
+
+    def test_changes_the_old_measure_caught_are_still_caught(self):
+        # 番号の無い手の文の数が増えた（前の版は 4 → 5 で働いていた）
+        self.assertTrue(phases._worse(["指がくっついている（3 本）"], ["指がくっついている（4 本）"], 0.0))
+        self.assertGreater(phases._count_severity(["指がくっついている（4 本）"]),
+                           phases._count_severity(["指がくっついている（3 本）"]))
+
+    def test_changes_the_old_measure_missed_are_caught(self):
+        # 親指の外に見える指が減った（前の版は 4 → 3 で良くなったと読んでいた）
+        few = "手 1: 指を数えきれない（親指の外に {} 本しか見えない。指が足りないか重なっている）"
+        self.assertTrue(phases._worse([few.format(3)], [few.format(2)], 0.0))
+        self.assertFalse(phases._worse([few.format(2)], [few.format(3)], 0.0))
+        self.assertLess(phases._count_severity([few.format(2)]), phases._count_severity([few.format(3)]))
+        # 6 本の手が読めない手になった（前の版は 7 → 1 で良くなったと読んでいた）
+        self.assertTrue(phases._worse([SIX], [UNREADABLE], 0.0))
+        self.assertLess(phases._count_severity([UNREADABLE]), phases._count_severity([SIX]))
+
+
+class HandMendNotRevertedTest(unittest.TestCase):
+    def test_mend_that_fixes_one_hand_is_kept(self):
+        class Marking(Painter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                box = mask.convert("L").getbbox() if mask is not None else None
+                if box:
+                    out.putpixel(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), MARK)
+                return out
+
+        class C(make_checks()):
+            @staticmethod
+            def hands(image, prompt):
+                marked = MARK in [c for _n, c in (image.convert("RGB").getcolors(1 << 16) or [])]
+                if marked:   # 直しのあと: 手 1 は直り、手 2 は 6 本と読める
+                    return {"readable": True, "bad": ["手 2: " + SIX[5:]], "feet": [], "faces": [],
+                            "hands": [{"box": [10, 10, 30, 30], "bad": [], "seen": True},
+                                      {"box": [34, 10, 54, 30], "bad": [SIX[5:]], "seen": True}]}
+                return {"readable": True, "bad": ["手 1: " + COUNTLESS, "手 2: " + COUNTLESS], "feet": [], "faces": [],
+                        "hands": [{"box": [10, 10, 30, 30], "bad": [COUNTLESS], "seen": True},
+                                  {"box": [34, 10, 54, 30], "bad": [COUNTLESS], "seen": True}]}
+
+        _got, said = run(Marking(), C)
+        self.assertTrue([s for s in said if "崩れた所の囲みの中だけを直しています" in s], said)
+        # 手 1 を直しきった直しを「崩れが増えた」で戻さない
+        self.assertFalse([s for s in said if "「手」の直しで崩れが増えたので" in s], said)
 
 
 class GuardSeesHandChangeTest(unittest.TestCase):

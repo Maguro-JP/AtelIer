@@ -365,43 +365,89 @@ def _severity(flaws) -> float:
     return total + len(hands)
 
 
+def _count_severity(flaws) -> float:
+    """前の版（0.1.134）の崩れの重さ。文の数に、（）の中の最初の数（1 以上）を足したもの（手の文も同じ）。
+    線画から後の出口の見張り（shape_guard）は、2026-12-06 の決めたことで 0.1.134 のままにするので、この物差しで比べる。
+    足など手でない項目は、今の _severity もこれと同じ数え方をする"""
+    total = float(len(flaws))
+    for f in flaws:
+        for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", str(f)):
+            if float(n) >= 1:
+                total += float(n)
+    return total
+
+
 _HAND_HEAD = re.compile(r"^手 ?(\d+) ?[:：] ?")
 _SHOULD_BE = re.compile(r"(\d+) ?本。(\d+) ?本のはず")
+_ONLY_SEEN = re.compile(r"(\d+) ?本しか見えない")
 _GHOST = re.compile(r"^指の間に薄い指がある（(\d+)")
+_UNREAD_HAND = ("読めない", "手の形が読めない", "指を数えられない")
+OUTSIDE_THUMB = 4   # 親指の外の指の本数（tools/gen/hands.py の「4 本のはず」）
 
 
-def _hand_marks(flaws) -> dict:
-    """手の崩れを、崩れの種類（文から数を除いた物）ごとに、手ごとのずれの大きさの並び（大きい順）にまとめる。
-    手の番号は検品が見つけた順で、直しのあとに入れ替わることがあるので、番号では突き合わせない。
-    ずれの大きさは、決まった本数との差（「6 本。4 本のはず」なら 2）と、透けた指の本数だけを数え、ほかの文は 0 にする
-    （「親指の外に 2 本しか見えない」の 2 のように、多いほど良い数もあるため）"""
+def _hand_lines(flaws) -> list:
+    """手の崩れの文を (手, 文の本体) にする。番号の無い文は 1 文を 1 つの手にする（_severity と同じ数え方）"""
     from atelier.ai import phase_items as items
-    marks: dict = {}
-    for f in flaws:
+    out = []
+    for k, f in enumerate(flaws):
         text = str(f)
         if items.item_of(text) != "手":
             continue
-        body = _HAND_HEAD.sub("", text)
-        kind = re.sub(r"\d+(?:\.\d+)?", "#", body)
-        m = _SHOULD_BE.search(body)
-        g = _GHOST.match(body)
-        size = abs(int(m.group(1)) - int(m.group(2))) if m else (int(g.group(1)) if g else 0)
-        marks.setdefault(kind, []).append(size)
-    return {k: sorted(v, reverse=True) for k, v in marks.items()}
+        head = _HAND_HEAD.match(text)
+        out.append((head.group(1) if head else ("文", k), _HAND_HEAD.sub("", text)))
+    return out
+
+
+def _hand_mark(body: str):
+    """手の文の (種類, 大きさ)。種類は文から数を除いた物で、決まった本数との差を書いた文は「本数」などにまとめる
+    （「指が多い（6 本。4 本のはず）」と「指が足りない（3 本。4 本のはず）」は同じ物差しで比べる）。
+    大きさは、決まった本数とのずれ（「6 本。4 本のはず」は 2、「親指の外に 2 本しか見えない」は 4 との差の 2）、
+    透けた指の本数、ほかの文は（）の中の 1 以上の数の和。指の本数そのものは多いほど悪いわけではないので、ずれにして比べる。
+    読めない手の文の数（手のひらの大きさなど）は良し悪しの向きが決まらないので 0 にする"""
+    m = _SHOULD_BE.search(body)
+    if m:
+        return "本数", abs(int(m.group(1)) - int(m.group(2)))
+    m = _ONLY_SEEN.search(body)
+    if m:
+        return "見えない本数", max(0, OUTSIDE_THUMB - int(m.group(1)))
+    m = _GHOST.match(body)
+    if m:
+        return "薄い指", int(m.group(1))
+    kind = re.sub(r"\d+(?:\.\d+)?", "#", body)
+    if body.startswith(_UNREAD_HAND):
+        return kind, 0.0
+    return kind, sum(float(n) for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", body) if float(n) >= 1)
 
 
 def _hands_worse(before, after) -> bool:
-    """手の崩れが、前より悪くなったか。進みの物差し（_severity）は崩れた手の数だけを見るので、すでに崩れた手に
-    新しい崩れが出たとき（6 本に指のくっつきが足された）や、崩れの種類が変わったとき（4 本が 7 本、6 本が読めない）を
-    1 → 1 で見逃す。見張り（出口の見張り、責任の判定、直しで崩れが増えたときの戻し、土台と最後の絵の比べ）はこれも見る。
-    前は文の中の指の本数を足した重さで比べ、6 本が読めない手になると 7 → 1 で良くなったと読んでいた。
-    ここでは種類の入れ替わりを、どちら向きでも悪くなったと読む（読めない手と 6 本の手は、どちらも軽くない）"""
-    b, a = _hand_marks(before), _hand_marks(after)
-    for kind, sizes in a.items():
-        old = b.get(kind, [])
+    """手の崩れが、前より悪くなったか（見張りの物差し）。
+    まず崩れた手の数で比べる（進みの物差し _severity と同じ）。減ったら、残った手の崩れの種類が変わっていても悪くなったとは
+    読まない。検品の文は確かめ直しのたびに揺れる（数えられない、6 本、読めない）ので、1 つの手を直しきった直しを、残った手の
+    文が変わったことで戻すと、手の直しがほとんど採られなくなった。増えたら悪くなった。
+    同じ数のときは、崩れた手の中の変わり方を見る。1 つの手の崩れの文が増えた、ある種類の崩れの文が増えた（6 本の手が
+    読めない手になった、読めない手が 6 本の手になった。読めない手は 6 本の手より軽くない）、同じ種類の崩れの大きさ
+    （決まった本数とのずれ、文の中の数）が増えた、のどれかで悪くなったと読む。
+    手の番号は検品が見つけた順で、直しのあとに入れ替わることがあるので、番号では突き合わせない"""
+    from collections import Counter
+    b, a = _hand_lines(before), _hand_lines(after)
+    hb, ha = {h for h, _t in b}, {h for h, _t in a}
+    if len(ha) != len(hb):
+        return len(ha) > len(hb)
+    per_b = sorted(Counter(h for h, _t in b).values(), reverse=True)
+    per_a = sorted(Counter(h for h, _t in a).values(), reverse=True)
+    if any(x > y for x, y in zip(per_a, per_b)):
+        return True
+    marks_b: dict = {}
+    marks_a: dict = {}
+    for lines, marks in ((b, marks_b), (a, marks_a)):
+        for _h, t in lines:
+            kind, size = _hand_mark(t)
+            marks.setdefault(kind, []).append(size)
+    for kind, sizes in marks_a.items():
+        old = sorted(marks_b.get(kind, []), reverse=True)
         if len(sizes) > len(old):
             return True
-        if any(x > y for x, y in zip(sizes, old)):
+        if any(x > y for x, y in zip(sorted(sizes, reverse=True), old)):
             return True
     return False
 
@@ -2656,7 +2702,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         after_f = shape_of(cur)
         if before_f is None or after_f is None:
             return
-        if not _worse(before_f, after_f):
+        if _count_severity(after_f) <= _count_severity(before_f) + 0.5:
+            # 0.1.134 と同じ比べ（2026-12-06 の決めたことで出口の見張りは変えない）。進みの物差し _severity を使うと、
+            # 崩れた手の中の変わり方（6 本に指のくっつきが足された）を 1 → 1 で見逃す
             return
         new = [f for f in after_f if f not in before_f] or list(after_f)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
@@ -2911,6 +2959,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 got_flaws = prev
                                 s["reverted"] = True
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
+                        if prev and before is not None and not s.get("reverted") and _worse(prev, got_flaws, 0.0):
+                            # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）。
+                            # 進みの比べより先に見る。後に見ると、進んだと数えて一番軽い所を採らなかった絵の重さにしたあとで
+                            # 戻すことになり、数えと絵が食い違う。戻した直しは、進まなかった直しとしてここで 1 回だけ数える
+                            say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
+                            got_flaws = prev
+                            s["reverted"] = True
+                            if was_moved:
+                                no_progress[kk] = no_progress.get(kk, 0) + 1
                         if prev and got_flaws and was_moved and not s.get("reverted"):
                             # 責任の判定で戻した直しは、上で 1 回数えた。戻した絵の重さは直す前と同じなので、ここで比べると
                             # 同じ直しをもう 1 回数え、2 回の試しで「3 回続けて」と出て止まっていた
@@ -2924,11 +2981,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 best.setdefault(kk, low)
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
-                        if prev and _worse(prev, got_flaws, 0.0) and before is not None:
-                            # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
-                            say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
-                            got_flaws = prev
-                            s["reverted"] = True
                         if s.get("reverted") and before is not None:
                             # 絵と検品結果を一緒に戻す。捨てた絵の枠で次の直しを組まない。
                             res, original = before
