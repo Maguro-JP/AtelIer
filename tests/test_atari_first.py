@@ -169,16 +169,16 @@ class AtariUntilFixedTest(unittest.TestCase):
         self.assertEqual(kept["redo"], got["redo"])
 
     def test_words_do_not_change_when_redrawing(self):
-        """描き直しで替えるのは種だけ。模型に渡す言葉は、頼みの訳と工程の画材の言葉のまま"""
+        """描き直しで替えるのは種だけ。模型に渡す言葉は、頼みの訳のまま（工程の画材の言葉も足さない）"""
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
         got, said, _ = run(painter, C)
         self.assertTrue(got["redo"])
-        allowed = {PROMPT, f"{PROMPT}, {phases.ROUGH_WORDS}", f"{PROMPT}, {phases.PEN_WORDS}"}
+        allowed = {PROMPT}
         told = [m[len(phases.WORDS_NOTE):] for m in said if m.startswith(phases.WORDS_NOTE)]
         from atelier.ai.engine import emphasize
-        allowed.add(emphasize(f"{PROMPT}, {phases.ROUGH_WORDS}", ["red scarf"]))   # 描かれていない物を強める言葉（今までの直しと同じ）
-        for w in told:   # 手・足・顔の囲みの直しも、決まった直しの言葉に置き換えず、頼みの訳と画材の言葉のまま
+        allowed.add(emphasize(PROMPT, ["red scarf"]))   # 描かれていない物を強める言葉（今までの直しと同じ）
+        for w in told:   # 手・足・顔の囲みの直しも、決まった直しの言葉に置き換えず、頼みの訳のまま（画材の言葉も足さない）
             self.assertTrue(w in allowed, w)
         scratch = [p for p, _s in painter.calls if isinstance(p, str)]
         self.assertTrue(scratch)
