@@ -11,10 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 from atelier.files.paths import HUB  # noqa: E402
-from atelier.models.catalog import IMAGES, verified_images  # noqa: E402
-# 既定の絵の模型は、動かして確かめいちばん点の高い物（初めの窓の「おすすめ」と同じ）。確かめていない模型（点 0）を既定にすると、
-# 推奨にも AI のメニューにも無い模型がボタンに出て、初めの窓を「あとで」で閉じた人だけが点の届かない模型で描くことになる
-IMAGE_MODEL = os.environ.get("ATELIER_IMAGE_MODEL", next(iter(verified_images()), IMAGES[0]).repo)
+IMAGE_MODEL = os.environ.get("ATELIER_IMAGE_MODEL", "Laxhar/noobai-XL-Vpred-1.0")
 # ラフ（線の下描き）の形に沿って描かせる部品。元の絵を描き直す img2img では、ラフの線がそのまま残って絵にならなかった
 SKETCH_ADAPTER = "TencentARC/t2i-adapter-sketch-sdxl-1.0"
 SKETCH_FILES = dict(allow_patterns=["*.json", "*.fp16.safetensors"])

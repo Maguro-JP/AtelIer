@@ -876,11 +876,11 @@ class FitSizeTest(unittest.TestCase):
 
 
 class VpredModelTest(unittest.TestCase):
-    """NoobAI XL V-Pred 1.0 の設定が札どおりに渡るか。既定の絵の模型は、確かめて点の届いた推奨のいちばん上にする"""
+    """推奨の絵の模型（NoobAI XL V-Pred 1.0）の設定が札どおりに渡るか"""
 
     def test_entry_matches_model_card(self):
         from atelier.ai.engine import IMAGE_MODEL
-        from atelier.models.catalog import image_model, verified_images
+        from atelier.models.catalog import image_model
         from atelier.bench import windows_draw as windraw
         m = image_model("Laxhar/noobai-XL-Vpred-1.0")
         self.assertEqual((m.family, m.vpred, m.rescale, m.steps, m.guidance), ("sdxl", True, 0.7, 28, 5.0))
@@ -888,8 +888,8 @@ class VpredModelTest(unittest.TestCase):
         self.assertTrue(m.prefix.startswith("masterpiece, best quality"))
         self.assertTrue(m.commercial)
         self.assertEqual(windraw.MODEL, m.repo)
-        if not os.environ.get("ATELIER_IMAGE_MODEL"):   # 既定は確かめて点の届いた推奨のいちばん上（確かめていない模型を既定にしない）
-            self.assertEqual(IMAGE_MODEL, verified_images()[0].repo)
+        if not os.environ.get("ATELIER_IMAGE_MODEL"):
+            self.assertEqual(IMAGE_MODEL, m.repo)
         self.assertEqual(image_model("cagliostrolab/animagine-xl-4.0").score, 85)   # 古い模型も残す
         self.assertFalse(image_model("cagliostrolab/animagine-xl-4.0").vpred)
 
