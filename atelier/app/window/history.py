@@ -132,6 +132,15 @@ class HistoryMixin:
         self._record()
 
     # ---- 絵ごとの作業を残す・戻す（atelier/files/work_keep.py） ----
+    @property
+    def work_key(self):
+        """今の絵の作業を残す置き場の鍵。キャンバスが持ち、絵が丸ごと替わる 1 手と一緒に元に戻す・やり直す（Canvas.work_key）"""
+        return getattr(self.canvas, "work_key", None)
+
+    @work_key.setter
+    def work_key(self, key):
+        self.canvas.work_key = key
+
     def work_save(self, wait: bool = False):
         """今の絵の作業を残す。絵を替える前と閉じる前に呼ぶ。隠した赤ペンの直しのレイヤーも、元に戻した直しのやり直すの記録も、
         そのまま残す（隠すのは利用者が見比べるための操作で、消すのは利用者がレイヤーの欄で消したときだけ。
@@ -150,6 +159,7 @@ class HistoryMixin:
         mem = self.__dict__.setdefault("_work_mem", {})
         mem.pop(key, None)
         mem[key] = (state, workkeep.undo_of(self.canvas))
+        self.canvas.work_kept()   # 残した作業がこの絵の一番新しい作業。ほかの絵の記録に積んである前の状態へ戻っても、これを古い絵で上書きしない
         while len(mem) > workkeep.KEEP_UNDO:
             mem.pop(next(iter(mem)))   # 古い絵から忘れる（レイヤーと印はファイルから戻る。元に戻すの記録だけが無くなる）
         base = self.__dict__.setdefault("_work_base", {})
@@ -235,7 +245,12 @@ class HistoryMixin:
     def work_open(self, key: str) -> bool:
         """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False。
         残っているのに読めなければ、キャンバスに触らず ValueError（呼ぶ側は絵を出すのを止める。False と同じに扱って絵だけを出すと、
-        次の保存が読めなかった作業のファイルを消すか上書きする）"""
+        次の保存が読めなかった作業のファイルを消すか上書きする）。
+        今の絵が絵ごとの作業に残っていない物（work_key が無い。新しいキャンバス、手元の絵、作業ファイル）なら、
+        work_save はそれをどこにも書かない。そこで今の絵を 1 手として積み、「元に戻す」で戻せるようにする（画像を開く show_image と同じ）。
+        前は作業を戻すときに元に戻すの記録ごと捨てたので、保存していない絵が確かめも無く消え、全部元に戻しても戻らなかった。
+        戻す絵の覚えている元に戻すの記録はその上に重ねる。記録は ("one", 番号, 絵) を直前の並びに当てるので、
+        今の絵の記録と今の絵の丸ごとの 1 手を下に、戻す絵の記録を上に置けば、どの手も自分の絵の並びに当たる"""
         from atelier.files import work_keep as workkeep
         mem = self.__dict__.setdefault("_work_mem", {}).get(str(key))
         state, undo = mem if mem else (None, None)
@@ -244,7 +259,15 @@ class HistoryMixin:
             state = workkeep.read(str(key))
             if state is None:
                 return False
-        workkeep.apply(self.canvas, state, undo)
+        c = self.canvas
+        if not getattr(self, "work_key", None) and c.layers:
+            # 鍵（None）も一緒に積む。元に戻すでこの絵へ戻れば鍵も外れ、開いた絵の作業にこの絵を書かない。
+            # 絵が丸ごと替わるので赤ペンの印と保存先も積む（作業ファイルを開くときと同じ whole）。積まないと、大きさの違う絵へ戻ると
+            # rebuild が印を消してやり直しても戻らず、同じ大きさなら開いた絵の印が描いていた絵に残った
+            c.snapshot_all(whole=True)
+            u, un, r, rn = undo if undo is not None else ((), (), (), ())
+            undo = (list(c.undo_stack) + list(u), list(c.undo_names) + list(un), list(r), list(rn))
+        workkeep.apply(c, state, undo)
         self.work_key = str(key)
         self._refresh_layers()
         return True
