@@ -307,6 +307,10 @@ class AiDrawingMixin:
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
         # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
         self._dismiss_pick()   # 前の回の選ぶ窓が開いたままなら片付ける（どれも採用しなかった扱い）
+        if mode == 0:
+            self.blank_for_new_drawing()   # 全く違う絵は白紙から描く。前の絵に重ねない（前の絵は元に戻すで戻る）
+        else:
+            self._blank_turn = None   # ラフから・直すはキャンバスの絵を元にする
         self._picking = self._proposals() > 1
         if self._picking:
             seeds = [seeds[0] + i for i in range(self._proposals())]

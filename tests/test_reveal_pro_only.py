@@ -2,7 +2,7 @@
 
 決まり: 筆で魅せるのは、Pro モード（工程に分けて描く）で描いている回の工程の絵と、その回の結果だけ。
 AI モード・Select モードで描いた結果、加工（透過・エフェクト・整える道具など）の結果、修正（赤ペンの直し）の結果は、
-置いたら筆を通さず、その場でキャンバスに出す。途中の絵は重ね絵でそのまま出す。描き方の設定が Pro モードのままでも、
+置いたら筆を通さず、その場でキャンバスに出す。途中の絵はキャンバスに出さない（普通の生成 AI と同じく、仕上がった絵を 1 回で置く）。描き方の設定が Pro モードのままでも、
 加工・修正の結果は筆を通さない。前の Pro モードの回の筆が動いている所・覆いが残っている所へ置くときは、
 筆を終わらせて覆いを外し、置いた結果を隠さない。
 
@@ -35,7 +35,6 @@ from tests.test_draw import wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import figure  # noqa: E402
 
 DONE = LW.DONE          # 偽の模型（LW.GatePainter）が描き終えた絵の色
-MID = (90, 90, 160)     # 同じ偽の模型が、描いている途中に 1 枚だけ出す途中の絵の色
 
 
 def overlay_on(w) -> bool:
@@ -182,26 +181,30 @@ class Base(LW.Base):
         self.assertTrue(np.array_equal(got, want), f"{what}: 画面に見えている絵が結果の絵と違う")
 
 
-class AiModeTest(Base):
-    """AI モードで描く。途中の絵は重ね絵でそのまま出て、結果は置いた所ですぐ見える"""
+def thumb_shown(w) -> bool:
+    """進みのポップアップに途中の絵の小さい絵が出ているか"""
+    thumb = w.progress_popup.thumb
+    pm = thumb.pixmap()
+    return not thumb.isHidden() and pm is not None and not pm.isNull()
 
-    def test_preview_is_plain_overlay_and_result_appears_at_once(self):
+
+class AiModeTest(Base):
+    """AI モードで描く。途中の絵はキャンバスにもポップアップにも出さず、結果は置いた所ですぐ見える"""
+
+    def test_preview_is_not_shown_and_result_appears_at_once(self):
         w = self.w
         frames = len(w.recorder.frames)
         with Watch(w) as seen:
             self.start()   # 偽の模型が途中の絵を 1 枚出して待っている所
-            self.wait(lambda: overlay_on(w), "途中の絵がキャンバスに出ない")
-            # (c) 途中の絵は筆を通さず、重ね絵でそのまま出る
+            self.wait(lambda: len(w.recorder.frames) > frames, "途中の絵が窓に届かない（タイムラプスに残っていない）")
+            # (c) 途中の絵は筆も重ね絵も通さず、キャンバスに出さない
+            self.assertFalse(overlay_on(w), "AI モードの途中の絵をキャンバスに重ねた")
             self.assertEqual(seen.shows, [], "AI モードの途中の絵に筆の見せ方を通した")
             self.assertEqual(seen.covers, 0)
             player = getattr(w, "_phase_player", None)
             self.assertFalse(player is not None and player.active(), "AI モードの途中の絵で筆が動いている")
-            self.assertEqual(center(on_screen(w)), MID)
-            # 進みのポップアップの小さい絵とタイムラプスの記録は今までどおり
-            thumb = w.progress_popup.thumb.pixmap()
-            self.assertFalse(thumb is None or thumb.isNull(), "進みのポップアップに途中の絵が出ていない")
-            self.assertTrue(w.recorder.enabled)
-            self.assertGreater(len(w.recorder.frames), frames, "タイムラプスに途中の絵が残っていない")
+            self.assertFalse(thumb_shown(w), "AI モードの途中の絵を進みのポップアップに出した")
+            self.assertTrue(w.recorder.enabled)   # タイムラプスの記録は今までどおり
             self.painter.gate.set()
             wait_idle(self.qapp, w, 120)
             wait_bg(self.qapp, w)
@@ -227,9 +230,11 @@ class AiModeTest(Base):
         with Watch(w) as seen:
             self.start(text="")
             self.assertIsNone(self.studio.last_phase_keep, "ラフから描く回が工程に分かれた")
-            self.wait(lambda: overlay_on(w), "途中の絵がキャンバスに出ない")
+            frames = len(w.recorder.frames)
+            self.wait(lambda: len(w.recorder.frames) > frames or self.painter.entered.is_set(), "描き始めない")
+            self.pump(120)
+            self.assertFalse(overlay_on(w), "ラフから描く回の途中の絵をキャンバスに重ねた")
             self.assertEqual(seen.shows, [], "ラフから描く回の途中の絵に筆の見せ方を通した")
-            self.assertEqual(center(on_screen(w)), MID)
             self.painter.gate.set()
             wait_idle(self.qapp, w, 120)
             wait_bg(self.qapp, w)
@@ -493,15 +498,14 @@ class OldBrushTest(Base):
         self.assert_canvas_is(out, "覆いの残った所への加工の結果")
 
     def test_ai_mode_draw_ends_the_old_brush(self):
-        """前の回の筆が動いている間に AI モードで描く。途中の絵が重ね絵でそのまま出て、結果もそのまま出る"""
+        """前の回の筆が動いている間に AI モードで描く。途中の絵が届いたら前の筆を終わらせ、途中の絵は出さず、結果はそのまま出る"""
         w = self.w
         with Watch(w) as seen:
             player = self.brush_running()
             shows = len(seen.shows)
             self.start()
             self.wait(lambda: not player.active(), "AI モードの途中の絵が届いても、前の回の筆が動いたまま")
-            self.assertTrue(overlay_on(w))
-            self.assertEqual(center(on_screen(w)), MID)
+            self.assertFalse(overlay_on(w), "前の回の重ね絵か、AI モードの途中の絵が、キャンバスに残っている")
             self.painter.gate.set()
             wait_idle(self.qapp, w, 120)
             wait_bg(self.qapp, w)
