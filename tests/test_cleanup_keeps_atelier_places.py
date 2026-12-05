@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -43,7 +44,6 @@ class CleanupKeepsAtelierPlacesTest(unittest.TestCase):
         root = Path(self.tmp.name)
         self.home, self.cd = root / "atelier-home", root / "cd-home"
         self.home.mkdir()
-        (self.home / "imported-from-CharacterDesigner.txt").write_text("", encoding="utf-8")   # 前の版が丸ごと写した印
         env = {**os.environ, "ATELIER_HOME": str(self.home)}
         out = subprocess.run([sys.executable, "-c", WRITERS], cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -64,6 +64,15 @@ class CleanupKeepsAtelierPlacesTest(unittest.TestCase):
             (base / "only-in-character-designer" / "a.txt").write_text("x", encoding="utf-8")
         (self.home / "cd").mkdir()
         (self.home / "cd" / "old.json").write_text("{}", encoding="utf-8")
+        # 0.1.1〜0.1.4 は元の時刻のまま写し（copy2）、写し終えてから印を書いた。写した物はどれも印より古くし、
+        # 候補から外れるのが時刻のためではなく、AtelIer が使う置き場だからであることを見る
+        now = time.time()
+        for f in self.home.rglob("*"):
+            if f.is_file():
+                os.utime(f, (now - 3 * 24 * 3600, now - 3 * 24 * 3600))
+        mark = self.home / "imported-from-CharacterDesigner.txt"   # 前の版が丸ごと写した印
+        mark.write_text("", encoding="utf-8")
+        os.utime(mark, (now - 2 * 24 * 3600, now - 2 * 24 * 3600))
 
     def tearDown(self):
         self.tmp.cleanup()

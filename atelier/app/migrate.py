@@ -356,18 +356,43 @@ def _size(p: Path) -> int:
     return total
 
 
+def _bulk_copy_time(home: Path) -> float | None:
+    """前の版が丸ごと写した印を書いた時刻。印が無ければ None"""
+    try:
+        return (home / OLD_MARKS[0]).stat().st_mtime
+    except OSError:
+        return None
+
+
+def _written_after(p: Path, since: float) -> bool:
+    """p（の中のどれかのファイル）が since より後に書かれたか。読めなければ書かれた物として扱う（消す候補にしない）"""
+    try:
+        if p.is_file():
+            return p.stat().st_mtime > since
+        return any(q.is_file() and not q.is_symlink() and q.stat().st_mtime > since for q in p.rglob("*"))
+    except OSError:
+        return True
+
+
 def cleanup_candidates(home: Path, src: Path | None = None) -> list[tuple[Path, int, str]]:
     """AtelIer の置き場のうち、AtelIer が使わない物（キャラクターデザインの物、cd の置き場など）。(道, バイト数, 理由)"""
     out = []
     if not home.is_dir():
         return out
+    since = _bulk_copy_time(home)
     for p in sorted(home.iterdir()):
         if p.name in ATELIER_USES:
             continue
         if p.name == STRAY:
+            # cd は 0.1.1〜0.1.4 が動く間も tools/gen の置き場として書いた所なので、下の時刻では見分けない
             why = "CharacterDesigner の前の版の置き場（cd）の写し。中の要る物は外にもあります"
         elif src is not None and not (src / p.name).exists() and not (src / STRAY / p.name).exists():
             continue   # CharacterDesigner から来た物でないなら触らない
+        elif since is None or _written_after(p, since):
+            # 0.1.1〜0.1.4 は元の時刻のまま写し（copy2）、写し終えてから印を書いた。印より後に書かれた物は、写したあとに
+            # 拡張（設定資料の bible など）や AtelIer が使っている物で、片付ける物ではない。本体は拡張の中身を知らない形なので、
+            # 名前ではなく時刻で見分ける。印が無ければ丸ごと写した物は無い
+            continue
         else:
             why = "CharacterDesigner から写した、AtelIer では使わない物"
         try:
