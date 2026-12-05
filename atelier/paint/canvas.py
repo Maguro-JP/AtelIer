@@ -216,9 +216,13 @@ class Canvas(QGraphicsView):
         self._spare: QImage | None = None         # 使い終えて消してある下書き（次の線で使い回す）
         self.carry = 0.0
         # 今の絵の作業を残す置き場の鍵（絵の道。窓が決める。絵ごとの作業に残さない絵は None）。並びの丸ごとの 1 手に一緒に積み、
-        # 元に戻す・やり直すで絵の境目をまたいだら、戻った絵の鍵に戻す。窓が別に持つと、元に戻すで前の絵へ戻っても鍵が開いた絵のまま残り、
-        # 絵を替える・閉じるときの保存が前の絵を開いた絵の作業に書いて、残っていた作業を上書きした
-        self.work_key = None
+        # 元に戻す・やり直すで絵の境目をまたいだら、戻った絵の鍵に戻す（_work_back）。窓が別に持つと、元に戻すで前の絵へ戻っても鍵が開いた絵のまま残り、
+        # 絵を替える・閉じるときの保存が前の絵を開いた絵の作業に書いて、残っていた作業を上書きした。
+        # 鍵には絵を置いた回の番号を添える（work_key の setter）。その絵をあとで置き直して作業が先へ進んでいれば、前の回の状態に戻っても鍵は戻さない
+        self._work_key: str | None = None
+        self._work_turn = 0                       # 今の鍵の絵を置いた回の番号（鍵が無ければ 0）
+        self._work_turns = 0                      # これまでに振った回の番号の数
+        self._work_newest: dict[str, int] = {}    # 絵ごとの、一番新しく置いた回の番号
         self.undo_stack: list[tuple] = []
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
@@ -796,11 +800,51 @@ class Canvas(QGraphicsView):
         self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
     def snapshot_all(self, whole: bool = False):
-        """並びの丸ごとを積む。whole なら赤ペンの印と窓の保存先も積む（作業ファイルを開くなど、絵が丸ごと替わる操作）。
+        """並びの丸ごとを積む。絵ごとの作業の置き場の鍵もいつも一緒に積む（_work_back）。
+        whole なら赤ペンの印と窓の保存先も積む（作業ファイルを開くなど、絵が丸ごと替わる操作）。
         印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った。
         保存先を積まないと、前の絵に戻っても保存先が開いた作業ファイルのままで、保存すると前の絵で上書きした"""
-        entry = ("all", [layer.share() for layer in self.layers], self.current, self.work_key)
+        entry = ("all", [layer.share() for layer in self.layers], self.current, self._work_tag())
         self._push(entry + (self._whole_state(),) if whole else entry)
+
+    # ---- 絵ごとの作業の置き場の鍵（窓の work_key はこれを読み書きする） ----
+    @property
+    def work_key(self):
+        return self._work_key
+
+    @work_key.setter
+    def work_key(self, key):
+        """窓が絵を置いた（開いた・残っていた作業を戻した・描いた絵を置いた）。置いたのはその絵の一番新しい作業なので、
+        回の番号を振り、その絵の一番新しい回として覚える。None は絵ごとの作業に残さない絵"""
+        self._work_key = key
+        if key is None:
+            self._work_turn = 0
+            return
+        self._work_turns += 1
+        self._work_turn = self._work_newest[key] = self._work_turns
+
+    def work_kept(self):
+        """窓が今の絵の作業を残した。残した作業がその絵の一番新しい作業になるので、回の番号を振り直す。
+        元に戻すで戻った絵（置き直していない）に描き足して離れると、その絵の前の状態がほかの絵の記録に同じ回の番号で残っていて、
+        そこへ戻ったときに鍵も戻し、描き足した作業を古い絵で上書きしたため"""
+        if self._work_key is not None:
+            self.work_key = self._work_key
+
+    def _work_tag(self) -> tuple:
+        return self._work_key, self._work_turn
+
+    def _work_back(self, tag: tuple):
+        """元に戻す・やり直すで戻った並びの鍵に替える。戻った絵がその絵の一番新しく置いた回の物なら、鍵も戻す。
+        絵ごとの作業に残さない絵（None）と、あとで置き直して作業が先へ進んだ絵の前の回の状態は、鍵を外す
+        （どの絵の作業にも書かない。その絵は元に戻すの記録に残る）。前は前の回の古い状態にもその絵の鍵を付けて戻したので、
+        絵を替える・閉じるときの保存がその絵の新しい作業を古い絵で上書きし、あとから描き足した線が元に戻すでもやり直すでも戻らなかった"""
+        key, turn = tag
+        if key == self._work_key:
+            return   # 同じ絵の中の手（レイヤーの並べ替えなど）。鍵はそのまま
+        if key is not None and self._work_newest.get(key) == turn:
+            self._work_key, self._work_turn = key, turn
+        else:
+            self._work_key, self._work_turn = None, 0
 
     def _whole_state(self) -> tuple:
         pen = self.redpen
@@ -864,10 +908,11 @@ class Canvas(QGraphicsView):
             self.items[i].sync()
             self.changed.emit()
         else:
-            _, layers, cur, key, *whole = entry
-            other.append(("all", [layer.share() for layer in self.layers], self.current, self.work_key,
+            _, layers, cur, tag, *whole = entry
+            other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
                           *([self._whole_state()] if whole else [])))
-            self.layers, self.current, self.work_key = layers, cur, key
+            self.layers, self.current = layers, cur
+            self._work_back(tag)
             self.rebuild()
             if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
                 self._put_whole(whole[0])

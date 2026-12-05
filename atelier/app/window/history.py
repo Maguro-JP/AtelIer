@@ -159,6 +159,7 @@ class HistoryMixin:
         mem = self.__dict__.setdefault("_work_mem", {})
         mem.pop(key, None)
         mem[key] = (state, workkeep.undo_of(self.canvas))
+        self.canvas.work_kept()   # 残した作業がこの絵の一番新しい作業。ほかの絵の記録に積んである前の状態へ戻っても、これを古い絵で上書きしない
         while len(mem) > workkeep.KEEP_UNDO:
             mem.pop(next(iter(mem)))   # 古い絵から忘れる（レイヤーと印はファイルから戻る。元に戻すの記録だけが無くなる）
         base = self.__dict__.setdefault("_work_base", {})
