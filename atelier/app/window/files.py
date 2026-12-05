@@ -144,7 +144,7 @@ class FilesMixin:
         if not c.layers:
             c.new_canvas(w, h)
         else:
-            c.snapshot_all()
+            c.snapshot_all(whole=True)   # 消す前の印と保存先も積み、元に戻すで前の絵へ戻ったらその印と保存先に戻す（show_image と同じ）
             c._clear_marks()   # replace_with_image と同じく、前の絵の赤ペンの枠を残さない
             c.layers = [Layer("背景", blank(w, h, QColor("white"))), Layer("レイヤー 1", blank(w, h))]
             c.current = 1
