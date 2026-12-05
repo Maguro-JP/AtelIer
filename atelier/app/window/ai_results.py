@@ -43,14 +43,17 @@ class AiResultsMixin:
                 self.put_result(path, "ちびキャラ")
             elif first and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
-            elif first and self._phases_undone():
-                # Pro モードで検品を通っていない絵（聞いて止まった・アタリで止まった絵）はキャンバスに出さない。
+            elif first and interim:
+                # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
             elif first:
+                # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
+                # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
+                # 検品を通ったとは出さない（名前に書き、残った崩れは会話に出して判断を利用者に渡す）
                 self.activity.status("キャンバスに置いています")
-                self.place(path)
+                self.place(path, note="（検品を通っていない）" if self._phases_undone() else "")
                 self._put_phases()
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
@@ -248,7 +251,17 @@ class AiResultsMixin:
         pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
         if also is not None:
             pairs.append((also[1], also[0]))
-        self.canvas.add_phase_layers(pairs)
+        # 工程のレイヤーを足すと並びが変わった知らせが出る。筆はそれを「利用者がレイヤーを変えた」と読んで見せ終えるので、
+        # 足す間は置いている間と同じ扱いにする（前は、置いたばかりの描いた絵の筆が、ここで打ち切られていた）
+        player = getattr(self, "_phase_player", None)
+        placing = player.placing if player is not None else False
+        if player is not None:
+            player.placing = True
+        try:
+            self.canvas.add_phase_layers(pairs)
+        finally:
+            if player is not None:
+                player.placing = placing
         if also is not None and hasattr(self, "_refresh_layers"):
             self._refresh_layers()
         for r in rows:
@@ -581,7 +594,7 @@ class AiResultsMixin:
         if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
-        if self._phases_undone():   # 検品を通っていない絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
+        if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
         if getattr(self, "_placed", None) != path:
             self.place(path)
