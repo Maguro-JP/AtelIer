@@ -2848,8 +2848,18 @@ class Studio:
                 say(f"検品を通らなかったので、種を変えて構図から描き直しています（{k + 1} 回目）")
             sentence, tags = vary_background(sentence0, s_k, tags=False), emphasize(vary_background(tags0, s_k), missing_all)
             keep = self.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{s_k}"
-            path = twostage.run_stages(sentence, tags, s_k, comp.repo, render.repo, tuple(size or (832, 1216)), keep, variant,
-                                       say=say, stopped=lambda: self.painter.stop, negative=avoid)
+            try:
+                path = twostage.run_stages(sentence, tags, s_k, comp.repo, render.repo, tuple(size or (832, 1216)), keep,
+                                           variant, say=say, stopped=lambda: self.painter.stop, negative=avoid)
+            except (Stopped, InterruptedError):
+                raise   # 利用者が止めたのを「段が落ちた」として扱わない
+            except Exception as e:   # noqa: BLE001  描き直しの段で落ちても、先に描けた崩れの一番少ない絵は渡す
+                # 前は受けずに抜けていたので、描けた絵が .stages に残るだけで捨てられ、draw_anyway が小さい大きさ・
+                # 別の種で 2 段を最初から描き直すか、全部落ちて「試した順に…」で描けなかったことになっていた
+                if best is None or STOP.is_set() or getattr(self.painter, "stop", False) is True:
+                    raise   # 描けた絵がまだ無いとき・止めたときは、今までどおり上げる（draw_anyway が段を下げて描き直すか止める）
+                say(f"{k + 1} 回目の描き直しで段が落ちました（{explain(e)}）。崩れの一番少ない回の絵を使います")
+                break
             result = twostage.read_result(keep, variant["name"])
             left = list(result.get("bad", [])) + [f"描かれていない: {m}" for m in result.get("missing", [])]
             missing_all += [m for m in result.get("missing", []) if m not in missing_all]
