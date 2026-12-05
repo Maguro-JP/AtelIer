@@ -170,6 +170,12 @@ def _download(url: str, dst: Path, say=lambda msg: None):
             done += len(chunk)
             if total:
                 say(f"LoRA を取っています（{done * 100 // total}%）")
+    if total and done != total:
+        # http.client の read(amt) は、Content-Length に届く前に相手が閉じても例外を出さずに b"" を返す。
+        # 途中までの物を .safetensors として置くと、一覧に出て描くたびに読めずに外れるので、置かずに止める。
+        # この取り方は続きから取らない（毎回始めから書く）ので、残しても使い道の無い .part は消す
+        part.unlink(missing_ok=True)
+        raise ConnectionError(f"途中で切れました（{total} バイトのうち {done} バイト）。もう一度取ってください")
     part.replace(dst)
 
 
