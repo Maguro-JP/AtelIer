@@ -721,6 +721,10 @@ def _clean_tags(out: str) -> tuple[list[str], list[str], list[str]]:
     return keep, neg, ja
 
 
+# 挙げさせる問い（Words.listing）の繰り返しの罰。1.0 では同じ語を上限まで繰り返した（私の推測の値を台で比べて選ぶ）
+LISTING_REPEAT = 1.15
+
+
 class Words:
     """日本語の頼みを描く言葉に直す。言葉の模型が無ければ、頼みをそのまま渡す"""
 
@@ -753,6 +757,13 @@ class Words:
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, False,
                          exact=True)
 
+    def listing(self, system: str, text: str, max_tokens: int = 160) -> str:
+        """挙げさせる問い（検品の「頼みが含む物」）。いつも一番確からしい語を選ぶ（temperature 0）。罰の無い決まった答えでは、
+        小さい模型（Qwen3.5 2B）が同じ語を上限まで繰り返し続け、挙げる物が数語で止まったので、弱い繰り返しの罰
+        （LISTING_REPEAT）だけを掛ける（atelier/bench/belong_bench.py で測った数字は docs/knowledge/tech/judge-belong-steady.md）"""
+        return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, False,
+                         exact=True, repeat=LISTING_REPEAT)
+
     def _generate(self, call, max_tokens: int):
         """1 回の生成を見切りつきで走らせる。見切りを過ぎたら、固まった模型を捨てて TimeoutError にする"""
         try:
@@ -761,9 +772,10 @@ class Words:
             _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（生成の途中の状態に触り直さない）
             raise
 
-    def chat(self, messages: list[dict], max_tokens: int = 200, one_line: bool = False, exact: bool = False) -> str:
+    def chat(self, messages: list[dict], max_tokens: int = 200, one_line: bool = False, exact: bool = False,
+             repeat: float = 1.0) -> str:
         """会話の問い。履歴は利用者と模型の発言に分けて渡す（1 つの文にまとめると、小さい模型は前の発言を今の頼みと取り違えた）。
-        exact は判断の問い（decide）で、抽選も繰り返しの罰も使わない"""
+        exact は判断の問い（decide・listing）で、抽選を使わない。repeat は exact のときの繰り返しの罰（listing だけが使う）"""
         import re
         llm = _llm_for(self.path)
         sampling = dict(temperature=0.2, max_tokens=max_tokens,
@@ -771,7 +783,7 @@ class Words:
                         repeat_penalty=1.3, presence_penalty=0.5)
         if exact:
             # 判断の答えは数語なので繰り返しは起きない。罰は問いにある語まで出しにくくする
-            sampling = dict(temperature=0.0, max_tokens=max_tokens, repeat_penalty=1.0, presence_penalty=0.0)
+            sampling = dict(temperature=0.0, max_tokens=max_tokens, repeat_penalty=repeat, presence_penalty=0.0)
         template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template", "")
         stop = ["<|im_end|>", "<|endoftext|>"] + (["\n"] if one_line else [])
         if "<|im_start|>" in template:

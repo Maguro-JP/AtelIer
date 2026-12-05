@@ -14,6 +14,13 @@ from atelier.ai import thinker  # noqa: E402
 from atelier.ai.engine import Words  # noqa: E402
 
 REAL = "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+way = sys.argv[6] if len(sys.argv) > 6 else ""
+repeat = float(sys.argv[7]) if len(sys.argv) > 7 else None
+if way:
+    thinker.LISTING_WAY = way
+if repeat is not None:
+    import atelier.ai.engine as _engine
+    _engine.LISTING_REPEAT = repeat
 if how in ("enum", "enum_list"):
     for n in ("judge_belong", "judge_inventory"):
         thinker.JUDGES[n] = thinker.JUDGES[n][:2] + (how,)
@@ -132,7 +139,7 @@ BODY = ["black hair", "short hair", "brown eyes", "smile", "closed mouth", "hand
 
 w = Words(Path(model_path))
 calls = {"n": 0, "s": 0.0, "listings": []}
-for name in ("ask", "decide"):
+for name in ("ask", "decide", "listing"):
     fn = getattr(w, name, None)
     if callable(fn):
         def wrap(fn=fn):
@@ -148,8 +155,8 @@ for name in ("ask", "decide"):
                     calls["s"] += time.perf_counter() - t
                 try:
                     q = json.loads(text)
-                    if isinstance(q, dict) and set(q) == {"request"}:
-                        calls["listings"].append({"request": q["request"], "reply": r,
+                    if isinstance(q, dict) and "items" not in q:
+                        calls["listings"].append({"request": q["request"], "part": q.get("part"), "reply": r,
                                                   "seconds": round(time.perf_counter() - t, 1)})
                 except Exception:   # noqa: BLE001
                     pass
@@ -174,7 +181,7 @@ def ask(name, req, items):
     return (None if got is None else sorted(set(got) & set(items))), list(getattr(got, "undecided", ()) or ())
 
 
-res = {"code": code, "how": how, "reps": reps, "groups": [], "real": []}
+res = {"code": code, "how": how, "way": way, "repeat": repeat, "reps": reps, "groups": [], "real": []}
 t0 = time.perf_counter()
 rng = random.Random(7)
 for rep in range(reps):

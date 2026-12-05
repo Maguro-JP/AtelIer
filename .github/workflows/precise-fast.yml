@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: main, how: asis}
-          - {name: prev, how: asis}
-          - {name: enum, how: enum}
-          - {name: enum_list, how: enum_list}
+          - {name: whole115, how: enum, way: whole, rep: "1.15"}
+          - {name: tags100, how: enum, way: tags, rep: "1.0"}
+          - {name: tags115, how: enum, way: tags, rep: "1.15"}
+          - {name: tags130, how: enum, way: tags, rep: "1.3"}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,7 +48,7 @@ jobs:
           esac
           sha256sum v/atelier/ai/thinker.py v/atelier/ai/engine.py
       - name: 測る
-        run: python -I -u vcheck/b137measure.py "$PWD/v" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" "${{ matrix.name }}.json" "${{ inputs.reps || '3' }}" "${{ matrix.how }}"
+        run: python -I -u vcheck/b137measure.py "$PWD/v" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" "${{ matrix.name }}.json" "${{ inputs.reps || '3' }}" "${{ matrix.how }}" "${{ matrix.way }}" "${{ matrix.rep }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

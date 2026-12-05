@@ -329,7 +329,20 @@ LISTING_SYSTEM = ("You list what a drawing request includes, so that tags read f
                   "are always found there; and the other common names of each of these, both more specific and more "
                   "general. Do not list separate things that are only often drawn together with them. "
                   "If the request asks for nothing, reply [].")
-LISTING_TOKENS = 320   # 挙げさせる答えの長さ。頼みの物ごとに部品・細部・別の呼び名を挙げると 100 語前後になった（私の推測で余裕を見た）
+LISTING_TOKENS = 320   # 頼みの全体を 1 回で挙げさせるときの答えの長さ（私の推測で余裕を見た）
+# 頼みの語（タグ）ごとに 1 回ずつ挙げさせる問い。頼みの全体を 1 回で挙げさせると、小さい模型は頼みの語を並べ直した所で
+# 同じ語を繰り返し始め、服の部品や場所の物まで届かなかった（Actions 47547130484）
+LISTING_PART_SYSTEM = ("You list what one part of a drawing request includes, so that tags read from the finished drawing "
+                       "can be checked against it. Reply with one JSON array of short lowercase English tags only. "
+                       "The part is a person, outfit, worn or held item, action, pose or place written in the request. "
+                       "List: the part itself; every part it is made of and the details of those parts; if it is a person, "
+                       "their body parts and the visible traits of their appearance and expression; if it is an action or "
+                       "pose, the body positions and gestures it shows; if it is a place, the things that are always found "
+                       "there; and the other common names of each of these, both more specific and more general. "
+                       "Do not list separate things that are only often drawn together with it. "
+                       "If the part is a count, a camera word or a style, reply [].")
+LISTING_PART_TOKENS = 160   # 頼みの語 1 つの答えの長さ（私の推測）
+LISTING_WAY = "tags"        # "tags": 頼みの語ごとに挙げさせる、"whole": 頼みの全体を 1 回で挙げさせる
 
 # 判断ごとの聞き方（Qwen3.5 2B で測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
 # 欄: (配列の問い, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
@@ -496,7 +509,7 @@ _LEADING = ("a", "an", "the")   # 挙がった語の頭の冠詞（文法の語�
 def _singular(word: str) -> str:
     if len(word) > 4 and word.endswith("ies"):
         return word[:-3] + "y"
-    if len(word) > 4 and word.endswith(("ches", "shes", "sses", "xes")):
+    if len(word) > 4 and word.endswith(("ches", "shes", "xes")):
         return word[:-2]
     if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
         return word[:-1]
@@ -522,16 +535,31 @@ def listed_match(item, listed) -> bool:
     return False
 
 
-def _listing(model, request: str) -> tuple | None:
-    """頼みに書かれた物が含む物を挙げさせる。同じ回の中では 1 回だけ聞いて使い回す（答えが回の中で変わらない）。
-    模型が無い・落ちた・答えが形に合わないときは None で、覚えない（次に聞いたときにもう一度聞く）"""
-    key = ("listing", request)
+def request_parts(request: str) -> list[str]:
+    """頼みを語（タグ）に分ける。区切りは読点とカンマ、括弧の重み（(red scarf:1.2)）は外す"""
+    out = []
+    for part in re.split(r"[,、，\n]+", str(request)):
+        part = re.sub(r":\s*[\d.]+\s*(?=[)\]]|$)", "", part.strip())
+        part = part.strip(" ()[]{}").strip()
+        if part:
+            out.append(part)
+    return list(dict.fromkeys(out))
+
+
+def _ask_listing(model, system: str, text: str, max_tokens: int) -> str:
+    listing = getattr(model, "listing", None)
+    if callable(listing):
+        return listing(system, text, max_tokens=max_tokens)
+    return _ask(model, system, text, max_tokens)
+
+
+def _listed_once(model, key, system: str, text: dict, max_tokens: int) -> tuple | None:
+    """1 回の挙げさせる問い。同じ回の中では 1 回だけ聞いて使い回す。落ちた・形に合わない答えは None で、覚えない"""
     got = _recall(model, key)
     if got is not None:
         return got
     try:
-        words = parse_listing(_ask(model, LISTING_SYSTEM, json.dumps({"request": request}, ensure_ascii=False),
-                                   LISTING_TOKENS))
+        words = parse_listing(_ask_listing(model, system, json.dumps(text, ensure_ascii=False), max_tokens))
     except Exception as e:   # 模型が落ちても検品の流れを止めない
         _pass_stop(e)
         return None
@@ -540,6 +568,25 @@ def _listing(model, request: str) -> tuple | None:
     got = tuple(words)
     _remember(model, key, got)
     return got
+
+
+def _listing(model, request: str) -> tuple[tuple, bool] | None:
+    """頼みに書かれた物が含む物を挙げさせる。返すのは (挙がった語と頼みの語, 全部の問いに答えが出たか)。
+    1 つも答えが出なければ None（判断できなかった）。頼みの語そのものも照らす語に入れる（頼みに書いてある物）"""
+    parts = request_parts(request)
+    if LISTING_WAY == "whole":
+        got = _listed_once(model, ("listing", request), LISTING_SYSTEM, {"request": request}, LISTING_TOKENS)
+        return None if got is None else (tuple(parts) + got, True)
+    words, ok, any_ok = list(parts), True, False
+    for part in parts:
+        got = _listed_once(model, ("listing", request, part), LISTING_PART_SYSTEM, {"request": request, "part": part},
+                           LISTING_PART_TOKENS)
+        if got is None:
+            ok = False
+        else:
+            any_ok = True
+            words.extend(got)
+    return (tuple(dict.fromkeys(words)), ok) if any_ok else None
 
 
 def _judge(name: str, prompt, candidates, model) -> set | None:
@@ -574,10 +621,15 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
 
     verdict = {}   # 今回決まった物 → 一部か。決まらなかった物は入れない（覚えず、次に聞いたときにもう一度聞く）
     if todo and how in ("enum", "enum_list"):
-        listed = _listing(model, request)
-        if listed is not None:
-            verdict.update({c: listed_match(c, listed) for c in todo})
-            rest = [c for c in todo if not verdict[c]]
+        got = _listing(model, request)
+        if got is not None:
+            listed, whole = got
+            for c in todo:
+                if listed_match(c, listed):
+                    verdict[c] = True
+                elif whole:
+                    verdict[c] = False   # 答えの出なかった語があるときは、合わなかった物を「いいえ」と決めない（判断できなかった物）
+            rest = [c for c in todo if verdict.get(c) is False]
             if how == "enum_list" and rest:
                 got = ask_list(rest)   # 読めなかった・落ちたときは、挙げさせた答えの「いいえ」のまま
                 if got:
