@@ -345,10 +345,12 @@ class AiResultsMixin:
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
+        placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
                 self.canvas.layers[self.canvas.current].redpen = True   # 消したら何も残さない直しのレイヤーの印
+                placed = True
         except (OSError, ValueError) as e:
             self.say(f"直しをレイヤーに置けませんでした（{e}）")
         finally:
@@ -356,16 +358,20 @@ class AiResultsMixin:
                 Path(path).unlink(missing_ok=True)   # 置いたあとは保存先にも残さない（絵はレイヤーの中にある）
         # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる
         only = getattr(self, "_fix_only", 0)
+        pen = self.canvas.redpen
+        marks0 = len(pen.marks)
         if only:   # 印 1 つだけを直したときは、その印だけを消してほかの印を戻す
-            self.canvas.redpen.remove(only)
+            pen.remove(only)
             self._end_fix_only(removed=only)
         else:
             # 直しに使った印（見えている印）だけを、後ろの番号から 1 つずつ消す。前は印の数だけ undo を呼んでいたが、
             # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
             # 隠した印は直していないので、隠したまま残す
-            pen = self.canvas.redpen
             for i in reversed(pen.shown()):
                 pen.remove(i)
+        # 直しのレイヤーを置くことと印を消すことを、印の操作の並びに 1 つの操作として積む。直したあとの Ctrl+Z 1 回で、
+        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）
+        pen.end_fix(marks0 - len(pen.marks), placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

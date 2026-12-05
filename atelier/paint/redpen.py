@@ -34,7 +34,8 @@ class RedPen(QGraphicsItem):
         self.drawing: list[QPointF] | None = None
         self.size = (0, 0)
         self.undone: list[tuple] = []   # 元に戻した印（やり直すで戻す）
-        # 印の操作の並び。("add",) は足した印、("rm", 番号, 点, 指示, 形) は 1 つずつ消した印。
+        # 印の操作の並び。("add",) は足した印、("rm", 番号, 点, 指示, 形) は 1 つずつ消した印、
+        # ("fix", 使った印の数, レイヤーを置いたか) は AI の直し（直前の「使った印の数」個の rm が、直しで消した印）。
         # 元に戻すは最後の操作を戻す。前は最後の印を外すだけで、消した印は戻らず、残っていた別の印まで消えた
         self.ops: list[tuple] = []
         self.on_change = None   # 印が増えた・消えたときに呼ぶ（レイヤーの欄に「赤ペン」を出し入れする）
@@ -128,9 +129,26 @@ class RedPen(QGraphicsItem):
         if self.on_change is not None:
             self.on_change()
 
+    def end_fix(self, used: int, placed: bool):
+        """AI の直しを 1 つの操作として並びに積む。used は直しのあとに remove で消した印の数、placed は直しのレイヤーを
+        絵の履歴に積んだか。直しのあとも赤ペンの道具のままなので、Ctrl+Z は先にこの並びを戻す。直しで消した印の rm を
+        そのまま残すと、Ctrl+Z で消した印が 1 つずつ戻り、次に直す前に描いた印が外れ、直しのレイヤーはそのあとまで外れなかった"""
+        if used or placed:
+            self.ops.append(("fix", used, placed))
+
     def undo(self) -> bool:
-        """最後の操作を戻す。1 つずつ消した直後なら消した印を戻し、そうでなければ最後の印を外す（やり直すで戻せる）"""
+        """最後の操作を戻す。1 つずつ消した直後なら消した印を戻し、そうでなければ最後の印を外す（やり直すで戻せる）。
+        AI の直しは、直しで消した印をまとめて戻し、直しのレイヤーがあれば False を返して、同じ 1 回の Ctrl+Z で
+        絵の履歴からもレイヤーを外させる（Canvas.undo）"""
         last = self.ops.pop() if self.ops else ("add",)
+        if last[0] == "fix":
+            _k, used, placed = last
+            for _ in range(used):
+                if not self.ops or self.ops[-1][0] != "rm":
+                    break
+                self.undo()
+            self.undone.append(last)
+            return not placed
         if last[0] == "rm":
             _k, n, pts, note, shape = last
             n = min(n, len(self.marks) + 1)
@@ -156,6 +174,15 @@ class RedPen(QGraphicsItem):
     def redo(self) -> bool:
         if not self.undone:
             return False
+        if self.undone[-1] and self.undone[-1][0] == "fix":   # 戻した直しをもう一度: 使った印を消し、レイヤーは絵の履歴が戻す
+            last = self.undone.pop()
+            _k, used, placed = last
+            for _ in range(used):
+                if not self.undone or self.undone[-1][0] != "remove":
+                    break
+                self.redo()
+            self.ops.append(last)
+            return not placed
         if self.undone[-1] and self.undone[-1][0] == "remove":   # 戻した「1 つ消す」をもう一度消す
             _k, n = self.undone.pop()
             undone = list(self.undone)
