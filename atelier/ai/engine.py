@@ -566,15 +566,9 @@ ASK_EN_TAGS = ("Turn the English image description into tags for an anime illust
                "For things the description says to leave out, write no <thing>.")
 
 
-# 子どもを表す言葉と性的な言葉が並んだ頼みだけは描かない。ほかは止めない
-MINOR = ("子ども", "子供", "幼女", "幼児", "児童", "小学生", "中学生", "未成年", "少女", "少年", "女の子", "男の子", "ロリ", "ショタ",
-         "child", "kid", "toddler", "underage", "minor", "loli", "shota", "little girl", "little boy", "young girl", "young boy")
-SEXUAL = ("裸", "ヌード", "エロ", "性的", "下着", "セックス", "R18", "nude", "naked", "nsfw", "sex", "sexual", "explicit",
-          "lingerie", "underwear", "erotic", "porn", "hentai", "topless", "nipple")
-
-
 def refused(text: str) -> bool:
-    """子どもを性的に描く頼みだけを止める。判定は atelier/words/child_safety.py の 1 か所"""
+    """子どもを性的に描く頼みだけを止める。判定も語の表も atelier/words/child_safety.py の 1 か所に置き、ここには持たない。
+    前はここに外した広い語の表（アニメで大人にも使う語、服の語を含む）が使われないまま残り、取り違えて読めば外した制限が戻る形だった"""
     from atelier.words import child_safety as childsafe
     return childsafe.reason(text) is not None
 
