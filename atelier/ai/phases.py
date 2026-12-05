@@ -63,12 +63,15 @@ MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
                 ("pencil", ("鉛筆", "色鉛筆", "pencil")),
                 ("watercolor", ("水彩", "watercolor")),
                 ("pen", ("ペン", "pen")))   # 頼みの言葉の中の画材の指定。Gペンは「ペン」を含むので先に見る
-LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
+# 線画で終わる頼みの言葉。線画で終えるのは線画を頼んだときだけ（利用者の規則）。白黒・モノクロ（monochrome、greyscale）は
+# 色の決め方で、灰色の陰影まで描く頼みなので入れない（入れていた間は、白黒の頼みとプリセット「モノクロ」が陰影の無い線画で終わった）
+LINE_ART_WORDS = ("線画", "線だけ", "line art", "lineart")
 
 
 def wants_line_art(prompt) -> bool:
     """線画で終わる頼みか。線画・清書はスタートラインで、指定が無いのに線画で終わることは
-    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）"""
+    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）。
+    作風（画風）のタグは頼みではないので、作風を足す前の頼みで決める（draw の line_art、engine の _draw_phases）"""
     p = (prompt or "").lower()
     return any(w in p for w in LINE_ART_WORDS)
 
@@ -123,6 +126,7 @@ PHASES = [
     ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
 ]
 NAMES = [p[0] for p in PHASES]
+LINE_FINISH_NAMES = NAMES[:4] + ["線の仕上げ"]   # 線画の頼みの工程（色の工程の代わりに線の仕上げで終える）
 # サムネイルは土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、サムネイルだけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
 EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
@@ -626,9 +630,20 @@ def _grow(mask, r):
 DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、アタリ、線画、下塗り、影、ディテール）。ほかは測るだけで、描く工程を表に置かない
 
 
+def saved_phase_names(saved: dict) -> list[str]:
+    """途中保存を描いたときの工程の並び。前の版の途中保存は並びを残していないので、計画の表から読む
+    （線画の頼みの並びは線の仕上げまでの 5 工程で、表に 5 番目より後の工程が無い。10 工程の表には、必ず描くディテールの工程がある）"""
+    if saved.get("names"):
+        return list(saved["names"])
+    found = [s.get("phase", 0) for s in ((saved.get("plan") or {}).get("steps") or [])]
+    if found and max(found) < len(LINE_FINISH_NAMES):
+        return list(LINE_FINISH_NAMES)
+    return list(NAMES)
+
+
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto") -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", line_art: bool | None = None) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -639,7 +654,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     resume でない呼び直しは新しい描画で、残っていた途中は引き継がず白い紙から描く
     （同じ頼み・種の新しい描画が、前の絵の上に描き始める事故があった。利用者の報告、2026-11-27）。
     only_draw=True は測る台（phase_bench の draws）だけが使う。確かめる工程を計画に置かず（光源の測りだけは残す）、描く工程だけを 1 回ずつ流す
-    （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）"""
+    （描く工程が絵を壊していないかを、検品と直しの繰り返し無しで速く見る）。
+    line_art は線画で終える頼みか（呼ぶ側が作風を足す前の頼みで決めた物）。None なら prompt から決める"""
     from PIL import Image
     from atelier.ai.engine import Stopped, emphasize
     from atelier.qc import hand_check as handcheck
@@ -689,14 +705,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return req
     checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
-    # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程
-    line_art = wants_line_art(prompt)
+    # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程。
+    # 作風のタグ（「アニメ」の clean lineart など）は線画の頼みではないので、呼ぶ側が作風を足す前の頼みで決めた物を使う
+    line_art = wants_line_art(prompt) if line_art is None else bool(line_art)
     strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
     phase_info = list(PHASES)
     items_by_phase = None
     if line_art:
-        names = NAMES[:4] + ["線の仕上げ"]
+        names = list(LINE_FINISH_NAMES)
         phase_info = list(PHASES[:4]) + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
                                           "線の途切れ、線の強弱、ゴミ、手・足・顔、頼んだ物",
                                           "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数")]
@@ -1768,7 +1785,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base_img = (st.get("base") or {}).get("image")
         # 色が乗ったかは、土台で色の付いていた所で測る。土台でも白・黒・銀・灰の所は頼んで描いた無彩色で、色の抜けではない
         colored = pt.colored_share(img, base_img)
-        mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "lineart", "白黒", "モノクロ"))
+        # 色を付けない頼み（灰色の陰影で描く白黒）だけ、色の付いた所の少なさを崩れにしない。lineart は入れない:
+        # 線画の頼みは色の工程に来ず、ここに来る lineart は作風「アニメ」の clean lineart（色を付ける頼み）なので、入れると検品が飛ぶ
+        mono = any(w in st["prompt"].lower() for w in ("monochrome", "greyscale", "grayscale", "白黒", "モノクロ"))
         p = pt.parts(img)
         flaws = [f"色が散っている（{colors} 色）"] if colors > max(COLORS_MOST, ref["colors"]) else []
         regions = []
@@ -2127,7 +2146,29 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         redo_log.extend(saved.get("redo_log") or [])
         st.clear()
         st.update(saved["st"])
-        if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
+        # 途中保存の鍵（頼み・種・作風・大きさ・模型）には工程の並びが入っていないので、前の版が別の並びで描いた途中保存も読む
+        # （前の版は作風「アニメ」の絵を線画の 5 工程で描いた）。並びが違えば、違う所より前の済んだ工程は残し、
+        # そこから先を今の工程で組み直す。組み直さないと前の並びの表を今の名前で読み、「下塗り」の名前で線の仕上げの
+        # 項目を確かめ、光源から仕上げまでを描かずに終えていた
+        was = saved_phase_names(saved)
+        cut = None
+        if was != names:
+            cut = next((k for k in range(min(len(was), n)) if was[k] != names[k]), min(len(was), n))
+            plan.regrow(cut, draws, items_by_phase)
+            visits[:] = list(visits[:cut]) + [0] * (n - cut)
+            for key in [x for x in final if int(x) >= cut]:
+                final.pop(key)   # 前の並びの工程の記録を、今の同じ番号の工程の記録として使わない（記録は history に残る）
+            for key in [x for x in tries if int(str(x).split(":")[0]) >= cut]:
+                tries.pop(key)
+            gone = set(was[cut:]) - set(names)   # 今の並びに無い工程で持ち越した崩れは、組み直した工程が測り直す
+            for item in list(remaining):
+                remaining[item] = [f for f in remaining[item] if str(f).split(": ", 1)[0] not in gone]
+                if not remaining[item]:
+                    remaining.pop(item)
+            say(f"途中保存の工程の並びが今と違うため、「{names[cut - 1]}」までの済んだ工程を残し、"
+                + (f"「{names[cut]}」から先を今の工程で組み直しました" if cut < n else "そのあとの工程を外しました"))
+        if saved.get("asked") and answer is not None and (cut is None or int(saved["asked"].get("index", 0)) < cut):
+            # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）。聞いた工程を組み直しで外したときは、別の工程の問いに渡さない
             given = [answer]
             ask = lambda *_a: given.pop() if given else None   # noqa: E731
         j, nn = plan.number()
@@ -2201,7 +2242,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
                         "resample": {key: memo[key] for key in resample_keys if key in memo}, "redo_log": redo_log,
-                        "need": plan.need(), **(extra or {})})
+                        "need": plan.need(), "names": list(names), **(extra or {})})   # 工程の並び（再開で今の並びと比べる）
 
     def phase_row(i):
         """今の工程（10 の工程の 1 つ）の記録。工程に入るたびに 1 つ作り、その中の確かめ・直しの結果を積む"""
