@@ -52,7 +52,8 @@ def run_check(tags, got):
                                  extras=tagger.extras,
                                  duplicates=tagger.duplicates,
                                  unknown=lambda prompt: [],
-                                 inventory=tagger.inventory)
+                                 inventory=tagger.inventory,
+                                 inventory_in_request=tagger.inventory_in_request)
     with mock.patch.object(requestcheck, "_tagger", lambda fetch: fake), \
             mock.patch.dict("os.environ", {"ATELIER_CHECK": ""}):
         return requestcheck.check(Image.new("RGB", (8, 8), "white"), tags, model=Boom())
@@ -94,9 +95,12 @@ class AskedInPluralTest(WithVocabulary):
                 self.assertEqual(tagger.inventory(f"1girl, {plural}", {singular: 0.9}), [])
                 self.assertEqual(tagger.inventory(f"1girl, holding {plural}", {singular: 0.9}), [])
 
-    def test_read_word_cut_out_of_an_asked_word_is_still_a_candidate(self):
-        # 複数形の語尾を見るのは s と es だけ。語の中にたまたま入った読み（busy の bus）は頼んだ物ではない
-        self.assertEqual(tagger.inventory("1girl, busy street", {"bus": 0.6}), ["bus"])
+    def test_read_word_cut_out_of_an_asked_word_is_left_to_the_thinker(self):
+        # 複数形の語尾を見るのは s と es だけ。語の中にたまたま入った読み（busy の bus）は頼んだ物そのものとは決まらないので、
+        # 突き合わせでは数えず、思考の模型に決めさせる
+        self.assertEqual(tagger.inventory("1girl, busy street", {"bus": 0.6}), [])
+        self.assertEqual(tagger.inventory_in_request("1girl, busy street", {"bus": 0.6}), ["bus"])
+        self.assertEqual(tagger.inventory_in_request("1girl, buses", {"bus": 0.6}), [], "複数形の頼みは頼んだ物そのもの")
 
 
 if __name__ == "__main__":

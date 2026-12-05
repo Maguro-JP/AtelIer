@@ -6,8 +6,10 @@
    枠が埋まり、低めに読めた椅子・鉢植え・猫が候補に入らなかった。
 2. 物の名前ではないタグ（構図・質感）を外す語を部分一致で見ていたので、heart（art）、shotgun（shot）、
    flashlight（light）、drink（ink）、bodysuit（body）のような物の名前まで捨てていた。
-3. 頼みの文字列に部分一致する読みを外していたので、cat ears を頼んで描かれた猫（cat）が数えられなかった。
-頼みの一部か・場所に当たり前かは思考の模型がその回の頼みで判断し、判断できなければ突き合わせのまま数える。
+3. 頼みの文字列に部分一致する読みを思考の模型に渡さずに外していたので、cat ears を頼んで描かれた猫（cat）が、
+   判断できる回にも数えられなかった。
+頼みの一部か・場所に当たり前かは思考の模型がその回の頼みで判断し、判断できなければ突き合わせのまま数える
+（頼みの文字列の中にある読みは、突き合わせでは頼んだ物。tests/test_inventory_words_in_request.py）。
 
 ただし、外す物を狭めすぎて、部分一致で外れていた物を候補に戻してはいけない（描けている物を「頼んでいない」と
 言わない、物ではない光・構図・画風を頼んでいない物として数えない）。頼んだ物は、複数形・句読点・重み・括弧の付いた
@@ -84,7 +86,8 @@ def run_check(tags, got, model):
                                  extras=tagger.extras,
                                  duplicates=tagger.duplicates,
                                  unknown=lambda prompt: [],
-                                 inventory=tagger.inventory)
+                                 inventory=tagger.inventory,
+                                 inventory_in_request=tagger.inventory_in_request)
     with mock.patch.object(requestcheck, "_tagger", lambda fetch: fake), \
             mock.patch.dict("os.environ", {"ATELIER_CHECK": ""}):
         return requestcheck.check(Image.new("RGB", (8, 8), "white"), tags, model=model)
@@ -134,10 +137,15 @@ class InventoryWholeWordsTest(WithVocabulary):
         got = {**{t: 0.9 for t in forms}, "chair": 0.5}
         self.assertEqual(tagger.inventory("1girl", got), ["chair"])
 
-    def test_read_word_inside_an_asked_word_is_a_candidate(self):
-        # cat ears の cat は耳の形の言い方で、猫そのものは頼んでいない。cathedral の中の cat も同じ
-        self.assertEqual(tagger.inventory("1girl, cat ears", {"cat ears": 0.9, "cat": 0.6}), ["cat"])
-        self.assertEqual(tagger.inventory("1girl, cathedral", {"cat": 0.6}), ["cat"])
+    def test_read_word_inside_an_asked_word_is_left_to_the_thinker(self):
+        # cat ears の cat は耳の形の言い方で、猫そのものは頼んでいない。cathedral の中の cat も同じ。
+        # 頼みの文字列の中にある読みなので、突き合わせでは数えず（inventory）、思考の模型に決めさせる（inventory_in_request）
+        for prompt, got in (("1girl, cat ears", {"cat ears": 0.9, "cat": 0.6}), ("1girl, cathedral", {"cat": 0.6})):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(tagger.inventory(prompt, got), [])
+                self.assertEqual(tagger.inventory_in_request(prompt, got), ["cat"])
+                res = run_check(prompt, {"1girl": 0.99, **got}, model=Reply("[]"))
+                self.assertEqual(requestcheck.counted_inventory(res), ["cat"], "判断できた回は数える")
 
     def test_asked_thing_itself_is_not_a_candidate(self):
         # 頼んだ物そのもの（持ち方・色・置き場の言い方の付いた頼み）は描けている物なので、頼んでいない物と言わない
@@ -165,10 +173,13 @@ class InventoryWholeWordsTest(WithVocabulary):
         got = {"umbrella": 0.9, "night": 0.8, "rain": 0.7}
         self.assertEqual(tagger.inventory("A girl holding a red umbrella stands in the rain at night.", got), [])
 
-    def test_words_cut_out_of_asked_words_are_candidates(self):
-        # 頼みの語の中に入っているだけの読み（scar の car、street の tree、window の wind）は、頼んだ物ではない
-        got = {"car": 0.6, "tree": 0.6, "wind": 0.6}
-        self.assertEqual(sorted(tagger.inventory("1girl, scar, city street, window", got)), ["car", "tree", "wind"])
+    def test_words_cut_out_of_asked_words_are_left_to_the_thinker(self):
+        # 頼みの語の中に入っているだけの読み（scar の car、street の tree、window の wind）は、頼んだ物そのものとは決まらない。
+        # 思考の模型に渡し、頼みの一部と判断されなければ数える
+        prompt, got = "1girl, scar, city street, window", {"car": 0.6, "tree": 0.6, "wind": 0.6}
+        self.assertEqual(sorted(tagger.inventory_in_request(prompt, got)), ["car", "tree", "wind"])
+        res = run_check(prompt, {"1girl": 0.99, **got}, model=Reply("[]"))
+        self.assertEqual(sorted(requestcheck.counted_inventory(res)), ["car", "tree", "wind"])
 
 
 class InventoryCheckPathFormsTest(WithVocabulary):

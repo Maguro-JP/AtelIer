@@ -163,12 +163,13 @@ def unknown(prompt: str, vocab: set | None = None) -> list[str]:
 PEOPLE_TAGS = ("1girl", "1boy", "1other", "2girls", "3girls", "4girls", "5girls", "6girls",
                "2boys", "3boys", "multiple girls", "multiple boys", "multiple views")
 INVENTORY_LEAST = 0.35   # 棚卸しの下限。見張り表の extras（0.3）より高めに置く（私の推測。候補が増える分、仕分けの質に依存するため）
-# 棚卸しで外す物（頼んだ物そのものと、物の名前ではない SKIP の語）は、文字の部分一致のままにせず、語の作りで直す。
-# 部分一致では heart（art）・shotgun（shot）・flashlight（light）のような物の名前や、cat ears を頼んで描かれた猫まで外し、
-# 読めた頼んでいない物を数え落としていた。頼んだ物は、前の部分一致で外れていた物から、語の中にたまたま入っただけの読み
-# （scar の car）と、後ろの語と合わせて別の名前になる読み（cat ears の cat）だけを候補に戻す。部分一致を語の一致に
-# 置き換えると、括弧や句点の入ったタグの名前（bow (weapon)、monkey d. luffy）や複数形の頼み（cookies、buses）が
-# 見つからず、そのまま頼んで描けている物を「頼んでいない」と数えたため。
+# 棚卸しで外す、物の名前ではないタグ（SKIP の語）は、文字の部分一致のままにせず、語の作りで見る。部分一致では heart（art）・
+# shotgun（shot）・flashlight（light）のような物の名前まで外し、読めた頼んでいない物を数え落としていた。
+# 頼みの文字列の中にある読みは、突き合わせでは前と同じ部分一致で頼んだ物とみて数えない（inventory）。思考の模型が判断できる
+# 回だけ、そのうち頼んだ物そのものと決まらない読み（cat ears の cat、scar の car、sunflower field の flower）を候補に渡し、
+# 頼みの一部かを決めさせる（inventory_in_request）。突き合わせのほうを語の作りで狭めると、判断できない回（言葉の模型が
+# 無い利用者は毎回）に、頼んだ sunflower field の sunflower や handgun の gun を「頼んでいない」と数えて描かない物に足した
+# （2026-12-01「判断できないときは、読めた語と頼みの語の突き合わせのまま返す」）。
 # 語の作りは、タグの模型の語彙（selected_tags.csv の名前）で見る。物の意味の表は持たず、「その語の並びが模型の知っている
 # 1 つの名前か」だけを見る（sun・gun は名前、flash・tri・style は名前でない）
 _LEXICON: dict = {}
@@ -264,11 +265,20 @@ def _named(ws, lexicon, longer: int = 0) -> bool:
     return False
 
 
+def _after_inflection(s: str, rest: str) -> list[str]:
+    """SKIP の語 s のすぐ後ろ rest から、語尾の変化を外した残り（angle の後ろの rfish は、angler の r を外した fish）。
+    e で終わる語は e を重ねない（angle に er で angler）ので、e で始まる語尾は e を除いた形でも見る"""
+    out = [rest[len(f):] for f in _INFLECT if rest.startswith(f)]
+    if s.endswith("e"):
+        out += [rest[len(f) - 1:] for f in _INFLECT if f.startswith("e") and rest.startswith(f[1:])]
+    return [n for n in out if n]
+
+
 def _skip_word(w: str, lexicon: dict) -> bool:
     """1 つの語 w が、物の名前ではない SKIP の語か、その語の形か。語尾の変化（viewer）、SKIP の語で終わり前も名前の
     複合語（sunlight は sun の light、candlelight）、SKIP の語に名前でない語が付いた形（artstyle、lightning）は SKIP の語の形。
-    SKIP の語に名前が付いた複合語（shotgun は gun、lighthouse・bodysuit・sketchbook）と、SKIP の語がたまたま入っただけの語
-    （heart・pink・drink・triangle・flashlight。前が名前でない）は物の名前"""
+    SKIP の語に名前が付いた複合語（shotgun は gun、lighthouse・bodysuit・sketchbook。語尾の変化を挟んだ anglerfish の fish も）と、
+    SKIP の語がたまたま入っただけの語（heart・pink・drink・triangle・flashlight。前が名前でない）は物の名前"""
     for s in SKIP:
         if " " in s or s not in w:
             continue
@@ -278,6 +288,8 @@ def _skip_word(w: str, lexicon: dict) -> bool:
         rest = w[i + len(s):]
         if rest and rest not in _INFLECT and _named([rest], lexicon):
             continue   # 名前が付いた複合語（shotgun、sketchbook）
+        if any(_named([n], lexicon) for n in _after_inflection(s, rest)):
+            continue   # 語尾の変化のあとに名前が付いた複合語（anglerfish は angler の fish）
         if len(s) >= _LONG:
             return True
         if i == 0 or (w.endswith(s) and _named([w[:i]], lexicon)):
@@ -312,12 +324,12 @@ def _not_a_thing(t: str, lexicon: dict) -> bool:
 
 
 def _asked_itself(t: str, low: str, lexicon: dict) -> bool:
-    """読めたタグ t が、頼み low のどこかで頼んだ物そのものか。前の部分一致（t が頼みの文字列に入っているか）から、
-    語の中にたまたま入っただけの読み（scar の car、street の tree、cathedral の cat、busy の bus）と、後ろの語と合わせて
-    語彙の 1 つの名前になる読み（cat ears の cat。猫そのものは頼んでいない）だけを外す。名前で始まり t で終わる 1 語
-    （sunflower の flower）は t の一種を頼んだとみる。後ろに s・es の付いた語（cookies、buses、tomatoes）は t の複数形。
-    句を閉じる語（sword on back の on）の前の t と、-ing の語（holding sword の holding。後ろに目的の語を取る動き）は
-    頼んだ物そのもの"""
+    """頼みの文字列の中にある読み t が、頼み low のどこかで頼んだ物そのものと決まるか。決まる物は思考の模型にも渡さない
+    （答えから落ちると、頼んだ物を描かない物に足すことになるため）。決まらないのは、語の中にたまたま入っただけの読み
+    （scar の car、street の tree、cathedral の cat、busy の bus、handgun の gun）と、後ろの語と合わせて語彙の 1 つの名前に
+    なる読み（cat ears の cat、sunflower field の sunflower）。名前で始まり t で終わる 1 語（sunflower の flower）は t の一種を
+    頼んだとみる。後ろに s・es の付いた語（cookies、buses、tomatoes）は t の複数形。句を閉じる語（sword on back の on）の前の t と、
+    -ing の語（holding sword の holding。後ろに目的の語を取る動き）は頼んだ物そのもの"""
     tw = _words(_base(t))
     start = 0
     while (p := low.find(t, start)) >= 0:
@@ -342,36 +354,48 @@ def _tails(t: str) -> list[str]:
     return [" ".join(ws[i:]) for i in range(len(ws))]
 
 
+def _split_inventory(prompt: str, got: dict, least: float) -> tuple[list[str], list[str]]:
+    """棚卸しの読みを、突き合わせで数える物（頼みの文字列に無い物）と、頼みの文字列の中にあって頼んだ物そのものとは
+    決まらない物（思考の模型に決めさせる物）に分ける。どちらも確からしさの高い順"""
+    lexicon = _lexicon()
+    # 読めたタグは下線を空白にしてある（_load）。頼みも同じ書き方にそろえて比べる（red_scarf と書いた頼みの scarf）
+    low = prompt.lower().replace("_", " ")
+    taken = set(EXTRA_COUNT) | set(MANY_COUNT)
+    counted, to_judge = [], []
+    for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
+        if p < least or t in PEOPLE_TAGS or t in taken or _not_a_thing(t, lexicon):
+            continue
+        # 前は SKIP の語の部分一致で外れていた名前は、その一部（black bodysuit の bodysuit、light smile の smile、
+        # painting (object) の painting）が頼みの文字列にあれば、頼みの文字列の中にある読みとして扱う。候補に戻した名前で、
+        # 前は数えていなかった描けている物を、判断できない回に「頼んでいない」と言わないため
+        parts = [t] + (_tails(t) if any(w in t for w in SKIP) else [])
+        found = [x for x in parts if x in low]
+        if not found:
+            counted.append(t)
+        # 語彙が読めないときは、頼んだ物そのものかを語の作りで確かめられないので、思考の模型にも渡さない（前と同じ）
+        elif lexicon and not any(_asked_itself(x, low, lexicon) for x in found):
+            to_judge.append(t)
+    return counted, to_judge
+
+
 def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
     """タガーが読めた全タグのうち、頼みにも見張り表の仕組み（人数・重複）にも無い物（棚卸しの候補）。
     extras() は見張り表（EXTRA_WATCH、服・持ち物）に当たる物しか候補にしないため、椅子・木・動物のように
     名前は付いているのに表に無い頼んでいない物が、黙って捨てられていた（名前の付けられない物の漏れの大部分）。
     ここでは絞りをやめて全量を候補にし、「頼みの一部か・頼んだ場所に当たり前にある物か」は思考の模型が
     その回の頼みで判断する（atelier/qc/request_check.inventory_of。言葉の意味を検品側に固定しない）。
-    ここでする除外は、頼んだ物そのものと、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ。
+    ここに入れないのは、頼みの文字列の中にある読み（突き合わせでは頼んだ物とみる。思考の模型に渡す分は
+    inventory_in_request）と、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ。
     件数では打ち切らない。上限の件数で切ると、アニメ絵では髪・目・表情・服のタグで枠が埋まり、
     低めに読めた椅子・鉢植え・猫が候補に入らなかった（読めた頼んでいない物は全部数える決まり）"""
-    lexicon = _lexicon()
-    # 読めたタグは下線を空白にしてある（_load）。頼みも同じ書き方にそろえて比べる（red_scarf と書いた頼みの scarf）
-    low = prompt.lower().replace("_", " ")
-    taken = set(EXTRA_COUNT) | set(MANY_COUNT)
-    out = []
-    for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
-        if p < least or t in PEOPLE_TAGS or t in taken:
-            continue
-        # 語彙が読めないときは語の作りを確かめられないので、前と同じ部分一致で頼んだ物とみる（描けている物を頼んでいないと言わない側）
-        if not lexicon:
-            if t in low or _not_a_thing(t, lexicon):
-                continue
-        elif _asked_itself(t, low, lexicon) or _not_a_thing(t, lexicon):
-            continue
-        # 前は SKIP の語の部分一致で外れていた名前は、その一部（black bodysuit の bodysuit、light smile の smile、
-        # painting (object) の painting）を頼んでいれば、頼んだ物が描けているとみる。候補に戻した名前で、前は数えて
-        # いなかった描けている物を「頼んでいない」と言わないため
-        elif any(w in t for w in SKIP) and any(_asked_itself(x, low, lexicon) for x in _tails(t)):
-            continue
-        out.append(t)
-    return out
+    return _split_inventory(prompt, got, least)[0]
+
+
+def inventory_in_request(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
+    """棚卸しの読みのうち、頼みの文字列の中にあるが、頼んだ物そのものとは決まらない物（cat ears の cat、scar の car、
+    sunflower field の flower、handgun の gun）。頼んだ物か、その一部か、別の物かは、思考の模型がその回の頼みで判断する
+    （atelier/qc/request_check.inventory_of）。判断できない回は、突き合わせのまま頼んだ物とみて数えない"""
+    return _split_inventory(prompt, got, least)[1]
 
 
 def extras(prompt: str, got: dict, least: float = 0.3) -> list[str]:

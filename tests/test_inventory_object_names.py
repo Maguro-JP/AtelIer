@@ -2,7 +2,7 @@
 2026-12-02「頼んでいない物は、読めた物は全部、崩れとして数える」）。
 
 SKIP の語が名前の飾りに付いているだけの物（body armor の body、sheet music の sheet、light machine gun の light）、
-語彙が括弧で物と分けている名前（painting (object)、palette (object)）、SKIP の語に名前が付いた複合語（sketchbook の book）は
+語彙が括弧で物と分けている名前（painting (object)、palette (object)）、SKIP の語に名前が付いた複合語（sketchbook の book、語尾の変化を挟んだ anglerfish の fish）は
 物の名前なので、頼んでいなければ候補に残す。括弧が描き方を指す名前（painting (medium)、hatching (texture)）と、
 飾りの後ろが名前にならない光・画風の言い方（light rays、traditional media）は、今までどおり外す。
 
@@ -25,11 +25,11 @@ import tagger  # noqa: E402  tools/gen/tagger.py
 
 # どれも本物の wd-vit-tagger-v3 の selected_tags.csv にある名前
 OBJECTS = ("painting (object)", "palette (object)", "sketchbook", "body armor", "light machine gun", "sheet music",
-           "martial arts belt", "lightning bolt hair ornament")
+           "martial arts belt", "lightning bolt hair ornament", "anglerfish")
 NOT_THINGS = ("painting (medium)", "hatching (texture)", "traditional media", "light rays", "light particles",
               "upper body", "looking at viewer", "sunlight", "backlighting", "screentones", "retro artstyle")
 VOCAB = OBJECTS + NOT_THINGS + ("book", "armor", "machine gun", "gun", "music", "belt", "hair ornament", "bolt", "ornament",
-                                "smile", "light smile", "bodysuit", "black bodysuit", "sun", "chair")
+                                "smile", "light smile", "bodysuit", "black bodysuit", "sun", "chair", "fish")
 
 
 class WithVocabulary(unittest.TestCase):
