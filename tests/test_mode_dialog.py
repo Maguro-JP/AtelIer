@@ -128,6 +128,69 @@ class FirstLaunchTest(Base):
         self.assertEqual(w.app_mode, "illustrator")
 
 
+class MenuDialogTest(Base):
+    """「表示」の「モード」の「モードを選ぶ…」（choose_mode）で開く窓。起動のときと同じ窓なので、
+    「次から聞かない」の印は今の設定（mode/ask）を映し、選んだら次の起動に効く"""
+
+    def open_from_menu(self, w, key, dont_ask=None):
+        """メニューから窓を開いて key を選ぶ（key が "" なら閉じる）。窓に出た印の状態を返す"""
+        from atelier.app import modes
+        shown = []
+
+        def fake_exec(dlg):
+            shown.append(dlg.dont_ask.isChecked())
+            if dont_ask is not None:
+                dlg.dont_ask.setChecked(dont_ask)
+            if key:
+                dlg.pick(key)
+            return dlg.choice
+        with mock.patch.object(modes.ModeDialog, "exec", fake_exec):
+            w.choose_mode()
+        w.layout_store.sync()
+        return shown
+
+    def test_shows_asking_setting(self):
+        """「起動したときにモードを聞く」を入れた利用者には印を外して出し、触らずに選んでも次の起動でまた聞く"""
+        w = self.launch(close)
+        w.mode_ask_action.setChecked(True)
+        self.assertEqual(self.open_from_menu(w, "logo"), [False])
+        self.assertTrue(w.mode_ask_action.isChecked())
+        self.assertEqual(w.app_mode, "logo")
+        self.launch(pick("illustrator"))
+        self.assertEqual(self.asked, [False])
+
+    def test_shows_not_asking_setting(self):
+        """聞かない設定なら印を入れて出し、触らずに選んでも次の起動では聞かない"""
+        w = self.launch(pick("logo"))
+        self.assertEqual(self.open_from_menu(w, "illustrator"), [True])
+        self.assertFalse(w.mode_ask_action.isChecked())
+        w = self.launch(pick("logo"))
+        self.assertEqual(self.asked, [])
+        self.assertEqual(w.app_mode, "illustrator")
+
+    def test_checkbox_takes_effect(self):
+        """メニューから開いた窓で印を入れて選べば次から聞かず、外して選べば次から聞く。メニューの印も合わせる"""
+        w = self.launch(close)
+        w.mode_ask_action.setChecked(True)
+        self.open_from_menu(w, "logo", dont_ask=True)
+        self.assertFalse(w.mode_ask_action.isChecked())
+        w = self.launch(pick("illustrator"))
+        self.assertEqual(self.asked, [])
+        self.open_from_menu(w, "illustrator", dont_ask=False)
+        self.assertTrue(w.mode_ask_action.isChecked())
+        self.launch(pick("logo"))
+        self.assertEqual(self.asked, [False])
+
+    def test_closing_changes_nothing(self):
+        """閉じたら今のモードのまま。印を触っていても、聞くかどうかの設定は変えない（起動のときと同じ）"""
+        w = self.launch(pick("logo"))
+        self.open_from_menu(w, "", dont_ask=False)
+        self.assertEqual(w.app_mode, "logo")
+        self.assertFalse(w.mode_ask_action.isChecked())
+        self.launch(pick("illustrator"))
+        self.assertEqual(self.asked, [])
+
+
 class ButtonTextTest(Base):
     def test_buttons_show_only_the_name(self):
         """大きなボタンの中には名前だけを書き、説明（ひとこと・使い方）はカーソルを合わせたときのツールチップに出す"""
