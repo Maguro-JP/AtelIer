@@ -61,7 +61,7 @@ class ShowFinalTest(unittest.TestCase):
 
 class RefineThumbTest(unittest.TestCase):
     """refine の完成した出力は、進みポップアップのサムネイルに即座に出さない。
-    キャンバスへの筆の見せ方は従来どおり行う。印のない途中の絵（拡散の途中）は従来どおり出す"""
+    キャンバスへの筆の見せ方は従来どおり行う。印のない途中の絵（拡散の途中）は、Pro モードで描いている回なら従来どおり出す"""
 
     def make_window(self):
         from atelier.ai.engine import Studio
@@ -97,9 +97,18 @@ class RefineThumbTest(unittest.TestCase):
 
     def test_plain_preview_still_in_popup_thumb(self):
         w = self.make_window()
+        # 途中の絵を見せるのは Pro モードで描いている回だけ（AI モードの回はキャンバスにもポップアップにも出さない）。
+        # 印のない途中の絵がポップアップに出ることは、Pro モードで描いている最中の形で確かめる
+        w.job = w._worker = object()
+        w.job_kind = "draw"
+        w.studio.last_phase_keep = w.studio.out / "phases"
+        self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
         w.show_preview(solid((40, 40, 220)))
         thumb = w.progress_popup.thumb
         self.assertFalse(thumb.pixmap() is None or thumb.pixmap().isNull())
+        player = getattr(w, "_phase_player", None)
+        if player is not None:
+            self.addCleanup(player.finish)
 
 
 class LayerPanelIconTest(unittest.TestCase):
