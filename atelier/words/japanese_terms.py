@@ -123,6 +123,27 @@ _MALE = ("男性", "男の人", "男の子", "少年", "男")
 
 _STEM_END = "るうくぐすつぬぶむ"
 
+# 「風」は 1 字なので、どの語の中からも拾っていた。「水彩風」「アニメ風」「和風」の「〜風」は画風を頼む言い方で、
+# 風景・風船も吹く風ではない。拾うと、頼んでいない wind が描く言葉に入った。前後が語の続き（漢字・カタカナ・英数字）なら拾わず、
+# 読めなかった語として画面と 1 語ずつの訳に回す。漢字が前に付く吹く風の語（北風、潮風など）だけは今までどおり wind にする。
+# これらを表（TERMS）に足すと、wind の訳の見出し（dictionary._reverse）が「風」から 2 字の語に替わるので、表には足さない
+_WIND_KINDS = ("北風", "南風", "東風", "西風", "春風", "秋風", "夜風", "潮風", "海風", "浜風", "川風", "山風", "谷風",
+               "強風", "突風", "暴風", "微風", "涼風", "旋風", "疾風", "熱風", "寒風", "爆風", "隙間風")
+_WORD_CHAR = r"[一-鿿々ァ-ヺーＡ-Ｚａ-ｚ０-９A-Za-z0-9]"   # 中黒（・）は語の区切りなので入れない（雨・風）
+
+
+def _lone_wind(text: str, start: int, end: int) -> bool:
+    """text[start:end] の「風」が、吹く風の語として立っているか"""
+    if end < len(text) and re.match(r"[一-鿿々]", text[end]):
+        return False   # 風景、風船
+    if start == 0 or not re.match(_WORD_CHAR, text[start - 1]):
+        return True    # 風の強い丘、強い風、そよ風
+    return any(text.endswith(w, 0, end) for w in _WIND_KINDS)
+
+
+# 前後を見てから拾う語。ほかの語の中の字を取らないようにする
+_GUARDS = {"風": _lone_wind}
+
 
 def user_terms() -> dict[str, str]:
     """利用者が画面で直した語（読めなかった語に付けたタグ）と、言葉の模型が 1 語ずつ訳した語。表より先に引く"""
@@ -167,6 +188,8 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
             keys.append(ja[:-1])
         for key in keys:
             for m in re.finditer(re.escape(key), text):
+                if key in _GUARDS and not _GUARDS[key](text, m.start(), m.end()):
+                    continue
                 take(m.start(), m.end(), en)
     # 日本語の頼みに混ぜた英語のタグ（単語のお気に入りから足した語、「猫耳の少女、red scarf」）はそのまま描く物にする（表の語の後に拾い、Tシャツの T を取らない）。
     # 前は日本語の語だけを表で拾い、混ぜた英語は黙って落ちていた
