@@ -46,7 +46,7 @@ class ImageEditingMixin:
         self.work_save()
         if not self.work_open(path):
             self.canvas.replace_with_image(path, Path(path).stem)
-            self.work_key = str(path)
+            self.work_opened(path)
         self.project_path = None
         self._fix_from = str(path)
         self.source_path = str(path)   # 「結合して元の画像に上書き保存」で書き戻す先

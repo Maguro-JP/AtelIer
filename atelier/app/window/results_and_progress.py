@@ -238,7 +238,7 @@ class ResultsAndProgressMixin:
             # 前は、キャンバスの状態で置き換えたり上に重ねたりが変わり、大きさの違う絵が重なった
             self.work_save()   # 前の絵の作業を残してから置き換える
             if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True):
-                self.work_key = str(path)
+                self.work_opened(path)
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
             self.put_result(path, f"AI の絵 {len(self.images)}")
