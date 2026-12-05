@@ -85,7 +85,20 @@ def judged_extras(tags: str, extra: list[str], model="auto") -> tuple[list[str],
         belong = None
     if belong is None:
         return extra, None
-    return [e for e in extra if e not in belong], sorted(belong)
+    return [e for e in extra if e not in belong], Decided(sorted(belong), complete=not _undecided(belong))
+
+
+class Decided(list):
+    """一部と判断された物の並び。complete は、候補の全部を判断できたか（一部だけ判断できなかったときは False）"""
+
+    def __init__(self, items=(), complete=True):
+        super().__init__(items)
+        self.complete = complete
+
+
+def _undecided(ok) -> tuple:
+    """思考の模型が判断できなかった物（thinker.Judged の undecided）。組に無い物の中で、「いいえ」ではなかった物"""
+    return tuple(getattr(ok, "undecided", ()) or ())
 
 
 def _dup_candidates(tg, tags: str, got: dict) -> list[str]:
@@ -149,7 +162,8 @@ def duplicates_of(tg, tags: str, got: dict, path=None, cands=None, model="auto")
             judged = False   # 判断できなかった物は突き合わせのまま数える（判断できなかったことは合格ではない）
         else:
             belong = [c for c in cands if c in ok]
-            keep = [c for c in cands if c not in ok]
+            keep = [c for c in cands if c not in ok]   # 判断できなかった物も数える側に残る
+            judged = not _undecided(ok)
     found = _detector_duplicates(path, tags) if path else []
     return {"duplicates": keep + [f for f in found if f not in keep], "belong": belong,
             "judged": judged, "avoid": list(keep)}
@@ -183,7 +197,8 @@ def inventory_of(tg, tags: str, got: dict, taken=(), model="auto") -> dict:
             judged = False   # 判断できなかった物は突き合わせのまま数える（判断できなかったことは合格ではない）
         else:
             belong = [c for c in cands if c in ok]
-            keep = [c for c in cands if c not in ok]
+            keep = [c for c in cands if c not in ok]   # 判断できなかった物も数える側に残る
+            judged = not _undecided(ok)
     return {"inventory": keep, "belong": belong, "judged": judged}
 
 
@@ -209,7 +224,8 @@ def fictional_of(tg, tags: str, path=None, model="auto") -> dict:
     except Exception:   # noqa: BLE001
         things = None
     if things is not None:
-        words = [w for w in words if w in things]   # 判断できなかった語は、検出器の確かめにそのまま進める
+        unsure = set(_undecided(things))
+        words = [w for w in words if w in things or w in unsure]   # 判断できなかった語は、検出器の確かめにそのまま進める
     fictional, unverified, drawn = [], [], []
     for w in words:
         found = _detector_find(path, w)
@@ -266,7 +282,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
                     "fictional": fict["fictional"], "unknown_unverified": fict["unverified"],
                     "unknown_drawn": fict["drawn"],
                     "inventory": inv["inventory"], "inv_belong": inv["belong"], "inv_judged": inv["judged"],
-                    "judged": belong is not None, "read": got,
+                    "judged": belong is not None and getattr(belong, "complete", True), "read": got,
                     "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
         finally:
             if d is not None:

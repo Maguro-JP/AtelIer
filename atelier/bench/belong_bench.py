@@ -184,6 +184,8 @@ def replay(model, request: str = REAL, plan=REPLAY, judge=None) -> dict:
     seen: dict = {}
     t = time.perf_counter()
     asked = 0
+    run = thinker.one_run()   # 本物の回と同じく、1 回の描画の間だけ覚える
+    run.__enter__()
     try:
         for name, items, times in plan:
             for _ in range(times):
@@ -192,6 +194,7 @@ def replay(model, request: str = REAL, plan=REPLAY, judge=None) -> dict:
                 for i in items:
                     seen.setdefault((name, i), []).append(None if got is None else (i in got))
     finally:
+        run.__exit__(None, None, None)
         for n in wrapped:
             delattr(model, n)
     flipped = sorted(f"{n}:{i}" for (n, i), a in seen.items() if len(set(a)) > 1)
