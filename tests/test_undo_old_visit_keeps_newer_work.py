@@ -121,6 +121,7 @@ class UndoOldVisitKeepsNewerWorkTest(unittest.TestCase):
         self.draw(B1)
         self.show("c")
         self.press("undo", a1)   # C から元に戻すで B を通り、A まで戻る
+        self.assertEqual(self.w.canvas.flatten(), a1)   # 戻った A は前の A の絵のまま。レイヤーを足すなどの回り道をせず、ここから描く
         a3 = self.draw(A2)   # 戻ったその場で描く
         self.show("b")   # A を離れるので、描き足した A の作業が残る
         self.assertEqual(self.kept_color("a", A2), self.ink[A2[1]])
