@@ -110,9 +110,9 @@ class UndoneTurnTest(RP.Base):
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
             self.assertFalse(w._phases_asked())
             names = [n for n, _ov, _br in seen.put]
-            # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final）。
+            # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final。Watch.put には RP.PRO_FINAL の名前で控える）。
             # Pro のレイヤーの名前には印を付けられないので、検品を通っていないことは隠したレイヤー「検品を通っていない絵」で見分ける
-            self.assertEqual(names, ["Pro のレイヤー"], f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
+            self.assertEqual(names, [RP.PRO_FINAL], f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
             hidden = [l for l in w.canvas.layers if l.name == "検品を通っていない絵"]
             self.assertEqual(len(hidden), 1, "検品を通っていない絵を、通った絵と見分けられる形で残していない")
             self.assertFalse(hidden[0].visible)

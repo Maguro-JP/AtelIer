@@ -444,9 +444,10 @@ class PhasesTest(unittest.TestCase):
             self.assertIn("mem_mb", r)
 
     def test_no_words_added(self):
-        """渡す言葉は頼みの訳だけ。手・足・顔の直しにも five fingers などを足さない。線の工程の線の描き方の言葉（ROUGH_WORDS・PEN_WORDS）は、色や内容ではなく描き方なので許す"""
+        """渡す言葉は頼みの訳だけ。手・足・顔の直しにも five fingers などを足さない。線の工程の線の描き方の言葉（ROUGH_WORDS・PEN_WORDS・
+        清書の GPEN_WORDS）は、色や内容ではなく描き方なので許す（清書は描き重ねの無い模型でも線に沿って G ペンでなぞる）"""
         got, painter, *_ = self.run_phases(always_bad=True)
-        sketch = {t.strip() for wds in (phases.ROUGH_WORDS, phases.PEN_WORDS) for t in wds.split(",") if t.strip()}
+        sketch = {t.strip() for wds in (phases.ROUGH_WORDS, phases.PEN_WORDS, phases.GPEN_WORDS) for t in wds.split(",") if t.strip()}
         for r in got["history"]:
             for w in r["words"]:
                 rest = w.replace("(red scarf:1.3)", "red scarf")
@@ -1880,9 +1881,8 @@ class PhaseWorkShownTest(unittest.TestCase):
         self.assertTrue(all(phases.NAMES.index(t["phase"]) >= first for t in tagged), tagged)
         self.assertFalse(any(t["phase"] in phases.NO_PREVIEW for t in tagged), tagged)
         self.assertTrue(any(t["phase"] == "下塗り" for t in tagged), tagged)
-        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（鉛筆）、色鉛筆の線はアタリのレイヤーへ。ほかは工程のレイヤー
-        self.assertTrue(all(t["layer"] == ("ラフ画" if t["phase"] == "アタリ" and t["tool"] == "pencil" else phases.layer_of(t["phase"]))
-                            for t in tagged), tagged)
+        # どの工程の絵も、その工程のレイヤーへ（アタリの工程はアタリのレイヤーの色鉛筆の線だけ。鉛筆の下描きをラフ画のレイヤーへ漏らさない）
+        self.assertTrue(all(t["layer"] == phases.layer_of(t["phase"]) for t in tagged), tagged)
         self.assertIn(("アタリ", "color_pencil"), [(t["layer"], t["tool"]) for t in tagged])
         self.assertIn(("清書", "gpen"), [(t["layer"], t["tool"]) for t in tagged])   # 清書は 1 つの工程として、清書のレイヤーへ
         self.assertIn("線画", [r["phase"] for r in got["history"]])   # 線画の工程は回っている

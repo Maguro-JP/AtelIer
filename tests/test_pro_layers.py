@@ -535,9 +535,8 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         self.assertLess(last_atari, first_line)
         self.assertEqual({t.get("phase") for t in early}, {"ラフ画", "アタリ"}, early)
         self.assertEqual(early[0]["phase"], "ラフ画")
-        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（tool pencil）、色鉛筆の線はアタリのレイヤー（tool color_pencil）
-        self.assertEqual([t["layer"] for t in early],
-                         ["ラフ画" if t["tool"] == "pencil" else t["phase"] for t in early], early)
+        # ラフ画はラフ画のレイヤー（鉛筆）、アタリはアタリのレイヤーの色鉛筆の線だけ（鉛筆の下描きをラフ画のレイヤーへ漏らさない）
+        self.assertEqual([t["layer"] for t in early], [t["phase"] for t in early], early)
         self.assertEqual({(t["layer"], t["tool"]) for t in early}, {("ラフ画", "pencil"), ("アタリ", "color_pencil")}, early)
         # ラフ画のレイヤーは鉛筆の線だけ（色が無い）。ラフ画は模型がラフの画材で描き重ねる絵（B-144）で、偽の描き手は色の付いた絵を返すので、
         # 窓がラフ画のレイヤーに置く形（pro_layers.line_layer の mono）で見る。前は工程の絵そのものを見ていた（抜いたラフは必ず色が無かった）
