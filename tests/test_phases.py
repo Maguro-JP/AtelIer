@@ -1953,9 +1953,10 @@ class NoWholeRedrawTest(unittest.TestCase):
 
 
 class UndoneNotOnCanvasTest(unittest.TestCase):
-    """Pro モードで検品を通らずに返った絵（聞いて止まった絵）はキャンバスに出さず、隠したレイヤーにだけ置く。通った絵だけを出す"""
+    """Pro モードで聞いて止まった回の絵（途中の絵）はキャンバスに出さず、隠したレイヤーにだけ置く。
+    崩れが残ったまま全部の工程を終えた回の絵は、検品を通っていないと名前に書いて一番上に置く（画面から消さない）。通った絵はそのまま出す"""
 
-    def run_one(self, passed):
+    def run_one(self, passed, asked=None):
         from PIL import Image
         from atelier.app.main_window import Window
         from tests.test_editing import app
@@ -1970,6 +1971,7 @@ class UndoneNotOnCanvasTest(unittest.TestCase):
         w.studio.last_phases = [{"phase": "アタリ", "image": str(atari), "found": ["人数が違う"], "fixed": False, "after": [],
                                  "seconds": 1.0}]
         w.studio.last_passed = passed
+        w.studio.last_asked = asked
         w.batch, w.batch_items, w.images = [], [], []
         before = [l.name for l in w.canvas.layers]
         w.on_one("1girl", str(atari))
@@ -1977,13 +1979,21 @@ class UndoneNotOnCanvasTest(unittest.TestCase):
         qapp.processEvents()
         return w, before
 
-    def test_undone_kept_off_canvas(self):
-        w, before = self.run_one(False)
+    def test_asked_kept_off_canvas(self):
+        w, before = self.run_one(False, asked={"phase": "アタリ", "left": ["人数が違う"]})
         visible = [l.name for l in w.canvas.layers if l.visible]
-        self.assertEqual(visible, [n for n in before])   # 見えるレイヤーは元のまま（アタリの絵を出さない）
+        self.assertEqual(visible, [n for n in before])   # 見えるレイヤーは元のまま（途中の絵を出さない）
         hidden = [l.name for l in w.canvas.layers if not l.visible]
         self.assertIn("工程 1: アタリ", hidden)
         self.assertIn("検品を通っていない絵", hidden)
+
+    def test_undone_is_placed_on_top_as_unpassed(self):
+        w, _before = self.run_one(False)
+        top = w.canvas.layers[-1]
+        self.assertTrue(top.visible)
+        self.assertEqual(top.name, "AI の絵 1（検品を通っていない）")
+        hidden = [l.name for l in w.canvas.layers if not l.visible]
+        self.assertIn("工程 1: アタリ", hidden)   # 工程の絵は隠したレイヤーに置く
 
     def test_passed_is_placed(self):
         w, _before = self.run_one(True)

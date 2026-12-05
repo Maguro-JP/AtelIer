@@ -258,9 +258,10 @@ class ResultsAndProgressMixin:
         if not QProcess.startDetached(sys.executable, args):
             self.notify("別ファイルで開けませんでした", "error", str(path))
 
-    def place(self, path: str):
+    def place(self, path: str, note: str = ""):
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。
-        キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる"""
+        キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる。
+        note はレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける）"""
         reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、Pro モードで描いている回の結果だけ
         if self.mode.currentIndex() == 0:
             # 新しく描いた絵は、いつも同じ形で置く（キャンバスを置き換え、前の状態は元に戻すで戻せる）。
@@ -268,12 +269,12 @@ class ResultsAndProgressMixin:
             self.work_save()   # 前の絵の作業を残してから置き換える
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
-            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True, reveal=reveal):
+            if self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
-            self.put_result(path, f"AI の絵 {len(self.images)}", reveal=reveal)
+            self.put_result(path, f"AI の絵 {len(self.images)}{note}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path
         self._fix_from = path   # 赤ペンで直すときに、この絵を描いたときの言葉を渡す
