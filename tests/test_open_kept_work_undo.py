@@ -47,9 +47,9 @@ class OpenKeptWorkUndoTest(unittest.TestCase):
         self.assertIsNotNone(work_keep.read(str(self.png)))
 
     def draw_unsaved(self):
-        """絵ごとの作業に残していない新しいキャンバスに線を描く（保存しない）"""
+        """絵ごとの作業に残していない新しいキャンバス（Ctrl+N と同じ new_blank）に線を描く（保存しない）"""
         c = self.w.canvas
-        c.new_canvas(64, 48)
+        self.w.new_blank(64, 48)
         self.assertFalse(getattr(self.w, "work_key", None))
         c.draw_stroke([(5, 5), (60, 40)], color="#e02030", size=5)   # 人の筆と同じ経路の 1 本
         self.app.processEvents()
