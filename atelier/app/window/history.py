@@ -141,14 +141,18 @@ class HistoryMixin:
         mem[key] = (state, workkeep.undo_of(self.canvas))
         while len(mem) > workkeep.KEEP_UNDO:
             mem.pop(next(iter(mem)))   # 古い絵から忘れる（レイヤーと印はファイルから戻る。元に戻すの記録だけが無くなる）
-        if workkeep.plain(state):
-            self.run_io(lambda: workkeep.remove(key), lambda _v: None, "作業の保存")   # 開いただけの絵には作業のファイルを置かない
-            return
+
+        def keep():
+            # 開いただけの絵（元の絵から画素が変わっていない）には作業のファイルを置かない。
+            # 見分けるのに元の絵をファイルから読むので、書くのと同じ裏の糸で見分ける
+            if workkeep.plain(state, key):
+                return workkeep.remove(key)
+            return workkeep.write(state, key)
 
         def done(v):
             if isinstance(v, BaseException):
                 self.notify("作業を残せませんでした", "error", str(v))
-        self.run_io(lambda: workkeep.write(state, key), done, "作業の保存")
+        self.run_io(keep, done, "作業の保存")
         if wait:
             self.wait_io()
 

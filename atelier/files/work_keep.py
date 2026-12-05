@@ -125,19 +125,33 @@ def read(key: str) -> dict | None:
     return None
 
 
-def plain(state: dict) -> bool:
-    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無い）。それなら作業のファイルは置かない"""
+def plain(state: dict, key: str) -> bool:
+    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無く、絵の画素が key の絵のまま）。それなら作業のファイルは置かない。
+    AI の絵を置くと選ばれるのは AI の絵のレイヤーで、そこへじかに描いた線・消した所・塗った所は、レイヤーの枚数・名前・
+    画素のあるレイヤーの数では見分けられない。見分けずに作業のファイルを消すと、覚えておく数（KEEP_UNDO）を超えるか
+    開き直したときに線が消えるので、元の絵と画素で比べる。元の絵を読めなければ変わっていないとは言えないので、残す側に倒す。
+    元の絵をファイルから読むので、裏の糸で呼ぶ（画面の糸で読むと、絵を替えるたびに止まる）"""
     from PySide6.QtGui import QImage
     info = state["info"]
     if info.get("marks") or len(state["layers"]) > 2 or any(l.locked or l.opacity < 1 or not l.visible for l in state["layers"]):
         return False
-    filled = 0
-    for l in state["layers"]:
-        a = l.image.convertToFormat(QImage.Format_Alpha8)
-        if bytes(a.constBits()).strip(b"\0"):
-            filled += 1
+    filled = [l.image for l in state["layers"] if _has_pixels(l.image)]
     names = [l.name for l in state["layers"]]
-    return filled <= 1 and "レイヤー 1" in names
+    if len(filled) > 1 or "レイヤー 1" not in names:
+        return False
+    original = QImage(str(key))
+    if original.isNull():
+        return False
+    if not filled:   # 全部消した: 元の絵も透明なときだけ開いただけ
+        return not _has_pixels(original)
+    fmt = QImage.Format_ARGB32_Premultiplied   # キャンバスが読み込むときと同じ形にそろえて比べる（canvas._load）
+    return filled[0].convertToFormat(fmt) == original.convertToFormat(fmt)
+
+
+def _has_pixels(img) -> bool:
+    from PySide6.QtGui import QImage
+    a = img.convertToFormat(QImage.Format_Alpha8)   # 名前で持つ（一時の絵の constBits は、読む前に絵が消えて別の中身を指す）
+    return bool(bytes(a.constBits()).strip(b"\0"))
 
 
 def remove(key: str):
