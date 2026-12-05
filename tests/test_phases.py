@@ -2158,7 +2158,7 @@ class RecordingPainter(Painter):
 
 def missing_item_checks():
     """頼んだ物だけをいつも欠落させる検品。構図の直し（アタリ全体の描き直し）を単独で試す。
-    欠落はずっと残るので、直しは MENDS 回まで重ねてから聞く工程へ進む（完了は見ない）"""
+    欠落はずっと残るので、サムネイルとアタリで描き直しても減らず、残った崩れとして次の工程へ進み、未完成で最後まで描く（完了は見ない）"""
     class C:
         @staticmethod
         def request(image, prompt):

@@ -66,7 +66,8 @@ class PhasesPauseTest(KeepDir):
         self.addCleanup(p.stop)
 
     def run_with(self, exc):
-        # 偽の絵は線の輪郭の検品を通らないので、ほかの工程の試験と同じく輪郭は通す（通らない崩れは聞いて止まるため、再開を最後まで見られない）
+        # 線の輪郭の検品は、ほかの工程の試験と同じ組みで差し替えて通す。通らない崩れがあっても聞いて止まらず、残った崩れとして
+        # 次の工程へ進むので、差し替えを外しても再開は最後まで流れ、この試験は通る
         from unittest import mock
         from atelier.ai import phase_tools as pt
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
@@ -116,7 +117,7 @@ class PhasesPauseTest(KeepDir):
         """新しい描画は、同じ頼み・種で残っていた一時停止の途中を引き継がない。
         再開の指定（resume）が無い呼び直しは、前の絵の上に描き始めず、白い紙から
         最初の工程で描き直す（利用者の報告、2026-11-27: 前の絵の上に新しい絵を描き始める）。
-        続きから描くのは、窓の「再開」と、聞いて止まった工程への答えだけ"""
+        続きから描くのは、窓の「再開」と、計画の聞く工程への答えだけ（新しい計画は聞く工程を置かない）"""
         from unittest import mock
         from atelier.ai import phase_tools as pt
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})

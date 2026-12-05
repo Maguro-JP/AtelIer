@@ -8,6 +8,12 @@
 docs/knowledge/drawing-phases.md の「工程の管理の設計」）には「聞く工程にする」「勝手に構図へ戻らない」が残り、
 コードとも決まりとも逆になっていた。次に直す人はこの説明を設計として読み、説明に合わせて聞いて止まる形を戻しかねない。
 そこで説明そのものが決まりと合っているかを見る。振る舞い（計画に ask が無い、asked が None）は tests/test_phases.py が見る。
+
+聞く工程の処理（phases.py の kind == "ask"）と直し方を選ぶ窓（ai_results.offer_phase_ways）を残す理由も、説明が事実どおりに書いているかを見る。
+残す理由は、設定の「Pro モードで崩れが残ったとき」（phase_way、F23 の設定）が答えを渡す先がこの処理と窓だけだから。
+「0.1.11〜0.1.14 で一時停止した回を再開したときに通る道」は理由にならない。その版の計画は 12 の工程の番号で書かれ、
+今は 10 の工程で、Plan.load は版を確かめないので、再開は聞く工程に着く前に工程の番号が外れて止まる（0.1.14 で作った一時停止で確かめた）。
+この誤った理由が説明に残ると、次に直す人が「古い版のためだけの処理」として、F23 の設定ごと消しかねない。
 """
 from __future__ import annotations
 
@@ -31,6 +37,15 @@ STOP_AND_ASK = re.compile(
     r"|直しても消えない崩れを利用者に聞く"   # phase_plan の工程の種類の説明
     r"|消えない崩れは止まって聞く"           # drawing-phases.md の守る決まり
     r"|利用者が聞く工程で選んだときだけ")    # drawing-phases.md の守る決まり（構図から描き直す条件）
+
+# 聞く工程の処理を「前の版の一時停止を再開・読み直したときだけの道」と書く言い回し。0.1.11〜0.1.14 の一時停止は
+# 今の工程の数では再開できないので、どれも事実と逆になる
+OLD_PAUSE_PATH = re.compile(
+    r"一時停止[^。]{0,20}(再開|読み直)[^。]{0,30}だけ"   # 「一時停止した回を再開したときだけ計画に残る」など（説明の折り返しをまたいでも拾う）
+    r"|前の版の聞く工程")                                     # 「前の版の聞く工程に着いたとき」「前の版の聞く工程への答え」
+
+# 聞く工程の処理と直し方を選ぶ窓が出てくる所（説明と注釈の両方を見るので、ファイルの全文を読む）
+ASK_PLACES = (PHASES, PLAN, ROOT / "atelier" / "app" / "window" / "ai_results.py", DESIGN)
 
 
 def docstrings(path: Path, *functions: str) -> dict[str, str]:
@@ -65,6 +80,16 @@ class PhaseDesignSaysNoAskTest(unittest.TestCase):
         rules = docstrings(PHASES)["phases.py の冒頭"]
         for words in ("残った崩れとして次の工程へ進", "聞いて止まらない", "redraw_from_thumbs"):
             self.assertTrue(words in rules, f"phases.py の設計の決まりに「{words}」が書いてない")
+
+    def test_ask_is_kept_for_the_setting_not_for_old_pauses(self):
+        """聞く工程の処理を残す理由を、説明が事実どおり（F23 の設定 phase_way と窓 offer_phase_ways につながる所）に書き、
+        確かめて誤りだった「前の版の一時停止を再開したときだけ通る道」を理由に書いていない"""
+        found = {p.name: [m.group(0) for m in OLD_PAUSE_PATH.finditer(p.read_text(encoding="utf-8"))] for p in ASK_PLACES}
+        print("前の版の一時停止を理由にする言い回し:", {k: v for k, v in found.items() if v} or "無し")
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+        rules = docstrings(PHASES)["phases.py の冒頭"]
+        for words in ("phase_way", "offer_phase_ways"):
+            self.assertTrue(words in rules, f"phases.py の設計の決まりに、聞く工程の処理を残す理由（{words}）が書いてない")
 
 
 if __name__ == "__main__":
