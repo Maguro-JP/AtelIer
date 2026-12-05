@@ -162,27 +162,31 @@ class LayerKeepTest(unittest.TestCase):
         self.assertNoRedpenFiles(w)
         print("開き直したあと:", again[0], "印", len(again[2]), again[3])
 
-    def test_unused_redpen_layers_are_dropped(self):
+    def test_hidden_redpen_layer_is_kept(self):
+        """利用者が隠した直しのレイヤーは、別の絵へ移って戻っても隠したまま残り、元に戻した直しもやり直すで戻せる。
+        隠すのは見比べるための利用者の操作で、消すのは利用者がレイヤーの欄で消したときだけ"""
         w = self.w
         w.show_history_image(str(self.a))
         self.redpen_fix(w)
         c = w.canvas
         fixed = [i for i, l in enumerate(c.layers) if l.redpen]
         self.assertEqual(len(fixed), 1)
-        c.set_visible(fixed[0], False)   # 使わないので隠した
+        c.set_visible(fixed[0], False)   # 見比べるために隠した
         n = len(c.layers)
         w.show_history_image(str(self.b))
         w.show_history_image(str(self.a))
-        self.assertEqual(len(c.layers), n - 1)
-        self.assertFalse(any(l.redpen for l in c.layers))
-        # 元に戻した直しも、やり直すで戻らない（捨てた）
+        self.assertEqual(len(c.layers), n)
+        self.assertEqual([l.visible for l in c.layers if l.redpen], [False])
+        # 元に戻した直しも、移って戻ったあとにやり直すで戻る
         self.redpen_fix(w)
         c.tool = "pen"
         c.undo()
-        self.assertFalse(any(l.redpen for l in c.layers))
+        self.assertEqual(sum(l.redpen for l in c.layers), 1)   # 隠した前の直しだけ
         w.show_history_image(str(self.b))
         w.show_history_image(str(self.a))
-        self.assertFalse(c.redo_stack)
+        self.assertTrue(c.redo_stack)
+        c.redo()
+        self.assertEqual(sum(l.redpen for l in c.layers), 2)
         self.assertNoRedpenFiles(w)
 
     def test_kept_redpen_layer_survives(self):

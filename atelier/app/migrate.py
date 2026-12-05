@@ -48,14 +48,22 @@ LABELS = {
     "parts": "描く部品（取り直さずに済みます）",
     "gguf": "言葉の模型（共通の置き場へ移します）",
 }
-# AtelIer が自分の置き場で使う一段目の名前。片付けでは、これに当たる物を消す候補にしない。
-# 引き継ぐ組の名前だけでは足りない。AtelIer が自分で書く物（places.json は paths.config_file、records は finishers.record_dir、
-# datasets は own_style と references、refsets は references、assets は tools/gen の tagger と assets、engine は demi）も
-# 丸ごと写した機械では CharacterDesigner の置き場に同じ名前があり、「使わない物」として印付きで出してごみ箱へ移していた
+# AtelIer が自分の置き場で使う一段目の名前。片付けでは、これに当たる物を消す候補にしない
 ATELIER_USES = frozenset(n for names in KIND_NAMES.values() for n in names) | {
     "trash", "autosave", "work", "updates", "backup", "manual", "extensions", "huggingface", "gguf",
-    "places.json", "records", "datasets", "refsets", "assets", "engine",
     "README.txt", "setup.log", "atelier.log", "migrate.log", "crash.log", "logs"} | set(OLD_MARKS)
+# 引き継ぐ組の外で、AtelIer が自分で置き場の直下に書く物。records は finishers.record_dir、refsets は references の組の絵、
+# datasets は own_style と references の学習の組、qc は research_check、assets・app・fonts・engine・qcbench は
+# tools/gen の部品（paths.use_tools_gen が置き場をここへ向ける）が書く。引き継ぐ組の名前だけでは、これらが
+# 「AtelIer では使わない物」として印付きで出てごみ箱へ移り、CharacterDesigner の無い機械では全部が出ていた。
+# places.json は paths.config_file（AtelIer の模型の置き場の選び）。CharacterDesigner の物は写さないので引き継ぐ組には無いが、
+# CharacterDesigner の置き場にも同じ名前があり、ここに無いと AtelIer の選びが「使わない物」として出てごみ箱へ移る
+ATELIER_WRITES = frozenset({"records", "refsets", "datasets", "qc", "assets", "app", "fonts", "engine", "qcbench",
+                            "places.json"})
+# CharacterDesigner の拡張が AtelIer の置き場に書く物。設定資料集は bible/、キャラクターファイル（.chara）は characters/。
+# 単体の CharacterDesigner の置き場にも同じ名前があるので、入れていないと利用者のキャラクターの設定資料がごみ箱へ移った
+EXTENSION_WRITES = frozenset({"bible", "characters"})
+ATELIER_USES = ATELIER_USES | ATELIER_WRITES | EXTENSION_WRITES
 
 
 def source_home() -> Path | None:
@@ -356,42 +364,19 @@ def _size(p: Path) -> int:
     return total
 
 
-def _bulk_copy_time(home: Path) -> float | None:
-    """前の版が丸ごと写した印を書いた時刻。印が無ければ None"""
-    try:
-        return (home / OLD_MARKS[0]).stat().st_mtime
-    except OSError:
-        return None
-
-
-def _written_after(p: Path, since: float) -> bool:
-    """p（の中のどれかのファイル）が since より後に書かれたか。読めなければ書かれた物として扱う（消す候補にしない）"""
-    try:
-        if p.is_file():
-            return p.stat().st_mtime > since
-        return any(q.is_file() and not q.is_symlink() and q.stat().st_mtime > since for q in p.rglob("*"))
-    except OSError:
-        return True
-
-
 def cleanup_candidates(home: Path, src: Path | None = None) -> list[tuple[Path, int, str]]:
     """AtelIer の置き場のうち、AtelIer が使わない物（キャラクターデザインの物、cd の置き場など）。(道, バイト数, 理由)"""
     out = []
     if not home.is_dir():
         return out
-    since = _bulk_copy_time(home)
     for p in sorted(home.iterdir()):
         if p.name in ATELIER_USES:
             continue
         if p.name == STRAY:
-            # cd は 0.1.1〜0.1.4 が動く間も tools/gen の置き場として書いた所なので、下の時刻では見分けない
             why = "CharacterDesigner の前の版の置き場（cd）の写し。中の要る物は外にもあります"
-        elif src is not None and not (src / p.name).exists() and not (src / STRAY / p.name).exists():
-            continue   # CharacterDesigner から来た物でないなら触らない
-        elif since is None or _written_after(p, since):
-            # 0.1.1〜0.1.4 は元の時刻のまま写し（copy2）、写し終えてから印を書いた。印より後に書かれた物は、写したあとに
-            # 拡張（設定資料の bible など）や AtelIer が使っている物で、片付ける物ではない。本体は拡張の中身を知らない形なので、
-            # 名前ではなく時刻で見分ける。印が無ければ丸ごと写した物は無い
+        elif src is None or (not (src / p.name).exists() and not (src / STRAY / p.name).exists()):
+            # CharacterDesigner から来た物と確かめられないなら触らない。置き場が無いと確かめる手がかりが無く、
+            # AtelIer の知らない名前（拡張のデータ、読めない設定の控え places.json.broken-<日時>）が全部候補に出ていた
             continue
         else:
             why = "CharacterDesigner から写した、AtelIer では使わない物"

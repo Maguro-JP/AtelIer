@@ -94,10 +94,16 @@ class FilesMixin:
         if not Path(path).is_file():   # 消した・動かした絵。黙って白いキャンバスにしない
             self.notify("開けませんでした", "error", f"ファイルが見つかりません（{path}）")
             return
+        is_project = path.lower().endswith(project.READABLE)   # 前の形（CharacterDesigner の作業ファイル）も開ける
+        from atelier.paint.canvas import preload
+        if not is_project and not preload(path):
+            # 壊れた絵・大きすぎる絵（Qt の読み込みの上限）は、今の絵と作業の状態に触る前に止める。
+            # 前は 0×0 のキャンバスで置き換え、元に戻すの履歴も作業の置き場も外したので、前の絵に戻れなかった
+            self.notify("開けませんでした", "error", f"絵を読めません。ファイルが壊れているか、大きすぎる絵です（{path}）")
+            return
         self.work_save()
         self.inspect_prompt = ""   # 開いた絵は描いた言葉が分からない。前の絵の言葉で頼んだ物を検品しない
         self.work_key = None   # 作業ファイル・手元の絵は、そのファイルに保存する（絵ごとの作業の置き場は使わない）
-        is_project = path.lower().endswith(project.READABLE)   # 前の形（CharacterDesigner の作業ファイル）も開ける
         self._fix_from = None if is_project else path   # 記録の無い絵は、直すときに絵からタグを読む
         if is_project:
             # 読んで PNG を戻すのは裏の糸。置くのは画面の糸（レイヤーが多いと 0.1 秒を超えた）
