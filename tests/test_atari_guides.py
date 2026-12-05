@@ -396,13 +396,9 @@ class PhasesUsesDerivedAtariTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest import mock as _mock
         from atelier.ai import phases
-        from contextlib import ExitStack
-        from tests.test_phases import Painter, checks, surface_read
+        from tests.test_phases import Painter, checks
         C, _seen = checks(False)
-        with TemporaryDirectory() as d, _mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                ExitStack() as stack:
-            for p in surface_read():   # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（tests/test_phases.surface_read）
-                stack.enter_context(p)
+        with TemporaryDirectory() as d, _mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=lambda m: None, checks=C)
         self.assertTrue(got["complete"], got["left"])
         rows = {r["phase"]: r for r in got["phases"]}

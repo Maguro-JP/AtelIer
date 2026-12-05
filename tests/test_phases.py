@@ -293,33 +293,15 @@ N = len(phases.PHASES)
 _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
 
-def surface_read():
-    """仕上げの目の色・透けの検品（atelier/qc/picture_flaws.py）を「読めて崩れなし」と答える差し替え（patch の組）。
-    偽の絵（figure）は瞳を描かず、試験の環境には部位分けの模型も無いので、本物の物差しでは目の色・透けが読めない。
-    読めなかった仕上げの項目は残った崩れになり完成にしない（その流れは tests/test_finish_unread.py が見る）。
-    手・体・頼んだ物を偽の検品で通してほかの項目の流れを確かめる試験は、この 2 つも偽の検品と同じく読めた形にそろえる"""
-    from atelier.qc import picture_flaws as pf
-    return [mock.patch.object(pf, "eye_colors", lambda _im, _pts: {"readable": True, "diff": 0.0, "bad": False, "boxes": []}),
-            mock.patch.object(pf, "see_through", lambda _im, _parts: {"readable": True, "run": 0, "bad": False, "box": None,
-                                                                       "share": 0.0})]
-
-
-_SURFACE = surface_read()
-
-
 def setUpModule():
     # この試験の偽の検品は「何回目で通るか」の回数で組んである。サムネイルで形を全部確かめて描き直すと（F64）、
     # 崩れの回をサムネイルで使い切り、アタリから後の直しを確かめられない。サムネイルの確かめと描き直しは
     # tests/test_atari_first.py が見るので、ここでは切る
     _THUMB.start()
-    for p in _SURFACE:
-        p.start()
 
 
 def tearDownModule():
     _THUMB.stop()
-    for p in _SURFACE:
-        p.stop()
 
 
 def changed(got):

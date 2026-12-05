@@ -20,20 +20,6 @@ from atelier.ai import phase_tools as pt  # noqa: E402
 from tests import test_phases as tp  # noqa: E402
 
 
-_SURFACE = tp.surface_read()
-
-
-def setUpModule():
-    # 偽の絵の目の色・透けを、偽の検品と同じく読めた形にそろえる（理由は tests/test_phases.surface_read）
-    for p in _SURFACE:
-        p.start()
-
-
-def tearDownModule():
-    for p in _SURFACE:
-        p.stop()
-
-
 class PartItemTest(unittest.TestCase):
     def test_hand_flaw_with_the_word_tarinai_is_a_hand(self):
         self.assertEqual(items.item_of("手 2: 指が足りない（親指の外に 3 本。4 本のはず）"), "手")
