@@ -19,9 +19,10 @@ class ResultsAndProgressMixin:
     """結果の置き方、止める処理、裏の処理の後片付け、進みの表示（Window が継承する）"""
 
     def show_preview(self, img):
-        """AI が描いている途中の絵を、工程ごとにキャンバスの上に重ねて見せ、タイムラプスにも残す。
+        """AI が描いている途中の絵を、Pro モードで描いている回だけキャンバスの上に筆で描き込んで見せ、タイムラプスにも残す。
         描き終えたあとに遅れて届いた途中の絵は捨てる（仕上がった絵を隠さない）。
-        筆で描き込む様子を見せるのは Pro モードで描いている回だけ。ほかの回の途中の絵は、重ね絵でそのまま出す"""
+        途中の様子を見せるのは Pro モードで描いている回だけ。AI モード・Select モード・直しの回は、普通の生成 AI と同じく
+        途中の絵をキャンバスにもポップアップにも出さず、仕上がった絵を 1 回で置く（on_one → place）"""
         if self.thread is None:
             return
         from atelier.ai.phases import BASE_TAG
@@ -44,14 +45,16 @@ class ResultsAndProgressMixin:
             return
         pro = self._pro_drawing()
         if not pro:
-            # AI モード・Select モード・直しの途中の絵は、筆を通さずに重ね絵でそのまま出す（魅せるのは Pro モードだけ）。
-            # 前の Pro モードの回の筆がまだ動いていれば終わらせる（残すと、筆の次のコマがこの途中の絵を上書きする）
+            # AI モード・Select モード・直しの途中の絵は、キャンバスにもポップアップにも出さない。途中の絵を重ねると、
+            # 1 回で出るはずの絵が何度も描き変わって「まだ描いている」ように見えた（魅せるのは Pro モードだけ）。
+            # 前の Pro モードの回の筆がまだ動いていれば終わらせる（残すと、筆の次のコマが仕上がった絵を上書きする）
             self._reveal_end()
-            self.canvas.show_overlay(q)
+            self.recorder.add(img)   # タイムラプスの記録は今までどおり残す
+            return
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
         player = getattr(self, "_phase_player", None)
-        if not pro or (player is not None and player.active()):
+        if player is not None and player.active():
             pass
         else:
             try:
@@ -258,9 +261,10 @@ class ResultsAndProgressMixin:
         if not QProcess.startDetached(sys.executable, args):
             self.notify("別ファイルで開けませんでした", "error", str(path))
 
-    def place(self, path: str):
+    def place(self, path: str, note: str = ""):
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。
-        キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる"""
+        キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる。
+        note はレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける）"""
         reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、Pro モードで描いている回の結果だけ
         if self.mode.currentIndex() == 0:
             # 新しく描いた絵は、いつも同じ形で置く（キャンバスを置き換え、前の状態は元に戻すで戻せる）。
@@ -268,12 +272,12 @@ class ResultsAndProgressMixin:
             self.work_save()   # 前の絵の作業を残してから置き換える
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
-            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True, reveal=reveal):
+            if self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
-            self.put_result(path, f"AI の絵 {len(self.images)}", reveal=reveal)
+            self.put_result(path, f"AI の絵 {len(self.images)}{note}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path
         self._fix_from = path   # 赤ペンで直すときに、この絵を描いたときの言葉を渡す
@@ -297,6 +301,10 @@ class ResultsAndProgressMixin:
             self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
+        # 目に見える物を何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す。Pro モードで工程の絵がまだキャンバスに出ていない回
+        # （サムネイル・アタリを描いている間）も同じで、隠したレイヤーは戻した前の絵の上に足す。前は白紙のまま残し、
+        # 知らせには「キャンバスは元のままです」と出ていた。工程の絵を置いた回は白紙が変わっているので戻らない（back_from_blank が見分ける）
+        self.back_from_blank()
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
             self.progress_popup.tell(stopped[0], stopped[1])
@@ -467,6 +475,7 @@ class ResultsAndProgressMixin:
         self._adopting = None
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で落ちたら、描けた案だけを選ぶ窓に残す
+        self.back_from_blank()   # 絵を置けずに落ちた回は、描く仕事が作った白紙を前の絵に戻す
         why = (why or "うまくいきませんでした").strip().splitlines()[0]   # 何が起きたかを 1 行で出す（「描けませんでした」の決まり文句は出さない）
         if why.startswith(PAUSED_HEAD) or "一時停止" in why:   # 止めて捨てずに残した。進みの欄に「再開」を出す
             self.offer_paused()

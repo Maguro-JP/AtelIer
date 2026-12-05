@@ -194,13 +194,15 @@ def _mask(size, boxes):
     return mask
 
 
-def _default_check(image, prompt):
-    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
+def _default_check(image, prompt, hands=None):
+    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}。
+    hands は手・足・顔の検品の代わり（Studio._hand_check）。測った絵と結果を覚えさせ、描き終えたあとの検品（Studio._inspect）が
+    同じ絵の手と指をもう一度測らないようにする"""
     from atelier.qc import hand_check as handcheck
     from atelier.qc import original_qc as origqc
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
-    res = handcheck.check(image, asked=prompt)
+    res = hands(image, prompt) if hands is not None else handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
     # 頼んでいない物も崩れとして数える（ほかの描く流れは全部数えているのに、おまかせだけ抜けていて、
@@ -251,7 +253,8 @@ class Omakase:
         self.studio = studio
         self.have = have
         self.painter_for = painter_for or self._painter
-        self.check = check or _default_check
+        hands = getattr(studio, "_hand_check", None)
+        self.check = check or (lambda image, prompt: _default_check(image, prompt, hands=hands))
         self._prompts = {}
         self.style = ""   # AI の欄の画風。頼みの後ろに足す
         self.log = []   # 工程ごとの記録（.json の omakase.steps）
@@ -486,5 +489,5 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
     path = studio._save(image, s_k, dict(meta or {}, text=text, prompt=prompt, seed=s_k, model=m.repo if m else getattr(studio.painter, "model", ""),
                                          style=style, way=way, passed=readable and not left, left=left,
                                          omakase=dict(parts=o.plan.parts, plan=o.plan.summary(), steps=o.log)))
-    studio._inspect(path, say)
+    studio._inspect(path, say, image=image)   # 検品で測った絵なら、手と指を測り直さずに結果を記録に残す
     return prompt, path

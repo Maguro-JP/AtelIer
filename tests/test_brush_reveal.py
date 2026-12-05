@@ -148,7 +148,7 @@ class MidDrawBrushTest(unittest.TestCase):
     def test_mid_preview_moves_the_brush(self):
         """Pro モードで描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
         前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった。
-        Pro モードで描いている回でなければ、途中の絵は筆を通さず、重ね絵でそのまま出す"""
+        Pro モードで描いている回でなければ、途中の絵は筆を通さず、キャンバスにも出さない（仕上がった絵を 1 回で置く）"""
         from tempfile import TemporaryDirectory
 
         from tests.test_uifix import app, spin
@@ -160,7 +160,7 @@ class MidDrawBrushTest(unittest.TestCase):
                 w.show_preview(line_art())
                 player = getattr(w, "_phase_player", None)
                 self.assertFalse(player is not None and player.active(), "Pro モードの回ではない途中の絵を筆で見せている")
-                self.assertTrue(w.canvas.overlay.isVisible())   # 途中の絵は重ね絵でそのまま出ている
+                self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの回ではない途中の絵を重ね絵で出している")
                 # Pro モードで描いている最中にする（描く仕事が裏で動いていて、描き手が工程に分けて描いている）
                 w.job = w._worker = object()
                 w.job_kind = "draw"
