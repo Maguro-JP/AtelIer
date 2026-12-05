@@ -1656,28 +1656,6 @@ def detached_pull(image, boxes) -> list:
     return out
 
 
-def pieces_near(image, box, pad=3):
-    """box を pad だけ広げた枠の中に収まる、主役（一番大きい塊）でない塊の画素（L の絵）。無ければ None。
-    アタリで寄せた塊を、同じ構図の土台（色の絵）でも同じ量だけ寄せるのに使う。土台の塊は線ではなく色の面なので、
-    アタリの塊と画素は合わないが、同じ構図なので枠はほぼ同じ所にある"""
-    import numpy as np
-    got = _components(image)
-    if got is None:
-        return None
-    lab, sizes, big = got
-    if big == 0 or len(sizes) == 0:
-        return None
-    from PIL import Image
-    from scipy import ndimage
-    x0, y0, x1, y1 = (int(c) for c in box)
-    keep = [k for k, sl in enumerate(ndimage.find_objects(lab), 1)
-            if k != big and sl is not None and sl[1].start >= x0 - pad and sl[0].start >= y0 - pad
-            and sl[1].stop <= x1 + pad and sl[0].stop <= y1 + pad]
-    if not keep:
-        return None
-    return Image.fromarray((np.isin(lab, keep) * 255).astype("uint8"), "L")
-
-
 def horizon(image) -> dict:
     """画角: 地平線の傾き。横の明るさの段（横の線）が、絵の幅のほとんどを 1 本の直線で渡る所を地平線とし、その傾き（度）を測る。
     傾きの候補を HORIZON_SPAN 度まで HORIZON_STEP 度ずつ振り、各候補で、直線の上に段のある列の割合を数える。

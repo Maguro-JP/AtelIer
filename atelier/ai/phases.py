@@ -1096,11 +1096,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say(f"ラフ画を描きました（種 {s}）")
         return {"image": rough, "words": [st["prompt"]], "numbers": {"thumbs": [{"seed": s}], "picked": s, "brush": rough_brush}}
 
+    def adopt_old_base() -> bool:
+        """前の版の一時停止の記録の土台を、今の形（st["base"]）に直す。返すのは直したか。
+        前の版は、ラフ画の間は土台の絵を st["base_raw"] に持ち、st["base"] はアタリの頭で測って作っていた。
+        その記録（ラフ画の確かめ・アタリの描く工程で止まった物、アタリより前の工程の入り口の控え）には土台の絵そのものは
+        残っているので、描き直さずにそれを土台にする（測るのも、ラフ画を描いた直後と同じ 1 回だけ）"""
+        raw = st.pop("base_raw", None)
+        if raw is None or (st.get("base") or {}).get("image") is not None:
+            return False
+        got = None if only_draw else measure_base(raw)
+        kept = {"image": raw, "first": raw, "flaws": [] if got is None else got["flaws"],
+                "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
+        st["base"] = kept   # 門の外: 前の版が白紙から描いた初めの 1 枚を記録のまま引き継ぐ（比べる前の絵が無い）
+        st.setdefault("edits", [])
+        st.setdefault("drafted", False)
+        return True
+
     def d_atari(v):
         # アタリの入り口。白紙からは描かない。初めの絵は状態のラフ（土台から抜いた鉛筆の線）で、ガイドは土台の絵（完成形）そのものから起こす。
         # 土台と別の絵を描くと最初から構図がずれ、何を直しても共通のずれは残る（利用者の指摘）。
         # 直し（数と物、構図の変形、部位）は、このあとの確かめる工程と直す工程が土台に掛け、直し終えてから下描き（d_draft）を 1 回だけ描き重ねる
         words = []
+        adopt_old_base()   # 前の版の記録から持ち越した工程の入り口の控え（土台が base_raw にある）へ戻ってきたとき
+        if (st.get("base") or {}).get("image") is None:
+            # 土台が無いままアタリには入れない（前は st["base"]["image"] の TypeError で落ち、訳の分からない一時停止になった）
+            raise RuntimeError("土台の絵がありません（アタリは土台の絵から始めます）")
         base_img = st["base"]["image"]
         rough = st.get("rough")
         if rough is None or rough.size != base_img.size:
@@ -2274,6 +2294,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     remaining.pop(item)
             say(f"途中保存の工程の並びが今と違うため、「{names[cut - 1]}」までの済んだ工程を残し、"
                 + (f"「{names[cut]}」から先を今の工程で組み直しました" if cut < n else "そのあとの工程を外しました"))
+        elif draws(2) and not st.get("drafted"):
+            # 工程の名前は同じでも、前の版の表のアタリには下描きの描く工程が無い（前の版はアタリの描く工程で線まで描いた）。
+            # アタリの入り口をこれから今の版で描く記録（ラフ画の途中と、アタリの描く工程で止まった物）は、アタリから先を
+            # 今の並びで積み直す。積み直さないと、ラフから始めたアタリに下描きを描き重ねず、下描きの確かめも通らずに線画へ進む。
+            # アタリの入り口を前の版が描き終えた記録は、線まで描いてあるのでそのまま続ける（聞いて止まった工程の答えも渡る）
+            cur_ = plan.current() or {}
+            at_entry = cur_.get("phase", n) <= 1 or (cur_.get("phase") == 2 and cur_.get("kind") == "draw" and not cur_.get("item"))
+            if at_entry and not any(s_["phase"] == 2 and s_["kind"] == "draw" and s_.get("item") == items.DRAFT
+                                    for s_ in plan.steps[plan.pos:]):
+                plan.regrow(2, draws, items_by_phase)
+                say("途中保存は前の版の工程の並びなので、「アタリ」から先を今の工程で組み直しました（済んだ工程はそのまま使います）")
         if saved.get("asked") and answer is not None and (cut is None or int(saved["asked"].get("index", 0)) < cut):
             # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）。聞いた工程を組み直しで外したときは、別の工程の問いに渡さない
             given = [answer]
@@ -3594,8 +3625,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         grew(old)
         return True
 
-    if saved is not None and not only_draw and (plan.current() or {}).get("phase", 0) >= 2 \
-            and (st.get("base") or {}).get("image") is None:
+    if saved is not None and adopt_old_base():
+        # 前の版がラフ画の確かめ（とアタリの描く工程）で残した記録は、土台の絵を base_raw に持っている。直さずに続けると、
+        # 下の「土台の絵がありません」の見分けを通り抜けたあと、アタリの入り口で落ちて「アタリ／描く」の一時停止に戻り、
+        # 2 回目の再開で、土台の絵が記録にあるのに構図からの描き直しを聞いていた
+        say("前の版の一時停止の記録にある土台の絵を引き継ぎました（描き直さずに、続きから描きます）")
+    cur0 = plan.current() or {}
+    # 土台が要るのは、ラフ画を描いたあとの工程（ラフ画の確かめから後）。ラフ画の描く工程より前なら、これから土台を描く
+    past_thumb = cur0.get("phase", 0) >= 2 or (cur0.get("phase") == 1 and cur0.get("kind") != "draw")
+    if saved is not None and not only_draw and past_thumb and (st.get("base") or {}).get("image") is None:
         # 前の版の一時停止の記録には土台（色の絵）が無い。アタリから後は土台に直しを掛けるので、続きからは描けない。
         # 黙って描き直さず、知らせて利用者に選んでもらう（構図から描き直すのは、利用者が選んだときだけ）
         say("この一時停止の記録には土台の絵がありません（前の版の記録です）。続きからは描けないので、構図から描き直すかを選んでください")
