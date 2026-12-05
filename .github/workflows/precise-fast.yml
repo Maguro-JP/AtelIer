@@ -30,14 +30,22 @@ jobs:
           mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
             https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
           ls -la m
-      - name: 直した聞き方を製品と同じ関数で聞く
+      - name: 別の目が直す前と後を同じ頼みで聞く
         run: |
-          mkdir -p vcombo && cp -r atelier vcombo/ && cp sig/combo/thinker.py sig/combo/engine.py vcombo/atelier/ai/
-          sha256sum vcombo/atelier/ai/thinker.py vcombo/atelier/ai/engine.py
-          python -I -u sig/e2e.py "$PWD/vcombo" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" e2e.json
+          M="$PWD/m/Qwen3.5-2B-Q4_K_M.gguf"
+          git worktree add -f vmain 71f2d35
+          git worktree add -f v7af 7af651a
+          git worktree add -f v1e7 7af651a
+          cp jv/v1e7/thinker.py jv/v1e7/engine.py v1e7/atelier/ai/
+          sha256sum v1e7/atelier/ai/thinker.py v1e7/atelier/ai/engine.py
+          python -I -u jv/v2.py "$PWD/v1e7" "$M" jv-1e7.jsonl 2
+          python -I -u jv/v2.py "$PWD/v7af" "$M" jv-7af.jsonl 2
+          python -I -u jv/v2.py "$PWD/vmain" "$M" jv-main.jsonl 3
+          python -I -u jv/v2.py "$PWD/v1e7" "$M" jv-1e7-replay.jsonl 1 x --replay jv/realseq.json
+          python -I -u jv/v2.py "$PWD/vmain" "$M" jv-main-replay.jsonl 1 x --replay jv/realseq.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: judge-e2e
-          path: e2e.json
+          name: judge-jv
+          path: jv-*.jsonl
           retention-days: 7
