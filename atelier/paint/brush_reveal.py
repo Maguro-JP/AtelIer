@@ -19,6 +19,9 @@ AI モード・Select モード・加工・修正の結果は通さず、置い�
 のぞかせる窓として使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
 段々の型）で出すと、縁が 3〜4 画素の階段になり、カクカクして見えた。筆が通り終えた所に残った差は、その筆を
 上げたときに埋める（Plan の時刻の表）。
+
+Pro モードの工程の絵は、印の tool の画材（鉛筆・色鉛筆・細いペン・G ペン・筆など。TOOL_STYLES）で描き込む。
+画材で替えるのは筆の名前・太さ・入り抜き・往復・筆先の形だけで、運び（どこをどの順に描くか、長さ）は同じにする。
 """
 from __future__ import annotations
 
@@ -49,6 +52,37 @@ SMALL_R = 7.0             # 細かい所を描く筆の半径
 
 WHITE_LEAST = 225        # 白い物: RGB の一番小さい値がこれ以上の所を白とする（私の推測）
 WHITE_AREA_MIN = 4       # 白い物: 計算の大きさでこれより小さい白い塊は筆を通さない（線の間の隙間。私の推測）
+
+
+class ToolStyle:
+    """Pro モードの工程の画材ごとの、筆の見せ方。運び（Plan の道筋）は変えず、筆の名前・太さ・入り抜き・往復・筆先の形だけを変える。
+    base は穂先の質を借りる本物の筆（atelier/paint/brush.py の PRESETS の名前）。値はどれも私の推測。
+    - width: 運びの半径に掛ける太さ（1 を大きく下回ると、筆が通り終えたときに残りが一度に出るので 0.85 より下げない）
+    - low / power: 筆圧の入り抜き（ストロークの端の筆圧が low、真ん中が 1。low=1 で一定の太さ）
+    - wobble / wobble_hz: 線を描くときに、進む向きと直角に細かく往復する幅（半径に対する割合）と回数（1 秒あたり）
+    - tip: 筆先の丸の大きさ（半径に対する割合）。gray は筆先を鉛筆の芯の色にする"""
+
+    def __init__(self, name, base, width=1.0, low=0.3, power=0.6, wobble=0.0, wobble_hz=0.0, tip=1.0, gray=False,
+                 grain=None, flow=None, size_pressure=None):
+        self.name, self.base, self.width, self.low, self.power = name, base, width, low, power
+        self.wobble, self.wobble_hz, self.tip, self.gray = wobble, wobble_hz, tip, gray
+        self.grain, self.flow, self.size_pressure = grain, flow, size_pressure
+
+    def pressure(self, u: float) -> float:
+        import math
+        p = self.low + (1.0 - self.low) * math.sin(math.pi * min(1.0, max(0.0, u))) ** self.power
+        return round(p * 20) / 20   # 点の作り置きが増えすぎないよう、0.05 刻み
+
+
+# 印の tool（atelier/ai/draw_tools.py の BRUSHES の名前と、工程の画材の color_pencil・brush）→ 筆の見せ方
+TOOL_STYLES = {
+    "pencil": ToolStyle("鉛筆", "鉛筆", width=0.9, low=0.45, wobble=0.35, wobble_hz=14.0, tip=0.5, gray=True),   # 細かく往復
+    "color_pencil": ToolStyle("色鉛筆", "鉛筆", width=1.0, low=0.45, wobble=0.25, wobble_hz=11.0, tip=0.6, grain=0.4, flow=0.8),
+    "pen": ToolStyle("細いペン", "ペン", width=0.85, low=1.0, tip=0.45, size_pressure=False),   # 細く一定
+    "gpen": ToolStyle("G ペン", "ペン", width=1.05, low=0.1, power=0.8, tip=0.6),   # 入り抜きのある太さ
+    "brush": ToolStyle("筆", "筆", width=1.2, low=0.4, tip=1.0),   # 面を塗る
+    "watercolor": ToolStyle("水彩の筆", "筆", width=1.2, low=0.4, tip=1.0, flow=0.35),
+}
 
 
 def _line_like(arr) -> bool:
@@ -890,7 +924,8 @@ class Player:
     MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
     SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
     DAB_LEAD = 0.04     # 穂先の縁は、その画素を通る時刻の少し手前から描ける
-    BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆
+    BRUSH = {"line": "ペン", "fill": "筆", "erase": "消しゴム"}   # 動きの種類ごとに使う本物の筆（工程の画材の無い移り）
+    STYLES = TOOL_STYLES   # 工程の画材（Pro モードの工程の絵の印の tool）ごとの筆の見せ方
 
     def __init__(self, canvas):
         from PySide6.QtCore import QObject, QTimer
@@ -915,6 +950,9 @@ class Player:
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
         self.on_fail = None    # 運びを作れなかったときに理由を 1 行で受け取る口（窓が知らせに出す）。前は黙って最後の絵にしていた
         self.failed = ""       # 最後に運びを作れなかった理由（作れたら空）
+        self.tool = None       # 今の移りの画材（印の tool）。None は工程の画材の無い移り（途中の絵、描き終わりの絵）
+        self._start_tool = None   # 次に始める移りの画材（_start の引数を変えずに渡す）
+        self._tool_brushes: dict = {}
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
@@ -956,20 +994,35 @@ class Player:
             return self._pending[-1][0] if self._pending else self.final
         return self.shown
 
-    def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None):
+    def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
+             tool: str | None = None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
+        tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
         見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）"""
         if self.active():
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep))
+            self._pending.append((after, keep, tool))
             return
+        self._start_tool = tool
         self._start(before, after, keep)
+
+    def style(self) -> ToolStyle | None:
+        """今の移りの画材の筆の見せ方（工程の画材の無い移りと、知らない画材は None で、今までの筆）"""
+        return self.STYLES.get(self.tool) if self.tool else None
+
+    def brush_name(self, kind: str = "line") -> str:
+        """今の移りで kind（line・fill・erase）を描く筆の名前。消すときはいつも消しゴム"""
+        st = self.style()
+        if st is None or kind == "erase":
+            return self.BRUSH.get(kind, "筆")
+        return st.name
 
     def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
+        self.tool, self._start_tool = self._start_tool, None
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
         self.final = after
@@ -1047,9 +1100,43 @@ class Player:
     # ---- 本物の筆で描く ----
     def _brush(self, kind: str):
         from atelier.paint.brush import PRESETS
+        st = self.style()
+        if st is not None and kind != "erase":
+            # 工程の画材の筆: 穂先の質は本物の筆（base）から借り、画材の違い（ざらつき・濃さ・筆圧での太さ）だけを替える
+            got = self._tool_brushes.get(self.tool)
+            if got is None:
+                from atelier.paint.brush import Brush
+                src = getattr(self.canvas, "brushes", {}).get(st.base) or next(b_ for b_ in PRESETS if b_.name == st.base)
+                fields = {k: v for k, v in src.to_dict().items() if k != "name"}
+                for key in ("grain", "flow", "size_pressure"):
+                    if getattr(st, key) is not None:
+                        fields[key] = getattr(st, key)
+                got = Brush(name=st.name, **fields)
+                got.tip = src.tip
+                self._tool_brushes[self.tool] = got
+            return got
         name = self.BRUSH.get(kind, "筆")
         got = getattr(self.canvas, "brushes", {}).get(name)
         return got or next(b_ for b_ in PRESETS if b_.name == name)
+
+    def _press(self, u: float) -> float:
+        """今の移りの画材の筆圧（入り抜き）。画材の無い移りは今までの pressure"""
+        st = self.style()
+        return self.pressure(u) if st is None else st.pressure(u)
+
+    def _wobbled(self, pos, way, t: float, a0: float, kind: str):
+        """鉛筆・色鉛筆の線は、進む向き（way）と直角に細かく往復させる。運びの道筋そのものは変えない。
+        往復の位置はストロークの始まりからの時刻で決まるので、続いた区切りの継ぎ目で跳ばない"""
+        import math
+        st = self.style()
+        if st is None or not st.wobble or kind != "line" or pos is None:
+            return pos
+        dx, dy = way
+        d = math.hypot(dx, dy)
+        if d < 1e-6:
+            return pos
+        off = st.wobble * pos[2] * math.sin(2 * math.pi * st.wobble_hz * (t - a0) * self.seconds)
+        return pos[0] - dy / d * off, pos[1] + dx / d * off, pos[2]
 
     def _dabs(self):
         from atelier.paint.brush import Dabs
@@ -1171,11 +1258,15 @@ class Player:
             pa, pb = self.tip_at(max(a0, ta)), self.tip_at(min(a1, tb))
             if pa is None or pb is None:
                 continue
-            size = max(2.0, 2.0 * pb[2] * (1.15 if kind != "line" else 1.0))
+            st = self.style()
+            if st is not None and st.wobble and kind == "line":
+                way = (pb[0] - pa[0], pb[1] - pa[1])
+                pa, pb = self._wobbled(pa, way, max(a0, ta), a0, kind), self._wobbled(pb, way, min(a1, tb), a0, kind)
+            size = max(2.0, 2.0 * pb[2] * (1.15 if kind != "line" else 1.0) * (st.width if st is not None and kind != "erase" else 1.0))
             first = art["stroke"] != i
             art["stroke"] = i
             span = max(a1 - a0, 1e-9)
-            pr = [self.pressure((max(a0, ta) - a0) / span), self.pressure((min(a1, tb) - a0) / span)]
+            pr = [self._press((max(a0, ta) - a0) / span), self._press((min(a1, tb) - a0) / span)]
             rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
             r = rect.toAlignedRect().intersected(bounds)
             if not r.isEmpty():
@@ -1237,7 +1328,8 @@ class Player:
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
-            self._start(self.final, *self._pending.popleft())
+            after, keep, self._start_tool = self._pending.popleft()
+            self._start(self.final, after, keep)
         else:
             self.finish()
 
@@ -1252,7 +1344,7 @@ class Player:
         # 途中の絵（keep）を見せている間に、出来た絵（置いてあって keep でない）が待ちに入っていると、待ちを捨てるだけでは
         # 途中の絵の重ね絵が出来た絵の上に残り、描くのが途中で止まったように見えた
         if self._pending:
-            self.final, self.keep = self._pending[-1]
+            self.final, self.keep = self._pending[-1][:2]
         self._pending.clear()
         if not self.timer.isActive() and self.final is None:
             return
@@ -1310,6 +1402,8 @@ class Player:
             color = QColor(0, 0, 0, 0)
         elif kind == "erase":
             color = QColor(255, 255, 255, 130)
+        elif self.style() is not None and self.style().gray:
+            color = QColor(70, 70, 70, 150)   # 鉛筆の芯の色
         elif self.plan is not None:
             fw, fh = self.plan.full
             rgb = self.plan.A_full[min(fh - 1, max(0, round(y))), min(fw - 1, max(0, round(x)))]
@@ -1322,6 +1416,9 @@ class Player:
         self.tip_item.parentItem().setRect(0, 0, w, h)
         fw, fh = self.final.size if self.final is not None else (w, h)
         z = self.canvas.transform().m11() if hasattr(self.canvas, "transform") else 1.0
+        st = self.style()
+        if st is not None and kind != "erase":
+            r *= st.tip   # 画材の筆先の大きさ（ペンや鉛筆の先は細く、筆は太い）
         rx = max(1.0, r * (w / fw) * z)
         ry = max(1.0, r * (h / fh) * z)
         self.tip_item.setRect(-rx, -ry, 2 * rx, 2 * ry)

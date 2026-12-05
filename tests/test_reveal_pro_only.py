@@ -100,9 +100,10 @@ class Watch:
         place, put = type(w.canvas).place_result, type(w).put_result
         seen = self
 
-        def spy_show(player, before, after, keep=False, max_seconds=None):
+        def spy_show(player, before, after, keep=False, max_seconds=None, **kw):
+            # kw は工程の画材（tool）など。見せ方の引数が増えても、控えるだけで中身は本物にそのまま渡す
             seen.shows.append(("結果" if seen._in_put else "ほか", bool(keep)))
-            return show(player, before, after, keep, max_seconds)
+            return show(player, before, after, keep, max_seconds, **kw)
 
         def spy_cover(player, im):
             seen.covers += 1
