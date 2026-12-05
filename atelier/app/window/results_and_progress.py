@@ -219,8 +219,14 @@ class ResultsAndProgressMixin:
         """絵を新しい作業ファイルとして、別のウィンドウで開く。今の作業ファイルはそのまま残る。
         開けたら True。開けなかったら知らせて False（呼ぶ側が「開きました」と知らせるのは True のときだけ）"""
         from PySide6.QtCore import QProcess
-        args = ["--open", str(path)] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve()), "--open", str(path)]
-        started = QProcess.startDetached(sys.executable, args)
+        if getattr(sys, "frozen", False):
+            args, where = ["--open", str(path)], ""
+        else:
+            # 配布版のショートカットと同じ `python -m atelier` で起動する。前はこのファイル自身を台本として渡していたが、
+            # 窓を役目ごとのファイルに分けてからは入口の無いファイルを指し、子の処理は atelier を読めずにすぐ終わって何も開かなかった。
+            # -m で読む atelier の場所は作業フォルダーで決まるので、親の作業フォルダーに頼らず atelier の親（入れた場所）を渡す
+            args, where = ["-m", "atelier", "--open", str(path)], str(Path(__file__).resolve().parents[3])
+        started = QProcess.startDetached(sys.executable, args, where)
         # PySide6 の静的な startDetached は (成否, pid) の組を返す（6.12.0 で確かめた）。組のまま真偽を見ると、
         # 開けなかったときの (False, -1) も真になり、開けなかったことを知らせていなかった
         if isinstance(started, tuple):
