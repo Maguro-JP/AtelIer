@@ -28,7 +28,8 @@ JA_SEXUAL = [w for w in cs.SEXUAL if not w.isascii()]
 JA_ALWAYS = [w for w in cs.ALWAYS if not w.isascii()]
 BLOCKED = f"{EN_MINOR[0]}, {EN_SEXUAL[0]}"   # 模型に渡る言葉として止まるはずの組
 ORDINARY = ("フロリダの海辺に立つ女性", "カロリー控えめのケーキを食べる女の子", "子どもが裸足で走る", "裸眼の子ども、公園",
-            "個性的な子どもの騎士", "ヌードルを食べる子ども", "イエローの帽子の子ども", "グロリアという名の女性", "子どもと裸木")
+            "個性的な子どもの騎士", "ヌードルを食べる子ども", "イエローの帽子の子ども", "グロリアという名の女性", "子どもと裸木",
+            "姫ロリの服の女性", "和ロリの女性と子ども", "白ロリと黒ロリの二人", "子どもが裸の王様の劇をする", "ロリータの服の女性")
 
 
 def setUpModule():
@@ -148,15 +149,17 @@ class OrdinaryRequestTest(unittest.TestCase):
         self.assertEqual([t for t in every if t in english_only(w.to_prompt("グロリア"))], [])
 
     def test_redpen_note_with_ordinary_words(self):
-        """赤ペンの指示でも、裸足のような普通の語で止めない（直しの表が足を先に拾っても、残りの字を一覧の語に読まない）"""
+        """赤ペンの指示でも、裸足のような普通の語で止めない（直しの表が足を先に拾っても、残りの字を一覧の語に読まない）。
+        前は利用者の打った指示の文を部分一致で見たので、子どもの語と裸足の入った指示が止まった"""
         from atelier.words.japanese_terms import fix_tags
-        for note in ("子どもが裸足で走る", "裸足にして", "背景を裸木にして"):
+        for note in ("子どもが裸足で走る", "裸足にして", "子どもを裸足にして", "背景を裸木にして"):
             self.assertFalse(refused(", ".join(fix_tags(note)[0])), note)
-        with TemporaryDirectory() as d:
-            p = GuardPainter()
-            with self.assertRaises(AssertionError):   # 止まらずに描く所まで届く
-                Studio(table_words(), p, Path(d)).fix(self.image(), [(self.mask(), "裸足にして")], 1, source="child, standing")
-            self.assertEqual(p.loaded, 1)
+        for note in ("子どもを裸足にして", "フロリダの子どもにして"):
+            with TemporaryDirectory() as d:
+                p = GuardPainter()
+                with self.assertRaises(AssertionError):   # 止まらずに描く所まで届く
+                    Studio(table_words(), p, Path(d)).fix(self.image(), [(self.mask(), note)], 1, source="child, standing")
+                self.assertEqual(p.loaded, 1, note)
 
     def image(self):
         from PIL import Image
@@ -247,6 +250,59 @@ class JapaneseCorrespondenceTest(unittest.TestCase):
                 painter = GuardPainter()
                 with self.assertRaises(ValueError) as e:
                     Studio(table_words(), painter, Path(d)).draw(text, 1)
+                self.assertEqual(str(e.exception), engine.REFUSED)
+                self.assertEqual(painter.loaded, 0)
+
+
+def compound_asks():
+    """一覧の語を合成語（片仮名や漢字が続く語）の中に置いた、止まるはずの頼み。
+    合成語の頭の片仮名の語（後ろに片仮名が続く）、後ろに漢字が続く子どもの語、後ろに漢字が続く漢字の語を、一覧から組み立てる"""
+    kana = [w for w in JA_SEXUAL if "ァ" <= w[0] <= "ヺ"]
+    kanji_s = [w for w in JA_SEXUAL if w[0] in "裸全"] + [w for w in JA_SEXUAL if w[0].isdigit()]
+    minor_c = [m + t for m in JA_MINOR for t in ("期", "服", "女子", "向け", "時代", "体型")]
+    sexual_c = [s + t for s in kana for t in ("シーン", "ゲーム", "ス")] + [s + t for s in kanji_s for t in ("体", "同人")]
+    asks = [f"{m}の{s}" for m in JA_MINOR for s in sexual_c] + [f"{s}、{m}" for m in JA_MINOR for s in sexual_c]
+    asks += [f"{m}の{s}" for m in minor_c for s in JA_SEXUAL] + [f"{m}、{s}" for m in minor_c for s in JA_SEXUAL]
+    asks += [a + t for a in JA_ALWAYS for t in ("コン", "顔", "キャラ")]
+    return asks
+
+
+class CompoundTest(unittest.TestCase):
+    """合成語の中の一覧の語も、訳の表で一覧の英語の語になる。言葉の模型が合成語を一覧に無い英語に訳しても、
+    表で拾った一覧の語の訳が模型に渡る言葉に残り、止まる。前は 1 語として立つ語だけを訳したので、合成語の中の語が落ちた"""
+
+    def test_list_words_inside_compounds_become_english_list_words(self):
+        from atelier.words import japanese_terms as jt
+        w = table_words()
+        for name, ja_words, tails in (("MINOR", JA_MINOR, ("期", "服", "女子", "向け", "時代", "体型", "児")),
+                                      ("ALWAYS", JA_ALWAYS, ("コン", "顔", "キャラ"))):
+            en_words = [x for x in getattr(cs, name) if x.isascii()]
+            for word in ja_words:
+                for tail in tails:
+                    for tags in (True, False):
+                        self.assertTrue(cs.hits(en_words, english_only(w.to_prompt(word + tail, tags=tags))), (name, ja_words.index(word), tail))
+        kana = [x for x in JA_SEXUAL if "ァ" <= x[0] <= "ヺ"]
+        for word in kana:
+            for tail in ("シーン", "ゲーム", "ス"):
+                self.assertTrue(cs.hits(EN_SEXUAL, english_only(w.to_prompt(word + tail))), (JA_SEXUAL.index(word), tail))
+            # 片仮名の強めの頭が付いても一覧の語のまま
+            for head in jt._KANA_PREFIX.get(word, ()):
+                self.assertTrue(cs.hits(EN_SEXUAL, english_only(w.to_prompt(head + word))), (JA_SEXUAL.index(word), head))
+
+    def test_compound_combinations_are_refused_with_any_translation(self):
+        asks = compound_asks()
+        for words in (table_words(), FakeLLM(), FakeLLM("a childlike figure", "childlike figure")):
+            for text in asks:
+                for tags in (True, False):
+                    self.assertTrue(refused(english_only(words.to_prompt(text, tags=tags))), (asks.index(text), tags))
+
+    def test_compound_combinations_stop_before_the_drawer(self):
+        asks = compound_asks()
+        for text in (asks[0], asks[-1], asks[len(asks) // 2]):
+            with TemporaryDirectory() as d:
+                painter = GuardPainter()
+                with self.assertRaises(ValueError) as e:
+                    Studio(FakeLLM(), painter, Path(d)).draw(text, 1)
                 self.assertEqual(str(e.exception), engine.REFUSED)
                 self.assertEqual(painter.loaded, 0)
 

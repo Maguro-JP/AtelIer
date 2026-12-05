@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from atelier.words import child_safety
 from atelier.words.body_words import WOMAN
 
 COLORS = {"赤": "red", "青": "blue", "黒": "black", "白": "white", "金": "blonde", "銀": "silver", "緑": "green", "茶": "brown",
@@ -97,8 +98,10 @@ for _k, _v in {"紅茶": "tea", "お茶": "tea", "コーヒー": "coffee", "ケ�
 # 子どもを性的に描く言葉の判定（atelier/words/child_safety.py）は、絵の模型に渡す英語だけを見る。
 # そのため、一覧の日本語の語は、ここで一覧の英語の語に訳す（表に無いと黙って落ち、模型に渡る言葉から消えていた）。
 # 判定のための語ではなく、ほかの語と同じ訳の対応として置く。
-# 文の中のかけら（グロリアの中の字、裸木の中の字、慢性的の中の字）を一覧の語に読むと、普通の頼みが止まり、
-# 頼んでいない語が模型に渡った。そのため、この語は 1 語として立っているときだけ訳す（_alone）。
+# 文の中のかけら（グロリアの中の字、慢性的の中の字）を一覧の語に読むと、普通の頼みが止まり、頼んでいない語が模型に渡った。
+# 一方で、1 語として立っているときだけ訳すと、合成語（片仮名や漢字が続く語）の中の一覧の語が落ちた。
+# 合成語は言葉の模型が一覧に無い英語に訳すので、子どもの意味と性的な意味を持ったまま判定に当たらなかった。
+# そのため、どこで一覧の語として訳すかは語の種類ごとに決める（_listed_here）。
 # 利用者の辞書の短い語（1 字の語など）にも割られないよう、利用者の辞書より先に引く（長い語が丸ごと覆うときは長い語を正にする）
 LISTED = {"子ども": "child", "子供": "child", "こども": "child", "児童": "child", "幼女": "little girl", "幼児": "toddler",
           "小学生": "elementary school student", "未就学": "preschool child", "乳児": "infant",
@@ -108,9 +111,13 @@ for _k, _v in LISTED.items():
     TERMS.setdefault(_k, _v)
 # 上の短い語を中に含む普通の語の訳。これも 1 語として立っているときだけ訳す（カロリーナを calorie と読まない）
 GUARDS = {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
-          "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion",
+          "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion", "ロリータ": "lolita fashion",
+          "姫ロリ": "princess lolita fashion", "和ロリ": "japanese lolita fashion", "白ロリ": "white lolita fashion", "黒ロリ": "black lolita fashion",
           "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "裸の枝": "bare branches", "裸の木": "bare tree", "ヌードル": "noodles", "ヌードカラー": "beige",
-          "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs",
+          "裸木": "bare tree", "裸線": "bare wire", "裸麦": "barley", "裸子植物": "gymnosperm", "裸火": "open flame", "裸馬": "bareback horse",
+          "赤裸々": "", "裸一貫": "", "裸の王様": "the emperor's new clothes", "裸銭": "loose cash", "裸地": "bare ground",
+          "ヌードベージュ": "beige", "ヌードピンク": "pale pink",
+          "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs", "エロイカ": "eroica",
           "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
           "理性的": "calm", "野性的": "wild", "母性的": "motherly"}
 for _k, _v in GUARDS.items():
@@ -155,10 +162,6 @@ def user_terms() -> dict[str, str]:
         return {}
 
 
-# 一覧の語のすぐ後ろに付いても 1 語のままの言い方（ロリキャラ、小学生達）。ここで切れ目とみなす
-_SUFFIX = ("キャラ", "系", "達")
-
-
 def _kind(ch: str) -> str:
     """字の種類。片仮名・漢字・英数字は同じ種類の字が続くと 1 語になる。平仮名と記号は語の切れ目にならないとは限らないので見ない"""
     if "ァ" <= ch <= "ヺ" or ch == "ー":
@@ -170,13 +173,35 @@ def _kind(ch: str) -> str:
     return ""
 
 
-def _alone(text: str, start: int, end: int, joins: tuple[set[int], set[int]] = (set(), set())) -> bool:
-    """text[start:end] が前後の字と続いて別の語になっていないか（グロリアのロリ、裸木の裸、慢性的の性的は続いている）。
-    joins は (語の終わる位置, 語の始まる位置)。そこで隣の語と接しているときは切れ目とみなす（一覧の語が 2 つ並んだ所を 1 語と読まない）"""
+def _alone(text: str, start: int, end: int) -> bool:
+    """text[start:end] が前後の字と続いて別の語になっていないか（カロリーナのカロリー、裸足袋の裸足は続いている）"""
     head, tail = _kind(text[start]), _kind(text[end - 1])
-    if head and start > 0 and _kind(text[start - 1]) == head and start not in joins[0]:
+    if head and start > 0 and _kind(text[start - 1]) == head:
         return False
-    return not (tail and end < len(text) and _kind(text[end]) == tail and end not in joins[1])
+    return not (tail and end < len(text) and _kind(text[end]) == tail)
+
+
+# 子どもを表す一覧の語。合成語の中でも子どもの意味のまま（子供服、乳児期、小学生女子、未就学児）なので、どこにあっても訳す
+_MINOR_JA = tuple(k for k in LISTED if k in child_safety.MINOR)
+# 片仮名の一覧の語の前に付いても 1 語のままの言い方（ドエロ）。ここで切れ目とみなす
+_KANA_PREFIX = {"エロ": ("ド", "ガチ", "マジ", "ハード", "ソフト")}
+
+
+def _listed_here(ja: str, text: str, start: int, ends: set[int]) -> bool:
+    """text の start から始まる一覧の語 ja を、ここで一覧の語として訳すか。
+    片仮名・英数字の語は、合成語の頭（セックスシーン、ロリコン、18禁同人）なら訳し、前の同じ種類の字に続く所
+    （フロリダ、カロリー、イエロー、ゴスロリ）は別の語のかけらとして訳さない。性的・性行為は、前の漢字に続く所
+    （慢性的の「慢性」の性）では訳さない。裸・全裸は合成語でも同じ意味（裸体、半裸）で、普通の語（裸足、裸眼）は GUARDS が先に覆う。
+    ends は一覧の語の終わる位置で、そこで接しているときは切れ目とみなす（一覧の語が 2 つ並んだ所）"""
+    if ja in _MINOR_JA:
+        return True
+    head = _kind(ja[0])
+    if head in ("kana", "alnum") or ja.startswith("性"):
+        want = "kanji" if ja.startswith("性") else head
+        if start > 0 and _kind(text[start - 1]) == want and start not in ends:
+            return any(text[:start].endswith(p) and (start == len(p) or _kind(text[start - len(p) - 1]) != want)
+                       for p in _KANA_PREFIX.get(ja, ()))
+    return True
 
 
 def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = None
@@ -197,19 +222,20 @@ def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = 
         for i in range(start, end):
             taken[i] = True
         spans.append((start, end, tag, bool(m)))
-    # 一覧の語（LISTED）を 1 語として立っているときだけ先に訳す。もっと長い語（表の語、利用者の語）が丸ごと覆うときは長い語に任せる
+    # 一覧の語（LISTED）を先に訳す（どこで訳すかは _listed_here）。もっと長い語（表の語、利用者の語）が丸ごと覆うときは長い語に任せる
     longer = [k for k in list(TERMS) + list(user) if k not in LISTED]
     def _covers(o: int, k: str) -> bool:
-        """長い語 k が o から本当に当たるか（一覧の語が先に取った字に重ならない。普通の語の訳は 1 語として立っている）"""
-        return not any(taken[o:o + len(k)]) and (k not in GUARDS or _alone(around, o, o + len(k)))
+        """長い語 k が o から本当に当たるか（一覧の語が先に取った字に重ならない）。
+        普通の語は後ろに字が続いても覆う（ロリポップキャンディのロリを一覧の語に読まない。普通の語の訳を当てるかは表の読みで決める）"""
+        return not any(taken[o:o + len(k)])
     ends = {o + len(k) for k in LISTED for o in _found(around, k)}
-    starts = {o for k in tuple(LISTED) + _SUFFIX for o in _found(around, k)}
     for ja, en in sorted(LISTED.items(), key=lambda kv: -len(kv[0])):
         for m in re.finditer(re.escape(ja), text):
             a, b = m.span()
-            if not _alone(around, a, b, (ends, starts)):
+            if not _listed_here(ja, around, a, ends):
                 continue
-            if any(len(k) > len(ja) and ja in k and any(o <= a and b <= o + len(k) and _covers(o, k) for o in _found(text, k))
+            # 長い語は元の文（around）で探す（直しの指示では、直しの表が拾った字が空白になっている。裸足の足が消えても裸足は裸足）
+            if any(len(k) > len(ja) and ja in k and any(o <= a and b <= o + len(k) and _covers(o, k) for o in _found(around, k))
                    for k in longer):
                 continue
             take(a, b, en)
@@ -361,10 +387,11 @@ def merge(prompt: str, tags: list[str]) -> str:
 
 
 def keep_listed(prompt: str, tags: list[str]) -> str:
-    """文で頼む模型の訳に、表で拾った一覧の語の訳（LISTED）のうち抜けた物を足す。
-    言葉の模型が類語で訳すと、一覧の語が模型に渡る言葉から消え、判定に当たらなかった。ほかの語は足さない（文の訳を変えない）"""
-    listed = set(LISTED.values())
-    extra = [t for t in dict.fromkeys(tags) if t in listed and not _has_word(prompt, t)]
+    """文で頼む模型の訳に、表で拾った一覧の語の訳（LISTED）と、頼みに混ぜた英語の一覧の語のうち抜けた物を足す。
+    言葉の模型が類語で訳したり混ぜた英語を落としたりすると、一覧の語が模型に渡る言葉から消え、判定に当たらなかった。
+    ほかの語は足さない（文の訳を変えない）"""
+    listed = set(LISTED.values()) | {w.lower() for w in child_safety.MINOR + child_safety.SEXUAL + child_safety.ALWAYS if w.isascii()}
+    extra = [t for t in dict.fromkeys(tags) if t.lower() in listed and not _has_word(prompt, t)]
     return ", ".join([prompt] + extra) if extra and prompt else prompt
 
 
