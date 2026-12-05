@@ -155,7 +155,7 @@ def outline(mask, scale, eps, longest):
     simple = rdp(ring + [ring[0]], eps)[:-1]
     if len(simple) < 3:
         return []
-    soft = chaikin(simple, closed=True, times=2)
+    soft = chaikin(simple, closed=True, times=3)
     # 輪は縁の升目の中心を通るので、塊の本当の縁より升目半分だけ内側にある。外向きの法線へ升目半分押し出す
     area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(soft, soft[1:] + soft[:1]))
     side = 1.0 if area > 0 else -1.0

@@ -23,6 +23,9 @@ EDGE_MARGIN = 3         # 足元がこの画素より絵の下の縁に近けれ
 MASK_MOST = 0.5         # 主役の形が絵のこれより広い、または縁の 3 辺以上に付くなら、紙との差の形は背景ごと拾っているとみる
 LOCAL_DIFF = 36         # 行ごとの背景の色からこれより離れた画素を主役とみる（室内の背景の土台で、髪と服が取れた値。私の推測）
 MASS_LEAST = 0.05       # 主役の外の塊を「大きな物」とみる、主役の面積に対する割合（私の推測）
+SOLE_REACH = 0.8        # 足の裏は足首から頭の高さのこの倍までの下で探す（私の推測）
+SOLE_GUESS = 0.45       # 足の裏を形で測れないときの見当: 足首から頭の高さの 0.45 倍下（本物の土台 2 枚で 0.44〜0.55 倍。私の推測）
+TORSO_LEAST = 0.8       # 肩から腰までが、目から肩までのこの倍より短い点は、壊れた点とみる（頭身の短いデフォルメでも 1 倍はある。私の推測）
 
 
 def _box(mask):
@@ -144,6 +147,9 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
     if not (all(sh.values()) and all(hp.values()) and (eyes or nose)):
         missing = [n for n, v in (("肩", all(sh.values())), ("腰", all(hp.values())), ("目", bool(eyes or nose))) if not v]
         return mass_frame(base, mask, unread=[f"体の点（{'・'.join(missing)}）"])
+    bad = broken_points(sh, hp, eyes, nose, w, h)
+    if bad:
+        return mass_frame(base, mask, unread=[f"体の点（{bad}）"])
     unread, measured = [], {"head": "points", "shoulders": "points", "hips": "points"}
     sh_y = (sh["右"][1] + sh["左"][1]) / 2
     sh_x = (sh["右"][0] + sh["左"][0]) / 2
@@ -239,7 +245,11 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
             hand_boxes[s] = (c[0] - rx, c[1] - ry, c[0] + rx, c[1] + ry)
         if foot_boxes[s] is None and ankles[s] is not None:
             a = ankles[s]
-            foot_boxes[s] = (a[0] - H * 0.22, a[1] + H * 0.02, a[0] + H * 0.22, a[1] + H * 0.45)   # 靴の底は足首から頭の 0.45 倍下（本物の土台 2 枚で 0.44〜0.55 倍。私の推測）
+            sole_s = sole_below(mask, a, H, other=ankles["左" if s == "右" else "右"])
+            measured[f"{s}足の裏"] = "mask" if sole_s is not None else "guess"
+            if sole_s is None:
+                sole_s = a[1] + H * SOLE_GUESS
+            foot_boxes[s] = (a[0] - H * 0.22, a[1] + H * 0.02, a[0] + H * 0.22, float(sole_s))
     lows = [b[3] for b in foot_boxes.values() if b is not None]
     sole = max(lows) if lows else None
     feet_y = float(sole) if sole is not None and sole < h - EDGE_MARGIN else None
@@ -256,6 +266,44 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
             "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "hands": hand_boxes, "feet": foot_boxes,
             "subject_box": sbox, "mask": mask if mask is not None and mask.any() else None, "feet_y": feet_y, "bottom": bottom,
             "elements": elements, "measured": measured, "unread": unread}
+
+
+def broken_points(sh, hp, eyes, nose, w, h):
+    """体の点の並びが人の形として読めないなら、その訳（読めれば空）。肩が目より下、腰が肩より下にあり、
+    肩から腰までが目から肩までの TORSO_LEAST 倍より長いこと。全部の点が同じ所にある壊れた結果で骨組みを描かない"""
+    sh_y = (sh["右"][1] + sh["左"][1]) / 2
+    hp_y = (hp["右"][1] + hp["左"][1]) / 2
+    eye_y = sum(q[1] for q in eyes) / len(eyes) if eyes else nose[1]
+    head = sh_y - eye_y
+    if head < max(3.0, 0.01 * h):
+        return "肩が目より下にありません"
+    if hp_y - sh_y < TORSO_LEAST * head:
+        return "腰が肩より十分に下にありません"
+    xs = [q[0] for q in list(sh.values()) + list(hp.values())]
+    if max(xs) - min(xs) < 1.0 and abs(sh["右"][1] - hp["右"][1]) < 1.0:
+        return "肩と腰の点が同じ所にあります"
+    return ""
+
+
+def sole_below(mask, ankle, H, other=None):
+    """足首の真下の主役の形が切れる行（足の裏）。足首の左右に頭の高さの 0.25 倍の幅で、足首から SOLE_REACH 倍までの下を見る。
+    床まで形が続いている（床が主役の形に入った）ときや、絵の下の縁まで続くときは None（見当で置く）"""
+    import numpy as np
+    if mask is None or not mask.any():
+        return None
+    h, w = mask.shape
+    half = 0.25 * H
+    if other is not None:   # もう片方の足に入らない
+        half = min(half, max(0.1 * H, abs(other[0] - ankle[0]) / 2))
+    c0, c1 = int(max(0, ankle[0] - half)), int(min(w, ankle[0] + half))
+    r0, r1 = int(max(0, ankle[1] + 0.1 * H)), int(min(h, ankle[1] + SOLE_REACH * H))
+    if c1 - c0 < 2 or r1 - r0 < 2:
+        return None
+    filled = mask[r0:r1, c0:c1].any(axis=1)
+    empty = np.nonzero(~filled)[0]
+    if len(empty) == 0 or r0 + int(empty[0]) >= h - EDGE_MARGIN:
+        return None
+    return float(r0 + int(empty[0]))
 
 
 def _run_around(row, x, lo, hi):

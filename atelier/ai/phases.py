@@ -1118,6 +1118,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["base_frame"] = (raw, fr)
         return fr
 
+    def phase_note(what):
+        """進みの欄の工程の行を、今していることに合わせる（模型が土台を描いている間に「ラフ画／描く」と出さない）。
+        窓は「工程 i/N「名前」」の知らせで工程の行を書き換えるので、同じ番号のまま中身だけを替えて知らせる"""
+        try:
+            j, nn = plan.number()
+            cur = plan.current()
+            head = names[cur["phase"]] if cur else names[0]
+        except Exception:   # noqa: BLE001  計画の前（描き始める前）は知らせない
+            return
+        say(f"工程 {j}/{nn}「{head}／{what}」")
+
     def pencil_picture(strokes_, size):
         """ストロークをアプリの筆の部品で 1 本ずつ順に描いた絵（白い紙の上）。描けなければ None"""
         from atelier.paint import stroke_render
@@ -1136,6 +1147,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         words = []
         stop()
+        phase_note("土台の絵を描く（画面に出しません）")
         say(f"土台の絵を描いています（{w}x{h}。頼みの言葉そのままの一発の絵で、画面には出さず、ラフ画とアタリの手本にします）")
         tell(st["prompt"])
         words.append(st["prompt"])
@@ -1172,8 +1184,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import rough_strokes
             # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
             # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
-            rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
+            try:
+                rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
+            except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（検品の絵と下描きの入力は抜いたラフのまま）。訳は知らせる
+                say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
+                rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
             if rough_list:
+                phase_note("鉛筆で描く")
                 say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
@@ -1260,12 +1277,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 見せ方: アタリはラフの上に描く物。ラフを薄く下に敷いた合成を表示に使うと、
         # 筆の見せ方でラフの線が消えず、新しい線だけが足されていく。敷かないと、
         # ずれた線が二重に見えてチラつき、後から元の線を消す汚い見え方になる
+        # 保存するアタリの工程の絵は、色鉛筆のストロークを筆の部品で描いた絵そのもの（F97。下描きに線を重ねた合成にしない）。
+        # 色鉛筆の線が作れなかった回だけ、前と同じく下描きにラフを薄く敷いた合成を保存する
         display = None
         rough = st["layers"].get("ラフ")
-        if rough is not None and rough.size == img.size:
+        if guides is not None and guides.size == img.size:
+            display = guides
+        elif rough is not None and rough.size == img.size:
             display = pt.underlay(img, rough)
-        elif guides is not None and guides.size == img.size:
-            display = pt.underlay(img, guides)   # 色分けしたガイドを下に敷いて見せる（アタリはガイドの上に描く物）
         numbers = {"brush": rough_brush}
         if ginfo is not None:
             numbers["atari"] = {"source": ginfo["source"], "elements": sorted(ginfo["elements"]),

@@ -343,7 +343,9 @@ def figure_blocks(base, frame, labels=None):
         knee_y = max(kn) if kn else max(q[1] for q in lows)
         rr = np.arange(gh)[:, None] * f + f / 2
         cc = np.arange(gw)[None, :] * f + f / 2
-        allowed = (rr < knee_y) | ((cc > min(xs_) - 0.3 * H_) & (cc < max(xs_) + 0.3 * H_))
+        allowed = (rr < knee_y) | ((cc > min(xs_) - 0.08 * H_) & (cc < max(xs_) + 0.08 * H_))
+        if frame.get("feet_y") is not None:   # 足の裏より下（明るい床、影）は外形に入れない（床が靴の下の板として外形に入った）
+            allowed &= rr < frame["feet_y"] + 0.03 * H_
     fig = edge_stop_figure(g, keep_at, allowed)
     pm = frame.get("mask")
     if pm is not None and (frame.get("measured") or {}).get("mask") == "paper":
@@ -481,12 +483,27 @@ def _finish(blocks, info):
     return blocks, info
 
 
-def mass_blocks(base):
-    """体の点が無いときの塊: 人物（主役）の外形と、その中の大きな色の塊。名前は付けない（何かを当て推量しない）"""
+def mass_blocks(base, subject=None):
+    """体の点が無いときの塊: 人物（主役）の外形と、その中の大きな色の塊。名前は付けない（何かを当て推量しない）。
+    subject は目印（body_frame.mass_frame）が取った主役の形（画素の真偽）。あればそれを外形にする: 縁で止める流し込みは、
+    脚の間のように主役に囲まれた背景と、足元の明るい床を主役に入れた（両脚が 1 本の筒になり、床が外形に入った）"""
     import numpy as np
+    from PIL import Image
     g, f = grid_of(base)
     gh, gw = g.shape[:2]
-    fig = edge_stop_figure(g)
+    if subject is not None and np.asarray(subject).any():
+        small = np.asarray(Image.fromarray(np.asarray(subject, np.uint8) * 255).resize((gw, gh), Image.BOX)) > 100
+        # 主役の中の小さな穴を埋め、主役の面積の 2% より小さい欠片（髪の毛先、指の先）を落とす。靴や手のように主線で切れた
+        # 大きな欠片は残す（外形は欠片ごとに描く）
+        fig = fill_holes(closed(small, 1))
+        parts = components(fig)
+        if parts:
+            fig = np.zeros_like(fig)
+            for c, n in parts:
+                if n >= 0.02 * parts[0][1]:
+                    fig |= c
+    else:
+        fig = edge_stop_figure(g)
     blocks = []
     if fig.sum() < BLOCK_LEAST * gh * gw:
         return blocks, {"source": "color", "grid": f, "figure": fig, "unread": {"主役の塊": "主役の形を背景と分けられません"},

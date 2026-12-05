@@ -488,6 +488,11 @@ class ResultsAndProgressMixin:
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
+        elif hasattr(self, "_pro_live") and self._pro_live():
+            # 止める前に描き込んだ工程のレイヤー（ラフ画・アタリなど）はキャンバスに残っている。「元のまま」と言わない
+            kinds = "・".join(self._pro_live())
+            self.progress_popup.tell("止めました", f"描いた所までのレイヤー（{kinds}）はキャンバスに残しています")
+            self.notify("止めました", "info", "")
         else:
             self.progress_popup.tell("止めました", "キャンバスは元のままです")
             self.notify("止めました", "info", "")

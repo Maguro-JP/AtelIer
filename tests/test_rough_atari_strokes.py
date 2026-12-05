@@ -300,6 +300,15 @@ class RoughStrokesTest(unittest.TestCase):
             self.assertTrue(all(0.0 < p <= 1.0 for p in ps))
             self.assertLess(ps[0], max(ps))
 
+    def test_no_scrap_lines_and_face_and_hands_are_whole_shapes(self):
+        """頭の高さの 0.15 倍より短いごみの線が無い。顔は卵形 1 つ（前髪と目で欠けた色の塊の形にしない）、手は楕円で描く"""
+        H = self.frame["head_h"]
+        self.assertFalse([s["what"] for s in self.strokes if length(s) < rough_strokes.SHORT_MOST * H])
+        self.assertEqual(self.whats.count("顔の形"), 1, self.whats)
+        self.assertNotIn("顔", self.whats)
+        self.assertIn("右手", self.whats)
+        self.assertIn("左手", self.whats)
+
     def test_same_input_same_strokes(self):
         self.assertEqual(rough_strokes.strokes(self.base, self.frame), self.strokes)
 
@@ -329,7 +338,7 @@ class AtariStrokesTest(unittest.TestCase):
         whats = [s["what"] for s in self.strokes]
         for need in ("頭身の区切り", "頭の丸", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線",
                      "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸", "右手", "左手", "右足", "左足",
-                     "地面", "目の高さ", "消失点への線", "箱の縦"):
+                     "地面", "目の高さ"):
             self.assertIn(need, whats, whats)
 
     def test_one_color_pencil_and_connected_lines(self):
@@ -348,19 +357,28 @@ class AtariStrokesTest(unittest.TestCase):
             ys = [p[1] for p in st["points"]]
             self.assertGreaterEqual(max(xs) - min(xs), 0.9 * SIZE[0])
             self.assertLessEqual(max(ys) - min(ys), 0.5)
-        eye = [s for s in self.strokes if s["what"] == "目の高さ"][0]
-        self.assertAlmostEqual(eye["points"][0][1], (STAND["left_eye"][1] + STAND["right_eye"][1]) / 2, delta=1)
-
-    def test_assumed_vanishing_lines_stay_around_the_feet(self):
-        """背景から消失点を測れない（白い紙）ときは、人物の上を横切る線を引かず、足元の周りだけに短く引いて、仮に置いたと残す"""
+        # 地平線の無い絵の目の高さは、首の付け根の少し下（調べ物の決まり）。顔の目の行（頭の十字・横）に重ねない
+        eye = [s for s in self.strokes if s["what"] == "目の高さ"][0]["points"][0][1]
         H = self.frame["head_h"]
-        fy = self.frame["feet_y"]
-        self.assertTrue(self.info["assumed"], self.info)
-        for s in self.strokes:
-            if s["what"] in ("消失点への線", "箱の縦"):
-                self.assertLessEqual(length(s), 0.85 * H, s["what"])
-                for _x, y, _p in s["points"]:
-                    self.assertGreaterEqual(y, fy - 0.85 * H)
+        self.assertAlmostEqual(eye, self.frame["neck"][1] + atari_strokes.EYE_BELOW_NECK * H, delta=1)
+        cross = [s for s in self.strokes if s["what"] == "十字・横"][0]["points"][0][1]
+        self.assertGreater(abs(eye - cross), 0.3 * H, (eye, cross))
+        self.assertTrue(any("目の高さ" in a for a in self.info["assumed"]), self.info["assumed"])
+        # 地面は足の裏（人形の靴の下の端は足首 + 16）。靴を横切らない
+        ground = [s for s in self.strokes if s["what"] == "地面"][0]["points"][0][1]
+        sole = max(STAND["right_ankle"][1], STAND["left_ankle"][1]) + 16
+        self.assertGreaterEqual(ground, sole - 2, (ground, sole))
+        self.assertLessEqual(ground, sole + 0.1 * H, (ground, sole))
+
+    def test_no_vanishing_lines_without_background_lines(self):
+        """背景から消失点を測れない（白い紙）ときは、消失点への線も仮の床の箱も引かず（想像でパースを作らない）、
+        記録の perspective の drawn にも消失点を入れず、引かなかった訳を残す（記録と絵を食い違わせない）"""
+        self.assertFalse([s for s in self.strokes if s["what"] in ("消失点への線", "箱の縦")])
+        self.assertNotIn("vanish", self.info["perspective"]["drawn"])
+        self.assertIn("消失点への線", self.info["unread"])
+        drawn = {"目の高さ": "eye_level", "地面": "ground"}
+        self.assertEqual(sorted(self.info["perspective"]["drawn"]),
+                         sorted(v for k, v in drawn.items() if k in {s["what"] for s in self.strokes}))
 
     def test_head_ticks_are_one_head_apart(self):
         H = self.frame["head_h"]
@@ -369,6 +387,8 @@ class AtariStrokesTest(unittest.TestCase):
         self.assertGreaterEqual(len(ticks), 3, ticks)
         for a, b in zip(ticks, ticks[1:]):
             self.assertAlmostEqual(b - a, H, delta=0.1 * H)
+        ground = [s for s in self.strokes if s["what"] == "地面"][0]["points"][0][1]
+        self.assertLessEqual(max(ticks), ground + 1, (ticks, ground))   # 区切りは地面より下へ出ない
 
     def test_no_traced_outline_of_the_figure(self):
         """人物の外形をなぞった閉じた輪が無い（頭の丸と関節の丸、手の楕円、足の台形は除く）"""
@@ -379,42 +399,6 @@ class AtariStrokesTest(unittest.TestCase):
             closed = math.hypot(b[0] - a[0], b[1] - a[1]) < 2 and length(s) > 4 * s["width"]
             self.assertFalse(closed, s["what"])
 
-
-    def test_floor_box_is_closed_and_both_feet_stand_inside(self):
-        """仮の床の四角は 4 辺がつながって閉じ、両足の裏が四角の中にある（辺が切れた形や、足のはみ出した床にしない）"""
-        edges = [s["points"] for s in self.strokes if s["what"] == "消失点への線"]
-        self.assertEqual(len(edges), 4, len(edges))
-        ends = [(e[0][:2], e[-1][:2]) for e in edges]
-        tol = 2 * self.strokes[0]["width"]
-        for a, b in ends:   # どの辺の両端も、別の辺の端とつながる
-            for c in (a, b):
-                near = [d for e2 in ends if (a, b) != e2 for d in e2 if math.hypot(c[0] - d[0], c[1] - d[1]) <= tol]
-                self.assertTrue(near, (c, ends))
-        corners = []
-        for a, b in ends:
-            for c in (a, b):
-                if all(math.hypot(c[0] - q[0], c[1] - q[1]) > tol for q in corners):
-                    corners.append(c)
-        self.assertEqual(len(corners), 4, corners)
-        cx = sum(c[0] for c in corners) / 4
-        cy = sum(c[1] for c in corners) / 4
-        ring = sorted(corners, key=lambda c: math.atan2(c[1] - cy, c[0] - cx))
-
-        def inside(x, y):
-            sign = None
-            for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
-                cr = (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)
-                if abs(cr) < 1e-9:
-                    continue
-                if sign is None:
-                    sign = cr > 0
-                elif (cr > 0) != sign:
-                    return False
-            return True
-        for s in ("右", "左"):
-            x0, _y0, x1, y1 = self.frame["feet"][s]
-            for x in (x0, (x0 + x1) / 2, x1):
-                self.assertTrue(inside(x, y1 - 1), (s, x, y1, ring))
 
     def test_color_pencil_is_as_readable_as_the_pencil(self):
         """白い紙に描いたとき、アタリの色鉛筆の線は、ラフ画の鉛筆の線の 0.6 倍以上の濃さと、同じくらいの太さで読める"""
@@ -448,10 +432,32 @@ class NoPointsTest(unittest.TestCase):
         self.assertIn("中心の軸", rw)
         self.assertFalse(rw & {"頭", "胸", "骨盤", "動きの線"}, rw)
         self.assertIn("主役の箱", aw)
-        self.assertIn("中心の軸", aw)
+        self.assertIn("目の高さ", aw)   # 骨組みが無くても目の高さの線は引き、仮に置いたと残す
+        self.assertTrue(any("目の高さ" in a for a in info["assumed"]), info["assumed"])
         self.assertFalse(aw & {"頭の丸", "中心線", "肩の線", "右腕の軸"}, aw)
+        # 中心は箱の上下の縁の短い印だけ。主役を頭から足まで縦に割る線にしない
+        bh = frame["subject_box"][3] - frame["subject_box"][1]
+        for st in [s for s in atari if s["what"] == "中心の印"]:
+            self.assertLessEqual(length(st), 0.2 * bh, length(st))
         self.assertIn("人物の骨組み", info["unread"])
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))
+
+    def test_missing_points_are_named(self):
+        """腰の点だけが無いときは、読めなかったのが腰だと残す（目も肩も読めなかったように書かない）"""
+        base = doll(STAND)
+        pts = {k: v for k, v in STAND.items() if not k.endswith("_hip")}
+        frame = body_frame.measure(base, points=pts)
+        self.assertEqual(frame["kind"], "mass")
+        _a, info = atari_strokes.strokes(base, frame)
+        self.assertIn("腰", info["unread"]["人物の骨組み"])
+        self.assertNotIn("肩", info["unread"]["人物の骨組み"])
+
+    def test_broken_points_do_not_make_a_figure(self):
+        """全部の点が同じ所にある壊れた結果では、人物の骨組みを描かない（白紙の上に骨組みを描いた）"""
+        base = doll(STAND)
+        frame = body_frame.measure(base, points={k: (100.0, 100.0) for k in STAND})
+        self.assertEqual(frame["kind"], "mass")
+        self.assertTrue(any("体の点" in u for u in frame["unread"]), frame["unread"])
 
     def test_mass_rough_draws_one_outline_and_the_color_blocks(self):
         """点が無いときのラフ画は、人物の外形を 1 重だけ描き（同じ所に 2 本目の輪を重ねない）、中の大きな色の塊も描く"""

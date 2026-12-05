@@ -32,7 +32,9 @@ COLOR = (90, 90, 90)    # 黒鉛の灰（値は私の推測）
 WIDTH_SHARE = 0.004     # 太さは絵の短い辺の 0.4%（私の推測）
 MIN_WIDTH = 3.0         # 小さな絵（100 画素前後）でも、粒のある鉛筆の線が紙の白に負けて消えない太さ（私の推測。1.5 では暗い画素が 1% 未満だった）
 SEED = 20261206         # 揺れの種（固定）
-OUTLINE_EPS = 0.04      # 塊の外形で落とす凹凸の大きさ（頭の高さの倍。指や髪の毛先、ひだを拾わず、塊の形は外さない。私の推測）
+OUTLINE_EPS = 0.07      # 塊の外形で落とす凹凸の大きさ（頭の高さの倍。指や髪の毛先、ひだ、上着の裾やマフラーの縁の波を拾わない。
+                        # 0.04 では塊の縁をそのまま写し、ラフ画の墨の 6〜8 割が土台の細かい縁の上に乗った。私の推測）
+SHORT_MOST = 0.15       # これより短い線（頭の高さの倍）は描かない（升目の欠片から出た小さなごみの線。調べ物の決まり）
 FIGURE_EPS = 0.15       # 人物全体の外形で落とす凹凸（私の推測）
 LONGEST = 1.6           # 外形の 1 本の長さの目安（頭の高さの倍。私の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
@@ -52,6 +54,27 @@ def _egg(cx, top, bottom, half_w, narrow_low=0.75, n=40):
         y = cy + ry * math.sin(a)
         f = 1.0 if math.sin(a) < 0 else 1.0 - (1.0 - narrow_low) * math.sin(a)
         out.append((cx + half_w * f * math.cos(a), y))
+    return out
+
+
+LOOSE = 0.03   # 塊の線を、土台の縁から法線の向きにゆるく外す揺れの大きさ（頭の高さの倍。調べ物の 0.02〜0.05H の重ね描きの幅の中。私の推測）
+
+
+def _loosen(pts, amp, rng):
+    """線を、縁に沿ってなぞらないよう、法線の向きにゆっくり揺らす（線 1 本で 1〜2 回うねる程度。点ごとの細かい揺れではない）"""
+    if len(pts) < 3 or amp <= 0:
+        return pts
+    k1, k2 = rng.uniform(0.6, 1.4), rng.uniform(1.6, 2.6)
+    p1, p2 = rng.uniform(0, 2 * math.pi), rng.uniform(0, 2 * math.pi)
+    n = len(pts)
+    out = []
+    for i, b in enumerate(pts):
+        a, c = pts[max(0, i - 1)], pts[min(n - 1, i + 1)]
+        tx, ty = c[0] - a[0], c[1] - a[1]
+        tl = math.hypot(tx, ty) or 1.0
+        u = i / (n - 1)
+        d = amp * (0.65 * math.sin(2 * math.pi * k1 * u + p1) + 0.35 * math.sin(2 * math.pi * k2 * u + p2))
+        out.append((b[0] - ty / tl * d, b[1] + tx / tl * d))
     return out
 
 
@@ -151,8 +174,8 @@ def plan(base, frame, labels=None):
         line.append(max(ank.values(), key=lambda a: (a[1], -abs(a[0] - cr[0]))))
     add(line, "動きの線", smooth=True, low=0.15, high=0.4)
     # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で
-    for pts in sh.outline(info["figure"], f, FIGURE_EPS * H, 2.5 * H):
-        add(pts, "外形", low=0.2, high=0.5)
+    for j, pts in enumerate(sh.outline(info["figure"], f, FIGURE_EPS * H, 2.5 * H)):
+        add(_loosen(pts, LOOSE * H, _rng(50 + j)), "外形", low=0.2, high=0.5)
     # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
     names = {b["what"] for b in blocks}
     items = [(b["area"] * f * f, "block", b) for b in blocks]
@@ -179,12 +202,15 @@ def plan(base, frame, labels=None):
     items = _by_area(items, f)
     loose = {"髪", "上着", "ワンピース"}
     for _area, kind, it in items:
+        if kind == "block" and it["what"] == "顔":
+            continue   # 顔は色の塊（前髪と目で欠けた小さな形になる）ではなく、下の顔の形の楕円で描く
         if kind == "leg":
             s, outer, inner = it
             add(outer, f"{s}脚", smooth=True)
             add(inner, f"{s}脚", smooth=True)
             continue
-        lines = _block_lines(it["mask"], f, OUTLINE_EPS * H, LONGEST * H)
+        lines = [_loosen(pts, LOOSE * H, _rng(100 + len(out) + j)) for j, pts in
+                 enumerate(_block_lines(it["mask"], f, OUTLINE_EPS * H, LONGEST * H))]
         for pts in lines:
             add(pts, it["what"])
         if it["what"] in loose:   # 主な塊は、少しずらしてもう一度ゆるく重ねる
@@ -218,6 +244,15 @@ def plan(base, frame, labels=None):
             _limb_tube(add, frame, s, frame["knees"].get(s), frame["ankles"].get(s), 0.15, 0.09, "すね")
             if frame["knees"].get(s) is not None:
                 unread[f"{s}脚の縁"] = "脚の縁を探せないので、筒で代わりに描きました"
+    # 顔の形（頬から顎の卵形）と手の塊（指を分けない楕円）。顔の中（目・口）と指の 1 本ずつは描かない
+    hw_ = frame["head_w"]
+    face_top, face_bot = frame["eye_y"] - 0.3 * H, chin
+    add(_egg(frame["nose_x"] * 0.5 + hcx * 0.5, face_top, face_bot, hw_ * 0.36, narrow_low=0.55), "顔の形")
+    for s in ("右", "左"):
+        b = frame["hands"].get(s)
+        if b is not None:
+            add(sh.ellipse((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2, turns=1.05,
+                           wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
     # 3. 背景の一番大きな線
     bg, why = rb.background_lines(base, rb.full_mask(info["figure"], (w, h), f))
     for what, pts in bg:
@@ -236,6 +271,7 @@ def plan(base, frame, labels=None):
         n = math.hypot(dx, dy) or 1.0
         reach = max(0.35 * H, n * 1.6)
         add([wr, (wr[0] + dx / n * reach, wr[1] + dy / n * reach)], f"{s}手の向き", low=0.25, high=0.55)
+    out[:] = [st_ for st_ in out if sh.length(st_) >= SHORT_MOST * H]
     drawn = []
     for st_ in out:
         if st_["what"] not in drawn:
@@ -255,7 +291,7 @@ def _mass_plan(base, frame):
     w, h = base.size
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     out = []
-    blocks, info = rb.mass_blocks(base)
+    blocks, info = rb.mass_blocks(base, subject=frame.get("subject"))
     unread = dict(info["unread"])
     f = info["grid"]
     fig = info["figure"]
@@ -271,11 +307,12 @@ def _mass_plan(base, frame):
 
     cx = (sbox[0] + sbox[2]) / 2
     add([(cx, sbox[1]), (cx, sbox[3])], "中心の軸", low=0.15, high=0.4)
-    for pts in sh.outline(fig, f, FIGURE_EPS * U, 2.5 * U):
-        add(pts, "主役の塊")
-    for b in blocks:
-        for pts in _block_lines(b["mask"], f, OUTLINE_EPS * U, LONGEST * U):
-            add(pts, "大きな色の塊")
+    for j, (comp, _n) in enumerate(rb.components(fig)):   # 主役の塊（主線で切れた靴や手の欠片も、欠片ごとに）
+        for k, pts in enumerate(sh.outline(comp, f, (FIGURE_EPS if j == 0 else OUTLINE_EPS) * U, 2.5 * U)):
+            add(_loosen(pts, LOOSE * U, _rng(50 + 10 * j + k)), "主役の塊")
+    for j, b in enumerate(blocks):
+        for k, pts in enumerate(_block_lines(b["mask"], f, OUTLINE_EPS * U, LONGEST * U)):
+            add(_loosen(pts, LOOSE * U, _rng(200 + 10 * j + k)), "大きな色の塊")
     bg, why = rb.background_lines(base, rb.full_mask(fig, (w, h), f))
     for what, pts in bg:
         add(pts, what, low=0.25, high=0.6)
@@ -283,6 +320,7 @@ def _mass_plan(base, frame):
         unread["背景"] = why
     if sbox[3] < h - 3:
         add([(sbox[0] - 0.05 * bh, sbox[3]), (sbox[2] + 0.05 * bh, sbox[3])], "足元の線")
+    out[:] = [st_ for st_ in out if sh.length(st_) >= SHORT_MOST * U]
     drawn = []
     for st_ in out:
         if st_["what"] not in drawn:
