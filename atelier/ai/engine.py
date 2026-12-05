@@ -903,8 +903,9 @@ class Words:
             return picked + [t for t in tags if t.lower() not in seen], [w for w in self.untranslated if w in lost]
         return picked, lost
 
-    def _word(self, word: str) -> str | None:
-        """1 語を言葉の模型で訳し、辞書に覚える。描く物を変えない語は ""、訳せなかったら None"""
+    def _word(self, word: str, remember: bool = True) -> str | None:
+        """1 語を言葉の模型で訳し、辞書に覚える。描く物を変えない語は ""、訳せなかったら None。
+        remember を外すと辞書に覚えない（禁止ワードの区切りのような句を覚えると、辞書が表より先に引かれ、頼みの訳が変わるため）"""
         try:
             out = self.ask(ASK_WORD, word, max_tokens=24)
         except Exception:
@@ -913,6 +914,8 @@ class Words:
         if not out or has_japanese(out):
             return None
         tags = "" if out.lower() in ("none", "no", "n/a") else ", ".join(t.strip() for t in out.split(",") if t.strip())[:80]
+        if not remember:
+            return tags
         try:
             from atelier.words import dictionary as worddict
             worddict.set_term(word, tags, source="llm")
@@ -923,9 +926,13 @@ class Words:
 
 def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
     """禁止ワード（描かない物）を絵の模型が読める英語にする。返すのは (禁止ワード, 模型に伝わらない語)。
-    区切りごとに表で引き、表で読み切れない区切りは、頼みの語と同じく言葉の模型に訳させる（Words._word。訳は利用者の辞書に覚え、次から表で引く）。
+    区切りごとに表で引き、表で読み切れない区切りは、頼みの語と同じく言葉の模型に訳させる（Words._word）。
     区切りを 1 語ずつに分けて訳すと「ウサギのぬいぐるみ」が rabbit だけになり、描かない物が変わるので、利用者が書いた区切りのまま訳す。
-    訳せない区切りは禁止ワードに書いたまま残す（絵の模型に渡る直前の english_only が落とすので、知らせないと黙って消えたことが分からなかった）"""
+    訳した句は利用者の辞書に覚えない。辞書は頼みの訳でも表より先に引かれるので、「眼鏡の男」を覚えると、
+    頼みの「眼鏡の男の子」が man with glasses（大人の男）になり、「子」が伝わらなくなった。
+    訳せない語は知らせる（絵の模型に渡る直前の english_only が落とすので、知らせないと黙って消えたことが分からなかった）。
+    表で一部を読めた区切りは表の語だけを渡す（書いたまま足すと、english_only が「文字入りのTシャツ」から頼んでいない T を残した）。
+    表で何も読めない区切りは、前の AI の欄と同じく書いたまま渡す（english_only が日本語を落とし、利用者が書いた英字だけが残る）"""
     import re
     from atelier.words.japanese_terms import leftover, tags_from
     ready = bool(getattr(words, "ready", lambda: False)()) and hasattr(words, "_word")
@@ -938,12 +945,12 @@ def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
             got = tags_from(entry)
             rest = leftover(entry) or ([] if got else [entry])   # 表の外の字（ハングルなど）は表が拾わないので、区切りごと読めなかった語にする
             if rest:
-                said = words._word(entry) if ready else None
+                said = words._word(entry, remember=False) if ready else None
                 if said:
                     got = [t.strip() for t in said.split(",") if t.strip()] + got
                 elif said is None:
                     lost += rest if got else [entry]
-                    got = got + [entry]   # 書いたまま残す（言葉の模型を入れれば次の回に訳せる）
+                    got = got or [entry]
         out += [t for t in got if t not in out]
     return ", ".join(out), list(dict.fromkeys(lost))
 
@@ -2208,10 +2215,12 @@ class Studio:
         self._hand_memo = []   # 前の回（止めた・落ちた回）の検品の覚えを持ち越さない
         self.last_lost = []   # 模型に伝わらなかった言葉も回ごとに戻す（前の回の言葉を今の絵の物として窓に出さない）
 
-    def _avoid_in_english(self, say):
+    def avoid_in_english(self, say):
         """禁止ワード（painter.avoid。AI の欄・人物・好みから入る）の日本語を、描く前に英語にする（avoid_english）。
         訳せない語は「模型に伝わらない言葉」として知らせ、この回の last_lost に足す。描く流れが分かれる前に 1 回だけ行い、
-        どの流れ（模型を替える流れも、禁止ワードを引き継ぐ）にも訳した禁止ワードが渡るようにする"""
+        どの流れ（模型を替える流れも、禁止ワードを引き継ぐ）にも訳した禁止ワードが渡るようにする。
+        描く以外の経路（赤ペン・ちびキャラ・案の仕上げ・加工・綺麗にする・広げる・ロゴ）も painter.avoid を読むので、
+        どれも描く前にここを通す（通さないと、AI の欄が書いたまま渡した語が english_only で黙って落ちた）"""
         avoid = getattr(self.painter, "avoid", None)
         if not isinstance(avoid, str) or not has_japanese(avoid):
             return
@@ -2233,7 +2242,7 @@ class Studio:
             path = choose_words(text)
             if path is not None and path != getattr(self.words, "path", None):
                 self.words = Words(path)
-        self._avoid_in_english(say)   # 言葉の模型を選んだあとに訳す（選んだ模型で訳すため）
+        self.avoid_in_english(say)   # 言葉の模型を選んだあとに訳す（選んだ模型で訳すため）
         from atelier.models.catalog import family as fam, image_model
         from atelier.models import favorites as favmodels
         mode = self.image_mode()
@@ -2520,6 +2529,7 @@ class Studio:
             self._swap_painter(image_model(model), say)   # おまかせで案ごとに模型が替わっても、その案を描いた模型で仕上げる
         if hasattr(self.painter, "on_note"):
             self.painter.on_note = say
+        self.avoid_in_english(say)   # 仕上げの描き重ねも禁止ワードを読むので、訳してから渡す（模型を替えたあとに訳す）
         say("案を頼まれた大きさに広げています")
         out = small.resize(size, Image.LANCZOS)
         note = ""
@@ -2710,7 +2720,7 @@ class Studio:
         if refused(text):
             raise ValueError("子どもを性的に描く頼みは描きません")
         say = on_status or (lambda _msg: None)
-        self._avoid_in_english(say)   # 再開も描く回なので、禁止ワードを訳してから渡す（模型を替えるときは訳した物を引き継ぐ）
+        self.avoid_in_english(say)   # 再開も描く回なので、禁止ワードを訳してから渡す（模型を替えるときは訳した物を引き継ぐ）
         prev = self.painter
         model = job.get("model")
         if model:
@@ -2982,6 +2992,7 @@ class Studio:
         say = on_status or (lambda msg: None)
         if hasattr(self.painter, "on_note"):
             self.painter.on_note = say
+        self.avoid_in_english(say)   # 赤ペン・直す・ちびキャラも禁止ワードを読むので、描き直す前に訳す
         from atelier.ai import seam_fix as seamfix
         prompts = []
         self.last_flaws = []   # 直したあとに見つけた崩れ（空なら見つからなかった。出来たかどうかは利用者が決める）

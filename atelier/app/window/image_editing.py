@@ -126,6 +126,7 @@ class ImageEditingMixin:
         finishers.use_source(self.fix_source())   # 加工にも、元の絵を描いたときの言葉を渡す
         if background:   # 模型を使う道具は数十秒かかる。画面の糸で回すと、その間アプリが固まる
             return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=mask)
+        self._avoid_in_english(self.say)   # 加工の描き直しも禁止ワードを読む
         try:
             out = finishers.run(name, base, mask)
         except finishers.Unavailable as e:
@@ -180,6 +181,7 @@ class ImageEditingMixin:
             self.task.status.emit(text)
 
         def work(_step):   # 足りない部品は押したときに取り、取れたら続けて掛ける。書くのも裏の糸
+            self._avoid_in_english(self.task.status.emit)   # 加工の描き直しも禁止ワードを読む（言葉の模型を使うので裏の糸で）
             if fetch:
                 finishers.fetch_parts(sorted({m for n in fetch for m in finishers.lacking(n)}),
                                       say=lambda msg, _pct: self.task.status.emit(msg))

@@ -229,6 +229,15 @@ class PromptsMixin:
         avoid += [a for a in self.ai_panel.avoid_words() if a not in avoid]   # 模型の決まりと「〜なし」には engine が足す
         painter.avoid = ", ".join(avoid)
 
+    def _avoid_in_english(self, say):
+        """描く前に、禁止ワード（painter.avoid）の日本語を英語にし、訳せない語を知らせる（Studio.avoid_in_english）。
+        AI の欄は表で一部しか読めない語を書いたまま渡すので、Studio を通らずに painter を使う経路（加工・綺麗にする・広げる・ロゴ）は、
+        描く前にここを呼ぶ。呼ばないと、前は届いていた語（大きな帽子の hat）まで english_only で黙って落ちた。
+        言葉の模型を使うことがあるので、裏の糸で描く経路は裏の糸の中で呼ぶ"""
+        fn = getattr(getattr(self, "studio", None), "avoid_in_english", None)
+        if callable(fn):
+            fn(say)
+
     def draw_again(self):
         """前と同じ頼みを、別の種で描き直す"""
         if not self.last_text:

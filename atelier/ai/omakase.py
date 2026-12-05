@@ -443,10 +443,17 @@ def _compose_two(studio, text, seed, two, size, say):
     import time
     from PIL import Image
     from atelier.ai import two_stage as twostage
-    from atelier.ai.engine import english_only, vary_background
+    from atelier.ai.engine import english_only, tell_lost, vary_background
     comp, render = two
-    sentence = vary_background(english_only(studio.words.to_prompt(text, tags=False)), seed, tags=False, text=text)
-    tags = vary_background(english_only(studio.words.to_prompt(text, tags=True)), seed, text=text)
+    sentence = studio.words.to_prompt(text, tags=False)
+    lost = list(getattr(studio.words, "untranslated", []) or [])   # 構図の模型（文）に伝わらない語。次の to_prompt が消すので先に取る
+    tags = studio.words.to_prompt(text, tags=True)
+    lost += list(getattr(studio.words, "untranslated", []) or [])
+    # Omakase.run が知らせた語（最初の訳）は繰り返さず、文の訳で新しく伝わらなかった語だけを知らせる（engine._draw_two と同じく文とタグの両方を見る）
+    told = list(getattr(studio, "last_lost", None) or [])
+    tell_lost(studio, [w for w in dict.fromkeys(lost) if w not in told], say)
+    sentence = vary_background(english_only(sentence), seed, tags=False, text=text)
+    tags = vary_background(english_only(tags), seed, text=text)
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
