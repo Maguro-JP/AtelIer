@@ -193,6 +193,9 @@ LATE_FROM = 3   # 線画の番号（目的 0、ラフ画 1、アタリ 2、線�
 # 手・足・顔（パーツ）を確かめて囲みの中だけ直す工程。線の段階は線画（線画の頼みでは線の仕上げも）、色の段階はディテールと仕上げ。
 # ラフ画とアタリでは確かめも直しもしない（大きな形だけ。利用者の決まり、2026-12-05）
 PART_PHASES = ("線画", "線の仕上げ", "ディテール", "仕上げ")
+# 直しの絵を、工程の出口の確かめ（線の見張り）のあとで窓に渡す工程。色の段階で手・足・顔を直す工程は、直しが線を消すと
+# 出口で戻すので、戻す前の絵を窓に渡さない（ディテールで手を直すようになり、戻される直しの絵が先に見えていた）
+SHOW_AT_EXIT = ("ディテール", "仕上げ")
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある。
 # 鏡写し（mirror）・主役を際立たせる（prominence）・色を濃くする（saturate）は、囲みを作らずに主役の半分や全体の色と形を
 # 変える直しだったので外した。前の版で保存した続きの予定にこの操作が残っていても、ここに無ければ囲みの直しの側へ回り、
@@ -3417,14 +3420,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             hs["fails"] = 0   # 利用者が囲んだ赤ペンの直しは、進まなくても戻さない
             s["result"] = "利用者の直し"
             remember_best(i, after)
-            if i < n - 1 and after.get("readable"):
-                show_phase(st["image"], i)   # 直しの絵は、確かめ直して採ってから窓に渡す（仕上げは工程の出口で渡す）
+            if i < n - 1 and names[i] not in SHOW_AT_EXIT and after.get("readable"):
+                show_phase(st["image"], i)   # 直しの絵は、確かめ直して採ってから窓に渡す（ディテールと仕上げは工程の出口で渡す）
             return s["result"]
         if d1 <= d0 - items.fine(item) + 1e-9 and not worse:
             hs["fails"] = 0
             s["result"] = "進んだ"
             remember_best(i, after)
-            if i < n - 1 and after.get("readable"):
+            if i < n - 1 and names[i] not in SHOW_AT_EXIT and after.get("readable"):
                 show_phase(st["image"], i)
             return "進んだ"
         if worse:
@@ -3735,7 +3738,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             line_integrity(i, row)
         # 仕上げは、個々の直しを確かめた後に工程全体でも線と形を守れたか見る。
         # 出口の検品で戻す前の絵を、窓の筆の待ち行列に入れない。
-        if i == n - 1 and row.get("readable") and st.get("image") is not (entry.get(i) or {}).get("image"):
+        if (i == n - 1 or names[i] in SHOW_AT_EXIT) and row.get("readable") and st.get("image") is not (entry.get(i) or {}).get("image"):
             show_phase(st["image"], i)
         left = [f for fl in phase_left.get(str(i), {}).values() for f in fl]
         row["after"] = list(left)
@@ -4285,7 +4288,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s0 = steps(stage_steps(i))
                                 try:
                                     raw = painter.redraw(sent, mseed, src, m, strength=strength, clean=False if on_base else clean, on_step=on_step,
-                                                         max_scale=1.0 if (i <= 3 or (line_art and i == 4)) else None)
+                                                         # 線だけの絵は広げずに描く。土台（色の絵）の手・足・顔は、線の段階でも色の絵なので広げて描く（広げないと潰れる）
+                                                         max_scale=1.0 if (not on_base and (i <= 3 or (line_art and i == 4))) else None)
                                 finally:
                                     unsteps(s0)
                                 if how.get("mask") == "wear":
