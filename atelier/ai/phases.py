@@ -387,14 +387,28 @@ def _changed_box(before, after):
     return (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
 
 
+def _zones(res) -> list:
+    """手・足・顔の検品の枠を全部 [(box, kind)] で返す。読めた・崩れのある物だけを返す bad_regions と違い、
+    読めない（seen False）物と崩れの無い物も入れる。直しが読めていた手を読めなくしたとき、その手の枠と比べるため。
+    枠の無い物は box を None にして残す（責任の判定で離れているとはみなさない）"""
+    out = []
+    for key, kind in (("hands", "hand"), ("feet", "foot"), ("faces", "face")):
+        for h in (res or {}).get(key) or []:
+            box = h.get("box") if isinstance(h, dict) else None
+            out.append((list(box) if box is not None and len(list(box)) >= 4 else None, kind))
+    return out
+
+
 def _blame_far(changed, regions, margin=GROW) -> bool:
     """直しで変わった所（changed の枠）と、崩れの増えた手・足・顔の枠（regions）が、margin 画素広げても 1 つも重ならないか。
     重ならなければ、その項目の読みの揺れは直しのせいではない（直しの囲みの外は 1 画素も変わらないので、手の画素は直す前と同じ）。
-    変えた所か枠が分からないとき（None・空）は False を返し、今までどおり直しの責任を問う"""
+    変えた所か枠が分からないとき（None・空、枠の None の物が 1 つでもある）は False を返し、今までどおり直しの責任を問う"""
     if not changed or not regions:
         return False
     x0, y0, x1, y1 = changed
     for box, _kind in regions:
+        if box is None or len(list(box)) < 4:
+            return False
         bx0, by0, bx1, by1 = (float(v) for v in list(box)[:4])
         # 検品の枠は実際の手より小さいことがある（指先が枠の外に出る）。枠の大きさに見合う幅で広げ、
         # 枠の近くを変えた直しは今までどおり責任を問う（margin は小さい枠の下限）
@@ -1619,7 +1633,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 regions.append((pt.face_box(pts), "face"))
         st["points"], st["height"] = pts, bal.get("height", 0)
         numbers.update({"balance": bal.get("balance"), "eye_tilt": tilt, "bad": len(res.get("bad", []))})
-        return {"flaws": flaws, "regions": regions, "numbers": numbers, "show": show,
+        return {"flaws": flaws, "regions": regions, "zones": _zones(res), "numbers": numbers, "show": show,
                 "missing": list(req.get("missing", [])) if req.get("readable") else [],
                 "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
                 "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
@@ -1655,7 +1669,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 読めなかったことは記録と知らせに出す（読めないのに「崩れなし」と出さない）。仕上げでもう一度測る
             unread["体・手・足・顔"] = body.get("note") or numbers.get("body_reason") or "体の検品が読めません"
         return {"flaws": flaws + list(body["flaws"]), "regions": regions + list(body.get("regions") or []),
-                "numbers": numbers, "missing": body.get("missing", []), "show": body.get("show"),
+                "zones": list(body.get("zones") or []), "numbers": numbers, "missing": body.get("missing", []), "show": body.get("show"),
                 "note": body.get("note", ""), "tilt": body.get("tilt"), "unread": unread,
                 "readable": bool(m.get("readable"))}
 
@@ -1971,13 +1985,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         regions += sr
         numbers.update(sn)
         if _is_person():
-            return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread},
+            return {"flaws": flaws, "regions": regions, "zones": _zones(res), "numbers": numbers, "unread": {**su, **req_unread},
                     "missing": req_missing, "fictional": req_fictional,
                     "readable": bool(res.get("readable")) and bool(body.get("readable")) and bool(pz.get("readable")) and bool(pts)
                     and bool(sv.get("readable")) and bool(fv.get("readable")) and bool(req.get("readable"))}
         # 動物・人型ロボット・架空の生き物は、顔・足の模型が読めたかどうかで、読めたことにする。人の体の点は要らない
         face_ok = bool(res.get("readable")) or bool(res.get("faces")) or bool(res.get("feet")) or bool((res.get("face") or {}).get("readable"))
-        return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread},
+        return {"flaws": flaws, "regions": regions, "zones": _zones(res), "numbers": numbers, "unread": {**su, **req_unread},
                 "missing": req_missing, "fictional": req_fictional,
                 "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable"))}
 
@@ -2878,6 +2892,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 失敗として数える（壊した分を別の直しに回して「直った」ことに
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
+                        spared_left: dict = {}
                         if before is not None:
                             beforeby = before[0]["by_item"]
                             afterby = res.get("by_item") or {}
@@ -2887,12 +2902,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 手・足・顔は検品の枠がある。直しで変わった画素がその枠と重ならなければ、その項目の画素は直す前と同じで、
                                 # 崩れの文が変わったのは読みの揺れ（本物の回 47509159553: 脚の境だけを暗くした透けの直しが、
                                 # 手の読みの「指が 2 本」→「数が揺れる」で 2 回とも戻され、透けが残った）。その直しの失敗には数えない。
-                                # 最後の検品は全部の項目を測り直すので、手の崩れは残った崩れとして残る（検品は弱めない）
+                                # 比べる枠は、直す前と後の検品の手・足・顔の枠の全部（_zones）。崩れのある枠（regions）だけだと、
+                                # 直しが読めていた手を読めなくした（seen False）とき、その手の枠が入らず、離れた所の崩れた手だけと
+                                # 比べて手を壊した直しを採ってしまう。枠が取れない物があれば離れているとはみなさない（戻す側に倒す）
                                 changed = _changed_box(before[1].get("image"), st.get("image"))
-                                was_regs = list(before[0].get("regions") or []) + list(res.get("regions") or [])
-                                others_worse = [k2 for k2 in others_worse
-                                                if not (k2 in REGION_KIND and _blame_far(
-                                                    changed, [r for r in was_regs if r[1] == REGION_KIND[k2]]))]
+                                was_regs = (list(before[0].get("zones") or []) + list(res.get("zones") or [])
+                                            + list(before[0].get("regions") or []) + list(res.get("regions") or []))
+                                spared = [k2 for k2 in others_worse
+                                          if k2 in REGION_KIND and _blame_far(
+                                              changed, [r for r in was_regs if r[1] == REGION_KIND[k2]])]
+                                others_worse = [k2 for k2 in others_worse if k2 not in spared]
+                                # 読みの揺れとして直しを採っても、今の絵の崩れの増えた項目（読めなくなった手を含む）は
+                                # 残った崩れに出す（直しを採ったときだけ。下で戻したら絵は直す前に戻るので出さない）。
+                                # その項目の確かめ直しは済んでいることがあり、最後の比べ（measure_base）は重さを比べるだけで
+                                # 崩れの文を出さないので、ここで残さないと利用者に知らされない
+                                spared_left = {k2: list(afterby.get(k2) or []) for k2 in spared}
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
@@ -2922,6 +2946,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             memo["measured"][i] = (st["image"], st["prompt"], res)
                         elif i < n - 1 and before is not None and res.get("readable"):
                             show_phase(st["image"], i)
+                        if not s.get("reverted"):
+                            for k2, fl in spared_left.items():
+                                phase_left.setdefault(str(i), {})[k2] = fl
+                                remaining[k2] = [f"{names[i]}: {f}" for f in fl]
                     row["readable"] = bool(res.get("readable"))
                     row["numbers"].update(res.get("numbers") or {})
                     if res.get("note"):
