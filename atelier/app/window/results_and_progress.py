@@ -19,9 +19,10 @@ class ResultsAndProgressMixin:
     """結果の置き方、止める処理、裏の処理の後片付け、進みの表示（Window が継承する）"""
 
     def show_preview(self, img):
-        """AI が描いている途中の絵を、工程ごとにキャンバスの上に重ねて見せ、タイムラプスにも残す。
+        """AI が描いている途中の絵を、Pro モードで描いている回だけキャンバスの上に筆で描き込んで見せ、タイムラプスにも残す。
         描き終えたあとに遅れて届いた途中の絵は捨てる（仕上がった絵を隠さない）。
-        筆で描き込む様子を見せるのは Pro モードで描いている回だけ。ほかの回の途中の絵は、重ね絵でそのまま出す"""
+        途中の様子を見せるのは Pro モードで描いている回だけ。AI モード・Select モード・直しの回は、普通の生成 AI と同じく
+        途中の絵をキャンバスにもポップアップにも出さず、仕上がった絵を 1 回で置く（on_one → place）"""
         if self.thread is None:
             return
         from atelier.ai.phases import BASE_TAG
@@ -44,14 +45,16 @@ class ResultsAndProgressMixin:
             return
         pro = self._pro_drawing()
         if not pro:
-            # AI モード・Select モード・直しの途中の絵は、筆を通さずに重ね絵でそのまま出す（魅せるのは Pro モードだけ）。
-            # 前の Pro モードの回の筆がまだ動いていれば終わらせる（残すと、筆の次のコマがこの途中の絵を上書きする）
+            # AI モード・Select モード・直しの途中の絵は、キャンバスにもポップアップにも出さない。途中の絵を重ねると、
+            # 1 回で出るはずの絵が何度も描き変わって「まだ描いている」ように見えた（魅せるのは Pro モードだけ）。
+            # 前の Pro モードの回の筆がまだ動いていれば終わらせる（残すと、筆の次のコマが仕上がった絵を上書きする）
             self._reveal_end()
-            self.canvas.show_overlay(q)
+            self.recorder.add(img)   # タイムラプスの記録は今までどおり残す
+            return
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
         player = getattr(self, "_phase_player", None)
-        if not pro or (player is not None and player.active()):
+        if player is not None and player.active():
             pass
         else:
             try:

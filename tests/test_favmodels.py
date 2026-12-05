@@ -109,12 +109,12 @@ class RolesTest(unittest.TestCase):
         self.assertTrue(favmodels.precise("single", "女の子", "厚塗り"))
         self.assertTrue(favmodels.precise("single", "赤い髪、青い目、白い服、剣、夕方の街"))
 
-    def test_omakase_two_stage_follows_planned_composer(self):
-        # 2 段の構図は、段取りで選んだ構図の模型を使う（前は点の一番高い構図の模型に固定された）
+    def test_omakase_draws_once_with_planned_composer(self):
+        # おまかせは段取りで選んだ構図の模型で 1 回描く。2 段の部品がそろっていても、自動で 2 段（点の一番高い構図の模型）に替えない
         flux_a = model("a/flux", "anime illustration, strong prompt adherence", family="flux2", score=90)
         flux_b = model("b/flux", "anime illustration, strong prompt adherence, good hands", family="flux2", score=60)
         sdxl = model("s/sdxl", "anime")
-        used = []
+        used, log = [], []
         st = FakeStudio(Path(self.tmp.name))
         st._two_stage_models = lambda *a, **k: (flux_a, sdxl)
         with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say:
@@ -122,9 +122,10 @@ class RolesTest(unittest.TestCase):
                 mock.patch.object(omakase, "explore", lambda ranked, seed: [r for r in ranked if r[0] is flux_b]
                                   + [r for r in ranked if r[0] is not flux_b]), \
                 mock.patch("random.Random.random", lambda self: 0.0):
-            omakase.draw(st, TEXT, 1, lambda m: None, have=[flux_a, flux_b, sdxl], painter_for=lambda m: LogPainter(m.repo, []),
+            omakase.draw(st, TEXT, 1, lambda m: None, have=[flux_a, flux_b, sdxl], painter_for=lambda m: LogPainter(m.repo, log),
                          check=checker([OK]), size=(128, 192))
-        self.assertEqual(used, ["b/flux"])
+        self.assertEqual(used, [])
+        self.assertEqual([(k, m) for k, m, _p in log], [("paint", "b/flux")])
 
 
 class EngineFlowTest(unittest.TestCase):
