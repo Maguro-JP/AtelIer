@@ -11,10 +11,38 @@ OS のごみ箱へ送ると、アプリから戻す道が無い（Windows のご
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 import uuid
 from pathlib import Path
+
+
+def _move(src: Path, dst: Path):
+    """shutil.move と同じく移す。途中で落ちたら、写しかけの物を片付けてから例外を上へ出す。
+    shutil.move は移せないと写してから元を消すので、写す途中か元を消す途中で止まると、同じ物が 2 か所に残る"""
+    try:
+        shutil.move(str(src), dst)
+    except BaseException:
+        if os.path.lexists(src) and os.path.lexists(dst):
+            _drop_copy(dst, src)
+        raise
+
+
+def _drop_copy(copy: Path, original: Path):
+    """元が残っているときの写しを消す。ディレクトリは写し終えてから元を消す途中で止まると、元から消えた分が写しにしか
+    無いので、元に無い物を元へ戻してから写しを消す（写す途中で止まったときは、写しの物は全部元にもある）"""
+    if copy.is_dir() and not copy.is_symlink():
+        for top, dirs, names in os.walk(copy):
+            for n in names + [d for d in dirs if os.path.islink(os.path.join(top, d))]:
+                q = Path(top) / n
+                to = Path(original) / q.relative_to(copy)
+                if not os.path.lexists(to):
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(q), to)
+        shutil.rmtree(copy)
+    else:
+        os.unlink(copy)
 
 
 def companions(path: str | Path) -> list[Path]:
@@ -34,11 +62,14 @@ class Trash:
     def __init__(self, root: Path):
         self.root = Path(root)
 
-    def put(self, paths: list[str], library_items: list[dict] | None = None, label: str = "") -> str | None:
-        """絵（と付属のファイル）をごみ箱へ移す。移した 1 回分の名前を返す。移す物が無ければ None"""
+    def put(self, paths: list[str], library_items: list[dict] | None = None, label: str = "",
+            with_companions: bool = True) -> str | None:
+        """絵（と付属のファイル）をごみ箱へ移す。移した 1 回分の名前を返す。移す物が無ければ None。
+        with_companions を外すと、渡した物だけを移す（置き場の片付けでは、名前が「消す物.」で始まるだけの
+        AtelIer の設定（refsets.json など）を付属と取り違えて一緒に移していた）"""
         files = []
         for p in paths:
-            for f in companions(p):
+            for f in (companions(p) if with_companions else ([Path(p)] if Path(p).exists() else [])):
                 if f not in files:
                     files.append(f)
         from atelier.ai.finishers import record_dir
@@ -48,20 +79,45 @@ class Trash:
         key = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         box = self.root / key
         box.mkdir(parents=True, exist_ok=True)
-        moved = []
-        for i, f in enumerate(files):
-            dst = box / f"{i:03d}-{f.name}"
-            shutil.move(str(f), dst)
-            moved.append({"from": str(f), "stored": dst.name})
-        kept = []
-        for i, (p, rd) in enumerate(records):
-            dst = box / f"records-{i:03d}"
-            shutil.move(str(rd), dst)
-            kept.append({"image": str(p), "stored": dst.name})
-        manifest = {"records": kept, "when": time.strftime("%Y-%m-%d %H:%M"), "label": label or (Path(paths[0]).name if paths else ""),
-                    "images": [str(p) for p in paths], "files": moved, "library": library_items or []}
-        (box / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+        title = label or (Path(paths[0]).name if paths else "")
+        steps = [(f, box / f"{i:03d}-{f.name}", {"from": str(f), "stored": f"{i:03d}-{f.name}"}) for i, f in enumerate(files)]
+        steps += [(rd, box / f"records-{i:03d}", {"image": str(p), "stored": f"records-{i:03d}"}) for i, (p, rd) in enumerate(records)]
+        done = []
+        try:
+            for step in steps:
+                _move(step[0], step[1])
+                done.append(step)
+        except BaseException:
+            # 1 つでも移せない（Windows でほかのアプリが開いている絵など）と、先に移した物が manifest の無い箱に残り、
+            # ごみ箱の画面にも元の場所にも出なくなった。呼び手はライブラリーの記録を戻して「閉じてからもう一度消して」と
+            # 知らせるので、移した物を元の場所へ戻してから例外を上へ出す
+            failed = steps[len(done)]
+            if not os.path.lexists(failed[0]) and os.path.lexists(failed[1]):
+                done.append(failed)   # 移し終えてから落ちた
+            for step in reversed(done):
+                if os.path.lexists(step[0]):
+                    continue   # 元の場所に同じ名前の物が出来ていれば上書きしない（箱に残し、下で manifest に書く）
+                try:
+                    _move(step[1], step[0])
+                except OSError:
+                    pass   # 戻せなかった物は箱に残り、下で manifest に書くのでごみ箱の画面から戻せる
+            left = [s for s in steps if os.path.lexists(s[1])]
+            if left:
+                # 戻せなかった物は、ごみ箱の画面から戻せるように残す。ライブラリーの記録は呼び手が戻したので持たない
+                self._write_manifest(box, [p for p in paths if any(s[0] == Path(p) for s in left)], title, left, [])
+            else:
+                shutil.rmtree(box, ignore_errors=True)
+            raise
+        self._write_manifest(box, paths, title, steps, library_items or [])
         return key
+
+    @staticmethod
+    def _write_manifest(box: Path, images: list, label: str, steps: list, library_items: list):
+        moved = [s[2] for s in steps if "from" in s[2]]
+        kept = [s[2] for s in steps if "image" in s[2]]
+        manifest = {"records": kept, "when": time.strftime("%Y-%m-%d %H:%M"), "label": label,
+                    "images": [str(p) for p in images], "files": moved, "library": library_items}
+        (box / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
     def entries(self) -> list[dict]:
         """ごみ箱の中身（新しい順）。1 件は消した 1 回分"""

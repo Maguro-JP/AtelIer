@@ -91,6 +91,11 @@ def read(path: str | Path) -> tuple[dict, list]:
         layers = []
         for info in manifest["layers"]:
             img = QImage.fromData(z.read(info["file"]), "PNG").convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            # Qt は大きすぎる絵（既定で 256MB 超）や壊れた PNG を null で返す。null のまま置くと 0×0 のキャンバスになり、
+            # 保存先もこのファイルになるので、続けて保存すると空の PNG で元の作業ファイルを上書きして絵を失う。開く前に止める。
+            # 知らせには zip の中の道を出さない（利用者に見せる画面には要る情報だけを出す。通じるのはレイヤーの名前）
+            if img.isNull():
+                raise ValueError(f"レイヤー「{info['name']}」の絵を読めません（絵が大きすぎるか、壊れています）")
             layers.append((info["name"], img, bool(info.get("visible", True)), float(info.get("opacity", 1.0))))
     return manifest, layers
 
