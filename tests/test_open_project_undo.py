@@ -147,6 +147,58 @@ class OpenProjectUndoTest(unittest.TestCase):
         self.assertEqual(c.size_px(), (30, 20))
         self.assertEqual(self.w.project_path, str(second))
 
+    def show_history_after_project(self, kept_work: bool) -> Path:
+        """作業ファイルを開いたまま履歴の絵を出し、保存（Ctrl+S）を押す。保存先は出した絵に替わって無くなり、置き場を聞くこと。
+        保存先が作業ファイルのまま残ると、出している履歴の絵で作業ファイルを確かめも無く上書きした"""
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QFileDialog
+        from atelier.files import work_keep
+        from tests.test_draw import wait_bg
+        c = self.w.canvas
+        img = QImage(30, 20, QImage.Format_ARGB32)
+        img.fill(QColor("yellow"))
+        png = self.dir / "history.png"
+        img.save(str(png))
+        if kept_work:   # 履歴の絵の隣に作業を残す（アプリが書くのと同じ形）
+            c.show_image(str(png))
+            c.draw_stroke([(2, 2), (20, 14)], color="#20c040", size=3)
+            work_keep.write(work_keep.capture(c), str(png))
+        path = self.make_project((40, 30))
+        kept = path.read_bytes()
+        self.open(path)
+        self.assertEqual(self.w.project_path, str(path))
+        self.w.show_history_image(str(png))
+        wait_bg(self.app, self.w)
+        self.assertEqual(c.size_px(), (30, 20))
+        self.assertIsNone(self.w.project_path)   # 出した履歴の絵は作業ファイルではない
+
+        asked = []
+        with mock.patch.object(QFileDialog, "getSaveFileName", lambda *a, **k: (asked.append(1), ("", ""))[1]):
+            self.w.shared["save"].trigger()   # メニューの「保存」と Ctrl+S と同じ操作
+        wait_bg(self.app, self.w)
+        self.w.wait_io()
+        self.assertEqual(asked, [1])
+        self.assertEqual(path.read_bytes(), kept, "開いていた作業ファイルが、出した履歴の絵で上書きされた")
+        return path
+
+    def test_history_picture_with_work_does_not_overwrite_project(self):
+        """作業の残っている履歴の絵（work_open で戻す）。元に戻すで作業ファイルの絵と保存先に戻り、やり直すで保存先がまた外れること"""
+        path = self.show_history_after_project(kept_work=True)
+        c = self.w.canvas
+        c.set_tool("pen")   # 赤ペンのままだと、元に戻すが印の取り消しに回る
+        self.w.shared["undo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(c.size_px(), (40, 30))
+        self.assertEqual(self.w.project_path, str(path))
+        self.w.shared["redo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(c.size_px(), (30, 20))
+        self.assertIsNone(self.w.project_path)
+
+    def test_history_picture_without_work_does_not_overwrite_project(self):
+        """作業の無い履歴の絵（絵だけを置く replace_with_image）"""
+        self.show_history_after_project(kept_work=False)
+
 
 if __name__ == "__main__":
     unittest.main()
