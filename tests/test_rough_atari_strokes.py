@@ -101,6 +101,13 @@ def center(stroke):
     return ((max(xs) + min(xs)) / 2, (max(ys) + min(ys)) / 2)
 
 
+def blue_x(im):
+    """色鉛筆（水色）の線の画素の x の平均。線の位置が動いたかを見る"""
+    a = np.asarray(im.convert("RGB"), dtype=np.int16)
+    ys, xs = np.nonzero((a[..., 2] - a[..., 0]) > 40)
+    return float(xs.mean()) if len(xs) else float("nan")
+
+
 def tags_of(shown, layer):
     return [im.info[phases.PHASE_TAG] for im in shown if im.info[phases.PHASE_TAG]["layer"] == layer]
 
@@ -664,6 +671,9 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                     shown = {k: np.asarray(Image.open(rows[k]["image"]).convert("RGB"), dtype=np.int16) for k in ("ラフ画", "アタリ")}
                 base = bases[0]
                 self.assertEqual(sum(1 for im in PointsClean.seen if im is base), 1, len(PointsClean.seen))
+                if only_draw:
+                    # 測る台は土台の 1 回だけ。最後の絵の目の色では読まない（前は 2 回目を最後の絵で呼んだ）
+                    self.assertEqual(len(PointsClean.seen), 1, len(PointsClean.seen))
                 self.assertEqual(rows["ラフ画"]["numbers"]["rough"]["frame"], "figure")
                 self.assertEqual(rows["アタリ"]["numbers"]["atari"]["strokes"]["frame"], "figure")
                 cut = np.asarray(pt.rough_from(base).resize((64, 96)).convert("RGB"), dtype=np.int16)
@@ -681,6 +691,27 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 self.assertTrue(any("体の点" in u for u in rows["ラフ画"]["rough"]["unread"]), rows["ラフ画"]["rough"])
                 self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
                 self.assertIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
+
+    def test_points_error_reason_is_kept(self):
+        """体の点の模型が例外で止まったら、ラフ画とアタリは塊の目印で続け、止まった訳を目印の unread（記録）に残す。
+        同じ土台では読み直さない（測る台の道で模型の呼び出しは 1 回）。前は訳を捨て、「体の点が読めません」としか残らなかった"""
+        calls = []
+
+        class Raising(Clean):
+            @staticmethod
+            def points(image):
+                calls.append(image)
+                raise RuntimeError("体の点の模型が止まった")
+
+        for only_draw in (True, False):
+            calls.clear()
+            with self.subTest(only_draw=only_draw), TemporaryDirectory() as d:
+                got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Raising, only_draw=only_draw)
+                rough = {r["phase"]: r["numbers"] for r in got["phases"]}["ラフ画"]["rough"]
+                self.assertEqual(rough["frame"], "mass")
+                self.assertTrue(any("RuntimeError" in u and "体の点の模型が止まった" in u for u in rough["unread"]), rough["unread"])
+                if only_draw:
+                    self.assertEqual(len(calls), 1, len(calls))
 
     def test_model_and_check_calls_stay_as_before(self):
         """ラフ画とアタリをストロークにしても、模型と検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
@@ -760,6 +791,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         last = np.asarray(atari[-1].convert("RGB"), dtype=np.int16)
         self.assertGreater(int((last[..., 2] - last[..., 0]).max()), 40)
         self.assertTrue(atari[-1].info[phases.PHASE_TAG].get("strokes"))
+        # 引き直した線は、直した下描きで読んだ体の点（右へ 8 画素）に付いて動く。土台の点のまま引き直すと動かない
+        self.assertGreater(blue_x(atari[-1]) - blue_x(atari[0]), 3, [blue_x(im) for im in atari])
 
     def test_base_is_not_called_rough_while_the_model_paints(self):
         """模型が土台を描いている間は「ラフ画を描いています」と言わない。鉛筆が描くときに言う"""
@@ -777,6 +810,81 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         pencil = [k for k, m in enumerate(said) if m.startswith("ラフ画を描いています（鉛筆で")]
         self.assertTrue(pencil, said)
         self.assertGreater(pencil[0], first)
+
+
+class AtariMendLinesTest(unittest.TestCase):
+    """アタリの構図の直し（描かれていない物を描き重ね、下描きが右へ 6 画素動く）のあとの、保存する絵と窓のアタリの線。
+    採った直しでは、保存する「アタリ-直し」の絵が直す前の下描きと違う画素で、線は直した下描きに付いて動く。
+    直しが別の崩れを増やして直す前の絵に戻した回は、下描きと一緒にアタリの色鉛筆の線も直す前の線へ戻る。
+    前は戻した回に、窓のアタリのレイヤーが捨てた直しの下描きから引き直した線のまま残った（控えのレイヤーが浅い写しだった）"""
+
+    def run_mend(self, revert):
+        import hashlib
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+
+        def h(im):
+            return hashlib.md5(im.convert("RGB").tobytes()).hexdigest()
+
+        before, after, mended, calls = [], [], set(), {"request": 0}
+
+        class Painter(Rec):
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                out = super().refine(prompt, seed, image, strength=strength, on_step=on_step, on_preview=on_preview)
+                if prompt.startswith("red scarf"):   # 構図の直し（描かれていない物が言葉の頭に来る）
+                    before.append(image.convert("RGB").copy())
+                    out = image.convert("RGB").copy()
+                    ImageDraw.Draw(out).rectangle([28, 30, 36, 34], fill=(220, 40, 40))
+                    out = Image.fromarray(np.roll(np.asarray(out), 6, axis=1))   # 直しが下描きを右へ動かした
+                    after.append(out.copy())
+                    mended.add(h(out))
+                return out
+
+        class C(Clean):
+            @staticmethod
+            def request(image, prompt):
+                calls["request"] += 1   # アタリの確かめ（3 回目）から、ずっと欠けている
+                return {"readable": True, "missing": ["red scarf"] if calls["request"] >= 3 else [], "extra": [],
+                        "people": [], "body": [], "read": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                if revert and h(image) in mended:   # 直した絵でだけ体が崩れる（直しが壊した）
+                    return {"readable": True, "bad": ["腕が 3 本", "脚が 3 本", "首が長い"], "avoid": []}
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                s, dx = image.size[0] / 256, (6 if h(image) in mended else 0)
+                return {"readable": True, "points": {k: (v[0] * s + dx, v[1] * s) for k, v in STAND.items()}}
+
+        shown, said = [], []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=said.append, checks=C,
+                              on_preview=lambda im: shown.append(im) if phases.PHASE_TAG in im.info else None)
+            mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("image")]
+            saved = [np.asarray(Image.open(m["image"]).convert("RGB"), dtype=np.int16) for m in mends]
+        atari = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] == "アタリ"]
+        return before, after, saved, atari, said
+
+    def test_kept_mend_saves_a_changed_picture_and_moves_the_lines(self):
+        before, after, saved, atari, _said = self.run_mend(revert=False)
+        self.assertTrue(before and saved, (len(before), len(saved)))
+        b0 = np.asarray(before[0], dtype=np.int16)
+        self.assertGreater(int(np.abs(saved[0] - b0).max()), 40)   # 「アタリ-直し」の絵は直す前の下描きと違う画素
+        self.assertTrue((saved[0] == np.asarray(after[0], dtype=np.int16)).all())   # 保存したのは直した結果の絵そのもの
+        self.assertGreater(blue_x(atari[1]) - blue_x(atari[0]), 3, [blue_x(im) for im in atari])   # 線が下描きに付いて右へ動いた
+
+    def test_reverted_mend_brings_the_lines_back(self):
+        _before, _after, _saved, atari, said = self.run_mend(revert=True)
+        self.assertTrue(any("直す前の絵に戻します" in m for m in said), said[-20:])
+        xs = [blue_x(im) for im in atari]
+        self.assertGreater(max(xs) - xs[0], 3, xs)   # 直しの間は線が動いた
+        self.assertLess(abs(xs[-1] - xs[0]), 0.5, xs)   # 戻したあとの窓の線は、直す前の線の位置
+        first, last = np.asarray(atari[0].convert("RGB")), np.asarray(atari[-1].convert("RGB"))
+        self.assertTrue((first == last).all())   # 直す前の線の絵そのもの
+        self.assertEqual(len(atari[-1].info[phases.PHASE_TAG].get("strokes") or []),
+                         len(atari[0].info[phases.PHASE_TAG].get("strokes") or []))   # 戻した線も筆のストロークで描ける
 
 
 class BenchDrawsTest(unittest.TestCase):
@@ -798,6 +906,26 @@ class BenchDrawsTest(unittest.TestCase):
         self.assertEqual(set(rows["ラフ画"]["sketch"]["rough_seconds"]), {"base", "checks", "frame", "strokes"})
         self.assertEqual(rows["アタリ"]["sketch"]["atari"]["frame"], "figure")
         self.assertTrue(rows["アタリ"]["sketch"]["atari"]["pencil"])
+
+    def test_draws_keep_atari_when_the_underdrawing_barely_changes(self):
+        """アタリの鉛筆の下描きが描き重ねでほとんど変わらない回（描き重ねが絵を変えない描き手）も、利用者に見せる色鉛筆の線の絵と
+        アタリの記録が測る台の置き場に残る。前は工程の絵（image）が無く、draws が飛ばして置き場にアタリが無かった"""
+        from unittest import mock
+        from atelier.bench import phase_bench as pb
+
+        class Still(Rec):
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                super().refine(prompt, seed, image, strength=strength, on_step=on_step, on_preview=on_preview)
+                return image.convert("RGB").copy()   # 描き重ねても絵は変わらない
+
+        with TemporaryDirectory() as d, mock.patch.object(pb.DrawChecks, "points", PointsClean.points), \
+                mock.patch("builtins.print"):
+            got = pb.run_draws(Path(d), Still(), P, 7, (64, 96))
+            rows = {r["phase"]: r for r in got["rows"]}
+            self.assertIn("アタリ", rows, list(rows))
+            a = np.asarray(Image.open(Path(d) / "draws" / rows["アタリ"]["file"]).convert("RGB"), dtype=np.int16)
+        self.assertGreater(int((a[..., 2] - a[..., 0]).max()), 40)   # 保存したのは水色の色鉛筆の線の絵
+        self.assertEqual(rows["アタリ"]["sketch"]["atari"]["frame"], "figure")
 
 
 class StrokeRenderTest(unittest.TestCase):

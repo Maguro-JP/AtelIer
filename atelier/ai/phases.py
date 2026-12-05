@@ -1107,8 +1107,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = memo.get("base_points")
         if got is not None and got[0] is raw:
             return dict(got[1])
-        pts = points(raw)
+        res = checks.points(raw)
+        pts = dict(res.get("points") or {}) if res.get("readable") else {}
         memo["base_points"] = (raw, pts)
+        if not res.get("readable") and res.get("reason"):
+            # 読めなかった訳（模型が無い・例外で止まった）。ラフ画とアタリの目印の unread に残す（points() は訳を捨てる）
+            memo["base_points_why"] = (raw, str(res["reason"]))
         return dict(pts)
 
     def stroke_frame(raw):
@@ -1122,6 +1126,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         hands = bp_[3] if bp_ is not None and bp_[0] is raw and isinstance(bp_[3], dict) else None
         req_ = bp_[2] if bp_ is not None and bp_[0] is raw and isinstance(bp_[2], dict) and bp_[2].get("readable") else None
         seen_pts = memo.get("base_points")
+        why = None   # 体の点を読めなかった訳。目印の unread に残す（say だけでは記録から追えない）
         if seen_pts is not None and seen_pts[0] is raw:
             pts = dict(seen_pts[1])
         elif subject_kind(st["prompt"], req_) == "object":
@@ -1129,8 +1134,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             try:
                 pts = base_points(raw)
-            except Exception:   # noqa: BLE001  体の点が読めなくても塊の目印で続ける（読めなかった点の名前は目印の unread に残る）
+            except Exception as e:   # noqa: BLE001  体の点が読めなくても塊の目印で続ける（読めなかった点の名前は目印の unread に残る）。
+                # 例外の訳は知らせる（黙って塊の目印にすると、本物の回で人物の骨組みにならなかった訳が記録から追えない）
+                why = f"{type(e).__name__}: {e}"
+                say(f"土台の体の点を読めませんでした（{why}）。ラフ画とアタリは主役の塊の目印で描きます")
                 pts = {}
+                # 同じ土台で読み直さない（アタリと記録の目印で 2 度、同じ例外で模型を呼び、同じ知らせを出さない）
+                memo["base_points"], memo["base_points_why"] = (raw, {}), (raw, why)
+        why_ = memo.get("base_points_why")
+        if why_ is not None and why_[0] is raw:
+            why = why_[1]
         got = memo.get("base_frame")
         if got is not None and got[0] is raw:
             fr0, pts0, hands0 = got[1], got[2], got[3]
@@ -1138,6 +1151,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return fr0
         try:
             fr = body_frame.measure(raw, points=pts, hands=hands)
+            if why is not None and isinstance(fr, dict) and fr.get("kind") == "mass":
+                fr["unread"] = list(fr.get("unread") or []) + [f"体の点を読めなかった訳（{why}）"]
         except Exception as e:   # noqa: BLE001  目印が測れなくても工程は続ける（ラフ画とアタリの線を描かない）。訳は知らせる
             say(f"ラフ画とアタリの目印を測れませんでした（{type(e).__name__}: {e}）")
             fr = None
@@ -1296,6 +1311,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if guides.size != img.size:
                         guides = guides.resize(img.size)
                     st["layers"]["アタリ"] = guides
+                    keep_atari_strokes(guides, atari_list)
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
@@ -2458,6 +2474,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
+    def st_copy():
+        """直す前の控え。レイヤーの dict も写す。dict(st) の浅い写しでは、直しのあとにレイヤー（アタリの色鉛筆の線）を
+        書き換えると控えのレイヤーも同じ物が書き換わり、直しを「壊した」として直す前の絵に戻した回に、
+        下描きは戻るのにアタリの線は捨てた直しの下描きから引き直した線のまま残った"""
+        return {**st, "layers": dict(st.get("layers") or {})}
+
+    def atari_strokes_of(pic):
+        """アタリのレイヤーの絵 pic を描いたストロークの並び（窓へ渡し直すときに筆で描くため）。知らない絵なら None"""
+        got = memo.get("atari_strokes", {}).get(id(pic))
+        return got[1] if got is not None and got[0] is pic else None
+
+    def keep_atari_strokes(pic, lines):
+        memo.setdefault("atari_strokes", {})[id(pic)] = (pic, list(lines or []))
+
     def kept_of(i, img):
         """直しの回に保存する工程の絵。どの工程も直した結果の絵そのもの（記録の直しの絵）。アタリの直しの回は、前は色鉛筆の線の絵に
         替えて保存し、直しが絵をどう動かしたか（直しの本題が残り、散らかした斑点が戻ったか）が記録から見えなくなった。
@@ -2492,7 +2522,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pic = pencil_picture(lines, img.size) if lines else None
         if pic is None:
             return None
-        st["layers"]["アタリ"] = pic
+        st["layers"] = {**st["layers"], "アタリ": pic}   # 写した控え（st_copy・entry）のレイヤーを書き換えない
+        keep_atari_strokes(pic, lines)
         show_phase(pic, i_atari, layer="アタリ", strokes=lines)
         return {"frame": fr.get("kind"), "count": rec["count"], "drawn": rec["drawn"]}
 
@@ -3229,6 +3260,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
                         row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
+                    elif img is not None and names[i] == "アタリ" and got.get("display") is not None:
+                        # アタリも清書と同じ。鉛筆の下描きが描き重ねでほとんど変わらなかった回も、利用者に見せる色鉛筆の線の絵
+                        # （display）は土台から新しく引いた絵なので、工程の絵として保存する。保存しないと、記録にも測る台の置き場にも
+                        # アタリの絵が残らなかった（測る台の draws は image の無い工程を飛ばす）。絵は変わっていないので changed は立てない
+                        s["image"] = save_img(got["display"], i, names[i], shown=got.get("shown", img),
+                                              strokes=got.get("strokes") if got.get("shown") is not None else None)
+                        row.update({"image": s["image"], "kept": True})
                     elif img is not None and own_layer(i) not in shown_layers:
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
@@ -3311,6 +3349,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
+                            lines_back = (st.get("layers") or {}).get("アタリ") if names[i] == "アタリ" else None
+                            if lines_back is not None:
+                                # 下描きと一緒に、アタリの色鉛筆の線も直す前の線へ窓で戻す（捨てた直しの下描きから引き直した線を残さない）。
+                                # 窓に同じ線が出ていれば show_phase が渡さない
+                                show_phase(lines_back, i, layer="アタリ", strokes=atari_strokes_of(lines_back))
                         elif i < n - 1 and before is not None and res.get("readable"):
                             show_phase(st["image"], i)
                     row["readable"] = bool(res.get("readable"))
@@ -3574,7 +3617,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if changed:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), st_copy()))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3749,7 +3792,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if s["changed"]:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), st_copy()))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3852,10 +3895,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 崩れとして出すのは仕上げの検品（surface_flaws、atelier/qc/picture_flaws.py の eye_colors）。そちらは目の点が瞳に
         # 乗っていない絵を読めないとして外す（前は点が肌に乗った絵の差 218〜223 を目の色の違いと読み違えた）。ここは数字を残す
         from atelier.qc import picture_flaws as pf
-        try:
-            ec = pf.eye_colors(st["image"], points(st["image"]))
-        except Exception:   # noqa: BLE001
-            ec = {"readable": False}
+        if only_draw:
+            # 測る台（only_draw）は描く工程だけを流す。体の点の模型は土台 1 枚につき 1 回（ラフ画とアタリの目印）だけ呼び、
+            # 最後の絵では読まない（前は検品の無い読み手で「読めない」になり、模型を呼ばなかった。数字は測る台では使わない）
+            ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
+        else:
+            try:
+                ec = pf.eye_colors(st["image"], points(st["image"]))
+            except Exception:   # noqa: BLE001
+                ec = {"readable": False}
         final_check["eye_colors"] = ec
     line_layer = st["layers"].get("清書")
     if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
