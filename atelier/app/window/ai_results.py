@@ -303,7 +303,7 @@ class AiResultsMixin:
                 if self._work_layer_shown():
                     # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
                     if self.settings.get("result_place") != "別ファイル":
-                        self._put_pro_final(got["image"], replace=False, reveal=False)
+                        self._put_pro_final(got["image"], replace=False, reveal=False, stopped=True)
                 else:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた

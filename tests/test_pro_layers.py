@@ -400,18 +400,118 @@ class ProLayersWindowTest(unittest.TestCase):
         self.qapp.processEvents()
         return path
 
+    def test_user_opacity_is_kept(self):
+        """利用者がレイヤーの欄で変えた不透明度は、次の工程の絵が届いても上書きしない（変えていないレイヤーだけを透かす）"""
+        w = self.w
+        self.send("ラフ画", SEQ[0][1], 1)
+        self.layer("ラフ画").opacity = 0.9
+        self.send("アタリ", SEQ[1][1], 2)
+        self.assertAlmostEqual(self.layer("ラフ画").opacity, 0.9, places=3, msg=self.state())
+        self.layer("ラフ画").opacity = 0.8
+        self.layer("アタリ").opacity = 0.7
+        self.send("線画", SEQ[2][1], 3)
+        self.assertAlmostEqual(self.layer("ラフ画").opacity, 0.8, places=3, msg=self.state())
+        self.assertAlmostEqual(self.layer("アタリ").opacity, 0.7, places=3, msg=self.state())
+        # 変えていない回は今までどおり透かす
+        w.canvas.undo()
+        w._pro_reset()
+        self.send("ラフ画", SEQ[0][1], 1)
+        self.send("アタリ", SEQ[1][1], 2)
+        self.send("線画", SEQ[2][1], 3)
+        self.assertEqual([(n, o) for n, o, _v in self.state() if n in ("ラフ画", "アタリ")], [("ラフ画", 0.15), ("アタリ", 0.4)])
+
+    def test_second_picture_does_not_rewrite_the_first(self):
+        """枚数 2 枚の回: 1 枚目を置いたあとに届く 2 枚目の工程の絵は、1 枚目の Pro のレイヤーを書き換えず、
+        新しいレイヤーとして元に戻せる形で足す（前は 1 枚目のラフ画などの中身を書き換え、元に戻すにも積まなかった）"""
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ, 1):
+            self.send(phase, img, k)
+        first = self.d / "first.png"
+        SEQ[-1][1].save(first)
+        w.job_kind = "draw"
+        w.batch, w.batch_items = [], []
+        w.job_studio = w.studio
+        w.mode.setCurrentIndex(0)
+        w.studio.last_phases = [{"phase": n, "image": str(first), "after": [], "found": [], "fixed": False, "seconds": 1}
+                                for n in ("ラフ画", "アタリ", "線画", "下塗り")]
+        w.studio.last_passed, w.studio.last_left = True, []
+        w.thread = object()
+        w.on_one("1girl", str(first))
+        w._phase_player.finish()
+        self.qapp.processEvents()
+        before = [(l.name, l.image.copy()) for l in w.canvas.layers]
+        flat1 = self.flat()
+        undo0 = len(w.canvas.undo_stack)
+        self.send("ラフ画", lines(3, 60), 1)   # 2 枚目のラフ画
+        for (name, im), layer in zip(before, w.canvas.layers):
+            self.assertEqual(layer.name, name)
+            self.assertTrue(layer.image == im, f"1 枚目のレイヤー「{name}」の中身が 2 枚目の絵で書き換わった")
+        self.assertGreater(len(w.canvas.layers), len(before), "2 枚目の工程の絵を新しいレイヤーに足していない")
+        self.assertEqual(len(w.canvas.undo_stack), undo0 + 1, "2 枚目の工程の絵を元に戻すに積んでいない")
+        w.canvas.undo()
+        self.assertEqual([l.name for l in w.canvas.layers], [n for n, _im in before])
+        self.assertLess(mad(self.flat(), flat1), 0.5)
+
+    def test_noise_preview_is_not_brushed(self):
+        """Pro モードで描いている途中に届く拡散の途中の絵（印の無い絵）は、筆にもポップアップの小さい絵にも出さない。
+        前はノイズの絵の筆の運びが何分もかかり、その後ろに工程の絵が溜まって、描き終えたあともキャンバスがノイズで覆われた"""
+        w = self.w
+        self.send("ラフ画", SEQ[0][1], 1)
+        flat0 = self.flat()
+        thumbs, recorded = [], []
+        rng = np.random.default_rng(3)
+        noise = Image.fromarray(rng.integers(0, 255, (H, W, 3), dtype=np.uint8), "RGB")
+        w.thread = object()
+        with mock.patch.object(type(w), "_pro_drawing", lambda _self: True), \
+                mock.patch.object(w.progress_popup, "set_thumb", lambda q: thumbs.append(q)), \
+                mock.patch.object(w.recorder, "add", lambda im: recorded.append(im)):
+            w.show_preview(noise)
+            self.qapp.processEvents()
+            self.assertFalse(w._phase_player.active(), "ノイズの絵を筆で描き始めた")
+            ov = getattr(w.canvas, "overlay", None)
+            self.assertFalse(ov is not None and ov.isVisible(), "ノイズの絵を重ね絵で出した")
+            self.assertEqual(thumbs, [], "ノイズの絵を進みのポップアップに出した")
+            self.assertEqual(len(recorded), 1, "タイムラプスの記録には残す")
+            self.assertLess(mad(self.flat(), flat0), 0.01)
+            # 次の工程の絵は待たずにすぐ筆で描き始める
+            self.send("アタリ", SEQ[1][1], 2)
+            self.assertIsNotNone(self.layer("アタリ"))
+
+    def test_stopped_at_atari_keeps_the_atari(self):
+        """アタリを描いている所で止めた回: 止めた所までの絵（アタリ）を「線画」のレイヤーに作り替えない。
+        ラフ画とアタリのレイヤーを見えるまま残す（前はラフ画とアタリを隠し、描いていない「線画」のレイヤーがいきなり出た）"""
+        import json
+        w = self.w
+        self.send("ラフ画", SEQ[0][1], 1)
+        self.send("アタリ", SEQ[1][1], 2)
+        path = self.d / "atari.png"
+        SEQ[1][1].save(path)
+        keep = self.d / "keep"
+        keep.mkdir(exist_ok=True)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "running", "phase": "アタリ", "step": "アタリ／確かめる", "no": 2, "total": 2, "need": 9,
+             "left": ["手: 指の数が違います"], "images": [str(path)], "names": ["アタリ"], "image": str(path)},
+            ensure_ascii=False), encoding="utf-8")
+        w.job_kind = "draw"
+        w.studio.last_phase_keep = str(keep)
+        w.thread = None
+        self.assertIsNotNone(w._put_stopped_phases())
+        self.assertIsNone(self.layer("線画"), self.state())
+        self.assertTrue(self.layer("ラフ画").visible and self.layer("アタリ").visible, self.state())
+        self.assertFalse(w._phase_player.active())
+
     def test_undone_run_shows_the_last_picture(self):
         """崩れが残って終わった回: Pro のレイヤーを残したまま、見えている絵をその回で最後に描けた絵にそろえる。
-        検品を通っていない絵は隠したレイヤーにも置き、「出来た」とは出さない"""
+        一番上の Pro のレイヤーの名前に「検品を通っていない」と書き（0.1.134 の place の note と同じ）、「出来た」とは出さない"""
         final = colored(3)
         self._ended_with(final, undone=True)
         names = [l.name for l in self.w.canvas.layers]
         self.assertLess(mad(self.flat(), final), 1.0, names)
         for k in pro.KINDS:
-            self.assertIn(k, names)
-        hidden = [l for l in self.w.canvas.layers if l.name == "検品を通っていない絵"]
-        self.assertEqual(len(hidden), 1)
-        self.assertFalse(hidden[0].visible)
+            self.assertTrue(any(n == k or n.startswith(k + "（") for n in names), (k, names))
+        top = self.w.canvas.layers[self.w.canvas.current]
+        self.assertTrue(top.visible)
+        self.assertIn("検品を通っていない", top.name)
         self.assertFalse([m for m in self.said if "描けました" in m or "出来ました" in m], self.said[-5:])
 
     def test_stopped_run_shows_the_last_picture(self):
@@ -452,9 +552,14 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         # ラフ画は鉛筆の線だけ（色が無い）
         a = np.asarray(imgs[0].convert("RGB")).astype(np.int16)
         self.assertLess(float(((a.max(axis=2) - a.min(axis=2)) >= 15).mean()), 0.01)
-        # 同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）
-        for x, y in zip(imgs, imgs[1:]):
-            self.assertFalse(x.size == y.size and x.tobytes() == y.tobytes(), "同じ絵を続けて渡した")
+        # 同じレイヤーに同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）。レイヤーが違えば同じ画素でも渡す
+        last = {}
+        for im, t in zip(imgs, tags):
+            if not t:
+                continue
+            key = (im.size, im.tobytes())
+            self.assertNotEqual(last.get(t["layer"]), key, f"同じ絵を「{t['layer']}」に続けて渡した")
+            last[t["layer"]] = key
         return tags
 
     def test_passing_run(self):
@@ -475,6 +580,101 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         tags = self.check_order(got_imgs)
         self.assertIn("線画", [t.get("phase") for t in tags])   # アタリで止まらずに線画へ進んだ
         self.assertTrue(got["left"])   # 残った崩れは最後に出す
+
+
+class RefinePainter:
+    """本物の engine.Painter と同じく refine（描き重ね）を持つ偽の描き手。how で描き重ねの返し方を決める。
+    same: 渡された絵をそのまま返す（描き重ねても絵が変わらない回。門と前後比較で「変わりませんでした」になる）
+    change: 毎回、種ごとに違う絵を返す（候補を描き足して選ぶ回）"""
+
+    def __init__(self, how, events):
+        from tests import test_phases as tp
+        self.base = tp.Painter()
+        self.abilities, self.steps = self.base.abilities, self.base.steps
+        self.how, self.events = how, events
+
+    def __getattr__(self, name):
+        return getattr(self.base, name)
+
+    def paint(self, *a, **k):
+        self.events.append(("paint",))
+        return self.base.paint(*a, **k)
+
+    def redraw(self, *a, **k):
+        self.events.append(("redraw",))
+        return self.base.redraw(*a, **k)
+
+    def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+        from PIL import ImageChops
+        self.events.append(("refine", seed))
+        im = image.convert("RGB")
+        if self.how == "same":
+            return im.copy()
+        return ImageChops.add(im, im.point(lambda _v: 20 + seed % 13))
+
+
+class AtariShownTest(unittest.TestCase):
+    """アタリを描かせ、描いている間にアタリのレイヤーへ絵を渡す（利用者の決まり、2026-12-05）。
+    描き手は refine を持つ（本物の engine.Painter と同じ経路。tp.Painter は refine を持たず、この経路を通らなかった）"""
+
+    def run_draw(self, how, checks):
+        from atelier.ai import phase_tools as pt
+        events, said = [], []
+        painter = RefinePainter(how, events)
+
+        def seen(im):
+            t = im.info.get(phases.PHASE_TAG)
+            events.append(("preview", (t or {}).get("layer")))
+
+        class Counted(checks):
+            @staticmethod
+            def request(image, prompt):
+                events.append(("request",))
+                return checks.request(image, prompt)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=Counted,
+                              on_preview=seen, say=said.append)
+        return got, events, said
+
+    def layers(self, events):
+        return [e[1] for e in events if e[0] == "preview" and e[1]]
+
+    def test_atari_shown_when_refine_changes_nothing(self):
+        """描き重ねても絵が変わらない回（門が戻した回と同じ）: アタリのレイヤーに初めの 1 枚が渡る。
+        前は前に渡したラフ画と画素が同じなので捨てられ、窓へ渡る順がラフ画・線画・下塗り…になってアタリが抜けた"""
+        from tests import test_phases as tp
+        got, events, said = self.run_draw("same", tp.hand_only_checks(bad_times=0))
+        self.assertTrue(any("変わりませんでした" in m for m in said), "この試験の場面（アタリが変わらない回）になっていない")
+        shown = self.layers(events)
+        self.assertIn("アタリ", shown, shown)
+        self.assertLess(shown.index("ラフ画"), shown.index("アタリ"))
+        if "線画" in shown:
+            self.assertLess(shown.index("アタリ"), shown.index("線画"), shown)
+
+    def test_atari_shown_while_candidates_are_drawn(self):
+        """崩れが残る回は候補のアタリを描き足して選ぶ。初めのアタリは、候補を描き足す前に窓へ渡る（描いている間に筆で描かれていく）"""
+        from tests import test_phases as tp
+        got, events, said = self.run_draw("change", tp.hand_only_checks(bad_times=99))
+        shown = self.layers(events)
+        self.assertIn("アタリ", shown, shown)
+        refines = [k for k, e in enumerate(events) if e[0] == "refine"]
+        first_atari = next(k for k, e in enumerate(events) if e == ("preview", "アタリ"))
+        cands = [m for m in said if "枚描いて、一番崩れの少ない物を選びました" in m]
+        self.assertTrue(cands, "この試験の場面（候補のアタリを描き足す回）になっていない")
+        self.assertGreater(len(refines), 1)
+        self.assertLess(first_atari, refines[1], "初めのアタリが、候補を描き足し終えるまで窓へ渡らなかった")
+        self.assertFalse(got["complete"])   # 崩れが残っても止めて聞かずに最後まで描き、残った崩れを出す
+        self.assertFalse(got.get("asked"))
+        self.assertIn("線画", shown)
+
+    def test_rough_shown_before_it_is_measured(self):
+        """描けたラフ画は、測る（検品）前に窓へ渡る。前は測り終えるまで十数秒、キャンバスが白紙のままだった"""
+        from tests import test_phases as tp
+        _got, events, _said = self.run_draw("change", tp.hand_only_checks(bad_times=0))
+        rough = events.index(("preview", "ラフ画"))
+        first_request = events.index(("request",))
+        self.assertLess(rough, first_request, events[:10])
+        self.assertEqual(self.layers(events).count("ラフ画"), 1, "同じラフ画を 2 回渡した")
 
 
 class PhaseTagTest(unittest.TestCase):

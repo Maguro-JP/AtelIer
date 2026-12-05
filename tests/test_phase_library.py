@@ -73,7 +73,7 @@ class PhaseLibraryTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
             w._draw_now("赤いマフラーの子")
             t = time.time()
-            while w.thread is not None and time.time() - t < 120:
+            while w.thread is not None and time.time() - t < 300:   # Pro のレイヤーに筆で描く分、窓の処理が増えた（混んだ機械で 120 秒を超えた）
                 self.qapp.processEvents()
                 time.sleep(0.01)
             self.qapp.processEvents()

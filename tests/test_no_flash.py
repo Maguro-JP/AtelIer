@@ -61,7 +61,9 @@ class ShowFinalTest(unittest.TestCase):
 
 class RefineThumbTest(unittest.TestCase):
     """refine の完成した出力は、進みポップアップのサムネイルに即座に出さない。
-    キャンバスへの筆の見せ方は従来どおり行う。印のない途中の絵（拡散の途中）は、Pro モードで描いている回なら従来どおり出す"""
+    Pro モードで描いている回でも、印のない途中の絵（拡散の途中の絵・refine の出力）は筆にもポップアップにも出さず、
+    タイムラプスにだけ残す（2026-12-05。Pro モードで筆で見せるのは工程ごとのレイヤーに描く工程の絵だけ。
+    ノイズの絵の筆が何分も続き、終わったあともキャンバスがノイズで覆われたため）"""
 
     def make_window(self):
         from atelier.ai.engine import Studio
@@ -88,27 +90,27 @@ class RefineThumbTest(unittest.TestCase):
         self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
         im = solid((220, 40, 40))
         im.info[REFINE_TAG] = True
+        self.assertTrue(w._pro_drawing(), "この試験の場面（Pro モードで描いている回）になっていない")
         w.show_preview(im)
         thumb = w.progress_popup.thumb
         self.assertTrue(thumb.isHidden() or thumb.pixmap() is None or thumb.pixmap().isNull())
         player = getattr(w, "_phase_player", None)
-        self.assertIsNotNone(player)                              # キャンバスの見せ方は行う
-        self.addCleanup(player.finish)
+        self.assertFalse(player is not None and player.active(), "refine の出力（印の無い絵）を筆で描き始めた")
 
-    def test_plain_preview_still_in_popup_thumb(self):
+    def test_plain_preview_not_in_popup_thumb(self):
         w = self.make_window()
-        # 途中の絵を見せるのは Pro モードで描いている回だけ（AI モードの回はキャンバスにもポップアップにも出さない）。
-        # 印のない途中の絵がポップアップに出ることは、Pro モードで描いている最中の形で確かめる
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.studio.last_phase_keep = w.studio.out / "phases"
         self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
+        self.assertTrue(w._pro_drawing(), "この試験の場面（Pro モードで描いている回）になっていない")
+        frames = len(w.recorder.frames)
         w.show_preview(solid((40, 40, 220)))
         thumb = w.progress_popup.thumb
-        self.assertFalse(thumb.pixmap() is None or thumb.pixmap().isNull())
+        self.assertTrue(thumb.isHidden() or thumb.pixmap() is None or thumb.pixmap().isNull(), "途中の絵をポップアップに出した")
         player = getattr(w, "_phase_player", None)
-        if player is not None:
-            self.addCleanup(player.finish)
+        self.assertFalse(player is not None and player.active(), "途中の絵を筆で描き始めた")
+        self.assertEqual(len(w.recorder.frames), frames + 1, "タイムラプスには残す")
 
 
 class LayerPanelIconTest(unittest.TestCase):

@@ -1013,6 +1013,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         def thumb_of(base_img):
             """土台から抜いたラフと、その構図の測り（崩れは確かめる工程が項目ごとに出す）"""
             rough = pt.rough_from(base_img)
+            # 描けたラフ画は、測る前に窓へ渡して筆で描き始める（測るのに十数秒かかり、その間キャンバスが白紙のままだった）。
+            # 工程の終わりの save_img は、同じ絵なら渡さない（show_phase がレイヤーごとに比べる）
+            show_phase(rough.resize((w, h)), names.index("ラフ画"))
             req_ = checks.request(rough, st["prompt"])
             wt_ = pt.thumb_weight(rough)
             return rough, req_, wt_
@@ -1115,6 +1118,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             tell(rough_prompt())
             words.append(rough_prompt())
             img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
+            # 描けた初めのアタリは、候補を描き足して選ぶ前に窓へ渡し、アタリのレイヤーに筆で描き始める。工程の終わりにだけ渡すと、
+            # 候補 4 枚を描いて測り、直すまでの 1 分あまり、キャンバスはラフ画のまま止まって見えた。選んだ物が違えば、工程の終わりに描き替える
+            show_phase(img, names.index("アタリ"))
             if v == 0 and img is not None:
                 # 最初のアタリは、複数枚描いて一番良い物を採る。枚数を惜しむ話ではない:
                 # 裏で何枚描いても良いから、一番崩れの少ないアタリで工程を終わらせる
@@ -2136,21 +2142,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError:
             pass
 
-    shown_last = [None]   # 前に窓へ渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    shown_last: dict = {}   # 窓が描くレイヤーごとの、前に渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
 
     def show_phase(img, i):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・塗り）。
         渡すのは工程の絵そのもの（アタリはガイドを敷く前の線、線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵・ガイドは渡さない。
-        前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
-        if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
+        同じレイヤーに前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない。
+        比べるのはレイヤーごと。アタリの描き重ねが門で戻された回は、アタリの絵がラフ画と同じ画素になる。全部の工程で比べていたので、
+        アタリのレイヤーの初めの 1 枚が捨てられ、アタリが一度もキャンバスに出なかった"""
+        if on_preview is not None and img is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
+                layer = layer_of(names[i])
                 key = (img.size, img.mode, img.tobytes())
-                if key == shown_last[0]:
+                if shown_last.get(layer) == key:
                     return
-                shown_last[0] = key
+                shown_last[layer] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": layer_of(names[i])}
+                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": layer}
                 on_preview(shown)
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
@@ -2875,6 +2884,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
                             + "。絵は前のまま、この工程の確かめへ進みます")
+                        # 絵が変わらなくても、この工程のレイヤー（アタリなど）にまだ何も描いていなければ、今の絵をそのレイヤーに描いて見せる。
+                        # 渡さないと、アタリの描き重ねが門で戻された回にアタリのレイヤーができず、アタリが一度もキャンバスに出なかった。
+                        # 保存も数えもしない（工程の絵の記録と描く流れは変えない）。同じレイヤーに同じ絵は show_phase が渡さない
+                        if layer_of(names[i]) not in shown_last:
+                            show_phase(img, i)
                     s["status"] = "done"
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))

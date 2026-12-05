@@ -19,10 +19,10 @@ class ResultsAndProgressMixin:
     """結果の置き方、止める処理、裏の処理の後片付け、進みの表示（Window が継承する）"""
 
     def show_preview(self, img):
-        """AI が描いている途中の絵を、Pro モードで描いている回だけキャンバスの上に筆で描き込んで見せ、タイムラプスにも残す。
-        描き終えたあとに遅れて届いた途中の絵は捨てる（仕上がった絵を隠さない）。
-        途中の様子を見せるのは Pro モードで描いている回だけ。AI モード・Select モード・直しの回は、普通の生成 AI と同じく
-        途中の絵をキャンバスにもポップアップにも出さず、仕上がった絵を 1 回で置く（on_one → place）"""
+        """AI が描いている途中に届いた絵を受け取る。Pro モードで描いている回の工程の絵（印の付いた絵）は、工程ごとのレイヤーに
+        筆で描き込んで見せる（show_phase_work）。印の無い拡散の途中の絵は、どの回でもキャンバスにもポップアップにも出さず、
+        タイムラプスにだけ残す。描き終えたあとに遅れて届いた絵は捨てる（仕上がった絵を隠さない）。
+        AI モード・Select モード・直しの回は、普通の生成 AI と同じく仕上がった絵を 1 回で置く（on_one → place）"""
         if self.thread is None:
             return
         from atelier.ai.phases import BASE_TAG
@@ -51,29 +51,10 @@ class ResultsAndProgressMixin:
             self._reveal_end()
             self.recorder.add(img)   # タイムラプスの記録は今までどおり残す
             return
-        # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
-        # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
-        player = getattr(self, "_phase_player", None)
-        if player is not None and player.active():
-            pass
-        else:
-            try:
-                from atelier.app.window.image_convert import qimage_to_pil
-                from atelier.paint.brush_reveal import Player
-                if player is None:
-                    player = Player(self.canvas)
-                    self._phase_player = player
-                before = player.visible()
-                if before is None:
-                    before = qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
-                player.show(before, img, keep=True)
-            except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
-                self.canvas.show_overlay(q)
-        from atelier.ai.engine import REFINE_TAG
-        if REFINE_TAG not in getattr(img, "info", {}):
-            # refine（描き重ね）の完成した出力は、工程の絵と同じくポップアップに先に出さない
-            # （キャンバスでは筆で描いている途中なのに、隅の小さい絵で現状の完成絵が見えてしまう）
-            self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
+        # Pro モードで描いている途中に届く印の無い絵（拡散の途中の絵）は、キャンバスにも進みのポップアップにも出さない。
+        # Pro モードは工程の絵（ラフ画・アタリ・線画・塗り）を工程ごとのレイヤーに筆で描き込んで見せる（show_phase_work）。
+        # 途中の絵はどのレイヤーの絵でもなく、拡散の途中のノイズの多い絵は筆の運びが何分にも延び、その後ろに線画・下塗り・影の筆が溜まって、
+        # 描き終えたあともキャンバスがノイズの絵で覆われた。タイムラプスの記録には今までどおり残す
         self.recorder.add(img)
 
     PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
@@ -101,6 +82,8 @@ class ResultsAndProgressMixin:
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_faded = {}      # 種類 → 窓が最後に掛けた不透明度。利用者が欄で変えたレイヤーは、次の工程で上書きしない
+        self._pro_closed = False  # この回の描き終わりの絵を置いたか。置いたあとに届いた工程の絵（枚数 2 枚の 2 枚目）は新しい組に描く
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
@@ -154,6 +137,10 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         if not canvas.layers:
             canvas.new_canvas(*img.size)
+        if getattr(self, "_pro_closed", False):
+            # 描き終わりの絵を置いた組（枚数 2 枚の 1 枚目）には描き足さない。前は 2 枚目の工程の絵が 1 枚目のラフ画などの中身を
+            # 書き換え、元に戻すにも積まれなかった。2 枚目は新しい組として一番上に足す（初めの 1 枚で元に戻すに積む）
+            self._pro_reset()
         live = self._pro_live()
         self._pro_layers = live
         src = self._pro_src = getattr(self, "_pro_src", None) or {}
@@ -177,9 +164,13 @@ class ResultsAndProgressMixin:
         fitted = pro.fit(img, size)
         layer = live.get(kind)
         if layer is None:
-            for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
-                if name in live:
-                    live[name].opacity = value
+            faded = getattr(self, "_pro_faded", None)
+            if faded is None:
+                faded = self._pro_faded = {}
+            for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする
+                # 利用者がレイヤーの欄で変えた不透明度は上書きしない。窓が足したときの 1.0 か、窓が前に掛けた値のままのレイヤーだけを薄くする
+                if name in live and abs(live[name].opacity - faded.get(name, 1.0)) < 1e-3:
+                    live[name].opacity = faded[name] = value
             for name in pro.HIDE.get(kind, ()):
                 if name in live:
                     live[name].visible = False
@@ -216,12 +207,14 @@ class ResultsAndProgressMixin:
         layer.image = qimage_from_pil(content).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         layer.path = ""
 
-    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True, note: str = "") -> bool:
+    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True, note: str = "", stopped: bool = False) -> bool:
         """Pro モードで描き終えた絵を置く。Pro のレイヤー（紙・ラフ画・アタリ・線画・塗り）を残したまま、
         replace なら前の絵を置き換える（元に戻すで戻せる）。見えている絵は最後の絵と同じにする（「塗り」に違う所を置く）。
         崩れが残った回・止めた回も、replace を付けずにここを通し、見えている絵をその回で最後に描けた絵にそろえる。
         reveal を外すと筆を動かさない（止めた回。止めたあとに筆が動き出さないように）。
         note は一番上の Pro のレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける。place と同じ）。
+        stopped は止めた回。色の工程（「塗り」）まで描いていなければ、止めた所までの絵は描いたレイヤー（ラフ画・アタリ・線画）にもうあるので、
+        レイヤーを作り替えない（前は線画で終わる頼みと同じに扱い、アタリで止めた絵を「線画」のレイヤーに作り替えてラフ画とアタリを隠した）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
         live = self._pro_live()
         if not live:
@@ -255,7 +248,8 @@ class ResultsAndProgressMixin:
         else:
             size, resized = canvas.size_px(), False
         picture = pro.fit(final, size)
-        if "塗り" not in live:
+        keep_lines = stopped and "塗り" not in live   # 色の前で止めた回は、描いた線のレイヤーをそのまま見せる
+        if "塗り" not in live and not keep_lines:
             # 線画で終わる頼み: 最後の絵は線の絵。ラフ画とアタリを隠し、線画のレイヤーを最後の線にする
             for k in pro.HIDE["塗り"]:
                 if k in live:
@@ -270,7 +264,7 @@ class ResultsAndProgressMixin:
             paint.visible = False
         below = qimage_to_pil(canvas.flatten())
         content = pro.paint_layer(picture, below)
-        if paint is None and content.getbbox() is not None:
+        if paint is None and content.getbbox() is not None and not keep_lines:
             # 線だけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを「塗り」に置いて合わせる
             paint = live["塗り"] = Layer("塗り", blank(*size))
             canvas.layers.append(paint)
@@ -282,6 +276,7 @@ class ResultsAndProgressMixin:
         canvas.current = top
         if note and not canvas.layers[top].name.endswith(note):
             canvas.layers[top].name += note
+        self._pro_closed = True   # このあとに届く工程の絵（2 枚目）は、この組に描き足さない
         canvas.rebuild()
         if resized:
             canvas.fit()
@@ -461,7 +456,7 @@ class ResultsAndProgressMixin:
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
         # 目に見える物を何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す。Pro モードで工程の絵がまだキャンバスに出ていない回
-        # （サムネイル・アタリを描いている間）も同じで、隠したレイヤーは戻した前の絵の上に足す。前は白紙のまま残し、
+        # （ラフ画を描き終える前）も同じで、隠したレイヤーは戻した前の絵の上に足す。前は白紙のまま残し、
         # 知らせには「キャンバスは元のままです」と出ていた。工程の絵を置いた回は白紙が変わっているので戻らない（back_from_blank が見分ける）
         self.back_from_blank()
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None

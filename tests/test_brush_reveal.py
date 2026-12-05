@@ -146,11 +146,12 @@ class BrushRevealTest(unittest.TestCase):
 
 class MidDrawBrushTest(unittest.TestCase):
     def test_mid_preview_moves_the_brush(self):
-        """Pro モードで描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
-        前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった。
-        Pro モードで描いている回でなければ、途中の絵は筆を通さず、キャンバスにも出さない（仕上がった絵を 1 回で置く）"""
+        """Pro モードで描いている回は、工程の絵（印の付いた絵）を筆で見せる。裏で描いていても、画面上は今筆が動いている。
+        印の無い途中の絵（拡散の途中の絵）は、Pro モードの回でもそうでない回でも、筆を通さずキャンバスにも出さない
+        （2026-12-05。ノイズの絵の筆が何分も続き、工程の絵の筆がその後ろに溜まった）"""
         from tempfile import TemporaryDirectory
 
+        from atelier.ai.phases import PHASE_TAG
         from tests.test_uifix import app, spin
         from tests.test_works import window
         with TemporaryDirectory() as d:
@@ -167,11 +168,17 @@ class MidDrawBrushTest(unittest.TestCase):
                 w.studio.last_phase_keep = Path(d) / "phases"
                 w.show_preview(line_art())
                 player = getattr(w, "_phase_player", None)
-                self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
+                self.assertFalse(player is not None and player.active(), "Pro モードの印の無い途中の絵を筆で見せている")
+                self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの印の無い途中の絵を重ね絵で出している")
+                tagged = line_art()
+                tagged.info[PHASE_TAG] = {"phase": "線画", "no": 3, "need": 9, "total": 3, "layer": "線画"}
+                w.show_preview(tagged)
+                player = getattr(w, "_phase_player", None)
+                self.assertIsNotNone(player)   # 工程の絵は筆の再生を使う
                 self.assertTrue(player.active())
                 # 移りは手数のままで縮めない（上限で筆を速めない）
                 import time
-                for _ in range(100):
+                for _ in range(200):
                     app().processEvents()
                     if player.plan is not None:
                         break
@@ -179,6 +186,10 @@ class MidDrawBrushTest(unittest.TestCase):
                 self.assertIsNotNone(player.plan)
                 self.assertAlmostEqual(player.seconds, player.plan.seconds)
             finally:
+                pl = getattr(w, "_phase_player", None)
+                if pl is not None:
+                    pl.finish()
+                w.thread = None
                 w.hide()
                 w.deleteLater()
                 spin()
