@@ -531,6 +531,7 @@ class LayoutMixin:
         # リボンもほかの帯と同じく利用者が動かして置ける。止めるかどうかは「帯を固定する」で利用者が決める
         bar.setMovable(True)
         bar.addWidget(r)
+        bar.orientationChanged.connect(r.follow)   # 左右に置いたら中身を縦に並べ、上下に戻したら横に戻す
         self.insertToolBar(self.options, bar)     # リボンを道具の設定の帯の前に入れ、
         self.insertToolBarBreak(self.options)     # 道具の設定の帯はリボンの下の段に置く
         self.ribbon, self.ribbon_bar = r, bar
@@ -548,11 +549,32 @@ class LayoutMixin:
 
     def place_bar(self, bar: QToolBar, area):
         self.feature_tour("bars")
-        if bar is getattr(self, "ribbon_bar", None):
-            # リボンは初めの並び（arrange）と同じく自分の段に置く。ほかの帯の段に詰めると、中身が潰れて端が隠れた
+        self.put_bar_at(bar, area)
+
+    def put_bar_at(self, bar: QToolBar, area):
+        """帯を area の端に置く。リボンは初めの並び（arrange）と同じく自分の段に置き、ほかの帯と同じ段に詰めない。
+        詰めると 1280 の窓でリボンが半分ほどに潰れ、端の道具が隠れた"""
+        ribbon = getattr(self, "ribbon_bar", None)
+        if bar is ribbon:
             self.addToolBarBreak(area)
         self.addToolBar(area, bar)
         bar.show()
+        if bar is not ribbon and self._on_ribbon_row(bar):
+            # 帯は段の最後に付くので、リボンの段が最後のときはリボンの後ろに詰まる。次の段へ送る
+            self.insertToolBarBreak(bar)
+
+    def _on_ribbon_row(self, bar: QToolBar) -> bool:
+        """bar がリボンと同じ段に並んでいるか。Qt は段の並びを返さないので、並べ直した位置で比べる"""
+        r = getattr(self, "ribbon_bar", None)
+        if r is None or r.parent() is not self or r.isHidden() or r.isFloating() or bar.isFloating():
+            return False
+        area = self.toolBarArea(r)
+        if area != self.toolBarArea(bar):
+            return False
+        self.layout().activate()
+        if area in (Qt.TopToolBarArea, Qt.BottomToolBarArea):
+            return bar.y() == r.y()
+        return bar.x() == r.x()
 
     def panel_in_front(self, key: str) -> bool:
         """欄が出ていて、タブの裏に隠れていないか"""

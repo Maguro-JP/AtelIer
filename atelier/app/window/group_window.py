@@ -160,8 +160,11 @@ class GroupMixin:
             area = Qt.RightToolBarArea
         if b is getattr(self, "bottom_bar", None):
             area = Qt.BottomToolBarArea
-        self.addToolBar(area, b)
-        b.show()
+        self.put_bar_at(b, area)   # リボンはほかの帯の段に詰めない（詰めると潰れて端が隠れた）
+        editor = getattr(self, "bars_editor", None)
+        if editor is not None:
+            # まとめた窓では動かせる形にしてあるので、戻したら「帯を固定する」の入り切りに合わせる（固定は利用者が決める）
+            b.setMovable(not editor.locked())
         if close_empty:
             self._drop_if_empty(old)
 

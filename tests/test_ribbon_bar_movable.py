@@ -12,7 +12,8 @@ from tempfile import TemporaryDirectory
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtWidgets import QToolButton  # noqa: E402
 from tests.test_menuedit import clean  # noqa: E402
 from tests.test_panels import done, fresh  # noqa: E402
 from tests.test_uifix import spin  # noqa: E402
@@ -68,6 +69,105 @@ class RibbonBarMovableTest(unittest.TestCase):
                 self.assertEqual(w.toolBarArea(w.ribbon_bar), Qt.TopToolBarArea)
                 # 上へ戻したリボンは道具の設定の帯と同じ段に詰まらず、窓の幅で出る（詰まると中身が潰れて端が隠れた）
                 self.assertNotEqual(w.ribbon_bar.y(), w.options.y())
+                self.assertGreaterEqual(w.ribbon_bar.width(), w.width() * 0.9)
+            finally:
+                clean(w)
+                done(w)
+
+
+def where(w, name: str, side: str):
+    """「ウィンドウ」の「帯の位置」から帯を置く（利用者がメニューで押すのと同じ経路）"""
+    subs = {a.text(): a.menu() for a in w._where.actions() if a.menu() is not None}
+    {a.text(): a for a in subs[name].actions()}[side].trigger()
+    spin(3)
+
+
+class RibbonRowTest(unittest.TestCase):
+    """リボンは自分の段に置き、ほかの帯と同じ段に詰めない。詰めると 1280 の窓でリボンが半分ほどに潰れ、端の道具が隠れた"""
+
+    def assert_own_row(self, w, other):
+        self.assertEqual(w.toolBarArea(w.ribbon_bar), w.toolBarArea(other))
+        self.assertNotEqual(w.ribbon_bar.y(), other.y(), f"リボンが{other.windowTitle()}と同じ段に詰まっている")
+        self.assertGreaterEqual(w.ribbon_bar.width(), w.width() * 0.9, "リボンが潰れて端が隠れている")
+
+    def test_other_bar_placed_after_ribbon_gets_next_row(self):
+        with TemporaryDirectory() as d:
+            w = fresh(d)
+            try:
+                where(w, "リボン", "下")
+                where(w, "下の帯", "下")
+                self.assert_own_row(w, w.bottom_bar)
+                where(w, "リボン", "上")
+                where(w, "道具の設定の帯", "上")
+                w.options.show()
+                spin(2)
+                self.assert_own_row(w, w.options)
+            finally:
+                clean(w)
+                done(w)
+
+    def test_ribbon_returned_from_group_window_gets_own_row(self):
+        with TemporaryDirectory() as d:
+            w = fresh(d)
+            try:
+                w.options.show()
+                w.put_bar_in(w.ribbon_bar)
+                spin(2)
+                w.return_bar(w.ribbon_bar)
+                spin(3)
+                self.assert_own_row(w, w.options)
+            finally:
+                clean(w)
+                done(w)
+
+    def test_return_from_group_window_follows_lock(self):
+        """まとめた窓の中では動かせる形にするが、戻したら「帯を固定する」の入り切りに従う（固定は利用者が決める）"""
+        with TemporaryDirectory() as d:
+            w = fresh(d)
+            try:
+                w.lock_bars_action.setChecked(True)
+                for b in (w.ribbon_bar, w.bottom_bar):
+                    w.put_bar_in(b)
+                    spin(2)
+                    w.return_bar(b)
+                    spin(2)
+                    self.assertFalse(b.isMovable(), f"「帯を固定する」を入れているのに{b.windowTitle()}が動かせる形で戻る")
+                w.lock_bars_action.setChecked(False)
+                self.assertTrue(w.ribbon_bar.isMovable())
+            finally:
+                w.lock_bars_action.setChecked(False)
+                clean(w)
+                done(w)
+
+
+class RibbonOnSideTest(unittest.TestCase):
+    """左右に置いたリボンは、ほかの縦の帯と同じく中身を縦に並べる。横のままだと頁の幅がそのまま帯の幅になり、
+    1280 の窓で絵の場所が 160 画素まで細くなった"""
+
+    def test_ribbon_on_side_stacks_and_keeps_canvas(self):
+        with TemporaryDirectory() as d:
+            w = fresh(d)
+            try:
+                top_height = w.ribbon_bar.height()
+                w.place_bar(w.ribbon_bar, Qt.LeftToolBarArea)   # 帯の端をドラッグして左へ置いたときと同じ置き場
+                spin(4)
+                self.assertEqual(w.ribbon_bar.orientation(), Qt.Vertical)
+                self.assertLessEqual(w.ribbon_bar.width(), w.width() * 0.25, "縦に置いたリボンが窓の幅を取りすぎる")
+                self.assertGreaterEqual(w.centralWidget().width(), w.width() * 0.25, "縦に置いたリボンで絵の場所が細くなる")
+                # 全部の頁で、ボタンが帯の幅に収まり、右が切れない
+                for i in range(w.ribbon.count()):
+                    w.ribbon.setCurrentIndex(i)
+                    spin(1)
+                    area = w.ribbon.widget(i)
+                    view = area.viewport()
+                    for b in area.widget().findChildren(QToolButton):
+                        right = b.mapTo(view, QPoint(b.width() - 1, 0)).x()
+                        self.assertLess(right, view.width(), f"{w.ribbon.tabText(i)}の「{b.text()}」の右が切れている")
+                # 上へ戻すと横の並びに戻り、前と同じ高さで窓の幅に出る
+                w.place_bar(w.ribbon_bar, Qt.TopToolBarArea)
+                spin(4)
+                self.assertEqual(w.ribbon_bar.orientation(), Qt.Horizontal)
+                self.assertEqual(w.ribbon_bar.height(), top_height)
                 self.assertGreaterEqual(w.ribbon_bar.width(), w.width() * 0.9)
             finally:
                 clean(w)
