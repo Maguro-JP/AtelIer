@@ -1305,9 +1305,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv), img, where)
             ink_before, ink_after = pt.ink_share(img), pt.ink_share(raw)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
-                say("仕上げの描き重ねで線が薄くなるので、元の線のまま清書だけします")
+                gate_log.append({"where": where, "why": [f"濃い線 {ink_before:.1%} → {ink_after:.1%}"]})
+                say(f"{where}: G ペンの描き重ねで線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、元の線のまま清書だけします")
             else:
-                img = admit(img, raw, where)
+                # 門の外: G ペンの線は線画の細いペンより太く、縁が締まるのが正しい。汚れの門は「線の太り」「縁のギザギザ」で
+                # G ペンの線を毎回捨て、清書が線画と同じ絵のままになった（B-145）。v0.1.67 と同じく、線が薄くならない限り採る。
+                # 線が消える出力は工程の出口の線の守り（line_guard）が採らない。ゴミは続く clean_lines が消す
+                img = raw
         say("清書しています（線の強弱を付け、ゴミを消す）")
         # 出どころの基準は、ラフのレイヤー（線画でなぞる前の絵）。無ければこの工程に入ったときの絵
         base = st["layers"].get("ラフ") or entry_img
@@ -1321,7 +1325,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if st["image"] is None:
             return {"image": None}
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
-        return {"image": cleaned, "words": words,
+        return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
 
     def d_clean(v):
@@ -1339,7 +1343,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if rmask is not None and rmask.getextrema()[1] != 0:
                 under = pt.erase_fill(rough, rmask)   # 門の外: 見せるための下敷きだけに使う（次の工程へは渡さない）
             display = pt.underlay(cleaned, under)
-        return {"image": cleaned, "display": display, "words": words,
+        # 出口の汚れの門に掛けない（"gate": False）。G ペンの線は線画より太るのが正しく、門は清書の線を線画に戻した（B-145）。
+        # 線の強弱とゴミ消しは clean_lines の中で門を通し、線が消える出力は出口の line_guard が採らない
+        return {"image": cleaned, "display": display, "words": words, "gate": False,
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
 
     def d_lines(v):
@@ -1355,12 +1361,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
             elif can_line:
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
             else:
                 say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         finally:
@@ -1372,9 +1378,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_before, ink_after = pt.ink_share(base_line), pt.ink_share(img)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
                 say(f"ペンなぞりで線が薄くなったので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、土台の線の暗さを戻します")
-                img = admit(img, pt.over_lines(img, base_line), "線画（線の暗さを戻す）")
+                img = pt.over_lines(img, base_line)   # 門の外: 薄くなった線を戻す処理で、戻した線を捨てると薄い線のまま進む（v0.1.67 のまま採る）
         if img is not None and pen_brush in ("pen", "gpen"):
-            img = admit(img, pt.ink_levels(img), "線画（線をそろえる）")   # ペンの線にそろえる（紙は白、線は黒、色の面は紙に戻す）。線のレイヤーは色の上に乗せるので、薄い線・灰色の紙・色の面を残さない
+            img = pt.ink_levels(img)   # 門の外: 黒い線にそろえると縁の段と線の間の隙間の値は必ず上がり、門が灰色の線のまま進めた（本物の回 14 回のうち 9 回。B-145）。ペンの線にそろえる（紙は白、線は黒、色の面は紙に戻す）。線のレイヤーは色の上に乗せるので、薄い線・灰色の紙・色の面を残さない
         if line_art:
             # 線画だけを描く頼み: 清書の工程は置かず、ここで清書する（線の強弱を付け、残ったゴミを塊そのものだけ消して、線を仕上げる）。
             # 出どころの基準はなぞる前のラフ（base_line）。ラフにあった印は消さない
@@ -1397,7 +1403,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers = {"pixels": hit, "dust": dust_count, "brush": pen_brush}
         if line_art:
             numbers["clean_brush"] = clean_brush
-        return {"image": cleaned, "display": display, "words": words, "numbers": numbers}
+        # 工程の出口の汚れの門に掛けない（"gate": False）。ペンの線は鉛筆のラフより縁が締まり、線の間が詰まる。
+        # 線画は線の濃さの見張り（LINE_INK_KEEP）で、線が消える出力は清書から後の出口の線の守り（line_guard）で見る（v0.1.67 の形）
+        return {"image": cleaned, "display": display, "words": words, "numbers": numbers, "gate": False}
 
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
