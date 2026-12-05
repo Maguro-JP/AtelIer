@@ -8,6 +8,12 @@
    flashlight（light）、drink（ink）、bodysuit（body）のような物の名前まで捨てていた。
 3. 頼みの文字列に部分一致する読みを外していたので、cat ears を頼んで描かれた猫（cat）が数えられなかった。
 頼みの一部か・場所に当たり前かは思考の模型がその回の頼みで判断し、判断できなければ突き合わせのまま数える。
+
+ただし、外す物を狭めすぎて、部分一致で外れていた物を候補に戻してはいけない（描けている物を「頼んでいない」と
+言わない、物ではない光・構図・画風を頼んでいない物として数えない）。頼んだ物は、複数形・句読点・重み・括弧の付いた
+頼みや、文で書いた頼み（後ろに動きの語が来る a cat sleeping）でも頼んだ物とみる。SKIP の語の変化の形（viewer、
+screentones）と、SKIP の語で終わる複合語（sunlight、backlighting）、SKIP の語に名前でない語が付いた形（artstyle）も外す。
+語の作りは、タグの模型の語彙（その語が模型の知っている 1 つの名前か）で見る。
 """
 import json
 import os
@@ -35,6 +41,25 @@ ATTRIBUTES = {"1girl": 0.99, "solo": 0.98, "long hair": 0.95, "smile": 0.93, "bl
               "school uniform": 0.73, "skirt": 0.72, "shirt": 0.7, "long sleeves": 0.68, "bow": 0.66,
               "hair ornament": 0.6, "closed mouth": 0.55, "standing": 0.5}
 THINGS = {"chair": 0.45, "potted plant": 0.42, "cat": 0.40}
+
+# 語の作りを見るときの辞書（タグの模型の語彙）の代わり。どれも本物の wd-vit-tagger-v3 の selected_tags.csv にある名前。
+# 本物の語彙に無い flash・tri・he・dr・p・style・cat sleeping・umbrella stand(s) は入れない
+VOCAB = ("gun", "house", "suit", "sun", "moon", "candle", "cat ears", "cat", "car", "tree", "wind", "sword", "scarf",
+         "holding", "holding sword", "red scarf", "sword on back", "chair", "sitting", "cafe", "flower", "book", "potted plant",
+         "umbrella", "holding umbrella", "night", "rain", "sunflower", "outdoors", "standing", "school uniform",
+         "heart", "shotgun", "flashlight", "lighthouse", "drink", "pink bow", "bodysuit", "triangle",
+         "looking at viewer", "facing viewer", "sunlight", "moonlight", "dappled sunlight", "candlelight",
+         "backlighting", "sidelighting", "screentones", "crosshatching", "retro artstyle",
+         "simple background", "upper body", "cowboy shot", "monochrome", "lineart")
+
+
+class WithVocabulary(unittest.TestCase):
+    """タグの模型の語彙が読める（本物の検品はタグを読めた時点で語彙のファイルを読んでいる）"""
+
+    def setUp(self):
+        patch = mock.patch.object(tagger, "_lexicon", lambda: tagger._lexicon_of(VOCAB))
+        patch.start()
+        self.addCleanup(patch.stop)
 
 
 class Reply:
@@ -65,7 +90,7 @@ def run_check(tags, got, model):
         return requestcheck.check(Image.new("RGB", (8, 8), "white"), tags, model=model)
 
 
-class InventoryNotCappedTest(unittest.TestCase):
+class InventoryNotCappedTest(WithVocabulary):
     def test_things_read_below_many_attributes_are_candidates(self):
         got = {**ATTRIBUTES, **THINGS}
         out = tagger.inventory("1girl, school uniform", got)
@@ -91,7 +116,7 @@ class InventoryNotCappedTest(unittest.TestCase):
         self.assertEqual(requestcheck.counted_inventory(res), list(THINGS))
 
 
-class InventoryWholeWordsTest(unittest.TestCase):
+class InventoryWholeWordsTest(WithVocabulary):
     def test_thing_names_containing_skip_words_are_candidates(self):
         names = ["heart", "shotgun", "flashlight", "lighthouse", "drink", "pink bow", "bodysuit", "triangle"]
         got = {t: 0.6 for t in names}
@@ -100,6 +125,13 @@ class InventoryWholeWordsTest(unittest.TestCase):
     def test_non_thing_tags_are_still_left_out(self):
         got = {"simple background": 0.9, "upper body": 0.9, "cowboy shot": 0.9, "monochrome": 0.9,
                "lineart": 0.9, "chair": 0.5}
+        self.assertEqual(tagger.inventory("1girl", got), ["chair"])
+
+    def test_forms_of_non_thing_words_are_left_out(self):
+        # SKIP の語の変化の形・複合語の光・構図・画風のタグは物の名前ではない（部分一致のときは外れていた）
+        forms = ["backlighting", "sidelighting", "sunlight", "moonlight", "dappled sunlight", "candlelight",
+                 "looking at viewer", "facing viewer", "screentones", "crosshatching", "retro artstyle"]
+        got = {**{t: 0.9 for t in forms}, "chair": 0.5}
         self.assertEqual(tagger.inventory("1girl", got), ["chair"])
 
     def test_read_word_inside_an_asked_word_is_a_candidate(self):
@@ -117,10 +149,57 @@ class InventoryWholeWordsTest(unittest.TestCase):
         self.assertEqual(tagger.inventory("1girl, holding sword", {"holding": 0.9}), [], "頼んだ動きそのもの")
         self.assertEqual(tagger.inventory("1girl, red_scarf", {"scarf": 0.9}), [], "下線で書いた頼み")
 
+    def test_asked_thing_in_other_spellings_is_not_a_candidate(self):
+        # 部分一致のときは外れていた頼んだ物。複数形・句読点・重み・括弧・後ろに動きの語が来る形でも頼んだ物
+        self.assertEqual(tagger.inventory("1girl, flowers, books", {"flower": 0.9, "book": 0.9}), [], "複数形")
+        self.assertEqual(tagger.inventory("1girl, chairs", {"chair": 0.9}), [], "複数形")
+        self.assertEqual(tagger.inventory("1girl, chair.", {"chair": 0.9}), [], "句点")
+        self.assertEqual(tagger.inventory("1girl, (potted plant:1.2)", {"potted plant": 0.9}), [], "重み")
+        self.assertEqual(tagger.inventory("1girl, [chair]", {"chair": 0.9}), [], "角括弧")
+        self.assertEqual(tagger.inventory("1girl, a cat sleeping", {"cat": 0.9}), [], "後ろに動きの語")
+        self.assertEqual(tagger.inventory("1girl, umbrella stands", {"umbrella": 0.9}), [], "後ろに動きの語")
+        self.assertEqual(tagger.inventory("1girl, sunflower", {"flower": 0.9}), [], "頼んだ物の一種の名前")
+
+    def test_asked_thing_in_a_sentence_request_is_not_a_candidate(self):
+        # 文で頼む模型の頼みはそのまま渡る。文の中の頼んだ物も頼んだ物
+        got = {"umbrella": 0.9, "night": 0.8, "rain": 0.7}
+        self.assertEqual(tagger.inventory("A girl holding a red umbrella stands in the rain at night.", got), [])
+
     def test_words_cut_out_of_asked_words_are_candidates(self):
         # 頼みの語の中に入っているだけの読み（scar の car、street の tree、window の wind）は、頼んだ物ではない
         got = {"car": 0.6, "tree": 0.6, "wind": 0.6}
         self.assertEqual(sorted(tagger.inventory("1girl, scar, city street, window", got)), ["car", "tree", "wind"])
+
+
+class InventoryCheckPathFormsTest(WithVocabulary):
+    """思考の模型が判断できない回に、本物の check から棚卸しの崩れの言葉（phases._inventory）まで流す。
+    判断できない回は突き合わせのまま数えるので、突き合わせが頼んだ物や物でない語を拾うと、そのまま崩れになる"""
+
+    def flaws(self, tags, got):
+        from atelier.ai import phases
+        return phases._inventory(run_check(tags, got, model=Boom()))
+
+    def test_sentence_request_does_not_make_asked_things_unasked(self):
+        got = {"1girl": 0.99, "umbrella": 0.9, "night": 0.8, "rain": 0.7}
+        flaws = self.flaws("A girl holding a red umbrella stands in the rain at night.", got)
+        for t in ("umbrella", "night", "rain"):
+            self.assertNotIn(f"頼んでいない: {t}", flaws)
+
+    def test_plural_request_does_not_make_asked_things_unasked(self):
+        self.assertEqual(self.flaws("1girl, flowers, books", {"1girl": 0.99, "flower": 0.8, "book": 0.7}), [])
+
+    def test_light_and_viewpoint_tags_are_not_unasked_things(self):
+        got = {"1girl": 0.99, "standing": 0.9, "outdoors": 0.9, "looking at viewer": 0.9, "sunlight": 0.7,
+               "backlighting": 0.6}
+        self.assertEqual(self.flaws("1girl, standing, outdoors", got), [])
+
+
+class WithoutVocabularyTest(unittest.TestCase):
+    def test_without_vocabulary_nothing_asked_or_non_thing_becomes_a_candidate(self):
+        # 語彙が読めないと語の作りを確かめられない。そのときは頼んだ物・物でない語を候補に入れない側に倒す
+        with mock.patch.object(tagger, "_lexicon", lambda: set()):
+            got = {"flower": 0.9, "umbrella": 0.9, "sunlight": 0.9, "looking at viewer": 0.9, "chair": 0.5}
+            self.assertEqual(tagger.inventory("1girl, flowers, umbrella stands", got), ["chair"])
 
 
 class Truncating:

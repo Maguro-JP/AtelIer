@@ -156,27 +156,122 @@ def unknown(prompt: str, vocab: set | None = None) -> list[str]:
 PEOPLE_TAGS = ("1girl", "1boy", "1other", "2girls", "3girls", "4girls", "5girls", "6girls",
                "2boys", "3boys", "multiple girls", "multiple boys", "multiple views")
 INVENTORY_LEAST = 0.35   # 棚卸しの下限。見張り表の extras（0.3）より高めに置く（私の推測。候補が増える分、仕分けの質に依存するため）
-# 棚卸しでは SKIP の語を語として見る。部分一致では heart（art）・shotgun（shot）・flashlight（light）・drink（ink）・
-# bodysuit（body）のような物の名前まで捨て、読めた頼んでいない物を数え落としていた
-_SKIP_WORDS = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in SKIP) + r")\b")
+# 棚卸しで外す物（頼んだ物そのものと、物の名前ではない SKIP の語）は、文字の部分一致ではなく語の作りで見る。
+# 部分一致では heart（art）・shotgun（shot）・flashlight（light）のような物の名前や、cat ears を頼んで描かれた猫まで外し、
+# 読めた頼んでいない物を数え落としていた。ただし語として完全に一致する物だけを外すと、複数形・句読点・文で書いた頼み、
+# SKIP の語の変化の形（viewer）・複合語（sunlight）が候補に戻り、描けている物や物でない光を「頼んでいない」と数えた。
+# 語の作りは、タグの模型の語彙（selected_tags.csv の名前）で見る。物の意味の表は持たず、「その語が模型の知っている
+# 1 つの名前か」だけを見る（sun・gun は名前、flash・tri・style は名前でない）
+_LEXICON: dict = {}
 # 名詞の句を閉じる語（前置詞・接続詞と、missing() が知っている持ち方の言い方）。頼みの句の中で、この語の前に来る語が
 # 頼んだ物そのもの（sword on back の sword）。英語の文法の語で、物の意味の表ではない
 _PHRASE_END = ("on", "in", "at", "with", "from", "over", "under", "behind", "between", "near", "by", "of", "and",
                "for", "to", "into", "onto", "around", "against", "beside", "across", "inside", "through", "above",
                "below", "holding", "wearing", "carrying")
+# 頼みを句に分ける記号。重み（potted plant:1.2）・括弧・文の句点も句の切れ目にする
+_PHRASE_MARKS = re.compile(r"[,.;:!?()\[\]{}<>|/\n、。]+")
+# 語尾の変化（viewer・lights・screentones）。SKIP の語にこれが付いた語は、同じ語の形とみる
+_INFLECT = ("s", "es", "er", "ers", "ing", "ed", "d")
+# この長さ以上の SKIP の語は、別の語にたまたま含まれることがまず無いので、語の中にあればその語の形とみる
+# （backlighting・sidelighting の lighting、crosshatching の hatching）。短い語（art・ink・angle・light）は
+# heart・pink・triangle のように別の語の中にたまたま入るので、語の作りで見る
+_LONG = 6
 
 
-def _asked_itself(t: str, asked: list[str]) -> bool:
-    """読めたタグ t が、頼みのどれかの句で頼んだ物そのものか。句の終わり（red scarf の scarf、holding sword の sword）か、
-    名詞の句を閉じる語の前（sword on back の sword）にあれば頼んだ物そのもの。前は頼みの文字列との部分一致で外していたので、
-    cat ears を頼んで描かれた猫（cat）や、cathedral の中の cat まで、頼んだことにして数え落としていた。
-    句の頭の飾りの語（cat ears の cat）は頼んだ物そのものではないので候補に残し、頼みの一部かは思考の模型が判断する。
-    -ing の語は後ろに目的の語を取る動き（holding sword の holding、drinking tea の drinking）で、頼んだ動きそのもの"""
-    end = r"(?:$|\s+(?:" + "|".join(_PHRASE_END) + r")\b)"
-    head = re.compile(r"(?:^|\s)" + re.escape(t) + end)
-    whole = re.compile(r"(?:^|\s)" + re.escape(t) + r"(?=\s|$)")
-    verb = t.endswith("ing")
-    return any(head.search(a) or (verb and whole.search(a)) for a in asked)
+def _stem(w: str) -> str:
+    """複数形を単数にそろえる（flowers の flower、glasses と glass）。頼みと読みの両方に同じく掛けるので粗くてよい"""
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith(("ches", "shes", "sses", "xes", "zes")):
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+        return w[:-1]
+    return w
+
+
+def _words(text: str) -> list[str]:
+    """語に分けて単数にそろえる。下線は空白（読めたタグは下線を空白にしてある）、ハイフンや記号は語の切れ目"""
+    return [_stem(w) for w in re.findall(r"[a-z0-9]+", str(text).lower().replace("_", " "))]
+
+
+def _lexicon_of(names) -> set:
+    """語彙の名前と、その単数にそろえた形（cat ears と cat ear）。語彙は同じ綴りの名前を括弧で分けている
+    （star (sky)、bow (weapon)）ので、括弧の中は外して名前の本体だけを見る。顔文字（:p、;d）のような記号の名前は入れない
+    （記号を外すと p や d のような 1 文字が名前になり、pink を p と ink の複合語と読み違えた）"""
+    out = set()
+    for n in names:
+        n = re.sub(r"\s*\([^()]*\)$", "", str(n).lower().replace("_", " ")).replace("-", " ").strip()
+        if re.fullmatch(r"[a-z0-9]+(?: [a-z0-9]+)*", n):
+            out.add(n)
+            out.add(" ".join(_stem(w) for w in n.split()))
+    return out
+
+
+def _lexicon() -> set:
+    """タグの模型の語彙。読む部品（selected_tags.csv）が無ければ空。タグを読めた回は必ず読めている（read が同じファイルを読む）"""
+    key = str(DIR)
+    if key not in _LEXICON:
+        if _TAGS is not None:
+            names = [t for t, cat in _TAGS if cat != 9]
+        else:
+            try:
+                with open(DIR / "selected_tags.csv", newline="") as f:
+                    names = [r["name"] for r in csv.DictReader(f) if r.get("category") != "9"]
+            except OSError:
+                return set()   # 置き場は後で整うことがあるので、無かったことは覚えない
+        _LEXICON[key] = _lexicon_of(names)
+    return _LEXICON[key]
+
+
+def _not_a_thing(t: str, lexicon: set) -> bool:
+    """読めたタグ t が、物の名前ではない語（SKIP）か、その語の形か。語尾の変化（looking at viewer の viewer）、
+    SKIP の語で終わり前も名前の複合語（sunlight は sun の light、candlelight）、SKIP の語に名前でない語が付いた形
+    （retro artstyle、artist name、lightning）は SKIP の語の形とみる。SKIP の語に名前が付いた複合語（shotgun は gun、
+    lighthouse・bodysuit）と、SKIP の語がたまたま入っただけの語（heart・pink・drink・triangle・flashlight。前が名前でない）は
+    物の名前として残す"""
+    if not lexicon:
+        return any(w in t for w in SKIP)   # 語の作りを確かめられないので、前と同じ部分一致で外す側に倒す
+    words = re.findall(r"[a-z0-9]+", t)
+    for s in SKIP:
+        if len(s) >= _LONG or " " in s:
+            if s in t:
+                return True
+            continue
+        for w in words:
+            if w == s:
+                return True
+            if w.startswith(s):
+                rest = w[len(s):]
+                if rest in _INFLECT or (rest not in lexicon and _stem(rest) not in lexicon):
+                    return True
+            if w.endswith(s) and w[:-len(s)] in lexicon:
+                return True
+    return False
+
+
+def _asked_itself(t: str, phrases: list[list[str]], lexicon: set) -> bool:
+    """読めたタグ t が、頼みのどれかの句で頼んだ物そのものか。句の中で t の語の並びがそのまま現れ、後ろに語が無いか、
+    句を閉じる語（sword on back の on）が来るか、後ろの語と合わせても語彙の 1 つの名前にならない（a cat sleeping、
+    umbrella stands）なら頼んだ物そのもの。後ろの語と合わせて語彙の名前になる（cat ears）なら、t はその名前の飾りで、
+    猫そのものは頼んでいない（候補に残し、頼みの一部かは思考の模型が判断する）。名前で始まり t で終わる 1 語
+    （sunflower の flower）も t の一種を頼んだとみる。語の中にたまたま入っただけの読み（scar の car、street の tree、
+    cathedral の cat）は頼んだ物ではない。-ing の語は後ろに目的の語を取る動き（holding sword の holding）で、頼んだ動きそのもの"""
+    tw = _words(t)
+    if not tw:
+        return False
+    n, verb = len(tw), t.endswith("ing")
+    for words in phrases:
+        for i in range(len(words) - n + 1):
+            if words[i:i + n] != tw:
+                continue
+            rest = words[i + n:]
+            if verb or not rest or rest[0] in _PHRASE_END:
+                return True
+            if not any(" ".join(words[i:j]) in lexicon for j in range(i + n + 1, len(words) + 1)):
+                return True
+        if n == 1 and any(w != tw[0] and w.endswith(tw[0]) and w[:-len(tw[0])] in lexicon for w in words):
+            return True
+    return False
 
 
 def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[str]:
@@ -188,12 +283,18 @@ def inventory(prompt: str, got: dict, least: float = INVENTORY_LEAST) -> list[st
     ここでする除外は、頼んだ物そのものと、物の名前ではないタグ（構図・質感。既存の SKIP と同じ種類）だけ。
     件数では打ち切らない。上限の件数で切ると、アニメ絵では髪・目・表情・服のタグで枠が埋まり、
     低めに読めた椅子・鉢植え・猫が候補に入らなかった（読めた頼んでいない物は全部数える決まり）"""
+    lexicon = _lexicon()
     # 読めたタグは下線を空白にしてある（_load）。頼みも同じ書き方にそろえて比べる（red_scarf と書いた頼みの scarf）
-    asked = [x.strip() for x in prompt.lower().replace("_", " ").split(",") if x.strip()]
+    low = prompt.lower().replace("_", " ")
+    phrases = [_words(x) for x in _PHRASE_MARKS.split(low)]
     taken = set(EXTRA_COUNT) | set(MANY_COUNT)
     out = []
     for t, p in sorted(got.items(), key=lambda kv: -kv[1]):
-        if p < least or t in PEOPLE_TAGS or t in taken or _asked_itself(t, asked) or _SKIP_WORDS.search(t):
+        if p < least or t in PEOPLE_TAGS or t in taken:
+            continue
+        # 語彙が読めないときは語の作りを確かめられないので、前と同じ部分一致で頼んだ物とみる（描けている物を頼んでいないと言わない側）
+        asked = _asked_itself(t, phrases, lexicon) if lexicon else t in low
+        if asked or _not_a_thing(t, lexicon):
             continue
         out.append(t)
     return out
