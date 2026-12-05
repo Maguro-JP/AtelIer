@@ -146,6 +146,26 @@ class AiModeTest(Base):
             self.qapp.processEvents()
         self.assert_previous("線を描いた白紙から元に戻す 2 回")
 
+    def test_failed_turn_keeps_redpen_marks_put_on_the_blank(self):
+        """描いている間に白紙へ付けた赤ペンの印は、描けずに落ちた回でも消さない（前の絵へ戻さない）。
+        前は印を足しても白紙が手つかずと見て前の絵へ戻し、印を前の絵の物に置き換えていた"""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+        w = self.w
+        self.start()
+        path = QPainterPath()
+        path.addRect(QRectF(10, 10, 30, 20))
+        n = w.canvas.redpen.add_shape(path)
+        w.canvas.redpen.set_text(n, "ここに花")
+        before = len(w.canvas.redpen.marks)
+        self.painter.boom = True
+        self.painter.gate.set()
+        wait_idle(self.qapp, w, 120)
+        wait_bg(self.qapp, w)
+        self.assertTrue(self.failed, "偽の模型が落ちていない")
+        self.assertEqual(len(w.canvas.redpen.marks), before, "白紙に付けた赤ペンの印が消えた")
+        self.assertIn("ここに花", list(w.canvas.redpen.texts))
+
     def test_stopped_turn_goes_back_to_the_previous_picture(self):
         w = self.w
         self.start()
@@ -308,6 +328,76 @@ class SelectModeTest(Base):
         self.assertIsNone(getattr(w, "_blank_turn", None), "白紙の控えが残っている")
         self.assertEqual(len(w.canvas.undo_stack), self.prev_undo, "白紙にした 1 手が元に戻すに残っている")
 
+    def test_rough_with_the_pick_box_open_starts_from_the_previous_picture(self):
+        """案を並べたまま採用せずに「ラフから」で描くと、下描きは前の絵になる。前は下描きを取ってから選ぶ窓を片付けて
+        前の絵へ戻していたので、模型には白紙が渡り、画面には前の絵が見えていた"""
+        from atelier.app.window import jobs
+        w = self.w
+        self.draw_proposals()
+        bases = []
+        orig = jobs.Job.__init__
+
+        def spy(job, *a, **k):
+            bases.append(k.get("base"))
+            return orig(job, *a, **k)
+        with mock.patch.object(jobs.Job, "__init__", spy):
+            w.mode.setCurrentIndex(1)
+            w.entry.setText("1girl, red scarf")
+            self.start(text="")
+        self.assertTrue(bases and bases[-1] is not None, "ラフからの下描きが渡っていない")
+        self.assertTrue(has_prev(bases[-1]), "ラフからの下描きが白紙（前の絵ではない）")
+        self.assertTrue(has_prev(RP.flat(w)), "ラフから描いている間のキャンバスが前の絵でない")
+
+
+class TwoGatePainter(FailPainter):
+    """2 回目の paint は、途中の絵を 1 枚出したあと gate2 が開くまで待つ偽の模型"""
+
+    def __init__(self):
+        super().__init__()
+        self.n = 0
+        self.in2 = threading.Event()
+        self.gate2 = threading.Event()
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        from atelier.ai.engine import STOP, Stopped
+        self.n += 1
+        if self.n != 2:
+            return super().paint(prompt, seed, on_step=on_step, **kw)
+        size = kw.get("size") or (64, 96)
+        if kw.get("on_preview"):
+            kw["on_preview"](Image.new("RGB", size, (90, 90, 160)))
+        self.in2.set()
+        while not self.gate2.wait(0.02):
+            if STOP.is_set():
+                raise Stopped("止めました")
+        return Image.new("RGB", size, (200, 40, 40))
+
+
+class SelectModeThumbTest(Base):
+    painter_class = TwoGatePainter
+
+    def test_next_proposal_preview_stays_off_the_popup(self):
+        """Select モードで 1 つ目の案が出たあと、2 つ目の案を描いている途中の絵を進みのポップアップに出さない
+        （途中の絵を見せるのは Pro モードの回だけ）。前は案が 1 つ出ていると、Pro モードかどうかを見ずに小さい絵を出していた"""
+        from atelier.app.settings import SELECT
+        from atelier.app.window import results_and_progress as rp
+        w = self.w
+        self.way(SELECT)
+        w.proposal_spin.setValue(2)
+        got = []   # 窓が受け取った途中の絵（show_preview が絵を Qt の形に直した回）
+        to_q = rp.qimage_from_pil
+        with mock.patch.object(rp, "qimage_from_pil", lambda im: (got.append(1), to_q(im))[1]):
+            self.start()
+            self.painter.gate.set()
+            self.wait(lambda: self.painter.in2.is_set(), "2 つ目の案を描き始めない")
+            self.wait(lambda: got and w._pick_box is not None and w._pick_box.ready() >= 1,
+                      "2 つ目の案の途中の絵が窓に届いていない")
+        self.pump(200)
+        self.assertFalse(RP.thumb_shown(w), "Select モードの次の案の途中の絵をポップアップに出した")
+        self.painter.gate2.set()
+        wait_idle(self.qapp, w, 60)
+        wait_bg(self.qapp, w)
+
 
 class HoldPhasePainter(TP.Painter):
     """Pro モードの偽の模型。paint の hold_at 回目から門で待つ（それより前の工程は描ける）。mem_at 回目は落ちる"""
@@ -421,6 +511,42 @@ class ProStopAndResumeTest(Base):
         player.timer.setInterval(1)
         self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
         self.assertFalse(has_prev(RP.flat(w)), "描き終えた絵に前の絵が残っている")
+
+
+class PhaseAskResumeTest(Base):
+    def test_go_on_after_the_phase_ask_keeps_the_work(self):
+        """Pro モードで崩れが残って聞いて止まった回を「続ける」で再開する（pick_phase_way → _resume_phase → resume_paused）。
+        描いている絵（工程の絵）のレイヤーと赤ペンの印は残し、白紙にしない。白紙にするのは、一時停止で前の絵へ戻した回だけ"""
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+        from atelier.ai.phases import GO_ON
+        from atelier.files import pause_keep as pausekeep
+        w = self.w
+        old = pausekeep.ROOT
+        pausekeep.ROOT = self.d / "pause"
+        self.addCleanup(setattr, pausekeep, "ROOT", old)
+        size = tuple(w.size_pick.currentData())
+        w.blank_for_new_drawing()   # 描く仕事を始めたとき（_start_job と同じ）
+        work = self.d / "phase3.png"
+        Image.new("RGB", w.canvas.size_px(), (200, 40, 40)).save(work)
+        name = "描いている絵（工程 3/8「線画」）"
+        w.canvas.place_result(str(work), name)   # show_phase_work と同じ置き方
+        w._work_layer = w.canvas.layers[-1]
+        path = QPainterPath()
+        path.addRect(QRectF(10, 10, 30, 20))
+        w.canvas.redpen.add_shape(path)
+        undo0 = len(w.canvas.undo_stack)
+        pausekeep.save("ask1", "phases", "女の子", job={"text": "1girl, red scarf", "seeds": [1], "size": list(size)})
+        self.painter.gate.set()
+        self.assertTrue(w._resume_phase("ask1", GO_ON))
+        names = [layer.name for layer in w.canvas.layers]
+        marks = len(w.canvas.redpen.marks)
+        undo1 = len(w.canvas.undo_stack)
+        wait_idle(self.qapp, w, 120)
+        wait_bg(self.qapp, w)
+        self.assertIn(name, names, "続けたら描いている絵（工程の絵）が消えて白紙になった")
+        self.assertEqual(marks, 1, "続けたら赤ペンの印が消えた")
+        self.assertEqual(undo1, undo0, "続けただけで元に戻すの手が増えた")
 
 if __name__ == "__main__":
     unittest.main()

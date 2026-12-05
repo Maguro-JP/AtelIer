@@ -40,8 +40,10 @@ class ResultsAndProgressMixin:
         q = qimage_from_pil(img)
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
-            # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない
-            self.progress_popup.set_thumb(q)
+            # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない。
+            # ポップアップの小さい絵も、Pro モードの回だけに出す（Select モードの次の案の途中の絵を出していた）
+            if self._pro_drawing():
+                self.progress_popup.set_thumb(q)
             return
         pro = self._pro_drawing()
         if not pro:
@@ -303,8 +305,10 @@ class ResultsAndProgressMixin:
         # 目に見える物を何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す。Pro モードで工程の絵がまだキャンバスに出ていない回
         # （サムネイル・アタリを描いている間）も同じで、隠したレイヤーは戻した前の絵の上に足す。前は白紙のまま残し、
         # 知らせには「キャンバスは元のままです」と出ていた。工程の絵を置いた回は白紙が変わっているので戻らない（back_from_blank が見分ける）
-        self.back_from_blank()
+        back = self.back_from_blank()
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
+        if back:
+            self._mark_back()   # 前の絵の上に隠したレイヤーを足しても、再開するときは白紙から描く
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])

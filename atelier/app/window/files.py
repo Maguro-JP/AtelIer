@@ -173,17 +173,29 @@ class FilesMixin:
         w, h = size or self.size_pick.currentData()
         self.new_blank(w, h)
         c = self.canvas
-        self._blank_turn = (c.undo_stack[-1], self._layer_keys()) if had and c.undo_stack else None
+        self._blank_turn = (c.undo_stack[-1], self._canvas_keys()) if had and c.undo_stack else None
 
     def _layer_keys(self) -> list:
         return [(id(layer), layer.image.cacheKey()) for layer in self.canvas.layers]
 
-    def _blank_untouched(self) -> bool:
-        """描く仕事が作った白紙が、そのまま（利用者が描いていない・何も置いていない）か"""
-        turn = getattr(self, "_blank_turn", None)
+    def _canvas_keys(self) -> tuple:
+        """利用者が手を入れたかを見る印（レイヤーの中身と赤ペンの印）。赤ペンの印を見ないと、白紙に印を付けても手つかずと見て
+        前の絵へ戻し、付けた印を前の絵の印に置き換えていた"""
+        pen = self.canvas.redpen
+        return self._layer_keys(), tuple(id(m) for m in pen.marks), tuple(pen.texts)
+
+    def _canvas_untouched(self, turn) -> bool:
         c = self.canvas
         return turn is not None and bool(c.undo_stack) and c.undo_stack[-1] is turn[0] and not c.redo_stack \
-            and self._layer_keys() == turn[1]
+            and self._canvas_keys() == turn[1]
+
+    def _blank_untouched(self) -> bool:
+        """描く仕事が作った白紙が、そのまま（利用者が描いていない・何も置いていない）か"""
+        return self._canvas_untouched(getattr(self, "_blank_turn", None))
+
+    def _backed_untouched(self) -> bool:
+        """back_from_blank で前の絵へ戻したあと、キャンバスがそのまま（利用者が手を入れていない）か"""
+        return self._canvas_untouched(getattr(self, "_back_turn", None))
 
     def back_from_blank(self) -> bool:
         """描く仕事が絵を 1 枚も置かずに終わった（落ちた・止めた）。白紙がそのままなら、白紙にした 1 手を戻して前の絵・印・保存先に戻す
@@ -194,6 +206,7 @@ class FilesMixin:
             return False
         back = self._blank_untouched()
         self._blank_turn = None
+        self._back_turn = None
         if not back:
             return False
         c = self.canvas
@@ -204,7 +217,14 @@ class FilesMixin:
         c.history_changed.emit()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
+        self._mark_back()
         return True
+
+    def _mark_back(self):
+        """前の絵へ戻した印を今のキャンバスで付け直す。一時停止で戻した回を再開するときだけ白紙にし直す（resume_paused）。
+        止めた回は戻したあとに止めた所までの絵を隠したレイヤーに足すので、足したあとにも呼ぶ"""
+        c = self.canvas
+        self._back_turn = (c.undo_stack[-1], self._canvas_keys()) if c.undo_stack else None
 
     def save_project(self, ask: bool = False, wait: bool = False) -> bool:
         """作業ファイル（レイヤー・赤ペンの印ごと）に保存する。初めてか ask なら置き場を聞く。
@@ -445,9 +465,12 @@ class FilesMixin:
         self.stop_button.setEnabled(True)
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
         size = tuple(job["size"]) if job.get("size") else self.size_pick.currentData()
-        # 続きも「新規」で描く仕事なので白紙から描く。一時停止で落ちた回は前の絵へ戻しているので、白紙にしないと
-        # Pro モードの筆の出発点が前の絵になった
-        self.blank_for_new_drawing(size)
+        # 一時停止で落ちて前の絵へ戻した回は、続きも「新規」で描く仕事なので白紙から描く（白紙にしないと Pro モードの筆の出発点が
+        # 前の絵になった）。工程の問いの続き（続ける・構図から描き直す・言葉を足す・赤ペン）は、描いている絵のレイヤーと
+        # 赤ペンの印がキャンバスに残っているので白紙にしない（白紙にすると描いている絵と印が消え、元に戻すの手も増えた）
+        if self._backed_untouched():
+            self.blank_for_new_drawing(size)
+        self._back_turn = None
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio

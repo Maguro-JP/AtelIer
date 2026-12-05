@@ -300,13 +300,15 @@ class AiDrawingMixin:
                     != QMessageBox.Yes:
                 self.ai_panel.use_ref.setChecked(False)   # 取らないなら、参考画像なしで描く
         self.offer_two_stage_parts()
+        # 前の回の選ぶ窓が開いたままなら、下描きと囲みを取る前に片付ける（どれも採用しなかった扱いで前の絵へ戻す）。
+        # 取ってから片付けると、模型には白紙が渡り、画面には前の絵が見えていた
+        self._dismiss_pick()
         mode = self.mode.currentIndex()
         base = qimage_to_pil(self.canvas.flatten()) if mode in (1, 2) else None
         regions = self.fix_regions(text) if mode == 2 else None
         seeds = self.ai_panel.seeds()
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
         # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
-        self._dismiss_pick()   # 前の回の選ぶ窓が開いたままなら片付ける（どれも採用しなかった扱い）
         if mode == 0:
             self.blank_for_new_drawing()   # 全く違う絵は白紙から描く。前の絵に重ねない（前の絵は元に戻すで戻る）
         else:
