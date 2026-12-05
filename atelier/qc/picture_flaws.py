@@ -16,6 +16,11 @@ SEE_THROUGH_BAND = 0.035   # 縁を縦にこの高さ（絵の高さの割合）
 SEE_THROUGH_SHARE = 0.5    # 帯の縁のうち、輪郭も色の差も無い縁がこの割合以上なら、その帯は透けている
 SEE_THROUGH_RUN = 0.05     # 透けた帯が続く高さ（絵の高さの割合）がこれ以上なら崩れ
 SEE_THROUGH_EDGE = 0.2     # 背景に接する脚の縁の画素が、絵の高さのこの割合より少なければ読めない（脚がほとんど写っていない）
+SKIN = (11, 14, 15)        # 部位分けの顔・左腕・右腕。同じ人の肌の色を測る所
+SEE_THROUGH_SKIN_FADE = 0.1    # 縁の内側の色が、肌の色から背景の色へ寄った割合がこれ未満なら、脚は背景と混ざっていない
+SEE_THROUGH_SKIN_OFF = 15      # 寄る向きから外れた色の差の上限。これ以上なら脚は肌の色で塗られていない（タイツなど）ので見分けない
+SEE_THROUGH_SKIN_REACH = 20    # 背景の色が肌の色からこの差以上離れているときだけ見分ける（近いと混ざったかどうかが分からない）
+SEE_THROUGH_SKIN_PIXELS = 200  # 顔と腕の画素がこの数より少なければ、肌の色を測らない
 
 TEXT_ROW_MOST = 0.03       # 文字 1 つの高さの上限（絵の高さの割合）
 TEXT_CHARS = 7             # 横に並ぶ小さな塊がこの数以上で、文字の行と見る
@@ -74,6 +79,15 @@ def see_through(image, parts) -> dict:
     color = np.sqrt(((inside - outside) ** 2).sum(1))
     line = np.minimum(inside.mean(1), outside.mean(1)) - darkest[ys, xs]
     weak = (line < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR)
+    skin_at = ndimage.binary_erosion(np.isin(p, SKIN), iterations=2)
+    if skin_at.sum() >= SEE_THROUGH_SKIN_PIXELS:
+        skin = np.median(a[skin_at], axis=0)
+        toward = outside - skin
+        reach2 = np.maximum((toward ** 2).sum(1), 1e-6)
+        t = ((inside - skin) * toward).sum(1) / reach2
+        off = np.sqrt((((inside - skin) - t[:, None] * toward) ** 2).sum(1))
+        own = (reach2 >= SEE_THROUGH_SKIN_REACH ** 2) & (t < SEE_THROUGH_SKIN_FADE) & (off < SEE_THROUGH_SKIN_OFF)
+        weak &= ~own
     h = a.shape[0]
     band = max(4, int(h * SEE_THROUGH_BAND))
     bad_bands = []

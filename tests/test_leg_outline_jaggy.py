@@ -4,7 +4,9 @@
 直しが部位分けの 2 値の縁の 1 画素を黒くして、脚の縁に階段（ジャギー）の黒い線を描き足し、奇麗な絵を壊した。
 門（phase_dirt.admit）も、縁のギザギザを絵全体の縁に対する割合で見ていたので、この線を通した。
 0.1.135 で直したのは直し方と門で、透けの物差し（picture_flaws.see_through）は 0.1.134 のままにしている。
+物差しは B-150 で、脚の縁の内側が同じ人の顔と腕の肌の色のまま（背景の色へ寄っていない）縁を透けから外した。
 ここでは合成の絵で次を確かめる（本物の絵はリポジトリに入れない）。
+(a) 顔と腕のある絵で、肌の色のまま塗った脚が近い色の壁の前に立つだけの絵は、透けと読まない（B-150）
 (b) 背景の模様が脚の中に続いている絵や、脚の色が壁へ溶けている絵（本当に透けた絵）は、今の物差しで透けと読む。
     物差しを変えるときに、読めていた透けを読めなくしないための見張り
 (c) 線を強調しない画風の頼みでは、透けの直しが脚の縁に線を描き足さない（囲みの描き直しに回す）
@@ -79,6 +81,19 @@ def painted(stripes=False, ghost=False, dots=False, show=0.5, wall=WALL, brick=F
     return im, np.asarray(pm)
 
 
+def with_skin(image, parts_arr, skin=SKIN):
+    """顔と両腕を肌の色で足した絵と部位分け（本物の部位分けにある 11・14・15 の所）"""
+    im = image.copy()
+    pm = Image.fromarray(np.array(parts_arr))
+    d, pdw = ImageDraw.Draw(im), ImageDraw.Draw(pm)
+    w, h = im.size
+    for box, lab in (([w * 0.42, h * 0.05, w * 0.58, h * 0.19], 11), ([w * 0.22, h * 0.22, w * 0.28, h * 0.48], 14),
+                     ([w * 0.72, h * 0.22, w * 0.78, h * 0.48], 15)):
+        d.ellipse(box, fill=skin)
+        pdw.ellipse(box, fill=lab)
+    return im, np.asarray(pm)
+
+
 def stair_line(image, parts_arr, box):
     """前の版の直し（部位分けの 2 値の縁の 1 画素を out*0.42-6 にする）。門が拾うかを見るための再現"""
     from scipy import ndimage
@@ -100,6 +115,23 @@ def darkened(before, after, by=60):
 
 
 class SeeThroughReadingTest(unittest.TestCase):
+    def test_a_skin_colored_leg_before_a_near_colored_wall_is_not_see_through(self):
+        """本物の回の影の工程の絵（B-150）と同じ形。脚は顔と腕と同じ肌の色で塗られていて、壁の色との差は 33 ほど、輪郭線は無い。
+        直す前の物差しは縦 300 画素ほどを透けと読み、直しが空振りして回が終わらなかった"""
+        im, parts = with_skin(*painted())
+        got = pf.see_through(im, parts)
+        self.assertTrue(got["readable"], got)
+        self.assertFalse(got["bad"], got)
+
+    def test_a2_see_through_is_still_read_when_face_and_arms_are_there(self):
+        """顔と腕のある絵でも、脚の色が壁の色へ寄った透け（薄い 0.35 も、模様のある壁も）は、直す前と同じく透けと読む"""
+        for kw in (dict(show=0.35), dict(show=0.7), dict(show=0.7, wall=(120, 140, 200)),
+                   dict(show=0.7, wall=(230, 230, 225), brick=True), dict(show=0.35, stripes=True),
+                   dict(show=0.35, dots=True), dict(show=0.5, dots=True)):
+            with self.subTest(**kw):
+                im, parts = with_skin(*painted(ghost=True, **kw))
+                self.assertTrue(pf.see_through(im, parts)["bad"], pf.see_through(im, parts))
+
     def test_b_background_lines_through_the_leg_are_see_through(self):
         im, parts = painted(stripes=True, ghost=True)
         got = pf.see_through(im, parts)
