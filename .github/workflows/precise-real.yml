@@ -37,6 +37,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
           # 窓の部品。言葉の模型の取得（Fetcher）と設定（QSettings）がアプリと同じ道を通るのに要る。アプリの初めての起動が入れる版と同じ
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1   # PySide6 の QtWidgets が読む（atelier-e2e と同じ）
           pip install -q PySide6-Essentials==6.9.3
           # 言葉の模型を動かす部品。アプリの初めての起動（atelier/models/first_setup.py の Fetcher._words）と同じ物を、
           # 同じ置き場（ATELIER_HOME/llm/lib）へ入れる。組み済みの配布物だけを使う（元から組むと数十分かかる）
