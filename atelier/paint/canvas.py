@@ -219,6 +219,10 @@ class Canvas(QGraphicsView):
         self.undo_names: list[str] = []
         self.redo_names: list[str] = []
         self.redo_stack: list[tuple] = []
+        # 窓の保存先（作業ファイル・開いた画像の道）を読む関数と戻す関数の組。窓が渡す（無いときは保存先を積まない）。
+        # 絵が丸ごと替わる 1 手（snapshot_all の whole）に保存先も積み、元に戻すで前の絵に戻ったら保存先も前の物に戻す。
+        # 戻さないと保存先が開いた作業ファイルのまま残り、続けて保存すると、開いた作業ファイルを前の絵で確かめも無く上書きした
+        self.file_state = None
         self.last: QPointF | None = None
         self.pressure = 1.0
         self._stroke_pressure: float | None = None   # 線の中で、前の区切りの終わりの筆圧（区切りの中でなめらかに変える）
@@ -787,19 +791,23 @@ class Canvas(QGraphicsView):
     def snapshot(self):
         self._push(("one", self.current, QImage(self.layers[self.current].image)))
 
-    def snapshot_all(self, marks: bool = False):
-        """並びの丸ごとを積む。marks なら赤ペンの印も積む（作業ファイルを開くなど、印ごと替わる操作）。
-        印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った"""
+    def snapshot_all(self, whole: bool = False):
+        """並びの丸ごとを積む。whole なら赤ペンの印と窓の保存先も積む（作業ファイルを開くなど、絵が丸ごと替わる操作）。
+        印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った。
+        保存先を積まないと、前の絵に戻っても保存先が開いた作業ファイルのままで、保存すると前の絵で上書きした"""
         entry = ("all", [layer.share() for layer in self.layers], self.current)
-        self._push(entry + (self._marks_state(),) if marks else entry)
+        self._push(entry + (self._whole_state(),) if whole else entry)
 
-    def _marks_state(self) -> tuple:
+    def _whole_state(self) -> tuple:
         pen = self.redpen
-        return ([list(pts) for pts in pen.marks], list(pen.texts), list(pen.hidden), list(pen.shapes))
+        marks = ([list(pts) for pts in pen.marks], list(pen.texts), list(pen.hidden), list(pen.shapes))
+        return marks, (self.file_state[0]() if self.file_state else None)
 
-    def _put_marks(self, state: tuple):
-        """積んでおいた赤ペンの印に替える。印の元に戻す・やり直すの控えは替える前の印の物なので外す（_clear_marks と同じ）"""
-        marks, texts, hidden, shapes = state
+    def _put_whole(self, state: tuple):
+        """積んでおいた赤ペンの印と保存先に替える。印の元に戻す・やり直すの控えは替える前の印の物なので外す（_clear_marks と同じ）"""
+        (marks, texts, hidden, shapes), files = state
+        if files is not None and self.file_state:
+            self.file_state[1](files)
         pen = self.redpen
         pen.undone.clear()
         pen.clear()
@@ -852,12 +860,12 @@ class Canvas(QGraphicsView):
             self.items[i].sync()
             self.changed.emit()
         else:
-            _, layers, cur, *marks = entry
-            other.append(("all", [layer.share() for layer in self.layers], self.current, *([self._marks_state()] if marks else [])))
+            _, layers, cur, *whole = entry
+            other.append(("all", [layer.share() for layer in self.layers], self.current, *([self._whole_state()] if whole else [])))
             self.layers, self.current = layers, cur
             self.rebuild()
-            if marks:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
-                self._put_marks(marks[0])
+            if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
+                self._put_whole(whole[0])
 
     def undo(self):
         # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）
