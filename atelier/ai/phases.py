@@ -457,6 +457,47 @@ def _worse(before, after, margin: float = 0.5) -> bool:
     return _severity(after) > _severity(before) + margin or _hands_worse(before, after)
 
 
+# 責任の判定で、崩れの場所を枠で持つ項目と、その枠の種類（measure の regions の種類）。ここに無い項目は場所が分からない
+PLACED_KINDS = {"手": ("hand",), "足": ("foot",), "顔": ("face",), "位置ずれ": ("part",)}
+_PLACED_HEAD = re.compile(r"^(手|足) ?\d+ ?[:：]")
+
+
+def _changed_box(before, after, grow: int):
+    """直す前と後の絵で画素の変わった所を囲む枠を、grow 画素広げて返す（[x0, y0, x1, y1]、x1・y1 は含まない）。
+    大きさが違う・変わった所が無いときは、場所が分からないので None"""
+    import numpy as np
+    if not hasattr(before, "convert") or not hasattr(after, "convert") or before.size != after.size:
+        return None
+    d = np.abs(np.asarray(before.convert("RGB"), dtype=np.int16) - np.asarray(after.convert("RGB"), dtype=np.int16)).max(axis=2) > 0
+    if not d.any():
+        return None
+    ys, xs = np.nonzero(d)
+    w, h = after.size
+    return [max(0, int(xs.min()) - grow), max(0, int(ys.min()) - grow),
+            min(w, int(xs.max()) + 1 + grow), min(h, int(ys.max()) + 1 + grow)]
+
+
+def _boxes_meet(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _blamed(item, flaws, after_regions, before_regions, mended) -> bool:
+    """増えた崩れ（項目 item、直した後の文 flaws）を直しの責任にするか。責任にしないのは、直した後の絵で崩れの場所が
+    枠で分かり、その枠と直す前の絵の同じ種類の枠（直しで消えた手など）がどれも直した所（mended）と重ならないときだけ。
+    場所の分からない崩れ（枠を持たない項目、番号の無い手・足の文、直した後の絵に枠の無い崩れ）、直した所の分からない
+    直しは、今まで通り責任にする"""
+    kinds = PLACED_KINDS.get(item)
+    if kinds is None or mended is None:
+        return True
+    if item in ("手", "足") and any(not _PLACED_HEAD.match(str(f)) for f in flaws):
+        return True
+    after = [b for b, t in (after_regions or ()) if t in kinds]
+    if not after:
+        return True
+    boxes = after + [b for b, t in (before_regions or ()) if t in kinds]
+    return any(_boxes_meet([int(c) for c in b], mended) for b in boxes)
+
+
 def _compare_severity(flaws) -> float:
     """土台（最初の一発の絵）と最後の絵を比べるための重さ。
     ゴミの文だけは、埋まった個数を数えず 1 件として数える。ゴミの検品は線の欠片まで
@@ -2954,6 +2995,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             afterby = res.get("by_item") or {}
                             others_worse = [k2 for k2, fl in afterby.items()
                                             if k2 != item and _worse(beforeby.get(k2, []), fl)]
+                            if others_worse:
+                                # 戻すのは、増えた崩れの場所が直した所（変わった画素を GROW 広げた範囲）と重なるときだけ。
+                                # 離れた所の崩れの増え方は検品の揺れで、この直しの責任ではない（本物の回で、端の帯だけを
+                                # ならした端の筋の直しが、離れた手の崩れの揺れで 2 回戻された）。増えた崩れは消さずに
+                                # 残り（got_flaws と res は直した後の絵の検品のまま）、次の確かめで測り直す
+                                mended = _changed_box(before[1].get("image"), st.get("image"), GROW)
+                                away = [k2 for k2 in others_worse
+                                        if not _blamed(k2, afterby[k2], res.get("regions"), before[0].get("regions"), mended)]
+                                if away:
+                                    say(f"「{item}」の直しのあとに「{'、'.join(away)}」の崩れが増えましたが、直した所から離れているので、"
+                                        "直しは採り、増えた崩れは残して次の確かめで測り直します")
+                                    s["away"] = list(away)
+                                    # この工程の先にその項目の確かめが無ければ、工程の確かめの最後に足して測り直す
+                                    # （確かめの済んだ項目の崩れが、直しの採られたあと誰にも測られずに残らないように）
+                                    again = [k2 for k2 in away if k2 in (res.get("covers") or ())
+                                             and plan.last_pending(("check", "recheck"), i, k2) is None]
+                                    if again:
+                                        old = plan.need()
+                                        plan.insert([step("check", i, k2, visit=visits[i]) for k2 in again], plan.end_of_phase(i))
+                                        grew(old)
+                                others_worse = [k2 for k2 in others_worse if k2 not in away]
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
