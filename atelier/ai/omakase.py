@@ -295,7 +295,6 @@ class Omakase:
                    strength: float = 0.6, stage: str = "直し", attempt: int = 0):
         """落ちた部位を、その部位が得意な模型で囲みの中だけ直す。失敗したら次候補へ進む"""
         from PIL import Image
-        from atelier.qc import hand_check as handcheck
         cands = self.plan.fix.get(kind, [])
         cands = [c for c in cands if c[0].repo != avoid_repo] + [c for c in cands if c[0].repo == avoid_repo]
         if not cands:
@@ -306,9 +305,9 @@ class Omakase:
         self._note(say, f"{KIND_ASPECT[kind]}の{stage}", m, why)
         painter = self.painter_for(m)
         mask = _mask(image.size, boxes)
-        from atelier.qc import original_qc as origqc
-        words = handcheck.FIX_WORDS.get(kind) or origqc.FIX_WORDS.get(kind, "")
-        out = painter.redraw(f"{self._prompt(prompt_text, m)}, {words}", seed, image, mask, strength=strength)
+        # 渡す言葉は頼みの訳（と利用者が選んだ画風）のまま。決まった直しの言葉（five fingers など）を足すと、
+        # 利用者が書いていない言葉が模型に渡る。Pro モードの囲み・2 段の手の直し・AI モードの直しの輪と同じ決まり
+        out = painter.redraw(self._prompt(prompt_text, m), seed, image, mask, strength=strength)
         # 囲みの外は 1 画素も変えない（模型の直しが外へ漏れても、元の絵を戻す）
         return Image.composite(out.convert(image.mode), image, mask), m
 
