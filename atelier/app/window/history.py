@@ -261,7 +261,10 @@ class HistoryMixin:
                 return False
         c = self.canvas
         if not getattr(self, "work_key", None) and c.layers:
-            c.snapshot_all()   # 鍵（None）も一緒に積む。元に戻すでこの絵へ戻れば鍵も外れ、開いた絵の作業にこの絵を書かない
+            # 鍵（None）も一緒に積む。元に戻すでこの絵へ戻れば鍵も外れ、開いた絵の作業にこの絵を書かない。
+            # 絵が丸ごと替わるので赤ペンの印と保存先も積む（作業ファイルを開くときと同じ whole）。積まないと、大きさの違う絵へ戻ると
+            # rebuild が印を消してやり直しても戻らず、同じ大きさなら開いた絵の印が描いていた絵に残った
+            c.snapshot_all(whole=True)
             u, un, r, rn = undo if undo is not None else ((), (), (), ())
             undo = (list(c.undo_stack) + list(u), list(c.undo_names) + list(un), list(r), list(rn))
         workkeep.apply(c, state, undo)
