@@ -357,7 +357,9 @@ class Canvas(QGraphicsView):
         img = _load(path)
         keep = bool(self.layers)
         if keep:
-            self.snapshot_all()
+            # 絵が丸ごと替わるので赤ペンの印と保存先も積む（whole）。積まないと、元に戻すで前の絵へ戻っても印が戻らず
+            # （大きさが違えば rebuild も消す）、保存先も開いた画像のまま残った
+            self.snapshot_all(whole=True)
         self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1, keep_undo=keep)
 
     def replace_with_image(self, path: str, name: str = "AI の絵"):
@@ -368,7 +370,9 @@ class Canvas(QGraphicsView):
         if not self.layers:
             self._reset([Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)], 1)
             return
-        self.snapshot_all()
+        # 消す前の印と保存先も積む（show_image と同じ）。積まないと、元に戻すで前の絵へ戻っても印が戻らず、
+        # 戻った絵から別の絵へ移ると、その絵の作業の印を空で上書きした
+        self.snapshot_all(whole=True)
         self._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない
         self.layers = [Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)]
         self.current = 1
@@ -389,7 +393,8 @@ class Canvas(QGraphicsView):
         resized = (img.width(), img.height()) != self.size_px()
         if not replace and resized:
             return self.add_image_layer(path, name)   # 大きさだけ違う結果は、キャンバスに合わせて一番上に重ねる
-        self.snapshot_all(whole=whole)
+        # 置き換えるときは印を消すので、印と保存先も積む（replace_with_image と同じ）。呼び手が whole を付けたときも積む
+        self.snapshot_all(whole=whole or replace)
         if replace:   # 一番下は透明の土台、その上に結果（replace_with_image と同じ並び）
             self._clear_marks()
             self.layers = [Layer("レイヤー 1", blank(img.width(), img.height())), Layer(name, img)]
