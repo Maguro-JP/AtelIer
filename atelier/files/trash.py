@@ -34,11 +34,14 @@ class Trash:
     def __init__(self, root: Path):
         self.root = Path(root)
 
-    def put(self, paths: list[str], library_items: list[dict] | None = None, label: str = "") -> str | None:
-        """絵（と付属のファイル）をごみ箱へ移す。移した 1 回分の名前を返す。移す物が無ければ None"""
+    def put(self, paths: list[str], library_items: list[dict] | None = None, label: str = "",
+            with_companions: bool = True) -> str | None:
+        """絵（と付属のファイル）をごみ箱へ移す。移した 1 回分の名前を返す。移す物が無ければ None。
+        with_companions を外すと、渡した物だけを移す（置き場の片付けでは、名前が「消す物.」で始まるだけの
+        AtelIer の設定（refsets.json など）を付属と取り違えて一緒に移していた）"""
         files = []
         for p in paths:
-            for f in companions(p):
+            for f in (companions(p) if with_companions else ([Path(p)] if Path(p).exists() else [])):
                 if f not in files:
                     files.append(f)
         from atelier.ai.finishers import record_dir
