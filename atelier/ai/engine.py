@@ -1290,6 +1290,16 @@ DANGER_NOTE = ("描いている途中にメモリが危ないところまで来�
                "途中の絵は出力の置き場に残しました。ほかのアプリを閉じるか、描く大きさを小さくしてください")
 
 
+def carry_lora(old, new):
+    """模型を替えた描き手に、利用者が AI の欄で選んだ自分の作風の LoRA と強さを写す。
+    アプリが描き手に LoRA を入れるのは設定から Studio を作るときと LoRA の欄を変えたときだけなので、
+    替える所で写さないと、欄には LoRA が選ばれたまま LoRA の無い描き手で描いていた（替える所は禁止ワードだけを写していた）。
+    系統の合わない LoRA は描くときに loralib.apply が外して理由を知らせるので、ここでは選ばない"""
+    for key in ("lora", "lora_scale"):
+        if hasattr(old, key):
+            setattr(new, key, getattr(old, key))
+
+
 class Painter:
     """絵の模型で描く。模型は最初の 1 枚のときに 1 回だけ読む。キャンバスの絵を元に描き直すこともできる"""
 
@@ -2270,6 +2280,10 @@ class Studio:
                 # おまかせ・お気に入りで描き手を替えると、新しい描き手は人物の禁止ワードを足した物を引き継ぐ。
                 # 前の描き手だけを戻すと、人物の禁止ワードが新しい描き手に残り、次の頼みから毎回模型に渡った
                 q.avoid = avoid0
+            if q is not p and lora0 is not None and not lora0 and ch.get("lora") and getattr(q, "lora", None) == ch["lora"]:
+                # 人物の LoRA も同じく、替えた描き手に引き継いだ分をこの 1 回で戻す。
+                # 入れた人物の LoRA のままのときだけ戻す（描く途中に LoRA の欄で選び直した値は、替えた描き手に入るので消さない）
+                q.lora = lora0
 
     def _reset_draw_record(self):
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）
@@ -2350,10 +2364,12 @@ class Studio:
             if m is not None:
                 if m.repo != self.painter.model:
                     avoid = getattr(self.painter, "avoid", "")
+                    old = self.painter
                     if hasattr(self.painter, "unload"):
                         self.painter.unload()   # 2 つの模型を同時にメモリに置かない（前の模型を確かに降ろしてから次を読む）
                     self.painter = Painter(m.repo, m.steps, guidance=m.guidance)   # 前の模型は捨ててメモリを空ける
                     self.painter.avoid = avoid   # AI の欄の禁止ワードを引き継ぐ（替えた模型で禁止ワードが消えていた）
+                    carry_lora(old, self.painter)   # LoRA も引き継ぐ（替えた模型で自分の作風の LoRA が黙って外れていた）
                     self.painter.on_note, self.painter.partial_dir = say, self.out
                 self.chosen = (m.name, why)   # 画面の「絵の模型: おまかせ（…）」に出す
                 say(f"絵の模型: {m.name}（{why}）")
@@ -2638,12 +2654,14 @@ class Studio:
         return {"left": left, "checked": checked, "hands": hands}
 
     def _swap_painter(self, m, say=lambda msg: None):
-        """絵の模型を替える。前の模型は降ろしてから読み、禁止ワードは引き継ぐ"""
+        """絵の模型を替える。前の模型は降ろしてから読み、禁止ワードと LoRA は引き継ぐ"""
         avoid = getattr(self.painter, "avoid", "")
+        old = self.painter
         if hasattr(self.painter, "unload"):
             self.painter.unload()
         self.painter = Painter(m.repo, m.steps, guidance=m.guidance)
         self.painter.avoid = avoid
+        carry_lora(old, self.painter)
         self.painter.on_note, self.painter.partial_dir = say, self.out
 
     def _two_parts_ready(self, say=lambda m: None) -> bool:
@@ -2728,10 +2746,12 @@ class Studio:
                     continue
                 say(f"{why[-1]}。{m.name} に替えて描きます")
                 avoid = getattr(self.painter, "avoid", "")
+                old = self.painter
                 if hasattr(self.painter, "unload"):
                     self.painter.unload()
                 self.painter = Painter(m.repo, m.steps, guidance=m.guidance)
                 self.painter.avoid = avoid
+                carry_lora(old, self.painter)
                 self.chosen = (m.name, "前の模型で描けなかったので替えた")
                 over = dict(size=low_memory_size(size0)) if heavy else {}
             else:
