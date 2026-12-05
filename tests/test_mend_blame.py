@@ -91,6 +91,23 @@ class BlameByPlaceTest(unittest.TestCase):
         self.assertTrue(phases._boxes_meet([0, 0, 10, 10], [9, 9, 20, 20]))
         self.assertFalse(phases._boxes_meet([0, 0, 10, 10], [10, 0, 20, 10]))
 
+    def test_unplaced_face_and_detached_texts_still_revert(self):
+        # 枠を返さない検品の文（体の検品の「顔の外に目」、ポーズの検品の「手首も腰から離れている」）は、同じ項目の枠が
+        # 離れた所にあっても場所が分からない崩れ。前の版と同じく直しの責任にする（見逃しを増やさない）
+        mended = [65, 0, 191, 96]
+        far_face = [([220, 40, 250, 70], "face")]
+        far_part = [([220, 40, 250, 70], "part")]
+        self.assertTrue(phases._blamed("顔", ["顔: 目が描かれていない（顔の無い人に読める）", "顔の外に目（eye）"],
+                                       far_face, far_face, mended))
+        self.assertTrue(phases._blamed("顔", ["顔が多い"], far_face, far_face, mended))
+        self.assertTrue(phases._blamed("位置ずれ", ["体から離れている物がある（1 個）",
+                                                 "手を腰に当てる姿勢を頼んだが、どちらの手首も腰から離れている"],
+                                       far_part, far_part, mended))
+        # 顔の検品・離れた物の検品の文だけで、枠が直した所から離れていれば、直しの責任にしない
+        self.assertFalse(phases._blamed("顔", ["顔: 目が描かれていない（顔の無い人に読める）", "顔 1: 目が足りない"],
+                                        far_face, far_face, mended))
+        self.assertFalse(phases._blamed("位置ずれ", ["体から離れている物がある（1 個）"], far_part, far_part, mended))
+
 
 if __name__ == "__main__":
     unittest.main()

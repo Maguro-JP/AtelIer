@@ -459,7 +459,10 @@ def _worse(before, after, margin: float = 0.5) -> bool:
 
 # 責任の判定で、崩れの場所を枠で持つ項目と、その枠の種類（measure の regions の種類）。ここに無い項目は場所が分からない
 PLACED_KINDS = {"手": ("hand",), "足": ("foot",), "顔": ("face",), "位置ずれ": ("part",)}
-_PLACED_HEAD = re.compile(r"^(手|足) ?\d+ ?[:：]")
+# 枠を返す検品の文の頭。項目の文がどれもこの頭で始まるときだけ、崩れの場所が枠で分かるとする。同じ項目でも枠を返さない
+# 検品の文（体の検品の「顔の外に目」「顔が多い」、ポーズの検品の「…手首も腰から離れている」）は場所が分からない
+_PLACED_HEAD = {"手": re.compile(r"^手 ?\d+ ?[:：]"), "足": re.compile(r"^足 ?\d+ ?[:：]"),
+                "顔": re.compile(r"^顔 ?\d* ?[:：]"), "位置ずれ": re.compile(r"^体から離れている物がある")}
 
 
 def _changed_box(before, after, grow: int):
@@ -484,12 +487,12 @@ def _boxes_meet(a, b) -> bool:
 def _blamed(item, flaws, after_regions, before_regions, mended) -> bool:
     """増えた崩れ（項目 item、直した後の文 flaws）を直しの責任にするか。責任にしないのは、直した後の絵で崩れの場所が
     枠で分かり、その枠と直す前の絵の同じ種類の枠（直しで消えた手など）がどれも直した所（mended）と重ならないときだけ。
-    場所の分からない崩れ（枠を持たない項目、番号の無い手・足の文、直した後の絵に枠の無い崩れ）、直した所の分からない
+    場所の分からない崩れ（枠を持たない項目、枠を返す検品の頭で始まらない文、直した後の絵に枠の無い崩れ）、直した所の分からない
     直しは、今まで通り責任にする"""
     kinds = PLACED_KINDS.get(item)
     if kinds is None or mended is None:
         return True
-    if item in ("手", "足") and any(not _PLACED_HEAD.match(str(f)) for f in flaws):
+    if any(not _PLACED_HEAD[item].match(str(f)) for f in flaws):
         return True
     after = [b for b, t in (after_regions or ()) if t in kinds]
     if not after:
