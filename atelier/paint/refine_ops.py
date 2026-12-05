@@ -17,7 +17,9 @@ from atelier.paint.stroke_marks import dilate, label
 from atelier.paint.stroke_paths import cell_size, pieces, trace
 from atelier.paint.tool_ops import ink_mask, rgb_on_white, stroke_to_op
 
-DRAWN_ALPHA = 48     # 描いた線とみるレイヤーの濃さ（0〜255）
+DRAWN_ALPHA = 48     # 描いた線とみるレイヤーの濃さ（0〜255）。手本に無い所へ描いたか（extra）はこの薄さから数える
+COVER_ALPHA = 200    # 手本の線を覆ったとみる濃さ。48 で数えると、1 画素の細いペンが 2 画素の線の真ん中に薄く引いただけで
+                     # 「覆った」になり、見た目は灰色の細い線なのに近さが 100% と出た
 LINE_TOL = 2         # 手本の線からこの画素までは「線の上」とみる（線の縁の揺れ）
 COLOR_TOL = 24       # 色の差（各色の差の最大）がこれ以下なら合っている
 REGION_MIN = 10      # 手本と下の見え方の差がこれより大きい所を「塗る所」とみる
@@ -28,6 +30,20 @@ ERASE_MARGIN = 2.0     # 消しゴムを消す線より広くする幅（直径�
 
 def target_ink(sample) -> np.ndarray:
     return ink_mask(rgb_on_white(sample))
+
+
+CORE_DROP = 55       # 手本の線のうち、紙よりこれだけ暗い所は線の芯。芯は描いた線がその画素の上で濃くないと覆ったとみない
+                     # （線の縁の薄い所は 1 画素の揺れを許す）
+
+
+def covered(layer_rgba: np.ndarray, sample) -> np.ndarray:
+    """手本の線の画素のうち、描いた線が覆っている所（bool）。芯は同じ画素で COVER_ALPHA 以上、縁は 1 画素のまわりで"""
+    A = rgb_on_white(sample).astype(np.float32)
+    lm = A[..., 0] * 0.299 + A[..., 1] * 0.587 + A[..., 2] * 0.114
+    t = target_ink(sample)
+    core = t & (lm < float(np.percentile(lm, 90)) - CORE_DROP)
+    strong = layer_rgba[..., 3] >= COVER_ALPHA
+    return (core & strong) | (t & ~core & dilate(strong, 1))
 
 
 def drawn_ink(layer_rgba: np.ndarray) -> np.ndarray:
@@ -44,7 +60,7 @@ def score_lines(layer_rgba: np.ndarray, sample) -> dict:
     t = target_ink(sample)
     d = drawn_ink(layer_rgba)
     n = max(1, int(t.sum()))
-    cover = float((t & dilate(d, 1)).sum()) / n
+    cover = float(covered(layer_rgba, sample).sum()) / n
     extra = float((d & ~dilate(t, LINE_TOL)).sum()) / n
     return {"cover": round(cover, 4), "extra": round(extra, 4), "error": round((1 - cover) + extra, 4)}
 
@@ -65,16 +81,18 @@ def score_colors(visible_rgb: np.ndarray, sample, region: np.ndarray) -> dict:
             "error": round((1 - close) + outside, 4)}
 
 
-def _erase_ops(mask: np.ndarray, width: int, cap: float, start) -> list:
-    """消す所（bool）を、消しゴムでなぞるストロークにする。小さい外れ（SPECK 画素未満）はなぞらない"""
+def _erase_ops(mask: np.ndarray, width: int, cap: float, start, keep=None) -> list:
+    """消す所（bool）を、消しゴムでなぞるストロークにする。小さい外れ（SPECK 画素未満）はなぞらない。
+    keep（残す画素）を渡すと、消しゴムの先をそこに掛けない（tool_fit.fit_ops。届く所では細い先に替え、それでも届けば上げる）。
+    掛けると、はみ出しを消すときに隣の正しい色まで削り、また描き直すことになった"""
     if mask.sum() < SPECK:
         return []
     lab, n = label(mask)
     if n:
         sizes = np.bincount(lab.ravel(), minlength=n + 1)
-        keep = sizes >= SPECK
-        keep[0] = False
-        mask = keep[lab]
+        big = sizes >= SPECK
+        big[0] = False
+        mask = big[lab]
     if not mask.any():
         return []
     key = np.where(mask, 0, -1).astype(np.int32)
@@ -87,6 +105,11 @@ def _erase_ops(mask: np.ndarray, width: int, cap: float, start) -> list:
             # 次の回でも細い残りをなぞるだけで減らなくなった
             op.size += ERASE_MARGIN
             ops.append(op)
+    if ops and keep is not None and keep.any():
+        from atelier.paint.brush import PRESETS
+        from atelier.paint.tool_fit import distance_to, fit_ops
+        room = distance_to(keep, max(op.size for op in ops) / 2.0 + 3)
+        ops = fit_ops(ops, room, {b.name: b for b in PRESETS})
     return ops
 
 
@@ -97,8 +120,9 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
     h, w = t.shape
     cap = max(1.0, 6.0 / (1 + round_no))
     extra = d & ~dilate(t, LINE_TOL)
-    ops = _erase_ops(extra, w, max(2.0, cap * 2), start)
-    missing = t & ~dilate(d, 1)
+    keep = (layer_rgba[..., 3] > 0) & ~extra
+    ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
+    missing = t & ~covered(layer_rgba, sample)
     if missing.sum() >= SPECK:
         ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=missing)
     return ops
@@ -112,7 +136,8 @@ def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str
     h, w = region.shape
     bad = np.abs(vis.astype(np.int16) - A.astype(np.int16)).max(axis=2) > COLOR_TOL
     cap = max(2.0, 40.0 / (1 + round_no))
-    ops = _erase_ops(bad & ~region & (layer_rgba[..., 3] > 0), w, cap, start)
+    spill = bad & ~region & (layer_rgba[..., 3] > 0)
+    ops = _erase_ops(spill, w, cap, start, (layer_rgba[..., 3] > 0) & ~spill & ~bad)
     fix = bad & region
     if fix.sum() >= SPECK:
         # 消す所を消したあとの見え方から塗り直す（消した所は下の見え方に戻る）

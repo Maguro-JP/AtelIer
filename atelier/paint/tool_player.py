@@ -34,14 +34,25 @@ class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
     sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None):
         self.sample = rgb_on_white(sample)
+        if kind == "fill":
+            # 塗りの手本は、筆で出せない 1〜2 画素のざらつきをならした物（fill_ops.smooth_colors）。近さもこの手本で測る
+            # （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）
+            from atelier.paint.fill_ops import smooth_colors
+            self.raw = self.sample
+            self.sample = smooth_colors(self.sample)
         self.kind, self.tool, self.color = kind, tool, color
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
         self.region = region_of(self.sample, self.below) if kind == "fill" else None
+        # 描くレイヤーに先に描いてある物（同じ工程の描き直し、描き終わりの絵を前の工程のレイヤーにそろえるとき）。
+        # あれば、初めから全部を描き直さず、比べて違う所だけを消して描き足す（全部を描き直すと、同じ線や色をもう一度なぞった）
+        self.existing = existing if existing is not None and np.asarray(existing)[..., 3].any() else None
 
     def first_ops(self, start=(0.0, 0.0)) -> list:
+        if self.existing is not None:
+            return self.refine(self.existing, 0, start)
         if self.kind == "fill":
             return fill_ops(self.sample, self.below, self.tool, start=start)
         return line_ops(self.sample, self.tool, color=self.color, start=start)
@@ -57,10 +68,22 @@ class ToolJob:
         return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start)
 
 
+def near_text(scores: list) -> str:
+    """回ごとの近さ（refine_ops の score）の最後を、人に見せる 1 つの数にする。線は手本の線を覆った割合、塗りは色の合った割合"""
+    if not scores:
+        return ""
+    last = scores[-1]
+    v = last.get("cover", last.get("close"))
+    return "" if v is None else f"{round(100 * float(v))}%"
+
+
 def layer_rgba(canvas, index: int) -> np.ndarray:
     """キャンバスのレイヤーの画素（前乗算でない RGBA の uint8）"""
     from atelier.app.window.image_convert import qimage_to_pil_rgba
     return np.asarray(qimage_to_pil_rgba(canvas.layers[index].image))
+
+
+PIXEL_CENTER = 0.5   # 操作の点は画素の番号（画素の真ん中）。キャンバスの座標では画素 i は i〜i+1 なので、真ん中は i+0.5
 
 
 class ToolPlayer:
@@ -86,6 +109,7 @@ class ToolPlayer:
     def reset(self):
         self.ops: deque = deque()
         self.op = None
+        self.last_op = None      # 最後に持った操作（比べている間も、その道具の先を見せる）
         self.phase = "idle"      # idle・wait（計算待ち）・travel（上げて移る）・draw（紙に付けて描く）・done
         self.t = 0.0
         self.dur = 0.0
@@ -96,6 +120,7 @@ class ToolPlayer:
         self.round = 0
         self.scores: list = []   # 回ごとの近さ（refine_ops の score。初めの描き込みのあとから）
         self.errors: list = []
+        self.error = None        # 止まった理由（描いていたレイヤーが無くなった、計算が落ちたなど）。描き終えたときは None
         self.strokes_done = 0
         self.plan_seconds: list = []   # 操作を作るのにかかった秒（回ごと）
         self._ready: deque = deque(maxlen=1)
@@ -104,11 +129,12 @@ class ToolPlayer:
         self.paused = False
 
     # ---- 始める・止める ----
-    def start(self, job: ToolJob, layer: int | None = None):
+    def start(self, job: ToolJob, layer: int | None = None, record: bool = True):
+        """layer のレイヤーに job を描き始める。record を外すと、元に戻すには積まない（呼び手が工程の前に並びの丸ごとを積むとき）"""
         self.stop()
         self.reset()
         self.job = job
-        self.canvas.tool_work_begin(layer)
+        self.canvas.tool_work_begin(layer, record=record)
         self.layer = self.canvas.current
         px = tool_motion.px_per_mm(self.canvas.size_px())
         self.px_mm = px
@@ -136,7 +162,7 @@ class ToolPlayer:
         self.paused = False
         if self.phase == "draw" and self.op is not None:
             x, y, p = self.op.at(self.s_prev)
-            self.canvas.tool_stroke_begin(x, y, self.op.brush, self.op.color, self.op.size, p)
+            self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
         if self.threaded:
             self._last = None
             self.timer.start()
@@ -181,7 +207,13 @@ class ToolPlayer:
 
     def _ask_refine(self):
         """描いたレイヤーを手本と比べ、近さを残し、描き足し・消しを裏で作る"""
-        img = layer_rgba(self.canvas, self.layer)
+        i = self.canvas.tool_work_layer()   # 並びが変わっても（隠したレイヤーを下に足したなど）描いているレイヤーの実物を見る
+        if i < 0:
+            self.error = "描いていたレイヤーが無くなりました"
+            self._finish()
+            return
+        self.layer = i
+        img = layer_rgba(self.canvas, i)
         job, rnd, start = self.job, self.round, self.pos
 
         def fn():
@@ -222,7 +254,11 @@ class ToolPlayer:
         now = time.monotonic()
         dt = self.TICK_MS / 1000.0 if self._last is None else min(self.MAX_LAG, max(0.0, now - self._last))
         self._last = now
-        self.step(dt)
+        try:
+            self.step(dt)
+        except Exception as e:   # noqa: BLE001  画面のタイマーの中で落とさない。理由を残して止める（描いた所までは残す）
+            self.error = f"{type(e).__name__}: {e}"
+            self._finish()
 
     def _next(self):
         """次の操作へ。道具を上げて移る時間を決める（道具か色を替えるときは持ち替えの間を足す）"""
@@ -231,6 +267,7 @@ class ToolPlayer:
             self._ask_refine()
             return
         self.op = self.ops.popleft()
+        self.last_op = self.op
         self.from_pos = self.pos
         x0, y0 = self.op.points[0]
         dist = float(np.hypot(x0 - self.pos[0], y0 - self.pos[1]))
@@ -267,7 +304,7 @@ class ToolPlayer:
                 if self.t < self.dur - 1e-12:
                     break
                 x, y, p = self.op.at(0.0)
-                self.canvas.tool_stroke_begin(x, y, self.op.brush, self.op.color, self.op.size, p)
+                self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
                 self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._draw_seconds(self.op), 0.0
                 self.pos = (x, y)
                 continue
@@ -295,12 +332,16 @@ class ToolPlayer:
             inner = op.arc[(op.arc > self.s_prev) & (op.arc < s)]
             for v in list(inner) + [s]:
                 x, y, p = op.at(float(v))
-                self.canvas.tool_stroke_to(x, y, p)
+                self.canvas.tool_stroke_to(x + PIXEL_CENTER, y + PIXEL_CENTER, p)
             self.pos = (x, y)
         self.s_prev = s
 
     def tip_state(self):
         """いまの道具の先 (x, y, 半径, 色, 道具, 紙に付いているか)。見せる物が無ければ None"""
+        if self.phase == "wait" and self.last_op is not None:
+            # 比べて次の描き足しを考えている間も、道具は紙の上で止まって見える（上げた形）。隠すと先が消えて見えた
+            op = self.last_op
+            return (self.pos[0], self.pos[1], op.size / 2.0, op.color, op.tool, False)
         if self.op is None or self.phase not in ("travel", "draw"):
             return None
         drawing = self.phase == "draw"
@@ -315,4 +356,4 @@ class ToolPlayer:
             self.canvas.hide_tool_tip()
             return
         x, y, r, c, tool, drawing = st
-        self.canvas.show_tool_tip(x, y, r, c if tool != "eraser" else (255, 255, 255), tool, drawing)
+        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, c if tool != "eraser" else (255, 255, 255), tool, drawing)

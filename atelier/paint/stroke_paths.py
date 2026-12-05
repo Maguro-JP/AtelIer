@@ -282,8 +282,8 @@ def project(pts, arc, x, y):
     return out
 
 
-def sweep(piece: Piece, r: float, cur, width: int):
-    """広い面を、主軸に沿った幅 1.7r の帯で往復して塗る。帯の中のつながった区間を 1 本の運びにし、隣の帯の重なる区間へは
+def sweep(piece: Piece, r: float, cur, width: int, lane: float | None = None):
+    """広い面を、主軸に沿った幅 1.7r の帯（lane を渡すとその幅）で往復して塗る。帯の中のつながった区間を 1 本の運びにし、隣の帯の重なる区間へは
     筆を付けたまま折り返す（離れた区間へは筆を上げて移る）。帯はゆるく波打たせる（定規で引いた帯にしない）。
     始まりは cur（今の筆の位置）に近い端。返すのは [Stroke]"""
     pts = np.array([piece.cent[c] for c in piece.cells], np.float64)
@@ -298,7 +298,7 @@ def sweep(piece: Piece, r: float, cur, width: int):
     py, px = np.divmod(piece.pix, width)
     P = np.stack([px + 0.0, py + 0.0], 1) - m
     u, v = P @ e1, P @ e2
-    lw = max(2.0, 1.7 * r)
+    lw = max(2.0, 1.7 * r) if lane is None else max(0.75, float(lane))
     amp, lam = 0.15 * lw, 8.0 * lw
 
     def wave(uu):

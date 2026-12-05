@@ -151,7 +151,7 @@ class MidDrawBrushTest(unittest.TestCase):
         Pro モードで描いている回でなければ、途中の絵は筆を通さず、キャンバスにも出さない（仕上がった絵を 1 回で置く）"""
         from tempfile import TemporaryDirectory
 
-        from tests.test_uifix import app, spin
+        from tests.test_uifix import spin
         from tests.test_works import window
         with TemporaryDirectory() as d:
             w = window(d)
@@ -166,18 +166,10 @@ class MidDrawBrushTest(unittest.TestCase):
                 w.job_kind = "draw"
                 w.studio.last_phase_keep = Path(d) / "phases"
                 w.show_preview(line_art())
+                # 工程の印の無い途中の絵は、キャンバスにも重ね絵にも出さない（Pro モードで見える物は道具が描く）
                 player = getattr(w, "_phase_player", None)
-                self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
-                self.assertTrue(player.active())
-                # 移りは手数のままで縮めない（上限で筆を速めない）
-                import time
-                for _ in range(100):
-                    app().processEvents()
-                    if player.plan is not None:
-                        break
-                    time.sleep(0.02)
-                self.assertIsNotNone(player.plan)
-                self.assertAlmostEqual(player.seconds, player.plan.seconds)
+                self.assertFalse(player is not None and player.active(), "工程の印の無い途中の絵を描いた・のぞかせた")
+                self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの途中の絵を重ね絵で出した")
             finally:
                 w.hide()
                 w.deleteLater()

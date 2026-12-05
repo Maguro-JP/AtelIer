@@ -165,24 +165,42 @@ class EmergencyStopTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             w = Window(Studio(FakeWords(), FakePainter(), Path(d)))
             try:
-                result = Path(d) / "result.png"
+                from atelier.ai.phases import PHASE_TAG
                 image = Image.new("RGB", (96, 96), "white")
                 ImageDraw.Draw(image).ellipse((20, 20, 75, 75), fill="navy")
-                image.save(result)
-                # 筆で見せるのは Pro モードで描いている回の結果だけ（窓の place が reveal を立てて置く）
-                w.put_result(str(result), "完成した絵", replace=True, reveal=True)
+                # Pro モードで描いている回の工程の絵（手本）。道具が工程のレイヤーに描いている間は、止めるボタンを押せる
+                w.PRO_TOOL_THREADED = False
+                w.thread = object()
+                w.job = w._worker = type("Job", (), {"phased": True})()
+                w.job_kind = "draw"
+                image.info[PHASE_TAG] = {"phase": "下塗り", "no": 1, "need": 1, "total": 1, "layer": "塗り", "tool": "brush"}
+                w.show_preview(image)
+                w.thread = None
                 w._end("描きました")
                 player = w._phase_player
+                for _ in range(200):   # 何本か描いたところ
+                    player.step(0.016)
                 self.assertTrue(player.active())
                 self.assertTrue(w.stop_button.isEnabled())
-
                 w.stop_button.click()
                 a.processEvents()
 
                 self.assertFalse(player.active())
                 self.assertFalse(w.stop_button.isEnabled())
-                self.assertIn("筆の表示を止めました", w.statusBar().currentMessage())
-                self.assertEqual(w.canvas.flatten().pixelColor(48, 48).getRgb()[:3], (0, 0, 128))
+                self.assertIn("道具で描くのを止めました", w.statusBar().currentMessage())
+                # 描いた所までが残り、止めたあとは描き足さない。模型の絵（手本）に差し替えない
+                drawn = w.canvas.flatten().copy()
+                for _ in range(50):
+                    player.step(0.016)
+                a.processEvents()
+                self.assertEqual(w.canvas.flatten(), drawn)
+                from atelier.app.window.image_convert import qimage_to_pil
+                import numpy as np
+                got = np.asarray(qimage_to_pil(drawn).convert("RGB"), np.int16)
+                want = np.asarray(image.convert("RGB"), np.int16)
+                navy = (np.abs(want - (0, 0, 128)).max(axis=2) < 8)
+                done = navy & (np.abs(got - (0, 0, 128)).max(axis=2) < 24)
+                self.assertLess(done.sum(), navy.sum() * 0.9, "止めた所で手本の絵がそのまま出ている")
             finally:
                 w.dirty = False
                 w.close()

@@ -7,8 +7,8 @@
 - 穂先の太さ: 鉛筆は 0.5 mm の芯、色鉛筆は削った先で 0.8 mm ほど、細いペン（丸ペン・ミリペン）は 0.1〜0.3 mm で筆圧で
   ほぼ変わらない、G ペンは筆圧で 0.1〜1.0 mm（主線は 0.5 mm ほど）、筆は塗る所の広さで替える
 - 道具が置く色は 1 つ。鉛筆は芯の色、色鉛筆はその 1 本の色、ペンはインクの色、筆はいま付けている 1 色
-道具が置く線の太さは、手本の線の太さ（tool_ops.stroke_to_op）。ここの穂先の太さは、入り抜きの形・塗りの筆の幅の範囲
-（BRUSH_MM）・速さに使う。
+道具が置く線の太さは、手本の線の太さ（tool_ops.stroke_to_op）を、この道具の実物の太さの範囲（size_range_px）に収めた物。
+手本の線が道具より太ければ、太くせずに何本も並べて引く（細いペンで面をはみ出して太く塗っていたのを止める）。
 """
 from __future__ import annotations
 
@@ -55,8 +55,25 @@ TOOLS = {
     "eraser": Tool("eraser", "消しゴム", 5.0, 1.0, 120.0, width_by_pressure=False),   # 練り消しの先 5 mm ほどでなぞる
 }
 BRUSH_MM = (2.0, 20.0)    # 面を塗る筆の太さ（直径）の下限と上限。細い面は細い丸筆、広い面は平筆（私の推測）
+# 消しゴムの先の太さ（直径）の下限と上限。細い所はペン型の消しゴム（丸い芯 2.3 mm）、広い所は練り消し 5 mm ほど（私の推測）
+ERASER_MM = (2.3, 5.0)
+MIN_PX = 1.0              # 小さい絵では実物の太さが 1 画素より細くなる。そのときも 1 画素の線にする（見えない線を引かない）
 LINE_TOOL = "pen"         # 画材の指定の無い移り（途中の絵・描き終わりの絵）の線
 FILL_TOOL = "brush"       # 画材の指定の無い移りの面
+
+
+def size_range_px(key: str, px_mm: float) -> tuple[float, float]:
+    """道具の穂先の太さ（直径、画素）の下限と上限。実物の寸法（上の TOOLS の tip_mm と low、筆は BRUSH_MM、消しゴムは ERASER_MM）
+    を画素に直し、1 画素より細くしない"""
+    if key in ("brush", "watercolor"):
+        lo, hi = BRUSH_MM
+    elif key == "eraser":
+        lo, hi = ERASER_MM
+    else:
+        t = TOOLS.get(key, TOOLS[LINE_TOOL])
+        hi = t.tip_mm
+        lo = t.tip_mm * (t.low if t.width_by_pressure else 1.0)
+    return max(MIN_PX, lo * px_mm), max(MIN_PX, hi * px_mm)
 
 
 def px_per_mm(size) -> float:

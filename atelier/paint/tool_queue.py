@@ -1,0 +1,148 @@
+"""Pro モードで届いた工程を、届いた順に 1 つずつ、アプリの道具で描く（窓が 1 つ持つ）。
+
+模型の工程の絵は次々届くが、道具で描くのは人の手の速さなので、描く方が遅れる。遅れても工程を捨てず、まとめず、
+届いた順に全部描く。1 つの工程は ToolPlayer（atelier/paint/tool_player.py）が描き、描き終えたら次の工程へ移る。
+
+工程ごとの用意（レイヤーを立てる、下を薄くする、手本を作る）は、その工程を描き始めるときに行う（prepare）。
+届いたときに用意すると、まだ描いていない工程のレイヤーが先に立ち、前の工程を描いている途中に隠れて描けなくなった。
+止める（finish）と、描いている所で道具を上げ、残りの工程は描かない。描いた所までは残る（絵をまとめて出さない）。
+"""
+from __future__ import annotations
+
+from collections import deque
+
+
+class ToolQueue:
+    """canvas に、工程を届いた順に道具で描く。add で工程を足し、画面のタイマー（threaded）か step(dt) で進む"""
+
+    def __init__(self, canvas, threaded: bool = True):
+        from PySide6.QtCore import QObject, QTimer
+        from atelier.paint.tool_player import ToolPlayer
+        self.canvas = canvas
+        self.threaded = threaded
+        self.player = ToolPlayer(canvas, threaded=threaded)
+        self.player.on_done = self._done
+        self.items: deque = deque()
+        self.current = None        # いま描いている工程の名前
+        self.paused = False
+        self.on_change = None      # 工程を描き始めた・描き終えたときに呼ぶ口（窓が進みを出す）
+        self.on_idle = None        # 全部描き終えた・止めたときに呼ぶ口
+        self.on_fail = None        # 工程を用意できなかったときに理由を受け取る口
+        self.log: list = []        # 描いた工程ごとの {name, strokes, scores, plan_seconds, error}
+        self._kick = QTimer(canvas if isinstance(canvas, QObject) else None)
+        self._kick.setSingleShot(True)
+        self._kick.setInterval(0)
+        self._kick.timeout.connect(self._start_next)
+
+    # ---- 窓の口 ----
+    def add(self, name: str, prepare):
+        """工程を 1 つ足す。prepare() は描き始めるときに呼び、(レイヤーの番号, ToolJob) を返す（描く物が無ければ None）"""
+        self.items.append((name, prepare))
+        if self.current is None and not self.paused:
+            if self.threaded:
+                self._kick.start()
+            else:
+                self._start_next()
+
+    def active(self) -> bool:
+        return self.current is not None or bool(self.items)
+
+    def waiting(self) -> int:
+        """まだ描き始めていない工程の数"""
+        return len(self.items)
+
+    @property
+    def rate(self) -> float:
+        return self.player.rate
+
+    @rate.setter
+    def rate(self, v: float):
+        """全体の速さの倍率。全部の操作を同じ倍率で速める・遅くするだけで、操作は捨てない"""
+        self.player.rate = float(v)
+
+    def step(self, dt: float):
+        """dt 秒だけ進める（試験と、タイマーを使わないとき）"""
+        if self.paused:
+            return
+        if self.current is None and self.items:
+            # 工程の用意（レイヤーを立てる・下を薄くする）をしたコマでは描かない。用意で見え方が変わるのと道具の線が
+            # 同じコマに入ると、道具の先の外で見え方が変わったことになる（人も下書きを薄くしてから描き始める）
+            self._start_next()
+            return
+        self.player.step(dt)
+
+    def pause(self):
+        self.paused = True
+        self.player.pause()
+
+    def resume(self):
+        if not self.paused:
+            return
+        self.paused = False
+        if self.player.active():
+            self.player.resume()
+        elif self.current is None and self.items:
+            self._start_next()
+
+    def finish(self):
+        """止める。描いている所で道具を上げ、残りの工程は描かない（描いた所までは残る）"""
+        self.items.clear()
+        self.paused = False
+        self._kick.stop()
+        if self.player.active():
+            self.player.stop()   # _done を通る
+        else:
+            self._idle()
+
+    # 前の窓の筆（brush_reveal.Player）を前提に呼ぶ所が残っていても落ちないようにする（見せる物は無い）
+    shown = None
+
+    # ---- 中 ----
+    def _start_next(self):
+        while self.items and not self.paused and not self.player.active():
+            name, prepare = self.items.popleft()
+            try:
+                got = prepare()
+            except Exception as e:   # noqa: BLE001  1 つの工程を用意できなくても、次の工程は描く（理由は知らせる）
+                self._fail(f"{name}: {type(e).__name__}: {e}")
+                continue
+            if got is None:
+                continue
+            index, job = got
+            self.current = name
+            try:
+                self.player.start(job, index, record=False)
+            except Exception as e:   # noqa: BLE001
+                self.current = None
+                self._fail(f"{name}: {type(e).__name__}: {e}")
+                continue
+            if callable(self.on_change):
+                self.on_change(name)
+            return
+        if not self.items and self.current is None and not self.player.active():
+            self._idle()
+
+    def _done(self, scores):
+        p = self.player
+        self.log.append({"name": self.current, "strokes": p.strokes_done, "scores": list(scores),
+                         "plan_seconds": list(p.plan_seconds), "error": p.error})
+        if p.error:
+            self._fail(f"{self.current}: {p.error}")
+        self.current = None
+        if callable(self.on_change):
+            self.on_change(None)
+        if self.items:
+            # 次の工程は次のコマから始める（この呼び出しは描いている途中の step の中から来るので、ここで始めると
+            # 同じコマの中で前の工程の後片付けと次の工程の描き始めが混ざる）。タイマーを使わないときは次の step が始める
+            if self.threaded:
+                self._kick.start()
+        else:
+            self._idle()
+
+    def _idle(self):
+        if callable(self.on_idle):
+            self.on_idle()
+
+    def _fail(self, why: str):
+        if callable(self.on_fail):
+            self.on_fail(why)

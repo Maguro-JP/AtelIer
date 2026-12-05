@@ -32,10 +32,14 @@ class ResultsAndProgressMixin:
         from atelier.ai.phases import NO_PREVIEW, PHASE_TAG
         if PHASE_TAG in getattr(img, "info", {}):
             if (img.info[PHASE_TAG] or {}).get("phase") in NO_PREVIEW:
-                # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める。
-                # ラフ画・アタリ・線画から先の絵は、工程ごとのレイヤーに筆で描き込む（show_phase_work）
+                # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める
                 return
             self.show_phase_work(img, img.info[PHASE_TAG])
+            return
+        if self._pro_drawing():
+            # Pro モードで描いている回の、工程の印の無い途中の絵（描き重ねの出力など）。キャンバスにも進みの欄にも出さない。
+            # キャンバスに見える物は、全部アプリの道具が描く（前は、出来上がった絵を筆の形の窓からのぞかせていた）
+            self.recorder.add(img)
             return
         q = qimage_from_pil(img)
         box = getattr(self, "_pick_box", None)
@@ -73,24 +77,50 @@ class ResultsAndProgressMixin:
         self.recorder.add(img)
 
     PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
+    PRO_TOOL_THREADED = True   # 道具の計算を別のスレッドで行い、画面のタイマーで進める（試験は False にして step で進める）
 
     def _player(self):
-        """筆の見せ方（brush_reveal.Player）。窓に 1 つ。失敗したときは知らせを 1 行出す"""
+        """Pro モードの工程を道具で描く順番待ち（atelier/paint/tool_queue.py の ToolQueue）。窓に 1 つ"""
         player = getattr(self, "_phase_player", None)
         if player is None:
-            from atelier.paint.brush_reveal import Player
-            player = self._phase_player = Player(self.canvas)
-        if getattr(player, "on_fail", None) is None:
+            from atelier.paint.tool_queue import ToolQueue
+            player = self._phase_player = ToolQueue(self.canvas, threaded=self.PRO_TOOL_THREADED)
             player.on_fail = self._brush_failed
+            player.on_change = self._tool_progress
+            player.on_idle = self._tool_idle
         return player
 
     def _brush_failed(self, why: str):
-        """筆の見せ方が失敗した。絵はもうレイヤーにあるので消さず、見せられなかったことだけを 1 行知らせる（1 回の描画で 1 度）"""
+        """道具で描けなかった工程があった。理由を 1 行知らせる（1 回の描画で同じ理由は 1 度）"""
         key = (id(getattr(self, "job", None)), why)
         if getattr(self, "_brush_told", None) == key:
             return
         self._brush_told = key
-        self.say(f"筆で描き込む様子を見せられませんでした（{why}）。絵はレイヤーに置いてあります")
+        self.say(f"道具で描けなかった所があります（{why}）")
+
+    def _tool_progress(self, name):
+        """道具で描いている工程を状態の帯に出す（いま描いている工程と、まだ描いていない工程の数）"""
+        player = getattr(self, "_phase_player", None)
+        if name is None or player is None:
+            return
+        from atelier.paint import tool_motion
+        left = player.waiting()
+        job = getattr(player.player, "job", None)
+        tool = tool_motion.TOOLS.get(getattr(job, "tool", ""), None)
+        self.statusBar().showMessage(f"「{name}」を{tool.name if tool else '道具'}で描いています"
+                                     + (f"（あと {left} 工程）" if left else ""), 0)
+        self.stop_button.setEnabled(True)
+
+    def _tool_idle(self):
+        """道具で描くのが終わった（描き終えた・止めた）"""
+        if self.thread is None:
+            self.stop_button.setEnabled(False)
+        player = getattr(self, "_phase_player", None)
+        if player is not None and player.log:
+            row = player.log[-1]
+            from atelier.paint.tool_player import near_text
+            near = near_text(row.get("scores") or [])
+            self.statusBar().showMessage("道具で描き終えました" + (f"（手本との近さ {near}）" if near else ""), 6000)
 
     def _pro_reset(self):
         """新しい回を始める。Pro モードのレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）と元の工程の絵の覚えを空にする（回ごとに新しく足す）。
@@ -205,13 +235,16 @@ class ResultsAndProgressMixin:
         canvas.fit()
 
 
-    def _pro_live(self) -> dict:
-        """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
-        got = getattr(self, "_pro_layers", None) or {}
-        live = {k: l for k, l in got.items() if any(l is x for x in self.canvas.layers)}
-        if len(live) != len(got):
-            self._pro_layers = live
-            self._pro_src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
+    def _pro_live(self, live: dict | None = None) -> dict:
+        """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー。
+        入れ物はそのまま中を直す（道具の順番を待っている工程が同じ入れ物を持っている）"""
+        if live is None:
+            live = getattr(self, "_pro_layers", None)
+            if live is None:
+                live = self._pro_layers = {}
+        gone = [k for k, l in live.items() if not any(l is x for x in self.canvas.layers)]
+        for k in gone:
+            live.pop(k, None)
         return live
 
     def show_draft_preview(self, job, img, drawn):
@@ -237,14 +270,10 @@ class ResultsAndProgressMixin:
         wait_until_drawn()
 
     def show_phase_work(self, img, tag: dict):
-        """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）に置き、
-        置く前に見えていた絵から、その工程の画材（印の tool。鉛筆・色鉛筆・細いペン・G ペン・筆）で描き込む様子を見せる
-        （atelier/paint/brush_reveal.py）。
-        新しい種類の絵は一番上に新規レイヤーを足し、下のレイヤーの不透明度を下げる（色を置くときは、清書か線画の線を残して下描きを隠す）。
-        線のレイヤーは線だけ（紙は透明）、「塗り」は下の見え方と違う所だけを持つので、白で塗りつぶさない。
-        同じ種類の絵がもう一度来たら、そのレイヤーの中身を替える（レイヤーを増やさない）。
-        初めの 1 枚を足すときだけ「元に戻す」に積む（元に戻すで全部消せる。前の絵には触らない）"""
-        from atelier.app.window.image_convert import qimage_to_pil
+        """Pro モードで工程の絵が届いたら、その絵を手本にして、工程の道具（印の tool。指定が無ければ ラフ画=鉛筆、アタリ=色鉛筆、
+        線画=細いペン、清書=G ペン、塗りから先=筆）で、工程のレイヤーに 1 本ずつ描く（atelier/paint/tool_queue.py）。
+        模型の絵はキャンバスにもレイヤーにも置かない。レイヤーの画素は全部、人が筆で描くときと同じ道具の経路が置く。
+        届いた順に全部描く（描く方が遅れても捨てない・まとめない）。レイヤーを立てる・下を薄くするのは、その工程を描き始めるとき"""
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
         kind = pro.kind_of(tag)
@@ -404,9 +433,54 @@ class ResultsAndProgressMixin:
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
-        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
+        canvas = self.canvas
+        if pro.is_blank(qimage_to_pil_rgba(canvas.flatten())):
+            if getattr(getattr(self, "mode", None), "currentIndex", lambda: 0)() == 0 and canvas.size_px() != tuple(img_size):
+                for layer in canvas.layers:   # 白いだけの紙を絵の大きさにする（見え方は白のまま）。元に戻すで前の大きさに戻る
+                    layer.image = layer.image.scaled(img_size[0], img_size[1], Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                canvas.rebuild()
+                canvas.fit()
+        else:
+            w, h = canvas.size_px()
+            live[pro.PAPER] = Layer(pro.PAPER, blank(w, h, QColor("white")))
+            canvas.layers.append(live[pro.PAPER])
+
+    def _pro_layer(self, kind: str, live: dict):
+        """kind のレイヤー（無ければ立てる。新しく立てるときだけ下を薄くし、色を置くときは下描きを隠す）。中身は空のまま"""
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.canvas import Layer, blank
+        canvas = self.canvas
+        layer = live.get(kind)
+        if layer is not None:
+            return layer
+        for name, value in pro.FADE.get(kind, {}).items():   # 利用者が欄で変えた値は後から上書きしない
+            if name in live:
+                live[name].opacity = value
+        for name in pro.hide_for(kind, live):
+            if name in live:
+                live[name].visible = False
+        layer = Layer(kind, blank(*canvas.size_px()))
+        rank = pro.KINDS.index(kind)
+        above = [live[k] for k in pro.KINDS[rank + 1:] if k in live]
+        if above:   # 上の種類が先にある（工程を戻った）ときは、その下に差し込む
+            at = next(i for i, x in enumerate(canvas.layers) if any(x is a for a in above))
+            canvas.layers.insert(at, layer)
+        else:
+            canvas.layers.append(layer)
+        live[kind] = layer
+        return layer
+
+    def _pro_prepare(self, img, kind: str, tool: str, live: dict):
+        """工程を描き始めるときに呼ぶ（ToolQueue の prepare）。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。
+        返りは (レイヤーの番号, ToolJob)。この工程 1 つぶん（レイヤーを立てるのと道具の線の全部）を元に戻すの 1 手にする"""
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.tool_ops import PENCIL_COLOR
+        from atelier.paint.tool_player import ToolJob
         canvas = self.canvas
         if not canvas.layers:
             canvas.new_canvas(*img.size)
@@ -492,13 +566,12 @@ class ResultsAndProgressMixin:
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
         live = self._pro_live()
-        if not live:
+        if not live and not self._pro_drawing():
             return False
+        if not reveal:
+            return True
         from PIL import Image
-        from PySide6.QtGui import QColor
-        from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
-        from atelier.paint.canvas import Layer, blank
         with Image.open(path) as f:
             final = f.convert("RGB")
         canvas = self.canvas
@@ -514,20 +587,10 @@ class ResultsAndProgressMixin:
         elif not (replace and self._merge_pro_undo()):
             canvas.snapshot_all(whole=replace)
         if replace:
-            canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
-            size = final.size
-            resized = size != canvas.size_px()
-            paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*size, QColor("white")))
-            if resized:
-                paper.image = blank(*size, QColor("white"))
-            stack = [paper] + [live[k] for k in pro.KINDS if k in live]
-            if resized:   # 線は元の工程の絵から、新しい大きさで作り直す（縮めた線を引き伸ばさない）
-                for k in pro.LINE_KINDS:
-                    if k in live and k in src:
-                        self._set_layer_image(live[k], pro.line_layer(pro.fit(src[k], size), mono=k in pro.PENCIL_KINDS))
-            canvas.layers = stack
-            live[pro.PAPER] = paper
-            canvas.set_selection(None)
+            player.add("描き終わりの用意", lambda: self._pro_replace(live, final.size))
+        if "塗り" in live or any(k == "塗り" for k, _p in getattr(player, "items", [])) or not pro.is_line_picture(final):
+            tool = (getattr(self, "_pro_tools", None) or {}).get("塗り", "brush")
+            player.add("塗り", lambda: self._pro_prepare(final, "塗り", tool, live))
         else:
             size, resized = canvas.size_px(), False
         picture = pro.fit(final, size)
@@ -626,22 +689,17 @@ class ResultsAndProgressMixin:
     def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False, reveal: bool = False) -> bool:
         """AI の結果を置く。設定「AI の結果の置き場」が「別ファイル」なら新しい作業ファイル（別のウィンドウ）で開き、
         今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置いて選ぶ。キャンバスに置いたら True。
-        結果は筆を通さず、置いた所でそのままキャンバスに出す（加工・修正・AI モード・Select モード）。
-        reveal は Pro モードで描いている回の描いた絵だけ（place が立てる）で、置く前の絵から筆で描き込む様子を見せる"""
+        結果はそのままキャンバスに出す（加工・修正・AI モード・Select モード）。Pro モードで描いた回の絵はここを通さず、
+        _put_pro_final が道具で描く。reveal は前の版の呼び手のための名残りで、効かない"""
         if self.settings.get("result_place") == "別ファイル":
             self.open_in_new_file(path)
             return False
-        if reveal:
-            before = self._reveal_start()
-            self.canvas.place_result(path, name, replace=replace, whole=whole)
-            self._reveal_placed(before)
-        else:
-            self._reveal_end()
-            self.canvas.place_result(path, name, replace=replace, whole=whole)
+        self._reveal_end()
+        self.canvas.place_result(path, name, replace=replace, whole=whole)
         return True
 
     def _pro_drawing(self) -> bool:
-        """今の回が、Pro モード（工程に分けて描く）で描いている回か。筆で描き込む見せ方（brush_reveal）を動かすのはこの回だけ。
+        """今の回が、Pro モード（工程に分けて描く）で描いている回か。道具で描く見せ方を動かすのはこの回だけ。
         裏で動いているのが描く仕事（Job の「描く」）で、その描き手がこの回を工程に分けて描いている・描いたとき（工程の記録が
         ある）だけ True。描き方の設定は見ない。設定が Pro モードでも、ラフ・参考画像から描く回は 1 回で描くので False。
         直し（赤ペン）・ちびキャラ・加工の裏の処理・描き終えたあとも False（描き手に残った前の回の工程の記録では True にしない）。
@@ -654,12 +712,11 @@ class ResultsAndProgressMixin:
                 or bool(getattr(studio, "last_phases", None)))
 
     def _reveal_end(self):
-        """筆を通さない結果・途中の絵を出す前に呼ぶ。前の Pro モードの回の筆がまだ動いていれば見せ終え、
-        残っている重ね絵（置く前の覆い、見せ終えた途中の絵）も外す。残すと、置いた結果が重ね絵の下に隠れる"""
+        """道具で描かない結果・途中の絵を出す前に呼ぶ。前の Pro モードの回の道具がまだ描いていれば、描いている所で止める
+        （描いた所までは残る）。残っている重ね絵も外す。残すと、置いた結果が重ね絵の下に隠れる"""
         player = getattr(self, "_phase_player", None)
         if player is not None:
             player.finish()
-            player.shown = None   # 外した重ね絵を、次の見せ方の出発点にしない
         self.canvas.show_overlay(None)
 
     def _reveal_start(self, *, cover: bool = True):
@@ -802,7 +859,7 @@ class ResultsAndProgressMixin:
         player = getattr(self, "_phase_player", None)
         if self.thread is None and not getattr(self, "asking", False) and player is not None and player.active():
             player.finish()
-            self.statusBar().showMessage("筆の表示を止めました", 4000)
+            self.statusBar().showMessage("道具で描くのを止めました（描いた所までは残っています）", 4000)
             return
         t0 = time.time()
         if not self._halt("止めました"):
@@ -840,7 +897,7 @@ class ResultsAndProgressMixin:
         engine.STOP.set()
         player = getattr(self, "_phase_player", None)
         if player is not None:
-            player.finish()   # 見せている筆と、順番を待っている工程の絵も止める（止めたあとに古い工程を見せ続けない）
+            player.finish()   # 描いている道具を上げ、順番を待っている工程も描かない（止めたあとに道具が描き続けない）
         for st in (self.studio, getattr(self, "job_studio", None)):
             painter = getattr(st, "painter", None)
             if painter is not None:

@@ -310,6 +310,14 @@ class AiResultsMixin:
         ask = getattr(studio, "last_asked", None)
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
+    def _pro_tooled(self) -> bool:
+        """この回の工程を、Pro モードでアプリの道具で描いた（描いている）か。そうなら模型の工程の絵をレイヤーに貼らない
+        （隠したレイヤーでも、レイヤーの欄の小さい絵と目の印で見えてしまい、道具がまだ描いていない絵が先に出た）。
+        工程の絵は記録のフォルダー（工程の記録）に残っている"""
+        if getattr(self, "_pro_src", None):
+            return True
+        return hasattr(self, "_pro_live") and bool(self._pro_live())
+
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""

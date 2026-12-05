@@ -694,6 +694,10 @@ class Canvas(QGraphicsView):
             it.setZValue(z)
             self.scene().addItem(it)
             self.items.append(it)
+        if self.buffer is not None and 0 <= self.current < len(self.items):
+            # 線を引いている途中に並びが変わった（AI が道具で描いている間に隠したレイヤーを足したなど）。
+            # 引きかけの線の下書きを新しい部品に付け直す。付け直さないと、引きかけの線が見えなくなり、上げたときにまとめて現れた
+            self.items[self.current].buffer, self.items[self.current].buffer_opacity = self.buffer, self.paint_opacity()
         w, h = self.size_px()
         if self.scene().sceneRect() != QRectF(0, 0, w, h):   # 元に戻すで大きさの違う絵に戻ったとき
             self.scene().setSceneRect(QRectF(0, 0, w, h))
@@ -1254,8 +1258,9 @@ class Canvas(QGraphicsView):
     # 消しゴムはレイヤーから直接消す。いくつものストロークを tool_work_begin と tool_work_end で挟むと、元に戻すは 1 手になる。
     # 区切りの間を曲線でつながない（_trail を通さない）: 曲線でつなぐと、1 つ前の区切りを次の点が届いてから描くので、
     # 線が筆先より 1 区切り遅れて出た。呼ぶ側が筆先の動きに合わせて細かく点を渡す
-    def tool_work_begin(self, layer: int | None = None):
-        """AI の道具の作業を始める。layer のレイヤー（省けば今のレイヤー）に描き、終わりに元に戻すの 1 手にまとめる"""
+    def tool_work_begin(self, layer: int | None = None, record: bool = True):
+        """AI の道具の作業を始める。layer のレイヤー（省けば今のレイヤー）に描き、終わりに元に戻すの 1 手にまとめる。
+        record を外すと、終わりに元に戻すへ積まない（呼び手がレイヤーを立てる前に並びの丸ごとを積み、工程 1 つぶんを 1 手にするとき）"""
         if not self.layers:
             raise RuntimeError("描画先のキャンバスがありません")
         if getattr(self, "_tool_work", None) is not None:
@@ -1267,19 +1272,29 @@ class Canvas(QGraphicsView):
             self.select(i)
         if not self.editable(i):
             raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
-        self._tool_work = (i, QImage(self.layers[i].image), self.layers[i])
+        self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record)
+
+    def tool_work_layer(self) -> int:
+        """AI の道具の作業で描いているレイヤーの今の番号。並びが変わっても（隠したレイヤーを下に足したなど）実物で探す。
+        無くなっていれば -1"""
+        work = getattr(self, "_tool_work", None)
+        if work is None:
+            return -1
+        return next((k for k, x in enumerate(self.layers) if x is work[2]), -1)
 
     def tool_work_end(self) -> bool:
-        """AI の道具の作業を終える。描いたら元に戻すに 1 手として積み、True を返す"""
+        """AI の道具の作業を終える。描いたら（record なら元に戻すに 1 手として積み）True を返す"""
+        i = self.tool_work_layer()
+        if getattr(self, "_tool_live", None) is not None:
+            self.tool_stroke_end()
         work, self._tool_work = getattr(self, "_tool_work", None), None
         if work is None:
             return False
-        if getattr(self, "_tool_live", None) is not None:
-            self.tool_stroke_end()
-        i, before, layer = work
-        if i >= len(self.layers) or self.layers[i] is not layer or self.layers[i].image == before:
+        _i0, before, layer, record = work
+        if i < 0 or self.layers[i].image == before:
             return False
-        self._push(("one", i, before))
+        if record:
+            self._push(("one", i, before))
         self.stroke_done.emit()
         return True
 
@@ -1307,6 +1322,11 @@ class Canvas(QGraphicsView):
             raise RuntimeError("別の描画操作が進行中です")
         if brush not in self.brushes:
             raise ValueError(f"使えないブラシです: {brush}")
+        i = self.tool_work_layer()
+        if i < 0:
+            raise RuntimeError("道具の作業で描くレイヤーがありません")
+        if i != self.current:   # 描いている間に利用者が別のレイヤーを選んでも、道具の作業のレイヤーに描く
+            self.current = i
         ink = QColor(color) if not isinstance(color, (tuple, list)) else QColor(*[int(v) for v in color[:3]])
         if not ink.isValid():
             raise ValueError(f"色を解釈できません: {color}")
