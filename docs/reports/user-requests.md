@@ -453,3 +453,5 @@
 | F82 | メニューを直す。拡張機能を整える（2026-12-02） | 直している（メニューの全部の項目と拡張 6 つを動かして調べ、1 か所 1 本の担当が直している途中） | atelier/app/main_window.py、atelier/extensions.py、atelier/bundled/ |
 | F86 | 筆で描き込む様子を見せるのは Pro モードだけにする。AI モード・加工・修正は、生成した結果を筆を通さずにそのまま表示する（2026-12-05） | 直した（0.1.132。偽の模型と画面の無い窓の試験で確かめた。本物の模型と本物の窓の写しでは確かめていない） | atelier/app/window/results_and_progress.py（_pro_drawing、put_result、show_preview、place）、atelier/app/window/jobs.py、atelier/app/window/canvas_menu.py、atelier/app/window/modes_and_logos.py、atelier/ai/fix_menu.py、tests/test_reveal_pro_only.py |
 | F87 | Pro モードの最初に描く工程は「ラフ画」と呼ぶ。アタリを描かせ、描いている間にキャンバスへ筆で描かれていくようにする。ラフ画・アタリ・線画・塗りをそれぞれ新規レイヤーに描き、下のレイヤーは透かす。線画の前にレイヤーを白で塗らない（2026-12-05） | 直している（claude/FIX-atari-layers-20261205） |
+| F94 | Pro モードの描く様子を、筆がなぞった所に出来上がった絵が現れる作りから、本当に描く形に直す。線は 1 本ずつ描き、まとめて描かない。人の手に出来ない動きをしない。塗りは 1 色ずつにする。色鉛筆は色鉛筆として使い、道具（鉛筆・色鉛筆・細いペン・G ペン・筆）を正しく使う。筆先を画面に出す。線をなぞるときに周りの色を出さない（2026-12-05） | 直している | atelier/paint/brush_reveal.py、atelier/app/window/results_and_progress.py、tests/ |
+| F95 | 指示した設計になっているかを見直し、指示と違う設計を全部直す（2026-12-06） | 見直している（Pro モードの描き方から照らし、違う所を帳簿に載せて直す） | docs/reports/bugs.md、atelier/paint/brush_reveal.py、atelier/ai/phases.py |
