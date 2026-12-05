@@ -20,9 +20,14 @@ from PIL import Image  # noqa: E402
 
 from tests.test_uifix import app, spin  # noqa: E402
 from tests.test_works import menu_action, window  # noqa: E402
+from tests import model_parts  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = ROOT / "tests" / "fixtures" / "yukionna.png"
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def sample(side=192) -> Image.Image:

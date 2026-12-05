@@ -19,6 +19,7 @@ sys.path.insert(0, str(ROOT / ".cache" / "simple" / "lib"))
 sys.path.insert(0, str(ROOT))
 
 from atelier.words import japanese_terms as jaterms  # noqa: E402
+from tests import model_parts  # noqa: E402
 
 SENTENCES = [
     "金髪の女の子が海辺で笑顔で手を振っている", "黒髪ロングの少女が図書館で本を読んでいる", "銀髪の騎士が剣を持って城の前に立っている",
@@ -46,6 +47,10 @@ HELD_OUT = [
     "騎士が馬に乗って城へ向かう", "メイドがトレイに紅茶を乗せて運ぶ", "アイドルがステージでマイクを持って踊る",
 ]
 HELD_OUT_LIMIT = 24   # 表だけで読めなかった語の数（直す前は 60）。増えたら表の読み方が後戻りした
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def lost(sentences) -> list[str]:

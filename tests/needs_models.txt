@@ -5,25 +5,8 @@
 # 直して外した。部品の要らない試験の多い test_draw は、ファイルごと入れずに、部品の要る 20 本だけを試験の中で飛ばす。
 # 2026-12-02 に test_fixrequests・test_redpen3・test_stop を外した。偽の描き手なのに Window の check_ai が部品の有無で止めていただけなので、
 # 試験の中で部品の有無だけを埋める（tests/test_draw.py の assume_parts）。Actions の regression でも流れる。
-test_aitabs
-test_autosel
-test_backui
-test_chatdraw
-test_chatplan
-test_confirm
-test_detailtimelapse
-test_director
-test_layerkeep
-test_memory
-test_menuaudit
-test_nobreak
-test_panels
-test_presetui
-test_qcmanual
-test_ratefreeze
-test_redpenfix
-test_shortcuts
-test_uifix
-test_voicechat
-test_words
-test_works
+# 2026-12-05 に残りの 22 件（21 ファイルと、もう無い test_chatdraw）を全部外した。ファイルごと飛ばすと、部品の中身を使わない試験まで流れず、
+# 赤ペン・レイヤー・言葉・欄の試験が Actions の regression でも手元でも流れていなかった。部品の有無だけが要る試験は、
+# そのファイルの setUpModule で空の部品（tests/stubs）を置いて流す（tests/model_parts.py の assume_installed）。
+# 本物の部品の中身を使う試験にだけ、1 本ずつ needs_real を付けて飛ばす。
+# ここにファイルを足さない（tests/test_model_parts.py が見る）。足すと、そのファイルの試験が部品の無い機械のどこでも流れなくなる。

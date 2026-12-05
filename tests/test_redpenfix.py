@@ -19,6 +19,11 @@ from PySide6.QtTest import QTest  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 class RedPenFixTest(unittest.TestCase):

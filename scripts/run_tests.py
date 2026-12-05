@@ -3,6 +3,7 @@
 
 1 つの処理で全部を流すと、閉じた窓の分のメモリが増え続け、数百の窓を開け閉めしたあとに Qt の中で落ちる。
 モデルの部品（torch、diffusers）が無い環境では、tests/needs_models.txt のファイルを飛ばす（--all で飛ばさない）。
+今は 1 つも書いていない。部品の中身を使わない試験は空の部品で流し、使う試験だけを 1 本ずつ飛ばす（tests/model_parts.py）。
 
     python3 scripts/run_tests.py            全部（部品が無ければ、要るファイルを飛ばす）
     python3 scripts/run_tests.py test_brushtools test_canvasfix
@@ -34,19 +35,32 @@ def needs_models() -> set[str]:
 
 
 def have_models() -> bool:
-    return all(importlib.util.find_spec(name) is not None for name in ("torch", "diffusers"))
+    """本物の部品があるか。試験が置く空の部品（tests/stubs）は数えない。見分け方は tests/model_parts.py の 1 か所に置き、
+    tests の一式（tests/__init__.py は Qt と設定の置き場を用意する）を読み込まずに、そのファイルだけを読む"""
+    spec = importlib.util.spec_from_file_location("model_parts", ROOT / "tests" / "model_parts.py")
+    parts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(parts)
+    return parts.have_real()
 
 
-def run(name: str) -> tuple[bool, str]:
+def counts(output: str) -> tuple[int, int]:
+    """unittest の出力から、流した試験の本数と、そのうち試験の中で飛ばした本数を読む（読めなければ 0）。
+    ファイルは流れても、中の試験が飛んでいれば確かめていない。飛ばした本数を毎回出して、流れていない試験に気づけるようにする"""
+    ran = re.findall(r"^Ran (\d+) tests? in", output, re.M)   # unittest のまとめは最後に出る。試験が出した同じ形の行は読まない
+    skipped = re.findall(r"^(?:OK|FAILED) \(.*?skipped=(\d+)", output, re.M)
+    return int(ran[-1]) if ran else 0, int(skipped[-1]) if skipped else 0
+
+
+def run(name: str) -> tuple[bool, str, int, int]:
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ATELIER_CHECK="off", ATELIER_ASSUME_FREE_RAM_GB="64")
     try:
         done = subprocess.run([sys.executable, "-m", "unittest", f"tests.{name}"], cwd=ROOT, env=env, capture_output=True,
                               text=True, errors="replace", timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
-        return False, f"{TIMEOUT} 秒で終わらなかった"
+        return False, f"{TIMEOUT} 秒で終わらなかった", 0, 0
     lines = [line for line in done.stderr.splitlines() if "propagateSizeHints" not in line]
     last = next((line for line in reversed(lines) if line.startswith(("OK", "FAILED"))), f"終了コード {done.returncode}")
-    return done.returncode == 0, last if done.returncode == 0 else "\n".join(lines[-40:])
+    return (done.returncode == 0, last if done.returncode == 0 else "\n".join(lines[-40:]), *counts(done.stderr))
 
 
 def changed_files(base: str) -> list[str]:
@@ -154,20 +168,24 @@ def main() -> int:
 
     def one(name):
         t0 = time.time()
-        ok, text = run(name)
-        return name, ok, text, time.time() - t0
-    took = {}
+        ok, text, n, cut = run(name)
+        return name, ok, text, time.time() - t0, n, cut
+    took, tests, cuts = {}, 0, 0
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for name, ok, text, sec in pool.map(one, todo):
-            print(f"{'OK  ' if ok else 'FAIL'} {name}（{sec:.0f} 秒）" + ("" if ok else f"\n{text}"), flush=True)
+        for name, ok, text, sec, n, cut in pool.map(one, todo):
+            print(f"{'OK  ' if ok else 'FAIL'} {name}（{sec:.0f} 秒、{n} 本" + (f"、うち {cut} 本を飛ばした" if cut else "") + "）"
+                  + ("" if ok else f"\n{text}"), flush=True)
             took[name] = round(sec)
+            tests += n
+            cuts += cut
             if not ok:
                 failed.append(name)
     if args.save_seconds:
         table = load_seconds() | took
         SECONDS.write_text(json.dumps(dict(sorted(table.items())), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     ran = len(todo)
-    print(f"\n{ran} ファイルを流し、{len(failed)} ファイルが落ちた（{time.time() - start:.0f} 秒）。"
+    print(f"\n{ran} ファイル（{tests} 本）を流し、{len(failed)} ファイルが落ちた（{time.time() - start:.0f} 秒）。"
+          + (f"試験の中で {cuts} 本を飛ばした（本物の部品や模型が要る物など）。" if cuts else "")
           + (f"モデルの部品が無いので {len(skipped)} ファイルを飛ばした。" if skipped else ""))
     if failed:
         print("落ちたファイル: " + " ".join(failed))

@@ -9,8 +9,13 @@ from tempfile import TemporaryDirectory
 from PIL import Image, ImageDraw, ImageFilter
 
 from tests.test_draw import FakePainter, FakeWords
+from tests import model_parts
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def good_picture(size=(256, 384)):
