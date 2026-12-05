@@ -179,6 +179,8 @@ class LostWordsTest(Base):
                 self.draw(st, "眼帯の少女、笑顔", two=(comp, render))
                 self.assertTrue(any("2 段で描きます" in s for s in self.said), "2 段の流れを通っていない")
                 self.assertTrue(self.told("眼帯"), self.said)
+                # 文とタグの両方で伝わらない語も、知らせには 1 回だけ出す（「眼帯、眼帯」と同じ語を重ねない）
+                self.assertEqual([s.count("眼帯") for s in self.told("眼帯")], [1], self.said)
                 self.assertEqual(st.last_lost, ["眼帯"])
 
     def test_precise_two_stage_tells_words_lost_in_sentence(self):

@@ -2142,7 +2142,8 @@ def tell_lost(studio, lost, say, where: str = "") -> None:
     """模型に伝わらない言葉を知らせ、この回の studio.last_lost に足す。窓は last_lost を絵ごとの「模型に伝わらなかった言葉」として出す。
     どの描く流れ（速い・Pro・精度・2 段）も、禁止ワードの訳もここを通す。前は速い流れと Pro だけが知らせ、ほかの流れでは
     頼みの語が黙って落ち、前の回の last_lost が今の絵の物として出ていた（回の初めに _reset_draw_record が空に戻す）"""
-    lost = [w for w in (lost or []) if w]
+    # 2 段は構図の文とタグの両方で伝わらない語をつないで渡す。言葉の模型が無いと両方が同じ語になるので、知らせに同じ語を重ねない
+    lost = list(dict.fromkeys(w for w in (lost or []) if w))
     if lost:   # 模型に伝わらない言葉を隠さない（伝わらないまま描くと、頼みと違う絵になる）
         say(f"{where}模型に伝わらない言葉があります: " + "、".join(lost) + "（英語で書くか、言葉の模型を入れると伝わります）")
     studio.last_lost = list(dict.fromkeys(list(getattr(studio, "last_lost", None) or []) + lost))
