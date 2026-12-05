@@ -473,8 +473,10 @@ def _inventory(req: dict) -> list[str]:
 
 
 PERSON_WORDS = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "character", "portrait",
-                "child", "baby", "lady", "figure", "女の子", "男の子", "女性", "男性", "キャラクター", "人物", "少女", "少年")
-# 頼みの言葉に人物を表す言葉（英語の訳・日本語とも）
+                "child", "baby", "lady", "figure", "2others", "3others", "4others",
+                "女の子", "男の子", "女性", "男性", "キャラクター", "人物", "少女", "少年")
+# 頼みの言葉に人物を表す言葉（英語の訳・日本語とも）。2others〜4others は性別を言わない人数の頼み（二人の騎士）で、
+# 人の語に入れないと、絵から人が読めなかった回に物の絵として手の検品を飛ばした
 FRAMING_WORDS = ("portrait",)   # 人物の言葉のうち、構図の言葉でもある物（動物の portrait もある）
 ANIMAL_WORDS = ("dog", "cat", "bird", "horse", "animal", "fox", "wolf", "bear", "rabbit", "deer", "lion", "tiger",
                 "elephant", "monkey", "mouse", "fish", "owl", "snake", "frog", "pig", "cow", "sheep", "goat",

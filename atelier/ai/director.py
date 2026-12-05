@@ -115,7 +115,9 @@ def slack(img, before=None, mask=None) -> dict:
     return {"bad": bad, "stats": stats}
 
 
-PERSON = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "solo", "character", "people", "2girls", "2boys")
+# 2others〜4others は性別を言わない人数の頼み（二人の騎士）。入れないと、人を頼んだのに人がいない絵を見逃した
+PERSON = ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "solo", "character", "people", "2girls", "2boys",
+          "2others", "3others", "4others")
 
 
 def no_person(prompt: str, asked: dict) -> list[str]:
