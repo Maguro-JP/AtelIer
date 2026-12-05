@@ -11,23 +11,25 @@
   確かめる工程が崩れを見つけたら、直す工程と確かめ直す工程を表に差し込む。表示・一時停止・聞く所・記録は全部この表から出す
 - 描く工程は測らない・直さない。測るのは確かめる工程、直すのは直す工程だけ（前は 1 つの工程の中で描く・測る・直すを全部していた）
 - 構図（サムネイル）を選んだあとは、ゼロから描かない。ただし形・構図・数の崩れ（phase_items.SHAPE_ITEMS）は、サムネイルとアタリで直しきる。
-  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作り、囲みの直しで直りきらない形の崩れは、線画へ持ち越さずに
-  サムネイルと土台を種を替えて描き直す（redraw_from_thumbs。言葉は変えない）。線画から後の工程は形を直さず、
+  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。土台・サムネイル・アタリはどれも 1 回だけ描き、
+  種を替えた描き直しも、アタリからサムネイルへ戻る描き直しもしない。囲みの直しで直りきらない形の崩れは、残った崩れとして
+  知らせて先へ進む（未完成として出す）。描き直しの輪は、本物の模型で 1 枚を 42 分から 208〜284 分に延ばした
+  （docs/knowledge/tech/pro-time-restore.md）。線画から後の工程は形を直さず、
   形・数の崩れや線画の線の消えを新しく出した工程の出力は採らない（shape_guard、line_guard）
 - 土台（2026-11-26 の方針）: アタリの頭で、頼みの言葉そのままで一発の絵を描く（生成 AI の一発は、人間で言う 80 点のサムネイル）。
   工程の仕事は、その 80 点を 100 点へ磨き上げること。土台は検品一式（頼んだ物・手足顔・体・ゴミ）で測って崩れの重さを基準として持ち、
   最後の絵の重さが土台より小さくなければ完成にしない。土台の絵は画面に出さず、工程の絵として保存もしない
   （見せるのは、白い紙から段階の絵が筆で描き上がる今の流れだけ。土台をいきなり完成品として見せることはしない）
-- 土台の手・足・顔が崩れていたら、ラフを抜く前に、種を替えて土台を描き直す（sound_base。言葉は変えない。回数の上限は置かない）。
-  色は線画ではなく土台に描き重ねて作るので、土台の指の崩れは線の工程では直せず、色の絵に必ず戻ってくる
+- 土台の手・足・顔が崩れていたら、知らせて、サムネイルの確かめからアタリで確かめる物の一覧へ渡す（描き直さない）。
+  土台の崩れはアタリの囲みの直しで直しにいき、直りきらなければ残った崩れとして最後に出す
 - 色の工程は、線の段階の絵を土台として確かめてから始める。下塗りの直前に線画のゴミを測り、残っていれば塊そのものだけを消してから色を塗る
   （汚れた土台の上に下塗りを始めると、汚れが色に焼き付く）
 - 直しは鉛筆と消しゴムと同じ。今の絵をそのまま土台に、崩れの場所（検品の枠、部位分け、人物の形）だけを囲み、その中だけを描き直す
   （redraw。外は Image.composite で 1 画素も変えない）。囲めない崩れは聞く工程にする。勝手に構図へ戻らない
-- 直しの回数に上限は置かない（止めるのは利用者だけ）。絵がほとんど変わらない直し（差の平均が DIFF_MIN 未満）は累計に数えず、
-  次の直す工程は囲みを広げ、強さを上げる。回数では切らない。崩れの重さがそれまでの一番軽い所より PROGRESS_MIN 以上
-  下がらない直し（進まなかった直し）が NO_PROGRESS 回続いたら、替える手が無くなったとして聞く工程で利用者に聞く。
-  重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
+- 直しの回数に上限は置かない（止めるのは利用者だけ）。止めるのは進みが止まったときで、進まなかった直しは 3 つを合わせて数える:
+  絵がほとんど変わらない直し（差の平均が DIFF_MIN 未満、空振り）、門や見張りが採らなかった直し、崩れの重さがそれまでの
+  一番軽い所より PROGRESS_MIN 以上下がらない直し。これが NO_PROGRESS 回続いたら、その項目の直しをやめて残った崩れにし、次へ進む。
+  同じ操作で同じ結果になる直しは繰り返さない。重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
 - 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（サムネイル・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
 - 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
@@ -38,7 +40,7 @@
 - 止める旗が立ったら、工程の区切りで止まる
 - 見つけた崩れは黙って捨てない。工程の項目（covers）に無い崩れは「この工程では直さない（〜で直す・確かめる）」として知らせと記録（deferred）に出し、
   読めなかった検品は項目ごとの訳（unread）で記録する。仕上げで見つけた物は残った崩れにする（deferred_of）
-- 進まなかった直しの数え（no_progress）と空振りの数え（idle）は工程と項目の組ごと。工程をまたいで持ち越さない
+- 進まなかった直しの数え（no_progress）は工程と項目の組ごと。工程をまたいで持ち越さない
 """
 from __future__ import annotations
 
@@ -100,19 +102,14 @@ def request_medium(prompt):
 BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描き重ねの強さ（線を残して色を付ける。私の推測）
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
-BASE_RESEED = 7919    # 土台の描き直し: n 枚目の種は、初めの種にこの数の n 倍を足す（工程ごとの種の足し方 1000・500〜502・131・77 と重ならない素数。私の推測）
-BASE_PATIENCE = 2    # 土台の描き直し: 崩れがこれだけ続けて目に見えて減らなかったら、一番崩れの少ない土台で進む（見張りは atelier/ai/stall.py、重さは resample_weight）。6 では先へ進むまでが長く、止まって見えた（私の推測の値）
-THUMB_PATIENCE = 2   # サムネイルの描き直し: 崩れが 2 回続けて目に見えて減らなかったら、描き直しをやめてアタリで直す。描き直すたびに土台選びからやり直すので、3 回目以降は待たせるだけだった（私の推測の値）
-ATARI_BACK_PATIENCE = 2   # アタリからサムネイルへ戻る描き直し: 同じ項目の崩れがこれだけ続けて目に見えて減らなかったら、戻るのをやめて残った崩れにする。
-                          # 見張りが無いと、種を替えても直らない崩れで、アタリとサムネイルの間を回り続けて線画へ進めなかった（私の推測の値）
-THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れていれば描き直す（F64）。偽の検品の回数で組んだ前からの試験
-                     # （tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
+THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れはアタリで確かめる物の一覧へ渡す（描き直さない）。偽の検品の回数で
+                     # 組んだ前からの試験（tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
 PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。窓はこの印のある絵を途中の絵ではなく工程の絵として置く
 BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用の渡し口で窓へ渡す（preview には流さない）。この印は、万一 preview に土台が混ざっても窓が出さないための受け止め用に残す
 
 PHASES = [
     ("目的", "何を一番見せるか（主役）", "頼み", "頼みの言葉の数、主役の言葉"),
-    ("サムネイル", "小さなラフで構図を 1 枚描いて決める（形・構図・数が崩れていたら、種を替えて描き直す）",
+    ("サムネイル", "小さなラフで構図を 1 枚描いて決める（形・構図・数の崩れはアタリで確かめる物に入れる。描き直さない）",
      "人数、頼んだ物、頼んでいない物、体の形（重心と等身、骨組みの比）、手・足・顔の数と位置、位置ずれ、画角、画面の重さ",
      "人数、描かれていない物、頼んでいない物、重心（balance）、等身（heads）、骨の長さの比、手・足・顔の崩れの数、離れた物、地平線の傾き、重さの片寄り（weight_x）"),
     ("アタリ", "構図の調整と下描き（主役と物の形・大きさ・位置。人や動物なら体・顔・手足、物なら輪郭と部品、風景なら地平線と奥行き）", "主役の形と位置、頼んだ物（人や動物なら立てるか・等身・手・足・顔）", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数、描かれていない物"),
@@ -158,13 +155,12 @@ GROW = 12            # 囲みを広げる画素の数（1 段ごと）。直し�
                       # 描き直して初めてつながる（囲みの中だけでは、縁の切り口が残る）。変化を小さくするのは
                       # 強さの上げ幅と「1 枠ずつ」で行う（利用者の指摘: 一気に消して一気に描くと崩れる）
 RESTART, GO_ON, REDPEN = "restart", "go", "redpen"   # REDPEN の答えは ("redpen", 囲みの白黒の絵の道)
-NO_PROGRESS = 3      # 替える手の数。絵を変えたのに崩れの重さが一番軽い所から下がらない直し（進まなかった直し）がこの回数
-                     # 続いたら、手を替え尽くしたとして残った崩れにする。進んでいる間は回数で切らない（私の推測の値）。
+NO_PROGRESS = 3      # 替える手の数。進まなかった直し（絵が変わらなかった空振り、門や見張りが採らなかった直し、崩れの重さが
+                     # 一番軽い所から下がらない直し）がこの回数続いたら、手を替え尽くしたとして残った崩れにする。空振りを別枠
+                     # （前の IDLE_MOST = 6）で数えると、強さの段を全部試し、絵の変わらない 1 回 11〜13 分の直しが 6 回続いた。
+                     # 進んでいる間は回数で切らない（私の推測の値）。
                      # 数えは工程ごと（工程と項目の組）。前はアタリで数えた 3 回が仕上げに持ち越され、仕上げの直しを
                      # 1 度も試さないまま「3 回続けて手を替えても変わりませんでした」と出ていた
-IDLE_MOST = 6        # 絵が変わらなかった直し（差が DIFF_MIN 未満、空振り）の数の上限（工程と項目の組ごと）。空振りは「試した」に
-                     # 数えず、次の手（強さ・種・囲みを替えた描き直し、別の直し方）へ進む。替える手が尽きたら残った崩れにする。
-                     # 値は強さの段（MEND）の数（私の推測）。前は空振りも進まなかった直しに数え、何もしない直しで 3 回の枠を使い切っていた
 MENDS = NO_PROGRESS  # 前の名前。今は回数の上限ではなく、続けて進まなかった直しの数を指す
 PROGRESS_MIN = 0.5   # 崩れの重さ（_severity）がこれ以上下がった直しだけを「進んだ」と数える。わずかな揺れで回り続けない
 # 直しの回数は精度のために削らない（利用者の指摘: 問題は回数ではなく速度）。
@@ -516,7 +512,7 @@ CAR_WORDS = ("car", "vehicle", "truck", "bus", "automobile", "sedan", "taxi", "w
 # 頼みの言葉に車・乗り物を表す言葉（タイヤ・対称の検品を回す）
 FRONT_WORDS = ("front", "front view", "facing", "正面", "正面から", "前から")
 # 頼みの言葉に正面を表す言葉（左右対称の検品を回す）
-ROTATE_MOST = 5.0   # 画角の直し: 地平線の傾きがこれ（度）を超えたら、回して直さない（大きく回すと絵が歪むので、サムネイルと土台からの描き直しへ送る。私の推測）
+ROTATE_MOST = 5.0   # 画角の直し: 地平線の傾きがこれ（度）を超えたら、回して直さない（大きく回すと絵が歪むので、回さずに残った崩れにする。私の推測）
 
 
 def _has_word(low, words) -> bool:
@@ -663,7 +659,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
     from atelier.ai.phase_plan import Plan, step
-    from atelier.ai.stall import Stall, resample_weight
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
@@ -787,7 +782,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     gate_log = []   # 門が採らなかった出力の記録（どこで、何が増えたか）。phases.json の "gate" に残す
     checklist_log = []   # アタリを描き始める前に作った、アタリで確かめる物の一覧（描き直すたびに 1 つ）。phases.json の "checklist" に残す
-    redo_log = []   # アタリで直りきらない形・数の崩れで、サムネイルと土台から描き直した記録。phases.json の "redo" に残す
     dirt_memo = {}  # 測った汚れの使い回し（同じ絵は、次の処理の前の絵としてもう一度比べられる）
 
     def admit(before, after, where, ref=None, skip=()):
@@ -859,75 +853,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return [items.UNREADABLE + "（手・足・顔）"], None
         return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
-    def sound_base(raw, s):
-        """土台の手・足・顔・頼んだ物が崩れていたら、種を替えて土台を描き直す。返すのは (崩れの無い土台, その種, 模型に渡した言葉)。
-        回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は頼みの訳のまま変えない。
-        回り続けないための手当ては 3 つ: 検品が壊れている（部品が無い・例外）ときは描き直さない。種を替えても前と 1 画素も違わない絵が
-        描かれたら（種を使わない模型）描き直さない。崩れが目に見えて減らなくなったら、一番崩れの少ない土台で進む
-        （見張りの重さは stall.resample_weight。1 つ減っただけは標本のばらつきでも起こるので進んだうちに入れない。
-        それを進んだと数えると、少しずつ減る相手で描き直しが終わらなかった）。
-        替えるのは種だけ（描く工程の数は増やさない。増やすと、崩れが続くほど 1 枚が遅くなり、困っている所で一番待たされた）。
-        見張りは memo に置いて、サムネイルの描き直しやアタリからの戻りで土台を選び直すたびに持ち越す。呼び出しごとに
-        作り直すと、減らないことが分かっている崩れを、戻りの回数だけ描き直して確かめ直し、土台だけで何十枚も描いた。
-        崩れが本当に減れば進んだとして数え直すので、回数の上限ではない（thumb_stall・atari_back と同じ持ち越し方）"""
-        import hashlib
-        words, n = [], 1
-        seen = {hashlib.sha1(raw.tobytes()).hexdigest()}
-        s_now, s_raw = s, s   # s_raw は、いま持っている土台（raw）を描いた種
-        # 頼んでいない物が描かれた土台を捨てたら、次の土台ではそれを描かない物として模型に渡す（AI モードと同じ。描き終えたら戻す）。
-        # 種を替えるだけでは同じ物が描かれ続けた（本物の回: 土台 38 枚のうち 19 枚が bag・school bag で落ちた）
-        avoid0, unasked, counted = getattr(painter, "avoid", None), [], None
-        watch = memo.setdefault("base_watch", Stall(BASE_PATIENCE))   # 崩れが減らなくなったら、一番崩れの少ない土台で進む（回数では切らない）
-        best = None
-        try:
-            while True:
-                stop()
-                flaws, broken = base_parts(raw)
-                if broken:
-                    say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
-                    break
-                if not flaws:
-                    if n > 1:
-                        say(f"土台を {n} 枚描いて、手・足・顔の崩れが無い土台が描けました（種 {s_raw}）")
-                    break
-                if counted is not raw and (best is None or len(flaws) < len(best[2])):
-                    best = (raw, s_raw, list(flaws))
-                if counted is not raw and not watch.step(resample_weight(len(flaws))):
-                    raw, s_raw = best[0], best[1]
-                    say(f"土台を {watch.rounds} 枚見ても崩れが減らなくなったので、一番崩れの少ない土台（種 {s_raw}、崩れ {len(best[2])} 件: "
-                        f"{'、'.join(best[2][:3])}）で進みます。残った崩れは後の工程で直します")
-                    break
-                change = "種"
-                bp = memo.get("base_parts")
-                req_b = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-                counted = raw   # この土台は数えた印。同じ土台を測り直したとき、見張りと一番良い土台を数え直さないため
-                # 頼んでいない物は、種を替えても描かれ続けても通したことにしない。描き直しが終わるのは、
-                # 崩れが減らなくなったとき一番崩れの少ない土台で進む見張りの役目（残った崩れは後の工程で直す）。
-                # 物の重複も、タグの形の物だけを描かない物に足す（検出器の文章の理由は避け言葉にしない）
-                new = [e for e in (req_b.get("extra") or []) + (req_b.get("duplicates_avoid") or [])
-                       if req_b.get("readable") and e not in unasked]
-                if new and isinstance(avoid0, str):
-                    unasked += new
-                    painter.avoid = ", ".join(a for a in [avoid0] + unasked if a)
-                    change += "（頼んでいない物を描かない物として渡す）"
-                n += 1
-                s_now = s + BASE_RESEED * (n - 1)
-                say(f"土台を描き直しています（{n} 枚目、理由: {'、'.join(flaws[:3])}。替える物: {change}。種 {s_now}）")
-                tell(st["prompt"])
-                words.append(st["prompt"])
-                stop()   # 確かめている間に止められていたら、次の 1 枚を描き始めない
-                again = painter.paint(st["prompt"], s_now, on_step=on_step, size=(w, h))
-                key = hashlib.sha1(again.tobytes()).hexdigest()
-                if key in seen:
-                    # 測った絵（raw）のまま進む。同じ絵なので、読んだ検品の結果もそのまま使える
-                    say("種を替えても前と同じ絵が描かれたので、土台の描き直しをやめ、この土台で進みます（崩れは後の工程で囲んで直します）")
-                    break
-                seen.add(key)
-                raw, s_raw = again, s_now
-        finally:
-            if unasked:
-                painter.avoid = avoid0
-        return raw, s_raw, words
+    def tell_base(raw):
+        """土台の手・足・顔・頼んだ物の崩れを知らせる。描き直さない（土台は 1 回だけ描く）。
+        種を替えて描き直す輪は、崩れの減らない頼みで土台とサムネイルを 5〜6 回描き、1 枚を 42 分から 208〜284 分に延ばした
+        （docs/knowledge/tech/pro-time-restore.md）。崩れはサムネイルの確かめからアタリで確かめる物の一覧へ渡り、
+        アタリの囲みの直しで直しにいく。直りきらなければ残った崩れとして最後に出す（黙って通さない）"""
+        flaws, broken = base_parts(raw)
+        if broken:
+            say(f"土台の手・足・顔を検品できませんでした（{broken}）。この土台で進みます")
+        elif flaws:
+            say(f"土台に崩れがあります（{'、'.join(flaws[:3])}）。土台は描き直さず、アタリで直します。"
+                "直りきらなければ残った崩れとして最後に出します")
 
     def paint_base():
         """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のサムネイル）。工程はこの絵を 100 点へ磨き上げる。
@@ -1020,19 +956,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         img, req, wt = thumb_of(raw)
         if not only_draw:
-            # 土台の手・足・顔が崩れていたら、土台を描き直し、ラフも描き直した土台から抜き直す。ラフ・アタリ・線・色は全部この土台から
-            # 出るので、替えるならここ（アタリより後で土台だけ替えると、線と色の構図がずれる）。種も替えた種に合わせる
-            first = raw
-            raw, s, more = sound_base(raw, s)
-            words += more
-            if raw is not first:
-                img, req, wt = thumb_of(raw)
+            tell_base(raw)   # 崩れは知らせるだけ。ラフ・アタリ・線・色は全部この 1 枚の土台から出す
         st["base_raw"], st["base"] = raw, None   # 土台の検品はアタリの頭で行う（paint_base）
-        import hashlib
-        key = hashlib.sha1(raw.tobytes()).hexdigest()
-        keys = memo.setdefault("base_keys", set())
-        st["base_repeat"] = key in keys   # 前に描いた土台と同じ絵（種を使わない模型）。アタリの形の描き直し（redraw_from_thumbs）が見る
-        keys.add(key)
         out = img.resize((w, h))
         st["thumb"], st["seed_pick"] = img, s
         got_m = m_thumbs(out, req)   # 形・構図・数を全部ここで測る（確かめる工程は、この結果を項目ごとに読む）
@@ -1043,18 +968,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
                                                    "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
-        # 描き直しをやめて先へ進むときのため、一番崩れの少ない 1 枚を覚えておく（土台選びの sound_base と同じ。
-        # 最後の 1 枚で進むと、描き直すたびに悪くなった分まで持ち越す）。絵と土台と測った結果を対で残す。
-        # 順位は崩れの重さが主で、重さが同じなら画面の重さ（構図の片寄り）が小さい方を採る（アタリの候補選びと
-        # 同じ物差し）。画面の重さは今まで合否の境（WEIGHT_MOST を超えたら崩れ）としてしか使われず、境の内側では
-        # 片寄った候補と真ん中の候補が同点になり、先に描いた方が残っていた
-        snap = {"image": out, "base_raw": raw, "thumb": img, "seed_pick": s,
-                "measured": memo["measured"][1], "severity": _severity(flaws),
-                "weight_x": wt["weight_x"],
-                "repeat": bool(st.get("base_repeat"))}
-        best = memo.get("thumb_best")
-        if best is None or (snap["severity"], snap["weight_x"]) < (best["severity"], best["weight_x"]):
-            memo["thumb_best"] = snap
         return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush}}
 
     def d_atari(v):
@@ -2101,8 +2014,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     saved = pausekeep.state(pause_key) if (pause_key and resume) else None
     if pause_key and resume and not (isinstance(saved, dict) and "plan" in saved):
         raise pausekeep.Paused("途中保存の工程が読めないため、再開できません。途中保存を残しました", pause_key)
-    resample_keys = ("redo", "back_from_atari", "base_keys", "atari_back", "atari_back_seen", "atari_back_go",
-                     "thumb_stall", "thumb_stepped", "thumb_go", "thumb_best")
     mend_before: dict = {}
     moved: set = set()   # 前の確かめから後に、絵を変えた直しのあった工程と項目の組。空振りだけの間は進みを比べない
     if saved and "plan" in saved:   # 一時停止した工程から続ける。済んだ工程の絵と記録はそのまま使う
@@ -2113,9 +2024,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         remaining = dict(saved.get("remaining") or {})
         mend_before.update(saved.get("mend_before") or {})
         moved.update(saved.get("moved") or ())
-        memo.update(saved.get("resample") or {})
-        memo.setdefault("redo", visits[1])   # 古い途中保存でも、同じ種に戻らない。
-        redo_log.extend(saved.get("redo_log") or [])
         st.clear()
         st.update(saved["st"])
         if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
@@ -2141,7 +2049,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 工程をまたいで持ち越さない（工程に入るたびに phase_row が、その工程の分を消す）
     no_progress: dict = {}
     best: dict = {}   # 工程と項目の組ごとの、それまでで一番軽い崩れの重さ（進んだかどうかを比べる相手）
-    idle: dict = {}   # 工程と項目の組ごとの、絵が変わらなかった直し（空振り）の数。進まなかった直しには数えない
     # アタリで実際に直しをかけた構成の項目。アタリで手を尽くした構成を、線画以降で
     # 振り直すと清書した線まで壊れ、崩れの顔ぶれが変わり続けて直しが終わらない
     # （検証 #27 の監査）。アタリで直していない（初めて見つかった）欠けはこの限りではない
@@ -2191,7 +2098,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                        {"plan": plan.state(), "st": entry_step, "final": final, "history": history, "entry": entry, "visits": visits,
                         "backs": backs, "total": total, "fixes": fixes, "tries": tries, "passed_over": passed_over, "remaining": remaining,
                         "phase_left": phase_left, "mend_before": mend_before, "moved": moved,
-                        "resample": {key: memo[key] for key in resample_keys if key in memo}, "redo_log": redo_log,
                         "need": plan.need(), **(extra or {})})
 
     def phase_row(i):
@@ -2205,7 +2111,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             final[i] = row
             history.append(row)
             phase_left[str(i)] = {}
-            for counts in (no_progress, best, idle):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
+            for counts in (no_progress, best):   # 直しの数えは工程ごと。前の工程（同じ工程の前の回も）の数えを持ち込まない
                 for key in [x for x in counts if x.startswith(f"{i}:")]:
                     counts.pop(key, None)
             moved.difference_update({x for x in moved if x.startswith(f"{i}:")})
@@ -2213,7 +2119,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def close_rows(start):
         """工程 start から後の記録を閉じる（前の工程から描き直すとき）。閉じた工程は次に入ったときに新しい回の記録になり
-        （phase_row）、入り口の絵（entry）と直しの数え（no_progress・best・idle）もそこで新しくなる。
+        （phase_row）、入り口の絵（entry）と直しの数え（no_progress・best）もそこで新しくなる。
         描き直す工程の記録だけを閉じると、間の工程は前の回の記録に積み足され、形と線の見張りが描き直す前の入り口の絵へ戻していた"""
         for k_ in range(start, n):
             row_k = final.get(k_)
@@ -2513,89 +2419,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             plan.insert([step("check", 2, it, visit=visits[2]) for it in more], plan.end_of_phase(2))
             grew(old)
 
-    def redraw_from_thumbs(item, flaws, why, at="アタリ") -> bool:
-        """アタリで直りきらない形・数の崩れを、持ち越さずに、サムネイルと土台を種を替えて描き直して直す。返すのは描き直したか。
-        替えるのはアタリだけでなく土台から。下塗りは土台の色の絵に描き重ねて作り、ラフ・アタリ・線も同じ土台から抜くので、
-        アタリだけを替えると線と色の構図がずれ、土台の崩れは色の絵に必ず戻ってくる（d_thumbs と sound_base の説明）。
-        回数の上限は置かない（止めるのは利用者の「止める」だけ）。模型に渡す言葉は変えない（替えるのは種だけ）。
-        種を替えても前に描いた土台と同じ絵しか描かない模型では、描き直しても変わらないので、描き直さずに残った崩れにする"""
-        if st.get("base_repeat"):
-            if at != "サムネイル":
-                say(f"この模型は種を替えても前と同じ土台しか描かないので、「{at}」の「{item}」を描き直しで直せません。"
-                    "残った崩れとして次の工程へ進みます（未完成として出します）")
-            else:
-                say(f"この模型は種を替えても前と同じ土台しか描かないので、サムネイルの「{item}」を描き直しで直せません")
-            return False
-        if at != "サムネイル":
-            # 戻る回数の上限は置かず、進みで止める。種を替えて描き直しても、アタリの形の崩れが減らなくなったら戻らない。
-            # 見張りは項目ごとではなく 1 つにし、1 枚のアタリにつき 1 度だけ数える。項目ごとに見張ると、人数・頼んだ物・骨組み・
-            # 手…のそれぞれが戻る回数を持ち、項目の数だけサムネイルとアタリを行き来し続けた（3 項目が崩れたままの試験で 6 回）
-            watch = memo.setdefault("atari_back", Stall(ATARI_BACK_PATIENCE))
-            here = st.get("image")
-            if memo.get("atari_back_seen") is not here or here is None:
-                memo["atari_back_seen"] = here
-                # 渡すのは、戻ると決めた 1 項目の数ではなく、このアタリの形・数の崩れ全部の数（サムネイルの見張りと同じ）。
-                # 項目の数を渡すと、描き直しごとに別の項目の数を比べ、崩れが 3→2→1 と減っていても「減らなくなった」と数えて諦め、
-                # 合計が減らなくても戻る項目が替わっただけ（頼んだ物 2 件 → 人数 1 件）で進んだと数えて行き来を続けた。
-                # 重さは種を替える描き直しの重さ（stall.resample_weight）で数える
-                m2 = memo["measured"].get(2)
-                if m2 is not None and m2[0] is here:
-                    by_item = m2[2].get("by_item") or {}
-                    shape = [f for k_, fl in by_item.items() if k_ in items.SHAPE_ITEMS for f in fl] if by_item \
-                        else list(m2[2].get("flaws") or [])
-                else:
-                    shape = list(flaws)
-                memo["atari_back_go"] = watch.step(resample_weight(len(shape) if shape else len(list(flaws))))
-            if not memo["atari_back_go"]:
-                # 回数は実際にアタリから戻った回数で言う。見張りの回数（rounds）は、止まったあとに別の項目で見張りを読んだ回も数える
-                say(f"「{at}」の「{item}」は、サムネイルと土台から {memo.get('back_from_atari', 0)} 回描き直しても崩れが減らなくなったので、"
-                    "描き直しをやめて残った崩れとして次の工程へ進みます（未完成として出します）")
-                return False
-        memo["redo"] = memo.get("redo", 0) + 1
-        r = memo["redo"]
-        old_seed = st.get("seed", seed)
-        new_seed = seed + BASE_RESEED * r
-        if at != "サムネイル":
-            memo["back_from_atari"] = memo.get("back_from_atari", 0) + 1
-            # アタリの文言は元のままにする（言い回しを確かめる試験がある）。
-            # 他の工程から戻るときは「線画へ」とは言わず、同じ形で伝える。
-            carry = "線画へ持ち越さずに" if at == "アタリ" else "持ち越さずに"
-            say(f"「{at}」の「{item}」が直りきりません（{why}）: " + "、".join(list(flaws)[:3])
-                + f"。{carry}、サムネイルと土台から描き直します（{at}からサムネイルへ戻るのは {memo['back_from_atari']} 回目。"
-                + f"替える物: 種 {old_seed}→{new_seed}。言葉は変えません）")
-        else:
-            say(f"サムネイルの「{item}」が崩れています: " + "、".join(list(flaws)[:3])
-                + f"。サムネイルを描き直します（{visits[1] + 2} 枚目。見た物: {phase_info[1][2]}。替える物: 種 {old_seed}→{new_seed}。言葉は変えません）")
-        redo_log.append({"at": at, "item": item, "flaws": list(flaws)[:5], "why": why, "seed": new_seed, "times": r})
-        close_rows(1 if at == "サムネイル" else 2)
-        st.clear()
-        st.update(entry.get(1) or entry_step)
-        st["layers"] = {}   # 前の土台から抜いたレイヤーは、描き直す土台と構図が違うので持ち越さない
-        st["seed"] = new_seed
-        visits[1] += 1
-        tries.clear()
-        no_progress.clear()
-        best.clear()
-        idle.clear()
-        moved.clear()
-        mend_before.clear()
-        composition_mended.clear()
-        for it in list(remaining):
-            if it in items.SHAPE_ITEMS:
-                remaining.pop(it, None)
-        if at != "サムネイル":
-            memo.pop("thumb_best", None)   # アタリや線画から戻る描き直しは新しい土台探し。前の探しの一番良い 1 枚を持ち越すと、直らなかった構図に戻ってしまう
-        plan.restart(1, draws, items_by_phase)
-        memo["restarted_at"] = plan.pos   # この工程の中で続けて呼ばれた直しの差し込みを、積み直した並びに混ぜない
-        return True
-
     def queue_fix(i, item, flaws, res, k, why=None):
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
         絵を前のまま残し、「残った崩れ」として次の工程へ進む（利用者に聞いて止まらない。絵の全体も描き直さない）。
-        次の工程の確かめと直しが、同じ崩れをまた囲みで直しにいく。ただしアタリの形・数の項目（items.SHAPE_ITEMS）は持ち越さず、
-        サムネイルと土台から描き直す（redraw_from_thumbs）"""
-        if memo.get("restarted_at") == plan.pos:
-            return   # この工程でサムネイルから描き直すと決めた。描き直す前の絵の崩れを、積み直した並びに差し込まない
+        前の工程へ戻って描き直すこともしない（アタリの形・数の項目も、直りきらなければ残った崩れにする）。
+        戻る描き直しは、崩れの減らない頼みでサムネイルとアタリの間を行き来し、1 枚の時間を何倍にも延ばした"""
         old = plan.need()
         if why is None and not can_fix:
             why = "この模型は囲みの中だけを直せません"
@@ -2604,25 +2432,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             why = "構成の直しはアタリで終えているので、ここでは描き直しません"
         if why is None and no_progress.get(tkey(i, item), 0) >= NO_PROGRESS:
             why = f"この工程で {NO_PROGRESS} 回続けて手を替えても、崩れの重さが変わりませんでした"
-        if why is None and idle.get(tkey(i, item), 0) >= IDLE_MOST:
-            why = f"この工程で手を替えて {idle[tkey(i, item)]} 回直しても、絵が変わりませんでした"
         if why is None and item in REPORT_ONLY:
             why = REPORT_ONLY[item]
         if i >= 3 and item in items.SHAPE_ITEMS and not only_draw \
                 and not (names[i] == "仕上げ" and item in items.REGION_ITEMS):
-            # 例外は大きく傾いた画角だけ: 回す直しが効くのは ROTATE_MOST までで、それを超えた傾きは
-            # mends_for が直しを返せない。線画で初めて見つかった大きな傾きを残った崩れで終わらせず、
-            # サムネイルと土台からの描き直しへ送る（描き直しが進まなくなれば、redraw_from_thumbs の
-            # 見張りが止め、サムネイルの一番良い候補で進む出口が残る）
-            tilt = res.get("tilt")
-            if item == "画角" and tilt is not None and abs(tilt) > ROTATE_MOST:
-                row_now = final.get(i)
-                if row_now is not None:
-                    row_now["closed"] = True   # 描き直し後のこの工程は、新しい回として記録する
-                if redraw_from_thumbs(item, flaws, "大きく傾いた画角は回して直せないため", at=names[i]):
-                    grew(old)
-                    return
-            # 線画から後の工程では形・数の項目を直さない（アタリで直しきっている。後の工程で新しく出た形の崩れは、
+            # 線画から後の工程では形・数の項目を直さない（アタリで直しにいっている。後の工程で新しく出た形の崩れは、
             # 工程の出口の shape_guard がその工程の出力を採らない形で扱う）。直そうとすると色の絵の上で空振りして絵を崩した。
             # ただしパーツ（手・足・顔）は別。囲みの中だけを直す小さな直しなので、仕上げでも直す
             # （利用者の規則: パーツの直しはアタリと仕上げでやる）。仕上げの直しにも門・責任の判定・
@@ -2633,21 +2447,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
-        # 場所を特定できた位置ずれは、局所修正で直らなくても全体を捨てずに未解決として残す。
-        boxed_position = item == "位置ずれ" and any(kind == "part" for _, kind in res.get("regions", []))
-        can_restart = i == 2 and item in items.SHAPE_ITEMS and not only_draw and not boxed_position
-        if why is not None and can_restart:
-            if redraw_from_thumbs(item, flaws, why):
-                grew(old)
-                return
         new = mends_for(i, item, flaws, res, k) if why is None else []
         if why is None and not new:
-            # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す
-            # （空振りは進まなかった直しに数えないので、前の「3 回で諦める」にも届かない）。残った崩れにする
+            # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
             why = "この崩れを直す手がありません"
-            if can_restart and redraw_from_thumbs(item, flaws, why):
-                grew(old)
-                return
         if why is None:
             if i == 2 and item in ("頼んだ物", "人数"):
                 composition_mended.add(item)
@@ -2665,17 +2468,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         grew(old)
 
     def next_hand(i, item, s, how, k, pure):
-        """絵が変わらなかった直し（空振り）のあと、次の手を差し込む。空振りは進まなかった直し（no_progress）に数えず、
-        idle で数える。模型の描き直しは、強さ・種・囲みが k で変わるので同じ囲みを次の段で描き直す。
+        """絵が変わらなかった直し（空振り）と、門や見張りが採らなかった直しのあと、次の手を差し込む。どちらも
+        進まなかった直し（no_progress）に数える（0.1.67 と同じ数え方）。空振りを別枠で数えると、強さの段を全部試し、
+        絵の変わらない直しが 6 回続いた。模型の描き直しは、強さ・種・囲みが k で変わるので同じ囲みを次の段で描き直す。
         模型を使わない直し（純粋な操作）は同じ入力から同じ絵しか出ないので、同じ操作を繰り返さず、
         mends_for の次の段にある別の直し方へ進む。別の直し方が無ければ替える手は尽きている。
         門に採られなかった直しは、ここでは差し込まない（待っている確かめ直しが次の段を差し込む）。
-        idle が IDLE_MOST に届いたら差し込まない。確かめ直しで同じ崩れが残れば、queue_fix が残った崩れにする（無限に回らない）"""
+        no_progress が NO_PROGRESS に届いたら差し込まない。確かめ直しで同じ崩れが残れば、queue_fix が残った崩れにする（無限に回らない）"""
         kk = tkey(i, item)
-        idle[kk] = idle.get(kk, 0) + 1
+        no_progress[kk] = no_progress.get(kk, 0) + 1
         nk = max(k + 1, tries.get(kk, 0) + 1)
         tries[kk] = nk
-        if s.get("rejected") or idle[kk] >= IDLE_MOST:
+        if s.get("rejected") or no_progress[kk] >= NO_PROGRESS:
             return
         old = plan.need()
         flaws = list(s.get("flaws", []))
@@ -2686,7 +2490,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             alt = [x for x in mends_for(i, item, flaws, res[2] if res else {}, nk)
                    if (x.get("how") or {}).get("op") in PURE_OPS and (x.get("how") or {}).get("op") != how.get("op")]
             if not alt:
-                idle[kk] = IDLE_MOST   # 別の直し方が無い。同じ操作は同じ絵しか出さないので、これ以上は試さない
+                no_progress[kk] = NO_PROGRESS   # 別の直し方が無い。同じ操作は同じ絵しか出さないので、これ以上は試さない
                 say(f"「{item}」は、この直し方では絵が変わらず、ほかの直し方もありません")
                 return
             plan.insert(alt[:1])
@@ -3049,12 +2853,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if prev and got_flaws and was_moved:
                             # 崩れの重さが、それまでの一番軽い所より PROGRESS_MIN 以上下がったときだけ進んだと数え、
                             # 数え直す。下がっては戻る揺れを進みと数えると、回数で切らない直しが終わらない。
-                            # 絵を変えた直しが無い（空振りだけの）ときは比べない。空振りは idle で数える
+                            # 絵を変えた直しが無い（空振りだけの）ときは比べない。空振りは next_hand が数えている
                             low = best.get(kk, _severity(prev))
                             if _severity(got_flaws) <= low - PROGRESS_MIN:
                                 best[kk] = _severity(got_flaws)
                                 no_progress.pop(kk, None)
-                                idle.pop(kk, None)
                             else:
                                 best.setdefault(kk, low)
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
@@ -3096,34 +2899,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
-                        thumb_watch = memo.setdefault("thumb_stall", Stall(THUMB_PATIENCE))
-                        if i == 1 and memo.get("thumb_stepped") is not st.get("image"):
-                            # 見張りに渡すのは 1 枚のサムネイルの崩れ全部の数を 1 度だけ。項目ごとの数を渡すと、別の項目の数を比べて
-                            # 進んだ回を進まなかった回と数え、同じサムネイルを項目の数だけ「進まなかった」と数えて早く諦めていた
-                            memo["thumb_stepped"] = st.get("image")
-                            memo["thumb_go"] = thumb_watch.step(resample_weight(len(res.get("flaws") or got_flaws)))
-                        if i == 1 and not only_draw and THUMB_SHAPE and (set(got_flaws) != {items.UNREADABLE} or not hopeless) \
-                                and memo.get("thumb_go", True) \
-                                and redraw_from_thumbs(item, got_flaws, "サムネイルの検品", at="サムネイル"):
-                            # サムネイルは軽いので、直すより描き直す。崩れの無いサムネイルが描けるまで先へ進まない（回数の上限は置かない）
-                            pass
-                        elif i <= 1:
-                            # 目的は直さずに次へ進む。サムネイルの崩れで描き直せない物（部品が無くて読めない検品、種を替えても同じ土台しか
-                            # 描かない模型）は、アタリで確かめる物の一覧（make_checklist）に入れ、アタリで必ず測って直しきる
-                            if i == 1 and thumb_watch.exhausted:
-                                say(f"サムネイルを {thumb_watch.rounds} 回見ても崩れが減らなくなったので、描き直しをやめて先へ進みます。"
-                                    "残った崩れはアタリで直します")
-                                best = memo.get("thumb_best")
-                                if best is not None and best["image"] is not st.get("image"):
-                                    # 進むのは最後の 1 枚ではなく、描き直した中で一番崩れの少ない 1 枚（d_thumbs が覚えている）
-                                    say(f"描き直した中で一番崩れの少ないサムネイル（崩れの重さ {best['severity']}）に戻して進みます")
-                                    st["image"], st["base_raw"] = best["image"], best["base_raw"]
-                                    st["thumb"], st["seed_pick"] = best["thumb"], best["seed_pick"]
-                                    st["base_repeat"] = best["repeat"]
-                                    memo["measured"][1] = best["measured"]
-                                    memo["thumb_stepped"] = best["image"]   # 戻した絵を、後続の項目が新しい 1 枚として見張りに数え直さない
-                                    res = best["measured"][2]
-                                    got_flaws = list(res["by_item"].get(item, []))
+                        if i <= 1:
+                            # 目的とサムネイルは直さず、描き直さずに次へ進む。サムネイルの崩れはアタリで確かめる物の一覧
+                            # （make_checklist）に入れ、アタリで測って直しにいく。サムネイルを種を替えて描き直す輪は、
+                            # 崩れの減らない頼みでサムネイルを 5〜6 回描き、1 枚の時間を何倍にも延ばした
                             if hopeless:
                                 say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(hopeless)}）。アタリで必ず測ります")
                             say(f"「{names[i]}」の崩れは、アタリで確かめる物に入れて、アタリで直しきります")
@@ -3368,8 +3147,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 next_hand(i, item, s, how, k, pure=True)
                     else:
                         k = int(s.get("k", 0))
-                        # 直しの種は別の名前に置く。draw の引数 seed に代入すると、あとの描き直し（redraw_from_thumbs の
-                        # 初めの種 + BASE_RESEED × n）がこの直しの種から数えてしまい、同じ頼みと種で同じ絵に戻らなかった
+                        # 直しの種は別の名前に置く。draw の引数 seed に代入すると、利用者が選んだ構図からの描き直しの種が
+                        # この直しの種から数えてしまい、同じ頼みと種で同じ絵に戻らなかった
                         mseed = st["seed"] + 509 * (k + 1) + 31 * i + 7 * len(row["mends"])
                         full = False
                         attempted = False
@@ -3699,7 +3478,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
            "remaining": [f for fl in remaining.values() for f in fl],
            "base": {"severity": base_sev, "flaws": list(base_rec.get("flaws", [])), "kind": base_rec.get("kind")},
            "final_severity": final_sev, "final_check": final_check, "gate": gate_log,
-           "checklist": checklist_log[-1]["rows"] if checklist_log else [], "checklists": checklist_log, "redo": redo_log,
+           "checklist": checklist_log[-1]["rows"] if checklist_log else [], "checklists": checklist_log,
            # 利用者の指示（頼みの言葉）と AI の補完の指示を、別の欄として並べて残す
            "request_words": prompt, "complements": [dict(m["complement"], phase=m["phase"], item=m["item"])
                                                     for r in history for m in (r.get("mends") or []) if (m.get("complement") or {}).get("words")]}
