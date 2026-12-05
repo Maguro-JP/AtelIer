@@ -525,8 +525,11 @@ class LayoutMixin:
             lambda pos: self._ribbon_menu().exec(r.tabBar().mapToGlobal(pos)))
         bar = QToolBar("リボン", self)
         bar.setObjectName("ribbonbar")
-        bar.setMovable(False)
+        # リボンもほかの帯と同じく利用者が動かして置ける。止めるかどうかは「帯を固定する」で利用者が決める
+        bar.setMovable(True)
         bar.addWidget(r)
+        bar.orientationChanged.connect(r.follow)   # 左右に置いたら中身を縦に並べ、上下に戻したら横に戻す
+        bar.visibilityChanged.connect(self._ribbon_shown)
         self.insertToolBar(self.options, bar)     # リボンを道具の設定の帯の前に入れ、
         self.insertToolBarBreak(self.options)     # 道具の設定の帯はリボンの下の段に置く
         self.ribbon, self.ribbon_bar = r, bar
@@ -544,8 +547,48 @@ class LayoutMixin:
 
     def place_bar(self, bar: QToolBar, area):
         self.feature_tour("bars")
+        self.put_bar_at(bar, area)
+
+    def put_bar_at(self, bar: QToolBar, area):
+        """帯を area の端に置く。リボンは初めの並び（arrange）と同じく自分の段に置き、ほかの帯と同じ段に詰めない。
+        詰めると 1280 の窓でリボンが半分ほどに潰れ、端の道具が隠れた"""
+        ribbon = getattr(self, "ribbon_bar", None)
+        if bar is ribbon:
+            self.addToolBarBreak(area)
         self.addToolBar(area, bar)
         bar.show()
+        if ribbon is None or bar is ribbon:
+            return
+        if ribbon.isHidden() and ribbon.parent() is self and self.toolBarArea(ribbon) == area:
+            # 隠したリボンは位置が無く、同じ段かを見分けられない。出し直したときに同じ段なら、そのとき次の段へ送る。
+            # 前もって段を分けると、リボンの段でなくても帯が 1 段増え、前と並びが変わる
+            self._near_hidden_ribbon = getattr(self, "_near_hidden_ribbon", set()) | {bar}
+        elif self._on_ribbon_row(bar):
+            # 帯は段の最後に付くので、リボンの段が最後のときはリボンの後ろに詰まる。次の段へ送る
+            self.insertToolBarBreak(bar)
+
+    def _ribbon_shown(self, on: bool):
+        """リボンを出し直したとき、隠している間に「帯の位置」で置いた帯がリボンの段に並んでいれば次の段へ送る。
+        手で動かして置いた帯は送らない（手で置いた配置を自動で上書きしない）"""
+        if not on:
+            return
+        waiting, self._near_hidden_ribbon = getattr(self, "_near_hidden_ribbon", set()), set()
+        for bar in waiting:
+            if bar.parent() is self and not bar.isHidden() and self._on_ribbon_row(bar):
+                self.insertToolBarBreak(bar)
+
+    def _on_ribbon_row(self, bar: QToolBar) -> bool:
+        """bar がリボンと同じ段に並んでいるか。Qt は段の並びを返さないので、並べ直した位置で比べる"""
+        r = getattr(self, "ribbon_bar", None)
+        if r is None or r.parent() is not self or r.isHidden() or r.isFloating() or bar.isFloating():
+            return False
+        area = self.toolBarArea(r)
+        if area != self.toolBarArea(bar):
+            return False
+        self.layout().activate()
+        if area in (Qt.TopToolBarArea, Qt.BottomToolBarArea):
+            return bar.y() == r.y()
+        return bar.x() == r.x()
 
     def panel_in_front(self, key: str) -> bool:
         """欄が出ていて、タブの裏に隠れていないか"""

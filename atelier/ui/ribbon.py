@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QTabWidget, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QFrame, QHBoxLayout, QLabel, QMenu, QTabWidget, QToolButton, QVBoxLayout, QWidget
 
 HOLD_MS = 450   # 押し続けて中の道具を出すまでの時間（Photoshop・CLIP STUDIO PAINT と同じく、長押しでも▼でも開く）
 
@@ -129,6 +129,7 @@ class Ribbon(QTabWidget):
         self.setDocumentMode(True)
         self.tabBar().setDrawBase(False)   # タブの下の白い線を消す
         self.collapsed = False
+        self.vertical = False
         self.tabBarClicked.connect(self._clicked)
 
     def add_page(self, title: str, groups: list[tuple[str, list[QAction]]]):
@@ -155,6 +156,40 @@ class Ribbon(QTabWidget):
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         area.setMinimumHeight(page.sizeHint().height())
         self.addTab(area, title)
+        if self.vertical:
+            self._orient(area)   # 左右に置いている間に足した頁（拡張の頁）も縦に並べる
+
+    def follow(self, orientation):
+        """リボンの帯の向きに中身を合わせる。帯の端をドラッグして左右に置いたときも、ほかの縦の帯と同じく中身を縦に並べる。
+        横のまま縦の帯に入れると、頁の幅がそのまま帯の幅になり、1280 の窓で絵の場所が 160 画素まで細くなった"""
+        self.vertical = orientation == Qt.Vertical
+        for i in range(self.count()):
+            self._orient(self.widget(i))
+
+    def _orient(self, area):
+        on = self.vertical
+        page = area.widget()
+        page.layout().setDirection(QBoxLayout.TopToBottom if on else QBoxLayout.LeftToRight)
+        for line in page.findChildren(QFrame, "ribbonSep"):
+            line.setFrameShape(QFrame.HLine if on else QFrame.VLine)
+        for box in page.findChildren(QWidget, "ribbonGroup"):
+            # まとまりの中も縦に並べ、名前をアイコンの横に出す（横に並べたままだと、欄のまとまりが帯の幅を広げた）
+            box.layout().itemAt(0).layout().setDirection(QBoxLayout.TopToBottom if on else QBoxLayout.LeftToRight)
+            for b in box.findChildren(QToolButton):
+                b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if on else Qt.ToolButtonTextUnderIcon)
+            # 開いていないタブの頁は、まとまりの大きさを覚えたままになる（上へ戻すとリボンが 152 画素に高くなった）。測り直させる
+            box.updateGeometry()
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff if on else Qt.ScrollBarAsNeeded)
+        area.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded if on else Qt.ScrollBarAlwaysOff)
+        page.adjustSize()
+        area.setWidget(area.takeWidget())   # QScrollArea は中身の大きさを覚えたままにする。入れ直して、帯の幅を今の並びで測り直させる
+        if on:
+            # 縦では上下に流して見せる。幅は中身に合わせ、右が切れないようにする
+            area.setMinimumHeight(0)
+            area.setMinimumWidth(page.sizeHint().width() + area.verticalScrollBar().sizeHint().width())
+        else:
+            area.setMinimumWidth(0)
+            area.setMinimumHeight(page.sizeHint().height())
 
     def _clicked(self, i: int):
         """開いているタブをもう 1 回押すと畳む。畳んでいるときにタブを押すと広げる"""
