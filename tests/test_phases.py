@@ -1781,6 +1781,81 @@ class PreviewTest(unittest.TestCase):
                 self.assertEqual(len(marked), 1 if rejected_by is None else 0)
                 self.assertEqual(got["image"].getpixel(point) == marker, rejected_by is None)
 
+    def test_finishing_mends_are_shown_one_by_one_once_adopted(self):
+        """仕上げで崩れを 1 つ直すたびに、確かめ直しで採られた直しの絵を窓へ渡す（v0.1.76〜v0.1.119 の動き。
+        v0.1.120 で工程の最後の 1 回だけにして、本物の回で仕上げの直し 10 回・1671 秒の間、窓に渡した絵が 0 枚だった）。
+        確かめ直しで取り消された直しの絵は渡さない。同じ絵を続けて渡さない。直している間は、どの崩れを直しているかを知らせる。
+        直しは 4 回で、1 回目は主役を際立たせる操作、2〜4 回目は囲みの描き直し。2 回目は手を崩すので取り消され、採られるのは 3 回"""
+        colors = [(213, 141, 89), (90, 30, 200), (10, 180, 60), (200, 200, 20)]
+        shrink_view = pt.shrink_view
+        finishing = False
+        calls = [0]
+        shown, said = [], []
+
+        def latest(image):
+            """絵に入っている一番新しい直しの印の番号（無ければ -1）"""
+            have = {c for _n, c in (image.convert("RGB").getcolors(1 << 20) or [])}
+            got = [k for k, c in enumerate(colors) if c in have]
+            return max(got) if got else -1
+
+        class Mender(Painter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                k = calls[0]
+                calls[0] += 1
+                out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                box = mask.convert("L").point(lambda v: 255 if v > 127 else 0).getbbox()
+                cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
+                out.paste(colors[k], (cx - 2, cy - 2, cx + 2, cy + 2))
+                return out
+
+        class Checks(hand_only_checks(bad_times=0)):
+            @staticmethod
+            def hands(image, prompt):
+                return dict(HAND) if latest(image) == 1 else dict(CLEAN_HAND)
+
+        def confirm(_i, name, _image, _row):
+            nonlocal finishing
+            if name == "ディテール":
+                finishing = True
+
+        def shrink(image):
+            if finishing:
+                return {"readable": True, "contrast": {-1: 9.0, 0: 7.0, 1: 7.0, 2: 5.0}.get(latest(image), 50.0)}
+            return shrink_view(image)
+
+        def prominence(image):
+            k = calls[0]
+            calls[0] += 1
+            out = image.copy()
+            out.paste(colors[k], (16, 16, 25, 25))
+            return out, True
+
+        with TemporaryDirectory() as d, \
+                mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "line_kept", return_value=1.0), \
+                mock.patch.object(pt, "shrink_view", side_effect=shrink), \
+                mock.patch.object(pt, "prominence_fix", side_effect=prominence):
+            got = phases.draw(Mender(), "1girl, red scarf", 5, (64, 96), Path(d), checks=Checks,
+                              confirm=confirm, on_preview=shown.append, say=said.append)
+
+        self.assertEqual(calls[0], 4)
+        rechecks = [s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "縮めて見る"]
+        self.assertEqual([bool(s.get("reverted")) for s in rechecks], [False, True, False, False])
+        finish = [im for im in shown if (im.info.get(phases.PHASE_TAG) or {}).get("phase") == "仕上げ"]
+        # 採られた直し 3 回の絵が、採られた順に 1 枚ずつ渡る（取り消された 2 回目の印の付いた絵は渡らない）
+        self.assertEqual([latest(im) for im in finish], [0, 2, 3])
+        self.assertEqual(latest(got["image"]), 3)
+        self.assertFalse(any(latest(im) == 1 for im in shown))
+        for im in finish:
+            tag = im.info[phases.PHASE_TAG]
+            self.assertEqual((tag["layer"], tag["tool"]), (phases.layer_of("仕上げ"), phases.tool_of("仕上げ")))
+        same = [k for k in range(1, len(shown)) if shown[k].tobytes() == shown[k - 1].tobytes()]
+        self.assertEqual(same, [])   # 同じ絵を続けて渡さない
+        # 直している間に、どの崩れを直しているかを知らせている
+        self.assertTrue(any(m.startswith("主役（紙でない所）だけを少し暗く") and "縮めると主役が目立たない" in m for m in said), said)
+        self.assertGreaterEqual(sum(1 for m in said if m.startswith("崩れた所の囲みの中だけを直しています")
+                                    and "縮めると主役が目立たない" in m), 3, said)
+
 
 class PhaseWorkShownTest(unittest.TestCase):
     """ラフ画・アタリ・線画から先の工程の絵は、描けたら印（PHASE_TAG）を付けて窓に渡す（利用者の決まり、2026-12-05。
