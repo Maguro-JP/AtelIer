@@ -9,7 +9,8 @@
 - 補完は頼みと食い違ってはいけない。頼みに無い人物・動物、頼みと違う場所、打ち消した物を含む語は捨てる（check_words）
 - 補完の言葉は、思考の模型がその回に答えた語のうち、頼みにある語と、直す崩れの形を正す語だけ。決まった表から語を足さない。
   頼みに無い物（その場所に当たり前にある物も）と、質のタグに近い好みの語は、表に載っていても通さない
-- 思考の模型が無い・答えない・形に合わない答えを返したときは、決まった手順（rules）が代わりを務める
+- 思考の模型が無い・答えない・形に合わない答えを返したときは、補完を 0 件にし、頼みの言葉だけで描く。
+  決まった手順（rules）の言葉を代わりに足すことはしない（頼んでいない言葉を模型に渡さない）
 - 思考の模型は間違える前提で扱う。答えは形・値の幅・頼みとの照らし合わせを通った物だけを使う
 - 役目は間違いの直しだけ。直す間違い（検品の崩れ、描かれていない物）が 1 つも紐づかない補完は出さない。
   頼みに書いてある物（空の色、時間、天気）を変える語、頼みに無い好み（雰囲気、画風、光の演出）の語は捨てる
@@ -153,7 +154,9 @@ def _kind_of(item: str, regions) -> str:
 
 
 def rules(prompt, phase: str, item: str, flaws=(), missing=(), regions=()) -> dict:
-    """思考の模型が無いときの決まった手順。描かれていない物・背景の崩れには頼みの場所の言葉、部位の崩れには形を正す言葉"""
+    """決まった手順の言葉: 描かれていない物・背景の崩れには頼みの場所の言葉、部位の崩れには形を正す言葉。
+    補完（complement）はこれを呼ばない。思考の模型が無いときも、答えたときの土台としても、この言葉は描く模型に渡さない
+    （表の言葉を毎回足すと、頼んでいない物と好みの語が渡った）。言葉は check_words で頼みと照らしてから返す"""
     words: list[str] = []
     miss = [str(m).lower() for m in missing]
     scene = places(prompt)
@@ -237,7 +240,7 @@ def _default_model():
                 return w if w.ready() else None
         w = Words()
         return w if w.ready() else None
-    except Exception as e:   # 言葉の模型の部品が無い機械でも、決まった手順で進める
+    except Exception as e:   # 言葉の模型の部品が無い機械でも、補完なしで進める
         _pass_stop(e)
         return None
 
@@ -255,7 +258,8 @@ NONE = {"area": "", "how": "none", "words": "", "strength": None, "source": "non
 
 def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), negative=(), model="auto", say=None) -> dict:
     """直しの手順と AI の補完の指示を返す。
-    返す欄: area・how・words（補完の言葉、頼みと照らし済み）・strength・source（thinker か rules）・dropped（捨てた語）・note"""
+    返す欄: area・how・words（補完の言葉、頼みと照らし済み）・strength・source（thinker か none）・dropped（捨てた語）・note。
+    思考の模型が無い・答えない・答えが形に合わない・答えが頼みと食い違うときは、補完 0 件（source は none）を返す"""
     if not list(flaws) and not list(missing):
         # 直す間違いが 1 つも無い所には、何も指示しない（好みを足して絵の向きを寄せない）
         return {"area": "", "how": "none", "words": "", "strength": None, "source": "none", "dropped": [],
@@ -263,7 +267,7 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
     if model == "auto":
         model = _default_model()
     # 壊さないことが先: 思考の模型が無い・落ちた・形の合わない答え・頼みと食い違う答えのときは、補完を 0 件にし、
-    # 今までと同じ言葉で描く（決まった手順の言葉も足さない。思考の模型が答えたときの土台にだけ使う）
+    # 今までと同じ言葉で描く（決まった手順 rules の言葉も足さない。思考の模型が答えたときも土台にしない）
     if model is None:
         return {**NONE, "note": "思考の模型が無いので、補完はしません"}
     if say is not None:

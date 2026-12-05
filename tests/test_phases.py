@@ -3317,8 +3317,8 @@ class LineIntegrityExitTest(unittest.TestCase):
 
     def test_line_integrity_covers_every_color_phase_exit(self):
         """線の完全性の確かめ（line_integrity）は、下塗りから仕上げまでの色の工程すべての出口で呼ぶ。
-        ディテール（8）だけが集合から抜けていた。今のディテールは描き重ねないので埋もれは起きないが、
-        描き重ねの機械（detail_pass・detail_retry）は残っており、戻したときに出口の見張りが
+        ディテール（8）だけが集合から抜けていた。ディテールは頼みの言葉だけで絵を描き足す（detail_pass）ので、
+        描き足しで線が埋もれていないかを出口で見張る。工程を足し引きしたときに出口の見張りが
         無言で欠ける形にしないため、呼び出しの集合をここで固定する（配線の試験。
         tests/test_phase_dirt.py の門の配線試験と同じ流儀）"""
         import re

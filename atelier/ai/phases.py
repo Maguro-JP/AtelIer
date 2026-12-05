@@ -57,7 +57,9 @@ SHOW_FROM = "線画"   # 線画から先の絵は、描けたら窓の作業用�
 # 工程の絵として保存し、描き終えたら隠したレイヤーにだけ置く（atelier/app/window/ai_results.py の _put_phases）
 ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。サムネイル・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
-DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
+DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # 前にディテールで頼みの訳に足していた質感の言葉。
+# 頼んでいない言葉で描き重ねると斑点を撒いたので、今は模型に渡さない（ディテールは頼みの言葉だけで描き足す。detail_pass）。
+# 名前は、渡っていないことを確かめる試験（tests/test_phases.py の test_detail_phase_does_not_paint_over_the_picture）が使う
 GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
 WATERCOLOR_WORDS = "watercolor painting, soft translucent color washes, wet edges, paper texture"   # 画材に水彩の指定があったときだけ使う言葉
 BRUSH_WORDS = {"pencil": ROUGH_WORDS, "pen": PEN_WORDS, "gpen": GPEN_WORDS, "watercolor": WATERCOLOR_WORDS}   # 画材（draw_tools の BRUSHES の名前）→ 模型に渡す描き方の言葉
@@ -651,7 +653,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai.stall import Stall, resample_weight
     from atelier.files import pause_keep as pausekeep
     from atelier.ai import thinker
-    think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
+    think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は補完をしない（頼みの言葉だけで直す）
     keep.mkdir(parents=True, exist_ok=True)
     pv = {"on_preview": on_preview} if on_preview is not None else {}   # 描いている途中の絵を窓に渡す
     can_line, can_fix = abilities(painter)
