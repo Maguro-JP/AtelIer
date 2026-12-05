@@ -365,6 +365,52 @@ def _severity(flaws) -> float:
     return total + len(hands)
 
 
+_HAND_HEAD = re.compile(r"^手 ?(\d+) ?[:：] ?")
+_SHOULD_BE = re.compile(r"(\d+) ?本。(\d+) ?本のはず")
+_GHOST = re.compile(r"^指の間に薄い指がある（(\d+)")
+
+
+def _hand_marks(flaws) -> dict:
+    """手の崩れを、崩れの種類（文から数を除いた物）ごとに、手ごとのずれの大きさの並び（大きい順）にまとめる。
+    手の番号は検品が見つけた順で、直しのあとに入れ替わることがあるので、番号では突き合わせない。
+    ずれの大きさは、決まった本数との差（「6 本。4 本のはず」なら 2）と、透けた指の本数だけを数え、ほかの文は 0 にする
+    （「親指の外に 2 本しか見えない」の 2 のように、多いほど良い数もあるため）"""
+    from atelier.ai import phase_items as items
+    marks: dict = {}
+    for f in flaws:
+        text = str(f)
+        if items.item_of(text) != "手":
+            continue
+        body = _HAND_HEAD.sub("", text)
+        kind = re.sub(r"\d+(?:\.\d+)?", "#", body)
+        m = _SHOULD_BE.search(body)
+        g = _GHOST.match(body)
+        size = abs(int(m.group(1)) - int(m.group(2))) if m else (int(g.group(1)) if g else 0)
+        marks.setdefault(kind, []).append(size)
+    return {k: sorted(v, reverse=True) for k, v in marks.items()}
+
+
+def _hands_worse(before, after) -> bool:
+    """手の崩れが、前より悪くなったか。進みの物差し（_severity）は崩れた手の数だけを見るので、すでに崩れた手に
+    新しい崩れが出たとき（6 本に指のくっつきが足された）や、崩れの種類が変わったとき（4 本が 7 本、6 本が読めない）を
+    1 → 1 で見逃す。見張り（出口の見張り、責任の判定、直しで崩れが増えたときの戻し、土台と最後の絵の比べ）はこれも見る。
+    前は文の中の指の本数を足した重さで比べ、6 本が読めない手になると 7 → 1 で良くなったと読んでいた。
+    ここでは種類の入れ替わりを、どちら向きでも悪くなったと読む（読めない手と 6 本の手は、どちらも軽くない）"""
+    b, a = _hand_marks(before), _hand_marks(after)
+    for kind, sizes in a.items():
+        old = b.get(kind, [])
+        if len(sizes) > len(old):
+            return True
+        if any(x > y for x, y in zip(sizes, old)):
+            return True
+    return False
+
+
+def _worse(before, after, margin: float = 0.5) -> bool:
+    """崩れが前より悪くなったか（見張りの物差し）。崩れの重さが margin より増えたか、手の崩れが悪くなったとき"""
+    return _severity(after) > _severity(before) + margin or _hands_worse(before, after)
+
+
 def _compare_severity(flaws) -> float:
     """土台（最初の一発の絵）と最後の絵を比べるための重さ。
     ゴミの文だけは、埋まった個数を数えず 1 件として数える。ゴミの検品は線の欠片まで
@@ -2610,7 +2656,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         after_f = shape_of(cur)
         if before_f is None or after_f is None:
             return
-        if _severity(after_f) <= _severity(before_f) + 0.5:
+        if not _worse(before_f, after_f):
             return
         new = [f for f in after_f if f not in before_f] or list(after_f)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
@@ -2859,7 +2905,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             beforeby = before[0]["by_item"]
                             afterby = res.get("by_item") or {}
                             others_worse = [k2 for k2, fl in afterby.items()
-                                            if k2 != item and _severity(fl) > _severity(beforeby.get(k2, [])) + 0.5]
+                                            if k2 != item and _worse(beforeby.get(k2, []), fl)]
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
@@ -2878,7 +2924,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 best.setdefault(kk, low)
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
-                        if prev and _severity(got_flaws) > _severity(prev) and before is not None:
+                        if prev and _worse(prev, got_flaws, 0.0) and before is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
                             say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
                             got_flaws = prev
@@ -3462,9 +3508,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     base_rec = st.get("base") or {}
     base_sev = base_rec.get("severity")
     final_sev = None
+    final_flaws = []
     if base_sev is not None and st.get("image") is not None:
         got_f = measure_base(st["image"])
         final_sev = None if got_f is None else got_f["severity"]
+        final_flaws = [] if got_f is None else list(got_f.get("flaws", []))
     comparison_unreadable = base_rec.get("image") is not None and (base_sev is None or final_sev is None)
     if comparison_unreadable:
         say("土台と最後の絵を検品で比較できなかったため、未完成として残します")
@@ -3472,6 +3520,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if base_sev is not None and final_sev is not None and final_sev >= base_sev and (base_sev > 0 or final_sev > 0):
         not_better = f"最初の絵より良くなっていない（崩れの重さ {base_sev} → {final_sev}）"
         say(f"最後の絵の崩れの重さは {final_sev} で、土台の {base_sev} より小さくなっていません")
+    if (not_better is None and base_sev is not None and final_sev is not None
+            and _hands_worse(base_rec.get("flaws", []), final_flaws)):
+        # 重さは手の数で比べるので、土台で崩れていた手が最後の絵で別の崩れ（6 本が読めない、4 本が 7 本）になっても
+        # 重さは同じか小さく読める。手の崩れが悪くなった絵は、良くなったことにしない
+        not_better = "最初の絵より手の崩れが悪くなっている"
+        say("最後の絵の手の崩れが、土台より悪くなっています")
     if not_better is None and base_rec.get("image") is not None and st.get("image") is not None:
         # 形の見張り: 崩れの数が減っていても、塗りつぶされて原型が無くなっていたら
         # 良くなったことにはならない（利用者の指摘: 殆ど塗りつぶされて原型が無くなった。

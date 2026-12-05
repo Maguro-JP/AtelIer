@@ -5,6 +5,9 @@
 2. 位置ずれ・ゴミのように個数が意味を持つ崩れの数え方は変えない
 3. 責任の判定で戻した直しは、進まなかった直しとして 1 回だけ数える（前は同じ確かめ直しの中で 2 回数え、2 回の試しで止まっていた）
 4. 絵が変わらなかった直しの知らせは、数えと合わせる（数えているのに「試した数に入れず」と知らせていた）
+5. 進みの物差しを手の数にしても、見張り（出口の見張り、責任の判定、直しで崩れが増えたときの戻し、土台と最後の絵の比べ）は
+   崩れた手の中の変わり方（新しい崩れ、指の本数のずれの広がり）を見逃さない。前は手の数だけで比べ、崩れた手に新しい崩れが
+   出ても、4 本が 7 本になっても 1 → 1 で働かなかった
 """
 import os
 import sys
@@ -97,6 +100,65 @@ class UnchangedMendMessageTest(unittest.TestCase):
         self.assertTrue(idle)
         self.assertFalse([s for s in idle if "試した数に入れず" in s], idle)
         self.assertTrue(all("進まなかった直しに数え" in s for s in idle), idle)
+
+
+SIX = "手 1: 指が多い（親指の外に 6 本。4 本のはず）"
+FOUR = "手 1: 指が足りない（親指の外に 3 本。4 本のはず）"
+SEVEN = "手 1: 指が多い（親指の外に 7 本。4 本のはず）"
+STUCK = "手 1: 指がくっついている（指 2 本分の幅の塊）"
+UNREADABLE = "手 1: 手の形が読めない（指がくっついたか、ぼやけている）"
+
+
+class HandWorseTest(unittest.TestCase):
+    def test_new_flaw_on_a_broken_hand_is_worse(self):
+        self.assertTrue(phases._worse([SIX], [SIX, STUCK]))
+
+    def test_finger_count_moving_away_is_worse(self):
+        self.assertTrue(phases._worse([FOUR], [SEVEN]))
+        self.assertTrue(phases._worse([SIX], [SEVEN]))
+
+    def test_unreadable_and_six_are_not_lighter_than_each_other(self):
+        # 読めなくなるのも、読めない手が別の崩れの手になるのも、どちらも良くなったとは読まない（重さは同じ）
+        self.assertTrue(phases._worse([SIX], [UNREADABLE]))
+        self.assertTrue(phases._worse([UNREADABLE], [SIX]))
+
+    def test_better_or_same_is_not_worse(self):
+        self.assertFalse(phases._worse([SIX], [SIX]))
+        self.assertFalse(phases._worse([SEVEN], [SIX]))
+        self.assertFalse(phases._worse([SIX, STUCK], [SIX]))
+        self.assertFalse(phases._worse([SIX], []))
+        # 手の番号が入れ替わっただけでは悪くならない
+        self.assertFalse(phases._worse([SIX, "手 2: " + STUCK[5:]], ["手 1: " + STUCK[5:], "手 2: " + SIX[5:]]))
+
+    def test_hand_colour_and_other_items_keep_working(self):
+        self.assertTrue(phases._worse([], ["手 1: 肌の手の色 0.31（0.4〜0.9）"]))
+        self.assertTrue(phases._worse(["体から離れている物がある（2 個）"], ["体から離れている物がある（5 個）"]))
+        self.assertFalse(phases._worse(["ゴミがある（10 個）"], ["ゴミがある（10 個）"]))
+
+
+class GuardSeesHandChangeTest(unittest.TestCase):
+    def test_others_worse_reverts_a_mend_that_adds_a_flaw_to_a_broken_hand(self):
+        class Marking(Painter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                box = mask.convert("L").getbbox() if mask is not None else None
+                if box:
+                    out.putpixel(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), MARK)
+                return out
+
+        base = make_checks(body_bad=["体が崩れている"])
+
+        class C(base):
+            @staticmethod
+            def hands(image, prompt):
+                marked = MARK in [c for _n, c in (image.convert("RGB").getcolors(1 << 16) or [])]
+                bad = [SIX, STUCK] if marked else [SIX]
+                return {"readable": True, "bad": bad, "feet": [], "faces": [],
+                        "hands": [{"box": [10, 10, 30, 30], "bad": [b[5:] for b in bad], "seen": True}]}
+
+        _got, said = run(Marking(), C)
+        # すでに崩れた手に新しい崩れを足した直しを、責任の判定か直しで崩れが増えたときの戻しが戻す
+        self.assertTrue([s for s in said if "が壊れたので" in s or "崩れが増えたので" in s], said)
 
 
 if __name__ == "__main__":
