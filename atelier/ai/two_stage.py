@@ -27,6 +27,8 @@ PARTS = [(UNION, ["config_promax.json", "diffusion_pytorch_model_promax.safetens
          (POSE, ["*.json", "*.safetensors"]),
          ("SmilingWolf/wd-vit-tagger-v3", ["model.onnx", "selected_tags.csv"])]   # 頼んだ物が描かれたかの検品
 PARTS_GB = 3.3
+# 仕上げの処理に渡す環境変数。Union を並べ直すフォルダーを作る置き場（処理を起こした側が作り、処理が終わったあとに消す）
+UNION_TMP = "ATELIER_UNION_TMP"
 # COCO の 17 点（VitPose の出力）から引く骨と、その色（ControlNet の openpose の絵と同じ並びの色）
 _NECK = 17
 BONES = [(_NECK, 0), (_NECK, 5), (5, 7), (7, 9), (_NECK, 6), (6, 8), (8, 10), (_NECK, 11), (11, 13), (13, 15), (_NECK, 12), (12, 14),
@@ -187,17 +189,25 @@ def load_render(model: str):
     cfg = hf_hub_download(UNION, "config_promax.json", cache_dir=str(HUB))
     weights = hf_hub_download(UNION, "diffusion_pytorch_model_promax.safetensors", cache_dir=str(HUB))
     # promax の重みは別の名前で置かれているので、読める名前のフォルダーに並べ直す（重みはリンクで、写さない）
-    d = tempfile.mkdtemp()
-    shutil.copy(cfg, os.path.join(d, "config.json"))
+    where = os.environ.get(UNION_TMP)
+    d = tempfile.mkdtemp(prefix="atelier-union-", dir=where if where and os.path.isdir(where) else None)
     try:
-        os.symlink(weights, os.path.join(d, "diffusion_pytorch_model.safetensors"))
-    except OSError:
-        shutil.copy(weights, os.path.join(d, "diffusion_pytorch_model.safetensors"))
-    from atelier.ai.engine import cpu_dtype, dtype_note
-    from atelier.models.catalog import image_model
-    dtype = torch.float16 if torch.cuda.is_available() else cpu_dtype((image_model(model).gb or 7) + 2.5)   # 2.5 は Union の分
-    print(f"仕上げの型: {dtype} {dtype_note(dtype)}", flush=True)
-    cn = ControlNetUnionModel.from_pretrained(d, torch_dtype=dtype)
+        shutil.copy(cfg, os.path.join(d, "config.json"))
+        try:
+            os.symlink(weights, os.path.join(d, "diffusion_pytorch_model.safetensors"))
+        except OSError:
+            shutil.copy(weights, os.path.join(d, "diffusion_pytorch_model.safetensors"))
+        from atelier.ai.engine import cpu_dtype, dtype_note
+        from atelier.models.catalog import image_model
+        dtype = torch.float16 if torch.cuda.is_available() else cpu_dtype((image_model(model).gb or 7) + 2.5)   # 2.5 は Union の分
+        print(f"仕上げの型: {dtype} {dtype_note(dtype)}", flush=True)
+        cn = ControlNetUnionModel.from_pretrained(d, torch_dtype=dtype)
+    finally:
+        # 読み終えたら、並べ直したフォルダーを消す。前は消さず、仕上げの 1 回ごとに 1 つ残った。リンクを作れない機械
+        # （権限の無い Windows）では、重みの写し（約 2.5GB）がそのたびに積もった。消すのはこのフォルダーだけで、
+        # リンクの先（取ってある模型の重み）には触らない。開いて読んでいる間の写しをここで消せない機械（Windows）の分は、
+        # 処理を起こした側が処理の終わったあとに消す（_with_scratch）
+        shutil.rmtree(d, ignore_errors=True)
     pipe = StableDiffusionXLControlNetUnionPipeline.from_pretrained(model, controlnet=cn, torch_dtype=dtype, cache_dir=str(HUB))
     if torch.cuda.is_available():
         pipe.enable_model_cpu_offload()
@@ -468,17 +478,36 @@ def pick(installed, painter_model: str = ""):
     return (comp[0], render) if comp and render else None
 
 
+def _with_scratch(run):
+    """仕上げの処理が Union を並べ直すフォルダーの置き場を作り、run(置き場) を呼び、終わったら置き場ごと消す。
+    処理は読み終えたフォルダーを自分で消すが、読んでいる途中で止められた処理は消せない。Windows は、開いて読んでいる間の
+    ファイルを消せないので、重みの写しを読んだ処理も自分では消せない。どちらも処理が終わったあとなら消せるので、
+    処理を起こした側で消す"""
+    import shutil
+    import tempfile
+    scratch = tempfile.mkdtemp(prefix="atelier-two-")
+    try:
+        return run(scratch)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_model: str, size, keep: Path, variant: dict,
                say=print, stopped=lambda: False, negative: str = ""):
     """アプリから 2 段で描く。段ごとに別の処理で動かし、その出力の行を進みとして say に渡す。
     stopped() が真になったら処理を止める。描いた絵の道を返す"""
+    return _with_scratch(lambda scratch: _run_stages(sentence, tags, seed, compose_model, render_model, size, keep, variant,
+                                                     say, stopped, negative, scratch))
+
+
+def _run_stages(sentence, tags, seed, compose_model, render_model, size, keep, variant, say, stopped, negative, scratch):
     import os
     import subprocess
     import sys
     keep.mkdir(parents=True, exist_ok=True)
     comp = keep / "1-composition.png"
     w, h = size
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p), PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p), PYTHONIOENCODING="utf-8", **{UNION_TMP: scratch})
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     py = sys.executable
     if py.lower().endswith("pythonw.exe"):   # 出力を読むので、窓の無い pythonw ではなく python で動かす（窓は flags で出さない）
@@ -508,6 +537,7 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
                 if line.startswith(("構図", "仕上げ", "形を", "頼みを", "骨組み")):
                     say(line)
         if stopped():
+            proc.wait()   # 止めた処理が終わってから戻る（終わる前は、処理が開いて読んでいる写しを消せない）
             raise InterruptedError("止めました")
         if proc.wait() != 0:
             raise RuntimeError(f"{label}の段で止まりました: {' / '.join(tail)}")
@@ -520,6 +550,7 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
     composition に前に描いた構図の絵を渡すと、構図の段をとばす。stage は "compose"、"finish"、"all"。
     段ごとに別の処理（プロセス）で動かし、段の間でメモリを OS に返す（16GB の機械で、FLUX のあとに SDXL を読むと
     1 つの処理の中では解放しきれなかった）"""
+    import os
     import shutil
     import subprocess
     import sys
@@ -540,8 +571,9 @@ def draw(sentence: str, tags: str, seed: int, compose_model: str, render_model: 
     if not comp.exists():
         raise FileNotFoundError(f"構図の絵がありません: {comp}")
     t = time.time()
-    subprocess.run([sys.executable, "-u", "-m", "atelier.ai.two_stage", "finish", tags, str(seed), render_model, str(w), str(h), str(comp),
-                    str(keep), json.dumps(variants or VARIANTS), negative], check=True)
+    _with_scratch(lambda scratch: subprocess.run(
+        [sys.executable, "-u", "-m", "atelier.ai.two_stage", "finish", tags, str(seed), render_model, str(w), str(h), str(comp),
+         str(keep), json.dumps(variants or VARIANTS), negative], check=True, env=dict(os.environ, **{UNION_TMP: scratch})))
     say(f"形と仕上げ: {time.time() - t:.0f} 秒")
     return sorted(keep.glob(f"3-*-s{seed}.png"))
 
