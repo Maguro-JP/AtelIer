@@ -746,12 +746,14 @@ class Words:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, one_line)
 
-    def decide(self, system: str, text: str, max_tokens: int = 8) -> str:
+    def decide(self, system: str, text: str, max_tokens: int = 8, penalties: bool = False) -> str:
         """判断の問い（検品の「頼みの一部か」など）。いつも一番確からしい語を選び（temperature 0）、繰り返しの罰を掛けない。
         抽選すると同じ頼みと同じ候補でも答えが回ごとに入れ替わり、繰り返しの罰は問いにある候補の語（skirt と
-        pleated skirt の skirt）を答えに出しにくくして、似た語のどちらか片方だけを選ばせていた（atelier/bench/belong_bench.py）"""
+        pleated skirt の skirt）を答えに出しにくくして、似た語のどちらか片方だけを選ばせていた（atelier/bench/belong_bench.py）。
+        penalties は、会話と同じ繰り返しの罰を掛けたまま抽選だけを外す（検品の配列の問い。罰を外した配列は、頼んでいない
+        持ち物まで挙げた。docs/knowledge/tech/judge-belong-steady.md）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, False,
-                         exact=True)
+                         exact=True, keep_penalties=penalties)
 
     def _generate(self, call, max_tokens: int):
         """1 回の生成を見切りつきで走らせる。見切りを過ぎたら、固まった模型を捨てて TimeoutError にする"""
@@ -761,7 +763,8 @@ class Words:
             _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（生成の途中の状態に触り直さない）
             raise
 
-    def chat(self, messages: list[dict], max_tokens: int = 200, one_line: bool = False, exact: bool = False) -> str:
+    def chat(self, messages: list[dict], max_tokens: int = 200, one_line: bool = False, exact: bool = False,
+             keep_penalties: bool = False) -> str:
         """会話の問い。履歴は利用者と模型の発言に分けて渡す（1 つの文にまとめると、小さい模型は前の発言を今の頼みと取り違えた）。
         exact は判断の問い（decide）で、抽選も繰り返しの罰も使わない"""
         import re
@@ -770,8 +773,9 @@ class Words:
                         # 小さい模型は同じ言葉を繰り返し始めると止まらない（Qwen3.5 2B で 5 件中 2 件）。繰り返しを抑えると 0 件になった
                         repeat_penalty=1.3, presence_penalty=0.5)
         if exact:
-            # 判断の答えは数語なので繰り返しは起きない。罰は問いにある語まで出しにくくする
-            sampling = dict(temperature=0.0, max_tokens=max_tokens, repeat_penalty=1.0, presence_penalty=0.0)
+            # 判断の答えは数語なので繰り返しは起きない。罰は問いにある語まで出しにくくする。keep_penalties は罰を残す
+            sampling = (dict(sampling, temperature=0.0) if keep_penalties
+                        else dict(temperature=0.0, max_tokens=max_tokens, repeat_penalty=1.0, presence_penalty=0.0))
         template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template", "")
         stop = ["<|im_end|>", "<|endoftext|>"] + (["\n"] if one_line else [])
         if "<|im_start|>" in template:

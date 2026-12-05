@@ -151,7 +151,7 @@ class Memo(unittest.TestCase):
     def test_enum_list_also_asks_the_array_for_unmatched_items(self):
         # 照らして合わなかった物だけを配列で聞き、挙がった物も一部にする形（測って選ぶための形）
         m = Lister(["skirt"], arrays=lambda items: [i for i in items if i == "loafers"])
-        with mock.patch.dict(thinker.JUDGES, {"judge_inventory": thinker.JUDGES["judge_inventory"][:2] + ("enum_list",)}):
+        with mock.patch.dict(thinker.JUDGES, {"judge_inventory": thinker.JUDGES["judge_inventory"][:2] + ("enum_list", None)}):
             got = thinker.judge_inventory(UNIFORM, ["skirt", "loafers", "umbrella"], model=m)
         self.assertEqual(got, {"skirt", "loafers"})
         self.assertEqual([q["items"] for q in m.asked if "items" in q], [["loafers", "umbrella"]])
@@ -159,7 +159,7 @@ class Memo(unittest.TestCase):
     def test_enum_list_unreadable_array_keeps_the_listing_no(self):
         m = Lister(["skirt"], arrays=None)
         m.decide = lambda system, text, max_tokens=8: ("hmm" if "items" in json.loads(text) else '["skirt"]')
-        with mock.patch.dict(thinker.JUDGES, {"judge_belong": thinker.JUDGES["judge_belong"][:2] + ("enum_list",)}):
+        with mock.patch.dict(thinker.JUDGES, {"judge_belong": thinker.JUDGES["judge_belong"][:2] + ("enum_list", None)}):
             got = thinker.judge_belong(UNIFORM, ["skirt", "umbrella"], model=m)
         self.assertEqual(got, {"skirt"})
         self.assertEqual(got.undecided, ())   # 挙げさせた答えで「いいえ」と決まっている
@@ -234,6 +234,10 @@ class Decide(unittest.TestCase):
             got.clear()
             w.ask("system", "text", max_tokens=9)   # 会話・訳の問いの抽選は変えない
             self.assertEqual((got["temperature"], got["repeat_penalty"], got["presence_penalty"]), (0.2, 1.3, 0.5))
+            got.clear()
+            w.decide("system", "text", max_tokens=6, penalties=True)   # 検品の配列は会話と同じ罰のまま抽選だけ外す
+            self.assertEqual((got["temperature"], got["repeat_penalty"], got["presence_penalty"], got["max_tokens"]),
+                             (0.0, 1.3, 0.5, 6))
 
 
 if __name__ == "__main__":

@@ -331,17 +331,35 @@ LISTING_SYSTEM = ("You list what a drawing request includes, so that tags read f
                   "If the request asks for nothing, reply [].")
 LISTING_TOKENS = 320   # 挙げさせる答えの長さ。頼みの物ごとに部品・細部・別の呼び名を挙げると 100 語前後になった（私の推測で余裕を見た）
 
+# 1 件ずつ はい・いいえ で聞く問い（enum_confirm の確かめにだけ使う）。上の配列の問いと同じ基準を 1 つの物について聞く。
+# 1 件ずつだけで聞くと、頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも はい と答えたので、これだけでは一部にしない。
+# 文には特定の物の名前を見本として並べない（docs/knowledge/decisions.md の 2026-12-01・2026-12-02）
+BELONG_ONE = ("You judge whether one item read from a drawing belongs to what the request asks for: it is naturally part "
+              "of, or included in, the requested things (for example a part of a requested outfit), judged from the "
+              "request itself in context. Reply with yes or no only.")
+INVENTORY_ONE = ("You judge one item read from a drawing. Reply yes if it is part of what the request asks for (including "
+                 "parts, clothing, held items and attributes of requested people or things), or if it naturally belongs to "
+                 "the place or scene the request describes, judged from the request itself in context. Otherwise reply no. "
+                 "Reply with yes or no only.")
+ONE_TOKENS = 4      # 1 件の答え（yes / no）に作らせる長さ
+
 # 判断ごとの聞き方（Qwen3.5 2B で測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
-# 欄: (配列の問い, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
+# 欄: (配列の問い, 配列の答えの長さ, 聞き方, 1 件ずつの問い)。聞き方は 4 つ。
 # - "enum": 頼みに書かれた物が含む物を 1 回の描画につき 1 回だけ挙げさせ（LISTING_SYSTEM）、読めた物を語の形で照らす。
 #   照らして合った物だけを一部にし、合わなかった物は「いいえ」（頼んでいない物に残す）
+# - "enum_confirm": enum で合わなかった物について、直す前と同じ配列の問いを、直す前と同じ繰り返しの罰のまま抽選だけを外して
+#   （決まった答え）候補の全部を並べて 1 回聞き、挙がった物を 1 件ずつの問いで確かめ、両方で はい の物も一部にする。
+#   挙げさせるだけでは制服の上着・靴・頼んだ場所の物まで落とし（一部の物を一部と答えた割合 0.252）、罰を外した配列や
+#   1 件ずつだけ・逆の並びの配列との和は、頼んでいない持ち物まで一部と答えた（関係の無い物の割合 0.12〜0.56）ため
 # - "enum_list": enum で合わなかった物を、配列の問いでもう 1 回聞き、挙がった物も一部にする（和を取る）
 # - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、挙げさせる形にできない（数・語の種類の判断）
 JUDGES = {
-    "judge_belong": (BELONG_SYSTEM, 120, "enum"),
-    "judge_inventory": (INVENTORY_SYSTEM, 200, "enum"),
-    "judge_multiplicity": (MULTIPLICITY_SYSTEM, 120, "list"),
-    "judge_things": (THING_SYSTEM, 120, "list"),
+    "judge_belong": (BELONG_SYSTEM, 120, "enum_confirm", BELONG_ONE),
+    # 棚卸しは挙げさせるだけにする。enum_confirm にすると、逆の並びで頼んでいない物（雪の頼みのサングラス）を通した
+    # （関係の無い物の割合は候補の並びで 0.011、逆の並びで 0.023。直す前の配列は 0.000）
+    "judge_inventory": (INVENTORY_SYSTEM, 200, "enum", INVENTORY_ONE),
+    "judge_multiplicity": (MULTIPLICITY_SYSTEM, 120, "list", None),
+    "judge_things": (THING_SYSTEM, 120, "list", None),
 }
 
 # 判断の覚え: (模型、問い、頼み、物) → 一部か、と (模型、頼み) → 挙げさせた語。同じ回（1 回の描画、one_run の中）の中だけ、同じ頼みと同じ物に同じ答えを返す。
@@ -433,12 +451,26 @@ class Judged(set):
         self.undecided = tuple(undecided)
 
 
-def _ask(model, system: str, text: str, max_tokens: int) -> str:
-    """判断の問いを模型に渡す。決まった答えを出す問い方（decide）があればそれを使う"""
+def _ask(model, system: str, text: str, max_tokens: int, penalties: bool = False) -> str:
+    """判断の問いを模型に渡す。決まった答えを出す問い方（decide）があればそれを使う。
+    penalties は、直す前と同じ繰り返しの罰を掛けたまま決まった答えにする（enum_confirm の配列）"""
     decide = getattr(model, "decide", None)
     if callable(decide):
+        if penalties:
+            return decide(system, text, max_tokens=max_tokens, penalties=True)
         return decide(system, text, max_tokens=max_tokens)
     return model.ask(system, text, max_tokens=max_tokens, one_line=False)
+
+
+def parse_one(reply, item) -> bool | None:
+    """1 件の答え。yes / no で始まればその値。配列の形で答えたときは、その物が入っているか。どちらでもなければ None"""
+    text = str(reply).strip().strip("`\"'.。 ").lower()
+    if re.match(r"^(yes|true)\b", text):
+        return True
+    if re.match(r"^(no|false)\b", text):
+        return False
+    got = parse_belong(reply, [item])
+    return None if got is None else bool(got)
 
 
 def parse_belong(reply, candidates) -> set | None:
@@ -553,7 +585,7 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         model = _default_model()
     if model is None:
         return None
-    system, most, how = JUDGES[name]
+    system, most, how, one_q = JUDGES[name]
     request = str(prompt)
     out, todo = set(), []
     for c in candidates:
@@ -564,20 +596,35 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
             out.add(c)
     decided = len(candidates) - len(todo)
 
-    def ask_list(items):
+    def ask_list(items, penalties=False):
         try:
             return parse_belong(_ask(model, system, json.dumps({"request": request, "items": items}, ensure_ascii=False),
-                                     most), items)
+                                     most, penalties), items)
+        except Exception as e:   # 模型が落ちても検品の流れを止めない
+            _pass_stop(e)
+            return None
+
+    def ask_one(item):
+        try:
+            return parse_one(_ask(model, one_q, json.dumps({"request": request, "item": item}, ensure_ascii=False),
+                                  ONE_TOKENS), item)
         except Exception as e:   # 模型が落ちても検品の流れを止めない
             _pass_stop(e)
             return None
 
     verdict = {}   # 今回決まった物 → 一部か。決まらなかった物は入れない（覚えず、次に聞いたときにもう一度聞く）
-    if todo and how in ("enum", "enum_list"):
+    if todo and how in ("enum", "enum_list", "enum_confirm"):
         listed = _listing(model, request)
         if listed is not None:
             verdict.update({c: listed_match(c, listed) for c in todo})
             rest = [c for c in todo if not verdict[c]]
+            if how == "enum_confirm" and rest:
+                # 配列は候補の全部を候補の並びで 1 回だけ聞く（並べる組で答えが変わるので、測った形と同じ組にする）。
+                # 読めなかった・落ちたときは、挙げさせた答えの「いいえ」のまま。1 件ずつの問いは配列に挙がった物だけに聞く
+                got = ask_list(candidates, penalties=True)
+                for c in rest:
+                    if got and c in got and ask_one(c) is True:
+                        verdict[c] = True
             if how == "enum_list" and rest:
                 got = ask_list(rest)   # 読めなかった・落ちたときは、挙げさせた答えの「いいえ」のまま
                 if got:
