@@ -55,19 +55,22 @@ class Layer:
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
 
 
-def preload(path) -> None:
+def preload(path) -> bool:
     """絵を裏の糸で先に読んでおく（PNG を戻すのに 832×1216 で 25〜50 ミリ秒かかり、置くたびに画面が止まった）。
-    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない"""
+    次に同じ絵を _load で読むときに使う。ファイルが替わっていれば使わない。
+    読めたかを返す。絵を開く前に、今の絵を置き換えてよいかを 1 回の読み込みで決めるため（2 度読まない）"""
     import os
     try:
         stamp = os.stat(path).st_mtime_ns
     except OSError:
-        return
+        return False
     img = QImage(str(path))
-    if not img.isNull():
-        _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
-        while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
-            _PRELOADED.pop(next(iter(_PRELOADED)))
+    if img.isNull():
+        return False
+    _PRELOADED[str(path)] = (stamp, img.convertToFormat(QImage.Format_ARGB32_Premultiplied))
+    while len(_PRELOADED) > 4:   # 置かれなかった絵で覚えが膨らまないように、古い物から捨てる
+        _PRELOADED.pop(next(iter(_PRELOADED)))
+    return True
 
 
 def _load(path: str) -> QImage:
@@ -334,8 +337,10 @@ class Canvas(QGraphicsView):
         self._reset([Layer("背景", blank(w, h, QColor("white"))), Layer("レイヤー 1", blank(w, h))], 1)
 
     def show_image(self, path: str):
-        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す"""
-        img = QImage(path).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        """絵を開く。絵を下に置き、その上に描くための空のレイヤーを足す。
+        読めない絵（壊れた・Qt の読み込みの上限を超える）は _load が止める。前は確かめずに 0×0 のキャンバスにし、
+        元に戻すの履歴も消していたので、前の絵に戻れなかった"""
+        img = _load(path)
         self._reset([Layer("絵", img), Layer("レイヤー 1", blank(img.width(), img.height()))], 1)
 
     def replace_with_image(self, path: str, name: str = "AI の絵"):
@@ -413,6 +418,13 @@ class Canvas(QGraphicsView):
         レイヤーに溜まっていった（利用者の指摘、2026-11-27）"""
         if not self.layers:
             return
+        # 一番下に差し込み、前の回の分を抜くと、上のレイヤーの番号がずれる。元に戻すの記録（("one", 番号, 絵)）は番号で持つので、
+        # 記録を積まずにずらすと、元に戻すで並びの外を読んで落ちるか、隠した工程の絵へ前の絵を書き戻していた。
+        # 並びを変えるほかの操作と同じく、変える前の並びを積む。積まないのは、番号で今の並びを指す記録が無いとき
+        # （いちばん新しい記録が並びの丸ごとで、やり直すも無い。描いた絵や描いている絵を置いた直後がこれに当たる）だけ。
+        # そのときにも積むと、描いた絵を元に戻すのに、隠したレイヤーだけが消える見えない 1 手が増える
+        if (self.undo_stack and self.undo_stack[-1][0] != "all") or self.redo_stack:
+            self.snapshot_all()
         cur_layer = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
         for old in getattr(self, "_phase_layers", []):
             self.layers[:] = [l for l in self.layers if l is not old]   # 実物で見分ける（同じ名前・同じ絵のレイヤーと取り違えない）
