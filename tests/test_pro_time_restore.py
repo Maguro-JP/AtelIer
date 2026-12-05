@@ -169,6 +169,15 @@ class RejectedMendNoteTest(unittest.TestCase):
         self.assertEqual(len(hand), len(hand_mends(self.got, "アタリ")) + len(hand_mends(self.got, "仕上げ")), hand)
         self.assertEqual(len([m for m in self.said if m.startswith("門や見張りが直しを採らなかった")]), len(hand))
 
+    def test_once_later_note_says_the_mend_was_not_taken(self):
+        """仕上げで 1 回だけ試した直しを門や見張りが採らなかったら、残った崩れにする知らせもそう言う。重さを比べていないのに
+        「重さが下がりませんでした」と言うと、直前の「採らなかった」の知らせと食い違う"""
+        gave_up = [m for m in self.said if "「仕上げ」の「手」は直りませんでした" in m and "1 回だけ" in m]
+        self.assertTrue(gave_up, self.said)
+        for m in gave_up:
+            self.assertIn("採りませんでした", m)
+            self.assertNotIn("重さが下がりませんでした", m)
+
 
 def rechecks(got, phase=None, item=None):
     """確かめ直しの回数（工程と項目の組ごと）"""
@@ -237,6 +246,39 @@ class TwoHandsNeedThreeTest(unittest.TestCase):
         self.assertEqual(self.painter.per_hand, [self.NEED, self.NEED], self.painter.per_hand)
         self.assertEqual(len(hand_mends(self.got, "アタリ")), 2 * self.NEED)
         self.assertFalse([x for x in self.got["left"] if "手" in x], self.got["left"])
+
+
+class TwoHandsNeverFixedTest(unittest.TestCase):
+    """離れた左右の手の直しが、どちらも絵を変えずに（空振りで）直らない回。並べた直しは崩れ 1 つに 1 つずつで、
+    次の手は並んだ直しのあとに差し込む。前に差し込むと、左の手の空振りだけで手が尽き、右の手を囲む直しが外された
+    （0.1.67 はアタリで左・左・両方・右と、右の手も自分の囲みで 1 回直した）"""
+
+    @classmethod
+    def setUpClass(cls):
+        class Still(TwoHandsPainter):
+            def __init__(self):
+                super().__init__()
+                self.covers = []
+
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                m = mask.convert("L").resize(image.size)
+                self.covers.append((self.now[0], tuple(j for j, b in enumerate(BOXES)
+                                                       if m.getpixel(((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)) > 127)))
+                return image.convert("RGB").copy()
+        cls.painter = Still()
+
+        def hands(_phase, _im):
+            return {"readable": True, "feet": [], "faces": [], "bad": [f"手 {j + 1}: 指が 6 本" for j in range(2)],
+                    "hands": [{"box": list(BOXES[j]), "bad": ["指が 6 本"], "seen": True} for j in range(2)]}
+        cls.got, cls.said, _ = phase_aware_run(cls.painter, hands, size=(256, 384))
+
+    def test_each_hand_gets_its_own_mend_in_atari(self):
+        atari = [c for p, c in self.painter.covers if p.startswith("アタリ")]
+        self.assertIn((0,), atari, self.painter.covers)
+        self.assertIn((1,), atari, self.painter.covers)
+
+    def test_mends_do_not_grow(self):
+        self.assertLessEqual(len(self.painter.covers), phases.NO_PROGRESS + phases.SPENT_TRIES, self.painter.covers)
 
 
 class SpentInAtariTriedOnceLaterTest(unittest.TestCase):
@@ -331,8 +373,9 @@ class CountsCarryAndClearTest(unittest.TestCase):
             self._tick()
             return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
-    def run_paused(self, phase_name, nth=1):
-        """phase_name の工程の nth 回目の模型の呼び出しで一時停止し、保存された状態と、続けた結果を返す"""
+    def run_paused(self, phase_name, nth=1, rewrite=None):
+        """phase_name の工程の nth 回目の模型の呼び出しで一時停止し、保存された状態と、続けた結果を返す。
+        rewrite(状態) があれば、続ける前に保存を書き換える（前の版の形の保存から続ける回）"""
         from atelier.files import pause_keep as pk
         probe = self.Failing()
         probe.now = [""]
@@ -352,6 +395,10 @@ class CountsCarryAndClearTest(unittest.TestCase):
                 phases.draw(self.Failing(hits[nth - 1]), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=lambda _m: None,
                             checks=C, pause_key=key, pause_job={"text": "t"})
             saved = pk.state(key)
+            if rewrite is not None:
+                old = pk.state(key)
+                rewrite(old)
+                pk.save(key, "phases", "試験", {"text": "t"}, old)
             got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k2", say=lambda _m: None, checks=C,
                               pause_key=key, resume=True)
         return saved, got
@@ -366,6 +413,26 @@ class CountsCarryAndClearTest(unittest.TestCase):
         saved, got = self.run_paused("線画")
         self.assertIn("手", saved.get("spent") or {}, saved.get("spent"))
         self.assertEqual(rechecks(got, "仕上げ", "手"), 1)
+
+    def test_old_save_without_counts_keeps_items_spent_earlier(self):
+        """前の版（0.1.133 まで）の保存には数えも spent も無い。アタリのあとで止めた保存から続けても、アタリで直しを試して
+        残った手は前の工程で尽きた項目として扱い、仕上げでは 1 回だけ試す（空から始めると、仕上げでもう NO_PROGRESS 回直した）"""
+        def main_form(st):
+            st.pop("spent", None)
+            st.pop("no_progress", None)
+        _saved, got = self.run_paused("線画", rewrite=main_form)
+        self.assertEqual(rechecks(got, "仕上げ", "手"), 1)
+        self.assertEqual(len(hand_mends(got, "仕上げ")), 1)
+
+    def test_item_key_save_in_atari_keeps_the_count(self):
+        """項目だけの鍵（"手"）の数えを持つ保存をアタリの途中で止めて続けても、今の工程の数えとして読み、直しを増やさない"""
+        def item_keys(st):
+            st.pop("spent", None)
+            st["no_progress"] = {str(k).split(":", 1)[-1]: v for k, v in (st.get("no_progress") or {}).items()}
+        saved, got = self.run_paused("アタリ／直す 手", nth=2, rewrite=item_keys)
+        self.assertGreaterEqual(saved["no_progress"].get("2:手", 0), 1, saved["no_progress"])
+        self.assertEqual(rechecks(got, "アタリ", "手"), phases.NO_PROGRESS)
+        self.assertEqual(len(hand_mends(got, "アタリ")), phases.NO_PROGRESS)
 
     def _redo_at(self, answer, at_phase):
         """at_phase の工程の確かめで 1 度だけ answer（描き直し）を返す。手は描き直しのあとのアタリでだけ通り、ほかの工程では
