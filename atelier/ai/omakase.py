@@ -194,6 +194,14 @@ def _mask(size, boxes):
     return mask
 
 
+def _with_character(studio, prompt: str) -> str:
+    """開いたキャラクターの設定の言葉を頼みの訳の前に置く（Studio._with_character）。1 つの模型の道と工程に分けて描く道と同じにする。
+    前はこの流れだけが頼みの訳しか渡さず、参考画像の無い人物を開いておまかせ・お気に入りで描くと、髪や目の色が模型に届かず別人になった。
+    Studio でない描く係（試験の偽物など）は人物を持たないので、そのまま返す"""
+    add = getattr(studio, "_with_character", None)
+    return add(prompt) if add is not None else prompt
+
+
 def _default_check(image, prompt):
     """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
     from atelier.qc import hand_check as handcheck
@@ -280,7 +288,7 @@ class Omakase:
         tags = fam(m.family).tags
         if tags not in self._prompts:
             from atelier.ai.engine import refused
-            p = self.studio.words.to_prompt(text, tags=tags)
+            p = _with_character(self.studio, self.studio.words.to_prompt(text, tags=tags))
             p = f"{p}, {self.style}" if self.style else p
             if refused(p):
                 raise ValueError("子どもを性的に描く頼みは描きません")
@@ -337,7 +345,7 @@ class Omakase:
             # 模型は 1 つの模型で描くときだけ、描く直前に読む。2 段は別の処理で模型を読むので、先に読むと数 GB を無駄に置いたまま
             # 2 段の模型も読むことになり、メモリが足りずに落ちた・遅くなった
             painter = self.studio.painter
-            prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+            prompt = self._prompt(text, m) if m is not None else _with_character(self.studio, self.studio.words.to_prompt(text))
             # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
             from atelier.ai.engine import vary_background
             prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
@@ -478,8 +486,8 @@ def _compose_two(studio, text, seed, two, size, say):
     from atelier.ai import two_stage as twostage
     from atelier.ai.engine import english_only, vary_background
     comp, render = two
-    sentence = vary_background(english_only(studio.words.to_prompt(text, tags=False)), seed, tags=False, text=text)
-    tags = vary_background(english_only(studio.words.to_prompt(text, tags=True)), seed, text=text)
+    sentence = vary_background(english_only(_with_character(studio, studio.words.to_prompt(text, tags=False))), seed, tags=False, text=text)
+    tags = vary_background(english_only(_with_character(studio, studio.words.to_prompt(text, tags=True))), seed, text=text)
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))

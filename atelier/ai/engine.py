@@ -2879,8 +2879,9 @@ class Studio:
         comp, render = two
         say(f"2 段で描きます（構図: {comp.name}、仕上げ: {render.name}）")
         say("頼みを描く言葉に直しています")
-        sentence = self.words.to_prompt(text, tags=False)
-        tags = self.words.to_prompt(text, tags=True)
+        # 開いたキャラクターの設定の言葉は、構図にも仕上げにも 1 つの模型の道と同じく頼みの訳の前に置く（前は抜けて別人になった）
+        sentence = self._with_character(self.words.to_prompt(text, tags=False))
+        tags = self._with_character(self.words.to_prompt(text, tags=True))
         # 仕上げ（SDXL）に、1 つの模型で描くときと同じ打ち消しを渡す（禁止ワードと「帽子なし」の hat）。前は空で、禁止した物が描かれた
         negative = list(getattr(self.words, "negative", []) or [])
         if negative:
