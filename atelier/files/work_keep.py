@@ -37,6 +37,10 @@ def places(key: str) -> list[tuple[Path, Path]]:
     return [near, (far.with_name(far.name + ORA), far.with_name(far.name + INFO))]
 
 
+class _Unreadable(ValueError):
+    """作業のファイルはあるのに読めない。知らせの文はそのまま利用者に見せられる形にする"""
+
+
 def is_work_file(path: str | Path) -> bool:
     name = Path(path).name
     return name.endswith(ORA) or name.endswith(INFO)
@@ -86,7 +90,9 @@ def write(state: dict, key: str) -> Path:
 
 
 def read(key: str) -> dict | None:
-    """書いた作業を読む（裏の糸で呼べる）。無い・壊れていれば None"""
+    """書いた作業を読む（裏の糸で呼べる）。無ければ None。
+    あるのに読めない（壊れている、レイヤーの絵が大きすぎる）ときは ValueError。無いと同じ None にすると、窓は絵だけを出し、
+    次に絵を替えるときの保存（work_save）が、開いただけの絵と見て作業のファイルを消すか、読めなかったレイヤーを透明にして上書きした"""
     from atelier.paint.canvas import Layer
     for ora, info in places(key):
         if not (ora.is_file() and info.is_file()):
@@ -94,8 +100,11 @@ def read(key: str) -> dict | None:
         try:
             data = json.loads(info.read_text(encoding="utf-8"))
             _meta, parts = read_ora(ora)
-        except (OSError, ValueError, KeyError):
-            continue
+        except _Unreadable:
+            raise
+        except (OSError, ValueError, KeyError) as e:
+            # 次の置き場へ進むと、そこから戻した作業を保存するときに、読めなかったこの置き場（隣が先）へ上書きする
+            raise _Unreadable("作業のファイルが壊れています") from e
         rows = data.get("layers", [])
         layers = []
         for i, (name, img, visible, opacity) in enumerate(parts):
@@ -237,6 +246,10 @@ def read_ora(path: str | Path) -> tuple[dict, list]:
                     walk(child, vis, op)
                 elif child.tag == "layer" and child.get("src"):
                     img = _qimage_from(z.read(child.get("src")))
+                    # Qt は大きすぎる絵（既定で 256MB 超）や壊れた PNG を null で返す。透明なレイヤーにして返すと、
+                    # 次の保存がその透明なレイヤーで作業を上書きして絵を失う。知らせには zip の中の道を出さず、レイヤーの名前を出す
+                    if img.isNull():
+                        raise _Unreadable(f"レイヤー「{child.get('name', '')}」の絵を読めません（絵が大きすぎるか、壊れています）")
                     x, y = int(float(child.get("x", 0))), int(float(child.get("y", 0)))
                     top_first.append((child.get("name", ""), _place(img, w, h, x, y), vis, op))
         stack = root.find("stack")
