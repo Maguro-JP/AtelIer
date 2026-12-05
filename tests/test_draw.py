@@ -238,7 +238,9 @@ class PreviewTest(unittest.TestCase):
         im = latent_preview(torch.zeros(1, 4, 16, 12))
         self.assertEqual(im.size, (12, 16))
 
-    def test_preview_shows_over_canvas_and_clears(self):
+    def test_preview_not_shown_outside_pro_mode(self):
+        """Pro モードで描いている回でなければ、途中の絵はキャンバスに重ねない（仕上がった絵を 1 回で置く）。
+        Pro モードの回の途中の絵の筆は test_brush_reveal と test_reveal_pro_only が見る"""
         from PIL import Image
         from PySide6.QtWidgets import QApplication
         from atelier.app.main_window import Window
@@ -248,10 +250,12 @@ class PreviewTest(unittest.TestCase):
             w.thread = None
             w.show_preview(Image.new("RGB", (25, 25), "red"))   # 描いていないときの途中の絵は出さない
             self.assertFalse(getattr(w.canvas, "overlay", None) and w.canvas.overlay.isVisible())
-            w.thread = object()   # 描いている途中
+            w.thread = object()   # 描いている途中（Pro モードの回ではない）
+            frames = len(w.recorder.frames)
             w.show_preview(Image.new("RGB", (25, 25), "red"))
             w.thread = None
-            self.assertTrue(w.canvas.overlay.isVisible())
+            self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの回ではない途中の絵をキャンバスに重ねた")
+            self.assertEqual(len(w.recorder.frames), frames + 1, "途中の絵が窓に届いていない（捨てた所で通っている）")
             w.fail("止めました")
             self.assertFalse(w.canvas.overlay.isVisible())
 

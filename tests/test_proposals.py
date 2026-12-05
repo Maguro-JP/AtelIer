@@ -286,7 +286,10 @@ class ProposalsTest(Flow):
         self.assertEqual(self.w.history.currentItem().data(Qt.UserRole), self.w.images[0])
         self.assertEqual(len(self.w.library.works()) - works0, 1)   # ライブラリーに入るのは仕上げた 1 枚だけ
         self.assertEqual(self.painter.steps, 24)
-        self.w.canvas.undo()
+        self.w.canvas.undo()   # 1 回目は、案を描き始めたときの白紙（新規は白紙から描く）
+        QTest.qWait(20)
+        self.assertEqual(self.w.canvas.size_px(), tuple(self.w.size_pick.currentData()))
+        self.w.canvas.undo()   # 2 回目で前の絵
         QTest.qWait(20)
         self.assertEqual(self.w.canvas.size_px(), size0)
         self.assertEqual(self.color(), before)
@@ -308,7 +311,7 @@ class ProposalsTest(Flow):
     def test_redo_draws_again_then_none_keeps_canvas(self):
         """やり直すと同じ頼みでもう一度 3 案を描く。どれも採用しなければキャンバスは元のまま"""
         self.w.proposal_spin.setValue(3)
-        before = self.color()
+        before, size0, undo0 = self.color(), self.w.canvas.size_px(), len(self.w.canvas.undo_stack)
         self.draw()
         self.pick(REDO)
         self.pick(NONE)
@@ -316,6 +319,8 @@ class ProposalsTest(Flow):
         self.assertEqual(len(self.paints()), 6)
         self.assertEqual(self.painter.refines, [])
         self.assertEqual(self.color(), before)
+        self.assertEqual(self.w.canvas.size_px(), size0)   # 描くときに作った白紙のままにせず、前の絵に戻す
+        self.assertEqual(len(self.w.canvas.undo_stack), undo0)   # やり直しで白紙の 1 手を積み増していない
         self.assertIsNone(self.box())
 
     def test_redo_midway_stops_and_draws_again(self):

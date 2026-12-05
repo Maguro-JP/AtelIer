@@ -56,7 +56,7 @@ class FakeStudio:
         p.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8")
         return p
 
-    def _inspect(self, path, say):
+    def _inspect(self, path, say, image=None):
         pass
 
 

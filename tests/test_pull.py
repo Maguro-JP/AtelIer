@@ -181,7 +181,7 @@ class WindowPullTest(unittest.TestCase):
             w._apply_avoid()
             self.assertNotIn("old_avoid", getattr(w.studio.painter, "avoid", ""))
 
-    def test_popup_shows_sheet_thumb_and_short_error(self):
+    def test_popup_counts_pictures_and_short_error(self):
         w = self.w
         pop = w.progress_popup
         w.panels["progress"][0].show()   # 進みの欄が見えていても、ポップアップは出す
@@ -196,7 +196,7 @@ class WindowPullTest(unittest.TestCase):
                 self.spin(0.1)
                 if pop.isVisible():
                     seen.add(pop.title.text())
-                if shot and pop.thumb.isVisible() and "2/2" in pop.title.text():
+                if shot and "2/2" in pop.title.text():
                     w.grab().save(shot)
                     shot = None
             self.spin(0.3)
@@ -205,7 +205,10 @@ class WindowPullTest(unittest.TestCase):
             w.panels["progress"][0].hide()
         self.assertTrue(any("1/2 枚目" in t for t in seen), seen)
         self.assertTrue(any("2/2 枚目" in t for t in seen), seen)
-        self.assertTrue(pop.thumb.pixmap() is not None and not pop.thumb.pixmap().isNull())
+        # AI モードは仕上がった絵を 1 回で置くので、途中の絵をポップアップの小さな絵に出さない（Pro モードで描いている回の
+        # 小さな絵は tests/test_no_flash.py の RefineThumbTest が見る）
+        pm = pop.thumb.pixmap()
+        self.assertTrue(pop.thumb.isHidden() or pm is None or pm.isNull(), "AI モードの途中の絵を進みのポップアップに出した")
         long = "描けませんでした: 模型のファイル model.safetensors が足りません（置き場 C:/LLM/hub を確かめてください）" * 2
         w.fail(long)
         self.spin(0.5)

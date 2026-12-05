@@ -383,7 +383,9 @@ class FinishWithPendingTest(unittest.TestCase):
         blank, mid, done = (Image.new("RGB", (64, 96), col) for col in ("white", (90, 90, 160), (200, 60, 60)))
         pl.show(blank, mid, keep=True)      # 途中の絵（重ね絵として残す）
         pl.show(mid, done, keep=False)      # 出来た絵（レイヤーに置いてあるので、見せ終えたら重ね絵を外す）
-        self.assertEqual(len(pl._pending), 1)
+        # 出来た絵は途中の絵の運びの後ろに溜めず、途中の絵の運びを打ち切ってすぐ見せ始める（tests/test_pro_undone_reveal.py）
+        self.assertFalse(pl._pending)
+        self.assertIs(pl.final, done)
         pl.finish()
         self.assertFalse(c.overlay.isVisible())   # 重ね絵は外れ、置いてある出来た絵が見える
         self.assertFalse(pl._pending)

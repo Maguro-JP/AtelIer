@@ -470,6 +470,31 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
+def shown_log(t0: float):
+    """窓（atelier/app/window/results_and_progress.py の show_preview）へ渡る絵を、届いた時刻と工程の名前で残す。
+    土台の絵（BASE_TAG）と、線画より前の工程の絵（NO_PREVIEW）は窓が出さないので、出た物とは数えない"""
+    from atelier.ai.phases import BASE_TAG, NO_PREVIEW, PHASE_TAG
+    rows = []
+
+    def on_preview(img):
+        info = getattr(img, "info", {}) or {}
+        tag = info.get(PHASE_TAG)
+        row = {"s": round(time.perf_counter() - t0, 1), "phase": (tag or {}).get("phase") if tag is not None else None,
+               "seen": BASE_TAG not in info and (tag is None or (tag or {}).get("phase") not in NO_PREVIEW)}
+        rows.append(row)
+        if tag is not None:
+            print("SHOWN " + json.dumps(row, ensure_ascii=False), flush=True)
+    return on_preview, rows
+
+
+def shown_summary(rows: list) -> dict:
+    """窓に出た工程の絵の並び、途中の絵の数、初めて窓に何かが出るまでの分"""
+    seen = [r for r in rows if r["seen"]]
+    return {"phases": [r["phase"] for r in seen if r["phase"] is not None],
+            "previews": sum(1 for r in seen if r["phase"] is None),
+            "first_minutes": round(seen[0]["s"] / 60, 1) if seen else None}
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -533,7 +558,10 @@ def run(out: Path):
         studio.way = way
         t = time.perf_counter()
         said = []
-        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h))
+        # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
+        on_preview, shown = shown_log(t)
+        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h),
+                                 on_preview=on_preview)
         secs = round(time.perf_counter() - t, 1)
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
@@ -559,7 +587,8 @@ def run(out: Path):
                               "total": sum(1 for r in (studio.last_phases or []) if r.get("image")),
                               "carried": sum(1 for x in said if "残った崩れとして次の工程へ進みます" in str(x)),
                               "fixes": sum(1 for x in said if "囲みの中だけを直しています" in str(x)),
-                              "asked": bool(getattr(studio, "last_asked", None)), "minutes": round(secs / 60, 1)}
+                              "asked": bool(getattr(studio, "last_asked", None)), "minutes": round(secs / 60, 1),
+                              "shown": shown_summary(shown)}
             print("SUMMARY " + json.dumps(row["summary"], ensure_ascii=False), flush=True)
         result["runs"].append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "said"}, ensure_ascii=False), flush=True)
