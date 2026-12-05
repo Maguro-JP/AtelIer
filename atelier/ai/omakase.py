@@ -194,13 +194,15 @@ def _mask(size, boxes):
     return mask
 
 
-def _default_check(image, prompt):
-    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
+def _default_check(image, prompt, hands=None):
+    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}。
+    hands は手・足・顔の検品の代わり（Studio._hand_check）。測った絵と結果を覚えさせ、描き終えたあとの検品（Studio._inspect）が
+    同じ絵の手と指をもう一度測らないようにする"""
     from atelier.qc import hand_check as handcheck
     from atelier.qc import original_qc as origqc
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
-    res = handcheck.check(image, asked=prompt)
+    res = hands(image, prompt) if hands is not None else handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
     # 頼んでいない物も崩れとして数える（ほかの描く流れは全部数えているのに、おまかせだけ抜けていて、
@@ -224,7 +226,6 @@ def _default_check(image, prompt):
 
 
 SMALL = 0.67      # 構図を描く大きさ（仕上がりの何倍か）。小さく描くと人と物の配置がまとまり、手足の数が崩れにくい
-HIRES_STRENGTH = 0.35   # 広げたあとの描き直しの強さ。構図は残し、線と細部だけを描き込ませる
 DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込み（細部の描き直し）の強さ
 
 
@@ -251,14 +252,15 @@ class Omakase:
         self.studio = studio
         self.have = have
         self.painter_for = painter_for or self._painter
-        self.check = check or _default_check
+        hands = getattr(studio, "_hand_check", None)
+        self.check = check or (lambda image, prompt: _default_check(image, prompt, hands=hands))
         self._prompts = {}
         self.style = ""   # AI の欄の画風。頼みの後ろに足す
         self.log = []   # 工程ごとの記録（.json の omakase.steps）
-        self.two = None   # 2 段の模型 (構図, 仕上げ)。部品がそろっているときだけ Studio が渡す
+        self.two = None   # 2 段の模型 (構図, 仕上げ)。利用者がお気に入りで両方を決め、部品がそろっているときだけ渡す
         self.compose_two = None
         self.adjust = None   # 段取りを置き換える関数（お気に入り・選んだ模型）。None はおまかせのまま
-        self.two_fixed = False   # 2 段の模型を利用者が決めた（お気に入り）。決めたときは毎回 2 段で描く
+        self.two_fixed = False   # 2 段の模型を利用者が決めた（お気に入り）。決めたときだけ 2 段で描く
 
     def _painter(self, m: ImageModel):
         """模型を読む。読んである物はそのまま使い、替えるときは前の物を捨てる（模型は 1 つ数 GB）"""
@@ -333,18 +335,11 @@ class Omakase:
         if note:
             say(note)
         image = None
-        # 2 段の部品も候補の 1 つ。毎回 2 段で描くと構図の模型が固定されたので、ほかの模型があれば半分は 1 つの模型で描く
-        use_two = self.two is not None and (self.two_fixed or len(compose) < 2
-                                            or random.Random(f"two-{seed}").random() < 0.5)
-        if use_two:
-            # 構図と仕上げを分ける 2 段の部品がそろっていれば、構図はそれで描く（atelier/ai/two_stage.py）
+        # 2 段（構図の模型と仕上げの模型で 2 回描く）は、利用者がお気に入りで構図と仕上げの両方を決めたときだけ。
+        # おまかせで自動に 2 段へ替えると、AI モードなのに 1 枚を 2 回描いた（AI モードは一発で出す）
+        if self.two is not None and self.two_fixed:
             try:
                 comp, render = self.two
-                from atelier.ai.two_stage import COMPOSERS
-                if not self.two_fixed and m is not None and m.family in COMPOSERS:
-                    # 構図は段取りで選んだ模型を使う。前は点の一番高い構図の模型に固定され、おまかせなのに同じ模型ばかりになった
-                    comp = m
-                    self.two = (comp, render)
                 self._note(say, "構図（2 段）", comp, f"文で頼める模型で構図、{render.name} で仕上げ", seed=s_k)
                 image, prompt = self.compose_two(text, s_k, size, say)
                 m = render
@@ -354,7 +349,7 @@ class Omakase:
         if image is None:
             painter = self.painter_for(m) if m is not None else self.studio.painter
             self._note(say, "構図", m, why, seed=s_k)
-            image = self.hires(painter, m, prompt, s_k, size, say)
+            image = self.paint_once(painter, m, prompt, s_k, size)
         res = self.check(image, prompt)   # 最低限の確認は 1 回だけ。崩れが残っても直さず、残った崩れとして返す
         for note in res.get("notes", []):
             say(note)
@@ -364,31 +359,14 @@ class Omakase:
             image = self.finish(image, say)
         return image, prompt, left, readable, s_k, m
 
-    def hires(self, painter, m, prompt, seed, size, say):
-        """小さく描いて広げ、弱く描き直す（hires fix と同じ 2 段）。描き直せない世代は、仕上がりの大きさで 1 回描く"""
-        from PIL import Image
-        if m is None or not fam(m.family).inpaint or not hasattr(painter, "redraw"):
+    def paint_once(self, painter, m, prompt, seed, size):
+        """仕上がりの大きさで paint を 1 回だけ呼ぶ（AI モードは一発で出す）。前は小さく描いて広げ、絵全体を弱く描き直す
+        2 段（hires fix）にしていて、1 枚を 2 回描き、利用者には「まだ描いている」ように見えた"""
+        if m is None:
             return painter.paint(prompt, seed, size=size)
-        small, full = small_size(size, m)
-        if not draws_small(small, full, m):
-            # 模型が小さい大きさを学んだ大きさ（SDXL は約 100 万画素）に戻して描く世代では、小さく描く段は効かない。
-            # 学んだ大きさで描いた絵を小さく縮めてから広げ直すと、描いた細部の半分以上の画素を捨てて 0.35 の描き直しで埋めることになり、
-            # 線と目がぼけた。仕上がりの大きさで 1 回描き、模型の描いた細部をそのまま使う（札の推奨の大きさ）
-            self.log.append(dict(stage="描く", model=m.repo, size=list(full), why="学んだ大きさで描く世代なので、小さく描いて広げない"))
-            return painter.paint(prompt, seed, size=full)
-        say(f"小さく描いてから広げて描き直します（{small[0]}×{small[1]} → {full[0]}×{full[1]}）")
-        image = painter.paint(prompt, seed, size=small).convert("RGB").resize(full, Image.LANCZOS)
-        whole = Image.new("L", full, 255)
-        up = getattr(painter, "upscale", None)
-        if up is not None:
-            painter.upscale = 1.0   # もう広げてあるので、直しの中でさらに 1.5 倍にしない（時間が 2 倍以上になる）
-        try:
-            out = painter.redraw(prompt, seed + 1, image, whole, strength=HIRES_STRENGTH)
-        finally:
-            if up is not None:
-                painter.upscale = up
-        self.log.append(dict(stage="広げて描き直し", model=m.repo, size=list(full), small=list(small)))
-        return out
+        full = tuple(size or fam(m.family).size)
+        self.log.append(dict(stage="描く", model=m.repo, size=list(full), why="AI モードは仕上がりの大きさで 1 回描く"))
+        return painter.paint(prompt, seed, size=full)
 
     def detail(self, image, res, text, seed, avoid_repo, prompt, say):
         """検品を通った絵も、見つかった顔・手・足の所だけをもう一度描き込ませる（ADetailer、tools/gen/detail.py と同じ考え方）。
@@ -468,10 +446,8 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
         if two is not None and hasattr(studio, "_two_parts_ready") and not studio._two_parts_ready(say):
             two = None
         o.two_fixed = two is not None
-        if two is None and hasattr(studio, "_two_stage_models") and not favmodels.resolve("compose", have, data):
-            two = studio._two_stage_models(None, None, say)
-    elif hasattr(studio, "_two_stage_models"):
-        two = studio._two_stage_models(None, None, say)
+    # おまかせ（と、構図を決めていないお気に入り）では自動で 2 段にしない。2 段は利用者がはっきり選んだときだけ
+    # （お気に入りで構図と仕上げの両方を決めた two_fixed と、設定の「構図と仕上げを分けて描く」= engine._draw の別の道）
     if two is not None:
         o.two = two
         o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say)
@@ -486,5 +462,5 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
     path = studio._save(image, s_k, dict(meta or {}, text=text, prompt=prompt, seed=s_k, model=m.repo if m else getattr(studio.painter, "model", ""),
                                          style=style, way=way, passed=readable and not left, left=left,
                                          omakase=dict(parts=o.plan.parts, plan=o.plan.summary(), steps=o.log)))
-    studio._inspect(path, say)
+    studio._inspect(path, say, image=image)   # 検品で測った絵なら、手と指を測り直さずに結果を記録に残す
     return prompt, path

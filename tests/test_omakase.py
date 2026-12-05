@@ -56,7 +56,7 @@ class FakeStudio:
         p.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8")
         return p
 
-    def _inspect(self, path, say):
+    def _inspect(self, path, say, image=None):
         pass
 
 
@@ -152,15 +152,14 @@ class OmakaseTest(unittest.TestCase):
             log, _st, _ = self.run_draw([COMPOSE, HANDS], [OK])
         self.assertEqual(log, [("paint", "h/hands")])
 
-    def test_paints_small_then_redraws_at_full_size(self):
-        # 小さく描いて広げるのは、小さい大きさのまま描く世代（SD1.5）だけ。SDXL は学んだ大きさで描く（test_quality_fix）
+    def test_small_family_paints_once_at_full_size(self):
+        # AI モードは一発で出す。小さい大きさのまま描く世代（SD1.5）でも、小さく描いて広げて描き直す 2 回描きはしない
         log = []
         st = FakeStudio(Path(self.tmp.name))
         small = model("c/compose", "anime illustration, strong prompt adherence", family="sd15")
         omakase.draw(st, "騎士の女の子", 1, lambda m: None, have=[small], painter_for=lambda m: FakePainter(m.repo, log),
                      check=checker([OK]), size=(832, 1216))
-        self.assertEqual(log[0], ("paint", "c/compose", (512, 768)))           # 小さく描く
-        self.assertEqual(log[1], ("hires", "c/compose", 1.0))                  # 広げて描き直す（直しの中でさらに広げない）
+        self.assertEqual(log, [("paint", "c/compose", (832, 1216))])
         self.assertEqual(st.saved[0].size, (832, 1216))
 
     def test_passed_image_is_not_redrawn_only_because_parts_were_detected(self):
@@ -176,16 +175,17 @@ class OmakaseTest(unittest.TestCase):
         self.assertFalse(any("顔と手を見つけて描き込んでいます" in m for m in said))
         self.assertTrue(st.saved[1]["passed"])
 
-    def test_uses_two_stage_for_composition_when_ready(self):
+    def test_auto_does_not_use_two_stage_even_when_ready(self):
+        # おまかせでは、2 段の部品がそろっていても自動で 2 段にしない（構図と仕上げで 2 回描かない。AI モードは一発）
         st = FakeStudio(Path(self.tmp.name))
         st._two_stage_models = lambda base, ref, say: (DIT, COMPOSE)
         log = []
         with mock.patch.object(omakase, "_compose_two", return_value=(Image.new("RGB", (64, 64)), "tags")) as two:
             omakase.draw(st, "騎士", 1, lambda m: None, have=[COMPOSE], painter_for=lambda m: FakePainter(m.repo, log),
                          check=checker([OK]))
-        two.assert_called_once()
-        self.assertNotIn("paint", [e[0] for e in log])
-        self.assertEqual(st.saved[1]["omakase"]["steps"][0]["stage"], "構図（2 段）")
+        two.assert_not_called()
+        self.assertEqual([e[:2] for e in log], [("paint", "c/compose")])
+        self.assertEqual(st.saved[1]["omakase"]["steps"][0]["stage"], "構図")
 
 
 
