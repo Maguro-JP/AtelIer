@@ -347,7 +347,8 @@ class AiResultsMixin:
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
                     self.canvas.snapshot_all()
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                                             # 累計がまだ 0 の回（ラフ画の描き重ねを待つ間に止めた）は「工程 0」と出さず、今の工程の番号を出す
+                                             + [(f"止めた所までの絵（工程 {total or got.get('no') or 1}「{got.get('phase', '')}」）", got["image"])])
                 hid = True
                 self._refresh_layers()
         except (OSError, ValueError) as e:

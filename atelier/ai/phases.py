@@ -1132,6 +1132,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st.pop("rough_rejected", None)
         drawn_rough = can_refine or can_line
         if drawn_rough:
+            # 描き重ねを待つ間に止められたら、窓はこの抜いたラフを止めた所までの絵として隠したレイヤーに置く（前の版でこの場面に置いていた絵と同じ物）
+            try:
+                under = keep / "stop-under-rough.png"
+                rough.resize((w, h)).save(under)
+                stop_under[0] = str(under)
+                progress("drawing")
+            except OSError:
+                pass
             s0 = steps(EARLY_STEPS)   # ラフなので、アタリの下描きと同じ軽い速さで描く
             try:
                 stop()
@@ -2354,12 +2362,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 {"state": state, "phase": names[cur["phase"]] if cur else names[-1], "step": plan.label(cur) if cur else "",
                  "no": j, "total": total, "need": nn, "left": list(left),
                  "images": [r["image"] for r in rows if r.get("image")], "names": [r["phase"] for r in rows if r.get("image")],
-                 "image": next((r["image"] for r in reversed(history) if r.get("image")), None)},
+                 "image": next((r["image"] for r in reversed(history) if r.get("image")), None) or stop_under[0]},
                 ensure_ascii=False, default=str), encoding="utf-8")
             os.replace(tmp, f)   # Windows で窓が読んでいる最中なら PermissionError（OSError）になり、前の読める中身が残る
         except OSError:
             pass
 
+    # 工程の絵がまだ 1 枚も無いうちに止めたとき、止めた所までの絵として窓に渡す土台から抜いたラフ（d_thumbs が描き重ねる前に書く）。
+    # ラフ画を模型が描き重ねるようになって（B-144）、描き重ねを待つ間に止めると止めた所までの絵が無くなり、隠したレイヤーも置かれなかった
+    stop_under = [None]
     shown_last = [None]   # 前に窓へ渡した絵の (レイヤー, 大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
     shown_layers = set()   # この回で絵を渡したレイヤー。描く工程で絵がほとんど変わらなくても、その工程のレイヤーは 1 度立てる
     mend_shown: set = set()   # 確かめ直しで採った直しの絵を窓へ渡した工程。出口で戻したときに戻した絵を渡すのに使う

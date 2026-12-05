@@ -364,11 +364,11 @@ class ProStopAndResumeTest(Base):
             self.addCleanup(p.stop)
 
     def test_stop_before_anything_is_shown_goes_back(self):
-        """キャンバスに何も置く前（土台を描いたあと、ラフ画の描き重ねの模型を待っている間）に止めたら、前の絵へ戻す。
-        前は白紙のまま残し、知らせには「キャンバスは元のままです」と出ていた。
-        前の版はこの場面（2 回目の模型）がアタリで、ラフ画の工程の絵があったので隠したレイヤー「止めた所までの絵」を 1 手で足した。
-        今はラフ画を模型が描き重ねる（B-144）ので、2 回目の模型ではまだ工程の絵が無く、隠したレイヤーも足さない。
-        元に戻すの手も増やさない（前の絵へ戻すのに元に戻すが要らない。前の版の「1 回で前の絵へ」より手が少ない）"""
+        """キャンバスに何も置く前（土台を描いたあと、ラフ画の描き重ねの模型を待っている間）に止めたら、前の絵へ戻し、
+        止めた所までの絵（土台から抜いたラフ。前の版でこの場面に置いていた絵と同じ物）は隠したレイヤーに置く。
+        前は白紙のまま残し、知らせには「キャンバスは元のままです」と出ていた。隠したレイヤーは元に戻すの 1 手として積み、
+        その 1 回で前の絵のまま隠したレイヤーだけが外れる（前の版と同じ）。ラフ画を模型が描き重ねるようになって（B-144）
+        この場面で工程の絵がまだ無くなり、隠したレイヤーが置かれなくなっていた"""
         w = self.w
         notes = []
         orig = w.notify
@@ -385,15 +385,17 @@ class ProStopAndResumeTest(Base):
         wait_idle(self.qapp, w, 60)
         wait_bg(self.qapp, w)
         self.assert_previous("絵が出る前に止めたあと")
+        names = [layer.name for layer in w.canvas.layers]
+        self.assertTrue(any(n.startswith("止めた所までの絵") for n in names), f"止めた所までの絵が隠したレイヤーに無い: {names}")
         self.assertIn("キャンバスは元のまま", str(notes[-1]))
+        self.assertIn("隠したレイヤー", str(notes[-1]))
         self.assertLessEqual(len(w.canvas.undo_stack), self.prev_undo + 1, "何も置く前に止めた回で、元に戻すの手が 2 つ以上増えた")
-        if len(w.canvas.undo_stack) > self.prev_undo:   # 隠したレイヤーを足した回は、その 1 手で前の絵のまま隠したレイヤーだけが外れる
-            w.canvas.set_tool("pen")
-            w.shared["undo"].trigger()
-            self.qapp.processEvents()
-            names = [layer.name for layer in w.canvas.layers]
-            self.assert_previous("止めたあと元に戻す 1 回")
-            self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻すの 1 回で隠したレイヤーが外れない")
+        w.canvas.set_tool("pen")
+        w.shared["undo"].trigger()
+        self.qapp.processEvents()
+        names = [layer.name for layer in w.canvas.layers]
+        self.assert_previous("止めたあと元に戻す 1 回")
+        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻すの 1 回で隠したレイヤーが外れない")
 
     def test_stop_after_rough_keeps_the_look_and_goes_back_in_two_undos(self):
         """ラフ画をキャンバスに描いたあと、線画の前（アタリを描く模型を待っている間）に止めた回。
