@@ -106,6 +106,25 @@ class RibbonRowTest(unittest.TestCase):
                 clean(w)
                 done(w)
 
+    def test_bar_placed_while_ribbon_hidden_does_not_squeeze_it(self):
+        """リボンを隠している間に、リボンのいる所へほかの帯を置き、あとでリボンを出し直しても、リボンは自分の段に出る"""
+        with TemporaryDirectory() as d:
+            w = fresh(d)
+            try:
+                w.bottom_bar.show()
+                where(w, "リボン", "下")
+                w.ribbon_bar.toggleViewAction().trigger()   # 「リボン」の入り切りで隠す（利用者が押すのと同じ経路）
+                spin(2)
+                self.assertTrue(w.ribbon_bar.isHidden())
+                where(w, "下の帯", "下")
+                w.ribbon_bar.toggleViewAction().trigger()   # 出し直す
+                spin(3)
+                self.assertTrue(w.ribbon_bar.isVisible())
+                self.assert_own_row(w, w.bottom_bar)
+            finally:
+                clean(w)
+                done(w)
+
     def test_ribbon_returned_from_group_window_gets_own_row(self):
         with TemporaryDirectory() as d:
             w = fresh(d)

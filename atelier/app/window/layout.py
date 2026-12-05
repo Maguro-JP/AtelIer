@@ -532,6 +532,7 @@ class LayoutMixin:
         bar.setMovable(True)
         bar.addWidget(r)
         bar.orientationChanged.connect(r.follow)   # 左右に置いたら中身を縦に並べ、上下に戻したら横に戻す
+        bar.visibilityChanged.connect(self._ribbon_shown)
         self.insertToolBar(self.options, bar)     # リボンを道具の設定の帯の前に入れ、
         self.insertToolBarBreak(self.options)     # 道具の設定の帯はリボンの下の段に置く
         self.ribbon, self.ribbon_bar = r, bar
@@ -559,9 +560,25 @@ class LayoutMixin:
             self.addToolBarBreak(area)
         self.addToolBar(area, bar)
         bar.show()
-        if bar is not ribbon and self._on_ribbon_row(bar):
+        if ribbon is None or bar is ribbon:
+            return
+        if ribbon.isHidden() and ribbon.parent() is self and self.toolBarArea(ribbon) == area:
+            # 隠したリボンは位置が無く、同じ段かを見分けられない。出し直したときに同じ段なら、そのとき次の段へ送る。
+            # 前もって段を分けると、リボンの段でなくても帯が 1 段増え、前と並びが変わる
+            self._near_hidden_ribbon = getattr(self, "_near_hidden_ribbon", set()) | {bar}
+        elif self._on_ribbon_row(bar):
             # 帯は段の最後に付くので、リボンの段が最後のときはリボンの後ろに詰まる。次の段へ送る
             self.insertToolBarBreak(bar)
+
+    def _ribbon_shown(self, on: bool):
+        """リボンを出し直したとき、隠している間に「帯の位置」で置いた帯がリボンの段に並んでいれば次の段へ送る。
+        手で動かして置いた帯は送らない（手で置いた配置を自動で上書きしない）"""
+        if not on:
+            return
+        waiting, self._near_hidden_ribbon = getattr(self, "_near_hidden_ribbon", set()), set()
+        for bar in waiting:
+            if bar.parent() is self and not bar.isHidden() and self._on_ribbon_row(bar):
+                self.insertToolBarBreak(bar)
 
     def _on_ribbon_row(self, bar: QToolBar) -> bool:
         """bar がリボンと同じ段に並んでいるか。Qt は段の並びを返さないので、並べ直した位置で比べる"""
