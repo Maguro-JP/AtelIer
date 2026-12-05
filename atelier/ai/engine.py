@@ -2774,12 +2774,15 @@ class Studio:
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
         self.last_phase_keep = keep   # 止めたとき、窓が keep/progress.json から止めた所までの絵と崩れを出す
+        from atelier.ai import thinker
         try:
-            got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
-                              on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
-                              ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base)
+            # 思考の模型の判断の覚えは、この 1 回の描画の間だけ使う（回の初めと終わりに捨てる。再開は同じ回の続き）
+            with thinker.one_run(fresh=not resume):
+                got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
+                                  on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
+                                  ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
+                                  pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model),
+                                  pause_job=job, resume=resume, on_base=on_base)
         finally:
             if hasattr(self.painter, "avoid"):
                 self.painter.avoid = avoid0

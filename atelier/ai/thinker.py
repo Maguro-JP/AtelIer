@@ -15,8 +15,10 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import re
+import threading
 
 HOWS = ("erase_redraw", "move", "rotate", "paste", "none")   # 直し方: 消して描く、移す、回す、切って貼る、直さない
 AREAS = ("regions", "background", "person", "shape", "whole")   # 囲む所: 検品の枠、背景、人物、崩れの形、絵の全体
@@ -347,18 +349,38 @@ JUDGES = {
 }
 ONE_TOKENS = 4      # 1 件の答え（yes / no）に作らせる長さ
 
-# 判断の覚え: (模型、問い、頼み、物) → 一部か。同じ頼みと同じ物には、同じ回の中で同じ答えを返す。
-# 覚えるのはこの処理が動いている間だけで、ファイルにも次の既定にも残さない（何も積み上げない決まりのまま）。
-# 模型を替えたら全部捨てる。判断できなかった物は覚えない（次に聞いたときにもう一度聞く）
+# 判断の覚え: (模型、問い、頼み、物) → 一部か。同じ回（1 回の描画、one_run の中）の中だけ、同じ頼みと同じ物に同じ答えを返す。
+# 回の外では覚えず、回が替われば捨てる（最初に出た間違った答えが、次の回にも描き直しにも残り続けないため）。
+# ファイルにも次の既定にも残さない（何も積み上げない決まりのまま）。模型を替えたら全部捨てる。判断できなかった物は覚えない。
+# 物は書かれたままの表記で覚える（表記の違う候補に別の候補の答えを使い回さない）。覚えは糸をまたいで 1 つの錠で守る
 MEMO_MOST = 4096    # 覚える数の上限。1 回の Pro の回で聞く物は数十件（私の推測で十分な余裕）
 _MEMO: dict = {}
 _MEMO_WHO: list = [None]
+_MEMO_RUNS: list = [0]   # 開いている回の数。0 のときは覚えない
+_MEMO_LOCK = threading.RLock()
 
 
 def forget():
-    """判断の覚えを全部捨てる（測る台が揺れを測るとき、模型を替えたとき）"""
-    _MEMO.clear()
-    _MEMO_WHO[0] = None
+    """判断の覚えを全部捨てる（測る台が揺れを測るとき、模型を替えたとき、回の初めと終わり）"""
+    with _MEMO_LOCK:
+        _MEMO.clear()
+        _MEMO_WHO[0] = None
+
+
+@contextlib.contextmanager
+def one_run(fresh: bool = True):
+    """1 回の描画の間だけ判断を覚える。fresh=False は同じ回の続き（再開）で、前の覚えが残っていれば使う"""
+    with _MEMO_LOCK:
+        if fresh and _MEMO_RUNS[0] == 0:
+            forget()
+        _MEMO_RUNS[0] += 1
+    try:
+        yield
+    finally:
+        with _MEMO_LOCK:
+            _MEMO_RUNS[0] -= 1
+            if _MEMO_RUNS[0] == 0:
+                forget()
 
 
 def _who(model):
@@ -369,19 +391,35 @@ def _who(model):
 
 def _recall(model, key):
     who = _who(model)
-    if _MEMO_WHO[0] is None or _MEMO_WHO[0] != who:
-        forget()
-        _MEMO_WHO[0] = who
-        return None
-    return _MEMO.get(key)
+    with _MEMO_LOCK:
+        if not _MEMO_RUNS[0]:
+            return None
+        if _MEMO_WHO[0] != who:
+            forget()
+            _MEMO_WHO[0] = who
+            return None
+        return _MEMO.get((who, *key))
 
 
-def _remember(key, value: bool):
-    if key in _MEMO:
-        _MEMO.pop(key)
-    _MEMO[key] = value
-    while len(_MEMO) > MEMO_MOST:
-        _MEMO.pop(next(iter(_MEMO)))   # 古い物から捨てる
+def _remember(model, key, value: bool):
+    who = _who(model)
+    with _MEMO_LOCK:
+        if not _MEMO_RUNS[0] or _MEMO_WHO[0] != who:
+            return   # 回の外か、問いの途中で別の模型が覚えの持ち主になった。この答えは覚えない
+        k = (who, *key)
+        _MEMO.pop(k, None)
+        _MEMO[k] = value
+        while len(_MEMO) > MEMO_MOST:
+            _MEMO.pop(next(iter(_MEMO)))   # 古い物から捨てる
+
+
+class Judged(set):
+    """「はい」と判断された物の組。undecided は判断できなかった物（模型が落ちた・答えが形に合わない）。
+    組に無い物が「いいえ」と判断された物か、判断できなかった物かを、呼ぶ側が見分けられるようにする"""
+
+    def __init__(self, items=(), undecided=()):
+        super().__init__(items)
+        self.undecided = tuple(undecided)
 
 
 def _ask(model, system: str, text: str, max_tokens: int) -> str:
@@ -421,7 +459,7 @@ def parse_belong(reply, candidates) -> set | None:
 def _judge(name: str, prompt, candidates, model) -> set | None:
     """4 つの判断の共通の本体。返すのは「はい」と判断された物の組。候補が無ければ模型を呼ばずに空の組。
     模型が無い・落ちた・答えが形に合わず、1 件も判断できなかったときは None（判断できなかった）。
-    1 件ずつ聞く形では、判断できなかった物は組に入れない（「はい」とは言っていないので、呼ぶ側では今までどおり数える）"""
+    一部だけ判断できなかったときは、組（Judged）の undecided にその物を入れて返す（組には入れない）"""
     candidates = list(dict.fromkeys(str(c) for c in candidates))
     if not candidates:
         return set()   # 判断する物が無い。模型は呼ばない
@@ -433,7 +471,7 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
     request = str(prompt)
     out, todo = set(), []
     for c in candidates:
-        v = _recall(model, (name, how, request, c.lower()))
+        v = _recall(model, (name, how, request, c))
         if v is None:
             todo.append(c)
         elif v:
@@ -483,11 +521,11 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         if got is not None:
             verdict.update({c: c in got for c in todo})
     for c, v in verdict.items():
-        _remember((name, how, request, c.lower()), v)
+        _remember(model, (name, how, request, c), v)
         if v:
             out.add(c)
     decided += len(verdict)
-    return out if decided else None
+    return Judged(out, [c for c in todo if c not in verdict]) if decided else None
 
 
 def judge_belong(prompt, candidates, model="auto") -> set | None:

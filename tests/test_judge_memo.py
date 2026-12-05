@@ -50,6 +50,9 @@ class Memo(unittest.TestCase):
     def setUp(self):
         thinker.forget()
         self.addCleanup(thinker.forget)
+        run = thinker.one_run()   # 覚えは 1 回の描画の中だけで使う
+        run.__enter__()
+        self.addCleanup(run.__exit__, None, None, None)
 
     def test_same_request_and_items_ask_the_model_once(self):
         m = PerItem(yes={"skirt", "pleated skirt", "jacket"})
