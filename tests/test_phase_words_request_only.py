@@ -22,9 +22,8 @@ from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
 from tests.test_phases import Painter, checks, hand_only_checks  # noqa: E402
 
-# 囲みの直し（手・足・顔）に渡す直す内容の言葉（FIX_WORDS）は別の件で扱うので、この試験では判定しない。
-# ここで見るのは、その後ろや頼みの訳の後ろに、線の画材の言葉と背景の言葉が付かないことだけ
-FIX_TOKENS = {t.strip() for w in phases.FIX_WORDS.values() for t in w.split(",") if t.strip()}
+# 囲みの直し（手・足・顔）にも頼みの訳をそのまま渡す（決まった直しの言葉に置き換えない）。
+# 思考の模型の補完は模型があるときだけ後ろに足し、この試験の偽の描き手には無いので、渡る語は頼みの語だけになる
 
 
 def tokens(words):
@@ -67,7 +66,7 @@ class RequestOnlyWordsTest(unittest.TestCase):
         self.assertTrue(sent)
         asked = tokens(prompt)
         for words in sent:
-            self.assertEqual(tokens(words) - asked - FIX_TOKENS, set(), words)
+            self.assertEqual(tokens(words) - asked, set(), words)
             self.assertNotIn("white background", words)
 
     def test_place_request_gets_no_background_or_brush_words(self):

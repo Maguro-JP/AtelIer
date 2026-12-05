@@ -3198,7 +3198,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             remaining[item] = [f"{names[i]}: {note_unread}"]
                         s["readable"] = False
                         left_now = [note_unread]
-                        say(f"「{label}」: 読めませんでした（{unread_why}）。崩れが無いとは扱わず、残った崩れとして記録します")
+                        # 部品が無くて読めない訳は、どの工程で測っても同じなので 1 枚の間に 1 度だけ知らせる（記録には工程ごとに残す）
+                        parts_gone = "がありません" in unread_why or unread_why in told_missing
+                        if not parts_gone or tell_broken([unread_why]):
+                            say(f"「{label}」: 読めませんでした（{unread_why}）。崩れが無いとは扱わず、残った崩れとして記録します")
                         covered = False   # 持ち越した崩れを、読めなかった確かめで外さない
                     elif covered:
                         phase_left.setdefault(str(i), {})[item] = got_flaws

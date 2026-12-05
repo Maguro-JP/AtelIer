@@ -200,7 +200,7 @@ class ColorThinMendTest(unittest.TestCase):
         said = []
         painter = self.Rec()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                mock.patch.object(pt, "colored_share", lambda _im: 0.05), \
+                mock.patch.object(pt, "colored_share", lambda _im, _base=None: 0.05), \
                 mock.patch.object(pt, "saturate_subject", wraps=pt.saturate_subject) as saturate:
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=said.append,
                               checks=hand_only_checks(bad_times=0))
