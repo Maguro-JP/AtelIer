@@ -1,9 +1,8 @@
 """拡張の登録口（atelier/extensions.py）。本体がキャラクターデザインを持たずに動くこと、拡張の口が働くこと。
 
 キャラクターデザインは CharacterDesigner の `character_designer` パッケージに移り、entry points で入る
-（拡張を付けた窓の試験は CharacterDesigner の tests/test_atelier_extension.py）。同梱の拡張（Designer 家族 6 つ）が
-真面に動くかは tests/test_bundled_extensions.py で見る。ここで見るのは、本体のどのファイルも
-キャラクターデザインのパッケージを読んでいないこと（文字で調べる）、同梱は Designer 家族だけであること、拡張の無い窓に
+（拡張を付けた窓の試験は CharacterDesigner の tests/test_atelier_extension.py）。ここで見るのは、本体のどのファイルも
+キャラクターデザインのパッケージを読んでいないこと（文字で調べる）、同梱の拡張が無いこと、拡張の無い窓に
 キャラクターデザインのメニュー・ファイルの項目・ライブラリーのタブ・モードが無いこと、
 小さな見本の拡張がメニューとモードを足せること、entry points の拡張が読めること。
 """
@@ -44,12 +43,8 @@ class SourceTest(unittest.TestCase):
                     hits.append((path.relative_to(ROOT).as_posix(), n, line.strip()))
         self.assertEqual(hits, [])
 
-    def test_only_the_designer_family_is_bundled(self):
-        """同梱は Designer 家族の 6 つだけ。キャラクターデザインは同梱に入れない（entry points で入る）"""
-        self.assertEqual([m.split(".")[2] for m in extensions.BUNDLED],
-                         ["logo_designer", "emblem_designer", "stamp_maker",
-                          "designer3d", "fashion_designer", "virtual_designer"])
-        self.assertNotIn("character_designer", " ".join(extensions.BUNDLED))
+    def test_nothing_is_bundled(self):
+        self.assertEqual(extensions.BUNDLED, ())
 
 
 class Base(unittest.TestCase):
@@ -141,14 +136,11 @@ class WithoutExtensionTest(Base):
 
 
 class WithExtensionTest(Base):
-    def test_load_bundled_registers_the_designers(self):
-        extensions.load_bundled(again=True)   # 同梱の Designer 家族が登録される（中身の動作は test_bundled_extensions で見る）
-        self.assertEqual([e.name for e in extensions.registered()],
-                         ["logo-designer", "emblem-designer", "stamp-maker",
-                          "3d-designer", "fashion-designer", "virtual-designer"])
+    def test_load_bundled_with_nothing_bundled(self):
+        extensions.load_bundled(again=True)   # 同梱の拡張が無くても、読み込みは何もせずに終わる
+        self.assertEqual(extensions.registered(), ())
         w = self.window()
         self.assertNotIn(CHARA_MENU, self.menus(w))
-        self.assertIn("ロゴデザイン", self.menus(w))
 
     def test_sample_extension_adds_a_mode(self):
         from atelier.app import modes
