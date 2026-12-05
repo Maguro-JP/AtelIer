@@ -15,6 +15,7 @@ chatpanel.py・chatintent.py・chatplan.py・commands.py は欄に触らない�
 | `chat_send` の「〜を描いて」 | チャット | 文の描く内容で欄を置き換えて描いた | この回だけその言葉で描く（`send(once)`）。欄はそのまま |
 | `chat_send` の「描いて」だけ | チャット | 言語の模型に回っていた | 今の描くワードで描く |
 | `chat_send` の「描くワードを〜」 | チャット | 無かった | 欄を変えて 1 行で返す（`chatwords.parse`） |
+| `chat_send` の「描くワードを X にして」（X を「」で括らない） | チャット | X の 1 語に置き換えた（「シンプルにして」で「シンプル」になった） | 置き換えない。言葉の模型に相談として聞き、答えの全文は「やめる」で止められる。模型が無ければ変えずに 1 行で返す（`chatwords.rewrite_asked`）。続きに「描いて」があれば、変えたあと描く（`chatwords.then_draw`） |
 | `_plan_draw`（「10 回描いて」などの段取り） | チャット | 欄を置き換えてから描いた | `send(once)`。欄はそのまま |
 | `_send_after` の操作の言葉 | 欄・チャット | 操作をしたら欄を空にした | 欄から送ったときだけ空にする |
 | `text_instruction`（言葉で指示） | 右クリックの窓 | 欄を置き換えて描いた | `send(once)` |
@@ -25,7 +26,7 @@ chatpanel.py・chatintent.py・chatplan.py・commands.py は欄に触らない�
 | `draw_again`・`_prompt_from`・`redo_from`・`edit_image` | 履歴の絵から戻す | 描いたときの描くワードに戻す | 変えない（絵の設定を戻す操作） |
 | `open_favorites` の使う | 作風の登録の窓 | 欄に足す | 変えない |
 
-試験は `chatdraw/tests/test_autosel.py` の `test_chat_draw_keeps_words` と `test_chat_changes_words_only_when_asked`。
+試験は `chatdraw/tests/test_autosel.py` の `test_chat_draw_keeps_words` と `test_chat_changes_words_only_when_asked`、`tests/test_chat_words_rewrite.py`。
 
 ## チャットの一言から操作へ（`atelier/agent/chat_ops.py`）
 
