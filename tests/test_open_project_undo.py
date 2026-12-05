@@ -200,5 +200,46 @@ class OpenProjectUndoTest(unittest.TestCase):
         self.show_history_after_project(kept_work=False)
 
 
+    def test_new_ai_picture_does_not_overwrite_project(self):
+        """作業ファイルを開いたまま AI が新しい絵を描いてキャンバスを置き換え（place）、保存（Ctrl+S）を押す。
+        保存先が作業ファイルのまま残ると、新しい絵で作業ファイルを確かめも無く上書きした。
+        元に戻すで作業ファイルの絵と保存先に戻り、やり直すで保存先がまた外れること"""
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QFileDialog
+        from tests.test_draw import wait_bg
+        c = self.w.canvas
+        path = self.make_project((40, 30))
+        kept = path.read_bytes()
+        self.open(path)
+        self.assertEqual(self.w.project_path, str(path))
+        img = QImage(30, 20, QImage.Format_ARGB32)
+        img.fill(QColor("yellow"))
+        png = self.dir / "new_ai.png"
+        img.save(str(png))
+        self.w.mode.setCurrentIndex(0)   # 新しく描く（キャンバスを置き換える道）
+        self.w.place(str(png))
+        wait_bg(self.app, self.w)
+        self.assertEqual(c.size_px(), (30, 20))
+        self.assertIsNone(self.w.project_path)   # 新しく描いた絵は作業ファイルではない
+
+        asked = []
+        with mock.patch.object(QFileDialog, "getSaveFileName", lambda *a, **k: (asked.append(1), ("", ""))[1]):
+            self.w.shared["save"].trigger()   # メニューの「保存」と Ctrl+S と同じ操作
+        wait_bg(self.app, self.w)
+        self.w.wait_io()
+        self.assertEqual(asked, [1])
+        self.assertEqual(path.read_bytes(), kept, "開いていた作業ファイルが、新しく描いた絵で上書きされた")
+
+        c.set_tool("pen")   # 赤ペンのままだと、元に戻すが印の取り消しに回る
+        self.w.shared["undo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(c.size_px(), (40, 30))
+        self.assertEqual(self.w.project_path, str(path))
+        self.w.shared["redo"].trigger()
+        self.app.processEvents()
+        self.assertEqual(c.size_px(), (30, 20))
+        self.assertIsNone(self.w.project_path)
+
+
 if __name__ == "__main__":
     unittest.main()

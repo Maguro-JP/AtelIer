@@ -50,9 +50,13 @@ def parts_ready() -> bool:
 def fetch_parts(say=print):
     from huggingface_hub import snapshot_download
     from atelier.files.paths import HUB
-    for i, (repo, files) in enumerate(PARTS, 1):
-        say(f"2 段で描く部品を取っています（{i}/{len(PARTS)}）")
-        snapshot_download(repo, cache_dir=str(HUB), allow_patterns=files)
+    from atelier.models.first_setup import online
+    # 検品の台本（tools/gen/edit.py）を先に読むと取らない設定（HF_HUB_OFFLINE）が入り、絵を 1 枚描いたあとは
+    # 取ってよいと答えても取れなかった。取る間だけ外して元に戻す
+    with online():
+        for i, (repo, files) in enumerate(PARTS, 1):
+            say(f"2 段で描く部品を取っています（{i}/{len(PARTS)}）")
+            snapshot_download(repo, cache_dir=str(HUB), allow_patterns=files)
 
 
 _VITPOSE = None   # (処理, 模型)。読み込みに 1 回 3〜5 秒かかり、工程に分けて描くと 1 枚で 10 回ほど読み直していた
