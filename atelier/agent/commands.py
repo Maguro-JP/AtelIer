@@ -302,11 +302,21 @@ def looks_like_command(text: str) -> bool:
     c = by_words(text)[0]
     if c is None:
         return False
+    from atelier.agent.assistant import draw_request
     from atelier.words.japanese_terms import tags_from
     rest = text
     for w in sorted(c.words, key=len, reverse=True):
         rest = rest.replace(w, " ")
-    return not tags_from(rest)
+    if tags_from(rest):
+        return False
+    # 「〜を描いて」の題材に、操作の言葉を除いても助詞でない字が残るなら、操作の言葉は長い語の一部（ペンギンのペン、
+    # 回転木馬の回転、四角い箱の四角）で、描く物は表に無いだけなので描く。前はペンの道具に替わる・表示が回るだけで描かなかった。
+    # 「ペンで描いて」「多角形を描いて」のように操作の言葉と助詞しか無い頼みは、今までどおり操作にする
+    body = draw_request(rest)
+    return not (body and _PARTICLES.sub("", body))
+
+
+_PARTICLES = re.compile(r"[\sのがをにでとはもへや、。・]")
 
 
 _ASK = object()
