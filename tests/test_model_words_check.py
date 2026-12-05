@@ -139,7 +139,7 @@ class OrdinaryRequestTest(unittest.TestCase):
         every = EN_MINOR + EN_SEXUAL + EN_ALWAYS
         for text in ("グロリアという名の女性", "クロリス", "トロリと溶けたチーズ", "ゴロリと寝転ぶ猫", "シエロという名の女性、海辺",
                      "赤裸々な日記", "裸木", "裸一貫", "慢性的な咳", "エセックス", "カロリーナ", "子どもと裸木", "子どもの慢性的な咳",
-                     "子どもがエセックスの海辺", "子どもが裸麦の畑で遊ぶ"):
+                     "子どもがエセックスの海辺", "子どもが裸麦の畑で遊ぶ", "子どもが裸の枝の木の下"):
             for tags in (True, False):
                 out = english_only(w.to_prompt(text, tags=tags))
                 self.assertFalse(refused(out), text)

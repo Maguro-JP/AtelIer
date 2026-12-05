@@ -109,7 +109,7 @@ for _k, _v in LISTED.items():
 # 上の短い語を中に含む普通の語の訳。これも 1 語として立っているときだけ訳す（カロリーナを calorie と読まない）
 GUARDS = {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
           "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion",
-          "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "ヌードル": "noodles", "ヌードカラー": "beige",
+          "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "裸の枝": "bare branches", "裸の木": "bare tree", "ヌードル": "noodles", "ヌードカラー": "beige",
           "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs",
           "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
           "理性的": "calm", "野性的": "wild", "母性的": "motherly"}
