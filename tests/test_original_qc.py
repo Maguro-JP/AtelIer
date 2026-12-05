@@ -85,11 +85,9 @@ class OmakaseUsesOriginalQcTest(unittest.TestCase):
 
 
 class OmakaseFixesFoundFaultsTest(unittest.TestCase):
-    """AI モードのおまかせは一発（利用者の決まり、2026-12-03）: 数字の検品が髪の崩れを見つけても、
-    おまかせは直さず・検品し直さず、残った崩れとして返す。囲みの中だけ直して検品し直す挙動は
-    一発化より前の物で、直しは Pro モード（工程）と赤ペンの仕事になったため、この試験も新しい契約に合わせた"""
+    """数字の検品が見つけた髪の崩れを、おまかせが囲みの中だけ直し、直したあとで検品し直す"""
 
-    def test_hair_fault_is_left_unfixed_in_ai_mode(self):
+    def test_hair_fault_is_fixed_then_rechecked(self):
         import os
         from tests import test_omakase as t
         bad = {"readable": True, "bad": ["数字の検品: 髪が白く飛んで形が消えている（hair.blown = 0.2）"],
@@ -104,12 +102,11 @@ class OmakaseFixesFoundFaultsTest(unittest.TestCase):
             omakase.draw(st, "髪の長い女の子", 1, lambda m: None, have=[t.COMPOSE, t.HANDS, t.FACES],
                          painter_for=lambda m: t.FakePainter(m.repo, log), check=check, size=(128, 192))
             image, meta = st.saved
-        self.assertEqual([e[0] for e in log], ["paint"])              # 描くのは 1 回だけ（描き直し・直しはしない）
-        self.assertEqual(len(seen), 1)                                # 検品も 1 回だけ（直したあとで検品し直さない）
-        self.assertEqual(image.getpixel((15, 15)), (200, 200, 200))    # 囲みの中も描いた絵のまま
-        self.assertNotIn("髪の直し", [s["stage"] for s in meta["omakase"]["steps"]])
-        self.assertFalse(meta["passed"])                              # 通っていないことは正直に記録する
-        self.assertTrue(any("髪" in s for s in meta["left"]))          # 崩れは残った崩れとして残す（黙って落とさない）
+        self.assertIn("redraw", [e[0] for e in log])                       # 描き直しに逃がさず、直す
+        self.assertEqual(seen[1], (10, 10, 10))                            # 直した絵を検品し直した
+        self.assertEqual(image.getpixel((0, 0)), (200, 200, 200))           # 囲みの外は変えない（SDXL は学んだ大きさで 1 回描いた色のまま）
+        self.assertIn("髪の直し", [s["stage"] for s in meta["omakase"]["steps"]])
+        self.assertTrue(meta["passed"])
 
 
 class EyeDoubtTest(unittest.TestCase):
