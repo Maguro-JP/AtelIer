@@ -307,6 +307,7 @@ class Canvas(QGraphicsView):
             self.ruler_handles.append(hd)
         from atelier.paint.redpen import RedPen
         self.redpen = RedPen()   # 赤ペン先生の印。レイヤーとは別に持ち、保存する絵にも AI に渡す絵にも入れない
+        self.redpen.history = lambda: (self.undo_stack, self.redo_stack)   # 直しを戻すのは、絵の元に戻すの一番上がその直しのときだけ
         self.scene().addItem(self.redpen)
         self.redpen_shape = "free"   # 赤ペンの印の取り方（free・ellipse・rect・auto）
         self._shape_from: QPointF | None = None   # 丸・四角・自動選択を引き始めた所
@@ -933,6 +934,7 @@ class Canvas(QGraphicsView):
         if self.undo_stack:
             self._apply(self.undo_stack.pop(), self.redo_stack)
             self.redo_names.append(self.undo_names.pop())
+            self.redpen.linked(self.redo_stack[-1])   # 赤ペンの直しを戻した 1 回なら、やり直すときの見分けに覚えさせる
             self.history_changed.emit()
 
     def redo(self):
@@ -942,6 +944,7 @@ class Canvas(QGraphicsView):
         if self.redo_stack:
             self._apply(self.redo_stack.pop(), self.undo_stack)
             self.undo_names.append(self.redo_names.pop())
+            self.redpen.linked(self.undo_stack[-1])   # 赤ペンの直しをやり直した 1 回なら、次に戻すときの見分けに覚えさせる
             self.history_changed.emit()
 
     def go_to(self, done: int):
