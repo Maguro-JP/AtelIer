@@ -68,12 +68,14 @@ class RolesTest(unittest.TestCase):
             favmodels.set_role("nope", "x")
 
     def test_each_role_uses_the_chosen_model(self):
-        # おまかせなら構図は COMPOSE、手の直しは HANDS が選ばれる。お気に入りで、構図を PLAIN、手を FACES にする
+        # お気に入りで構図を PLAIN にすると、構図は PLAIN が描く。AI モードは一発なので、
+        # 手の直しの役目（FACES）は描く回では使わない（直しは Pro モードと赤ペンの仕事、2026-12-03）
         favmodels.set_role("compose", PLAIN.repo)
         favmodels.set_role("hand", FACES.repo)
         log, st, said = self.draw([COMPOSE, HANDS, FACES, PLAIN], [BAD_HAND, OK], mode=favmodels.FAV)
-        self.assertEqual([(k, m) for k, m, _p in log if k != "hires"], [("paint", "p/plain"), ("redraw", "f/faces")])
+        self.assertEqual([(k, m) for k, m, _p in log if k != "hires"], [("paint", "p/plain")])
         self.assertEqual(st.saved[1]["way"], "favorites")
+        self.assertFalse(st.saved[1]["passed"])   # 手の崩れは直さず、残った崩れとして記録する
         self.assertTrue(any("お気に入りを使う役目: 構図、身体" in s for s in said))
 
     def test_background_role_composes_background_requests(self):

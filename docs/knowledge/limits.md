@@ -15,15 +15,17 @@
 | 場所 | 前 | 今 |
 |---|---|---|
 | Pro モードの囲みの直し（phases.py） | MENDS = 3 回で次の工程へ進む | 進まなかった直しが NO_PROGRESS 回続いたら止める |
-| AI モードの直し（engine.py の draw） | REDRAW_TRIES = 1 | Stall |
 | 言葉の模型の生成（engine.py の Words.chat・Words.stream） | 生成全体で 180〜900 秒（gen_timeout） | 模型の中の進み（Llama.n_tokens）も届く断片も無い間が GEN_STALL_SECONDS（180 秒）続いたら止める |
 | 2 段の描き直し（engine.py） | REDRAW_TRIES = 1 | Stall |
-| 手の直し（engine.py の _fix_hands、two_stage.fix_hands） | FIX_ROUNDS = 6 | Stall |
+| 2 段の仕上げの手の直し（two_stage.fix_hands） | FIX_ROUNDS = 6 | Stall |
 | 構図の描き直し（two_stage.py） | COMPOSE_TRIES = 6 | Stall |
-| おまかせ（omakase.py） | tries 12、rounds 6 | 数を渡さなければ Stall |
 | 描く工程の数（settings.py） | 4〜80 | 4〜1000 |
 | チャットの枚数（chat_plan.py） | MAX_REPEAT = 20 | 頼んだ数のまま |
 | 構図の意図（composition.py） | 先の 2 つまで | 全部。見る向きが逆の組だけ、先に書かれた方に合わせる |
+
+AI モードの 1 つの模型で描く流れ（engine.py の Studio._draw）と、おまかせ・お気に入りの流れ（omakase.py の Omakase.run）は、
+この見張りを使いません。普通の生成 AI として 1 回描いて検品を 1 回し、直しの輪も描き直しも回さずに、残った崩れを記録して結果を出します。
+崩れを直しきるのは、Pro モードの工程と、利用者が頼む赤ペン・加工です。
 
 ## 安全の上限（残す。今は数で決めていて、実際の状態で決める形に替えられる案）
 

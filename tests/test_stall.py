@@ -44,8 +44,8 @@ class StallTest(unittest.TestCase):
 
 class MendEndsTest(unittest.TestCase):
     """いつまでも同じ手の崩れを返す検品でも、工程の直しは進みの見張りで終わる。
-    AI モード本体（engine の _fix_hands）の輪は tests/test_ai_mode_hand_mends.py が確かめ、
-    ここでは工程（phases.draw）で確かめる。回数の上限ではなく、進みが止まったことで止まる"""
+    前は engine の _fix_hands の輪で確かめていたが、その直しは本体から取り除いたので、
+    担い手の工程（phases.draw）で確かめる。回数の上限ではなく、進みが止まったことで止まる"""
 
     def test_hand_mend_with_endless_flaw_terminates(self):
         from pathlib import Path
