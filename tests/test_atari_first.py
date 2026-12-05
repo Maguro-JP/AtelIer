@@ -170,7 +170,8 @@ class AtariUntilFixedTest(unittest.TestCase):
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
         got, said, _ = run(painter, C)
-        allowed = {PROMPT, f"{PROMPT}, {phases.ROUGH_WORDS}", f"{PROMPT}, {phases.PEN_WORDS}"}
+        allowed = {PROMPT, f"{PROMPT}, {phases.ROUGH_WORDS}", f"{PROMPT}, {phases.PEN_WORDS}",
+                   f"{PROMPT}, {phases.GPEN_WORDS}"}   # 清書の工程の画材（G ペン）の言葉。清書を線画の次の工程にして、G ペンでなぞり直す
         told = [m[len(phases.WORDS_NOTE):] for m in said if m.startswith(phases.WORDS_NOTE)]
         fix = phases.fix_words([((0, 0, 1, 1), "hand")])
         from atelier.ai.engine import emphasize

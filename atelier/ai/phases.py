@@ -291,6 +291,13 @@ class _Safe:
         self.inner = inner
         self.failures = []   # (検品の名前, 読めなかった理由)。部品が無い・例外で落ちた検品だけを記録する
         self.seen = []       # 同じ絵（同じ物）を同じ検品で測った結果。新しい順に SAME_KEEP 件まで
+        self.kept = None     # SAME_KEEP を超えても結果を捨てない絵（土台）。後の工程の出口の見張りがもう一度測る
+
+    def keep_image(self, image):
+        """土台の絵の結果は SAME_KEEP の数から外して持ち続ける（None で持つのをやめる）。土台は形の見張り（下塗りの出口）が
+        アタリ・線画・清書のあとでもう一度測る絵で、清書を工程に足して途中で測る絵が増えると、件数で押し出されて同じ絵を読み直した。
+        持つのは崩れの無かった土台の 1 枚だけ（土台を描き直したら入れ替え、下塗りの出口で土台と比べ終えたら放す）なので、メモリは絵 1 枚分しか増えない"""
+        self.kept = image
 
     def __getattr__(self, name):
         fn = getattr(self.inner, name, None)
@@ -320,7 +327,7 @@ class _Safe:
             if key is not None and not (isinstance(got, dict) and got.get("readable") is False):
                 # 読めなかった結果は覚えない。読めない検品を、同じ絵の読み直しで読めたことにも、読めないままにも決めつけない
                 self.seen.insert(0, (key, a[0], _copy_result(got)))
-                del self.seen[SAME_KEEP:]
+                self.seen[SAME_KEEP:] = [s for s in self.seen[SAME_KEEP:] if self.kept is not None and s[1] is self.kept]
             return got
         return call
 
@@ -850,7 +857,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return req
     checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
-    # その分の手間を線の質上げに回す。指定が無ければ通常の 10 工程
+    # その分の手間を線の質上げに回す。指定が無ければ通常の 11 工程（清書を含む）
     line_art = wants_line_art(prompt)
     strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
@@ -1036,6 +1043,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             words.append(st["prompt"])
             img = painter.paint(st["prompt"], st.get("seed_pick", st["seed"]), size=(w, h))
         got = measure_base(img)
+        if hasattr(checks, "keep_image"):
+            # 下塗りの出口の形の見張りが、この土台をもう一度測る（同じ絵を 2 度読まない）。持つのは崩れの無かった土台だけ。
+            # 崩れのある土台の計測は直しの起点なので、使い回さずに測り直す（アタリの確かめの base_parts の使い回しと同じ絞り）
+            checks.keep_image(img if got is not None and not got["flaws"] else None)
         st["base"] = {"image": img, "flaws": [] if got is None else got["flaws"],
                       "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
         if on_base is not None:
@@ -2941,6 +2952,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if ref is None or ref.size != cur.size:
                 return
         before_f = shape_of(ref)
+        if ref is not ent and hasattr(checks, "keep_image"):
+            checks.keep_image(None)   # 土台と比べるのはここ（線の絵に初めて色を付けた工程の出口）まで。土台の結果を持ち続けるのをやめる
         after_f = shape_of(cur)
         if before_f is None or after_f is None:
             return

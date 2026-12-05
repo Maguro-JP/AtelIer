@@ -225,7 +225,7 @@ class ColorShareTest(unittest.TestCase):
 
     def test_flaw_text_classifies_as_color_thinness(self):
         self.assertEqual(items.item_of("色が付いていない（主役のうち色の付いた所 0.07）"), "色の薄さ")
-        self.assertIn("色の薄さ", items.PHASE_ITEMS[4])
+        self.assertIn("色の薄さ", items.PHASE_ITEMS[5])   # 下塗り（清書を線画の次の工程にしたので、下塗りは 4 から 5 になった）
 
     def test_saturate_op_raises_share(self):
         im = Image.new("RGB", (120, 160), "white")
