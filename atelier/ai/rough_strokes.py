@@ -255,7 +255,8 @@ def plan(base, frame, labels=None):
     legs = rb.leg_sides(base, frame, start, avoid=taken, grid=f)
     # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で。脚の筒を描く所より下は描かない（脚は筒だけにする。外形を脚に沿わせると、
     # 脚の筒に波打つ細い線が重なった）。単純にした線が人物から離れて背景を渡る所（頭と上げた手の間のくぼみ）は、人物に沿わせる
-    rings, outline_vertices = rf.coarse_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H, H)
+    rings, outline_poly = rf.coarse_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H, H)
+    outline_vertices = len(outline_poly)
     cut = min((start[s] for s in legs), default=None)
     k_ = 0
     for pts in rings:
@@ -344,7 +345,8 @@ def plan(base, frame, labels=None):
     for st_ in out:
         if st_["what"] not in drawn:
             drawn.append(st_["what"])
-    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out), "outline_vertices": outline_vertices}
+    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out), "outline_vertices": outline_vertices,
+                 "outline_polygon": [(round(x, 1), round(y, 1)) for x, y in outline_poly]}
 
 
 def strokes(base, frame, labels=None) -> list:
@@ -482,7 +484,22 @@ def _mass_plan(base, frame, labels=None):
     if named:   # 部位分けが読めた: 部位ごとに単純な形（髪・上着・スカート・脚・靴など）
         source = "parts"
         shapes = [(name, c) for name, m in named for c, n in rb.components(m) if n >= 0.1 * m.sum()]
-    else:       # 色の塊ごとに単純な形。主役の下の端の塊からは足元の塊（靴）を分け、色の塊に入らなかった主役の欠片も形にする
+    pieces = None if named else rf.standing_pieces(fig, info["g"], f, U, rb.REF_DIST)
+    piece_names = []
+    if pieces is not None:   # 立った人物の形: 主役の形を頭・胴・腰・腕と手・脚・足に分けた、部位ごとの単純な形。
+        # 線の名前は色の塊の道と同じ（足は足元の塊）にし、どの部位に当てたかは内訳の pieces に残す（体の点が無いので、部位の名前は当て推量）
+        source = "pieces"
+        shapes = []
+        for j, (what, closed_, pts) in enumerate(pieces):
+            if not closed_ and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) < OPEN_LEAST * U:
+                continue
+            piece_names.append(what)
+            what = "足元の塊" if what == "足元の塊" else "大きな色の塊"
+            loose = _loosen(pts, LOOSE * U, _rng(200 + 10 * j))
+            if closed_:
+                loose = loose[:-1] + [loose[0]]
+            add(loose, what)
+    elif not named:   # 色の塊ごとに単純な形。主役の下の端の塊からは足元の塊（靴）を分け、色の塊に入らなかった主役の欠片も形にする
         shapes = [("大きな色の塊", b["mask"]) for b in blocks]
         covered = np.zeros_like(fig)
         for _w, m in shapes:
@@ -515,7 +532,10 @@ def _mass_plan(base, frame, labels=None):
     for st_ in out:
         if st_["what"] not in drawn:
             drawn.append(st_["what"])
-    return out, {"source": source, "drawn": drawn, "unread": unread, "count": len(out)}
+    res = {"source": source, "drawn": drawn, "unread": unread, "count": len(out)}
+    if piece_names:
+        res["pieces"] = piece_names
+    return out, res
 
 
 def mass_strokes(base, frame) -> list:

@@ -1136,5 +1136,129 @@ class RoundFourCheckTest(unittest.TestCase):
         plain, _i = atari_strokes.strokes(base, frame)
         self.assertIn("主役の箱", {st["what"] for st in plain})
 
+
+def jagged_coat(points, step=10, amp=18):
+    """上着の両脇にぎざぎざ（間 step 画素、高さ amp 画素の三角）を付けた人形。輪郭をなぞると頂点が 40 個を越え、
+    頂点の間が頭の高さの 0.3 倍より狭くなる所"""
+    im = doll(points)
+    d = ImageDraw.Draw(im)
+    for s, sign in (("right", -1), ("left", 1)):
+        a, b = points[f"{s}_shoulder"], points[f"{s}_hip"]
+        y = a[1] + 8
+        while y + step <= b[1]:
+            x0 = a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])
+            d.polygon([(x0 - sign * 2, y), (x0 + sign * amp, y + step / 2), (x0 - sign * 2, y + step)], fill=COAT)
+            y += step
+    return im
+
+
+def tabbed_coat(points):
+    """上着の両脇に細い四角の出っ張り（幅 12 画素、長さ 30 画素）を付けた人形。間引かなければ、出っ張りの角の 2 つの頂点が
+    頭の高さの 0.2 倍ほどの間で残る所"""
+    im = doll(points)
+    d = ImageDraw.Draw(im)
+    d.rectangle([150, 150, 180, 162], fill=COAT)
+    d.rectangle([76, 170, 106, 182], fill=COAT)
+    return im
+
+
+def near_line(q, pts):
+    """点 q から折れ線 pts までの一番近い距離"""
+    best = float("inf")
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        dx, dy = x2 - x1, y2 - y1
+        t = max(0.0, min(1.0, ((q[0] - x1) * dx + (q[1] - y1) * dy) / (dx * dx + dy * dy or 1.0)))
+        best = min(best, math.hypot(q[0] - x1 - t * dx, q[1] - y1 - t * dy))
+    return best
+
+
+class RoundFourFixTest(unittest.TestCase):
+    """別の目で確かめて見つかった、直しを外しても通っていた所と、体の点が無いときのラフ画の形"""
+
+    def test_outline_vertices_are_spread_on_a_jagged_coat(self):
+        """S4: 輪郭にぎざぎざのある人形でも、外形は頂点 30 個以下で、隣り合う頂点（最後と最初も）の間は頭の高さの 0.3 倍以上。
+        描いた外形の線は、その多角形の角を丸めた輪から揺れの幅の中にあり、線のうねりも 30 以下（ぎざぎざをなぞると 31 を越えた）。
+        人形の素の外形は間引く前から頂点 20 個ほどで上限の中に入るので、ぎざぎざの人形（数）と細い出っ張りの人形（頂点の間）で確かめる"""
+        from atelier.ai import stroke_shapes as sh
+        for base in (jagged_coat(RAISED), tabbed_coat(RAISED)):
+            frame = body_frame.measure(base, points=RAISED)
+            rough, info = rough_strokes.plan(base, frame)
+            H = frame["head_h"]
+            poly = info["outline_polygon"]
+            self.assertGreaterEqual(len(poly), 3)
+            self.assertLessEqual(len(poly), rough_strokes.rf.OUTLINE_MOST)
+            for a, b in zip(poly, poly[1:] + poly[:1]):
+                self.assertGreaterEqual(math.hypot(b[0] - a[0], b[1] - a[1]), rough_strokes.rf.OUTLINE_GAP * H - 0.5, (a, b))
+            soft = sh.chaikin(list(poly), closed=True, times=3)
+            soft = soft + [soft[0]]
+            outline = [polyline(st) for st in rough if st["what"] == "外形"]
+            self.assertTrue(outline)
+            for q in outline:
+                self.assertLessEqual(turning_signs(q, H), rough_strokes.rf.OUTLINE_MOST)
+                far = max(near_line(p, soft) for p in q)
+                self.assertLessEqual(far, rough_strokes.LOOSE * H + 2.0, far)
+
+    def _pieces(self, pose, room):
+        base = doll(pose, room=room)
+        frame = body_frame.measure(base, points={})
+        self.assertEqual(frame["kind"], "mass")
+        rough, info = rough_strokes.plan(base, frame)
+        bh = frame["subject_box"][3] - frame["subject_box"][1]
+        return base, rough, info, bh / 6
+
+    def test_mass_rough_splits_a_standing_figure_into_pieces(self):
+        """S8: 体の点も部位分けも無くても、立った人物の形なら、頭の楕円・胴の台形・2 本の脚の筒・両足の楕円に分けて描く。
+        頭の形は頭の上、胴の形は上着の真ん中を囲み、脚は 1 本ずつ膝と足首の上を通るつながった筒（2 本の脚を 1 つの箱にしない）、
+        曲げた脚は膝で折れる 1 本の筒（太もも・すね・靴下の切れ切れの形にしない）。形はどれも閉じた輪か、
+        主役の高さの 1/6 の半分より長い線。色の塊ごとに形を当てると、胴を囲む形が無く、両脚が 1 つの箱になった"""
+        for pose, room in ((STAND, True), (BENT, False), (BENT, True)):
+            base, rough, info, U = self._pieces(pose, room)
+            self.assertEqual(info["source"], "pieces", (pose is BENT, room))
+            for name in ("頭の塊", "胴の塊", "脚の塊", "足元の塊"):
+                self.assertIn(name, info["pieces"])
+            self.assertEqual(info["pieces"].count("脚の塊"), 2)
+            self.assertEqual(info["pieces"].count("足元の塊"), 2)
+            shapes = [st for st in rough if st["what"] in ("大きな色の塊", "足元の塊")]
+            closed = []
+            for st in shapes:
+                q = polyline(st)
+                gap = math.hypot(q[-1][0] - q[0][0], q[-1][1] - q[0][1])
+                if gap <= 0.05 * U:
+                    closed.append(q)
+                else:
+                    self.assertGreaterEqual(gap, rough_strokes.OPEN_LEAST * U)
+            def holders(pt):
+                return [i for i, q in enumerate(closed) if inside_ring(q, pt)]
+            hx, hy = (HEAD[0] + HEAD[2]) / 2, (HEAD[1] + HEAD[3]) / 2
+            self.assertTrue(holders((hx, hy)), "頭")
+            ys, xs = np.nonzero(color_mask(base, COAT))
+            self.assertTrue(holders((float(np.median(xs)), float(np.median(ys)))), "胴")
+            lows = []
+            for s in ("right", "left"):
+                k, a = pose[f"{s}_knee"], pose[f"{s}_ankle"]
+                low = (k[0] + (a[0] - k[0]) * 0.6, k[1] + (a[1] - k[1]) * 0.6)
+                if room and low[1] < FLOOR_ROW:   # 壁の前では、肌が壁の色に近く、床より上の脚が主役の形に入らない
+                    low = (k[0] + (a[0] - k[0]) * 0.85, k[1] + (a[1] - k[1]) * 0.85)
+                self.assertTrue(holders(low), (s, low))
+                lows.append(set(holders(low)))
+                if not room:   # 膝と足首の近くが同じ 1 本の筒の中（脚がつながっている）
+                    self.assertTrue(set(holders(k)) & set(holders(low)), (s, "膝"))
+            self.assertFalse(lows[0] & lows[1])   # 2 本の脚は別の形
+            for s in ("right", "left"):   # 靴は両方、閉じた形の中
+                a = pose[f"{s}_ankle"]
+                self.assertTrue(holders((a[0], a[1] + 8)), (s, "靴"))
+
+    def test_mass_rough_keeps_color_blocks_when_it_is_not_a_standing_figure(self):
+        """S8: 立った人物と読めない形（横に広い物）では、部位に分けず、色の塊ごとの形のまま（人物の形を当て推量しない）"""
+        im = Image.new("RGB", SIZE, "white")
+        d = ImageDraw.Draw(im)
+        d.ellipse([20, 150, 236, 260], fill=(200, 60, 60))
+        d.rectangle([60, 180, 120, 230], fill=(60, 60, 200))
+        frame = body_frame.measure(im, points={})
+        rough, info = rough_strokes.plan(im, frame)
+        self.assertNotEqual(info["source"], "pieces")
+        self.assertNotIn("pieces", info)
+
+
 if __name__ == "__main__":
     unittest.main()

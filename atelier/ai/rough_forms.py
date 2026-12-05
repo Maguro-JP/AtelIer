@@ -558,7 +558,7 @@ OUTLINE_GAP = 0.3   # 外形の隣り合う頂点の間は、頭の高さのこ�
 
 def coarse_outline(mask, f, eps, near, H):
     """人物全体の外形を、頂点 OUTLINE_MOST 個以下・頂点の間 OUTLINE_GAP*H 以上の多角形にし、角を丸めた閉じた輪にする。
-    返すのは ([輪], 頂点の数)。前は凹凸 0.15H だけを落とした線で、土台の輪郭に沿った 900 点ほどのなぞり書きになった。
+    返すのは ([輪], 間引いた多角形の頂点の並び)。前は凹凸 0.15H だけを落とした線で、土台の輪郭に沿った 900 点ほどのなぞり書きになった。
     頂点が多いうちは、落とす凹凸を大きくし、それでも多ければ人物の形に沿わせる幅（near）をゆるめる"""
     from atelier.ai import stroke_shapes as sh
     poly = []
@@ -570,9 +570,9 @@ def coarse_outline(mask, f, eps, near, H):
             break
         e, nr = e * 1.35, nr * 1.15
     if len(poly) < 3:
-        return [], len(poly)
+        return [], list(poly)
     soft = sh.chaikin(poly, closed=True, times=3)
-    return [soft + [soft[0]]], len(poly)
+    return [soft + [soft[0]]], list(poly)
 
 
 def above(ring, y):
@@ -612,7 +612,7 @@ def _spread(poly, gap):
 
 
 SHAPE_MOST = 12    # 体の点が無いときに塊へ当てはめる 1 つの形の頂点の数の上限（間引く前。取りまとめの決まり）
-TUBE_LONG = 2.5    # 長さが幅のこの倍より長い塊は筒（2 本の側の線）にする（私の推測）
+TUBE_LONG = 2.5    # 長さが幅のこの倍より長い塊は筒（両端を閉じた細長い輪）にする（私の推測）
 
 
 def elongation(mask):
@@ -638,7 +638,7 @@ def _raster(poly, shape, f):
 
 def simple_shape(mask, f, U, depth=0):
     """名前の分からない塊（体の点が無いとき）を、楕円・台形・筒のうち塊に一番重なる 1 つの単純な形にする。
-    返すのは [(閉じているか, 点の列)]。楕円は頂点 SHAPE_MOST 個の多角形の角を丸めた輪、台形は 4 つの角の輪、筒は 2 本の側の線。
+    返すのは [(閉じているか, 点の列)]。楕円は頂点 SHAPE_MOST 個の多角形の角を丸めた輪、台形は 4 つの角の輪、筒は両端を閉じた細長い 4 つの角の輪。
     塊の縁をなぞると、土台の輪郭に沿った線（なぞり書き）になった。形は塊の重心と主な軸の向きから作り、縁の点は使わない"""
     import numpy as np
     m = np.asarray(mask, bool)
@@ -664,8 +664,9 @@ def simple_shape(mask, f, U, depth=0):
 
     def at(s, t):
         return (float(c[0] + u[0] * s + v[0] * t), float(c[1] + u[1] * s + v[1] * t))
-    if length >= TUBE_LONG * width and length >= 0.5 * U:
-        return [(False, [at(lo, t0[0]), at(hi, t1[0])]), (False, [at(lo, t0[1]), at(hi, t1[1])])]
+    if length >= TUBE_LONG * width and length >= 0.5 * U:   # 筒は両端を閉じた輪にする（2 本の側の線だけでは、靴や腕が閉じていない平行な線になった）
+        tube = [at(lo, t0[0]), at(hi, t1[0]), at(hi, t1[1]), at(lo, t0[1])]
+        return [(True, tube + [tube[0]])]
     quad = [at(lo, t0[0]), at(lo, t0[1]), at(hi, t1[1]), at(hi, t1[0])]
     mid, ra, rb = (lo + hi) / 2, length / 2, width / 2
     oval = [at(mid + ra * math.cos(2 * math.pi * k / SHAPE_MOST), (wl + wh) / 2 + rb * math.sin(2 * math.pi * k / SHAPE_MOST))
@@ -709,3 +710,254 @@ def two_means(P, a):
     if min(sel.sum(), (~sel).sum()) < 0.1 * len(P):
         return None
     return sel, ~sel
+
+
+# 体の点も部位分けも無いときの、立った人物の塊の分け方。色の塊ごとに形を当てると、塊が部位と合わず（胴を囲む形が無く、
+# マフラーだけを囲む箱、両脚を 1 つにした箱、頭からずれた傾いた四角、太ももとすねと靴下の切れ切れの形）、人物として読めなかった。
+# 主役の形（画素の真偽）を、行ごとの幅と細い所で、頭・胴・腰・腕と手・脚・足に分け、部位ごとに決まった単純な形を当てる。
+# 分けられない形（物・動物、脚の分かれ目が読めない形）は None を返し、色の塊の道に任せる（人物の形を当て推量しない）
+PIECE_TALL = 1.3     # 立った人物として分けるのは、主役の高さが幅のこの倍以上の形だけ（担当の推測）
+PIECE_GAP_SHARE = 0.15   # 脚の高さのうちこの割合以上の行で、2 本の脚の間のすき間が読めること（担当の推測）
+PIECE_LEG_DROP = 0.85    # 主役の下の半分で一番広い行（スカートの裾、腰）から下へ、幅がこの割合より細くなった行を脚の始まりにする（担当の推測）
+PIECE_HEAD = 0.95    # 頭は主役の上の端から、主役の高さの 1/6 のこの倍まで（担当の推測）
+PIECE_CORE = 0.3     # 胴は、半径が主役の高さの 1/6 のこの倍の開きで残る太い所（腕と手を胴から分ける。担当の推測）
+PIECE_FOOT = 0.4     # 脚の塊の下の端から、主役の高さの 1/6 のこの倍までを足（靴）にする（担当の推測）
+PIECE_HAND = 0.45    # 腕の塊の、胴から一番遠い端からこの倍（主役の高さの 1/6）までを手にする（担当の推測）
+PIECE_KNEE = 0.12    # 脚の芯が上と下の端を結ぶ直線からこの倍（主役の高さの 1/6）より離れた所で、脚の筒を膝で折る（担当の推測）
+PIECE_SPLIT = 0.5    # 胴の中で、上と下の行の色の差が（色の塊の差の上限の）この倍を越える所で、胴と腰に分ける（担当の推測）
+PIECE_STUB = 0.35    # 胴からこの倍（主役の高さの 1/6）より外へ出ず、胴の上の端より上へも出ない塊は、腕ではなく胴と腰の縁の欠け（担当の推測）
+PIECE_LEAST = 0.003  # 腕と手の塊は、主役の広さのこの割合から形にする（主役の形から一部が欠けた手も描く。担当の推測）
+
+
+def _runs(row):
+    """真偽の 1 行の、続いた真の区間 [(始め, 終わりの次)]"""
+    import numpy as np
+    xs = np.nonzero(row)[0]
+    if len(xs) == 0:
+        return []
+    cut = np.nonzero(np.diff(xs) > 1)[0]
+    starts = np.r_[xs[0], xs[cut + 1]]
+    ends = np.r_[xs[cut] + 1, xs[-1] + 1]
+    return list(zip(starts.tolist(), ends.tolist()))
+
+
+def _px(x, y, f):
+    return ((x + 0.5) * f, (y + 0.5) * f)
+
+
+def _ellipse(cx, cy, rx, ry, ang=0.0):
+    """頂点 SHAPE_MOST 個の楕円の角を丸めた閉じた輪（画素の座標）"""
+    ca, sa = math.cos(ang), math.sin(ang)
+    poly = []
+    for k in range(SHAPE_MOST):
+        t = 2 * math.pi * k / SHAPE_MOST
+        x, y = rx * math.cos(t), ry * math.sin(t)
+        poly.append((cx + x * ca - y * sa, cy + x * sa + y * ca))
+    return rounded_loop(poly, times=2)
+
+
+def oval_of(mask, f):
+    """塊を包む楕円（主な軸の向きに傾ける）。広がりは 5〜95 パーセンタイル（縁の欠けや毛先に引かれない）"""
+    import numpy as np
+    ys, xs = np.nonzero(np.asarray(mask, bool))
+    if len(ys) < 3:
+        return None
+    P = np.stack([(xs + 0.5) * f, (ys + 0.5) * f], axis=1).astype(float)
+    c = P.mean(axis=0)
+    vals, vecs = np.linalg.eigh(np.cov((P - c).T) + np.eye(2) * 1e-6)
+    u, v = vecs[:, 1], vecs[:, 0]
+    a, b = (P - c) @ u, (P - c) @ v
+    a0, a1 = np.percentile(a, 5), np.percentile(a, 95)
+    b0, b1 = np.percentile(b, 5), np.percentile(b, 95)
+    mid = c + u * (a0 + a1) / 2 + v * (b0 + b1) / 2
+    rx, ry = max(f, (a1 - a0) / 2 + f / 2), max(f, (b1 - b0) / 2 + f / 2)
+    return _ellipse(float(mid[0]), float(mid[1]), float(rx), float(ry), math.atan2(u[1], u[0]))
+
+
+def trapezoid_of(mask, f, open_top=False):
+    """塊を、上の 1/4 の行の幅と下の 1/4 の行の幅で測った台形にする（広がる形はそのまま台形）。
+    open_top なら上の辺を描かない（上の塊の下の辺が兼ねる）。返すのは (閉じているか, 点の列)"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    rows = np.nonzero(m.any(axis=1))[0]
+    if len(rows) < 2:
+        return None
+    y0, y1 = int(rows.min()), int(rows.max())
+    q = max(1, (y1 - y0 + 1) // 4)
+
+    def span(r0, r1):
+        xs = np.nonzero(m[r0:r1])[1]
+        return float(np.percentile(xs, 3)) * f, (float(np.percentile(xs, 97)) + 1) * f
+    tl, tr = span(y0, y0 + q)
+    bl, br = span(y1 + 1 - q, y1 + 1)
+    top, bot = y0 * f, (y1 + 1) * f
+    if open_top:
+        return False, [(tl, top), (bl, bot), (br, bot), (tr, top)]
+    quad = [(tl, top), (tr, top), (br, bot), (bl, bot)]
+    return True, quad + [quad[0]]
+
+
+def leg_tube(mask, f, U):
+    """脚の塊を、膝で 1 回まで折れる筒の閉じた輪にする（頂点 6 個の角を丸めた輪）。芯は行ごとの真ん中、太さは行ごとの幅の中ほど。
+    太ももとすねと靴下を色ごとに別の形にすると、脚が切れ切れになった"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    rows = np.nonzero(m.any(axis=1))[0]
+    if len(rows) < 3:
+        return None
+    cs = np.array([np.nonzero(m[y])[0].mean() for y in rows])
+    ws = np.array([m[y].sum() for y in rows], float)
+    top, bot = np.array([cs[0], rows[0]], float), np.array([cs[-1], rows[-1]], float)
+    d = bot - top
+    n = np.hypot(*d) or 1.0
+    dist = np.abs((cs - top[0]) * d[1] - (rows - top[1]) * d[0]) / n
+    k = int(np.argmax(dist))
+    axis = [top, bot]
+    seg_rows = [(0, len(rows))]
+    if dist[k] * f >= PIECE_KNEE * U and 0 < k < len(rows) - 1:
+        axis = [top, np.array([cs[k], rows[k]], float), bot]
+        seg_rows = [(0, k + 1), (k, len(rows))]
+    halves, normals = [], []
+    for (i0, i1), a, b in zip(seg_rows, axis, axis[1:]):
+        dd = b - a
+        ln = np.hypot(*dd) or 1.0
+        cos_ = abs(dd[1]) / ln   # 行ごとの幅は、斜めの筒では太く出る。筒の向きに直角の太さに直す
+        halves.append(max(0.5, float(np.median(ws[i0:i1])) * cos_ / 2))
+        normals.append(np.array([-dd[1], dd[0]]) / ln)
+    if len(axis) == 3:
+        nk = normals[0] + normals[1]
+        nk = nk / (np.hypot(*nk) or 1.0)
+        offs = [(normals[0], halves[0]), (nk, (halves[0] + halves[1]) / 2), (normals[1], halves[1])]
+    else:
+        offs = [(normals[0], halves[0]), (normals[0], halves[0])]
+    side_a = [_px(*(p + nv * h), f) for p, (nv, h) in zip(axis, offs)]
+    side_b = [_px(*(p - nv * h), f) for p, (nv, h) in zip(axis, offs)]
+    return rounded_loop(side_a + side_b[::-1], times=2)
+
+
+def standing_pieces(fig, g, f, U, ref_dist):
+    """立った人物の主役の形を部位に分け、部位ごとの単純な形にする。返すのは [(名前, 閉じているか, 点の列)] か None（分けられない形）。
+    fig は主役の升目の真偽、g は升目の色、U は主役の高さの 1/6（画素）"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    fig = np.asarray(fig, bool)
+    ys, xs = np.nonzero(fig)
+    if len(ys) < 50:
+        return None
+    gh, gw = fig.shape
+    top, bottom = int(ys.min()), int(ys.max())
+    hh = bottom - top + 1
+    if hh < PIECE_TALL * (int(xs.max()) - int(xs.min()) + 1):
+        return None
+    Ug = U / f
+    cx = (xs.min() + xs.max()) / 2
+
+    def body_width(y):   # 真ん中の列に一番近い続きの幅（横に下ろした腕と手の区間は数えない。数えると、手の高さを腰の裾と取り違えた）
+        runs = _runs(fig[y])
+        if not runs:
+            return 0.0
+        r = min(runs, key=lambda r: 0 if r[0] <= cx < r[1] else min(abs(r[0] - cx), abs(r[1] - cx)))
+        return float(r[1] - r[0])
+    width = np.array([body_width(y) for y in range(gh)])
+    a0, a1 = top + int(0.45 * hh), top + int(0.8 * hh)
+    ym = a0 + int(np.argmax(width[a0:a1 + 1]))
+    lt = next((y for y in range(ym + 1, bottom) if width[y] < PIECE_LEG_DROP * width[ym]), None)
+    if lt is None or bottom - lt < 0.5 * Ug:
+        return None
+    # 脚の分かれ目: 行ごとの、2 本の脚の間のすき間の真ん中。すき間の無い行（太ももが触れている所）は、近い行のすき間の位置を使う
+    gaps, prev = {}, cx
+    for y in range(lt, bottom + 1):
+        runs = [r for r in _runs(fig[y]) if r[1] - r[0] >= 2]
+        cands = [(r0[1] + r1[0]) / 2 for r0, r1 in zip(runs, runs[1:])]
+        if cands:
+            gaps[y] = min(cands, key=lambda c: abs(c - prev))
+            prev = gaps[y]
+    if len(gaps) < PIECE_GAP_SHARE * (bottom - lt + 1):
+        return None
+    gy = np.array(sorted(gaps))
+    gx = np.array([gaps[y] for y in gy])
+    gx = np.array([np.median(gx[max(0, i - 2):i + 3]) for i in range(len(gx))])   # 1 行だけ外れたすき間（影の切れ目）をならす
+    split = np.full(gh, cx)
+    for y in range(lt, bottom + 1):
+        split[y] = gx[int(np.argmin(np.abs(gy - y)))]
+    cols = np.arange(gw)[None, :]
+    rows_ = np.arange(gh)[:, None]
+    low = fig & (rows_ >= lt)
+    out = []
+    least = PIECE_LEAST * fig.sum()
+    legs = []
+    for side in (low & (cols < split[:, None]), low & (cols >= split[:, None])):
+        leg = np.zeros_like(side)   # 白い靴下で主役の形が切れても、靴まで 1 本の脚にする（一番大きな欠片だけでは、靴の楕円がすねに付いた）
+        for c, n in rb.components(side):
+            if n >= least:
+                leg |= c
+        if leg.sum() >= 4 * least:
+            legs.append(leg)
+    if len(legs) < 2:
+        return None
+    # 頭: 上の端から PIECE_HEAD*U の行の、上の端の升目を含む塊を包む、傾けない楕円
+    hb = min(lt - 1, top + int(round(PIECE_HEAD * Ug)))
+    band = fig & (rows_ >= top) & (rows_ <= hb)
+    head = next((c for c, n in rb.components(band) if c[top].any()), None)
+    if head is None:
+        return None
+    hx = np.nonzero(head)[1]
+    hx0, hx1 = float(np.percentile(hx, 3)), float(np.percentile(hx, 97)) + 1
+    out.append(("頭の塊", True, _ellipse((hx0 + hx1) / 2 * f, (top + hb + 1) / 2 * f, (hx1 - hx0) / 2 * f, (hb + 1 - top) / 2 * f)))
+    # 胴: 頭の下から脚の始まりまでの、太い所（細い腕と手は開きで落ちる）。胴の中で色が大きく変わる行（上着の裾）で、胴と腰に分ける
+    trunk = fig & (rows_ > hb) & (rows_ < lt)
+    core = rb.largest(rb.opened(trunk, max(1, int(round(PIECE_CORE * Ug)))))
+    if core.sum() < 4 * least:
+        return None
+    crow = np.nonzero(core.any(axis=1))[0]
+    c0, c1 = int(crow.min()), int(crow.max())
+    means = np.array([g[y][core[y]].mean(axis=0) for y in range(c0, c1 + 1)], float)
+    best, cut = 0.0, None
+    for i in range(int(0.35 * len(means)), int(0.95 * len(means))):
+        if i < 3 or i > len(means) - 3:
+            continue
+        dd = float(np.linalg.norm(means[i - 3:i].mean(axis=0) - means[i:i + 3].mean(axis=0)))
+        if dd > best:
+            best, cut = dd, i
+    if cut is not None and best > PIECE_SPLIT * ref_dist:
+        upper, lower = core & (rows_ < c0 + cut), core & (rows_ >= c0 + cut)
+        out.append(("胴の塊",) + trapezoid_of(upper, f))
+        out.append(("腰の塊",) + trapezoid_of(lower, f, open_top=True))
+    else:
+        out.append(("胴の塊",) + trapezoid_of(core, f))
+    # 腕と手: 頭・胴・脚に入らなかった主役の塊。胴から一番遠い端を手の楕円に、残りを腕の台形にする
+    taken = rb.shift_or(core, 1) | rb.shift_or(head, 1) | low
+    ccy, ccx = [float(v.mean()) for v in np.nonzero(core)]
+    reach = max(1, int(round(PIECE_STUB * Ug)))
+    near_core = rb.shift_or(core, reach)
+    for c, n in rb.components(fig & ~taken):
+        if n < least:
+            continue
+        if not (c & ~near_core).any() and np.nonzero(c)[0].min() >= c0:
+            continue   # 胴の縁から少しだけはみ出た所（開きで丸く落ちた肩の角、広がったスカートの角）は、胴と腰の台形が包む。
+            # 手の楕円にしない。胴の上の端より上へ出る塊（顔の横に上げた手）は残す
+        cy_, cx_ = np.nonzero(c)
+        dist = np.hypot(cy_ - ccy, cx_ - ccx)
+        far = int(np.argmax(dist))
+        near_end = np.hypot(cy_ - cy_[far], cx_ - cx_[far]) <= PIECE_HAND * Ug
+        hand = np.zeros_like(c)
+        hand[cy_[near_end], cx_[near_end]] = True
+        arm = c & ~hand
+        if arm.sum() >= least:
+            loop = simple_shape(arm, f, U)
+            out += [("腕の塊", cl, pts) for cl, pts in loop]
+        ov = oval_of(hand, f)
+        if ov is not None:
+            out.append(("手の塊", True, ov))
+    # 脚と足: 脚の塊の下の端から PIECE_FOOT*U を足の楕円に、残りを膝で折れる筒に
+    for leg in legs:
+        lr = np.nonzero(leg.any(axis=1))[0]
+        cut_row = int(lr.max()) - int(round(PIECE_FOOT * Ug))
+        foot, shin = leg & (rows_ > cut_row), leg & (rows_ <= cut_row)
+        tube = leg_tube(shin, f, U)
+        if tube is not None:
+            out.append(("脚の塊", True, tube))
+        ov = oval_of(foot, f)
+        if ov is not None:
+            out.append(("足元の塊", True, ov))
+    return out
