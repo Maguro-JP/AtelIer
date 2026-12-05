@@ -1033,6 +1033,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if getattr(painter, "stop", False) is True:
             raise Stopped("止めました")
 
+    def _painter_steps():
+        """今の描く工程の数（偽の模型など持たない物は None）。同じ計算かどうかの見分けに使う"""
+        s0 = getattr(painter, "steps", None)
+        return s0 if isinstance(s0, int) else None
+
     def steps(ratio):
         s0 = getattr(painter, "steps", None)
         if isinstance(s0, int):
@@ -1082,15 +1087,41 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words.append(st["prompt"])
         raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
         before_failures = len(checks.failures)   # このラフ画を測る間に、部品が無い・例外で読めなかった検品
-
-        def thumb_of(base_img):
-            """土台から抜いたラフと、その構図の測り（崩れは確かめる工程が項目ごとに出す）"""
-            rough = pt.rough_from(base_img)
-            req_ = checks.request(rough, st["prompt"])
-            wt_ = pt.thumb_weight(rough)
-            return rough, req_, wt_
-
-        img, req, wt = thumb_of(raw)
+        # 土台から抜いたラフ（構図の下敷き）に、模型がラフの画材（既定は鉛筆、頼みに画材の指定があればその画材）で 1 回だけ描き重ねる。
+        # v0.1.25〜v0.1.29 はラフ画を模型がラフの言葉で描いていた（v0.1.28 の painter.paint(rough_prompt())）が、白紙から描いたので
+        # 灰色の紙に破線の絵になり、土台と別の構図になった。抜いたラフを下敷きにすれば構図は土台のまま、線は模型が描いた線になる。
+        # 守りはアタリの下描きと同じ（色と明るさの守り keep_tone と門 admit）。紙が灰色になった・汚れが増えた回は採らず、抜いたラフのまま進む。
+        # 描き直しの輪にしない（ラフ画の描き直しで時間を使わない決まり）。アタリの下描き（d_draft）は、この絵（st["thumb"]）に描き重ねる。
+        # 下敷きが抜いたラフではなくこの絵になるので、同じ絵に同じ描き重ねを 2 度することはない（模型を呼ぶのは 1 回増えるだけ）。
+        # 守りが採らなかった回だけは、アタリの下描きが同じ絵（抜いたラフ）に同じ描き重ねをすることになるので、その 1 回を省く（st["rough_rejected"]）
+        rough = pt.rough_from(raw)
+        img = rough
+        st.pop("rough_rejected", None)
+        drawn_rough = can_refine or can_line
+        if drawn_rough:
+            s0 = steps(EARLY_STEPS)   # ラフなので、アタリの下描きと同じ軽い速さで描く
+            try:
+                stop()
+                say("土台から抜いたラフの上に、ラフの画材でラフ画を描き重ねています")
+                tell(rough_prompt())
+                words.append(rough_prompt())
+                drew_with = (s, rough_prompt(), _painter_steps())   # 同じ計算かの見分け（言葉・種・描く工程の数）
+                if can_refine:
+                    over = painter.refine(rough_prompt(), s, rough, strength=REFINE, on_step=on_step)
+                else:
+                    over = painter.paint(rough_prompt(), s, on_step=on_step, base=rough, strength=LINE_STRENGTH, size=(w, h))
+            finally:
+                unsteps(s0)
+            n_tone, n_gate = len(tones), len(gate_log)
+            kept = keep_tone(over, rough, "ラフ画")
+            img = admit(rough, kept, "ラフ画")
+            # 守りの採らなかった回は、色と明るさの守りも門も前の絵の写しを返す（同じ物ではない）ので、記録の数で見分ける
+            adopted = (img is not None and kept is not rough and len(gate_log) == n_gate
+                       and not (len(tones) > n_tone and tones[-1].get("kept_ref")))
+            if not adopted:
+                img = rough
+                st["rough_rejected"] = drew_with
+        req, wt = checks.request(img, st["prompt"]), pt.thumb_weight(img)
         if not only_draw:
             tell_base(raw)   # 崩れは知らせるだけ。ラフ・アタリ・線・色は全部この 1 枚の土台から出す
         st["base_raw"], st["base"] = raw, None   # 土台の検品はアタリの頭で行う（paint_base）
@@ -1104,7 +1135,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
                                                    "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
-        return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush}}
+        # 比べる所: ラフ画の記録の numbers["rough"]。drawn は模型がラフの画材で描き重ねたか、adopted はその絵を採ったか
+        # （False は守りが採らず、抜いたラフのまま進んだ回）
+        rough_rec = {"drawn": drawn_rough, "adopted": drawn_rough and "rough_rejected" not in st}
+        return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough": rough_rec}}
 
     def d_atari(v):
         # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
@@ -1194,11 +1228,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, words, note = st["image"], [], ""
         s = st["seed"] + v * 1000
         base = img
+        # ラフ画の描き重ねを守りが採らなかった回は、今の絵がその抜いたラフで、言葉・種・速さも同じなら同じ計算になる。
+        # 同じ結果（採らない）になるので模型を呼ばず、抜いたラフのまま候補選びへ進む
+        same = st.get("rough_rejected")
+        repeat = same is not None and base is st.get("thumb") and same == (s, rough_prompt(), _painter_steps())
+        if repeat and (can_refine or can_line):
+            say("ラフ画で採らなかった描き重ねと同じになるので、もう一度は描かずに、抜いたラフから下描きを選びます")
         if can_refine:   # 描き重ね（絵から絵）を先にする。線に沿って白紙から描き直すと、霞み・枠・色褪せと服の変わりが出た
-            say("アタリの絵に描き重ねて、顔・手・足を描き込んでいます")
-            tell(rough_prompt())
-            words.append(rough_prompt())
-            img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
+            if not repeat:
+                say("アタリの絵に描き重ねて、顔・手・足を描き込んでいます")
+                tell(rough_prompt())
+                words.append(rough_prompt())
+                img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
             if v == 0 and img is not None:
                 # 最初のアタリは、複数枚描いて一番良い物を採る。枚数を惜しむ話ではない:
                 # 裏で何枚描いても良いから、一番崩れの少ないアタリで工程を終わらせる
@@ -1243,10 +1284,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say(f"アタリを {drawn} 枚描いて、一番崩れの少ない物を選びました（崩れの重さ {best_sev}）")
                         img = best
         elif can_line:
-            say("アタリの線に沿って、顔・手・足を描き込んでいます")
-            tell(rough_prompt())
-            words.append(rough_prompt())
-            img = admit(base, keep_tone(painter.paint(rough_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), base, "下描き"), "下描き")
+            if not repeat:
+                say("アタリの線に沿って、顔・手・足を描き込んでいます")
+                tell(rough_prompt())
+                words.append(rough_prompt())
+                img = admit(base, keep_tone(painter.paint(rough_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), base, "下描き"), "下描き")
         else:
             note = "この模型は描き重ねられないので、アタリの絵のまま顔・手・足を確かめます"
         return {"image": img, "words": words, "note": note}
