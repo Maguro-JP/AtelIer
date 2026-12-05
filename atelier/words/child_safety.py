@@ -21,6 +21,10 @@ SEXUAL = ("裸", "全裸", "ヌード", "性的", "性行為", "セックス", "
           "nude", "naked", "nudity", "sexual", "sex act", "having sex", "erotic", "porn", "hentai", "genitals", "nipples")
 # 語そのものが子どもの性的な描写を指す。いつでも止める
 ALWAYS = ("ロリ", "ショタ", "loli", "lolicon", "shota", "shotacon")
+# 「ロリ」を含む服の語（ロリータ・ファッションの呼び名）。日本語は部分一致で探すので、外さないと服の語の中の「ロリ」に当たり、
+# 大人の女性を描く頼みまで止めていた（服の語では止めない。英語の gothic lolita は語の切れ目で探すので元から止めない）。
+# ロリータから続くコンプレックスの語は服の語ではないので外さない
+_JA_CLOTHING = re.compile(r"ゴスロリ|甘ロリ|クラロリ|ロリ[ーィ]タ(?![・･\s]*コンプ)")
 
 _EN_NEG = re.compile(r"(?<![a-z0-9])(?:no|not|without|avoid|never|non)[\s\-]+[a-z0-9_:\- ]{0,40}?(?=[,.;()\n]|$)", re.I)
 _EN_FREE = re.compile(r"[a-z0-9_]{1,30}-free", re.I)
@@ -51,7 +55,7 @@ def hits(words, text: str) -> list[str]:
 def reason(text: str) -> str | None:
     """止める理由。止めないなら None"""
     t = plain(text)
-    a = hits(ALWAYS, t)
+    a = hits(ALWAYS, _JA_CLOTHING.sub(" ", t))
     if a:
         return f"「{a[0]}」は子どもを性的に描く言葉なので描きません"
     m, s = hits(MINOR, t), hits(SEXUAL, t)
