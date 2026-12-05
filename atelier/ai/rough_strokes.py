@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 
+from atelier.ai import rough_forms as rf
 from atelier.ai import stroke_shapes as sh
 
 TOOL = "pencil"
@@ -38,6 +39,7 @@ SHORT_MOST = 0.15       # これより短い線（頭の高さの倍）は描か
 FIGURE_EPS = 0.15       # 人物全体の外形で落とす凹凸（私の推測）
 LONGEST = 1.6           # 外形の 1 本の長さの目安（頭の高さの倍。私の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
+NEAR_FIGURE = 0.12      # 外形の線は、人物の形から頭の高さのこの倍より離れて背景を渡らない（私の推測）
 
 
 def _rng(k):
@@ -57,7 +59,7 @@ def _egg(cx, top, bottom, half_w, narrow_low=0.75, n=40):
     return out
 
 
-LOOSE = 0.03   # 塊の線を、土台の縁から法線の向きにゆるく外す揺れの大きさ（頭の高さの倍。調べ物の 0.02〜0.05H の重ね描きの幅の中。私の推測）
+LOOSE = 0.05   # 塊の線を、土台の縁から法線の向きにゆるく外す揺れの大きさ（頭の高さの倍。調べ物の 0.02〜0.05H の重ね描きの幅の中。私の推測）
 
 
 def _loosen(pts, amp, rng):
@@ -138,6 +140,30 @@ def _by_area(items, f):
     return out + sorted(run, key=top)
 
 
+def _forms(it, f, frame):
+    """塊を、大づかみの形の線 [(what, 点の列)] にする（rough_forms）。形を作れない塊だけ、角を落とした外形で描く"""
+    what, m = it["what"], it["mask"]
+    out = []
+    if what == "髪":
+        out = [(what, p) for p in rf.hair_arc(m, f, frame)]
+    elif what in ("上着", "ワンピース"):
+        out = rf.torso(m, f, frame)
+        for s in ("右", "左"):
+            out += rf.sleeve(m, f, frame, s)
+        out = [(what if wh == "上着" else wh, p) for wh, p in out]
+    elif what == "マフラー":
+        out = rf.scarf(m, f, frame)
+    elif what == "スカート":
+        out = rf.skirt(m, f, frame)
+    elif what != "ズボン":
+        from atelier.ai import rough_blocks as rb
+        comps = rb.components(m)
+        out = [(what, rf.hull_loop(c, f)) for c, n in comps if n >= 0.15 * comps[0][1]] if comps else []
+    if not out:
+        out = [(what, p) for p in _block_lines(m, f, OUTLINE_EPS * frame["head_h"], LONGEST * frame["head_h"])]
+    return out
+
+
 def plan(base, frame, labels=None):
     """土台と目印（body_frame.measure）から、ラフ画の鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"source": 塊を読んだ道（parts|color）, "drawn": [描いた線の what], "unread": {物: 描かなかった訳}, "count"}"""
@@ -174,7 +200,8 @@ def plan(base, frame, labels=None):
         line.append(max(ank.values(), key=lambda a: (a[1], -abs(a[0] - cr[0]))))
     add(line, "動きの線", smooth=True, low=0.15, high=0.4)
     # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で
-    for j, pts in enumerate(sh.outline(info["figure"], f, FIGURE_EPS * H, 2.5 * H)):
+    # 単純にした線が人物から離れて背景を渡る所（頭と上げた手の間のくぼみ）は、人物に沿わせる
+    for j, pts in enumerate(rf.inside_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H)):
         add(_loosen(pts, LOOSE * H, _rng(50 + j)), "外形", low=0.2, high=0.5)
     # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
     names = {b["what"] for b in blocks}
@@ -209,15 +236,15 @@ def plan(base, frame, labels=None):
             add(outer, f"{s}脚", smooth=True)
             add(inner, f"{s}脚", smooth=True)
             continue
-        lines = [_loosen(pts, LOOSE * H, _rng(100 + len(out) + j)) for j, pts in
-                 enumerate(_block_lines(it["mask"], f, OUTLINE_EPS * H, LONGEST * H))]
-        for pts in lines:
-            add(pts, it["what"])
+        shaped = _forms(it, f, frame)
+        lines = [(wh, _loosen(pts, LOOSE * H, _rng(100 + len(out) + j))) for j, (wh, pts) in enumerate(shaped)]
+        for wh, pts in lines:
+            add(pts, wh)
         if it["what"] in loose:   # 主な塊は、少しずらしてもう一度ゆるく重ねる
             g_ = _rng(len(out))
             d = H * 0.025
-            for pts in lines:
-                add(_offset(pts, g_.uniform(-d, d), g_.uniform(-d, d)), it["what"], low=0.2, high=0.6)
+            for wh, pts in lines:
+                add(_offset(pts, g_.uniform(-d, d), g_.uniform(-d, d)), wh, low=0.2, high=0.6)
     # 服の塊が取れなかった所だけ、人形の形で代わりに描く
     if "髪" not in names and "帽子" not in names:
         rx, ry = (x1 - x0) / 2, (chin - top) / 2
@@ -244,22 +271,22 @@ def plan(base, frame, labels=None):
             _limb_tube(add, frame, s, frame["knees"].get(s), frame["ankles"].get(s), 0.15, 0.09, "すね")
             if frame["knees"].get(s) is not None:
                 unread[f"{s}脚の縁"] = "脚の縁を探せないので、筒で代わりに描きました"
-    # 顔の形（頬から顎の卵形）と手の塊（指を分けない楕円）。顔の中（目・口）と指の 1 本ずつは描かない
+    # 顔の形（頬から顎の卵形）。顔の中（目・口）は描かない
     hw_ = frame["head_w"]
     face_top, face_bot = frame["eye_y"] - 0.3 * H, chin
     add(_egg(frame["nose_x"] * 0.5 + hcx * 0.5, face_top, face_bot, hw_ * 0.36, narrow_low=0.55), "顔の形")
-    for s in ("右", "左"):
-        b = frame["hands"].get(s)
-        if b is not None:
-            add(sh.ellipse((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2, turns=1.05,
-                           wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
     # 3. 背景の一番大きな線
     bg, why = rb.background_lines(base, rb.full_mask(info["figure"], (w, h), f))
     for what, pts in bg:
         add(pts, what, keep_in=False, low=0.25, high=0.6)
     if why:
         unread["背景"] = why
-    # 4. 小さい物の位置の印: 目の高さの短い線、手の指の向き
+    # 4. 小さい物: 手の塊（指を分けない楕円）、目の高さの短い線、手の指の向き
+    for s in ("右", "左"):
+        b = frame["hands"].get(s)
+        if b is not None:
+            add(sh.ellipse((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2, turns=1.05,
+                           wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
     hw = frame["head_w"]
     add([(frame["nose_x"] - hw * 0.28, frame["eye_y"]), (frame["nose_x"] + hw * 0.28, frame["eye_y"])], "目の位置", low=0.2, high=0.45)
     for s in ("右", "左"):
@@ -284,6 +311,23 @@ def strokes(base, frame, labels=None) -> list:
     return plan(base, frame, labels=labels)[0]
 
 
+SOLID = 0.8   # 凸包で描いてよい塊の詰まり具合（広さ / 凸包の広さ。私の推測）
+
+
+def _mass_forms(mask, f, U):
+    """名前の分からない色の塊を、大づかみの形にする。細い所で切り分けた欠片ごとに、凸包のうち塊に沿う辺だけを弧で描く
+    （外形をなぞると、うねった輪やこぶになった。凸包をそのまま輪にすると、顔の前や両脚の間を渡る直線が出た）"""
+    from atelier.ai import rough_blocks as rb
+    r = max(1, int(round(0.12 * U / f)))
+    parts = rb.components(rb.opened(mask, r)) if rf.solidity(mask, f) < SOLID else [(mask, int(mask.sum()))]
+    out = []
+    for c, n in parts:
+        if n < 0.1 * parts[0][1]:
+            continue
+        out += rf.hull_arcs(c, f, NEAR_FIGURE * U * 0.5)
+    return out
+
+
 def _mass_plan(base, frame):
     """体の点が無いときのラフ画: 主役の外形（1 回）、その中の大きな色の塊、背景の線、構図の線（中心の軸、足元の線）"""
     import numpy as np
@@ -291,7 +335,12 @@ def _mass_plan(base, frame):
     w, h = base.size
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
     out = []
-    blocks, info = rb.mass_blocks(base, subject=frame.get("subject"))
+    subject = frame.get("subject")
+    if subject is not None:   # 主役の形は、主線で切れた靴などの大きな欠片も合わせる（主役の一番大きな塊だけでは、靴が外形の外に出た）
+        subject = np.array(subject, bool)
+        for m_ in frame.get("masses") or []:
+            subject |= np.asarray(m_, bool)
+    blocks, info = rb.mass_blocks(base, subject=subject)
     unread = dict(info["unread"])
     f = info["grid"]
     fig = info["figure"]
@@ -308,10 +357,12 @@ def _mass_plan(base, frame):
     cx = (sbox[0] + sbox[2]) / 2
     add([(cx, sbox[1]), (cx, sbox[3])], "中心の軸", low=0.15, high=0.4)
     for j, (comp, _n) in enumerate(rb.components(fig)):   # 主役の塊（主線で切れた靴や手の欠片も、欠片ごとに）
-        for k, pts in enumerate(sh.outline(comp, f, (FIGURE_EPS if j == 0 else OUTLINE_EPS) * U, 2.5 * U)):
+        lines = rf.inside_outline(comp, f, (FIGURE_EPS if j == 0 else OUTLINE_EPS) * U, NEAR_FIGURE * U) if j == 0 \
+            else [rf.hull_loop(comp, f)]
+        for k, pts in enumerate(lines):
             add(_loosen(pts, LOOSE * U, _rng(50 + 10 * j + k)), "主役の塊")
     for j, b in enumerate(blocks):
-        for k, pts in enumerate(_block_lines(b["mask"], f, OUTLINE_EPS * U, LONGEST * U)):
+        for k, pts in enumerate(_mass_forms(b["mask"], f, U)):
             add(_loosen(pts, LOOSE * U, _rng(200 + 10 * j + k)), "大きな色の塊")
     bg, why = rb.background_lines(base, rb.full_mask(fig, (w, h), f))
     for what, pts in bg:

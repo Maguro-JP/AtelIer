@@ -37,6 +37,19 @@ MASS_EYE_SHARE = 0.2    # 体の点が無いときの目の高さの仮の置き
 AXIS_TICK = 0.25        # 体の点が無いときの中心の印の長さ（主役の高さの 1/6 を頭の高さの代わりにした倍。私の推測）
 
 
+HEAD_TALL = 0.9    # 頭の丸は縦長の楕円（横 / 縦をこの値以下。私の推測）
+HEAD_FIT = 0.15    # 頭の丸の大きさは、測った頭の縦横の ±15% の内に収める
+
+
+def head_radii(width, height):
+    """頭の丸の横と縦の半径。縦長の楕円にする（髪の広がりで横長や正円に測れても）。大きさは測った頭の ±15% の内"""
+    rx, ry = width / 2, height / 2
+    if rx > HEAD_TALL * ry:
+        ry = min((1 + HEAD_FIT) * height / 2, rx / HEAD_TALL)
+        rx = max((1 - HEAD_FIT) * width / 2, min(rx, HEAD_TALL * ry))
+    return rx, ry
+
+
 def _row_line(w, row):
     return [(0.0, float(row)), (w - 1.0, float(row))]
 
@@ -112,24 +125,34 @@ def strokes(base, frame, persp=None):
     drawn_p = []
     eye = persp.get("eye_level") if "eye_level" in persp["drawn"] else None
     ground = persp.get("ground") if "ground" in persp["drawn"] else None
+    body = _body_mask(frame, w, h)
     if ground is not None:
         add(_row_line(w, ground["row"]), "地面")
         drawn_p.append("ground")
     else:
         unread["地面"] = persp["unread"].get("ground", "足元を測れません")
     if eye is not None:
-        add(_row_line(w, eye["row"]), "目の高さ")
+        # 目の高さの線は、人物の後ろを通る線として人物の上では切る（人物の肩や胸を真横に横切らない）
+        for seg in _behind(body, eye["row"], w, lw * 3):
+            add(seg, "目の高さ")
         drawn_p.append("eye_level")
     else:
         unread["目の高さ"] = persp["unread"].get("eye_level", "目の高さを測れません")
     segs = (persp.get("vanish") or {}).get("segments") or [] if "vanish" in persp["drawn"] else []
     if segs:
-        for sg in segs:   # 背景の斜めの直線から測った消失点へ向かう線だけ。測れないときは想像で引かない（decisions 486）
+        for sg in segs:   # 背景の斜めの直線から測った消失点へ向かう線（decisions 486）
             add([(sg[0], sg[1]), (sg[2], sg[3])], "消失点への線")
         drawn_p.append("vanish")
     else:
-        unread["消失点への線"] = persp["unread"].get("vanish", "背景に測れる斜めの直線が無いので、消失点を置けません")
-        persp["unread"].setdefault("vanish", unread["消失点への線"])
+        persp["unread"].setdefault("vanish", "背景に測れる斜めの直線が無いので、消失点を測れません")
+    floor = _floor(frame, persp, eye, ground, w, h, body, add)
+    if floor is not None:
+        persp["floor"] = floor
+        drawn_p.append("floor")
+        if floor["source"] == "assumed":
+            assumed.append("床の四角と消失点への線（" + floor["why"] + "）")
+    else:
+        unread["床の四角"] = "目の高さか足の裏を決められないので、床の四角を置けません"
     persp["drawn"] = drawn_p
     persp["assumed"] = assumed
     drawn = []
@@ -147,7 +170,7 @@ def _figure(frame, add, unread, w, h, lw):
     bottom = frame["bottom"]
     sx0 = frame["subject_box"][0]
     # 1. 頭身の区切り: 人物の左の外に縦の目安線と、頭の高さおきの横の区切り
-    rx = max(lw * 3, sx0 - W * 0.35)
+    rx = max(lw * 3, sx0 - FLOOR_SIDE * H - W * 0.25)   # 箱の縦の線（人物の箱の外 FLOOR_SIDE）と重ならない所
     add([(rx, top), (rx, min(h - 1.0, bottom))], "頭身の区切り")
     end = min(h - 1.0, bottom)
     k = 0
@@ -156,7 +179,7 @@ def _figure(frame, add, unread, w, h, lw):
         add([(rx - W * 0.15, y), (rx + W * 0.15, y)], "頭身の区切り")
         k += 1
     # 2. 頭の丸と十字
-    add(sh.ellipse(hcx, (top + chin) / 2, (x1 - x0) / 2, (chin - top) / 2, turns=1.0, n=56), "頭の丸")
+    add(sh.ellipse(hcx, (top + chin) / 2, *head_radii(x1 - x0, chin - top), turns=1.0, n=56), "頭の丸")
     nx = frame["nose_x"]
     add([(nx, top), (nx, chin)], "十字・縦")
     add([(x0, frame["eye_y"]), (x1, frame["eye_y"])], "十字・横")
@@ -207,3 +230,103 @@ def _figure(frame, add, unread, w, h, lw):
             cx = (b[0] + b[2]) / 2
             quad = [(cx - fw * 0.3, b[1]), (cx + fw * 0.3, b[1]), (cx + fw * 0.5, b[3]), (cx - fw * 0.5, b[3])]
             add(quad + [quad[0]], f"{s}足")
+
+
+FLOOR_FRONT = 0.15   # 床の四角の手前の辺は、足の裏から頭の高さのこの倍だけ手前（下）（私の推測）
+FLOOR_BACK = 0.35    # 奥の辺は、足の裏から頭の高さのこの倍だけ奥（上）（私の推測）
+FLOOR_SIDE = 0.25    # 横は、人物の箱から頭の高さのこの倍だけ外（私の推測）
+TOWARD_VP = 0.35     # 床の横の辺を、奥の角から消失点へ残りの道のりのこの割合だけ伸ばす（私の推測）
+TOWARD_MOST = 0.3    # ただし奥の辺から頭の高さのこの倍より上へは伸ばさない（足元の周りに収める。私の推測）
+LEG_SIDE = 0.3   # 床の奥の辺を切る列は、膝と足首の点の左右に頭の高さのこの倍まで（私の推測）
+
+
+def _body_mask(frame, w, h):
+    """人物（主役）の形の画素の真偽。無ければ None"""
+    import numpy as np
+    m = frame.get("mask") if frame.get("kind") == "figure" else frame.get("subject")
+    if m is None:
+        return None
+    m = np.asarray(m, bool)
+    return m if m.shape == (h, w) else None
+
+
+def _behind(body, row, w, margin, xs=None):
+    """行 row の横の線を、人物の形の上（左右に margin の余白）で切った線分の並び。xs は (左の端, 右の端)"""
+    import numpy as np
+    x0, x1 = xs if xs is not None else (0.0, w - 1.0)
+    if body is None or not (0 <= int(round(row)) < body.shape[0]):
+        return [[(x0, float(row)), (x1, float(row))]]
+    r = body[int(round(row))]
+    cover = np.zeros(w, bool)
+    for x in np.nonzero(r)[0]:
+        cover[max(0, int(x - margin)):int(x + margin) + 1] = True
+    out, start = [], None
+    for x in range(int(x0), int(x1) + 1):
+        free = not cover[min(w - 1, max(0, x))]
+        if free and start is None:
+            start = x
+        if (not free or x == int(x1)) and start is not None:
+            end = x if free else x - 1
+            if end - start >= margin:   # 人物の脇の狭い隙間の欠片は描かない
+                out.append([(float(start), float(row)), (float(end), float(row))])
+            start = None
+    return out
+
+
+def _legs_only(frame, body, H):
+    """床の奥の辺を切る形。人物では膝と足首の点の左右 LEG_SIDE*H の内の列だけにする（部屋の絵では人物の形が床と壁の境に
+    漏れて行の端まで続き、奥の辺が全部切れて見えなかった）。点が無ければ形のまま"""
+    if body is None or frame.get("kind") != "figure":
+        return body
+    xs = [p[0] for part in ("knees", "ankles") for p in (frame.get(part) or {}).values() if p is not None]
+    if not xs:
+        return body
+    lo, hi = int(max(0, min(xs) - LEG_SIDE * H)), int(min(body.shape[1], max(xs) + LEG_SIDE * H + 1))
+    legs = body.copy()
+    legs[:, :lo] = False
+    legs[:, hi:] = False
+    return legs
+
+
+def _floor(frame, persp, eye, ground, w, h, body, add):
+    """足元の床の四角（両足の入る 4 辺）と、その横の辺を消失点へ向かって伸ばした線、箱の手前の縦の線。
+    消失点は背景から測れたらその点、測れなければ人物の真ん中の真上の目の高さ（正面から見た一点透視）に仮に置く。
+    線は足元の周りと人物の箱の外だけにし、人物の上を横切る斜めの線にしない"""
+    if eye is None or ground is None or frame.get("subject_box") is None:
+        return None
+    bx0, by0, bx1, by1 = frame["subject_box"]
+    H = frame.get("head_h") or (by1 - by0) / 6
+    g, e = float(ground["row"]), float(eye["row"])
+    if e >= g - 0.2 * H:
+        return None
+    vn = persp.get("vanish") if "vanish" in persp.get("drawn", []) else None
+    if vn and vn.get("point") is not None and abs(vn["point"][1] - e) < 0.5 * H:
+        vp, source, why = (float(vn["point"][0]), e), "measured", ""
+    else:
+        vp, source = ((bx0 + bx1) / 2, e), "assumed"
+        why = "背景に消失点を測れる線が無いので、正面から見た一点透視とみて人物の真ん中の真上の目の高さに消失点を仮に置きました"
+    front = min(h - 1.0, g + FLOOR_FRONT * H)
+    back = max(e + 0.1 * (g - e), g - FLOOR_BACK * H)
+    fl, fr = max(0.0, bx0 - FLOOR_SIDE * H), min(w - 1.0, bx1 + FLOOR_SIDE * H)
+
+    def toward(p, row):
+        t = (row - p[1]) / (vp[1] - p[1]) if vp[1] != p[1] else 0.0
+        return (p[0] + (vp[0] - p[0]) * t, row)
+    bl, br = toward((fl, front), back), toward((fr, front), back)
+    add([(fl, front), (fr, front)], "床の四角")
+    for seg in _behind(_legs_only(frame, body, H), back, w, 2, xs=(bl[0], br[0])):   # 奥の辺は人物の後ろを通るので、脚の上では切る
+        add(seg, "床の四角")
+    ends = []
+    for corner, far in (((fl, front), bl), ((fr, front), br)):
+        row = max(far[1] - (far[1] - vp[1]) * TOWARD_VP, back - TOWARD_MOST * H)   # 足元の周りだけ（膝の高さまで伸ばさない）
+        tip = toward(corner, row)
+        add([corner, far, tip], "消失点への線")
+        ends.append(tip)
+    if frame.get("kind") == "figure":   # 体の点が無いときは主役の箱がこの役をする（箱を二重にしない）
+        top = max(0.0, by0 - 0.1 * H)
+        add([(fl, front), (fl, top)], "箱の縦")
+        add([(fr, front), (fr, top)], "箱の縦")
+        add([(fl, top), (fr, top)], "箱の上")
+    return {"source": source, "why": why, "vanishing_point": [round(vp[0], 1), round(vp[1], 1)],
+            "front": [round(fl, 1), round(front, 1), round(fr, 1)], "back": [round(bl[0], 1), round(back, 1), round(br[0], 1)],
+            "toward_vp": [[round(t[0], 1), round(t[1], 1)] for t in ends]}

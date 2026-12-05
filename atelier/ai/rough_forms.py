@@ -1,0 +1,453 @@
+"""ラフ画の大きな塊を、大づかみの形（凸包の弧、台形、帯、筒）の線にする。
+
+前は塊の縁（部位分けか色の塊）をそのまま角だけ落としてなぞっていた。そのため、マフラーで切り抜かれた上着がフードの付いた
+変な服の形になり、髪の下の縁が顔の上にへこんだお椀の形を作り、スカートの上の縁が上着の裾の波を写し、ラフ画の墨の 6〜8 割が
+土台の細かい縁の上に乗った（なぞり書きに近い）。人がラフを描くときは、塊を単純な形（髪は頭を包む弧、胴は台形、袖は筒、
+スカートは台形、マフラーは首の帯と垂れる帯）に置き換えて描く（docs/knowledge/tech/rough-and-atari.md）。
+
+ここでは、塊の縁は大きさと位置を測るためだけに使い、描く線は体の点と測った大きさから作る。どの関数も模型を呼ばない。
+返すのは、線の点の列（画素の座標）の並び。
+"""
+from __future__ import annotations
+
+import math
+
+
+def hull(pts):
+    """点の凸包（反時計回りではなく、画像の座標で上から時計回りに並ぶ）。Andrew の monotone chain"""
+    pts = sorted(set((float(x), float(y)) for x, y in pts))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower, upper = [], []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def cell_points(mask, f):
+    """升目の塊の、行ごとと列ごとの端の升目の四隅（画素の座標）。凸包はこれだけで決まる"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    out = []
+    for y in np.nonzero(m.any(axis=1))[0]:
+        xs = np.nonzero(m[y])[0]
+        for x in (xs[0], xs[-1]):
+            out += [(x * f, y * f), ((x + 1) * f, y * f), (x * f, (y + 1) * f), ((x + 1) * f, (y + 1) * f)]
+    return out
+
+
+def solidity(mask, f):
+    """塊の広さと凸包の広さの比（1 に近いほど丸い一つの塊。腕の伸びた上着や両脚の肌は小さい）"""
+    import numpy as np
+    hp = hull(cell_points(mask, f))
+    if len(hp) < 3:
+        return 0.0
+    a = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(hp, hp[1:] + hp[:1]))) / 2
+    return float(np.asarray(mask, bool).sum() * f * f / a) if a else 0.0
+
+
+def chaikin_open(pts, times=2):
+    for _ in range(times):
+        if len(pts) < 3:
+            return pts
+        out = [pts[0]]
+        for a, b in zip(pts, pts[1:]):
+            out.append((a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25))
+            out.append((a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75))
+        out.append(pts[-1])
+        pts = out
+    return pts
+
+
+def rounded_loop(poly, times=3):
+    """多角形の角を丸めた閉じた輪（最初の点で閉じる）"""
+    from atelier.ai import stroke_shapes as sh
+    if len(poly) < 3:
+        return list(poly)
+    soft = sh.chaikin(list(poly), closed=True, times=times)
+    return soft + [soft[0]]
+
+
+def hull_loop(mask, f):
+    """塊の凸包の角を丸めた閉じた輪"""
+    return rounded_loop(hull(cell_points(mask, f)))
+
+
+def hull_arcs(mask, f, near):
+    """塊の凸包のうち、塊に沿う辺だけを角を丸めた弧にする。塊から near（画素）より離れた所を渡る辺（顔の前を横切る髪の下の辺、
+    両脚の間や腕と胴の間を渡る辺）は描かない。名前の分からない塊（体の点が無いとき）でも、塊の大きな形だけを描くため"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    m = np.asarray(mask, bool)
+    hp = hull(cell_points(m, f))
+    if len(hp) < 3:
+        return []
+    grown = rb.shift_or(m, max(1, int(round(near / f))))
+    gh, gw = m.shape
+
+    def along(a, b):
+        for t in (0.25, 0.5, 0.75):
+            x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            r, c = int(min(gh - 1, max(0, y // f))), int(min(gw - 1, max(0, x // f)))
+            if not grown[r, c]:
+                return False
+        return True
+    n = len(hp)
+    good = [along(hp[i], hp[(i + 1) % n]) for i in range(n)]
+    if all(good):
+        return [rounded_loop(hp)]
+    out, cur = [], []
+    start = next(i for i in range(n) if not good[i])
+    for k in range(1, n + 1):
+        i = (start + k) % n
+        if not good[i]:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+        else:
+            if not cur:
+                cur = [hp[i]]
+            cur.append(hp[(i + 1) % n])
+    if len(cur) >= 2:
+        out.append(cur)
+    return [chaikin_open(_densify_corners(p), 3) for p in out]
+
+
+def hair_arc(mask, f, frame):
+    """髪の塊を、頭を包む 1 本の弧にする。凸包のうち顔の前を横切る辺（髪の先どうしを顎の下で結ぶ辺、前髪の下の縁）は描かない。
+    髪の下の縁をなぞると、顔の上にへこんだお椀や仮面の形になった"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    comps = rb.components(np.asarray(mask, bool))
+    if not comps:
+        return []
+    H, W = frame["head_h"], frame["head_w"]
+    x0, top, x1, chin = frame["head_box"]
+    hcx = (x0 + x1) / 2
+    keep = np.zeros_like(comps[0][0])
+    for c, n in comps:
+        ys, xs = np.nonzero(c)
+        if n >= 0.15 * comps[0][1] and abs(xs.mean() * f - hcx) < W:
+            keep |= c
+    hp = hull(cell_points(keep, f))
+    if len(hp) < 3:
+        return []
+    face_top = frame["eye_y"] - 0.3 * H
+    fx = frame["nose_x"] * 0.5 + hcx * 0.5
+    half = W * 0.42
+
+    def facing(a, b):
+        mx, my = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+        return my > face_top and abs(mx - fx) < half
+    n = len(hp)
+    bad = [facing(hp[i], hp[(i + 1) % n]) for i in range(n)]
+    if all(bad) or not any(bad):
+        return [chaikin_open(hp + [hp[0]], 3)]
+    # 顔の前の辺の次から始めて、次に顔の前の辺に当たるまでを 1 本にする（弧は 1 本か、左右の 2 本）
+    out, cur = [], []
+    start = next(i for i in range(n) if bad[i])
+    for k in range(1, n + 1):
+        i = (start + k) % n
+        if bad[i]:
+            if cur:
+                cur.append(hp[i])
+                out.append(cur)
+            cur = []
+        else:
+            if not cur:
+                cur = [hp[i]]
+            cur.append(hp[(i + 1) % n])
+    if cur:
+        out.append(cur)
+    return [chaikin_open(_densify_corners(p), 3) for p in out if len(p) >= 2]
+
+
+def _densify_corners(p):
+    """角丸めで辺がつぶれないよう、長い辺の真ん中に点を足す"""
+    out = [p[0]]
+    for a, b in zip(p, p[1:]):
+        out.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        out.append(b)
+    return out
+
+
+def _row_run(mask, f, y, x_mid, reach):
+    """行 y（画素）で、x_mid から ±reach の内にある塊の左端と右端（画素）。無ければ None"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    r = int(min(m.shape[0] - 1, max(0, y // f)))
+    xs = np.nonzero(m[r])[0]
+    if len(xs) == 0:
+        return None
+    px = xs * f + f / 2
+    px = px[np.abs(px - x_mid) < reach]
+    if len(px) == 0:
+        return None
+    return float(px.min() - f / 2), float(px.max() + f / 2)
+
+
+def _half_width(mask, f, p, normal, lo, hi):
+    """点 p から法線の両側へ、塊の外に出るまでの距離の平均（画素）。lo〜hi に収める"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    gh, gw = m.shape
+    ds = []
+    for side in (1, -1):
+        d = 0.0
+        step = f * 0.75
+        while d < hi:
+            x, y = p[0] + side * normal[0] * (d + step), p[1] + side * normal[1] * (d + step)
+            r, c = int(y // f), int(x // f)
+            if not (0 <= r < gh and 0 <= c < gw) or not m[r, c]:
+                break
+            d += step
+        ds.append(d)
+    return min(hi, max(lo, float(np.mean(ds))))
+
+
+def offset_sides(axis, halves):
+    """折れ線 axis の両側に、点ごとの半分の太さ halves で沿う 2 本の線"""
+    n = len(axis)
+    left, right = [], []
+    for i, p in enumerate(axis):
+        a, b = axis[max(0, i - 1)], axis[min(n - 1, i + 1)]
+        tx, ty = b[0] - a[0], b[1] - a[1]
+        tl = math.hypot(tx, ty) or 1.0
+        nx, ny = -ty / tl, tx / tl
+        left.append((p[0] + nx * halves[i], p[1] + ny * halves[i]))
+        right.append((p[0] - nx * halves[i], p[1] - ny * halves[i]))
+    return left, right
+
+
+def torso(mask, f, frame):
+    """上着の胴を台形にする。肩の外から裾の角への脇の線（左右）と、首から肩への線、裾の線。
+    返すのは [(what, 点の列)]。裾は胴の真ん中の列での上着の一番下、裾の幅は裾の少し上の行の上着の幅（肩幅の 0.45〜0.85 倍に収める）"""
+    import numpy as np
+    H = frame["head_h"]
+    shs = frame["shoulders"]
+    R, L = shs["右"], shs["左"]
+    sw = math.hypot(L[0] - R[0], L[1] - R[1]) or H
+    neck = frame["neck"]
+    cr = frame["crotch"]
+    cx = (R[0] + L[0] + frame["hips"]["右"][0] + frame["hips"]["左"][0]) / 4
+    m = np.asarray(mask, bool)
+    cols = np.arange(m.shape[1]) * f + f / 2
+    mid = np.abs(cols - cx) < 0.35 * sw
+    rows = np.nonzero(m[:, mid].any(axis=1))[0]
+    hip_y = (frame["hips"]["右"][1] + frame["hips"]["左"][1]) / 2
+    hem = float((rows.max() + 1) * f) if len(rows) else hip_y
+    hem = min(max(hem, hip_y - 0.3 * H), cr[1] + 1.2 * H)
+    run = _row_run(m, f, hem - 0.15 * H, cx, 0.9 * sw)
+    half = (run[1] - run[0]) / 2 if run else 0.6 * sw
+    half = min(0.85 * sw, max(0.45 * sw, half))
+    hx = (run[0] + run[1]) / 2 if run else cx
+    hx = cx + max(-0.15 * sw, min(0.15 * sw, hx - cx))
+    out = []
+    for s, sgn in (("右", -1 if R[0] < L[0] else 1), ("左", 1 if R[0] < L[0] else -1)):
+        p = shs[s]
+        outer = (p[0] + sgn * 0.1 * H, p[1])
+        neck_side = (neck[0] + sgn * 0.22 * H, max(neck[1] - 0.05 * H, (R[1] + L[1]) / 2 - 0.12 * H))   # 肩の線より大きく上へ出さない
+        corner = (hx + sgn * half, hem)
+        bulge = ((outer[0] + corner[0]) / 2 + sgn * 0.04 * H, (outer[1] + corner[1]) / 2)
+        out.append(("上着", chaikin_open([neck_side, outer, bulge, corner], 2)))
+    lft, rgt = hx - half, hx + half
+    out.append(("上着", [(lft, hem), ((lft + hx) / 2, hem + 0.04 * H), (hx, hem + 0.06 * H), ((rgt + hx) / 2, hem + 0.04 * H), (rgt, hem)]))
+    return out
+
+
+def _tube(mask, f, a, b, lo, hi, end_cap):
+    """a から b までの筒の両側の線（と、end_cap なら b の口の線）。太さは a と b の近くで測り、間はなめらかにつなぐ"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    d = math.hypot(dx, dy) or 1.0
+    nrm = (-dy / d, dx / d)
+    ha = _half_width(mask, f, (a[0] + dx * 0.2, a[1] + dy * 0.2), nrm, lo, hi)
+    hb = _half_width(mask, f, (a[0] + dx * 0.8, a[1] + dy * 0.8), nrm, lo, hi)
+    hb = min(hb, ha)
+    pts = [(a[0] + dx * k / 6, a[1] + dy * k / 6) for k in range(7)]
+    halves = [ha + (hb - ha) * k / 6 for k in range(7)]
+    one, two = offset_sides(pts, halves)
+    out = [one, two]
+    if end_cap:
+        out.append([one[-1], two[-1]])
+    return out
+
+
+ELBOW_CORNER = 0.25   # 肘の角の点が肘からこれ（頭の高さの倍）より遠いときは弧で回る（尖った角が肘の外へ突き出た。私の推測）
+
+
+def _meet(a1, a2, b1, b2):
+    """直線 a1-a2 と直線 b1-b2 の交わる点。平行なら None"""
+    d = (a2[0] - a1[0]) * (b2[1] - b1[1]) - (a2[1] - a1[1]) * (b2[0] - b1[0])
+    if abs(d) < 1e-6:
+        return None
+    t = ((b1[0] - a1[0]) * (b2[1] - b1[1]) - (b1[1] - a1[1]) * (b2[0] - b1[0])) / d
+    return (a1[0] + (a2[0] - a1[0]) * t, a1[1] + (a2[1] - a1[1]) * t)
+
+
+def _elbow_arc(e, p, q, a, b):
+    """肘 e のまわりを、p から q へ、曲げの外側（a と b の向きと反対の側）を通って回る弧の点"""
+    ux, uy = a[0] - e[0], a[1] - e[1]
+    vx, vy = b[0] - e[0], b[1] - e[1]
+    lu, lv = math.hypot(ux, uy) or 1.0, math.hypot(vx, vy) or 1.0
+    away = math.atan2(-(uy / lu + vy / lv), -(ux / lu + vx / lv))
+    a1, a2 = math.atan2(p[1] - e[1], p[0] - e[0]), math.atan2(q[1] - e[1], q[0] - e[0])
+    r1, r2 = math.hypot(p[0] - e[0], p[1] - e[1]), math.hypot(q[0] - e[0], q[1] - e[1])
+    span = (a2 - a1) % (2 * math.pi)
+    if (away - a1) % (2 * math.pi) > span:   # 反時計回りでは外側を通らない: 時計回りに回る
+        span -= 2 * math.pi
+    out = []
+    for k in range(9):
+        t = k / 8
+        ang, r = a1 + span * t, r1 + (r2 - r1) * t
+        out.append((e[0] + r * math.cos(ang), e[1] + r * math.sin(ang)))
+    return out
+
+
+def sleeve(mask, f, frame, s):
+    """袖を、肩から肘の筒と、肘から手首の手前の筒にする。肘では同じ側の線どうしを交わる所で止めてつなぎ、曲がった 1 本の線にする
+    （2 本の筒を重ねただけでは、肘で線が X に交差した）。曲げが深くて交わる所が遠いときは、筒を分けたまま描く。袖口に短い線。
+    肘の点が無ければ []"""
+    H = frame["head_h"]
+    a, e, w = frame["shoulders"][s], frame["elbows"].get(s), frame["wrists"].get(s)
+    if e is None:
+        return []
+    up = _tube(mask, f, a, e, 0.1 * H, 0.26 * H, w is None)
+    if w is None:
+        return [(f"{s}袖", p) for p in up]
+    dx, dy = w[0] - e[0], w[1] - e[1]
+    d = math.hypot(dx, dy) or 1.0
+    back = min(0.18 * H, 0.3 * d)
+    cuff = (w[0] - dx / d * back, w[1] - dy / d * back)
+    fo = _tube(mask, f, e, cuff, 0.09 * H, 0.22 * H, True)
+    out = []
+    for k in (0, 1):
+        u, v = up[k], fo[k]
+        m = _meet(u[0], u[-1], v[0], v[-1])
+        if m is not None and math.hypot(m[0] - e[0], m[1] - e[1]) < ELBOW_CORNER * H:
+            out.append((f"{s}袖", [u[0], m, v[-1]]))
+        else:   # 深く曲げた肘の外側: 肘のまわりを回る弧でつなぐ（筒を重ねると X に交差した）
+            out.append((f"{s}袖", u[:-1] + _elbow_arc(e, u[-1], v[0], a, cuff) + v[1:]))
+    out.append((f"{s}袖", fo[2]))
+    return out
+
+
+def scarf(mask, f, frame):
+    """マフラーを、首に巻いた帯（角を丸めた輪）と、胸に垂れる帯（細長い四角を丸めた輪、大きい順に 2 本まで）にする"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    m = np.asarray(mask, bool)
+    widths = m.sum(axis=1)
+    ys = np.nonzero(widths)[0]
+    if len(ys) == 0:
+        return []
+    # 首に巻いた帯は、首の付け根から頭の高さの 0.25 倍下まで（幅の一番広い行で切ると、巻いた所が細い板になった。私の推測）
+    band_end = int(min(ys.max(), max(ys.min() + 1, (frame["neck"][1] + 0.25 * frame["head_h"]) // f)))
+    band = m.copy()
+    band[band_end + 1:] = False
+    tail = m.copy()
+    tail[:band_end + 1] = False
+    out = [("マフラー", hull_loop(band, f))]
+    for c, n in rb.components(tail)[:2]:
+        if n < 0.08 * m.sum():
+            continue
+        yy, xx = np.nonzero(c)
+        pts = np.stack([xx * f + f / 2, yy * f + f / 2], axis=1).astype(float)
+        mu = pts.mean(axis=0)
+        cov = np.cov((pts - mu).T) if len(pts) > 2 else np.eye(2)
+        val, vec = np.linalg.eigh(cov)
+        major, minor = vec[:, 1], vec[:, 0]
+        pm = (pts - mu) @ major
+        pn = (pts - mu) @ minor
+        a0, a1 = pm.min() - f / 2, pm.max() + f / 2
+        b = max(f, float(np.percentile(np.abs(pn), 90)) + f / 2)
+        quad = [tuple(mu + major * a0 + minor * b), tuple(mu + major * a1 + minor * b),
+                tuple(mu + major * a1 - minor * b), tuple(mu + major * a0 - minor * b)]
+        out.append(("マフラー", rounded_loop(quad, 2)))
+    return out
+
+
+def skirt(mask, f, frame):
+    """スカートを台形にする（腰の線、左右の脇、裾の線）。上の縁は上着の裾に隠れて波打つので写さず、真っ直ぐな腰の線にする"""
+    import numpy as np
+    H = frame["head_h"]
+    m = np.asarray(mask, bool)
+    ys, xs = np.nonzero(m)
+    if len(ys) == 0:
+        return []
+    cx = float(np.median(xs) * f + f / 2)
+    cols = np.unique(xs)
+    tops = [ys[xs == c].min() for c in cols]
+    bots = [ys[xs == c].max() for c in cols]
+    top = float(np.percentile(tops, 30) * f)
+    bot = float((np.percentile(bots, 70) + 1) * f)
+    if bot - top < 0.3 * H:
+        return []
+    r1 = _row_run(m, f, top + 0.12 * (bot - top), cx, 2 * H)
+    r2 = _row_run(m, f, bot - 0.12 * (bot - top), cx, 2.5 * H)
+    if r1 is None or r2 is None:
+        return []
+    tl, tr = r1
+    bl, br = min(r2[0], tl), max(r2[1], tr)
+    out = [("スカート", [(tl, top), ((tl + tr) / 2, top + 0.03 * H), (tr, top)]),
+           ("スカート", [(tl, top), (bl, bot)]),
+           ("スカート", [(tr, top), (br, bot)]),
+           ("スカート", [(bl, bot), ((bl + br) / 2, bot + 0.05 * H), (br, bot)])]
+    return out
+
+
+def inside_outline(mask, f, eps, near):
+    """升目の塊の外形を、凹凸 eps を落とした線にする。ただし単純にした線が塊から near（画素）より外へ出る所（頭と上げた手の間の
+    くぼみを斜めに渡る所など）は、元の外形の点を足して塊に沿わせる。背景を横切る外形の線を出さない"""
+    import numpy as np
+    from atelier.ai import stroke_shapes as sh
+    m = np.asarray(mask, bool)
+    ring = sh.trace(m)
+    if len(ring) < 4:
+        return []
+    ring = [(x * f, y * f) for x, y in ring]
+    from atelier.ai import rough_blocks as rb
+    r = max(1, int(round(near / f)))
+    grown = rb.shift_or(m, r)
+    gh, gw = m.shape
+
+    def ok(a, b):
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        for k in range(1, int(d // f) + 1):
+            t = k * f / d
+            x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+            rr, cc = int(y // f), int(x // f)
+            if 0 <= rr < gh and 0 <= cc < gw and not grown[rr, cc]:
+                return False
+        return True
+
+    def simplify(pts):
+        if len(pts) < 3:
+            return list(pts)
+        a, b = pts[0], pts[-1]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = math.hypot(dx, dy)
+        best, idx = -1.0, 1
+        for i in range(1, len(pts) - 1):
+            p = pts[i]
+            d = abs(dy * (p[0] - a[0]) - dx * (p[1] - a[1])) / n if n else math.hypot(p[0] - a[0], p[1] - a[1])
+            if d > best:
+                best, idx = d, i
+        if best <= eps and ok(a, b):
+            return [a, b]
+        return simplify(pts[:idx + 1])[:-1] + simplify(pts[idx:])
+    k = len(ring) // 2
+    simple = simplify(ring[:k + 1])[:-1] + simplify(ring[k:] + [ring[0]])[:-1]
+    if len(simple) < 3:
+        return []
+    soft = sh.chaikin(simple, closed=True, times=3)
+    return [soft + [soft[0]]]
+

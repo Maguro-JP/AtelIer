@@ -185,10 +185,10 @@ class PresentationStartsBlankTest(unittest.TestCase):
         early = mad(plan.frame(0.1), base)
         paper = mad(white, base)
         self.assertGreater(early, 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 白い紙 {paper:.1f}）")
-        # 描き進むほど、渡したラフ画（鉛筆のストロークの絵）へ近づく。前の「最後のコマほど土台に近い」の確かめを、
+        # 描き進むほど、渡したラフ画（鉛筆のストロークの絵）へ近づく（差は前の版と同じ 5 以上。人形で測ると 17.8）。前の「最後のコマほど土台に近い」の確かめを、
         # 筆が描き込む相手（渡した絵）に向けて残す
         to_early, to_late = mad(plan.frame(0.1), first), mad(plan.frame(1.0), first)
-        self.assertGreater(to_early, to_late + 0.5, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
+        self.assertGreater(to_early, to_late + 5.0, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
         # 筆は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(plan.frame(0.5).convert("L"), np.float32)
         drawn = float((mid < 250).mean())

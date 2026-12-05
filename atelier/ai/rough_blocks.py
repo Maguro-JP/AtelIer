@@ -26,6 +26,7 @@ REF_DIST = 70          # 塊の種の色からこれより離れた升目は、�
 BG_STEP = 8            # 背景を流すときの隣の升目との差（背景のなだらかな明暗は越え、主線は越えない。本物の土台 2 枚で決めた）
 FINE_STEP = 4          # 細かく流すときの差（肌と壁の色が近い脚の薄い主線でも止まる。本物の土台 2 枚で決めた）
 BLOCK_LEAST = 0.004    # 体の点が無いとき、絵の面積に対するこの割合より小さい塊は描かない（細部。私の推測）
+SHARD_LEAST = 0.008    # 主役の形の欠片を残す広さ（主役の一番大きな塊に対する割合）。2% では白い靴下で切れた靴が落ち、靴が外形の外に出た（私の推測）
 HEAD_LEAST = 0.05      # 体の点があるとき、頭の高さの 2 乗に対するこの割合より小さい塊は描かない（靴は 0.2 倍ほど。私の推測）
 BG_LINE_LEAST = 0.4    # 背景の線とみる、続く長さの絵の幅（高さ）に対する割合（私の推測）
 BG_EDGE = 18           # 背景の線とみる明るさの段差（私の推測）
@@ -493,14 +494,14 @@ def mass_blocks(base, subject=None):
     gh, gw = g.shape[:2]
     if subject is not None and np.asarray(subject).any():
         small = np.asarray(Image.fromarray(np.asarray(subject, np.uint8) * 255).resize((gw, gh), Image.BOX)) > 100
-        # 主役の中の小さな穴を埋め、主役の面積の 2% より小さい欠片（髪の毛先、指の先）を落とす。靴や手のように主線で切れた
+        # 主役の中の小さな穴を埋め、主役の面積の 0.8% より小さい欠片（髪の毛先、指の先）を落とす。靴や手のように主線や白い靴下で切れた
         # 大きな欠片は残す（外形は欠片ごとに描く）
         fig = fill_holes(closed(small, 1))
         parts = components(fig)
         if parts:
             fig = np.zeros_like(fig)
             for c, n in parts:
-                if n >= 0.02 * parts[0][1]:
+                if n >= SHARD_LEAST * parts[0][1]:
                     fig |= c
     else:
         fig = edge_stop_figure(g)

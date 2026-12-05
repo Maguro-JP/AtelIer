@@ -291,8 +291,10 @@ class AiResultsMixin:
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
-                if self.settings.get("result_place") != "別ファイル":
-                    self._put_pro_final(got["image"], replace=False, reveal=False)
+                # ラフ画・アタリの絵は線のレイヤーの線そのものなので、線画などに写さない。それより後の工程の絵が無ければ何も揃えない
+                pic = got.get("canvas_image", got["image"])
+                if pic and self.settings.get("result_place") != "別ファイル":
+                    self._put_pro_final(pic, replace=False, reveal=False)
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
                                              + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
                 self._refresh_layers()

@@ -64,7 +64,41 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color):
             prev, last = cur, now
 
 
-def render(strokes, size, on_stroke=None, paper=(255, 255, 255)):
+STAGES_MOST = 6   # 窓で見せる区切りの数の上限（1 区切りごとに筆の移りが 1 つ。移りの長さには下限があるので、増やすと見せる時間が延びる。私の推測）
+
+
+def stage_cuts(strokes, most: int = STAGES_MOST) -> list:
+    """ストロークの並びを、描く順のまま何の線か（what）の変わり目で、most 個までの区切りに分けた、各区切りの終わりの番号（その番号の
+    ストロークまでを描く）。最後の区切りの終わりは必ず最後のストローク。大きい形から細部への順を、窓の筆でも区切りごとに見せるため"""
+    n = len(strokes)
+    if n == 0:
+        return []
+    turns = [k for k in range(1, n) if strokes[k]["what"] != strokes[k - 1]["what"]]   # k の前で区切れる
+    if len(turns) + 1 <= most:
+        return [k - 1 for k in turns] + [n - 1]
+    cuts = []
+    for j in range(1, most):   # 本数がほぼ等しくなる所に一番近い変わり目
+        want = n * j / most
+        k = min(turns, key=lambda t: abs(t - want))
+        if k - 1 not in cuts and (not cuts or k - 1 > cuts[-1]):
+            cuts.append(k - 1)
+    return cuts + [n - 1]
+
+
+def stages(strokes, size, cuts, paper=(255, 255, 255)) -> list:
+    """cuts（stage_cuts）の各番号までのストロークを描いた絵（RGB）の並び。1 回の描き通しで、区切りごとに写しを取る"""
+    want = set(cuts)
+    out = []
+    holder = {}
+
+    def snap(k, _st):
+        if k in want:
+            out.append(holder["sheet"]())
+    render(strokes, size, on_stroke=snap, paper=paper, _sheet=holder)
+    return out
+
+
+def render(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=None):
     """ストロークを描く順に 1 本ずつ描いた絵（RGB）。on_stroke(番号, ストローク) は 1 本描くたびに呼ぶ"""
     from PIL import Image
     from PySide6.QtCore import QPoint
@@ -74,9 +108,19 @@ def render(strokes, size, on_stroke=None, paper=(255, 255, 255)):
     layer = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
     layer.fill(0)
     dabs = Dabs()
+
+    def sheet_now():
+        ink = _qimage_to_rgba(layer)
+        sheet = Image.new("RGBA", (w, h), tuple(paper) + (255,))
+        sheet.alpha_composite(ink)
+        return sheet.convert("RGB")
+    if _sheet is not None:
+        _sheet["sheet"] = sheet_now
     for k, st in enumerate(strokes):
         pts = st.get("points") or []
         if not pts:
+            if on_stroke is not None:
+                on_stroke(k, st)
             continue
         width = float(st["width"])
         pad = int(width * 2 + 4)
@@ -85,6 +129,8 @@ def render(strokes, size, on_stroke=None, paper=(255, 255, 255)):
         ox, oy = int(max(0, min(xs) - pad)), int(max(0, min(ys) - pad))
         ex, ey = int(min(w, max(xs) + pad + 1)), int(min(h, max(ys) + pad + 1))
         if ex <= ox or ey <= oy:
+            if on_stroke is not None:
+                on_stroke(k, st)
             continue
         buf = QImage(ex - ox, ey - oy, QImage.Format_ARGB32_Premultiplied)
         buf.fill(0)
@@ -94,7 +140,4 @@ def render(strokes, size, on_stroke=None, paper=(255, 255, 255)):
         p.end()
         if on_stroke is not None:
             on_stroke(k, st)
-    ink = _qimage_to_rgba(layer)
-    sheet = Image.new("RGBA", (w, h), tuple(paper) + (255,))
-    sheet.alpha_composite(ink)
-    return sheet.convert("RGB")
+    return sheet_now()

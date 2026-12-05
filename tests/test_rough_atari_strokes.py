@@ -221,12 +221,45 @@ class RoughStrokesTest(unittest.TestCase):
                          self.whats)
 
     def test_blocks_cover_the_parts_of_the_base(self):
-        """塊の線で囲んだ形と、土台のその部品の色の所の重なり（IoU）が 0.6 以上（なぞらず、外しもしない）"""
+        """塊の線が、土台のその部品の色の所を外さずに囲む: 線の枠と部品の枠の重なり（IoU）が 0.6 以上で、線のどの点も部品から
+        頭の高さの 0.2 倍より離れない（なぞらず、外しもしない。人形の腕は角の欠けた太い線なので、肘を回る袖の弧が欠けた角から
+        頭の高さの 0.2 倍まで離れる）。塊は大づかみの形（髪は頭を包む弧、胴は台形と袖の筒、
+        スカートは台形、マフラーは首の帯と垂れる帯）で、閉じた輪とは限らないので、塗った形ではなく枠と距離で比べる。
+        上着は袖（右袖・左袖）と合わせて比べる（袖は上着の続き）"""
+        from scipy import ndimage
+        H = self.frame["head_h"]
         for name, color in TRUE_COLOR.items():
-            got = filled(self.strokes, name)
+            names = {name} | ({"右袖", "左袖"} if name == "上着" else set())
+            pts = [(x, y) for st in self.strokes if st["what"] in names for x, y, _p in st["points"]]
+            self.assertTrue(pts, name)
             want = color_mask(self.base, color)
-            iou = (got & want).sum() / max(1, (got | want).sum())
-            self.assertGreaterEqual(iou, 0.6, (name, round(float(iou), 3)))
+            ys, xs = np.nonzero(want)
+            gx0, gy0, gx1, gy1 = min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)
+            wx0, wy0, wx1, wy1 = xs.min(), ys.min(), xs.max(), ys.max()
+            ix = max(0.0, min(gx1, wx1) - max(gx0, wx0)) * max(0.0, min(gy1, wy1) - max(gy0, wy0))
+            un = (gx1 - gx0) * (gy1 - gy0) + (wx1 - wx0) * (wy1 - wy0) - ix
+            self.assertGreaterEqual(ix / max(1.0, un), 0.6, (name, round(ix / max(1.0, un), 3)))
+            far = ndimage.distance_transform_edt(~want)
+            worst = max(far[int(min(SIZE[1] - 1, max(0, y))), int(min(SIZE[0] - 1, max(0, x)))] for x, y in pts)
+            self.assertLessEqual(worst, 0.2 * H + 2, (name, round(float(worst), 1)))
+
+    def test_coat_is_not_cut_by_the_scarf_and_hair_has_no_lower_edge(self):
+        """上着の線はマフラーの所で U 字に切り抜かれない（胴の脇の線は肩から裾へ外側を通る）。髪の弧は顔の前を横切らない
+        （髪の下の縁をなぞると、顔の上にお椀や仮面の形ができた）"""
+        H = self.frame["head_h"]
+        nx = self.frame["neck"][0]
+        sh_w = abs(self.frame["shoulders"]["左"][0] - self.frame["shoulders"]["右"][0])
+        for st in self.strokes:
+            if st["what"] == "上着":
+                hip_y = (self.frame["hips"]["右"][1] + self.frame["hips"]["左"][1]) / 2
+                for x, y, _p in st["points"]:   # 胴の脇の線は、首の付け根より下で胴の真ん中（マフラーの帯の所）へ入り込まない（裾の線は除く）
+                    if self.frame["neck"][1] + 0.2 * H < y < hip_y - 0.3 * H:
+                        self.assertGreater(abs(x - nx), 0.25 * sh_w, (x, y))
+            if st["what"] == "髪":
+                fx0, fy0, fx1, fy1 = self.frame["face_box"]
+                for x, y, _p in st["points"]:
+                    self.assertFalse(fx0 + 0.2 * (fx1 - fx0) < x < fx1 - 0.2 * (fx1 - fx0) and y > self.frame["eye_y"] - 0.1 * H,
+                                     (x, y))
 
     def test_large_forms_first_details_last(self):
         """動きの線と外形が最初、塊は土台の広い順、小さい物の印（目の位置・手の向き）が最後"""
@@ -351,34 +384,91 @@ class AtariStrokesTest(unittest.TestCase):
             self.assertLessEqual(gap, 2 * s["width"] + 1e-6, (s["what"], gap, s["width"]))
 
     def test_eye_level_and_ground_are_level_and_wide(self):
-        for name in ("目の高さ", "地面"):
-            st = [s for s in self.strokes if s["what"] == name][0]
-            xs = [p[0] for p in st["points"]]
-            ys = [p[1] for p in st["points"]]
-            self.assertGreaterEqual(max(xs) - min(xs), 0.9 * SIZE[0])
-            self.assertLessEqual(max(ys) - min(ys), 0.5)
+        ground = [s for s in self.strokes if s["what"] == "地面"]
+        self.assertEqual(len(ground), 1)
+        xs = [p[0] for p in ground[0]["points"]]
+        ys = [p[1] for p in ground[0]["points"]]
+        self.assertGreaterEqual(max(xs) - min(xs), 0.9 * SIZE[0])
+        self.assertLessEqual(max(ys) - min(ys), 0.5)
+        # 目の高さは水平な線で、人物の後ろを通るので人物の上でだけ切れる（肩や胸を真横に横切らない）。切れ目のほかは絵の幅いっぱい
+        eyes = [s for s in self.strokes if s["what"] == "目の高さ"]
+        self.assertTrue(eyes)
+        rows = {round(p[1], 1) for s in eyes for p in s["points"]}
+        self.assertEqual(len(rows), 1, rows)
+        eye = rows.pop()
+        body = np.asarray(self.frame["mask"], bool)[int(round(eye))]
+        covered = np.zeros(SIZE[0], bool)
+        for s in eyes:
+            a, b = int(round(s["points"][0][0])), int(round(s["points"][-1][0]))
+            covered[min(a, b):max(a, b) + 1] = True
+            self.assertFalse(body[min(a, b):max(a, b) + 1].any(), (a, b))   # 線は人物の上を通らない
+        lw = eyes[0]["width"]
+        near_body = np.zeros(SIZE[0], bool)
+        for x in np.nonzero(body)[0]:
+            near_body[max(0, int(x - 3 * lw - 2)):int(x + 3 * lw + 3)] = True
+        self.assertTrue((covered | near_body).all(), np.nonzero(~(covered | near_body))[0][:10])
         # 地平線の無い絵の目の高さは、首の付け根の少し下（調べ物の決まり）。顔の目の行（頭の十字・横）に重ねない
-        eye = [s for s in self.strokes if s["what"] == "目の高さ"][0]["points"][0][1]
         H = self.frame["head_h"]
         self.assertAlmostEqual(eye, self.frame["neck"][1] + atari_strokes.EYE_BELOW_NECK * H, delta=1)
         cross = [s for s in self.strokes if s["what"] == "十字・横"][0]["points"][0][1]
         self.assertGreater(abs(eye - cross), 0.3 * H, (eye, cross))
         self.assertTrue(any("目の高さ" in a for a in self.info["assumed"]), self.info["assumed"])
         # 地面は足の裏（人形の靴の下の端は足首 + 16）。靴を横切らない
-        ground = [s for s in self.strokes if s["what"] == "地面"][0]["points"][0][1]
+        g = ys[0]
         sole = max(STAND["right_ankle"][1], STAND["left_ankle"][1]) + 16
-        self.assertGreaterEqual(ground, sole - 2, (ground, sole))
-        self.assertLessEqual(ground, sole + 0.1 * H, (ground, sole))
+        self.assertGreaterEqual(g, sole - 2, (g, sole))
+        self.assertLessEqual(g, sole + 0.1 * H, (g, sole))
 
-    def test_no_vanishing_lines_without_background_lines(self):
-        """背景から消失点を測れない（白い紙）ときは、消失点への線も仮の床の箱も引かず（想像でパースを作らない）、
-        記録の perspective の drawn にも消失点を入れず、引かなかった訳を残す（記録と絵を食い違わせない）"""
-        self.assertFalse([s for s in self.strokes if s["what"] in ("消失点への線", "箱の縦")])
+    def test_assumed_floor_box_stays_around_the_feet(self):
+        """背景から消失点を測れない（白い紙）ときは、両足の入る 4 辺の床の四角と、その横の辺を消失点へ向かって伸ばした線を、
+        足元の周りだけに引き、仮に置いた物として残す。消失点は目の高さの線の上。箱の縦は人物の箱の外の縦の線。
+        記録の perspective の drawn には測った消失点（vanish）を入れず、床（floor）を入れる（記録と絵を食い違わせない）"""
+        H = self.frame["head_h"]
+        floor = self.info["perspective"]["floor"]
+        self.assertEqual(floor["source"], "assumed")
+        self.assertTrue(any("床の四角" in a for a in self.info["assumed"]), self.info["assumed"])
+        self.assertIn("floor", self.info["perspective"]["drawn"])
         self.assertNotIn("vanish", self.info["perspective"]["drawn"])
-        self.assertIn("消失点への線", self.info["unread"])
-        drawn = {"目の高さ": "eye_level", "地面": "ground"}
+        eye = [s for s in self.strokes if s["what"] == "目の高さ"][0]["points"][0][1]
+        self.assertAlmostEqual(floor["vanishing_point"][1], eye, delta=1)
+        fl, front, fr = floor["front"]
+        back = floor["back"][1]
+        for s in ("右", "左"):   # 両足が床の四角の中
+            a = self.frame["ankles"][s]
+            self.assertTrue(fl < a[0] < fr, (s, a, floor))
+        self.assertGreater(front, self.frame["feet_y"] - 1)
+        self.assertLess(back, self.frame["feet_y"])
+        vp = floor["vanishing_point"]
+        lines = [s for s in self.strokes if s["what"] == "消失点への線"]
+        self.assertEqual(len(lines), 2)
+        for st in lines:
+            pts = st["points"]
+            for x, y, _p in pts:   # 足元の周りだけ（膝より上へ伸ばさない）
+                self.assertGreaterEqual(y, back - atari_strokes.TOWARD_MOST * H - 1, (x, y))
+            (x0, y0, _), (x1, y1, _) = pts[0], pts[-1]   # 伸ばすと消失点を通る
+            t = (vp[1] - y0) / (y1 - y0)
+            self.assertAlmostEqual(x0 + (x1 - x0) * t, vp[0], delta=2)
+        bx0, _by0, bx1, _by1 = self.frame["subject_box"]
+        for st in [s for s in self.strokes if s["what"] == "箱の縦"]:
+            xs = {round(p[0], 1) for p in st["points"]}
+            self.assertEqual(len(xs), 1)
+            x = xs.pop()
+            self.assertTrue(x < bx0 or x > bx1, (x, bx0, bx1))
+        drawn = {"目の高さ": "eye_level", "地面": "ground", "床の四角": "floor"}
         self.assertEqual(sorted(self.info["perspective"]["drawn"]),
                          sorted(v for k, v in drawn.items() if k in {s["what"] for s in self.strokes}))
+
+    def test_head_is_a_tall_ellipse_near_the_measured_head(self):
+        """頭の丸は縦長の楕円（横/縦 ≤ 0.9）で、大きさは測った頭の ±15% の内。髪の広がりで横長に測れても横長にしない"""
+        pts = [s for s in self.strokes if s["what"] == "頭の丸"][0]["points"]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        w, h = max(xs) - min(xs), max(ys) - min(ys)
+        self.assertLessEqual(w / h, atari_strokes.HEAD_TALL + 0.02, (w, h))
+        for width, height in ((60.0, 50.0), (50.0, 50.0), (40.0, 60.0)):   # 横長・正円・縦長に測れた頭
+            rx, ry = atari_strokes.head_radii(width, height)
+            self.assertLessEqual(rx / ry, atari_strokes.HEAD_TALL + 1e-6, (width, height, rx, ry))
+            self.assertGreaterEqual(2 * rx, (1 - atari_strokes.HEAD_FIT) * width - 1e-6)
+            self.assertLessEqual(2 * ry, (1 + atari_strokes.HEAD_FIT) * height + 1e-6)
 
     def test_head_ticks_are_one_head_apart(self):
         H = self.frame["head_h"]
@@ -472,12 +562,17 @@ class NoPointsTest(unittest.TestCase):
         # 外形の線を描いた順につないだ輪が、胴の中の 1 点の周りを何周するか（巻き数）。1 重なら 1 周、ずらして 2 回描けば 2 周
         ys, xs = np.nonzero(color_mask(base, COAT))
         cx, cy = float(xs.mean()), float(ys.mean())
-        ring = [(x, y) for st in outline for x, y, _p in st["points"]]
-        turn = 0.0
-        for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
-            d = math.atan2(y1 - cy, x1 - cx) - math.atan2(y0 - cy, x0 - cx)
-            turn += (d + math.pi) % (2 * math.pi) - math.pi
-        self.assertEqual(round(abs(turn) / (2 * math.pi)), 1, turn)
+        # 線ごとに数え、胴を囲む線が 1 本だけで、その線が 1 周だけ（靴など主線で切れた欠片の輪は胴を囲まないので 0 周）
+        turns = []
+        for st in outline:
+            ring = [(x, y) for x, y, _p in st["points"]]
+            turn = 0.0
+            for (x0, y0), (x1, y1) in zip(ring, ring[1:] + ring[:1]):
+                d = math.atan2(y1 - cy, x1 - cx) - math.atan2(y0 - cy, x0 - cx)
+                turn += (d + math.pi) % (2 * math.pi) - math.pi
+            turns.append(round(abs(turn) / (2 * math.pi)))
+        self.assertEqual(sorted(turns)[-1], 1, turns)
+        self.assertEqual(turns.count(1), 1, turns)
 
 
 class PointsClean(Clean):
@@ -550,6 +645,63 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         base = self.seen[0]
         self.assertEqual(sum(1 for im in self.seen if im is base), 1, len(self.seen))
 
+    def test_model_and_check_calls_stay_as_before(self):
+        """ラフ画とアタリをストロークにしても、模型と検品を呼ぶ回数は前の版（d42ea5a）と同じ。
+        ラフ画とアタリは体の点から人物の骨組み（figure）で描く"""
+        calls = {}
+
+        class Counting(PointsClean):
+            pass
+        for name in ("points", "hands", "pose", "request", "body"):
+            def wrap(name, real):
+                def f(cls, image, *a, **k):
+                    calls[name] = calls.get(name, 0) + 1
+                    return real.__func__(cls, image, *a, **k) if hasattr(real, "__func__") else real(image, *a, **k)
+                return classmethod(f)
+            setattr(Counting, name, wrap(name, getattr(PointsClean, name)))
+        painter = Rec()
+        with TemporaryDirectory() as d:
+            got = phases.draw(painter, P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Counting)
+        self.assertEqual(calls, {"body": 5, "hands": 4, "points": 5, "pose": 7, "request": 8})
+        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 4)
+        nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
+        self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
+        self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
+
+    def test_progress_says_measuring_after_the_model_paints(self):
+        """模型が土台を描き終えたら、進みの行を「土台の絵を測る」に替え、そのあと「鉛筆の線を決める」に替える"""
+        said = []
+
+        class Marking(Rec):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                said.append("<模型が描く>")
+                return super().paint(prompt, seed, on_step=on_step, **kw)
+
+        with TemporaryDirectory() as d:
+            phases.draw(Marking(), P, 7, (64, 96), Path(d) / "k", say=said.append, checks=PointsClean)
+        first = said.index("<模型が描く>")
+        measure = [k for k, m in enumerate(said) if "土台の絵を測る" in m]
+        lines_ = [k for k, m in enumerate(said) if "鉛筆の線を決める" in m]
+        self.assertTrue(measure and lines_, said[first:first + 6])
+        self.assertGreater(measure[0], first)
+        self.assertGreater(lines_[0], measure[0])
+
+    def test_atari_mend_saves_the_color_pencil_picture(self):
+        """アタリを直した回に保存する工程の絵は色鉛筆の線の絵（鉛筆の下描きの人形ではない）"""
+        class Broken(PointsClean):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
+
+        with TemporaryDirectory() as d:
+            got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Broken)
+            rows = [r for r in got["history"] if r["phase"] == "アタリ"]
+            mends = [m["image"] for r in rows for m in r.get("mends", []) if m.get("image")]
+            self.assertTrue(mends, rows)
+            for path in mends:
+                a = np.asarray(Image.open(path).convert("RGB"), dtype=np.int16)
+                self.assertGreater(int((a[..., 2] - a[..., 0]).max()), 40, path)   # 水色の色鉛筆の線がある
+
     def test_base_is_not_called_rough_while_the_model_paints(self):
         """模型が土台を描いている間は「ラフ画を描いています」と言わない。鉛筆が描くときに言う"""
         said = []
@@ -587,6 +739,24 @@ class StrokeRenderTest(unittest.TestCase):
         self.assertGreater(int((blue[..., 2] - blue[..., 0]).max()), 40)   # 水色の線
         self.assertGreater(float((a.min(axis=2) > 240).mean()), 0.8)   # 地は白い紙
 
+
+    def test_stages_follow_the_drawing_order(self):
+        """stage_cuts は何の線かの変わり目で区切り、最後は最後のストローク。stages は区切りごとに線が増えていく絵"""
+        from atelier.paint import stroke_render
+        whats = ["動きの線"] * 2 + ["胴"] * 3 + ["右袖"] * 2 + ["顔"]
+        strokes = [{"tool": "pencil", "color": (90, 90, 90), "width": 3.0, "what": w,
+                    "points": [(10, 8 + 9 * k, 0.6), (110, 8 + 9 * k, 0.6)]} for k, w in enumerate(whats)]
+        cuts = stroke_render.stage_cuts(strokes)
+        self.assertEqual(cuts, [1, 4, 6, 7])
+        self.assertEqual(len(stroke_render.stage_cuts(strokes * 4, most=3)), 3)
+        self.assertEqual(stroke_render.stage_cuts(strokes * 4, most=3)[-1], len(strokes) * 4 - 1)
+        pics = stroke_render.stages(strokes, (120, 80), cuts)
+        dark = [int((np.asarray(p.convert("L")) < 200).sum()) for p in pics]
+        self.assertEqual(len(pics), 4)
+        self.assertEqual(dark, sorted(dark))
+        self.assertLess(dark[0], dark[-1])
+        last = np.asarray(stroke_render.render(strokes, (120, 80)).convert("L"), dtype=np.int16)
+        self.assertLess(float(np.abs(np.asarray(pics[-1].convert("L"), dtype=np.int16) - last).mean()), 1.0)
 
 if __name__ == "__main__":
     unittest.main()
