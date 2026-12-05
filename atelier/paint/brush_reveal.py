@@ -880,7 +880,7 @@ def strokes(before: Image.Image | None, after: Image.Image, n: int = 18, work_si
 class Player:
     """キャンバスの上で筆の運びを再生する。canvas は atelier/paint/canvas.py の Canvas。
     見せている途中に次の絵が届いたら、今の絵を描き切ってから、届いた順に 1 枚ずつ見せる（待ち行列）。
-    途中の絵（keep=True）は待ち行列に最新の 1 枚だけを置き、描き上がった絵（keep=False）が届いたら待っていた途中の絵を捨てる。
+    描き上がった絵（keep=False）が届いたら、待っていた途中の絵（keep=True）は捨てる。
     描く側（裏の糸）は見せ終わりを待たない。待ちが 2 枚以上たまったら、筆を速めて追い付く。
     keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。True は途中の絵で、最後に重ね絵として残す"""
 
@@ -971,12 +971,7 @@ class Player:
                     # 途中の絵の最後の形（self.final）から始めると、筆の途中で絵が一度に入れ替わって見えた
                     self._start(self.on_screen(), after, keep)
                     return
-            elif self._pending and self._pending[-1][1]:
-                # 途中の絵は次々届く。待っている途中の絵は最新の 1 枚だけにし、今の運びを描き切ったら最新の途中の絵を見せる。
-                # 前は見せている間に届いた途中の絵を窓が全部捨て、線画の途中の様子が 1 枚しか画面に出なかった
-                self._pending[-1] = (after, keep)
-                return
-            # 届いた順に並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
+            # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
             self._pending.append((after, keep))
             return

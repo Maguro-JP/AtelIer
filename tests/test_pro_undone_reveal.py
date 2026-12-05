@@ -94,6 +94,8 @@ class UndoneTurnTest(RP.Base):
         patches.append(mock.patch.object(br.Player, "finish", spy_finish))
         patches[-1].start()
         self.addCleanup(patches[-1].stop)
+        # 開いていた作業ファイルの保存先。新しく描いた絵を置いたら外す（残すと、保存で作業ファイルを新しい絵で上書きする）
+        w.project_path = str(self.d / "opened.atelier")
         with RP.Watch(w) as seen:
             self.start()
             seen.clear()

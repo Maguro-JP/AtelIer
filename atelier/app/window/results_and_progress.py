@@ -49,11 +49,10 @@ class ResultsAndProgressMixin:
             self._reveal_end()
             self.canvas.show_overlay(q)
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
-        # 筆が動いている間に届いた途中の絵は捨てずに筆へ渡す。筆は今の運びを描き切ってから最新の 1 枚を見せる
-        # （待つのは最新の 1 枚だけ。工程の絵が届けば、待っていた途中の絵は捨てる。brush_reveal の Player.show）。
-        # 前は筆が動いている間の途中の絵を全部捨て、本物の模型で何十枚も届く線画の途中の様子が 1 枚しか画面に出なかった
+        # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない
+        # （筆の待ち行列に途中の絵を溜めると、ノイズの多い途中の絵の長い運びが積み重なり、筆が今の工程から遅れる）
         player = getattr(self, "_phase_player", None)
-        if not pro:
+        if not pro or (player is not None and player.active()):
             pass
         else:
             try:
@@ -84,6 +83,7 @@ class ResultsAndProgressMixin:
         レイヤーは初めの 1 回だけ「元に戻す」に積んで足し（元に戻すで消せる。元の絵には触らない）、2 回目からは中身だけを差し替える"""
         import os
         import tempfile
+        from PIL import Image
         from atelier.app.window.image_convert import qimage_to_pil
         canvas = self.canvas
         name = f"{self.WORK_LAYER}（工程 {tag.get('no', '')}/{tag.get('need', '')}「{tag.get('phase', '')}」）"
@@ -102,7 +102,11 @@ class ResultsAndProgressMixin:
                 fd, tmp = tempfile.mkstemp(suffix=".png")
                 os.close(fd)
                 try:
-                    img.save(tmp)
+                    # 2 回目からの差し替えと同じく、キャンバス全体に合わせて置く。比を保って置くと（add_image_layer）、
+                    # 工程の絵の縦横の比がキャンバスと違うときに横が透明に残り、前の絵が作業用のレイヤーの横に見えた。
+                    # 1 回目と 2 回目で置き方が違うと、絵の位置も跳ねた
+                    cw, ch = canvas.size_px()
+                    (img.convert("RGBA").resize((cw, ch), Image.LANCZOS) if img.size != (cw, ch) else img).save(tmp)
                     canvas.place_result(tmp, name)
                 finally:
                     os.remove(tmp)

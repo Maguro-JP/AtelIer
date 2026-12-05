@@ -1,17 +1,15 @@
-"""Pro モードで描いている間に、筆（atelier/paint/brush_reveal.py の Player）が途中の絵を追い続けるかを確かめる。
+"""Pro モードで描いている間の筆（atelier/paint/brush_reveal.py の Player）と作業用のレイヤーが、本物の回の形で崩れないかを確かめる。
 
-本物の模型の回は、偽の模型の試験と違い、1 回の描きに何分もかかり、途中の絵が何十枚も続けて届く。
-筆の 1 回の運び（ノイズの多い途中の絵では何秒〜何十秒）より速く途中の絵が届くので、
-前は筆が動いている間に届いた途中の絵を窓が全部捨て、線画の途中の様子が 1 枚しか画面に出なかった。
-また、途中の絵を見せている所に描き上がった工程の絵が届くと、筆の途中で絵が途中の絵の最後の形に一度に入れ替わった。
+本物の模型の回は、偽の模型の理想の回と違う。
+- 拡散の途中の絵はノイズの多い絵で、運びの計算に何十秒もかかる。計算が済むまで画面には移りの出発点の絵が見えている。
+  そこへ描き上がった工程の絵が届いて途中の絵の運びを打ち切るとき、途中の絵の最後の形から始めると、
+  一度も画面に出ていないノイズの絵が筆の途中でいきなり出る。
+- 工程の絵の縦横の比はキャンバスと揃わないことがある（模型の描く大きさは 64 の倍数に丸める）。
 
-窓・描き手（Studio）・工程（phases）は本物で、絵の模型と検品だけを偽物にする。偽の模型は、線画を描く 1 回で
-途中のノイズの絵を続けて渡し、筆がその最新の 1 枚を描き始めるまで返さない（本物の何分もかかる 1 回の代わり）。
+窓とキャンバスは本物で、運びの計算の糸だけを止める（計算が済まない間の、本物の回で 30 秒以上続いた状態を作る）。
 """
 import os
 import sys
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -22,14 +20,9 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT))
 
 import numpy as np  # noqa: E402
-from PIL import Image, ImageChops  # noqa: E402
+from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
-from tests import test_phases as TP  # noqa: E402
 from tests import test_reveal_pro_only as RP  # noqa: E402
-from tests.test_draw import wait_bg  # noqa: E402
-
-PREVIEWS = 10     # 線画の 1 回で渡す途中の絵の数
-WAIT_LAST = 90.0  # 最新の途中の絵を筆が描き始めるまで、偽の模型が返さずに待つ秒の上限
 
 
 def noise(size, seed):
@@ -37,126 +30,19 @@ def noise(size, seed):
     return Image.fromarray(rng.integers(0, 256, (size[1], size[0], 3), dtype=np.uint8), "RGB")
 
 
-class SlowLinePainter(TP.Painter):
-    """途中の絵を渡せる描き（線画）では、ノイズの途中の絵を PREVIEWS 枚、0.05 秒おきに渡し、
-    筆が最後の 1 枚を描き始めるまで（started が立つまで）返さない。ほかの描きはすぐ返す"""
-
-    def __init__(self):
-        super().__init__()
-        self.entered = threading.Event()
-        self.gate = threading.Event()
-        self.gate.set()
-        self.sent = []            # 渡した途中の絵（id）
-        self.started = threading.Event()
-        self.waited = None        # 最後の途中の絵を筆が描き始めるまで待った秒（待ちきれなければ None）
-
-    def paint(self, prompt, seed, on_step=None, **kw):
-        pv = kw.get("on_preview")
-        if pv is None or self.sent:
-            return super().paint(prompt, seed, on_step=on_step, **{k: v for k, v in kw.items() if k != "on_preview"})
-        size = kw.get("size") or (64, 96)
-        for i in range(PREVIEWS):
-            im = noise(size, seed * 100 + i)
-            self.sent.append(id(im))
-            self.last = im
-            pv(im)
-            time.sleep(0.05)
-        t0 = time.time()
-        if self.started.wait(WAIT_LAST):
-            self.waited = time.time() - t0
-        return super().paint(prompt, seed, on_step=on_step, **{k: v for k, v in kw.items() if k != "on_preview"})
-
-    def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-        return self.paint(prompt, seed, on_step=on_step, base=image, strength=strength, size=image.size, on_preview=on_preview)
+def stripes(size):
+    """前の絵の代わり（縦の縞）"""
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    for x in range(0, size[0], 40):
+        d.rectangle((x, 0, x + 19, size[1]), fill=(30, 120, 200))
+    return im
 
 
-class LinePreviewsReachBrushTest(RP.Base):
-    """線画の途中の絵が筆の運びより速く届いても、筆は捨てずに最新の途中の絵まで描き進める"""
-    painter_class = SlowLinePainter
+class CutFromScreenTest(RP.Base):
+    """途中の絵の運びの計算が済まないうちに描き上がった工程の絵が届いたら、画面に見えている絵から移る"""
 
-    def test_latest_preview_is_drawn_after_the_current_stroke(self):
-        from atelier.ai import phase_tools as pt
-        from atelier.ai import phases
-        from atelier.app.settings import PRECISE
-        from atelier.paint import brush_reveal as br
-        w = self.w
-        self.way(PRECISE)
-        C, _ = TP.checks(False)
-        ps = [mock.patch.object(w, "_keep_original", lambda x: x),
-              mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
-        ps += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose")]
-        ps += [mock.patch.object(phases.Checks, "hands", staticmethod(RP.hands_on_figure()))]
-        starts = []
-        start = br.Player._start
-        painter = self.painter
-
-        def spy_start(player, before, after, keep):
-            starts.append((id(after), bool(keep)))
-            if keep and getattr(painter, "last", None) is after:
-                painter.started.set()
-            return start(player, before, after, keep)
-        ps.append(mock.patch.object(br.Player, "_start", spy_start))
-        for p in ps:
-            p.start()
-            self.addCleanup(p.stop)
-        w.mode.setCurrentIndex(0)
-        w.entry.setText("1girl, red scarf")
-        from PySide6.QtCore import Qt
-        from PySide6.QtTest import QTest
-        QTest.mouseClick(w.button, Qt.LeftButton)
-        end = time.time() + 900
-        while w.thread is not None and time.time() < end:
-            self.pump(50)
-        self.assertIsNone(w.thread, "Pro モードの回が終わらない")
-        wait_bg(self.qapp, w)
-        self.assertEqual(self.failed, [])
-        self.assertEqual(len(painter.sent), PREVIEWS, "線画で途中の絵を渡していない（試験の組み立ての誤り）")
-        kept = [a for a, keep in starts if keep and a in painter.sent]
-        self.assertTrue(painter.started.is_set(),
-                        f"筆が動いている間に届いた途中の絵を捨て、最新の途中の絵を描かなかった（描き始めた途中の絵 {len(kept)} 枚）")
-        self.assertGreaterEqual(len(kept), 2, "線画の途中の絵を 1 枚しか筆で描いていない")
-        self.assertLess(len(kept), PREVIEWS, "途中の絵を 1 枚ずつ全部並べた（待つのは最新の 1 枚だけのはず）")
-        # 回のあとは、置いた絵がそのまま見える（重ね絵が残らない）
-        player = w._phase_player
-        player.timer.setInterval(1)
-        self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
-        self.pump(30)
-        self.assertFalse(RP.overlay_on(w))
-        self.assert_canvas_is(Image.open(w.images[-1]), "Pro モードの回の結果")
-
-
-class PlayerQueueTest(RP.Base):
-    """Player の待ち行列: 途中の絵は最新の 1 枚だけ待たせ、描き上がった絵が届いたら古い途中の絵を捨てる。
-    途中の絵の運びを打ち切るときは、画面に見えている所から描き上がった絵へ移る"""
-    painter_class = SlowLinePainter
-
-    def player(self):
-        from atelier.paint.brush_reveal import Player
-        p = Player(self.w.canvas)
-        self.addCleanup(p.finish)
-        return p
-
-    def wait_drawing(self, p, why):
-        self.wait(lambda: p.plan is not None and 0.05 < p.t < 0.9, why, 60)
-
-    def test_only_latest_preview_waits(self):
-        size = self.w.canvas.size_px()
-        white = Image.new("RGB", size, "white")
-        p = self.player()
-        a, b, c = noise(size, 1), noise(size, 2), noise(size, 3)
-        p.show(white, a, keep=True)
-        self.assertTrue(p.active())
-        p.show(None, b, keep=True)
-        p.show(None, c, keep=True)
-        self.assertEqual([(id(x), k) for x, k in p._pending], [(id(c), True)], "途中の絵を全部並べた（最新の 1 枚だけを待たせる）")
-        done = ImageChops.invert(white)
-        p.show(None, done, keep=False)
-        # 描き上がった絵が届いたら、待っていた途中の絵は捨て、今の途中の絵の運びを打ち切って描き上がった絵へ移る
-        self.assertEqual(list(p._pending), [])
-        self.assertIs(p.final, done)
-        self.assertFalse(p.keep)
-
-    def test_cut_starts_from_what_is_on_screen(self):
+    def test_cut_before_plan_starts_from_what_is_on_screen(self):
         from atelier.paint import brush_reveal as br
         size = self.w.canvas.size_px()
         white = Image.new("RGB", size, "white")
@@ -166,19 +52,59 @@ class PlayerQueueTest(RP.Base):
         def spy_plan(before, after, *a, **k):
             befores.append(before)
             return real(before, after, *a, **k)
-        with mock.patch.object(br, "Plan", spy_plan):
-            p = self.player()
-            a = noise(size, 7)
-            p.show(white, a, keep=True)
-            self.wait_drawing(p, "途中の絵の運びが始まらない")
-            self.pump(50)
-            done = ImageChops.invert(white)
+        p = br.Player(self.w.canvas)
+        self.addCleanup(p.finish)
+        a = noise(size, 7)
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            p.show(white, a, keep=True)   # ノイズの途中の絵。運びの計算は終わらない（糸を止めている）
+        self.assertTrue(p.active())
+        self.assertLess(p.t, 0)
+        done = ImageChops.invert(white)
+        # 描き上がった絵の運びの計算はその場で済ませる（どの絵から移ったかを見る）
+        with mock.patch.object(br, "Plan", spy_plan), \
+                mock.patch("atelier.paint.brush_reveal.threading.Thread.start", lambda th: th.run()):
             p.show(None, done, keep=False)
-            self.wait(lambda: len(befores) >= 2, "描き上がった絵の運びが始まらない", 30)
-        start = np.asarray(befores[-1].convert("RGB"))
+        self.assertEqual(len(befores), 1, "描き上がった絵の運びが始まらない")
+        start = np.asarray(befores[0].convert("RGB"))
         self.assertFalse(np.array_equal(start, np.asarray(a)),
-                         "途中の絵の最後の形から描き上がった絵へ移った（筆の途中で絵が一度に入れ替わる）")
-        self.assertFalse(np.array_equal(start, np.asarray(white)), "筆が描き込んだ所を捨てて、白から描き直した")
+                         "画面に一度も出ていないノイズの途中の絵から描き上がった絵へ移った（筆の途中でノイズの絵がいきなり出る）")
+        self.assertTrue(np.array_equal(start, np.asarray(white)), "画面に見えていた絵から移っていない")
+        self.assertIs(p.final, done)
+        self.assertFalse(p.keep)
+
+
+class WorkLayerCoversCanvasTest(RP.Base):
+    """工程の絵の縦横の比がキャンバスと違っても、作業用のレイヤーはキャンバス全体を覆い、前の絵が横に見えない"""
+
+    def test_narrow_stage_picture_covers_the_whole_canvas(self):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        self.open_picture(stripes((1200, 1600)), "before.png")
+        self.assertEqual(w.canvas.size_px(), (1200, 1600))
+        line = Image.new("RGB", (768, 1152), "white")   # 2:3。キャンバスは 3:4 なので、比を保って置くと右に隙間が出る
+        ImageDraw.Draw(line).ellipse((200, 200, 560, 900), outline="black", width=6)
+        w.show_phase_work(line, {"no": 31, "need": 52, "phase": "線画"})
+        player = w._phase_player
+        player.finish()
+        self.pump(30)
+        layer = w._work_layer
+        self.assertIs(w.canvas.layers[-1], layer)
+        alpha = np.asarray(qimage_to_pil_rgba(layer.image))[..., 3]
+        self.assertEqual(int(alpha.min()), 255, "作業用のレイヤーに透明な所があり、下の前の絵が見えている")
+        got = np.asarray(RP.flat(w).convert("RGB"))
+        right = got[:, 1150:]
+        self.assertFalse(((right[..., 2] > 150) & (right[..., 0] < 80)).any(), "右の端に前の縞の絵が残っている")
+        # 2 回目に差し替えるときと同じ形（キャンバス全体に合わせる）で置く。1 回目と 2 回目で絵の位置が跳ねない
+        col = line.copy()
+        ImageDraw.floodfill(col, (380, 550), (200, 60, 60))
+        first = got.copy()
+        w.show_phase_work(col, {"no": 34, "need": 52, "phase": "下塗り"})
+        w._phase_player.finish()
+        self.pump(30)
+        second = np.asarray(RP.flat(w).convert("RGB"))
+        ys, xs = np.nonzero(first.min(axis=2) < 60)        # 1 回目の黒い線
+        ys2, xs2 = np.nonzero(second.min(axis=2) < 60)     # 2 回目の黒い線
+        self.assertLess(abs(int(xs.max()) - int(xs2.max())), 12, "1 回目と 2 回目で線の位置が跳ねた")
 
 
 class StepCountTest(unittest.TestCase):
