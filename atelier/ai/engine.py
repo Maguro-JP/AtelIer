@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2170,25 +2171,21 @@ class Studio:
 
     proposal = False   # 案を並べて選ぶ回か。窓の描くワーカーが 1 回の間だけ立てる（案は描くだけで、検品と直しをしない）
 
-    def draw(self, text: str, seed: int, on_status=None, base=None, strength: float = 1.0, size=None,
-             on_preview=None, style: str = "", reference=None, ref_scale: float = 0.6, meta: dict | None = None,
-             resume: bool = False, on_base=None) -> tuple[str, Path]:
+    @contextmanager
+    def _character_painter(self):
+        """人物の禁止ワードと LoRA を、描く今回だけ描き手に入れる。"""
         ch = self.character
         if not ch:
-            return self._draw(text, seed, on_status, base, strength, size, on_preview, style, reference, ref_scale, meta, resume=resume, on_base=on_base)
-        # 人物の禁止ワードと LoRA は、この 1 回のあいだだけ描き手に入れ、終わったら元に戻す
+            yield
+            return
         p = self.painter
         avoid0, lora0 = getattr(p, "avoid", None), getattr(p, "lora", None)
-        if ch.get("negative") and avoid0 is not None:
-            p.avoid = ", ".join(x for x in (avoid0, ch["negative"]) if x)
-        if ch.get("lora") and lora0 is not None and not lora0:
-            p.lora = ch["lora"]
-        if reference is None and ch.get("reference") is not None:
-            from atelier.models.catalog import family as fam, image_model
-            if fam(image_model(getattr(p, "model", "")).family).reference:
-                reference = ch["reference"]
         try:
-            return self._draw(text, seed, on_status, base, strength, size, on_preview, style, reference, ref_scale, meta, resume=resume, on_base=on_base)
+            if ch.get("negative") and avoid0 is not None:
+                p.avoid = ", ".join(x for x in (avoid0, ch["negative"]) if x)
+            if ch.get("lora") and lora0 is not None and not lora0:
+                p.lora = ch["lora"]
+            yield
         finally:
             if avoid0 is not None:
                 p.avoid = avoid0
@@ -2196,9 +2193,19 @@ class Studio:
                 p.lora = lora0
             q = self.painter
             if q is not p and avoid0 is not None and hasattr(q, "avoid"):
-                # おまかせ・お気に入りで描き手を替えると、新しい描き手は人物の禁止ワードを足した物を引き継ぐ。
-                # 前の描き手だけを戻すと、人物の禁止ワードが新しい描き手に残り、次の頼みから毎回模型に渡った
+                # おまかせ・お気に入りで替えた描き手にも、人物の禁止ワードを残さない
                 q.avoid = avoid0
+
+    def draw(self, text: str, seed: int, on_status=None, base=None, strength: float = 1.0, size=None,
+             on_preview=None, style: str = "", reference=None, ref_scale: float = 0.6, meta: dict | None = None,
+             resume: bool = False, on_base=None) -> tuple[str, Path]:
+        ch = self.character or {}
+        with self._character_painter():
+            if reference is None and ch.get("reference") is not None:
+                from atelier.models.catalog import family as fam, image_model
+                if fam(image_model(getattr(self.painter, "model", "")).family).reference:
+                    reference = ch["reference"]
+            return self._draw(text, seed, on_status, base, strength, size, on_preview, style, reference, ref_scale, meta, resume=resume, on_base=on_base)
 
     def _reset_draw_record(self):
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）
@@ -2714,8 +2721,10 @@ class Studio:
         try:
             if hasattr(self.painter, "on_note"):
                 self.painter.on_note, self.painter.partial_dir = say, self.out
-            return self._draw_phases(text, seed, job.get("style", ""), tuple(job["size"]) if job.get("size") else None,
-                                     say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key)
+            # 再開する模型を選んだ後で人物の設定を掛ける。選んでいた模型には残さない。
+            with self._character_painter():
+                return self._draw_phases(text, seed, job.get("style", ""), tuple(job["size"]) if job.get("size") else None,
+                                         say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key)
         finally:
             painter = self.painter
             if painter is not prev:
