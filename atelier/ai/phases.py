@@ -381,6 +381,30 @@ def _parts_missing(res) -> bool:
     return bool(res.get("missing_part")) or "部品がありません" in why or "模型がありません" in why
 
 
+def _face_ok(res) -> bool:
+    """手・足・顔の検品（hand_check）で、動物・人型ロボット・架空の生き物の顔か足を読めたか。
+    手の模型は人専用で、動物には手が無いので、手を読めないことは読めない訳にしない"""
+    return bool(res.get("readable")) or bool(res.get("faces")) or bool(res.get("feet")) \
+        or bool((res.get("face") or {}).get("readable"))
+
+
+def _parts_hopeless(kind, req, res=None) -> list[tuple[str, str]]:
+    """工程の検品が読めなかった訳のうち、部品が無くて読めなかった検品（検品の名前, 訳）。絵を直しても描き直しても
+    読めないので、直す工程に回さない。拾うのは、その検品のせいで絵が読めないことになる物だけ: 頼んだ物の検品、
+    人なら手の検品、動物・人型ロボット・架空の生き物なら顔も足も読めなかったときの顔の検品。顔の検品の訳は
+    手の検品の結果の中（face）にあり、上の reason には出ない。人の顔の検品の部品が無いだけのときは入れない
+    （人の絵の読めるかは手の検品で決まる。入れると、別の訳で読めない絵まで部品の無さにして、直さずに残してしまう）"""
+    out = []
+    if _parts_missing(req):
+        out.append(("request", str(req.get("reason"))))
+    if isinstance(res, dict):
+        if kind == "person" and _parts_missing(res):
+            out.append(("hands", str(res.get("reason"))))
+        elif kind == "face" and not _face_ok(res) and _parts_missing(res.get("face")):
+            out.append(("face", str(res["face"].get("reason"))))
+    return out
+
+
 def _people(req: dict) -> list[str]:
     if not req.get("readable"):
         return []
@@ -815,10 +839,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws = _people(req) + _missing(req) + _extra(req) + _duplicates(req) + _fictional(req) + _inventory(req)
         kind = subject_kind(st["prompt"], req)
         st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
+        # 手・足・顔の崩れは、手の検品の readable に関係なく数える（shape_of と同じ）。readable は「形を読めた手が 1 つでも
+        # あるか」なので、見つけた手が全部読めない絵や手の写っていない絵で偽になる。そこで崩れを捨てると、読めない手も
+        # 読めた顔・足の崩れも数えず、土台と最後の比べ・アタリの候補の順位で、手を読めない絵ほど崩れが軽く見えた
         if kind == "person":
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
-            if res.get("readable"):
-                flaws += list(res.get("bad", []))
+            flaws += list(res.get("bad", []))
             if full:
                 # 体の検品の使い回しは _Safe のキャッシュ（SAME_CHECKS に body を含む）が担う。同じ絵は 2 度読まない
                 bd = checks.body(img, st["prompt"], tags=req.get("read"))
@@ -826,8 +852,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     flaws += list(bd.get("bad", []))
         elif kind == "face":
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
-            if res.get("readable"):
-                flaws += _face_bad(res)
+            flaws += _face_bad(res)
         d = pt.dust(img)
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
@@ -854,6 +879,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [], "、".join(r for _n, r in broken)
             if _parts_missing(res):
                 return [], str(res.get("reason"))
+            face_missing = [r for _n, r in _parts_hopeless(kind, None, res)] if kind == "face" else []
+            if face_missing:
+                # 動物などの顔の検品の部品が無い。訳は手の検品の結果の中（face）にだけあるので、上の見分けでは拾えず、
+                # 部品の無さを絵の崩れにして、種を替えた土台の描き直しを見張りが止めるまで続けていた
+                return [], "、".join(face_missing)
             return [items.UNREADABLE + "（手・足・顔）"], None
         return (list(res.get("bad", [])) if kind == "person" else _face_bad(res)), None
 
@@ -882,7 +912,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             stop()
             flaws, broken = base_parts(raw)
             if broken:
-                say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
+                if tell_broken([broken]):   # 同じ訳は 1 度だけ知らせる（土台を選び直すたびに同じ知らせを出さない）
+                    say(f"土台の手・足・顔を検品できませんでした（{broken}）。検品の故障は絵を替えても直らないので、この土台で進みます")
                 break
             if not flaws:
                 if n > 1:
@@ -1580,6 +1611,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     told_missing: set = set()
 
+    def tell_broken(reasons) -> list[str]:
+        """検品の故障（部品が無い・例外で読めない検品）の訳のうち、まだ知らせていない物を返し、知らせた物として覚える。
+        同じ訳は 1 枚の描画の間に 1 度だけ知らせる。部品が無い検品は、土台・サムネイル・アタリ・仕上げのどこで測っても
+        同じ訳で読めないので、覚えないと工程ごとに同じ知らせが並び、1 つの知らせの中にも同じ訳が測った回数だけ並んだ"""
+        new = [r for r in dict.fromkeys(reasons) if r not in told_missing]
+        told_missing.update(new)
+        return new
+
     def _subject_unreadable(sc) -> bool:
         """題材の検品で、絵から読めなかった物を工程の読めなかった検品（checks.failures）に理由つきで足す。
         工程はそれを崩れとして直して確かめ直す（読めない絵は崩れとして扱う）。
@@ -1634,7 +1673,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"flaws": flaws, "regions": regions, "numbers": numbers,
                     "missing": list(req.get("missing", [])) if req.get("readable") else [],
                     "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
-                    "tilt": tilt_h, "readable": bool(req.get("readable")) and not sc_unread}
+                    "tilt": tilt_h, "readable": bool(req.get("readable")) and not sc_unread,
+                    "hopeless": _parts_hopeless("object", req)}   # 部品が無くて読めない検品（measure が読めない訳に入れる）
         # 顔・目・足がある物（人・動物・人型ロボット・架空の生き物）は、重心と顔・目・足を見る
         pc = checks.points(img)
         pts = dict(pc.get("points") or {}) if pc.get("readable") else {}
@@ -1684,7 +1724,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             # 動物・人型ロボット・架空の生き物は、顔・目・足だけを見る。人の手の指・服・等身・骨組みの比は使わない
             # 顔・足の模型が読めたかどうかで、読めたことにする（手の模型は人専用で、動物には手が無いので読めなくて当たり前）
-            face_ok = bool(res.get("readable")) or bool(faces) or bool(res.get("feet")) or bool((res.get("face") or {}).get("readable"))
+            face_ok = _face_ok(res)
             flaws += _face_bad(res)
             regions += [(b, k) for b, k in handcheck.bad_regions(res) if k in ("foot", "face")]
             numbers.update({"points": len(pts)})
@@ -1700,7 +1740,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": flaws, "regions": regions, "numbers": numbers, "show": show,
                 "missing": list(req.get("missing", [])) if req.get("readable") else [],
                 "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
-                "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
+                "note": note, "tilt": tilt_h, "readable": readable and not sc_unread,
+                "hopeless": _parts_hopeless(_kind(), req, res)}   # 部品が無くて読めない検品（measure が読めない訳に入れる）
 
     def m_lines(img):
         m = pt.lines(img)
@@ -2035,7 +2076,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 題材の検品が絵から読めない・部品が無いときだけ読めないにする（理由は checks.failures に入り、工程が扱いを分ける）
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "missing": req_missing, "fictional": req_fictional,
                     "readable": not _subject_unreadable(sc) and bool(req.get("readable")), "unread": {**su, **req_unread},
-                    "unmeasured": sq}
+                    "unmeasured": sq,
+                    "hopeless": _parts_hopeless("object", req)}   # 部品が無くて読めない検品（measure が読めない訳に入れる）
         res = hands_of(img, st.get("base_tags"))
         body = checks.body(img, st["prompt"], tags=st.get("base_tags")) if _is_person() else {"readable": True, "bad": []}
         if not body.get("readable") and body.get("reason"):
@@ -2066,12 +2108,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread}, "unmeasured": sq,
                     "missing": req_missing, "fictional": req_fictional,
                     "readable": bool(res.get("readable")) and bool(body.get("readable")) and bool(pz.get("readable")) and bool(pts)
-                    and bool(sv.get("readable")) and bool(fv.get("readable")) and bool(req.get("readable"))}
+                    and bool(sv.get("readable")) and bool(fv.get("readable")) and bool(req.get("readable")),
+                    "hopeless": _parts_hopeless("person", req, res)}   # 部品が無くて読めない検品（measure が読めない訳に入れる）
         # 動物・人型ロボット・架空の生き物は、顔・足の模型が読めたかどうかで、読めたことにする。人の体の点は要らない
-        face_ok = bool(res.get("readable")) or bool(res.get("faces")) or bool(res.get("feet")) or bool((res.get("face") or {}).get("readable"))
+        face_ok = _face_ok(res)
         return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread}, "unmeasured": sq,
                 "missing": req_missing, "fictional": req_fictional,
-                "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable"))}
+                "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable")),
+                "hopeless": _parts_hopeless("face", req, res)}   # 部品が無くて読めない検品（measure が読めない訳に入れる）
 
     measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
@@ -2122,7 +2166,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             res = measurer[i](img)
             # この計測の間に部品不足・例外で読めなかった検品（理由つき）。検品が動いて
             # 「読めない」と返した物はここには入らない（そちらは絵を直せば読めることがある）
-            new_failures = checks.failures[before_failures:] + list(res.get("hopeless") or [])   # 部品が無いと返した検品（m_thumbs）も
+            new_failures = checks.failures[before_failures:] + list(res.get("hopeless") or [])   # 部品が無いと返した検品（m_thumbs・m_atari・m_finish の hopeless）も
             if new_failures and not res.get("readable"):
                 res["unreadable"] = new_failures
         flaws = list(res.get("flaws", []))
@@ -3161,7 +3205,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         left_now = got_flaws
                         say(f"「{label}」: " + ("崩れは見つかりませんでした" if not got_flaws else "崩れ " + "、".join(got_flaws[:4])))
                     if got_flaws:
-                        hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
+                        hopeless = list(dict.fromkeys(r for _n, r in (res.get("unreadable") or [])))   # 部品が無い・例外で読めない検品（描き直しても読めない）
                         thumb_watch = memo.setdefault("thumb_stall", Stall(THUMB_PATIENCE))
                         if i == 1 and memo.get("thumb_stepped") is not st.get("image"):
                             # 見張りに渡すのは 1 枚のサムネイルの崩れ全部の数を 1 度だけ。項目ごとの数を渡すと、別の項目の数を比べて
@@ -3190,8 +3234,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     memo["thumb_stepped"] = best["image"]   # 戻した絵を、後続の項目が新しい 1 枚として見張りに数え直さない
                                     res = best["measured"][2]
                                     got_flaws = list(res["by_item"].get(item, []))
-                            if hopeless:
-                                say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(hopeless)}）。アタリで必ず測ります")
+                            told = tell_broken(hopeless)   # 土台で知らせた訳は、ここでもう一度知らせない
+                            if told:
+                                say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(told)}）。アタリで必ず測ります")
                             say(f"「{names[i]}」の崩れは、アタリで確かめる物に入れて、アタリで直しきります")
                             s["status"] = "listed"
                             row["listed"] = row.get("listed", []) + got_flaws
@@ -3206,12 +3251,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 読めなければ絵を直さず、未検品として理由つきで残す（完成にはしない）。
                                 # 理由の分からない読めなさ（検品が動いて読めなかった）は、今までどおり直して確かめる
                                 flaws_now = [f for f in flaws_now if f != items.UNREADABLE]
-                                reasons = [r for _n, r in (res.get("unreadable") or [])]
+                                reasons = list(dict.fromkeys(r for _n, r in (res.get("unreadable") or [])))
                                 if reasons and (any("がありません" in r for r in reasons)
                                                 or any(r in unreadable_hopeless for r in reasons)):
                                     remaining[item] = [f"{names[i]}: 検品できませんでした（{r}）" for r in reasons]
-                                    say(f"「{names[i]}」の検品ができませんでした（{'、'.join(reasons)}）。"
-                                        "検品の故障は絵を直しても直らないので、絵は直さず、未検品として残します")
+                                    told = tell_broken(reasons)   # 前の工程で知らせた訳は知らせ直さない（未検品としては工程ごとに残す）
+                                    if told:
+                                        say(f"「{names[i]}」の検品ができませんでした（{'、'.join(told)}）。"
+                                            "検品の故障は絵を直しても直らないので、絵は直さず、未検品として残します")
                                 else:
                                     if reasons:
                                         unreadable_hopeless.update(reasons)
