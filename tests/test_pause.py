@@ -156,6 +156,102 @@ class PhasesPauseTest(KeepDir):
         self.assertEqual(len(scratch), 1, painter.log)   # 白紙から描くのは、選んだ描き直しの 1 回だけ
         self.assertEqual(got["history"][-1]["phase"], "仕上げ")
 
+    def old_thumb_record(self, keep_raw=True, at="「サムネイル／確かめる", step=(1, "check")):
+        """前の版の形にした、サムネイルの確かめで止まった一時停止の記録を作る。前の版は、サムネイルの間は土台の絵を
+        st["base_raw"] に持ち（st["base"] は None。土台の検品はアタリの頭）、表のアタリには下描きの描く工程が無かった。
+        keep_raw を偽にすると、土台の絵がどこにも無い記録（もっと前の版）にする。at と step で、止める工程を替える
+        （at はその工程の中で出る知らせの頭、step は止まった工程の (工程の番号, 種類)）。返すのは (描き手, 検品, 鍵, 土台の絵)"""
+        from unittest import mock
+        from atelier.ai import phase_items as items
+        from atelier.ai import phase_tools as pt
+        from atelier.ai.phase_plan import Plan
+        p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
+        p.start()
+        self.addCleanup(p.stop)
+        C, _ = checks(False)
+        painter = Painter()
+        k = pausekeep.key("phases", "old-thumb", 5)
+        hit = []
+
+        def say(m):   # 工程の中で打ち切る（検品の例外は「読めない」になるので、知らせの口で起こす）
+            if not hit and m.startswith(at):
+                hit.append(m)
+                raise membudget.MemoryDanger("危ない")
+        with self.assertRaises(pausekeep.Paused):
+            phases.draw(painter, "1girl", 5, (64, 96), self.d / "k", say=say, checks=C, pause_key=k, pause_job={"text": "t"})
+        kept = pausekeep.state(k)
+        cur = Plan.load(phases.NAMES, phases.HIDDEN, kept["plan"]).current()
+        self.assertEqual((cur["phase"], cur["kind"]), step)
+        raw = kept["st"]["base"]["image"]
+        kept["st"]["base"] = None
+        if keep_raw:
+            kept["st"]["base_raw"] = raw
+        for key in ("rough", "edits", "drafted"):
+            kept["st"].pop(key, None)
+        kept["plan"]["steps"] = [s for s in kept["plan"]["steps"]
+                                 if not (s["phase"] == 2 and (s.get("item") == items.DRAFT or s.get("item") in items.DRAFT_ITEMS))]
+        pausekeep.save(k, "phases", "前の版", {"text": "t"}, kept)
+        return painter, C, k, raw
+
+    def test_old_record_paused_in_thumbnail_check_resumes_on_its_base(self):
+        """前の版が「サムネイル／確かめる」で残した一時停止は、記録にある土台の絵（base_raw）を引き継いで、描き直さずに続きから描く。
+        前は再開の頭の「土台の絵がありません」の見分け（アタリから後だけ）を通り抜け、サムネイルの確かめを通ったあと
+        「アタリ／描く」で TypeError になって一時停止に戻り、2 回目の再開で、土台が記録にあるのに構図からの描き直しを聞いた。
+        アタリから先は今の並びで積み直し、ラフから始めたアタリに下描きを 1 回描き重ねる"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        painter, C, k, raw = self.old_thumb_record()
+        log0 = len(painter.log)
+        said, asked = [], []
+        with mock.patch.object(pt, "rough_from", wraps=pt.rough_from) as rough_from:
+            got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", checks=C, pause_key=k, resume=True, say=said.append,
+                              ask=lambda *a: asked.append(a) or phases.RESTART)
+        self.assertEqual(asked, [])   # 構図からの描き直しを聞かない（土台の絵は記録にある）
+        self.assertFalse(any("土台の絵がありません" in m for m in said), [m for m in said if "土台" in m])
+        self.assertTrue(any("土台の絵を引き継ぎました" in m for m in said), said[:4])
+        self.assertFalse([x for x in painter.log[log0:] if x[0] == "paint" and not x[3]], painter.log[log0:])   # 白紙から描き直さない
+        # アタリのラフは、引き継いだ土台の絵そのものから抜く
+        self.assertIn(raw.tobytes(), [c.args[0].tobytes() for c in rough_from.call_args_list])
+        steps = [r["name"] for r in got["plan"]]
+        self.assertEqual(steps.count("アタリ／描く 下描き"), 1, [s for s in steps if s.startswith("アタリ")])
+        self.assertIn("アタリ／確かめる 下描きのずれ", steps)
+        self.assertEqual([phases.NAMES.index(r["phase"]) for r in got["history"]], list(range(len(phases.PHASES))))
+        self.assertIsNone(pausekeep.info(k))
+
+    def test_old_record_paused_at_atari_entry_resumes_on_its_base(self):
+        """前の版が「アタリ／描く」で残した一時停止（土台の絵は base_raw にあり、アタリはまだ描いていない）も、土台の絵を引き継いで
+        続きから描く。前は土台の絵が記録にあるのに「土台の絵がありません」と出て、構図からの描き直しを聞いた
+        （聞けなければ止まった）。アタリから先は今の並びで積み直し、下描きを 1 回描き重ねる"""
+        painter, C, k, _raw = self.old_thumb_record(at="アタリのガイドは", step=(2, "draw"))
+        log0 = len(painter.log)
+        said = []
+        got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", checks=C, pause_key=k, resume=True, say=said.append)
+        self.assertFalse(any("土台の絵がありません" in m for m in said), [m for m in said if "土台" in m])
+        self.assertTrue(any("土台の絵を引き継ぎました" in m for m in said), said[:4])
+        self.assertFalse([x for x in painter.log[log0:] if x[0] == "paint" and not x[3]], painter.log[log0:])   # 白紙から描き直さない
+        steps = [r["name"] for r in got["plan"]]
+        self.assertEqual(steps.count("アタリ／描く 下描き"), 1, [s for s in steps if s.startswith("アタリ")])
+        self.assertEqual(steps.count("アタリ／描く"), 1, [s for s in steps if s.startswith("アタリ")])   # 入り口を 2 度描かない
+        self.assertEqual([phases.NAMES.index(r["phase"]) for r in got["history"]], list(range(len(phases.PHASES))))
+        self.assertIsNone(pausekeep.info(k))
+
+    def test_old_record_without_any_base_in_thumbnail_check_asks(self):
+        """土台の絵がどこにも無い記録は、サムネイルの確かめで止まった物でも、再開の頭で知らせて聞く。
+        前は見分けが「アタリから後」だけだったので、サムネイルの確かめを通ってからアタリの入り口で落ちた"""
+        from atelier.ai.engine import Stopped
+        painter, C, k, _raw = self.old_thumb_record(keep_raw=False)
+        log0 = len(painter.log)
+        with self.assertRaises(Stopped):   # 聞けない（ask が無い）ときは、黙って描き直さずに止める
+            phases.draw(painter, "1girl", 5, (64, 96), self.d / "k2", checks=C, pause_key=k, resume=True)
+        self.assertEqual(len(painter.log), log0)   # 止めるまでに何も描かない
+        said = []
+        got = phases.draw(painter, "1girl", 5, (64, 96), self.d / "k3", checks=C, pause_key=k, resume=True,
+                          ask=lambda *a: phases.RESTART, say=said.append)
+        self.assertTrue(any("土台の絵がありません" in m for m in said), said[:4])
+        scratch = [x for x in painter.log[log0:] if x[0] == "paint" and not x[3]]
+        self.assertEqual(len(scratch), 1, painter.log[log0:])   # 白紙から描くのは、選んだ描き直しの 1 回だけ
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
+
     def test_memory_danger_pauses_and_resumes_same_phase(self):
         self.run_with(membudget.MemoryDanger("危ない"))
 
