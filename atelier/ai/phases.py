@@ -345,13 +345,24 @@ def _severity(flaws) -> float:
     """崩れの重さ。文の数に、（）の中の数（1 以上）を足したもの。
     「体から離れている物がある（124 個）」「ゴミがある（2349 個）」のように数が文に埋まっている崩れは、
     文の数だけでは増えたことが分からない（いつも 1 本のまま数が増える）。
-    1 未満の数（線の鋭さの倍率など）は小さいほど悪いことがあるので数えない"""
-    total = float(len(flaws))
-    for f in flaws:
-        for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", str(f)):
+    1 未満の数（線の鋭さの倍率など）は小さいほど悪いことがあるので数えない。
+    手の崩れは、崩れた手の数で数える（「手 2: …」の番号ごとに 1、番号の無い文は 1 文ごとに 1）。文の中の数は指の本数で、
+    多いほど悪いわけではない。足すと「指が多い（6 本）」が 7、「手の形が読めない」が 1 になり、読めなくなった直しを
+    進んだと数えて直しを続けた"""
+    from atelier.ai import phase_items as items
+    total = 0.0
+    hands = set()
+    for k, f in enumerate(flaws):
+        text = str(f)
+        if items.item_of(text) == "手":
+            head = re.match(r"^手 ?(\d+) ?[:：]", text)
+            hands.add(head.group(1) if head else ("文", k))
+            continue
+        total += 1.0
+        for n in re.findall(r"（[^）]*?(\d+(?:\.\d+)?)", text):
             if float(n) >= 1:
                 total += float(n)
-    return total
+    return total + len(hands)
 
 
 def _compare_severity(flaws) -> float:
@@ -2854,7 +2865,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 got_flaws = prev
                                 s["reverted"] = True
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
-                        if prev and got_flaws and was_moved:
+                        if prev and got_flaws and was_moved and not s.get("reverted"):
+                            # 責任の判定で戻した直しは、上で 1 回数えた。戻した絵の重さは直す前と同じなので、ここで比べると
+                            # 同じ直しをもう 1 回数え、2 回の試しで「3 回続けて」と出て止まっていた
                             # 崩れの重さが、それまでの一番軽い所より PROGRESS_MIN 以上下がったときだけ進んだと数え、
                             # 数え直す。下がっては戻る揺れを進みと数えると、回数で切らない直しが終わらない。
                             # 絵を変えた直しが無い（空振りだけの）ときは比べない。空振りは next_hand が数えている
@@ -3146,7 +3159,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
+                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、進まなかった直しに数え、次の手で直し直します")
                                 s["status"] = "unchanged"
                                 next_hand(i, item, s, how, k, pure=True)
                     else:
@@ -3322,7 +3335,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
-                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、囲みを広げ、強さと種を替えて直し直します")
+                                # 赤ペンの直しは利用者の指示なので進まなかった直しに数えない（next_hand を通らない）。知らせも数えに合わせる
+                                counted = "試した数に入れず" if how.get("mask") == "pen" else "進まなかった直しに数え"
+                                say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、{counted}、囲みを広げ、強さと種を替えて直し直します")
                                 s["status"] = "unchanged"
                                 # 見張りに採用されなかった直しは、同じ手（囲みを広げ・強さを上げた描き直し）を
                                 # 繰り返さない。確かめ直しが次の手（mends_for の次の段）を差し込む。
