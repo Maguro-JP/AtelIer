@@ -1,6 +1,7 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
-1. 進まなかった直しの数え（no_progress）は工程ごと。絵が変わらない直し（空振り）も進まなかった直しに数えて次の手へ進み、無限には回らない
+1. 進まなかった直しの数え（no_progress）は項目ごと（0.1.67 と同じ）。前の工程で尽きた項目は後の工程で繰り返さず、後の工程で初めて出た崩れは直す。
+   絵が変わらない直し（空振り）も進まなかった直しに数えて次の手へ進み、無限には回らない
 2. 精度優先で描いている途中に、ラフ（サムネイル）とアタリの絵をキャンバスに出さない
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
 4. 読めない検品を「崩れなし」と出さない
@@ -10,7 +11,6 @@
 8. scripts/unmerged_fixes.py が、コミットの題の語に頼らず main に無い変更を全部挙げる
 """
 import os
-import re
 import subprocess
 import sys
 import unittest
@@ -85,20 +85,39 @@ def mends(got, item=None):
 
 
 class NoProgressPerPhaseTest(unittest.TestCase):
-    """1. 数えは工程ごと。前はアタリで数えた 3 回が線画・仕上げに持ち越され、後の工程の直しを 1 度も試さずに諦めていた"""
+    """1. 数えは項目ごとで、工程をまたいで持ち越す（0.1.67 と同じ）。工程ごとに数え直すと、アタリで 3 回進まずに諦めた崩れを
+    後の工程でもう一度 3 回ずつ直し、本物の模型では 1 回 11〜13 分の直しが最悪 9 回増えた（docs/knowledge/tech/pro-time-restore.md）。
+    ただし後の工程で初めて出た崩れは、その工程で直す（前の工程で数えていないので、試す前に諦めない）"""
 
-    def test_later_phase_tries_its_own_mends(self):
+    def test_item_given_up_earlier_is_not_mended_again(self):
         got, said = run(Painter(), make_checks(body_bad=["体が崩れている"]))
         other = mends(got, items.OTHER)
-        self.assertTrue(any(m["phase"] == "アタリ" for m in other), other)
-        # アタリで 3 回進まずに諦めた同じ崩れを、線画は自分の工程の直しとして試す
-        self.assertTrue(any(m["phase"] != "アタリ" for m in other), [m["phase"] for m in other])
-        late_index = next(k for k, s in enumerate(said) if re.match(r"工程 \d+/\d+「線画", s))
-        before_try = [s for s in said[late_index:] if "「線画」の「ほかの崩れ」は直りませんでした" in s]
-        tried = [k for k, s in enumerate(said[late_index:]) if "崩れた所の囲みの中だけを直しています" in s]
-        self.assertTrue(tried, "線画で直しを 1 度も試していない")
-        if before_try:
-            self.assertGreater(said[late_index:].index(before_try[0]), tried[0])   # 試す前に諦めない
+        self.assertEqual(len([m for m in other if m["phase"] == "アタリ"]), phases.NO_PROGRESS, other)
+        self.assertEqual([m["phase"] for m in other if m["phase"] != "アタリ"], [])   # 尽きた手を後の工程で繰り返さない
+        self.assertTrue([s for s in said if "「アタリ」の「ほかの崩れ」は直りませんでした" in s])
+        self.assertTrue(got["left"])   # 黙って通さず、残った崩れとして出す
+        self.assertFalse(got["complete"])
+
+    def test_flaw_first_found_in_a_later_phase_is_mended_there(self):
+        now = [""]
+        said = []
+
+        def say(m):
+            said.append(m)
+            if m.startswith("工程 ") and "「" in m:
+                now[0] = m.split("「", 1)[1].split("」", 1)[0]
+
+        class Late(make_checks()):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                late = now[0].startswith("線画") and not any("「線画」の「ほかの崩れ」" in x or "線画／直す" in x for x in said)
+                return {"readable": True, "bad": ["体が崩れている"] if late else [], "avoid": []}
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=say, checks=Late)
+        other = mends(got, items.OTHER)
+        self.assertTrue(other, [x for x in said if "ほかの崩れ" in x])
+        self.assertEqual({m["phase"] for m in other}, {"線画"})
+        self.assertFalse([x for x in said if "は直りませんでした" in x and "ほかの崩れ" in x])
 
     def test_unchanged_mend_is_not_counted_as_tried_and_ends(self):
         class Idle(Painter):
