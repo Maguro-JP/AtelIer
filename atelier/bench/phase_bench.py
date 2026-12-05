@@ -261,8 +261,8 @@ def is_check_sample(stem: str) -> bool:
     return bool(m and int(m.group(1)) % 2 == 1)
 
 
-HANDQC_BEFORE = ("v3", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
-HANDQC_AFTER = ("v4", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
+HANDQC_BEFORE = ("v4", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v5", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
@@ -328,6 +328,31 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                                                 ensure_ascii=False), flush=True)
         except Exception as e:   # noqa: BLE001
             print(f"BODY {seed} 例外 {type(e).__name__}: {e}", flush=True)
+    # 線の絵（ラフ画・アタリのような鉛筆の線だけの絵）の見本。Pro モードはラフ画・アタリの工程でも手を検品するが、
+    # 色の絵の見本しか無く、線の絵で崩れていない手を崩れと言う数を測れなかった。色の絵とは別の表（before-line・after-line）に数える
+    line_dir = FIXED_HANDS / "line"
+    line_labels = {}
+    if (line_dir / "labels.json").exists():
+        line_labels = json.loads((line_dir / "labels.json").read_text(encoding="utf-8")).get("hands", {})
+    for ver in ("before", "after"):
+        table[f"{ver}-line"] = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+    for stem, items in sorted(line_labels.items()):
+        f = line_dir / f"{stem}.png"
+        if not f.exists():
+            continue
+        one = Image.open(f).convert("RGB")
+        for ver, rule in (("before", HANDQC_BEFORE), ("after", HANDQC_AFTER)):
+            hands.RULES, hands.COLOR_RULE = rule
+            res = handcheck.check(one, asked=prompt)
+            found = [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])]
+            for k_, v_ in score_hands(items, found).items():
+                table[f"{ver}-line"][k_] += v_
+            for x in res.get("hands", []):
+                box = list(x["box"])
+                best = max(items, key=lambda it: iou(box, it["box"]), default=None)
+                j = best["judge"] if best and iou(box, best["box"]) >= 0.5 else None
+                rows.append({"seed": f"line/{stem}", "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
+        hands.RULES, hands.COLOR_RULE = HANDQC_AFTER
     for r in rows:
         print("HANDQC " + json.dumps(r, ensure_ascii=False), flush=True)
     print("HANDQC_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)

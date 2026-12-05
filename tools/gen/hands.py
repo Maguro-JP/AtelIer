@@ -100,7 +100,7 @@ def length(lm, ids):
 SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
 LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
 HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
-RULES = "v4"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）
+RULES = "v5"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）。v5 は v4 に、指の数の読み直し（_order_read）を足した版
 COLOR_RULE = "shade"   # 手の色の比べ方。"shade" は明るさの違いを許して色合いで比べる。"rgb" は前の比べ方（RGB の差の和 < 90）
 
 
@@ -158,7 +158,7 @@ def measure(img, rule=None):
     # 閉じた手で長さの比を比べない直しは入れない。指の分かれていない塊の手も、曲げた指 4 本と読まれて閉じた手に
     # なり、親指の比の崩れが消えて見逃した（run 46204453024 の種 2 の手 2）
     closed = False
-    for k, (lo, hi) in (NORMS_V3 if RULES in ("v3", "v4") else NORMS).items():
+    for k, (lo, hi) in (NORMS_V3 if RULES in ("v3", "v4", "v5") else NORMS).items():
         vals = m[k].items() if isinstance(m[k], dict) else [(k, m[k])]
         if k in bent:
             continue
@@ -173,7 +173,7 @@ def measure(img, rule=None):
     # v4: 手の色は、指 2 本以上が外れたときだけ崩れとする。1 本だけ外れるのは、袖・持った物・影が 1 本の指に掛かったときが
     # 多く、崩れていない手を崩れと読んでいた（固定の見本の決める用で、1 本だけ外れた手は崩れていない手 7・崩れた手 2。
     # 崩れた手 2 はどちらもほかの項目でも捕まる）
-    if RULES == "v4":
+    if RULES in ("v4", "v5"):
         color = [b for b in bad if "の手の色 " in b]
         if len(color) == 1:
             bad.remove(color[0])
@@ -253,6 +253,29 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07):
     return out
 
 
+def _order_read(rows):
+    """切った線ごとの筋（横の位置と幅）を、並びの順でつないで指を読み直す。count_fingers のつなぎ方（筋の幅の半分より
+    動かない筋だけをつなぐ）が切れたときの 2 つ目の読み方。読めなければ None を返す（数を言い切らない）。
+      - 一番多く出た本数 n の線が 5 本のうち 4 本以上（n が 4 本のときは 3 本以上。count_fingers の v4 と同じ）
+      - n が 3 本以上（2 本以下は重なって隠れた指と見分けられない）
+      - n 本の線どうしで、左から i 番目の筋が、隣の筋との間の半分より横へ動かない（並びの順でつないでよい）
+    並びの順は、指の扇が傾いても入れ替わらない。動いた量を筋どうしの間で測るので、扇が指から傾いた読みでも
+    同じ指をつなげる。一方、筋が隣の筋の所まで動く線（指が入れ替わって見える、切れ端が混ざる）はつながない"""
+    counts = [len(r) for r in rows]
+    if not counts:
+        return None
+    n = max(set(counts), key=lambda k: (counts.count(k), -k))
+    agree = counts.count(n)
+    if n < 3 or not (agree >= 4 or (n == 4 and agree >= 3)):
+        return None
+    same = [sorted(r) for r in rows if len(r) == n]
+    for a, b in zip(same, same[1:]):
+        gap = float(np.median(np.diff([c for c, _ in a])))
+        if gap <= 0 or any(abs(ca - cb) >= 0.5 * gap for (ca, _), (cb, _) in zip(a, b)):
+            return None
+    return [{"c": float(np.mean([r[i][0] for r in same])), "w": [r[i][1] for r in same]} for i in range(n)]
+
+
 def straightness(lm) -> list[float]:
     """人差し指〜小指の、付け根から指先までの直線と関節をたどった長さの比（1 が伸びた指）"""
     return [float(np.linalg.norm(lm[k + 3] - lm[k]) / (length(lm, [k, k + 1, k + 2, k + 3]) or 1.0)) for k in FAN]
@@ -300,8 +323,14 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
     fingers = [ch for ch in chains if len(ch["w"]) >= 3]
     n = len(fingers)
     if n <= 2:
-        out["reason"] = f"指が {n} 本にしか見えない（重なって隠れている）"
-        return out
+        # 線ごとには 3 本以上の筋が出ているのに、上のつなぎ方が切れて 2 本以下になったときも、並びの順で読み直す
+        # （指が点の扇から傾くと、どの線にも 4 本の筋があるのに「0 本にしか見えない」と読んだ）
+        again = _order_read(rows) if RULES == "v5" else None
+        if again is None:
+            out["reason"] = f"指が {n} 本にしか見えない（重なって隠れている）"
+            return out
+        fingers, n = again, len(again)
+        out["read"] = "order"
     width = float(np.median([np.mean(ch["w"]) for ch in fingers]))
     agree = sum(len(r) == n for r in rows)
     # くっついた指: 3 本に見え、そのうち 1 本だけが残りの指の 1.6〜3 倍の幅（指 2 本と間の隙間）で、付け根から先まで続く。
@@ -314,9 +343,17 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
     # v4: 正しい数（親指の外に 4 本）で 5 本の線のうち 3 本がそろったときは、4 本と数える。崩れていない手でも、指先の細い所や
     # 袖に掛かる所で線が 1〜2 本外れ、「数が揺れる」と崩れにしていた（固定の見本の決める用で、崩れていない手 7・崩れた手 0）。
     # 3 本・5 本で 3 本の線がそろったときは、前と同じく言い切らない（崩れた手を 3 本・5 本と言い切った）
-    if agree < 4 and not (RULES == "v4" and n == 4 and agree >= 3):
-        out["reason"] = f"切った線ごとに数が揺れる（{n} 本と同じ線が {agree} 本）"
-        return out
+    if agree < 4 and not (RULES in ("v4", "v5") and n == 4 and agree >= 3):
+        # 「揺れる」と言う前に、筋を並びの順でつなぐ読み方でもう一度読む（_order_read）。模型の点の扇が指から
+        # 傾いてずれると、同じ指の筋が線ごとに筋の幅の半分より横へ動き、上のつなぎ方では 1 本の指が切れ切れになった
+        # （固定の見本の崩れていない手で、5 本の線のうち 4 本に 4 本の筋が出ていても「揺れる」と読めなかった）
+        again = _order_read(rows) if RULES == "v5" and out.get("read") != "order" else None
+        if again is None:
+            out["reason"] = f"切った線ごとに数が揺れる（{n} 本と同じ線が {agree} 本）"
+            return out
+        fingers, n = again, len(again)
+        out["read"] = "order"
+        width = float(np.median([np.mean(ch["w"]) for ch in fingers]))
     if any(w > 2.0 * width for r in rows for _, w in r):
         out["reason"] = "指の扇に、指の 2 倍より広い手の色がある"
         return out

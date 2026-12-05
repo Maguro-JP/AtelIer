@@ -106,6 +106,45 @@ class FingerCountTest(unittest.TestCase):
                 self.assertEqual(count_fingers(a, j, skin)["count"], n)
 
 
+def leaning_hand(n: int, slope: float, width: int = 10, spacing: int = 40):
+    """指が模型の点の扇から傾いた手。点は縦に並べ、描いた指は付け根から先へ slope の傾きで横へずらす（真ん中で点と重なる）。
+    暗い地の上に置く（白い地では、細い指の真ん中が両側の白より暗い谷になり、筋が切れる）"""
+    from PIL import Image, ImageDraw
+    skin = tuple(int(v) for v in SKIN)
+    im = Image.new("RGB", (448, 448), (80, 90, 110))
+    d = ImageDraw.Draw(im)
+    xs = [224 - (n - 1) * spacing / 2 + i * spacing for i in range(n)]
+    mid = 262 - 0.5 * 144
+    d.rectangle((xs[0] - width, 262, xs[-1] + width, 400), fill=skin)
+    for x in xs:
+        d.line([(x - slope * (270 - mid), 270), (x - slope * (100 - mid), 100)], fill=skin, width=width)
+    return np.asarray(im, float), _lm(_four(xs), base=262, step=48), SKIN
+
+
+class LeaningFingersTest(unittest.TestCase):
+    """点の扇が指から傾いた手（B-172）。同じ指の筋が線ごとに筋の幅の半分より横へ動くと、前のつなぎ方では指が切れ切れになり、
+    どの線にも 4 本の筋があるのに「指が 0 本にしか見えない」「切った線ごとに数が揺れる」と読めなかった"""
+
+    def test_counts_leaning_fingers(self):
+        from hands import count_fingers
+        for n in (4, 5):
+            for slope in (0.3, 0.4, 0.5):
+                a, lm, skin = leaning_hand(n, slope, spacing=40 if n == 4 else 30)
+                with self.subTest(n=n, slope=slope):
+                    r = count_fingers(a, lm, skin)
+                    self.assertEqual(r["count"], n, r)   # 6 本指（親指の外に 5 本）は 5 本と読む
+
+    def test_order_read_does_not_guess(self):
+        """並びの順で読み直しても、数がそろわない線や、筋が隣の筋の所まで動く線では数を言い切らない"""
+        from hands import _order_read
+        steady = [[(0, 10), (40, 10), (80, 10), (120, 10)]] * 5
+        self.assertEqual(len(_order_read(steady)), 4)
+        self.assertIsNone(_order_read([[(0, 10), (40, 10), (80, 10), (120, 10), (160, 10)]] * 3 + [[(0, 10), (40, 10), (80, 10)]] * 2))
+        jump = [[(0, 10), (40, 10), (80, 10), (120, 10)], [(25, 10), (65, 10), (105, 10), (145, 10)]] * 2 + [[(0, 10)]]
+        self.assertIsNone(_order_read(jump))
+        self.assertIsNone(_order_read([[(0, 10), (40, 10)]] * 5))   # 2 本以下は、重なって隠れた指と見分けられない
+
+
 def _images():
     """描いた絵で確かめる。絵はリポジトリに置かないので、ATELIER_FINGER_IMAGES に置き場があるときだけ流す"""
     d = os.environ.get("ATELIER_FINGER_IMAGES")

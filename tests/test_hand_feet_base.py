@@ -194,7 +194,7 @@ class RatioRangeTest(unittest.TestCase):
         from atelier.files.paths import use_tools_gen
         use_tools_gen()
         import hands
-        self.assertIn(hands.RULES, ("v3", "v4"))
+        self.assertIn(hands.RULES, ("v3", "v4", "v5"))
         v3, v1 = hands.NORMS_V3, hands.NORMS
         self.assertEqual(v3["thumb"], v1["thumb"])   # 指の分かれていない塊の手を捕まえる項目は変えない
         for k, ok_values in (("palm", (0.61, 3.38)), ("index", (0.77, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.87, 1.64))):
