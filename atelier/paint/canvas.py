@@ -131,6 +131,8 @@ class LayerItem(QGraphicsItem):
 
 class Canvas(QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
+    document_leaving = Signal()   # 元の絵に結び付いた一時操作を、入れ替え前に片付ける
+    document_epoch = 0
     document_reset = Signal()   # 別の絵に替えるので、前の絵の一時表示を外す
     replay_finished = Signal()  # 描画結果を見せる筆が止まった
     color_picked = Signal(QColor)
@@ -342,6 +344,10 @@ class Canvas(QGraphicsView):
             self.idle.start(self.hide_cursor_after)
 
     # ---- 書類 ----
+    def _leave_document(self):
+        self.document_epoch += 1
+        self.document_leaving.emit()
+
     def size_px(self) -> tuple[int, int]:
         return (self.layers[0].image.width(), self.layers[0].image.height()) if self.layers else (0, 0)
 
@@ -466,6 +472,8 @@ class Canvas(QGraphicsView):
 
     def _reset(self, layers: list[Layer], current: int, keep_undo: bool = False):
         """絵を替える。keep_undo なら元に戻すの記録を残す（呼び手が前の絵を先に積んでおく）"""
+        if not keep_undo:
+            self._leave_document()
         self.document_reset.emit()
         self.layers, self.current = layers, current
         self._spare = None
@@ -810,6 +818,8 @@ class Canvas(QGraphicsView):
         whole なら赤ペンの印と窓の保存先も積む（作業ファイルを開くなど、絵が丸ごと替わる操作）。
         印を積まないと、元に戻したとき開いた作業ファイルの印が前の絵の上に残った。
         保存先を積まないと、前の絵に戻っても保存先が開いた作業ファイルのままで、保存すると前の絵で上書きした"""
+        if whole:
+            self._leave_document()
         entry = ("all", [layer.share() for layer in self.layers], self.current, self._work_tag())
         self._push(entry + (self._whole_state(),) if whole else entry)
 
@@ -915,6 +925,8 @@ class Canvas(QGraphicsView):
             self.changed.emit()
         else:
             _, layers, cur, tag, *whole = entry
+            if whole:
+                self._leave_document()
             other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
                           *([self._whole_state()] if whole else [])))
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、

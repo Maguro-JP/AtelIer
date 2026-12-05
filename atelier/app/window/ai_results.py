@@ -399,7 +399,8 @@ class AiResultsMixin:
         self._pick_paths, self._pick_prompts = [], {}
         mode = self.mode.currentIndex()
         self._pick_ctx = dict(fix=fix, mode=mode, only=getattr(self, "_fix_only", 0), text=text,
-                              size=tuple(self.size_pick.currentData()) if mode == 0 else None)
+                              size=tuple(self.size_pick.currentData()) if mode == 0 else None,
+                              document=self.canvas.document_epoch)
         box = ProposalDialog(total, fix=fix, parent=self, on_preview=self._pick_preview)
         box.setObjectName("proposalBox")
         box.chosen.connect(self._on_pick)
@@ -429,6 +430,18 @@ class AiResultsMixin:
             return
         self._close_pick()
         self._drop_fix_cands()
+
+    def _discard_fix_proposals(self):
+        """別の絵に替える前に、元の絵の直し案と、描いている途中の案を片付ける。"""
+        if getattr(self, "_pick_box", None) is None or not self._pick_ctx["fix"]:
+            return
+        reason = "キャンバスが替わるため、前の絵の直しの案を取り消しました"
+        if self.thread is not None and getattr(self, "_worker", None) is getattr(self, "job", None):
+            self._halt(reason)   # 遅れて届く案は on_one の _stale で捨てる
+        self._dismiss_pick()
+        if getattr(self, "_fix_only", 0):
+            self._end_fix_only()   # 元の絵の印がまだあるうちに戻す
+        self.say(reason)
 
     def _pick_settle(self):
         """案を描く回が終わった（描き終えた・止めた・落ちた）。まだ描いていない案の空の枠を外し、描けた案だけを選べる形で残す。
@@ -500,6 +513,8 @@ class AiResultsMixin:
             return
 
         def again():
+            if fix and ctx["document"] != self.canvas.document_epoch:
+                return
             self.mode.setCurrentIndex(ctx["mode"])   # ラフから描いた回は終わると「新規」に戻るので、同じ描き方に戻してから描く
             if fix and only and only <= len(self.canvas.redpen.marks):
                 self._begin_fix_only(only)
