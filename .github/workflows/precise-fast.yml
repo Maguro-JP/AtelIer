@@ -30,11 +30,14 @@ jobs:
           mkdir -p m && curl -sSL --retry 3 -o m/Qwen3.5-2B-Q4_K_M.gguf \
             https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf
           ls -la m
-      - name: 挙げさせて照らす聞き方
-        run: python -I -u sig/enum.py "$PWD" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" enum.json
+      - name: 直した聞き方を製品と同じ関数で聞く
+        run: |
+          mkdir -p vcombo && cp -r atelier vcombo/ && cp sig/combo/thinker.py sig/combo/engine.py vcombo/atelier/ai/
+          sha256sum vcombo/atelier/ai/thinker.py vcombo/atelier/ai/engine.py
+          python -I -u sig/e2e.py "$PWD/vcombo" "$PWD/m/Qwen3.5-2B-Q4_K_M.gguf" e2e.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: judge-enum
-          path: enum.json
+          name: judge-e2e
+          path: e2e.json
           retention-days: 7
