@@ -38,19 +38,23 @@ class ThinkerTest(unittest.TestCase):
         self.assertEqual(keep, ["sky"])
         self.assertEqual(len(drop), 3)   # 2girls（人物）、castle（場所）、soft clouds（頼みに無い好み）
 
-    def test_scene_words_allowed(self):
-        keep, _ = thinker.check_words("school building, windows", "1girl, school, sunset")
-        self.assertEqual(keep, ["school building", "windows"])
+    def test_scene_words_not_in_request_dropped(self):
+        """場所に当たり前にある物でも、頼みに無ければ補完に通さない（頼んでいない言葉を足さない）。頼みにある場所の語は通す"""
+        keep, drop = thinker.check_words("school building, windows, school", "1girl, school, sunset")
+        self.assertEqual(keep, ["school"])
+        self.assertEqual(len(drop), 2)
 
     def test_negative_dropped(self):
         keep, drop = thinker.check_words("hat, sky", "1girl, sky", negative=["hat"])
         self.assertEqual(keep, ["sky"])
 
     def test_rules_background_uses_place(self):
+        """背景の直しは頼みにある場所の語だけを使い、場所の表の物（頼んでいない物）は足さない"""
         for p in SCENES:
             r = thinker.rules(p, "下塗り", "背景", flaws=["背景が違う"])
             self.assertEqual(r["area"], "background")
             self.assertTrue(r["words"], p)
+            self.assertTrue(set(thinker._tags(r["words"])) <= set(thinker._tags(p)), (p, r["words"]))
             keep, drop = thinker.check_words(r["words"], p)
             self.assertFalse(drop, p)
 
