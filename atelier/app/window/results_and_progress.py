@@ -300,13 +300,15 @@ class ResultsAndProgressMixin:
             self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
+        # 目に見える物を何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す。Pro モードで工程の絵がまだキャンバスに出ていない回
+        # （サムネイル・アタリを描いている間）も同じで、隠したレイヤーは戻した前の絵の上に足す。前は白紙のまま残し、
+        # 知らせには「キャンバスは元のままです」と出ていた。工程の絵を置いた回は白紙が変わっているので戻らない（back_from_blank が見分ける）
+        self.back_from_blank()
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
-            self._blank_turn = None   # 工程の絵は、描く仕事が作った白紙の上に置いたまま残す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
         else:
-            self.back_from_blank()   # 何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す
             self.progress_popup.tell("止めました", "キャンバスは元のままです")
             self.notify("止めました", "info", "")
         self.hide_progress_if_idle()

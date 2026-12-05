@@ -288,6 +288,10 @@ class AiResultsMixin:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
+                if not self._work_layer_shown():
+                    # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
+                    # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
+                    self.canvas.snapshot_all()
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
                                              + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
                 self._refresh_layers()
@@ -298,9 +302,13 @@ class AiResultsMixin:
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note()
 
+    def _work_layer_shown(self) -> bool:
+        """Pro モードで描けた工程の絵を置いた作業用のレイヤーが、今のキャンバスにあるか"""
+        return getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers
+
     def _work_note(self) -> str:
         """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
-        if getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers:
+        if self._work_layer_shown():
             return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
@@ -424,10 +432,13 @@ class AiResultsMixin:
         return box
 
     def _dismiss_pick(self):
-        """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）"""
+        """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）。
+        「どれも採用しない」を押したときと同じく、描く仕事が作った白紙がそのままなら前の絵に戻す。
+        戻さないと、続けて始めた加工が前の絵ではなく白紙に掛かった（新しく描く回は、戻したあとで白紙にし直す）"""
         if getattr(self, "_pick_box", None) is None:
             return
         self._close_pick()
+        self.back_from_blank()
         self._drop_fix_cands()
 
     def _pick_settle(self):
