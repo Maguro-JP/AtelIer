@@ -452,6 +452,8 @@ def _add_missed_hands(out: dict, im) -> None:
         fore = max(((wx - ex) ** 2 + (wy - ey) ** 2) ** 0.5, min(w, h) * 0.04)
         # 手は手首から前腕の向きに、前腕の半分ほど先にある
         cx, cy = wx + (wx - ex) / fore * fore * 0.4, wy + (wy - ey) / fore * fore * 0.4
+        if not (0 <= cx < w and 0 <= cy < h):
+            continue   # 手は枠の外（腕を下ろした上半身の絵）。描かれていない手を、崩れた手として描き直させない
         if any(x0 - fore * 0.3 <= cx <= x1 + fore * 0.3 and y0 - fore * 0.3 <= cy <= y1 + fore * 0.3
                for x0, y0, x1, y1 in (hd["box"] for hd in out["hands"])):
             continue

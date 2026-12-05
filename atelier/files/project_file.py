@@ -91,16 +91,27 @@ def read(path: str | Path) -> tuple[dict, list]:
         layers = []
         for info in manifest["layers"]:
             img = QImage.fromData(z.read(info["file"]), "PNG").convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            # Qt は大きすぎる絵（既定で 256MB 超）や壊れた PNG を null で返す。null のまま置くと 0×0 のキャンバスになり、
+            # 保存先もこのファイルになるので、続けて保存すると空の PNG で元の作業ファイルを上書きして絵を失う。開く前に止める。
+            # 知らせには zip の中の道を出さない（利用者に見せる画面には要る情報だけを出す。通じるのはレイヤーの名前）
+            if img.isNull():
+                raise ValueError(f"レイヤー「{info['name']}」の絵を読めません（絵が大きすぎるか、壊れています）")
             layers.append((info["name"], img, bool(info.get("visible", True)), float(info.get("opacity", 1.0))))
     return manifest, layers
 
 
 def apply(canvas, got: tuple[dict, list]) -> dict:
-    """read の結果を canvas に置く（画面の糸で呼ぶ）"""
+    """read の結果を canvas に置く（画面の糸で呼ぶ）。
+    前の絵は赤ペンの印と窓の保存先ごと 1 手として積み、「元に戻す」で戻せる（画像を開く Canvas.show_image と同じ）。
+    前は元に戻すの記録ごと消していたので、開くだけで保存していない絵が確かめも無く捨てられ、戻せなかった。
+    保存先は窓が置き換える前に積む（呼び手は apply のあとで保存先を開いた作業ファイルにする）"""
     from atelier.paint.canvas import Layer
     manifest, parts = got
     layers = [Layer(name, img, visible, opacity) for name, img, visible, opacity in parts]
-    canvas._reset(layers, min(int(manifest.get("current", 0)), len(layers) - 1))
+    keep = bool(canvas.layers)
+    if keep:
+        canvas.snapshot_all(whole=True)
+    canvas._reset(layers, min(int(manifest.get("current", 0)), len(layers) - 1), keep_undo=keep)
     pen = canvas.redpen
     marks = manifest.get("marks", [])
     notes, hidden, shapes = (list(manifest.get(k) or []) for k in ("notes", "hidden", "shapes"))

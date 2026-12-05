@@ -240,8 +240,13 @@ def guarded(obj, body):
             obj.tid = threading.get_ident()
             body()
         finally:
-            obj.tid = None
-            WORK.release()
+            # 緊急停止が tid を読んだ直後に描き終えると、投げ込んだ Stopped がこの後片付けの中で届くことがある。
+            # 鍵を返す前に届くと鍵が返らず、次からの頼みが全部「後片付けを待っています」のまま進まなかったので、
+            # 鍵を返すのは内側の finally に置き、どこで届いても必ず返す
+            try:
+                obj.tid = None
+            finally:
+                WORK.release()
     except Stopped:
         obj.failed.emit("止めました")
     except BaseException as e:   # noqa: BLE001  落ちても画面に必ず返す

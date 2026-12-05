@@ -191,6 +191,11 @@ def restyle(painter, image, kind: str, seed: int = 0, say=None, source: str = ""
     w, h = max(8, round(W * k / 8) * 8), max(8, round(H * k / 8) * 8)
     small = src.resize((w, h), Image.LANCZOS)
     ctrl = control_lines(small)
+    # 画風は参考画像を渡さない。UNet は描き手の部品と共有しているので、参考画像付きで描いた・直したあとの部品（IP-Adapter）を
+    # 残したまま呼ぶと、diffusers の UNet は image_embeds が無いと言って止まる。画風の部品を組む前に描き手から外す
+    # （外してから組めば、from_pipe が画像の読み手の写しを作らない。ここの部品は描き手の外の _CACHE に残るので、写すと外せない）
+    if callable(getattr(painter, "clear_extras", None)):
+        painter.clear_extras(painter.load())
     pipe = pipeline(painter)
     try:
         neg = negative_for(image_model(painter.model), getattr(painter, "avoid", ""))

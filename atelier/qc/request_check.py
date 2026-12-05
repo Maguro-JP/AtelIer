@@ -33,7 +33,15 @@ MANY = {"2girls": 0.35, "3girls": 0.35, "4girls": 0.35, "multiple girls": 0.35, 
 SOLO = ("solo", "1girl", "1boy", "1other")
 
 
-GENDER_LEAST = 0.2   # この値より低ければ、頼んだ男女の印は絵から読めなかったとみる（missing と同じ値）
+# この値より低ければ、頼んだ男女の印は絵から読めなかったとみる。兜の騎士の確かめ（run 46891286644）は、読む側が 0.35 未満を
+# 捨てていた間に通った（記録の読みに 1boy が無い）。低い所まで読むようにしても、男女の読めなさは同じ 0.35 で決める
+# （兜の騎士の 1boy が 0.2〜0.35 だと、1other を 2 人目に数え直してしまう）
+GENDER_LEAST = 0.35
+# タグは低い確からしさまで読む。missing（0.2）・solo（0.2）は 0.35 未満の値で決めてあるのに、
+# 読む側が 0.35 未満を捨てていたので、0.2〜0.35 で読めた頼んだ物を「描かれていない」、solo を「人数が違う（solo 0.0）」とした。
+# 他の検品に渡す read は、今まで通り READ_LEAST 以上だけにする（人がいるかの見方などを変えない）
+READ_LOW = 0.05      # tools/gen/tagger.py の check と同じ
+READ_LEAST = 0.35    # tools/gen/tagger.py の read の既定
 
 
 def stand_in(tags: str, got: dict) -> str | None:
@@ -235,20 +243,23 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
                 d = tempfile.mkdtemp()
                 path = str(Path(d) / "check.png")
                 image.save(path, compress_level=1)   # 画素は同じ。書く時間を縮める
-            got = tg.read(path)
+            full = tg.read(path, threshold=READ_LOW)
+            got = {t: p for t, p in full.items() if p >= READ_LEAST}
             from atelier.qc import body_check as bodycheck
-            dup_cands = _dup_candidates(tg, tags, got)
+            # 物の重複の候補は低い所までの読み（full）で決める。下限（tools/gen/tagger.py の MANY_COUNT、dual wielding は 0.2）が
+            # 0.35 より低く、0.35 以上だけの読みでは、剣を両手に 1 本ずつ描いた絵の dual wielding（0.25〜0.3）を拾えない
+            dup_cands = _dup_candidates(tg, tags, full)
             extra_cands = [e for e in tg.extras(tags, got) if e not in dup_cands]
             extra, belong = judged_extras(tags, extra_cands, model=model)
             # judged: 頼みの一部かを思考の模型が判断できたか（記録のためだけに残す）。
             # 判断できなかった物も、突き合わせのまま extra に残して数える（2026-12-01 の決まり）。
             # 判断できなかったことを理由に数え落とすと、判断の模型が落ちた回は検品がすり抜ける
-            dups = duplicates_of(tg, tags, got, path, dup_cands, model=model)
+            dups = duplicates_of(tg, tags, full, path, dup_cands, model=model)
             fict = fictional_of(tg, tags, path, model=model)
             # 全量棚卸し: 見張り表に無い頼んでいない物を拾う。既に数えた候補（頼んでいない物・重複）は外す
             inv = inventory_of(tg, tags, got, taken=set(extra_cands) | set(dup_cands), model=model)
-            sub = stand_in(tags, got)
-            missing = [m for m in tg.missing(tags, got) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
+            sub = stand_in(tags, full)
+            missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
             return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
                     "duplicates": dups["duplicates"], "dup_belong": dups["belong"], "dup_judged": dups["judged"],
                     "duplicates_avoid": dups["avoid"],
@@ -256,7 +267,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
                     "unknown_drawn": fict["drawn"],
                     "inventory": inv["inventory"], "inv_belong": inv["belong"], "inv_judged": inv["judged"],
                     "judged": belong is not None, "read": got,
-                    "people": people(tags, got), "body": bodycheck.from_tags(got, tags)}
+                    "people": people(tags, full), "body": bodycheck.from_tags(got, tags)}
         finally:
             if d is not None:
                 shutil.rmtree(d, ignore_errors=True)   # 1 枚ごとに書く絵を一時の置き場に溜めない
