@@ -471,8 +471,9 @@ class Omakase:
         return image
 
 
-def _compose_two(studio, text, seed, two, size, say):
-    """2 段（構図の模型 → SDXL の仕上げ）で描いた絵と、その頼みの言葉。検品と直しはおまかせの側で行う"""
+def _compose_two(studio, text, seed, two, size, say, style: str = ""):
+    """2 段（構図の模型 → SDXL の仕上げ）で描いた絵と、その頼みの言葉。検品と直しはおまかせの側で行う。
+    style は AI の欄の作風（Omakase.style）"""
     import time
     from PIL import Image
     from atelier.ai import two_stage as twostage
@@ -483,6 +484,14 @@ def _compose_two(studio, text, seed, two, size, say):
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
+    # 1 つの模型で描く回（Omakase.run）と描き方を 2 段に決めた回（Studio._draw_two）と同じく、意図の言葉から選ぶ構図と
+    # AI の欄の作風を足す。前は訳だけを渡したので、おまかせ・お気に入りで 2 段になった回だけ、選んだ作風と「迫力」などの構図が
+    # 模型に届かず、検品と保存の頼みの言葉にも入らなかった。構図を足した知らせは Omakase.run が出しているので繰り返さない
+    from atelier.ai import composition
+    sentence, _ = composition.add(text, sentence, tags=False)
+    tags, _ = composition.add(text, tags, tags=True)
+    if style:
+        tags = english_only(f"{tags}, {style}")   # 2 段の模型は prompt_args を通らないので、日本語の名前の作風もここで除く
     keep = studio.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}"
     path = twostage.run_stages(sentence, tags, seed, comp.repo, render.repo, tuple(size or (832, 1216)), keep,
                                twostage.VARIANTS[0], say=say, stopped=lambda: getattr(studio.painter, "stop", False),
@@ -522,7 +531,7 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
         two = studio._two_stage_models(None, None, say)
     if two is not None:
         o.two = two
-        o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say)
+        o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say, style=o.style)
     image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size, tries=getattr(studio, "REDRAW_TRIES", None),
                                                    rounds=getattr(studio, "FIX_ROUNDS", None))
     if left:

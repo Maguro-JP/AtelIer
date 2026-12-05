@@ -61,7 +61,7 @@ class HiresTest(unittest.TestCase):
         loaded = []
         st = FakeStudio(Path(self.tmp.name))
         st._two_stage_models = lambda *a, **k: (flux, sdxl)
-        with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say: (Image.new("RGB", size), "tags")), \
+        with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say, style="": (Image.new("RGB", size), "tags")), \
                 mock.patch("random.Random.random", lambda self: 0.0):
             omakase.draw(st, "騎士の女の子", 1, lambda s: None, have=[flux, sdxl],
                          painter_for=lambda x: (loaded.append(x.repo), FakePainter(x.repo, []))[1],

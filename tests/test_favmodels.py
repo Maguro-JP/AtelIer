@@ -115,7 +115,7 @@ class RolesTest(unittest.TestCase):
         used = []
         st = FakeStudio(Path(self.tmp.name))
         st._two_stage_models = lambda *a, **k: (flux_a, sdxl)
-        with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say:
+        with mock.patch.object(omakase, "_compose_two", lambda studio, text, seed, two, size, say, style="":
                                (used.append(two[0].repo), (Image.new("RGB", size), "tags"))[1]), \
                 mock.patch.object(omakase, "explore", lambda ranked, seed: [r for r in ranked if r[0] is flux_b]
                                   + [r for r in ranked if r[0] is not flux_b]), \
