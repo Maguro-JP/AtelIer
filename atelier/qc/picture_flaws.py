@@ -3,6 +3,8 @@
 どれも人が一目で気づくのに、前の検品には物差しが無く、崩れのある絵が「崩れは見つかりませんでした」で通っていた。
 物差しの数字は本物の工程の絵で測って決めた（docs/knowledge/picture-flaws.md）。境の値はどれも私の推測で、
 見本が増えたら測り直す。どの関数も読めないときは readable を False にして返し、読めないのに「崩れが無い」とは言わない。
+読めない訳のうち、測る物が絵に無い（脚が写っていない、瞳の見える目が無い）ときは absent、部位分けの部品が無いときは
+missing_part を添える。絵から読めなかったのとは扱いが違う（呼ぶ側が、読めなかった物だけを残った崩れにする）ため。
 numpy と scipy だけで測る（模型は使わない。部位分けは呼ぶ側が渡す）。
 """
 from __future__ import annotations
@@ -35,23 +37,24 @@ EYE_COLOR_MOST = 40        # 左右の瞳の色（中央値）の差がこれを
 
 def see_through(image, parts) -> dict:
     """脚が透けて背景が見える所。脚と背景の境の縁で、輪郭線も無く、脚の色が背景の色に近い縁が、縦に続く所を探す。
-    返すのは {"readable", "run", "box", "share"}。run は透けた帯が続く高さ（画素）、box はその所の枠"""
+    返すのは {"readable", "run", "box", "share"}。run は透けた帯が続く高さ（画素）、box はその所の枠。
+    脚が背景に接して写っていない絵（胸から上・顔の寄り）と色の無い絵は、測る物が無いので absent を添える"""
     import numpy as np
     from scipy import ndimage
     if parts is None:
-        return {"readable": False, "reason": "部位分けが無く、脚の所が分かりません"}
+        return {"readable": False, "missing_part": True, "reason": "部位分けが無く、脚の所が分かりません"}
     a = np.asarray(image.convert("RGB"), dtype=np.float32)
     p = np.asarray(parts)
     if p.shape != a.shape[:2]:
         return {"readable": False, "reason": "部位分けの大きさが絵と合いません"}
     sat = a.max(2) - a.min(2)
     if float(sat.mean()) < 10:
-        return {"readable": False, "reason": "色の無い線の絵では、透けを測れません"}
+        return {"readable": False, "absent": True, "reason": "色の無い線の絵では、透けを測れません"}
     leg = np.isin(p, LEGS)
     bg = p == BACKGROUND
     edge = leg & ~ndimage.binary_erosion(leg) & ndimage.binary_dilation(bg)
     if edge.sum() < a.shape[0] * SEE_THROUGH_EDGE:
-        return {"readable": False, "reason": "背景に接する脚の縁が短く、透けを測れません"}
+        return {"readable": False, "absent": True, "reason": "背景に接する脚の縁が短く、透けを測れません"}
     d = 4
     inner = ndimage.binary_erosion(leg, iterations=d)
     outer = bg & ~ndimage.binary_dilation(leg, iterations=d)
@@ -190,18 +193,22 @@ def edge_streaks(image) -> dict:
 def eye_colors(image, points: dict) -> dict:
     """左右の瞳の色と、その差。体の点の目のまわりの、暗く色の付いた画素の中央値で比べる。
     点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
-    前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}"""
+    前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}。
+    目の点が無い・絵の外の絵（後ろ姿・目の切れた絵）と、両目とも瞳が見えない絵（閉じた目）は、比べる瞳が無いので absent を添える。
+    目の光の検品（phases の m_shine）が両目とも瞳の無い絵を崩れにしないのと同じ分け方で、片目だけ見つかった絵は読めなかった物のまま"""
     import numpy as np
     if not points or "left_eye" not in points or "right_eye" not in points:
-        return {"readable": False, "reason": "目の点がありません"}
+        return {"readable": False, "absent": True, "reason": "目の点がありません"}
     a = np.asarray(image.convert("RGB")).astype(float)
     h, w = a.shape[:2]
     (lx, ly), (rx, ry) = points["left_eye"][:2], points["right_eye"][:2]
     # アニメの顔では体の点の目が眉の高さにずれ、囲みが肌に乗って読めなかった（本物の絵で「目の点が瞳に乗っていません」）。
     # 絵の中の瞳が両目とも見つかれば、その真ん中で見る（目の光の検品と同じ探し方。atelier/ai/phase_tools.eyes_on）
+    seen = None   # 瞳が見つかった目の数。探せなかったときは None（瞳が無いとは言えないので absent にしない）
     try:
         from atelier.ai import phase_tools as pt
         eyes = pt.eyes_on(image, points)
+        seen = sum(1 for _b, f in eyes if f)
         if len(eyes) == 2 and all(f for _b, f in eyes):
             (lx, ly), (rx, ry) = [((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0) for b, _f in eyes]
     except Exception:   # noqa: BLE001  探せなければ体の点のまま見る（下で乗っていなければ読めないと返す）
@@ -213,16 +220,17 @@ def eye_colors(image, points: dict) -> dict:
         boxes.append((x0, y0, x1, y1))
         p = a[y0:y1, x0:x1].reshape(-1, 3)
         if not len(p):
-            return {"readable": False, "reason": "目の点が絵の外です"}
+            return {"readable": False, "absent": True, "reason": "目の点が絵の外です"}
         lum = p.mean(1)
         sat = p.max(1) - p.min(1)
         iris = p[(lum < np.percentile(lum, 60)) & (sat > 12) & (lum > 15) & (lum < 150)]
         shares.append(len(iris) / len(p))
         if len(iris) < 6:
-            return {"readable": False, "reason": "目の囲みに瞳が見えません"}
+            return {"readable": False, "reason": "目の囲みに瞳が見えません", **({"absent": True} if seen == 0 else {})}
         cols.append(np.median(iris, 0))
     if min(shares) < EYE_IRIS_SHARE or min(shares) < max(shares) * 0.4:
-        return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares]}
+        return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares],
+                **({"absent": True} if seen == 0 else {})}
     diff = float(np.linalg.norm(cols[0] - cols[1]))
     return {"readable": True, "left": [round(float(v)) for v in cols[0]], "right": [round(float(v)) for v in cols[1]],
             "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST, "shares": [round(s, 2) for s in shares], "boxes": boxes}
