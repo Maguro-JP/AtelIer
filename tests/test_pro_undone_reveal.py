@@ -47,11 +47,14 @@ class NoisyPreviewTest(RP.Base):
         self.wait(lambda: player.plan is not None, "途中の絵の筆の運びが始まらない", 120)
         self.assertGreater(player.seconds, 10.0, "ノイズの絵の運びが短く、この試験の場面になっていない")
         line, _col = RP.stages(size)
-        player.show(noise(size, 1), line, keep=False)
+        player.show(noise(size, 1), line, keep=False, tool="gpen", mark=7)
         # 届いた工程の絵は待ちに積まず、すぐその絵の運びに移る（前は途中の絵の運びを描き切るまで待ち、数十秒遅れて出た）
         self.assertEqual(len(player._pending), 0, "工程の絵が、途中の絵の長い運びの後ろに溜まった")
         self.assertIs(player.final, line)
         self.assertFalse(player.keep)
+        # 打ち切って始めた運びも、届いた絵の画材の筆で描き、描き終えたら印で知らせる（渡さないと既定の筆になり、縮小図にも出なかった）
+        self.assertEqual(player.tool, "gpen")
+        self.assertEqual(player.mark, 7)
         self.assertTrue(player.active())
         player.finish()
 

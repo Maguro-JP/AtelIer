@@ -140,14 +140,17 @@ class CleanPhaseTest(unittest.TestCase):
         self.assertLess(refines.index(pen[0]), refines.index(gpen[0]))
 
     def test_other_phases_keep_words_seeds_strength_steps(self):
-        """清書の G ペンの 1 回のほかは、前の版と同じ言葉・種・強さ・歩数で模型を呼ぶ。線画だけの頼みは前の版と全く同じ"""
+        """清書の G ペンの 1 回と、ラフ画をラフの画材で描き重ねる 1 回（B-144、土台のすぐあと）のほかは、前の版と同じ言葉・種・強さ・歩数で
+        模型を呼ぶ。線画だけの頼みも、ラフ画の 1 回のほかは前の版と全く同じ。ラフ画の 1 回はアタリの下描きと同じ言葉・種・強さ・歩数だが、
+        下敷きが違う（抜いたラフと、ラフ画の絵）ので、同じ計算ではない"""
         _got, p, _s, _said = run(P)
         calls = brief(p.rec)
         added = [c for c in calls if c not in BEFORE_PLAIN]
         self.assertEqual(added, [("refine", f"{P}, {phases.GPEN_WORDS}", 7, 20, phases.SHINE)])
-        self.assertEqual([c for c in calls if c not in added], BEFORE_PLAIN)
+        rough = BEFORE_PLAIN[1]   # ラフ画の描き重ねは、アタリの下描きと同じ呼び方になる
+        self.assertEqual([c for c in calls if c not in added], BEFORE_PLAIN[:1] + [rough] + BEFORE_PLAIN[1:])
         _got, p2, _s2, _said2 = run(L)
-        self.assertEqual(brief(p2.rec), BEFORE_LINEART)
+        self.assertEqual(brief(p2.rec), BEFORE_LINEART[:1] + [BEFORE_LINEART[1]] + BEFORE_LINEART[1:])
 
     def test_line_art_request_keeps_line_finish(self):
         """線画だけの頼みは前のまま、線画の次が線の仕上げで終わり、清書の工程を置かない"""

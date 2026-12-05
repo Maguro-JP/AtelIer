@@ -251,9 +251,17 @@ class PresentationStartsBlankTest(unittest.TestCase):
     """窓へ渡る絵と筆の運び: 最初に出るのはラフ画で、運びは白い紙から始まり序盤は土台に似ない"""
 
     def test_first_shown_is_line_art_and_reveal_starts_from_paper(self):
-        shown, bases = [], []
+        shown, bases, roughs = [], [], []
+
+        class RoughPainter(Painter):
+            """ラフの画材の描き重ね（ラフ画の 1 回目）に渡った下敷きと、描いた絵を覚える"""
+            def paint(self, prompt, seed, on_step=None, **kw):
+                out = super().paint(prompt, seed, on_step=on_step, **kw)
+                if kw.get("base") is not None and prompt.endswith(phases.ROUGH_WORDS) and not roughs:
+                    roughs.append((kw["base"].copy(), out.copy()))
+                return out
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+            phases.draw(RoughPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
                         say=lambda m: None, checks=checks(False),
                         on_preview=lambda im: shown.append(im.copy()), on_base=lambda im: bases.append(im.copy()))
         self.assertTrue(bases, "土台が渡ってこない（測る相手が無い）")
@@ -262,8 +270,12 @@ class PresentationStartsBlankTest(unittest.TestCase):
         self.assertTrue(tagged, "工程の絵が渡ってこない")
         first = tagged[0]
         self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "ラフ画")
-        # 渡るラフ画は土台から抜いた線の絵で、色の付いた土台そのものではない。次に渡るのは描けたアタリ（新規レイヤーに描く）
-        self.assertEqual(first.tobytes(), pt.rough_from(base).tobytes())
+        # 渡るラフ画は、土台から抜いた線の絵を下敷きに模型がラフの画材で描き重ねた絵（B-144）で、色の付いた土台そのものではない。
+        # 守りが採らなかった回は抜いた線の絵のまま。次に渡るのは描けたアタリ（新規レイヤーに描く）
+        self.assertTrue(roughs, "ラフ画をラフの画材で描き重ねていない")
+        under, drawn_rough = roughs[0]
+        self.assertEqual(under.tobytes(), pt.rough_from(base).tobytes())   # 下敷きは土台から抜いた線の絵
+        self.assertIn(first.tobytes(), (drawn_rough.tobytes(), under.tobytes()))
         order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
         self.assertEqual(next(x for x in order if x != "ラフ画"), "アタリ")
         self.assertNotIn("目的", order)

@@ -152,11 +152,12 @@ class PhasesPauseTest(KeepDir):
         from atelier.ai import phase_tools as pt
 
         class AtariPainter(Painter):
-            paused = False
+            # 1 回目の refine はラフ画をラフの画材で描き重ねる所（B-144）。2 回目がアタリの下描きで、そこで時間切れにする
+            refines = 0   # FakePainter の calls（呼び出しの控え）とは別に数える
 
             def refine(self, prompt, seed, image, **kwargs):
-                if not self.paused:
-                    self.paused = True
+                self.refines += 1
+                if self.refines == 2:
                     raise TimeoutError("atari")
                 return image.copy()
 
@@ -346,7 +347,7 @@ class ResumeButtonTest(KeepDir):
 
             def refine(self, prompt, seed, image, **_kwargs):
                 self.roughs.append(image.tobytes())
-                if len(self.roughs) == 1:
+                if len(self.roughs) == 2:   # 1 回目はラフ画の描き重ね（B-144）、2 回目がアタリの下描き
                     raise TimeoutError("アタリの処理が時間切れ")
                 return image.copy()
 
@@ -395,7 +396,7 @@ class ResumeButtonTest(KeepDir):
 
             self.assertEqual(studio.way, current_way)
             self.assertEqual([r["phase"] for r in studio.last_phases or []], phases.NAMES)
-            self.assertEqual(painter.roughs[1], thumb)
+            self.assertEqual(painter.roughs[2], thumb)   # 再開の 1 回目の refine（アタリの下描き）は残したラフ画から
             self.assertEqual(pausekeep.listing(), [])
         finally:
             w.settings.set("draw_way", original[0])

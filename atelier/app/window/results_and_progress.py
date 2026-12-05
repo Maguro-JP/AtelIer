@@ -128,6 +128,11 @@ class ResultsAndProgressMixin:
             kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}))
             self._pro_paused = kept
 
+    def _pro_paused_live(self, k: str) -> bool:
+        """一時停止の鍵 k で残した Pro のレイヤーが、まだキャンバスにあるか（元に戻すや新規で消えていれば偽）"""
+        got = (getattr(self, "_pro_paused", None) or {}).get(k)
+        return bool(got) and any(any(l is x for x in self.canvas.layers) for l in got[0].values())
+
     def _pro_resume(self, k: str):
         """一時停止した回を再開するとき、その回の Pro のレイヤーがまだキャンバスにあれば、覚えを戻して続きをそこに描く"""
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)

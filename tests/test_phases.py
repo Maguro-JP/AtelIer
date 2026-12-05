@@ -427,7 +427,8 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(got["complete"])
         # 下描き（アタリの中。最初は最大 4 枚描いて一番良い物を選ぶ）と線画のペンなぞりは refine で描き重ねる。
         # 下塗りも refine を使うので、強さで分ける（下描き・線画 REFINE、下塗りは土台の色を敷いた絵への描き重ねで BASE_OVER）
-        self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.REFINE), 5, painter.log)
+        # ラフ画をラフの画材で描き重ねる 1 回（B-144）が足されて、REFINE は 6 回
+        self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.REFINE), 6, painter.log)
         self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.BASE_OVER), 1, painter.log)
         self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.BASE_COLOR), 0, painter.log)   # 白い紙の線画には描き重ねない（色が乗らない）
         fixes = [m["strength"] for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])]
@@ -1849,8 +1850,10 @@ class PreviewTest(unittest.TestCase):
         for im in finish:
             tag = im.info[phases.PHASE_TAG]
             self.assertEqual((tag["layer"], tag["tool"]), (phases.layer_of("仕上げ"), phases.tool_of("仕上げ")))
-        same = [k for k in range(1, len(shown)) if shown[k].tobytes() == shown[k - 1].tobytes()]
-        self.assertEqual(same, [])   # 同じ絵を続けて渡さない
+        layer = [(im.info.get(phases.PHASE_TAG) or {}).get("layer") for im in shown]
+        same = [k for k in range(1, len(shown))
+                if layer[k] == layer[k - 1] and shown[k].tobytes() == shown[k - 1].tobytes()]
+        self.assertEqual(same, [])   # 同じレイヤーへ同じ絵を続けて渡さない（清書のレイヤーは線画と同じ線でも立てる）
         # 直している間に、どの崩れを直しているかを知らせている
         self.assertTrue(any(m.startswith("主役（紙でない所）だけを少し暗く") and "縮めると主役が目立たない" in m for m in said), said)
         self.assertGreaterEqual(sum(1 for m in said if m.startswith("崩れた所の囲みの中だけを直しています")
@@ -3521,15 +3524,15 @@ class LineStagesTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
         rows = {r["phase"]: r for r in got["phases"]}
-        # ラフ画は頼みの言葉そのままで土台を描き、ラフはその絵から抜く（頼んでいない言葉を足さない）
-        self.assertEqual(rows["ラフ画"]["words"], ["1girl, red scarf"])
+        # ラフ画は頼みの言葉そのままで土台を描き、ラフはその絵から抜いて、ラフの画材の言葉で 1 回描き重ねる（B-144。頼みの言葉は変えない）
+        self.assertEqual(rows["ラフ画"]["words"], ["1girl, red scarf", f"1girl, red scarf, {phases.ROUGH_WORDS}"])
         rough_words = " ".join(rows["アタリ"]["words"])
         self.assertIn("pencil", rough_words)           # ラフ（アタリ）は鉛筆でさっと描く
         self.assertNotIn("clean lines", rough_words)   # ラフは、きれいに清書された線画ではない
         line_words = " ".join(rows["線画"]["words"])
         self.assertIn("inked", line_words)             # 線画はペンで描く
-        # ペンなぞりは描き重ね（refine）でする。下描きの描き重ねと合わせて 2 回
-        self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.REFINE), 2, painter.log)
+        # ペンなぞりは描き重ね（refine）でする。ラフ画の描き重ね（B-144）と下描きの描き重ねと合わせて 3 回
+        self.assertEqual(sum(1 for x in painter.log if x[0] == "refine" and x[2] == phases.REFINE), 3, painter.log)
 
     def test_pen_pass_must_not_fade_the_lines(self):
         """ペンなぞりの描き重ねが線を薄くしたら、土台の線の暗さを乗せて戻す。
@@ -5054,10 +5057,11 @@ class FromBaseTest(unittest.TestCase):
         return got, painter, rows, imgs
 
     def test_thumbnail_is_the_rough_of_the_base(self):
-        """ラフ画は土台から抜いた鉛筆のラフ。色が無く、紙は白く、模型には頼みの言葉だけを渡す"""
+        """ラフ画は土台から抜いた鉛筆のラフを下敷きに、ラフの画材で描き重ねた絵。色が無く、紙は白く、
+        ゼロから描く模型には頼みの言葉だけを渡す（ラフの画材の言葉は描き重ねの 1 回だけ。B-144）"""
         got, painter, rows, imgs = self.run_base()
         self.assertEqual(painter.prompts, ["1girl, red scarf"])   # ゼロから描くのは土台の 1 枚だけで、頼んでいない言葉を足さない
-        self.assertEqual(rows["ラフ画"]["words"], ["1girl, red scarf"])
+        self.assertEqual(rows["ラフ画"]["words"], ["1girl, red scarf", f"1girl, red scarf, {phases.ROUGH_WORDS}"])
         thumb = imgs["ラフ画"]
         t = pt.tone(thumb)
         self.assertLess(t["sat"], 1.0)                 # ラフに色は無い

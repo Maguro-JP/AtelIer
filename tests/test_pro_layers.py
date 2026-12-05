@@ -539,9 +539,14 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         self.assertEqual([t["layer"] for t in early],
                          ["ラフ画" if t["tool"] == "pencil" else t["phase"] for t in early], early)
         self.assertEqual({(t["layer"], t["tool"]) for t in early}, {("ラフ画", "pencil"), ("アタリ", "color_pencil")}, early)
-        # ラフ画は鉛筆の線だけ（色が無い）
-        a = np.asarray(imgs[0].convert("RGB")).astype(np.int16)
-        self.assertLess(float(((a.max(axis=2) - a.min(axis=2)) >= 15).mean()), 0.01)
+        # ラフ画のレイヤーは鉛筆の線だけ（色が無い）。ラフ画は模型がラフの画材で描き重ねる絵（B-144）で、偽の描き手は色の付いた絵を返すので、
+        # 窓がラフ画のレイヤーに置く形（pro_layers.line_layer の mono）で見る。前は工程の絵そのものを見ていた（抜いたラフは必ず色が無かった）
+        from atelier.paint import pro_layers as pro
+        shown = pro.line_layer(imgs[0], mono=True)
+        a = np.asarray(shown.convert("RGBA")).astype(np.int16)
+        ink = a[..., 3] > 0
+        self.assertTrue(ink.any(), "ラフ画のレイヤーに線が無い")
+        self.assertLess(float(((a[..., :3].max(axis=2) - a[..., :3].min(axis=2)) >= 15)[ink].mean()), 0.01)
         # 同じレイヤーへ同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）。清書が線画とほぼ同じ線でも、
         # 清書のレイヤーは立てるので、レイヤーが違えば同じ画素でも渡してよい
         for (x, tx), (y, ty) in zip(zip(imgs, tags), zip(imgs[1:], tags[1:])):
