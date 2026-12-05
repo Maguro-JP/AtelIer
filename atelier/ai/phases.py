@@ -2144,12 +2144,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     shown_last: dict = {}   # 窓が描くレイヤーごとの、前に渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
 
-    def show_phase(img, i):
+    def show_phase(img, i, trial=False):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・塗り）。
         渡すのは工程の絵そのもの（アタリはガイドを敷く前の線、線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵・ガイドは渡さない。
         同じレイヤーに前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない。
         比べるのはレイヤーごと。アタリの描き重ねが門で戻された回は、アタリの絵がラフ画と同じ画素になる。全部の工程で比べていたので、
-        アタリのレイヤーの初めの 1 枚が捨てられ、アタリが一度もキャンバスに出なかった"""
+        アタリのレイヤーの初めの 1 枚が捨てられ、アタリが一度もキャンバスに出なかった。
+        trial はまだ確かめ直していないアタリの直しの絵（show_mend）。印に trial を足す"""
         if on_preview is not None and img is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
                 layer = layer_of(names[i])
@@ -2159,10 +2160,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 shown_last[layer] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": layer}
+                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": layer,
+                                         **({"trial": True} if trial else {})}
                 on_preview(shown)
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
+
+    def show_mend(img, i):
+        """アタリの直しの絵（門を通した絵）を、確かめ直す前に窓へ渡す。アタリを描いている間、キャンバスで直しが筆で描き足されていくように。
+        前は確かめ直しを通るまで渡さず、直しと確かめ直しの間（本物の窓で 40〜120 秒）キャンバスが動かなかった。
+        確かめ直しで直す前の絵に戻したら、戻した絵を trial を付けずに渡し直す（recheck の reverted）。線画から後の直しは今までどおり確かめ直してから渡す"""
+        if names[i] == "アタリ":
+            show_phase(img, i, trial=True)
 
     def save_img(img, i, name_tail, shown=None, publish=True):
         """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。"""
@@ -2958,6 +2967,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
+                            if names[i] == "アタリ":   # 確かめ直す前に渡したアタリの直し（show_mend）を、戻した絵で描き直して見せる
+                                show_phase(st["image"], i)
                         elif i < n - 1 and before is not None and res.get("readable"):
                             show_phase(st["image"], i)
                     row["readable"] = bool(res.get("readable"))
@@ -3226,6 +3237,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
+                                show_mend(tried, i)
                                 s["status"] = "done"
                             else:
                                 say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
@@ -3401,6 +3413,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
+                                show_mend(tried, i)
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）

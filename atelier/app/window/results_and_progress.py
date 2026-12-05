@@ -85,6 +85,37 @@ class ResultsAndProgressMixin:
         self._pro_faded = {}      # 種類 → 窓が最後に掛けた不透明度。利用者が欄で変えたレイヤーは、次の工程で上書きしない
         self._pro_closed = False  # この回の描き終わりの絵を置いたか。置いたあとに届いた工程の絵（枚数 2 枚の 2 枚目）は新しい組に描く
 
+    def _mark_run_undo(self):
+        """描く回を始める前の、元に戻すの一番新しい 1 手を覚える（_fold_run_undo が、この回の手を見分けるのに使う）"""
+        c = self.canvas
+        self._run_undo_mark = (c.undo_stack[-1] if c.undo_stack else None, len(c.undo_stack))
+
+    def _fold_run_undo(self):
+        """止めた回が元に戻すに積んだ手（白紙にした 1 手・Pro のレイヤーを足した 1 手・隠したレイヤーを足した 1 手など）を、
+        描き始める前へ戻る 1 手にまとめる。前は線画より前で止めた回は元に戻すの 1 回で前の絵に戻ったが、ラフ画とアタリを
+        レイヤーに出すようになって 3 回かかった。利用者がこの回の間に線を描いた手（並びの丸ごとでない手）があれば、まとめない"""
+        mark = getattr(self, "_run_undo_mark", None)
+        self._run_undo_mark = None
+        if mark is None:
+            return
+        c = self.canvas
+        top, count = mark
+        if top is None:
+            if count:
+                return
+            at = 0
+        else:
+            at = next((i for i, e in enumerate(c.undo_stack) if e is top), None)
+            if at is None:
+                return   # 覚えた手が古くて捨てられた（元に戻すの容量）。どこからがこの回の手か分からないので触らない
+            at += 1
+        mine = c.undo_stack[at:]
+        if len(mine) < 2 or any(e[0] != "all" for e in mine):
+            return
+        del c.undo_stack[at + 1:]
+        del c.undo_names[at + 1:]
+        c.history_changed.emit()
+
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
         got = getattr(self, "_pro_layers", None) or {}
@@ -461,6 +492,7 @@ class ResultsAndProgressMixin:
         self.back_from_blank()
         stopped = self._put_stopped_phases() if hasattr(self, "_put_stopped_phases") else None
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
+            self._fold_run_undo()   # この回の手は、描き始める前へ戻る 1 手にまとめる
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
         else:

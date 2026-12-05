@@ -677,6 +677,73 @@ class AtariShownTest(unittest.TestCase):
         self.assertEqual(self.layers(events).count("ラフ画"), 1, "同じラフ画を 2 回渡した")
 
 
+class AtariMendShownTest(unittest.TestCase):
+    """アタリの直しの絵は、確かめ直す（検品の模型を待つ）前に窓へ渡し、筆で描き足して見せる。確かめ直しで直す前の絵に戻した回は、
+    戻した絵をもう一度渡す。前は確かめ直しを通るまで渡さず、アタリの直しの間（本物の窓で 40〜120 秒）キャンバスが動かなかった"""
+
+    def run_draw(self, checks, events=None):
+        from atelier.ai import phase_tools as pt
+        events = [] if events is None else events
+        said = []
+        painter = RefinePainter("change", events)
+
+        def seen(im):
+            t = im.info.get(phases.PHASE_TAG) or {}
+            events.append(("preview", t.get("layer"), bool(t.get("trial")), im.tobytes()))
+
+        class Counted(checks):
+            @staticmethod
+            def hands(image, prompt):
+                events.append(("hands", image.tobytes()))
+                return checks.hands(image, prompt)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=Counted,
+                              on_preview=seen, say=said.append)
+        return got, events, said
+
+    def test_mend_shown_before_recheck(self):
+        """アタリの直し（redraw）の絵は、その絵を確かめ直す検品より前に、アタリのレイヤーへ渡る"""
+        from tests import test_phases as tp
+        _got, events, _said = self.run_draw(tp.hand_only_checks(bad_times=99))
+        first_line = next(k for k, e in enumerate(events) if e[0] == "preview" and e[1] == "線画")
+        redraws = [k for k, e in enumerate(events[:first_line]) if e[0] == "redraw"]
+        self.assertTrue(redraws, "この試験の場面（アタリを囲みで直す回）になっていない")
+        for k in redraws:
+            # 直した絵を確かめる検品（次の hands）に渡る絵と同じ絵が、その検品より前にアタリへ渡っている
+            check = next((j for j in range(k + 1, first_line) if events[j][0] == "hands"), None)
+            self.assertIsNotNone(check)
+            shown = [e for e in events[k + 1:check] if e[0] == "preview" and e[1] == "アタリ"]
+            self.assertTrue(shown, f"アタリの直しの絵が確かめ直しより前に渡っていない（redraw の位置 {k}）")
+            self.assertEqual(shown[-1][3], events[check][1], "渡した絵と確かめ直す絵が違う")
+            self.assertTrue(shown[-1][2], "確かめ直す前の直しの絵に trial の印が無い")
+
+    def test_reverted_mend_shows_the_restored_atari(self):
+        """確かめ直しで崩れが増えて直す前の絵に戻した回は、戻した絵（前に渡したアタリ）をもう一度渡す"""
+        from tests import test_phases as tp
+        base = tp.hand_only_checks(bad_times=99)
+        events = []
+
+        class Worse(base):
+            @staticmethod
+            def hands(image, prompt):
+                got = dict(base.hands(image, prompt))
+                if [e for e in events if e[0] in ("redraw", "refine", "paint")][-1:] == [("redraw",)]:
+                    # 囲みの直しのあとの確かめ直しで、崩れが増えたと返す（直す前の絵に戻る）
+                    got["bad"] = list(got.get("bad", [])) + ["手 2: 指が 7 本"]
+                    got["hands"] = list(got.get("hands", [])) + [{"box": [30, 40, 50, 60], "bad": ["指が 7 本"], "seen": True}]
+                return got
+        _got, events, said = self.run_draw(Worse, events)
+        self.assertTrue(any("直す前の絵に戻します" in m for m in said), "この試験の場面（直す前の絵に戻す回）になっていない")
+        first = next(k for k, e in enumerate(events) if e[0] == "redraw")
+        before = {e[1] for e in events[:first] if e[0] == "hands"}   # 直す前に確かめたアタリ（候補のどれか。直す前の絵はこの中にある）
+        atari = [e for e in events[first:] if e[0] == "preview" and e[1] == "アタリ"]
+        self.assertTrue(atari and atari[0][2], [e[:3] for e in atari])   # 確かめ直す前の直しの絵
+        self.assertGreater(len(atari), 1, "戻した絵が渡っていない")
+        self.assertFalse(atari[1][2])
+        self.assertNotEqual(atari[1][3], atari[0][3])
+        self.assertIn(atari[1][3], before, "戻した絵が、直す前に確かめたアタリのどれでもない")
+
+
 class PhaseTagTest(unittest.TestCase):
     """phases.py が窓へ渡す印に、描くレイヤーが入る"""
 

@@ -445,6 +445,7 @@ class FilesMixin:
         self.stop_button.setEnabled(True)
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
         size = tuple(job["size"]) if job.get("size") else self.size_pick.currentData()
+        self._mark_run_undo()   # 止めた回の手を 1 手にまとめるときの、描き始める前の印
         # 続きも「新規」で描く仕事なので白紙から描く。一時停止で落ちた回は前の絵へ戻しているので、白紙にしないと
         # Pro モードの筆の出発点が前の絵になった
         self.blank_for_new_drawing(size)

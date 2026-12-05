@@ -40,13 +40,15 @@ def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:
     キャンバスと大きさの違う工程の絵は fit が余白を透明な黒で埋めるので、キャンバスの四隅を読むと紙の色が黒になり、
     線がほとんど全部透明になった（前の絵がある 300x300 のキャンバスで、ラフ画とアタリのレイヤーが空になった）"""
     if given is not None:
-        ys, xs = np.nonzero(given > 0.5)
-        if len(ys):
-            rgb = rgb[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+        # 囲む四角は行と列の「どこかに絵がある」から取る（np.nonzero で全部の画素の番号を作ると、832x1216 で 0.2 秒かかった）
+        rows, cols = np.flatnonzero((given > 0.5).any(axis=1)), np.flatnonzero((given > 0.5).any(axis=0))
+        if len(rows):
+            rgb = rgb[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
     h, w = rgb.shape[:2]
     k = max(2, min(w, h) // 20)
-    corners = np.concatenate([rgb[:k, :k].reshape(-1, 3), rgb[:k, -k:].reshape(-1, 3),
-                              rgb[-k:, :k].reshape(-1, 3), rgb[-k:, -k:].reshape(-1, 3)])
+    ch = rgb.shape[2] if rgb.ndim == 3 else 1
+    corners = np.concatenate([rgb[:k, :k].reshape(-1, ch), rgb[:k, -k:].reshape(-1, ch),
+                              rgb[-k:, :k].reshape(-1, ch), rgb[-k:, -k:].reshape(-1, ch)])
     return np.median(corners, axis=0).astype(np.float32)
 
 
@@ -58,16 +60,20 @@ def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     rgba = np.asarray(img.convert("RGBA"), np.float32)
     rgb, given = rgba[..., :3], rgba[..., 3] / 255.0
     if mono:
-        gray = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
-        rgb = np.repeat(gray[..., None], 3, axis=2)
+        # 鉛筆の線は 3 色が同じ値になるので、明るさ 1 枚で計算して最後に 3 色へ広げる（前は 3 色ぶん同じ計算をして、
+        # 832x1216 の絵 1 枚に 0.45 秒、裏で描いている間は 1.5 秒かかり、その間 UI の糸が止まって筆の始まりが遅れた）
+        rgb = (rgb @ np.array([0.299, 0.587, 0.114], np.float32))[..., None]
     paper = np.maximum(paper_color(rgb, given), 1.0)
     alpha = np.clip(((paper - rgb) / paper).max(axis=2), 0.0, 1.0) * given   # 紙より暗いほど濃い
     alpha[alpha * 255.0 < FAINT] = 0.0
     a = np.maximum(alpha, 1e-6)[..., None]
     color = np.clip((rgb - 255.0 * (1.0 - a)) / a, 0.0, 255.0)   # 白の上に α で重ねて元の色になる色
-    out = np.dstack([color, alpha * 255.0])
+    color = np.round(color).astype(np.uint8)
+    out = np.empty(alpha.shape + (4,), np.uint8)
+    out[..., :3] = color   # 鉛筆の線（1 色）はここで 3 色に広がる
+    out[..., 3] = np.round(alpha * 255.0).astype(np.uint8)
     out[alpha <= 0] = 0
-    return Image.fromarray(np.round(out).astype(np.uint8), "RGBA")
+    return Image.fromarray(out, "RGBA")
 
 
 def paint_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
@@ -96,8 +102,12 @@ def fit(img: Image.Image, size: tuple[int, int]) -> Image.Image:
 
 def is_blank(img: Image.Image) -> bool:
     """白いだけ（か透明だけ）の絵か。前の絵が無いキャンバスでは紙を足さない"""
-    a = np.asarray(img.convert("RGBA"))
-    return bool(((a[..., :3].min(axis=2) >= 254) | (a[..., 3] == 0)).all())
+    img = img.convert("RGBA")
+    ex = img.getextrema()
+    if all(lo >= 254 for lo, _ in ex[:3]) or ex[3][1] == 0:
+        return True   # 白いだけ・透明だけ（多くはこれ。画素ごとに調べない）
+    a = np.asarray(img)
+    return bool(((np.minimum(np.minimum(a[..., 0], a[..., 1]), a[..., 2]) >= 254) | (a[..., 3] == 0)).all())
 
 
 def transparent_share(img: Image.Image) -> float:
