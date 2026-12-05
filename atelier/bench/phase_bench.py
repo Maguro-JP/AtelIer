@@ -11,6 +11,9 @@ BENCH_WAYS=draws は速い確かめ（Actions の precise-fast）。Pro モー�
 工程ごとの絵と数字（線の途切れ、彩度、紙の明るさ）を draws/ と bench.json とログに出す。同じ頼み・同じ種の 1 回描き
 （AI モードの初めの 1 枚と同じ呼び方）も並べる。描く工程が絵を壊していないかを、数時間の precise-real を待たずに見る。
 BENCH_WAYS=pixels は、それに画素を数える検品とその直し（線、ゴミ、色、影など）を足した確かめ。模型を使う検品は崩れ無しで通す。
+BENCH_THINKER=1 のときは、利用者の初めての起動と同じ関数・同じ既定（目録の推奨で点の一番高い言葉の模型）で言葉の模型を入れ、
+検品の「頼みの一部か」の判断（thinker.judge_belong など）を思考の模型にさせる（ATELIER_FETCH=1 のときだけ取る）。
+思考の模型が使えたか、判断できた回数と判断できなかった回数、かかった秒を bench.json の thinker と THINKER の行に出す。
 """
 from __future__ import annotations
 
@@ -31,6 +34,102 @@ class Words:
 
     def to_prompt(self, text, tags=True):
         return text
+
+
+THINKER_JUDGES = ("judge_belong", "judge_inventory")   # 数える判断（検品の「頼みの一部か」と「場所に当たり前か」）
+
+
+def use_thinker(settings=None, env=None) -> dict | None:
+    """BENCH_THINKER=1 のとき、言葉の模型を利用者の機械と同じ形で入れる。無いときは何もしない（None）。
+    台に言葉の模型が無いと thinker._default_model() が None を返し、検品の「頼んでいない物」の判断が毎回できず、
+    利用者の機械では出ない崩れ（頼んでいない: skirt）で Pro モードが直しを繰り返して、台が利用者の道を測れていなかった。
+    取る物と取り方は初めての起動（first_setup の FirstRun.chosen・Fetcher.run・FirstRun.apply）と同じにし、
+    thinker を差し替えない（差し替えると、アプリの選び方が壊れても台が気づかない）"""
+    env = os.environ if env is None else env
+    if env.get("BENCH_THINKER") != "1":
+        return None
+    from atelier.files.paths import OWN_LLM
+    from atelier.models import first_setup
+    from atelier.models.catalog import offered_words
+    info = {"wanted": True, "ready": False, "model": None, "file": None, "gb": None, "path": None,
+            "fetch_seconds": None, "load_seconds": None, "error": None, "calls": {}}
+    best = offered_words()
+    if not best:
+        info["error"] = "目録に推奨の言葉の模型がありません"
+        return info
+    m = best[0]   # 初めての起動の FirstRun.chosen と同じ（点の一番高い推奨）
+    info.update(model=m.name, file=m.file, gb=m.gb)
+    if not (first_setup.has_words(m) and first_setup.llm_lib_ready()):
+        if env.get("ATELIER_FETCH") == "1":
+            t = time.perf_counter()
+            fetcher = first_setup.Fetcher()
+            ends = []
+            fetcher.finished.connect(ends.append)
+            fetcher.progress.connect(lambda msg, pct: print(f"[thinker] {msg}", flush=True) if pct in (-1, 0, 50, 99) else None)
+            fetcher.run(None, m, qc=False)
+            info["fetch_seconds"] = round(time.perf_counter() - t, 1)
+            if ends and ends[-1]:
+                info["error"] = ends[-1]
+        else:
+            info["error"] = "ATELIER_FETCH が 1 でないので、言葉の模型を取っていません"
+    lib = OWN_LLM / "lib"   # アプリの起動（atelier/app/main_window.py）と同じく、部品の置き場を読み込みの道に足す
+    if lib.exists() and str(lib) not in sys.path:
+        sys.path.insert(0, str(lib))
+    if settings is None:
+        from atelier.app.settings import Settings
+        settings = Settings()
+    if first_setup.has_words(m) and not int(settings.store.value("words_chosen", 0) or 0):
+        settings.set("words_model", str(first_setup.words_path(m)))   # FirstRun.apply と同じ書き方
+    from atelier.ai import thinker
+    w = thinker._default_model()
+    if w is None:
+        info["error"] = info["error"] or "thinker._default_model() が None を返しました"
+    else:
+        info["path"] = str(w.path)
+        t = time.perf_counter()
+        try:   # 読み込みをここで済ませる（落ちるならここで分かる。最初の検品の秒に読み込みを混ぜない）
+            w.ask("Reply with one word: OK", "ping", max_tokens=8)
+            info["ready"] = True
+        except Exception as e:   # noqa: BLE001  読めなかった訳を残して描くのは続ける（判断できない回は None として数える）
+            info["error"] = f"読み込めませんでした: {type(e).__name__}: {e}"
+        info["load_seconds"] = round(time.perf_counter() - t, 1)
+    print("THINKER_SETUP " + json.dumps({k: v for k, v in info.items() if k != "calls"}, ensure_ascii=False), flush=True)
+    return info
+
+
+def count_thinker(calls: dict):
+    """思考の模型の判断を、動いている間だけ包んで数える（製品のコードは変えない）。判断できた（集まりを返した）回、
+    判断できなかった（None）回、候補が無く模型を呼ばなかった回、かかった秒を、判断の名前ごとに calls に足す"""
+    from atelier.ai import thinker
+    for name in THINKER_JUDGES:
+        orig = getattr(thinker, name)
+        if getattr(orig, "_bench_counted", False):
+            continue
+
+        def wrap(prompt, candidates, *a, _orig=orig, _name=name, **k):
+            row = calls.setdefault(_name, {"calls": 0, "judged": 0, "none": 0, "empty": 0, "errors": 0, "seconds": 0.0})
+            cands = [str(c) for c in candidates]
+            t = time.perf_counter()
+            try:
+                got = _orig(prompt, cands, *a, **k)
+            except BaseException:
+                row["errors"] += 1
+                raise
+            finally:
+                row["calls"] += 1
+                row["seconds"] = round(row["seconds"] + time.perf_counter() - t, 2)
+            if not cands:
+                row["empty"] += 1
+            elif got is None:
+                row["none"] += 1
+            else:
+                row["judged"] += 1
+            print("THINKER " + json.dumps({"judge": _name, "items": cands, "belong": None if got is None else sorted(got),
+                                           "seconds": round(time.perf_counter() - t, 2)}, ensure_ascii=False), flush=True)
+            return got
+        wrap._bench_counted = True
+        wrap._bench_original = orig
+        setattr(thinker, name, wrap)
 
 
 def final_check(path: Path, prompt: str) -> dict:
@@ -399,6 +498,10 @@ def run(out: Path):
         except Exception as e:   # noqa: BLE001
             print("検品の部品を取れませんでした:", e, flush=True)
     result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": []}
+    think = use_thinker()
+    if think is not None:
+        result["thinker"] = think
+        count_thinker(think["calls"])
     painter = Painter(model, steps=steps)
     for way in ways:
         if way == "mends":
@@ -454,6 +557,9 @@ def run(out: Path):
         result["runs"].append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "said"}, ensure_ascii=False), flush=True)
         (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    if think is not None:
+        print("THINKER_SUMMARY " + json.dumps(think["calls"], ensure_ascii=False), flush=True)
+        (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
     # BENCH_REQUIRE_COMPLETE=1 のときは、Pro モードが最後の工程まで検品を通らなければ落とす（precise-real.yml の段）
     if os.environ.get("BENCH_REQUIRE_COMPLETE") == "1":
         rows = [r for r in result["runs"] if r["way"] == "phases"]
