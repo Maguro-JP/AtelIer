@@ -69,12 +69,13 @@ def apply_request(win, req: dict, n: int = 0) -> bool:
     if not pen.marks and c.selection is None:
         win.notify("直す所を囲んでください", "info", "赤ペン（T）で直す所を囲んでから、修正依頼を選んでください")
         return False
+    one = 1 <= n <= len(pen.marks)   # 印 n の右クリックから選んだ（その印だけを直す）
     if pen.marks:
         for i in _targets(win, n):
             pen.set_text(i, req["name"])   # 指示の欄に書いて確定（絵の上の札とレイヤーの欄の「赤ペン n」に出る）
         if hasattr(win, "layer_panel"):
             win._refresh_layers()
-        left = [i for i in pen.shown() if not pen.texts[i - 1].strip()]
+        left = [] if one else [i for i in pen.shown() if not pen.texts[i - 1].strip()]   # 印 n だけを直すときは、ほかの印の指示を問わない
         if left and not win.entry.text().strip():
             win.notify("ほかの印にも指示を書いてください", "info",
                        f"印 {', '.join(map(str, left))} に指示がありません。指示を書くか、修正依頼を選ぶと直します")
@@ -84,6 +85,11 @@ def apply_request(win, req: dict, n: int = 0) -> bool:
     if win.thread:
         win.statusBar().showMessage("描いている途中です。終わってから選んでください", 6000)
         return False
+    if one:
+        # 印の右クリックの「赤ペン n の中だけ加工」の言葉の指示と同じ道（fix_with_text の mark）を通し、ほかの印は
+        # 直している間だけ隠す。前は見えている印を全部直し、ほかの印に指示が無いと印 n も直さずに止まった
+        win.fix_with_text(pen.texts[n - 1], mark=n)
+        return win.thread is not None
     win.fix_marked()   # 「描く」を直すにして押すのと同じ道を 1 回だけ通す
     return True
 
