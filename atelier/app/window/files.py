@@ -123,6 +123,15 @@ class FilesMixin:
             self.source_path = str(path)
         self.dirty = False
 
+    def _files_now(self) -> tuple:
+        """保存先（作業ファイルと開いた画像の道）。絵が丸ごと替わる 1 手に積む（Canvas.file_state）"""
+        return getattr(self, "project_path", None), getattr(self, "source_path", None)
+
+    def _files_back(self, files: tuple):
+        """元に戻す・やり直すで替わった絵の保存先に戻す。開いた作業ファイルを保存先に残すと、
+        前の絵に戻してから保存したとき、開いた作業ファイルを前の絵で確かめも無く上書きした"""
+        self.project_path, self.source_path = files
+
     def new_blank(self, w: int = 1200, h: int = 1600):
         """白い新しいキャンバスにする。前は積み重ねごと消していたので、描いた絵が元に戻すで戻らなかった
         （説明には「戻せます」と書いてあった）。前の絵を 1 手として積み、作業ファイルの道も外す

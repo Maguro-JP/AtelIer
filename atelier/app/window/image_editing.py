@@ -44,7 +44,13 @@ class ImageEditingMixin:
             self.notify("開けませんでした", "error", f"絵が見つかりません: {path}")
             return
         self.work_save()
-        if not self.work_open(path):
+        try:
+            restored = self.work_open(path)
+        except ValueError as e:
+            # 作業を読めない絵は開かない。絵だけを開くと、次に絵を替えるときの保存が作業のファイルを消すか透明なレイヤーで上書きする
+            self.notify("開けませんでした", "error", f"{e}。この絵の作業（レイヤー・赤ペンの印）のファイルは書き換えずに残しています")
+            return
+        if not restored:
             self.canvas.replace_with_image(path, Path(path).stem)
             self.work_opened(path)
         self.project_path = None
