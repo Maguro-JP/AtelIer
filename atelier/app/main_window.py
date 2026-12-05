@@ -274,6 +274,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
         self.way_pick.currentIndexChanged.connect(self._pick_way)
+        self.way_pick.activated.connect(self.way_tour)   # 利用者が選んだときだけ、その描き方の案内を出す（tour.py）
         # 描くボタンの帯に並べると、狭い欄で描くボタンが幅 0 に潰れたので、帯のすぐ上の 1 行に置く
         way_row = QHBoxLayout()
         way_row.setSpacing(4)
