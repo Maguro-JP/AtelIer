@@ -895,6 +895,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.trash = Trash(HOME / "trash" if studio is None else Path(self.studio.out) / ".trash")
         # 0.5.19 までの版が書いた赤ペンの直しだけの絵を、履歴・ライブラリーから外してごみ箱へ移す（開いたあと裏で 1 度だけ）
         from PySide6.QtCore import QTimer
+        import time as _time
+        self.opened_at = _time.time()   # これより後に書かれた直しの絵は今の回の物（置く前の絵）なので、片付けで動かさない
         QTimer.singleShot(0, self, self.sweep_old_redpen)   # 窓に結ぶ（先に閉じて消えた窓では呼ばない）
         QTimer.singleShot(0, self, self.sweep_phase_interim)   # 前の版が溜めたPro モードの途中の絵を、1 回だけ聞いてごみ箱へ
         if studio is None:
