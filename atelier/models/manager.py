@@ -102,11 +102,51 @@ def choose_words(settings, path: str):
     settings.set("words_chosen", 1)
 
 
+def _remove_from_hub(d: Path, keep) -> None:
+    """Hugging Face の置き場 d の snapshots から、keep（snapshot の中の相対の道）が偽の物だけを消す。
+    中身は blobs にあり snapshots は別名で指すので、残す物が指していない blob も消す（消した模型の中身を残さない）"""
+    blobs = (d / "blobs").resolve()
+    kept, dropped = set(), set()
+    for snap in d.glob("snapshots/*"):
+        for p in sorted(snap.rglob("*"), reverse=True):   # 深い物から見て、空になったフォルダーも片付ける
+            if p.is_dir() and not p.is_symlink():
+                if not any(p.iterdir()):
+                    p.rmdir()
+                continue
+            target = p.resolve() if p.is_symlink() else None
+            if keep(p.relative_to(snap).as_posix()):
+                kept.add(target)
+            else:
+                dropped.add(target)
+                p.unlink()
+        if not any(snap.iterdir()):
+            snap.rmdir()
+    for b in dropped - kept:
+        if b is not None and b.parent == blobs and b.exists():
+            b.unlink()
+
+
 def delete(item: Item):
     """模型を消す。共有の置き場（と前の版の置き場）の中の物だけを消す"""
     root = HUB if item.kind == "image" else item.path.parent
     if root not in (HUB, GGUF, OWN_LLM) or not item.path.resolve().is_relative_to(root.resolve()):
         raise ValueError("置き場の外の物は消しません")
+    if item.kind == "image" and item.path.is_dir():
+        # 同じ Hugging Face の置き場に、diffusers の形の模型と 1 つのファイルの模型が並ぶことがある（目録の Animagine XL 4.0 と Opt）。
+        # 置き場ごと消すと、選んでいない模型まで消えた。ほかの模型が置き場にあるときは、選んだ模型のファイルだけを消す
+        repo = item.path.name[len("models--"):].replace("--", "/")
+        snaps = list(item.path.glob("snapshots/*"))
+        singles = {m.file for m in catalog_images() if m.file and m.hub == repo}
+        present = {f for f in singles if any(s.joinpath(f).exists() for s in snaps)}
+        has_full = any(s.joinpath("model_index.json").exists() for s in snaps)
+        mine = item.key[len(repo) + 1:] if item.key.startswith(repo + "/") else ""   # 1 つのファイルの模型なら、そのファイル名
+        if mine:
+            if has_full or present - {mine}:
+                _remove_from_hub(item.path, lambda rel: rel != mine)
+                return
+        elif present:
+            _remove_from_hub(item.path, lambda rel: rel in present)
+            return
     if item.path.is_dir():
         shutil.rmtree(item.path)
     else:

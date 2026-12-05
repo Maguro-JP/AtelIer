@@ -91,6 +91,8 @@ def _strength(w, arg):
 def _canvas_size(w, arg):
     nums = [int(n) for n in re.findall(r"\d+", str(arg))]
     if len(nums) >= 2:
+        w.work_save()   # 新規キャンバス（new_blank）と同じく、前の絵の作業を残し、白いキャンバスを前の絵の作業として書かない
+        w.work_key = None
         w.canvas.new_canvas(nums[0], nums[1])
 
 

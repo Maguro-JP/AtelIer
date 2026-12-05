@@ -235,8 +235,17 @@ def _default_model():
                 return w if w.ready() else None
         w = Words()
         return w if w.ready() else None
-    except Exception:   # 言葉の模型の部品が無い機械でも、決まった手順で進める
+    except Exception as e:   # 言葉の模型の部品が無い機械でも、決まった手順で進める
+        _pass_stop(e)
         return None
+
+
+def _pass_stop(e: BaseException):
+    """「止める」の知らせ（Stopped）だけは捨てずに外へ通す。模型が落ちたときに流れを止めないための except で
+    緊急停止が投げ込んだ Stopped まで捨てると、止めたのに次の重い処理へ進み、止まるまで長く待たされた"""
+    from atelier.ai.engine import Stopped
+    if isinstance(e, Stopped):
+        raise e
 
 
 NONE = {"area": "", "how": "none", "words": "", "strength": None, "source": "none", "dropped": [], "note": ""}
@@ -263,6 +272,7 @@ def complement(prompt, phase: str, item: str, flaws=(), missing=(), regions=(), 
     try:
         ans = parse(ask_model(model, prompt, phase, item, flaws, missing, regions))
     except Exception as e:   # 模型が落ちても描く流れを止めない
+        _pass_stop(e)
         return {**NONE, "note": f"思考の模型が答えませんでした（{type(e).__name__}）。補完はしません"}
     if ans is None:
         return {**NONE, "note": "思考の模型の答えが決まった形に合わないので、補完はしません"}
@@ -318,7 +328,8 @@ def judge_belong(prompt, candidates, model="auto") -> set | None:
     try:
         reply = model.ask(BELONG_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
                           max_tokens=120, one_line=False)
-    except Exception:   # 模型が落ちても検品の流れを止めない
+    except Exception as e:   # 模型が落ちても検品の流れを止めない
+        _pass_stop(e)
         return None
     return parse_belong(reply, candidates)
 
@@ -351,7 +362,8 @@ def judge_inventory(prompt, candidates, model="auto") -> set | None:
     try:
         reply = model.ask(INVENTORY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
                           max_tokens=max(200, room), one_line=False)
-    except Exception:   # 模型が落ちても検品の流れを止めない
+    except Exception as e:   # 模型が落ちても検品の流れを止めない
+        _pass_stop(e)
         return None
     return parse_belong(reply, candidates)
 
@@ -376,7 +388,8 @@ def judge_multiplicity(prompt, candidates, model="auto") -> set | None:
     try:
         reply = model.ask(MULTIPLICITY_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
                           max_tokens=120, one_line=False)
-    except Exception:   # 模型が落ちても検品の流れを止めない
+    except Exception as e:   # 模型が落ちても検品の流れを止めない
+        _pass_stop(e)
         return None
     return parse_belong(reply, candidates)
 
@@ -403,7 +416,8 @@ def judge_things(prompt, candidates, model="auto") -> set | None:
     try:
         reply = model.ask(THING_SYSTEM, json.dumps({"request": str(prompt), "items": candidates}, ensure_ascii=False),
                           max_tokens=120, one_line=False)
-    except Exception:   # 模型が落ちても検品の流れを止めない
+    except Exception as e:   # 模型が落ちても検品の流れを止めない
+        _pass_stop(e)
         return None
     return parse_belong(reply, candidates)
 
@@ -464,6 +478,7 @@ def research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
         try:
             items = parse_checklist(model.ask(RESEARCH_SYSTEM, subject, max_tokens=300, one_line=False))
         except Exception as e:   # 模型が落ちても描く流れを止めない
+            _pass_stop(e)
             note = f"思考の模型が答えませんでした（{type(e).__name__}）"
     else:
         note = "思考の模型がありません"
@@ -476,6 +491,7 @@ def research(subject: str, model="auto", ask_web=None, fetch=None) -> dict:
                 items = parse_checklist(model.ask(RESEARCH_SYSTEM, f"{subject}\n\nreference:\n{str(text)[:3000]}",
                                                   max_tokens=300, one_line=False), source="web")
         except Exception as e:
+            _pass_stop(e)
             note = f"外から取れませんでした（{type(e).__name__}）"
         if items:
             return {"subject": subject, "checklist": items, "source": "web", "note": note}

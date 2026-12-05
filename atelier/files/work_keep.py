@@ -46,25 +46,6 @@ from atelier.files.redpen_clean import is_redpen_result, old_redpen_files  # noq
 _OLD_NAMES = (is_redpen_result, old_redpen_files)   # 前の版の呼び名を残す（tests/test_layerkeep.py などがここから読む）
 
 
-def discard_unused_redpen(canvas) -> int:
-    """使っていない赤ペンの直しのレイヤー（隠したもの）を捨て、元に戻した直しの入ったやり直すの記録も捨てる。
-    描いて残したレイヤーには触らない。捨てた枚数を返す"""
-    keep = [l for l in canvas.layers if not (getattr(l, "redpen", False) and not l.visible)]
-    dropped = len(canvas.layers) - len(keep)
-    if dropped and keep:
-        cur = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        canvas.layers = keep
-        canvas.current = next((i for i, l in enumerate(keep) if l is cur), len(keep) - 1)
-        canvas.rebuild()
-    elif dropped:
-        dropped = 0   # 全部が隠した直しなら、絵が無くなるので残す
-    if any(e[0] == "all" and any(getattr(l, "redpen", False) for l in e[1]) for e in canvas.redo_stack) or dropped:
-        canvas.redo_stack.clear()
-        canvas.redo_names.clear()
-    canvas.redpen.undone.clear()
-    return dropped
-
-
 def capture(canvas) -> dict:
     """今の作業を写す（画面の糸で呼ぶ。画素は写しなので、このあと描き続けても中身は変わらない）"""
     from atelier.paint.canvas import Layer
@@ -125,19 +106,49 @@ def read(key: str) -> dict | None:
     return None
 
 
-def plain(state: dict) -> bool:
-    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無い）。それなら作業のファイルは置かない"""
+def plain(state: dict, original) -> bool:
+    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無く、絵の画素が開いたときに置いた絵 original のまま）。
+    それなら作業のファイルは置かない。
+    AI の絵を置くと選ばれるのは AI の絵のレイヤーで、そこへじかに描いた線・消した所・塗った所は、レイヤーの枚数・名前・
+    画素のあるレイヤーの数では見分けられない。見分けずに作業のファイルを消すと、覚えておく数（KEEP_UNDO）を超えるか
+    開き直したときに線が消えるので、開いたときに置いた絵と画素で比べる。それが分からない（None。作業のファイルから戻した絵など）
+    ときは、変わっていないとは言えないので残す側に倒す。
+    絵のファイルは読み直さない。読むと、アプリの外で消した・書き換えた絵や、ごみ箱へ移している途中の絵で見分けを誤り
+    （絵の無い場所に作業のファイルを作る、古い画素を作業として書いて次に開くと今のファイルより前に出す）、
+    絵を替えるたびに読む分だけ画面の糸が止まる"""
     from PySide6.QtGui import QImage
     info = state["info"]
+    if original is None or original.isNull():
+        return False
     if info.get("marks") or len(state["layers"]) > 2 or any(l.locked or l.opacity < 1 or not l.visible for l in state["layers"]):
         return False
-    filled = 0
-    for l in state["layers"]:
-        a = l.image.convertToFormat(QImage.Format_Alpha8)
-        if bytes(a.constBits()).strip(b"\0"):
-            filled += 1
+    filled = [l.image for l in state["layers"] if _has_pixels(l.image)]
     names = [l.name for l in state["layers"]]
-    return filled <= 1 and "レイヤー 1" in names
+    if len(filled) > 1 or "レイヤー 1" not in names:
+        return False
+    if not filled:   # 全部消した: 元の絵も透明なときだけ開いただけ
+        return not _has_pixels(original)
+    fmt = QImage.Format_ARGB32_Premultiplied   # キャンバスが読み込むときと同じ形にそろえて比べる（canvas._load）
+    return filled[0].convertToFormat(fmt) == original.convertToFormat(fmt)
+
+
+def same(a: dict, b: dict) -> bool:
+    """capture した 2 つの作業が同じか（レイヤーの画素・名前・表示・不透明度・ロックと、赤ペンの印と指示）。
+    表示の倍率・回転と選択範囲は描いた物ではないので見ない"""
+    la, lb = a["layers"], b["layers"]
+    if len(la) != len(lb):
+        return False
+    for x, y in zip(la, lb):
+        if (x.name, x.visible, x.opacity, x.locked, getattr(x, "redpen", False)) != \
+                (y.name, y.visible, y.opacity, y.locked, getattr(y, "redpen", False)) or x.image != y.image:
+            return False
+    return all(a["info"].get(k) == b["info"].get(k) for k in ("marks", "notes", "hidden", "shapes"))
+
+
+def _has_pixels(img) -> bool:
+    from PySide6.QtGui import QImage
+    a = img.convertToFormat(QImage.Format_Alpha8)   # 名前で持つ（一時の絵の constBits は、読む前に絵が消えて別の中身を指す）
+    return bool(bytes(a.constBits()).strip(b"\0"))
 
 
 def remove(key: str):
