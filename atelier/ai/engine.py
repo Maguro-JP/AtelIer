@@ -2039,11 +2039,13 @@ def denoise_steps(steps: int, strength: float, full: bool = False) -> int:
     6 歩しか回らず、アタリと線画の割合も掛かって、アタリは 3 歩・線画は 5 歩・下塗りは 7 歩だった（本物の回 47509159553）"""
     if strength <= 0:
         return steps
-    n = max(steps, math.ceil(1 / strength))
+    n = base = max(steps, math.ceil(1 / strength))
     if full:
         n = max(n, math.ceil(steps / strength))
         while int(n * strength) < steps:   # 小数の丸めで 1 歩足りない形を残さない
             n += 1
+        while n > base and int((n - 1) * strength) >= steps:   # 小数の丸めで 1 歩多い形も残さない（21 / 0.35 は 61 になる）
+            n -= 1
     return n
 
 

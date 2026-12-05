@@ -4525,6 +4525,7 @@ class StageStepsTest(unittest.TestCase):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 self.seen_steps = getattr(self, "seen_steps", []) + [self.steps]
                 self.seen_full = getattr(self, "seen_full", []) + [getattr(self, "full_steps", False)]
+                self.seen_phase = getattr(self, "seen_phase", []) + [_phase_now()]
                 self.seen_preview = getattr(self, "seen_preview", []) + [on_step is not None]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -4541,6 +4542,8 @@ class StageStepsTest(unittest.TestCase):
         # アタリの直しも仕上げの直しも、設定の速さ（20）のまま描き、設定の歩数をそのまま回す印が立っている
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)
         self.assertTrue(all(painter.seen_full), painter.seen_full)
+        # アタリの直しが実際に起きている（前は速さ 10 の呼び出しがあることで見ていた。速さで見分けられなくなったので工程の名前で見る）
+        self.assertIn(phases.NAMES[2], painter.seen_phase, painter.seen_phase)
         self.assertTrue(all(painter.seen_preview))   # 直しの間も途中の絵が出る（筆が止まらない）
         self.assertEqual(painter.steps, 20)
         self.assertFalse(getattr(painter, "full_steps", False))   # 描き終えたら印は戻る

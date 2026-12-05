@@ -227,7 +227,9 @@ class DenoiseStepsTest(unittest.TestCase):
                 strength = k / 100
                 n = engine.denoise_steps(s, strength, True)
                 self.assertGreaterEqual(int(n * strength), s, (s, strength, n))
-                self.assertLessEqual(int((n - 1) * strength), s, (s, strength, n))   # 余分に増やさない
+                if n > max(s, math.ceil(1 / strength)):   # 前の式より増やした分は、1 つ減らすと設定の歩数に届かない数まで（余分に増やさない）
+                    self.assertLess(int((n - 1) * strength), s, (s, strength, n))
+        self.assertEqual(engine.denoise_steps(21, 0.35, True), 60)   # ceil(21 / 0.35) は小数で 61 になるが、60 で 21 歩回る
         self.assertEqual(engine.denoise_steps(15, 1.0, True), 15)
 
 
