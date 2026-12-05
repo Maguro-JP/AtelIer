@@ -263,9 +263,55 @@ ASK = ("You control a drawing app. If the user asks to operate the app, reply wi
        'If the user asks to draw a picture, reply {{"command": "draw", "arg": ""}}. Reply with JSON only.')
 
 
+_KATA, _KANJI = "\u30a1-\u30fa\u30fc", "\u4e00-\u9fff々"
+_NOUN = re.compile(f"[{_KATA}{_KANJI}]+")   # カタカナと漢字だけの言葉（名詞）
+# 操作の言葉のすぐ後ろに付いても、その操作の頼みのままの語。操作の語（ペンツール、等倍表示、四角形、新規キャンバス、不透明度、ペン系、
+# 文字追加、アップデートチェック、ツアー再開）と、操作に添える範囲・向き・色（履歴全部見せて、回転右に、ペン赤にして）
+_TAIL = re.compile("(?:ツール|モード|ブラシ|サイズ|ボタン|パネル|メニュー|レイアウト|キャンバス|ファイル|機能|表示|画面|一覧|設定|作成"
+                   "|開始|実行|処理|操作|確認|形式|形|選択|入力|配置|欄|度|系|用|追加|描画|変更|使用|切替"
+                   "|チェック|スタート|オン|起動|再開|挿入|記入|編集|検索|全部|全体|[右左上下逆横縦]"
+                   "|" + "|".join(w for w in COLOR_WORDS if _NOUN.fullmatch(w)) + ")*")
+_RUN = re.compile(f"[{_KATA}{_KANJI}]*")   # 続いている名詞
+_OKURI = re.compile("(?![をのにでとはもへが])[\u3041-\u3096]")   # 漢字 1 字に付く送りがな（助詞ではないかな）
+# 名詞に付いて頼みの動詞にする形（文字装飾して、回転補正する）。「〜している人」「〜する人」は物の様子なので入れない
+_DOES = re.compile(f"して(?!い)|しろ|したい|します|しよう|する(?![{_KATA}{_KANJI}])")
+
+
+def said_as_word(word: str, text: str) -> bool:
+    """操作の言葉 word が、text の中でその言葉として言われているか。長い語の頭に当たっただけなら False。
+
+    前は text に字の並びが入っていれば当たりにした。「ペンギン」の「ペン」でペンの道具に替わり、「回転木馬」で表示が回り、
+    「ツアーガイド」で案内の幕が出て、「文字盤」「四角い箱」「スプレー缶」「筆箱」で道具やブラシが替わって、どれも絵は描かれなかった。
+    カタカナと漢字だけの言葉（名詞）は、すぐ後ろに別の名詞が続くと長い語の頭になる（日本語の語は後ろが主になる）ので、
+    その所は数えない。漢字の言葉に「い」が続く形（四角い）も、物の様子を言う語なので数えない。
+    前に伝わっていた操作の頼みは落とさない。後ろに付くのが操作の語（_TAIL）だけの形（ペンツールにして）、続く名詞が頼みの動詞に
+    なる形（文字装飾して）、漢字 1 字に送りがなが続く形（履歴見せて、文字入れて、円描いて。助詞を略した動詞）は、今までどおり数える。
+    かなや助詞を含む言葉（「レイヤーを足」「色を」「更新を確」）は、続きの字で動詞になる形なので、今までどおり字の並びで見る。
+    """
+    if not _NOUN.fullmatch(word):
+        return word in text
+    at = text.find(word)
+    while at >= 0:
+        end = at + len(word)
+        tail = _TAIL.match(text, end).end()
+        run = _RUN.match(text, tail).group()
+        after = text[tail + len(run):]
+        if tail == end and text[end:end + 1] == "い" and word[-1] >= "\u4e00":
+            joined = True   # 四角い箱
+        elif len(run) == 1 and run >= "\u4e00":
+            joined = not _OKURI.match(after)   # 文字盤を、筆箱、スプレー缶の（漢字 1 字のあとが助詞・記号・終わり）
+        else:
+            joined = bool(run) and not _DOES.match(after)   # ペンギン、ツアーガイド、回転木馬
+        if not joined:
+            return True
+        at = text.find(word, at + 1)
+    return False
+
+
 def by_words(text: str) -> tuple[Command | None, str]:
     """言葉の決まりで選ぶ。色・数は頼みの中から拾う"""
-    hits = [(max(len(w) for w in c.words if w in text), i, c) for i, c in enumerate(COMMANDS) if any(w in text for w in c.words)]
+    hits = [(max(len(w) for w in c.words if said_as_word(w, text)), i, c) for i, c in enumerate(COMMANDS)
+            if any(said_as_word(w, text) for w in c.words)]
     if hits:
         c = max(hits, key=lambda h: (h[0], -h[1]))[2]   # いちばん長く合った言葉の操作（「設定を保存」を「保存」と取り違えない）
         arg = text
@@ -304,21 +350,11 @@ def looks_like_command(text: str) -> bool:
     c = by_words(text)[0]
     if c is None:
         return False
-    from atelier.agent.assistant import draw_request
     from atelier.words.japanese_terms import tags_from
     rest = text
     for w in sorted(c.words, key=len, reverse=True):
         rest = rest.replace(w, " ")
-    if tags_from(rest):
-        return False
-    # 「〜を描いて」の題材に、操作の言葉を除いても助詞でない字が残るなら、操作の言葉は長い語の一部（ペンギンのペン、
-    # 回転木馬の回転、四角い箱の四角）で、描く物は表に無いだけなので描く。前はペンの道具に替わる・表示が回るだけで描かなかった。
-    # 「ペンで描いて」「多角形を描いて」のように操作の言葉と助詞しか無い頼みは、今までどおり操作にする
-    body = draw_request(rest)
-    return not (body and _PARTICLES.sub("", body))
-
-
-_PARTICLES = re.compile(r"[\sのがをにでとはもへや、。・]")
+    return not tags_from(rest)
 
 
 _ASK = object()

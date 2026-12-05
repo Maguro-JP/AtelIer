@@ -181,7 +181,10 @@ def by_rules(text: str) -> Op | None:
         if re.search(pat, body):
             return Op("finish", name)
     for name, pat in _COMMAND_RULES:
-        if re.search(pat, body, re.I):
+        m = re.search(pat, body, re.I)
+        # 決まりが操作の言葉そのもの（「ツアー」「スポイト」「等倍」）に当たったときは、commands.by_words と同じく、
+        # 長い語の頭に当たっただけの所を数えない（「ツアーガイドの絵」で案内の幕が出ていた）
+        if m and (m.group() not in commands.BY_NAME[name].words or commands.said_as_word(m.group(), body)):
             return Op("command", name)
     # 色・太さ
     if re.search(r"(色|カラー)を?.{0,6}(に|へ)(して|変え|替え|$)", body) or re.search(r"^(" + "|".join(commands.COLOR_WORDS) + r")(色)?(に|へ)(して|変え)", body):
