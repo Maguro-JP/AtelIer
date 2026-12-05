@@ -156,13 +156,15 @@ class MissingItemAdded(unittest.TestCase):
     def test_missing_item_is_drawn_in(self):
         painter = ScenePainter("one")
         got, _said = run(painter, make_checks(painter, missing_mode="until_drawn"))
-        mends = mends_of(got, "頼んだ物")
-        self.assertTrue(mends)   # 欠けた物の直しが実際に走った
+        # 描かれていない物は、アタリで土台の置き場の囲みの中だけに頼みの言葉で描く（項目の名前は「描かれていない物」）
+        mends = [m for m in mends_of(got, "描かれていない物") if m["changed"]]
+        self.assertTrue(mends, mends_of(got, "描かれていない物"))   # 欠けた物の直しが実際に走って土台に入った
         words = mends[0]["words"][0]
-        self.assertLess(words.index("red scarf"), words.index("school uniform"))   # 欠けた物は言葉の前の方
+        self.assertLess(words.index("red scarf"), words.index("school uniform"))   # 欠けた物は言葉の前の方（頼みの並びのまま）
         self.assertIn("school uniform", words)                                      # 場面の言葉も残る
         self.assertTrue(all(m["strength"] <= 0.7 for m in mends))                   # 強さは共有の梯子の中
         self.assertTrue(all(m["outside"] == 0 for m in mends))                      # 囲みの外は 1 画素も変わらない
+        self.assertTrue([e for e in got["edits"] if e["item"] == "描かれていない物"], got["edits"])
         self.assertFalse(any("描かれていない: red scarf" in f for f in got["left"]), got["left"])   # 直した絵では検品が通る
 
 
@@ -190,8 +192,16 @@ class ExtraPersonRemoved(unittest.TestCase):
         big_mask[int(h * BIG[1]):int(h * BIG[3]), int(w * BIG[0]):int(w * BIG[2])] = True
         small_mask = np.zeros((h, w), dtype=bool)
         small_mask[int(h * SMALL[1]):int(h * SMALL[3]), int(w * SMALL[0]):int(w * SMALL[2])] = True
-        hit = [np.asarray(mk) > 0 for mk in painter.masks if (np.asarray(mk) > 0).any()]
-        self.assertTrue(any(m[small_mask].any() and not m[big_mask].any() for m in hit))
+        # 囲みは土台に入れた人数の直しの枠で見る（背景が平らなら模型で描かずに消すので、模型に渡った囲みが無いこともある）
+        edits = [e for e in got["edits"] if e["item"] == "人数" and e.get("box")]
+        self.assertTrue(edits, got["edits"])
+        hit = []
+        for e in edits:
+            x0, y0, x1, y1 = e["box"]
+            m = np.zeros((h, w), dtype=bool)
+            m[y0:y1, x0:x1] = True
+            hit.append(m)
+        self.assertTrue(any(m[small_mask].any() and not m[big_mask].any() for m in hit), [e["box"] for e in edits])
 
 
 class NoFindingNoMend(unittest.TestCase):
@@ -221,12 +231,14 @@ class FlatFillReverted(unittest.TestCase):
             return Image.composite(Image.new("RGB", image.size, (180, 180, 180)), image, mask)
 
         painter = ScenePainter("one", mend_fill=flat)
-        got, _said = run(painter, make_checks(painter, missing_mode="always"))
+        got, said = run(painter, make_checks(painter, missing_mode="always"))
         self.assertTrue(painter.mend_calls)   # 直しは試みた
-        out = got["image"]
-        torso = rect_of(out, (0.38, 0.35, 0.62, 0.9))
-        dark = int((torso.sum(axis=2) < 200).sum())
-        self.assertGreater(dark, 20)   # 体の縞（質感）は残っている。平らな塗りは採用されていない
+        # 平らな塗りは土台に入れない。直しはアタリで土台（色の絵）に掛けるので、土台に入った直しが無いことで見る
+        # （直らない形・数の崩れはアタリで止めて聞くので、最後の絵はアタリの線の絵になり、色の縞では見られない）
+        self.assertTrue(any("描かれていない物" in s and "塗りつぶしたので、採用しません" in s for s in said), said[-20:])
+        self.assertFalse([e for e in got["edits"] if e["item"] == "描かれていない物"], got["edits"])
+        self.assertTrue(mends_of(got, "描かれていない物"))
+        self.assertFalse([m for m in mends_of(got, "描かれていない物") if m["changed"]], mends_of(got, "描かれていない物"))
         self.assertTrue(any("描かれていない: red scarf" in f for f in got["left"]), got["left"])   # その直しの失敗として残る
         self.assertFalse(got["complete"])
 

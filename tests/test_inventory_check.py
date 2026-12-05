@@ -149,13 +149,13 @@ class InventoryPhasesTest(unittest.TestCase):
     def test_phases_words_and_item(self):
         res = {"readable": True, "inventory": ["chair"]}
         self.assertEqual(phases._inventory(res), ["頼んでいない: chair"])
-        # 直しは頼んでいない物と同じ経路なので、項目も「頼んだ物」に入る
-        self.assertEqual(items.item_of("頼んでいない: chair"), "頼んだ物")
+        # 直しは頼んでいない物と同じ経路なので、項目も「頼んでいない物」に入る（描かれていない物とは別の項目）
+        self.assertEqual(items.item_of("頼んでいない: chair"), "頼んでいない物")
         self.assertEqual(phases._inventory({"readable": False, "inventory": ["chair"]}), [])
 
 
 class InventoryRunTest(unittest.TestCase):
-    """工程を通す試験: 棚卸しの崩れが最後まで残り、アタリで「頼んだ物」の直しが試される"""
+    """工程を通す試験: 棚卸しの崩れが最後まで残り、アタリで「頼んでいない物」の直しが試される"""
 
     def draw(self, req):
         painter = tp.Painter()
@@ -171,7 +171,7 @@ class InventoryRunTest(unittest.TestCase):
         got = self.draw(req)
         self.assertTrue(any("頼んでいない: chair" in f for f in got["left"]), got["left"])
         mended = [m["item"] for r in got["history"] for m in r.get("mends", [])]
-        self.assertIn("頼んだ物", mended, got["history"])
+        self.assertIn("頼んでいない物", mended, got["history"])
 
 
 if __name__ == "__main__":

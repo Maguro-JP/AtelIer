@@ -27,13 +27,17 @@ from tests.test_phases import LandPainter, _scene_checks  # noqa: E402
 
 class LineTiltNotRedrawnTest(unittest.TestCase):
     def test_large_tilt_found_at_line_phase_is_told_and_kept_not_redrawn(self):
-        seen = {"horizon": 0}
+        seen = {"horizon": 0, "line": 0}
 
-        def fake_horizon(_im):
+        def fake_horizon(im):
             seen["horizon"] += 1
-            # サムネイルの形の検品を切っているので、地平線を測るのはアタリから。1 回目=アタリは水平、
-            # 2 回目=線画で初めて 12 度の傾きが見つかる。そのあとは水平
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
+            # サムネイルの形の検品を切っているので、地平線を測るのはアタリから。アタリ（土台の色の絵を測る。下描きのあとにも
+            # 測り直す）は水平で、線画の線の絵を初めて測ったときにだけ 12 度の傾きが見つかる。そのあとは水平。
+            # 何回目かではなく、線の絵かどうかで線画の確かめを見分ける（アタリで測る回数に頼らない）
+            if pt.line_like(im):
+                seen["line"] += 1
+                return {"readable": True, "tilt": 12.0 if seen["line"] == 1 else 0.0}
+            return {"readable": True, "tilt": 0.0}
 
         said = []
         painter = LandPainter()
@@ -41,7 +45,8 @@ class LineTiltNotRedrawnTest(unittest.TestCase):
                 mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "horizon", fake_horizon):
             got = phases.draw(painter, "mountain, field", 5, (128, 96), Path(d) / "k", say=said.append, checks=_scene_checks())
-        self.assertGreaterEqual(seen["horizon"], 2)   # 線画で傾きを確かめた（場面が試験の形になっている）
+        self.assertGreaterEqual(seen["horizon"], 2)
+        self.assertGreaterEqual(seen["line"], 1)   # 線画で傾きを確かめた（場面が試験の形になっている）
         # 線画からサムネイルと土台へ戻って描き直していない
         self.assertFalse(any("線画からサムネイルへ戻る" in m for m in said), said)
         order = [r["phase"] for r in got["history"]]

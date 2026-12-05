@@ -163,15 +163,20 @@ class PhasesPauseTest(KeepDir):
         self.run_with(TimeoutError("時間切れ"))
 
     def test_atari_resumes_from_the_saved_thumbnail(self):
+        """アタリの下描きで一時停止したら、再開しても同じラフに描き重ねる（一時停止をまたいで別の絵から描き直さない）。
+        下描きを描き重ねるのは、サムネイルで土台から抜いたラフに、アタリの直し（土台の囲みの中・変形）を入れた「直し終えたラフ」。
+        直しが入っていればサムネイルそのものとは違うので、一時停止の控えに残したラフと、止まる前に渡した絵とで比べる"""
         from unittest import mock
         from atelier.ai import phase_tools as pt
 
         class AtariPainter(Painter):
             paused = False
+            before = None   # 止まる前の下描きに渡した絵
 
             def refine(self, prompt, seed, image, **kwargs):
                 if not self.paused:
                     self.paused = True
+                    self.before = image.tobytes()
                     raise TimeoutError("atari")
                 return image.copy()
 
@@ -183,11 +188,14 @@ class PhasesPauseTest(KeepDir):
             with self.assertRaises(pausekeep.Paused):
                 phases.draw(*args, checks=c, pause_key=key)
             kept = pausekeep.state(key)
-            thumb = kept["st"]["thumb"]
+            rough = kept["st"]["rough"]
+            log0 = len(painter.log)
             with mock.patch.object(painter, "refine", wraps=painter.refine) as refine:
                 phases.draw(*args, checks=c, pause_key=key, resume=True)
 
-        self.assertEqual(refine.call_args_list[0].args[2].tobytes(), thumb.tobytes())
+        self.assertEqual(refine.call_args_list[0].args[2].tobytes(), rough.tobytes())   # 控えのラフから描き重ねる
+        self.assertEqual(refine.call_args_list[0].args[2].tobytes(), painter.before)    # 止まる前と同じ絵
+        self.assertFalse([x for x in painter.log[log0:] if x[0] == "paint" and not x[3]], painter.log[log0:])   # 白紙から描き直さない
 
     def test_emergency_stop_is_not_kept(self):
         C, _ = checks(False)

@@ -125,24 +125,31 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assert_told_once(said, FACE_NO_PARTS["reason"])
 
     def test_base_is_not_redrawn_when_hand_parts_are_missing(self):
-        """土台の手の検品の部品が無いときは、種を替えても読めないので土台を描き直さず、知らせてその土台で進む"""
+        """土台の手の検品の部品が無いときは、種を替えても読めないので土台を描き直さず、知らせてその土台で進む。
+        土台はサムネイルで 1 回だけ描き、その場で土台（色の絵）を測るので、知らせはサムネイルの確かめで出る"""
         painter = SeedPainter()   # 種ごとに違う土台を描く（同じ絵で描き直しが止まることに頼らない）
         C = tp.hand_only_checks(bad_times=0)
         C.hands = returns(HANDS_NO_PARTS)
-        _got, said = draw(painter, C)
+        got, said = draw(painter, C)
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
-        self.assertTrue(any("土台の手・足・顔を検品できませんでした" in s and "部品がありません" in s for s in said), said)
+        told = notices(said, HANDS_NO_PARTS["reason"])
+        self.assertTrue(any("「サムネイル」" in s and "絵を直しても直らない" in s for s in told), said)
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
 
     def test_base_is_not_redrawn_when_animal_face_parts_are_missing(self):
         """動物の土台の顔の検品の部品が無いときも、種を替えても読めないので土台を描き直さない"""
         painter = SeedPainter()
         C = tp.hand_only_checks(bad_times=0)
         C.hands = returns(ANIMAL_FACE_NO_PARTS)
-        _got, said = draw(painter, C, ANIMAL)
+        got, said = draw(painter, C, ANIMAL)
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
-        self.assertTrue(any("土台の手・足・顔を検品できませんでした" in s and FACE_NO_PARTS["reason"] in s for s in said), said)
+        told = notices(said, FACE_NO_PARTS["reason"])
+        self.assertTrue(any("「サムネイル」" in s and "絵を直しても直らない" in s for s in told), said)
+        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
 
 
 if __name__ == "__main__":

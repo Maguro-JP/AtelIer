@@ -31,8 +31,9 @@ EYE_UNREAD = {"readable": False, "reason": "目の点が瞳に乗っていませ
 SEE_UNREAD = {"readable": False, "reason": "脚の縁の両側を測れません"}
 
 
-def run(eye, see, request=None, prompt="1girl, red scarf"):
-    """偽の描き手と、手・体・頼んだ物は通る偽の検品で Pro モードを流す。目の色と透けの検品の答えを差し替える"""
+def run(eye, see, request=None, prompt="1girl, red scarf", **kw):
+    """偽の描き手と、手・体・頼んだ物は通る偽の検品で Pro モードを流す。目の色と透けの検品の答えを差し替える。
+    kw（ask など）は phases.draw にそのまま渡す"""
     said = []
     C = tp.hand_only_checks(bad_times=0)
     if request is not None:
@@ -42,7 +43,7 @@ def run(eye, see, request=None, prompt="1girl, red scarf"):
             mock.patch.object(pf, "eye_colors", lambda _im, _pts: dict(eye)), \
             mock.patch.object(pf, "see_through", lambda _im, _parts: dict(see)), \
             TemporaryDirectory() as d:
-        got = phases.draw(tp.Painter(), prompt, 5, (64, 96), Path(d) / "k", checks=C, say=said.append)
+        got = phases.draw(tp.Painter(), prompt, 5, (64, 96), Path(d) / "k", checks=C, say=said.append, **kw)
     return got, said
 
 
@@ -94,9 +95,10 @@ class FinishUnreadTest(unittest.TestCase):
 
     def test_unverified_beside_a_fictional_flaw_is_told_and_left(self):
         """同じ回に、描かれていない架空の物（崩れ）と、検出器が無くて確かめられなかった物が並んでも、
-        確かめられなかった物を崩れの陰に落とさず、知らせと残った崩れの両方に出す"""
+        確かめられなかった物を崩れの陰に落とさず、知らせと残った崩れの両方に出す。
+        描かれていない架空の物はアタリで直しきれないので、アタリで止めて聞く。利用者が「このまま進む」を選んだ回で、仕上げまで見る"""
         got, said = run(EYE_READ, SEE_READ, request=fictional_and_unverified_request,
-                        prompt="1girl, moonfox, glimmerwing")
+                        prompt="1girl, moonfox, glimmerwing", ask=lambda *a: phases.GO_ON)
         self.assertFalse(got["complete"])
         left = [f for f in got["left"] if "架空の物" in f]
         self.assertTrue(any("moonfox" in f for f in left), got["left"])

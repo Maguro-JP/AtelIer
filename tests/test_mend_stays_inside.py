@@ -37,6 +37,14 @@ def tearDownModule():
     _THUMB.stop()
 
 
+def outside_kept(m) -> bool:
+    """直しの記録 1 行が囲みの外を変えていないか。絵に入れた直しは外の差が 0。入れなかった手（空振り・使えない手）は
+    何も変えていないので外の差を持たない（None）。外の差を測らずに絵を変えた記録は通さない"""
+    if m.get("changed"):
+        return m.get("outside") == 0
+    return m.get("outside") is None and m.get("image") is None
+
+
 def mends(got, item=None):
     return [m for r in got["history"] for m in r.get("mends", []) if item is None or m.get("item") == item]
 
@@ -70,8 +78,8 @@ class WholeFigureMaskTest(unittest.TestCase):
         C.pose = staticmethod(pose)
         real_balance = pt.balance
 
-        def fake_balance(img):
-            r = dict(real_balance(img))
+        def fake_balance(img, mask=None):   # 本物と同じ形（アタリの重心の手は主役の形を渡して測り直す）
+            r = dict(real_balance(img, mask))
             n["bal"] += 1
             if balance is not None and n["bal"] <= 1:
                 r.update({"readable": True, "balance": balance})
@@ -92,7 +100,7 @@ class WholeFigureMaskTest(unittest.TestCase):
         self.assertTrue(any(flaw_word in s for s in said), said)   # 崩れは見つかっている（試験の前提）
         wide = [c for c in painter.covers if c >= 0.5]
         self.assertEqual(wide, [], f"人物の形の半分以上を囲んで描き直した（覆った割合: {painter.covers}）")
-        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
         # 黙って捨てない。囲めない崩れとして知らせる
         self.assertTrue(any(("直りきりません" in s or "直りませんでした" in s) and flaw_word in s for s in said),
                         [s for s in said if flaw_word in s])
@@ -103,8 +111,18 @@ class WholeFigureMaskTest(unittest.TestCase):
         self.assert_no_whole_figure(got, painter, said, "腕が胴より長い")
 
     def test_balance_at_atari_does_not_redraw_whole_figure(self):
+        """重心のずれは、人物の形全体を囲んで描き直さず、足の中心を軸に主役を回す変形（lean）で直す
+        （利用者の設計: アタリのずれは書き直さず、絵そのものを動かして直す）。描き直しの囲みは 1 つも使わない"""
         got, painter, said, _n = self.run_with(balance=0.9)
-        self.assert_no_whole_figure(got, painter, said, "重心が足の上に無い")
+        self.assertTrue(any("重心が足の上に無い" in s for s in said), said)   # 崩れは見つかっている（試験の前提）
+        wide = [c for c in painter.covers if c >= 0.5]
+        self.assertEqual(wide, [], f"人物の形の半分以上を囲んで描き直した（覆った割合: {painter.covers}）")
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        bal = mends(got, "重心")
+        self.assertTrue(bal, mends(got))
+        self.assertEqual({m["tool"] for m in bal}, {"lean"}, bal)   # 回す変形だけで、描き直しの手を使っていない
+        self.assertTrue(any(m["changed"] and m["outside"] == 0 for m in bal), bal)
+        self.assertFalse([f for f in got["left"] if "重心" in f], got["left"])
 
     def test_outline_gap_at_line_art_does_not_redraw_whole_figure(self):
         got, painter, said, n = self.run_with(line_gap=0.9)
@@ -157,7 +175,7 @@ class LeftoverCleanupTest(unittest.TestCase):
         self.assertTrue(drawn, got["history"])   # 囲みの描き直しは走った（試験の前提）
         self.assertTrue(getattr(painter, "masks", []))
         self.assertEqual(erased_outside, [], "囲みの外の欠片を消した")
-        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
 
 
 class ProminenceMendTest(unittest.TestCase):
@@ -174,7 +192,7 @@ class ProminenceMendTest(unittest.TestCase):
         self.assertTrue(any("縮めると主役が目立たない" in s for s in said), said)   # 崩れは見つかっている（試験の前提）
         prominence.assert_not_called()
         self.assertEqual(mends(got, "縮めて見る"), [])
-        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
         self.assertTrue(any("縮めると主役が目立たない" in f for f in got["left"]), got["left"])   # 残った崩れとして知らせる
         self.assertFalse(got["complete"])
 
@@ -206,7 +224,7 @@ class ColorThinMendTest(unittest.TestCase):
                               checks=hand_only_checks(bad_times=0))
         self.assertTrue(any("色が付いていない" in s for s in said), said)   # 崩れは見つかっている（試験の前提）
         saturate.assert_not_called()
-        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
         wide = [c for c in painter.covers if c >= 0.5]
         self.assertEqual(wide, [], f"人物の形の半分以上を囲んで描き直した（覆った割合: {painter.covers}）")
         self.assertTrue(any("色が付いていない" in f for f in got["left"]), got["left"])   # 残った崩れとして知らせる
@@ -249,7 +267,7 @@ class ResumeOldOpsTest(unittest.TestCase):
         pro.assert_not_called()
         mir.assert_not_called()
         self.assertEqual([m for m in mends(got) if m["item"] in ("色の薄さ", "縮めて見る", "左右対称")], [])
-        self.assertTrue(all(m["outside"] == 0 for m in mends(got)), mends(got))   # 囲みの外の差は 0
+        self.assertTrue(all(outside_kept(m) for m in mends(got)), mends(got))   # 囲みの外の差は 0
         for item in ("色の薄さ", "縮めて見る", "左右対称"):   # 黙って捨てない。囲めない崩れとして知らせる
             self.assertTrue(any(f"「{item}」は直りませんでした（囲めない崩れです）" in s for s in said), said)
 

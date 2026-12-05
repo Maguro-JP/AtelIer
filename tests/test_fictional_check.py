@@ -147,7 +147,10 @@ class FictionalRunTest(unittest.TestCase):
         atari = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m["item"] == "架空の物"]
         self.assertTrue(atari, got["history"])
         self.assertFalse(any(m.get("full") for m in atari), atari)   # アタリ全体の描き直しではない
-        self.assertTrue(all(m.get("outside") == 0 for m in atari), atari)   # 囲みの外は変えていない
+        # 囲みの外は変えていない。土台に入れなかった手（空振り・使えない手）は何も変えていないので外の差を持たない
+        self.assertTrue(any(m.get("changed") for m in atari), atari)
+        self.assertTrue(all((m.get("outside") == 0) if m.get("changed") else (m.get("outside") is None and m.get("image") is None)
+                            for m in atari), atari)
         drawn = [(w, c) for (w, c) in painter.redrawn if "gryphon" in w]
         self.assertTrue(drawn, painter.redrawn)   # 囲みの描き直しで描く
         self.assertFalse(any(c for (_w, c) in drawn), drawn)   # 色の絵の囲みは先に消さない（消すと肌色の四角や白い塊のまま返った）

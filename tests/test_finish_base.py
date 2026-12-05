@@ -157,6 +157,31 @@ class FixBaseInPlaceTest(unittest.TestCase):
         self.assertEqual(got["edits"], [])
         self.assertFalse(any("描けませんでした" in m for m in said))
 
+    def test_model_that_ignores_the_seed_tries_each_hand_once_and_does_not_repaint(self):
+        """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、手の表の手を 1 つずつ 1 回だけ試して
+        アタリで止まる。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
+        前は土台を種を替えて描き直し、前と同じ絵が返ったら 1 枚で止めてサムネイルの描き直しへ回していた"""
+        from PIL import ImageChops
+
+        class SameEveryTime(SeedPainter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.log.append(("redraw", seed, kw.get("strength")))
+                out = ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 5))   # 種を見ない
+                self.redraws.append((prompt, image, mask, out))
+                return out
+
+        painter = SameEveryTime()
+        got, said = self.draw(painter, hand_checks(painter, never=True))
+        self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)   # 白紙から描くのは初めの種の 1 回だけ
+        self.assertEqual(len(painter.redraws), len(items.HANDS["手"]), [r[0] for r in painter.redraws])   # 手は 1 つずつ 1 回だけ
+        seeds = [x[1] for x in painter.log if x[0] == "redraw"]
+        self.assertNotIn(SEED, seeds, painter.log)   # 直しの種は初めの種と別（初めの種を書き換えない）
+        self.assertIsNotNone(got["asked"])
+        self.assertEqual(got["asked"]["phase"], "アタリ")
+        self.assertEqual(got["edits"], [])   # 進まなかった直しは採らない（土台は初めのまま）
+        self.assertFalse(got["complete"])
+        self.assertFalse(any("サムネイルを描き直します" in m or "土台を描き直しています" in m for m in said), said)
+
     def test_unjudged_unasked_thing_is_counted_not_passed(self):
         """頼みの一部かを思考の模型が判断できなかった物（judged が False）も、突き合わせのまま崩れとして数える。
         判断できなかったことを理由に通すと、判断の模型が落ちた回は頼んでいない物が検品をすり抜ける"""

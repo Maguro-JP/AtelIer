@@ -82,9 +82,16 @@ class SourceShapeTest(unittest.TestCase):
                      "late_mends", "atari_mends", "commit_base", "set_state"):
             self.assertIn(name, self.funcs)
             self.assertEqual(self.calls(self.funcs[name], "refine"), [], name)
-        removed = ("sound_base", "redraw_from_thumbs", "paint_base", "detail_pass", "base_parts", "count_extras", "next_hand")
+        removed = ("sound_base", "redraw_from_thumbs", "paint_base", "base_parts", "count_extras", "next_hand")
         for name in removed:
             self.assertNotIn(name, self.funcs)
+        # ディテールの描き重ね（detail_pass）は描く工程の 1 回で、直しではない（ディテールを描き足す工程に戻した直しを残す）。
+        # 呼ぶのはディテールの描く工程（d_detail）だけで、直しの関数からは呼ばない
+        users = sorted(name for name, fn in self.funcs.items() if name != "detail_pass"
+                       and any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "detail_pass"
+                               for n in ast.walk(fn)))
+        self.assertIn("d_detail", users)
+        self.assertEqual([u for u in users if u not in ("d_detail", "draw")], [], users)
 
 
 class DistanceTest(unittest.TestCase):
@@ -201,10 +208,15 @@ class DraftFragmentTest(unittest.TestCase):
         from PIL import Image, ImageDraw
 
         class P(tp.Painter):
+            drafts = []   # 下描きの描き重ねに渡った言葉
+
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.log.append(("refine", seed, strength))
                 out = image.convert("RGB").copy()
-                if strength in (phases.REFINE,) + phases.DRAFT_STRENGTHS and "rough" in prompt:
+                # 下描きは、下描きの強さでの最初の描き重ね（線画のペンなぞりより前）。模型に渡すのは頼みの言葉だけなので、
+                # 言葉に画材の語（rough など）は入らない。言葉ではなく順番で下描きを見分ける
+                if strength in (phases.REFINE,) + phases.DRAFT_STRENGTHS and not self.drafts:
+                    self.drafts.append(prompt)
                     ImageDraw.Draw(out).rectangle([70, 200, 83, 201], fill=(0, 0, 0))   # 体の近くの小さい欠片（下描きだけに出る）
                 return out
         painter = P()
@@ -222,6 +234,7 @@ class DraftFragmentTest(unittest.TestCase):
         self.assertFalse([x for x in painter.log if x[0] == "redraw"], painter.log)   # 模型で描き直さない
         self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1)
         self.assertGreater(min(last.getpixel((x, 200)) for x in range(70, 84)), 128)   # アタリの線から欠片が消えている
+        self.assertEqual(painter.drafts, [PROMPT])   # 下描きに渡したのは頼みの言葉だけ
         self.assertTrue(got["complete"], got["left"])
 
 

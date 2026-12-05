@@ -800,8 +800,10 @@ class DetachedPainter(Painter):
 
 
 class LandPainter(Painter):
-    """最初の 2 回（サムネイルとアタリ）は傾いた地平線の風景を描き、あとは人物の絵を描く。
-    風景のままでは「縮めて見る」の検品（人物が紙に載っている前提）が通らないので、アタリの確かめだけを風景で試す"""
+    """白紙から描く絵（土台。サムネイルとアタリはこの絵から作る）は傾いた地平線の風景を描き、描き重ね（base あり）は人物の絵を描く。
+    風景のままでは「縮めて見る」の検品（人物が紙に載っている前提）が通らないので、アタリの確かめだけを風景で試す。
+    前は「最初の 2 回」で分けていた。白紙から描くのが土台の 1 回だけになった今の流れでは、2 回目はアタリの下描きの描き重ねで、
+    アタリで回して直した構図を無視した傾いた風景を返し、線画に傾きを持ち込んでいた（本物の模型の描き重ねは入力の構図に沿う）"""
 
     def __init__(self):
         super().__init__()
@@ -809,7 +811,7 @@ class LandPainter(Painter):
 
     def paint(self, prompt, seed, on_step=None, **kw):
         self.n += 1
-        if self.n <= 2:
+        if kw.get("base") is None:
             super().paint(prompt, seed, on_step=on_step, **kw)
             return tilted_land((128, 96))
         return super().paint(prompt, seed, on_step=on_step, **kw)
@@ -1803,8 +1805,9 @@ class PreviewTest(unittest.TestCase):
         self.assertLessEqual(len(shown), 2 * got["total"])
 
     def test_finishing_preview_waits_for_inspection(self):
-        """仕上げの直しの絵は、確かめ直し（責任の判定）と線の見張りを通ってから画面に出す。
-        直しには、手の枠の囲みの中だけを描き直す仕上げの手の直しを使う（仕上げに囲みの無い直しは無い）"""
+        """仕上げの直しの絵は、直しの出口の確かめ（judge: 直した項目とほかの項目を測り直す責任の判定）と線の見張りを通ってから画面に出す。
+        直しには、手の枠の囲みの中だけを描き直す仕上げの手の直しを使う（仕上げに囲みの無い直しは無い）。
+        組み替えのあとは、ほかの項目を壊した直しを戻すのは直しの工程の出口（judge）で、戻した印（reverted）は直しの工程に付く"""
         marker = (213, 141, 89)
         point = (20, 20)   # 手の枠 [10, 10, 30, 30] の囲みの中
         shrink_view = pt.shrink_view
@@ -1827,7 +1830,10 @@ class PreviewTest(unittest.TestCase):
                     def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                         out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
                         if colored:
-                            out.paste(marker, (16, 16, 25, 25))   # 手の直しが描いた所（囲みの中）
+                            # 手の直しが描いた所（囲みの中）。仕上げの直しは平らな所に出た 64 画素（DUST_MAX_PIXELS）以下の
+                            # 新しい塊を点として前の色に戻すので、描いた所はそれより大きくする。小さいと、崩れの減らない直しを
+                            # 直す前の絵に戻す judge のもとでは、毎回の直しが点として消され、印の付いた絵が一度も出ない
+                            out.paste(marker, (12, 12, 28, 28))
                         return out
 
                 def confirm(_i, name, _image, _row):
@@ -1854,8 +1860,10 @@ class PreviewTest(unittest.TestCase):
 
                 last = len(phases.NAMES) - 1   # 仕上げ
                 rechecks = [s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "手" and s["phase"] == last]
+                mends = [s for s in got["plan"] if s["kind"] == "mend" and s["item"] == "手" and s["phase"] == last]
                 self.assertTrue(rechecks)
-                self.assertEqual(any(s.get("reverted") for s in rechecks), rejected_by == "recheck")
+                self.assertTrue(mends)
+                self.assertEqual(any(s.get("reverted") for s in mends), rejected_by == "recheck")
                 self.assertEqual(bool(got["phases"][-1].get("line_back")), rejected_by == "line_guard")
                 marked = [im for im in shown if im.getpixel(point) == marker]
                 self.assertEqual(len(marked), 1 if rejected_by is None else 0)
@@ -2503,162 +2511,204 @@ class DegradationGuardTest(unittest.TestCase):
             got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", say=said.append, checks=checks)
         return got
 
-    def test_atari_detached_part_uses_the_reported_box(self):
-        from PIL import Image
+    # 位置ずれの 4 つの試験（0.1.96・0.1.99・0.1.113 で足した物）は、組み替えた精度優先の流れで確かめ直す。
+    # 前は離れた物の枠の中を模型で描き直していた。今はアタリの手の表（欠片を消す・体へ寄せる）で直し、
+    # 枠の中を描き直さず、アタリ全体も描き重ねない（利用者の決まり: アタリのずれは書き直さず切り貼りで直す）
+    PIECE = (45, 40, 55, 50)       # 体（右の縁は x = 41）から 3 画素だけ離れた塊。detached が位置ずれと数える近さ
+    PIECE_BOX = (45, 40, 56, 51)   # detached がその塊に返す枠
+    PIECE_COLOR = (60, 60, 80)
+    FALSE_REGIONS = [(48, 62, 57, 73), (49, 75, 58, 86)]   # 悪い直しのあとの絵でだけ言う、別の所の枠
 
-        box = (13, 25, 23, 35)
+    def piece_painter(self):
+        from PIL import ImageDraw
+        piece, color = self.PIECE, self.PIECE_COLOR
 
-        class BoxPainter(Painter):
-            atari_started = False
-            used_mask = None
+        class PiecePainter(Painter):
+            """土台に体から離れた塊を描く模型。描き重ねは入力の絵をそのまま返し、囲みの中の描き直しは何も変えない"""
+
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                ImageDraw.Draw(im).rectangle(piece, fill=color)
+                return im
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                # 下描き（アタリ）の描き重ねは、REFINE の強さの最初の描き重ね。模型に渡す言葉は工程によらず頼みの訳だけなので、
-                # 言葉では見分けない。印は一度立てば立ったままなので、あとの線画のペンなぞり（同じ強さ）で立て直しても変わらない
-                if strength == phases.REFINE:
-                    self.atari_started = True
-                return image.copy()
+                self.log.append(("refine", seed, strength))
+                return image.convert("RGB").copy()
 
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                self.used_mask = mask
-                return Image.new("RGB", image.size, "white")
+                self.log.append(("redraw", seed, kw.get("strength")))
+                self.masks = getattr(self, "masks", []) + [mask]
+                return image.convert("RGB").copy()
+        return PiecePainter()
 
-        painter = BoxPainter()
+    def piece_erased(self, image):
+        """色の付いた土台の絵で、離れた塊が消されている（塊の真ん中が紙の色）"""
+        im = image.convert("RGB")
+        return max(im.getpixel((25, 60))) < 120 and min(im.getpixel((50, 45))) > 200
 
-        def detached(_image):
-            boxes = [box] if painter.atari_started and painter.used_mask is None else []
-            return {"readable": True, "count": len(boxes), "boxes": boxes}
+    def erase_piece_mask(self, image):
+        """欠片を消す手（erase_bits）が、離れた塊そのものを欠片として消すようにする偽の囲み（塊が元の所にある間だけ）"""
+        from PIL import Image, ImageDraw
+        im = image.convert("RGB")
+        if im.getpixel((54, 45)) != self.PIECE_COLOR:
+            return None
+        m = Image.new("L", im.size, 0)
+        ImageDraw.Draw(m).rectangle(self.PIECE, fill=255)
+        return m
 
-        with mock.patch.object(pt, "detached", side_effect=detached):
+    def pull_spy(self):
+        real = pt.detached_pull
+        calls = []
+
+        def spy(image, boxes):
+            calls.append([tuple(int(c) for c in b) for b in boxes])
+            return real(image, boxes)
+        return calls, spy
+
+    @staticmethod
+    def atari_mends(got, item="位置ずれ"):
+        return [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("item") == item]
+
+    def test_atari_detached_part_uses_the_reported_box(self):
+        """アタリの位置ずれは、検品が言った枠（離れた塊の枠）の中の塊だけを体へ寄せる。枠の外の物は動かさず、
+        アタリ全体も描き直さない。継ぎ目をなじませる描き直しも、塊の元の所と寄せた所のそばだけにする"""
+        import numpy as np
+        painter = self.piece_painter()
+        calls, spy = self.pull_spy()
+        with mock.patch.object(pt, "detached_pull", side_effect=spy):
             got = self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), [])
-        attempts = [m for r in got["history"] if r["phase"] == "アタリ"
-                    for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
-        self.assertTrue(attempts)
+        attempts = self.atari_mends(got)
+        self.assertTrue(attempts, got["history"])
         self.assertFalse(any(m.get("full") for m in attempts))
-        self.assertIsNotNone(painter.used_mask)
-        self.assertEqual(painter.used_mask.getbbox(), box)
-        self.assertEqual(attempts[0]["outside"], 0)
+        self.assertTrue(calls)
+        self.assertEqual(calls[0], [self.PIECE_BOX])   # 寄せる手に渡したのは、検品が言った枠そのもの
+        pulled = [m for m in attempts if m.get("tool") == "pull_in" and m["changed"]]
+        self.assertTrue(pulled, attempts)
+        self.assertEqual(pulled[-1]["outside"], 0)
+        x0, y0, x1, y1 = self.PIECE_BOX
+        for m in getattr(painter, "masks", []):   # 模型に渡した囲みは、枠のそば（寄せた距離と継ぎ目の帯）の中だけ
+            bx = m.getbbox()
+            self.assertIsNotNone(bx)
+            self.assertGreaterEqual(bx[0], x0 - 8)
+            self.assertGreaterEqual(bx[1], y0 - 8)
+            self.assertLessEqual(bx[2], x1 + 8)
+            self.assertLessEqual(bx[3], y1 + 8)
+            self.assertLessEqual(float((np.asarray(m.convert("L")) > 0).mean()), phases.GROW_MOST)
+        # 種を替えた土台の描き直しはしない。白紙から描くのは土台の一発の絵の 1 回だけ
+        self.assertEqual([x[1] for x in painter.log if x[0] == "paint" and not x[3]], [5], painter.log)
 
     def test_atari_retry_uses_regions_from_the_restored_image(self):
-        from PIL import ImageDraw
+        """崩れを増やした手（欠片を消す手で、別の所に離れた物の枠が 2 つ出た）は採らずに直す前の絵へ戻し、
+        次の手（体へ寄せる）は戻した絵で測った枠を使う。悪い直しのあとの絵で測った枠（別の所の 2 つ）を使わない"""
         from atelier.ai import phase_dirt
-
-        original = (13, 25, 23, 35)
-        false_regions = [(48, 62, 57, 73), (49, 75, 58, 86)]
-        color = (220, 145, 95)
-
-        class RejectedPainter(Painter):
-            atari_started = False
-
-            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                # 下描き（アタリ）の描き重ねは、REFINE の強さの最初の描き重ね。模型に渡す言葉は工程によらず頼みの訳だけなので、
-                # 言葉では見分けない。印は一度立てば立ったままなので、あとの線画のペンなぞり（同じ強さ）で立て直しても変わらない
-                if strength == phases.REFINE:
-                    self.atari_started = True
-                return image.copy()
-
-            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                self.masks = getattr(self, "masks", []) + [mask]
-                out = image.copy()
-                ImageDraw.Draw(out).rectangle((15, 27, 20, 32), fill=color)
-                return out
-
-        painter = RejectedPainter()
+        painter = self.piece_painter()
+        calls, spy = self.pull_spy()
+        real_detached = pt.detached
 
         def detached(image):
-            boxes = []
-            if painter.atari_started:
-                boxes = false_regions if image.getpixel((18, 29)) == color else [original]
-            return {"readable": True, "count": len(boxes), "boxes": boxes}
+            if self.piece_erased(image):
+                return {"readable": True, "count": len(self.FALSE_REGIONS), "boxes": list(self.FALSE_REGIONS)}
+            return real_detached(image)
 
         said = []
         with mock.patch.object(pt, "detached", side_effect=detached), \
+                mock.patch.object(pt, "detached_erasure_mask", side_effect=self.erase_piece_mask), \
+                mock.patch.object(pt, "detached_pull", side_effect=spy), \
                 mock.patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})):
-            self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), said)
-        self.assertTrue(any("位置ずれ" in msg and "直す前の絵に戻します" in msg for msg in said))
-        self.assertGreaterEqual(len(painter.masks), 2)
-        self.assertGreater(painter.masks[1].getpixel((18, 29)), 0)
-        self.assertEqual(painter.masks[1].getpixel((52, 67)), 0)
+            got = self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), said)
+        self.assertTrue(any("位置ずれ" in msg and "直す前の絵に戻し" in msg for msg in said), said)
+        attempts = self.atari_mends(got)
+        erased = [m for m in attempts if m.get("tool") == "erase_bits"]
+        self.assertTrue(erased and erased[0].get("reverted"), attempts)   # 崩れを増やした手は採らずに戻した
+        self.assertTrue(calls, attempts)
+        for boxes in calls:   # 次の手は、戻した絵で測った枠（元の塊の枠）だけを使う
+            self.assertEqual(boxes, [self.PIECE_BOX])
+            self.assertFalse(set(boxes) & set(self.FALSE_REGIONS))
+        pulled = [m for m in attempts if m.get("tool") == "pull_in" and m["changed"]]
+        self.assertTrue(pulled, attempts)
+        self.assertEqual(pulled[-1]["outside"], 0)
 
     def test_resume_rechecks_against_the_image_before_the_mend(self):
-        from PIL import ImageDraw
+        """直したあとの確かめ直しが時間切れで止まったら、その直しの工程に入ったときの土台（直す前の絵）を残して一時停止する。
+        再開したら、直す前の絵で測った数と比べて確かめ直し、崩れを増やした直しを採らずに戻す
+        （直したあとの絵を「直す前」として測り直さない）"""
         from atelier.ai import phase_dirt
         from atelier.files import pause_keep
 
-        color = (220, 145, 95)
-
-        class PainterWithBadMend(Painter):
-            atari_started = False
-
-            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                # 下描き（アタリ）の描き重ねは、REFINE の強さの最初の描き重ね。模型に渡す言葉は工程によらず頼みの訳だけなので、
-                # 言葉では見分けない。印は一度立てば立ったままなので、あとの線画のペンなぞり（同じ強さ）で立て直しても変わらない
-                if strength == phases.REFINE:
-                    self.atari_started = True
-                return image.copy()
-
-            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                out = image.copy()
-                ImageDraw.Draw(out).rectangle((15, 27, 20, 32), fill=color)
-                return out
-
-        painter = PainterWithBadMend()
+        painter = self.piece_painter()
+        real_detached = pt.detached
         failed = False
 
         def detached(image):
             nonlocal failed
-            boxes = []
-            if painter.atari_started:
-                boxes = [(13, 25, 23, 35)]
-                if image.getpixel((18, 29)) == color:
-                    if not failed:
-                        failed = True
-                        raise TimeoutError("recheck timed out")
-                    boxes = [(48, 62, 57, 73), (49, 75, 58, 86)]
-            return {"readable": True, "count": len(boxes), "boxes": boxes}
+            if self.piece_erased(image):
+                if not failed:
+                    failed = True
+                    raise TimeoutError("recheck timed out")
+                return {"readable": True, "count": len(self.FALSE_REGIONS), "boxes": list(self.FALSE_REGIONS)}
+            return real_detached(image)
 
         with TemporaryDirectory() as d, mock.patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
                 mock.patch.object(pt, "detached", side_effect=detached), \
+                mock.patch.object(pt, "detached_erasure_mask", side_effect=self.erase_piece_mask), \
                 mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
                 mock.patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})):
             args = (painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k")
             opts = {"checks": hand_only_checks(bad_times=0), "pause_key": "mend-recheck"}
             with self.assertRaises(pause_keep.Paused):
                 phases.draw(*args, **opts)
+            self.assertTrue(failed)
             got = phases.draw(*args, **opts, resume=True)
 
-        recheck = next(s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "位置ずれ")
-        self.assertTrue(recheck.get("reverted"), recheck)
+        erase_steps = [s for s in got["plan"] if s["kind"] == "mend" and s.get("item") == "位置ずれ"
+                       and (s.get("how") or {}).get("tool") == "erase_bits" and s.get("distance")]
+        self.assertTrue(erase_steps, got["plan"])
+        step_ = erase_steps[-1]
+        self.assertTrue(step_.get("reverted"), step_)
+        # 直す前の数（元の塊 1 つ）と直したあとの数（別の所の 2 つ）を比べた。直したあとの絵を「直す前」として測っていない
+        self.assertLess(step_["distance"][0], step_["distance"][1], step_)
 
     def test_atari_keeps_the_sketch_when_boxed_position_repairs_do_not_change_it(self):
+        """離れた物の枠が言われても、どの手（欠片を消す・体へ寄せる）でも絵が変わらなければ、アタリの絵をそのまま残す。
+        種を替えて土台から描き直さず、アタリ全体も描き重ねず、直らなかった崩れとして知らせて残す（完成にしない）"""
         class NoOpPainter(Painter):
-            atari_started = False
-
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                # 下描き（アタリ）の描き重ねは、REFINE の強さの最初の描き重ね。模型に渡す言葉は工程によらず頼みの訳だけなので、
-                # 言葉では見分けない。印は一度立てば立ったままなので、あとの線画のペンなぞり（同じ強さ）で立て直しても変わらない
-                if strength == phases.REFINE:
-                    self.atari_started = True
+                self.log.append(("refine", seed, strength))
                 return image.copy()
 
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                self.log.append(("redraw", seed, kw.get("strength")))
                 return image.copy()
 
-        painter = NoOpPainter()
+        def run(boxes):
+            painter = NoOpPainter()
 
-        def detached(_image):
-            boxes = [(13, 25, 23, 35)] if painter.atari_started else []
-            return {"readable": True, "count": len(boxes), "boxes": boxes}
+            def detached(_image):
+                return {"readable": True, "count": len(boxes), "boxes": list(boxes)}
 
-        with mock.patch.object(pt, "detached", side_effect=detached):
-            got = self.run_draw(painter, "1girl, red scarf", hand_only_checks(bad_times=0), [])
-        attempts = [m for r in got["history"] if r["phase"] == "アタリ"
-                    for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
+            said = []
+            with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                    mock.patch.object(pt, "detached", side_effect=detached):
+                got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=said.append,
+                                  checks=hand_only_checks(bad_times=0), ask=lambda *a: phases.GO_ON)
+            return painter, got, said
+
+        # 枠の中に離れた塊は無い（欠片を消す手も体へ寄せる手も、動かす物が無い）
+        painter, got, said = run([(13, 25, 23, 35)])
+        control, _got, _said = run([])   # 離れた物の無い同じ絵
+        attempts = self.atari_mends(got)
         self.assertTrue(attempts)
-        self.assertTrue(all(not m["changed"] for m in attempts))
-        self.assertFalse(any(r["at"] == "アタリ" and r["item"] == "位置ずれ" for r in got["redo"]))
+        self.assertTrue(all(not m["changed"] for m in attempts), attempts)
+        self.assertEqual({m.get("tool") for m in attempts}, {"erase_bits", "pull_in"})
+        # 種を替えた土台の描き直しはしない（白紙から描くのは 1 回だけ）。直らない位置ずれのために、アタリ全体を描き重ねることもしない
+        # （白紙からの描きと描き重ねは、離れた物の無い同じ絵を描いたときと同じ回数・同じ強さ。下描きの強さは直しの最初の強さと
+        # 同じ値なので、強さでは見分けず回数で比べる）
+        self.assertEqual([x[1] for x in painter.log if x[0] == "paint" and not x[3]], [5], painter.log)
+        self.assertEqual([x for x in painter.log if x[0] in ("paint", "refine")],
+                         [x for x in control.log if x[0] in ("paint", "refine")])
+        self.assertTrue(any("「アタリ」の「位置ずれ」は" in m and "直りませんでした" in m for m in said), said)
         self.assertFalse(got["complete"])
-        self.assertTrue(any("体から離れている物がある" in f for f in got["left"]))
+        self.assertTrue(any("体から離れている物がある" in f for f in got["left"]), got["left"])
 
     def test_missing_thing_mend_does_not_take_washed_box(self):
         """アタリの描かれていない物の直し（土台の囲みの中の描き直し）が霞んだ囲みを返しても、採らない。
@@ -4411,14 +4461,17 @@ class PhaseScopeTest(unittest.TestCase):
         """画角（人物の無い風景のまま最後まで描く絵）: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
         サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
         （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
-        seen = {"horizon": 0}
+        seen = {"line": 0}
+        said = []
 
         def fake_horizon(_im):
-            seen["horizon"] += 1
-            # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
-            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
-            # 12 度の傾きが見つかる。3 回目以降は水平
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
+            # 線画の確かめ（「線画／確かめる」の工程。アタリの検品一式で測る）で初めて 12 度の傾きが見つかる。
+            # サムネイル・アタリ・下描きの確かめでは水平。何回目の呼び出しかでは決めない
+            # （組み替えた流れでは、サムネイルでも形を測り、下描きの確かめでも測るので、工程ごとの回数が前と違う）
+            at = [m for m in said if m.startswith("工程 ")]
+            line = bool(at) and "「線画／確かめる" in at[-1]
+            seen["line"] += line
+            return {"readable": True, "tilt": 12.0 if line else 0.0}
 
         # 画家は最後まで傾いていない風景を返す（下の試験の LandPainter は 3 回目から人物の絵になる）。
         # 色・仕上げの場面の検品が通らなくても、線画の傾きを直さず、戻らず、残った崩れに入れることは確かめられる
@@ -4427,33 +4480,44 @@ class PhaseScopeTest(unittest.TestCase):
 
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "horizon", fake_horizon):
-            got = phases.draw(LP(), "mountain, field", 5, (128, 96), Path(d) / "k",
-                              say=lambda _s: None, checks=_scene_checks())
+            painter = LP()
+            got = phases.draw(painter, "mountain, field", 5, (128, 96), Path(d) / "k",
+                              say=said.append, checks=_scene_checks())
+        self.assertTrue(seen["line"], said)   # 線画の確かめで地平線を測った
         self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
-        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        # 線画からサムネイルと土台へ戻らない。白紙から描いたのは土台の一発の絵の 1 回だけ（種を替えた描き直しが無い）
+        scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
+        self.assertEqual(scratch, [5], painter.log)
         self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
 
     def test_large_horizon_tilt_found_at_line_phase_is_not_mended(self):
         """画角: 線画で初めて大きく傾いた地平線が見つかっても、線画では直さず（回す直しも描き直しもしない）、
         サムネイルと土台へも戻らない。線画から後は形の項目を確かめて知らせるだけにし、残った崩れとして最後に出す
         （利用者の決まり。描いている途中で別の絵にしない、どの工程でも絵の全体を描き直さない）"""
-        seen = {"horizon": 0}
+        seen = {"line": 0}
+        said = []
 
         def fake_horizon(_im):
-            seen["horizon"] += 1
-            # この試験ファイルではサムネイルの形の検品を切っている（setUpModule）ので、地平線を測るのは
-            # アタリの検品から。1 回目=アタリは水平、2 回目=線画（アタリの検品一式で測る）で初めて
-            # 12 度の傾きが見つかる。3 回目以降は水平
-            return {"readable": True, "tilt": 12.0 if seen["horizon"] == 2 else 0.0}
+            # 線画の確かめ（「線画／確かめる」の工程。アタリの検品一式で測る）で初めて 12 度の傾きが見つかる。
+            # サムネイル・アタリ・下描きの確かめでは水平。何回目の呼び出しかでは決めない
+            # （組み替えた流れでは、サムネイルでも形を測り、下描きの確かめでも測るので、工程ごとの回数が前と違う）
+            at = [m for m in said if m.startswith("工程 ")]
+            line = bool(at) and "「線画／確かめる" in at[-1]
+            seen["line"] += line
+            return {"readable": True, "tilt": 12.0 if line else 0.0}
 
         # 画家は LandPainter（最初の 2 回は風景、あとは人物の絵）。風景のまま最後まで行くと
         # 色・仕上げの場面の検品が通らない（test_horizon_tilt_rotated_and_recheck_passes と同じ事情）
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "horizon", fake_horizon):
-            got = phases.draw(LandPainter(), "mountain, field", 5, (128, 96), Path(d) / "k",
-                              say=lambda _s: None, checks=_scene_checks())
+            painter = LandPainter()
+            got = phases.draw(painter, "mountain, field", 5, (128, 96), Path(d) / "k",
+                              say=said.append, checks=_scene_checks())
+        self.assertTrue(seen["line"], said)   # 線画の確かめで地平線を測った
         self.assertNotIn("線画", self.mend_phases(got, "画角"))   # 線画では直さない
-        self.assertFalse(any(r.get("at") == "線画" for r in got["redo"]), got["redo"])   # 線画からサムネイルへ戻らない
+        # 線画からサムネイルと土台へ戻らない。白紙から描いたのは土台の一発の絵の 1 回だけ（種を替えた描き直しが無い）
+        scratch = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
+        self.assertEqual(scratch, [5], painter.log)
         self.assertTrue(any(f.startswith("線画: 地平線が傾いている") for f in got["left"]), got["left"])
 
     def test_detached_is_mended_at_atari_not_at_line_phase(self):
@@ -4568,8 +4632,11 @@ class LineStageRedrawScaleTest(unittest.TestCase):
     そのまま 1 回の直しの重さになっていた（検証 #27・#28 で、線画の一箇所の直しに
     何十分もかかった）。色の段階（仕上げなど）の直しは、今までどおり広げる"""
 
-    def run_with(self, bad_from):
+    def run_with(self, bad_from, shrink=False, ask=None, only_at=None):
+        """shrink: 仕上げの「縮めて見る」を崩れにする。ask: アタリで止まって聞かれたときの答え。
+        only_at: その名前の工程（「仕上げ／」など）の間に模型へ渡した囲みの直しだけを数える"""
         seen = {"hands": 0}
+        said = []
 
         class C:
             @staticmethod
@@ -4598,14 +4665,16 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
         class ScalePainter(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                # (その直しの描く速さ, 広げ) の組で残す。速さは工程で決まる（アタリ 10、線画 16、清書以降 20）
-                self.scales = getattr(self, "scales", []) + [(self.steps, kw.get("max_scale"))]
+                at = [m for m in said if m.startswith("工程 ")]
+                if only_at is None or (at and only_at in at[-1]):
+                    self.scales = getattr(self, "scales", []) + [kw.get("max_scale")]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
         painter = ScalePainter()
-        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                        say=lambda _s: None, checks=C)
+                        say=said.append, checks=C, **({"ask": ask} if ask else {}))
         return getattr(painter, "scales", [])
 
     def run_with_gap(self):
@@ -4660,9 +4729,11 @@ class LineStageRedrawScaleTest(unittest.TestCase):
         self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しは広げない（パーツは線画で直さない）
 
     def test_finish_stage_mends_keep_the_upscale(self):
-        # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
-        # 模型の描き直しが 2 回とも差 0.0 だったため）。描き直しに進んだ分は今までどおり広げる
-        got = self.run_with(10 ** 6, shrink=True)
+        # 仕上げに残った手の崩れを、仕上げで手の枠の中だけ描き直す（パーツの直しはアタリと仕上げでやる）。
+        # 色の段階の直しなので、今までどおり広げる。「縮めて見る」は直す手を持たず残った崩れとして知らせるだけなので
+        # （主役全体を暗くする・目立たせる操作は絵全体の直しで、顔・肌・髪・服の色まで変えた）、仕上げの直しは手の崩れで起こす。
+        # 手はずっと崩れる。アタリで直りきらずに止まったら進めると答え、仕上げの間の直しだけを数える
+        got = self.run_with(1, ask=lambda *a: phases.GO_ON, only_at="「仕上げ／")
         self.assertTrue(got)
         self.assertEqual(set(got), {None})                     # 仕上げの描き直しは広げる
         self.assertLessEqual(len(got), phases.LATE_HANDS)      # 手の数を全部試したら止まる

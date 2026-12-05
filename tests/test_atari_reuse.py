@@ -119,6 +119,7 @@ class DraftOnceTest(unittest.TestCase):
         C, _seen = counting_checks(hands_bad={2, 3, 4, 5})
         painter = RefinePainter()
         said = []
+        at_log = []   # 知らせを出したときの描き手の記録の長さ（どの工程で描き重ねたかを分ける）
         calls = []
         real = ag.mask_overlap
 
@@ -126,14 +127,16 @@ class DraftOnceTest(unittest.TestCase):
             calls.append((a, b))
             return real(a, b, *args, **kw)
         with mock.patch.object(ag, "mask_overlap", recording):
-            run_draw(C, painter, say=said.append)
+            run_draw(C, painter, say=lambda m: (said.append(m), at_log.append(len(painter.log))))
         drafts = [m for m in said if "下描きを描いています" in m]
         self.assertEqual(len(drafts), 1, drafts)
         self.assertEqual(calls, [])   # 候補どうしを土台との重なりで比べない
         line_at = next(k for k, m in enumerate(said) if m.startswith("工程 ") and "「線画" in m)
         self.assertLess(said.index(drafts[0]), line_at)   # 下描きはアタリの中（線画の前）
-        # 下描きと線画のペンなぞりの強さの描き重ねは、下描き 1 回と線画 1 回の 2 回だけ（前は下描きの候補だけで最大 4 回）
-        lines = [x for x in painter.log if x[0] == "refine" and x[2] in (phases.REFINE,) + phases.DRAFT_STRENGTHS]
+        # 下描きと線画のペンなぞりの強さの描き重ねは、下描き 1 回と線画 1 回の 2 回だけ（前は下描きの候補だけで最大 4 回）。
+        # 数えるのは下塗りの前まで。ディテールの工程の描き重ね（頼みの言葉だけで 1 回、強さ SHINE）は下描きの候補ではない
+        paint_at = next(at_log[k] for k, m in enumerate(said) if m.startswith("工程 ") and "「下塗り" in m)
+        lines = [x for x in painter.log[:paint_at] if x[0] == "refine" and x[2] in (phases.REFINE,) + phases.DRAFT_STRENGTHS]
         self.assertEqual(len(lines), 2, painter.log)
 
 

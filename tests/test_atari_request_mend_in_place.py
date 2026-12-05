@@ -85,7 +85,10 @@ class AtariRequestMendInPlaceTest(unittest.TestCase):
         self.assertTrue(mends)
         # 絵全体の描き直し（full）が 1 回も無く、どの直しも囲みの外の差が 0
         self.assertFalse(any(m.get("full") for m in mends), mends)
-        self.assertTrue(all(m.get("outside") == 0 for m in mends), [m.get("outside") for m in mends])
+        # 土台に入れた直しは囲みの外の差が 0。入れなかった手（空振り・使えない手）は何も変えていないので外の差を持たない
+        self.assertTrue(any(m.get("changed") for m in mends), mends)
+        self.assertTrue(all((m.get("outside") == 0) if m.get("changed") else (m.get("outside") is None and m.get("image") is None)
+                            for m in mends), [(m.get("changed"), m.get("outside")) for m in mends])
         # 頼んだ物を描く直しは、土台の囲みの描き直し（redraw）。色の絵の囲みは先に消さない（消すと肌色の四角や白い塊のまま返った）
         redraws = [(p, c) for (p, c, _s) in painter.redraw_calls if word in p]
         self.assertTrue(redraws, painter.redraw_calls)
