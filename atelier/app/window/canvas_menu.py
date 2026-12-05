@@ -456,7 +456,7 @@ class CanvasMenuMixin:
         self.in_background(work, done, "透過")
 
     def remove_background(self):
-        """四隅から続く背景の色を透明にした絵で、キャンバスを置き換える（元に戻すで戻せる）。囲みがあれば囲みの中だけ消す"""
+        """四隅から続く背景の色を透明にした絵を、一番上の新しいレイヤーに置いて選ぶ（元に戻すで戻せる）。囲みがあれば囲みの中だけ消す"""
         from atelier.ai import post_effects as postfx
         from PIL import ImageChops
         src = qimage_to_pil(self.canvas.flatten()).convert("RGBA")
@@ -477,9 +477,19 @@ class CanvasMenuMixin:
             if isinstance(got, BaseException):
                 self.notify("背景を消せませんでした", "error", str(got))
                 return
-            self.canvas.replace_with_image(str(got), "背景を消した絵")
+            # 大きさの変わらない加工なので、透過と同じく一番上の新しいレイヤーに置き、設定「別ファイル」なら別の窓で開く。
+            # キャンバスを置き換えると、利用者のレイヤーが 1 枚に潰れ、赤ペンの印は元に戻すでも戻らなかった
+            if self.settings.get("result_place") == "別ファイル":
+                # 開けなかったときは open_in_new_file が知らせる。そのときに「開きました」と重ねて偽らない
+                if self.open_in_new_file(str(got)):
+                    self.notify("背景を消した絵を別ファイルで開きました", "ok", "今の絵は変えていません")
+                return
+            before = self._reveal_start()
+            self.canvas.place_result(str(got), "背景を消した絵", hide_below=True)   # 下を隠さないと、消した背景が下の絵で埋まって見える
+            self._reveal_placed(before)
+            self._refresh_layers()
             self.dirty = True
-            self.notify("背景を消しました", "ok", "元に戻すで戻せます")
+            self.notify("背景を消しました（新しいレイヤー）", "ok", "下のレイヤーは隠して残しています（目の印で戻せます）。元に戻すでも戻せます")
         self.statusBar().showMessage("背景を消しています…")
         self.in_background(work, done)
 
