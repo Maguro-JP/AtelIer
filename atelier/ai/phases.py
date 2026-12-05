@@ -1396,7 +1396,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # 清書は 1 つの工程として見える（利用者の設計）。なぞり直した線を捨てず、線画の工程と同じく土台の線の暗さを戻す。
                     # 門の外: 線画の工程の線の暗さの戻し（over_lines）と同じく、v0.1.67 のまま採る（B-145）
                     say(f"{where}: G ペンのなぞり直しで線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、線画の線の暗さを戻します")
-                    img = pt.over_lines(raw, img)
+                    img = pt.over_lines(raw, img)   # 門の外（理由は 2 行上。B-145）
                 else:
                     say(f"{where}: G ペンの描き重ねで線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、元の線のまま清書だけします")
             else:
