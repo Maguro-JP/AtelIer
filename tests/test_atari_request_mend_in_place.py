@@ -54,9 +54,22 @@ def fictional_checks():
     return C
 
 
+class MaskRecordingPainter(RecordingPainter):
+    """囲みの描き直し（redraw）に渡った囲みも、言葉と組にして残す画家。親の画家（tests/test_phases.py の Painter）の
+    masks は言葉と組になっていないので、頼んだ物を描いた囲みだけを選べるよう、別の名前で残す"""
+
+    def __init__(self):
+        super().__init__()
+        self.worded_masks = []   # (prompt, mask)
+
+    def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+        self.worded_masks.append((prompt, mask.convert("L").copy()))
+        return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+
+
 class AtariRequestMendInPlaceTest(unittest.TestCase):
     def run_draw(self, prompt, checks):
-        painter = RecordingPainter()   # 絵から絵（refine）も描ける模型。前はこの模型でアタリ全体を描き直していた
+        painter = MaskRecordingPainter()   # 絵から絵（refine）も描ける模型。前はこの模型でアタリ全体を描き直していた
         with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
                 mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", checks=checks)
@@ -75,8 +88,11 @@ class AtariRequestMendInPlaceTest(unittest.TestCase):
         redraws = [(p, c) for (p, c, _s) in painter.redraw_calls if word in p]
         self.assertTrue(redraws, painter.redraw_calls)
         self.assertTrue(all(c for (_p, c) in redraws), redraws)
-        # 囲みは絵の半分を超えない（絵全体を囲んで描き直すのと同じにしない）
-        for m in getattr(painter, "masks", []):
+        # 頼んだ物を描いた囲みは、絵の半分を超えない（絵全体を囲んで描き直すのと同じにしない）
+        masks = [m for (p, m) in painter.worded_masks if word in p]
+        self.assertEqual(len(masks), len(redraws))
+        for m in masks:
+            self.assertGreater(_share(m), 0.0)
             self.assertLessEqual(_share(m), phases.GROW_MOST)
 
     def assert_words_kept(self, mends, word):

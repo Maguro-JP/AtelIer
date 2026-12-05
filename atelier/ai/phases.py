@@ -179,7 +179,7 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
-PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
+PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached", "pull_in",
             "blotch", "cover", "posterize", "fill_text", "fill_unexplained", "eye_color", "streak", "prominence", "saturate", "see_through")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
@@ -2613,8 +2613,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
-        # 場所を特定できた位置ずれは、局所修正で直らなくても全体を捨てずに未解決として残す。
+        # 場所を特定できた位置ずれ（体から離れた物の枠が分かる）は、囲みの描き直しで直らなくても、サムネイルと土台を
+        # 種を替えて描き直さない（くじの引き直しで、直したい所と一緒に頼んだ物や手の形まで別の絵に変わる）。
+        # 残った崩れとして線画へ持ち越す前に、アタリのずれは絵そのものを動かして直す決まりどおり、離れた物を切り取って
+        # 体のそばへ貼り直す（模型を使わない直しなので、同じアタリの絵に 2 度掛けても同じ絵しか出ない。1 枚のアタリにつき 1 度）
         boxed_position = item == "位置ずれ" and any(kind == "part" for _, kind in res.get("regions", []))
+        pulled = memo.setdefault("pulled_in", [])
+        if why is not None and boxed_position and i == 2 and not only_draw and visits[i] not in pulled:
+            pulled.append(visits[i])
+            for x in list(plan.steps[plan.pos + 1:]):
+                if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
+                    plan.steps.remove(x)
+            regs = [[list(b), t] for b, t in res.get("regions", []) if t == "part"]
+            say(f"「{names[i]}」の「{item}」は囲みの中の描き直しでは直りませんでした（{why}）。"
+                "描き直さずに、離れた物を切り取って体のそばへ貼り直します")
+            plan.insert([step("mend", i, item, flaws=list(flaws), k=k, how={"op": "pull_in", "regions": regs}),
+                         step("recheck", i, item)], plan.pos + 1)
+            grew(old)
+            return
         can_restart = i == 2 and item in items.SHAPE_ITEMS and not only_draw and not boxed_position
         if why is not None and can_restart:
             if redraw_from_thumbs(item, flaws, why):
@@ -3152,10 +3168,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         tried = None
                         dd = None
                         changed = False
+                        pulls = []   # 切り貼りで寄せた塊（枠, 塊, dx, dy）。採ったら土台にも同じだけ寄せる
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
                                      "shine": "光を付ける", "catchlight": "目に光を置く", "eye_color": "目の色をそろえる", "streak": "端の筋をならす", "mirror": "鏡写し",
                                      "detail": "汚れを戻す",
-                                     "erase_detached": "欠片を消す", "blotch": "斑点を消す",
+                                     "erase_detached": "欠片を消す", "pull_in": "切り貼りで寄せる", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める", "fill_unexplained": "説明の付かない物を周りで埋める",
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す"}[op]
                         if cur is None:
@@ -3228,6 +3245,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 tried = pt.erase_fill(cur, mask)
                                 dd = diff(cur, tried, mask)
+                                changed = (dd["inside"] or 0) >= 10
+                        elif op == "pull_in":
+                            # アタリのずれは描き直さず、絵そのものを動かして直す（切り貼り）。体から離れた塊を切り取り、
+                            # 体の一番近い所へ寄せて貼り直す。元の所は周りの紙で埋める（消してから描く。元の物を残さない）
+                            say("体から離れた物を、描き直さずに切り取って体のそばへ貼り直しています: " + "、".join(s.get("flaws", [])[:3]))
+                            from PIL import ImageChops
+                            from atelier.ai import phase_moves as mv
+                            # 枠は今の絵で測り直す。差し込んでから掛けるまでに、ほかの項目の直しで絵が変わっていることがある
+                            det_now = pt.detached(cur)
+                            boxes_now = det_now.get("boxes") if det_now.get("readable") else [b for b, _t in how.get("regions", [])]
+                            pulls = pt.detached_pull(cur, boxes_now or [])
+                            tried, moved_mask = cur, None
+                            for _b, piece, pdx, pdy in pulls:
+                                tried, ch = mv.cut_place(tried, piece, dx=pdx, dy=pdy)
+                                moved_mask = ch if moved_mask is None else ImageChops.lighter(moved_mask, ch)
+                            if moved_mask is None:
+                                tried = cur
+                                dd = diff(cur, tried)
+                                dd["outside"], dd["inside"] = dd["mean"], dd["mean"]
+                                changed = False
+                            else:
+                                dd = diff(cur, tried, moved_mask)
                                 changed = (dd["inside"] or 0) >= 10
                         elif op == "detail":
                             say("増えた汚れを、ディテールの工程に入る前の色に戻しています: " + "、".join(s.get("flaws", [])[:3]))
@@ -3352,6 +3391,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
+                                if op == "pull_in":
+                                    # 下塗りは土台の色を下に敷く（d_base）。土台に離れた物を残したままでは、色の絵で元の所に
+                                    # 戻ってくるので、土台（表には出ない内側の絵）の同じ所の塊も、同じ量だけ寄せる
+                                    from atelier.ai import phase_moves as mv
+                                    bimg = (st.get("base") or {}).get("image")
+                                    if bimg is not None and bimg.size == tried.size and bimg is not tried:
+                                        for pbox, _piece, pdx, pdy in pulls:
+                                            bpiece = pt.pieces_near(bimg, pbox)
+                                            if bpiece is not None:
+                                                bimg = mv.cut_place(bimg, bpiece, dx=pdx, dy=pdy)[0]
+                                        # 土台の記録は書き換えずに新しくする。直す前の状態（mend_before）は st の浅い写しなので、
+                                        # 書き換えると、責任の判定で直す前の絵に戻したときに土台だけが寄せたままになる
+                                        st["base"] = dict(st["base"], image=bimg)
                                 if op == "fill_unexplained":
                                     # 下塗りは土台の色を下に敷く（d_base）。土台に残したままでは、消した物が色の絵に
                                     # 戻って仕上げの検品にまた出るので、土台（表には出ない内側の絵）の同じ所も周りの色で埋める
