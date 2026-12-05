@@ -148,9 +148,8 @@ class SeeThroughFlowTest(unittest.TestCase):
         self.assertFalse(any("透け" in x for x in got["left"]), f"透けが残った崩れに残っている: {got['left']}")
 
     def test_painted_style_redraw_that_keeps_the_ghost_is_not_called_clean(self):
-        # 線を強調しない画風では囲みの中を描き直す。この偽の描き手は描き直しても同じ透けた脚を描くので、透けは直らない。
-        # 前の物差しは、描き直した後の溶けた脚を見逃して「透けは無い」とし、この試験の前の形（塗りの頼みで透けが残らない）を
-        # 通していた。直らなかった透けは残った崩れとして出し、完成にしない
+        # 線を強調しない画風では、輪郭線を描き足さずに囲みの中を描き直す（帳簿 B-147）。この偽の描き手は描き直しても
+        # 同じ透けた脚を描くので、透けは直らない。直らなかった透けは残った崩れとして出し、完成にしない
         got = run_flow()
         self.assertEqual(len(got["phases"]), len(phases.PHASES))
         self.assertTrue([m for row in got["history"] for m in row["mends"] if m["item"] == "透け"])

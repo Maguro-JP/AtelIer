@@ -11,20 +11,7 @@ LEGS = (12, 13)   # 部位分け（tools/gen/edit.py の LABELS）の左脚・�
 BACKGROUND = 0
 
 SEE_THROUGH_LINE = 12      # 脚の縁の暗さ（縁の両側の暗い方 - 縁の一番暗い画素）がこれ未満なら、縁に輪郭線が無い
-SEE_THROUGH_COLOR = 45     # 背景の模様が脚の中に続いているとき、脚の内側と外側（背景）の色の差がこれ未満なら透けている
-SEE_THROUGH_FLAT = 25      # 模様の続きが無いときは、色の差がこれ未満（脚と背景がほぼ同じ色）のときだけ透けと見る。
-# 輪郭線の無い塗りの絵で、肌色の脚が近い色の壁の前に立つだけの絵（本物の絵で色の差の 5〜95 百分位が 25〜43、中央 36）を透けと読み、
-# 直しが脚の縁に階段の黒い線を描き足して絵を壊した（帳簿 B-147）。線は下絵で、塗りの絵に輪郭線が無いのは崩れではない
-SEE_THROUGH_PATTERN = 2.0  # 縁の外側（背景）の細かな模様の強さ（明るさの高い周波の平均）がこれ以上なら、背景に模様がある
-SEE_THROUGH_CARRY = 0.2    # 縁の内側（脚）にも、外側の模様の強さのこの割合以上の模様があれば、背景の模様が脚の中に続いている
-# （背景が 0.35 しか見えない薄い透けでは、模様の強さは約 0.35 倍になり、ぼけでさらに下がる。0.35 で見ていたときは、
-# 直す前の物差しで読めていた薄い透け（横縞・水玉の 0.35、水玉の 0.5）を見逃した。合成の 112 枚で 0.2 にすると読めた数は
-# 38 → 41、透けていない脚 56 枚を透けと読む数は 2 のまま、本物の回の絵 6 枚は透けと読まないまま。0.15 でも増えなかった。
-# 値は私の推測で、見本が増えたら測り直す）
-SEE_THROUGH_FADE = 0.5     # 縁の内側の色が、脚の色（腿の色）から背景の色へこの割合以上寄っていたら、脚が背景に溶けている
-SEE_THROUGH_FADE_OFF = 0.3 # 寄り方が「脚の色と背景の色を混ぜた色」から外れる量の上限（脚の色と背景の色の差に対する割合 + 6）
-# 合成の 128 枚（背景 4 色 × 8 通り × 背景の見える割合 4 つ）で、透けを読めた数 52 → 62、直す前の物差しより読めなくなった物 9 → 0、
-# 透けていない脚 128 枚を透けと読む数 3 のまま、本物の回の影の絵は透けと読まないまま。0.5 と 0.3 は私の推測で、見本が増えたら測り直す
+SEE_THROUGH_COLOR = 45     # 脚の内側と外側（背景）の色の差がこれ未満なら、脚の色が背景に溶けている
 SEE_THROUGH_BAND = 0.035   # 縁を縦にこの高さ（絵の高さの割合）の帯に分けて見る
 SEE_THROUGH_SHARE = 0.5    # 帯の縁のうち、輪郭も色の差も無い縁がこの割合以上なら、その帯は透けている
 SEE_THROUGH_RUN = 0.05     # 透けた帯が続く高さ（絵の高さの割合）がこれ以上なら崩れ
@@ -47,8 +34,7 @@ EYE_COLOR_MOST = 40        # 左右の瞳の色（中央値）の差がこれを
 
 
 def see_through(image, parts) -> dict:
-    """脚が透けて背景が見える所。脚と背景の境の縁で、輪郭線も無く、脚の色が背景とほぼ同じか、背景の模様（線・柄）が
-    脚の中に続いていて色も近い縁が、縦に続く所を探す。輪郭線が無いだけ・色が近いだけの縁は透けにしない（塗りの絵の普通の脚）。
+    """脚が透けて背景が見える所。脚と背景の境の縁で、輪郭線も無く、脚の色が背景の色に近い縁が、縦に続く所を探す。
     返すのは {"readable", "run", "box", "share"}。run は透けた帯が続く高さ（画素）、box はその所の枠"""
     import numpy as np
     from scipy import ndimage
@@ -78,18 +64,6 @@ def see_through(image, parts) -> dict:
     ls, ln = local_mean(inner)
     bs, bn = local_mean(outer)
     darkest = ndimage.minimum_filter(a.mean(2), size=5)
-    lum = a.mean(2)
-    fine = np.abs(lum - ndimage.gaussian_filter(lum, 1.5))   # 細かな模様（線・柄）の強さ
-
-    def local_avg(mask, value):
-        s_ = ndimage.uniform_filter(np.where(mask, value, 0), size=k)
-        n_ = ndimage.uniform_filter(mask.astype(np.float32), size=k)
-        return s_ / np.maximum(n_, 1e-6)
-    tin, tout = local_avg(inner, fine), local_avg(outer, fine)
-    # 背景の模様そのものの暗い点。模様のある背景では、縁の近くの一番暗い画素が模様の線になり、輪郭線が有ると読み違える。
-    # 模様が脚の中に続いているかを見るときは、背景の模様の分を差し引いて縁の暗さを見る
-    dip = ndimage.uniform_filter(lum, 5) - ndimage.minimum_filter(lum, size=5)
-    dip_out = local_avg(outer, dip)
     ys, xs = np.nonzero(edge)
     ok = (ln[ys, xs] > 0.03) & (bn[ys, xs] > 0.03)
     ys, xs = ys[ok], xs[ok]
@@ -99,35 +73,7 @@ def see_through(image, parts) -> dict:
     outside = bs[ys, xs] / bn[ys, xs, None]
     color = np.sqrt(((inside - outside) ** 2).sum(1))
     line = np.minimum(inside.mean(1), outside.mean(1)) - darkest[ys, xs]
-    carried = (tout[ys, xs] >= SEE_THROUGH_PATTERN) & (tin[ys, xs] >= tout[ys, xs] * SEE_THROUGH_CARRY)
-    flat_weak = (line < SEE_THROUGH_LINE) & (color < SEE_THROUGH_FLAT)
-    carried_weak = carried & (line - dip_out[ys, xs] < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR)
-    # 脚の色が背景の色へ寄っている縁（脚の色と背景の色を混ぜた色）。脚ごとに、上の 4 分の 1（腿。透けにくい所）の内側の色を
-    # 脚の色とし、縁の内側の色が「脚の色から背景の色へ t の割合だけ寄った色」に近いかを見る。透けた脚は t が背景の見える
-    # 割合になり、塗りの絵の普通の脚は近い色の壁の前でも t がほぼ 0（脚の色のまま）なので、色の差の大きさだけで見る物差しと
-    # 違って両者を分けられる。模様の無い背景で色の差が 25〜45 の透け（背景の見える割合 0.7）と、細い目地のまばらな模様
-    # （レンガ・幅の広い横縞）で模様の強さが SEE_THROUGH_PATTERN に届かない透けを、前の版の物差しが見逃していた
-    ref = np.zeros((len(ys), 3), np.float32)
-    on = p[ys, xs]
-    for lab in LEGS:
-        m = p == lab
-        rows = np.nonzero(m.any(1))[0]
-        if not len(rows):
-            continue
-        thigh = inner & m
-        thigh[rows[0] + max(1, (rows[-1] - rows[0]) // 4):] = False
-        if thigh.sum() < 20:
-            thigh = inner & m
-        if thigh.any():
-            ref[on == lab] = np.median(a[thigh], axis=0)
-    toward = outside - ref
-    reach2 = np.maximum((toward ** 2).sum(1), 1e-6)
-    t = ((inside - ref) * toward).sum(1) / reach2
-    off = np.sqrt((((inside - ref) - t[:, None] * toward) ** 2).sum(1))
-    reach = np.sqrt(reach2)
-    fade_weak = ((reach >= SEE_THROUGH_FLAT) & (t >= SEE_THROUGH_FADE) & (off < SEE_THROUGH_FADE_OFF * reach + 6)
-                 & (line - np.maximum(dip_out[ys, xs], 0) < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR))
-    weak = flat_weak | carried_weak | fade_weak
+    weak = (line < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR)
     h = a.shape[0]
     band = max(4, int(h * SEE_THROUGH_BAND))
     bad_bands = []
