@@ -130,6 +130,16 @@ class BaseNotShownAsCoatTest(unittest.TestCase):
         coat = next(r for r in got["phases"] if r["phase"] == "下塗り")
         self.assertFalse(pt.line_like(files[Path(coat["image"]).name]), "色を塗った下塗りが採られていない")
 
+    def test_wiped_coat_message_matches_the_style(self):
+        """線が減った下塗りを採ったまま進むときの知らせは、画風どおりの動きを言う。線を強調しない画風では出口の
+        線の確かめ（line_integrity）は走らないので、線をそちらに任せるとは言わない（線は色で消えてよい）"""
+        got, said, shown, files, base = self._run(wiped)
+        self.assertFalse(phases.wants_strong_lines("1girl, red dress"))   # この試験の前提: 線を強調しない画風
+        told = [m for m in said if "「下塗り」で線画の線が残る割合が下がりました" in m]
+        self.assertTrue(told, said)
+        self.assertFalse([m for m in told if "出口の確かめ" in m], told)
+        self.assertTrue(all("線は色で消えてよい" in m for m in told), told)
+
 
 if __name__ == "__main__":
     unittest.main()

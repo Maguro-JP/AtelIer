@@ -1288,6 +1288,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": cleaned, "display": display, "words": words, "untraced": untraced,
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": pen_brush, "clean_brush": clean_brush}}
 
+    def coat_entry(i):
+        """色を塗る工程 i の入り口の線の絵の呼び名（知らせの言葉）。線画の入り口と、線画の形の門が線画の出力を採らず
+        アタリへ戻した回（shape_guard の shape_back）の後の工程の入り口は、アタリそのもの。そこで「線画のまま進みました」と
+        知らせると、進んだ絵と知らせが合わない"""
+        at = names.index("線画")
+        return "アタリ" if i <= at or (final.get(at) or {}).get("shape_back") else "線画"
+
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
         色は「下塗り」レイヤーに置き、清書は別に保存する。線を強調する画風では、清書の線を色の上に残す。
@@ -1326,9 +1333,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 color = admit(img, color, "下塗り", ref=under)
                 if color is img:
                     # 前より汚い絵は次へ渡さず、直らない崩れは絵を前のまま残して次へ進み、最後に知らせる（完成にしない）
-                    remaining["下塗り"] = ["下塗り: 土台に描き重ねた色が土台より汚れたので、色を塗らずに線画のまま進みました"]
+                    back = coat_entry(names.index("下塗り"))
+                    remaining["下塗り"] = [f"下塗り: 土台に描き重ねた色が土台より汚れたので、色を塗らずに{back}のまま進みました"]
                     return {"image": img, "words": words, "idle": "土台に描き重ねた色が汚れたので、色は採りませんでした",
-                            "note": "土台に描き重ねた色が土台より汚れたので、線画のまま色を確かめます"}
+                            "note": f"土台に描き重ねた色が土台より汚れたので、{back}のまま色を確かめます"}
         elif can_line:
             say("線画に、初めて色を下塗りしています")
             tell(st["prompt"])
@@ -2141,7 +2149,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         at_lines = names.index(SHOW_FROM)
         if (final.get(at_lines) or {}).get("untraced") and (i == at_lines or pt.line_like(img)):
             # ペンでなぞれなかった回の線画は、アタリの線を黒くそろえただけの絵。アタリは描いている途中に出さない（d_lines）。
-            # 色を塗れずにその線の絵のまま進んだ後の工程の絵（下塗りの門が線画へ戻した絵など）も同じなので出さない
+            # 形の門が線画をアタリへ戻した回も同じ（shape_guard）。色を塗れずにその線の絵のまま進んだ後の工程の絵
+            # （下塗りの門が入り口の絵へ戻したアタリなど）も同じなので出さない
             return
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 線画から先の絵だけを、描けたら筆で見せる
             try:
@@ -2766,11 +2775,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st["image"] = ent   # 門と同じ: この工程が崩した出力を採らず、入り口の絵へ戻す（下塗りも土台ではなく線画へ）
         row["shape_back"] = new
         if coat:
-            # 直らない崩れは絵を前のまま残して次へ進み、最後に知らせる（色を塗れていない絵を完成にしない）
-            remaining[names[i]] = [f"{names[i]}: 色を塗ると形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、色を塗らずに線画のまま進みました"]
+            # 直らない崩れは絵を前のまま残して次へ進み、最後に知らせる（色を塗れていない絵を完成にしない）。
+            # 入り口の絵の呼び名は、線画をアタリへ戻した回ならアタリ（coat_entry）
+            remaining[names[i]] = [f"{names[i]}: 色を塗ると形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、"
+                                   f"色を塗らずに{coat_entry(i)}のまま進みました"]
+        if i == names.index("線画"):
+            # 線画の入り口の絵はアタリ。線画の工程の答えがアタリそのものになったので、なぞれなかった回と同じく扱う
+            # （show_phase）。この回の線画の絵も、そのアタリのまま進んだ後の工程の線の絵（下塗りの門が入り口の絵へ
+            # 戻した絵など）も、描いている途中に窓へ出さない。工程の絵としては保存し、隠したレイヤーにだけ置く
+            row["untraced"] = True
         if row.get("image"):
-            # 線画の入り口の絵はアタリ。アタリは描いている途中に窓へ出さないので、線画から戻したときは保存だけにする
-            row["image"] = save_img(ent, i, f"{names[i]}-前の絵", publish=i > names.index(SHOW_FROM))
+            row["image"] = save_img(ent, i, f"{names[i]}-前の絵")
 
     def line_guard(i, row):
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
@@ -2802,8 +2817,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return
         if coat:
             # 色で線が隠れるのは線を強調しない画風では崩れではなく、線を強調する画風では線を戻す処理が別にある。
-            # 線画へ戻して色を捨てることも、土台（画面にも工程の絵にも出さない）を代わりに置くこともしない
-            say(f"「{names[i]}」で線画の線が残る割合が下がりました（{before_k:.0%} → {after_k:.0%}）。色は採ったまま、線は出口の確かめに任せます")
+            # 線画へ戻して色を捨てることも、土台（画面にも工程の絵にも出さない）を代わりに置くこともしない。
+            # 知らせは画風どおりの動きを言う: 線を強調しない画風では出口の線の確かめ（line_integrity）は走らない
+            if strong_lines:
+                why = "色は採ったまま、線は出口の確かめに任せます"
+            else:
+                why = "線を強調しない画風では線は色で消えてよいので、色は採ったまま進みます"
+            say(f"「{names[i]}」で線画の線が残る割合が下がりました（{before_k:.0%} → {after_k:.0%}）。{why}")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
         say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
