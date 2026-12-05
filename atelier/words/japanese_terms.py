@@ -185,17 +185,24 @@ def _alone(text: str, start: int, end: int) -> bool:
 _MINOR_JA = tuple(k for k in LISTED if k in child_safety.MINOR)
 # 片仮名の一覧の語の前に付いても 1 語のままの言い方（ドエロ）。ここで切れ目とみなす
 _KANA_PREFIX = {"エロ": ("ド", "ガチ", "マジ", "ハード", "ソフト")}
+# 語そのものが子どもの性的な描写を指す片仮名の語（ALWAYS）は、それだけで止まるので、後ろに片仮名が続くときは
+# この言い方のときだけ訳す。ほかは別の語のかけら（ロリエ、ショタイム）として訳さない
+_ALWAYS_TAIL = ("コン", "キャラ", "ババア")
 
 
 def _listed_here(ja: str, text: str, start: int, ends: set[int]) -> bool:
     """text の start から始まる一覧の語 ja を、ここで一覧の語として訳すか。
-    片仮名・英数字の語は、合成語の頭（セックスシーン、ロリコン、18禁同人）なら訳し、前の同じ種類の字に続く所
+    片仮名・英数字の語は、合成語の頭（セックスシーン、18禁同人）なら訳し（ALWAYS の語は _ALWAYS_TAIL が続くときだけ）、前の同じ種類の字に続く所
     （フロリダ、カロリー、イエロー、ゴスロリ）は別の語のかけらとして訳さない。性的・性行為は、前の漢字に続く所
     （慢性的の「慢性」の性）では訳さない。裸・全裸は合成語でも同じ意味（裸体、半裸）で、普通の語（裸足、裸眼）は GUARDS が先に覆う。
     ends は一覧の語の終わる位置で、そこで接しているときは切れ目とみなす（一覧の語が 2 つ並んだ所）"""
     if ja in _MINOR_JA:
         return True
     head = _kind(ja[0])
+    end = start + len(ja)
+    if ja in child_safety.ALWAYS and head == "kana" and end < len(text) and _kind(text[end]) == "kana" \
+            and not any(text.startswith(t, end) for t in _ALWAYS_TAIL + tuple(LISTED)):
+        return False
     if head in ("kana", "alnum") or ja.startswith("性"):
         want = "kanji" if ja.startswith("性") else head
         if start > 0 and _kind(text[start - 1]) == want and start not in ends:
