@@ -20,7 +20,8 @@ REQ = "scenery, sky whale, dragon"
 
 
 class Answers:
-    """fn(問い) で答える偽の言葉の模型"""
+    """fn(問い) で答える偽の言葉の模型。配列の問いは JSON を、頼みの語を書かせる問い（Request と Part の 2 行）は
+    {"request": 頼み, "part": 語} を fn に渡す"""
 
     def __init__(self, fn, path=None):
         self.fn = fn
@@ -30,6 +31,9 @@ class Answers:
 
     def decide(self, system, text, max_tokens=8):
         self.calls += 1
+        if text.startswith("Request: "):
+            req, part = text[len("Request: "):].split("\nPart: ", 1)
+            return self.fn({"request": req, "part": part})
         return self.fn(json.loads(text))
 
 
@@ -91,9 +95,9 @@ class Scope(unittest.TestCase):
         def slow_cat(q):
             inside.set()
             go.wait(5)
-            return '["cat"]'
+            return "It has a cat."
         a = Answers(slow_cat, path="lists-cat.gguf")
-        b = Answers(lambda q: "[]", path="lists-nothing.gguf")
+        b = Answers(lambda q: "none", path="lists-nothing.gguf")
         t = threading.Thread(target=lambda: thinker.judge_inventory("R", ["cat"], model=a))
         t.start()
         inside.wait(5)
@@ -108,7 +112,7 @@ class Scope(unittest.TestCase):
 
         def first_lists(q):
             n["k"] += 1
-            return '["umbrella", "hat"]' if n["k"] == 1 else "[]"
+            return "It has an umbrella and a hat." if n["k"] == 1 else "none"
         m = Answers(first_lists)
         self.assertEqual(thinker.judge_inventory("R", ["umbrella"], model=m), {"umbrella"})
         self.assertEqual(thinker.judge_inventory("R", ["umbrella"], model=m), set())   # 回の外では覚えない

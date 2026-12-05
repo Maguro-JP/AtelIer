@@ -11,8 +11,12 @@ from atelier.ai import thinker  # noqa: E402
 from atelier.bench import belong_bench as bb  # noqa: E402
 
 
+PARTS = len(thinker.request_parts(bb.REAL))
+
+
 class Flip:
-    """挙げさせる問いに、呼ばれるたびに skirt を挙げる答えと何も挙げない答えを交互に返す偽物（揺れる模型）"""
+    """頼みの語を書かせる問いに、1 回目の測り（頼みの語の数だけ呼ばれる）では skirt を書き、2 回目では何も書かない、
+    を交互に繰り返す偽物（測りごとに揺れる模型）"""
 
     def __init__(self):
         self.path = Path("flip.gguf")
@@ -20,7 +24,7 @@ class Flip:
 
     def decide(self, system, text, max_tokens=8):
         self.n += 1
-        return '["skirt"]' if self.n % 2 else "[]"
+        return "It has a skirt." if ((self.n - 1) // PARTS) % 2 == 0 else "none"
 
 
 class Fixed:
@@ -57,7 +61,7 @@ class Bench(unittest.TestCase):
         self.assertEqual((row["yes"], row["agree"], row["none"]), (0.5, 0.5, 0))
 
     def test_summary_splits_part_and_unrelated(self):
-        res = bb.measure(Fixed('["skirt", "cat"]'), 1, cases=[{"judge": "judge_inventory", "request": bb.REAL,
+        res = bb.measure(Fixed("It has a skirt and a cat."), 1, cases=[{"judge": "judge_inventory", "request": bb.REAL,
                                                   "expect": {"skirt": True, "cat": False}}])
         s = res["summary"]["all"]
         self.assertEqual((s["part_yes"], s["unrelated_yes"], s["agree"], s["none_rate"]), (1.0, 1.0, 1.0, 0.0))
@@ -75,13 +79,14 @@ class Bench(unittest.TestCase):
             path = Path("all.gguf")
 
             def decide(self, system, text, max_tokens=8):
-                q = json.loads(text)
-                return json.dumps(q["items"]) if "items" in q else json.dumps(everything)
+                if text.startswith("{"):
+                    return json.dumps(json.loads(text)["items"])
+                return "It has " + ", ".join(everything) + "."
         m = ListsAll()
         r = bb.replay(m)
         self.assertEqual(r["asked"], sum(t for _, _, t in bb.REPLAY))
-        # 覚えたまま流すので、頼みに書かれた物が含む物を挙げさせるのは 1 回の描画（同じ頼み）につき 1 回だけ
-        self.assertEqual(r["model_calls"], 1)
+        # 覚えたまま流すので、頼みの語ごとに含む物を書かせるのは 1 回の描画（同じ頼み）につき 1 回だけ
+        self.assertEqual(r["model_calls"], PARTS)
         self.assertEqual(r["items_flipped"], 0)
         self.assertNotIn("decide", vars(m))   # 数えるための包みは外してある
 
