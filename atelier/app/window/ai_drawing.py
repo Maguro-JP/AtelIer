@@ -324,7 +324,7 @@ class AiDrawingMixin:
             meta["proposal"] = True   # 案は描くだけにして速く出す（検品と直しは、採用したあとに赤ペンで）
         self._apply_avoid()
         self.job_studio = self._fix_studio() if mode == 2 else self.studio
-        self._work_layer = None   # Pro モードで描けた工程の絵を置く作業用のレイヤー（回ごとに新しく足す）
+        self._pro_layers, self._pro_src = {}, {}   # Pro モードの工程のレイヤー（紙・ラフ画・アタリ・線画・塗り）と元の工程の絵（回ごとに新しく足す）
         if not hasattr(self, "_phase_ask"):
             self._phase_ask = PhaseAsk(self)
         self.job_studio.phase_confirm = self._phase_ask if self.settings.get("phase_confirm") else None

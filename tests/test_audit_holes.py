@@ -146,8 +146,8 @@ class NoProgressPerPhaseTest(unittest.TestCase):
 
 
 class NoRoughOnCanvasTest(unittest.TestCase):
-    """2. アタリの絵と、ラフ画を描いている途中の絵（土台と拡散の途中）は、キャンバスへ出さない（利用者の決まり）。
-    描けたラフ画は最初に見せる工程の絵として渡し、その次に渡すのは線画"""
+    """2. ラフ画を描いている途中の絵（土台と拡散の途中）と目的の絵は、キャンバスへ出さない（利用者の決まり）。
+    描けたラフ画は最初に見せる工程の絵として渡し、その次は描けたアタリ（2026-12-05 の決まり: アタリは新規レイヤーに描く）、その次が線画"""
 
     def test_no_rough_or_atari_preview(self):
         shown = []
@@ -162,17 +162,23 @@ class NoRoughOnCanvasTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), say=say, checks=make_checks(), on_preview=show)
         self.assertTrue(shown)
-        bad = [s for s in shown if str(s.get("phase", "")).startswith(("アタリ", "目的"))]
+        bad = [s for s in shown if str(s.get("phase", "")).startswith("目的")]
         self.assertEqual(bad, [])
+        # アタリの工程で渡すのは描けたアタリの線（印の付いた絵）だけ。土台・拡散の途中・ガイドは渡さない
+        atari = [s for s in shown if str(s.get("phase", "")).startswith("アタリ")]
+        self.assertEqual([s for s in atari if s.get("untagged")], [])
+        self.assertTrue(all(s.get("layer") == "アタリ" for s in atari), atari)
         # ラフ画の工程で渡すのは、描けたラフ画（工程の絵の印の付いた絵）だけ。印の無い絵（土台、拡散の途中）は渡さない
         rough = [s for s in shown if str(s.get("phase", "")).startswith("ラフ画")]
         self.assertEqual([s for s in rough if s.get("untagged")], [])
         self.assertTrue(rough, "描けたラフ画が渡ってこない")
         tagged = [s["phase"] for s in shown if not s.get("untagged")]
         self.assertEqual(tagged[0], "ラフ画")
-        self.assertEqual(next(x for x in tagged if x != "ラフ画"), "線画")   # ラフ画の次に見えるのは線画
+        steps = [x for k, x in enumerate(tagged) if k == 0 or tagged[k - 1] != x]
+        self.assertEqual(steps[:3], ["ラフ画", "アタリ", "線画"], steps)   # ラフ画の次は描けたアタリ、その次が線画
         self.assertEqual(phases.SHOW_FROM, "ラフ画")
-        self.assertIn("アタリ", phases.NO_PREVIEW)
+        self.assertNotIn("アタリ", phases.NO_PREVIEW)
+        self.assertIn("目的", phases.NO_PREVIEW)
 
     def test_window_drops_rough_tag(self):
         from PIL import Image
@@ -187,11 +193,20 @@ class NoRoughOnCanvasTest(unittest.TestCase):
         before = [l.name for l in w.canvas.layers]
         w.thread = object()
         im = Image.new("RGB", (64, 64), (10, 10, 10))
-        im.info[phases.PHASE_TAG] = {"phase": "アタリ", "no": 3, "need": 30, "total": 2}
+        im.info[phases.PHASE_TAG] = {"phase": "目的", "no": 1, "need": 30, "total": 1}
+        w.show_preview(im)
+        qapp.processEvents()
+        self.assertEqual([l.name for l in w.canvas.layers], before)   # 目的の絵（NO_PREVIEW）でレイヤーを足さない
+        im = Image.new("RGB", (64, 64), "white")
+        im.paste((10, 10, 10), (20, 20, 44, 44))
+        im.info[phases.PHASE_TAG] = {"phase": "アタリ", "no": 3, "need": 30, "total": 2, "layer": "アタリ"}
         w.show_preview(im)
         qapp.processEvents()
         w.thread = None
-        self.assertEqual([l.name for l in w.canvas.layers], before)   # アタリの絵でレイヤーを足さない
+        pl = getattr(w, "_phase_player", None)
+        if pl is not None:
+            pl.finish()
+        self.assertEqual([l.name for l in w.canvas.layers], before + ["アタリ"])   # 描けたアタリは新規レイヤー「アタリ」に描く
 
 
 class NothingDroppedTest(unittest.TestCase):

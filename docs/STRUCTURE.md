@@ -86,6 +86,7 @@
 | `redpen.py` | `paint/redpen.py` |
 | `timelapse.py` | `paint/timelapse.py` |
 | （AtelIer で足した） | `paint/brush_reveal.py`（AI の絵を筆で描き込んで見せる） |
+| （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの工程の絵を、紙・ラフ画・アタリ・線画・塗りのレイヤーに分ける計算） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |

@@ -370,15 +370,15 @@ class WindowShowsRoughFirstTest(unittest.TestCase):
         self.assertTrue(before is None or paper_share(before) > 0.999, "ラフ画を描き込む出発点が白い紙でない")
         self.assertLess(colored_share(after), 0.005)
         self.assertFalse(Plan(before, after).empty(), "ラフ画を描き込む筆の運びが無い")
-        # ラフ画の次に筆で描かれる工程の絵は線画。アタリと目的の絵は窓に出ない
+        # ラフ画の次に筆で描かれる工程の絵は、描けたアタリ（新規レイヤー「アタリ」）、その次が線画。目的の絵は窓に出ない
         order = [x["phase"] for x in works]
         steps = [p for k, p in enumerate(order) if k == 0 or order[k - 1] != p]
-        self.assertEqual(steps[:2], [NEW, "線画"], steps)
-        self.assertFalse([p for p in order if p in ("アタリ", "目的")], order)
-        # ラフ画とアタリの間に窓へ届く絵は、ラフ画の工程の絵だけ（模型の拡散の途中の絵・アタリの絵・土台は届かない）
+        self.assertEqual(steps[:3], [NEW, "アタリ", "線画"], steps)
+        self.assertFalse([p for p in order if p == "目的"], order)
+        # ラフ画とアタリの間に窓へ届く絵は、ラフ画とアタリの工程の絵だけ（模型の拡散の途中の絵・ガイド・土台は届かない）
         early = [p for p in seen["previews"] if p["during"] in ("目的", NEW, "アタリ")]
         self.assertTrue(early)
-        self.assertEqual([(p["tag"] or {}).get("phase") for p in early], [NEW] * len(early), early)
+        self.assertEqual({(p["tag"] or {}).get("phase") for p in early}, {NEW, "アタリ"}, early)
         self.assertFalse([p for p in seen["previews"] if p["base"]])   # 土台は見せる絵の通り道に流れない
         self.assertEqual(len(seen["bases"]), 1)                        # 土台は専用の渡し口で 1 枚だけ（画面には出さない）
         # 線画が描けるまでに筆が描き込んだ絵は、どれも色の無い絵（色の付いた土台は 1 度も出ない）
@@ -398,7 +398,7 @@ class WindowShowsRoughFirstTest(unittest.TestCase):
 
     def test_stopping_while_the_rough_is_shown_keeps_it(self):
         """ラフ画を見せている間に止めても、ほかの見せる工程の絵と同じ置き方になる:
-        描けたラフ画は一番上の「描いている絵」のレイヤーに残り、工程の絵は隠したレイヤーに「工程 1: ラフ画」で置く。色の付いた土台は出ない"""
+        描けたラフ画は一番上の「ラフ画」のレイヤーに残り、工程の絵は隠したレイヤーに「工程 1: ラフ画」で置く。色の付いた土台は出ない"""
         import threading
         from atelier.ai.engine import Studio
         from atelier.app.main_window import Window
@@ -464,10 +464,10 @@ class WindowShowsRoughFirstTest(unittest.TestCase):
         self.assertEqual(works, [NEW])   # 止めたあとに、ほかの工程の絵を置いていない
         names = [(l.name, bool(l.visible)) for l in w.canvas.layers]
         self.assertFalse([n for n, _v in names if OLD in n], names)
-        work = [l for l in w.canvas.layers if l.name.startswith(w.WORK_LAYER)]
-        self.assertEqual(len(work), 1, names)
+        work = [l for l in w.canvas.layers if l.name in w.PRO_LAYERS]
+        self.assertEqual([l.name for l in work], [NEW], names)   # 止めた所までの Pro のレイヤー（白いだけのキャンバスなので紙は足さない）
         self.assertTrue(work[0].visible)
-        self.assertRegex(work[0].name, rf"工程 1/\d+「{NEW}」")
+        self.assertIs(w.canvas.layers[-1], work[0])
         self.assertIn((f"工程 1: {NEW}", False), names)   # 工程の絵は隠したレイヤーに置く
         seen = qimage_to_pil(w.canvas.flatten())
         self.assertLess(colored_share(seen), 0.005, "止めたあとのキャンバスに色の付いた絵が出ている")

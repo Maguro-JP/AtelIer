@@ -2,10 +2,10 @@
 描いている途中の画面に出さない。工程ごとに確かめる窓（ask_phase）も、進みのポップアップも同じ。
 最初に見せる絵はラフ画（土台から抜いた鉛筆の線）で、白い紙から筆で描き込む。
 
-- ask_phase: 目的・アタリ（NO_PREVIEW の工程）は絵を出さず、文だけで選ぶ。ラフ画と、線画から先は絵を出す
+- ask_phase: 目的・アタリ（ガイドを敷いた確かめの絵）は絵を出さず、文だけで選ぶ。ラフ画と、線画から先は絵を出す
 - show_phase_work: 工程の絵を進みのポップアップにそのまま出さない（キャンバスで筆が描いている途中に、
   隅の小さい絵で出来上がった工程の絵が先に見えた）
-- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物はラフ画の工程の絵で、その筆の運びは白い紙から始まり、
+- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物はラフ画の工程の絵で（次は描けたアタリの線）、その筆の運びは白い紙から始まり、
   序盤のフレームは土台の絵に似ていない（描き始めに完成に近い絵がチラつかない）。色の付いた土台そのものは渡らない
 """
 import os
@@ -163,8 +163,12 @@ class PresentationStartsBlankTest(unittest.TestCase):
         # 渡るラフ画は土台から抜いた線の絵で、色の付いた土台そのものではない。次に渡るのは線画（アタリは渡らない）
         self.assertEqual(first.tobytes(), pt.rough_from(base).tobytes())
         order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
-        self.assertEqual(next(x for x in order if x != "ラフ画"), "線画")
-        self.assertNotIn("アタリ", order)
+        self.assertEqual(next(x for x in order if x != "ラフ画"), "アタリ")   # 次は描けたアタリ（新規レイヤーに描く）
+        self.assertNotIn("目的", order)
+        # アタリとして渡るのは線の絵（色の付いた土台・色分けのガイドではない）
+        for im in [im for im in tagged if im.info[phases.PHASE_TAG].get("phase") == "アタリ"]:
+            hsv = np.asarray(im.convert("HSV"), np.float32)
+            self.assertLess(float((hsv[..., 1] > 60).mean()), 0.005, "アタリとして色の付いた絵が渡った")
         # 筆の運び（窓が show_phase_work で使う Player の Plan）: 白い紙から始める
         from atelier.paint.brush_reveal import Plan
         plan = Plan(None, first)
