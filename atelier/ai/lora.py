@@ -226,17 +226,21 @@ def add_hf(repo: str, file: str = "", say=lambda msg: None, hub=None) -> Path:
     """Hugging Face の持ち主/名前 から .safetensors を 1 つ取る。ファイルを書いていなければ、1 つしか無いときだけ選ぶ"""
     if hub is None:
         import huggingface_hub as hub
-    if not file:
-        names = [n for n in hub.list_repo_files(repo) if n.lower().endswith(EXT)]
-        if not names:
-            raise ValueError(f"{repo} に .safetensors がありません")
-        if len(names) > 1:
-            raise ValueError(f"{repo} には .safetensors が {len(names)} 個あります。ファイルの URL で選んでください")
-        file = names[0]
-    d = lora_dir() / _safe(repo.replace("/", "--"))
-    d.mkdir(parents=True, exist_ok=True)
-    say(f"Hugging Face から {repo} を取っています")
-    got = Path(hub.hf_hub_download(repo, file, local_dir=str(d)))
+    # 検品の台本（tools/gen/edit.py）を先に読むと取らない設定（HF_HUB_OFFLINE）が入り、絵を 1 枚描いたあとは
+    # 「offline mode is enabled」で取れなかった。模型の取得と同じく、取る間だけ外して元に戻す
+    from atelier.models.first_setup import online
+    with online():
+        if not file:
+            names = [n for n in hub.list_repo_files(repo) if n.lower().endswith(EXT)]
+            if not names:
+                raise ValueError(f"{repo} に .safetensors がありません")
+            if len(names) > 1:
+                raise ValueError(f"{repo} には .safetensors が {len(names)} 個あります。ファイルの URL で選んでください")
+            file = names[0]
+        d = lora_dir() / _safe(repo.replace("/", "--"))
+        d.mkdir(parents=True, exist_ok=True)
+        say(f"Hugging Face から {repo} を取っています")
+        got = Path(hub.hf_hub_download(repo, file, local_dir=str(d)))
     from atelier.models.catalog import safetensors_keys
     write_meta(got, {"name": f"{repo.split('/')[-1]}", "source": f"hf:{repo}", "file": file,
                      "family": family_from_keys(safetensors_keys(got))})
