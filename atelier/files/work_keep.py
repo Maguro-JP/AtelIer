@@ -125,22 +125,25 @@ def read(key: str) -> dict | None:
     return None
 
 
-def plain(state: dict, key: str) -> bool:
-    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無く、絵の画素が key の絵のまま）。それなら作業のファイルは置かない。
+def plain(state: dict, original) -> bool:
+    """開いただけの絵か（絵 1 枚と空のレイヤーだけで、赤ペンの印も無く、絵の画素が開いたときに置いた絵 original のまま）。
+    それなら作業のファイルは置かない。
     AI の絵を置くと選ばれるのは AI の絵のレイヤーで、そこへじかに描いた線・消した所・塗った所は、レイヤーの枚数・名前・
     画素のあるレイヤーの数では見分けられない。見分けずに作業のファイルを消すと、覚えておく数（KEEP_UNDO）を超えるか
-    開き直したときに線が消えるので、元の絵と画素で比べる。元の絵を読めなければ変わっていないとは言えないので、残す側に倒す。
-    元の絵をファイルから読むので、裏の糸で呼ぶ（画面の糸で読むと、絵を替えるたびに止まる）"""
+    開き直したときに線が消えるので、開いたときに置いた絵と画素で比べる。それが分からない（None。作業のファイルから戻した絵など）
+    ときは、変わっていないとは言えないので残す側に倒す。
+    絵のファイルは読み直さない。読むと、アプリの外で消した・書き換えた絵や、ごみ箱へ移している途中の絵で見分けを誤り
+    （絵の無い場所に作業のファイルを作る、古い画素を作業として書いて次に開くと今のファイルより前に出す）、
+    絵を替えるたびに読む分だけ画面の糸が止まる"""
     from PySide6.QtGui import QImage
     info = state["info"]
+    if original is None or original.isNull():
+        return False
     if info.get("marks") or len(state["layers"]) > 2 or any(l.locked or l.opacity < 1 or not l.visible for l in state["layers"]):
         return False
     filled = [l.image for l in state["layers"] if _has_pixels(l.image)]
     names = [l.name for l in state["layers"]]
     if len(filled) > 1 or "レイヤー 1" not in names:
-        return False
-    original = QImage(str(key))
-    if original.isNull():
         return False
     if not filled:   # 全部消した: 元の絵も透明なときだけ開いただけ
         return not _has_pixels(original)

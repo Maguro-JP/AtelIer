@@ -122,7 +122,7 @@ class HistoryMixin:
             return
         self.canvas.redpen.clear()   # 赤ペンの印は前の絵の物（その絵の作業に残してある）
         self.canvas.redpen.undone.clear()
-        self.work_key = str(path)
+        self.work_opened(path)
         self._record()
 
     # ---- 絵ごとの作業を残す・戻す（atelier/files/work_keep.py） ----
@@ -146,27 +146,50 @@ class HistoryMixin:
         mem[key] = (state, workkeep.undo_of(self.canvas))
         while len(mem) > workkeep.KEEP_UNDO:
             mem.pop(next(iter(mem)))   # 古い絵から忘れる（レイヤーと印はファイルから戻る。元に戻すの記録だけが無くなる）
+        base = self.__dict__.setdefault("_work_base", {})
+        for k in [k for k in base if k not in mem]:
+            base.pop(k)   # 開いたときの絵は、覚えている作業の分だけ持つ（忘れた絵はファイルから戻り、比べる相手が無いので残す側に倒れる）
+        self._work_keep(key, state, wait)
 
-        removing = []   # 開いただけと見分けたか（落ちたときに知らせる文を、起きたことに合わせる）
-
-        def keep():
-            # 開いただけの絵（元の絵から画素が変わっていない）には作業のファイルを置かない。
-            # 見分けるのに元の絵をファイルから読むので、書くのと同じ裏の糸で見分ける
-            if workkeep.plain(state, key):
-                removing.append(True)
-                return workkeep.remove(key)
-            return workkeep.write(state, key)
-
-        def done(v):
-            if not isinstance(v, BaseException):
-                return
-            if removing:   # 前に書いた作業のファイルが残り、次に開くとその作業が戻る（作業を失ったのではない）
-                self.notify("前の作業のファイルを消せませんでした", "error", str(v))
-            else:
-                self.notify("作業を残せませんでした", "error", str(v))
-        self.run_io(keep, done, "作業の保存")
+    def _work_keep(self, key: str, state: dict, wait: bool = False):
+        """state を key の絵の作業のファイルに裏の糸で書く。開いただけの絵（開いたときに置いた絵から画素が変わっていない）には
+        置かず、前に書いた物を消す。見分けはファイルを読まない（work_keep.plain）ので、画面の糸で済ませる"""
+        from atelier.files import work_keep as workkeep
+        if workkeep.plain(state, self.__dict__.get("_work_base", {}).get(key)):
+            def gone(v):
+                if isinstance(v, BaseException):   # 前に書いた作業のファイルが残り、次に開くとその作業が戻る（作業を失ったのではない）
+                    self.notify("前の作業のファイルを消せませんでした", "error", str(v))
+            self.run_io(lambda: workkeep.remove(key), gone, "作業の保存")
+        else:
+            def done(v):
+                if isinstance(v, BaseException):
+                    self.notify("作業を残せませんでした", "error", str(v))
+            self.run_io(lambda: workkeep.write(state, key), done, "作業の保存")
         if wait:
             self.wait_io()
+
+    def work_opened(self, key: str):
+        """key の絵を開いてキャンバスに置いた（残っていた作業から戻したのではない）。work_key にし、置いた絵を覚える。
+        開いただけかは、この絵と画素で比べて見分ける（work_keep.plain）。覚えるのは画素を共有する写しなので、
+        描いて画素が変わるまでメモリーを食わない（元に戻すの記録と同じ持ち方）"""
+        from PySide6.QtGui import QImage
+        key = str(key)
+        self.work_key = key
+        c = self.canvas
+        base = self.__dict__.setdefault("_work_base", {})
+        if 0 <= c.current < len(c.layers):
+            base[key] = QImage(c.layers[c.current].image)
+        else:
+            base.pop(key, None)
+
+    def work_save_before_trash(self):
+        """出している絵をごみ箱へ移す直前に、その絵の作業を絵の隣へ書き終える（付属のファイルとして絵と一緒に移り、戻すと作業も戻る）。
+        キャンバスには触らない。work_save は使っていない赤ペンの直しをキャンバスから捨てるので、移すのが落ちて絵が残ったときに、
+        それが元に戻すで戻せない形で消える"""
+        from atelier.files import work_keep as workkeep
+        key = getattr(self, "work_key", None)
+        if key and self.canvas.layers and Path(key).is_file():
+            self._work_keep(key, workkeep.capture(self.canvas), wait=True)
 
     def work_forget(self, gone: set[str]):
         """ごみ箱へ移した絵の作業を、覚えている物から外す。出したまま移した絵には、このあと作業のファイルを書かない。

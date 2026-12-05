@@ -26,8 +26,9 @@ class LayersAndSelectionMixin:
                 return None
         if str(getattr(self, "work_key", None) or "") in paths:
             # 出している絵の作業（描いた線・レイヤー・赤ペンの印）は、移す前に絵の隣へ書いて付属のファイルとして一緒に移す。
-            # 移したあとに書くと、絵の無い場所に作業のファイルだけが残る（work_forget）
-            self.work_save(wait=True)
+            # 移したあとに書くと、絵の無い場所に作業のファイルだけが残る（work_forget）。移すのが落ちても絵は残るので、キャンバスには触らない
+            self.work_save_before_trash()
+        self.wait_io()   # 前に出していた絵の作業の保存が裏の糸に並んでいれば、書き終えてから移す（移したあとに書くと同じく残る）
         items = self.library.take(paths)
         try:
             key = self.trash.put(paths, items)

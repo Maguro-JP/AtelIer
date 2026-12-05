@@ -3,10 +3,13 @@
 AI の絵を置くとレイヤーは [透明の「レイヤー 1」, AI の絵] になり、選ばれるのは AI の絵のレイヤー。
 そこへじかに描いた線は、レイヤーの枚数・名前・画素のあるレイヤーの数では見分けられない。
 取り違えると、絵を替えるときに作業のファイルを消して書かず、覚えておく数（KEEP_UNDO）を超えるか
-開き直したときに線が消える。窓の試験は、利用者と同じ経路（履歴から絵を出す → 描く → 別の絵へ移る → 戻る）で流す"""
+開き直したときに線が消える。比べる相手は開いたときに置いた絵で、絵のファイルは読み直さない
+（アプリの外で消した・書き換えた絵や、ごみ箱へ移している途中の絵で、見分けを誤らないため）。
+窓の試験は、利用者と同じ経路（履歴から絵を出す → 描く → 別の絵へ移る → 戻る）で流す"""
 import hashlib
 import os
 import sys
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -39,8 +42,10 @@ class PlainTest(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.a = Path(self.tmp.name) / "a.png"
         figure().save(self.a)
+        from PySide6.QtGui import QImage
         self.c = Canvas()
         self.c.replace_with_image(str(self.a), "AI の絵")
+        self.opened = QImage(self.c.layers[1].image)   # 開いたときに置いた絵（窓は work_opened で覚える）
 
     def tearDown(self):
         self.c.close()
@@ -50,14 +55,15 @@ class PlainTest(unittest.TestCase):
         from atelier.files import work_keep
         self.assertEqual([l.name for l in self.c.layers], ["レイヤー 1", "AI の絵"])
         self.assertEqual(self.c.current, 1)
-        self.assertTrue(work_keep.plain(work_keep.capture(self.c), str(self.a)))
+        self.assertTrue(work_keep.plain(work_keep.capture(self.c), self.opened))
 
     def test_stroke_on_ai_layer_is_not_plain(self):
         from atelier.files import work_keep
         before = pixels(self.c.layers[1].image)
         self.c.draw_stroke(STROKE, color="#10e020", size=6)
         self.assertNotEqual(pixels(self.c.layers[1].image), before, "AI の絵のレイヤーに線が入っていない")
-        self.assertFalse(work_keep.plain(work_keep.capture(self.c), str(self.a)),
+        self.assertEqual(pixels(self.opened), before, "覚えておいた開いたときの絵が、描いた線で変わった")
+        self.assertFalse(work_keep.plain(work_keep.capture(self.c), self.opened),
                          "AI の絵のレイヤーにじかに描いた線を、開いただけと見なした")
 
     def test_fill_on_ai_layer_is_not_plain(self):
@@ -68,14 +74,21 @@ class PlainTest(unittest.TestCase):
         before = pixels(self.c.layers[1].image)
         self.c.fill(QPointF(2, 2))   # 絵の外側（地の色）を塗る
         self.assertNotEqual(pixels(self.c.layers[1].image), before, "AI の絵のレイヤーが塗られていない")
-        self.assertFalse(work_keep.plain(work_keep.capture(self.c), str(self.a)))
+        self.assertFalse(work_keep.plain(work_keep.capture(self.c), self.opened))
 
-    def test_unreadable_original_is_not_plain(self):
-        """元の絵を読めなければ、変わっていないとは言えない。作業を残す側に倒す（消さない）"""
+    def test_unknown_opened_image_is_not_plain(self):
+        """開いたときの絵が分からなければ（作業のファイルから戻した絵など）、変わっていないとは言えない。残す側に倒す"""
+        from atelier.files import work_keep
+        self.assertFalse(work_keep.plain(work_keep.capture(self.c), None))
+
+    def test_file_is_not_read(self):
+        """絵のファイルを消しても書き換えても、答えは開いたときの絵との比べだけで決まる"""
         from atelier.files import work_keep
         state = work_keep.capture(self.c)
+        Image.new("RGB", (96, 128), (200, 30, 30)).save(self.a)
+        self.assertTrue(work_keep.plain(state, self.opened))
         self.a.unlink()
-        self.assertFalse(work_keep.plain(state, str(self.a)))
+        self.assertTrue(work_keep.plain(state, self.opened))
 
 
 class _WindowCase(unittest.TestCase):
@@ -210,6 +223,96 @@ class WindowSaveNoticeTest(_WindowCase):
             self.qapp.processEvents()
         self.assertIn("作業を残せませんでした", seen)
         self.assertNotIn("前の作業のファイルを消せませんでした", seen)
+
+
+class WindowOutsideChangeTest(_WindowCase):
+    """出している開いただけの絵を、アプリの外で消した・書き換えたとき。作業のファイルを作らず、次に開くと今のファイルが出る"""
+
+    def test_deleted_outside_leaves_no_work_files(self):
+        x = self.out / "x.png"
+        figure().save(x)
+        self.w.show_history_image(str(x))
+        x.unlink()
+        self.switch_to_b()
+        self.assertEqual(self.work_files(x), [], "外で消した絵の場所に作業のファイルを作った")
+
+    def test_rewritten_outside_shows_current_file(self):
+        from PySide6.QtGui import QImage
+        w, c = self.w, self.w.canvas
+        x = self.out / "x.png"
+        figure().save(x)
+        w.show_history_image(str(x))
+        Image.new("RGB", (96, 128), (200, 30, 30)).save(x)
+        self.switch_to_b()
+        self.assertEqual(self.work_files(x), [], "開いただけの絵の古い画素を、作業として書いた")
+        w._work_mem.clear()
+        w.show_history_image(str(x))
+        now = QImage(str(x)).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        self.assertEqual(pixels(c.layers[1].image), pixels(now), "開き直したら、今のファイルではなく古い絵が出た")
+
+
+class WindowDeleteQueuedTest(_WindowCase):
+    """別の絵へ移った直後（前の絵の作業の保存がまだ裏の糸に並んでいる間）に、前の絵を消す。
+    並んだ保存を書き終えてから移さないと、絵の無い場所に作業のファイルが残る"""
+
+    def _delete_while_queued(self, draw: bool) -> tuple[Path, str | None, str | None]:
+        w, c = self.w, self.w.canvas
+        x = self.out / f"q{int(draw)}.png"
+        figure().save(x)
+        self.switch_to_b()   # b を覚えている作業に入れる（戻るときにファイルを読まず、並んだ保存を待たない）
+        w.show_history_image(str(x))
+        drawn = None
+        if draw:
+            c.draw_stroke(STROKE, color="#10e020", size=6)
+            drawn = pixels(c.layers[1].image)
+        gate = threading.Event()
+        w.run_io(lambda: gate.wait(20), lambda _v: None, "ふさぐ")   # 大きな絵を書いている間と同じく、裏の糸をふさぐ
+        w.show_history_image(str(self.b))   # x の作業の保存が、ふさいだ物のうしろに並ぶ
+        opener = threading.Timer(1.0, gate.set)
+        opener.start()
+        try:
+            key = w.delete_images([str(x)], ask=False)
+        finally:
+            gate.set()
+            opener.cancel()
+        w.wait_io()
+        self.qapp.processEvents()
+        return x, key, drawn
+
+    def test_opened_only(self):
+        x, key, _ = self._delete_while_queued(False)
+        self.assertTrue(key)
+        self.assertEqual(self.work_files(x), [], "ごみ箱へ移した絵の場所に作業のファイルが残った")
+
+    def test_drawn(self):
+        w, c = self.w, self.w.canvas
+        x, key, drawn = self._delete_while_queued(True)
+        self.assertTrue(key)
+        self.assertEqual(self.work_files(x), [], "ごみ箱へ移した絵の場所に作業のファイルが残った")
+        self.assertTrue(w.restore_trash(key))
+        w._work_mem.clear()
+        w.show_history_image(str(x))
+        self.assertEqual(pixels(c.layers[1].image), drawn, "ごみ箱から戻した絵に、描いた線が戻らない")
+
+
+class WindowDeleteFailedTest(_WindowCase):
+    """出している絵をごみ箱へ移すのが落ちたときは、キャンバスに何もしない（隠した赤ペンの直しも消さない）"""
+
+    def test_hidden_redpen_layer_stays(self):
+        from atelier.paint.canvas import Layer, blank
+        w, c = self.w, self.w.canvas
+        w.show_history_image(str(self.a))
+        wd, ht = c.size_px()
+        c.layers.append(Layer("赤ペンの直し", blank(wd, ht), False, 1.0, False, True))
+        c.rebuild()
+        before = [l.name for l in c.layers]
+        seen = []
+        w.notify = lambda title, *a, **k: seen.append(title)
+        with mock.patch.object(w.trash, "put", side_effect=OSError("使用中")):
+            self.assertIsNone(w.delete_images([str(self.a)], ask=False))
+        self.assertIn("消せませんでした", seen)
+        self.assertTrue(self.a.exists())
+        self.assertEqual([l.name for l in c.layers], before, "消せなかったのに、隠した赤ペンの直しのレイヤーが消えた")
 
 
 if __name__ == "__main__":
