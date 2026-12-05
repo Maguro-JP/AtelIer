@@ -172,7 +172,7 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertTrue(all(n >= 1 for n in frames.values()), frames)
 
     def test_paper_on_prior_picture_and_final_replaces_it(self):
-        """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻すで戻る）"""
+        """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻す 1 回で描く前に戻る）"""
         from PySide6.QtGui import QColor
         w = self.w
         w.canvas.new_canvas(150, 150)
@@ -200,11 +200,11 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(w.canvas.size_px(), final.size)
         self.assertLess(mad(self.flat(), final), 1.0)   # 見えている絵は最後の絵と同じ
         self.assertEqual(w.canvas.layers[w.canvas.current].name, "塗り")
-        w.canvas.undo()   # 置き換える前（前の絵の上に Pro のレイヤー）
-        self.assertEqual([l.name for l in w.canvas.layers][:2], [n for n, _v in before])
-        self.assertIn("塗り", [l.name for l in w.canvas.layers])
-        w.canvas.undo()   # 描き始める前
+        w.canvas.undo()   # 1 回で描き始める前に戻る（置き換えは初めの 1 枚の 1 手にまとめる。_merge_pro_undo）
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
+        w.canvas.redo()   # やり直すで描いた絵に戻る
+        self.assertIn("塗り", [l.name for l in w.canvas.layers])
+        self.assertLess(mad(self.flat(), final), 1.0)
 
     def test_line_art_ending_keeps_lines_only(self):
         """線画で終わる頼み: 塗りを作らず、線画のレイヤーを最後の線にし、ラフ画とアタリを隠す。見えている絵は最後の絵と同じ"""
@@ -451,13 +451,18 @@ class DrawPassesPhasePicturesTest(unittest.TestCase):
         self.assertLess(last_atari, first_line)
         self.assertEqual({t.get("phase") for t in early}, {"ラフ画", "アタリ"}, early)
         self.assertEqual(early[0]["phase"], "ラフ画")
-        self.assertEqual([t["layer"] for t in early], [t["phase"] for t in early])
+        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（tool pencil）、色鉛筆の線はアタリのレイヤー（tool color_pencil）
+        self.assertEqual([t["layer"] for t in early],
+                         ["ラフ画" if t["tool"] == "pencil" else t["phase"] for t in early], early)
+        self.assertEqual({(t["layer"], t["tool"]) for t in early}, {("ラフ画", "pencil"), ("アタリ", "color_pencil")}, early)
         # ラフ画は鉛筆の線だけ（色が無い）
         a = np.asarray(imgs[0].convert("RGB")).astype(np.int16)
         self.assertLess(float(((a.max(axis=2) - a.min(axis=2)) >= 15).mean()), 0.01)
-        # 同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）
-        for x, y in zip(imgs, imgs[1:]):
-            self.assertFalse(x.size == y.size and x.tobytes() == y.tobytes(), "同じ絵を続けて渡した")
+        # 同じレイヤーへ同じ絵を続けて渡さない（絵の変わらなかった直しは見せない）。清書が線画とほぼ同じ線でも、
+        # 清書のレイヤーは立てるので、レイヤーが違えば同じ画素でも渡してよい
+        for (x, tx), (y, ty) in zip(zip(imgs, tags), zip(imgs[1:], tags[1:])):
+            self.assertFalse(tx.get("layer") == ty.get("layer") and x.size == y.size and x.tobytes() == y.tobytes(),
+                             "同じレイヤーへ同じ絵を続けて渡した")
         return tags
 
     def test_passing_run(self):
@@ -485,7 +490,7 @@ class PhaseTagTest(unittest.TestCase):
 
     def test_layer_of(self):
         self.assertEqual([phases.layer_of(n) for n in phases.NAMES[1:]],
-                         ["ラフ画", "アタリ", "線画", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
+                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
         self.assertEqual(phases.layer_of("線の仕上げ"), "線画")
         self.assertEqual(phases.layer_of("サムネイル"), "ラフ画")   # 前の名前の記録
         self.assertEqual(pro.kind_of({"phase": "影"}), "塗り")       # layer の無い前の版の印

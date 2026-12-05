@@ -950,7 +950,7 @@ class Player:
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
         self.on_fail = None    # 運びを作れなかったときに理由を 1 行で受け取る口（窓が知らせに出す）。前は黙って最後の絵にしていた
         self.failed = ""       # 最後に運びを作れなかった理由（作れたら空）
-        self.tool = None       # 今の移りの画材（印の tool）。None は工程の画材の無い移り（途中の絵、描き終わりの絵）
+        self.tool = None       # 今の移りの画材（印の tool）。None は画材の分からない移り（画材の印の無い途中の絵、工程の絵の届いていない回の描き終わり）
         self._start_tool = None   # 次に始める移りの画材（_start の引数を変えずに渡す）
         self._tool_brushes: dict = {}
 
@@ -1017,13 +1017,6 @@ class Player:
     def style(self) -> ToolStyle | None:
         """今の移りの画材の筆の見せ方（工程の画材の無い移りと、知らない画材は None で、今までの筆）"""
         return self.STYLES.get(self.tool) if self.tool else None
-
-    def brush_name(self, kind: str = "line") -> str:
-        """今の移りで kind（line・fill・erase）を描く筆の名前。消すときはいつも消しゴム"""
-        st = self.style()
-        if st is None or kind == "erase":
-            return self.BRUSH.get(kind, "筆")
-        return st.name
 
     def _start(self, before, after, keep):
         self.token += 1

@@ -120,7 +120,7 @@ class ProToolLayersTest(unittest.TestCase):
         real = br.Player._paint
 
         def counting(player, t0, t1):
-            names.append(player.brush_name("line"))
+            names.append(player._brush("line").name)   # こまを描く本物の筆（Brush）の名前
             return real(player, t0, t1)
         self.w.thread = object()   # 描いている間だけ受け取る
         with mock.patch.object(br.Player, "_paint", counting):
@@ -211,6 +211,41 @@ class ProToolLayersTest(unittest.TestCase):
         if HAVE_SCIPY:
             self.assertEqual(set(names), {"鉛筆"})
 
+    def tools_shown(self, act):
+        """act の間に筆の見せ方（Player.show）へ渡った画材の一覧"""
+        import atelier.paint.brush_reveal as br
+        got, real = [], br.Player.show
+
+        def spy(player, before, after, keep=False, max_seconds=None, tool=None):
+            got.append(tool)
+            return real(player, before, after, keep=keep, max_seconds=max_seconds, tool=tool)
+        with mock.patch.object(br.Player, "show", spy):
+            act()
+        return got
+
+    def test_progress_picture_uses_the_phase_tool(self):
+        """Pro モードの拡散の途中の絵（工程の印の無い絵）は、描く側が付けた今の工程の画材（TOOL_TAG）の筆で描き込む。
+        前は画材を渡さず、線画を描いている間に既定のペンと筆の筆が出ていた"""
+        w = self.w
+        img = figure(1, (30, 30, 30))
+        img.info[phases.TOOL_TAG] = "pen"
+        w.thread = object()
+        with mock.patch.object(type(w), "_pro_drawing", lambda _self: True):
+            got = self.tools_shown(lambda: w.show_preview(img))
+        w._phase_player.finish()
+        self.assertEqual(got, ["pen"])
+
+    def test_final_reveal_uses_the_last_phase_tool(self):
+        """描き終わりの絵を置くときの筆は、最後に届いた工程の画材（色の工程なら筆、線で終わる頼みなら G ペン）"""
+        for k, row in enumerate(SEQ, 1):
+            self.send(row[0], row[1], k)
+        self.assertEqual(self.tools_shown(lambda: self._place_final(painted())), ["brush"])
+
+    def test_final_reveal_of_line_ending_uses_gpen(self):
+        for k, row in enumerate(SEQ[:4], 1):
+            self.send(row[0], row[1], k)
+        self.assertEqual(self.tools_shown(lambda: self._place_final(figure(4, (0, 0, 0)))), ["gpen"])
+
     def _place_final(self, final):
         w = self.w
         path = self.d / "final.png"
@@ -233,6 +268,24 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 1.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
 
+    def test_one_undo_returns_to_the_picture_before_the_run(self):
+        """描き終わりの絵を置いたあと、元に戻すを 1 回押すと、描く前の絵に戻る（履歴の欄の「元に戻すで前の絵に戻せます」のとおり）。
+        前は初めの工程の絵を置いた 1 手と、描き終わりの置き換えの 1 手が別に積まれ、1 回目は置き換えだけが戻って、
+        Pro のレイヤーと描いた絵が残った"""
+        w = self.w
+        base, before = [l.name for l in w.canvas.layers], self.flat()
+        undo0 = len(w.canvas.undo_stack)
+        for k, row in enumerate(SEQ, 1):
+            self.send(row[0], row[1], k)
+        self._place_final(painted())
+        self.assertEqual(len(w.canvas.undo_stack) - undo0, 1)
+        w.canvas.undo()
+        self.assertEqual([l.name for l in w.canvas.layers], base)
+        self.assertLess(mad(self.flat(), before), 1.0)
+        w.canvas.redo()   # やり直すで描いた絵に戻る
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertLess(mad(self.flat(), painted()), 1.0)
+
     def test_line_ending_puts_last_lines_on_clean_layer(self):
         """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに置き、線画・アタリ・ラフ画は隠す。塗りは作らない"""
         for k, row in enumerate(SEQ[:4], 1):
@@ -242,6 +295,72 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
                                             ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 1.0)
+
+
+def _run_base():
+    from tests import test_reveal_pro_only as RP
+    return RP.Base
+
+
+class ProRunReachesLayersTest(_run_base()):
+    """描く側（phases.draw）が付けた印が窓まで届き、1 回の Pro モードの回で ラフ画・アタリ・線画・清書・塗り の
+    5 つのレイヤーが立つかを、偽の模型で窓の経路を通して確かめる（上の試験は印を自分で付けた絵を渡している）"""
+
+    def setUp(self):
+        from tests import test_layout_entrances as LE
+        self.painter_class = LE.GatePhasePainter
+        super().setUp()
+
+    def test_tags_from_the_drawer_make_five_layers(self):
+        from atelier.ai import phase_tools as pt
+        from atelier.app.settings import PRECISE
+        from atelier.app.window.results_and_progress import ResultsAndProgressMixin as ResultsAndProgress
+        from tests import test_phases as TP
+        from tests.test_draw import wait_bg
+        w = self.w
+        self.way(PRECISE)
+        C, _ = TP.checks(False)
+        tags = []
+        real = ResultsAndProgress.show_phase_work
+
+        def spy(win, img, tag):
+            tags.append(dict(tag))
+            return real(win, img, tag)
+        patches = [mock.patch.object(w, "_keep_original", lambda x: x),
+                   mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}),
+                   mock.patch.object(ResultsAndProgress, "show_phase_work", spy)]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k)))
+                    for k in ("request", "body", "points", "pose", "hands")]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.start()
+        self.painter.gate.set()
+        end = time.time() + 900
+        while w.thread is not None and time.time() < end:
+            self.pump(50)
+        self.assertIsNone(w.thread, "Pro モードの回が終わらない")
+        wait_bg(self.qapp, w)
+        player = getattr(w, "_phase_player", None)
+        if player is not None:
+            player.finish()
+        self.assertEqual(self.failed, [])
+        # 描く側の印には layer と tool があり、約束の組（レイヤー → 画材）で届く
+        self.assertTrue(tags, "工程の絵が窓に届いていない")
+        for tag in tags:
+            self.assertIn(tag.get("layer"), pro.KINDS, tag)
+            self.assertIn("tool", tag, tag)
+        want = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
+        got = {}
+        for tag in tags:
+            got.setdefault(tag["layer"], set()).add(tag["tool"])
+        self.assertEqual(set(got), set(pro.KINDS), f"届いた印のレイヤー: {got}")
+        for kind, tool in want.items():
+            self.assertEqual(got[kind], {tool}, kind)
+        self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
+        # 窓には 5 つのレイヤーが下から順に 1 枚ずつ立っている
+        names = [l.name for l in w.canvas.layers if l.name in pro.KINDS]
+        self.assertEqual(names, list(pro.KINDS))
 
 
 class ToolStyleTest(unittest.TestCase):
@@ -257,13 +376,17 @@ class ToolStyleTest(unittest.TestCase):
         self.assertEqual(TOOL_STYLES["pen"].wobble, 0)
         # 画材の無い移り（途中の絵、描き終わりの絵）は今までの名前と筆圧のまま
         p = Player.__new__(Player)
+        p.canvas, p._tool_brushes = None, {}   # 窓の筆の一覧が無いときは PRESETS の筆を使う
+
+        def names(*kinds):   # 移りで実際に描く筆（_brush の Brush）の名前
+            return tuple(p._brush(k).name for k in kinds)
         p.tool = None
-        self.assertEqual((p.brush_name("line"), p.brush_name("fill"), p.brush_name("erase")), ("ペン", "筆", "消しゴム"))
+        self.assertEqual(names("line", "fill", "erase"), ("ペン", "筆", "消しゴム"))
         self.assertEqual(p._press(0.0), Player.pressure(0.0))
         p.tool = "gpen"
-        self.assertEqual((p.brush_name("line"), p.brush_name("erase")), ("G ペン", "消しゴム"))
+        self.assertEqual(names("line", "erase"), ("G ペン", "消しゴム"))
         p.tool = "知らない画材"
-        self.assertEqual(p.brush_name("line"), "ペン")   # 知らない画材は落ちずに今までの筆
+        self.assertEqual(names("line"), ("ペン",))   # 知らない画材は落ちずに今までの筆
 
 
 if __name__ == "__main__":

@@ -116,6 +116,7 @@ BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこ
 THUMB_SHAPE = True   # ラフ画で形・構図・数を全部確かめ、崩れはアタリで確かめる物の一覧へ渡す（描き直さない）。偽の検品の回数で
                      # 組んだ前からの試験（tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
 PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。窓はこの印のある絵を途中の絵ではなく工程の絵として置く
+TOOL_TAG = "atelier_tool"     # 模型の拡散の途中の絵（工程の印の無い絵）に付ける、今描いている工程の画材（tool_of の名前）。窓はこの画材の筆で描き込む
 BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用の渡し口で窓へ渡す（preview には流さない）。この印は、万一 preview に土台が混ざっても窓が出さないための受け止め用に残す
 
 PHASES = [
@@ -794,7 +795,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
     keep.mkdir(parents=True, exist_ok=True)
-    pv = {"on_preview": on_preview} if on_preview is not None else {}   # 描いている途中の絵を窓に渡す
+    def pv_of(phase):
+        """工程 phase の模型の呼び出しに渡す、描いている途中の絵を窓に渡す口。途中の絵にはその工程の画材（TOOL_TAG）を付ける。
+        付けないと、窓は線画を描いている間も既定のペンと筆の筆で描き込み、工程の画材と合わなかった"""
+        if on_preview is None:
+            return {}
+        tool = tool_of(phase, medium)
+
+        def tagged(im):
+            im.info[TOOL_TAG] = tool
+            on_preview(im)
+        return {"on_preview": tagged}
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks)
@@ -837,7 +848,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     items_by_phase = None
     if line_art:
         names = NAMES[:4] + ["線の仕上げ"]
-        phase_info = list(PHASES[:4]) + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
+        # 線画だけの頼みには清書の工程が無く、線画の工程の中で清書する。線画の説明は清書の工程を足す前の文のまま
+        phase_info = list(PHASES[:3]) + [("線画", "ペンでなぞって描き、清書で仕上げる（形の検品はここまでで済ませる）") + PHASES[3][2:]] + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
                                           "線の途切れ、線の強弱、ゴミ、手・足・顔、頼んだ物",
                                           "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数")]
         items_by_phase = {4: ["ゴミ", "線の強弱", "線の途切れ"]}   # 線の仕上げは線の質を上げる工程なので、線の強弱も扱う（通常の線画では扱わない）。線の途切れはここでも最後に見る
@@ -1302,7 +1314,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(start)
             tell(gpen_prompt())
             words.append(gpen_prompt())
-            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv), img, where)
+            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv_of(where)), img, where)
             ink_before, ink_after = pt.ink_share(img), pt.ink_share(raw)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
                 say("仕上げの描き重ねで線が薄くなるので、元の線のまま清書だけします")
@@ -1355,12 +1367,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = admit(img, keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv_of("線画")), img, "線画"), "線画", skip=PEN_SKIP)
             elif can_line:
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = admit(img, keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv), img, "線画"), "線画", skip=PEN_SKIP)
+                img = admit(img, keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv_of("線画")), img, "線画"), "線画", skip=PEN_SKIP)
             else:
                 say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         finally:
@@ -2252,30 +2264,39 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError:
             pass
 
-    shown_last = [None]   # 前に窓へ渡した絵の (大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    shown_last = [None]   # 前に窓へ渡した絵の (レイヤー, 大きさ, 形式, 画素)。変わらなかった直しの絵を続けて渡さない
+    shown_layers = set()   # この回で絵を渡したレイヤー。描く工程で絵がほとんど変わらなくても、その工程のレイヤーは 1 度立てる
+
+    def own_layer(i):
+        """工程 i の絵を引数の layer なしで渡したときに置かれるレイヤー"""
+        return layer_of(names[i])
 
     def show_phase(img, i, layer=None):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
-        アタリの工程の鉛筆の下描き（次の線画の土台）はラフ画のレイヤーの描き足し（鉛筆）として渡し、アタリのレイヤーには
-        色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡す。
+        アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
+        （次の線画の土台。アタリの直しの絵も）は渡さない。前は下描きをラフ画のレイヤーへ渡し、窓が同じ種類の絵として
+        ラフ画のレイヤーの中身を替えたので、ラフ画の工程の絵がレイヤーに残らなかった（工程ごとに新しいレイヤーに描く設計に反した）。
+        色鉛筆の線が作れなかった回（土台が無い）だけは、下描きをアタリのレイヤーに渡す（アタリのレイヤーを空にしない）。
         前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
+        if layer is None and names[i] == "アタリ" and st.get("layers", {}).get("アタリ") is not None:
+            return   # アタリのレイヤーは色鉛筆の線（d_atari が st["layers"]["アタリ"] に置いて、lines で渡す）
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
-                key = (img.size, img.mode, img.tobytes())
+                lay = layer or own_layer(i)
+                # 同じ画素でもレイヤーが違えば渡す（清書が線画とほぼ同じ線でも、清書のレイヤーは立てる）
+                key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
                     return
                 shown_last[0] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                lay = layer or layer_of(names[i])
-                if layer is None and names[i] == "アタリ":
-                    lay = "ラフ画"   # アタリの鉛筆の下描き。アタリのレイヤーは色鉛筆の線だけ
                 tool = tool_of(names[i], medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool}
                 on_preview(shown)
+                shown_layers.add(lay)
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
@@ -2995,15 +3016,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
+                    if got.get("lines") is not None:
+                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。アタリのレイヤーにはこの線だけを渡す。
+                        # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため
+                        show_phase(got["lines"], i, layer="アタリ")
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
-                    if got.get("lines") is not None:
-                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。鉛筆の下描き（上の絵）とは別に、アタリのレイヤーへ渡す
-                        show_phase(got["lines"], i, layer="アタリ")
-                    elif before is not None and img is not None:
+                    elif img is not None and names[i] == "清書":
+                        # 清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった
+                        # （線の強弱が足りていて太らせず、描き重ねも採らなかった）回も、清書の工程の絵として残し、累計に数える。
+                        # 残さないと、描き終わりの隠しレイヤーに「工程 n: 清書」が無く、清書のレイヤーだけが立っていた。
+                        # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
+                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
+                        row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
+                    elif img is not None and own_layer(i) not in shown_layers:
+                        # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
+                        # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
+                        show_phase(img, i)
+                    if not s["changed"] and before is not None and img is not None:
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
                             + "。絵は前のまま、この工程の確かめへ進みます")

@@ -163,12 +163,13 @@ class ToolTagTest(unittest.TestCase):
                 for im in shown]
 
     def test_each_phase_tells_layer_and_tool(self):
-        """工程の絵の印に layer と tool が入る。アタリの鉛筆の下描きはラフ画のレイヤー（鉛筆）、色鉛筆の線はアタリのレイヤー"""
+        """工程の絵の印に layer と tool が入る。アタリの工程はアタリのレイヤー（色鉛筆）だけに渡し、鉛筆の下描きでラフ画のレイヤーを描き変えない"""
         _got, _p, shown, _said = run(P)
         tags = self.tags(shown)
-        for want in (("ラフ画", "ラフ画", "pencil"), ("アタリ", "ラフ画", "pencil"), ("アタリ", "アタリ", "color_pencil"),
+        for want in (("ラフ画", "ラフ画", "pencil"), ("アタリ", "アタリ", "color_pencil"),
                      ("線画", "線画", "pen"), ("清書", "清書", "gpen"), ("下塗り", "塗り", "brush")):
             self.assertIn(want, tags)
+        self.assertNotIn(("アタリ", "ラフ画", "pencil"), tags)
         layers = [t[1] for t in tags]
         self.assertLess(layers.index("清書"), layers.index("塗り"))
         for im in shown:
@@ -203,6 +204,71 @@ class ToolTagTest(unittest.TestCase):
         self.assertEqual(phases.layer_of("清書"), "清書")
 
 
+class PhaseNoticeAndLayerTest(unittest.TestCase):
+    """描く工程の後の知らせ、清書の工程の絵の残し方、アタリの下描きの渡し先"""
+
+    def test_unchanged_note_only_for_unchanged_phases(self):
+        """「描き重ねても絵は変わりませんでした。絵は前のまま…」は、絵の変わらなかった工程にだけ出す。
+        前は分岐が崩れて、絵の変わった線画・下塗り・影にも出ていた（線画だけの頼みの線画にも）"""
+        for prompt, painter in ((P, None), (P, Painter()), (L, None)):
+            got, _p, _s, said = run(prompt, painter=painter)
+            idle = {m.split("」")[0].lstrip("「") for m in said if "絵は前のまま、この工程の確かめへ進みます" in m}
+            changed = {r["phase"] for r in got["phases"] if r.get("changed")}
+            self.assertFalse(idle & changed, (prompt, sorted(idle & changed)))
+
+    def test_clean_phase_is_kept_even_when_lines_do_not_change(self):
+        """清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった回も、
+        清書の工程の絵を残し（描き終わりの隠しレイヤー「工程 n: 清書」になる）、累計の工程の数に数える"""
+        got, _p, shown, _said = run(P, painter=Painter())   # 描き重ねの無い模型: 清書は線の強弱とゴミ消しだけで、線画と同じ絵になる
+        rows = {r["phase"]: r for r in got["phases"]}
+        self.assertTrue(rows["清書"].get("image"), rows["清書"])
+        totals = {im.info[phases.PHASE_TAG]["layer"]: im.info[phases.PHASE_TAG]["total"] for im in shown}
+        self.assertGreater(totals["清書"], totals["線画"])
+
+    def test_atari_sketch_does_not_overwrite_rough_layer(self):
+        """工程ごとに新しいレイヤーに描く（利用者の設計）。ラフ画のレイヤーにはラフ画の工程の絵だけを渡し、
+        アタリの工程の鉛筆の下描き（次の線画の土台）でラフ画のレイヤーを描き変えない。アタリのレイヤーは色鉛筆の線"""
+        for painter in (None, Painter()):
+            _got, _p, shown, _said = run(P, painter=painter)
+            tags = [im.info[phases.PHASE_TAG] for im in shown]
+            self.assertEqual([t["phase"] for t in tags if t["layer"] == "ラフ画"], ["ラフ画"])
+            atari = [t for t in tags if t["phase"] == "アタリ"]
+            self.assertTrue(atari)
+            self.assertEqual({(t["layer"], t["tool"]) for t in atari}, {("アタリ", "color_pencil")})
+
+
+class ProgressToolTest(unittest.TestCase):
+    """模型の拡散の途中の絵（印の無い絵）にも、今描いている工程の画材を付ける。前は付けなかったので、
+    窓は線画を描いている間に細いペンではなく既定のペンと筆の筆を出していた"""
+
+    def progress(self, prompt):
+        shown = []
+        with TemporaryDirectory() as d:
+            phases.draw(Painter(), prompt, 7, (64, 96), Path(d) / "k", checks=Clean,
+                        on_preview=lambda im: shown.append(im) if phases.PHASE_TAG not in im.info else None)
+        return shown
+
+    def test_progress_pictures_carry_the_phase_tool(self):
+        got = self.progress(P)
+        self.assertTrue(got, "途中の絵が渡っていない")   # 偽の描き手は線画の描き重ね（base あり）で途中の絵を渡す
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen"})
+        got = self.progress(f"{P}, 水彩")
+        self.assertTrue(got)
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"watercolor"})
+
+
+class LineArtNoticeTest(unittest.TestCase):
+    def test_line_art_request_says_line_art_cleans_in_place(self):
+        """線画だけの頼みには清書の工程が無く、線画の工程の中で清書する。線画の説明に「次の清書」を出さない"""
+        _got, _p, _s, said = run(L)
+        line = [m for m in said if m.startswith("工程 ") and "「線画／" in m]
+        self.assertTrue(line, said[:40])
+        self.assertFalse([m for m in line if "次の清書" in m], line[:3])
+        self.assertTrue([m for m in line if "清書で仕上げる" in m], line[:3])
+        _got, _p, _s, said = run(P)   # 清書の工程のある回は今の説明のまま
+        self.assertTrue([m for m in said if m.startswith("工程 ") and "「線画／" in m and "次の清書" in m])
+
+
 class PerspectiveTest(unittest.TestCase):
     def test_eye_level_and_ground_from_the_base(self):
         """目の高さの線は顔の目の高さ、足元の線は靴の下の端から引く。背景に直線の無い絵は消失点の線を引かずに訳を残す"""
@@ -228,6 +294,27 @@ class PerspectiveTest(unittest.TestCase):
         _img, rec = ag.with_perspective(guides, base, info)
         self.assertNotIn("ground", rec["drawn"])
         self.assertIn("ground", rec["unread"])
+
+
+    def test_failed_measure_keeps_its_reason(self):
+        """地平線や消失点を測る処理が落ちたときは、落ちた訳を記録に残す（線が無いのか、測れなかったのかを見分ける）"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        base = base_figure()
+        guides, info = ag.derived_atari(base, labels=labels_of())
+
+        def boom(_im):
+            raise ValueError("試験のための失敗")
+        with mock.patch.object(pt, "vanishing", boom), mock.patch.object(pt, "horizon", boom):
+            _img, rec = ag.with_perspective(guides, base, info)
+            self.assertIn("試験のための失敗", rec["unread"]["vanish"])
+            self.assertIn("eye_level", rec["drawn"])   # 顔の目の高さで引けた
+            self.assertIn("試験のための失敗", rec["eye_level"].get("horizon_error", ""))
+            no_face = dict(info, elements={k: v for k, v in info["elements"].items() if k != "face"})
+            _img, rec = ag.with_perspective(guides, base, no_face)
+            self.assertIn("試験のための失敗", rec["unread"]["eye_level"])
+        _img, rec = ag.with_perspective(guides, base, info)   # 落ちない回は今までの訳のまま
+        self.assertEqual(rec["unread"]["vanish"], "背景に測れる斜めの直線が 2 本ありません")
 
 
 class OldPauseRecordTest(unittest.TestCase):

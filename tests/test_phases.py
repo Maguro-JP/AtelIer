@@ -303,8 +303,9 @@ def tearDownModule():
 
 
 def changed(got):
-    """絵が変わった回の数（工程の記録と、その中の直しの回）"""
-    return sum(bool(r.get("changed")) + bool(r.get("first_changed")) + sum(bool(m.get("changed")) for m in r.get("mends", []))
+    """絵が変わった回の数（工程の記録と、その中の直しの回）。絵が変わらなくても工程の絵として保存した清書（kept）も数える"""
+    return sum(bool(r.get("changed")) + bool(r.get("first_changed")) + bool(r.get("kept"))
+               + sum(bool(m.get("changed")) for m in r.get("mends", []))
                for r in got["history"])
 
 def hand_only_checks(bad_times=BAD_TIMES - 1):
@@ -351,7 +352,8 @@ class PhasesTest(unittest.TestCase):
         return got, painter, seen, said, files
 
     def test_nine_phases_in_order(self):
-        self.assertEqual(phases.NAMES, ["目的", "ラフ画", "アタリ", "線画",
+        # 清書（G ペン）は線画の次の 1 つの工程（利用者の設計、2026-12-05。前は線画の中の後処理）
+        self.assertEqual(phases.NAMES, ["目的", "ラフ画", "アタリ", "線画", "清書",
                                         "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"])
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
@@ -828,15 +830,18 @@ class NewChecksFlowTest(unittest.TestCase):
         """ゴミ: 清書（線画の仕上げ）で小さなゴミを塊そのものだけ消す。線画の時点でゴミは無い。
         色の工程に入ってから出たゴミは仕上げで消さない（ゴミ取りは清書だけ、という利用者の規則）"""
         C, _seen = checks(always_bad=False)
+        shown = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(DustyPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+            got = phases.draw(DustyPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, on_preview=shown.append)
             self.assertTrue(got["complete"], got.get("left"))
-            row = [r for r in got["history"] if r["phase"] == "線画"][0]
-            # 清書で消えたので、線画の絵そのものにゴミは無い（以前は、太らせる加工が
+            # ゴミ消しは線画の次の清書の工程で行う。窓へ渡した清書の絵（清書のレイヤーに置く線で、色の工程へ渡す線と同じ）で見る
+            self.assertIn("清書", [r["phase"] for r in got["history"]])
+            clean = [im for im in shown if (im.info.get(phases.PHASE_TAG) or {}).get("layer") == "清書"]
+            self.assertTrue(clean, "清書の絵が窓へ渡っていない")
+            # 清書で消えたので、清書の絵そのものにゴミは無い（以前は、太らせる加工が
             # ゴミを膨らませて「ゴミの大きさ」を超えさせ、消えずに残ったまま数だけ 0 に
             # なっていた。太らせる上限を入れたら、その誤魔化しが剥がれた）
-            from PIL import Image
-            self.assertEqual(pt.dust(Image.open(row["image"]))["count"], 0)
+            self.assertEqual(pt.dust(clean[-1])["count"], 0)
 
     def test_detached_part_carried_not_redrawn(self):
         """位置ずれ: 体から離れた物を崩れとし、直す工程が回る。偽の模型では消せないので、残った崩れとして次へ進む（全体の描き直しはしない）。残った崩れがあるので complete は偽だが、最後の工程まで進む"""
@@ -1004,7 +1009,13 @@ class LandscapeObjectFlowTest(unittest.TestCase):
 
     def test_vanishing_flagged_then_redrawn(self):
         """遠近の収束: 収束しない線を崩れとし、線の所の枠を描き直す。直す言葉に遠近を入れる"""
+        real_vanish = pt.vanishing
+
         def counting_vanish(_im):
+            # アタリのパースの線（atari_guides.with_perspective）も消失点を測る。そちらは本物で測り、
+            # 仕上げの遠近の収束の確かめの回だけを数える（初めの 1 回を崩れにする）
+            if sys._getframe(1).f_globals.get("__name__") == "atelier.ai.atari_guides":
+                return real_vanish(_im)
             counting_vanish.n = getattr(counting_vanish, "n", 0) + 1
             if counting_vanish.n == 1:
                 return {"readable": True, "angle": 5.0, "point": (60, 40), "box": (30, 40, 90, 90)}
@@ -1707,13 +1718,15 @@ class PreviewTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "red hair, 1girl", 1, (64, 64), Path(d), say=say, checks=checks(False)[0], on_preview=show)
         self.assertTrue(shown)
-        # 2026-12-01 の決まり（ラフ画とアタリを出さない）は、2026-12-05 の決まり（ラフ画を描いたらアタリを新規レイヤーに描いて見せる）で
-        # 置き換わった。最初に見せるのはラフ画で、アタリの線も見せ、目的の工程の絵は出さない
+        # 2026-12-05 の決まり（ラフ画・アタリ・線画もレイヤーにし、描いている間にキャンバスへ筆で描かれていく）に合わせ、
+        # 最初に見せるのはラフ画。描かない工程「目的」の絵は出さない（2026-12-01 の「線画から」を置き換えた）
         self.assertTrue(phases_shown[0].startswith("ラフ画"), phases_shown)
-        self.assertTrue(any(p.startswith("アタリ") for p in phases_shown), phases_shown)
         self.assertFalse(any(p.startswith("目的") for p in phases_shown), phases_shown)
-        same = [k for k in range(1, len(shown)) if list(shown[k].getdata()) == list(shown[k - 1].getdata())]
-        self.assertEqual(same, [])   # 同じ絵を続けて出さない
+        self.assertTrue(any(p.startswith("アタリ") for p in phases_shown), phases_shown)
+        layer = [(im.info.get(phases.PHASE_TAG) or {}).get("layer") for im in shown]
+        same = [k for k in range(1, len(shown))
+                if layer[k] == layer[k - 1] and list(shown[k].getdata()) == list(shown[k - 1].getdata())]
+        self.assertEqual(same, [])   # 同じレイヤーへ同じ絵を続けて出さない（清書のレイヤーは線画と同じ線でも立てる）
         # 出すのは、描いている途中の絵と、絵が変わった工程だけ
         self.assertLessEqual(len(shown), 2 * got["total"])
 
@@ -1789,7 +1802,11 @@ class PhaseWorkShownTest(unittest.TestCase):
         self.assertTrue(all(phases.NAMES.index(t["phase"]) >= first for t in tagged), tagged)
         self.assertFalse(any(t["phase"] in phases.NO_PREVIEW for t in tagged), tagged)
         self.assertTrue(any(t["phase"] == "下塗り" for t in tagged), tagged)
-        self.assertTrue(all(t["layer"] == phases.layer_of(t["phase"]) for t in tagged), tagged)
+        # アタリの工程の鉛筆の下描きはラフ画のレイヤー（鉛筆）、色鉛筆の線はアタリのレイヤーへ。ほかは工程のレイヤー
+        self.assertTrue(all(t["layer"] == ("ラフ画" if t["phase"] == "アタリ" and t["tool"] == "pencil" else phases.layer_of(t["phase"]))
+                            for t in tagged), tagged)
+        self.assertIn(("アタリ", "color_pencil"), [(t["layer"], t["tool"]) for t in tagged])
+        self.assertIn(("清書", "gpen"), [(t["layer"], t["tool"]) for t in tagged])   # 清書は 1 つの工程として、清書のレイヤーへ
         self.assertIn("線画", [r["phase"] for r in got["history"]])   # 線画の工程は回っている
         from atelier.ui.phase_display import relabel
         said = [x for x in said if relabel(x) is not None]   # 進み具合の欄が見せる知らせ（描かない工程「目的」は出さない）
@@ -3333,10 +3350,14 @@ class LineIntegrityExitTest(unittest.TestCase):
                     m = re.search(r"if i in \(([0-9, ]+)\)", back)
                     if m:
                         covered = {int(x) for x in m.group(1).split(",")}
+                    m = re.search(r"if i >= (\d+):", back)   # 清書から後の全部（清書の工程を足した版の書き方）
+                    if m:
+                        covered = set(range(int(m.group(1)), len(phases.NAMES)))
                 break
         self.assertIsNotNone(covered, "finish_phase の line_integrity 呼び出しが見つからない")
-        self.assertEqual(covered, {4, 5, 6, 7, 8, 9},
-                         f"線の完全性を見る工程の集合が、下塗り〜仕上げの全部になっていない: {sorted(covered)}")
+        colors = set(range(phases.NAMES.index("下塗り"), phases.NAMES.index("仕上げ") + 1))
+        self.assertEqual(covered, colors | {phases.NAMES.index("清書")},
+                         f"線の完全性を見る工程の集合が、清書と下塗り〜仕上げの全部になっていない: {sorted(covered)}")
 
 
 class CompareSeverityTest(unittest.TestCase):
@@ -3515,7 +3536,7 @@ class PhaseBrushTest(unittest.TestCase):
         self.assertEqual(rows["ラフ画"]["numbers"].get("brush"), "pencil")   # ラフは鉛筆
         self.assertEqual(rows["アタリ"]["numbers"].get("brush"), "pencil")       # アタリもラフの続き（鉛筆）
         self.assertEqual(rows["線画"]["numbers"].get("brush"), "pen")            # 線画はペンでなぞる
-        self.assertEqual(rows["線画"]["numbers"].get("clean_brush"), "gpen")     # 清書は Gペン
+        self.assertEqual(rows["清書"]["numbers"].get("brush"), "gpen")           # 清書は Gペン（線画の次の工程）
         self.assertGreaterEqual(calls["weight"], 1)   # 清書（Gペン）は線の強弱を付ける
 
     def test_line_finish_uses_gpen_words(self):
@@ -3535,7 +3556,7 @@ class PhaseBrushTest(unittest.TestCase):
         rows = {r["phase"]: r for r in got["phases"]}
         self.assertEqual(rows["ラフ画"]["numbers"].get("brush"), "pencil")
         self.assertEqual(rows["線画"]["numbers"].get("brush"), "pencil")
-        self.assertEqual(rows["線画"]["numbers"].get("clean_brush"), "pencil")   # 清書が Gペンに化けない
+        self.assertEqual(rows["清書"]["numbers"].get("brush"), "pencil")         # 清書が Gペンに化けない
         self.assertEqual(calls["weight"], 0)   # 鉛筆の線に、Gペンの線の強弱付けをしない
         self.assertFalse(any("G-pen" in p for p in painter.prompts), painter.prompts)
 
@@ -4718,10 +4739,10 @@ class DetailPhaseTest(PhasesTest):
 
     def test_detail_phase_position_and_items(self):
         from atelier.ai import phase_items as items
-        self.assertEqual(phases.NAMES[8], "ディテール")
-        self.assertEqual(phases.NAMES[9], "仕上げ")
-        self.assertEqual(items.PHASE_ITEMS[8], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
-        for i in range(4, len(items.PHASE_ITEMS)):
+        self.assertEqual(phases.NAMES[9], "ディテール")   # 清書の工程が線画の次に入り、色の工程は 1 つずつ後ろへずれた
+        self.assertEqual(phases.NAMES[10], "仕上げ")
+        self.assertEqual(items.PHASE_ITEMS[9], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
+        for i in range(phases.NAMES.index("清書") + 1, len(items.PHASE_ITEMS)):
             self.assertNotIn("ゴミ", items.PHASE_ITEMS[i])   # 清書より後の工程は、ゴミを消す項目を持たない
 
     def test_draw_completes_with_detail_phase(self):
