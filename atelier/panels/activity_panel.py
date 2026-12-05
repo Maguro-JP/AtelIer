@@ -266,7 +266,10 @@ class ActivityPanel(QWidget):
             self.phase_total = int(c.group(1)) if c else None
         a = re.search(r"要る工程 (\d+)→(\d+)", msg)
         if a and self.phase:   # 直しで工程が足されたら、見出しの要る工程の数をすぐ増やす
-            self.phase = (self.phase[0], int(a.group(2)), self.phase[2])
+            # 差し込んだ直しを飛ばすと、要る工程は減る（52→51）。今の番号を分母で止める。
+            # 前は「工程 52/51」と、今の工程が要る工程の数を超えて出た
+            need = int(a.group(2))
+            self.phase = (min(self.phase[0], need), need, self.phase[2])
         m = re.match(r"(\d+)/(\d+) 枚目", msg)
         if m:
             if (int(m.group(1)), int(m.group(2))) != getattr(self, "sheet", (1, 1)):

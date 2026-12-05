@@ -49,9 +49,11 @@ class ResultsAndProgressMixin:
             self._reveal_end()
             self.canvas.show_overlay(q)
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
-        # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
+        # 筆が動いている間に届いた途中の絵は捨てずに筆へ渡す。筆は今の運びを描き切ってから最新の 1 枚を見せる
+        # （待つのは最新の 1 枚だけ。工程の絵が届けば、待っていた途中の絵は捨てる。brush_reveal の Player.show）。
+        # 前は筆が動いている間の途中の絵を全部捨て、本物の模型で何十枚も届く線画の途中の様子が 1 枚しか画面に出なかった
         player = getattr(self, "_phase_player", None)
-        if not pro or (player is not None and player.active()):
+        if not pro:
             pass
         else:
             try:

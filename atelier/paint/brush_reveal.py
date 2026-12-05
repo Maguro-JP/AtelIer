@@ -880,6 +880,7 @@ def strokes(before: Image.Image | None, after: Image.Image, n: int = 18, work_si
 class Player:
     """キャンバスの上で筆の運びを再生する。canvas は atelier/paint/canvas.py の Canvas。
     見せている途中に次の絵が届いたら、今の絵を描き切ってから、届いた順に 1 枚ずつ見せる（待ち行列）。
+    途中の絵（keep=True）は待ち行列に最新の 1 枚だけを置き、描き上がった絵（keep=False）が届いたら待っていた途中の絵を捨てる。
     描く側（裏の糸）は見せ終わりを待たない。待ちが 2 枚以上たまったら、筆を速めて追い付く。
     keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。True は途中の絵で、最後に重ね絵として残す"""
 
@@ -913,6 +914,7 @@ class Player:
         self.token = 0
         self.tip_item = None
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
+        self._from: Image.Image | None = None   # 今の移りの出発点の絵（運びの計算が済むまで画面に見えている絵）
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
@@ -959,30 +961,50 @@ class Player:
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）"""
         if self.active():
-            if self.keep and not keep and not self._pending:
-                # 途中の絵（拡散の途中のノイズの多い絵）の運びは、ノイズの量で何十秒にも延びる。描き切るまで待つと、
-                # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
-                # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる
-                self._start(self.final, after, keep)
+            if not keep:
+                # 描き上がった絵が届いたら、それより前に届いて待っている途中の絵は古いので捨てる（工程の絵が途中の絵の後ろに溜まらない）
+                self._pending = deque(p for p in self._pending if not p[1])
+                if self.keep and not self._pending:
+                    # 途中の絵（拡散の途中のノイズの多い絵）の運びは、ノイズの量で何十秒にも延びる。描き切るまで待つと、
+                    # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
+                    # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。出発点は今画面に見えている絵にする。
+                    # 途中の絵の最後の形（self.final）から始めると、筆の途中で絵が一度に入れ替わって見えた
+                    self._start(self.on_screen(), after, keep)
+                    return
+            elif self._pending and self._pending[-1][1]:
+                # 途中の絵は次々届く。待っている途中の絵は最新の 1 枚だけにし、今の運びを描き切ったら最新の途中の絵を見せる。
+                # 前は見せている間に届いた途中の絵を窓が全部捨て、線画の途中の様子が 1 枚しか画面に出なかった
+                self._pending[-1] = (after, keep)
                 return
-            # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
+            # 届いた順に並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
             self._pending.append((after, keep))
             return
         self._start(before, after, keep)
+
+    def on_screen(self) -> Image.Image | None:
+        """今の移りで画面に見えている絵（筆が描き込んだ所まで）。運びの計算が済んでいなければ、移りの出発点の絵"""
+        art, p = self._art, self.plan
+        if art is not None and p is not None:
+            a = art["shown"]
+            return Image.fromarray(np.ascontiguousarray(a[..., 2::-1]), "RGB")
+        if self._from is not None:
+            return self._from
+        return self.final
 
     def _start(self, before, after, keep):
         self.token += 1
         tok = self.token
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
+        self._from = before if before is not None else Image.new("RGB", after.size, "white")
         self.final = after
         self.keep = keep
         self.shown = None
         self.plan, self._art = None, None
         self._tip(None)
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
-        self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
+        self._overlay(self._from)
 
         def work():
             try:
