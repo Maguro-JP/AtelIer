@@ -822,8 +822,7 @@ class NewChecksFlowTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(DustyPainter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, on_preview=shown.append)
             self.assertTrue(got["complete"], got.get("left"))
-            # ゴミ消しは線画の次の清書の工程で行う。清書の絵（色の工程へ渡す線）は、ゴミだけを消すので変わり方が小さく
-            # 保存されないことがあるため、窓へ渡した清書の絵で見る
+            # ゴミ消しは線画の次の清書の工程で行う。窓へ渡した清書の絵（清書のレイヤーに置く線で、色の工程へ渡す線と同じ）で見る
             self.assertIn("清書", [r["phase"] for r in got["history"]])
             clean = [im for im in shown if (im.info.get(phases.PHASE_TAG) or {}).get("layer") == "清書"]
             self.assertTrue(clean, "清書の絵が窓へ渡っていない")

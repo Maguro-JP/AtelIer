@@ -63,7 +63,9 @@ class ResultsAndProgressMixin:
                 before = player.visible()
                 if before is None:
                     before = qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None
-                player.show(before, img, keep=True)
+                from atelier.ai.phases import TOOL_TAG
+                # 描く側が付けた今の工程の画材（線画なら細いペン）。印の無い途中の絵（前の版の描き手）は今までの筆のまま
+                player.show(before, img, keep=True, tool=getattr(img, "info", {}).get(TOOL_TAG))
             except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
                 self.canvas.show_overlay(q)
         from atelier.ai.engine import REFINE_TAG
@@ -99,6 +101,7 @@ class ResultsAndProgressMixin:
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
+        self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
@@ -134,8 +137,9 @@ class ResultsAndProgressMixin:
                 canvas.show_overlay(None)
             return
         player.placing = False
+        self._pro_tool = pro.tool_of(tag)
         try:
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=pro.tool_of(tag))
+            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
@@ -381,7 +385,9 @@ class ResultsAndProgressMixin:
             if getattr(self, "_phase_player", None) is None:
                 self._phase_player = Player(self.canvas)
             self._phase_player.placing = False
-            self._phase_player.show(before, qimage_to_pil(self.canvas.flatten()), keep=False)
+            # 描き終わりの絵は最後の工程の絵から出来ているので、最後に届いた工程の画材で描き込む（色の工程なら筆、線で終わる頼みなら G ペン）。
+            # 前は画材を渡さず、既定のペンと筆の筆になっていた
+            self._phase_player.show(before, qimage_to_pil(self.canvas.flatten()), keep=False, tool=getattr(self, "_pro_tool", None))
         except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             self.canvas.show_overlay(None)
 

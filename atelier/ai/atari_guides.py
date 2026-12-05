@@ -598,8 +598,10 @@ def with_perspective(guides, base, info):
         _tilted_row(d, w, ey, 0.0, PERSPECTIVE_COLORS["eye_level"], lw)
         rec["drawn"].append("eye_level")
         rec["eye_level"] = {"source": "face", "row": int(ey), "tilt": 0.0}
+        if hz.get("reason"):
+            rec["eye_level"]["horizon_error"] = hz["reason"]   # 地平線を測る処理が落ちた訳（線が無いのか、測れなかったのかを見分ける）
     else:
-        rec["unread"]["eye_level"] = "地平線も顔の目の高さも読めません"
+        rec["unread"]["eye_level"] = "地平線も顔の目の高さも読めません" + (f"（地平線を測れませんでした: {hz['reason']}）" if hz.get("reason") else "")
     feet = [elements[n]["box"][3] for n in FOOT_ELEMENTS if (elements.get(n) or {}).get("box")]
     subject = (info or {}).get("subject")
     low = max(feet) if feet else (subject[3] if subject else None)
@@ -621,7 +623,8 @@ def with_perspective(guides, base, info):
     except Exception as e:   # noqa: BLE001
         vn = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     if not vn.get("readable"):
-        rec["unread"]["vanish"] = "背景に測れる斜めの直線が 2 本ありません"
+        rec["unread"]["vanish"] = (f"消失点を測れませんでした（{vn['reason']}）" if vn.get("reason")
+                                   else "背景に測れる斜めの直線が 2 本ありません")
     elif vn.get("point") is None or vn["angle"] < pt.VANISH_ANGLE_LEAST:
         rec["unread"]["vanish"] = f"背景の斜めの直線が平行で、消失点がありません（角度の差 {vn['angle']} 度）"
     else:

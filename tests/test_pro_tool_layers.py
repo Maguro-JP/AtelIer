@@ -211,6 +211,41 @@ class ProToolLayersTest(unittest.TestCase):
         if HAVE_SCIPY:
             self.assertEqual(set(names), {"鉛筆"})
 
+    def tools_shown(self, act):
+        """act の間に筆の見せ方（Player.show）へ渡った画材の一覧"""
+        import atelier.paint.brush_reveal as br
+        got, real = [], br.Player.show
+
+        def spy(player, before, after, keep=False, max_seconds=None, tool=None):
+            got.append(tool)
+            return real(player, before, after, keep=keep, max_seconds=max_seconds, tool=tool)
+        with mock.patch.object(br.Player, "show", spy):
+            act()
+        return got
+
+    def test_progress_picture_uses_the_phase_tool(self):
+        """Pro モードの拡散の途中の絵（工程の印の無い絵）は、描く側が付けた今の工程の画材（TOOL_TAG）の筆で描き込む。
+        前は画材を渡さず、線画を描いている間に既定のペンと筆の筆が出ていた"""
+        w = self.w
+        img = figure(1, (30, 30, 30))
+        img.info[phases.TOOL_TAG] = "pen"
+        w.thread = object()
+        with mock.patch.object(type(w), "_pro_drawing", lambda _self: True):
+            got = self.tools_shown(lambda: w.show_preview(img))
+        w._phase_player.finish()
+        self.assertEqual(got, ["pen"])
+
+    def test_final_reveal_uses_the_last_phase_tool(self):
+        """描き終わりの絵を置くときの筆は、最後に届いた工程の画材（色の工程なら筆、線で終わる頼みなら G ペン）"""
+        for k, row in enumerate(SEQ, 1):
+            self.send(row[0], row[1], k)
+        self.assertEqual(self.tools_shown(lambda: self._place_final(painted())), ["brush"])
+
+    def test_final_reveal_of_line_ending_uses_gpen(self):
+        for k, row in enumerate(SEQ[:4], 1):
+            self.send(row[0], row[1], k)
+        self.assertEqual(self.tools_shown(lambda: self._place_final(figure(4, (0, 0, 0)))), ["gpen"])
+
     def _place_final(self, final):
         w = self.w
         path = self.d / "final.png"

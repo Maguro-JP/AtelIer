@@ -237,6 +237,38 @@ class PhaseNoticeAndLayerTest(unittest.TestCase):
             self.assertEqual({(t["layer"], t["tool"]) for t in atari}, {("アタリ", "color_pencil")})
 
 
+class ProgressToolTest(unittest.TestCase):
+    """模型の拡散の途中の絵（印の無い絵）にも、今描いている工程の画材を付ける。前は付けなかったので、
+    窓は線画を描いている間に細いペンではなく既定のペンと筆の筆を出していた"""
+
+    def progress(self, prompt):
+        shown = []
+        with TemporaryDirectory() as d:
+            phases.draw(Painter(), prompt, 7, (64, 96), Path(d) / "k", checks=Clean,
+                        on_preview=lambda im: shown.append(im) if phases.PHASE_TAG not in im.info else None)
+        return shown
+
+    def test_progress_pictures_carry_the_phase_tool(self):
+        got = self.progress(P)
+        self.assertTrue(got, "途中の絵が渡っていない")   # 偽の描き手は線画の描き重ね（base あり）で途中の絵を渡す
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen"})
+        got = self.progress(f"{P}, 水彩")
+        self.assertTrue(got)
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"watercolor"})
+
+
+class LineArtNoticeTest(unittest.TestCase):
+    def test_line_art_request_says_line_art_cleans_in_place(self):
+        """線画だけの頼みには清書の工程が無く、線画の工程の中で清書する。線画の説明に「次の清書」を出さない"""
+        _got, _p, _s, said = run(L)
+        line = [m for m in said if m.startswith("工程 ") and "「線画／" in m]
+        self.assertTrue(line, said[:40])
+        self.assertFalse([m for m in line if "次の清書" in m], line[:3])
+        self.assertTrue([m for m in line if "清書で仕上げる" in m], line[:3])
+        _got, _p, _s, said = run(P)   # 清書の工程のある回は今の説明のまま
+        self.assertTrue([m for m in said if m.startswith("工程 ") and "「線画／" in m and "次の清書" in m])
+
+
 class PerspectiveTest(unittest.TestCase):
     def test_eye_level_and_ground_from_the_base(self):
         """目の高さの線は顔の目の高さ、足元の線は靴の下の端から引く。背景に直線の無い絵は消失点の線を引かずに訳を残す"""
@@ -262,6 +294,27 @@ class PerspectiveTest(unittest.TestCase):
         _img, rec = ag.with_perspective(guides, base, info)
         self.assertNotIn("ground", rec["drawn"])
         self.assertIn("ground", rec["unread"])
+
+
+    def test_failed_measure_keeps_its_reason(self):
+        """地平線や消失点を測る処理が落ちたときは、落ちた訳を記録に残す（線が無いのか、測れなかったのかを見分ける）"""
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
+        base = base_figure()
+        guides, info = ag.derived_atari(base, labels=labels_of())
+
+        def boom(_im):
+            raise ValueError("試験のための失敗")
+        with mock.patch.object(pt, "vanishing", boom), mock.patch.object(pt, "horizon", boom):
+            _img, rec = ag.with_perspective(guides, base, info)
+            self.assertIn("試験のための失敗", rec["unread"]["vanish"])
+            self.assertIn("eye_level", rec["drawn"])   # 顔の目の高さで引けた
+            self.assertIn("試験のための失敗", rec["eye_level"].get("horizon_error", ""))
+            no_face = dict(info, elements={k: v for k, v in info["elements"].items() if k != "face"})
+            _img, rec = ag.with_perspective(guides, base, no_face)
+            self.assertIn("試験のための失敗", rec["unread"]["eye_level"])
+        _img, rec = ag.with_perspective(guides, base, info)   # 落ちない回は今までの訳のまま
+        self.assertEqual(rec["unread"]["vanish"], "背景に測れる斜めの直線が 2 本ありません")
 
 
 class OldPauseRecordTest(unittest.TestCase):
