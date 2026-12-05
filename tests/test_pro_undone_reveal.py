@@ -47,11 +47,14 @@ class NoisyPreviewTest(RP.Base):
         self.wait(lambda: player.plan is not None, "途中の絵の筆の運びが始まらない", 120)
         self.assertGreater(player.seconds, 10.0, "ノイズの絵の運びが短く、この試験の場面になっていない")
         line, _col = RP.stages(size)
-        player.show(noise(size, 1), line, keep=False)
+        player.show(noise(size, 1), line, keep=False, tool="gpen", mark=7)
         # 届いた工程の絵は待ちに積まず、すぐその絵の運びに移る（前は途中の絵の運びを描き切るまで待ち、数十秒遅れて出た）
         self.assertEqual(len(player._pending), 0, "工程の絵が、途中の絵の長い運びの後ろに溜まった")
         self.assertIs(player.final, line)
         self.assertFalse(player.keep)
+        # 打ち切って始めた運びも、届いた絵の画材の筆で描き、描き終えたら印で知らせる（渡さないと既定の筆になり、縮小図にも出なかった）
+        self.assertEqual(player.tool, "gpen")
+        self.assertEqual(player.mark, 7)
         self.assertTrue(player.active())
         player.finish()
 
@@ -107,13 +110,17 @@ class UndoneTurnTest(RP.Base):
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
             self.assertFalse(w._phases_asked())
             names = [n for n, _ov, _br in seen.put]
-            self.assertEqual(len(names), 1, f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
-            self.assertIn("検品を通っていない", names[0], "検品を通っていない絵を、通った絵と同じ名前で置いた")
+            # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final。Watch.put には RP.PRO_FINAL の名前で控える）。
+            # Pro のレイヤーの名前には印を付けられないので、検品を通っていないことは隠したレイヤー「検品を通っていない絵」で見分ける
+            self.assertEqual(names, [RP.PRO_FINAL], f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
+            hidden = [l for l in w.canvas.layers if l.name == "検品を通っていない絵"]
+            self.assertEqual(len(hidden), 1, "検品を通っていない絵を、通った絵と見分けられる形で残していない")
+            self.assertFalse(hidden[0].visible)
             self.assertIn(("結果", False), seen.shows, "崩れが残った回の絵を筆で見せていない")
             self.assertEqual(cut, [], "工程のレイヤーを足したときに、結果の筆が打ち切られた")
             top = w.canvas.layers[-1]
             self.assertTrue(top.visible)
-            self.assertIn("検品を通っていない", top.name)
+            self.assertIn(top.name, w.PRO_LAYERS, "描いた絵を Pro のレイヤーの一番上に置いていない")
             self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1, "置いた絵のレイヤーを選んでいない")
             player = w._phase_player
             player.timer.setInterval(1)
@@ -123,6 +130,52 @@ class UndoneTurnTest(RP.Base):
             self.assert_canvas_is(Image.open(w.images[0]), "崩れが残った回の絵")
         self.assertIsNone(w.project_path, "新しく描いた絵の保存先に、開いていた作業ファイルが残っている")
         self.assert_idle()
+
+
+class StepNumberTest(RP.Base):
+    """崩れが最後まで残る回でも、進みの見出しの「工程 i/N」で今の工程 i が要る工程の数 N を超えない。
+    仕上げの手の直しが囲めずに飛ばされると（skipped）、その工程は数から外れ、待っていた確かめ直しも捨てられる。
+    前は「要る工程 a→b」で N だけが減り、i は飛ばされた工程の番号のまま残って「工程 55/54　仕上げ／直す 手」と出た"""
+    painter_class = LE.GatePhasePainter
+
+    def test_current_step_never_exceeds_the_need(self):
+        import re
+        from atelier.ai import phase_tools as pt
+        from atelier.ai import phases
+        from atelier.app.settings import PRECISE
+        w = self.w
+        self.way(PRECISE)
+        C, _ = TP.checks(False)
+        patches = [mock.patch.object(w, "_keep_original", lambda x: x),
+                   mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose")]
+        patches += [mock.patch.object(phases.Checks, "hands", staticmethod(hands_never_fixed()))]
+        heads = []
+        status = type(w.activity).status
+
+        def spy(panel, msg, step=None, total=None):
+            out = status(panel, msg, step, total)
+            heads.append((msg, panel.state.text()))
+            return out
+        patches.append(mock.patch.object(type(w.activity), "status", spy))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.start()
+        self.painter.gate.set()
+        end = time.time() + 600
+        while w.thread is not None and time.time() < end:
+            self.pump(50)
+        self.assertIsNone(w.thread, "Pro モードの回が終わらない")
+        wait_bg(self.qapp, w)
+        self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
+        shown = [(m, t, re.match(r"工程 (\d+)/(\d+)", t)) for m, t in heads]
+        shown = [(m, t, int(g.group(1)), int(g.group(2))) for m, t, g in shown if g]
+        self.assertTrue(shown, "工程の見出しが 1 度も出ていない")
+        over = [(m, t) for m, t, i, n in shown if i > n]
+        self.assertEqual(over, [], f"今の工程の番号が要る工程の数を超えた（{len(over)} 回）: {over[:3]}")
+        # 飛ばされた工程（数から外れる）が実際にあった回か。無ければこの試験の場面になっていない
+        self.assertTrue(any("要る工程" in m for m, _t, _i, _n in shown), "要る工程が変わる場面になっていない")
 
 
 if __name__ == "__main__":

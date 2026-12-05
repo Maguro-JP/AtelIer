@@ -124,10 +124,10 @@ class CanvasFixTest(unittest.TestCase):
         f1, f2, f3 = self.d / "p1.png", self.d / "p2.png", self.d / "p3.png"
         for f in (f1, f2, f3):
             figure().save(f)
-        c.add_phase_layers([("工程 1: サムネイル", str(f1)), ("工程 2: アタリ", str(f2))])
+        c.add_phase_layers([("工程 1: ラフ画", str(f1)), ("工程 2: アタリ", str(f2))])
         self.assertEqual(len(c.layers), base_count + 2)
         first_run = list(c._phase_layers)
-        c.add_phase_layers([("工程 1: サムネイル", str(f3))])   # 違う絵の回
+        c.add_phase_layers([("工程 1: ラフ画", str(f3))])   # 違う絵の回
         phase_now = [l for l in c.layers if l.name.startswith("工程")]
         self.assertEqual(len(phase_now), 1)   # 前の回の工程レイヤーは残っていない
         self.assertFalse(any(l is x for l in first_run for x in c.layers))

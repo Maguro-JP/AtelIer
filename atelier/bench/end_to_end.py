@@ -434,8 +434,9 @@ def main():
 
         def watch():
             for l in w.canvas.layers:
-                if l.visible and (l.name.startswith(("工程 ", "止めた所までの絵", "検品を通っていない絵")) or "アタリ" in l.name
-                                  or "サムネイル" in l.name):
+                # Pro モードの工程のレイヤー（紙・ラフ画・アタリ・線画・塗り）は見えていてよい（描けたアタリの線もレイヤーに描いて見せる）。
+                # 隠して置く工程の絵（「工程 i: 名前」）と、検品を通っていない絵が見えたら落とす
+                if l.visible and l.name.startswith(("工程 ", "止めた所までの絵", "検品を通っていない絵")):
                     if l.name not in seen_visible:
                         seen_visible.append(l.name)
             return w.thread is None
@@ -467,13 +468,13 @@ def main():
             raise RuntimeError(f"Pro モードが絵の全体を描き直した: {detail}")
         if any("描けました" in m for m in ran) and not passed:
             raise RuntimeError(f"検品を通っていないのに「描けました」と出た: {detail}")
-        work = [n for n in after if n.startswith(w.WORK_LAYER)]
+        work = [n for n in after if n in w.PRO_LAYERS]
         drew = [m for m in st if _re.match(r"工程 \d+/\d+「(アタリ|線画|下塗り|光源|影|ハイライト|ディテール|仕上げ)", m)]
         detail["work_layer"] = work
         if any(_re.match(r"工程 \d+/\d+「(線画|下塗り)", m) for m in drew) and not work and not passed:
             # 線画に入ったのに、描けた絵が見えるレイヤーに無い（前は全部通るまで何も見えなかった）
             raise RuntimeError(f"線画から先の工程の絵が、見えるレイヤーに出なかった: {detail}")
-        after = [n for n in after if not n.startswith(w.WORK_LAYER)]
+        after = [n for n in after if n not in w.PRO_LAYERS]
         if not passed and after != before:
             raise RuntimeError(f"止めたあとにキャンバスの見えるレイヤーが変わった（{before} → {after}）: {detail}")
         return detail

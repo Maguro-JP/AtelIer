@@ -29,6 +29,15 @@ GUIDE_COLORS = {
     "scarf": (140, 200, 40),    # マフラー: 黄緑
     "axis": (120, 120, 120),    # 中心線などの組み立て線: 灰
 }
+# パースの線の色（色鉛筆）。部位の色と見分けが付くよう離れた色にする（私の推測）
+PERSPECTIVE_COLORS = {
+    "eye_level": (255, 60, 0),   # 目の高さの線: 朱
+    "ground": (90, 140, 0),      # 足元の地面の線: 深緑
+    "vanish": (110, 0, 200),     # 消失点へ向かう線: 青紫
+}
+PERSPECTIVE_JA = {"eye_level": "目の高さの線", "ground": "足元の地面の線", "vanish": "消失点へ向かう線"}
+FOOT_ELEMENTS = ("shoes", "legs", "pants", "skirt", "dress")   # 足元の高さを測る部位（下から順に近い物）
+EDGE_MARGIN = 2   # 主役の下の端が絵の下の縁からこの画素数以内なら、足元は絵の外にある（足元の線を引かない。私の推測）
 
 ELEMENTS_JA = {"face": "顔", "hair": "髪", "hat": "帽子", "upper": "上着", "torso": "胴",
                "arms": "腕", "skirt": "スカート", "pants": "ズボン", "dress": "ワンピース",
@@ -517,3 +526,115 @@ def mask_overlap(a_img, b_img, b_mask=None) -> float:
         mb = np.asarray(Image.fromarray((mb * 255).astype("uint8")).resize((ma.shape[1], ma.shape[0]), Image.NEAREST)) > 0
     union = int((ma | mb).sum())
     return float((ma & mb).sum() / union) if union else 0.0
+
+
+def _tilted_row(d, w, row, tilt, color, lw):
+    """絵の横の真ん中で高さ row を通り、傾き tilt（度）の線を、絵の幅いっぱいに引く"""
+    import math
+    dy = math.tan(math.radians(tilt or 0.0)) * (w / 2)
+    d.line([0, row - dy, w - 1, row + dy], fill=color, width=lw)
+
+
+def _clip_to_point(t, rho, point, w, h):
+    """法線の角度 t（度）・距離 rho の直線のうち、絵の中に入る所から消失点の側の端までの線分。絵に入らなければ None"""
+    import math
+    a = math.radians(t)
+    c, s_ = math.cos(a), math.sin(a)
+    pts = []
+    if abs(s_) > 1e-6:
+        for x in (0, w - 1):
+            y = (rho - x * c) / s_
+            if 0 <= y <= h - 1:
+                pts.append((x, y))
+    if abs(c) > 1e-6:
+        for y in (0, h - 1):
+            x = (rho - y * s_) / c
+            if 0 <= x <= w - 1:
+                pts.append((x, y))
+    if len(pts) < 2:
+        return None
+    px, py = point
+    # 消失点から遠い方の端から、消失点（絵の外なら絵の縁の近い方の端）までを引く
+    pts.sort(key=lambda q: (q[0] - px) ** 2 + (q[1] - py) ** 2)
+    far = pts[-1]
+    near = (px, py) if (0 <= px <= w - 1 and 0 <= py <= h - 1) else pts[0]
+    return [far[0], far[1], near[0], near[1]]
+
+
+def with_perspective(guides, base, info):
+    """アタリの色鉛筆の線: 部位ごとの色の線（derived_atari の絵）に、パースの線を足した絵と、引いた線・引けなかった訳を返す。
+    線は土台の絵を測った結果からだけ引き、測れなかった線は引かない（想像で作らない）。
+    - 目の高さの線: 地平線（phase_tools.horizon）が読めればその高さと傾き。読めなければ顔の部位の目の高さ（derived_atari の目の線と同じ割合）を
+      絵の幅いっぱいに延ばす。どちらも無ければ引かない
+    - 足元の地面の線: 足元の部位（靴・脚・ズボン・スカート・ワンピース）の下の端の高さ。部位が無ければ主役の下の端。
+      下の端が絵の下の縁に付いていれば、足元は絵の外なので引かない。傾きは地平線が読めればそれに合わせる
+    - 消失点へ向かう線: 主役の枠を紙の色で埋めた土台（背景だけ）の斜めの直線 2 本（phase_tools.vanishing）が、
+      VANISH_ANGLE_LEAST 以上の角度で交わるときだけ、2 本を消失点まで引く
+    返すのは (絵, {"drawn": [線の名前], "unread": {線の名前: 引けなかった訳}, "eye_level": {...}, ...})"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from atelier.ai import phase_tools as pt
+    img = guides.convert("RGB").copy()
+    w, h = img.size
+    base = base.convert("RGB")
+    if base.size != img.size:
+        base = base.resize(img.size)
+    d = ImageDraw.Draw(img)
+    lw = max(1, min(w, h) // 220)
+    rec = {"drawn": [], "unread": {}}
+    elements = (info or {}).get("elements") or {}
+    try:
+        hz = pt.horizon(base)
+    except Exception as e:   # noqa: BLE001  地平線が測れない絵は、測れないとして残す
+        hz = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
+    tilt = hz.get("tilt") if hz.get("readable") else None
+    face = (elements.get("face") or {}).get("box")
+    if hz.get("readable"):
+        _tilted_row(d, w, hz["row"], tilt, PERSPECTIVE_COLORS["eye_level"], lw)
+        rec["drawn"].append("eye_level")
+        rec["eye_level"] = {"source": "horizon", "row": int(hz["row"]), "tilt": tilt}
+    elif face:
+        ey = face[1] + int((face[3] - face[1]) * 0.45)   # derived_atari の目の線と同じ高さ
+        _tilted_row(d, w, ey, 0.0, PERSPECTIVE_COLORS["eye_level"], lw)
+        rec["drawn"].append("eye_level")
+        rec["eye_level"] = {"source": "face", "row": int(ey), "tilt": 0.0}
+        if hz.get("reason"):
+            rec["eye_level"]["horizon_error"] = hz["reason"]   # 地平線を測る処理が落ちた訳（線が無いのか、測れなかったのかを見分ける）
+    else:
+        rec["unread"]["eye_level"] = "地平線も顔の目の高さも読めません" + (f"（地平線を測れませんでした: {hz['reason']}）" if hz.get("reason") else "")
+    feet = [elements[n]["box"][3] for n in FOOT_ELEMENTS if (elements.get(n) or {}).get("box")]
+    subject = (info or {}).get("subject")
+    low = max(feet) if feet else (subject[3] if subject else None)
+    if low is None:
+        rec["unread"]["ground"] = "主役の形が読めません"
+    elif low >= h - EDGE_MARGIN:
+        rec["unread"]["ground"] = "足元が絵の外にあります（主役の下の端が絵の下の縁に付いている）"
+    else:
+        row = int(low) - 1
+        _tilted_row(d, w, row, tilt or 0.0, PERSPECTIVE_COLORS["ground"], lw)
+        rec["drawn"].append("ground")
+        rec["ground"] = {"source": "feet" if feet else "subject", "row": row, "tilt": tilt or 0.0}
+    try:
+        back = np.asarray(base).copy()
+        if subject:   # 主役の枠を紙の色で埋め、背景の直線だけを測る（人物の腕や服の縁を遠近の線と取り違えない）
+            x0, y0, x1, y1 = subject
+            back[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = pt.paper_color(base)
+        vn = pt.vanishing(Image.fromarray(back))
+    except Exception as e:   # noqa: BLE001
+        vn = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
+    if not vn.get("readable"):
+        rec["unread"]["vanish"] = (f"消失点を測れませんでした（{vn['reason']}）" if vn.get("reason")
+                                   else "背景に測れる斜めの直線が 2 本ありません")
+    elif vn.get("point") is None or vn["angle"] < pt.VANISH_ANGLE_LEAST:
+        rec["unread"]["vanish"] = f"背景の斜めの直線が平行で、消失点がありません（角度の差 {vn['angle']} 度）"
+    else:
+        segs = [_clip_to_point(t, r, vn["point"], w, h) for t, r in vn.get("lines") or []]
+        segs = [sg for sg in segs if sg is not None]
+        if len(segs) == 2:
+            for sg in segs:
+                d.line(sg, fill=PERSPECTIVE_COLORS["vanish"], width=lw)
+            rec["drawn"].append("vanish")
+            rec["vanish"] = {"point": list(vn["point"]), "angle": vn["angle"]}
+        else:
+            rec["unread"]["vanish"] = "斜めの直線が絵の中に入りません"
+    return img, rec
