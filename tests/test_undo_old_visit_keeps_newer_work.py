@@ -121,16 +121,13 @@ class UndoOldVisitKeepsNewerWorkTest(unittest.TestCase):
         self.draw(B1)
         self.show("c")
         self.press("undo", a1)   # C から元に戻すで B を通り、A まで戻る
-        # レイヤーを足して元に戻してから描く。戻ったときの控えのまま描くと、B の記録に積んである A の 1 手も一緒に描き変わり、
-        # 前の A の絵が記録に残らない（この試験は前の A が残っている場面を確かめる）
-        self.w.canvas.add_layer()
-        self.w.shared["undo"].trigger()
-        self.app.processEvents()
-        self.assertEqual(self.w.canvas.flatten(), a1)
-        a3 = self.draw(A2)
+        self.assertEqual(self.w.canvas.flatten(), a1)   # 戻った A は前の A の絵のまま。レイヤーを足すなどの回り道をせず、ここから描く
+        a3 = self.draw(A2)   # 戻ったその場で描く
         self.show("b")   # A を離れるので、描き足した A の作業が残る
         self.assertEqual(self.kept_color("a", A2), self.ink[A2[1]])
-        self.press("undo", a1)   # B の記録に積んである前の A まで戻る
+        # B の記録に積んである前の A まで戻る。戻った A に描いた線は、B の記録の A の 1 手に入らない
+        # （前は積んであるレイヤーをそのままキャンバスに置いたので、記録の 1 手まで描き変わり、前の A へ戻れなかった）
+        self.press("undo", a1)
         self.show("c")
         self.assertEqual(self.kept_color("a", A2), self.ink[A2[1]], "A に描き足した線が、前の A の絵で上書きされた")
         self.show("a")
