@@ -231,6 +231,9 @@ def iou(a, b) -> float:
     return ix / un if un > 0 else 0.0
 
 
+HOLD = 0.8   # 枠がこの手だけを囲むとみる、見本の手を覆う割合の下限（私の推測）
+
+
 def score_hands(items, found, least: float = 0.5) -> dict:
     """見本の判定（items: {"box", "judge"} の並び）と、検品が出した枠（found: (枠, 崩れがあるか) の並び）を突き合わせて数える。
     見本の手ごとに 1 回だけ数える。崩れた手は、重なる枠（IoU が least 以上）のどれかが崩れと言えば「捕まえた」、
@@ -238,8 +241,20 @@ def score_hands(items, found, least: float = 0.5) -> dict:
     前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった"""
     t = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
     used = set()
+
+    def holds(box, it):   # 枠が見本の手をどれだけ覆うか（見本の手の面積に対する割合）
+        b = it["box"]
+        ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
+        return ix / max(1, (b[2] - b[0]) * (b[3] - b[1]))
+
     for it in items:
         hits = [k for k, (box, _bad) in enumerate(found) if iou(box, it["box"]) >= least]
+        if not hits:
+            # 検品の枠は手のひらの枠を広げた物で、小さく描かれた手では見本の枠より大きく、IoU が least に届かずに、崩れと
+            # 言った手まで見逃しに数えていた（線の絵の見本の 2 つ）。見本のこの手を HOLD 以上覆い、ほかの見本の手を半分以上
+            # 覆わない枠（この手だけを囲んだ枠）を、この手の枠とする
+            hits = [k for k, (box, _bad) in enumerate(found)
+                    if holds(box, it) >= HOLD and not any(o is not it and holds(box, o) >= 0.5 for o in items)]
         used.update(hits)
         bad = any(found[k][1] for k in hits)
         if it["judge"] == "broken":
@@ -261,8 +276,8 @@ def is_check_sample(stem: str) -> bool:
     return bool(m and int(m.group(1)) % 2 == 1)
 
 
-HANDQC_BEFORE = ("v4", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
-HANDQC_AFTER = ("v5", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
+HANDQC_BEFORE = ("v5", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v6", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:

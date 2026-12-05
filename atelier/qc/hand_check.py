@@ -331,9 +331,12 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     for i, b in enumerate(boxes, 1):
         box, ang = b.split(":")
         x0, y0, x1, y1 = (int(v) for v in box.split(","))
-        # 枠の大きさと向きを少しずつ変え、手らしさの最も高い切り出しで測る（枠のままでは指先が切れ、指を数えられなかった）
-        crop = hands.best_crop(im, (x0, y0, x1, y1), float(ang))
-        m, bad, _ = hands.measure(crop)
+        # 枠の大きさと向きを少しずつ変え、手らしさの最も高い切り出しで測る（枠のままでは指先が切れ、指を数えられなかった）。
+        # 崩れが出たら、ほかの手らしい切り出しで測り直す（hands.read。点が指からずれた 1 回の読みで崩れと言わない）
+        if hasattr(hands, "read"):
+            m, bad, _ = hands.read(im, (x0, y0, x1, y1), float(ang))
+        else:
+            m, bad, _ = hands.measure(hands.best_crop(im, (x0, y0, x1, y1), float(ang)))
         seen = not any(str(x).startswith("読めない") for x in bad)
         out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen})
         out["readable"] = out["readable"] or seen
@@ -348,6 +351,75 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     if why:
         out["feet_reason"] = why
     return _drop_non_hands(_drop_face_hands(_add_face(out, im, asked), im), im)
+
+
+UNCHANGED_MOST = 2.0   # 囲みの中の画素の差の平均（0〜255）がこれ以下なら、その囲みは前の絵から変わっていないとみる（JPEG を通さない同じ絵の写しは 0。私の推測）
+
+
+def _box_diff(a, b, box) -> float:
+    """2 枚の絵の、枠の中の画素の差の平均（大きさが違う・枠が空なら無限大）"""
+    import numpy as np
+    if a.size != b.size:
+        return float("inf")
+    w, h = a.size
+    x0, y0, x1, y1 = max(0, int(box[0])), max(0, int(box[1])), min(w, int(box[2])), min(h, int(box[3]))
+    if x1 <= x0 or y1 <= y0:
+        return float("inf")
+    pa = np.asarray(a.convert("RGB").crop((x0, y0, x1, y1)), float)
+    pb = np.asarray(b.convert("RGB").crop((x0, y0, x1, y1)), float)
+    return float(np.abs(pa - pb).mean())
+
+
+def _iou(a, b) -> float:
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    un = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - ix
+    return ix / un if un > 0 else 0.0
+
+
+def keep_unchanged_hands(now: dict, base: dict, now_img, first_img) -> dict:
+    """アタリの直しで構図が土台から離れた後も、囲みの中がまだ直していない（直す前のアタリと画素が同じ）手は、土台の色の絵の
+    同じ手の測りを使う。線の絵では手の模型が手を見つけにくく、手の色でも指を数えられず、直していない手まで「読めない」
+    「数が揺れる」と崩れにしていた。前は、アタリを 1 か所でも直すと、全部の手をアタリの線の絵で測り直していた。
+    now は今のアタリの検品、base は土台の色の絵の検品、first_img は直す前のアタリ。直した囲みに掛かる手は now のまま測る。
+    土台に重なる手が無い手は now のまま（読めない手を通さない）"""
+    if not base or first_img is None or now_img is None:
+        return now
+    out = dict(now)
+    hands_now = list(now.get("hands") or [])
+    hands_base = list(base.get("hands") or [])
+    kept, used = [], set()
+    for hd in hands_now:
+        box = list(hd.get("box") or [])
+        swap = None
+        if len(box) == 4 and _box_diff(now_img, first_img, box) <= UNCHANGED_MOST:
+            near = [(k, _iou(box, hb["box"])) for k, hb in enumerate(hands_base) if hb.get("box") and k not in used]
+            near = [(k, v) for k, v in near if v >= 0.5]
+            if near:
+                k = max(near, key=lambda t: t[1])[0]
+                used.add(k)
+                if hands_base[k].get("bad") != hd.get("bad") or hands_base[k].get("seen") != hd.get("seen"):
+                    swap = dict(hands_base[k], from_base=True)
+        kept.append(swap or hd)
+    # 土台で見つけた手のうち、アタリの検品が見つけなかった手も、囲みの中が直していなければ土台の測りで数える
+    # （線の絵では手のひらの模型が手を見つけず、手が検品から消えていた）
+    for k, hb in enumerate(hands_base):
+        if k in used or not hb.get("box"):
+            continue
+        if any(_iou(hb["box"], hd.get("box") or [0, 0, 0, 0]) >= 0.3 for hd in kept):
+            continue
+        if _box_diff(now_img, first_img, hb["box"]) <= UNCHANGED_MOST:
+            kept.append(dict(hb, from_base=True))
+    if all(a is b for a, b in zip(kept, hands_now)) and len(kept) == len(hands_now):
+        return now   # 土台の測りと入れ替えた手が無い（今の検品をそのまま使う）
+    out["hands"] = kept
+
+    def lines(hd):
+        bad = hd.get("bad")
+        return [str(x) for x in bad] if isinstance(bad, (list, tuple)) else ([str(bad)] if bad else [])
+    others = [b for b in (now.get("bad") or []) if not str(b).startswith("手 ")]
+    out["bad"] = [f"手 {i}: {x}" for i, hd in enumerate(kept, 1) for x in lines(hd)] + others
+    out["readable"] = bool(now.get("readable")) or any(hd.get("seen") for hd in kept)
+    return out
 
 
 NOT_HAND_ARM = 0.08   # 読めない手の枠のうち、部位分けの腕（手を含む）がこの割合に満たない物は、手ではない物（髪・顔・服）とみる（私の推測）

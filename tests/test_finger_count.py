@@ -145,6 +145,133 @@ class LeaningFingersTest(unittest.TestCase):
         self.assertIsNone(_order_read([[(0, 10), (40, 10)]] * 5))   # 2 本以下は、重なって隠れた指と見分けられない
 
 
+def line_hand(n: int, width: int = 16, gap: int = 12, ink: float = 70.0, closed: bool = True, tips: bool = True):
+    """線の絵（ラフ画・アタリ）の手。白い紙に、指と手のひらの輪郭だけを暗い線で描く。手の中も指の間も紙の白。
+    closed=False は、手のひらの左の線が手首より上で途切れ、手の中が紙の外とつながる手（線が閉じていない手）。
+    tips=False は、指先の線を描かず、指の間を暗く塗った手（アタリで多い描き方。指先が手の外へ開いている）"""
+    a = np.full((448, 448, 3), 255.0)
+    x0 = 224 - (n * width + (n - 1) * gap) // 2
+    x1 = x0 + n * width + (n - 1) * gap
+    a[262:264, x0 - 10:x1 + 10] = ink                 # 手のひらの上の線（指の付け根で切る）
+    a[262:400, x0 - 12:x0 - 10] = ink                 # 手のひらの左の線
+    a[262:400, x1 + 10:x1 + 12] = ink                 # 手のひらの右の線
+    if not closed:
+        a[290:340, x0 - 12:x0 - 10] = 255.0           # 左の線が途切れる
+    a[398:400, x0 - 12:x1 + 12] = ink                 # 手のひらの下の線
+    for i in range(n):
+        x = x0 + i * (width + gap)
+        a[110:264, x:x + 2] = ink                     # 指の左の線
+        a[110:264, x + width - 2:x + width] = ink     # 指の右の線
+        if tips:
+            a[110:112, x:x + width] = ink             # 指先
+        elif i < n - 1:
+            a[110:262, x + width:x + width + gap] = ink   # 指の間を塗る
+        a[262:264, x + 2:x + width - 2] = 255.0       # 指の付け根は手のひらへ開く
+    xs = [x0 + i * (width + gap) + width / 2 for i in range(n)]
+    return a, _lm(_four(xs), base=262, step=48), np.array([255.0, 255.0, 255.0])
+
+
+class LineArtFingersTest(unittest.TestCase):
+    """線の絵の手（B-172）。手の中も指の間も紙の白なので、手の色の筋では指と隙間を分けられず、指 4 本と隙間 3 つを
+    7 本の筋と数えていた。線に囲まれて手のひらとつながった所（line_inside）を手として、指の形を数える"""
+
+    def test_counts_fingers_enclosed_by_lines(self):
+        from hands import count_fingers, is_line_art, line_inside
+        for n in (4, 5):
+            a, lm, paper = line_hand(n)
+            with self.subTest(n=n):
+                self.assertTrue(is_line_art(a))
+                inside = line_inside(a, lm)
+                self.assertIsNotNone(inside)
+                self.assertEqual(count_fingers(a, lm, paper, inside=inside)["count"], n)   # 6 本指（親指の外に 5 本）は 5 本と読む
+
+    def test_open_outline_is_not_read(self):
+        """線が閉じずに手の中が紙の端までつながる手は、手の形を囲めないので None（線の読み方で数を言い切らない）"""
+        from hands import line_inside
+        a, lm, _paper = line_hand(4, closed=False)
+        self.assertIsNone(line_inside(a, lm))
+
+    def test_open_wrist_is_closed_by_the_wrist_cut(self):
+        """手首の下の線が無く、手の中が袖・腕へつながる手。手首の点で区切るので、手の形として囲める（区切らないと、
+        塗りが人の形全体に広がり、アタリの見本のどの手も囲めなかった）"""
+        from hands import count_fingers, line_inside
+        a, lm, paper = line_hand(4)
+        a[392:448] = 255.0                     # 手首の点（y=400）の少し上から下を消す
+        a[392:448, 224 - 70:224 - 68] = 70.0   # 腕の左右の線が紙の下の端まで続く
+        a[392:448, 224 + 68:224 + 70] = 70.0
+        inside = line_inside(a, lm)
+        self.assertIsNotNone(inside)
+        self.assertEqual(count_fingers(a, lm, paper, inside=inside)["count"], 4)
+
+    def test_open_fingertips_are_read_inside_the_hand_points(self):
+        """指先を線で閉じず、指の間を暗く塗る描き方（ラフ画・アタリの見本の手の多く）。線だけでは指先から手の外へ漏れるので、
+        手の 21 の点を囲む形の中で塗り直して数える"""
+        from hands import count_fingers, line_inside
+        for n in (4, 5):
+            a, lm, paper = line_hand(n, tips=False)
+            lm[[8, 12, 16, 20]] = lm[[8, 12, 16, 20]] - (0, 6)   # 模型は指先の点を指先の少し内に置く
+            with self.subTest(n=n):
+                self.assertIsNone(line_inside(a, lm))
+                inside = line_inside(a, lm, hull=True)
+                self.assertIsNotNone(inside)
+                self.assertEqual(count_fingers(a, lm, paper, inside=inside)["count"], n)
+
+    def test_fill_writes_on_an_image_made_from_an_array(self):
+        """Pillow 12 では配列から作った絵は読むだけで、floodfill が黙って何もしなかった（指先の開いた手が None になった）"""
+        from hands import line_inside
+        a, lm, _paper = line_hand(4, tips=False)
+        inside = line_inside(a, lm, hull=True)
+        self.assertIsNotNone(inside)
+        self.assertGreater(int(inside.sum()), 1000)
+
+    def test_colored_hand_is_not_line_art(self):
+        from hands import is_line_art
+        a, _lm_, _skin = anime_hand(4, back=np.array([90.0, 110.0, 160.0]))
+        self.assertFalse(is_line_art(a))
+
+
+class ReadAgainTest(unittest.TestCase):
+    """ほかの切り出しでの読み直し（hands.read、B-172）。手の点を読む模型は切り出しの大きさと角度で点が指からずれ、
+    同じ手が切り出しごとに違う崩れになった。崩れ無く指 4 本を数えた切り出しが READ_AGREE 以上あるときだけ通し、
+    数えられなかった読み（曲げた指）や 1 つだけの読みでは通さないことを確かめる"""
+
+    def _read(self, readings, rules="v6"):
+        import hands
+        from unittest import mock
+        seq = iter(readings)
+        cands = [(0.99 - 0.01 * i, object()) for i in range(len(readings))]
+
+        def fake_measure(_c):
+            bad, count = next(seq)
+            return {"fingers": {"count": count}}, list(bad), None
+        with mock.patch.object(hands, "crops", lambda im, box, rot: cands), \
+                mock.patch.object(hands, "measure", fake_measure), mock.patch.object(hands, "RULES", rules):
+            return hands.read(None, (0, 0, 10, 10), 0.0)[1]
+
+    def _agree(self):
+        import hands
+        return hands.READ_AGREE
+
+    def test_enough_clean_readings_pass(self):
+        self.assertEqual(self._read([(["thumb 0.7"], 4)] + [([], 4)] * self._agree()), [])
+
+    def test_too_few_clean_readings_do_not_pass(self):
+        got = self._read([(["thumb 0.7"], 4)] + [([], 4)] * (self._agree() - 1) + [(["thumb 0.6"], 4)] * 3)
+        self.assertEqual(got, ["thumb 0.7"])
+
+    def test_uncounted_readings_do_not_pass(self):
+        """曲げた指で数えなかった読み（count None で崩れの文が無い）は、読めた読みに入れない"""
+        got = self._read([(["指を数えられない（揺れる）"], None)] + [([], None)] * (self._agree() + 2))
+        self.assertEqual(got, ["指を数えられない（揺れる）"])
+
+    def test_unreadable_is_not_read_again(self):
+        got = self._read([(["読めない: 手らしさ 0.3"], None)] + [([], 4)] * self._agree())
+        self.assertEqual(got, ["読めない: 手らしさ 0.3"])
+
+    def test_old_rules_keep_first_reading(self):
+        self.assertEqual(self._read([(["thumb 0.7"], 4)] + [([], 4)] * self._agree(), rules="v5"), ["thumb 0.7"])
+
+
 def _images():
     """描いた絵で確かめる。絵はリポジトリに置かないので、ATELIER_FINGER_IMAGES に置き場があるときだけ流す"""
     d = os.environ.get("ATELIER_FINGER_IMAGES")
