@@ -94,6 +94,10 @@ MOTION = ("walking", "running", "jumping", "dancing", "standing", "turning")
 # 足元が画面に入らない構図。この構図では足元の言葉の欠けを数えない（cowboy shot で靴の言葉が全部「無い」と出た）
 CROPPED = ("cowboy shot", "upper body", "portrait", "close-up", "knee up", "half body", "bust")
 FEET = ("shoes", "boots", "footwear", "socks", "sandals", "sneakers", "heels", "feet", "barefoot", "loafers", "thighhighs", "kneehighs")
+# 腰から上だけの構図。この構図では腰から下の服の言葉の欠けも数えない（画面に入らない頼んだスカートを「無い」とすると、
+# 描き直しが頼んだ構図を崩す方へ向く。close-up は「親しみのある」の頼みに構図の言葉として足される）。膝まで入る cowboy shot・knee up では数える
+WAIST_UP = ("upper body", "portrait", "close-up", "bust")
+LEGWEAR = ("skirt", "pants", "shorts", "jeans", "trousers", "leggings", "pantyhose", "hakama")
 
 
 def missing(prompt: str, got: dict, least: float = 0.2) -> list[str]:
@@ -102,9 +106,12 @@ def missing(prompt: str, got: dict, least: float = 0.2) -> list[str]:
     vocab = vocabulary()
     low = prompt.lower()
     cropped = any(c in low for c in CROPPED)
+    waist_up = any(c in low for c in WAIST_UP)
     out = []
     for t in (x.strip().lower() for x in prompt.split(",")):
         if not t or t not in vocab or any(w in t for w in SKIP) or t in MOTION or (cropped and any(f in t for f in FEET)):
+            continue
+        if waist_up and any(f in t for f in LEGWEAR):
             continue
         # 「holding lantern」が読めなくても lantern が読めれば描けている（持ち方の言い方は読み分けにくい）
         core = t.split(" ", 1)[1] if t.startswith(("holding ", "wearing ", "carrying ")) else t

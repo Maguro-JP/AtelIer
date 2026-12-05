@@ -406,7 +406,9 @@ def _check(image, prompt: str, tags: dict | None, tmp: Path) -> dict:
             if stray:
                 res.setdefault("info", []).append(f"手首から離れた手 {len(stray)} つ")
         except Exception as e:
-            res["why"].append(f"手首から離れた手: {type(e).__name__}: {e}")
+            # 記録だけの検品なので、測れなくても絵を「読めない」にしない。片方の手首が枠の外・背中の後ろの絵（上半身の絵）で、
+            # 体の検品全体が読めないとなり、工程が読めない絵として描き直し続けた。手そのものの読めなさは手の検品が崩れにする
+            res.setdefault("info", []).append(f"手首から離れた手を測れません（{type(e).__name__}: {e}）")
     res["readable"] = not res["why"]
     if not res["readable"]:
         res["reason"] = "；".join(res["why"])

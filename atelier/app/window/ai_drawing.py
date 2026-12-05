@@ -249,6 +249,12 @@ class AiDrawingMixin:
 
     def _draw_now(self, text: str):
         """頼みを描く（新規・ラフから・直す）。チャットの頼みと、右クリックの指示のショートカットの同じ入口"""
+        if self.thread is not None:
+            # 言葉の模型の答えを待つ間に別の AI の作業（拡大など）を始めていると、答えが来た所で描く仕事を始めて
+            # 動いている裏の糸を上書きし、動いている QThread が消されてアプリごと落ちた。作業中は描かずに理由を出す
+            self.say(f"ほかの作業の途中なので描きませんでした。終わってからもう一度頼んでください: {text}")
+            self.statusBar().showMessage("描いている途中です。終わってから頼んでください（止めるときは「止める」）", 6000)
+            return
         if self.canvas.redpen.marks and self.mode.currentIndex() != 2:
             self.mode.setCurrentIndex(2)   # 赤ペンの印があるときの頼みは、印の所を直す頼みとして受ける
         if self.mode.currentIndex() == 2 and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:

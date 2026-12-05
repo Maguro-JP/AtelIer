@@ -2162,6 +2162,11 @@ class Studio:
                 p.avoid = avoid0
             if lora0 is not None:
                 p.lora = lora0
+            q = self.painter
+            if q is not p and avoid0 is not None and hasattr(q, "avoid"):
+                # おまかせ・お気に入りで描き手を替えると、新しい描き手は人物の禁止ワードを足した物を引き継ぐ。
+                # 前の描き手だけを戻すと、人物の禁止ワードが新しい描き手に残り、次の頼みから毎回模型に渡った
+                q.avoid = avoid0
 
     def _reset_draw_record(self):
         self.last_phases = None   # 工程に分けて描いた回だけ、工程ごとの絵と検品を持つ（アプリが隠したレイヤーに置く）

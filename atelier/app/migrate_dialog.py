@@ -160,7 +160,8 @@ class CleanupDialog(QDialog):
         if not paths:
             self.status.setText("消す物に印を付けてください。")
             return
-        key = self.trash.put(paths, label="CharacterDesigner から写した物の片付け")
+        # 一覧に出して印を付けた物だけを移す。付属も拾うと、一覧に出ていない AtelIer の物まで動く
+        key = self.trash.put(paths, label="CharacterDesigner から写した物の片付け", with_companions=False)
         QSettings("AtelIer", "atelier").setValue(CLEANUP_KEY, "done")
         QMessageBox.information(self, self.windowTitle(),
                                 f"{len(paths)} 件をごみ箱へ移しました。\n戻すときは「ファイル」→「ごみ箱…」で選んで「戻す」を押してください。"

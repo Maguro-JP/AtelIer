@@ -276,6 +276,11 @@ def pattern_repeat(image, tiles: int = 4) -> dict:
     return {"readable": True, "period": p, "diff": round(max(diffs), 3)}
 
 
+# 日本語の数の語のすぐ後。漢字が続けば言葉の一部（三つ編み、十字）なので数えない。助数詞の漢字は数える
+JA_COUNTERS = "個匹頭羽台本枚冊皿"
+JA_COUNT_END = r"(?=$|[^\u4e00-\u9fff々]|[" + JA_COUNTERS + "])"
+
+
 def asked_count(prompt: str) -> int | None:
     """頼んだ物の数（"three apples"、"3 cups"、"林檎が三つ"）。数が無ければ None。人の数（1girl など）は数えない"""
     low = str(prompt).lower()
@@ -286,7 +291,7 @@ def asked_count(prompt: str) -> int | None:
         if re.fullmatch(r"[a-z]+", w):
             if re.search(r"(?<![a-z])" + w + r"\s+(?!girls?\b|boys?\b)[a-z]+", low):
                 return n
-        elif w in low:
+        elif re.search(re.escape(w) + JA_COUNT_END, low):
             return n
     return None
 

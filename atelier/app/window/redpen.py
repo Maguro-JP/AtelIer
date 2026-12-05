@@ -309,5 +309,7 @@ class RedpenMixin:
     def on_status(self, msg: str):
         if self._stale():
             return
-        m = re.search(r"（(\d+)/(\d+)）", msg)
+        # 直しの描画は「描いています（i/n・k/m か所目）」と囲みの番号が続くので、「・」の前で切れる形も読む。
+        # 「（i/n）」だけを読んでいたときは、直しの間ずっと帯が往復したまま何歩目かが出なかった
+        m = re.search(r"（(\d+)/(\d+)[）・]", msg)
         self.activity.status(msg, *(int(m.group(1)), int(m.group(2))) if m else (None, None))
