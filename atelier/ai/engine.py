@@ -1250,6 +1250,9 @@ class Painter:
         self._sketch = None
         self._inpaint = None
         self._ref = False   # 参考画像の部品を読んでいるか
+        # 参考画像の部品を読んだ pipeline（_pipe か _inpaint）。画像の読み手（image_encoder）は読んだ pipeline にだけ付き、
+        # from_pipe で作ったもう一方には写らない。印だけを見て読み直さずに渡すと、読み手の無い側で落ちた
+        self._ref_pipe = None
         # 直すときに絵全体を広げる倍率（hires_inpaint）。画素の数は 2.25 倍になるので、1 回の直しの時間もおよそそれだけ延びる
         self.upscale = 1.5
         self.avoid = ""     # 利用者の好みから読み取った、避ける言葉（描かない物に足す）
@@ -1409,11 +1412,16 @@ class Painter:
         import inspect
         if reference is None:
             if self._ref:
-                pipe.unload_ip_adapter()
+                self._ref_holder(pipe).unload_ip_adapter()
                 self._ref = False
+                self._ref_pipe = None
             return
         if "ip_adapter_image" not in inspect.signature(pipe.__call__).parameters:
             return   # この描き方（ラフから）は参考画像を受け取れない
+        if self._ref and self._ref_holder(pipe) is not pipe:
+            # 読んだのは別の pipeline。読んだ方から外してから今の pipeline に読み直す。
+            # UNet は両方で共有しているので、外さずに読むと寄せが二重に付き、画像の読み手もメモリに 2 つ残る
+            self._drop_reference(pipe)
         if not self._ref:
             if self.family not in REFERENCE or not hasattr(pipe, "load_ip_adapter"):
                 self._note("この模型には参考画像の部品（IP-Adapter）がありません。参考画像なしで描きます")
@@ -1425,6 +1433,7 @@ class Painter:
                 self._note(f"参考画像の部品（IP-Adapter）を読めませんでした（{type(e).__name__}）。参考画像なしで描きます")
                 return
             self._ref = True
+            self._ref_pipe = pipe
         pipe.set_ip_adapter_scale(scale)
         args["ip_adapter_image"] = reference.convert("RGB")
 
@@ -1434,13 +1443,23 @@ class Painter:
         参考画像を外した次の頼み（とくにラフからの描き方。ここは参考画像を見ない）にも前の絵の寄せが残った。
         LoRA は利用者の設定に合わせて ownstyle.apply が毎回付け外しする。ラフの部品（T2I-Adapter）は別の部品で、読んだ模型には付けない"""
         if reference is None and self._ref:
-            try:
-                pipe.unload_ip_adapter()
-            except Exception:   # noqa: BLE001  外せない版でも描くのは続ける
-                pass
-            self._ref = False
+            self._drop_reference(pipe)
         if hasattr(pipe, "_interrupt"):
             pipe._interrupt = False   # 前の回を止めた旗を部品に残さない（残ると次の回が 1 工程目で抜けうる）
+
+    def _ref_holder(self, pipe):
+        """参考画像の部品を読んだ pipeline。覚えていなければ渡された pipeline"""
+        held = getattr(self, "_ref_pipe", None)
+        return pipe if held is None else held
+
+    def _drop_reference(self, pipe):
+        """参考画像の部品を、読んだ pipeline から外す。共有の UNet の寄せと、その pipeline の画像の読み手が両方外れる"""
+        try:
+            self._ref_holder(pipe).unload_ip_adapter()
+        except Exception:   # noqa: BLE001  外せない版でも描くのは続ける
+            pass
+        self._ref = False
+        self._ref_pipe = None
 
     def loaded(self) -> bool:
         return any(x is not None for x in (self._pipe, self._sketch, self._inpaint))
@@ -1450,6 +1469,7 @@ class Painter:
         self._pipe = self._sketch = self._inpaint = None
         self._img2img = self._img2img_of = None   # 描き重ねの部品も一緒に手放す
         self._ref = False
+        self._ref_pipe = None
         self._lora_state = {}
         self.placed = None
         from atelier.ai.memory_budget import released
