@@ -913,6 +913,8 @@ class Player:
         self.token = 0
         self.tip_item = None
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
+        self.on_fail = None    # 運びを作れなかったときに理由を 1 行で受け取る口（窓が知らせに出す）。前は黙って最後の絵にしていた
+        self.failed = ""       # 最後に運びを作れなかった理由（作れたら空）
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
@@ -985,10 +987,11 @@ class Player:
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
 
         def work():
+            why = ""
             try:
                 plan = Plan(before, after)
-            except Exception:   # 見せ方の失敗で絵を出さないことはしない。最後の絵をそのまま出す
-                plan = None
+            except Exception as e:   # 見せ方の失敗で絵を出さないことはしない。最後の絵をそのまま出し、理由は知らせる
+                plan, why = None, f"{type(e).__name__}: {e}"
             # 前の移りの計算が遅れて後から届くと、入れ物（1 つだけ持つ）が新しい物を押し出して、
             # 新しい移りが始まらなかった。今の移りの物だけを入れる
             if plan is not None:
@@ -996,10 +999,10 @@ class Player:
                     plan.fill()
                     if not plan.empty():
                         plan.prepare_play()
-                except Exception:
-                    plan = None
+                except Exception as e:
+                    plan, why = None, f"{type(e).__name__}: {e}"
             if tok == self.token:
-                ready.append((tok, plan))
+                ready.append((tok, plan, why))
         threading.Thread(target=work, daemon=True).start()
         self.t = -1.0
         self.timer.start()
@@ -1008,9 +1011,15 @@ class Player:
         if self.t < 0:
             if not self.queue:
                 return
-            tok, plan = self.queue.pop()
+            tok, plan, why = self.queue.pop()
             if tok != self.token:
                 return
+            self.failed = why
+            if why and callable(self.on_fail):
+                try:
+                    self.on_fail(why)   # 絵はもう置いてある。見せられなかったことだけを知らせる
+                except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
+                    pass
             if plan is None or plan.empty():
                 self._advance()
                 return

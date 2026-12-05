@@ -105,10 +105,9 @@ class AiResultsMixin:
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
-        from atelier.ai.phases import NO_PREVIEW
-        if name in NO_PREVIEW:
-            # 目的・ラフ画・アタリの絵は描いている途中に見せない決まり（土台と土台から出た絵は画面に出さない）。
-            # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
+        if name in ("目的", "アタリ"):
+            # 目的とアタリの確かめで渡る絵は、色分けのガイドを敷いた絵（アタリの display）や土台で、見せない決まりの物。
+            # 確かめる窓では絵を出さず、記録の文だけで選んでもらう（描けたアタリの線は「アタリ」のレイヤーで見える）
             image = None
         if image is not None:
             self.canvas.show_overlay(qimage_from_pil(image))
@@ -301,7 +300,11 @@ class AiResultsMixin:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
-                if not self._work_layer_shown():
+                if self._work_layer_shown():
+                    # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
+                    if self.settings.get("result_place") != "別ファイル":
+                        self._put_pro_final(got["image"], replace=False, reveal=False)
+                else:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
                     self.canvas.snapshot_all()
@@ -316,13 +319,15 @@ class AiResultsMixin:
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note()
 
     def _work_layer_shown(self) -> bool:
-        """Pro モードで描けた工程の絵を置いた作業用のレイヤーが、今のキャンバスにあるか"""
-        return getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers
+        """Pro モードで描けた工程の絵を置いたレイヤー（紙・ラフ画・アタリ・線画・塗り）が、今のキャンバスにあるか"""
+        return bool(self._pro_live()) if hasattr(self, "_pro_live") else False
 
     def _work_note(self) -> str:
         """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
         if self._work_layer_shown():
-            return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
+            live = self._pro_live()
+            names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
+            return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
     def _keep_stopped(self, got: dict, studio):
@@ -783,6 +788,7 @@ class AiResultsMixin:
         self.activity.begin(label, kind)
         self._dismiss_pick()
         self.batch, self.batch_items, self.job_kind = [], [], kind
+        self._pro_reset()   # 前の回の Pro のレイヤーに、この回の絵を入れない
         self.before_heavy(getattr(getattr(job, "studio", None), "painter", None))
         self.thread = QThread()
         self.job = self._worker = job

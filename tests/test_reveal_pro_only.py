@@ -78,7 +78,8 @@ class Watch:
     shows: Player.show が呼ばれた回。（"結果" は窓の put_result の中、"ほか" は工程の絵・途中の絵、keep）
     covers: Player.cover（置く前に重ね絵で覆う）が呼ばれた回数
     placed: canvas.place_result が返った直後の（重ね絵が出ているか、筆が動いているか）
-    put: 窓の put_result が返った直後の（名前、重ね絵が出ているか、筆が動いているか）"""
+    put: 窓の put_result が返った直後の（名前、重ね絵が出ているか、筆が動いているか）。
+         Pro モードの回の結果を Pro のレイヤー（紙・ラフ画・アタリ・線画・塗り）に置いたときは、名前を「Pro のレイヤー」で控える"""
 
     def __init__(self, w):
         self.w = w
@@ -97,6 +98,7 @@ class Watch:
         w = self.w
         show, cover = br.Player.show, br.Player.cover
         place, put = type(w.canvas).place_result, type(w).put_result
+        put_pro = type(w)._put_pro_final
         seen = self
 
         def spy_show(player, before, after, keep=False, max_seconds=None):
@@ -122,8 +124,19 @@ class Watch:
             if win is w:
                 seen.put.append((name,) + seen._now())
             return got
+
+        def spy_put_pro(win, path, *a, **k):
+            seen._in_put += 1
+            try:
+                got = put_pro(win, path, *a, **k)
+            finally:
+                seen._in_put -= 1
+            if win is w and got:
+                seen.put.append(("Pro のレイヤー" + k.get("note", ""),) + seen._now())
+            return got
         self._patches = [mock.patch.object(br.Player, "show", spy_show), mock.patch.object(br.Player, "cover", spy_cover),
-                         mock.patch.object(type(w.canvas), "place_result", spy_place), mock.patch.object(type(w), "put_result", spy_put)]
+                         mock.patch.object(type(w.canvas), "place_result", spy_place), mock.patch.object(type(w), "put_result", spy_put),
+                         mock.patch.object(type(w), "_put_pro_final", spy_put_pro)]
         for p in self._patches:
             p.start()
         return self
@@ -576,7 +589,8 @@ class ProModeTest(Base):
             self.assertIn(("ほか", False), seen.shows, "Pro モードの工程の絵を筆で見せていない")
             # その回の結果も筆で見せる。置いた直後は筆が動いていて、出来た絵はまだ重ね絵の下にある
             self.assertIn(("結果", False), seen.shows, "Pro モードの回の結果を筆で見せていない")
-            self.assertEqual(seen.put, [("AI の絵 1", True, True)])
+            # 結果は工程を描いてきた Pro のレイヤーに置く（「AI の絵 n」の別のレイヤーにしない）
+            self.assertEqual(seen.put, [("Pro のレイヤー", True, True)])
             # 見せ終えたら、置いてある絵がそのまま見える
             player = w._phase_player
             player.timer.setInterval(1)
@@ -634,7 +648,7 @@ class ProModeTest(Base):
             self.assertIsNone(self.studio.last_phases)
             self.assertEqual(w.images, [], "1 枚目がもう置かれている（知らせを積んだままにできていない）")
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
-            self.assertEqual(seen.put, [("AI の絵 1", True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
+            self.assertEqual(seen.put, [("Pro のレイヤー", True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
             self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])
             release.set()
             end = time.time() + 600
@@ -644,7 +658,7 @@ class ProModeTest(Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertEqual(len(w.images), 2)
-            self.assertEqual([name for name, _ov, _br in seen.put], ["AI の絵 1"])   # 2 枚目は履歴に入るだけ
+            self.assertEqual([name for name, _ov, _br in seen.put], ["Pro のレイヤー"])   # 2 枚目は履歴に入るだけ
             player = w._phase_player
             player.timer.setInterval(1)
             self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)

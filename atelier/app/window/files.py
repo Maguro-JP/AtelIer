@@ -451,6 +451,7 @@ class FilesMixin:
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio
+        self._pro_reset()   # 前の回の Pro のレイヤーに、再開した回の絵を入れない
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,
