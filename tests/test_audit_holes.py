@@ -1,7 +1,7 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
 1. 進まなかった直しの数え（no_progress）は工程ごと。絵が変わらない直し（空振り）は試した数に入れず、次の手へ進み、無限には回らない
-2. 精度優先で描いている途中に、ラフ（サムネイル）とアタリの絵をキャンバスに出さない
+2. 精度優先で描いている途中に、ラフ画とアタリの絵をキャンバスに出さない
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
 4. 読めない検品を「崩れなし」と出さない
 5. 「足りない」の「足」で、手・顔の崩れを足の項目に入れない
@@ -32,7 +32,7 @@ _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
 
 def setUpModule():
-    # tests/test_phases.py と同じく、サムネイルの形の描き直し（tests/test_atari_first.py が見る）は切って、アタリから後を見る
+    # tests/test_phases.py と同じく、ラフ画の形の描き直し（tests/test_atari_first.py が見る）は切って、アタリから後を見る
     _THUMB.start()
 
 
@@ -119,7 +119,7 @@ class NoProgressPerPhaseTest(unittest.TestCase):
 
 
 class NoRoughOnCanvasTest(unittest.TestCase):
-    """2. ラフ（サムネイル）とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）"""
+    """2. ラフ画とアタリの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）"""
 
     def test_no_rough_or_atari_preview(self):
         shown = []
@@ -134,7 +134,7 @@ class NoRoughOnCanvasTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), say=say, checks=make_checks(), on_preview=show)
         self.assertTrue(shown)
-        bad = [s for s in shown if str(s.get("phase", "")).startswith(("サムネイル", "アタリ", "目的"))]
+        bad = [s for s in shown if str(s.get("phase", "")).startswith(("ラフ画", "アタリ", "目的"))]
         self.assertEqual(bad, [])
         self.assertEqual(phases.SHOW_FROM, "線画")
 
@@ -159,7 +159,7 @@ class NoRoughOnCanvasTest(unittest.TestCase):
 
 
 class NothingDroppedTest(unittest.TestCase):
-    """3. 工程の covers に無い項目の崩れ、サムネイルからアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
+    """3. 工程の covers に無い項目の崩れ、ラフ画からアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
 
     def setUp(self):
         self.got, self.said = run(Painter(), make_checks(hands=HAND))
@@ -176,11 +176,11 @@ class NothingDroppedTest(unittest.TestCase):
         self.assertTrue(any("手 1" in x for x in row["deferred"]), row["deferred"])
 
     def test_thumbnail_handover_is_reported(self):
-        # サムネイルで形を確かめる作り（THUMB_SHAPE）で、種を替えても同じ土台しか描かない模型（この偽の画家）は、
-        # サムネイルを描き直せず、崩れをアタリで確かめる物の一覧へ渡す。前は渡したあと崩れを空にして「見つかりませんでした」と出した
+        # ラフ画で形を確かめる作り（THUMB_SHAPE）で、種を替えても同じ土台しか描かない模型（この偽の画家）は、
+        # ラフ画を描き直せず、崩れをアタリで確かめる物の一覧へ渡す。前は渡したあと崩れを空にして「見つかりませんでした」と出した
         with mock.patch.object(phases, "THUMB_SHAPE", True):
             _got, said = run(Painter(), make_checks(hands=HAND))
-        thumbs = [s for s in said if s.startswith("「サムネイル」の検品:")]
+        thumbs = [s for s in said if s.startswith("「ラフ画」の検品:")]
         self.assertTrue(thumbs)
         self.assertNotIn("崩れは見つかりませんでした", thumbs[-1])
         self.assertIn("アタリで確かめて直す", thumbs[-1])

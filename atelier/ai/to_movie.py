@@ -2,7 +2,7 @@
 
 絵を描くのは AtelIer、動画にするのは MovieMaker（Maguro-JP/MovieMaker）。
 ここはその受け渡し: Pro モード（工程で描く描き方）で描いた絵について、
-工程ごとの絵（サムネイル・アタリ・線画・下塗り・…・仕上げ）を工程の順に
+工程ごとの絵（ラフ画・アタリ・線画・下塗り・…・仕上げ）を工程の順に
 並べ、最後に完成した絵そのものを置いた一式をフォルダに書き出す。
 MovieMaker は一式の manifest.json を読んで、工程の絵をキーフレームにし、
 間を補完して「描く過程」の動画にする。
@@ -13,7 +13,7 @@ MovieMaker は一式の manifest.json を読んで、工程の絵をキーフレ
 保存済みの絵からでも一式を作れる。工程で描いていない絵（工程の記録が
 無い絵）は、過程の動画にはできないので、その旨を言って断る。
 
-見せ方の並び（一式・GIF 共通）: アタリのある絵では、土台（サムネイル）は
+見せ方の並び（一式・GIF 共通）: アタリのある絵では、ラフ画（土台から抜いた絵）は
 見せない。土台は内側の基準で、最初から完成に近い絵を見せることになる
 （利用者の決まり）。過程は白紙から始めて、アタリ（土台から起こした
 色分けガイドのレイヤーが残っていれば、その絵）を筆の順に描き、
@@ -65,13 +65,16 @@ def collect(src: str | Path) -> tuple[dict, list[tuple[str, Path]], Path]:
     order = {name: i for i, name in enumerate(phases.NAMES)}
     picked: list[tuple[str, Path]] = []
     seen: set[Path] = set()
+    def name_of(row) -> str:
+        return phases.phase_name(str(row.get("phase") or ""))   # 前の名前で残した記録も、今の名前の工程として並べる
+
     for row in sorted((r for r in rows if r.get("image")),
-                      key=lambda r: order.get(str(r.get("phase") or ""), len(order))):
+                      key=lambda r: order.get(name_of(r), len(order))):
         p = Path(str(row["image"]))
         if not p.is_file() or p in seen:
             continue   # 無くなった工程の絵は飛ばす（残りの工程で一式は作れる）
         seen.add(p)
-        picked.append((str(row.get("phase") or p.stem), p))
+        picked.append((name_of(row) or p.stem, p))
     if not picked:
         raise ValueError("この絵には工程の記録がありません。工程で描いた絵（Pro モード）だけが、過程の動画用に書き出せます")
     return meta, picked, src
@@ -91,7 +94,7 @@ def _atari_guide(meta: dict) -> Path | None:
 
 
 def _process_sequence(meta: dict, picked: list[tuple[str, Path]]) -> list[tuple[str, Path]] | None:
-    """過程の見せ方の並び。アタリのある絵では土台（サムネイル）を見せないので、
+    """過程の見せ方の並び。アタリのある絵ではラフ画（土台から抜いた絵）を見せないので、
     最初はアタリ（ガイドのレイヤーが残っていればその絵）で、残りはアタリより
     後の工程にする。アタリの無い絵では None（今までの並びを使う）"""
     for i, (name, _p) in enumerate(picked):
@@ -130,8 +133,8 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
 
     一式の中身: 工程の順の PNG（01-工程名.png …）と manifest.json。
     アタリのある絵では見せ方の並びにする: 先頭は白紙、次にアタリを筆の順に
-    分けた途中の絵（アタリの名前で複数枚）、それ以降の工程が続き、土台
-    （サムネイル）は入れない。アタリの無い絵では工程の絵をそのまま並べる。
+    分けた途中の絵（アタリの名前で複数枚）、それ以降の工程が続き、ラフ画
+    （土台から抜いた絵）は入れない。アタリの無い絵では工程の絵をそのまま並べる。
     最後のキーフレームは完成した絵そのものにする: 最後の工程の絵が
     完成した絵とバイト単位で同じならそれを最後とし、違うなら完成した
     絵を final.png として足す。返すのは一式のフォルダ"""
@@ -156,7 +159,7 @@ def export_keyframes(src: str | Path, out_dir: str | Path | None = None) -> Path
     seq = _process_sequence(meta, picked)
     if seq is not None:
         # 見せ方: 白紙から、アタリを筆の順に 1 本ずつ描き、それ以降の工程を重ねる。
-        # 土台（サムネイル）は内側の基準なので一式には入れない
+        # ラフ画（土台から抜いた絵）は内側の基準なので一式には入れない
         atari_img = _on_canvas(seq[0][1], (size[0], size[1]))
         steps = _atari_steps(atari_img)
         if steps is None:   # 筆の再構成が使えないときも、出だしは白紙にする
@@ -246,7 +249,7 @@ def export_gif(src: str | Path, out_path: str | Path | None = None, *,
     塗りが広がる連続した過程）か "stages"（工程の絵をそのままつないだ簡易版）。
     簡易版になるのは、工程の絵が 1 枚しか残っていない絵や、再構成できない
     絵だけ。呼び側は "stages" のとき、その旨を利用者に出すこと。
-    並びは一式と同じ見せ方: アタリのある絵では土台（サムネイル）を出さず、
+    並びは一式と同じ見せ方: アタリのある絵ではラフ画（土台から抜いた絵）を出さず、
     白紙からアタリ（ガイドのレイヤーがあればその絵）を描き始める。
     最後のフレームは完成した絵そのもので、final_ms だけ長く止める。
     工程の記録が無い絵は collect と同じく ValueError で断る"""
