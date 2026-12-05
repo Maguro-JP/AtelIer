@@ -2380,11 +2380,12 @@ class HandRoundsTest(unittest.TestCase):
         painter = Painter()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                              say=lambda m: None, checks=hand_only_checks(bad_times=5))
-        # bad_times は土台の種替えで消費される分（2 回）より多くし、囲みの直しまで届かせる（test_phases の MendFixTest と同じ数）
+                              say=lambda m: None, checks=hand_only_checks(bad_times=2))
+        # 手の検品は土台・アタリの確かめ・1 回目の確かめ直しで崩れを返し、2 回目の確かめ直しで通る（直しを 2 回重ねる）。
+        # 土台は描き直さないので（種替えで検品を使わない）、崩れの回は NO_PROGRESS 回の直しの中で通る数にする
         self.assertTrue(got["complete"])       # 崩れが消えるまで直して、最後は通る
         self.assertEqual(got["left"], [])
-        self.assertGreater(got["fixes"], 0)    # 直しは実際に走った
+        self.assertGreater(got["fixes"], 1)    # 直しは 1 回で終わらず、重ねて走った
         self.assertTrue([x for x in painter.log if x[0] == "redraw"])
 
 

@@ -1,9 +1,10 @@
 """Pro モードの検品をサムネイルからアタリの段階で済ませる（F58）を、偽の描き手と偽の検品で確かめる。
 
 - アタリを描き始める前に、アタリで確かめる物の一覧（頼みの言葉とサムネイルの検品の結果から）が出て、記録に残る
-- 形・数の崩れは、アタリで直りきるまでサムネイルと土台から描き直し、線画へ持ち越さない
+- 土台・サムネイル・アタリは 1 回だけ描く。形・数の崩れはアタリの囲みで直しにいき、直りきらなければサムネイルへ戻らずに
+  残った崩れとして未完成で出す（戻る描き直しは本物の模型で 1 枚を 42 分から 208〜284 分に延ばした）
 - 線画から後で形・数の崩れが新しく出たら、その工程の出力を採らずに前の絵で進む
-- 止めるで止まる。模型に渡す言葉は変わらない（替えるのは種だけ）
+- 止めるで止まる。模型に渡す言葉は変わらない
 """
 import json
 import os
@@ -147,33 +148,28 @@ class ChecklistTest(unittest.TestCase):
 
 
 class AtariUntilFixedTest(unittest.TestCase):
-    def test_shape_flaw_is_redrawn_at_atari_not_carried(self):
-        """手の崩れが囲みの直しで直りきらないとき、持ち越さずにサムネイルと土台から描き直し、直りきってから線画へ進む。
-        前は「残った崩れとして次の工程へ進みます」で線画へ持ち越し、仕上げでまた同じ崩れを直そうとして空振りした"""
+    def test_shape_flaw_is_left_at_atari_without_going_back(self):
+        """頼んだ物の崩れがアタリの囲みの直しで直りきらないとき、サムネイルと土台へ戻って描き直さない。
+        進まなかった直しが NO_PROGRESS 回続いたら、残った崩れとして知らせて線画へ進む。線画から後では形・数を直さない"""
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
         got, said, kept = run(painter, C)
-        back = [g for g in got["redo"] if g["at"] == "アタリ"]
-        self.assertTrue(back, said)
-        self.assertTrue(any("線画へ持ち越さずに、サムネイルと土台から描き直します（アタリからサムネイルへ戻るのは 1 回目" in m for m in said))
-        self.assertFalse(any("「アタリ」の「頼んだ物」は直りませんでした" in m for m in said), said)
-        self.assertFalse(any("描かれていない" in f for f in got["left"]), got["left"])
-        self.assertTrue(got["complete"], got["left"])
-        # 頼んだ物の直しはアタリだけ。線画から後の工程では形・数を直さない
+        self.assertFalse([m for m in said if "サムネイルへ戻る" in m or "サムネイルを描き直します" in m], said)
+        self.assertEqual(len(painter.bases), 1, painter.log)
+        self.assertTrue(any("「アタリ」の「頼んだ物」は直りませんでした" in m for m in said), said)
+        atari = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "頼んだ物"]
+        self.assertTrue(atari)
+        self.assertLessEqual(len(atari), phases.NO_PROGRESS, atari)
         later = {r["phase"] for r in got["history"] for m in r.get("mends", []) if m.get("item") in ("頼んだ物", "手")}
         self.assertEqual(later - {"アタリ"}, set())
-        # 線画に入ったのは、アタリの頼んだ物の確かめが通ったあと
-        last = [s for s in got["plan"] if s["phase"] == 2 and s.get("item") == "頼んだ物" and s["kind"] in ("check", "recheck")
-                and s["status"] == "done"][-1]
-        self.assertEqual(last.get("found"), [])
-        self.assertEqual(kept["redo"], got["redo"])
+        self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))
+        self.assertNotIn("redo", kept)   # 戻る描き直しの記録の欄は無くした
 
-    def test_words_do_not_change_when_redrawing(self):
-        """描き直しで替えるのは種だけ。模型に渡す言葉は、頼みの訳と工程の画材の言葉のまま"""
+    def test_words_do_not_change(self):
+        """模型に渡す言葉は、頼みの訳と工程の画材の言葉のまま。白紙から描くのは土台の 1 回だけ"""
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
         got, said, _ = run(painter, C)
-        self.assertTrue(got["redo"])
         allowed = {PROMPT, f"{PROMPT}, {phases.ROUGH_WORDS}", f"{PROMPT}, {phases.PEN_WORDS}"}
         told = [m[len(phases.WORDS_NOTE):] for m in said if m.startswith(phases.WORDS_NOTE)]
         fix = phases.fix_words([((0, 0, 1, 1), "hand")])
@@ -185,22 +181,23 @@ class AtariUntilFixedTest(unittest.TestCase):
         self.assertTrue(scratch)
         self.assertTrue(all(p in allowed for p in scratch), scratch)
         seeds = [x[1] for x in painter.log if x[0] == "paint" and not x[3]]
-        self.assertEqual(len(seeds), len(set(seeds)), seeds)   # 描き直すたびに種が違う
+        self.assertEqual(seeds, [5], seeds)
 
-    def test_stop_stops_while_redrawing(self):
-        """描き直しの途中でも、止めるで止まる"""
+    def test_stop_stops_while_mending_atari(self):
+        """崩れが直らないアタリの直しの途中でも、止めるで止まる"""
         hands, _ = counted_hands(10 ** 6)
         painter = Painter()
         said = []
 
         def say(m):
             said.append(m)
-            if "サムネイル" in m and "描き直します" in m:
+            if "「アタリ／直す" in m:
                 painter.stop = True
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             with self.assertRaises(Stopped):
                 phases.draw(painter, PROMPT, 5, (64, 96), Path(d) / "k", say=say, checks=base_checks(hands))
-        self.assertTrue(any("サムネイル" in m and "描き直します" in m for m in said))
+        self.assertTrue(any("「アタリ／直す" in m for m in said))
+        self.assertFalse(any("「線画" in m for m in said))   # 止めたあとは先の工程へ進まない
 
 
 class UniquePainter(BasePainter):
@@ -217,31 +214,20 @@ class UniquePainter(BasePainter):
         return im
 
 
-class AtariBackStallTest(unittest.TestCase):
-    def test_atari_does_not_go_back_to_thumbnail_forever(self):
-        """種を替えて描き直しても直らないアタリの崩れで、アタリとサムネイルの間を回り続けない。
-        ATARI_BACK_PATIENCE 回続けて崩れが減らなければ、戻るのをやめて残った崩れとして線画へ進む（前は戻り続けて線画へ進めなかった）"""
+class AtariNoBackTest(unittest.TestCase):
+    def test_atari_does_not_go_back_to_thumbnail(self):
+        """何度直しても直らないアタリの崩れでも、アタリからサムネイルへ戻らない。残った崩れとして線画へ進む"""
         painter = UniquePainter()
         C, _seen = atari_only_missing(painter, 10 ** 6)   # アタリでは何度描いても頼んだ物が欠ける
-
-        class Said(list):
-            """戻り続けたら試験を落とす（直しを外したときに、終わらない試験にしない）"""
-            def append(self, m):
-                super().append(m)
-                if "アタリからサムネイルへ戻る" in m and sum("アタリからサムネイルへ戻る" in x for x in self) > 3 * phases.ATARI_BACK_PATIENCE + 3:
-                    raise AssertionError("アタリとサムネイルの間を回り続けています")
-        got, said, _kept = run(painter, C, said=Said())
-        backs = [m for m in said if "アタリからサムネイルへ戻る" in m]
-        self.assertLessEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
-        self.assertTrue(any("描き直しても崩れが減らなくなったので" in m for m in said), said[-20:])
+        got, said, _kept = run(painter, C)
+        self.assertFalse([m for m in said if "アタリからサムネイルへ戻る" in m], said)
+        self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any("red scarf" in f for f in got["left"]), got["left"])
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
-
-class AtariBackManyItemsTest(unittest.TestCase):
-    def test_many_broken_items_do_not_each_go_back(self):
-        """アタリで人数・頼んだ物・骨組みの 3 項目が何度描き直しても崩れたままでも、戻るのは全部で ATARI_BACK_PATIENCE 回まで。
+    def test_many_broken_items_do_not_go_back(self):
+        """アタリで人数・頼んだ物・骨組みの 3 項目が崩れたままでも、どの項目もサムネイルへ戻らない。
         前は項目ごとに戻る回数を持ち、項目の数だけサムネイルとアタリを行き来した"""
         painter = UniquePainter()
 
@@ -259,26 +245,22 @@ class AtariBackManyItemsTest(unittest.TestCase):
             def body(image, prompt, tags=None):
                 return {"readable": True, "bad": ["腕が 3 本"] if atari(image) else [], "avoid": []}
 
-        class Said(list):
-            def append(self, m):
-                super().append(m)
-                if sum("アタリからサムネイルへ戻る" in x for x in self) > 3 * phases.ATARI_BACK_PATIENCE + 3:
-                    raise AssertionError("アタリとサムネイルの間を回り続けています")
-        got, said, _kept = run(painter, C, said=Said())
-        backs = [m for m in said if "アタリからサムネイルへ戻る" in m]
-        self.assertLessEqual(len(backs), phases.ATARI_BACK_PATIENCE, backs)
+        got, said, _kept = run(painter, C)
+        self.assertFalse([m for m in said if "アタリからサムネイルへ戻る" in m], said)
+        self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
 
 class ThumbnailFirstTest(unittest.TestCase):
-    def test_resume_keeps_thumbnail_retry_seeds_and_progress(self):
+    def test_resume_after_pause_in_thumbnail_draws_one_base(self):
+        """サムネイル（土台）を描く途中で一時停止しても、再開したら土台を 1 枚だけ描き、止めずに描いた回と同じ工程を通る"""
         from atelier.files import pause_keep
 
         class PausePainter(UniquePainter):
             paused = False
 
             def paint(self, prompt, seed, on_step=None, **kw):
-                if kw.get("base") is None and len(self.bases) == 2 and not self.paused:
+                if kw.get("base") is None and not self.bases and not self.paused:
                     self.paused = True
                     raise TimeoutError("thumbnail")
                 return super().paint(prompt, seed, on_step=on_step, **kw)
@@ -300,11 +282,13 @@ class ThumbnailFirstTest(unittest.TestCase):
                 draw(resumed, Path(d) / "resumed", pause_key="thumb")
             continued = draw(resumed, Path(d) / "resumed", pause_key="thumb", resume=True)
 
-        self.assertEqual([r["seed"] for r in continued["redo"]], [r["seed"] for r in uninterrupted["redo"]])
-        self.assertEqual(len(resumed.bases), len(baseline.bases))
+        self.assertEqual(len(resumed.bases), 1)
+        self.assertEqual(len(baseline.bases), 1)
+        self.assertEqual([r["phase"] for r in continued["phases"]], [r["phase"] for r in uninterrupted["phases"]])
+        self.assertEqual(continued["left"], uninterrupted["left"])
 
-    def test_wrong_thumbnail_is_redrawn_before_atari(self):
-        """明らかに間違ったサムネイル（人数が違う、腕が 3 本）は、種を替えて描き直し、崩れの無いサムネイルになってからアタリへ進む（F64）"""
+    def test_wrong_thumbnail_is_listed_for_atari(self):
+        """明らかに間違ったサムネイル（人数が違う、腕が 3 本）も描き直さない。崩れをアタリで確かめる物の一覧に入れて、アタリで直しにいく"""
         painter = BasePainter()
 
         def nth(image):
@@ -313,29 +297,23 @@ class ThumbnailFirstTest(unittest.TestCase):
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
             def request(image, prompt):
-                k = nth(image)
-                wrong = k is not None and k < 2   # 初めの 2 枚の土台は 2 人描いている
+                wrong = nth(image) is not None
                 return {"readable": True, "missing": [], "extra": [], "people": ["multiple girls 0.9"] if wrong else [], "body": []}
 
             @staticmethod
             def body(image, prompt, tags=None):
-                k = nth(image)
-                return {"readable": True, "bad": ["腕が 3 本"] if k is not None and k < 3 else [], "avoid": []}
+                return {"readable": True, "bad": ["腕が 3 本"] if nth(image) is not None else [], "avoid": []}
 
         got, said, kept = run(painter, C)
-        redo = [m for m in said if "サムネイルを描き直します" in m]
-        # 人数と体の形は土台では見ず、サムネイルで見て描き直す（人数で 2 回、腕で 1 回。0.1.78〜0.1.93 は土台で見ていた）
-        self.assertEqual(len(redo), 3, redo)
-        self.assertTrue(any("人数が違う" in m for m in redo) and any("腕が 3 本" in m for m in redo), redo)
-        self.assertIn("4 枚目", redo[-1])
-        self.assertLess(max(said.index(m) for m in redo), next(k for k, m in enumerate(said) if m.startswith("アタリで確かめる物")))
-        self.assertEqual({g["at"] for g in got["redo"]}, {"サムネイル"})
-        self.assertTrue(got["complete"], got["left"])
-        self.assertFalse(any(s.get("status") == "listed" for s in got["plan"]))   # 崩れたサムネイルを一覧に回して先へ進んでいない
+        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)
+        self.assertEqual(len(painter.bases), 1, painter.log)
+        self.assertTrue(any(s.get("status") == "listed" for s in got["plan"]))   # 崩れたサムネイルを一覧に回して先へ進む
+        checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
+        self.assertIn("人数が違う", checklist)
+        self.assertIn("腕が 3 本", checklist)
 
     def test_thumbnail_that_never_gets_better_moves_on_to_atari(self):
-        """何枚描いても同じ崩れのサムネイルで、描き直し続けない。THUMB_PATIENCE 回続けて崩れが減らなければ、
-        描き直しをやめてアタリで直す（前はサムネイルから先へ進めなかった）"""
+        """どの絵でも同じ崩れが出る頼みでも、サムネイルを描き直さずにアタリへ進む（前は描き直しで止まって見えた）"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -344,13 +322,12 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの絵でも崩れている
 
         got, said, kept = run(painter, C)
-        redo = [m for m in said if "サムネイルを描き直します" in m]
-        self.assertLessEqual(len(redo), phases.THUMB_PATIENCE, redo)
-        self.assertTrue(any("崩れが減らなくなったので、描き直しをやめて先へ進みます" in m for m in said), said[-20:])
+        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)
+        self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
+        self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))
 
-    def test_thumbnail_watch_counts_each_thumbnail_once(self):
-        """サムネイルの描き直しの見張りは、1 枚のサムネイルを 1 回として数える。項目ごとに数えると、同じサムネイルを
-        何度も「進まなかった」と数え、別の項目の崩れの数を比べて、減っているのに早く諦めていた"""
+    def test_thumbnail_with_two_broken_items_is_drawn_once(self):
+        """体と骨組みの 2 項目が崩れたサムネイルでも、サムネイルを描くのは 1 回だけ（項目ごとに描き直さない）"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -363,101 +340,51 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["首が長すぎる（2.0）"], "map": image}
 
         got, said, kept = run(painter, C)
-        drawn = 0
-        told = []
-        for m in said:
-            if m.startswith("サムネイルを直接描きました"):
-                drawn += 1
-            if "回見ても崩れが減らなくなった" in m:
-                told.append((m.split("サムネイルを ")[1].split(" 回")[0], drawn))
-        self.assertTrue(told, said[-20:])
-        for seen, n in told:
-            self.assertEqual(int(seen), n, told)
+        self.assertEqual(len([m for m in said if m.startswith("サムネイルを直接描きました")]), 1, said)
+        self.assertEqual(len(painter.bases), 1, painter.log)
 
-    def test_thumbnail_trickling_improvement_does_not_redraw_forever(self):
-        """崩れの数が 2 枚に 1 件ずつ減り続けるサムネイルで、描き直しが際限なく続かない。
-        見張りは「新しい最小が出た」だけで進んだと数え直していたので、重さ 30 のサムネイルでは
-        60 回描き直してもアタリへ進まなかった（実測。実機では 1 回が全ステップ描画＋検品一式で、
-        サムネイルを描く所で止まって見える）。確かな下がりが無い回は進まなかった回に数え、
-        描き直しをやめてアタリへ進む"""
+    def test_thumbnail_with_many_flaws_is_not_redrawn(self):
+        """崩れの多いサムネイル（30 件）でも描き直さない。前は崩れが少しずつ減る相手で 60 回描き直してもアタリへ進まなかった"""
         painter = UniquePainter()
-
-        def nth(image):
-            return next((k for k, b in enumerate(painter.bases) if image is b), None)
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
             def body(image, prompt, tags=None):
-                k = nth(image)
-                n = 0 if k is None else max(0, 30 - k // 2)   # 2 枚に 1 件ずつ減る
+                n = 30 if any(image is b for b in painter.bases) else 0
                 return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        redo = [m for m in said if "サムネイルを描き直します" in m]
-        self.assertLessEqual(len(redo), 5, redo)
-        self.assertLessEqual(len(painter.bases), 8, len(painter.bases))
+        self.assertFalse([m for m in said if "サムネイルを描き直します" in m], said)
+        self.assertEqual(len(painter.bases), 1, len(painter.bases))
         self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
 
-    def test_thumbnail_moves_on_with_the_best_one(self):
-        """描き直しをやめて先へ進むとき、進むのは最後に描いた 1 枚ではなく、描き直した中で
-        一番崩れの少ない 1 枚（土台選びの sound_base と同じ）。最後の 1 枚で進むと、
-        描き直すたびに悪くなった分までアタリへ持ち越していた"""
+    def test_thumbnail_flaws_are_handed_to_atari(self):
+        """描いた 1 枚のサムネイルの崩れが、そのままアタリで確かめる物に入る（黙って捨てない）"""
         painter = UniquePainter()
-        counts = [3, 1, 2, 2, 2, 2, 2, 2]
-
-        def nth(image):
-            return next((k for k, b in enumerate(painter.bases) if image is b), None)
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
             def body(image, prompt, tags=None):
-                k = nth(image)
-                n = 0 if k is None else counts[min(k, len(counts) - 1)]
+                n = 3 if any(image is b for b in painter.bases) else 0
                 return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
         checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
-        self.assertIn("ほかの崩れ（崩れ0）", checklist)
-        self.assertNotIn("崩れ1", checklist)
+        for i in range(3):
+            self.assertIn(f"崩れ{i}", checklist)
 
-    def test_thumbnail_moves_on_with_the_best_composition_when_flaws_tie(self):
-        """崩れの重さが同じ候補が並んだら、進むのは最初に描いた 1 枚ではなく、画面の重さ
-        （構図）が一番良い 1 枚。重さは今まで合否の境（WEIGHT_MOST を超えたら崩れ）として
-        しか使われず、同じ重さの候補の順位付けには使われていなかった。アタリの候補選び
-        （重さが同じなら構図の合っている方を採る）と同じ物差しを、サムネイルにも入れる"""
-        from PIL import ImageDraw
-
-        class BandPainter(UniquePainter):
-            """土台の候補ごとに、楕円に重なる暗い帯の位置を変える描き手。帯は候補の構図
-            （ラフの画面の重さ）だけを変え、他の検品（離れた物・地平線・重心）には触らない（実測）"""
-            bands = [56, 40, 24]   # 帯の中心 x（右寄り・中央・左寄り）。ラフの重さは [0.127, 0.004, 0.116]（実測）
-
-            def __init__(self):
-                super().__init__()
-                self.n_base = 0
-
-            def paint(self, prompt, seed, on_step=None, **kw):
-                im = super().paint(prompt, seed, on_step=on_step, **kw)
-                if kw.get("base") is None:
-                    cx = self.bands[self.n_base] if self.n_base < len(self.bands) else 40
-                    self.n_base += 1
-                    ImageDraw.Draw(im).rectangle((cx - 5, 15, cx + 5, 85), fill=(20, 20, 20))
-                return im
-
-        painter = BandPainter()
+    def test_atari_starts_from_the_one_thumbnail(self):
+        """サムネイルの候補を描き並べない。最初に描いた 1 枚（種 5）をそのままアタリにする"""
+        painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
             def body(image, prompt, tags=None):
-                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの候補でも同じ崩れ（重さは並ぶ）
+                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        redo = [m for m in said if "サムネイルを描き直します" in m]
-        self.assertEqual(len(redo), phases.THUMB_PATIENCE, redo)   # 候補は 3 枚（最初の 1 枚＋描き直し 2 回）
-        self.assertTrue(any("一番崩れの少ないサムネイル" in m for m in said), said[-20:])
         atari = next(m for m in said if "をそのままアタリにします" in m)
-        self.assertIn("種 8924", atari)   # 進んだのは 2 枚目（種 5 + 7919（描き直し）+ 1000（2 枚目の通し番号）。重さ 0.004 で構図が一番良い候補）
+        self.assertIn("種 5）", atari)
 
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
         """土台の絵で手・足・顔の検品が読めなかったサムネイルは、その場で残った崩れにせず、

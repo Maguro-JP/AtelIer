@@ -172,6 +172,57 @@ class ColorShareTest(unittest.TestCase):
         self.assertIsNotNone(share)
         self.assertLess(share, pt.COLOR_SHARE_LEAST, share)
 
+    def painted_background(self, figure=True, gray=False):
+        """四隅が暗く真ん中が明るい灰色の背景（塗った背景）に、色の付いた人物（gray なら灰色の人物）を置いた絵と、人物の形"""
+        import numpy as np
+        w, h = 120, 160
+        ys, xs = np.mgrid[0:h, 0:w]
+        far = np.sqrt(((xs - w / 2) / (w / 2)) ** 2 + ((ys - h / 2) / (h / 2)) ** 2) / np.sqrt(2)
+        shade = (185 - 80 * far).astype("uint8")   # 四隅 105、真ん中 185（本物の絵の四隅は 108,104,113）
+        im = Image.fromarray(np.dstack([shade, shade, shade]))
+        who = np.zeros((h, w), dtype="uint8")
+        if figure:
+            d = ImageDraw.Draw(im)
+            d.rectangle([45, 50, 75, 140], fill=(120, 120, 120) if gray else (40, 50, 110))    # 服
+            d.ellipse([48, 22, 72, 50], fill=(150, 150, 150) if gray else (240, 200, 170))     # 顔
+            d.rectangle([45, 50, 75, 58], fill=(200, 30, 30))                                  # マフラー
+            who[50:141, 45:76] = 4
+            who[22:51, 48:73] = 1
+        return im, who
+
+    def test_painted_background_is_not_counted_as_the_subject(self):
+        """背景を塗った絵で、背景を主役に数えない。本物の模型で描いた下塗り（色の付いた絵、背景は灰色のぼかし）を
+        0.228 と読んで「色が付いていない」とし、絵の変わらない直しを 6 回（68 分）回した"""
+        im, who = self.painted_background()
+        with mock.patch.object(pt, "parts", return_value=who):
+            share = pt.colored_share(im)
+        self.assertIsNotNone(share)
+        self.assertGreater(share, 0.5, share)
+
+    def test_painted_background_without_parts_is_not_measured(self):
+        """部位分けが無く、背景も塗ってある絵は、主役を取れない。測れなかった物を「色が付いていない」にしない"""
+        im, _who = self.painted_background()
+        with mock.patch.object(pt, "parts", return_value=None):
+            self.assertIsNone(pt.colored_share(im))
+
+    def test_gray_figure_on_painted_background_is_still_flagged(self):
+        """背景を塗った絵でも、人物が灰色のまま（マフラーだけ赤い）なら、色が付いていないと読む"""
+        im, who = self.painted_background(gray=True)
+        with mock.patch.object(pt, "parts", return_value=who):
+            share = pt.colored_share(im)
+        self.assertIsNotNone(share)
+        self.assertLess(share, pt.COLOR_SHARE_LEAST, share)
+
+    def test_white_paper_figures_read_the_same_with_and_without_parts(self):
+        """白い紙の絵は、部位分けがあっても無くても今までどおり読む（灰色の人物は落ち、色の付いた人物は通る）"""
+        import numpy as np
+        who = np.zeros((160, 120), dtype="uint8")
+        who[5:141, 40:81] = 4
+        for parts in (None, who):
+            with mock.patch.object(pt, "parts", return_value=parts):
+                self.assertLess(pt.colored_share(self.gray_figure()), pt.COLOR_SHARE_LEAST)
+                self.assertGreater(pt.colored_share(self.colored_figure()), 0.5)
+
     def test_flaw_text_classifies_as_color_thinness(self):
         self.assertEqual(items.item_of("色が付いていない（主役のうち色の付いた所 0.07）"), "色の薄さ")
         self.assertIn("色の薄さ", items.PHASE_ITEMS[4])

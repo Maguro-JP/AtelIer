@@ -7,9 +7,9 @@
 - 「土台の段階で棚卸しの件数を知らせ文（say）でも知らせる」は、現行 main の実装では
   numbers に数を残すだけで知らせ文は出ない（監査班の実装との振る舞いの違い）。
   コードは取り込まない決まりのため、その試験はここには入れていない。
-- 残るこの 1 件は、巻き戻しで本来の形の崩れまで描き直さなくなる退行を防ぐ守りで、
-  現行 main には「頼んだ物が描かれていない（missing）→ サムネイルを描き直す」を
-  流れ全体で見る試験が無かったため追加した。
+- 残るこの 1 件は、本来の形の崩れ（頼んだ物が描かれていない）を黙って捨てない守り。サムネイルは描き直さない
+  （描き直しの輪は本物の模型で 1 枚を 42 分から 208〜284 分に延ばした）ので、崩れがアタリで確かめる物に入り、
+  アタリで直しにいき、直らなければ残った崩れとして出ることを流れ全体で見る。
 """
 import os
 import sys
@@ -57,10 +57,18 @@ def draw(req_fn):
 
 
 class InventoryThumbsGuardTest(unittest.TestCase):
-    def test_missing_still_redraws_at_thumbs(self):
-        """守り: 本来の形の崩れ（頼んだ物が描かれていない）は、今までどおりサムネイルで描き直す"""
-        _painter, _got, said = draw(lambda im, pr: dict(BASE_REQ, missing=["red scarf"]))
-        self.assertTrue(any("サムネイルを描き直します" in s for s in said), said)
+    def test_missing_is_handed_to_atari_not_dropped(self):
+        """守り: 本来の形の崩れ（頼んだ物が描かれていない）は、サムネイルを描き直さずにアタリで確かめる物に入れ、
+        アタリで直しにいく。直らなければ残った崩れとして出す（完成にしない）"""
+        painter, got, said = draw(lambda im, pr: dict(BASE_REQ, missing=["red scarf"]))
+        self.assertFalse([s for s in said if "サムネイルを描き直します" in s], said)
+        self.assertEqual(len([x for x in painter.log if x[0] == "paint" and not x[3]]), 1, painter.log)
+        checklist = next(s for s in said if s.startswith("アタリで確かめる物"))
+        self.assertIn("描かれていない: red scarf", checklist)
+        self.assertTrue([m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])
+                         if m.get("item") == "頼んだ物"])
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("red scarf" in f for f in got["left"]), got["left"])
 
 
 if __name__ == "__main__":

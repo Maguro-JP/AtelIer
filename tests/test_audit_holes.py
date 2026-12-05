@@ -107,14 +107,14 @@ class NoProgressPerPhaseTest(unittest.TestCase):
                 return image.convert("RGB")   # 何度直しても絵が変わらない
         got, said = run(Idle(), make_checks(body_bad=["体が崩れている"]))
         atari = [m for m in mends(got, items.OTHER) if m["phase"] == "アタリ"]
-        # 空振りは試した数に入れず、強さと種を替えた次の手で直し直す。替える手は IDLE_MOST で尽きる（無限には回らない）
-        self.assertEqual(len(atari), phases.IDLE_MOST, [m["strength"] for m in atari])
+        # 空振りは進まなかった直しに数え（0.1.67 と同じ）、強さと種を替えた次の手で直し直す。NO_PROGRESS 回で手が尽きる。
+        # 空振りを別枠（6 回）で数えると、本物の模型では絵の変わらない 1 回 11〜13 分の直しが 6 回続いた
+        self.assertEqual(len(atari), phases.NO_PROGRESS, [m["strength"] for m in atari])
         self.assertTrue(all(not m["changed"] for m in atari))
-        self.assertEqual(len({m["mend"] for m in atari}), phases.IDLE_MOST)   # 毎回、次の段の手（同じ手を繰り返さない）
+        self.assertEqual(len({m["mend"] for m in atari}), phases.NO_PROGRESS)   # 毎回、次の段の手（同じ手を繰り返さない）
         gave_up = [s for s in said if "「アタリ」の「ほかの崩れ」は直りませんでした" in s]
         self.assertTrue(gave_up)
-        self.assertIn("絵が変わりませんでした", gave_up[0])          # 空振りを知らせる
-        self.assertNotIn("崩れの重さが変わりませんでした", gave_up[0])   # 進まなかった直しとは数えない
+        self.assertIn(f"{phases.NO_PROGRESS} 回続けて手を替えても", gave_up[0])   # 進まなかった直しとして知らせる
         self.assertEqual(len(got["phases"]), len(phases.PHASES))      # 工程は最後まで進む
 
 
