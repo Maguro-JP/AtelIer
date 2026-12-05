@@ -1,12 +1,8 @@
-"""土台の描き直しの速さ: 描き直しが重なるほど遅くなる仕掛けと、描き直しのたびに
-同じ「減らない」ことを確かめ直す無駄を無くす（AI モードの「スピードもないし完成すらしない」への直し）。
+"""土台の速さ: 崩れが続いても土台を描き直さず、描く工程の数も増やさない。
 
-- 土台の描き直しは種だけを替え、描く工程の数（steps）は増やさない。増やすと、崩れが続くほど
-  1 枚が遅くなり、困っている所で一番待たされる（速くするのが本筋。工程数を増やす根拠は推測だった）
-- 土台の見張り（崩れが減らなくなったら一番良い土台で進む）は、サムネイルの描き直しや
-  アタリからの戻りで土台を選び直すたびに、最初から数え直さない。同じ回の描画の中では
-  見張りの覚えを持ち越し、減らないことが分かっている崩れは、戻りのたびに描き直して確かめ直さない。
-  ただし本当に崩れが減れば、進んだとして数え直し、描き直しは再開する（回数の上限ではない）"""
+- 土台は 1 回だけ描く。種を替えた描き直しは、崩れの減らない頼みで土台とサムネイルを何枚も描き、
+  本物の模型で 1 枚を 42 分から 208〜284 分に延ばした（docs/knowledge/tech/pro-time-restore.md）
+- 描く工程の数（steps）は増やさない。増やすと、崩れが続くほど 1 枚が遅くなり、困っている所で一番待たされる"""
 import os
 import sys
 import unittest
@@ -34,37 +30,32 @@ def draw(painter, C, said):
 
 
 class BaseStepsTest(unittest.TestCase):
-    def test_redrawn_bases_do_not_get_slower(self):
-        """同じ崩れが何枚続いても、土台の描き直しの描く工程の数は初めと同じ。
-        前は同じ形の崩れが続くたびに工程数を 25% ずつ増やし、描き直しが重なるほど 1 枚が遅くなった"""
+    def test_broken_base_is_drawn_once_with_the_same_steps(self):
+        """何枚描いても崩れる頼みでも、土台は 1 枚で、描く工程の数は初めと同じ"""
         painter = SeedPainter()
-        bad = {SEED + k * phases.BASE_RESEED for k in range(1000)}   # 何枚描いても崩れている
+        bad = {SEED + k * 7919 for k in range(1000)}   # 何枚描いても崩れている
         said = []
-        draw(painter, checks_with(painter, bad), said)
+        got = draw(painter, checks_with(painter, bad), said)
         steps = [x[2] for x in scratch_paints(painter)]
-        self.assertGreaterEqual(len(steps), 3, painter.log)   # 描き直し自体は起きている
-        self.assertEqual(steps, [20] * len(steps), steps)   # 工程数は全て初めのまま
+        self.assertEqual(steps, [20], painter.log)
         self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)
         self.assertEqual(painter.steps, 20)
+        self.assertFalse(got["complete"])
 
 
-class BaseWatchCarryTest(unittest.TestCase):
-    def test_restarts_do_not_reprove_the_same_stalled_base(self):
-        """手の崩れ（土台）と骨組みの崩れ（サムネイル）が両方とも直らないとき:
-        サムネイルの描き直しとアタリからの戻りで土台を選び直すたびに、土台の描き直しを
-        最初から繰り返さない。土台の描き直しの知らせは、最初の土台選びの分（BASE_PATIENCE 回）だけ。
-        前は戻りの回数だけ土台選びが丸ごと繰り返され、土台だけで 15 枚描いていた"""
+class BaseAndShapeStallTest(unittest.TestCase):
+    def test_stalled_hand_and_shape_do_not_redraw_or_go_back(self):
+        """手の崩れ（土台）と骨組みの崩れ（サムネイル）が両方とも直らないとき、土台もサムネイルも描き直さず、
+        アタリからサムネイルへも戻らない。直らなかった崩れは残った崩れとして出し、工程は最後まで進む"""
         painter = SeedPainter()
         C = tp.hand_only_checks(bad_times=0)
         C.hands = staticmethod(lambda image, prompt: dict(tp.HAND))   # 手はどの土台でも崩れたまま
         C.pose = staticmethod(lambda image: {"readable": True, "bad": ["骨の長さの比が外れている"], "map": image})
         said = []
         got = draw(painter, C, said)
-        redraws = [s for s in said if "土台を描き直しています" in s]
-        self.assertLessEqual(len(redraws), phases.BASE_PATIENCE, said)
-        # 戻り自体は起きている（サムネイルの描き直しとアタリからの戻り）。土台は戻りのたびに 1 枚だけ
-        self.assertTrue(any("サムネイルを描き直します" in s for s in said), said)
-        self.assertLessEqual(len(scratch_paints(painter)), phases.BASE_PATIENCE + 1 + 4, painter.log)
+        self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
+        self.assertFalse([s for s in said if "土台を描き直しています" in s or "サムネイルを描き直します" in s
+                          or "サムネイルへ戻る" in s], said)
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 最後まで工程は進む
 

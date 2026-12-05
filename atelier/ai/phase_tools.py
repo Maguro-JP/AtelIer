@@ -2204,13 +2204,45 @@ COLOR_SAT = 50            # 色が付いた画素とする彩度の下限（HSV 
 COLOR_SHARE_LEAST = 0.25  # 主役のうち色の付いた所がこの割合未満なら、色が付いていない（私の推測）
 
 
+PAPER_EDGE_LEAST = 0.75   # 絵の縁の帯のうち、紙の色のままの所がこの割合に届かなければ、背景は塗ってある（私の推測）
+
+
+def colored_subject(image):
+    """色の付き具合を測る主役の形（真偽の配列）。取れなければ None。
+    紙との差で取った形（silhouette）は、白い紙に描いた絵の物差し。背景を塗った絵では背景まで主役に入る
+    （本物の模型で描いた下塗りで、四隅の暗い灰色のぼかした背景が絵の 71% を「主役」にし、色の付いた絵の
+    色の付いた所を 0.228 と読んだ。部位分けの人物の形で測ると 0.755）。
+    - 紙に描いた絵（絵の縁がほとんど紙の色のまま）: 紙でない所。部位分けが人物を読めたら、そのうち人物の所だけ
+    - 背景を塗った絵: 部位分けが読んだ人物の所。白く描いた物（白い服・靴下）は、紙に描いた絵で紙と同じに
+      外れるのと同じく外す。部位分けが無ければ主役を取れない（測れなかったことを測れたことにしない）"""
+    import numpy as np
+    m = silhouette(image)
+    k = max(2, min(m.shape) // 20)
+    edge = np.ones(m.shape, dtype=bool)
+    edge[k:-k, k:-k] = False
+    painted = float((~m[edge]).mean()) < PAPER_EDGE_LEAST
+    p = parts(image)
+    who = None if p is None else np.asarray(p) != 0
+    if who is not None and who.shape == m.shape:
+        if painted:
+            white = np.sqrt(((_np(image).astype(np.float32) - 255.0) ** 2).sum(axis=2)) <= BG_DIFF
+            pick = who & ~white
+        else:
+            pick = m & who
+        if int(pick.sum()) >= 50:
+            return pick
+    if painted:
+        return None
+    return m if m.sum() >= 50 else None
+
+
 def colored_share(image):
-    """主役（紙でない所）のうち、色の付いた画素（彩度 COLOR_SAT 以上）の割合。
+    """主役のうち、色の付いた画素（彩度 COLOR_SAT 以上）の割合。主役の形は colored_subject。
     主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
     灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた"""
     import numpy as np
-    m = silhouette(image)
-    if m.sum() < 50:
+    m = colored_subject(image)
+    if m is None:
         return None
     sat = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
     return round(float((sat[m] >= COLOR_SAT).mean()), 3)
