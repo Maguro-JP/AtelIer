@@ -912,7 +912,9 @@ class Canvas(QGraphicsView):
             _, layers, cur, tag, *whole = entry
             other.append(("all", [layer.share() for layer in self.layers], self.current, self._work_tag(),
                           *([self._whole_state()] if whole else [])))
-            self.layers, self.current = layers, cur
+            # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
+            # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
+            self.layers, self.current = [layer.share() for layer in layers], cur
             self._work_back(tag)
             self.rebuild()
             if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
