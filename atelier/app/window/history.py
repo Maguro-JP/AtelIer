@@ -154,7 +154,12 @@ class HistoryMixin:
             self.wait_io()
 
     def work_open(self, key: str) -> bool:
-        """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False"""
+        """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False。
+        今の絵が絵ごとの作業に残っていない物（work_key が無い。新しいキャンバス、手元の絵、作業ファイル）なら、
+        work_save はそれをどこにも書かない。そこで今の絵を 1 手として積み、「元に戻す」で戻せるようにする（画像を開く show_image と同じ）。
+        前は作業を戻すときに元に戻すの記録ごと捨てたので、保存していない絵が確かめも無く消え、全部元に戻しても戻らなかった。
+        戻す絵の覚えている元に戻すの記録はその上に重ねる。記録は ("one", 番号, 絵) を直前の並びに当てるので、
+        今の絵の記録と今の絵の丸ごとの 1 手を下に、戻す絵の記録を上に置けば、どの手も自分の絵の並びに当たる"""
         from atelier.files import work_keep as workkeep
         mem = self.__dict__.setdefault("_work_mem", {}).get(str(key))
         state, undo = mem if mem else (None, None)
@@ -163,7 +168,12 @@ class HistoryMixin:
             state = workkeep.read(str(key))
             if state is None:
                 return False
-        workkeep.apply(self.canvas, state, undo)
+        c = self.canvas
+        if not getattr(self, "work_key", None) and c.layers:
+            c.snapshot_all()
+            u, un, r, rn = undo if undo is not None else ((), (), (), ())
+            undo = (list(c.undo_stack) + list(u), list(c.undo_names) + list(un), list(r), list(rn))
+        workkeep.apply(c, state, undo)
         self.work_key = str(key)
         self._refresh_layers()
         return True
