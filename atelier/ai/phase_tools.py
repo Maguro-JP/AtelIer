@@ -2823,7 +2823,8 @@ def vanishing(image) -> dict:
         y = (math.cos(a1) * r2 - math.cos(a2) * r1) / det
         point = (round(float(x), 1), round(float(y), 1))
     box = _lines_box(image, dg[:2])
-    return {"readable": True, "angle": round(float(angle), 1), "point": point, "box": box}
+    return {"readable": True, "angle": round(float(angle), 1), "point": point, "box": box,
+            "lines": [(float(t1), float(r1)), (float(t2), float(r2))]}   # 2 本の線（法線の角度(度), 距離）。アタリのパースの線に使う
 
 
 EYE_COLOR_MOST = 60.0   # 左右の目の色の差（RGB の距離）がこれを超えたら、左右の目の色が違う（固定の見本で決める。私の推測）
