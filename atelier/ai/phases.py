@@ -2942,8 +2942,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 best.setdefault(kk, low)
                                 # 確かめ直し 1 回につき 1 つ数える（0.1.67・c6715cb と同じ）。前に並べた直しを 1 つずつ数えると、
-                                # 離れた 2 つの崩れのある項目は、崩れ 1 つあたりの直しが NO_PROGRESS 回に届かないまま尽きた
-                                no_progress[kk] = no_progress.get(kk, 0) + 1
+                                # 離れた 2 つの崩れのある項目は、崩れ 1 つあたりの直しが NO_PROGRESS 回に届かないまま尽きた。
+                                # 壊したので戻した回は上で数えている。ここでも数えると、直し 2 回で止まるのに「3 回続けて」と知らせた
+                                if not s.get("reverted"):
+                                    no_progress[kk] = no_progress.get(kk, 0) + 1
                                 last_why[kk] = "broke" if s.get("reverted") else "flat"
                         if prev and _severity(got_flaws) > _severity(prev) and before is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）

@@ -281,6 +281,46 @@ class TwoHandsNeverFixedTest(unittest.TestCase):
         self.assertLessEqual(len(self.painter.covers), phases.NO_PROGRESS + phases.SPENT_TRIES, self.painter.covers)
 
 
+class BrokeMendCountedOnceTest(unittest.TestCase):
+    """直しがほかの項目を壊して戻した回は、確かめ直し 1 回につき 1 つだけ数える。壊したので 1 つ、重さが下がらないので
+    もう 1 つと 2 つ数えると、手の直しを 2 回しただけで止まるのに「この工程で 3 回続けて手を替えても」と知らせていた"""
+    MARK = (1, 254, 3)
+
+    @classmethod
+    def setUpClass(cls):
+        mark = cls.MARK
+
+        class Breaking(BasePainter):
+            def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
+                from PIL import ImageDraw
+                out = super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+                sx, sy = out.size[0] / 64, out.size[1] / 96
+                ImageDraw.Draw(out).rectangle([18 * sx, 18 * sy, 22 * sx, 22 * sy], fill=mark)   # 手の囲みの中に骨組みを壊す印
+                return out
+
+        def marked(image):
+            px = image.convert("RGB").getpixel((int(20 * image.size[0] / 64), int(20 * image.size[1] / 96)))
+            return all(abs(a - b) <= 3 for a, b in zip(px, mark))
+
+        class C(base_checks(lambda _im: dict(HAND))):
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": ["骨の長さの比が外れている"] if marked(image) else [], "map": image}
+        cls.said = []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            cls.got = phases.draw(Breaking(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=cls.said.append, checks=C)
+
+    def test_broke_notes_appear(self):
+        self.assertTrue([m for m in self.said if m.startswith("「手」の直しで「") and "壊れたので" in m], self.said)
+
+    def test_atari_hand_mends_match_the_note(self):
+        atari = hand_mends(self.got, "アタリ")
+        self.assertEqual(len(atari), phases.NO_PROGRESS, atari)
+        self.assertEqual(rechecks(self.got, "アタリ", "手"), phases.NO_PROGRESS)
+        self.assertTrue([m for m in self.said if "「アタリ」の「手」は直りませんでした" in m
+                         and f"{phases.NO_PROGRESS} 回続けて" in m], self.said)
+
+
 class SpentInAtariTriedOnceLaterTest(unittest.TestCase):
     """前の工程（アタリ）で手を替え尽くした手は、仕上げで 1 回だけ試す（利用者の規則: パーツの直しはアタリと仕上げでやる）。
     その 1 回で重さが PROGRESS_MIN 以上下がれば数えを戻して続け、下がらなければ残った崩れにする。
