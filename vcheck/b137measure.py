@@ -207,6 +207,8 @@ res["listings"] = calls["listings"]
 
 # 本物の回の聞き方の並び（belong_bench.REPLAY）を 1 回の描画として流し、呼んだ回数と秒
 spec_path = Path(code) / "atelier" / "bench" / "belong_bench.py"
+if not spec_path.exists():   # main には台が無い。並びは同じ物を使う
+    spec_path = Path(__file__).resolve().parents[1] / "atelier" / "bench" / "belong_bench.py"
 REPLAY = None
 if spec_path.exists():
     import importlib.util
