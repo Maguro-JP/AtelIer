@@ -51,6 +51,12 @@ LABELS = {
 ATELIER_USES = frozenset(n for names in KIND_NAMES.values() for n in names) | {
     "trash", "autosave", "work", "updates", "backup", "manual", "extensions", "huggingface", "gguf",
     "README.txt", "setup.log", "atelier.log", "migrate.log", "crash.log", "logs"} | set(OLD_MARKS)
+# 引き継ぐ組の外で、AtelIer が自分で置き場の直下に書く物。records は finishers.record_dir、refsets は references の組の絵、
+# datasets は own_style と references の学習の組、qc は research_check、assets・app・fonts・engine・qcbench は
+# tools/gen の部品（paths.use_tools_gen が置き場をここへ向ける）が書く。引き継ぐ組の名前だけでは、これらが
+# 「AtelIer では使わない物」として印付きで出てごみ箱へ移り、CharacterDesigner の無い機械では全部が出ていた
+ATELIER_WRITES = frozenset({"records", "refsets", "datasets", "qc", "assets", "app", "fonts", "engine", "qcbench"})
+ATELIER_USES = ATELIER_USES | ATELIER_WRITES
 
 
 def source_home() -> Path | None:
