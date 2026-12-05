@@ -184,14 +184,12 @@ def plan(text: str, have: list[ImageModel], seed: int | None = None) -> Plan:
 
 
 def _mask(size, boxes):
-    """直す所の囲み（楕円）。Studio._fix_hands と同じ形にそろえる"""
-    from PIL import Image, ImageDraw
-    mask = Image.new("L", size, 0)
-    d = ImageDraw.Draw(mask)
-    for x0, y0, x1, y1 in boxes:
-        cx, cy, rr = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) * 0.6
-        d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=255)
-    return mask
+    """直す所の囲み（楕円）。Studio._fix_hands と同じ形にそろえる。
+    形は engine.region_mask を使い、写しを持たない。前は中心から長い辺の 0.6 倍の円の写しを持っていて、
+    region_mask が枠に沿った楕円に直ったあとも古い円のまま残り、縦長の足の枠（60x140）では
+    枠の 2.6 倍の面積を囲んで、枠の外の服・髪・背景まで描き直していた"""
+    from atelier.ai.engine import region_mask
+    return region_mask(size, [(tuple(b), None) for b in boxes])
 
 
 def _default_check(image, prompt):
