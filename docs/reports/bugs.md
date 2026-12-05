@@ -1203,12 +1203,12 @@
 - 修正版:
 - 直した日:
 
-## B-100 手元（torch の無い環境）で tests.test_layerkeep の 3 件、test_shortcuts の 3 件、test_ratefreeze の 1 件が、赤ペンの直しのレイヤーが出来ない・描き始めないで落ちる（Actions では通る。B-091 と同じ類）
+## B-100 手元（torch の無い環境）で tests.test_layerkeep の 3 件、test_shortcuts の 3 件、test_ratefreeze の 1 件が、赤ペンの直しのレイヤーが出来ない・描き始めないで落ちる（Actions では飛ばされていて、通ってはいない。B-091 と同じ類）
 - 重さ: 軽い
 - 状態: 未修正
 - 見つけた日: 2026-12-05 12:15
 - 知った所: 取りまとめ（0.1.124 を組むときの手元の試験）
-- 症状: 手元（torch の無い環境）で tests.test_layerkeep の 3 件、test_shortcuts の 3 件、test_ratefreeze の 1 件が、赤ペンの直しのレイヤーが出来ない・描き始めないで落ちる（Actions では通る。B-091 と同じ類）
+- 症状: 手元（torch の無い環境）で tests.test_layerkeep の 3 件、test_shortcuts の 3 件、test_ratefreeze の 1 件が、赤ペンの直しのレイヤーが出来ない・描き始めないで落ちる（Actions では飛ばされていて、通ってはいない。B-091 と同じ類）
 - 再現の手順: torch の無い環境で QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_layerkeep を origin/main で流す
 - 直したコミット:
 - 修正版:
@@ -1359,3 +1359,15 @@
 - 直したコミット:
 - 修正版:
 - 直した日:
+
+## B-114 模型の要る試験 21 ファイル（tests/needs_models.txt）が、Actions の回帰の試験では飛ばされ、手元では落ちるので、どこでも流れていない
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-05 15:53
+- 知った所: 0.1.130 をまとめるときの確かめ（手元で落ちた 5 ファイルを Actions のログで探した）
+- 症状: Actions の regression は torch と diffusers を入れないので、scripts/run_tests.py が tests/needs_models.txt の 21 ファイル（test_layerkeep、test_redpenfix、test_words、test_works、test_backui など）を飛ばす。手元の torch の無い環境では、同じファイルのうち描かない所まで落ちる。赤ペン・レイヤー・言葉・欄の試験が、変更を確かめる所のどこでも流れていない。帳簿の B-100 の「Actions では通る」は誤りで、飛ばされている。空の torch と diffusers のフォルダーを PYTHONPATH に置くと、test_layerkeep と test_redpenfix は main でも通る
+- 再現の手順: Actions の regression のログで test_layerkeep を探す（出てこない。「モデルの部品が無いので 21 ファイルを飛ばした」と出る）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: bug-squad b-114（2026-12-05 15:53）
