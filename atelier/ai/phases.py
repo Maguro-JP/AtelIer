@@ -10,17 +10,17 @@
   直す工程（崩れ 1 つにつき 1 つ）・確かめ直す工程（直した項目だけ）・聞く工程に分け、計画（atelier/ai/phase_plan.py）の表に並べる。
   確かめる工程が崩れを見つけたら、直す工程と確かめ直す工程を表に差し込む。表示・一時停止・聞く所・記録は全部この表から出す
 - 描く工程は測らない・直さない。測るのは確かめる工程、直すのは直す工程だけ（前は 1 つの工程の中で描く・測る・直すを全部していた）
-- 構図（サムネイル）を選んだあとは、ゼロから描かない。ただし形・構図・数の崩れ（phase_items.SHAPE_ITEMS）は、サムネイルとアタリで直しきる。
-  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。土台・サムネイル・アタリはどれも 1 回だけ描き、
-  種を替えた描き直しも、アタリからサムネイルへ戻る描き直しもしない。囲みの直しで直りきらない形の崩れは、残った崩れとして
+- 構図（ラフ画）を選んだあとは、ゼロから描かない。ただし形・構図・数の崩れ（phase_items.SHAPE_ITEMS）は、ラフ画とアタリで直しきる。
+  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。土台・ラフ画・アタリはどれも 1 回だけ描き、
+  種を替えた描き直しも、アタリからラフ画へ戻る描き直しもしない。囲みの直しで直りきらない形の崩れは、残った崩れとして
   知らせて先へ進む（未完成として出す）。描き直しの輪は、本物の模型で 1 枚を 42 分から 208〜284 分に延ばした
   （docs/knowledge/tech/pro-time-restore.md）。線画から後の工程は形を直さず、
   形・数の崩れや線画の線の消えを新しく出した工程の出力は採らない（shape_guard、line_guard）
-- 土台（2026-11-26 の方針）: アタリの頭で、頼みの言葉そのままで一発の絵を描く（生成 AI の一発は、人間で言う 80 点のサムネイル）。
+- 土台（2026-11-26 の方針）: アタリの頭で、頼みの言葉そのままで一発の絵を描く（生成 AI の一発は、人間で言う 80 点のラフ画）。
   工程の仕事は、その 80 点を 100 点へ磨き上げること。土台は検品一式（頼んだ物・手足顔・体・ゴミ）で測って崩れの重さを基準として持ち、
   最後の絵の重さが土台より小さくなければ完成にしない。土台の絵は画面に出さず、工程の絵として保存もしない
   （見せるのは、白い紙から段階の絵が筆で描き上がる今の流れだけ。土台をいきなり完成品として見せることはしない）
-- 土台の手・足・顔が崩れていたら、知らせて、サムネイルの確かめからアタリで確かめる物の一覧へ渡す（描き直さない）。
+- 土台の手・足・顔が崩れていたら、知らせて、ラフ画の確かめからアタリで確かめる物の一覧へ渡す（描き直さない）。
   土台の崩れはアタリの囲みの直しで直しにいき、直りきらなければ残った崩れとして最後に出す
 - 色の工程は、線の段階の絵を土台として確かめてから始める。下塗りの直前に線画のゴミを測り、残っていれば塊そのものだけを消してから色を塗る
   （汚れた土台の上に下塗りを始めると、汚れが色に焼き付く）
@@ -30,7 +30,7 @@
   絵がほとんど変わらない直し（差の平均が DIFF_MIN 未満、空振り）、門や見張りが採らなかった直し、崩れの重さがそれまでの
   一番軽い所より PROGRESS_MIN 以上下がらない直し。これが NO_PROGRESS 回続いたら、その項目の直しをやめて残った崩れにし、次へ進む。
   同じ操作で同じ結果になる直しは繰り返さない。重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
-- 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（サムネイル・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
+- 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（ラフ画・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
 - 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
 - 描く処理・清書・直し・後処理の出力は、全部 1 つの門（draw の中の admit。物差しは atelier/ai/phase_dirt.py）を通してから次へ渡す。
@@ -53,11 +53,12 @@ from pathlib import Path
 
 # 工程の名前、決める物、見る物、判定の数字
 HIDDEN = ("目的",)   # 描かない工程。利用者に見せる番号と名前から外す（atelier/ui/phase_display.py と同じ）
-NO_PREVIEW = ("目的", "サムネイル", "アタリ")   # 描いている途中の絵（模型の拡散の途中）をキャンバスに出さない工程。描けた工程の絵は SHOW_FROM から出す
+OLD_NAMES = {"サムネイル": "ラフ画"}   # 前の名前 → 今の名前。前の版が残した記録（途中保存、絵の横の工程の記録）を読むときに通す
+NO_PREVIEW = ("目的", "ラフ画", "アタリ")   # 描いている途中の絵（模型の拡散の途中）をキャンバスに出さない工程。描けた工程の絵は SHOW_FROM から出す
 SHOW_FROM = "線画"   # 線画から先の絵は、描けたら窓の作業用のレイヤーに筆で描き込んで見せる（塗り・仕上げも同じ）。
-# ラフ（サムネイル）とアタリ、骨組みを重ねた確かめの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
+# ラフ画とアタリ、骨組みを重ねた確かめの絵は、描いている途中にキャンバスへ出さない（利用者の決まり）。
 # 工程の絵として保存し、描き終えたら隠したレイヤーにだけ置く（atelier/app/window/ai_results.py の _put_phases）
-ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。サムネイル・アタリで頼みの訳に足す
+ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。ラフ画・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
 DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
 GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
@@ -102,14 +103,14 @@ def request_medium(prompt):
 BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描き重ねの強さ（線を残して色を付ける。私の推測）
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
-THUMB_SHAPE = True   # サムネイルで形・構図・数を全部確かめ、崩れはアタリで確かめる物の一覧へ渡す（描き直さない）。偽の検品の回数で
+THUMB_SHAPE = True   # ラフ画で形・構図・数を全部確かめ、崩れはアタリで確かめる物の一覧へ渡す（描き直さない）。偽の検品の回数で
                      # 組んだ前からの試験（tests/test_phases.py）は、アタリより後の直しだけを見るためにこれを切る。描く処理では切らない
 PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。窓はこの印のある絵を途中の絵ではなく工程の絵として置く
 BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用の渡し口で窓へ渡す（preview には流さない）。この印は、万一 preview に土台が混ざっても窓が出さないための受け止め用に残す
 
 PHASES = [
     ("目的", "何を一番見せるか（主役）", "頼み", "頼みの言葉の数、主役の言葉"),
-    ("サムネイル", "小さなラフで構図を 1 枚描いて決める（形・構図・数の崩れはアタリで確かめる物に入れる。描き直さない）",
+    ("ラフ画", "小さなラフで構図を 1 枚描いて決める（形・構図・数の崩れはアタリで確かめる物に入れる。描き直さない）",
      "人数、頼んだ物、頼んでいない物、体の形（重心と等身、骨組みの比）、手・足・顔の数と位置、位置ずれ、画角、画面の重さ",
      "人数、描かれていない物、頼んでいない物、重心（balance）、等身（heads）、骨の長さの比、手・足・顔の崩れの数、離れた物、地平線の傾き、重さの片寄り（weight_x）"),
     ("アタリ", "構図の調整と下描き（主役と物の形・大きさ・位置。人や動物なら体・顔・手足、物なら輪郭と部品、風景なら地平線と奥行き）", "主役の形と位置、頼んだ物（人や動物なら立てるか・等身・手・足・顔）", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数、描かれていない物"),
@@ -122,7 +123,7 @@ PHASES = [
     ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
 ]
 NAMES = [p[0] for p in PHASES]
-# サムネイルは土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、サムネイルだけの大きさ・工程の数の割合は持たない。
+# ラフ画は土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、ラフ画だけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
 EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
 LINE_STEPS = 0.8      # 線画の描く速さ。清書以降（下塗り・光源・影・ディテール・仕上げ）は割合 1.0 で時間をかける
@@ -171,10 +172,10 @@ FIX_WORDS = {"hand": "correct hand, five fingers, anatomically correct fingers",
              "tire": "correct round tire, circular wheel, round tire",
              "perspective": "correct perspective, converging lines, vanishing point on horizon"}   # 枠の種類ごとの、直す内容の言葉
 COMPOSITION_ITEMS = ("頼んだ物", "架空の物", "位置ずれ")
-# 絵全体の形・数・骨組みの項目。サムネイルとアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
+# 絵全体の形・数・骨組みの項目。ラフ画とアタリで決め、線画から後（LATE_FROM 番目の工程から）は直さない（確かめて知らせるだけ）。
 # 手・足・顔は囲みの中だけを直す小さな直しなので後の工程でも直すが、囲みが無いときに形全体を描き直す直しはしない
 FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
-LATE_FROM = 3   # 線画の番号（目的 0、サムネイル 1、アタリ 2、線画 3）
+LATE_FROM = 3   # 線画の番号（目的 0、ラフ画 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
             "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through")
@@ -183,7 +184,7 @@ PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "deta
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
 # どれも純粋な操作で直す（直す手が出来た物から、ここを外して直しに回す）
 # 説明の付かない物は、腕と胴の間の背景のような描けている所も拾う検品で、体の検品（sanity）はもう崩れの言葉を
-# 出さず、サムネイルとアタリが件数を記録して知らせるだけにしている（工程の項目にも入れない）。ここに残すのは、
+# 出さず、ラフ画とアタリが件数を記録して知らせるだけにしている（工程の項目にも入れない）。ここに残すのは、
 # この言葉がどこから届いても直さないため。枠を四角ごと周りの色で埋めると抱えた持ち物や腕の縁まで消え、
 # 項目の無い崩れは模型の描き直しに落ちる（間違えた線だけを消し、広く消さない）
 REPORT_ONLY = {"説明の付かない物": "説明の付かない領域を直す手はまだありません。知らせて残します（誤検出率を測る段階）"}
@@ -285,7 +286,7 @@ class _Safe:
                 return {"readable": False, "bad": [], "reason": reason}
             key = None
             if name in SAME_CHECKS and a:
-                # 同じ絵を同じ検品で 2 度測らない（サムネイルの体の形と土台の体の形、アタリと形の見張り、仕上げと最後の比較が、
+                # 同じ絵を同じ検品で 2 度測らない（ラフ画の体の形と土台の体の形、アタリと形の見張り、仕上げと最後の比較が、
                 # 同じ絵で姿勢・体・手・頼んだ物の模型を読み直していた。1 枚の描画で姿勢 9 回のうち 4 回が同じ絵の読み直し）。
                 # 絵は物（id）で見分け、絵を持っておくので、別の絵が同じ id を使い回すことは無い
                 key = (name, id(a[0]), repr(a[1:]), repr(sorted(k.items())))
@@ -380,7 +381,7 @@ def _parts_missing(res) -> bool:
     """検品が部品（模型・ライブラリ）を持たずに読めなかったか。手の検品・頼んだ物の検品は部品が無いとき例外を出さず、
     readable を偽にして訳（「検品の部品がありません」）を返す。例外で落ちた検品（_Safe.failures）と同じく、絵を替えても
     読めるようにはならないので、描き直しの理由にしない。前は例外だけを故障と数え、返された訳を絵の崩れにして、
-    土台とサムネイルを見張りが止めるまで描き直していた。「目の点がありません」のような絵の中身の訳は含めない"""
+    土台とラフ画を見張りが止めるまで描き直していた。「目の点がありません」のような絵の中身の訳は含めない"""
     if not isinstance(res, dict) or res.get("readable"):
         return False
     why = str(res.get("reason") or "")
@@ -413,7 +414,7 @@ def motion_check(word, points) -> bool | None:
     return min(wr) < min(sh)   # 画像は上が小さい。手首が肩より上なら、手を上げている
 
 
-# 色の言葉。色の無い線の絵（サムネイル・アタリ）では、色の付いた物の言葉（red scarf）を色抜き（scarf）で確かめる
+# 色の言葉。色の無い線の絵（ラフ画・アタリ）では、色の付いた物の言葉（red scarf）を色抜き（scarf）で確かめる
 COLOR_WORDS = ("red", "blue", "green", "yellow", "orange", "purple", "pink", "brown", "black", "white", "grey", "gray",
                "blonde", "silver", "gold", "golden", "aqua", "cyan", "beige", "navy")
 
@@ -633,7 +634,61 @@ def _grow(mask, r):
     return mask if r <= 0 else grow_image(mask, 2 * r + 1)
 
 
-DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（サムネイル、アタリ、線画、下塗り、影、ディテール）。ほかは測るだけで、描く工程を表に置かない
+DRAWS = (1, 2, 3, 4, 6, 8)   # 描く工程のある工程（ラフ画、アタリ、線画、下塗り、影、ディテール）。ほかは測るだけで、描く工程を表に置かない
+
+
+def phase_name(name: str) -> str:
+    """記録に残っている工程の名前を、今の名前で返す（前の名前の記録を読むための読み替え）"""
+    return OLD_NAMES.get(name, name)
+
+
+def read_old_label(text: str) -> str:
+    """一時停止の見出し（「工程／…」で一時停止）に残っている工程の前の名前を、今の名前で返す"""
+    for old, new in OLD_NAMES.items():   # 前の名前の読み替え
+        text = text.replace(f"「{old}」", f"「{new}」").replace(f"「{old}／", f"「{new}／")
+    return text
+
+
+def read_old_names(saved: dict) -> dict:
+    """前の版の途中保存に残っている工程の前の名前を、今の名前に読み替える（その場で直す。同じ記録を指す所を別の物にしない）。
+    計画の表は工程を番号で持つので、読み替えなくても続きから描けるが、記録の工程の名前が前の名前のまま残ると、
+    描き終わりの工程の記録・隠したレイヤーの名前・過程の動画の並びに前の名前が混ざり、名前で工程を探す所（to_movie など）が外れた。
+    直すのは、記録の工程の名前（"phase"）、「工程: 崩れ」の形で持ち越した崩れの頭、アタリで確かめる物の出どころ（"from"）だけ。
+    模型に渡した言葉（"words"）と絵の場所（ファイルの名前）は変えない"""
+    def carried(text):
+        for old, new in OLD_NAMES.items():   # 前の名前の読み替え
+            if text.startswith(old + ": "):
+                return new + text[len(old):]
+        return text
+
+    def source(text):
+        for old, new in OLD_NAMES.items():   # 前の名前の読み替え
+            if text in (old, old + "の崩れ"):
+                return new + text[len(old):]
+        return text
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in list(node.items()):
+                if k == "words":
+                    continue
+                if isinstance(v, str):
+                    if k == "phase":
+                        node[k] = phase_name(v)
+                    elif k == "from":
+                        node[k] = source(v)
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for k, v in enumerate(node):
+                if isinstance(v, str):
+                    node[k] = carried(v)
+                else:
+                    walk(v)
+
+    for key in ("final", "history", "remaining", "passed_over", "phase_left", "asked", "st"):
+        walk(saved.get(key))
+    return saved
 
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
@@ -722,7 +777,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
     # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
     medium = request_medium(prompt)
-    rough_brush = medium or "pencil"   # ラフ（サムネイル・アタリ）
+    rough_brush = medium or "pencil"   # ラフ（ラフ画・アタリ）
     pen_brush = medium or "pen"        # 線画のペンなぞり
     clean_brush = medium or "gpen"     # 清書（線画の中の仕上げと、線画モードの線の仕上げ）
 
@@ -730,7 +785,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say(f"{WORDS_NOTE}{words}")
 
     def rough_prompt():
-        """ラフ画を描く言葉（頼みの訳に、ラフの画材の言葉を足した物）。サムネイル・アタリで使う"""
+        """ラフ画を描く言葉（頼みの訳に、ラフの画材の言葉を足した物）。ラフ画・アタリで使う"""
         return f"{st['prompt']}, {BRUSH_WORDS[rough_brush]}"
 
     def pen_prompt():
@@ -746,7 +801,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return BRUSH_WORDS[rough_brush] if i <= 2 else BRUSH_WORDS[pen_brush] if i == 3 else ""
 
     def phase_prompt(i):
-        """工程 i で直すときに模型に渡す言葉。ラフの工程（サムネイル・アタリ）は鉛筆のラフの言葉、線画はペンの言葉、色の工程（下塗りから）は頼みの訳だけ"""
+        """工程 i で直すときに模型に渡す言葉。ラフの工程（ラフ画・アタリ）は鉛筆のラフの言葉、線画はペンの言葉、色の工程（下塗りから）は頼みの訳だけ"""
         if i <= 2:
             return rough_prompt()
         if i == 3:
@@ -834,8 +889,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         下塗りは線画ではなく土台の色の絵に描き重ねて作るので、土台の手の指が初めから 4 本だと、線画でいくら直しても色の絵には
         伝わらない（本物の回: 線画は両手 5 本、下塗りで右手が 4 本。囲みの直しは 3 回空振りして未完成で終わった）。
         検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す。
-        人数・頼んだ物・位置ずれ・地平線・体の形はここでは見ない。サムネイルの検品（F64）が見て、直らなければアタリへ持ち越す。
-        0.1.78〜0.1.93 は土台でもこれらを見て、どれか 1 つで土台を描き直し続け、サムネイルの段から先へ進まなかった（改悪を戻した）"""
+        人数・頼んだ物・位置ずれ・地平線・体の形はここでは見ない。ラフ画の検品（F64）が見て、直らなければアタリへ持ち越す。
+        0.1.78〜0.1.93 は土台でもこれらを見て、どれか 1 つで土台を描き直し続け、ラフ画の段から先へ進まなかった（改悪を戻した）"""
         req = checks.request(img, st["prompt"])
         kind = subject_kind(st["prompt"], req if req.get("readable") else None)
         memo["base_parts"] = (img, st["prompt"], req, None)
@@ -855,8 +910,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def tell_base(raw):
         """土台の手・足・顔・頼んだ物の崩れを知らせる。描き直さない（土台は 1 回だけ描く）。
-        種を替えて描き直す輪は、崩れの減らない頼みで土台とサムネイルを 5〜6 回描き、1 枚を 42 分から 208〜284 分に延ばした
-        （docs/knowledge/tech/pro-time-restore.md）。崩れはサムネイルの確かめからアタリで確かめる物の一覧へ渡り、
+        種を替えて描き直す輪は、崩れの減らない頼みで土台とラフ画を 5〜6 回描き、1 枚を 42 分から 208〜284 分に延ばした
+        （docs/knowledge/tech/pro-time-restore.md）。崩れはラフ画の確かめからアタリで確かめる物の一覧へ渡り、
         アタリの囲みの直しで直しにいく。直りきらなければ残った崩れとして最後に出す（黙って通さない）"""
         flaws, broken = base_parts(raw)
         if broken:
@@ -866,12 +921,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "直りきらなければ残った崩れとして最後に出します")
 
     def paint_base():
-        """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のサムネイル）。工程はこの絵を 100 点へ磨き上げる。
+        """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のラフ画）。工程はこの絵を 100 点へ磨き上げる。
         土台の絵は内側の基準だけに使い、画面に出さない・工程の絵として保存しない（見せるのは白い紙から描き上がる工程の絵だけ）。
         検品一式で測って、崩れの重さを st["base"] に残す。返すのは模型に渡した言葉"""
         stop()
         words = []
-        img = st.pop("base_raw", None)   # サムネイルの工程で描いた土台があれば、それを測るだけ（同じ絵を 2 度描かない）
+        img = st.pop("base_raw", None)   # ラフ画の工程で描いた土台があれば、それを測るだけ（同じ絵を 2 度描かない）
         if img is None:
             say("土台の絵を描いています（頼みの言葉そのままの一発の絵。画面には出さず、工程の基準にします）")
             tell(st["prompt"])
@@ -908,7 +963,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             painter.steps = s0
 
     def stage_steps(i):
-        """工程ごとの描く速さ（工程の数の割合）。序盤（サムネイル・アタリ）はラフで十分なので
+        """工程ごとの描く速さ（工程の数の割合）。序盤（ラフ画・アタリ）はラフで十分なので
         軽くし、線画は少し軽く、清書以降（下塗り・光源・影・ディテール・仕上げ）は 1.0。
         時間をかけるべきは線画以降、特に清書以降（利用者の指示、2026-11-27）"""
         if i <= 2:
@@ -941,11 +996,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         words = []
         stop()
-        say(f"サムネイルを描いています（{w}x{h}）")
+        say(f"ラフ画を描いています（{w}x{h}）")
         tell(st["prompt"])
         words.append(st["prompt"])
         raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
-        before_failures = len(checks.failures)   # このサムネイルを測る間に、部品が無い・例外で読めなかった検品
+        before_failures = len(checks.failures)   # このラフ画を測る間に、部品が無い・例外で読めなかった検品
 
         def thumb_of(base_img):
             """土台から抜いたラフと、その構図の測り（崩れは確かめる工程が項目ごとに出す）"""
@@ -964,14 +1019,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         broken = checks.failures[before_failures:] + list(got_m.get("hopeless") or [])   # 部品が無い・例外で読めなかった検品（描き直しても読めない）
         flaws = got_m["flaws"]
         rows = [{"seed": s, **wt, "flaws": len(flaws), "score": [len(flaws), wt["weight_x"]]}]
-        say(f"サムネイルを直接描きました（{visits[1] + 1} 枚目、種 {s}、崩れ {len(flaws)}）")
+        say(f"ラフ画を直接描きました（{visits[1] + 1} 枚目、種 {s}、崩れ {len(flaws)}）")
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
                                                    "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
         return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush}}
 
     def d_atari(v):
-        # アタリは構図の調整と下描きを 1 つの工程にする。サムネイル（線のラフ画）を土台に、体の形・顔と手と足・服と髪と持ち物の
+        # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
         # 下描きを描き重ねる。線の工程なので色は付けない。返す前に st["image"] を描く前の土台に戻す（描く工程の前後比較が働くように）
         words = []
         if st.get("base") is None:   # 土台（80 点の一発の絵）は、描く作業の始まりであるアタリの頭で描く。描き直しで土台が無くなっていたら、ここで描き直す
@@ -983,8 +1038,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if retry:
             say("今のアタリを土台に描き直します")
             img = base
-        elif got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたサムネイルがあれば、それがそのままアタリ（描き直さない）
-            say(f"サムネイル（種 {s}）をそのままアタリにします")
+        elif got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたラフ画があれば、それがそのままアタリ（描き直さない）
+            say(f"ラフ画（種 {s}）をそのままアタリにします")
             img = got
         else:
             s0 = steps(EARLY_STEPS)
@@ -1377,10 +1432,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"flaws": [] if tags else ["頼みが空です"], "numbers": {"words": len(tags), "main": tags[0] if tags else ""}, "readable": True}
 
     def _say_inventory(inv_names):
-        """棚卸しで見つけた頼んでいない物を、サムネイルの段階で件数と名前を知らせる。
+        """棚卸しで見つけた頼んでいない物を、ラフ画の段階で件数と名前を知らせる。
         崩れには数えず、描き直しもしない（判定と直しはアタリ）。見つけた物を黙って通さないための知らせ"""
         if inv_names:
-            say(f"サムネイル: 棚卸しで頼んでいない物が {len(inv_names)} 件あります（{'、'.join(inv_names[:5])}）。"
+            say(f"ラフ画: 棚卸しで頼んでいない物が {len(inv_names)} 件あります（{'、'.join(inv_names[:5])}）。"
                 "この段階では数えて知らせるだけで描き直さず、判定と直しはアタリで行います")
 
     def _say_unexplained(at, regions):
@@ -1392,20 +1447,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "崩れには数えず、描き直しも直しもしません（記録に残します）")
 
     def m_thumbs(img, req=None):
-        """サムネイルの確かめ。形・構図・数を全部ここで見る（人数、頼んだ物、頼んでいない物、重心と等身、骨組みの比、
+        """ラフ画の確かめ。形・構図・数を全部ここで見る（人数、頼んだ物、頼んでいない物、重心と等身、骨組みの比、
         手・足・顔の数と位置、位置ずれ、画角、画面の重さ）。前は人数・頼んだ物・画面の重さだけを見て、明らかに間違った
-        サムネイルが通り、間違いがアタリから後へ積もった。サムネイルの絵（土台から抜いた鉛筆のラフ）は小さく粗く、
+        ラフ画が通り、間違いがアタリから後へ積もった。ラフ画の絵（土台から抜いた鉛筆のラフ）は小さく粗く、
         手の指や体の点は線の絵から読めないので、同じ構図の土台（色の絵）で測る。土台で読めなかった項目は
-        numbers["unread"] に名前を残し、アタリで必ず測る。サムネイルの段階では残った崩れにしない
+        numbers["unread"] に名前を残し、アタリで必ず測る。ラフ画の段階では残った崩れにしない
         （0.1.105 で残った崩れにする形にしたら、土台で読めない項目があるたびに流れが止まり、
         アタリまで進まなくなった。利用者の指示で戻した。判定と直しはアタリ以降の適所で効かせる）。
-        全量棚卸し（頼んでいない物の棚卸し）も同じ扱いで、サムネイルでは数えて numbers に残し、
+        全量棚卸し（頼んでいない物の棚卸し）も同じ扱いで、ラフ画では数えて numbers に残し、
         件数と名前を知らせ文でも言うだけにし、崩れとして数えるのはアタリからにする
-        （0.1.97 で土台・サムネイルにも効かせた分を戻した）"""
+        （0.1.97 で土台・ラフ画にも効かせた分を戻した）"""
         req = checks.request(img, st["prompt"]) if req is None else req
         wt = pt.thumb_weight(img)
         flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req) + (["画面の重さが片寄っている"] if wt["weight_x"] > pt.WEIGHT_MOST else [])
-        numbers_inv = len(_inventory(req))   # 棚卸しはサムネイルでは数えるだけ（崩れにするのはアタリから）
+        numbers_inv = len(_inventory(req))   # 棚卸しはラフ画では数えるだけ（崩れにするのはアタリから）
         inv_names = list(req.get("inventory") or []) if req.get("readable") else []
         numbers = dict(wt)
         readable = bool(req.get("readable"))
@@ -1457,13 +1512,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not bd.get("readable"):
                 unread.append("体の形")
             else:
-                # 説明の付かない領域は、棚卸しと同じくサムネイルでは数えて知らせるだけ（描き直さない）
+                # 説明の付かない領域は、棚卸しと同じくラフ画では数えて知らせるだけ（描き直さない）
                 unx = (bd.get("unexplained") or {}).get("regions") or []
                 numbers["unexplained"] = len(unx)
-                _say_unexplained("サムネイル", unx)
+                _say_unexplained("ラフ画", unx)
             numbers.update({"points": len(pts), "heads": hd})
         numbers["unread"] = unread
-        numbers["inventory"] = numbers_inv   # 棚卸しで見つけた頼んでいない物の数（サムネイルでは数えるだけ）
+        numbers["inventory"] = numbers_inv   # 棚卸しで見つけた頼んでいない物の数（ラフ画では数えるだけ）
         _say_inventory(inv_names)
         return {"flaws": flaws, "numbers": numbers, "readable": readable, "hopeless": hopeless}
 
@@ -1851,7 +1906,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def m_finish(img):
         # 頼んだ物も仕上げで測る（仕上げは最後の検品。途中の工程や仕上げの直しで頼んだ物が
         # 消えても、ここで測らなければ「崩れは見つかりませんでした」のまま完成にできた）。
-        # 測るのは頼んだ物の検品 1 回だけ。直しはしない（形・数はサムネイルとアタリで
+        # 測るのは頼んだ物の検品 1 回だけ。直しはしない（形・数はラフ画とアタリで
         # 直しきる決まり。後の工程で形を描き直すと色の絵を崩した）。見つけたら残った崩れにする
         req = checks.request(img, st["prompt"])
         miss, extra, dup, fict, inv = _missing(req), _extra(req), _duplicates(req), _fictional(req), _inventory(req)
@@ -1960,7 +2015,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               # 直しはアタリと仕上げの仕事。線画はただのスタートラインで、ここで完成にしようと
               # しない（利用者の指摘）。測ること自体は状態の把握に使うが、直すのは適所でだけにする。
               # 例外は画角: 線画の検品（m_lines）も地平線の傾きを測っていて、大きく傾いた物は回して
-              # 直せないので、queue_fix がサムネイルと土台からの描き直し（適所）へ送る。扱う項目に
+              # 直せないので、queue_fix がラフ画と土台からの描き直し（適所）へ送る。扱う項目に
               # 入っていないと、見つけた傾きに確かめる工程すら作られず、黙って捨てられていた
               ["線の途切れ", "ゴミ", "画角"],
               ["色の差", "色のにじみ", "斑点", "塗り残し", "色の薄さ"],
@@ -1989,7 +2044,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = memo["measured"].get(i)
         if not fresh and got is not None and got[0] is img and got[1] == st["prompt"] and "by_item" in got[2]:
             return got[2]
-        # サムネイルは選ぶときに測った結果を使う（同じ絵を 2 度測らない）
+        # ラフ画は選ぶときに測った結果を使う（同じ絵を 2 度測らない）
         if got is not None and got[0] is img and got[1] == st["prompt"] and not fresh:
             res = got[2]
         else:
@@ -2017,6 +2072,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     mend_before: dict = {}
     moved: set = set()   # 前の確かめから後に、絵を変えた直しのあった工程と項目の組。空振りだけの間は進みを比べない
     if saved and "plan" in saved:   # 一時停止した工程から続ける。済んだ工程の絵と記録はそのまま使う
+        read_old_names(saved)   # 前の名前（OLD_NAMES）で残した途中保存も、今の名前の工程として続ける
         plan = Plan.load(names, HIDDEN, saved["plan"])
         final, history, entry, visits = saved["final"], saved["history"], saved["entry"], saved["visits"]
         backs, total, fixes = saved["backs"], saved["total"], saved["fixes"]
@@ -2248,7 +2304,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         目の光は目の囲みで 1 つ、ゴミ・にじみは紙の色で消し、位置ずれは離れた物の枠、画角は回し、背景は背景の所、線の強弱は太らせ、
         影は影の側、ほかは崩れ 1 つにつき 1 つ。直す工程には、必ず対応する検品がある（検品の無い直しは入れない）"""
         if i >= LATE_FROM and (item in FORM_ITEMS or (item in items.REGION_ITEMS and not res.get("regions"))):
-            # 形・数・骨組みはサムネイルとアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
+            # 形・数・骨組みはラフ画とアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
             # （仕上げの「骨組みの比」の直しが、絵の形を描き替えた）。後の工程では確かめて知らせるだけにする
             return []
         if item in items.REGION_ITEMS and res.get("regions"):
@@ -2309,7 +2365,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             tilt = res.get("tilt")
             if tilt is not None and abs(tilt) <= ROTATE_MOST:
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "rotate", "angle": tilt})]
-            return []   # 大きく傾いている。回して直さない（queue_fix がサムネイルと土台からの描き直しへ送る）
+            return []   # 大きく傾いている。回して直さない（queue_fix がラフ画と土台からの描き直しへ送る）
         if item == "背景":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "background"})]
         if item == "斑点":
@@ -2386,9 +2442,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def make_checklist(row):
         """アタリを描き始める前に、アタリで確かめる物の一覧を作る（atelier/ai/phase_items.py の checklist）。
-        頼みの言葉と、サムネイルの絵の検品の結果（サムネイルの崩れ、土台で読めた手・足・顔の数と位置、体の点）から作り、
+        頼みの言葉と、ラフ画の絵の検品の結果（ラフ画の崩れ、土台で読めた手・足・顔の数と位置、体の点）から作り、
         知らせに 1 行で出し、工程の記録（phases.json の "checklist"）に残す。一覧の項目でアタリの計画に無い物は、アタリの確かめに足す。
-        検品の模型は増やさない（土台の手・足・顔はサムネイルの工程で読んだ結果を使い回す。体の点だけは土台で 1 度読む）"""
+        検品の模型は増やさない（土台の手・足・顔はラフ画の工程で読んだ結果を使い回す。体の点だけは土台で 1 度読む）"""
         thumb = memo["measured"].get(1)
         thumb_flaws = list(thumb[2].get("flaws", [])) if thumb else []
         raw = st.get("base_raw")
@@ -2423,7 +2479,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """崩れを囲みの中だけで直す工程と、その項目の確かめ直しを差し込む。囲めない・手を替え尽くした崩れは、
         絵を前のまま残し、「残った崩れ」として次の工程へ進む（利用者に聞いて止まらない。絵の全体も描き直さない）。
         前の工程へ戻って描き直すこともしない（アタリの形・数の項目も、直りきらなければ残った崩れにする）。
-        戻る描き直しは、崩れの減らない頼みでサムネイルとアタリの間を行き来し、1 枚の時間を何倍にも延ばした"""
+        戻る描き直しは、崩れの減らない頼みでラフ画とアタリの間を行き来し、1 枚の時間を何倍にも延ばした"""
         old = plan.need()
         if why is None and not can_fix:
             why = "この模型は囲みの中だけを直せません"
@@ -2443,7 +2499,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 進まなかった直しの数えが効くので、空振りすれば戻して残った崩れにする（無制限には繰り返さない）。
             # 黙って捨てない。見つけた崩れは知らせ、残った崩れとして最後に出す（完成にしない）
             remaining[item] = [f"{names[i]}: {f}" for f in flaws]
-            say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数はサムネイルとアタリで直す。線画から後は確かめるだけ）。"
+            say(f"「{names[i]}」の「{item}」はこの工程では直しません（形・数はラフ画とアタリで直す。線画から後は確かめるだけ）。"
                 "残った崩れとして最後に出します: " + "、".join(flaws[:3]))
             grew(old)
             return
@@ -2576,7 +2632,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return out
 
     def shape_guard(i, row):
-        """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はサムネイルとアタリで直しきっているので、
+        """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はラフ画とアタリで直しきっているので、
         新しく出たのはこの工程が崩した物。その工程の出力を採らずに、工程の入り口の絵で進む（門 admit と同じ考え。止めない・聞かない）。
         線の絵に初めて色を付けた工程（下塗り）は、線の絵とは比べられないので、同じ構図の色の絵（土台）と比べ、
         崩したときは d_base の門と同じく土台の絵を下塗りにする。読めない絵どうしは比べない"""
@@ -2645,7 +2701,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if item in items.REGION_ITEMS:
             return "パーツはアタリと仕上げで直す。線画から後は確かめるだけ" + ("" if i >= n - 1 else "で、仕上げで直す")
         if item in items.SHAPE_ITEMS:
-            return "形・数はサムネイルとアタリで直す。線画から後は確かめるだけ" + ("" if i >= n - 1 else "で、仕上げでも確かめる")
+            return "形・数はラフ画とアタリで直す。線画から後は確かめるだけ" + ("" if i >= n - 1 else "で、仕上げでも確かめる")
         later = [names[j] for j in range(i + 1, n) if item in covers[j]]
         if later:
             return "「" + "」「".join(later) + "」で直す・確かめる"
@@ -2653,7 +2709,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def deferred_of(i, row):
         """工程 i の検品が見つけたのに、この工程の項目（covers）ではないので直さない崩れと、読めなかった検品。
-        前は covers に無い項目の崩れを黙って捨て、サムネイルからアタリへ渡した崩れも消して「崩れは見つかりませんでした」と
+        前は covers に無い項目の崩れを黙って捨て、ラフ画からアタリへ渡した崩れも消して「崩れは見つかりませんでした」と
         出していた。ここで「この工程では直さない（〜で直す・確かめる）」の形にして知らせと記録に出す。
         最後の工程（仕上げ）で見つけた物は、後で直す工程が無いので、残った崩れにする（完成にしない）"""
         got = memo["measured"].get(i)
@@ -2900,9 +2956,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if got_flaws:
                         hopeless = [r for _n, r in (res.get("unreadable") or [])]   # 部品が無い・例外で読めない検品（描き直しても読めない）
                         if i <= 1:
-                            # 目的とサムネイルは直さず、描き直さずに次へ進む。サムネイルの崩れはアタリで確かめる物の一覧
-                            # （make_checklist）に入れ、アタリで測って直しにいく。サムネイルを種を替えて描き直す輪は、
-                            # 崩れの減らない頼みでサムネイルを 5〜6 回描き、1 枚の時間を何倍にも延ばした
+                            # 目的とラフ画は直さず、描き直さずに次へ進む。ラフ画の崩れはアタリで確かめる物の一覧
+                            # （make_checklist）に入れ、アタリで測って直しにいく。ラフ画を種を替えて描き直す輪は、
+                            # 崩れの減らない頼みでラフ画を 5〜6 回描き、1 枚の時間を何倍にも延ばした
                             if hopeless:
                                 say(f"「{names[i]}」の検品は部品が無くて読めていません（{'、'.join(hopeless)}）。アタリで必ず測ります")
                             say(f"「{names[i]}」の崩れは、アタリで確かめる物に入れて、アタリで直しきります")

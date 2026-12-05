@@ -29,10 +29,10 @@ class PercentTest(unittest.TestCase):
 
     def test_percent_does_not_go_back_within_one_phase(self):
         p = self.p
-        p.status("工程 2/4「サムネイル／描く」（直し 0 回）: 描く")
+        p.status("工程 2/4「ラフ画／描く」（直し 0 回）: 描く")
         p.status("描いています（1/2）", 1, 2)
         p.status("描いています（2/2）", 2, 2)
-        p.status("「サムネイル」の検品: 崩れは見つかりませんでした")
+        p.status("「ラフ画」の検品: 崩れは見つかりませんでした")
         within = [x for x in self.sent if x >= 0]
         self.assertEqual(within, sorted(within), f"同じ工程の中で割合が戻った: {within}")
         p.status("工程 3/4「アタリ／描く」（直し 0 回）: 描く")
@@ -64,12 +64,12 @@ class ConfirmNumberTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), FakePainter(), Path(d.name)))
         w.closing_checked = True
         w.activity.begin("赤いマフラーの女の子", "Pro モード")
-        w.activity.status("工程 4/45「サムネイル／確かめる 画面の重さ」（直し 0 回）: 見る物: 画面の重さ")
+        w.activity.status("工程 4/45「ラフ画／確かめる 画面の重さ」（直し 0 回）: 見る物: 画面の重さ")
         shown = []
         with mock.patch.object(QMessageBox, "exec", lambda box: shown.append(box.text()) or 0):
-            w.ask_phase(1, "サムネイル", None, {"found": []})
+            w.ask_phase(1, "ラフ画", None, {"found": []})
         self.assertTrue(shown)
-        self.assertIn("工程 4/45「サムネイル」", shown[0])
+        self.assertIn("工程 4/45「ラフ画」", shown[0])
 
 
 class StoppedNumberTest(unittest.TestCase):

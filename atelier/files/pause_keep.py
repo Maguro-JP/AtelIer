@@ -72,9 +72,15 @@ def save(k: str, kind: str, label: str, job: dict | None = None, state=None) -> 
 
 def info(k: str) -> dict | None:
     try:
-        return json.loads((root() / f"{k}.json").read_text(encoding="utf-8"))
+        got = json.loads((root() / f"{k}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    if isinstance(got, dict) and got.get("kind") == "phases" and isinstance(got.get("label"), str):
+        # 前の版が残した件の見出しは、工程を前の名前で書いている。「続きから: …」に出すときは今の名前にする
+        # （工程に分けて描く回の見出しだけ。ほかの件の見出しには利用者の頼みの言葉が入るので触らない）
+        from atelier.ai.phases import read_old_label
+        got["label"] = read_old_label(got["label"])
+    return got
 
 
 def state(k: str):
