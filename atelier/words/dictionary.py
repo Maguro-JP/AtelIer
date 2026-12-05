@@ -163,20 +163,27 @@ def terms() -> dict[str, str]:
     return {str(k): str(v) for k, v in _load()["terms"].items() if k}
 
 
-def set_term(word: str, tags: str, source: str = "user"):
-    """読めなかった語にタグを付ける。空のタグは「描く物を変えない語」として覚える（次から読めなかった語に出さない）。
-    言葉の模型が訳した語（source=llm）は、利用者が直した語を上書きしない"""
+def set_term(word: str, tags: str, source: str = "user") -> bool:
+    """読めなかった語にタグを付け、覚えたら True を返す。空のタグは「描く物を変えない語」として覚える（次から読めなかった語に出さない）。
+    言葉の模型が訳した語（source=llm）は、利用者が直した語を上書きしない。
+    日本語だけのタグは覚えずに False を返す。絵の模型に日本語は渡さないので空になり、空を覚えると
+    描く物を変えない語の印になって、その語が読めなかった語の段から消え、以後どの頼みでも黙って落ちたため"""
     word = word.strip()
     if not word:
-        return
+        return False
     data = _load()
     src = data.setdefault("term_source", {})
     if source != "user" and src.get(word) == "user":
-        return
+        return False
     from atelier.ai.engine import english_only
-    data["terms"][word] = english_only(tags.strip())   # 日本語のタグは絵の模型に渡さない
+    tags = tags.strip()
+    kept = english_only(tags)   # 日本語のタグは絵の模型に渡さない
+    if tags and not kept:
+        return False
+    data["terms"][word] = kept
     src[word] = source
     _save(data)
+    return True
 
 
 def remove_term(word: str):
