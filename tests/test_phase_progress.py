@@ -101,6 +101,35 @@ class StoppedNumberTest(unittest.TestCase):
         head, _detail = w._put_stopped_phases()
         self.assertIn("工程 5/45「線画／描く」", head)
 
+    def test_stop_before_any_picture_does_not_claim_hidden_layers(self):
+        """1 枚目の絵が描ける前（ラフ画を描いている間）に止めた回は、隠したレイヤーを置かないので、
+        知らせに「止めた所までの絵は隠したレイヤーにあります」と出さない。前は置いていないのにそう出ていた"""
+        import json
+        from tempfile import TemporaryDirectory
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        s = Studio(FakeWords(), FakePainter(), Path(d.name))
+        w = Window(s)
+        w.closing_checked = True
+        keep = Path(d.name) / ".stages" / "x-phases"
+        keep.mkdir(parents=True)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "drawing", "phase": "ラフ画", "step": "ラフ画／描く", "no": 1, "total": 0, "need": 51, "left": [],
+             "images": [], "names": [], "image": None}, ensure_ascii=False), encoding="utf-8")
+        s.last_phase_keep = keep
+        w.job_kind, w.job_studio = "draw", s
+        names = [l.name for l in w.canvas.layers]
+        head, detail = w._put_stopped_phases()
+        self.assertIn("工程 1/51「ラフ画／描く」", head)
+        self.assertEqual([l.name for l in w.canvas.layers], names)   # 置く絵が無いので、レイヤーは増えない
+        self.assertNotIn("隠したレイヤー", detail)
+        self.assertIn("キャンバスは元のままです", detail)
+
 
 class FixStepTest(unittest.TestCase):
     def test_fix_step_is_counted(self):

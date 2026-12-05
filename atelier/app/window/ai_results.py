@@ -331,6 +331,7 @@ class AiResultsMixin:
             head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
+        hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
@@ -347,13 +348,14 @@ class AiResultsMixin:
                     self.canvas.snapshot_all()
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
                                              + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                hid = True
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         self._keep_stopped(got, studio)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
-        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note()
+        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 
     def _work_layer_shown(self) -> bool:
         """Pro モードで描けた工程の絵を置いたレイヤー（工程ごとの Pro のレイヤーか、前の版の作業用のレイヤー）が、今のキャンバスにあるか"""
@@ -361,14 +363,17 @@ class AiResultsMixin:
             return True
         return getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers
 
-    def _work_note(self) -> str:
-        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
+    def _work_note(self, hidden: bool = True) -> str:
+        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う。
+        hidden=False は隠したレイヤーを置かなかった回（1 枚目の絵が描ける前に止めた）。置いていないレイヤーを指さない"""
         live = self._pro_live() if hasattr(self, "_pro_live") else {}
         if live:
             names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
             return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
         if getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers:
             return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
+        if not hidden:
+            return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
     def _keep_stopped(self, got: dict, studio):
