@@ -389,6 +389,56 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
+def run_atarigen(out: Path, painter, kind: str, seeds, size) -> dict:
+    """線の絵の手の見本を増やす。Pro モードの描く工程をアタリまで流し（土台・サムネイル・アタリ）、模型が描いた本物のアタリと、
+    同じ構図の土台（色の絵）を残す。手の枠は土台の色の絵で探し（線の絵では手のひらの模型が手を見つけにくい）、同じ枠でアタリと土台の
+    両方を切り出す。目で見た判定は、残った切り出しを元の大きさで見て一度だけ付け、library/handqc/line に足す。
+    前の線の絵の見本は、土台から線を抜く処理（rough_from）で作った物で、模型が描き重ねたアタリとは線の出方が違った"""
+    from PIL import Image
+    from atelier.ai import phases
+    from atelier.ai.engine import Stopped
+    from atelier.qc import hand_check as handcheck
+    d = out / "atarigen"
+    d.mkdir(parents=True, exist_ok=True)
+    prompt = HAND_PROMPTS[kind]
+    rows = []
+    for seed in seeds:
+        name = f"{kind}-s{seed}"
+        got = {}
+        based = []
+
+        def confirm(i, phase, image, row):
+            if phase == "アタリ" and image is not None:
+                got["atari"] = image.copy()
+                raise Stopped("アタリまで描いた")   # 線画から後は描かない（見本はアタリと土台だけ）
+            return "go"
+        try:
+            done = phases.draw(painter, prompt, seed, size, d / f"work-{name}", say=lambda m: print(f"[atarigen] {m}", flush=True),
+                               checks=NoChecks, only_draw=True, on_base=based.append, confirm=confirm)
+            # 確かめ（confirm）を呼ばずに最後まで描いたときは、残ったアタリの工程の絵を使う
+            path = next((r.get("image") for r in done.get("phases", []) if r.get("phase") == "アタリ" and r.get("image")), None)
+            if path:
+                got["atari"] = Image.open(path).convert("RGB")
+        except Stopped:
+            pass
+        if "atari" not in got or not based:
+            print(f"ATARIGEN {name} アタリか土台を描けませんでした", flush=True)
+            continue
+        atari, base = got["atari"].convert("RGB"), based[0].convert("RGB")
+        if atari.size != base.size:
+            atari = atari.resize(base.size)
+        atari.save(d / f"{name}-atari.png")
+        base.save(d / f"{name}-base.png")
+        res = handcheck.check(base, asked=prompt)
+        for n, x in enumerate(res.get("hands", []), 1):
+            box = list(x["box"])
+            atari.crop(box).save(d / f"{name}-hand{n}-atari.png")
+            base.crop(box).save(d / f"{name}-hand{n}-base.png")
+            rows.append({"image": name, "hand": n, "box": box, "base_bad": list(x.get("bad", []))})
+            print("ATARIGEN " + json.dumps(rows[-1], ensure_ascii=False), flush=True)
+    return {"way": f"atarigen-{kind}", "rows": rows}
+
+
 def shown_log(t0: float):
     """窓（atelier/app/window/results_and_progress.py の show_preview）へ渡る絵を、届いた時刻と工程の名前で残す。
     土台の絵（BASE_TAG）と、線画より前の工程の絵（NO_PREVIEW）は窓が出さないので、出た物とは数えない"""
@@ -437,7 +487,7 @@ def run(out: Path):
                lambda: qcparts.fetch(only=["person", "parts"]))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         fetches = fetches[:1] if "pixels" in ways else ()
-    elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
+    elif all(w_.startswith(("handgen-", "atarigen-")) for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
         fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
@@ -458,6 +508,11 @@ def run(out: Path):
         if way.startswith("handgen-"):
             seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
             result["runs"].append(run_handgen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way.startswith("atarigen-"):
+            seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
+            result["runs"].append(run_atarigen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way == "handqc":
