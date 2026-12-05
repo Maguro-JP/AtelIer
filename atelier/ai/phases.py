@@ -369,6 +369,7 @@ def _compare_severity(flaws) -> float:
 
 
 REGION_KIND = {"手": "hand", "足": "foot", "顔": "face"}   # 検品の枠の種類（hand_check.bad_regions）と項目の対応
+BLAME_SPAN = 0.5   # 責任の判定で手・足・顔の枠を広げる幅（枠の長い辺に対する割合。私の推測）
 
 
 def _changed_box(before, after):
@@ -395,7 +396,10 @@ def _blame_far(changed, regions, margin=GROW) -> bool:
     x0, y0, x1, y1 = changed
     for box, _kind in regions:
         bx0, by0, bx1, by1 = (float(v) for v in list(box)[:4])
-        if bx0 - margin < x1 and x0 < bx1 + margin and by0 - margin < y1 and y0 < by1 + margin:
+        # 検品の枠は実際の手より小さいことがある（指先が枠の外に出る）。枠の大きさに見合う幅で広げ、
+        # 枠の近くを変えた直しは今までどおり責任を問う（margin は小さい枠の下限）
+        m = max(float(margin), BLAME_SPAN * max(bx1 - bx0, by1 - by0))
+        if bx0 - m < x1 and x0 < bx1 + m and by0 - m < y1 and y0 < by1 + m:
             return False
     return True
 

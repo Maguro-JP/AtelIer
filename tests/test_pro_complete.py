@@ -71,6 +71,17 @@ class BlameOutsideTheMendTest(unittest.TestCase):
         self.assertFalse(_blame_far((10, 20, 30, 40), []))   # 場所が分からない: 今までどおり責任を問う
         self.assertFalse(_blame_far(None, [[(60, 70, 80, 90), "hand"]]))   # 変えた所が分からない: 責任を問う
 
+    def test_small_hand_box_still_blames_a_mend_near_the_hand(self):
+        """手の検品の枠は実際の手より小さいことがある（指先が枠の外に出る）。枠の大きさに見合う幅で広げて確かめ、
+        GROW の 12 画素を超えても手の近くを変えた直しは、今までどおり壊した直しとして戻す"""
+        from atelier.ai.phases import _blame_far
+        hand = [[(100, 100, 160, 160), "hand"]]   # 60 画素の手の枠
+        self.assertFalse(_blame_far((180, 100, 200, 160), hand))   # 枠の右 20 画素: 枠の外の指先に掛かりうる
+        self.assertTrue(_blame_far((240, 100, 260, 160), hand))    # 枠の右 80 画素: 離れている
+        small = [[(100, 100, 110, 110), "hand"]]   # 10 画素の小さい枠は、GROW の 12 画素が下限
+        self.assertFalse(_blame_far((115, 100, 130, 110), small))   # 枠の右 5 画素: 責任を問う
+        self.assertTrue(_blame_far((125, 100, 130, 110), small))    # 枠の右 15 画素: 離れている
+
 
 if __name__ == "__main__":
     unittest.main()
