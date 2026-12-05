@@ -2286,10 +2286,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if len(regs) == 2:
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "eye_color", "regions": regs})]
         if item == "透け":
-            # 透けた脚は、脚と背景の境の画素だけを暗くして輪郭を戻す（純粋な操作）。模型で脚を描き直すと仕上げの絵の形を崩す
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "see_through"]
-            if regs:
+            if regs and strong_lines:
+                # 線を強調する画風: 脚と背景の境に滑らかな輪郭線を戻す（純粋な操作）。模型で脚を描き直すと仕上げの絵の形を崩す
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "see_through", "regions": regs})]
+            if regs:
+                # 線を強調しない画風では、線は下絵で、色で消えてよい（利用者の決まり）。輪郭線を描き足さず、
+                # 透けた所の囲みの中だけを描き直して脚を塗り直す。前は塗りの絵にも黒い線を描き足して絵を壊した（帳簿 B-147）
+                return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "boxes", "regions": regs})]
         if item in ("ゴミ", "色のにじみ"):
             # ゴミ・にじみは、検品の枠の中を紙の色で消す（模型で描き直さない）
             kind = "dust" if item == "ゴミ" else "bleed"

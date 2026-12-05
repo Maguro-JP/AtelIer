@@ -125,7 +125,7 @@ def tearDownModule():
     _THUMB.stop()
 
 
-def run_flow(ghost=True):
+def run_flow(ghost=True, prompt="1girl, red scarf"):
     class P(ScenePainter):
         pass
     P.scene = staticmethod(lambda size: scene(size, ghost=ghost)[0])
@@ -133,7 +133,7 @@ def run_flow(ghost=True):
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
             mock.patch.object(pt, "parts", side_effect=lambda image: scene(image.size, ghost=ghost)[1]):
-        got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+        got = phases.draw(P(), prompt, 5, (64, 96), Path(d) / "k",
                           say=lambda m: None, checks=make_checks())
     return got
 
@@ -147,9 +147,10 @@ class SeeThroughFlowTest(unittest.TestCase):
         self.assertFalse(any("透け" in x for x in got["left"]), f"透けが残った崩れに残っている: {got['left']}")
 
     def test_unfixable_see_through_still_finishes(self):
-        # 直しが絵を変えられない（尽きた）ときも、工程は止まらず最後まで進み、崩れは知らせて残る
+        # 直しが絵を変えられない（尽きた）ときも、工程は止まらず最後まで進み、崩れは知らせて残る。
+        # 輪郭線を戻す直し（outline_legs）は線を強調する画風のときだけ使うので、その画風の頼みで見る（帳簿 B-147）
         with mock.patch.object(pt, "outline_legs", side_effect=lambda image, boxes, parts_arr=None: (image, 0)):
-            got = run_flow()
+            got = run_flow(prompt="1girl, red scarf, manga")
         self.assertEqual(len(got["phases"]), len(phases.PHASES))
         self.assertTrue(any("透け" in x for x in got["left"]))
         self.assertFalse(got["complete"])

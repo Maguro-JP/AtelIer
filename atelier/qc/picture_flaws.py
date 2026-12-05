@@ -11,7 +11,13 @@ LEGS = (12, 13)   # 部位分け（tools/gen/edit.py の LABELS）の左脚・�
 BACKGROUND = 0
 
 SEE_THROUGH_LINE = 12      # 脚の縁の暗さ（縁の両側の暗い方 - 縁の一番暗い画素）がこれ未満なら、縁に輪郭線が無い
-SEE_THROUGH_COLOR = 45     # 脚の内側と外側（背景）の色の差がこれ未満なら、脚の色が背景に溶けている
+SEE_THROUGH_COLOR = 45     # 背景の模様が脚の中に続いているとき、脚の内側と外側（背景）の色の差がこれ未満なら透けている
+SEE_THROUGH_FLAT = 25      # 模様の続きが無いときは、色の差がこれ未満（脚と背景がほぼ同じ色）のときだけ透けと見る。
+# 輪郭線の無い塗りの絵で、肌色の脚が近い色の壁の前に立つだけの絵（本物の絵で色の差の 5〜95 百分位が 25〜43、中央 36）を透けと読み、
+# 直しが脚の縁に階段の黒い線を描き足して絵を壊した（帳簿 B-147）。線は下絵で、塗りの絵に輪郭線が無いのは崩れではない
+SEE_THROUGH_PATTERN = 2.0  # 縁の外側（背景）の細かな模様の強さ（明るさの高い周波の平均）がこれ以上なら、背景に模様がある
+SEE_THROUGH_CARRY = 0.35   # 縁の内側（脚）にも、外側の模様の強さのこの割合以上の模様があれば、背景の模様が脚の中に続いている
+# （半分透けた脚では、模様の強さは半分ほどになり、ぼけでさらに下がる）
 SEE_THROUGH_BAND = 0.035   # 縁を縦にこの高さ（絵の高さの割合）の帯に分けて見る
 SEE_THROUGH_SHARE = 0.5    # 帯の縁のうち、輪郭も色の差も無い縁がこの割合以上なら、その帯は透けている
 SEE_THROUGH_RUN = 0.05     # 透けた帯が続く高さ（絵の高さの割合）がこれ以上なら崩れ
@@ -34,7 +40,8 @@ EYE_COLOR_MOST = 40        # 左右の瞳の色（中央値）の差がこれを
 
 
 def see_through(image, parts) -> dict:
-    """脚が透けて背景が見える所。脚と背景の境の縁で、輪郭線も無く、脚の色が背景の色に近い縁が、縦に続く所を探す。
+    """脚が透けて背景が見える所。脚と背景の境の縁で、輪郭線も無く、脚の色が背景とほぼ同じか、背景の模様（線・柄）が
+    脚の中に続いていて色も近い縁が、縦に続く所を探す。輪郭線が無いだけ・色が近いだけの縁は透けにしない（塗りの絵の普通の脚）。
     返すのは {"readable", "run", "box", "share"}。run は透けた帯が続く高さ（画素）、box はその所の枠"""
     import numpy as np
     from scipy import ndimage
@@ -64,6 +71,18 @@ def see_through(image, parts) -> dict:
     ls, ln = local_mean(inner)
     bs, bn = local_mean(outer)
     darkest = ndimage.minimum_filter(a.mean(2), size=5)
+    lum = a.mean(2)
+    fine = np.abs(lum - ndimage.gaussian_filter(lum, 1.5))   # 細かな模様（線・柄）の強さ
+
+    def local_avg(mask, value):
+        s_ = ndimage.uniform_filter(np.where(mask, value, 0), size=k)
+        n_ = ndimage.uniform_filter(mask.astype(np.float32), size=k)
+        return s_ / np.maximum(n_, 1e-6)
+    tin, tout = local_avg(inner, fine), local_avg(outer, fine)
+    # 背景の模様そのものの暗い点。模様のある背景では、縁の近くの一番暗い画素が模様の線になり、輪郭線が有ると読み違える。
+    # 模様が脚の中に続いているかを見るときは、背景の模様の分を差し引いて縁の暗さを見る
+    dip = ndimage.uniform_filter(lum, 5) - ndimage.minimum_filter(lum, size=5)
+    dip_out = local_avg(outer, dip)
     ys, xs = np.nonzero(edge)
     ok = (ln[ys, xs] > 0.03) & (bn[ys, xs] > 0.03)
     ys, xs = ys[ok], xs[ok]
@@ -73,7 +92,10 @@ def see_through(image, parts) -> dict:
     outside = bs[ys, xs] / bn[ys, xs, None]
     color = np.sqrt(((inside - outside) ** 2).sum(1))
     line = np.minimum(inside.mean(1), outside.mean(1)) - darkest[ys, xs]
-    weak = (line < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR)
+    carried = (tout[ys, xs] >= SEE_THROUGH_PATTERN) & (tin[ys, xs] >= tout[ys, xs] * SEE_THROUGH_CARRY)
+    flat_weak = (line < SEE_THROUGH_LINE) & (color < SEE_THROUGH_FLAT)
+    carried_weak = carried & (line - dip_out[ys, xs] < SEE_THROUGH_LINE) & (color < SEE_THROUGH_COLOR)
+    weak = flat_weak | carried_weak
     h = a.shape[0]
     band = max(4, int(h * SEE_THROUGH_BAND))
     bad_bands = []
