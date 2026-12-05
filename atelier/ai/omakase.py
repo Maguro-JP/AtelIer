@@ -484,6 +484,11 @@ def _compose_two(studio, text, seed, two, size, say):
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
     keep = studio.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}"
+    # 段は別の処理で模型を読むので、前の頼みで読んだ模型（直しの模型など）を先に降ろしてメモリを渡す。
+    # 持ったままだと数 GB の模型と段の模型を同時に置くことになり、子の処理がメモリ不足で落ちるか極端に遅くなる
+    # （engine.Studio._draw_two と同じ順）
+    if hasattr(studio.painter, "unload"):
+        studio.painter.unload()
     path = twostage.run_stages(sentence, tags, seed, comp.repo, render.repo, tuple(size or (832, 1216)), keep,
                                twostage.VARIANTS[0], say=say, stopped=lambda: getattr(studio.painter, "stop", False),
                                negative=avoid)
