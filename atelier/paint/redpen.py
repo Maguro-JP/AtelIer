@@ -35,9 +35,10 @@ class RedPen(QGraphicsItem):
         self.size = (0, 0)
         # 元に戻した操作（やり直すで戻す）。どれも最後の値に、その時の絵のやり直すの一番上の番号（_at(1)）を持つ
         self.undone: list[tuple] = []
-        # 印の操作の並び。("add", …) は足した印、("rm", 番号, 点, 指示, 形, …) は 1 つずつ消した印、
-        # ("clear", 印, 指示, 形, 隠す, …) は全部消した印、("text", 番号, 前の指示, …) は書き直した指示。
+        # 印の操作の並び。("add", …) は足した印、("rm", 番号, 点, 指示, 形, 続き, …) は 1 つずつ消した印、
+        # ("clear", 印, 指示, 形, 隠す, 続き, …) は全部消した印、("text", 番号, 前の指示, …) は書き直した指示。
         # どれも最後の値に、その時の絵の元に戻すの一番上の番号（_at(0)）を持つ。
+        # 続き（True）は、すぐ下の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作であること（joined）。
         # 元に戻すは最後の操作を戻す。前は最後の印を外すだけで、消した印は戻らず、残っていた別の印まで消えた
         self.ops: list[tuple] = []
         # 絵の元に戻す・やり直すの一番上の番号（無ければ None）を返す。キャンバスが渡す。
@@ -179,6 +180,15 @@ class RedPen(QGraphicsItem):
         top = self._at(1)
         return bool(self.undone) and (top is None or self.undone[-1][-1] == top)
 
+    def joined(self) -> bool:
+        """最後の印の操作が、すぐ下の絵の操作と合わせて 1 つの操作か（直しのレイヤーを置いて印を消した操作。
+        元に戻す 1 回で、印を戻して直しのレイヤーも外す）"""
+        return bool(self.ops) and self.ops[-1][0] in ("rm", "clear") and self.ops[-1][-2] is True
+
+    def redo_joined(self) -> bool:
+        """最後に元に戻した印の操作が、絵の操作と合わせて 1 つの操作か（やり直す 1 回で、直しのレイヤーを戻して印も消す）"""
+        return bool(self.undone) and self.undone[-1][0] in ("remove", "clear") and self.undone[-1][-2] is True
+
     def undo(self) -> bool:
         """最後の操作を戻す。1 つずつ消した・全部消した直後なら消した印を戻し、指示を書き直した直後なら前の指示に戻し、
         そうでなければ最後の印を外す（やり直すで戻せる）"""
@@ -192,17 +202,17 @@ class RedPen(QGraphicsItem):
             self._changed()
             return True
         if last[0] == "clear":
-            _k, marks, texts, shapes, hidden, _a = last
+            _k, marks, texts, shapes, hidden, join, _a = last
             self._fill_shapes()
             while len(self.hidden) < len(self.marks):
                 self.hidden.append(False)
             self.marks[:0], self.texts[:0], self.shapes[:0], self.hidden[:0] = marks, texts, shapes, hidden
-            self.undone.append(("clear", self._at(1)))
+            self.undone.append(("clear", join, self._at(1)))
             self.update()
             self._changed()
             return True
         if last[0] == "rm":
-            _k, n, pts, note, shape, _a = last
+            _k, n, pts, note, shape, join, _a = last
             n = min(n, len(self.marks) + 1)
             self._fill_shapes()
             self.marks.insert(n - 1, pts)
@@ -211,7 +221,7 @@ class RedPen(QGraphicsItem):
             while len(self.hidden) < len(self.marks) - 1:
                 self.hidden.append(False)
             self.hidden.insert(n - 1, False)
-            self.undone.append(("remove", n, self._at(1)))
+            self.undone.append(("remove", n, join, self._at(1)))
             self.update()
             self._changed()
             return True
@@ -229,12 +239,12 @@ class RedPen(QGraphicsItem):
             return False
         kind = self.undone[-1][0]
         if kind == "remove":   # 戻した「1 つ消す」をもう一度消す
-            _k, n, _a = self.undone.pop()
-            self.remove(n, keep_undone=True)
+            _k, n, join, _a = self.undone.pop()
+            self.remove(n, keep_undone=True, join=join)
             return True
         if kind == "clear":    # 戻した「全部消す」をもう一度消す
-            self.undone.pop()
-            self.remove_all(keep_undone=True)
+            _k, join, _a = self.undone.pop()
+            self.remove_all(keep_undone=True, join=join)
             return True
         if kind == "text":     # 戻した指示の書き直しをもう一度書く
             _k, n, note, _a = self.undone.pop()
@@ -252,24 +262,26 @@ class RedPen(QGraphicsItem):
         self._changed()
         return True
 
-    def remove(self, n: int, keep_undone: bool = False):
+    def remove(self, n: int, keep_undone: bool = False, join: bool = False):
         """番号 n（1 から）の印だけを消す。元に戻すで戻せる。
         新しい操作なので、元に戻した印の控えを切る（keep_undone はやり直すで消し直すとき）。
-        切らないと、1 つ消したあとのやり直すで、前に元に戻した印が戻った"""
+        切らないと、1 つ消したあとのやり直すで、前に元に戻した印が戻った。
+        join は、直前の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作にするとき"""
         if 1 <= n <= len(self.marks):
             if not keep_undone:
                 self._new_op()
             self._fill_shapes()
-            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1), self._at(0)))
+            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1), join, self._at(0)))
             if n - 1 < len(self.hidden):   # 隠す印の並びが短いときに消すと、ここで落ちていた
                 self.hidden.pop(n - 1)
             self.focus = 0
             self.update()
             self._changed()
 
-    def remove_all(self, keep_undone: bool = False):
+    def remove_all(self, keep_undone: bool = False, join: bool = False):
         """印を全部消す（利用者の「赤ペンの印を全部消す」）。1 つの操作として覚え、元に戻すで印と指示が全部戻り、
-        やり直すでまた消える。前は clear で消していたので元に戻すの記録が無く、元に戻すが代わりに絵の操作を戻していた"""
+        やり直すでまた消える。前は clear で消していたので元に戻すの記録が無く、元に戻すが代わりに絵の操作を戻していた。
+        join は、直前の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作にするとき"""
         if not self.marks:
             return
         self._fill_shapes()
@@ -277,7 +289,7 @@ class RedPen(QGraphicsItem):
             self.hidden.append(False)
         if not keep_undone:
             self._new_op()
-        self.ops.append(("clear", list(self.marks), list(self.texts), list(self.shapes), list(self.hidden), self._at(0)))
+        self.ops.append(("clear", list(self.marks), list(self.texts), list(self.shapes), list(self.hidden), join, self._at(0)))
         self.marks.clear()
         self.texts.clear()
         self.shapes.clear()

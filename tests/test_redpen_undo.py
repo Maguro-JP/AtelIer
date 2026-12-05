@@ -294,30 +294,74 @@ class RedPenUndoTest(unittest.TestCase):
         self.assertEqual(self.state(), marked, "印を足したあとのやり直すで、前に元に戻した絵の操作がやり直された")
 
     def test_marks_cleared_by_fix_undo_in_order(self):
-        """直しのレイヤーを置いて印を消したあと（筆の道具）、元に戻すで消した印が戻り、もう 1 回で直しのレイヤーが外れる。
-        やり直すは直しのレイヤー、印を消す、の順にやり直し、直しのレイヤーの上に消えた印が戻らない"""
+        """直しのレイヤーを置いて印を消すことは 1 つの操作。筆の道具のまま元に戻す 1 回で、直しのレイヤーが外れて印と指示が戻り、
+        やり直す 1 回で直しのレイヤーが戻って印がまた消える（直しのレイヤーの上に消えた印が戻らない）。
+        印を消すことを別の操作にすると、1 回目の元に戻すは印だけを戻し、直しのレイヤーは 2 回目まで外れなかった。
+        直しを外したあとの元に戻すは、印の操作を新しい方から戻していく（印の記録が残っている。最後は印 2 の指示を書いた操作）"""
         self.open_and_add_layer()
         self.draw_marks(2)
         self.w.tool_actions["pen"].trigger()
         self.pump()
         before = self.state()
-        png = self.d / "fix.png"
-        figure((160, 120)).save(png)
-        self.w._fix_only = 0
-        self.w._apply_fix(str(png))   # 直しの結果を受け取った所（直した所だけのレイヤーにして置き、印を消す）
-        self.pump()
-        fixed = self.state()
+        fixed = self.fix(before)
         self.assertEqual(fixed, (0, [], before[2] + 1, before[3] + 1))
         self.undo()
-        self.assertEqual(self.state(), (2, NOTES, before[2] + 1, before[3] + 1), "直しのあとの元に戻すで、消した印が戻らない")
-        self.undo()
-        self.assertEqual(self.state(), before, "元に戻す 2 回で、直しのレイヤーが外れない")
+        self.assertEqual(self.state(), before, "直しのあとの元に戻す 1 回で、直しのレイヤーが外れて印が戻らない")
         self.redo()
-        self.assertEqual(self.state(), (2, NOTES, before[2] + 1, before[3] + 1), "やり直すで、直しのレイヤーが戻らない")
-        self.redo()
-        self.assertEqual(self.state(), fixed, "やり直すで、印がまた消えない")
+        self.assertEqual(self.state(), fixed, "やり直す 1 回で、直しのレイヤーが戻って印が消えない")
         self.redo()
         self.assertEqual(self.state(), fixed, "直しのレイヤーの上に、消えたはずの印がやり直すで戻った")
+        self.undo()
+        self.assertEqual(self.state(), before, "やり直したあとの元に戻す 1 回で、直しのレイヤーが外れて印が戻らない")
+        self.undo()
+        self.assertEqual(self.state(), (2, [NOTES[0], ""], before[2], before[3]),
+                         "直しを外したあとの元に戻すで、最後の印の操作（印 2 の指示）が戻らない")
+
+    def test_fix_only_one_mark_undo_at_once(self):
+        """印 1 つだけを直したとき（印の右クリックの「直す」）も、直しのレイヤーを置いてその印を消すことは 1 つの操作。
+        筆の道具のまま元に戻す 1 回で、直しのレイヤーが外れて消した印が戻り、やり直す 1 回で両方が進む"""
+        self.open_and_add_layer()
+        self.draw_marks(2)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        before = self.state()
+        self.w._begin_fix_only(1)   # 印 1 だけを直す（ほかの印は隠す）
+        fixed = self.fix(before, only=1)
+        self.assertEqual(fixed, (1, NOTES[1:], before[2] + 1, before[3] + 1))
+        self.assertEqual(self.c.redpen.hidden, [False], "直したあとに、隠したほかの印が戻らない")
+        self.undo()
+        self.assertEqual(self.state(), before, "印 1 つの直しのあとの元に戻す 1 回で、直しのレイヤーが外れて印が戻らない")
+        self.redo()
+        self.assertEqual(self.state(), fixed, "やり直す 1 回で、直しのレイヤーが戻って印が消えない")
+
+    def test_fix_to_new_file_keeps_clearing_marks_its_own_step(self):
+        """直しを別ファイルで開くとき（このキャンバスに直しのレイヤーを置かない）は、印を消すことだけが操作になる。
+        元に戻す 1 回で印が戻り、前の絵の操作（足したレイヤー）は戻さない"""
+        self.open_and_add_layer()
+        self.draw_marks(2)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        before = self.state()
+        opened = []
+        store, old = self.w.settings.store, self.w.settings.store.value("result_place")
+        self.addCleanup(lambda: store.remove("result_place") if old is None else store.setValue("result_place", old))
+        self.w.settings.set("result_place", "別ファイル")
+        self.w.open_in_new_file = opened.append   # 別のウィンドウは開かない（開く絵の道だけを見る）
+        fixed = self.fix(before)
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(fixed, (0, [], before[2], before[3]))
+        self.undo()
+        self.assertEqual(self.state(), before, "別ファイルの直しのあとの元に戻すで、印が戻らないか前の絵の操作が戻った")
+
+    def fix(self, before, only=0):
+        """直しの結果を受け取った所（直した所だけのレイヤーにして置き、印を消す）を通し、そのあとの state を返す"""
+        png = self.d / "fix.png"
+        figure((160, 120)).save(png)
+        if not only:
+            self.w._fix_only = 0
+        self.w._apply_fix(str(png))
+        self.pump()
+        return self.state()
 
     def test_mark_records_do_not_hold_dropped_pictures(self):
         """元に戻すのメモリの上限（UNDO_BYTES）で捨てた絵の記録を、印の操作の記録が持ち続けない。

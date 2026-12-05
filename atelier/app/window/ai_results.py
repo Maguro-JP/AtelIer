@@ -345,6 +345,7 @@ class AiResultsMixin:
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
+        top = self.canvas.undo_stack[-1] if self.canvas.undo_stack else None   # 直しのレイヤーを置いたかを、絵の操作が増えたかで見る
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
@@ -354,16 +355,19 @@ class AiResultsMixin:
         finally:
             if self.settings.get("result_place") != "別ファイル":   # 別ファイルで開くときは、開く側がこの絵を読む
                 Path(path).unlink(missing_ok=True)   # 置いたあとは保存先にも残さない（絵はレイヤーの中にある）
-        # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる
+        # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる。
+        # 直しのレイヤーを置いたときは、置くことと印を消すことを 1 つの操作にする（元に戻す 1 回で直しのレイヤーが外れて印と指示が戻り、
+        # やり直す 1 回で両方が進む）。印を消すことを別の操作にすると、元に戻す 1 回では印だけが戻り、直しのレイヤーが残った。
+        # 置かなかったとき（別ファイルで開いた・置けなかった）は、印を消すことだけを 1 つの操作にする（前の絵の操作とつなげない）
+        placed = bool(self.canvas.undo_stack) and self.canvas.undo_stack[-1] is not top
         only = getattr(self, "_fix_only", 0)
         if only:   # 印 1 つだけを直したときは、その印だけを消してほかの印を戻す
-            self.canvas.redpen.remove(only)
+            self.canvas.redpen.remove(only, join=placed)
             self._end_fix_only(removed=only)
         else:
-            # 直しのレイヤーの後の 1 つの操作として全部消す（元に戻す 1 回で印と指示が戻る）。
-            # 前は印を 1 つずつ元に戻して消していたので、印がやり直すの控えに入り、元に戻すでは戻らず、
+            # 印を 1 つずつ元に戻して消すと、印がやり直すの控えに入り、元に戻すでは戻らず、
             # やり直すで直しのレイヤーの上に消えたはずの印が戻った
-            self.canvas.redpen.remove_all()
+            self.canvas.redpen.remove_all(join=placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

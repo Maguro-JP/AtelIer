@@ -892,7 +892,13 @@ class Canvas(QGraphicsView):
         # 記録の無い印（作業ファイルから開いた印）は、今までどおり赤ペンの道具のときだけ外す
         pen = self.redpen
         if pen.ahead() or (not pen.ops and self.tool == "redpen" and pen.marks):
+            joined = pen.joined()
             if pen.undo():
+                # 直しのレイヤーを置いて印を消した操作は 1 つの操作なので、印を戻したら直しのレイヤーも外す。
+                # 別の操作にすると、1 回目の元に戻すは印だけを戻し、直しのレイヤーは 2 回目まで外れなかった
+                if joined and self.undo_stack:
+                    self._apply(self.undo_stack.pop(), self.redo_stack)
+                    self.redo_names.append(self.undo_names.pop())
                 self.history_changed.emit()
                 return
         if self.undo_stack:
@@ -907,6 +913,9 @@ class Canvas(QGraphicsView):
         if self.redo_stack:
             self._apply(self.redo_stack.pop(), self.undo_stack)
             self.undo_names.append(self.redo_names.pop())
+            # 直しのレイヤーを戻したら、合わせて 1 つの操作だった印の片付けもやり直す（やり直す 1 回で両方が進む）
+            if self.redpen.redo_ahead() and self.redpen.redo_joined():
+                self.redpen.redo()
             self.history_changed.emit()
 
     def go_to(self, done: int):
