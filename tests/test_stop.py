@@ -169,7 +169,8 @@ class EmergencyStopTest(unittest.TestCase):
                 image = Image.new("RGB", (96, 96), "white")
                 ImageDraw.Draw(image).ellipse((20, 20, 75, 75), fill="navy")
                 image.save(result)
-                w.put_result(str(result), "完成した絵", replace=True)
+                # 筆で見せるのは Pro モードで描いている回の結果だけ（窓の place が reveal を立てて置く）
+                w.put_result(str(result), "完成した絵", replace=True, reveal=True)
                 w._end("描きました")
                 player = w._phase_player
                 self.assertTrue(player.active())

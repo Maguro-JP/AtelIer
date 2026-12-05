@@ -80,6 +80,12 @@ class RefineThumbTest(unittest.TestCase):
     def test_refine_output_not_in_popup_thumb(self):
         from atelier.ai.engine import REFINE_TAG
         w = self.make_window()
+        # refine の完成した出力は、Pro モードの線画の工程から届く。窓を Pro モードで描いている最中の形にする
+        # （描く仕事が裏で動いていて、描き手が工程に分けて描いている）。筆で見せるのは Pro モードで描いている回だけ
+        w.job = w._worker = object()
+        w.job_kind = "draw"
+        w.studio.last_phase_keep = w.studio.out / "phases"
+        self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
         im = solid((220, 40, 40))
         im.info[REFINE_TAG] = True
         w.show_preview(im)

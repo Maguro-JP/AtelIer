@@ -150,6 +150,9 @@ class Job(QObject):
                                 on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta, resume=self.resume, **extra)
         self._stopped()
         preload(path)   # 置くときに画面の糸で絵を読まないよう、ここ（裏の糸）で先に読む
+        # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
+        # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある
+        self.phased = bool(getattr(self.studio, "last_phases", None))
         self.one.emit(prompt, str(path))
 
     def _draw_all(self):

@@ -146,8 +146,9 @@ class BrushRevealTest(unittest.TestCase):
 
 class MidDrawBrushTest(unittest.TestCase):
     def test_mid_preview_moves_the_brush(self):
-        """描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
-        前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった"""
+        """Pro モードで描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
+        前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった。
+        Pro モードで描いている回でなければ、途中の絵は筆を通さず、重ね絵でそのまま出す"""
         from tempfile import TemporaryDirectory
 
         from tests.test_uifix import app, spin
@@ -156,6 +157,14 @@ class MidDrawBrushTest(unittest.TestCase):
             w = window(d)
             w.thread = object()   # 描いている最中にする（無ければ途中の絵は捨てられる）
             try:
+                w.show_preview(line_art())
+                player = getattr(w, "_phase_player", None)
+                self.assertFalse(player is not None and player.active(), "Pro モードの回ではない途中の絵を筆で見せている")
+                self.assertTrue(w.canvas.overlay.isVisible())   # 途中の絵は重ね絵でそのまま出ている
+                # Pro モードで描いている最中にする（描く仕事が裏で動いていて、描き手が工程に分けて描いている）
+                w.job = w._worker = object()
+                w.job_kind = "draw"
+                w.studio.last_phase_keep = Path(d) / "phases"
                 w.show_preview(line_art())
                 player = getattr(w, "_phase_player", None)
                 self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う

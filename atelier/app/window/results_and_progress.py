@@ -20,7 +20,8 @@ class ResultsAndProgressMixin:
 
     def show_preview(self, img):
         """AI が描いている途中の絵を、工程ごとにキャンバスの上に重ねて見せ、タイムラプスにも残す。
-        描き終えたあとに遅れて届いた途中の絵は捨てる（仕上がった絵を隠さない）"""
+        描き終えたあとに遅れて届いた途中の絵は捨てる（仕上がった絵を隠さない）。
+        筆で描き込む様子を見せるのは Pro モードで描いている回だけ。ほかの回の途中の絵は、重ね絵でそのまま出す"""
         if self.thread is None:
             return
         from atelier.ai.phases import BASE_TAG
@@ -41,10 +42,16 @@ class ResultsAndProgressMixin:
             # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない
             self.progress_popup.set_thumb(q)
             return
-        # 描いている途中の絵も筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
+        pro = self._pro_drawing()
+        if not pro:
+            # AI モード・Select モード・直しの途中の絵は、筆を通さずに重ね絵でそのまま出す（魅せるのは Pro モードだけ）。
+            # 前の Pro モードの回の筆がまだ動いていれば終わらせる（残すと、筆の次のコマがこの途中の絵を上書きする）
+            self._reveal_end()
+            self.canvas.show_overlay(q)
+        # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
         player = getattr(self, "_phase_player", None)
-        if player is not None and player.active():
+        if not pro or (player is not None and player.active()):
             pass
         else:
             try:
@@ -127,19 +134,48 @@ class ResultsAndProgressMixin:
         # 隅の小さい絵で出来上がった工程の絵が先に見え、描き上がっていない絵が見えたことになった
         self.recorder.add(img)
 
-    def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False) -> bool:
+    def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False, reveal: bool = False) -> bool:
         """AI の結果を置く。設定「AI の結果の置き場」が「別ファイル」なら新しい作業ファイル（別のウィンドウ）で開き、
-        今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置いて選ぶ。キャンバスに置いたら True"""
+        今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置いて選ぶ。キャンバスに置いたら True。
+        結果は筆を通さず、置いた所でそのままキャンバスに出す（加工・修正・AI モード・Select モード）。
+        reveal は Pro モードで描いている回の描いた絵だけ（place が立てる）で、置く前の絵から筆で描き込む様子を見せる"""
         if self.settings.get("result_place") == "別ファイル":
             self.open_in_new_file(path)
             return False
-        before = self._reveal_start()
-        self.canvas.place_result(path, name, replace=replace, whole=whole)
-        self._reveal_placed(before)
+        if reveal:
+            before = self._reveal_start()
+            self.canvas.place_result(path, name, replace=replace, whole=whole)
+            self._reveal_placed(before)
+        else:
+            self._reveal_end()
+            self.canvas.place_result(path, name, replace=replace, whole=whole)
         return True
 
+    def _pro_drawing(self) -> bool:
+        """今の回が、Pro モード（工程に分けて描く）で描いている回か。筆で描き込む見せ方（brush_reveal）を動かすのはこの回だけ。
+        裏で動いているのが描く仕事（Job の「描く」）で、その描き手がこの回を工程に分けて描いている・描いたとき（工程の記録が
+        ある）だけ True。描き方の設定は見ない。設定が Pro モードでも、ラフ・参考画像から描く回は 1 回で描くので False。
+        直し（赤ペン）・ちびキャラ・加工の裏の処理・描き終えたあとも False（描き手に残った前の回の工程の記録では True にしない）。
+        枚数が 2 枚以上の回は、次の枚を描き始めると描き手の記録が戻る。前の枚を工程に分けて描いたこと（Job の phased）も見る"""
+        job = getattr(self, "job", None)
+        if self.thread is None or job is None or getattr(self, "_worker", None) is not job or getattr(self, "job_kind", None) != "draw":
+            return False
+        studio = getattr(self, "job_studio", None) or self.studio
+        return (getattr(job, "phased", False) is True or getattr(studio, "last_phase_keep", None) is not None
+                or bool(getattr(studio, "last_phases", None)))
+
+    def _reveal_end(self):
+        """筆を通さない結果・途中の絵を出す前に呼ぶ。前の Pro モードの回の筆がまだ動いていれば見せ終え、
+        残っている重ね絵（置く前の覆い、見せ終えた途中の絵）も外す。残すと、置いた結果が重ね絵の下に隠れる"""
+        player = getattr(self, "_phase_player", None)
+        if player is not None:
+            player.finish()
+            player.shown = None   # 外した重ね絵を、次の見せ方の出発点にしない
+        self.canvas.show_overlay(None)
+
     def _reveal_start(self):
-        """置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする。
+        """Pro モードで描いている回の結果を置く前に呼ぶ（put_result の reveal）。
+        置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする。
         見せ方が止まっているときは、置く前にその絵で重ね絵を覆っておく。置く処理の途中で
         画面やレイヤーの欄の更新が走っても、置いた完成絵が先に出ないようにするため"""
         try:
@@ -159,8 +195,8 @@ class ResultsAndProgressMixin:
             return None
 
     def _reveal_placed(self, before):
-        """加工・修正・描いた絵を置いたあと、置く前の絵から筆（消すときは消しゴム）で描き込む様子を見せる。
-        前は加工と修正の結果がいきなり出て、描く動きが見えなかった。絵はもうレイヤーにあるので、見せ終えたら重ね絵を外す"""
+        """Pro モードで描いている回の結果を置いたあと、置く前の絵から筆（消すときは消しゴム）で描き込む様子を見せる。
+        絵はもうレイヤーにあるので、見せ終えたら重ね絵を外す。加工・修正・AI モードの結果はここを通さない（そのまま出す）"""
         try:
             from atelier.app.window.image_convert import qimage_to_pil
             from atelier.paint.brush_reveal import Player
@@ -225,18 +261,19 @@ class ResultsAndProgressMixin:
     def place(self, path: str):
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。
         キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる"""
+        reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、Pro モードで描いている回の結果だけ
         if self.mode.currentIndex() == 0:
             # 新しく描いた絵は、いつも同じ形で置く（キャンバスを置き換え、前の状態は元に戻すで戻せる）。
             # 前は、キャンバスの状態で置き換えたり上に重ねたりが変わり、大きさの違う絵が重なった
             self.work_save()   # 前の絵の作業を残してから置き換える
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
-            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True):
+            if self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
-            self.put_result(path, f"AI の絵 {len(self.images)}")
+            self.put_result(path, f"AI の絵 {len(self.images)}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path
         self._fix_from = path   # 赤ペンで直すときに、この絵を描いたときの言葉を渡す
