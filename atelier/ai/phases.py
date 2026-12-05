@@ -149,9 +149,11 @@ COVERAGE_MORE = 0.02  # 下塗り: 紙の色のままの割合が、土台より
 COVERAGE_MOST = 0.10  # 下塗り: 主役の輪郭の内側で紙の色のままの割合がこれを超えたら、塗り残し（私の推測）
 LINE_FAT_MOST = 0.5    # 下塗り: 描き重ねで線のすぐ外側に増えた暗い画素が、線の画素のこの割合を超えたら、線が太ったとみる（私の推測）
 LINE_KEPT_DROP = 0.03  # 線画から後の工程の出口: 清書の線が残る割合（pt.line_kept）が入り口の絵よりこれだけ下がったら、その工程の出力を採らない（私の推測）
+LINE_SMEAR_MOST = 0.15  # 線を強調しない画風の、下塗りより後の工程の出口: 消えた線の墨のうち線のすぐ外側へ移った割合（pt.line_smear）がこれを超えたら、色で覆ったのではなく線をぼかした・少しずらしたとみて、その工程の出力を採らない（私の推測）
+LINE_MOVED_MOST = 0.3  # 同じ所: 線の消えた所の近くに新しく出た線の割合（pt.line_moved）がこれを超えたら、線がずれた・二重になったとみて採らない（私の推測）
 LINE_LOSS_MOST = 0.02  # 色・仕上げの工程の出口: 清書の線のうち、合成で暗く残っていない割合がこれを超えたら埋もれ（私の推測）
 PEN_SKIP = ("hard", "width")   # 門で比べない項目: 鉛筆のラフをペンでなぞる所。ペンの線は鉛筆より縁が締まり、太くなるのが正しい
-LINE_SKIP = ("hard",)          # 門で比べない項目: 色の絵に清書の線を戻す・乗せる所。色の面に黒い線が乗ると、縁の明るさの段は必ず大きくなる（線を強調する画風の頼みのときだけ通る所）
+LINE_SKIP = ("hard",)          # 門で比べない項目: 色の絵に清書の線を戻す・乗せる所。色の面に黒い線が乗ると、縁の明るさの段は必ず大きくなる（下塗りは画風を問わず、下塗りより後は線を強調する画風の頼みのときだけ通る所）
 DIFF_MIN = 0.5       # 前の絵との画素の差の平均（0〜255）がこれ未満なら「変わらなかった」として数えない（私の推測）
 MEND = (0.45, 0.5, 0.55, 0.6, 0.65, 0.7)   # 囲みの直しの強さ。上げる幅は小さくする（FIXES と同じ理由。一気に変えない）
 GROW = 12            # 囲みを広げる画素の数（1 段ごと）。直しの縁で切れた線や接合部は、広げた囲みで
@@ -1286,7 +1288,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def d_base(v):
         """下塗り。線の工程までは色を付けないので、ここで初めて色をのせる。
-        色は「下塗り」レイヤーに置き、清書は別に保存する。線を強調する画風では、清書の線を色の上に残す。
+        色は「下塗り」レイヤーに置き、清書は別に保存する。下塗りでは画風を問わず、清書の線を色の上に残す
+        （線は塗りの上、塗りは線の内側）。色で線が消えてよいのは、下塗りより後の工程で、線を強調しない画風のときだけ。
         keep_tone は掛けない。pt.guard は色を土台（線の絵）に合わせて戻すので、せっかくのせた色が消える。
         途中の絵（on_preview）は渡さない。色をのせた絵がそのまま工程の絵になるので、途中の絵と工程の絵が同じになり、同じ絵を続けて出すことになる"""
         img, words = st["image"], []
@@ -1350,21 +1353,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 色の絵の線を全部消して清書の線を乗せ直すと、線の周りの色まで埋めて顔と輪郭を潰した（検証 46127844791）ので、
             # 線が残っている所は色の絵のまま触らない
             numbers.update({"line_lost_color": round(pt.line_loss(line, color), 3)})
-            out = admit(color, pt.restore_lost_lines(color, line), "下塗り（線を戻す）", skip=LINE_SKIP) if strong_lines and pt.line_like(line) else color
+            # 下塗りで線画の線を崩さないのは画風を問わない決まりなので、線を強調しない画風でも戻す
+            out = admit(color, pt.restore_lost_lines(color, line), "下塗り（線を戻す）", skip=LINE_SKIP) if pt.line_like(line) else color
             numbers.update({"line_lost": round(pt.line_loss(line, out), 3)})
             st["layers"]["下塗り"] = color
             for lname, limg in st["layers"].items():
                 limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
             return {"image": out, "words": words, "numbers": {"layers": list(st["layers"]), **numbers}}
-        if strong_lines and pt.line_like(line):
+        if pt.line_like(line):
             # 色の絵が自分で描いた線は消してから乗せる。乗算の合成は色の暗さを消せず、
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
-            # 線は清書レイヤーだけが持ち、下塗りレイヤーは色だけにする
+            # 線は清書レイヤーだけが持ち、下塗りレイヤーは色だけにする（画風を問わない。上の土台に描き重ねた所と同じ決まり）
             color = pt.strip_own_lines(color, line)
             out = admit(color, pt.over_lines(color, line), "下塗り（線を乗せる）", skip=LINE_SKIP)
         else:
-            if strong_lines:
-                say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
+            say("線の土台が線画らしくないため、色の絵をそのまま使います（線レイヤーは残してあります）")
             out = color
         st["layers"]["下塗り"] = color
         for lname, limg in st["layers"].items():   # レイヤーはファイルにも残す（表示には出さない。あとで線画が残っているか確かめられる）
@@ -2759,7 +2762,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
         工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
         線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べ、土台より線を残せていなければ土台を下塗りにする
-        （d_base の門と同じ）。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
+        （d_base の門と同じ）。下塗りで線画の線を崩さないのは画風を問わない決まりなので、下塗りは画風を見ずに見張る。
+        下塗りより後の工程（光源から後）では、線を強調する画風なら線を消す・ぼかす・ずらす出力を採らない。線を強調しない画風では
+        線は下絵で、色で消えてよいので、色が線を覆っただけの出力は採り、線をぼかした・ずらした出力（消えた線の墨が線のすぐ外側へ
+        移った物か、消えた線の近くに新しい線が出た物。pt.line_smear・pt.line_moved）だけを採らない（前より汚い絵を次の工程へ渡さない）"""
         if only_draw or i < 4:
             return
         line = (st.get("layers") or {}).get("清書")
@@ -2779,14 +2785,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                        line, gone.convert("L"))
         before_k, after_k = pt.line_kept(line, ref), pt.line_kept(line, cur)
         row.setdefault("numbers", {})["line_kept"] = round(after_k, 3)
-        if not strong_lines:
-            # 線は下絵で、色で消えてよい（利用者の決まり）。線を強調しない画風では、色が線を覆った工程の出力を捨てない。
-            # 残る割合は測って記録だけする（line_integrity・下塗りの線の戻しと同じく、線を守るのは線を強調する画風のときだけ）
-            return
         if after_k >= before_k - LINE_KEPT_DROP:
             return
-        gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
-        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
+        what, why = "消えた", [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]
+        if not strong_lines and i >= 5:
+            # 線は下絵で、色で消えてよい（利用者の決まり）。線を強調しない画風の、下塗りより後の工程では、色が線を覆っただけの
+            # 出力は採る。消えた線の墨がすぐ外側へ移った（ぼかした・少しずらした）か、近くに新しい線が出た（ずらした・二重にした）
+            # 出力は、色で覆ったのではなく線を崩した物なので採らない（前より汚い絵を次の工程へ渡さない）
+            smear, moved = pt.line_smear(line, ref, cur), pt.line_moved(line, ref, cur)
+            row["numbers"].update({"line_smear": round(smear, 3), "line_moved": round(moved, 3)})
+            if smear <= LINE_SMEAR_MOST and moved <= LINE_MOVED_MOST:
+                return
+            what = "ぼけたか、ずれた"
+            why.append(f"線の墨が外側へ移った割合 {smear:.3f}、近くに新しく出た線の割合 {moved:.3f}")
+        gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": why})
+        say(f"「{names[i]}」で線画の線が{what}ので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
         st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):

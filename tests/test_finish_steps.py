@@ -43,7 +43,8 @@ class LaterPhasesTest(unittest.TestCase):
         return got, said, painter
 
     def test_unchanged_draw_step_says_what_it_looked_at(self):
-        got, said, _p = self.draw(tp.hand_only_checks(bad_times=0))
+        with tp.silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない
+            got, said, _p = self.draw(tp.hand_only_checks(bad_times=0))
         self.assertTrue(got["complete"], got["left"])
         self.assertFalse([s for s in said if "工程として数えません" in s], said)
         detail = [s for s in said if s.startswith("「ディテール」: ")]

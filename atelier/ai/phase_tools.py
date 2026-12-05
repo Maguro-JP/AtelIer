@@ -664,6 +664,69 @@ def line_fattening(line, before, after) -> float:
     return float((ring & now & ~was).sum()) / total
 
 
+LINE_SMEAR_RING = 6     # 線の墨が滲んだ・移ったか: 線の芯から 1 画素より外、この画素数までを「線のすぐ外側」とみる（私の推測）
+LINE_SMEAR_FAR = 12     # 同じ所: 線の芯からこの画素数より遠い所の明るさの変わり方を、絵全体の変わり方（影や色味）の目安にする（私の推測）
+LINE_MOVED_NEAR = 24    # 線がずれたか: 線画の線が消えた所から、この画素数の内に新しく出た線を「ずれた先」とみる（私の推測）
+
+
+def _lines_there(lum):
+    """線がある所（line_kept と同じ見方: 線の尾根か明るさ 80 未満の画素の、LINE_KEPT_NEAR 画素の内）"""
+    from scipy import ndimage
+    return ndimage.binary_dilation(_ridge(lum, LINE_KEPT_STEP) | (lum < 80), iterations=LINE_KEPT_NEAR)
+
+
+def _lost_lines(line, before, after):
+    """線画の線の芯のうち、描き重ねの前（before）にはあって後（after）には無くなった画素と、線の芯と、前後の明るさ"""
+    if line.size != after.size:
+        line = line.convert("RGB").resize(after.size)
+    if before.size != after.size:
+        before = before.convert("RGB").resize(after.size)
+    core = line_pixels(line)
+    lb, la = luminance(before).astype("float32"), luminance(after).astype("float32")
+    return core & _lines_there(lb) & ~_lines_there(la), core, lb, la
+
+
+def line_smear(line, before, after) -> float:
+    """線画の線が消えた所で、線から抜けた暗さ（墨）のうち、線のすぐ外側（線の芯から 1 画素より外、LINE_SMEAR_RING 画素まで）へ
+    移った暗さの割合（0 から。線画の線が消えていなければ 0）。絵全体の明るさの変わり方（線から遠い所の差の中央値）は引く。
+
+    線の残る割合（line_kept）が下がった訳を分けるための物差し。色が線を覆うと、線の墨は無くなり、外側は暗くならない。
+    線をぼかすと墨は外側へ滲み、線を少しずらすと墨は外側へ移る（ぼかしは近くの明るさの平均を変えない）。
+    偽の絵（tests/test_line_keep.py の線画と色の絵）で、線を色で覆う・薄める・面の色を替えると 0.102 以下、
+    ぼかし（BoxBlur 2・GaussianBlur 1.5〜3）で 0.227〜0.509、3〜6 画素ずらすと 0.597〜0.879。
+    外側より遠くへずれた線は外側に墨が来ないので、line_moved で見る"""
+    import numpy as np
+    from scipy import ndimage
+    lost, core, lb, la = _lost_lines(line, before, after)
+    if not lost.any():
+        return 0.0
+    dist = ndimage.distance_transform_edt(~core)
+    from_lost = ndimage.distance_transform_edt(~lost)
+    on_line = (dist <= 1) & (from_lost <= 2)   # 消えた線の芯と、その太さの分
+    ring = (dist > 1) & (dist <= LINE_SMEAR_RING) & (from_lost <= LINE_SMEAR_RING)
+    far = dist > LINE_SMEAR_FAR
+    darker = lb - la
+    base = float(np.median(darker[far])) if far.any() else 0.0   # 絵全体が暗く・明るくなった分（影や色味の替え）
+    gone = float(np.clip(-darker, 0, None)[on_line].sum())
+    came = float(np.clip(darker - base, 0, None)[ring].sum())
+    return came / gone if gone > 0 else 0.0
+
+
+def line_moved(line, before, after) -> float:
+    """線画の線が消えた所の近く（LINE_MOVED_NEAR 画素の内）に、描き重ねの前には線の無かった所へ新しく出た線の画素の数を、
+    消えた線の画素の数で割った値。線画の線が消えていなければ 0。
+
+    線がずれた・二重になった出力を、色が線を覆った出力と分けるための物差し。色で覆う・薄める・面の色を替える・ぼかすでは
+    新しい線は出ない（偽の絵で 0.008 以下）。線をずらすと、消えた線とほぼ同じ数の線が近くに出る（3〜20 画素ずらすと 0.69〜1.09）"""
+    from scipy import ndimage
+    lost, _core, lb, la = _lost_lines(line, before, after)
+    if not lost.any():
+        return 0.0
+    new = _ridge(la, LINE_KEPT_STEP) & ~_lines_there(lb)
+    near = ndimage.distance_transform_edt(~lost) <= LINE_MOVED_NEAR
+    return float((new & near).sum()) / float(lost.sum())
+
+
 def strip_own_lines(color, line):
     """色の絵が自分で描いた線を消し、周りの色で埋めた絵を返す。
 

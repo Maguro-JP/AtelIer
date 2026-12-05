@@ -2,8 +2,12 @@
 
 線を強調しない画風（phases.wants_strong_lines が偽）の頼みで、Pro モードの工程が次のことをしないかを、偽の描き手で確かめる。
 
-- 線画から後の工程の出口の線の見張り（line_guard）が、色で線が消えた工程の出力を捨てて前の絵へ戻すこと
+- 光源から後の工程の出口の線の見張り（line_guard）が、色で線が消えた工程の出力を捨てて前の絵へ戻すこと
 - 仕上げの透けの直し（pt.outline_legs）が、脚と背景の境に暗い輪郭線を描き足すこと
+
+色で消えてよいのは線を色で覆うことだけで、線をぼかす・ずらす出力は、線を強調しない画風でも採らない
+（前より汚い絵を次の工程へ渡さない、奇麗な線を後の工程で壊さない、ぼかしでごまかした絵は崩れ）。
+下塗りで線画の線を崩さないことは、画風を問わない決まりで、tests/test_base_coat_keeps_lines.py が見る。
 
 線を強調する画風での動き（線の消えた出力を採らない、透けた脚の輪郭を戻す）は、tests/test_line_keep.py と
 tests/test_see_through_fix.py が漫画の頼みで見る。
@@ -20,11 +24,12 @@ os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageFilter  # noqa: E402
 
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai import phases  # noqa: E402
-from tests.test_line_keep import LinePainter, run  # noqa: E402
+from tests.test_base_coat_keeps_lines import cover_lines  # noqa: E402
+from tests.test_line_keep import LinePainter, outlines, run  # noqa: E402
 from tests.test_phases import ScenePainter  # noqa: E402
 from tests.test_see_through_fix import make_checks, scene  # noqa: E402
 
@@ -38,6 +43,19 @@ def wipe_lines(image, lit, keep=None, subject=None):
     dark = pt.luminance(image) < 80
     a[dark] = (200, 60, 60)
     return Image.fromarray(a), int(dark.sum())
+
+
+def blur_lines(image, lit, keep=None, subject=None):
+    """影の工程の代わり: 絵をぼかす（線の墨が周りへ滲む）"""
+    return image.filter(ImageFilter.GaussianBlur(3)), 1
+
+
+def move_lines(image, lit, keep=None, subject=None):
+    """影の工程の代わり: 線画の線を周りの色で埋め、斜めに 6 画素ずらした所へ引き直す（線がずれる。色の面は動かさない）"""
+    a = np.asarray(cover_lines(image)).copy()
+    on_line = np.asarray(pt.luminance(outlines(image.size)) < 128)
+    a[np.roll(np.roll(on_line, 6, 0), 6, 1)] = (0, 0, 0)
+    return Image.fromarray(a), 1
 
 
 class ColorMayCoverLinesTest(unittest.TestCase):
@@ -55,6 +73,38 @@ class ColorMayCoverLinesTest(unittest.TestCase):
         self.assertFalse([r for r in got["phases"] if r.get("line_back")], "線の消えた出力を捨てて前の絵へ戻した工程がある")
         # 線の残る割合は測って記録だけする（精度を数字で追うため）。影の出口では線が色に沈んでいる
         self.assertLess(shade[-1]["numbers"]["line_kept"], 0.6)
+
+    def test_measures_tell_covered_lines_from_blurred_and_moved_lines(self):
+        """線を色で覆った・面の色を替えた絵は、線のぼけ（pt.line_smear）とずれ（pt.line_moved）の境を超えない。
+        ぼかした絵はぼけの境を、ずらした絵（すぐ外側へも、遠くへも）はずれの境を超える"""
+        line, color = outlines(), LinePainter.base(outlines().size)
+        lit = {}
+        covered = {"色で覆う": cover_lines(color), "面の色ごと塗る": wipe_lines(color, lit)[0]}
+        for name, im in covered.items():
+            with self.subTest(name):
+                self.assertLess(pt.line_kept(line, im), 0.6)
+                self.assertLessEqual(pt.line_smear(line, color, im), phases.LINE_SMEAR_MOST)
+                self.assertLessEqual(pt.line_moved(line, color, im), phases.LINE_MOVED_MOST)
+        self.assertGreater(pt.line_smear(line, color, blur_lines(color, lit)[0]), phases.LINE_SMEAR_MOST)
+        far = np.asarray(cover_lines(color)).copy()
+        on_line = np.asarray(pt.luminance(line) < 128)
+        far[np.roll(on_line, 20, 1)] = (0, 0, 0)
+        for name, im in (("6 画素", move_lines(color, lit)[0]), ("20 画素", Image.fromarray(far))):
+            with self.subTest(name):
+                self.assertLess(pt.line_kept(line, im), 0.6)
+                self.assertGreater(pt.line_moved(line, color, im), phases.LINE_MOVED_MOST)
+
+    def test_shadow_that_blurs_or_moves_lines_is_not_taken(self):
+        """線を強調しない画風でも、影が線をぼかした・ずらした出力は採らず、前の絵で進む（線を色で覆うのとは別の崩れ）"""
+        for name, shade in (("ぼかす", blur_lines), ("ずらす", move_lines)):
+            with self.subTest(shade=name):
+                said = []
+                got = run(LinePainter(), said, [mock.patch.object(pt, "shade_second", shade)], prompt=PLAIN[0])
+                rows = [r for r in got["phases"] if r.get("phase") == "影"]
+                self.assertTrue(rows, [r.get("phase") for r in got["phases"]])
+                self.assertTrue(rows[-1].get("line_back"), [m for m in said if "影" in m][:8])
+                self.assertTrue(any("「影」で線画の線が" in m for m in said), [m for m in said if "線画の線" in m][:5])
+                self.assertGreater(pt.line_kept(outlines(), got["image"]), 0.9)
 
 
 def run_see_through(prompt, said):

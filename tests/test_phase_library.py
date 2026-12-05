@@ -21,7 +21,7 @@ from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakeWords  # noqa: E402
-from tests.test_phases import Painter, checks  # noqa: E402
+from tests.test_phases import Painter, checks, silhouette_ink_off  # noqa: E402
 
 
 def counts(lib_dir: Path) -> int:
@@ -61,10 +61,13 @@ class PhaseLibraryTest(unittest.TestCase):
         def draw(*a, **k):
             got = real(*a, **k)
             return change(got) if change else got
+        # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）。
+        # 乗せると下塗りに「色が付いていない」が残り、窓の描く処理が待つ時間の内に終わらず、ライブラリーの数を数えられなかった
         with mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}), \
              mock.patch.object(w, "_keep_original", lambda x: x), \
              mock.patch.object(w, "offer_two_stage_parts", lambda: None), \
              mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+             silhouette_ink_off(), \
              mock.patch.object(phases, "draw", draw), \
              mock.patch.object(phases.Checks, "request", staticmethod(C.request)), \
              mock.patch.object(phases.Checks, "body", staticmethod(C.body)), \

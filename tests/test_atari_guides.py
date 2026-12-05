@@ -396,9 +396,10 @@ class PhasesUsesDerivedAtariTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from unittest import mock as _mock
         from atelier.ai import phases
-        from tests.test_phases import Painter, checks
+        from tests.test_phases import Painter, checks, silhouette_ink_off
         C, _seen = checks(False)
-        with TemporaryDirectory() as d, _mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（silhouette_ink_off の説明）
+        with TemporaryDirectory() as d, _mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), silhouette_ink_off():
             got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=lambda m: None, checks=C)
         self.assertTrue(got["complete"], got["left"])
         rows = {r["phase"]: r for r in got["phases"]}

@@ -13,7 +13,7 @@
 import unittest
 
 from tests.test_atari_first import BasePainter, base_checks, run
-from tests.test_phases import CLEAN_HAND
+from tests.test_phases import CLEAN_HAND, silhouette_ink_off
 
 
 class ThumbnailSlowLeakTest(unittest.TestCase):
@@ -59,7 +59,8 @@ class ThumbnailSlowLeakTest(unittest.TestCase):
         class C(base_checks(hands)):
             pass
 
-        got, said, _kept = run(painter, C)
+        with silhouette_ink_off():   # Painter の清書は線でなく塗りつぶしの影なので、下塗りで色の上に乗せない（tests/test_phases.py の silhouette_ink_off）
+            got, said, _kept = run(painter, C)
         base_redo = [m for m in said if "土台を描き直しています" in m]
         thumb_redo = [m for m in said if "サムネイルを描き直します" in m]
         # 周期の後半では崩れが 8→1 と大きく減る（本当に良くなっている）ので、その分の描き直しは
