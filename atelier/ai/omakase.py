@@ -217,6 +217,10 @@ def _default_check(image, prompt):
     # AtelIer 独自の作画監督（tools/gen/measure.py の数字と、利用者の判定から学んだ基準）。顔の外れは顔の囲みを直す所にする
     own = origqc.check(image, prompt)
     bad += own["bad"]
+    # 描けない所をぼかし・色だけでごまかした絵も崩れとして数える（担当編集者の検品、atelier/ai/director.py）。
+    # 1 つの模型で描く流れ（engine.draw）は数えているのに、おまかせだけ呼んでいなくて、ぼかしただけの絵が通っていた
+    from atelier.ai import director
+    bad += director.slack(image)["bad"]
     regions = handcheck.bad_regions(res) + [r for r in own["regions"] if r not in handcheck.bad_regions(res)]
     return {"readable": bool(res.get("readable", False)) and bool(asked.get("readable")) and bool(odd.get("readable"))
             and bool(own.get("readable")) and own.get("measured") is True, "bad": bad,

@@ -46,10 +46,13 @@ class EngineMendLoopTest(unittest.TestCase):
             self.hand_rounds = [{"round": 0, "bad": []}]
             return Image.new("RGB", image.size, (fixes["n"] % 250, 20, 30))
 
+        # 手・足・顔の検品も合否に入る（読めなかった検品は通さない）。ここで見るのは直しの回なので、手は読めて崩れ 0 にする
+        clean_hands = {"readable": True, "bad": [], "hands": [{"box": [0, 0, 4, 4], "bad": [], "seen": True}], "feet": [], "faces": []}
         with mock.patch("atelier.qc.request_check.check", side_effect=req_check), \
                 mock.patch("atelier.qc.request_check.summary", return_value=""), \
                 mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
                 mock.patch("atelier.qc.sanity.summary", return_value=""), \
+                mock.patch("atelier.qc.hand_check.check", return_value=clean_hands), \
                 mock.patch("atelier.ai.director.slack", return_value={"bad": []}), \
                 mock.patch("atelier.models.favorites.precise", return_value=True), \
                 mock.patch.object(Studio, "_fix_hands", fix), \

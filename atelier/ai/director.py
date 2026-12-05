@@ -180,8 +180,9 @@ class Plan:
         self.hands.append(hand)
         self.enter("描き直す", f"{'、'.join(reasons[:3])} のため、{hand}")
 
-    def finish(self, result: str):
-        self.enter("仕上げ")
+    def finish(self, result: str, passed: bool = True):
+        # 通らなかった絵（崩れが残った・検品できなかった）を「通った絵を保存して渡す」と知らせない
+        self.enter("仕上げ", "" if passed else "検品を通っていない絵を保存して渡す")
         self.done("仕上げ", result)
         self.say(f"担当編集者: 仕上げ — {result}")
 
