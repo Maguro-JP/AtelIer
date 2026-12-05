@@ -68,12 +68,13 @@ class RedPen(QGraphicsItem):
             self.hidden[n - 1] = hidden
             self.update()
 
-    def set_text(self, n: int, note: str, keep_undone: bool = False):
-        """番号 n（1 から）の印の指示を書き直す。元に戻すで前の指示に戻る"""
+    def set_text(self, n: int, note: str, keep_undone: bool = False, record: bool = True):
+        """番号 n（1 から）の印の指示を書き直す。元に戻すで前の指示に戻る。
+        record=False は、足したばかりの印に最初の指示を書くとき（印を足す操作に含め、元に戻す 1 回で印と指示を消す）"""
         if 1 <= n <= len(self.texts):
             old = self.texts[n - 1]
             self.texts[n - 1] = note.strip()
-            if self.texts[n - 1] != old:
+            if self.texts[n - 1] != old and record:
                 if not keep_undone:
                     self.undone.clear()
                 self.ops.append(("text", n, old, self._at(0)))

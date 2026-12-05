@@ -97,7 +97,9 @@ class RedpenMixin:
             pen.add(q)
         pen.end()
         n = len(pen.marks)
-        pen.set_text(n, note)
+        # 検品が書く最初の指示は書き直しではないので、印を足す操作に含める（元に戻す 1 回で印と指示が消える）。
+        # 別の操作にすると、1 回目の元に戻すで指示だけが消え、指示の無い印が残った。利用者の書き直しは別の操作のまま
+        pen.set_text(n, note, record=False)
         return n
 
     def inspect_now(self):

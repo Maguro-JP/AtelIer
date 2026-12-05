@@ -779,6 +779,9 @@ class Canvas(QGraphicsView):
         self.undo_names.append(self.action_name(entry))
         self.redo_stack.clear()
         self.redo_names.clear()
+        # 印の操作と絵の操作は 1 つの並びなので、新しい絵の操作で元に戻した印の先も切る。
+        # 残すと、筆の道具でも新しい操作のあとのやり直すで、前に元に戻した印や指示が戻った
+        self.redpen.undone.clear()
         while len(self.undo_stack) > 1 and self._held_bytes() > UNDO_BYTES:
             self.undo_stack.pop(0)
             self.undo_names.pop(0)
@@ -2321,7 +2324,10 @@ class Canvas(QGraphicsView):
             short = len(self.redpen.drawing) < 3
             self.redpen.end()
             if short:
-                self.redpen.undo()   # 押しただけ（ダブルクリックの 1 回目など）は印にしない
+                # 押しただけ（ダブルクリックの 1 回目など）は印にしない。外した点はやり直すの控えにも残さない
+                # （残すと、やり直すで印にしなかった点が印として出た。やり直すは道具によらず印を戻すので、筆の道具でも出た）
+                if self.redpen.undo() and self.redpen.undone:
+                    self.redpen.undone.pop()
             else:
                 self.note_wanted.emit(len(self.redpen.marks))   # 囲んだらすぐ、その横に指示を書ける
             return

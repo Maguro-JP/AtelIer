@@ -194,6 +194,62 @@ class RedPenUndoTest(unittest.TestCase):
         self.pump()
         self.assertEqual(len(self.c.redpen.marks), 0)
 
+    # ---- 新しい操作で並びの先が切れる ----
+    def brush_stroke(self):
+        """筆の道具で線を 1 本引く（新しい絵の操作）"""
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        n = len(self.c.undo_stack)
+        mouse(self.c, [(30, 90), (60, 95), (90, 100), (120, 98)])
+        self.pump()
+        self.assertEqual(len(self.c.undo_stack), n + 1, "筆の線が元に戻すの並びに入らない")
+
+    def test_new_picture_operation_drops_undone_marks(self):
+        """印を元に戻したあとに筆で線を引けば、やり直すで前の印も指示も戻らない（1 つの並びの先が切れる）"""
+        self.open_and_add_layer()
+        self.draw_marks(1)
+        self.undo()   # 指示の書き直しを戻す
+        self.undo()   # 印を戻す
+        self.assertEqual(len(self.c.redpen.marks), 0)
+        self.brush_stroke()
+        after = self.state()
+        self.redo()
+        self.assertEqual(self.state(), after, "新しい操作のあとのやり直すで、前に元に戻した印や指示が戻った")
+
+    def test_click_without_mark_does_not_come_back_with_redo(self):
+        """赤ペンで押しただけの点は印にしない。道具を替えてやり直すを押しても、筆で線を引いてから押しても、印として出ない"""
+        self.open_and_add_layer()
+        self.w.tool_actions["redpen"].trigger()
+        self.pump()
+        mouse(self.c, [(40, 40)])
+        self.pump()
+        self.assertEqual(len(self.c.redpen.marks), 0)
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        clicked = self.state()
+        self.redo()
+        self.assertEqual(self.state(), clicked, "押しただけの点が、やり直すで印として出た")
+        self.brush_stroke()
+        after = self.state()
+        self.redo()
+        self.assertEqual(self.state(), after, "押しただけの点が、やり直すで印として出た")
+
+    # ---- 検品が足した印 ----
+    def test_flaw_mark_and_its_note_undo_at_once(self):
+        """検品が足した崩れの印は、印と最初の指示が 1 つの操作。元に戻す 1 回で両方消え、やり直す 1 回で両方戻る"""
+        self.open_and_add_layer()
+        self.w.tool_actions["pen"].trigger()
+        self.pump()
+        before = self.state()
+        n = self.w.add_flaw_mark((40, 30, 90, 80), "指の数を直す")   # 検品（inspect_now）が崩れごとに呼ぶ所
+        self.assertEqual(n, 1)
+        marked = self.state()
+        self.assertEqual(marked[:2], (1, ["指の数を直す"]))
+        self.undo()
+        self.assertEqual(self.state(), before, "元に戻す 1 回で、検品の印と指示が一緒に消えない")
+        self.redo()
+        self.assertEqual(self.state(), marked, "やり直す 1 回で、検品の印と指示が一緒に戻らない")
+
 
 if __name__ == "__main__":
     unittest.main()
