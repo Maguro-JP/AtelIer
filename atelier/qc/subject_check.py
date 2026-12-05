@@ -346,11 +346,16 @@ def _tag(tags, name):
     return float((tags or {}).get(name, 0.0))
 
 
-def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
+def check(image, prompt: str, tags: dict | None = None, ocr=read_text, color=None) -> dict:
     """題材ごとの検品。返す欄: kind・flaws（崩れの文）・numbers・unreadable（絵から読めなかった物と理由）・
-    missing_parts（部品が無くて読めていない検品）・regions。tags は wd-tagger の読み（request_check の read）。無ければ missing_parts に入れる"""
+    missing_parts（部品が無くて読めていない検品）・regions。tags は wd-tagger の読み（request_check の read）。無ければ missing_parts に入れる。
+    color は image と同じ構図の色の絵（Pro モードのアタリでは土台）。色でしか測れない物（物の数、空と地面、模様）は color で測る。
+    線の絵では塊が線に割れて数えられず（正しく描けた三つのコップを 0 個）、紙の白を塗り残しの帯と読み、頼んだ色が無いと読んだため。
+    ほかの物（縦の線、消える点、窓、車輪、文字、足）は今までどおり image で測る（縦の線・窓・車輪は線の絵でも読め、
+    アタリの線を囲んで直したかを、直したアタリそのもので見るため）"""
     k = kind(prompt)
     low = str(prompt).lower()
+    paint = image if color is None else color
     flaws, numbers, unreadable, regions, missing = [], {"kind": k}, [], [], []
 
     def need(name, res):
@@ -382,7 +387,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
             if wg["cv"] > WINDOW_CV_MOST:
                 flaws.append(f"窓の並びの間隔がばらつく（変動 {wg['cv']}）")
     if k in ("landscape", "background"):
-        sg = sky_ground(image)
+        sg = sky_ground(paint)
         numbers["gap"] = sg["gap"]
         if sg["gap"] > GAP_ROWS_SHARE:
             flaws.append(f"空と地面の間が塗られていない（帯 {sg['gap']}）")
@@ -411,9 +416,9 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
         if n is not None:
             if any(_has(low, w) for w in ROUND_WORDS):
                 # 丸い物は、くっついて 1 つの塊になる（Actions の林檎 6 つを塊では 2 つと読んだ）。円の数で数える
-                cb = wheel_circles(image)
+                cb = wheel_circles(paint)
             else:
-                cb = count_blobs(image)
+                cb = count_blobs(paint)
             if need("物の数", cb):
                 numbers["blobs"] = cb["count"]
                 if cb["count"] != n:
@@ -432,7 +437,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
     if k == "pattern" and any(_has(low, w) for w in REPEAT_WORDS):
         # 繰り返しを頼んだ模様（市松・縞・格子）だけを測る。ばらまきの模様（花柄など）は周期が無くて当たり前で、
         # 測ると正しい絵を「読めない」として描き直させた
-        pr = pattern_repeat(image)
+        pr = pattern_repeat(paint)
         if need("模様", pr):
             numbers["pattern_diff"] = pr["diff"]
             if pr["diff"] > PATTERN_DIFF_MOST:
@@ -444,7 +449,7 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
             hit = [t for t in HAND_PEOPLE if _tag(tags, t) >= 0.4]
             if hit:
                 flaws.append("背景だけの絵の人数が 0 でない（" + "、".join(hit) + "）")
-    ef, en, eu = extra_checks(image, prompt, k)
+    ef, en, eu = extra_checks(paint if k == "pattern" else image, prompt, k)   # 模様の色は色の絵で測る（線の絵には色が無い）
     flaws += ef
     numbers.update(en)
     unreadable += eu
@@ -452,17 +457,18 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
             "regions": regions, "readable": not unreadable and not missing}
 
 
-def phase_flaws(image, prompt: str, req: dict | None = None, research=None) -> dict:
+def phase_flaws(image, prompt: str, req: dict | None = None, research=None, color=None) -> dict:
     """Pro モードの工程から呼ぶ入口。題材の検品と、表に無い題材のときのその場の調べ物を 1 つにする。
-    人物は今の検品（手・足・顔・骨組み）が見るので、ここでは何もしない。どの例外でも描く流れを止めない"""
+    人物は今の検品（手・足・顔・骨組み）が見るので、ここでは何もしない。どの例外でも描く流れを止めない。
+    color は同じ構図の色の絵（check と同じ。調べた数と比も塊で測るので、色の絵で測る）"""
     try:
         tags = (req or {}).get("read") if (req or {}).get("readable") else None
-        res = check(image, prompt, tags=tags)
+        res = check(image, prompt, tags=tags, color=color)
         if res["kind"] == "person":
             return {"flaws": [], "regions": [], "numbers": {}, "unreadable": [], "missing_parts": []}
         if res["kind"] == "unknown":
             from atelier.qc import research_check
-            rc = research_check.check(image, prompt, research=research)
+            rc = research_check.check(image if color is None else color, prompt, research=research)
             res["flaws"] += rc["flaws"]
             res["unreadable"] += rc["unreadable"]
             res["missing_parts"] += rc.get("missing_parts", [])

@@ -1548,7 +1548,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws += _background_flaws(st["prompt"], req)
         if st["kind"] != "person":   # 人物以外の題材の検品（建物の縦線・窓・消失点、空と地面、車輪・足・物の数、文字、模様）
             from atelier.qc import subject_check
-            sc = subject_check.phase_flaws(img, st["prompt"], req)
+            # 色でしか測れない物（物の数・空と地面・模様・調べた項目。items.BASE_COLOR_ITEMS）は、同じ構図の土台の色の絵で測る。
+            # アタリは色を付けない線の絵で、正しく描けた三つのコップを 0 個と読み、正しい構図を捨てて描き直させた（誤った検品）。
+            # アタリを直した後も土台で測る: アタリの直しは鉛筆の線だけを変え、下塗りから先は土台の色の絵に描き重ねる（d_base）
+            paint = (st.get("base") or {}).get("image")
+            sc = subject_check.phase_flaws(img, st["prompt"], req,
+                                           color=paint if paint is not None and paint.size == img.size else None)
             flaws += sc["flaws"]
             regions += sc.get("regions", [])
             numbers.update(sc["numbers"])
@@ -2298,6 +2303,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 形・数・骨組みはサムネイルとアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
             # （仕上げの「骨組みの比」の直しが、絵の形を描き替えた）。後の工程では確かめて知らせるだけにする
             return []
+        if i == 2 and item in items.BASE_COLOR_ITEMS:
+            # アタリでは土台の色の絵で測る項目。アタリの線を囲んで描き直しても土台は変わらず、直ったかを確かめられない
+            # （直したことにする見せかけになる）。直す手を返さず、queue_fix がサムネイルと土台からの描き直しへ送る
+            return []
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
             # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。
@@ -2966,8 +2975,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if kind == "check":   # 初めの並びに無い項目に崩れが出たら、その工程の確かめの最後に確かめる工程を足す。
                         # ただし足すのは、その工程が扱う項目（covers）だけ。測る工程が広いと
                         # （線画は状態の把握にアタリの検品一式でも測る）、他の工程の仕事まで
-                        # その場で直し始めて、適所でない直しが膨らみ、絵も壊れる
-                        planned = {x.get("item") for x in plan.steps[:plan.end_of_phase(i)] if x["phase"] == i
+                        # その場で直し始めて、適所でない直しが膨らみ、絵も壊れる。
+                        # 見るのは今の回の工程だけ。サムネイルと土台から描き直してもアタリの回の番号（visits[2]）は
+                        # 変わらないので、表の前の方に残った前の回の確かめを数えると、描き直した後のアタリで見つけた
+                        # 崩れに確かめる工程が足されず、崩れが残ったまま「崩れは見つかりませんでした」と出していた
+                        planned = {x.get("item") for x in plan.steps[plan.start_of_phase(i):plan.end_of_phase(i)] if x["phase"] == i
                                    and x["kind"] == "check" and x.get("visit", visits[i]) == visits[i]}
                         extra = [it for it in res["by_item"] if it not in planned
                                  and (it in (res.get("covers") or ()) or it in (items.OTHER, items.READABLE))]

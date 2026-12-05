@@ -102,6 +102,14 @@ class Plan:
             at = k
         return at
 
+    def start_of_phase(self, phase: int) -> int:
+        """今の位置を含む、その工程の続きの最初の位置。サムネイルと土台から描き直すと、前の回のアタリの工程は
+        表の前の方に残る（restart は今の位置までを残す）。今の回の工程だけを見るときに、前の回と分けるのに使う"""
+        k = self.pos
+        while k > 0 and self.steps[k - 1]["phase"] == phase:
+            k -= 1
+        return k
+
     def pending(self, kind: str, phase: int, item: str) -> int | None:
         """今の位置から先に、同じ工程・同じ項目・同じ種類の工程が待っていればその位置"""
         for k in range(self.pos + 1, len(self.steps)):
