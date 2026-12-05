@@ -253,14 +253,15 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
     """速い確かめ。描く工程だけを 1 回ずつ流し（draws）、工程ごとの絵と数字を残す。1 回描きの絵も同じ数字で並べる。
     pixels は、画素を数える検品とその直しも流す（模型を使う検品は崩れ無しで通す）"""
     from PIL import Image
-    from atelier.ai import phases
+    from atelier.ai import phases, thinker
     each = out / way
     keep = each / "work"
     each.mkdir(parents=True, exist_ok=True)
     based = []
     t = time.perf_counter()
-    got = phases.draw(painter, prompt, seed, size, keep, say=lambda m: print(f"[{way}] {m}", flush=True),
-                      checks=NoChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"), on_base=based.append)
+    with thinker.one_run():   # アプリの Studio._draw_phases と同じく、思考の模型の判断の覚えはこの 1 回の描画の間だけ
+        got = phases.draw(painter, prompt, seed, size, keep, say=lambda m: print(f"[{way}] {m}", flush=True),
+                          checks=NoChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"), on_base=based.append)
     secs = round(time.perf_counter() - t, 1)
     rows = []
     for r in got["phases"]:

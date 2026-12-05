@@ -1,4 +1,4 @@
-"""判断の覚え（thinker._MEMO）が、判断できなかった物を隠さず、別の模型・別の回・別の表記の答えを使い回さないこと。
+"""判断の覚え（thinker の糸ごとの覚え）が、判断できなかった物を隠さず、別の模型・別の回・別の表記の答えを使い回さないこと。
 
 覚えは 1 回の描画（Pro の回）の中だけで使う。回の外では覚えず、回が替われば捨てる。覚えに当たった物があっても、
 残りを聞いた模型が落ちた物は「判断できなかった」として呼ぶ側に返す（物ではない・一部ではない、にしない）。
@@ -69,17 +69,18 @@ class Scope(unittest.TestCase):
         self.assertEqual(second["fictional"] + second["unverified"], ["sky whale", "dragon"])
 
     def test_partial_judgement_is_not_reported_as_judged(self):
-        self.run_scope()
-        m = Answers(lambda q: "maybe" if q["item"] == "cat" else "yes")
+        # 一部の物だけ判断できなかった組（Judged の undecided）を、呼ぶ側が「判断できた」と記録しない
+        part = thinker.Judged({"shoes"}, undecided=["cat"])
 
         class Inv:
             def inventory(self, tags, got):
                 return ["shoes", "cat"]
-        res = rc.inventory_of(Inv(), "1girl", {}, model=m)
+        with mock.patch.object(thinker, "judge_inventory", lambda *a, **k: part), \
+                mock.patch.object(thinker, "judge_belong", lambda *a, **k: part):
+            res = rc.inventory_of(Inv(), "1girl", {}, model=object())
+            kept, belong = rc.judged_extras("1girl", ["shoes", "cat"], model=object())
         self.assertEqual(res["inventory"], ["cat"])   # 判断できなかった物は数える
         self.assertFalse(res["judged"])               # 判断できた、とは記録しない
-        kept, belong = rc.judged_extras("1girl", ["shoes", "cat"], model=Answers(
-            lambda q: ("maybe" if q["item"] == "cat" else "yes") if "item" in q else json.dumps(q["items"])))
         self.assertEqual(kept, ["cat"])
         self.assertFalse(getattr(belong, "complete", True))
 
@@ -87,45 +88,71 @@ class Scope(unittest.TestCase):
         self.run_scope()
         go, inside = threading.Event(), threading.Event()
 
-        def slow_yes(q):
+        def slow_cat(q):
             inside.set()
             go.wait(5)
-            return "yes"
-        a = Answers(slow_yes, path="says-yes.gguf")
-        b = Answers(lambda q: "no", path="says-no.gguf")
+            return '["cat"]'
+        a = Answers(slow_cat, path="lists-cat.gguf")
+        b = Answers(lambda q: "[]", path="lists-nothing.gguf")
         t = threading.Thread(target=lambda: thinker.judge_inventory("R", ["cat"], model=a))
         t.start()
         inside.wait(5)
         thinker.judge_inventory("R", ["dog"], model=b)
         go.set()
         t.join(5)
-        self.assertEqual(thinker.judge_inventory("R", ["cat"], model=b), set())
-        self.assertEqual(b.calls, 2)   # B には cat を聞いた
+        self.assertEqual(thinker.judge_inventory("R", ["cat"], model=b), set())   # A の答え（cat）は使わない
+        self.assertEqual(b.calls, 1)   # B の挙げた答えは、この糸の回の中で使い回す
 
     def test_memo_is_used_only_inside_one_run(self):
         n = {"k": 0}
 
-        def first_yes(q):
+        def first_lists(q):
             n["k"] += 1
-            return "yes" if n["k"] == 1 else "no"
-        m = Answers(first_yes)
+            return '["umbrella", "hat"]' if n["k"] == 1 else "[]"
+        m = Answers(first_lists)
         self.assertEqual(thinker.judge_inventory("R", ["umbrella"], model=m), {"umbrella"})
         self.assertEqual(thinker.judge_inventory("R", ["umbrella"], model=m), set())   # 回の外では覚えない
         with thinker.one_run():
             thinker.judge_inventory("R", ["hat"], model=m)
             calls = m.calls
-            thinker.judge_inventory("R", ["hat"], model=m)
+            thinker.judge_inventory("R", ["hat", "cap"], model=m)
             self.assertEqual(m.calls, calls)   # 回の中では使い回す
         with thinker.one_run():
             thinker.judge_inventory("R", ["hat"], model=m)
             self.assertEqual(m.calls, calls + 1)   # 次の回は聞き直す
 
-    def test_other_spelling_is_asked_again(self):
+    def test_run_in_another_thread_does_not_memo_calls_outside_a_run(self):
+        # 別の糸で Pro の回が開いている間も、この糸の回の外の呼び出し（AI モードなど）は覚えを引かず、毎回模型に聞く
+        opened, done = threading.Event(), threading.Event()
+
+        def other():
+            with thinker.one_run():
+                opened.set()
+                done.wait(5)
+        t = threading.Thread(target=other)
+        t.start()
+        opened.wait(5)
+        try:
+            m = Answers(lambda q: '["skirt", "jacket"]')
+            for _ in range(2):
+                thinker.judge_belong("R", ["skirt", "jacket"], model=m)
+            first = m.calls
+            m.calls = 0
+            thinker.judge_belong("R", ["skirt", "jacket"], model=m)
+            self.assertEqual(m.calls * 2, first)   # 2 回目も 1 回目と同じ数だけ聞いた（覚えから返していない）
+            self.assertEqual(thinker.memo_size(), 0)
+        finally:
+            done.set()
+            t.join(5)
+
+    def test_other_spelling_is_judged_by_the_same_listing(self):
+        # 表記の違う候補（大文字・複数形）は、同じ挙げた答えに語の形で照らす。覚えは書かれたままの表記ごと
         self.run_scope()
-        m = Answers(lambda q: "yes" if q["item"] == "Skirt" else "no")
+        m = Answers(lambda q: '["skirts"]')
         self.assertEqual(thinker.judge_inventory("R", ["Skirt"], model=m), {"Skirt"})
-        self.assertEqual(thinker.judge_inventory("R", ["skirt"], model=m), set())
-        self.assertEqual(m.calls, 2)
+        self.assertEqual(thinker.judge_inventory("R", ["skirt"], model=m), {"skirt"})
+        self.assertEqual(m.calls, 1)
+        self.assertEqual(thinker.memo_size(), 3)   # 挙げた答え 1 つと、表記ごとの答え 2 つ
 
 
 class ProRun(unittest.TestCase):
@@ -139,17 +166,17 @@ class ProRun(unittest.TestCase):
         seen = []
 
         def draw(*a, **k):
-            seen.append((thinker._MEMO_RUNS[0], k.get("resume")))
-            thinker._MEMO[("x",)] = True   # 回の中で覚えた物
+            seen.append((thinker.run_depth(), k.get("resume")))
+            thinker._state().memo[("x",)] = True   # 回の中で覚えた物
             raise RuntimeError("ここで止める")
         with TemporaryDirectory() as d, mock.patch.object(phases, "draw", draw):
             s = Studio(FakeWords(), Painter(), Path(d) / "out")
             for resume in (False, True):
                 with self.assertRaises(RuntimeError):
                     s._draw_phases("1girl", 1, None, (64, 96), lambda m: None, None, {}, resume=resume)
-                self.assertEqual(thinker._MEMO, {})   # 回が終われば捨てる
+                self.assertEqual(thinker.memo_size(), 0)   # 回が終われば捨てる
         self.assertEqual(seen, [(1, False), (1, True)])
-        self.assertEqual(thinker._MEMO_RUNS[0], 0)
+        self.assertEqual(thinker.run_depth(), 0)
 
 
 if __name__ == "__main__":

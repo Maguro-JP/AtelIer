@@ -316,71 +316,82 @@ THING_SYSTEM = ("You judge which of the given words name a physical thing or a c
                 "context. Styles, quality words, actions, moods and abstract words do not count. "
                 "List only words given to you. If none, reply [].")
 
-# 1 件ずつ はい・いいえ で聞く形の問い。上の配列の問いと同じ基準を、1 つの物について聞く。
-# 配列で聞くと、似た語（skirt と pleated skirt）が同じ配列に並んだとき、小さい模型はどちらか片方だけを選び、
-# 回ごとに入れ替わった（本物の回 47515932338。atelier/bench/belong_bench.py で測った数字は docs/knowledge/tech/）
-BELONG_ONE = ("You judge whether one item read from a drawing belongs to what the request asks for: it is naturally part "
-              "of, or included in, the requested things (for example a part of a requested outfit), judged from the "
-              "request itself in context. Reply with yes or no only.")
-INVENTORY_ONE = ("You judge one item read from a drawing. Reply yes if it is part of what the request asks for (including "
-                 "parts, clothing, held items and attributes of requested people or things), or if it naturally belongs to "
-                 "the place or scene the request describes (for example the sea at a beach, desks in a classroom), judged "
-                 "from the request itself in context. Otherwise reply no. Reply with yes or no only.")
-MULTIPLICITY_ONE = ("You judge whether drawing more than one of an item is part of what the request asks for (for example a "
-                    "requested two-sword fighting style or a pair of matching items), judged from the request itself in "
-                    "context. Reply with yes or no only.")
-THING_ONE = ("You judge whether a word names a physical thing or a creature that would be visible if it were drawn, "
-             "including imaginary things and creatures from stories, judged from the request itself in context. Styles, "
-             "quality words, actions, moods and abstract words do not count. Reply with yes or no only.")
+# 挙げさせて照らす（頼みの一部か・場所に当たり前か）の問い。読めた物は見せず、頼みに書かれた物が含む物を挙げさせる。
+# 小さい模型（Qwen3.5 2B）に読めた物を見せて選ばせると、配列では数個しか選ばずに取りこぼし（並びで答えが変わった）、
+# 1 件ずつ はい・いいえ で聞くと頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも はい と答えた。
+# 読めた物を見せなければ、模型は読めた物に引きずられず、頼みから思い付く物だけを挙げる。
+# 問いの文には特定の物の名前（服・持ち物・場所の物）を見本として並べない（docs/knowledge/decisions.md の 2026-12-06）
+LISTING_SYSTEM = ("You list what a drawing request includes, so that tags read from the finished drawing can be checked "
+                  "against it. Reply with one JSON array of short lowercase English tags only. For every person, outfit, "
+                  "worn or held item, action and place written in the request, list: the thing itself; every part it is "
+                  "made of and the details of those parts; for a person, their body parts and the visible traits of their "
+                  "appearance and expression; for an action, the poses and gestures it shows; for a place, the things that "
+                  "are always found there; and the other common names of each of these, both more specific and more "
+                  "general. Do not list separate things that are only often drawn together with them. "
+                  "If the request asks for nothing, reply [].")
+LISTING_TOKENS = 320   # 挙げさせる答えの長さ。頼みの物ごとに部品・細部・別の呼び名を挙げると 100 語前後になった（私の推測で余裕を見た）
 
-# 判断ごとの聞き方（Qwen3.5 2B で、atelier/bench/belong_bench.py の台の 68 組を測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
-# 欄: (配列の問い, 1 件ずつの問いの組, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
-# - "one": 1 件ずつ はい・いいえ で聞く。棚卸し（inventory）は配列で聞くと、靴・髪の色・手を挙げた形まで一部と答えなかった
-# - "both": 1 件ずつ聞いて yes で、配列（候補の並びと逆の並びの 2 回）のどちらかにも挙がった物を一部にする。
-#   頼みの一部か（belong）は、1 件ずつだけでは頼みと一緒に描かれがちな別の物（頼んでいない持ち物）にも yes と答え、
-#   配列 1 回だけでは並べ方で答えが変わり、似た語の片方を落とした。1 件ずつで no なら配列は聞かず一部にしない
-#   （頼んでいない物を通す割合を上げないため）
-# - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、1 件ずつ聞くと頼んでいない数にも yes と答えた
+# 判断ごとの聞き方（Qwen3.5 2B で測って選んだ。数字は docs/knowledge/tech/judge-belong-steady.md）。
+# 欄: (配列の問い, 配列の答えの長さ, 聞き方)。聞き方は 3 つ。
+# - "enum": 頼みに書かれた物が含む物を 1 回の描画につき 1 回だけ挙げさせ（LISTING_SYSTEM）、読めた物を語の形で照らす。
+#   照らして合った物だけを一部にし、合わなかった物は「いいえ」（頼んでいない物に残す）
+# - "enum_list": enum で合わなかった物を、配列の問いでもう 1 回聞き、挙がった物も一部にする（和を取る）
+# - "list": 配列のまま聞く。数（multiplicity）と物の名前か（things）は、挙げさせる形にできない（数・語の種類の判断）
 JUDGES = {
-    "judge_belong": (BELONG_SYSTEM, (BELONG_ONE,), 120, "both"),
-    "judge_inventory": (INVENTORY_SYSTEM, (INVENTORY_ONE,), 200, "one"),
-    "judge_multiplicity": (MULTIPLICITY_SYSTEM, (MULTIPLICITY_ONE,), 120, "list"),
-    "judge_things": (THING_SYSTEM, (THING_ONE,), 120, "list"),
+    "judge_belong": (BELONG_SYSTEM, 120, "enum"),
+    "judge_inventory": (INVENTORY_SYSTEM, 200, "enum"),
+    "judge_multiplicity": (MULTIPLICITY_SYSTEM, 120, "list"),
+    "judge_things": (THING_SYSTEM, 120, "list"),
 }
-ONE_TOKENS = 4      # 1 件の答え（yes / no）に作らせる長さ
 
-# 判断の覚え: (模型、問い、頼み、物) → 一部か。同じ回（1 回の描画、one_run の中）の中だけ、同じ頼みと同じ物に同じ答えを返す。
+# 判断の覚え: (模型、問い、頼み、物) → 一部か、と (模型、頼み) → 挙げさせた語。同じ回（1 回の描画、one_run の中）の中だけ、同じ頼みと同じ物に同じ答えを返す。
 # 回の外では覚えず、回が替われば捨てる（最初に出た間違った答えが、次の回にも描き直しにも残り続けないため）。
 # ファイルにも次の既定にも残さない（何も積み上げない決まりのまま）。模型を替えたら全部捨てる。判断できなかった物は覚えない。
-# 物は書かれたままの表記で覚える（表記の違う候補に別の候補の答えを使い回さない）。覚えは糸をまたいで 1 つの錠で守る
+# 物は書かれたままの表記で覚える（表記の違う候補に別の候補の答えを使い回さない）。
+# 回と覚えは糸ごとに持つ。Pro の回は 1 本の糸で描き（Studio._draw_phases が phases.draw をそのまま呼ぶ）、
+# 全体で 1 つにすると、Pro の回が開いている間に別の糸の回の外の呼び出し（AI モードなど）まで覚えを引いたため
 MEMO_MOST = 4096    # 覚える数の上限。1 回の Pro の回で聞く物は数十件（私の推測で十分な余裕）
-_MEMO: dict = {}
-_MEMO_WHO: list = [None]
-_MEMO_RUNS: list = [0]   # 開いている回の数。0 のときは覚えない
-_MEMO_LOCK = threading.RLock()
+_LOCAL = threading.local()
+
+
+def _state():
+    """この糸の回の数（runs）、覚え（memo）、覚えの持ち主（who）"""
+    st = _LOCAL
+    if not hasattr(st, "runs"):
+        st.runs, st.memo, st.who = 0, {}, None
+    return st
 
 
 def forget():
-    """判断の覚えを全部捨てる（測る台が揺れを測るとき、模型を替えたとき、回の初めと終わり）"""
-    with _MEMO_LOCK:
-        _MEMO.clear()
-        _MEMO_WHO[0] = None
+    """この糸の判断の覚えを全部捨てる（測る台が揺れを測るとき、模型を替えたとき、回の初めと終わり）"""
+    st = _state()
+    st.memo.clear()
+    st.who = None
+
+
+def run_depth() -> int:
+    """この糸で開いている回の数。0 のときは覚えない"""
+    return _state().runs
+
+
+def memo_size() -> int:
+    """この糸の覚えの数"""
+    return len(_state().memo)
 
 
 @contextlib.contextmanager
 def one_run(fresh: bool = True):
     """1 回の描画の間だけ判断を覚える。fresh=False は同じ回の続き（再開）で、前の覚えが残っていれば使う"""
-    with _MEMO_LOCK:
-        if fresh and _MEMO_RUNS[0] == 0:
-            forget()
-        _MEMO_RUNS[0] += 1
+    st = _state()
+    if fresh and st.runs == 0:
+        forget()
+    st.runs += 1
     try:
         yield
     finally:
-        with _MEMO_LOCK:
-            _MEMO_RUNS[0] -= 1
-            if _MEMO_RUNS[0] == 0:
-                forget()
+        st.runs -= 1
+        if st.runs == 0:
+            forget()
 
 
 def _who(model):
@@ -390,27 +401,27 @@ def _who(model):
 
 
 def _recall(model, key):
+    st = _state()
+    if not st.runs:
+        return None
     who = _who(model)
-    with _MEMO_LOCK:
-        if not _MEMO_RUNS[0]:
-            return None
-        if _MEMO_WHO[0] != who:
-            forget()
-            _MEMO_WHO[0] = who
-            return None
-        return _MEMO.get((who, *key))
+    if st.who != who:
+        forget()
+        st.who = who
+        return None
+    return st.memo.get((who, *key))
 
 
-def _remember(model, key, value: bool):
+def _remember(model, key, value):
+    st = _state()
     who = _who(model)
-    with _MEMO_LOCK:
-        if not _MEMO_RUNS[0] or _MEMO_WHO[0] != who:
-            return   # 回の外か、問いの途中で別の模型が覚えの持ち主になった。この答えは覚えない
-        k = (who, *key)
-        _MEMO.pop(k, None)
-        _MEMO[k] = value
-        while len(_MEMO) > MEMO_MOST:
-            _MEMO.pop(next(iter(_MEMO)))   # 古い物から捨てる
+    if not st.runs or st.who != who:
+        return   # 回の外か、別の模型が覚えの持ち主になった。この答えは覚えない
+    k = (who, *key)
+    st.memo.pop(k, None)
+    st.memo[k] = value
+    while len(st.memo) > MEMO_MOST:
+        st.memo.pop(next(iter(st.memo)))   # 古い物から捨てる
 
 
 class Judged(set):
@@ -430,17 +441,6 @@ def _ask(model, system: str, text: str, max_tokens: int) -> str:
     return model.ask(system, text, max_tokens=max_tokens, one_line=False)
 
 
-def parse_one(reply, item) -> bool | None:
-    """1 件の答え。yes / no で始まればその値。配列の形で答えたときは、その物が入っているか。どちらでもなければ None"""
-    text = str(reply).strip().strip("`\"'.。 ").lower()
-    if re.match(r"^(yes|true)\b", text):
-        return True
-    if re.match(r"^(no|false)\b", text):
-        return False
-    got = parse_belong(reply, [item])
-    return None if got is None else bool(got)
-
-
 def parse_belong(reply, candidates) -> set | None:
     """答えの JSON 配列から、候補に挙がっていた物だけを取る。形に合わなければ None（判断できなかった）"""
     m = re.search(r"\[.*\]", str(reply), re.S)
@@ -456,6 +456,92 @@ def parse_belong(reply, candidates) -> set | None:
     return {have[x.strip().lower()] for x in items if x.strip().lower() in have}
 
 
+def parse_listing(reply) -> list[str] | None:
+    """挙げさせた答え（JSON の文字列の配列）。空の配列は「何も含まない」という答え。
+    長さの上限で途中で切れた配列は、閉じた文字列だけを取る（挙げた所までは模型の答え）。
+    配列が無い・文字列が 1 つも無い答えは None（判断できなかった）"""
+    text = str(reply)
+    start = text.find("[")
+    if start < 0:
+        return None
+    m = re.search(r"\[.*\]", text[start:], re.S)
+    if m:
+        try:
+            items = json.loads(m.group(0))
+        except ValueError:
+            items = None
+        if isinstance(items, list):
+            words = [x.strip() for x in items if isinstance(x, str) and x.strip()]
+            if words or not items:
+                return list(dict.fromkeys(words))
+    words = []
+    for s in re.findall(r'"((?:[^"\\]|\\.)*)"', text[start:]):
+        try:
+            w = json.loads(f'"{s}"').strip()
+        except ValueError:
+            continue
+        if w:
+            words.append(w)
+    return list(dict.fromkeys(words)) or None
+
+
+# 照らし方は語の形だけで決める（物の名前の表は持たない）。小文字にそろえ、英語の複数形を単数にそろえ、
+# 語の並びの終わり（英語の名詞の句では、終わりの語が何の物かを決める）が合うかで照らす。
+# 挙がった語が読めた物の並びの終わりにある（skirt と pleated skirt）か、読めた物が挙がった語の並びの終わりにある
+# （pleated skirt が挙がり、skirt を読めた）ときに合ったとする。並びの途中に入っているだけでは合わせない
+# （頼んだ場所の語が、その場所の名前を頭に付けた別の持ち物に入っていて、頼んでいない物を通すため）
+_LEADING = ("a", "an", "the")   # 挙がった語の頭の冠詞（文法の語で、物の名前ではない）
+
+
+def _singular(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith(("ches", "shes", "sses", "xes")):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def _terms(text) -> tuple:
+    words = [_singular(w) for w in re.findall(r"[a-z0-9]+", str(text).lower())]
+    while words and words[0] in _LEADING:
+        words.pop(0)
+    return tuple(words)
+
+
+def listed_match(item, listed) -> bool:
+    """読めた物が、挙げさせた語のどれかと語の形で合うか"""
+    mine = _terms(item)
+    if not mine:
+        return False
+    for w in listed:
+        theirs = _terms(w)
+        if theirs and (mine[-len(theirs):] == theirs or theirs[-len(mine):] == mine):
+            return True
+    return False
+
+
+def _listing(model, request: str) -> tuple | None:
+    """頼みに書かれた物が含む物を挙げさせる。同じ回の中では 1 回だけ聞いて使い回す（答えが回の中で変わらない）。
+    模型が無い・落ちた・答えが形に合わないときは None で、覚えない（次に聞いたときにもう一度聞く）"""
+    key = ("listing", request)
+    got = _recall(model, key)
+    if got is not None:
+        return got
+    try:
+        words = parse_listing(_ask(model, LISTING_SYSTEM, json.dumps({"request": request}, ensure_ascii=False),
+                                   LISTING_TOKENS))
+    except Exception as e:   # 模型が落ちても検品の流れを止めない
+        _pass_stop(e)
+        return None
+    if words is None:
+        return None
+    got = tuple(words)
+    _remember(model, key, got)
+    return got
+
+
 def _judge(name: str, prompt, candidates, model) -> set | None:
     """4 つの判断の共通の本体。返すのは「はい」と判断された物の組。候補が無ければ模型を呼ばずに空の組。
     模型が無い・落ちた・答えが形に合わず、1 件も判断できなかったときは None（判断できなかった）。
@@ -467,7 +553,7 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
         model = _default_model()
     if model is None:
         return None
-    system, ones, most, how = JUDGES[name]
+    system, most, how = JUDGES[name]
     request = str(prompt)
     out, todo = set(), []
     for c in candidates:
@@ -487,35 +573,15 @@ def _judge(name: str, prompt, candidates, model) -> set | None:
             return None
 
     verdict = {}   # 今回決まった物 → 一部か。決まらなかった物は入れない（覚えず、次に聞いたときにもう一度聞く）
-    if how in ("one", "both"):
-        yes = []
-        for c in todo:
-            text = json.dumps({"request": request, "item": c}, ensure_ascii=False)
-            v = True
-            for one in ones:   # 全部の問いが yes のときだけ yes。no が出たら残りは聞かない
-                try:
-                    a = parse_one(_ask(model, one, text, ONE_TOKENS), c)
-                except Exception as e:   # 模型が落ちても検品の流れを止めない
-                    _pass_stop(e)
-                    a = None
-                if a is not True:
-                    v = a
-                    break
-            if v is True:
-                yes.append(c)
-            elif v is False:
-                verdict[c] = False
-        if how == "one":
-            verdict.update({c: True for c in yes})
-        elif yes:
-            # 配列は候補の全部（覚えから引いた物も含む）を、候補の並びと逆の並びで 2 回聞き、どちらかで挙がった物を
-            # 配列の yes にする。配列で聞くと似た語の片方だけを選び、どちらを選ぶかは並びで変わった。yes の物や
-            # まだ覚えていない物だけを並べると、頼みの一部の物どうしでも数個しか選ばなかった（甲冑の籠手・胸当て・鞘を
-            # 3 つとも落とした。本物の回の 2 回目の組では、覚えていない blue skirt・grey skirt だけを並べて全部落とした）
-            lists = [g for g in (ask_list(candidates), ask_list(candidates[::-1])) if g is not None]
-            if lists:
-                listed = set().union(*lists)
-                verdict.update({c: c in listed for c in yes})
+    if todo and how in ("enum", "enum_list"):
+        listed = _listing(model, request)
+        if listed is not None:
+            verdict.update({c: listed_match(c, listed) for c in todo})
+            rest = [c for c in todo if not verdict[c]]
+            if how == "enum_list" and rest:
+                got = ask_list(rest)   # 読めなかった・落ちたときは、挙げさせた答えの「いいえ」のまま
+                if got:
+                    verdict.update({c: True for c in got})
     elif todo:
         got = ask_list(todo)
         if got is not None:

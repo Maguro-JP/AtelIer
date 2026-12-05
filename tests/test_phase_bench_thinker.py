@@ -117,5 +117,21 @@ class CountThinker(unittest.TestCase):
         self.assertEqual((row["calls"], row["judged"], row["none"], row["empty"], row["errors"]), (3, 1, 1, 1, 0))
 
 
+class DrawsInOneRun(unittest.TestCase):
+    def test_run_draws_opens_one_run_like_the_app(self):
+        # 台の draws・pixels も、アプリ（Studio._draw_phases）と同じく 1 回の描画の間だけ判断を覚える道で描く
+        from atelier.ai import phases
+        seen = []
+
+        def draw(*a, **k):
+            seen.append(thinker.run_depth())
+            raise RuntimeError("ここで止める")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(phases, "draw", draw):
+            with self.assertRaises(RuntimeError):
+                phase_bench.run_draws(Path(d), object(), "1girl", 1, (64, 96), "pixels")
+        self.assertEqual(seen, [1])
+        self.assertEqual(thinker.run_depth(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

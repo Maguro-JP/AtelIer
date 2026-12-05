@@ -12,7 +12,7 @@ from atelier.bench import belong_bench as bb  # noqa: E402
 
 
 class Flip:
-    """1 件ずつの問いに、呼ばれるたびに yes と no を交互に返す偽物（揺れる模型）"""
+    """挙げさせる問いに、呼ばれるたびに skirt を挙げる答えと何も挙げない答えを交互に返す偽物（揺れる模型）"""
 
     def __init__(self):
         self.path = Path("flip.gguf")
@@ -20,7 +20,7 @@ class Flip:
 
     def decide(self, system, text, max_tokens=8):
         self.n += 1
-        return "yes" if self.n % 2 else "no"
+        return '["skirt"]' if self.n % 2 else "[]"
 
 
 class Fixed:
@@ -57,7 +57,7 @@ class Bench(unittest.TestCase):
         self.assertEqual((row["yes"], row["agree"], row["none"]), (0.5, 0.5, 0))
 
     def test_summary_splits_part_and_unrelated(self):
-        res = bb.measure(Fixed("yes"), 1, cases=[{"judge": "judge_inventory", "request": bb.REAL,
+        res = bb.measure(Fixed('["skirt", "cat"]'), 1, cases=[{"judge": "judge_inventory", "request": bb.REAL,
                                                   "expect": {"skirt": True, "cat": False}}])
         s = res["summary"]["all"]
         self.assertEqual((s["part_yes"], s["unrelated_yes"], s["agree"], s["none_rate"]), (1.0, 1.0, 1.0, 0.0))
@@ -69,23 +69,19 @@ class Bench(unittest.TestCase):
         self.assertEqual((row["yes"], row["none"], row["agree"]), (None, 2, 1.0))
 
     def test_replay_counts_model_calls_with_the_memo(self):
-        class AllYes:
-            path = Path("yes.gguf")
+        everything = sorted({i for _, items, _ in bb.REPLAY for i in items})
+
+        class ListsAll:
+            path = Path("all.gguf")
 
             def decide(self, system, text, max_tokens=8):
                 q = json.loads(text)
-                return json.dumps(q["items"]) if "items" in q else "yes"
-        m = AllYes()
+                return json.dumps(q["items"]) if "items" in q else json.dumps(everything)
+        m = ListsAll()
         r = bb.replay(m)
         self.assertEqual(r["asked"], sum(t for _, _, t in bb.REPLAY))
-        # 覚えた物は聞き直さない: 1 件ずつの問いは物ごとに 1 回、頼みの一部か（belong）の配列（並びと逆の並びの 2 回）は、
-        # まだ聞いていない物が入っていた組の分だけ
-        seen, lists = set(), 0
-        for name, items, _ in bb.REPLAY:
-            new = [i for i in items if (name, i) not in seen]
-            seen |= {(name, i) for i in items}
-            lists += 2 * (bool(new) and name == "judge_belong")
-        self.assertEqual(r["model_calls"], len(seen) + lists)
+        # 覚えたまま流すので、頼みに書かれた物が含む物を挙げさせるのは 1 回の描画（同じ頼み）につき 1 回だけ
+        self.assertEqual(r["model_calls"], 1)
         self.assertEqual(r["items_flipped"], 0)
         self.assertNotIn("decide", vars(m))   # 数えるための包みは外してある
 
