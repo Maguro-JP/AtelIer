@@ -125,7 +125,9 @@ class ResultsAndProgressMixin:
         live = self._pro_live()
         if k and live:
             kept = getattr(self, "_pro_paused", None) or {}
-            kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}))
+            # 初めの 1 枚で積んだ「元に戻す」の 1 手も残す。残さないと、再開した回の描き終わりの置き換えがその 1 手にまとまらず
+            # （_merge_pro_undo）、別の 1 手になって、元に戻す 1 回では置き換えだけが戻り、Pro のレイヤーが残った
+            kept[k] = (dict(live), dict(getattr(self, "_pro_src", None) or {}), getattr(self, "_pro_undo", None))
             self._pro_paused = kept
 
     def _pro_paused_live(self, k: str) -> bool:
@@ -138,7 +140,10 @@ class ResultsAndProgressMixin:
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
             self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
-            self._pro_live()   # 元に戻すなどで消えたレイヤーは外す
+            if self._pro_live():   # 元に戻すなどで消えたレイヤーは外す
+                # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
+                # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
+                self._pro_undo = got[2] if len(got) > 2 else None
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""

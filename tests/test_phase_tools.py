@@ -376,6 +376,40 @@ class PerspectiveTest(unittest.TestCase):
         self.assertEqual(rec["unread"]["vanish"], "背景に測れる斜めの直線が 2 本ありません")
 
 
+class ProgressFileTest(unittest.TestCase):
+    def test_window_never_reads_a_half_written_progress(self):
+        """窓は「止める」を押した所で progress.json を読み、裏の糸は止められた所で同じファイルを書く。描いている間に別の糸で
+        読み続けても、空や途中までの JSON を一度も読まない（前は上書きの途中を読み、止めた所までの絵が置かれない回があった。
+        混んだ機械の test_new_draw_blank の止める試験で 3 回に 1 回）。直す前は、この読みで 39279 回のうち 2483 回が途中の中身だった"""
+        import json
+        import threading
+        bad, good = [], [0]
+        with TemporaryDirectory() as d:
+            keep = Path(d) / "k"
+            done = threading.Event()
+
+            def reader():
+                f = keep / "progress.json"
+                while not done.is_set():
+                    if f.exists():
+                        try:
+                            json.loads(f.read_text(encoding="utf-8"))
+                            good[0] += 1
+                        except FileNotFoundError:
+                            pass
+                        except (OSError, ValueError) as e:
+                            bad.append(type(e).__name__)
+            t = threading.Thread(target=reader)
+            t.start()
+            try:
+                phases.draw(Rec(), P, 7, (64, 96), keep, say=lambda *_a: None, checks=Clean)
+            finally:
+                done.set()
+                t.join()
+        self.assertGreater(good[0], 0, "この試験の前提: 描いている間に progress.json を読めていない")
+        self.assertEqual(len(bad), 0, f"途中まで書いた progress.json を {len(bad)} 回読んだ（読めた回 {good[0]}）")
+
+
 class OldPauseRecordTest(unittest.TestCase):
     def setUp(self):
         self._d = TemporaryDirectory()

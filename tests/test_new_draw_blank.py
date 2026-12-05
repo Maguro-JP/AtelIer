@@ -466,5 +466,26 @@ class ProStopAndResumeTest(Base):
         self.assertFalse(is_white(self.befores[0]), "再開した回の筆の出発点が、止める前のラフ画でなく白紙になった")
         self.assertEqual([layer.name for layer in w.canvas.layers].count("ラフ画"), 1, "ラフ画のレイヤーが 2 重になった")
 
+    def test_resumed_run_goes_back_with_one_undo(self):
+        """一時停止から再開して描き終えた回も、元に戻す 1 回で Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）が全部外れる。
+        前は再開の _pro_reset で初めの 1 手の覚えが消え、描き終わりの置き換えが別の 1 手になったので、元に戻す 1 回では
+        見えている絵が 1 画素も変わらず、Pro のレイヤーがそのまま残った（再開しない回は 1 回で外れる。_merge_pro_undo）"""
+        from atelier.paint import pro_layers as pro
+        w = self.w
+        key = self._pause_at(3)
+        self.assertIn("ラフ画", [layer.name for layer in w.canvas.layers], "この試験の前提: 一時停止の前にラフ画のレイヤーが無い")
+        self.failed.clear()
+        self.befores.clear()
+        self.assertTrue(w.resume_paused(key))
+        self._finish_resumed()
+        kinds = set(pro.KINDS)
+        self.assertTrue(kinds & {layer.name for layer in w.canvas.layers}, "この試験の前提: 描き終えた回に Pro のレイヤーが無い")
+        w.canvas.set_tool("pen")
+        w.shared["undo"].trigger()
+        self.qapp.processEvents()
+        left = [layer.name for layer in w.canvas.layers if layer.name in kinds]
+        self.assertEqual(left, [], f"再開した回で、元に戻す 1 回のあとも Pro のレイヤーが残った: {[l.name for l in w.canvas.layers]}")
+
+
 if __name__ == "__main__":
     unittest.main()

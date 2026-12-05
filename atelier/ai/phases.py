@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import gc
 import json
+import os
 import re
 import sys
 import time
@@ -2332,13 +2333,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rows = [final[k] for k in sorted(final, key=int) if final.get(k) is not None]
         cur = plan.current()
         j, nn = plan.number()
+        # 書きかけの中身を窓に読ませない。窓は「止める」を押した所でこのファイルを読み、裏の糸は止められた所で
+        # progress("stopped") を書く。そのまま上書きすると、窓が空や途中までの JSON を読んで止めた所までの絵を置けなかった
+        # （混んだ機械で 3 回に 1 回。偽の描き手の 1 回の描画で、読み 39279 回のうち 2483 回が途中の中身だった）。
+        # 別の名前に書き終えてから置き換える（os.replace は同じ置き場の中で一度に置き換わる）
+        f, tmp = keep / "progress.json", keep / "progress.json.tmp"
         try:
-            (keep / "progress.json").write_text(json.dumps(
+            tmp.write_text(json.dumps(
                 {"state": state, "phase": names[cur["phase"]] if cur else names[-1], "step": plan.label(cur) if cur else "",
                  "no": j, "total": total, "need": nn, "left": list(left),
                  "images": [r["image"] for r in rows if r.get("image")], "names": [r["phase"] for r in rows if r.get("image")],
                  "image": next((r["image"] for r in reversed(history) if r.get("image")), None)},
                 ensure_ascii=False, default=str), encoding="utf-8")
+            os.replace(tmp, f)   # Windows で窓が読んでいる最中なら PermissionError（OSError）になり、前の読める中身が残る
         except OSError:
             pass
 
