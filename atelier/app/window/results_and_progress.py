@@ -73,7 +73,7 @@ class ResultsAndProgressMixin:
             self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
         self.recorder.add(img)
 
-    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
+    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
 
     def _player(self):
         """筆の見せ方（brush_reveal.Player）。窓に 1 つ。失敗したときは知らせを 1 行出す"""
@@ -94,7 +94,7 @@ class ResultsAndProgressMixin:
         self.say(f"筆で描き込む様子を見せられませんでした（{why}）。絵はレイヤーに置いてあります")
 
     def _pro_reset(self):
-        """新しい回を始める。Pro モードのレイヤー（紙・ラフ画・アタリ・線画・塗り）と元の工程の絵の覚えを空にする（回ごとに新しく足す）。
+        """新しい回を始める。Pro モードのレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）と元の工程の絵の覚えを空にする（回ごとに新しく足す）。
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
@@ -109,9 +109,10 @@ class ResultsAndProgressMixin:
         return live
 
     def show_phase_work(self, img, tag: dict):
-        """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・塗り）に置き、
-        置く前に見えていた絵から筆で描き込む様子を見せる（atelier/paint/brush_reveal.py）。
-        新しい種類の絵は一番上に新規レイヤーを足し、下のレイヤーの不透明度を下げる（色を置くときはラフ画とアタリを隠す）。
+        """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）に置き、
+        置く前に見えていた絵から、その工程の画材（印の tool。鉛筆・色鉛筆・細いペン・G ペン・筆）で描き込む様子を見せる
+        （atelier/paint/brush_reveal.py）。
+        新しい種類の絵は一番上に新規レイヤーを足し、下のレイヤーの不透明度を下げる（色を置くときは、清書か線画の線を残して下描きを隠す）。
         線のレイヤーは線だけ（紙は透明）、「塗り」は下の見え方と違う所だけを持つので、白で塗りつぶさない。
         同じ種類の絵がもう一度来たら、そのレイヤーの中身を替える（レイヤーを増やさない）。
         初めの 1 枚を足すときだけ「元に戻す」に積む（元に戻すで全部消せる。前の絵には触らない）"""
@@ -133,7 +134,7 @@ class ResultsAndProgressMixin:
             return
         player.placing = False
         try:
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False)
+            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=pro.tool_of(tag))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
@@ -177,7 +178,7 @@ class ResultsAndProgressMixin:
             for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
                 if name in live:
                     live[name].opacity = value
-            for name in pro.HIDE.get(kind, ()):
+            for name in pro.hide_for(kind, live):
                 if name in live:
                     live[name].visible = False
             layer = Layer(kind, blank(*size))
@@ -214,7 +215,7 @@ class ResultsAndProgressMixin:
         layer.path = ""
 
     def _put_pro_final(self, path: str, replace: bool, reveal: bool = True) -> bool:
-        """Pro モードで描き終えた絵を置く。Pro のレイヤー（紙・ラフ画・アタリ・線画・塗り）を残したまま、
+        """Pro モードで描き終えた絵を置く。Pro のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま、
         replace なら前の絵を置き換える（元に戻すで戻せる）。見えている絵は最後の絵と同じにする（「塗り」に違う所を置く）。
         崩れが残った回・止めた回も、replace を付けずにここを通し、見えている絵をその回で最後に描けた絵にそろえる。
         reveal を外すと筆を動かさない（止めた回。止めたあとに筆が動き出さないように）。
@@ -252,15 +253,17 @@ class ResultsAndProgressMixin:
             size, resized = canvas.size_px(), False
         picture = pro.fit(final, size)
         if "塗り" not in live:
-            # 線画で終わる頼み: 最後の絵は線の絵。ラフ画とアタリを隠し、線画のレイヤーを最後の線にする
-            for k in pro.HIDE["塗り"]:
-                if k in live:
+            # 線で終わる頼み: 最後の絵は線の絵。一番上の線（清書があれば清書、無ければ線画）のレイヤーを最後の線にし、
+            # その下の線のレイヤーは隠す（消さない）
+            top = pro.top_line(live)
+            for k in pro.hide_for("塗り", live):
+                if k in live and k != top:
                     live[k].visible = False
-            if "線画" not in live:
-                live["線画"] = Layer("線画", blank(*size))
-                canvas.layers.append(live["線画"])
-            self._set_layer_image(live["線画"], pro.line_layer(picture))
-            live["線画"].visible = True
+            if top not in live:
+                live[top] = Layer(top, blank(*size))
+                canvas.layers.append(live[top])
+            self._set_layer_image(live[top], pro.line_layer(picture))
+            live[top].visible = True
         paint = live.get("塗り")
         if paint is not None:
             paint.visible = False
@@ -421,7 +424,7 @@ class ResultsAndProgressMixin:
             self.work_save()   # 前の絵の作業を残してから置き換える
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
-            # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・塗り）を残したまま前の絵を置き換える（_put_pro_final）
+            # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま前の絵を置き換える（_put_pro_final）
             if (self.settings.get("result_place") != "別ファイル" and self._put_pro_final(path, replace=True)) \
                     or self.put_result(path, f"AI の絵 {len(self.images)}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)

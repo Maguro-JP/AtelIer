@@ -1,4 +1,4 @@
-"""Pro モードの 1 枚を、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・塗り）で描く（利用者の決まり、2026-12-05）。
+"""Pro モードの 1 枚を、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）で描く（利用者の決まり、2026-12-05）。
 
 本物の窓（offscreen の Window）に、phases.draw が渡すのと同じ印の付いた工程の絵を順に流し、数で確かめる:
 - レイヤーの名前と順。紙は前の絵があるキャンバスにだけ足す。新規レイヤーは一番上に足し、名前に工程の番号を入れない
@@ -225,16 +225,19 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 1.0)
 
     def test_pencil_layers_have_no_color(self):
-        """ラフ画とアタリのレイヤーは鉛筆の線だけ。色の付いた絵が届いても色を捨てて明るさだけにする（色の土台を見せない）"""
-        self.send("ラフ画", SEQ[0][1], 1)
+        """ラフ画のレイヤーは鉛筆の線だけ。色の付いた絵が届いても色を捨てて明るさだけにする。
+        アタリは色鉛筆の線なので色を残す（2026-12-05 の設計。前はアタリも鉛筆として色を捨てていた）"""
+        self.send("ラフ画", colored(0), 1)
         self.send("アタリ", colored(1), 2)
         from atelier.app.window.image_convert import qimage_to_pil_rgba
+        spreads = {}
         for name in ("ラフ画", "アタリ"):
             a = np.asarray(qimage_to_pil_rgba(self.layer(name).image)).astype(np.int16)
             inked = a[..., 3] > 0
             self.assertTrue(inked.any(), name)
-            spread = (a[..., :3].max(axis=2) - a[..., :3].min(axis=2))[inked]
-            self.assertLessEqual(int(spread.max()), 2, f"{name} のレイヤーに色がある")
+            spreads[name] = (a[..., :3].max(axis=2) - a[..., :3].min(axis=2))[inked]
+        self.assertLessEqual(int(spreads["ラフ画"].max()), 2, "ラフ画のレイヤーに色がある")
+        self.assertGreater(int((spreads["アタリ"] > 60).sum()), 100, "アタリのレイヤーの色が消えている")
 
     def test_saved_work_file_keeps_the_layers(self):
         """作業ファイルに保存して開き直しても、Pro のレイヤーの名前・不透明度・表示が残る"""
@@ -407,7 +410,7 @@ class ProLayersWindowTest(unittest.TestCase):
         self._ended_with(final, undone=True)
         names = [l.name for l in self.w.canvas.layers]
         self.assertLess(mad(self.flat(), final), 1.0, names)
-        for k in pro.KINDS:
+        for k in ("ラフ画", "アタリ", "線画", "塗り"):   # この回で描いた工程のレイヤーは全部残る（SEQ に清書の工程は無い）
             self.assertIn(k, names)
         hidden = [l for l in self.w.canvas.layers if l.name == "検品を通っていない絵"]
         self.assertEqual(len(hidden), 1)
