@@ -34,7 +34,8 @@ def _put(d: Path, rel: str, blob: str, data: bytes):
 def _hub(root: Path, full: bool = True, single: bool = True) -> Path:
     d = root / "huggingface" / ("models--" + REPO.replace("/", "--"))
     if full:
-        _put(d, "model_index.json", "b-index", b"{}")
+        # 重みの要る部品（unet）を書き、その重みも置く。model_index.json だけでは取得の途中と見て、手元の模型に数えない
+        _put(d, "model_index.json", "b-index", b'{"unet": ["diffusers", "UNet2DConditionModel"]}')
         _put(d, "unet/diffusion_pytorch_model.safetensors", "b-unet", b"u" * 10)
     if single:
         _put(d, OPT, "b-opt", b"o" * 10)

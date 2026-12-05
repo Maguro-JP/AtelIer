@@ -35,15 +35,30 @@ class Item:
     key: str         # 設定に書く値（絵は repo、言葉は道）
 
 
+def _weights_ready(snap: Path) -> bool:
+    """snapshot の diffusers の模型が、model_index.json の重みの要る部品の全部に重みを持つか。
+    取得は小さい設定（model_index.json、部品の config.json、tokenizer）が先にそろい、重みは後から来る。
+    1 つのファイルの模型のために元の模型から借りるのも、設定と tokenizer だけ（single_base_files）。
+    model_index.json があるだけで手元にあると数えると、途中で切れた取得や借りた設定だけの元の模型に「使う」が出て描けず、
+    続きから取る「取る」も消えた。重みのそろい方は、取得の後で抜けた部品を足す Fetcher._parts と同じ missing_parts で見る"""
+    import json
+    from atelier.models.first_setup import missing_parts, parts
+    try:
+        index = json.loads((snap / "model_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(index, dict) and bool(parts(index)) and not missing_parts(snap, index)
+
+
 def installed() -> list[Item]:
-    """手元にある模型。絵を描く模型（model_index.json がある物）と .gguf。部品（ラフ用など）は出さない"""
+    """手元にある模型。絵を描く模型（model_index.json があり、部品の重みがそろった物）と .gguf。部品（ラフ用など）は出さない"""
     items: list[Item] = []
     catalog = catalog_images()
     names = {m.repo: m.name for m in catalog}
     if HUB.is_dir():
         for d in sorted(HUB.glob("models--*")):
             repo = d.name[len("models--"):].replace("--", "/")
-            if any(s.joinpath("model_index.json").exists() for s in d.glob("snapshots/*")):
+            if any(_weights_ready(s) for s in d.glob("snapshots/*")):
                 items.append(Item("image", names.get(repo, repo.split("/")[-1]), d, folder_gb(d), repo))
             for m in (m for m in catalog if m.file and m.hub == repo):   # 1 つのファイルで置かれた模型
                 if any(s.joinpath(m.file).exists() for s in d.glob("snapshots/*")):

@@ -556,7 +556,11 @@ class ManagerTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             hub, gguf = Path(d) / "huggingface", Path(d) / "gguf"
             (hub / "models--cagliostrolab--animagine-xl-4.0" / "snapshots" / "x").mkdir(parents=True)
-            (hub / "models--cagliostrolab--animagine-xl-4.0" / "snapshots" / "x" / "model_index.json").write_text("{}")
+            # 取り終えた模型の形（重みの要る部品とその重み）。model_index.json だけでは取得の途中と見て、手元の模型に数えない
+            snap = hub / "models--cagliostrolab--animagine-xl-4.0" / "snapshots" / "x"
+            (snap / "model_index.json").write_text('{"unet": ["diffusers", "UNet2DConditionModel"]}')
+            (snap / "unet").mkdir()
+            (snap / "unet" / "diffusion_pytorch_model.safetensors").write_bytes(b"w")
             (hub / "models--TencentARC--t2i-adapter-sketch-sdxl-1.0" / "snapshots" / "x").mkdir(parents=True)   # 部品は出さない
             gguf.mkdir()
             (gguf / "Qwen3.5-2B-Q4_K_M.gguf").write_bytes(b"a")
