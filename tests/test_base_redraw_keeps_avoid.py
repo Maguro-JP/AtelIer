@@ -2,7 +2,7 @@
 
 利用者の決まりでは、模型に渡るのは頼みの訳と利用者が禁止ワードに書いた物だけ
 （頼んでいない言葉を足さない・変えない・消さない。打ち消しは禁止ワードに書いた物だけ）。
-土台は白紙から 1 回だけ描き、崩れはアタリで土台の囲みの中だけを直す（種を替えて描き直さない）。その囲みの直しでも、
+土台は白紙から 1 回だけ描き、手の崩れは線画から後で土台の囲みの中だけを直す（種を替えて描き直さない）。その囲みの直しでも、
 頼んでいない物・物の重複・読めた人数のタグを禁止ワードに足さない。
 前は、手・足・顔の崩れで土台を描き直すたびに、その土台で読めた頼んでいない物を禁止ワードに足していた。
 思考の模型が「頼みの一部か」を判断できなかった物（制服のスカートなど）まで打ち消しに入り、頼んだ物を描かせなくなった"""
@@ -48,17 +48,18 @@ class AvoidPainter(fb.SeedPainter):
 class BaseRedrawKeepsAvoidTest(unittest.TestCase):
     def run_draw(self, req):
         painter = AvoidPainter()
-        C = fb.hand_checks(painter)   # 最初の土台の手の指が 6 本で、アタリで手の囲みの中を直す
+        C = fb.hand_checks(painter)   # 最初の土台の手の指が 6 本で、線画で手の囲みの中を直す
         C.request = staticmethod(lambda image, prompt: dict(req))
         said = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            phases.draw(painter, PROMPT, fb.SEED, (64, 96), Path(d) / "k", checks=C, say=said.append)
+            # 頼んでいない物はアタリで止まって聞く。「このまま進む」と答えて、線画から後の手の直しまで見る
+            phases.draw(painter, PROMPT, fb.SEED, (64, 96), Path(d) / "k", checks=C, say=said.append, ask=lambda *a: phases.GO_ON)
         return painter, said
 
     def check_kept(self, painter, said):
         seeds = [x[1] for x in fb.scratch_paints(painter)]
         self.assertEqual(seeds, [fb.SEED], painter.log)   # 土台は 1 回だけ描き、種を替えて描き直さない
-        self.assertTrue(painter.redraw_avoids, painter.log)   # 手の崩れをアタリの囲みの中で直した
+        self.assertTrue(painter.redraw_avoids, painter.log)   # 手の崩れを線画から後の囲みの中で直した
         self.assertEqual(set(painter.avoids), {USER_AVOID})   # 土台は利用者の禁止ワードのままで描く
         self.assertEqual(set(painter.redraw_avoids), {USER_AVOID})   # 囲みの直しも、利用者の禁止ワードのままで描く
         self.assertEqual(painter.avoid, USER_AVOID)

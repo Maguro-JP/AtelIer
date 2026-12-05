@@ -126,7 +126,7 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
 
     def test_base_is_not_redrawn_when_hand_parts_are_missing(self):
         """土台の手の検品の部品が無いときは、種を替えても読めないので土台を描き直さず、知らせてその土台で進む。
-        土台はラフ画で 1 回だけ描き、その場で土台（色の絵）を測るので、知らせはラフ画の確かめで出る"""
+        土台はラフ画で 1 回だけ描く。手・足・顔はラフ画とアタリでは測らず、線画で土台（色の絵）を測るので、知らせは線画の確かめで出る"""
         painter = SeedPainter()   # 種ごとに違う土台を描く（同じ絵で描き直しが止まることに頼らない）
         C = tp.hand_only_checks(bad_times=0)
         C.hands = returns(HANDS_NO_PARTS)
@@ -134,12 +134,12 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
         told = notices(said, HANDS_NO_PARTS["reason"])
-        self.assertTrue(any("「ラフ画」" in s and "絵を直しても直らない" in s for s in told), said)
+        self.assertTrue(any("「線画」" in s and "絵を直しても直らない" in s for s in told), said)
         thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
-        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
+        self.assertNotIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # ラフ画では手・足・顔を測らない
 
     def test_base_is_not_redrawn_when_animal_face_parts_are_missing(self):
-        """動物の土台の顔の検品の部品が無いときも、種を替えても読めないので土台を描き直さない"""
+        """動物の土台の顔の検品の部品が無いときも、種を替えても読めないので土台を描き直さない（知らせは線画の確かめで出る）"""
         painter = SeedPainter()
         C = tp.hand_only_checks(bad_times=0)
         C.hands = returns(ANIMAL_FACE_NO_PARTS)
@@ -147,9 +147,9 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
         self.assertFalse([s for s in said if "土台を描き直しています" in s])
         told = notices(said, FACE_NO_PARTS["reason"])
-        self.assertTrue(any("「ラフ画」" in s and "絵を直しても直らない" in s for s in told), said)
+        self.assertTrue(any("「線画」" in s and "絵を直しても直らない" in s for s in told), said)
         thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
-        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 土台で読めなかった記録
+        self.assertNotIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # ラフ画では手・足・顔を測らない
 
 
 if __name__ == "__main__":

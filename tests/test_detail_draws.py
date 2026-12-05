@@ -1,7 +1,7 @@
 """ディテールの工程は、工程として数える以上、絵を描き足す（空の工程にしない）。
 
-描き足すときは、頼みの言葉だけを模型に渡し（質感の言葉も新しい物も足さない）、線と顔の枠は前の工程の絵のまま残し、
-前より汚した描き重ねは採らない。仕上げとディテールで絵を汚さない、と、汚さなければ工程が進むほど奇麗になる、の両方を守る形。
+描き足すときは、読めた部位ごとに囲みの中だけを模型に描き直させ（囲みの描き直し）、頼みの言葉だけを渡し（質感の言葉も新しい物も足さない）、
+線と顔の枠は前の工程の絵のまま残し、前より汚した描き込みは採らない。仕上げとディテールで絵を汚さない、と、汚さなければ工程が進むほど奇麗になる、の両方を守る形。
 前は汚さないために描くこと自体をやめ、「工程 i/N ディテール」と数えるのに絵が 1 画素も変わらなかった"""
 import os
 import sys
@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from tests import test_phases as tp  # noqa: E402
+from tests.test_pro_time_budget import figure_parts  # noqa: E402
 
 PROMPT = "1girl, red scarf"
 
@@ -46,8 +47,8 @@ def specks(image):
 
 
 class DetailPainter(tp.Painter):
-    """ディテールの工程の間だけ、描き重ねで絵を変える画家。ほかの工程の描き重ねは絵をそのまま返す
-    （ほかの工程の動きと混ぜずに、ディテールの工程だけを見るため）"""
+    """ディテールの工程の間だけ、囲みの描き直しで絵を変える画家（ほかの工程は tests.test_phases.Painter のまま）。
+    ディテールの工程だけを見るため、描き込みの呼び出しを detail_calls に残す"""
     touch = staticmethod(soft_texture)
 
     def __init__(self):
@@ -59,12 +60,12 @@ class DetailPainter(tp.Painter):
         if line.startswith("工程 "):
             self.in_detail = "「ディテール／描く」" in line
 
-    def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-        self.log.append(("refine", seed, strength, prompt))
+    def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
         if not self.in_detail:
-            return image.copy()
-        self.detail_calls.append((prompt, strength, image.copy()))
-        return self.touch(image)
+            return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
+        self.log.append(("redraw", seed, kw.get("strength"), prompt))
+        self.detail_calls.append((prompt, kw.get("strength"), image.copy()))
+        return self.touch(image)   # 本物の模型と同じく絵全体を返す（囲みの外を元に戻すのは phases の役目）
 
 
 class SpeckPainter(DetailPainter):
@@ -79,7 +80,9 @@ def run(painter):
     def say(line):
         painter.hear(line)
         said.append(line)
-    with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+    # 部位分けは偽物（本物は SegFormer）。部位分けが読めないとディテールは描き込む部位が無く、模型を呼ばない
+    with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+            mock.patch.object(pt, "parts", figure_parts):
         keep = Path(d) / "k"
         got = phases.draw(painter, PROMPT, 5, (64, 96), keep, checks=tp.hand_only_checks(bad_times=0), say=say)
         saved = sorted(keep.glob("*-09-ディテール*.png"))
@@ -106,14 +109,14 @@ def kept_mask(entry):
 
 class DetailDrawsTest(unittest.TestCase):
     def test_detail_phase_adds_to_the_picture(self):
-        """描き重ねられる模型なら、ディテールの工程で模型に描き足させ、絵が変わる（工程の数に入るのに空にしない）"""
+        """囲みの中を描き直せる模型なら、ディテールの工程で模型に部位ごとに描き足させ、絵が変わる（工程の数に入るのに空にしない）"""
         painter = DetailPainter()
         got, said, out = run(painter)
         self.assertTrue(got["complete"], got["left"])
         self.assertTrue(painter.detail_calls, "ディテールの工程で模型に描き足させていません: " + repr(said[-20:]))
         self.assertIsNotNone(out, "ディテールの工程の絵が変わっていません（工程として数えるだけの空の工程）")
         entry = painter.detail_calls[0][2]
-        self.assertGreaterEqual(tp.mean_diff(entry, out), phases.DIFF_MIN)
+        self.assertGreater(tp.mean_diff(entry, out), 0)   # 部位の囲みの中だけなので、絵全体の差は小さくてよい
 
     def test_detail_words_are_only_the_request(self):
         """模型に渡す言葉は頼みの言葉だけ。質感の言葉（DETAIL_WORDS）も、頼んでいない言葉も足さない"""
@@ -137,11 +140,11 @@ class DetailDrawsTest(unittest.TestCase):
         self.assertGreater(int(np.abs(a - b).max(axis=2)[~keep].max()), 0)   # 足したのは線と顔の外
 
     def test_dirty_overpaint_is_not_taken(self):
-        """描き重ねが斑点をまいて絵を汚したら採らず、前の工程の絵のまま進む（汚した絵を次へ渡さない）"""
+        """描き込みが斑点をまいて絵を汚したら採らず、前の工程の絵のまま進む（汚した絵を次へ渡さない）"""
         painter = SpeckPainter()
         got, said, out = run(painter)
         self.assertTrue(painter.detail_calls)
-        self.assertIsNone(out, "斑点をまいた描き重ねを採りました")
+        self.assertIsNone(out, "斑点をまいた描き込みを採りました")
         self.assertTrue([s for s in said if s.startswith("「ディテール」: ") and "採りません" in s], said[-20:])   # 採らなかった訳を知らせる
 
 

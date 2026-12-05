@@ -113,7 +113,8 @@ def run(painter, C, said=None, **kw):
 class ChecklistTest(unittest.TestCase):
     def test_checklist_is_made_before_atari_is_drawn(self):
         """アタリを描き始める前に「アタリで確かめる物: …」が 1 行で出て、phases.json に残る。
-        一覧には頼みの言葉（人数・頼んだ物）、形の項目（手・足・顔）、ラフ画で見つけた崩れが入る"""
+        一覧には頼みの言葉（人数・頼んだ物）、大きな形の項目（体の点など）、ラフ画で見つけた崩れが入る。
+        手・足・顔はアタリでは確かめない（線画・ディテール・仕上げで確かめて直す）ので、一覧に入れない"""
         state = {"n": 0}
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -128,8 +129,10 @@ class ChecklistTest(unittest.TestCase):
         first_atari_draw = next(k for k, m in enumerate(said) if "アタリのガイドは" in m or "アタリはラフから始めます" in m)
         self.assertLess(at, first_atari_draw, said)
         line = said[at]
-        for word in ("人数（1girl", "描かれていない物（red scarf", "手（", "足（", "顔（", "体の点"):
+        for word in ("人数（1girl", "描かれていない物（red scarf", "体の点"):
             self.assertIn(word, line)
+        for word in ("手（", "足（", "顔（"):
+            self.assertNotIn(word, line)
         rows = kept["checklist"]
         self.assertTrue(any(r["item"] == "描かれていない物" and r["what"] == "red scarf" and r["from"] == "頼み" for r in rows), rows)
         self.assertEqual(got["checklist"], rows)
@@ -146,7 +149,7 @@ class ChecklistTest(unittest.TestCase):
         self.assertIn(("人数", "2girls"), got)
         self.assertIn(("描かれていない物", "holding sword"), got)
         self.assertIn(("描かれていない物", "white shirt"), got)
-        self.assertIn(("手", "1 つ（位置 [1, 2, 3, 4]）"), got)
+        self.assertFalse([r for r in rows if r["item"] in ("手", "足", "顔")], rows)   # 手・足・顔はアタリで確かめない
         self.assertIn(("人数", "人数が違う: 3girls"), got)
         self.assertTrue(items.checklist_line(rows).startswith("アタリで確かめる物: 人数（2girls・"))
 
@@ -449,10 +452,9 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertIn("腕が 3 本", checklist)
 
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
-        """土台の絵で手・足・顔の検品が読めなかったラフ画は、その場で残った崩れにせず、
-        読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、
+        """土台の絵で手・足・顔の検品が読めなくても、ラフ画は止まらずアタリへ進む。0.1.105 で残った崩れにする形にしたら、
         土台で読めない項目があるたびに流れが止まってアタリまで進まなくなったため、利用者の指示で戻した。
-        アタリでは線の絵で読めるので、持ち越した項目はそこで測り直される"""
+        今はラフ画とアタリで手・足・顔を測らない（線画から後で測って直す）ので、読めなかった記録もラフ画には残らない"""
         painter = BasePainter()
 
         def hands(image):
@@ -461,9 +463,9 @@ class ThumbnailFirstTest(unittest.TestCase):
         got, said, _kept = run(painter, base_checks(hands))
         thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertFalse([f for f in thumb["after"] if "検品できませんでした" in f], thumb["after"])   # ラフ画では残った崩れにしない
-        self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 読めなかった記録は残る
+        self.assertNotIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # ラフ画では手・足・顔を測らない
         self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
-        self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # アタリで読めたので、最後には残らない
+        self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # 線画から後で読めたので、最後には残らない
 
     def test_inventory_is_counted_at_thumbnail_and_judged_at_atari(self):
         """全量棚卸しで見つけた頼んでいない物は、ラフ画では数えるだけで描き直さず、

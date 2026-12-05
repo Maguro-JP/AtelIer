@@ -4,7 +4,7 @@
 - 白紙から描くのはラフ画の 1 回だけ。直しの関数の中に、白紙からの描き（base の無い paint）と絵全体の描き重ね（refine）が無い
 - 1 回の直しは「進んだ・進まなかった・空振り」の 1 つにだけ数え、ほかの項目を悪くした直しは採らずに 1 回だけ数える
 - 直しの数は「(初めの距離 ÷ 細かさ + 1) × 手の数」を超えずに必ず終わる（回数の上限を置かない）
-- 直らない形の崩れはアタリで止まり、利用者が「進める」を選べば進む
+- 直らない形の崩れはアタリで止まり、利用者が「進める」を選べば進む。手・足・顔はアタリで直さず、直らない手でもアタリで止まらない
 - 囲みの中だけを描けない模型では、模型で描く直しも、絵全体を描き重ねて囲みを貼る直しもしない
 - 思考の模型が答えた強さで、強さの段を上書きしない
 - 検品の途中で止めても、検品 1 つ分のうちに止まる
@@ -13,6 +13,7 @@
 import ast
 import os
 import random
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -39,6 +40,19 @@ def run(painter, C, prompt=PROMPT, **kw):
     said = []
     with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
         got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", checks=C, say=said.append, **kw)
+    return got, said
+
+
+def run_heard(painter, C, prompt=PROMPT, **kw):
+    """run と同じ。描き手の phase に今の工程（「線画／直す 手」など）を入れながら描く（工程ごとに模型の呼び方を見るため）"""
+    said = []
+
+    def say(m):
+        if re.match(r"工程 \d+/\d+「", m):
+            painter.phase = m.split("「", 1)[1].split("」", 1)[0]
+        said.append(m)
+    with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+        got = phases.draw(painter, prompt, 5, (64, 96), Path(d) / "k", checks=C, say=say, **kw)
     return got, said
 
 
@@ -116,23 +130,30 @@ class DistanceTest(unittest.TestCase):
 class OthersWorseTest(unittest.TestCase):
     def test_mend_that_breaks_another_item_is_not_taken_and_counted_once(self):
         """手を直すたびに体の崩れが出る直しは採らず、1 回の直しを 1 回だけ数える。
-        前は「ほかの項目が壊れた」と「崩れが増えた」の 2 か所で数え、手の表の半分で諦めていた"""
+        前は「ほかの項目が壊れた」と「崩れが増えた」の 2 か所で数え、手の表の半分で諦めていた。
+        手は線画で直す（土台の囲みの中を描き直して線を抜き直す）ので、線画の体の検品（線の絵で測る）が、
+        手の所の線が変わるたびに体の崩れを返す形にする。同じ結果が 2 回続いたら、その手は尽きたとみる"""
+        import numpy as np
         painter = fb.SeedPainter()
         C = fb.hand_checks(painter)
+        first_line = {}
 
         def body(image, prompt, tags=None):
-            first = painter.first
-            changed = first is not None and image.size == first.size and not pt.line_like(image) \
-                and image.convert("RGB").getpixel(fb.HAND_AT) != first.convert("RGB").getpixel(fb.HAND_AT)
-            return {"readable": True, "bad": ["腕が 3 本"] if changed else [], "avoid": []}
+            if not pt.line_like(image):
+                return {"readable": True, "bad": [], "avoid": []}
+            a = np.asarray(image.convert("L").crop((8, 8, 33, 33)), dtype=int)
+            ref = first_line.setdefault("line", a)
+            return {"readable": True, "bad": ["腕が 3 本"] if np.abs(a - ref).max() > 0 else [], "avoid": []}
         C.body = staticmethod(body)
         got, said = run(painter, C)
         hand = mends(got, "手")
-        self.assertEqual(len(hand), len(items.HANDS["手"]), hand)   # 手の表を全部、1 回ずつ試した（2 回数えて途中で諦めない）
-        self.assertTrue(all(m.get("result") == "進まなかった" and m.get("reverted") for m in hand), hand)
+        self.assertTrue(hand)
+        self.assertEqual({m["phase"] for m in hand}, {"線画"}, hand)
+        self.assertLessEqual(len(hand), 2, hand)   # 1 回の直しは 1 回だけ数え、同じ結果が 2 回で尽きる
+        self.assertTrue(all(m.get("result") == "進まなかった" for m in hand), hand)
+        self.assertEqual(len([m for m in said if "が悪くなったので、直す前の絵に戻します" in m]), len(hand), said)
         self.assertEqual(got["edits"], [])   # 悪くした直しは土台に入れていない
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")
-        self.assertTrue(any("が悪くなったので、直す前の絵に戻します" in m for m in said))
+        self.assertIsNone(got["asked"])
 
 
 class AlwaysEndsTest(unittest.TestCase):
@@ -170,13 +191,12 @@ class AlwaysEndsTest(unittest.TestCase):
 
 class AtariExitTest(unittest.TestCase):
     def test_stops_at_atari_and_goes_on_when_told(self):
-        """直らない手は、手が尽きたらアタリで止まる（色の工程へ進まない）。利用者が「このまま進む」を選べば進み、未完成として出す"""
+        """直らない手は、アタリでは直さず止まらない（手・足・顔は線画から後で直す）。線画・ディテール・仕上げで手が尽きたら
+        残った崩れとして次の工程へ進み、利用者に聞かずに色の工程まで進んで、未完成として出す"""
         painter = fb.SeedPainter()
-        got, _said = run(painter, fb.hand_checks(painter, never=True))
-        self.assertEqual(got["asked"]["phase"], "アタリ")
-        self.assertFalse([r for r in got["history"] if r["phase"] == "下塗り"])
-        painter = fb.SeedPainter()
-        got, _said = run(painter, fb.hand_checks(painter, never=True), ask=lambda *a: phases.GO_ON)
+        asked = []
+        got, _said = run(painter, fb.hand_checks(painter, never=True), ask=lambda *a: (asked.append(a), phases.GO_ON)[1])
+        self.assertEqual(asked, [])
         self.assertIsNone(got["asked"])
         self.assertTrue([r for r in got["history"] if r["phase"] == "下塗り"])
         self.assertFalse(got["complete"])
@@ -244,33 +264,36 @@ class NoInpaintModelTest(unittest.TestCase):
         模型を使わない直しだけを使い、直せない崩れには「この模型では囲みの中だけを直せません」を 1 度だけ添える"""
         class P(fb.SeedPainter):
             abilities = (True, False)
+            phase = ""
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                self.log.append(("refine", seed, strength))
+                self.log.append(("refine", self.phase, strength))
                 return image.copy()
         painter = P()
-        got, said = run(painter, fb.hand_checks(painter))
+        got, said = run_heard(painter, fb.hand_checks(painter))
         self.assertFalse(painter.redraws)
-        # 描き重ねは描く工程（下描き・線画・下塗り）だけ。直しの強さ（FIXES・MEND）での描き重ねは無い
-        self.assertFalse([x for x in painter.log if x[0] == "refine" and x[2] in phases.FIXES + phases.MEND[1:]], painter.log)
+        # 描き重ねは描く工程（下描き・線画・下塗りなど「／描く」の工程）だけ。直す工程での描き重ねは無い
+        self.assertFalse([x for x in painter.log if x[0] == "refine" and "／描く" not in x[1]], painter.log)
         self.assertEqual(len([m for m in said if "この模型では囲みの中だけを直せません" in m]), 1, said)
-        self.assertEqual((got["asked"] or {}).get("phase"), "アタリ")
+        self.assertFalse(got["complete"])   # 囲みの中を直せない手は残った崩れ
 
 
 class StrengthTableTest(unittest.TestCase):
     def test_thinker_strength_does_not_override_the_table(self):
         """思考の模型が答えた強さで、強さの段を上書きしない（一気に強く描くと崩れる）"""
         painter = fb.SeedPainter()
+        painter.phase = ""
         strengths = []
         real = painter.redraw
 
         def redraw(prompt, seed, image, mask, **kw):
-            strengths.append(kw.get("strength"))
+            if "／直す" in painter.phase:   # 直す工程の強さだけを見る（ディテールの描き込みは SHINE の弱さで描く）
+                strengths.append(kw.get("strength"))
             return real(prompt, seed, image, mask, **kw)
         painter.redraw = redraw
         loud = {"area": "", "how": "redraw", "words": "detailed hand", "strength": 0.95, "source": "thinker", "dropped": [], "note": ""}
         with mock.patch.object(thinker, "complement", lambda *a, **k: dict(loud)):
-            run(painter, fb.hand_checks(painter, never=True))
+            run_heard(painter, fb.hand_checks(painter, never=True))
         self.assertTrue(strengths)
         self.assertTrue(all(x in phases.FIXES for x in strengths), strengths)
 

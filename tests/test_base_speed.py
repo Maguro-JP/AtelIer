@@ -34,14 +34,14 @@ def draw(painter, C, said, **kw):
 
 class BaseStepsTest(unittest.TestCase):
     def test_never_fixed_hand_does_not_slow_or_repaint(self):
-        """何度直しても崩れたままの手でも、土台は初めの工程数のまま 1 枚だけで、描き直さない。
+        """何度直しても崩れたままの手でも、土台（ラフ画）は割った工程数（EARLY_STEPS）のまま 1 枚だけで、描き直さない。
         前は同じ形の崩れが続くたびに工程数を 25% ずつ増やし、種を替えた描き直しが重なるほど 1 枚が遅くなった"""
         painter = SeedPainter()
         said = []
         draw(painter, hand_checks(painter, never=True), said)
         steps = [x[2] for x in scratch_paints(painter)]
-        self.assertEqual(steps, [20], painter.log)   # 土台は 1 枚だけ、初めの工程数のまま
-        self.assertTrue(painter.redraws)   # 直しはアタリの囲みの中で試している
+        self.assertEqual(steps, [max(4, int(20 * phases.EARLY_STEPS))], painter.log)   # 土台は 1 枚だけ、割った工程数のまま
+        self.assertTrue(painter.redraws)   # 手の直しは線画から後の囲みの中で試している
         self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)
         self.assertEqual(painter.steps, 20)
 

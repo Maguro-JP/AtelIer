@@ -99,14 +99,15 @@ class RequestOnlyWordsTest(unittest.TestCase):
         self.assertEqual(rows["線画"]["numbers"].get("brush"), "watercolor")   # 頼んだ画材で描くこと自体は変えない
 
     def test_mends_get_no_line_words(self):
-        """アタリの直し（工程の言葉で描き重ねる直しと、手の囲みの直し）にも、線の画材の言葉と背景の言葉を足さない"""
+        """アタリの直し（工程の言葉で描き重ねる直し）と、線画の手の囲みの直しにも、線の画材の言葉と背景の言葉を足さない
+        （手・足・顔はアタリでは直さず、線画で土台の囲みの中を直す）"""
         prompt = "1girl, red scarf, on the beach"
         # 偽の検品は「何回目で通るか」の回数で組んである。ラフ画で形を全部確かめると崩れの回をラフ画で使い切り、
         # アタリの直しの経路を通らない（tests/test_phases.py の setUpModule と同じ理由）。描く処理では切らない
-        for C, item in ((checks(always_bad=True)[0], "骨組みの比"), (hand_only_checks(bad_times=2), "手")):
+        for C, item, phase in ((checks(always_bad=True)[0], "骨組みの比", "アタリ"), (hand_only_checks(bad_times=2), "手", "線画")):
             with self.subTest(item=item), mock.patch.object(phases, "THUMB_SHAPE", False):
                 got, sent = draw_words(prompt, C)
-                mended = {m.get("item") for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])}
+                mended = {m.get("item") for r in got["history"] if r["phase"] == phase for m in r.get("mends", [])}
                 self.assertIn(item, mended, got["history"])   # 直しの経路を通っている
                 self.assert_request_only(prompt, sent)
 

@@ -1,8 +1,9 @@
-"""土台（頼みの言葉そのままの一発の絵）の手・足・顔の崩れは、種を替えて土台を描き直さずに、アタリで土台の囲みの中だけを直す。
+"""土台（頼みの言葉そのままの一発の絵）の手・足・顔の崩れは、種を替えて土台を描き直さずに、線画で土台の囲みの中だけを直す
+（手・足・顔はラフ画とアタリでは確かめず、線画・ディテール・仕上げで確かめて直す。利用者の決まり、2026-12-05）。
 
 前は崩れた土台を種を替えて描き直していた（くじの引き直し）。描き直すたびに頼んだ物や手の形まで別の絵に変わり、
 ラフ画とアタリの間を行き来して終わらなかった。今は描くのはラフ画の頭の 1 回だけで、崩れた手は、手の枠を広げた囲みの中だけを
-直し、囲みの外は土台もラフも 1 画素も変えない。直らない手は、手の表を全部試したらアタリで止めて利用者に聞く（色の工程へ進まない）。
+直し、囲みの外は土台も線画も変えない。直らない手は、同じ直しが同じ結果を返したらその手は尽きたとみて、残った崩れとして次の工程へ進む。
 
 偽の描き手は、描いた絵と、囲みの直しに渡された絵・囲み・言葉を覚える。偽の検品は、手の枠の真ん中の画素が初めの土台のままなら
 手の崩れを返す（囲みの中を直せば消える。本物の検品と同じく、同じ絵には同じ答えを返す）"""
@@ -101,14 +102,15 @@ class FixBaseInPlaceTest(unittest.TestCase):
         return got, said
 
     def test_broken_hand_is_fixed_inside_the_hand_box(self):
-        """崩れた手は、手の枠を広げた囲みの中だけで直る。白紙から描くのはラフ画の 1 回だけで、
-        土台もラフも囲みの外は 1 画素も変わらない"""
+        """崩れた手は、線画で、手の枠を広げた囲みの中だけで直る。白紙から描くのはラフ画の 1 回だけで、
+        土台は囲みの外が 1 画素も変わらず、線画は囲みを広げた所（線を抜き直す所）の外が 1 画素も変わらない"""
         painter = SeedPainter()
         seen, files = [], {}
         got, said = self.draw(painter, hand_checks(painter, seen=seen), files=files)
         self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)
         hand_edits = [e for e in got["edits"] if e["item"] == "手"]
         self.assertEqual(len(hand_edits), 1, got["edits"])
+        self.assertEqual(hand_edits[0]["phase"], "線画")
         self.assertTrue(got["complete"], got["left"])
         # 直した囲みは手の枠（[10, 10, 30, 30]）を含み、絵の半分より小さい
         prompt_, before, mask, _out = painter.redraws[0]
@@ -118,11 +120,12 @@ class FixBaseInPlaceTest(unittest.TestCase):
         # 土台: 直す前の土台と直した後の土台は、囲みの外で 1 画素も違わない
         after = next(im for im in seen if im is not before and im.getpixel(HAND_AT) != before.getpixel(HAND_AT))
         self.assertEqual(outside(before, after, mask), 0)
-        # ラフ: ラフ画のラフとアタリの直しのあとのラフは、囲みを広げた所（ラフを抜き直す所）の外で 1 画素も違わない
-        thumb = files[next(k for k in files if k.endswith("-02-ラフ画.png"))]
-        fixed = files[next(k for k in files if k.endswith("-03-アタリ-直し.png"))]
-        self.assertEqual(outside(thumb, fixed, grow(mask, phases.ROUGH_GROW)), 0)
-        self.assertNotEqual(np.asarray(thumb).tolist(), np.asarray(fixed).tolist())   # 囲みの中のラフは直した土台から抜き直した
+        # 線画: 直す前の線画と直したあとの線画は、囲みを広げた所（線を抜き直す所）の外で 1 画素も違わない
+        lines = files[next(k for k in files if k.endswith("-04-線画.png"))]
+        fixed = files[next(k for k in files if k.endswith("-04-線画-直し.png"))]
+        # phases は囲みを四角に 2 画素広げる。ここの grow は十字に広げるので、四角の 2 画素を含む 4 画素で見る
+        self.assertEqual(outside(lines, fixed, grow(mask, 4)), 0)
+        self.assertNotEqual(np.asarray(lines).tolist(), np.asarray(fixed).tolist())   # 囲みの中の線は直した土台から抜き直した
         self.assertFalse(any("種を替えて" in m and "描き直" in m for m in said), said)
 
     def test_unasked_thing_drawn_every_time_is_counted_not_passed(self):
@@ -142,24 +145,25 @@ class FixBaseInPlaceTest(unittest.TestCase):
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
 
     def test_hand_that_never_gets_fixed_stops_at_atari(self):
-        """手の表を全部試しても直らない手は、色の工程へ進まずにアタリで止めて聞く。白紙から描くのは 1 回だけ"""
+        """直らない手は、アタリでは直さず止まらない。線画・ディテール・仕上げのそれぞれで、同じ直しが同じ結果を 2 回返したら
+        その手は尽きたとみて、残った崩れとして次の工程へ進み、最後まで描く（完成とは出さない）。白紙から描くのは 1 回だけ"""
         painter = SeedPainter()
         got, said = self.draw(painter, hand_checks(painter, never=True))
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
-        self.assertIsNotNone(got["asked"])
-        self.assertEqual(got["asked"]["phase"], "アタリ")
-        self.assertTrue(any("指が 6 本" in f for f in got["asked"]["left"]), got["asked"])
-        self.assertEqual(got["asked"].get("where", {}).get("手"), [[10, 10, 30, 30]])   # 残った崩れの場所も出す
-        self.assertFalse([r for r in got["history"] if r["phase"] in ("線画", "下塗り")])   # 色まで塗らない
+        self.assertIsNone(got["asked"])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
+        self.assertTrue(any("指が 6 本" in f for f in got["left"]), got["left"])
         self.assertFalse(got["complete"])
-        # 手は表の手の数だけ試す（種だけを替えて同じ手を繰り返さない）。進まなかった直しは採らないので、土台は初めのまま
-        self.assertEqual(len(painter.redraws), len(items.HANDS["手"]), [r[0] for r in painter.redraws])
-        self.assertEqual(got["edits"], [])
+        hand = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
+        self.assertFalse([m for m in hand if m["phase"] == "アタリ"], hand)
+        for name in ("線画", "ディテール", "仕上げ"):
+            self.assertTrue(1 <= len([m for m in hand if m["phase"] == name]) <= 2, (name, hand))
+        self.assertEqual(got["edits"], [])   # 進まなかった直しは採らないので、土台は初めのまま
         self.assertFalse(any("描けませんでした" in m for m in said))
 
     def test_model_that_ignores_the_seed_tries_each_hand_once_and_does_not_repaint(self):
-        """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、手の表の手を 1 つずつ 1 回だけ試して
-        アタリで止まる。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
+        """種を替えても同じ絵しか描けない模型（囲みの直しが、渡した種によらず同じ絵を返す）でも、同じ結果の直しは工程ごとに 2 回で尽き、
+        最後の工程まで進む。同じ絵が返ることを理由に、種を替えて土台を白紙から描き直さない。
         前は土台を種を替えて描き直し、前と同じ絵が返ったら 1 枚で止めてラフ画の描き直しへ回していた"""
         from PIL import ImageChops
 
@@ -173,11 +177,13 @@ class FixBaseInPlaceTest(unittest.TestCase):
         painter = SameEveryTime()
         got, said = self.draw(painter, hand_checks(painter, never=True))
         self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)   # 白紙から描くのは初めの種の 1 回だけ
-        self.assertEqual(len(painter.redraws), len(items.HANDS["手"]), [r[0] for r in painter.redraws])   # 手は 1 つずつ 1 回だけ
+        hand = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"]
+        for name in ("線画", "ディテール", "仕上げ"):
+            self.assertTrue(1 <= len([m for m in hand if m["phase"] == name]) <= 2, (name, hand))   # 同じ結果は 2 回で尽きる
         seeds = [x[1] for x in painter.log if x[0] == "redraw"]
         self.assertNotIn(SEED, seeds, painter.log)   # 直しの種は初めの種と別（初めの種を書き換えない）
-        self.assertIsNotNone(got["asked"])
-        self.assertEqual(got["asked"]["phase"], "アタリ")
+        self.assertIsNone(got["asked"])
+        self.assertEqual(got["history"][-1]["phase"], "仕上げ")
         self.assertEqual(got["edits"], [])   # 進まなかった直しは採らない（土台は初めのまま）
         self.assertFalse(got["complete"])
         self.assertFalse(any("ラフ画を描き直します" in m or "土台を描き直しています" in m for m in said), said)
@@ -231,7 +237,7 @@ class FixBaseInPlaceTest(unittest.TestCase):
         painter = SeedPainter()
         got, said = self.draw(painter, hand_checks(painter, never=True))
         steps = [x[2] for x in scratch_paints(painter)]
-        self.assertEqual(steps, [20], steps)   # 土台は初めの工程数のまま 1 枚だけ
+        self.assertEqual(steps, [max(4, int(20 * phases.EARLY_STEPS))], steps)   # 土台はラフ画の割った工程数のまま 1 枚だけ
         self.assertFalse(any("描く工程の数を" in s and "増やします" in s for s in said), said)
         self.assertFalse(any("替える物: 種" in s for s in said), said)
         self.assertEqual(painter.steps, 20)   # 土台のあとの工程には持ち越さない

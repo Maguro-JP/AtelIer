@@ -47,7 +47,9 @@ class LaterPhasesTest(unittest.TestCase):
         self.assertTrue(got["complete"], got["left"])
         self.assertFalse([s for s in said if "工程として数えません" in s], said)
         detail = [s for s in said if s.startswith("「ディテール」: ")]
-        self.assertTrue(detail and "この工程で足す物はありません" in detail[0] and "確かめへ進みます" in detail[0], said)
+        # 描き込みを採らなかった（ここでは部位分けも手・足の枠も無く、描き込む部位が無い）ときは、「足す物はありません」で通さず、
+        # 採らなかった訳を知らせる
+        self.assertTrue(detail and "描き込みを採りませんでした（" in detail[0] and "部位" in detail[0] and "確かめへ進みます" in detail[0], said)
         # 工程の番号の出し方（工程 i/N 名前）は変えない
         self.assertTrue(any(s.startswith("工程 ") and "「ディテール／描く」" in s for s in said), said)
 

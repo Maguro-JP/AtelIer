@@ -127,6 +127,91 @@ class CleanChecks(NoChecks):
         return {"readable": True, "bad": [], "hands": [], "feet": [], "faces": []}
 
 
+class CallCounter:
+    """描き手の包み。模型を呼んだ回を、どの工程で・どの種類で（描く／描き重ね／囲みの描き直し）・何歩で・何画素に掛けたかで数え、
+    工程ごとの秒も知らせの「工程 i/N「名前／…」」の行の間の時間から足す。Pro モードの時間がどこに使われたか（線画より前か後か）を、
+    本物の模型の回（Actions）と偽の描き手の試験で同じ物差しで比べるために使う。
+    描き手の属性（steps、stop など）の読み書きは中の描き手へそのまま渡す（phases は歩数を painter.steps に書いて割る）"""
+
+    KINDS = {"paint": "描く", "refine": "描き重ね", "redraw": "囲みの描き直し"}
+    HEAD = None   # 知らせの頭を読む型（初めて使うときに作る）
+
+    def __init__(self, inner):
+        object.__setattr__(self, "_inner", inner)
+        object.__setattr__(self, "calls", [])
+        object.__setattr__(self, "seconds", {})
+        object.__setattr__(self, "phase", "")
+        object.__setattr__(self, "_since", time.perf_counter())
+
+    def note(self, message) -> None:
+        """知らせを 1 行読む。工程の頭の行なら、前の工程の秒を締めて今の工程を替える"""
+        import re
+        if CallCounter.HEAD is None:
+            CallCounter.HEAD = re.compile(r"^工程 \d+/\d+「([^／」]+)")
+        m = CallCounter.HEAD.match(str(message))
+        if not m:
+            return
+        now = time.perf_counter()
+        if self.phase:
+            self.seconds[self.phase] = round(self.seconds.get(self.phase, 0.0) + now - self._since, 3)
+        object.__setattr__(self, "phase", m.group(1))
+        object.__setattr__(self, "_since", now)
+
+    def close(self) -> None:
+        """最後の工程の秒を締める"""
+        if self.phase:
+            now = time.perf_counter()
+            self.seconds[self.phase] = round(self.seconds.get(self.phase, 0.0) + now - self._since, 3)
+            object.__setattr__(self, "_since", now)
+
+    def __getattr__(self, name):
+        attr = getattr(self._inner, name)   # 中の描き手に無い名前は AttributeError（hasattr(painter, "refine") の見分けをそのまま通す）
+        if name not in self.KINDS or not callable(attr):
+            return attr
+
+        def counted(*args, **kw):
+            steps = getattr(self._inner, "steps", None)
+            kind = self.KINDS[name]
+            if name == "paint" and kw.get("base") is not None:
+                kind = "描き重ね"
+            pixels = None
+            try:
+                if name == "redraw":
+                    import numpy as np
+                    mask = args[3] if len(args) > 3 else kw.get("mask")
+                    pixels = int((np.asarray(mask.convert("L")) > 0).sum())
+                elif name == "refine":
+                    image = args[2] if len(args) > 2 else kw.get("image")
+                    pixels = int(image.width * image.height)
+                else:
+                    size = kw.get("size") or (getattr(kw.get("base"), "size", None))
+                    pixels = int(size[0] * size[1]) if size else None
+            except Exception:   # noqa: BLE001  数えられない呼び方でも、描くこと自体は止めない
+                pixels = None
+            out = attr(*args, **kw)
+            if pixels is None and name == "paint" and out is not None:
+                pixels = int(out.width * out.height)
+            self.calls.append({"phase": self.phase, "kind": kind, "steps": steps if isinstance(steps, int) else None,
+                               "pixels": pixels})
+            return out
+        return counted
+
+    def __setattr__(self, name, value):
+        setattr(self._inner, name, value)
+
+    def summary(self) -> dict:
+        """工程ごとの {"seconds", "calls": {種類: 回数}, "steps": 歩数の合計, "work": 歩数×画素の合計}"""
+        out: dict = {}
+        for name, secs in self.seconds.items():
+            out.setdefault(name, {"seconds": secs, "calls": {}, "steps": 0, "work": 0})
+        for c in self.calls:
+            row = out.setdefault(c["phase"], {"seconds": self.seconds.get(c["phase"], 0.0), "calls": {}, "steps": 0, "work": 0})
+            row["calls"][c["kind"]] = row["calls"].get(c["kind"], 0) + 1
+            row["steps"] += c["steps"] or 0
+            row["work"] += (c["steps"] or 0) * (c["pixels"] or 0)
+        return out
+
+
 def picture_numbers(image) -> dict:
     """1 枚の絵の数字。sat は彩度の平均、paper は明るい側 90% の位置の明るさ（紙の明るさ）、gap は外の輪郭のうち線の無い割合、
     max_gap は線の無い所が続く一番長い区間、pieces は暗い画素（明るさ 128 未満）の塊の数、piece_len は塊 1 つの画素の数の平均
@@ -419,17 +504,23 @@ def run(out: Path):
             result["runs"].append(run_draws(out, painter, prompt, seed, (w, h), way))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
             continue
-        studio = Studio(Words(), painter, out / way)
+        counter = CallCounter(painter)   # 工程ごとの秒と模型を呼んだ回（前と後を比べるため）
+        studio = Studio(Words(), counter, out / way)
         studio.way = way
         t = time.perf_counter()
         said = []
-        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h))
+        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), counter.note(m), print(f"[{way}] {m}", flush=True)),
+                                 size=(w, h))
         secs = round(time.perf_counter() - t, 1)
+        counter.close()
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
         from atelier.ai import phase_tools as phasetools
         row = {"way": way, "seconds": secs, "prompt_used": used, "final": final_check(path, prompt),
                "tone": phasetools.tone(Image.open(path).convert("RGB")), "said": said[-40:]}   # 彩度（sat）を 1 回で描いた絵と比べる
+        if way == "phases":
+            row["calls"] = counter.summary()   # 工程ごとの秒・模型を呼んだ回・歩数・歩数×画素
+            print("CALLS " + json.dumps(row["calls"], ensure_ascii=False), flush=True)
         if studio.last_phases:
             row["phases"] = studio.last_phases
             row["per_phase"] = [{"phase": r["phase"], "seconds": r["seconds"], "mem_mb": r.get("mem_mb"), "numbers": r.get("numbers"),
