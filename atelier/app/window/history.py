@@ -133,6 +133,11 @@ class HistoryMixin:
         key = getattr(self, "work_key", None)
         if not key or not self.canvas.layers:
             return
+        trashed = self.__dict__.get("_work_trashed", set())
+        if key in trashed:
+            if not Path(key).is_file():
+                return   # 出したままごみ箱へ移した絵（work_forget）。絵の無い場所に作業のファイルだけを置かない
+            trashed.discard(key)   # ごみ箱から戻した絵は、いつものとおり残す
         workkeep.discard_unused_redpen(self.canvas)
         self._refresh_layers()
         state = workkeep.capture(self.canvas)
@@ -142,19 +147,35 @@ class HistoryMixin:
         while len(mem) > workkeep.KEEP_UNDO:
             mem.pop(next(iter(mem)))   # 古い絵から忘れる（レイヤーと印はファイルから戻る。元に戻すの記録だけが無くなる）
 
+        removing = []   # 開いただけと見分けたか（落ちたときに知らせる文を、起きたことに合わせる）
+
         def keep():
             # 開いただけの絵（元の絵から画素が変わっていない）には作業のファイルを置かない。
             # 見分けるのに元の絵をファイルから読むので、書くのと同じ裏の糸で見分ける
             if workkeep.plain(state, key):
+                removing.append(True)
                 return workkeep.remove(key)
             return workkeep.write(state, key)
 
         def done(v):
-            if isinstance(v, BaseException):
+            if not isinstance(v, BaseException):
+                return
+            if removing:   # 前に書いた作業のファイルが残り、次に開くとその作業が戻る（作業を失ったのではない）
+                self.notify("前の作業のファイルを消せませんでした", "error", str(v))
+            else:
                 self.notify("作業を残せませんでした", "error", str(v))
         self.run_io(keep, done, "作業の保存")
         if wait:
             self.wait_io()
+
+    def work_forget(self, gone: set[str]):
+        """ごみ箱へ移した絵の作業を、覚えている物から外す。出したまま移した絵には、このあと作業のファイルを書かない。
+        書くと絵の無い場所に作業のファイルだけが残り、ごみ箱を空にしても消えない。出している絵の作業は、
+        delete_images が移す前に書き、付属のファイルとして絵と一緒にごみ箱へ移す（戻すと作業も戻る）"""
+        mem = self.__dict__.get("_work_mem", {})
+        for p in gone:
+            mem.pop(p, None)
+        self.__dict__.setdefault("_work_trashed", set()).update(gone)
 
     def work_open(self, key: str) -> bool:
         """key の絵の作業が残っていれば、キャンバスに戻して True。無ければキャンバスに触らず False"""

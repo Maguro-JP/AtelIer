@@ -24,6 +24,10 @@ class LayersAndSelectionMixin:
                            ("この絵" if n == 1 else f"{n} 枚の絵") + "をごみ箱へ移します。付属のファイル（頼みと設定）も一緒に移します。\n"
                            "「ファイル」→「ごみ箱…」から戻せます。", [("yes", "ごみ箱へ移す")]) != "yes":
                 return None
+        if str(getattr(self, "work_key", None) or "") in paths:
+            # 出している絵の作業（描いた線・レイヤー・赤ペンの印）は、移す前に絵の隣へ書いて付属のファイルとして一緒に移す。
+            # 移したあとに書くと、絵の無い場所に作業のファイルだけが残る（work_forget）
+            self.work_save(wait=True)
         items = self.library.take(paths)
         try:
             key = self.trash.put(paths, items)
@@ -32,6 +36,7 @@ class LayersAndSelectionMixin:
             self.notify("消せませんでした", "error", f"{e}\nほかのアプリでその絵を開いていれば閉じてから、もう一度消してください")
             return None
         gone = set(paths)
+        self.work_forget(gone)
         for row in reversed(range(self.history.count())):
             if self.history.item(row).data(Qt.UserRole) in gone:
                 self.history.takeItem(row)
