@@ -946,7 +946,8 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertGreaterEqual(mends[0]["diff"], phases.DIFF_MIN)
 
     def test_tire_roundness_flagged_then_redrawn(self):
-        """タイヤの丸み: 丸くないタイヤを崩れとし、タイヤの枠を描き直す。直す言葉に丸いタイヤを入れる"""
+        """タイヤの丸み: 丸くないタイヤを崩れとし、タイヤの枠を描き直す。直す言葉は頼みの訳のまま。
+        決まった言葉（round tire など）に置き換えると、頼みの言葉が囲みに渡らない"""
         def counting_tire(_im):
             counting_tire.n = getattr(counting_tire, "n", 0) + 1
             if counting_tire.n == 1:
@@ -964,8 +965,9 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertTrue(got["complete"], got.get("left"))
         mends = self.mends_of(got, "タイヤの丸み")
         self.assertTrue(mends, got["history"])
-        self.assertTrue(any("round tire" in w for r in got["history"] for m in r.get("mends", [])
-                            if m.get("item") == "タイヤの丸み" for w in m.get("words", [])), got["history"])
+        words = [w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "タイヤの丸み" for w in m.get("words", [])]
+        self.assertTrue(words, got["history"])
+        self.assertTrue(all("car" in {t.strip() for t in w.split(",")} and "round tire" not in w for w in words), words)
 
     def test_symmetry_mirror_flagged_then_mirrored(self):
         """左右対称: 片側が潰れた車を崩れとし、鏡写しで直し、確かめ直しで通る。鏡写しは模型で描き直さない"""
@@ -993,7 +995,8 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertTrue(mends, got["history"])
 
     def test_vanishing_flagged_then_redrawn(self):
-        """遠近の収束: 収束しない線を崩れとし、線の所の枠を描き直す。直す言葉に遠近を入れる"""
+        """遠近の収束: 収束しない線を崩れとし、線の所の枠を描き直す。直す言葉は頼みの訳のまま。
+        決まった言葉（vanishing point など）に置き換えると、頼みの言葉が囲みに渡らず、頼んでいない構図の言葉が渡る"""
         def counting_vanish(_im):
             counting_vanish.n = getattr(counting_vanish, "n", 0) + 1
             if counting_vanish.n == 1:
@@ -1005,8 +1008,9 @@ class LandscapeObjectFlowTest(unittest.TestCase):
         self.assertTrue(got["complete"], got.get("left"))
         mends = self.mends_of(got, "遠近の収束")
         self.assertTrue(mends, got["history"])
-        self.assertTrue(any("vanishing point" in w for r in got["history"] for m in r.get("mends", [])
-                            if m.get("item") == "遠近の収束" for w in m.get("words", [])), got["history"])
+        words = [w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "遠近の収束" for w in m.get("words", [])]
+        self.assertTrue(words, got["history"])
+        self.assertTrue(all("car" in {t.strip() for t in w.split(",")} and "vanishing point" not in w for w in words), words)
 
 
 class ToolsTest(unittest.TestCase):
@@ -2186,22 +2190,24 @@ def missing_item_checks():
 
 
 class MendFixTest(unittest.TestCase):
-    """直しが直せない欠陥の回帰試験。手・足・顔の形の崩れは、崩れた形をなぞらないよう消してから描き直し、
-    直す内容の言葉を渡す。構図の崩れ（頼んだ物が無い・物が離れている）は、囲みの中だけでは直せないので
-    アタリ全体を描き直す（絵から絵）。"""
+    """直しが直せない欠陥の回帰試験。手・足・顔の形の崩れは、崩れた形をなぞらないよう消してから描き直す。
+    渡す言葉は頼みの訳のまま（決まった直しの言葉に置き換えない）。構図の崩れ（頼んだ物が無い・物が離れている）は、
+    囲みの中だけでは直せないのでアタリ全体を描き直す（絵から絵）。"""
 
-    def test_hand_mend_erases_and_names_the_fix(self):
-        """手の形の崩れの直しは、囲みの中を消してから描き直し、言葉に指の直しを入れる。
-        囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）は渡さない"""
+    def test_hand_mend_erases_and_keeps_request_words(self):
+        """手の形の崩れの直しは、囲みの中を消してから描き直す。囲みの中に渡す言葉は頼みの訳のまま。
+        five fingers などの決まった言葉に置き換えると、頼みの物（ここでは red scarf）が囲みの中に渡らず消える"""
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = RecordingPainter()
-            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=hand_only_checks(bad_times=5))
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=hand_only_checks(bad_times=5),
+                              thinker_model=None)
         self.assertTrue(got["complete"])
-        hand_redraws = [(p, c, s) for (p, c, s) in painter.redraw_calls if "five fingers" in p]
+        hand_words = {w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手" for w in m.get("words", [])}
+        hand_redraws = [(p, c, s) for (p, c, s) in painter.redraw_calls if p in hand_words]
         self.assertTrue(hand_redraws, painter.redraw_calls)
         self.assertTrue(all(c for (_p, c, _s) in hand_redraws), painter.redraw_calls)
-        # 囲みの中の直しは、依頼の文を渡さない。直す内容の言葉だけを渡す
-        self.assertTrue(all("red scarf" not in p for (p, _c, _s) in hand_redraws), painter.redraw_calls)
+        # 囲みの中の直しにも頼みの訳を渡し、頼んでいない直しの言葉を足さない
+        self.assertTrue(all("red scarf" in p and "five fingers" not in p for (p, _c, _s) in hand_redraws), painter.redraw_calls)
 
     def test_composition_mend_redraws_whole_atari(self):
         """アタリで頼んだ物が無い崩れの直しは、囲みの描き直しではなくアタリ全体の描き直し（絵から絵）になる"""

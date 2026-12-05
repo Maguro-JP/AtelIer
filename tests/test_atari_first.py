@@ -176,11 +176,10 @@ class AtariUntilFixedTest(unittest.TestCase):
         self.assertTrue(got["redo"])
         allowed = {PROMPT, f"{PROMPT}, {phases.ROUGH_WORDS}", f"{PROMPT}, {phases.PEN_WORDS}"}
         told = [m[len(phases.WORDS_NOTE):] for m in said if m.startswith(phases.WORDS_NOTE)]
-        fix = phases.fix_words([((0, 0, 1, 1), "hand")])
         from atelier.ai.engine import emphasize
         allowed.add(emphasize(f"{PROMPT}, {phases.ROUGH_WORDS}", ["red scarf"]))   # 描かれていない物を強める言葉（今までの直しと同じ）
-        for w in told:
-            self.assertTrue(w in allowed or w.startswith(fix), w)
+        for w in told:   # 手・足・顔の囲みの直しも、決まった直しの言葉に置き換えず、頼みの訳と画材の言葉のまま
+            self.assertTrue(w in allowed, w)
         scratch = [p for p, _s in painter.calls if isinstance(p, str)]
         self.assertTrue(scratch)
         self.assertTrue(all(p in allowed for p in scratch), scratch)
