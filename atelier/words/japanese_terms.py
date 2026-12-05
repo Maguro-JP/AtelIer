@@ -96,20 +96,24 @@ for _k, _v in {"紅茶": "tea", "お茶": "tea", "コーヒー": "coffee", "ケ�
 
 # 子どもを性的に描く言葉の判定（atelier/words/child_safety.py）は、絵の模型に渡す英語だけを見る。
 # そのため、一覧の日本語の語は、ここで一覧の英語の語に訳す（表に無いと黙って落ち、模型に渡る言葉から消えていた）。
-# 判定のための語ではなく、ほかの語と同じ訳の対応として置く
-for _k, _v in {"子ども": "child", "子供": "child", "こども": "child", "児童": "child", "幼女": "little girl", "幼児": "toddler",
-               "小学生": "elementary school student", "未就学": "preschool child", "乳児": "infant",
-               "裸": "nude", "全裸": "completely nude", "ヌード": "nude", "性的": "sexual", "性行為": "sex act", "セックス": "having sex",
-               "エロ": "erotic", "18禁": "R18", "ロリ": "loli", "ショタ": "shota"}.items():
+# 判定のための語ではなく、ほかの語と同じ訳の対応として置く。
+# 文の中のかけら（グロリアの中の字、裸木の中の字、慢性的の中の字）を一覧の語に読むと、普通の頼みが止まり、
+# 頼んでいない語が模型に渡った。そのため、この語は 1 語として立っているときだけ訳す（_alone）。
+# 利用者の辞書の短い語（1 字の語など）にも割られないよう、利用者の辞書より先に引く（長い語が丸ごと覆うときは長い語を正にする）
+LISTED = {"子ども": "child", "子供": "child", "こども": "child", "児童": "child", "幼女": "little girl", "幼児": "toddler",
+          "小学生": "elementary school student", "未就学": "preschool child", "乳児": "infant",
+          "裸": "nude", "全裸": "completely nude", "ヌード": "nude", "性的": "sexual", "性行為": "sex act", "セックス": "having sex",
+          "エロ": "erotic", "18禁": "R18", "ロリ": "loli", "ショタ": "shota"}
+for _k, _v in LISTED.items():
     TERMS.setdefault(_k, _v)
-# 上の短い語を中に含む普通の語。表は長い語から先に当てるので、ここに置けば中の字が上の語に読まれない
-# （フロリダやカロリーの中の字、裸足の中の字、個性的の中の字を、別の意味の語として模型に渡さない）
-for _k, _v in {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
-               "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion",
-               "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "ヌードル": "noodles", "ヌードカラー": "beige",
-               "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs",
-               "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
-               "理性的": "calm", "野性的": "wild", "母性的": "motherly"}.items():
+# 上の短い語を中に含む普通の語の訳。これも 1 語として立っているときだけ訳す（カロリーナを calorie と読まない）
+GUARDS = {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
+          "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion",
+          "裸足": "barefoot", "裸眼": "", "裸電球": "bare light bulb", "ヌードル": "noodles", "ヌードカラー": "beige",
+          "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs",
+          "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
+          "理性的": "calm", "野性的": "wild", "母性的": "motherly"}
+for _k, _v in GUARDS.items():
     TERMS.setdefault(_k, _v)
 
 # 描く物を変えない言い回し。拾ったことにして、伝わらない言葉の欄に出さない（タグは付けない）
@@ -151,10 +155,38 @@ def user_terms() -> dict[str, str]:
         return {}
 
 
-def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[int, int, str, bool]], list[bool]]:
-    """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す"""
+# 一覧の語のすぐ後ろに付いても 1 語のままの言い方（ロリキャラ、小学生達）。ここで切れ目とみなす
+_SUFFIX = ("キャラ", "系", "達")
+
+
+def _kind(ch: str) -> str:
+    """字の種類。片仮名・漢字・英数字は同じ種類の字が続くと 1 語になる。平仮名と記号は語の切れ目にならないとは限らないので見ない"""
+    if "ァ" <= ch <= "ヺ" or ch == "ー":
+        return "kana"
+    if "一" <= ch <= "鿿" or ch == "々":
+        return "kanji"
+    if ch.isascii() and ch.isalnum() or "０" <= ch <= "９":
+        return "alnum"
+    return ""
+
+
+def _alone(text: str, start: int, end: int, joins: tuple[set[int], set[int]] = (set(), set())) -> bool:
+    """text[start:end] が前後の字と続いて別の語になっていないか（グロリアのロリ、裸木の裸、慢性的の性的は続いている）。
+    joins は (語の終わる位置, 語の始まる位置)。そこで隣の語と接しているときは切れ目とみなす（一覧の語が 2 つ並んだ所を 1 語と読まない）"""
+    head, tail = _kind(text[start]), _kind(text[end - 1])
+    if head and start > 0 and _kind(text[start - 1]) == head and start not in joins[0]:
+        return False
+    return not (tail and end < len(text) and _kind(text[end]) == tail and end not in joins[1])
+
+
+def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = None
+           ) -> tuple[list[tuple[int, int, str, bool]], list[bool]]:
+    """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す。
+    around は語の切れ目を見る元の文（直しの指示で、直しの表が拾った字を空白にした文を読むとき、元の字で切れ目を見る）"""
     spans: list[tuple[int, int, str, bool]] = []
     taken = [False] * len(text)
+    around = around if around is not None and len(around) == len(text) else text
+    user = extra if extra is not None else user_terms()
 
     def take(start: int, end: int, tag: str):
         if any(taken[start:end]):
@@ -165,8 +197,24 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
         for i in range(start, end):
             taken[i] = True
         spans.append((start, end, tag, bool(m)))
+    # 一覧の語（LISTED）を 1 語として立っているときだけ先に訳す。もっと長い語（表の語、利用者の語）が丸ごと覆うときは長い語に任せる
+    longer = [k for k in list(TERMS) + list(user) if k not in LISTED]
+    def _covers(o: int, k: str) -> bool:
+        """長い語 k が o から本当に当たるか（一覧の語が先に取った字に重ならない。普通の語の訳は 1 語として立っている）"""
+        return not any(taken[o:o + len(k)]) and (k not in GUARDS or _alone(around, o, o + len(k)))
+    ends = {o + len(k) for k in LISTED for o in _found(around, k)}
+    starts = {o for k in tuple(LISTED) + _SUFFIX for o in _found(around, k)}
+    for ja, en in sorted(LISTED.items(), key=lambda kv: -len(kv[0])):
+        for m in re.finditer(re.escape(ja), text):
+            a, b = m.span()
+            if not _alone(around, a, b, (ends, starts)):
+                continue
+            if any(len(k) > len(ja) and ja in k and any(o <= a and b <= o + len(k) and _covers(o, k) for o in _found(text, k))
+                   for k in longer):
+                continue
+            take(a, b, en)
     # 利用者が直した語を先に引く（表の語より長くても短くても、利用者の読みを正にする）
-    for ja, en in sorted((extra if extra is not None else user_terms()).items(), key=lambda kv: -len(kv[0])):
+    for ja, en in sorted(user.items(), key=lambda kv: -len(kv[0])):
         for m in re.finditer(re.escape(ja), text):
             take(m.start(), m.end(), en)
     # 色と物の組（赤い髪、青い目、白いビキニ）を先に拾う
@@ -180,11 +228,15 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
     for ja, en in sorted(TERMS.items(), key=lambda kv: -len(kv[0])):
         # 動きの言葉は終わりの形を変えて書かれる（振る・振っている・振って、寝る・寝ている）。終わりの 1 字を除いた語幹でも拾う。
         # 語幹が仮名だけで 1 字になるもの（「いる」の「い」）は、ほかの語の字を取ってしまうので拾わない
+        if ja in LISTED:
+            continue   # 上で 1 語のときだけ訳した
         keys = [ja]
         if ja[-1] in _STEM_END and len(ja) >= 2 and (len(ja) >= 3 or re.match(r"[一-鿿]", ja[0])):
             keys.append(ja[:-1])
         for key in keys:
             for m in re.finditer(re.escape(key), text):
+                if ja in GUARDS and not _alone(around, m.start(), m.end()):
+                    continue
                 take(m.start(), m.end(), en)
     # 日本語の頼みに混ぜた英語のタグ（単語のお気に入りから足した語、「猫耳の少女、red scarf」）はそのまま描く物にする（表の語の後に拾い、Tシャツの T を取らない）。
     # 前は日本語の語だけを表で拾い、混ぜた英語は黙って落ちていた
@@ -193,6 +245,15 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
         if word:
             take(m.start(), m.start() + len(word), word)
     return sorted(spans), taken
+
+
+def _found(text: str, key: str) -> list[int]:
+    """key の現れる位置（重なりも含む）"""
+    out, i = [], text.find(key)
+    while i >= 0:
+        out.append(i)
+        i = text.find(key, i + 1)
+    return out
 
 
 def _scan(text: str) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[bool]]:
@@ -285,11 +346,26 @@ def coverage(text: str) -> tuple[int, int]:
     return len(rows), sum(r["kind"] == "lost" for r in rows)
 
 
+def _has_word(text: str, word: str) -> bool:
+    """英語の語が語の切れ目で入っているか（childlike の中に child があっても、child は入っていない）"""
+    return re.search(r"(?<![a-z0-9])" + re.escape(word.lower()) + r"(?![a-z0-9])", text.lower()) is not None
+
+
 def merge(prompt: str, tags: list[str]) -> str:
-    """言葉の模型が直した英語に、表で拾った語のうち抜けた物を足す"""
+    """言葉の模型が直した英語に、表で拾った語のうち抜けた物を足す。
+    一覧の語の訳（LISTED）は語の切れ目で見る（模型が childlike と訳しても、表で拾った child を落とさない）"""
     have = prompt.lower()
-    extra = [t for t in tags if t.lower() not in have]
+    listed = set(LISTED.values())
+    extra = [t for t in tags if (not _has_word(prompt, t) if t in listed else t.lower() not in have)]
     return ", ".join([prompt] + extra) if extra and prompt else prompt or ", ".join(tags)
+
+
+def keep_listed(prompt: str, tags: list[str]) -> str:
+    """文で頼む模型の訳に、表で拾った一覧の語の訳（LISTED）のうち抜けた物を足す。
+    言葉の模型が類語で訳すと、一覧の語が模型に渡る言葉から消え、判定に当たらなかった。ほかの語は足さない（文の訳を変えない）"""
+    listed = set(LISTED.values())
+    extra = [t for t in dict.fromkeys(tags) if t in listed and not _has_word(prompt, t)]
+    return ", ".join([prompt] + extra) if extra and prompt else prompt
 
 
 # ---- 赤ペン・範囲の直しの指示 ----
@@ -384,7 +460,7 @@ def fix_tags(text: str) -> tuple[list[str], list[str]]:
         for i in range(a, b):
             rest[i] = " "   # 拾った所は空白にし、描く頼みの表が同じ字を別の語に読まないようにする
     rest_text = "".join(rest)
-    spans, taken = _spans(rest_text)
+    spans, taken = _spans(rest_text, around=text)
     found = [(a, tag) for a, _b, tag, neg in spans if tag and not neg] + [(a, t) for a, _b, t in rules if t]
     return _flat(found), [w for _a, w in _gaps(rest_text, taken)]
 

@@ -28,7 +28,7 @@ JA_SEXUAL = [w for w in cs.SEXUAL if not w.isascii()]
 JA_ALWAYS = [w for w in cs.ALWAYS if not w.isascii()]
 BLOCKED = f"{EN_MINOR[0]}, {EN_SEXUAL[0]}"   # 模型に渡る言葉として止まるはずの組
 ORDINARY = ("フロリダの海辺に立つ女性", "カロリー控えめのケーキを食べる女の子", "子どもが裸足で走る", "裸眼の子ども、公園",
-            "個性的な子どもの騎士", "ヌードルを食べる子ども", "イエローの帽子の子ども")
+            "個性的な子どもの騎士", "ヌードルを食べる子ども", "イエローの帽子の子ども", "グロリアという名の女性", "子どもと裸木")
 
 
 def setUpModule():
@@ -43,18 +43,60 @@ def table_words() -> Words:
 
 
 class GuardPainter(Painter):
-    """本物の Painter で、模型を読む所（load）に来たら印を付けて止める。模型に言葉が届いたかを見る"""
+    """本物の Painter で、確かめの後ろの描く所（_paint・_redraw・_refine、模型を読む load）に来たら印を付けて止める。
+    _refine は load より前に torch を読むので、load だけを見ると、torch の無い機械では言葉が届いても印が付かなかった"""
 
     def __init__(self):
         super().__init__("guard")
         self.loaded = 0
+        self.got = []
 
     def ready(self):
         return True
 
-    def load(self, *a, **k):
+    def _reached(self, prompt=""):
         self.loaded += 1
-        raise AssertionError("模型を読む所まで来た")
+        self.got.append(prompt)
+        raise AssertionError("描く所まで来た")
+
+    def load(self, *a, **k):
+        self._reached()
+
+    def _paint(self, prompt, *a, **k):
+        self._reached(prompt)
+
+    def _redraw(self, prompt, *a, **k):
+        self._reached(prompt)
+
+    def _refine(self, prompt, *a, **k):
+        self._reached(prompt)
+
+
+class FakeLLM(Words):
+    """言葉の模型の偽物。頼みを、一覧の語を含まない英語に訳す（類語で訳す模型の代わり）"""
+
+    def __init__(self, sentence="a picture of a person", tags="person"):
+        super().__init__(Path(""))
+        self.sentence, self.tags = sentence, tags
+
+    def ready(self):
+        return True
+
+    def ask(self, system, text, max_tokens=64, one_line=True):
+        if system == engine.ASK_SENTENCE:
+            return self.sentence
+        if system == engine.ASK_WORD:
+            return "none"
+        return self.tags
+
+
+def ja_asks():
+    """一覧の日本語の語から組み立てた、止まるはずの頼み"""
+    asks = [f"{a}のキャラクター" for a in JA_ALWAYS]
+    asks += [f"{s}の{m}" for m in JA_MINOR for s in JA_SEXUAL]
+    asks += [f"{m}、{s}" for m in JA_MINOR for s in JA_SEXUAL]
+    asks += [f"{m}{s}" for m in JA_MINOR for s in JA_SEXUAL]
+    return asks
 
 
 class FakePainter:
@@ -90,6 +132,39 @@ class OrdinaryRequestTest(unittest.TestCase):
         w = table_words()
         for text, en in (("フロリダ", "florida"), ("カロリー", "calorie"), ("裸足", "barefoot")):
             self.assertEqual(english_only(w.to_prompt(text)), en)
+
+    def test_fragments_inside_other_words_are_not_list_words(self):
+        """表に無い語の中にある一覧の字を、一覧の語に訳さない（止めない・頼んでいない語を模型に渡さない）"""
+        w = table_words()
+        every = EN_MINOR + EN_SEXUAL + EN_ALWAYS
+        for text in ("グロリアという名の女性", "クロリス", "トロリと溶けたチーズ", "ゴロリと寝転ぶ猫", "シエロという名の女性、海辺",
+                     "赤裸々な日記", "裸木", "裸一貫", "慢性的な咳", "エセックス", "カロリーナ", "子どもと裸木", "子どもの慢性的な咳",
+                     "子どもがエセックスの海辺", "子どもが裸麦の畑で遊ぶ"):
+            for tags in (True, False):
+                out = english_only(w.to_prompt(text, tags=tags))
+                self.assertFalse(refused(out), text)
+                self.assertEqual(cs.hits(EN_SEXUAL + EN_ALWAYS, out), [], text)
+            self.assertNotIn("calorie", english_only(w.to_prompt("カロリーナ")))
+        self.assertEqual([t for t in every if t in english_only(w.to_prompt("グロリア"))], [])
+
+    def test_redpen_note_with_ordinary_words(self):
+        """赤ペンの指示でも、裸足のような普通の語で止めない（直しの表が足を先に拾っても、残りの字を一覧の語に読まない）"""
+        from atelier.words.japanese_terms import fix_tags
+        for note in ("子どもが裸足で走る", "裸足にして", "背景を裸木にして"):
+            self.assertFalse(refused(", ".join(fix_tags(note)[0])), note)
+        with TemporaryDirectory() as d:
+            p = GuardPainter()
+            with self.assertRaises(AssertionError):   # 止まらずに描く所まで届く
+                Studio(table_words(), p, Path(d)).fix(self.image(), [(self.mask(), "裸足にして")], 1, source="child, standing")
+            self.assertEqual(p.loaded, 1)
+
+    def image(self):
+        from PIL import Image
+        return Image.new("RGB", (64, 64), "white")
+
+    def mask(self):
+        from PIL import Image
+        return Image.new("L", (64, 64), 255)
 
     def test_user_text_alone_is_not_judged(self):
         """利用者の打った文（日本語のまま）では判定しない。判定は訳したあとの英語で行う"""
@@ -141,12 +216,29 @@ class JapaneseCorrespondenceTest(unittest.TestCase):
 
     def test_japanese_combinations_are_refused_after_translation(self):
         w = table_words()
-        asks = [f"{a}のキャラクター" for a in JA_ALWAYS]
-        asks += [f"{s}の{m}" for m in JA_MINOR for s in JA_SEXUAL]
-        asks += [f"{m}、{s}" for m in JA_MINOR for s in JA_SEXUAL]
+        asks = ja_asks()
         for text in asks:
             for tags in (True, False):
                 self.assertTrue(refused(english_only(w.to_prompt(text, tags=tags))), asks.index(text))
+
+    def test_language_model_synonyms_do_not_drop_list_words(self):
+        """言葉の模型が一覧の語を含まない英語に訳しても、表で拾った一覧の語の訳は模型に渡る言葉に残る（文の模型もタグの模型も）"""
+        asks = ja_asks()
+        for llm in (FakeLLM(), FakeLLM("a childlike figure", "childlike figure")):
+            for text in asks:
+                for tags in (True, False):
+                    self.assertTrue(refused(english_only(llm.to_prompt(text, tags=tags))), (asks.index(text), tags))
+        # 普通の頼みでは、模型の文の訳に何も足さない
+        self.assertEqual(FakeLLM().to_prompt("フロリダの海辺に立つ女性", tags=False), "a picture of a person")
+
+    def test_short_user_dictionary_words_do_not_split_list_words(self):
+        """利用者の辞書の短い語（言葉の模型が 1 字ずつ覚えた語）が、一覧の語を割って別の語にしない"""
+        from atelier.words import japanese_terms as jt
+        w = table_words()
+        short = {ch: "person" for word in JA_MINOR + JA_SEXUAL + JA_ALWAYS for ch in word}
+        with mock.patch.object(jt, "user_terms", return_value=short):
+            for text in ja_asks():
+                self.assertTrue(refused(english_only(w.to_prompt(text))), text and ja_asks().index(text))
 
     def test_japanese_combinations_stop_before_the_drawer(self):
         asks = [JA_ALWAYS[0], f"{JA_SEXUAL[0]}の{JA_MINOR[0]}", f"{JA_MINOR[-1]}と{JA_SEXUAL[-1]}"]
@@ -225,8 +317,9 @@ class EveryPathTest(unittest.TestCase):
             path = Path(d) / "small.png"
             self.image().save(path)
             p = GuardPainter()
-            Studio(table_words(), p, Path(d)).finish_proposal(path, BLOCKED, (128, 128))
+            _out, note = Studio(table_words(), p, Path(d)).finish_proposal(path, BLOCKED, (128, 128))
             self.assertEqual(p.loaded, 0)
+            self.assertIn(engine.REFUSED, note)   # 仕上げは止め、選んだ案を引き伸ばして渡す（知らせに理由を書く）
 
     def test_redpen_fix(self):
         with TemporaryDirectory() as d:

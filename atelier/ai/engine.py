@@ -841,7 +841,7 @@ class Words:
         self.negative, self.untranslated = [], []
         if not has_japanese(text):
             return text
-        from atelier.words.japanese_terms import leftover, merge, negatives, tags_from
+        from atelier.words.japanese_terms import keep_listed, leftover, merge, negatives, tags_from
         picked = tags_from(text)
         self.negative = negatives(text)
         if not self.ready():
@@ -858,7 +858,8 @@ class Words:
             if has_japanese(out):
                 self.untranslated = [out]
                 out = ""
-            return out or (sentence(picked) if picked else english_only(text))
+            # 一覧の語の訳は、模型の訳に無ければ足す（類語で訳されると判定に当たらなかった）
+            return keep_listed(out, picked) if out else (sentence(picked) if picked else english_only(text))
         # 先に頼み全体を英語の文に訳し、その文をタグにする。文に訳せなければ（日本語が残れば）前と同じく直にタグにする
         self.english = ""
         try:
