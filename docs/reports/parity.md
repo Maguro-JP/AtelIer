@@ -74,7 +74,7 @@ CharacterDesigner の `chatdraw/`（195ef66 の 1 つ前、4a9e809）から移�
 | 部位ごとの検品の表示 | qcparts.py | qc/parts.py | test_qcparts、test_qcparts_ui | 確かめていない（試験は通る） |
 | 独自の検品 | origqc.py | qc/original_qc.py | test_original_qc、test_origqc | 確かめていない（試験は通る） |
 | 検品の精度の台 | tools/gen/qcbench.py | tools/gen/qcbench.py | なし（流用元の test_qcbench は方針により移していない） | 確かめていない |
-| 頼んだ通りに描けたかの点（adhere-bench） | adherebench.py | bench/adherence_bench.py | test_bench、test_adherence_bench_path、test_adherence_bench_ways、test_adherence_bench_score、test_adherence_bench_workflow | 確かめていない（試験は通る。前の版と後の版の比べは model-verify.yml を前の版を書いて起動する形に戻したが、本物の模型ではまだ流していない。言葉だけの比べは docs/knowledge/accuracy.md） |
+| 頼んだ通りに描けたかの点（adhere-bench） | adherebench.py | bench/adherence_bench.py | test_bench、test_adherence_bench_path、test_adherence_bench_ways、test_adherence_bench_score、test_adherence_bench_workflow、test_adherence_bench_learning、test_adherence_bench_composition | 確かめていない（試験は通る。前の版と後の版の比べは model-verify.yml を前の版を書いて起動する形に戻したが、本物の模型ではまだ流していない。言葉だけの比べは docs/knowledge/accuracy.md） |
 
 ## 模型の管理・取得
 

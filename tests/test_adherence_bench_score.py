@@ -40,7 +40,7 @@ class AdherenceBenchScore(unittest.TestCase):
         from atelier.bench import adherence_bench as ab
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ATELIER_HOME": tmp}):
             out = Path(tmp) / "bench"
-            with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda: [TEXT]):
+            with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda texts="words": [TEXT]):
                 ab.draw(out, SENTENCE_REPO, 0, 1, 7)
             meta = json.loads((out / "00-s7.json").read_text(encoding="utf-8"))
             # 描く言葉はアプリと同じ文の形（試験の前提: タグの 1girl は描く言葉に無い）
@@ -63,6 +63,28 @@ class AdherenceBenchScore(unittest.TestCase):
         with mock.patch("atelier.qc.hand_check.check", lambda png, fetch=True, asked="": {"readable": True, "bad": []}):
             row = ab.score_one(Path("x.png"), meta, TwoGirls())
         self.assertTrue(row["people"])
+
+    def test_table_shows_unfinished_pictures_and_changed_words(self):
+        """前と後の表は、模型に渡った言葉の違いと、頼んだ通りに描けたかの点を並べる（改悪しない決まり）。Pro モードの絵は、
+        全部の工程が検品を通った絵・崩れが残った絵・聞いて止まった途中の絵を分けて数え、途中の絵を描けた絵の点に入れない"""
+        from atelier.bench import adherence_bench as ab
+
+        def row(i, prompt, negative, complete, interim=False):
+            return {"index": i, "text": TEXT, "prompt": prompt, "negative": negative, "asked": ["smile"],
+                    "missing": [] if complete else ["smile"], "people": [], "qc": [], "complete": complete, "interim": interim}
+
+        before = ab.summarize([row(0, "1girl, smile", "hat", True), row(1, "1girl, beach", "", True), row(2, "1girl, waving", "", True)])
+        after = ab.summarize([row(0, "smile, 1girl", "hat", False), row(1, "1girl, beach", "hat, cape", True),
+                              row(2, "1girl, waving", "", False, interim=True)])
+        self.assertEqual((after["images"], after["complete"], after["unfinished"], after["interim"]), (3, 1, 1, 1))
+        self.assertEqual(after["asked"], 2, "聞いて止まった途中の絵を、描けた語の数に入れている")
+        text = ab.table(before, after)
+        self.assertIn("| 全部の工程が検品を通った絵 | 3 | 1 |", text)
+        self.assertIn("| 崩れが残ったまま最後の工程まで描いた絵 | 0 | 1 |", text)
+        self.assertIn("| 聞いて止まった途中の絵（点に入れない） | 0 | 1 |", text)
+        self.assertIn("模型に渡った言葉が変わった頼み: 2 本", text)
+        self.assertIn("1girl, smile", text)   # どの頼みの言葉がどう変わったかを、前と後で並べる
+        self.assertIn("hat, cape", text)
 
 
 if __name__ == "__main__":

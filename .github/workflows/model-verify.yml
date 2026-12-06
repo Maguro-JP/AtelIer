@@ -7,9 +7,15 @@
 # 描く言葉・打ち消し・既定・検品に触る変更は、前の版と後の版を同じ頼み 30 本・同じ模型・同じ種・同じ描き方で描き、
 # 同じ読み方で数えて並べる（atelier/bench/adherence_bench.py）。前は別のワークフロー（adhere-bench.yml）だったが、
 # 同じ台（adherebench）で描いて数える物なので、このワークフローにまとめた。
-# 1 回の時間の目安（私の推測。SDXL を CPU で 1 枚 10 分ほどとして）: AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、
-# 1 ジョブ 40〜60 分、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、
-# 1 ジョブ数時間（Pro は工程の数に上限が無い）で、同時に流せるのは 20 ジョブなので全体 10〜18 時間ほど。
+# 学びの並べ替えは作業の置き場の学びの記録を読むので、学びを変えた版は「学びの記録」を trial にし、前と後に同じ試しの記録を置く
+# （記録を書く手順は手元で 14 秒ほどで、描く時間はほぼ変わらない）。
+# 頼み 30 本には意図の言葉（迫力、静か など）が無いので、構図の言葉を変えた版は「頼み」を intent にし、意図の言葉のある頼み 10 本で比べる。
+# 1 回の時間の目安（私の推測）。12-04 の模型の検証（run 47304338119）では、SDXL 5 枚の 1 ジョブが、描けたもので 23〜127 分かかり、
+# 26 ジョブのうち 12 ジョブは描く手順の上限の 150 分で打ち切られた（animagine-xl-4.0-zero を含む）ので、1 枚 5〜30 分以上として見積もる。
+# AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、1 ジョブ 25〜100 分（部品と模型を取る 10 分ほどを含む）、
+# 数える段 30〜60 分で、全体 1〜3 時間ほど。20 ジョブを同時に流すので、アカウントの同時に流せる数が 20 なら（GitHub Free の枠。私の推測）、
+# その間はほかのワークフローが待つ。
+# Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、1 ジョブ数時間（Pro は工程の数に上限が無い）で、全体 10〜18 時間ほど。
 # GitHub の機械は 1 ジョブ 6 時間で止まるので、それより長く描く 1 枚は描けずに終わり、表の「絵の数」が減る（数を見て分かる）。
 name: model-verify
 on:
@@ -46,6 +52,16 @@ on:
       seed:
         description: "比べの種"
         default: "7"
+      learn:
+        description: "比べの学びの記録（none: 置かない。trial: 前と後の両方に同じ試しの記録を置く。学びの並べ替えを変えた版は trial で比べる）"
+        type: choice
+        options: [none, trial]
+        default: none
+      texts:
+        description: "比べの頼み（words: 頼み 30 本。intent: 意図の言葉のある頼み 10 本。構図の言葉を変えた版は intent で比べる）"
+        type: choice
+        options: [words, intent]
+        default: words
 permissions:
   contents: read
 concurrency:
@@ -179,9 +195,12 @@ jobs:
       - id: p
         env:
           WAY: ${{ inputs.way }}
+          TEXTS: ${{ inputs.texts }}
         run: |
-          # AI モードとおまかせは 1 枚 10 分ほどなので 3 枚ずつ 10 組。Pro モードと 2 段は 1 枚に数時間かかるので 1 枚ずつ 30 組
+          # AI モードとおまかせは 1 枚 10 分ほどなので 3 枚ずつ 10 組。Pro モードと 2 段は 1 枚に数時間かかるので 1 枚ずつ 30 組。
+          # 意図の言葉の頼みは 10 本なので 1 枚ずつ 10 組（組を頼みの数より多くすると、描く物の無い組が機械を空で使う）
           case "$WAY" in ai|omakase) n=10 ;; *) n=30 ;; esac
+          [ "$TEXTS" = intent ] && n=10
           echo "count=$n" >> "$GITHUB_OUTPUT"
           echo "shards=$(python3 -c "import json;print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -230,6 +249,16 @@ jobs:
       - name: 検品の部品（Pro モード・2 段・おまかせは、描く中で検品する）
         if: inputs.way != 'ai'
         run: pip install -q scikit-image onnxruntime ai-edge-litert opencv-python-headless
+      # 学びの並べ替えは作業の置き場の記録を読むので、空の置き場では並べ替えを止めた版と効かせた版の言葉が同じになる。
+      # 前と後に同じ記録を置くため、描く版の木（前と後で違う）ではなく、台と同じ起動した版で書く
+      - name: 学びの試しの記録を置く
+        if: inputs.learn == 'trial'
+        timeout-minutes: 10   # 模型を読まずに言葉だけを直して書く（手元で 14 秒ほど）
+        env:
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          MODEL: ${{ inputs.model }}
+          TEXTS: ${{ inputs.texts }}
+        run: python -u -m atelier.bench.adherence_bench learnlog "$MODEL" "$TEXTS"
       - name: 描く
         timeout-minutes: 340
         working-directory: ${{ runner.temp }}/tree
@@ -244,7 +273,8 @@ jobs:
           SEED: ${{ inputs.seed }}
           WAY: ${{ inputs.way }}
           COMPOSE: ${{ inputs.compose }}
-        run: python -u -m atelier.bench.adherence_bench draw "$GITHUB_WORKSPACE/out" "$MODEL" "$SHARD" "$SHARDS" "$SEED" "$WAY" "$COMPOSE"
+          TEXTS: ${{ inputs.texts }}
+        run: python -u -m atelier.bench.adherence_bench draw "$GITHUB_WORKSPACE/out" "$MODEL" "$SHARD" "$SHARDS" "$SEED" "$WAY" "$COMPOSE" "$TEXTS"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -288,11 +318,13 @@ jobs:
           AFTER: ${{ inputs.after || github.sha }}
           WAY: ${{ inputs.way }}
           MODEL: ${{ inputs.model }}
+          LEARN: ${{ inputs.learn }}
+          TEXTS: ${{ inputs.texts }}
         run: |
           mkdir -p res
           python -u -m atelier.bench.adherence_bench score art/adhere-before-* && mv score.json res/before.json
           python -u -m atelier.bench.adherence_bench score art/adhere-after-* && mv score.json res/after.json
-          { echo "前の版 $BEFORE と後の版 $AFTER（描き方 $WAY、模型 $MODEL）"; echo;
+          { echo "前の版 $BEFORE と後の版 $AFTER（描き方 $WAY、模型 $MODEL、学びの記録 $LEARN、頼み $TEXTS）"; echo;
             python -m atelier.bench.adherence_bench table res/before.json res/after.json; } | tee res/table.md
           cat res/table.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
