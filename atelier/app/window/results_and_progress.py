@@ -194,7 +194,7 @@ class ResultsAndProgressMixin:
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
-            if (strokes or kind == "線画") and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
+            if (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
                 layer.visible = False
                 try:
                     paper = canvas.flatten()
@@ -204,7 +204,7 @@ class ResultsAndProgressMixin:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity)
                 else:
-                    # 線画の入り口は、線画を抜いた薄い下描き。採用された線をここからペンで描く。
+                    # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
             player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, replay=replay)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）

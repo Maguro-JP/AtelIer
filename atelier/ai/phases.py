@@ -834,7 +834,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def pv_of(phase):
         """工程 phase の模型の呼び出しに渡す、描いている途中の絵を窓に渡す口。途中の絵にはその工程の画材（TOOL_TAG）を付ける。
         付けないと、窓は線画を描いている間も既定のペンと筆の筆で描き込み、工程の画材と合わなかった"""
-        if on_preview is None or phase == "線画":
+        if on_preview is None or phase in ("線画", "清書"):
             return {}
         tool = tool_of(phase, medium)
 
@@ -2625,7 +2625,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool,
-                                         "keep_ink": strong_lines,
+                                         **({"keep_ink": strong_lines} if lay == "塗り" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_layers.add(lay)

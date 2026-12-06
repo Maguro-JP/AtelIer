@@ -649,7 +649,7 @@ class ProModeTest(Base):
             completed = []
             job = w.job
             job.one.disconnect(w.on_one)
-            job.one.connect(lambda prompt, path: completed.append((prompt, path)), Qt.QueuedConnection)
+            job.one.connect(lambda prompt, path: completed.append((prompt, path)), Qt.DirectConnection)
             self.painter.gate.set()
             self.wait(lambda: second.is_set() and completed, "2 枚目を描き始めない", 600)
             self.assertIsNone(self.studio.last_phase_keep)
