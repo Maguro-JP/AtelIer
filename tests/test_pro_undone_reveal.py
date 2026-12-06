@@ -130,6 +130,7 @@ class UndoneTurnTest(RP.Base):
             self.assertFalse(RP.overlay_on(w))
             self.assert_canvas_is(Image.open(w.images[0]), "崩れが残った回の絵")
         self.assertIsNone(w.project_path, "新しく描いた絵の保存先に、開いていた作業ファイルが残っている")
+        wait_bg(self.qapp, w)   # 筆が終わった時点で始まる保存も待機表示へ戻るまで待つ
         self.assert_idle()
 
 
