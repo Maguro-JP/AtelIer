@@ -233,6 +233,8 @@ def _spans(text: str, extra: dict[str, str] | None = None, around: str | None = 
     # 利用者が直した語を先に引く（表の語より長くても短くても、利用者の読みを正にする）
     for ja, en in sorted(user.items(), key=lambda kv: -len(kv[0])):
         for m in re.finditer(re.escape(ja), text):
+            if ja.isascii() and not _alone(around, m.start(), m.end()):
+                continue   # 英数字の語の中の字は割らない（辞書の 1 字の語が、頼みに混ぜた英語の語を割って別の語にしていた）
             take(m.start(), m.end(), en)
     # 色と物の組（赤い髪、青い目、白いビキニ）を先に拾う
     for cj, ce in sorted(COLORS.items(), key=lambda kv: -len(kv[0])):
