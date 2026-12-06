@@ -1968,9 +1968,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             inv_names = list(reqb.get("inventory") or [])   # 知らせる名前も、数えた元（土台の色の絵）に合わせる
         else:
             unread.append("頼んだ物")
-        det = pt.detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
-        if det.get("readable") and det["count"]:
-            flaws.append(f"体から離れている物がある（{det['count']} 個）")
+        if kind != "object" or not _explicit_scene(st["prompt"]):
+            det = pt.detached(raw)   # 線だけのラフでは服のしわ・背景の線を離れた物と数えた
+            if det.get("readable") and det["count"]:
+                flaws.append(f"体から離れている物がある（{det['count']} 個）")
         hz = pt.horizon(raw)
         if hz.get("readable") and abs(hz["tilt"]) > pt.HORIZON_TILT_MOST:
             flaws.append(f"地平線が傾いている（{hz['tilt']} 度）")
@@ -2049,11 +2050,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             sc_unread = _subject_unreadable(sc)
         else:
             sc_unread = False
-        det = pt.detached(img)
-        if det.get("readable") and det["count"]:
-            flaws.append(f"体から離れている物がある（{det['count']} 個）")
-            regions += [(b, "part") for b in det["boxes"]]
-            numbers["detached"] = det["count"]
+        if _kind() != "object" or not _explicit_scene(st["prompt"]):
+            det = pt.detached(img)
+            if det.get("readable") and det["count"]:
+                flaws.append(f"体から離れている物がある（{det['count']} 個）")
+                regions += [(b, "part") for b in det["boxes"]]
+                numbers["detached"] = det["count"]
         if _kind() == "object":
             # 物・風景・人型でないロボットは、頼んだ物と画面の重さ（構図）だけを確かめる。顔・目・足を見る模型は使わない
             wt = pt.thumb_weight(img)
