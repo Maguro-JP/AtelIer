@@ -155,3 +155,26 @@ class BaseColorTransitionTest(unittest.TestCase):
             self.assertTrue(row.get("changed"), row)
             with Image.open(row["image"]) as image:
                 self.assertGreater(phase_tools.tone(image)["sat"], 10)
+
+
+class ProQualityTest(unittest.TestCase):
+    def test_studio_uses_high_pro_steps_and_restores_the_selected_steps(self):
+        from atelier.ai.engine import PRO_QUALITY_STEPS, Studio
+        from atelier.bench.phase_bench import Words
+
+        class Painter:
+            model = "cagliostrolab/animagine-xl-4.0"
+            steps = 24
+
+        painter = Painter()
+        with tempfile.TemporaryDirectory() as directory:
+            studio = Studio(Words(), painter, Path(directory))
+
+            def draw(p, *args, **kwargs):
+                self.assertEqual(p.steps, PRO_QUALITY_STEPS)
+                self.assertTrue(kwargs["prefer_quality"])
+                raise RuntimeError("test interruption")
+
+            with patch.object(phases, "draw", side_effect=draw), self.assertRaisesRegex(RuntimeError, "test interruption"):
+                studio._draw_phases(PROMPT, 41, "", (640, 960), lambda _m: None, None, None)
+        self.assertEqual(painter.steps, 24)

@@ -4644,7 +4644,7 @@ class StageStepsTest(unittest.TestCase):
     特に清書以降で、序盤のアタリを線画や清書と同じレベルまで仕上げようとしない
     （利用者の指示、2026-11-27）。直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
 
-    def run_with(self, bad_from, on_step=None, shrink=False):
+    def run_with(self, bad_from, on_step=None, shrink=False, prefer_quality=False):
         seen = {"hands": 0}
 
         class C:
@@ -4684,7 +4684,7 @@ class StageStepsTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                        say=lambda _s: None, checks=C, on_step=on_step)
+                        say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
     def test_atari_mends_are_light_and_previewed(self):
@@ -4700,6 +4700,12 @@ class StageStepsTest(unittest.TestCase):
         painter = self.run_with(10 ** 6, shrink=True)   # 仕上げの「縮めて見る」の直し
         self.assertTrue(painter.seen_steps)
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # 仕上げの直しはそのままの速さで時間をかける
+
+
+    def test_pro_quality_keeps_full_steps_in_atari_and_finishing(self):
+        painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
+        self.assertTrue(painter.seen_steps)
+        self.assertEqual(set(painter.seen_steps), {20})
 
 
 class SmallMendCycleTest(unittest.TestCase):

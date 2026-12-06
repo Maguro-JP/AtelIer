@@ -35,6 +35,7 @@ class SeedPainter(FakePainter):
         self.sizes, self.step_log, self.refines = [], [], []
         self.hold, self.gate = set(), threading.Event()
         self.refine_error = None
+        self.output_scale = 1
 
     def paint(self, prompt, seed, on_step=None, **kw):
         from PIL import Image
@@ -43,7 +44,8 @@ class SeedPainter(FakePainter):
         self.step_log.append(self.steps)
         while seed in self.hold and not self.gate.wait(0.01):
             pass   # 止めるときは、窓がこの糸に Stopped を投げ込む
-        return Image.new("RGB", self.sizes[-1], (seed % 5 * 40 + 20, 40, 40))
+        size = tuple(round(side * self.output_scale) for side in self.sizes[-1])
+        return Image.new("RGB", size, (seed % 5 * 40 + 20, 40, 40))
 
     def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
         """描き重ね。左上の隅にだけ印を描き足す（仕上げを通った絵かを見分ける）"""
@@ -185,20 +187,14 @@ class ProposalsTest(Flow):
         self.assertEqual(self.w.canvas.size_px(), self.full)
         self.assertEqual(self.color(), (20, 40, 40))
 
-    def test_proposals_are_drawn_small_with_fewer_steps(self):
-        """案は、頼まれた大きさの約半分の辺・約半分の工程の数で描く（縦横比は同じ）。回が終わったら描き手の設定は元に戻る"""
+    def test_initial_proposals_are_drawn_at_standard_quality(self):
         self.w.proposal_spin.setValue(3)
         self.draw()
-        fw, fh = self.full
-        self.assertEqual(len(self.painter.sizes), 3)
-        for w, h in self.painter.sizes:
-            self.assertLessEqual(abs(w - fw / 2), 32, (w, h))
-            self.assertLessEqual(abs(h - fh / 2), 32, (w, h))
-            self.assertLessEqual(abs(w / h - fw / fh), 0.02, (w, h))
-            self.assertEqual((w % 8, h % 8), (0, 0))
-        self.assertEqual(self.painter.step_log, [12, 12, 12])
+        self.assertEqual(self.painter.sizes, [self.full] * 3)
+        self.assertEqual(self.painter.step_log, [24, 24, 24])
         self.assertEqual(self.painter.steps, 24)
-        self.assertFalse(self.painter.exact_size)
+        self.assertFalse(getattr(self.painter, "exact_size", False))
+        self.assertLess(self.box().list.iconSize().width(), self.full[0])
         self.pick(NONE)
 
     def test_each_proposal_is_shown_as_soon_as_it_is_drawn(self):
@@ -229,7 +225,7 @@ class ProposalsTest(Flow):
         self.assertIsNone(self.box())
 
     def test_adopting_midway_stops_the_rest(self):
-        """描いている途中で採用すると、残りの案を描かずに、採用した案を頼まれた大きさに仕上げて置く"""
+        """描いている途中で採用すると、残りの案を描かずに、標準画質の採用した案をそのまま置く"""
         self.w.proposal_spin.setValue(4)
         self.painter.hold = {101}
         self.start()
@@ -237,7 +233,7 @@ class ProposalsTest(Flow):
         self.pick(ADOPT, 0, wait=False)
         self.assertEqual(self.paints(), [100, 101])               # 3 枚目・4 枚目は描いていない（2 枚目は描いている途中で止めた）
         self.assertIsNone(self.box())
-        self.assertEqual(len(self.painter.refines), 1)
+        self.assertEqual(self.painter.refines, [])
         self.assertEqual(self.w.canvas.size_px(), self.full)
         self.assertEqual(self.color(), (20, 40, 40))
         self.assertIsNone(self.w.thread)
@@ -261,6 +257,7 @@ class ProposalsTest(Flow):
     def test_only_adopted_proposal_is_finished_to_asked_size(self):
         """採用した B 案（種 101）だけを、案を描いたときと同じ言葉・同じ種で頼まれた大きさに仕上げ、キャンバスを置き換える。
         描いた絵として残るのは仕上げた 1 枚で、小さい案は履歴に残る。元に戻すで前の絵に戻せる"""
+        self.painter.output_scale = 0.5
         self.w.proposal_spin.setValue(3)
         before, size0 = self.color(), self.w.canvas.size_px()
         works0 = len(self.w.library.works())
@@ -296,6 +293,7 @@ class ProposalsTest(Flow):
 
     def test_finish_failure_still_places_the_proposal(self):
         """仕上げの描き重ねが落ちても、採用した案を頼まれた大きさに引き伸ばして置き、理由を知らせる"""
+        self.painter.output_scale = 0.5
         self.w.proposal_spin.setValue(2)
         self.painter.refine_error = "仕上げの部品を読めません"
         self.draw()
@@ -367,7 +365,7 @@ class ProposalsTest(Flow):
         self.assertLessEqual(abs(self.color()[1] - (redraws[-1] % 5 * 40 + 20)), 3, self.color())   # 3 つ目の案（C 案）の色
         self.assertEqual(len(set(redraws[3:])), 3)
         self.assertEqual(self.w._fix_cands, [])
-        self.assertEqual(len(self.painter.refines), 1)               # 仕上げは初めの採用の 1 回だけ（直しは仕上げない）
+        self.assertEqual(self.painter.refines, [])                  # 標準画質の案と直しを追加で描き重ねない
         self.assertEqual(self.w.canvas.size_px(), self.full)
         left = [p.name for p in (self.d / "out").rglob("*.png")] if (self.d / "out").exists() else []
         self.assertEqual([n for n in left if "fix" in n and "finish" not in n], [], left)
@@ -474,6 +472,7 @@ class NoRefineTest(Flow):
 
     def test_proposal_is_stretched_without_refine(self):
         """描き重ねの無い描き手でも、採用した案は頼まれた大きさで置かれる（引き伸ばすだけ。描き直して別の絵にしない）"""
+        self.painter.output_scale = 0.5
         self.w.proposal_spin.setValue(2)
         self.draw()
         self.pick(ADOPT, 1)

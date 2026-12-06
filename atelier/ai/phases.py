@@ -820,7 +820,7 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto") -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -1095,7 +1095,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def steps(ratio):
         s0 = getattr(painter, "steps", None)
-        if isinstance(s0, int):
+        if isinstance(s0, int) and not prefer_quality:
             painter.steps = max(4, int(s0 * ratio))
         return s0
 
