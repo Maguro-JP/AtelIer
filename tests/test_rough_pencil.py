@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+from PIL import Image
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".cache" / "simple" / "lib"))
 sys.path.insert(0, str(ROOT))
@@ -60,8 +62,9 @@ class RoughPencilTest(unittest.TestCase):
 
     @staticmethod
     def rough_phase(calls):
-        """ラフ画の工程の中の呼び出し（「ラフ画を描いています」から「ラフ画を直接描きました」まで）"""
-        start = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("ラフ画を描いています"))
+        """ラフ画の工程の中の呼び出し（土台を描き始める知らせから「ラフ画を直接描きました」まで）"""
+        start = next(k for k, c in enumerate(calls) if c[0] == "say"
+                     and c[1].startswith(("ラフ画を描いています", "土台の絵を描いています")))
         end = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("ラフ画を直接描きました"))
         return [c for c in calls[start:end] if c[0] != "say"]
 
@@ -121,7 +124,14 @@ class RoughPencilTest(unittest.TestCase):
         self.assertTrue(row["numbers"]["rough"]["drawn"])
         self.assertFalse(row["numbers"]["rough"]["adopted"])
         first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画")
-        self.assertEqual(first.convert("RGB").tobytes(), bases[0].resize(first.size).convert("RGB").tobytes())
+        # 見せるラフ画は、鉛筆のストロークを白い紙に描いた絵（F97）。採らなかった灰色の描き重ねも、土台から抜いた線の絵も見せない。
+        # 抜いたラフは内側の下描きとして残る（下の、同じ描き重ねを 2 度しない確かめが見る）
+        from atelier.paint import stroke_render
+        strokes = first.info[phases.PHASE_TAG].get("strokes")
+        self.assertTrue(strokes, "ラフ画の印にストロークが無い")
+        self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
+        self.assertNotEqual(first.convert("RGB").tobytes(), Image.new("RGB", first.size, (150, 150, 150)).tobytes())
+        self.assertTrue(bases, "土台から抜いたラフを作っていない")
         self.assertTrue(any(t.startswith("ラフ画: ") for t in said), said)
         # アタリの下描きは、採らなかった描き重ね（同じ抜いたラフ・同じ言葉・同じ種・同じ強さ）をもう一度しない
         pencil = f"{PROMPT}, {phases.ROUGH_WORDS}"
