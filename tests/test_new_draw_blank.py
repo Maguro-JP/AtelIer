@@ -189,6 +189,8 @@ class ProModeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
+        # Pro の試験は way() で出力を小さくするので、その選択後の寸法で確かめる。
+        self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
@@ -346,6 +348,8 @@ class ProStopAndResumeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
+        # Pro の試験は way() で出力を小さくするので、その選択後の寸法で確かめる。
+        self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
@@ -486,6 +490,9 @@ class ProStopAndResumeTest(Base):
         self.assert_previous("ラフ画を描く前に一時停止したあと")
         self.failed.clear()
         self.befores.clear()
+        # 再開時は、変更したサイズ欄ではなく一時停止した仕事の寸法を使う。
+        w.size_pick.setCurrentIndex(0)
+        self.assertNotEqual(tuple(w.size_pick.currentData()), self.want)
         self.assertTrue(w.resume_paused(key))
         self.assert_blank_while_drawing("再開して描いている途中")
         self._finish_resumed()
