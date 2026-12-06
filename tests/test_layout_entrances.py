@@ -247,5 +247,25 @@ class PreciseTest(LW.Base):
         self.assertEqual(self.opened, [])
 
 
+class ReturnFromGroupMenuTest(LW.Base):
+    def test_panel_and_toolbar_return_to_main_from_the_main_menu(self):
+        from PySide6.QtWidgets import QMenu
+
+        for title, widget, put in (("欄を入れる", self.w.panels["chat"][0], self.w.put_panel_in),
+                                   ("帯を入れる", self.w.tools, self.w.put_bar_in)):
+            with self.subTest(widget=widget.objectName()):
+                group = put(widget)
+                menu = QMenu(self.w)
+                self.w.build_group_menu(menu)
+                pane = next(a.menu() for a in menu.actions() if a.text() == title)
+                child = next(a.menu() for a in pane.actions() if a.text() == widget.windowTitle())
+                back = next(a for a in child.actions() if a.text() == "元の窓に戻す")
+                with mock.patch.object(sys, "excepthook") as exceptions:
+                    back.trigger()
+                self.assertIs(widget.parent(), self.w, f"メニューから戻せません: {exceptions.call_args}")
+                self.assertNotIn(group, self.w.groups)
+                exceptions.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
