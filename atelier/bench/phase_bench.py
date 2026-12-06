@@ -46,7 +46,8 @@ def final_check(path: Path, prompt: str) -> dict:
     bad = list(hands.get("bad", [])) + list(body.get("bad", []))
     unread = []
     if req.get("readable"):
-        # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（Pro モードと同じ扱い）
+        # MOTION_WORDS の動きの言葉（タグの模型の読み違いを確かめた waving と、手を上げる言葉など）は、体の点で測れる物は測り、
+        # 測れない物は「読めていない」に分ける（Pro モードと同じ扱い）。表に無い動きの言葉は、タグの模型の検品のまま崩れに数える
         from atelier.ai import phases as _ph
         try:
             pts = handcheck._keypoints(Image.open(path).convert("RGB"))

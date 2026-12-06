@@ -251,7 +251,9 @@ class Checks:
 
 
 SAME_CHECKS = ("request", "body", "points", "pose", "hands")   # 同じ絵なら結果を使い回す検品（模型を使う重い検品）
-SAME_KEEP = 12   # 使い回すために覚えておく結果の数。絵を持つので、多すぎるとメモリを使う（832x1216 の絵 1 枚で約 3 MB。私の推測の値）
+SAME_KEEP = 14   # 使い回すために覚えておく結果の数。絵を持つので、多すぎるとメモリを使う（832x1216 の絵 1 枚で約 3 MB。私の推測の値）。
+# アタリと線画の手・足の検品は、土台の計測で代わりにせず、その工程の絵そのものを測るので、覚える結果がその分増える。
+# 12 件では、仕上げの形の見張り（shape_guard）が使い回す土台の姿勢の結果が押し出され、同じ絵を姿勢の模型で読み直した
 
 
 def _copy_result(got):
@@ -395,12 +397,15 @@ def _people(req: dict) -> list[str]:
     return [f"人数が違う: {p}" for p in req.get("people", [])] + list(req.get("body", []))
 
 
-# タグの模型が絵から読めない動きの言葉（私の推測の一覧）。「描かれていない」とも「描けた」とも扱わない。
-# 体の点で測れる動き（手首が肩より上）は測り、測れない動きは「この検品は読めていません（動きの言葉）」として出す
+# タグの模型の「描かれていない」を使わず、別の測り方で確かめる動きの言葉。
+# 手を上げる動きは体の点（手首が肩より上）で測る。タグの模型の読み違いを確かめたのは waving（手を振る絵でも
+# 「描かれていない」と読んだ。precise-real run 46222795049）。測れない物は「この検品は読めていません（動きの言葉）」として出す。
+# running・walking・jumping・dancing は、タグの模型の検品（tools/gen/tagger.py の MOTION）が前から数えない言葉。
+# 読み違いを確かめていない動き（clapping、pointing、kicking など）はここに入れず、タグの模型で検品する。
+# 確かめずに外すと、その動きが描かれていない絵でも直されずに完成になった
 MOTION_WORDS = {"waving": "raised_hand", "wave": "raised_hand", "waving arm": "raised_hand", "raised hand": "raised_hand",
                 "raised hands": "raised_hand", "hand up": "raised_hand", "arms up": "raised_hand", "hands up": "raised_hand",
-                "running": None, "walking": None, "jumping": None, "dancing": None, "clapping": None, "pointing": None,
-                "stretching": None, "spinning": None, "kicking": None, "punching": None, "throwing": None}
+                "running": None, "walking": None, "jumping": None, "dancing": None}
 
 
 def motion_check(word, points) -> bool | None:
@@ -674,8 +679,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     _plain_request = checks.request
 
     def _request_with_motion(image, prompt_):
-        """頼んだ物の検品から、動きの言葉を「描かれていない」の外に出し、体の点で測る。測れない物は利用者に 1 度だけ知らせる
-        （タグの模型は動きを読めず、手を振る絵でも「描かれていない: waving」と崩れにした。precise-real run 46222795049）"""
+        """頼んだ物の検品から、MOTION_WORDS の動きの言葉を「描かれていない」の外に出し、体の点で測る。測れない物は利用者に 1 度だけ知らせる
+        （タグの模型は、手を振る絵でも「描かれていない: waving」と崩れにした。precise-real run 46222795049）。
+        読み違いを確かめていない動きは MOTION_WORDS に入れていないので、ここでは外さず、タグの模型の検品のまま崩れに数える"""
         req = _plain_request(image, prompt_)
         if not isinstance(req, dict) or not req.get("readable"):
             return req
@@ -814,7 +820,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         flaws = _people(req) + _missing(req) + _extra(req) + _duplicates(req) + _fictional(req) + _inventory(req)
         kind = subject_kind(st["prompt"], req)
-        st["base_tags"] = req.get("read")   # 土台の絵（色）で読んだタグ。線の工程の手・足の検品でも使う（線の絵からは靴を読めない）
+        if full:
+            # 土台の絵（色）で読んだタグ。線の工程（アタリ・線画）の手・足の検品でも使う（線の絵からは靴を読めない）。
+            # 候補のふるい（full=False）はアタリの下描き（線の絵）を測るので、そのタグで置き換えない。置き換えると、
+            # 靴を読めないタグが手・足の検品に渡り、靴の先を足の指と数える読み違い（検証 46162261285）が戻った
+            st["base_tags"] = req.get("read")
         if kind == "person":
             res = seen[3] if seen is not None and seen[3] is not None else hands_of(img, req.get("read"))
             if res.get("readable"):
@@ -1099,7 +1109,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             names_ = [ag.ELEMENTS_JA.get(n, n) for n in ginfo["elements"]]
             say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}）")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
-        st["atari_mended"] = retry and st.get("atari_mended", False)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
         try:
             d = d_draft(v)
@@ -1602,19 +1611,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         bal = pt.balance(img)
         if bal.get("readable") and bal["balance"] > pt.BALANCE_MOST:
             flaws.append(f"重心が足の上に無い（{bal['balance']}）")
-        # 手・足の指は、色の無い線の絵では読めない（手の模型が手を見つけず、見つけても「手の色」で崩れにする。
-        # 検証 46162261285 のラフで手 2 つとも読めない、線画で手の色の崩れ 4 件）。アタリが土台（色の絵）と同じ構図の
-        # 間（アタリの直しで動かす・描き直す前）は、同じ構図の土台の色の絵で指を測る。アタリを動かした・描き直した後は、アタリそのもので測る
-        # （読めない物は崩れのまま。崩れが無いとは扱わない）
-        base_img = (st.get("base") or {}).get("image")
-        same = base_img is not None and base_img.size == img.size and not st.get("atari_mended")
-        bp = memo.get("base_parts") if same else None
-        if bp is not None and bp[0] is base_img and bp[1] == st["prompt"] and bp[3] is not None \
-                and bp[3].get("readable") and not bp[3].get("bad"):
-            res = bp[3]   # 土台と同じ構図で、土台の計測（base_parts）に崩れが無かったときだけ、その結果を使い回す（同じ絵・同じ頼みを 2 度読まない。measure_base と同じ使い回しの型）。
-            # 崩れのある計測は直しの起点なので使い回さず、従来どおり測り直す（直しが採用されれば atari_mended が立ち、以後はアタリその物を測る）
-        else:
-            res = hands_of(base_img if same else img, st.get("base_tags") if same else req.get("read"))
+        # 手・足の指は、アタリの絵そのもので測る。アタリは土台の上に模型が描き重ねた別の絵で、アタリを描いたときに指の数が
+        # 変わることがある。土台（色の絵）の計測で代わりにすると、アタリで崩れた指を見逃して線画より後へ持ち越した
+        # （形・数の崩れはアタリまでに直しきる）。線の絵で手が読めなければ、崩れが無いとは扱わず、読めない絵として直しに回す。
+        # 靴を履いているかのタグは、線の絵からは読めないので、土台の色の絵で読んだタグを渡す（m_finish と同じ）
+        res = hands_of(img, st.get("base_tags"))
         faces = res.get("faces") or []
         if faces and faces[0].get("box"):
             st["face_box"] = faces[0]["box"]
@@ -2731,7 +2732,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def shape_of(img):
         """形・数の項目（items.SHAPE_ITEMS）の崩れ。線画から後の工程の出口で、工程の入り口の絵と比べるのに使う。
         頼んだ物・人数（頼んだ物の検品）と、色の絵なら手・足・顔（手の検品）で測る。線の絵の手・足の指は読めないので測らない
-        （m_atari の説明と同じ）。読めなければ None（比べられない物を比べたことにしない）。同じ絵は 1 回だけ測る"""
+        （検証 46162261285 のラフで手 2 つとも読めなかった。出口と入り口を比べる物差しなので、読めない物は比べない）。読めなければ None（比べられない物を比べたことにしない）。同じ絵は 1 回だけ測る"""
         got = memo.get("shape")
         if got is not None and got[0] is img and got[1] == st["prompt"]:
             return got[2]
@@ -2745,7 +2746,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 bp = memo.get("base_parts")
                 if bp is not None and bp[0] is img and bp[1] == st["prompt"] and bp[3] is not None \
                         and bp[3].get("readable") and not bp[3].get("bad"):
-                    res = bp[3]   # 土台そのもので、土台の計測（base_parts）に崩れが無かったときだけ、その結果を使い回す（同じ絵を 2 度読まない。m_atari と同じ絞り）
+                    res = bp[3]   # 土台そのもので、土台の計測（base_parts）に崩れが無かったときだけ、その結果を使い回す（同じ絵を 2 度読まない）
                 else:
                     res = hands_of(img, st.get("base_tags"))
                 if res.get("bad"):
@@ -2920,7 +2921,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         row["closed"] = True
         close_rows(target)
         # アタリ自身の描き直しは、直し済みの現在の絵を土台にして差分だけを出す。
-        atari = {key: st.get(key) for key in ("image", "base", "atari_mended")} if i == target == 2 else {}
+        atari = {key: st.get(key) for key in ("image", "base")} if i == target == 2 else {}
         st.clear()
         st.update(entry[target])
         if atari:
@@ -3375,8 +3376,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                         bmask = _box_mask(bimg.size, [[b[0] - 3, b[1] - 3, b[2] + 3, b[3] + 3] for b in boxes])
                                         if bmask is not None:
                                             st["base"]["image"] = pt.erase_fill(bimg, bmask)
-                                if i == 2:
-                                    st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
@@ -3550,8 +3549,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
-                                if i == 2:
-                                    st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:

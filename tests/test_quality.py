@@ -423,12 +423,22 @@ class FixWordsForRegions(unittest.TestCase):
     前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
     def test_redraw_gets_fix_words_not_the_request(self):
-        seen = {"n": 0}
+        """アタリで描かれた手の崩れを、アタリの確かめが手の直しに回す。その囲みに渡る言葉を見る。
+        偽の手の検品は、土台（最初に手を測った絵）には崩れ無しを返し、土台と違う絵を初めて測ったとき（アタリ）だけ崩れを返す。
+        アタリの手は土台ではなくアタリの絵そのもので測るので（tests/test_atari_hands_on_atari.py）、土台の結果で崩れを作らない"""
+        seen = []
+        told = []
 
         def hands(image):
-            seen["n"] += 1
-            return hand_result(2 if seen["n"] <= 4 else 0)   # 最初のうちだけ手の崩れを返す
+            seen.append(image)
+            if np.array_equal(np.asarray(image.convert("RGB")), np.asarray(seen[0].convert("RGB"))):
+                return hand_result(0)
+            if not told:
+                told.append(image)
+                return hand_result(2)
+            return hand_result(0)   # 直したあとは崩れ無し（試験を必ず終わらせる）
         got, _painter, _said = run_phases(hands, prompt="1girl, red scarf, school uniform")
+        self.assertTrue(told, "土台と違う絵（アタリ）の手を一度も測っていない")
         words = [w for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"
                  for w in m.get("words", [])]
         self.assertTrue(words)   # 手の直しは実際に走った

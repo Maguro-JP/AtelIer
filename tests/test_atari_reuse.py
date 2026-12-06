@@ -1,7 +1,7 @@
 """アタリの使い回し: 同じ土台の絵への同じ検品を 2 度回さない（速さのための使い回し。検品の結果は変えない）。
 
-- W1: 土台の手・足・顔は、土台を描いたときの確かめ（base_parts）が読んだ結果を、アタリの確かめが使い回す。
-  使い回すのは土台の計測に崩れが無かったときだけ。崩れのある計測は直しの起点なので、従来どおり測り直す
+- W1: 土台の手・足・顔は、土台を描いたときの確かめ（base_parts）の 1 回だけ読む。アタリの確かめは土台の計測を
+  使い回さず、アタリの絵そのものを測る（アタリは土台に描き重ねた別の絵で、指の数が変わることがある。tests/test_atari_hands_on_atari.py）
 - W2: 土台の体の検品は、サムネイルで体の形を見たときの結果を、土台の計測（measure_base）が使い回す
 - W3: 候補選びの土台との重なりは、土台の主役マスクを候補の数だけ作り直さず、1 回作って使い回す
 
@@ -18,6 +18,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT / ".cache" / "simple" / "lib"))
 sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
 
 from atelier.ai import atari_guides as ag  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
@@ -74,24 +76,44 @@ def run_draw(C, painter):
 
 class BaseHandsReuseTest(unittest.TestCase):
     def test_base_hands_read_once(self):
-        """W1: 土台の手・足・顔は 1 回だけ読む。アタリの確かめ（と線画での再確かめ）は、
-        土台と同じ構図の間は base_parts の結果を使い回す"""
+        """W1: 土台の手・足・顔は 1 回だけ読む。アタリの確かめはアタリの絵を測るので、土台を読み直さない"""
         C, seen = counting_checks()
         run_draw(C, Painter())
         self.assertTrue(seen["hands"])
         base = seen["hands"][0]   # 最初の hands は土台の確かめ（base_parts）
         self.assertEqual(sum(1 for im in seen["hands"] if im is base), 1, seen["hands"])
 
-    def test_flawed_base_hands_are_remeasured(self):
-        """W1 の絞り: 土台の計測に崩れがあったら使い回さない。アタリの確かめは従来どおり土台を測り直す
-        （崩れのある計測は直しの起点。使い回して古い結果で直し始めない）。
-        手はずっと崩れている物差しにし、残った土台が base_parts とアタリの確かめの 2 回測られることを見る"""
-        from collections import Counter
-        C, seen = counting_checks(hands_bad="all")
-        run_draw(C, Painter())
-        self.assertTrue(seen["hands"])
-        per_image = Counter(id(im) for im in seen["hands"])
-        self.assertGreaterEqual(max(per_image.values()), 2, seen["hands"])
+    def test_flawed_base_does_not_stand_in_for_atari(self):
+        """W1 の絞り: 土台の手が崩れていても、アタリの確かめは土台を測り直して代わりにせず、アタリの絵そのものを測る。
+        偽の検品は、描き手が白紙から描いた絵（土台）の手だけを崩れと読み、アタリの手は崩れ無しと読む。
+        土台を測ると、アタリに無い崩れをアタリの崩れとして直しに回す"""
+        painter = FreshPaintPainter()
+        C, seen = counting_checks()
+
+        def hands(image, prompt):
+            seen["hands"].append(image)
+            return dict(HAND) if painter.is_fresh(image) else dict(CLEAN_HAND)
+
+        with mock.patch.object(C, "hands", staticmethod(hands)):
+            got = run_draw(C, painter)
+        self.assertTrue(any(painter.is_fresh(im) for im in seen["hands"]), "土台の手を測っていない")
+        self.assertTrue(any(not painter.is_fresh(im) for im in seen["hands"]), "アタリの手を測っていない")
+        atari = [f for s in got["plan"] if s["phase"] == 2 and s["kind"] in ("check", "recheck") for f in (s.get("found") or [])]
+        self.assertNotIn(HAND["bad"][0], atari)
+
+
+class FreshPaintPainter(Painter):
+    """白紙から描いた絵（base を渡さない描き。土台とその描き直し）を覚えておく描き手"""
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        im = super().paint(prompt, seed, on_step=on_step, **kw)
+        if kw.get("base") is None:
+            self.fresh = getattr(self, "fresh", []) + [np.asarray(im.convert("RGB"))]
+        return im
+
+    def is_fresh(self, image) -> bool:
+        x = np.asarray(image.convert("RGB"))
+        return any(f.shape == x.shape and np.array_equal(f, x) for f in getattr(self, "fresh", []))
 
 
 class BaseBodyReuseTest(unittest.TestCase):
