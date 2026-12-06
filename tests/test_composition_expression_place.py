@@ -19,7 +19,10 @@ DESCRIBING = ("穏やかな笑顔の女の子", "不安そうな顔の少年", "
               "不安感のある表情", "孤独感のある目の少年", "穏やかさのある笑顔", "親しみやすい笑顔の店員",
               # 「で」で別の様子の語とつないでから表情に掛かる形と、表情の語が前に来て「が・は・を」で受ける形
               "穏やかで優しい笑顔の女の子", "穏やかでやさしい表情", "静かで小さな図書館で本を読む少女",
-              "笑顔が穏やかな女の子", "表情が不安そうな少年", "表情はとても穏やかな女性", "表情を穏やかにして")
+              "笑顔が穏やかな女の子", "表情が不安そうな少年", "表情はとても穏やかな女性", "表情を穏やかにして",
+              # 「真面目な」のように「な」で別の様子の語を挟んでから表情に掛かる形と、「に」の動く語の後ろの物を挟んで生き物に掛かる形
+              "落ち着いた真面目な表情", "静かに本を読む少女", "少女が静かに眠る", "静かに花を描く少女",
+              "穏やかに笑顔を描いて")
 
 # 英語の頼みでも、表情（smile、expression）と場所（in a quiet library）の様子からは構図を足さない
 DESCRIBING_EN = ("a girl with a peaceful smile", "a girl reading in a quiet library", "a calm expression",
@@ -42,7 +45,11 @@ PICTURE_INTENT = {"静かな雰囲気で本を読む少女": "horizontal composi
                   "親しみやすい店員": "close-up", "親しみやすい雰囲気": "close-up",
                   # 「に」の後ろが絵の語のときと、前に置いた語が表情ではなく絵の色の語のときも、絵をそうしてという頼み
                   "静かに背景を描いて": "horizontal composition", "穏やかに絵を仕上げて": "horizontal composition",
-                  "色目を穏やかにして": "horizontal composition"}
+                  "色目を穏やかにして": "horizontal composition",
+                  # 表情の字（目、声）を含んでも表情ではない語（真面目、大歓声）に付いた意図と、その語を挟んで人に掛かる意図
+                  "落ち着いた真面目な青年": "centered composition", "迫力のある大歓声の中で戦う": "from below",
+                  # 「に」が飾るのが物を描くこと自体の形
+                  "静かに少女を描いて": "horizontal composition"}
 
 PICTURE_INTENT_EN = {"a girl in a dynamic pose": "diagonal composition", "a quiet atmosphere": "horizontal composition",
                      "a peaceful scene": "horizontal composition", "a quiet girl": "horizontal composition",

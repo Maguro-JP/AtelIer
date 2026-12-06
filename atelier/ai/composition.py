@@ -72,7 +72,9 @@ def _clash(a, b) -> bool:
 # 「親しみやすい笑顔」のように語の後ろに「感」「さ」「やすい」が付いた形も、同じつなぎとして読む（付いた所で読むのをやめると、
 # 表情の様子から構図を足していた）
 _LINK = re.compile(r"(?:そう|げ|感|さ|やすい)?(のある|ある|な|の|に|とした)?")
-_HAVE = re.compile(r"(?:満ち|あふれ|溢れ)(?:た|る|て)?")   # 迫力に満ちた、躍動感にあふれる（「に」でも物を飾るつなぎ）
+# 迫力に満ちた、躍動感にあふれる、緊張感に包まれた（「に」でも、後ろの物の雰囲気を書くつなぎ）。ここに無い言い回しは動く語と読むので、
+# 「緊張感に包まれた決闘」「不穏に包まれた夜」の意図を動きの様子と読み、前は足していた構図を落とした
+_HAVE = re.compile(r"(?:満ち|あふれ|溢れ|包まれ|覆われ|満たされ|彩られ|支配され)(?:た|る|て)?")
 # 静かに描いて、静かにまとめて（「に」が飾るのが、絵を描く・仕上げること自体）。ここに無い語は動きの様子と読むので、
 # 絵を作る語が抜けていると「静かにまとめて」「穏やかに整えて」のように前は足していた絵の意図を落とした
 _DRAW = ("描", "見せ", "表現", "表し", "表す", "仕上", "仕立", "まとめ", "纏め", "整え", "演出", "構成", "塗", "作", "撮", "収め")
@@ -94,6 +96,11 @@ _PICTURE_END = ("絵", "画", "イラスト", "構図", "雰囲気", "印象", "
 # 表情を書いた語。語の中に含まれていれば表情とみる（笑顔、横顔、顔立ち、表情、目つき、眼差し、口元）
 _FACE = ("顔", "表情", "目", "瞳", "眼差", "笑", "口元", "眉", "声")
 _FACE_KANA = ("まなざし", "ほほえ")
+# 表情の字（目、声）を含んでも、顔や声の様子ではない語。字の部分一致だけで見ると「落ち着いた真面目な青年」（人柄）や
+# 「迫力のある大歓声の中で」（場の音）を表情と読み、前は足していた構図を落とした
+_NOT_FACE = re.compile(r"真面目|面目|役目|境目|目的|目標|目印|注目|目立|目指|歓声|声援|名声|銃声|砲声|喚声|声明")
+# 「真面目な」「巨大な」のように、語の後ろに「な」が付いて次の語を飾る形。飾られた次の語で見る（落ち着いた真面目な表情は表情）
+_NA = re.compile(r"な(?=[一-鿿々ァ-ヴー])")
 # 場所を書いた語。意図の語がここに掛かるとき（静かな図書館で、穏やかな海辺の少女、迫力のある城）は、場所の様子で構図の頼みではない。
 # 前は語の後ろの助詞（で・の中・へ・に立…）だけで場所と決めたので、人や物や出来事（迫力のある騎士で、迫力のあるドラゴンに立ち向かう、
 # 迫力のある爆発の中で）まで場所と読み、前は足していた意図の構図を落とした。場所かどうかは語そのもので決め、一覧に無い語は場所とみない
@@ -123,6 +130,22 @@ _PLACE_ONLY = ("家", "道", "庭", "林", "ジム", "バー")   # この字だ�
 _HONORIFIC = re.compile(r"(?:さん|くん|君|ちゃん|様|さま|氏|殿|先輩|先生)")
 # 場所の後ろに「の」で絵の語が続く（静かな図書館の風景、穏やかな海辺の雰囲気、雄大な山の絵）なら、絵の様子を書いた頼みとして足す
 _OF = re.compile(r"の(?:ような|みたいな)?")
+# 場所の語に当たっても、それだけでは場所の様子とみない。人の居ない場所そのものを描く頼み（迫力のある城、荘厳な神殿、雄大な山、
+# 迫力のある城と騎士）は、場所が絵の主題で、意図は絵の意図だから（場所の語だけで落とすと、前は足していた構図を落とした）。
+# 場所の様子とみるのは、場所の後ろに「で」「に」「へ」が続く（何かがそこに居る・そこで何かをする）か、「の」で生き物が続く
+# （海辺の少女）ときだけ。「の中」「の奥」のような位置の語は飛ばしてその後ろで見る（静かな森の中で眠る少女、静かな森の中）
+_AT = re.compile(r"(?:で|に|へ)")
+_POSITION = re.compile(r"の(?:真ん中|中央|片隅|向こう|入り口|入口|近く|周り|そば|中|奥|上|前|外|隅)")
+# 生き物（人・動物・人の姿の物）を書いた語。語の終わりで見る。一覧に無い語は生き物とみず、前と同じく足す
+# （静かに降る雪、静かに流れる時間、静かに佇む城、迫力のある城の門）
+_BEING_END = ("女", "男", "人", "人々", "者", "士", "娘", "姫", "嬢", "婦", "妃", "王", "員", "師", "客", "僧", "侍", "母", "父", "兄",
+              "姉", "弟", "妹", "達", "児", "猫", "犬", "鳥", "狐", "狼", "竜", "龍", "馬", "兎", "熊", "虎", "鹿", "獣", "魚", "蝶", "羊",
+              "猿", "鬼", "霊", "精", "子供", "王子", "双子", "息子", "弟子", "迷子", "学生", "校生", "高生", "級生", "入生", "先生",
+              "生徒", "女神", "天使", "悪魔", "神様", "王様", "姫様", "嬢様", "奥様", "キャラ", "キャラクター", "メイド", "エルフ",
+              "アイドル", "シスター", "ナース", "ヒロイン", "ヒーロー", "プリンセス", "プリンス", "ガール", "ボーイ", "レディ", "ダンサー",
+              "シンガー", "ハンター", "ドラゴン", "ロボット", "カップル", "ネコ", "イヌ", "ウサギ", "キツネ", "オオカミ", "パンダ",
+              "ペンギン", "ペット")
+_NOT_BEING = ("富士",)   # 生き物の字（士）で終わっても生き物ではない語
 # 「穏やかで優しい笑顔」のように「で」で別の様子の語とつないだときは、その語を飛ばして、掛かる先の語で見る
 _AND_ADJ = re.compile(r"で(?:[一-鿿々]{1,3}[ぁ-ゖ]{0,3}|[ぁ-ゖ]{1,5})(?:い|な)(?=[一-鿿々ァ-ヴー])")
 # 「笑顔が穏やかな」「表情を穏やかにして」のように、表情の語を前に置いて が・は・も・を で受けたときも表情の様子
@@ -137,19 +160,52 @@ def _picture(word: str) -> bool:
     return bool(word) and (word.startswith(_PICTURE) or word.endswith(_PICTURE_END)) and not _place_word(word)
 
 
+def _face(word: str) -> bool:
+    word = _NOT_FACE.sub("", word)
+    return any(f in word for f in _FACE)
+
+
+def _being(word: str, after: str) -> bool:
+    """語 word（後ろの続きが after）が、生き物を書いた語か"""
+    if not word or word.endswith(_NOT_BEING):
+        return False
+    return word == "子" or word.endswith(_BEING_END) or bool(_HONORIFIC.match(after))
+
+
 def _place(word: str, after: str) -> bool:
-    """意図の語が掛かる語 word（後ろの続きが after）が、場所を書いた語か"""
+    """意図の語が掛かる語 word（後ろの続きが after）が、何かの居る場所を書いた語か"""
     if not _place_word(word) or _HONORIFIC.match(after):
         return False
+    pos = _POSITION.match(after)
+    if pos:
+        after = after[pos.end():]
+    if _AT.match(after):
+        return True   # 静かな図書館で本を読む少女、穏やかな海辺に立つ女性、静かな森の中で眠る少女
     of = _OF.match(after)
     nxt = _NOUN.match(after, of.end()) if of else None
-    return not (nxt and _picture(nxt.group()))
+    if not nxt:
+        return False   # 迫力のある城、雄大な山、迫力のある城と騎士: 場所そのものが絵の主題
+    rest = after[nxt.end():]
+    if _place_word(nxt.group()):
+        return _place(nxt.group(), rest)   # 静かな森の小道で遊ぶ少女: 重ねた先の場所で見る
+    return not _picture(nxt.group()) and _being(nxt.group(), rest)
+
+
+# 「に」の後ろの動く語が掛かる語（安らかに眠る猫の猫、静かに本を読む少女の少女）。動く語の終わりの字のすぐ後ろの語で見る
+_DOER = re.compile(r"[一-鿿々ァ-ヴーぁ-ゖ]*?(?:る|た|だ|う|く|ぐ|す|つ|ぬ|ぶ|む)([一-鿿々ァ-ヴー]+)")
+# 動く語の主（静かに雪が降るの雪、少女が静かに眠るの少女）。「に」のすぐ後ろか、意図の語の前に が・は で書いた語。
+# 送り仮名の 1 字で終わる語（戦い、祈り、踊り）も 1 つの語として読む（漢字だけで読むと主を見落とし、動きの様子と読んでいた）
+_WORD = r"([一-鿿々ァ-ヴー]+[いりみきしちび]?)"
+_MOVER = re.compile(_WORD + r"(?:が|は)")
+_MOVER_BEFORE = re.compile(_WORD + r"(?:が|は)(?:とても|もっと|少し)?$")
+# 「静かに少女を描いて」: 「に」が飾るのは、物を描くこと自体（静かに花を描く少女 のように描く人が後ろに続けば、その人の動き）
+_DRAW_OBJECT = re.compile(_WORD + r"を(?:描|表現|表し|表す|仕上|演出)")
 
 
 def _describes(text: str, start: int, end: int) -> bool:
     """text[start:end] にある意図の語が、表情・場所・動きの様子を書いているか"""
     face = _FACE_BEFORE.search(text[:start])
-    if face and not _picture(face.group(1)) and (any(f in face.group(1) for f in _FACE) or face.group(1) in _FACE_KANA):
+    if face and not _picture(face.group(1)) and (_face(face.group(1)) or face.group(1) in _FACE_KANA):
         return True   # 色目を穏やかに は絵の色の頼みなので、絵の語は表情とみない
     rest = text[end:]
     link = _LINK.match(rest)
@@ -170,21 +226,35 @@ def _describes(text: str, start: int, end: int) -> bool:
             if rest.startswith(_DRAW) or _MAKE.match(rest) or (before and _picture(before.group(1))) or \
                     (after and _picture(after.group())):
                 return False
-            return True   # 安らかに眠る、不安そうに見つめる: 動きの様子
+            drawn, doer = _DRAW_OBJECT.match(rest), _DOER.match(rest)
+            if drawn and not (doer and _being(doer.group(1), rest[doer.end():])):
+                return _face(drawn.group(1))   # 静かに少女を描いて は絵の意図。穏やかに笑顔を描いて は表情の様子
+            # 動く語が生き物の動きのときだけ動きの様子（安らかに眠る猫、少女が静かに眠る、不安そうに見つめる）。動く語の主が
+            # 生き物でない語なら、その物や時の様子を書いた意図なので前と同じく足す（静かに流れる時間、静かに雪が降る、静かに佇む城）。
+            # 主が書かれていない形（安らかに眠る）は、描く人の動きとみる
+            mover = _MOVER.match(rest) or doer or _MOVER_BEFORE.search(text[:start])
+            if not mover:
+                return True
+            return _being(mover.group(1), mover.string[mover.end(1):])
     noun = _NOUN.match(rest)
     word = noun.group() if noun else ""
+    while word and not (_place_word(word) or _picture(word) or _face(word)) and _NA.match(rest, len(word)):
+        rest = rest[len(word) + 1:]   # 落ち着いた真面目な青年: 「な」で飾った先の語で見る
+        noun = _NOUN.match(rest)
+        word = noun.group() if noun else ""
     if _place(word, rest[len(word):]):
         return True
     if _picture(word):
         return False
-    return any(f in word for f in _FACE) or rest.startswith(_FACE_KANA)
+    return _face(word) or rest.startswith(_FACE_KANA)
 
 
 # 英語の頼みも同じ決まりで見る（構図を勝手に足さない決まりは、頼みの言語を問わない）。形容詞のすぐ後ろが表情の語なら表情の様子
-# （a peaceful smile、a calm expression）、形容詞が掛かる名詞（続く名詞の並びの最後の語）が場所の語なら場所の様子
-# （in a quiet library、a quiet coffee shop）。場所かどうかは日本語と同じく語そのもので決め、一覧に無い語は場所とみない。
-# 前は場所の前置詞（in、on）の後ろなら一覧に無い語を全部場所と読んだので、a knight on a powerful horse、a girl in quiet rain の
-# ように前は足していた意図の構図を落とした。並びの最後の語で見るのは、英語では最後の語が掛かる先で、前の語はそれを飾るだけだから
+# （a peaceful smile、a calm expression）、形容詞が場所の前置詞の後ろにあり、掛かる名詞（続く名詞の並びの最後の語）が場所の語なら
+# 場所の様子（in a quiet library、at a peaceful beach）。場所かどうかは日本語と同じく語そのもので決め、一覧に無い語は場所とみない。
+# 前置詞だけで決めると一覧に無い語を全部場所と読み（a knight on a powerful horse、a girl in quiet rain）、場所の語だけで決めると
+# 場所そのものを描く頼み（a majestic castle、a calm sea）まで場所の様子と読んで、どちらも前は足していた意図の構図を落とした。
+# 並びの最後の語で見るのは、英語では最後の語が掛かる先で、前の語はそれを飾るだけだから
 # （a dynamic street dancer は踊る人、a quiet library scene は絵の場面で、場所ではない）
 _EN_FACE = ("smile", "smiles", "smiling", "expression", "expressions", "face", "faces", "faced", "eyes", "eye", "eyed",
             "gaze", "glance", "stare", "voice", "mouth", "lips", "eyebrows", "brows")
@@ -212,6 +282,11 @@ _EN_STOP = frozenset(("a", "an", "the", "in", "at", "on", "of", "with", "by", "f
 _EN_NEXT = re.compile(r"[\s-]+([a-z\u00e0-\u00ff]+)")
 # 「a calm and peaceful smile」のように and・or でつないだ形容詞は飛ばして、掛かる先の語で見る
 _EN_AND = re.compile(r"(?:,?\s+(?:and|or|yet|but)\s+[a-z]+)+")
+# 形容詞の前の場所の前置詞（a girl reading in a quiet library の in）。日本語の「で」「に」と同じく、何かがそこに居る場所の印。
+# 前置詞の無い形（a quiet library、a majestic castle、a calm sea）は場所そのものが絵の主題なので、前と同じく足す
+_EN_AT = re.compile(r"(?<![a-z])(?:in|at|on|inside|near|by|through|across|along|into|within|around|under|beside|outside|over|among)\s+"
+                    r"(?:(?:a|an|the|this|that|some|his|her|their|its|my|our|your|very|quite|really|so|rather)\s+"
+                    r"|[a-z]+\s*,\s*|[a-z]+\s+(?:and|or)\s+)*$")
 
 
 def _describes_en(low: str, start: int, end: int) -> bool:
@@ -235,7 +310,7 @@ def _describes_en(low: str, start: int, end: int) -> bool:
         if word in _EN_STOP or (phrase and word.endswith(("ing", "ed"))):
             break
         phrase.append(word)
-    return bool(phrase) and phrase[-1] in _EN_PLACE
+    return bool(phrase) and phrase[-1] in _EN_PLACE and bool(_EN_AT.search(low[:start]))
 
 
 def _find(text: str, ja: tuple, en: tuple) -> tuple[int, str]:
