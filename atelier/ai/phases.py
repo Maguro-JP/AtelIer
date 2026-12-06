@@ -1878,7 +1878,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None, "描き足すと色と明るさが前の絵から崩れるので、描き足した絵は採りません"
         # Restore only pixels belonging to new isolated marks before judging
         # the candidate as a whole. The surrounding texture can still pass.
-        out = pt.restore_new_marks(img, out)
+        cleaned = pt.restore_new_marks(img, out)
+        removed_marks = cleaned is not out
+        out = cleaned
         tb, ta = pt.tone(img), pt.tone(out)
         if ta["contrast"] < tb["contrast"] * TONE_CRUSH or ta["dark"] > tb["dark"] + 25:
             return None, "描き足すと影や濃い細部が潰れるので、描き足した絵は採りません"
@@ -1889,6 +1891,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if pt.new_specks(img, out) > SPECKS_MOST or pt.new_bumps(img, out) > SPECKS_MOST:
             return None, "描き足すと斑点やブツブツが増えて前の絵より汚れるので、描き足した絵は採りません"
         out = pt.keep_clean(img, out, pt.face_box(st.get("points") or {}))
+        if removed_marks and (diff(img, out)["mean"] or 0) < DIFF_MIN:
+            return None, "新しい斑点やブツブツを除くと有効な描き足しが残らないので採りません"
         out = admit(img, out, "ディテール")
         if out is img:
             return None, "描き足すと前の絵より汚れるので、描き足した絵は採りません"
