@@ -331,14 +331,28 @@ def integrate_files(src: Path, dst: Path, gguf: Path, kinds=KINDS,
     return counts
 
 
-def integrate_settings(QSettings) -> int:
-    """CharacterDesigner の画面の設定を AtelIer の設定へ写す。AtelIer に既にある鍵は上書きしない。写した鍵の数を返す"""
+def _moved_model(value, gguf: Path | None):
+    """言葉の模型の道（words_model など）が、引き継ぎで共通の置き場へ移した .gguf を指していれば、移した先の道にする。
+    移すのは .gguf だけで設定の値はそのまま写していたため、元の道が残って選んだ模型が「無い」扱いになっていた。
+    CharacterDesigner の置き場の下の道と、もう無い道だけを直す（利用者が自分の置き場に置いた模型の選びは変えない）"""
+    if gguf is None or not isinstance(value, str) or not value.lower().endswith(MODELS):
+        return value
+    target = gguf / value.replace("\\", "/").rsplit("/", 1)[-1]
+    if not target.is_file():
+        return value
+    inside = any(_key(value).startswith(_key(str(p)) + "/") for p in source_places())
+    return str(target) if inside or not Path(value).is_file() else value
+
+
+def integrate_settings(QSettings, gguf: Path | None = None) -> int:
+    """CharacterDesigner の画面の設定を AtelIer の設定へ写す。AtelIer に既にある鍵は上書きしない。写した鍵の数を返す。
+    gguf は言葉の模型を移した共通の置き場で、移した模型を指す値はそこの道に直して写す"""
     count = 0
     for old_name, new_name in (("chatdraw", "atelier"), ("chatdraw-settings", "atelier-settings")):
         old, new = QSettings(SOURCE_APP, old_name), QSettings("AtelIer", new_name)
         for key in old.allKeys():
             if not new.contains(key):
-                new.setValue(key, old.value(key))
+                new.setValue(key, _moved_model(old.value(key), gguf))
                 count += 1
         new.sync()
     return count
