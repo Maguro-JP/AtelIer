@@ -234,11 +234,15 @@ def iou(a, b) -> float:
 HOLD = 0.8   # 枠がこの手だけを囲むとみる、見本の手を覆う割合の下限（私の推測）
 
 
-def score_hands(items, found, least: float = 0.5) -> dict:
+def score_hands(items, found, least: float = 0.5, inner=()) -> dict:
     """見本の判定（items: {"box", "judge"} の並び）と、検品が出した枠（found: (枠, 崩れがあるか) の並び）を突き合わせて数える。
     見本の手ごとに 1 回だけ数える。崩れた手は、重なる枠（IoU が least 以上）のどれかが崩れと言えば「捕まえた」、
     重なる枠が無い（検品が外した・見つけなかった）か、どれも崩れと言わなければ「見逃した」。
-    前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった"""
+    前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった。
+    inner は、崩れと言ったあとで大きい崩れの枠の一部として外された枠（hand_check の inner_hands）。崩れていない手に
+    自分の枠が無く、外された枠が重なるときは、崩れと言われた手に数える。数えないと、枠を外す決まりを足しただけで
+    「崩れていない手を崩れと言う数」が減って見え、誤りが減ったと読めてしまった（run 47602029608 の 10 本。どれも絵の判定は
+    崩れのままで、通した数は変わっていなかった）。崩れた手には inner を使わない（外された枠は見逃しのまま数える）"""
     t = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
     used = set()
 
@@ -261,6 +265,8 @@ def score_hands(items, found, least: float = 0.5) -> dict:
             t["caught" if bad else "missed"] += 1
         elif hits:
             t["false" if bad else "clean"] += 1
+        elif any(iou(box, it["box"]) >= least for box in inner):
+            t["false"] += 1
     t["unjudged"] = sum(1 for k in range(len(found)) if k not in used)
     return t
 
@@ -318,7 +324,8 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
         for ver, rule in (("before", HANDQC_BEFORE), ("after", HANDQC_AFTER)):
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
-            got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])])
+            got = score_hands(labels.get(str(seed), []), [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])],
+                              inner=[list(b) for b in res.get("inner_hands", [])])
             for k_, v_ in got.items():
                 table[f"{ver}-{'check' if is_check_sample(str(seed)) else 'tune'}"][k_] += v_
             for x in res.get("hands", []):
@@ -327,6 +334,9 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                 rows.append({"seed": seed, "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
                 if ver == "before":   # 目で判定するための切り出し（前の決まりは手を外さないので、枠が一番多い）
                     one.crop(box).save(d / f"{seed}-{box[0]}_{box[1]}_{box[2]}_{box[3]}.png")
+            for b in res.get("inner_hands", []):
+                rows.append({"seed": seed, "ver": ver, "box": list(b), "judge": judge_of(seed, list(b)),
+                             "bad": ["崩れの大きい枠の一部として外した"], "inner": True})
         hands.RULES, hands.COLOR_RULE = HANDQC_AFTER
         try:   # 顔の枠を外す条件の確かめ用に、体の点（目・鼻・手首）を出す
             kp = handcheck._keypoints(one)
@@ -360,7 +370,7 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
             hands.RULES, hands.COLOR_RULE = rule
             res = handcheck.check(one, asked=prompt)
             found = [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])]
-            for k_, v_ in score_hands(items, found).items():
+            for k_, v_ in score_hands(items, found, inner=[list(b) for b in res.get("inner_hands", [])]).items():
                 table[f"{ver}-line"][k_] += v_
             for x in res.get("hands", []):
                 box = list(x["box"])

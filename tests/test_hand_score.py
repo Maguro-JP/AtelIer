@@ -31,6 +31,15 @@ class ScoreHandsTest(unittest.TestCase):
         got = score_hands(self.ITEMS, found)
         self.assertEqual((got["caught"], got["missed"], got["unjudged"]), (2, 0, 0))
 
+    def test_inner_frame_keeps_clean_hand_counted_as_false(self):
+        """崩れと言ったあと大きい崩れの枠の一部として外された枠の下の崩れていない手は、崩れと言われた手のまま数える。
+        外された崩れた手は見逃しのまま（枠を外す決まりで、誤りが減ったように見えるのも、見逃しが隠れるのも止める）"""
+        found = [([-5, -5, 75, 15], True)]
+        inner = [[0, 0, 10, 10], [40, 0, 50, 10], [60, 0, 70, 10]]
+        got = score_hands(self.ITEMS, found, inner=inner)
+        self.assertEqual((got["false"], got["clean"], got["missed"]), (2, 0, 2))
+        self.assertEqual(score_hands(self.ITEMS, found)["false"], 0)
+
     def test_boxes_without_a_label_are_unjudged(self):
         found = [([100, 100, 110, 110], True)]
         self.assertEqual(score_hands(self.ITEMS, found)["unjudged"], 1)
