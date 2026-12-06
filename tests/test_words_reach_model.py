@@ -101,7 +101,7 @@ class Base(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             enter = stack.enter_context
             enter(mock.patch("atelier.ai.choose.installed_images", return_value=[MODEL]))
-            enter(mock.patch.object(omakase, "_default_check", lambda image, prompt: OK))
+            enter(mock.patch.object(omakase, "_default_check", lambda image, prompt, **kw: OK))
             enter(mock.patch.object(omakase, "AUTO_FINISH", ()))
             enter(mock.patch.object(engine.Studio, "_two_stage_models", lambda self, *a, **k: two))
             enter(mock.patch("atelier.qc.request_check.check", lambda img, p: {"readable": False}))
