@@ -566,9 +566,15 @@ def _fix_rules(text: str) -> list[tuple[int, int, str]]:
     # 部位の無い形の言葉（もう少し細く）
     for m in re.finditer(rf"({'|'.join(_CHANGE)})", text):
         take(m, {"細く": "slender, slim", "太く": "thick", "大きく": "large", "小さく": "small"}.get(m.group(1), _CHANGE[m.group(1)]))
-    # 部位の無い直して（直して、崩れを直して）は崩れを直す頼み
+    # 部位の無い直して（直して、崩れを直して）は崩れを直す頼み。
+    # ただし色・形を変える語のすぐ後ろの「直して」（目を青に直して、髪を赤く直して、目を大きく直して）は変える動詞で、
+    # 崩れを直す頼みではない。崩れの言葉を足すと、頼んでいない best quality, correct anatomy が模型に渡り、
+    # 種類が repair になって強さが上がらず、色も形も変わらなかった（docs/knowledge/redpen-fix.md）。
+    # 「崩れを直して」と「きれいにして」（綺麗に仕上げる意味を持つ）は、変える語の後ろでも崩れを直す頼みのままにする
+    changed = {b for _a, b, t in out if t}
     for m in re.finditer(rf"(?:崩れ(?:を|た所を)?)?{_REPAIR}", text):
-        take(m, "best quality, correct anatomy")
+        verb = m.group().startswith(("直", "修正", "整え"))
+        take(m, "" if verb and m.start() in changed else "best quality, correct anatomy")
     # 言い回し（もう少し、して）と、部位だけの語（服を青いドレスに の「服」）は描く物を変えない
     for q in sorted(_FIX_QUIET + tuple(_PARTS), key=len, reverse=True):
         for m in re.finditer(re.escape(q), text):
