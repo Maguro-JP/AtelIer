@@ -98,7 +98,7 @@ class MissingPartsNotRedrawnTest(unittest.TestCase):
         self.assertTrue(any("部品がありません" in x for x in got["left"]), got["left"])
         self.assert_told_once(said, REQUEST_NO_PARTS["reason"])
         # 仕上げのまとめを待たずに、途中の工程で知らせる
-        self.assertTrue(any("「サムネイル」" in s or "「アタリ」" in s for s in notices(said, REQUEST_NO_PARTS["reason"])), said)
+        self.assertTrue(any("「ラフ画」" in s or "「アタリ」" in s for s in notices(said, REQUEST_NO_PARTS["reason"])), said)
 
     def test_hands_without_parts_are_not_mended(self):
         """手の検品の部品が無いとき、手・足・顔の読めなさを直す工程を回さず、1 度知らせて未検品として残す"""

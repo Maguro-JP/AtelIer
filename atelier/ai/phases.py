@@ -1088,7 +1088,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         アタリの囲みの直しで直しにいく。直りきらなければ残った崩れとして最後に出す（黙って通さない）"""
         flaws, broken = base_parts(raw)
         if broken:
-            say(f"土台の手・足・顔を検品できませんでした（{broken}）。この土台で進みます")
+            if tell_broken([broken]):   # 同じ訳は 1 度だけ知らせる（ラフ画・アタリ・仕上げで同じ知らせを出さない）
+                say(f"土台の手・足・顔を検品できませんでした（{broken}）。この土台で進みます")
         elif flaws:
             say(f"土台に崩れがあります（{'、'.join(flaws[:3])}）。土台は描き直さず、アタリで直します。"
                 "直りきらなければ残った崩れとして最後に出します")
