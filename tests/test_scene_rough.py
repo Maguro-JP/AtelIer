@@ -57,6 +57,9 @@ class SceneRoughTest(unittest.TestCase):
             self.assertTrue(rows["線画"]["image"])
             pen_input = next(img for prompt, _, img in inputs if img is not None and prompt in rows["線画"]["words"])
             self.assertGreater((np.asarray(pen_input).min(axis=2) < 205).mean(), 0.009)
+            # The ball center is a construction mark, never a pen contour.
+            self.assertLess(Image.open(atari["image"]).convert("L").crop((108, 293, 115, 301)).getextrema()[0], 235)
+            self.assertGreater(pen_input.convert("L").crop((108, 293, 115, 301)).getextrema()[0], 245)
             pose.assert_not_called()
         self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
         self.assertEqual(shown_base[0].tobytes(), base.tobytes())

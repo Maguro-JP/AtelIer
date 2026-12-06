@@ -588,7 +588,9 @@ def subject_kind(prompt, req=None) -> str:
     頼みの言葉に人物の言葉があれば人、動物・生き物・人型の言葉があれば顔のある物、人型でない物の言葉があれば物。
     ロボットは人型か箱型か分からなければ人型とみなす（箱型は「箱」などの言葉で物になる）。
     タガーが読めて、人物・動物・生き物を見つけなければ物。決め手が無ければ曖昧なので人として扱う（検品を全部回す側に倒す）"""
-    if _explicit_scene(prompt):
+    from atelier.qc import subject_check
+
+    if subject_check.kind(prompt) == "background":
         return "object"
     low = str(prompt).lower()
     # portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ると、犬の portrait を人として扱い、
@@ -613,7 +615,7 @@ def subject_kind(prompt, req=None) -> str:
         if _has_word(tags, ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS + ROBOT_WORDS):
             return "face"
         return "object"
-    return "person"
+    return "object" if _explicit_scene(prompt) else "person"
 
 
 def is_person_subject(prompt, req=None) -> bool:
@@ -1455,9 +1457,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             guides = guides.resize(rough.size)
         st["layers"]["アタリ"] = guides
         keep_atari_strokes(guides, strokes)
-        # The measured guides remain their own layer. A neutral composite is
-        # the draft that the inspection and the pen stage actually receive.
-        draft = pt.underlay(rough, guides.convert("L").convert("RGB"), strength=0.72)
+        # The pen traces the checked contours. Center ticks and horizon marks
+        # stay on the colored-pencil layer.
+        contours = [line for line in strokes if line["what"] == "面の境のアタリ"]
+        tracing = pencil_picture(contours, raw.size) if contours else None
+        if tracing is None:
+            raise RuntimeError("線画に渡せるアタリの輪郭がありません")
+        draft = pt.underlay(rough, tracing.convert("L").convert("RGB"), strength=0.72)
         st["image"] = draft
         st["atari_mended"] = False
         s0 = steps(EARLY_STEPS)
