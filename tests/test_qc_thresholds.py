@@ -203,6 +203,38 @@ class WaistUpCropTest(unittest.TestCase):
         self.assertEqual(self.missing("1girl, red scarf, pleated skirt", got), ["pleated skirt"])
 
 
+class WaistUpWordAndDrawnFrameTest(unittest.TestCase):
+    """腰から上の構図かを頼みの文字列の部分一致だけで決めていたので、bustier・underbust・buster sword の中の bust を
+    構図の言葉と読み、全身の頼みでも頼んだ脚の服の欠けを数えなかった。また、upper body を頼んで模型が cowboy shot で
+    別の色のスカートを描いた絵（腰から下が画面に入っている）でも、頼んだスカートの欠けを数えず崩れ 0 件で通した"""
+
+    def missing(self, prompt, got):
+        vocab = {t.strip() for t in prompt.split(",")} | set(got)
+        with mock.patch.object(tagger, "vocabulary", lambda: vocab):
+            return tagger.missing(prompt, got)
+
+    def test_bust_inside_a_word_is_not_a_frame(self):
+        self.assertEqual(self.missing("1girl, bustier, miniskirt", {"1girl": 0.9, "bustier": 0.7}), ["miniskirt"])
+        self.assertEqual(self.missing("1girl, underbust, black pantyhose", {"1girl": 0.9, "underbust": 0.7}),
+                         ["black pantyhose"])
+        self.assertEqual(self.missing("1boy, buster sword, black pants", {"1boy": 0.9, "buster sword": 0.7}), ["black pants"])
+
+    def test_full_body_asked_counts_legwear(self):
+        got = {"1girl": 0.9, "full body": 0.8, "bustier": 0.7}
+        self.assertEqual(self.missing("1girl, full body, bustier, miniskirt", got), ["miniskirt"])
+
+    def test_lower_body_drawn_counts_asked_legwear(self):
+        got = {"1girl": 0.9, "blue skirt": 0.8, "cowboy shot": 0.6, "red skirt": 0.05}
+        self.assertEqual(self.missing("1girl, upper body, red skirt", got), ["red skirt"])
+        got = {"1girl": 0.9, "full body": 0.8, "red skirt": 0.02}
+        self.assertEqual(self.missing("1girl, upper body, red skirt", got), ["red skirt"])
+
+    def test_close_up_drawn_as_asked_still_skips(self):
+        # 寄りの構図が頼んだ通りに描けて、腰から下の印が弱くしか読めない絵では、今まで通り数えない
+        got = {"1girl": 0.9, "red scarf": 0.8, "close-up": 0.7, "skirt": 0.1}
+        self.assertEqual(self.missing("1girl, red scarf, pleated skirt, close-up", got), [])
+
+
 class PortraitOfAnimalTest(unittest.TestCase):
     """portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ていたので、犬の portrait を人として扱い、
     人の手の検品（犬に人の手は無いので読めない）で読めない絵として描き直し続けた"""

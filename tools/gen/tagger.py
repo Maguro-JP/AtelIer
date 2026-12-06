@@ -13,6 +13,7 @@ from __future__ import annotations
 import cdhome
 import csv
 import json
+import re
 import sys
 import urllib.request
 from pathlib import Path
@@ -98,6 +99,25 @@ FEET = ("shoes", "boots", "footwear", "socks", "sandals", "sneakers", "heels", "
 # 描き直しが頼んだ構図を崩す方へ向く。close-up は「親しみのある」の頼みに構図の言葉として足される）。膝まで入る cowboy shot・knee up では数える
 WAIST_UP = ("upper body", "portrait", "close-up", "bust")
 LEGWEAR = ("skirt", "pants", "shorts", "jeans", "trousers", "leggings", "pantyhose", "hakama")
+# 腰から下が画面に入っている印。頼みにあるか、描いた絵からこう読めれば、腰から上の構図の言葉があっても脚の服の欠けを数える
+# （upper body を頼んで模型が cowboy shot で別の色のスカートを描いた絵を、頼みの文字だけで飛ばして崩れ 0 件で通した）
+LOWER_SHOWN = ("cowboy shot", "full body", "knee up", "wide shot", "lower body")
+SHOWN_LEAST = 0.35   # read の既定。これより弱い読みは、腰から下が描かれている根拠にしない（寄りの絵で制服から弱く推した skirt など）
+
+
+def _has_word(text: str, word: str) -> bool:
+    """語の境目で当てる。部分一致では bustier・underbust・buster sword の中の bust を構図の言葉と読んだ"""
+    return re.search(r"\b" + re.escape(word) + r"\b", text) is not None   # atelier/qc/sanity.py の _has と同じ当て方
+
+
+def _lower_shown(low: str, got: dict) -> bool:
+    if any(_has_word(low, c) for c in LOWER_SHOWN):
+        return True
+    for t, p in got.items():
+        # 脚の服は語の末尾で当てる（miniskirt・sweatpants は数え、shortstack は数えない）
+        if p >= SHOWN_LEAST and (t in LOWER_SHOWN or any(w.endswith(f) for w in t.split() for f in LEGWEAR)):
+            return True
+    return False
 
 
 def missing(prompt: str, got: dict, least: float = 0.2) -> list[str]:
@@ -106,7 +126,7 @@ def missing(prompt: str, got: dict, least: float = 0.2) -> list[str]:
     vocab = vocabulary()
     low = prompt.lower()
     cropped = any(c in low for c in CROPPED)
-    waist_up = any(c in low for c in WAIST_UP)
+    waist_up = any(_has_word(low, c) for c in WAIST_UP) and not _lower_shown(low, got)
     out = []
     for t in (x.strip().lower() for x in prompt.split(",")):
         if not t or t not in vocab or any(w in t for w in SKIP) or t in MOTION or (cropped and any(f in t for f in FEET)):
