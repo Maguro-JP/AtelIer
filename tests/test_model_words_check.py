@@ -215,20 +215,27 @@ class OrdinaryRequestTest(unittest.TestCase):
 
     def test_ordinary_words_are_translated_whole(self):
         """普通の語の訳として残した行は、その語が 1 語として立つときに語ごと訳す"""
+        from atelier.words import japanese_terms as jt
         w = table_words()
-        for text, en in (("フロリダ", "florida"), ("カロリー", "calorie"), ("裸足", "barefoot"), ("姫ロリ", "princess lolita fashion")):
-            self.assertEqual(english_only(w.to_prompt(text)), en)
+        # 表の訳を見る試験なので、ほかの試験が辞書に覚えさせた語を引かない
+        with mock.patch.object(jt, "user_terms", return_value={}):
+            for text, en in (("フロリダ", "florida"), ("カロリー", "calorie"), ("裸足", "barefoot"), ("姫ロリ", "princess lolita fashion")):
+                self.assertEqual(english_only(w.to_prompt(text)), en)
 
     def test_words_inside_compounds_are_not_list_words(self):
         """一覧の語に別の字が続いた語・頭の付いた語は、一覧の語として訳さない（子どもの語の合成語も、片仮名の語の合成語も）。
         表に無ければ訳せない語として出し、模型には渡さない"""
+        from atelier.words import japanese_terms as jt
         w = table_words()
-        for text in ("グロリア", "クロリス", "カロリーナ", "エセックス", "ショタイム", "慢性的", "裸木", "子供服", "乳児期", "未就学児",
-                     "小学生女子", "児童館") + tuple(m + "期" for m in JA_MINOR) + tuple(s + "ス" for s in JA_SEXUAL if "ァ" <= s[0] <= "ヺ"):
-            for tags in (True, False):
-                out = english_only(w.to_prompt(text, tags=tags))
-                self.assertEqual(cs.hits(EN_LISTED, out), [], (text, tags, out))
-                self.assertFalse(has_japanese(out), text)
+        # 後ろに漢字を続けた形は、漢字で終わる語だけで見る（平仮名で終わる語は、後ろの漢字と字の種類が違うので 1 語として立つ）
+        kanji_end = tuple(m + "期" for m in JA_MINOR if jt._kind(m[-1]) == "kanji")
+        with mock.patch.object(jt, "user_terms", return_value={}):
+            for text in ("グロリア", "クロリス", "カロリーナ", "エセックス", "ショタイム", "慢性的", "裸木", "子供服", "乳児期", "未就学児",
+                         "小学生女子", "児童館") + kanji_end + tuple(s + "ス" for s in JA_SEXUAL if "ァ" <= s[0] <= "ヺ"):
+                for tags in (True, False):
+                    out = english_only(w.to_prompt(text, tags=tags))
+                    self.assertEqual(cs.hits(EN_LISTED, out), [], (text, tags, out))
+                    self.assertFalse(has_japanese(out), text)
 
     def test_user_text_alone_is_not_judged(self):
         """利用者の打った文（日本語のまま）では判定しない。判定は訳したあとの英語で行う"""
