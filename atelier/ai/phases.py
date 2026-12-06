@@ -3701,6 +3701,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 失敗として数える（壊した分を別の直しに回して「直った」ことに
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
+                        away_left: dict = {}
                         if before is not None:
                             others_worse = _broken_by_mend(item, before[0], res)
                             if others_worse:
@@ -3725,6 +3726,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                         plan.insert([step("check", i, k2, visit=visits[i]) for k2 in again], plan.end_of_phase(i))
                                         grew(old)
                                 others_worse = [k2 for k2 in others_worse if k2 not in away]
+                                # 直しを採ったら（下で戻さなかったら）、増えた崩れを残った崩れにも出す。その項目の確かめが
+                                # この工程の項目の外にあると、上の確かめは足されず、最後の比べ（measure_base）は重さだけを比べて
+                                # 崩れの文を出さないので、ここで残さないと利用者に知らされない
+                                away_left = {k2: list(afterby.get(k2) or []) for k2 in away}
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
@@ -3770,6 +3775,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
                             show_phase(st["image"], i)
                             mend_shown.add(i)
+                        if not s.get("reverted"):
+                            for k2, fl in away_left.items():
+                                phase_left.setdefault(str(i), {})[k2] = fl
+                                remaining[k2] = [f"{names[i]}: {f}" for f in fl]
                         if not s.get("reverted") and before is not None:
                             # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
                             # 見つかった崩れは消さない。前は、その項目の確かめる工程が直しより前に済んでいると、どこにも残らず
