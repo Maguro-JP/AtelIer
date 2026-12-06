@@ -726,7 +726,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # 画材とレイヤーの直し（e04c7bd）で土台の検品の結果を持ち続けるようになり、下塗りの出口で土台を姿勢・頼んだ物の模型で
         # 読み直す 1 回ずつが無くなった（取り込む前は pose 7・request 8）。ラフ画とアタリの線はこの数を増やさない
         self.assertEqual(calls, {"body": 5, "hands": 4, "points": 5, "pose": 6, "request": 7})
-        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 4)
+        # 土台を 1 回描き、鉛筆の描き重ね（後の工程が使う内側の下描き）を 1 回、そのあとの工程の描き重ねが 4 回
+        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
         nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
         self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
