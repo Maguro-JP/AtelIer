@@ -7,7 +7,7 @@
 - レイヤーが下から ラフ画・アタリ・線画・清書・塗り の順に 1 枚ずつ立ち、同じ工程の描き直しではレイヤーが増えない
 - 清書は線画とは別のレイヤーで、清書を置くと線画・アタリ・ラフ画が薄くなる。色を置くと清書の線を残して下描きを隠す（消さない）
 - アタリのレイヤーは色を残す（色鉛筆）。色を捨てるのはラフ画（鉛筆）だけ
-- 工程の絵は手本で、印の tool の道具（鉛筆・色鉛筆・細いペン・G ペン・筆。頼みの画材が watercolor なら筆）がレイヤーに描く。
+- 工程の絵は手本で、印の tool の道具（鉛筆・色鉛筆・細いペン・G ペン・筆。頼みの画材が watercolor なら水彩の筆）がレイヤーに描く。
   はみ出しを消すときだけ消しゴムに持ち替える
 - tool や layer の無い前の版の印でも落ちず、工程の名前から種類と画材を決める
 - 描き終わりの絵の置き方（_put_pro_final）と元に戻すが、清書のレイヤーがあっても今までどおり動く
@@ -204,7 +204,7 @@ class ProToolLayersTest(unittest.TestCase):
     def test_requested_medium_names_the_brush(self):
         """頼みに画材の指定がある回は、線の工程の tool がその画材の名前（watercolor など）で届き、その筆で描く"""
         names = self.send("線画", SEQ[2][1], 1, tag_extra={"tool": "watercolor"})
-        self.assertEqual(set(names) - {"消しゴム"}, {"筆"})   # 水彩の筆はブラシの欄の「筆」で描く
+        self.assertEqual(set(names), {"水彩の筆"})   # ブラシの欄の「水彩の筆」で描く（既定の「筆」と違う跡）
         names = self.send("清書", SEQ[3][1], 2, tag_extra={"tool": "pencil"})
         self.assertEqual(set(names) - {"消しゴム"}, {"鉛筆"})
 

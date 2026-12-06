@@ -118,7 +118,8 @@ class PhaseLibraryTest(unittest.TestCase):
             print("聞いて止まった回: 描く前", before, "描いた後", after)
             self.assertEqual(after, before)   # 途中の絵。再開した回が最後の絵を 1 枚入れる
             self.assertEqual(w.history.count(), 0)
-            self.assertTrue(any(l.name == "検品を通っていない絵" for l in w.canvas.layers))   # 隠したレイヤーには置く
+            # 工程に分けて描いた回（Pro モード）は、検品を通っていない模型の絵を隠したレイヤーにも貼らない（工程の記録には残る）
+            self.assertFalse(any(l.name == "検品を通っていない絵" for l in w.canvas.layers))
             self.assertTrue(list((s.out / ".stages").rglob("*.png")))
         finally:
             self.close(w)

@@ -245,7 +245,7 @@ class ResultsAndProgressMixin:
             final = f.convert("RGB")
         player = self._player()
         if replace:
-            player.add("描き終わりの用意", lambda: self._pro_replace(live, final.size))
+            player.add("描き終わりの用意", lambda: self._pro_replace(live))
         if "塗り" in live or any(k == "塗り" for k, _p in getattr(player, "items", [])) or not pro.is_line_picture(final):
             tool = (getattr(self, "_pro_tools", None) or {}).get("塗り", "brush")
             player.add("塗り", lambda: self._pro_prepare(final, "塗り", tool, live))
@@ -266,12 +266,12 @@ class ResultsAndProgressMixin:
                 live[k].visible = False
         return self._pro_prepare(final, top, pro.TOOL_OF[top], live)
 
-    def _pro_replace(self, live: dict, size=None):
+    def _pro_replace(self, live: dict):
         """新しく描いた回の描き終わり: 前の絵を外し、Pro のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）だけの並びにする。
         外すのは紙の下にあった前のレイヤーで、見えている絵は変わらない（紙が覆っている）。元に戻すで戻せる。描く物は無いので None。
-        size（描き終わりの絵の大きさ）がキャンバスと違えば（高い画素で仕上げた回）、キャンバスをその大きさにする。道具で描いた
-        レイヤーをアプリの「大きさを変える」と同じに引き伸ばし（模型の絵は使わない）、そのあとの描き終わりの道具はその大きさで
-        描き足す。前は模型の線の絵から線のレイヤーを作り直していた"""
+        キャンバスの大きさは変えない。描き終わりの絵が大きい（高い画素で仕上げた）ときも、その絵はキャンバスの大きさに合わせた
+        手本として読むだけにする（pro.fit）。前は道具で描いたレイヤーを引き伸ばしていて（QImage.scaled）、道具の経路を通らずに
+        レイヤーの画素が変わった"""
         from PySide6.QtGui import QColor
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
@@ -290,22 +290,8 @@ class ResultsAndProgressMixin:
         canvas.layers = stack
         live[pro.PAPER] = paper
         canvas.set_selection(None)
-        resized = size is not None and tuple(size) != canvas.size_px()
-        if resized:
-            from PySide6.QtCore import Qt
-            from PySide6.QtGui import QImage
-            w, h = int(size[0]), int(size[1])
-            for layer in stack:
-                if layer is paper:
-                    layer.image = blank(w, h, QColor("white"))
-                else:
-                    layer.image = layer.image.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).convertToFormat(
-                        QImage.Format_ARGB32_Premultiplied)
-                layer.path = ""
         canvas.current = len(stack) - 1
         canvas.rebuild()
-        if resized:
-            canvas.fit()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
         return None

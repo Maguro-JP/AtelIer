@@ -4,8 +4,10 @@
 - 系統ごとに、つながった線を、いちばん長い道 → 枝の順に 1 本ずつのストロークにする（stroke_paths.trace）。
   1 本は始めから終わりまで続けて引き、線と線の間は道具を上げて移る
 - 太さは線の太さ（道が受け持つ画素までの距離）から、筆圧は点ごとの太さの割合と入り抜きから決める
-- 線より太い所（塗った瞳など）は、同じ道具・同じ色で往復して塗る（線の道具の工程では持ち替えない）。往復の帯の幅は
-  道具の実物の太さ（細いペンなら 0.3 mm）で、道具を太らせて塗らない
+- 道具より太い線と、線より太い所（塗った瞳など）は、縁から内へ道具の幅ずつの帯に分け、帯ごとに線に沿って 1 本ずつ引く
+  （bands。細い鉛筆で太い線を描くときに何本か並べて引くのと同じ）。同じ道具・同じ色のままで、道具を太らせない。
+  前は線を横切って往復で塗り、太い線が数千本の短い往復と点に分かれた
+- 短いかけら（点や 3 画素より短い線）が、ほかの線の跡の中に収まるなら引かない（drop_covered）
 - 太さは道具の実物の太さの範囲に収める（tool_motion.size_range_px）。手本の線の方が太い所は、比べたあとに並べて描き足す
 - はみ出さない: 手本の線（とその 1 画素のまわり）の外には穂先を掛けない（tool_fit.fit_ops）
 - 色: 指定（color）があれば全部その 1 色（1 本の色鉛筆・1 本のペン）。無ければ系統ごとの手本のインクの色で、
@@ -18,9 +20,45 @@ import numpy as np
 
 from atelier.paint import tool_motion
 from atelier.paint.stroke_marks import dilate, line_half, split
-from atelier.paint.stroke_paths import cell_size, dot, pieces, sweep, trace
+from atelier.paint.stroke_paths import cell_size, dot, pieces, trace
 from atelier.paint.tool_fit import distance_to, fit_ops, solid_share
 from atelier.paint.tool_ops import ink_mask, order_near, rgb_on_white, stroke_to_op
+
+
+BAND_FROM = 1.6   # 線の太さが道具の太さのこれだけ倍より太い所は、線に沿った帯に分けて引く（私の推測）
+
+
+def bands(pcs: list, shape, lane: float, start) -> list:
+    """道具より太い線（と塗った所）を、縁から内へ道具の幅 lane ずつの帯に分け、帯ごとに線に沿って 1 本ずつ引くストロークにする。
+    人が細い鉛筆で太い線を描くときは、線に沿って何本か並べて引く。前は線を横切って往復で塗り（sweep）、太い線が数千本の
+    短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。返すのは [Stroke]"""
+    h, w = shape
+    m = np.zeros((h, w), bool)
+    for pc in pcs:
+        m.flat[pc.pix] = True
+    ys, xs = np.nonzero(m)
+    y0, y1, x0, x1 = max(0, ys.min() - 2), min(h, ys.max() + 3), max(0, xs.min() - 2), min(w, xs.max() + 3)
+    sub = m[y0:y1, x0:x1]
+    step = max(1.0, float(lane))
+    deep = distance_to(~sub, 64.0)   # 縁の画素が 1
+    band = np.floor((deep - 1.0) / step).astype(np.int32)
+    key = np.where(sub, band, -1)
+    nb = int(key.max()) + 1
+    bw = sub.shape[1]
+    out = []
+    cur = np.asarray(start, np.float64)
+    for k in range(nb):   # 外の帯から
+        one = np.where(key == k, 0, -1)
+        found = pieces(one, ["line"], 1)
+        for pc in order_near(found, cur - (x0, y0)):
+            sts = dot(pc) if len(pc.cells) == 1 else trace(pc, bw, step / 2.0)
+            for st in sts:
+                py, px = np.divmod(st.pix, bw)
+                st.pix = (py + y0) * w + (px + x0)
+                st.path = st.path + (x0, y0)
+                out.append(st)
+                cur = st.path[-1]
+    return out
 
 
 def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: float | None = None,
@@ -59,12 +97,13 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     brush = next((b for b in PRESETS if b.name == BRUSH_OF.get(tool, "")), None)
     lane = hi * (solid_share(brush) if brush is not None else 1.0)
     for c in order:
+        thick = []
         for pc in order_near(by_color[c], cur):
             if len(pc.cells) == 1:
                 sts = dot(pc)
-            elif pc.thickness_px() > max(2.0 * hi, 2.0 * cell, 4 * max(half, 1.0) if pc.kind == "fill" else 3.0 * hi):
-                # 道具より太い所: 道具の太さの帯で往復して埋める（道具を太らせない）
-                sts = sweep(pc, hi / 2.0, cur, w, lane=lane)
+            elif pc.thickness_px() > max(BAND_FROM * hi, 2.0 * cell):
+                thick.append(pc)   # 道具より太い所は、あとで線に沿った帯に分けて 1 本ずつ引く
+                continue
             else:
                 sts = trace(pc, w, half)
             cap = max(1.0, 2.0 * half) if pc.kind != "fill" else None   # 線の太さを、この絵の線の太さより太くしない
@@ -74,7 +113,47 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm)
                 ops.append(op)
                 cur = op.points[-1]
+        if thick:
+            for st in bands(thick, (h, w), lane, cur):
+                op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
+                ops.append(op)
+                cur = op.points[-1]
     if ops:
         room = distance_to(~allowed, hi / 2.0 + 3)
         ops = fit_ops(ops, room, {b.name: b for b in PRESETS})
+        ops = drop_covered(ops, (h, w))
     return ops
+
+
+NEAR_PX = 1.0    # 長い線の穂先の丸の縁から、これだけの所までの点は、その線の跡の中とみる（線の縁の薄い画素。私の推測）
+SHORT_PX = 3.0   # これより短いストローク（点や、線のかけら）は、ほかの線の跡に収まっていれば引かない
+
+
+def drop_covered(ops: list, shape) -> list:
+    """短いストローク（点・かけら）のうち、ほかの長いストロークの跡（穂先の丸が通る所）の中に収まる物を外す。
+    太い線を帯に分けたときの帯の端や、線の縁の色の違う画素のかけらは、隣の線を引けば同じ所に色が付くので、
+    そこに点を打ち直さない（人は 1 本の線を引いたあと、その線の中に点を打たない）。跡の外にはみ出す短い線（手本の短い印）は残す"""
+    from PIL import Image, ImageDraw
+    h, w = shape
+    long_ = [o for o in ops if o.length >= SHORT_PX]
+    if len(long_) == len(ops) or not long_:
+        return ops
+    im = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(im)
+    for o in long_:
+        r = o.size / 2.0 + NEAR_PX
+        pts = [tuple(p) for p in o.points]
+        d.line(pts, fill=255, width=max(1, int(round(2 * r))))
+        for x, y in pts[:: max(1, len(pts) - 1)]:
+            d.ellipse((x - r, y - r, x + r, y + r), fill=255)
+    cov = np.asarray(im) > 0
+    keep = []
+    for o in ops:
+        if o.length >= SHORT_PX:
+            keep.append(o)
+            continue
+        xi = np.clip(np.rint(o.points[:, 0]).astype(int), 0, w - 1)
+        yi = np.clip(np.rint(o.points[:, 1]).astype(int), 0, h - 1)
+        if not cov[yi, xi].all():
+            keep.append(o)
+    return keep
