@@ -98,6 +98,10 @@ class KeepDir(unittest.TestCase):
         c = mock.patch.object(pt, "colored_share", lambda *_a, **_k: 1.0)
         c.start()
         self.addCleanup(c.stop)
+        # 灰色の人形は明るさが平たく、光源の「光の向きが決まらない」も必ず出る。再開の並びを見る試験なので、光の向きは決まった物にする
+        lt = mock.patch.object(pt, "light", lambda *_a, **_k: {"readable": True, "dx": 10.0, "dy": -10.0, "side": "右"})
+        lt.start()
+        self.addCleanup(lt.stop)
         self.trip = Trip()
         real_dust = pt.dust
 
@@ -113,7 +117,7 @@ class KeepDir(unittest.TestCase):
         self._d.cleanup()
 
     def assert_every_phase(self, names, plan_rows, complete, said):
-        """全部の工程を今の名前で描き、完成にしたか。計画の表の 5 番目の工程（下塗り）で、線の仕上げの項目を確かめていないか"""
+        """全部の工程を今の名前で描き、完成にしたか。計画の表の 5 番目の工程（今の並びの工程）で、線の仕上げの項目を確かめていないか"""
         self.assertEqual(names, phases.NAMES, said[-6:])
         self.assertTrue(complete, said[-6:])
         for row in plan_rows:
@@ -164,10 +168,10 @@ class StudioResumeOfOldLineArtSaveTest(KeepDir):
         self.assertIn("「線画／描く」", first)
 
     def test_resume_stopped_at_line_finish(self):
-        """線の仕上げで止めた途中保存は、線画までの済んだ工程を残し、下塗りから今の工程で続ける"""
+        """線の仕上げで止めた途中保存は、線画までの済んだ工程を残し、線画の次の工程（清書）から今の工程で続ける"""
         said = self.run_case("線の仕上げ／描く")
         first = next(m for m in said if m.startswith("工程 "))
-        self.assertIn("「下塗り／描く」", first)
+        self.assertIn(f"「{phases.NAMES[len(LINE_FINISH) - 1]}／描く」", first)
 
 
 class SavedNamesTest(KeepDir):

@@ -934,8 +934,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     memo = {"measured": {}, "check": False, "shape_unsure": []}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
-    # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く。
-    # 道具は画素の処理（clean_lines の強弱など）と記録の brush にだけ使い、模型に渡す言葉にはしない
+    # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
     medium = request_medium(prompt)
     rough_brush = medium or "pencil"   # ラフ（ラフ画・アタリ）
     pen_brush = medium or "pen"        # 線画のペンなぞり
@@ -944,15 +943,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def tell(words):
         say(f"{WORDS_NOTE}{words}")
 
-    # 線の工程でも、模型に渡すのは頼みの訳だけ。前は頼みの訳の後ろに画材の言葉と「white background, no color」を
-    # 足していて、場所を頼んだ絵（教室、海辺）にも白い背景の言葉が渡り、頼みと食い違う言葉で描いていた
     def rough_prompt():
         """ラフ画を描く言葉（頼みの訳に、ラフの画材の言葉を足した物）。ラフ画・アタリで使う"""
         return f"{st['prompt']}, {BRUSH_WORDS[rough_brush]}"
 
     def pen_prompt():
-        """線画を描く言葉。頼みの訳だけ（ペンの線の濃さは画素の処理で作る）"""
-        return st["prompt"]
+        """線画を描く言葉（頼みの訳に、線画の画材の言葉を足した物）。線画で使う"""
+        return f"{st['prompt']}, {BRUSH_WORDS[pen_brush]}"
 
     def gpen_prompt():
         """清書を描く言葉（頼みの訳に、清書の画材の言葉を足した物）。清書と線の仕上げで使う"""
