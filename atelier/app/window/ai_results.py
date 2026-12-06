@@ -730,6 +730,13 @@ class AiResultsMixin:
             result = "未完成です（崩れが残っています）"
             bad = list(getattr(studio, "last_left", []) or ["検品を通っていません"])
         job = getattr(self, "job", None)
+        # AI モード・おまかせ・2 段で、検品を通らなかった絵・検品できなかった絵も「描けました」「できました」と出さない
+        # （出来たかは利用者が決める）。絵はキャンバスに出したまま、残った崩れを先に書く。枚ごとの結果は jobs.Job.checks
+        failed = [] if undone or self.job_kind != "draw" else \
+            [left or ["検品を通っていません"] for passed, left in (getattr(job, "checks", None) or ()) if passed is False]
+        if failed:
+            result = "未完成です（崩れが残っています）" if n <= 1 else f"{n} 枚のうち {len(failed)} 枚は検品を通っていません"
+            bad = [b for left in failed for b in left]
         asked = len(getattr(job, "seeds", ()) or ())
         if not fixed and getattr(job, "reasons", None) and asked > 1:
             # 1 枚が描けなくても残りは描いた。何枚描けたか、描けなかった理由を先に知らせる
@@ -749,16 +756,21 @@ class AiResultsMixin:
                 else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
                     self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
                     QTimer.singleShot(0, lambda a=ask, n=way: self.pick_phase_way(a, n))
+        elif failed:
+            self.say(("未完成です" if n <= 1 else result) + "。残った崩れ: " + "、".join(bad[:5]))
         else:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
-        self.notify(result if fixed or undone else "描けました", "error" if bad else "ok",
+        placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                  else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        self.notify(result if fixed or undone or failed else "描けました", "error" if bad else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else
-                    (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                    (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
+                     else placed if n > 1
                      else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
-                     else "キャンバスに出しました（元に戻すで前の絵に戻せます）"),
+                     else placed),
                     on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
-        self._end("未完成" if undone else "できました")
+        self._end("未完成" if undone or failed else "できました")
 
     def make_chibi(self):
         """今の絵を、ちびキャラ（頭の大きなデフォルメ）に描き直して、新しいレイヤーに重ねる"""
