@@ -753,13 +753,15 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
 
     def test_atari_mend_saves_the_mended_picture_and_redraws_the_lines(self):
         """アタリを直した回に保存する工程の絵は直した結果の絵（直す前の絵と違う画素がある）。利用者に見せるアタリのレイヤーは、
-        直したあとの下描きから引き直した色鉛筆の線で、窓へもアタリのレイヤーとして渡る（記録の絵と見せる絵を別に持つ）"""
+        直したあとの下描きから引き直した色鉛筆の線で、窓へもアタリのレイヤーとして渡る（記録の絵と見せる絵を別に持つ）。
+        直しは崩れた所の囲みの中だけなので、囲みのある手の崩れで直させる（枠の無い体の崩れは囲んで直さない）"""
         first = []
 
         class Broken(PointsClean):
             @staticmethod
-            def body(image, prompt, tags=None):
-                return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
+            def hands(image, prompt):
+                return {"readable": True, "bad": ["手 1: 指が 6 本"], "feet": [], "faces": [],
+                        "hands": [{"box": [20, 30, 44, 54], "bad": ["指が 6 本"], "seen": True}]}
 
             @classmethod
             def points(cls, image):

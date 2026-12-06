@@ -56,21 +56,20 @@ class RedrawSeedTest(unittest.TestCase):
 class ProgressKeepsMendingTest(unittest.TestCase):
     def test_mends_continue_while_flaws_shrink(self):
         """直すたびにアタリの崩れが 1 つずつ減るなら、進んだ直しとして数え直し、NO_PROGRESS 回で諦めずに崩れが無くなるまで直す
-        （回数では切らない。止めるのは進みが止まったときだけ）"""
+        （回数では切らない。止めるのは進みが止まったときだけ）。直しは崩れた所の囲みの中だけなので、囲みのある手の崩れで直させる
+        （枠の無い体の崩れは囲んで直さない）"""
         from tests.test_atari_first import CLEAN_HAND, BasePainter, base_checks, run
         painter = BasePainter()
 
-        def atari(image):
-            return not any(image is b for b in painter.bases) and not pt.line_like(image)
+        def hands(image):
+            fixed = len([x for x in painter.log if x[0] == "redraw"])
+            n = max(0, 5 - fixed)   # 手の検品は土台で測った結果をアタリでも使うので、土台から崩れて見える形にする
+            if not n:
+                return dict(CLEAN_HAND)
+            return {"readable": True, "feet": [], "faces": [], "bad": [f"手 {k + 1}: 指が 6 本" for k in range(n)],
+                    "hands": [{"box": [20, 30 + 4 * k, 44, 54 + 4 * k], "bad": ["指が 6 本"], "seen": True} for k in range(n)]}
 
-        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
-            @staticmethod
-            def body(image, prompt, tags=None):
-                fixed = len([x for x in painter.log if x[0] == "redraw"])
-                n = max(0, 5 - fixed) if atari(image) else 0
-                return {"readable": True, "bad": [f"腕の崩れ {k}" for k in range(n)], "avoid": []}
-
-        got, said, _kept = run(painter, C)
+        got, said, _kept = run(painter, base_checks(hands))
         atari_mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", [])]
         self.assertGreater(len(atari_mends), phases.NO_PROGRESS, atari_mends)
         self.assertFalse([m for m in said if "「アタリ」の" in m and "直りませんでした" in m], said)
