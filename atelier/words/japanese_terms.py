@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import re
 
 from atelier.words import child_safety
@@ -118,8 +119,9 @@ for _k, _v in ORDINARY.items():
     TERMS.setdefault(_k, _v)
 
 # 描く物を変えない言い回し。拾ったことにして、伝わらない言葉の欄に出さない（タグは付けない）
+# 傘を「さす」は「さして」「さした」の形で置く。「さし」だけを置くと「やさしい」の中に当たり、形容詞が黙って消えた
 QUIET = ("かけた", "かけて", "着た", "着て", "着てい", "身につけ", "付けた", "している", "いる", "下で", "の下", "前で", "中で", "姿", "人物", "描いて", "描く",
-         "キャラクター", "イラスト", "感じ", "雰囲気", "かぶっ", "かぶる", "かぶり", "被っ", "被る", "締め", "さし", "さす",
+         "キャラクター", "イラスト", "感じ", "雰囲気", "かぶっ", "かぶる", "かぶり", "被っ", "被る", "締め", "さして", "さした", "さす",
          "二人", "2人", "２人", "ふたり", "三人", "3人", "３人", "四人", "4人", "４人")   # 人数は _count で読む
 for _q in QUIET:
     TERMS.setdefault(_q, "")
@@ -321,11 +323,95 @@ def negatives(text: str) -> list[str]:
 
 
 _FILLER = set("のがをにでとはもへやてっいるたなだですますしたいる、。・ 　!！?？")
+# 語のすぐ後ろに付く字（助詞と「〜て」）。この字の次から新しい語が始まる。「や」は入れない（猫や犬の「や」は名詞の前に付き、
+# 「少しやさしい」の「や」は形容詞の始まりなので、ここで切ると「さしい」の切れ端になった）
+_JOINS = set("のがをにでとはもへて")
+# 2 字で 1 つの助詞（猫には、少女でも、とても）。2 字目の後ろからも語が始まる
+_JOIN_PAIRS = ("には", "では", "とは", "へは", "のは", "ては", "にも", "でも", "とも", "へも", "のも", "ても")
+# 頼みの言い回し（描いてください、描いてほしい）。描く物を言わないので、並びの終わりから外してから形容詞を探す
+_ASK_TAILS = ("ください", "ちょうだい", "ほしい", "みたい", "です")
+# 形容詞の終わり（長い順）と、語に入れない後ろの字の数（かわいくて・かわいくして・きれいな・きれいに の後ろはつなぎ）
+_ADJ_ENDS = (("いにして", 3), ("くして", 2), ("くて", 1), ("いな", 1), ("いに", 1), ("い", 0), ("く", 0))
+
+
+def _join_starts(run: str, fresh: bool) -> list[int]:
+    """並びの中で語が始まれる位置（助詞の後ろ）。頼みの始めの字（はずかしい の は）と、助詞のすぐ後ろの字（猫が|はずかしい の は）は
+    語の始まりとして読み、そこでは切らない。「を」は語の中に出ないので、いつも区切りにする"""
+    out = []
+    for p, ch in enumerate(run):
+        if ch not in _JOINS:
+            continue
+        if ch != "を" and ((p == 0 and fresh) or (p > 0 and run[p - 1] in _JOINS and run[p - 1:p + 1] not in _JOIN_PAIRS)):
+            continue
+        out.append(p + 1)
+    return out
+
+
+def _kana_adjective_spans(run: str, fresh: bool, after_word: bool) -> list[tuple[int, int]]:
+    """拾えなかった ひらがな の並びの中の形容詞（かわいい、かっこいい、かわいく、きれいな）の (始め, 終わり)。
+    つなぎの字（い・し・っ）で切ると、「かわいい」は「かわ」の切れ端に、「かっこいい」「ちいさい」は 2 字未満の切れ端になって
+    黙って捨てられた。切れ端は言葉の模型に 1 語として訳させて辞書に覚えるので、以後「かわいい」に毎回その訳が当たった。
+    fresh は頼みの始めか区切りの後ろの並び、after_word は表で拾った語のすぐ後ろの並び。
+    並びの終わりから形容詞を探し、見つかればその前の助詞より前で続けて探す（かわいくて|やさしい）"""
+    joins = _join_starts(run, fresh)
+    last_word = []   # last_word[i]: i より前で、つなぎの字でない一番後ろの字の位置
+    at = -1
+    for i, ch in enumerate(run):
+        last_word.append(at)
+        if ch not in _FILLER:
+            at = i
+    # 並びの始めから語にしてよいか。表で拾った語のすぐ後ろでも、前の 2 字がつなぎの字でなければよい（猫|かわいい）。
+    # 1 字ずつの切り分けでもそこから 2 字以上の語（かわ）を出していたので、切れ端を語の終わりまで伸ばすだけになる。
+    # 拾えなかった漢字の後ろ（恥|ずかしい、分|からない）は、1 字ずつの切り分けが漢字と続けて 1 語（恥ずか）にしていたので、ここでは切らない
+    whole = fresh or (after_word and not any(ch in _FILLER for ch in run[:2]))
+    out, limit = [], len(run)
+    while limit > 0:
+        tail = True
+        while tail:
+            tail = next((t for t in _ASK_TAILS if run.endswith(t, 0, limit)), None)
+            limit -= len(tail) if tail else 0
+        end = next((limit - extra for t, extra in _ADJ_ENDS if run.endswith(t, 0, limit)), 0)
+        # 動きの言葉の打ち消し（ならない、見つからない）は形容詞ではないので、今までどおりの切り分けに任せる（打ち消しの読みは _NEG の受け持ち）。
+        # 形容詞の打ち消し（かわいくない）は 1 語のまま出す。切ると「かわ」の切れ端に戻り、打ち消しも抜ける
+        if end < 3 or re.search(r"(?<!く)な[いく]$", run[end - 3:end]):
+            break
+        # 3 字以上で、終わりの字の前につなぎでない字がある語にする（2 字の「よい」「いく」と、いない・したい・ではなく の はなく は語にしない）。
+        # 始まりは、その決まりに通る一番後ろの助詞の後ろ（猫には|かわいい、広がりが|しきい）。無ければ並びの始め
+        top = min(end - 3, last_word[end - 1])
+        n = bisect.bisect_right(joins, top) - 1
+        k = joins[n] if n >= 0 else (0 if whole and top >= 0 else None)
+        if k is None:
+            break
+        out.append((k, end))
+        limit = k - 1 if k else 0   # 前の助詞を外して、その前を続けて探す
+    return out
+
+
+def _kana_adjectives(text: str, taken: list[bool]) -> list[tuple[int, int]]:
+    """頼みの中の、拾えなかった ひらがな の形容詞の (始め, 終わり)"""
+    out, i = [], 0
+    while i < len(text):
+        if taken[i] or not re.match(r"[ぁ-ゖ]", text[i]):
+            i += 1
+            continue
+        j = i
+        while j < len(text) and not taken[j] and re.match(r"[ぁ-ゖ]", text[j]):
+            j += 1
+        # 頼みの始めか区切り（、や空白）の後ろなら、並びの始めから語。拾った語や漢字・カタカナの語の後ろなら、送り仮名か助詞から始まる
+        fresh = i == 0 or (not taken[i - 1] and not re.match(r"[ァ-ヿ一-鿿々]", text[i - 1]))
+        out += [(i + a, i + b) for a, b in _kana_adjective_spans(text[i:j], fresh, i > 0 and taken[i - 1])]
+        i = j
+    return out
 
 
 def _gaps(text: str, taken: list[bool]) -> list[tuple[int, str]]:
     """拾えなかった字のまとまり（つなぎの字を除く）を (位置, 語) で返す"""
-    out, cur, at = [], "", 0
+    adjectives = _kana_adjectives(text, taken)
+    if adjectives:   # 形容詞の字は、下の 1 字ずつの切り分けに回さない
+        taken = list(taken)
+        for a, b in adjectives:
+            taken[a:b] = [True] * (b - a)
+    out, cur, at = [(a, text[a:b]) for a, b in adjectives], "", 0
     for i, (ch, t) in enumerate(zip(text, taken)):
         if t or ch in _FILLER or not re.match(r"[぀-ヿ一-鿿]", ch):
             if len(cur) >= 2 or re.search(r"[一-鿿]", cur):   # 漢字は 1 字でも意味がある（乗った、持った）
@@ -337,7 +423,7 @@ def _gaps(text: str, taken: list[bool]) -> list[tuple[int, str]]:
             cur += ch
     if len(cur) >= 2 or re.search(r"[一-鿿]", cur):
         out.append((at, cur))
-    return out
+    return sorted(out)   # 頼みの中の順にする（形容詞を先に入れている）
 
 
 def leftover(text: str) -> list[str]:
@@ -479,6 +565,9 @@ def fix_tags(text: str) -> tuple[list[str], list[str]]:
     rest_text = "".join(rest)
     spans, taken = _spans(rest_text, around=text)
     found = [(a, tag) for a, _b, tag, neg in spans if tag and not neg] + [(a, t) for a, _b, t in rules if t]
+    # 直しの表で拾った所は拾った字として渡す。空白のまま渡すと、後ろの送り仮名（足|りない）を区切りの後ろの語と見て、形容詞として読む
+    for a, b, _t in rules:
+        taken[a:b] = [True] * (b - a)
     return _flat(found), [w for _a, w in _gaps(rest_text, taken)]
 
 
