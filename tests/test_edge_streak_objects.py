@@ -1,12 +1,12 @@
-"""端の縦の筋の検品と、端にある背景の物（窓の枠、手すり）の確かめ（帳簿 B-180、直していない）。
+"""端の縦の筋の検品と、端にある背景の物（窓の枠、手すり）の確かめ（帳簿 B-180）。
 
 本物の Pro モードの回（768x1152、種 7）の最後の絵で、左端の手すりと窓の枠の区画を「画面の端に縦の筋がある（筋の割合 0.488）」と読み、
-ならす直しを 3 回かけて 3 回とも戻し、残った崩れにしていた。見本は、その絵の左下（x 0〜140、y 700〜1152）を切り出した帯で、
-元の大きさの地に同じ位置で貼り直して測る。
+ならす直しを 3 回かけて 3 回とも戻し、残った崩れにしていた。見本は、その絵の左下（x 0〜240、y 700〜1152）を切り出した帯で、
+元の大きさの地に同じ位置で貼り直して測る。帯の外（x 92 より内側）の窓の枠と床の縁まで入れてある。
 
-縁のゆるさ・縁の間隔・縦と横の差の比で背景の物を外す読み方を試したが、本物の絵の地（細かい粒がある）の上に置いた筋も
-3 つの条件を満たして見逃したため、入れていない（docs/knowledge/picture-flaws.md の B-180 の節）。この試験は、
-筋と物を分けられない読み方で筋を通すことを止める。手すりを筋と読むのは直っていないので、期待した失敗として残す"""
+今の読み方は、区画の縦の縁を上下にたどり、縁の止まる所で帯の外まで横の縁が通っていれば背景の物と読む
+（docs/knowledge/picture-flaws.md の B-180 の節）。前に試した、縁のゆるさ・縁の間隔・縦と横の差の比で外す読み方は、
+本物の絵の地（細かい粒がある）の上に置いた筋を見逃したので入れていない。下の筋の試験は、筋と物を分けられない読み方で筋を通すことを止める"""
 import sys
 import unittest
 from pathlib import Path
@@ -42,13 +42,13 @@ def grainy_wall(rng, h=1152, w=768):
 
 
 class EdgeStreakObjectsTest(unittest.TestCase):
-    @unittest.expectedFailure
     def test_railing_and_window_frame_are_not_streaks(self):
-        """帳簿 B-180。直っていない（筋と分けられる読み方がまだ無い）。直ると「期待しない成功」で知らせる"""
+        """帳簿 B-180。手すりの棒は床の縁（帯の外の壁まで通る）で止まるので、筋と読まない"""
         for name in ("railing-final.png", "railing-undercoat.png"):
             got = pf.edge_streaks(placed(name))
             self.assertTrue(got["readable"], name)
             self.assertEqual(got["boxes"], [], (name, got))
+            self.assertGreaterEqual(got["objects"], 1, (name, got))
 
     def test_drawn_streaks_are_still_found(self):
         rng = np.random.default_rng(3)
