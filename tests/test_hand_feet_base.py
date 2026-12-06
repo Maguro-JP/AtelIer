@@ -194,7 +194,7 @@ class RatioRangeTest(unittest.TestCase):
         from atelier.files.paths import use_tools_gen
         use_tools_gen()
         import hands
-        self.assertIn(hands.RULES, ("v3", "v4", "v5", "v6", "v7"))
+        self.assertIn(hands.RULES, ("v3", "v4", "v5", "v6", "v7", "v8"))
         v3, v1 = hands.NORMS_V3, hands.NORMS
         self.assertEqual(v3["thumb"], v1["thumb"])   # 指の分かれていない塊の手を捕まえる項目は変えない
         for k, ok_values in (("palm", (0.61, 3.38)), ("index", (0.77, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.87, 1.64))):
@@ -274,6 +274,49 @@ class UnchangedHandsOnBaseTest(unittest.TestCase):
         self.assertTrue(mends, "アタリの手の直しが採られていない（この試験の前提）")
         self.assertTrue(merged, "アタリを直した後の確かめで、土台の色の絵の測りを使っていない")
         self.assertTrue(all(m == ("line", "base", False) for m in merged), merged)
+
+
+class InnerHandFrameTest(unittest.TestCase):
+    """v8: 崩れと言った枠のうち、ほかの大きい枠に面積の大半が入る物（同じ手の指 1 本・付け根だけを拾った枠）を外す（B-172）。
+    固定の見本では、手ではない物と読まれた枠の多くが、本物の手の中の一部を別の枠として拾った物だった"""
+
+    def _out(self, small_bad=True):
+        big = {"box": [0, 0, 100, 100], "bad": ["指を数えられない（揺れる）"], "seen": True, "no": 1}
+        small = {"box": [20, 20, 50, 50], "bad": ["手の形が読めない（指がくっついたか、ぼやけている）"] if small_bad else [],
+                 "seen": True, "no": 2}
+        bad = ["手 1: 指を数えられない（揺れる）"] + (["手 2: 手の形が読めない（指がくっついたか、ぼやけている）"] if small_bad else [])
+        return {"hands": [big, small], "bad": bad}
+
+    def _drop(self, out, rules="v8"):
+        from atelier.qc import hand_check as handcheck
+        with mock.patch.object(handcheck._hands(), "RULES", rules):
+            return handcheck._drop_inner_hands(out)
+
+    def test_broken_part_frame_inside_a_bigger_frame_is_dropped(self):
+        got = self._drop(self._out())
+        self.assertEqual([h["box"] for h in got["hands"]], [[0, 0, 100, 100]])
+        self.assertEqual(got["bad"], ["手 1: 指を数えられない（揺れる）"])   # 大きい枠の崩れは残る
+
+    def test_old_rules_keep_every_frame(self):
+        got = self._drop(self._out(), rules="v7")
+        self.assertEqual(len(got["hands"]), 2)
+        self.assertEqual(len(got["bad"]), 2)
+
+    def test_separate_frames_are_kept(self):
+        out = self._out()
+        out["hands"][1]["box"] = [90, 90, 140, 140]   # 面積の 4% しか大きい枠に入らない
+        self.assertEqual(len(self._drop(out)["hands"]), 2)
+
+    def test_dropped_frame_does_not_host_another(self):
+        """外した枠を、さらに小さい枠の入れ物にしない（外した枠は読まれないので、ほかの手の読みの代わりにならない）"""
+        out = {"hands": [{"box": [0, 0, 100, 100], "bad": [], "seen": True, "no": 1},
+                         {"box": [30, 30, 110, 110], "bad": ["x"], "seen": True, "no": 2},
+                         {"box": [95, 95, 110, 110], "bad": ["y"], "seen": True, "no": 3}],
+               "bad": ["手 2: x", "手 3: y"]}
+        got = self._drop(out)
+        self.assertEqual([h["no"] for h in got["hands"]], [1, 3])
+        self.assertEqual(got["bad"], ["手 3: y"])
+
 
 if __name__ == "__main__":
     unittest.main()

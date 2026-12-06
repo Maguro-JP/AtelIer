@@ -272,6 +272,105 @@ class ReadAgainTest(unittest.TestCase):
         self.assertEqual(self._read([(["thumb 0.7"], 4)] + [([], 4)] * self._agree(), rules="v5"), ["thumb 0.7"])
 
 
+class ShapeReaderTest(unittest.TestCase):
+    """v8: 21 点の読み方が崩れと言った手を、手の形の読み手（hand_shape）で読み直して取り消す決まり（B-172）。
+    取り消すのは、手らしさの高い切り出しのどれかで手の形が 5 本と読め、どの切り出しでも 6 本以上と読まなかったときだけ。
+    読めない手、指が多い・薄い指と言った手は取り消さない（読めない手を通さない決まり、6 本指の見逃しを避ける）"""
+
+    def _read(self, bad, shapes, rules="v8", least=None):
+        import hands
+        import hand_shape
+        from unittest import mock
+        seq = iter(shapes)
+        n = len(shapes)
+        cands = [((least if least is not None else 0.99) - 0.001 * i, object()) for i in range(max(n, 1))]
+        first = iter([(list(bad), 4)] + [(list(bad), 4)] * 10)
+
+        def fake_measure(_c):
+            b, count = next(first)
+            return {"fingers": {"count": count}}, b, None
+        sq = np.tile(SKIN, (448, 448, 1))   # 色の絵の切り出し（線の絵の切り出しは手の形の読み手へ渡さない）
+        with mock.patch.object(hands, "crops", lambda im, box, rot: cands), \
+                mock.patch.object(hands, "measure", fake_measure), mock.patch.object(hands, "RULES", rules), \
+                mock.patch.object(hands, "landmarks", lambda c: (sq, np.zeros((21, 2)), 0.99)), \
+                mock.patch.object(hand_shape, "shape_read", lambda a, lm: next(seq)):
+            return hands.read(None, (0, 0, 10, 10), 0.0)[1]
+
+    FIVE = {"ws": {"tips": 5, "rings": [5, 5, 5], "ends": 5}}
+    SIX = {"ws": {"tips": 6, "rings": [6, 6, 5], "ends": 6}}
+    FOUR = {"ws": {"tips": 4, "rings": [4, 4, 4], "ends": 4}}
+
+    def test_five_by_shape_clears_the_point_reading(self):
+        self.assertEqual(self._read(["指を数えられない（指が 2 本にしか見えない）"], [self.FOUR, self.FIVE]), [])
+
+    def test_six_in_any_crop_keeps_the_break(self):
+        got = self._read(["指を数えられない（揺れる）"], [self.FIVE, self.SIX])
+        self.assertEqual(got, ["指を数えられない（揺れる）"])
+
+    def test_no_five_keeps_the_break(self):
+        self.assertEqual(self._read(["thumb 0.5"], [self.FOUR, self.FOUR]), ["thumb 0.5"])
+
+    def test_unreadable_and_extra_fingers_are_never_cleared(self):
+        for why in ("読めない: 手らしさ 0.3", "指が多い（親指の外に 5 本。4 本のはず）", "指の間に薄い指がある（1 本）"):
+            self.assertEqual(self._read([why], [self.FIVE] * 3), [why])
+
+    def test_low_hand_likeness_crops_are_not_read(self):
+        import hands
+        self.assertEqual(self._read(["thumb 0.5"], [self.FIVE], least=hands.SHAPE_LEAST - 0.1), ["thumb 0.5"])
+
+    def test_line_art_crops_are_not_read(self):
+        """線の絵の切り出しは手の形の読み手へ渡さない（線の絵では試していない）"""
+        import hands
+        from unittest import mock
+        with mock.patch.object(hands, "is_line_art", lambda a: True):
+            self.assertEqual(self._read(["thumb 0.5"], [self.FIVE] * 3), ["thumb 0.5"])
+
+    def test_old_rules_do_not_use_the_shape(self):
+        self.assertEqual(self._read(["thumb 0.5"], [self.FIVE] * 3, rules="v7"), ["thumb 0.5"])
+
+
+@unittest.skipUnless(__import__("importlib").util.find_spec("skimage"), "scikit-image が無い")
+class ShapeCountTest(unittest.TestCase):
+    """手の形の読み手（hand_shape.shape_read）が、6 本指の手を 6 本以上と読み、5 本の手を 6 本以上と読まないこと。
+    6 本以上の読みは、21 点の読み方の崩れを取り消さない拒否に使う（6 本指の手を見逃さないため）"""
+
+    @staticmethod
+    def _hand(n):
+        """色の背景の上に、輪郭の線で囲んだ手（親指と、親指の外に n 本）"""
+        from PIL import Image, ImageDraw
+        skin, line = (240, 200, 180), (60, 30, 30)
+        im = Image.new("RGB", (448, 448), (120, 150, 200))
+        d = ImageDraw.Draw(im)
+        cx, cy = 224, 300
+        d.ellipse((cx - 75, cy - 70, cx + 75, cy + 70), fill=skin, outline=line, width=3)
+        d.rectangle((cx - 40, cy + 50, cx + 40, 448), fill=skin, outline=line, width=3)
+        for a in np.radians(np.linspace(-60, 60, n)):
+            p0, p1 = (cx + 50 * np.sin(a), cy - 50 * np.cos(a)), (cx + 150 * np.sin(a), cy - 150 * np.cos(a))
+            d.line(p0 + p1, fill=line, width=26)
+            d.line(p0 + p1, fill=skin, width=20)
+        d.line((cx - 60, cy + 10, cx - 150, cy - 30), fill=line, width=28)
+        d.line((cx - 60, cy + 10, cx - 150, cy - 30), fill=skin, width=22)
+        d.ellipse((cx - 70, cy - 60, cx + 70, cy + 60), fill=skin)
+        lm = np.zeros((21, 2))
+        lm[0] = (cx, cy + 80)
+        for f, a in zip((5, 9, 13, 17), np.radians(np.linspace(-45, 45, 4))):
+            for j in range(4):
+                lm[f + j] = (cx + (55 + 30 * j) * np.sin(a), cy - (55 + 30 * j) * np.cos(a))
+        for j in range(1, 5):
+            lm[j] = (cx - 60 - 20 * j, cy + 10 - 10 * j)
+        return np.asarray(im).astype(float), lm
+
+    def test_six_finger_hand_is_read_as_many(self):
+        import hand_shape
+        self.assertTrue(hand_shape.many(hand_shape.shape_read(*self._hand(5))))
+
+    def test_five_finger_hand_is_not_read_as_many(self):
+        import hand_shape
+        f = hand_shape.shape_read(*self._hand(4))
+        self.assertFalse(hand_shape.many(f))
+        self.assertEqual(f["ws"]["tips"], 5)
+
+
 WALL_LEFT = np.array([176.0, 151.0, 135.0])    # 肌に近い壁の色（手のひらの色との差の和が 120 より小さい）
 WALL_RIGHT = np.array([167.0, 140.0, 122.0])   # 同じ壁の、少し暗い右の方（差の和が 120 を超える）
 PALM = np.array([219.0, 175.0, 170.0])

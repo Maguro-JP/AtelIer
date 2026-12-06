@@ -1224,8 +1224,10 @@ def hand_guard(src, out):
             if c.size and (np.isin(c, ARM_LABELS).mean() < 0.03 and np.isin(c, HEAD_LABELS).mean() > NOT_HAND_HEAD):
                 skipped += 1
                 continue
-        m0, bad0, _ = hands.measure(hands.best_crop(src, (x0, y0, x1, y1), float(ang)))
-        m1, bad1, _ = hands.measure(hands.best_crop(out, (x0, y0, x1, y1), float(ang)))
+        # 検品（hand_check）と同じ読み方で前と後を読む（読み方が違うと、検品が通した手をここだけ崩れと読む食い違いが出る）
+        read = getattr(hands, "read", None) or (lambda im, bx, a: hands.measure(hands.best_crop(im, bx, a)))
+        m0, bad0, _ = read(src, (x0, y0, x1, y1), float(ang))
+        m1, bad1, _ = read(out, (x0, y0, x1, y1), float(ang))
         unread = any(str(x).startswith("読めない") for x in list(bad0) + list(bad1))
         c0, c1 = (m0.get("fingers") or {}).get("count"), (m1.get("fingers") or {}).get("count")
         ratio = max((abs((m1.get(k) or 0) - (m0.get(k) or 0)) / max(1e-6, abs(m0.get(k) or 1)) for k in FINGERS), default=0)
