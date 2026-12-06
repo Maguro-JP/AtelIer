@@ -362,8 +362,20 @@ def _broken_by_mend(item, before, after) -> list:
     beforeby = before.get("by_item") or {}
     unread = before.get("unread") or {}
     afterby = after.get("by_item") or {}
+    # 外すのは、前に崩れが 1 つも読めなかった項目だけ。一部だけ読めた項目（片目の瞳が見つからず、もう片目の
+    # 「目の光が無い」は出ている、など）は前の重さが読めているので、今まで通り比べる
     return [k for k, fl in afterby.items()
-            if k != item and k not in unread and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
+            if k != item and (k not in unread or beforeby.get(k))
+            and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
+
+
+def _found_after_unread(item, before, after) -> list:
+    """直す前の検品で読めず（unread に訳があり、崩れも無い）、直した後の絵で測れて崩れが出た項目の名前（直した項目は除く）。
+    _broken_by_mend はこれを直しの責任にしないので、呼び出し側はこの崩れを消さずに、確かめて直す工程に回す"""
+    beforeby = before.get("by_item") or {}
+    unread = before.get("unread") or {}
+    return [k for k, fl in (after.get("by_item") or {}).items()
+            if k != item and fl and k in unread and not beforeby.get(k)]
 
 
 def _compare_severity(flaws) -> float:
@@ -2887,6 +2899,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             memo["measured"][i] = (st["image"], st["prompt"], res)
                         elif i < n - 1 and before is not None and res.get("readable"):
                             show_phase(st["image"], i)
+                        if not s.get("reverted") and before is not None:
+                            # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
+                            # 見つかった崩れは消さない。前は、その項目の確かめる工程が直しより前に済んでいると、どこにも残らず
+                            # 「崩れなし・完成」になった。この工程の項目なら、工程の最後に確かめる工程を足して直しにいく
+                            # （ほかの工程の項目は deferred_of が「この工程では直さない」として残す）
+                            late = [k2 for k2 in _found_after_unread(item, before[0], res)
+                                    if k2 in covers[i] and plan.pending("check", i, k2) is None
+                                    and plan.pending("recheck", i, k2) is None and plan.pending("mend", i, k2) is None]
+                            if late:
+                                say(f"直す前に読めなかった「{'、'.join(late)}」が、直した後の絵で測れて崩れが見つかりました。確かめて直します")
+                                old = plan.need()
+                                plan.insert([step("check", i, k2, visit=visits[i]) for k2 in late], plan.end_of_phase(i))
+                                grew(old)
                     row["readable"] = bool(res.get("readable"))
                     row["numbers"].update(res.get("numbers") or {})
                     if res.get("note"):
