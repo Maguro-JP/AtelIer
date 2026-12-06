@@ -54,6 +54,7 @@ jobs:
           BENCH_REQUIRE_COMPLETE: "1"
         run: |
           sh tools/llm/setup.sh
+          export PYTHONPATH="$ATELIER_HOME/llm/lib${PYTHONPATH:+:$PYTHONPATH}"
           python - <<'PYTHON'
           from atelier.ai.engine import Words
           from atelier.ai.thinker import judge_inventory
