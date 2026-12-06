@@ -831,23 +831,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.ai import thinker
     think_model = thinker_model   # 思考の模型。"auto" は言葉の模型があれば使い、None は決まった手順だけ
     keep.mkdir(parents=True, exist_ok=True)
-    def pv_of(phase):
-        """工程 phase の模型の呼び出しに渡す、描いている途中の絵を窓に渡す口。途中の絵にはその工程の画材（TOOL_TAG）を付ける。
-        付けないと、窓は線画を描いている間も既定のペンと筆の筆で描き込み、工程の画材と合わなかった"""
-        if on_preview is None or phase in ("線画", "清書"):
-            return {}
-        tool = tool_of(phase, medium)
-
-        def tagged(im):
-            if tool in ("pen", "gpen"):
-                # 線画・清書の工程の絵は、描けたら色の無い黒い線にそろえる（ink_levels）。途中の絵も同じにそろえて見せる。
-                # 前は拡散の途中の色の付いた人物を細いペンの筆で描き込み、線画を描いている間に色の付いた絵が出ていた
-                info = dict(im.info)   # 描き手が付けた印（描き重ねの出来上がりの印など）は残す
-                im = pt.ink_levels(im)
-                im.info.update(info)
-            im.info[TOOL_TAG] = tool
-            on_preview(im)
-        return {"on_preview": tagged}
     can_line, can_fix = abilities(painter)
     can_refine = hasattr(painter, "refine")
     checks = _Safe(checks)
@@ -1548,7 +1531,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(start)
             tell(gpen_prompt())
             words.append(gpen_prompt())
-            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step, **pv_of(where)), img, where)
+            raw = keep_tone(painter.refine(gpen_prompt(), st["seed"] + v * 1000, img, strength=SHINE, on_step=on_step), img, where)
         elif can_line and clean_phase:
             # 描き重ね（refine）の無い模型でも、線に沿って描ける模型なら G ペンでなぞり直す（線画の工程の can_line と同じ道）。
             # 前はここで何も描かず、清書の工程の絵が線画の絵と 1 画素も違わなかった。線画だけの頼みの線の仕上げは前のまま
@@ -1556,7 +1539,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             tell(gpen_prompt())
             words.append(gpen_prompt())
             raw = keep_tone(painter.paint(gpen_prompt(), st["seed"] + v * 1000, on_step=on_step, base=img, strength=SHINE,
-                                          size=(w, h), **pv_of(where)), img, where)
+                                          size=(w, h)), img, where)
         if raw is not None:
             ink_before, ink_after = pt.ink_share(img), pt.ink_share(raw)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
@@ -1624,12 +1607,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step, **pv_of("線画")), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
+                img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
             elif can_line:
                 say("ラフをペンでなぞって、線画を描いています")
                 tell(pen_prompt())
                 words.append(pen_prompt())
-                img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h), **pv_of("線画")), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
+                img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
             else:
                 say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         finally:

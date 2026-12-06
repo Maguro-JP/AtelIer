@@ -237,6 +237,23 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.deleteLater()
 
 
+    def test_clean_confirmation_uses_the_canvas_layers(self):
+        with TemporaryDirectory() as d:
+            w = self._window(d)
+            try:
+                w.canvas.new_canvas(64, 96)
+                clean = Image.new("RGB", (64, 96), "white")
+                ImageDraw.Draw(clean).line((8, 12, 54, 82), fill="black", width=3)
+                w.show_phase_work(clean, {"phase": "清書"})
+                w._phase_player.finish()
+                self._ask(w, 4, "清書", Image.new("RGB", (64, 96), "blue"))
+                self.assertFalse(w.canvas.overlay.isVisible())
+                self.assertEqual(w.canvas.flatten().pixelColor(2, 2).name(), "#ffffff")
+            finally:
+                w._reveal_end()
+                w.hide()
+                w.deleteLater()
+
     def test_rough_keeps_drawing_during_confirmation_without_thumbnail(self):
         from PySide6.QtWidgets import QLabel
         from atelier.paint import stroke_render

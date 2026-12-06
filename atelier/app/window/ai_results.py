@@ -110,8 +110,11 @@ class AiResultsMixin:
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
+        from atelier.paint import pro_layers as pro
         player = getattr(self, "_phase_player", None)
-        if name not in (*NO_PREVIEW, "アタリ") and image is not None and not (player and player.active()):
+        kind = pro.kind_of({"phase": name})
+        if (name not in (*NO_PREVIEW, "アタリ") and image is not None and kind not in self._pro_live()
+                and not (player and player.active())):
             overlay = self._draft_overlay(image, name) if name == "ラフ画" else image
             if overlay is not None:
                 self.canvas.show_overlay(qimage_from_pil(overlay))
