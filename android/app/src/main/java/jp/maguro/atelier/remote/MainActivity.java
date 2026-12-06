@@ -56,7 +56,7 @@ public class MainActivity extends Activity {
         box.setPadding(pad, pad * 2, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("AtelIer に頼む");
+        title.setText("AtelIer-Remote");
         title.setTextSize(24);
         title.setTextColor(RED);
         box.addView(title);
