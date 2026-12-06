@@ -89,7 +89,7 @@ class WindowDraw:
 
 
 class AiModeTest(WindowDraw, unittest.TestCase):
-    """AI モード（1 つの模型）。頼んだ物の検品と体の検品と手・足・顔の検品だけを偽物にする"""
+    """AI モード（1 つの模型で一発）。頼んだ物の検品と体の検品と手・足・顔の検品だけを偽物にする"""
 
     def draw(self, results, count=1):
         from atelier.qc import hand_check, request_check, sanity
@@ -134,7 +134,7 @@ class OmakaseTest(WindowDraw, unittest.TestCase):
         from atelier.ai import choose, omakase
         bad = {"readable": True, "bad": ["手 1: 指が 6 本"], "regions": [], "detail": [], "notes": []}
         self.enterContext(mock.patch.object(choose, "installed_images", lambda: []))
-        self.enterContext(mock.patch.object(omakase, "_default_check", lambda image, prompt: dict(bad)))
+        self.enterContext(mock.patch.object(omakase, "_default_check", lambda image, prompt, **kw: dict(bad)))
         self.enterContext(mock.patch.object(Studio, "_two_stage_models", lambda self, *a, **k: None))
         d = Path(self.enterContext(TemporaryDirectory()))
         w = self.open(Studio(FakeWords(), FakePainter(), d))
