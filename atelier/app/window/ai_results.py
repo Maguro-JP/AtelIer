@@ -245,6 +245,8 @@ class AiResultsMixin:
         工程の絵は記録のフォルダー（工程の記録）に残っている"""
         if getattr(self, "_pro_src", None):
             return True
+        if getattr(getattr(self, "job", None), "phased", False) is True:
+            return True   # 工程に分けて描いた回（工程の絵が道具に届く前に終わっても、模型の絵は貼らない）
         return hasattr(self, "_pro_live") and bool(self._pro_live())
 
     def _put_phases(self, also: tuple[str, str] | None = None):
@@ -274,8 +276,8 @@ class AiResultsMixin:
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
     def _put_stopped_phases(self):
-        """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵と工程ごとの絵を隠したレイヤーに置く
-        （Pro モードで道具が描いた回は貼らず、道具が描いた所までをそのまま残す）。
+        """Pro モードで描いている途中に「止める」を押されたら、道具が描いた所までをそのまま残す（模型の絵はレイヤーに貼らない。
+        止めた所までの絵は 1 枚だけライブラリーに入れる）。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
         返りは (見出し, 説明)。Pro モードの回でなければ None"""
         import json
@@ -299,15 +301,12 @@ class AiResultsMixin:
             head = f"止めました（工程 {total} で止めました）"
         try:
             if got.get("image") and self.canvas.layers:
-                # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
-                from atelier.ui.phase_display import hidden
-                pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
-                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵を止めた所までの絵（最後に描けた絵）にそろえる。筆は動かさない
+                # 道具が描けた所までをそのまま残し、何も描き足さない（reveal=False。止めたあとに道具を動かさない）
                 if self.settings.get("result_place") != "別ファイル":
                     self._put_pro_final(got["image"], replace=False, reveal=False)
-                if not self._pro_tooled():
-                    self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                                 + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                # progress.json は工程に分けて描く回（Pro モード）だけが書く。工程の絵は全部、届いた所で道具が描く手本にするので、
+                # 止めた所までの絵も工程の絵もレイヤーに貼らない。前は道具が手本を受け取る前（_pro_src が空）に止めると、
+                # 模型の絵を「工程 1: ラフ画」「止めた所までの絵」のレイヤーとして貼った
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
@@ -322,7 +321,7 @@ class AiResultsMixin:
         if live:
             names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
             return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
-        return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
+        return "キャンバスは元のままです。止めた所までの絵はライブラリーにあります"
 
     def _keep_stopped(self, got: dict, studio):
         """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
