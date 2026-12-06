@@ -108,11 +108,25 @@ class AdherenceBenchWays(unittest.TestCase):
             return keep / "finish.png"
 
         have = [image_model(COMPOSE), image_model(REPO)]
-        with mock.patch.object(two_stage, "run_stages", fake_stages), mock.patch.object(two_stage, "parts_ready", lambda: True), \
+        # 2 段の部品（約 2.9GB）は、Actions の機械には初めは無い。アプリは窓で「取る」を選ぶと fetch_two_parts を立てて描く裏で取り、
+        # 台も同じく取ってから描く。部品を取らずに描くと、2 段で描けずに止まる（比べの絵が 1 枚も出来ない）
+        parts = {"ready": False, "fetched": 0}
+
+        def fetch_parts(say=print):
+            parts["ready"], parts["fetched"] = True, parts["fetched"] + 1
+
+        def two_way(studio):
+            studio.way = "two"   # 設定の「構図と仕上げを分けて描く」
+            studio.fetch_two_parts = True   # 部品を取るかの窓で「取る」を選んだ（atelier/app/window/ai_drawing.py）
+
+        with mock.patch.object(two_stage, "run_stages", fake_stages), mock.patch.object(two_stage, "parts_ready", lambda: parts["ready"]), \
+                mock.patch.object(two_stage, "fetch_parts", fetch_parts), \
                 mock.patch.object(two_stage, "read_result", lambda keep, name: {"passed": True, "checked": True, "bad": [], "missing": []}), \
                 mock.patch("atelier.ai.choose.installed_images", lambda: have):
-            self._app(lambda s: setattr(s, "way", "two"))   # 設定の「構図と仕上げを分けて描く」
+            self._app(two_way)
+            parts.update(ready=False, fetched=0)   # 台の回も、部品の無い機械から始める
             meta = self._bench("two", COMPOSE)
+        self.assertEqual(parts["fetched"], 1, "台が 2 段の部品を取らずに描こうとしている")
         self.assertEqual(len(got), 2, "台が 2 段の構図と仕上げ（two_stage.run_stages）を通っていない")
         self.assertEqual((got[0]["compose"], got[0]["render"]), (COMPOSE, REPO))
         self.assertIn("hat", got[0]["negative"])

@@ -1,6 +1,7 @@
 """頼んだ通りに描けているかを測る台。頼みの文 30 本（tests/test_words.py の SENTENCES）を本物の経路で描かせ、
 描いた絵からタグを読んで、頼んだ語のうち描けた語の割合と、作画監督（手・足・顔の検品）の外れの数を数える。
 
+    python -m atelier.bench.adherence_bench learnlog <模型>                                                     （学びの試しの記録を作業の置き場に書く）
     python -m atelier.bench.adherence_bench draw  <置き場> <模型> <組の番号> <組の数> [種] [描き方] [構図の模型]   （今のリポジトリの描く経路で描く）
     python -m atelier.bench.adherence_bench score <置き場>...                                                      （描いた絵を読んで数える）
     python -m atelier.bench.adherence_bench table <前の数字.json> <後の数字.json>                                  （前と後を並べる）
@@ -10,13 +11,15 @@ AI モードに限らないので、Pro モードの工程や 2 段の直しを�
 - ai: AI モードで模型を 1 つ選んで描く（engine.Studio._draw）。描く言葉は同じ順で組む: jaterms の表 → 学びの並べ替え
   （learning.adjust）→ vary_background → 構図の言葉（composition.add）→ Painter.paint。学びを使わない回（learning.EXPLORE）は、
   アプリは全体の乱数で選ぶが、台は頼みの番号と種で決めた乱数で選ぶ（前と後で同じ回になり、比べが回ごとに揺れない）
-- pro: Pro モード（設定の draw_way。Studio.way = "phases"）。工程（atelier/ai/phases.py）と、細かい頼みのときの精度の流れ（omakase）を通る
+- pro: Pro モード（設定の draw_way。Studio.way = "phases"）。工程（atelier/ai/phases.py）を通る。細かい頼みのときの精度の流れ
+  （omakase）は Studio.way が "auto" のときだけ入るので、Pro モードでは通らない（精度の流れを測るのは omakase）
 - two: AI モードの「構図と仕上げを分けて描く」（Studio.way = "two"）。構図を文で頼む模型、仕上げを SDXL で描き、仕上げのあとに
   手の直し（two_stage.fix_hands）が入る。構図の模型を引数で渡す
 - omakase: 絵の模型の「おまかせ」（Studio.image_auto）。手元の模型から段取りを組む（atelier/ai/omakase.py）
 pro・two・omakase は、アプリの窓と同じく Studio の設定を変えて Studio.draw で描く（台の中で同じ順を書き写すと、描き方を変えた版を
 比べても差が出なくなる）。tests/test_adherence_bench_path.py と tests/test_adherence_bench_ways.py が、アプリと同じ言葉と禁止ワードが
 模型に渡ることを見る。学びの記録は作業の置き場（ATELIER_HOME）の draw_log.jsonl を読むので、記録の無い置き場では並べ替えは起きない。
+学びの並べ替えを変えた版を比べるときは、learnlog で前の版と後の版の両方に同じ試しの記録を置いてから描く（Actions の起動の「学びの記録」）。
 数えるときの頼み（人数・手・足・顔の検品に渡す物）は、模型の頼み方によらずタグの形（記録の tags）で渡す。人数の検品は 1girl・solo の
 タグを読むので、文で頼む模型の描く言葉（a woman）を渡すと、人数の違う絵を数えられない。
 draw は前の版と後の版のリポジトリでそれぞれ流し（作業の置き場をその版にする）、score は同じ版の読み方で両方を数える。
@@ -34,6 +37,9 @@ from pathlib import Path
 
 SEED = 7
 WAYS = ("ai", "pro", "two", "omakase")
+# 試しの学びの記録で、1 つのタグが描かれなかった回数。学びの重みは 描かれなかった数 / (数えた数 + PRIOR) で、
+# PRIOR が 8 なら 12 回で 0.6 になり、上限（MAX_WEIGHT）に届く。少ないと前に出す下限（MIN_WEIGHT）に届かず、並べ替えが起きない
+TRIAL_MISSES = 12
 
 
 def sentences() -> list[str]:
@@ -56,6 +62,32 @@ def fetch(repo: str):
     snapshot_download(info.hub, cache_dir=str(HUB), **info.files)
     if info.file and info.family in SINGLE_BASE:   # 1 つのファイルの模型は、借りる部品の設定もそろって初めて読める
         snapshot_download(SINGLE_BASE[info.family], cache_dir=str(HUB), **single_base_files(info.family))
+
+
+def learn_log(repo: str) -> Path:
+    """比べで前の版と後の版の両方に置く、試しの学びの記録（作業の置き場の draw_log.jsonl）を書く。
+    頼み 30 本のどれも、模型の頼み方で直した描く言葉の最後のタグが TRIAL_MISSES 回描かれなかった記録にする。学びの並べ替えは
+    描かれにくいタグを前に出すので、最後のタグなら並べ替えが効いたかが言葉の並びに必ず出る。前と後の組は別のジョブで書くので、
+    時刻を入れず、書くたびに同じ記録にする（足し重ねない）"""
+    from atelier.ai.engine import Words
+    from atelier.files.paths import data_home
+    from atelier.models.catalog import family as fam, image_model
+    from atelier.words import learning as wordlearn
+    as_tags = fam(image_model(repo).family).tags
+    words = Words(Path(""))   # 描くときと同じく、言葉の模型は使わない
+    rows = []
+    for i, text in enumerate(sentences()):
+        tags = wordlearn._tags(words.to_prompt(text, tags=as_tags))
+        if not tags:
+            continue
+        rows += [{"path": f"trial/{i:02d}-{k:02d}.png", "time": "", "tags": tags, "model": repo, "flaws": 0,
+                  "missing": [tags[-1]], "passed": True, "explored": False, "verdict": "", "style": "", "size": []}
+                 for k in range(TRIAL_MISSES)]
+    f = data_home() / "draw_log.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    print(f"学びの試しの記録: {len(rows)} 行（{f}）", flush=True)
+    return f
 
 
 def draw(out: Path, repo: str, shard: int, shards: int, seed: int = SEED, way: str = "ai", compose: str = ""):
@@ -81,9 +113,9 @@ def draw(out: Path, repo: str, shard: int, shards: int, seed: int = SEED, way: s
         ask = words.to_prompt(text, tags=True)   # 数えるときの頼み（タグの形）。描く言葉の形は模型の頼み方で決まる
         prompt = words.to_prompt(text, tags=as_tags)
         # ここから先は Studio._draw（AI モード）と同じ順に通す。学びを使わない回は、種と頼みの番号で決めた乱数で選ぶ
-        explored, learn_error = True, ""
+        explored, learn_error, moved = True, "", []
         try:
-            prompt, _moved, explored = wordlearn.adjust(prompt, repo, rng=random.Random(seed * 1000 + i))
+            prompt, moved, explored = wordlearn.adjust(prompt, repo, rng=random.Random(seed * 1000 + i))
         except Exception as e:   # アプリと同じく、記録が読めなくても描く（読めなかったことは絵の記録に残す）
             learn_error = str(e)
         try:
@@ -98,7 +130,8 @@ def draw(out: Path, repo: str, shard: int, shards: int, seed: int = SEED, way: s
         im.save(out / f"{name}.png")
         (out / f"{name}.json").write_text(json.dumps({"index": i, "text": text, "prompt": prompt, "tags": ask, "negative": painter.avoid,
                                                       "seed": seed, "repo": repo, "way": way, "explored": explored,
-                                                      "learn_error": learn_error, "seconds": round(time.time() - t, 1)},
+                                                      "moved": list(moved), "learn_error": learn_error,
+                                                      "seconds": round(time.time() - t, 1)},
                                                      ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"{name}: {time.time() - t:.0f} 秒 {prompt}", flush=True)
 
@@ -199,7 +232,9 @@ def table(before: dict, after: dict) -> str:
 
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    if cmd == "draw":
+    if cmd == "learnlog":
+        learn_log(sys.argv[2])
+    elif cmd == "draw":
         draw(Path(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]) if len(sys.argv) > 6 else SEED,
              sys.argv[7] if len(sys.argv) > 7 and sys.argv[7] else "ai", sys.argv[8] if len(sys.argv) > 8 else "")
     elif cmd == "score":

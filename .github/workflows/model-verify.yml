@@ -7,8 +7,11 @@
 # 描く言葉・打ち消し・既定・検品に触る変更は、前の版と後の版を同じ頼み 30 本・同じ模型・同じ種・同じ描き方で描き、
 # 同じ読み方で数えて並べる（atelier/bench/adherence_bench.py）。前は別のワークフロー（adhere-bench.yml）だったが、
 # 同じ台（adherebench）で描いて数える物なので、このワークフローにまとめた。
-# 1 回の時間の目安（私の推測。SDXL を CPU で 1 枚 10 分ほどとして）: AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、
-# 1 ジョブ 40〜60 分、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、
+# 学びの並べ替えは作業の置き場の学びの記録を読むので、学びを変えた版は「学びの記録」を trial にし、前と後に同じ試しの記録を置く
+# （記録を書く手順は 10 秒ほどで、描く時間はほぼ変わらない）。
+# 1 回の時間の目安（私の推測。12-04 の模型の検証では SDXL 5 枚が 1 ジョブ 24〜100 分だったので、1 枚 5〜20 分として）:
+# AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、
+# 1 ジョブ 25〜70 分（部品と模型を取る 10 分ほどを含む）、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、
 # 1 ジョブ数時間（Pro は工程の数に上限が無い）で、同時に流せるのは 20 ジョブなので全体 10〜18 時間ほど。
 # GitHub の機械は 1 ジョブ 6 時間で止まるので、それより長く描く 1 枚は描けずに終わり、表の「絵の数」が減る（数を見て分かる）。
 name: model-verify
@@ -46,6 +49,11 @@ on:
       seed:
         description: "比べの種"
         default: "7"
+      learn:
+        description: "比べの学びの記録（none: 置かない。trial: 前と後の両方に同じ試しの記録を置く。学びの並べ替えを変えた版は trial で比べる）"
+        type: choice
+        options: [none, trial]
+        default: none
 permissions:
   contents: read
 concurrency:
@@ -230,6 +238,14 @@ jobs:
       - name: 検品の部品（Pro モード・2 段・おまかせは、描く中で検品する）
         if: inputs.way != 'ai'
         run: pip install -q scikit-image onnxruntime ai-edge-litert opencv-python-headless
+      # 学びの並べ替えは作業の置き場の記録を読むので、空の置き場では並べ替えを止めた版と効かせた版の言葉が同じになる。
+      # 前と後に同じ記録を置くため、描く版の木（前と後で違う）ではなく、台と同じ起動した版で書く
+      - name: 学びの試しの記録を置く
+        if: inputs.learn == 'trial'
+        env:
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          MODEL: ${{ inputs.model }}
+        run: python -u -m atelier.bench.adherence_bench learnlog "$MODEL"
       - name: 描く
         timeout-minutes: 340
         working-directory: ${{ runner.temp }}/tree
