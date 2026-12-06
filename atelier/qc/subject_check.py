@@ -416,8 +416,13 @@ def check(image, prompt: str, tags: dict | None = None, ocr=read_text) -> dict:
                 cb = count_blobs(image)
             if need("物の数", cb):
                 numbers["blobs"] = cb["count"]
-                if cb["count"] != n:
+                round_ = any(_has(low, w) for w in ROUND_WORDS)
+                # 塊で数えると、触れ合う物は 1 つにまとまる（Actions の正しいカップ 2 つの絵を 1 個と読んだ）。
+                # 塊が頼んだ数より少ないのは崩れにせず、気づくだけ（numbers の blobs_fewer）にする
+                if cb["count"] > n or (round_ and cb["count"] != n):
                     flaws.append(f"物の数が違う（{cb['count']} 個、頼んだ物は {n} 個）")
+                elif cb["count"] < n:
+                    numbers["blobs_fewer"] = True
     if k == "text":
         want = asked_text(prompt)
         if want is None:
@@ -665,6 +670,11 @@ def notices(image, prompt: str, tags: dict | None = None) -> list[dict]:
                     # 車輪と読めた円が多い。サドル・枠の曲がり・溶けた所も円に読むので、どれかがおかしいかもしれない、まで
                     for b in wc["boxes"]:
                         out.append({"box": b, "text": f"車輪か枠がおかしいかもしれない（丸が {wc['count']} 個、{want} 個のはず）"})
+        n = asked_count(prompt)
+        if n is not None and not any(_has(low, w) for w in ROUND_WORDS) and k in ("object", "animal", "vehicle"):
+            cb = count_blobs(image)
+            if cb.get("readable") and cb["count"] < n:
+                out.append({"box": None, "text": f"物の数が足りないかもしれない（塊 {cb['count']} 個、頼んだ物は {n} 個。触れ合う物は 1 つに数える）"})
         if tags is not None and any(_has(low, w) for w in HOLD_WORDS) and _tag(tags, "holding") < 0.2:
             out.append({"box": None, "text": f"持ち物を持っていないかもしれない（タグ holding {_tag(tags, 'holding'):.2f}）"})
         return out

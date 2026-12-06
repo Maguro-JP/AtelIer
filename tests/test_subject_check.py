@@ -393,5 +393,16 @@ class NoticeTest(unittest.TestCase):
         self.assertIn('"notices": notice', ph)
 
 
+class TouchingTest(unittest.TestCase):
+    def test_touching_cups_are_notice_not_flaw(self):
+        """触れ合う 2 つのカップは塊では 1 つ。崩れにせず気づくだけにする（正しい絵を描き直させない）"""
+        im = Image.new("RGB", (300, 200), "white")
+        d = ImageDraw.Draw(im)
+        d.rectangle([40, 50, 150, 160], fill=(60, 60, 60))
+        d.rectangle([150, 50, 260, 160], fill=(70, 70, 70))
+        self.assertEqual(sc.check(im, "two coffee cups, white background")["flaws"], [])
+        self.assertTrue(any("足りないかもしれない" in n["text"] for n in sc.notices(im, "two coffee cups, white background")))
+
+
 if __name__ == "__main__":
     unittest.main()
