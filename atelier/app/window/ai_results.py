@@ -345,12 +345,12 @@ class AiResultsMixin:
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
-        placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
+        entry = None   # 直しのレイヤーをこのキャンバスに置いたときに、絵の履歴に積んだ項目（置かなかったら None）
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
                 self.canvas.layers[self.canvas.current].redpen = True   # 消したら何も残さない直しのレイヤーの印
-                placed = True
+                entry = self.canvas.undo_stack[-1] if self.canvas.undo_stack else None
         except (OSError, ValueError) as e:
             self.say(f"直しをレイヤーに置けませんでした（{e}）")
         finally:
@@ -370,8 +370,9 @@ class AiResultsMixin:
             for i in reversed(pen.shown()):
                 pen.remove(i)
         # 直しのレイヤーを置くことと印を消すことを、印の操作の並びに 1 つの操作として積む。直したあとの Ctrl+Z 1 回で、
-        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）
-        pen.end_fix(marks0 - len(pen.marks), placed)
+        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）。
+        # 絵の履歴の項目そのものを渡し、直しのあとに別の絵の操作を挟んでも、ほかの道具で押しても、組を取り違えない
+        pen.end_fix(marks0 - len(pen.marks), entry)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

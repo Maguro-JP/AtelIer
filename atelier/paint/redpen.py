@@ -35,7 +35,8 @@ class RedPen(QGraphicsItem):
         self.size = (0, 0)
         self.undone: list[tuple] = []   # 元に戻した印（やり直すで戻す）
         # 印の操作の並び。("add",) は足した印、("rm", 番号, 点, 指示, 形) は 1 つずつ消した印、
-        # ("fix", 使った印の数, レイヤーを置いたか) は AI の直し（直前の「使った印の数」個の rm が、直しで消した印）。
+        # ("fix", 使った印の数, 絵の履歴の項目) は AI の直し（直前の「使った印の数」個の rm が、直しで消した印。
+        # 絵の履歴の項目は、直しのレイヤーを置いたときに Canvas.undo_stack に積んだ物そのもの。置かなかったら None）。
         # 元に戻すは最後の操作を戻す。前は最後の印を外すだけで、消した印は戻らず、残っていた別の印まで消えた
         self.ops: list[tuple] = []
         self.on_change = None   # 印が増えた・消えたときに呼ぶ（レイヤーの欄に「赤ペン」を出し入れする）
@@ -129,26 +130,41 @@ class RedPen(QGraphicsItem):
         if self.on_change is not None:
             self.on_change()
 
-    def end_fix(self, used: int, placed: bool):
-        """AI の直しを 1 つの操作として並びに積む。used は直しのあとに remove で消した印の数、placed は直しのレイヤーを
-        絵の履歴に積んだか。直しのあとも赤ペンの道具のままなので、Ctrl+Z は先にこの並びを戻す。直しで消した印の rm を
-        そのまま残すと、Ctrl+Z で消した印が 1 つずつ戻り、次に直す前に描いた印が外れ、直しのレイヤーはそのあとまで外れなかった"""
-        if used or placed:
-            self.ops.append(("fix", used, placed))
+    def end_fix(self, used: int, entry=None):
+        """AI の直しを 1 つの操作として並びに積む。used は直しのあとに remove で消した印の数、entry は直しのレイヤーを
+        置いたときに絵の履歴（Canvas.undo_stack）に積んだ項目（置かなかったら None）。直しで消した印の rm をそのまま残すと、
+        Ctrl+Z で消した印が 1 つずつ戻り、直しのレイヤーはそのあとまで外れなかった。
+        レイヤーの組は項目そのもので覚える。前は「絵の履歴の一番上が直しのレイヤー」と決めつけていたため、直したあとに
+        別の絵の操作を挟むと、直しの印がその操作と一緒に戻り、直しのレイヤーは残った"""
+        if used or entry is not None:
+            self.ops.append(("fix", used, entry))
 
-    def undo(self) -> bool:
+    def _undo_fix_marks(self, used: int):
+        """直しで消した印（並びの直前の rm）を、指示ごと元の番号へ戻す"""
+        for _ in range(used):
+            if not self.ops or self.ops[-1][0] != "rm":
+                break
+            self.undo()
+
+    def _redo_fix_marks(self, used: int):
+        """戻した直しの印を、もう一度消す"""
+        for _ in range(used):
+            if not self.undone or self.undone[-1][0] != "remove":
+                break
+            self.redo()
+
+    def undo(self, held=()) -> bool:
         """最後の操作を戻す。1 つずつ消した直後なら消した印を戻し、そうでなければ最後の印を外す（やり直すで戻せる）。
-        AI の直しは、直しで消した印をまとめて戻し、直しのレイヤーがあれば False を返して、同じ 1 回の Ctrl+Z で
-        絵の履歴からもレイヤーを外させる（Canvas.undo）"""
+        held は絵の履歴（Canvas.undo_stack）。AI の直しのレイヤーがまだ絵の履歴にあれば、印の並びは動かさずに
+        False を返し、絵の履歴を先に戻させる（Canvas.undo）。直しのレイヤーを外したときに follow_undo が印を戻すので、
+        直しより後の絵の操作は先に戻り、直しのレイヤーと直しに使った印は同じ 1 回の Ctrl+Z で組で戻る"""
+        if self.ops and self.ops[-1][0] == "fix" and any(e is self.ops[-1][2] for e in held):
+            return False
         last = self.ops.pop() if self.ops else ("add",)
-        if last[0] == "fix":
-            _k, used, placed = last
-            for _ in range(used):
-                if not self.ops or self.ops[-1][0] != "rm":
-                    break
-                self.undo()
+        if last[0] == "fix":   # 直しのレイヤーは置かなかったか、もう外れている: 印だけを戻す（絵の履歴は動かさない）
+            self._undo_fix_marks(last[1])
             self.undone.append(last)
-            return not placed
+            return True
         if last[0] == "rm":
             _k, n, pts, note, shape = last
             n = min(n, len(self.marks) + 1)
@@ -171,18 +187,18 @@ class RedPen(QGraphicsItem):
         self._changed()
         return True
 
-    def redo(self) -> bool:
+    def redo(self, held=()) -> bool:
+        """戻した操作をもう一度する。held は絵の履歴のやり直す側（Canvas.redo_stack）。戻した AI の直しのレイヤーが
+        そこにあれば False を返し、絵の履歴に戻させる（follow_redo が直しに使った印をもう一度消す）"""
         if not self.undone:
             return False
-        if self.undone[-1] and self.undone[-1][0] == "fix":   # 戻した直しをもう一度: 使った印を消し、レイヤーは絵の履歴が戻す
-            last = self.undone.pop()
-            _k, used, placed = last
-            for _ in range(used):
-                if not self.undone or self.undone[-1][0] != "remove":
-                    break
-                self.redo()
+        if self.undone[-1] and self.undone[-1][0] == "fix":
+            if any(e is self.undone[-1][2] for e in held):
+                return False
+            last = self.undone.pop()   # 直しのレイヤーは置かなかったか、もう戻らない: 印だけをもう一度消す
+            self._redo_fix_marks(last[1])
             self.ops.append(last)
-            return not placed
+            return True
         if self.undone[-1] and self.undone[-1][0] == "remove":   # 戻した「1 つ消す」をもう一度消す
             _k, n = self.undone.pop()
             undone = list(self.undone)
@@ -198,6 +214,24 @@ class RedPen(QGraphicsItem):
         self.update()
         self._changed()
         return True
+
+    def follow_undo(self, entry, back):
+        """絵の履歴が entry を戻した（back はその代わりにやり直す側へ積んだ項目）。entry が直しのレイヤーなら、
+        直しに使った印も指示ごと戻す。どの道具の Ctrl+Z でも、直しのレイヤーと印を組で戻すため（前はペンの Ctrl+Z では
+        レイヤーだけが外れ、印はあとで赤ペンの Ctrl+Z を押したときに、関係の無い絵の操作と一緒に戻った）。
+        直しのあとに印の操作がある（直しが並びの一番上でない）ときは、印の番号がずれるので印は動かさない"""
+        if self.ops and self.ops[-1][0] == "fix" and self.ops[-1][2] is entry:
+            _k, used, _e = self.ops.pop()
+            self._undo_fix_marks(used)
+            self.undone.append(("fix", used, back))   # 絵の履歴は戻すたびに項目を作り直すので、組の相手を差し替える
+
+    def follow_redo(self, entry, back):
+        """絵の履歴が entry をやり直した（back はその代わりに元に戻す側へ積んだ項目）。entry が戻した直しのレイヤーなら、
+        直しに使った印をもう一度消す"""
+        if self.undone and self.undone[-1] and self.undone[-1][0] == "fix" and self.undone[-1][2] is entry:
+            _k, used, _e = self.undone.pop()
+            self._redo_fix_marks(used)
+            self.ops.append(("fix", used, back))
 
     def remove(self, n: int):
         """番号 n（1 から）の印だけを消す。元に戻すで戻せる"""

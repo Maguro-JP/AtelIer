@@ -819,22 +819,29 @@ class Canvas(QGraphicsView):
             self.rebuild()
 
     def undo(self):
-        # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）
-        if self.tool == "redpen" and self.redpen.undo():
+        # 赤ペンで描いている間の元に戻すは、最後の印を外す（絵の元に戻すと混ぜない）。
+        # AI の直しは、直しのレイヤー（絵の履歴）と直しに使った印（印の並び）を組で戻す。直しのレイヤーが絵の履歴に
+        # 残っている間は redpen.undo が False を返して絵の履歴を先に戻させ、直しのレイヤーを外したら follow_undo が
+        # 印を戻す。どの道具で押しても同じにするため、組の判定は印の並びの側で項目そのものを見て行う
+        if self.tool == "redpen" and self.redpen.undo(self.undo_stack):
             self.history_changed.emit()
             return
         if self.undo_stack:
-            self._apply(self.undo_stack.pop(), self.redo_stack)
+            entry = self.undo_stack.pop()
+            self._apply(entry, self.redo_stack)
             self.redo_names.append(self.undo_names.pop())
+            self.redpen.follow_undo(entry, self.redo_stack[-1])
             self.history_changed.emit()
 
     def redo(self):
-        if self.tool == "redpen" and self.redpen.redo():
+        if self.tool == "redpen" and self.redpen.redo(self.redo_stack):
             self.history_changed.emit()
             return
         if self.redo_stack:
-            self._apply(self.redo_stack.pop(), self.undo_stack)
+            entry = self.redo_stack.pop()
+            self._apply(entry, self.undo_stack)
             self.undo_names.append(self.redo_names.pop())
+            self.redpen.follow_redo(entry, self.undo_stack[-1])
             self.history_changed.emit()
 
     def go_to(self, done: int):
