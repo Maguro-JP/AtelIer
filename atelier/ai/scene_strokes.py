@@ -101,8 +101,6 @@ def pencil(image, paths):
 
 def guides(image, paths, masses):
     """Check major alignments and mark the centers of the separate masses."""
-    from atelier.ai import phase_tools as pt
-
     w, h = image.size
     unit = min(w, h)
     width = max(3.5, unit * 0.006)
@@ -113,11 +111,18 @@ def guides(image, paths, masses):
         dx, dy = (x1 - x0) * 0.19, (y1 - y0) * 0.19
         lines.extend([([(cx - dx, cy), (cx + dx, cy)], "塊の中心"),
                       ([(cx, cy - dy), (cx, cy + dy)], "塊の中心")])
-    horizon = pt.horizon(image)
-    if horizon.get("readable"):
-        y = horizon["row"]
-        rise = math.tan(math.radians(horizon["tilt"])) * (w - 1) / 2
-        lines.append(([(0, y - rise), (w - 1, y + rise)], "地平線"))
+    horizon = {"readable": False}
+    for path in sorted(paths, key=lambda p: abs(p[-1][0] - p[0][0]), reverse=True):
+        a, b = path[0], path[-1]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        if abs(dx) < 0.75 * w:
+            break
+        if abs(dy) > 0.18 * abs(dx) or len(sh.rdp(path, 0.018 * unit)) > 2:
+            continue
+        lines.append(([a, b], "地平線"))
+        horizon = {"readable": True, "row": (a[1] + b[1]) / 2,
+                   "tilt": math.degrees(math.atan(dy / dx))}
+        break
     strokes = [sh.stroke("color_pencil", (49, 104, 176), width, pts, name, w, h,
                          low=0.67, high=0.91) for pts, name in lines if len(set(pts)) > 1]
     return strokes, horizon
