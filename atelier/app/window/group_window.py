@@ -183,19 +183,21 @@ class GroupMixin:
         def fill():
             menu.clear()
             groups = list(getattr(self, "groups", []))
-            for title, items, put in (("欄を入れる", [(d.windowTitle(), d) for d in self._all_docks()], self.put_panel_in),
-                                      ("帯を入れる", [(b.windowTitle(), b) for b in self.all_bars().values()], self.put_bar_in)):
+            categories = (
+                ("欄を入れる", self._all_docks(), self.put_panel_in, self.return_panel),
+                ("帯を入れる", self.all_bars().values(), self.put_bar_in, self.return_bar),
+            )
+            for title, items, put, back in categories:
                 sub = menu.addMenu(title)
                 sub.setToolTipsVisible(True)
-                for label, obj in items:
-                    s = sub.addMenu(label)
+                for obj in items:
+                    s = sub.addMenu(obj.windowTitle())
                     a = s.addAction("新しいまとめた窓へ", lambda o=obj, put=put: put(o))
                     a.setToolTip("別ウィンドウにして、ほかの欄や帯と組める窓に入れます")
                     for g in groups:
                         if obj.parent() is not g:
                             s.addAction(f"{g.windowTitle()}へ", lambda o=obj, g=g, put=put: put(o, g))
                     if obj.parent() is not self:
-                        back = self.return_panel if put is self.put_panel_in else self.return_bar
                         s.addAction("元の窓に戻す", lambda o=obj, back=back: back(o))
             menu.addSeparator()
             for g in groups:
