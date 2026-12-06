@@ -177,7 +177,11 @@ class ToolTagTest(unittest.TestCase):
         self.assertLess(layers.index("清書"), layers.index("塗り"))
         for im in shown:
             info = im.info[phases.PHASE_TAG]
-            self.assertEqual(set(info), {"phase", "no", "need", "total", "layer", "tool"})
+            # ラフ画とアタリの絵には、その絵を描いたストロークの並び（strokes）も付く（F97）。ほかの工程には付かない
+            want_keys = {"phase", "no", "need", "total", "layer", "tool"}
+            if info["layer"] in ("ラフ画", "アタリ"):
+                want_keys.add("strokes")
+            self.assertEqual(set(info), want_keys)
 
     def test_requested_medium_wins_for_line_phases(self):
         """頼みに画材の指定があれば、線の工程の tool はその画材。色の工程は筆のまま"""

@@ -57,6 +57,7 @@ HIDDEN = ("目的",)   # 描かない工程。利用者に見せる番号と名�
 OLD_NAMES = {"サムネイル": "ラフ画"}   # 前の名前 → 今の名前。前の版が残した記録（途中保存、絵の横の工程の記録）を読むときに通す
 NO_PREVIEW = ("目的",)   # 絵をキャンバスに出さない工程（描いている途中の絵も、描けた工程の絵も出さない）。描けた工程の絵は SHOW_FROM から出す
 SHOW_FROM = "ラフ画"   # 最初に見える絵はラフ画。描けたら窓が工程ごとのレイヤー（ラフ画・アタリ・線画・塗り）に筆で描き込んで見せる。
+SKETCH_PHASES = ("ラフ画", "アタリ")   # 保存する工程の絵が線のレイヤーの線そのもの（鉛筆・色鉛筆のストロークの絵）の工程。止めた回に「最後に描けた絵」として線画などへ写さない
 # 描けたアタリの線も「アタリ」のレイヤーに描いて見せる（利用者の決まり、2026-12-05。ラフ画を描いたらアタリは新規レイヤーに描く）。
 # 土台（色の付いた一発の絵）、模型の拡散の途中の絵（ラフ画とアタリは模型に途中の絵を渡させない）、色分けのガイド（アタリの display）、
 # 骨組みを重ねた確かめの絵は、show_phase には渡さない。どの工程の絵も保存し、描き終えたら隠したレイヤーに置く
@@ -1106,6 +1107,84 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = checks.points(img)
         return dict(got.get("points") or {}) if got.get("readable") else {}
 
+    def base_points(raw):
+        """土台の体の 17 点を読む所を 1 か所にする。ラフ画の確かめ（m_thumbs）、アタリで確かめる物の一覧、
+        ラフ画とアタリのストロークが、同じ土台の同じ結果を使い回す（模型を呼ぶ回数を増やさない）"""
+        got = memo.get("base_points")
+        if got is not None and got[0] is raw:
+            return dict(got[1])
+        res = checks.points(raw)
+        pts = dict(res.get("points") or {}) if res.get("readable") else {}
+        memo["base_points"] = (raw, pts)
+        if not res.get("readable") and res.get("reason"):
+            # 読めなかった訳（模型が無い・例外で止まった）。ラフ画とアタリの目印の unread に残す（points() は訳を捨てる）
+            memo["base_points_why"] = (raw, str(res["reason"]))
+        return dict(pts)
+
+    def stroke_frame(raw):
+        """ラフ画とアタリのストロークの目印（body_frame.measure）。体の点は base_points で読む（ラフ画の確かめや一覧が同じ土台で
+        読んでいればその結果を使い回し、読んでいなければここで 1 回だけ読む）。前は読んだ結果だけを使い、測る台（only_draw）と
+        ラフ画の形を見ない道では体の点を 1 度も読まず、本物の模型の回のラフ画とアタリが必ず主役の塊の目印になった。
+        手・足の枠は土台の確かめ（base_parts）が読んだ結果だけを使い、ここでは手の検品を呼ばない（無ければ関節の向きの先に置く）。
+        同じ土台では 1 回だけ測る。ただし塊の目印は持ち越さない（あとから体の点か手の枠が読めた土台では測り直す）"""
+        from atelier.ai import body_frame
+        bp_ = memo.get("base_parts")
+        hands = bp_[3] if bp_ is not None and bp_[0] is raw and isinstance(bp_[3], dict) else None
+        req_ = bp_[2] if bp_ is not None and bp_[0] is raw and isinstance(bp_[2], dict) and bp_[2].get("readable") else None
+        seen_pts = memo.get("base_points")
+        why = None   # 体の点を読めなかった訳。目印の unread に残す（say だけでは記録から追えない）
+        if seen_pts is not None and seen_pts[0] is raw:
+            pts = dict(seen_pts[1])
+        elif subject_kind(st["prompt"], req_) == "object":
+            pts = {}   # 物・風景は人物の骨組みを作らない。体の点の模型を呼ばない（工程の検品と同じ分け方）
+        else:
+            try:
+                pts = base_points(raw)
+            except Exception as e:   # noqa: BLE001  体の点が読めなくても塊の目印で続ける（読めなかった点の名前は目印の unread に残る）。
+                # 例外の訳は知らせる（黙って塊の目印にすると、本物の回で人物の骨組みにならなかった訳が記録から追えない）
+                why = f"{type(e).__name__}: {e}"
+                say(f"土台の体の点を読めませんでした（{why}）。ラフ画とアタリは主役の塊の目印で描きます")
+                pts = {}
+                # 同じ土台で読み直さない（アタリと記録の目印で 2 度、同じ例外で模型を呼び、同じ知らせを出さない）
+                memo["base_points"], memo["base_points_why"] = (raw, {}), (raw, why)
+        why_ = memo.get("base_points_why")
+        if why_ is not None and why_[0] is raw:
+            why = why_[1]
+        got = memo.get("base_frame")
+        if got is not None and got[0] is raw:
+            fr0, pts0, hands0 = got[1], got[2], got[3]
+            if fr0 is None or fr0.get("kind") != "mass" or (pts == pts0 and (hands is None or hands0 is not None)):
+                return fr0
+        try:
+            fr = body_frame.measure(raw, points=pts, hands=hands)
+            if why is not None and isinstance(fr, dict) and fr.get("kind") == "mass":
+                fr["unread"] = list(fr.get("unread") or []) + [f"体の点を読めなかった訳（{why}）"]
+        except Exception as e:   # noqa: BLE001  目印が測れなくても工程は続ける（ラフ画とアタリの線を描かない）。訳は知らせる
+            say(f"ラフ画とアタリの目印を測れませんでした（{type(e).__name__}: {e}）")
+            fr = None
+        memo["base_frame"] = (raw, fr, pts, hands)
+        return fr
+
+    def phase_note(what):
+        """進みの欄の工程の行を、今していることに合わせる（模型が土台を描いている間に「ラフ画／描く」と出さない）。
+        窓は「工程 i/N「名前」」の知らせで工程の行を書き換えるので、同じ番号のまま中身だけを替えて知らせる"""
+        try:
+            j, nn = plan.number()
+            cur = plan.current()
+            head = names[cur["phase"]] if cur else names[0]
+        except Exception:   # noqa: BLE001  計画の前（描き始める前）は知らせない
+            return
+        say(f"工程 {j}/{nn}「{head}／{what}」")
+
+    def pencil_picture(strokes_, size):
+        """ストロークをアプリの筆の部品で 1 本ずつ順に描いた絵（白い紙の上）。描けなければ None"""
+        from atelier.paint import stroke_render
+        try:
+            return stroke_render.render(strokes_, size)
+        except Exception as e:   # noqa: BLE001  描けなくても工程は続ける。訳は知らせる
+            say(f"ストロークを筆で描けませんでした（{type(e).__name__}: {e}）")
+            return None
+
     # 描く工程。どれも {"image", "words", "note", "numbers"} を返し、測ることも直すこともしない
     def d_thumbs(v):
         # AI モードと同じ始まり。頼みの言葉そのままで 1 枚を描き（土台。画面には出さない）、その絵から鉛筆のラフを抜いて構図にする。
@@ -1115,10 +1194,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         words = []
         stop()
-        say(f"ラフ画を描いています（{w}x{h}）")
+        phase_note("土台の絵を描く（画面に出しません）")
+        say(f"土台の絵を描いています（{w}x{h}。頼みの言葉そのままの一発の絵で、画面には出さず、ラフ画とアタリの手本にします）")
         tell(st["prompt"])
         words.append(st["prompt"])
+        t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
         raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
+        t_checks = time.perf_counter()
+        # 模型が描き終えたら、土台を測る間（目印・部位分け・検品）も「土台の絵を描く」のままにしない（10 秒ほど事実と食い違った）
+        phase_note("土台の絵を測る（画面に出しません）")
         before_failures = len(checks.failures)   # このラフ画を測る間に、部品が無い・例外で読めなかった検品
         # 土台から抜いたラフ（構図の下敷き）に、模型がラフの画材（既定は鉛筆、頼みに画材の指定があればその画材）で 1 回だけ描き重ねる。
         # v0.1.25〜v0.1.29 はラフ画を模型がラフの言葉で描いていた（v0.1.28 の painter.paint(rough_prompt())）が、白紙から描いたので
@@ -1176,10 +1260,44 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         memo["measured"][1] = (out, st["prompt"], {"flaws": flaws, "numbers": {"thumbs": rows, "picked": s, **got_m["numbers"]},
                                                    "readable": got_m["readable"],
                                                    **({"unreadable": broken} if broken and not got_m["readable"] else {})})
+        # 見せるラフ画: 土台の骨組みと大きな形から、鉛筆のストロークを大きい形から 1 本ずつ描いた絵（F97）。
+        # 検品が測る絵・アタリの下描きの入力（out、st["thumb"]）は土台から抜いたラフのまま内側で持ち、ここで作る絵と分ける。
+        # 検品の後で作るので、検品の順と読めなかった検品の数え（checks.failures）は変わらない
         # 比べる所: ラフ画の記録の numbers["rough"]。drawn は模型がラフの画材で描き重ねたか、adopted はその絵を採ったか
-        # （False は守りが採らず、抜いたラフのまま進んだ回）
+        # （False は守りが採らず、抜いたラフのまま進んだ回）。模型の描き重ねた絵は内側の下描き（out、st["thumb"]）にだけ使い、見せない
+        rough_pic, rough_list = None, []
         rough_rec = {"drawn": drawn_rough, "adopted": drawn_rough and "rough_rejected" not in st}
-        return {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough": rough_rec}}
+        phase_note("鉛筆の線を決める")
+        t_frame = time.perf_counter()
+        frame = stroke_frame(raw)
+        t_strokes = time.perf_counter()
+        if frame is not None:
+            from atelier.ai import rough_strokes
+            # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
+            # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
+            try:
+                rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
+            except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（検品の絵と下描きの入力は抜いたラフのまま）。訳は知らせる
+                say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
+                rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
+            if rough_list:
+                phase_note("鉛筆で描く")
+                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
+                rough_pic = pencil_picture(rough_list, raw.size)
+                if rough_pic is not None and rough_pic.size != (w, h):
+                    rough_pic = rough_pic.resize((w, h))
+            rough_rec.update({"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or []),
+                         # 描けた部位は drawn_parts（drawn は模型がラフの画材で描き重ねたかの真偽で、上で決めた物）
+                         "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
+                         "pencil": rough_pic is not None})   # 見せる絵が鉛筆のストロークの絵か（偽なら抜いた線の絵を保存した）
+        t_end = time.perf_counter()
+        seconds = {"base": round(t_checks - t_base, 1), "checks": round(t_frame - t_checks, 1),
+                   "frame": round(t_strokes - t_frame, 1), "strokes": round(t_end - t_strokes, 1)}
+        got_d = {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough_seconds": seconds,
+                                                           "rough": rough_rec}}
+        if rough_pic is not None:
+            got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
+        return got_d
 
     def d_atari(v):
         # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
@@ -1211,27 +1329,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 土台との構図の一致を物差しにする。ガイドの色を下描きの絵そのものに混ぜない: 混ぜると
         # 色の画素が線画の線・ゴミの出どころ・離れた物の数えに伝わり、絵を壊す（線のレイヤーと
         # 表示用の合成を分ける、この工程の既存の分離と同じ）
-        guides, ginfo = None, None
+        # アタリの色鉛筆の線は、土台の体の点から作った骨組みの線と、土台を測ったパースの線（F97）。部位の輪郭の色分けの絵
+        # （derived_atari の絵）はレイヤーに出さず、内訳（部位分けの道と部位）だけを記録に残す
+        guides, ginfo, persp, atari_list, atari_rec = None, None, None, [], None
         base_img = (st.get("base") or {}).get("image")
         if base_img is not None:
             try:
-                guides, ginfo = ag.derived_atari(base_img)
-            except Exception:   # noqa: BLE001  ガイドが作れなくても、アタリの工程は土台とラフで続ける
-                guides, ginfo = None, None
-        persp = None
-        if guides is not None and ginfo is not None:
-            if guides.size != img.size:
-                guides = guides.resize(img.size)
-            # アタリは線を引く・パースを引く工程（利用者の設計、2026-12-05）。部位ごとの色の線と中心線に、土台を測って引ける
-            # パースの線（目の高さ・足元の地面・消失点へ向かう線）を色鉛筆で足し、白い紙の上の色の線としてアタリのレイヤーに置く
-            try:
-                guides, persp = ag.with_perspective(guides, base_img, ginfo)
-            except Exception as e:   # noqa: BLE001  パースの線が引けなくても、部位の色の線で続ける。引けなかった訳は残す
-                persp = {"drawn": [], "unread": {"all": f"パースの線を引けませんでした（{type(e).__name__}: {e}）"}}
-            st["layers"]["アタリ"] = guides
-            names_ = [ag.ELEMENTS_JA.get(n, n) for n in ginfo["elements"]]
-            say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}"
-                + (f"、パース: {'・'.join(ag.PERSPECTIVE_JA[n] for n in persp['drawn'])}" if persp and persp.get("drawn") else "") + "）")
+                _drawn, ginfo = ag.derived_atari(base_img)
+            except Exception:   # noqa: BLE001  部位分けが取れなくても、アタリの工程は土台とラフで続ける
+                ginfo = None
+            frame = stroke_frame(base_img)
+            if frame is not None:
+                from atelier.ai import atari_strokes
+                try:
+                    # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
+                    # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
+                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img))
+                except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
+                    say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
+                    atari_list, atari_rec = [], None
+            memo["atari_parts"] = bool(atari_rec and "skeleton" in atari_rec)   # 土台で部位の骨組みを引いたか（直しのあとの引き直しで見る）
+            if atari_list:
+                persp = atari_rec["perspective"]
+                say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
+                    + (f"。引かなかった線: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
+                guides = pencil_picture(atari_list, base_img.size)
+                if guides is not None:
+                    if guides.size != img.size:
+                        guides = guides.resize(img.size)
+                    st["layers"]["アタリ"] = guides
+                    keep_atari_strokes(guides, atari_list)
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
@@ -1250,20 +1377,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 見せ方: アタリはラフの上に描く物。ラフを薄く下に敷いた合成を表示に使うと、
         # 筆の見せ方でラフの線が消えず、新しい線だけが足されていく。敷かないと、
         # ずれた線が二重に見えてチラつき、後から元の線を消す汚い見え方になる
+        # 保存するアタリの工程の絵は、色鉛筆のストロークを筆の部品で描いた絵そのもの（F97。下描きに線を重ねた合成にしない）。
+        # 色鉛筆の線が作れなかった回だけ、前と同じく下描きにラフを薄く敷いた合成を保存する
         display = None
         rough = st["layers"].get("ラフ")
-        if rough is not None and rough.size == img.size:
+        if guides is not None and guides.size == img.size:
+            display = guides
+        elif rough is not None and rough.size == img.size:
             display = pt.underlay(img, rough)
-        elif guides is not None and guides.size == img.size:
-            display = pt.underlay(img, guides)   # 色分けしたガイドを下に敷いて見せる（アタリはガイドの上に描く物）
         numbers = {"brush": rough_brush}
         if ginfo is not None:
             numbers["atari"] = {"source": ginfo["source"], "elements": sorted(ginfo["elements"]),
                                 **({"unread": ginfo["unread"]} if ginfo.get("unread") else {})}
             if persp is not None:
                 numbers["atari"]["perspective"] = persp   # 引いたパースの線と、測れずに引かなかった線の訳
-        # 鉛筆の下描き（img）は次の線画の土台。アタリのレイヤーには、色鉛筆の線（lines）を別に渡す
-        return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides}
+        if atari_rec is not None:
+            numbers.setdefault("atari", {})["strokes"] = {"count": atari_rec["count"], "drawn": atari_rec["drawn"],
+                                                          "unread": atari_rec["unread"], "assumed": atari_rec["assumed"],
+                                                          "frame": (stroke_frame(base_img) or {}).get("kind"),
+                                                          "pencil": guides is not None}   # 見せる絵が色鉛筆のストロークの絵か
+        # 鉛筆の下描き（img）は次の線画の土台。アタリのレイヤーには、色鉛筆の線（lines）とそのストロークを別に渡す
+        return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides,
+                **({"strokes": atari_list} if guides is not None else {})}
 
     def d_draft(v):
         img, words, note = st["image"], [], ""
@@ -1728,7 +1863,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 unread.append("手・足・顔")
         if kind == "person":
-            pts = points(raw)
+            pts = base_points(raw)
             bal = pt.balance(raw)
             if bal.get("readable") and bal["balance"] > pt.BALANCE_MOST:
                 flaws.append(f"重心が足の上に無い（{bal['balance']}）")
@@ -2362,7 +2497,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 {"state": state, "phase": names[cur["phase"]] if cur else names[-1], "step": plan.label(cur) if cur else "",
                  "no": j, "total": total, "need": nn, "left": list(left),
                  "images": [r["image"] for r in rows if r.get("image")], "names": [r["phase"] for r in rows if r.get("image")],
-                 "image": next((r["image"] for r in reversed(history) if r.get("image")), None) or stop_under[0]},
+                 "image": next((r["image"] for r in reversed(history) if r.get("image")), None) or stop_under[0],
+                 # キャンバスの見えている絵にそろえてよい最後の絵。ラフ画とアタリの絵は線のレイヤーの線そのもの（鉛筆と色鉛筆の
+                 # ストローク）なので入れない。入れると、アタリで止めた回に色鉛筆の線が「線画」のレイヤーに写り、ラフ画とアタリが隠れた
+                 "canvas_image": next((r["image"] for r in reversed(history)
+                                       if r.get("image") and r.get("phase") not in SKETCH_PHASES), None)},
                 ensure_ascii=False, default=str), encoding="utf-8")
             os.replace(tmp, f)   # Windows で窓が読んでいる最中なら PermissionError（OSError）になり、前の読める中身が残る
         except OSError:
@@ -2384,7 +2523,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
-    def show_phase(img, i, layer=None):
+    def show_phase(img, i, layer=None, strokes=None):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
         アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
@@ -2407,20 +2546,74 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 tool = tool_of(names[i], medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
-                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool}
+                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool,
+                                         **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_layers.add(lay)
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
-    def save_img(img, i, name_tail, shown=None, publish=True):
-        """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。"""
+    def atari_strokes_of(pic):
+        """アタリのレイヤーの絵 pic を描いたストロークの並び（窓へ渡し直すときに筆で描くため）。知らない絵なら None"""
+        got = memo.get("atari_strokes", {}).get(id(pic))
+        return got[1] if got is not None and got[0] is pic else None
+
+    def keep_atari_strokes(pic, lines):
+        memo.setdefault("atari_strokes", {})[id(pic)] = (pic, list(lines or []))
+
+    def kept_of(i, img):
+        """直しの回に保存する工程の絵。どの工程も直した結果の絵そのもの（記録の直しの絵）。アタリの直しの回は、前は色鉛筆の線の絵に
+        替えて保存し、直しが絵をどう動かしたか（直しの本題が残り、散らかした斑点が戻ったか）が記録から見えなくなった。
+        利用者に見せるアタリの絵（色鉛筆の線）は、直しが下描きを動かした回に atari_lines_after_mend が引き直して別に持つ"""
+        if names[i] == "アタリ":
+            atari_lines_after_mend(img)
+        return img
+
+    def atari_lines_after_mend(img):
+        """アタリの直しが鉛筆の下描きを動かしたあと、アタリの色鉛筆の線（st["layers"]["アタリ"]）を直したあとの下描きから引き直し、
+        窓のアタリのレイヤーへ渡す。線を土台から引いたままにすると、直しで動いた下描きと線が食い違う。
+        体の点は直したあとの下描きで読む（同じ絵の確かめが読めば _Safe の使い回しで模型は 1 回）。手・足の枠は読まない
+        （関節の向きの先に置く）。土台では人物の骨組みだったのに、下描きから体の点が読めず塊の目印になるときは、
+        見せられない箱だけの線に替えず、前の線のまま進み、訳を知らせる。返すのは記録（引き直さなかったときは None）"""
+        if st.get("layers", {}).get("アタリ") is None or img is None:
+            return None
+        from atelier.ai import atari_strokes, body_frame
+        i_atari = names.index("アタリ")
+        got = memo.get("base_frame")
+        was = got[1] if got is not None else None
+        person = was is not None and was.get("kind") == "figure"
+        try:
+            # 土台が塊の目印だった（人物でない頼み・体の点が読めない）ときは体の点を読まない（模型を呼ぶ回数を増やさない）
+            fr = body_frame.measure(img, points=points(img) if person else {})
+            # 部位分けは、直したあとの下描きを検品などがもう読んでいればその結果だけを使う（読ませるために模型を呼ばない）
+            labels = pt.parts_known(img) if fr.get("kind") != "figure" else None
+            if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):
+                say("直したアタリの下描きの部位分けが無いので、色鉛筆の線は前の部位の骨組みのまま進みます")
+                return None
+            lines, rec = atari_strokes.strokes(img, fr, labels=labels)
+        except Exception as e:   # noqa: BLE001  線が引けなくても直しの流れは続ける（前の線のまま）。訳は知らせる
+            say(f"直したアタリの色鉛筆の線を引き直せませんでした（{type(e).__name__}: {e}）。前の線のまま進みます")
+            return None
+        if fr.get("kind") != "figure" and person:
+            say("直したアタリの下描きから体の点を読めなかったので、色鉛筆の線は前の骨組みのまま進みます")
+            return None
+        pic = pencil_picture(lines, img.size) if lines else None
+        if pic is None:
+            return None
+        st["layers"] = {**st["layers"], "アタリ": pic}   # dict を置き換える: 直す前の控え（mend_before の dict(st)・entry）は同じ dict を指すので、中を書き換えると控えも変わる
+        keep_atari_strokes(pic, lines)
+        show_phase(pic, i_atari, layer="アタリ", strokes=lines)
+        return {"frame": fr.get("kind"), "count": rec["count"], "drawn": rec["drawn"]}
+
+    def save_img(img, i, name_tail, shown=None, publish=True, strokes=None):
+        """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。
+        ラフ画はストロークで描いた絵を保存し、同じ絵とストロークを窓に渡す"""
         nonlocal total
         total += 1
         path = keep / f"{total:03d}-{i + 1:02d}-{name_tail}.png"   # 累計の順の名前。絵が変わった工程だけ保存する
         img.save(path)
         if publish:
-            show_phase(shown if shown is not None else img, i)
+            show_phase(shown if shown is not None else img, i, strokes=strokes)
         return str(path)
 
     def keep_pause(why_label, extra=None):
@@ -2748,7 +2941,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pts = {}
         if raw is not None and kind != "object":
             try:
-                pts = points(raw)
+                pts = base_points(raw)
             except Exception:   # noqa: BLE001  体の点が読めなくても一覧は作る（読めなかった物は数えない）
                 pts = {}
         rows = items.checklist(st["prompt"], kind, thumb_flaws, bp[3] if same else None, pts)
@@ -3164,7 +3357,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
-                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
+                        # ラフ画は、検品が測る抜いたラフ（img）ではなく、鉛筆のストロークで描いた絵（shown）を保存して窓へ渡す（F97）
+                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=got.get("shown", img),
+                                              strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
                     elif img is not None and names[i] == "清書":
                         # 清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった
@@ -3173,15 +3368,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
                         row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
+                    elif img is not None and names[i] == "アタリ" and got.get("display") is not None:
+                        # アタリも清書と同じ。鉛筆の下描きが描き重ねでほとんど変わらなかった回も、利用者に見せる色鉛筆の線の絵
+                        # （display）は土台から新しく引いた絵なので、工程の絵として保存する。保存しないと、記録にも測る台の置き場にも
+                        # アタリの絵が残らなかった（測る台の draws は image の無い工程を飛ばす）。絵は変わっていないので changed は立てない
+                        s["image"] = save_img(got["display"], i, names[i], shown=got.get("shown", img),
+                                              strokes=got.get("strokes") if got.get("shown") is not None else None)
+                        row.update({"image": s["image"], "kept": True})
                     elif img is not None and own_layer(i) not in shown_layers:
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
                         show_phase(img, i)
                     if got.get("lines") is not None:
-                        # アタリの色鉛筆の線（部位ごとの色の線とパースの線）。アタリのレイヤーにはこの線だけを渡す。
+                        # アタリの色鉛筆の線（骨組みの線とパースの線。F97）とそのストローク。アタリのレイヤーにはこの線だけを渡す。
                         # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため。
                         # 渡すのはアタリの絵を保存した（累計に数えた）あと。前は保存の前に渡し、印の total がラフ画の累計のままだった
-                        show_phase(got["lines"], i, layer="アタリ")
+                        show_phase(got["lines"], i, layer="アタリ", strokes=got.get("strokes"))
                     if not s["changed"] and before is not None and img is not None:
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
@@ -3255,6 +3457,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st.clear()
                             st.update(original)
                             memo["measured"][i] = (st["image"], st["prompt"], res)
+                            lines_back = (st.get("layers") or {}).get("アタリ") if names[i] == "アタリ" else None
+                            if lines_back is not None:
+                                # 下描きと一緒に、アタリの色鉛筆の線も直す前の線へ窓で戻す（捨てた直しの下描きから引き直した線を残さない）。
+                                # 窓に同じ線が出ていれば show_phase が渡さない
+                                show_phase(lines_back, i, layer="アタリ", strokes=atari_strokes_of(lines_back))
                         elif before is not None and res.get("readable") and (i < n - 1 or line_kept_at_exit(i)):
                             # 確かめ直しで採った直しを、採った時点で窓へ渡す（v0.1.119 までの、仕上げでも直しごとに筆で見せる動き。
                             # v0.1.120 は仕上げだけ工程の最後の 1 回にして、長い直しの間、画面が止まって見えた）。
@@ -3526,7 +3733,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
+                                s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
@@ -3701,7 +3908,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
+                                s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
@@ -3800,10 +4007,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 崩れとして出すのは仕上げの検品（surface_flaws、atelier/qc/picture_flaws.py の eye_colors）。そちらは目の点が瞳に
         # 乗っていない絵を読めないとして外す（前は点が肌に乗った絵の差 218〜223 を目の色の違いと読み違えた）。ここは数字を残す
         from atelier.qc import picture_flaws as pf
-        try:
-            ec = pf.eye_colors(st["image"], points(st["image"]))
-        except Exception:   # noqa: BLE001
-            ec = {"readable": False}
+        if only_draw:
+            # 測る台（only_draw）は描く工程だけを流す。体の点の模型は土台 1 枚につき 1 回（ラフ画とアタリの目印）だけ呼び、
+            # 最後の絵では読まない（前は検品の無い読み手で「読めない」になり、模型を呼ばなかった。数字は測る台では使わない）
+            ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
+        else:
+            try:
+                ec = pf.eye_colors(st["image"], points(st["image"]))
+            except Exception:   # noqa: BLE001
+                ec = {"readable": False}
         final_check["eye_colors"] = ec
     line_layer = st["layers"].get("清書")
     if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
