@@ -34,9 +34,11 @@ GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみ�
 TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
 
 
-def hide_for(kind: str, live) -> tuple:
+def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
     """kind のレイヤーを新しく置くときに隠す（消さない）レイヤー。色を置くときは、清書があれば清書の線を残し、
     清書の元になった線画・アタリ・ラフ画を隠す（同じ線が 2 重に見えないように）。清書が無ければ線画を残す"""
+    if kind == "塗り" and not keep_ink:
+        return LINE_KINDS  # 写実などの塗りでは線画も清書も下絵として保管する
     got = HIDE.get(kind, ())
     if kind == "塗り" and "清書" in live:
         got = got + ("線画",)

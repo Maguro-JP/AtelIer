@@ -259,8 +259,8 @@ class ProgressToolTest(unittest.TestCase):
 
     def test_progress_pictures_carry_the_phase_tool(self):
         got = self.progress(P)
-        self.assertTrue(got, "途中の絵が渡っていない")   # 偽の描き手は線画の描き重ね（base あり）で途中の絵を渡す
-        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen", "gpen"})   # 線画は細いペン、清書は G ペン
+        self.assertTrue(got, "清書の途中の絵が渡っていない")
+        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"gpen"})  # 線画は採用済みの絵からペンで描く
         got = self.progress(f"{P}, 水彩")
         self.assertTrue(got)
         self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"watercolor"})

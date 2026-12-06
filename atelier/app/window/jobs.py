@@ -75,7 +75,7 @@ class Job(QObject):
         from atelier.ai.phases import BASE_TAG, PHASE_TAG
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
-        if self._wait_for_drafts and tag.get("layer", tag.get("phase")) in ("ラフ画", "アタリ"):
+        if self._wait_for_drafts and tag.get("layer", tag.get("phase")) in ("ラフ画", "アタリ", "線画"):
             from threading import Event
             drawn = Event()
             self.draft_ready.emit(self, img, drawn)

@@ -137,7 +137,7 @@ class ResultsAndProgressMixin:
         return live
 
     def show_draft_preview(self, job, img, drawn):
-        """作業側は、ラフ画またはアタリを画面に描くまで次の仕事を待つ。"""
+        """作業側は、ラフ画・アタリ・線画を画面に描くまで次の仕事を待つ。"""
         from atelier.ai.phases import PHASE_TAG
         from PySide6.QtCore import QTimer
         if self.thread is None or job is not self._worker:
@@ -169,15 +169,18 @@ class ResultsAndProgressMixin:
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
+        kind = pro.kind_of(tag)
+        live = self._pro_live()
+        if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
+            return
+        existing = kind in live
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         if before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
-        kind = pro.kind_of(tag)
-        existing = kind in (self._pro_live() or {})
         try:
-            self._pro_put(img, kind)
+            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True))
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -191,21 +194,25 @@ class ResultsAndProgressMixin:
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
-            if strokes and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
-                from atelier.paint.stroke_render import Replay
+            if (strokes or kind == "線画") and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
                 layer.visible = False
                 try:
                     paper = canvas.flatten()
                 finally:
                     layer.visible = True
-                replay = Replay(strokes, img.size, paper, layer.opacity)
+                if strokes:
+                    from atelier.paint.stroke_render import Replay
+                    replay = Replay(strokes, img.size, paper, layer.opacity)
+                else:
+                    # 線画の入り口は、線画を抜いた薄い下描き。採用された線をここからペンで描く。
+                    before = qimage_to_pil(paper)
             player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, replay=replay)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
 
-    def _pro_put(self, img, kind: str):
+    def _pro_put(self, img, kind: str, *, keep_ink: bool = True):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -242,7 +249,7 @@ class ResultsAndProgressMixin:
             for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
                 if name in live:
                     live[name].opacity = value
-            for name in pro.hide_for(kind, live):
+            for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
                     live[name].visible = False
             layer = Layer(kind, blank(*size))

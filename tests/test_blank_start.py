@@ -137,8 +137,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.deleteLater()
 
     def test_atari_without_layer_keeps_the_canvas_below(self):
-        """アタリのレイヤーが無い回（前の版の途中保存から続けた回など）: 渡った絵を線だけにして今のキャンバスの上に重ねる。
-        白い紙で下の絵を隠さない"""
+        """色鉛筆のアタリが無い回は、検品用の下描きでキャンバスを覆わない。"""
         from atelier.app.window.image_convert import qimage_to_pil
         from PySide6.QtGui import QColor
         with TemporaryDirectory() as d:
@@ -151,9 +150,8 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.canvas.show_overlay(None)
                 box = self._ask(w, 2, "アタリ", draft)
                 self.assertIsNone(box.pixmap)
-                overlay = w.canvas.overlay
-                self.assertTrue(overlay.isVisible(), "「アタリ」の絵がキャンバスに出ない")
-                over = np.asarray(qimage_to_pil(overlay.pixmap().toImage()).convert("RGB"), np.int16)
+                self.assertFalse(w.canvas.overlay.isVisible())
+                over = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
                 corner = over[2, 2]
                 self.assertLess(int(abs(corner - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {corner}）")
             finally:

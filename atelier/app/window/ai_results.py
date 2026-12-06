@@ -111,8 +111,8 @@ class AiResultsMixin:
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
         player = getattr(self, "_phase_player", None)
-        if name not in NO_PREVIEW and image is not None and not (player and player.active()):
-            overlay = self._draft_overlay(image, name) if name in ("ラフ画", "アタリ") else image
+        if name not in (*NO_PREVIEW, "アタリ") and image is not None and not (player and player.active()):
+            overlay = self._draft_overlay(image, name) if name == "ラフ画" else image
             if overlay is not None:
                 self.canvas.show_overlay(qimage_from_pil(overlay))
         left = row["after"] if row.get("fixed") else row.get("found", [])

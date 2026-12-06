@@ -5345,6 +5345,8 @@ class LinesAreUnderdrawingTest(unittest.TestCase):
         got, calls = self.run_with("1girl, red scarf")
         self.assertEqual(calls, [], "既定の画風で清書の線を色の絵に戻している")
         self.assertFalse(any("途切れ" in f for f in got.get("final_check", {}).get("flaws", [])), got.get("final_check"))
+        for row in got["history"][phases.NAMES.index("下塗り"):]:
+            self.assertNotIn("line_kept", row["numbers"])
 
     def test_manga_keeps_lines(self):
         got, calls = self.run_with("1girl, manga, red scarf")

@@ -834,7 +834,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def pv_of(phase):
         """工程 phase の模型の呼び出しに渡す、描いている途中の絵を窓に渡す口。途中の絵にはその工程の画材（TOOL_TAG）を付ける。
         付けないと、窓は線画を描いている間も既定のペンと筆の筆で描き込み、工程の画材と合わなかった"""
-        if on_preview is None:
+        if on_preview is None or phase == "線画":
             return {}
         tool = tool_of(phase, medium)
 
@@ -1383,6 +1383,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         guides = guides.resize(img.size)
                     st["layers"]["アタリ"] = guides
                     keep_atari_strokes(guides, atari_list)
+        if guides is None:
+            say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
@@ -2605,8 +2607,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ラフ画のレイヤーの中身を替えたので、ラフ画の工程の絵がレイヤーに残らなかった（工程ごとに新しいレイヤーに描く設計に反した）。
         色鉛筆の線が作れなかった回（土台が無い）だけは、下描きをアタリのレイヤーに渡す（アタリのレイヤーを空にしない）。
         前に渡した絵と画素が同じ絵（絵の変わらなかった直し）は渡さない。同じ絵を筆で描き直して見せない"""
-        if layer is None and names[i] == "アタリ" and st.get("layers", {}).get("アタリ") is not None:
-            return   # アタリのレイヤーは色鉛筆の線（d_atari が st["layers"]["アタリ"] に置いて、lines で渡す）
+        if names[i] == "アタリ" and (layer != "アタリ" or not strokes):
+            return  # 内部で使う鉛筆の下描きをアタリの色鉛筆の線として渡さない
+        if layer == "アタリ" and shown_layers.intersection(("線画", "清書", "塗り")):
+            return  # 先の工程が見えている間は、構図の補助線を描き直さない
         if on_preview is not None and i >= names.index(SHOW_FROM) and names[i] not in NO_PREVIEW:   # 見せる工程の絵だけを、描けたら筆で見せる
             try:
                 lay = layer or own_layer(i)
@@ -2621,6 +2625,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool,
+                                         "keep_ink": strong_lines,
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_layers.add(lay)
@@ -3272,7 +3277,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def line_drop(i):
         """線の見張り（line_guard）が比べる (入り口の線の残り, 今の線の残り, 戻す先の絵)。比べられなければ None。
         絵は変えない。仕上げの直しを窓に渡す前に、出口の線の見張りが捨てる絵かどうかを見るのにも使う"""
-        if only_draw or i < 4:
+        if only_draw or i < 4 or (i >= 5 and not strong_lines):
             return None
         line = (st.get("layers") or {}).get("清書")
         ent = (entry.get(i) or {}).get("image")

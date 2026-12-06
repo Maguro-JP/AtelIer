@@ -622,7 +622,10 @@ class ProModeTest(Base):
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
-        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("body", "points", "pose")]
+        patches += [mock.patch.object(phases.Checks, "request", staticmethod(
+            lambda _im, _prompt: {"readable": True, "missing": [], "extra": [], "people": [], "body": []}))]
+        patches += [mock.patch.object(phases.Checks, "hands", staticmethod(lambda _im, _prompt: dict(TP.CLEAN_HAND)))]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
