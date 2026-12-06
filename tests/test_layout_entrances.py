@@ -236,6 +236,10 @@ class PreciseTest(LW.Base):
         self.assertEqual(self.done, [1])
         self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
         self.assertEqual(len(w.images), 1)
+        # 描き終わったあとの裏の処理が残っている間は「裏の処理中」と出る。終わるのを待ってから、待機中に戻ることを見る
+        end = time.time() + 60
+        while w.activity.background and time.time() < end:
+            self.pump(100)
         self.assertIn("待機中", w.activity.state.text())
         self.assertTrue(w.button.isEnabled())
         self.assertFalse(w.stop_button.isEnabled())
