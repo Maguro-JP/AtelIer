@@ -1,7 +1,7 @@
 """工程に分けて描く（atelier/ai/phases.py）を偽の模型と偽の検品で通す。
 工程は人の描き方の 12。崩れは前の工程へ戻らず、今の絵の崩れた所の囲みの中だけを直す（外は 1 画素も変えない）。
-手を替えて直しても消えない崩れと囲めない崩れは、工程を足し続けずに利用者に聞いて止まる。ただし描かない工程（目的・サムネイル・アタリ）
-では聞かず、前の工程の絵を土台に種を替え強さを上げて描き直す（検品を通っていないアタリの絵をキャンバスに出さない）。
+手を替えて直しても消えない崩れ、囲めない崩れ、読めない絵は、どの工程でも利用者に聞いて止まらず、その工程に入ったときの絵
+（前の工程の絵）を土台に、種を替え強さを上げてその工程だけを描き直す。聞く工程は、絵を土台に描けない模型だけに残る。
 累計は絵が変わった回だけを数える。
 偽の検品は必ず「何回目かで通る」形にして、試験が終わらなくならないようにする"""
 import os
@@ -291,37 +291,22 @@ class PhasesTest(unittest.TestCase):
         self.assertFalse(any(x[0] == "redraw" for x in painter.log))
 
     def test_fix_masks_are_regions_only(self):
-        """直しは囲みの中だけ（絵全体を描き直さない）"""
-        import numpy as np
+        """直しは囲みの中だけ（外は 1 画素も変えない）。手を替え尽くしても消えない崩れは聞いて止まらず、
+        この工程に入ったときの絵を土台に、この工程だけを描き直して先へ進む"""
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             painter = Painter()
-            from atelier.files import pause_keep as pausekeep
-            pausekeep.ROOT = Path(d) / "paused"
-            self.addCleanup(setattr, pausekeep, "ROOT", None)
-            C = hand_only_checks(bad_times=10 ** 6)
-            key = pausekeep.key("phases", "masks")
-            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, pause_key=key)
-            # 止まって聞いた所（聞く工程）から、窓の「このまま進む」の答えで続ける。済んだ工程は描き直さない
-            plan = got["plan"]
-            ask_at = next(k for k, s in enumerate(plan) if s["kind"] == "ask")
-            self.assertEqual(plan[ask_at]["status"], "todo")
-            self.assertTrue(all(s["status"] != "todo" for s in plan[:ask_at]))
-            paints = len(painter.log)
-            again = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k2", checks=C, pause_key=key, answer=phases.GO_ON)
-            self.assertEqual(again["plan"][ask_at]["answer"], phases.GO_ON)
-            self.assertFalse(any(x[0] in ("paint", "refine") for x in painter.log[paints:]))   # 構図から描き直さない
-            self.assertEqual(again["asked"]["phase"], "仕上げ")   # 次に消えない崩れの所でまた聞く
-        # ずっと通らない検品でも固まらず、手を替えた直しのあと、利用者に聞く所で止まる
-        self.assertFalse(got["complete"])
-        self.assertEqual(got["asked"]["phase"], "顔・手・足の下描き")
-        draft = got["history"][-1]
-        self.assertEqual({m["mend"] for m in draft["mends"]}, set(range(1, phases.MENDS + 1)))   # 強さの段を MENDS 回替えた
-        self.assertTrue(all(m["outside"] == 0 for m in draft["mends"]))
-        self.assertEqual([r["phase"] for r in got["history"]], phases.NAMES[:5])
-        self.assertTrue(painter.masks)
-        for m in painter.masks:
-            a = np.asarray(m)
-            self.assertLess((a > 0).mean(), 0.99)
+            C = hand_only_checks(bad_times=phases.MENDS + 1)   # 囲みの直しを MENDS 回しても消えず、描き直しで消える
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+        self.assertTrue(got["complete"])
+        self.assertIsNone(got["asked"])
+        self.assertFalse(any(s["kind"] == "ask" for s in got["plan"]))
+        draft = next(r for r in got["history"] if r["phase"] == "顔・手・足の下描き")
+        boxed = [m for m in draft["mends"] if not m.get("whole")]
+        self.assertEqual({m["mend"] for m in boxed}, set(range(1, phases.MENDS + 1)))   # 強さの段を MENDS 回替えた
+        self.assertTrue(all(m["outside"] == 0 for m in boxed))   # 囲みの直しは外を変えない
+        whole = [m for m in draft["mends"] if m.get("whole")]
+        self.assertTrue(whole and whole[0]["changed"])   # 手を替え尽くしたあとは、この工程だけを描き直した
+        self.assertTrue(any(x[0] == "paint" and x[3] for x in painter.log))   # 絵を土台に描いた（ゼロから描いていない）
 
     def test_confirm_redo_and_words(self):
         asked, answers = [], {2: ["redo", "go"], 5: [("words", "blue ribbon"), "go"]}
@@ -826,7 +811,8 @@ class NoSketchModelTest(unittest.TestCase):
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.log.append(("refine", seed, strength))
-                return image
+                from PIL import ImageChops   # 本物の模型と同じく、種ごとに違う絵を返す（同じ絵を返し続けると描き直しが終わらない）
+                return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 3 + seed % 7))
 
         from atelier.ai import phase_tools as pt
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
@@ -834,8 +820,8 @@ class NoSketchModelTest(unittest.TestCase):
             C, _seen = checks(False)
             got = phases.draw(p, "1girl, red scarf", 1, (64, 64), Path(d), checks=C)
         self.assertTrue(any(x[0] == "refine" for x in p.log), p.log)
-        self.assertFalse(got["complete"])   # 直せない崩れは聞いて止まる（全体の描き重ねを直しとして使わない）
-        self.assertIsNotNone(got["asked"])
+        self.assertTrue(got["complete"])   # 囲みで直せない模型でも聞いて止まらず、工程を描き重ねで描き直して最後まで進む
+        self.assertIsNone(got["asked"])
 
 
 class AtariRedrawTest(unittest.TestCase):
@@ -893,6 +879,29 @@ class AtariRedrawTest(unittest.TestCase):
         self.assertEqual(sum(1 for m in redraws if m["changed"]), 2)
         self.assertTrue(thumb["image"])
         self.assertTrue(any("前の工程の絵を土台に" in m for m in said))
+
+
+    def test_unreadable_body_redraws_that_phase_until_read(self):
+        """体の形で体の点を読めない（検品できない）ときも聞いて止まらず、この工程に入ったときの絵を土台に描き直し、読めたら先へ進む"""
+        painter = Painter()
+        seen = {"body": 0}
+
+        class C(hand_only_checks(bad_times=0)):
+            @staticmethod
+            def body(image, prompt, tags=None):
+                seen["body"] += 1
+                return {"readable": seen["body"] > 2, "bad": [], "avoid": []}   # 2 回目までは読めない
+
+        said = []
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(painter, "1girl, red hair", 5, (64, 96), Path(d) / "k", say=said.append, checks=C)
+        self.assertTrue(got["complete"], said[-4:])
+        self.assertIsNone(got["asked"])
+        self.assertFalse(any(s["kind"] == "ask" for s in got["plan"]))
+        whole = [m for r in got["history"] for m in r["mends"] if m.get("whole")]
+        self.assertTrue(whole)
+        self.assertTrue(all(m["words"] == ["1girl, red hair"] for m in whole))   # 頼みの言葉は変えない
+        self.assertTrue(any("検品できなかった（読めない）" in m for m in said))
 
 
 class UndoneNotOnCanvasTest(unittest.TestCase):

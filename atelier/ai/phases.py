@@ -64,7 +64,7 @@ DIFF_MIN = 0.5       # 前の絵との画素の差の平均（0〜255）がこ�
 MEND = (0.45, 0.55, 0.65, 0.75, 0.85, 0.95)   # 囲みの直しの強さ。変わらなかった・同じ崩れが続いた回ごとに 1 段上げる
 GROW = 12            # 囲みを広げる画素の数（1 段ごと）
 RESTART, GO_ON, REDPEN = "restart", "go", "redpen"   # REDPEN の答えは ("redpen", 囲みの白黒の絵の道)
-MENDS = 3            # 同じ工程で手を替えて囲みを直す回数。消えなければ工程を足し続けずに利用者に聞く   # ask の答え: 構図から描き直す / 残ったまま進む
+MENDS = 3            # 同じ工程で手を替えて囲みを直す回数。消えなければ、その工程を前の工程の絵を土台に描き直す（聞く工程は、絵を土台に描けない模型だけに残る）
 WORDS_NOTE = "模型に渡す言葉: "   # この頭の知らせは会話に出さず、進み具合の欄の詳細にだけ置く（atelier/panels/activity_panel.py）
 GO, REDO, WORDS = "go", "redo", "words"   # 工程の確かめの答え
 
@@ -668,15 +668,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"要る工程 {old}→{new}")
 
     def queue_fix(i, item, flaws, res, k, why=None):
-        """崩れを直す工程とその項目の確かめ直しを差し込む。直せない・手を替え尽くしたら聞く工程を差し込む"""
+        """崩れを直す工程とその項目の確かめ直しを差し込む。囲めない・読めない・手を替え尽くした崩れは、
+        その工程だけを描き直す工程を差し込む（どの工程でも利用者に聞いて止まらない。止めるのは利用者だけ）"""
         old = plan.need()
+        if why is None and items.UNREADABLE in flaws:
+            why = "検品できなかった（読めない）"
         if why is None and not can_fix:
             why = "この模型は囲みの中だけを直せません"
         if why is None and k >= MENDS:
             why = f"{MENDS} 回手を替えて直しても消えませんでした"
-        if why is not None and NAMES[i] in NO_PREVIEW and (can_refine or can_line):
-            # 描かない工程（目的・サムネイル・アタリ）は聞いて止まらない。前の工程の絵を土台に、種を替え強さを上げて描き直す。
-            # 聞いて止まると、検品を通っていないアタリの絵がキャンバスに出た。回数に上限は置かない（止めるのは利用者だけ）
+        if why is not None and (can_refine or can_line):
+            # 描く工程でも描かない工程でも聞いて止まらない。この工程に入ったときの絵（前の工程の絵）を土台に、種を替え強さを上げて
+            # この工程だけを描き直す。聞いて止まると、検品を通っていない絵（アタリなど）で終わった。回数に上限は置かない
             for x in list(plan.steps[plan.pos + 1:]):
                 if x["phase"] == i and x.get("item") == item and x["kind"] in ("mend", "recheck") and x["status"] == "todo":
                     plan.steps.remove(x)
@@ -696,7 +699,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         grew(old)
 
     def redraw_whole(i, item, s, row):
-        """描かない工程の絵を、この工程に入ったときの絵（前の工程の絵）を土台に描き直す。ゼロからは描かない。
+        """工程の絵を、この工程に入ったときの絵（前の工程の絵）を土台に描き直す。ゼロからは描かない。
         k ごとに種を替え、強さを MEND の段で上げる（最後の段からは上げずに種だけ替える）。差が DIFF_MIN 未満なら工程に数えない"""
         nonlocal fixes
         k = int(s.get("k", 0))
