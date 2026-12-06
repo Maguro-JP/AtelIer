@@ -125,6 +125,9 @@ _PARTS = (r"(目|瞳|眉|鼻|口|唇|耳|顔|頬|髪|前髪|髪の毛|頭|首|�
           r"|靴|帽子|背景|空|光|影|表情|ポーズ|向き|線|色)")
 _CHANGE = r"(大きく|小さく|長く|短く|太く|細く|下げ|上げ|曲げ|伸ば|広げ|狭め|開い|閉じ|笑顔に|赤く|青く|白く|黒く|濃く|薄く|消して|足して|変えて|直して|整えて|描き足)"
 _FIX = re.compile(rf"{_PARTS}.{{0,8}}?(を|が|は|の)?.{{0,6}}?{_CHANGE}")
+# 絵の部位の色（「髪の色」「服の色」「背景の色」）。「線の色」は筆の線の色、「背景色」は描く色と対の背景色（swap_colors）として
+# 部位に数えない（どちらも絵ではなく筆の設定の言い方なので、今までどおり筆の色の決まりで読む）
+_PART_COLOR = re.compile(rf"(?!線|色|背景色){_PARTS}の?(色|カラー)")
 _MANY = re.compile(r"(\d+|[０-９]+|[一二三四五六七八九十])\s*枚\s*描")
 _NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
 _REDPEN = re.compile(r"^(赤ペン|赤ペンで)?(囲んだ|囲った|選んだ)(所|ところ|部分|場所)?(の|を|で|だけ)?\s*")
@@ -134,6 +137,16 @@ _QUESTION = re.compile(r"(\?|？|どう(やって|すれば|したら)|どこ|�
 def _num(s: str) -> int:
     s = s.translate(str.maketrans("０１２３４５６７８９", "0123456789"))
     return int(s) if s.isdigit() else _NUM.get(s, 0)
+
+
+def _part_color(text: str) -> bool:
+    """絵の部位の色を、色の名前を付けて変える頼みか（「髪の色を赤にして」）。筆の色の頼み（「色を赤に」「ペンの色を」）は含まない"""
+    from atelier.agent import commands
+    m = _PART_COLOR.search(text or "")
+    if not m:
+        return False
+    rest = text[m.end():]
+    return bool(re.search(r"#[0-9a-fA-F]{6}", rest)) or any(k in rest for k in commands.COLOR_WORDS)
 
 
 def by_rules(text: str) -> Op | None:
@@ -186,6 +199,10 @@ def by_rules(text: str) -> Op | None:
         # 長い語の頭に当たっただけの所を数えない（「ツアーガイドの絵」で案内の幕が出ていた）
         if m and (m.group() not in commands.BY_NAME[name].words or commands.said_as_word(m.group(), body)):
             return Op("command", name)
+    # 絵の部位の色の頼み（「髪の色を赤にして」「服の色を青に変えて」）は、囲み（無ければ絵全体）を直す。
+    # 前は下の筆の色の決まり（と最後の commands の「色を」）に当たり、筆の色だけを変えて「色を赤にしました」と返し、絵は変わらなかった
+    if _part_color(body):
+        return Op("fix", body)
     # 色・太さ
     if re.search(r"(色|カラー)を?.{0,6}(に|へ)(して|変え|替え|$)", body) or re.search(r"^(" + "|".join(commands.COLOR_WORDS) + r")(色)?(に|へ)(して|変え)", body):
         arg = next((k for k in sorted(commands.COLOR_WORDS, key=len, reverse=True) if k in body), "")
@@ -320,6 +337,11 @@ def resolve(text: str, model_op: Op | None) -> Op:
         return rule
     if model_op.kind == "draw" and rule is not None and rule.kind == "fix":
         return rule   # 「右手を下げて」を新しく描く頼みにしない（今の絵が消える）
+    if rule is not None and rule.kind == "fix" and _part_color(text) and (
+            model_op.kind in ("chat", "color") or (model_op.kind == "command" and model_op.arg == "color")):
+        # 「髪の色を赤にして」を模型が筆の色と読んでも、筆の色にしない（筆の色を変えても絵の髪は変わらない）。
+        # 相談と読んだときも、窓の相談の道（commands の「色を」）が筆の色を変えるので、決まりの直しを使う
+        return rule
     return model_op
 
 
