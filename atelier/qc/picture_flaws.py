@@ -27,6 +27,9 @@ TEXT_WORDS = ("text", "logo", "sign", "letter", "word", "title", "caption", "sig
 STREAK_BAND = 0.12         # 左右の端の帯の幅（絵の幅の割合）
 STREAK_TILES = 8           # 端の帯を縦にこの数の区画に分けて見る
 STREAK_SHARE = 0.4         # 区画の画素のうち、横には変わるのに縦にはほとんど変わらない画素がこの割合以上なら縦の筋
+STREAK_SOFT = 7.0          # 当たった画素の横の変化の中央値がこれ未満（ゆるい縁）で、
+STREAK_SPARSE = 0.35       # 列の明るさの山と谷の数が、当たった列 1 本あたりこれ未満（間を空けて並ぶ縁）で、
+STREAK_STILL = 0.035       # 当たった画素の縦の変化と横の変化の比の中央値がこれ以上（縁に沿って陰や質感が変わる）なら背景の物（手すり、窓の枠）
 # 本物の絵では、筋の区画が 0.44〜0.73、窓枠の区画が 0.31 まで、筋の無い絵が 0.26 までだった
 
 EYE_IRIS_SHARE = 0.15      # 目の囲みのうち、瞳らしい画素（暗く色の付いた画素）がこの割合未満なら、点が目に乗っていない
@@ -163,7 +166,9 @@ def stray_text(image) -> dict:
 
 def edge_streaks(image) -> dict:
     """画面の左右の端の、縦に引き伸ばしたような筋。端の帯の中で、横には色が変わるのに縦にはほとんど変わらない画素が
-    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。返すのは {"readable", "boxes", "share"}"""
+    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。割合が境を超えても、ゆるい縁が間を空けて並ぶ
+    区画は背景の物（手すり、窓の枠）として筋にしない（_streak_is_object）。返すのは {"readable", "boxes", "share", "objects"}。
+    share は筋と読んだ区画と境に届かない区画の一番大きい割合、objects は背景の物と読んで外した区画"""
     import numpy as np
     from scipy import ndimage
     g = np.asarray(image.convert("L"), dtype=np.float32)
@@ -175,16 +180,43 @@ def edge_streaks(image) -> dict:
     dy = np.abs(np.diff(g, axis=0))[:, :-1]
     bw = max(4, int(w * STREAK_BAND))
     tile = max(4, (h - 1) // STREAK_TILES)
-    boxes, worst = [], 0.0
+    boxes, objects, worst = [], [], 0.0
     for x0 in (0, w - 1 - bw):
         sx, sy = dx[:, x0:x0 + bw], dy[:, x0:x0 + bw]
         hit = (sx > 1.5) & (sy < 0.4 * sx) & (sy < 1.5)
         for t in range(STREAK_TILES):
-            share = float(hit[t * tile:(t + 1) * tile].mean()) if hit[t * tile:(t + 1) * tile].size else 0.0
+            rows = slice(t * tile, (t + 1) * tile)
+            share = float(hit[rows].mean()) if hit[rows].size else 0.0
+            box = (int(x0), int(t * tile), int(x0 + bw), int(min(h, (t + 1) * tile)))
+            if share >= STREAK_SHARE and _streak_is_object(g[rows, x0:x0 + bw + 1], sx[rows], sy[rows], hit[rows]):
+                objects.append(box)
+                continue
             worst = max(worst, share)
             if share >= STREAK_SHARE:
-                boxes.append((int(x0), int(t * tile), int(x0 + bw), int(min(h, (t + 1) * tile))))
-    return {"readable": True, "boxes": boxes, "share": round(worst, 3)}
+                boxes.append(box)
+    return {"readable": True, "boxes": boxes, "share": round(worst, 3), "objects": objects}
+
+
+def _streak_is_object(g, sx, sy, hit) -> bool:
+    """端の区画の縦に続く横の変化が、背景の物（手すり、窓の枠、柱）の縁か。物の縁は、陰の付いたゆるい坂（横の変化の中央値が
+    STREAK_SOFT 未満）が、棒の幅だけ間を空けて並び（列の明るさの山と谷が、当たった列 1 本あたり STREAK_SPARSE 未満）、
+    縁に沿って陰や質感が少しずつ変わる（縦の変化と横の変化の比の中央値が STREAK_STILL 以上）。描画の筋は、隣の列ごとに色が
+    変わる（山と谷が密）か、くっきりした段（横の変化が大きい）か、上下に同じ色で続く（縦の変化がほとんど無い）。
+    前は縦に続く縁の割合だけを見て、本物の絵の左端の手すりを筋と読み、ならす直しを 3 回かけて 3 回とも戻していた（帳簿 B-180）。
+    分けられない区画（当たった列が無い）は物と読まず、今まで通り筋として扱う"""
+    import numpy as np
+    cols = int((hit.mean(0) > 0.5).sum())
+    if not cols or not hit.any():
+        return False
+    if float(np.median(sx[hit])) >= STREAK_SOFT:
+        return False
+    if float(np.median(sy[hit] / np.maximum(sx[hit], 1e-3))) < STREAK_STILL:
+        return False
+    d = np.diff(g.mean(0))
+    s = np.sign(np.where(np.abs(d) > 0.5, d, 0))
+    s = s[s != 0]
+    turns = int((s[1:] != s[:-1]).sum())
+    return turns / cols < STREAK_SPARSE
 
 
 def eye_colors(image, points: dict) -> dict:
