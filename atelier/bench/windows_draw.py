@@ -4,7 +4,7 @@
 
 Setup.exe で入れたアプリの Python で動かす。手元の Linux で通っても、利用者の Windows では動かないことがあったため、
 描く確かめは Windows を本番にする。順は利用者が踏む順と同じにする。
-1. 初回の取得（Fetcher.run）で、描く部品と絵の模型（Animagine XL 4.0）を取る
+1. 初回の取得（Fetcher.run）で、描く部品と絵の模型（下の MODEL）を取る
 2. 検品の模型（手の模型、タグ読み）を取る
 3. 日本語の頼みを、アプリと同じ経路（Words.to_prompt）で描く言葉に直し、何が模型に渡ったかを残す（prompt.json）
 4. Studio.draw で描く（手の検品と直し、頼んだ物の検品、通らなければ種を変えて描き直す）
@@ -19,7 +19,8 @@ import time
 import traceback
 from pathlib import Path
 
-# 推奨の絵の模型（手・足・顔の崩れと頼みの取りこぼしが少ない）。Actions の入力で別の模型も試せる
+# 描いて確かめる絵の模型。2026-10-26 に選んだ NoobAI XL V-Pred 1.0 は、Windows の実機で描いて確かめるまで目録の点が 0 で、
+# 点の届いた物だけを出す推奨の一覧には入らない（推奨と呼ばない）。Actions の入力で別の模型も試せる
 MODEL = os.environ.get("ATELIER_WINDRAW_MODEL") or "Laxhar/noobai-XL-Vpred-1.0"
 
 

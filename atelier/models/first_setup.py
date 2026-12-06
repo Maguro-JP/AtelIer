@@ -451,9 +451,10 @@ class SetupDialog(QDialog):
             r.setChecked(m.repo == now_image if now_image else best)
             self.image_group.addButton(r)
             self.image_radios[m.repo] = r
-            from atelier.models.catalog import family as fam
+            from atelier.models.manager import license_gist
             from atelier.models.ratings import rating_text
-            meta = f"{rating_text(m)}・{fam(m.family).name}・{m.gb:.0f}GB" + (f"・{m.commercial}" if m.commercial else "")
+            # 札は評価の数 1 つ・大きさ・商用の可否の要点（括弧の前）だけにする。世代の名前とライセンスの符号は利用者に要らない（模型の管理の行と同じ）
+            meta = f"{rating_text(m)}・{m.gb:.0f}GB" + (f"・{license_gist(m)}" if m.commercial else "")
             cards.append((card(r, m.good, meta, has_image(m), best), m.score >= PASS))
         self.sections.append((grid, cards))
 
