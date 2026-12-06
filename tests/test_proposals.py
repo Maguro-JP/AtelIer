@@ -399,7 +399,7 @@ class ProposalsTest(Flow):
 
     def test_proposals_are_drawn_without_inspection(self):
         """案は描くだけで、1 枚ずつの検品と直しをしない（選ばれない案まで検品して直すと、案の数だけ待たされた）。
-        AI モードの 1 枚は今までどおり検品する"""
+        検品は採用のあとに、採用した 1 枚だけに 1 回する。AI モードの 1 枚は今までどおり検品する"""
         from atelier.qc import request_check, sanity
         calls = []
         real_req, real_san = request_check.check, sanity.check
@@ -415,9 +415,10 @@ class ProposalsTest(Flow):
         try:
             self.w.proposal_spin.setValue(3)
             self.draw()
+            self.assertEqual(calls, [])                      # 案の回は検品を呼ばない
             self.pick(ADOPT, 0)
             self.assertEqual(self.paints(), [100, 101, 102])
-            self.assertEqual(calls, [])                      # 案の回も、採用した案の仕上げも検品を呼ばない
+            self.assertEqual(calls, ["頼んだ物", "崩れ"])     # 採用した 1 枚だけを、採用のあとに 1 回検品する
             self.assertFalse(self.w.studio.proposal)         # 回が終わったら元に戻る
             choose(self.w, AI_MODE)
             self.draw()
