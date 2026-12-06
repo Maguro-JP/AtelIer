@@ -52,7 +52,22 @@ jobs:
           BENCH_SEED: "41"
           BENCH_WAYS: phases
           BENCH_REQUIRE_COMPLETE: "1"
-        run: python -u -m atelier.bench.phase_bench precise-out
+        run: |
+          sh tools/llm/setup.sh
+          python - <<'PYTHON'
+          from atelier.ai.engine import Words
+          from atelier.ai.thinker import judge_inventory
+          from atelier.files.paths import use_tools_gen
+
+          words = Words()
+          assert words.ready(), "検品する言葉の模型が見つかりません"
+          assert judge_inventory("a beach by the sea", ["sea", "sofa"], model=words) is not None
+          use_tools_gen()
+          import pieces
+          pieces._owl()
+          assert pieces.ready(), "頼んだ物を探す模型が見つかりません"
+          PYTHON
+          python -u -m atelier.bench.phase_bench precise-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:
