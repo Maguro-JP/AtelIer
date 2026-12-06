@@ -37,8 +37,18 @@ class WorkflowFilesTest(unittest.TestCase):
         d = yaml.safe_load(text)
         steps = d["jobs"]["precise-fast"]["steps"]
         self.assertTrue(any("PySide6" in str(s.get("run", "")) and "libegl1" in str(s.get("run", "")) for s in steps))
-        bench = [s for s in steps if "atelier.bench.phase_bench" in str(s.get("run", ""))][0]
-        self.assertEqual(bench["env"]["QT_QPA_PLATFORM"], "offscreen")
+        # 思考の模型を選ぶ・入れる段も phase_bench を呼ぶので、描く段（fast-out へ書き出す段）を名指しで見る
+        bench = [s for s in steps if "atelier.bench.phase_bench fast-out" in str(s.get("run", ""))]
+        self.assertEqual(len(bench), 1)
+        self.assertEqual(bench[0]["env"]["QT_QPA_PLATFORM"], "offscreen")
+
+    def test_precise_fast_steps_skip_unpicked(self):
+        """選ばれていない組（既定の atarigen）は checkout をしないので、python を呼ぶ段も同じく飛ばす。飛ばさないと
+        置き場の無いまま phase_bench を呼んで、その組が落ちる"""
+        d = yaml.safe_load((WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8"))
+        for s in d["jobs"]["precise-fast"]["steps"]:
+            if "python" in str(s.get("run", "")) or "actions/cache" in str(s.get("uses", "")):
+                self.assertIn("env.PICKED == 'true'", str(s.get("if", "")), s.get("name") or s.get("uses"))
 
 
 if __name__ == "__main__":

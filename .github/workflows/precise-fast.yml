@@ -90,13 +90,16 @@ jobs:
       # 頼んだ制服のスカート・上着まで全部「頼んでいない物」と数え、アプリと違う判定で測っていた（B-178、run 47524766270）。
       # どの模型かは workflow に書かず、アプリの推奨の一覧から決める（phase_bench.words_model）
       - name: 思考の模型を選ぶ
+        if: env.PICKED == 'true'
         id: words
         run: echo "file=$(python -m atelier.bench.phase_bench --words-model | tail -1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
+        if: env.PICKED == 'true'
         with:
           path: ${{ runner.temp }}/llm/gguf
           key: words-${{ steps.words.outputs.file }}
       - name: 思考の模型を入れる
+        if: env.PICKED == 'true'
         env:
           LLM_HOME: ${{ runner.temp }}/llm
           ATELIER_HOME: ${{ runner.temp }}/cd
