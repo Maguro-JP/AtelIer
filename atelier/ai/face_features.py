@@ -36,9 +36,16 @@ def ready() -> bool:
     if _READY:
         return True
     try:
-        from huggingface_hub import try_to_load_from_cache
         from atelier.ai.finishers import _gen
-        _READY = isinstance(try_to_load_from_cache(_gen("edit").SEG_MODEL, "config.json"), str)
+        edit = _gen("edit")
+        # 読み手（edit.parts）が模型を探す置き場と同じ所を見る。huggingface_hub の既定の置き場だけを見ていたので、
+        # 検品の部品の置き場（paths.HUB）に模型があっても「そろっていない」と答え、別の検品が既定の置き場へ取り直すまで
+        # 部位分けが黙って None になった（取りに行った行も落ちた行も出ない。帳簿 B-179）
+        if edit.seg_cache_dir() is not None:
+            _READY = True
+            return True
+        from huggingface_hub import try_to_load_from_cache
+        _READY = isinstance(try_to_load_from_cache(edit.SEG_MODEL, "config.json"), str)
     except Exception:
         return False
     return _READY

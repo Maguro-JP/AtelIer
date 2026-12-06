@@ -118,10 +118,92 @@ class BlameUnreadTest(unittest.TestCase):
         after = {"by_item": {"手": ["手 1: 指が 6 本"]}, "unread": {"透け": "部位分けが無く、脚の所が分かりません"}}
         self.assertEqual(phases._broken_by_mend("手", before, after), [])
 
+    def test_partly_read_before_is_still_blamed(self):
+        # 片目の瞳が見つからず unread に訳があっても、もう片目の崩れが読めていた項目は、悪くなれば今まで通り直しの責任にする
+        before = {"by_item": {"目の光": ["目の光が無い（120）"]}, "unread": {"目の光": "瞳を見つけられない目があります（1 つ）"}}
+        after = {"by_item": {"目の光": ["目の光が無い（120）", "目の光が無い（110）"]}}
+        self.assertEqual(phases._broken_by_mend("水の光", before, after), ["目の光"])
+
+    def test_found_after_unread_is_handed_back(self):
+        # 責任にしない項目（前に読めず、後で崩れが出た物）は、呼び出し側が消さずに確かめるよう名前を返す
+        before = {"by_item": {"目の色": ["左右の目の色が違う（差 67.1）"]},
+                  "unread": {"透け": "部位分けが無く、脚の所が分かりません"}}
+        after = {"by_item": {"目の色": ["左右の目の色が違う（差 67.1）"], "透け": self.SEE}, "unread": {}}
+        self.assertEqual(phases._found_after_unread("目の色", before, after), ["透け"])
+        partly = {"by_item": {"目の光": ["目の光が無い（120）"]}, "unread": {"目の光": "瞳を見つけられない目があります（1 つ）"}}
+        self.assertEqual(phases._found_after_unread("水の光", partly, {"by_item": {"目の光": ["a", "b"]}}), [])
+
     def test_the_mended_item_itself_is_not_listed(self):
         before = {"by_item": {"手": ["手 1: 指が 6 本"]}, "unread": {}}
         after = {"by_item": {"手": ["手 1: 指が 6 本", "手 2: 指が 7 本"]}, "unread": {}}
         self.assertEqual(phases._broken_by_mend("手", before, after), [])
+
+
+class LateFoundFlawKeptTest(unittest.TestCase):
+    """直す前に読めず直した後に測れた崩れ（透け）を、責任にしない代わりに消しもしない（工程を足して確かめ、残れば残った崩れ）。
+    偽の描き手で 1 枚を最後まで描く。端の筋の直しの前は部位分けが無く、後は読めて透けが出る"""
+
+    def test_see_through_found_after_mend_stays_as_left_flaw(self):
+        import numpy as np
+        from tempfile import TemporaryDirectory
+        from PIL import ImageDraw
+        from atelier.qc import picture_flaws as pf
+        from tests import test_phases as tp
+
+        state = {"after": 0}
+
+        def streaks(img):
+            if state["after"] == 0:
+                return {"readable": True, "boxes": [(0, 10, 4, 40)], "share": 0.05}
+            return {"readable": True, "boxes": [], "share": 0.0}
+
+        def parts(img):
+            return None if state["after"] == 0 else np.zeros((img.size[1], img.size[0]), np.uint8)
+
+        def see(img, p):
+            if p is None:
+                return {"readable": False, "reason": "部位分けが無く、脚の所が分かりません"}
+            return {"readable": True, "bad": True, "run": 30, "box": (0, 10, 4, 40)}
+
+        def smooth(img, boxes):
+            state["after"] += 1
+            out = img.copy()
+            ImageDraw.Draw(out).rectangle([0, 10, 3, 40], fill=(120, 120, 200))
+            return out, 1
+
+        class Checks:
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+            @staticmethod
+            def body(image, prompt, tags=None):
+                return {"readable": True, "bad": [], "avoid": []}
+
+            @staticmethod
+            def points(image):
+                w, h = image.size
+                return {"readable": True, "points": {
+                    "left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15), "nose": (w * .5, h * .18),
+                    "left_ear": (w * .4, h * .15), "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+            @staticmethod
+            def pose(image):
+                return {"readable": True, "bad": [], "map": image}
+
+            @staticmethod
+            def hands(image, prompt):
+                return {"readable": True, "bad": [], "hands": []}
+
+        said = []
+        with mock.patch.object(pf, "edge_streaks", streaks), mock.patch.object(pt, "parts", parts), \
+                mock.patch.object(pf, "see_through", see), mock.patch.object(pt, "smooth_streaks", smooth), \
+                TemporaryDirectory() as d:
+            got = phases.draw(tp.Painter(), "1girl, red scarf", 7, (64, 96), Path(d) / "k", say=said.append, checks=Checks)
+        self.assertEqual(state["after"], 1)   # 端の筋の直しが 1 回だけ掛かった（透けを訳に戻されていない）
+        self.assertFalse([x for x in said if "の直しで「透け」が壊れたので" in x])
+        self.assertFalse(got["complete"])
+        self.assertTrue(any("透けている所がある" in f for f in got["left"]), got["left"])
 
 
 if __name__ == "__main__":
