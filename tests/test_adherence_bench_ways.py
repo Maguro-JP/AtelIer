@@ -125,7 +125,7 @@ class AdherenceBenchWays(unittest.TestCase):
         from atelier.ai import omakase
         from atelier.models.catalog import image_model
         have = [image_model(REPO)]
-        no_flaws = lambda image, prompt: {"readable": True, "bad": [], "regions": [], "detail": [], "notes": []}   # noqa: E731
+        no_flaws = lambda image, prompt, **kw: {"readable": True, "bad": [], "regions": [], "detail": [], "notes": []}   # noqa: E731
         with mock.patch.object(omakase, "_default_check", no_flaws), mock.patch("atelier.ai.choose.installed_images", lambda: have):
             self._app(lambda s: setattr(s, "image_auto", True))   # 絵の模型の「おまかせ」
             app = list(FakePainter.sent)

@@ -28,7 +28,7 @@ from atelier.panels.ai_panel import STYLE_TAGS  # noqa: E402
 from tests.test_draw import FakeWords  # noqa: E402
 from tests.test_phases import Painter, hand_only_checks  # noqa: E402
 
-LINE_FINISH = ["目的", "サムネイル", "アタリ", "線画", "線の仕上げ"]   # 前の版が作風「アニメ」の絵を描いた工程
+LINE_FINISH = ["目的", "ラフ画", "アタリ", "線画", "線の仕上げ"]   # 作風「アニメ」の絵を線画の頼みとして描いた工程（前の版の工程の数と同じ 5）
 NO_GAP = {"readable": True, "gap": 0.0}   # 外の輪郭の途切れは無い（線の検品で工程が増えないように）
 OLD_LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")
 
