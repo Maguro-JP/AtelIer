@@ -126,3 +126,16 @@ def guides(image, paths, masses):
     strokes = [sh.stroke("color_pencil", (49, 104, 176), width, pts, name, w, h,
                          low=0.67, high=0.91) for pts, name in lines if len(set(pts)) > 1]
     return strokes, horizon
+
+
+def pen_reference(base, draft):
+    """Preserve the source edges and reinforce only ink supported by the draft."""
+    import numpy as np
+    from PIL import Image
+    from atelier.ai import phase_tools as pt
+
+    detail = pt.rough_from(base).convert("L").resize(draft.size)
+    source_ink = 255 - np.asarray(detail, dtype=np.float32)
+    draft_ink = 255 - np.asarray(draft.convert("L"), dtype=np.float32)
+    ink = source_ink + 0.22 * np.minimum(source_ink, draft_ink)
+    return Image.fromarray(np.clip(255 - ink, 0, 255).round().astype(np.uint8)).convert("RGB")
