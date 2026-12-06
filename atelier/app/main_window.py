@@ -809,6 +809,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.mode_ask_action.toggled.connect(lambda on: self.layout_store.setValue("mode/ask", int(on)))
         from PySide6.QtWidgets import QMenu
         self.ai_menu = QMenu("AI", self)   # 窓を親にして作る（文字だけで足すと、作り直しの知らせの前に消えていた）
+        # 項目の説明（検品する、Civitai から探す…など）はカーソルを合わせたときに出す。既定の QMenu は出さない
+        self.ai_menu.setToolTipsVisible(True)
         self.menuBar().addMenu(self.ai_menu)
         # 開くたびに手元の模型を数え直してから作る。開いている間に変わった分は、閉じたあとに作り直す
         self.ai_menu.aboutToShow.connect(self._open_ai_menu)

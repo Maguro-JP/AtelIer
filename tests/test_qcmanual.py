@@ -76,7 +76,11 @@ class QcManualTest(unittest.TestCase):
         top = {a.text(): a.menu() for a in self.w.menuBar().actions()}
         self.assertNotIn("検品する", [a.text() for a in top["編集"].actions()])
         acts = top["AI"].actions()
-        [a for a in acts if a.text() == "検品する"][0].trigger()
+        inspect = [a for a in acts if a.text() == "検品する"][0]
+        # 移した先でも、何をするかの説明がカーソルを合わせたときに出る（編集のメニューでは出ていた）
+        self.assertTrue(top["AI"].toolTipsVisible())
+        self.assertIn("手・足・顔", inspect.toolTip())
+        inspect.trigger()
         self.settle()
         pen = self.w.canvas.redpen
         self.assertEqual(len(pen.marks), 1, self.said)
