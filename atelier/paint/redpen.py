@@ -33,11 +33,20 @@ class RedPen(QGraphicsItem):
         self.focus = 0   # 指示を見せる印の番号（カーソルを合わせた・欄で選んだ印だけ。札を出しっぱなしにすると絵が隠れる）
         self.drawing: list[QPointF] | None = None
         self.size = (0, 0)
-        self.undone: list[tuple] = []   # 元に戻した印（やり直すで戻す）
-        # 印の操作の並び。("add",) は足した印、("rm", 番号, 点, 指示, 形) は 1 つずつ消した印、
-        # ("fix", 使った印の数, レイヤーを置いたか) は AI の直し（直前の「使った印の数」個の rm が、直しで消した印）。
+        # 元に戻した操作（やり直すで戻す）。どれも最後の値に、その時の絵のやり直すの一番上の番号（_at(1)）を持つ
+        self.undone: list[tuple] = []
+        # 印の操作の並び。("add", …) は足した印、("rm", 番号, 点, 指示, 形, 続き, …) は 1 つずつ消した印、
+        # ("many", [(番号, 点, 指示, 形, 隠す), …], 続き, …) はまとめて消した印（AI の直しに使った印）、
+        # ("clear", 印, 指示, 形, 隠す, 続き, …) は全部消した印、("text", 番号, 前の指示, …) は書き直した指示。
+        # どれも最後の値に、その時の絵の元に戻すの一番上の番号（_at(0)）を持つ。
+        # 続き（True）は、すぐ下の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作であること（joined）。
         # 元に戻すは最後の操作を戻す。前は最後の印を外すだけで、消した印は戻らず、残っていた別の印まで消えた
         self.ops: list[tuple] = []
+        # 絵の元に戻す・やり直すの一番上の番号（無ければ None）を返す。キャンバスが渡す。
+        # 印の操作と絵の操作を 1 つの並びにし、新しい方から戻すため、操作ごとにその時の一番上の番号を覚える。
+        # 絵の記録そのもの（レイヤーの絵を持つ）を覚えると、元に戻すのメモリの上限で捨てた記録まで握り続けた
+        self.where = None
+        self.cut = None   # 新しい印の操作で、絵のやり直すの先を切る（キャンバスが渡す。1 つの並びなので、印の後に前の絵の操作をやり直さない）
         self.on_change = None   # 印が増えた・消えたときに呼ぶ（レイヤーの欄に「赤ペン」を出し入れする）
         self.setZValue(1e9 - 2)
         self.setAcceptHoverEvents(True)
@@ -63,9 +72,16 @@ class RedPen(QGraphicsItem):
             self.hidden[n - 1] = hidden
             self.update()
 
-    def set_text(self, n: int, note: str):
+    def set_text(self, n: int, note: str, keep_undone: bool = False, record: bool = True):
+        """番号 n（1 から）の印の指示を書き直す。元に戻すで前の指示に戻る。
+        record=False は、足したばかりの印に最初の指示を書くとき（印を足す操作に含め、元に戻す 1 回で印と指示を消す）"""
         if 1 <= n <= len(self.texts):
+            old = self.texts[n - 1]
             self.texts[n - 1] = note.strip()
+            if self.texts[n - 1] != old and record:
+                if not keep_undone:
+                    self._new_op()
+                self.ops.append(("text", n, old, self._at(0)))
             self.update()
 
     def shown(self) -> list[int]:
@@ -103,8 +119,8 @@ class RedPen(QGraphicsItem):
         self.texts.append("")
         self.shapes.append(path)
         self.hidden.append(False)
-        self.undone.clear()
-        self.ops.append(("add",))
+        self._new_op()
+        self.ops.append(("add", self._at(0)))
         self.update()
         self._changed()
         return len(self.marks)
@@ -120,37 +136,99 @@ class RedPen(QGraphicsItem):
 
     def end(self):
         self.drawing = None
-        self.undone.clear()
-        self.ops.append(("add",))
+        self._new_op()
+        self.ops.append(("add", self._at(0)))
         self.update()
         self._changed()
+
+    def drop(self):
+        """描きかけの印を、印にせずに捨てる（押しただけの点。ダブルクリックの 1 回目など）。
+        操作として覚えず、元に戻す・やり直すの控えにも触らない。前は印として足してから元に戻して外していたので、
+        外した点がやり直すの控えに残り、やり直すで印にしなかった点が印として出た（ペンタブの離す処理でも同じ）"""
+        if self.drawing is not None and self.marks and self.marks[-1] is self.drawing:
+            self._fill_shapes()
+            self.marks.pop()
+            self.texts.pop()
+            self.shapes.pop()
+            if self.hidden:   # begin が 1 つ足している
+                self.hidden.pop()
+            self.drawing = None
+            self.update()
+            self._changed()   # 描いている間にレイヤーの欄を出し直していても、捨てた点の行を残さない
+        self.drawing = None
+
+    def _new_op(self):
+        """新しい印の操作の前に呼ぶ。元に戻した印の控えと、絵のやり直すの先を切る（印と絵の操作は 1 つの並び）"""
+        self.undone.clear()
+        if self.cut is not None:
+            self.cut()
 
     def _changed(self):
         if self.on_change is not None:
             self.on_change()
 
-    def end_fix(self, used: int, placed: bool):
-        """AI の直しを 1 つの操作として並びに積む。used は直しのあとに remove で消した印の数、placed は直しのレイヤーを
-        絵の履歴に積んだか。直しのあとも赤ペンの道具のままなので、Ctrl+Z は先にこの並びを戻す。直しで消した印の rm を
-        そのまま残すと、Ctrl+Z で消した印が 1 つずつ戻り、次に直す前に描いた印が外れ、直しのレイヤーはそのあとまで外れなかった"""
-        if used or placed:
-            self.ops.append(("fix", used, placed))
+    def _at(self, k: int):
+        """絵の元に戻す（k=0）・やり直す（k=1）の今の一番上の番号"""
+        return self.where()[k] if self.where is not None else None
+
+    def ahead(self) -> bool:
+        """最後の印の操作が、絵の元に戻すの一番上より新しいか（元に戻すで先に戻すのは印か）"""
+        top = self._at(0)
+        return bool(self.ops) and (top is None or self.ops[-1][-1] == top)
+
+    def redo_ahead(self) -> bool:
+        """最後に元に戻した印の操作が、絵のやり直すの一番上より新しいか（やり直すで先に戻すのは印か）"""
+        top = self._at(1)
+        return bool(self.undone) and (top is None or self.undone[-1][-1] == top)
+
+    def joined(self) -> bool:
+        """最後の印の操作が、すぐ下の絵の操作と合わせて 1 つの操作か（直しのレイヤーを置いて印を消した操作。
+        元に戻す 1 回で、印を戻して直しのレイヤーも外す）"""
+        return bool(self.ops) and self.ops[-1][0] in ("rm", "many", "clear") and self.ops[-1][-2] is True
+
+    def redo_joined(self) -> bool:
+        """最後に元に戻した印の操作が、絵の操作と合わせて 1 つの操作か（やり直す 1 回で、直しのレイヤーを戻して印も消す）"""
+        return bool(self.undone) and self.undone[-1][0] in ("remove", "remove_many", "clear") and self.undone[-1][-2] is True
 
     def undo(self) -> bool:
-        """最後の操作を戻す。1 つずつ消した直後なら消した印を戻し、そうでなければ最後の印を外す（やり直すで戻せる）。
-        AI の直しは、直しで消した印をまとめて戻し、直しのレイヤーがあれば False を返して、同じ 1 回の Ctrl+Z で
-        絵の履歴からもレイヤーを外させる（Canvas.undo）"""
-        last = self.ops.pop() if self.ops else ("add",)
-        if last[0] == "fix":
-            _k, used, placed = last
-            for _ in range(used):
-                if not self.ops or self.ops[-1][0] != "rm":
-                    break
-                self.undo()
-            self.undone.append(last)
-            return not placed
+        """最後の操作を戻す。1 つずつ消した・全部消した直後なら消した印を戻し、指示を書き直した直後なら前の指示に戻し、
+        そうでなければ最後の印を外す（やり直すで戻せる）"""
+        last = self.ops.pop() if self.ops else ("add", None)
+        if last[0] == "text":
+            _k, n, old, _a = last
+            if 1 <= n <= len(self.texts):
+                self.undone.append(("text", n, self.texts[n - 1], self._at(1)))
+                self.texts[n - 1] = old
+            self.update()
+            self._changed()
+            return True
+        if last[0] == "clear":
+            _k, marks, texts, shapes, hidden, join, _a = last
+            self._fill_shapes()
+            while len(self.hidden) < len(self.marks):
+                self.hidden.append(False)
+            self.marks[:0], self.texts[:0], self.shapes[:0], self.hidden[:0] = marks, texts, shapes, hidden
+            self.undone.append(("clear", join, self._at(1)))
+            self.update()
+            self._changed()
+            return True
+        if last[0] == "many":   # 直しに使った印をまとめて戻す（番号の小さい方から元の所へ入れ直す）
+            _k, gone, join, _a = last
+            self._fill_shapes()
+            while len(self.hidden) < len(self.marks):
+                self.hidden.append(False)
+            for n, pts, note, shape, hid in gone:
+                n = min(n, len(self.marks) + 1)
+                self.marks.insert(n - 1, pts)
+                self.texts.insert(n - 1, note)
+                self.shapes.insert(n - 1, shape)
+                self.hidden.insert(n - 1, hid)
+            self.undone.append(("remove_many", [g[0] for g in gone], join, self._at(1)))
+            self.update()
+            self._changed()
+            return True
         if last[0] == "rm":
-            _k, n, pts, note, shape = last
+            _k, n, pts, note, shape, join, _a = last
             n = min(n, len(self.marks) + 1)
             self._fill_shapes()
             self.marks.insert(n - 1, pts)
@@ -159,13 +237,14 @@ class RedPen(QGraphicsItem):
             while len(self.hidden) < len(self.marks) - 1:
                 self.hidden.append(False)
             self.hidden.insert(n - 1, False)
-            self.undone.append(("remove", n))
+            self.undone.append(("remove", n, join, self._at(1)))
             self.update()
             self._changed()
             return True
         if not self.marks:
             return False
-        self.undone.append((self.marks.pop(), self.texts.pop(), self.shapes.pop() if self.shapes else None))
+        self._fill_shapes()
+        self.undone.append(("add", self.marks.pop(), self.texts.pop(), self.shapes.pop(), self._at(1)))
         self.hidden.pop()
         self.update()
         self._changed()
@@ -174,43 +253,100 @@ class RedPen(QGraphicsItem):
     def redo(self) -> bool:
         if not self.undone:
             return False
-        if self.undone[-1] and self.undone[-1][0] == "fix":   # 戻した直しをもう一度: 使った印を消し、レイヤーは絵の履歴が戻す
-            last = self.undone.pop()
-            _k, used, placed = last
-            for _ in range(used):
-                if not self.undone or self.undone[-1][0] != "remove":
-                    break
-                self.redo()
-            self.ops.append(last)
-            return not placed
-        if self.undone[-1] and self.undone[-1][0] == "remove":   # 戻した「1 つ消す」をもう一度消す
-            _k, n = self.undone.pop()
-            undone = list(self.undone)
-            self.remove(n)
-            self.undone = undone
+        kind = self.undone[-1][0]
+        if kind == "remove":   # 戻した「1 つ消す」をもう一度消す
+            _k, n, join, _a = self.undone.pop()
+            self.remove(n, keep_undone=True, join=join)
             return True
-        pts, note, *rest = self.undone.pop()
-        self.ops.append(("add",))
+        if kind == "remove_many":   # 戻した直しの印の片付けをもう一度する
+            _k, nums, join, _a = self.undone.pop()
+            self.remove_many(nums, keep_undone=True, join=join)
+            return True
+        if kind == "clear":    # 戻した「全部消す」をもう一度消す
+            _k, join, _a = self.undone.pop()
+            self.remove_all(keep_undone=True, join=join)
+            return True
+        if kind == "text":     # 戻した指示の書き直しをもう一度書く
+            _k, n, note, _a = self.undone.pop()
+            self.set_text(n, note, keep_undone=True)
+            self._changed()
+            return True
+        _k, pts, note, shape, _a = self.undone.pop()
+        self._fill_shapes()
+        self.ops.append(("add", self._at(0)))
         self.marks.append(pts)
         self.texts.append(note)
-        self.shapes.append(rest[0] if rest else None)
+        self.shapes.append(shape)
         self.hidden.append(False)
         self.update()
         self._changed()
         return True
 
-    def remove(self, n: int):
-        """番号 n（1 から）の印だけを消す。元に戻すで戻せる"""
+    def remove(self, n: int, keep_undone: bool = False, join: bool = False):
+        """番号 n（1 から）の印だけを消す。元に戻すで戻せる。
+        新しい操作なので、元に戻した印の控えを切る（keep_undone はやり直すで消し直すとき）。
+        切らないと、1 つ消したあとのやり直すで、前に元に戻した印が戻った。
+        join は、直前の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作にするとき"""
         if 1 <= n <= len(self.marks):
+            if not keep_undone:
+                self._new_op()
             self._fill_shapes()
-            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1)))
+            self.ops.append(("rm", n, self.marks.pop(n - 1), self.texts.pop(n - 1), self.shapes.pop(n - 1), join, self._at(0)))
             if n - 1 < len(self.hidden):   # 隠す印の並びが短いときに消すと、ここで落ちていた
                 self.hidden.pop(n - 1)
             self.focus = 0
             self.update()
             self._changed()
 
+    def remove_many(self, numbers, keep_undone: bool = False, join: bool = False):
+        """番号（1 から）の印をまとめて消し、1 つの操作として覚える（AI の直しに使った印の片付け）。
+        元に戻す 1 回で消した印が指示ごと元の所へ戻り、やり直すでまた消える。隠した印など、渡さなかった印には触らない。
+        1 つずつ remove すると元に戻すが印 1 つずつになり、直しのレイヤーと合わせて 1 回で戻せなかった。
+        join は、直前の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作にするとき"""
+        nums = sorted({n for n in numbers if 1 <= n <= len(self.marks)})
+        if not nums:
+            return
+        if not keep_undone:
+            self._new_op()
+        self._fill_shapes()
+        while len(self.hidden) < len(self.marks):
+            self.hidden.append(False)
+        gone = [(n, self.marks[n - 1], self.texts[n - 1], self.shapes[n - 1], self.hidden[n - 1]) for n in nums]
+        for n in reversed(nums):   # 後ろから消して、まだ消していない印の番号をずらさない
+            self.marks.pop(n - 1)
+            self.texts.pop(n - 1)
+            self.shapes.pop(n - 1)
+            self.hidden.pop(n - 1)
+        self.ops.append(("many", gone, join, self._at(0)))
+        self.focus = 0
+        self.update()
+        self._changed()
+
+    def remove_all(self, keep_undone: bool = False, join: bool = False):
+        """印を全部消す（利用者の「赤ペンの印を全部消す」）。1 つの操作として覚え、元に戻すで印と指示が全部戻り、
+        やり直すでまた消える。前は clear で消していたので元に戻すの記録が無く、元に戻すが代わりに絵の操作を戻していた。
+        join は、直前の絵の操作（直しのレイヤーを置いた操作）と合わせて 1 つの操作にするとき"""
+        if not self.marks:
+            return
+        self._fill_shapes()
+        while len(self.hidden) < len(self.marks):
+            self.hidden.append(False)
+        if not keep_undone:
+            self._new_op()
+        self.ops.append(("clear", list(self.marks), list(self.texts), list(self.shapes), list(self.hidden), join, self._at(0)))
+        self.marks.clear()
+        self.texts.clear()
+        self.shapes.clear()
+        self.preview = None
+        self.hidden.clear()
+        self.focus = 0
+        self.drawing = None
+        self.update()
+        self._changed()
+
     def clear(self):
+        """絵を替えたときに印を捨てる。元に戻すの記録も残さない（前の絵の印を新しい絵の上で戻さないため）。
+        利用者が押す「全部消す」は remove_all"""
         self.ops.clear()
         self.marks.clear()
         self.texts.clear()

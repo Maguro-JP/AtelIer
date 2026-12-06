@@ -78,9 +78,13 @@ class ReplaceUndoMarksTest(unittest.TestCase):
         self.assertEqual(self.w.canvas.size_px(), b_size)
         self.assertEqual(self.w._files_now(), files_b)
         self.mark("B の指示")
-        self.w.canvas.set_tool("pen")   # 赤ペンのままだと、元に戻すが印の取り消しに回る
+        self.w.canvas.set_tool("pen")
+        # 赤ペンの印の操作は絵の操作と 1 つの並びで、どの道具でも新しい方から戻す。絵 B の指示の書き直しと印を先に戻す
+        self.press("undo", b_size, [""], files_b)
+        self.press("undo", b_size, [], files_b)
         self.press("undo", (30, 20), ["A の指示"], files_a)
-        self.press("redo", b_size, ["B の指示"], files_b)
+        # やり直すで戻る絵 B は、元に戻す前の形（B の印はその前に戻してあるので無い）
+        self.press("redo", b_size, [], files_b)
         self.press("undo", (30, 20), ["A の指示"], files_a)
 
     def check_kept_after_leaving(self):

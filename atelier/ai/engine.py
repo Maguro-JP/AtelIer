@@ -2441,13 +2441,14 @@ class Studio:
                 if getattr(self, "proposal", False):
                     # 案を並べて選ぶ回（Select モード）。選ばれない案まで 1 枚ずつ検品して直すと、案の数だけ待つことになる。
                     # 案は描くだけにし、直しは採用したあとに利用者が赤ペンで頼む（選ぶ → 赤ペン → また選ぶ、がこの描き方の流れ）
-                    asked = odd = {"readable": False}
+                    asked = odd = hand = {"readable": False}
                     left, self.hand_rounds = [], []
                     redraws.append({"seed": s_k, "bad": []})
                     best = (image, [], s_k)
                     break
                 plan.enter("検品")
-                # サボり（色だけ・ぼかしだけ・ノイズだけの絵）は知らせて記録するだけ。描き直しの理由には入れない
+                # サボり（色だけ・ぼかしだけ・ノイズだけの絵）は描き直しの理由には入れないが、残った崩れとして合否に入れる
+                # （下の left）。前は知らせるだけで、描けない所をぼかしでごまかした絵が通った絵として保存されていた
                 lazy = director.slack(image)
                 if lazy["bad"]:
                     say("担当編集者: " + "、".join(lazy["bad"]) + "（記録だけ。直すときは赤ペンか描き直しで）")
@@ -2455,48 +2456,23 @@ class Studio:
                 # 検品は最低限の確認として 1 回だけ。崩れが見つかっても、ここでは直さない（精密な直しは
                 # Pro モードの工程と、利用者が赤ペンで頼む直しの仕事）。直しと検品をここで繰り返すと、
                 # 崩れが消えない頼みで何度も繰り返し、一発の速さが無くなり、完走もしなかった
-                from atelier.qc import request_check as requestcheck
-                from atelier.qc import sanity
-
                 def check_image(img):
-                    """頼んだ物と崩れを検品して、残った崩れを返す。(asked, odd, left)"""
-                    asked = requestcheck.check(img, asked_prompt)
-                    left = []
-                    if asked["readable"]:
-                        say(requestcheck.summary(asked))
-                        left += [f"描かれていない: {m}" for m in asked["missing"]]
-                        missing_all.extend(m for m in asked["missing"] if m not in missing_all)
-                        extras = requestcheck.counted_extras(asked)   # 頼んでいない物は全部数える（判断できなかった物も突き合わせのまま）
-                        left += [f"頼んでいない: {e}" for e in extras]
-                        unasked.extend(e for e in extras if e not in unasked)
-                        # 棚卸しで見つけた、見張り表に無い頼んでいない物も、頼んでいない物と同じく数えて描かない物に足す
-                        inv = requestcheck.counted_inventory(asked)
-                        left += [f"頼んでいない: {e}" for e in inv]
-                        unasked.extend(e for e in inv if e not in unasked)
-                        # 物の重複は頼んでいない物とは別に数える。タグの形の物だけを描かない物に足す
-                        dups = requestcheck.counted_duplicates(asked)
-                        left += [f"物の重複: {e}" for e in dups]
-                        unasked.extend(e for e in asked.get("duplicates_avoid", []) if e not in unasked)
-                        # 架空の物（タガーが知らない頼んだ物で、検出器が探して見つからなかった物）は描かれていない物として数える
-                        fict = requestcheck.counted_fictional(asked)
-                        left += [f"架空の物が描かれていない: {e}" for e in fict]
-                        missing_all.extend(m for m in fict if m not in missing_all)
-                        # 頼んでいない 2 人目と、基準の体から外れた体は、描かない物に足す
-                        left += [f"人数が違う: {p}" for p in asked.get("people", [])]
-                        left += list(asked.get("body", []))
-                        unasked.extend(w for w in ("multiple girls", "2girls", "multiple views")
-                                       if asked.get("people") and w not in unasked)
-                        unasked.extend(b.split("（")[1].rsplit(" ", 1)[0] for b in asked.get("body", []) if "（" in b
-                                       and b.split("（")[1].rsplit(" ", 1)[0] not in unasked)
-                    # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色。手・足・顔の枠の外の崩れ（atelier/qc/sanity.py）
-                    odd = sanity.check(img, asked_prompt, tags=asked.get("read") if asked["readable"] else None)
-                    say(sanity.summary(odd))
-                    left += odd["bad"]
-                    unasked.extend(w for w in odd["avoid"] if w not in unasked)
-                    return asked, odd, left
+                    """頼んだ物と崩れ（手・足・顔を含む）を検品して、残った崩れを返す。(asked, odd, hand, left)"""
+                    asked, odd, left = self._check_once(img, asked_prompt, say, unasked, missing_all)
+                    # 手・足・顔（atelier/qc/hand_check.py）も合否に入れる。指は毎回数え、形の読めない手・足・顔も崩れに数える。
+                    # 前は保存のあとの _inspect で 1 回測るだけで合否にも学びの記録にも入らず、6 本指の絵が通った絵になっていた。
+                    # _hand_check は測った結果を覚えるので、保存のあとの _inspect は同じ絵を測り直さない
+                    try:
+                        hand = self._hand_check(img, asked_prompt)
+                    except Exception as e:   # 検品で落ちても描いた絵は渡す。読めなかった検品として覚え、_inspect で測り直さない
+                        hand = {"readable": False, "bad": [], "hands": [], "reason": f"検品で止まりました（{e}）"}
+                        self._hand_memo = (getattr(self, "_hand_memo", None) or []) + [(img, asked_prompt, hand)]
+                    left += list(hand.get("bad", []))
+                    return asked, odd, hand, left
 
                 left, self.hand_rounds = [], []
-                asked, odd, left = check_image(image)
+                asked, odd, hand, left = check_image(image)
+                left = list(lazy["bad"]) + left
                 # ここで直さない。検品で見つけた崩れは、残った崩れとして記録して渡す（直しは Pro モードと赤ペンの仕事）
                 redraws.append({"seed": s_k, "bad": left})
                 if best is None or len(left) < len(best[1]):
@@ -2510,7 +2486,8 @@ class Studio:
             # 検品できなかった絵（部品が無い、止めてある）は、崩れが無いのではなく見ていないだけなので、通ったことにしない。
             # hand_rounds は直しの記録であって、検品が走った条件ではない。前は hand_rounds を条件にしていたので、
             # 直しが呼ばれない描く流れでは checked が常に偽になり、通った絵も「検品できなかった」になっていた
-            checked = asked["readable"] and odd["readable"]
+            # 手・足・顔の検品が読めなかった絵（部品が無い、手を読めなかった）も、通ったことにしない（おまかせと 2 段の流れと同じ決まり）
+            checked = asked["readable"] and odd["readable"] and bool(hand.get("readable"))
             if left:   # 通らなかった絵を、出来た絵として渡さない。残った崩れを先に見せる
                 say("検品を通らなかったので、この絵で終わります（途中）。残った崩れ: " + "、".join(left[:5]))
             elif getattr(self, "proposal", False):
@@ -2520,9 +2497,12 @@ class Studio:
             plan.finish(f"残った崩れ {len(left)} 件" if left else "保存しました", passed=checked and not left)
             if not getattr(self, "proposal", False):   # 案は描くだけで検品しない決まりなので、通った・通らないを書かない
                 self.last_passed, self.last_left = bool(checked and not left), list(left)
+            # 案には、頼んだ物の検品に使う言葉（頼みの言葉だけ）も残す。案は検品しないので、採用したあとの検品（inspect_adopted）が
+            # AI モードと同じ言葉で頼んだ物を見られるように（描く言葉には足した背景・作風が入っていて、頼みではない）
+            asked_meta = {"asked": asked_prompt} if getattr(self, "proposal", False) else {}
             path = self._save(image, seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style, model=self.painter.model,
                                                 hand_rounds=getattr(self, "hand_rounds", []), redraws=redraws, passed=checked and not left,
-                                                director=plan.record()))
+                                                director=plan.record(), **asked_meta))
             self._learn(path, text, asked_prompt, left, missing_all, checked and not left, explored, style=style,
                         size=getattr(image, "size", None))
             if not getattr(self, "proposal", False):
@@ -2624,6 +2604,38 @@ class Studio:
         keep = {k: v for k, v in meta.items() if k != "proposal"}
         new = self._save(out, seed, dict(keep, size=list(size), finished_from=str(path), finish_note=note), tag="-finish")
         return new, note
+
+    def inspect_adopted(self, path, on_status=None) -> dict:
+        """採用した案（仕上げた絵）を、AI モードの 1 枚と同じ検品（頼んだ物・体の数と目・手と指）に 1 回だけ通す。
+        返すのは {"left": 残った崩れ, "checked": 3 つの検品がどれも走ったか, "hands": 手と指の検品の結果}。
+        案は描くだけで検品しない（選ばれない案まで検品すると、案の数だけ待つ）ので、検品は採用した 1 枚にここで掛ける。
+        仕上げは絵全体に描き重ねて新しい絵を作るので、案ではなく仕上げた絵を見る（描き重ねで出た崩れを見逃さない）。
+        ここでは直さない（AI モードと同じく 1 回。直しは採用のあとに赤ペンで頼む）。検品で落ちても採用した絵は渡し、
+        検品できなかったと返す（崩れが無いことにはしない）"""
+        from PIL import Image
+        from atelier.ai import finishers
+        say = on_status or (lambda msg: None)
+        path = Path(path)
+        meta = finishers.embedded(path)
+        asked_prompt = meta.get("asked") or meta.get("prompt") or ""   # 前の版で描いた案は頼みの言葉が無いので、描く言葉で見る
+        say("採用した絵を検品しています")
+        left, checked = [], False
+        try:
+            with Image.open(path) as im:
+                image = im.convert("RGB")
+            asked, odd, left = self._check_once(image, asked_prompt, say, [], [])
+            checked = bool(asked.get("readable") and odd.get("readable"))
+        except Stopped:
+            raise
+        except Exception as e:   # noqa: BLE001  検品で落ちても、採用した絵は渡す
+            say(f"検品で止まりました（{explain(e)}）")
+        self._inspect(path, say)
+        hands = self.last_check
+        if not isinstance(hands, dict) or hands.get("reason"):
+            # 手と指の検品が部品の無さや例外で走らなかった（reason がある）絵は、手と指を見ていないだけで崩れが無いのではない。
+            # 頼んだ物と体の数と目を読めても「検品できた」にしない（崩れ 0 件として「キャンバスに出しました」で渡していた）
+            checked = False
+        return {"left": left, "checked": checked, "hands": hands}
 
     def _swap_painter(self, m, say=lambda msg: None):
         """絵の模型を替える。前の模型は降ろしてから読み、禁止ワードは引き継ぐ"""
@@ -2975,6 +2987,47 @@ class Studio:
     STALL = 3          # 続けて崩れが減らなかった回がこれだけ続いたら、手を替え尽くしたとして止める（atelier/ai/stall.py）
 
     HAND_MEMO = 4   # 手の検品の結果を覚えておく絵の数（描き終えたあとの検品で、渡す絵を測り直さないため）
+
+    def _check_once(self, img, asked_prompt: str, say, unasked: list, missing_all: list):
+        """頼んだ物と崩れを 1 回だけ検品して、残った崩れを返す。(asked, odd, left)。頼んでいない物は unasked に、
+        描かれていない物は missing_all に足す。AI モードの 1 枚と、Select モードで採用した 1 枚（inspect_adopted）で同じ検品を使う
+        （別々に書くと、片方だけに検品が足されて食い違う）"""
+        from atelier.qc import request_check as requestcheck
+        from atelier.qc import sanity
+        asked = requestcheck.check(img, asked_prompt)
+        left = []
+        if asked["readable"]:
+            say(requestcheck.summary(asked))
+            left += [f"描かれていない: {m}" for m in asked["missing"]]
+            missing_all.extend(m for m in asked["missing"] if m not in missing_all)
+            extras = requestcheck.counted_extras(asked)   # 頼んでいない物は全部数える（判断できなかった物も突き合わせのまま）
+            left += [f"頼んでいない: {e}" for e in extras]
+            unasked.extend(e for e in extras if e not in unasked)
+            # 棚卸しで見つけた、見張り表に無い頼んでいない物も、頼んでいない物と同じく数えて描かない物に足す
+            inv = requestcheck.counted_inventory(asked)
+            left += [f"頼んでいない: {e}" for e in inv]
+            unasked.extend(e for e in inv if e not in unasked)
+            # 物の重複は頼んでいない物とは別に数える。タグの形の物だけを描かない物に足す
+            dups = requestcheck.counted_duplicates(asked)
+            left += [f"物の重複: {e}" for e in dups]
+            unasked.extend(e for e in asked.get("duplicates_avoid", []) if e not in unasked)
+            # 架空の物（タガーが知らない頼んだ物で、検出器が探して見つからなかった物）は描かれていない物として数える
+            fict = requestcheck.counted_fictional(asked)
+            left += [f"架空の物が描かれていない: {e}" for e in fict]
+            missing_all.extend(m for m in fict if m not in missing_all)
+            # 頼んでいない 2 人目と、基準の体から外れた体は、描かない物に足す
+            left += [f"人数が違う: {p}" for p in asked.get("people", [])]
+            left += list(asked.get("body", []))
+            unasked.extend(w for w in ("multiple girls", "2girls", "multiple views")
+                           if asked.get("people") and w not in unasked)
+            unasked.extend(b.split("（")[1].rsplit(" ", 1)[0] for b in asked.get("body", []) if "（" in b
+                           and b.split("（")[1].rsplit(" ", 1)[0] not in unasked)
+        # 余分な腕・脚・頭・体、顔の外の目、頼んでいない目の色。手・足・顔の枠の外の崩れ（atelier/qc/sanity.py）
+        odd = sanity.check(img, asked_prompt, tags=asked.get("read") if asked["readable"] else None)
+        say(sanity.summary(odd))
+        left += odd["bad"]
+        unasked.extend(w for w in odd["avoid"] if w not in unasked)
+        return asked, odd, left
 
     def _hand_check(self, image, prompt: str = ""):
         """手・足・顔の検品（hand_check.check）。測った絵と結果を覚え、描き終えたあとの検品（_inspect）が
