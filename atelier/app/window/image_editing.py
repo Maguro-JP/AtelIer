@@ -287,7 +287,13 @@ class ImageEditingMixin:
             self.notify("その印はありません", "info", "消したか、番号が変わりました")
             return None
         base = qimage_to_pil(self.canvas.flatten()).convert("RGB")
-        return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=gray_to_pil(masks[mark - 1]).convert("L"))
+        # 印の右クリックから掛けたことを finish_chain に知らせ、結果を囲みの中だけのレイヤーにする（run_shortcut_on_mark と同じ）。
+        # 知らせないと、囲みの外まで絵全体の写しのレイヤーが重なった
+        self._mark_only = mark
+        try:
+            return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=gray_to_pil(masks[mark - 1]).convert("L"))
+        finally:
+            self._mark_only = 0
 
     def _region_mask(self):
         """赤ペンの囲みと選択範囲を合わせた囲み（PIL の L）。どちらも無ければ None"""

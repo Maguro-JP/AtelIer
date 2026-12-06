@@ -292,6 +292,12 @@ class ModesAndLogosMixin:
         effect = _f.REGISTRY.get(name) is not None and _f.REGISTRY[name].extra.get("effect")
         if clip is not None and out.size == base.size and not effect:   # エフェクトは下で変わった画素だけのレイヤーにする
             out = self._clip_to_region(out, clip)
+            if self.settings.get("result_place") == "別ファイル":
+                # 別ファイルで開くのは、元の絵に囲みの中だけを重ねた絵全体（囲みの外は元の絵のまま）。
+                # 囲みの中だけのレイヤーをそのまま開くと、囲みの外が透明だらけの絵になる（エフェクト・道具・赤ペンの直しと同じ形）
+                whole = base.convert("RGBA")
+                whole.alpha_composite(out)
+                out = whole
             path = path or self._finished_path(name)
             self._save_out(out, path)
         if path is None:
@@ -304,6 +310,15 @@ class ModesAndLogosMixin:
             layer = finishers.effect_layer(base, out)
             if clip is not None:   # 赤ペンの印から掛けたエフェクトも、囲みの外は 1 画素も変えない
                 layer = self._clip_to_region(layer, clip)
+            if self.settings.get("result_place") == "別ファイル":
+                # ほかの加工と同じく設定に従い、今のキャンバスには触らずに別の窓で開く。開くのはエフェクトを掛けた絵全体
+                # （変わった画素だけのレイヤーを開くと、透明だらけの絵になる）。囲みの外は元の絵のまま
+                whole = base.convert("RGBA")
+                whole.alpha_composite(layer.convert("RGBA"))
+                self._save_out(whole, path)
+                if self.open_in_new_file(str(path)):   # 開けなかったことは open_in_new_file が知らせる。「開きました」と偽らない
+                    self.notify("エフェクトを掛けた絵を別ファイルで開きました", "ok", "今の絵は変えていません")
+                return path
             layer.save(path)
             from atelier.paint.canvas import preload
             preload(path)
