@@ -31,6 +31,9 @@ class FakePainter:
 
     def paint(self, prompt, seed, **kw):
         FakePainter.sent.append({"prompt": prompt, "negative": self.avoid, "seed": seed})
+        # 本物の Painter と同じく、模型を呼ぶ直前に渡した言葉を書く（atelier/files/sent.py。台はこの記録から渡った言葉を残す）
+        from atelier.files import sent
+        sent.record("描く", prompt, self.avoid)
         from PIL import Image
         return Image.new("RGB", (8, 8))
 
@@ -67,20 +70,22 @@ class AdherenceBenchWays(unittest.TestCase):
     def _bench(self, way: str, compose: str = "") -> dict:
         from atelier.bench import adherence_bench as ab
         out = self.home / f"bench-{way}"
-        with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda: [TEXT]), \
+        with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda texts="words": [TEXT]), \
                 mock.patch.object(ab, "fetch", self.fetched.append):
             ab.draw(out, REPO, 0, 1, 7, way=way, compose=compose)
         self.assertTrue((out / "00-s7.png").exists(), f"{way}: 台が描いた絵を残していない")
         return json.loads((out / "00-s7.json").read_text(encoding="utf-8"))
 
     def test_pro_mode_reaches_the_phases_with_the_same_words(self):
-        from PIL import Image
         from atelier.ai import phases
         got = []
 
+        left = ["線画: 手の指が 6 本"]
+
         def fake_phases(painter, prompt, seed, size, keep, **kw):
             got.append({"prompt": prompt, "negative": painter.avoid, "seed": seed, "size": size})
-            return {"image": Image.new("RGB", (8, 8)), "phases": [], "left": [], "checked": True, "complete": True,
+            # 工程は描き手で描く。最後の工程まで描いたが、囲みの中だけでは直らない崩れが残った回（完成ではない）
+            return {"image": painter.paint(prompt, seed), "phases": [], "left": list(left), "checked": True, "complete": False,
                     "history": [], "total": 1, "plan": []}
 
         with mock.patch.object(phases, "draw", fake_phases):
@@ -92,6 +97,12 @@ class AdherenceBenchWays(unittest.TestCase):
         self.assertIn("from below", got[0]["prompt"])
         self.assertEqual(got[1], got[0])
         self.assertEqual((meta["way"], meta["prompt"]), ("pro", got[0]["prompt"]))
+        self.assertEqual(meta["negative"], got[1]["negative"], "記録の禁止ワードが、工程で模型に渡った物と違う")
+        # 崩れが残った絵を、全部の工程が検品を通った絵と区別できる（C:91 全部の工程が終わるまで完了と出さない）
+        self.assertIs(meta.get("complete"), False, "崩れが残った Pro モードの絵を、完成した絵と区別して記録していない")
+        self.assertIs(meta.get("passed"), False)
+        self.assertIs(meta.get("interim"), False)
+        self.assertEqual(meta.get("left"), left)
 
     def test_two_stage_reaches_the_stages_with_the_same_words(self):
         from PIL import Image
@@ -108,15 +119,31 @@ class AdherenceBenchWays(unittest.TestCase):
             return keep / "finish.png"
 
         have = [image_model(COMPOSE), image_model(REPO)]
-        with mock.patch.object(two_stage, "run_stages", fake_stages), mock.patch.object(two_stage, "parts_ready", lambda: True), \
+        # 2 段の部品（約 2.9GB）は、Actions の機械には初めは無い。アプリは窓で「取る」を選ぶと fetch_two_parts を立てて描く裏で取り、
+        # 台も同じく取ってから描く。部品を取らずに描くと、2 段で描けずに止まる（比べの絵が 1 枚も出来ない）
+        parts = {"ready": False, "fetched": 0}
+
+        def fetch_parts(say=print):
+            parts["ready"], parts["fetched"] = True, parts["fetched"] + 1
+
+        def two_way(studio):
+            studio.way = "two"   # 設定の「構図と仕上げを分けて描く」
+            studio.fetch_two_parts = True   # 部品を取るかの窓で「取る」を選んだ（atelier/app/window/ai_drawing.py）
+
+        with mock.patch.object(two_stage, "run_stages", fake_stages), mock.patch.object(two_stage, "parts_ready", lambda: parts["ready"]), \
+                mock.patch.object(two_stage, "fetch_parts", fetch_parts), \
                 mock.patch.object(two_stage, "read_result", lambda keep, name: {"passed": True, "checked": True, "bad": [], "missing": []}), \
                 mock.patch("atelier.ai.choose.installed_images", lambda: have):
-            self._app(lambda s: setattr(s, "way", "two"))   # 設定の「構図と仕上げを分けて描く」
+            self._app(two_way)
+            parts.update(ready=False, fetched=0)   # 台の回も、部品の無い機械から始める
             meta = self._bench("two", COMPOSE)
+        self.assertEqual(parts["fetched"], 1, "台が 2 段の部品を取らずに描こうとしている")
         self.assertEqual(len(got), 2, "台が 2 段の構図と仕上げ（two_stage.run_stages）を通っていない")
         self.assertEqual((got[0]["compose"], got[0]["render"]), (COMPOSE, REPO))
         self.assertIn("hat", got[0]["negative"])
         self.assertEqual(got[1], got[0])
+        # 2 段は別の処理で描くので、記録の禁止ワードは仕上げの処理に渡した物
+        self.assertEqual(meta["negative"], got[1]["negative"], "記録の禁止ワードが、仕上げに渡した物と違う")
         # 2 段で描くには、構図の模型と仕上げの模型が手元にそろっている必要がある（アプリは手元の模型から選ぶ）
         self.assertEqual(sorted(self.fetched), sorted([REPO, COMPOSE]))
         self.assertEqual((meta["way"], meta["compose"]), ("two", COMPOSE))
@@ -137,6 +164,9 @@ class AdherenceBenchWays(unittest.TestCase):
         self.assertEqual(bench, app)
         self.assertEqual(self.fetched, [REPO])
         self.assertEqual(meta["way"], "omakase")
+        # 記録は模型に渡った言葉と禁止ワード（頼みの禁止ワードではない）。渡っていない物を渡ったと書かない
+        self.assertEqual(meta["negative"], bench[0]["negative"], "記録の禁止ワードが、模型に渡った物と違う")
+        self.assertEqual([(x["prompt"], x["negative"]) for x in meta["sent"]], [(x["prompt"], x["negative"]) for x in bench])
 
     def test_unknown_way_is_refused(self):
         """打ち間違えた描き方を AI モードとして黙って描くと、別の描き方を比べたつもりの表が出来る"""

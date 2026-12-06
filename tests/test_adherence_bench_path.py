@@ -73,7 +73,7 @@ class AdherenceBenchPath(unittest.TestCase):
         from atelier.bench import adherence_bench as ab
         FakePainter.stop = False
         start = len(FakePainter.sent)
-        with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda: list(texts)):
+        with mock.patch("atelier.ai.engine.Painter", FakePainter), mock.patch.object(ab, "sentences", lambda which="words": list(texts)):
             ab.draw(self.home / out, repo, 0, 1, 7)
         return FakePainter.sent[start:]
 
