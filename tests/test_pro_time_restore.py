@@ -1,6 +1,6 @@
 """Pro モード（atelier/ai/phases.py）の描き終わるまでの時間を、描き直しと直しの回し方で延ばさないこと。
 
-本物の模型で流した回では、土台・サムネイルを種を替えて描き直す輪、アタリからサムネイルへ戻る描き直し、
+本物の模型で流した回では、土台・ラフ画を種を替えて描き直す輪、アタリからラフ画へ戻る描き直し、
 絵の変わらない直しを別枠（6 回）で数える数え方が重なり、1 枚が 42 分から 208〜284 分に延びた
 （docs/knowledge/tech/pro-time-restore.md）。ここでは、検品がどの工程でも崩れを返し続ける最悪の回を偽の描き手で
 最後まで流し、描いた回数と直しの回数を数えて、その 3 つが戻っていないことを確かめる。
@@ -59,17 +59,17 @@ class WorstCaseTimeTest(unittest.TestCase):
                 and s.get("status") == "done"]
 
     def test_base_thumbnail_and_atari_are_drawn_once(self):
-        """土台（白紙から描いた絵）・サムネイル・アタリは、崩れが残っても 1 回ずつしか描かない"""
+        """土台（白紙から描いた絵）・ラフ画・アタリは、崩れが残っても 1 回ずつしか描かない"""
         self.assertEqual(len(self.painter.bases), 1, self.painter.log)
-        self.assertEqual(len([m for m in self.said if "サムネイルを直接描きました" in m]), 1)
-        self.assertEqual(len(self.draws_of("サムネイル")), 1, self.got["plan"])
+        self.assertEqual(len([m for m in self.said if "ラフ画を直接描きました" in m]), 1)
+        self.assertEqual(len(self.draws_of("ラフ画")), 1, self.got["plan"])
         self.assertEqual(len(self.draws_of("アタリ")), 1, self.got["plan"])
-        self.assertFalse([m for m in self.said if "土台を描き直しています" in m or "サムネイルを描き直します" in m])
+        self.assertFalse([m for m in self.said if "土台を描き直しています" in m or "ラフ画を描き直します" in m])
 
     def test_never_goes_back_to_an_earlier_phase(self):
         """前の工程へ戻らない（利用者の頼んだ描き直しが無いので、戻った回数は 0）"""
         self.assertEqual(self.got["backs"], 0)
-        self.assertFalse([m for m in self.said if "アタリからサムネイルへ戻る" in m])
+        self.assertFalse([m for m in self.said if "アタリからラフ画へ戻る" in m])
 
     def test_mends_per_phase_and_item_stop_when_no_progress(self):
         """同じ工程の同じ項目の直しは、進まなかった直し（空振り・採らなかった直し・重さの下がらない直し）が

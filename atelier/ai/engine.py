@@ -566,17 +566,23 @@ ASK_EN_TAGS = ("Turn the English image description into tags for an anime illust
                "For things the description says to leave out, write no <thing>.")
 
 
-# 子どもを表す言葉と性的な言葉が並んだ頼みだけは描かない。ほかは止めない
-MINOR = ("子ども", "子供", "幼女", "幼児", "児童", "小学生", "中学生", "未成年", "少女", "少年", "女の子", "男の子", "ロリ", "ショタ",
-         "child", "kid", "toddler", "underage", "minor", "loli", "shota", "little girl", "little boy", "young girl", "young boy")
-SEXUAL = ("裸", "ヌード", "エロ", "性的", "下着", "セックス", "R18", "nude", "naked", "nsfw", "sex", "sexual", "explicit",
-          "lingerie", "underwear", "erotic", "porn", "hentai", "topless", "nipple")
-
-
 def refused(text: str) -> bool:
     """子どもを性的に描く頼みだけを止める。判定は atelier/words/child_safety.py の 1 か所"""
     from atelier.words import child_safety as childsafe
     return childsafe.reason(text) is not None
+
+
+REFUSED = "子どもを性的に描く頼みは描きません"
+
+
+def checked_words(prompt: str) -> str:
+    """絵の模型に渡す言葉（english_only を通した英語）を確かめて返す。子どもを性的に描く言葉なら ValueError。
+    利用者の打った文ではなく、訳したあとの模型に渡る言葉だけを見る（文から語のかけらを拾って止めない）。
+    描かない側（禁止ワード、打ち消し）は見ない"""
+    words = english_only(prompt or "")
+    if refused(words):
+        raise ValueError(REFUSED)
+    return words
 
 
 def _foreign(ch: str) -> bool:
@@ -835,7 +841,7 @@ class Words:
         self.negative, self.untranslated = [], []
         if not has_japanese(text):
             return text
-        from atelier.words.japanese_terms import leftover, merge, negatives, tags_from
+        from atelier.words.japanese_terms import keep_listed, leftover, merge, negatives, tags_from
         picked = tags_from(text)
         self.negative = negatives(text)
         if not self.ready():
@@ -852,7 +858,8 @@ class Words:
             if has_japanese(out):
                 self.untranslated = [out]
                 out = ""
-            return out or (sentence(picked) if picked else english_only(text))
+            # 一覧の語の訳は、模型の訳に無ければ足す（類語で訳されると判定に当たらなかった）
+            return keep_listed(out, picked) if out else (sentence(picked) if picked else english_only(text))
         # 先に頼み全体を英語の文に訳し、その文をタグにする。文に訳せなければ（日本語が残れば）前と同じく直にタグにする
         self.english = ""
         try:
@@ -1685,6 +1692,7 @@ class Painter:
     def paint(self, prompt: str, seed: int, on_step=None, base=None, strength: float = 1.0, size=None, on_preview=None,
               reference=None, ref_scale: float = 0.6):
         """メモリが足りずに落ちたら、少ないメモリの設定で 1 回だけ描き直す（memory_retry）"""
+        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._paint(prompt, seed, on_step, base, strength, size, on_preview, reference, ref_scale),
                             self._note)
 
@@ -1886,6 +1894,7 @@ class Painter:
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
+        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
                             self._note)
 
@@ -1957,6 +1966,7 @@ class Painter:
     def refine(self, prompt: str, seed: int, image, strength: float = 0.5, on_step=None, on_preview=None):
         """絵全体を土台にして描き重ねる（絵から絵）。線に沿う部品（T2I-Adapter）や範囲の直し（inpaint）の無い世代
         （FLUX.1、SD3、Qwen-Image など）でも、工程に分けて描けるようにする。渡す言葉は頼みの訳だけ"""
+        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._refine(prompt, seed, image, strength, on_step, on_preview), self._note)
 
     def _refine(self, prompt, seed, image, strength, on_step, on_preview):
@@ -2212,8 +2222,6 @@ class Studio:
               resume: bool = False, on_base=None) -> tuple[str, Path]:
         say = on_status or (lambda msg: None)
         self._reset_draw_record()
-        if refused(text):
-            raise ValueError("子どもを性的に描く頼みは描きません")
         if hasattr(self.painter, "on_note"):
             self.painter.on_note = say   # メモリが足りないときの切り替えを、進みの知らせで利用者に伝える
             self.painter.partial_dir = self.out   # メモリが危なくて止めたときの途中の絵の置き場
@@ -2326,8 +2334,7 @@ class Studio:
                 say("描かない物: " + ", ".join(negative))
             if style:   # AI の欄で選んだ作風。頼みの言葉の後ろに足す（頼みの方を先に効かせる）
                 prompt = f"{prompt}, {style}"
-            if refused(prompt):
-                raise ValueError("子どもを性的に描く頼みは描きません")
+            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             extra = dict(reference=reference, ref_scale=ref_scale) if reference is not None else {}
             # 描いた絵を検品して、崩れが見つかったらその絵をその場で直す。回数では切らず、崩れが軽くならない回が
@@ -2702,8 +2709,6 @@ class Studio:
             raise pause_keep.Paused("Pro モードの途中保存が読めないため、再開できません", key)
         job = rec.get("job") or {}
         text, seed = job.get("text", ""), (job.get("seeds") or [0])[0]
-        if refused(text):
-            raise ValueError("子どもを性的に描く頼みは描きません")
         say = on_status or (lambda _msg: None)
         prev = self.painter
         model = job.get("model")
@@ -2760,8 +2765,7 @@ class Studio:
             self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
         if style:
             prompt = f"{prompt}, {style}"
-        if refused(prompt):
-            raise ValueError("子どもを性的に描く頼みは描きません")
+        checked_words(prompt)   # 模型に渡る言葉で確かめる（途中保存を作る前に止める）
         keep = self.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}-phases"
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
@@ -2823,8 +2827,7 @@ class Studio:
         if style:
             tags = f"{tags}, {style}"
         sentence, tags = english_only(sentence), english_only(tags)   # 2 段の模型は prompt_args を通らないので、ここで日本語を除く
-        if refused(sentence) or refused(tags):
-            raise ValueError("子どもを性的に描く頼みは描きません")
+        checked_words(sentence), checked_words(tags)
         # 1 つの模型で読んだ物は捨てて、段の処理にメモリを渡す。前は _pipe だけを捨てていたので、同じ部品を握っている
         # 直しの部品（_inpaint）・ラフの部品（_sketch）・描き重ねの部品（_img2img）が模型を丸ごとメモリに残し、
         # 段の模型と 2 つ分のメモリを使って足りなくなった
@@ -2988,8 +2991,6 @@ class Studio:
         touched = _Image.new("L", image.size, 0)
         for k, (mask, note) in enumerate(regions, 1):
             touched = _Chops.lighter(touched, mask.convert("L"))
-            if refused(note):
-                raise ValueError("子どもを性的に描く頼みは描きません")
             say(f"頼みを描く言葉に直しています（{k}/{len(regions)} か所目）")
             if k == 1 and check:
                 source = self.source_words(source, image, say)
@@ -3004,8 +3005,7 @@ class Studio:
             else:
                 prompt = self.fix_words(note, source, style, say) if check else ", ".join(
                     t for t in (self.words.to_prompt(note) if note else "", style) if t)   # 絵全体を描き替える加工（ちびキャラ）は今のまま
-            if refused(prompt):
-                raise ValueError("子どもを性的に描く頼みは描きません")
+            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
             # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。

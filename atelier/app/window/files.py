@@ -446,11 +446,20 @@ class FilesMixin:
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
         size = tuple(job["size"]) if job.get("size") else self.size_pick.currentData()
         # 続きも「新規」で描く仕事なので白紙から描く。一時停止で落ちた回は前の絵へ戻しているので、白紙にしないと
-        # Pro モードの筆の出発点が前の絵になった
-        self.blank_for_new_drawing(size)
+        # Pro モードの筆の出発点が前の絵になった。
+        # ただし、一時停止した同じ回の Pro のレイヤー（ラフ画・アタリ・線画・清書）がまだキャンバスにあれば、白紙にせずそこへ続きを描く。
+        # 白紙にすると、そのレイヤーがキャンバスから外れ、止める前の工程の絵を捨てて塗りだけの絵になった
+        if kind == "phases" and self._pro_paused_live(k):
+            self._reveal_end()   # 前の回の筆と重ね絵は外す（筆の出発点は今見えているレイヤーの絵）
+            self._blank_turn = None
+        else:
+            self.blank_for_new_drawing(size)
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio
+        self._pro_reset()   # 前の回の Pro のレイヤーに、再開した回の絵を入れない
+        if kind == "phases":
+            self._pro_resume(k)   # 一時停止した同じ回の続きは、止める前のラフ画・アタリ・線画・清書のレイヤーにそのまま描く
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,

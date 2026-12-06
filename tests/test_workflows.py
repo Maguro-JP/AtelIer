@@ -31,6 +31,15 @@ class WorkflowFilesTest(unittest.TestCase):
         picked = d["jobs"]["precise-fast"]["env"]["PICKED"]
         self.assertIn("matrix.name != 'atarigen'", picked)
 
+    def test_precise_fast_can_draw_the_strokes(self):
+        """ラフ画とアタリの見せる絵はアプリの筆の部品（PySide6）で描く。部品が無いと、土台から抜いた線と下描きを保存していた"""
+        text = (WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8")
+        d = yaml.safe_load(text)
+        steps = d["jobs"]["precise-fast"]["steps"]
+        self.assertTrue(any("PySide6" in str(s.get("run", "")) and "libegl1" in str(s.get("run", "")) for s in steps))
+        bench = [s for s in steps if "atelier.bench.phase_bench" in str(s.get("run", ""))][0]
+        self.assertEqual(bench["env"]["QT_QPA_PLATFORM"], "offscreen")
+
 
 if __name__ == "__main__":
     unittest.main()

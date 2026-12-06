@@ -278,11 +278,10 @@ class Omakase:
         """模型の世代の頼み方（タグか文か）で頼みを直す。同じ形は 2 度直さない"""
         tags = fam(m.family).tags
         if tags not in self._prompts:
-            from atelier.ai.engine import refused
+            from atelier.ai.engine import checked_words
             p = self.studio.words.to_prompt(text, tags=tags)
             p = f"{p}, {self.style}" if self.style else p
-            if refused(p):
-                raise ValueError("子どもを性的に描く頼みは描きません")
+            checked_words(p)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             self._prompts[tags] = p
         return self._prompts[tags]
 
