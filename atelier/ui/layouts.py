@@ -267,11 +267,11 @@ def bars(w, ribbon: bool, tools: tuple | None, options: bool = True, bottom: boo
     w.bottom_bar.setVisible(bottom)
     w.panel_bar.setVisible(panelbar)
     w.tools.setVisible(tools is None or bool(tools))
-    for key, act in w.tool_actions.items():
-        act.setVisible(tools is None or key in tools)
-    for act in w.tools.actions():
-        if act.isSeparator():
-            act.setVisible(tools is None)   # 道具を絞ったときは区切りの線だけが並ばないようにする
+    # 絞るのは道具の帯の上の項目だけ。QAction を隠すと、メニューの「図形」が空になり、キーも効かなかった（show_on_bar）
+    from atelier.ui.menu_editor import show_on_bar
+    hidden = set() if tools is None else {id(a) for k, a in w.tool_actions.items() if k not in tools}
+    # 道具を絞ったときは区切りの線だけが並ばないように、区切りも外す
+    show_on_bar(w.tools, None if tools is None else lambda a: not a.isSeparator() and id(a) not in hidden)
 
 
 def _first_tool(w, key: str):
