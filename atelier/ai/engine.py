@@ -2734,7 +2734,7 @@ class Studio:
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
         """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
-        渡す言葉は AI モードと同じ作り方（頼みの訳に、学んだ並べ替えと意図の構図を足す）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
+        渡す言葉は頼みの訳を書かれた順のまま使い、意図の構図と作風だけを足す（学んだ記録で並べ替えない）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
         import time
         from atelier.ai import phases
         from atelier.models.catalog import family as fam, image_model
@@ -2742,14 +2742,11 @@ class Studio:
         say("頼みを描く言葉に直しています")
         as_tags = fam(image_model(getattr(self.painter, "model", "")).family).tags
         prompt = self._with_character(self.words.to_prompt(text, tags=as_tags))
-        # AI モードと同じ言葉の作り方。片方だけ変えると始まりがずれる（_draw と同じ順番）
-        from atelier.words import learning as wordlearn
-        explored, guidance0 = True, getattr(self.painter, "guidance", None)
-        try:
-            prompt, _moved, explored = wordlearn.adjust(prompt, getattr(self.painter, "model", ""))
-            # 効き（guidance）は変えない（_draw と同じ。学びで上げると前の頼みの結果が次の頼みに漏れる）
-        except Exception as e:   # noqa: BLE001  学んだ記録が読めなくても描く
-            say(f"学んだ記録を読めませんでした（{e}）。学びを使わずに描きます")
+        # 頼みの訳は書かれた順のまま渡し、学んだ記録（atelier/words/learning.py の adjust）で並べ替えない。
+        # 並べ替えると、土台の一発の絵から利用者の書いた順と違う言葉で描く。adjust は種を固定しない乱数で
+        # 並べ替えを飛ばす回も混ぜるので、同じ頼みと同じ種でも回ごとに渡る言葉が変わり、描き直しも
+        # 途中保存からの再開（resume）も同じ言葉にならなかった。効き（guidance）も学びで変えない
+        guidance0 = getattr(self.painter, "guidance", None)
         from atelier.ai import composition
         prompt, note = composition.add(text, prompt, tags=as_tags)
         if note:
