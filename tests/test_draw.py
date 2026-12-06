@@ -1376,9 +1376,9 @@ class FixAndBatchTest(unittest.TestCase):
         flat.paste((200, 40, 40), (0, 0), blob)
         self.assertIn("平らな塗り", " ".join(flaws(tex, flat, blob)))
 
-    def test_fix_reverts_a_fix_that_flattens(self):
-        """直しが中のきめを消したら（平らな塗り）、責任判定で直す前の絵に戻し、戻したことを知らせる。
-        戻す門が本当に働くことの確かめ（平らな塗りの判定を直す前に比べる形に直しても、門は残る）"""
+    def test_fix_that_flattens_is_kept_and_reported(self):
+        """直しが中のきめを消したら（平らな塗り）、崩れとして見つけて知らせる。赤ペンの直しは利用者の指示なので、
+        崩れがあっても直しは捨てずに残し、出来たかどうかは利用者が決める（decisions.md 2026-10-24、2026-12-01）"""
         from PIL import Image, ImageDraw
         from atelier.ai.engine import Studio as RealStudio
         img = Image.new("RGB", (200, 160), (235, 190, 170))
@@ -1395,15 +1395,17 @@ class FixAndBatchTest(unittest.TestCase):
                 return out
         st = RealStudio(FakeWords(), Flat(), self.dir)
         said = []
-        st.fix(img, [(m, "笑顔に")], 5, on_status=said.append)
-        self.assertTrue(st.last_reverted)                               # 戻した崩れが記録される
-        self.assertTrue(any("戻しました" in t for t in said))           # 戻したことは隠さず知らせる
+        _prompts, path = st.fix(img, [(m, "笑顔に")], 5, on_status=said.append)
+        self.assertIn("平らな塗り", " ".join(st.last_flaws))           # 崩れを見つけて残った崩れにする
+        self.assertTrue(any("崩れが見つかりました" in t for t in said), said)   # 崩れを知らせる
+        self.assertFalse(any("戻しました" in t for t in said), said)   # 直しを捨てて戻さない
+        layer = Image.open(path).convert("RGBA")
+        self.assertEqual(layer.getpixel((100, 80)), (200, 40, 40, 255))   # 直した色が残っている
 
     @needs_models
-    def test_fix_with_flaws_is_reverted_and_reported(self):
-        """直しで崩れが出たら、その直しの失敗として直す前の絵に戻し、戻したことを知らせる（責任判定を
-        利用者の赤ペンの直しにも広げた。2026-12-03 の裁定。前は崩れた直しを「崩れあり」と名付けて
-        そのまま見せ、判断を利用者に渡していた）"""
+    def test_fix_with_flaws_is_shown_and_reported(self):
+        """直しで崩れが出ても、直しは捨てずに「崩れあり」と名付けて一番上に見せ、判断を利用者に渡す
+        （赤ペンの直しは利用者の指示なので門に掛けない。decisions.md 2026-10-24、2026-12-01）"""
         from PIL import Image
         from atelier.ai.engine import erase
 
@@ -1427,12 +1429,11 @@ class FixAndBatchTest(unittest.TestCase):
         self.w.send()
         wait_idle(self.app, self.w)
         top = self.w.canvas.layers[self.w.canvas.current]
-        self.assertNotIn("崩れあり", top.name)                         # 戻した直しは崩れとして残さない
-        self.assertTrue(top.visible)                                   # 結果（直す前の絵）はいつもどおり一番上に見せる
+        self.assertIn("崩れあり", top.name)
+        self.assertTrue(top.visible)                                   # 崩れがあっても隠さず一番上に見せ、判断は利用者に渡す
         after = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
-        self.assertEqual(after.tobytes(), before.tobytes())            # 絵は直す前と変わらない（戻した）
-        self.assertEqual(self.w.studio.last_flaws, [])                 # 残った崩れは無い
-        self.assertTrue(self.w.studio.last_reverted)                   # 戻した崩れは記録に残る
+        self.assertNotEqual(after.tobytes(), before.tobytes())         # 直しは捨てずに残る（直す前の絵に戻さない）
+        self.assertTrue(self.w.studio.last_flaws)
         self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 1)   # 直し続けない
 
     @needs_models

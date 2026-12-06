@@ -3001,7 +3001,6 @@ class Studio:
         from atelier.ai import seam_fix as seamfix
         prompts = []
         self.last_flaws = []   # 直したあとに見つけた崩れ（空なら見つからなかった。出来たかどうかは利用者が決める）
-        self.last_reverted = []   # 直しで崩れが出て、直す前の絵に戻した崩れ（戻したことは say で知らせる）
         self.last_seam = []    # 境目の数字（色の差、線のずれ、SSIM）。直した所ごと
         self.last_whole = {}   # 全体の確かめの数字（1 回だけ測って知らせる）
         result = image.convert("RGB")
@@ -3027,8 +3026,9 @@ class Studio:
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
             # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。
-            # ただし直しで別の所が壊れたら、その直しの失敗として直す前の絵に戻して知らせる（責任判定。
-            # 自動の直しと同じ門を、利用者の赤ペンの直しにも広げた。2026-12-03 の裁定）
+            # 見つけた崩れは知らせるだけで、直すかどうかは利用者が決める（もう一度囲んで直せる）。
+            # 赤ペンの直しは利用者の指示なので、崩れを理由に直しを捨てて直す前の絵に戻さない
+            # （戻すと指示が AI の判定で無効になり、中身が元の絵と同じ直しが「直した」ように見えた）
             if req and req.get("strength"):
                 power = float(req["strength"])
             else:
@@ -3046,17 +3046,9 @@ class Studio:
                 result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
                 self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))
             best_flaws = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, result, mask)] if check else []
-            if best_flaws:
-                # 責任判定: 直しで崩れが出たら、その直しの失敗として直す前の絵に戻す。戻したことは隠さず
-                # 知らせる（前は知らせるだけで、崩れた直しをそのまま残していた）。戻した崩れは、
-                # 残った崩れ（last_flaws）には数えない
-                result = before
-                self.last_reverted += best_flaws
-                say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）。直しで崩れが出たので、直す前の絵に戻しました: "
-                    + " / ".join(best_flaws))
-            else:
-                say(f"確かめました（{k} か所目・崩れ 0 件）")
+            say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）")
             prompts.append(prompt)
+            self.last_flaws += best_flaws
         if check:   # 最後に絵の全体を 1 回だけ測って知らせる（直し直しには繋げない）
             self.last_whole = seamfix.whole_check(image, result, touched)
             say(self.last_whole["note"])

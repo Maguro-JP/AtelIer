@@ -71,10 +71,9 @@ class GatePainter(FakePainter):
         self.calls.append(("redraw", prompt, seed))
         self._hold()
         # 良い直しを演じる: 囲みの中は色だけを DONE の方向へ一律にずらし、きめ・線は元のまま残す。
-        # 囲みを 1 色で平らに塗りつぶす描き直しは、検品の門で「壊れた直し」と判定され、
-        # 責任判定で直す前に戻されるのが正しい振る舞い（2026-12-03 の裁定。
-        # tests/test_draw.py の test_fix_with_flaws_is_reverted_and_reported が守る）。
-        # この試験が守るのは窓の流れなので、偽の描き直しは門を通る形にしておく
+        # 囲みを 1 色で平らに塗りつぶす描き直しは、検品で崩れ（平らな塗り）と判定され、直しは残したまま
+        # 「崩れあり」として知らせるのが正しい振る舞い（tests/test_redpen_flaws_kept.py が守る）。
+        # この試験が守るのは窓の流れなので、偽の描き直しは崩れの出ない形にしておく
         shifted = ImageChops.offset(image, 0, 0)   # 写し（ずらすのは色だけ）
         r, g, b = shifted.split()
         g = g.point(lambda v: max(0, v - 40))
