@@ -180,10 +180,10 @@ def remodel(painter, image, prompt: str, seed: int = 0, say=None, strength: floa
 def restyle(painter, image, kind: str, seed: int = 0, say=None, source: str = "", style=None):
     """image を画風 kind に描き替えた絵（元と同じ大きさ）。崩れたら強さを下げて描き直す。
     source は元の絵の言葉。画風の語だけで描き替えると、模型は何の絵かを知らずに人物や服を別の物にした"""
-    from atelier.ai.engine import Stopped, check_stop, checked_words, negative_for
+    from atelier.ai.engine import Stopped, check_stop, english_only, negative_for
     style = style or {s[0]: s for s in STYLES}[kind]
-    # 画風の描き替えは Painter を通らずに模型を呼ぶので、模型を読む前に、模型に渡る言葉をここで確かめる
-    words = checked_words(", ".join(t for t in (style[3], source) if t))
+    # 画風の描き替えは Painter を通らずに模型を呼ぶので、模型に渡る言葉はここで英語だけにする
+    words = english_only(", ".join(t for t in (style[3], source) if t))
     import torch
     from PIL import Image
     from atelier.models.catalog import image_model

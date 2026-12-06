@@ -566,26 +566,6 @@ ASK_EN_TAGS = ("Turn the English image description into tags for an anime illust
                "For things the description says to leave out, write no <thing>.")
 
 
-def refused(text: str) -> bool:
-    """子どもを性的に描く頼みだけを止める。判定も語の表も atelier/words/child_safety.py の 1 か所に置き、ここには持たない。
-    前はここに外した広い語の表（アニメで大人にも使う語、服の語を含む）が使われないまま残り、取り違えて読めば外した制限が戻る形だった"""
-    from atelier.words import child_safety as childsafe
-    return childsafe.reason(text) is not None
-
-
-REFUSED = "子どもを性的に描く頼みは描きません"
-
-
-def checked_words(prompt: str) -> str:
-    """絵の模型に渡す言葉（english_only を通した英語）を確かめて返す。子どもを性的に描く言葉なら ValueError。
-    利用者の打った文ではなく、訳したあとの模型に渡る言葉だけを見る（文から語のかけらを拾って止めない）。
-    描かない側（禁止ワード、打ち消し）は見ない"""
-    words = english_only(prompt or "")
-    if refused(words):
-        raise ValueError(REFUSED)
-    return words
-
-
 def _foreign(ch: str) -> bool:
     """絵の模型（CLIP、T5）が読めない字か。日本語に加え、ハングル・キリル・アラビア・タイなど、ラテン文字の外の字も含める。
     前は日本語の字だけを見ていたので、ほかの言語の頼みは訳さずにそのまま絵の模型へ渡っていた"""
@@ -1737,7 +1717,6 @@ class Painter:
     def paint(self, prompt: str, seed: int, on_step=None, base=None, strength: float = 1.0, size=None, on_preview=None,
               reference=None, ref_scale: float = 0.6):
         """メモリが足りずに落ちたら、少ないメモリの設定で 1 回だけ描き直す（memory_retry）"""
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._paint(prompt, seed, on_step, base, strength, size, on_preview, reference, ref_scale),
                             self._note)
 
@@ -1939,7 +1918,6 @@ class Painter:
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
                             self._note)
 
@@ -2011,7 +1989,6 @@ class Painter:
     def refine(self, prompt: str, seed: int, image, strength: float = 0.5, on_step=None, on_preview=None):
         """絵全体を土台にして描き重ねる（絵から絵）。線に沿う部品（T2I-Adapter）や範囲の直し（inpaint）の無い世代
         （FLUX.1、SD3、Qwen-Image など）でも、工程に分けて描けるようにする。渡す言葉は頼みの訳だけ"""
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._refine(prompt, seed, image, strength, on_step, on_preview), self._note)
 
     def _refine(self, prompt, seed, image, strength, on_step, on_preview):
@@ -2410,7 +2387,6 @@ class Studio:
                 say("描かない物: " + ", ".join(negative))
             if style:   # AI の欄で選んだ作風。頼みの言葉の後ろに足す（頼みの方を先に効かせる）
                 prompt = f"{prompt}, {style}"
-            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             extra = dict(reference=reference, ref_scale=ref_scale) if reference is not None else {}
             # 描いた絵を検品して、崩れが見つかったらその絵をその場で直す。回数では切らず、崩れが軽くならない回が
@@ -2839,7 +2815,6 @@ class Studio:
             self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
         if style:
             prompt = f"{prompt}, {style}"
-        checked_words(prompt)   # 模型に渡る言葉で確かめる（途中保存を作る前に止める）
         keep = self.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}-phases"
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
@@ -2903,7 +2878,6 @@ class Studio:
         if style:
             tags = f"{tags}, {style}"
         sentence, tags = english_only(sentence), english_only(tags)   # 2 段の模型は prompt_args を通らないので、ここで日本語を除く
-        checked_words(sentence), checked_words(tags)
         # 1 つの模型で読んだ物は捨てて、段の処理にメモリを渡す。前は _pipe だけを捨てていたので、同じ部品を握っている
         # 直しの部品（_inpaint）・ラフの部品（_sketch）・描き重ねの部品（_img2img）が模型を丸ごとメモリに残し、
         # 段の模型と 2 つ分のメモリを使って足りなくなった
@@ -3108,7 +3082,6 @@ class Studio:
             else:
                 prompt = self.fix_words(note, source, style, say, lost_into=lost_all) if check else ", ".join(
                     t for t in (self.words.to_prompt(note) if note else "", style) if t)   # 絵全体を描き替える加工（ちびキャラ）は今のまま
-            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
             # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。

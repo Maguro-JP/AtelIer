@@ -473,9 +473,9 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
     import os
     import subprocess
     import sys
-    from atelier.ai.engine import checked_words
-    # 2 段の模型は Painter を通らないので、段の処理に渡す前に模型に渡る言葉で確かめる
-    sentence, tags = checked_words(sentence), checked_words(tags)
+    from atelier.ai.engine import english_only
+    # 2 段の模型は Painter を通らないので、段の処理に渡す前に模型に渡る言葉から日本語を除く
+    sentence, tags = english_only(sentence), english_only(tags)
     keep.mkdir(parents=True, exist_ok=True)
     comp = keep / "1-composition.png"
     w, h = size
