@@ -1,4 +1,5 @@
-"""線の工程（ラフ・アタリ）の手・足の指は、同じ構図の土台の色の絵で測り、靴を履いているかのタグを渡す"""
+"""手・足の指の検品の読み違いを減らす: 靴を履いているかのタグを渡す、手の色、手ではない物の見分け、手の比の範囲。
+線の工程（アタリ・線画）の指は、土台ではなくその工程の絵そのもので測る（tests/test_atari_hands_on_atari.py）"""
 import os
 import unittest
 from unittest import mock
@@ -11,41 +12,81 @@ from atelier.ai import phase_tools as pt  # noqa: E402
 
 
 class LineStageHandCheckTest(unittest.TestCase):
-    """線の絵（ラフ・アタリ）では手・足の指を読めない（検証 46162261285: ラフで手 2 つとも読めない、線画で手の色の崩れ 4 件）。
-    アタリが土台と同じ構図の間は、土台の色の絵で指を測る。靴を履いているかのタグも渡す（渡さないと靴の先を指と数えた）"""
+    """線の工程（アタリ・線画）の手・足の指は、その工程の絵そのもので測り、靴を履いているかのタグは土台の色の絵で読んだ物を渡す。
+    線の絵からは靴を読めず、タグを渡さないと靴の先を足の指と数えた（検証 46162261285）。
+    偽の頼んだ物の検品は、白紙から描いた色の絵（土台）でだけ靴を読み、線の工程の絵では読まない"""
 
-    def test_atari_fingers_are_measured_on_the_color_base_with_tags(self):
+    def run_draw(self, refine):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from atelier.ai import phases
         from tests import test_phases as tp
         C = tp.hand_only_checks(bad_times=0)
-        calls = []
-        base_seen = []
+        fresh, hands_seen, stage = [], [], []
+
+        def arr(im):
+            return np.asarray(im.convert("RGB")).copy()
+
+        def is_fresh(a):
+            return any(f.shape == a.shape and np.array_equal(f, a) for f in fresh)
 
         class P(tp.Painter):
             def paint(self, prompt, seed, on_step=None, **kw):
                 im = super().paint(prompt, seed, on_step=on_step, **kw)
-                if not base_seen:
-                    base_seen.append(im)
+                if kw.get("base") is None:
+                    fresh.append(arr(im))   # 白紙から描いた色の絵（土台とその描き直し）
                 return im
 
+        if refine:
+            class P(P):   # noqa: F811  描き重ねのできる描き手。アタリの下描きを何枚か描いて、候補のふるい（measure_base）で選ぶ
+                def refine(self, prompt, seed, image, strength=0.5, on_step=None, **kw):
+                    from PIL import ImageChops
+                    return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 3 + seed % 5))
+
         def hands(image, prompt, tags=None):
-            calls.append((image, tags))
+            hands_seen.append((arr(image), tags))
             return dict(tp.CLEAN_HAND)
 
         def request(image, prompt):
-            return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {"loafers": 0.9}}
+            read = {"loafers": 0.9} if is_fresh(arr(image)) else {}
+            return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": read}
+
+        balance = pt.balance
+
+        def stage_balance(image):
+            # 重心は、サムネイルの土台（色の絵）のほかは、アタリの確かめ（線画も同じ一式で測る）だけが測る。
+            # 白紙から描いた絵でない物が、アタリ・線画の確かめが測った線の工程の絵
+            a = arr(image)
+            if not is_fresh(a):
+                stage.append(a)
+            return balance(image)
+
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                mock.patch.object(C, "hands", staticmethod(hands)), mock.patch.object(C, "request", staticmethod(request)):
+                mock.patch.object(C, "hands", staticmethod(hands)), mock.patch.object(C, "request", staticmethod(request)), \
+                mock.patch.object(pt, "balance", stage_balance):
             phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
-        self.assertTrue(calls)
-        self.assertTrue(all(t == {"loafers": 0.9} for _im, t in calls), [t for _im, t in calls])
-        # 土台の色の絵が手の模型に渡っている（線の絵を渡していない）。アタリの確かめは、崩れの無い土台の計測を
-        # 使い回すので（同じ絵を 2 度読まない。84648b7）、土台の色の絵を読むのは 1 回以上でよい
-        base = base_seen[0]
-        same = [im for im, _t in calls if np.array_equal(np.asarray(im.convert("RGB")), np.asarray(base.convert("RGB")))]
-        self.assertGreaterEqual(len(same), 1, len(calls))
+        return hands_seen, stage, is_fresh
+
+    def check(self, refine):
+        hands_seen, stage, is_fresh = self.run_draw(refine)
+        shoes = {"loafers": 0.9}
+        base = [t for a, t in hands_seen if is_fresh(a)]
+        self.assertTrue(base, "土台の手を測っていない")
+        self.assertTrue(all(t == shoes for t in base), base)
+        self.assertTrue(stage, "アタリ・線画の確かめが絵を測っていない")
+        for a in stage:
+            got = [t for b, t in hands_seen if b.shape == a.shape and np.array_equal(b, a)]
+            self.assertTrue(got, "線の工程の絵そのものの手を測っていない（土台の計測で代わりにした）")
+            self.assertIn(shoes, got, "線の工程の絵の手に、土台の色の絵で読んだ靴のタグが渡っていない")
+            if not refine:   # 描き重ねのある回は、候補のふるいが同じ絵を候補のタグでも測る（確かめとは別の物差し）
+                self.assertTrue(all(t == shoes for t in got), got)
+
+    def test_line_stage_fingers_are_measured_on_the_stage_image_with_base_shoe_tags(self):
+        self.check(refine=False)
+
+    def test_draft_picking_does_not_replace_the_base_shoe_tags(self):
+        """アタリの下描きの候補のふるいは線の絵を測る。そのタグ（靴を読めない）で土台のタグを置き換えない"""
+        self.check(refine=True)
 
 
 class HandColorTest(unittest.TestCase):
