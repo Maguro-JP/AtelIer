@@ -9,6 +9,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -136,6 +137,102 @@ class RightColumnHeightsTest(unittest.TestCase):
             self.assertFalse(tabbed, "両方が収まる高さなので、タブにはまとめない")
             self.assertEqual(bad, [])
             self.assertGreaterEqual(front.height(), least)
+
+    def test_view_and_library_fit_while_window_shrinks(self):
+        """履歴の組の前に表示やライブラリーを出して窓を少しずつ低くしても、前に出ている欄に縦の流す棒が出ない。
+        前に出ているのが履歴のときだけ配り直していて、表示やライブラリーを前に出した窓では棒が出たまま残った"""
+        from atelier.ui import layouts
+        for key in ("view", "library"):
+            with self.subTest(front=key), TemporaryDirectory() as tmp:
+                w = self.window(tmp, HEIGHTS[-1])
+                w.apply_layout(layouts.recommended)
+                spin(30)
+                w.panels[key][0].raise_()
+                spin(30)
+                ai, front, least, tabbed = right_column(w)
+                self.assertFalse(tabbed, "高い窓では AI と履歴の組が 2 段に並ぶ")
+                self.assertIs(front, w.panels[key][0])
+                self.assertEqual(trouble(w), [], "始めの高い窓では収まっている")
+                fails = []
+                for height in reversed(HEIGHTS):
+                    w.resize(WIDTH, height)
+                    spin(30)
+                    self.assertEqual(w.size().toTuple(), (WIDTH, height))
+                    fails += [(height, *bad) for bad in trouble(w)]
+                tabbed = right_column(w)[3]
+                done(w)
+                self.assertEqual(fails, [])
+                self.assertTrue(tabbed, "低い窓では AI を履歴の組に重ねる")
+
+    def test_short_view_or_library_is_refit_when_window_resizes(self):
+        """履歴の組の前に出ているのが表示やライブラリーでも、その欄が中身より低くなっていたら、窓の大きさが変わったあとの
+        配り直しで流す棒を消す（高さを戻すか、戻せなければ 1 つのタブにまとめる）。書体や窓の高さに頼らず、境目を
+        下げて足りない形を作ってから確かめる"""
+        from atelier.ui import layouts
+        for key in ("view", "library"):
+            with self.subTest(front=key), TemporaryDirectory() as tmp:
+                w = self.window(tmp, HEIGHTS[-1])
+                w.apply_layout(layouts.recommended)
+                spin(30)
+                w.panels[key][0].raise_()
+                spin(30)
+                ai, front, least, tabbed = right_column(w)
+                self.assertFalse(tabbed, "高い窓では AI と履歴の組が 2 段に並ぶ")
+                self.assertIs(front, w.panels[key][0])
+                # 境目を下げて前の欄を中身より低くする（AI の欄は要る高さより高い）
+                room = ai.height() + front.height()
+                w.resizeDocks([ai, front], [room - (least - 40), least - 40], Qt.Vertical)
+                spin(30)
+                self.assertTrue(front.widget().verticalScrollBar().isVisible(), (front.height(), least))
+                self.assertGreaterEqual(ai.height(), layouts.need(w, "chat"))
+                w.resize(WIDTH, HEIGHTS[-1] - 2)   # 窓の大きさが変わると、収まらなくなった欄を配り直す
+                spin(30)
+                ai, front, least, tabbed = right_column(w)
+                bad = trouble(w)
+                enough = tabbed or front.height() >= least
+                done(w)
+                self.assertEqual(bad, [])
+                self.assertTrue(enough, "前の欄に中身の高さを戻すか、AI を組に重ねて 1 つずつ広く見せる")
+
+    def test_collapsed_panel_stays_put_when_window_resizes(self):
+        """履歴の組の前の欄か AI の欄を畳んだ（見出しだけにした）あと、窓の大きさが変わっても、AI を履歴の組にタブで
+        まとめない。畳んだ欄は畳んだまま見える所に残り、相手の欄も隠れない。畳んだ欄を「中身より低い」と数えて配り直し、
+        畳んだ履歴が AI の裏に隠れた（AI を畳んだときは、右の列が畳んだ AI の見出しだけになった）"""
+        from atelier.ui import layouts, motion
+        with TemporaryDirectory() as tmp, mock.patch.object(motion, "MOTION", False):   # 畳む動きを待たずに、すぐ畳んだ形にする
+            w = self.window(tmp, HEIGHTS[0])
+            fails, tried = [], {}
+            for key in ("history", "view", "chat"):
+                for height in HEIGHTS[::5]:
+                    w.resize(WIDTH, height)
+                    spin(3)
+                    self.assertEqual(w.size().toTuple(), (WIDTH, height))
+                    w.apply_layout(layouts.recommended)
+                    spin(30)
+                    if right_column(w)[3]:
+                        continue   # 低い窓では初めから 1 つのタブにまとまっている（2 段の場面ではない）
+                    d = w.panels[key][0]
+                    d.raise_()   # 表示は履歴の裏のタブにあるので、前に出してから畳む
+                    spin(30)
+                    d.titleBarWidget().toggle()
+                    spin(30)
+                    self.assertTrue(d.titleBarWidget().collapsed)
+                    tried[key] = tried.get(key, 0) + 1
+                    for delta in (-2, 2, -40):
+                        w.resize(WIDTH, height + delta)
+                        spin(30)
+                        ai, front, _least, tabbed = right_column(w)
+                        if tabbed:
+                            fails.append((key, height, delta, "AI が履歴の組にタブでまとめられた"))
+                        if not d.titleBarWidget().collapsed:
+                            fails.append((key, height, delta, "畳んだ欄が広がった"))
+                        for name, shown in (("畳んだ欄", d), ("AI の欄", ai), ("履歴の組の前の欄", front)):
+                            if shown.isHidden() or shown.visibleRegion().isEmpty():
+                                fails.append((key, height, delta, name + "が隠れた"))
+            done(w)
+            self.assertEqual(fails, [])
+            # 2 段に並ぶ高さを通っていること。通らない刻みでは何も確かめていない
+            self.assertEqual({k: n > 0 for k, n in tried.items()}, {"history": True, "view": True, "chat": True})
 
 
 if __name__ == "__main__":

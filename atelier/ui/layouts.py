@@ -81,6 +81,11 @@ def _least(d) -> int:
     return inner.minimumSizeHint().height() + (title.sizeHint().height() if title is not None else 24)
 
 
+def _collapsed(d) -> bool:
+    """利用者が畳んだ（見出しだけにした）欄か"""
+    return bool(getattr(d.titleBarWidget(), "collapsed", False))
+
+
 def _tab_bar_height(w, d) -> int:
     """d をタブで重ねた組の、見出しの帯（QTabBar）の高さ。重ねていなければ 0。
     帯は窓の子で、タブの名前が組の欄の見出しと同じ物（前の配置の残りが出ていても、高さは同じ）"""
@@ -211,10 +216,16 @@ def settle(w):
             fit_heights(w, keys, final=True)
     if w.__dict__.get("_fit_ai"):
         ai, hist = w.panels["chat"][0], w.panels["history"][0]
-        # AI の欄が足りていても、下の履歴が中身より低ければ配り直す。AI の高さだけを見ていたので、窓を少し縮めて
-        # 履歴だけが足りなくなったとき（Qt は減った高さを今の比で配る）に、履歴に流す棒が出たまま残った
-        short = not hist.isHidden() and not hist.isFloating() and _front(w, hist) is hist and hist.height() < _least(hist)
-        if not ai.isHidden() and not ai.isFloating() and (ai.height() < need(w, "chat") - 4 or short):
+        front = _front(w, hist)
+        # AI の欄が足りていても、下の組の前に出ている欄（履歴・表示・ライブラリーのどれか）が中身より低ければ配り直す。
+        # AI の高さだけを見ていたので、窓を少し縮めて下の欄だけが足りなくなったとき（Qt は減った高さを今の比で配る）に、
+        # その欄に流す棒が出たまま残った。前に出ているのが履歴のときだけ見ると、表示やライブラリーを前に出した窓で同じ棒が残った。
+        # 畳んだ（見出しだけにした）欄は、利用者がその高さにした物なので、足りないとは数えない。数えると、畳んだあと窓の
+        # 大きさが少し変わっただけで AI が下の組にタブでまとめられ、畳んだ履歴が AI の裏に隠れた（AI を畳んだときは、
+        # 右の列が畳んだ AI の見出しだけになり、履歴の組が丸ごと隠れた）
+        short = (front is not ai and not hist.isHidden() and not hist.isFloating() and not _collapsed(front)
+                 and front.height() < _least(front))
+        if not ai.isHidden() and not ai.isFloating() and not _collapsed(ai) and (ai.height() < need(w, "chat") - 4 or short):
             fit_ai(w, final=True)
     # 左右の欄の幅も、中身より狭くなった欄だけ広げる
     for k, (d, _) in w.panels.items():
