@@ -1464,13 +1464,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if tracing is None:
             raise RuntimeError("線画に渡せるアタリの輪郭がありません")
         draft = pt.underlay(rough, tracing.convert("L").convert("RGB"), strength=0.72)
-        st["image"] = draft
         st["atari_mended"] = False
         s0 = steps(EARLY_STEPS)
         try:
-            result = d_draft(v)
+            result = draft_from(draft, v)
         finally:
-            st["image"] = rough
             unsteps(s0)
         names_drawn = list(dict.fromkeys(line["what"] for line in strokes))
         numbers = {"brush": "color_pencil", "atari": {
@@ -1480,7 +1478,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "words": words + result["words"], "numbers": numbers, "gate": False}
 
     def d_draft(v):
-        img, words, note = st["image"], [], ""
+        return draft_from(st["image"], v)
+
+    def draft_from(img, v):
+        words, note = [], ""
         s = st["seed"] + v * 1000
         base = img
         # ラフ画の描き重ねを守りが採らなかった回は、今の絵がその抜いたラフで、言葉・種・速さも同じなら同じ計算になる。
@@ -1800,7 +1801,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st["layers"]["下塗り"] = color
             for lname, limg in st["layers"].items():
                 limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
-            return {"image": out, "words": words, "numbers": {"layers": list(st["layers"]), **numbers}}
+            return {"image": out, "words": words, "gate_base": color,
+                    "numbers": {"layers": list(st["layers"]), **numbers}}
         if strong_lines and pt.line_like(line):
             # 色の絵が自分で描いた線は消してから乗せる。乗算の合成は色の暗さを消せず、
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
@@ -1814,7 +1816,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         st["layers"]["下塗り"] = color
         for lname, limg in st["layers"].items():   # レイヤーはファイルにも残す（表示には出さない。あとで線画が残っているか確かめられる）
             limg.save(keep / f"layer-{4 + 1:02d}-{lname}.png")
-        return {"image": out, "words": words,
+        return {"image": out, "words": words, "gate_base": color,
                 "numbers": {"layers": list(st["layers"]), **numbers}}
 
     def d_shadow(v):
@@ -3571,10 +3573,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
                     before, img = st.get("image"), got.get("image")
-                    if got.get("gate", True) and before is not None:
-                        # 工程の出口の門。工程の中の処理は 1 つずつ門を通っているが、通った物の合計でも前の工程の絵より
-                        # 汚くなっていないかを、ここでもう一度見る（線の絵に初めて色を塗る下塗りは、種類が違うので比べない）
-                        img = admit(before, img, f"「{names[i]}」", skip=PEN_SKIP if names[i] == "線画" else ())
+                    gate_base = got.get("gate_base", before)
+                    if got.get("gate", True) and gate_base is not None:
+                        # 下塗りでは線の紙と色を比べず、線を戻す加工の前に採った色を基準にする。
+                        img = admit(gate_base, img, f"「{names[i]}」", skip=PEN_SKIP if names[i] == "線画" else ())
                     d = diff(before, img) if img is not None else {"mean": None}
                     s["diff"] = d.get("mean")
                     # Pencil guides can change little of the total page while

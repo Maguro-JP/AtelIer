@@ -127,3 +127,31 @@ class DetailRepairTest(unittest.TestCase):
                 phase_tools, "guard", side_effect=lambda image, _reference, *_: (image, {"raw_flaws": [], "kept_ref": False})):
             phases.draw(Painter(), PROMPT, 41, size, Path(directory), checks=DrawChecks, only_draw=True, say=status)
         self.assertEqual(actions[:2], ["restore", "count"])
+
+
+class BaseColorTransitionTest(unittest.TestCase):
+    def test_color_is_compared_with_color_at_the_layer_exit(self):
+        from atelier.ai import phase_dirt, phase_tools
+
+        size = (128, 96)
+        foundation = Image.new("RGB", size, "#509add")
+        ImageDraw.Draw(foundation).polygon([(0, 84), (127, 38), (127, 95), (0, 95)], fill="#3c893c")
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return foundation.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                return image.copy()
+
+        def admit(before, after, **kwargs):
+            if phase_tools.tone(before)["sat"] < 1 and phase_tools.tone(after)["sat"] > 10:
+                return before, ["線の紙と比べて色むらが増えた"], {}
+            return after, [], {}
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(phase_dirt, "admit", side_effect=admit):
+            got = phases.draw(Painter(), PROMPT, 41, size, Path(directory), checks=DrawChecks, only_draw=True)
+            row = next(row for row in got["phases"] if row["phase"] == "下塗り")
+            self.assertTrue(row.get("changed"), row)
+            with Image.open(row["image"]) as image:
+                self.assertGreater(phase_tools.tone(image)["sat"], 10)
