@@ -63,3 +63,21 @@ class SceneRoughTest(unittest.TestCase):
             pose.assert_not_called()
         self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
         self.assertEqual(shown_base[0].tobytes(), base.tobytes())
+
+
+class PenReferenceTest(unittest.TestCase):
+    def test_scene_pen_keeps_reference_detail_without_inking_freehand_guides(self):
+        from atelier.ai import phase_tools, scene_strokes
+
+        raw = Image.new("RGB", (96, 96), "white")
+        ImageDraw.Draw(raw).ellipse((24, 24, 70, 68), fill="#486080")
+        draft = Image.new("RGB", raw.size, "white")
+        ImageDraw.Draw(draft).line((6, 10, 90, 10), fill="black", width=2)
+        reference = phase_tools.rough_from(raw).convert("L")
+        actual = scene_strokes.pen_reference(raw, draft).convert("L")
+        self.assertEqual(actual.crop((5, 8, 91, 13)).tobytes(), reference.crop((5, 8, 91, 13)).tobytes())
+        self.assertLess(actual.crop((20, 20, 74, 72)).getextrema()[0], 210)
+        aligned = Image.new("RGB", raw.size, "black")
+        weighted = scene_strokes.pen_reference(raw, aligned).convert("L")
+        self.assertNotEqual(weighted.tobytes(), actual.tobytes())
+        self.assertEqual(weighted.getpixel((10, 10)), actual.getpixel((10, 10)))

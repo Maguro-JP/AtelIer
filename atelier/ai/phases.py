@@ -1630,7 +1630,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 img = pt.ink_levels(img)   # 門の外: 線画の工程と同じく、G ペンの線も色の無い黒い線にそろえる（B-145 の線画と同じ扱い）
         say("清書しています（線の強弱を付け、ゴミを消す）")
         # 出どころの基準は、ラフのレイヤー（線画でなぞる前の絵）。無ければこの工程に入ったときの絵
-        base = st["layers"].get("ラフ") or entry_img
+        base = entry_img if _explicit_scene(st["prompt"]) else (st["layers"].get("ラフ") or entry_img)
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return cleaned, words, hit, dust_count
 
@@ -1653,7 +1653,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")
-        if rough is not None and cleaned is not None and rough.size == cleaned.size:
+        if not _explicit_scene(st["prompt"]) and rough is not None and cleaned is not None and rough.size == cleaned.size:
             under = rough
             rmask = pt.dust_mask(rough)
             if rmask is not None and rmask.getextrema()[1] != 0:
@@ -1669,6 +1669,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         線画だけを描く頼み（線の仕上げで終わる回）は前のまま、なぞったあとここで清書する（線の強弱を付け、ゴミを消す）。
         前は太らせる加工だけで、線を描く工程になっていなかった（利用者の指摘）"""
         img, words = st["image"], []
+        scene = _explicit_scene(st["prompt"])
+        raw = (st.get("base") or {}).get("image")
+        if scene and img is not None and raw is not None:
+            from atelier.ai import scene_strokes
+
+            img = scene_strokes.pen_reference(raw, img)
         base_line = img   # ペンでなぞる前の線。なぞった絵の線が薄れたら、暗さをここから戻す
         s = st["seed"] + v * 1000
         s0 = steps(LINE_STEPS)   # 線画は少し軽く描く。時間をかけるのは清書以降
@@ -1710,7 +1716,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # ラフのゴミの影が写ると、消えていないように見える（ラフのレイヤー自体は残す）
         display = None
         rough = st["layers"].get("ラフ")
-        if rough is not None and rough.size == cleaned.size:
+        if not scene and rough is not None and rough.size == cleaned.size:
             under = rough
             rmask = pt.dust_mask(rough)
             if rmask is not None and rmask.getextrema()[1] != 0:
