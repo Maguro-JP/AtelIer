@@ -4170,9 +4170,9 @@ class DustOnlyAtCleanStageTest(unittest.TestCase):
             def paint(self, prompt, seed, on_step=None, **kw):
                 self.log.append(("paint", seed, self.steps, "base" in kw and kw["base"] is not None, kw.get("size")))
                 if kw.get("base") is not None:
-                    # 線の工程（サムネイル・アタリ・線画）は土台のまま。色の工程で初めてゴミが入る。
+                    # 線の工程（ラフ画・アタリ・線画）は土台のまま。色の工程で初めてゴミが入る。
                     # 模型に渡す言葉は工程によらず頼みの訳だけなので、工程は言葉ではなく知らせで見分ける
-                    if self.phase in ("サムネイル", "アタリ", "線画"):
+                    if self.phase in ("ラフ画", "アタリ", "線画"):
                         return kw["base"].copy()
                     self.dusted += 1
                     return speckled(kw["base"])
