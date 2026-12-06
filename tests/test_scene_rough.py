@@ -81,3 +81,49 @@ class PenReferenceTest(unittest.TestCase):
         weighted = scene_strokes.pen_reference(raw, aligned).convert("L")
         self.assertNotEqual(weighted.tobytes(), actual.tobytes())
         self.assertEqual(weighted.getpixel((10, 10)), actual.getpixel((10, 10)))
+
+
+class DetailRepairTest(unittest.TestCase):
+    def test_detail_candidate_is_cleaned_before_counting_remaining_marks(self):
+        from atelier.ai import phase_tools
+
+        size = (128, 96)
+        base = Image.new("RGB", size, "#509add")
+        ImageDraw.Draw(base).polygon([(0, 84), (127, 38), (127, 95), (0, 95)], fill="#3c893c")
+        state = {"detail": False, "candidate": False}
+        actions = []
+        restore, count = phase_tools.restore_new_marks, phase_tools.new_specks
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                if state["detail"]:
+                    state["candidate"] = True
+                    image = image.copy()
+                    for x in range(12, 104, 8):
+                        ImageDraw.Draw(image).rectangle((x, 16, x + 1, 17), fill="black")
+                return image
+
+        def status(message):
+            if message.startswith("工程 "):
+                state["detail"] = "ディテール／描く" in message
+                state["candidate"] = False
+
+        def restore_record(before, after):
+            if state["candidate"]:
+                actions.append("restore")
+            return restore(before, after)
+
+        def count_record(before, after):
+            if state["candidate"]:
+                actions.append("count")
+            return count(before, after)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                phase_tools, "restore_new_marks", side_effect=restore_record), patch.object(
+                phase_tools, "new_specks", side_effect=count_record), patch.object(
+                phase_tools, "guard", side_effect=lambda image, _reference, *_: (image, {"raw_flaws": [], "kept_ref": False})):
+            phases.draw(Painter(), PROMPT, 41, size, Path(directory), checks=DrawChecks, only_draw=True, say=status)
+        self.assertEqual(actions[:2], ["restore", "count"])
