@@ -2143,6 +2143,9 @@ def vary_background(prompt: str, seed: int, tags: bool = True, text: str = "") -
 def emphasize(prompt: str, missing: list[str]) -> str:
     """頼んだのに描かれなかったタグを、描く言葉の前に出す。模型は前の言葉ほど強く効かせるので、
     後ろに埋もれた頼み（持ち物、服の色）は種を変えても描かれないままだった。人数のタグ（1girl, solo）は先頭に残す"""
+    # 頼みの並びは変えず、そのまま返す。前に出すと模型の効き方が変わり、頼みを勝手に変えることになる
+    # （頼みを足さない・変えない・消さない決まり。流用元の 0.5.24 で外した並べ替え）。下の並べ替えは使わない
+    return prompt
     items = [t.strip() for t in prompt.split(",") if t.strip()]
     want = {m.strip().lower() for m in missing}
     lead = [t for t in items if t.lower() in ("1girl", "1boy", "1other", "solo")]
@@ -2313,8 +2316,8 @@ class Studio:
         prompt = self._with_character(self.words.to_prompt(text, tags=as_tags))
         # 頼んだ物の検品は頼みの言葉だけで見る（足した背景は頼みではないので、描かれなくても描き直しの理由にしない）
         asked_prompt = prompt
-        # 学んだ描かれにくさで頼みのタグを並べ替える（atelier/words/learning.py）。足しも消しもしない。
-        # 一定の割合で学びを使わずに描き、学びが好みに偏らないようにする。
+        # 学んだ描かれにくさでは頼みのタグを並べ替えない（atelier/words/learning.py の adjust は頼みをそのまま返す）。
+        # 前の頼みの記録で次の頼みの並びが変わると、頼みを勝手に変えることになる。
         # 頼みの効き（guidance）は学びで変えない。利用者が決めた効きをそのまま模型に渡す。前の頼みの
         # 通らなかった記録で次の頼みの効きが上がると、前の頼みの結果が次の頼みに漏れる（tests.test_pull の契約。
         # 1 回目の記録が残っただけで 5.0 → 5.11 に変わり、回帰試験が落ち続けていた）
