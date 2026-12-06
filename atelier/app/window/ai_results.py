@@ -455,7 +455,11 @@ class AiResultsMixin:
             # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
             # 隠した印は直していないので、隠したまま残す。1 つずつ remove すると元に戻すが印 1 つずつになり、
             # 直しのレイヤーは最後まで外れなかった（remove_many は消した印をまとめて 1 つの操作として覚える）
-            pen.remove_many(pen.shown(), join=placed)
+            # 直した印は、送ったときに見えていた印（fix_regions が覚える）。番号でなく物そのもので見分ける
+            # （直している間に印を消す・足すと番号がずれ、直していない印を消して直した印を残した）
+            fixed = {id(m) for m in getattr(self, "_fix_marks", None) or []}
+            nums = [i for i in range(1, len(pen.marks) + 1) if id(pen.marks[i - 1]) in fixed] if fixed else pen.shown()
+            pen.remove_many(nums, join=placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
