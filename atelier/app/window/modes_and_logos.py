@@ -24,17 +24,25 @@ class ModesAndLogosMixin:
         """「表示」の「モード」の「モードを選ぶ…」。起動のときと同じ窓を開き、閉じたら今のモードのまま"""
         from atelier.app import modes
         dlg = modes.ModeDialog(self, getattr(self, "app_mode", ""))
+        # 印は今の設定を映す。初めの窓と同じく印を入れたまま出すと、毎回聞くと決めた利用者に「聞かない」と見え、
+        # 選んでも設定は変わらず次の起動でまた聞かれた
+        dlg.dont_ask.setChecked(modes.stored(self.layout_store)[1])
         picked = dlg.exec()
         if picked:
             self.set_mode(picked)
+            # 選んだときだけ印の答えを覚える。閉じたときは起動のときと同じく、聞くかどうかの設定は変えない
+            modes.remember(self.layout_store, picked, dlg.dont_ask.isChecked())
+            self.mode_ask_action.setChecked(not dlg.dont_ask.isChecked())
         return picked
 
     def start_mode(self, ask=None) -> str:
         """起動したときのモード。覚えたモードがあり「次から聞かない」なら窓を出さない"""
         from atelier.app import modes
         key, dont_ask = modes.stored(self.layout_store)
-        if not dont_ask:   # 「起動したときにモードを聞く」を利用者が入れたときだけ聞く
+        if not dont_ask:   # 初めての起動と、「起動したときにモードを聞く」を利用者が入れたときに聞く
             dlg = modes.ModeDialog(self, key)
+            if self.layout_store.value("mode/ask", None) is not None:
+                dlg.dont_ask.setChecked(False)   # 毎回聞くと利用者が決めた答えを、1 回選んだだけで外さない
             picked = ask(dlg) if ask else dlg.exec()
             # 閉じたときは「今は選ばない」。前のモード（無ければ既定）で開き、聞くかどうかの設定は変えない
             if picked:
@@ -42,6 +50,8 @@ class ModesAndLogosMixin:
                 self.mode_ask_action.setChecked(not dlg.dont_ask.isChecked())
             key = picked or key or modes.DEFAULT
         self.set_mode(key or modes.DEFAULT)
+        # 初めての窓を閉じたときは、モードを覚えたので次からは聞かない。メニューの印を実際の動きに合わせる
+        self.mode_ask_action.setChecked(not modes.stored(self.layout_store)[1])
         return key
 
     def add_mode(self, key: str):
