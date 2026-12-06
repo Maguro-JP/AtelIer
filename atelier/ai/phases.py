@@ -379,6 +379,30 @@ def _severity(flaws) -> float:
     return total
 
 
+def _broken_by_mend(item, before, after) -> list:
+    """責任の判定: 直した項目のほかで、直す前より崩れが重くなった項目の名前。
+    直す前の検品でその項目が読めなかった（unread に訳がある）ときは、前の重さが分からないので、この直しの責任にしない。
+    前は、直す前の絵で部位分けが無く透けを測れず（崩れ 0 件）、直した後の絵で測れて透けが出ると、瞳の色をそろえるだけの
+    直しでも「透けが壊れた」と数えて戻し、直しが進まなかった（帳簿 B-179）。後の絵で見つかった崩れは消さずに残る"""
+    beforeby = before.get("by_item") or {}
+    unread = before.get("unread") or {}
+    afterby = after.get("by_item") or {}
+    # 外すのは、前に崩れが 1 つも読めなかった項目だけ。一部だけ読めた項目（片目の瞳が見つからず、もう片目の
+    # 「目の光が無い」は出ている、など）は前の重さが読めているので、今まで通り比べる
+    return [k for k, fl in afterby.items()
+            if k != item and (k not in unread or beforeby.get(k))
+            and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
+
+
+def _found_after_unread(item, before, after) -> list:
+    """直す前の検品で読めず（unread に訳があり、崩れも無い）、直した後の絵で測れて崩れが出た項目の名前（直した項目は除く）。
+    _broken_by_mend はこれを直しの責任にしないので、呼び出し側はこの崩れを消さずに、確かめて直す工程に回す"""
+    beforeby = before.get("by_item") or {}
+    unread = before.get("unread") or {}
+    return [k for k, fl in (after.get("by_item") or {}).items()
+            if k != item and fl and k in unread and not beforeby.get(k)]
+
+
 def _compare_severity(flaws) -> float:
     """土台（最初の一発の絵）と最後の絵を比べるための重さ。
     ゴミの文だけは、埋まった個数を数えず 1 件として数える。ゴミの検品は線の欠片まで
@@ -3426,10 +3450,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
                         if before is not None:
-                            beforeby = before[0]["by_item"]
-                            afterby = res.get("by_item") or {}
-                            others_worse = [k2 for k2, fl in afterby.items()
-                                            if k2 != item and _severity(fl) > _severity(beforeby.get(k2, [])) + 0.5]
+                            others_worse = _broken_by_mend(item, before[0], res)
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev
@@ -3468,6 +3489,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
                             show_phase(st["image"], i)
                             mend_shown.add(i)
+                        if not s.get("reverted") and before is not None:
+                            # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
+                            # 見つかった崩れは消さない。前は、その項目の確かめる工程が直しより前に済んでいると、どこにも残らず
+                            # 「崩れなし・完成」になった。この工程の項目なら、工程の最後に確かめる工程を足して直しにいく
+                            # （ほかの工程の項目は deferred_of が「この工程では直さない」として残す）
+                            late = [k2 for k2 in _found_after_unread(item, before[0], res)
+                                    if k2 in covers[i] and plan.pending("check", i, k2) is None
+                                    and plan.pending("recheck", i, k2) is None and plan.pending("mend", i, k2) is None]
+                            if late:
+                                say(f"直す前に読めなかった「{'、'.join(late)}」が、直した後の絵で測れて崩れが見つかりました。確かめて直します")
+                                old = plan.need()
+                                plan.insert([step("check", i, k2, visit=visits[i]) for k2 in late], plan.end_of_phase(i))
+                                grew(old)
                     row["readable"] = bool(res.get("readable"))
                     row["numbers"].update(res.get("numbers") or {})
                     if res.get("note"):

@@ -1466,7 +1466,7 @@ def _reuse_parts(orig, step):
     if k0 == k1:
         return
     fk0, fk1 = facefeat._key(orig), facefeat._key(step)
-    if fk0 in facefeat._SEG:
+    if facefeat._SEG.get(fk0) is not None:   # 読めなかった印は写さない（face_features.seg_small と同じく、次に測り直す）
         facefeat._SEG[fk1] = facefeat._SEG[fk0]
     if k0 in _HANDS:
         _HANDS[k1] = _HANDS[k0]
