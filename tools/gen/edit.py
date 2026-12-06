@@ -51,8 +51,15 @@ def seg_cache_dir() -> str | None:
     アプリの経路は HOME を data_home()/cd に向けるので、HF_HOME が
     .cache/cd/gen/hf になり、.cache/gen/hf にある模型を見つけられず、体の検品の部位分けが毎回落ちていた"""
     seen = []
+    shared = None
+    try:
+        # 検品の部品の置き場（atelier/qc/parts.py の fetch が取る所）。LLM_HOME を決めた回はここだけに模型があり、
+        # 上の置き場をどれも見ないと既定の置き場へもう 1 度取りに行き、取るまでの間は部位分けが読めなかった
+        from atelier.files.paths import HUB as shared
+    except Exception:   # noqa: BLE001  AtelIer の外（部品だけ）で動かすとき
+        shared = None
     for d in (os.environ.get("HF_HUB_CACHE"), os.environ.get("HF_HOME") and Path(os.environ["HF_HOME"]) / "hub",
-              cdhome.HOME / "gen" / "hf" / "hub", cdhome.HOME.parent / "gen" / "hf" / "hub"):
+              cdhome.HOME / "gen" / "hf" / "hub", cdhome.HOME.parent / "gen" / "hf" / "hub", shared):
         if not d or str(d) in seen:
             continue
         seen.append(str(d))
