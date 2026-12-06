@@ -256,25 +256,6 @@ def _row_run(mask, f, y, x_mid, reach):
     return float(px.min() - f / 2), float(px.max() + f / 2)
 
 
-def _half_width(mask, f, p, normal, lo, hi):
-    """点 p から法線の両側へ、塊の外に出るまでの距離の平均（画素）。lo〜hi に収める"""
-    import numpy as np
-    m = np.asarray(mask, bool)
-    gh, gw = m.shape
-    ds = []
-    for side in (1, -1):
-        d = 0.0
-        step = f * 0.75
-        while d < hi:
-            x, y = p[0] + side * normal[0] * (d + step), p[1] + side * normal[1] * (d + step)
-            r, c = int(y // f), int(x // f)
-            if not (0 <= r < gh and 0 <= c < gw) or not m[r, c]:
-                break
-            d += step
-        ds.append(d)
-    return min(hi, max(lo, float(np.mean(ds))))
-
-
 def offset_sides(axis, halves):
     """折れ線 axis の両側に、点ごとの半分の太さ halves で沿う 2 本の線"""
     n = len(axis)
@@ -335,17 +316,42 @@ def torso(mask, f, frame):
     return out
 
 
+def _side_widths(mask, f, p, normal, lo, hi):
+    """点 p から法線の +側と -側へ、塊の外に出るまでの距離（画素）を側ごとに。片側だけが hi まで塊の外に出ない（上着の胴に続く袖の
+    内側）ときは、その側も縁の見つかった側の距離にする。両側の平均を両側に使うと、胴に続く側の hi が混ざり、袖の外の線が
+    腕の縁より外を通った（本物の土台の折りたたんだ腕で、腕の縁から 10〜20 画素外）"""
+    import numpy as np
+    m = np.asarray(mask, bool)
+    gh, gw = m.shape
+    ds = []
+    for side in (1, -1):
+        d = 0.0
+        step = f * 0.75
+        while d < hi:
+            x, y = p[0] + side * normal[0] * (d + step), p[1] + side * normal[1] * (d + step)
+            r, c = int(y // f), int(x // f)
+            if not (0 <= r < gh and 0 <= c < gw) or not m[r, c]:
+                break
+            d += step
+        ds.append(d)
+    if ds[0] >= hi > ds[1]:
+        ds[0] = ds[1]
+    elif ds[1] >= hi > ds[0]:
+        ds[1] = ds[0]
+    return tuple(min(hi, max(lo, v)) for v in ds)
+
+
 def _tube(mask, f, a, b, lo, hi, end_cap):
-    """a から b までの筒の両側の線（と、end_cap なら b の口の線）。太さは a と b の近くで測り、間はなめらかにつなぐ"""
+    """a から b までの筒の両側の線（と、end_cap なら b の口の線）。太さは a と b の近くで側ごとに測り、間はなめらかにつなぐ"""
     dx, dy = b[0] - a[0], b[1] - a[1]
     d = math.hypot(dx, dy) or 1.0
     nrm = (-dy / d, dx / d)
-    ha = _half_width(mask, f, (a[0] + dx * 0.2, a[1] + dy * 0.2), nrm, lo, hi)
-    hb = _half_width(mask, f, (a[0] + dx * 0.8, a[1] + dy * 0.8), nrm, lo, hi)
-    hb = min(hb, ha)
+    ha = _side_widths(mask, f, (a[0] + dx * 0.2, a[1] + dy * 0.2), nrm, lo, hi)
+    hb = _side_widths(mask, f, (a[0] + dx * 0.8, a[1] + dy * 0.8), nrm, lo, hi)
+    hb = tuple(min(u, v) for u, v in zip(hb, ha))
     pts = [(a[0] + dx * k / 6, a[1] + dy * k / 6) for k in range(7)]
-    halves = [ha + (hb - ha) * k / 6 for k in range(7)]
-    one, two = offset_sides(pts, halves)
+    one = offset_sides(pts, [ha[0] + (hb[0] - ha[0]) * k / 6 for k in range(7)])[0]
+    two = offset_sides(pts, [ha[1] + (hb[1] - ha[1]) * k / 6 for k in range(7)])[1]
     out = [one, two]
     if end_cap:
         out.append([one[-1], two[-1]])
@@ -383,6 +389,51 @@ def _elbow_arc(e, p, q, a, b):
     return out
 
 
+FOLD_ANGLE = 45     # 肘で上腕と前腕の間の角がこれ（度）より狭ければ、折りたたんだ腕とする（私の推測）
+FOLD_MARGIN = 0.04   # 折りたたんだ腕で、上腕の線のうち前腕の筒からこれ（頭の高さの倍）の内に入る所は描かない（私の推測）
+FOLD_LEAST = 0.08    # 前腕の筒の外に残った上腕の線の切れ端は、これ（頭の高さの倍）より短ければ描かない（私の推測）
+
+
+def _inside(poly, q):
+    """点 q が閉じた点の列 poly の内か（偶奇の規則）"""
+    x, y = q
+    got = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+            got = not got
+    return got
+
+
+def _to_ring(poly, q):
+    """点 q から閉じた点の列 poly の辺までの一番近い距離"""
+    best = math.inf
+    for p, r in zip(poly, poly[1:] + poly[:1]):
+        dx, dy = r[0] - p[0], r[1] - p[1]
+        n = dx * dx + dy * dy
+        t = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((q[0] - p[0]) * dx + (q[1] - p[1]) * dy) / n))
+        best = min(best, math.hypot(q[0] - p[0] - t * dx, q[1] - p[1] - t * dy))
+    return best
+
+
+def _outside_runs(line, poly, margin, least):
+    """折れ線 line のうち、閉じた形 poly の内と、辺から margin の内を除いた続き（least より短い切れ端は捨てる）"""
+    dense = [line[0]]
+    for a, b in zip(line, line[1:]):
+        n = max(1, int(math.hypot(b[0] - a[0], b[1] - a[1]) / 2.0))
+        dense += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+    runs, run = [], []
+    for q in dense:
+        if _inside(poly, q) or _to_ring(poly, q) <= margin:
+            if run:
+                runs.append(run)
+            run = []
+        else:
+            run.append(q)
+    if run:
+        runs.append(run)
+    return [r for r in runs if len(r) >= 2 and sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(r, r[1:])) >= least]
+
+
 def sleeve(mask, f, frame, s):
     """袖を、肩から肘の筒（「袖」）と、肘から手首までの前腕の筒（「前腕」。手首に袖口の短い線）にする。肘では同じ側の線どうしを
     交わる所で止めてつなぎ、曲がった 1 本に見えるようにする（2 本の筒を重ねただけでは、肘で線が X に交差した）。曲げが深くて
@@ -408,6 +459,13 @@ def sleeve(mask, f, frame, s):
         else:   # 深く曲げた肘の外側: 肘のまわりを回る弧（筒を重ねると X に交差した）
             out.append((f"{s}袖", u[:-1] + _elbow_arc(e, u[-1], v[0], a, w)))
             starts.append(v[0])
+    ua, uw = (a[0] - e[0], a[1] - e[1]), (w[0] - e[0], w[1] - e[1])
+    cos = (ua[0] * uw[0] + ua[1] * uw[1]) / ((math.hypot(*ua) * math.hypot(*uw)) or 1.0)
+    if cos > math.cos(math.radians(FOLD_ANGLE)):
+        # 深く折りたたんだ腕は、前腕が上腕の前に重なる。上腕の線を前腕の筒の内と縁の近くまで描くと、腕の縁に上腕と前腕の線が
+        # 平行に 2 本並び、二重に見えた（本物の土台の顔の横に上げた腕）。前腕の筒の外に出る所だけを描く
+        ring = list(fo[0]) + list(reversed(fo[1]))
+        out = [(nm, r) for nm, line in out for r in _outside_runs(line, ring, FOLD_MARGIN * H, FOLD_LEAST * H)]
     for k in (0, 1):
         v = fo[k]
         out.append((f"{s}前腕", [starts[k]] + list(v[1:])))

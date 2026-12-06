@@ -1472,6 +1472,45 @@ class RoundFiveTest(unittest.TestCase):
         for q in legs:
             self.assertLessEqual(turning_signs(q, frame["head_h"], step=0.1, least=0.1), 1)
 
+    def test_leg_sides_stay_on_the_found_edge(self):
+        """T3: 脚の筒の横の線は、縁を探した点の列から頭の高さの 0.04 倍より外へ出ない（曲げた脚で、付け根・膝・足首の 3 点を通る 1 本の
+        放物線にした版は、膝の両側で弧が張り出して両脚の間の背景の上を通り、人形で 0.079〜0.097、本物の土台で主役の塊から 18 画素離れた。
+        角を丸めた折れ線では 0.015 以下。0.04 は前と後の間）。膝で折れた縁の点の列（作った点）でも、線は点の列から 3 画素の内"""
+        from unittest import mock
+        from atelier.ai import rough_blocks as rb
+        real = rb.leg_sides
+
+        def gap(line, edge):
+            def seg(q, p, r):
+                dx, dy = r[0] - p[0], r[1] - p[1]
+                n = dx * dx + dy * dy
+                t = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((q[0] - p[0]) * dx + (q[1] - p[1]) * dy) / n))
+                return math.hypot(q[0] - p[0] - t * dx, q[1] - p[1] - t * dy)
+            return max(min(seg(q, p, r) for p, r in zip(edge, edge[1:])) for q in line)
+
+        for pose in (STAND, RAISED, BENT):
+            got = {}
+
+            def spy(*a, **kw):
+                got["sides"] = real(*a, **kw)
+                return got["sides"]
+            base = doll(pose)
+            frame = body_frame.measure(base, points=pose)
+            with mock.patch.object(rb, "leg_sides", spy):
+                rough = rough_strokes.strokes(base, frame)
+            edges = [e for s in ("右", "左") if got["sides"].get(s) for e in got["sides"][s]]
+            legs = [polyline(st) for st in rough if st["what"] in ("右脚", "左脚")]
+            self.assertEqual(len(legs), 4)
+            for line in legs:
+                self.assertLessEqual(min(gap(line, e) for e in edges), 0.04 * frame["head_h"])
+
+        def along(p, q, n):
+            return [(p[0] + (q[0] - p[0]) * k / n, p[1] + (q[1] - p[1]) * k / n) for k in range(n)]
+        for knee in ((-30, 100), (25, 120), (-10, 100)):
+            end = (40, 200) if knee[0] < 0 else (-10, 200)
+            edge = along((0, 0), knee, 10) + along(knee, end, 10) + [end]
+            self.assertLessEqual(gap(rough_strokes.leg_line(edge, knee[1], 100.0), edge), 3.0)   # 放物線は 10〜13 画素
+
     def test_hair_line_leaves_the_scarf_edge(self):
         """T4: 髪の弧が顎より下でマフラーの縁に沿って下りても（本物の土台で、髪の塊に混じった上着の暗い色まで伸びた）、
         顎より下でマフラー・上着の塊の近くを通る所は描かず、髪の線の一番下は髪の塊の下の端から頭の高さの 0.1 倍の内"""
@@ -1575,6 +1614,169 @@ class RoundFiveTest(unittest.TestCase):
         self.assertIn("主役の箱", stripped["drawn"])   # 部位分けを渡さないと箱になる（この試験が渡す道を見ている）
         self.assertEqual(n, n0)
         self.assertGreaterEqual(n, 1)
+
+    def test_atari_mend_keeps_the_parts_lines_without_parts_calls(self):
+        """道: 体の点が無くて土台の部位分けからアタリの骨組みを引いた回に、アタリの構図の直し（描かれていない物を描き重ね、下描きが右へ動く）が
+        入っても、直したあとの下描きから線を引き直す所では部位分けの模型を呼ばない（同じ絵をもう読んでいれば使い回すだけ）。
+        直しを入れた回と入れない回で、部位分けの模型を呼ぶ回数は同じ。直したあとの下描きの部位分けが無いときは、主役の箱に替えず、
+        前の部位の骨組みの線のまま進み、訳を知らせる（その所を外すと窓のアタリが主役の箱に替わる。引き直しで模型を読ませると回数が増える）"""
+        import inspect
+        from unittest import mock
+        from atelier.ai import face_features as facefeat
+        from atelier.ai import finishers
+        from atelier.ai import phase_tools as pt
+        lab_full = doll_labels(doll(STAND), STAND)
+
+        def run(mend):
+            calls, inside, mends, req, said, shown = [], [], [], {"n": 0}, [], []
+
+            class Model:
+                @staticmethod
+                def parts(path):
+                    with Image.open(path) as im:
+                        size = im.size
+                    calls.append(size)
+                    inside.append(any(f.function == "atari_lines_after_mend" for f in inspect.stack()))
+                    return Image.fromarray(lab_full).resize(size, Image.NEAREST)
+
+            class Doll(Rec):
+                def paint(self, prompt, seed, on_step=None, **kw):
+                    super().paint(prompt, seed, on_step=on_step, **kw)
+                    return doll(STAND).resize(kw.get("size") or (64, 96), Image.NEAREST)
+
+                def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                    out = super().refine(prompt, seed, image, strength=strength, on_step=on_step, on_preview=on_preview)
+                    if prompt.startswith("red scarf"):   # 構図の直し（描かれていない物が言葉の頭に来る）
+                        out = image.convert("RGB").copy()
+                        ImageDraw.Draw(out).rectangle([28, 30, 36, 34], fill=(220, 40, 40))
+                        out = Image.fromarray(np.roll(np.asarray(out), 6, axis=1))   # 直しが下描きを右へ動かした
+                        mends.append(1)
+                    return out
+
+            class C(Clean):
+                @staticmethod
+                def request(image, prompt):
+                    req["n"] += 1   # 直しを入れる回は、アタリの確かめ（3 回目）から、ずっと欠けている
+                    return {"readable": True, "missing": ["red scarf"] if mend and req["n"] >= 3 else [], "extra": [],
+                            "people": [], "body": [], "read": []}
+
+            with TemporaryDirectory() as d, mock.patch.dict(facefeat._SEG, clear=True), \
+                    mock.patch.object(facefeat, "ready", lambda: True), \
+                    mock.patch.object(finishers, "_gen", lambda _name: Model), \
+                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+                phases.draw(Doll(), "1girl, red scarf", 5, (128, 192), Path(d) / "k", say=said.append, checks=C,
+                            on_preview=lambda im: shown.append(im) if phases.PHASE_TAG in im.info else None)
+            atari = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] == "アタリ"]
+            return len(calls), sum(inside), len(mends), said, atari
+        n, inside, mends, said, atari = run(mend=True)
+        self.assertGreaterEqual(mends, 1)
+        self.assertEqual(inside, 0)   # 直したあとの引き直しから部位分けの模型を呼ばない
+        n0, _inside0, mends0, _said0, _atari0 = run(mend=False)
+        self.assertEqual(mends0, 0)
+        self.assertEqual(n, n0)   # 直しを入れても部位分けの模型を呼ぶ回数は増えない
+        self.assertTrue(any("部位分けが無いので" in m for m in said), said[-20:])
+        self.assertTrue(atari)
+        for im in atari:
+            whats = {s.get("what") for s in (im.info[phases.PHASE_TAG].get("strokes") or [])}
+            self.assertIn("頭の丸", whats)
+            self.assertNotIn("主役の箱", whats)   # 前の部位の骨組みのまま
+        first = np.asarray(atari[0].convert("RGB"))
+        self.assertTrue(all((np.asarray(im.convert("RGB")) == first).all() for im in atari))
+
+
+class RoundSixTest(unittest.TestCase):
+    """ラフ画の形の残り（6 回目）: 胴に沿って上げた腕、袖の筒の太さ、折りたたんだ腕の二重の線、部位の形の間の細い隙間、覚えた部位分けの読み"""
+
+    def test_arm_along_the_trunk_is_an_arm_without_a_hand(self):
+        """胴の縁に沿う縦に長い欠け（胴の横に上げた腕の、胴の台形からはみ出た所）は、腕の形 1 つにし、手の楕円を付けない。
+        飛ばすと腕に形が無くなり（手の楕円だけが肩の横に浮いた）、手と腕に分ける道へ回すと、肘に 2 つ目の手が付いた"""
+        from atelier.ai import rough_forms as rf
+        fig = np.zeros((180, 64), bool)
+        yy, xx = np.mgrid[0:180, 0:64]
+        fig |= ((xx - 30) / 10.0) ** 2 + ((yy - 14) / 14.0) ** 2 <= 1   # 頭
+        fig[29:96, 18:43] = True   # 胴
+        fig[96:171, 19:29] = True  # 脚
+        fig[96:171, 33:43] = True
+        fig[40:82, 44:49] = True   # 胴の右の縁から 1 升離れて沿う、縦に長い腕
+        out = rf.standing_pieces(fig, np.full(fig.shape + (3,), 100.0), 1, 170 / 6, 30.0)
+        names = [n for n, _c, _p in out]
+        self.assertNotIn("手の塊", names, names)
+        arms = [pts for n, _c, pts in out if n == "腕の塊"]
+        self.assertEqual(len(arms), 1, names)
+        ys = [q[1] for q in arms[0]]
+        self.assertLessEqual(min(ys), 40 + 3)
+        self.assertGreaterEqual(max(ys), 82 - 3)
+
+    def test_sleeve_side_follows_the_found_edge(self):
+        """袖の筒の太さは側ごとに測る。片側が胴に続いて縁が見つからないとき、両側の平均を両側に使うと、袖の外の線が腕の縁より
+        外を通った（本物の土台の折りたたんだ腕で 10〜20 画素外。この作った形では 15 画素）。外の線は腕の縁から 2 画素の内"""
+        from atelier.ai import rough_forms as rf
+        m = np.zeros((100, 120), bool)
+        m[:, :60] = True     # 胴
+        m[:, 60:80] = True   # 腕（外の縁は x=80）
+        lines = rf._tube(m, 1, (70, 10), (70, 90), 5, 40, False)
+        outer = max(lines, key=lambda ln: sum(q[0] for q in ln))
+        for x, _y in outer:
+            self.assertLessEqual(abs(x - 80), 2.0, outer)
+
+    def test_folded_arm_upper_lines_leave_the_forearm(self):
+        """肘で深く折りたたんだ腕は、上腕の線（袖）を前腕の筒の内に描かない。前は上腕と前腕の筒の線が腕の縁に平行に並び、
+        二重に見えた（この人形で袖の点の 83 / 144 と 72 / 158 が前腕の筒の内）。折りたたんでいない腕の袖は今のまま描く"""
+        for pose, folded in ((FOLDED, True), (STAND, False), (RAISED, False)):
+            base = doll(pose)
+            rough = rough_strokes.strokes(base, body_frame.measure(base, points=pose))
+            for s in ("右", "左"):
+                sides = [polyline(st) for st in rough if st["what"] == f"{s}前腕" and len(st["points"]) > 2][:2]
+                self.assertEqual(len(sides), 2)
+                ring = sides[0] + list(reversed(sides[1]))
+                up = [polyline(st) for st in rough if st["what"] == f"{s}袖"]
+                if not folded:
+                    self.assertGreaterEqual(len(up), 2, (pose is STAND, s))
+                inside = [q for p in up for q in p if inside_ring(ring, q)]
+                self.assertLessEqual(len(inside), 0 if folded else 2, (s, len(inside)))
+
+    def test_thin_seam_between_pieces_gets_no_shape(self):
+        """体の点が無い道で、部位の形の間に挟まれた細い隙間（胴の台形と腕の台形の間の上着）には形を当てない（本物の土台で、胴の縁と腕の間に
+        幅 12 画素の欠片の四角が出た）。太い残りと、同じくらい細くても縁の半分が背景に面する残り（胴の横に沿う腕。太さだけで決めると
+        室内の土台の腕が消えた）には今まで通り当てる"""
+        from unittest import mock
+        from atelier.ai import rough_forms as rf
+        base = Image.new("RGB", SIZE, "white")
+        d = ImageDraw.Draw(base)
+        d.ellipse(HEAD, fill=HAIR)
+        d.rectangle([90, 82, 172, 210], fill=COAT)        # 胴（右の縁の 6 画素は、どの部位の形にも入らない帯）
+        d.rectangle([108, 210, 124, 350], fill=SKIN)      # 脚
+        d.rectangle([132, 210, 148, 350], fill=SKIN)
+        frame = body_frame.measure(base, points={})
+        box = lambda x0, y0, x1, y1: [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        pieces = [("頭の塊", True, box(96, 12, 160, 84)),
+                  ("胴の塊", True, box(86, 78, 112, 214)),     # 胴を 3 つの形で覆い、間に細い隙間（9 画素）と太い隙間（20 画素）を残す
+                  ("胴の塊", True, box(121, 78, 132, 214)),
+                  ("胴の塊", True, box(152, 78, 166, 214)),
+                  ("脚の塊", True, box(104, 206, 152, 356))]
+        with mock.patch.object(rf, "standing_pieces", lambda *a, **k: pieces):
+            rough, info = rough_strokes.plan(base, frame)
+        self.assertEqual(info["source"], "pieces")
+        rest = [polyline(st) for st in rough if st["what"] == "大きな色の塊"]   # 部位の形の中心（99・126・128・159）は隙間の外
+        cx = [(min(q[0] for q in p) + max(q[0] for q in p)) / 2 for p in rest]
+        self.assertTrue(any(132 < x < 152 for x in cx), cx)      # 太い隙間には形を当てる
+        self.assertFalse(any(112 < x < 121 for x in cx), cx)     # 細い隙間には当てない（前は 117 に形が出た）
+        self.assertTrue(any(166 < x < 176 for x in cx), cx)      # 同じ太さで背景に面する縁の帯には当てる
+
+    def test_parts_known_logs_unexpected_errors(self):
+        """覚えた部位分けを読む所（parts_known）は、部位分けの部品が無い・絵が読めないときは黙って None、ほかの例外は None にして記録に残す
+        （全部を黙って捨てると、覚えの鍵の間違いまで「読んでいない」に見えた）"""
+        from unittest import mock
+        from atelier.ai import face_features as facefeat
+        from atelier.ai import phase_tools as pt
+        im = Image.new("RGB", (8, 8))
+        for err in (ImportError("no seg"), OSError("broken"), ValueError("bad")):
+            with mock.patch.object(facefeat, "_key", side_effect=err), self.assertNoLogs("atelier.ai.phase_tools", level="WARNING"):
+                self.assertIsNone(pt.parts_known(im))
+        with mock.patch.object(facefeat, "_key", side_effect=KeyError("key")), \
+                self.assertLogs("atelier.ai.phase_tools", level="WARNING") as got:
+            self.assertIsNone(pt.parts_known(im))
+        self.assertIn("KeyError", "\n".join(got.output))
 
 
 if __name__ == "__main__":

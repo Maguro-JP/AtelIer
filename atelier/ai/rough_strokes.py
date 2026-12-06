@@ -196,32 +196,73 @@ def hand_on_wrist(box, wrist, elbow=None):
 
 
 LEG_STRAIGHT = 0.02   # 膝の縁の点が付け根と足首を結ぶ線からこの倍（頭の高さ）より近ければ、横の線は真っ直ぐにする（担当の推測）
+KNEE_ROUND = 0.3      # 膝の角を丸める長さ。付け根から膝・膝から足首の長さのこの割合を、膝の側で丸める（私の推測）
+KNEE_MOST = 0.08      # 角を丸める長さの上限（頭の高さの倍。私の推測）
+
+
+def _worst_gap(pts, line):
+    """点の列 pts の各点から、折れ線 line までの距離のうち一番遠い距離"""
+    import numpy as np
+    q = np.asarray(pts, float)[:, None, :]
+    L = np.asarray(line, float)
+    p, d = L[:-1][None], (L[1:] - L[:-1])[None]
+    n = np.maximum((d * d).sum(-1), 1e-9)
+    t = np.clip(((q - p) * d).sum(-1) / n, 0.0, 1.0)
+    gap = np.hypot(*(q - p - t[..., None] * d).transpose(2, 0, 1))
+    return float(gap.min(axis=1).max())
+
+
+def _round_corners(corners, most):
+    """点の列を直線でつなぎ、間の角だけを丸めた線。角の丸めは角の点を制御点にした 2 次の Bezier で、隣の 2 点との三角の内に入る。
+    丸める長さは隣の点までの KNEE_ROUND 倍か most の短い方なので、隣り合う角の丸めは重ならない。
+    長さを割合だけで決めると、膝の外側の縁がくぼむ脚で丸めが縁の外へ大きく出た"""
+    out = [corners[0]]
+    for p, v, q in zip(corners, corners[1:], corners[2:]):
+        t1 = min(KNEE_ROUND, most / max(1e-6, math.hypot(p[0] - v[0], p[1] - v[1])))
+        t2 = min(KNEE_ROUND, most / max(1e-6, math.hypot(q[0] - v[0], q[1] - v[1])))
+        p1 = tuple(v[i] + (p[i] - v[i]) * t1 for i in range(2))
+        p2 = tuple(v[i] + (q[i] - v[i]) * t2 for i in range(2))
+        out += [tuple((1 - u) ** 2 * p1[i] + 2 * u * (1 - u) * v[i] + u * u * p2[i] for i in range(2)) for u in (j / 12 for j in range(13))]
+    return out + [corners[-1]]
+
+
+LEG_MORE = 0.02   # 間の 1 点を足すのは、縁の点から線までの一番遠い距離がこの倍（頭の高さ）より縮むときだけ（私の推測）
 
 
 def leg_line(pts, knee_y, H):
-    """脚の筒の横の線を、付け根・膝・足首の縁の 3 点を通る 1 本の放物線にする（向きの入れ替わりが無い）。
+    """脚の筒の横の線を、付け根・膝・足首（と間の 1 点まで）の縁の点を直線でつなぎ、角だけを丸めた線にする。
+    角が 2 つまでなので、曲がる向きの入れ替わりは 1 回まで。膝の角は膝の高さの近く（頭の高さの 0.5 倍の内）の縁の点から、
+    間の 1 点はほかの縁の点から、縁の点から線までの一番遠い距離が一番小さくなる組を選ぶ（間の点を足すのは、角 1 つより LEG_MORE 倍の
+    頭の高さより縮むときだけ）。
     縁を探した点を全部結ぶと、縁の明るさの段差の揺れで線が波打った（本物の土台で、向きの入れ替わりが 13〜20 回）。
-    3 点を Catmull-Rom でつなぐと、端の点を重ねる所で曲がりが逆になった"""
+    3 点を Catmull-Rom でつなぐと、端の点を重ねる所で曲がりが逆になった。
+    3 点を通る 1 本の放物線にすると、曲げた脚では膝の点で角を作れず、膝の両側で弧が縁の外へ張り出し、両脚の間の背景の上に線が出た
+    （本物の土台で主役の塊から 18 画素）。膝の高さの点そのものを角にすると、膝の上で縁がくぼむ脚では直線が縁の外を通った（14 画素）"""
     pts = [tuple(p[:2]) for p in pts]
     if len(pts) < 3:
         return pts
     a, c = pts[0], pts[-1]
-    k = min(range(len(pts)), key=lambda i: abs(pts[i][1] - knee_y)) if knee_y is not None else len(pts) // 2
-    if not 0 < k < len(pts) - 1:
-        return [a, c]
-    b = pts[k]
     ln = math.hypot(c[0] - a[0], c[1] - a[1])
     if ln < 1e-6:
         return [a, c]
-    off = abs((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])) / ln
-    if off < LEG_STRAIGHT * H:
+    near = [i for i in range(1, len(pts) - 1) if knee_y is None or abs(pts[i][1] - knee_y) <= 0.5 * H]
+    if not near:
         return [a, c]
-    ab = math.hypot(b[0] - a[0], b[1] - a[1])
-    t = min(0.9, max(0.1, ab / (ab + math.hypot(c[0] - b[0], c[1] - b[1]))))
-    # b を t で通る 2 次の Bezier: 制御点 m = (b - (1-t)^2 a - t^2 c) / (2 t (1-t))
-    m = tuple((b[i] - (1 - t) ** 2 * a[i] - t * t * c[i]) / (2 * t * (1 - t)) for i in range(2))
-    n = 24
-    return [tuple((1 - u) ** 2 * a[i] + 2 * u * (1 - u) * m[i] + u * u * c[i] for i in range(2)) for u in (j / n for j in range(n + 1))]
+    most = KNEE_MOST * H
+    one = {i: _worst_gap(pts, _round_corners([a, pts[i], c], most)) for i in near}
+    k = min(one, key=one.get)
+    off = abs((c[0] - a[0]) * (pts[k][1] - a[1]) - (c[1] - a[1]) * (pts[k][0] - a[0])) / ln   # 付け根と足首を結ぶ線からの離れ
+    best, line = (_worst_gap(pts, [a, c]), [a, c]) if off < LEG_STRAIGHT * H else (one[k], _round_corners([a, pts[k], c], most))
+    two, two_line = best, None
+    for i in near:   # 膝の角と間の 1 点の組を全部試す（膝の上と下で縁が逆に曲がる脚は、角 1 つでは縁の外を通った）
+        for j in range(1, len(pts) - 1):
+            if abs(j - i) < 2:
+                continue
+            cand = _round_corners([a, pts[j], pts[i], c] if j < i else [a, pts[i], pts[j], c], most)
+            got = _worst_gap(pts, cand)
+            if got < two:
+                two, two_line = got, cand
+    return two_line if two_line is not None and two < best - LEG_MORE * H else line
 
 
 HAIR_NOT = ("マフラー", "上着", "ワンピース")   # 髪の線を沿わせない塊
@@ -383,6 +424,8 @@ def strokes(base, frame, labels=None) -> list:
 SOLID = 0.8   # 凸包で描いてよい塊の詰まり具合（広さ / 凸包の広さ。私の推測）
 MASS_SHARE = 0.015   # 体の点が無いとき、主役の広さのこの割合より小さい色の塊は形にしない（靴下と靴の塊まで読む。担当の推測）
 MASS_MOST = 16       # 読む色の塊の数の上限（担当の推測）
+PIECE_SEAM = 0.14    # 体の点が無い道で、部位の形の間に残った主役の塊は、一番太い所がこの倍（主役の高さの 1/6）より細く、
+SEAM_BG = 0.25       # 縁のうち背景に面する所がこの割合より少なければ（部位の形の間に挟まれた隙間）形にしない（どちらも私の推測）
 OPEN_LEAST = 0.5     # 体の点が無いとき、閉じていない線はこの倍（主役の高さの 1/6）より短ければ描かない（取りまとめの決まり）
 FOOT_SPLIT = 0.3     # 主役の下の 4 割に下の端がある細長い塊の中で、下の端の近くの色からこの倍（REF_DIST）以内の所を足元の塊として分ける（靴と靴下。担当の推測）
 FOOT_LEAST = 0.004   # 主役の下の端（主役の高さの 1/6 の半分）に付く欠片は、主役の広さのこの割合から形にする（靴。担当の推測）
@@ -476,6 +519,23 @@ def _named_blocks(labels, f, gh, gw):
     return out
 
 
+def _thickness(m):
+    """真偽の升目 m の一番太い所の升目の数（升目 w 列の帯で w）。外までの距離の一番大きい値を d として 2d - 1。
+    scipy は仕上げの追加の部品なので、無ければ上下左右の縮めを何回で消えるかを d にする（斜めの形では太めに出る）"""
+    import numpy as np
+    e = np.pad(np.asarray(m, bool), 1)
+    try:
+        from scipy import ndimage
+        return max(0.0, 2.0 * float(ndimage.distance_transform_edt(e).max()) - 1.0)
+    except ImportError:
+        pass
+    k = 0
+    while e.any():
+        e = e & np.roll(e, 1, 0) & np.roll(e, -1, 0) & np.roll(e, 1, 1) & np.roll(e, -1, 1)
+        k += 1
+    return max(0, 2 * k - 1)
+
+
 def _mass_plan(base, frame, labels=None):
     """体の点が無いときのラフ画: 中心の軸、部位ごと（部位分けが読めなければ色の塊ごと）の単純な形、背景の線、足元の線。
     主役の外形はなぞらない（主役の塊の外形の線は、土台の輪郭に沿った 900 点ほどのなぞり書きになった）"""
@@ -534,8 +594,14 @@ def _mass_plan(base, frame, labels=None):
         trunk_low = max((q[1] for wh, _c, pts in pieces if wh == "胴の塊" for q in pts), default=None)
         for c, n in rb.components(rb.opened(fig & ~covered, 1)):
             cy = float(np.nonzero(c)[0].mean() + 0.5) * f
+            # 部位の形どうしの間に挟まれた細い隙間（胴の台形と腕の台形の間の上着）は部位を表さないので形にしない。形にすると、
+            # 胴の縁と腕の間に細い欠片の四角が出た（本物の土台の無地の画面で、幅 12 画素）。細くても縁の多くが背景に面する物
+            # （胴の横に沿う腕）は部位なので残す（太さだけで決めると、室内の土台の画面の左の腕が消えた）
+            thick = _thickness(c) * f
+            ring = rb.shift_or(c, 1) & ~c
+            seam = thick < PIECE_SEAM * U and float((ring & ~fig).sum()) < SEAM_BG * max(1, int(ring.sum()))
             if (n >= rf.PIECE_LEAST * fig.sum() and head_low is not None and trunk_low is not None   # 部位の腕と手の形と同じ大きさから
-                    and head_low < cy < trunk_low):
+                    and head_low < cy < trunk_low and not seam):
                 shapes.append(("大きな色の塊", c))
                 piece_names.append("残りの塊")
     elif not named:   # 色の塊ごとに単純な形。主役の下の端の塊からは足元の塊（靴）を分け、色の塊に入らなかった主役の欠片も形にする
