@@ -33,6 +33,102 @@ class Words:
         return text
 
 
+def words_model():
+    """新しく入れた人にアプリが既定で使わせる言葉の模型（思考の模型にもなる）。初めての設定（first_setup の chosen）と
+    乗り換え（main_window の upgrade_models）と同じく、推奨の一覧（offered_words）の点のいちばん高い物。
+    台の workflow に模型の名前を書き込むと、アプリの推奨が替わったときに台だけ古い模型で測るので、ここで決める"""
+    from atelier.models.catalog import offered_words
+    best = offered_words()
+    return best[0] if best else None
+
+
+def _remote_size(url: str) -> int:
+    import urllib.request
+    with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30) as r:
+        return int(r.headers.get("Content-Length") or 0)
+
+
+def fetch_words() -> Path | None:
+    """words_model をアプリと同じ置き場（LLM_HOME の gguf、paths.llm_target）へ取る。取ってあれば取り直さない
+    （Actions の cache から戻した回）。取り方はアプリの初めての設定（first_setup の _words）と同じ fetch_resumable"""
+    from atelier.files import paths
+    from atelier.files.fetch_file import fetch_resumable
+    m = words_model()
+    if m is None:
+        return None
+    dest = paths.llm_target() / m.file
+    if dest.is_file():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fetch_resumable(m.url, dest, _remote_size(m.url))
+    return dest
+
+
+class ThinkerTally:
+    """思考の模型に「頼みの一部か」を聞いた回数と答えを数える。判定には触らない（同じ関数を呼んで返すだけ）。
+    台に思考の模型が無く、アプリと違う判定で測っていたのに記録から分からなかった（B-178）。
+    頼んだ物の検品（request_check.check）は、頼んでいない物の候補（judge_belong）のほかに、読めた物の棚卸し
+    （judge_inventory）と同じ物の重複（judge_multiplicity）でも頼みの一部かを聞く。judge_belong だけを数えると、
+    聞いた回数と判断できなかった回数が実際より少なく残った（回 47564902241 の same）ので、3 つとも数え、合わせた数も出す"""
+
+    KINDS = (("belong", "judge_belong"), ("inventory", "judge_inventory"), ("multiplicity", "judge_multiplicity"))
+    FIELDS = ("asked", "items", "yes", "undecided")
+
+    def __init__(self):
+        from atelier.ai import thinker
+        self.thinker = thinker
+        self.inner = {kind: getattr(thinker, name) for kind, name in self.KINDS}
+        try:
+            m = thinker._default_model()
+        except Exception:   # noqa: BLE001  模型を探せなかったことも記録に残す（下の model が None）
+            m = None
+        self.record = {"model": Path(m.path).name if m is not None and getattr(m, "path", None) else None,
+                       **{f: 0 for f in self.FIELDS}}
+        for kind, _name in self.KINDS:
+            self.record.update({f"{kind}_{f}": 0 for f in self.FIELDS})
+            self.record[kind] = []
+
+    def wrap(self, kind):
+        inner = self.inner[kind]
+
+        def judge(prompt, candidates, model="auto"):
+            got = inner(prompt, candidates, model=model)
+            items = [str(c) for c in candidates]
+            if items:   # 候補が無いときは模型を呼ばない（judge_* と同じ）ので、聞いた回数に入れない
+                r = self.record
+                add = {"asked": 1, "items": len(items), "yes": 0 if got is None else len(got),
+                       "undecided": 1 if got is None else 0}
+                for f, n in add.items():
+                    r[f"{kind}_{f}"] += n
+                    r[f] += n
+                r[kind].append({"items": items, "belong": None if got is None else sorted(got)})
+            return got
+        return judge
+
+    def __enter__(self):
+        for kind, name in self.KINDS:
+            setattr(self.thinker, name, self.wrap(kind))
+        return self.record
+
+    def __exit__(self, *exc):
+        for kind, name in self.KINDS:
+            setattr(self.thinker, name, self.inner[kind])
+        return False
+
+
+REQUEST_KEYS = ("readable", "missing", "extra", "belong", "judged", "inventory", "inv_belong", "inv_judged")
+
+
+def request_of(path: Path, prompt: str) -> dict:
+    """頼んだ物の検品（Pro モードと同じ request_check.check）を 1 枚に掛け、頼んでいない物と、頼みの一部と判断された物を残す"""
+    from atelier.qc import request_check as requestcheck
+    res = requestcheck.check(path, prompt, fetch=True)
+    row = {"file": Path(path).name, **{k: res.get(k) for k in REQUEST_KEYS if k in res}}
+    if not res.get("readable"):
+        row["reason"] = res.get("reason")
+    return row
+
+
 def final_check(path: Path, prompt: str) -> dict:
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
@@ -173,12 +269,18 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
                  "same_as_base": bool(based), **picture_numbers(one)})
     for r in rows:
         print("DRAWS " + json.dumps(r, ensure_ascii=False), flush=True)
+    # 描く組は検品をしないので、頼みの一部かを一度も聞かなかった。工程ごとの絵・最後の絵・1 回描きに頼んだ物の検品だけを掛け、
+    # 思考の模型が頼みの一部と判断した物と、残った頼んでいない物を残す（描いた後に掛けるので、描く工程の絵は変わらない）
+    request = []
+    for r in rows:
+        request.append(request_of(each / r["file"], prompt))
+        print("REQUEST " + json.dumps(request[-1], ensure_ascii=False), flush=True)
     mends = [{"phase": r["phase"], "item": m.get("item"), "mend": m.get("mend"), "changed": m.get("changed")}
              for r in got["history"] for m in r.get("mends", [])]
     for m in mends:
         print("MEND " + json.dumps(m, ensure_ascii=False, default=str), flush=True)
     return {"way": way, "seconds": secs, "rows": rows, "words": [w for r in got["phases"] for w in r.get("words", [])],
-            "mends": mends, "left": list(got.get("left") or [])}
+            "mends": mends, "left": list(got.get("left") or []), "request": request}
 
 
 def run_mends(out: Path, painter, prompt: str, seed: int, size) -> dict:
@@ -411,7 +513,8 @@ def run(out: Path):
                # 「人の数: Can't load image processor」で読めず、仕上げが「検品できませんでした」で落ちた（run 46198115578）
                lambda: qcparts.fetch(only=["person", "parts"]))
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
-        fetches = fetches[:1] if "pixels" in ways else ()
+        # 頼んだ物の検品のタグの模型は取る（工程ごとの絵に頼んだ物の検品だけを掛け、頼みの一部かの判断を数えるため）
+        fetches = (fetches[:1] if "pixels" in ways else ()) + (fetches[1],)
     elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
@@ -423,7 +526,20 @@ def run(out: Path):
             fetch()   # 検品の部品を先に取る（取らないと検品できず、崩れ 0 と読み違える）
         except Exception as e:   # noqa: BLE001
             print("検品の部品を取れませんでした:", e, flush=True)
-    result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": []}
+    tally = ThinkerTally()
+    with tally as thinking:
+        try:
+            _runs(out, model, prompt, seed, steps, (w, h), ways, thinking, Painter, Studio)
+        finally:
+            print("THINKER_TALLY " + json.dumps({k: v for k, v in thinking.items() if not isinstance(v, list)}, ensure_ascii=False),
+                  flush=True)
+
+
+def _runs(out: Path, model, prompt, seed, steps, size, ways, thinking, Painter, Studio):
+    w, h = size
+    # thinker は思考の模型の名前と、頼みの一部かを聞いた回数・一部と答えた数・判断できなかった数（書くたびに今の数を出す）
+    result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": [], "thinker": thinking}
+    print("THINKER " + json.dumps({"model": thinking["model"]}, ensure_ascii=False), flush=True)
     painter = Painter(model, steps=steps)
     for way in ways:
         if way == "mends":
@@ -493,4 +609,11 @@ def run(out: Path):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1] if len(sys.argv) > 1 else "phase-out"))
+    if sys.argv[1:2] == ["--words-model"]:   # workflow の cache の鍵にする模型のファイル名
+        m = words_model()
+        print(m.file if m else "")
+    elif sys.argv[1:2] == ["--fetch-words"]:
+        got = fetch_words()
+        print(f"思考の模型: {got}" if got else "思考の模型: 推奨の一覧が空です")
+    else:
+        run(Path(sys.argv[1] if len(sys.argv) > 1 else "phase-out"))
