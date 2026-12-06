@@ -403,7 +403,7 @@ def _strips(a, lm, t, palm_col, tol, ext=1.0, depth=0.07, inside=None):
         j = i
         while j < n and not cut[j]:
             j += 1
-        if i > 0 and j < n and j - i >= 0.2 * s and not _is_back(col[i:j], palm_col, backs):
+        if i > 0 and j < n and j - i >= 0.2 * s and not _is_back(col[i:j], palm_col, backs, 0.2 * s):
             out.append((xy[(i + j) // 2], float(j - i)))
         i = j
     return out
@@ -425,15 +425,26 @@ def _backs(col, q, length, ext_len, palm_col):
     return out
 
 
-def _is_back(cols, palm_col, backs) -> bool:
+def _is_back(cols, palm_col, backs, least) -> bool:
     """v7: 筋の色（真ん中の値）が、手のひらの色より扇の外の背景の色に近ければ、指の間から見えた背景とする。
     肌に近い壁の前の手で、指の間の壁（手のひらとの差の和 102）を、暗い輪郭に挟まれた手の色の筋と読み、
-    親指と指 3 本の手を指 4 本と数えて崩れを言わなかった（本物の Pro モードの回の最後の絵の右の手）"""
+    親指と指 3 本の手を指 4 本と数えて崩れを言わなかった（本物の Pro モードの回の最後の絵の右の手）。
+    ただし、筋の中に手のひらの色に近い画素が指の一番細い幅（least。_strips が筋として数える幅と同じ）以上続けば、
+    指がある筋なので背景としない。指とその横のぼけた影が 1 本の筋につながると、真ん中の値は影の色に寄り、
+    6 本指の手の端の指を背景と読んで落とした（固定の見本 x06 で「指が多い（5 本）」が「数が揺れる」になった）"""
     if not backs:
         return False
     m = np.median(cols, axis=0)
     near_palm = float(np.abs(m - palm_col).sum())
-    return any(float(np.abs(m - b).sum()) < near_palm for b in backs)
+    if not any(float(np.abs(m - b).sum()) < near_palm for b in backs):
+        return False
+    to_palm = np.abs(cols - palm_col).sum(1)
+    to_back = np.min([np.abs(cols - b).sum(1) for b in backs], axis=0)
+    run = best = 0
+    for hand_like in to_palm < to_back:
+        run = run + 1 if hand_like else 0
+        best = max(best, run)
+    return best < least
 
 
 def _order_read(rows):

@@ -313,6 +313,42 @@ class WallBehindFingersTest(unittest.TestCase):
         self.assertEqual(count_fingers(a, lm, palm)["count"], 4)
 
 
+BLUE = np.array([120.0, 130.0, 150.0])
+SHADE = np.array([181.0, 148.0, 152.0])   # 指の横のぼけた影（手のひらの色との差の和が 120 より小さい）
+FAN_PALM = np.array([236.0, 175.0, 153.0])
+
+
+def six_finger_hand():
+    """青い背景の前の、親指の外に 5 本の指がある手。一番外の指の右に輪郭が無く、ぼけた影が背景へ少しずつ
+    暗くなる（固定の見本 x06 の手と同じ形）。模型は点を 4 本に広げて置くので、端の指の点より外へ延ばした所は
+    ほとんど影の色になる"""
+    a = np.empty((448, 448, 3))
+    a[:] = BLUE
+    xs = [150, 200, 250, 300, 350]
+    widths = [30, 30, 30, 30, 14]   # 一番外の指は細い（x06 の手の小指の側の指も細かった）
+    a[262:400, xs[0] - 17:xs[-1] + 7] = FAN_PALM
+    for x, width in zip(xs, widths):
+        x0 = x - width // 2
+        a[110:264, x0 - 2:x0 + width] = LINE
+        a[112:264, x0:x0 + width] = FAN_PALM
+    # 一番外の指の右: 輪郭の代わりに、影の色から背景の青へ 44 画素かけて暗くなる
+    x1 = xs[-1] + widths[-1] // 2
+    for k in range(44):
+        a[110:400, x1 + k] = SHADE + (BLUE - SHADE) * (k / 43.0)
+    return a, _lm(_four(xs), base=262, step=48), FAN_PALM
+
+
+class ShadedEdgeFingerTest(unittest.TestCase):
+    """指の間から見えた背景を指と数えない決まり（B-173 の v7）で、端の指とその横のぼけた影が 1 本の筋に
+    つながった手の指を、背景と読んで落とさない。落とすと、6 本指の手の正しい診断（指が多い）が消え、
+    どの切る線でも 1 本落ちる手では 6 本指の手を 4 本と数えて通す"""
+
+    def test_six_finger_hand_is_counted_as_five(self):
+        from hands import count_fingers
+        a, lm, palm = six_finger_hand()
+        self.assertEqual(count_fingers(a, lm, palm)["count"], 5)
+
+
 def _images():
     """描いた絵で確かめる。絵はリポジトリに置かないので、ATELIER_FINGER_IMAGES に置き場があるときだけ流す"""
     d = os.environ.get("ATELIER_FINGER_IMAGES")
