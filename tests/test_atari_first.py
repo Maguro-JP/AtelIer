@@ -456,6 +456,54 @@ class LaterPhaseShapeTest(unittest.TestCase):
         self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)   # 崩した出力は採っていない
         self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"])
 
+    @staticmethod
+    def _unasked_on_mark(word, judged, hands=lambda _im: dict(CLEAN_HAND)):
+        """印のある絵（下塗りの出力）だけ「頼んでいない: word」が読める検品。judged は思考の模型が判断できたか"""
+        class C(base_checks(hands)):
+            @staticmethod
+            def request(image, prompt):
+                marked = image.convert("RGB").getpixel((0, 0)) == MARK
+                return {"readable": True, "missing": [], "extra": [word] if marked else [], "people": [], "body": [],
+                        "judged": judged}
+        return C
+
+    @staticmethod
+    def _marking_painter():
+        class P(Painter):
+            def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+                out = image.convert("RGB").copy()
+                if strength == phases.BASE_OVER:   # 下塗りの描き重ね
+                    out.putpixel((0, 0), MARK)
+                return out
+        return P()
+
+    def test_unjudged_unasked_word_does_not_throw_away_the_phase(self):
+        """頼みの一部かを判断できなかった「頼んでいない」の語（線の絵と色の絵でタグの読みが揺れただけの、顔や服の属性）が
+        新しく読めても、工程の出力は捨てない。崩れとしては数えたまま先へ進み、知らせと記録に残す（B-148）"""
+        got, said, kept = run(self._marking_painter(), self._unasked_on_mark("closed mouth", judged=False))
+        self.assertFalse([m for m in said if "「下塗り」で形・数の崩れが新しく出たので" in m], said)
+        self.assertFalse([g for g in kept["gate"] if g["where"] == "「下塗り」の出口（形・数）"], kept["gate"])
+        self.assertTrue(any("「下塗り」" in m and "closed mouth" in m and "残った崩れ" in m for m in said), said)
+        row = next(r for r in got["phases"] if r["phase"] == "下塗り")
+        self.assertNotIn("shape_back", row)   # 下塗りの出力を採った（後の工程が画素を少し動かすので、印そのものは見ない）
+        self.assertIn("頼んでいない: closed mouth", row.get("shape_kept", []), row)   # 記録に残る
+        self.assertTrue(any("closed mouth" in f for f in got["left"]), got["left"])   # 残った崩れとして数える
+        self.assertFalse(got["complete"])
+
+    def test_judged_unasked_thing_still_throws_away_the_phase(self):
+        """思考の模型が頼みの一部ではないと判断できた物が新しく出たら、今までどおりその工程の出力を採らない"""
+        got, said, kept = run(self._marking_painter(), self._unasked_on_mark("chair", judged=True))
+        self.assertTrue(any("「下塗り」で形・数の崩れが新しく出たので" in m for m in said), said)
+        self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)
+
+    def test_unjudged_word_with_new_hand_flaw_still_throws_away(self):
+        """判断できなかった語と一緒に手が崩れたら、手の崩れ（形・数そのもの）で出力を採らない"""
+        def hands(image):
+            return dict(HAND) if image.convert("RGB").getpixel((0, 0)) == MARK else dict(CLEAN_HAND)
+        got, said, kept = run(self._marking_painter(), self._unasked_on_mark("closed mouth", judged=False, hands=hands))
+        self.assertTrue(any("「下塗り」で形・数の崩れが新しく出たので" in m for m in said), said)
+        self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)
+
     def test_finish_does_not_mend_shape_items(self):
         """仕上げの確かめる項目に、形・数の項目（手・足・顔・骨組みの比）は入らない"""
         for it in ("手", "足", "顔", "骨組みの比"):

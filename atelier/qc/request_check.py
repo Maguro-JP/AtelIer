@@ -162,6 +162,8 @@ def inventory_of(tg, tags: str, got: dict, taken=(), model="auto") -> dict:
     ここでは絞りをやめ、読めた全タグを候補にして、思考の模型がその回の頼みで仕分ける
     （頼みの一部／頼んだ場所に当たり前にある物／どちらでもない）。どちらでもない物が崩れ。
     taken は既に別で数えた物（頼んでいない物の候補・重複の候補）で、二重に数えないため候補から外す。
+    頼みの文字列の中にあるが頼んだ物そのものとは決まらない読み（cat ears の cat、sunflower field の flower。
+    tagger.inventory_in_request）も思考の模型に渡し、判断できない回は突き合わせのまま頼んだ物とみて数えない。
     返すのは {"inventory": 崩れとして数える物, "belong": 頼みの一部・場所に当たり前と判断された物,
     "judged": 判断できたか}。判断できなかった物は突き合わせのまま数える（合格にしない）"""
     empty = {"inventory": [], "belong": [], "judged": True}
@@ -172,18 +174,26 @@ def inventory_of(tg, tags: str, got: dict, taken=(), model="auto") -> dict:
         cands = [c for c in (fn(tags, got) or []) if c not in taken]
     except Exception:   # noqa: BLE001  読みの補助が落ちても検品は止めない
         return empty
+    in_request = getattr(tg, "inventory_in_request", None)
+    try:
+        asked = [c for c in (in_request(tags, got) or []) if c not in taken and c not in cands] if callable(in_request) else []
+    except Exception:   # noqa: BLE001  読みの補助が落ちても、突き合わせの候補だけで検品を続ける
+        asked = []
+    whole = cands + asked
     keep, belong, judged = list(cands), [], True
-    if cands:
+    if whole:
         try:
             from atelier.ai import thinker
-            ok = thinker.judge_inventory(tags, cands, model=model)
+            ok = thinker.judge_inventory(tags, whole, model=model)
         except Exception:   # noqa: BLE001  判断の入口が落ちても検品は止めない
             ok = None
         if ok is None:
-            judged = False   # 判断できなかった物は突き合わせのまま数える（判断できなかったことは合格ではない）
+            # 判断できなかった物は突き合わせのまま数える（判断できなかったことは合格ではない）。頼みの文字列の中にある読みは、
+            # 突き合わせでは頼んだ物なので数えない。数えると、言葉の模型が無い回に頼んだ物を描かない物に足していた
+            judged = False
         else:
-            belong = [c for c in cands if c in ok]
-            keep = [c for c in cands if c not in ok]
+            belong = [c for c in whole if c in ok]
+            keep = [c for c in whole if c not in ok]
     return {"inventory": keep, "belong": belong, "judged": judged}
 
 

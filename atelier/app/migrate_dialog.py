@@ -87,7 +87,7 @@ class ImportDialog(QDialog):
         counts = migrate.integrate_files(self.src, self.home, self.gguf, file_kinds, progress)
         lines = [f"{migrate.LABELS[k]}: {counts.get(k, 0)} 件" for k in kinds]
         if "settings" in kinds:
-            lines.append(f"画面の設定: {migrate.integrate_settings(QSettings)} 項目")
+            lines.append(f"画面の設定: {migrate.integrate_settings(QSettings, self.gguf)} 項目")
         if counts["skipped"]:
             lines.append(f"既にあったので写さなかった物: {counts['skipped']} 件")
         if counts["failed"]:

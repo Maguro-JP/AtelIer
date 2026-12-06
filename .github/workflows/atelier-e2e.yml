@@ -13,6 +13,9 @@ on:
   push:
     paths:
       - "atelier/**"
+      # 試験と、試験を流す台本だけを変えた push でも流す。無いと、試験だけを直した commit はどこでも確かめられない
+      - "tests/**"
+      - "scripts/**"
       - "tools/**"
       - "packaging/**"
       - "VERSION"
@@ -55,7 +58,7 @@ jobs:
       - name: 部品
         if: steps.gate.outputs.run == 'true'
         # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は
-        # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（tests/needs_models.txt の試験は飛ばす）
+        # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（部品の中身を使わない試験は空の部品 tests/stubs で流し、使う試験だけを飛ばす。tests/model_parts.py）
         run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
       - name: torch の要らない試験の全部
         if: steps.gate.outputs.run == 'true'

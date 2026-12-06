@@ -152,12 +152,7 @@ class RedPen3Test(Base):
         temp_before = set(glob.glob(str(Path(tempfile.gettempdir()) / "cd-redpen-*")))
         hist_before = w.history.count()
         lib_before = len(w.library.items)
-        # この試験は「消したあとに何も残らない」を見る物。偽の描き手の平らな塗りは本物の崩れ判定では
-        # 崩れ（平らな塗り・縁の段差）になり、責任判定で直す前に戻される（2026-12-03 の裁定）ため、
-        # ここでは崩れ判定を切り離す。戻しの挙動そのものは test_fix_responsibility が見る
-        import atelier.ai.engine as eng
-        with mock.patch.object(eng, "flaws", lambda *a, **k: []):
-            self.redpen_fix(w)
+        self.redpen_fix(w)
         self.assertEqual(sum(1 for l in c.layers if l.redpen), 1, [l.name for l in c.layers])
         self.assertNotEqual(scene_pixels(c), before_px, "直しが画面に出ていない")
         panel = w.layer_panel

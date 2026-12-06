@@ -113,7 +113,7 @@ python3 -m pyflakes atelier                  # 静的な検査
 python3 scripts/unmerged_fixes.py            # 作業ブランチの直しで main に無い物を出します
 ```
 
-モデルの部品（torch、diffusers）が無い環境では、`tests/needs_models.txt` に書いたファイルを飛ばします。
+モデルの部品（torch、diffusers）が無い環境でも、部品の中身を使わないテストは、空の部品（`tests/stubs/`）を置いて流します。本物の部品を使うテストだけを 1 本ずつ飛ばします（`tests/model_parts.py`）。
 
 ## ライセンス
 

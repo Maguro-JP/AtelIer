@@ -327,8 +327,15 @@ class Omakase:
         s_k = seed
         painter = self.studio.painter
         prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+        # 訳した直後に、伝わらない語と頼みの打ち消し（帽子なし → hat）を取る（2 段の構図が to_prompt を呼び直すと消えるため）。
+        # 前はどちらも読まず、精度の流れだけ「眼帯」が黙って落ち、「帽子なし」の帽子が描かない物に入らなかった
+        from atelier.ai.engine import tell_lost, vary_background
+        words = self.studio.words
+        tell_lost(self.studio, getattr(words, "untranslated", []), say)
+        negative = list(getattr(words, "negative", []) or [])
+        if negative:
+            say("描かない物: " + ", ".join(negative))
         # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
-        from atelier.ai.engine import vary_background
         prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
         from atelier.ai import composition  # 意図の言葉が書かれていたときだけ構図を足す
         prompt, note = composition.add(text, prompt, tags=fam(m.family).tags if m is not None else True)
@@ -356,7 +363,15 @@ class Omakase:
         if image is None:
             painter = self.painter_for(m) if m is not None else self.studio.painter
             self._note(say, "構図", m, why, seed=s_k)
-            image = self.hires(painter, m, prompt, s_k, size, say)
+            # 頼みの打ち消しは描く間だけ描かない物に足す（速い流れ・Pro・2 段と同じ）。止めた・落ちた回も元に戻し、次の頼みに持ち越さない
+            avoid0 = getattr(painter, "avoid", None)
+            if negative and avoid0 is not None:
+                painter.avoid = ", ".join(a for a in [avoid0] + negative if a)
+            try:
+                image = self.hires(painter, m, prompt, s_k, size, say)
+            finally:
+                if avoid0 is not None:
+                    painter.avoid = avoid0
         res = self.check(image, prompt)   # 最低限の確認は 1 回だけ。崩れが残っても直さず、残った崩れとして返す
         for note in res.get("notes", []):
             say(note)
@@ -430,10 +445,17 @@ def _compose_two(studio, text, seed, two, size, say):
     import time
     from PIL import Image
     from atelier.ai import two_stage as twostage
-    from atelier.ai.engine import english_only, vary_background
+    from atelier.ai.engine import english_only, tell_lost, vary_background
     comp, render = two
-    sentence = vary_background(english_only(studio.words.to_prompt(text, tags=False)), seed, tags=False, text=text)
-    tags = vary_background(english_only(studio.words.to_prompt(text, tags=True)), seed, text=text)
+    sentence = studio.words.to_prompt(text, tags=False)
+    lost = list(getattr(studio.words, "untranslated", []) or [])   # 構図の模型（文）に伝わらない語。次の to_prompt が消すので先に取る
+    tags = studio.words.to_prompt(text, tags=True)
+    lost += list(getattr(studio.words, "untranslated", []) or [])
+    # Omakase.run が知らせた語（最初の訳）は繰り返さず、文の訳で新しく伝わらなかった語だけを知らせる（engine._draw_two と同じく文とタグの両方を見る）
+    told = list(getattr(studio, "last_lost", None) or [])
+    tell_lost(studio, [w for w in dict.fromkeys(lost) if w not in told], say)
+    sentence = vary_background(english_only(sentence), seed, tags=False, text=text)
+    tags = vary_background(english_only(tags), seed, text=text)
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
@@ -482,6 +504,8 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:
         say("検品できなかったので、通ったかは分かりません（途中）")
+    # 窓が通らなかった絵（検品できなかった絵も）に「描けました」と出さないよう、結果を Studio に残す（engine._reset_draw_record）
+    studio.last_passed, studio.last_left = bool(readable and not left), list(left)
     if m is not None:
         studio.chosen = (m.name, o.plan.summary())
     way = {"single": "precise", favmodels.FAV: "favorites"}.get(mode, "omakase")

@@ -2,6 +2,15 @@
 # どの模型も、頼んだ通りに描けたかを測る台（adherebench）の同じ 5 本を同じ種で描き、描けた語の割合と崩れの無い絵の割合から点を付ける。
 # 模型は 1 つ 7GB ほどあり、1 枚 10 分ほどかかるので、手元ではなく Actions で流す（リポジトリは公開しているので Actions の枠を使う）。
 # 描いた絵と点は artifact に 30 日置く。点は claude/MODELSCORE-<日付> のブランチに積み、PR とマージは人が確かめてから行う。
+#
+# 起動のときに「前の版」を書くと、模型の検証の代わりに、改悪しない決まりの比べを流す（bench-plan・bench-draw・bench-score）。
+# 描く言葉・打ち消し・既定・検品に触る変更は、前の版と後の版を同じ頼み 30 本・同じ模型・同じ種・同じ描き方で描き、
+# 同じ読み方で数えて並べる（atelier/bench/adherence_bench.py）。前は別のワークフロー（adhere-bench.yml）だったが、
+# 同じ台（adherebench）で描いて数える物なので、このワークフローにまとめた。
+# 1 回の時間の目安（私の推測。SDXL を CPU で 1 枚 10 分ほどとして）: AI モードとおまかせは 3 枚ずつ 10 組を前と後で 20 ジョブ、
+# 1 ジョブ 40〜60 分、数える段 30〜60 分で、全体 2 時間ほど。Pro モードと 2 段は 1 枚ずつ 30 組を前と後で 60 ジョブ、
+# 1 ジョブ数時間（Pro は工程の数に上限が無い）で、同時に流せるのは 20 ジョブなので全体 10〜18 時間ほど。
+# GitHub の機械は 1 ジョブ 6 時間で止まるので、それより長く描く 1 枚は描けずに終わり、表の「絵の数」が減る（数を見て分かる）。
 name: model-verify
 on:
   schedule:
@@ -17,13 +26,35 @@ on:
       repos:
         description: "確かめる模型（空なら点が 0 の物と config/verify-models.txt。いくつも書くときは空白で区切る）"
         default: ""
+      before:
+        description: "前の版（ブランチ・タグ・コミット）。書くと模型の検証の代わりに、頼んだ通りに描けたかを前の版と後の版で比べる"
+        default: ""
+      after:
+        description: "後の版（空なら起動したブランチの今のコミット）。すでに入った変更は、その変更のコミットを書き、前の版にその親を書く"
+        default: ""
+      model:
+        description: "比べに描く絵の模型"
+        default: "cagliostrolab/animagine-xl-4.0"
+      way:
+        description: "比べの描き方（ai: AI モード、pro: Pro モード、two: 構図と仕上げを分けて描く、omakase: 絵の模型のおまかせ）"
+        type: choice
+        options: [ai, pro, two, omakase]
+        default: ai
+      compose:
+        description: "two のときの構図の模型（文で頼める模型）"
+        default: "black-forest-labs/FLUX.2-klein-4B"
+      seed:
+        description: "比べの種"
+        default: "7"
 permissions:
   contents: read
 concurrency:
-  group: model-verify
+  # 比べは模型の検証と別の組にする。同じ組だと、待っている比べが次の検証の push で取り消された
+  group: ${{ inputs.before && format('adhere-bench-{0}', github.ref) || 'model-verify' }}
   cancel-in-progress: false   # 前は新しい push で走っている検証が取り消され、1 つも点が付かなかった
 jobs:
   list:
+    if: ${{ !inputs.before }}   # 前の版を書いた起動は比べだけを流す（模型の検証は流さない）
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -135,3 +166,138 @@ jobs:
           git commit -qm "模型の点を自動の検証で付け直す（実行 $GITHUB_RUN_ID）" atelier/models/catalog.json
           git push -f origin "$branch"
           echo "点を $branch に積んだ" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- 改悪しない決まりの比べ（前の版を書いて起動したときだけ） ----
+  bench-plan:
+    if: ${{ inputs.before }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      shards: ${{ steps.p.outputs.shards }}
+      count: ${{ steps.p.outputs.count }}
+    steps:
+      - id: p
+        env:
+          WAY: ${{ inputs.way }}
+        run: |
+          # AI モードとおまかせは 1 枚 10 分ほどなので 3 枚ずつ 10 組。Pro モードと 2 段は 1 枚に数時間かかるので 1 枚ずつ 30 組
+          case "$WAY" in ai|omakase) n=10 ;; *) n=30 ;; esac
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          echo "shards=$(python3 -c "import json;print(json.dumps(list(range($n))))")" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+  bench-draw:
+    needs: bench-plan
+    if: ${{ inputs.before }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 360   # GitHub の機械の 1 ジョブの上限（6 時間）。描く手順を 340 分で区切り、描けた絵を上げる時間を残す
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        side: [before, after]
+        shard: ${{ fromJson(needs.bench-plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 描く版を置く
+        env:
+          REF: ${{ matrix.side == 'before' && inputs.before || inputs.after || github.sha }}
+        run: |
+          ref="$REF"
+          git rev-parse --verify -q "origin/$ref" >/dev/null && ref="origin/$ref"
+          git worktree add "$RUNNER_TEMP/tree" "$ref"
+          git -C "$RUNNER_TEMP/tree" log -1 --format='%h %s'
+          # 測る台と頼みの 30 本は、前と後で同じ物を使う（前の版の台は描き方を選べず、頼みの表が違うことがある）
+          cp atelier/bench/adherence_bench.py "$RUNNER_TEMP/tree/atelier/bench/adherence_bench.py"
+          mkdir -p "$RUNNER_TEMP/tree/tests"
+          cp tests/test_words.py "$RUNNER_TEMP/tree/tests/test_words.py"
+      - name: 置き場を空ける
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g
+      - name: 構図の模型のためにメモリを足す
+        if: inputs.way == 'two'
+        run: |
+          # 構図の模型（文で頼める世代）は目録の目安で 24GB のメモリが要り、機械の 16GB に入らない。足りない分を swap で受ける（私の推測）
+          sudo fallocate -l 16G /mnt/bench-swap && sudo chmod 600 /mnt/bench-swap && sudo mkswap /mnt/bench-swap && sudo swapon /mnt/bench-swap
+          free -g
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy
+      - name: 検品の部品（Pro モード・2 段・おまかせは、描く中で検品する）
+        if: inputs.way != 'ai'
+        run: pip install -q scikit-image onnxruntime ai-edge-litert opencv-python-headless
+      - name: 描く
+        timeout-minutes: 340
+        working-directory: ${{ runner.temp }}/tree
+        env:
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          ATELIER_FETCH: "1"
+          ATELIER_ASSUME_FREE_RAM_GB: ${{ inputs.way == 'two' && '30' || '14' }}
+          MODEL: ${{ inputs.model }}
+          SHARDS: ${{ needs.bench-plan.outputs.count }}
+          SHARD: ${{ matrix.shard }}
+          SEED: ${{ inputs.seed }}
+          WAY: ${{ inputs.way }}
+          COMPOSE: ${{ inputs.compose }}
+        run: python -u -m atelier.bench.adherence_bench draw "$GITHUB_WORKSPACE/out" "$MODEL" "$SHARD" "$SHARDS" "$SEED" "$WAY" "$COMPOSE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adhere-${{ matrix.side }}-${{ matrix.shard }}
+          path: |
+            out/*.png
+            out/*.json
+          retention-days: 14
+      # 工程ごとの絵（Pro モードの工程、2 段の構図と直し）は別に上げる。数える段（adhere-*）には混ぜない
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.way != 'ai'
+        with:
+          name: stages-${{ matrix.side }}-${{ matrix.shard }}
+          path: out/app/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+  bench-score:
+    needs: bench-draw
+    if: ${{ always() && inputs.before }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 部品
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q huggingface_hub pillow numpy scipy onnxruntime ai-edge-litert opencv-python-headless
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: adhere-*
+          path: art
+      - name: 前と後を同じ読み方で数えて並べる
+        env:
+          LLM_HOME: ${{ runner.temp }}/llm
+          ATELIER_HOME: ${{ runner.temp }}/cd
+          BEFORE: ${{ inputs.before }}
+          AFTER: ${{ inputs.after || github.sha }}
+          WAY: ${{ inputs.way }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          mkdir -p res
+          python -u -m atelier.bench.adherence_bench score art/adhere-before-* && mv score.json res/before.json
+          python -u -m atelier.bench.adherence_bench score art/adhere-after-* && mv score.json res/after.json
+          { echo "前の版 $BEFORE と後の版 $AFTER（描き方 $WAY、模型 $MODEL）"; echo;
+            python -m atelier.bench.adherence_bench table res/before.json res/after.json; } | tee res/table.md
+          cat res/table.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adhere-score
+          path: res/
+          retention-days: 30

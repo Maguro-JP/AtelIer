@@ -85,11 +85,11 @@ class TaggerInventoryTest(unittest.TestCase):
         got = {"2girls": 0.9, "multiple views": 0.8, "dual wielding": 0.3, "chair": 0.5}
         self.assertEqual(tagger.inventory("1girl", got), ["chair"])
 
-    def test_candidates_are_capped_by_confidence(self):
+    def test_candidates_are_all_kept_in_confidence_order(self):
+        # 読めた頼んでいない物は全部数える（件数で打ち切らない）。並びは確からしさの高い順
         got = {f"thing{i:02d}": 0.9 - i * 0.01 for i in range(20)}
         out = tagger.inventory("1girl", got)
-        self.assertEqual(len(out), tagger.INVENTORY_MOST)
-        self.assertEqual(out[0], "thing00")   # 確からしさの高い順に残す
+        self.assertEqual(out, [f"thing{i:02d}" for i in range(20)])
 
 
 class InventoryCheckTest(unittest.TestCase):

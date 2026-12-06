@@ -57,6 +57,7 @@ class Job(QObject):
         self.resume = resume   # 一時停止の続きから描く回か。新しい描画は、同じ頼み・種でも前の途中を引き継がない
         self.phase_resume = phase_resume   # Pro は選んだ途中保存の鍵で再開する
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
+        self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
         self._last_preview = 0.0
         fresh_stop(studio, self)
 
@@ -149,6 +150,9 @@ class Job(QObject):
             prompt, path = draw(self.text, seed, on_status=self._say, base=self.base, strength=self.strength, size=self.size,
                                 on_preview=self._preview, on_base=self._base, style=self.style, meta=self.meta, resume=self.resume, **extra)
         self._stopped()
+        # 検品を通ったかを 1 枚ごとに覚える。studio の記録は次の枚を描くと上書きされるので、描いた直後にこの糸で写す。
+        # 窓はこれを見て、通らなかった絵が 1 枚でもあれば「描けました」と出さない
+        self.checks.append((getattr(self.studio, "last_passed", None), list(getattr(self.studio, "last_left", None) or [])))
         preload(path)   # 置くときに画面の糸で絵を読まないよう、ここ（裏の糸）で先に読む
         # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
         # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある

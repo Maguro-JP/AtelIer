@@ -407,6 +407,9 @@ class AiResultsMixin:
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
         （レイヤーを消せば何も残らない）。崩れが見つかっても隠さずに見せ、崩れは会話に書いて判断を利用者に渡す"""
         self.batch.append(path)
+        lost = getattr(getattr(self, "job_studio", None) or self.studio, "last_fix_lost", None)
+        if len(self.batch) == 1 and lost:   # 描く回と同じく、伝わらなかった語を知らせて言い換えられるようにする（案を並べる回も同じ指示なので 1 回だけ）
+            self.say("模型に伝わらなかった言葉: " + "、".join(lost))
         if getattr(self, "_picking", False):   # 案を並べて選ぶ回は、選ばれるまでレイヤーに置かない。印も残す
             self._fix_cands.append(path)
             self._pick_paths.append(path)
@@ -421,10 +424,12 @@ class AiResultsMixin:
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
+        placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
                 self.canvas.layers[self.canvas.current].redpen = True   # 消したら何も残さない直しのレイヤーの印
+                placed = True
         except (OSError, ValueError) as e:
             self.say(f"直しをレイヤーに置けませんでした（{e}）")
         finally:
@@ -432,12 +437,20 @@ class AiResultsMixin:
                 Path(path).unlink(missing_ok=True)   # 置いたあとは保存先にも残さない（絵はレイヤーの中にある）
         # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる
         only = getattr(self, "_fix_only", 0)
+        pen = self.canvas.redpen
+        marks0 = len(pen.marks)
         if only:   # 印 1 つだけを直したときは、その印だけを消してほかの印を戻す
-            self.canvas.redpen.remove(only)
+            pen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            for _ in range(len(self.canvas.redpen.marks)):
-                self.canvas.redpen.undo()
+            # 直しに使った印（見えている印）だけを、後ろの番号から 1 つずつ消す。前は印の数だけ undo を呼んでいたが、
+            # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
+            # 隠した印は直していないので、隠したまま残す
+            for i in reversed(pen.shown()):
+                pen.remove(i)
+        # 直しのレイヤーを置くことと印を消すことを、印の操作の並びに 1 つの操作として積む。直したあとの Ctrl+Z 1 回で、
+        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）
+        pen.end_fix(marks0 - len(pen.marks), placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
@@ -730,6 +743,13 @@ class AiResultsMixin:
             result = "未完成です（崩れが残っています）"
             bad = list(getattr(studio, "last_left", []) or ["検品を通っていません"])
         job = getattr(self, "job", None)
+        # AI モード・おまかせ・2 段で、検品を通らなかった絵・検品できなかった絵も「描けました」「できました」と出さない
+        # （出来たかは利用者が決める）。絵はキャンバスに出したまま、残った崩れを先に書く。枚ごとの結果は jobs.Job.checks
+        failed = [] if undone or self.job_kind != "draw" else \
+            [left or ["検品を通っていません"] for passed, left in (getattr(job, "checks", None) or ()) if passed is False]
+        if failed:
+            result = "未完成です（崩れが残っています）" if n <= 1 else f"{n} 枚のうち {len(failed)} 枚は検品を通っていません"
+            bad = [b for left in failed for b in left]
         asked = len(getattr(job, "seeds", ()) or ())
         if not fixed and getattr(job, "reasons", None) and asked > 1:
             # 1 枚が描けなくても残りは描いた。何枚描けたか、描けなかった理由を先に知らせる
@@ -749,16 +769,21 @@ class AiResultsMixin:
                 else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
                     self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
                     QTimer.singleShot(0, lambda a=ask, n=way: self.pick_phase_way(a, n))
+        elif failed:
+            self.say(("未完成です" if n <= 1 else result) + "。残った崩れ: " + "、".join(bad[:5]))
         else:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
-        self.notify(result if fixed or undone else "描けました", "error" if bad else "ok",
+        placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                  else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        self.notify(result if fixed or undone or failed else "描けました", "error" if bad else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else
-                    (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                    (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
+                     else placed if n > 1
                      else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
-                     else "キャンバスに出しました（元に戻すで前の絵に戻せます）"),
+                     else placed),
                     on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
-        self._end("未完成" if undone else "できました")
+        self._end("未完成" if undone or failed else "できました")
 
     def make_chibi(self):
         """今の絵を、ちびキャラ（頭の大きなデフォルメ）に描き直して、新しいレイヤーに重ねる"""
@@ -773,9 +798,9 @@ class AiResultsMixin:
         self.feature_tour("chibi")
         base = qimage_to_pil(self.canvas.flatten())
         full = Image.new("L", base.size, 255)
-        self._start_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
-                                                       strength=0.7, style=postfx.CHIBI_TAGS,
-                                                       regions=[(full, postfx.CHIBI_NOTE)], check=False))
+        self._start_effect_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
+                                                              strength=0.7, style=postfx.CHIBI_TAGS,
+                                                              regions=[(full, postfx.CHIBI_NOTE)], check=False))
 
     def make_lineart(self):
         """今の絵から線だけを取り出した線画を、新しいレイヤーに重ねる（元の絵は残す）"""
@@ -831,7 +856,10 @@ class AiResultsMixin:
         self.statusBar().showMessage("ドット絵にしています…")
         self.in_background(work, done)
 
-    def _start_job(self, label: str, kind: str, job):
+    def _start_effect_job(self, label: str, kind: str, job):
+        """加工の仕事（作ってある job）を裏の糸で始める。
+        描く仕事を始める AiDrawingMixin._start_job(text) とは別の名前にする。同じ名前だと、窓では並びの先にある
+        描く方だけが残り、ここを呼んだ加工は引数が合わずに落ちて、押しても始まらなかった"""
         self.say(label, "あなた")
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)

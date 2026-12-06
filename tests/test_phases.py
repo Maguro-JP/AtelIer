@@ -401,7 +401,7 @@ class PhasesTest(unittest.TestCase):
         self.assertIn("picked", got["phases"][1]["numbers"])
 
     def test_detail_phase_does_not_paint_over_the_picture(self):
-        """ディテールの工程は模型で描き重ねない（頼んでいない質感の言葉で絵全体を描き重ね、斑点を撒いて汚した）"""
+        """ディテールの工程は、頼んでいない質感の言葉（DETAIL_WORDS）で描き重ねない（前は質感の言葉で絵全体を描き重ね、斑点を撒いて汚した）"""
         class P(Painter):
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.log.append(("refine", seed, strength, prompt))
@@ -629,6 +629,40 @@ class PhasesTest(unittest.TestCase):
             s.draw("赤いマフラーの子", 7, lambda m: None)
             words = [w for r in s.last_phases for w in r["words"]]
             self.assertFalse(any("マフラー" in w for w in words), words)   # 日本語のまま模型に渡さない
+
+
+class AskedOrderKeptTest(unittest.TestCase):
+    """Pro モード（工程に分けて描く）は、頼みの訳を書かれた順のまま模型へ渡す。学んだ記録
+    （atelier/words/learning.py の描かれにくいタグ）で頼みの並びを変えない。並べ替えると、土台の一発の絵から
+    利用者の書いた順と違う言葉で描き、乱数で並べ替えを飛ばす回も混ざるので、同じ頼みと同じ種でも回ごとに
+    模型へ渡る言葉が変わり、描き直しが再現できない"""
+
+    ASKED = "1girl, red dress, smiling, holding umbrella, park"
+
+    def test_learning_does_not_reorder_request(self):
+        from atelier.words import learning as wordlearn
+        seen = []
+
+        class Captured(Exception):
+            pass
+
+        def draw(_painter, prompt, *_a, **_k):
+            seen.append(prompt)   # 工程に渡る言葉だけを見る（工程そのものは PhasesTest が見る）
+            raise Captured
+
+        with TemporaryDirectory() as d, \
+                mock.patch("atelier.words.learning.log_file", lambda: Path(d) / "draw_log.jsonl"), \
+                mock.patch("atelier.words.learning.random", mock.Mock(random=lambda: 0.99)), \
+                mock.patch.object(phases, "draw", side_effect=draw):
+            for i in range(12):   # 傘を持つ所が描かれなかった記録を溜め、学びが並べ替える側に入る状態にする
+                wordlearn.record(f"/x/{i}.png", self.ASKED, "fake", 1, ["holding umbrella"], False)
+            self.assertGreaterEqual(wordlearn.weight("holding umbrella"), wordlearn.MIN_WEIGHT)
+            s = Studio(FakeWords(), Painter(), Path(d))
+            s.way = "phases"
+            for _ in range(3):
+                with self.assertRaises(Captured):
+                    s.draw(self.ASKED, 7, lambda m: None)
+        self.assertEqual(seen, [self.ASKED] * 3)   # 3 回とも、頼みの訳を書かれた順のまま渡す
 
 
 class NonPersonTest(unittest.TestCase):
@@ -3317,10 +3351,16 @@ class DetailAccumulationTest(unittest.TestCase):
                 super().__init__()
                 self.detail_calls = 0
                 self.before_detail = None
+                self.in_detail = False
+
+            def hear(self, line):
+                # ディテールの描き重ねには質感の言葉が付かない（頼みの言葉だけ）ので、言葉ではなく工程の知らせで見分ける
+                if line.startswith("工程 "):
+                    self.in_detail = "「ディテール／描く」" in line
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
                 self.log.append(("refine", seed, strength))
-                if "detailed texture" in prompt:
+                if self.in_detail:
                     self.detail_calls += 1
                     if self.before_detail is None:
                         self.before_detail = image.copy()
@@ -3336,9 +3376,11 @@ class DetailAccumulationTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shadows", lambda *_a, **_k: {"readable": True, "shade_minus_lit": 5}):
             got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                              checks=hand_only_checks(bad_times=0))
-        # ディテールは模型で描き重ねないので、斑点を撒く描き重ね自体が走らない（前は描き重ねて汚した）
-        self.assertEqual(painter.detail_calls, 0, painter.log)
+                              checks=hand_only_checks(bad_times=0), say=painter.hear)
+        self.assertGreaterEqual(painter.detail_calls, 1, painter.log)   # ディテールは描き足す（空の工程にしない）
+        self.assertIsNotNone(painter.before_detail)
+        specks = pt.new_specks(painter.before_detail, got["image"])
+        self.assertEqual(specks, 0, f"ディテール工程で新しい斑点が {specks} 個残った")
 
 
 class EraseThenDrawOrderTest(unittest.TestCase):
@@ -3991,9 +4033,15 @@ class FinishGuardsTest(unittest.TestCase):
 
         class SpecklePainter(Painter):
             speckled = 0
+            in_detail = False
+
+            def hear(self, line):
+                # ディテールの描き重ねは頼みの言葉だけで描くので、言葉ではなく工程の知らせで見分ける
+                if line.startswith("工程 "):
+                    self.in_detail = "「ディテール／描く」" in line
 
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                if "detailed texture" not in prompt:
+                if not self.in_detail:
                     return image.copy()
                 self.speckled += 1
                 out = image.copy()
@@ -4006,8 +4054,12 @@ class FinishGuardsTest(unittest.TestCase):
         painter = SpecklePainter()
         C, _seen = checks(always_bad=False)
         said = []
+
+        def say(line):
+            painter.hear(line)
+            said.append(line)
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
-            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, say=said.append)
+            got = phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, say=say)
             keep = Path(d) / "k"
 
             def phase_img(name):
@@ -4016,7 +4068,8 @@ class FinishGuardsTest(unittest.TestCase):
 
             before = phase_img("影")   # ディテールの直前の、描く工程の絵
             after = phase_img("ディテール")
-        self.assertEqual(painter.speckled, 0)   # ディテールは模型で描き重ねない（前は描き重ねて斑点を撒いた）
+        self.assertGreater(painter.speckled, 0)   # ディテールの描き重ね自体は呼ばれた
+        self.assertTrue(any(s.startswith("「ディテール」: ") and "採りません" in s for s in said), said)   # 散らかした結果は採らず、前の絵で進んだ
         if after is not None and before is not None:
             self.assertEqual(pt.new_specks(before, after), 0)   # ゴミは増えていない
 
@@ -4832,14 +4885,31 @@ class DetailPhaseTest(PhasesTest):
 
     def test_detail_pass_that_crushes_shadows_is_not_adopted(self):
         class WashPainter(Painter):
+            in_detail = False
+            washed = 0
+
+            def hear(self, line):
+                # ディテールの描き重ねは頼みの言葉だけで描くので、言葉ではなく工程の知らせで見分ける
+                if line.startswith("工程 "):
+                    self.in_detail = "「ディテール／描く」" in line
+
             def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
-                if "detailed texture" in prompt:
+                if self.in_detail:
                     from PIL import ImageFilter
+                    self.washed += 1
                     return image.filter(ImageFilter.GaussianBlur(4))   # 質感も影の締まりも潰す結果
                 return image.copy()
-        got, painter, seen, said, files = self.run_phases(always_bad=False, painter=WashPainter())
-        self.assertTrue(any("描き重ねずに" in s for s in said), said[-6:])   # ディテールは描き重ねないので、潰す結果も出ない
-        self.assertFalse(any("detailed texture" in str(x) for x in painter.log), painter.log)
+        painter = WashPainter()
+        C, _seen = checks(always_bad=False)
+        said = []
+
+        def say(line):
+            painter.hear(line)
+            said.append(line)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=say, checks=C)
+        self.assertGreater(painter.washed, 0)   # ディテールの描き重ね自体は呼ばれた
+        self.assertTrue(any("潰れる" in s and "採りません" in s for s in said), said[-6:])   # 潰した結果は採らず、前の絵で進んだ
 
     def test_restore_missing_lines_bridges_cuts_but_not_moved_lines(self):
         from PIL import Image, ImageDraw

@@ -19,9 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg  # noqa: E402
+from tests import model_parts  # noqa: E402
 
 LIMIT = 0.2   # 1 回の操作で画面の糸を止めてよい秒
 N = 40        # 並べる絵の数（832×1216 の PNG。前は一覧を作り直すたびに全部を読み直した）
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def app():

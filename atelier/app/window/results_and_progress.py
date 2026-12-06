@@ -546,12 +546,20 @@ class ResultsAndProgressMixin:
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    def open_in_new_file(self, path: str):
-        """絵を新しい作業ファイルとして、別のウィンドウで開く。今の作業ファイルはそのまま残る"""
+    def open_in_new_file(self, path: str) -> bool:
+        """絵を新しい作業ファイルとして、別のウィンドウで開く。今の作業ファイルはそのまま残る。
+        開けたら True。開けなかったら知らせて False（呼ぶ側が「開きました」と知らせるのは True のときだけ）"""
         from PySide6.QtCore import QProcess
         args = ["--open", str(path)] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve()), "--open", str(path)]
-        if not QProcess.startDetached(sys.executable, args):
+        started = QProcess.startDetached(sys.executable, args)
+        # PySide6 の静的な startDetached は (成否, pid) の組を返す（6.12.0 で確かめた）。組のまま真偽を見ると、
+        # 開けなかったときの (False, -1) も真になり、開けなかったことを知らせていなかった
+        if isinstance(started, tuple):
+            started = started[0]
+        if not started:
             self.notify("別ファイルで開けませんでした", "error", str(path))
+            return False
+        return True
 
     def place(self, path: str, note: str = ""):
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。

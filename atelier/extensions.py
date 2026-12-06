@@ -17,17 +17,11 @@ from typing import Protocol, runtime_checkable
 
 GROUP = "atelier.extensions"                       # entry points の組の名前
 NO_BUNDLED_ENV = "ATELIER_NO_BUNDLED_EXTENSIONS"   # 1 にすると同梱の拡張を読まない（本体だけで動くかを確かめる）
-# 同梱の拡張（モジュールの名前を文字で持つ）。Designer 家族の 6 つを atelier/bundled/ に核まで入れて同梱する
-# （各パッケージは自己完結し、本体は名前で読むだけ。中身は知らない）。
-# キャラクターデザインは CharacterDesigner へ移り、entry points で入る（同梱にはしない）。
-BUNDLED: tuple[str, ...] = (
-    "atelier.bundled.logo_designer.extension",
-    "atelier.bundled.emblem_designer.extension",
-    "atelier.bundled.stamp_maker.extension",
-    "atelier.bundled.designer3d.extension",
-    "atelier.bundled.fashion_designer.extension",
-    "atelier.bundled.virtual_designer.extension",
-)
+# 同梱の拡張（モジュールの名前を文字で持つ）。いまは無い。本体はほかのアプリ（CharacterDesigner、FashionDesigner など）の
+# 中身を持たず、それぞれの拡張は拡張の置き場とインストーラーで入る（load_dropins、entry points）。本体が同じ物を持って
+# 起動のたびに足すと、置き場の拡張とメニューが二重に並び、初めの画面も簡素でなくなるため。
+# 口は残す: 配る版に拡張を同梱したくなったとき、本体のほかの所を直さずに足せるようにするため
+BUNDLED: tuple[str, ...] = ()
 
 
 @runtime_checkable

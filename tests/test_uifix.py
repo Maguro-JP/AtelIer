@@ -152,6 +152,11 @@ class LayerTest(unittest.TestCase):
             self.assertEqual([l.name for l in c.layers], ["レイヤー 1", "AI の絵 1"])   # 一番下は透明の土台
             self.assertEqual(c.current, 1)   # 結果は一番上で選んだ状態（下に入れると気づけなかった: test_toplayer）
             self.assertNotEqual(c.size_px(), before)
+            # 「新規」で描く仕事は描く大きさの白紙を 1 手積んでから描く（docs/knowledge/decisions.md 2026-12-05、test_new_draw_blank の AiModeTest）。
+            # 1 回目の元に戻すは描く前の白紙、2 回目で前の絵・前の大きさ・前のレイヤーに戻る
+            c.undo()
+            self.assertEqual(c.size_px(), tuple(w.size_pick.currentData()))
+            self.assertEqual([l.name for l in c.layers], ["背景", "レイヤー 1"])
             c.undo()
             self.assertEqual(c.size_px(), before)
 
@@ -167,7 +172,8 @@ class FinalImageTest(unittest.TestCase):
             w.thread = object()   # 描いている途中
             w.on_one("p", str(path))
             w.show_preview(Image.new("RGB", (8, 8), "blue"))   # 絵の知らせのあとに届いた途中の絵
-            self.assertTrue(w.canvas.overlay.isVisible())
+            # 途中の絵を重ねるのは Pro モードで描いている回だけ（show_preview）。この回の遅れて届いた途中の絵は、置いた絵の上に重ねない
+            self.assertFalse(w.canvas.overlay.isVisible())
             w.thread = None
             w.finish()
             self.assertFalse(w.canvas.overlay.isVisible())
