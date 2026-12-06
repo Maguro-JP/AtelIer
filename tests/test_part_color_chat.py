@@ -4,7 +4,7 @@
 言葉の模型が直す（fix）と答えても、決まりの筆の色の方が選ばれた。直しの表も「髪の色を赤に」を訳せず、
 直しに回っても模型には「赤い髪」が届かなかった。
 
-ここでは、部位の付いた色の頼みが囲み（無ければ絵全体）の直しになり、模型に red hair が渡ること、
+ここでは、部位の付いた色の頼みが囲みの中の直しになり（囲みが無ければ、赤ペンで囲んでもらう）、模型に red hair が渡ること、
 部位の無い「色を赤にして」「ペンの色を赤にして」は今までどおり筆の色のままであることを確かめる。
 """
 import os
@@ -114,12 +114,35 @@ class PartColorWindowTest(unittest.TestCase):
         sweep_windows()
         self.tmp.cleanup()
 
-    def test_hair_color_fixes_picture_not_brush(self):
-        w = self.w
-        brush, layers = w.canvas.color.name(), len(w.canvas.layers)
-        said = []
+    def _listen(self):
+        w, said = self.w, []
         add = w.chat.add
         w.chat.add = lambda who, text, *a, **k: (said.append((who, text)), add(who, text, *a, **k))[1]
+        return said
+
+    def test_hair_color_without_enclosure_asks_to_circle_and_keeps_brush(self):
+        """囲みが無いときは、筆の色を変えず、絵全体も描き直さず、赤ペンで囲んでもらう（AI の直しは囲んだ所の中だけ）"""
+        w = self.w
+        brush, layers = w.canvas.color.name(), len(w.canvas.layers)
+        said = self._listen()
+        w.chat_send("髪の色を赤にして")
+        self.assertIsNone(w.thread, said)                          # 絵全体の描き直しを始めない
+        self.assertEqual(w.canvas.color.name(), brush)            # 筆の色は変えない
+        self.assertEqual(len(w.canvas.layers), layers)
+        self.assertEqual(w.entry.text(), "赤いマフラーの少女")
+        ai = [t for who, t in said if who == "ai"]
+        self.assertTrue(any("囲んで" in t for t in ai), said)      # 囲んでもらう知らせが出る
+        self.assertFalse(any(t == "色を赤にしました" for t in ai), said)
+
+    def test_hair_color_fixes_picture_not_brush(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath
+        w = self.w
+        path = QPainterPath()
+        path.addRect(QRectF(16, 4, 32, 28))   # 髪のあたりを赤ペンで囲む
+        self.assertEqual(w.canvas.redpen.add_shape(path), 1)
+        brush, layers = w.canvas.color.name(), len(w.canvas.layers)
+        said = self._listen()
         w.chat_send("髪の色を赤にして")
         # 言葉の模型が無いときは、送った中で直しの裏の糸まで始まる。始まらなければ（筆の色にした前の動き）待たずに確かめる
         self.assertIsNotNone(w.thread, said)
