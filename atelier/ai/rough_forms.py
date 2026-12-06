@@ -82,46 +82,6 @@ def hull_loop(mask, f):
     return rounded_loop(hull(cell_points(mask, f)))
 
 
-def hull_arcs(mask, f, near):
-    """塊の凸包のうち、塊に沿う辺だけを角を丸めた弧にする。塊から near（画素）より離れた所を渡る辺（顔の前を横切る髪の下の辺、
-    両脚の間や腕と胴の間を渡る辺）は描かない。名前の分からない塊（体の点が無いとき）でも、塊の大きな形だけを描くため"""
-    import numpy as np
-    from atelier.ai import rough_blocks as rb
-    m = np.asarray(mask, bool)
-    hp = hull(cell_points(m, f))
-    if len(hp) < 3:
-        return []
-    grown = rb.shift_or(m, max(1, int(round(near / f))))
-    gh, gw = m.shape
-
-    def along(a, b):
-        for t in (0.25, 0.5, 0.75):
-            x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
-            r, c = int(min(gh - 1, max(0, y // f))), int(min(gw - 1, max(0, x // f)))
-            if not grown[r, c]:
-                return False
-        return True
-    n = len(hp)
-    good = [along(hp[i], hp[(i + 1) % n]) for i in range(n)]
-    if all(good):
-        return [rounded_loop(hp)]
-    out, cur = [], []
-    start = next(i for i in range(n) if not good[i])
-    for k in range(1, n + 1):
-        i = (start + k) % n
-        if not good[i]:
-            if len(cur) >= 2:
-                out.append(cur)
-            cur = []
-        else:
-            if not cur:
-                cur = [hp[i]]
-            cur.append(hp[(i + 1) % n])
-    if len(cur) >= 2:
-        out.append(cur)
-    return [chaikin_open(_densify_corners(p), 3) for p in out]
-
-
 def hair_arc(mask, f, frame):
     """髪の塊を、頭を包む 1 本の弧にする。凸包のうち顔の前を横切る辺（髪の先どうしを顎の下で結ぶ辺、前髪の下の縁）は描かない。
     髪の下の縁をなぞると、顔の上にへこんだお椀や仮面の形になった"""
@@ -154,6 +114,33 @@ def hair_arc(mask, f, frame):
     if all(bad) or not any(bad):
         return [chaikin_open(hp + [hp[0]], 3)]
     return [chaikin_open(_densify_corners(p), 3) for p in _hair_runs(hp, bad)]
+
+
+def off_edges(p, masks, f, below_y, near):
+    """線 p のうち、below_y より下で、塊 masks（升目の真偽）のどれかから near（画素）より近い点を落とし、残った続きの点の列を返す。
+    髪の弧を、髪に混じった上着の暗い色の所まで伸ばすと、マフラーの縁をなぞる線になった"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    if not masks:
+        return [list(p)]
+    grown = np.zeros_like(np.asarray(masks[0], bool))
+    r = max(1, int(round(near / f)))
+    for m in masks:
+        grown |= rb.shift_or(np.asarray(m, bool), r)
+    gh, gw = grown.shape
+    out, cur = [], []
+    for q in p:
+        x, y = q[0], q[1]
+        bad = y > below_y and grown[int(min(gh - 1, max(0, y // f))), int(min(gw - 1, max(0, x // f)))]
+        if bad:
+            if len(cur) >= 2:
+                out.append(cur)
+            cur = []
+        else:
+            cur.append(q)
+    if len(cur) >= 2:
+        out.append(cur)
+    return out
 
 
 HOOK_SPAN = 0.3    # 線の端からこの倍（頭の高さ）の間で、
@@ -502,115 +489,6 @@ def skirt(mask, f, frame, hem=None):
     return out
 
 
-def inside_outline(mask, f, eps, near, simple_only=False):
-    """升目の塊の外形を、凹凸 eps を落とした線にする。ただし単純にした線が塊から near（画素）より外へ出る所（頭と上げた手の間の
-    くぼみを斜めに渡る所など）は、元の外形の点を足して塊に沿わせる。背景を横切る外形の線を出さない"""
-    import numpy as np
-    from atelier.ai import stroke_shapes as sh
-    m = np.asarray(mask, bool)
-    ring = sh.trace(m)
-    if len(ring) < 4:
-        return []
-    ring = [(x * f, y * f) for x, y in ring]
-    from atelier.ai import rough_blocks as rb
-    r = max(1, int(round(near / f)))
-    grown = rb.shift_or(m, r)
-    gh, gw = m.shape
-
-    def ok(a, b):
-        d = math.hypot(b[0] - a[0], b[1] - a[1])
-        for k in range(1, int(d // f) + 1):
-            t = k * f / d
-            x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
-            rr, cc = int(y // f), int(x // f)
-            if 0 <= rr < gh and 0 <= cc < gw and not grown[rr, cc]:
-                return False
-        return True
-
-    def simplify(pts):
-        if len(pts) < 3:
-            return list(pts)
-        a, b = pts[0], pts[-1]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        n = math.hypot(dx, dy)
-        best, idx = -1.0, 1
-        for i in range(1, len(pts) - 1):
-            p = pts[i]
-            d = abs(dy * (p[0] - a[0]) - dx * (p[1] - a[1])) / n if n else math.hypot(p[0] - a[0], p[1] - a[1])
-            if d > best:
-                best, idx = d, i
-        if best <= eps and ok(a, b):
-            return [a, b]
-        return simplify(pts[:idx + 1])[:-1] + simplify(pts[idx:])
-    k = len(ring) // 2
-    simple = simplify(ring[:k + 1])[:-1] + simplify(ring[k:] + [ring[0]])[:-1]
-    if len(simple) < 3:
-        return []
-    if simple_only:
-        return simple
-    soft = sh.chaikin(simple, closed=True, times=3)
-    return [soft + [soft[0]]]
-
-
-OUTLINE_MOST = 30   # 人物全体の外形の頂点の数の上限（取りまとめの決まり。土台の縁の 900 点ほどの線をなぞらない）
-OUTLINE_GAP = 0.3   # 外形の隣り合う頂点の間は、頭の高さのこの倍より狭くしない（取りまとめの決まり）
-
-
-def coarse_outline(mask, f, eps, near, H):
-    """人物全体の外形を、頂点 OUTLINE_MOST 個以下・頂点の間 OUTLINE_GAP*H 以上の多角形にし、角を丸めた閉じた輪にする。
-    返すのは ([輪], 間引いた多角形の頂点の並び)。前は凹凸 0.15H だけを落とした線で、土台の輪郭に沿った 900 点ほどのなぞり書きになった。
-    頂点が多いうちは、落とす凹凸を大きくし、それでも多ければ人物の形に沿わせる幅（near）をゆるめる"""
-    from atelier.ai import stroke_shapes as sh
-    poly = []
-    e, nr = eps, near
-    for _ in range(16):
-        poly = inside_outline(mask, f, e, nr, simple_only=True)
-        poly = _spread(poly, OUTLINE_GAP * H)
-        if len(poly) <= OUTLINE_MOST:
-            break
-        e, nr = e * 1.35, nr * 1.15
-    if len(poly) < 3:
-        return [], list(poly)
-    soft = sh.chaikin(poly, closed=True, times=3)
-    return [soft + [soft[0]]], list(poly)
-
-
-def above(ring, y):
-    """閉じた輪のうち、高さ y より上の続きの部分（開いた線の並び。長い順）。輪が全部 y より上なら輪のまま"""
-    if all(p[1] < y for p in ring):
-        return [ring]
-    pts = ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else list(ring)
-    n = len(pts)
-    start = next((i for i in range(n) if pts[i][1] >= y), None)
-    if start is None:
-        return [ring]
-    runs, cur = [], []
-    for k in range(1, n + 1):
-        p = pts[(start + k) % n]
-        if p[1] < y:
-            cur.append(p)
-        elif cur:
-            runs.append(cur)
-            cur = []
-    if cur:
-        runs.append(cur)
-    return sorted([r for r in runs if len(r) >= 2], key=len, reverse=True)
-
-
-def _spread(poly, gap):
-    """閉じた多角形の頂点のうち、前に残した頂点から gap より近い物を落とす"""
-    if len(poly) < 3 or gap <= 0:
-        return list(poly)
-    out = [poly[0]]
-    for p in poly[1:]:
-        if math.hypot(p[0] - out[-1][0], p[1] - out[-1][1]) >= gap:
-            out.append(p)
-    while len(out) > 3 and math.hypot(out[-1][0] - out[0][0], out[-1][1] - out[0][1]) < gap:
-        out.pop()
-    return out
-
-
-
 SHAPE_MOST = 12    # 体の点が無いときに塊へ当てはめる 1 つの形の頂点の数の上限（間引く前。取りまとめの決まり）
 TUBE_LONG = 2.5    # 長さが幅のこの倍より長い塊は筒（両端を閉じた細長い輪）にする（私の推測）
 
@@ -798,7 +676,7 @@ def trapezoid_of(mask, f, open_top=False):
 
 
 def leg_tube(mask, f, U):
-    """脚の塊を、膝で 1 回まで折れる筒の閉じた輪にする（頂点 6 個の角を丸めた輪）。芯は行ごとの真ん中、太さは行ごとの幅の中ほど。
+    """脚の塊を、膝で 1 回まで折れる筒の閉じた輪にする（頂点 6 個の角を丸めた輪）。芯は行ごとの真ん中、太さは付け根・膝・足首のまわりの行の幅の中ほど。
     太ももとすねと靴下を色ごとに別の形にすると、脚が切れ切れになった"""
     import numpy as np
     m = np.asarray(mask, bool)
@@ -813,23 +691,28 @@ def leg_tube(mask, f, U):
     dist = np.abs((cs - top[0]) * d[1] - (rows - top[1]) * d[0]) / n
     k = int(np.argmax(dist))
     axis = [top, bot]
-    seg_rows = [(0, len(rows))]
     if dist[k] * f >= PIECE_KNEE * U and 0 < k < len(rows) - 1:
         axis = [top, np.array([cs[k], rows[k]], float), bot]
-        seg_rows = [(0, k + 1), (k, len(rows))]
-    halves, normals = [], []
-    for (i0, i1), a, b in zip(seg_rows, axis, axis[1:]):
+    normals, coss = [], []
+    for a, b in zip(axis, axis[1:]):
         dd = b - a
         ln = np.hypot(*dd) or 1.0
-        cos_ = abs(dd[1]) / ln   # 行ごとの幅は、斜めの筒では太く出る。筒の向きに直角の太さに直す
-        halves.append(max(0.5, float(np.median(ws[i0:i1])) * cos_ / 2))
+        coss.append(abs(dd[1]) / ln)   # 行ごとの幅は、斜めの筒では太く出る。筒の向きに直角の太さに直す
         normals.append(np.array([-dd[1], dd[0]]) / ln)
+
+    def half_at(i, cos_):   # 行 i のまわり（脚の高さの 1/8）の幅の中ほどの半分
+        r = max(1, len(rows) // 8)
+        return max(0.5, float(np.median(ws[max(0, i - r):i + r + 1])) * cos_ / 2)
+    # 幅は付け根・膝・足首で測る（脚全体の幅の中ほど 1 つでは、太ももの外側が筒の外に残った）
     if len(axis) == 3:
         nk = normals[0] + normals[1]
         nk = nk / (np.hypot(*nk) or 1.0)
-        offs = [(normals[0], halves[0]), (nk, (halves[0] + halves[1]) / 2), (normals[1], halves[1])]
-    else:
-        offs = [(normals[0], halves[0]), (normals[0], halves[0])]
+        offs = [(normals[0], half_at(0, coss[0])), (nk, half_at(k, (coss[0] + coss[1]) / 2)),
+                (normals[1], half_at(len(rows) - 1, coss[1]))]
+    else:   # 真っ直ぐな脚も、真ん中の行（膝のあたり）の幅を測る（付け根と足首だけでは、ふくらはぎが筒の外に残った）
+        km = len(rows) // 2
+        axis = [top, top + (bot - top) * (rows[km] - rows[0]) / max(1, rows[-1] - rows[0]), bot]
+        offs = [(normals[0], half_at(0, coss[0])), (normals[0], half_at(km, coss[0])), (normals[0], half_at(len(rows) - 1, coss[0]))]
     side_a = [_px(*(p + nv * h), f) for p, (nv, h) in zip(axis, offs)]
     side_b = [_px(*(p - nv * h), f) for p, (nv, h) in zip(axis, offs)]
     return rounded_loop(side_a + side_b[::-1], times=2)
@@ -919,10 +802,20 @@ def standing_pieces(fig, g, f, U, ref_dist):
         dd = float(np.linalg.norm(means[i - 3:i].mean(axis=0) - means[i:i + 3].mean(axis=0)))
         if dd > best:
             best, cut = dd, i
+    waist_top = None   # 腰の台形の上の行（この行より下の欠けは、行の幅で測った腰の台形が包む）
     if cut is not None and best > PIECE_SPLIT * ref_dist:
         upper, lower = core & (rows_ < c0 + cut), core & (rows_ >= c0 + cut)
+        waist_top = c0 + cut
+        # 腰は、開きで縁の落ちた芯ではなく、行ごとの真ん中の続き（腕と手の区間は入れない）を脚の始まりまで測る。
+        # 芯で測ると、広がったスカートの両脇が台形の外に残った
+        skirt_rows = np.zeros_like(fig)
+        for y in range(c0 + cut, lt):
+            runs = _runs(fig[y])
+            if runs:
+                r = min(runs, key=lambda r: 0 if r[0] <= cx < r[1] else min(abs(r[0] - cx), abs(r[1] - cx)))
+                skirt_rows[y, r[0]:r[1]] = True
         out.append(("胴の塊",) + trapezoid_of(upper, f))
-        out.append(("腰の塊",) + trapezoid_of(lower, f, open_top=True))
+        out.append(("腰の塊",) + trapezoid_of(skirt_rows if skirt_rows.any() else lower, f, open_top=True))
     else:
         out.append(("胴の塊",) + trapezoid_of(core, f))
     # 腕と手: 頭・胴・脚に入らなかった主役の塊。胴から一番遠い端を手の楕円に、残りを腕の台形にする
@@ -933,10 +826,16 @@ def standing_pieces(fig, g, f, U, ref_dist):
     for c, n in rb.components(fig & ~taken):
         if n < least:
             continue
-        if not (c & ~near_core).any() and np.nonzero(c)[0].min() >= c0:
-            continue   # 胴の縁から少しだけはみ出た所（開きで丸く落ちた肩の角、広がったスカートの角）は、胴と腰の台形が包む。
-            # 手の楕円にしない。胴の上の端より上へ出る塊（顔の横に上げた手）は残す
         cy_, cx_ = np.nonzero(c)
+        if not (c & ~near_core).any() and cy_.min() >= c0:
+            if cy_.max() - cy_.min() + 1 < PIECE_STUB * Ug or (waist_top is not None and cy_.min() >= waist_top):
+                continue   # 胴の縁から少しだけはみ出た所（開きで丸く落ちた肩の角）と腰の台形の高さの欠け（広がったスカートの角）は、胴と腰の台形が包む。
+                # 手の楕円にしない。胴の上の端より上へ出る塊（顔の横に上げた手）は残す
+            # 胴の縁に沿う縦に長い欠け（胴の横に上げた腕の、胴の台形からはみ出た所）は、腕の形だけにする。
+            # 飛ばすと、上げた腕に形が無く、手の楕円だけが肩の横に浮いた。手の楕円にすると、肘に 2 つ目の手が付く
+            loop = simple_shape(c, f, U)
+            out += [("腕の塊", cl, pts) for cl, pts in loop]
+            continue
         dist = np.hypot(cy_ - ccy, cx_ - ccx)
         far = int(np.argmax(dist))
         near_end = np.hypot(cy_ - cy_[far], cx_ - cx_[far]) <= PIECE_HAND * Ug

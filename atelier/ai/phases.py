@@ -1298,10 +1298,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if frame is not None:
                 from atelier.ai import atari_strokes
                 try:
-                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame)
+                    # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
+                    # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
+                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img))
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
+            memo["atari_parts"] = bool(atari_rec and "skeleton" in atari_rec)   # 土台で部位の骨組みを引いたか（直しのあとの引き直しで見る）
             if atari_list:
                 persp = atari_rec["perspective"]
                 say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
@@ -2474,12 +2477,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 
-    def st_copy():
-        """直す前の控え。レイヤーの dict も写す。dict(st) の浅い写しでは、直しのあとにレイヤー（アタリの色鉛筆の線）を
-        書き換えると控えのレイヤーも同じ物が書き換わり、直しを「壊した」として直す前の絵に戻した回に、
-        下描きは戻るのにアタリの線は捨てた直しの下描きから引き直した線のまま残った"""
-        return {**st, "layers": dict(st.get("layers") or {})}
-
     def atari_strokes_of(pic):
         """アタリのレイヤーの絵 pic を描いたストロークの並び（窓へ渡し直すときに筆で描くため）。知らない絵なら None"""
         got = memo.get("atari_strokes", {}).get(id(pic))
@@ -2512,7 +2509,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         try:
             # 土台が塊の目印だった（人物でない頼み・体の点が読めない）ときは体の点を読まない（模型を呼ぶ回数を増やさない）
             fr = body_frame.measure(img, points=points(img) if person else {})
-            lines, rec = atari_strokes.strokes(img, fr)
+            # 部位分けは、直したあとの下描きを検品などがもう読んでいればその結果だけを使う（読ませるために模型を呼ばない）
+            labels = pt.parts_known(img) if fr.get("kind") != "figure" else None
+            if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):
+                say("直したアタリの下描きの部位分けが無いので、色鉛筆の線は前の部位の骨組みのまま進みます")
+                return None
+            lines, rec = atari_strokes.strokes(img, fr, labels=labels)
         except Exception as e:   # noqa: BLE001  線が引けなくても直しの流れは続ける（前の線のまま）。訳は知らせる
             say(f"直したアタリの色鉛筆の線を引き直せませんでした（{type(e).__name__}: {e}）。前の線のまま進みます")
             return None
@@ -2522,7 +2524,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         pic = pencil_picture(lines, img.size) if lines else None
         if pic is None:
             return None
-        st["layers"] = {**st["layers"], "アタリ": pic}   # 写した控え（st_copy・entry）のレイヤーを書き換えない
+        st["layers"] = {**st["layers"], "アタリ": pic}   # dict を置き換える: 直す前の控え（mend_before の dict(st)・entry）は同じ dict を指すので、中を書き換えると控えも変わる
         keep_atari_strokes(pic, lines)
         show_phase(pic, i_atari, layer="アタリ", strokes=lines)
         return {"frame": fr.get("kind"), "count": rec["count"], "drawn": rec["drawn"]}
@@ -3617,7 +3619,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if changed:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                mend_before.setdefault((i, item), (measure(i), st_copy()))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
@@ -3792,7 +3794,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if s["changed"]:
                                 fixes += 1
                                 moved.add(tkey(i, item))
-                                mend_before.setdefault((i, item), (measure(i), st_copy()))   # 責任の判定用: 直す前の絵と検品結果
+                                mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）

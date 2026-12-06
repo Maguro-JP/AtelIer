@@ -37,11 +37,8 @@ SEED = 20261206         # 揺れの種（固定）
 OUTLINE_EPS = 0.07      # 塊の外形で落とす凹凸の大きさ（頭の高さの倍。指や髪の毛先、ひだ、上着の裾やマフラーの縁の波を拾わない。
                         # 0.04 では塊の縁をそのまま写し、ラフ画の墨の 6〜8 割が土台の細かい縁の上に乗った。私の推測）
 SHORT_MOST = 0.15       # これより短い線（頭の高さの倍）は描かない（升目の欠片から出た小さなごみの線。調べ物の決まり）
-FIGURE_EPS = 0.15       # 人物全体の外形で落とす凹凸（私の推測）
 LONGEST = 1.6           # 外形の 1 本の長さの目安（頭の高さの倍。私の推測）
-LEG_EPS = 0.08          # 脚の縁の線で落とす凹凸（頭の高さの倍。膝の曲がりは残し、縁の波は落とす。担当の推測）
 OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より外へ出さない
-NEAR_FIGURE = 0.12      # 外形の線は、人物の形から頭の高さのこの倍より離れて背景を渡らない（私の推測）
 
 
 def _rng(k):
@@ -198,6 +195,39 @@ def hand_on_wrist(box, wrist, elbow=None):
     return (wrist[0] + ux * reach * HAND_SINK, wrist[1] + uy * reach * HAND_SINK), rx, ry
 
 
+LEG_STRAIGHT = 0.02   # 膝の縁の点が付け根と足首を結ぶ線からこの倍（頭の高さ）より近ければ、横の線は真っ直ぐにする（担当の推測）
+
+
+def leg_line(pts, knee_y, H):
+    """脚の筒の横の線を、付け根・膝・足首の縁の 3 点を通る 1 本の放物線にする（向きの入れ替わりが無い）。
+    縁を探した点を全部結ぶと、縁の明るさの段差の揺れで線が波打った（本物の土台で、向きの入れ替わりが 13〜20 回）。
+    3 点を Catmull-Rom でつなぐと、端の点を重ねる所で曲がりが逆になった"""
+    pts = [tuple(p[:2]) for p in pts]
+    if len(pts) < 3:
+        return pts
+    a, c = pts[0], pts[-1]
+    k = min(range(len(pts)), key=lambda i: abs(pts[i][1] - knee_y)) if knee_y is not None else len(pts) // 2
+    if not 0 < k < len(pts) - 1:
+        return [a, c]
+    b = pts[k]
+    ln = math.hypot(c[0] - a[0], c[1] - a[1])
+    if ln < 1e-6:
+        return [a, c]
+    off = abs((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])) / ln
+    if off < LEG_STRAIGHT * H:
+        return [a, c]
+    ab = math.hypot(b[0] - a[0], b[1] - a[1])
+    t = min(0.9, max(0.1, ab / (ab + math.hypot(c[0] - b[0], c[1] - b[1]))))
+    # b を t で通る 2 次の Bezier: 制御点 m = (b - (1-t)^2 a - t^2 c) / (2 t (1-t))
+    m = tuple((b[i] - (1 - t) ** 2 * a[i] - t * t * c[i]) / (2 * t * (1 - t)) for i in range(2))
+    n = 24
+    return [tuple((1 - u) ** 2 * a[i] + 2 * u * (1 - u) * m[i] + u * u * c[i] for i in range(2)) for u in (j / n for j in range(n + 1))]
+
+
+HAIR_NOT = ("マフラー", "上着", "ワンピース")   # 髪の線を沿わせない塊
+HAIR_EDGE = 0.06   # 顎より下で、髪でない塊からこの倍（頭の高さ）より近い所は、髪の線を描かない（担当の推測）
+
+
 def plan(base, frame, labels=None):
     """土台と目印（body_frame.measure）から、ラフ画の鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"source": 塊を読んだ道（parts|color）, "drawn": [描いた線の what], "unread": {物: 描かなかった訳}, "count"}"""
@@ -253,17 +283,15 @@ def plan(base, frame, labels=None):
             y = (max(below) + 1) * f
         start[s] = max(y, cr[1] - 0.1 * H) if not below else y
     legs = rb.leg_sides(base, frame, start, avoid=taken, grid=f)
-    # 1. 人物全体の外形（一番大きな塊）を、軽い長い線で。脚の筒を描く所より下は描かない（脚は筒だけにする。外形を脚に沿わせると、
-    # 脚の筒に波打つ細い線が重なった）。単純にした線が人物から離れて背景を渡る所（頭と上げた手の間のくぼみ）は、人物に沿わせる
-    rings, outline_poly = rf.coarse_outline(info["figure"], f, FIGURE_EPS * H, NEAR_FIGURE * H, H)
-    outline_vertices = len(outline_poly)
-    cut = min((start[s] for s in legs), default=None)
-    k_ = 0
-    for pts in rings:
-        for run in (rf.above(pts, cut) if cut is not None else [pts]):
-            add(_loosen(run, LOOSE * H, _rng(50 + k_)), "外形", low=0.2, high=0.5)
-            k_ += 1
-    # 2. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
+    # 人物全体の外形は描かない: 体の点がある道では部位の形が人物を表している。外形を描くと、単純にした線が頭の上から上げた手へ
+    # 背景の上を斜めに渡り、手の外を回る薄い輪になった
+    # 2. 背景の一番大きな線（横と縦）。大きい物から描き、顔・手・目の位置などの細部は最後にする
+    bg, why = rb.background_lines(base, rb.full_mask(info["figure"], (w, h), f))
+    for what, pts in bg:
+        add(pts, what, keep_in=False, low=0.25, high=0.6)
+    if why:
+        unread["背景"] = why
+    # 3. 大きな部品の塊。脚は軸から縁を探した筒にし、広さを見積もって同じ並びに入れる
     for s, (outer, inner) in legs.items():
         ln = math.hypot(outer[-1][0] - outer[0][0], outer[-1][1] - outer[0][1])
         items.append((ln * 0.4 * H, "leg", (s, outer, inner)))
@@ -272,15 +300,20 @@ def plan(base, frame, labels=None):
     for _area, kind, it in items:
         if kind == "block" and it["what"] == "顔":
             continue   # 顔は色の塊（前髪と目で欠けた小さな形になる）ではなく、下の顔の形の楕円で描く
-        if kind == "leg":   # 脚は筒の 2 本の線だけ。縁の細かい波は落とす（土台の縁を探した点をそのまま結ぶと、波打つ細い線になった）
+        if kind == "leg":   # 脚は筒の 2 本の線だけ。幅は付け根・膝・足首で測り、その間はなめらかにつなぐ
             s, outer, inner = it
-            add(sh.rdp(outer, LEG_EPS * H), f"{s}脚", smooth=True)
-            add(sh.rdp(inner, LEG_EPS * H), f"{s}脚", smooth=True)
+            ky = (frame["knees"].get(s) or (0, None))[1]
+            add(leg_line(outer, ky, H), f"{s}脚")
+            add(leg_line(inner, ky, H), f"{s}脚")
             continue
         shaped = _forms(it, f, frame, others={b["what"]: b["mask"] for b in blocks})
         lines = [(wh, _loosen(pts, LOOSE * H, _rng(100 + len(out) + j))) for j, (wh, pts) in enumerate(shaped)]
         if it["what"] == "髪":   # 髪の弧の端の鉤（顔の前で止める所で内側へ曲がり込む）は、揺らした後の線で切り落とす
             lines = [(wh, rf.unhook(pts, H)) for wh, pts in lines]
+            # 顎より下で、髪でない塊（マフラー・上着）の縁に沿う所は描かない（髪の塊に混じった上着の暗い色まで弧が伸び、マフラーの縁をなぞった）
+            others_ = [b["mask"] for b in blocks if b["what"] in HAIR_NOT]
+            lines = [(wh, run) for wh, pts in lines for run in rf.off_edges(pts, others_, f, frame["head_box"][3], HAIR_EDGE * H)
+                     if sh.length({"points": run}) >= SHORT_MOST * H]
         for wh, pts in lines:
             add(pts, wh)
         if it["what"] in loose:   # 主な塊は、少しずらしてもう一度ゆるく重ねる
@@ -315,12 +348,6 @@ def plan(base, frame, labels=None):
     hw_ = frame["head_w"]
     face_top, face_bot = frame["eye_y"] - 0.3 * H, chin
     add(_egg(frame["nose_x"] * 0.5 + hcx * 0.5, face_top, face_bot, hw_ * 0.36, narrow_low=0.55), "顔の形")
-    # 3. 背景の一番大きな線
-    bg, why = rb.background_lines(base, rb.full_mask(info["figure"], (w, h), f))
-    for what, pts in bg:
-        add(pts, what, keep_in=False, low=0.25, high=0.6)
-    if why:
-        unread["背景"] = why
     # 4. 小さい物: 手の塊（指を分けない楕円）、目の高さの短い線、手の指の向き
     hand_at = {}
     for s in ("右", "左"):
@@ -345,8 +372,7 @@ def plan(base, frame, labels=None):
     for st_ in out:
         if st_["what"] not in drawn:
             drawn.append(st_["what"])
-    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out), "outline_vertices": outline_vertices,
-                 "outline_polygon": [(round(x, 1), round(y, 1)) for x, y in outline_poly]}
+    return out, {"source": info["source"], "drawn": drawn, "unread": unread, "count": len(out)}
 
 
 def strokes(base, frame, labels=None) -> list:
@@ -490,15 +516,28 @@ def _mass_plan(base, frame, labels=None):
         # 線の名前は色の塊の道と同じ（足は足元の塊）にし、どの部位に当てたかは内訳の pieces に残す（体の点が無いので、部位の名前は当て推量）
         source = "pieces"
         shapes = []
+        covered = np.zeros_like(fig)
         for j, (what, closed_, pts) in enumerate(pieces):
             if not closed_ and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) < OPEN_LEAST * U:
                 continue
+            covered |= rf._raster(pts, fig.shape, f)   # 上の辺を描かない腰の台形も、囲む所は覆ったとみる
             piece_names.append(what)
             what = "足元の塊" if what == "足元の塊" else "大きな色の塊"
             loose = _loosen(pts, LOOSE * U, _rng(200 + 10 * j))
             if closed_:
                 loose = loose[:-1] + [loose[0]]
             add(loose, what)
+        # 部位の形で覆われない主役の塊のうち、頭の形の下の端から胴の形の下の端までの高さにある物（部位に分けられなかった腕、
+        # 上腕が無くて胴から浮いた前腕の間）にも単純な形を当てる。当てないと、前の版が描いていた腕が消えた。
+        # 頭の横（髪の毛先・マフラー）と胴より下（スカートの縁・脚の間）の欠片は、形にすると細切れの線が散らかったので当てない
+        head_low = max((q[1] for wh, _c, pts in pieces if wh == "頭の塊" for q in pts), default=None)
+        trunk_low = max((q[1] for wh, _c, pts in pieces if wh == "胴の塊" for q in pts), default=None)
+        for c, n in rb.components(rb.opened(fig & ~covered, 1)):
+            cy = float(np.nonzero(c)[0].mean() + 0.5) * f
+            if (n >= rf.PIECE_LEAST * fig.sum() and head_low is not None and trunk_low is not None   # 部位の腕と手の形と同じ大きさから
+                    and head_low < cy < trunk_low):
+                shapes.append(("大きな色の塊", c))
+                piece_names.append("残りの塊")
     elif not named:   # 色の塊ごとに単純な形。主役の下の端の塊からは足元の塊（靴）を分け、色の塊に入らなかった主役の欠片も形にする
         shapes = [("大きな色の塊", b["mask"]) for b in blocks]
         covered = np.zeros_like(fig)

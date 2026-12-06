@@ -131,6 +131,17 @@ def parts(image):
         return None
 
 
+def parts_known(image):
+    """部位分けの番号の配列を、同じ絵をもう読んだときだけ返す（模型は呼ばない）。読んでいなければ None"""
+    try:
+        from atelier.ai import face_features as facefeat
+        if facefeat._key(image) not in facefeat._SEG:
+            return None
+        return facefeat.seg(image)
+    except Exception:   # noqa: BLE001
+        return None
+
+
 def thumb_weight(image) -> dict:
     """ラフ画の画面の重さ: 64 画素に縮め、暗い塊の重心が真ん中からどれだけ外れているか（幅・高さの割合）"""
     import numpy as np
