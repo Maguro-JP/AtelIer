@@ -99,13 +99,13 @@ class ChatPanelTest(unittest.TestCase):
 
 
 class LayerTest(unittest.TestCase):
-    def test_lock_hide_rename_reorder_delete_thumbnails(self):
+    def test_lock_hide_rename_reorder_delete_without_thumbnails(self):
         with TemporaryDirectory() as d:
             w = shown(d)
             c, p = w.canvas, w.layer_panel
             self.assertEqual(c.current, 1)
             self.assertIn(c.layers[1].name, p.active.text())
-            self.assertFalse(p.list.item(0).icon().isNull())   # 縮小図
+            self.assertTrue(p.list.item(0).icon().isNull())    # 縮小図は付けない
             self.assertTrue(p.list.item(0).font().bold())      # 描くレイヤーは太字
             c.set_tool("pen")
             c.color = QColor("#ff0000")
