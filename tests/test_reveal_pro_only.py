@@ -161,8 +161,15 @@ class Base(LW.Base):
 
     def way(self, value: str):
         """描き方を選び、描き手にもすぐ効かせる（設定に前の試験の描き方が残っていても）"""
+        from atelier.app.settings import PRECISE
         self.w.choose_way(value)
         self.w._pick_way()
+        if value == PRECISE:
+            # 目的はキャンバスと工程の順序。模型の代わりの絵は、小さくしても同じ経路を通る。
+            sizes = self.w.size_pick
+            if sizes.findData((128, 192)) < 0:
+                sizes.addItem("試験", (128, 192))
+            sizes.setCurrentIndex(sizes.findData((128, 192)))
 
     def wait(self, until, why: str, sec: float = 60.0):
         end = time.time() + sec

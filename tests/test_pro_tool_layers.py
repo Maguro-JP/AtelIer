@@ -146,10 +146,10 @@ class ProToolLayersTest(unittest.TestCase):
             self.assertEqual([l.name for l in w.canvas.layers], base + [r[2] for r in SEQ[:k]], phase)
         self.assertEqual(states["アタリ"], [("ラフ画", 0.4, True), ("アタリ", 1.0, True)])
         self.assertEqual(states["線画"], [("ラフ画", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
-        # 清書: 線画とは別のレイヤー。線画・アタリ・ラフ画が薄くなり、清書が上で読める
-        self.assertEqual(states["清書"], [("ラフ画", 0.1, True), ("アタリ", 0.2, True), ("線画", 0.3, True), ("清書", 1.0, True)])
+        # 清書: 線画とは別のレイヤー。線画を薄くし、アタリとラフ画を隠す
+        self.assertEqual(states["清書"], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 0.3, True), ("清書", 1.0, True)])
         # 塗り: 清書の線を残し、ラフ画・アタリ・線画は隠す（消さない）
-        self.assertEqual(states["下塗り"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        self.assertEqual(states["下塗り"], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 0.3, False),
                                           ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), SEQ[-1][1]), 1.0)   # 色の工程で見えている絵は工程の絵と同じ
         # 線のレイヤーは線だけ（白で塗らない）。清書と線画は別の中身
@@ -216,9 +216,9 @@ class ProToolLayersTest(unittest.TestCase):
         import atelier.paint.brush_reveal as br
         got, real = [], br.Player.show
 
-        def spy(player, before, after, keep=False, max_seconds=None, tool=None):
+        def spy(player, before, after, keep=False, max_seconds=None, tool=None, **kw):
             got.append(tool)
-            return real(player, before, after, keep=keep, max_seconds=max_seconds, tool=tool)
+            return real(player, before, after, keep=keep, max_seconds=max_seconds, tool=tool, **kw)
         with mock.patch.object(br.Player, "show", spy):
             act()
         return got
@@ -263,7 +263,7 @@ class ProToolLayersTest(unittest.TestCase):
         final = painted()
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        self.assertEqual(self.pro_state(), [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 0.3, False),
                                             ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 1.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
@@ -292,7 +292,7 @@ class ProToolLayersTest(unittest.TestCase):
             self.send(row[0], row[1], k)
         final = figure(5, (0, 0, 0))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        self.assertEqual(self.pro_state(), [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 0.3, False),
                                             ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 1.0)
 

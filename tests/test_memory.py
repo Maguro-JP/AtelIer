@@ -199,6 +199,7 @@ class AppSurvivesTest(unittest.TestCase):
         """描いている途中に閉じても、動いている QThread を消さない（消すと Qt がアプリごと落とす）"""
         from atelier.app.main_window import Window
         from tests.test_stop import SlowPainter
+        from shiboken6 import isValid
         a = app()
         with TemporaryDirectory() as d:
             w = Window(Studio(FakeWords(), SlowPainter("step"), Path(d)))
@@ -215,11 +216,12 @@ class AppSurvivesTest(unittest.TestCase):
             w.dirty = False
             w.close()
             end = time.time() + 10
-            while worker.isRunning() and time.time() < end:
+            while isValid(worker) and worker.isRunning() and time.time() < end:
                 a.processEvents()
-                worker.wait(10)
+                if isValid(worker):
+                    worker.wait(10)
             a.processEvents()
-            self.assertFalse(worker.isRunning(), "閉じたあとも裏の糸が動いている")
+            self.assertFalse(isValid(worker) and worker.isRunning(), "閉じたあとも裏の糸が動いている")
             self.assertFalse(w.isVisible())
 
 
