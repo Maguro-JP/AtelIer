@@ -653,25 +653,30 @@ def words_loaded(words) -> bool:
     return str(getattr(words, "path", "")) in _LOADED
 
 
-# 1 回の生成の見切り（秒）。生成は llama_cpp の同期呼び出しで、模型が固まると呼び出し側
-# （思考の模型を使う描く流れ全体）が永久に止まる。生成だけを別の糸で走らせ、見切りを過ぎたら
-# 呼び出し側は諦めて TimeoutError にする。糸の中で固まったネイティブの呼び出し自体は殺せない
-# ため、固まった模型は _LOADED から外して次回は読み直させる（中の状態が生成の途中かもしれない
-# 物に触り直さない）。見捨てた糸はデーモンなので、アプリの終了は妨げない
-GEN_BASE_SECONDS = 60.0    # 問いの読み込み（prefill）ぶんの余裕
-GEN_PER_TOKEN = 2.0        # 1 トークンあたりの余裕。遅い機械の普通の生成を切らないための幅（私の推測）
-GEN_MIN_SECONDS = 180.0
-GEN_MAX_SECONDS = 900.0
+# 生成の進みが止まったときだけ止める。生成は llama_cpp の同期呼び出しで、模型が固まると呼び出し側
+# （思考の模型を使う描く流れ全体）が永久に止まる。生成だけを別の糸で走らせ、進みが止まった間が
+# GEN_STALL_SECONDS 続いたら、呼び出し側は諦めて TimeoutError にする。生成全体の長さでは切らない。
+# 遅い機械では進んでいる生成も全体で何分もかかり、全体の秒で切ると思考の模型の判断・頼みの訳・
+# チャットの返事が途中で失われた（回数・工程の数・秒では切らない決まり、docs/knowledge/limits.md）。
+# 糸の中で固まったネイティブの呼び出し自体は殺せないため、固まった模型は _LOADED から外して次回は
+# 読み直させる（中の状態が生成の途中かもしれない物に触り直さない）。見捨てた糸はデーモンなので、
+# アプリの終了は妨げない。進んでいる生成は見捨てないので、模型が 2 つ載るのは固まったときだけになる
+GEN_STALL_SECONDS = 180.0   # 進みが無いまま待つ長さ。前の見切りの下限と同じにし、今まで通っていた生成は切らない（私の推測）
+GEN_WATCH_STEP = 1.0        # 進みを見る間隔（秒）
 
 
-def gen_timeout(max_tokens: int) -> float:
-    """1 回の生成の見切り（秒）。作らせる量に比例させ、下限と上限で幅を持たせる"""
-    return min(GEN_MAX_SECONDS, max(GEN_MIN_SECONDS, GEN_BASE_SECONDS + GEN_PER_TOKEN * max(0, int(max_tokens))))
+def _model_progress(llm):
+    """模型の中の進み。llama_cpp の Llama は、頼みを読む所（prefill）では n_batch ごとに、作る所では 1 トークンごとに
+    n_tokens を変える（0.3.16 と 0.3.38 の Llama.eval で確かめた）。値が変われば進んでいる。持たない物は None で、
+    その場合は呼び出しが返るか断片が届くことだけを進みとして見る"""
+    return getattr(llm, "n_tokens", None)
 
 
-def _run_with_timeout(fn, seconds: float):
-    """fn を別の糸で走らせ、seconds を過ぎたら TimeoutError。終わったときの例外はそのまま上げる"""
+def _run_watching(fn, progress, stall: float):
+    """fn を別の糸で走らせ、progress() の値が stall 秒の間変わらなければ TimeoutError。
+    進んでいる間は何秒かかっても待つ。終わったときの例外はそのまま上げる"""
     import threading
+    import time
     box: dict = {}
 
     def run():
@@ -681,10 +686,17 @@ def _run_with_timeout(fn, seconds: float):
             box["error"] = e
 
     t = threading.Thread(target=run, daemon=True)
+    last, since = progress(), time.monotonic()
     t.start()
-    t.join(seconds)
-    if t.is_alive():
-        raise TimeoutError(f"言葉の模型の生成が {seconds:.0f} 秒を過ぎても終わりませんでした")
+    while True:
+        t.join(max(0.0, min(GEN_WATCH_STEP, stall - (time.monotonic() - since))))
+        if not t.is_alive():
+            break
+        now = progress()
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= stall:
+            raise TimeoutError(f"言葉の模型の生成が {stall:g} 秒の間進みませんでした")
     if "error" in box:
         raise box["error"]
     return box.get("value")
@@ -752,10 +764,10 @@ class Words:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
         return self.chat([{"role": "system", "content": system}, {"role": "user", "content": text}], max_tokens, one_line)
 
-    def _generate(self, call, max_tokens: int):
-        """1 回の生成を見切りつきで走らせる。見切りを過ぎたら、固まった模型を捨てて TimeoutError にする"""
+    def _generate(self, llm, call):
+        """1 回の生成を、進みを見張りながら走らせる。進みが止まったら、固まった模型を捨てて TimeoutError にする"""
         try:
-            return _run_with_timeout(call, gen_timeout(max_tokens))
+            return _run_watching(call, lambda: _model_progress(llm), GEN_STALL_SECONDS)
         except TimeoutError:
             _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（生成の途中の状態に触り直さない）
             raise
@@ -775,10 +787,10 @@ class Words:
             # 指示の部分は毎回同じなので、llama.cpp が前回の KV を使い回し、読み直すのは頼みの分だけになる
             prompt = ("".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages) + "<|im_start|>assistant\n"
                       + ("<think>\n\n</think>\n\n" if "think" in template else ""))
-            out = self._generate(lambda: llm.create_completion(prompt, stop=stop, **sampling), max_tokens)
+            out = self._generate(llm, lambda: llm.create_completion(prompt, stop=stop, **sampling))
             reply = out["choices"][0]["text"]
         else:
-            out = self._generate(lambda: llm.create_chat_completion(messages=messages, stop=stop, **sampling), max_tokens)
+            out = self._generate(llm, lambda: llm.create_chat_completion(messages=messages, stop=stop, **sampling))
             reply = out["choices"][0]["message"]["content"] or ""
         self.tokens = (out.get("usage") or {}).get("completion_tokens", 0)
         reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.S)   # 閉じていない考えも捨てる
@@ -786,16 +798,16 @@ class Words:
 
     def stream(self, messages: list[dict], max_tokens: int = 300):
         """会話の問いを、出来た所から少しずつ返す（チャットの返事を流しながら出す）。chat と同じ形で組む。
-        流れにも見切りを付ける: 生成を始める呼び出し（create_*）も、断片を 1 つ取るたびの待ちも、
-        別の糸で待ち、生成全体の見切り（gen_timeout）を過ぎたら TimeoutError にして、固まった模型は
-        捨てる（chat の _generate と同じ扱い）。開始の呼び出しが見切りの外にあると、締切の計算に
-        たどり着く前に止まり、断片側の見切りがあっても読み手（チャットの裏の糸）が止められっぱなしになった"""
-        import time
+        流れも進みを見張る: 生成を始める呼び出し（create_*）も、断片を 1 つ取るたびの待ちも、別の糸で待ち、
+        断片が届かず模型の中も進まない間が GEN_STALL_SECONDS 続いたら TimeoutError にして、固まった模型は
+        捨てる（chat の _generate と同じ扱い）。断片が届くたびに数え直すので、届き続けている流れは全体で
+        何秒かかっても切らない。開始の呼び出しが見張りの外にあると、そこで止まったときに読み手
+        （チャットの裏の糸）が止められっぱなしになった"""
         llm = _llm_for(self.path)
         sampling = dict(temperature=0.3, max_tokens=max_tokens, repeat_penalty=1.3, presence_penalty=0.5, stream=True)
         template = (getattr(llm, "metadata", None) or {}).get("tokenizer.chat_template", "")
         stop = ["<|im_end|>", "<|endoftext|>"]
-        deadline = time.monotonic() + gen_timeout(max_tokens)   # 締切は生成を始める前から数える
+        moved = lambda: _model_progress(llm)   # noqa: E731
         if "<|im_start|>" in template:
             prompt = ("".join(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>\n" for m in messages) + "<|im_start|>assistant\n"
                       + ("<think>\n\n</think>\n\n" if "think" in template else ""))
@@ -805,7 +817,7 @@ class Words:
             create = lambda: llm.create_chat_completion(messages=messages, stop=stop, **sampling)   # noqa: E731
             pick = lambda part: (part["choices"][0].get("delta") or {}).get("content") or ""   # noqa: E731
         try:
-            parts = _run_with_timeout(create, deadline - time.monotonic())
+            parts = _run_watching(create, moved, GEN_STALL_SECONDS)
         except TimeoutError:
             _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（_generate と同じ）
             raise
@@ -820,12 +832,8 @@ class Words:
 
         n = 0
         while True:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                _LOADED.pop(str(self.path), None)   # 固まった模型は読み直してから使う（_generate と同じ）
-                raise TimeoutError(f"言葉の模型の生成が {gen_timeout(max_tokens):.0f} 秒を過ぎても終わりませんでした")
             try:
-                part = _run_with_timeout(pull, left)
+                part = _run_watching(pull, moved, GEN_STALL_SECONDS)   # 届いた断片ごとに、進みの見張りを数え直す
             except TimeoutError:
                 _LOADED.pop(str(self.path), None)
                 raise

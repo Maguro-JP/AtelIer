@@ -514,16 +514,14 @@ class WordsTimeoutTest(unittest.TestCase):
         self.saved = sys.modules.get("llama_cpp")
         sys.modules["llama_cpp"] = self.fake
         engine._LOADED.clear()
-        # 見切りは試験用に短くする（既定の幅は、遅い機械の普通の生成を切らないための物）
-        self._had_timeout = hasattr(engine, "gen_timeout")
-        if self._had_timeout:
-            self._saved_timeout = engine.gen_timeout
-            engine.gen_timeout = lambda max_tokens: 0.5
+        # 進みが止まったと見る間は試験用に短くする（既定の長さは、遅い機械で進んでいる生成を切らないための物）。
+        # 名前が無ければ AttributeError で落とし、見張りが効かないまま既定の長さを待つ試験にしない
+        self._saved_stall = engine.GEN_STALL_SECONDS
+        engine.GEN_STALL_SECONDS = 0.5
 
     def tearDown(self):
         self.engine._LOADED.clear()
-        if self._had_timeout:
-            self.engine.gen_timeout = self._saved_timeout
+        self.engine.GEN_STALL_SECONDS = self._saved_stall
         if self.saved is None:
             sys.modules.pop("llama_cpp", None)
         else:
