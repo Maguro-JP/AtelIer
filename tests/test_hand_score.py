@@ -24,6 +24,13 @@ class ScoreHandsTest(unittest.TestCase):
         got = score_hands(self.ITEMS, found)
         self.assertEqual((got["caught"], got["missed"]), (1, 1))
 
+    def test_a_wide_box_around_one_hand_counts_for_that_hand(self):
+        """検品の枠が小さく描かれた手を大きく囲んで IoU が届かなくても、その手だけを囲む枠なら、その手の判定に数える
+        （崩れと言ったのに見逃しに数えていた。B-172 の線の絵の見本）"""
+        found = [([-10, -10, 15, 15], True), ([20, 0, 30, 10], True)]
+        got = score_hands(self.ITEMS, found)
+        self.assertEqual((got["caught"], got["missed"], got["unjudged"]), (2, 0, 0))
+
     def test_boxes_without_a_label_are_unjudged(self):
         found = [([100, 100, 110, 110], True)]
         self.assertEqual(score_hands(self.ITEMS, found)["unjudged"], 1)

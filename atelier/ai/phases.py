@@ -1015,6 +1015,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"アタリのガイドは土台の絵から起こしました（色分け: {'・'.join(names_) if names_ else '主役の形'}）")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
+        if not st["atari_mended"]:
+            st.pop("atari_first", None)
         s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
         try:
             d = d_draft(v)
@@ -1543,6 +1545,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 崩れのある計測は直しの起点なので使い回さず、従来どおり測り直す（直しが採用されれば atari_mended が立ち、以後はアタリその物を測る）
         else:
             res = hands_of(base_img if same else img, st.get("base_tags") if same else req.get("read"))
+            first = st.get("atari_first")
+            if not same and base_img is not None and base_img.size == img.size and first is not None and first.size == img.size:
+                # アタリを直した後も、囲みの中を直していない手は、土台の色の絵の同じ手で測る（直した手だけをアタリの線で測る）
+                res = handcheck.keep_unchanged_hands(res, hands_of(base_img, st.get("base_tags")), img, first)
         faces = res.get("faces") or []
         if faces and faces[0].get("box"):
             st["face_box"] = faces[0]["box"]
@@ -2734,7 +2740,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         row["closed"] = True
         close_rows(target)
         # アタリ自身の描き直しは、直し済みの現在の絵を土台にして差分だけを出す。
-        atari = {key: st.get(key) for key in ("image", "base", "atari_mended")} if i == target == 2 else {}
+        atari = {key: st.get(key) for key in ("image", "base", "atari_mended", "atari_first")} if i == target == 2 else {}
         st.clear()
         st.update(entry[target])
         if atari:
@@ -3142,6 +3148,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if i == 2:
+                                    if not st.get("atari_mended"):
+                                        st["atari_first"] = cur   # 直す前のアタリ。囲みの中が同じままの手は、土台の色の絵で測り続ける
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
@@ -3317,6 +3325,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
+                                    if not st.get("atari_mended"):
+                                        st["atari_first"] = cur   # 直す前のアタリ。囲みの中が同じままの手は、土台の色の絵で測り続ける
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(tried, i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"

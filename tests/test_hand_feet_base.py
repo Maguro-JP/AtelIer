@@ -194,7 +194,7 @@ class RatioRangeTest(unittest.TestCase):
         from atelier.files.paths import use_tools_gen
         use_tools_gen()
         import hands
-        self.assertIn(hands.RULES, ("v3", "v4"))
+        self.assertIn(hands.RULES, ("v3", "v4", "v5", "v6", "v7"))
         v3, v1 = hands.NORMS_V3, hands.NORMS
         self.assertEqual(v3["thumb"], v1["thumb"])   # 指の分かれていない塊の手を捕まえる項目は変えない
         for k, ok_values in (("palm", (0.61, 3.38)), ("index", (0.77, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.87, 1.64))):
@@ -203,6 +203,77 @@ class RatioRangeTest(unittest.TestCase):
         self.assertGreater(v3["pinky"][0], 0.51)   # 崩れた手の小指 0.51・0.22 はまだ外れる
         self.assertGreater(v3["ring"][0], 0.57)    # 崩れた手の薬指 0.57 はまだ外れる
 
+
+class UnchangedHandsOnBaseTest(unittest.TestCase):
+    """アタリを直した後も、囲みの中を直していない手は土台の色の絵の同じ手で測る（B-172）。前は、アタリを 1 か所でも直すと、
+    全部の手をアタリの線の絵で測り直し、線の絵で読めない直していない手まで崩れにしていた"""
+
+    def _imgs(self):
+        from PIL import Image, ImageDraw
+        first = Image.new("RGB", (100, 100), "white")
+        now = first.copy()
+        ImageDraw.Draw(now).rectangle((60, 60, 90, 90), fill=(40, 40, 40))   # 右下の手の囲みだけを直した
+        return now, first
+
+    def test_unchanged_hand_uses_base_and_mended_hand_stays(self):
+        from atelier.qc import hand_check as handcheck
+        now_img, first = self._imgs()
+        now = {"readable": True, "bad": ["手 1: 指を数えられない（揺れる）", "手 2: 指が多い", "顔: 目"],
+               "hands": [{"box": [5, 5, 35, 35], "bad": ["指を数えられない（揺れる）"], "seen": True},
+                         {"box": [60, 60, 90, 90], "bad": ["指が多い"], "seen": True}]}
+        base = {"readable": True, "bad": ["手 2: 親指が短い"],
+                "hands": [{"box": [6, 6, 36, 36], "bad": [], "seen": True},
+                          {"box": [60, 60, 90, 90], "bad": ["親指が短い"], "seen": True},
+                          {"box": [5, 60, 35, 90], "bad": ["手の形が読めない"], "seen": True}]}
+        got = handcheck.keep_unchanged_hands(now, base, now_img, first)
+        boxes = [h["box"] for h in got["hands"]]
+        self.assertEqual(got["hands"][0]["box"], [6, 6, 36, 36])          # 直していない手は土台の測り（崩れ無し）
+        self.assertEqual(got["hands"][1]["bad"], ["指が多い"])               # 直した手はアタリの測りのまま
+        self.assertIn([5, 60, 35, 90], boxes)                               # アタリで見つからなかった直していない手も土台で数える
+        self.assertEqual(got["bad"], ["手 2: 指が多い", "手 3: 手の形が読めない", "顔: 目"])
+
+    def test_no_base_hand_keeps_line_reading(self):
+        """土台に重なる手が無い手は、アタリの測りのまま（読めない手を通さない）"""
+        from atelier.qc import hand_check as handcheck
+        now_img, first = self._imgs()
+        now = {"readable": True, "bad": ["手 1: 手の形が読めない"], "hands": [{"box": [5, 5, 35, 35], "bad": ["手の形が読めない"], "seen": True}]}
+        got = handcheck.keep_unchanged_hands(now, {"readable": True, "bad": [], "hands": []}, now_img, first)
+        self.assertEqual(got["bad"], ["手 1: 手の形が読めない"])
+
+    def test_atari_mend_keeps_measuring_unchanged_hands_on_the_base(self):
+        """Pro モードの流れで、アタリの手を直して採ったあとの確かめが、アタリの測りと土台の色の絵の測りの両方を
+        keep_unchanged_hands に渡し、直す前のアタリ（直した後の絵とは違う絵）と比べる"""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from atelier.ai import phases
+        from atelier.qc import hand_check as handcheck
+        from tests import test_phases as tp
+        C = tp.hand_only_checks(bad_times=0)
+        base_seen, calls, merged = [], [], []
+
+        class P(tp.Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                im = super().paint(prompt, seed, on_step=on_step, **kw)
+                if not base_seen:
+                    base_seen.append(im)
+                return im
+
+        def hands(image, prompt, tags=None):
+            calls.append(image)
+            src = "base" if np.array_equal(np.asarray(image.convert("RGB")), np.asarray(base_seen[0].convert("RGB"))) else "line"
+            return dict(tp.HAND if len(calls) <= 2 else tp.CLEAN_HAND, src=src)
+        real = handcheck.keep_unchanged_hands
+
+        def spy(now, base, now_img, first_img):
+            merged.append((now.get("src"), base.get("src"), np.array_equal(np.asarray(now_img), np.asarray(first_img))))
+            return real(now, base, now_img, first_img)
+        with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(C, "hands", staticmethod(hands)), mock.patch.object(handcheck, "keep_unchanged_hands", spy):
+            got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C)
+        mends = [m for r in got["history"] if r["phase"] == "アタリ" for m in r.get("mends", []) if m.get("changed")]
+        self.assertTrue(mends, "アタリの手の直しが採られていない（この試験の前提）")
+        self.assertTrue(merged, "アタリを直した後の確かめで、土台の色の絵の測りを使っていない")
+        self.assertTrue(all(m == ("line", "base", False) for m in merged), merged)
 
 if __name__ == "__main__":
     unittest.main()

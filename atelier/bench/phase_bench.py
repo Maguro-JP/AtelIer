@@ -333,6 +333,9 @@ def iou(a, b) -> float:
     return ix / un if un > 0 else 0.0
 
 
+HOLD = 0.8   # 枠がこの手だけを囲むとみる、見本の手を覆う割合の下限（私の推測）
+
+
 def score_hands(items, found, least: float = 0.5) -> dict:
     """見本の判定（items: {"box", "judge"} の並び）と、検品が出した枠（found: (枠, 崩れがあるか) の並び）を突き合わせて数える。
     見本の手ごとに 1 回だけ数える。崩れた手は、重なる枠（IoU が least 以上）のどれかが崩れと言えば「捕まえた」、
@@ -340,8 +343,20 @@ def score_hands(items, found, least: float = 0.5) -> dict:
     前は、検品の枠がほかの見本の手と重なっただけで「見えている」と数え、外した崩れた手を見逃しに数えなかった"""
     t = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
     used = set()
+
+    def holds(box, it):   # 枠が見本の手をどれだけ覆うか（見本の手の面積に対する割合）
+        b = it["box"]
+        ix = max(0, min(box[2], b[2]) - max(box[0], b[0])) * max(0, min(box[3], b[3]) - max(box[1], b[1]))
+        return ix / max(1, (b[2] - b[0]) * (b[3] - b[1]))
+
     for it in items:
         hits = [k for k, (box, _bad) in enumerate(found) if iou(box, it["box"]) >= least]
+        if not hits:
+            # 検品の枠は手のひらの枠を広げた物で、小さく描かれた手では見本の枠より大きく、IoU が least に届かずに、崩れと
+            # 言った手まで見逃しに数えていた（線の絵の見本の 2 つ）。見本のこの手を HOLD 以上覆い、ほかの見本の手を半分以上
+            # 覆わない枠（この手だけを囲んだ枠）を、この手の枠とする
+            hits = [k for k, (box, _bad) in enumerate(found)
+                    if holds(box, it) >= HOLD and not any(o is not it and holds(box, o) >= 0.5 for o in items)]
         used.update(hits)
         bad = any(found[k][1] for k in hits)
         if it["judge"] == "broken":
@@ -363,8 +378,8 @@ def is_check_sample(stem: str) -> bool:
     return bool(m and int(m.group(1)) % 2 == 1)
 
 
-HANDQC_BEFORE = ("v3", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
-HANDQC_AFTER = ("v4", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
+HANDQC_BEFORE = ("v6", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v7", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
@@ -430,6 +445,31 @@ def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
                                                 ensure_ascii=False), flush=True)
         except Exception as e:   # noqa: BLE001
             print(f"BODY {seed} 例外 {type(e).__name__}: {e}", flush=True)
+    # 線の絵（ラフ画・アタリのような鉛筆の線だけの絵）の見本。Pro モードはラフ画・アタリの工程でも手を検品するが、
+    # 色の絵の見本しか無く、線の絵で崩れていない手を崩れと言う数を測れなかった。色の絵とは別の表（before-line・after-line）に数える
+    line_dir = FIXED_HANDS / "line"
+    line_labels = {}
+    if (line_dir / "labels.json").exists():
+        line_labels = json.loads((line_dir / "labels.json").read_text(encoding="utf-8")).get("hands", {})
+    for ver in ("before", "after"):
+        table[f"{ver}-line"] = {"caught": 0, "missed": 0, "false": 0, "clean": 0, "unjudged": 0}
+    for stem, items in sorted(line_labels.items()):
+        f = line_dir / f"{stem}.png"
+        if not f.exists():
+            continue
+        one = Image.open(f).convert("RGB")
+        for ver, rule in (("before", HANDQC_BEFORE), ("after", HANDQC_AFTER)):
+            hands.RULES, hands.COLOR_RULE = rule
+            res = handcheck.check(one, asked=prompt)
+            found = [(list(x["box"]), bool(x.get("bad"))) for x in res.get("hands", [])]
+            for k_, v_ in score_hands(items, found).items():
+                table[f"{ver}-line"][k_] += v_
+            for x in res.get("hands", []):
+                box = list(x["box"])
+                best = max(items, key=lambda it: iou(box, it["box"]), default=None)
+                j = best["judge"] if best and iou(box, best["box"]) >= 0.5 else None
+                rows.append({"seed": f"line/{stem}", "ver": ver, "box": box, "judge": j, "bad": list(x.get("bad", []))})
+        hands.RULES, hands.COLOR_RULE = HANDQC_AFTER
     for r in rows:
         print("HANDQC " + json.dumps(r, ensure_ascii=False), flush=True)
     print("HANDQC_TABLE " + json.dumps(table, ensure_ascii=False), flush=True)
@@ -464,6 +504,56 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
             rows.append({"image": name, "hand": n, "box": box, "bad": list(x.get("bad", []))})
             print("HANDGEN " + json.dumps(rows[-1], ensure_ascii=False), flush=True)
     return {"way": "handgen", "prompt": prompt, "rows": rows}
+
+
+def run_atarigen(out: Path, painter, kind: str, seeds, size) -> dict:
+    """線の絵の手の見本を増やす。Pro モードの描く工程をアタリまで流し（土台・サムネイル・アタリ）、模型が描いた本物のアタリと、
+    同じ構図の土台（色の絵）を残す。手の枠は土台の色の絵で探し（線の絵では手のひらの模型が手を見つけにくい）、同じ枠でアタリと土台の
+    両方を切り出す。目で見た判定は、残った切り出しを元の大きさで見て一度だけ付け、library/handqc/line に足す。
+    前の線の絵の見本は、土台から線を抜く処理（rough_from）で作った物で、模型が描き重ねたアタリとは線の出方が違った"""
+    from PIL import Image
+    from atelier.ai import phases
+    from atelier.ai.engine import Stopped
+    from atelier.qc import hand_check as handcheck
+    d = out / "atarigen"
+    d.mkdir(parents=True, exist_ok=True)
+    prompt = HAND_PROMPTS[kind]
+    rows = []
+    for seed in seeds:
+        name = f"{kind}-s{seed}"
+        got = {}
+        based = []
+
+        def confirm(i, phase, image, row):
+            if phase == "アタリ" and image is not None:
+                got["atari"] = image.copy()
+                raise Stopped("アタリまで描いた")   # 線画から後は描かない（見本はアタリと土台だけ）
+            return "go"
+        try:
+            done = phases.draw(painter, prompt, seed, size, d / f"work-{name}", say=lambda m: print(f"[atarigen] {m}", flush=True),
+                               checks=NoChecks, only_draw=True, on_base=based.append, confirm=confirm)
+            # 確かめ（confirm）を呼ばずに最後まで描いたときは、残ったアタリの工程の絵を使う
+            path = next((r.get("image") for r in done.get("phases", []) if r.get("phase") == "アタリ" and r.get("image")), None)
+            if path:
+                got["atari"] = Image.open(path).convert("RGB")
+        except Stopped:
+            pass
+        if "atari" not in got or not based:
+            print(f"ATARIGEN {name} アタリか土台を描けませんでした", flush=True)
+            continue
+        atari, base = got["atari"].convert("RGB"), based[0].convert("RGB")
+        if atari.size != base.size:
+            atari = atari.resize(base.size)
+        atari.save(d / f"{name}-atari.png")
+        base.save(d / f"{name}-base.png")
+        res = handcheck.check(base, asked=prompt)
+        for n, x in enumerate(res.get("hands", []), 1):
+            box = list(x["box"])
+            atari.crop(box).save(d / f"{name}-hand{n}-atari.png")
+            base.crop(box).save(d / f"{name}-hand{n}-base.png")
+            rows.append({"image": name, "hand": n, "box": box, "base_bad": list(x.get("bad", []))})
+            print("ATARIGEN " + json.dumps(rows[-1], ensure_ascii=False), flush=True)
+    return {"way": f"atarigen-{kind}", "rows": rows}
 
 
 def shown_log(t0: float):
@@ -515,7 +605,7 @@ def run(out: Path):
     if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
         # 頼んだ物の検品のタグの模型は取る（工程ごとの絵に頼んだ物の検品だけを掛け、頼みの一部かの判断を数えるため）
         fetches = (fetches[:1] if "pixels" in ways else ()) + (fetches[1],)
-    elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
+    elif all(w_.startswith(("handgen-", "atarigen-")) for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
         fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
@@ -549,6 +639,11 @@ def _runs(out: Path, model, prompt, seed, steps, size, ways, thinking, Painter, 
         if way.startswith("handgen-"):
             seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
             result["runs"].append(run_handgen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
+            continue
+        if way.startswith("atarigen-"):
+            seeds = [int(x) for x in os.environ.get("BENCH_SEEDS", "1,2,3,4,5,6").split(",")]
+            result["runs"].append(run_atarigen(out, painter, way.split("-", 1)[1], seeds, (w, h)))
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=float), encoding="utf-8")
             continue
         if way == "handqc":

@@ -13,6 +13,9 @@ on:
       prompt:
         description: 頼み（英語のタグ）
         default: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+      only:
+        description: 流す組の名前（空なら atarigen 以外の全部。atarigen は名前を書いたときだけ流す）
+        default: ""
   push:
     branches: ["claude/HOTFIX-precise-**"]
     paths:
@@ -56,14 +59,27 @@ jobs:
             size: 768x1152
             steps: "15"
             ways: draws
+          # 線の絵の手の見本を描く組: アタリまで描いて、模型が描いたアタリと土台の同じ枠を切り出す（見本を足すときだけ流す）
+          - name: atarigen
+            size: 640x960
+            steps: "12"
+            ways: atarigen-open,atarigen-peace
+            seeds: "21,22,23"
+    # 名前を指定した組だけを流す。空なら atarigen 以外の全部（push のときも同じ）。job の if では matrix を読めないので、段ごとに見る
+    env:
+      PICKED: ${{ (inputs.only || '') == matrix.name || ((inputs.only || '') == '' && matrix.name != 'atarigen') }}
     steps:
       - uses: actions/checkout@v4
+        if: env.PICKED == 'true'
       - name: 置き場を空ける
+        if: env.PICKED == 'true'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
       - uses: actions/setup-python@v5
+        if: env.PICKED == 'true'
         with:
           python-version: "3.12"
       - name: 部品
+        if: env.PICKED == 'true'
         run: |
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
@@ -86,6 +102,7 @@ jobs:
           pip install -q --only-binary llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu "llama-cpp-python>=0.3.16"
           python -m atelier.bench.phase_bench --fetch-words
       - name: 描く工程だけを 1 回ずつ流す
+        if: env.PICKED == 'true'
         env:
           LLM_HOME: ${{ runner.temp }}/llm
           ATELIER_HOME: ${{ runner.temp }}/cd
@@ -99,7 +116,7 @@ jobs:
           BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
         run: python -u -m atelier.bench.phase_bench fast-out
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.PICKED == 'true'
         with:
           name: precise-fast-${{ matrix.name }}
           path: fast-out

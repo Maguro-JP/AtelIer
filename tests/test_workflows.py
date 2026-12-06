@@ -26,7 +26,10 @@ class WorkflowFilesTest(unittest.TestCase):
     def test_precise_fast_matrix_names(self):
         d = yaml.safe_load((WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8"))
         names = [m["name"] for m in d["jobs"]["precise-fast"]["strategy"]["matrix"]["include"]]
-        self.assertEqual(names, ["small", "handqc", "same"])
+        self.assertEqual(names, ["small", "handqc", "same", "atarigen"])
+        # アタリの手を切り出す組は重いので、only で名指ししたときだけ動く（既定の回では手順を飛ばす）
+        picked = d["jobs"]["precise-fast"]["env"]["PICKED"]
+        self.assertIn("matrix.name != 'atarigen'", picked)
 
 
 if __name__ == "__main__":
