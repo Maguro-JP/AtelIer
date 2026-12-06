@@ -642,12 +642,19 @@ class ProModeTest(Base):
         with Watch(w) as seen:
             self.start()
             seen.clear()
+            # 工程を画面で描く間も、完成の知らせだけは置く前で待たせる。
+            completed = []
+            job = w.job
+            job.one.disconnect(w.on_one)
+            job.one.connect(lambda prompt, path: completed.append((prompt, path)), Qt.QueuedConnection)
             self.painter.gate.set()
-            # 画面の糸を回さずに待つ。1 枚目の工程の絵と「1 枚できた」の知らせは、画面の糸に積まれたまま残る
-            self.assertTrue(second.wait(600), "2 枚目を描き始めない")
-            self.assertIsNone(self.studio.last_phase_keep)   # 描き手の工程の記録は、もう戻っている
+            self.wait(lambda: second.is_set() and completed, "2 枚目を描き始めない", 600)
+            self.assertIsNone(self.studio.last_phase_keep)
             self.assertIsNone(self.studio.last_phases)
-            self.assertEqual(w.images, [], "1 枚目がもう置かれている（知らせを積んだままにできていない）")
+            self.assertEqual(w.images, [], "1 枚目がもう置かれている")
+            job.one.disconnect()
+            job.one.connect(w.on_one)
+            w.on_one(*completed[0])
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
             self.assertEqual(seen.put, [(PRO_FINAL, True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
             self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])
