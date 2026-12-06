@@ -28,7 +28,7 @@ def _sub(menu, title):
 def add_to_menu(win, menu, n: int = 0):
     """右クリックのメニューに「修正依頼」と「整える・揃える・消す」を足す。n は右クリックした印の番号（0 なら印の上ではない）"""
     fill_requests(win, _sub(menu, f"印 {n} に修正依頼" if n else "修正依頼"), n)
-    fill_tools(win, _sub(menu, "整える・揃える・消す"))
+    fill_tools(win, _sub(menu, "整える・揃える・消す"), n)
 
 
 def fill_requests(win, menu, n: int = 0):
@@ -45,10 +45,18 @@ def fill_requests(win, menu, n: int = 0):
         "よく使う指示を名前を付けて足します。足した指示はこの一覧の「自分の指示」に出ます")
 
 
-def fill_tools(win, menu):
+MARK_TOOLS = ("smooth", "despeckle", "erase")   # 囲み 1 つに掛けて意味のある道具（揃えるは 2 つ以上の囲みを比べる）
+
+
+def fill_tools(win, menu, n: int = 0):
+    """n は右クリックした印の番号。印の上の右クリックでは、整える・消すをその印の囲みの中だけに掛ける
+    （前は n を渡さず、ほかの印の囲みの中まで変えた）。揃えるは 1 つ目の囲みに 2 つ目からを合わせる道具なので、
+    今までどおり見えている印の全部に掛ける"""
     menu.setToolTipsVisible(True)
     for key, (label, tip) in TOOLS.items():
-        menu.addAction(label, lambda k=key: apply_tool(win, k)).setToolTip(tip)
+        only = n if key in MARK_TOOLS else 0
+        menu.addAction(label, lambda k=key, m=only: apply_tool(win, k, m)).setToolTip(
+            f"赤ペン {only} の囲みの中だけに掛けます。{tip}" if only else tip)
 
 
 def _targets(win, n: int) -> list[int]:
@@ -69,12 +77,13 @@ def apply_request(win, req: dict, n: int = 0) -> bool:
     if not pen.marks and c.selection is None:
         win.notify("直す所を囲んでください", "info", "赤ペン（T）で直す所を囲んでから、修正依頼を選んでください")
         return False
+    one = 1 <= n <= len(pen.marks)   # 印 n の右クリックから選んだ（その印だけを直す）
     if pen.marks:
         for i in _targets(win, n):
             pen.set_text(i, req["name"])   # 指示の欄に書いて確定（絵の上の札とレイヤーの欄の「赤ペン n」に出る）
         if hasattr(win, "layer_panel"):
             win._refresh_layers()
-        left = [i for i in pen.shown() if not pen.texts[i - 1].strip()]
+        left = [] if one else [i for i in pen.shown() if not pen.texts[i - 1].strip()]   # 印 n だけを直すときは、ほかの印の指示を問わない
         if left and not win.entry.text().strip():
             win.notify("ほかの印にも指示を書いてください", "info",
                        f"印 {', '.join(map(str, left))} に指示がありません。指示を書くか、修正依頼を選ぶと直します")
@@ -84,6 +93,11 @@ def apply_request(win, req: dict, n: int = 0) -> bool:
     if win.thread:
         win.statusBar().showMessage("描いている途中です。終わってから選んでください", 6000)
         return False
+    if one:
+        # 印の右クリックの「赤ペン n の中だけ加工」の言葉の指示と同じ道（fix_with_text の mark）を通し、ほかの印は
+        # 直している間だけ隠す。前は見えている印を全部直し、ほかの印に指示が無いと印 n も直さずに止まった
+        win.fix_with_text(pen.texts[n - 1], mark=n)
+        return win.thread is not None
     win.fix_marked()   # 「描く」を直すにして押すのと同じ道を 1 回だけ通す
     return True
 
