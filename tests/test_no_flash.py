@@ -89,26 +89,25 @@ class RefineThumbTest(unittest.TestCase):
         im = solid((220, 40, 40))
         im.info[REFINE_TAG] = True
         w.show_preview(im)
-        thumb = w.progress_popup.thumb
-        self.assertTrue(thumb.isHidden() or thumb.pixmap() is None or thumb.pixmap().isNull())
+        from PySide6.QtWidgets import QLabel
+        self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
         player = getattr(w, "_phase_player", None)
         self.assertIsNotNone(player)                              # キャンバスの見せ方は行う
         self.addCleanup(player.finish)
 
-    def test_plain_preview_still_in_popup_thumb(self):
+    def test_plain_preview_uses_only_canvas(self):
         w = self.make_window()
         # 途中の絵を見せるのは Pro モードで描いている回だけ（AI モードの回はキャンバスにもポップアップにも出さない）。
-        # 印のない途中の絵がポップアップに出ることは、Pro モードで描いている最中の形で確かめる
+        # 印のない途中の絵もキャンバスで描き、ポップアップに縮小図を出さない
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.studio.last_phase_keep = w.studio.out / "phases"
         self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
         w.show_preview(solid((40, 40, 220)))
-        thumb = w.progress_popup.thumb
-        self.assertFalse(thumb.pixmap() is None or thumb.pixmap().isNull())
-        player = getattr(w, "_phase_player", None)
-        if player is not None:
-            self.addCleanup(player.finish)
+        from PySide6.QtWidgets import QLabel
+        self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
+        self.assertTrue(w._phase_player.active())
+        self.addCleanup(w._phase_player.finish)
 
 
 class LayerPanelIconTest(unittest.TestCase):

@@ -198,9 +198,8 @@ class Base(LW.Base):
 
 def thumb_shown(w) -> bool:
     """進みのポップアップに途中の絵の小さい絵が出ているか"""
-    thumb = w.progress_popup.thumb
-    pm = thumb.pixmap()
-    return not thumb.isHidden() and pm is not None and not pm.isNull()
+    from PySide6.QtWidgets import QLabel
+    return w.progress_popup.findChild(QLabel, "progressThumb") is not None
 
 
 class AiModeTest(Base):

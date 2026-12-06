@@ -4,7 +4,6 @@ from __future__ import annotations
 from PySide6.QtCore import QThread
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QPixmap
 from atelier.app.window.image_convert import qimage_from_pil
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.image_convert import qimage_to_pil_rgba
@@ -111,18 +110,11 @@ class AiResultsMixin:
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
-        overlay = image
-        if name in NO_PREVIEW:
-            # 目的の確かめで渡る絵は土台（色の付いた一発の絵）で、見せない決まりの物。絵を出さず、記録の文だけで選んでもらう
-            image = overlay = None
-        elif name in ("ラフ画", "アタリ") and image is not None:
-            # アタリも絵を出す（v0.1.0〜v0.1.82 は出していた。ffbacce で消していた）。渡る絵（st["image"]）は鉛筆の下描きで、
-            # 白い紙ごとの絵。そのまま重ねると、ラフ画とアタリ（色鉛筆の線）のレイヤーが白い紙で隠れる。
-            # ラフ画も同じで、渡る絵は模型が描き重ねた色の残る絵。そのまま重ねると、鉛筆のラフ画のレイヤー（色の無い線）が
-            # 色付きの絵と白い紙で隠れた。窓の絵もキャンバスも、描いている時と同じレイヤーの形で見せる（_atari_view）
-            image, overlay = self._atari_view(image, name)
-        if overlay is not None:
-            self.canvas.show_overlay(qimage_from_pil(overlay))
+        player = getattr(self, "_phase_player", None)
+        if name not in NO_PREVIEW and image is not None and not (player and player.active()):
+            overlay = self._draft_overlay(image, name) if name in ("ラフ画", "アタリ") else image
+            if overlay is not None:
+                self.canvas.show_overlay(qimage_from_pil(overlay))
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
@@ -136,8 +128,6 @@ class AiResultsMixin:
                 + ("崩れは見つかりませんでした" if not left else "残った崩れ: " + "、".join(left[:4])))
         box = QMessageBox(QMessageBox.Question, "工程ごとに確かめる", text, parent=self)
         box.setObjectName("phase_confirm")
-        if image is not None:
-            box.setIconPixmap(QPixmap.fromImage(qimage_from_pil(image)).scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         go = box.addButton("進める", QMessageBox.AcceptRole)
         go.setToolTip("この工程の絵を土台にして、次の工程へ進む")
         redo = box.addButton("この工程を描き直す", QMessageBox.ActionRole)
@@ -154,29 +144,21 @@ class AiResultsMixin:
             return ("words", add) if ok and add.strip() else "go"
         return "go"
 
-    def _atari_view(self, draft, kind: str = "アタリ"):
-        """ラフ画・アタリの確かめで見せる絵（確かめる窓の絵, キャンバスに重ねる絵）。
-        この回のその工程のレイヤー（ラフ画は鉛筆の線、アタリは色鉛筆の線）があれば、今のレイヤーの見え方をそのまま窓に出し、
-        キャンバスには何も重ねない（レイヤーがもう見えている。筆が描いている途中なら筆の見せ方を邪魔しない）。
-        レイヤーが無い回（Pro のレイヤーを作る前の版の途中保存から続けた回など）は、渡った絵を線だけ
-        （紙を透明に。ラフ画は鉛筆なので色も抜き、アタリは色を残す。レイヤーと同じ line_layer）にして今のキャンバスの上に重ねる。
-        白い紙で下を隠さない"""
+    def _draft_overlay(self, draft, kind: str):
+        """途中保存などで下描きのレイヤーが無い場合に限り、線をキャンバスに重ねる。"""
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
-        live = self._pro_live() if hasattr(self, "_pro_live") else {}
-        if kind in live:
-            return qimage_to_pil(canvas.flatten()).convert("RGB"), None
+        if kind in self._pro_live():
+            return None
         below = qimage_to_pil(canvas.flatten()).convert("RGBA") if canvas.layers else None
         size = below.size if below is not None else draft.size
         if below is None:
             from PIL import Image
             below = Image.new("RGBA", size, "white")
         lines = pro.line_layer(pro.fit(draft, size), mono=kind in pro.PENCIL_KINDS)
-        view = below.copy()
-        view.alpha_composite(lines)
-        view = view.convert("RGB")
-        return view, view
+        below.alpha_composite(lines)
+        return below.convert("RGB")
 
     def offer_phase_ways(self, ask: dict):
         """Pro モードが崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。

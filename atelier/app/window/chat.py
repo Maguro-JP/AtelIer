@@ -504,6 +504,9 @@ class ChatMixin:
         if body:
             fav = self.favorites().apply(body)
             body = fav[0]
+        if not (body or "").strip() and any(step in ("draw", "fix") for step in plan.steps):
+            self.chat.add("ai", "何を描くかが分かりませんでした。描く内容を書いてください")
+            return
         acts = {"upscale": self.upscale_canvas, "transparent": self.make_transparent, "chibi": self.make_chibi,
                 "lineart": self.make_lineart, "pixel": self.make_pixel}
         queue = []
