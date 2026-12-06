@@ -1,0 +1,123 @@
+"""Large compositional strokes from the color regions of the reference image."""
+from __future__ import annotations
+
+import math
+
+from atelier.ai import stroke_shapes as sh
+
+
+def composition(image):
+    """Return paths ordered by the area they describe, and the largest closed shapes."""
+    import numpy as np
+    from PIL import Image
+    from skimage.measure import find_contours
+    from skimage.segmentation import felzenszwalb
+    from scipy.ndimage import maximum_filter
+
+    w, h = image.size
+    scale = min(1.0, 256 / max(w, h))
+    gw, gh = max(2, round(w * scale)), max(2, round(h * scale))
+    small = np.asarray(image.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
+    labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
+    areas = np.bincount(labels.ravel())
+    used = np.zeros((gh, gw), bool)
+    paths, masses = [], []
+    unit = min(w, h)
+
+    def points(boundary):
+        return [(float(x * (w - 1) / (gw - 1)), float(y * (h - 1) / (gh - 1))) for y, x in boundary]
+
+    # Keep small, visually distinct focal shapes even when the background
+    # alone fills the stroke budget. Rank by local color contrast.
+    compact = []
+    for i in np.flatnonzero((areas >= gw * gh * 0.0015) & (areas <= gw * gh * 0.028)):
+        mask = labels == i
+        yy, xx = np.nonzero(mask)
+        y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
+        if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
+            continue
+        height, width = y1 - y0 + 1, x1 - x0 + 1
+        if not 0.42 <= width / height <= 2.4 or areas[i] < 0.53 * width * height:
+            continue
+        ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
+        contrast = np.abs(np.median(small[mask], axis=0) - np.median(small[ring], axis=0)).max()
+        if contrast >= 35:
+            compact.append((contrast, i, (x0, y0, x1, y1)))
+    focal = []
+    for _contrast, i, (x0, y0, x1, y1) in sorted(compact, reverse=True)[:5]:
+        boundary = max(find_contours(labels == i, 0.5), key=len)
+        cells = np.clip(np.rint(boundary).astype(int), (0, 0), (gh - 1, gw - 1))
+        used[tuple(cells.T)] = True
+        focal.append(sh.rdp(points(boundary), 0.005 * unit))
+        x0, y0 = points([(y0, x0)])[0]
+        x1, y1 = points([(y1, x1)])[0]
+        masses.append((x0, y0, x1, y1))
+    used = maximum_filter(used, size=5)
+    for i in np.argsort(-areas, kind="stable"):
+        if areas[i] < gw * gh * 0.003:
+            break
+        region = labels == i
+        claimed = np.zeros_like(used)
+        for boundary in find_contours(region, 0.5):
+            cells = np.clip(np.rint(boundary).astype(int), (0, 0), (gh - 1, gw - 1))
+            marked = used[tuple(cells.T)]
+            if marked.mean() > 0.75:
+                continue
+            # Adjacent regions share a boundary. Only draw its uncovered stretches.
+            new = np.flatnonzero(~marked)
+            runs = np.split(new, np.flatnonzero(np.diff(new) > 1) + 1)
+            for run in runs:
+                if len(run) < 5:
+                    continue
+                pts = points(boundary[run])
+                if sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) < 0.075 * unit:
+                    continue
+                paths.append(sh.rdp(pts, 0.009 * unit))
+                claimed[tuple(cells[run].T)] = True
+            if len(runs) == 1 and len(new) == len(boundary) and len(boundary) >= 12:
+                if np.allclose(boundary[0], boundary[-1]):
+                    lo, hi = boundary.min(axis=0), boundary.max(axis=0)
+                    masses.append((lo[1] / (gw - 1) * (w - 1), lo[0] / (gh - 1) * (h - 1),
+                                   hi[1] / (gw - 1) * (w - 1), hi[0] / (gh - 1) * (h - 1)))
+        used |= maximum_filter(claimed, size=5)
+        if len(paths) >= 24:
+            break
+    return paths[:24 - len(focal)] + focal, masses
+
+
+def pencil(image, paths):
+    w, h = image.size
+    width = max(3.5, min(w, h) * 0.007)
+    strokes = []
+    for pts in paths:
+        closed = pts[0] == pts[-1]
+        smooth = sh.chaikin(pts[:-1] if closed else pts, closed=closed, times=1)
+        if closed:
+            smooth.append(smooth[0])
+        strokes.append(sh.stroke("pencil", (65, 65, 65), width, smooth, "大きな面の境", w, h,
+                                 low=0.55, high=0.86))
+    return strokes
+
+
+def guides(image, paths, masses):
+    """Check major alignments and mark the centers of the separate masses."""
+    from atelier.ai import phase_tools as pt
+
+    w, h = image.size
+    unit = min(w, h)
+    width = max(3.5, unit * 0.006)
+    lines = [(sh.rdp(p, min(0.024 * unit, 0.13 * sum(math.dist(a, b) for a, b in zip(p, p[1:])))),
+              "面の境のアタリ") for p in paths]
+    for x0, y0, x1, y1 in masses[:8]:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        dx, dy = (x1 - x0) * 0.19, (y1 - y0) * 0.19
+        lines.extend([([(cx - dx, cy), (cx + dx, cy)], "塊の中心"),
+                      ([(cx, cy - dy), (cx, cy + dy)], "塊の中心")])
+    horizon = pt.horizon(image)
+    if horizon.get("readable"):
+        y = horizon["row"]
+        rise = math.tan(math.radians(horizon["tilt"])) * (w - 1) / 2
+        lines.append(([(0, y - rise), (w - 1, y + rise)], "地平線"))
+    strokes = [sh.stroke("color_pencil", (49, 104, 176), width, pts, name, w, h,
+                         low=0.67, high=0.91) for pts, name in lines if len(set(pts)) > 1]
+    return strokes, horizon

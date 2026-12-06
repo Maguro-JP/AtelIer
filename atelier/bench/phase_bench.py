@@ -150,7 +150,7 @@ def picture_numbers(image) -> dict:
     dark = lum < 128
     _lab, n = ndimage.label(dark, structure=np.ones((3, 3), bool))
     return {"sat": t["sat"], "lum": t["lum"], "paper": round(float(np.percentile(lum, 90)), 1), "gap": ln.get("gap"),
-            "max_gap": ln.get("max_gap"), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
+            "max_gap": ln.get("max_gap"), "ink_share": float(dark.mean()), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
 
 
 def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draws") -> dict:
@@ -180,6 +180,7 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
         if isinstance(nums.get("atari"), dict) and "strokes" in nums["atari"]:
             sketch["atari"] = nums["atari"]["strokes"]
         rows.append({"phase": r["phase"], "seconds": r["seconds"], "file": Path(r["image"]).name, **picture_numbers(img), "made": made,
+                     "changed": bool(r.get("changed")),
                      **({"sketch": sketch} if sketch else {})})
     got["image"].save(each / "final.png")
     rows.append({"phase": "最後の絵", "seconds": secs, "file": "final.png", **picture_numbers(got["image"])})

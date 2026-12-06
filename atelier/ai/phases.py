@@ -572,12 +572,24 @@ def _has_word(low, words) -> bool:
     return any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?:s)?(?![a-z])", low) for w in words)
 
 
+def _explicit_scene(prompt):
+    from atelier.qc import subject_check
+
+    kind = subject_check.kind(prompt)
+    if kind == "background":
+        return True
+    actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS + ROBOT_WORDS
+    return kind == "landscape" and not _has_word(str(prompt).lower(), actors)
+
+
 def subject_kind(prompt, req=None) -> str:
     """描く物の種類。「person」（人）、「face」（顔・目・足がある人以外：動物・人型ロボット・架空の生き物）、
     「object」（物・風景・人型でないロボット）。顔・目・足があるかどうかで分ける。
     頼みの言葉に人物の言葉があれば人、動物・生き物・人型の言葉があれば顔のある物、人型でない物の言葉があれば物。
     ロボットは人型か箱型か分からなければ人型とみなす（箱型は「箱」などの言葉で物になる）。
     タガーが読めて、人物・動物・生き物を見つけなければ物。決め手が無ければ曖昧なので人として扱う（検品を全部回す側に倒す）"""
+    if _explicit_scene(prompt):
+        return "object"
     low = str(prompt).lower()
     # portrait は寄りの構図の言葉で、動物にも使う。人の言葉として先に見ると、犬の portrait を人として扱い、
     # 人の手の検品（動物に人の手は無い）が読めない絵として描き直させる。描く物の言葉が無いときだけ人の印にする
@@ -1218,10 +1230,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 描き直しの輪にしない（ラフ画の描き直しで時間を使わない決まり）。アタリの下描き（d_draft）は、この絵（st["thumb"]）に描き重ねる。
         # 下敷きが抜いたラフではなくこの絵になるので、同じ絵に同じ描き重ねを 2 度することはない（模型を呼ぶのは 1 回増えるだけ）。
         # 守りが採らなかった回だけは、アタリの下描きが同じ絵（抜いたラフ）に同じ描き重ねをすることになるので、その 1 回を省く（st["rough_rejected"]）
-        rough = pt.rough_from(raw)
+        scene = _explicit_scene(st["prompt"])
+        scene_list = []
+        if scene:
+            from atelier.ai import scene_strokes
+
+            paths, masses = scene_strokes.composition(raw)
+            scene_list = scene_strokes.pencil(raw, paths)
+            if not scene_list:
+                raise RuntimeError("ラフ画に描ける構図の境界を測れませんでした")
+            rough = pencil_picture(scene_list, raw.size)
+            if rough is None:
+                raise RuntimeError("ラフ画を鉛筆で描けませんでした")
+            memo["scene_layout"] = (raw, paths, masses)
+        else:
+            rough = pt.rough_from(raw)
         img = rough
         st.pop("rough_rejected", None)
-        drawn_rough = can_refine or can_line
+        drawn_rough = not scene and (can_refine or can_line)
         if drawn_rough:
             # 描き重ねを待つ間に止められたら、窓はこの抜いたラフを止めた所までの絵として隠したレイヤーに置く（前の版でこの場面に置いていた絵と同じ物）
             try:
@@ -1276,9 +1302,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rough_rec = {"drawn": drawn_rough, "adopted": drawn_rough and "rough_rejected" not in st}
         phase_note("鉛筆の線を決める")
         t_frame = time.perf_counter()
-        frame = stroke_frame(raw)
+        frame = None if scene else stroke_frame(raw)
         t_strokes = time.perf_counter()
-        if frame is not None:
+        if scene:
+            rough_pic, rough_list = out, scene_list
+            rough_rec.update(strokes=len(rough_list), frame="scene", source="color_regions",
+                             drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
+        elif frame is not None:
             from atelier.ai import rough_strokes
             # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
             # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
@@ -1314,6 +1344,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             words += paint_base()
         base = st["image"]
         s = st.get("seed_pick", st["seed"])
+        if _explicit_scene(st["prompt"]):
+            return draw_scene_atari(base, words, v)
         retry = st.pop("atari_retry", False) and base is not None
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -1408,6 +1440,38 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 鉛筆の下描き（img）は次の線画の土台。アタリのレイヤーには、色鉛筆の線（lines）とそのストロークを別に渡す
         return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides,
                 **({"strokes": atari_list} if guides is not None else {})}
+
+    def draw_scene_atari(rough, words, v):
+        from atelier.ai import scene_strokes
+
+        raw = st["base"]["image"]
+        layout = memo.get("scene_layout")
+        paths, masses = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        strokes, horizon = scene_strokes.guides(raw, paths, masses)
+        guides = pencil_picture(strokes, raw.size) if strokes else None
+        if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
+            raise RuntimeError("ラフ画を受けてアタリを引けませんでした")
+        if guides.size != rough.size:
+            guides = guides.resize(rough.size)
+        st["layers"]["アタリ"] = guides
+        keep_atari_strokes(guides, strokes)
+        # The measured guides remain their own layer. A neutral composite is
+        # the draft that the inspection and the pen stage actually receive.
+        draft = pt.underlay(rough, guides.convert("L").convert("RGB"), strength=0.72)
+        st["image"] = draft
+        st["atari_mended"] = False
+        s0 = steps(EARLY_STEPS)
+        try:
+            result = d_draft(v)
+        finally:
+            st["image"] = rough
+            unsteps(s0)
+        names_drawn = list(dict.fromkeys(line["what"] for line in strokes))
+        numbers = {"brush": "color_pencil", "atari": {
+            "perspective": {"horizon": horizon},
+            "strokes": {"count": len(strokes), "drawn": names_drawn, "frame": "scene", "pencil": True}}}
+        return {"image": result["image"], "display": guides, "lines": guides, "strokes": strokes,
+                "words": words + result["words"], "numbers": numbers, "gate": False}
 
     def d_draft(v):
         img, words, note = st["image"], [], ""
@@ -2643,6 +2707,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
         from atelier.ai import atari_strokes, body_frame
         i_atari = names.index("アタリ")
+        if _explicit_scene(st["prompt"]):
+            from atelier.ai import scene_strokes
+
+            try:
+                paths, masses = scene_strokes.composition(img)
+                lines, _horizon = scene_strokes.guides(img, paths, masses)
+                pic = pencil_picture(lines, img.size) if lines else None
+            except Exception as e:   # noqa: BLE001
+                say(f"直したアタリの構図を測り直せませんでした（{type(e).__name__}: {e}）")
+                return None
+            if pic is None:
+                say("直したアタリの構図を測り直せなかったため、前の色鉛筆の線を残します")
+                return None
+            st["layers"] = {**st["layers"], "アタリ": pic}
+            keep_atari_strokes(pic, lines)
+            show_phase(pic, i_atari, layer="アタリ", strokes=lines)
+            return {"frame": "scene", "count": len(lines), "drawn": list(dict.fromkeys(line["what"] for line in lines))}
         got = memo.get("base_frame")
         was = got[1] if got is not None else None
         person = was is not None and was.get("kind") == "figure"
@@ -3457,8 +3538,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 3 and st.get("image") is not None:
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
-                        st["layers"]["ラフ"] = st["image"]
-                        st["image"].save(keep / f"layer-{2 + 1:02d}-ラフ.png")
+                        if not _explicit_scene(st["prompt"]) or "ラフ" not in st["layers"]:
+                            st["layers"]["ラフ"] = st["image"]
+                        st["layers"]["ラフ"].save(keep / f"layer-{2 + 1:02d}-ラフ.png")
                     if i == 4 and st.get("image") is not None:
                         # 線画のレイヤーを残す（清書の工程・線画の頼みの線の仕上げの入り口の線）。清書のレイヤーは、
                         # 清書が済むまでの間、線画の線を入れておく（清書の出口の線の見張り line_guard の比べる線）
@@ -3479,11 +3561,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         img = admit(before, img, f"「{names[i]}」", skip=PEN_SKIP if names[i] == "線画" else ())
                     d = diff(before, img) if img is not None else {"mean": None}
                     s["diff"] = d.get("mean")
-                    s["changed"] = img is not None and (before is None or (d["mean"] or 0) >= DIFF_MIN)
+                    # Pencil guides can change little of the total page while
+                    # still supplying new, visible structure for pen tracing.
+                    scene_atari = i == 2 and _explicit_scene(st["prompt"]) and got.get("lines") is not None
+                    min_diff = 0 if scene_atari else DIFF_MIN
+                    s["changed"] = img is not None and (before is None or
+                        ((d["mean"] or 0) >= min_diff and (not scene_atari or img.tobytes() != before.tobytes())))
                     s["words"] = list(got.get("words", []))
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
                     row["words"] += s["words"]
+                    if i == 1 and _explicit_scene(st["prompt"]):
+                        st["layers"]["ラフ"] = got.get("shown", img)
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
