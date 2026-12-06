@@ -442,15 +442,10 @@ def _draw(size, regions, subject):
     return img
 
 
-def derived_atari(base, labels=None):
-    """土台の絵から、アタリのガイド（部位ごとに色分けした線の絵）と、その内訳を返す。
-
-    labels（部位分けの番号の配列）を渡せばそれを使い、渡さなければ部位分けの模型を引き、
-    模型が無ければ形と色から分ける。返す内訳: {"source": "parts"|"mask",
-    "elements": {部位名: {"color", "box", "pixels"}}, "subject": 主役の枠,
-    "unread": [読めなかった部位名]}。unread は形と色からの経路でのみ入り、
-    つばの無い帽子が髪と同色で溶けた形のように、あるとも無いとも言えない
-    部位を正直に残す（無いことにしない代わり、あることにもしない）"""
+def regions_of(base, labels=None):
+    """土台の絵の部位分け。返すのは (部位名ごとの領域, 主役の形, "parts"|"mask", 読めなかった部位名)。
+    labels（部位分けの番号の配列）を渡せばそれを使い、渡さなければ部位分けの模型を引き（同じ絵は face_features が覚えていて
+    2 度目は模型を呼ばない）、模型が無ければ形と色から分ける。derived_atari とアタリ・ラフ画のストロークが同じ部位分けを読む"""
     from atelier.ai import phase_tools as pt
     base = base.convert("RGB")
     if labels is None:
@@ -461,18 +456,29 @@ def derived_atari(base, labels=None):
         if labels.shape != (base.height, base.width):
             from PIL import Image
             labels = np.asarray(Image.fromarray(labels.astype("uint8")).resize(base.size, Image.NEAREST))
-        regions = _regions_from_labels(labels)
-        subject = labels > 0
-        source = "parts"
-        unread = []
-    else:
-        regions, subject, unread = _regions_from_mask(base)
-        source = "mask"
+        return _regions_from_labels(labels), labels > 0, "parts", []
+    regions, subject, unread = _regions_from_mask(base)
+    return regions, subject, "mask", unread
+
+
+def derived_atari(base, labels=None, regions=None):
+    """土台の絵から、アタリのガイド（部位ごとに色分けした線の絵）と、その内訳を返す。
+
+    labels（部位分けの番号の配列）を渡せばそれを使い、渡さなければ部位分けの模型を引き、
+    模型が無ければ形と色から分ける。regions に regions_of の結果を渡せば、部位分けをやり直さない。
+    返す内訳: {"source": "parts"|"mask",
+    "elements": {部位名: {"color", "box", "pixels"}}, "subject": 主役の枠,
+    "unread": [読めなかった部位名]}。unread は形と色からの経路でのみ入り、
+    つばの無い帽子が髪と同色で溶けた形のように、あるとも無いとも言えない
+    部位を正直に残す（無いことにしない代わり、あることにもしない）。
+    この絵（部位の輪郭の色分け）はアタリのレイヤーには出さない（F97）。内訳は工程の記録と、パースの線を測る手がかりに使う"""
+    base = base.convert("RGB")
+    regions, subject, source, unread = regions if regions is not None else regions_of(base, labels)
     img = _draw(base.size, regions, subject)
     elements = {}
     for name, m in regions.items():
         elements[name] = {"color": GUIDE_COLORS[name], "box": _box(m), "pixels": int(m.sum())}
-    return img, {"source": source, "elements": elements, "subject": _box(subject), "unread": unread}
+    return img, {"source": source, "elements": elements, "subject": _box(subject), "unread": list(unread)}
 
 
 def overlay_guides(rough, guides):
@@ -561,26 +567,22 @@ def _clip_to_point(t, rho, point, w, h):
     return [far[0], far[1], near[0], near[1]]
 
 
-def with_perspective(guides, base, info):
-    """アタリの色鉛筆の線: 部位ごとの色の線（derived_atari の絵）に、パースの線を足した絵と、引いた線・引けなかった訳を返す。
-    線は土台の絵を測った結果からだけ引き、測れなかった線は引かない（想像で作らない）。
-    - 目の高さの線: 地平線（phase_tools.horizon）が読めればその高さと傾き。読めなければ顔の部位の目の高さ（derived_atari の目の線と同じ割合）を
-      絵の幅いっぱいに延ばす。どちらも無ければ引かない
+def measure_perspective(base, info, size=None):
+    """パースの線を土台の絵から測る（引かない）。線は測った結果からだけ決め、測れなかった線は訳を残す（想像で作らない）。
+    - 目の高さの線: 地平線（phase_tools.horizon）が読めればその高さと傾き。読めなければ顔の部位の目の高さ（derived_atari の目の線と同じ割合）。
+      どちらも無ければ決めない
     - 足元の地面の線: 足元の部位（靴・脚・ズボン・スカート・ワンピース）の下の端の高さ。部位が無ければ主役の下の端。
-      下の端が絵の下の縁に付いていれば、足元は絵の外なので引かない。傾きは地平線が読めればそれに合わせる
+      下の端が絵の下の縁に付いていれば、足元は絵の外なので決めない。傾きは地平線が読めればそれに合わせる
     - 消失点へ向かう線: 主役の枠を紙の色で埋めた土台（背景だけ）の斜めの直線 2 本（phase_tools.vanishing）が、
-      VANISH_ANGLE_LEAST 以上の角度で交わるときだけ、2 本を消失点まで引く
-    返すのは (絵, {"drawn": [線の名前], "unread": {線の名前: 引けなかった訳}, "eye_level": {...}, ...})"""
+      VANISH_ANGLE_LEAST 以上の角度で交わるときだけ、2 本の消失点までの線分（segments）を決める
+    返すのは {"drawn": [線の名前], "unread": {線の名前: 決められなかった訳}, "eye_level": {...}, "ground": {...}, "vanish": {...}}"""
     import numpy as np
-    from PIL import Image, ImageDraw
+    from PIL import Image
     from atelier.ai import phase_tools as pt
-    img = guides.convert("RGB").copy()
-    w, h = img.size
     base = base.convert("RGB")
-    if base.size != img.size:
-        base = base.resize(img.size)
-    d = ImageDraw.Draw(img)
-    lw = max(1, min(w, h) // 220)
+    if size is not None and base.size != tuple(size):
+        base = base.resize(tuple(size))
+    w, h = base.size
     rec = {"drawn": [], "unread": {}}
     elements = (info or {}).get("elements") or {}
     try:
@@ -590,12 +592,10 @@ def with_perspective(guides, base, info):
     tilt = hz.get("tilt") if hz.get("readable") else None
     face = (elements.get("face") or {}).get("box")
     if hz.get("readable"):
-        _tilted_row(d, w, hz["row"], tilt, PERSPECTIVE_COLORS["eye_level"], lw)
         rec["drawn"].append("eye_level")
         rec["eye_level"] = {"source": "horizon", "row": int(hz["row"]), "tilt": tilt}
     elif face:
         ey = face[1] + int((face[3] - face[1]) * 0.45)   # derived_atari の目の線と同じ高さ
-        _tilted_row(d, w, ey, 0.0, PERSPECTIVE_COLORS["eye_level"], lw)
         rec["drawn"].append("eye_level")
         rec["eye_level"] = {"source": "face", "row": int(ey), "tilt": 0.0}
         if hz.get("reason"):
@@ -611,7 +611,6 @@ def with_perspective(guides, base, info):
         rec["unread"]["ground"] = "足元が絵の外にあります（主役の下の端が絵の下の縁に付いている）"
     else:
         row = int(low) - 1
-        _tilted_row(d, w, row, tilt or 0.0, PERSPECTIVE_COLORS["ground"], lw)
         rec["drawn"].append("ground")
         rec["ground"] = {"source": "feet" if feet else "subject", "row": row, "tilt": tilt or 0.0}
     try:
@@ -631,10 +630,26 @@ def with_perspective(guides, base, info):
         segs = [_clip_to_point(t, r, vn["point"], w, h) for t, r in vn.get("lines") or []]
         segs = [sg for sg in segs if sg is not None]
         if len(segs) == 2:
-            for sg in segs:
-                d.line(sg, fill=PERSPECTIVE_COLORS["vanish"], width=lw)
             rec["drawn"].append("vanish")
-            rec["vanish"] = {"point": list(vn["point"]), "angle": vn["angle"]}
+            rec["vanish"] = {"point": list(vn["point"]), "angle": vn["angle"], "segments": [[float(v) for v in sg] for sg in segs]}
         else:
             rec["unread"]["vanish"] = "斜めの直線が絵の中に入りません"
+    return rec
+
+
+def with_perspective(guides, base, info):
+    """部位ごとの色の線（derived_atari の絵）に、measure_perspective で測ったパースの線を足した絵と、引いた線・引けなかった訳を返す。
+    返すのは (絵, {"drawn": [線の名前], "unread": {線の名前: 引けなかった訳}, "eye_level": {...}, ...})"""
+    from PIL import ImageDraw
+    img = guides.convert("RGB").copy()
+    w, h = img.size
+    rec = measure_perspective(base, info, size=img.size)
+    d = ImageDraw.Draw(img)
+    lw = max(1, min(w, h) // 220)
+    for name in ("eye_level", "ground"):
+        if name in rec["drawn"]:
+            _tilted_row(d, w, rec[name]["row"], rec[name]["tilt"] or 0.0, PERSPECTIVE_COLORS[name], lw)
+    if "vanish" in rec["drawn"]:
+        for sg in rec["vanish"]["segments"]:
+            d.line(sg, fill=PERSPECTIVE_COLORS["vanish"], width=lw)
     return img, rec

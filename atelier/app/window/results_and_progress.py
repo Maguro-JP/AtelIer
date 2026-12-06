@@ -181,6 +181,11 @@ class ResultsAndProgressMixin:
         player.placing = False
         self._pro_tool = pro.tool_of(tag)
         try:
+            for mid in self._stroke_stages(img, tag, pro.kind_of(tag)):
+                # 工程の印にストロークの並び（ラフ画の鉛筆、アタリの色鉛筆）があれば、描いた順の区切りごとに途中の絵を見せる。
+                # 筆の運びは絵の差から作るので、区切らずに完成の線だけを渡すと、大きい形から描く順が窓では見えなかった
+                player.show(before, mid, keep=True, tool=self._pro_tool)
+            # 描き終えた知らせ（mark）は、工程の絵そのものを描き終えた最後の移りにだけ付ける（途中の区切りでは出さない）
             player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool,
                         mark=getattr(self, "_pro_run", 0))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
@@ -190,6 +195,38 @@ class ResultsAndProgressMixin:
         # 進みのポップアップには、筆がこの工程を描き終えたときに描き終えた絵を出す（_phase_drawn）。ここでそのまま出すと、
         # キャンバスでは筆で描いている途中なのに、隅の小さい絵で出来上がった工程の絵が先に見えた
         self.recorder.add(img)
+
+    def _stroke_stages(self, img, tag: dict, kind: str) -> list:
+        """印のストロークの並びを、描く順の区切り（stroke_render.stage_cuts）ごとに描いた途中の見え方（最後の区切りは除く。
+        最後は置いた絵そのもの）。線のレイヤーの中身を区切りの絵に一時だけ替えて重ねた見え方を取り、置いた中身に戻す。
+        ストロークが無い・線のレイヤーでない・描けないときは []"""
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        from atelier.paint import stroke_render
+        strokes = (tag or {}).get("strokes") or []
+        layer = (self._pro_live() or {}).get(kind)
+        if not strokes or layer is None or kind not in pro.LINE_KINDS:
+            return []
+        cuts = stroke_render.stage_cuts(strokes)[:-1]
+        if not cuts:
+            return []
+        try:
+            pics = stroke_render.stages(strokes, img.size, cuts)
+        except Exception as e:   # noqa: BLE001  区切りを見せられなくても、置いた絵は筆で見せる
+            self.say(f"ストロークの区切りを描けませんでした（{type(e).__name__}: {e}）")
+            return []
+        placed = layer.image
+        size = self.canvas.size_px()
+        out = []
+        try:
+            for pic in pics:
+                self._set_layer_image(layer, pro.line_layer(pro.fit(pic, size), mono=kind in pro.PENCIL_KINDS))
+                self.canvas.rebuild()
+                out.append(qimage_to_pil(self.canvas.flatten()))
+        finally:
+            layer.image = placed
+            self.canvas.rebuild()
+        return out
 
     def _pro_put(self, img, kind: str):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
@@ -567,6 +604,11 @@ class ResultsAndProgressMixin:
         if stopped:   # Pro モードで描いていた回は、止めた所までの絵をレイヤーに置き、残った崩れと何工程目で止めたかを出す
             self.progress_popup.tell(stopped[0], stopped[1])
             self.notify(stopped[0], "info", stopped[1])
+        elif hasattr(self, "_pro_live") and self._pro_live():
+            # 止める前に描き込んだ工程のレイヤー（ラフ画・アタリなど）はキャンバスに残っている。「元のまま」と言わない
+            kinds = "・".join(self._pro_live())
+            self.progress_popup.tell("止めました", f"描いた所までのレイヤー（{kinds}）はキャンバスに残しています")
+            self.notify("止めました", "info", "")
         else:
             self.progress_popup.tell("止めました", "キャンバスは元のままです")
             self.notify("止めました", "info", "")

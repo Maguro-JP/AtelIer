@@ -260,6 +260,68 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertIn("ラフ画・アタリ・線画", note)
         self.assertIn("元に戻すで消せます", note)
 
+    def test_stop_in_atari_keeps_sketch_layers_and_says_so(self):
+        """アタリで止めた回: 止めた所までの絵がラフ画・アタリの線だけなら、線画・塗りのレイヤーへ写さない（canvas_image が無い）。
+        progress.json が無いときの知らせは「描いた所までのレイヤー（ラフ画・アタリ）は残しています」で、「元のまま」と言わない"""
+        import json
+        w = self.w
+        for k, (phase, img) in enumerate(SEQ[:2], 1):
+            self.send(phase, img, k)
+        before = self.state()
+        path = self.d / "atari.png"
+        SEQ[1][1].save(path)
+        keep = self.d / "keep-atari"
+        keep.mkdir()
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "running", "phase": "アタリ", "step": "アタリ／描く", "no": 2, "total": 2, "need": 9, "left": [],
+             "images": [str(path)], "names": ["アタリ"], "image": str(path), "canvas_image": None}, ensure_ascii=False),
+            encoding="utf-8")
+        w.job_kind, w.job_studio = "draw", w.studio
+        w.studio.last_phase_keep = str(keep)
+        w.thread = None
+        self.assertIsNotNone(w._put_stopped_phases())
+        names = [l.name for l in w.canvas.layers]
+        for k in ("線画", "塗り"):
+            self.assertNotIn(k, names)
+        self.assertEqual([x for x in self.state() if x[0] in ("ラフ画", "アタリ")],
+                         [x for x in before if x[0] in ("ラフ画", "アタリ")])
+        told = []
+        w.thread = object()
+        with mock.patch.object(w, "_halt", return_value=True), \
+                mock.patch.object(w, "_put_stopped_phases", return_value=None), \
+                mock.patch.object(w.progress_popup, "tell", side_effect=lambda *a: told.append(a)):
+            w.stop()
+        w.thread = None
+        self.assertEqual(told[-1][0], "止めました")
+        self.assertIn("描いた所までのレイヤー（ラフ画・アタリ）", told[-1][1])
+
+    def test_rough_strokes_are_shown_stage_by_stage(self):
+        """印にストロークの並びがあるラフ画は、描いた順の区切りごとに途中の絵を筆に渡してから、置いた絵を見せる"""
+        import atelier.paint.brush_reveal as br
+        whats = ["動きの線"] * 2 + ["胴"] * 2 + ["右袖"] * 2 + ["顔"]
+        strokes = [{"tool": "pencil", "color": (90, 90, 90), "width": 3.0, "what": wh,
+                    "points": [(15, 20 + 22 * k, 0.6), (110, 22 + 22 * k, 0.6)]} for k, wh in enumerate(whats)]
+        from atelier.paint import stroke_render
+        img = stroke_render.render(strokes, (W, H))
+        img.info[phases.PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 9, "total": 1, "layer": "ラフ画", "strokes": strokes}
+        shows = []
+        real = br.Player.show
+
+        def counting(player, before, after, keep=False, **kw):
+            shows.append((keep, after))
+            return real(player, before, after, keep=keep, **kw)
+        self.w.thread = object()
+        with mock.patch.object(br.Player, "show", counting):
+            self.w.show_preview(img)
+        self.w._phase_player.finish()
+        self.qapp.processEvents()
+        mids = [a for keep, a in shows if keep]
+        self.assertEqual(len(mids), len(stroke_render.stage_cuts(strokes)) - 1, len(shows))
+        self.assertFalse(shows[-1][0])
+        dark = [int((np.asarray(a.convert("L")) < 200).sum()) for a in mids]
+        self.assertEqual(dark, sorted(dark))
+        self.assertLess(mad(self.flat(), img), 3.0)   # 見せ終えたら置いた絵（全部の線）が見えている
+
     def test_brush_failure_is_told(self):
         """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""
         import atelier.paint.brush_reveal as br

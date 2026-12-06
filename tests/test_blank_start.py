@@ -330,12 +330,18 @@ class PresentationStartsBlankTest(unittest.TestCase):
         self.assertTrue(tagged, "工程の絵が渡ってこない")
         first = tagged[0]
         self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "ラフ画")
-        # 渡るラフ画は、土台から抜いた線の絵を下敷きに模型がラフの画材で描き重ねた絵（B-144）で、色の付いた土台そのものではない。
-        # 守りが採らなかった回は抜いた線の絵のまま。次に渡るのは描けたアタリ（新規レイヤーに描く）
+        # 内側の下描き（後の工程の土台）: 土台から抜いた線の絵を下敷きに、模型がラフの画材で 1 回描き重ねる（B-144）。
         self.assertTrue(roughs, "ラフ画をラフの画材で描き重ねていない")
         under, drawn_rough = roughs[0]
         self.assertEqual(under.tobytes(), pt.rough_from(base).tobytes())   # 下敷きは土台から抜いた線の絵
-        self.assertIn(first.tobytes(), (drawn_rough.tobytes(), under.tobytes()))
+        # 渡るラフ画は、土台の骨組みと大きな形から作った鉛筆のストロークを白い紙に描いた絵（F97）で、色の付いた土台そのものでも、
+        # 土台から抜いた線（なぞり書き）でも、模型が描き重ねた内側の下描きでもない。次に渡るのは描けたアタリ（新規レイヤーに描く）
+        from atelier.paint import stroke_render
+        strokes = first.info[phases.PHASE_TAG].get("strokes")
+        self.assertTrue(strokes, "ラフ画の印にストロークが無い")
+        self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
+        self.assertNotEqual(first.tobytes(), pt.rough_from(base).tobytes())
+        self.assertNotEqual(first.tobytes(), drawn_rough.tobytes(), "模型が描き重ねた下描きがラフ画として渡った")
         order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
         self.assertEqual(next(x for x in order if x != "ラフ画"), "アタリ")
         self.assertNotIn("目的", order)
@@ -347,10 +353,17 @@ class PresentationStartsBlankTest(unittest.TestCase):
         f0 = plan.frame(0.0)
         white = Image.new("RGB", first.size, "white")
         self.assertLess(mad(f0, white), 1.0, "最初のコマが白い紙でない")
-        # 序盤のコマは土台の絵に似ていない（完成に近い絵がチラつかない）。描き進むほど土台へ近づくのは構わない
+        # 序盤のコマは土台の絵に似ていない（完成に近い絵がチラつかない）。描き進むほど土台へ近づくのは構わない。
+        # ラフ画は白い紙の上のまばらな鉛筆の線で、最後のコマも土台から遠い（F97）。なので最後のコマとの差ではなく、
+        # 白い紙と土台の差の 8 割より土台から離れていること（土台の色や形が序盤に出ていないこと）で見る
+        # 濃い鉛筆の線は土台の明るい所に乗ると土台から遠ざかるので、最後のコマが序盤より土台から遠いことはある（比べない）
         early = mad(plan.frame(0.1), base)
-        late = mad(plan.frame(1.0), base)
-        self.assertGreater(early, late + 5.0, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 最後 {late:.1f}）")
+        paper = mad(white, base)
+        self.assertGreater(early, 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {early:.1f} / 白い紙 {paper:.1f}）")
+        # 描き進むほど、渡したラフ画（鉛筆のストロークの絵）へ近づく（差は前の版と同じ 5 以上。人形で測ると 17.8）。前の「最後のコマほど土台に近い」の確かめを、
+        # 筆が描き込む相手（渡した絵）に向けて残す
+        to_early, to_late = mad(plan.frame(0.1), first), mad(plan.frame(1.0), first)
+        self.assertGreater(to_early, to_late + 5.0, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
         # 筆は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(plan.frame(0.5).convert("L"), np.float32)
         drawn = float((mid < 250).mean())
