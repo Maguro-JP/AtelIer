@@ -1,6 +1,6 @@
-"""Pro モードで土台を描き直すとき、模型に渡す禁止ワード（painter.avoid）を利用者が書いた物のまま変えないことを確かめる。
+"""Pro モードで土台を描くとき（土台は 1 回だけ描き、崩れでは描き直さない）、模型に渡す禁止ワード（painter.avoid）を利用者が書いた物のまま変えないことを確かめる。
 
-利用者の決まりでは、模型に渡るのは頼みの訳と利用者が禁止ワードに書いた物だけで、土台は言葉を変えずに種だけを替えて描き直す
+利用者の決まりでは、模型に渡るのは頼みの訳と利用者が禁止ワードに書いた物だけで、土台は言葉を変えずに描く
 （頼んでいない言葉を足さない・変えない・消さない。打ち消しは禁止ワードに書いた物だけ）。
 前は、手・足・顔の崩れで土台を描き直すたびに、その土台で読めた頼んでいない物を禁止ワードに足していた。
 思考の模型が「頼みの一部か」を判断できなかった物（制服のスカートなど）まで打ち消しに入り、頼んだ物を描かせなくなった"""
@@ -41,7 +41,7 @@ class AvoidPainter(fb.SeedPainter):
 class BaseRedrawKeepsAvoidTest(unittest.TestCase):
     def run_draw(self, req):
         painter = AvoidPainter()
-        C = fb.checks_with(painter, {fb.SEED})   # 最初の土台だけ手の指が 6 本で、描き直しになる
+        C = fb.checks_with(painter, {fb.SEED})   # 最初の土台の手の指が 6 本（前の版では描き直しになった）
         C.request = staticmethod(lambda image, prompt: dict(req))
         said = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
@@ -49,9 +49,10 @@ class BaseRedrawKeepsAvoidTest(unittest.TestCase):
         return painter, said
 
     def check_kept(self, painter, said):
-        seeds = [x[1] for x in fb.scratch_paints(painter)]
-        self.assertIn(fb.SEED + phases.BASE_RESEED, seeds, painter.log)   # 手の崩れで土台を描き直した
-        self.assertGreaterEqual(len(painter.avoids), 2, painter.avoids)
+        # Pro モードの土台は 1 回だけ描き、手の崩れでも描き直さない（崩れはアタリで直す）。描き直さない形でも、
+        # 土台で読めた頼んでいない物を禁止ワードに足さないことを確かめる
+        self.assertTrue(fb.scratch_paints(painter), painter.log)
+        self.assertGreaterEqual(len(painter.avoids), 1, painter.avoids)
         self.assertEqual(set(painter.avoids), {USER_AVOID})   # どの土台も、利用者の禁止ワードのままで描く
         self.assertEqual(painter.avoid, USER_AVOID)
         self.assertEqual(set(painter.prompts), {PROMPT})   # 頼みの言葉も変えない
