@@ -70,8 +70,18 @@ class LayersAndSelectionMixin:
         if not todo and not dropped:
             return
 
+        since = getattr(self, "opened_at", None)
+
+        def before_open(p) -> bool:
+            # 今の回の直しの絵は、置くまでの間だけ出力の置き場にある。探しと直しが重なると、その絵をごみ箱へ移して
+            # 直しのレイヤーが置かれなかった。窓を開いたより後に書かれた絵は、前の版の物ではないので動かさない
+            try:
+                return since is None or p.stat().st_mtime < since
+            except OSError:
+                return False   # 探している間に置かれて消えた絵
+
         def work():
-            found = [str(p) for p in redpenclean.old_redpen_files(todo)]
+            found = [str(p) for p in redpenclean.old_redpen_files(todo) if before_open(p)]
             return found + [p for p in dropped if p not in found and Path(p).is_file()]
 
         def done(found):
