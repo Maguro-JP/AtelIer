@@ -2923,6 +2923,9 @@ class Studio:
         lost = list(getattr(self.words, "untranslated", []) or [])   # 構図の模型（文）に伝わらない語。次の to_prompt が消すので先に取る
         tags = self.words.to_prompt(text, tags=True)
         tell_lost(self, lost + list(getattr(self.words, "untranslated", []) or []), say)   # 仕上げの模型（タグ）に伝わらない語も合わせる
+        # 開いたキャラクターの設定の言葉は、構図にも仕上げにも 1 つの模型の道と同じく頼みの訳の前に置く（前は抜けて別人になった）
+        sentence = self._with_character(sentence)
+        tags = self._with_character(tags)
         # 仕上げ（SDXL）に、1 つの模型で描くときと同じ打ち消しを渡す（禁止ワードと「帽子なし」の hat）。前は空で、禁止した物が描かれた
         negative = list(getattr(self.words, "negative", []) or [])
         if negative:

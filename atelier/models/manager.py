@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import threading
 from dataclasses import dataclass
@@ -28,26 +30,104 @@ from atelier.models.first_setup import AUTO, Fetcher, folder_gb
 
 @dataclass
 class Item:
-    kind: str        # "image" か "words"
+    kind: str        # "image"（取得済みの絵の模型）、"partial"（途中まで取った絵の模型）、"manual"、"words"
     name: str
     path: Path
     gb: float
     key: str         # 設定に書く値（絵は repo、言葉は道）
 
 
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".gguf", ".pt")
+_SHARD_INDEX = re.compile(r"\.index(\.[^.]+)?\.json$")   # model.safetensors.index.json、…index.fp16.json、pytorch_model.bin.index.json
+
+
+def _model_index(snap: Path) -> dict | None:
+    try:
+        index = json.loads((snap / "model_index.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return index if isinstance(index, dict) else None
+
+
+def _part_ready(d: Path) -> bool:
+    """部品のフォルダーに、読める重みがそろっているか。
+    分けて配られた重み（model-00001-of-00003.safetensors など）は、目録（*.index.json の weight_map）に挙がったファイルが
+    全部あって初めてそろう。重みのファイルが 1 つでもあればそろったと見ると、1 つ目の分けた重みだけが来た途中の取得に「使う」が出た。
+    fp16 と fp32 の両方の目録が置かれることがあるので、どれか 1 つの目録がそろうか、目録に無い 1 つの重みがあればそろったと見る"""
+    if not d.is_dir():
+        return False
+    names = {f.name for f in d.iterdir()}
+    shards: set[str] = set()
+    for name in names:
+        if not _SHARD_INDEX.search(name):
+            continue
+        try:
+            want = set((json.loads((d / name).read_text(encoding="utf-8")).get("weight_map") or {}).values())
+        except (OSError, ValueError, AttributeError):
+            continue
+        if want and want <= names:
+            return True
+        shards |= want
+    return any(Path(n).suffix in _WEIGHT_SUFFIXES and n not in shards for n in names)
+
+
+def _weights_ready(snap: Path) -> bool:
+    """snapshot の diffusers の模型が、model_index.json の重みの要る部品の全部に重みを持つか。
+    取得は小さい設定（model_index.json、部品の config.json、tokenizer、分けた重みの目録）が先にそろい、重みは後から来る。
+    model_index.json があるだけで手元にあると数えると、途中で切れた取得に「使う」が出て描けず、続きから取る「取る」も消えた"""
+    from atelier.models.first_setup import parts
+    index = _model_index(snap)
+    return index is not None and bool(parts(index)) and all(_part_ready(snap / k) for k in parts(index))
+
+
+def _borrowed_ready(snap: Path, family_name: str) -> bool:
+    """1 つのファイルの模型を読むのに元の模型から借りる物（single_base_files）が、snapshot にそろっているか。
+    部品ごとの設定は全部の部品に要り、重みは借りる型に部品のフォルダーが入っている物（新しい世代の言葉の部品・VAE）だけに要る。
+    借りる物の取得が切れても 1 つのファイルがあるだけで取得済みに並べると、「使う」を押しても読めなかった"""
+    from atelier.models.catalog import single_base_files
+    from atelier.models.first_setup import parts
+    index = _model_index(snap)
+    if index is None:
+        return False
+    for k, v in index.items():
+        if k.startswith("_") or not isinstance(v, (list, tuple)) or len(v) < 2 or v[1] is None:
+            continue
+        d = snap / k
+        if not d.is_dir() or not any(f.suffix == ".json" for f in d.iterdir()):
+            return False
+    patterns = single_base_files(family_name).get("allow_patterns", [])
+    return all(_part_ready(snap / k) for k in parts(index) if f"{k}/*" in patterns)
+
+
+def _hub_dir(repo: str) -> Path:
+    return HUB / ("models--" + repo.replace("/", "--"))
+
+
 def installed() -> list[Item]:
-    """手元にある模型。絵を描く模型（model_index.json がある物）と .gguf。部品（ラフ用など）は出さない"""
+    """手元にある模型。絵を描く模型（部品の重みと、1 つのファイルの模型なら借りる物までそろった物）と .gguf。部品（ラフ用など）は出さない。
+    取得が途中で切れた物は "partial" として返す。取得済みには数えないが、続きから取る・取った分を消すために一覧には出す"""
+    from atelier.models.catalog import SINGLE_BASE
     items: list[Item] = []
     catalog = catalog_images()
     names = {m.repo: m.name for m in catalog}
+    singles = [m for m in catalog if m.file]
+    # 手元の 1 つのファイルの模型が設定を借りている元の模型。借りた設定は重みが無くてもその模型の一部なので、別の途中の模型として並べない
+    # （並べると消せてしまい、消すと借りていた模型が読めなくなる）
+    borrowed = {SINGLE_BASE[m.family] for m in singles if m.family in SINGLE_BASE
+                and any(s.joinpath(m.file).exists() for s in _hub_dir(m.hub).glob("snapshots/*"))}
     if HUB.is_dir():
         for d in sorted(HUB.glob("models--*")):
             repo = d.name[len("models--"):].replace("--", "/")
-            if any(s.joinpath("model_index.json").exists() for s in d.glob("snapshots/*")):
+            snaps = list(d.glob("snapshots/*"))
+            if any(_weights_ready(s) for s in snaps):
                 items.append(Item("image", names.get(repo, repo.split("/")[-1]), d, folder_gb(d), repo))
-            for m in (m for m in catalog if m.file and m.hub == repo):   # 1 つのファイルで置かれた模型
-                if any(s.joinpath(m.file).exists() for s in d.glob("snapshots/*")):
-                    items.append(Item("image", m.name, d, folder_gb(d), m.repo))
+            elif repo not in borrowed and any(s.joinpath("model_index.json").exists() for s in snaps):
+                items.append(Item("partial", names.get(repo, repo.split("/")[-1]), d, folder_gb(d), repo))
+            for m in (m for m in singles if m.hub == repo):   # 1 つのファイルで置かれた模型
+                if any(s.joinpath(m.file).exists() for s in snaps):
+                    base = SINGLE_BASE.get(m.family)
+                    ready = not base or any(_borrowed_ready(s, m.family) for s in _hub_dir(base).glob("snapshots/*"))
+                    items.append(Item("image" if ready else "partial", m.name, d, folder_gb(d), m.repo))
     from atelier.models.catalog import manual_images
     for m in manual_images():
         items.append(Item("manual", m.name, Path(m.repo), m.gb, m.repo))   # 手で置いた物は、置いた人が消す（ここでは消さない）
@@ -61,6 +141,20 @@ def installed() -> list[Item]:
             seen.add(f.name)
             items.append(Item("words", files.get(f.name, f.stem), f, f.stat().st_size / 1e9, str(f)))
     return items
+
+
+def _resume_model(it: Item) -> ImageModel:
+    """目録に無い Hugging Face の置き場の途中の模型を、続きから取るための形。世代は置き場の model_index.json の部品の名前で見分け、
+    新しい世代（DiT）は DiT の取り方にする（SD の取り方では transformer の重みと tokenizer の .model が取れない）"""
+    from dataclasses import replace
+    from atelier.models.catalog import DIT, NEW, family_from_class, image_model
+    m = image_model(it.key)
+    for snap in it.path.glob("snapshots/*"):
+        index = _model_index(snap)
+        fam = family_from_class(str(index.get("_class_name", ""))) if index is not None else "unknown"
+        if fam != "unknown":
+            return replace(m, family=fam, files=DIT if fam in NEW else m.files)
+    return m
 
 
 NO_WORDS_TIP = "言葉の模型を使いません。日本語の頼みは語の表で英語に直し、チャットは操作だけに答えます"
@@ -128,10 +222,11 @@ def _remove_from_hub(d: Path, keep) -> None:
 
 def delete(item: Item):
     """模型を消す。共有の置き場（と前の版の置き場）の中の物だけを消す"""
-    root = HUB if item.kind == "image" else item.path.parent
+    hub_item = item.kind in ("image", "partial")   # 途中まで取った物も同じ置き場の物（同じ置き場の取得済みの模型を巻き込まない）
+    root = HUB if hub_item else item.path.parent
     if root not in (HUB, GGUF, OWN_LLM) or not item.path.resolve().is_relative_to(root.resolve()):
         raise ValueError("置き場の外の物は消しません")
-    if item.kind == "image" and item.path.is_dir():
+    if hub_item and item.path.is_dir():
         # 同じ Hugging Face の置き場に、diffusers の形の模型と 1 つのファイルの模型が並ぶことがある（目録の Animagine XL 4.0 と Opt）。
         # 置き場ごと消すと、選んでいない模型まで消えた。ほかの模型が置き場にあるときは、選んだ模型のファイルだけを消す
         repo = item.path.name[len("models--"):].replace("--", "/")
@@ -282,6 +377,7 @@ class ModelManager(QDialog):
                 it.widget().deleteLater()
         have = installed()
         mine = {it.key: it for it in have if it.kind == "image"}
+        part = {it.key: it for it in have if it.kind == "partial"}   # 途中まで取った物。取得済みではないが、続きから取る・消す行を出す
         head = QLabel("絵の模型")
         head.setObjectName("dialogTitle")
         self.list.addWidget(head)
@@ -293,7 +389,7 @@ class ModelManager(QDialog):
             self.list.addWidget(self._sets_row())
         catalog = catalog_images()
         # 一覧に出すのは、推奨に届いた物と手元の物と自分で足した物だけ（models.shown）。点の届かない物は見せない
-        offer = catalog if hiding else listed(catalog, mine)
+        offer = catalog if hiding else listed(catalog, {*mine, *part})
         shown = pick(offer, self.filter.currentText(), self.sort.currentText(), self.chosen_tags, have=mine)
         known = {m.repo for m in catalog}
         # 目録に無い手元の物（前に取った物、手で置いた物）は、点やタグを持たないので「すべて」と「取得済み」でだけ出す。
@@ -301,12 +397,16 @@ class ModelManager(QDialog):
         if self.filter.currentText() in ("すべて", "取得済み") and not self.chosen_tags:
             for it in (it for it in mine.values() if it.key not in known):
                 self.list.addWidget(self._row(it.name, f"{it.gb:.1f}GB・取得済み", *self._image_actions(it.key, it)))
+            for it in (it for it in part.values() if it.key not in known and self.filter.currentText() == "すべて"):
+                # 目録に無い途中の物（ほかのアプリが共有の置き場に取りかけた物など）。取得済みではないので「すべて」にだけ出す
+                self.list.addWidget(self._row(it.name, f"{it.gb:.1f}GB・途中まで", "取る", lambda _=False, it=it: self.fetch(_resume_model(it)),
+                                              "削除", lambda _=False, it=it: self.ask_delete(it)))
             for it in [x for x in have if x.kind == "manual"]:
                 use = (lambda _=False, it=it: self.pick_file(it.key))
                 self.list.addWidget(self._row(it.name, f"{it.gb:.1f}GB・手で置いた模型", "使用中" if self.settings.get("image_model") == it.key
                                               else "使う", None if self.settings.get("image_model") == it.key else use))
         for m in shown:
-            self.list.addWidget(self._image_row(m, mine.get(m.repo)))
+            self.list.addWidget(self._image_row(m, mine.get(m.repo), part.get(m.repo)))
         if not shown:
             self.list.addWidget(QLabel("ありません"))
         head = QLabel("言葉の模型")
@@ -343,9 +443,12 @@ class ModelManager(QDialog):
         self.status.setText("言葉の模型を使いません。使うときはここで選びます")
         self._changed()
 
-    def _image_actions(self, key: str, it: "Item | None", m: ImageModel | None = None):
-        """ボタン（名前と働き）。取っていなければ「取る」、取ってあれば「使う」、使っている物は「使用中」。削除は「…」の中"""
+    def _image_actions(self, key: str, it: "Item | None", m: ImageModel | None = None, partial: "Item | None" = None):
+        """ボタン（名前と働き）。取っていなければ「取る」、取ってあれば「使う」、使っている物は「使用中」。削除は「…」の中。
+        途中まで取った物（partial）は、続きから取る「取る」と、取った分を消す「削除」の両方を出す"""
         if it is None:
+            if partial is not None:
+                return "取る", (lambda _=False, m=m: self.fetch(m)), "削除", (lambda _=False, it=partial: self.ask_delete(it))
             return "取る", (lambda _=False, m=m: self.fetch(m))
         if self.settings.get("image_model") == key:   # 使用中でも消せる（消す前にメモリから降ろす）
             return "使用中", None, "削除", (lambda _=False, it=it: self.ask_delete(it))
@@ -568,7 +671,7 @@ class ModelManager(QDialog):
         clear = self.tag_menu.addAction("絞らない", lambda: self.set_tags([]))
         clear.setEnabled(bool(self.chosen_tags))
         self.tag_menu.addSeparator()
-        for t in all_tags(listed(catalog_images(), {it.key for it in installed() if it.kind == "image"})):
+        for t in all_tags(listed(catalog_images(), {it.key for it in installed() if it.kind in ("image", "partial")})):
             a = self.tag_menu.addAction(t)
             a.setCheckable(True)
             a.setChecked(t in self.chosen_tags)
@@ -580,13 +683,14 @@ class ModelManager(QDialog):
         self.tag_button.setToolTip("選んでいるタグ: " + "、".join(tags) if tags else "好みのタグで絞ります（いくつでも選べます）")
         self.refresh()
 
-    def _image_row(self, m: ImageModel, it: "Item | None") -> QWidget:
+    def _image_row(self, m: ImageModel, it: "Item | None", partial: "Item | None" = None) -> QWidget:
         from atelier.models.ratings import rating_text, user_rating
         if not hasattr(self, "_pc"):
             self._pc = machine()   # この PC の VRAM とメモリ（1 回だけ測る）
         sure = rating_text(m) + ("（自分の点）" if user_rating(m.repo) else "")
-        meta = "・".join(x for x in ("取得済み" if it is not None else "", sure, f"{m.gb:.1f}GB") if x)
-        actions = self._image_actions(m.repo, it, m)
+        state = "取得済み" if it is not None else "途中まで" if partial is not None else ""
+        meta = "・".join(x for x in (state, sure, f"{m.gb:.1f}GB") if x)
+        actions = self._image_actions(m.repo, it, m, partial)
         box = self._row(m.name, meta, *actions[:2], sub=m.good, more=self._more(m, actions), star=m)
         box.model = m   # 試験と右クリックで、どの模型の行かを引く
         box.setToolTip(tip(m, it is not None, self._pc))

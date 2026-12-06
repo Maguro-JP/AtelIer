@@ -192,6 +192,14 @@ def _mask(size, boxes):
     return region_mask(size, [(tuple(b), None) for b in boxes])
 
 
+def _with_character(studio, prompt: str) -> str:
+    """開いたキャラクターの設定の言葉を頼みの訳の前に置く（Studio._with_character）。1 つの模型の道と工程に分けて描く道と同じにする。
+    前はこの流れだけが頼みの訳しか渡さず、参考画像の無い人物を開いておまかせ・お気に入りで描くと、髪や目の色が模型に届かず別人になった。
+    Studio でない描く係（試験の偽物など）は人物を持たないので、そのまま返す"""
+    add = getattr(studio, "_with_character", None)
+    return add(prompt) if add is not None else prompt
+
+
 def _default_check(image, prompt, hands=None):
     """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}。
     hands は手・足・顔の検品の代わり（Studio._hand_check）。測った絵と結果を覚えさせ、描き終えたあとの検品（Studio._inspect）が
@@ -287,7 +295,7 @@ class Omakase:
         tags = fam(m.family).tags
         if tags not in self._prompts:
             from atelier.ai.engine import checked_words
-            p = self.studio.words.to_prompt(text, tags=tags)
+            p = _with_character(self.studio, self.studio.words.to_prompt(text, tags=tags))
             p = f"{p}, {self.style}" if self.style else p
             checked_words(p)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             self._prompts[tags] = p
@@ -334,7 +342,7 @@ class Omakase:
         m, why = compose[0]   # 一発なので、段取りの先頭の模型で描く。落ちても別の模型で描き直さない
         s_k = seed
         painter = self.studio.painter
-        prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+        prompt = self._prompt(text, m) if m is not None else _with_character(self.studio, self.studio.words.to_prompt(text))
         # 訳した直後に、伝わらない語と頼みの打ち消し（帽子なし → hat）を取る（2 段の構図が to_prompt を呼び直すと消えるため）。
         # 前はどちらも読まず、精度の流れだけ「眼帯」が黙って落ち、「帽子なし」の帽子が描かない物に入らなかった
         from atelier.ai.engine import tell_lost, vary_background
@@ -462,8 +470,8 @@ def _compose_two(studio, text, seed, two, size, say):
     # Omakase.run が知らせた語（最初の訳）は繰り返さず、文の訳で新しく伝わらなかった語だけを知らせる（engine._draw_two と同じく文とタグの両方を見る）
     told = list(getattr(studio, "last_lost", None) or [])
     tell_lost(studio, [w for w in dict.fromkeys(lost) if w not in told], say)
-    sentence = vary_background(english_only(sentence), seed, tags=False, text=text)
-    tags = vary_background(english_only(tags), seed, text=text)
+    sentence = vary_background(english_only(_with_character(studio, sentence)), seed, tags=False, text=text)
+    tags = vary_background(english_only(_with_character(studio, tags)), seed, text=text)
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
