@@ -385,11 +385,8 @@ class LayoutMixin:
 
     def add_first_run_items(self):
         """起動のときに出さなくなった確かめの窓を、意味の合うメニューから開けるようにする
-        （「はじめに」の窓は「AI」の「模型の管理」から開ける）"""
-        menus = {a.text(): a.menu() for a in self.menuBar().actions() if a.menu() is not None}
-        if "設定" in menus:
-            menus["設定"].addAction(QAction("言葉の模型を選ぶ…", self, triggered=lambda: self.ask_words_once(force=True),
-                                          toolTip="日本語の頼みとチャットに使う模型を選びます。選ぶまでは点のいちばん高い物を使います"))
+        （「はじめに」の窓は「AI」の「模型の管理」から、言葉の模型を選ぶ窓は「AI」の「言葉の模型を選ぶ…」から開ける。
+        「AI」は開くたびに作り直すので、言葉の模型の項目は _fill_ai_menu が足す）"""
         if getattr(self, "mode_menu", None) is not None:
             self.mode_menu.insertAction(self.mode_menu.actions()[0] if self.mode_menu.actions() else None,
                                         QAction("モードを選ぶ…", self, triggered=self.choose_mode,
