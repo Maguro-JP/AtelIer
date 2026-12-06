@@ -128,5 +128,52 @@ class DetachedErasureRegionsTest(unittest.TestCase):
         self.assertTrue(a[895, 90])
 
 
+class DetachedWiringTest(unittest.TestCase):
+    """工程に分けて描く（phases.draw）のアタリの確かめが、位置ずれを人物の形で測り、測り方を記録に残すこと。
+    phase_tools の関数だけを試しても、phases が元の pt.detached(img) を呼んでいれば本物の回では背景の欠片を数え、
+    背景の線を人物の言葉で描き直す直しを作る。偽の検品は、人物の形を渡されたら背景の欠片を数えず、
+    渡されなければ数える（本物の回のアタリと同じ形）"""
+
+    @staticmethod
+    def run_draw(parts):
+        from tempfile import TemporaryDirectory
+        from atelier.ai import phases
+        from tests import test_phases as tp
+        seen = []
+
+        def detached(image, person=None):
+            seen.append(person is not None)
+            boxes = [] if person is not None else [(2, 80, 5, 90)]   # 人物から遠い背景の欠片（線のつながりの測り方だけが数える）
+            return {"readable": True, "boxes": boxes, "count": len(boxes), "shape": "person" if person is not None else "lines"}
+
+        with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
+                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(pt, "detached", side_effect=detached), \
+                mock.patch.object(pt, "parts", side_effect=parts):
+            got = phases.draw(tp.Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", say=lambda _m: None,
+                              checks=tp.hand_only_checks(bad_times=0))
+        atari = [r for r in got["history"] if r["phase"] == "アタリ"]
+        mends = [m for r in atari for m in r.get("mends", []) if m.get("item") == "位置ずれ"]
+        return got, atari, mends, seen
+
+    def test_atari_measures_from_the_person_shape(self):
+        def parts(image):
+            m = np.zeros((image.height, image.width), np.uint8)
+            m[20:90, 20:45] = 3   # 偽の絵の人物の所
+            return m
+        got, atari, mends, seen = self.run_draw(parts)
+        self.assertTrue(seen and all(seen), seen)                         # アタリの位置ずれは人物の形を渡して測った
+        self.assertEqual(atari[0]["numbers"].get("detached_by"), "person", atari[0]["numbers"])
+        self.assertEqual(mends, [])                                       # 背景の欠片を人物の言葉で描き直す直しを作らない
+        self.assertFalse(any("離れている" in f for f in got["left"]), got["left"])
+
+    def test_atari_falls_back_to_lines_and_records_it(self):
+        """部位分けが読めなければ線のつながりで測り、その事を記録に残す。数えた物は崩れとして直しに回す（崩れが無いとはしない）"""
+        got, atari, mends, seen = self.run_draw(lambda _image: None)
+        self.assertTrue(seen and not any(seen), seen)
+        self.assertEqual(atari[0]["numbers"].get("detached_by"), "lines", atari[0]["numbers"])
+        self.assertTrue(mends, atari)
+
+
 if __name__ == "__main__":
     unittest.main()
