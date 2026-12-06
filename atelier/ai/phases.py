@@ -3235,7 +3235,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         unsure_after = unsure_in(cur, after_f)
         hard_before = [f for f in before_f if f not in unsure_in(ref, before_f)]
         hard_after = [f for f in after_f if f not in unsure_after]
-        if _severity(hard_after) <= _severity(hard_before) + 0.5:
+        def groups(flaws):
+            grouped = {}
+            for item, found in items.split(flaws).items():
+                if item == "頼んだ物":
+                    for flaw in found:
+                        grouped.setdefault((item, flaw), []).append(flaw)
+                else:
+                    grouped[(item, "")] = found
+            return grouped
+
+        before_groups = groups(hard_before)
+        new = [flaw for key, found in groups(hard_after).items()
+               if _severity(found) > _severity(before_groups.get(key, ())) + 0.5 for flaw in found]
+        if not new:
             kept = [f for f in unsure_after if f not in before_f]
             if kept:
                 row["shape_kept"] = kept
@@ -3247,7 +3260,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"「{names[i]}」で頼みの一部か判断できなかった物が新しく読めました（{'、'.join(kept[:3])}）。"
                     "工程の出力は採り、残った崩れとして数えます")
             return
-        new = [f for f in hard_after if f not in hard_before] or list(hard_after)
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
         st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
@@ -3344,10 +3356,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def finish_phase(i, row):
         """工程（11 の工程の 1 つ）の最後の工程が済んだ。記録をまとめ、確かめ（confirm）を受ける。描き直しを頼まれたら True"""
         nonlocal backs
+        checked_image = st.get("image")
         shape_guard(i, row)
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
+        if not only_draw and i == n - 1 and st.get("image") is not checked_image:
+            # 巻き戻した後は、実際に渡す絵の崩れを記録する。
+            res = measure(i)
+            row["readable"] = bool(res.get("readable"))
+            row["numbers"].update(res.get("numbers") or {})
+            left_by_item = phase_left.setdefault(str(i), {})
+            for item in (*covers[i], items.OTHER, items.READABLE):
+                flaws = res["by_item"].get(item, [])
+                unread = res["unread"].get(item)
+                if not flaws and unread:
+                    flaws = [f"検品できませんでした（{item}: {unread}）"]
+                if flaws:
+                    left_by_item[item] = flaws
+                    remaining[item] = [f"{names[i]}: {flaw}" for flaw in flaws]
+                elif res.get("readable") and item in left_by_item:
+                    left_by_item.pop(item)
+                    remaining.pop(item, None)
         # 仕上げは、個々の直しを確かめた後に工程全体でも線と形を守れたか見る。出口の見張りが通した絵（戻したなら戻した絵）を渡す。
         # 確かめ直しで採った直しを渡していた工程は、出口で戻したときも窓が戻した絵になるよう、読めたかによらず渡す
         # （show_phase は前に渡した絵と画素が同じなら渡さない）

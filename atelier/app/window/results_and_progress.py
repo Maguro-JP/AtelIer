@@ -181,13 +181,14 @@ class ResultsAndProgressMixin:
         player.placing = False
         self._pro_tool = pro.tool_of(tag)
         try:
-            for mid in self._stroke_stages(img, tag, pro.kind_of(tag)):
+            stages = self._stroke_stages(img, tag, pro.kind_of(tag))
+            for mid in stages:
                 # 工程の印にストロークの並び（ラフ画の鉛筆、アタリの色鉛筆）があれば、描いた順の区切りごとに途中の絵を見せる。
                 # 筆の運びは絵の差から作るので、区切らずに完成の線だけを渡すと、大きい形から描く順が窓では見えなかった
                 player.show(before, mid, keep=True, tool=self._pro_tool)
             # 描き終えた知らせ（mark）は、工程の絵そのものを描き終えた最後の移りにだけ付ける（途中の区切りでは出さない）
             player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool,
-                        mark=getattr(self, "_pro_run", 0))
+                        mark=getattr(self, "_pro_run", 0), ordered=bool(stages))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")

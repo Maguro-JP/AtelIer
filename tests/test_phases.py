@@ -1816,6 +1816,9 @@ class PreviewTest(unittest.TestCase):
                 marked = [im for im in shown if im.getpixel(point) == marker]
                 self.assertEqual(len(marked), 1 if rejected_by is None else 0)
                 self.assertEqual(got["image"].getpixel(point) == marker, rejected_by is None)
+                if rejected_by == "line_guard":
+                    self.assertTrue(any("縮めると主役が目立たない" in f for f in got["left"]))
+                    self.assertFalse(got["complete"])
 
     def test_finishing_mends_are_shown_one_by_one_once_adopted(self):
         """仕上げで崩れを 1 つ直すたびに、確かめ直しで採られた直しの絵を窓へ渡す（v0.1.76〜v0.1.119 の動き。

@@ -16,7 +16,7 @@ AI モード・Select モード・加工・修正の結果は通さず、置い�
 
 画面に出す絵は、人が描くときと同じ筆（atelier/paint/brush.py の stamp。Canvas.draw_stroke が通る経路と同じ関数）で
 1 筆ずつ描く。筆が作る濃さの型（点の連なり、縁の柔らかさ、間隔、筆圧での太さと濃さ、入り抜き）を、描き上がった絵を
-のぞかせる窓として使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
+筆が通った部分だけをキャンバスに表示するために使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
 段々の型）で出すと、縁が 3〜4 画素の階段になり、カクカクして見えた。筆が通り終えた所に残った差は、その筆を
 上げたときに埋める（Plan の時刻の表）。
 
@@ -1027,14 +1027,14 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None, mark=None):
+             tool: str | None = None, mark=None, *, ordered: bool = False):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
         見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）。
         mark を付けると、この移りを描き終えたときに on_drawn(after, mark) を呼ぶ"""
         if self.active():
-            if self.keep and not keep and not self._pending:
+            if self.keep and not keep and not self._pending and not ordered:
                 # 途中の絵（拡散の途中のノイズの多い絵）の運びは、ノイズの量で何十秒にも延びる。描き切るまで待つと、
                 # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
                 # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。

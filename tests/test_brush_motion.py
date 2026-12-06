@@ -441,6 +441,27 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertIs(player.visible(), third)
         qapp.processEvents()
 
+    def test_ordered_rough_stage_is_drawn_before_the_finished_layer(self):
+        from unittest import mock
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        rough = Image.new("RGB", (32, 32), "orange")
+        finished = Image.new("RGB", (32, 32), "blue")
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, rough, keep=True)
+            player.show(rough, finished, ordered=True)
+            self.assertIs(player.final, rough)
+            player._advance()
+            self.assertIs(player.final, finished)
+        qapp.processEvents()
+
     def test_new_canvas_clears_the_old_preview_and_pen(self):
         from unittest import mock
 
