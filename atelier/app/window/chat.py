@@ -172,13 +172,26 @@ class ChatMixin:
         if changed is not None:   # 描くワードを変えるのは、チャットでそう頼まれたときだけ（何をどう変えたかを 1 行で返す）
             self.entry.setText(changed[0])
             self.chat.add("ai", changed[1])
+            if changed[0].strip() and chatwords.then_draw(text):
+                # 「描くワードを「猫」にして描いて」は、変えた描くワードで描くところまでする（前は変えるだけで描かなかった）
+                self.chat.add("ai", f"今の描くワード「{changed[0].strip()}」で描きます")
+                self.send(changed[0])
+            return
+        words = getattr(getattr(self, "studio", None), "words", None)
+        # 「描くワードをシンプルにして」は、描くワードを直す頼み。全文を書き直せるのは言葉の模型だけなので、相談として聞く。
+        # 言葉の決まり（chat_ops・commands）には回さない。回すと「シンプル」を配置の操作と読み、配置が変わった
+        how = chatwords.rewrite_asked(text)
+        if how is not None and not (getattr(words, "ready", lambda: False)()
+                                    and any(hasattr(words, k) for k in ("ask", "chat", "stream"))):
+            cur = self.entry.text().strip()
+            self.chat.add("ai", f"描くワードは変えていません（「{cur or '（空）'}」）。「{how}」に直すには言葉の模型が要ります。"
+                                f"置き換えるときは「描くワードを「…」に変えて」と書きます")
             return
         from atelier.agent import chat_ops
-        rule = chat_ops.by_rules(text)
-        if (self._named_plan(text) or rule is None or rule.kind in ("draw", "chat") or self._compound(text)) \
+        rule = chat_ops.by_rules(text) if how is None else None
+        if how is None and (self._named_plan(text) or rule is None or rule.kind in ("draw", "chat") or self._compound(text)) \
                 and self.chat_plan(text):
             return   # 文の頼み（繰り返し・予約・書き出し・加工の並び・参考画像・お気に入り）は段取りにして行う
-        words = getattr(getattr(self, "studio", None), "words", None)
         self.asking = True
         self.chat.set_busy(True)
 
@@ -200,7 +213,7 @@ class ChatMixin:
 
         def picked(p):
             p = None if isinstance(p, BaseException) else p
-            reply = commands.handle(self, text, picked=p)
+            reply = commands.handle(self, text, picked=p) if how is None else None
             if reply:
                 self.asking = False
                 self.chat.set_busy(False)
@@ -258,7 +271,9 @@ class ChatMixin:
             if act is not None:
                 self.offer_chat_action(act)
 
-        if getattr(words, "ready", lambda: False)() and hasattr(words, "ask"):
+        if how is not None:
+            picked(None)   # 描くワードを直す頼みは、決まった形の操作に読まずに相談として聞く（答えの全文の描くワードは「やめる」で止められる）
+        elif getattr(words, "ready", lambda: False)() and hasattr(words, "ask"):
             # 言葉の模型があれば、一言を決まった形（JSON の op と arg）に直させる。形に合わなければ言葉の決まりで読む
             self.in_background(lambda: chat_ops.by_model(text, words), decided, "言葉の模型の答え待ち")
         else:
