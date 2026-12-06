@@ -339,9 +339,12 @@ class AiResultsMixin:
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
                 shown = self._work_layer_shown()
                 # 筆で描いてきた Pro のレイヤーがあれば、止めた瞬間の見え方のまま残す。筆は動かさない。
-                # 元に戻すの手は新しく積まず、この回の初めの 1 手にまとめる（_put_pro_final の stopped）。隠したレイヤーもその 1 手で外れる
+                # 元に戻すの手は新しく積まず、この回の初めの 1 手にまとめる（_put_pro_final の stopped）。隠したレイヤーもその 1 手で外れる。
+                # そろえる絵はラフ画・アタリより後の工程の最後の絵（canvas_image）。ラフ画・アタリの絵は線のレイヤーの線そのものなので、
+                # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
+                pic = got.get("canvas_image") or got["image"]
                 if self.settings.get("result_place") != "別ファイル":
-                    self._put_pro_final(got["image"], replace=False, reveal=False, stopped=True)
+                    self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
                 if not shown:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた

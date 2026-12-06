@@ -65,10 +65,14 @@ jobs:
           python-version: "3.12"
       - name: 部品
         run: |
+          # ラフ画とアタリの見せる絵は、アプリの筆の部品（PySide6 の QImage）でストロークを描く。無いと筆の絵が作れず、
+          # 土台から抜いた線と下描きの絵を保存していた（f9b72da の回）
+          sudo apt-get update -q && sudo apt-get install -y -q libegl1
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime
+          pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
       - name: 描く工程だけを 1 回ずつ流す
         env:
+          QT_QPA_PLATFORM: offscreen
           LLM_HOME: ${{ runner.temp }}/llm
           ATELIER_HOME: ${{ runner.temp }}/cd
           ATELIER_FETCH: "1"

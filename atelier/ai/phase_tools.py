@@ -131,6 +131,23 @@ def parts(image):
         return None
 
 
+def parts_known(image):
+    """部位分けの番号の配列を、同じ絵をもう読んだときだけ返す（模型は呼ばない）。読んでいなければ None。
+    部位分けの部品が無い（ImportError）・絵が読めない（OSError、ValueError）ときは黙って None にする。ほかの例外は None にしたうえで
+    記録に残す（全部を黙って捨てると、覚えの鍵の作り方を変えたときの間違いまで「読んでいない」に見え、アタリが前の線のまま進む訳が分からなかった）"""
+    try:
+        from atelier.ai import face_features as facefeat
+        if facefeat._key(image) not in facefeat._SEG:
+            return None
+        return facefeat.seg(image)
+    except (ImportError, OSError, ValueError):
+        return None
+    except Exception:   # noqa: BLE001  描く流れは止めない。訳は記録に残す
+        import logging
+        logging.getLogger(__name__).warning("覚えた部位分けを読めませんでした", exc_info=True)
+        return None
+
+
 def thumb_weight(image) -> dict:
     """ラフ画の画面の重さ: 64 画素に縮め、暗い塊の重心が真ん中からどれだけ外れているか（幅・高さの割合）"""
     import numpy as np

@@ -88,6 +88,7 @@
 | （AtelIer で足した） | `paint/brush_reveal.py`（Pro モードで描いている回の絵を筆で描き込んで見せる） |
 | （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・ラフ画・アタリ・線画・清書・塗りのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
+| （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
 | `brushpreview.py` | `panels/brush_preview.py` |
@@ -138,6 +139,12 @@
 | `twostage.py` | `ai/two_stage.py` |
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
+| （AtelIer で足した） | `ai/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
+| （AtelIer で足した） | `ai/rough_strokes.py`（ラフ画を鉛筆のストロークの並びとして作る） |
+| （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
+| （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
+| （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
+| （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |
 | `choose.py` | `ai/choose.py` |
 | `composition.py` | `ai/composition.py` |
