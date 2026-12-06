@@ -110,8 +110,10 @@ class DrawTourTest(unittest.TestCase):
                 self.assertIn("置き換え", said)
                 self.assertIn("元に戻す", said)
                 self.assertNotIn("新しいレイヤーとして重なります", said)
+                w.canvas.undo()                              # 1 回目は描く前に作った白紙（decisions.md 2026-12-05、test_new_draw_blank の AiModeTest）
+                self.assertEqual([ly.name for ly in w.canvas.layers], ["背景", "レイヤー 1"])
                 w.canvas.undo()
-                self.assertEqual([ly.name for ly in w.canvas.layers], before)                     # 元に戻すで戻る
+                self.assertEqual([ly.name for ly in w.canvas.layers], before)                     # 2 回目で前の絵に戻る
 
                 n = len(w.canvas.layers)                     # ラフから描いた絵は、元の絵を残して一番上に足す
                 w.mode.setCurrentIndex(1)
