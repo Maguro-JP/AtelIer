@@ -10,6 +10,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from atelier.ai.engine import Studio  # noqa: E402
 from PySide6.QtCore import Qt  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def window(d):

@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 from PIL import Image  # noqa: E402
 
 from atelier.ai import finishers  # noqa: E402
+from tests import model_parts  # noqa: E402
 
 SAMPLE = ROOT / "tests" / "fixtures" / "yukionna.png"
 TINY = "hf-internal-testing/tiny-stable-diffusion-xl-pipe"
@@ -460,7 +461,8 @@ def tiny_painter():
 
 
 def tiny_ready():
-    if not has("torch", "diffusers"):
+    # 本物の部品で見る。空の部品（tests/stubs）を置いた試験から呼ばれたときに「ある」と読むと、模型を取りに行って本物の描き手で落ちる
+    if not model_parts.have_real():
         return False
     try:
         from huggingface_hub import snapshot_download

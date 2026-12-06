@@ -27,6 +27,11 @@ from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
 from tests.test_editing import app  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def blobs(w=160, h=120):
@@ -244,9 +249,14 @@ class WindowTest(WindowBase):
         c.redpen.set_text(1, "青を緑に")
         w.mode.setCurrentIndex(2)
         w.entry.setText("青を緑に")
-        with mock.patch.object(w, "_keep_original", lambda text: text):
-            w.send()
-        self.wait(w)
+        # この試験は「印の中だけが変わる」を見る物。偽の描き手の平らな塗りは本物の崩れ判定では崩れ（縁の段差）になり、
+        # 責任判定で直す前に戻される（2026-12-03 の裁定）ため、ここでは崩れ判定を切り離す（tests/test_redpenfix.py と同じ）。
+        # 戻しの挙動そのものは tests/test_fix_responsibility.py が見る
+        import atelier.ai.engine as eng
+        with mock.patch.object(eng, "flaws", lambda *a, **k: []):   # 直しは裏の糸で走るので、終わるまで切り離したままにする
+            with mock.patch.object(w, "_keep_original", lambda text: text):
+                w.send()
+            self.wait(w)
         self.assertIsNone(w.thread, "直しが終わらない")
         after = np.asarray(qimage_to_pil(c.flatten()).convert("RGB"), np.int16)
         diff = np.abs(after - before).sum(-1) > 0
