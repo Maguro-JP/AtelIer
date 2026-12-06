@@ -239,6 +239,8 @@ class PlaceWordsTest(unittest.TestCase):
              "駅のホームに立つ少女": ["train station", "platform"], "公園のベンチに座る": ["park", "bench", "sitting"],
              "商店街を歩く少女": ["shopping street"], "工場": ["factory"], "病院の廊下": ["hospital", "hallway"],
              "神社の境内": ["shrine"], "図書館で本を読む": ["library", "book"], "海辺の少女": ["beach"], "学校": ["school"]}
+    # 表に訳の無い語。空のタグで黙って捨てず、読めなかった語として利用者に出す
+    LOST = {"神社の境内": ["境内"]}
 
     def test_places(self):
         from atelier.ai.engine import Words
@@ -248,7 +250,7 @@ class PlaceWordsTest(unittest.TestCase):
                 out = [t.strip() for t in w.to_prompt(text).split(",")]
                 for t in want:
                     self.assertIn(t, out, text)
-                self.assertEqual(w.untranslated, [], text)
+                self.assertEqual(w.untranslated, self.LOST.get(text, []), text)
 
     def test_fix_direction(self):
         from atelier.ai.engine import Words
