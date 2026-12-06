@@ -726,7 +726,11 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # 画材とレイヤーの直し（e04c7bd）で土台の検品の結果を持ち続けるようになり、下塗りの出口で土台を姿勢・頼んだ物の模型で
         # 読み直す 1 回ずつが無くなった（取り込む前は pose 7・request 8）。ラフ画とアタリの線はこの数を増やさない
         self.assertEqual(calls, {"body": 5, "hands": 4, "points": 5, "pose": 6, "request": 7})
-        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 4)
+        # 模型を呼ぶのは、土台の paint、ラフ画を鉛筆で 1 回だけ描き重ねる refine（B-144）、そのあとの 4 回の refine。
+        # ストロークにしたラフ画とアタリは、模型の呼び出しを足さない（B-144 の 1 回を除けば前の版の 4 回と同じ強さの順）
+        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
+        self.assertEqual((painter.rec[1]["prompt"], painter.rec[1]["strength"]), (f"{P}, {phases.ROUGH_WORDS}", phases.REFINE))
+        self.assertEqual([c["strength"] for c in painter.rec[2:]], [0.45, 0.45, 0.35, 0.52])
         nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
         self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")

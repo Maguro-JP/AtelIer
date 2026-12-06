@@ -132,6 +132,12 @@ class RoughPencilTest(unittest.TestCase):
         self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
         self.assertNotEqual(first.convert("RGB").tobytes(), Image.new("RGB", first.size, (150, 150, 150)).tobytes())
         self.assertTrue(bases, "土台から抜いたラフを作っていない")
+        # 後の工程に持ち回す内部の下描きは、採らなかった灰色の絵ではなく抜いたラフ（次の描き重ねの土台が抜いたラフそのもの）
+        grey = Image.new("RGB", bases[0].size, (150, 150, 150)).tobytes()
+        later = [c for c in painter.trace if c[0] == "refine"][1:]
+        self.assertTrue(later, "ラフ画のあとの描き重ねが無い")
+        self.assertFalse(any(c[4] == grey for c in later), "採らなかった灰色の絵を後の工程に持ち回している")
+        self.assertEqual(later[0][4], bases[0].convert("RGB").tobytes())
         self.assertTrue(any(t.startswith("ラフ画: ") for t in said), said)
         # アタリの下描きは、採らなかった描き重ね（同じ抜いたラフ・同じ言葉・同じ種・同じ強さ）をもう一度しない
         pencil = f"{PROMPT}, {phases.ROUGH_WORDS}"
