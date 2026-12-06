@@ -122,9 +122,13 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(refused("赤いマフラーの騎士の少年、雪の城の前"))
         self.assertFalse(refused("adult woman, nude"))
         self.assertTrue(refused("child, nude"))
+        # 判定は訳したあとの模型に渡る言葉に当てる。偽の訳（日本語を何でも 1girl, red scarf にする）では訳の対応を通らないので、表の訳で描く
+        from atelier.ai.engine import Words
         with TemporaryDirectory() as d:
+            painter = FakePainter()
             with self.assertRaises(ValueError):
-                Studio(FakeWords(), FakePainter(), Path(d)).draw("裸の子ども", 1)
+                Studio(Words(Path("")), painter, Path(d)).draw("裸の子ども", 1)
+            self.assertEqual(painter.calls, [])
 
     def test_english_passes_through(self):
         self.assertFalse(has_japanese("knight, snow"))
