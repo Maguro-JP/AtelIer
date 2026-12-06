@@ -360,7 +360,12 @@ def _drop_inner_hands(out: dict) -> dict:
     """v8: 崩れと言った枠のうち、面積の INNER_MOST 以上がほかの大きい枠に入る物（同じ手の指 1 本・付け根だけを拾った枠）を外す。
     固定の見本の手ではない物 13 本のうち 7 本は、本物の手の中の一部を別の枠として拾った物で、手の読み方では減らなかった。
     外した枠をさらにほかの枠の入れ物にはしない（外した枠は読まれないので、ほかの手の読みの代わりにならない）。
-    大きい枠から順に見る。崩れ無しの枠と、大きい枠に入らない枠は外さない"""
+    入れ物にするのは、自分も崩れと言った枠だけ。崩れ無しの枠を入れ物にすると、その場所の崩れの行が全部消え、隣り合う 2 本の
+    手の片方が崩れていたときに見逃しになる（Actions の見本の回で、崩れ無しの大きい枠に入っていた枠が 2 つ外れていた）。
+    入れ物が崩れのままなので、絵の判定は崩れのまま残る。外した枠の訳は inner_bad に残す。
+    大きい枠から順に見る。崩れ無しの枠と、大きい枠に入らない枠は外さない。
+    INNER_MOST は下の境に接している: 決める用の x14 では、崩れた手の枠の面積の 0.585 が別の崩れた手の枠に入っており、
+    0.55 以下にするとその手を見逃す（入れ物も崩れなので絵は崩れのままだが、枠ごとの数では見逃し）"""
     if getattr(_hands(), "_ver", lambda: 0)() < 8 or len(out.get("hands") or []) < 2:
         return out
 
@@ -373,18 +378,22 @@ def _drop_inner_hands(out: dict) -> dict:
 
     hs = out["hands"]
     order = sorted(range(len(hs)), key=lambda k: -area(hs[k]["box"]))
-    drop = set()
+    drop = {}   # 外す枠 → 入れ物の枠
     for k in order:
         if not hs[k].get("bad"):
             continue
-        if any(o != k and o not in drop and area(hs[o]["box"]) > area(hs[k]["box"]) and inside(hs[k]["box"], hs[o]["box"]) >= INNER_MOST
-               for o in range(len(hs))):
-            drop.add(k)
+        host = next((o for o in order if o != k and o not in drop and hs[o].get("bad") and area(hs[o]["box"]) > area(hs[k]["box"])
+                     and inside(hs[k]["box"], hs[o]["box"]) >= INNER_MOST), None)
+        if host is not None:
+            drop[k] = host
     if drop:
         nos = {hs[k].get("no") for k in drop}
         out["hands"] = [h for k, h in enumerate(hs) if k not in drop]
-        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {n}:") for n in nos if n is not None)]
+        gone = [b for b in out["bad"] if any(str(b).startswith(f"手 {n}:") for n in nos if n is not None)]
+        out["bad"] = [b for b in out["bad"] if b not in gone]
         out["inner_hands"] = sorted(hs[k]["box"] for k in drop)
+        out["inner_bad"] = [f"{b}（手 {hs[drop[k]].get('no')} の枠の中）" for k in drop for b in gone
+                            if str(b).startswith(f"手 {hs[k].get('no')}:")]
     return out
 
 
