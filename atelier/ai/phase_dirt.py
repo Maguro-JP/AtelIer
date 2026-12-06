@@ -66,6 +66,38 @@ def speck_mask(image):
     return keep[lab] & weak, int(keep.sum())
 
 
+def restore_new_specks(before, after, mask=None):
+    """門の物差し（speck_mask）で、後の絵に新しく出た孤立した印（前の絵の印に重ならない塊）の画素だけを、前の絵の画素に戻す。
+    mask を渡すと、その囲みの中だけを戻す（囲みの外には触れない）。戻す物が無い・測れないときは after をそのまま返す。
+    門が「斑点が増えた」で戻した直しに使う。差で数える見張りの物差し（phase_tools.restore_new_marks）は、門の 1 枚ずつの
+    物差しと別物で、門の斑点を戻しきれない"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    if before is None or after is None or before is after or before.size != after.size:
+        return after
+    try:
+        ma, na = speck_mask(after)
+        mb, _nb = speck_mask(before)
+    except Exception:   # noqa: BLE001  測れない絵は戻さない
+        return after
+    if not na:
+        return after
+    k = 2 * SPECK_NEAR + 1
+    lab, n = ndimage.label(ndimage.binary_dilation(ma, structure=np.ones((k, k), bool)), structure=np.ones((3, 3), bool))
+    old = np.unique(lab[ndimage.binary_dilation(mb, iterations=1)])
+    new = ma & ~np.isin(lab, old[old > 0])
+    if mask is not None:
+        new &= np.asarray(mask.convert("L")) > 127
+    if not new.any():
+        return after
+    # 印の画素だけを戻すと、7x7 の中央値との差が縁に残って同じ印に数えられるので、塊を 1 画素広げて戻す
+    new = ndimage.binary_dilation(new, iterations=1)
+    if mask is not None:
+        new &= np.asarray(mask.convert("L")) > 127
+    return Image.composite(before.convert("RGB"), after.convert("RGB"), Image.fromarray(np.uint8(new) * 255))
+
+
 def dirt(image) -> dict:
     """1 枚の絵の汚れを測る。同じ絵なら同じ値で、線の絵でも色の絵でも測れる。
     specks: 孤立した小さな印の数（斑点、ブツブツ、粒、破線の欠片）
