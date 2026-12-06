@@ -153,7 +153,7 @@ def stray_hands(im, least: float = 0.8) -> list[list[int]]:
             continue
         box, ang = b.split(":")
         x0, y0, x1, y1 = (int(v) for v in box.split(","))
-        m, _bad, _ = hands.measure(hands.best_crop(im, (x0, y0, x1, y1), float(ang)))
+        m, _bad, _ = handcheck.read_hand(hands, im, (x0, y0, x1, y1), ang)   # 手の検品と同じ読み方で測る
         if m.get("presence", 0) >= least:
             out.append([x0, y0, x1, y1])
     return out

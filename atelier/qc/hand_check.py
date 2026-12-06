@@ -85,6 +85,17 @@ def parts_of(im):
     return _PARTS[key]
 
 
+def read_hand(hands, im, box, ang):
+    """1 つの手の枠を測る（hands.measure の返り値と同じ (m, bad, 重ねた絵)）。手を測る経路（手の検品、体の検品の
+    手首から離れた手、綺麗にする加工の手の見張り）は、どれもここを通す。経路ごとに一番手らしい切り出し 1 つを直に測る形と
+    読み直し（hands.read）を使う形が混ざり、同じ手でも経路で判定が違った。読み直しの無い前の読み手では、今まで通り
+    一番手らしい切り出しを測る"""
+    box = tuple(int(v) for v in box)
+    if hasattr(hands, "read"):
+        return hands.read(im, box, float(ang))
+    return hands.measure(hands.best_crop(im, box, float(ang)))
+
+
 def find_hands(hands, im, keep: bool = True):
     """絵全体と、重ねて切った区画（一辺 = 短い辺の 6 割）の両方で手のひらを探す。
     手のひらを探す模型は絵を 192 画素に縮めて読むので、全身の絵では手が数画素になり、
@@ -333,10 +344,7 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
         x0, y0, x1, y1 = (int(v) for v in box.split(","))
         # 枠の大きさと向きを少しずつ変え、手らしさの最も高い切り出しで測る（枠のままでは指先が切れ、指を数えられなかった）。
         # 崩れが出たら、ほかの手らしい切り出しで測り直す（hands.read。点が指からずれた 1 回の読みで崩れと言わない）
-        if hasattr(hands, "read"):
-            m, bad, _ = hands.read(im, (x0, y0, x1, y1), float(ang))
-        else:
-            m, bad, _ = hands.measure(hands.best_crop(im, (x0, y0, x1, y1), float(ang)))
+        m, bad, _ = read_hand(hands, im, (x0, y0, x1, y1), ang)
         seen = not any(str(x).startswith("読めない") for x in bad)
         out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen})
         out["readable"] = out["readable"] or seen
