@@ -84,8 +84,10 @@ class AdherenceBenchPath(unittest.TestCase):
             with self.subTest(repo=repo), mock.patch.object(learning, "EXPLORE", 0.0):
                 app = self._app(repo)
                 bench = self._bench([TEXT], repo.replace("/", "_"), repo)[0]
-                # 試験が空振りしていないこと: 3 つとも、模型に渡る言葉を変えている
-                self.assertTrue(app["prompt"].startswith(HARD + ","), app["prompt"])   # 学びの並べ替え
+                # 試験が空振りしていないこと: 構図の言葉と禁止ワードが、模型に渡る言葉を変えている
+                # 学んだ記録では並べ替えない（頼みの言葉は書かれた順のまま渡す）。HARD は前に出ない
+                self.assertIn(HARD, app["prompt"])
+                self.assertFalse(app["prompt"].startswith(HARD + ","), app["prompt"])
                 self.assertIn(comp, app["prompt"])                                      # 構図の言葉（模型の頼み方の形で）
                 self.assertEqual(app["negative"], "hat")                                # 「帽子なし」の禁止ワード
                 self.assertEqual((bench["prompt"], bench["negative"], bench["seed"]),

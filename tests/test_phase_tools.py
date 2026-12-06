@@ -146,7 +146,9 @@ class CleanPhaseTest(unittest.TestCase):
         _got, p, _s, _said = run(P)
         calls = brief(p.rec)
         added = [c for c in calls if c not in BEFORE_PLAIN]
-        self.assertEqual(added, [("refine", f"{P}, {phases.GPEN_WORDS}", 7, 20, phases.SHINE)])
+        # 清書の G ペンの 1 回と、ディテールの描き足しの 1 回（頼みの言葉だけで描き足す）
+        self.assertEqual(added, [("refine", f"{P}, {phases.GPEN_WORDS}", 7, 20, phases.SHINE),
+                                 ("refine", P, 7, 20, phases.SHINE)])
         rough = BEFORE_PLAIN[1]   # ラフ画の描き重ねは、アタリの下描きと同じ呼び方になる
         self.assertEqual([c for c in calls if c not in added], BEFORE_PLAIN[:1] + [rough] + BEFORE_PLAIN[1:])
         _got, p2, _s2, _said2 = run(L)
