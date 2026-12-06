@@ -1,6 +1,6 @@
-"""棚卸し検品: サムネイル段階では数えて記録するだけでなく、件数と名前を知らせ文でも言う。
+"""棚卸し検品: ラフ画段階では数えて記録するだけでなく、件数と名前を知らせ文でも言う。
 
-0.1.106 の方針は「サムネイル段階では数えて記録のみ、判断と直しはアタリから」。
+0.1.106 の方針は「ラフ画段階では数えて記録のみ、判断と直しはアタリから」。
 禁じられているのは崩れに数えることと描き直すことで、知らせることは含まれない。
 監査班の実装は件数と名前を知らせ文でも出していた（黙って通さない）が、現行 main は
 numbers に数を残すだけで知らせ文が出ず、見つけた頼んでいない物が利用者に
@@ -35,17 +35,17 @@ def inventory_checks():
 
 class InventoryAnnounceTest(unittest.TestCase):
     def test_count_and_names_are_said_at_thumbnail(self):
-        """サムネイル段階で、棚卸しの件数と名前が知らせ文に出る（描き直しはしない）"""
+        """ラフ画段階で、棚卸しの件数と名前が知らせ文に出る（描き直しはしない）"""
         _got, said, _kept = run(BasePainter(), inventory_checks())
         self.assertTrue(
             any("棚卸し" in s and "chair" in s and "1 件" in s for s in said), said)
         self.assertFalse(
-            [m for m in said if "サムネイルを描き直します" in m], said)   # 棚卸しだけでは描き直さない
+            [m for m in said if "ラフ画を描き直します" in m], said)   # 棚卸しだけでは描き直さない
 
     def test_count_is_recorded_and_judged_at_atari(self):
         """数は記録に残り、崩れとして扱うのはアタリから（従来の固定の再確認）"""
         got, _said, _kept = run(BasePainter(), inventory_checks())
-        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertEqual(thumb["numbers"].get("inventory"), 1, thumb["numbers"])
         atari = next(r for r in got["phases"] if r["phase"] == "アタリ")
         self.assertTrue(any("chair" in f for f in atari["found"]), atari["found"])
@@ -54,7 +54,7 @@ class InventoryAnnounceTest(unittest.TestCase):
         """土台の形を見ない経路でも、数えた件数は記録に残り、知らせ文も出る"""
         with mock.patch.object(phases, "THUMB_SHAPE", False):
             got, said, _kept = run(BasePainter(), inventory_checks())
-        thumb = next(r for r in got["history"] if r["phase"] == "サムネイル")
+        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertEqual(thumb["numbers"].get("inventory"), 1, thumb["numbers"])
         self.assertTrue(
             any("棚卸し" in s and "chair" in s and "1 件" in s for s in said), said)

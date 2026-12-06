@@ -121,7 +121,7 @@ _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
 
 def setUpModule():
-    _THUMB.start()   # サムネイルの土台の形の試験は他所で見る。ここでは仕上げの直しだけを見る
+    _THUMB.start()   # ラフ画の土台の形の試験は他所で見る。ここでは仕上げの直しだけを見る
 
 
 def tearDownModule():

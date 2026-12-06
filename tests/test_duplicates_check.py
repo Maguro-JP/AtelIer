@@ -109,7 +109,7 @@ class DuplicatesCheckTest(unittest.TestCase):
         self.assertEqual(phases._duplicates(res), ["物の重複: dual wielding"])
         self.assertEqual(items.item_of("物の重複: dual wielding"), "物の重複")
         self.assertIn("物の重複", items.SHAPE_ITEMS)   # 線画以降は直さず残った崩れにする側
-        self.assertIn("物の重複", items.PHASE_ITEMS[1])   # サムネイルで測る
+        self.assertIn("物の重複", items.PHASE_ITEMS[1])   # ラフ画で測る
         self.assertIn("物の重複", items.PHASE_ITEMS[2])   # アタリで測って直す
 
 

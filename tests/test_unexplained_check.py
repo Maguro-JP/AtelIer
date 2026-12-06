@@ -6,7 +6,7 @@
 （available が False で、崩れにはしない）。
 扱い: この検品は腕と胴の間の背景のような、描けている所も拾う（誤検出が多い）。誤った検品は正しい絵を
 描き直させて壊す不具合なので、測り方が直るまでは崩れに数えず、直しにも使わない。体の検品の結果に
-記録し、サムネイルとアタリで件数を知らせるだけにする（サムネイルで落としまくって進めないのは改悪。
+記録し、ラフ画とアタリで件数を知らせるだけにする（ラフ画で落としまくって進めないのは改悪。
 直しは間違えた線だけを消し、広く消さない。枠を四角ごと周りの色で埋めると、抱えた持ち物や腕の縁まで消えた）。
 正直な限界: 人物の輪郭の外へ突き出た物や背景と地続きの物は、背景とつながるので拾えない"""
 import os
@@ -116,7 +116,7 @@ class SanityRecordTest(unittest.TestCase):
 
 
 DOT = [14, 40, 24, 52]   # 説明の付かない物の役の黒い塊。人物の体の左の縁に付けて置く
-# （体から離した所に置くと「体から離れている物」の崩れでサムネイルが描き直され、この検品の扱いを見分けられない）
+# （体から離した所に置くと「体から離れている物」の崩れでラフ画が描き直され、この検品の扱いを見分けられない）
 
 
 class DotPainter(tp.Painter):
@@ -157,15 +157,15 @@ def sanity_checks(pocket: bool):
 
 
 class ReportOnlyWiringTest(unittest.TestCase):
-    """説明の付かない領域は、記録して知らせるだけにする。崩れに数えず、サムネイルを描き直さず、
+    """説明の付かない領域は、記録して知らせるだけにする。崩れに数えず、ラフ画を描き直さず、
     アタリで枠を周りの色で埋めない（囲んだ物や腕の縁まで消して、物が変わった）"""
 
     def test_item_is_recorded_not_judged(self):
         self.assertEqual(items.item_of("説明の付かない領域がある（1 か所）"), "説明の付かない物")
         self.assertIn("説明の付かない物", phases.REPORT_ONLY)   # 崩れの言葉がどこから届いても、直さずに知らせて残す
-        self.assertNotIn("説明の付かない物", items.PHASE_ITEMS[1])   # サムネイルでは判定しない
+        self.assertNotIn("説明の付かない物", items.PHASE_ITEMS[1])   # ラフ画では判定しない
         self.assertNotIn("説明の付かない物", items.PHASE_ITEMS[2])   # アタリでも判定しない（測り方が直るまで）
-        self.assertNotIn("説明の付かない物", items.SHAPE_ITEMS)   # 形の項目にしない（サムネイルと土台からの描き直しに乗せない）
+        self.assertNotIn("説明の付かない物", items.SHAPE_ITEMS)   # 形の項目にしない（ラフ画と土台からの描き直しに乗せない）
         self.assertNotIn("fill_unexplained", phases.PURE_OPS)   # 枠を四角ごと周りの色で埋める直しは持たない
 
     def draw(self, C, painter=None):
@@ -186,11 +186,11 @@ class ReportOnlyWiringTest(unittest.TestCase):
         self.assertFalse(any("説明の付かない" in f for f in found["left"]), found["left"])   # 崩れとして残さない
 
     def test_regions_do_not_redraw_the_thumbnail(self):
-        # サムネイルの段階の検品で落としまくって進めないのは改悪。説明の付かない領域ではサムネイルを描き直さない
+        # ラフ画の段階の検品で落としまくって進めないのは改悪。説明の付かない領域ではラフ画を描き直さない
         _got, said = self.draw(sanity_checks(pocket=True), painter=DotPainter())
         _got2, said_clean = self.draw(sanity_checks(pocket=False), painter=DotPainter())
-        thumbs = [m for m in said if m.startswith("サムネイルを直接描きました")]
-        self.assertEqual(len(thumbs), len([m for m in said_clean if m.startswith("サムネイルを直接描きました")]), thumbs)
+        thumbs = [m for m in said if m.startswith("ラフ画を直接描きました")]
+        self.assertEqual(len(thumbs), len([m for m in said_clean if m.startswith("ラフ画を直接描きました")]), thumbs)
         self.assertEqual(len(thumbs), 1, thumbs)
 
     def test_flaw_wording_is_left_and_never_mended(self):

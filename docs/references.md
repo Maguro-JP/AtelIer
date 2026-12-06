@@ -85,6 +85,18 @@ OpenRAIL-M は、生成物の利用を認め、違法・有害な用途を禁じ
 - パルミー「人体の比率から身体のイラストを描こう」 https://www.palmie.jp/lessons/287 （手首は股の高さ、肘・膝は中点、手は前腕の約半分）
 - アタムアカデミー 6 頭身・8 頭身の描き方 https://atam-academy.com/blog/49102/ https://atam-academy.com/blog/49121/ （6 頭身は 1：2：3、8 頭身は 1：3：4）
 - メディバン「年齢別キャラの描きわけ」 https://medibangpaint.com/use/2020/12/how-to-draw-a-character-at-different-ages-2/ （中学生 5.5〜6、高校生 6〜7）
+## ラフ画とアタリ（`docs/knowledge/tech/rough-and-atari.md`、2026-12-05 に確認）
+
+- 技術評論社『デジタルイラスト「塗り」の教科書』見本 https://gihyo.jp/assets/files/book/2023/978-4-297-13561-4/9784297135614-01.pdf （下描き・ラフ、線画、下塗りの順。ラフは粗い線の下描き）
+- 技術評論社『今日からはじめる CLIP STUDIO PAINT イラスト入門』見本 https://gihyo.jp/assets/files/book/2023/978-4-297-13659-8/9784297136598-01.pdf （下描き、線画、塗り、仕上げの流れ）
+- 技術評論社『「棒人間」からはじめる キャラの描き方 超入門』見本 https://gihyo.jp/assets/files/book/2022/978-4-297-12834-0/9784297128340-01.pdf （頭の楕円と十字、背骨、肩と腰の線、関節の丸、頭部を単位にした長さ）
+- CLIP STUDIO「人体デッサンのポイントを学ぼう！」 https://www.clipstudio.net/oekaki/archives/153345 （頭身の区切りと関節の位置）
+- CLIP STUDIO「デジ絵の用語集」 https://www.clipstudio.net/oekaki/archives/150986 、「パース入門講座」 https://www.clipstudio.net/oekaki/archives/152885 、「背景萌え！アイレベル編」 https://www.clipstudio.net/oekaki/archives/161795 、「コンセプト＆ラフ工程」 https://www.clipstudio.net/oekaki/archives/151027
+- CLIP STUDIO TIPS 人物からパース定規を決める https://tips.clip-studio.com/en-us/articles/4451 、レイヤーカラー https://tips.clip-studio.com/en-us/articles/8288
+- MediBang Paint ラフの描き方 https://medibangpaint.com/en/use/2021/04/how-to-draw-a-rough-sketch-1-for-smartphone 、全身のラフ https://medibangpaint.com/en/use/2021/03/how-to-draw-a-rough-sketch-of-the-whole-body
+- making comics「Elements: Gesture」 https://makingcomics.com/2014/02/22/elements-gesture/ （動きの線から大きな塊へ）
+- Wikipedia「Cleanup (animation)」 https://en.wikipedia.org/wiki/Cleanup_(animation) 、Lothlenan「Why Is Everyone Using Blue Pencils?? Part 1」 https://lothlenan.squarespace.com/tutorialsblog/2021/5/2/why-is-everyone-using-blue-pencils-part-1 （水色の鉛筆の理由）
+
 ## 体の目印・影・姿勢（`docs/knowledge/learning/body-pro-references.md`）
 
 - Andrew Loomis『Figure Drawing for All It's Worth』（1943）

@@ -45,7 +45,10 @@ class AiResultsMixin:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and interim:
                 # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
-                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）
+                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
+                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
+                if self.settings.get("result_place") != "別ファイル":
+                    self._put_pro_final(path, replace=False)
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
             elif first:
@@ -53,8 +56,10 @@ class AiResultsMixin:
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
                 # 検品を通ったとは出さない（名前に書き、残った崩れは会話に出して判断を利用者に渡す）
                 self.activity.status("キャンバスに置いています")
-                self.place(path, note="（検品を通っていない）" if self._phases_undone() else "")
-                self._put_phases()
+                undone = self._phases_undone()
+                self.place(path, note="（検品を通っていない）" if undone else "")
+                # Pro のレイヤーに置いた回はレイヤーの名前に印を付けられないので、検品を通っていない絵は隠したレイヤーにも置いて見分ける
+                self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         if not interim:
@@ -106,12 +111,18 @@ class AiResultsMixin:
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
+        overlay = image
         if name in NO_PREVIEW:
-            # 目的・サムネイル・アタリの絵は描いている途中に見せない決まり（土台と土台から出た絵は画面に出さない）。
-            # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
-            image = None
-        if image is not None:
-            self.canvas.show_overlay(qimage_from_pil(image))
+            # 目的の確かめで渡る絵は土台（色の付いた一発の絵）で、見せない決まりの物。絵を出さず、記録の文だけで選んでもらう
+            image = overlay = None
+        elif name in ("ラフ画", "アタリ") and image is not None:
+            # アタリも絵を出す（v0.1.0〜v0.1.82 は出していた。ffbacce で消していた）。渡る絵（st["image"]）は鉛筆の下描きで、
+            # 白い紙ごとの絵。そのまま重ねると、ラフ画とアタリ（色鉛筆の線）のレイヤーが白い紙で隠れる。
+            # ラフ画も同じで、渡る絵は模型が描き重ねた色の残る絵。そのまま重ねると、鉛筆のラフ画のレイヤー（色の無い線）が
+            # 色付きの絵と白い紙で隠れた。窓の絵もキャンバスも、描いている時と同じレイヤーの形で見せる（_atari_view）
+            image, overlay = self._atari_view(image, name)
+        if overlay is not None:
+            self.canvas.show_overlay(qimage_from_pil(overlay))
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
@@ -143,6 +154,30 @@ class AiResultsMixin:
             return ("words", add) if ok and add.strip() else "go"
         return "go"
 
+    def _atari_view(self, draft, kind: str = "アタリ"):
+        """ラフ画・アタリの確かめで見せる絵（確かめる窓の絵, キャンバスに重ねる絵）。
+        この回のその工程のレイヤー（ラフ画は鉛筆の線、アタリは色鉛筆の線）があれば、今のレイヤーの見え方をそのまま窓に出し、
+        キャンバスには何も重ねない（レイヤーがもう見えている。筆が描いている途中なら筆の見せ方を邪魔しない）。
+        レイヤーが無い回（Pro のレイヤーを作る前の版の途中保存から続けた回など）は、渡った絵を線だけ
+        （紙を透明に。ラフ画は鉛筆なので色も抜き、アタリは色を残す。レイヤーと同じ line_layer）にして今のキャンバスの上に重ねる。
+        白い紙で下を隠さない"""
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        canvas = self.canvas
+        live = self._pro_live() if hasattr(self, "_pro_live") else {}
+        if kind in live:
+            return qimage_to_pil(canvas.flatten()).convert("RGB"), None
+        below = qimage_to_pil(canvas.flatten()).convert("RGBA") if canvas.layers else None
+        size = below.size if below is not None else draft.size
+        if below is None:
+            from PIL import Image
+            below = Image.new("RGBA", size, "white")
+        lines = pro.line_layer(pro.fit(draft, size), mono=kind in pro.PENCIL_KINDS)
+        view = below.copy()
+        view.alpha_composite(lines)
+        view = view.convert("RGB")
+        return view, view
+
     def offer_phase_ways(self, ask: dict):
         """Pro モードが崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。
         窓は閉じずに置く（赤ペンで囲む間もキャンバスを触れるように、ほかの操作を塞がない）"""
@@ -158,7 +193,7 @@ class AiResultsMixin:
         row = QHBoxLayout()
         tips = {"赤ペンで囲んで直す": "直したい所を赤ペンで囲み、指示の欄の「確定」を押すと、囲んだ中だけを直して続きから進めます",
                 "言葉を足して直す": "足す言葉を書くと、訳して模型に渡し、この工程の崩れの所を直して続けます",
-                "構図から描き直す": "サムネイル（構図）の工程から、種を変えて描き直します",
+                "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
                 "このまま進む": "残った崩れを記録に残して、次の工程へ進みます"}
         for name in ask.get("choices") or list(tips):
             b = QPushButton(name, box)
@@ -296,33 +331,53 @@ class AiResultsMixin:
             head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
+        hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
-                if not self._work_layer_shown():
+                shown = self._work_layer_shown()
+                # 筆で描いてきた Pro のレイヤーがあれば、止めた瞬間の見え方のまま残す。筆は動かさない。
+                # 元に戻すの手は新しく積まず、この回の初めの 1 手にまとめる（_put_pro_final の stopped）。隠したレイヤーもその 1 手で外れる。
+                # そろえる絵はラフ画・アタリより後の工程の最後の絵（canvas_image）。ラフ画・アタリの絵は線のレイヤーの線そのものなので、
+                # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
+                pic = got.get("canvas_image") or got["image"]
+                if self.settings.get("result_place") != "別ファイル":
+                    self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
+                if not shown:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
                     self.canvas.snapshot_all()
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                                             # 累計がまだ 0 の回（ラフ画の描き重ねを待つ間に止めた）は「工程 0」と出さず、今の工程の番号を出す
+                                             + [(f"止めた所までの絵（工程 {total or got.get('no') or 1}「{got.get('phase', '')}」）", got["image"])])
+                hid = True
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         self._keep_stopped(got, studio)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
-        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note()
+        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 
     def _work_layer_shown(self) -> bool:
-        """Pro モードで描けた工程の絵を置いた作業用のレイヤーが、今のキャンバスにあるか"""
+        """Pro モードで描けた工程の絵を置いたレイヤー（工程ごとの Pro のレイヤーか、前の版の作業用のレイヤー）が、今のキャンバスにあるか"""
+        if hasattr(self, "_pro_live") and self._pro_live():
+            return True
         return getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers
 
-    def _work_note(self) -> str:
-        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
-        if self._work_layer_shown():
+    def _work_note(self, hidden: bool = True) -> str:
+        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う。
+        hidden=False は隠したレイヤーを置かなかった回（1 枚目の絵が描ける前に止めた）。置いていないレイヤーを指さない"""
+        live = self._pro_live() if hasattr(self, "_pro_live") else {}
+        if live:
+            names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
+            return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
+        if getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers:
             return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
+        if not hidden:
+            return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
     def _keep_stopped(self, got: dict, studio):
@@ -783,6 +838,7 @@ class AiResultsMixin:
         self.activity.begin(label, kind)
         self._dismiss_pick()
         self.batch, self.batch_items, self.job_kind = [], [], kind
+        self._pro_reset()   # 前の回の Pro のレイヤーに、この回の絵を入れない
         self.before_heavy(getattr(getattr(job, "studio", None), "painter", None))
         self.thread = QThread()
         self.job = self._worker = job

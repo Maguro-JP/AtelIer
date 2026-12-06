@@ -2,8 +2,8 @@
 
 この検品は腕と胴の間の背景のような描けている所も拾うので、測り方が直るまでは崩れに数えず、
 直しにも使わない（tests/test_unexplained_check.py が見る）。それでも見つけた物を黙って捨てると、
-本物の持ち物か背景かを利用者も後から確かめられない。サムネイルでは記録して知らせるだけにする
-（判定と直しをサムネイルでしないのは、棚卸しと同じ扱い）。アタリでも同じく記録して知らせる。
+本物の持ち物か背景かを利用者も後から確かめられない。ラフ画では記録して知らせるだけにする
+（判定と直しをラフ画でしないのは、棚卸しと同じ扱い）。アタリでも同じく記録して知らせる。
 """
 import os
 import sys
@@ -33,12 +33,12 @@ def run():
 class UnexplainedAnnounceTest(unittest.TestCase):
     def test_count_is_said_at_thumbnail_and_atari(self):
         _got, said = run()
-        for at in ("サムネイル", "アタリ"):
+        for at in ("ラフ画", "アタリ"):
             self.assertTrue(any(m.startswith(f"{at}: 説明の付かない領域が 1 か所") for m in said), (at, said))
 
     def test_count_is_recorded_at_thumbnail_and_atari(self):
         got, _said = run()
-        for at in ("サムネイル", "アタリ"):
+        for at in ("ラフ画", "アタリ"):
             row = next(r for r in got["history"] if r["phase"] == at and "unexplained" in (r.get("numbers") or {}))
             self.assertEqual(row["numbers"]["unexplained"], 1, (at, row["numbers"]))
 
