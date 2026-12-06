@@ -40,12 +40,14 @@ class FilesMixin:
 
             def work(_step):
                 prompt = to_prompt()
+                self._avoid_in_english(self.task.status.emit)   # 広げる描き直しも禁止ワードを読む（言葉の模型を使うので裏の糸で）
                 out = finishers.outpaint(base, left, top, right, bottom, painter=painter, prompt=prompt, seed=seed)
                 return self._save_out(out, path, dict(meta, prompt=prompt)), prompt
             self._run_task(work, lambda got: (self._place_outpaint(got[0], got[1], left, top, right, bottom, path),
                                               self._end("絵の外へ広げました")))
             return None
         prompt = to_prompt()
+        self._avoid_in_english(self.say)
         try:
             out = finishers.outpaint(base, left, top, right, bottom, painter=painter, prompt=prompt, seed=seed)
         except finishers.Unavailable as e:

@@ -136,6 +136,7 @@ class ModesAndLogosMixin:
         self.activity.begin("ロゴ・マークを描く", "ロゴ・スタンプ")
 
         def work(_step):
+            self._avoid_in_english(self.task.status.emit)   # ロゴも利用者の禁止ワードを読む（言葉の模型を使うので裏の糸で）
             mark = logo.draw_logo(painter, name, mood, colors, seed, words=words, say=self.task.status.emit)
             return logo.export_logo(mark, folder, text=name)
         self._run_task(work, lambda out: self._logo_done("ロゴを書き出しました", out))
