@@ -131,7 +131,7 @@ class OmakaseTest(WindowDraw, unittest.TestCase):
         from atelier.ai import choose, omakase
         bad = {"readable": True, "bad": ["手 1: 指が 6 本"], "regions": [], "detail": [], "notes": []}
         self.enterContext(mock.patch.object(choose, "installed_images", lambda: []))
-        self.enterContext(mock.patch.object(omakase, "_default_check", lambda image, prompt: dict(bad)))
+        self.enterContext(mock.patch.object(omakase, "_default_check", lambda image, prompt, **kw: dict(bad)))
         self.enterContext(mock.patch.object(Studio, "_two_stage_models", lambda self, *a, **k: None))
         d = Path(self.enterContext(TemporaryDirectory()))
         w = self.open(Studio(FakeWords(), FakePainter(), d))
