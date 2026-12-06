@@ -42,7 +42,7 @@ class CanvasMenuMixin:
             m.addAction("囲んだ所を直す", self.fix_marked).setEnabled(not self.thread)
         m.addAction(self.shared["inspect"])
         if c.redpen.marks:
-            m.addAction("赤ペンの印を消す", c.redpen.clear)
+            m.addAction("赤ペンの印を消す", c.redpen.remove_all)
         # 番号の丸の上で右クリックしたら、その印だけを直す・消す
         n = c.redpen.number_at(c.mapToScene(c.viewport().mapFromGlobal(gpos)), c.zoom()) if gpos is not None else 0
         if n:
@@ -57,8 +57,9 @@ class CanvasMenuMixin:
         m.addAction("言葉で指示…", self.open_text_instruction).setToolTip(
             "言葉を書いて、今の絵（囲みがあれば囲みの中）を直す・加工する・描くことができます。書いた言葉は登録できます")
         m.addSeparator()
-        can_undo = bool(c.undo_stack) or (c.tool == "redpen" and bool(c.redpen.marks))
-        can_redo = bool(c.redo_stack) or (c.tool == "redpen" and bool(c.redpen.undone))
+        # 印の操作も元に戻すの並びに入っているので、道具によらず数える（記録の無い印は赤ペンの道具のときだけ外せる）
+        can_undo = bool(c.undo_stack) or bool(c.redpen.ops) or (c.tool == "redpen" and bool(c.redpen.marks))
+        can_redo = bool(c.redo_stack) or bool(c.redpen.undone)
         for label, fn, ok, why in (("元に戻す（Ctrl+Z）", c.undo, can_undo, "戻す操作がありません"),
                                    ("やり直す（Ctrl+Y）", c.redo, can_redo, "やり直す操作がありません")):
             a = m.addAction(label, fn)

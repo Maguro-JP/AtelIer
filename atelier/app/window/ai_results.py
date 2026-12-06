@@ -429,6 +429,7 @@ class AiResultsMixin:
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
         placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
+        top = self.canvas.undo_stack[-1] if self.canvas.undo_stack else None   # 直しのレイヤーを置いたかを、絵の操作が増えたかで見る
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
@@ -439,22 +440,22 @@ class AiResultsMixin:
         finally:
             if self.settings.get("result_place") != "別ファイル":   # 別ファイルで開くときは、開く側がこの絵を読む
                 Path(path).unlink(missing_ok=True)   # 置いたあとは保存先にも残さない（絵はレイヤーの中にある）
-        # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる
+        # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる。
+        # 直しのレイヤーを置いたときは、置くことと印を消すことを 1 つの操作にする（元に戻す 1 回で直しのレイヤーが外れて印と指示が戻り、
+        # やり直す 1 回で両方が進む）。印を消すことを別の操作にすると、元に戻す 1 回では印だけが戻り、直しのレイヤーが残った。
+        # 置かなかったとき（別ファイルで開いた・置けなかった）は、印を消すことだけを 1 つの操作にする（前の絵の操作とつなげない）
+        placed = placed and bool(self.canvas.undo_stack) and self.canvas.undo_stack[-1] is not top
         only = getattr(self, "_fix_only", 0)
         pen = self.canvas.redpen
-        marks0 = len(pen.marks)
         if only:   # 印 1 つだけを直したときは、その印だけを消してほかの印を戻す
-            pen.remove(only)
+            pen.remove(only, join=placed)
             self._end_fix_only(removed=only)
         else:
-            # 直しに使った印（見えている印）だけを、後ろの番号から 1 つずつ消す。前は印の数だけ undo を呼んでいたが、
+            # 直しに使った印（見えている印）だけを、1 つの操作で消す。前は印の数だけ undo を呼んでいたが、
             # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
-            # 隠した印は直していないので、隠したまま残す
-            for i in reversed(pen.shown()):
-                pen.remove(i)
-        # 直しのレイヤーを置くことと印を消すことを、印の操作の並びに 1 つの操作として積む。直したあとの Ctrl+Z 1 回で、
-        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）
-        pen.end_fix(marks0 - len(pen.marks), placed)
+            # 隠した印は直していないので、隠したまま残す。1 つずつ remove すると元に戻すが印 1 つずつになり、
+            # 直しのレイヤーは最後まで外れなかった（remove_many は消した印をまとめて 1 つの操作として覚える）
+            pen.remove_many(pen.shown(), join=placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")

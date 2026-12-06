@@ -246,7 +246,7 @@ class LayerPanel(QWidget):
                 n = -item.data(ROLE_INDEX)
                 m.addAction(f"赤ペン {n} の指示を書き直す", lambda: self.list.editItem(item))
                 m.addAction(f"赤ペン {n} を消す", lambda: self.canvas.redpen.remove(n))
-                m.addAction("赤ペンの印を全部消す", self.canvas.redpen.clear)
+                m.addAction("赤ペンの印を全部消す", self.canvas.redpen.remove_all)
             else:
                 self.canvas.select(item.data(ROLE_INDEX))
                 S = self.shared

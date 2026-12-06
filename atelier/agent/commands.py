@@ -194,7 +194,7 @@ def _extend():
     COMMANDS.append(Command("redpen", "赤ペンにしました。直してほしい所を囲んでください", "switch to the red pen to mark areas for AI to fix",
                             _tool("redpen"), ("赤ペン",)))
     COMMANDS.append(Command("clear_marks", "赤ペンの印を消しました", "clear all red pen marks",
-                            lambda w, a: w.canvas.redpen.clear(), ("印を消", "赤ペンを消")))
+                            lambda w, a: w.canvas.redpen.remove_all(), ("印を消", "赤ペンを消")))
     COMMANDS.append(Command("mode_fix", "「直す」にしました。直す所を赤ペンで囲むか、四角で選んでください",
                             "fix only the marked or selected area", lambda w, a: w.mode.setCurrentIndex(2), ("直すモード", "部分だけ直")))
     COMMANDS.append(Command("upscale", "絵を 2 倍に拡大します", "upscale the picture to twice the size",
