@@ -232,15 +232,19 @@ def shape_read(a, lm):
     return out
 
 
+def _ring_mid(v):
+    rings = sorted(v.get("rings") or [])
+    return rings[len(rings) // 2] if rings else 0
+
+
 def five(f) -> bool:
-    """決める用で選んだ数え方（t+e）: 外形の距離の山が 5、かつ刈り込んだ骨組みの端点が 5"""
+    """3 つの数え方がそろって 5: 外形の距離の山、刈り込んだ骨組みの端点、円を横切る弧の数の真ん中の値。
+    山と端点の 2 つだけで 5 とみると、指をくっつけた手・指を写した手を 5 本と読むことがあった"""
     v = f.get("ws") or {}
-    return v.get("tips") == 5 and v.get("ends") == 5
+    return v.get("tips") == 5 and v.get("ends") == 5 and _ring_mid(v) == 5
 
 
 def many(f) -> bool:
-    """6 本以上と読んだか（外形の山か、円を横切る弧の数の真ん中の値が 6 以上）。本物の回の 6 本指の手を見逃さないための拒否"""
+    """6 本以上と読んだか（外形の山か、骨組みの端点か、円を横切る弧の数の真ん中の値が 6 以上）。6 本指の手を見逃さないための拒否"""
     v = f.get("ws") or {}
-    rings = sorted(v.get("rings") or [])
-    rmed = rings[len(rings) // 2] if rings else 0
-    return (v.get("tips") or 0) >= 6 or rmed >= 6
+    return (v.get("tips") or 0) >= 6 or (v.get("ends") or 0) >= 6 or _ring_mid(v) >= 6

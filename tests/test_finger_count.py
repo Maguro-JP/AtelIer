@@ -299,34 +299,55 @@ class ShapeReaderTest(unittest.TestCase):
     FIVE = {"ws": {"tips": 5, "rings": [5, 5, 5], "ends": 5}}
     SIX = {"ws": {"tips": 6, "rings": [6, 6, 5], "ends": 6}}
     FOUR = {"ws": {"tips": 4, "rings": [4, 4, 4], "ends": 4}}
+    UNCOUNTED = "指を数えられない（指が 2 本にしか見えない）"
 
-    def test_five_by_shape_clears_the_point_reading(self):
-        self.assertEqual(self._read(["指を数えられない（指が 2 本にしか見えない）"], [self.FOUR, self.FIVE]), [])
+    def test_five_in_every_crop_clears_the_point_reading(self):
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FIVE, self.FIVE]), [])
+
+    def test_one_crop_that_is_not_five_keeps_the_break(self):
+        """崩れた手でも、切り出しによっては手の形が 5 本に見える（指を消した・くっつけた手）。1 つでも 5 本でなければ残す"""
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FOUR, self.FIVE]), [self.UNCOUNTED])
+
+    def test_rings_must_agree(self):
+        """外形の山と骨組みの端点が 5 でも、円を横切る弧が 5 でなければ 5 本とみない（指をくっつけた手で、弧が 4 だった）"""
+        f = {"ws": {"tips": 5, "rings": [4, 4, 5], "ends": 5}}
+        self.assertEqual(self._read([self.UNCOUNTED], [f, f]), [self.UNCOUNTED])
 
     def test_six_in_any_crop_keeps_the_break(self):
         got = self._read(["指を数えられない（揺れる）"], [self.FIVE, self.SIX])
         self.assertEqual(got, ["指を数えられない（揺れる）"])
 
+    def test_six_skeleton_ends_keep_the_break(self):
+        """骨組みの端点が 6 本以上でも 6 本指の読みとして残す（指を写した手で、端点だけが 6 以上になった）"""
+        f = {"ws": {"tips": 5, "rings": [5, 5, 5], "ends": 7}}
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FIVE, f]), [self.UNCOUNTED])
+
     def test_no_five_keeps_the_break(self):
-        self.assertEqual(self._read(["thumb 0.5"], [self.FOUR, self.FOUR]), ["thumb 0.5"])
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FOUR, self.FOUR]), [self.UNCOUNTED])
 
     def test_unreadable_and_extra_fingers_are_never_cleared(self):
         for why in ("読めない: 手らしさ 0.3", "指が多い（親指の外に 5 本。4 本のはず）", "指の間に薄い指がある（1 本）"):
             self.assertEqual(self._read([why], [self.FIVE] * 3), [why])
 
+    def test_named_breaks_are_never_cleared(self):
+        """指が足りない・くっついている・長さ・手の色の文は、手の形が 5 本でも取り消さない（数えられない手だけを読み直す）"""
+        for bad in (["指が足りない（親指の外に 3 本。4 本のはず）"], ["指がくっついている（指 2 本分の幅の塊）"],
+                    ["thumb 0.5"], ["indexの手の色 0.0（0.85〜1.01）"], ["index 0.64（0.75〜1.5）", self.UNCOUNTED]):
+            self.assertEqual(self._read(bad, [self.FIVE] * 3), bad)
+
     def test_low_hand_likeness_crops_are_not_read(self):
         import hands
-        self.assertEqual(self._read(["thumb 0.5"], [self.FIVE], least=hands.SHAPE_LEAST - 0.1), ["thumb 0.5"])
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FIVE], least=hands.SHAPE_LEAST - 0.1), [self.UNCOUNTED])
 
     def test_line_art_crops_are_not_read(self):
         """線の絵の切り出しは手の形の読み手へ渡さない（線の絵では試していない）"""
         import hands
         from unittest import mock
         with mock.patch.object(hands, "is_line_art", lambda a: True):
-            self.assertEqual(self._read(["thumb 0.5"], [self.FIVE] * 3), ["thumb 0.5"])
+            self.assertEqual(self._read([self.UNCOUNTED], [self.FIVE] * 3), [self.UNCOUNTED])
 
     def test_old_rules_do_not_use_the_shape(self):
-        self.assertEqual(self._read(["thumb 0.5"], [self.FIVE] * 3, rules="v7"), ["thumb 0.5"])
+        self.assertEqual(self._read([self.UNCOUNTED], [self.FIVE] * 3, rules="v7"), [self.UNCOUNTED])
 
 
 @unittest.skipUnless(__import__("importlib").util.find_spec("skimage"), "scikit-image が無い")

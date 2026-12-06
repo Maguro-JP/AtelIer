@@ -309,13 +309,25 @@ class InnerHandFrameTest(unittest.TestCase):
 
     def test_dropped_frame_does_not_host_another(self):
         """外した枠を、さらに小さい枠の入れ物にしない（外した枠は読まれないので、ほかの手の読みの代わりにならない）"""
-        out = {"hands": [{"box": [0, 0, 100, 100], "bad": [], "seen": True, "no": 1},
+        out = {"hands": [{"box": [0, 0, 100, 100], "bad": ["z"], "seen": True, "no": 1},
                          {"box": [30, 30, 110, 110], "bad": ["x"], "seen": True, "no": 2},
                          {"box": [95, 95, 110, 110], "bad": ["y"], "seen": True, "no": 3}],
-               "bad": ["手 2: x", "手 3: y"]}
+               "bad": ["手 1: z", "手 2: x", "手 3: y"]}
         got = self._drop(out)
         self.assertEqual([h["no"] for h in got["hands"]], [1, 3])
-        self.assertEqual(got["bad"], ["手 3: y"])
+        self.assertEqual(got["bad"], ["手 1: z", "手 3: y"])
+        self.assertEqual(got["inner_bad"], ["手 2: x（手 1 の枠の中）"])   # 外した訳は残す
+
+    def test_clean_bigger_frame_does_not_host(self):
+        """崩れ無しの大きい枠には入れない。入れると、その場所の崩れの行が全部消え、隣り合う手の片方の崩れを見逃す。
+        読めない枠も指が多い枠も、崩れ無しの枠の中では崩れのまま残る"""
+        for why in ("手の形が読めない（指がくっついたか、ぼやけている）", "指が多い（親指の外に 5 本。4 本のはず）"):
+            out = {"hands": [{"box": [100, 100, 300, 300], "bad": [], "seen": True, "no": 1},
+                             {"box": [150, 120, 230, 200], "bad": [why], "seen": True, "no": 2}],
+                   "bad": [f"手 2: {why}"]}
+            got = self._drop(out)
+            self.assertEqual(len(got["hands"]), 2, why)
+            self.assertEqual(got["bad"], [f"手 2: {why}"], why)
 
 
 if __name__ == "__main__":
