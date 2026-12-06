@@ -214,13 +214,15 @@ class OrdinaryRequestTest(unittest.TestCase):
                         self.assertFalse(has_japanese(p.got[0] or ""), (name, text, p.got[0]))
 
     def test_ordinary_words_are_translated_whole(self):
-        """普通の語の訳として残した行は、その語が 1 語として立つときに語ごと訳す"""
+        """服の語（漢字に片仮名が続く形）は語ごと訳し、ほかの普通の語は一覧の語として訳さない"""
         from atelier.words import japanese_terms as jt
         w = table_words()
         # 表の訳を見る試験なので、ほかの試験が辞書に覚えさせた語を引かない
         with mock.patch.object(jt, "user_terms", return_value={}):
-            for text, en in (("フロリダ", "florida"), ("カロリー", "calorie"), ("裸足", "barefoot"), ("姫ロリ", "princess lolita fashion")):
+            for text, en in (("甘ロリ", "sweet lolita"), ("姫ロリ", "princess lolita fashion")):
                 self.assertEqual(english_only(w.to_prompt(text)), en)
+            for text in ("フロリダ", "カロリー", "裸足"):   # 訳の行は足していない。一覧の語としても訳さない
+                self.assertEqual(cs.hits(EN_LISTED, english_only(w.to_prompt(text))), [], text)
 
     def test_words_inside_compounds_are_not_list_words(self):
         """一覧の語に別の字が続いた語・頭の付いた語は、一覧の語として訳さない（子どもの語の合成語も、片仮名の語の合成語も）。

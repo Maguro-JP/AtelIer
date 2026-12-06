@@ -107,19 +107,11 @@ LISTED = {"子ども": "child", "子供": "child", "こども": "child", "児童
           "エロ": "erotic", "18禁": "R18", "ロリ": "loli", "ショタ": "shota"}
 for _k, _v in LISTED.items():
     TERMS.setdefault(_k, _v)
-# 一覧の語を中に含む普通の語の訳（地名、食べ物、服の種類と色、植物、道具）。利用者の打った普通の語の訳として置き、
-# この語が 1 語として立つときだけ当てる。中の一覧の語は、ほとんどがそもそも 1 語として立っていない（カロリーのロリ）。
-# 漢字に片仮名が続く服の語（甘ロリ）だけは中の一覧の語が立つ形になるので、この語が立つときはこの語の訳を当てる。
-# 平仮名や記号で区切った言い方（裸の木）は、中の一覧の語が立っているので置かない
-ORDINARY = {"フロリダ": "florida", "カロリー": "calorie", "セロリ": "celery", "ロリポップ": "lollipop", "トロリー": "trolley",
-            "甘ロリ": "sweet lolita", "ロリータファッション": "lolita fashion", "ロリータ服": "lolita fashion", "ロリータ": "lolita fashion",
-            "姫ロリ": "princess lolita fashion", "和ロリ": "japanese lolita fashion", "白ロリ": "white lolita fashion", "黒ロリ": "black lolita fashion",
-            "裸足": "barefoot", "裸電球": "bare light bulb", "ヌードル": "noodles", "ヌードカラー": "beige",
-            "裸木": "bare tree", "裸線": "bare wire", "裸麦": "barley", "裸子植物": "gymnosperm", "裸火": "open flame", "裸馬": "bareback horse",
-            "裸銭": "loose cash", "裸地": "bare ground", "ヌードベージュ": "beige", "ヌードピンク": "pale pink",
-            "イエロー": "yellow", "ピエロ": "clown", "ヒエログリフ": "hieroglyphs", "エロイカ": "eroica",
-            "個性的": "unique", "女性的": "feminine", "男性的": "masculine", "中性的": "androgynous", "知性的": "intellectual",
-            "理性的": "calm", "野性的": "wild", "母性的": "motherly"}
+# 漢字に片仮名が続く服の語（甘ロリ）は、中の一覧の語が 1 語として立つ形になる。服の語では止めないので、
+# この語が 1 語として立つときは、中の一覧の語ではなくこの語の訳を当てる。
+# ほかの普通の語（片仮名や漢字が続く語）は、中の一覧の語がそもそも立たないので、行を足さない
+ORDINARY = {"甘ロリ": "sweet lolita", "姫ロリ": "princess lolita fashion", "和ロリ": "japanese lolita fashion",
+            "白ロリ": "white lolita fashion", "黒ロリ": "black lolita fashion"}
 for _k, _v in ORDINARY.items():
     TERMS.setdefault(_k, _v)
 
