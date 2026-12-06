@@ -92,5 +92,41 @@ class DetachedPersonShapeTest(unittest.TestCase):
         self.assertEqual(got["count"], 1, got)
 
 
+class DetachedErasureRegionsTest(unittest.TestCase):
+    """線画の最初の一手の欠片消し（erase_detached）は、検品が人物の形で数えた枠（regions）の中の欠片だけを消す。
+    前は一番大きい線のつながりの枠の近さで欠片を探し直したので、人物の近くに欠片が 1 つ見つかると、
+    人物から遠い背景の手すりの欠片まで一緒に消した（帳簿 B-176）"""
+
+    PIECE = (480, 700, 488, 730)   # 人物の右 20 画素の小さい欠片（長い辺 30 画素）
+
+    def picture(self):
+        im = scene()
+        ImageDraw.Draw(im).rectangle(self.PIECE, fill=(20, 20, 20))
+        return im
+
+    def test_only_the_fragment_counted_near_the_person_is_erased(self):
+        im = self.picture()
+        got = pt.detached(im, person=person_mask())
+        self.assertEqual(got["count"], 1, got)
+        regions = [[list(b), "part"] for b in got["boxes"]]
+        mask = pt.detached_erasure_mask(im, regions=regions)
+        self.assertIsNotNone(mask)
+        a = np.asarray(mask) > 0
+        self.assertTrue(a[715, 484])        # 人物の近くの欠片は消す
+        self.assertFalse(a[895, 90])        # 人物から遠い手すりの欠片は消さない
+        self.assertFalse(a[600, 300])       # 人物の線は消さない
+
+    def test_regions_with_no_small_fragment_give_nothing(self):
+        """渡した枠の中に消せる欠片が無ければ None（直しの側は囲みの描き直しに切り替える）。枠の外の手すりは拾わない"""
+        im = scene()
+        self.assertIsNone(pt.detached_erasure_mask(im, regions=[[[480, 300, 520, 340], "part"]]))
+
+    def test_without_regions_keeps_the_lines_measure(self):
+        """枠を渡さないときは今の測り方のまま（手すりの欠片も消す対象になる）"""
+        a = np.asarray(pt.detached_erasure_mask(self.picture())) > 0
+        self.assertTrue(a[715, 484])
+        self.assertTrue(a[895, 90])
+
+
 if __name__ == "__main__":
     unittest.main()

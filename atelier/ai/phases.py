@@ -3144,7 +3144,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     how = s.get("how") or {}
                     op = how.get("op")
                     k = int(s.get("k", 0))
-                    if op == "erase_detached" and how.get("regions") and pt.detached_erasure_mask(cur) is None:
+                    if op == "erase_detached" and how.get("regions") and pt.detached_erasure_mask(cur, regions=how["regions"]) is None:
                         # 消せる欠片が無い（離れた物は全部、部位かもしれない大きさ）。
                         # 同じ消す直しを繰り返さず、囲みの描き直しに切り替える
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
@@ -3222,7 +3222,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "erase_detached":
                             say(f"部位とは言えない小さい離れた欠片を消しています: " + "、".join(s.get("flaws", [])[:3]))
-                            mask = pt.detached_erasure_mask(cur)
+                            # 検品が数えた枠（人物の形が読めれば人物の近くの枠だけ）の欠片だけを消す。背景の欠片に手を出さない（帳簿 B-176）
+                            mask = pt.detached_erasure_mask(cur, regions=how.get("regions") or [])
                             if mask is None:
                                 tried = cur
                                 dd = diff(cur, tried)

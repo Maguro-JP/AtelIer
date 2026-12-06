@@ -1560,12 +1560,17 @@ def detached(image, person=None) -> dict:
     return {"readable": True, "boxes": boxes, "count": len(boxes), "shape": "lines" if away is None else "person"}
 
 
-def detached_erasure_mask(image):
+def detached_erasure_mask(image, regions=None):
     """位置ずれのうち、小さい欠片だけの囲み（L の絵）。線画の段階では、部位とは言えない
     小さい離れた欠片は模型で描き直さず消して扱う（清書までの直しは「消して描き直す」
     レベル、という利用者の規則。模型の描き直しは 1 回に何分かかり、欠片の数だけ
     繰り返すと検証が制限時間に終わらない）。大きい離れた物は部位かもしれないので
-    消さない。ゴミの大きさの物はゴミの方で扱う。欠片が無ければ None"""
+    消さない。ゴミの大きさの物はゴミの方で扱う。欠片が無ければ None
+
+    regions（検品の detached が数えた枠。[[x0, y0, x1, y1], 種類] か (x0, y0, x1, y1) の並び）があれば、
+    その枠に重なる欠片だけを消す。検品は人物の形からの近さで数えるので、直しの側もその枠に揃える。
+    一番大きい線のつながりの枠で探し直すと、背景の線が人物の線とつながった絵では枠が絵のほぼ全体になり、
+    人物から遠い背景の手すりの欠片まで消した（帳簿 B-176）"""
     import numpy as np
     got = _components(image)
     if got is None:
@@ -1582,6 +1587,13 @@ def detached_erasure_mask(image):
     near = min(h, w) * DETACH_MOST
     dust_limit = max(3, min(h, w) * DUST_SIZE_MOST)
     small_most = min(h, w) * DETACH_ERASE_MOST
+    wanted = None
+    if regions is not None:
+        wanted = []
+        for r in regions:
+            b = r[0] if r and isinstance(r[0], (list, tuple)) else r
+            if len(b) == 4:
+                wanted.append(tuple(int(v) for v in b))
     keep = []
     for k, sl in enumerate(objs, 1):
         if k == big or sl is None:
@@ -1592,10 +1604,13 @@ def detached_erasure_mask(image):
             continue   # ゴミの大きさの物は、ゴミの方で扱う
         dx = max(bx0 - box[2], box[0] - bx1, 0)
         dy = max(by0 - box[3], box[1] - by1, 0)
-        if max(dx, dy) > near:
-            continue   # 主役から遠い物は別の物
+        if wanted is None and max(dx, dy) > near:
+            continue   # 主役から遠い物は別の物（検品の枠を渡したときは、近さは検品が人物の形で決めている）
         if long_side > small_most:
             continue   # 大きい物は部位かもしれない。消さずに描き直す方へ回す
+        if wanted is not None and not any(box[0] < r[2] and r[0] < box[2] and box[1] < r[3] and r[1] < box[3]
+                                          for r in wanted):
+            continue   # 検品が数えた枠の外の物（人物から遠い背景の欠片）は消さない
         keep.append(k)
     if not keep:
         return None
