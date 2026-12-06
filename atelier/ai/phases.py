@@ -1575,7 +1575,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             inv_names = list(reqb.get("inventory") or [])   # 知らせる名前も、数えた元（土台の色の絵）に合わせる
         else:
             unread.append("頼んだ物")
-        det = pt.detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
+        det = _detached(raw)   # 土台の検品（base_parts）と同じく色の絵で測る。線だけのラフでは服のしわ・背景の線を離れた物と数えた
+        if det.get("readable"):
+            numbers["detached_by"] = det["shape"]
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
         hz = pt.horizon(raw)
@@ -1613,6 +1615,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         numbers["inventory"] = numbers_inv   # 棚卸しで見つけた頼んでいない物の数（サムネイルでは数えるだけ）
         _say_inventory(inv_names)
         return {"flaws": flaws, "numbers": numbers, "readable": readable, "hopeless": hopeless}
+
+    def _detached(img, shape_from=None):
+        """位置ずれを人物の形（部位分け。shape_from があればその絵の部位分け）からの近さで測る。人物の形が読めなければ
+        今の測り方（線のつながり）に戻し、結果の shape を "lines" にして読めなかったことを残す（帳簿 B-176）"""
+        person = pt.person_shape(img if shape_from is None else shape_from)
+        det = pt.detached(img) if person is None else pt.detached(img, person=person)
+        det.setdefault("shape", "lines" if person is None else "person")
+        return det
 
     told_missing: set = set()
 
@@ -1656,7 +1666,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             sc_unread = _subject_unreadable(sc)
         else:
             sc_unread = False
-        det = pt.detached(img)
+        # 人物の形は、アタリが土台と同じ構図の間（直しで動かす・描き直す前）は土台の色の絵の部位分けで取る（線の絵より読める）。
+        # 人物の形で測れば、直す枠はどれも人物の形の近くにあり、背景の線を人物の言葉で描き直す直しを作らない
+        base_img = (st.get("base") or {}).get("image")
+        same_base = base_img is not None and base_img.size == img.size and not st.get("atari_mended")
+        det = _detached(img, base_img if same_base else None)
+        if det.get("readable"):
+            numbers["detached_by"] = det["shape"]   # "lines" なら人物の形が読めず、線のつながりで測った（読めなかった記録）
         if det.get("readable") and det["count"]:
             flaws.append(f"体から離れている物がある（{det['count']} 個）")
             regions += [(b, "part") for b in det["boxes"]]

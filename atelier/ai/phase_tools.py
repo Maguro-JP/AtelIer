@@ -32,6 +32,7 @@ DETAIL_RANGE = 24          # ディテール: 局所の明暗の変化がこれ�
 DETACH_MOST = 0.08         # 位置ずれ: 主役から離れた塊が、短い辺のこの割合より近くにあれば体から離れた部位（私の推測）
 DETACH_TOUCH = 0.015       # 位置ずれ: つながっている物との隙間が短い辺のこの割合以内の塊は、つながっている物とみなす（768 画素で 12 画素。本物の線画で、袖口と手の隙間は 2〜3 画素、1 本ずつ別の線で描かれた指どうしの隙間は 8〜11 画素。私の推測）
 DETACH_SPAN_MOST = 0.9     # 位置ずれ: 枠が絵の幅か高さのこの割合以上に渡る塊は背景の線とみなす（私の推測）
+PERSON_SHAPE_MOST = 0.5    # 位置ずれ: 部位分けの人物の形が絵のこの割合を超えたら、背景まで人物と読んでいるとして読めない扱いにする（phases の囲みの GROW_MOST と同じ考え。私の推測）
 DETACH_ERASE_MOST = 0.06   # 位置ずれ: 枠の長い辺が短い辺のこの割合以下なら、部位ではなく欠片とみなして線画で消して扱う（私の推測）
 HORIZON_TILT_MOST = 2.0    # 画角: 地平線の傾きがこれ（度）を超えたら傾いている（私の推測）
 HORIZON_COVER = 0.6        # 画角: 絵の幅のこの割合以上を 1 本の直線で渡る横の段だけを地平線の候補にする（人物に隠れる分を残す。私の推測）
@@ -1471,18 +1472,43 @@ def restore_missing_lines(source, after):
     return Image.fromarray(np.clip(out, 0, 255).astype("uint8")), n
 
 
-def detached(image) -> dict:
+def person_shape(image):
+    """位置ずれの近さを測る人物の形（真偽の配列、image と同じ大きさ）。部位分けで人物と読んだ所。
+    部位分けが無い・人物が無い・絵の PERSON_SHAPE_MOST を超える（背景まで人物と読んだ）ときは読めないとして None"""
+    import numpy as np
+    seg = parts(image)
+    if seg is None:
+        return None
+    m = np.asarray(seg) > 0
+    if m.shape != (image.height, image.width) or m.sum() < 50 or m.mean() > PERSON_SHAPE_MOST:
+        return None
+    return m
+
+
+def detached(image, person=None) -> dict:
     """位置ずれ: 主役から離れた、ゴミより大きい塊（体から離れた手・足・物）。主役の近く（DETACH_MOST 以内）にある物だけ。
-    遠くにある物（空の鳥など）は別の物なので数えない。主役が無ければ読めない。返すのは {"readable", "boxes", "count"}"""
+    遠くにある物（空の鳥など）は別の物なので数えない。主役が無ければ読めない。返すのは {"readable", "boxes", "count", "shape"}
+
+    person（人物の形の真偽の配列、person_shape）があれば、主役は人物の形と一番重なる線のつながりとし、近さは人物の形からの
+    距離で測る（shape は "person"）。無いときや、人物の形がどの線とも重ならないときは、一番大きい線のつながりを主役とし、
+    その枠からの距離で測る（shape は "lines"）。背景の扉や窓の線が人物の線とつながると一番大きいつながりの枠が絵のほぼ全体に
+    なり、人物から遠い背景の欠片まで体の近くと数えた（帳簿 B-176）。読めない人物の形は崩れが無いことにせず、線で測り続ける"""
     import numpy as np
     got = _components(image)
     if got is None:
-        return {"readable": False, "boxes": [], "count": 0}
+        return {"readable": False, "boxes": [], "count": 0, "shape": "lines"}
     lab, sizes, big = got
     if big == 0 or len(sizes) == 0:
-        return {"readable": False, "boxes": [], "count": 0}
+        return {"readable": False, "boxes": [], "count": 0, "shape": "lines"}
     h, w = lab.shape
     from scipy import ndimage
+    away = None   # 人物の形からの距離（画素）。人物の形で測らないときは None
+    if person is not None and np.shape(person) == (h, w):
+        person = np.asarray(person, bool)
+        overlap = ndimage.sum(person, lab, range(1, len(sizes) + 1))
+        if len(overlap) and float(np.max(overlap)) > 0:
+            big = int(np.argmax(overlap)) + 1
+            away = ndimage.distance_transform_edt(~person)
     objs = ndimage.find_objects(lab)
     big_sl = objs[big - 1]
     bx0, bx1 = big_sl[1].start, big_sl[1].stop
@@ -1521,12 +1547,17 @@ def detached(image) -> dict:
             continue   # 主役の線のすぐ隣にある物（袖口から出た手、隣り合う指）は、線の絵では別の塊になるだけで、離れていない
         if box[0] == 0 or box[1] == 0 or box[2] == w or box[3] == h:
             continue   # 絵の端に触れている塊は背景（手すり・柱・床）で、体から離れた部位ではない
+        if away is not None:
+            # 人物の形からの画素の距離（0 なら人物の形に重なっている）。人物の形の外で遠い物は背景で、体から離れた部位ではない
+            if float(away[sl][lab[sl] == k].min()) <= near:
+                boxes.append(box)
+            continue
         # 枠の距離（主役の枠から。0 なら重なっている）。枠の距離で見るのは、正確な画素の距離は重いため
         dx = max(bx0 - box[2], box[0] - bx1, 0)
         dy = max(by0 - box[3], box[1] - by1, 0)
         if max(dx, dy) <= near:
             boxes.append(box)
-    return {"readable": True, "boxes": boxes, "count": len(boxes)}
+    return {"readable": True, "boxes": boxes, "count": len(boxes), "shape": "lines" if away is None else "person"}
 
 
 def detached_erasure_mask(image):
