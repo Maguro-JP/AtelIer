@@ -5,7 +5,8 @@
 AtelIer の置き場に残した。それを避けるため、黙って写す入口は持たない（窓は atelier/app/migrate_dialog.py）。
 
 引き継ぐ物の組（KINDS）
-- settings: 画面の設定（QSettings）と、置き場・言葉・直しの頼みの設定のファイル
+- settings: 画面の設定（QSettings）と、言葉・直しの頼みの設定のファイル。CharacterDesigner の places.json（模型の置き場の選び）は
+  写さない。写すと AtelIer の模型の置き場が CharacterDesigner の選んだ所に変わり、共通の置き場へ移した言葉の模型が見えなくなった
 - prefs: ★・非表示・役目・自分で足した模型、学んだ基準
 - library: ライブラリーと参考の絵の組。一覧（index.json）の道は CharacterDesigner の置き場や保存先（Pictures\\CharacterDesigner）を
   指しているので、絵のファイルも AtelIer の置き場へ写し、道を AtelIer の置き場の道に直して、AtelIer の一覧に足す
@@ -32,7 +33,7 @@ SKIP = (".part", ".lock")                         # 取りかけの物は写さ�
 
 # 組ごとの、置き場の一段目の名前
 KIND_NAMES: dict[str, tuple[str, ...]] = {
-    "settings": ("places.json", "words.json", "fixrequests.user.json"),
+    "settings": ("words.json", "fixrequests.user.json"),
     "prefs": ("model_prefs.json", "favorites.json", "model_roles.json", "user_models.json", "learn"),
     "library": ("library", "refsets.json"),
     "records": ("chat.json", "draw_log.jsonl", "work"),
@@ -54,8 +55,11 @@ ATELIER_USES = frozenset(n for names in KIND_NAMES.values() for n in names) | {
 # 引き継ぐ組の外で、AtelIer が自分で置き場の直下に書く物。records は finishers.record_dir、refsets は references の組の絵、
 # datasets は own_style と references の学習の組、qc は research_check、assets・app・fonts・engine・qcbench は
 # tools/gen の部品（paths.use_tools_gen が置き場をここへ向ける）が書く。引き継ぐ組の名前だけでは、これらが
-# 「AtelIer では使わない物」として印付きで出てごみ箱へ移り、CharacterDesigner の無い機械では全部が出ていた
-ATELIER_WRITES = frozenset({"records", "refsets", "datasets", "qc", "assets", "app", "fonts", "engine", "qcbench"})
+# 「AtelIer では使わない物」として印付きで出てごみ箱へ移り、CharacterDesigner の無い機械では全部が出ていた。
+# places.json は paths.config_file（AtelIer の模型の置き場の選び）。CharacterDesigner の物は写さないので引き継ぐ組には無いが、
+# CharacterDesigner の置き場にも同じ名前があり、ここに無いと AtelIer の選びが「使わない物」として出てごみ箱へ移る
+ATELIER_WRITES = frozenset({"records", "refsets", "datasets", "qc", "assets", "app", "fonts", "engine", "qcbench",
+                            "places.json"})
 # CharacterDesigner の拡張が AtelIer の置き場に書く物。設定資料集は bible/、キャラクターファイル（.chara）は characters/。
 # 単体の CharacterDesigner の置き場にも同じ名前があるので、入れていないと利用者のキャラクターの設定資料がごみ箱へ移った
 EXTENSION_WRITES = frozenset({"bible", "characters"})
