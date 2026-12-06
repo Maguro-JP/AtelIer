@@ -200,6 +200,27 @@ class Menus:
         return [a for v in self.removed.values() for a in v]
 
 
+def bar_items(bar: QToolBar) -> list[QAction]:
+    """帯の全部の並び。配置で帯から外している項目（show_on_bar）も含む。帯の編集はこの並びを見る"""
+    full = getattr(bar, "all_items", None)
+    return list(full) if full is not None else list(bar.actions())
+
+
+def show_on_bar(bar: QToolBar, keep):
+    """帯に出す項目を keep（QAction を受けて出すなら真）で絞る。None なら全部出す。
+    帯から外すだけで、QAction は隠さない。隠した QAction は使えない扱いになり、同じ道具を入れたメニュー
+    （「道具」の「図形」、「選択範囲」）が空になって、キー（N・U など）も効かなかった。
+    外した項目も含めた全部の並びは bar.all_items に持ち、配置を替えるたびにそこから出し直す"""
+    items = bar.all_items = bar_items(bar)
+    bar.keep = keep
+    want = [a for a in items if keep is None or keep(a)]
+    if want == list(bar.actions()):
+        return
+    for a in list(bar.actions()):
+        bar.removeAction(a)
+    bar.addActions(want)
+
+
 class Bars:
     """帯の中身（操作と区切り）の並び・足す・外す、と帯の固定"""
 
@@ -214,7 +235,7 @@ class Bars:
 
     def ids(self, bar: QToolBar) -> list[str]:
         back = {id(a): k for k, a in self.actions.items()}
-        return [SEP if a.isSeparator() else back[id(a)] for a in bar.actions() if a.isSeparator() or id(a) in back]
+        return [SEP if a.isSeparator() else back[id(a)] for a in bar_items(bar) if a.isSeparator() or id(a) in back]
 
     def label(self, key: str) -> str:
         if key == SEP:
@@ -231,6 +252,9 @@ class Bars:
                 bar.addSeparator()
             elif k in self.actions:
                 bar.addAction(self.actions[k])
+        if getattr(bar, "all_items", None) is not None:   # 配置で絞っている帯は、編集した並びを全部の並びにして絞り直す
+            bar.all_items = None
+            show_on_bar(bar, getattr(bar, "keep", None))
 
     def set(self, name: str, keys: list[str]):
         self.fill(name, keys)

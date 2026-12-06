@@ -225,6 +225,74 @@ class ViewToolsTest(unittest.TestCase):
         self.assertEqual(pen.texts[0], "笑顔に")
         self.assertFalse(self.w.note_box.isVisible())
 
+    def top(self, name):
+        return next(a.menu() for a in self.w.menuBar().actions() if a.menu() is not None and a.text() == name)
+
+    def test_shape_tools_from_menu_and_keys_in_recommended_layout(self):
+        """おすすめの配置は図形などの道具を道具の帯に出さない。前は QAction ごと隠していたので、メニューの「図形」が空になり、
+        キー（N・U・O・Shift+U・Shift+O）も効かなかった。帯からだけ外し、メニューとキーでは選べること"""
+        from atelier.ui import layouts as L
+        L.recommended(self.w)
+        self.qapp.processEvents()
+        bar = self.w.tools.actions()
+        for k in ("line", "rect", "ellipse", "polyshape", "regpoly", "spray"):
+            self.assertNotIn(self.w.tool_actions[k], [a for a in bar if a.isVisible()])   # 帯はよく使う道具だけのまま
+        self.assertIn("tool:line", self.w.bars_editor.ids(self.w.tools))   # 帯の編集には、配置で外した道具も並ぶ
+        self.assertIsNone(find(self.top("表示"), "図形"))   # 描く道具は、見え方を変える「表示」には置かない
+        shapes = find(self.top("道具"), "図形").menu()
+        shown = [a for a in shapes.actions() if a.isVisible() and a.isEnabled()]
+        self.assertEqual([a.text() for a in shown], ["直線", "四角", "楕円", "多角形", "正多角形"])
+        self.w.tool_actions["hand"].trigger()
+        shapes.popup(QPoint(0, 0))   # メニューを開いて押す（本物の経路）
+        QTest.mouseClick(shapes, Qt.LeftButton, Qt.NoModifier, shapes.actionGeometry(shown[1]).center())
+        self.assertEqual(self.c.tool, "rect")
+        for key, mods, want in ((Qt.Key_N, Qt.NoModifier, "line"), (Qt.Key_U, Qt.NoModifier, "rect"),
+                                (Qt.Key_O, Qt.NoModifier, "ellipse"), (Qt.Key_U, Qt.ShiftModifier, "polyshape"),
+                                (Qt.Key_O, Qt.ShiftModifier, "regpoly"), (Qt.Key_K, Qt.NoModifier, "spray")):
+            self.w.tool_actions["hand"].trigger()
+            self.c.setFocus()
+            QTest.keyClick(self.c, key, mods)
+            self.assertEqual(self.c.tool, want, want)
+        L.creator(self.w)   # クリエイター向けの配置では、帯に全部の道具が戻る
+        self.assertIn(self.w.tool_actions["line"], [a for a in self.w.tools.actions() if a.isVisible()])
+
+    def test_view_submenus_show_tooltips(self):
+        """表示の小さなメニューは、項目の説明をツールチップで出す。前は「対称定規」「テーマ」がツールチップを出す設定でなく、
+        書いた説明が出なかった。タイムラプスとテーマの項目には説明そのものが無かった"""
+        for name in ("対称定規", "定規", "タイムラプス", "テーマ"):
+            m = find(self.top("表示"), name).menu()
+            m.aboutToShow.emit()   # テーマは開くたびに作り直す
+            self.assertTrue(m.toolTipsVisible(), name)
+            for a in m.actions():
+                if a.isSeparator() or a.menu() is not None:
+                    continue
+                text = a.text().replace("&", "")
+                self.assertNotIn(a.toolTip(), ("", text, text.rstrip("…")), (name, text))
+
+    def test_clear_timelapse_asks_and_tells_count(self):
+        """タイムラプスを消すと戻せない。前は確かめずに消し、消したあとも何も知らせなかった"""
+        from unittest import mock
+        from PIL import Image
+        from tests.test_confirm import answer
+        told = []
+        self.w.notify = lambda text, kind="info", detail="", on_click=None: told.append(text)
+        self.w.recorder.enabled = True
+        self.w.recorder.frames.clear()
+        for v in (0, 120, 240):
+            self.w.recorder.add(Image.new("RGB", (32, 32), (v, v, v)))
+        item = find(self.top("表示"), "タイムラプスを消す")
+        answer(self.w, "やめる")
+        item.trigger()
+        self.assertEqual(len(self.w.recorder.frames), 3)   # やめたら消さない
+        answer(self.w, "消す")
+        item.trigger()
+        self.assertEqual(self.w.recorder.frames, [])
+        self.assertTrue(any("3 枚" in t for t in told), told)   # 消した数を知らせる
+        told.clear()
+        with mock.patch("atelier.ui.confirm.ask", side_effect=AssertionError("写しが無いのに確かめの窓を出した")):
+            item.trigger()
+        self.assertTrue(told)   # 消す物が無いことを知らせる（押して何も起きない、にしない）
+
 
 if __name__ == "__main__":
     unittest.main()
