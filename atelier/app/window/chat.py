@@ -308,7 +308,9 @@ class ChatMixin:
         elif op.kind == "fix":
             if not self.canvas.layers:
                 line = "直す絵がありません。先に描くか、絵を開いてください"
-            elif chat_ops._REDPEN.match(text.strip()) and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
+            elif not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
+                # 囲みが無いときは直さない。fix_with_text は囲みが無いと絵全体を選んで描き直し、別の絵になる
+                # （AI の直しは囲んだ所の中だけ）。「赤ペンで囲んだ所の〜」と同じく、赤ペンにして囲んでもらう
                 if "redpen" in self.tool_actions:
                     self.tool_actions["redpen"].trigger()
                 line = "赤ペンの印がありません。赤ペンにしたので、直す所を囲んでからもう一度頼んでください"
@@ -367,8 +369,11 @@ class ChatMixin:
             how = "囲んだ所をぼかしました"
         else:
             subject = adjust.subject_mask(base)
+            if subject is None:
+                # 人物を見分けられないまま絵全体をぼかすと、頼まれていない人物までぼける（直すのは言われた所だけ）
+                return "背景と人物を見分けられなかったので、ぼかしていません。ぼかす所を赤ペンか選択で囲むと、囲みの中だけをぼかします"
             out = adjust.blur_background(base, subject)
-            how = "背景をぼかしました" if subject is not None else "背景と人物を見分けられなかったので、絵全体をぼかしました"
+            how = "背景をぼかしました"
         return self._put_adjusted(base, out, mask, "背景をぼかす", how + "（新しいレイヤー。元に戻すで戻せます）")
 
     def _put_adjusted(self, base, out, mask, name: str, line: str) -> str:
