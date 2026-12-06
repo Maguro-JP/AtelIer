@@ -218,6 +218,18 @@ class QueueTest(unittest.TestCase):
                     time.sleep(0.05)   # 次の工程を描く時間の代わり
                 waited.append(time.time() - t0 - 0.05 * len(pics))
             br.Player._start = lambda self, *a, **k: (peeks.append(1), real_start(self, *a, **k))[1]
+            # 道具が描く順: 工程を描き始めるとき（_pro_prepare、画面の糸）に作った ToolJob の手本を、作った順に取る。
+            # 描き始めの用意で画面の糸を止めた時間も測る（塗りの手本をならす重い計算を画面の糸でしていた）
+            real_prepare = w._pro_prepare
+            jobs, prep_block = [], []
+
+            def prepare(*a, **k):
+                c0 = time.thread_time()
+                out = real_prepare(*a, **k)
+                prep_block.append(time.thread_time() - c0)
+                jobs.append(np.asarray(out[1].raw).copy())
+                return out
+            w._pro_prepare = prepare
             try:
                 w.thread = object()
                 w.job = w._worker = type("Job", (), {"phased": True})()
@@ -233,12 +245,18 @@ class QueueTest(unittest.TestCase):
                 drain(w)
             finally:
                 br.Player._start = real_start
+                w._pro_prepare = real_prepare
             self.assertTrue(waited and waited[0] < 0.5, f"描く側が {waited} 秒待たされた")
             self.assertLess(max(ui_block), 0.5, f"画面の糸を {max(ui_block):.2f} 秒止めた")
+            self.assertLess(max(prep_block), 0.5, f"工程の描き始めの用意で画面の糸を {max(prep_block):.2f} 秒止めた")
             self.assertEqual(peeks, [], "模型の絵を筆の窓でのぞかせた")
             log = w._phase_player.log
             self.assertEqual(len(log), len(pics), f"{len(pics)} 枚のうち {len(log)} 枚しか描いていない")
             self.assertTrue(all(r["strokes"] > 0 and r["error"] is None for r in log), log)
+            # 届いた順に、その工程の絵を手本にして描く（1 枚ずつ、渡された絵と手本が 1 画素も違わない）
+            self.assertEqual(len(jobs), len(pics))
+            for k, (got, want) in enumerate(zip(jobs, pics)):
+                self.assertTrue(np.array_equal(got, np.asarray(want.convert("RGB"))), f"{k + 1} 番目に描いた手本が {k + 1} 枚目の絵と違う")
         self._run(body)
 
     def test_every_queued_picture_ends_exactly_as_given(self):
