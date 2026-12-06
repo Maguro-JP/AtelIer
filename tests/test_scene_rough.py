@@ -1,0 +1,62 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from atelier.ai import phases
+from atelier.bench.phase_bench import DrawChecks
+
+PROMPT = "scenery, no humans, a red ball on green grass, blue sky, white clouds, sunny day, masterpiece, best quality"
+
+
+class SceneRoughTest(unittest.TestCase):
+    def test_scene_does_not_override_an_explicit_actor(self):
+        self.assertEqual(phases.subject_kind(PROMPT), "object")
+        self.assertEqual(phases.subject_kind("scenery, character"), "person")
+        self.assertEqual(phases.subject_kind("scenery, dragon"), "face")
+
+    def test_seed_41_builds_rough_atari_and_line_in_order(self):
+        size = (240, 360)
+        base = Image.new("RGB", size, "#408ace")
+        draw = ImageDraw.Draw(base)
+        draw.ellipse((12, 35, 132, 90), fill="#f8f6ed")
+        draw.polygon([(0, 264), (125, 208), (239, 170), (239, 359), (0, 359)], fill="#549d36")
+        draw.ellipse((90, 275, 133, 318), fill="#d22326")
+        inputs = []
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                inputs.append((prompt, seed, kwargs.get("base")))
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                inputs.append((prompt, seed, image.copy()))
+                return image.copy()
+
+        # An ambiguous image was sent to the pose model in #93. A reported
+        # pose must not override the user's explicit absence of people.
+        points = {"left_eye": (122, 151), "right_eye": (114, 151),
+                  "left_shoulder": (128, 171), "right_shoulder": (106, 171),
+                  "left_hip": (126, 211), "right_hip": (109, 211)}
+        shown_base = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                DrawChecks, "points", return_value={"readable": True, "points": points}) as pose:
+            got = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                              only_draw=True, on_base=shown_base.append)
+            rows = {row["phase"]: row for row in got["phases"]}
+            rough, atari = rows["ラフ画"], rows["アタリ"]
+            for row in (rough, atari):
+                page = np.asarray(Image.open(row["image"]).convert("RGB"))
+                self.assertGreater((page.min(axis=2) < 205).mean(), 0.009)
+            self.assertEqual(rough["numbers"]["rough"]["frame"], "scene")
+            self.assertEqual(atari["numbers"]["atari"]["strokes"]["frame"], "scene")
+            self.assertTrue(atari["changed"])
+            self.assertTrue(rows["線画"]["image"])
+            pen_input = next(img for prompt, _, img in inputs if img is not None and prompt in rows["線画"]["words"])
+            self.assertGreater((np.asarray(pen_input).min(axis=2) < 205).mean(), 0.009)
+            pose.assert_not_called()
+        self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
+        self.assertEqual(shown_base[0].tobytes(), base.tobytes())
