@@ -208,7 +208,8 @@ def _sweep(ys, xs, r, cur):
     e2 = np.array([-e1[1], e1[0]])
     u, v = d @ e1, d @ e2
     lw = max(2.0, 1.6 * r)
-    amp, lam, ph = 0.2 * lw, 8.0 * lw, float(len(ys) % 7)
+    amp = min(0.2 * lw, 0.12 * (float(np.ptp(v)) + 1.0))
+    lam, ph = 8.0 * lw, float(len(ys) % 7)
 
     def wave(uu):
         return amp * np.sin(2 * np.pi * uu / lam + ph)
@@ -216,13 +217,15 @@ def _sweep(ys, xs, r, cur):
     vmin = float(vw.min())
     lane = np.floor((vw - vmin) / lw).astype(np.int64)
     gap = max(3.0, 1.5 * r)
-    runs = []   # [添字, 始まりの u, 終わりの u, 帯の番号]
+    runs = []   # [添字, 始まりの u, 終わりの u, 帯の番号, 帯の中心]
     for k in np.unique(lane):
         idx = np.nonzero(lane == k)[0]
         idx = idx[np.argsort(u[idx], kind="stable")]
         cuts = np.nonzero(np.diff(u[idx]) > gap)[0] + 1
         for part in np.split(idx, cuts):
-            runs.append([part, float(u[part[0]]), float(u[part[-1]]), int(k)])
+            # 細い面や端の帯では、帯の実際の幅の中央に筆を寄せる。
+            center = 0.5 * (float(vw[part].min()) + float(vw[part].max()))
+            runs.append([part, float(u[part[0]]), float(u[part[-1]]), int(k), center])
     # 帯の端のかけら（数画素）は 1 本のストロークにせず、一番近い区間の筆で一緒に塗る
     tiny_px = max(4.0, 0.3 * lw * lw)
     big = [q for q in runs if len(q[0]) >= tiny_px] or [max(runs, key=lambda q: len(q[0]))]
@@ -234,9 +237,9 @@ def _sweep(ys, xs, r, cur):
         best[0] = np.concatenate([best[0], q[0]])
     runs = big
 
-    def point(uu, k):
-        return m + uu * e1 + (vmin + (k + 0.5) * lw - wave(uu)) * e2
-    ends = [(point(q[1], q[3]), point(q[2], q[3])) for q in runs]
+    def point(uu, center):
+        return m + uu * e1 + (center - wave(uu)) * e2
+    ends = [(point(q[1], q[4]), point(q[2], q[4])) for q in runs]
     left = set(range(len(runs)))
     pos_now = np.array([float(cur[0]), float(cur[1])])
     last = None
@@ -246,16 +249,16 @@ def _sweep(ys, xs, r, cur):
             return min(float(np.hypot(*(ends[i][0] - pos_now))), float(np.hypot(*(ends[i][1] - pos_now))))
         cand = []
         if last is not None:
-            a0, a1, k0 = runs[last][1], runs[last][2], runs[last][3]
+            a0, a1, k0 = runs[last][1:4]
             cand = [i for i in left if abs(runs[i][3] - k0) == 1 and min(a1, runs[i][2]) - max(a0, runs[i][1]) > 0]
         i = min(cand or left, key=near)
         left.discard(i)
-        idx, a, b, k = runs[i]
+        idx, a, b, _k, center = runs[i]
         if np.hypot(*(ends[i][1] - pos_now)) < np.hypot(*(ends[i][0] - pos_now)):
             a, b = b, a
         n = max(1, int(abs(b - a) / max(2.0, r / 2)))
         us = np.linspace(a, b, n + 1)
-        pp = np.stack([point(x, k) for x in us])
+        pp = np.stack([point(x, center) for x in us])
         cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pp, axis=0).T))])
         L = max(1.0, float(cum[-1]))
         uo = np.clip(u[idx], min(a, b), max(a, b))
@@ -385,9 +388,19 @@ class Plan:
             near_new = distance_transform_edt(~ridge_a) <= self._match_radius
             moved = near_new & ndimage.binary_dilation(ridge_b, iterations=2)
         self._replaced = brighter & moved
-        erase = brighter & ~moved
+        # 明るい別の色を重ねるのは色塗り。消すのは、紙や周りに残っている色が現れた所。
+        # 明るさだけで選ぶと、塗り直す隣の色もまとめて消しゴムで描いてしまう。
+        exposed = sketch & (chroma < 24) & ((self.B.max(axis=2) - self.B.min(axis=2)) < 24)
+        soft_exposed = exposed
+        unchanged = absd <= DIFF_MIN
+        if (brighter & ~exposed).any() and unchanged.any():
+            iy, ix = distance_transform_edt(~unchanged, return_distances=False, return_indices=True)
+            color_diff = np.abs(self.A - self.A[iy, ix]).max(axis=2)
+            exposed |= color_diff <= DIFF_MIN
+            soft_exposed = exposed | (color_diff <= STROKE_MIN)
+        erase = brighter & ~moved & exposed
         # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す
-        erase = erase | (self.diff & (lum_a > lum_b) & ~moved & ndimage.binary_dilation(erase, iterations=3))
+        erase |= self.diff & ~brighter & (lum_a > lum_b) & ~moved & soft_exposed & ndimage.binary_dilation(erase, iterations=3)
         # 線: 尾根で、変わった所。つながりごとに見て、前と同じ所で濃さもほぼ同じ線（色だけ変わった線）はなぞらない。
         # 薄いアタリを濃い線で引き直した所は、なぞる（清書）
         # 画素ごとに「前と同じ所」を外すと線が切れ切れになり、点々（ブツブツ）で描かれた

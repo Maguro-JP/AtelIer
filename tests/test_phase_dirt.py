@@ -11,6 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -175,6 +176,24 @@ class AdmitTest(unittest.TestCase):
         out, why, _n = pd.admit(before, with_specks(before))
         self.assertIs(out, before)
         self.assertTrue(why)
+
+    def test_unreadable_repair_does_not_replace_the_original(self):
+        before = color_figure()
+        after = with_specks(before)
+        measurement = pd.dirt(before)
+        with mock.patch.object(pd, "dirt", side_effect=[measurement, ValueError("cannot inspect candidate")]):
+            out, why, numbers = pd.admit(before, after)
+
+        self.assertIs(out, before)
+        self.assertIn("検品できませんでした", why[0])
+        self.assertTrue(numbers["unreadable"])
+
+    def test_measurement_timeout_can_pause_pro_processing(self):
+        before = color_figure()
+        after = with_specks(before)
+        with mock.patch.object(pd, "dirt", side_effect=TimeoutError("inspection timed out")):
+            with self.assertRaises(TimeoutError):
+                pd.admit(before, after)
 
     def test_equal_brightness_color_grain_is_rejected(self):
         import numpy as np
