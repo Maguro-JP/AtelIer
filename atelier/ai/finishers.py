@@ -1440,11 +1440,11 @@ def run_chain(names, image, mask=None, say=None):
                 say(f"{i + 1}/{len(names)} {text}" if len(names) > 1 else text)
 
         before = out
-        candidate = run(n, before, mask, tell, face)
+        # 検品で落ちた工程も飛ばさず、run の返した絵で次へ進む。落ちたときの run は guard の戻し（元の絵、拡大なら
+        # 元の絵を頼んだ大きさに拡大した物）を返すので、1 つだけ掛けたときと同じ大きさになる。飛ばすと「綺麗にする＋拡大」で
+        # 拡大が落ちたとき元の大きさのまま残り、後の工程も元の大きさで掛かった。検品の結果は LAST_CHAIN から知らせる
+        out = run(n, before, mask, tell, face)
         LAST_CHAIN.append(dict(LAST_QC, name=n))
-        if LAST_QC.get("rejected"):
-            continue
-        out = candidate
         if group not in keep_geometry:
             face = _NO_FACE
         elif i + 1 < len(names) and out.size == before.size:
