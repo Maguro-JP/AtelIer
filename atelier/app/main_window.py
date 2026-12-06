@@ -1090,7 +1090,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         QTimer.singleShot(5000, self.scheduler.tick)   # 閉じていた間に過ぎた予約は、開いて落ち着いてから 1 回だけ行う
         self._ribbon_toggle.addAction(self.ribbon_bar.toggleViewAction())
         self._bars_menu.addAction(self.bottom_bar.toggleViewAction())
-        for name, tb in (("下の帯", self.bottom_bar), ("道具の設定の帯", self.options)):
+        for name, tb in (("リボン", self.ribbon_bar), ("下の帯", self.bottom_bar), ("道具の設定の帯", self.options)):
             sub = self._where.addMenu(name)
             for label, area in (("上", Qt.TopToolBarArea), ("下", Qt.BottomToolBarArea)):
                 sub.addAction(QAction(label, self, triggered=lambda _=False, tb=tb, area=area: self.place_bar(tb, area)))
