@@ -23,6 +23,15 @@ QUIET = {"静かな": "horizontal composition", "穏やかな": "horizontal comp
 TIME = ("夜", "朝", "昼", "夕方", "深夜", "休日", "午後", "黄昏", "冬", "真夜中", "早朝")
 TIME_TAIL = ("に佇む少女", "に立つ騎士", "に座る少年", "で")
 
+# 「に」の後ろに動く語を挟んで、出来事・時・天気・物に掛かる意図。「包まれた」「満ちた」は掛かる先の雰囲気を書く言い回しで、
+# 動く語が生き物の動き（安らかに眠る猫）でないときも、掛かる先は出来事・時・物なので前と同じく足す
+THROUGH_VERB = {"緊張感に包まれた決闘": "dutch angle", "緊張感に包まれた決闘シーン": "dutch angle",
+                "緊張感に包まれた戦い": "dutch angle", "不穏に包まれた夜": "dutch angle",
+                "緊張感に包まれた少女": "dutch angle", "静かに流れる時間": "horizontal composition",
+                "静かに更ける夜": "horizontal composition", "静かに降る雪": "horizontal composition",
+                "静かに佇む城": "horizontal composition", "静かに雪が降る": "horizontal composition",
+                "雪が静かに降る": "horizontal composition", "静かに祈りが響く": "horizontal composition"}
+
 EN = {"a dancer in a dynamic dance": "diagonal composition", "two knights in a tense duel": "dutch angle",
       "a knight in a powerful attack": "from below", "a girl in an energetic performance": "diagonal composition",
       "a girl on a quiet night": "horizontal composition", "a girl at a peaceful dawn": "horizontal composition",
@@ -46,6 +55,10 @@ class TestCompositionEventTimeIntent(unittest.TestCase):
             for time in TIME:
                 for tail in TIME_TAIL:
                     self._added(intent + time + tail, want)
+
+    def test_intent_through_verb_on_event_time_or_thing_is_added(self):
+        for text, want in THROUGH_VERB.items():
+            self._added(text, want)
 
     def test_english_event_and_time(self):
         for text, want in EN.items():
