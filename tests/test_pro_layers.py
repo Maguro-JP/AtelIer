@@ -336,6 +336,59 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(self.w.canvas.overlay.isVisible())
         self.assertLess(self.flat().getpixel((8, 108))[1], 220)
 
+    def test_job_waits_for_rough_then_atari_on_canvas(self):
+        from threading import Event, Thread
+        from atelier.app.window.jobs import Job
+        from atelier.paint import stroke_render
+
+        job = Job(self.w.studio, "猫を描く", 3)
+        self.w.thread = object()
+        self.w._worker = job
+        self.w.canvas.new_canvas(W, H)
+        job.connect_preview(self.w)
+        sent = []
+        complete = Event()
+
+        def run():
+            for layer, tool, color, y in (("ラフ画", "pencil", (40, 40, 40), 20),
+                                           ("アタリ", "color_pencil", (180, 40, 40), 80)):
+                strokes = [{"tool": tool, "color": color, "width": 5.0, "what": "輪郭",
+                            "points": [(12, y, 0.9), (112, y, 0.9)]}]
+                img = stroke_render.render(strokes, (W, H))
+                img.info[phases.PHASE_TAG] = {"layer": layer, "tool": tool, "strokes": strokes}
+                job._preview(img)
+                sent.append(layer)
+            complete.set()
+
+        def wait_for(ready):
+            end = time.monotonic() + 3
+            while not ready() and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertTrue(ready())
+
+        worker = Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            wait_for(lambda: self.layer("ラフ画") is not None)
+            player = self.w._phase_player
+            self.assertTrue(player.active())
+            self.assertEqual(sent, [])
+            self.assertIsNone(self.layer("アタリ"))
+            player.finish()
+            wait_for(lambda: self.layer("アタリ") is not None)
+            self.assertEqual(sent, ["ラフ画"])
+            self.assertTrue(player.active())
+            self.assertLess(self.flat().getpixel((20, 20))[1], 255)
+            player.finish()
+            wait_for(complete.is_set)
+            self.assertEqual(sent, ["ラフ画", "アタリ"])
+        finally:
+            self.w.thread = None
+            self.w._worker = None
+            self.qapp.processEvents()
+            worker.join(0.2)
+
     def test_brush_failure_is_told(self):
         """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""
         import atelier.paint.brush_reveal as br

@@ -1337,7 +1337,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("今のアタリを土台に描き直します")
             img = base
         elif got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたラフ画があれば、それがそのままアタリ（描き直さない）
-            say(f"ラフ画（種 {s}）をそのままアタリにします")
+            say(f"ラフ画（種 {s}）の構図に合わせてアタリを引きます")
             img = got
         else:
             s0 = steps(EARLY_STEPS)
@@ -2624,6 +2624,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_layers.add(lay)
+            except Stopped:
+                raise
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
 

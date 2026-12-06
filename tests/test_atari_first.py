@@ -384,7 +384,7 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        atari = next(m for m in said if "をそのままアタリにします" in m)
+        atari = next(m for m in said if "の構図に合わせてアタリを引きます" in m)
         self.assertIn("種 5）", atari)
 
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):

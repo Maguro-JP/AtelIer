@@ -40,6 +40,7 @@ class Job(QObject):
     """AI の 1 回分を裏で回す。描く（枚数分）か、直す（regions を渡したとき）"""
     status = Signal(str)
     preview = Signal(object)   # 描いている途中の絵（PIL）
+    draft_ready = Signal(object, object, object)  # 仕事、ラフ画かアタリ、描き終わりの合図
     base_thumb = Signal(object)   # 土台の絵（PIL）。見せる絵ではないので preview とは別の通り道で渡す（デバッグの重ね表示用）
     one = Signal(str, str)     # 1 枚できた（描く言葉、置き場）
     done = Signal()
@@ -59,14 +60,30 @@ class Job(QObject):
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
         self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
         self._last_preview = 0.0
+        self._wait_for_drafts = False
         fresh_stop(studio, self)
 
     PREVIEW_GAP = 0.4   # 途中の絵を画面に渡す間（秒）
 
+    def connect_preview(self, window):
+        self.preview.connect(window.show_preview)
+        self.draft_ready.connect(window.show_draft_preview, Qt.QueuedConnection)
+        self._wait_for_drafts = True
+
     def _preview(self, img):
         """途中の絵は工程ごとに届く。全部を画面の糸に積むと、速い模型では置く処理が溜まって画面とメモリを圧迫したので、間を空けて渡す"""
         from atelier.ai.phases import BASE_TAG, PHASE_TAG
-        if PHASE_TAG in getattr(img, "info", {}) or BASE_TAG in getattr(img, "info", {}):
+        info = getattr(img, "info", {})
+        tag = info.get(PHASE_TAG) or {}
+        if self._wait_for_drafts and tag.get("layer", tag.get("phase")) in ("ラフ画", "アタリ"):
+            from threading import Event
+            drawn = Event()
+            self.draft_ready.emit(self, img, drawn)
+            while not drawn.wait(0.1):
+                self._stopped()
+            self._stopped()
+            return
+        if PHASE_TAG in info or BASE_TAG in info:
             # 工程の絵は間引かない（間引くと描けた工程が窓に出なかった）。土台の絵も 1 枚だけなのでそのまま渡す
             self.preview.emit(img)
             return

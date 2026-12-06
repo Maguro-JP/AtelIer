@@ -136,6 +136,28 @@ class ResultsAndProgressMixin:
             self._pro_src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
         return live
 
+    def show_draft_preview(self, job, img, drawn):
+        """作業側は、ラフ画またはアタリを画面に描くまで次の仕事を待つ。"""
+        from atelier.ai.phases import PHASE_TAG
+        from PySide6.QtCore import QTimer
+        if self.thread is None or job is not self._worker:
+            drawn.set()
+            return
+        try:
+            self.show_phase_work(img, img.info[PHASE_TAG])
+        except Exception as e:  # noqa: BLE001  作業側を待たせたままにしない
+            self._brush_failed(f"{type(e).__name__}: {e}")
+            drawn.set()
+            return
+
+        def wait_until_drawn():
+            player = getattr(self, "_phase_player", None)
+            if job is self._worker and self.thread is not None and player is not None and player.active():
+                QTimer.singleShot(player.TICK_MS, self, wait_until_drawn)
+            else:
+                drawn.set()
+        wait_until_drawn()
+
     def show_phase_work(self, img, tag: dict):
         """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）に置き、
         置く前に見えていた絵から、その工程の画材（印の tool。鉛筆・色鉛筆・細いペン・G ペン・筆）で描き込む様子を見せる
