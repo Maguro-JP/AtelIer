@@ -142,6 +142,22 @@ class Plan:
             self.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i))
         return dropped
 
+    def regrow(self, phase: int, draws, items_by_phase=None):
+        """途中保存の工程の並びが今の並びと phase から違うときの組み直し（前の版の途中保存を今の版で再開したとき）。
+        phase より前の工程（済んだ工程と、今の工程の残り）はそのまま残し、phase から先は今の並びの初めの並びで積み直す。
+        今の位置が phase から先にあれば、phase の初めから続ける。phase から先の済んだ工程は表から外す
+        （残すと前の並びの工程を今の名前で数え、「下塗り」の名前で線の仕上げの項目を確かめていた）"""
+        kept = [s for s in self.steps[:self.pos] if s["phase"] < phase]
+        rest = []
+        for s in self.steps[self.pos:]:
+            if s["phase"] >= phase:
+                break
+            rest.append(s)
+        self.steps = kept + rest
+        self.pos = len(kept)
+        for i in range(phase, len(self.names)):
+            self.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i))
+
     def rows(self) -> list[dict]:
         """記録と窓に渡す表（番号・名前・種類・状態と、済んだ工程の結果）"""
         out = []

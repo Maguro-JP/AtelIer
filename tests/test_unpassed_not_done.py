@@ -25,6 +25,8 @@ from tests.test_draw import FakePainter, FakeWords, assume_parts  # noqa: E402
 MISSING = {"readable": True, "missing": ["red scarf"], "extra": [], "read": {"1girl": 0.9}}
 ALL_THERE = {"readable": True, "missing": [], "extra": [], "read": {"1girl": 0.9, "red scarf": 0.9}}
 BODY_OK = {"readable": True, "bad": [], "avoid": []}
+# 手・足・顔の検品も AI モードの合否に入る（読めなかった検品は通さない）。手は読めて崩れ 0 にし、頼んだ物の検品で合否を分ける
+HANDS_OK = {"readable": True, "bad": [], "hands": [{"box": [0, 0, 4, 4], "bad": [], "seen": True}], "feet": [], "faces": []}
 
 
 def app():
@@ -87,13 +89,14 @@ class WindowDraw:
 
 
 class AiModeTest(WindowDraw, unittest.TestCase):
-    """AI モード（1 つの模型で一発）。頼んだ物の検品と体の検品だけを偽物にする"""
+    """AI モード（1 つの模型）。頼んだ物の検品と体の検品と手・足・顔の検品だけを偽物にする"""
 
     def draw(self, results, count=1):
-        from atelier.qc import request_check, sanity
+        from atelier.qc import hand_check, request_check, sanity
         it = iter(results)
         self.enterContext(mock.patch.object(request_check, "check", lambda img, prompt, **k: dict(next(it))))
         self.enterContext(mock.patch.object(sanity, "check", lambda img, prompt, tags=None, **k: dict(BODY_OK)))
+        self.enterContext(mock.patch.object(hand_check, "check", lambda img, asked="", **k: dict(HANDS_OK)))
         d = Path(self.enterContext(TemporaryDirectory()))
         w = self.open(Studio(FakeWords(), FakePainter(), d), count=count)
         self.press(w)

@@ -14,6 +14,8 @@ import os
 import threading
 import time
 
+from atelier.app.window.process_check import pid_alive   # Qt に触らない（処理の番号だけを見る）
+
 DEFAULT_PORT = 8772   # Company は 8765、拡張の窓口は 8766・8768・8770、スマホの受け口は 8771
 SERVICE_ID = "atelier"
 MCP_PROTOCOL = "2024-11-05"
@@ -56,14 +58,45 @@ def _write(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
+def _entry(base_url: str, pid: int) -> dict:
+    return {"name": "AtelIer", "dept": "アトリエ",
+            "about": "人が使う、AI が使う、AI を使うペイントソフト。言葉で頼んで絵を描く",
+            "http": {"base_url": base_url, "probe": "/api/state"}, "mcp": {"url": f"{base_url}/mcp"},
+            "pid": pid, "updated_at": int(time.time())}
+
+
+def _others(entry: dict, me: int) -> list[dict]:
+    """項目に控えた、ほかに動いている AtelIer の口（古い順）。自分と、もう動いていない物は外す"""
+    out = []
+    for o in entry.get("others") or []:
+        if isinstance(o, dict) and isinstance(o.get("pid"), int) and o.get("base_url") and o["pid"] != me and pid_alive(o["pid"]):
+            out.append({"pid": o["pid"], "base_url": str(o["base_url"])})
+    return out
+
+
+def _put(data: dict, entry: dict, others: list[dict]) -> None:
+    entry.pop("others", None)
+    if others:
+        entry["others"] = others
+    data[SERVICE_ID] = entry
+
+
 def register(base_url: str, path: Path | None = None) -> str:
-    """自分の口だけを書く（他のツールの項目には触らない）。書けなければ理由を返す"""
+    """自分の口だけを書く（他のツールの項目には触らない）。書けなければ理由を返す。
+
+    「別ファイルで開く」で AtelIer が 2 つ動くと、後から起動した方が "atelier" を書き直す。書き直される側の口は
+    others に控えておき、後の方が閉じたときに戻す（控えずに消すと、動いている方に Company から頼めなくなった）"""
     path = path or registry_path()
     data = _read(path)
-    data[SERVICE_ID] = {**data.get(SERVICE_ID, {}), "name": "AtelIer", "dept": "アトリエ",
-                        "about": "人が使う、AI が使う、AI を使うペイントソフト。言葉で頼んで絵を描く",
-                        "http": {"base_url": base_url, "probe": "/api/state"}, "mcp": {"url": f"{base_url}/mcp"},
-                        "pid": os.getpid(), "updated_at": int(time.time())}
+    me = os.getpid()
+    prev = data.get(SERVICE_ID)
+    prev = prev if isinstance(prev, dict) else {}
+    others = _others(prev, me)
+    prev_pid, prev_url = prev.get("pid"), (prev.get("http") or {}).get("base_url")
+    if isinstance(prev_pid, int) and prev_pid != me and prev_url and pid_alive(prev_pid) \
+            and all(o["pid"] != prev_pid for o in others):
+        others.append({"pid": prev_pid, "base_url": str(prev_url)})
+    _put(data, {**prev, **_entry(base_url, me)}, others)
     try:
         _write(path, data)
     except OSError as e:
@@ -72,15 +105,29 @@ def register(base_url: str, path: Path | None = None) -> str:
 
 
 def unregister(path: Path | None = None) -> None:
-    """閉じるときに自分の口を消す。別の AtelIer が書き直した項目（pid が違う）は残す"""
+    """閉じるときに自分の口を消す。別の AtelIer が書き直した項目（pid が違う）は残し、控えから自分だけを外す。
+    自分が書いた項目なら、控えのうち一番新しい、まだ動いている AtelIer の口に戻す"""
     path = path or registry_path()
     data = _read(path)
-    if data.get(SERVICE_ID, {}).get("pid") == os.getpid():
-        data.pop(SERVICE_ID)
-        try:
-            _write(path, data)
-        except OSError:
-            pass
+    me = os.getpid()
+    cur = data.get(SERVICE_ID)
+    if not isinstance(cur, dict):
+        return
+    others = _others(cur, me)
+    if cur.get("pid") == me:
+        if others:
+            back = others.pop()
+            _put(data, {**cur, **_entry(back["base_url"], back["pid"])}, others)
+        else:
+            data.pop(SERVICE_ID)
+    elif others != (cur.get("others") or []):
+        _put(data, cur, others)
+    else:
+        return
+    try:
+        _write(path, data)
+    except OSError:
+        pass
 
 
 class CompanyLink:

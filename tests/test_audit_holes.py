@@ -87,16 +87,20 @@ def mends(got, item=None):
 class NoProgressPerPhaseTest(unittest.TestCase):
     """1. 数えは工程ごと。前はアタリで数えた 3 回が線画・仕上げに持ち越され、後の工程の直しを 1 度も試さずに諦めていた"""
 
+    # 直しの題材は「体が読めない」崩れ（読めなかった体の枠で囲んで直す、囲める崩れ）。崩れた所の枠の無い崩れ
+    # （「体が崩れている」など）は、人の形全体で囲まずに残った崩れにするので、直しの数えを見る題材にならない
+    # （tests/test_mend_stays_inside.py が見る）
+
     def test_later_phase_tries_its_own_mends(self):
-        got, said = run(Painter(), make_checks(body_bad=["体が崩れている"]))
-        other = mends(got, items.OTHER)
-        self.assertTrue(any(m["phase"] == "アタリ" for m in other), other)
-        # アタリで 3 回進まずに諦めた同じ崩れを、線画は自分の工程の直しとして試す
-        self.assertTrue(any(m["phase"] != "アタリ" for m in other), [m["phase"] for m in other])
-        late_index = next(k for k, s in enumerate(said) if re.match(r"工程 \d+/\d+「線画", s))
-        before_try = [s for s in said[late_index:] if "「線画」の「ほかの崩れ」は直りませんでした" in s]
+        got, said = run(Painter(), make_checks(body_readable=False))
+        unread = mends(got, items.READABLE)
+        self.assertTrue(any(m["phase"] == "アタリ" for m in unread), unread)
+        # アタリで 3 回進まずに諦めた同じ崩れを、後の工程（仕上げ）は自分の工程の直しとして試す
+        self.assertTrue(any(m["phase"] != "アタリ" for m in unread), [m["phase"] for m in unread])
+        late_index = next(k for k, s in enumerate(said) if re.match(r"工程 \d+/\d+「仕上げ", s))
+        before_try = [s for s in said[late_index:] if "「仕上げ」の「読めるか」は直りませんでした" in s]
         tried = [k for k, s in enumerate(said[late_index:]) if "崩れた所の囲みの中だけを直しています" in s]
-        self.assertTrue(tried, "線画で直しを 1 度も試していない")
+        self.assertTrue(tried, "仕上げで直しを 1 度も試していない")
         if before_try:
             self.assertGreater(said[late_index:].index(before_try[0]), tried[0])   # 試す前に諦めない
 
@@ -105,14 +109,14 @@ class NoProgressPerPhaseTest(unittest.TestCase):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
                 self.log.append(("redraw", seed, kw.get("strength")))
                 return image.convert("RGB")   # 何度直しても絵が変わらない
-        got, said = run(Idle(), make_checks(body_bad=["体が崩れている"]))
-        atari = [m for m in mends(got, items.OTHER) if m["phase"] == "アタリ"]
+        got, said = run(Idle(), make_checks(body_readable=False))
+        atari = [m for m in mends(got, items.READABLE) if m["phase"] == "アタリ"]
         # 空振りは進まなかった直しに数え（0.1.67 と同じ）、強さと種を替えた次の手で直し直す。NO_PROGRESS 回で手が尽きる。
         # 空振りを別枠（6 回）で数えると、本物の模型では絵の変わらない 1 回 11〜13 分の直しが 6 回続いた
         self.assertEqual(len(atari), phases.NO_PROGRESS, [m["strength"] for m in atari])
         self.assertTrue(all(not m["changed"] for m in atari))
         self.assertEqual(len({m["mend"] for m in atari}), phases.NO_PROGRESS)   # 毎回、次の段の手（同じ手を繰り返さない）
-        gave_up = [s for s in said if "「アタリ」の「ほかの崩れ」は直りませんでした" in s]
+        gave_up = [s for s in said if "「アタリ」の「読めるか」は直りませんでした" in s]
         self.assertTrue(gave_up)
         self.assertIn(f"{phases.NO_PROGRESS} 回続けて手を替えても", gave_up[0])   # 進まなかった直しとして知らせる
         self.assertEqual(len(got["phases"]), len(phases.PHASES))      # 工程は最後まで進む

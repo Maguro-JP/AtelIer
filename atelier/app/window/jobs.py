@@ -58,6 +58,7 @@ class Job(QObject):
         self.phase_resume = phase_resume   # Pro は選んだ途中保存の鍵で再開する
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
         self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
+        self.fix_notes = {}   # 直した絵の置き場 → その直しで見つけた崩れと全体の確かめ（直しの案ごとに持つ）
         self._last_preview = 0.0
         fresh_stop(studio, self)
 
@@ -111,6 +112,10 @@ class Job(QObject):
                                                     **({"source": self.meta["source"]} if self.meta.get("source") else {}))
                     self._stopped()
                     preload(path)
+                    # Studio の last_flaws・last_whole は次の案の直しで上書きされるので、知らせる前に、この絵の値として写しておく。
+                    # 採用のとき（ai_results._apply_fix）は、採用した案の置き場でここを引く
+                    self.fix_notes[str(path)] = {"flaws": list(getattr(self.studio, "last_flaws", None) or []),
+                                                 "whole": dict(getattr(self.studio, "last_whole", None) or {})}
                     self.one.emit(" / ".join(prompts), str(path))
             else:
                 self._draw_all()
@@ -225,7 +230,6 @@ def guarded(obj, body):
         if not WORK.acquire(blocking=False):
             obj.status.emit("前の処理の後片付けを待っています")
             # 待つ間も止める旗を見る。前は旗を見ずに待ち続け、前の回が終わらないと「止める」も効かずに止まって見えた
-            from atelier.ai.engine import STOP
             painter = getattr(getattr(obj, "studio", None), "painter", None)
             while not WORK.acquire(timeout=0.2):
                 # この回が作られたあとに押された「止める」だけを、この回への物とする。作られる前に押された分は

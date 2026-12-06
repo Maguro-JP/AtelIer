@@ -848,10 +848,10 @@ def _dust_labels(image, base=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
     ディテールなのでゴミにしない（必要な線までゴミとして消される事故の再発防止）。
-    base（土台・ラフ）を渡すと、出どころの規則が効く: 土台の中で場面の物として
-    守られる印（模様・主役の近くの効果印など、_base_scene_mask）と重なる塊は
-    ゴミにしない。土台になかった塊と、土台自身のゴミ（隅の孤立点）はゴミのまま
-    （ゴミ監査 2026-11-27 の直し）。
+    base（土台・ラフ）を渡すと、出どころの規則が効く: 土台自身のゴミ判定でゴミに
+    ならなかった印（主役の中・線の近く・模様の仲間、_base_scene_mask）と重なる塊は
+    ゴミにしない。土台になかった塊と、土台自身のゴミ（主役の近くの斑点も含む）は
+    ゴミのまま。
     主役が読めなければ None"""
     import numpy as np
     got = _components(image)
@@ -906,11 +906,13 @@ def _dust_labels(image, base=None):
 def _base_scene_mask(base):
     """土台（ラフ）の中で「場面の物」として守られる小さい塊の画素（無ければ None）。
 
-    出どころの規則の対象は、土台に最初から描かれていた意図した印だけにする:
-    - 土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・模様の仲間）
-    - 主役の近くにある小さい塊（汗マーク・キラキラなど、主役に付随する効果の印）
-    土台の隅に孤立した点は、土台自身のゴミなので守らない。それは清書で消す対象
-    （清書の本来の仕事）で、出どころの規則で守ると二度と消えなくなる"""
+    守るのは、土台自身のゴミ判定でゴミにならなかった小さい塊（主役の中・線の近く・
+    模様の仲間）だけ。なぞりで線が少しずれて、線の近くの欠片や模様の仲間が線画で
+    孤立して見えても、同じ物としてゴミにしない。
+    土台自身の物差しでゴミになる塊は、主役の近くにあっても守らない。ラフの汚れを
+    なぞった斑点は線画のゴミで、清書で消し、検品で数える対象（清書の本来の仕事）。
+    主役の近くの塊を「効果の印」として守ると、ラフの汚れが線画に残り、検品にも
+    出なくなった（832×1216 で主役から 66 画素以内の斑点が、数えられず消えなかった）"""
     import numpy as np
     try:
         from scipy import ndimage
@@ -927,16 +929,6 @@ def _base_scene_mask(base):
     cand = set(cand)
     keep = {k for k in range(1, len(sizes) + 1)
             if k != big and sizes[k - 1] <= DUST_MAX_PIXELS and k not in cand}
-    anchor = np.isin(lab, [k for k in range(1, len(sizes) + 1) if sizes[k - 1] > DUST_MAX_PIXELS])
-    if anchor.any():
-        filled = ndimage.binary_fill_holes(anchor)
-        dist = ndimage.distance_transform_edt(~filled)
-        halo = max(4, int(min(lab.shape) * 0.08))
-        for k, sl in enumerate(ndimage.find_objects(lab), 1):
-            if k == big or sl is None or sizes[k - 1] > DUST_MAX_PIXELS:
-                continue
-            if float(dist[sl][lab[sl] == k].min()) <= halo:
-                keep.add(k)   # 主役の近くの小さい塊は、効果の印として守る
     if not keep:
         return None
     return ndimage.binary_dilation(np.isin(lab, list(keep)), iterations=2)
@@ -945,7 +937,8 @@ def _base_scene_mask(base):
 def dust(image, base=None) -> dict:
     """ゴミ: 主役から離れた所に孤立した、小さな暗い塊（点・汚れ）。主役の中や線の近くの
     小さな塊はディテールなので数えない。主役が無ければ読めない。
-    base（土台・ラフ）を渡すと、土台に最初からあった塊は数えない（出どころの規則）。
+    base（土台・ラフ）を渡すと、土台自身のゴミ判定でゴミでなかった印と重なる塊は数えない
+    （出どころの規則）。土台自身のゴミをなぞった塊は数える。
     返すのは {"readable", "boxes", "count"}。boxes は (x0, y0, x1, y1)"""
     got = _dust_labels(image, base)
     if got is None:
@@ -964,7 +957,8 @@ def dust_mask(image, base=None):
     """ゴミの塊そのものの囲み（L の絵）。dust と同じ物差しで選んだ塊の画素だけを囲む。
     枠の円で囲むと塊より何倍も広くなり、細い線の欠片が集まった所（顔など）では円が重なって広い面になる。
     その面を紙の色で消すと、絵が平らな塊に覆われる（検証 45696035067 の仕上げ）。
-    base（土台・ラフ）を渡すと、土台に最初からあった塊は囲まない（出どころの規則）。
+    base（土台・ラフ）を渡すと、土台自身のゴミ判定でゴミでなかった印と重なる塊は囲まない
+    （出どころの規則）。土台自身のゴミをなぞった塊は囲む。
     主役が読めなければ None"""
     import numpy as np
     from PIL import Image
@@ -2204,6 +2198,7 @@ def prominence_fix(image, dark: float = PROMINENCE_DARK):
     """主役を際立たせる（「縮めると主役が目立たない」の直し）。主役（紙でない所）の画素だけを
     少し暗くし、紙との明るさの差を付ける。新しい物は描かない決まった操作。
     検証 #44 では模型の全体描き直しが 2 回とも差 0.0（絵が変わらない）で終わり、直しが無かった。
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役全体（顔・肌・髪・服）の色を変えたため。
     返す: (絵, 変えた画素があったか)"""
     import numpy as np
     from PIL import Image
@@ -2218,7 +2213,7 @@ def prominence_fix(image, dark: float = PROMINENCE_DARK):
 
 
 COLOR_SAT = 50            # 色が付いた画素とする彩度の下限（HSV の S、0〜255。私の推測）
-COLOR_SHARE_LEAST = 0.25  # 主役のうち色の付いた所がこの割合未満なら、色が付いていない（私の推測）
+COLOR_SHARE_LEAST = 0.25  # 色が乗った割合（colored_share）がこれ未満なら、色が付いていない（私の推測）
 
 
 PAPER_EDGE_LEAST = 0.75   # 絵の縁の帯のうち、紙の色のままの所がこの割合に届かなければ、背景は塗ってある（私の推測）
@@ -2253,38 +2248,73 @@ def colored_subject(image):
     return m if m.sum() >= 50 else None
 
 
-def colored_share(image):
-    """主役のうち、色の付いた画素（彩度 COLOR_SAT 以上）の割合。主役の形は colored_subject。
-    主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
-    灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた"""
+def _saturation(image):
+    """HSV の S（0〜255）の配列"""
     import numpy as np
+    return np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
+
+
+def _had_color(image, ref):
+    """ref（同じ構図の色の絵。Pro モードでは土台）で色の付いていた所（紙でなく、彩度 COLOR_SAT 以上）の真偽の配列。
+    ref と比べられなければ None"""
+    if ref is None or ref.size != image.size:
+        return None
+    return silhouette(ref) & (_saturation(ref) >= COLOR_SAT)
+
+
+def colored_share(image, ref=None):
+    """色が乗った割合。主役が読めなければ None。下塗りの検品は色の数・斑点・塗り残しだけ見ていて、
+    灰色の線に 1 色だけ乗った絵（検証 #44 の最終絵: 0.07）を通していた。
+    ref（同じ構図の色の絵。Pro モードでは土台）を渡すと、ref で色の付いていた所のうち、image でも色の付いている割合。
+    白・黒・銀・灰は描く色で、頼んで無彩色に描いた物（白い服・黒い服・銀髪・灰色の動物）は ref でも無彩色なので数えない。
+    主役全体の割合で測ると、描けている無彩色を「色が付いていない」と数え、直しが主役全体の彩度を上げて肌や服の色を変えた。
+    ref に色の付いた所が無ければ（無彩色を描いた絵）、失った色は無いので 1.0。
+    ref と比べられないとき（無い、大きさが違う）は、主役（colored_subject）のうち色の付いた画素（彩度 COLOR_SAT 以上）の割合"""
     m = colored_subject(image)
     if m is None:
         return None
-    sat = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)[..., 1]
+    sat = _saturation(image)
+    had = _had_color(image, ref)
+    if had is not None:
+        # 主役の形（image の紙でない所）で絞らない。土台で色のあった所が下塗りで紙の色になったのも、色が乗らなかった所
+        if had.sum() < 50:
+            return 1.0
+        return round(float((sat[had] >= COLOR_SAT).mean()), 3)
     return round(float((sat[m] >= COLOR_SAT).mean()), 3)
 
 
 SATURATE_GAIN = 1.6   # 色を濃くする直し: 主役の彩度をこの倍率にする（私の推測）
 
 
-def saturate_subject(image, gain: float = SATURATE_GAIN):
+def saturate_subject(image, gain: float = SATURATE_GAIN, ref=None):
     """色を濃くする（「色が付いていない」の最初の直し）。主役の画素の彩度だけを上げる。
     色相の無い灰色には色を付けられないので、それで足りなければ次の手（服・髪・持ち物の
-    描き直し）に進む。返す: (絵, 変えた画素があったか)"""
+    描き直し）に進む。返す: (絵, 変えた画素があったか)
+    ref（土台）を渡すと、ref で色が付いていたのに色の抜けた所だけを上げる。主役全体を上げると、色の抜けていない肌
+    （(255,228,210) が (255,210,183) の橙寄り）や、頼んで無彩色に描いた銀髪・黒い服まで色が変わった。
+    彩度を上げた画素だけを書き戻す。HSV の往復は値を丸めるので、絵全体を戻すと触っていない画素まで 1 ずれた。
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役全体（肌・髪・服）の色を変えたため"""
     import numpy as np
     from PIL import Image
     m = silhouette(image)
     if m.sum() < 50:
         return image, False
+    rgb = np.asarray(image.convert("RGB"))
     hsv = np.asarray(image.convert("RGB").convert("HSV"), dtype=np.float32)
     s = hsv[..., 1]
-    target = np.where(m & (s >= 8), np.clip(s * gain, 0, 255), s)
-    hit = bool((np.abs(target - s) >= 1).any())
-    if not hit:
+    touch = m & (s >= 8)
+    had = _had_color(image, ref)
+    if had is not None:
+        touch &= had & (s < COLOR_SAT)
+    target = np.where(touch, np.clip(s * gain, 0, 255), s)
+    changed = np.abs(target - s) >= 1
+    if not changed.any():
         return image, False
     hsv[..., 1] = target
-    return Image.fromarray(hsv.astype("uint8"), "HSV").convert("RGB"), True
+    back = np.asarray(Image.fromarray(hsv.astype("uint8"), "HSV").convert("RGB"))
+    out = rgb.copy()
+    out[changed] = back[changed]
+    return Image.fromarray(out), True
 
 
 def flip_view(image, box) -> dict:
@@ -2721,7 +2751,8 @@ def mirror_fix(image):
     """左右対称の直し: シルエットの画素の多い方（より完全な方）を、少ない方に鏡写しする。軸は絵の真ん中
     （構図は主役を真ん中に置く。検品の mirror_symmetry と同じ軸にする）。
     鏡像の所は鏡像の色、鏡像に物が無くてこちらに物がある所は紙の色にする（片側だけの出っ張りを消す）。
-    返すのは (絵, 変えた画素の数)"""
+    返すのは (絵, 変えた画素の数)
+    精度優先の直し（atelier/ai/phases.py）では使わない。囲みを作らずに主役の半分ほどを描き替え、車の形まで変えたため"""
     import numpy as np
     from PIL import Image
     a = np.asarray(image.convert("RGB")).copy()

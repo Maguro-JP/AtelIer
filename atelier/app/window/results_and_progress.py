@@ -550,8 +550,14 @@ class ResultsAndProgressMixin:
         """絵を新しい作業ファイルとして、別のウィンドウで開く。今の作業ファイルはそのまま残る。
         開けたら True。開けなかったら知らせて False（呼ぶ側が「開きました」と知らせるのは True のときだけ）"""
         from PySide6.QtCore import QProcess
-        args = ["--open", str(path)] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve()), "--open", str(path)]
-        started = QProcess.startDetached(sys.executable, args)
+        if getattr(sys, "frozen", False):
+            args, where = ["--open", str(path)], ""
+        else:
+            # 配布版のショートカットと同じ `python -m atelier` で起動する。前はこのファイル自身を台本として渡していたが、
+            # 窓を役目ごとのファイルに分けてからは入口の無いファイルを指し、子の処理は atelier を読めずにすぐ終わって何も開かなかった。
+            # -m で読む atelier の場所は作業フォルダーで決まるので、親の作業フォルダーに頼らず atelier の親（入れた場所）を渡す
+            args, where = ["-m", "atelier", "--open", str(path)], str(Path(__file__).resolve().parents[3])
+        started = QProcess.startDetached(sys.executable, args, where)
         # PySide6 の静的な startDetached は (成否, pid) の組を返す（6.12.0 で確かめた）。組のまま真偽を見ると、
         # 開けなかったときの (False, -1) も真になり、開けなかったことを知らせていなかった
         if isinstance(started, tuple):
@@ -599,9 +605,10 @@ class ResultsAndProgressMixin:
         t0 = time.time()
         if not self._halt("止めました"):
             return
-        if getattr(self, "_adopting", None):   # 採用した案を仕上げている途中で止めた。小さい案は履歴に残っている
+        if getattr(self, "_adopting", None):   # 採用した案を仕上げている（検品している）途中で止めた。案は履歴に残っている
             self._adopting = None
-            self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
+            step = getattr(self, "_adopting_step", "仕上げ")
+            self.say(f"{step}を止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で止めたら、描けた案だけを選ぶ窓に残す
         # 目に見える物を何も置かずに止めた回は、描く仕事が作った白紙を前の絵に戻す。Pro モードで工程の絵がまだキャンバスに出ていない回

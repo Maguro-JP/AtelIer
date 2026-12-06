@@ -127,28 +127,17 @@ class DrawStateTest(unittest.TestCase):
             self.assertEqual(p.avoid, "", "落ちた回の禁止ワードが描き手に残った（次の頼みに頼んでいない言葉が渡る）")
             self.assertEqual(p.guidance, 5.0, "落ちた回の効きの強さが描き手に残った")
 
-    def test_ai_mode_draw_does_not_call_fixes(self):
-        """AI モードは一発（利用者の決まり、2026-12-03）。検品で崩れが見つかっても、描く流れの中で
-        直しを呼ばず、検品も 1 回だけで終わる。
-        直しのメソッド（_fix_hands / _fix_found）は本体から取り除いたので、patch は create=True で
-        置く: 呼ばれれば落ちる見張りとして残し、再び直しが描く流れに紛れ込むことを防ぐ"""
+    def test_stop_inside_fix_is_not_swallowed(self):
         with TemporaryDirectory() as d:
             studio = Studio(FakeWords(), FakePainter(), Path(d))
-            studio.way = "one"
-            calls, patches = readable()
+            _calls, patches = readable()
             for x in patches:
                 x.start()
             self.addCleanup(lambda: [x.stop() for x in patches])
-            with mock.patch.object(Studio, "_fix_hands", side_effect=AssertionError("AI モードで手の直しが呼ばれた"), create=True), \
-                    mock.patch.object(Studio, "_fix_found", side_effect=AssertionError("AI モードで直しが呼ばれた"), create=True), \
-                    mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
-                _prompt, path = studio.draw("a girl", 1)
-            self.assertEqual(len(calls), 1, "一発のはずが検品を繰り返した")
-            from atelier.ai import finishers
-            side = finishers.sidecar(path)
-            self.assertEqual(len(side["redraws"]), 1)
-            self.assertIn("描かれていない: x", side["redraws"][0]["bad"])
-            self.assertFalse(side["passed"])
+            with mock.patch.object(Studio, "_fix_hands", side_effect=Stopped("止めました")), \
+                    mock.patch.object(Studio, "_fix_found", side_effect=AssertionError("止めたのに次の直しへ進んだ")):
+                with self.assertRaises(Stopped):
+                    studio.draw("a girl", 1)
 
     def test_stop_inside_check_is_not_swallowed(self):
         """検品の途中で止めたら、描く流れ全体が止まる（「直しで落ちました」として続けない）"""
@@ -161,21 +150,31 @@ class DrawStateTest(unittest.TestCase):
                     studio.draw("a girl", 1)
 
     def test_same_image_is_not_checked_twice(self):
-        """同じ絵を同じ検品で 2 度測らない。一発の流れでは、測るのは描いた絵への 1 回だけ"""
+        from PIL import Image
         with TemporaryDirectory() as d:
             studio = Studio(FakeWords(), FakePainter(), Path(d))
-            studio.way = "one"
             calls, patches = readable()
             for x in patches:
                 x.start()
             self.addCleanup(lambda: [x.stop() for x in patches])
-            with mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
-                studio.draw("a girl", 1)
-            self.assertEqual(len(calls), 1, f"同じ絵を {len(calls)} 回測った")
 
-    def test_check_flaws_are_saved_not_dropped(self):
-        """検品で見つけた崩れは、直さなくても記録から落とさない（0.1.98 で直した「手の崩れが
-        次の回で消えて合格で保存される」事故の、一発の流れでの形）。崩れが残れば合格にしない"""
+            def fix_hands(self, image, prompt, seed, say):
+                self.hand_rounds = [{"round": 0, "bad": []}]
+                return Image.new("RGB", image.size, (seed % 250, 0, 0))   # 直した新しい絵
+            # 細かい頼みを 1 つの模型で描く流れ（速い流れは 1 回で終えるので、直しの回が続く流れで見る）
+            studio.way = "one"
+            with mock.patch.object(Studio, "_fix_hands", fix_hands), \
+                    mock.patch.object(Studio, "_fix_found", lambda self, image, *a: image), \
+                    mock.patch("atelier.models.favorites.precise", return_value=True), \
+                    mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
+                studio.draw("a girl", 1)
+            ids = [id(c) for c in calls]
+            self.assertGreater(len(set(ids)), 2, "直しの回が回っていない")
+            twice = [i for i in set(ids) if ids.count(i) > 1]
+            self.assertEqual(twice, [], f"同じ絵を同じ検品で 2 度測った（{len(calls)} 回測って、絵は {len(set(ids))} 枚）")
+
+    def test_hand_flaw_left_by_fix_survives_into_next_round(self):
+        from PIL import Image
         with TemporaryDirectory() as d:
             studio = Studio(FakeWords(), FakePainter(), Path(d))
             studio.way = "one"
@@ -183,28 +182,67 @@ class DrawStateTest(unittest.TestCase):
 
             def req_check(img, prompt):
                 calls["n"] += 1
-                return {"readable": True, "missing": ["red scarf"], "extra": [], "people": [], "body": [], "read": {}}
+                if calls["n"] == 1:   # 1 回目だけ頼んだ物の崩れがあり、直しの工程に入る
+                    return {"readable": True, "missing": ["red scarf"], "extra": [], "people": [], "body": [], "read": {}}
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}}
+
+            def fix_hands(self, image, prompt, seed, say):
+                self.hand_rounds = [{"round": 0, "bad": ["手 1: 指が 4 本"]}]   # 直しても手の崩れが 1 件残った
+                return Image.new("RGB", image.size, (10, 20, 30))              # 直した新しい絵
             with mock.patch("atelier.qc.request_check.check", side_effect=req_check), \
                     mock.patch("atelier.qc.request_check.summary", return_value=""), \
                     mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
                     mock.patch("atelier.qc.sanity.summary", return_value=""), \
+                    mock.patch.object(Studio, "_fix_hands", fix_hands), \
+                    mock.patch.object(Studio, "_fix_found", lambda self, image, *a: image), \
+                    mock.patch("atelier.models.favorites.precise", return_value=True), \
                     mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
                 _prompt, path = studio.draw("a girl", 1)
             from atelier.ai import finishers
             side = finishers.sidecar(path)
-            self.assertEqual(calls["n"], 1)
-            self.assertEqual(len(side["redraws"]), 1)
-            self.assertIn("描かれていない: red scarf", side["redraws"][0]["bad"],
-                          "検品で見つけた崩れが記録から落ちた")
-            self.assertFalse(side["passed"], "崩れが残ったのに合格で保存された")
+            self.assertGreaterEqual(len(side["redraws"]), 2, "直しの回が続いていない")
+            self.assertIn("手 1: 指が 4 本", side["redraws"][1]["bad"],
+                          "手の直しの残り崩れが、次の回で使い回したときに消えた")
+            self.assertFalse(side["passed"], "手の崩れが残ったのに合格で保存された")
 
-    # test_rejected_hand_fix_does_not_measure_same_image_again は削除した。
-    # あの試験が固定していた「直しが戻されて同じ絵になったら、同じ絵を測り直さない」は、
-    # _fix_hands が _hand_check のメモ経由で得ていた振る舞いだった。_fix_hands は本体から
-    # 取り除き、メモその物の契約（測った絵は覚えて使い回す）は下の
-    # test_hand_check_memo_and_inspect_reuse が _hand_check と _inspect で固定している。
-    # 直しの輪の側の担い手は工程（phases）と 2 段（two_stage）に移り、同じ絵の測り直しの
-    # 振る舞いはそちらの試験（tests/test_phases.py ほか）が見る。
+    def test_rejected_fix_does_not_measure_same_image_again(self):
+        with TemporaryDirectory() as d:
+            studio = Studio(FakeWords(), FakePainter(), Path(d))
+            calls, patches = readable()
+            for x in patches:
+                x.start()
+            self.addCleanup(lambda: [x.stop() for x in patches])
+
+            def fix_hands(self, image, prompt, seed, say):   # 直しが形を壊したので戻した（絵は同じ物のまま）
+                self.hand_rounds = [{"round": 0, "bad": []}]
+                return image
+            studio.way = "one"
+            with mock.patch.object(Studio, "_fix_hands", fix_hands), \
+                    mock.patch.object(Studio, "_fix_found", lambda self, image, *a: image), \
+                    mock.patch("atelier.models.favorites.precise", return_value=True), \
+                    mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
+                _prompt, path = studio.draw("a girl", 1)
+            from atelier.ai import finishers
+            rounds = len(finishers.sidecar(path)["redraws"])
+            self.assertGreater(rounds, 1)
+            # 直したあとの検品は回ごとに 1 回（直したら確かめる）。前は回の頭でも同じ絵を測り直し、回の数の 2 倍測っていた
+            self.assertLessEqual(len(calls), rounds + 1, f"{rounds} 回の直しで同じ絵を {len(calls)} 回測った")
+
+    def test_rejected_hand_fix_does_not_measure_same_image_again(self):
+        from PIL import Image
+        with TemporaryDirectory() as d:
+            p = engine.Painter("cagliostrolab/animagine-xl-4.0")
+            studio = Studio(FakeWords(), p, Path(d))
+            bad = {"readable": True, "bad": ["手 1: 指が多い"], "hands": [{"box": [10, 10, 40, 40], "seen": True, "bad": ["指が多い"]}]}
+            tried = []
+            with mock.patch.dict(os.environ, {"ATELIER_CHECK": "on"}), \
+                    mock.patch("atelier.qc.hand_check.check", return_value=bad) as hc, \
+                    mock.patch.object(engine, "flaws", return_value=["塗りつぶした"]), \
+                    mock.patch("atelier.ai.phase_tools.on_subject_regions", side_effect=lambda im, r: r), \
+                    mock.patch.object(p, "redraw", side_effect=lambda pr, seed, im, mask, strength: tried.append(seed) or im.copy()):
+                studio._fix_hands(Image.new("RGB", (64, 64)), "1girl", 7, lambda m: None)
+            self.assertGreater(len(tried), 1, "直しを繰り返していない")
+            self.assertEqual(hc.call_count, 1, f"直しを戻して同じままの絵を {hc.call_count} 回測った")
 
     def test_hand_check_memo_and_inspect_reuse(self):
         from PIL import Image

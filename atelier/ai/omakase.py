@@ -184,7 +184,7 @@ def plan(text: str, have: list[ImageModel], seed: int | None = None) -> Plan:
 
 
 def _mask(size, boxes):
-    """直す所の囲み（楕円）。工程側の直し（phases）の囲みと同じ形にそろえる"""
+    """直す所の囲み（楕円）。Studio._fix_hands と同じ形にそろえる"""
     from PIL import Image, ImageDraw
     mask = Image.new("L", size, 0)
     d = ImageDraw.Draw(mask)
@@ -219,6 +219,10 @@ def _default_check(image, prompt, hands=None):
     # AtelIer 独自の作画監督（tools/gen/measure.py の数字と、利用者の判定から学んだ基準）。顔の外れは顔の囲みを直す所にする
     own = origqc.check(image, prompt)
     bad += own["bad"]
+    # 描けない所をぼかし・色だけでごまかした絵も崩れとして数える（担当編集者の検品、atelier/ai/director.py）。
+    # 1 つの模型で描く流れ（engine.draw）は数えているのに、おまかせだけ呼んでいなくて、ぼかしただけの絵が通っていた
+    from atelier.ai import director
+    bad += director.slack(image)["bad"]
     regions = handcheck.bad_regions(res) + [r for r in own["regions"] if r not in handcheck.bad_regions(res)]
     return {"readable": bool(res.get("readable", False)) and bool(asked.get("readable")) and bool(odd.get("readable"))
             and bool(own.get("readable")) and own.get("measured") is True, "bad": bad,
@@ -227,7 +231,7 @@ def _default_check(image, prompt, hands=None):
 
 SMALL = 0.67      # 構図を描く大きさ（仕上がりの何倍か）。小さく描くと人と物の配置がまとまり、手足の数が崩れにくい
 HIRES_STRENGTH = 0.35   # 広げたあとの描き直しの強さ。構図は残し、線と細部だけを描き込ませる
-DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込み（細部の描き直し）の強さ
+DETAIL_STRENGTH = 0.4   # 顔・手・足の描き込みの強さ（Studio._fix_hands の細部の描き直しと同じ）
 
 
 def small_size(size, m: ImageModel):
@@ -310,11 +314,10 @@ class Omakase:
         # 囲みの外は 1 画素も変えない（模型の直しが外へ漏れても、元の絵を戻す）
         return Image.composite(out.convert(image.mode), image, mask), m
 
-    def run(self, text: str, seed: int, say, size=None):
-        """AI モードは一発で出す物（利用者の決まり、2026-12-03）。段取りの先頭の模型で 1 回描き、検品を 1 回して終わる。
-        落ちた部位を別の模型で直す回も、構図を描き直す回も、ここには無い。精密な直しは Pro モード（工程）の仕事で、
-        AI モードに流れ込むと一発の速さが無くなり、崩れが消えない頼みでは何分も回り続けた。
-        残った崩れは直さずにそのまま返し、保存側が「途中」として正直に記録する。
+    def run(self, text: str, seed: int, say, size=None, tries: int | None = None, rounds: int | None = None):
+        """描く → 検品 → 落ちた部位を別の模型で直す → 検品、を通るまで回す。通らなければ構図を別の模型で描き直す。
+        tries と rounds が None なら回数では切らず、崩れが減らない回が続いたら止める（atelier/ai/stall.py）。
+        数を渡したときだけ、その回数で切る（試験で回る回数を決めるため）
         返すのは (絵, 頼みの言葉, 残った崩れ, 検品できたか, 種, 構図の模型)"""
         self.plan = plan(text, self.have, seed)
         if self.adjust is not None:   # お気に入り・選んだ模型で、役目ごとの模型を置き換える（atelier/models/favorites.py）
@@ -499,7 +502,8 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
     if two is not None:
         o.two = two
         o.compose_two = lambda text, seed, size, say: _compose_two(studio, text, seed, o.two, size, say)
-    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size)
+    image, prompt, left, readable, s_k, m = o.run(text, seed, say, size=size, tries=getattr(studio, "REDRAW_TRIES", None),
+                                                   rounds=getattr(studio, "FIX_ROUNDS", None))
     if left:
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:

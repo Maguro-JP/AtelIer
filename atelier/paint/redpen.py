@@ -8,10 +8,11 @@
 """
 from __future__ import annotations
 
+import math
 import re
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import QGraphicsItem
 
 RED = QColor("#ff2d2d")
@@ -43,7 +44,7 @@ class RedPen(QGraphicsItem):
         self.setAcceptHoverEvents(True)
 
     def hoverMoveEvent(self, e):
-        n = self.number_at(e.pos(), max(0.05, self.scene().views()[0].transform().m11()) if self.scene() and self.scene().views() else 1.0)
+        n = self.number_at(e.pos(), _zoom_of(self.scene().views()[0].transform()) if self.scene() and self.scene().views() else 1.0)
         if n != self.focus:
             self.focus = n
             self.update()
@@ -245,7 +246,7 @@ class RedPen(QGraphicsItem):
         p.setRenderHint(QPainter.Antialiasing)
         pen = QPen(RED, WIDTH, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
         pen.setCosmetic(True)
-        scale = max(0.05, p.worldTransform().m11())
+        scale = _zoom_of(p.worldTransform())
         f = QFont()
         f.setBold(True)
         f.setPixelSize(max(8, int(18 / scale)))
@@ -314,6 +315,12 @@ class RedPen(QGraphicsItem):
             q.end()
             out.append(m)
         return out
+
+
+def _zoom_of(t: QTransform) -> float:
+    """表示の拡大率。m11 だけでは左右反転で負、90 度の回転で 0 になり、番号の丸が 10 倍以上に出て絵を覆ったので、
+    Canvas.zoom() と同じく 1 行目の長さで測る（右クリック・ダブルクリックの当たりと同じ大きさにそろえる）"""
+    return max(0.05, math.hypot(t.m11(), t.m12()))
 
 
 def _path(pts: list[QPointF]) -> QPainterPath:

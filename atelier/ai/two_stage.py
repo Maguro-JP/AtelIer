@@ -50,9 +50,13 @@ def parts_ready() -> bool:
 def fetch_parts(say=print):
     from huggingface_hub import snapshot_download
     from atelier.files.paths import HUB
-    for i, (repo, files) in enumerate(PARTS, 1):
-        say(f"2 段で描く部品を取っています（{i}/{len(PARTS)}）")
-        snapshot_download(repo, cache_dir=str(HUB), allow_patterns=files)
+    from atelier.models.first_setup import online
+    # 検品の台本（tools/gen/edit.py）を先に読むと取らない設定（HF_HUB_OFFLINE）が入り、絵を 1 枚描いたあとは
+    # 取ってよいと答えても取れなかった。取る間だけ外して元に戻す
+    with online():
+        for i, (repo, files) in enumerate(PARTS, 1):
+            say(f"2 段で描く部品を取っています（{i}/{len(PARTS)}）")
+            snapshot_download(repo, cache_dir=str(HUB), allow_patterns=files)
 
 
 _VITPOSE = None   # (処理, 模型)。読み込みに 1 回 3〜5 秒かかり、工程に分けて描くと 1 枚で 10 回ほど読み直していた
@@ -322,7 +326,6 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
     from diffusers import StableDiffusionXLInpaintPipeline
     from atelier.qc import hand_check as handcheck
     from atelier.ai.engine import FIX_STRENGTHS, flaws as mend_flaws, region_mask
-    from atelier.ai.phases import fix_words   # 囲みの中に渡す言葉は、その囲みの直す内容だけ（AI モード本体と同じ決まり）
     inpaint = None
     rounds = []
     best = None   # (崩れの数, 絵, 検品の結果)。直しで崩れが増えた絵は使わず、崩れの一番少ない絵から直し直す
@@ -349,13 +352,12 @@ def fix_hands(pipe, image, prompt: str, negative: str, seed: int, steps: int, gu
         mask = region_mask(image.size, regions)   # 枠に沿った楕円。枠の外を大きく塗り直さない（engine.region_mask）
         # なじませるのは囲みの内側だけ。囲みをぼかして外へ広げると、囲みの外の画素まで変わった
         soft = ImageChops.multiply(mask.filter(ImageFilter.MinFilter(9)).filter(ImageFilter.GaussianBlur(4)), mask)
-        # 囲みの中に渡すのは、その囲みの直す内容の言葉だけ。依頼の文（場面の説明）をそのまま渡すと、
-        # 小さな囲みの中で場面全体を描こうとして崩れる（利用者の指摘。phases の fix_words と同じ決まり）
-        words = fix_words(regions) or prompt
+        # 直しの言葉は頼みの訳、打ち消しは利用者の禁止ワードだけ。決まった直しの言葉（five fingers など）に
+        # 置き換えると頼みの服や持ち物が囲みの中で消え、崩れの打ち消しは利用者が書いていない言葉を模型に渡す
         from atelier.files import sent
-        sent.record("手の直し", words, negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes")
-        out = inpaint(prompt=words,
-                      negative_prompt=negative + ", extra fingers, missing fingers, fused fingers, extra toes, faceless, empty eyes",
+        sent.record("手の直し", prompt, negative)
+        out = inpaint(prompt=prompt,
+                      negative_prompt=negative,
                       image=image, mask_image=soft, width=image.width, height=image.height,
                       strength=FIX_STRENGTHS[min(r, len(FIX_STRENGTHS) - 1)],   # 上限 0.7。それ以上は囲みの中が作り直しになる
                       num_inference_steps=steps, guidance_scale=guidance,

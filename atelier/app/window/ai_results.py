@@ -421,7 +421,11 @@ class AiResultsMixin:
 
     def _apply_fix(self, path: str):
         """直しの結果 1 枚を、直した所だけのレイヤーにして置き、印を消す"""
-        bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
+        studio = getattr(self, "job_studio", None) or self.studio
+        # 崩れと全体の確かめは、この絵を直したときの値を読む（Job.fix_notes）。直しの案を並べた回は、Studio に残るのが
+        # 最後に描いた案の値なので、Studio を読むと、ほかの案の崩れを採用した案の物として出した
+        mine = (getattr(getattr(self, "job", None), "fix_notes", None) or {}).get(path)
+        bad = mine["flaws"] if mine is not None else getattr(studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
         placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
@@ -454,7 +458,7 @@ class AiResultsMixin:
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
-        whole = getattr(getattr(self, "job_studio", None) or self.studio, "last_whole", {}) or {}
+        whole = (mine["whole"] if mine is not None else getattr(studio, "last_whole", {})) or {}
         if whole.get("left"):   # 全体の確かめは 1 回だけ測って知らせる（直し直しには繋げない）
             self.say(whole["note"])
 
@@ -601,33 +605,66 @@ class AiResultsMixin:
         QTimer.singleShot(0, again)
 
     def _adopt(self, path: str, name: str):
-        """採用した案を、頼まれた大きさに仕上げてからキャンバスに置く。仕上げは裏で回し、進みを出す（止められる）。
-        もう頼まれた大きさの案（ラフから描いた案など）は、そのまま置く"""
+        """採用した案を、頼まれた大きさに仕上げ、仕上げた絵を検品してからキャンバスに置く。仕上げと検品は裏で回し、進みを出す（止められる）。
+        もう頼まれた大きさの案（ラフから描いた案など）は、仕上げずに検品だけする"""
         from PySide6.QtGui import QImageReader
         from atelier.app.window.jobs import fresh_stop
         ctx = self._pick_ctx
         size = ctx["size"]
         prompt = self._pick_prompts.get(path, "")
         have = QImageReader(path).size()
-        if size is None or (have.width(), have.height()) == tuple(size) or self.thread is not None:
-            self._adopted((path, ""), name, path)
+        finish = size is not None and (have.width(), have.height()) != tuple(size)
+        if self.thread is not None:   # 裏の糸が空かないと、仕上げも検品も回せない。検品していないことは _adopted が先に知らせる
+            self._adopted((path, "", None), name, path)
             return
         studio = self.studio
-        self.say(f"{name}を採用しました。{size[0]}×{size[1]} に仕上げます")
-        self.activity.begin(ctx["text"], "仕上げ")
-        self.activity.status(f"{name}を仕上げています")
+        if finish:
+            self.say(f"{name}を採用しました。{size[0]}×{size[1]} に仕上げます")
+        self.activity.begin(ctx["text"], "仕上げ" if finish else "検品")
+        self.activity.status(f"{name}を仕上げています" if finish else f"{name}を検品しています")
         self.before_heavy(getattr(studio, "painter", None))
         self._adopting = path
+        self._adopting_step = "仕上げ" if finish else "検品"   # 止めたときの知らせに使う（仕上げずに検品だけの回で「仕上げを止めました」と出さない）
 
         def work(on_step):
             task = self.task
-            return studio.finish_proposal(path, prompt, size, on_status=task.status.emit, on_step=on_step)
+            new, note = (studio.finish_proposal(path, prompt, size, on_status=task.status.emit, on_step=on_step)
+                         if finish else (path, ""))
+            # 案は描くだけで検品していない。検品と直しは採用のあとなので、採用した 1 枚（仕上げた絵）をここで検品する。
+            # 仕上げは絵全体に描き重ねるので、検品しないと描き重ねで出た崩れを知らせないまま渡すことになる
+            inspect = getattr(studio, "inspect_adopted", None)
+            return new, note, inspect(new, on_status=task.status.emit) if inspect is not None else None
         fresh_stop(studio)   # 残りの案を止めたときに立てた旗を戻す（Task は描き手の旗までは戻さない）
         self._run_task(work, lambda got: self._adopted(got, name, path))
 
+    def _tell_adopted_check(self, check) -> tuple[int, bool]:
+        """採用した絵の検品の結果を、採用の知らせより先に会話に書く（見つけた崩れを先に書き、判断を利用者に渡す）。
+        検品できなかった絵は、崩れが無いことにせず、検品できなかったと書く。返すのは (崩れの数, 検品できたか)"""
+        if not check:
+            self.say("採用した絵は検品できなかったので、通ったかは分かりません（途中）")
+            return 0, False
+        hands = check.get("hands")
+        left = list(check.get("left") or [])
+        n = len(left)
+        if hands is not None:   # 手と指の検品は、AI モードの 1 枚と同じ 1 行で出す
+            from atelier.qc.hand_check import summary
+            try:
+                self.say(summary(hands))
+            except (KeyError, TypeError) as e:
+                self.say(f"検品の結果を読めませんでした（{e}）。目で確かめてください")
+            n += len(hands.get("bad") or [])
+        for f in left:
+            self.say(f"崩れ: {f}")
+        checked = bool(check.get("checked"))
+        if not checked:
+            self.say("検品できなかったので、通ったかは分かりません（途中）")
+        return n, checked
+
     def _adopted(self, got, name: str, small: str):
-        """採用した案（仕上げた絵）をキャンバスに置き、描いた絵として履歴・ライブラリー・記録に入れる"""
+        """採用した案（仕上げた絵）をキャンバスに置き、描いた絵として履歴・ライブラリー・記録に入れる。
+        検品の結果（got の 3 つ目）は、採用の知らせより先に書く"""
         path, note = str(got[0]), got[1]
+        check = got[2] if len(got) > 2 else None
         ctx = self._pick_ctx
         prompt = self._pick_prompts.get(small, "")
         self._adopting = None
@@ -659,11 +696,17 @@ class AiResultsMixin:
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
         if note:
             self.say(note)
+        flaws, checked = self._tell_adopted_check(check)
         self.say(f"{name}を採用しました。直したい所は赤ペンで囲んで指示を書くと、また案を並べます。満足ならこれで完成です")
         if self.activity.started is not None:
             self.activity.end(f"{name}を置きました", None, record=False)
-        self.notify(f"{name}を置きました", "info" if note else "ok",
-                    note or "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        if flaws:   # 崩れの残る絵を「できた」の知らせで渡さない（知らせの種類は「注意・崩れ」）
+            self.notify(f"{name}を置きました", "warn", f"崩れ {flaws} 件。見て決めてください（直す所は赤ペンで囲みます）")
+        elif not checked:
+            self.notify(f"{name}を置きました", "warn", "検品できなかったので、通ったかは分かりません。見て決めてください")
+        else:
+            self.notify(f"{name}を置きました", "info" if note else "ok",
+                        note or "キャンバスに出しました（元に戻すで前の絵に戻せます）")
         self._end(f"{name}を置きました")
 
     def show_final(self):

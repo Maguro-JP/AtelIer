@@ -8,11 +8,11 @@
 - 形を残す直し（切れた線をつなぐ）は採る
 - 囲みは検品の枠に沿い、枠の外を大きく塗り直さない
 - 直しの強さは Pro モードの直しと同じ上限（0.7）を超えない
-- 囲みの中には、その囲みの直す内容の言葉だけを渡す
+- 囲みの中にも頼みの訳をそのまま渡す（決まった直しの言葉に置き換えない）
 
 担い手は 2 段の直し（two_stage.fix_hands）と Pro モードの工程（phases）。
-前は engine の _fix_hands で確かめていたが、その直しは本体から取り除き、
-同じ門（engine.flaws）と同じ梯子（FIX_STRENGTHS）を使う two_stage 側へ移した。
+AI モード本体（engine の _fix_hands）の直しの向きは tests/test_ai_mode_hand_mends.py が確かめ、
+ここでは同じ門（engine.flaws）と同じ梯子（FIX_STRENGTHS）を使う two_stage 側を確かめる。
 
 模型は読まない（描く所と検品は偽物に替える）。
 """
@@ -174,7 +174,7 @@ class StrengthCapped(unittest.TestCase):
 class TwoStageMendDirection(unittest.TestCase):
     """2 段の直し（twostage.fix_hands）も、囲みの言葉と採用の門を工程側の直しとそろえる"""
 
-    def test_fix_words_and_flat_rejected(self):
+    def test_request_words_and_flat_rejected(self):
         try:
             import torch  # noqa: F401
         except ImportError:
@@ -205,9 +205,8 @@ class TwoStageMendDirection(unittest.TestCase):
             out = twostage.fix_hands(pipe, src, "1girl, red scarf, school uniform", "", 1, 4, 5.0, Path(t), "v")
         self.assertIs(out, src)
         self.assertTrue(calls)
-        for kw in calls:   # 囲みの中には、その囲みの直す内容の言葉だけ。場面の文は渡さない
-            self.assertIn("five fingers", kw["prompt"])
-            self.assertNotIn("red scarf", kw["prompt"])
+        for kw in calls:   # 囲みの中にも頼みの訳をそのまま渡す。決まった直しの言葉に置き換えない
+            self.assertEqual(kw["prompt"], "1girl, red scarf, school uniform")
             self.assertLessEqual(kw["strength"], 0.7)
         # 平らな塗りつぶしは採らないので、次の検品にも元の絵が渡る
         self.assertTrue(np.array_equal(np.asarray(seen[1]), np.asarray(src)))
