@@ -100,9 +100,10 @@ def length(lm, ids):
 SHADE_LEAST = 0.4   # 手の色: 手のひらの明るさのこの倍まで暗い所は、影の掛かった肌として手の色に数える（私の推測）
 LIGHT_MOST = 1.2   # 手の色: 手のひらの明るさのこの倍まで明るい所は、光の当たった肌として手の色に数える（私の推測）
 HUE_MOST = 0.03     # 手の色: 色の比率（r/和、g/和）の差がこれ以内なら、同じ肌の色とみる（私の推測）
-RULES = "v7"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）。v5 は v4 に、指の数の読み直し（_order_read）を足した版。
+RULES = "v8"   # 検品の決まりの版。"v1" は前の決まり（台で前と後を同じ絵で比べるために残す）。v5 は v4 に、指の数の読み直し（_order_read）を足した版。
 # v6 は v5 に、ほかの切り出しでの読み直し（read）と、線の絵で線に囲まれた手の形を数える読み方（line_inside）を足した版。
 # v7 は v6 に、指の間から見えた背景（扇の外の色に近い筋）を指と数えない決まり（_is_back）を足した版
+# v8 は v7 に、21 点に頼らない手の形の読み手（tools/gen/hand_shape.py）で崩れを取り消す決まり（_shape_clears）を足した版
 
 
 def _ver() -> int:
@@ -255,7 +256,51 @@ def read(im, box, rot):
         m2, bad2, view2 = clean[0]
         m2["read_again"] = {"first": list(bad), "clean": len(clean)}
         return m2, bad2, view2
+    if _ver() >= 8:
+        why = _shape_clears(bad, cs)
+        if why:
+            m = dict(m, fingers=dict(m.get("fingers") or {}, count=4, by="shape"), shape={"first": list(bad), "why": why})
+            return m, [], view
     return m, bad, view
+
+
+SHAPE_LEAST = 0.95   # v8: 手の形の読み手で読む切り出しの、手らしさの下限（決める用の見本だけで選んだ値）
+SHAPE_TOP = 6        # v8: 手らしさの高い順に、上からこの数の切り出しまでを読む
+SHAPE_AGREE = 1      # v8: 5 本と読めた切り出しがこの数以上あれば、21 点の読み方の崩れを取り消す（決める用の見本だけで選んだ値）
+SHAPE_NEVER = ("読めない", "手の形が読めない", "指が多い", "指の間に薄い指")
+
+
+def _shape_clears(bad, cs):
+    """v8: 21 点の読み方が崩れと言った手を、手の形の読み手（hand_shape）で読み直し、取り消してよければ訳を返す（だめなら ""）。
+    21 点の読み方は、点が指からずれると、崩れていない手を「2 本にしか見えない」「切った線ごとに数が揺れる」と読んだ
+    （固定の見本の崩れていない手 83 本のうち 55 本）。手の形の読み手は点を指を切る所に使わない。
+    取り消さない物: 読めない手（読めない手を通さない決まり）、指が多い・薄い指と言った手、線の絵の切り出し（試していない）、
+    どれか 1 つの切り出しで 6 本以上と読んだ手（本物の回の 6 本指の手を見逃さないため）。手の形の部品（scikit-image）が
+    無ければ取り消さない"""
+    if any(any(n in str(b) for n in SHAPE_NEVER) for b in bad):
+        return ""
+    try:
+        import hand_shape
+    except ImportError:
+        return ""
+    n5 = 0
+    for p, c in cs[:SHAPE_TOP]:
+        if p < SHAPE_LEAST:
+            break
+        sq, lm, _pres = landmarks(c)
+        if lm is None:
+            continue
+        a = np.asarray(sq).astype(float)
+        if is_line_art(a):
+            continue
+        try:
+            f = hand_shape.shape_read(a, lm)
+        except ImportError:   # scikit-image が無い
+            return ""
+        if hand_shape.many(f):
+            return ""
+        n5 += hand_shape.five(f)
+    return f"手の形の読み手が 5 本（{n5} 個の切り出し）" if n5 >= SHAPE_AGREE else ""
 
 
 def measure(img, rule=None):

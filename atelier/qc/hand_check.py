@@ -338,7 +338,7 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
         else:
             m, bad, _ = hands.measure(hands.best_crop(im, (x0, y0, x1, y1), float(ang)))
         seen = not any(str(x).startswith("読めない") for x in bad)
-        out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen})
+        out["hands"].append({"box": [x0, y0, x1, y1], "angle": float(ang), "measure": m, "bad": bad, "seen": seen, "no": i})
         out["readable"] = out["readable"] or seen
         if not seen:
             # 見つけた手を測れないのは、指がくっついたかぼやけているとき。読めない手を通すと崩れが検品を逃れた
@@ -350,7 +350,42 @@ def check(image, fetch: bool = True, asked: str = "", tags: dict | None = None) 
     out["bad"] += bad
     if why:
         out["feet_reason"] = why
-    return _drop_non_hands(_drop_face_hands(_add_face(out, im, asked), im), im)
+    return _drop_inner_hands(_drop_non_hands(_drop_face_hands(_add_face(out, im, asked), im), im))
+
+
+INNER_MOST = 0.6   # v8: 崩れと言った枠の面積のこの割合以上が、ほかの大きい枠に入っていれば、その枠の一部として外す（決める用の見本だけで選んだ値）
+
+
+def _drop_inner_hands(out: dict) -> dict:
+    """v8: 崩れと言った枠のうち、面積の INNER_MOST 以上がほかの大きい枠に入る物（同じ手の指 1 本・付け根だけを拾った枠）を外す。
+    固定の見本の手ではない物 13 本のうち 7 本は、本物の手の中の一部を別の枠として拾った物で、手の読み方では減らなかった。
+    外した枠をさらにほかの枠の入れ物にはしない（外した枠は読まれないので、ほかの手の読みの代わりにならない）。
+    大きい枠から順に見る。崩れ無しの枠と、大きい枠に入らない枠は外さない"""
+    if getattr(_hands(), "_ver", lambda: 0)() < 8 or len(out.get("hands") or []) < 2:
+        return out
+
+    def area(b):
+        return max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+
+    def inside(a, b):
+        ix = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return ix / max(1, area(a))
+
+    hs = out["hands"]
+    order = sorted(range(len(hs)), key=lambda k: -area(hs[k]["box"]))
+    drop = set()
+    for k in order:
+        if not hs[k].get("bad"):
+            continue
+        if any(o != k and o not in drop and area(hs[o]["box"]) > area(hs[k]["box"]) and inside(hs[k]["box"], hs[o]["box"]) >= INNER_MOST
+               for o in range(len(hs))):
+            drop.add(k)
+    if drop:
+        nos = {hs[k].get("no") for k in drop}
+        out["hands"] = [h for k, h in enumerate(hs) if k not in drop]
+        out["bad"] = [b for b in out["bad"] if not any(str(b).startswith(f"手 {n}:") for n in nos if n is not None)]
+        out["inner_hands"] = sorted(hs[k]["box"] for k in drop)
+    return out
 
 
 UNCHANGED_MOST = 2.0   # 囲みの中の画素の差の平均（0〜255）がこれ以下なら、その囲みは前の絵から変わっていないとみる（JPEG を通さない同じ絵の写しは 0。私の推測）
@@ -532,7 +567,7 @@ def _add_missed_hands(out: dict, im) -> None:
         r = fore * 0.9   # 手首の点はずれやすい（1 枚で手の中心から 100 画素）ので、枠は広めに取る
         box = [int(max(0, cx - r)), int(max(0, cy - r)), int(min(w, cx + r)), int(min(h, cy + r))]
         why = "手の形が読めない（指がくっついたか、ぼやけている）"
-        out["hands"].append({"box": box, "angle": 0.0, "measure": {}, "bad": [why], "seen": True, "missed": True})
+        out["hands"].append({"box": box, "angle": 0.0, "measure": {}, "bad": [why], "seen": True, "missed": True, "no": len(out["hands"]) + 1})
         out["bad"].append(f"手 {len(out['hands'])}: {why}")
 
 
