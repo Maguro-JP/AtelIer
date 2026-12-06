@@ -2975,18 +2975,26 @@ class Studio:
             say("元の絵の記録が無いので、指示の言葉だけで直します")
         return ""
 
-    def fix_words(self, note: str, source: str, style: str = "", say=None) -> str:
+    def fix_words(self, note: str, source: str, style: str = "", say=None, lost_into: list | None = None,
+                  picked: list[str] | None = None) -> str:
         """直す所 1 か所の描く言葉 = 指示の訳（前）＋ 元の絵の言葉（指示とぶつかる語を外す）＋ 画風。
-        指示の訳だけで描かせると、訳が空のときは指示に関係なく同じ直しになり、訳せても周りと合わない物が出た"""
+        指示の訳だけで描かせると、訳が空のときは指示に関係なく同じ直しになり、訳せても周りと合わない物が出た。
+        lost_into に並びを渡すと、訳せなかった語をそこへ足す（直しが済んだあとに窓が知らせに残す）。
+        picked は、修正依頼の一覧のように指示の訳が用意されているときに渡す（訳さずにそのまま使い、元の絵の言葉と合わせる）"""
         from atelier.words.japanese_terms import fix_merge
         say = say or (lambda msg: None)
-        fp = getattr(self.words, "fix_prompt", None)   # 直しの表を持たない言葉の係（試験の偽物など）は描く頼みの訳を使う
-        picked, lost = fp(note) if fp else ([t.strip() for t in self.words.to_prompt(note).split(",") if t.strip()] if note else [], [])
+        if picked is not None:
+            lost = []
+        else:
+            fp = getattr(self.words, "fix_prompt", None)   # 直しの表を持たない言葉の係（試験の偽物など）は描く頼みの訳を使う
+            picked, lost = fp(note) if fp else ([t.strip() for t in self.words.to_prompt(note).split(",") if t.strip()] if note else [], [])
+            self.last_fix_tags = picked   # 直したあとに、囲みの中に指示の物が描けたかを見る
         if lost:   # 黙って描かない。描くのは止めない
             say("赤ペンの指示のうち、訳せなかった語: " + "、".join(lost)
                 + ("" if getattr(self.words, "ready", lambda: False)() else "（言葉の模型を入れると、この語も絵の模型に伝わります）"))
+            if lost_into is not None:   # 進みの欄の 1 行は次の知らせですぐ上書きされたので、窓にも渡して残す
+                lost_into.extend(w for w in lost if w not in lost_into)
         tags, dropped = fix_merge(picked, source or "")
-        self.last_fix_tags = picked   # 直したあとに、囲みの中に指示の物が描けたかを見る
         prompt = ", ".join(t for t in (", ".join(tags), style) if t)
         say(f"渡した言葉: {prompt or '（なし）'}" + (f"（指示とぶつかるので外した元の語: {', '.join(dropped)}）" if dropped else ""))
         return prompt
@@ -3003,6 +3011,7 @@ class Studio:
         self.last_flaws = []   # 直したあとに見つけた崩れ（空なら見つからなかった。出来たかどうかは利用者が決める）
         self.last_seam = []    # 境目の数字（色の差、線のずれ、SSIM）。直した所ごと
         self.last_whole = {}   # 全体の確かめの数字（1 回だけ測って知らせる）
+        lost_all = []   # 指示のうち訳せなかった語。直し終えたときに last_fix_lost に入れ、窓が知らせに残す
         result = image.convert("RGB")
         from PIL import Image as _Image, ImageChops as _Chops
         touched = _Image.new("L", image.size, 0)
@@ -3018,9 +3027,11 @@ class Studio:
             req = _fixreq(note)   # 修正依頼の一覧から選んだ指示は、用意した言葉と強さで直す（日本語を模型にそのまま渡さない）
             if req and req.get("prompt"):
                 self.last_fix_tags = []   # 前の囲みの語で「描けたか」を見ない
-                prompt = ", ".join(t for t in (req["prompt"], style) if t)
+                # 修正依頼でも、渡す言葉は依頼の言葉（指示の訳）と元の絵の言葉。依頼の言葉だけだと、囲みの中が元の絵と関係なく描かれた
+                prompt = self.fix_words(note, source, style, say, picked=[t.strip() for t in req["prompt"].split(",") if t.strip()]) \
+                    if check else ", ".join(t for t in (req["prompt"], style) if t)
             else:
-                prompt = self.fix_words(note, source, style, say) if check else ", ".join(
+                prompt = self.fix_words(note, source, style, say, lost_into=lost_all) if check else ", ".join(
                     t for t in (self.words.to_prompt(note) if note else "", style) if t)   # 絵全体を描き替える加工（ちびキャラ）は今のまま
             checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
@@ -3060,4 +3071,7 @@ class Studio:
         path = self._save(layer, seed, dict(text=" / ".join(n for _m, n in regions), prompt=" / ".join(prompts), seed=seed,
                                             style=style, model=self.painter.model, mode="直す", flaws=self.last_flaws,
                                             source=source or ""))
+        # 返す直前に入れ替える。案を並べる回は種ごとに直しを続けるので、初めに空にすると、
+        # 窓が前の種の結果を受け取る間に空の並びを読むことがある
+        self.last_fix_lost = lost_all
         return prompts, path
