@@ -154,6 +154,9 @@ _NEG_VERB = (r"(?:は|を|も)?(?:(?:持た|かけ|被ら|かぶら|着|付け)(
 _COUNT = {"二人": 2, "2人": 2, "２人": 2, "ふたり": 2, "三人": 3, "3人": 3, "３人": 3, "四人": 4, "4人": 4, "４人": 4}
 _FEMALE = ("女性", "女の人", "お姉さん", "女の子", "少女", "女騎士", "女")
 _MALE = ("男性", "男の人", "男の子", "少年", "男")
+# 「男」「女」の字が、人の性別ではなく服や見た目を言う語。1 字の「男」「女」を部分一致で見るので、この語の字も人の性別に数え、
+# 「男装の少女」（男の服を着た少女 1 人）に頼んでいない 1boy を足していた。性別を見る前に、この語を頼みから外す
+_NOT_SEX = ("男装", "女装", "男物", "女物", "男勝り", "男前", "男らし", "女らし", "男っぽ", "女っぽ", "女々し")
 
 
 _STEM_END = "るうくぐすつぬぶむ"
@@ -301,15 +304,27 @@ def _flat(pairs: list[tuple[int, str]]) -> list[str]:
 def _count(text: str, tags: list[str]) -> list[str]:
     """人数の言葉（二人の女性、女性と男性）を、1 人の言葉（1girl、solo）と食い違わないタグに直す"""
     n = next((v for k, v in _COUNT.items() if k in text), 0)
-    girl = any(w in text for w in _FEMALE)
-    boy = any(w in text for w in _MALE)
+    sex_text = text
+    for w in _NOT_SEX:
+        sex_text = sex_text.replace(w, "・")   # 前後の字がつながって別の語にならないよう、区切りの字に替える
+    girl = any(w in sex_text for w in _FEMALE)
+    boy = any(w in sex_text for w in _MALE)
     if not n and not (girl and boy):
         return tags
+    if n:
+        # 表の性別の語に無くても、拾ったタグ（利用者が辞書で付けた語）に 1girl・1boy があれば、それを頼んだ性別にする。
+        # 見ないと、下の性別の無い人数の枝に入り、利用者の付けた性別を消した
+        girl = girl or "1girl" in tags
+        boy = boy or "1boy" in tags
     rest = [t for t in tags if t not in ("1girl", "1boy", "solo")]
     if n and girl and not boy:
         head = [f"{n}girls"]
     elif n and boy and not girl:
         head = [f"{n}boys"]
+    elif n and not girl and not boy:
+        # 性別を言わない人数（二人の騎士）。前は 1girl と 1boy の組にして、頼んでいない性別を足し、人数（2、3）を落とした。
+        # 男女を決めない人数のタグ（2others）にする。検品（sanity.asked_people、phase_items.PEOPLE_TAG）もこの形を人数として読む
+        head = [f"{n}others"]
     elif n > 2:
         head = ["1girl", "1boy", "multiple people"]
     else:

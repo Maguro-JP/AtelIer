@@ -997,7 +997,9 @@ def drawn_as_asked(crop, tags: list[str], k: int) -> str:
 
 def sentence(picked: list[str]) -> str:
     """表で拾ったタグを、文で頼む模型（FLUX など）向けの 1 文にする。1girl や solo のようなタグの決まり文句は文の模型に通じないので言葉に替える"""
-    words = {"1girl": "a woman", "1boy": "a man", "2girls": "two women", "solo": ""}
+    # 2others〜4others は性別を言わない人数（二人の騎士）。タグのままでは文の模型に人数が伝わらないので、性別を足さない言葉にする
+    words = {"1girl": "a woman", "1boy": "a man", "2girls": "two women", "solo": "",
+             "2others": "two people", "3others": "three people", "4others": "four people"}
     out = []
     for t in picked:
         t = words.get(t.strip().lower(), t.strip())
