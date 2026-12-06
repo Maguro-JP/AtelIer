@@ -103,7 +103,10 @@ class FixUndoOrderTest(unittest.TestCase):
         self.assertEqual(pen.texts, list(NOTES))          # 直しに使った印が指示ごと戻る（直す前の形）
         self.assertEqual(pen.hidden, [False, False, False])
         self.ctrl_z()
-        self.assertEqual(pen.texts, list(NOTES[:2]))      # 次は、直す前に最後に描いた印が外れる
+        # 次は、直す前の最後の操作（印 3 に指示を書いた操作）が戻る。指示の書き直しは、印を足す操作とは別の 1 つの操作
+        self.assertEqual(pen.texts, list(NOTES[:2]) + [""])
+        self.ctrl_z()
+        self.assertEqual(pen.texts, list(NOTES[:2]))      # その次に、直す前に最後に描いた印が外れる
 
     def test_redo_puts_the_fix_back(self):
         pen = self.w.canvas.redpen
@@ -148,7 +151,11 @@ class FixUndoOrderTest(unittest.TestCase):
         self.assertEqual(pen.texts, [NOTES[0], NOTES[1], "指を 5 本に"])   # 直した印 3 が修正依頼の指示ごと戻る
         self.assertEqual(pen.shown(), [1, 2, 3])
         self.ctrl_z()
-        self.assertEqual(pen.texts, [NOTES[0], NOTES[1]])   # 次は、直す前に最後に描いた印 3 が外れる
+        # 次は、修正依頼で書き直した印 3 の指示が前の指示に戻る（指示の書き直しは 1 つの操作）
+        self.assertEqual(pen.texts, list(NOTES))
+        self.ctrl_z()
+        self.ctrl_z()
+        self.assertEqual(pen.texts, [NOTES[0], NOTES[1]])   # 印 3 に最初の指示を書いた操作を戻した次に、印 3 が外れる
 
 
 if __name__ == "__main__":

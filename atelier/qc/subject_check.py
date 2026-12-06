@@ -25,7 +25,9 @@ SUBJECTS = ["person", "animal", "vehicle", "text", "pattern", "building", "inter
 NAMES = {"person": "人物", "animal": "動物", "vehicle": "乗り物", "building": "建物と街", "landscape": "風景",
          "interior": "室内", "object": "物", "text": "文字とロゴ", "pattern": "模様", "background": "背景だけの絵"}
 WORDS = {
-    "person": ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "portrait", "少女", "少年", "女性", "男性", "人物", "人"),
+    # 2others〜4others は性別を言わない人数の頼み（二人の騎士）。人の語として見ないと、場所の語（城）で建物の絵にして手・顔を見なかった
+    "person": ("1girl", "1boy", "girl", "boy", "woman", "man", "person", "people", "portrait", "2others", "3others", "4others",
+               "少女", "少年", "女性", "男性", "人物", "人"),
     "animal": ("dog", "cat", "bird", "horse", "animal", "fox", "wolf", "bear", "rabbit", "deer", "lion", "tiger", "cow", "sheep",
                "犬", "猫", "鳥", "馬", "動物", "狐", "狼", "熊", "兎", "鹿", "牛", "羊"),
     "vehicle": ("car", "vehicle", "truck", "bus", "bicycle", "bike", "motorcycle", "train", "airplane", "ship", "boat", "tricycle",

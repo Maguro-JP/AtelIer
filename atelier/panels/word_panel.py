@@ -40,6 +40,21 @@ def add_word(entry, word: str):
     entry.setText(f"{text}、{word}" if text and not text.endswith(("、", ",", "，")) else text + word)
 
 
+def ask_term(parent, title: str, word: str, text: str = "") -> bool:
+    """語に付けるタグを聞いて辞書に覚える。覚えたら True、閉じたら False。
+    日本語だけのタグは覚えられないので、書いた語を残したまま、英語で書き直すよう同じ窓で聞き直す。
+    覚えずに閉じるだけだと、押しても何も起きないように見えるため"""
+    label = f"「{word}」を絵の模型に渡すタグ（英語、, で区切る）"
+    while True:
+        tags, ok = QInputDialog.getText(parent, title, label, text=text)
+        if not ok:
+            return False
+        if worddict.set_term(word, tags):
+            return True
+        label = f"「{word}」のタグは英語で書いてください。日本語は絵の模型に渡せないので覚えていません（例: carrot）"
+        text = tags
+
+
 def ask_favorite(parent, entry) -> str | None:
     """★ を押したとき。欄で選んだ語があればそれ、無ければ今の頼みの語から選んで登録する"""
     sel = entry.textCursor().selectedText().strip() if hasattr(entry, "textCursor") else ""
@@ -194,10 +209,10 @@ class LostRow(QWidget):
 
     def fix(self, word: str, tags: str | None = None):
         if tags is None:
-            tags, ok = QInputDialog.getText(self, "読めなかった語を直す", f"「{word}」を絵の模型に渡すタグ（英語、, で区切る）")
-            if not ok:
+            if not ask_term(self, "読めなかった語を直す", word):
                 return
-        worddict.set_term(word, tags)
+        elif not worddict.set_term(word, tags):
+            return
         if self.on_change:
             self.on_change()
 
@@ -301,9 +316,8 @@ class WordDialog(QDialog):
     def fix_row(self, i: int, tags: str | None = None):
         word = self.rows[i]["word"]
         if tags is None:
-            tags, ok = QInputDialog.getText(self, "タグを直す", f"「{word}」を絵の模型に渡すタグ（英語、, で区切る）",
-                                            text=", ".join(self.rows[i]["tags"]))
-            if not ok:
+            if not ask_term(self, "タグを直す", word, ", ".join(self.rows[i]["tags"])):
                 return
-        worddict.set_term(word, tags)
+        elif not worddict.set_term(word, tags):
+            return
         self.reload()

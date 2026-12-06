@@ -269,6 +269,9 @@ class WindowPlanTest(unittest.TestCase):
         sent = []
         w.send = lambda *a, **k: sent.append(a)
         self.assertTrue(w.chat_plan("3枚描いて"))
+        # 段取りは、裏の処理（起動のときに手元の模型を数える処理など）が残っている間は待つ。
+        # 空くのを待ってから進める（遅い機械では、待たずに 5 回進めても 1 つも取り出されなかった）
+        self.assertTrue(self._settle(app, w, w._plan_idle, n=6000))
         for _ in range(5):
             w._plan_pump()
             app.processEvents()

@@ -87,13 +87,17 @@ class WindowDraw:
 
 
 class AiModeTest(WindowDraw, unittest.TestCase):
-    """AI モード（1 つの模型で一発）。頼んだ物の検品と体の検品だけを偽物にする"""
+    """AI モード（1 つの模型で一発）。頼んだ物の検品と体の検品と、手・足・顔の検品を偽物にする"""
 
     def draw(self, results, count=1):
-        from atelier.qc import request_check, sanity
+        from atelier.qc import hand_check, request_check, sanity
         it = iter(results)
         self.enterContext(mock.patch.object(request_check, "check", lambda img, prompt, **k: dict(next(it))))
         self.enterContext(mock.patch.object(sanity, "check", lambda img, prompt, tags=None, **k: dict(BODY_OK)))
+        # 手・足・顔の検品も AI モードの合否に入る。この試験が見るのは頼んだ物の検品の結果の出し方なので、
+        # 手・足・顔は読めて崩れ無しにする（偽の絵を本物の検品に読ませると、読めない手として崩れに数えられる）
+        self.enterContext(mock.patch.object(
+            hand_check, "check", lambda image, asked="", **k: {"readable": True, "bad": [], "hands": []}))
         d = Path(self.enterContext(TemporaryDirectory()))
         w = self.open(Studio(FakeWords(), FakePainter(), d), count=count)
         self.press(w)
