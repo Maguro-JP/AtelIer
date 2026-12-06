@@ -15,7 +15,8 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLay
 
 @dataclass
 class Step:
-    target: Callable[[], QWidget | None]   # 明るく抜く部品（無ければ画面の真ん中に説明だけ出す）
+    # 明るく抜く部品（無ければ画面の真ん中に説明だけ出す）。見出しと欄のように並んだ部品は、組で渡すと両方を囲む
+    target: Callable[[], QWidget | tuple[QWidget, ...] | None]
     title: str
     text: str
     before: Callable[[], None] | None = None   # 見せる前に開いておく物（隠れた欄など）
@@ -82,13 +83,18 @@ class Tour(QWidget):
         描き直すたびに同じ例外が出て、アプリが固まったまま戻らなかった（赤ペンの指示の欄を作る前の案内など）。
         """
         try:
-            w = self.steps[self.i].target()
-            if w is None or not w.isVisible():
+            got = self.steps[self.i].target()
+            # 組で渡された部品は、見えている物を全部囲む。欄だけを抜くと、札がその横の見出し（「提案数」）に重なって隠した
+            parts = [w for w in (got if isinstance(got, tuple) else (got,)) if w is not None and w.isVisible()]
+            if not parts:
                 return None
+            r = QRect()
+            for w in parts:
+                top_left = w.mapTo(self.window_, w.rect().topLeft())
+                r = r.united(QRect(top_left.x(), top_left.y(), w.width(), w.height()))   # キャンバスの size は筆の太さ
         except (AttributeError, RuntimeError, KeyError, IndexError):
             return None
-        top_left = w.mapTo(self.window_, w.rect().topLeft())
-        return QRect(top_left.x(), top_left.y(), w.width(), w.height()).adjusted(-4, -4, 4, 4)   # キャンバスの size は筆の太さ
+        return r.adjusted(-4, -4, 4, 4)
 
     def show_step(self, i: int):
         if i >= len(self.steps):
@@ -111,6 +117,10 @@ class Tour(QWidget):
         self.back.setEnabled(self.i > 0)
         self.next.setText("わかった" if one else "はじめる" if self.i == len(self.steps) - 1 else "次へ")
         self.card.adjustSize()
+        # 札の幅は決めてあるので、その幅で折り返した説明の行の分まで高さを取る。adjustSize は説明を札より広い幅で測るため、
+        # 札が低くなり、説明の上下が切れて読めなかった
+        lay = self.card.layout()
+        self.card.resize(self.card.width(), max(self.card.height(), lay.totalHeightForWidth(self.card.width())))
         self._place()
         from atelier.ui.motion import slide_in
         slide_in(self.card, self.card.pos(), dy=12)   # 札は次の所へ滑り込ませる
@@ -119,7 +129,7 @@ class Tour(QWidget):
     def _place(self):
         """説明の札を、明るく抜いた所の横（入らなければ下か上）に置く。抜く所が無ければ真ん中"""
         r, W, H = self.hole(), self.width(), self.height()
-        cw, ch = self.card.width(), self.card.sizeHint().height()
+        cw, ch = self.card.width(), self.card.height()   # 折り返した説明の分まで取った今の高さで置く（show_step）
         if r is None:
             x, y = (W - cw) // 2, (H - ch) // 2
         elif r.right() + 16 + cw < W:
