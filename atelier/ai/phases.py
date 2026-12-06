@@ -354,6 +354,18 @@ def _severity(flaws) -> float:
     return total
 
 
+def _broken_by_mend(item, before, after) -> list:
+    """責任の判定: 直した項目のほかで、直す前より崩れが重くなった項目の名前。
+    直す前の検品でその項目が読めなかった（unread に訳がある）ときは、前の重さが分からないので、この直しの責任にしない。
+    前は、直す前の絵で部位分けが無く透けを測れず（崩れ 0 件）、直した後の絵で測れて透けが出ると、瞳の色をそろえるだけの
+    直しでも「透けが壊れた」と数えて戻し、直しが進まなかった（帳簿 B-179）。後の絵で見つかった崩れは消さずに残る"""
+    beforeby = before.get("by_item") or {}
+    unread = before.get("unread") or {}
+    afterby = after.get("by_item") or {}
+    return [k for k, fl in afterby.items()
+            if k != item and k not in unread and _severity(fl) > _severity(beforeby.get(k, [])) + 0.5]
+
+
 def _compare_severity(flaws) -> float:
     """土台（最初の一発の絵）と最後の絵を比べるための重さ。
     ゴミの文だけは、埋まった個数を数えず 1 件として数える。ゴミの検品は線の欠片まで
@@ -2845,10 +2857,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # しない。塗りつぶして見えなくするのも同じで、そもそも壊さない）
                         before = mend_before.pop((i, item), None)
                         if before is not None:
-                            beforeby = before[0]["by_item"]
-                            afterby = res.get("by_item") or {}
-                            others_worse = [k2 for k2, fl in afterby.items()
-                                            if k2 != item and _severity(fl) > _severity(beforeby.get(k2, [])) + 0.5]
+                            others_worse = _broken_by_mend(item, before[0], res)
                             if others_worse:
                                 say(f"「{item}」の直しで「{'、'.join(others_worse)}」が壊れたので、直す前の絵に戻します（壊した分は、この直しの失敗として数えます）")
                                 got_flaws = prev

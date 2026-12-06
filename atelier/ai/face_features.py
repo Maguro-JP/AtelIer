@@ -78,9 +78,12 @@ def seg_small(image):
                 s = None
                 global _READY
                 _READY = False   # 読めなかったら、次は置き場を引き直す（模型を消したあとなど）
-        if len(_SEG) > 16:
-            _SEG.clear()
-        _SEG[k] = s
+        # 読めなかった（None）ことは覚えない。覚えると、模型がまだ置き場に無い・1 度だけ落ちた時の None が、縮めた指紋の
+        # 同じ絵（影を置かなかった絵、直しを戻した絵）にずっと返り、模型が動く今も影と透けが「部位分けが無い」になった（帳簿 B-179）
+        if s is not None:
+            if len(_SEG) > 16:
+                _SEG.clear()
+            _SEG[k] = s
     return s
 
 
