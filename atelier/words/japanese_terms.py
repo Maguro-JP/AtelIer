@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from atelier.words.body_words import WOMAN
 
@@ -123,26 +124,98 @@ _MALE = ("男性", "男の人", "男の子", "少年", "男")
 
 _STEM_END = "るうくぐすつぬぶむ"
 
-# 「風」は 1 字なので、どの語の中からも拾っていた。「水彩風」「アニメ風」「和風」の「〜風」は画風を頼む言い方で、
-# 風景・風船も吹く風ではない。拾うと、頼んでいない wind が描く言葉に入った。前後が語の続き（漢字・カタカナ・英数字）なら拾わず、
-# 読めなかった語として画面と 1 語ずつの訳に回す。漢字が前に付く吹く風の語（北風、潮風など）だけは今までどおり wind にする。
-# これらを表（TERMS）に足すと、wind の訳の見出し（dictionary._reverse）が「風」から 2 字の語に替わるので、表には足さない
-_WIND_KINDS = ("北風", "南風", "東風", "西風", "春風", "秋風", "夜風", "潮風", "海風", "浜風", "川風", "山風", "谷風",
-               "強風", "突風", "暴風", "微風", "涼風", "旋風", "疾風", "熱風", "寒風", "爆風", "隙間風")
-_WORD_CHAR = r"[一-鿿々ァ-ヺーＡ-Ｚａ-ｚ０-９A-Za-z0-9]"   # 中黒（・）は語の区切りなので入れない（雨・風）
+# 「風」は 1 字なので、どの語の中からも拾っていた。「水彩風」「アニメ風」「手描き風」の「〜風」は画風を頼む言い方、
+# 「こんな風に」は やり方 を指す言い回し、風景・風船は別の語で、どれも吹く風ではない。拾うと、頼んでいない wind が描く言葉に入った。
+# 吹く風として立っている所だけを拾う。直す前に wind を渡していた吹く風の言い方（強い風、雨風、風雨、風吹く丘）は落とさない。
+#
+# 吹く風の語は表（TERMS）に足さない。足すと、wind の訳の見出し（dictionary._reverse）が「風」から 2 字の語に替わる。
+# 前に何が付いても吹く風の語（大型台風、花鳥風月）
+_WIND_ALWAYS = ("型台風", "季節風", "偏西風", "隙間風", "花鳥風", "そよ風", "追い風", "向かい風", "つむじ風", "すきま風",
+                "からっ風", "空っ風")
+# 前に漢字が続かないときだけ吹く風の語。「海風」「春風」「台風」は吹く風でも、「深海風」「青春風」「舞台風」は画風の言い方
+_WIND_KINDS = ("北風", "南風", "東風", "西風", "春風", "夏風", "秋風", "冬風", "朝風", "夕風", "夜風", "潮風", "海風", "浜風", "川風",
+               "山風", "谷風", "雨風", "雪風", "台風", "強風", "突風", "暴風", "烈風", "微風", "涼風", "冷風", "旋風", "疾風", "熱風",
+               "寒風", "爆風", "順風", "逆風")
+# 「風」で始まる、吹く風ではない語。頼みの頭や助詞の後ろにあっても拾わない（風景の絵、赤い風船、お風呂）
+_NOT_WIND = ("風景", "風船", "風呂", "風邪", "風紀", "風鈴", "風車", "風見鶏", "風格", "風味", "風習", "風貌", "風情", "風流",
+             "風刺", "風評", "風土", "風物", "風合", "風采", "風変", "風化", "風潮", "風雅")
+# やり方を指す言い回し（こんな風に、そういう風に、同じ風に）の前の語
+_SUCH_WAY = re.compile(r"(?:こんな|そんな|あんな|どんな|いう|いった|同じ|おなじ)$")
+# すぐ後ろが吹く風の動き。前に語が続いていても吹く風にする（桜風に舞う、ひらひら風に舞う、ゆっくり風が吹く）。
+# 画風の語の後ろにも来る言い方（漫画風に吹き出しを、和風に舞妓を）は除く
+_WIND_NEXT = re.compile(r"[にで](?:なび|靡|揺|ゆれ|ゆら|吹(?!き出し)|ふか|舞[うっいわ]|そよ|あおら|煽|はため|翻|ひるがえ|たなび)"
+                        r"|が(?:吹(?!き出し)|ふ[いく]|そよ|心地|気持|冷た|涼し|止[むんま])|を(?:受け|浴び|切っ|切る|はら|孕)")
+_WORD_CHAR = r"[一-鿿々ぁ-ゖァ-ヺーＡ-Ｚａ-ｚ０-９A-Za-z0-9]"   # 中黒（・）は語の区切りなので入れない（雨・風）
+# 仮名のすぐ後ろの「風」は、その仮名が助詞や活用の終わり（海の風、強い風、吹き抜ける風、立って風を待つ）なら吹く風、
+# 語の続き（手描き風、落書き風、ゆるふわ風）なら画風の言い方
+_JOIN_END = set("のがをにでとはもへやいなるくぐうすむぶぬただて")
+_JOIN_WORDS = ("から", "より")   # 終わりの字が上に無い助詞
+# 助詞や活用の終わりと同じ字で終わる、画風の語（まんが風、魔法使い風）
+_KANA_STYLES = ("まんが", "こども", "子ども", "おとな", "使い", "見習い")
+
+
+def _kana_style(before: str) -> bool:
+    """「風」の前が、助詞や活用の終わりと同じ字で終わる画風の語か（まんが風、魔法使い風、ほのぼの風）"""
+    if before.endswith(_KANA_STYLES):
+        return True
+    tail = before[-4:]
+    if not re.fullmatch(r"[ぁ-ゖ]{4}", tail):
+        return False
+    # 同じ 2 字を重ねた様子の語（ほのぼの、ゆるゆる、わくわく）。濁点の違いは同じ字として比べる
+    plain = "".join(ch for ch in unicodedata.normalize("NFD", tail) if ch not in "\u3099\u309a")
+    return plain[:2] == plain[2:]
+
+
+def _such_way(text: str, start: int, end: int) -> bool:
+    """text[start:end] の「風」が、やり方を指す言い回し（こんな風に、そういう風に）の中か"""
+    return text[start:end] == "風" and bool(_SUCH_WAY.search(text[:start])) and text[end:end + 1] in ("に", "で", "だ", "な")
 
 
 def _lone_wind(text: str, start: int, end: int) -> bool:
     """text[start:end] の「風」が、吹く風の語として立っているか"""
-    if end < len(text) and re.match(r"[一-鿿々]", text[end]):
-        return False   # 風景、風船
-    if start == 0 or not re.match(_WORD_CHAR, text[start - 1]):
-        return True    # 風の強い丘、強い風、そよ風
-    return any(text.endswith(w, 0, end) for w in _WIND_KINDS)
+    before, after = text[:start], text[end:]
+    if text.startswith(_NOT_WIND, start):
+        return False   # 風景、風船、お風呂、夏風邪
+    if before.endswith(tuple(w[:-1] for w in _WIND_ALWAYS)):
+        return True    # 大型台風、そよ風、追い風
+    for w in _WIND_KINDS:
+        if before.endswith(w[:-1]) and not re.search(r"[一-鿿々]$", before[:start - len(w) + 1]):
+            return True    # 北風、雨風、朝の海風
+    if _such_way(text, start, end):
+        return False   # こんな風に、そういう風に
+    prev = before[-1:]
+    if re.search(r"[A-Za-z0-9Ａ-Ｚａ-ｚ０-９]\s+$", before):
+        prev = before.rstrip()[-1]   # 英数字の語と間を空けて書く「3D 風」「RPG 風」も、続けて書くのと同じ画風の言い方
+    if not re.match(_WORD_CHAR, prev):
+        return True    # 頼みの頭と区切りの後ろ（風の強い丘、風吹く丘、風雨、雨・風）
+    if _WIND_NEXT.match(after):
+        return True    # 夏草風に揺れる、ひらひら風に舞う
+    if not re.match(r"[ぁ-ゖ]", prev):
+        return False   # 前が漢字・カタカナ・英数字（水彩風、アニメ風、和風、3D風）
+    if before.endswith(_JOIN_WORDS):
+        return True    # 下から風、海より風
+    return prev in _JOIN_END and not _kana_style(before)   # 海の風、強い風 ／ 手描き風、ゆるふわ風、ほのぼの風
 
 
 # 前後を見てから拾う語。ほかの語の中の字を取らないようにする
 _GUARDS = {"風": _lone_wind}
+
+
+def _breaks(text: str, taken: list[bool], i: int) -> bool:
+    """i 番目の字が、読めなかった語の切れ目か（_gaps と同じ見方）"""
+    return not 0 <= i < len(text) or taken[i] or text[i] in _FILLER or not re.match(r"[぀-ヿ一-鿿]", text[i])
+
+
+def _own_word(text: str, taken: list[bool], start: int, end: int) -> bool:
+    """拾わなかった text[start:end] が、周りの拾えなかった字と合わせて 1 語として残るか（水彩風、和風、風景）。
+    周りが仮名 1 字まで（手描き風の「き」）なら語にならない。その切れ端は、直す前も読めなかった語に出していない"""
+    a, b = start, end
+    while not _breaks(text, taken, a - 1):
+        a -= 1
+    while not _breaks(text, taken, b):
+        b += 1
+    rest = text[a:start] + text[end:b]
+    return len(rest) >= 2 or bool(re.search(r"[一-鿿]", rest))
 
 
 def user_terms() -> dict[str, str]:
@@ -158,6 +231,7 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
     """頼みを左から読み、拾った語の (始め, 終わり, タグ, 打ち消しか) と、拾った字の印を返す"""
     spans: list[tuple[int, int, str, bool]] = []
     taken = [False] * len(text)
+    refused: list[tuple[int, int]] = []   # 前後を見て拾わなかった字（水彩風の「風」）
 
     def take(start: int, end: int, tag: str):
         if any(taken[start:end]):
@@ -171,6 +245,9 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
     # 利用者が直した語を先に引く（表の語より長くても短くても、利用者の読みを正にする）
     for ja, en in sorted((extra if extra is not None else user_terms()).items(), key=lambda kv: -len(kv[0])):
         for m in re.finditer(re.escape(ja), text):
+            # 辞書に「風」があっても、ほかの語の中の字には当てない。辞書は表より先に引くので、当てると「水彩風」が wind に戻る
+            if ja in _GUARDS and not _GUARDS[ja](text, m.start(), m.end()):
+                continue
             take(m.start(), m.end(), en)
     # 色と物の組（赤い髪、青い目、白いビキニ）を先に拾う
     for cj, ce in sorted(COLORS.items(), key=lambda kv: -len(kv[0])):
@@ -189,6 +266,7 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
         for key in keys:
             for m in re.finditer(re.escape(key), text):
                 if key in _GUARDS and not _GUARDS[key](text, m.start(), m.end()):
+                    refused.append(m.span())
                     continue
                 take(m.start(), m.end(), en)
     # 日本語の頼みに混ぜた英語のタグ（単語のお気に入りから足した語、「猫耳の少女、red scarf」）はそのまま描く物にする（表の語の後に拾い、Tシャツの T を取らない）。
@@ -197,6 +275,13 @@ def _spans(text: str, extra: dict[str, str] | None = None) -> tuple[list[tuple[i
         word = m.group().strip(" .:-")
         if word:
             take(m.start(), m.start() + len(word), word)
+    # 拾わなかった「風」が 1 字だけで残るとき（メイド風・風船: メイド・船は表で拾った）と、やり方を指す言い回し（同じ風に）のときは、
+    # 描く物を変えない言い回しとして拾う。読めなかった語に残すと、言葉の模型が「風」1 字を wind と訳して描く言葉に足し、
+    # 辞書にも覚えて、次から「水彩風」も wind に戻った
+    for a, b in refused:
+        if not any(taken[a:b]) and (_such_way(text, a, b) or not _own_word(text, taken, a, b)):
+            taken[a:b] = [True] * (b - a)
+            spans.append((a, b, "", False))
     return sorted(spans), taken
 
 
