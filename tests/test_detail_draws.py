@@ -82,7 +82,8 @@ def run(painter):
     with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
         keep = Path(d) / "k"
         got = phases.draw(painter, PROMPT, 5, (64, 96), keep, checks=tp.hand_only_checks(bad_times=0), say=say)
-        saved = sorted(keep.glob("*-09-ディテール*.png"))
+        no = phases.NAMES.index("ディテール") + 1   # 工程の番号は並びから取る（清書が入って 09 から 10 にずれた）
+        saved = sorted(keep.glob(f"*-{no:02d}-ディテール*.png"))
         out = Image.open(saved[-1]).convert("RGB") if saved else None
     return got, said, out
 
