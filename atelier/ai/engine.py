@@ -2441,13 +2441,14 @@ class Studio:
                 if getattr(self, "proposal", False):
                     # 案を並べて選ぶ回（Select モード）。選ばれない案まで 1 枚ずつ検品して直すと、案の数だけ待つことになる。
                     # 案は描くだけにし、直しは採用したあとに利用者が赤ペンで頼む（選ぶ → 赤ペン → また選ぶ、がこの描き方の流れ）
-                    asked = odd = {"readable": False}
+                    asked = odd = hand = {"readable": False}
                     left, self.hand_rounds = [], []
                     redraws.append({"seed": s_k, "bad": []})
                     best = (image, [], s_k)
                     break
                 plan.enter("検品")
-                # サボり（色だけ・ぼかしだけ・ノイズだけの絵）は知らせて記録するだけ。描き直しの理由には入れない
+                # サボり（色だけ・ぼかしだけ・ノイズだけの絵）は描き直しの理由には入れないが、残った崩れとして合否に入れる
+                # （下の left）。前は知らせるだけで、描けない所をぼかしでごまかした絵が通った絵として保存されていた
                 lazy = director.slack(image)
                 if lazy["bad"]:
                     say("担当編集者: " + "、".join(lazy["bad"]) + "（記録だけ。直すときは赤ペンか描き直しで）")
@@ -2459,7 +2460,7 @@ class Studio:
                 from atelier.qc import sanity
 
                 def check_image(img):
-                    """頼んだ物と崩れを検品して、残った崩れを返す。(asked, odd, left)"""
+                    """頼んだ物と崩れ（手・足・顔を含む）を検品して、残った崩れを返す。(asked, odd, hand, left)"""
                     asked = requestcheck.check(img, asked_prompt)
                     left = []
                     if asked["readable"]:
@@ -2493,10 +2494,20 @@ class Studio:
                     say(sanity.summary(odd))
                     left += odd["bad"]
                     unasked.extend(w for w in odd["avoid"] if w not in unasked)
-                    return asked, odd, left
+                    # 手・足・顔（atelier/qc/hand_check.py）も合否に入れる。指は毎回数え、形の読めない手・足・顔も崩れに数える。
+                    # 前は保存のあとの _inspect で 1 回測るだけで合否にも学びの記録にも入らず、6 本指の絵が通った絵になっていた。
+                    # _hand_check は測った結果を覚えるので、保存のあとの _inspect は同じ絵を測り直さない
+                    try:
+                        hand = self._hand_check(img, asked_prompt)
+                    except Exception as e:   # 検品で落ちても描いた絵は渡す。読めなかった検品として覚え、_inspect で測り直さない
+                        hand = {"readable": False, "bad": [], "hands": [], "reason": f"検品で止まりました（{e}）"}
+                        self._hand_memo = (getattr(self, "_hand_memo", None) or []) + [(img, asked_prompt, hand)]
+                    left += list(hand.get("bad", []))
+                    return asked, odd, hand, left
 
                 left, self.hand_rounds = [], []
-                asked, odd, left = check_image(image)
+                asked, odd, hand, left = check_image(image)
+                left = list(lazy["bad"]) + left
                 # ここで直さない。検品で見つけた崩れは、残った崩れとして記録して渡す（直しは Pro モードと赤ペンの仕事）
                 redraws.append({"seed": s_k, "bad": left})
                 if best is None or len(left) < len(best[1]):
@@ -2510,7 +2521,8 @@ class Studio:
             # 検品できなかった絵（部品が無い、止めてある）は、崩れが無いのではなく見ていないだけなので、通ったことにしない。
             # hand_rounds は直しの記録であって、検品が走った条件ではない。前は hand_rounds を条件にしていたので、
             # 直しが呼ばれない描く流れでは checked が常に偽になり、通った絵も「検品できなかった」になっていた
-            checked = asked["readable"] and odd["readable"]
+            # 手・足・顔の検品が読めなかった絵（部品が無い、手を読めなかった）も、通ったことにしない（おまかせと 2 段の流れと同じ決まり）
+            checked = asked["readable"] and odd["readable"] and bool(hand.get("readable"))
             if left:   # 通らなかった絵を、出来た絵として渡さない。残った崩れを先に見せる
                 say("検品を通らなかったので、この絵で終わります（途中）。残った崩れ: " + "、".join(left[:5]))
             elif getattr(self, "proposal", False):
