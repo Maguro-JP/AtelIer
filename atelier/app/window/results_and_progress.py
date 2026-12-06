@@ -573,8 +573,10 @@ class ResultsAndProgressMixin:
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
             # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま前の絵を置き換える（_put_pro_final）
+            blank = self._blank_turn[0] if self._blank_untouched() else None
             if (self.settings.get("result_place") != "別ファイル" and self._put_pro_final(path, replace=True, note=note)) \
                     or self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
+                self._fold_into_blank(blank)
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
@@ -584,6 +586,20 @@ class ResultsAndProgressMixin:
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path
         self._fix_from = path   # 赤ペンで直すときに、この絵を描いたときの言葉を渡す
+
+    def _fold_into_blank(self, blank):
+        """描く仕事が作った白紙（blank_for_new_drawing の 1 手）の上に置き換えた絵を、白紙の 1 手にまとめる。
+        白紙の 1 手と置き換えの 1 手を別に積むと、元に戻す 1 回目は白紙に戻るだけで、前の絵・前の大きさ・前のレイヤーには
+        2 回目でやっと戻った。白紙の 1 手は前の絵を丸ごと持っているので、置き換えの 1 手（白紙の状態）だけを外す。
+        白紙のあとに別の手がある回（利用者が描いた・ほかの物を置いた）はまとめない"""
+        canvas = self.canvas
+        stack = canvas.undo_stack
+        if blank is None or len(stack) < 2 or stack[-2] is not blank or stack[-1] is blank:
+            return
+        del stack[-1]
+        del canvas.undo_names[-1]
+        self._blank_turn = None
+        canvas.history_changed.emit()
 
     def stop(self):
         """緊急停止。押したら必ず止まる。

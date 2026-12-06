@@ -167,7 +167,8 @@ class FinalImageTest(unittest.TestCase):
             w.thread = object()   # 描いている途中
             w.on_one("p", str(path))
             w.show_preview(Image.new("RGB", (8, 8), "blue"))   # 絵の知らせのあとに届いた途中の絵
-            self.assertTrue(w.canvas.overlay.isVisible())
+            # 途中の絵を重ねるのは Pro モードで描いている回だけ（show_preview）。この回の遅れて届いた途中の絵は、置いた絵の上に重ねない
+            self.assertFalse(w.canvas.overlay.isVisible())
             w.thread = None
             w.finish()
             self.assertFalse(w.canvas.overlay.isVisible())
