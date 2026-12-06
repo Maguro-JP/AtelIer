@@ -28,6 +28,23 @@ STREAK_BAND = 0.12         # 左右の端の帯の幅（絵の幅の割合）
 STREAK_TILES = 8           # 端の帯を縦にこの数の区画に分けて見る
 STREAK_SHARE = 0.4         # 区画の画素のうち、横には変わるのに縦にはほとんど変わらない画素がこの割合以上なら縦の筋
 # 本物の絵では、筋の区画が 0.44〜0.73、窓枠の区画が 0.31 まで、筋の無い絵が 0.26 までだった
+# 割合が境を超えた区画でも、縦の縁が帯の外へ構造として続く物（手すり、窓の枠）は筋と読まない（帳簿 B-180）。
+# 描画の筋は端の帯の中だけで上下に続いて切れるが、手すりの棒は床の縁のような、帯の外まで横に通る縁で止まる。
+# 下の値はどれも私の推測で、手すりのある本物の絵 9 枚と、本物の絵の端に足した筋 3564 件で測って決めた（docs/knowledge/picture-flaws.md）
+STREAK_ROWS = 12           # 区画の縦の縁を、この高さの段ごとに上下へたどる
+STREAK_FOLLOW = 0.6        # 段の列ごとの縁の濃さが、区画の縁の濃さのこの割合以上を覆っていれば、同じ縁が続いている
+STREAK_FOLLOW_GAP = 1      # 続かない段がこの数までなら、たどり続ける
+STREAK_REACH_DENSITY = 0.3  # 帯の外の列で、区画の高さの縦の縁（横に 9 画素広げる）がこの割合以上あれば、物が続いている
+STREAK_REACH_GAP = 3       # 物の続く列の途切れがこの数までなら、まだ同じ物
+STREAK_CROSS_COLS = 12     # 物の外側のこの数の列で、横の縁を探す
+STREAK_CROSS_SHARE = 0.6   # 縦の縁が消える行の前後で、その列のこの割合以上に横の縁がある行があれば、帯の外まで通る縁
+STREAK_CROSS_ROWS = 3      # 縦の縁が消える行から、上下この行数の中で横の縁を探す（縁が横の縁の上で止まるか）
+STREAK_END_SHARE = 0.1     # 反対の端: 帯のすぐ外から物の外側までの列のこの割合以上に横の縁があれば、その端も横の縁に接している
+# 反対の端の横の縁は、手すりの上の端（窓の上の桟）で 0.22〜0.37、何も無い壁の中で始まる筋で 0.0 だった（私の推測の境 0.1）
+STREAK_PAST = 8            # 横の縁の先のこの数の段を見て、同じ縦の縁がまた出るかを確かめる
+STREAK_PAST_FOLLOW = 0.3   # 横の縁の先の段が区画の縁の濃さのこの割合以上を覆い、
+STREAK_PAST_BLOCKS = 2     # そういう段がこの数以上あれば、縁で止まったのではなく横切った（その向きでは物と読まない）
+# 横の縁の先の覆いは、手すりの絵で 2 番目に高い段が 0.27 まで、床の縁を越える筋で 0.33 から（私の推測の境 0.3。間は狭い）
 
 EYE_IRIS_SHARE = 0.15      # 目の囲みのうち、瞳らしい画素（暗く色の付いた画素）がこの割合未満なら、点が目に乗っていない
 EYE_COLOR_MOST = 40        # 左右の瞳の色（中央値）の差がこれを超えたら崩れ。陰で暗くなっただけの差（本物の絵で 16〜24）は言わない
@@ -163,7 +180,8 @@ def stray_text(image) -> dict:
 
 def edge_streaks(image) -> dict:
     """画面の左右の端の、縦に引き伸ばしたような筋。端の帯の中で、横には色が変わるのに縦にはほとんど変わらない画素が
-    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。返すのは {"readable", "boxes", "share"}"""
+    多い区画を探す（本物の柱や窓枠は縁の数列だけが当たり、区画の割合は小さい）。割合が境を超えても、縦の縁が帯の外まで
+    通る横の縁で止まる区画は背景の物として外す（_streak_tile_is_object）。返すのは {"readable", "boxes", "share", "objects"}"""
     import numpy as np
     from scipy import ndimage
     g = np.asarray(image.convert("L"), dtype=np.float32)
@@ -173,18 +191,120 @@ def edge_streaks(image) -> dict:
     g = ndimage.uniform_filter(g, 3)
     dx = np.abs(np.diff(g, axis=1))[:-1, :]
     dy = np.abs(np.diff(g, axis=0))[:, :-1]
+    vert = (dx > 1.5) & (dy < 0.4 * dx) & (dy < 1.5)
+    across = (dy > 1.5) & (dx < 0.4 * dy) & (dx < 1.5)
     bw = max(4, int(w * STREAK_BAND))
     tile = max(4, (h - 1) // STREAK_TILES)
-    boxes, worst = [], 0.0
+    boxes, worst, objects = [], 0.0, 0
     for x0 in (0, w - 1 - bw):
-        sx, sy = dx[:, x0:x0 + bw], dy[:, x0:x0 + bw]
-        hit = (sx > 1.5) & (sy < 0.4 * sx) & (sy < 1.5)
+        hit = vert[:, x0:x0 + bw]
         for t in range(STREAK_TILES):
             share = float(hit[t * tile:(t + 1) * tile].mean()) if hit[t * tile:(t + 1) * tile].size else 0.0
             worst = max(worst, share)
             if share >= STREAK_SHARE:
+                if _streak_tile_is_object(vert, across, x0, bw, t * tile, (t + 1) * tile):
+                    objects += 1
+                    continue
                 boxes.append((int(x0), int(t * tile), int(x0 + bw), int(min(h, (t + 1) * tile))))
-    return {"readable": True, "boxes": boxes, "share": round(worst, 3)}
+    return {"readable": True, "boxes": boxes, "share": round(worst, 3), "objects": objects}
+
+
+def _streak_tile_is_object(vert, across, x0, bw, r0, r1) -> bool:
+    """筋と読んだ区画（x0〜x0+bw、r0〜r1）が、帯の外へ続く背景の物かどうか。
+
+    区画の列ごとの縦の縁の濃さを段ごとに上下へたどり、同じ縁が続かなくなった所で縦の縁が消える行を探す。その行の前後で、
+    物の外側（帯の外で縦の縁が途切れた所の先）の列に横の縁が通っていて、横の縁の先で同じ縦の縁がまた始まらなければ物と読む。
+    手すりの棒は床の縁で止まり、床の縁は棒の外の壁まで通る。描画の筋の切れ目にも横の縁は出るが、筋の幅の中だけで筋の外には
+    通らない。床の縁を越えて続く筋は、縁の先でまた同じ縦の縁が出る。筋が物の上に乗った区画は、筋の列が物より先に切れる。
+    分けられない区画は筋のまま（物と読むのは、縦の縁が横の縁の上で止まると読めたときだけ）"""
+    import numpy as np
+    from scipy import ndimage
+    H, W = vert.shape
+    left = x0 == 0
+    inner = x0 + bw if left else x0          # 帯の、絵の内側の境
+    n = H // STREAK_ROWS
+    if n < 2:
+        return False
+    near = ndimage.maximum_filter1d(vert[:, x0:x0 + bw].astype(np.float32), 3, axis=1)
+    prof = near[:n * STREAK_ROWS].reshape(n, STREAK_ROWS, bw).mean(1)
+    b0, b1 = -(-r0 // STREAK_ROWS), min(n, r1 // STREAK_ROWS) - 1
+    if b1 < b0:
+        return False
+    tile_prof = prof[b0:b1 + 1].mean(0)
+    if tile_prof.sum() <= 0:
+        return False
+    # 帯の外へ、縦の縁のある物がどこまで続くか（物の外側の列を決める）
+    dens = ndimage.maximum_filter1d(vert[r0:r1].astype(np.uint8), 9, axis=1).mean(0)
+    reach, miss, d = 0, 0, 0
+    while d <= bw:
+        c = inner + d if left else inner - 1 - d
+        if c < 0 or c >= W:
+            break
+        if dens[c] >= STREAK_REACH_DENSITY:
+            reach, miss = d + 1, 0
+        else:
+            miss += 1
+            if miss > STREAK_REACH_GAP:
+                break
+        d += 1
+    c0, c1 = (inner + reach, min(W, inner + reach + STREAK_CROSS_COLS)) if left else \
+        (max(0, inner - reach - STREAK_CROSS_COLS), max(0, inner - reach))
+    if c1 <= c0:
+        return False
+    cross = across[:, c0:c1].mean(1)        # 行ごとの、物の外側の列の横の縁の割合
+    main = tile_prof >= 0.5                  # 区画の主な縦の縁の列
+    if not main.any():
+        return False
+    line = near[:, main].mean(1)             # 行ごとの、主な縦の縁の濃さ
+    half = line[r0:r1].mean() / 2
+
+    def cover(b):
+        return float(np.minimum(tile_prof, prof[b]).sum() / tile_prof.sum())
+
+    def same(b):
+        return cover(b) >= STREAK_FOLLOW
+
+    def end_row(last, step):
+        """縦の縁が消える行を、段 last から先へ探す（見つからなければ None）"""
+        rows = range(last * STREAK_ROWS, min(H, (last + 4) * STREAK_ROWS)) if step > 0 else \
+            range((last + 1) * STREAK_ROWS - 1, max(-1, (last - 3) * STREAK_ROWS - 1), -1)
+        return next((r for r in rows if line[r] < half), None)
+
+    def has_line(b):
+        return cross[b * STREAK_ROWS:(b + 1) * STREAK_ROWS].max() >= STREAK_CROSS_SHARE
+
+    # 帯のすぐ外から物の外側までの列の、行ごとの横の縁の割合（反対の端が横の縁に接しているかを見る）
+    w0, w1 = (inner, min(W, inner + reach + STREAK_CROSS_COLS)) if left else \
+        (max(0, inner - reach - STREAK_CROSS_COLS), inner)
+    beside = across[:, w0:w1].mean(1)
+    ends = {}
+    for step, start in ((1, b1), (-1, b0)):
+        b, last, miss, crossed, gap_line = start, start, 0, False, False
+        while 0 <= b + step < n:
+            b += step
+            if same(b):
+                crossed = crossed or gap_line   # 横の縁のある段を飛び越えて、同じ縦の縁がまた続いた
+                last, miss, gap_line = b, 0, False
+            else:
+                miss += 1
+                gap_line = gap_line or has_line(b)
+                if miss > STREAK_FOLLOW_GAP:
+                    break
+        r = end_row(last, step)
+        if r is None:
+            ends[step] = (False, False)
+            continue
+        near_rows = slice(max(0, r - STREAK_CROSS_ROWS), r + STREAK_CROSS_ROWS + 1)
+        weak = bool(beside[near_rows].max() >= STREAK_END_SHARE)
+        strong = not crossed and cross[near_rows].max() >= STREAK_CROSS_SHARE
+        if strong:
+            # 横の縁の先で同じ縦の縁がまた始まるなら、縁で止まったのではなく横切っただけ（床の縁を越えて続く筋）
+            past = [cover(last + step * k) for k in range(2, STREAK_PAST + 2) if 0 <= last + step * k < n]
+            strong = sum(c >= STREAK_PAST_FOLLOW for c in past) < STREAK_PAST_BLOCKS
+        ends[step] = (strong, weak)
+    # 片方の端が帯の外まで通る横の縁で止まり、もう片方の端も横の縁に接していれば物。描画の筋は、床の縁で切れても、
+    # 反対の端は何も無い壁の中で始まる
+    return (ends[1][0] and ends[-1][1]) or (ends[-1][0] and ends[1][1])
 
 
 def eye_colors(image, points: dict) -> dict:
