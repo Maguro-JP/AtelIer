@@ -161,8 +161,8 @@ def run_phases(hands, painter=None, prompt="1girl, red scarf"):
 
 
 class FixKeepsBest(unittest.TestCase):
-    """直しで崩れが増えたら、崩れの一番少ない絵に戻す。AI モード本体（engine の _fix_hands）は
-    tests/test_ai_mode_hand_mends.py が確かめ、ここでは同じ「一番良い絵を返す」作りの 2 段の直し（two_stage.fix_hands）で確かめる"""
+    """直しで崩れが増えたら、崩れの一番少ない絵に戻す。前は engine の _fix_hands で確かめていたが、
+    その直しは本体から取り除いたので、同じ「一番良い絵を返す」作りの 2 段の直し（two_stage.fix_hands）で確かめる"""
 
     def test_worse_fix_is_undone(self):
         # 描いた絵は崩れ 2 件。直すと 5 件に増え、その次からは 3 件のまま。崩れ 2 件の元の絵を返す
@@ -195,9 +195,9 @@ class FixKeepsBest(unittest.TestCase):
 
 class FixUnreadableCheck(unittest.TestCase):
     """手の検品が読めない（部品が無い）とき、読めなかったことを「崩れなし」にしない。
-    AI モードの _fix_hands が「崩れ 0 件の回」を記録しないことは tests/test_ai_mode_hand_mends.py が確かめる（読めなかった回が記録に残ると、
+    前は _fix_hands が「崩れ 0 件の回」を記録しないことを確かめていた（読めなかった回が記録に残ると、
     直った物として検品し直され、最初に見つけた崩れが消えて通ったことになっていた）。
-    ここでは工程（phases）で、読めない検品は「検品できませんでした」という
+    _fix_hands は取り除き、担い手の工程（phases）では、読めない検品は「検品できませんでした」という
     崩れとして残り、完成にはならないことを確かめる"""
 
     def test_unreadable_hand_check_is_not_a_pass(self):
@@ -217,11 +217,10 @@ class AskedComesFirst(unittest.TestCase):
             asked = iter([{"readable": True, "missing": ["holding umbrella"], "extra": []},
                           {"readable": True, "missing": [], "extra": []}])
 
-            def fix(image, prompt, seed, say):
-                studio.hand_rounds = [{"round": 0, "bad": []}]
-                return image
-            with mock.patch.object(studio, "_fix_hands", side_effect=fix), \
-                    mock.patch("atelier.qc.request_check.check", side_effect=lambda *a, **k: next(asked)), \
+            # 前は _fix_hands を偽物に替えて「直しが呼ばれても描くのは 1 回」を確かめていた。
+            # _fix_hands は本体から取り除き、AI モードの描く流れは直しを呼ばない作りになったので、
+            # 替える物は無い（呼ばれれば AttributeError で落ちる）。確かめるのは描く回数と言葉だけ
+            with mock.patch("atelier.qc.request_check.check", side_effect=lambda *a, **k: next(asked)), \
                     mock.patch.object(studio, "_inspect"):
                 studio.draw("1girl, solo, smile, holding umbrella", 4)
         self.assertEqual(len(painter.prompts), 1)   # 描くのは 1 回。検品で描き直しを繋げない
@@ -420,7 +419,7 @@ class RealImages(unittest.TestCase):
 class FixWordsForRegions(unittest.TestCase):
     """工程の直し: 手・足・顔の囲みの中にも、頼みの訳をそのまま渡す。
     決まった直しの言葉（five fingers など）に置き換えると、頼みの服や持ち物が囲みの中に渡らず消える。
-    AI モード本体（engine の _fix_hands）は tests/test_ai_mode_hand_mends.py が確かめ、ここでは工程（phases）で確かめる"""
+    前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
     def test_redraw_gets_the_request_not_fixed_words(self):
         seen = {"n": 0}
@@ -440,7 +439,7 @@ class FixWordsForRegions(unittest.TestCase):
 class PhantomRegionFixTest(unittest.TestCase):
     """工程の直しも、主役の絵に全く重ならない検品の枠は直さない。
     背景の何も無い所を囲んで描き直すと、直しがそこに手を描いてしまう。
-    AI モード本体（engine の _fix_hands）は tests/test_ai_mode_hand_mends.py が確かめ、ここでは工程（phases）で確かめる"""
+    前は engine の _fix_hands で確かめていたが、その直しは取り除いたので、担い手の工程（phases）で確かめる"""
 
     def test_region_outside_subject_is_not_redrawn(self):
         def hands(image):
