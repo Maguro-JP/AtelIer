@@ -387,7 +387,7 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
-def shown_log(t0: float):
+def shown_log(t0: float, partial: Path | None = None):
     """窓（atelier/app/window/results_and_progress.py の show_preview）へ渡る絵を、届いた時刻と工程の名前で残す。
     土台の絵（BASE_TAG）と、線画より前の工程の絵（NO_PREVIEW）は窓が出さないので、出た物とは数えない"""
     from atelier.ai.phases import BASE_TAG, NO_PREVIEW, PHASE_TAG
@@ -401,6 +401,15 @@ def shown_log(t0: float):
         rows.append(row)
         if tag is not None:
             print("SHOWN " + json.dumps(row, ensure_ascii=False), flush=True)
+            if partial is not None and BASE_TAG not in info and row["phase"]:
+                from PIL.PngImagePlugin import PngInfo
+                meta = PngInfo()
+                meta.add_text("phase", row["phase"], zip=False)
+                meta.add_text("seconds", str(row["s"]))
+                meta.add_text("complete", "false")
+                tmp = partial / "latest-phase.tmp"
+                img.save(tmp, format="PNG", pnginfo=meta)
+                tmp.replace(partial / "latest-phase.png")
     return on_preview, rows
 
 
@@ -424,6 +433,15 @@ def run(out: Path):
     steps = int(os.environ.get("BENCH_STEPS", "20"))
     w, h = (int(x) for x in os.environ.get("BENCH_SIZE", "832x1216").split("x"))
     ways = os.environ.get("BENCH_WAYS", "one,phases").split(",")
+    result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": []}
+    partial = None
+    if "phases" in ways and os.environ.get("BENCH_SAVE_PARTIAL") == "1":
+        # 終了時にだけ書く bench.json / 最終画像とは分ける。途中の絵を検品済みとして読ませない。
+        partial = out / "incomplete"
+        partial.mkdir(exist_ok=True)
+        (partial / "latest-phase.png").unlink(missing_ok=True)
+        (partial / "run.json").write_text(json.dumps(
+            {**result, "complete": False}, ensure_ascii=False, indent=1), encoding="utf-8")
     from huggingface_hub import snapshot_download
     from atelier.ai import two_stage as twostage
     from atelier.files.paths import HUB
@@ -446,7 +464,6 @@ def run(out: Path):
             fetch()   # 検品の部品を先に取る（取らないと検品できず、崩れ 0 と読み違える）
         except Exception as e:   # noqa: BLE001
             print("検品の部品を取れませんでした:", e, flush=True)
-    result = {"model": model, "prompt": prompt, "seed": seed, "steps": steps, "size": [w, h], "runs": []}
     painter = Painter(model, steps=steps)
     for way in ways:
         if way == "mends":
@@ -472,7 +489,7 @@ def run(out: Path):
         t = time.perf_counter()
         said = []
         # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
-        on_preview, shown = shown_log(t)
+        on_preview, shown = shown_log(t, partial if way == "phases" else None)
         used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h),
                                  on_preview=on_preview)
         secs = round(time.perf_counter() - t, 1)

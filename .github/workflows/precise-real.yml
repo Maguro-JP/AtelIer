@@ -1,4 +1,4 @@
-# 精度優先が最後の工程まで検品を通るかを、人を描ける模型で見る重い試験（上限 340 分）。
+# 精度優先が最後の工程まで検品を通るかを、人を描ける模型で見る重い試験（描画の上限 330 分、ジョブは 360 分）。
 # 前は atelier-e2e の中にあり、main の回の組（取り消さない）を数時間ふさいで、次の版の release の段を待たせていた。
 name: precise-real
 on:
@@ -38,7 +38,6 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
       - name: 精度優先で 1 枚を最後まで描く
-        timeout-minutes: 360
         env:
           QT_QPA_PLATFORM: offscreen
           LLM_HOME: ${{ runner.temp }}/llm
@@ -52,7 +51,10 @@ jobs:
           BENCH_SEED: "7"
           BENCH_WAYS: phases
           BENCH_REQUIRE_COMPLETE: "1"
-        run: python -u -m atelier.bench.phase_bench precise-out
+          BENCH_SAVE_PARTIAL: "1"
+        run: |
+          # ジョブ全体を止める上限より先に失敗させ、途中経過をアップロードする時間を残す。
+          timeout --kill-after=10s 330m python -u -m atelier.bench.phase_bench precise-out
       - uses: actions/upload-artifact@v4
         if: always()
         with:

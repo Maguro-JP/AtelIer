@@ -1,5 +1,6 @@
 """GitHub Actions の workflow のファイルが壊れていないかを止める。正規表現で書き換えたとき、組と手順まで消して
 YAML が壊れ、push した run がジョブ 0 個のまま落ちた（run 46239155464）"""
+import re
 import unittest
 from pathlib import Path
 
@@ -45,6 +46,20 @@ class WorkflowFilesTest(unittest.TestCase):
         self.assertTrue(any("PySide6" in str(s.get("run", "")) and "libegl1" in str(s.get("run", "")) for s in steps))
         bench = [s for s in steps if "atelier.bench.phase_bench" in str(s.get("run", ""))][0]
         self.assertEqual(bench["env"]["QT_QPA_PLATFORM"], "offscreen")
+
+
+    def test_precise_real_leaves_time_to_upload_an_incomplete_run(self):
+        d = yaml.safe_load((WORKFLOWS / "precise-real.yml").read_text(encoding="utf-8"))
+        job = d["jobs"]["precise-real"]
+        bench = next(s for s in job["steps"] if "atelier.bench.phase_bench" in s.get("run", ""))
+        upload = next(s for s in job["steps"] if "upload-artifact" in s.get("uses", ""))
+        budget = re.search(r"^timeout --kill-after=\d+s (\d+)m python ", bench["run"], re.M)
+        self.assertIsNotNone(budget)
+        self.assertGreaterEqual(job["timeout-minutes"] - int(budget.group(1)), 20)
+        self.assertEqual(bench["env"]["BENCH_SAVE_PARTIAL"], "1")
+        self.assertEqual(bench["env"]["BENCH_REQUIRE_COMPLETE"], "1")
+        self.assertEqual(upload["if"], "always()")
+        self.assertEqual(upload["with"]["path"], "precise-out")
 
 
 if __name__ == "__main__":
