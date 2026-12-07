@@ -87,10 +87,12 @@ class Watch:
     def __init__(self, w):
         self.w = w
         self.shows, self.covers, self.placed, self.put = [], 0, [], []
+        self.last_result_stroke = None
         self._in_put = 0
 
     def clear(self):
         self.shows, self.covers, self.placed, self.put = [], 0, [], []
+        self.last_result_stroke = None
 
     def _now(self):
         player = getattr(self.w, "_phase_player", None)
@@ -106,6 +108,12 @@ class Watch:
         def spy_show(player, before, after, keep=False, max_seconds=None, **kw):
             # kw は工程の画材（tool）など。見せ方の引数が増えても、控えるだけで中身は本物にそのまま渡す
             seen.shows.append(("結果" if seen._in_put else "ほか", bool(keep)))
+            write = kw.get("paint_into")
+            if seen._in_put and write is not None:
+                def remember(ink):
+                    write(ink)
+                    seen.last_result_stroke = flat(w).convert("RGB").tobytes()
+                kw["paint_into"] = remember
             return show(player, before, after, keep, max_seconds, **kw)
 
         def spy_cover(player, im):
@@ -598,14 +606,16 @@ class ProModeTest(Base):
             self.assertIn(("ほか", False), seen.shows, "Pro モードの工程の絵を筆で見せていない")
             # その回の結果も筆で見せる。置いた直後は筆が動いていて、出来た絵はまだ重ね絵の下にある
             self.assertIn(("結果", False), seen.shows, "Pro モードの回の結果を筆で見せていない")
-            self.assertEqual(seen.put, [(PRO_FINAL, True, True)])
+            self.assertEqual(seen.put, [(PRO_FINAL, False, True)])
             # 見せ終えたら、置いてある絵がそのまま見える
             player = w._phase_player
             player.timer.setInterval(1)
             self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
             self.pump(30)
             self.assertFalse(overlay_on(w))
-            self.assert_canvas_is(Image.open(w.images[0]), "Pro モードの回の結果")
+            self.assertIsNotNone(seen.last_result_stroke, "結果をレイヤーに描いていません")
+            self.assertEqual(flat(w).convert("RGB").tobytes(), seen.last_result_stroke,
+                             "最後の筆跡を表示後に別の絵へ差し替えました")
             seen.clear()
             with self.subTest("Pro モードの回のあとに置いた加工の結果は、筆を通さない（描き手に前の回の工程の記録が残っていても）"):
                 ImageChops.invert(flat(w)).save(extra)
@@ -666,7 +676,7 @@ class ProModeTest(Base):
             job.one.connect(w.on_one)
             w.on_one(*completed[0])
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
-            self.assertEqual(seen.put, [(PRO_FINAL, True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
+            self.assertEqual(seen.put, [(PRO_FINAL, False, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
             self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])
             release.set()
             end = time.time() + 600

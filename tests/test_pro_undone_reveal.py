@@ -128,7 +128,9 @@ class UndoneTurnTest(RP.Base):
             self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
             self.pump(30)
             self.assertFalse(RP.overlay_on(w))
-            self.assert_canvas_is(Image.open(w.images[0]), "崩れが残った回の絵")
+            self.assertIsNotNone(seen.last_result_stroke, "検品未通過の結果をレイヤーに描いていません")
+            self.assertEqual(RP.flat(w).convert("RGB").tobytes(), seen.last_result_stroke,
+                             "最後の筆跡を表示後に別の絵へ差し替えました")
         self.assertIsNone(w.project_path, "新しく描いた絵の保存先に、開いていた作業ファイルが残っている")
         wait_bg(self.qapp, w)   # 筆が終わった時点で始まる保存も待機表示へ戻るまで待つ
         self.assert_idle()

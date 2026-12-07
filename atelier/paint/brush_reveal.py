@@ -1068,7 +1068,7 @@ class Player:
         self.queue = ready = deque(maxlen=1)
         self.final = after
         self.keep = keep
-        if self.tool is not None and not keep:
+        if self._paint_into is not None:
             self.rate = self.PHASE_RATE
         self.shown = None
         self.plan, self._art = None, None
@@ -1144,7 +1144,7 @@ class Player:
             self._dur_done = True
             self.seconds = getattr(self.plan, "seconds", self.seconds)
         # 待ちが 2 枚以上たまったら速めて追い付く。倍率は少しずつ変える（急に速くならないように）
-        if self.tool is not None and not self.keep:
+        if self._paint_into is not None:
             want = self.PHASE_RATE
         else:
             want = 1.0 if len(self._pending) < 2 else min(self.CATCH_UP_MAX, float(len(self._pending)))
@@ -1157,7 +1157,7 @@ class Player:
         self._last = now
         t0 = self.t
         self.t = min(1.0, self.t + dt / self.seconds * self.rate)
-        if self.tool is not None and not self.keep:
+        if self._paint_into is not None:
             self.t = self._phase_frame_end(t0, self.t)
         if self._paint_into is not None:
             self._paint(t0, self.t)
