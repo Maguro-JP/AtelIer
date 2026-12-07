@@ -67,6 +67,41 @@ class RoughPencilTest(unittest.TestCase):
         end = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("ラフ画を直接描きました"))
         return [c for c in calls[start:end] if c[0] != "say"]
 
+    def test_pro_figure_reviews_the_pencil_marks_it_actually_drew(self):
+        from atelier.ai import rough_strokes
+        from atelier.bench.phase_bench import DrawChecks
+        from atelier.paint.stroke_render import render
+
+        size = (64, 96)
+        strokes = [{"tool": "pencil", "color": (40, 40, 40), "width": 4.0, "what": "肩から胴",
+                    "points": [(12, 25, 0.85), (28, 18, 0.9), (42, 25, 0.85), (46, 60, 0.85)]}]
+        expected = render(strokes, size).tobytes()
+        shown, measured = [], []
+
+        class Checks(DrawChecks):
+            @staticmethod
+            def request(image, prompt):
+                measured.append(image.convert("RGB").tobytes())
+                return {"readable": True, "missing": [], "extra": [], "people": []}
+
+        painter = RefinePainter()
+
+        def say(text):
+            painter.trace.append(("say", text))
+
+        with TemporaryDirectory() as tmp, mock.patch.object(
+                rough_strokes, "plan", return_value=(strokes, {"source": "parts", "drawn": ["肩から胴"], "unread": {}})):
+            result = phases.draw(painter, PROMPT, 5, size, Path(tmp), checks=Checks,
+                                 only_draw=True, prefer_quality=True, say=say, on_preview=shown.append)
+            with Image.open(Path(tmp) / "layer-03-ラフ.png") as saved_rough:
+                self.assertEqual(saved_rough.tobytes(), expected)
+        self.assertEqual([call[0] for call in self.rough_phase(painter.trace)], ["paint"])
+        self.assertIn(expected, measured)
+        rough = next(img for img in shown if img.info[phases.PHASE_TAG]["phase"] == "ラフ画")
+        self.assertEqual(rough.tobytes(), expected)
+        self.assertEqual(rough.info[phases.PHASE_TAG]["strokes"], strokes)
+        self.assertTrue(next(row for row in result["phases"] if row["phase"] == "ラフ画")["numbers"]["rough"]["pencil"])
+
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()
         got, _said, _shown = self.run_draw(painter, PROMPT)
