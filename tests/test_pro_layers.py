@@ -131,7 +131,18 @@ class ProLayersWindowTest(unittest.TestCase):
         ImageDraw.Draw(guide).rectangle((40, 56, 60, 70), fill="red")
         guide.info[phases.PHASE_TAG] = {"phase": "アタリ", "layer": "アタリ", "tool": "color_pencil",
                                       "strokes": [stroke], "draw_on_layer": True}
-        w.show_preview(guide)
+        visible_during_refresh = []
+        refresh = w._refresh_layers
+
+        def inspect_refresh():
+            layer = self.layer("アタリ")
+            if layer is not None:
+                visible_during_refresh.append(layer.image.pixelColor(50, 60).alpha())
+            refresh()
+
+        with mock.patch.object(w, "_refresh_layers", side_effect=inspect_refresh):
+            w.show_preview(guide)
+        self.assertEqual(visible_during_refresh, [0])
         layer = self.layer("アタリ")
         self.assertIsNotNone(layer)
         self.assertEqual(layer.image.pixelColor(15, 22).alpha(), 0)
