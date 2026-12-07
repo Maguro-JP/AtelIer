@@ -54,7 +54,7 @@ def _scene_planes(rgb):
     return sorted(ground_edges, key=len, reverse=True)[:3], sorted(bright_edges, key=len, reverse=True)[:3]
 
 
-def composition(image):
+def composition(image, *, detail=False):
     """Return drawing paths, enclosed masses, and the number of leading ground edges."""
     import numpy as np
     from PIL import Image
@@ -122,12 +122,26 @@ def composition(image):
         if len(focal) == 5:
             break
     ground, bright = _scene_planes(small)
-    if ground:
-        # Draw the continuous scene divisions first, then the focal forms.
-        # Use measured scene contours, including their entry at the frame.
-        planes = [sh.rdp(points(p), 0.012 * unit) for p in ground + bright]
+    focal_margin = maximum_filter(used, size=5)
+
+    def visible_edges(edges):
+        for edge in edges:
+            cells = np.rint(edge).astype(int)
+            visible = np.flatnonzero(~focal_margin[tuple(cells.T)])
+            runs = np.split(visible, np.flatnonzero(np.diff(visible) > 1) + 1)
+            yield from (edge[run] for run in runs if len(run) >= 0.18 * gw)
+
+    ground, bright = list(visible_edges(ground)), list(visible_edges(bright))
+    planes = [sh.rdp(points(p), 0.012 * unit) for p in ground + bright] if ground else []
+    if ground and not detail:
         return planes + focal, masses, len(ground)
-    used = maximum_filter(used, size=5)
+    if ground:
+        # The major divisions already have a stroke. Claim their
+        # neighborhood before finding the next smaller silhouettes.
+        for path in ground + bright:
+            cells = np.rint(path).astype(int)
+            used[tuple(cells.T)] = True
+    used = maximum_filter(used, size=9 if ground else 5)
     for i in np.argsort(-areas, kind="stable"):
         if areas[i] < gw * gh * 0.003:
             break
@@ -157,7 +171,20 @@ def composition(image):
         used |= maximum_filter(claimed, size=5)
         if len(paths) >= 24:
             break
+    if ground:
+        return planes + focal + paths[:12], masses, len(ground)
     return paths[:24 - len(focal)] + focal, masses, 0
+
+
+def _drawing_order(points, *, closed):
+    """Start at the upper end, or at the left end of a nearly level line."""
+    if closed:
+        start = min(range(len(points)), key=lambda i: (points[i][1], points[i][0]))
+        return points[start:] + points[:start] + [points[start]]
+    a, b = points[0], points[-1]
+    nearly_level = 2 * abs(a[1] - b[1]) < abs(a[0] - b[0])
+    axis = 0 if nearly_level else 1
+    return points[::-1] if (b[axis], b[1 - axis]) < (a[axis], a[1 - axis]) else points
 
 
 def pencil(image, paths, ground_count):
@@ -167,8 +194,7 @@ def pencil(image, paths, ground_count):
     for i, pts in enumerate(paths):
         closed = pts[0] == pts[-1]
         smooth = sh.chaikin(pts[:-1] if closed else pts, closed=closed, times=1)
-        if closed:
-            smooth.append(smooth[0])
+        smooth = _drawing_order(smooth, closed=closed)
         ground = i < ground_count
         strokes.append(sh.stroke("pencil", (65, 65, 65), width, smooth,
                                  "地面の大きな境" if ground else "大きな面の境", w, h,
@@ -236,17 +262,18 @@ def guides(image, paths, masses, ground_count):
     return strokes, horizon
 
 
-def ink(image, paths, tool):
+def ink(image, paths, tool, *, major_count):
     """Trace the measured silhouettes with the app pen and explicit pressure."""
     w, h = image.size
     width = max(1.8, min(w, h) * (0.005 if tool == "gpen" else 0.003))
     strokes = []
-    for path in paths:
+    for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
-        if closed:
-            points.append(points[0])
-        strokes.append(sh.stroke(tool, (22, 22, 25), width, points, "輪郭", w, h,
+        points = _drawing_order(points, closed=closed)
+        major = i < major_count
+        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
+                                 width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
                                  low=0.42 if tool == "gpen" and not closed else 0.86, high=0.97))
     return strokes
 

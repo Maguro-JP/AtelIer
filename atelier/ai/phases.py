@@ -1642,12 +1642,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         raw = st["base"]["image"]
         layout = memo.get("scene_layout")
-        paths, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        structure, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        ink_layout = memo.get("scene_ink_layout")
+        if ink_layout is None or ink_layout[0] is not raw:
+            paths, _, _ = scene_strokes.composition(raw, detail=True)
+            ink_layout = memo["scene_ink_layout"] = (raw, paths)
+        paths = ink_layout[1]
         canvas = st["image"]
         if canvas.size != raw.size:
             sx, sy = canvas.width / raw.width, canvas.height / raw.height
             paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
-        strokes = scene_strokes.ink(canvas, paths, tool)
+        strokes = scene_strokes.ink(canvas, paths, tool, major_count=len(structure))
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")

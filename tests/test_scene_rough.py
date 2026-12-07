@@ -79,6 +79,7 @@ class SceneRoughTest(unittest.TestCase):
         draw = ImageDraw.Draw(base)
         draw.polygon([(0, 180), (239, 105), (239, 259), (0, 259)], fill="#5e9e47")
         draw.ellipse((129, 212, 159, 242), fill="#bf362c")
+        draw.rectangle((16, 202, 92, 214), fill="#28532e")
         seen, refined = {}, []
 
         class Painter:
@@ -101,6 +102,7 @@ class SceneRoughTest(unittest.TestCase):
             self.assertTrue(seen[phase]["draw_on_layer"])
             self.assertTrue(seen[phase]["strokes"])
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
+            self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes
@@ -136,6 +138,64 @@ class SceneRoughTest(unittest.TestCase):
                 self.assertTrue(horizon["readable"])
                 self.assertAlmostEqual(horizon["row"], 129, delta=4)
 
+
+    def test_pen_finishes_each_contour_and_starts_at_its_top(self):
+        from atelier.ai import scene_strokes
+
+        paper = Image.new("RGB", (180, 150), "white")
+        paths = [
+            [(52, 130), (44, 91), (66, 53), (54, 17)],
+            [(158, 39), (113, 35), (76, 38)],
+            [(123, 118), (109, 103), (123, 87), (139, 103), (123, 118)],
+        ]
+        for tool in ("pen", "gpen"):
+            with self.subTest(tool=tool):
+                strokes = scene_strokes.ink(paper, paths, tool, major_count=2)
+                self.assertEqual(len(strokes), len(paths))
+                vertical, horizontal, loop = [stroke["points"] for stroke in strokes]
+                self.assertAlmostEqual(vertical[0][1], 17)
+                self.assertAlmostEqual(vertical[-1][1], 130)
+                self.assertAlmostEqual(horizontal[0][0], 76)
+                self.assertAlmostEqual(horizontal[-1][0], 158)
+                self.assertEqual(loop[0][:2], loop[-1][:2])
+                self.assertAlmostEqual(loop[0][1], min(p[1] for p in loop))
+
+                from PySide6.QtGui import QImage
+                from atelier.paint.stroke_render import Replay
+
+                canvas = QImage(*paper.size, QImage.Format_ARGB32_Premultiplied)
+                canvas.fill(0)
+                replay = Replay(strokes, paper.size, canvas, 1.0, transparent=True)
+                movements = []
+                current = []
+                while True:
+                    try:
+                        _, tip = replay.frame()
+                    except StopIteration:
+                        break
+                    if tip is not None:
+                        current.append(tip)
+                    elif current:
+                        movements.append(current)
+                        current = []
+                self.assertEqual(len(movements), len(strokes))
+                self.assertLess(movements[0][0][1], 30)
+                self.assertGreater(movements[0][-1][1], 120)
+                self.assertLess(movements[1][0][1], 45)
+
+
+    def test_foreground_shape_interrupts_a_background_edge(self):
+        from atelier.ai import scene_strokes
+
+        base = Image.new("RGB", (240, 260), "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.rectangle((0, 130, 239, 259), fill="#5e9e47")
+        draw.ellipse((102, 112, 138, 148), fill="#bf362c")
+        paths, _, ground_count = scene_strokes.composition(base, detail=True)
+        self.assertGreaterEqual(ground_count, 2)
+        for path in paths[:ground_count]:
+            lo, hi = min(x for x, _ in path), max(x for x, _ in path)
+            self.assertTrue(hi < 107 or lo > 133)
 
     def test_large_sloping_plane_precedes_small_edges_and_sets_a_measured_guide(self):
         from atelier.ai import scene_strokes
