@@ -289,7 +289,7 @@ def ink(image, paths, tool, *, major_count):
     return strokes
 
 
-def flat_color(reference, size, *, stop):
+def flat_color(reference, size, *, stop, parts=None, figure=False):
     """Choose a solid pigment for each connected area of the selected sketch."""
     import numpy as np
     from PIL import Image, ImageFilter
@@ -300,11 +300,12 @@ def flat_color(reference, size, *, stop):
     from atelier.ai.draw_tools import fill_region
 
     w, h = size
-    ratio = min(1.0, 320 / max(w, h))
+    ratio = min(1.0, (480 if figure else 320) / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
     rgb = np.asarray(work)
-    regions = felzenszwalb(rgb, scale=320, sigma=1.2, min_size=max(14, round(work.width * work.height * 0.001)))
+    regions = felzenszwalb(rgb, scale=175 if figure else 320, sigma=0.9 if figure else 1.2,
+                           min_size=max(14, round(work.width * work.height * (0.00045 if figure else 0.001))))
     next_id = int(regions.max()) + 1
     claimed = np.zeros(regions.shape, bool)
     for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
@@ -313,6 +314,12 @@ def flat_color(reference, size, *, stop):
         claimed |= mask
         regions[mask] = next_id
         next_id += 1
+    if parts is not None:
+        # A region may have similar colors on both sides of a part boundary.
+        # Give the two sides independent paint actions and pigment samples.
+        part_ids = np.asarray(Image.fromarray(np.asarray(parts, dtype=np.int32)).resize(
+            work.size, Image.Resampling.NEAREST))
+        regions = regions.astype(np.int64) + next_id * part_ids.astype(np.int64)
     regions = label(regions + 1, connectivity=1)
     counts = np.bincount(regions.ravel())
     colors = [(int(i), tuple(map(int, np.median(rgb[regions == i], axis=0).round())))

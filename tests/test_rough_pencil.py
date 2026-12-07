@@ -104,6 +104,11 @@ class RoughPencilTest(unittest.TestCase):
         self.assertTrue(any(img.info[phases.PHASE_TAG]["phase"] == "アタリ" for img in shown))
         draw_stages = [call for call in painter.trace if call[0] == "paint" or call[0] == "refine"]
         self.assertEqual(draw_stages[1][1], PROMPT)
+        base_start = next(i for i, call in enumerate(painter.trace)
+                          if call[0] == "say" and "「下塗り／描く」" in call[1])
+        next_phase = next(i for i in range(base_start + 1, len(painter.trace))
+                          if painter.trace[i][0] == "say" and painter.trace[i][1].startswith("工程 "))
+        self.assertFalse(any(call[0] in ("paint", "refine") for call in painter.trace[base_start:next_phase]))
         tags = {im.info[phases.PHASE_TAG]["phase"]: im.info[phases.PHASE_TAG] for im in shown}
         for phase, tool in (("線画", "pen"), ("清書", "gpen")):
             self.assertTrue(tags[phase]["strokes"])
@@ -136,6 +141,23 @@ class RoughPencilTest(unittest.TestCase):
         self.assertGreater(major, 0)
         self.assertTrue(any(min(x for x, _ in chain) < 37 for chain in paths))
         self.assertFalse(any(58 < x < 68 and 30 < y < 92 for chain in paths for x, y in chain))
+
+    def test_flat_colors_do_not_merge_figure_parts_with_similar_colors(self):
+        import numpy as np
+        from PIL import ImageDraw
+        from skimage import segmentation
+        from atelier.ai import scene_strokes
+
+        a, b = (148, 92, 73), (167, 103, 81)
+        reference = Image.new("RGB", (80, 80), a)
+        ImageDraw.Draw(reference).rectangle((40, 0, 79, 79), fill=b)
+        labels = np.ones((80, 80), dtype=np.uint8)
+        labels[:, 40:] = 2
+        with mock.patch.object(segmentation, "felzenszwalb", return_value=np.zeros((80, 80), dtype=np.int32)):
+            paint, count = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, parts=labels)
+        self.assertEqual(count, 2)
+        self.assertEqual(paint.getpixel((25, 20)), a)
+        self.assertEqual(paint.getpixel((60, 20)), b)
 
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()

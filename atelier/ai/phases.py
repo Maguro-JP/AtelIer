@@ -1838,13 +1838,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        scene_reference = (st.get("base") or {}).get("image") if prefer_quality and _explicit_scene(st["prompt"]) else None
+        reference = (st.get("base") or {}).get("image") if prefer_quality and st["prompt"] == prompt else None
         color_regions = None
-        if scene_reference is not None:
+        if reference is not None:
             from atelier.ai import scene_strokes
 
+            figure = not _explicit_scene(st["prompt"])
+            parts = pt.parts(reference) if figure else None
             say("下塗りを一つの面ずつ塗っています")
-            color, color_regions = scene_strokes.flat_color(scene_reference, img.size, stop=stop)
+            color, color_regions = scene_strokes.flat_color(reference, img.size, stop=stop, parts=parts, figure=figure)
         elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
@@ -1904,7 +1906,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 色の絵が自分で描いた線は消してから乗せる。乗算の合成は色の暗さを消せず、
             # 色の線が残ると清書の線と合わさった太さになって、下塗りで線が太く壊れる。
             # 線は清書レイヤーだけが持ち、下塗りレイヤーは色だけにする
-            color = pt.strip_own_lines(color, line)
+            if color_regions is None:
+                color = pt.strip_own_lines(color, line)
             out = admit(color, pt.over_lines(color, line), "下塗り（線を乗せる）", skip=LINE_SKIP)
         else:
             if strong_lines:
