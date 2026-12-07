@@ -53,7 +53,9 @@ class SceneRoughTest(unittest.TestCase):
                               only_draw=True, on_base=shown_base.append, on_preview=preview)
             self.assertLess(events.index("アタリ"), events.index("refine"))
             self.assertEqual(events.count("アタリ"), 1)
+            first_model_edit = next(prompt for prompt, _, image in inputs if image is not None)
             rows = {row["phase"]: row for row in got["phases"]}
+            self.assertIn(first_model_edit, rows["線画"]["words"])
             rough, atari = rows["ラフ画"], rows["アタリ"]
             for row in (rough, atari):
                 page = np.asarray(Image.open(row["image"]).convert("RGB"))

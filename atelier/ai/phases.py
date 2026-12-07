@@ -1350,7 +1350,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base = st["image"]
         s = st.get("seed_pick", st["seed"])
         if _explicit_scene(st["prompt"]):
-            return draw_scene_atari(base, words, v)
+            return draw_scene_atari(base, words)
         retry = st.pop("atari_retry", False) and base is not None
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -1448,7 +1448,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides,
                 **({"strokes": atari_list} if guides is not None else {})}
 
-    def draw_scene_atari(rough, words, v):
+    def draw_scene_atari(rough, words):
         from atelier.ai import scene_strokes
 
         raw = st["base"]["image"]
@@ -1472,17 +1472,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if "アタリ" not in shown_layers:
             show_phase(guides, 2, layer="アタリ", strokes=strokes, pending_save=True)
         st["atari_mended"] = False
-        s0 = steps(EARLY_STEPS)
-        try:
-            result = draft_from(draft, v)
-        finally:
-            unsteps(s0)
         names_drawn = list(dict.fromkeys(line["what"] for line in strokes))
         numbers = {"brush": "color_pencil", "atari": {
             "perspective": {"horizon": horizon},
             "strokes": {"count": len(strokes), "drawn": names_drawn, "frame": "scene", "pencil": True}}}
-        return {"image": result["image"], "display": guides, "lines": guides, "strokes": strokes,
-                "words": words + result["words"], "numbers": numbers, "gate": False}
+        return {"image": draft, "display": guides, "lines": guides, "strokes": strokes,
+                "words": words, "numbers": numbers, "gate": False}
 
     def d_draft(v):
         return draft_from(st["image"], v)
