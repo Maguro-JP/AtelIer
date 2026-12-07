@@ -1778,7 +1778,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        if can_refine:
+        scene_reference = (st.get("base") or {}).get("image") if prefer_quality and _explicit_scene(st["prompt"]) else None
+        color_regions = None
+        if scene_reference is not None:
+            from atelier.ai import scene_strokes
+
+            say("下塗りを一つの面ずつ塗っています")
+            color, color_regions = scene_strokes.flat_color(scene_reference, img.size, stop=stop)
+        elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
             if base_img is not None and base_img.size == img.size:
@@ -1819,7 +1826,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("下塗りの色に粒が出たので、面の色に寄せて平らにします（下塗りはベタ塗り）")
                 color = admit(color, flat, "下塗り（粒を平らにする）")
         line = pt.whiten_paper(st["layers"].get("清書") or img)
-        numbers = {}
+        numbers = {"color_regions": color_regions} if color_regions is not None else {}
         if over_base and color.size == line.size:
             # 色の絵が線画の線を埋めた所だけ、線画の線を塗りの上に戻す。前は色の絵の線をそのまま使い、
             # 線画の線のうち暗いまま残ったのは 42%（検証 run46155 の下塗り）で、線画が崩れた。

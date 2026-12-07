@@ -104,6 +104,43 @@ class SceneRoughTest(unittest.TestCase):
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
+    def test_pro_scene_applies_base_colors_without_regenerating_the_image(self):
+        size = (240, 260)
+        sky, ground, ball = "#3690cd", "#5e9e47", "#bf362c"
+        reference = Image.new("RGB", size, sky)
+        draw = ImageDraw.Draw(reference)
+        draw.polygon([(0, 180), (239, 105), (239, 259), (0, 259)], fill=ground)
+        draw.ellipse((129, 212, 159, 242), fill=ball)
+        draw.ellipse((143, 217, 146, 220), fill="white")
+        operations = []
+        phase = ""
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                operations.append(("paint", phase))
+                return reference.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                operations.append(("refine", phase))
+                return image.copy()
+
+        def status(message):
+            nonlocal phase
+            if message.startswith("工程 "):
+                phase = message
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                                 only_draw=True, prefer_quality=True, say=status)
+            base_phase = next(row for row in result["phases"] if row["phase"] == "下塗り")
+            self.assertGreaterEqual(base_phase["numbers"]["color_regions"], 3)
+            with Image.open(Path(tmp) / "layer-05-下塗り.png") as painted:
+                from PIL import ImageColor
+                self.assertEqual(painted.getpixel((40, 40)), ImageColor.getrgb(sky))
+                self.assertEqual(painted.getpixel((224, 236)), ImageColor.getrgb(ground))
+                self.assertEqual(painted.getpixel((144, 218)), ImageColor.getrgb(ball))
+        self.assertFalse(any("下塗り" in step for _, step in operations))
+
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes
 

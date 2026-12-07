@@ -54,13 +54,55 @@ def _scene_planes(rgb):
     return sorted(ground_edges, key=len, reverse=True)[:3], sorted(bright_edges, key=len, reverse=True)[:3]
 
 
+def _compact_regions(rgb, regions):
+    import numpy as np
+    from scipy.ndimage import binary_fill_holes, maximum_filter
+
+    gh, gw = rgb.shape[:2]
+    min_area, max_area = gw * gh * 0.0015, gw * gh * 0.028
+    counts = np.bincount(regions.ravel())
+    for i in np.flatnonzero((counts >= min_area) & (counts <= max_area)):
+        mask = regions == i
+        yy, xx = np.nonzero(mask)
+        y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
+        if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
+            continue
+        height, width = y1 - y0 + 1, x1 - x0 + 1
+        mask = binary_fill_holes(mask)
+        area = mask.sum()
+        if not (0.42 <= width / height <= 2.4 and 0.53 * width * height <= area <= max_area):
+            continue
+        ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
+        contrast = np.abs(np.median(rgb[mask], axis=0) - np.median(rgb[ring], axis=0)).max()
+        if contrast >= 35:
+            yield contrast, area, mask, (x0, y0, x1, y1)
+
+
+def _chromatic_regions(rgb):
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import label
+
+    # Group connected chromatic pixels across brightness changes before
+    # considering segments that can split a subject into lit and dark faces.
+    hsv = np.asarray(Image.fromarray(rgb).convert("HSV"))
+    hue = hsv[..., 0].astype(np.int16)
+    chromatic = (hsv[..., 1] >= 75) & (np.ptp(rgb, axis=2) >= 20)
+    chromatic_regions = []
+    for center in range(0, 256, 32):
+        hue_distance = np.abs((hue - center + 128) % 256 - 128)
+        regions, _ = label(chromatic & (hue_distance <= 42))
+        chromatic_regions.extend(_compact_regions(rgb, regions))
+    return chromatic_regions
+
+
 def composition(image, *, detail=False):
     """Return drawing paths, enclosed masses, and the number of leading ground edges."""
     import numpy as np
     from PIL import Image
     from skimage.measure import find_contours
     from skimage.segmentation import felzenszwalb
-    from scipy.ndimage import binary_fill_holes, label, maximum_filter
+    from scipy.ndimage import maximum_filter
 
     w, h = image.size
     scale = min(1.0, 256 / max(w, h))
@@ -75,40 +117,9 @@ def composition(image, *, detail=False):
     def points(boundary):
         return [(float(x * (w - 1) / (gw - 1)), float(y * (h - 1) / (gh - 1))) for y, x in boundary]
 
-    # Keep small, visually distinct focal shapes even when the background
-    # alone fills the stroke budget. Rank by local color contrast.
-    min_area, max_area = gw * gh * 0.0015, gw * gh * 0.028
-
-    def compact_regions(regions):
-        counts = np.bincount(regions.ravel())
-        for i in np.flatnonzero((counts >= min_area) & (counts <= max_area)):
-            mask = regions == i
-            yy, xx = np.nonzero(mask)
-            y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
-            if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
-                continue
-            height, width = y1 - y0 + 1, x1 - x0 + 1
-            mask = binary_fill_holes(mask)
-            area = mask.sum()
-            if not (0.42 <= width / height <= 2.4 and 0.53 * width * height <= area <= max_area):
-                continue
-            ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
-            contrast = np.abs(np.median(small[mask], axis=0) - np.median(small[ring], axis=0)).max()
-            if contrast >= 35:
-                yield contrast, area, mask, (x0, y0, x1, y1)
-
-    # Group connected chromatic pixels across brightness changes before
-    # considering segments that can split a subject into lit and dark faces.
-    hsv = np.asarray(Image.fromarray(small).convert("HSV"))
-    hue = hsv[..., 0].astype(np.int16)
-    chromatic = (hsv[..., 1] >= 75) & (np.ptp(small, axis=2) >= 20)
-    chromatic_regions = []
-    for center in range(0, 256, 32):
-        hue_distance = np.abs((hue - center + 128) % 256 - 128)
-        regions, _ = label(chromatic & (hue_distance <= 42))
-        chromatic_regions.extend(compact_regions(regions))
+    chromatic_regions = _chromatic_regions(small)
     candidates = sorted(chromatic_regions, key=lambda item: item[1], reverse=True)
-    candidates.extend(sorted(compact_regions(labels), key=lambda item: item[0], reverse=True))
+    candidates.extend(sorted(_compact_regions(small, labels), key=lambda item: item[0], reverse=True))
     focal = []
     for _contrast, area, mask, (x0, y0, x1, y1) in candidates:
         if (used & mask).sum() > area * 0.3:
@@ -276,6 +287,51 @@ def ink(image, paths, tool, *, major_count):
                                  width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
                                  low=0.42 if tool == "gpen" and not closed else 0.86, high=0.97))
     return strokes
+
+
+def flat_color(reference, size, *, stop):
+    """Choose a solid pigment for each connected area of the selected sketch."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from scipy.ndimage import find_objects
+    from skimage.measure import label
+    from skimage.segmentation import felzenszwalb
+
+    from atelier.ai.draw_tools import fill_region
+
+    w, h = size
+    ratio = min(1.0, 320 / max(w, h))
+    work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
+                                           Image.Resampling.BOX)
+    rgb = np.asarray(work)
+    regions = felzenszwalb(rgb, scale=320, sigma=1.2, min_size=max(14, round(work.width * work.height * 0.001)))
+    next_id = int(regions.max()) + 1
+    claimed = np.zeros(regions.shape, bool)
+    for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
+        if (claimed & mask).sum() > 0.3 * area:
+            continue
+        claimed |= mask
+        regions[mask] = next_id
+        next_id += 1
+    regions = label(regions + 1, connectivity=1)
+    counts = np.bincount(regions.ravel())
+    colors = [(int(i), tuple(map(int, np.median(rgb[regions == i], axis=0).round())))
+              for i in np.argsort(-counts, kind="stable") if counts[i]]
+    ids = np.asarray(Image.fromarray(regions.astype(np.int32)).resize(size, Image.Resampling.NEAREST))
+    bounds = find_objects(ids + 1)
+    layer = Image.new("RGB", size, "white")
+    drawn = 0
+    for i, color in colors:
+        stop()
+        box = bounds[i]
+        if box is None:
+            continue
+        ys, xs = box
+        rect = (xs.start, ys.start, xs.stop, ys.stop)
+        mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
+        layer.paste(fill_region(layer.crop(rect), mask, color), rect)
+        drawn += 1
+    return layer.filter(ImageFilter.GaussianBlur(0.65)), drawn
 
 
 def pen_reference(base, draft):
