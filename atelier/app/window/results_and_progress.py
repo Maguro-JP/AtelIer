@@ -97,6 +97,7 @@ class ResultsAndProgressMixin:
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
 
@@ -174,6 +175,8 @@ class ResultsAndProgressMixin:
         if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
             return
         existing = kind in live
+        direct = bool((tag or {}).get("draw_on_layer"))
+        prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
@@ -202,15 +205,51 @@ class ResultsAndProgressMixin:
                     layer.visible = True
                 if strokes:
                     from atelier.paint.stroke_render import Replay
-                    replay = Replay(strokes, img.size, paper, layer.opacity)
+                    replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct)
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, ordered=True, replay=replay)
+            after = qimage_to_pil(canvas.flatten())
+            drawing = {}
+            if direct:
+                if layer is None:
+                    raise ValueError("工程のレイヤーがありません")
+                if prior is None:
+                    from atelier.paint.canvas import blank
+                    prior = blank(*canvas.size_px())
+                if prior.size() != layer.image.size():
+                    prior = prior.scaled(layer.image.size())
+                layer.image = prior
+                drawing["paint_into"] = self._stroke_layer_writer(layer)
+                self._pro_draw_on_layer = True
+            player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
+
+    def _stroke_layer_writer(self, layer):
+        """筆の透明なインクを工程のレイヤーに重ねる。再生開始時の下地を一度だけ控える。"""
+        from PySide6.QtGui import QPainter
+
+        canvas = self.canvas
+        under = None
+
+        def write(ink):
+            nonlocal under
+            index = next((i for i, item in enumerate(canvas.layers) if item is layer), None)
+            if index is None:
+                return
+            if under is None:
+                under = layer.image.copy()
+            out = under.copy()
+            q = QPainter(out)
+            q.drawImage(0, 0, ink)
+            q.end()
+            layer.image = out
+            canvas.items[index].update()
+
+        return write
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
@@ -307,6 +346,8 @@ class ResultsAndProgressMixin:
             final = f.convert("RGB")
         canvas = self.canvas
         src = dict(getattr(self, "_pro_src", None) or {})
+        direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False))
+        prior_ink = {k: layer.image.copy() for k, layer in live.items()} if direct else {}
         before = self._reveal_start() if reveal else None
         if stopped:
             if not self._fold_pro_undo():
@@ -367,7 +408,15 @@ class ResultsAndProgressMixin:
             canvas.fit()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
-        if reveal:
+        if direct and kind in pro.KINDS and not resized:
+            layer = canvas.layers[top]
+            after = qimage_to_pil(canvas.flatten())
+            layer.image = prior_ink.get(kind) or blank(*size)
+            player = self._player()
+            player.placing = False
+            player.show(before, after, keep=False, tool=getattr(self, "_pro_tool", None),
+                        ordered=True, paint_into=self._stroke_layer_writer(layer))
+        elif reveal:
             self._reveal_placed(before)
         else:
             canvas.show_overlay(None)

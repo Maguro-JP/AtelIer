@@ -168,10 +168,11 @@ class _Ink:
 class Replay:
     """実際に描いた点と筆圧を順に再生する。"""
 
-    def __init__(self, strokes, size, paper, opacity):
+    def __init__(self, strokes, size, paper, opacity, *, transparent=False):
         from PySide6.QtCore import QRect
         self.paper = paper
-        self.opacity = opacity
+        self.opacity = 1.0 if transparent else opacity
+        self.transparent = transparent
         w, h = size
         scale = min(paper.width() / w, paper.height() / h)
         sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
@@ -208,6 +209,10 @@ class Replay:
             painter.drawImage(self.ink.origin, self.ink.buffer)
             painter.end()
         frame = self.paper.copy()
+        if self.transparent:
+            from PySide6.QtGui import QImage
+            frame = QImage(self.paper.size(), QImage.Format_ARGB32_Premultiplied)
+            frame.fill(0)
         painter = QPainter(frame)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setOpacity(self.opacity)

@@ -721,6 +721,43 @@ class PlacedResultRevealTest(unittest.TestCase):
             canvas.deleteLater()
             qapp.processEvents()
 
+    def test_direct_phase_ink_survives_completion_on_the_layer(self):
+        from PySide6.QtGui import QColor
+        from atelier.app.window.results_and_progress import ResultsAndProgressMixin
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas, blank
+        from tests.test_uifix import app
+        from types import SimpleNamespace
+
+        app()
+        canvas = Canvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.new_canvas(40, 40)
+        layer = canvas.layers[-1]
+        player = Player(canvas)
+        target = Image.new("RGB", (40, 40), "blue")
+        write = ResultsAndProgressMixin._stroke_layer_writer(SimpleNamespace(canvas=canvas), layer)
+
+        class Replay:
+            paper = blank(40, 40)
+            frames = 0
+
+            def frame(self):
+                if self.frames:
+                    raise StopIteration
+                self.frames += 1
+                ink = blank(40, 40)
+                ink.setPixelColor(10, 10, QColor("red"))
+                return ink, None
+
+        player.show(None, target, replay=Replay(), paint_into=write)
+        self.assertNotEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        player._tick()
+        self.assertEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        player._tick()
+        self.assertEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        self.assertNotEqual(layer.image.pixelColor(30, 30).name(), "#0000ff")
+
     def test_pro_color_without_a_brush_mark_does_not_reveal_the_target(self):
         from unittest.mock import patch
         from PySide6.QtCore import QRectF

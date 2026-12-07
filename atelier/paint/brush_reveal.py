@@ -986,13 +986,14 @@ class Player:
         self.mark = None
         self._start_mark = None
         self._start_replay = None
+        self._start_paint_into = self._paint_into = None
         self._replay = None
         self._tool_brushes: dict = {}
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
                 from PySide6.QtCore import QEvent
-                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active():
+                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active() and self._paint_into is None:
                     self.finish()
                 return False
         self._touch = _Touch()
@@ -1030,7 +1031,7 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None):
+             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None, paint_into=None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
@@ -1042,14 +1043,14 @@ class Player:
                 # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
                 # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。
                 # 画材と印も渡す（渡さないと、打ち切って始めた工程の絵だけ既定の筆になり、縮小図にも出なかった）
-                self._start_tool, self._start_mark, self._start_replay = tool, mark, replay
+                self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
                 self._start(self.final, after, keep)
                 return
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep, tool, mark, replay))
+            self._pending.append((after, keep, tool, mark, replay, paint_into))
             return
-        self._start_tool, self._start_mark, self._start_replay = tool, mark, replay
+        self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
         self._start(before, after, keep)
 
     def style(self) -> ToolStyle | None:
@@ -1062,6 +1063,7 @@ class Player:
         self.tool, self._start_tool = self._start_tool, None
         self.mark, self._start_mark = self._start_mark, None
         self._replay, self._start_replay = self._start_replay, None
+        self._paint_into, self._start_paint_into = self._start_paint_into, None
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
         self.final = after
@@ -1073,11 +1075,19 @@ class Player:
         self._tip(None)
         if self._replay is not None:
             self.failed = ""
-            self._overlay(self._replay.paper)
+            if self._paint_into is None:
+                self._overlay(self._replay.paper)
+            else:
+                self.canvas.show_overlay(None)
             self.timer.start()
             return
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
-        self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
+        if self._paint_into is None:
+            self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
+        else:
+            from atelier.app.window.image_convert import qimage_to_pil
+            before = qimage_to_pil(self.canvas.flatten())
+            self.canvas.show_overlay(None)
 
         def work():
             why = ""
@@ -1104,7 +1114,10 @@ class Player:
         if self._replay is not None:
             try:
                 frame, tip = self._replay.frame()
-                self._overlay(frame)
+                if self._paint_into is None:
+                    self._overlay(frame)
+                else:
+                    self._paint_into(frame)
                 self._tip(tip)
             except StopIteration:
                 self._advance()
@@ -1146,12 +1159,16 @@ class Player:
         self.t = min(1.0, self.t + dt / self.seconds * self.rate)
         if self.tool is not None and not self.keep:
             self.t = self._phase_frame_end(t0, self.t)
+        if self._paint_into is not None:
+            self._paint(t0, self.t)
+            self._paint_into(self._art["q_cover"])
         if self.t >= 1.0:
             self._advance()
             return
-        if not self._on_screen():
+        if self._paint_into is None and not self._on_screen():
             return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
-        self._overlay(self._paint(t0, self.t))
+        if self._paint_into is None:
+            self._overlay(self._paint(t0, self.t))
         self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
 
     def _phase_frame_end(self, start: float, stop: float) -> float:
@@ -1306,7 +1323,7 @@ class Player:
             self._begin_art()
             art = self._art
         h, w = p.A32.shape[:2]
-        paint_color = self.tool is not None and not self.keep
+        paint_color = self._paint_into is not None or (self.tool is not None and not self.keep)
         # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
         n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
         ts = set(np.linspace(t0, t1, n + 1).tolist())
@@ -1418,7 +1435,7 @@ class Player:
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
             self._drawn()
-            after, keep, self._start_tool, self._start_mark, self._start_replay = self._pending.popleft()
+            after, keep, self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = self._pending.popleft()
             self._start(self.final, after, keep)
         else:
             self.finish()
@@ -1443,6 +1460,7 @@ class Player:
         self.token += 1
         self.plan = None
         self._replay = None
+        self._paint_into = None
         self._art = None
         self._tip(None)
         if self.final is not None and self.keep:

@@ -119,6 +119,30 @@ class ProLayersWindowTest(unittest.TestCase):
             frames[f"{k}:{phase}"] = count["n"]
         return img
 
+    def test_live_atari_draws_into_the_layer_without_showing_the_reference(self):
+        from atelier.paint.stroke_render import render
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        stroke = {"tool": "color_pencil", "color": (40, 70, 190), "width": 5.0, "what": "アタリ",
+                  "points": [(12, 22, 1.0), (92, 22, 1.0)]}
+        guide = render([stroke], (W, H))
+        ImageDraw.Draw(guide).rectangle((40, 56, 60, 70), fill="red")
+        guide.info[phases.PHASE_TAG] = {"phase": "アタリ", "layer": "アタリ", "tool": "color_pencil",
+                                      "strokes": [stroke], "draw_on_layer": True}
+        w.show_preview(guide)
+        layer = self.layer("アタリ")
+        self.assertIsNotNone(layer)
+        self.assertEqual(layer.image.pixelColor(15, 22).alpha(), 0)
+        for _ in range(150):
+            if not w._phase_player.active():
+                break
+            w._phase_player._tick()
+        self.assertFalse(w._phase_player.active())
+        self.assertGreater(layer.image.pixelColor(15, 22).alpha(), 0)
+        self.assertEqual(layer.image.pixelColor(50, 60).alpha(), 0)
+
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
         w = self.w
