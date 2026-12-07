@@ -114,6 +114,7 @@ class SceneRoughTest(unittest.TestCase):
         draw.ellipse((143, 217, 146, 220), fill="white")
         operations = []
         phase = ""
+        displayed = {}
 
         class Painter:
             def paint(self, prompt, seed, **kwargs):
@@ -129,9 +130,13 @@ class SceneRoughTest(unittest.TestCase):
             if message.startswith("工程 "):
                 phase = message
 
+        def preview(image):
+            tag = image.info[phases.PHASE_TAG]
+            displayed[tag["phase"]] = (image.copy(), tag)
+
         with tempfile.TemporaryDirectory() as tmp:
             result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
-                                 only_draw=True, prefer_quality=True, say=status)
+                                 only_draw=True, prefer_quality=True, say=status, on_preview=preview)
             base_phase = next(row for row in result["phases"] if row["phase"] == "下塗り")
             self.assertGreaterEqual(base_phase["numbers"]["color_regions"], 3)
             with Image.open(Path(tmp) / "layer-05-下塗り.png") as painted:
@@ -139,7 +144,14 @@ class SceneRoughTest(unittest.TestCase):
                 self.assertEqual(painted.getpixel((40, 40)), ImageColor.getrgb(sky))
                 self.assertEqual(painted.getpixel((224, 236)), ImageColor.getrgb(ground))
                 self.assertEqual(painted.getpixel((144, 218)), ImageColor.getrgb(ball))
-        self.assertFalse(any("下塗り" in step for _, step in operations))
+        self.assertFalse(any("下塗り" in step or "ハイライト" in step for _, step in operations))
+        self.assertIn("ハイライト", list(displayed), result["gate"])
+        highlight, tag = displayed["ハイライト"]
+        under = displayed["下塗り"][0]
+        self.assertGreater(highlight.convert("L").getpixel((144, 218)),
+                           under.convert("L").getpixel((144, 218)) + 20)
+        self.assertEqual({stroke["tool"] for stroke in tag["strokes"]}, {"brush"})
+        self.assertLess(list(displayed).index("下塗り"), list(displayed).index("ハイライト"))
 
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes

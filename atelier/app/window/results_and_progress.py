@@ -196,7 +196,11 @@ class ResultsAndProgressMixin:
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
-            if (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
+            if direct and strokes and kind == "塗り":
+                from atelier.paint.stroke_render import Replay
+
+                replay = Replay(strokes, img.size, canvas.flatten(), layer.opacity, transparent=True)
+            elif (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
                 layer.visible = False
                 try:
                     paper = canvas.flatten()

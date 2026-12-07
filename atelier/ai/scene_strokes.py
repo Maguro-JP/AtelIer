@@ -334,6 +334,46 @@ def flat_color(reference, size, *, stop):
     return layer.filter(ImageFilter.GaussianBlur(0.65)), drawn
 
 
+def highlights(reference, painting, masses):
+    """Place short bright strokes found inside an already painted focal form."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import label
+
+    w, h = painting.size
+    rgb = np.asarray(reference.convert("RGB").resize((w, h), Image.Resampling.LANCZOS))
+    lit = np.asarray(Image.fromarray(rgb).convert("L"), dtype=np.int16)
+    painted = np.asarray(painting.convert("L"), dtype=np.int16)
+    sx, sy = w / reference.width, h / reference.height
+    strokes = []
+    for x0, y0, x1, y1 in masses[:5]:
+        x0, y0, x1, y1 = int(x0 * sx), int(y0 * sy), min(w, round(x1 * sx) + 1), min(h, round(y1 * sy) + 1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        margin = max(2, round(0.12 * min(x1 - x0, y1 - y0)))
+        crop = np.s_[y0 + margin:y1 - margin, x0 + margin:x1 - margin]
+        available = (lit[crop] >= 188) & (lit[crop] - painted[crop] >= 38)
+        regions, _ = label(available)
+        counts = np.bincount(regions.ravel())
+        possible = np.flatnonzero((counts >= 3) & (counts <= 0.17 * available.size))
+        possible = possible[possible != 0]
+        if not len(possible):
+            continue
+        yy, xx = np.nonzero(regions == max(possible, key=lambda i: counts[i]))
+        coords = np.column_stack((xx, yy))
+        center = coords.mean(axis=0)
+        _, spread, axes = np.linalg.svd(coords - center, full_matrices=False)
+        max_width = 0.17 * min(x1 - x0, y1 - y0)
+        major, minor = 4 * spread / np.sqrt(len(coords))
+        width = max(2.5, min(float(minor), max_width))
+        color = tuple(map(int, np.median(rgb[y0 + margin + yy, x0 + margin + xx], axis=0)))
+        half = max(0.35, min(0.45 * width, float(major - minor) / 2))
+        center += (x0 + margin, y0 + margin)
+        endpoints = [tuple(center - axes[0] * half), tuple(center + axes[0] * half)]
+        strokes.append(sh.stroke("brush", color, width, endpoints, "塗った面のハイライト", w, h, flat=1.0))
+    return strokes
+
+
 def pen_reference(base, draft):
     """Preserve the source edges and reinforce only ink supported by the draft."""
     import numpy as np

@@ -154,6 +154,31 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertGreater(layer.image.pixelColor(15, 22).alpha(), 0)
         self.assertEqual(layer.image.pixelColor(50, 60).alpha(), 0)
 
+    def test_live_highlight_adds_pigment_to_existing_color_layer(self):
+        from atelier.paint.stroke_render import render
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        base = Image.new("RGB", (W, H), "#943b32")
+        w._pro_put(base, "塗り")
+        stroke = {"tool": "brush", "color": (255, 246, 225), "width": 8.0, "what": "ハイライト",
+                  "points": [(22, 32, 1.0), (42, 32, 1.0)]}
+        candidate = render([stroke], (W, H), paper=base)
+        candidate.putpixel((80, 80), (0, 255, 0))
+        candidate.info[phases.PHASE_TAG] = {"phase": "ハイライト", "layer": "塗り", "tool": "brush",
+                                          "strokes": [stroke], "draw_on_layer": True}
+        w.show_preview(candidate)
+        self.assertEqual(self.flat().getpixel((32, 32)), base.getpixel((32, 32)))
+        for _ in range(150):
+            if not w._phase_player.active():
+                break
+            w._phase_player._tick()
+        self.assertFalse(w._phase_player.active())
+        self.assertGreater(self.flat().getpixel((32, 32))[1], base.getpixel((32, 32))[1] + 30)
+        self.assertEqual(self.flat().getpixel((80, 80)), base.getpixel((80, 80)))
+        self.assertEqual([layer.name for layer in w.canvas.layers].count("塗り"), 1)
+
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
         w = self.w

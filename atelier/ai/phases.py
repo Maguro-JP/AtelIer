@@ -1880,6 +1880,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     else "影の側に、一段暗くする所がありませんでした")
         return {"image": out, "numbers": {"pixels": hit}, "idle": idle}
 
+    def d_scene_shine(_v):
+        from atelier.ai import scene_strokes
+        from atelier.paint import stroke_render
+
+        img = st["image"]
+        raw = (st.get("base") or {}).get("image")
+        if img is None or raw is None:
+            return {"image": img}
+        layout = memo.get("scene_layout")
+        _, masses, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        strokes = scene_strokes.highlights(raw, img, masses)
+        if not strokes:
+            return {"image": img, "idle": "塗った面の内側に描き足す光が見つかりませんでした"}
+        out = stroke_render.render(strokes, img.size, paper=img)
+        # A measured bright ink mark intentionally creates a local contrast edge.
+        out = admit(img, out, "ハイライト", skip=LINE_SKIP)
+        return {"image": out, "shown": out, "strokes": strokes if out is not img else [],
+                "numbers": {"highlights": len(strokes) if out is not img else 0}, "gate": False}
+
     TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
 
     def tone_pattern(img):
@@ -1955,10 +1974,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "numbers": {"detail": pt.detail_density(out).get("density")}, "gate": not toned,
                 "idle": None if (drawn or toned) else f"{why}（汚れが増えていないかを次の確かめで見ます）"}
 
+    scene_shine = prefer_quality and _explicit_scene(st["prompt"]) and not line_art
+
     def draws(i):
-        return i in DRAWS   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
+        return i in DRAWS or (i == 8 and scene_shine)   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
 
     drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 7: d_shadow, 9: d_detail}
+    if scene_shine:
+        drawer[8] = d_scene_shine
     if line_art:
         drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_line_finish}   # 清書と色の工程の代わりに線の仕上げ
 
@@ -3630,9 +3653,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
                     scene_atari = i == 2 and _explicit_scene(st["prompt"]) and got.get("lines") is not None
-                    min_diff = 0 if scene_atari else DIFF_MIN
+                    small_stroke = scene_atari or (i == 8 and got.get("strokes"))
+                    min_diff = 0 if small_stroke else DIFF_MIN
                     s["changed"] = img is not None and (before is None or
-                        ((d["mean"] or 0) >= min_diff and (not scene_atari or img.tobytes() != before.tobytes())))
+                        ((d["mean"] or 0) >= min_diff and (not small_stroke or img.tobytes() != before.tobytes())))
                     s["words"] = list(got.get("words", []))
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
