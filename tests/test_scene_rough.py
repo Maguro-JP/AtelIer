@@ -153,6 +153,77 @@ class SceneRoughTest(unittest.TestCase):
         self.assertEqual({stroke["tool"] for stroke in tag["strokes"]}, {"brush"})
         self.assertLess(list(displayed).index("下塗り"), list(displayed).index("ハイライト"))
 
+    def test_finish_keeps_unresolved_perspective_without_model_redraw(self):
+        from atelier.ai import phase_tools as pt
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 175), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+        stage = ""
+        model_repairs = []
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                model_repairs.append(stage)
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, **kwargs):
+                model_repairs.append(stage)
+                return image.copy()
+
+        def status(message):
+            nonlocal stage
+            if message.startswith("工程 "):
+                stage = message
+
+        bad_perspective = {"readable": True, "angle": 2.0, "box": (25, 45, 80, 88)}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", return_value=bad_perspective):
+            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+                                 thinker_model=None, prefer_quality=True, say=status)
+        finish = next(row for row in result["phases"] if row["phase"] == "仕上げ")
+        repairs = [row for row in finish["mends"] if row["item"] == "遠近の収束"]
+        self.assertEqual([row["mend"] for row in repairs], ["遠近の線を戻す"])
+        self.assertFalse(repairs[0]["changed"])
+        self.assertFalse(any("仕上げ" in step for step in model_repairs))
+        self.assertTrue(any("遠近の収束" in str(item) for item in result["left"]))
+        self.assertFalse(result["complete"])
+
+    def test_finish_restores_only_the_box_when_the_previous_painted_state_passes(self):
+        from atelier.ai import phase_tools as pt, scene_strokes
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 175), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+        stroke = {"tool": "brush", "color": (255, 230, 90), "width": 12.0, "what": "細部",
+                  "points": [(40, 55, 1.0), (60, 55, 1.0)]}
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        def measure(image):
+            red = image.convert("RGB").getpixel((50, 55))[0]
+            angle = 2.0 if red > 140 else 35.0
+            return {"readable": True, "angle": angle, "box": (32, 46, 68, 64)}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", side_effect=measure), \
+             patch.object(scene_strokes, "detail_strokes", return_value=[stroke]):
+            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+                                 thinker_model=None, prefer_quality=True)
+            finish = next(row for row in result["phases"] if row["phase"] == "仕上げ")
+            repairs = [row for row in finish["mends"] if row["item"] == "遠近の収束" and row["changed"]]
+            self.assertEqual(len(repairs), 1, finish["mends"])
+            self.assertEqual(repairs[0]["outside"], 0.0)
+            with Image.open(repairs[0]["image"]) as restored:
+                self.assertGreaterEqual(measure(restored)["angle"], pt.VANISH_ANGLE_LEAST)
+
     def test_scene_detail_draws_a_coherent_mark_without_copying_specks(self):
         from atelier.ai import scene_strokes
         from atelier.paint import stroke_render

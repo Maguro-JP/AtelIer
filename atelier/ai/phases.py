@@ -196,7 +196,7 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、ラフ画 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -3150,7 +3150,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 収束しない線の所を消してから、遠近の言葉で描き直す
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "perspective"]
             if regs:
-                return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": regs})]
+                how = {"op": "restore_perspective", "regions": regs} if scene_tools else {"mask": "regions", "regions": regs}
+                return [step("mend", i, item, flaws=list(flaws), k=k, how=how)]
         regs = [[list(b), tt] for b, tt in (res.get("regions") or [])]
         return [step("mend", i, item, flaws=[f], k=k, how={"mask": "shape", "flaws": [f], **({"regions": regs} if regs else {})})
                 for f in flaws]
@@ -3214,7 +3215,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前の工程へ戻って描き直すこともしない（アタリの形・数の項目も、直りきらなければ残った崩れにする）。
         戻る描き直しは、崩れの減らない頼みでラフ画とアタリの間を行き来し、1 枚の時間を何倍にも延ばした"""
         old = plan.need()
-        if why is None and not can_fix:
+        finish_tools = scene_tools and names[i] == "仕上げ"
+        if why is None and not can_fix and not finish_tools:
             why = "この模型は囲みの中だけを直せません"
         if why is None and item in composition_mended and i > 2:
             # アタリで手を尽くした構成は、線画以降では振り直さない（監査の結論）
@@ -3237,6 +3239,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             grew(old)
             return
         new = mends_for(i, item, flaws, res, k) if why is None else []
+        if finish_tools:
+            new = [candidate for candidate in new if candidate["how"].get("op") in PURE_OPS]
         if why is None and not new:
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
             why = "この崩れを直す手がありません"
@@ -3888,7 +3892,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
                         how = {"mask": "boxes", "regions": how["regions"]}
                         op = None
-                    if op in PURE_OPS:
+                    if scene_tools and names[i] == "仕上げ" and op not in PURE_OPS:
+                        # Older saved plans can contain a pending model repair.
+                        s["status"] = "skipped"
+                        queue_fix(i, item, s.get("flaws", []), {}, k, why="仕上げで使える道具ではこの崩れを直せません")
+                    elif op in PURE_OPS:
                         # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
                         tried = None
                         dd = None
@@ -3898,10 +3906,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "detail": "汚れを戻す",
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
-                                     "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す"}[op]
+                                     "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
+                                     "restore_perspective": "遠近の線を戻す"}[op]
                         if cur is None:
                             s["status"] = "skipped"
                             queue_fix(i, item, s.get("flaws", []), {}, k, why="絵がありません")
+                        elif op == "restore_perspective":
+                            mask = _box_mask(cur.size, [b for b, _ in how.get("regions", [])])
+                            tried = cur
+                            # Both entries are after shadow and highlights.
+                            # Search the latest state first, within the measured area only.
+                            if mask is not None and _share(mask) <= GROW_MOST:
+                                for phase in (i, i - 1):
+                                    prior = (entry.get(phase) or {}).get("image")
+                                    if prior is None or prior is cur or prior.size != cur.size:
+                                        continue
+                                    candidate = _inside(prior, cur, mask)
+                                    if candidate is None or candidate.tobytes() == cur.tobytes():
+                                        continue
+                                    verified = pt.vanishing(candidate)
+                                    if verified.get("readable") and verified["angle"] >= pt.VANISH_ANGLE_LEAST:
+                                        tried = candidate
+                                        break
+                            dd = diff(cur, tried, mask)
+                            changed = bool(dd.get("inside") and dd["inside"] >= DIFF_MIN)
                         elif op == "rotate":
                             angle = float(how.get("angle") or 0)
                             # 地平線が右下がり（傾きが正）のとき、反時計回り（正の角度）に回すと水平になる
