@@ -14,7 +14,7 @@ import math
 
 # 色鉛筆の筆の値（brush.PRESETS に「色鉛筆」が無いときだけ使う。値は私の推測）
 COLOR_PENCIL = dict(hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6)
-BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "ペン", "brush": "筆"}
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "ペン", "brush": "筆", "watercolor": "筆"}
 
 
 def brush_for(tool: str):
@@ -22,6 +22,9 @@ def brush_for(tool: str):
     name = BRUSH_OF.get(tool, "鉛筆")
     for b in br.PRESETS:
         if b.name == name:
+            if tool == "watercolor":
+                from dataclasses import replace
+                return replace(b, name="水彩の筆", flow=0.35)
             return b
     if name == "色鉛筆":
         return br.Brush("色鉛筆", **COLOR_PENCIL)

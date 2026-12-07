@@ -179,6 +179,26 @@ class RoughPencilTest(unittest.TestCase):
         self.assertNotEqual(result.getpixel((50, 74)), painting.getpixel((50, 74)))
         self.assertEqual(result.crop((85, 0, 160, 160)).tobytes(), painting.crop((85, 0, 160, 160)).tobytes())
 
+    def test_pro_requested_medium_uses_rendered_tools_after_the_foundation(self):
+        from atelier.bench.phase_bench import NoChecks
+
+        for medium, tool in (("watercolor", "watercolor"), ("colored pencil", "color_pencil"),
+                             ("g-pen", "gpen")):
+            with self.subTest(medium=medium), TemporaryDirectory() as tmp:
+                painter = RefinePainter()
+                shown = []
+                prompt = f"{PROMPT}, {medium}"
+                phases.draw(painter, prompt, 5, (64, 96), Path(tmp), checks=NoChecks,
+                            only_draw=True, prefer_quality=True, on_preview=shown.append)
+                models = [call for call in painter.trace if call[0] in ("paint", "refine")]
+                self.assertEqual([(call[0], call[1]) for call in models], [("paint", prompt)])
+                by_phase = {image.info[phases.PHASE_TAG]["phase"]: image.info[phases.PHASE_TAG] for image in shown}
+                for phase in ("ラフ画", "線画", "清書"):
+                    self.assertEqual(by_phase[phase]["tool"], tool)
+                    self.assertTrue(by_phase[phase]["strokes"])
+                    self.assertEqual({line["tool"] for line in by_phase[phase]["strokes"]}, {tool})
+                self.assertEqual(by_phase["アタリ"]["tool"], "color_pencil")
+
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()
         got, _said, _shown = self.run_draw(painter, PROMPT)

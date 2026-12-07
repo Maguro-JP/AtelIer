@@ -1240,13 +1240,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 下敷きが抜いたラフではなくこの絵になるので、同じ絵に同じ描き重ねを 2 度することはない（模型を呼ぶのは 1 回増えるだけ）。
         # 守りが採らなかった回だけは、アタリの下描きが同じ絵（抜いたラフ）に同じ描き重ねをすることになるので、その 1 回を省く（st["rough_rejected"]）
         scene = _explicit_scene(st["prompt"])
-        tool_rough = prefer_quality and not scene and rough_brush == "pencil"
+        tool_rough = prefer_quality and not scene
+
+        def rough_medium(strokes):
+            if not prefer_quality or rough_brush == "pencil":
+                return strokes
+            return [dict(stroke, tool=rough_brush) for stroke in strokes]
+
         scene_list = []
         if scene:
             from atelier.ai import scene_strokes
 
             paths, masses, ground_count = scene_strokes.composition(raw)
-            scene_list = scene_strokes.pencil(raw, paths, ground_count)
+            scene_list = rough_medium(scene_strokes.pencil(raw, paths, ground_count))
             if not scene_list:
                 raise RuntimeError("ラフ画に描ける構図の境界を測れませんでした")
             rough = pencil_picture(scene_list, raw.size)
@@ -1334,6 +1340,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if rough_list:
                 phase_note("鉛筆で描く")
                 say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
+                rough_list = rough_medium(rough_list)
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
                     rough_pic = rough_pic.resize((w, h))
@@ -1346,7 +1353,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 from atelier.ai import scene_strokes
 
                 paths, _, ground_count = scene_strokes.composition(raw)
-                rough_list = scene_strokes.pencil(raw, paths, ground_count)
+                rough_list = rough_medium(scene_strokes.pencil(raw, paths, ground_count))
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is None or rough_pic.convert("L").getextrema()[0] == 255:
                     raise RuntimeError("ラフ画を鉛筆で描ける構図が読み取れませんでした")
@@ -1378,7 +1385,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st.get("seed_pick", st["seed"])
         if _explicit_scene(st["prompt"]):
             return draw_scene_atari(base, words)
-        tool_atari = prefer_quality and rough_brush == "pencil" and st["prompt"] == prompt
+        tool_atari = prefer_quality and st["prompt"] == prompt
         retry = st.pop("atari_retry", False) and base is not None
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -1697,13 +1704,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": image, "shown": image, "strokes": strokes, "gate": False,
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
 
-    def ink_figure(tool):
+    def ink_figure(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
         raw = st["base"]["image"]
         draft = st["image"]
         ink_layout = st.get("figure_ink_layout")
-        if tool == "pen":
+        if not cleanup:
             paths, major = figure_ink.paths(raw, draft)
         elif ink_layout is not None and draft.size == ink_layout[2].size and draft.tobytes() == ink_layout[2].tobytes():
             paths, major = ink_layout[:2]
@@ -1714,7 +1721,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")
-        if tool == "pen":
+        if not cleanup:
             st["figure_ink_layout"] = (paths, major, image)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False,
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
@@ -1725,8 +1732,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         採用しない。線画はスタートラインだが、線画の頼みではここが完成の質を決める"""
         if st["image"] is None:
             return {"image": None}
-        if prefer_quality and st.get("base") and clean_brush == "gpen":
-            return ink_scene("gpen") if _explicit_scene(st["prompt"]) else ink_figure("gpen")
+        if prefer_quality and st.get("base"):
+            return ink_scene(clean_brush) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
         return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
@@ -1737,8 +1744,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         線画の頼みの線の仕上げと同じ処理（gpen_pass）を使う。返す絵は清書の線（色の工程はこの線を使う）"""
         if st["image"] is None:
             return {"image": None}
-        if prefer_quality and st.get("base") and clean_brush == "gpen":
-            return ink_scene("gpen") if _explicit_scene(st["prompt"]) else ink_figure("gpen")
+        if prefer_quality and st.get("base"):
+            return ink_scene(clean_brush) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")
@@ -1760,8 +1767,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
         raw = (st.get("base") or {}).get("image")
-        if prefer_quality and img is not None and raw is not None and pen_brush == "pen":
-            return ink_scene("pen") if scene else ink_figure("pen")
+        if prefer_quality and img is not None and raw is not None:
+            return ink_scene(pen_brush) if scene else ink_figure(pen_brush)
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
@@ -2832,6 +2839,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 tool = tool_of(names[i], medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
+                if prefer_quality and strokes and all(line["tool"] == strokes[0]["tool"] for line in strokes):
+                    tool = strokes[0]["tool"]
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
@@ -3709,7 +3718,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 3 and st.get("image") is not None:
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
-                        keep_rough_layer = _explicit_scene(st["prompt"]) or (prefer_quality and rough_brush == "pencil")
+                        keep_rough_layer = _explicit_scene(st["prompt"]) or prefer_quality
                         if not keep_rough_layer or "ラフ" not in st["layers"]:
                             st["layers"]["ラフ"] = st["image"]
                         st["layers"]["ラフ"].save(keep / f"layer-{2 + 1:02d}-ラフ.png")
@@ -3744,7 +3753,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
                     row["words"] += s["words"]
-                    if i == 1 and (_explicit_scene(st["prompt"]) or (prefer_quality and rough_brush == "pencil")):
+                    if i == 1 and (_explicit_scene(st["prompt"]) or prefer_quality):
                         st["layers"]["ラフ"] = got.get("shown", img)
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
