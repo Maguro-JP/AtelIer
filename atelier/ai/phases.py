@@ -3156,7 +3156,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 斑点は、平らにした絵と比べて見つけた塊を、周りの色で埋めて消す（純粋な操作）
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "blotch"})]
         if item == "塗り残し":
-            if k == 0:
+            if k == 0 and not prefer_quality:
                 regs = [[list(b), t] for b, t in res.get("regions", []) if t == "cover"]
                 if regs:
                     return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "boxes", "regions": regs})]
@@ -3279,8 +3279,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前の工程へ戻って描き直すこともしない（アタリの形・数の項目も、直りきらなければ残った崩れにする）。
         戻る描き直しは、崩れの減らない頼みでラフ画とアタリの間を行き来し、1 枚の時間を何倍にも延ばした"""
         old = plan.need()
-        finish_tools = scene_tools and names[i] == "仕上げ"
-        if why is None and not can_fix and not finish_tools:
+        if why is None and not can_fix and not prefer_quality:
             why = "この模型は囲みの中だけを直せません"
         if why is None and item in composition_mended and i > 2:
             # アタリで手を尽くした構成は、線画以降では振り直さない（監査の結論）
@@ -3303,7 +3302,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             grew(old)
             return
         new = mends_for(i, item, flaws, res, k) if why is None else []
-        if finish_tools:
+        if prefer_quality:
             new = [candidate for candidate in new if candidate["how"].get("op") in PURE_OPS]
         if why is None and not new:
             # 直す手が無い（大きく傾いた画角など）。確かめ直しだけを差し込むと、絵が変わらないまま確かめ直しを繰り返す。残った崩れにする
@@ -3951,16 +3950,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     how = s.get("how") or {}
                     op = how.get("op")
                     k = int(s.get("k", 0))
-                    if op == "erase_detached" and how.get("regions") and pt.detached_erasure_mask(cur) is None:
+                    if not prefer_quality and op == "erase_detached" and how.get("regions") and pt.detached_erasure_mask(cur) is None:
                         # 消せる欠片が無い（離れた物は全部、部位かもしれない大きさ）。
                         # 同じ消す直しを繰り返さず、囲みの描き直しに切り替える
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
                         how = {"mask": "boxes", "regions": how["regions"]}
                         op = None
-                    if scene_tools and names[i] == "仕上げ" and op not in PURE_OPS:
+                    if prefer_quality and op not in PURE_OPS:
                         # Older saved plans can contain a pending model repair.
                         s["status"] = "skipped"
-                        queue_fix(i, item, s.get("flaws", []), {}, k, why="仕上げで使える道具ではこの崩れを直せません")
+                        queue_fix(i, item, s.get("flaws", []), {}, k, why="この工程で使える道具ではこの崩れを直せません")
                     elif op in PURE_OPS:
                         # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
                         tried = None

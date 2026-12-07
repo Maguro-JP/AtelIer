@@ -153,6 +153,54 @@ class SceneRoughTest(unittest.TestCase):
         self.assertEqual({stroke["tool"] for stroke in tag["strokes"]}, {"brush"})
         self.assertLess(list(displayed).index("下塗り"), list(displayed).index("ハイライト"))
 
+    def test_pro_auto_repairs_use_fill_and_keep_unresolved_composition_visible(self):
+        from atelier.ai import phase_tools as pt, scene_strokes
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.rectangle((0, 108, 191, 223), fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+        mask = Image.new("L", size)
+        ImageDraw.Draw(mask).rectangle((75, 143, 103, 162), fill=255)
+        incomplete = base.copy()
+        incomplete.paste("white", mask=mask)
+        model_calls = []
+
+        class Checks(DrawChecks):
+            @staticmethod
+            def request(image, prompt):
+                return {"readable": True, "missing": ["red ball"]}
+
+        class Painter:
+            abilities = False, True
+
+            def paint(self, prompt, seed, **kwargs):
+                model_calls.append("paint")
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                model_calls.append("refine")
+                return image.copy()
+
+            def redraw(self, prompt, seed, image, mask, **kwargs):
+                model_calls.append("redraw")
+                return image.copy()
+
+        def coverage(image, reference=None):
+            return (mask, 0.2) if image.getpixel((89, 151)) == (255, 255, 255) else (None, 0.0)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                scene_strokes, "flat_color", return_value=(incomplete, 3)), patch.object(
+                pt, "coverage_mask", side_effect=coverage):
+            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=Checks,
+                                 prefer_quality=True, thinker_model=None)
+        self.assertEqual(model_calls, ["paint"])
+        self.assertTrue(any("描かれていない: red ball" in item for item in result["left"]))
+        repairs = [m for row in result["phases"] for m in row["mends"] if m["item"] == "塗り残し"]
+        self.assertTrue(any(m["mend"] == "塗り残しを埋める" and m["changed"] for m in repairs), repairs)
+        self.assertFalse(result["complete"])
+
     def test_finish_keeps_unresolved_perspective_without_model_redraw(self):
         from atelier.ai import phase_tools as pt
 
