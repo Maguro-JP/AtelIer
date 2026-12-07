@@ -144,7 +144,7 @@ class SceneRoughTest(unittest.TestCase):
                 self.assertEqual(painted.getpixel((40, 40)), ImageColor.getrgb(sky))
                 self.assertEqual(painted.getpixel((224, 236)), ImageColor.getrgb(ground))
                 self.assertEqual(painted.getpixel((144, 218)), ImageColor.getrgb(ball))
-        self.assertFalse(any("下塗り" in step or "ハイライト" in step for _, step in operations))
+        self.assertFalse(any(any(name in step for name in ("下塗り", "ハイライト", "ディテール")) for _, step in operations))
         self.assertIn("ハイライト", list(displayed), result["gate"])
         highlight, tag = displayed["ハイライト"]
         under = displayed["下塗り"][0]
@@ -152,6 +152,24 @@ class SceneRoughTest(unittest.TestCase):
                            under.convert("L").getpixel((144, 218)) + 20)
         self.assertEqual({stroke["tool"] for stroke in tag["strokes"]}, {"brush"})
         self.assertLess(list(displayed).index("下塗り"), list(displayed).index("ハイライト"))
+
+    def test_scene_detail_draws_a_coherent_mark_without_copying_specks(self):
+        from atelier.ai import scene_strokes
+        from atelier.paint import stroke_render
+
+        painting = Image.new("RGB", (160, 160), (70, 140, 50))
+        reference = painting.copy()
+        draw = ImageDraw.Draw(reference)
+        mark = (20, 144, 110)
+        draw.line((74, 74, 89, 84), fill=mark, width=3)
+        for xy in ((112, 41), (126, 62), (111, 110)):
+            draw.point(xy, fill=mark)
+        strokes = scene_strokes.detail_strokes(reference, painting)
+        self.assertEqual(len(strokes), 1)
+        self.assertEqual(strokes[0]["tool"], "brush")
+        result = stroke_render.render(strokes, painting.size, paper=painting)
+        self.assertNotEqual(result.crop((72, 72, 92, 87)).tobytes(), painting.crop((72, 72, 92, 87)).tobytes())
+        self.assertEqual(result.crop((100, 32, 140, 120)).tobytes(), painting.crop((100, 32, 140, 120)).tobytes())
 
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes

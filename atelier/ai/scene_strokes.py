@@ -374,6 +374,58 @@ def highlights(reference, painting, masses):
     return strokes
 
 
+def detail_strokes(reference, painting):
+    """Choose sustained small marks inside color areas, away from their edges."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import gaussian_filter, label, maximum_filter, minimum_filter
+
+    w, h = painting.size
+    scale = min(1.0, 384 / max(w, h))
+    sw, sh_ = max(2, round(w * scale)), max(2, round(h * scale))
+    source = np.asarray(reference.convert("RGB").resize((sw, sh_), Image.Resampling.BOX), dtype=np.float32)
+    painted = np.asarray(painting.convert("RGB").resize((sw, sh_), Image.Resampling.BOX), dtype=np.float32)
+    smooth = gaussian_filter(source, (2.4, 2.4, 0))
+    contrast = np.abs(source - smooth).max(axis=2)
+    difference = source - painted
+    # Keep small hue variations. A large lightness change is a tone or a
+    # highlight, which has already been handled by its own phase.
+    color_delta = np.ptp(difference, axis=2)
+    light_delta = np.abs(difference @ np.array([0.299, 0.587, 0.114]))
+    painted_edge = (maximum_filter(painted, (5, 5, 1)) - minimum_filter(painted, (5, 5, 1))).max(axis=2)
+    usable = (contrast > 12) & (color_delta > 12) & (light_delta < 35) & (painted_edge < 15)
+    regions, _ = label(usable, np.ones((3, 3), dtype=bool))
+    sizes = np.bincount(regions.ravel())
+    xs, ys = w / sw, h / sh_
+    choices = []
+    for i in np.flatnonzero((sizes >= 12) & (sizes <= max(60, 0.0025 * sw * sh_))):
+        if i == 0:
+            continue
+        yy, xx = np.nonzero(regions == i)
+        pts = np.column_stack((xx, yy))
+        center = pts.mean(axis=0)
+        _, deviation, axes = np.linalg.svd(pts - center, full_matrices=False)
+        major, minor = 4 * deviation / np.sqrt(len(pts))
+        if major < 7 or major > 28 or major < 2 * minor:
+            continue
+        extent = min(0.38 * major, 8.0)
+        a, b = center - axes[0] * extent, center + axes[0] * extent
+        steps = np.rint(np.linspace(a, b, max(3, round(2 * extent)))).astype(int)
+        if ((steps[:, 0] < 0) | (steps[:, 0] >= sw) | (steps[:, 1] < 0) | (steps[:, 1] >= sh_)).any():
+            continue
+        if (regions[steps[:, 1], steps[:, 0]] == i).mean() < 0.8:
+            continue
+        local = np.median(painted[yy, xx], axis=0)
+        sample = np.median(source[yy, xx], axis=0)
+        color = tuple(map(int, (local + 0.7 * (sample - local)).round()))
+        width = max(1.8, min(4.0, float(minor) * 0.70)) / scale
+        path = _drawing_order([(a[0] * xs, a[1] * ys), (b[0] * xs, b[1] * ys)], closed=False)
+        stroke = sh.stroke("brush", color, width, path, "形に沿う細部", w, h, low=0.65, high=0.96)
+        choices.append((float(contrast[yy, xx].mean()) * major, stroke))
+    choices.sort(key=lambda item: item[0], reverse=True)
+    return [stroke for _, stroke in choices[:8]]
+
+
 def pen_reference(base, draft):
     """Preserve the source edges and reinforce only ink supported by the draft."""
     import numpy as np

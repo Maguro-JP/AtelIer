@@ -885,6 +885,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
     phase_info = list(PHASES)
+    scene_tools = prefer_quality and _explicit_scene(prompt) and not line_art
+    if scene_tools:
+        phase_info[9] = ("ディテール", "見本を見て、塗った面の内側に形に沿う細部を筆で足す", *phase_info[9][2:])
     items_by_phase = None
     if line_art:
         names = NAMES[:4] + ["線の仕上げ"]
@@ -1961,6 +1964,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": img}
+        if scene_tools:
+            from atelier.ai import scene_strokes
+            from atelier.paint import stroke_render
+
+            raw = (st.get("base") or {}).get("image")
+            strokes = scene_strokes.detail_strokes(raw, img) if raw is not None else []
+            out = stroke_render.render(strokes, img.size, paper=img) if strokes else img
+            out = admit(img, out, "ディテール")
+            drawn = out is not img
+            out, toned = tone_pattern(out)
+            st["detail_entry"] = out if toned else img
+            return {"image": out, "shown": out, "strokes": strokes if drawn and not toned else [],
+                    "numbers": {"detail_strokes": len(strokes) if drawn else 0}, "gate": False,
+                    "idle": None if drawn or toned else "形に沿って描き足せる細部が見つかりませんでした"}
         out, why = detail_pass(img, st["seed"] + v * 1000)
         drawn = out is not None
         if not drawn:
@@ -1974,13 +1991,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "numbers": {"detail": pt.detail_density(out).get("density")}, "gate": not toned,
                 "idle": None if (drawn or toned) else f"{why}（汚れが増えていないかを次の確かめで見ます）"}
 
-    scene_shine = prefer_quality and _explicit_scene(st["prompt"]) and not line_art
-
     def draws(i):
-        return i in DRAWS or (i == 8 and scene_shine)   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
+        return i in DRAWS or (i == 8 and scene_tools)   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
 
     drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 7: d_shadow, 9: d_detail}
-    if scene_shine:
+    if scene_tools:
         drawer[8] = d_scene_shine
     if line_art:
         drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_line_finish}   # 清書と色の工程の代わりに線の仕上げ
@@ -3653,7 +3668,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
                     scene_atari = i == 2 and _explicit_scene(st["prompt"]) and got.get("lines") is not None
-                    small_stroke = scene_atari or (i == 8 and got.get("strokes"))
+                    small_stroke = scene_atari or bool(i in (8, 9) and got.get("strokes"))
                     min_diff = 0 if small_stroke else DIFF_MIN
                     s["changed"] = img is not None and (before is None or
                         ((d["mean"] or 0) >= min_diff and (not small_stroke or img.tobytes() != before.tobytes())))
