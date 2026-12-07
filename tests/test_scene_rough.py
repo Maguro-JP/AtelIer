@@ -71,6 +71,40 @@ class SceneRoughTest(unittest.TestCase):
         self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
         self.assertEqual(shown_base[0].tobytes(), base.tobytes())
 
+    def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
+        from atelier.ai import scene_strokes
+
+        for box, light, dark, shape in (
+            ((36, 173, 66, 205), "#ff5350", "#631719", "ellipse"),
+            ((154, 202, 181, 231), "#ae54e5", "#491769", "rectangle"),
+            ((82, 223, 115, 251), "#ffb42b", "#6c4611", "ellipse"),
+        ):
+            with self.subTest(box=box, shape=shape):
+                base = Image.new("RGB", (240, 280), "#3b92cf")
+                ground = ImageDraw.Draw(base)
+                ground.rectangle((0, 129, 239, 279), fill="#5e9e47")
+                ground.ellipse((20, 31, 85, 56), fill="#ecebf2")
+                mask = Image.new("L", base.size)
+                getattr(ImageDraw.Draw(mask), shape)(box, fill=255)
+                pigment = Image.new("RGB", base.size, dark)
+                ImageDraw.Draw(pigment).rectangle((box[0], box[1], (box[0] + box[2]) // 2, box[3]), fill=light)
+                base.paste(pigment, mask=mask)
+
+                paths, masses = scene_strokes.composition(base)
+                def matches_box(bounds):
+                    return max(abs(actual - expected) for actual, expected in zip(bounds, box)) <= 3
+
+                def subject_outline(path):
+                    xs, ys = zip(*(point[:2] for point in path))
+                    return path[0][:2] == path[-1][:2] and matches_box((min(xs), min(ys), max(xs), max(ys)))
+
+                self.assertTrue(any(matches_box(mass) for mass in masses), masses)
+                self.assertTrue(any(subject_outline(path) for path in paths))
+                guides, horizon = scene_strokes.guides(base, paths, masses)
+                self.assertTrue(any(subject_outline(stroke["points"]) for stroke in guides))
+                self.assertTrue(horizon["readable"])
+                self.assertAlmostEqual(horizon["row"], 129, delta=4)
+
 
 class PenReferenceTest(unittest.TestCase):
     def test_scene_pen_keeps_reference_detail_without_inking_freehand_guides(self):

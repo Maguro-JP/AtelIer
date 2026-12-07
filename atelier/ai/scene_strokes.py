@@ -12,7 +12,7 @@ def composition(image):
     from PIL import Image
     from skimage.measure import find_contours
     from skimage.segmentation import felzenszwalb
-    from scipy.ndimage import maximum_filter
+    from scipy.ndimage import binary_fill_holes, label, maximum_filter
 
     w, h = image.size
     scale = min(1.0, 256 / max(w, h))
@@ -29,29 +29,50 @@ def composition(image):
 
     # Keep small, visually distinct focal shapes even when the background
     # alone fills the stroke budget. Rank by local color contrast.
-    compact = []
-    for i in np.flatnonzero((areas >= gw * gh * 0.0015) & (areas <= gw * gh * 0.028)):
-        mask = labels == i
-        yy, xx = np.nonzero(mask)
-        y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
-        if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
-            continue
-        height, width = y1 - y0 + 1, x1 - x0 + 1
-        if not 0.42 <= width / height <= 2.4 or areas[i] < 0.53 * width * height:
-            continue
-        ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
-        contrast = np.abs(np.median(small[mask], axis=0) - np.median(small[ring], axis=0)).max()
-        if contrast >= 35:
-            compact.append((contrast, i, (x0, y0, x1, y1)))
+    min_area, max_area = gw * gh * 0.0015, gw * gh * 0.028
+
+    def compact_regions(regions):
+        counts = np.bincount(regions.ravel())
+        for i in np.flatnonzero((counts >= min_area) & (counts <= max_area)):
+            mask = regions == i
+            yy, xx = np.nonzero(mask)
+            y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
+            if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
+                continue
+            height, width = y1 - y0 + 1, x1 - x0 + 1
+            mask = binary_fill_holes(mask)
+            area = mask.sum()
+            if not (0.42 <= width / height <= 2.4 and 0.53 * width * height <= area <= max_area):
+                continue
+            ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
+            contrast = np.abs(np.median(small[mask], axis=0) - np.median(small[ring], axis=0)).max()
+            if contrast >= 35:
+                yield contrast, area, mask, (x0, y0, x1, y1)
+
+    # Group connected chromatic pixels across brightness changes before
+    # considering segments that can split a subject into lit and dark faces.
+    hsv = np.asarray(Image.fromarray(small).convert("HSV"))
+    hue = hsv[..., 0].astype(np.int16)
+    chromatic = (hsv[..., 1] >= 75) & (np.ptp(small, axis=2) >= 20)
+    chromatic_regions = []
+    for center in range(0, 256, 32):
+        hue_distance = np.abs((hue - center + 128) % 256 - 128)
+        regions, _ = label(chromatic & (hue_distance <= 42))
+        chromatic_regions.extend(compact_regions(regions))
+    candidates = sorted(chromatic_regions, key=lambda item: item[1], reverse=True)
+    candidates.extend(sorted(compact_regions(labels), key=lambda item: item[0], reverse=True))
     focal = []
-    for _contrast, i, (x0, y0, x1, y1) in sorted(compact, reverse=True)[:5]:
-        boundary = max(find_contours(labels == i, 0.5), key=len)
-        cells = np.clip(np.rint(boundary).astype(int), (0, 0), (gh - 1, gw - 1))
-        used[tuple(cells.T)] = True
+    for _contrast, area, mask, (x0, y0, x1, y1) in candidates:
+        if (used & mask).sum() > area * 0.3:
+            continue
+        boundary = max(find_contours(mask, 0.5), key=len)
+        used |= mask
         focal.append(sh.rdp(points(boundary), 0.005 * unit))
         x0, y0 = points([(y0, x0)])[0]
         x1, y1 = points([(y1, x1)])[0]
         masses.append((x0, y0, x1, y1))
+        if len(focal) == 5:
+            break
     used = maximum_filter(used, size=5)
     for i in np.argsort(-areas, kind="stable"):
         if areas[i] < gw * gh * 0.003:
@@ -104,8 +125,14 @@ def guides(image, paths, masses):
     w, h = image.size
     unit = min(w, h)
     width = max(3.5, unit * 0.006)
-    lines = [(sh.rdp(p, min(0.024 * unit, 0.13 * sum(math.dist(a, b) for a, b in zip(p, p[1:])))),
-              "面の境のアタリ") for p in paths]
+    lines = []
+    for path in paths:
+        closed = path[0] == path[-1]
+        contour = sh.rdp(path, 0.006 * unit)
+        smooth = sh.chaikin(contour[:-1] if closed else contour, closed=closed, times=1)
+        if closed:
+            smooth.append(smooth[0])
+        lines.append((smooth, "面の境のアタリ"))
     for x0, y0, x1, y1 in masses[:8]:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         dx, dy = (x1 - x0) * 0.19, (y1 - y0) * 0.19
