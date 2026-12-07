@@ -886,7 +886,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     names = list(NAMES)
     phase_info = list(PHASES)
     scene_tools = prefer_quality and _explicit_scene(prompt) and not line_art
-    if scene_tools:
+    if prefer_quality and not line_art:
         phase_info[9] = ("ディテール", "見本を見て、塗った面の内側に形に沿う細部を筆で足す", *phase_info[9][2:])
     items_by_phase = None
     if line_art:
@@ -2024,12 +2024,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": img}
-        if scene_tools:
-            from atelier.ai import scene_strokes
+        if prefer_quality:
+            from atelier.ai import figure_ink, scene_strokes
             from atelier.paint import stroke_render
 
-            raw = (st.get("base") or {}).get("image")
-            strokes = scene_strokes.detail_strokes(raw, img) if raw is not None else []
+            raw = (st.get("base") or {}).get("image") if st["prompt"] == prompt else None
+            strokes = []
+            if raw is not None:
+                allowed = None if scene_tools else figure_ink.detail_area(pt.parts(raw))
+                if scene_tools or allowed is not None:
+                    strokes = scene_strokes.detail_strokes(raw, img, allowed=allowed)
             out = stroke_render.render(strokes, img.size, paper=img) if strokes else img
             out = admit(img, out, "ディテール")
             drawn = out is not img

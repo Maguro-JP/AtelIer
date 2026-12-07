@@ -103,7 +103,7 @@ class RoughPencilTest(unittest.TestCase):
         self.assertTrue(next(row for row in result["phases"] if row["phase"] == "ラフ画")["numbers"]["rough"]["pencil"])
         self.assertTrue(any(img.info[phases.PHASE_TAG]["phase"] == "アタリ" for img in shown))
         draw_stages = [call for call in painter.trace if call[0] == "paint" or call[0] == "refine"]
-        self.assertEqual(draw_stages[1][1], PROMPT)
+        self.assertEqual([(stage[0], stage[1]) for stage in draw_stages], [("paint", PROMPT)])
         base_start = next(i for i, call in enumerate(painter.trace)
                           if call[0] == "say" and "「下塗り／描く」" in call[1])
         next_phase = next(i for i in range(base_start + 1, len(painter.trace))
@@ -158,6 +158,26 @@ class RoughPencilTest(unittest.TestCase):
         self.assertEqual(count, 2)
         self.assertEqual(paint.getpixel((25, 20)), a)
         self.assertEqual(paint.getpixel((60, 20)), b)
+
+    def test_figure_detail_keeps_matching_marks_out_of_the_face(self):
+        import numpy as np
+        from PIL import ImageDraw
+        from atelier.ai import figure_ink, scene_strokes
+        from atelier.paint.stroke_render import render
+
+        painting = Image.new("RGB", (160, 160), (70, 140, 50))
+        reference = painting.copy()
+        marks = ImageDraw.Draw(reference)
+        for x in (42, 101):
+            marks.line((x, 68, x + 15, 78), fill=(20, 144, 110), width=3)
+        parts = np.full((160, 160), 4, np.uint8)
+        parts[:, 85:] = 11
+        allowed = figure_ink.detail_area(parts)
+        strokes = scene_strokes.detail_strokes(reference, painting, allowed=allowed)
+        self.assertEqual(len(strokes), 1)
+        result = render(strokes, painting.size, paper=painting)
+        self.assertNotEqual(result.getpixel((50, 74)), painting.getpixel((50, 74)))
+        self.assertEqual(result.crop((85, 0, 160, 160)).tobytes(), painting.crop((85, 0, 160, 160)).tobytes())
 
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()

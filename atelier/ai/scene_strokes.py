@@ -381,11 +381,11 @@ def highlights(reference, painting, masses):
     return strokes
 
 
-def detail_strokes(reference, painting):
+def detail_strokes(reference, painting, *, allowed=None):
     """Choose sustained small marks inside color areas, away from their edges."""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import gaussian_filter, label, maximum_filter, minimum_filter
+    from scipy.ndimage import binary_erosion, gaussian_filter, label, maximum_filter, minimum_filter
 
     w, h = painting.size
     scale = min(1.0, 384 / max(w, h))
@@ -401,6 +401,11 @@ def detail_strokes(reference, painting):
     light_delta = np.abs(difference @ np.array([0.299, 0.587, 0.114]))
     painted_edge = (maximum_filter(painted, (5, 5, 1)) - minimum_filter(painted, (5, 5, 1))).max(axis=2)
     usable = (contrast > 12) & (color_delta > 12) & (light_delta < 35) & (painted_edge < 15)
+    if allowed is not None:
+        resized = np.asarray(Image.fromarray(np.asarray(allowed, dtype=np.uint8)).resize(
+            (sw, sh_), Image.Resampling.NEAREST), dtype=bool)
+        # Keep the entire brush tip inside the permitted parts.
+        usable &= binary_erosion(resized, iterations=4)
     regions, _ = label(usable, np.ones((3, 3), dtype=bool))
     sizes = np.bincount(regions.ravel())
     xs, ys = w / sw, h / sh_

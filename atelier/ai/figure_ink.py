@@ -96,3 +96,13 @@ def paths(reference, draft):
         lengths.append((strong and anchored, length, direction))
     lengths.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     return [path for _, _, path in lengths], sum(major for major, _, _ in lengths)
+
+
+def detail_area(labels):
+    """The clothing and hair are eligible. Skin and background stay protected."""
+    import numpy as np
+    from atelier.ai.rough_blocks import LABEL_TO_BLOCK
+
+    if labels is None:
+        return None
+    return np.isin(labels, [number for number, name in LABEL_TO_BLOCK.items() if name != "顔"])
