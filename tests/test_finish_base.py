@@ -108,6 +108,8 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertIn("頼んでいない: skirt", got["base"]["flaws"])
         self.assertTrue(any("頼んでいない: skirt" in f for f in got["left"]), got["left"])
         self.assertFalse([x for x in said if "として通します" in x], said)
+        self.assertFalse(any(step.get("kind") == "mend" and "頼んでいない: skirt" in step.get("flaws", [])
+                             for step in got["plan"]))
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), ["頼んでいない: skirt"])
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}), ["頼んでいない: skirt", "頼んでいない: bag"])
 

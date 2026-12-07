@@ -2954,6 +2954,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     return [step("mend", i, item, flaws=[f], k=k, how={"mask": "regions", "regions": [r]}) for f, r in zip(flaws, regs)]
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": [r]}) for r in regs]
         if item == "頼んだ物" and i == 2:
+            if any(f.startswith("頼んでいない: ") for f in flaws):
+                req = checks.request(st["image"], st["prompt"])
+                unsure = unjudged_of(req)
+                flaws = [f for f in flaws if f not in unsure]
+            if not flaws:
+                return []
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear", "missing": list(res.get("missing", []))})]
         if item == "架空の物" and i == 2:
             # 描かれていない架空の物は、頼んだ物と同じく言葉を頭に置くアタリ全体の描き直しで直す
