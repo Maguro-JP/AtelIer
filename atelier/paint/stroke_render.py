@@ -179,7 +179,7 @@ class Replay:
         self.scale = sw / w, sh / h
         self.ink = _Ink(size)
         # 長い直線も少しずつ進め、曲線と筆圧は render と同じ手順で描く。
-        self.stride = max(5.0, max(w, h) / 110)
+        self.stride = max(3.0, max(w, h) / 180)
         self.steps = self._steps(strokes)
 
     def _steps(self, strokes):

@@ -142,6 +142,7 @@ PHASES = [
 NAMES = [p[0] for p in PHASES]
 # ラフ画は土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、ラフ画だけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
+FOUNDATION_STEPS = 20   # 表に出さない構図の基準に使うステップ数の上限
 EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
 LINE_STEPS = 0.8      # 線画の描く速さ。清書以降（下塗り・光源・影・ディテール・仕上げ）は割合 1.0 で時間をかける
 LINE_STRENGTH = 0.6   # 下描き: アタリの線に沿う強さ（T2I-Adapter の効き。0.8 では霞みと枠が出た）
@@ -1052,6 +1053,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"土台に崩れがあります（{'、'.join(flaws[:3])}）。土台は描き直さず、アタリで直します。"
                 "直りきらなければ残った崩れとして最後に出します")
 
+    def draw_foundation(seed):
+        steps0 = getattr(painter, "steps", None)
+        try:
+            if prefer_quality and isinstance(steps0, int):
+                painter.steps = min(steps0, FOUNDATION_STEPS)
+            return painter.paint(st["prompt"], seed, size=(w, h))
+        finally:
+            if isinstance(steps0, int):
+                painter.steps = steps0
+
     def paint_base():
         """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のラフ画）。工程はこの絵を 100 点へ磨き上げる。
         土台の絵は内側の基準だけに使い、画面に出さない・工程の絵として保存しない（見せるのは白い紙から描き上がる工程の絵だけ）。
@@ -1060,10 +1071,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words = []
         img = st.pop("base_raw", None)   # ラフ画の工程で描いた土台があれば、それを測るだけ（同じ絵を 2 度描かない）
         if img is None:
-            say("土台の絵を描いています（頼みの言葉そのままの一発の絵。画面には出さず、工程の基準にします）")
-            tell(st["prompt"])
             words.append(st["prompt"])
-            img = painter.paint(st["prompt"], st.get("seed_pick", st["seed"]), size=(w, h))
+            img = draw_foundation(st.get("seed_pick", st["seed"]))
         got = measure_base(img)
         if hasattr(checks, "keep_image"):
             # 下塗りの出口の形の見張りが、この土台をもう一度測る（同じ絵を 2 度読まない）。持つのは崩れの無かった土台だけ。
@@ -1093,9 +1102,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s0 = getattr(painter, "steps", None)
         return s0 if isinstance(s0, int) else None
 
-    def steps(ratio):
+    def steps(ratio, *, preparation=False):
         s0 = getattr(painter, "steps", None)
-        if isinstance(s0, int) and not prefer_quality:
+        if isinstance(s0, int) and (preparation or not prefer_quality):
             painter.steps = max(4, int(s0 * ratio))
         return s0
 
@@ -1215,15 +1224,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         words = []
         stop()
-        phase_note("土台の絵を描く（画面に出しません）")
-        say(f"土台の絵を描いています（{w}x{h}。頼みの言葉そのままの一発の絵で、画面には出さず、ラフ画とアタリの手本にします）")
-        tell(st["prompt"])
         words.append(st["prompt"])
         t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
-        raw = painter.paint(st["prompt"], s, on_step=on_step, size=(w, h))   # 土台。途中の絵も描けた絵もキャンバスに出さない
+        raw = draw_foundation(s)
         t_checks = time.perf_counter()
-        # 模型が描き終えたら、土台を測る間（目印・部位分け・検品）も「土台の絵を描く」のままにしない（10 秒ほど事実と食い違った）
-        phase_note("土台の絵を測る（画面に出しません）")
         before_failures = len(checks.failures)   # このラフ画を測る間に、部品が無い・例外で読めなかった検品
         # 土台から抜いたラフ（構図の下敷き）に、模型がラフの画材（既定は鉛筆、頼みに画材の指定があればその画材）で 1 回だけ描き重ねる。
         # v0.1.25〜v0.1.29 はラフ画を模型がラフの言葉で描いていた（v0.1.28 の painter.paint(rough_prompt())）が、白紙から描いたので
@@ -1259,17 +1263,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 progress("drawing")
             except OSError:
                 pass
-            s0 = steps(EARLY_STEPS)   # ラフなので、アタリの下描きと同じ軽い速さで描く
+            s0 = steps(EARLY_STEPS, preparation=True)   # 画面に出ない構図の下敷き
             try:
                 stop()
-                say("土台から抜いたラフの上に、ラフの画材でラフ画を描き重ねています")
-                tell(rough_prompt())
+
                 words.append(rough_prompt())
                 drew_with = (s, rough_prompt(), _painter_steps())   # 同じ計算かの見分け（言葉・種・描く工程の数）
                 if can_refine:
-                    over = painter.refine(rough_prompt(), s, rough, strength=REFINE, on_step=on_step)
+                    over = painter.refine(rough_prompt(), s, rough, strength=REFINE)
                 else:
-                    over = painter.paint(rough_prompt(), s, on_step=on_step, base=rough, strength=LINE_STRENGTH, size=(w, h))
+                    over = painter.paint(rough_prompt(), s, base=rough, strength=LINE_STRENGTH, size=(w, h))
             finally:
                 unsteps(s0)
             n_tone, n_gate = len(tones), len(gate_log)
@@ -1400,6 +1403,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         guides = guides.resize(img.size)
                     st["layers"]["アタリ"] = guides
                     keep_atari_strokes(guides, atari_list)
+                    if "アタリ" not in shown_layers:
+                        show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
         if guides is None:
             say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
         st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
@@ -1464,6 +1469,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if tracing is None:
             raise RuntimeError("線画に渡せるアタリの輪郭がありません")
         draft = pt.underlay(rough, tracing.convert("L").convert("RGB"), strength=0.72)
+        if "アタリ" not in shown_layers:
+            show_phase(guides, 2, layer="アタリ", strokes=strokes, pending_save=True)
         st["atari_mended"] = False
         s0 = steps(EARLY_STEPS)
         try:
@@ -2668,7 +2675,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = line_drop(i)
         return got is None or got[1] >= got[0] - LINE_KEPT_DROP
 
-    def show_phase(img, i, layer=None, strokes=None):
+    def show_phase(img, i, layer=None, strokes=None, *, pending_save=False):
         """ラフ画・アタリ・線画から先の工程の絵を窓に渡す。印の layer は、窓が描くレイヤー（ラフ画・アタリ・線画・清書・塗り）、
         tool は窓の筆の画材（tool_of）。渡すのは工程の絵そのもの（線画は薄いラフを敷く前の線）で、土台・拡散の途中の絵は渡さない。
         アタリのレイヤーには色鉛筆の線（layer="アタリ" で d_atari の lines）だけを渡し、アタリの工程の鉛筆の下描き
@@ -2693,7 +2700,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 tool = tool_of(names[i], medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", medium)
-                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total, "layer": lay, "tool": tool,
+                shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)

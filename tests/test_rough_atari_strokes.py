@@ -733,8 +733,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
 
-    def test_progress_says_measuring_after_the_model_paints(self):
-        """模型が土台を描き終えたら、進みの行を「土台の絵を測る」に替え、そのあと「鉛筆の線を決める」に替える"""
+    def test_foundation_setup_stays_out_of_drawing_progress(self):
+        """内部の土台が済んだら、利用者に見える鉛筆の工程だけを知らせる"""
         said = []
 
         class Marking(Rec):
@@ -745,11 +745,10 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             phases.draw(Marking(), P, 7, (64, 96), Path(d) / "k", say=said.append, checks=PointsClean)
         first = said.index("<模型が描く>")
-        measure = [k for k, m in enumerate(said) if "土台の絵を測る" in m]
+        self.assertFalse([m for m in said if "画面に出" in m or "画面には出" in m or "土台の絵を測る" in m])
         lines_ = [k for k, m in enumerate(said) if "鉛筆の線を決める" in m]
-        self.assertTrue(measure and lines_, said[first:first + 6])
-        self.assertGreater(measure[0], first)
-        self.assertGreater(lines_[0], measure[0])
+        self.assertTrue(lines_, said[first:first + 6])
+        self.assertGreater(lines_[0], first)
 
     def test_atari_mend_saves_the_mended_picture_and_redraws_the_lines(self):
         """アタリを直した回に保存する工程の絵は直した結果の絵（直す前の絵と違う画素がある）。利用者に見せるアタリのレイヤーは、

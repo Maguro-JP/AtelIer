@@ -26,6 +26,7 @@ class SceneRoughTest(unittest.TestCase):
         draw.polygon([(0, 264), (125, 208), (239, 170), (239, 359), (0, 359)], fill="#549d36")
         draw.ellipse((90, 275, 133, 318), fill="#d22326")
         inputs = []
+        events = []
 
         class Painter:
             def paint(self, prompt, seed, **kwargs):
@@ -34,6 +35,7 @@ class SceneRoughTest(unittest.TestCase):
 
             def refine(self, prompt, seed, image, **kwargs):
                 inputs.append((prompt, seed, image.copy()))
+                events.append("refine")
                 return image.copy()
 
         # An ambiguous image was sent to the pose model in #93. A reported
@@ -44,8 +46,13 @@ class SceneRoughTest(unittest.TestCase):
         shown_base = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 DrawChecks, "points", return_value={"readable": True, "points": points}) as pose:
+            def preview(image):
+                events.append(image.info[phases.PHASE_TAG]["phase"])
+
             got = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
-                              only_draw=True, on_base=shown_base.append)
+                              only_draw=True, on_base=shown_base.append, on_preview=preview)
+            self.assertLess(events.index("アタリ"), events.index("refine"))
+            self.assertEqual(events.count("アタリ"), 1)
             rows = {row["phase"]: row for row in got["phases"]}
             rough, atari = rows["ラフ画"], rows["アタリ"]
             for row in (rough, atari):

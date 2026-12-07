@@ -946,6 +946,7 @@ class Player:
     SECONDS = SECONDS   # 線の無い移りの長さ（秒）。線のある移りは Plan.seconds（線の量で決まる）を使う
     MID_SECONDS = 1.0   # 前は途中の絵の移りをこの秒に縮めていた。今は縮めない（呼ぶ側の互換のために残す）
     TICK_MS = 16         # 再生の間隔。33 では速い筆の先が 1 コマで絵の長い辺の 3 割を跳び、カクカクして見えた
+    PHASE_RATE = 0.72    # キャンバスに置く工程の筆運び
     CATCH_UP_MAX = 8.0   # 待ちがたまったときに筆を速める倍率の上限
     MAX_LAG = 0.25       # 1 コマで進める実の秒の上限。画面が長く止まったあと、筆が絵の半分を一気に跳ばないように
     SUB_STEP = 0.004     # 1 コマの中で筆の道筋を刻む秒。コマが遅れても、道筋を飛ばさずに点を並べる
@@ -1065,6 +1066,8 @@ class Player:
         self.queue = ready = deque(maxlen=1)
         self.final = after
         self.keep = keep
+        if self.tool is not None and not keep:
+            self.rate = self.PHASE_RATE
         self.shown = None
         self.plan, self._art = None, None
         self._tip(None)
@@ -1128,7 +1131,10 @@ class Player:
             self._dur_done = True
             self.seconds = getattr(self.plan, "seconds", self.seconds)
         # 待ちが 2 枚以上たまったら速めて追い付く。倍率は少しずつ変える（急に速くならないように）
-        want = 1.0 if len(self._pending) < 2 else min(self.CATCH_UP_MAX, float(len(self._pending)))
+        if self.tool is not None and not self.keep:
+            want = self.PHASE_RATE
+        else:
+            want = 1.0 if len(self._pending) < 2 else min(self.CATCH_UP_MAX, float(len(self._pending)))
         self.rate += (want - self.rate) * 0.15
         # 実際に経った時間で進める。決まった刻み（33 ミリ秒）ずつ進めると、コマが遅れた分だけ筆が遅くなり、
         # 裏で模型が描いている間は見せる長さが 1.5〜2 倍に延びた

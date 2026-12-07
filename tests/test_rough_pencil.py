@@ -62,9 +62,8 @@ class RoughPencilTest(unittest.TestCase):
 
     @staticmethod
     def rough_phase(calls):
-        """ラフ画の工程の中の呼び出し（土台を描き始める知らせから「ラフ画を直接描きました」まで）"""
-        start = next(k for k, c in enumerate(calls) if c[0] == "say"
-                     and c[1].startswith(("ラフ画を描いています", "土台の絵を描いています")))
+        """最初の土台描画からラフ画の内部処理の終了までに模型へ渡った呼び出し"""
+        start = next(k for k, c in enumerate(calls) if c[0] == "paint")
         end = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("ラフ画を直接描きました"))
         return [c for c in calls[start:end] if c[0] != "say"]
 
