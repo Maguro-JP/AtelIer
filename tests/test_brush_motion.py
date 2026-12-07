@@ -161,6 +161,24 @@ class BrushMotionTest(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
 
 
+    def test_direct_color_plan_takes_pigment_from_each_connected_patch(self):
+        from atelier.paint import brush_reveal as br
+
+        after = Image.new("RGB", (340, 280), "white")
+        red, blue = (197, 39, 49), (41, 105, 220)
+        draw = ImageDraw.Draw(after)
+        draw.polygon([(20, 20), (185, 20), (185, 60), (65, 60),
+                      (65, 201), (20, 201)], fill=red)
+        draw.rectangle((210, 30, 315, 202), fill=blue)
+        draw.rectangle((115, 235, 130, 252), fill=red)
+        plan = br.Plan(None, after, group_colors=True)
+        colors = [color for color in plan.pigments.values() if max(color) - min(color) > 30]
+        self.assertEqual(set(colors), {red, blue})
+        self.assertGreater(colors.count(red), 1)
+        switches = sum(a != b for a, b in zip(colors, colors[1:]))
+        self.assertLessEqual(switches, 2)
+
+
 def outside_band(p, n_sub=12):
     """全部のコマで、出た画素のうち、そのコマの間の筆先の通り道（筆の丸の帯）の外にある画素の数を数える。
     筆先が通る前の所が 1 画素でも出たら、点や升を順に埋めるプリンターの動きになる"""
