@@ -103,8 +103,39 @@ class RoughPencilTest(unittest.TestCase):
         self.assertTrue(next(row for row in result["phases"] if row["phase"] == "ラフ画")["numbers"]["rough"]["pencil"])
         self.assertTrue(any(img.info[phases.PHASE_TAG]["phase"] == "アタリ" for img in shown))
         draw_stages = [call for call in painter.trace if call[0] == "paint" or call[0] == "refine"]
-        self.assertIn("lineart", draw_stages[1][1])
-        self.assertNotIn("rough pencil sketch", draw_stages[1][1])
+        self.assertEqual(draw_stages[1][1], PROMPT)
+        tags = {im.info[phases.PHASE_TAG]["phase"]: im.info[phases.PHASE_TAG] for im in shown}
+        for phase, tool in (("線画", "pen"), ("清書", "gpen")):
+            self.assertTrue(tags[phase]["strokes"])
+            self.assertEqual({line["tool"] for line in tags[phase]["strokes"]}, {tool})
+
+    def test_ink_trace_keeps_a_continuous_line_at_a_junction(self):
+        import numpy as np
+        from atelier.ai.figure_ink import _chains
+
+        mask = np.zeros((20, 20), dtype=bool)
+        mask[2:18, 8] = True
+        mask[9, 8:15] = True
+        mask[1, 1] = True   # A speck is not a line.
+        paths = list(_chains(mask))
+        self.assertEqual(paths[0], [(y, 8) for y in range(2, 18)])
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(set(paths[1]), {(9, x) for x in range(8, 15)})
+
+    def test_figure_ink_uses_supported_color_edges_and_omits_construction_axes(self):
+        from PIL import ImageDraw
+        from atelier.ai import figure_ink
+
+        raw = Image.new("RGB", (128, 128), (200, 70, 70))
+        ImageDraw.Draw(raw).rectangle((35, 20, 91, 102), fill=(60, 141, 70))
+        draft = Image.new("RGB", raw.size, "white")
+        draw = ImageDraw.Draw(draft)
+        draw.rectangle((35, 20, 91, 102), outline="gray", width=3)
+        draw.line((63, 21, 63, 101), fill="gray", width=3)
+        paths, major = figure_ink.paths(raw, draft)
+        self.assertGreater(major, 0)
+        self.assertTrue(any(min(x for x, _ in chain) < 37 for chain in paths))
+        self.assertFalse(any(58 < x < 68 and 30 < y < 92 for chain in paths for x, y in chain))
 
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()

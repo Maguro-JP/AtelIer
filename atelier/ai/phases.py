@@ -1697,14 +1697,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": image, "shown": image, "strokes": strokes, "gate": False,
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
 
+    def ink_figure(tool):
+        from atelier.ai import figure_ink, scene_strokes
+
+        raw = st["base"]["image"]
+        draft = st["image"]
+        ink_layout = st.get("figure_ink_layout")
+        if tool == "pen":
+            paths, major = figure_ink.paths(raw, draft)
+        elif ink_layout is not None and draft.size == ink_layout[2].size and draft.tobytes() == ink_layout[2].tobytes():
+            paths, major = ink_layout[:2]
+        else:
+            # Clean up the accepted ink, including any checked local repairs.
+            paths, major = figure_ink.paths(draft, draft)
+        strokes = scene_strokes.ink(draft, paths, tool, major_count=major)
+        image = pencil_picture(strokes, draft.size)
+        if image is None or image.convert("L").getextrema()[0] == 255:
+            raise RuntimeError("人物の構図からペンで描ける線がありません")
+        if tool == "pen":
+            st["figure_ink_layout"] = (paths, major, image)
+        return {"image": image, "shown": image, "strokes": strokes, "gate": False,
+                "numbers": {"brush": tool, "strokes": len(strokes)}}
+
     def d_line_finish(v):
         """線の仕上げ: 線画の頼みのときだけ置く工程。色の工程の代わりに、線の質を上げる
         （弱い描き重ねで線を整え直し、清書をもう一度かける）。線が薄くなる描き重ねは
         採用しない。線画はスタートラインだが、線画の頼みではここが完成の質を決める"""
         if st["image"] is None:
             return {"image": None}
-        if prefer_quality and _explicit_scene(st["prompt"]) and st.get("base") and clean_brush == "gpen":
-            return ink_scene("gpen")
+        if prefer_quality and st.get("base") and clean_brush == "gpen":
+            return ink_scene("gpen") if _explicit_scene(st["prompt"]) else ink_figure("gpen")
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
         return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
@@ -1715,8 +1737,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         線画の頼みの線の仕上げと同じ処理（gpen_pass）を使う。返す絵は清書の線（色の工程はこの線を使う）"""
         if st["image"] is None:
             return {"image": None}
-        if prefer_quality and _explicit_scene(st["prompt"]) and st.get("base") and clean_brush == "gpen":
-            return ink_scene("gpen")
+        if prefer_quality and st.get("base") and clean_brush == "gpen":
+            return ink_scene("gpen") if _explicit_scene(st["prompt"]) else ink_figure("gpen")
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")
@@ -1738,8 +1760,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
         raw = (st.get("base") or {}).get("image")
-        if prefer_quality and scene and img is not None and raw is not None and pen_brush == "pen":
-            return ink_scene("pen")
+        if prefer_quality and img is not None and raw is not None and pen_brush == "pen":
+            return ink_scene("pen") if scene else ink_figure("pen")
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
