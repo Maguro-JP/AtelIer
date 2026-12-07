@@ -189,7 +189,8 @@ class Replay:
                 drawn = True
                 yield tip, distance
             if drawn:
-                yield None, 0.0  # 線の間で筆を離す
+                for _ in range(3):  # 筆を離す間を 16 ms の 3 コマ見せる
+                    yield None, 0.0
 
     def frame(self):
         from PySide6.QtGui import QPainter

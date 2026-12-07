@@ -206,7 +206,7 @@ class ResultsAndProgressMixin:
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, replay=replay)
+            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, ordered=True, replay=replay)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")

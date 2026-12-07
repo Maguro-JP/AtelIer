@@ -1144,6 +1144,8 @@ class Player:
         self._last = now
         t0 = self.t
         self.t = min(1.0, self.t + dt / self.seconds * self.rate)
+        if self.tool is not None and not self.keep:
+            self.t = self._phase_frame_end(t0, self.t)
         if self.t >= 1.0:
             self._advance()
             return
@@ -1151,6 +1153,17 @@ class Player:
             return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
         self._overlay(self._paint(t0, self.t))
         self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+
+    def _phase_frame_end(self, start: float, stop: float) -> float:
+        """描き終わりと次の筆の入りを別々のフレームにする。"""
+        from bisect import bisect_right
+
+        i = bisect_right(self.plan._stroke_starts, start)
+        if i and start < self.plan.strokes[i - 1][1]:
+            return min(stop, self.plan.strokes[i - 1][1])
+        if i < len(self.plan.strokes):
+            return min(stop, self.plan.strokes[i][0])
+        return stop
 
     # ---- 本物の筆で描く ----
     def _brush(self, kind: str):

@@ -410,6 +410,17 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertFalse(isValid(player.timer))
         qapp.processEvents()
 
+    def test_delayed_phase_frame_finishes_one_stroke_before_starting_the_next(self):
+        from types import SimpleNamespace
+        from atelier.paint.brush_reveal import Player
+
+        plan = SimpleNamespace(_stroke_starts=[0.1, 0.3], strokes=[(0.1, 0.2, "line"), (0.3, 0.4, "line")])
+        player = SimpleNamespace(plan=plan)
+        self.assertEqual(Player._phase_frame_end(player, 0.15, 0.36), 0.2)
+        self.assertEqual(Player._phase_frame_end(player, 0.2, 0.36), 0.3)
+        self.assertEqual(Player._phase_frame_end(player, 0.3, 0.49), 0.4)
+        self.assertEqual(Player._phase_frame_end(player, 0.4, 1.0), 1.0)
+
     def test_queued_stage_does_not_expose_a_later_stage_between_strokes(self):
         from unittest import mock
 
