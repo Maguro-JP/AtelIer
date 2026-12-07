@@ -101,6 +101,10 @@ class RoughPencilTest(unittest.TestCase):
         self.assertEqual(rough.tobytes(), expected)
         self.assertEqual(rough.info[phases.PHASE_TAG]["strokes"], strokes)
         self.assertTrue(next(row for row in result["phases"] if row["phase"] == "ラフ画")["numbers"]["rough"]["pencil"])
+        self.assertTrue(any(img.info[phases.PHASE_TAG]["phase"] == "アタリ" for img in shown))
+        draw_stages = [call for call in painter.trace if call[0] == "paint" or call[0] == "refine"]
+        self.assertIn("lineart", draw_stages[1][1])
+        self.assertNotIn("rough pencil sketch", draw_stages[1][1])
 
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()

@@ -1378,6 +1378,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st.get("seed_pick", st["seed"])
         if _explicit_scene(st["prompt"]):
             return draw_scene_atari(base, words)
+        tool_atari = prefer_quality and rough_brush == "pencil" and st["prompt"] == prompt
         retry = st.pop("atari_retry", False) and base is not None
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -1386,6 +1387,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif got is not None:   # 同じ種・同じ大きさ・同じ工程の数で描いたラフ画があれば、それがそのままアタリ（描き直さない）
             say(f"ラフ画（種 {s}）の構図に合わせてアタリを引きます")
             img = got
+        elif tool_atari:
+            img = base
         else:
             s0 = steps(EARLY_STEPS)
             try:
@@ -1394,6 +1397,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも模型の拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
             finally:
                 unsteps(s0)
+        if tool_atari and (img is None or img.convert("L").getextrema()[0] == 255):
+            raise RuntimeError("アタリを引くためのラフ画がありません")
         # アタリのガイドは、土台の絵（完成形）そのものから起こす。土台と別の絵を描くと最初から
         # 構図がずれ、候補を何枚選んでも共通のずれは直せない（利用者の指摘）。部位ごとに色分けした
         # ガイドをアタリのレイヤーとして残し、工程の絵では下描きの下に敷いて見せ、候補選びでは
@@ -1432,23 +1437,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     keep_atari_strokes(guides, atari_list)
                     if "アタリ" not in shown_layers:
                         show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
-        if guides is None:
-            say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
-        st["image"] = img   # 門の外: 下描きを描く間だけの一時の土台。返す前に元へ戻す
         st["atari_mended"] = retry and st.get("atari_mended", False)
-        s0 = steps(EARLY_STEPS)   # アタリはラフ。下描きの描き重ねも軽く描く（線画や清書と同じレベルまで仕上げない）
-        try:
-            d = d_draft(v)
-            img = d["image"]
-            words += d["words"]
-            if st["prompt"] != prompt:   # 利用者が言葉を足したときだけ、服・髪・持ち物を描き足す
-                st["image"] = img   # 門の外: 足した言葉を描く間だけの一時の土台（img は門を通した下描き）
-                w2 = d_wear(v)
-                img = w2["image"]
-                words += w2["words"]
-        finally:
-            unsteps(s0)
-        st["image"] = base   # 門の外: 一時の土台を元へ戻す
+        if tool_atari:
+            if guides is None or guides.convert("L").getextrema()[0] == 255:
+                raise RuntimeError("ラフ画から色鉛筆で引けるアタリが読み取れませんでした")
+            img = ag.corroborated_draft(img, guides, base_img)
+        else:
+            if guides is None:
+                say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
+            st["image"] = img
+            s0 = steps(EARLY_STEPS)
+            try:
+                d = d_draft(v)
+                img = d["image"]
+                words += d["words"]
+                if st["prompt"] != prompt:
+                    st["image"] = img
+                    w2 = d_wear(v)
+                    img = w2["image"]
+                    words += w2["words"]
+            finally:
+                unsteps(s0)
+                st["image"] = base
         # 見せ方: アタリはラフの上に描く物。ラフを薄く下に敷いた合成を表示に使うと、
         # 筆の見せ方でラフの線が消えず、新しい線だけが足されていく。敷かないと、
         # ずれた線が二重に見えてチラつき、後から元の線を消す汚い見え方になる
@@ -1473,6 +1483,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                           "pencil": guides is not None}   # 見せる絵が色鉛筆のストロークの絵か
         # 鉛筆の下描き（img）は次の線画の土台。アタリのレイヤーには、色鉛筆の線（lines）とそのストロークを別に渡す
         return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides,
+                "gate": not tool_atari,
                 **({"strokes": atari_list} if guides is not None else {})}
 
     def draw_scene_atari(rough, words):
@@ -3696,8 +3707,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     s["diff"] = d.get("mean")
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
-                    scene_atari = i == 2 and _explicit_scene(st["prompt"]) and got.get("lines") is not None
-                    small_stroke = scene_atari or bool(i in (8, 9) and got.get("strokes"))
+                    guide_atari = i == 2 and (_explicit_scene(st["prompt"]) or prefer_quality) and got.get("lines") is not None
+                    small_stroke = guide_atari or bool(i in (8, 9) and got.get("strokes"))
                     min_diff = 0 if small_stroke else DIFF_MIN
                     s["changed"] = img is not None and (before is None or
                         ((d["mean"] or 0) >= min_diff and (not small_stroke or img.tobytes() != before.tobytes())))

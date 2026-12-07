@@ -302,6 +302,26 @@ class RoughStrokesTest(unittest.TestCase):
                 self.assertTrue(x0 - 0.3 * H - 0.5 <= x <= x1 + 0.3 * H + 0.5 and y0 - 0.3 * H - 0.5 <= y <= y1 + 0.3 * H + 0.5,
                                 (s["what"], x, y))
 
+    def test_only_supported_atari_marks_feed_the_ink_reference(self):
+        from unittest import mock
+
+        from PIL import ImageDraw
+        from atelier.ai import atari_guides, phase_tools
+
+        rough = Image.new("RGB", (96, 96), "white")
+        ImageDraw.Draw(rough).line((15, 30, 79, 30), fill=(215, 215, 215))
+        guides = Image.new("RGB", rough.size, "white")
+        draw = ImageDraw.Draw(guides)
+        draw.line((15, 30, 79, 30), fill="blue")
+        draw.line((45, 15, 45, 85), fill="blue")
+        edges = Image.new("RGB", rough.size, "white")
+        ImageDraw.Draw(edges).line((15, 30, 79, 30), fill="black")
+
+        with mock.patch.object(phase_tools, "rough_from", return_value=edges):
+            draft = atari_guides.corroborated_draft(rough, guides, edges)
+        self.assertLess(draft.getpixel((30, 30))[0], rough.getpixel((30, 30))[0])
+        self.assertEqual(draft.getpixel((45, 70)), (255, 255, 255))
+
     def test_details_on_the_base_do_not_change_the_rough(self):
         """土台にまつ毛・ひだ・模様を描き足しても、ラフ画の線の本数と種類は変わらず、どの線も前の同じ物の線から頭の高さの 0.03 倍しか離れない
         （土台の細かい縁をなぞらない。脚の縁は明るさの段差から探すので、脚を横切るひだの線で 1 画素ほど動く）"""
