@@ -236,6 +236,21 @@ def guides(image, paths, masses, ground_count):
     return strokes, horizon
 
 
+def ink(image, paths, tool):
+    """Trace the measured silhouettes with the app pen and explicit pressure."""
+    w, h = image.size
+    width = max(1.8, min(w, h) * (0.005 if tool == "gpen" else 0.003))
+    strokes = []
+    for path in paths:
+        closed = path[0] == path[-1]
+        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+        if closed:
+            points.append(points[0])
+        strokes.append(sh.stroke(tool, (22, 22, 25), width, points, "輪郭", w, h,
+                                 low=0.42 if tool == "gpen" and not closed else 0.86, high=0.97))
+    return strokes
+
+
 def pen_reference(base, draft):
     """Preserve the source edges and reinforce only ink supported by the draft."""
     import numpy as np

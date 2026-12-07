@@ -1637,12 +1637,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return cleaned, words, hit, dust_count
 
+    def ink_scene(tool):
+        from atelier.ai import scene_strokes
+
+        raw = st["base"]["image"]
+        layout = memo.get("scene_layout")
+        paths, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        canvas = st["image"]
+        if canvas.size != raw.size:
+            sx, sy = canvas.width / raw.width, canvas.height / raw.height
+            paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+        strokes = scene_strokes.ink(canvas, paths, tool)
+        image = pencil_picture(strokes, canvas.size)
+        if image is None or image.convert("L").getextrema()[0] == 255:
+            raise RuntimeError("構図からペンで描ける線がありません")
+        return {"image": image, "shown": image, "strokes": strokes, "gate": False,
+                "numbers": {"brush": tool, "strokes": len(strokes)}}
+
     def d_line_finish(v):
         """線の仕上げ: 線画の頼みのときだけ置く工程。色の工程の代わりに、線の質を上げる
         （弱い描き重ねで線を整え直し、清書をもう一度かける）。線が薄くなる描き重ねは
         採用しない。線画はスタートラインだが、線画の頼みではここが完成の質を決める"""
         if st["image"] is None:
             return {"image": None}
+        if prefer_quality and _explicit_scene(st["prompt"]) and st.get("base") and clean_brush == "gpen":
+            return ink_scene("gpen")
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
         return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
@@ -1653,6 +1672,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         線画の頼みの線の仕上げと同じ処理（gpen_pass）を使う。返す絵は清書の線（色の工程はこの線を使う）"""
         if st["image"] is None:
             return {"image": None}
+        if prefer_quality and _explicit_scene(st["prompt"]) and st.get("base") and clean_brush == "gpen":
+            return ink_scene("gpen")
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")
@@ -1674,6 +1695,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
         raw = (st.get("base") or {}).get("image")
+        if prefer_quality and scene and img is not None and raw is not None and pen_brush == "pen":
+            return ink_scene("pen")
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
@@ -3619,7 +3642,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # （線の強弱が足りていて太らせず、描き重ねも採らなかった）回も、清書の工程の絵として残し、累計に数える。
                         # 残さないと、描き終わりの隠しレイヤーに「工程 n: 清書」が無く、清書のレイヤーだけが立っていた。
                         # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
-                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=img)
+                        s["image"] = save_img(got.get("display") or img, i, names[i], shown=img, strokes=got.get("strokes"))
                         row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
                     elif img is not None and names[i] == "アタリ" and got.get("display") is not None:
                         # アタリも清書と同じ。鉛筆の下描きが描き重ねでほとんど変わらなかった回も、利用者に見せる色鉛筆の線の絵
@@ -3631,7 +3654,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     elif img is not None and own_layer(i) not in shown_layers:
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）
-                        show_phase(img, i)
+                        show_phase(img, i, strokes=got.get("strokes"))
                     if got.get("lines") is not None:
                         # アタリの色鉛筆の線（骨組みの線とパースの線。F97）とそのストローク。アタリのレイヤーにはこの線だけを渡す。
                         # 鉛筆の下描き（img。次の線画の土台）は窓へ渡さない（show_phase）。ラフ画のレイヤーを描き変えないため。

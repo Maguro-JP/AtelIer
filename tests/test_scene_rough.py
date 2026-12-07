@@ -73,6 +73,35 @@ class SceneRoughTest(unittest.TestCase):
         self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
         self.assertEqual(shown_base[0].tobytes(), base.tobytes())
 
+    def test_pro_scene_publishes_the_pen_and_cleanup_strokes_without_model_inking(self):
+        size = (240, 260)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 180), (239, 105), (239, 259), (0, 259)], fill="#5e9e47")
+        draw.ellipse((129, 212, 159, 242), fill="#bf362c")
+        seen, refined = {}, []
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                refined.append(prompt)
+                return base.copy()
+
+        def preview(image):
+            tag = image.info[phases.PHASE_TAG]
+            seen.setdefault(tag["phase"], tag)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                        only_draw=True, prefer_quality=True, on_preview=preview)
+        self.assertFalse(any("monochrome" in prompt for prompt in refined))
+        for phase, tool in (("線画", "pen"), ("清書", "gpen")):
+            self.assertTrue(seen[phase]["draw_on_layer"])
+            self.assertTrue(seen[phase]["strokes"])
+            self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
+
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes
 
