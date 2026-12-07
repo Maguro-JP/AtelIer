@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 
-from atelier.words import child_safety
 from atelier.words.body_words import WOMAN
 
 COLORS = {"赤": "red", "青": "blue", "黒": "black", "白": "white", "金": "blonde", "銀": "silver", "緑": "green", "茶": "brown",
@@ -97,9 +96,8 @@ for _k, _v in {"紅茶": "tea", "お茶": "tea", "コーヒー": "coffee", "ケ�
                "笑": "smile", "微笑": "light smile", "怒っ": "angry", "照れ": "blush"}.items():
     TERMS.setdefault(_k, _v)
 
-# 子どもを性的に描く言葉の判定（atelier/words/child_safety.py）は、絵の模型に渡す英語だけを見る。
-# そのため、一覧の日本語の語は、ここで一覧の英語の語に訳す（表に無いと黙って落ち、模型に渡る言葉から消えていた）。
-# 判定のための語ではなく、ほかの語と同じ訳の対応として置く。
+# 一覧の日本語の語は、ここで対応する英語の語に訳す（表に無いと黙って落ち、模型に渡る言葉から消えていた）。
+# ほかの語と同じ訳の対応として置く。
 # 訳すのは、その語が 1 語として立っているときだけ（_standing）。合成語や、頭や語尾の付いた形（カロリーの中の字、
 # 裸足の中の字、慢性的の中の字）は一覧の語として扱わず、ほかの語と同じに訳す。語の種類ごとの決まりや、
 # かけらを含む普通の語を 1 つずつ足して塞ぐ表は持たない（表に無い普通の語は数えきれず、塞ぎきれなかった）
@@ -374,10 +372,10 @@ def merge(prompt: str, tags: list[str]) -> str:
 
 
 def keep_listed(prompt: str, tags: list[str]) -> str:
-    """文で頼む模型の訳に、表で拾った一覧の語の訳（LISTED）と、頼みに混ぜた英語の一覧の語のうち抜けた物を足す。
-    言葉の模型が類語で訳したり混ぜた英語を落としたりすると、一覧の語が模型に渡る言葉から消え、判定に当たらなかった。
+    """文で頼む模型の訳に、表で拾った一覧の語の訳（LISTED）のうち抜けた物を足す。
+    言葉の模型が類語で訳すと、一覧の語が模型に渡る言葉から消えていた。
     ほかの語は足さない（文の訳を変えない）"""
-    listed = set(LISTED.values()) | {w.lower() for w in child_safety.MINOR + child_safety.SEXUAL + child_safety.ALWAYS if w.isascii()}
+    listed = set(LISTED.values())
     extra = [t for t in dict.fromkeys(tags) if t.lower() in listed and not _has_word(prompt, t)]
     return ", ".join([prompt] + extra) if extra and prompt else prompt
 

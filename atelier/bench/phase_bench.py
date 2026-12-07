@@ -150,7 +150,7 @@ def picture_numbers(image) -> dict:
     dark = lum < 128
     _lab, n = ndimage.label(dark, structure=np.ones((3, 3), bool))
     return {"sat": t["sat"], "lum": t["lum"], "paper": round(float(np.percentile(lum, 90)), 1), "gap": ln.get("gap"),
-            "max_gap": ln.get("max_gap"), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
+            "max_gap": ln.get("max_gap"), "ink_share": float(dark.mean()), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
 
 
 def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draws") -> dict:
@@ -180,9 +180,13 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
         if isinstance(nums.get("atari"), dict) and "strokes" in nums["atari"]:
             sketch["atari"] = nums["atari"]["strokes"]
         rows.append({"phase": r["phase"], "seconds": r["seconds"], "file": Path(r["image"]).name, **picture_numbers(img), "made": made,
+                     "changed": bool(r.get("changed")),
                      **({"sketch": sketch} if sketch else {})})
     got["image"].save(each / "final.png")
-    rows.append({"phase": "最後の絵", "seconds": secs, "file": "final.png", **picture_numbers(got["image"])})
+    checked = way != "draws" and bool(got.get("checked"))
+    complete = checked and bool(got.get("complete"))
+    last_name = "最後の絵" if complete else "最後に保存した絵（未完成）" if checked else "最後に保存した絵（完成未確認）"
+    rows.append({"phase": last_name, "seconds": secs, "file": "final.png", **picture_numbers(got["image"])})
     t = time.perf_counter()
     one = based[0] if based else painter.paint(prompt, seed, size=size)   # 土台は 1 回描きと同じ呼び方（同じ言葉・種・大きさ）で描いた絵
     one.save(each / "one.png")
@@ -194,7 +198,9 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
              for r in got["history"] for m in r.get("mends", [])]
     for m in mends:
         print("MEND " + json.dumps(m, ensure_ascii=False, default=str), flush=True)
-    return {"way": way, "seconds": secs, "rows": rows, "words": [w for r in got["phases"] for w in r.get("words", [])],
+    phases_without_image = [r["phase"] for r in got["phases"] if not r.get("image")]
+    return {"way": way, "seconds": secs, "rows": rows, "checked": checked, "complete": complete,
+            "phases_without_image": phases_without_image, "words": [w for r in got["phases"] for w in r.get("words", [])],
             "mends": mends, "left": list(got.get("left") or [])}
 
 

@@ -161,8 +161,15 @@ class Base(LW.Base):
 
     def way(self, value: str):
         """描き方を選び、描き手にもすぐ効かせる（設定に前の試験の描き方が残っていても）"""
+        from atelier.app.settings import PRECISE
         self.w.choose_way(value)
         self.w._pick_way()
+        if value == PRECISE:
+            # 目的はキャンバスと工程の順序。模型の代わりの絵は、小さくしても同じ経路を通る。
+            sizes = self.w.size_pick
+            if sizes.findData((128, 192)) < 0:
+                sizes.addItem("試験", (128, 192))
+            sizes.setCurrentIndex(sizes.findData((128, 192)))
 
     def wait(self, until, why: str, sec: float = 60.0):
         end = time.time() + sec
@@ -198,9 +205,8 @@ class Base(LW.Base):
 
 def thumb_shown(w) -> bool:
     """進みのポップアップに途中の絵の小さい絵が出ているか"""
-    thumb = w.progress_popup.thumb
-    pm = thumb.pixmap()
-    return not thumb.isHidden() and pm is not None and not pm.isNull()
+    from PySide6.QtWidgets import QLabel
+    return w.progress_popup.findChild(QLabel, "progressThumb") is not None
 
 
 class AiModeTest(Base):
@@ -623,7 +629,10 @@ class ProModeTest(Base):
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
-        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
+        patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("body", "points", "pose")]
+        patches += [mock.patch.object(phases.Checks, "request", staticmethod(
+            lambda _im, _prompt: {"readable": True, "missing": [], "extra": [], "people": [], "body": []}))]
+        patches += [mock.patch.object(phases.Checks, "hands", staticmethod(lambda _im, _prompt: dict(TP.CLEAN_HAND)))]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -643,12 +652,19 @@ class ProModeTest(Base):
         with Watch(w) as seen:
             self.start()
             seen.clear()
+            # 工程を画面で描く間も、完成の知らせだけは置く前で待たせる。
+            completed = []
+            job = w.job
+            job.one.disconnect(w.on_one)
+            job.one.connect(lambda prompt, path: completed.append((prompt, path)), Qt.DirectConnection)
             self.painter.gate.set()
-            # 画面の糸を回さずに待つ。1 枚目の工程の絵と「1 枚できた」の知らせは、画面の糸に積まれたまま残る
-            self.assertTrue(second.wait(600), "2 枚目を描き始めない")
-            self.assertIsNone(self.studio.last_phase_keep)   # 描き手の工程の記録は、もう戻っている
+            self.wait(lambda: second.is_set() and completed, "2 枚目を描き始めない", 600)
+            self.assertIsNone(self.studio.last_phase_keep)
             self.assertIsNone(self.studio.last_phases)
-            self.assertEqual(w.images, [], "1 枚目がもう置かれている（知らせを積んだままにできていない）")
+            self.assertEqual(w.images, [], "1 枚目がもう置かれている")
+            job.one.disconnect()
+            job.one.connect(w.on_one)
+            w.on_one(*completed[0])
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
             self.assertEqual(seen.put, [(PRO_FINAL, True, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
             self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])

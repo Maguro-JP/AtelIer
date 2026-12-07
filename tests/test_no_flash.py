@@ -89,82 +89,42 @@ class RefineThumbTest(unittest.TestCase):
         im = solid((220, 40, 40))
         im.info[REFINE_TAG] = True
         w.show_preview(im)
-        thumb = w.progress_popup.thumb
-        self.assertTrue(thumb.isHidden() or thumb.pixmap() is None or thumb.pixmap().isNull())
+        from PySide6.QtWidgets import QLabel
+        self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
         player = getattr(w, "_phase_player", None)
         self.assertIsNotNone(player)                              # キャンバスの見せ方は行う
         self.addCleanup(player.finish)
 
-    def test_plain_preview_still_in_popup_thumb(self):
+    def test_plain_preview_uses_only_canvas(self):
         w = self.make_window()
         # 途中の絵を見せるのは Pro モードで描いている回だけ（AI モードの回はキャンバスにもポップアップにも出さない）。
-        # 印のない途中の絵がポップアップに出ることは、Pro モードで描いている最中の形で確かめる
+        # 印のない途中の絵もキャンバスで描き、ポップアップに縮小図を出さない
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.studio.last_phase_keep = w.studio.out / "phases"
         self.addCleanup(lambda: (setattr(w, "job", None), setattr(w, "_worker", None)))
         w.show_preview(solid((40, 40, 220)))
-        thumb = w.progress_popup.thumb
-        self.assertFalse(thumb.pixmap() is None or thumb.pixmap().isNull())
-        player = getattr(w, "_phase_player", None)
-        if player is not None:
-            self.addCleanup(player.finish)
+        from PySide6.QtWidgets import QLabel
+        self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
+        self.assertTrue(w._phase_player.active())
+        self.addCleanup(w._phase_player.finish)
 
 
 class LayerPanelIconTest(unittest.TestCase):
-    """レイヤーの欄: 重ね絵で見せ方をしている間は、一番上のレイヤーの縮小図を
-    置いた完成絵に差し替えない（キャンバスで描いている最中の絵が欄で先に見えないように）"""
-
-    def make_panel(self):
-        from atelier.panels.layer_panel import ROLE_INDEX, LayerPanel
+    def test_layer_rows_have_names_and_no_picture_icons(self):
         from atelier.paint.canvas import Canvas
+        from atelier.panels.layer_panel import LayerPanel
         from tests.test_uifix import app
+
         app()
         canvas = Canvas()
         canvas.new_canvas(60, 60)
         panel = LayerPanel(canvas)
-        self.addCleanup(panel.close)
         self.addCleanup(canvas.close)
-        return canvas, panel, ROLE_INDEX
-
-    @staticmethod
-    def top_icon(panel, ROLE_INDEX, layers):
-        for i in range(panel.list.count()):
-            item = panel.list.item(i)
-            if item.data(ROLE_INDEX) == len(layers) - 1:
-                pm = item.icon().pixmap(40, 40).toImage()
-                c = pm.pixelColor(20, 20)
-                return c.red(), c.green(), c.blue()
-        raise AssertionError("一番上のレイヤーの行が無い")
-
-    def test_icon_waits_for_presentation(self):
-        from PySide6.QtGui import QColor, QImage
-        canvas, panel, ROLE_INDEX = self.make_panel()
-        top = canvas.layers[-1]
-        red = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
-        red.fill(QColor(220, 40, 40))
-        top.image = red
-        panel.refresh()
-        r, g, b = self.top_icon(panel, ROLE_INDEX, canvas.layers)
-        self.assertGreater(r, 150)
-        self.assertLess(g, 110)
-        # 見せ方の最中（重ね絵が出ている）に中身が完成絵へ差し替わっても、欄は前のまま
-        cover = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
-        cover.fill(QColor(255, 255, 255))
-        canvas.show_overlay(cover)
-        green = QImage(60, 60, QImage.Format_ARGB32_Premultiplied)
-        green.fill(QColor(40, 200, 40))
-        top.image = green
-        panel.refresh()
-        r, g, b = self.top_icon(panel, ROLE_INDEX, canvas.layers)
-        self.assertGreater(r, 150)                                # まだ前の絵のまま
-        self.assertLess(g, 110)
-        # 見せ方が終われば（重ね絵が外れれば）欄も今の絵に追い付く
-        canvas.show_overlay(None)
-        panel.refresh()
-        r, g, b = self.top_icon(panel, ROLE_INDEX, canvas.layers)
-        self.assertGreater(g, 150)
-        self.assertLess(r, 110)
+        self.addCleanup(panel.close)
+        rows = [panel.list.item(i) for i in range(panel.list.count())]
+        self.assertEqual([item.text() for item in rows], [layer.name for layer in reversed(canvas.layers)])
+        self.assertTrue(all(item.icon().isNull() for item in rows))
 
 
 if __name__ == "__main__":

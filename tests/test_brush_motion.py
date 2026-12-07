@@ -278,6 +278,43 @@ class HumanOrderTest(unittest.TestCase):
         blue = plan.t[80:91, 82:89]
         self.assertTrue(red.max() < blue.min() or blue.max() < red.min())
 
+    def test_lighter_repaint_uses_separate_paints_instead_of_one_eraser(self):
+        from atelier.paint.brush_reveal import Plan
+
+        cases = (
+            (42, 40, "white", (236, 173, 96), (140, 205, 235)),
+            (10, 12, "white", (236, 173, 96), (140, 205, 235)),
+            (42, 40, (220, 220, 230), (208, 220, 211), (237, 217, 228)),
+        )
+        for half, height, paper, left_color, right_color in cases:
+            with self.subTest(half=half, height=height, paper=paper):
+                before = Image.new("RGB", (180, 180), paper)
+                after = before.copy()
+                left, top = 46, 70
+                mid, right, bottom = left + half, left + 2 * half, top + height
+                ImageDraw.Draw(before).rectangle((left, top, right - 1, bottom - 1), fill=(49, 65, 70))
+                draw = ImageDraw.Draw(after)
+                draw.rectangle((left, top, mid - 1, bottom - 1), fill=left_color)
+                draw.rectangle((mid, top, right - 1, bottom - 1), fill=right_color)
+
+                plan = Plan(before, after)
+                first = plan.t[top:bottom, left:mid]
+                second = plan.t[top:bottom, mid:right]
+                self.assertNotIn("erase", plan.stage)
+                self.assertTrue(first.max() < second.min() or second.max() < first.min())
+                self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
+    def test_brush_center_stays_on_a_long_thin_color_region(self):
+        from atelier.paint.brush_reveal import Plan
+
+        image = Image.new("RGB", (300, 300), "white")
+        ImageDraw.Draw(image).rectangle((21, 100, 278, 103), fill=(240, 165, 105))
+        plan = Plan(None, image)
+        points = [(x, y) for t, x, y in plan.tips if plan.is_drawing(t)]
+
+        self.assertGreater(len(points), 10)
+        self.assertTrue(all(20.5 <= x <= 278.5 and 99.5 <= y <= 103.5 for x, y in points))
+
     def test_narrow_accent_waits_for_its_own_color(self):
         from atelier.paint.brush_reveal import Plan
 
@@ -402,6 +439,27 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertEqual(updates, [])
         self.assertIs(player.final, second)
         self.assertIs(player.visible(), third)
+        qapp.processEvents()
+
+    def test_ordered_rough_stage_is_drawn_before_the_finished_layer(self):
+        from unittest import mock
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        rough = Image.new("RGB", (32, 32), "orange")
+        finished = Image.new("RGB", (32, 32), "blue")
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, rough, keep=True)
+            player.show(rough, finished, ordered=True)
+            self.assertIs(player.final, rough)
+            player._advance()
+            self.assertIs(player.final, finished)
         qapp.processEvents()
 
     def test_new_canvas_clears_the_old_preview_and_pen(self):

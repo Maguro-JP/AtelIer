@@ -1807,7 +1807,8 @@ class PreviewTest(unittest.TestCase):
                         mock.patch.object(pt, "line_kept", side_effect=line_kept), \
                         mock.patch.object(pt, "shrink_view", side_effect=shrink), \
                         mock.patch.object(pt, "prominence_fix", side_effect=prominence):
-                    got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), checks=Checks,
+                    prompt = "1girl, manga, red scarf" if rejected_by == "line_guard" else "1girl, red scarf"
+                    got = phases.draw(Painter(), prompt, 5, (64, 96), Path(d), checks=Checks,
                                       confirm=confirm, on_preview=shown.append)
 
                 recheck = next(s for s in got["plan"] if s["kind"] == "recheck" and s["item"] == "縮めて見る")
@@ -1816,6 +1817,9 @@ class PreviewTest(unittest.TestCase):
                 marked = [im for im in shown if im.getpixel(point) == marker]
                 self.assertEqual(len(marked), 1 if rejected_by is None else 0)
                 self.assertEqual(got["image"].getpixel(point) == marker, rejected_by is None)
+                if rejected_by == "line_guard":
+                    self.assertTrue(any("縮めると主役が目立たない" in f for f in got["left"]))
+                    self.assertFalse(got["complete"])
 
     def test_finishing_mends_are_shown_one_by_one_once_adopted(self):
         """仕上げで崩れを 1 つ直すたびに、確かめ直しで採られた直しの絵を窓へ渡す（v0.1.76〜v0.1.119 の動き。
@@ -4640,7 +4644,7 @@ class StageStepsTest(unittest.TestCase):
     特に清書以降で、序盤のアタリを線画や清書と同じレベルまで仕上げようとしない
     （利用者の指示、2026-11-27）。直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
 
-    def run_with(self, bad_from, on_step=None, shrink=False):
+    def run_with(self, bad_from, on_step=None, shrink=False, prefer_quality=False):
         seen = {"hands": 0}
 
         class C:
@@ -4680,7 +4684,7 @@ class StageStepsTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
             phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                        say=lambda _s: None, checks=C, on_step=on_step)
+                        say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
     def test_atari_mends_are_light_and_previewed(self):
@@ -4696,6 +4700,12 @@ class StageStepsTest(unittest.TestCase):
         painter = self.run_with(10 ** 6, shrink=True)   # 仕上げの「縮めて見る」の直し
         self.assertTrue(painter.seen_steps)
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # 仕上げの直しはそのままの速さで時間をかける
+
+
+    def test_pro_quality_keeps_full_steps_in_atari_and_finishing(self):
+        painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
+        self.assertTrue(painter.seen_steps)
+        self.assertEqual(set(painter.seen_steps), {20})
 
 
 class SmallMendCycleTest(unittest.TestCase):
@@ -5342,6 +5352,8 @@ class LinesAreUnderdrawingTest(unittest.TestCase):
         got, calls = self.run_with("1girl, red scarf")
         self.assertEqual(calls, [], "既定の画風で清書の線を色の絵に戻している")
         self.assertFalse(any("途切れ" in f for f in got.get("final_check", {}).get("flaws", [])), got.get("final_check"))
+        for row in got["history"][phases.NAMES.index("下塗り"):]:
+            self.assertNotIn("line_kept", row["numbers"])
 
     def test_manga_keeps_lines(self):
         got, calls = self.run_with("1girl, manga, red scarf")

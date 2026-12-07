@@ -266,9 +266,8 @@ class WindowOneShotTest(RP.Base):
             self.wait(lambda: len(w.recorder.frames) >= frames + len(PreviewsPainter.COLORS), "途中の絵が窓に届かない")
             self.pump(60)
             self.assertFalse(RP.overlay_on(w), "AI モードで描いている間に、途中の絵をキャンバスに重ねた")
-            thumb = w.progress_popup.thumb
-            pm = thumb.pixmap()
-            self.assertTrue(thumb.isHidden() or pm is None or pm.isNull(), "AI モードの途中の絵を進みのポップアップに出した")
+            from PySide6.QtWidgets import QLabel
+            self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
             self.assertEqual(seen.shows, [], "AI モードの途中の絵に筆の見せ方を通した")
             self.painter.gate.set()
             LW.wait_idle(self.qapp, w, 120)

@@ -295,32 +295,145 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(told[-1][0], "止めました")
         self.assertIn("描いた所までのレイヤー（ラフ画・アタリ）", told[-1][1])
 
-    def test_rough_strokes_are_shown_stage_by_stage(self):
-        """印にストロークの並びがあるラフ画は、描いた順の区切りごとに途中の絵を筆に渡してから、置いた絵を見せる"""
-        import atelier.paint.brush_reveal as br
-        whats = ["動きの線"] * 2 + ["胴"] * 2 + ["右袖"] * 2 + ["顔"]
-        strokes = [{"tool": "pencil", "color": (90, 90, 90), "width": 3.0, "what": wh,
-                    "points": [(15, 20 + 22 * k, 0.6), (110, 22 + 22 * k, 0.6)]} for k, wh in enumerate(whats)]
+    def test_rough_and_atari_follow_the_original_strokes(self):
+        from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import stroke_render
-        img = stroke_render.render(strokes, (W, H))
-        img.info[phases.PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 9, "total": 1, "layer": "ラフ画", "strokes": strokes}
-        shows = []
-        real = br.Player.show
 
-        def counting(player, before, after, keep=False, **kw):
-            shows.append((keep, after))
-            return real(player, before, after, keep=keep, **kw)
+        def send(layer, tool, color, y):
+            strokes = [{"tool": tool, "color": color, "width": 5.0, "what": "輪郭",
+                        "points": [(x, y + dy, 0.9), (112, y + dy, 0.9)]}
+                       for x, dy in [(16, 0), (8, 28)]]
+            img = stroke_render.render(strokes, (W, H))
+            self.w.show_phase_work(img, {"layer": layer, "tool": tool, "strokes": strokes})
+
+        self.w.canvas.new_canvas(W, H)
+        send("ラフ画", "pencil", (40, 40, 40), 20)
+        send("アタリ", "color_pencil", (180, 40, 40), 80)
+        player = self.w._phase_player
+
+        def frame_at(x, y):
+            return qimage_to_pil(self.w.canvas.overlay.pixmap().toImage()).getpixel((x, y))
+
+        player._tick()
+        self.assertLess(frame_at(16, 20)[1], 220)
+        self.assertEqual(frame_at(104, 20), (255, 255, 255))
+        self.assertEqual(frame_at(8, 48), (255, 255, 255))
+        for _ in range(200):
+            if player.tool == "color_pencil":
+                break
+            player._tick()
+        self.assertEqual(player.tool, "color_pencil")
+        player._tick()
+        r, g, b = frame_at(16, 80)
+        self.assertGreater(r, max(g, b))
+        self.assertEqual(frame_at(8, 108), (255, 255, 255))
+        self.assertLess(frame_at(16, 20)[1], 255)  # 下のラフ画が残る
+        for _ in range(200):
+            if not player.active():
+                break
+            player._tick()
+        self.assertFalse(player.active())
+        self.assertFalse(self.w.canvas.overlay.isVisible())
+        self.assertLess(self.flat().getpixel((8, 108))[1], 220)
+
+    def test_job_draws_rough_atari_and_ink_in_order(self):
+        from threading import Event, Thread
+        from atelier.app.window.jobs import Job
+        from atelier.paint import stroke_render
+
+        job = Job(self.w.studio, "猫を描く", 3)
         self.w.thread = object()
-        with mock.patch.object(br.Player, "show", counting):
-            self.w.show_preview(img)
-        self.w._phase_player.finish()
-        self.qapp.processEvents()
-        mids = [a for keep, a in shows if keep]
-        self.assertEqual(len(mids), len(stroke_render.stage_cuts(strokes)) - 1, len(shows))
-        self.assertFalse(shows[-1][0])
-        dark = [int((np.asarray(a.convert("L")) < 200).sum()) for a in mids]
-        self.assertEqual(dark, sorted(dark))
-        self.assertLess(mad(self.flat(), img), 3.0)   # 見せ終えたら置いた絵（全部の線）が見えている
+        self.w._worker = job
+        self.w.canvas.new_canvas(W, H)
+        job.connect_preview(self.w)
+        sent = []
+        complete = Event()
+
+        def run():
+            for layer, tool, color, y in (("ラフ画", "pencil", (40, 40, 40), 20),
+                                           ("アタリ", "color_pencil", (180, 40, 40), 80)):
+                strokes = [{"tool": tool, "color": color, "width": 5.0, "what": "輪郭",
+                            "points": [(12, y, 0.9), (112, y, 0.9)]}]
+                img = stroke_render.render(strokes, (W, H))
+                img.info[phases.PHASE_TAG] = {"layer": layer, "tool": tool, "strokes": strokes}
+                job._preview(img)
+                sent.append(layer)
+            ink = Image.new("RGB", (W, H), "white")
+            ImageDraw.Draw(ink).line((12, 130, 112, 130), fill="black", width=5)
+            ink.info[phases.PHASE_TAG] = {"layer": "線画", "tool": "pen"}
+            job._preview(ink)
+            sent.append("線画")
+            complete.set()
+
+        def wait_for(ready):
+            end = time.monotonic() + 3
+            while not ready() and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertTrue(ready())
+
+        worker = Thread(target=run, daemon=True)
+        worker.start()
+        try:
+            wait_for(lambda: self.layer("ラフ画") is not None)
+            player = self.w._phase_player
+            self.assertTrue(player.active())
+            self.assertEqual(sent, [])
+            self.assertIsNone(self.layer("アタリ"))
+            player.finish()
+            wait_for(lambda: self.layer("アタリ") is not None)
+            self.assertEqual(sent, ["ラフ画"])
+            self.assertTrue(player.active())
+            self.assertLess(self.flat().getpixel((20, 20))[1], 255)
+            self.assertIsNone(self.layer("線画"))
+            player.finish()
+            wait_for(lambda: self.layer("線画") is not None)
+            self.assertEqual(sent, ["ラフ画", "アタリ"])
+            self.assertEqual(player.tool, "pen")
+            self.assertTrue(player.active())
+            before = self.w.canvas.overlay.pixmap().toImage()
+            self.assertEqual(before.pixelColor(20, 130).red(), 255)
+            self.assertLess(before.pixelColor(20, 80).green(), 255)
+            wait_for(lambda: player.plan is not None)
+            self.assertTrue(player.plan.strokes)
+            player.finish()
+            wait_for(complete.is_set)
+            self.assertEqual(sent, ["ラフ画", "アタリ", "線画"])
+            self.assertLess(self.flat().getpixel((20, 130))[1], 20)
+            clean = Image.new("RGB", (W, H), "white")
+            ImageDraw.Draw(clean).line((12, 133, 112, 133), fill="black", width=5)
+            self.w.show_phase_work(clean, {"layer": "清書", "tool": "gpen"})
+            self.assertFalse(self.layer("アタリ").visible)
+            self.assertFalse(self.layer("ラフ画").visible)
+            self.assertEqual(self.w.canvas.overlay.pixmap().toImage().pixelColor(20, 80).green(), 255)
+            player.finish()
+            original = self.flat().tobytes()
+            self.w.show_phase_work(Image.new("RGB", (W, H), "blue"), {"layer": "アタリ"})
+            self.assertFalse(player.active())
+            self.assertEqual(self.flat().tobytes(), original)
+        finally:
+            self.w.thread = None
+            self.w._worker = None
+            self.qapp.processEvents()
+            worker.join(0.2)
+
+    def test_realistic_paint_hides_ink_without_deleting_it(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        for phase, frame in (("ラフ画", lines(2, 140)), ("アタリ", lines(2, 100)),
+                             ("線画", lines(3, 60)), ("清書", lines(4, 20))):
+            w.show_phase_work(frame, {"phase": phase})
+            w._phase_player.finish()
+        clean = self.layer("清書")
+        self.assertTrue(clean.visible)
+        paint = Image.new("RGB", (W, H), "white")
+        ImageDraw.Draw(paint).rectangle((35, 35, 88, 170), fill=(183, 147, 132))
+        w.show_phase_work(paint, {"phase": "下塗り", "keep_ink": False})
+        w._phase_player.finish()
+        self.assertIs(self.layer("清書"), clean)
+        self.assertFalse(clean.visible)
+        self.assertFalse(self.layer("線画").visible)
+        self.assertEqual(self.flat().tobytes(), paint.tobytes())
 
     def test_brush_failure_is_told(self):
         """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""

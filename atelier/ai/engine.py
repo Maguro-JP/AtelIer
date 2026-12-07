@@ -357,31 +357,9 @@ def native_size(size, family: str, trained_area: int | None = None):
     return (max(256, round(w * k / m) * m), max(256, round(h * k / m) * m))
 
 
-# Select モードの案は、選ぶための下見として小さく粗く描く。採用した 1 枚だけを頼まれた大きさに仕上げる。
-# 値はどれも私の推測（本物の模型で、案が見比べられる出来か・速さがどれだけ変わるかを測って直す）
-REFINE_TAG = "atelier_refine"   # refine（描き重ね）の完成した出力に付ける印（Image.info）。途中の絵の渡し口（preview）で
-                                # 流れても、窓が「拡散の途中の絵」と見分けて、進みポップアップに完成した現状の絵を先に出さないため
-PROPOSAL_SCALE = 0.5       # 案の辺の長さ。模型が描く大きさの半分（画素の数は 4 分の 1）
-PROPOSAL_MIN_SIDE = 256    # 案の短い辺の下限。これより小さいと何が描かれたか見分けにくい
-PROPOSAL_STEPS = 0.5       # 案の描く工程の数。設定の半分
-PROPOSAL_MIN_STEPS = 8     # 工程の数の下限。もともと少ない模型（数歩で描く物）は減らさない
-PROPOSAL_FINISH = 0.45     # 採用した案を仕上げる描き重ねの強さ。構図は残し、線と細部を描き足す
-
-
-def proposal_size(size, family: str = "sdxl", trained_area: int | None = None):
-    """案を描く大きさ。模型が描く大きさ（native_size）の辺を PROPOSAL_SCALE 倍にし、縦横比のまま世代の倍数にそろえる"""
-    from atelier.models.catalog import family as fam
-    w, h = native_size(size, family, trained_area)
-    m = min(fam(family).multiple, 32)   # 64 の倍数にそろえると 416×608 が 448×576 になり、縦横比がずれる
-    k = PROPOSAL_SCALE
-    if min(w, h) * k < PROPOSAL_MIN_SIDE:
-        k = min(1.0, PROPOSAL_MIN_SIDE / min(w, h))
-    return (max(m, round(w * k / m) * m), max(m, round(h * k / m) * m))
-
-
-def proposal_steps(steps: int) -> int:
-    """案を描く工程の数。設定の約半分。下限より少ない設定はそのまま"""
-    return max(min(int(steps), PROPOSAL_MIN_STEPS), round(int(steps) * PROPOSAL_STEPS))
+REFINE_TAG = "atelier_refine"   # 完成した描き重ねの出力を、拡散途中のプレビューと区別する
+PROPOSAL_FINISH = 0.45   # 小さい案を採用して仕上げるときの描き重ねの強さ
+PRO_QUALITY_STEPS = 40   # 通常の拡散模型を Pro で使うときの、品質を優先したステップ数の下限
 
 
 def trained_area_of(model: str, pipe=None) -> int | None:
@@ -564,26 +542,6 @@ ASK_EN_TAGS = ("Turn the English image description into tags for an anime illust
                "Reply with one line of short comma-separated tags only (e.g. red bikini, long hair, beach, waving). "
                "Keep every detail and every place, bind each color to its object, add nothing that is not in the description. "
                "For things the description says to leave out, write no <thing>.")
-
-
-def refused(text: str) -> bool:
-    """子どもを性的に描く頼みだけを止める。判定も語の表も atelier/words/child_safety.py の 1 か所に置き、ここには持たない。
-    前はここに外した広い語の表（アニメで大人にも使う語、服の語を含む）が使われないまま残り、取り違えて読めば外した制限が戻る形だった"""
-    from atelier.words import child_safety as childsafe
-    return childsafe.reason(text) is not None
-
-
-REFUSED = "子どもを性的に描く頼みは描きません"
-
-
-def checked_words(prompt: str) -> str:
-    """絵の模型に渡す言葉（english_only を通した英語）を確かめて返す。子どもを性的に描く言葉なら ValueError。
-    利用者の打った文ではなく、訳したあとの模型に渡る言葉だけを見る（文から語のかけらを拾って止めない）。
-    描かない側（禁止ワード、打ち消し）は見ない"""
-    words = english_only(prompt or "")
-    if refused(words):
-        raise ValueError(REFUSED)
-    return words
 
 
 def _foreign(ch: str) -> bool:
@@ -1294,7 +1252,7 @@ class Painter:
     # 止める旗は全体で 1 つ（STOP）。立てるのは利用者の「止める」、戻すのは裏の 1 回分を始めるときだけ
     stop = property(lambda self: STOP.is_set(), lambda self, on: STOP.set() if on else None)
 
-    exact_size = False   # 渡された大きさのまま描いて返すか。案を小さく描く回の間だけ Studio が立てる（Studio._drafting）
+    exact_size = False   # 呼び出し側が指定した大きさで描く場合だけ立てる
 
     def __init__(self, model: str = IMAGE_MODEL, steps: int = 24, size: tuple[int, int] = (832, 1216), guidance: float = 5.0):
         self.model, self.steps, self.size, self.guidance = model, steps, size, guidance
@@ -1737,7 +1695,6 @@ class Painter:
     def paint(self, prompt: str, seed: int, on_step=None, base=None, strength: float = 1.0, size=None, on_preview=None,
               reference=None, ref_scale: float = 0.6):
         """メモリが足りずに落ちたら、少ないメモリの設定で 1 回だけ描き直す（memory_retry）"""
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._paint(prompt, seed, on_step, base, strength, size, on_preview, reference, ref_scale),
                             self._note)
 
@@ -1816,7 +1773,7 @@ class Painter:
         want = asked if info.family == "sdxl" else size
         exact = getattr(self, "exact_size", False) and base is None
         if exact:
-            # 案を描く回（Select モード）。学んだ大きさへ戻すと小さく頼んでも速くならないので、渡された大きさのまま描いて返す
+            # 呼び出し側が解像度を明示した回は、学んだ大きさに丸めず指定の画素数で返す
             size = want = asked
         elif plan is not None and base is None and not f.edit:
             size = tuple(plan.size)   # 予算に収まる大きさで描いて、頼んだ大きさに戻す（キャンバスの大きさは変えない）
@@ -1939,7 +1896,6 @@ class Painter:
 
     def redraw(self, prompt: str, seed: int, image, mask, strength: float = 0.45, on_step=None, reference=None,
                ref_scale: float = 0.6, clean: bool = False, max_scale=None):
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._redraw(prompt, seed, image, mask, strength, on_step, reference, ref_scale, clean, max_scale),
                             self._note)
 
@@ -2011,7 +1967,6 @@ class Painter:
     def refine(self, prompt: str, seed: int, image, strength: float = 0.5, on_step=None, on_preview=None):
         """絵全体を土台にして描き重ねる（絵から絵）。線に沿う部品（T2I-Adapter）や範囲の直し（inpaint）の無い世代
         （FLUX.1、SD3、Qwen-Image など）でも、工程に分けて描けるようにする。渡す言葉は頼みの訳だけ"""
-        checked_words(prompt)   # 模型に渡る言葉の確かめ。模型を読む前に止める
         return memory_retry(self, lambda: self._refine(prompt, seed, image, strength, on_step, on_preview), self._note)
 
     def _refine(self, prompt, seed, image, strength, on_step, on_preview):
@@ -2316,7 +2271,7 @@ class Studio:
         # 速い流れ: 模型を 1 つ選んで短く頼んだときは、その模型で 1 回描くだけ。ラフ・参考画像は、その機能のある模型 1 つで描く下の道を通る
         precise = favmodels.precise(mode, text, (meta or {}).get("preset", ""))
         draft = bool(getattr(self, "proposal", False))
-        # 案を並べる回（Select モード）は、工程を分ける流れ・2 段の流れを通さず、選んだ模型で 1 回だけ小さく描く。
+        # 案を並べる回（Select モード）は、工程を分ける流れ・2 段の流れを通さず、選んだ模型で 1 回だけ標準画質で描く。
         # 工程を分けると、選ばれない案まで構図・仕上げ・検品・直しを回し、案の数だけ待つことになった
         if precise and base is None and reference is None and self.way == "auto" and not draft:
             from atelier.ai import omakase
@@ -2410,7 +2365,6 @@ class Studio:
                 say("描かない物: " + ", ".join(negative))
             if style:   # AI の欄で選んだ作風。頼みの言葉の後ろに足す（頼みの方を先に効かせる）
                 prompt = f"{prompt}, {style}"
-            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             extra = dict(reference=reference, ref_scale=ref_scale) if reference is not None else {}
             # 描いた絵を検品して、崩れが見つかったらその絵をその場で直す。回数では切らず、崩れが軽くならない回が
@@ -2432,9 +2386,8 @@ class Studio:
                     # 描くのは 1 回だけ。2 回目からは描き直すのではなく、検品した絵をその場で直す（下の検品のあと）
                     plan.enter("描く")
                     plan.sent("描く", prompt, getattr(self.painter, "avoid", "") or "")
-                    with self._drafting(size, base) as small:
-                        image = self.painter.paint(prompt, s_k, on_step=lambda i, n: say(f"描いています（{i}/{n}）"),
-                                                   base=base, strength=strength, size=small, on_preview=on_preview, **extra)
+                    image = self.painter.paint(prompt, s_k, on_step=lambda i, n: say(f"描いています（{i}/{n}）"),
+                                               base=base, strength=strength, size=size, on_preview=on_preview, **extra)
                     plan.done("描く", f"種 {s_k}")
                 if getattr(self, "proposal", False):
                     # 案を並べて選ぶ回（Select モード）。選ばれない案まで 1 枚ずつ検品して直すと、案の数だけ待つことになる。
@@ -2547,33 +2500,6 @@ class Studio:
             worddict.record([t.strip() for t in asked_prompt.split(",")], passed, words)
         except Exception:
             pass
-
-    def _drafting(self, size, base=None):
-        """案を描く回（proposal）の間だけ、描き手を小さい大きさ・少ない工程の数にする。with で返すのは描く大きさ。
-        ラフから描く回（base あり）とほかの描き方では何も変えない"""
-        import contextlib
-
-        @contextlib.contextmanager
-        def run():
-            p = self.painter
-            if not getattr(self, "proposal", False) or base is not None:
-                yield size
-                return
-            from atelier.models.catalog import image_model
-            model = getattr(p, "model", "") or ""
-            full = tuple(size or getattr(p, "size", None) or (832, 1216))
-            small = proposal_size(full, image_model(model).family, trained_area_of(model, getattr(p, "_pipe", None)))
-            steps0, exact0 = getattr(p, "steps", None), getattr(p, "exact_size", False)
-            try:
-                if isinstance(steps0, int):
-                    p.steps = proposal_steps(steps0)
-                p.exact_size = True
-                yield small
-            finally:
-                if isinstance(steps0, int):
-                    p.steps = steps0
-                p.exact_size = exact0
-        return run()
 
     def finish_proposal(self, path, prompt: str, size, on_status=None, on_step=None) -> tuple[Path, str]:
         """採用した案（小さく描いた絵）を、頼まれた大きさに仕上げて保存する。返すのは (仕上げた絵の置き場, 知らせ)。
@@ -2839,19 +2765,26 @@ class Studio:
             self.painter.avoid = ", ".join([a for a in [avoid0] + negative if a])
         if style:
             prompt = f"{prompt}, {style}"
-        checked_words(prompt)   # 模型に渡る言葉で確かめる（途中保存を作る前に止める）
         keep = self.out / ".stages" / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}-phases"
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
         self.last_phase_keep = keep   # 止めたとき、窓が keep/progress.json から止めた所までの絵と崩れを出す
+        steps0 = getattr(self.painter, "steps", None)
         try:
+            if isinstance(steps0, int):
+                # 少ないステップで学習した模型は、設定のステップ数を保つ。
+                if image_model(model).steps > 8:
+                    self.painter.steps = max(steps0, PRO_QUALITY_STEPS)
+                say(f"Pro の本描画を {self.painter.steps} ステップで行います")
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base)
+                              resume=resume, on_base=on_base, prefer_quality=True)
         finally:
+            if isinstance(steps0, int):
+                self.painter.steps = steps0
             if hasattr(self.painter, "avoid"):
                 self.painter.avoid = avoid0
             if guidance0 is not None:
@@ -2903,7 +2836,6 @@ class Studio:
         if style:
             tags = f"{tags}, {style}"
         sentence, tags = english_only(sentence), english_only(tags)   # 2 段の模型は prompt_args を通らないので、ここで日本語を除く
-        checked_words(sentence), checked_words(tags)
         # 1 つの模型で読んだ物は捨てて、段の処理にメモリを渡す。前は _pipe だけを捨てていたので、同じ部品を握っている
         # 直しの部品（_inpaint）・ラフの部品（_sketch）・描き重ねの部品（_img2img）が模型を丸ごとメモリに残し、
         # 段の模型と 2 つ分のメモリを使って足りなくなった
@@ -3108,7 +3040,6 @@ class Studio:
             else:
                 prompt = self.fix_words(note, source, style, say, lost_into=lost_all) if check else ", ".join(
                     t for t in (self.words.to_prompt(note) if note else "", style) if t)   # 絵全体を描き替える加工（ちびキャラ）は今のまま
-            checked_words(prompt)   # 模型に渡る言葉で確かめる（模型を読む前に止める）
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
             # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。

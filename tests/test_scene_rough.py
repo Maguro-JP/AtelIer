@@ -1,0 +1,180 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from atelier.ai import phases
+from atelier.bench.phase_bench import DrawChecks
+
+PROMPT = "scenery, no humans, a red ball on green grass, blue sky, white clouds, sunny day, masterpiece, best quality"
+
+
+class SceneRoughTest(unittest.TestCase):
+    def test_scene_does_not_override_an_explicit_actor(self):
+        self.assertEqual(phases.subject_kind(PROMPT), "object")
+        self.assertEqual(phases.subject_kind("scenery, character"), "person")
+        self.assertEqual(phases.subject_kind("scenery, dragon"), "face")
+
+    def test_seed_41_builds_rough_atari_and_line_in_order(self):
+        size = (240, 360)
+        base = Image.new("RGB", size, "#408ace")
+        draw = ImageDraw.Draw(base)
+        draw.ellipse((12, 35, 132, 90), fill="#f8f6ed")
+        draw.polygon([(0, 264), (125, 208), (239, 170), (239, 359), (0, 359)], fill="#549d36")
+        draw.ellipse((90, 275, 133, 318), fill="#d22326")
+        inputs = []
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                inputs.append((prompt, seed, kwargs.get("base")))
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                inputs.append((prompt, seed, image.copy()))
+                return image.copy()
+
+        # An ambiguous image was sent to the pose model in #93. A reported
+        # pose must not override the user's explicit absence of people.
+        points = {"left_eye": (122, 151), "right_eye": (114, 151),
+                  "left_shoulder": (128, 171), "right_shoulder": (106, 171),
+                  "left_hip": (126, 211), "right_hip": (109, 211)}
+        shown_base = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                DrawChecks, "points", return_value={"readable": True, "points": points}) as pose:
+            got = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                              only_draw=True, on_base=shown_base.append)
+            rows = {row["phase"]: row for row in got["phases"]}
+            rough, atari = rows["ラフ画"], rows["アタリ"]
+            for row in (rough, atari):
+                page = np.asarray(Image.open(row["image"]).convert("RGB"))
+                self.assertGreater((page.min(axis=2) < 205).mean(), 0.009)
+            self.assertEqual(rough["numbers"]["rough"]["frame"], "scene")
+            self.assertEqual(atari["numbers"]["atari"]["strokes"]["frame"], "scene")
+            self.assertTrue(atari["changed"])
+            self.assertTrue(rows["線画"]["image"])
+            pen_input = next(img for prompt, _, img in inputs if img is not None and prompt in rows["線画"]["words"])
+            self.assertGreater((np.asarray(pen_input).min(axis=2) < 205).mean(), 0.009)
+            # The ball center is a construction mark, never a pen contour.
+            self.assertLess(Image.open(atari["image"]).convert("L").crop((108, 293, 115, 301)).getextrema()[0], 235)
+            self.assertGreater(pen_input.convert("L").crop((108, 293, 115, 301)).getextrema()[0], 245)
+            pose.assert_not_called()
+        self.assertEqual([entry[:2] for entry in inputs if entry[2] is None], [(PROMPT, 41)])
+        self.assertEqual(shown_base[0].tobytes(), base.tobytes())
+
+
+class PenReferenceTest(unittest.TestCase):
+    def test_scene_pen_keeps_reference_detail_without_inking_freehand_guides(self):
+        from atelier.ai import phase_tools, scene_strokes
+
+        raw = Image.new("RGB", (96, 96), "white")
+        ImageDraw.Draw(raw).ellipse((24, 24, 70, 68), fill="#486080")
+        draft = Image.new("RGB", raw.size, "white")
+        ImageDraw.Draw(draft).line((6, 10, 90, 10), fill="black", width=2)
+        reference = phase_tools.rough_from(raw).convert("L")
+        actual = scene_strokes.pen_reference(raw, draft).convert("L")
+        self.assertEqual(actual.crop((5, 8, 91, 13)).tobytes(), reference.crop((5, 8, 91, 13)).tobytes())
+        self.assertLess(actual.crop((20, 20, 74, 72)).getextrema()[0], 210)
+        aligned = Image.new("RGB", raw.size, "black")
+        weighted = scene_strokes.pen_reference(raw, aligned).convert("L")
+        self.assertNotEqual(weighted.tobytes(), actual.tobytes())
+        self.assertEqual(weighted.getpixel((10, 10)), actual.getpixel((10, 10)))
+
+
+class DetailRepairTest(unittest.TestCase):
+    def test_detail_candidate_is_cleaned_before_counting_remaining_marks(self):
+        from atelier.ai import phase_tools
+
+        size = (128, 96)
+        base = Image.new("RGB", size, "#509add")
+        ImageDraw.Draw(base).polygon([(0, 84), (127, 38), (127, 95), (0, 95)], fill="#3c893c")
+        state = {"detail": False, "candidate": False}
+        actions = []
+        restore, count = phase_tools.restore_new_marks, phase_tools.new_specks
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return base.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                if state["detail"]:
+                    state["candidate"] = True
+                    image = image.copy()
+                    for x in range(12, 104, 8):
+                        ImageDraw.Draw(image).rectangle((x, 16, x + 1, 17), fill="black")
+                return image
+
+        def status(message):
+            if message.startswith("工程 "):
+                state["detail"] = "ディテール／描く" in message
+                state["candidate"] = False
+
+        def restore_record(before, after):
+            if state["candidate"]:
+                actions.append("restore")
+            return restore(before, after)
+
+        def count_record(before, after):
+            if state["candidate"]:
+                actions.append("count")
+            return count(before, after)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                phase_tools, "restore_new_marks", side_effect=restore_record), patch.object(
+                phase_tools, "new_specks", side_effect=count_record), patch.object(
+                phase_tools, "guard", side_effect=lambda image, _reference, *_: (image, {"raw_flaws": [], "kept_ref": False})):
+            phases.draw(Painter(), PROMPT, 41, size, Path(directory), checks=DrawChecks, only_draw=True, say=status)
+        self.assertEqual(actions[:2], ["restore", "count"])
+
+
+class BaseColorTransitionTest(unittest.TestCase):
+    def test_color_is_compared_with_color_at_the_layer_exit(self):
+        from atelier.ai import phase_dirt, phase_tools
+
+        size = (128, 96)
+        foundation = Image.new("RGB", size, "#509add")
+        ImageDraw.Draw(foundation).polygon([(0, 84), (127, 38), (127, 95), (0, 95)], fill="#3c893c")
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return foundation.copy()
+
+            def refine(self, prompt, seed, image, **kwargs):
+                return image.copy()
+
+        def admit(before, after, **kwargs):
+            if phase_tools.tone(before)["sat"] < 1 and phase_tools.tone(after)["sat"] > 10:
+                return before, ["線の紙と比べて色むらが増えた"], {}
+            return after, [], {}
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(phase_dirt, "admit", side_effect=admit):
+            got = phases.draw(Painter(), PROMPT, 41, size, Path(directory), checks=DrawChecks, only_draw=True)
+            row = next(row for row in got["phases"] if row["phase"] == "下塗り")
+            self.assertTrue(row.get("changed"), row)
+            with Image.open(row["image"]) as image:
+                self.assertGreater(phase_tools.tone(image)["sat"], 10)
+
+
+class ProQualityTest(unittest.TestCase):
+    def test_studio_uses_high_pro_steps_and_restores_the_selected_steps(self):
+        from atelier.ai.engine import PRO_QUALITY_STEPS, Studio
+        from atelier.bench.phase_bench import Words
+
+        class Painter:
+            model = "cagliostrolab/animagine-xl-4.0"
+            steps = 24
+
+        painter = Painter()
+        with tempfile.TemporaryDirectory() as directory:
+            studio = Studio(Words(), painter, Path(directory))
+
+            def draw(p, *args, **kwargs):
+                self.assertEqual(p.steps, PRO_QUALITY_STEPS)
+                self.assertTrue(kwargs["prefer_quality"])
+                raise RuntimeError("test interruption")
+
+            with patch.object(phases, "draw", side_effect=draw), self.assertRaisesRegex(RuntimeError, "test interruption"):
+                studio._draw_phases(PROMPT, 41, "", (640, 960), lambda _m: None, None, None)
+        self.assertEqual(painter.steps, 24)

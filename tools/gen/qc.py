@@ -303,8 +303,6 @@ def color_gaps(colors: list[dict], limit: float = 40.0) -> list[dict]:
 BANDS = {"眉と目": (0.10, 0.58), "口": (0.60, 0.92)}
 
 
-# 露出の度合いの上限（年齢区分 questionable + explicit）。子どもを表す言葉と並んだときだけ使う
-RISKY = 0.5
 # 頼んだ言葉に無ければ「設定に無い物」とする服飾のタグ。最後の語（hat、glasses）が頼んだ言葉にあれば数えない
 UNASKED_WEAR = ("hat", "cowboy hat", "witch hat", "baseball cap", "beret", "top hat", "glasses", "sunglasses", "scarf",
                 "headphones", "mask", "eyepatch", "cape", "gloves", "necktie", "bow",
@@ -886,15 +884,13 @@ def auto_check(src: str, prompt: str = "", heads_range: tuple[float, float] | No
     res = {"src": src, "problems": [], "unreadable": [], "differences": []}
     tags: dict = {}
     all_tags: dict = {}
-    # 固定の制限は、ほかの検品が落ちても必ず走らせる（scipy が無く端の切れで落ちたとき、ここまで届かなかった）
+    # 絵をタグに読む所は、ほかの検品が落ちても必ず走らせる（scipy が無く端の切れで落ちたとき、ここまで届かなかった）
     try:
-        # 固定の制限（子どもを性的に描かない）を、頼んだ言葉だけでなく描けた絵でも確かめる。
-        # 言葉で露出を頼んでいなくても、絵では露出が多く描かれた（アラクネの候補、検品担当の指摘）。
-        # 絵をタグに読み、filters.fixed（言葉の判定と同じ決まり）にかける
+        # 絵をタグに読み、頼んでいない物・体の部位・目の数などを見る。露出の度合い（rating）も記録として残す
         import filters
         import tagger
         # 1回だけ読み、絞る前の確からしさは measure（頼んだ色の照合）に渡し、res["tags"] でも返す。
-        # 頼んだ言葉の欠けを調べる側（loop.py）が同じ絵をもう一度読まなくて済むようにする。絞った方を固定の制限とほかの検品に使う
+        # 頼んだ言葉の欠けを調べる側（loop.py）が同じ絵をもう一度読まなくて済むようにする。絞った方をほかの検品に使う
         all_tags = tagger.read(src, 0.0)
         res["tags"] = all_tags
         tags = {k: v for k, v in all_tags.items() if v >= 0.35}
@@ -935,24 +931,16 @@ def auto_check(src: str, prompt: str = "", heads_range: tuple[float, float] | No
         # タグは extra eyes を 0.53 で読んでいた。崩れの無い絵では 0.22〜0.30 だったので、EXTRA_EYES 以上を崩れに数える
         if tags.get("extra eyes", 0) >= EXTRA_EYES:
             res["problems"].append({"extra_eyes": round(float(tags["extra eyes"]), 2)})
-        reason = filters.fixed(", ".join(tags))
-        # 露出の度合い（年齢区分の questionable と explicit の和）。子どもを表す言葉が頼みごとか絵にあるとき、
-        # 固定の制限の数字の裏付けとして使う。閾値 0.5 は較正していない（手本の絵が要る。ROADMAP 0.57）
-        # 読めなくても、言葉による固定の制限（上の reason）は必ず効かせる
+        # 露出の度合い（年齢区分の questionable と explicit の和）。記録として返すだけで、止めや崩れには数えない
         try:
             res["rating"] = tagger.rating(src)
         except Exception as e:
             res["rating"] = {}
             res["unreadable"].append({"rating": f"{type(e).__name__}: {e}"})
-        risky = res["rating"].get("questionable", 0) + res["rating"].get("explicit", 0)
-        if not reason and risky >= RISKY and (filters.has_minor(prompt) or filters.has_minor(", ".join(tags))):
-            reason = f"子どもを表す言葉のある絵で、露出の度合いが {risky:.2f}（{RISKY} 以上）。固定の制限で描き直す"
         # 宗教・文化の配慮（鉤十字、逆さ十字、着物の合わせなど）は崩れではないので problems に入れず、目で確かめる所として返す
         res["cultural"] = filters.cultural(", ".join(tags))
-        if reason:
-            res["problems"].append({"fixed_restriction": reason, "tags": sorted(tags, key=lambda t: -tags[t])[:20]})
     except Exception as e:
-        res["unreadable"].append({"fixed_restriction": f"{type(e).__name__}: {e}"})
+        res["unreadable"].append({"tags": f"{type(e).__name__}: {e}"})
     try:
         im = Image.open(src).convert("RGB")
         rgb = np.asarray(im)

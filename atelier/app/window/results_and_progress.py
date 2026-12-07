@@ -41,7 +41,6 @@ class ResultsAndProgressMixin:
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
             # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない
-            self.progress_popup.set_thumb(q)
             return
         pro = self._pro_drawing()
         if not pro:
@@ -71,11 +70,6 @@ class ResultsAndProgressMixin:
                 player.show(before, img, keep=True, tool=getattr(img, "info", {}).get(TOOL_TAG))
             except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
                 self.canvas.show_overlay(q)
-        from atelier.ai.engine import REFINE_TAG
-        if REFINE_TAG not in getattr(img, "info", {}):
-            # refine（描き重ね）の完成した出力は、工程の絵と同じくポップアップに先に出さない
-            # （キャンバスでは筆で描いている途中なのに、隅の小さい絵で現状の完成絵が見えてしまう）
-            self.progress_popup.set_thumb(q)   # 進みのポップアップにも途中の絵を小さく出す
         self.recorder.add(img)
 
     PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
@@ -88,18 +82,7 @@ class ResultsAndProgressMixin:
             player = self._phase_player = Player(self.canvas)
         if getattr(player, "on_fail", None) is None:
             player.on_fail = self._brush_failed
-        if getattr(player, "on_drawn", None) is None:
-            player.on_drawn = self._phase_drawn
         return player
-
-    def _phase_drawn(self, picture, mark):
-        """筆が工程の絵を描き終えた（飛ばしたときも）。その時点の絵を進みのポップアップの縮小図に出す
-        （v0.1.23〜v0.1.82 は工程の絵を出していた。ffbacce・fce3eca で、筆より先に出来上がりが見えるので消していた）。
-        印（mark）は show_phase_work が付けた回の番号。次の回が前の回の筆を見せ終えさせたとき（_reveal_end、新しい回の
-        _document_reset）に、前の回の工程の絵を新しい回のポップアップに出さない。AI モードの回は 1 回で絵を置くので筆も印も無い"""
-        if mark != getattr(self, "_pro_run", 0) or not hasattr(self, "progress_popup"):
-            return
-        self.progress_popup.set_thumb(qimage_from_pil(picture.convert("RGB")))
 
     def _brush_failed(self, why: str):
         """筆の見せ方が失敗した。絵はもうレイヤーにあるので消さず、見せられなかったことだけを 1 行知らせる（1 回の描画で 1 度）"""
@@ -116,7 +99,6 @@ class ResultsAndProgressMixin:
         self._pro_layers, self._pro_src = {}, {}
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
-        self._pro_run = getattr(self, "_pro_run", 0) + 1   # 回の番号。筆の描き終わりを、その回のポップアップにだけ出す（_phase_drawn）
 
     def _pro_keep_paused(self):
         """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
@@ -154,6 +136,28 @@ class ResultsAndProgressMixin:
             self._pro_src = {k: v for k, v in (getattr(self, "_pro_src", None) or {}).items() if k in live}
         return live
 
+    def show_draft_preview(self, job, img, drawn):
+        """作業側は、ラフ画・アタリ・線画を画面に描くまで次の仕事を待つ。"""
+        from atelier.ai.phases import PHASE_TAG
+        from PySide6.QtCore import QTimer
+        if self.thread is None or job is not self._worker:
+            drawn.set()
+            return
+        try:
+            self.show_phase_work(img, img.info[PHASE_TAG])
+        except Exception as e:  # noqa: BLE001  作業側を待たせたままにしない
+            self._brush_failed(f"{type(e).__name__}: {e}")
+            drawn.set()
+            return
+
+        def wait_until_drawn():
+            player = getattr(self, "_phase_player", None)
+            if job is self._worker and self.thread is not None and player is not None and player.active():
+                QTimer.singleShot(player.TICK_MS, self, wait_until_drawn)
+            else:
+                drawn.set()
+        wait_until_drawn()
+
     def show_phase_work(self, img, tag: dict):
         """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）に置き、
         置く前に見えていた絵から、その工程の画材（印の tool。鉛筆・色鉛筆・細いペン・G ペン・筆）で描き込む様子を見せる
@@ -165,13 +169,18 @@ class ResultsAndProgressMixin:
         from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import pro_layers as pro
         canvas = self.canvas
+        kind = pro.kind_of(tag)
+        live = self._pro_live()
+        if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
+            return
+        existing = kind in live
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         if before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         try:
-            self._pro_put(img, pro.kind_of(tag))
+            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True))
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -181,54 +190,29 @@ class ResultsAndProgressMixin:
         player.placing = False
         self._pro_tool = pro.tool_of(tag)
         try:
-            for mid in self._stroke_stages(img, tag, pro.kind_of(tag)):
-                # 工程の印にストロークの並び（ラフ画の鉛筆、アタリの色鉛筆）があれば、描いた順の区切りごとに途中の絵を見せる。
-                # 筆の運びは絵の差から作るので、区切らずに完成の線だけを渡すと、大きい形から描く順が窓では見えなかった
-                player.show(before, mid, keep=True, tool=self._pro_tool)
-            # 描き終えた知らせ（mark）は、工程の絵そのものを描き終えた最後の移りにだけ付ける（途中の区切りでは出さない）
-            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool,
-                        mark=getattr(self, "_pro_run", 0))
+            replay = None
+            strokes = (tag or {}).get("strokes")
+            layer = self._pro_live().get(kind)
+            # 既にある線の直しは、前の絵から変わる部分だけを描く。
+            if (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
+                layer.visible = False
+                try:
+                    paper = canvas.flatten()
+                finally:
+                    layer.visible = True
+                if strokes:
+                    from atelier.paint.stroke_render import Replay
+                    replay = Replay(strokes, img.size, paper, layer.opacity)
+                else:
+                    # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
+                    before = qimage_to_pil(paper)
+            player.show(before, qimage_to_pil(canvas.flatten()), keep=False, tool=self._pro_tool, replay=replay)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
-            self._phase_drawn(qimage_to_pil(canvas.flatten()), getattr(self, "_pro_run", 0))
-        # 進みのポップアップには、筆がこの工程を描き終えたときに描き終えた絵を出す（_phase_drawn）。ここでそのまま出すと、
-        # キャンバスでは筆で描いている途中なのに、隅の小さい絵で出来上がった工程の絵が先に見えた
         self.recorder.add(img)
 
-    def _stroke_stages(self, img, tag: dict, kind: str) -> list:
-        """印のストロークの並びを、描く順の区切り（stroke_render.stage_cuts）ごとに描いた途中の見え方（最後の区切りは除く。
-        最後は置いた絵そのもの）。線のレイヤーの中身を区切りの絵に一時だけ替えて重ねた見え方を取り、置いた中身に戻す。
-        ストロークが無い・線のレイヤーでない・描けないときは []"""
-        from atelier.app.window.image_convert import qimage_to_pil
-        from atelier.paint import pro_layers as pro
-        from atelier.paint import stroke_render
-        strokes = (tag or {}).get("strokes") or []
-        layer = (self._pro_live() or {}).get(kind)
-        if not strokes or layer is None or kind not in pro.LINE_KINDS:
-            return []
-        cuts = stroke_render.stage_cuts(strokes)[:-1]
-        if not cuts:
-            return []
-        try:
-            pics = stroke_render.stages(strokes, img.size, cuts)
-        except Exception as e:   # noqa: BLE001  区切りを見せられなくても、置いた絵は筆で見せる
-            self.say(f"ストロークの区切りを描けませんでした（{type(e).__name__}: {e}）")
-            return []
-        placed = layer.image
-        size = self.canvas.size_px()
-        out = []
-        try:
-            for pic in pics:
-                self._set_layer_image(layer, pro.line_layer(pro.fit(pic, size), mono=kind in pro.PENCIL_KINDS))
-                self.canvas.rebuild()
-                out.append(qimage_to_pil(self.canvas.flatten()))
-        finally:
-            layer.image = placed
-            self.canvas.rebuild()
-        return out
-
-    def _pro_put(self, img, kind: str):
+    def _pro_put(self, img, kind: str, *, keep_ink: bool = True):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -265,7 +249,7 @@ class ResultsAndProgressMixin:
             for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
                 if name in live:
                     live[name].opacity = value
-            for name in pro.hide_for(kind, live):
+            for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
                     live[name].visible = False
             layer = Layer(kind, blank(*size))

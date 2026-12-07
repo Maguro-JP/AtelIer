@@ -146,7 +146,7 @@ class WindowPullTest(unittest.TestCase):
         took = False
         while time.time() < end and self.w.thread is not None:
             self.spin(0.1)
-            if shot and not took and self.w.progress_popup.thumb.isVisible():
+            if shot and not took and self.w.progress_popup.isVisible():
                 self.spin(0.3)
                 self.w.grab().save(shot)
                 took = True
@@ -205,10 +205,8 @@ class WindowPullTest(unittest.TestCase):
             w.panels["progress"][0].hide()
         self.assertTrue(any("1/2 枚目" in t for t in seen), seen)
         self.assertTrue(any("2/2 枚目" in t for t in seen), seen)
-        # AI モードは仕上がった絵を 1 回で置くので、途中の絵をポップアップの小さな絵に出さない（Pro モードで描いている回の
-        # 小さな絵は tests/test_no_flash.py の RefineThumbTest が見る）
-        pm = pop.thumb.pixmap()
-        self.assertTrue(pop.thumb.isHidden() or pm is None or pm.isNull(), "AI モードの途中の絵を進みのポップアップに出した")
+        from PySide6.QtWidgets import QLabel
+        self.assertIsNone(pop.findChild(QLabel, "progressThumb"))
         long = "描けませんでした: 模型のファイル model.safetensors が足りません（置き場 C:/LLM/hub を確かめてください）" * 2
         w.fail(long)
         self.spin(0.5)

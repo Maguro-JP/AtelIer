@@ -6,82 +6,227 @@ PAGE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AtelIer に頼む</title>
+<title>AtelIer-Remote</title>
 <!-- ホーム画面に入れて、アプリのように全画面で開く（iPhone は Safari の共有 →「ホーム画面に追加」） -->
 <meta name="theme-color" content="#17181b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="AtelIer">
+<meta name="apple-mobile-web-app-title" content="AtelIer-Remote">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="manifest" href="/manifest.webmanifest?k={{K}}">
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="apple-touch-icon" href="/icon-180.png">
+<script>
+// テーマ（ライト/ダーク）は、端末の設定に任せる「自動」と手動の切り替えを用意し、手動で選んだら次回も残す。
+// 絵そのものには色を変える仕掛けをかけない（暗くなるのは周りの画面だけ）
+try { const t = localStorage.getItem("atelier-remote-theme"); if (t === "dark" || t === "light") document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
 <style>
 :root { --bg:#fafafa; --fg:#111; --sub:#666; --line:#ddd; --accent:#d9381e; --card:#fff; }
-@media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --sub:#aaa; --line:#333; --card:#1b1b1b; } }
+:root[data-theme="dark"] { --bg:#111; --fg:#eee; --sub:#aaa; --line:#333; --card:#1b1b1b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --bg:#111; --fg:#eee; --sub:#aaa; --line:#333; --card:#1b1b1b; } }
 * { box-sizing: border-box; }
 body { margin:0; padding:16px; padding-top:max(16px, env(safe-area-inset-top)); background:var(--bg); color:var(--fg);
        font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; }
-h1 { font-size:20px; margin:0 0 12px; letter-spacing:.02em; }
+.head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:0 0 12px; }
+h1 { font-size:20px; margin:0; letter-spacing:.02em; }
 h1 b { color:var(--accent); font-weight:700; }
+#theme { width:auto; margin:0; padding:8px 10px; font-size:13px; border:1px solid var(--line); border-radius:8px;
+         background:var(--card); color:var(--sub); }
 textarea { width:100%; min-height:96px; padding:12px; font-size:16px; border:1px solid var(--line);
            border-radius:10px; background:var(--card); color:var(--fg); resize:vertical; }
 button { width:100%; margin-top:8px; padding:14px; font-size:17px; border:0; border-radius:10px;
          background:var(--accent); color:#fff; }
 button:disabled { opacity:.5; }
+#stop { background:var(--card); color:var(--accent); border:2px solid var(--accent); font-weight:700; }
 #home { margin:4px 0 0; color:var(--sub); font-size:13px; }
 #msg { min-height:1.4em; margin:8px 0 0; color:var(--sub); font-size:14px; }
 .card { margin-top:16px; padding:12px; border:1px solid var(--line); border-radius:10px; background:var(--card); }
 .card h2 { font-size:14px; margin:0 0 6px; color:var(--sub); font-weight:600; }
 #title { font-size:16px; } #text { font-size:14px; color:var(--sub); margin-top:2px; }
+#current { font-size:14px; margin-top:8px; overflow-wrap:anywhere; }
+#queueBox { margin-top:8px; }
+#queueBox h3 { font-size:13px; margin:0 0 4px; color:var(--sub); font-weight:600; }
+#queue { margin:0; padding-left:20px; font-size:14px; }
+#queue li { overflow-wrap:anywhere; }
+#now { width:100%; margin-top:8px; border-radius:8px; display:block; }
+#nowCap { font-size:12px; color:var(--sub); margin-top:4px; }
 #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
 #grid a { display:block; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--line); }
 #grid img { width:100%; height:100%; object-fit:cover; display:block; }
 #empty { color:var(--sub); font-size:14px; }
+/* 絵を大きく見る画面。絵そのものにはフィルターをかけず、周りだけ暗くする */
+#viewer { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.94); color:#fff; display:flex; flex-direction:column;
+          padding-top:env(safe-area-inset-top); padding-bottom:env(safe-area-inset-bottom); }
+#viewer[hidden] { display:none; }
+#vbar { display:flex; align-items:center; gap:8px; padding:10px 12px; }
+#vbar button, #vbar a { width:auto; margin:0; padding:10px 14px; font-size:15px; border-radius:8px; background:#2c2c2e; color:#fff;
+                        text-decoration:none; border:0; }
+#vcount { flex:1; text-align:center; font-size:14px; color:#ccc; overflow-wrap:anywhere; }
+#vstage { flex:1; display:flex; align-items:center; justify-content:center; overflow:hidden; touch-action:none; }
+#vimg { max-width:100%; max-height:100%; object-fit:contain; transform-origin:center center; }
+#vnav { display:flex; gap:8px; padding:10px 12px; }
+#vnav button { flex:1; margin:0; padding:14px; font-size:16px; background:#2c2c2e; color:#fff; }
+#vnav button:disabled { opacity:.35; }
 </style>
 </head>
 <body>
-<h1><b>A</b>tel<b>I</b>er に頼む</h1>
+<div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><button id="theme" type="button">テーマ: 自動</button></div>
 <textarea id="ask" placeholder="描いてほしい絵を書きます（例: 海辺で麦わら帽子の女の子）"></textarea>
 <button id="go">描く</button>
-<p id="msg"></p>
+<button id="stop" hidden>止める</button>
+<p id="msg" aria-live="polite"></p>
 <p id="home" hidden>ホーム画面に入れると、アプリのように開けます（iPhone は Safari の共有から「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」）。</p>
-<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div></div>
-<div class="card"><h2>出来た絵（押すと元の大きさ）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
+<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div>
+<div id="current" hidden>今の頼み: <span id="currentText"></span></div>
+<div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
+<img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
+<div class="card"><h2>出来た絵（押すと大きく見られます）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
+<div id="viewer" hidden>
+<div id="vbar"><button id="vclose" type="button">← 一覧へ戻る</button><span id="vcount"></span><a id="vsave" href="#">保存</a></div>
+<div id="vstage"><img id="vimg" alt="出来た絵"></div>
+<div id="vnav"><button id="vprev" type="button">← 前の絵</button><button id="vnext" type="button">次の絵 →</button></div>
+</div>
 <script>
 const k = new URLSearchParams(location.search).get("k") || "";
 const q = "?k=" + encodeURIComponent(k);
-const go = document.getElementById("go"), msg = document.getElementById("msg");
-let shown = "";
+const go = document.getElementById("go"), msg = document.getElementById("msg"), stopBtn = document.getElementById("stop");
+let shown = "", busy = false;
 go.onclick = async () => {
-  const text = document.getElementById("ask").value.trim();
+  const ask = document.getElementById("ask");
+  const text = ask.value.trim();
   if (!text) { msg.textContent = "描いてほしい絵を書いてください"; return; }
   go.disabled = true; msg.textContent = "送っています";
   try {
     const r = await fetch("/ask" + q, {method:"POST", headers:{"Content-Type":"text/plain; charset=utf-8"}, body:text});
     msg.textContent = await r.text();
-  } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か確かめてください"; }
+    if (r.ok) ask.value = "";   // 届いたら欄を空にして、次の頼みをすぐ書けるようにする（届かなかったときは残す）
+  } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か、PC の AtelIer が起動しているか確かめてください"; }
   go.disabled = false; poll();
 };
+stopBtn.onclick = async () => {
+  stopBtn.disabled = true; msg.textContent = "止めています";
+  try {
+    const r = await fetch("/stop" + q, {method:"POST"});
+    msg.textContent = await r.text();
+  } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か確かめてください"; }
+  stopBtn.disabled = false; poll();
+};
+// ---- 出来た絵を大きく見る。開いた絵の番号（サーバー側の通し番号）を持ち、一覧の並びの中で前後へ動く ----
+let order = [], cur = -1;   // order は一覧の表示順（新しい順）の通し番号、cur は今見ている絵の通し番号
+const viewer = document.getElementById("viewer"), vimg = document.getElementById("vimg");
+let scale = 1, tx = 0, ty = 0;
+function applyZoom() { vimg.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")"; }
+function resetZoom() { scale = 1; tx = 0; ty = 0; applyZoom(); }   // 絵を替えたら・閉じたら倍率は戻す（次の絵と混同しない）
+function showCur() {
+  const pos = order.indexOf(cur);
+  vimg.src = "/image/" + cur + q;
+  document.getElementById("vcount").textContent = (pos + 1) + " / " + order.length;
+  document.getElementById("vsave").href = "/image/" + cur + q + "&dl=1";   // 明示の保存。サーバーが添付として返す
+  document.getElementById("vprev").disabled = pos <= 0;
+  document.getElementById("vnext").disabled = pos < 0 || pos >= order.length - 1;
+  resetZoom();
+}
+function openViewer(n) { cur = n; viewer.hidden = false; showCur(); }
+function closeViewer() { viewer.hidden = true; resetZoom(); }
+document.getElementById("vclose").onclick = closeViewer;
+document.getElementById("vprev").onclick = () => { const p = order.indexOf(cur); if (p > 0) { cur = order[p - 1]; showCur(); } };
+document.getElementById("vnext").onclick = () => { const p = order.indexOf(cur); if (p >= 0 && p < order.length - 1) { cur = order[p + 1]; showCur(); } };
+// 拡大縮小: 2 本指のピンチと、ダブルタップ（1 倍と 2.5 倍の切り替え）。拡大中は 1 本指でずらせる
+const stage = document.getElementById("vstage");
+const pointers = new Map();
+let pinchD = 0, lastTap = 0, downAt = null;
+stage.addEventListener("pointerdown", (e) => {
+  stage.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (pointers.size === 2) { const p = [...pointers.values()]; pinchD = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); }
+  downAt = {x: e.clientX, y: e.clientY};
+});
+stage.addEventListener("pointermove", (e) => {
+  if (!pointers.has(e.pointerId)) return;
+  const prev = pointers.get(e.pointerId);
+  pointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  if (pointers.size === 2 && pinchD > 0) {
+    const p = [...pointers.values()];
+    const d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+    scale = Math.min(4, Math.max(1, scale * d / pinchD)); pinchD = d; applyZoom();
+  } else if (pointers.size === 1 && scale > 1) {
+    tx += e.clientX - prev.x; ty += e.clientY - prev.y; applyZoom();
+  }
+});
+function pointerEnd(e) {
+  const wasPinch = pointers.size === 2;
+  pointers.delete(e.pointerId);
+  if (wasPinch) pinchD = 0;
+  if (pointers.size || wasPinch) return;
+  const now = Date.now();
+  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10) {
+    if (now - lastTap < 300) {   // ダブルタップ
+      if (scale > 1) resetZoom(); else { scale = 2.5; tx = 0; ty = 0; applyZoom(); }
+      lastTap = 0;
+    } else lastTap = now;
+  }
+  downAt = null;
+}
+stage.addEventListener("pointerup", pointerEnd);
+stage.addEventListener("pointercancel", pointerEnd);
+stage.addEventListener("wheel", (e) => { e.preventDefault(); scale = Math.min(4, Math.max(1, scale * (e.deltaY < 0 ? 1.1 : 0.9))); applyZoom(); }, {passive: false});
+// ---- テーマの手動切り替え（自動 → ダーク → ライト）。選んだら端末に覚える ----
+const themeBtn = document.getElementById("theme");
+const THEME_LABEL = {auto: "テーマ: 自動", dark: "テーマ: ダーク", light: "テーマ: ライト"};
+function themeNow() { try { return localStorage.getItem("atelier-remote-theme") || "auto"; } catch (e) { return "auto"; } }
+function themeApply() {
+  const t = themeNow();
+  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  themeBtn.textContent = THEME_LABEL[t];
+}
+themeBtn.onclick = () => {
+  const next = {auto: "dark", dark: "light", light: "auto"}[themeNow()];
+  try { localStorage.setItem("atelier-remote-theme", next); } catch (e) {}
+  themeApply();
+};
+themeApply();
+// ---- 進み具合の取り直し ----
 async function poll() {
   try {
     const s = await (await fetch("/status" + q)).json();
-    document.getElementById("title").textContent = s.title || (s.busy ? "描いています" : "待っています");
+    busy = !!s.busy;
+    document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
-    go.disabled = s.busy;
-    go.textContent = s.busy ? "描いている途中です" : "描く";   // 押せない理由をボタンに出す（薄いだけでは分からない）
+    go.textContent = busy ? "並べて頼む" : "描く";   // 描いている間も、次の頼みを並べておける
+    stopBtn.hidden = !busy && !(s.queue && s.queue.length);
+    const curBox = document.getElementById("current");
+    curBox.hidden = !(busy && s.current);
+    if (busy && s.current) document.getElementById("currentText").textContent = s.current;
+    const qBox = document.getElementById("queueBox"), qList = document.getElementById("queue");
+    const queue = s.queue || [];
+    qBox.hidden = !queue.length;
+    qList.innerHTML = "";
+    for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
+    const nowImg = document.getElementById("now"), nowCap = document.getElementById("nowCap");
+    if (busy && s.now) {   // 描いている最中の絵そのもの（PC 側の記録の最新のコマ）
+      nowImg.hidden = false; nowCap.hidden = false;
+      nowImg.src = "/now" + q + "&t=" + Date.now();
+    } else { nowImg.hidden = true; nowCap.hidden = true; }
     const key = s.names.join("|");
     if (key !== shown) {
       shown = key;
+      order = [];
       const grid = document.getElementById("grid"); grid.innerHTML = "";
       for (let i = s.names.length - 1; i >= 0; i--) {
-        const a = document.createElement("a"); a.href = "/image/" + i + q; a.target = "_blank";
+        order.push(i);
+        const a = document.createElement("a"); a.href = "/image/" + i + q;
+        a.onclick = (ev) => { ev.preventDefault(); openViewer(i); };
         const img = document.createElement("img"); img.src = a.href; img.alt = s.names[i]; img.loading = "lazy";
         a.appendChild(img); grid.appendChild(a);
       }
       document.getElementById("empty").style.display = s.names.length ? "none" : "block";
+      if (!viewer.hidden && cur >= 0) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない）
     }
-  } catch (e) { document.getElementById("title").textContent = "PC の AtelIer に届きません"; }
+  } catch (e) {
+    document.getElementById("title").textContent = "PC の AtelIer に届きません";
+    document.getElementById("text").textContent = "同じ Wi-Fi か、PC の AtelIer で「スマホから頼む」が入っているか確かめてください";
+  }
 }
 // ホーム画面から開いたとき（全画面）は、入れ方の案内を出さない
 document.getElementById("home").hidden = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;

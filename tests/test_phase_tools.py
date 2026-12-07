@@ -183,7 +183,7 @@ class ToolTagTest(unittest.TestCase):
             want_keys = {"phase", "no", "need", "total", "layer", "tool"}
             if info["layer"] in ("ラフ画", "アタリ"):
                 want_keys.add("strokes")
-            self.assertEqual(set(info), want_keys)
+            self.assertEqual(set(info), want_keys | ({"keep_ink"} if info["layer"] == "塗り" else set()))
 
     def test_requested_medium_wins_for_line_phases(self):
         """頼みに画材の指定があれば、線の工程の tool はその画材。色の工程は筆のまま"""
@@ -247,23 +247,14 @@ class PhaseNoticeAndLayerTest(unittest.TestCase):
 
 
 class ProgressToolTest(unittest.TestCase):
-    """模型の拡散の途中の絵（印の無い絵）にも、今描いている工程の画材を付ける。前は付けなかったので、
-    窓は線画を描いている間に細いペンではなく既定のペンと筆の筆を出していた"""
-
-    def progress(self, prompt):
+    def test_ink_only_publishes_accepted_phase_pictures(self):
         shown = []
         with TemporaryDirectory() as d:
-            phases.draw(Painter(), prompt, 7, (64, 96), Path(d) / "k", checks=Clean,
-                        on_preview=lambda im: shown.append(im) if phases.PHASE_TAG not in im.info else None)
-        return shown
-
-    def test_progress_pictures_carry_the_phase_tool(self):
-        got = self.progress(P)
-        self.assertTrue(got, "途中の絵が渡っていない")   # 偽の描き手は線画の描き重ね（base あり）で途中の絵を渡す
-        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"pen", "gpen"})   # 線画は細いペン、清書は G ペン
-        got = self.progress(f"{P}, 水彩")
-        self.assertTrue(got)
-        self.assertEqual({im.info.get(phases.TOOL_TAG) for im in got}, {"watercolor"})
+            phases.draw(Painter(), P, 7, (64, 96), Path(d) / "k", checks=Clean, on_preview=shown.append)
+        self.assertFalse(any(im.info.get(phases.TOOL_TAG) in ("pen", "gpen") for im in shown))
+        tags = [im.info.get(phases.PHASE_TAG, {}) for im in shown]
+        self.assertIn(("線画", "pen"), [(t.get("layer"), t.get("tool")) for t in tags])
+        self.assertIn(("清書", "gpen"), [(t.get("layer"), t.get("tool")) for t in tags])
 
 
 class LineArtNoticeTest(unittest.TestCase):
@@ -312,16 +303,14 @@ class ReviewFindingsTest(unittest.TestCase):
         _got, pp, _s, _said = run(f"{P}, 鉛筆")
         self.assertEqual([c[:1] + (c[1].replace("色鉛筆", "鉛筆"),) + c[2:] for c in brief(cp.rec)], brief(pp.rec))
 
-    def test_pen_progress_pictures_have_no_color(self):
-        """線画・清書（細いペン・G ペン）の途中の絵は、工程の絵と同じく色の無い線にそろえて渡す。前は拡散の途中の
-        色の付いた人物を細いペンの筆で描き込んでいた。画材の指定（水彩）のある回は色を残す（指定が勝つ）"""
-        def colored(prompt):
-            got = ProgressToolTest.progress(None, prompt)
-            self.assertTrue(got)
-            return max(int(((a.max(axis=2) - a.min(axis=2)) > 15).sum())
-                       for a in (np.asarray(im.convert("RGB"), np.int16) for im in got))
-        self.assertEqual(colored(P), 0)
-        self.assertGreater(colored(f"{P}, 水彩"), 0)
+    def test_accepted_pen_pictures_have_no_color(self):
+        """細いペンと G ペンで採用した線画と清書は、紙と線にそろえる。"""
+        _got, _painter, shown, _said = run(P)
+        ink = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] in ("線画", "清書")]
+        self.assertTrue(ink)
+        for im in ink:
+            a = np.asarray(im.convert("RGB"), np.int16)
+            self.assertEqual(int(((a.max(axis=2) - a.min(axis=2)) > 15).sum()), 0)
 
     def test_atari_tag_counts_its_own_picture(self):
         """アタリの色鉛筆の線の印の total は、アタリの絵を数えたあとの累計（前はラフ画の累計のまま渡していた）"""

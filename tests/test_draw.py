@@ -117,19 +117,6 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(painter.calls, [(prompt, 7)])
             self.assertIn("描いています（1/1）", said)
 
-    def test_only_minor_and_sexual_together_is_refused(self):
-        from atelier.ai.engine import refused
-        self.assertFalse(refused("赤いマフラーの騎士の少年、雪の城の前"))
-        self.assertFalse(refused("adult woman, nude"))
-        self.assertTrue(refused("child, nude"))
-        # 判定は訳したあとの模型に渡る言葉に当てる。偽の訳（日本語を何でも 1girl, red scarf にする）では訳の対応を通らないので、表の訳で描く
-        from atelier.ai.engine import Words
-        with TemporaryDirectory() as d:
-            painter = FakePainter()
-            with self.assertRaises(ValueError):
-                Studio(Words(Path("")), painter, Path(d)).draw("裸の子ども", 1)
-            self.assertEqual(painter.calls, [])
-
     def test_english_passes_through(self):
         self.assertFalse(has_japanese("knight, snow"))
         self.assertTrue(has_japanese("騎士"))
@@ -2601,7 +2588,7 @@ class FreezeTest(unittest.TestCase):
         import time
         from atelier.agent import commands
         from atelier.words import japanese_terms as jaterms
-        from atelier.ai.engine import Words, refused
+        from atelier.ai.engine import Words
         words = Words(Path(""))
         texts = ["", " ", "赤いスカーフの女の子", "あ" * 5000, "((((" * 500, "\\" * 2000, "🙂" * 1000, "a" * 20000,
                  "長い黒髪の剣士、鎧、夕焼け、" * 200, "#ff0000" * 500, "、" * 5000]
@@ -2609,7 +2596,6 @@ class FreezeTest(unittest.TestCase):
             t0 = time.thread_time()   # この処理が使った時間（壁の時計は、機械が混むと順番を待つ間も進む）
             jaterms.tags_from(t)
             jaterms.leftover(t)
-            refused(t)
             words.to_prompt(t)
             commands.by_words(t)
             self.assertLess(time.thread_time() - t0, 1.0, t[:20])

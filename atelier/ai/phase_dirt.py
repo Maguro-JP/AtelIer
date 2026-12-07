@@ -159,7 +159,7 @@ def _measured(image, memo):
 
 
 def admit(before, after, ref=None, skip=(), memo=None):
-    """門: 後の絵が前の絵より汚ければ前の絵を返す。返すのは (採る絵, 汚れが増えた項目の一覧, 測った数字)。
+    """門: 後の絵が前より汚いか測れなければ、前の絵を返す。返すのは (採る絵, 見送る理由, 測った数字)。
     ref は比べる相手を替えるときに渡す（線の絵に初めて色を塗るときは、同じ構図の色の絵と比べる）。
     比べる相手が無い・大きさが違う・小さすぎる（SIDE_LEAST）・種類が違う（線の絵と色の絵）ときは、比べずに後の絵を通す"""
     if after is None or after is before:
@@ -169,8 +169,13 @@ def admit(before, after, ref=None, skip=(), memo=None):
         return after, [], {}
     try:
         db, da = _measured(base, memo), _measured(after, memo)
-    except Exception:   # noqa: BLE001  測れない絵は比べられない。門で描くのを止めない
-        return after, [], {}
+    except Exception as error:   # noqa: BLE001  検品できなかった候補は次の工程に渡さない。
+        from atelier.ai.engine import Stopped
+        from atelier.files import pause_keep
+
+        if isinstance(error, Stopped) or pause_keep.is_pause(error):
+            raise
+        return before, [f"汚れを検品できませんでした（{type(error).__name__}）"], {"unreadable": True}
     if not comparable(db, da):
         return after, [], {"before": db, "after": da}
     why = worse(db, da, skip)

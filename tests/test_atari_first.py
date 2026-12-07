@@ -384,7 +384,7 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        atari = next(m for m in said if "をそのままアタリにします" in m)
+        atari = next(m for m in said if "の構図に合わせてアタリを引きます" in m)
         self.assertIn("種 5）", atari)
 
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
@@ -455,6 +455,20 @@ class LaterPhaseShapeTest(unittest.TestCase):
         self.assertTrue(any(g["where"] == "「下塗り」の出口（形・数）" for g in kept["gate"]), kept["gate"])
         self.assertNotEqual(got["image"].convert("RGB").getpixel((0, 0)), MARK)   # 崩した出力は採っていない
         self.assertFalse([m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "手"])
+
+    def test_new_missing_item_cannot_be_offset_by_another_item(self):
+        class C(base_checks(lambda _im: dict(CLEAN_HAND))):
+            @staticmethod
+            def request(image, prompt):
+                marked = image.convert("RGB").getpixel((0, 0)) == MARK
+                return {"readable": True, "missing": ["red scarf" if marked else "blue hat"],
+                        "extra": [], "people": [], "body": []}
+
+        with mock.patch.object(phases, "THUMB_SHAPE", False):
+            got, _said, kept = run(self._marking_painter(), C)
+        self.assertTrue(any(g["where"] == "「下塗り」の出口（形・数）" and
+                            any("red scarf" in reason for reason in g["why"]) for g in kept["gate"]))
+        self.assertNotEqual(got["image"].getpixel((0, 0)), MARK)
 
     @staticmethod
     def _unasked_on_mark(word, judged, hands=lambda _im: dict(CLEAN_HAND)):

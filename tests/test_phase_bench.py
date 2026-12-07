@@ -54,5 +54,26 @@ class ShownTest(unittest.TestCase):
         self.assertIsNotNone(shown["first_minutes"])
 
 
+class DrawStatusTest(unittest.TestCase):
+    def test_fast_bench_marks_saved_picture_as_unverified_and_reports_missing_images(self):
+        from atelier.ai import phases
+        from atelier.bench import phase_bench
+
+        image = Image.new("RGB", (16, 16), "white")
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return image
+
+        recorded = {"image": image, "phases": [{"phase": "影", "image": None}],
+                    "history": [], "left": [], "checked": True, "complete": True}
+        with TemporaryDirectory() as directory, mock.patch.object(phases, "draw", return_value=recorded):
+            report = phase_bench.run_draws(Path(directory), Painter(), "scenery", 41, image.size)
+        self.assertFalse(report["checked"])
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["phases_without_image"], ["影"])
+        self.assertEqual(report["rows"][0]["phase"], "最後に保存した絵（完成未確認）")
+
+
 if __name__ == "__main__":
     unittest.main()

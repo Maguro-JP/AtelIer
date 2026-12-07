@@ -16,7 +16,7 @@ AI モード・Select モード・加工・修正の結果は通さず、置い�
 
 画面に出す絵は、人が描くときと同じ筆（atelier/paint/brush.py の stamp。Canvas.draw_stroke が通る経路と同じ関数）で
 1 筆ずつ描く。筆が作る濃さの型（点の連なり、縁の柔らかさ、間隔、筆圧での太さと濃さ、入り抜き）を、描き上がった絵を
-のぞかせる窓として使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
+筆が通った部分だけをキャンバスに表示するために使う。筆の質を上げれば、見せ方もそのまま良くなる。見せるためだけの型（計算の升を引き伸ばした
 段々の型）で出すと、縁が 3〜4 画素の階段になり、カクカクして見えた。筆が通り終えた所に残った差は、その筆を
 上げたときに埋める（Plan の時刻の表）。
 
@@ -208,7 +208,8 @@ def _sweep(ys, xs, r, cur):
     e2 = np.array([-e1[1], e1[0]])
     u, v = d @ e1, d @ e2
     lw = max(2.0, 1.6 * r)
-    amp, lam, ph = 0.2 * lw, 8.0 * lw, float(len(ys) % 7)
+    amp = min(0.2 * lw, 0.12 * (float(np.ptp(v)) + 1.0))
+    lam, ph = 8.0 * lw, float(len(ys) % 7)
 
     def wave(uu):
         return amp * np.sin(2 * np.pi * uu / lam + ph)
@@ -216,13 +217,15 @@ def _sweep(ys, xs, r, cur):
     vmin = float(vw.min())
     lane = np.floor((vw - vmin) / lw).astype(np.int64)
     gap = max(3.0, 1.5 * r)
-    runs = []   # [添字, 始まりの u, 終わりの u, 帯の番号]
+    runs = []   # [添字, 始まりの u, 終わりの u, 帯の番号, 帯の中心]
     for k in np.unique(lane):
         idx = np.nonzero(lane == k)[0]
         idx = idx[np.argsort(u[idx], kind="stable")]
         cuts = np.nonzero(np.diff(u[idx]) > gap)[0] + 1
         for part in np.split(idx, cuts):
-            runs.append([part, float(u[part[0]]), float(u[part[-1]]), int(k)])
+            # 細い面や端の帯では、帯の実際の幅の中央に筆を寄せる。
+            center = 0.5 * (float(vw[part].min()) + float(vw[part].max()))
+            runs.append([part, float(u[part[0]]), float(u[part[-1]]), int(k), center])
     # 帯の端のかけら（数画素）は 1 本のストロークにせず、一番近い区間の筆で一緒に塗る
     tiny_px = max(4.0, 0.3 * lw * lw)
     big = [q for q in runs if len(q[0]) >= tiny_px] or [max(runs, key=lambda q: len(q[0]))]
@@ -234,9 +237,9 @@ def _sweep(ys, xs, r, cur):
         best[0] = np.concatenate([best[0], q[0]])
     runs = big
 
-    def point(uu, k):
-        return m + uu * e1 + (vmin + (k + 0.5) * lw - wave(uu)) * e2
-    ends = [(point(q[1], q[3]), point(q[2], q[3])) for q in runs]
+    def point(uu, center):
+        return m + uu * e1 + (center - wave(uu)) * e2
+    ends = [(point(q[1], q[4]), point(q[2], q[4])) for q in runs]
     left = set(range(len(runs)))
     pos_now = np.array([float(cur[0]), float(cur[1])])
     last = None
@@ -246,16 +249,16 @@ def _sweep(ys, xs, r, cur):
             return min(float(np.hypot(*(ends[i][0] - pos_now))), float(np.hypot(*(ends[i][1] - pos_now))))
         cand = []
         if last is not None:
-            a0, a1, k0 = runs[last][1], runs[last][2], runs[last][3]
+            a0, a1, k0 = runs[last][1:4]
             cand = [i for i in left if abs(runs[i][3] - k0) == 1 and min(a1, runs[i][2]) - max(a0, runs[i][1]) > 0]
         i = min(cand or left, key=near)
         left.discard(i)
-        idx, a, b, k = runs[i]
+        idx, a, b, _k, center = runs[i]
         if np.hypot(*(ends[i][1] - pos_now)) < np.hypot(*(ends[i][0] - pos_now)):
             a, b = b, a
         n = max(1, int(abs(b - a) / max(2.0, r / 2)))
         us = np.linspace(a, b, n + 1)
-        pp = np.stack([point(x, k) for x in us])
+        pp = np.stack([point(x, center) for x in us])
         cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pp, axis=0).T))])
         L = max(1.0, float(cum[-1]))
         uo = np.clip(u[idx], min(a, b), max(a, b))
@@ -385,9 +388,19 @@ class Plan:
             near_new = distance_transform_edt(~ridge_a) <= self._match_radius
             moved = near_new & ndimage.binary_dilation(ridge_b, iterations=2)
         self._replaced = brighter & moved
-        erase = brighter & ~moved
+        # 明るい別の色を重ねるのは色塗り。消すのは、紙や周りに残っている色が現れた所。
+        # 明るさだけで選ぶと、塗り直す隣の色もまとめて消しゴムで描いてしまう。
+        exposed = sketch & (chroma < 24) & ((self.B.max(axis=2) - self.B.min(axis=2)) < 24)
+        soft_exposed = exposed
+        unchanged = absd <= DIFF_MIN
+        if (brighter & ~exposed).any() and unchanged.any():
+            iy, ix = distance_transform_edt(~unchanged, return_distances=False, return_indices=True)
+            color_diff = np.abs(self.A - self.A[iy, ix]).max(axis=2)
+            exposed |= color_diff <= DIFF_MIN
+            soft_exposed = exposed | (color_diff <= STROKE_MIN)
+        erase = brighter & ~moved & exposed
         # 消し跡のすぐ縁の少しだけ明るくなった所（ぼけた縁）も、同じ消しゴムのストロークで消す
-        erase = erase | (self.diff & (lum_a > lum_b) & ~moved & ndimage.binary_dilation(erase, iterations=3))
+        erase |= self.diff & ~brighter & (lum_a > lum_b) & ~moved & soft_exposed & ndimage.binary_dilation(erase, iterations=3)
         # 線: 尾根で、変わった所。つながりごとに見て、前と同じ所で濃さもほぼ同じ線（色だけ変わった線）はなぞらない。
         # 薄いアタリを濃い線で引き直した所は、なぞる（清書）
         # 画素ごとに「前と同じ所」を外すと線が切れ切れになり、点々（ブツブツ）で描かれた
@@ -971,6 +984,8 @@ class Player:
         self.on_drawn = None
         self.mark = None
         self._start_mark = None
+        self._start_replay = None
+        self._replay = None
         self._tool_brushes: dict = {}
 
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
@@ -1014,26 +1029,26 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None, mark=None):
+             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
         見せている途中なら、今の移りを最後まで描き切ってから、続けてこの絵を見せる（筆を飛ばさない）。
         mark を付けると、この移りを描き終えたときに on_drawn(after, mark) を呼ぶ"""
         if self.active():
-            if self.keep and not keep and not self._pending:
+            if self.keep and not keep and not self._pending and not ordered:
                 # 途中の絵（拡散の途中のノイズの多い絵）の運びは、ノイズの量で何十秒にも延びる。描き切るまで待つと、
                 # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
                 # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。
                 # 画材と印も渡す（渡さないと、打ち切って始めた工程の絵だけ既定の筆になり、縮小図にも出なかった）
-                self._start_tool, self._start_mark = tool, mark
+                self._start_tool, self._start_mark, self._start_replay = tool, mark, replay
                 self._start(self.final, after, keep)
                 return
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep, tool, mark))
+            self._pending.append((after, keep, tool, mark, replay))
             return
-        self._start_tool, self._start_mark = tool, mark
+        self._start_tool, self._start_mark, self._start_replay = tool, mark, replay
         self._start(before, after, keep)
 
     def style(self) -> ToolStyle | None:
@@ -1045,6 +1060,7 @@ class Player:
         tok = self.token
         self.tool, self._start_tool = self._start_tool, None
         self.mark, self._start_mark = self._start_mark, None
+        self._replay, self._start_replay = self._start_replay, None
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
         self.final = after
@@ -1052,6 +1068,11 @@ class Player:
         self.shown = None
         self.plan, self._art = None, None
         self._tip(None)
+        if self._replay is not None:
+            self.failed = ""
+            self._overlay(self._replay.paper)
+            self.timer.start()
+            return
         # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
         self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
 
@@ -1077,18 +1098,24 @@ class Player:
         self.timer.start()
 
     def _tick(self):
+        if self._replay is not None:
+            try:
+                frame, tip = self._replay.frame()
+                self._overlay(frame)
+                self._tip(tip)
+            except StopIteration:
+                self._advance()
+            except Exception as e:  # noqa: BLE001  置いた絵は残す
+                self._fail(f"{type(e).__name__}: {e}")
+                self._advance()
+            return
         if self.t < 0:
             if not self.queue:
                 return
             tok, plan, why = self.queue.pop()
             if tok != self.token:
                 return
-            self.failed = why
-            if why and callable(self.on_fail):
-                try:
-                    self.on_fail(why)   # 絵はもう置いてある。見せられなかったことだけを知らせる
-                except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
-                    pass
+            self._fail(why)
             if plan is None or plan.empty():
                 self._advance()
                 return
@@ -1347,11 +1374,19 @@ class Player:
             return True
         return True
 
+    def _fail(self, why):
+        self.failed = why
+        if why and callable(self.on_fail):
+            try:
+                self.on_fail(why)
+            except Exception:  # noqa: BLE001  知らせの失敗で見せ方を止めない
+                pass
+
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
             self._drawn()
-            after, keep, self._start_tool, self._start_mark = self._pending.popleft()
+            after, keep, self._start_tool, self._start_mark, self._start_replay = self._pending.popleft()
             self._start(self.final, after, keep)
         else:
             self.finish()
@@ -1375,6 +1410,7 @@ class Player:
         self.timer.stop()
         self.token += 1
         self.plan = None
+        self._replay = None
         self._art = None
         self._tip(None)
         if self.final is not None and self.keep:

@@ -189,6 +189,7 @@ class ProModeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
+        self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
@@ -346,6 +347,7 @@ class ProStopAndResumeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
+        self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]

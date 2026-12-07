@@ -2,12 +2,7 @@
 描いている途中の画面に出さない。工程ごとに確かめる窓（ask_phase）も、進みのポップアップも同じ。
 最初に見せる絵はラフ画（土台から抜いた鉛筆の線）で、白い紙から筆で描き込む（2026-12-05 に「線画から見せる」を置き換えた）。
 
-- ask_phase: 目的（描かない工程。渡るのは土台）は絵を出さず、文だけで選ぶ。ラフ画・アタリ・線画から先は絵を出す
-  （v0.1.0〜v0.1.82 はアタリも出していた）。アタリは Pro のレイヤーの形（薄いラフ画の上に色鉛筆の線）で見せ、
-  鉛筆の下描きを白い紙ごと重ねて下のレイヤーを隠さない
-- show_phase_work: 工程の絵を進みのポップアップに、筆がその工程を描き終えるまで出さない（前はそのまま出していて、
-  キャンバスで筆が描いている途中に、隅の小さい絵で出来上がった工程の絵が先に見えた）。描き終えたら出す
-  （v0.1.23〜v0.1.82 は工程の絵を出していた）。Pro モードの回でない移りの絵は出さない
+- 目的の絵は表示しない。ラフ画・アタリ・線画から先はキャンバスに表示し、進捗や工程確認にサムネイルを出さない。
 - 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物はラフ画の工程の絵で（次は描けたアタリの線）、その筆の運びは白い紙から始まり、
   序盤のフレームは土台の絵に似ていない（描き始めに完成に近い絵がチラつかない）。色の付いた土台そのものは渡らない
 """
@@ -74,7 +69,7 @@ class FakeBox:
 
 
 class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
-    """工程ごとに確かめる窓: 目的の絵は出さない。ラフ画・アタリ・線画から先は出す（アタリはレイヤーの形で）"""
+    """工程ごとに確かめる窓: 目的の絵は出さない。ラフ画・アタリ・線画から先はキャンバスで見る"""
 
     def _window(self, d):
         from tests.test_works import window
@@ -103,8 +98,8 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.deleteLater()
 
     def test_atari_is_shown_on_its_layer(self):
-        """描けたアタリの線（色鉛筆）がアタリのレイヤーにある回: 確かめる窓に、レイヤーの形の絵（薄いラフ画の上に色の線）を出す。
-        キャンバスには白い紙ごとの鉛筆の下描きを重ねない（ラフ画とアタリのレイヤーがそのまま見える）"""
+        """描けたアタリの線（色鉛筆）がアタリのレイヤーにある回。
+        キャンバスには白い紙ごとの鉛筆の下描きを重ねず、ラフ画とアタリのレイヤーが見える"""
         from atelier.ai.phases import PHASE_TAG
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
         from tests.test_uifix import spin
@@ -127,11 +122,11 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 ImageDraw.Draw(draft).ellipse([15, 20, 49, 60], outline=(60, 60, 60), width=2)
                 w.canvas.show_overlay(None)
                 box = self._ask(w, 2, "アタリ", draft)
-                self.assertFalse(box.pixmap is None or box.pixmap.isNull(), "「アタリ」の絵が確かめる窓に出ない")
-                shown = qimage_to_pil(box.pixmap.toImage()).convert("RGB")
+                self.assertIsNone(box.pixmap)
+                shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
                 px = np.asarray(shown.resize((64, 96)), np.int16)
                 red = (px[..., 0] - px[..., 1] > 80)
-                self.assertGreater(int(red.sum()), 30, "確かめる窓の絵に、アタリの色鉛筆の線が無い")
+                self.assertGreater(int(red.sum()), 30, "キャンバスにアタリの色鉛筆の線が無い")
                 overlay = getattr(w.canvas, "overlay", None)
                 self.assertTrue(overlay is None or not overlay.isVisible(), "白い紙ごとの絵をキャンバスに重ねた（下のレイヤーが隠れる）")
             finally:
@@ -142,8 +137,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.deleteLater()
 
     def test_atari_without_layer_keeps_the_canvas_below(self):
-        """アタリのレイヤーが無い回（前の版の途中保存から続けた回など）: 渡った絵を線だけにして今のキャンバスの上に重ねる。
-        白い紙で下の絵を隠さない"""
+        """色鉛筆のアタリが無い回は、検品用の下描きでキャンバスを覆わない。"""
         from atelier.app.window.image_convert import qimage_to_pil
         from PySide6.QtGui import QColor
         with TemporaryDirectory() as d:
@@ -155,10 +149,9 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 ImageDraw.Draw(draft).line([5, 48, 59, 48], fill=(220, 30, 30), width=3)
                 w.canvas.show_overlay(None)
                 box = self._ask(w, 2, "アタリ", draft)
-                self.assertFalse(box.pixmap is None or box.pixmap.isNull(), "「アタリ」の絵が確かめる窓に出ない")
-                overlay = w.canvas.overlay
-                self.assertTrue(overlay.isVisible(), "「アタリ」の絵がキャンバスに出ない")
-                over = np.asarray(qimage_to_pil(overlay.pixmap().toImage()).convert("RGB"), np.int16)
+                self.assertIsNone(box.pixmap)
+                self.assertFalse(w.canvas.overlay.isVisible())
+                over = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
                 corner = over[2, 2]
                 self.assertLess(int(abs(corner - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {corner}）")
             finally:
@@ -194,7 +187,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.canvas.rebuild()
                 w.canvas.show_overlay(None)
                 box = self._ask(w, 1, "ラフ画", colored())
-                self.assertFalse(box.pixmap is None or box.pixmap.isNull(), "「ラフ画」の絵が確かめる窓に出ない")
+                self.assertIsNone(box.pixmap)
                 overlay = w.canvas.overlay
                 self.assertTrue(overlay.isVisible(), "「ラフ画」の絵がキャンバスに出ない")
                 over = qimage_to_pil(overlay.pixmap().toImage()).convert("RGB")
@@ -214,10 +207,11 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 self.assertIn("ラフ画", [l.name for l in w.canvas.layers], "この試験の前提: ラフ画のレイヤーが無い")
                 w.canvas.show_overlay(None)
                 box = self._ask(w, 1, "ラフ画", colored())
+                self.assertIsNone(box.pixmap)
                 overlay = getattr(w.canvas, "overlay", None)
                 self.assertTrue(overlay is None or not overlay.isVisible(), "ラフ画のレイヤーがあるのに、渡った絵をキャンバスに重ねた")
-                shown = qimage_to_pil(box.pixmap.toImage()).convert("RGB")
-                self.assertLess(saturated(shown), 10, "確かめる窓のラフ画に色が残っている（鉛筆のレイヤーの見え方でない）")
+                shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
+                self.assertLess(saturated(shown), 10, "キャンバスのラフ画に色が残っている（鉛筆のレイヤーの見え方でない）")
             finally:
                 pl = getattr(w, "_phase_player", None)
                 if pl is not None:
@@ -236,72 +230,56 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                     box = self._ask(w, i, name, img)
                     overlay = getattr(w.canvas, "overlay", None)
                     self.assertTrue(overlay is not None and overlay.isVisible(), f"「{name}」の絵がキャンバスに出ない")
-                    self.assertFalse(box.pixmap is None or box.pixmap.isNull(), f"「{name}」の絵が確かめる窓に出ない")
+                    self.assertIsNone(box.pixmap)
             finally:
                 w.canvas.show_overlay(None)
                 w.hide()
                 w.deleteLater()
 
 
-class PhaseWorkPopupTest(unittest.TestCase):
-    """工程の絵が届いたとき、進みのポップアップには筆がその工程を描き終えてから出す（描いている途中に出来上がりを先に見せない）"""
-
-    def _send(self, w, color, phase="線画"):
-        from atelier.ai.phases import PHASE_TAG
-        img = Image.new("RGB", (64, 96), "white")
-        ImageDraw.Draw(img).rectangle([8, 8, 56, 88], outline=color, width=4)
-        tag = {"phase": phase, "no": 4, "need": 30, "total": 1, "layer": phase}
-        img.info[PHASE_TAG] = tag
-        w.show_phase_work(img, tag)
-
-    def _thumb(self, w):
-        pm = w.progress_popup.thumb.pixmap()
-        return None if pm is None or pm.isNull() else pm
-
-    def test_stage_image_in_popup_only_after_the_brush(self):
-        from atelier.app.window.image_convert import qimage_to_pil
-        from tests.test_uifix import spin
-        from tests.test_works import window
+    def test_clean_confirmation_uses_the_canvas_layers(self):
         with TemporaryDirectory() as d:
-            w = window(d)
+            w = self._window(d)
             try:
-                self._send(w, (30, 120, 60))
-                spin()
-                player = w._phase_player
-                if player.active():   # 筆が描いている間は、出来上がった工程の絵を隅に出さない
-                    self.assertIsNone(self._thumb(w), "筆が描き終える前に工程の絵が進みのポップアップに出た")
-                player.finish()
-                spin()
-                pm = self._thumb(w)
-                self.assertIsNotNone(pm, "筆が描き終えたのに、工程の絵が進みのポップアップに出ない")
-                got = np.asarray(qimage_to_pil(pm.toImage()).convert("RGB"), np.int16)
-                green = (got[..., 1] - got[..., 0] > 40)
-                self.assertTrue(green.any(), "進みのポップアップの絵が、描いた工程の絵（緑の線）ではない")
+                w.canvas.new_canvas(64, 96)
+                clean = Image.new("RGB", (64, 96), "white")
+                ImageDraw.Draw(clean).line((8, 12, 54, 82), fill="black", width=3)
+                w.show_phase_work(clean, {"phase": "清書"})
+                w._phase_player.finish()
+                self._ask(w, 4, "清書", Image.new("RGB", (64, 96), "blue"))
+                self.assertFalse(w.canvas.overlay.isVisible())
+                self.assertEqual(w.canvas.flatten().pixelColor(2, 2).name(), "#ffffff")
             finally:
-                pl = getattr(w, "_phase_player", None)
-                if pl is not None:
-                    pl.finish()
+                w._reveal_end()
                 w.hide()
                 w.deleteLater()
-                spin()
 
-    def test_old_run_brush_does_not_fill_a_new_run_popup(self):
-        """前の Pro の回の筆を、次の回（AI モードなど）が見せ終えさせても、前の回の工程の絵を新しい回のポップアップに出さない"""
+    def test_rough_keeps_drawing_during_confirmation_without_thumbnail(self):
+        from PySide6.QtWidgets import QLabel
+        from atelier.paint import stroke_render
         from tests.test_uifix import spin
-        from tests.test_works import window
         with TemporaryDirectory() as d:
-            w = window(d)
+            w = self._window(d)
             try:
-                self._send(w, (30, 120, 60))
-                w._pro_reset()   # 次の回を始めた（_draw_now・_start_job・resume_paused が呼ぶ）
-                w.progress_popup._new_run()
-                w._reveal_end()   # AI モードの途中の絵を出す前に、前の回の筆を見せ終える
-                spin()
-                self.assertIsNone(self._thumb(w), "前の回の工程の絵が新しい回の進みのポップアップに出た")
+                w.canvas.new_canvas(64, 96)
+                strokes = [{"tool": "pencil", "color": (60, 60, 60), "width": 4.0, "what": "輪郭",
+                            "points": [(10, 12, 0.9), (56, 12, 0.9)]}]
+                rough = stroke_render.render(strokes, (64, 96))
+                w.show_phase_work(rough, {"phase": "ラフ画", "strokes": strokes})
+                player = w._phase_player
+                self.assertTrue(player.active())
+                box = self._ask(w, 1, "ラフ画", rough)
+                self.assertIsNone(box.pixmap)
+                self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
+                frame = w.canvas.overlay.pixmap().toImage()
+                self.assertEqual(frame.pixelColor(10, 12).red(), 255)
+                player._tick()
+                frame = w.canvas.overlay.pixmap().toImage()
+                self.assertLess(frame.pixelColor(10, 12).red(), 220)
+                player.finish()
+                self.assertLess(w.canvas.flatten().pixelColor(50, 12).red(), 220)
             finally:
-                pl = getattr(w, "_phase_player", None)
-                if pl is not None:
-                    pl.finish()
+                w._reveal_end()
                 w.hide()
                 w.deleteLater()
                 spin()

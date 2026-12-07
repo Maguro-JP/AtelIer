@@ -223,9 +223,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download --repo $env:GITHUB_REPOSITORY --pattern '*Setup*.exe' --output old-Setup.exe
-          gh release view --repo $env:GITHUB_REPOSITORY --json tagName -q .tagName
+          # タグだけ先に公開された版を飛ばし、実際に更新元として入れられる直近の版を使う。
+          $tags = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; contains("Setup") and endswith(".exe"))) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw '前の Release の一覧を読めませんでした' }
+          $tag = $tags | Select-Object -First 1
+          if (-not $tag) { throw 'Windows インストーラーのある前の Release が見つかりません' }
+          "更新元: $tag"
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern '*Setup*.exe' --output old-Setup.exe
+          if ($LASTEXITCODE -ne 0) { throw "前の Release ($tag) のインストーラーを取得できませんでした" }
           $p = Start-Process -FilePath .\old-Setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "前の Release ($tag) のインストールが失敗しました ($($p.ExitCode))" }
           "exit=$($p.ExitCode) 版=$(Get-Content 'C:\Program Files\AtelIer\VERSION')"
           Start-Process explorer.exe 'C:\Users\Public\Desktop\AtelIer.lnk'
           Start-Sleep 15
