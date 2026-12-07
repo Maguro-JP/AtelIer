@@ -1237,7 +1237,7 @@ class Player:
         p = 0.3 + 0.7 * math.sin(math.pi * min(1.0, max(0.0, u))) ** 0.6
         return round(p * 20) / 20
 
-    def stamp_path(self, target, kind: str, points, pressures, size: float, carry: float = 0.0, first: bool = True):
+    def stamp_path(self, target, kind: str, points, pressures, size: float, carry: float = 0.0, first: bool = True, *, color=None):
         """点の列を、本物の筆で target（QImage）に描く。Canvas.draw_stroke と同じ手順を通す:
         初めの点に 1 つ置き、点の間は同じ曲線（drawing_assist.curve_tangent・curve_points）でつなぎ、筆圧は前の区切りの
         終わりから次の値へなめらかに変えて、同じ関数（brush.stamp）で間隔をそろえて並べる。描いた四角と持ち越す距離を返す。
@@ -1246,7 +1246,8 @@ class Player:
         from PySide6.QtGui import QColor
         from atelier.paint import drawing_assist as assist
         from atelier.paint.brush import stamp
-        brush, dabs, ink = self._brush(kind), self._dabs(), QColor(0, 0, 0)
+        brush, dabs = self._brush(kind), self._dabs()
+        ink = color if color is not None else QColor(0, 0, 0)
         pts = [(float(x), float(y)) for x, y in points]
         dirty = QRectF()
         if not pts:
@@ -1298,13 +1299,14 @@ class Player:
         from bisect import bisect_right
 
         from PySide6.QtCore import QRect
-        from PySide6.QtGui import QPainter
+        from PySide6.QtGui import QColor, QPainter
 
         p, art = self.plan, self._art
         if art is None:
             self._begin_art()
             art = self._art
         h, w = p.A32.shape[:2]
+        paint_color = self.tool is not None and not self.keep
         # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
         n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
         ts = set(np.linspace(t0, t1, n + 1).tolist())
@@ -1335,7 +1337,15 @@ class Player:
             art["stroke"] = i
             span = max(a1 - a0, 1e-9)
             pr = [self._press((max(a0, ta) - a0) / span), self._press((min(a1, tb) - a0) / span)]
-            rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
+            if paint_color:
+                if first:
+                    x, y, _ = self.tip_at((a0 + a1) / 2) or pb
+                    rgb = p.A_full[min(h - 1, max(0, round(y))), min(w - 1, max(0, round(x)))]
+                    art["pigment"] = QColor(*map(int, rgb))
+                rect, art["carry"] = self.stamp_path(art["q_cover"], "fill", [pa[:2], pb[:2]], pr, size,
+                                                      art["carry"], first, color=art["pigment"])
+            else:
+                rect, art["carry"] = self.stamp_path(art["q_cover"], kind, [pa[:2], pb[:2]], pr, size, art["carry"], first)
             r = rect.toAlignedRect().intersected(bounds)
             if not r.isEmpty():
                 # 曲がった線の向こう側に穂先が重なっても、そこを通るまでは描かない。
@@ -1350,11 +1360,14 @@ class Player:
                 dirty = dirty.united(r)
         # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
         if not dirty.isEmpty():
-            piece = art["q_a"].copy(dirty)
-            q = QPainter(piece)
-            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-            q.drawImage(0, 0, art["q_cover"], dirty.x(), dirty.y(), dirty.width(), dirty.height())
-            q.end()
+            if paint_color:
+                piece = art["q_cover"].copy(dirty)
+            else:
+                piece = art["q_a"].copy(dirty)
+                q = QPainter(piece)
+                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                q.drawImage(0, 0, art["q_cover"], dirty.x(), dirty.y(), dirty.width(), dirty.height())
+                q.end()
             q = QPainter(art["q_shown"])
             q.setCompositionMode(QPainter.CompositionMode_Source)
             q.drawImage(dirty.topLeft(), art["q_b"], dirty)
@@ -1366,7 +1379,7 @@ class Player:
         last = bisect_right(p._stroke_starts, t1) - 1
         if done >= 0:
             last -= 1   # 今描いている筆は、まだ埋めない
-        if last >= 0:
+        if not paint_color and last >= 0:
             # 時刻の表は 32 ビットの小数なので、丸めの分（1e-6）だけ先まで取る（筆と筆の間は 1e-3 より長い）
             k = int(np.searchsorted(p.order_times, p.strokes[last][1] + 1e-6, side="right"))
             if k > art["settled"]:

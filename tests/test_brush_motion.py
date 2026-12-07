@@ -721,6 +721,33 @@ class PlacedResultRevealTest(unittest.TestCase):
             canvas.deleteLater()
             qapp.processEvents()
 
+    def test_pro_color_without_a_brush_mark_does_not_reveal_the_target(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QRectF
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        app()
+        canvas = Canvas()
+        self.addCleanup(canvas.deleteLater)
+        player = Player(canvas)
+        before = Image.new("RGB", (120, 120), "white")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle((35, 30, 85, 90), fill="#a73b31")
+        plan = Plan(before, after)
+        player.plan, player.seconds, player.tool = plan, plan.seconds, "brush"
+        calls = []
+
+        def no_ink(*args, **kwargs):
+            calls.append(kwargs["color"].name())
+            return QRectF(), 0.0
+
+        with patch.object(player, "stamp_path", side_effect=no_ink):
+            frame = player._paint(0.0, 1.0)
+        self.assertIn("#a73b31", calls)
+        self.assertEqual(frame.pixelColor(59, 59).name(), "#ffffff")
+
     def test_brush_radius_does_not_draw_outside_the_paper(self):
         from PySide6.QtCore import QPointF
 
