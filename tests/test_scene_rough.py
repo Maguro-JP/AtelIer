@@ -90,7 +90,7 @@ class SceneRoughTest(unittest.TestCase):
                 ImageDraw.Draw(pigment).rectangle((box[0], box[1], (box[0] + box[2]) // 2, box[3]), fill=light)
                 base.paste(pigment, mask=mask)
 
-                paths, masses = scene_strokes.composition(base)
+                paths, masses, ground_count = scene_strokes.composition(base)
                 def matches_box(bounds):
                     return max(abs(actual - expected) for actual, expected in zip(bounds, box)) <= 3
 
@@ -100,10 +100,40 @@ class SceneRoughTest(unittest.TestCase):
 
                 self.assertTrue(any(matches_box(mass) for mass in masses), masses)
                 self.assertTrue(any(subject_outline(path) for path in paths))
-                guides, horizon = scene_strokes.guides(base, paths, masses)
+                guides, horizon = scene_strokes.guides(base, paths, masses, ground_count)
                 self.assertTrue(any(subject_outline(stroke["points"]) for stroke in guides))
                 self.assertTrue(horizon["readable"])
                 self.assertAlmostEqual(horizon["row"], 129, delta=4)
+
+
+    def test_large_sloping_plane_precedes_small_edges_and_sets_a_measured_guide(self):
+        from atelier.ai import scene_strokes
+
+        for left, right in ((180, 105), (112, 184)):
+            with self.subTest(left=left, right=right):
+                base = Image.new("RGB", (240, 260), "#3690cd")
+                draw = ImageDraw.Draw(base)
+                draw.ellipse((22, 27, 177, 74), fill="#eeedf2")
+                draw.polygon([(0, left), (239, right), (239, 259), (0, 259)], fill="#5e9e47")
+                for x in range(3, 236, 14):
+                    draw.rectangle((x, 190, x + 6, 202), fill="#375e28")
+                draw.ellipse((129, 212, 159, 242), fill="#bf362c")
+                paths, masses, ground_count = scene_strokes.composition(base)
+                self.assertGreater(ground_count, 0)
+                a, b = sorted((paths[0][0], paths[0][-1]))
+                self.assertAlmostEqual(a[1], left, delta=4)
+                self.assertAlmostEqual(b[1], right, delta=4)
+                guides, perspective = scene_strokes.guides(base, paths, masses, ground_count)
+                self.assertFalse(perspective["readable"])
+                self.assertAlmostEqual(perspective["slope"]["tilt"],
+                                       np.degrees(np.arctan2(right - left, 239)), delta=2)
+                self.assertTrue(any(stroke["what"] == "斜面の向き" for stroke in guides))
+                # The slope is already visible on the rough layer. Atari
+                # checks local alignment and must not redraw it end to end.
+                contours = [stroke for stroke in guides if stroke["what"] == "面の境のアタリ"]
+                self.assertTrue(contours)
+                self.assertLess(max(max(x for x, _, _ in s["points"]) - min(x for x, _, _ in s["points"])
+                                    for s in contours), 0.35 * base.width)
 
 
 class PenReferenceTest(unittest.TestCase):

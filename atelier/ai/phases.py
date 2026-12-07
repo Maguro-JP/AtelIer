@@ -1241,14 +1241,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if scene:
             from atelier.ai import scene_strokes
 
-            paths, masses = scene_strokes.composition(raw)
-            scene_list = scene_strokes.pencil(raw, paths)
+            paths, masses, ground_count = scene_strokes.composition(raw)
+            scene_list = scene_strokes.pencil(raw, paths, ground_count)
             if not scene_list:
                 raise RuntimeError("ラフ画に描ける構図の境界を測れませんでした")
             rough = pencil_picture(scene_list, raw.size)
             if rough is None:
                 raise RuntimeError("ラフ画を鉛筆で描けませんでした")
-            memo["scene_layout"] = (raw, paths, masses)
+            memo["scene_layout"] = (raw, paths, masses, ground_count)
         else:
             rough = pt.rough_from(raw)
         img = rough
@@ -1453,8 +1453,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         raw = st["base"]["image"]
         layout = memo.get("scene_layout")
-        paths, masses = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
-        strokes, horizon = scene_strokes.guides(raw, paths, masses)
+        paths, masses, ground_count = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        strokes, horizon = scene_strokes.guides(raw, paths, masses, ground_count)
         guides = pencil_picture(strokes, raw.size) if strokes else None
         if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
             raise RuntimeError("ラフ画を受けてアタリを引けませんでした")
@@ -2741,8 +2741,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import scene_strokes
 
             try:
-                paths, masses = scene_strokes.composition(img)
-                lines, _horizon = scene_strokes.guides(img, paths, masses)
+                paths, masses, ground_count = scene_strokes.composition(img)
+                lines, _horizon = scene_strokes.guides(img, paths, masses, ground_count)
                 pic = pencil_picture(lines, img.size) if lines else None
             except Exception as e:   # noqa: BLE001
                 say(f"直したアタリの構図を測り直せませんでした（{type(e).__name__}: {e}）")

@@ -6,8 +6,56 @@ import math
 from atelier.ai import stroke_shapes as sh
 
 
+def _scene_planes(rgb):
+    """Find large silhouettes only when the upper and lower palettes separate."""
+    import numpy as np
+    from scipy.ndimage import binary_dilation, binary_fill_holes, gaussian_filter, label
+    from skimage.color import rgb2lab
+    from skimage.measure import find_contours
+
+    h, w = rgb.shape[:2]
+    lab = gaussian_filter(rgb2lab(rgb), (2, 2, 0))
+    band = max(1, h // 5)
+    upper = np.median(lab[:band].reshape(-1, 3), axis=0)
+    lower = np.median(lab[-band:].reshape(-1, 3), axis=0)
+    direction = lower[1:] - upper[1:]
+    distance = np.linalg.norm(direction)
+    if distance < 22:
+        return [], []
+    toward_lower = (lab[..., 1:] - upper[1:]) @ direction / distance**2
+
+    groups, _ = label(toward_lower > 0.57)
+    counts = np.bincount(groups.ravel())
+    # An elevated bank can enter from the side while the foreground bank
+    # enters from below. Require contact with the frame and large area.
+    border = np.unique(np.concatenate((groups[-1], groups[:, 0], groups[:, -1])))
+    ground = np.isin(groups, [i for i in border if i and counts[i] >= 0.05 * w * h])
+    ground = binary_fill_holes(ground)
+    if ground[-band:].mean() < 0.42 or ground[:band].mean() > 0.40:
+        return [], []
+
+    ground_edges = [p for p in find_contours(ground, 0.5) if len(p) >= 0.38 * w]
+    # Outside the lower palette, keep only the largest independently bright
+    # masses. Smaller variations inside them are deferred until line art.
+    bright = ((lab[..., 0] > upper[0] + 9) & (toward_lower > 0.12)
+              & (toward_lower < 0.55) & ~ground)
+    groups, _ = label(bright)
+    counts = np.bincount(groups.ravel())
+    bright_edges = []
+    near_ground = binary_dilation(ground, iterations=4)
+    for i in sorted(range(1, len(counts)), key=lambda i: counts[i], reverse=True)[:3]:
+        if counts[i] >= 0.024 * w * h:
+            mask = binary_fill_holes(groups == i)
+            for path in find_contours(mask, 0.5):
+                cells = np.rint(path).astype(int)
+                clear = np.flatnonzero(~near_ground[tuple(cells.T)])
+                runs = np.split(clear, np.flatnonzero(np.diff(clear) > 1) + 1)
+                bright_edges.extend(path[run] for run in runs if len(run) >= 0.35 * w)
+    return sorted(ground_edges, key=len, reverse=True)[:3], sorted(bright_edges, key=len, reverse=True)[:3]
+
+
 def composition(image):
-    """Return paths ordered by the area they describe, and the largest closed shapes."""
+    """Return drawing paths, enclosed masses, and the number of leading ground edges."""
     import numpy as np
     from PIL import Image
     from skimage.measure import find_contours
@@ -73,6 +121,12 @@ def composition(image):
         masses.append((x0, y0, x1, y1))
         if len(focal) == 5:
             break
+    ground, bright = _scene_planes(small)
+    if ground:
+        # Draw the continuous scene divisions first, then the focal forms.
+        # Use measured scene contours, including their entry at the frame.
+        planes = [sh.rdp(points(p), 0.012 * unit) for p in ground + bright]
+        return planes + focal, masses, len(ground)
     used = maximum_filter(used, size=5)
     for i in np.argsort(-areas, kind="stable"):
         if areas[i] < gw * gh * 0.003:
@@ -103,24 +157,26 @@ def composition(image):
         used |= maximum_filter(claimed, size=5)
         if len(paths) >= 24:
             break
-    return paths[:24 - len(focal)] + focal, masses
+    return paths[:24 - len(focal)] + focal, masses, 0
 
 
-def pencil(image, paths):
+def pencil(image, paths, ground_count):
     w, h = image.size
     width = max(3.5, min(w, h) * 0.007)
     strokes = []
-    for pts in paths:
+    for i, pts in enumerate(paths):
         closed = pts[0] == pts[-1]
         smooth = sh.chaikin(pts[:-1] if closed else pts, closed=closed, times=1)
         if closed:
             smooth.append(smooth[0])
-        strokes.append(sh.stroke("pencil", (65, 65, 65), width, smooth, "大きな面の境", w, h,
-                                 low=0.55, high=0.86))
+        ground = i < ground_count
+        strokes.append(sh.stroke("pencil", (65, 65, 65), width, smooth,
+                                 "地面の大きな境" if ground else "大きな面の境", w, h,
+                                 low=0.55, high=0.90 if ground else 0.76))
     return strokes
 
 
-def guides(image, paths, masses):
+def guides(image, paths, masses, ground_count):
     """Check major alignments and mark the centers of the separate masses."""
     w, h = image.size
     unit = min(w, h)
@@ -132,24 +188,49 @@ def guides(image, paths, masses):
         smooth = sh.chaikin(contour[:-1] if closed else contour, closed=closed, times=1)
         if closed:
             smooth.append(smooth[0])
-        lines.append((smooth, "面の境のアタリ"))
+        # The visible rough already establishes the broad silhouettes.
+        # Check short stretches at separated locations on those silhouettes.
+        xs, ys = zip(*smooth)
+        span = max(max(xs) - min(xs), max(ys) - min(ys))
+        if ground_count and span > 0.35 * unit:
+            samples = sh.densify(smooth, max(1, 0.015 * unit))
+            radius = max(1, min(len(samples) // 10, 5))
+            for fraction in (0.15, 0.50, 0.85):
+                i = round(fraction * (len(samples) - 1))
+                lines.append((samples[max(0, i - radius):i + radius + 1], "面の境のアタリ"))
+        else:
+            lines.append((smooth, "面の境のアタリ"))
     for x0, y0, x1, y1 in masses[:8]:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         dx, dy = (x1 - x0) * 0.19, (y1 - y0) * 0.19
         lines.extend([([(cx - dx, cy), (cx + dx, cy)], "塊の中心"),
                       ([(cx, cy - dy), (cx, cy + dy)], "塊の中心")])
     horizon = {"readable": False}
-    for path in sorted(paths, key=lambda p: abs(p[-1][0] - p[0][0]), reverse=True):
-        a, b = path[0], path[-1]
+    slope = None
+    reference_edges = paths[:ground_count] if ground_count else paths
+    for path in sorted(reference_edges, key=lambda p: abs(p[-1][0] - p[0][0]), reverse=True):
+        a, b = sorted((path[0], path[-1]))
         dx, dy = b[0] - a[0], b[1] - a[1]
-        if abs(dx) < 0.75 * w:
+        if dx < 0.75 * w:
             break
-        if abs(dy) > 0.18 * abs(dx) or len(sh.rdp(path, 0.018 * unit)) > 2:
-            continue
-        lines.append(([a, b], "地平線"))
-        horizon = {"readable": True, "row": (a[1] + b[1]) / 2,
-                   "tilt": math.degrees(math.atan(dy / dx))}
-        break
+        tilt = math.degrees(math.atan2(dy, dx))
+        straight = len(sh.rdp(path, 0.018 * unit)) == 2
+        if abs(dy) <= 0.18 * dx and straight:
+            lines.append(([a, b], "地平線"))
+            horizon = {"readable": True, "row": (a[1] + b[1]) / 2, "tilt": tilt}
+            break
+        if slope is None and ground_count and abs(dy) > 0.18 * dx:
+            # Mark the measured rise/run between reference points, even if
+            # the terrain between them is curved. Keep it off the pen layer.
+            slope = (a, b, tilt)
+    if slope is not None:
+        a, b, tilt = slope
+        # Two short marks indicate direction without cutting through the drawing.
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        for start, stop in ((0.07, 0.17), (0.83, 0.93)):
+            marks = [(a[0] + t * dx, a[1] + t * dy + 0.025 * unit) for t in (start, stop)]
+            lines.append((marks, "斜面の向き"))
+        horizon["slope"] = {"tilt": tilt, "ends": [a, b]}
     strokes = [sh.stroke("color_pencil", (49, 104, 176), width, pts, name, w, h,
                          low=0.67, high=0.91) for pts, name in lines if len(set(pts)) > 1]
     return strokes, horizon
