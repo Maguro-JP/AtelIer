@@ -111,11 +111,9 @@ class UndoneTurnTest(RP.Base):
             self.assertFalse(w._phases_asked())
             names = [n for n, _ov, _br in seen.put]
             # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final。Watch.put には RP.PRO_FINAL の名前で控える）。
-            # 検品を通っていないことは、見えている一番上のレイヤーの名前で見分ける（下で見る）。隠したレイヤー「検品を通っていない絵」も残す
+            # 検品を通っていないことは、見えている一番上のレイヤーの名前で見分ける（下で見る）。合成コピーは追加しない
             self.assertEqual(names, [RP.PRO_FINAL], f"崩れが残った回の絵をキャンバスに置いていない（置いた物 {names}）")
-            hidden = [l for l in w.canvas.layers if l.name == "検品を通っていない絵"]
-            self.assertEqual(len(hidden), 1, "検品を通っていない絵の隠したレイヤーが無い")
-            self.assertFalse(hidden[0].visible)
+            self.assertFalse(any(l.name == "検品を通っていない絵" for l in w.canvas.layers))
             self.assertIn(("結果", False), seen.shows, "崩れが残った回の絵を筆で見せていない")
             self.assertEqual(cut, [], "工程のレイヤーを足したときに、結果の筆が打ち切られた")
             top = w.canvas.layers[-1]

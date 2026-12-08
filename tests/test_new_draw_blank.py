@@ -404,10 +404,10 @@ class ProStopAndResumeTest(Base):
 
     def test_stop_after_rough_keeps_the_look_and_goes_back_in_two_undos(self):
         """ラフ画をキャンバスに描いたあと、線画の前（アタリの描画中）に止めた回。
-        白紙が変わっているので前の絵へは自動で戻さず、描けたラフ画をレイヤーに残し、止めた所までの絵は隠したレイヤーに置く。
+        白紙が変わっているので前の絵へは自動で戻さず、描けたラフ画をレイヤーに残す。
         止めた瞬間の見え方（レイヤーの表示と不透明度）は変えない。前は線で終わる頼みの処理が通り、ラフ画を隠して「線画」のレイヤーを足した。
         元に戻すの手は、止めずに描き終えた回と同じ 2 つ（白紙にした手と、この回が描いた物の手）。描いた物の手を 1 回戻すと、
-        この回が置いた物（Pro のレイヤーと隠したレイヤー）が全部消えて白紙に、もう 1 回で前の絵（大きさ・画素・保存先）に戻る。
+        この回が描いたレイヤーが消えて白紙に、もう 1 回で前の絵（大きさ・画素・保存先）に戻る。
         前は止めたときに手を 1 つ足していたので 3 手になり、1 回目では隠したレイヤーだけが消えてラフ画が残った"""
         w = self.w
         notes = []
@@ -428,9 +428,7 @@ class ProStopAndResumeTest(Base):
         names = [layer.name for layer in w.canvas.layers]
         self.assertIn("ラフ画", names, "描けたラフ画のレイヤーが残っていない")
         self.assertFalse(has_prev(RP.flat(w)), "止めたあとに前の絵と描けたラフ画が混ざっている")
-        self.assertTrue(any(n.startswith("止めた所までの絵") for n in names), f"止めた所までの絵が隠したレイヤーに無い: {names}")
-        after = [(layer.name, layer.visible, round(layer.opacity, 3)) for layer in w.canvas.layers
-                 if not layer.name.startswith(("止めた所までの絵", "工程 "))]
+        after = [(layer.name, layer.visible, round(layer.opacity, 3)) for layer in w.canvas.layers]
         self.assertEqual(after, look, "止めたときに、見えていたレイヤーの表示か不透明度が変わった（レイヤーが増えた・隠れた）")
         self.assertIn("ラフ画", str(notes[-1]))
         self.assertNotIn("キャンバスは元のまま", str(notes[-1]))
