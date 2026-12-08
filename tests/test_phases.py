@@ -1675,19 +1675,23 @@ class WaySettingTest(unittest.TestCase):
             self.assertEqual(studio_way(st.get("draw_way"), st.get("ai_way")), way, old)
 
 
-seen = []
-
-
 class MissingBackRouteTest(unittest.TestCase):
     """欠陥を検出した工程が戻り先を返し忘れても、そのまま次工程へ流さない。"""
 
     def test_detected_thumbnail_defect_uses_default_route(self):
+        said = []
+        detected = []
+
         class C:
             @staticmethod
             def request(image, prompt):
-                seen.append(1)
-                # 余分な人はラフ画の測り（1 回目の request）だけが見つける。アタリの確かめではもう見つからない
-                return {"readable": True, "missing": [], "extra": [], "people": ["extra person"] if len(seen) <= 1 else [], "body": []}
+                # 土台の準備にも検品がある。回数でなく描く工程を見て、
+                # ラフ画を測ったときだけ余分な人を返す。
+                extra = not detected and any("「ラフ画／描く」" in msg for msg in said) and not any(
+                    "「アタリ／描く」" in msg for msg in said)
+                if extra:
+                    detected.append(image.copy())
+                return {"readable": True, "missing": [], "extra": [], "people": ["extra person"] if extra else [], "body": []}
 
             @staticmethod
             def body(image, prompt, tags=None):
@@ -1708,11 +1712,14 @@ class MissingBackRouteTest(unittest.TestCase):
             def hands(image, prompt):
                 return dict(CLEAN_HAND)
 
-        seen.clear()
         from atelier.ai import phase_tools as pt
-        said = []
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             got = phases.draw(Painter(), "1girl", 9, (64, 96), Path(d), checks=C, say=said.append)
+            self.assertEqual(len(detected), 1)
+            rough = next(row for row in got["phases"] if row["phase"] == "ラフ画")
+            from PIL import Image
+            with Image.open(rough["image"]) as saved:
+                self.assertEqual(saved.convert("RGB").tobytes(), detected[0].convert("RGB").tobytes())
         self.assertTrue(got["complete"])
         self.assertEqual(got["backs"], 0)   # 構図へ勝手に戻らない
         self.assertTrue(any("アタリで確かめる物に入れて" in msg for msg in said), said)   # ラフ画は描き直し続けずに、アタリの一覧に入れて次へ進む
