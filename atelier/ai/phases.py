@@ -1248,7 +1248,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # v0.1.25〜v0.1.29 はラフ画を模型がラフの言葉で描いていた（v0.1.28 の painter.paint(rough_prompt())）が、白紙から描いたので
         # 灰色の紙に破線の絵になり、土台と別の構図になった。抜いたラフを下敷きにすれば構図は土台のまま、線は模型が描いた線になる。
         # 守りはアタリの下描きと同じ（色と明るさの守り keep_tone と門 admit）。紙が灰色になった・汚れが増えた回は採らず、抜いたラフのまま進む。
-        # 描き直しの輪にしない（ラフ画の描き直しで時間を使わない決まり）。アタリの下描き（d_draft）は、この絵（st["thumb"]）に描き重ねる。
+        # 描き直しの輪にしない（ラフ画の描き直しで時間を使わない決まり）。アタリの下描き（draft_from）は、この絵（st["thumb"]）に描き重ねる。
         # 下敷きが抜いたラフではなくこの絵になるので、同じ絵に同じ描き重ねを 2 度することはない（模型を呼ぶのは 1 回増えるだけ）。
         # 守りが採らなかった回だけは、アタリの下描きが同じ絵（抜いたラフ）に同じ描き重ねをすることになるので、その 1 回を省く（st["rough_rejected"]）
         scene = _explicit_scene(st["prompt"])
@@ -1465,20 +1465,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             if guides is None:
                 say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
-            st["image"] = img
             s0 = steps(EARLY_STEPS)
             try:
-                d = d_draft(v)
+                d = draft_from(img, v)
                 img = d["image"]
                 words += d["words"]
                 if st["prompt"] != prompt:
-                    st["image"] = img
-                    w2 = d_wear(v)
+                    w2 = d_wear(img, v)
                     img = w2["image"]
                     words += w2["words"]
             finally:
                 unsteps(s0)
-                st["image"] = base
         # 見せ方: アタリはラフの上に描く物。ラフを薄く下に敷いた合成を表示に使うと、
         # 筆の見せ方でラフの線が消えず、新しい線だけが足されていく。敷かないと、
         # ずれた線が二重に見えてチラつき、後から元の線を消す汚い見え方になる
@@ -1536,9 +1533,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             "strokes": {"count": len(strokes), "drawn": names_drawn, "frame": "scene", "pencil": True}}}
         return {"image": draft, "display": guides, "lines": guides, "strokes": strokes,
                 "words": words, "numbers": numbers, "gate": False}
-
-    def d_draft(v):
-        return draft_from(st["image"], v)
 
     def draft_from(img, v):
         words, note = [], ""
@@ -1609,9 +1603,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             note = "この模型は描き重ねられないので、アタリの絵のまま顔・手・足を確かめます"
         return {"image": img, "words": words, "note": note}
 
-    def d_wear(v):
+    def d_wear(img, v):
         """アタリの中で呼ぶ。利用者が言葉を足したときだけ、足した言葉を服・髪・持ち物の所だけに描く"""
-        img, words = st["image"], []
+        words = []
         if not can_fix:
             return {"image": img, "words": words, "note": "この模型は囲みの中だけを直せないので、足した言葉を描けません"}
         req = checks.request(img, st["prompt"])

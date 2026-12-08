@@ -406,7 +406,7 @@ class GateInPhasesTest(unittest.TestCase):
         """絵を変える後処理（線の強弱、線をそろえる、ゴミ消し、線を戻す・乗せる、影、粒を平らにする）の呼び出しは、
         描く工程の中では門に渡す形で書く"""
         src = (ROOT / "atelier" / "ai" / "phases.py").read_text(encoding="utf-8")
-        body = src[src.index("    def d_draft(v):"):src.index("    def draws(i):")]
+        body = src[src.index("    def draft_from(img, v):"):src.index("    def draws(i):")]
         for call in ("pt.ink_levels(", "pt.over_lines(", "pt.restore_lost_lines(", "pt.erase_fill("):
             for line in body.splitlines():
                 if call in line and not line.strip().startswith("#"):
