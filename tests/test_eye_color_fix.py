@@ -50,6 +50,12 @@ class EyeColorFixTest(unittest.TestCase):
         self.assertEqual(int(moved[np.hypot(xx - 140, yy - 50) >= 10].sum()), 0)   # 直した瞳の外は 1 画素も変えない
         self.assertEqual(int(moved[np.hypot(xx - 60, yy - 50) < 10].sum()), 0)     # 頼んだ色の目には触らない
 
+    def test_same_iris_pigment_with_uneven_lighting_is_not_repainted(self):
+        img = two_eyes(left=(112, 64, 80), right=(42, 24, 30))
+        result = pf.eye_colors(img, POINTS)
+        self.assertTrue(result["readable"], result)
+        self.assertFalse(result["bad"], result)
+
     def test_asked_color_decides_which_eye_is_kept(self):
         img = two_eyes()
         boxes = pf.eye_colors(img, POINTS)["boxes"]

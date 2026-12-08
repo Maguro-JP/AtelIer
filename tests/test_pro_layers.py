@@ -179,6 +179,21 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(self.flat().getpixel((80, 80)), base.getpixel((80, 80)))
         self.assertEqual([layer.name for layer in w.canvas.layers].count("塗り"), 1)
 
+    def test_completed_pro_work_keeps_only_editable_layers(self):
+        self.send("下塗り", colored(0), 1)
+        path = self.d / "下塗り.png"
+        colored(0).save(path)
+        self.w.job_kind = "draw"
+        self.w.studio.last_phases = [
+            {"phase": "下塗り", "image": str(path), "seconds": 1, "fixed": False, "found": []},
+        ]
+        before = self.state()
+
+        self.w._put_phases(also=(str(path), "検品を通っていない絵"))
+
+        self.assertEqual(self.state(), before)
+        self.assertTrue(any("下塗り" in line for line in self.said))
+
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
         w = self.w
@@ -724,7 +739,7 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
 
 
-    def _ended_with(self, final, undone=True):
+    def _ended_with(self, final, undone=True, verdict=False):
         """崩れが残った回（undone）か止めた回の描き終わりを、本物の窓の入口（on_one・stop）で通す"""
         import json
         w = self.w
@@ -740,7 +755,7 @@ class ProLayersWindowTest(unittest.TestCase):
         w.mode.setCurrentIndex(0)
         rows = [{"phase": n, "image": str(path), "after": ["手: 指の数が違います"], "found": [], "fixed": False, "seconds": 1}
                 for n in ("ラフ画", "アタリ", "線画", "下塗り")]
-        w.studio.last_phases, w.studio.last_passed, w.studio.last_left = rows, False, ["手: 指の数が違います"]
+        w.studio.last_phases, w.studio.last_passed, w.studio.last_left = rows, verdict, ["手: 指の数が違います"] if verdict is False else []
         if undone:
             w.thread = object()
             w.on_one("1girl", str(path))
@@ -758,9 +773,19 @@ class ProLayersWindowTest(unittest.TestCase):
         self.qapp.processEvents()
         return path
 
+    def test_pro_result_without_a_verdict_is_marked_incomplete(self):
+        self._ended_with(colored(3), verdict=None)
+        w = self.w
+        self.assertIn("検品を通っていない", w.canvas.layers[w.canvas.current].name)
+        w.thread = None
+        with mock.patch.object(w, "notify") as notify:
+            w._finish()
+        self.assertIn("未完成", notify.call_args.args[0])
+        self.assertFalse(any("描けました" in line for line in self.said))
+
     def test_undone_run_shows_the_last_picture(self):
         """崩れが残って終わった回: Pro のレイヤーを残したまま、見えている絵をその回で最後に描けた絵にそろえる。
-        検品を通っていない絵は隠したレイヤーにも置き、「出来た」とは出さない"""
+        検品を通っていないことを表示中のレイヤー名に残す"""
         final = colored(3)
         self._ended_with(final, undone=True)
         names = [l.name for l in self.w.canvas.layers]
@@ -771,20 +796,16 @@ class ProLayersWindowTest(unittest.TestCase):
         top = self.w.canvas.layers[self.w.canvas.current]
         self.assertTrue(top.visible)
         self.assertEqual(top.name, "塗り（検品を通っていない）", "見えている一番上のレイヤーの名前で、検品を通っていないことが分からない")
-        hidden = [l for l in self.w.canvas.layers if l.name == "検品を通っていない絵"]
-        self.assertEqual(len(hidden), 1)
-        self.assertFalse(hidden[0].visible)
+        self.assertNotIn("検品を通っていない絵", names)
         self.assertFalse([m for m in self.said if "描けました" in m or "出来ました" in m], self.said[-5:])
 
     def test_stopped_run_shows_the_last_picture(self):
-        """止めた回: 見えている絵は止めた所までの絵（その回で最後に描けた絵）と同じ。止めた所までの絵は隠したレイヤーにも置く"""
+        """止めた回: 見えている絵は止めた所までの絵（その回で最後に描けた絵）と同じ。編集レイヤーに止めた所までの絵を残す"""
         final = colored(4)
         self._ended_with(final, undone=False)
         names = [l.name for l in self.w.canvas.layers]
         self.assertLess(mad(self.flat(), final), 1.0, names)
-        stopped = [l for l in self.w.canvas.layers if l.name.startswith("止めた所までの絵")]
-        self.assertEqual(len(stopped), 1)
-        self.assertFalse(stopped[0].visible)
+        self.assertFalse(any(name.startswith(("工程 ", "止めた所までの絵")) for name in names), names)
 
 
 class DrawPassesPhasePicturesTest(unittest.TestCase):

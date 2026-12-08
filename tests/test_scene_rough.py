@@ -126,6 +126,48 @@ class SceneRoughTest(unittest.TestCase):
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
+    def test_scene_cleanup_uses_the_edited_pen_layer(self):
+        from atelier.ai import figure_ink
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 155), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        edits = []
+
+        def adjust(_i, name, image, _row):
+            if name == "線画":
+                ImageDraw.Draw(image).line((90, 12, 90, 43), fill="black", width=3)
+                edits.append(image.tobytes())
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                figure_ink, "paths", wraps=figure_ink.paths) as measured:
+            result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                                 confirm=adjust, prefer_quality=True)
+            clean = next(row for row in result["phases"] if row["phase"] == "清書")
+            with Image.open(clean["image"]) as image:
+                self.assertLess(image.convert("L").crop((87, 19, 94, 36)).getextrema()[0], 180)
+        self.assertTrue(edits)
+        self.assertTrue(any(a.args[1].tobytes() == edits[0] for a in measured.call_args_list))
+
+    def test_full_size_landscape_keeps_a_narrow_color_boundary(self):
+        from atelier.ai import scene_strokes
+
+        ground = (78, 120, 83)
+        trail = (145, 170, 112)
+        reference = Image.new("RGB", (768, 1152), ground)
+        ImageDraw.Draw(reference).line((100, 100, 660, 100), fill=trail)
+        painting, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
+
+        self.assertGreaterEqual(painting.getpixel((300, 100))[0] - ground[0], 0.9 * (trail[0] - ground[0]))
+        self.assertEqual(painting.getpixel((300, 103)), ground)
+
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np
         from skimage import segmentation
@@ -321,6 +363,36 @@ class SceneRoughTest(unittest.TestCase):
         self.assertFalse(any("仕上げ" in step for step in model_repairs))
         self.assertTrue(any("遠近の収束" in str(item) for item in result["left"]))
         self.assertFalse(result["complete"])
+
+    def test_detail_keeps_the_clean_prefix_when_later_marks_add_specks(self):
+        from atelier.ai import phase_tools as pt, scene_strokes
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 177), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+        marks = [
+            {"tool": "brush", "color": (239, 210, 70), "width": 9.0, "what": "細部",
+             "points": [(40, y, 1.0), (60, y, 1.0)]} for y in (45, 80)
+        ]
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        def specks(_before, after):
+            return phases.SPECKS_MOST + 1 if after.getpixel((50, 80))[0] > 140 else 0
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scene_strokes, "detail_strokes", return_value=marks), \
+             patch.object(pt, "new_specks", side_effect=specks):
+            got = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+                              thinker_model=None, prefer_quality=True)
+            detail = next(row for row in got["phases"] if row["phase"] == "ディテール")
+            self.assertEqual(detail["numbers"]["detail_strokes"], 1)
+            with Image.open(detail["image"]) as image:
+                self.assertGreater(image.getpixel((50, 45))[0], 140)
+                self.assertLess(image.getpixel((50, 80))[0], 140)
 
     def test_finish_restores_only_the_box_when_the_previous_painted_state_passes(self):
         from atelier.ai import phase_tools as pt, scene_strokes

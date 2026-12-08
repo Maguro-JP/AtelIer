@@ -97,6 +97,11 @@ class _RecPainter(Painter):
         return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 3))
 
 
+    def redraw(self, *args, **kwargs):
+        EVENTS.append(("redraw",))
+        raise AssertionError("Pro の工程で模型の描き直しが呼ばれました")
+
+
 class _RecChecks(base_checks(lambda _im: dict(CLEAN_HAND))):
     """検品に渡った絵を全部記録する検品（中身は全部通す偽の検品）"""
 
@@ -141,7 +146,8 @@ class DesignLockTest(unittest.TestCase):
                                   checks=_RecChecks,
                                   say=lambda m: EVENTS.append(("say", m)),
                                   on_preview=lambda im: EVENTS.append(("preview", im.copy())),
-                                  on_base=lambda im: EVENTS.append(("base", im.copy())))
+                                  on_base=lambda im: EVENTS.append(("base", im.copy())),
+                                  prefer_quality=True)
         cls.keep = keep
         cls.base = next((ev[1] for ev in EVENTS if ev[0] == "base"), None)
         cls.rows = {row["phase"]: row for row in cls.got["phases"]}
@@ -211,18 +217,10 @@ class DesignLockTest(unittest.TestCase):
 
     # -- 規則 5 -------------------------------------------------------------
     def test_rule5_generation_only_builds_the_foundation(self):
-        bad = []
-        for ev in EVENTS:
-            if ev[0] == "refine":
-                kind = _brush_of(ev[1])
-                if kind in ("pen", "gpen", "plain"):
-                    bad.append(f"refine（{kind} の言葉、強さ {ev[2]}）")
-            elif ev[0] == "paint" and ev[2] and _brush_of(ev[1]) == "plain":
-                bad.append("paint（頼みの言葉そのまま、base つき = 下塗りの生成経路）")
-        self.assertFalse(bad,
-                         "規則5: 土台作り以外の工程で生成（img2img）が使われている: " + "、".join(bad))
-        foundations = [ev for ev in EVENTS if ev[0] == "paint" and not ev[2] and _brush_of(ev[1]) == "plain"]
-        self.assertEqual(len(foundations), 1, "土台作り（ゼロからの生成）は 1 回だけのはず")
+        calls = [ev for ev in EVENTS if ev[0] in ("paint", "refine", "redraw")]
+        self.assertEqual(len(calls), 1, calls)
+        method, prompt, has_base, _strength = calls[0]
+        self.assertEqual((method, prompt, has_base), ("paint", PROMPT, False))
 
     # -- 規則 6 -------------------------------------------------------------
     def test_rule6_qc_measures_what_the_phase_drew(self):
@@ -246,6 +244,52 @@ class DesignLockTest(unittest.TestCase):
         basecoat = Image.open(files["layer-05-下塗り.png"]).convert("RGB")
         self.assertFalse(_same(line, clean), "規則6: 線画と清書のレイヤーが同じ絵になっている")
         self.assertFalse(_same(clean, basecoat), "規則6: 清書と下塗りのレイヤーが同じ絵になっている")
+
+
+class RoughPictureTest(unittest.TestCase):
+    def test_pro_checks_the_visible_rough_before_inspecting_the_foundation(self):
+        """窓と同じ Pro 経路。ラフ画の検品に土台の色絵を混ぜない。"""
+        events = []
+        drawing = False
+
+        class Checks(_RecChecks):
+            @staticmethod
+            def request(image, prompt):
+                events.append(("request" if drawing else "foundation", image.copy()))
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+        class EndOfRough(Exception):
+            pass
+
+        def say(message):
+            nonlocal drawing
+            if "「ラフ画／描く」" in message:
+                drawing = True
+            if "「アタリ／描く」" in message:
+                raise EndOfRough
+
+        with TemporaryDirectory() as tmp, self.assertRaises(EndOfRough):
+            phases.draw(_RecPainter(), PROMPT, 5, SIZE, Path(tmp),
+                        checks=Checks, prefer_quality=True, say=say,
+                        on_preview=lambda im: events.append(("preview", im.copy())))
+        shown = next((im for typ, im in events
+                      if typ == "preview" and im.info[phases.PHASE_TAG]["phase"] == "ラフ画"), None)
+        self.assertIsNotNone(shown)
+        self.assertTrue(shown.info[phases.PHASE_TAG]["strokes"])
+        measured = [im for typ, im in events if typ == "request"]
+        self.assertTrue(measured)
+        self.assertTrue(all(_same(im, shown) for im in measured), "別の絵をラフ画として検品した")
+        foundation = [im for typ, im in events if typ == "foundation"]
+        self.assertEqual(len(foundation), 1)
+        self.assertFalse(_same(foundation[0], shown))
+
+    def test_rough_layer_keeps_the_saved_pencil_page_at_the_line_stage(self):
+        painter = _RecPainter()
+        with TemporaryDirectory() as tmp:
+            result = phases.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks)
+            row = next(row for row in result["phases"] if row["phase"] == "ラフ画")
+            with Image.open(row["image"]) as saved, Image.open(Path(tmp) / "layer-03-ラフ.png") as layer:
+                self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")
 
 
 if __name__ == "__main__":

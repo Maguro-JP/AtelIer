@@ -247,7 +247,7 @@ class AiDrawingMixin:
             return
         self._draw_now(text)
 
-    def _draw_now(self, text: str):
+    def _draw_now(self, text: str, *, proposal_base=None):
         """頼みを描く（新規・ラフから・直す）。チャットの頼みと、右クリックの指示のショートカットの同じ入口"""
         if self.thread is not None:
             # 言葉の模型の答えを待つ間に別の AI の作業（拡大など）を始めていると、答えが来た所で描く仕事を始めて
@@ -255,7 +255,7 @@ class AiDrawingMixin:
             self.say(f"ほかの作業の途中なので描きませんでした。終わってからもう一度頼んでください: {text}")
             self.statusBar().showMessage("描いている途中です。終わってから頼んでください（止めるときは「止める」）", 6000)
             return
-        if self.canvas.redpen.marks and self.mode.currentIndex() != 2:
+        if proposal_base is None and self.canvas.redpen.marks and self.mode.currentIndex() != 2:
             self.mode.setCurrentIndex(2)   # 赤ペンの印があるときの頼みは、印の所を直す頼みとして受ける
         if self.mode.currentIndex() == 2 and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
             self.mode.setCurrentIndex(0)   # 直す所が無いときは、止めずに新しく描く頼みとして受ける（直すのままで止まっていた）
@@ -278,7 +278,7 @@ class AiDrawingMixin:
         self.activity.set_sheet(1, self._proposals() if self._proposals() > 1 else 1 if self.mode.currentIndex() == 2 else self.ai_panel.count())
         self.activity.status("AI が使えるかを確かめました")
         try:
-            self._start_job(text)
+            self._start_job(text, proposal_base=proposal_base)
         except Exception as e:   # noqa: BLE001  描き始めで落ちても、進みの欄を「確認中」のまま残さない
             from atelier.app import debug_log as debuglog
             self.job_trace = debuglog.exception("描き始め", e)
@@ -286,7 +286,7 @@ class AiDrawingMixin:
                 self.thread = None   # 始めていない糸は待たずに外す
             self.fail(f"描き始められませんでした: {e}")
 
-    def _start_job(self, text: str):
+    def _start_job(self, text: str, *, proposal_base=None):
         """描く仕事を作って裏の糸で始める（_draw_now の続き。進みの欄はもう 1 回分を始めている）"""
         m = re.search(r"([124１２４一二四])\s*枚", text)
         if m:   # 「4 枚描いて」のように枚数を書いたら、その枚数で描く
@@ -301,7 +301,9 @@ class AiDrawingMixin:
                 self.ai_panel.use_ref.setChecked(False)   # 取らないなら、参考画像なしで描く
         self.offer_two_stage_parts()
         mode = self.mode.currentIndex()
-        base = qimage_to_pil(self.canvas.flatten()) if mode in (1, 2) else None
+        base = proposal_base
+        if base is None and mode in (1, 2):
+            base = qimage_to_pil(self.canvas.flatten())
         regions = self.fix_regions(text) if mode == 2 else None
         seeds = self.ai_panel.seeds()
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
@@ -334,10 +336,13 @@ class AiDrawingMixin:
         self.job_studio.phase_confirm = self._phase_ask if self.settings.get("phase_confirm") else None
         self.before_heavy(self.job_studio.painter)
         self.thread = QThread()
+        size = self.size_pick.currentData()
+        if base is not None:
+            size = fit_size(*(proposal_base.size if proposal_base is not None else self.canvas.size_px()))
         self.job = Job(self.job_studio, text, seeds, base=base, strength=self.strength.value() / 100,
                        style=self.ai_panel.style_tags(), regions=regions, reference=self.ai_panel.reference(),
                        ref_scale=self.ai_panel.ref_scale.value() / 100, meta=meta,
-                       size=fit_size(*self.canvas.size_px()) if base is not None else self.size_pick.currentData())
+                       size=size)
         self._worker = self.job
         self.job.moveToThread(self.thread)
         self.thread.started.connect(self.job.run)

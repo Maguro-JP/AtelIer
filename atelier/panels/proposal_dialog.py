@@ -11,7 +11,7 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSizePolicy, QVBoxLayout
 
-ADOPT, REDO, NONE = "adopt", "redo", "none"
+ADOPT, CONTINUE, REDO, NONE = "adopt", "continue", "redo", "none"
 MIN_TILE = 96      # 並べる絵の長い辺の下限（画素）。これより小さくなるときは巻いて見る（私の推測）
 MAX_ICON = 640     # 並べる絵の元にする絵の長い辺。案は小さく描くので、これで足りる（私の推測）
 LABEL_H = 26       # 絵の下の呼び名の高さ
@@ -92,15 +92,21 @@ class ProposalDialog(QDialog):
                               "直したい所があれば、続けて赤ペンで囲んで指示を書けます")
         self.adopt.setEnabled(False)
         self.adopt.clicked.connect(lambda: self._close(ADOPT))
+        self.continue_round = QPushButton("採用して次の案へ")
+        self.continue_round.setToolTip("選んだ案を土台にして、同じ頼みの次の案を作ります")
+        self.continue_round.setEnabled(False)
+        self.continue_round.setVisible(not fix)
+        self.continue_round.clicked.connect(lambda: self._close(CONTINUE))
         self.redo = QPushButton("やり直す")
         self.redo.setToolTip("どの案も採用せず、同じ頼みで新しい案を描きます（描いている途中なら、残りを止めて描き直します）")
         self.redo.clicked.connect(lambda: self._close(REDO))
         self.none = QPushButton("どれも採用しない")
         self.none.setToolTip("どの案も採用せずに閉じます。絵は元のままです（描いている途中なら、残りの案は描きません）")
         self.none.clicked.connect(lambda: self._close(NONE))
-        for b in (self.adopt, self.redo, self.none):
+        for b in (self.adopt, self.continue_round, self.redo, self.none):
             b.setAutoDefault(False)   # Enter の押し間違いで採用しない（採用は、押すか案を 2 回押す）
         row.addWidget(self.adopt)
+        row.addWidget(self.continue_round)
         row.addWidget(self.redo)
         row.addStretch(1)
         row.addWidget(self.none)
@@ -216,6 +222,7 @@ class ProposalDialog(QDialog):
     def _picked(self, row: int):
         ok = 0 <= row < len(self.images)
         self.adopt.setEnabled(ok)
+        self.continue_round.setEnabled(ok)
         self.adopt.setText(f"{label(row)}を採用する" if ok else "採用する")
         if not ok:
             return
@@ -227,10 +234,11 @@ class ProposalDialog(QDialog):
     # ---- 選ぶ ----
     def _close(self, how: str):
         row = self.list.currentRow()
-        if self._closed or how == ADOPT and not 0 <= row < len(self.images):
+        adopting = how in (ADOPT, CONTINUE)
+        if self._closed or (adopting and not 0 <= row < len(self.images)) or (self.fix and how == CONTINUE):
             return
         self._closed = True
-        self.choice = (how, row if how == ADOPT else None)
+        self.choice = (how, row if adopting else None)
         self.hide()
         self.chosen.emit(*self.choice)
 

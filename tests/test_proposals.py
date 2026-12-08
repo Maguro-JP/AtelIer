@@ -174,6 +174,25 @@ class Flow(unittest.TestCase):
 
 
 class ProposalsTest(Flow):
+    def test_selected_image_becomes_the_base_each_round(self):
+        from PIL import Image
+
+        self.w.proposal_spin.setValue(3)
+        self.draw()
+        for index in (1, 2):
+            box = self.box()
+            with Image.open(self.w._pick_paths[index]) as image:
+                expected = image.convert("RGB").getpixel((20, 20))
+            box.list.setCurrentRow(index)
+            QTest.mouseClick(box.continue_round, Qt.LeftButton)
+            self.settle()
+            self.assertIsNotNone(self.box())
+            self.assertIsNot(self.box(), box)
+            self.assertEqual(self.w.job.base.convert("RGB").getpixel((20, 20)), expected)
+
+        self.pick(ADOPT, 0)
+        self.assertIsNone(self.box())
+
     def test_ai_mode_is_as_before(self):
         """AI モードは提案数があっても今までどおり 1 回で、頼まれた大きさ・設定の工程の数で描き、選ぶ窓を出さない"""
         self.w.proposal_spin.setValue(3)
@@ -369,6 +388,28 @@ class ProposalsTest(Flow):
         self.assertEqual(self.w.canvas.size_px(), self.full)
         left = [p.name for p in (self.d / "out").rglob("*.png")] if (self.d / "out").exists() else []
         self.assertEqual([n for n in left if "fix" in n and "finish" not in n], [], left)
+
+    def test_replacing_canvas_discards_pending_redpen_candidates(self):
+        from PIL import Image
+
+        self.w.proposal_spin.setValue(2)
+        self.draw()
+        self.pick(ADOPT, 0)
+        self.mark()
+        QTest.mouseClick(self.w.button, Qt.LeftButton)
+        self.until(lambda: self.box() is not None and self.box().fix)
+        self.settle()
+        box = self.box()
+        self.assertEqual(box.ready(), 2)
+        paths = tuple(self.w._fix_cands)
+        replacement = self.d / "different.png"
+        Image.new("RGB", self.full, (16, 89, 157)).save(replacement)
+        self.w.open_path(str(replacement))
+        if self.box() is box:
+            QTest.mouseClick(box.adopt, Qt.LeftButton)
+        self.assertEqual(self.color(), (16, 89, 157))
+        self.assertIsNone(self.box())
+        self.assertFalse(any(Path(path).exists() for path in paths))
 
     def test_proposal_box_only_in_select_mode(self):
         """提案数の欄は Select モードのときだけ出し、幅が潰れない。studio の描き方は AI モードと同じ"""

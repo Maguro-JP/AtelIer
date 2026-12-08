@@ -36,9 +36,11 @@ def main():
         t = time.time()
         try:
             detail = fn()
-            report["steps"].append({"name": name, "ok": True, "seconds": round(time.time() - t, 1), "detail": detail})
-            print(f"OK   {name}（{time.time() - t:.0f} 秒）{json.dumps(detail, ensure_ascii=False) if detail else ''}", flush=True)
-            return True
+            ok = detail.get("passed", True)
+            report["steps"].append({"name": name, "ok": ok, "seconds": round(time.time() - t, 1), "detail": detail})
+            status = "OK  " if ok else "FAIL"
+            print(f"{status} {name}（{time.time() - t:.0f} 秒）{json.dumps(detail, ensure_ascii=False) if detail else ''}", flush=True)
+            return ok
         except Exception:
             report["steps"].append({"name": name, "ok": False, "seconds": round(time.time() - t, 1), "error": traceback.format_exc()[-3000:]})
             print(f"FAIL {name}\n{traceback.format_exc()[-3000:]}", flush=True)
@@ -102,7 +104,8 @@ def main():
         asked = requestcheck.check(state["path"], state["prompt"], fetch=True)
         res = {"hands": handcheck.summary(hands), "asked": requestcheck.summary(asked), "missing": asked.get("missing", []),
                "extra": asked.get("extra", []), "bad": hands["bad"],
-               "passed": hands["readable"] and not hands["bad"] and not asked.get("missing") and not asked.get("extra")}
+               "passed": bool(hands.get("readable") and asked.get("readable")
+                              and not hands["bad"] and not asked.get("missing") and not asked.get("extra"))}
         (out / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
         return res
 

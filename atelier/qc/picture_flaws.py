@@ -32,7 +32,7 @@ STREAK_SHARE = 0.4         # 区画の画素のうち、横には変わるのに
 # 本物の絵では、筋の区画が 0.44〜0.73、窓枠の区画が 0.31 まで、筋の無い絵が 0.26 までだった
 
 EYE_IRIS_SHARE = 0.15      # 目の囲みのうち、瞳らしい画素（暗く色の付いた画素）がこの割合未満なら、点が目に乗っていない
-EYE_COLOR_MOST = 40        # 左右の瞳の色（中央値）の差がこれを超えたら崩れ。陰で暗くなっただけの差（本物の絵で 16〜24）は言わない
+EYE_COLOR_MOST = 40        # 瞳の明るさをそろえて比べたときの、左右の色の距離
 
 
 def see_through(image, parts) -> dict:
@@ -191,7 +191,7 @@ def edge_streaks(image) -> dict:
 
 
 def eye_colors(image, points: dict) -> dict:
-    """左右の瞳の色と、その差。体の点の目のまわりの、暗く色の付いた画素の中央値で比べる。
+    """左右の瞳の色と、その差。体の点の目のまわりの暗く色の付いた画素から中央値を取り、明るさをそろえて比べる。
     点が目に乗っていない（目の囲みに瞳らしい画素が少ない、左右で瞳らしい画素の割合が大きく違う）ときは読めない。
     前は点が肌に乗った絵（差 95〜223）を、目の色の違いと読み違えた。返すのは {"readable", "left", "right", "diff", "bad"}。
     目の点が無い・絵の外の絵（後ろ姿・目の切れた絵）と、両目とも瞳が見えない絵（閉じた目）は、比べる瞳が無いので absent を添える。
@@ -231,6 +231,9 @@ def eye_colors(image, points: dict) -> dict:
     if min(shares) < EYE_IRIS_SHARE or min(shares) < max(shares) * 0.4:
         return {"readable": False, "reason": "目の点が瞳に乗っていません", "shares": [round(s, 2) for s in shares],
                 **({"absent": True} if seen == 0 else {})}
-    diff = float(np.linalg.norm(cols[0] - cols[1]))
+    # Compare pigment at equal brightness. RGB distance on the original
+    # samples also counts the lighting across the face as a color change.
+    chroma = [col * (100.0 / col.mean()) for col in cols]
+    diff = float(np.linalg.norm(chroma[0] - chroma[1]))
     return {"readable": True, "left": [round(float(v)) for v in cols[0]], "right": [round(float(v)) for v in cols[1]],
             "diff": round(diff, 1), "bad": diff > EYE_COLOR_MOST, "shares": [round(s, 2) for s in shares], "boxes": boxes}
