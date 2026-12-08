@@ -312,27 +312,25 @@ class SelectModeTest(Base):
 
 
 class HoldPhasePainter(TP.Painter):
-    """Pro モードの偽の模型。paint の hold_at 回目から門で待つ（それより前の工程は描ける）。mem_at 回目は落ちる"""
-    hold_at = 1
-    mem_at = 0
+    """土台の生成を、試験から再開または停止できるようにする。"""
 
     def __init__(self):
         super().__init__()
         self.entered = threading.Event()
         self.gate = threading.Event()
         self.stop = False
-        self.n = 0
+        self.pause = False
 
     def paint(self, prompt, seed, on_step=None, **kw):
         from atelier.ai.engine import STOP, Stopped
-        self.n += 1
-        if self.n == self.mem_at:
-            raise RuntimeError("偽の模型が途中で落ちました")
-        if self.n >= self.hold_at:
-            self.entered.set()
-            while not self.gate.wait(0.02):
-                if self.stop is True or STOP.is_set():
-                    raise Stopped("止めました")
+
+        self.entered.set()
+        while not self.gate.wait(0.02):
+            if self.stop is True or STOP.is_set():
+                raise Stopped("止めました")
+        if self.pause:
+            self.pause = False
+            raise TimeoutError("土台の生成が時間切れ")
         return super().paint(prompt, seed, on_step=on_step, **kw)
 
 
@@ -342,14 +340,34 @@ class ProStopAndResumeTest(Base):
     def setUp(self):
         super().setUp()
         from atelier.ai import phase_tools as pt
-        from atelier.ai import phases
+        from atelier.ai import atari_guides, phases
         from atelier.app.settings import PRECISE
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
         self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
-        patches = [mock.patch.object(w, "_keep_original", lambda x: x),
+        self.atari_entered = threading.Event()
+        self.atari_gate = threading.Event()
+        self.atari_gate.set()
+        self.pause_atari = False
+        corroborate = atari_guides.corroborated_draft
+
+        def draw_atari(rough, guides, reference):
+            from atelier.ai.engine import STOP, Stopped
+
+            self.atari_entered.set()
+            while not self.atari_gate.wait(0.02):
+                if self.painter.stop is True or STOP.is_set():
+                    raise Stopped("止めました")
+            if self.pause_atari:
+                self.pause_atari = False
+                raise TimeoutError("アタリが時間切れ")
+            return corroborate(rough, guides, reference)
+
+        patches = [mock.patch.object(atari_guides, "corroborated_draft", side_effect=draw_atari),
+                   mock.patch.object(br.Player, "PHASE_RATE", 8.0),
+                   mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
         patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
         self.befores = []
@@ -366,20 +384,12 @@ class ProStopAndResumeTest(Base):
             self.addCleanup(p.stop)
 
     def test_stop_before_anything_is_shown_goes_back(self):
-        """キャンバスに何も置く前（土台を描いたあと、ラフ画の描き重ねの模型を待っている間）に止めたら、前の絵へ戻し、
-        止めた所までの絵（土台から抜いたラフ。前の版でこの場面に置いていた絵と同じ物）は隠したレイヤーに置く。
-        前は白紙のまま残し、知らせには「キャンバスは元のままです」と出ていた。隠したレイヤーは元に戻すの 1 手として積み、
-        その 1 回で前の絵のまま隠したレイヤーだけが外れる（前の版と同じ）。ラフ画を模型が描き重ねるようになって（B-144）
-        この場面で工程の絵がまだ無くなり、隠したレイヤーが置かれなくなっていた"""
+        """土台を準備している間に止めたら、前の絵へ戻す。"""
         w = self.w
         notes = []
         orig = w.notify
         w.notify = lambda *a, **k: (notes.append(a), orig(*a, **k))[1]
-        self.painter.hold_at = 2   # 土台（1 回目）を描いたあと、次に模型を呼ぶ所で待つ。2 回目（ラフ画の描き重ね）はまだ何もキャンバスに置く前
         self.start()
-        # 模型の 2 回目で待っていることを見てから止める（時間で待つと、混んだ機械では土台を描く前に止めることがある）
-        self.wait(lambda: self.painter.entered.is_set(), "この試験の前提: 2 回目の模型を呼ぶ所まで進んでいない")
-        self.pump(400)
         self.assertIsNone(getattr(w, "_work_layer", None), "この試験の前提: まだ工程の絵がキャンバスに出ていない")
         self.assertEqual(w._pro_live(), {}, "この試験の前提: まだ Pro のレイヤーがキャンバスに無い")
         w.stop()
@@ -388,19 +398,12 @@ class ProStopAndResumeTest(Base):
         wait_bg(self.qapp, w)
         self.assert_previous("絵が出る前に止めたあと")
         names = [layer.name for layer in w.canvas.layers]
-        self.assertTrue(any(n.startswith("止めた所までの絵") for n in names), f"止めた所までの絵が隠したレイヤーに無い: {names}")
+        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names))
         self.assertIn("キャンバスは元のまま", str(notes[-1]))
-        self.assertIn("隠したレイヤー", str(notes[-1]))
-        self.assertLessEqual(len(w.canvas.undo_stack), self.prev_undo + 1, "何も置く前に止めた回で、元に戻すの手が 2 つ以上増えた")
-        w.canvas.set_tool("pen")
-        w.shared["undo"].trigger()
-        self.qapp.processEvents()
-        names = [layer.name for layer in w.canvas.layers]
-        self.assert_previous("止めたあと元に戻す 1 回")
-        self.assertFalse(any(n.startswith("止めた所までの絵") for n in names), "元に戻すの 1 回で隠したレイヤーが外れない")
+        self.assertEqual(len(w.canvas.undo_stack), self.prev_undo)
 
     def test_stop_after_rough_keeps_the_look_and_goes_back_in_two_undos(self):
-        """ラフ画をキャンバスに描いたあと、線画の前（アタリを描く模型を待っている間）に止めた回。
+        """ラフ画をキャンバスに描いたあと、線画の前（アタリの描画中）に止めた回。
         白紙が変わっているので前の絵へは自動で戻さず、描けたラフ画をレイヤーに残し、止めた所までの絵は隠したレイヤーに置く。
         止めた瞬間の見え方（レイヤーの表示と不透明度）は変えない。前は線で終わる頼みの処理が通り、ラフ画を隠して「線画」のレイヤーを足した。
         元に戻すの手は、止めずに描き終えた回と同じ 2 つ（白紙にした手と、この回が描いた物の手）。描いた物の手を 1 回戻すと、
@@ -410,13 +413,11 @@ class ProStopAndResumeTest(Base):
         notes = []
         orig = w.notify
         w.notify = lambda *a, **k: (notes.append(a), orig(*a, **k))[1]
-        # 土台（1 回目）とラフ画の描き重ね（2 回目。B-144）を描いたあと、次に模型を呼ぶ所（アタリ）で待つ。3 回目はまだ線画が出る前
-        self.painter.hold_at = 3
+        self.atari_gate.clear()
         self.start()
-        self.wait(lambda: "ラフ画" in w._pro_live(), "この試験の前提: ラフ画が工程のレイヤーに描かれていない")
-        # アタリの模型を待つ所まで進んでから止める。ラフ画が窓に届いてすぐに止めると、描く側が工程の記録（progress.json）を
-        # 書く前に止めることがあり、混んだ機械で「止めた所までの絵」が置かれずに落ちた（試験の待ち方の揺れ）
-        self.wait(lambda: self.painter.entered.is_set(), "この試験の前提: アタリの模型を呼ぶ所まで進んでいない")
+        self.painter.gate.set()
+        self.wait(lambda: "ラフ画" in w._pro_live(), "ラフ画が工程のレイヤーに描かれていない")
+        self.wait(self.atari_entered.is_set, "アタリの描画まで進んでいない", 120)
         self.assertNotIn("線画", w._pro_live(), "この試験の前提: まだ線画がキャンバスに出ていない")
         w._phase_player.finish()
         look = [(layer.name, layer.visible, round(layer.opacity, 3)) for layer in w.canvas.layers]
@@ -446,14 +447,15 @@ class ProStopAndResumeTest(Base):
         self.assertNotIn("ラフ画", steps[0], f"元に戻すの 1 手目でラフ画のレイヤーが外れない: {steps[0]}")
         self.assert_previous("止めたあと元に戻す 2 手")
 
-    def _pause_at(self, n: int):
-        """n 回目の paint で落として一時停止させ、残った件を返す"""
+    def _pause_at(self, *, after_rough: bool):
+        """土台またはアタリで時間切れにして、保存した回を返す。"""
         from atelier.files import pause_keep as pausekeep
         w = self.w
         old = pausekeep.ROOT
         pausekeep.ROOT = self.d / "pause"
         self.addCleanup(setattr, pausekeep, "ROOT", old)
-        self.painter.mem_at = n
+        self.painter.pause = not after_rough
+        self.pause_atari = after_rough
         self.start()
         self.painter.gate.set()
         wait_idle(self.qapp, w, 600)
@@ -481,9 +483,9 @@ class ProStopAndResumeTest(Base):
     def test_resume_starts_the_brush_from_blank(self):
         """一時停止した回を再開するときも白紙から描く。一時停止で落ちた回は前の絵へ戻すので、白紙にしないまま再開すると、
         Pro モードの筆の出発点が前の絵になっていた。
-        2 回目の模型（ラフ画の描き重ね。B-144）で落ちる回は、ラフ画をまだレイヤーに描いていないので、白紙のまま前の絵に戻る"""
+        土台の時間切れでは、ラフ画がまだ無いので前の絵に戻る"""
         w = self.w
-        key = self._pause_at(2)
+        key = self._pause_at(after_rough=False)
         self.assertNotIn("ラフ画", [layer.name for layer in w.canvas.layers], "この試験の前提: ラフ画を描く前に落ちていない")
         self.assert_previous("ラフ画を描く前に一時停止したあと")
         self.failed.clear()
@@ -494,11 +496,11 @@ class ProStopAndResumeTest(Base):
         self.assertTrue(is_white(self.befores[0]), "再開した回の筆の出発点が白紙でない（前の絵から描き込んでいる）")
 
     def test_resume_after_rough_continues_on_its_layers(self):
-        """ラフ画をレイヤーに描いたあと（3 回目の模型、アタリで）落ちて一時停止した回は、白紙が変わっているので前の絵に戻らない。
+        """ラフ画をレイヤーに描いたあと（アタリで）落ちて一時停止した回は、白紙が変わっているので前の絵に戻らない。
         再開すると、白紙にせず、止める前のラフ画のレイヤーに続きを描く（B-142）。白紙にするとラフ画のレイヤーがキャンバスから外れ、
         止める前の工程の絵を捨てていた。前の絵（別の絵）は、再開した回の筆の出発点にも描き終えた絵にも入らない"""
         w = self.w
-        key = self._pause_at(3)
+        key = self._pause_at(after_rough=True)
         names = [layer.name for layer in w.canvas.layers]
         self.assertIn("ラフ画", names, "一時停止の前に描けたラフ画のレイヤーが無い")
         self.assertFalse(has_prev(RP.flat(w)), "一時停止したあとに前の絵と描けたラフ画が混ざっている")
@@ -518,7 +520,7 @@ class ProStopAndResumeTest(Base):
         見えている絵が 1 画素も変わらず、Pro のレイヤーがそのまま残った（再開しない回は 1 回で外れる。_merge_pro_undo）"""
         from atelier.paint import pro_layers as pro
         w = self.w
-        key = self._pause_at(3)
+        key = self._pause_at(after_rough=True)
         self.assertIn("ラフ画", [layer.name for layer in w.canvas.layers], "この試験の前提: 一時停止の前にラフ画のレイヤーが無い")
         self.failed.clear()
         self.befores.clear()

@@ -280,10 +280,11 @@ class Plan:
     """前の絵から次の絵への筆の運び。frame(t) で途中の絵、tip(t) で筆先の位置を返す。
     strokes は 1 本ずつのストロークの表で、時刻の重なりは無い（筆は 1 本）"""
 
-    def __init__(self, before: Image.Image | None, after: Image.Image, work_side: int = WORK_SIDE):
+    def __init__(self, before: Image.Image | None, after: Image.Image, work_side: int = WORK_SIDE, *, group_colors=False):
         from scipy import ndimage
         a = after.convert("RGB")
         self.full = a.size
+        self.group_colors = group_colors
         self.A_full = np.asarray(a, np.uint8)
         self.B_full = (np.full_like(self.A_full, 255) if before is None
                        else np.asarray(before.convert("RGB").resize(a.size, Image.LANCZOS) if before.size != a.size
@@ -442,6 +443,10 @@ class Plan:
         er, br_max, sr = ERASER_R * k, BRUSH_R_MAX * k, max(1.5, SMALL_R * k)
         segs = []   # (種類, ys, xs, 画素ごとの道のりの位置, 全長, 筆先の点, 半径)
         cur = [0.0, 0.0]
+        self.pigments = {}
+
+        def pigment(ys, xs):
+            return tuple(map(int, np.median(self.A[ys, xs], axis=0).round()))
 
         def add_zig(kind, ys, xs, r, way=None):
             pos, L, tps = (way or _zigzag)(ys, xs, r, cur)
@@ -620,7 +625,10 @@ class Plan:
         for v in sorted(by_color, key=lambda c_: -sum(weight(*g) for g in by_color[c_])):
             for ys, xs in sorted(by_color[v], key=lambda g: -weight(*g)):
                 r_ = min(br_max, max(sr, np.sqrt(len(ys)) / 4))
+                color = pigment(ys, xs) if self.group_colors else None
                 for idx, pos, L, tps in _sweep(ys, xs, r_, cur):
+                    if color is not None:
+                        self.pigments[len(segs)] = color
                     segs.append(("fill", ys[idx], xs[idx], pos, L, tps, r_))
                     cur[0], cur[1] = tps[-1][1], tps[-1][2]
         stages.append(("fill", t0, len(segs)))
@@ -641,9 +649,17 @@ class Plan:
                 done[sg[1], sg[2]] = True
             small = small & ((_edt_s(~done) > 2.5) | accent)
         if small.any():
-            groups = [group for color in np.unique(small_key[small])
-                      for group in clumps(small & (small_key == color), sr * 0.5)]
-            run_zig("fill", groups, lambda n_: sr)
+            if self.group_colors:
+                # Finish one connected patch and its pigment before moving.
+                for color in np.unique(small_key[small]):
+                    groups = clumps(small & (small_key == color), 0)
+                    for ys, xs in sorted(groups, key=lambda group: -weight(*group)):
+                        self.pigments[len(segs)] = pigment(ys, xs)
+                        add_zig("fill", ys, xs, sr)
+            else:
+                groups = [group for color in np.unique(small_key[small])
+                          for group in clumps(small & (small_key == color), sr * 0.5)]
+                run_zig("fill", groups, lambda n_: sr)
         stages.append(("detail", t0, len(segs)))
 
         # 筆で描かない小さな差は、一番近いストロークの画素の仲間にする（そのストロークの筆が通ったときに一緒に入れ替える）
@@ -1089,10 +1105,12 @@ class Player:
             before = qimage_to_pil(self.canvas.flatten())
             self.canvas.show_overlay(None)
 
+        group_colors = self._paint_into is not None
+
         def work():
             why = ""
             try:
-                plan = Plan(before, after)
+                plan = Plan(before, after, group_colors=True) if group_colors else Plan(before, after)
             except Exception as e:   # 見せ方の失敗で絵を出さないことはしない。最後の絵をそのまま出し、理由は知らせる
                 plan, why = None, f"{type(e).__name__}: {e}"
             # 前の移りの計算が遅れて後から届くと、入れ物（1 つだけ持つ）が新しい物を押し出して、
@@ -1315,7 +1333,7 @@ class Player:
         作り直すのは筆が通った四角の中だけ。絵全体を毎コマ作って変換すると、1200×1600 で 1 コマ 26 ミリ秒かかった"""
         from bisect import bisect_right
 
-        from PySide6.QtCore import QRect
+        from PySide6.QtCore import QPointF, QRect, QRectF
         from PySide6.QtGui import QColor, QPainter
 
         p, art = self.plan, self._art
@@ -1323,7 +1341,8 @@ class Player:
             self._begin_art()
             art = self._art
         h, w = p.A32.shape[:2]
-        paint_color = self._paint_into is not None or (self.tool is not None and not self.keep)
+        direct_color = self._paint_into is not None and p.group_colors
+        paint_color = direct_color or (self.tool is not None and not self.keep)
         # 1. 筆の道筋を細かく刻み、同じストロークの中の続いた点を本物の筆で結ぶ
         n = int(min(64, max(1, np.ceil((t1 - t0) * self.seconds / self.SUB_STEP))))
         ts = set(np.linspace(t0, t1, n + 1).tolist())
@@ -1354,10 +1373,19 @@ class Player:
             art["stroke"] = i
             span = max(a1 - a0, 1e-9)
             pr = [self._press((max(a0, ta) - a0) / span), self._press((min(a1, tb) - a0) / span)]
+            if direct_color:
+                # Preserve existing paint outside this area's brush footprint.
+                pad = size / 2 + 5
+                footprint = QRectF(QPointF(*pa[:2]), QPointF(*pb[:2])).normalized()
+                footprint = footprint.adjusted(-pad, -pad, pad, pad).toAlignedRect().intersected(bounds)
+                fy, fx = footprint.top(), footprint.left()
+                old_paint = art["cover"][fy:fy + footprint.height(), fx:fx + footprint.width()].copy()
             if paint_color:
                 if first:
-                    x, y, _ = self.tip_at((a0 + a1) / 2) or pb
-                    rgb = p.A_full[min(h - 1, max(0, round(y))), min(w - 1, max(0, round(x)))]
+                    rgb = p.pigments.get(i)
+                    if rgb is None:
+                        x, y, _ = self.tip_at((a0 + a1) / 2) or pb
+                        rgb = p.A_full[min(h - 1, max(0, round(y))), min(w - 1, max(0, round(x)))]
                     art["pigment"] = QColor(*map(int, rgb))
                 rect, art["carry"] = self.stamp_path(art["q_cover"], "fill", [pa[:2], pb[:2]], pr, size,
                                                       art["carry"], first, color=art["pigment"])
@@ -1369,11 +1397,18 @@ class Player:
                 rows, cols = slice(r.top(), r.bottom() + 1), slice(r.left(), r.right() + 1)
                 owner = p.pixel_lift[rows, cols]
                 end = np.float32(a1)
-                cells = np.ix_(p._ry[rows], p._rx[cols])
-                # 滑らかに拡大した筆の境では、同じ筆の計算の升からだけ時刻を読む。
-                ahead = (owner == end) & (p.lift[cells] == end) & (p.t[cells] > tb + dab_lead)
                 cover = art["cover"][rows, cols]
-                cover[(owner > end) | ahead] = 0
+                if direct_color:
+                    # Lay down the brush's full dab within its own area.
+                    # Adjacent colors and earlier coats keep their existing paint.
+                    sy, sx = r.top() - fy, r.left() - fx
+                    prior = old_paint[sy:sy + r.height(), sx:sx + r.width()]
+                    outside = owner != end
+                    cover[outside] = prior[outside]
+                else:
+                    cells = np.ix_(p._ry[rows], p._rx[cols])
+                    ahead = (owner == end) & (p.lift[cells] == end) & (p.t[cells] > tb + dab_lead)
+                    cover[(owner > end) | ahead] = 0
                 dirty = dirty.united(r)
         # 2. 筆が通った四角の中だけ、前の絵の上に、筆の跡の濃さで次の絵を重ねる
         if not dirty.isEmpty():

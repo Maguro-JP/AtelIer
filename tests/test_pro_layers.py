@@ -131,7 +131,18 @@ class ProLayersWindowTest(unittest.TestCase):
         ImageDraw.Draw(guide).rectangle((40, 56, 60, 70), fill="red")
         guide.info[phases.PHASE_TAG] = {"phase": "アタリ", "layer": "アタリ", "tool": "color_pencil",
                                       "strokes": [stroke], "draw_on_layer": True}
-        w.show_preview(guide)
+        visible_during_refresh = []
+        refresh = w._refresh_layers
+
+        def inspect_refresh():
+            layer = self.layer("アタリ")
+            if layer is not None:
+                visible_during_refresh.append(layer.image.pixelColor(50, 60).alpha())
+            refresh()
+
+        with mock.patch.object(w, "_refresh_layers", side_effect=inspect_refresh):
+            w.show_preview(guide)
+        self.assertEqual(visible_during_refresh, [0])
         layer = self.layer("アタリ")
         self.assertIsNotNone(layer)
         self.assertEqual(layer.image.pixelColor(15, 22).alpha(), 0)
@@ -142,6 +153,31 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(w._phase_player.active())
         self.assertGreater(layer.image.pixelColor(15, 22).alpha(), 0)
         self.assertEqual(layer.image.pixelColor(50, 60).alpha(), 0)
+
+    def test_live_highlight_adds_pigment_to_existing_color_layer(self):
+        from atelier.paint.stroke_render import render
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        base = Image.new("RGB", (W, H), "#943b32")
+        w._pro_put(base, "塗り")
+        stroke = {"tool": "brush", "color": (255, 246, 225), "width": 8.0, "what": "ハイライト",
+                  "points": [(22, 32, 1.0), (42, 32, 1.0)]}
+        candidate = render([stroke], (W, H), paper=base)
+        candidate.putpixel((80, 80), (0, 255, 0))
+        candidate.info[phases.PHASE_TAG] = {"phase": "ハイライト", "layer": "塗り", "tool": "brush",
+                                          "strokes": [stroke], "draw_on_layer": True}
+        w.show_preview(candidate)
+        self.assertEqual(self.flat().getpixel((32, 32)), base.getpixel((32, 32)))
+        for _ in range(150):
+            if not w._phase_player.active():
+                break
+            w._phase_player._tick()
+        self.assertFalse(w._phase_player.active())
+        self.assertGreater(self.flat().getpixel((32, 32))[1], base.getpixel((32, 32))[1] + 30)
+        self.assertEqual(self.flat().getpixel((80, 80)), base.getpixel((80, 80)))
+        self.assertEqual([layer.name for layer in w.canvas.layers].count("塗り"), 1)
 
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
@@ -359,6 +395,42 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(player.active())
         self.assertFalse(self.w.canvas.overlay.isVisible())
         self.assertLess(self.flat().getpixel((8, 108))[1], 220)
+
+    def test_job_waits_for_direct_color_before_sending_the_highlight(self):
+        from threading import Event, Thread
+        from atelier.app.window.jobs import Job
+
+        w = self.w
+        job = Job(w.studio, "猫を描く", 3)
+        w.thread, w._worker = object(), job
+        w.canvas.new_canvas(W, H)
+        job.connect_preview(w)
+        returned = Event()
+        paint = Image.new("RGB", (W, H), "#943b32")
+        paint.info[phases.PHASE_TAG] = {"phase": "下塗り", "layer": "塗り", "tool": "brush", "draw_on_layer": True}
+
+        def send_color():
+            job._preview(paint)
+            returned.set()
+
+        worker = Thread(target=send_color, daemon=True)
+        worker.start()
+        try:
+            end = time.monotonic() + 3
+            while self.layer("塗り") is None and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertIsNotNone(self.layer("塗り"))
+            self.assertTrue(w._phase_player.active())
+            self.assertFalse(returned.is_set())
+            w._phase_player.finish()
+            while not returned.is_set() and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertTrue(returned.is_set())
+        finally:
+            w.thread = None
+            worker.join(timeout=0.1)
 
     def test_job_draws_rough_atari_and_ink_in_order(self):
         from threading import Event, Thread

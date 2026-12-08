@@ -40,7 +40,7 @@ class Job(QObject):
     """AI の 1 回分を裏で回す。描く（枚数分）か、直す（regions を渡したとき）"""
     status = Signal(str)
     preview = Signal(object)   # 描いている途中の絵（PIL）
-    draft_ready = Signal(object, object, object)  # 仕事、ラフ画かアタリ、描き終わりの合図
+    draft_ready = Signal(object, object, object)  # 仕事、工程の絵、描き終わりの合図
     base_thumb = Signal(object)   # 土台の絵（PIL）。見せる絵ではないので preview とは別の通り道で渡す（デバッグの重ね表示用）
     one = Signal(str, str)     # 1 枚できた（描く言葉、置き場）
     done = Signal()
@@ -75,7 +75,8 @@ class Job(QObject):
         from atelier.ai.phases import BASE_TAG, PHASE_TAG
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
-        if self._wait_for_drafts and tag.get("layer", tag.get("phase")) in ("ラフ画", "アタリ", "線画", "清書"):
+        layer = tag.get("layer", tag.get("phase"))
+        if self._wait_for_drafts and (tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
             from threading import Event
             drawn = Event()
             self.draft_ready.emit(self, img, drawn)

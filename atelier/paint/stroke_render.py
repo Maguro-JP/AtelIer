@@ -14,7 +14,7 @@ import math
 
 # 色鉛筆の筆の値（brush.PRESETS に「色鉛筆」が無いときだけ使う。値は私の推測）
 COLOR_PENCIL = dict(hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6)
-BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆"}   # ラフ画とアタリの道具。ほかの道具はまだ使わない
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "ペン", "brush": "筆", "watercolor": "筆"}
 
 
 def brush_for(tool: str):
@@ -22,6 +22,9 @@ def brush_for(tool: str):
     name = BRUSH_OF.get(tool, "鉛筆")
     for b in br.PRESETS:
         if b.name == name:
+            if tool == "watercolor":
+                from dataclasses import replace
+                return replace(b, name="水彩の筆", flow=0.35)
             return b
     if name == "色鉛筆":
         return br.Brush("色鉛筆", **COLOR_PENCIL)
@@ -118,7 +121,7 @@ def render(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=None):
     ink = _Ink(size)
 
     def sheet_now():
-        sheet = Image.new("RGBA", size, tuple(paper) + (255,))
+        sheet = paper.convert("RGBA") if isinstance(paper, Image.Image) else Image.new("RGBA", size, tuple(paper) + (255,))
         sheet.alpha_composite(_qimage_to_rgba(ink.image))
         return sheet.convert("RGB")
 
@@ -208,11 +211,12 @@ class Replay:
             painter = QPainter(ink)
             painter.drawImage(self.ink.origin, self.ink.buffer)
             painter.end()
-        frame = self.paper.copy()
         if self.transparent:
             from PySide6.QtGui import QImage
             frame = QImage(self.paper.size(), QImage.Format_ARGB32_Premultiplied)
             frame.fill(0)
+        else:
+            frame = self.paper.copy()
         painter = QPainter(frame)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setOpacity(self.opacity)

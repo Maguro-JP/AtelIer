@@ -6,12 +6,30 @@ AI の絵のレイヤーに線を描いてしまったり、名前を変えら�
 """
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSlider, QVBoxLayout,
                                QWidget)
 
+THUMB = 40
 ROLE_INDEX = Qt.UserRole
+
+
+def thumbnail(image, size: int = THUMB) -> QPixmap:
+    """透明の所が分かるよう、市松の上に縮めた絵を置く"""
+    pm = QPixmap(size, size)
+    pm.fill(QColor("#d0d0d0"))
+    p = QPainter(pm)
+    s = size // 4
+    for y in range(4):
+        for x in range(4):
+            if (x + y) % 2:
+                p.fillRect(x * s, y * s, s, s, QColor("#f4f4f4"))
+    if not image.isNull():
+        small = image.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p.drawImage((size - small.width()) // 2, (size - small.height()) // 2, small)
+    p.end()
+    return pm
 
 
 class LayerPanel(QWidget):
@@ -21,6 +39,8 @@ class LayerPanel(QWidget):
         super().__init__()
         self.canvas = canvas
         self.list = QListWidget()
+        self.list.setIconSize(QSize(THUMB, THUMB))
+        self._icons = {}
         self.list.setToolTip("押すと選び、そのレイヤーに描きます。印で表示を切り替え、ダブルクリックで名前を変えます")
         self.list.setEditTriggers(QListWidget.DoubleClicked | QListWidget.EditKeyPressed)
         self.list.itemChanged.connect(self._changed)
@@ -84,6 +104,7 @@ class LayerPanel(QWidget):
         self.timer.timeout.connect(self.refresh)
         canvas.changed.connect(self.refresh)
         canvas.history_changed.connect(self.timer.start)
+        canvas.stroke_done.connect(self.timer.start)
         self.refresh()
 
     def row_of(self, index: int) -> int:
@@ -115,10 +136,17 @@ class LayerPanel(QWidget):
             self.list.addItem(item)
             if keep == -n:
                 keep_item = item
+        live_ids = {id(layer) for layer in c.layers}
+        self._icons = {key: value for key, value in self._icons.items() if key in live_ids}
+        presenting = getattr(c, "overlay", None) is not None and c.overlay.isVisible()
         for i in reversed(range(len(c.layers))):
             layer = c.layers[i]
             on = i == c.current
-            item = QListWidgetItem(layer.name)
+            key, revision = id(layer), layer.image.cacheKey()
+            cached = self._icons.get(key)
+            if not presenting and (cached is None or cached[0] != revision):
+                cached = self._icons[key] = (revision, QIcon(thumbnail(layer.image)))
+            item = QListWidgetItem(cached[1] if cached is not None else QIcon(), layer.name)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(ROLE_INDEX, i)

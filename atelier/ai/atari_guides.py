@@ -481,6 +481,26 @@ def derived_atari(base, labels=None, regions=None):
     return img, {"source": source, "elements": elements, "subject": _box(subject), "unread": list(unread)}
 
 
+def corroborated_draft(rough, guides, reference):
+    """Reinforce rough boundaries where construction and reference agree."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import distance_transform_edt
+
+    from atelier.ai import phase_tools as pt
+
+    paper = np.asarray(rough.convert("L"), dtype=np.float32)
+    guide = np.asarray(guides.convert("L").resize(rough.size), dtype=np.float32)
+    edges = np.asarray(pt.rough_from(reference).convert("L").resize(rough.size), dtype=np.float32)
+    # An anatomy axis or perspective ray is useful while drawing but may
+    # only enter the pen reference where an actual rough edge supports it.
+    near_rough = distance_transform_edt(paper >= 220) <= max(1.5, 0.004 * min(rough.size))
+    supported = near_rough & (edges < 200) & (guide < 225)
+    out = paper.copy()
+    out[supported] = np.minimum(paper[supported], 255 - 0.65 * (255 - guide[supported]))
+    return Image.fromarray(out.round().astype(np.uint8)).convert(rough.mode)
+
+
 def overlay_guides(rough, guides):
     """ラフの上にガイドを重ねた絵。ガイドの線がある所はガイドの色、それ以外はラフのまま。
     下描き（模型の描き重ね）はこの絵から描くので、描き重ねの出発点が土台とずれない"""

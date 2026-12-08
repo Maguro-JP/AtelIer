@@ -161,6 +161,24 @@ class BrushMotionTest(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
 
 
+    def test_direct_color_plan_takes_pigment_from_each_connected_patch(self):
+        from atelier.paint import brush_reveal as br
+
+        after = Image.new("RGB", (340, 280), "white")
+        red, blue = (197, 39, 49), (41, 105, 220)
+        draw = ImageDraw.Draw(after)
+        draw.polygon([(20, 20), (185, 20), (185, 60), (65, 60),
+                      (65, 201), (20, 201)], fill=red)
+        draw.rectangle((210, 30, 315, 202), fill=blue)
+        draw.rectangle((115, 235, 130, 252), fill=red)
+        plan = br.Plan(None, after, group_colors=True)
+        colors = [color for color in plan.pigments.values() if max(color) - min(color) > 30]
+        self.assertEqual(set(colors), {red, blue})
+        self.assertGreater(colors.count(red), 1)
+        switches = sum(a != b for a, b in zip(colors, colors[1:]))
+        self.assertLessEqual(switches, 2)
+
+
 def outside_band(p, n_sub=12):
     """全部のコマで、出た画素のうち、そのコマの間の筆先の通り道（筆の丸の帯）の外にある画素の数を数える。
     筆先が通る前の所が 1 画素でも出たら、点や升を順に埋めるプリンターの動きになる"""
@@ -450,6 +468,39 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertEqual(updates, [])
         self.assertIs(player.final, second)
         self.assertIs(player.visible(), third)
+        qapp.processEvents()
+
+    def test_direct_pigment_does_not_repaint_a_neighboring_color(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        self.addCleanup(canvas.close)
+        player = Player(canvas)
+        self.addCleanup(player.finish)
+        target = Image.new("RGB", (160, 120), "white")
+        draw = ImageDraw.Draw(target)
+        red, blue = (205, 30, 35), (36, 55, 212)
+        draw.rectangle((15, 10, 79, 109), fill=red)
+        draw.rectangle((80, 10, 144, 109), fill=blue)
+        plan = player.plan = Plan(None, target, group_colors=True)
+        player.tool = "brush"
+        player.seconds = plan.seconds
+        player._paint_into = lambda _image: None
+
+        red_starts = min(i for i, pigment in plan.pigments.items() if pigment == red)
+        for a, b, _ in plan.strokes[:red_starts]:
+            player._paint(a, b)
+        prior = player._art["cover"].copy()
+        painted = prior[..., 3] > 0
+        self.assertGreater(int(painted.sum()), 1000)
+        for a, b, _ in plan.strokes[red_starts:]:
+            player._paint(a, b)
+        current = player._art["cover"]
+        np.testing.assert_array_equal(current[painted], prior[painted])
+        self.assertGreater(int((current[..., 3] > 0).sum()), int(painted.sum()) + 1000)
         qapp.processEvents()
 
     def test_ordered_rough_stage_is_drawn_before_the_finished_layer(self):

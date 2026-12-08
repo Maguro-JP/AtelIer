@@ -138,7 +138,7 @@ class ResultsAndProgressMixin:
         return live
 
     def show_draft_preview(self, job, img, drawn):
-        """作業側は、ラフ画・アタリ・線画を画面に描くまで次の仕事を待つ。"""
+        """作業側は、今の工程の筆跡が画面に描き終わるまで次の仕事を待つ。"""
         from atelier.ai.phases import PHASE_TAG
         from PySide6.QtCore import QTimer
         if self.thread is None or job is not self._worker:
@@ -180,24 +180,27 @@ class ResultsAndProgressMixin:
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
-        if before is not None and not player.active():
+        if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         try:
-            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True))
+            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct)
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
             if not player.active():
                 canvas.show_overlay(None)
             return
-        player.placing = False
         self._pro_tool = pro.tool_of(tag)
         try:
             replay = None
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
-            if (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
+            if direct and strokes and kind == "塗り":
+                from atelier.paint.stroke_render import Replay
+
+                replay = Replay(strokes, img.size, canvas.flatten(), layer.opacity, transparent=True)
+            elif (strokes or kind in ("線画", "清書")) and not existing and kind in pro.LINE_KINDS and layer is canvas.layers[-1] and layer.visible:
                 layer.visible = False
                 try:
                     paper = canvas.flatten()
@@ -220,10 +223,15 @@ class ResultsAndProgressMixin:
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
                 layer.image = prior
+                canvas.rebuild()
+                if hasattr(self, "_refresh_layers"):
+                    self._refresh_layers()
                 drawing["paint_into"] = self._stroke_layer_writer(layer)
                 self._pro_draw_on_layer = True
+            player.placing = False
             player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
+            player.placing = False
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
@@ -251,7 +259,7 @@ class ResultsAndProgressMixin:
 
         return write
 
-    def _pro_put(self, img, kind: str, *, keep_ink: bool = True):
+    def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -285,8 +293,13 @@ class ResultsAndProgressMixin:
         fitted = pro.fit(img, size)
         layer = live.get(kind)
         if layer is None:
-            for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
-                if name in live:
+            earlier = pro.KINDS[:pro.KINDS.index(kind)]
+            for name, value in pro.FADE.get(kind, {}).items():
+                previous = 1.0
+                for stage in earlier:
+                    if stage in live:
+                        previous = pro.FADE.get(stage, {}).get(name, previous)
+                if name in live and live[name].opacity == previous:
                     live[name].opacity = value
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
@@ -311,11 +324,11 @@ class ResultsAndProgressMixin:
             layer.visible = was
             content = pro.paint_layer(fitted, below)
         self._set_layer_image(layer, content)
-        layer.visible = True
         canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
-        canvas.rebuild()
-        if hasattr(self, "_refresh_layers"):
-            self._refresh_layers()
+        if refresh:
+            canvas.rebuild()
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
 
     @staticmethod
     def _set_layer_image(layer, content):
@@ -346,9 +359,10 @@ class ResultsAndProgressMixin:
             final = f.convert("RGB")
         canvas = self.canvas
         src = dict(getattr(self, "_pro_src", None) or {})
-        direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False))
+        direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False)
+                      and (not replace or final.size == canvas.size_px()))
         prior_ink = {k: layer.image.copy() for k, layer in live.items()} if direct else {}
-        before = self._reveal_start() if reveal else None
+        before = self._reveal_start(cover=not direct) if reveal else None
         if stopped:
             if not self._fold_pro_undo():
                 canvas.snapshot_all()
@@ -403,15 +417,16 @@ class ResultsAndProgressMixin:
         kind = next((k for k, v in live.items() if v is canvas.layers[top]), None)
         if note and kind is not None:
             canvas.layers[top].name = kind + note   # 検品を通っていない絵は、見えている一番上のレイヤーの名前で見分ける
+        if direct and kind in pro.KINDS:
+            layer = canvas.layers[top]
+            after = qimage_to_pil(canvas.flatten())
+            layer.image = prior_ink.get(kind) or blank(*size)
         canvas.rebuild()
         if resized:
             canvas.fit()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
-        if direct and kind in pro.KINDS and not resized:
-            layer = canvas.layers[top]
-            after = qimage_to_pil(canvas.flatten())
-            layer.image = prior_ink.get(kind) or blank(*size)
+        if direct and kind in pro.KINDS:
             player = self._player()
             player.placing = False
             player.show(before, after, keep=False, tool=getattr(self, "_pro_tool", None),
@@ -499,7 +514,7 @@ class ResultsAndProgressMixin:
             player.shown = None   # 外した重ね絵を、次の見せ方の出発点にしない
         self.canvas.show_overlay(None)
 
-    def _reveal_start(self):
+    def _reveal_start(self, *, cover: bool = True):
         """Pro モードで描いている回の結果を置く前に呼ぶ（put_result の reveal）。
         置く前にキャンバスに見えている絵（途中の絵を見せていれば、その絵）。筆で描き込む出発点にする。
         見せ方が止まっているときは、置く前にその絵で重ね絵を覆っておく。置く処理の途中で
@@ -514,7 +529,7 @@ class ResultsAndProgressMixin:
             player.placing = True   # 置くことでレイヤーが変わっても、描いている筆を飛ばさない
             shown = player.visible()
             before = shown if shown is not None else (qimage_to_pil(self.canvas.flatten()) if self.canvas.layers else None)
-            if before is not None and not player.active():
+            if cover and before is not None and not player.active():
                 player.cover(before)
             return before
         except Exception:   # noqa: BLE001  見せ方の失敗で置くのを止めない

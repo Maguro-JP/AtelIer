@@ -133,6 +133,28 @@ class ProToolLayersTest(unittest.TestCase):
         self.qapp.processEvents()
         return names
 
+    def test_next_stage_keeps_opacity_set_in_layer_panel(self):
+        w = self.w
+        w._pro_put(SEQ[0][1], "ラフ画")
+        w._pro_put(SEQ[1][1], "アタリ")
+        w.canvas.select(next(i for i, layer in enumerate(w.canvas.layers) if layer.name == "ラフ画"))
+        w.layer_panel.opacity.setValue(27)
+        w._pro_put(SEQ[2][1], "線画")
+        self.assertEqual(self.pro_state(),
+                         [("ラフ画", 0.27, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
+
+    def test_updated_stage_keeps_visibility_set_in_layer_panel(self):
+        from PySide6.QtCore import Qt
+
+        w = self.w
+        w._pro_put(SEQ[0][1], "ラフ画")
+        layer = self.layer("ラフ画")
+        row = w.layer_panel.list.currentItem()
+        row.setCheckState(Qt.Unchecked)
+        self.assertFalse(layer.visible)
+        w._pro_put(SEQ[0][1], "ラフ画")
+        self.assertFalse(layer.visible)
+
     def test_each_phase_gets_its_own_layer_and_tool(self):
         """ラフ画・アタリ・線画・清書・塗りの順に届くと、工程ごとに新しいレイヤーが立ち、その工程の画材の筆で描き込む"""
         from atelier.app.window.image_convert import qimage_to_pil_rgba
