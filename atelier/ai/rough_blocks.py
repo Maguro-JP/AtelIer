@@ -203,6 +203,14 @@ def largest(m):
 
 def fill_holes(m):
     """塊の中の穴（模様、ボタン）を埋める。縁から流れ着かない偽の所を真にする"""
+    try:
+        from scipy.ndimage import binary_fill_holes
+    except ImportError:
+        pass
+    else:
+        # The default cross uses the same four neighbors as the fallback.
+        return binary_fill_holes(m)
+
     import numpy as np
     gh, gw = m.shape
     outside = np.zeros((gh, gw), bool)
