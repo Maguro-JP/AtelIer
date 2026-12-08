@@ -21,6 +21,18 @@ def parse(box):
 
 
 class AutoBoxes(unittest.TestCase):
+    def test_hand_crops_ignore_canvas_corner_edits(self):
+        from PIL import Image
+
+        original = Image.new("RGB", (320, 280), (170, 140, 120))
+        changed = original.copy()
+        changed.putpixel((0, 0), (245, 250, 255))
+        box = (105, 90, 185, 170)
+        with mock.patch.object(hands, "landmarks", return_value=(None, None, 0.9)):
+            before = hands.best_crop(original, box, 17)
+            after = hands.best_crop(changed, box, 17)
+        self.assertEqual(before.tobytes(), after.tobytes())
+
     def test_hanging_arm_points_down(self):
         # 下へ垂れた腕: 枠は手首の下、指先を上へ回すので 180 度
         p = pose(nose=(100, 0, .9), left_ankle=(100, 1000, .9), left_elbow=(100, 300, .9), left_wrist=(100, 500, .9))

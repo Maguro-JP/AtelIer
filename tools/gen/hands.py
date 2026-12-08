@@ -469,7 +469,9 @@ def best_crop(im, box, rot):
     for x, y, k in cands or [(cx, cy, 1.0)]:
         for d in (-35, 0, 35):
             c = im.crop((int(x - r * k), int(y - r * k), int(x + r * k), int(y + r * k)))
-            c = c.rotate(rot + d, expand=True, fillcolor=im.getpixel((0, 0)))
+            # The padding belongs to the hand crop. Changes on the far
+            # edge of the canvas must not change the hand model's input.
+            c = c.rotate(rot + d, expand=True, fillcolor=c.getpixel((0, 0)))
             p = landmarks(c)[2]
             if best is None or p > best[0]:
                 best = (p, c)
