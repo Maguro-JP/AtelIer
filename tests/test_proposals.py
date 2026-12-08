@@ -174,6 +174,25 @@ class Flow(unittest.TestCase):
 
 
 class ProposalsTest(Flow):
+    def test_selected_image_becomes_the_base_each_round(self):
+        from PIL import Image
+
+        self.w.proposal_spin.setValue(3)
+        self.draw()
+        for index in (1, 2):
+            box = self.box()
+            with Image.open(self.w._pick_paths[index]) as image:
+                expected = image.convert("RGB").getpixel((20, 20))
+            box.list.setCurrentRow(index)
+            QTest.mouseClick(box.continue_round, Qt.LeftButton)
+            self.settle()
+            self.assertIsNotNone(self.box())
+            self.assertIsNot(self.box(), box)
+            self.assertEqual(self.w.job.base.convert("RGB").getpixel((20, 20)), expected)
+
+        self.pick(ADOPT, 0)
+        self.assertIsNone(self.box())
+
     def test_ai_mode_is_as_before(self):
         """AI モードは提案数があっても今までどおり 1 回で、頼まれた大きさ・設定の工程の数で描き、選ぶ窓を出さない"""
         self.w.proposal_spin.setValue(3)

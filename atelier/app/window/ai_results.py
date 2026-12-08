@@ -566,7 +566,7 @@ class AiResultsMixin:
 
     def _on_pick(self, how: str, i):
         """選ぶ窓で、採用する・やり直す・どれも採用しないを選んだ。描いている途中なら、残りの案を描くのを止めてから進める"""
-        from atelier.panels.proposal_dialog import ADOPT, REDO, label
+        from atelier.panels.proposal_dialog import ADOPT, CONTINUE, REDO, label
         if getattr(self, "_pick_box", None) is None:
             return
         ctx = self._pick_ctx
@@ -576,7 +576,7 @@ class AiResultsMixin:
             self._halt("案を選んだので、残りの案は描きません")
             self.statusBar().showMessage("残りの案を描くのを止めました", 4000)
         self._close_pick()
-        if how == ADOPT and i is not None and 0 <= i < len(paths):
+        if how in (ADOPT, CONTINUE) and i is not None and 0 <= i < len(paths):
             if fix:
                 if only and not getattr(self, "_fix_only", 0):
                     self._fix_only, self._fix_hid = only, []   # 描き終えて印を戻したあとでも、直した印だけを消す
@@ -584,7 +584,7 @@ class AiResultsMixin:
                 self._apply_fix(paths[i])
                 self.say(f"{label(i)}を採用しました。直したい所は赤ペンで囲んで指示を書くと、また案を並べます。満足ならこれで完成です")
             else:
-                self._adopt(paths[i], label(i))
+                self._adopt(paths[i], label(i), branch=how == CONTINUE)
         elif how != REDO:
             if not fix:
                 self.back_from_blank()   # どの案も採用しなければ、描く仕事が作った白紙を前の絵に戻す（キャンバスは元のまま）
@@ -602,7 +602,7 @@ class AiResultsMixin:
             self._draw_now(ctx["text"])
         QTimer.singleShot(0, again)
 
-    def _adopt(self, path: str, name: str):
+    def _adopt(self, path: str, name: str, *, branch: bool = False):
         """採用した案を、頼まれた大きさに仕上げてからキャンバスに置く。仕上げは裏で回し、進みを出す（止められる）。
         もう頼まれた大きさの案（ラフから描いた案など）は、そのまま置く"""
         from PySide6.QtGui import QImageReader
@@ -612,7 +612,7 @@ class AiResultsMixin:
         prompt = self._pick_prompts.get(path, "")
         have = QImageReader(path).size()
         if size is None or (have.width(), have.height()) == tuple(size) or self.thread is not None:
-            self._adopted((path, ""), name, path)
+            self._adopted((path, ""), name, path, branch=branch)
             return
         studio = self.studio
         self.say(f"{name}を採用しました。{size[0]}×{size[1]} に仕上げます")
@@ -625,9 +625,9 @@ class AiResultsMixin:
             task = self.task
             return studio.finish_proposal(path, prompt, size, on_status=task.status.emit, on_step=on_step)
         fresh_stop(studio)   # 残りの案を止めたときに立てた旗を戻す（Task は描き手の旗までは戻さない）
-        self._run_task(work, lambda got: self._adopted(got, name, path))
+        self._run_task(work, lambda got: self._adopted(got, name, path, branch=branch))
 
-    def _adopted(self, got, name: str, small: str):
+    def _adopted(self, got, name: str, small: str, *, branch: bool = False):
         """採用した案（仕上げた絵）をキャンバスに置き、描いた絵として履歴・ライブラリー・記録に入れる"""
         path, note = str(got[0]), got[1]
         ctx = self._pick_ctx
@@ -636,11 +636,13 @@ class AiResultsMixin:
         self.images.append(path)
         self._record_result(path)
         cur = self.mode.currentIndex()
+        placed = False
         try:
             if cur != ctx["mode"]:   # 置き方（置き換えるか重ねるか）は、描き始めたときの描き方で決める
                 self.mode.blockSignals(True)
                 self.mode.setCurrentIndex(ctx["mode"])
             self.place(path)
+            placed = True
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         finally:
@@ -661,12 +663,29 @@ class AiResultsMixin:
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
         if note:
             self.say(note)
-        self.say(f"{name}を採用しました。直したい所は赤ペンで囲んで指示を書くと、また案を並べます。満足ならこれで完成です")
+        if branch and placed:
+            self.say(f"{name}を採用しました。この案を元に次の案を描きます")
+        else:
+            self.say(f"{name}を採用しました。直したい所は赤ペンで囲んで指示を書くと、また案を並べます。満足ならこれで完成です")
         if self.activity.started is not None:
             self.activity.end(f"{name}を置きました", None, record=False)
         self.notify(f"{name}を置きました", "info" if note else "ok",
                     note or "キャンバスに出しました（元に戻すで前の絵に戻せます）")
         self._end(f"{name}を置きました")
+        if branch and placed:
+            from PySide6.QtGui import QImage
+            image = QImage(path)
+            if image.isNull():
+                self.say("採用した案を読み込めず、次の案を描けませんでした")
+                return
+            base = qimage_to_pil(image)
+
+            def next_round():
+                if self.thread is None and self._placed == path and self._proposals() > 1:
+                    self.mode.setCurrentIndex(1)
+                    self._draw_now(ctx["text"], proposal_base=base)
+
+            QTimer.singleShot(0, self, next_round)
 
     def show_final(self):
         """描き終えたら、1 枚目の絵をキャンバスに出して履歴で選ぶ。途中の絵（重ねた下描き）は必ず消す。
