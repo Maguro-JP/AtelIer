@@ -248,5 +248,44 @@ class DesignLockTest(unittest.TestCase):
         self.assertFalse(_same(clean, basecoat), "規則6: 清書と下塗りのレイヤーが同じ絵になっている")
 
 
+class RoughPictureTest(unittest.TestCase):
+    def test_pro_checks_the_visible_rough_before_inspecting_the_foundation(self):
+        """窓と同じ Pro 経路。ラフ画の検品に土台の色絵を混ぜない。"""
+        events = []
+
+        class Checks(_RecChecks):
+            @staticmethod
+            def request(image, prompt):
+                events.append(("request", image.copy()))
+                return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+        class EndOfRough(Exception):
+            pass
+
+        def say(message):
+            if "「アタリ／描く」" in message:
+                raise EndOfRough
+
+        with TemporaryDirectory() as tmp, self.assertRaises(EndOfRough):
+            phases.draw(_RecPainter(), PROMPT, 5, SIZE, Path(tmp),
+                        checks=Checks, prefer_quality=True, say=say,
+                        on_preview=lambda im: events.append(("preview", im.copy())))
+        shown = next((im for typ, im in events
+                      if typ == "preview" and im.info[phases.PHASE_TAG]["phase"] == "ラフ画"), None)
+        self.assertIsNotNone(shown)
+        self.assertTrue(shown.info[phases.PHASE_TAG]["strokes"])
+        measured = [im for typ, im in events if typ == "request"]
+        self.assertTrue(measured)
+        self.assertTrue(all(_same(im, shown) for im in measured), "別の絵をラフ画として検品した")
+
+    def test_rough_layer_keeps_the_saved_pencil_page_at_the_line_stage(self):
+        painter = _RecPainter()
+        with TemporaryDirectory() as tmp:
+            result = phases.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks)
+            row = next(row for row in result["phases"] if row["phase"] == "ラフ画")
+            with Image.open(row["image"]) as saved, Image.open(Path(tmp) / "layer-03-ラフ.png") as layer:
+                self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")
+
+
 if __name__ == "__main__":
     unittest.main()
