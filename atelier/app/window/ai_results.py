@@ -57,7 +57,7 @@ class AiResultsMixin:
                 self.activity.status("キャンバスに置いています")
                 undone = self._phases_undone()
                 self.place(path, note="（検品を通っていない）" if undone else "")
-                # Pro のレイヤーに置いた回はレイヤーの名前に印を付けられないので、検品を通っていない絵は隠したレイヤーにも置いて見分ける
+                # 編集レイヤーがない回は、未完成の絵を隠しレイヤーにも残す
                 self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
@@ -260,8 +260,8 @@ class AiResultsMixin:
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(getattr(studio, "last_asked", None))
 
     def _put_phases(self, also: tuple[str, str] | None = None):
-        """工程に分けて描いた回は、工程ごとの絵を描いた絵の下に隠したレイヤーで置き、工程ごとの検品を会話に出す（atelier/ai/phases.py）。
-        also=(絵, 名前) は、キャンバスに出さない絵（検品を通っていない絵）を同じく隠したレイヤーに足す"""
+        """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
+        also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""
         studio = getattr(self, "job_studio", None) or self.studio
         rows = getattr(studio, "last_phases", None) if self.job_kind == "draw" else None
         if not rows:
@@ -269,7 +269,11 @@ class AiResultsMixin:
         from atelier.ui.phase_display import drawn
         rows = drawn(rows)   # 描かない工程（目的）は番号にもレイヤーにも出さない
         pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
-        if also is not None:
+        if self._pro_live():
+            # The canvas already holds editable layers. The phase files are
+            # composite snapshots and must not be inserted as extra layers.
+            pairs = []
+        elif also is not None:
             pairs.append((also[1], also[0]))
         # 工程のレイヤーを足すと並びが変わった知らせが出る。筆はそれを「利用者がレイヤーを変えた」と読んで見せ終えるので、
         # 足す間は置いている間と同じ扱いにする（前は、置いたばかりの描いた絵の筆が、ここで打ち切られていた）
@@ -278,7 +282,8 @@ class AiResultsMixin:
         if player is not None:
             player.placing = True
         try:
-            self.canvas.add_phase_layers(pairs)
+            if pairs:
+                self.canvas.add_phase_layers(pairs)
         finally:
             if player is not None:
                 player.placing = placing
@@ -294,7 +299,7 @@ class AiResultsMixin:
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
     def _put_stopped_phases(self):
-        """Pro モードで描いている途中に「止める」を押されたら、止めた所までの絵を一番上のレイヤーに、工程ごとの絵を隠したレイヤーに置く。
+        """「止める」を押されたら、描けた編集レイヤーを保つ。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
         返りは (見出し, 説明)。Pro モードの回でなければ None"""
         import json
@@ -328,17 +333,20 @@ class AiResultsMixin:
                 # そろえる絵はラフ画・アタリより後の工程の最後の絵（canvas_image）。ラフ画・アタリの絵は線のレイヤーの線そのものなので、
                 # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
                 pic = got.get("canvas_image") or got["image"]
-                if self.settings.get("result_place") != "別ファイル":
+                kept_layers = self._pro_live()
+                if self.settings.get("result_place") != "別ファイル" and kept_layers:
                     self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
-                if not shown:
+                if not shown and not kept_layers:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
                     self.canvas.snapshot_all()
-                self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             # 累計がまだ 0 の回（ラフ画の描き重ねを待つ間に止めた）は「工程 0」と出さず、今の工程の番号を出す
-                                             + [(f"止めた所までの絵（工程 {total or got.get('no') or 1}「{got.get('phase', '')}」）", got["image"])])
-                hid = True
-                self._refresh_layers()
+                if not kept_layers:
+                    # 累計が 0 の回は今の工程の番号を出す
+                    snapshots = [(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
+                    snapshots.append((f"止めた所までの絵（工程 {total or got.get('no') or 1}「{got.get('phase', '')}」）", got["image"]))
+                    self.canvas.add_phase_layers(snapshots)
+                    hid = True
+                    self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         self._keep_stopped(got, studio)
