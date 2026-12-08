@@ -63,8 +63,22 @@ def catalog(w) -> dict[str, tuple[str, list[Step]]]:
         "progress": ("進み", [Step(lambda: w.progress_popup, "進み", "AI が描いている間は、右下に進みが出ます。描き終わったあと数秒で消えるか、押すまで残すかは、設定の「通知」で選べます。",
                                   lambda: w.progress_popup.pop())]),
         # ---- AI ----
-        "draw": ("AI で描く", [Step(lambda: w.progress_popup, "AI が描いています", "工程と進みは右下に出ます。\n描いている途中の絵がキャンバスに重なって見えます。", lambda: w.progress_popup.pop()),
-                              Step(lambda: c, "描いている途中の絵", "描き終わると、絵は新しいレイヤーとして重なります。")]),
+        # 置き場は実際の置き方（results_and_progress.place）のとおりに書く。新しく描いた絵はキャンバスを置き換え、
+        # ラフから・直すの絵は一番上に足す（tests/test_tours_match_screen.py が描いて確かめる）
+        "draw": ("AI で描く", [Step(lambda: w.progress_popup, "AI が描いています", "工程と進みは右下に出ます。描いている途中の絵がキャンバスに重なって見えます。\n"
+                                    "Pro モードは「工程 3/8　線画」のように今の工程を出し、直しで工程が増えても全部終わるまで完了と出しません。",
+                                    lambda: w.progress_popup.pop()),
+                              Step(lambda: c, "描けた絵", "新しく描いた絵は、キャンバスを置き換えます（元に戻すで戻せます）。\n"
+                                   "ラフから描いた絵と直した所は、一番上の新しいレイヤーに置きます。")]),
+        # 描き方の欄（Pro・Select・AI）。利用者が欄で選んだときに出す（TourMixin.way_tour）。Select モードは提案数と案を選ぶ窓まで案内する
+        "draw_way": ("描き方", [Step(lambda: w.way_pick, "描き方", "Pro モードは構図・線画・塗り・仕上げなどの工程に分け、工程ごとに確かめて描きます（主な描き方）。\n"
+                                    "Select モードは案を並べて 1 枚を選び、AI モードは今までの描き方で速く描きます。", _show(w, "chat"))]),
+        "select_mode": ("Select モード", [
+            Step(lambda: w.way_pick, "Select モード", "A 案、B 案…と案を描いて並べ、採用する 1 枚を選びます。\n"
+                 "採用した絵を赤ペンで囲んで指示を書くと、直しの案をまた並べます。", _show(w, "chat")),
+            Step(lambda: (w.proposal_label, w.proposal_spin), "提案数", "「提案数」は一度に並べる案の数です。\n描く枚数とは別の数で、Select モードのときだけ出ます。", _show(w, "chat")),
+            Step(lambda: w.button, "案を選ぶ窓", "「描く」を押すと「案を選ぶ」窓が開き、描けた案から順に並びます。描いている途中でも選べます。\n"
+                 "「採用する」を押した案だけを頼んだ大きさに仕上げてキャンバスに置き、「やり直す」で新しい案を描きます。", _show(w, "chat"))]),
         "rough": ("ラフから描く", [Step(lambda: c, "ラフから描く", "キャンバスに描いた線の形に沿って、AI が描きます。\n構図の分かる線画ほど、思った形に近く描けます。"),
                                   Step(_panel(w, "chat"), "ラフに沿う強さ", "大きいほど線どおりに描きます。小さいと AI が形を変えます。", _show(w, "chat"))]),
         "model": ("絵の模型", [Step(_panel(w, "chat"), "絵の模型", "好みの絵柄に合わせて選べます。取っていない模型は、選ぶと取ってから使います。\n「おまかせ」は頼みに合う模型を AI が選びます。", _show(w, "chat"))]),
@@ -96,7 +110,8 @@ def catalog(w) -> dict[str, tuple[str, list[Step]]]:
             Step(lambda: w.progress_popup, "進み", "AI が描いている間は、右下に工程と進みが出ます。\n描き終わったあとの出し方は、設定の「通知」で選べます。", lambda: w.progress_popup.pop()),
             Step(_panel(w, "view"), "表示", "全体の縮小図と参考画像です。縮小図を押すと、その場所を表示します。", _show(w, "view")),
             Step(_panel(w, "history"), "履歴", "描いた絵と、キャンバスの操作の履歴です。\n操作を選ぶと、その時点まで戻れます。", _show(w, "history")),
-            Step(_panel(w, "color"), "色・ブラシ・レイヤー", "左には手で描くための欄をまとめています。\nAI の絵はレイヤーとして重なります。", _show(w, "color"))]),
+            Step(_panel(w, "color"), "色・ブラシ・レイヤー", "左には手で描くための欄をまとめています。\n"
+                 "AI の結果は一番上のレイヤーに置きます。新しく描いた絵はキャンバスを置き換えます（元に戻すで戻せます）。", _show(w, "color"))]),
         "tour_bars": ("帯と配置の案内", [
             Step(lambda: w.ribbon, "リボン", "よく使う操作をタブごとに並べています。\n開いているタブをもう一度押すと畳めます。"),
             Step(lambda: w.panel_bar, "欄の帯", "欄を出す・隠すアイコンです。\n帯はドラッグで上下左右へ動かせます。"),
@@ -111,7 +126,7 @@ def catalog(w) -> dict[str, tuple[str, list[Step]]]:
 
 # 後から足した案内。まだ見ていない物は「ヘルプ」の「新しいツアー（n）」に印を付け、起動したときに 1 回だけ知らせる。
 # 案内を足したら、ここにも鍵を足す
-NEW = ["tour_panels", "tour_bars", "confirm"]
+NEW = ["tour_panels", "tour_bars", "confirm", "draw_way", "select_mode"]
 MAX_STEPS = 5      # 1 つの案内の枚数の上限（長いと読まれない）
 HOLD_S = 60.0      # 案内を閉じてから、ほかの機能の案内を自動で出さない秒数（続けて出ると連鎖して長い）
 

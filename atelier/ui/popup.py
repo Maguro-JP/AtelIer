@@ -8,11 +8,9 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, QTimer
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QToolButton, QVBoxLayout
 
 WIDTH, MARGIN = 340, 16
-THUMB = 64      # 途中の絵の小さな見本の一辺（画素）
 SHORT = 20      # エラー文を 1 行に縮める長さ（文字。見出しの横に緊急停止があるので短く）
 
 
@@ -53,24 +51,12 @@ class ProgressPopup(QFrame):
         close.clicked.connect(self.close_popup)
         head.addWidget(close)
         lay.addLayout(head)
-        # 途中の絵の小さな見本と、今の工程・残りの見込みを横に並べる（文字だけでは進んでいるか分かりにくかった）
-        body = QHBoxLayout()
-        self.thumb = QLabel()
-        self.thumb.setObjectName("progressThumb")
-        self.thumb.setFixedSize(THUMB, THUMB)
-        self.thumb.setAlignment(Qt.AlignCenter)
-        self.thumb.setToolTip("描いている途中の絵")
-        self.thumb.hide()   # 途中の絵が届くまでは出さない（空の枠を見せない）
-        body.addWidget(self.thumb)
-        col = QVBoxLayout()
         self.text = QLabel("")
         self.text.setWordWrap(True)
-        col.addWidget(self.text)
+        lay.addWidget(self.text)
         self.eta = QLabel("")
         self.eta.setObjectName("progressEta")
-        col.addWidget(self.eta)
-        body.addLayout(col, 1)
-        lay.addLayout(body)
+        lay.addWidget(self.eta)
         # エラーの詳しい中身は折りたたむ。見出しには短い 1 行だけを出す
         self.more = QToolButton()
         self.more.setText("詳しく ▸")
@@ -174,16 +160,7 @@ class ProgressPopup(QFrame):
     def _new_run(self):
         self.fade.stop()
         self.dismissed = False
-        self.thumb.clear()
-        self.thumb.hide()
         self.set_error("")
-
-    def set_thumb(self, qimage):
-        """描いている途中の絵を小さく出す"""
-        if qimage is None or qimage.isNull():
-            return
-        self.thumb.setPixmap(QPixmap.fromImage(qimage).scaled(THUMB, THUMB, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-        self.thumb.show()
 
     def set_error(self, full: str):
         """エラーの詳しい中身を折りたたんで持つ。空なら「詳しく」を隠す"""
@@ -215,7 +192,6 @@ class ProgressPopup(QFrame):
         """描く・取る以外の知らせ（描けなかった理由、模型を取る進み）を同じ場所に出す。
         描く前に止まったとき（AI が使えない、模型が無い）と、模型を取っている間に何も出なかった。
         エラー文は見出しに短い 1 行だけを出し、詳しい中身は「詳しく」に折りたたむ（長い文が見出しと本文に二重に出て見づらかった）"""
-        self.thumb.hide()
         long = len(title) > SHORT or len(text) > 2 * SHORT or "\n" in (text or "")
         if pct == -2 and long:
             full = text if len(text) >= len(title) else title
@@ -261,7 +237,6 @@ class ProgressPopup(QFrame):
         act = self.w.activity
         self.show_alive()
         if pct == -2:   # 終わった。結果を出したまま残す。長いエラー文は短くし、中身は折りたたむ
-            self.thumb.hide()   # 途中の絵の見本は終わったら下げる（出来た絵はキャンバスにある）
             self.title.setText("終わりました" if len(text) <= SHORT else short_line(text))
             self.text.setText(text if len(text) <= 2 * SHORT else "")
             self.set_error(text if len(text) > SHORT else "")

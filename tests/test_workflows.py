@@ -23,10 +23,28 @@ class WorkflowFilesTest(unittest.TestCase):
                         continue
                     self.assertTrue(job.get("steps"), f"{f.name} の {name}: 手順（steps）が無い")
 
+    def test_regression_runs_when_only_tests_or_scripts_change(self):
+        # 試験と、試験を流す台本だけを変えた push でも回帰の試験を流す。paths に無いと、試験だけを直した・足した commit は
+        # Actions のどこでも確かめられないままマージできた（試験の直しが正しいかを見る所が無かった）
+        d = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))
+        on = d.get("on") or d.get(True)   # YAML 1.1 は on を真偽値として読む
+        paths = on["push"]["paths"]
+        for need in ("atelier/**", "tests/**", "scripts/**"):
+            self.assertIn(need, paths, f"atelier-e2e.yml の push の paths に {need} が無い")
+
     def test_precise_fast_matrix_names(self):
         d = yaml.safe_load((WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8"))
         names = [m["name"] for m in d["jobs"]["precise-fast"]["strategy"]["matrix"]["include"]]
         self.assertEqual(names, ["small", "handqc", "same"])
+
+    def test_precise_fast_can_draw_the_strokes(self):
+        """ラフ画とアタリの見せる絵はアプリの筆の部品（PySide6）で描く。部品が無いと、土台から抜いた線と下描きを保存していた"""
+        text = (WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8")
+        d = yaml.safe_load(text)
+        steps = d["jobs"]["precise-fast"]["steps"]
+        self.assertTrue(any("PySide6" in str(s.get("run", "")) and "libegl1" in str(s.get("run", "")) for s in steps))
+        bench = [s for s in steps if "atelier.bench.phase_bench" in str(s.get("run", ""))][0]
+        self.assertEqual(bench["env"]["QT_QPA_PLATFORM"], "offscreen")
 
 
 if __name__ == "__main__":

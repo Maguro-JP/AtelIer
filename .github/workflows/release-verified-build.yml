@@ -1,0 +1,69 @@
+name: release-verified-build
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Windows の新規と上書きインストールを確認した atelier-e2e の実行 ID
+        required: true
+        type: string
+permissions:
+  contents: write
+  actions: read
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 確認済みの配布ビルドを選ぶ
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run=$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json workflowName,headBranch,headSha,event,status,jobs)
+          sha=$(jq -er '
+            select(.workflowName == "atelier-e2e" and .headBranch == "main" and .event == "push" and .status == "completed")
+            | select([.jobs[] | select(.conclusion == "success") | .name] as $passed
+              | all(["build", "apk", "windows", "windows-gui (fresh)", "windows-gui (upgrade)"][];
+                  . as $required | $passed | index($required) != null))
+            | .headSha' <<< "$run")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          sparse-checkout: VERSION
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: dist
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: 確認済みの Windows と Android のファイルを公開
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          version=$(cat VERSION)
+          tag="v$version"
+          setup="dist/AtelIer-Setup.exe"
+          apk="dist/AtelIer-Remote-$version.apk"
+          test -s "$setup"
+          test -s "$apk"
+          notes="Windows の新規・上書きインストール、起動、描画、保存と再読み込みを確認した版です。全体回帰の再確認は進行中です。"
+          if old=$(gh release view "$tag" --json isDraft,targetCommitish); then
+            jq -e --arg sha "$SOURCE_SHA" '.isDraft and .targetCommitish == $sha' <<< "$old"
+            gh release upload "$tag" "$setup" "$apk" --clobber
+            gh release edit "$tag" --draft=false --latest --title "AtelIer $tag" --notes "$notes"
+          else
+            gh release create "$tag" "$setup" "$apk" --target "$SOURCE_SHA" --title "AtelIer $tag" --notes "$notes"
+          fi

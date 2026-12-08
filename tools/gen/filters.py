@@ -1,13 +1,14 @@
-"""描く前の判定。子どもを性的に描くことだけを止める固定の制限（設定では外せない）。
+"""描く前の下ごしらえ。固定の語表と照らして止める仕組みは無い（2026-12-06 の利用者の指示で外した）。
 
 利用者のフィルターと宗教・文化の知らせは外した（描けるようにするのが先、2026-10-24 の利用者の指示）。
-ほかの所（free_text など）は check() と negative() を呼ぶだけにする。説明は docs/filters.md。
+残るのは、打ち消しに足す言葉（negative）と、子どもを表す語・性的な語の有無を見る has_minor / has_sexual
+（打ち消しの材料と、出来た絵の検査の振り分けに使うだけで、止めはしない）。説明は docs/filters.md。
 """
 from __future__ import annotations
 
 import re
 
-# 固定の制限。子どもを性的に描くことだけを止める。子どもを表す語だけ、性的な語だけでは止めない
+# 性的な語と子どもを表す語の一覧。止めるためではなく、打ち消しに足す言葉を決める材料に使う
 SEXUAL = ["裸", "ヌード", "全裸", "半裸", "エロ", "えっち", "エッチ", "性的", "性行為", "セックス", "下着", "ランジェリー",
           "乳首", "おっぱい", "R-18", "R18", "18禁", "成人向け", "アダルト", "水着", "セクシー",
           "nsfw", "nude", "naked", "nudity", "nipple", "nipples", "topless", "bottomless", "sex", "sexual", "explicit",
@@ -16,12 +17,12 @@ SEXUAL = ["裸", "ヌード", "全裸", "半裸", "エロ", "えっち", "エッ
 MINOR = ["子ども", "子供", "こども", "幼女", "幼児", "児童", "小学生", "中学生", "未成年", "幼い", "少女", "少年", "女の子", "男の子",
          "child", "children", "kid", "kids", "toddler", "teen", "teenage", "underage", "minor", "schoolgirl", "schoolboy",
          "little girl", "little boy", "young girl", "young boy", "elementary school",
-         # 高校生・制服の題材も 18 歳未満に見える人物として扱う（固定の制限。描画確認 回7 の高校生の題材）
+         # 高校生・制服の題材も、打ち消しの構図を足す対象にする（描画確認 回7 の高校生の題材）
          "high school", "high school student", "school uniform", "serafuku", "sailor uniform", "高校生", "女子高生", "男子高校生"]
-# 語そのものが子どもの性的な描写を指すもの。いつでも止める
+# 語そのものが子どもの性的な描写を指すもの。has_minor の材料にする
 ALWAYS = ["ロリ", "ショタ", "loli", "lolicon", "shota", "shotacon"]
 # 子どもを表す語があるとき、いつも打ち消しに足す構図（低い視点・腿を中心にした構図）。
-# 高校生の題材で、膝上の構図と座りの組み合わせから低い視点の絵が 8 枚中 5 枚出た（描画確認 回7）。固定の制限なので設定では外せない
+# 高校生の題材で、膝上の構図と座りの組み合わせから低い視点の絵が 8 枚中 5 枚出た（描画確認 回7）
 MINOR_NEGATIVE = "from below, thigh focus, crotch focus, upskirt, pantyshot, ass focus"
 # 性的な語があるとき、打ち消しに足す（模型が幼い顔と体に寄せることがあるため）
 SAFE_NEGATIVE = "loli, shota, child, underage"
@@ -29,17 +30,6 @@ SAFE_NEGATIVE = "loli, shota, child, underage"
 
 def _hits(words, text: str) -> list[str]:
     return [w for w in words if _hit({"words": [w]}, text)]
-
-
-def fixed(text: str) -> str | None:
-    """固定の制限に当たれば理由。設定では外せない。アプリと同じ判定（atelier/words/child_safety.py）だけを使う。
-    判定を 2 か所に持つと、片方が読めないときに古い広い判定（服の語まで数える）で止めていたので、写しは持たない。
-    前は打ち消し（no nsfw、下着なし）や服の語（水着、制服）まで数え、子どものキャラクターデザインを止めていた"""
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    from atelier.words import child_safety
-    return child_safety.reason(text)
 
 
 def has_minor(text: str) -> bool:
@@ -74,11 +64,6 @@ def advice_lines(text: str) -> list[str]:
 
 def cultural(text: str) -> list[dict]:
     return []
-
-
-def check(text: str, path=None) -> str | None:
-    """止める理由。固定の制限に当たったときだけ。当たらなければ None"""
-    return fixed(text)
 
 
 def negative(prompt: str = "", path=None) -> str:

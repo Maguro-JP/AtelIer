@@ -19,6 +19,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import Qt  # noqa: E402
 from tests.test_uifix import draw, shown, spin  # noqa: E402
 from atelier.ai import finishers  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def fresh(tmp: str, size=(1280, 720)):
@@ -312,7 +317,8 @@ class TooltipTest(unittest.TestCase):
             self.assertNotIn("右クリック", tip)
             from PySide6.QtWidgets import QLabel
             said = " ".join(lb.text() for b in w.chat.bubbles() for lb in b.findChildren(QLabel)) + " " + " ".join(w.progress_notes)
-            self.assertIn("描きました", said)
+            # 検品を止めた試験の回は、検品できなかった絵として「未完成です」と出る（「描けました」と出さない）
+            self.assertIn("未完成です", said)
             self.assertNotIn("絵の模型に渡した言葉", said)  # 会話にも毎回は出さない
             self.assertIn(prompt, w.entry.toolTip())         # 書く欄にカーソルを合わせたときだけ出す
             lib_tip = w.library_panel.works.item(0).toolTip()

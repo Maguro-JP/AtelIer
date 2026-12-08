@@ -53,8 +53,10 @@ def unregister(key: str):
 def stored(store) -> tuple[str, bool]:
     """覚えたモードと、「次から聞かない」か"""
     key = str(store.value("mode/current", "") or "")
-    # 既定は聞かない。初めての起動で確かめの窓が 3 枚続いたため、モードは既定で開き「表示」の「モード」で替える
-    ask = int(store.value("mode/ask", 0) or 0)
+    raw = store.value("mode/ask", None)
+    # 聞くかを利用者がまだ決めていなければ、初めての起動（覚えたモードが無い）だけ聞く。
+    # 確かめの窓は初めの 1 回だけ聞いて答えを覚える。既定で 0 回にすると、起動したときにモードを選ぶ形が無くなった
+    ask = (0 if key else 1) if raw is None else int(raw or 0)
     return (key if key in MODES else ""), not ask
 
 
@@ -142,8 +144,8 @@ class ModeDialog:
         self.choice = ""
         self.buttons = {}
         for key, m in MODES.items():
-            b = QPushButton(f"{m['name']}\n{m['sub']}")
-            b.setToolTip(m["tip"])
+            b = QPushButton(m["name"])   # 説明はボタンに書かず、カーソルを合わせたときに出す
+            b.setToolTip(f"{m['tip']}\n{m['sub']}")
             b.setMinimumHeight(64)
             b.clicked.connect(lambda _=False, k=key: self.pick(k))
             if key == current:
@@ -151,6 +153,7 @@ class ModeDialog:
             lay.addWidget(b)
             self.buttons[key] = b
         self.dont_ask = QCheckBox("次から聞かない")
+        self.dont_ask.setChecked(True)   # 聞くのは初めの 1 回だけ。印を初めから入れておく
         self.dont_ask.setToolTip("次の起動から、この窓を出さずに選んだモードで開きます")
         lay.addWidget(self.dont_ask)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 from PySide6.QtCore import QThread
 from PySide6.QtCore import Qt
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QPixmap
 from atelier.app.window.image_convert import qimage_from_pil
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.image_convert import qimage_to_pil_rgba
@@ -43,15 +42,23 @@ class AiResultsMixin:
                 self.put_result(path, "ちびキャラ")
             elif first and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
-            elif first and self._phases_undone():
-                # Pro モードで検品を通っていない絵（聞いて止まった・アタリで止まった絵）はキャンバスに出さない。
-                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）
+            elif first and interim:
+                # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
+                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
+                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
+                if self.settings.get("result_place") != "別ファイル":
+                    self._put_pro_final(path, replace=False)
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
             elif first:
+                # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
+                # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
+                # 検品を通ったとは出さない（名前に書き、残った崩れは会話に出して判断を利用者に渡す）
                 self.activity.status("キャンバスに置いています")
-                self.place(path)
-                self._put_phases()
+                undone = self._phases_undone()
+                self.place(path, note="（検品を通っていない）" if undone else "")
+                # Pro のレイヤーに置いた回はレイヤーの名前に印を付けられないので、検品を通っていない絵は隠したレイヤーにも置いて見分ける
+                self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         if not interim:
@@ -103,12 +110,14 @@ class AiResultsMixin:
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
         from atelier.ai.phases import NO_PREVIEW
-        if name in NO_PREVIEW:
-            # 目的・サムネイル・アタリの絵は描いている途中に見せない決まり（土台と土台から出た絵は画面に出さない）。
-            # 確かめる窓でも同じで、絵は出さず、記録の文だけで選んでもらう
-            image = None
-        if image is not None:
-            self.canvas.show_overlay(qimage_from_pil(image))
+        from atelier.paint import pro_layers as pro
+        player = getattr(self, "_phase_player", None)
+        kind = pro.kind_of({"phase": name})
+        if (name not in (*NO_PREVIEW, "アタリ") and image is not None and kind not in self._pro_live()
+                and not (player and player.active())):
+            overlay = self._draft_overlay(image, name) if name == "ラフ画" else image
+            if overlay is not None:
+                self.canvas.show_overlay(qimage_from_pil(overlay))
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
@@ -122,8 +131,6 @@ class AiResultsMixin:
                 + ("崩れは見つかりませんでした" if not left else "残った崩れ: " + "、".join(left[:4])))
         box = QMessageBox(QMessageBox.Question, "工程ごとに確かめる", text, parent=self)
         box.setObjectName("phase_confirm")
-        if image is not None:
-            box.setIconPixmap(QPixmap.fromImage(qimage_from_pil(image)).scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         go = box.addButton("進める", QMessageBox.AcceptRole)
         go.setToolTip("この工程の絵を土台にして、次の工程へ進む")
         redo = box.addButton("この工程を描き直す", QMessageBox.ActionRole)
@@ -140,6 +147,22 @@ class AiResultsMixin:
             return ("words", add) if ok and add.strip() else "go"
         return "go"
 
+    def _draft_overlay(self, draft, kind: str):
+        """途中保存などで下描きのレイヤーが無い場合に限り、線をキャンバスに重ねる。"""
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        canvas = self.canvas
+        if kind in self._pro_live():
+            return None
+        below = qimage_to_pil(canvas.flatten()).convert("RGBA") if canvas.layers else None
+        size = below.size if below is not None else draft.size
+        if below is None:
+            from PIL import Image
+            below = Image.new("RGBA", size, "white")
+        lines = pro.line_layer(pro.fit(draft, size), mono=kind in pro.PENCIL_KINDS)
+        below.alpha_composite(lines)
+        return below.convert("RGB")
+
     def offer_phase_ways(self, ask: dict):
         """Pro モードが崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。
         窓は閉じずに置く（赤ペンで囲む間もキャンバスを触れるように、ほかの操作を塞がない）"""
@@ -155,7 +178,7 @@ class AiResultsMixin:
         row = QHBoxLayout()
         tips = {"赤ペンで囲んで直す": "直したい所を赤ペンで囲み、指示の欄の「確定」を押すと、囲んだ中だけを直して続きから進めます",
                 "言葉を足して直す": "足す言葉を書くと、訳して模型に渡し、この工程の崩れの所を直して続けます",
-                "構図から描き直す": "サムネイル（構図）の工程から、種を変えて描き直します",
+                "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
                 "このまま進む": "残った崩れを記録に残して、次の工程へ進みます"}
         for name in ask.get("choices") or list(tips):
             b = QPushButton(name, box)
@@ -248,7 +271,17 @@ class AiResultsMixin:
         pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
         if also is not None:
             pairs.append((also[1], also[0]))
-        self.canvas.add_phase_layers(pairs)
+        # 工程のレイヤーを足すと並びが変わった知らせが出る。筆はそれを「利用者がレイヤーを変えた」と読んで見せ終えるので、
+        # 足す間は置いている間と同じ扱いにする（前は、置いたばかりの描いた絵の筆が、ここで打ち切られていた）
+        player = getattr(self, "_phase_player", None)
+        placing = player.placing if player is not None else False
+        if player is not None:
+            player.placing = True
+        try:
+            self.canvas.add_phase_layers(pairs)
+        finally:
+            if player is not None:
+                player.placing = placing
         if also is not None and hasattr(self, "_refresh_layers"):
             self._refresh_layers()
         for r in rows:
@@ -283,25 +316,53 @@ class AiResultsMixin:
             head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
+        hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
                 from atelier.ui.phase_display import hidden
                 pairs = [(nm, im) for nm, im in zip(got.get("names", []), got.get("images", [])) if not hidden(nm)]
+                shown = self._work_layer_shown()
+                # 筆で描いてきた Pro のレイヤーがあれば、止めた瞬間の見え方のまま残す。筆は動かさない。
+                # 元に戻すの手は新しく積まず、この回の初めの 1 手にまとめる（_put_pro_final の stopped）。隠したレイヤーもその 1 手で外れる。
+                # そろえる絵はラフ画・アタリより後の工程の最後の絵（canvas_image）。ラフ画・アタリの絵は線のレイヤーの線そのものなので、
+                # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
+                pic = got.get("canvas_image") or got["image"]
+                if self.settings.get("result_place") != "別ファイル":
+                    self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
+                if not shown:
+                    # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
+                    # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
+                    self.canvas.snapshot_all()
                 self.canvas.add_phase_layers([(f"工程 {k}: {nm}", im) for k, (nm, im) in enumerate(pairs, 1)]
-                                             + [(f"止めた所までの絵（工程 {total}「{got.get('phase', '')}」）", got["image"])])
+                                             # 累計がまだ 0 の回（ラフ画の描き重ねを待つ間に止めた）は「工程 0」と出さず、今の工程の番号を出す
+                                             + [(f"止めた所までの絵（工程 {total or got.get('no') or 1}「{got.get('phase', '')}」）", got["image"])])
+                hid = True
                 self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         self._keep_stopped(got, studio)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
-        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note()
+        return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 
-    def _work_note(self) -> str:
-        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う"""
+    def _work_layer_shown(self) -> bool:
+        """Pro モードで描けた工程の絵を置いたレイヤー（工程ごとの Pro のレイヤーか、前の版の作業用のレイヤー）が、今のキャンバスにあるか"""
+        if hasattr(self, "_pro_live") and self._pro_live():
+            return True
+        return getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers
+
+    def _work_note(self, hidden: bool = True) -> str:
+        """止めた・通らなかった回に、キャンバスに何が残っているかを 1 文で言う。
+        hidden=False は隠したレイヤーを置かなかった回（1 枚目の絵が描ける前に止めた）。置いていないレイヤーを指さない"""
+        live = self._pro_live() if hasattr(self, "_pro_live") else {}
+        if live:
+            names = [l.name for l in self.canvas.layers if any(l is x for x in live.values())]
+            return f"描けた工程までの絵はレイヤー「{'・'.join(names)}」にあります（元に戻すで消せます）"
         if getattr(self, "_work_layer", None) is not None and self._work_layer in self.canvas.layers:
             return f"描けた工程までの絵は一番上のレイヤー「{self._work_layer.name}」にあります（元に戻すで消せます）"
+        if not hidden:
+            return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
     def _keep_stopped(self, got: dict, studio):
@@ -331,6 +392,9 @@ class AiResultsMixin:
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
         （レイヤーを消せば何も残らない）。崩れが見つかっても隠さずに見せ、崩れは会話に書いて判断を利用者に渡す"""
         self.batch.append(path)
+        lost = getattr(getattr(self, "job_studio", None) or self.studio, "last_fix_lost", None)
+        if len(self.batch) == 1 and lost:   # 描く回と同じく、伝わらなかった語を知らせて言い換えられるようにする（案を並べる回も同じ指示なので 1 回だけ）
+            self.say("模型に伝わらなかった言葉: " + "、".join(lost))
         if getattr(self, "_picking", False):   # 案を並べて選ぶ回は、選ばれるまでレイヤーに置かない。印も残す
             self._fix_cands.append(path)
             self._pick_paths.append(path)
@@ -345,10 +409,12 @@ class AiResultsMixin:
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", [])
         n = getattr(self, "_fix_count", 0) + 1
         self._fix_count = n
+        placed = False   # 直しのレイヤーをこのキャンバスに置いた（絵の履歴に 1 つ積んだ）か
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
                 self.canvas.layers[self.canvas.current].redpen = True   # 消したら何も残さない直しのレイヤーの印
+                placed = True
         except (OSError, ValueError) as e:
             self.say(f"直しをレイヤーに置けませんでした（{e}）")
         finally:
@@ -356,12 +422,20 @@ class AiResultsMixin:
                 Path(path).unlink(missing_ok=True)   # 置いたあとは保存先にも残さない（絵はレイヤーの中にある）
         # 直しが済んだら印は消す（残ると、いつまでも絵の上に赤い線が残った）。消した印は元に戻すで戻せる
         only = getattr(self, "_fix_only", 0)
+        pen = self.canvas.redpen
+        marks0 = len(pen.marks)
         if only:   # 印 1 つだけを直したときは、その印だけを消してほかの印を戻す
-            self.canvas.redpen.remove(only)
+            pen.remove(only)
             self._end_fix_only(removed=only)
         else:
-            for _ in range(len(self.canvas.redpen.marks)):
-                self.canvas.redpen.undo()
+            # 直しに使った印（見えている印）だけを、後ろの番号から 1 つずつ消す。前は印の数だけ undo を呼んでいたが、
+            # undo は「最後の操作を戻す」ので、直す前に 1 つずつ消した印を戻して残し、次の直しでその所まで直した。
+            # 隠した印は直していないので、隠したまま残す
+            for i in reversed(pen.shown()):
+                pen.remove(i)
+        # 直しのレイヤーを置くことと印を消すことを、印の操作の並びに 1 つの操作として積む。直したあとの Ctrl+Z 1 回で、
+        # 直しのレイヤーが外れ、直しに使った印が指示ごと戻る（直す前に描いた・消した・隠した印は、そのあとの Ctrl+Z で戻る）
+        pen.end_fix(marks0 - len(pen.marks), placed)
         self._refresh_layers()
         for f in bad:
             self.say(f"崩れ: {f}")
@@ -425,10 +499,13 @@ class AiResultsMixin:
         return box
 
     def _dismiss_pick(self):
-        """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）"""
+        """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）。
+        「どれも採用しない」を押したときと同じく、描く仕事が作った白紙がそのままなら前の絵に戻す。
+        戻さないと、続けて始めた加工が前の絵ではなく白紙に掛かった（新しく描く回は、戻したあとで白紙にし直す）"""
         if getattr(self, "_pick_box", None) is None:
             return
         self._close_pick()
+        self.back_from_blank()
         self._drop_fix_cands()
 
     def _discard_fix_proposals(self):
@@ -505,6 +582,8 @@ class AiResultsMixin:
             else:
                 self._adopt(paths[i], label(i))
         elif how != REDO:
+            if not fix:
+                self.back_from_blank()   # どの案も採用しなければ、描く仕事が作った白紙を前の絵に戻す（キャンバスは元のまま）
             self.say("どの案も採用しませんでした。" + ("赤ペンの印は残しています" if fix else "描いた案は履歴に残っています"))
         self._drop_fix_cands()
         if getattr(self, "_fix_hid", None):
@@ -594,7 +673,7 @@ class AiResultsMixin:
         if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
-        if self._phases_undone():   # 検品を通っていない絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
+        if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
         if getattr(self, "_placed", None) != path:
             self.place(path)
@@ -631,6 +710,10 @@ class AiResultsMixin:
             self._pick_settle()
         if getattr(self, "_fix_hid", None):   # 直しが置かれずに終わったときも、隠した印を戻す
             self._end_fix_only()
+        if not picking:   # 案を並べる回は、案のやり直しで同じ白紙から描けるように白紙の控えを残す
+            if self.job_kind == "draw" and not self.batch:
+                self.back_from_blank()   # 1 枚も描けずに終わった回は、描く仕事が作った白紙を前の絵に戻す
+            self._blank_turn = None
         if self.job_kind == "draw" and self.mode.currentIndex() == 1:
             # ラフから描き終えたら「新規」に戻す。キャンバスはもう AI の絵に置き換わっているので、「ラフから」のままだと
             # 次の頼みが前に描いた絵を下描きにして描かれ、新しい頼みが前の絵に引っ張られた。もう一度ラフから描くときは選び直す
@@ -660,6 +743,13 @@ class AiResultsMixin:
             result = "未完成です（崩れが残っています）"
             bad = list(getattr(studio, "last_left", []) or ["検品を通っていません"])
         job = getattr(self, "job", None)
+        # AI モード・おまかせ・2 段で、検品を通らなかった絵・検品できなかった絵も「描けました」「できました」と出さない
+        # （出来たかは利用者が決める）。絵はキャンバスに出したまま、残った崩れを先に書く。枚ごとの結果は jobs.Job.checks
+        failed = [] if undone or self.job_kind != "draw" else \
+            [left or ["検品を通っていません"] for passed, left in (getattr(job, "checks", None) or ()) if passed is False]
+        if failed:
+            result = "未完成です（崩れが残っています）" if n <= 1 else f"{n} 枚のうち {len(failed)} 枚は検品を通っていません"
+            bad = [b for left in failed for b in left]
         asked = len(getattr(job, "seeds", ()) or ())
         if not fixed and getattr(job, "reasons", None) and asked > 1:
             # 1 枚が描けなくても残りは描いた。何枚描けたか、描けなかった理由を先に知らせる
@@ -679,16 +769,21 @@ class AiResultsMixin:
                 else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
                     self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
                     QTimer.singleShot(0, lambda a=ask, n=way: self.pick_phase_way(a, n))
+        elif failed:
+            self.say(("未完成です" if n <= 1 else result) + "。残った崩れ: " + "、".join(bad[:5]))
         else:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
-        self.notify(result if fixed or undone else "描けました", "error" if bad else "ok",
+        placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                  else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        self.notify(result if fixed or undone or failed else "描けました", "error" if bad else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else
-                    (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
+                    (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
+                     else placed if n > 1
                      else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
-                     else "キャンバスに出しました（元に戻すで前の絵に戻せます）"),
+                     else placed),
                     on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
-        self._end("未完成" if undone else "できました")
+        self._end("未完成" if undone or failed else "できました")
 
     def make_chibi(self):
         """今の絵を、ちびキャラ（頭の大きなデフォルメ）に描き直して、新しいレイヤーに重ねる"""
@@ -703,9 +798,9 @@ class AiResultsMixin:
         self.feature_tour("chibi")
         base = qimage_to_pil(self.canvas.flatten())
         full = Image.new("L", base.size, 255)
-        self._start_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
-                                                       strength=0.7, style=postfx.CHIBI_TAGS,
-                                                       regions=[(full, postfx.CHIBI_NOTE)], check=False))
+        self._start_effect_job("ちびキャラにする", "chibi", Job(self.studio, postfx.CHIBI_NOTE, self.ai_panel.seeds()[:1], base=base,
+                                                              strength=0.7, style=postfx.CHIBI_TAGS,
+                                                              regions=[(full, postfx.CHIBI_NOTE)], check=False))
 
     def make_lineart(self):
         """今の絵から線だけを取り出した線画を、新しいレイヤーに重ねる（元の絵は残す）"""
@@ -761,13 +856,17 @@ class AiResultsMixin:
         self.statusBar().showMessage("ドット絵にしています…")
         self.in_background(work, done)
 
-    def _start_job(self, label: str, kind: str, job):
+    def _start_effect_job(self, label: str, kind: str, job):
+        """加工の仕事（作ってある job）を裏の糸で始める。
+        描く仕事を始める AiDrawingMixin._start_job(text) とは別の名前にする。同じ名前だと、窓では並びの先にある
+        描く方だけが残り、ここを呼んだ加工は引数が合わずに落ちて、押しても始まらなかった"""
         self.say(label, "あなた")
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self.activity.begin(label, kind)
         self._dismiss_pick()
         self.batch, self.batch_items, self.job_kind = [], [], kind
+        self._pro_reset()   # 前の回の Pro のレイヤーに、この回の絵を入れない
         self.before_heavy(getattr(getattr(job, "studio", None), "painter", None))
         self.thread = QThread()
         self.job = self._worker = job

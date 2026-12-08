@@ -16,6 +16,7 @@ RECENT_IMAGES = 30   # スマホに出す出来た絵の数（新しい順）。
 class PhoneAsks(QObject):
     """サーバーの糸から届いた頼みを、画面の糸へ渡す橋。窓と同じだけ生きる"""
     asked = Signal(str)
+    stopped = Signal()   # スマホの「止める」。止める処理そのものは窓の stop（緊急停止）と同じ物を使う
 
 
 class PhoneMixin:
@@ -41,10 +42,12 @@ class PhoneMixin:
         if getattr(self, "_phone_bridge", None) is None:
             self._phone_bridge = PhoneAsks(self)
             self._phone_bridge.asked.connect(self._phone_asked, Qt.QueuedConnection)
+            self._phone_bridge.stopped.connect(self._phone_stopped, Qt.QueuedConnection)
             self._phone_timer = QTimer(self)
             self._phone_timer.setInterval(1000)
             self._phone_timer.timeout.connect(self._phone_status)
-        self._phone = PhoneServer(self._phone_bridge.asked.emit, self.phone_token())
+        self._phone = PhoneServer(self._phone_bridge.asked.emit, self.phone_token(),
+                                  on_stop=self._phone_bridge.stopped.emit)
         url = self._phone.start()
         self._phone_status()
         self._phone_timer.start()
@@ -76,6 +79,7 @@ class PhoneMixin:
         from PySide6.QtWidgets import QMessageBox
         box = QMessageBox(QMessageBox.Information, "スマホから頼む",
                           "同じ Wi-Fi のスマホのブラウザで、次の URL を開きます。\n"
+                          "スマホでは AtelIer-Remote（スマホ版）が開きます。\n"
                           "頼んだ絵は、この PC の AtelIer がいつもと同じように描きます。", parent=self)
         box.setInformativeText(f"<p style='font-size:18px'><b>{url}</b></p>")
         box.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -92,6 +96,32 @@ class PhoneMixin:
         self.send(once=text)
         self._phone_status()
 
+    def _phone_stopped(self):
+        """スマホの「止める」を、窓の緊急停止（stop）で受ける。止める仕組みは PC 側のボタんと同じ物"""
+        self.stop()
+        self._phone_status()
+
+    def _phone_now_path(self) -> str | None:
+        """描いている最中の絵の写しを、スマホに出すためのファイルに置く。
+        記録（タイムラプス）の最新のコマが「今描いている絵」そのもの。コマが替わったときだけ書き直す
+        （毎秒同じ絵を書き直すと、描く処理の邪魔になる）。記録が無い・止めてあるときは出さない"""
+        import hashlib
+        import tempfile
+        from pathlib import Path
+        frames = getattr(getattr(self, "recorder", None), "frames", None)
+        if not frames:
+            return None
+        frame = frames[-1]
+        key = (len(frames), frame.size, hashlib.sha1(frame.tobytes()).hexdigest())
+        if getattr(self, "_phone_now_key", None) != key:
+            path = Path(tempfile.gettempdir()) / "atelier-remote-now.png"
+            try:
+                frame.save(path)
+            except OSError:
+                return None
+            self._phone_now_key, self._phone_now_file = key, str(path)
+        return getattr(self, "_phone_now_file", None)
+
     def remote_snapshot(self) -> tuple[str, str, bool, list[str]]:
         """画面の糸で今の進み具合と出来た絵を読む。スマホと Company の口に同じ写しを置く（口の糸は Qt に触らない）"""
         popup = getattr(self, "progress_popup", None)
@@ -104,5 +134,15 @@ class PhoneMixin:
 
     def _phone_status(self):
         server = getattr(self, "_phone", None)
-        if server is not None:
-            server.put_status(*self.remote_snapshot())
+        if server is None:
+            return
+        title, text, busy, paths = self.remote_snapshot()
+        # 今の頼みは、PC から入れた物でもスマホで追えるように写しへ足す（頼みの言葉は last_text が持っている）
+        current = str(getattr(self, "last_text", "") or "") if busy else ""
+        server.put_status(title, text, busy, paths,
+                          now=self._phone_now_path() if busy else None, current=current)
+        if not busy and not getattr(self, "asking", False):
+            # 描いていないときに並んだ頼みがあれば、先頭の 1 件を描き始める（このタイマーが既存の回転の仕組み）
+            nxt = server.pop_queued()
+            if nxt is not None:
+                self._phone_asked(nxt)

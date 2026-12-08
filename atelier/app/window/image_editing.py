@@ -132,6 +132,8 @@ class ImageEditingMixin:
         finishers.use_source(self.fix_source())   # 加工にも、元の絵を描いたときの言葉を渡す
         if background:   # 模型を使う道具は数十秒かかる。画面の糸で回すと、その間アプリが固まる
             return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=mask)
+        if self._paints([name]):
+            self._avoid_in_english(self.say)   # 模型で描き直す加工は禁止ワードを読む
         try:
             out = finishers.run(name, base, mask)
         except finishers.Unavailable as e:
@@ -149,6 +151,14 @@ class ImageEditingMixin:
         if note and path is not None:
             self.notify("加工の検品の結果", "info", note + "見比べて、使うか消すかを決めてください")
         return path
+
+    @staticmethod
+    def _paints(steps) -> bool:
+        """絵の模型で描き直す加工（finishers.run が extra["redraw"] を呼ぶ物。軽く描き直す・画風）を含むか。
+        禁止ワードを読むのはこの加工だけなので、模型を使わない加工（清書・質感・塗りのむらを均すなど）では禁止ワードを訳さない。
+        訳すと、描き手を 1 回も呼ばないのに「模型に伝わらない言葉があります」と出し、言葉の模型があると要らない問い合わせをした"""
+        from atelier.ai import finishers
+        return any(getattr(finishers.REGISTRY.get(n), "apply", True) is None for n in steps)
 
     def finish_chain(self, steps, label: str = "", base=None, mask=None):
         """加工を順に裏の糸で掛ける（1 つだけの加工も、まとめて綺麗にするも、自分の組み合わせも同じ道）。
@@ -178,6 +188,7 @@ class ImageEditingMixin:
                     return None
                 fetch.append(n)
         name = steps[0] if len(steps) == 1 else "chain"
+        paints = self._paints(steps)
         self.activity.begin(label, "加工")
         path = self._finished_path(name)
 
@@ -186,6 +197,8 @@ class ImageEditingMixin:
             self.task.status.emit(text)
 
         def work(_step):   # 足りない部品は押したときに取り、取れたら続けて掛ける。書くのも裏の糸
+            if paints:   # 模型で描き直す加工は禁止ワードを読む（言葉の模型を使うので裏の糸で）
+                self._avoid_in_english(self.task.status.emit)
             if fetch:
                 finishers.fetch_parts(sorted({m for n in fetch for m in finishers.lacking(n)}),
                                       say=lambda msg, _pct: self.task.status.emit(msg))
@@ -287,7 +300,13 @@ class ImageEditingMixin:
             self.notify("その印はありません", "info", "消したか、番号が変わりました")
             return None
         base = qimage_to_pil(self.canvas.flatten()).convert("RGB")
-        return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=gray_to_pil(masks[mark - 1]).convert("L"))
+        # 印の右クリックから掛けたことを finish_chain に知らせ、結果を囲みの中だけのレイヤーにする（run_shortcut_on_mark と同じ）。
+        # 知らせないと、囲みの外まで絵全体の写しのレイヤーが重なった
+        self._mark_only = mark
+        try:
+            return self.finish_chain([name], finishers.REGISTRY[name].label, base=base, mask=gray_to_pil(masks[mark - 1]).convert("L"))
+        finally:
+            self._mark_only = 0
 
     def _region_mask(self):
         """赤ペンの囲みと選択範囲を合わせた囲み（PIL の L）。どちらも無ければ None"""

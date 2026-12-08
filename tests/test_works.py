@@ -14,6 +14,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
 from tests.test_uifix import app, draw, spin  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 class SlowPainter(FakePainter):
@@ -388,6 +393,8 @@ class FewStepsRedrawTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    # 本物の描き手（Painter._redraw）が torch.Generator で種を作る。直しの部分は偽物に替えているが、種の所は本物の torch を使う
+    @model_parts.needs_real
     def test_face_and_refine_with_two_steps(self):
         from PIL import Image
         from atelier.ai import finishers

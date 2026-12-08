@@ -42,7 +42,7 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
 
 class RedrawSeedTest(unittest.TestCase):
     def test_mend_seed_does_not_replace_the_first_seed(self):
-        """アタリの直し（模型の描き直し）を重ねても、白紙から描くのは初めの種（5）の土台 1 枚だけで、サムネイルへ戻らない。
+        """アタリの直し（模型の描き直し）を重ねても、白紙から描くのは初めの種（5）の土台 1 枚だけで、ラフ画へ戻らない。
         前は直しの種を draw の引数 seed に代入していて、描き直しの種が直しの回数で変わっていた（同じ頼みと種で同じ絵に戻らない）"""
         from tests.test_atari_first import UniquePainter, atari_only_missing, run
         painter = UniquePainter()
@@ -50,7 +50,7 @@ class RedrawSeedTest(unittest.TestCase):
         got, said, _kept = run(painter, C)
         self.assertEqual([x[1] for x in painter.log if x[0] == "paint" and not x[3]], [5])
         self.assertTrue([x for x in painter.log if x[0] == "redraw"])   # 直しは試している
-        self.assertFalse([m for m in said if "サムネイルへ戻る" in m], said)
+        self.assertFalse([m for m in said if "ラフ画へ戻る" in m], said)
 
 
 class ProgressKeepsMendingTest(unittest.TestCase):

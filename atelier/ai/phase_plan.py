@@ -86,6 +86,14 @@ class Plan:
     def need(self) -> int:
         return self.number()[1]
 
+    def reached(self, pos: int | None = None) -> int:
+        """今の工程までに数えた見せる工程の数（今の工程を含む）。今の工程が数えられる工程なら number の番号と同じ。
+        今の工程が飛ばされた（skipped）・捨てられたときは、その前までの数になる。飛ばされた工程は数から外れるので、
+        見せていた番号のまま要る工程の数だけを減らすと「工程 55/54」のように今の番号が要る数を超えた"""
+        pos = self.pos if pos is None else pos
+        return sum(1 for k, s in enumerate(self.steps[:pos + 1])
+                   if self.shown(s) and s.get("status") not in ("skipped", "dropped"))
+
     # 差し込み
     def insert(self, steps: list[dict], at: int | None = None) -> int:
         """今の工程のすぐあと（at があればそこ）に差し込む。差し込んだ数を返す"""

@@ -58,8 +58,8 @@ class PhasesPauseTest(KeepDir):
     def setUp(self):
         super().setUp()
         # この試験は一時停止と再開の工程の番号を見る。偽の検品は「何回目で通るか」の回数で組んであり、
-        # サムネイルで形を全部確かめて描き直すと（F64）、サムネイルの番号が描き直しの回数だけ並ぶ。
-        # サムネイルの確かめと描き直しは tests/test_atari_first.py が見るので、ここでは切る
+        # ラフ画で形を全部確かめて描き直すと（F64）、ラフ画の番号が描き直しの回数だけ並ぶ。
+        # ラフ画の確かめと描き直しは tests/test_atari_first.py が見るので、ここでは切る
         from unittest import mock
         p = mock.patch.object(phases, "THUMB_SHAPE", False)
         p.start()
@@ -72,8 +72,8 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
-        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
-        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
+        # ラフ画で形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでラフ画を
+        # 描き直し、ラフ画の記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
         t = mock.patch.object(phases, "THUMB_SHAPE", False)
         t.start()
         self.addCleanup(t.stop)
@@ -122,8 +122,8 @@ class PhasesPauseTest(KeepDir):
         p = mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})
         p.start()
         self.addCleanup(p.stop)
-        # サムネイルで形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでサムネイルを
-        # 描き直し、サムネイルの記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
+        # ラフ画で形を確かめて描き直す作り（THUMB_SHAPE、F64）では、回数で組んだ偽の検品の崩れでラフ画を
+        # 描き直し、ラフ画の記録が 3 つになって工程の順の確かめと食い違う。tests/test_phases.py と同じく切って流す
         t = mock.patch.object(phases, "THUMB_SHAPE", False)
         t.start()
         self.addCleanup(t.stop)
@@ -152,11 +152,12 @@ class PhasesPauseTest(KeepDir):
         from atelier.ai import phase_tools as pt
 
         class AtariPainter(Painter):
-            paused = False
+            # 1 回目の refine はラフ画をラフの画材で描き重ねる所（B-144）。2 回目がアタリの下描きで、そこで時間切れにする
+            refines = 0   # FakePainter の calls（呼び出しの控え）とは別に数える
 
             def refine(self, prompt, seed, image, **kwargs):
-                if not self.paused:
-                    self.paused = True
+                self.refines += 1
+                if self.refines == 2:
                     raise TimeoutError("atari")
                 return image.copy()
 
@@ -334,30 +335,31 @@ class ResumeButtonTest(KeepDir):
         from atelier.ai import phase_tools as pt
         from atelier.app.main_window import Window
         from atelier.app.settings import AI_MODE, PRECISE
+        from atelier.paint.brush_reveal import Player
         from tests.test_atari_first import base_checks
         from tests.test_draw import FakeWords
         from tests.test_phases import CLEAN_HAND
         from tests.test_uifix import app
 
-        class AtariPainter(Painter):
-            def __init__(self):
-                super().__init__()
-                self.roughs = []
+        from atelier.ai import atari_guides
 
-            def refine(self, prompt, seed, image, **_kwargs):
-                self.roughs.append(image.tobytes())
-                if len(self.roughs) == 1:
-                    raise TimeoutError("アタリの処理が時間切れ")
-                return image.copy()
+        roughs = []
+        corroborate = atari_guides.corroborated_draft
+
+        def pause_atari(rough, guides, reference):
+            roughs.append(rough.tobytes())
+            if len(roughs) == 1:
+                raise TimeoutError("アタリの処理が時間切れ")
+            return corroborate(rough, guides, reference)
 
         def wait_for_job():
-            end = time.monotonic() + 25
+            end = time.monotonic() + 120
             while w.thread is not None and time.monotonic() < end:
                 a.processEvents()
                 time.sleep(0.01)
             self.assertIsNone(w.thread)
 
-        painter = AtariPainter()
+        painter = Painter()
         studio = engine.Studio(FakeWords(), painter, self.d)
         a = app()
         w = Window(studio)
@@ -372,6 +374,8 @@ class ResumeButtonTest(KeepDir):
             w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
             C = base_checks(lambda _im: dict(CLEAN_HAND))
             with ExitStack() as patches:
+                patches.enter_context(mock.patch.object(Player, "PHASE_RATE", 8.0))
+                patches.enter_context(mock.patch.object(atari_guides, "corroborated_draft", side_effect=pause_atari))
                 for name in ("request", "body", "points", "pose", "hands"):
                     patches.enter_context(mock.patch.object(phases.Checks, name, staticmethod(getattr(C, name))))
                 patches.enter_context(mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}))
@@ -395,7 +399,7 @@ class ResumeButtonTest(KeepDir):
 
             self.assertEqual(studio.way, current_way)
             self.assertEqual([r["phase"] for r in studio.last_phases or []], phases.NAMES)
-            self.assertEqual(painter.roughs[1], thumb)
+            self.assertEqual(roughs, [thumb, thumb])   # 再開後も同じラフ画にアタリを引く
             self.assertEqual(pausekeep.listing(), [])
         finally:
             w.settings.set("draw_way", original[0])

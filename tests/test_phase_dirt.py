@@ -11,6 +11,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -175,6 +176,24 @@ class AdmitTest(unittest.TestCase):
         out, why, _n = pd.admit(before, with_specks(before))
         self.assertIs(out, before)
         self.assertTrue(why)
+
+    def test_unreadable_repair_does_not_replace_the_original(self):
+        before = color_figure()
+        after = with_specks(before)
+        measurement = pd.dirt(before)
+        with mock.patch.object(pd, "dirt", side_effect=[measurement, ValueError("cannot inspect candidate")]):
+            out, why, numbers = pd.admit(before, after)
+
+        self.assertIs(out, before)
+        self.assertIn("検品できませんでした", why[0])
+        self.assertTrue(numbers["unreadable"])
+
+    def test_measurement_timeout_can_pause_pro_processing(self):
+        before = color_figure()
+        after = with_specks(before)
+        with mock.patch.object(pd, "dirt", side_effect=TimeoutError("inspection timed out")):
+            with self.assertRaises(TimeoutError):
+                pd.admit(before, after)
 
     def test_equal_brightness_color_grain_is_rejected(self):
         import numpy as np
@@ -387,7 +406,7 @@ class GateInPhasesTest(unittest.TestCase):
         """絵を変える後処理（線の強弱、線をそろえる、ゴミ消し、線を戻す・乗せる、影、粒を平らにする）の呼び出しは、
         描く工程の中では門に渡す形で書く"""
         src = (ROOT / "atelier" / "ai" / "phases.py").read_text(encoding="utf-8")
-        body = src[src.index("    def d_draft(v):"):src.index("    def draws(i):")]
+        body = src[src.index("    def draft_from(img, v):"):src.index("    def draws(i):")]
         for call in ("pt.ink_levels(", "pt.over_lines(", "pt.restore_lost_lines(", "pt.erase_fill("):
             for line in body.splitlines():
                 if call in line and not line.strip().startswith("#"):

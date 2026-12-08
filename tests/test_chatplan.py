@@ -268,12 +268,13 @@ class WindowPlanTest(unittest.TestCase):
         w.last_text = "犬を描いて"
         sent = []
         w.send = lambda *a, **k: sent.append(a)
+        w.bg_pending = 1  # 別の仕事を処理中でも、題材のない依頼を待ち行列に入れない
         self.assertTrue(w.chat_plan("3枚描いて"))
         for _ in range(5):
             w._plan_pump()
             app.processEvents()
         self.assertEqual(sent, [])
-        self.assertEqual(w._plan_queue, [])   # 聞き返して段取りは止まっている
+        self.assertEqual(getattr(w, "_plan_queue", []), [])   # 聞き返して段取りは止まっている
 
 
 if __name__ == "__main__":

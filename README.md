@@ -10,7 +10,7 @@
 
 CharacterDesigner の描画アプリから、キャラクターデザイン以外の部品を移して作っています。いまは移している途中で、まだ直していない所は [docs/STRUCTURE.md](docs/STRUCTURE.md) に書いています。
 
-キャラクターデザイン（設定資料、三面図、表情差分、キャラクターファイル）は、CharacterDesigner が拡張として足します。AtelIer を入れたあとに CharacterDesigner のパッケージを入れると、起動したときに entry points（`atelier.extensions`）で見つかり、「キャラクターデザイン」のメニューとモードが出ます。拡張の口は `atelier/extensions.py`、つながり方は [docs/integration.md](docs/integration.md) に書いています。
+キャラクターデザイン（設定資料、三面図、表情差分、キャラクターファイル）は、CharacterDesigner が拡張として足します。AtelIer を入れたあとに CharacterDesigner のパッケージを入れると、起動したときに entry points（`atelier.extensions`）で見つかり、「キャラクターデザイン」のメニューとモードが出ます。拡張の口は `atelier/extensions.py`、つながり方は [docs/knowledge/integration.md](docs/knowledge/integration.md) に書いています。
 
 ## 主な機能
 
@@ -24,7 +24,7 @@ CharacterDesigner の描画アプリから、キャラクターデザイン以�
 - AI が使う: 人の筆と同じ経路で線を引く入口（`Canvas.draw_stroke`）と、チャットの言葉でアプリを操作する仕組み
 - ファイル: 作業ファイル（`.atelier`、レイヤーごと）、PNG と PSD の書き出し、自動保存、ごみ箱、タイムラプス
 - 見た目: 7 つのテーマ、欄の配置の保存、メニューと帯の並べ替え
-- スマホから頼む: 「ファイル」→「スマホから頼む」で出る URL を、同じ Wi-Fi のスマホで開くと、頼みを送り、進み具合と出来た絵を見られる（既定は切ってある）。Android ではアプリ（Release の `AtelIer-Remote-<版>.apk`）でも開け、iPhone は Safari の「ホーム画面に追加」でアプリのように開ける
+- スマホ版 AtelIer-Remote（スマホから頼む）: 「ファイル」→「スマホから頼む」で出る URL を、同じ Wi-Fi のスマホで開くと、頼みを送り、進み具合と出来た絵を見られる（既定は切ってある）。Android ではアプリ（Release の `AtelIer-Remote-<版>.apk`）でも開け、iPhone は Safari の「ホーム画面に追加」でアプリのように開ける
 - Company から頼む: 起動すると、この PC の中だけに MCP の口を開き、共有の登録簿に書く。Company の役職の AI が `atelier__draw` で頼み、`atelier__status` で進み具合を見る（「ファイル」→「Company から頼めるようにする」で切れる）
 
   ![スマホの画面に、頼む欄と「描く」のボタン、今の工程、出来た絵の一覧が並んでいるページ](docs/images/phone-request-page.png)
@@ -113,7 +113,7 @@ python3 -m pyflakes atelier                  # 静的な検査
 python3 scripts/unmerged_fixes.py            # 作業ブランチの直しで main に無い物を出します
 ```
 
-モデルの部品（torch、diffusers）が無い環境では、`tests/needs_models.txt` に書いたファイルを飛ばします。
+モデルの部品（torch、diffusers）が無い環境でも、部品の中身を使わないテストは、空の部品（`tests/stubs/`）を置いて流します。本物の部品を使うテストだけを 1 本ずつ飛ばします（`tests/model_parts.py`）。
 
 ## ライセンス
 

@@ -175,7 +175,8 @@ class ChatMixin:
             return
         from atelier.agent import chat_ops
         rule = chat_ops.by_rules(text)
-        if (rule is None or rule.kind in ("draw", "chat") or self._compound(text)) and self.chat_plan(text):
+        if (self._named_plan(text) or rule is None or rule.kind in ("draw", "chat") or self._compound(text)) \
+                and self.chat_plan(text):
             return   # 文の頼み（繰り返し・予約・書き出し・加工の並び・参考画像・お気に入り）は段取りにして行う
         words = getattr(getattr(self, "studio", None), "words", None)
         self.asking = True
@@ -271,6 +272,15 @@ class ChatMixin:
         return p.scheduled or p.export is not None or len([s for s in p.steps if s != "draw"]) >= 2 \
             or (p.repeat > 1 and bool(p.body))
 
+    def _named_plan(self, text: str) -> bool:
+        """名前で呼ぶ段取り（参考画像を探す・お気に入りに残す・登録した指示を呼ぶ）の文か。言葉の決まりより先に段取りに渡す。
+        決まりは「参考画像を探して」を欄を出す操作に、「「目を大きく」で直して」を呼んだ文そのものでの直しに、
+        「お気に入りに登録「明るい」: 明るく」を明るさの調整に読むので、決まりを先にすると段取りが黙って別の操作になる"""
+        from atelier.agent import chat_plan as chatplan
+        if self._FIND_REF.search(text) or self._FAV_ADD.search(text) or chatplan._CALL.search(text):
+            return True
+        return len(chatplan.find_prompts(text, self.shortcut_store().prompts())) == 1
+
     def run_chat_op(self, op, text: str = "") -> str:
         """決まった形の操作（chat_ops.Op）を行い、行ったことを 1 行でチャットと帯に知らせる。返すのはその 1 行"""
         from atelier.agent import chat_ops, commands
@@ -308,7 +318,9 @@ class ChatMixin:
         elif op.kind == "fix":
             if not self.canvas.layers:
                 line = "直す絵がありません。先に描くか、絵を開いてください"
-            elif chat_ops._REDPEN.match(text.strip()) and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
+            elif not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
+                # 囲みが無いときは直さない。fix_with_text は囲みが無いと絵全体を選んで描き直し、別の絵になる
+                # （AI の直しは囲んだ所の中だけ）。「赤ペンで囲んだ所の〜」と同じく、赤ペンにして囲んでもらう
                 if "redpen" in self.tool_actions:
                     self.tool_actions["redpen"].trigger()
                 line = "赤ペンの印がありません。赤ペンにしたので、直す所を囲んでからもう一度頼んでください"
@@ -367,8 +379,11 @@ class ChatMixin:
             how = "囲んだ所をぼかしました"
         else:
             subject = adjust.subject_mask(base)
+            if subject is None:
+                # 人物を見分けられないまま絵全体をぼかすと、頼まれていない人物までぼける（直すのは言われた所だけ）
+                return "背景と人物を見分けられなかったので、ぼかしていません。ぼかす所を赤ペンか選択で囲むと、囲みの中だけをぼかします"
             out = adjust.blur_background(base, subject)
-            how = "背景をぼかしました" if subject is not None else "背景と人物を見分けられなかったので、絵全体をぼかしました"
+            how = "背景をぼかしました"
         return self._put_adjusted(base, out, mask, "背景をぼかす", how + "（新しいレイヤー。元に戻すで戻せます）")
 
     def _put_adjusted(self, base, out, mask, name: str, line: str) -> str:
@@ -489,6 +504,9 @@ class ChatMixin:
         if body:
             fav = self.favorites().apply(body)
             body = fav[0]
+        if not (body or "").strip() and any(step in ("draw", "fix") for step in plan.steps):
+            self.chat.add("ai", "何を描くかが分かりませんでした。描く内容を書いてください")
+            return
         acts = {"upscale": self.upscale_canvas, "transparent": self.make_transparent, "chibi": self.make_chibi,
                 "lineart": self.make_lineart, "pixel": self.make_pixel}
         queue = []

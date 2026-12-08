@@ -25,11 +25,42 @@ ICONS = {"/icon-180.png", "/icon-192.png", "/icon-512.png"}   # ホーム画面�
 
 DEFAULT_PORT = 8771   # Company は 8765、拡張の窓口は 8766・8768・8770 を使うので、重ならない番号にする
 MAX_ASK_BYTES = 4000   # 頼みの言葉は短い。大きな本文で糸を塞がれないように切る
+MAX_QUEUE = 5   # 描いている間に並べておける頼みの数。際限なく溜めない
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+
+# 合言葉なし・合言葉違いでページを開いたときに出す説明。なぜ使えないかと、どうすればよいかを出す
+# （前は「合言葉が違います」の 1 行だけで、URL の打ち直し方が分からなかった）
+NO_TOKEN_PAGE = """<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AtelIer-Remote</title>
+<style>
+body { margin:0; padding:24px 16px; font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+       background:#fafafa; color:#111; }
+@media (prefers-color-scheme: dark) { body { background:#111; color:#eee; } }
+h1 { font-size:20px; margin:0 0 12px; } h1 b { color:#d9381e; }
+p, li { font-size:15px; line-height:1.7; }
+</style>
+</head>
+<body>
+<h1><b>A</b>tel<b>I</b>er-Remote</h1>
+<p>このページは、そのままでは使えません。PC の AtelIer とつなぐための<b>合言葉</b>が、開いた URL に入っていない（か、合っていません）。</p>
+<p>使うには:</p>
+<ol>
+<li>PC の AtelIer で「ファイル」→「スマホから頼む」を入れます</li>
+<li>出た URL を、スマホのブラウザでそのまま開きます（URL の末尾までコピーしてください。途中で切れると合言葉が届きません）</li>
+<li>スマホと PC が同じ Wi-Fi につながっていることも確かめてください</li>
+</ol>
+<p>ホーム画面のアイコンから開いてこの画面が出たときは、合言葉が変わっています。新しい URL を開き直し、ホーム画面に入れ直してください。</p>
+</body>
+</html>
+"""
 
 
 def manifest(k: str) -> dict:
-    return {"name": "AtelIer に頼む", "short_name": "AtelIer", "lang": "ja", "start_url": f"/?k={k}", "scope": "/",
+    return {"name": "AtelIer-Remote", "short_name": "AtelIer-Remote", "lang": "ja", "start_url": f"/?k={k}", "scope": "/",
             "display": "standalone", "background_color": "#17181b", "theme_color": "#17181b",
             "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
@@ -54,22 +85,38 @@ def lan_address() -> str:
 class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
-    def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0"):
+    def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None):
         self.on_ask = on_ask
+        self.on_stop = on_stop   # スマホの「止める」が押されたときに、画面の糸へ渡す橋（無ければ止める口は閉じる）
         self.token = token
         self.port = port
         self.host = host
         self._status: dict = {"title": "", "text": "", "busy": False}
         self._images: list[str] = []
+        self._queue: list[str] = []   # 描いている間に並べた頼み。画面の糸が、空いたときに先頭から取り出して描く
+        self._now: str | None = None   # 描いている最中の絵（写しのファイル）の置き場所
+        self._current = ""   # 今描いている頼みの言葉（PC から入れた頼みでもスマホで追えるように）
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     # ---- 画面の糸から呼ぶ ----
-    def put_status(self, title: str, text: str, busy: bool, images: list[str]):
+    def put_status(self, title: str, text: str, busy: bool, images: list[str], now: str | None = None, current: str = ""):
         with self._lock:
             self._status = {"title": title, "text": text, "busy": bool(busy)}
             self._images = [str(p) for p in images]
+            self._now = str(now) if now else None
+            self._current = str(current or "")
+
+    def queued(self) -> list[str]:
+        """並んでいる頼みの写し（古い順）"""
+        with self._lock:
+            return list(self._queue)
+
+    def pop_queued(self) -> str | None:
+        """並んだ頼みを先頭から 1 つ取り出す。画面の糸が、描いていないときに呼んで描き始める"""
+        with self._lock:
+            return self._queue.pop(0) if self._queue else None
 
     def start(self) -> str:
         """立てて、スマホで開く URL を返す。決めた番号の口が埋まっていれば、空いている口を使う"""
@@ -104,7 +151,8 @@ class PhoneServer:
     def _snapshot(self) -> dict:
         with self._lock:
             names = [Path(p).name for p in self._images]
-            return dict(self._status, images=list(range(len(names))), names=names)
+            return dict(self._status, images=list(range(len(names))), names=names,
+                        queue=list(self._queue), current=self._current, now=self._now_file() is not None)
 
     def _image_path(self, n: int) -> Path | None:
         with self._lock:
@@ -113,6 +161,17 @@ class PhoneServer:
                 return p if p.suffix.lower() in IMAGE_TYPES and p.is_file() else None
         return None
 
+    def _now_file(self) -> Path | None:
+        """描いている最中の絵の写し（鍵を持ったまま呼ぶ）。絵のファイルでなければ渡さない（出来た絵と同じ見分け）"""
+        if not self._now:
+            return None
+        p = Path(self._now)
+        return p if p.suffix.lower() in IMAGE_TYPES and p.is_file() else None
+
+    def _now_path(self) -> Path | None:
+        with self._lock:
+            return self._now_file()
+
     def _handler(self):
         server = self
 
@@ -120,31 +179,47 @@ class PhoneServer:
             def log_message(self, *_a):   # 標準の出力に 1 行ずつ書かない
                 pass
 
-            def _allowed(self) -> bool:
+            def _token_ok(self) -> bool:
                 k = parse_qs(urlparse(self.path).query).get("k", [""])[0]
-                if hmac.compare_digest(k.encode(), server.token.encode()):
+                return hmac.compare_digest(k.encode(), server.token.encode())
+
+            def _allowed(self) -> bool:
+                if self._token_ok():
                     return True
                 self._send(403, "text/plain; charset=utf-8", "合言葉が違います。PC の AtelIer に出ている URL を開いてください".encode())
                 return False
 
-            def _send(self, code: int, ctype: str, body: bytes):
+            def _send(self, code: int, ctype: str, body: bytes, headers: dict | None = None):
                 self.send_response(code)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_GET(self):
-                path = urlparse(self.path).path
+                parsed = urlparse(self.path)
+                path = parsed.path
                 if path in ICONS:
                     self._send(200, "image/png", (ICON_DIR / path[1:]).read_bytes())
+                    return
+                if path == "/" and not self._token_ok():
+                    # ページだけは、なぜ使えないかを説明する画面を返す（頼みや状態の口は今までどおり 403 の 1 行）
+                    self._send(403, "text/html; charset=utf-8", NO_TOKEN_PAGE.encode())
                     return
                 if not self._allowed():
                     return
                 k = quote(server.token)
                 if path == "/":
                     self._send(200, "text/html; charset=utf-8", PAGE.replace("{{K}}", k).encode())
+                elif path == "/now":
+                    p = server._now_path()
+                    if p is None:
+                        self._send(404, "text/plain; charset=utf-8", "今描いている絵はまだありません".encode())
+                    else:
+                        self._send(200, IMAGE_TYPES[p.suffix.lower()], p.read_bytes())
                 elif path == "/manifest.webmanifest":
                     # 始めの URL に合言葉を入れ、ホーム画面から開いたときも合言葉付きで開く
                     self._send(200, "application/manifest+json; charset=utf-8", json.dumps(manifest(k), ensure_ascii=False).encode())
@@ -154,6 +229,10 @@ class PhoneServer:
                     p = server._image_path(int(path[7:]))
                     if p is None:
                         self._send(404, "text/plain; charset=utf-8", "その絵はありません".encode())
+                    elif parse_qs(parsed.query).get("dl", [""])[0] == "1":
+                        # 「保存」が押されたときだけ、添付として返して端末に残させる（普段の表示は今までどおり）
+                        self._send(200, IMAGE_TYPES[p.suffix.lower()], p.read_bytes(),
+                                   {"Content-Disposition": f'attachment; filename="{p.name}"'})
                     else:
                         self._send(200, IMAGE_TYPES[p.suffix.lower()], p.read_bytes())
                 else:
@@ -162,7 +241,11 @@ class PhoneServer:
             def do_POST(self):
                 if not self._allowed():
                     return
-                if urlparse(self.path).path != "/ask":
+                path = urlparse(self.path).path
+                if path == "/stop":
+                    self._stop()
+                    return
+                if path != "/ask":
                     self._send(404, "text/plain; charset=utf-8", b"not found")
                     return
                 size = int(self.headers.get("Content-Length") or 0)
@@ -174,9 +257,36 @@ class PhoneServer:
                     self._send(400, "text/plain; charset=utf-8", "頼みの言葉が空です".encode())
                     return
                 if server._snapshot()["busy"]:
-                    self._send(409, "text/plain; charset=utf-8", "描いている途中です。終わってから頼んでください".encode())
+                    # 描いている間は断らず、並べておく。今の絵が終わると、画面の糸が先頭から描き始める
+                    with server._lock:
+                        if len(server._queue) >= MAX_QUEUE:
+                            self._send(409, "text/plain; charset=utf-8",
+                                       f"並べる頼みがいっぱいです（{MAX_QUEUE} 件まで）。終わってから頼んでください".encode())
+                            return
+                        server._queue.append(text)
+                        n = len(server._queue)
+                    self._send(202, "text/plain; charset=utf-8",
+                               f"並べました（{n} 番目に描きます）。今の絵が終わると始めます".encode())
                     return
                 server.on_ask(text)
                 self._send(202, "text/plain; charset=utf-8", "受けました。PC の AtelIer が描きます".encode())
+
+            def _stop(self):
+                """スマホの「止める」。描いている物を止め、並べた頼みも取り消す（止めたのに次が始まると、止めたことにならない）"""
+                with server._lock:
+                    busy = bool(server._status["busy"])
+                    n = len(server._queue)
+                if not busy and not n:
+                    self._send(409, "text/plain; charset=utf-8", "止める物がありません（描いていません）".encode())
+                    return
+                if busy and server.on_stop is None:
+                    self._send(409, "text/plain; charset=utf-8", "この受け口では止められません".encode())
+                    return
+                with server._lock:
+                    server._queue.clear()
+                if busy:
+                    server.on_stop()
+                note = f"並べた頼み {n} 件も取り消しました" if n else ""
+                self._send(202, "text/plain; charset=utf-8", ("止めます。" + note).encode())
 
         return Handler

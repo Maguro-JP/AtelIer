@@ -55,13 +55,16 @@ class PhaseLibraryTest(unittest.TestCase):
         return w, s
 
     def draw(self, w, change=None):
+        from atelier.paint.brush_reveal import Player
+
         C, _ = checks(False)
         real = phases.draw
 
         def draw(*a, **k):
             got = real(*a, **k)
             return change(got) if change else got
-        with mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}), \
+        with mock.patch.object(Player, "PHASE_RATE", 8.0), \
+             mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}), \
              mock.patch.object(w, "_keep_original", lambda x: x), \
              mock.patch.object(w, "offer_two_stage_parts", lambda: None), \
              mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \

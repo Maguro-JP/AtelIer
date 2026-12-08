@@ -307,6 +307,10 @@ class AiDrawingMixin:
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
         # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
         self._dismiss_pick()   # 前の回の選ぶ窓が開いたままなら片付ける（どれも採用しなかった扱い）
+        if mode == 0:
+            self.blank_for_new_drawing()   # 全く違う絵は白紙から描く。前の絵に重ねない（前の絵は元に戻すで戻る）
+        else:
+            self._blank_turn = None   # ラフから・直すはキャンバスの絵を元にする
         self._picking = self._proposals() > 1
         if self._picking:
             seeds = [seeds[0] + i for i in range(self._proposals())]
@@ -324,7 +328,7 @@ class AiDrawingMixin:
             meta["proposal"] = True   # 案は描くだけにして速く出す（検品と直しは、採用したあとに赤ペンで）
         self._apply_avoid()
         self.job_studio = self._fix_studio() if mode == 2 else self.studio
-        self._work_layer = None   # Pro モードで描けた工程の絵を置く作業用のレイヤー（回ごとに新しく足す）
+        self._pro_reset()   # Pro モードの工程のレイヤーの覚えを空にする（回ごとに新しく足す）
         if not hasattr(self, "_phase_ask"):
             self._phase_ask = PhaseAsk(self)
         self.job_studio.phase_confirm = self._phase_ask if self.settings.get("phase_confirm") else None
@@ -338,7 +342,7 @@ class AiDrawingMixin:
         self.job.moveToThread(self.thread)
         self.thread.started.connect(self.job.run)
         self.job.status.connect(self.on_status)
-        self.job.preview.connect(self.show_preview)
+        self.job.connect_preview(self)
         self.job.base_thumb.connect(self._stash_base)
         self._record_job(self.job)
         self.job.one.connect(self.on_one)

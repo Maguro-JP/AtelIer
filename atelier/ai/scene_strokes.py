@@ -1,0 +1,513 @@
+"""Large compositional strokes from the color regions of the reference image."""
+from __future__ import annotations
+
+import math
+
+from atelier.ai import stroke_shapes as sh
+
+
+def _scene_planes(rgb):
+    """Find large silhouettes only when the upper and lower palettes separate."""
+    import numpy as np
+    from scipy.ndimage import binary_dilation, binary_fill_holes, gaussian_filter, label
+    from skimage.color import rgb2lab
+    from skimage.measure import find_contours
+
+    h, w = rgb.shape[:2]
+    lab = gaussian_filter(rgb2lab(rgb), (2, 2, 0))
+    band = max(1, h // 5)
+    upper = np.median(lab[:band].reshape(-1, 3), axis=0)
+    lower = np.median(lab[-band:].reshape(-1, 3), axis=0)
+    direction = lower[1:] - upper[1:]
+    distance = np.linalg.norm(direction)
+    if distance < 22:
+        return [], []
+    toward_lower = (lab[..., 1:] - upper[1:]) @ direction / distance**2
+
+    groups, _ = label(toward_lower > 0.57)
+    counts = np.bincount(groups.ravel())
+    # An elevated bank can enter from the side while the foreground bank
+    # enters from below. Require contact with the frame and large area.
+    border = np.unique(np.concatenate((groups[-1], groups[:, 0], groups[:, -1])))
+    ground = np.isin(groups, [i for i in border if i and counts[i] >= 0.05 * w * h])
+    ground = binary_fill_holes(ground)
+    if ground[-band:].mean() < 0.42 or ground[:band].mean() > 0.40:
+        return [], []
+
+    ground_edges = [p for p in find_contours(ground, 0.5) if len(p) >= 0.38 * w]
+    # Outside the lower palette, keep only the largest independently bright
+    # masses. Smaller variations inside them are deferred until line art.
+    bright = ((lab[..., 0] > upper[0] + 9) & (toward_lower > 0.12)
+              & (toward_lower < 0.55) & ~ground)
+    groups, _ = label(bright)
+    counts = np.bincount(groups.ravel())
+    bright_edges = []
+    near_ground = binary_dilation(ground, iterations=4)
+    for i in sorted(range(1, len(counts)), key=lambda i: counts[i], reverse=True)[:3]:
+        if counts[i] >= 0.024 * w * h:
+            mask = binary_fill_holes(groups == i)
+            for path in find_contours(mask, 0.5):
+                cells = np.rint(path).astype(int)
+                clear = np.flatnonzero(~near_ground[tuple(cells.T)])
+                runs = np.split(clear, np.flatnonzero(np.diff(clear) > 1) + 1)
+                bright_edges.extend(path[run] for run in runs if len(run) >= 0.35 * w)
+    return sorted(ground_edges, key=len, reverse=True)[:3], sorted(bright_edges, key=len, reverse=True)[:3]
+
+
+def _compact_regions(rgb, regions):
+    import numpy as np
+    from scipy.ndimage import binary_fill_holes, maximum_filter
+
+    gh, gw = rgb.shape[:2]
+    min_area, max_area = gw * gh * 0.0015, gw * gh * 0.028
+    counts = np.bincount(regions.ravel())
+    for i in np.flatnonzero((counts >= min_area) & (counts <= max_area)):
+        mask = regions == i
+        yy, xx = np.nonzero(mask)
+        y0, y1, x0, x1 = yy.min(), yy.max(), xx.min(), xx.max()
+        if y0 == 0 or x0 == 0 or y1 == gh - 1 or x1 == gw - 1:
+            continue
+        height, width = y1 - y0 + 1, x1 - x0 + 1
+        mask = binary_fill_holes(mask)
+        area = mask.sum()
+        if not (0.42 <= width / height <= 2.4 and 0.53 * width * height <= area <= max_area):
+            continue
+        ring = maximum_filter(mask, size=9) & ~maximum_filter(mask, size=3)
+        contrast = np.abs(np.median(rgb[mask], axis=0) - np.median(rgb[ring], axis=0)).max()
+        if contrast >= 35:
+            yield contrast, area, mask, (x0, y0, x1, y1)
+
+
+def _chromatic_regions(rgb):
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import label
+
+    # Group connected chromatic pixels across brightness changes before
+    # considering segments that can split a subject into lit and dark faces.
+    hsv = np.asarray(Image.fromarray(rgb).convert("HSV"))
+    hue = hsv[..., 0].astype(np.int16)
+    chromatic = (hsv[..., 1] >= 75) & (np.ptp(rgb, axis=2) >= 20)
+    chromatic_regions = []
+    for center in range(0, 256, 32):
+        hue_distance = np.abs((hue - center + 128) % 256 - 128)
+        regions, _ = label(chromatic & (hue_distance <= 42))
+        chromatic_regions.extend(_compact_regions(rgb, regions))
+    return chromatic_regions
+
+
+def _foreground_edges(rgb):
+    """Find foreground surfaces that narrow into the scene."""
+    import numpy as np
+    from scipy.ndimage import binary_fill_holes, gaussian_filter
+    from skimage.measure import find_contours
+    from skimage.segmentation import felzenszwalb
+
+    h, w = rgb.shape[:2]
+    labels = felzenszwalb(rgb, scale=75, sigma=1.1, min_size=max(10, round(w * h * 0.0013)))
+    floor = labels[-1]
+    candidates = []
+    for i in np.unique(floor):
+        width = int((floor == i).sum())
+        if not 0.15 * w <= width <= 0.75 * w:
+            continue
+        mask = labels == i
+        rows = mask.sum(axis=1)
+        upper = np.flatnonzero(rows)[0]
+        height = h - upper
+        if not 0.14 * h <= height <= 0.46 * h:
+            continue
+        if np.median(rows[upper:upper + height // 2]) > 0.7 * width:
+            continue
+        surface = binary_fill_holes(mask)
+        outline = gaussian_filter(surface.astype(float), 1.25)
+        for path in find_contours(outline, 0.5):
+            if len(path) >= 0.4 * w:
+                candidates.append(path)
+    return sorted(candidates, key=len, reverse=True)[:2]
+
+
+def composition(image, *, detail=False):
+    """Return drawing paths, enclosed masses, and the number of leading ground edges."""
+    import numpy as np
+    from PIL import Image
+    from skimage.measure import find_contours
+    from skimage.segmentation import felzenszwalb
+    from scipy.ndimage import maximum_filter
+
+    w, h = image.size
+    scale = min(1.0, 256 / max(w, h))
+    gw, gh = max(2, round(w * scale)), max(2, round(h * scale))
+    small = np.asarray(image.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
+    labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
+    areas = np.bincount(labels.ravel())
+    used = np.zeros((gh, gw), bool)
+    paths, masses = [], []
+    unit = min(w, h)
+
+    def points(boundary):
+        return [(float(x * (w - 1) / (gw - 1)), float(y * (h - 1) / (gh - 1))) for y, x in boundary]
+
+    chromatic_regions = _chromatic_regions(small)
+    candidates = sorted(chromatic_regions, key=lambda item: item[1], reverse=True)
+    candidates.extend(sorted(_compact_regions(small, labels), key=lambda item: item[0], reverse=True))
+    focal = []
+    for _contrast, area, mask, (x0, y0, x1, y1) in candidates:
+        if (used & mask).sum() > area * 0.3:
+            continue
+        boundary = max(find_contours(mask, 0.5), key=len)
+        used |= mask
+        focal.append(sh.rdp(points(boundary), 0.005 * unit))
+        x0, y0 = points([(y0, x0)])[0]
+        x1, y1 = points([(y1, x1)])[0]
+        masses.append((x0, y0, x1, y1))
+        if len(focal) == 5:
+            break
+    ground, bright = _scene_planes(small)
+    focal_margin = maximum_filter(used, size=5)
+
+    def visible_edges(edges):
+        for edge in edges:
+            cells = np.rint(edge).astype(int)
+            visible = np.flatnonzero(~focal_margin[tuple(cells.T)])
+            runs = np.split(visible, np.flatnonzero(np.diff(visible) > 1) + 1)
+            yield from (edge[run] for run in runs if len(run) >= 0.18 * gw)
+
+    ground, bright = list(visible_edges(ground)), list(visible_edges(bright))
+    foreground = list(visible_edges(_foreground_edges(small)))
+    floor_paths = [sh.rdp(points(p), 0.007 * unit) for p in foreground]
+    planes = [sh.rdp(points(p), 0.012 * unit) for p in ground + bright] if ground else []
+    if ground and not detail:
+        return planes + focal + floor_paths, masses, len(ground)
+    # Claim the planned silhouettes before finding smaller boundaries.
+    for path in ground + bright + foreground:
+        cells = np.rint(path).astype(int)
+        used[tuple(cells.T)] = True
+    used = maximum_filter(used, size=9 if ground else 5)
+    for i in np.argsort(-areas, kind="stable"):
+        if areas[i] < gw * gh * 0.003:
+            break
+        region = labels == i
+        claimed = np.zeros_like(used)
+        for boundary in find_contours(region, 0.5):
+            cells = np.clip(np.rint(boundary).astype(int), (0, 0), (gh - 1, gw - 1))
+            marked = used[tuple(cells.T)]
+            if marked.mean() > 0.75:
+                continue
+            # Adjacent regions share a boundary. Only draw its uncovered stretches.
+            new = np.flatnonzero(~marked)
+            runs = np.split(new, np.flatnonzero(np.diff(new) > 1) + 1)
+            for run in runs:
+                if len(run) < 5:
+                    continue
+                pts = points(boundary[run])
+                if sum(math.dist(a, b) for a, b in zip(pts, pts[1:])) < 0.075 * unit:
+                    continue
+                paths.append(sh.rdp(pts, 0.009 * unit))
+                claimed[tuple(cells[run].T)] = True
+            if len(runs) == 1 and len(new) == len(boundary) and len(boundary) >= 12:
+                if np.allclose(boundary[0], boundary[-1]):
+                    lo, hi = boundary.min(axis=0), boundary.max(axis=0)
+                    masses.append((lo[1] / (gw - 1) * (w - 1), lo[0] / (gh - 1) * (h - 1),
+                                   hi[1] / (gw - 1) * (w - 1), hi[0] / (gh - 1) * (h - 1)))
+        used |= maximum_filter(claimed, size=5)
+        if len(paths) >= 24:
+            break
+    if ground:
+        return planes + focal + floor_paths + paths[:12], masses, len(ground)
+    return paths[:24 - len(focal) - len(floor_paths)] + focal + floor_paths, masses, 0
+
+
+def _drawing_order(points, *, closed):
+    """Start at the upper end, or at the left end of a nearly level line."""
+    if closed:
+        start = min(range(len(points)), key=lambda i: (points[i][1], points[i][0]))
+        return points[start:] + points[:start] + [points[start]]
+    a, b = points[0], points[-1]
+    nearly_level = 2 * abs(a[1] - b[1]) < abs(a[0] - b[0])
+    axis = 0 if nearly_level else 1
+    return points[::-1] if (b[axis], b[1 - axis]) < (a[axis], a[1 - axis]) else points
+
+
+def pencil(image, paths, ground_count):
+    w, h = image.size
+    width = max(3.5, min(w, h) * 0.007)
+    strokes = []
+    for i, pts in enumerate(paths):
+        closed = pts[0] == pts[-1]
+        smooth = sh.chaikin(pts[:-1] if closed else pts, closed=closed, times=1)
+        smooth = _drawing_order(smooth, closed=closed)
+        ground = i < ground_count
+        strokes.append(sh.stroke("pencil", (65, 65, 65), width, smooth,
+                                 "地面の大きな境" if ground else "大きな面の境", w, h,
+                                 low=0.55, high=0.90 if ground else 0.76))
+    return strokes
+
+
+def guides(image, paths, masses, ground_count):
+    """Check major alignments and mark the centers of the separate masses."""
+    w, h = image.size
+    unit = min(w, h)
+    width = max(3.5, unit * 0.006)
+    lines = []
+    for path in paths:
+        closed = path[0] == path[-1]
+        contour = sh.rdp(path, 0.006 * unit)
+        smooth = sh.chaikin(contour[:-1] if closed else contour, closed=closed, times=1)
+        if closed:
+            smooth.append(smooth[0])
+        # The visible rough already establishes the broad silhouettes.
+        # Check short stretches at separated locations on those silhouettes.
+        xs, ys = zip(*smooth)
+        span = max(max(xs) - min(xs), max(ys) - min(ys))
+        if ground_count and span > 0.35 * unit:
+            samples = sh.densify(smooth, max(1, 0.015 * unit))
+            radius = max(1, min(len(samples) // 10, 5))
+            for fraction in (0.15, 0.50, 0.85):
+                i = round(fraction * (len(samples) - 1))
+                lines.append((samples[max(0, i - radius):i + radius + 1], "面の境のアタリ"))
+        else:
+            lines.append((smooth, "面の境のアタリ"))
+    for x0, y0, x1, y1 in masses[:8]:
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        dx, dy = (x1 - x0) * 0.19, (y1 - y0) * 0.19
+        lines.extend([([(cx - dx, cy), (cx + dx, cy)], "塊の中心"),
+                      ([(cx, cy - dy), (cx, cy + dy)], "塊の中心")])
+    horizon = {"readable": False}
+    slope = None
+    reference_edges = paths[:ground_count] if ground_count else paths
+    for path in sorted(reference_edges, key=lambda p: abs(p[-1][0] - p[0][0]), reverse=True):
+        a, b = sorted((path[0], path[-1]))
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        if dx < 0.75 * w:
+            break
+        tilt = math.degrees(math.atan2(dy, dx))
+        straight = len(sh.rdp(path, 0.018 * unit)) == 2
+        if abs(dy) <= 0.18 * dx and straight:
+            lines.append(([a, b], "地平線"))
+            horizon = {"readable": True, "row": (a[1] + b[1]) / 2, "tilt": tilt}
+            break
+        if slope is None and ground_count and abs(dy) > 0.18 * dx:
+            # Mark the measured rise/run between reference points, even if
+            # the terrain between them is curved. Keep it off the pen layer.
+            slope = (a, b, tilt)
+    if slope is not None:
+        a, b, tilt = slope
+        # Two short marks indicate direction without cutting through the drawing.
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        for start, stop in ((0.07, 0.17), (0.83, 0.93)):
+            marks = [(a[0] + t * dx, a[1] + t * dy + 0.025 * unit) for t in (start, stop)]
+            lines.append((marks, "斜面の向き"))
+        horizon["slope"] = {"tilt": tilt, "ends": [a, b]}
+    strokes = [sh.stroke("color_pencil", (49, 104, 176), width, pts, name, w, h,
+                         low=0.67, high=0.91) for pts, name in lines if len(set(pts)) > 1]
+    return strokes, horizon
+
+
+def ink(image, paths, tool, *, major_count):
+    """Trace the measured silhouettes with the app pen and explicit pressure."""
+    w, h = image.size
+    width = max(1.8, min(w, h) * (0.005 if tool == "gpen" else 0.003))
+    strokes = []
+    for i, path in enumerate(paths):
+        closed = path[0] == path[-1]
+        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+        points = _drawing_order(points, closed=closed)
+        major = i < major_count
+        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
+                                 width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
+                                 low=0.42 if tool == "gpen" and not closed else 0.86, high=0.97))
+    return strokes
+
+
+def flat_color(reference, size, *, stop, parts=None, figure=False):
+    """Choose a solid pigment for each connected area of the selected sketch."""
+    import numpy as np
+    from PIL import Image, ImageFilter
+    from scipy.ndimage import find_objects
+    from skimage.measure import label
+    from skimage.segmentation import felzenszwalb
+
+    from atelier.ai.draw_tools import fill_region
+
+    w, h = size
+    ratio = min(1.0, (640 if figure else 840) / max(w, h))
+    work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
+                                           Image.Resampling.BOX)
+    rgb = np.asarray(work)
+    # Small shapes such as pupils and fingers must survive the base colors.
+    # Every connected piece still gets a single solid pigment.
+    min_area = 7 if figure else max(14, round(work.width * work.height * 0.00015))
+    regions = felzenszwalb(rgb, scale=80 if figure else 100, sigma=0.8 if figure else 0.85, min_size=min_area)
+    next_id = int(regions.max()) + 1
+    claimed = np.zeros(regions.shape, bool)
+    for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
+        if (claimed & mask).sum() > 0.3 * area:
+            continue
+        claimed |= mask
+        if figure:
+            regions[mask] = next_id
+            next_id += 1
+        else:
+            # Use the silhouette to separate the object from the background,
+            # while retaining its independently measured color areas.
+            inside = regions[mask]
+            _, groups = np.unique(inside, return_inverse=True)
+            regions[mask] = next_id + groups
+            next_id += int(groups.max()) + 1
+    if parts is not None:
+        # A region may have similar colors on both sides of a part boundary.
+        # Give the two sides independent paint actions and pigment samples.
+        part_ids = np.asarray(Image.fromarray(np.asarray(parts, dtype=np.int32)).resize(
+            work.size, Image.Resampling.NEAREST))
+        regions = regions.astype(np.int64) + next_id * part_ids.astype(np.int64)
+    regions = label(regions + 1, connectivity=1)
+    counts = np.bincount(regions.ravel())
+    sample_bounds = find_objects(regions + 1)
+    colors = []
+    for i in np.argsort(-counts, kind="stable"):
+        if counts[i]:
+            box = sample_bounds[i]
+            colors.append((int(i), tuple(map(int, np.median(rgb[box][regions[box] == i], axis=0).round()))))
+    ids = np.asarray(Image.fromarray(regions.astype(np.int32)).resize(size, Image.Resampling.NEAREST))
+    bounds = find_objects(ids + 1)
+    layer = Image.new("RGB", size, "white")
+    drawn = 0
+    for i, color in colors:
+        stop()
+        box = bounds[i]
+        if box is None:
+            continue
+        ys, xs = box
+        rect = (xs.start, ys.start, xs.stop, ys.stop)
+        mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
+        layer.paste(fill_region(layer.crop(rect), mask, color), rect)
+        drawn += 1
+    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure else 0.42)), drawn
+
+
+def highlights(reference, painting, masses):
+    """Place short bright strokes found inside an already painted focal form."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import distance_transform_edt, label
+
+    w, h = painting.size
+    rgb = np.asarray(reference.convert("RGB").resize((w, h), Image.Resampling.LANCZOS))
+    lit = np.asarray(Image.fromarray(rgb).convert("L"), dtype=np.int16)
+    painted = np.asarray(painting.convert("L"), dtype=np.int16)
+    sx, sy = w / reference.width, h / reference.height
+    strokes = []
+    for x0, y0, x1, y1 in masses[:5]:
+        x0, y0, x1, y1 = int(x0 * sx), int(y0 * sy), min(w, round(x1 * sx) + 1), min(h, round(y1 * sy) + 1)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            continue
+        margin = max(2, round(0.12 * min(x1 - x0, y1 - y0)))
+        crop = np.s_[y0 + margin:y1 - margin, x0 + margin:x1 - margin]
+        available = (lit[crop] >= 188) & (lit[crop] - painted[crop] >= 38)
+        regions, _ = label(available)
+        counts = np.bincount(regions.ravel())
+        possible = np.flatnonzero((counts >= 3) & (counts <= 0.17 * available.size))
+        possible = possible[possible != 0]
+        if not len(possible):
+            continue
+        support = regions == max(possible, key=lambda i: counts[i])
+        yy, xx = np.nonzero(support)
+        coords = np.column_stack((xx, yy))
+        center = coords.mean(axis=0)
+        _, spread, axes = np.linalg.svd(coords - center, full_matrices=False)
+        max_width = 0.17 * min(x1 - x0, y1 - y0)
+        major, minor = 4 * spread / np.sqrt(len(coords))
+        # A curved or clipped highlight need not contain its centroid.
+        # Place the brush at a supported point and keep its tip inside the mark.
+        clearance = distance_transform_edt(np.pad(support, 1))[1:-1, 1:-1]
+        radius = clearance[yy, xx]
+        deepest = radius >= radius.max() - 0.5
+        distance = np.sum((coords - center) ** 2, axis=1)
+        center = coords[np.argmin(np.where(deepest, distance, np.inf))].astype(float)
+        room = float(clearance[int(center[1]), int(center[0])]) - 0.5
+        width = min(max(2.5, float(minor)), max_width, 2 * room)
+        color = tuple(map(int, np.median(rgb[y0 + margin + yy, x0 + margin + xx], axis=0)))
+        half = max(0.0, min(room - width / 2, 0.45 * width, float(major - minor) / 2))
+        center += (x0 + margin, y0 + margin)
+        endpoints = [tuple(center - axes[0] * half), tuple(center + axes[0] * half)]
+        path = _drawing_order(endpoints, closed=False)
+        strokes.append(sh.stroke("brush", color, width, path, "塗った面のハイライト", w, h, flat=1.0))
+    return strokes
+
+
+def detail_strokes(reference, painting, *, allowed=None):
+    """Choose sustained small marks inside color areas, away from their edges."""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import binary_erosion, gaussian_filter, label, maximum_filter, minimum_filter
+
+    w, h = painting.size
+    scale = min(1.0, 384 / max(w, h))
+    sw, sh_ = max(2, round(w * scale)), max(2, round(h * scale))
+    source = np.asarray(reference.convert("RGB").resize((sw, sh_), Image.Resampling.BOX), dtype=np.float32)
+    painted = np.asarray(painting.convert("RGB").resize((sw, sh_), Image.Resampling.BOX), dtype=np.float32)
+    smooth = gaussian_filter(source, (2.4, 2.4, 0))
+    contrast = np.abs(source - smooth).max(axis=2)
+    difference = source - painted
+    # Keep small hue variations. A large lightness change is a tone or a
+    # highlight, which has already been handled by its own phase.
+    color_delta = np.ptp(difference, axis=2)
+    luminance = np.array([0.299, 0.587, 0.114])
+    light_delta = np.abs(difference @ luminance)
+    # Fine relief can share the area's hue. Use the local variation,
+    # rather than the area's overall lightness, to find these marks.
+    relief = np.abs((source - smooth) @ luminance)
+    painted_edge = (maximum_filter(painted, (5, 5, 1)) - minimum_filter(painted, (5, 5, 1))).max(axis=2)
+    detail = color_delta > 12
+    if allowed is None:
+        detail |= (relief > 12) & (light_delta > 10)
+    usable = (contrast > 12) & detail & (light_delta < 35) & (painted_edge < 15)
+    if allowed is not None:
+        resized = np.asarray(Image.fromarray(np.asarray(allowed, dtype=np.uint8)).resize(
+            (sw, sh_), Image.Resampling.NEAREST), dtype=bool)
+        # Keep the entire brush tip inside the permitted parts.
+        usable &= binary_erosion(resized, iterations=4)
+    regions, _ = label(usable, np.ones((3, 3), dtype=bool))
+    sizes = np.bincount(regions.ravel())
+    xs, ys = w / sw, h / sh_
+    choices = []
+    for i in np.flatnonzero((sizes >= 12) & (sizes <= max(60, 0.0025 * sw * sh_))):
+        if i == 0:
+            continue
+        yy, xx = np.nonzero(regions == i)
+        pts = np.column_stack((xx, yy))
+        center = pts.mean(axis=0)
+        _, deviation, axes = np.linalg.svd(pts - center, full_matrices=False)
+        major, minor = 4 * deviation / np.sqrt(len(pts))
+        if major < 7 or major > 28 or major < 2 * minor:
+            continue
+        extent = min(0.38 * major, 8.0)
+        a, b = center - axes[0] * extent, center + axes[0] * extent
+        steps = np.rint(np.linspace(a, b, max(3, round(2 * extent)))).astype(int)
+        if ((steps[:, 0] < 0) | (steps[:, 0] >= sw) | (steps[:, 1] < 0) | (steps[:, 1] >= sh_)).any():
+            continue
+        if (regions[steps[:, 1], steps[:, 0]] == i).mean() < 0.8:
+            continue
+        local = np.median(painted[yy, xx], axis=0)
+        sample = np.median(source[yy, xx], axis=0)
+        color = tuple(map(int, (local + 0.7 * (sample - local)).round()))
+        width = max(1.8, min(4.0, float(minor) * 0.70)) / scale
+        path = _drawing_order([(a[0] * xs, a[1] * ys), (b[0] * xs, b[1] * ys)], closed=False)
+        stroke = sh.stroke("brush", color, width, path, "形に沿う細部", w, h, low=0.65, high=0.96)
+        choices.append((float(contrast[yy, xx].mean()) * major, stroke))
+    choices.sort(key=lambda item: item[0], reverse=True)
+    return [stroke for _, stroke in choices[:16 if allowed is None else 8]]
+
+
+def pen_reference(base, draft):
+    """Preserve the source edges and reinforce only ink supported by the draft."""
+    import numpy as np
+    from PIL import Image
+    from atelier.ai import phase_tools as pt
+
+    detail = pt.rough_from(base).convert("L").resize(draft.size)
+    source_ink = 255 - np.asarray(detail, dtype=np.float32)
+    draft_ink = 255 - np.asarray(draft.convert("L"), dtype=np.float32)
+    ink = source_ink + 0.22 * np.minimum(source_ink, draft_ink)
+    return Image.fromarray(np.clip(255 - ink, 0, 255).round().astype(np.uint8)).convert("RGB")

@@ -19,6 +19,11 @@ from PySide6.QtTest import QTest  # noqa: E402
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords, wait_bg, wait_idle  # noqa: E402
 from tests.test_editing import app, figure  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 class RedPenFixTest(unittest.TestCase):
@@ -72,16 +77,7 @@ class RedPenFixTest(unittest.TestCase):
         self.mark()
         mask = self.w.fix_regions("")[0][0].resize(before.size)
         self.assertEqual(self.w.mode.currentIndex(), 2)
-        # この試験は「直しが一番上のレイヤーにだけ置かれる」を見る物。偽の描き手の平らな塗りは本物の
-        # 崩れ判定では崩れになり、責任判定で直す前に戻される（2026-12-03 の裁定）ため、ここでは崩れ判定を
-        # 切り離す。戻しの挙動そのものは test_fix_responsibility が見る
-        import atelier.ai.engine as eng
-        old_flaws = eng.flaws
-        eng.flaws = lambda *a, **k: []
-        try:
-            self.press()
-        finally:
-            eng.flaws = old_flaws
+        self.press()
         self.assertEqual(len(c.layers), n + 1, said)
         self.assertEqual(c.current, len(c.layers) - 1)      # 一番上を選ぶ
         self.assertTrue(c.layers[c.current].visible)         # 見える

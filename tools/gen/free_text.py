@@ -3,8 +3,8 @@
 亜人の設定資料（demi_text）の枠に入らない頼みごと（「赤いマフラーの騎士の少年」）のためのもの。
 描く言葉は画面で見て直してから描ける。直した言葉も、描く前にもう一度同じ検査を通す。
 
-描く内容の判定は tools/gen/filters.py の1か所で行う（利用者のフィルターと、子どもを性的に描くことだけを止める固定の制限）。
-ここは頼みごとと描く言葉をそこへ渡すだけで、自分では禁止の一覧を持たない。説明は docs/filters.md。
+描く内容の判定は、言葉の模型の読み（allowed）で行う。固定の語表と照らして止める仕組みは無い
+（2026-12-06 の利用者の指示で外した）。ここは自分では禁止の一覧を持たない。説明は docs/filters.md。
 """
 from __future__ import annotations
 
@@ -18,16 +18,6 @@ QUALITY = "masterpiece, best quality, very aesthetic, absurdres"
 # 設定資料用の打ち消し（people.NEGATIVE）から、自由な絵で要る背景・動物の打ち消しを外したもの
 NEGATIVE = ("lowres, bad anatomy, bad hands, text, error, missing fingers, extra digit, fewer digits, cropped, "
             "worst quality, low quality, normal quality, jpeg artifacts, signature, watermark, username, blurry, artist name")
-
-
-def blocked_text(text: str) -> str | None:
-    import filters
-    return filters.check(text)
-
-
-def blocked_tags(tags) -> str | None:
-    import filters
-    return filters.check(", ".join(str(t) for t in tags))
 
 
 def has_minor(prompt: str) -> bool:
@@ -136,9 +126,6 @@ def describe(text: str, local=None, recalled=()) -> dict:
     """頼みごとを描く言葉に直す。返り値: {allowed, reason, prompt, negative, tags, summary, reader, notes}。
     読み手が無いとき: 頼みごとが英語のタグならそのまま使い、日本語なら手元の模型を起こすよう返す。"""
     notes = []
-    why = blocked_text(text)
-    if why:
-        return {"allowed": False, "reason": why, "prompt": "", "negative": "", "tags": [], "summary": "", "reader": "check", "notes": notes}
     got, reader = None, None
     if local is not None:
         try:
@@ -181,10 +168,6 @@ def describe(text: str, local=None, recalled=()) -> dict:
     if not got.get("allowed", True):
         return {"allowed": False, "reason": got.get("reason") or "描かない頼みごと", "prompt": "", "negative": "",
                 "tags": tags, "summary": got.get("summary", ""), "reader": reader, "notes": notes}
-    why = blocked_tags(tags)
-    if why:
-        return {"allowed": False, "reason": why, "prompt": "", "negative": "", "tags": tags,
-                "summary": got.get("summary", ""), "reader": reader, "notes": notes}
     if not tags:
         return {"allowed": False, "reason": "描く言葉が1つも作れなかった。言い方を変えて頼む", "prompt": "", "negative": "",
                 "tags": [], "summary": got.get("summary", ""), "reader": reader, "notes": notes}
@@ -204,10 +187,7 @@ def describe(text: str, local=None, recalled=()) -> dict:
 
 
 def full_prompt(prompt: str, negative: str = "") -> tuple[str, str]:
-    """描く直前の言葉。画質の言葉を足し、打ち消しには描かないものを必ず入れる。描かない言葉があれば ValueError。"""
-    why = blocked_tags(prompt.split(","))
-    if why:
-        raise ValueError(why)
+    """描く直前の言葉。画質の言葉を足し、打ち消しには描かないものを必ず入れる。"""
     import baseline
     import filters
     # 頼みごとに書かれていなくても守る最低限（腕は 2 本、獣耳の亜人に人の耳は無い）と、種族から当然に付く部位を足す
