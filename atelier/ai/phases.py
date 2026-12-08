@@ -1698,25 +1698,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return cleaned, words, hit, dust_count
 
-    def ink_scene(tool):
-        from atelier.ai import scene_strokes
+    def ink_scene(tool, *, cleanup=False):
+        from atelier.ai import figure_ink, scene_strokes
 
-        raw = st["base"]["image"]
-        layout = memo.get("scene_layout")
-        structure, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
-        ink_layout = memo.get("scene_ink_layout")
-        if ink_layout is None or ink_layout[0] is not raw:
-            paths, _, _ = scene_strokes.composition(raw, detail=True)
-            ink_layout = memo["scene_ink_layout"] = (raw, paths)
-        paths = ink_layout[1]
         canvas = st["image"]
-        if canvas.size != raw.size:
-            sx, sy = canvas.width / raw.width, canvas.height / raw.height
-            paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
-        strokes = scene_strokes.ink(canvas, paths, tool, major_count=len(structure))
+        if cleanup:
+            accepted = memo.get("scene_pen_layout")
+            if accepted is not None and canvas.size == accepted[2].size and canvas.tobytes() == accepted[2].tobytes():
+                paths, major = accepted[:2]
+            else:
+                # Trace the checked ink after local repairs and after resume.
+                paths, major = figure_ink.paths(canvas, canvas)
+        elif st.get("atari_mended"):
+            paths, major = figure_ink.paths(canvas, canvas)
+        else:
+            raw = st["base"]["image"]
+            layout = memo.get("scene_layout")
+            structure, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+            paths, _, _ = scene_strokes.composition(raw, detail=True)
+            major = len(structure)
+            if canvas.size != raw.size:
+                sx, sy = canvas.width / raw.width, canvas.height / raw.height
+                paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+        strokes = scene_strokes.ink(canvas, paths, tool, major_count=major)
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
+        if not cleanup:
+            memo["scene_pen_layout"] = (paths, major, image.copy())
         return {"image": image, "shown": image, "strokes": strokes, "gate": False,
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
 
@@ -1749,7 +1758,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if st["image"] is None:
             return {"image": None}
         if prefer_quality and st.get("base"):
-            return ink_scene(clean_brush) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+            return ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
         return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
@@ -1761,7 +1770,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if st["image"] is None:
             return {"image": None}
         if prefer_quality and st.get("base"):
-            return ink_scene(clean_brush) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+            return ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")

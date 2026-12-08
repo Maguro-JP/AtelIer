@@ -126,6 +126,36 @@ class SceneRoughTest(unittest.TestCase):
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
+    def test_scene_cleanup_uses_the_edited_pen_layer(self):
+        from atelier.ai import figure_ink
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 155), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        edits = []
+
+        def adjust(_i, name, image, _row):
+            if name == "線画":
+                ImageDraw.Draw(image).line((90, 12, 90, 43), fill="black", width=3)
+                edits.append(image.tobytes())
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                figure_ink, "paths", wraps=figure_ink.paths) as measured:
+            result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+                                 confirm=adjust, prefer_quality=True)
+            clean = next(row for row in result["phases"] if row["phase"] == "清書")
+            with Image.open(clean["image"]) as image:
+                self.assertLess(image.convert("L").crop((87, 19, 94, 36)).getextrema()[0], 180)
+        self.assertTrue(edits)
+        self.assertTrue(any(a.args[1].tobytes() == edits[0] for a in measured.call_args_list))
+
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np
         from skimage import segmentation
