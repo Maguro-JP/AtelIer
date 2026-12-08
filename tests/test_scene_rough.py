@@ -124,6 +124,22 @@ class SceneRoughTest(unittest.TestCase):
         self.assertEqual(paint.getpixel((60, 48)), (123, 35, 34))
         self.assertEqual(paint.getpixel((10, 48)), (55, 97, 138))
 
+    def test_highlight_stays_on_a_bright_ring_off_its_dark_center(self):
+        from atelier.ai import scene_strokes
+        from atelier.paint import stroke_render
+
+        painting = Image.new("RGB", (96, 96), "#333333")
+        reference = painting.copy()
+        draw = ImageDraw.Draw(reference)
+        draw.ellipse((39, 39, 57, 57), outline="white", width=3)
+        strokes = scene_strokes.highlights(reference, painting, [(7, 7, 88, 88)])
+        self.assertEqual(len(strokes), 1)
+        for x, y, _ in strokes[0]["points"]:
+            self.assertEqual(reference.getpixel((round(x), round(y))), (255, 255, 255))
+        result = stroke_render.render(strokes, painting.size, paper=painting)
+        self.assertEqual(result.getpixel((48, 48)), (51, 51, 51))
+        self.assertNotEqual(result.tobytes(), painting.tobytes())
+
     def test_pro_scene_applies_base_colors_without_regenerating_the_image(self):
         size = (240, 260)
         sky, ground, ball = "#3690cd", "#5e9e47", "#bf362c"

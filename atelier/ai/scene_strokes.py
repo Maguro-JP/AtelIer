@@ -390,7 +390,7 @@ def highlights(reference, painting, masses):
     """Place short bright strokes found inside an already painted focal form."""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import label
+    from scipy.ndimage import distance_transform_edt, label
 
     w, h = painting.size
     rgb = np.asarray(reference.convert("RGB").resize((w, h), Image.Resampling.LANCZOS))
@@ -411,18 +411,28 @@ def highlights(reference, painting, masses):
         possible = possible[possible != 0]
         if not len(possible):
             continue
-        yy, xx = np.nonzero(regions == max(possible, key=lambda i: counts[i]))
+        support = regions == max(possible, key=lambda i: counts[i])
+        yy, xx = np.nonzero(support)
         coords = np.column_stack((xx, yy))
         center = coords.mean(axis=0)
         _, spread, axes = np.linalg.svd(coords - center, full_matrices=False)
         max_width = 0.17 * min(x1 - x0, y1 - y0)
         major, minor = 4 * spread / np.sqrt(len(coords))
-        width = max(2.5, min(float(minor), max_width))
+        # A curved or clipped highlight need not contain its centroid.
+        # Place the brush at a supported point and keep its tip inside the mark.
+        clearance = distance_transform_edt(np.pad(support, 1))[1:-1, 1:-1]
+        radius = clearance[yy, xx]
+        deepest = radius >= radius.max() - 0.5
+        distance = np.sum((coords - center) ** 2, axis=1)
+        center = coords[np.argmin(np.where(deepest, distance, np.inf))].astype(float)
+        room = float(clearance[int(center[1]), int(center[0])]) - 0.5
+        width = min(max(2.5, float(minor)), max_width, 2 * room)
         color = tuple(map(int, np.median(rgb[y0 + margin + yy, x0 + margin + xx], axis=0)))
-        half = max(0.35, min(0.45 * width, float(major - minor) / 2))
+        half = max(0.0, min(room - width / 2, 0.45 * width, float(major - minor) / 2))
         center += (x0 + margin, y0 + margin)
         endpoints = [tuple(center - axes[0] * half), tuple(center + axes[0] * half)]
-        strokes.append(sh.stroke("brush", color, width, endpoints, "塗った面のハイライト", w, h, flat=1.0))
+        path = _drawing_order(endpoints, closed=False)
+        strokes.append(sh.stroke("brush", color, width, path, "塗った面のハイライト", w, h, flat=1.0))
     return strokes
 
 
