@@ -470,6 +470,39 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertIs(player.visible(), third)
         qapp.processEvents()
 
+    def test_direct_pigment_does_not_repaint_a_neighboring_color(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        self.addCleanup(canvas.close)
+        player = Player(canvas)
+        self.addCleanup(player.finish)
+        target = Image.new("RGB", (160, 120), "white")
+        draw = ImageDraw.Draw(target)
+        red, blue = (205, 30, 35), (36, 55, 212)
+        draw.rectangle((15, 10, 79, 109), fill=red)
+        draw.rectangle((80, 10, 144, 109), fill=blue)
+        plan = player.plan = Plan(None, target, group_colors=True)
+        player.tool = "brush"
+        player.seconds = plan.seconds
+        player._paint_into = lambda _image: None
+
+        red_starts = min(i for i, pigment in plan.pigments.items() if pigment == red)
+        for a, b, _ in plan.strokes[:red_starts]:
+            player._paint(a, b)
+        prior = player._art["cover"].copy()
+        painted = prior[..., 3] > 0
+        self.assertGreater(int(painted.sum()), 1000)
+        for a, b, _ in plan.strokes[red_starts:]:
+            player._paint(a, b)
+        current = player._art["cover"]
+        np.testing.assert_array_equal(current[painted], prior[painted])
+        self.assertGreater(int((current[..., 3] > 0).sum()), int(painted.sum()) + 1000)
+        qapp.processEvents()
+
     def test_ordered_rough_stage_is_drawn_before_the_finished_layer(self):
         from unittest import mock
         from atelier.paint.brush_reveal import Player
