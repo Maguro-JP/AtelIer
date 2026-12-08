@@ -175,9 +175,11 @@ def apply(canvas, state: dict, undo: tuple | None = None):
     pen = canvas.redpen
     hidden = info.get("hidden", [])
     shapes = info.get("shapes", [])
-    for i, (pts, note) in enumerate(zip(info.get("marks", []), info.get("notes", []))):
+    notes = info.get("notes", [])
+    # 指示文の欠落で、印そのものまで切り捨てない。
+    for i, pts in enumerate(info.get("marks", [])):
         pen.marks.append([QPointF(x, y) for x, y in pts])
-        pen.texts.append(note)
+        pen.texts.append(notes[i] if i < len(notes) else "")
         pen.hidden.append(bool(hidden[i]) if i < len(hidden) else False)
         pen.shapes.append(_rows_path(shapes[i]) if i < len(shapes) else None)
     pen.update()
