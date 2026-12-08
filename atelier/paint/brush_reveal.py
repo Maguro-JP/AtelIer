@@ -1003,6 +1003,7 @@ class Player:
         self._start_mark = None
         self._start_replay = None
         self._start_paint_into = self._paint_into = None
+        self._start_restore = self._restore = None
         self._replay = None
         self._tool_brushes: dict = {}
 
@@ -1047,7 +1048,7 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None, paint_into=None):
+             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None, paint_into=None, restore=None):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
@@ -1060,13 +1061,15 @@ class Player:
                 # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。
                 # 画材と印も渡す（渡さないと、打ち切って始めた工程の絵だけ既定の筆になり、縮小図にも出なかった）
                 self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
+                self._start_restore = restore
                 self._start(self.final, after, keep)
                 return
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep, tool, mark, replay, paint_into))
+            self._pending.append((after, keep, tool, mark, replay, paint_into, restore))
             return
         self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
+        self._start_restore = restore
         self._start(before, after, keep)
 
     def style(self) -> ToolStyle | None:
@@ -1080,6 +1083,7 @@ class Player:
         self.mark, self._start_mark = self._start_mark, None
         self._replay, self._start_replay = self._start_replay, None
         self._paint_into, self._start_paint_into = self._start_paint_into, None
+        self._restore, self._start_restore = self._start_restore, None
         # 移りごとに別の入れ物を持たせる。古い糸が遅れても、新しい計算結果を押し出さない。
         self.queue = ready = deque(maxlen=1)
         self.final = after
@@ -1140,8 +1144,7 @@ class Player:
             except StopIteration:
                 self._advance()
             except Exception as e:  # noqa: BLE001  置いた絵は残す
-                self._fail(f"{type(e).__name__}: {e}")
-                self._advance()
+                self._fallback(f"{type(e).__name__}: {e}")
             return
         if self.t < 0:
             if not self.queue:
@@ -1149,10 +1152,10 @@ class Player:
             tok, plan, why = self.queue.pop()
             if tok != self.token:
                 return
-            self._fail(why)
             if plan is None or plan.empty():
-                self._advance()
+                self._fallback(why)
                 return
+            self._fail(why)
             self.plan, self.t = plan, 0.0
             self._last, self._art = None, None
             self._dur_done = False
@@ -1178,8 +1181,12 @@ class Player:
         if self._paint_into is not None:
             self.t = self._phase_frame_end(t0, self.t)
         if self._paint_into is not None:
-            self._paint(t0, self.t)
-            self._paint_into(self._art["q_cover"])
+            try:
+                self._paint(t0, self.t)
+                self._paint_into(self._art["q_cover"])
+            except Exception as e:   # noqa: BLE001
+                self._fallback(f"{type(e).__name__}: {e}")
+                return
         if self.t >= 1.0:
             self._advance()
             return
@@ -1466,11 +1473,18 @@ class Player:
             except Exception:  # noqa: BLE001  知らせの失敗で見せ方を止めない
                 pass
 
+    def _fallback(self, why):
+        """描けない移りだけ、採用済みのレイヤーの画素に戻す。停止・成功時には呼ばない。"""
+        if self._restore is not None:
+            self._restore()
+        self._fail(why)
+        self._advance()
+
     def _advance(self):
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
             self._drawn()
-            after, keep, self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = self._pending.popleft()
+            after, keep, self._start_tool, self._start_mark, self._start_replay, self._start_paint_into, self._start_restore = self._pending.popleft()
             self._start(self.final, after, keep)
         else:
             self.finish()
@@ -1496,6 +1510,7 @@ class Player:
         self.plan = None
         self._replay = None
         self._paint_into = None
+        self._restore = None
         self._art = None
         self._tip(None)
         if self.final is not None and self.keep:
