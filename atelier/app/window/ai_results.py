@@ -505,6 +505,15 @@ class AiResultsMixin:
             self.canvas.show_overlay(None)
         return box
 
+    def _discard_document_fix_candidates(self):
+        """Discard Select repairs whose source document is being replaced."""
+        if getattr(self, "_pick_box", None) is None or not self._pick_ctx["fix"]:
+            return
+        if self.thread is not None and self.job_kind == "fix":
+            self._halt("別の絵を開いたので直しを止めました")
+        self._close_pick()
+        self._drop_fix_cands()
+
     def _dismiss_pick(self):
         """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）。
         「どれも採用しない」を押したときと同じく、描く仕事が作った白紙がそのままなら前の絵に戻す。

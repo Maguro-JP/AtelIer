@@ -370,6 +370,28 @@ class ProposalsTest(Flow):
         left = [p.name for p in (self.d / "out").rglob("*.png")] if (self.d / "out").exists() else []
         self.assertEqual([n for n in left if "fix" in n and "finish" not in n], [], left)
 
+    def test_replacing_canvas_discards_pending_redpen_candidates(self):
+        from PIL import Image
+
+        self.w.proposal_spin.setValue(2)
+        self.draw()
+        self.pick(ADOPT, 0)
+        self.mark()
+        QTest.mouseClick(self.w.button, Qt.LeftButton)
+        self.until(lambda: self.box() is not None and self.box().fix)
+        self.settle()
+        box = self.box()
+        self.assertEqual(box.ready(), 2)
+        paths = tuple(self.w._fix_cands)
+        replacement = self.d / "different.png"
+        Image.new("RGB", self.full, (16, 89, 157)).save(replacement)
+        self.w.open_path(str(replacement))
+        if self.box() is box:
+            QTest.mouseClick(box.adopt, Qt.LeftButton)
+        self.assertEqual(self.color(), (16, 89, 157))
+        self.assertIsNone(self.box())
+        self.assertFalse(any(Path(path).exists() for path in paths))
+
     def test_proposal_box_only_in_select_mode(self):
         """提案数の欄は Select モードのときだけ出し、幅が潰れない。studio の描き方は AI モードと同じ"""
         from atelier.app.settings import studio_way
