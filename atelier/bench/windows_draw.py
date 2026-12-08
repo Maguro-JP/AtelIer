@@ -32,13 +32,15 @@ def main():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     report: dict = {"request": text, "steps": []}
 
-    def step(name, fn):
+    def step(name, fn, *, require_pass=False):
         t = time.time()
         try:
             detail = fn()
-            report["steps"].append({"name": name, "ok": True, "seconds": round(time.time() - t, 1), "detail": detail})
-            print(f"OK   {name}（{time.time() - t:.0f} 秒）{json.dumps(detail, ensure_ascii=False) if detail else ''}", flush=True)
-            return True
+            passed = not require_pass or detail.get("passed") is True
+            report["steps"].append({"name": name, "ok": passed, "seconds": round(time.time() - t, 1), "detail": detail})
+            status = "OK  " if passed else "FAIL"
+            print(f"{status} {name}（{time.time() - t:.0f} 秒）{json.dumps(detail, ensure_ascii=False) if detail else ''}", flush=True)
+            return passed
         except Exception:
             report["steps"].append({"name": name, "ok": False, "seconds": round(time.time() - t, 1), "error": traceback.format_exc()[-3000:]})
             print(f"FAIL {name}\n{traceback.format_exc()[-3000:]}", flush=True)
@@ -102,7 +104,7 @@ def main():
         asked = requestcheck.check(state["path"], state["prompt"], fetch=True)
         res = {"hands": handcheck.summary(hands), "asked": requestcheck.summary(asked), "missing": asked.get("missing", []),
                "extra": asked.get("extra", []), "bad": hands["bad"],
-               "passed": hands["readable"] and not hands["bad"] and not asked.get("missing") and not asked.get("extra")}
+               "passed": hands["readable"] and not hands["bad"] and asked.get("readable", False) and not asked.get("missing") and not asked.get("extra")}
         (out / "result.json").write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
         return res
 
@@ -110,7 +112,7 @@ def main():
     ok = ok and step("検品の模型を取る", checkers)
     ok = ok and step("頼みを描く言葉に直す（模型に何が渡るか）", convey)
     ok = ok and step("描く（検品と直しと描き直しを含む）", draw)
-    ok = ok and step("出来を確かめる", judge)
+    ok = ok and step("出来を確かめる", judge, require_pass=True)
     report["ok"] = ok
     (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     print(f"exit={0 if ok else 1}", flush=True)
