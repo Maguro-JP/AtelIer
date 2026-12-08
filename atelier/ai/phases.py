@@ -3629,6 +3629,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
+        if prefer_quality and i in (3, 4) and st.get("image") is not None:
+            # Each ink stage owns its checked result, even if the run is
+            # paused here or the request ends before the color stage.
+            ink_layer = "線画" if i == 3 else "清書"
+            st["layers"][ink_layer] = st["image"]
+            st["image"].save(keep / f"layer-{i + 1:02d}-{ink_layer}.png")
         if not only_draw and i == n - 1 and st.get("image") is not checked_image:
             # 巻き戻した後は、実際に渡す絵の崩れを記録する。
             res = measure(i)
@@ -3751,7 +3757,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 4 and st.get("image") is not None:
                         # 線画のレイヤーを残す（清書の工程・線画の頼みの線の仕上げの入り口の線）。清書のレイヤーは、
                         # 清書が済むまでの間、線画の線を入れておく（清書の出口の線の見張り line_guard の比べる線）
-                        st["layers"]["線画"] = st["image"]
+                        st["layers"].setdefault("線画", st["image"])
                         st["layers"]["清書"] = st["image"]
                     if names[i] == "下塗り" and st.get("image") is not None:
                         # 清書のレイヤー: 清書の済んだ線。色はこの上に乗せる。ゴミ取りは清書で済んでいるので、ここでは消さない
@@ -3771,7 +3777,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
                     guide_atari = i == 2 and (_explicit_scene(st["prompt"]) or prefer_quality) and got.get("lines") is not None
-                    small_stroke = guide_atari or bool(i in (8, 9) and got.get("strokes"))
+                    small_stroke = guide_atari or bool(
+                        got.get("strokes") and (i in (8, 9) or (prefer_quality and i in (3, 4)))
+                    )
                     min_diff = 0 if small_stroke else DIFF_MIN
                     s["changed"] = img is not None and (before is None or
                         ((d["mean"] or 0) >= min_diff and (not small_stroke or img.tobytes() != before.tobytes())))
@@ -3791,11 +3799,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=got.get("shown", img),
                                               strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
-                    elif img is not None and names[i] == "清書":
-                        # 清書は 1 つの工程として見える（利用者の設計）。G ペンの清書で線画の線がほとんど変わらなかった
-                        # （線の強弱が足りていて太らせず、描き重ねも採らなかった）回も、清書の工程の絵として残し、累計に数える。
-                        # 残さないと、描き終わりの隠しレイヤーに「工程 n: 清書」が無く、清書のレイヤーだけが立っていた。
-                        # 絵は変わっていないので changed は立てない（前後比較・戻す判断は前のまま）
+                    elif img is not None and (i == 4 or (i == 3 and prefer_quality and got.get("strokes"))):
+                        # Even identical pixels belong to a separate ink pass and layer.
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=img, strokes=got.get("strokes"))
                         row.update({"image": s["image"], "kept": True})   # kept: 絵は変わらないが工程の絵として保存した（累計に数えた）
                     elif img is not None and names[i] == "アタリ" and got.get("display") is not None:

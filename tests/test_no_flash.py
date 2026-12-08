@@ -111,8 +111,8 @@ class RefineThumbTest(unittest.TestCase):
 
 
 class LayerPanelIconTest(unittest.TestCase):
-    def test_layer_rows_have_names_and_no_picture_icons(self):
-        from atelier.paint.canvas import Canvas
+    def test_layer_rows_show_current_images_without_revealing_an_overlay(self):
+        from atelier.paint.canvas import Canvas, blank
         from atelier.panels.layer_panel import LayerPanel
         from tests.test_uifix import app
 
@@ -124,7 +124,16 @@ class LayerPanelIconTest(unittest.TestCase):
         self.addCleanup(panel.close)
         rows = [panel.list.item(i) for i in range(panel.list.count())]
         self.assertEqual([item.text() for item in rows], [layer.name for layer in reversed(canvas.layers)])
-        self.assertTrue(all(item.icon().isNull() for item in rows))
+        self.assertTrue(all(not item.icon().isNull() for item in rows))
+        from PySide6.QtGui import QColor
+        icon = rows[0].icon().cacheKey()
+        canvas.show_overlay(canvas.layers[0].image)
+        canvas.layers[-1].image = blank(60, 60, QColor("red"))
+        panel.refresh()
+        self.assertEqual(panel.list.item(0).icon().cacheKey(), icon)
+        canvas.show_overlay(None)
+        panel.refresh()
+        self.assertNotEqual(panel.list.item(0).icon().cacheKey(), icon)
 
 
 if __name__ == "__main__":

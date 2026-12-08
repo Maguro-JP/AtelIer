@@ -211,11 +211,12 @@ class Replay:
             painter = QPainter(ink)
             painter.drawImage(self.ink.origin, self.ink.buffer)
             painter.end()
-        frame = self.paper.copy()
         if self.transparent:
             from PySide6.QtGui import QImage
             frame = QImage(self.paper.size(), QImage.Format_ARGB32_Premultiplied)
             frame.fill(0)
+        else:
+            frame = self.paper.copy()
         painter = QPainter(frame)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setOpacity(self.opacity)

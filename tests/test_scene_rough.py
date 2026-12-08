@@ -94,9 +94,31 @@ class SceneRoughTest(unittest.TestCase):
             tag = image.info[phases.PHASE_TAG]
             seen.setdefault(tag["phase"], tag)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+        from atelier.paint import stroke_render
+
+        render = stroke_render.render
+        compare = phases.diff
+
+        def mark_pen(strokes, *args, **kwargs):
+            image = render(strokes, *args, **kwargs)
+            if strokes and strokes[0]["tool"] == "pen":
+                image.info["sparse_pen"] = True
+            return image
+
+        def measure_difference(before, after, *args, **kwargs):
+            measured = compare(before, after, *args, **kwargs)
+            if after is not None and after.info.get("sparse_pen"):
+                measured["mean"] = 0.0
+            return measured
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(stroke_render, "render", side_effect=mark_pen), \
+             patch.object(phases, "diff", side_effect=measure_difference):
+            result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
                         only_draw=True, prefer_quality=True, on_preview=preview)
+            pen = next(row for row in result["phases"] if row["phase"] == "線画")
+            self.assertTrue(pen["changed"])
+            self.assertTrue(Path(pen["image"]).is_file())
+            self.assertTrue((Path(tmp) / "layer-04-線画.png").is_file())
         self.assertFalse(any("monochrome" in prompt for prompt in refined))
         for phase, tool in (("線画", "pen"), ("清書", "gpen")):
             self.assertTrue(seen[phase]["draw_on_layer"])

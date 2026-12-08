@@ -293,8 +293,13 @@ class ResultsAndProgressMixin:
         fitted = pro.fit(img, size)
         layer = live.get(kind)
         if layer is None:
-            for name, value in pro.FADE.get(kind, {}).items():   # 新しい種類を置くときだけ下を薄くする（利用者が欄で変えた値は後から上書きしない）
-                if name in live:
+            earlier = pro.KINDS[:pro.KINDS.index(kind)]
+            for name, value in pro.FADE.get(kind, {}).items():
+                previous = 1.0
+                for stage in earlier:
+                    if stage in live:
+                        previous = pro.FADE.get(stage, {}).get(name, previous)
+                if name in live and live[name].opacity == previous:
                     live[name].opacity = value
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
@@ -319,7 +324,6 @@ class ResultsAndProgressMixin:
             layer.visible = was
             content = pro.paint_layer(fitted, below)
         self._set_layer_image(layer, content)
-        layer.visible = True
         canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
             canvas.rebuild()
