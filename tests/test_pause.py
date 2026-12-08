@@ -437,6 +437,26 @@ class ResumeModelTest(KeepDir):
         self.assertEqual(raised.exception.key, key)
         self.assertEqual(pausekeep.state(key), {"plan": []})
 
+    def test_resumed_phases_use_character_negative_and_lora_only_during_draw(self):
+        from unittest import mock
+        from tests.test_draw import FakeWords
+
+        painter = Painter()
+        painter.avoid, painter.lora = "original", ""
+        studio = engine.Studio(FakeWords(), painter, self.d)
+        studio.character = {"negative": "extra arms", "lora": "character.safetensors"}
+        key = "character-paused"
+        pausekeep.save(key, "phases", "アタリ", {"text": "1girl", "seeds": [5]}, {"plan": []})
+
+        def resumed(*_args, **_kwargs):
+            self.assertEqual(painter.avoid, "original, extra arms")
+            self.assertEqual(painter.lora, "character.safetensors")
+            raise TimeoutError("test pause")
+
+        with mock.patch.object(studio, "_draw_phases", side_effect=resumed), self.assertRaises(TimeoutError):
+            studio.resume_phases(key)
+        self.assertEqual((painter.avoid, painter.lora), ("original", ""))
+
     def test_resume_temporarily_uses_the_saved_model_and_checkpoint_key(self):
         from unittest import mock
         from tests.test_draw import FakeWords
