@@ -461,6 +461,40 @@ class ResumeModelTest(KeepDir):
         self.assertIs(studio.painter, current)
         saved.unload.assert_called_once()
 
+    def test_resume_applies_character_to_saved_painter_and_restores_it(self):
+        from unittest import mock
+        from tests.test_draw import FakeWords
+
+        current = Painter()
+        current.avoid, current.lora = "base", "current-only.safetensors"
+        studio = engine.Studio(FakeWords(), current, self.d)
+        studio.character = {"negative": "helmet", "lora": "hero.safetensors"}
+        key = "character-checkpoint"
+        pausekeep.save(key, "phases", "アタリ", {"model": "local/demo", "text": "1girl", "seeds": [5]}, {"plan": []})
+
+        for existing in ("", "preset.safetensors"):
+            with self.subTest(existing=existing):
+                saved = mock.Mock(model="local/demo", avoid="", lora=existing)
+
+                def resumed(*args, **kwargs):
+                    self.assertIs(studio.painter, saved)
+                    self.assertEqual(saved.avoid, "base, helmet")
+                    self.assertEqual(saved.lora, existing or "hero.safetensors")
+                    self.assertEqual(kwargs["pause_key"], key)
+                    self.assertTrue(kwargs["resume"])
+                    raise RuntimeError("interrupted")
+
+                with mock.patch("atelier.models.first_setup.has_image", return_value=True), \
+                        mock.patch.object(engine, "Painter", return_value=saved), \
+                        mock.patch.object(studio, "_draw_phases", side_effect=resumed), \
+                        self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    studio.resume_phases(key)
+                self.assertIs(studio.painter, current)
+                self.assertEqual((current.avoid, current.lora), ("base", "current-only.safetensors"))
+                self.assertEqual((saved.avoid, saved.lora), ("base", existing))
+                saved.unload.assert_called_once()
+                self.assertEqual(pausekeep.state(key), {"plan": []})
+
 
 if __name__ == "__main__":
     unittest.main()
