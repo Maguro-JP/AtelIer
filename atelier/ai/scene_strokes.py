@@ -96,6 +96,37 @@ def _chromatic_regions(rgb):
     return chromatic_regions
 
 
+def _foreground_edges(rgb):
+    """Find foreground surfaces that narrow into the scene."""
+    import numpy as np
+    from scipy.ndimage import binary_fill_holes, gaussian_filter
+    from skimage.measure import find_contours
+    from skimage.segmentation import felzenszwalb
+
+    h, w = rgb.shape[:2]
+    labels = felzenszwalb(rgb, scale=75, sigma=1.1, min_size=max(10, round(w * h * 0.0013)))
+    floor = labels[-1]
+    candidates = []
+    for i in np.unique(floor):
+        width = int((floor == i).sum())
+        if not 0.15 * w <= width <= 0.75 * w:
+            continue
+        mask = labels == i
+        rows = mask.sum(axis=1)
+        upper = np.flatnonzero(rows)[0]
+        height = h - upper
+        if not 0.14 * h <= height <= 0.46 * h:
+            continue
+        if np.median(rows[upper:upper + height // 2]) > 0.7 * width:
+            continue
+        surface = binary_fill_holes(mask)
+        outline = gaussian_filter(surface.astype(float), 1.25)
+        for path in find_contours(outline, 0.5):
+            if len(path) >= 0.4 * w:
+                candidates.append(path)
+    return sorted(candidates, key=len, reverse=True)[:2]
+
+
 def composition(image, *, detail=False):
     """Return drawing paths, enclosed masses, and the number of leading ground edges."""
     import numpy as np
@@ -143,15 +174,15 @@ def composition(image, *, detail=False):
             yield from (edge[run] for run in runs if len(run) >= 0.18 * gw)
 
     ground, bright = list(visible_edges(ground)), list(visible_edges(bright))
+    foreground = list(visible_edges(_foreground_edges(small)))
+    floor_paths = [sh.rdp(points(p), 0.007 * unit) for p in foreground]
     planes = [sh.rdp(points(p), 0.012 * unit) for p in ground + bright] if ground else []
     if ground and not detail:
-        return planes + focal, masses, len(ground)
-    if ground:
-        # The major divisions already have a stroke. Claim their
-        # neighborhood before finding the next smaller silhouettes.
-        for path in ground + bright:
-            cells = np.rint(path).astype(int)
-            used[tuple(cells.T)] = True
+        return planes + focal + floor_paths, masses, len(ground)
+    # Claim the planned silhouettes before finding smaller boundaries.
+    for path in ground + bright + foreground:
+        cells = np.rint(path).astype(int)
+        used[tuple(cells.T)] = True
     used = maximum_filter(used, size=9 if ground else 5)
     for i in np.argsort(-areas, kind="stable"):
         if areas[i] < gw * gh * 0.003:
@@ -183,8 +214,8 @@ def composition(image, *, detail=False):
         if len(paths) >= 24:
             break
     if ground:
-        return planes + focal + paths[:12], masses, len(ground)
-    return paths[:24 - len(focal)] + focal, masses, 0
+        return planes + focal + floor_paths + paths[:12], masses, len(ground)
+    return paths[:24 - len(focal) - len(floor_paths)] + focal + floor_paths, masses, 0
 
 
 def _drawing_order(points, *, closed):
