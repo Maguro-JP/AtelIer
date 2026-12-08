@@ -1268,7 +1268,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if not scene_list:
                 raise RuntimeError("ラフ画に描ける構図の境界を測れませんでした")
             rough = pencil_picture(scene_list, raw.size)
-            if rough is None:
+            if rough is None or rough.convert("L").getextrema()[0] == 255:
                 raise RuntimeError("ラフ画を鉛筆で描けませんでした")
             memo["scene_layout"] = (raw, paths, masses, ground_count)
         else:
@@ -1307,8 +1307,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 img = rough
                 st["rough_rejected"] = drew_with
         def measure_rough(image):
-            req, wt = checks.request(image, st["prompt"]), pt.thumb_weight(image)
-            out = image.resize((w, h))
+            out = image if image.size == (w, h) else image.resize((w, h))
+            req, wt = checks.request(out, st["prompt"]), pt.thumb_weight(out)
             got_m = m_thumbs(out, req)
             broken = checks.failures[before_failures:] + list(got_m.get("hopeless") or [])
             flaws = got_m["flaws"]
@@ -1320,16 +1320,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return out, rows
 
         st["base_raw"], st["base"] = raw, None
-        if not tool_rough:
-            out, rows = measure_rough(img)
-            st["thumb"], st["seed_pick"] = img, s
-            if not only_draw and not prefer_quality:
-                tell_base(raw)
-        # 見せるラフ画: 土台の骨組みと大きな形から、鉛筆のストロークを大きい形から 1 本ずつ描いた絵（F97）。
-        # 検品が測る絵・アタリの下描きの入力（out、st["thumb"]）は土台から抜いたラフのまま内側で持ち、ここで作る絵と分ける。
-        # 検品の後で作るので、検品の順と読めなかった検品の数え（checks.failures）は変わらない
-        # 比べる所: ラフ画の記録の numbers["rough"]。drawn は模型がラフの画材で描き重ねたか、adopted はその絵を採ったか
-        # （False は守りが採らず、抜いたラフのまま進んだ回）。模型の描き重ねた絵は内側の下描き（out、st["thumb"]）にだけ使い、見せない
+        # 描いた鉛筆の絵を検品・保存・表示で共有する。従来経路の
+        # 抽出絵はアタリ用の内側の下敷きにだけ残し、そこは変更しない。
         rough_pic, rough_list = None, []
         rough_rec = {"drawn": drawn_rough, "adopted": drawn_rough and "rough_rejected" not in st}
         phase_note("鉛筆の線を決める")
@@ -1337,7 +1329,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         frame = None if scene else stroke_frame(raw)
         t_strokes = time.perf_counter()
         if scene:
-            rough_pic, rough_list = out, scene_list
+            rough_pic, rough_list = rough, scene_list
             rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="color_regions",
                              drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
         elif frame is not None:
@@ -1359,7 +1351,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             rough_rec.update({"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or []),
                          # 描けた部位は drawn_parts（drawn は模型がラフの画材で描き重ねたかの真偽で、上で決めた物）
                          "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
-                         "pencil": rough_pic is not None})   # 見せる絵が鉛筆のストロークの絵か（偽なら抜いた線の絵を保存した）
+                         "pencil": rough_pic is not None})   # ストロークで描いた絵を作れたか
         if tool_rough:
             if rough_pic is None or rough_pic.convert("L").getextrema()[0] == 255:
                 from atelier.ai import scene_strokes
@@ -1373,16 +1365,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 rough_rec.update(strokes=len(rough_list), frame="mass", source="color_regions", pencil=True,
                                  drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)))
         t_end = time.perf_counter()
-        checks_after_drawing = 0.0
-        if tool_rough:
-            out, rows = measure_rough(rough_pic)
-            checks_after_drawing = time.perf_counter() - t_end
-            st["thumb"], st["seed_pick"] = out, s
-            rough_pic = out
+        if rough_pic is not None and rough_pic.convert("L").getextrema()[0] < 255:
+            rough_pic, rows = measure_rough(rough_pic)
+        else:
+            # 従来の下敷きはアタリ用に残すが、鉛筆で描けたものとは
+            # 区別する。Pro の経路では上で構図の再計画を試している。
+            rough_pic = None
+            rough_rec["pencil"] = False
+            img, rows = measure_rough(img)
+        checks_after_drawing = time.perf_counter() - t_end
+        if tool_rough or scene:
+            img = rough_pic
             rough_rec.update(drawn=True, adopted=True)
-        seconds = {"base": round(t_checks - t_base, 1), "checks": round(t_frame - t_checks + checks_after_drawing, 1),
-                   "frame": round(t_strokes - t_frame, 1), "strokes": round(t_end - t_strokes, 1)}
-        got_d = {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough_seconds": seconds,
+        if img.size != (w, h):
+            img = img.resize((w, h))
+        st["thumb"], st["seed_pick"] = img, s
+        seconds = {"base": round(t_checks - t_base, 1), "checks": round(checks_after_drawing, 1),
+                   "frame": round(t_strokes - t_checks, 1), "strokes": round(t_end - t_strokes, 1)}
+        got_d = {"image": img, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough_seconds": seconds,
                                                            "rough": rough_rec}}
         if rough_pic is not None:
             got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
@@ -2128,15 +2128,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return {"flaws": flaws, "numbers": numbers, "readable": readable, "hopeless": hopeless}
         unread = []
         bp = memo.get("base_parts")
-        reqb = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else checks.request(raw, st["prompt"])
-        kind = subject_kind(st["prompt"], reqb if reqb.get("readable") else None)
-        if reqb.get("readable"):
-            # 人数・頼んだ物は色の絵の方がよく読める（線の絵では色の言葉を読めない）。線の絵で欠けた物も、色の絵で描けていれば通す
-            got = _people(reqb) + _missing(reqb) + _extra(reqb) + _duplicates(reqb) + _fictional(reqb)
-            flaws = [f for f in flaws if f in got or f.startswith("画面の重さ")] + [f for f in got if f not in flaws]
-            numbers_inv = len(_inventory(reqb))
-            inv_names = list(reqb.get("inventory") or [])   # 知らせる名前も、数えた元（土台の色の絵）に合わせる
-        else:
+        # 土台は骨組みや色を読むための参考。そこに物が写っていても、
+        # ラフのストロークから消えた物を「描けた」に戻さない。
+        reqb = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
+        kind = subject_kind(st["prompt"], req if readable else reqb)
+        if not readable:
             unread.append("頼んだ物")
         if kind != "object" or not _explicit_scene(st["prompt"]):
             det = pt.detached(raw)   # 線だけのラフでは服のしわ・背景の線を離れた物と数えた
@@ -2709,7 +2705,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def measure(i, fresh=False):
         """工程 i の見る物を今の絵で測る。同じ絵・同じ言葉なら測り直さない（確かめる工程が項目ごとに同じ結果を読む）"""
-        img = st.get("image")
+        img = st["layers"].get("ラフ", st.get("image")) if i == 1 else st.get("image")
         got = memo["measured"].get(i)
         if not fresh and got is not None and got[0] is img and got[1] == st["prompt"] and "by_item" in got[2]:
             return got[2]
@@ -3277,6 +3273,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         bp = memo.get("base_parts")
         same = bp is not None and raw is not None and bp[0] is raw
         req = bp[2] if same and isinstance(bp[2], dict) and bp[2].get("readable") else None
+        if req is not None:
+            # 土台で見つけた形や題材の問題もアタリに渡す。ただし
+            # ラフ画自身の検品を土台の結果で置き換えない。
+            foundation_flaws = _people(req) + _missing(req) + _extra(req) + _duplicates(req) + _fictional(req)
+            thumb_flaws = list(dict.fromkeys(thumb_flaws + foundation_flaws))
         kind = subject_kind(st["prompt"], req)
         pts = {}
         if raw is not None and kind != "object":
@@ -3750,9 +3751,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 3 and st.get("image") is not None:
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
-                        keep_rough_layer = _explicit_scene(st["prompt"]) or prefer_quality
-                        if not keep_rough_layer or "ラフ" not in st["layers"]:
-                            st["layers"]["ラフ"] = st["image"]
+                        st["layers"].setdefault("ラフ", st["image"])
                         st["layers"]["ラフ"].save(keep / f"layer-{2 + 1:02d}-ラフ.png")
                     if i == 4 and st.get("image") is not None:
                         # 線画のレイヤーを残す（清書の工程・線画の頼みの線の仕上げの入り口の線）。清書のレイヤーは、
@@ -3765,6 +3764,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         st["layers"].setdefault("線画", st["image"])   # 清書の工程の無い版の途中保存から続けたときだけ、ここで線画を残す
                         st["layers"]["清書"] = st["image"]
                     if i == 2 and not only_draw:
+                        raw = st.get("base_raw")
+                        if raw is not None and not prefer_quality:
+                            tell_base(raw)
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
                     before, img = st.get("image"), got.get("image")
@@ -3787,15 +3789,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
                     row["words"] += s["words"]
-                    if i == 1 and (_explicit_scene(st["prompt"]) or prefer_quality):
-                        st["layers"]["ラフ"] = got.get("shown", img)
+                    if i == 1 and got.get("shown") is not None:
+                        st["layers"]["ラフ"] = got["shown"]
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
                     if s["changed"]:
                         # 工程の絵は表示用の合成があればそちら（線画は薄いラフの上に線）。
                         # 検品・次の工程・前後比較は、レイヤーそのもの（img）で進める
-                        # ラフ画は、検品が測る抜いたラフ（img）ではなく、鉛筆のストロークで描いた絵（shown）を保存して窓へ渡す（F97）
+                        # ラフ画は検品した鉛筆の絵を保存し、そのまま窓へ渡す（F97）
                         s["image"] = save_img(got.get("display") or img, i, names[i], shown=got.get("shown", img),
                                               strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "changed": True, "diff": s["diff"]})
