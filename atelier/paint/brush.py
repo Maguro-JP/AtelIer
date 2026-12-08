@@ -46,13 +46,68 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     return b
 
 
+def _flat_tip(size: int = 96) -> Image.Image:
+    """平筆（ペンキ）の穂先。横に平たい帯で、帯の中は一様に濃い。帯の上下が塗り跡の平らな縁になる。
+    穂先は回らない（stamp の仕組み）ので、平らな縁が効くのは横方向のなぞり。値は私の推測"""
+    from PIL import ImageDraw
+    img = Image.new("L", (size, size), 0)
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, int(size * 0.31), size - 1, int(size * 0.69)], fill=255)
+    return img
+
+
+def _spray_tip(size: int = 96, seed: int = 20261209) -> Image.Image:
+    """スプレーの穂先。点の散布で、中心ほど密に、縁ほどまばらに間引く。点の大きさはばらつかせる。
+    種を固定し、描くたびに同じ質になるようにした。値は私の推測"""
+    import numpy as np
+    from PIL import ImageDraw
+    rng = np.random.default_rng(seed)
+    img = Image.new("L", (size, size), 0)
+    d = ImageDraw.Draw(img)
+    c = size / 2
+    for _ in range(300):
+        r = c * math.sqrt(float(rng.random()))
+        if float(rng.random()) > 1.0 - (r / c) ** 2:   # 縁ほど間引く
+            continue
+        a = float(rng.random()) * 2 * math.pi
+        x, y = c + r * math.cos(a), c + r * math.sin(a)
+        rad = 0.8 + 2.2 * float(rng.random())
+        d.ellipse([x - rad, y - rad, x + rad, y + rad], fill=255)
+    return img
+
+
+def _dry_tip(size: int = 48, seed: int = 20261210) -> Image.Image:
+    """ドライブラシの穂先。毛の筋（横方向の帯）が不揃いに入り、筋の間と筋の途中が抜ける。
+    穂先は描く大きさに縮むので、筋は太めに作らないと縮小で潰れて一様な灰色になる。
+    穂先は回らない（stamp の仕組み）ので、筋が効くのは横方向のなぞり。値は私の推測"""
+    import numpy as np
+    from PIL import ImageDraw
+    rng = np.random.default_rng(seed)
+    img = Image.new("L", (size, size), 0)
+    d = ImageDraw.Draw(img)
+    y = 0
+    while y < size:
+        h = int(rng.integers(2, 6))          # 筋の太さ
+        gap = int(rng.integers(4, 8))        # 筋と筋の間の抜け
+        x = 0
+        while x < size:                      # 筋は横にも途切れる
+            w = int(rng.integers(size // 3, size))
+            d.rectangle([x, y, min(size - 1, x + w), min(size - 1, y + h - 1)], fill=255)
+            x += w + int(rng.integers(2, 10))
+        y += h + gap
+    return img
+
+
 PRESETS = [
     Brush("ペン", hardness=0.95, flow=1.0, spacing=0.08, size_pressure=True),
     Brush("Gペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.05),   # 値は私の推測。Gペンは筆圧の下限を小さくし、弱い筆圧で髪の毛ほど細く・強い筆圧で太くなる（入り抜き）
     Brush("鉛筆", hardness=0.8, flow=0.7, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55),
     Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3),
+    Brush("ペンキ", hardness=1.0, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.2, tip=_flat_tip()),   # 値は私の推測。平筆。太く均一で覆う力が強く、平たい穂先で縁が平らになる
     Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0),
-    Brush("マーカー", hardness=0.9, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
+    Brush("マーカー", hardness=0.9, flow=0.1, spacing=0.08, size_pressure=False, opacity_pressure=True, min_size=1.0),   # 値は私の推測。半透明で重ねて濃くなるのがマーカーの質。1 本の中で点が何度も重なるため、流量を小さくしないと 1 本で真っ黒になる
+    Brush("スプレー", hardness=0.0, flow=0.22, spacing=0.09, size_pressure=True, opacity_pressure=True, min_size=0.5, tip=_spray_tip()),   # 値は私の推測。点の散布で描き、重ねるほど濃くなる
+    Brush("ドライブラシ", hardness=0.9, flow=0.9, spacing=0.18, size_pressure=True, opacity_pressure=True, grain=0.45, min_size=0.2, tip=_dry_tip()),   # 値は私の推測。毛の筋と紙の目でかすれが出る特殊な筆。筆圧が低いと被覆が欠ける
     Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
 ]
 

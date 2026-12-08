@@ -13,7 +13,7 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image, ImageDraw
 
-BRUSHES = ("pen", "gpen", "pencil", "watercolor")
+BRUSHES = ("pen", "gpen", "pencil", "watercolor", "paint", "spray", "drybrush")
 PATTERNS = ("dots", "stripes", "diagonal", "check", "halftone")
 
 
@@ -22,23 +22,40 @@ def _overlay(image):
 
 
 def _path_points(points, steps_per_unit=2.0):
-    """点の並びを、区間ごとに細かく割った点の並びにする（線が点の間をまっすぐつなぐ）"""
-    pts = [(float(x), float(y)) for x, y in points]
+    """点の並びを、区間ごとに細かく割った点の並びにする（線が点の間をまっすぐつなぐ）。
+    点の3つ目に筆圧（0〜1）があれば一緒に割る。無ければ 1.0 として扱う。
+    返すのは (x, y, 筆圧) の並び"""
+    pts = []
+    for pt in points:
+        p = float(pt[2]) if len(pt) > 2 else 1.0
+        pts.append((float(pt[0]), float(pt[1]), min(1.0, max(0.0, p))))
     if len(pts) < 2:
         return pts
     out = [pts[0]]
-    for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
+    for (x0, y0, p0), (x1, y1, p1) in zip(pts, pts[1:]):
         dist = max(abs(x1 - x0), abs(y1 - y0))
         n = max(2, int(dist * steps_per_unit))
         for j in range(1, n + 1):
-            out.append((x0 + (x1 - x0) * j / n, y0 + (y1 - y0) * j / n))
+            out.append((x0 + (x1 - x0) * j / n, y0 + (y1 - y0) * j / n,
+                        p0 + (p1 - p0) * j / n))
     return out
 
 
-def _brush_profile(kind, t):
-    """線の位置 t（0〜1）での太さの倍率。Gペンは入りと抜きで細く、真ん中で太い"""
+def _brush_profile(kind, t, pressure=1.0):
+    """線の位置 t（0〜1）と筆圧での太さの倍率。
+    gpen: 入りと抜きで細く、真ん中で太い。筆圧が低いほど全体に細い。
+    paint: ペンより太い（面を覆う）。spray: 散布の広がり（筆圧で広がる）。
+    drybrush: 筆圧が低いほど細く、付きも欠ける（付き方は stroke 側）"""
+    p = min(1.0, max(0.0, pressure))
     if kind == "gpen":
-        return float(np.sin(np.pi * min(1.0, max(0.0, t))) ** 0.7) * 0.85 + 0.15
+        taper = float(np.sin(np.pi * min(1.0, max(0.0, t))) ** 0.7) * 0.85 + 0.15
+        return taper * (0.3 + 0.7 * p)
+    if kind == "paint":
+        return 1.5 * (0.8 + 0.2 * p)
+    if kind == "spray":
+        return 0.5 + 0.5 * p
+    if kind == "drybrush":
+        return 0.6 + 0.4 * p
     return 1.0
 
 
@@ -71,9 +88,14 @@ def _stamp_tip(ov, x, y, r, color, alpha, tip, cache):
 
 
 def stroke(image, points, color=(30, 30, 30), width=3, kind="pen", seed=0, tip=None, material=None):
-    """ブラシで線を引く。points は [(x, y), ...]。kind は BRUSHES のどれか。
-    pen: 均一な太さ。gpen: 入り抜きと膨らみのある太さ。pencil: 薄くざらついた線。
-    watercolor: 透明で縁の濃い線（塗りの輪郭向き）。色は (r, g, b)。
+    """ブラシで線を引く。points は [(x, y), ...]（3つ目に筆圧 0〜1 を付けられる）。
+    kind は BRUSHES のどれか。筆圧とサイズ（width）は全ての筆に効く。
+    pen: 均一な太さ。gpen: 入り抜きと膨らみのある太さ（筆圧でも変わる）。
+    pencil: 薄くざらついた線。watercolor: 透明で縁の濃い線（塗りの輪郭向き）。
+    paint: 太く均一で不透明な塗り跡（面を覆う向き）。
+    spray: 点の散布。筆圧とサイズで密度と広がりが変わり、重ねると濃くなる。
+    drybrush: かすれのある跡。筆圧が低いほど被覆が欠ける。
+    色は (r, g, b)。spray と drybrush は穂先（tip）を使わない。
     tip に穂先の画像（灰色の値が濃さ）を渡すと、丸い点の代わりに穂先の形で打つ。
     material に読み込んだ素材（materials.load_material の結果）を渡すと、その穂先を使う"""
     if kind not in BRUSHES:
@@ -88,10 +110,42 @@ def stroke(image, points, color=(30, 30, 30), width=3, kind="pen", seed=0, tip=N
     n = len(dense)
     rng = np.random.default_rng(seed)
     cache: dict = {}
-    for j, (x, y) in enumerate(dense):
+    dry = {"block": -1, "on": None}   # drybrush の毛束の付き（区間ごとに決める）
+    for j, (x, y, p) in enumerate(dense):
         t = j / max(1, n - 1)
-        r = max(0.4, width * _brush_profile(kind, t) / 2)
-        if kind == "pencil":
+        r = max(0.4, width * _brush_profile(kind, t, p) / 2)
+        if kind == "spray":
+            # スプレー: 半径 R の中に点を散布する。筆圧で粒の数と広がりが変わり、
+            # 重なった所から濃くなる（決まった種でばらまく）
+            big_r = max(1.0, width * _brush_profile(kind, t, p))
+            grains = int(round(3 + 9 * p))
+            rad = max(0.5, width * 0.07)
+            for _ in range(grains):
+                rr = big_r * float(np.sqrt(rng.random()))
+                th = float(rng.random()) * 2 * np.pi
+                sx, sy = x + rr * np.cos(th), y + rr * np.sin(th)
+                dr.ellipse([sx - rad, sy - rad, sx + rad, sy + rad], fill=color + (60,))
+        elif kind == "drybrush":
+            # 特殊な筆（かすれ）: 穂先を毛束に分け、区間ごとに付く束が決まる。
+            # 筆圧が低いほど付く束が減って被覆が欠ける。付き外れは区間の中で
+            # 変わらないので、流れの方向に筋になる
+            block = j // 5
+            if block != dry["block"]:
+                prob = 0.1 + 0.9 * p
+                dry["on"] = [bool(rng.random() < prob) for _ in range(7)]
+                dry["block"] = block
+            (x0, y0, _), (x1, y1, _) = dense[max(0, j - 1)], dense[min(n - 1, j + 1)]
+            dx, dy = x1 - x0, y1 - y0
+            ln = max(1e-6, float(np.hypot(dx, dy)))
+            nx, ny = -dy / ln, dx / ln
+            rb = max(0.4, r * 0.16)
+            for b, on in enumerate(dry["on"]):
+                if not on:
+                    continue
+                off = (b / 6 - 0.5) * 2 * r * 0.85
+                cx, cy = x + nx * off, y + ny * off
+                dr.ellipse([cx - rb, cy - rb, cx + rb, cy + rb], fill=color + (255,))
+        elif kind == "pencil":
             # 鉛筆: 薄い芯で何度か撫でた質感（決まった種でずらす）
             for _ in range(3):
                 dx, dy = rng.normal(0, r * 0.35, 2)
@@ -111,9 +165,9 @@ def stroke(image, points, color=(30, 30, 30), width=3, kind="pen", seed=0, tip=N
             dr.ellipse([x - r, y - r, x + r, y + r], fill=color + (255,))
     if kind == "watercolor":
         # 水彩: 内側をもう一度薄く撫でて、縁だけ濃く残す
-        for j, (x, y) in enumerate(dense):
+        for j, (x, y, p) in enumerate(dense):
             t = j / max(1, n - 1)
-            r = max(0.3, width * _brush_profile(kind, t) / 2 * 0.55)
+            r = max(0.3, width * _brush_profile(kind, t, p) / 2 * 0.55)
             if tip is not None:
                 _stamp_tip(ov, x, y, r, color, 40, tip, cache)
             else:
@@ -263,7 +317,7 @@ def pattern_image_fill(image, mask, pattern=None, material=None, scale=None):
 
 
 TOOLS = {
-    "stroke": ("ブラシで線を引く（pen/gpen/pencil/watercolor）", stroke),
+    "stroke": ("ブラシで線を引く（pen/gpen/pencil/watercolor/paint/spray/drybrush）", stroke),
     "draw_line": ("直線を引く", draw_line),
     "draw_curve": ("曲線を引く", draw_curve),
     "draw_circle": ("円を描く", draw_circle),
