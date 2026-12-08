@@ -300,19 +300,20 @@ class SceneRoughTest(unittest.TestCase):
         from atelier.ai import scene_strokes
         from atelier.paint import stroke_render
 
-        painting = Image.new("RGB", (160, 160), (70, 140, 50))
-        reference = painting.copy()
-        draw = ImageDraw.Draw(reference)
-        mark = (20, 144, 110)
-        draw.line((74, 74, 89, 84), fill=mark, width=3)
-        for xy in ((112, 41), (126, 62), (111, 110)):
-            draw.point(xy, fill=mark)
-        strokes = scene_strokes.detail_strokes(reference, painting)
-        self.assertEqual(len(strokes), 1)
-        self.assertEqual(strokes[0]["tool"], "brush")
-        result = stroke_render.render(strokes, painting.size, paper=painting)
-        self.assertNotEqual(result.crop((72, 72, 92, 87)).tobytes(), painting.crop((72, 72, 92, 87)).tobytes())
-        self.assertEqual(result.crop((100, 32, 140, 120)).tobytes(), painting.crop((100, 32, 140, 120)).tobytes())
+        for mark in ((20, 144, 110), (98, 168, 78)):
+            with self.subTest(mark=mark):
+                painting = Image.new("RGB", (160, 160), (70, 140, 50))
+                reference = painting.copy()
+                draw = ImageDraw.Draw(reference)
+                draw.line((74, 74, 89, 84), fill=mark, width=3)
+                for xy in ((112, 41), (126, 62), (111, 110)):
+                    draw.point(xy, fill=mark)
+                strokes = scene_strokes.detail_strokes(reference, painting)
+                self.assertEqual(len(strokes), 1)
+                self.assertEqual(strokes[0]["tool"], "brush")
+                result = stroke_render.render(strokes, painting.size, paper=painting)
+                self.assertNotEqual(result.crop((72, 72, 92, 87)).tobytes(), painting.crop((72, 72, 92, 87)).tobytes())
+                self.assertEqual(result.crop((100, 32, 140, 120)).tobytes(), painting.crop((100, 32, 140, 120)).tobytes())
 
     def test_compact_subject_keeps_its_outline_across_light_and_dark_faces(self):
         from atelier.ai import scene_strokes

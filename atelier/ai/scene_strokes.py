@@ -435,9 +435,16 @@ def detail_strokes(reference, painting, *, allowed=None):
     # Keep small hue variations. A large lightness change is a tone or a
     # highlight, which has already been handled by its own phase.
     color_delta = np.ptp(difference, axis=2)
-    light_delta = np.abs(difference @ np.array([0.299, 0.587, 0.114]))
+    luminance = np.array([0.299, 0.587, 0.114])
+    light_delta = np.abs(difference @ luminance)
+    # Fine relief can share the area's hue. Use the local variation,
+    # rather than the area's overall lightness, to find these marks.
+    relief = np.abs((source - smooth) @ luminance)
     painted_edge = (maximum_filter(painted, (5, 5, 1)) - minimum_filter(painted, (5, 5, 1))).max(axis=2)
-    usable = (contrast > 12) & (color_delta > 12) & (light_delta < 35) & (painted_edge < 15)
+    detail = color_delta > 12
+    if allowed is None:
+        detail |= (relief > 12) & (light_delta > 10)
+    usable = (contrast > 12) & detail & (light_delta < 35) & (painted_edge < 15)
     if allowed is not None:
         resized = np.asarray(Image.fromarray(np.asarray(allowed, dtype=np.uint8)).resize(
             (sw, sh_), Image.Resampling.NEAREST), dtype=bool)
@@ -472,7 +479,7 @@ def detail_strokes(reference, painting, *, allowed=None):
         stroke = sh.stroke("brush", color, width, path, "形に沿う細部", w, h, low=0.65, high=0.96)
         choices.append((float(contrast[yy, xx].mean()) * major, stroke))
     choices.sort(key=lambda item: item[0], reverse=True)
-    return [stroke for _, stroke in choices[:8]]
+    return [stroke for _, stroke in choices[:16 if allowed is None else 8]]
 
 
 def pen_reference(base, draft):
