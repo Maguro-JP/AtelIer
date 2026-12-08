@@ -285,6 +285,7 @@ class SceneRoughTest(unittest.TestCase):
             return {"readable": True, "angle": angle, "box": (32, 46, 68, 64)}
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", side_effect=measure), \
+             patch.object(pt, "shrink_view", return_value={"readable": True, "contrast": 20.0}), \
              patch.object(scene_strokes, "detail_strokes", return_value=[stroke]):
             result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                                  thinker_model=None, prefer_quality=True)

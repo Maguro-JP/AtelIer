@@ -3234,6 +3234,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "regions", "regions": regs})]
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "mirror"})]
         if item == "遠近の収束":
+            if scene_tools and k > 0:
+                # The previous painted states are the same after a rollback.
+                return []
             # 収束しない線の所を消してから、遠近の言葉で描き直す
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "perspective"]
             if regs:
