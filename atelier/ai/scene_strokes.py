@@ -345,8 +345,16 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
         if (claimed & mask).sum() > 0.3 * area:
             continue
         claimed |= mask
-        regions[mask] = next_id
-        next_id += 1
+        if figure:
+            regions[mask] = next_id
+            next_id += 1
+        else:
+            # Use the silhouette to separate the object from the background,
+            # while retaining its independently measured color areas.
+            inside = regions[mask]
+            _, groups = np.unique(inside, return_inverse=True)
+            regions[mask] = next_id + groups
+            next_id += int(groups.max()) + 1
     if parts is not None:
         # A region may have similar colors on both sides of a part boundary.
         # Give the two sides independent paint actions and pigment samples.

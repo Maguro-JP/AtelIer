@@ -104,6 +104,26 @@ class SceneRoughTest(unittest.TestCase):
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
+    def test_focal_outline_keeps_two_pigments_inside_it(self):
+        import numpy as np
+        from skimage import segmentation
+        from atelier.ai import scene_strokes
+
+        reference = Image.new("RGB", (96, 96), "#37618a")
+        draw = ImageDraw.Draw(reference)
+        draw.rectangle((24, 30, 47, 65), fill=(220, 65, 64))
+        draw.rectangle((48, 30, 71, 65), fill=(123, 35, 34))
+        labels = np.zeros((96, 96), dtype=int)
+        labels[:, 48:] = 1
+        mask = np.zeros_like(labels, dtype=bool)
+        mask[30:66, 24:72] = True
+        with patch.object(segmentation, "felzenszwalb", return_value=labels), patch.object(
+                scene_strokes, "_chromatic_regions", return_value=[(50, int(mask.sum()), mask, (24, 30, 71, 65))]):
+            paint, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
+        self.assertEqual(paint.getpixel((36, 48)), (220, 65, 64))
+        self.assertEqual(paint.getpixel((60, 48)), (123, 35, 34))
+        self.assertEqual(paint.getpixel((10, 48)), (55, 97, 138))
+
     def test_pro_scene_applies_base_colors_without_regenerating_the_image(self):
         size = (240, 260)
         sky, ground, ball = "#3690cd", "#5e9e47", "#bf362c"
