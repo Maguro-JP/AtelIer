@@ -300,12 +300,14 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
     from atelier.ai.draw_tools import fill_region
 
     w, h = size
-    ratio = min(1.0, (480 if figure else 320) / max(w, h))
+    ratio = min(1.0, (640 if figure else 540) / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
     rgb = np.asarray(work)
-    regions = felzenszwalb(rgb, scale=175 if figure else 320, sigma=0.9 if figure else 1.2,
-                           min_size=max(14, round(work.width * work.height * (0.00045 if figure else 0.001))))
+    # Small shapes such as pupils and fingers must survive the base colors.
+    # Every connected piece still gets a single solid pigment.
+    min_area = 7 if figure else max(14, round(work.width * work.height * 0.0003))
+    regions = felzenszwalb(rgb, scale=80 if figure else 125, sigma=0.8, min_size=min_area)
     next_id = int(regions.max()) + 1
     claimed = np.zeros(regions.shape, bool)
     for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
@@ -322,8 +324,12 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
         regions = regions.astype(np.int64) + next_id * part_ids.astype(np.int64)
     regions = label(regions + 1, connectivity=1)
     counts = np.bincount(regions.ravel())
-    colors = [(int(i), tuple(map(int, np.median(rgb[regions == i], axis=0).round())))
-              for i in np.argsort(-counts, kind="stable") if counts[i]]
+    sample_bounds = find_objects(regions + 1)
+    colors = []
+    for i in np.argsort(-counts, kind="stable"):
+        if counts[i]:
+            box = sample_bounds[i]
+            colors.append((int(i), tuple(map(int, np.median(rgb[box][regions[box] == i], axis=0).round()))))
     ids = np.asarray(Image.fromarray(regions.astype(np.int32)).resize(size, Image.Resampling.NEAREST))
     bounds = find_objects(ids + 1)
     layer = Image.new("RGB", size, "white")

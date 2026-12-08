@@ -1551,6 +1551,7 @@ class WindowFlowTest(unittest.TestCase):
         import time
         from unittest import mock
         from atelier.app.main_window import Window
+        from atelier.paint.brush_reveal import Player
         from tests.test_editing import app
         qapp = app()
         d = TemporaryDirectory()
@@ -1574,7 +1575,8 @@ class WindowFlowTest(unittest.TestCase):
             act.end = lambda *a, **k: (ends.append(len(seen)), end(*a, **k))[1]
             C, _ = checks(False)
             from atelier.ai import phase_tools as pt
-            with mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}), \
+            with mock.patch.object(Player, "PHASE_RATE", 8.0), \
+                 mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}), \
                  mock.patch.object(w, "_keep_original", lambda x: x), \
                  mock.patch.object(w, "offer_two_stage_parts", lambda: None), \
                  mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
@@ -4702,10 +4704,9 @@ class StageStepsTest(unittest.TestCase):
         self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # 仕上げの直しはそのままの速さで時間をかける
 
 
-    def test_pro_quality_keeps_full_steps_in_atari_and_finishing(self):
+    def test_pro_quality_does_not_call_model_redraw_for_atari_or_finishing(self):
         painter = self.run_with(1, on_step=lambda *_: None, prefer_quality=True)
-        self.assertTrue(painter.seen_steps)
-        self.assertEqual(set(painter.seen_steps), {20})
+        self.assertEqual(getattr(painter, "seen_steps", []), [])
 
 
 class SmallMendCycleTest(unittest.TestCase):

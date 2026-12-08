@@ -1065,6 +1065,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if prefer_quality and isinstance(steps0, int):
                 painter.steps = min(steps0, FOUNDATION_STEPS)
             image = painter.paint(st["prompt"], seed, size=(w, h))
+            tell(st["prompt"])
             if prefer_quality:
                 st["pro_foundation"] = (seed, image)
             return image
@@ -1318,12 +1319,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                        **({"unreadable": broken} if broken and not got_m["readable"] else {})})
             return out, rows
 
-        if not only_draw:
-            tell_base(raw)
         st["base_raw"], st["base"] = raw, None
         if not tool_rough:
             out, rows = measure_rough(img)
             st["thumb"], st["seed_pick"] = img, s
+            if not only_draw and not prefer_quality:
+                tell_base(raw)
         # 見せるラフ画: 土台の骨組みと大きな形から、鉛筆のストロークを大きい形から 1 本ずつ描いた絵（F97）。
         # 検品が測る絵・アタリの下描きの入力（out、st["thumb"]）は土台から抜いたラフのまま内側で持ち、ここで作る絵と分ける。
         # 検品の後で作るので、検品の順と読めなかった検品の数え（checks.failures）は変わらない
@@ -1337,7 +1338,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         t_strokes = time.perf_counter()
         if scene:
             rough_pic, rough_list = out, scene_list
-            rough_rec.update(strokes=len(rough_list), frame="scene", source="color_regions",
+            rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="color_regions",
                              drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
         elif frame is not None:
             from atelier.ai import rough_strokes
@@ -1378,6 +1379,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             checks_after_drawing = time.perf_counter() - t_end
             st["thumb"], st["seed_pick"] = out, s
             rough_pic = out
+            rough_rec.update(drawn=True, adopted=True)
         seconds = {"base": round(t_checks - t_base, 1), "checks": round(t_frame - t_checks + checks_after_drawing, 1),
                    "frame": round(t_strokes - t_frame, 1), "strokes": round(t_end - t_strokes, 1)}
         got_d = {"image": out, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough_seconds": seconds,
@@ -1783,6 +1785,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
+            # Preserve a horizon correction already accepted on the draft.
+            if st.get("horizon_rotation"):
+                raw = raw.rotate(st["horizon_rotation"], resample=Image.BICUBIC, fillcolor=pt.paper_color(raw))
             img = scene_strokes.pen_reference(raw, img)
         base_line = img   # ペンでなぞる前の線。なぞった絵の線が薄れたら、暗さをここから戻す
         s = st["seed"] + v * 1000
@@ -4200,6 +4205,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
                                 st["image"] = tried   # 門を通した絵（上の admit）
+                                if op == "rotate":
+                                    st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
                                 s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-直し", publish=False)

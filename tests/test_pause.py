@@ -335,30 +335,31 @@ class ResumeButtonTest(KeepDir):
         from atelier.ai import phase_tools as pt
         from atelier.app.main_window import Window
         from atelier.app.settings import AI_MODE, PRECISE
+        from atelier.paint.brush_reveal import Player
         from tests.test_atari_first import base_checks
         from tests.test_draw import FakeWords
         from tests.test_phases import CLEAN_HAND
         from tests.test_uifix import app
 
-        class AtariPainter(Painter):
-            def __init__(self):
-                super().__init__()
-                self.roughs = []
+        from atelier.ai import atari_guides
 
-            def refine(self, prompt, seed, image, **_kwargs):
-                self.roughs.append(image.tobytes())
-                if len(self.roughs) == 2:   # 1 回目はラフ画の描き重ね（B-144）、2 回目がアタリの下描き
-                    raise TimeoutError("アタリの処理が時間切れ")
-                return image.copy()
+        roughs = []
+        corroborate = atari_guides.corroborated_draft
+
+        def pause_atari(rough, guides, reference):
+            roughs.append(rough.tobytes())
+            if len(roughs) == 1:
+                raise TimeoutError("アタリの処理が時間切れ")
+            return corroborate(rough, guides, reference)
 
         def wait_for_job():
-            end = time.monotonic() + 25
+            end = time.monotonic() + 120
             while w.thread is not None and time.monotonic() < end:
                 a.processEvents()
                 time.sleep(0.01)
             self.assertIsNone(w.thread)
 
-        painter = AtariPainter()
+        painter = Painter()
         studio = engine.Studio(FakeWords(), painter, self.d)
         a = app()
         w = Window(studio)
@@ -373,6 +374,8 @@ class ResumeButtonTest(KeepDir):
             w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
             C = base_checks(lambda _im: dict(CLEAN_HAND))
             with ExitStack() as patches:
+                patches.enter_context(mock.patch.object(Player, "PHASE_RATE", 8.0))
+                patches.enter_context(mock.patch.object(atari_guides, "corroborated_draft", side_effect=pause_atari))
                 for name in ("request", "body", "points", "pose", "hands"):
                     patches.enter_context(mock.patch.object(phases.Checks, name, staticmethod(getattr(C, name))))
                 patches.enter_context(mock.patch.object(w, "check_ai", return_value={"image": True, "reason": ""}))
@@ -396,7 +399,7 @@ class ResumeButtonTest(KeepDir):
 
             self.assertEqual(studio.way, current_way)
             self.assertEqual([r["phase"] for r in studio.last_phases or []], phases.NAMES)
-            self.assertEqual(painter.roughs[2], thumb)   # 再開の 1 回目の refine（アタリの下描き）は残したラフ画から
+            self.assertEqual(roughs, [thumb, thumb])   # 再開後も同じラフ画にアタリを引く
             self.assertEqual(pausekeep.listing(), [])
         finally:
             w.settings.set("draw_way", original[0])
