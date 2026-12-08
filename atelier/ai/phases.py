@@ -2069,8 +2069,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 allowed = None if scene_tools else figure_ink.detail_area(pt.parts(raw))
                 if scene_tools or allowed is not None:
                     strokes = scene_strokes.detail_strokes(raw, img, allowed=allowed)
-            out = stroke_render.render(strokes, img.size, paper=img) if strokes else img
-            out = admit(img, out, "ディテール")
+            out = img
+            while strokes:
+                stop()
+                candidate = stroke_render.render(strokes, img.size, paper=img)
+                if (candidate is not None
+                        and pt.new_specks(img, candidate) <= SPECKS_MOST
+                        and pt.new_bumps(img, candidate) <= SPECKS_MOST):
+                    out = admit(img, candidate, "ディテール")
+                    if out is not img:
+                        break
+                # Candidate marks are ordered by support in the reference.
+                # Retry with fewer strokes before committing any of them.
+                strokes = strokes[:len(strokes) // 2]
             drawn = out is not img
             out, toned = tone_pattern(out)
             st["detail_entry"] = out if toned else img

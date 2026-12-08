@@ -364,6 +364,36 @@ class SceneRoughTest(unittest.TestCase):
         self.assertTrue(any("遠近の収束" in str(item) for item in result["left"]))
         self.assertFalse(result["complete"])
 
+    def test_detail_keeps_the_clean_prefix_when_later_marks_add_specks(self):
+        from atelier.ai import phase_tools as pt, scene_strokes
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.polygon([(0, 177), (191, 95), (191, 223), (0, 223)], fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+        marks = [
+            {"tool": "brush", "color": (239, 210, 70), "width": 9.0, "what": "細部",
+             "points": [(40, y, 1.0), (60, y, 1.0)]} for y in (45, 80)
+        ]
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        def specks(_before, after):
+            return phases.SPECKS_MOST + 1 if after.getpixel((50, 80))[0] > 140 else 0
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scene_strokes, "detail_strokes", return_value=marks), \
+             patch.object(pt, "new_specks", side_effect=specks):
+            got = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+                              thinker_model=None, prefer_quality=True)
+            detail = next(row for row in got["phases"] if row["phase"] == "ディテール")
+            self.assertEqual(detail["numbers"]["detail_strokes"], 1)
+            with Image.open(detail["image"]) as image:
+                self.assertGreater(image.getpixel((50, 45))[0], 140)
+                self.assertLess(image.getpixel((50, 80))[0], 140)
+
     def test_finish_restores_only_the_box_when_the_previous_painted_state_passes(self):
         from atelier.ai import phase_tools as pt, scene_strokes
 
