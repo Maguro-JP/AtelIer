@@ -739,7 +739,7 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
 
 
-    def _ended_with(self, final, undone=True):
+    def _ended_with(self, final, undone=True, verdict=False):
         """崩れが残った回（undone）か止めた回の描き終わりを、本物の窓の入口（on_one・stop）で通す"""
         import json
         w = self.w
@@ -755,7 +755,7 @@ class ProLayersWindowTest(unittest.TestCase):
         w.mode.setCurrentIndex(0)
         rows = [{"phase": n, "image": str(path), "after": ["手: 指の数が違います"], "found": [], "fixed": False, "seconds": 1}
                 for n in ("ラフ画", "アタリ", "線画", "下塗り")]
-        w.studio.last_phases, w.studio.last_passed, w.studio.last_left = rows, False, ["手: 指の数が違います"]
+        w.studio.last_phases, w.studio.last_passed, w.studio.last_left = rows, verdict, ["手: 指の数が違います"] if verdict is False else []
         if undone:
             w.thread = object()
             w.on_one("1girl", str(path))
@@ -772,6 +772,16 @@ class ProLayersWindowTest(unittest.TestCase):
         w._phase_player.finish()
         self.qapp.processEvents()
         return path
+
+    def test_pro_result_without_a_verdict_is_marked_incomplete(self):
+        self._ended_with(colored(3), verdict=None)
+        w = self.w
+        self.assertIn("検品を通っていない", w.canvas.layers[w.canvas.current].name)
+        w.thread = None
+        with mock.patch.object(w, "notify") as notify:
+            w._finish()
+        self.assertIn("未完成", notify.call_args.args[0])
+        self.assertFalse(any("描けました" in line for line in self.said))
 
     def test_undone_run_shows_the_last_picture(self):
         """崩れが残って終わった回: Pro のレイヤーを残したまま、見えている絵をその回で最後に描けた絵にそろえる。

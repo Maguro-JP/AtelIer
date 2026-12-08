@@ -250,9 +250,9 @@ class AiResultsMixin:
         return self._resume_phase(ask["key"], (REDPEN, str(path)))
 
     def _phases_undone(self) -> bool:
-        """Pro モードで描き、全部の工程が検品を通らずに返った回（聞いて止まった回）なら True"""
+        """Pro モードで描き、全工程の検品合格を確認できない回なら True"""
         studio = getattr(self, "job_studio", None) or self.studio
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and getattr(studio, "last_passed", None) is False
+        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and getattr(studio, "last_passed", None) is not True
 
     def _phases_asked(self) -> bool:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
@@ -759,10 +759,15 @@ class AiResultsMixin:
             for it in self.batch_items:
                 it.setToolTip(f"{result}\n{it.toolTip()}")
         studio = getattr(self, "job_studio", None) or self.studio
-        undone = self.job_kind == "draw" and getattr(studio, "last_phases", None) and getattr(studio, "last_passed", None) is False
+        undone = self._phases_undone()
+        unverified = undone and getattr(studio, "last_passed", None) is None
         if undone:   # Pro モードで検品を通らなかった回は「描けました」と出さない（出来たかは利用者が決める）
             result = "未完成です（崩れが残っています）"
-            bad = list(getattr(studio, "last_left", []) or ["検品を通っていません"])
+            bad = list(getattr(studio, "last_left", []) or [])
+            if unverified:
+                result = "未完成です（検品結果を確認できません）"
+            elif not bad:
+                bad = ["検品を通っていません"]
         job = getattr(self, "job", None)
         # AI モード・おまかせ・2 段で、検品を通らなかった絵・検品できなかった絵も「描けました」「できました」と出さない
         # （出来たかは利用者が決める）。絵はキャンバスに出したまま、残った崩れを先に書く。枚ごとの結果は jobs.Job.checks
@@ -782,7 +787,7 @@ class AiResultsMixin:
             ask = getattr(studio, "last_asked", None) or {}
             # Pro モードは直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
             how = ("。「" + ask["phase"] + "」で止めました。直し方: " + "、".join(ask.get("choices") or [])) if ask.get("phase") else ""
-            self.say("未完成です。残った崩れ: " + "、".join(bad[:5]) + how)
+            self.say((result if unverified else "未完成です。残った崩れ: " + "、".join(bad[:5])) + how)
             if ask.get("key"):
                 way = self.settings.get("phase_way")
                 if way == "毎回聞く":
@@ -796,10 +801,11 @@ class AiResultsMixin:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
         placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
                   else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
-        self.notify(result if fixed or undone or failed else "描けました", "error" if bad else "ok",
+        self.notify(result if fixed or undone or failed else "描けました", "error" if bad or unverified else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else
                     (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
+                     else "検品結果を確認できません。" + self._work_note() if unverified
                      else placed if n > 1
                      else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
                      else placed),
