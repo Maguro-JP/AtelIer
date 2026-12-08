@@ -1,7 +1,9 @@
 # 描画ツール整備計画（人間・AI共通）
 
 更新: 2026-11-19
-対象: CharacterDesigner
+対象: AtelIer
+
+注記: この計画は 2026-11-19 時点で、分割前の CharacterDesigner として書かれた物です。調査対象に出てくる `chatdraw/` のパスは、現在の AtelIer では `atelier/` に対応します（対応表は `docs/STRUCTURE.md`）。
 
 ## 目的
 
