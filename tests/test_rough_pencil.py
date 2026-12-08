@@ -241,21 +241,17 @@ class RoughPencilTest(unittest.TestCase):
         self.assertIn("追加指示の反映を確認できていない: blue ribbon", result["left"])
         self.assertFalse(result["complete"])
 
-    def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
+    def test_rough_phase_draws_with_pencil_after_a_single_base(self):
+        """ラフ画の中で模型が生成するのは土台の 1 回だけ（人の工程と同じ: 思い浮かべた絵が土台で、あとは描いて形にする）。
+        成果は鉛筆のストロークで描いた絵。土台から抜いた絵への描き重ねはしない"""
         painter = RefinePainter()
         got, _said, _shown = self.run_draw(painter, PROMPT)
         inside = self.rough_phase(painter.trace)
+        self.assertEqual(len(inside), 1, inside)   # ラフ画で模型を呼ぶのは土台の 1 回だけ
         self.assertEqual(inside[0][:2], ("paint", PROMPT))   # 土台は頼みの言葉そのまま（語を足さない・変えない）
         self.assertFalse(inside[0][4])
-        pencil = f"{PROMPT}, {phases.ROUGH_WORDS}"
-        overs = [c for c in inside if c[0] == "refine" and c[1] == pencil and c[3] == phases.REFINE]
-        self.assertEqual(len(overs), 1, inside)   # 描き重ねは 1 回だけ（描き直しの輪にしない）
-        self.assertEqual(len(inside), 2, inside)   # ラフ画で模型を呼ぶのは土台と鉛筆の 2 回だけ
-        # アタリの下描きは、ラフ画の絵に描き重ねる（同じ絵に同じ描き重ねを 2 度しない）
-        same = [c for c in painter.trace if c[0] == "refine" and c[1] == pencil and c[2] == overs[0][2] and c[3] == phases.REFINE]
-        self.assertEqual(len({c[4] for c in same}), len(same), "同じ絵に同じ描き重ねをしている")
         row = next(r for r in got["history"] if r["phase"] == "ラフ画")
-        self.assertIn(pencil, row["words"])
+        self.assertEqual(row["words"], [PROMPT])   # ラフの画材の言葉は模型に渡らない（鉛筆は道具で描く）
         self.assertTrue(row["numbers"]["rough"]["drawn"])
         self.assertTrue(row["numbers"]["rough"]["adopted"])
         self.assertEqual(row["numbers"]["brush"], "pencil")
@@ -272,44 +268,30 @@ class RoughPencilTest(unittest.TestCase):
         prompt = "1girl, red scarf, watercolor"
         got, _said, shown = self.run_draw(painter, prompt)
         inside = self.rough_phase(painter.trace)
-        self.assertEqual(inside[0][:2], ("paint", prompt))
-        water = f"{prompt}, {phases.WATERCOLOR_WORDS}"
-        self.assertEqual([c[1] for c in inside if c[0] == "refine"], [water])
+        self.assertEqual([c[:2] for c in inside], [("paint", prompt)])   # 模型を呼ぶのは土台の 1 回だけ（画材の言葉での描き重ねはしない）
         row = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertEqual(row["numbers"]["brush"], "watercolor")
         tag = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画").info[phases.PHASE_TAG]
         self.assertEqual((tag["layer"], tag["tool"]), ("ラフ画", "watercolor"))
 
-    def test_grey_overdraw_is_not_taken_and_the_extracted_rough_is_kept(self):
+    def test_rough_is_the_drawn_picture_even_when_the_painter_washes(self):
+        """描き手が灰色に流す絵を返しても、ラフ画は描き重ねや土台から抜いた絵に頼らない。
+        鉛筆のストロークで描いた絵がそのまま成果になり、採る・採らないの判定自体が無い"""
         painter = RefinePainter()
         painter.wash = True
-        bases = []
-        orig = pt.rough_from
-
-        def spy(image):
-            out = orig(image)
-            bases.append(out)
-            return out
-
-        with mock.patch.object(pt, "rough_from", spy):
-            got, said, shown = self.run_draw(painter, PROMPT)
+        got, _said, shown = self.run_draw(painter, PROMPT)
         row = next(r for r in got["history"] if r["phase"] == "ラフ画")
         self.assertTrue(row["numbers"]["rough"]["drawn"])
-        self.assertFalse(row["numbers"]["rough"]["adopted"])
+        self.assertTrue(row["numbers"]["rough"]["adopted"])
         first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画")
-        # 見せるラフ画は、鉛筆のストロークを白い紙に描いた絵（F97）。採らなかった灰色の描き重ねも、土台から抜いた線の絵も見せない。
-        # 抜いたラフは内側の下描きとして残る（下の、同じ描き重ねを 2 度しない確かめが見る）
+        # 見せるラフ画は、鉛筆のストロークを白い紙に描いた絵（F97）。灰色の絵も、土台から抜いた線の絵も見せない
         from atelier.paint import stroke_render
         strokes = first.info[phases.PHASE_TAG].get("strokes")
         self.assertTrue(strokes, "ラフ画の印にストロークが無い")
         self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
         self.assertNotEqual(first.convert("RGB").tobytes(), Image.new("RGB", first.size, (150, 150, 150)).tobytes())
-        self.assertTrue(bases, "土台から抜いたラフを作っていない")
-        self.assertTrue(any(t.startswith("ラフ画: ") for t in said), said)
-        # アタリの下描きは、採らなかった描き重ね（同じ抜いたラフ・同じ言葉・同じ種・同じ強さ）をもう一度しない
-        pencil = f"{PROMPT}, {phases.ROUGH_WORDS}"
-        same = [c for c in painter.trace if c[0] == "refine" and c[1] == pencil and c[2] == 5 and c[3] == phases.REFINE]
-        self.assertEqual(len(same), 1, [c[:4] for c in painter.trace if c[0] != "say"])
+        inside = self.rough_phase(painter.trace)
+        self.assertEqual([c[0] for c in inside], ["paint"], inside)   # ラフ画の中で模型を呼ぶのは土台の 1 回だけ
 
 
 if __name__ == "__main__":

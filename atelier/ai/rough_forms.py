@@ -650,7 +650,7 @@ def two_means(P, a):
 
 # 体の点も部位分けも無いときの、立った人物の塊の分け方。色の塊ごとに形を当てると、塊が部位と合わず（胴を囲む形が無く、
 # マフラーだけを囲む箱、両脚を 1 つにした箱、頭からずれた傾いた四角、太ももとすねと靴下の切れ切れの形）、人物として読めなかった。
-# 主役の形（画素の真偽）を、行ごとの幅と細い所で、頭・胴・腰・腕と手・脚・足に分け、部位ごとに決まった単純な形を当てる。
+# 主役の形（画素の真偽）を、行ごとの幅と細い所で、頭・胴・腰・腕と手・脚・足に分け、部位ごとに、その部位の塊自身の外形の線にする。
 # 分けられない形（物・動物、脚の分かれ目が読めない形）は None を返し、色の塊の道に任せる（人物の形を当て推量しない）
 PIECE_TALL = 1.3     # 立った人物として分けるのは、主役の高さが幅のこの倍以上の形だけ（担当の推測）
 PIECE_GAP_SHARE = 0.15   # 脚の高さのうちこの割合以上の行で、2 本の脚の間のすき間が読めること（担当の推測）
@@ -776,8 +776,37 @@ def leg_tube(mask, f, U):
     return rounded_loop(side_a + side_b[::-1], times=2)
 
 
+def contour_runs(mask, f, U):
+    """塊自身の外形の線（開いた線の並び）。図形（楕円・台形・筒）を当てはめず、塊の縁から線を起こす"""
+    from atelier.ai import stroke_shapes as sh
+    return sh.outline(mask, f, 0.07 * U, 1.6 * U)
+
+
+def contour_loop(mask, f, U):
+    """塊自身の外形を、角を落とした閉じた輪の点の列にする。図形は当てはめない。読めなければ []。
+    小さい塊（手・足）は、落とす凹凸の大きさを塊の小さい方の辺の 1/4 で止める（基準のままだと輪が潰れた）"""
+    import numpy as np
+    from atelier.ai import stroke_shapes as sh
+    ring = sh.trace(mask)
+    if len(ring) < 4:
+        return []
+    ys, xs = np.nonzero(np.asarray(mask, bool))
+    ext = min((int(xs.max()) - int(xs.min()) + 1) * f, (int(ys.max()) - int(ys.min()) + 1) * f)
+    ring = [(x * f, y * f) for x, y in ring]
+    simple = sh.rdp(ring + [ring[0]], min(0.07 * U, 0.25 * ext))[:-1]
+    if len(simple) < 3:
+        return []
+    # 角を丸める前に辺を 2 分割して点の間隔を詰める。頂点の少ない輪（台形に近い腰など）は、角の切り落としで幅が 2 割縮んだ
+    dense = []
+    for a, b in zip(simple, simple[1:] + simple[:1]):
+        dense.append(a)
+        dense.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+    soft = sh.chaikin(dense, closed=True, times=3)
+    return soft + [soft[0]]
+
+
 def standing_pieces(fig, g, f, U, ref_dist):
-    """立った人物の主役の形を部位に分け、部位ごとの単純な形にする。返すのは [(名前, 閉じているか, 点の列)] か None（分けられない形）。
+    """立った人物の主役の形を部位に分け、部位ごとに、その部位の塊自身の外形の線にする。返すのは [(名前, 閉じているか, 点の列)] か None（分けられない形）。
     fig は主役の升目の真偽、g は升目の色、U は主役の高さの 1/6（画素）"""
     import numpy as np
     from atelier.ai import rough_blocks as rb
@@ -842,9 +871,17 @@ def standing_pieces(fig, g, f, U, ref_dist):
     head = next((c for c, n in rb.components(band) if c[top].any()), None)
     if head is None:
         return None
-    hx = np.nonzero(head)[1]
-    hx0, hx1 = float(np.percentile(hx, 3)), float(np.percentile(hx, 97)) + 1
-    out.append(("頭の塊", True, _ellipse((hx0 + hx1) / 2 * f, (top + hb + 1) / 2 * f, (hx1 - hx0) / 2 * f, (hb + 1 - top) / 2 * f)))
+    # 頭の形は、髪の弧の内側（顔）まで含めた頭の領域の外形にする。弧の成分だけだと、顔が頭の形に入らない。
+    # 帯の下の辺で弧の両端を閉じて内側を埋めた領域を、頭の領域とする
+    from scipy import ndimage
+    hcols = np.nonzero(head.any(axis=0))[0]
+    bar = np.zeros_like(head)
+    bar[int(np.nonzero(head.any(axis=1))[0].max()), int(hcols.min()):int(hcols.max()) + 1] = True   # 弧の成分の一番下の行で両端を閉じる（帯の下の辺では、弧が届かず閉じなかった）
+    head = ndimage.binary_fill_holes(ndimage.binary_closing(head | bar, structure=np.ones((3, 3)))) & (rows_ <= hb)
+    head_loop = contour_loop(head, f, U)
+    if not head_loop:
+        return None
+    out.append(("頭の塊", True, head_loop))
     # 胴: 頭の下から脚の始まりまでの、太い所（細い腕と手は開きで落ちる）。胴の中で色が大きく変わる行（上着の裾）で、胴と腰に分ける
     trunk = fig & (rows_ > hb) & (rows_ < lt)
     core = rb.largest(rb.opened(trunk, max(1, int(round(PIECE_CORE * Ug)))))
@@ -872,10 +909,16 @@ def standing_pieces(fig, g, f, U, ref_dist):
             if runs:
                 r = min(runs, key=lambda r: 0 if r[0] <= cx < r[1] else min(abs(r[0] - cx), abs(r[1] - cx)))
                 skirt_rows[y, r[0]:r[1]] = True
-        out.append(("胴の塊",) + trapezoid_of(upper, f))
-        out.append(("腰の塊",) + trapezoid_of(skirt_rows if skirt_rows.any() else lower, f, open_top=True))
+        upper_loop = contour_loop(upper, f, U)
+        if upper_loop:
+            out.append(("胴の塊", True, upper_loop))
+        waist_loop = contour_loop(skirt_rows if skirt_rows.any() else lower, f, U)
+        if waist_loop:
+            out.append(("腰の塊", True, waist_loop))
     else:
-        out.append(("胴の塊",) + trapezoid_of(core, f))
+        core_loop = contour_loop(core, f, U)
+        if core_loop:
+            out.append(("胴の塊", True, core_loop))
     # 腕と手: 頭・胴・脚に入らなかった主役の塊。胴から一番遠い端を手の楕円に、残りを腕の台形にする
     taken = rb.shift_or(core, 1) | rb.shift_or(head, 1) | low
     ccy, ccx = [float(v.mean()) for v in np.nonzero(core)]
@@ -891,8 +934,9 @@ def standing_pieces(fig, g, f, U, ref_dist):
                 # 手の楕円にしない。胴の上の端より上へ出る塊（顔の横に上げた手）は残す
             # 胴の縁に沿う縦に長い欠け（胴の横に上げた腕の、胴の台形からはみ出た所）は、腕の形だけにする。
             # 飛ばすと、上げた腕に形が無く、手の楕円だけが肩の横に浮いた。手の楕円にすると、肘に 2 つ目の手が付く
-            loop = simple_shape(c, f, U)
-            out += [("腕の塊", cl, pts) for cl, pts in loop]
+            arm_loop = contour_loop(c, f, U)
+            if arm_loop:
+                out.append(("腕の塊", True, arm_loop))
             continue
         dist = np.hypot(cy_ - ccy, cx_ - ccx)
         far = int(np.argmax(dist))
@@ -901,20 +945,21 @@ def standing_pieces(fig, g, f, U, ref_dist):
         hand[cy_[near_end], cx_[near_end]] = True
         arm = c & ~hand
         if arm.sum() >= least:
-            loop = simple_shape(arm, f, U)
-            out += [("腕の塊", cl, pts) for cl, pts in loop]
-        ov = oval_of(hand, f)
-        if ov is not None:
-            out.append(("手の塊", True, ov))
+            arm_loop = contour_loop(arm, f, U)
+            if arm_loop:
+                out.append(("腕の塊", True, arm_loop))
+        hand_loop = contour_loop(hand, f, U)
+        if hand_loop:
+            out.append(("手の塊", True, hand_loop))
     # 脚と足: 脚の塊の下の端から PIECE_FOOT*U を足の楕円に、残りを膝で折れる筒に
     for leg in legs:
         lr = np.nonzero(leg.any(axis=1))[0]
         cut_row = int(lr.max()) - int(round(PIECE_FOOT * Ug))
         foot, shin = leg & (rows_ > cut_row), leg & (rows_ <= cut_row)
-        tube = leg_tube(shin, f, U)
-        if tube is not None:
-            out.append(("脚の塊", True, tube))
-        ov = oval_of(foot, f)
-        if ov is not None:
-            out.append(("足元の塊", True, ov))
+        shin_loop = contour_loop(shin, f, U)
+        if shin_loop:
+            out.append(("脚の塊", True, shin_loop))
+        foot_loop = contour_loop(foot, f, U)
+        if foot_loop:
+            out.append(("足元の塊", True, foot_loop))
     return out

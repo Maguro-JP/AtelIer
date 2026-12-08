@@ -11,16 +11,16 @@
    塊は rough_blocks が部位分けか色の塊から読む。外形は角を落とした長い線にし、土台の縁の点をなぞらない
 3. 背景の一番大きな線（床と壁の境、窓の枠）。無地の背景では描かず、訳を残す
 4. 小さい物の位置の印だけ（目の高さの短い線、手の指の向きの線）。顔の中・ひだ・指の 1 本ずつ・模様は描かない
-服の塊が取れなかった所だけ、人形の形（頭の楕円、胸の卵形、手足の筒）で代わりに描き、その訳を残す。
+服の塊が取れなかった所は、図形で代わりに描かず、描かずに訳を残す（円・楕円・箱・多角形などの図形の組み立てで
+描かない決まり。利用者、2026-12-09）。顔の形・頭・手も、読み取った塊自身の外形の線で描く。
 
-体の点が読めないとき（kind="mass"。物・動物・風景の頼みもここ）は、人物の骨組みを当て推量で描かず、塊ごとの単純な形
-（部位分けが読めれば部位ごと、読めなければ色の塊ごとの楕円・台形・筒）・背景の線と構図の線（中心の軸、足元の線）だけを描く。
-主役の外形はなぞらない（土台の輪郭に沿ったなぞり書きになった）。
+体の点が読めないとき（kind="mass"。物・動物・風景の頼みもここ）は、人物の骨組みを当て推量で描かず、塊ごとの外形の線
+（部位分けが読めれば部位ごと、読めなければ色の塊ごと）・背景の線と構図の線（中心の軸、足元の線）だけを描く。
 
 人物の線は主役の枠から頭の高さの 0.3 倍より外へ出さない（背景の線は除く）。乱数は種を固定し、同じ土台からは同じ線になる。
 
-phase_tools.rough_from は消さない。模型の入力（アタリの下描きの描き重ね）と検品が測る絵として、内側で今のまま使う。
-ここで作るのは、ラフ画のレイヤーに置いて見せる絵と保存する工程の絵だけ。
+phase_tools.rough_from は、ラフ画工程の成果でも検品が測る絵でもない。残るのは scene_strokes などの内部の下敷き用途だけ。
+ここで作るストロークの絵が工程の成果そのもので、検品もこの絵を測り、アタリもこの絵に描き重ねる。
 """
 from __future__ import annotations
 
@@ -44,18 +44,6 @@ OUTSIDE_MOST = 0.3      # 線は主役の枠から頭の高さのこの倍より
 def _rng(k):
     import numpy as np
     return np.random.default_rng(SEED + k)
-
-
-def _egg(cx, top, bottom, half_w, narrow_low=0.75, n=40):
-    """上が広く下が細い卵形（胸）"""
-    cy, ry = (top + bottom) / 2, (bottom - top) / 2
-    out = []
-    for k in range(n + 1):
-        a = -math.pi / 2 + 2 * math.pi * k / n
-        y = cy + ry * math.sin(a)
-        f = 1.0 if math.sin(a) < 0 else 1.0 - (1.0 - narrow_low) * math.sin(a)
-        out.append((cx + half_w * f * math.cos(a), y))
-    return out
 
 
 LOOSE = 0.05   # 塊の線を、土台の縁から法線の向きにゆるく外す揺れの大きさ（頭の高さの倍。調べ物の 0.02〜0.05H の重ね描きの幅の中。私の推測）
@@ -91,39 +79,39 @@ def _offset(pts, dx, dy):
     return [(x + dx, y + dy) for x, y in pts]
 
 
-def _side_lines(a, b, ra, rb, bow):
-    """関節 a から b までの塊の両側の線（a での半分の太さ ra、b での rb。bow で外へ少しふくらませる）"""
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    n = math.hypot(dx, dy) or 1.0
-    nx, ny = -dy / n, dx / n
-    out = []
-    for side in (1, -1):
-        pts = []
-        for k in range(7):
-            t = k / 6
-            r = (ra + (rb - ra) * t) * (1 + bow * math.sin(math.pi * t))
-            pts.append((a[0] + dx * t + side * nx * r, a[1] + dy * t + side * ny * r))
-        out.append(pts)
-    return out
-
-
-def _limb_tube(add, frame, s, a, b, ra, rb, name):
-    if a is None or b is None:
-        return
-    H = frame["head_h"]
-    for ln in _side_lines(a, b, ra * H, rb * H, 0.1):
-        add(ln, f"{s}{name}")
-
-
 def _block_lines(mask, f, eps, longest):
-    """塊の外形の線。主線で切れた欠片（袖など）は、欠片ごとに外形を描く"""
+    """塊の外形の線。主線で切れた欠片（袖など）は、欠片ごとに外形を描く。
+    小さい塊（手など）は、落とす凹凸の大きさを塊の小さい方の辺の 1/4 で止める（頭の高さ基準のままだと、輪が潰れて線にならなかった）"""
+    import numpy as np
     from atelier.ai import rough_blocks as rb
     out = []
     parts = rb.components(mask)
     for m, n in parts:
         if n >= 0.1 * parts[0][1]:
-            out += sh.outline(m, f, eps, longest)
+            ys, xs = np.nonzero(m)
+            ext = min((int(xs.max()) - int(xs.min()) + 1) * f, (int(ys.max()) - int(ys.min()) + 1) * f)
+            out += sh.outline(m, f, min(eps, 0.25 * ext), longest)
     return out
+
+
+def _region_mask(fig, f, box_px):
+    """画素の枠 box_px の中にある主役の形の、一番大きな欠片を升目の真偽で返す（枠の外は全部偽）。無ければ None。
+    頭や手のように、部位の塊が別に無い所の形を、主役の形そのものから読むために使う"""
+    import numpy as np
+    from atelier.ai import rough_blocks as rb
+    gh, gw = fig.shape
+    r0 = min(gh, max(0, int(box_px[1] // f)))
+    r1 = min(gh, max(r0, int(math.ceil(box_px[3] / f))))
+    c0 = min(gw, max(0, int(box_px[0] // f)))
+    c1 = min(gw, max(c0, int(math.ceil(box_px[2] / f))))
+    if r1 <= r0 or c1 <= c0:
+        return None
+    sub = np.zeros_like(fig)
+    sub[r0:r1, c0:c1] = fig[r0:r1, c0:c1]
+    parts = rb.components(sub)
+    if not parts or parts[0][1] < 4:
+        return None
+    return parts[0][0]
 
 
 TIE_SHARE = 0.9   # 広さの差がこの割合の内の塊どうしは、上にある物から描く（土台の細かい描き足しで順が入れ替わらない。私の推測）
@@ -170,29 +158,6 @@ def _forms(it, f, frame, others=None):
     if not out:
         out = [(what, p) for p in _block_lines(m, f, OUTLINE_EPS * frame["head_h"], LONGEST * frame["head_h"])]
     return out
-
-
-HAND_SINK = 0.85   # 手の楕円を手首へ寄せるとき、楕円の縁が手首のこの割合の所に来るよう少し重ねる（離れて浮かない。私の推測）
-
-
-def hand_on_wrist(box, wrist, elbow=None):
-    """手の楕円（中心, 横の半径, 縦の半径）。手の枠の大きさのまま、楕円の縁が手首に掛かる所へ寄せる（前腕の筒の先に付ける）。
-    手の枠の真ん中が手首から離れていると、手が袖の先から浮いて見えた（本物の土台で、前腕の先から頭の高さの 0.13〜0.28 倍）。
-    向きは手首から手の枠の真ん中へ。重なっていて向きが決まらなければ、肘から手首の向き。手首が無ければ枠のまま"""
-    c = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
-    rx, ry = max(1.0, (box[2] - box[0]) / 2), max(1.0, (box[3] - box[1]) / 2)
-    if wrist is None:
-        return c, rx, ry
-    dx, dy = c[0] - wrist[0], c[1] - wrist[1]
-    n = math.hypot(dx, dy)
-    if n < 1.0 and elbow is not None:
-        dx, dy = wrist[0] - elbow[0], wrist[1] - elbow[1]
-        n = math.hypot(dx, dy)
-    if n < 1e-6:
-        return c, rx, ry
-    ux, uy = dx / n, dy / n
-    reach = 1.0 / math.sqrt((ux / rx) ** 2 + (uy / ry) ** 2)   # 中心から、その向きの楕円の縁までの距離
-    return (wrist[0] + ux * reach * HAND_SINK, wrist[1] + uy * reach * HAND_SINK), rx, ry
 
 
 LEG_STRAIGHT = 0.02   # 膝の縁の点が付け根と足首を結ぶ線からこの倍（頭の高さ）より近ければ、横の線は真っ直ぐにする（担当の推測）
@@ -362,48 +327,69 @@ def plan(base, frame, labels=None):
             d = H * 0.025
             for wh, pts in lines:
                 add(_offset(pts, g_.uniform(-d, d), g_.uniform(-d, d)), wh, low=0.2, high=0.6)
-    # 服の塊が取れなかった所だけ、人形の形で代わりに描く
+    # 服の塊が取れなかった所は、図形（卵形・楕円・筒）で代わりに描かず、描かずに訳を残す
     if "髪" not in names and "帽子" not in names:
-        rx, ry = (x1 - x0) / 2, (chin - top) / 2
-        add(sh.ellipse(hcx, hcy, rx, ry, turns=1.08, wobble=0.03, rng=_rng(1)), "頭")
+        # 髪の塊が読めないときの頭: 頭の枠の中の主役の形（髪と顔を合わせた頭の塊）の外形の線で描く。楕円では描かない
+        head_mask = _region_mask(info["figure"], f, (x0, top, x1, chin))
+        head_lines = _block_lines(head_mask, f, OUTLINE_EPS * H, LONGEST * H) if head_mask is not None else []
+        if head_lines:
+            for pts in head_lines:
+                add(_loosen(pts, LOOSE * H, _rng(1)), "頭")
+        else:
+            unread["頭"] = "髪の塊も頭の形も読めないので、頭の線は描きませんでした"
     if not names & {"上着", "ワンピース"}:
-        sh_half = math.hypot(shs["左"][0] - shs["右"][0], shs["左"][1] - shs["右"][1]) / 2
-        torso = max(H * 0.5, hip_mid[1] - chest_mid[1])
-        add(_egg(chest_mid[0], neck[1], chest_mid[1] + torso * 0.62, sh_half * 0.9), "胸")
-        for s in ("右", "左"):
-            _limb_tube(add, frame, s, shs[s], frame["elbows"].get(s), 0.15, 0.12, "上腕")
-        unread["上着の塊"] = "胴の服の塊が読めないので、胸の卵形と上腕の筒で代わりに描きました"
+        unread["上着の塊"] = "胴の服の塊が読めないので、胴の形は描きませんでした（卵形や筒などの図形では描きません）"
     coat = [b["mask"] for b in blocks if b["what"] in ("上着", "ワンピース")]
-    for s in ("右", "左"):   # 上着の塊が無いときの前腕（上着があれば、袖の形 rough_forms.sleeve が肘から手首までの前腕の筒を描く）
+    for s in ("右", "左"):   # 上着の塊が無いときの前腕（上着があれば、袖の形 rough_forms.sleeve が肘から手首までを描く）
         e, wr = frame["elbows"].get(s), frame["wrists"].get(s)
         if e is None or wr is None or coat:
             continue
-        _limb_tube(add, frame, s, e, wr, 0.12, 0.09, "前腕")
+        unread[f"{s}前腕"] = "袖の塊が無いので、前腕の形は描きませんでした（筒では描きません）"
     for s in ("右", "左"):
-        if s not in legs:
-            _limb_tube(add, frame, s, hps[s], frame["knees"].get(s), 0.24, 0.16, "太もも")
-            _limb_tube(add, frame, s, frame["knees"].get(s), frame["ankles"].get(s), 0.15, 0.09, "すね")
-            if frame["knees"].get(s) is not None:
-                unread[f"{s}脚の縁"] = "脚の縁を探せないので、筒で代わりに描きました"
-    # 顔の形（頬から顎の卵形）。顔の中（目・口）は描かない
-    hw_ = frame["head_w"]
-    face_top, face_bot = frame["eye_y"] - 0.3 * H, chin
-    add(_egg(frame["nose_x"] * 0.5 + hcx * 0.5, face_top, face_bot, hw_ * 0.36, narrow_low=0.55), "顔の形")
-    # 4. 小さい物: 手の塊（指を分けない楕円）、目の高さの短い線、手の指の向き
+        if s not in legs and frame["knees"].get(s) is not None:
+            unread[f"{s}脚の縁"] = "脚の縁を探せないので、脚の形は描きませんでした（筒では描きません）"
+    # 顔の形: 顔の塊（部位分けの顔、または頭の中の肌の塊）の外形の線で描く。卵形の数式では描かない。顔の中（目・口）は描かない
+    face_block = next((b for b in blocks if b["what"] == "顔"), None)
+    face_lines = _block_lines(face_block["mask"], f, OUTLINE_EPS * H, LONGEST * H) if face_block is not None else []
+    face_drawn = False
+    for pts in face_lines:
+        add(_loosen(pts, LOOSE * H, _rng(300)), "顔の形")
+        face_drawn = True
+    if not face_drawn:
+        unread["顔の形"] = "顔の塊が読めないので、顔の形の線は描きませんでした"
+    # 4. 小さい物: 手の塊（手の枠の中の主役の形の外形）、目の高さの短い線、手の指の向き
     hand_at = {}
     for s in ("右", "左"):
         b = frame["hands"].get(s)
         if b is not None:
-            c, rx, ry = hand_on_wrist(b, frame["wrists"].get(s), frame["elbows"].get(s))
-            hand_at[s] = c
-            add(sh.ellipse(c[0], c[1], rx, ry, turns=1.05, wobble=0.04, rng=_rng(7 if s == "右" else 8)), f"{s}手")
+            hand_mask = _region_mask(info["figure"], f, b)
+            hand_lines = _block_lines(hand_mask, f, OUTLINE_EPS * H, LONGEST * H) if hand_mask is not None else []
+            wr = frame["wrists"].get(s)
+            if wr is not None:
+                # 手の枠が手首から離れているとき（折りたたんだ腕で枠が上にずれた実例）は、手首のまわりの主役の形から手を読む。
+                # 枠の中の形が手首に届かなければ、手首を中心にした同じ大きさの枠で読み直す
+                def _near(lines):
+                    return min((math.hypot(x - wr[0], y - wr[1]) for pts in lines for x, y in pts), default=1e9)
+                if not hand_lines or _near(hand_lines) > 0.35 * H:
+                    bw, bh = b[2] - b[0], b[3] - b[1]
+                    m2 = _region_mask(info["figure"], f, (wr[0] - bw / 2, wr[1] - bh / 2, wr[0] + bw / 2, wr[1] + bh / 2))
+                    lines2 = _block_lines(m2, f, OUTLINE_EPS * H, LONGEST * H) if m2 is not None else []
+                    if lines2 and _near(lines2) < _near(hand_lines):
+                        hand_mask, hand_lines = m2, lines2
+            if hand_lines:
+                for pts in hand_lines:
+                    add(_loosen(pts, LOOSE * H, _rng(7 if s == "右" else 8)), f"{s}手")
+                ys_, xs_ = np.nonzero(hand_mask)
+                hand_at[s] = ((xs_.min() + xs_.max() + 1) / 2 * f, (ys_.min() + ys_.max() + 1) / 2 * f)
+            else:
+                unread[f"{s}手"] = "手の形が読めないので、手の形は描きませんでした（楕円では描きません）"
     hw = frame["head_w"]
     add([(frame["nose_x"] - hw * 0.28, frame["eye_y"]), (frame["nose_x"] + hw * 0.28, frame["eye_y"])], "目の位置", low=0.2, high=0.45)
     for s in ("右", "左"):
         b, wr = frame["hands"].get(s), frame["wrists"].get(s)
         if b is None or wr is None:
             continue
-        c = hand_at[s]
+        c = hand_at.get(s) or ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
         dx, dy = c[0] - wr[0], c[1] - wr[1]
         n = math.hypot(dx, dy) or 1.0
         reach = max(0.35 * H, n * 1.6)
@@ -436,8 +422,9 @@ LIMB_LABELS = {12: "右脚", 13: "左脚", 14: "右腕", 15: "左腕"}
 
 
 def _mass_forms(mask, f, U):
-    """名前の分からない色の塊を、細い所で切り分けた欠片ごとに単純な形（楕円・台形・筒）にする。返すのは [(閉じているか, 点の列)]。
-    前は凸包のうち塊に沿う辺を弧にしていたが、塊の縁に沿った線になり、土台の輪郭をなぞった"""
+    """名前の分からない色の塊を、細い所で切り分けた欠片ごとに、その欠片自身の外形の線にする。返すのは [(閉じているか, 点の列)]。
+    前は楕円・台形・筒のうち一番重なる図形を当てはめていたが、図形の組み立てで描かない決まり（利用者、2026-12-09）で、
+    塊の縁から起こした線に改めた"""
     from atelier.ai import rough_blocks as rb
     r = max(1, int(round(0.12 * U / f)))
     parts = rb.components(rb.opened(mask, r)) if rf.solidity(mask, f) < SOLID else []
@@ -447,7 +434,12 @@ def _mass_forms(mask, f, U):
     for c, n in parts:
         if n < 0.1 * parts[0][1]:
             continue
-        out += rf.simple_shape(c, f, U)
+        loop = rf.contour_loop(c, f, U)   # 欠片自身の外形を閉じた輪にする（開いた欠片だと、短い弧が長さの決まりで落ち、髪や靴が消えた）
+        if loop:
+            out.append((True, loop))
+        else:
+            for pts in _block_lines(c, f, OUTLINE_EPS * U, LONGEST * U):
+                out.append((False, pts))
     return out
 
 

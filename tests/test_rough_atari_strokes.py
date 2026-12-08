@@ -727,7 +727,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                     self.assertEqual(len(calls), 1, len(calls))
 
     def test_model_and_check_calls_stay_as_before(self):
-        """ラフ画とアタリをストロークにしても、模型と検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
+        """ラフ画とアタリをストロークにしても、検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
+        模型を呼ぶ回数は、ラフ画の描き重ねが無くなった分だけ減る（ラフ画の中で模型が生成するのは土台の 1 回だけ）。
         ラフ画とアタリは体の点から人物の骨組み（figure）で描く"""
         calls = {}
 
@@ -747,8 +748,9 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # 読み直す 1 回ずつが無くなった（取り込む前は pose 7・request 8）。ラフ画とアタリの線はこの数を増やさない
         # ディテールの工程を、絵を描き足す工程に戻した分（描き足した絵を 1 回確かめる）で、手・体の点・姿勢・頼んだ物が 1 回ずつ増える
         self.assertEqual(calls, {"body": 5, "hands": 5, "points": 6, "pose": 7, "request": 8})
-        # 土台を 1 回描き、鉛筆の描き重ね（後の工程が使う内側の下描き）を 1 回、そのあとの工程の描き重ねが 5 回（ディテールの描き足しを含む）
-        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 6)
+        # 土台を 1 回描き、そのあとの工程の描き重ねが 5 回（ディテールの描き足しを含む）。
+        # 前はラフ画の中に鉛筆の描き重ね（内側の下描き）が 1 回あったが、ラフ画の成果はストロークで描いた絵になり、無くなった
+        self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
         nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
         self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
@@ -1356,9 +1358,10 @@ class RoundFourFixTest(unittest.TestCase):
         return base, rough, info, bh / 6
 
     def test_mass_rough_splits_a_standing_figure_into_pieces(self):
-        """S8: 体の点も部位分けも無くても、立った人物の形なら、頭の楕円・胴の台形・2 本の脚の筒・両足の楕円に分けて描く。
-        頭の形は頭の上、胴の形は上着の真ん中を囲み、脚は 1 本ずつ膝と足首の上を通るつながった筒（2 本の脚を 1 つの箱にしない）、
-        曲げた脚は膝で折れる 1 本の筒（太もも・すね・靴下の切れ切れの形にしない）。形はどれも閉じた輪か、
+        """S8: 体の点も部位分けも無くても、立った人物の形なら、頭・胴・腰・腕と手・脚・足に分け、部位ごとに、その部位の塊自身の
+        外形の線（閉じた輪）で描く（図形の組み立てで描かない決まり。利用者、2026-12-09）。
+        頭の形は頭の上、胴の形は上着の真ん中を囲み、脚は 1 本ずつ膝と足首の上を通るつながった輪（2 本の脚を 1 つの箱にしない）、
+        曲げた脚は膝で折れる 1 本の輪（太もも・すね・靴下の切れ切れの形にしない）。形はどれも閉じた輪か、
         主役の高さの 1/6 の半分より長い線。色の塊ごとに形を当てると、胴を囲む形が無く、両脚が 1 つの箱になった"""
         for pose, room in ((STAND, True), (BENT, False), (BENT, True)):
             base, rough, info, U = self._pieces(pose, room)
@@ -1565,24 +1568,24 @@ class RoundFiveTest(unittest.TestCase):
         """T5: 体の点が無い道で、主役の塊の画素のうち、ラフ画の閉じた形のどれにも入らない画素の割合が 15% 以下。
         広がったスカートの両脇（腰の台形を開きで縁の落ちた芯で測ると外に残った）、太ももの外側（脚の幅を 1 つの中ほどで測ると外に残った）、
         部位に分けられずに残った塊（当てないと腕が消えた）にも形を当てる。前の版はこの人形で 0.186。
-        腰の台形の下の辺はスカートの裾の幅の 8 割以上（芯で測ると 0.62。0.8 は前と後の間）。
+        腰の形の下の辺はスカートの裾の幅の 8 割以上（芯で測ると 0.62。0.8 は前と後の間）。
         脚の筒は付け根・膝・足首で幅を測り、太ももから足首へ細くなる脚の 82% 以上を包む（中ほど 1 つの幅では 0.748。0.82 は前と後の間）"""
         from atelier.ai import rough_forms as rf
         share, info = uncovered_share(flared(HUG))
         self.assertEqual(info["source"], "pieces")
         self.assertLessEqual(share, 0.15, (round(share, 3), info.get("pieces")))
         self.assertIn("残りの塊", info["pieces"])
-        # 腰の台形（上の辺を描かない閉じていない形）の下の辺は、スカートの裾の幅の 8 割以上（芯で測ると 61.5 / 99 画素）
+        # 腰の形（スカートの裾を含む閉じた輪）の下の辺は、スカートの裾の幅の 8 割以上（芯で測ると 61.5 / 99 画素）
         base = flared(HUG)
         rough, _info = rough_strokes.plan(base, body_frame.measure(base, points={}))
-        waist = [polyline(st) for st in rough if st["what"] == "大きな色の塊"
-                 and math.hypot(st["points"][-1][0] - st["points"][0][0], st["points"][-1][1] - st["points"][0][1]) > 3]
-        self.assertEqual(len(waist), 1)
-        low = max(y for _x, y in waist[0])
-        hem = [x for x, y in waist[0] if y > low - 6]
+        def hem_width(pts):
+            low = max(y for _x, y in pts)
+            hem = [x for x, y in pts if y > low - 6]
+            return max(hem) - min(hem)
+        waist = max((polyline(st) for st in rough if st["what"] == "大きな色の塊"), key=hem_width)
         skirt = color_mask(base, SKIRT)
         xs = np.nonzero(skirt[np.nonzero(skirt.any(axis=1))[0].max() - 1])[0]
-        self.assertGreaterEqual(max(hem) - min(hem), 0.8 * (xs.max() - xs.min() + 1))
+        self.assertGreaterEqual(hem_width(waist), 0.8 * (xs.max() - xs.min() + 1))
         m = np.zeros((90, 40), bool)
         for y in range(90):
             w = 18 if y < 30 else (12 if y < 60 else 7)
