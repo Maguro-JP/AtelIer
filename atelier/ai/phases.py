@@ -3823,7 +3823,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         # 飛ばしたのではなく、確かめたうえで足す物が無かったことが分かる言い方にする（何を確かめたかは描く工程が idle で返す）
                         say(f"「{names[i]}」: " + (got.get("idle") or "描き重ねても絵は変わりませんでした")
                             + "。絵は前のまま、この工程の確かめへ進みます")
-                    s["status"] = "done"
+                    rough_stroke_count = ((got.get("numbers") or {}).get("rough") or {}).get("strokes", 0)
+                    painted = img is not None and (s["changed"] or bool(got.get("strokes") or rough_stroke_count))
+                    # 検品には進めるが、絵を変えず筆の記録も無い段を
+                    # 「描いた」とは記録しない。元の絵は残す。
+                    s["status"] = "done" if painted else "unchanged"
+                    no_image = f"{names[i]}／描く"
+                    if img is None:
+                        remaining[no_image] = [f"「{names[i]}」で描画結果を保存できませんでした"]
+                    else:
+                        remaining.pop(no_image, None)
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))
                     got_flaws = list(res["by_item"].get(item, []))
