@@ -252,17 +252,21 @@ class RoughPictureTest(unittest.TestCase):
     def test_pro_checks_the_visible_rough_before_inspecting_the_foundation(self):
         """窓と同じ Pro 経路。ラフ画の検品に土台の色絵を混ぜない。"""
         events = []
+        drawing = False
 
         class Checks(_RecChecks):
             @staticmethod
             def request(image, prompt):
-                events.append(("request", image.copy()))
+                events.append(("request" if drawing else "foundation", image.copy()))
                 return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
 
         class EndOfRough(Exception):
             pass
 
         def say(message):
+            nonlocal drawing
+            if "「ラフ画／描く」" in message:
+                drawing = True
             if "「アタリ／描く」" in message:
                 raise EndOfRough
 
@@ -277,6 +281,9 @@ class RoughPictureTest(unittest.TestCase):
         measured = [im for typ, im in events if typ == "request"]
         self.assertTrue(measured)
         self.assertTrue(all(_same(im, shown) for im in measured), "別の絵をラフ画として検品した")
+        foundation = [im for typ, im in events if typ == "foundation"]
+        self.assertEqual(len(foundation), 1)
+        self.assertFalse(_same(foundation[0], shown))
 
     def test_rough_layer_keeps_the_saved_pencil_page_at_the_line_stage(self):
         painter = _RecPainter()

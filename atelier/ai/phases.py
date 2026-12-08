@@ -1027,7 +1027,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         検品が動いて読めなかった手・足・顔は崩れとして扱う。部品が無い・例外で落ちた検品は絵を替えても読めないので、訳を返す。
         人数・頼んだ物・位置ずれ・地平線・体の形はここでは見ない。ラフ画の検品（F64）が見て、直らなければアタリへ持ち越す。
         0.1.78〜0.1.93 は土台でもこれらを見て、どれか 1 つで土台を描き直し続け、ラフ画の段から先へ進まなかった（改悪を戻した）"""
-        req = checks.request(img, st["prompt"])
+        saved = memo.get("rough_reference")
+        req = (saved[2] if saved is not None and saved[0] is img and saved[1] == st["prompt"]
+               else checks.request(img, st["prompt"]))
         kind = subject_kind(st["prompt"], req if req.get("readable") else None)
         memo["base_parts"] = (img, st["prompt"], req, None)
         if kind not in ("person", "face"):
@@ -1242,6 +1244,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             s = accepted[0]
         t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
         raw = draw_foundation(s)
+        if not only_draw and (THUMB_SHAPE or not prefer_quality):
+            # 土台を読む準備は鉛筆で描く工程の検品とは別。ここで得たタグを
+            # 手足・体の計測とアタリの一覧へ使い回す。
+            memo["rough_reference"] = (raw, st["prompt"], checks.request(raw, st["prompt"]))
+        phase_note("描く")
         t_checks = time.perf_counter()
         before_failures = len(checks.failures)   # このラフ画を測る間に、部品が無い・例外で読めなかった検品
         # 土台から抜いたラフ（構図の下敷き）に、模型がラフの画材（既定は鉛筆、頼みに画材の指定があればその画材）で 1 回だけ描き重ねる。
@@ -1380,6 +1387,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img.size != (w, h):
             img = img.resize((w, h))
         st["thumb"], st["seed_pick"] = img, s
+        if not only_draw and not prefer_quality:
+            tell_base(raw)
         seconds = {"base": round(t_checks - t_base, 1), "checks": round(checks_after_drawing, 1),
                    "frame": round(t_strokes - t_checks, 1), "strokes": round(t_end - t_strokes, 1)}
         got_d = {"image": img, "words": words, "numbers": {"thumbs": rows, "picked": s, "brush": rough_brush, "rough_seconds": seconds,
@@ -2130,8 +2139,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         bp = memo.get("base_parts")
         # 土台は骨組みや色を読むための参考。そこに物が写っていても、
         # ラフのストロークから消えた物を「描けた」に戻さない。
-        reqb = bp[2] if bp is not None and bp[0] is raw and isinstance(bp[2], dict) else {}
-        kind = subject_kind(st["prompt"], req if readable else reqb)
+        saved = memo.get("rough_reference")
+        reqb = saved[2] if saved is not None and saved[0] is raw and saved[1] == st["prompt"] else {}
+        kind = subject_kind(st["prompt"], reqb if reqb.get("readable") else req)
         if not readable:
             unread.append("頼んだ物")
         if kind != "object" or not _explicit_scene(st["prompt"]):
@@ -2705,7 +2715,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def measure(i, fresh=False):
         """工程 i の見る物を今の絵で測る。同じ絵・同じ言葉なら測り直さない（確かめる工程が項目ごとに同じ結果を読む）"""
-        img = st["layers"].get("ラフ", st.get("image")) if i == 1 else st.get("image")
+        img = st.get("rough_paper", st.get("image")) if i == 1 else st.get("image")
         got = memo["measured"].get(i)
         if not fresh and got is not None and got[0] is img and got[1] == st["prompt"] and "by_item" in got[2]:
             return got[2]
@@ -3740,7 +3750,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             resumed = False
             j, nn = plan.number()
             said_no[0] = j
-            label = plan.label(s)
+            label = "ラフ画／構図の準備" if i == 1 and kind == "draw" else plan.label(s)
             say(f"工程 {j}/{nn}「{label}」（直し {fixes} 回）: "
                 + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
             progress("drawing", left_now)
@@ -3751,8 +3761,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if i == 3 and st.get("image") is not None:
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
-                        st["layers"].setdefault("ラフ", st["image"])
-                        st["layers"]["ラフ"].save(keep / f"layer-{2 + 1:02d}-ラフ.png")
+                        if not (_explicit_scene(st["prompt"]) or prefer_quality) or "ラフ" not in st["layers"]:
+                            st["layers"]["ラフ"] = st["image"]  # 従来の線・ゴミ検品の参照を保つ
+                        paper = st.get("rough_paper", st["layers"]["ラフ"])
+                        paper.save(keep / f"layer-{2 + 1:02d}-ラフ.png")
                     if i == 4 and st.get("image") is not None:
                         # 線画のレイヤーを残す（清書の工程・線画の頼みの線の仕上げの入り口の線）。清書のレイヤーは、
                         # 清書が済むまでの間、線画の線を入れておく（清書の出口の線の見張り line_guard の比べる線）
@@ -3764,9 +3776,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         st["layers"].setdefault("線画", st["image"])   # 清書の工程の無い版の途中保存から続けたときだけ、ここで線画を残す
                         st["layers"]["清書"] = st["image"]
                     if i == 2 and not only_draw:
-                        raw = st.get("base_raw")
-                        if raw is not None and not prefer_quality:
-                            tell_base(raw)
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
                     before, img = st.get("image"), got.get("image")
@@ -3789,8 +3798,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
                     row["words"] += s["words"]
-                    if i == 1 and got.get("shown") is not None:
-                        st["layers"]["ラフ"] = got["shown"]
+                    if i == 1:
+                        st.pop("rough_paper", None)
+                        if got.get("shown") is not None:
+                            st["rough_paper"] = got["shown"]
+                            if _explicit_scene(st["prompt"]) or prefer_quality:
+                                st["layers"]["ラフ"] = got["shown"]
                     row["numbers"].update(got.get("numbers") or {})
                     if got.get("note"):
                         row["note"] = got["note"]
