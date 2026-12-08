@@ -14,7 +14,7 @@ import math
 
 # 色鉛筆の筆の値（brush.PRESETS に「色鉛筆」が無いときだけ使う。値は私の推測）
 COLOR_PENCIL = dict(hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6)
-BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "ペン", "brush": "筆", "watercolor": "筆"}
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "ペン", "gpen": "Gペン", "brush": "筆", "watercolor": "筆"}
 
 
 def brush_for(tool: str):
