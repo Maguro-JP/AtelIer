@@ -159,6 +159,22 @@ class RoughPencilTest(unittest.TestCase):
         self.assertEqual(paint.getpixel((25, 20)), a)
         self.assertEqual(paint.getpixel((60, 20)), b)
 
+    def test_figure_base_paint_keeps_small_pupils(self):
+        from PIL import ImageDraw
+        from atelier.ai import scene_strokes
+
+        reference = Image.new("RGB", (768, 1152), "#c2b4a5")
+        draw = ImageDraw.Draw(reference)
+        draw.ellipse((300, 100, 468, 315), fill=(233, 192, 161))
+        pigment = (39, 26, 37)
+        pupils = (350, 418)
+        for x in pupils:
+            draw.ellipse((x - 13, 170, x + 13, 190), fill=(250, 246, 237))
+            draw.ellipse((x - 3, 177, x + 3, 183), fill=pigment)
+        paint, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, figure=True)
+        for x in pupils:
+            self.assertLess(max(paint.getpixel((x, 180))), 90)
+
     def test_figure_detail_keeps_matching_marks_out_of_the_face(self):
         import numpy as np
         from PIL import ImageDraw
