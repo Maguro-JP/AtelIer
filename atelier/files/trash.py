@@ -15,6 +15,7 @@ import os
 import shutil
 import time
 import uuid
+from itertools import count
 from pathlib import Path
 
 
@@ -141,29 +142,51 @@ class Trash:
             m = json.loads((box / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        renamed = {}
-        for f in m["files"]:
-            src, dst = box / f["stored"], Path(f["from"])
-            if not src.exists():
-                continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists():
-                new = dst.with_name(dst.name.split(".", 1)[0] + "-戻し." + dst.name.split(".", 1)[1]) if "." in dst.name else \
-                    dst.with_name(dst.name + "-戻し")
-                renamed[str(dst)] = str(new)
-                dst = new
-            shutil.move(str(src), dst)
         from atelier.ai.finishers import record_dir
-        for r in m.get("records", []):
-            src, dst = box / r["stored"], record_dir(renamed.get(r["image"], r["image"]))
-            if src.is_dir():
-                if dst.exists():
-                    shutil.rmtree(dst, ignore_errors=True)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(src), dst)
-        m["images"] = [renamed.get(p, p) for p in m["images"]]
+
+        files = {Path(f["from"]): box / f["stored"] for f in m["files"]
+                 if os.path.lexists(box / f["stored"])}
+        records = {Path(r["image"]): box / r["stored"] for r in m.get("records", [])
+                   if (box / r["stored"]).is_dir()}
+        images = {Path(p) for p in m["images"]} | records.keys()
+
+        # 画像・付属・記録は同じ幹で戻す。どれか 1 つでも同名なら全体に同じ枝番を付ける。
+        # a.v2.png の付属は a.v2.parts.png で、a.parts.png ではない。
+        groups = {}
+        by_image = {(p.parent, p.stem) for p in images}
+        for p in files.keys() | images:
+            if p in images:
+                stem = p.stem
+            else:
+                stem = max((s for parent, s in by_image if parent == p.parent and p.name.startswith(s + ".")),
+                           key=len, default=p.stem)
+            groups.setdefault((p.parent, stem), set()).add(p)
+
+        renamed = {}
+        reserved = set(files.keys() | images)
+        for (parent, stem), paths in sorted(groups.items()):
+            reserved.difference_update(paths)
+            for attempt in count():
+                extra = "" if not attempt else "-戻し" if attempt == 1 else f"-戻し-{attempt}"
+                dests = {p: parent / (stem + extra + p.name[len(stem):]) for p in paths}
+                if all(dst not in reserved and not os.path.lexists(dst)
+                       and (p not in records or not os.path.lexists(record_dir(dst)))
+                       for p, dst in dests.items()):
+                    renamed.update(dests)
+                    reserved.update(dests.values())
+                    break
+
+        moves = [(src, renamed[p]) for p, src in files.items()]
+        moves += [(src, record_dir(renamed[p])) for p, src in records.items()]
+        for src, dst in moves:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(dst):
+                raise FileExistsError(dst)
+            _move(src, dst)
+        moved_to = {str(p): str(dst) for p, dst in renamed.items()}
+        m["images"] = [moved_to.get(p, p) for p in m["images"]]
         for it in m.get("library", []):
-            it["path"] = renamed.get(it.get("path", ""), it.get("path", ""))
+            it["path"] = moved_to.get(it.get("path", ""), it.get("path", ""))
         shutil.rmtree(box, ignore_errors=True)
         return m
 
