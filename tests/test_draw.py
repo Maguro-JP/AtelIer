@@ -870,6 +870,42 @@ class FitSizeTest(unittest.TestCase):
         self.assertLess(abs(w * h - 832 * 1216) / (832 * 1216), 0.1)
 
 
+class WindowsDrawTest(unittest.TestCase):
+    def test_exit_matches_inspection_result(self):
+        import json
+        from contextlib import ExitStack, redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+
+        from atelier.ai import engine
+        from atelier.bench import windows_draw
+        from atelier.models.first_setup import Fetcher
+        from atelier.qc import hand_check, request_check
+
+        for readable, missing, expected in ((True, [], 0), (True, ["waving"], 1), (False, [], 1)):
+            with self.subTest(readable=readable, missing=missing), TemporaryDirectory() as tmp, ExitStack() as stack:
+                output = Path(tmp)
+                stack.enter_context(patch.object(sys, "argv", ["windows_draw", tmp, "赤いボール"]))
+                stack.enter_context(patch.object(Fetcher, "run"))
+                stack.enter_context(patch.object(hand_check, "ensure_models"))
+                stack.enter_context(patch.object(request_check, "_tagger"))
+                stack.enter_context(patch.object(engine, "bf16_fast", return_value=False))
+                stack.enter_context(patch.object(engine, "total_ram_gb", return_value=16))
+                stack.enter_context(patch.object(engine, "Painter"))
+                stack.enter_context(patch.object(engine.Studio, "draw", return_value=("red ball", output / "image.png")))
+                stack.enter_context(patch.object(engine.Words, "to_prompt", return_value="red ball"))
+                stack.enter_context(patch("atelier.words.japanese_terms.leftover", return_value=[]))
+                stack.enter_context(patch.object(hand_check, "check", return_value={"readable": True, "bad": []}))
+                stack.enter_context(patch.object(hand_check, "summary", return_value="hands"))
+                stack.enter_context(patch.object(request_check, "check", return_value={"readable": readable, "missing": missing}))
+                stack.enter_context(patch.object(request_check, "summary", return_value="request"))
+                with redirect_stdout(StringIO()), self.assertRaises(SystemExit) as run:
+                    windows_draw.main()
+                self.assertEqual(run.exception.code, expected)
+                self.assertEqual(json.loads((output / "result.json").read_text("utf-8"))["passed"], expected == 0)
+                self.assertEqual(json.loads((output / "report.json").read_text("utf-8"))["ok"], expected == 0)
+
+
 class VpredModelTest(unittest.TestCase):
     """推奨の絵の模型（NoobAI XL V-Pred 1.0）の設定が札どおりに渡るか"""
 
