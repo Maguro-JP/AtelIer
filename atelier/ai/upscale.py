@@ -89,7 +89,7 @@ def _net():
             feat = self.lrelu(self.conv_up2(F.interpolate(feat, scale_factor=2, mode="nearest")))
             return self.conv_last(self.lrelu(self.conv_hr(feat)))
 
-    if not ready():
+    if not WEIGHTS.is_file():   # 軽い網のファイルでは、この網の重みを読み込めない
         fetch()
     state = torch.load(WEIGHTS, map_location="cpu", weights_only=True)
     state = state.get("params_ema", state.get("params", state))
