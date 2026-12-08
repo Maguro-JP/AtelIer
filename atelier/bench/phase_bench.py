@@ -163,8 +163,10 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
     each.mkdir(parents=True, exist_ok=True)
     based = []
     t = time.perf_counter()
+    pro_tools = os.environ.get("BENCH_PRO_TOOLS") == "1"
     got = phases.draw(painter, prompt, seed, size, keep, say=lambda m: print(f"[{way}] {m}", flush=True),
-                      checks=DrawChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"), on_base=based.append)
+                      checks=DrawChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"),
+                      on_base=based.append, prefer_quality=pro_tools)
     secs = round(time.perf_counter() - t, 1)
     rows = []
     for r in got["phases"]:
@@ -200,6 +202,7 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
         print("MEND " + json.dumps(m, ensure_ascii=False, default=str), flush=True)
     phases_without_image = [r["phase"] for r in got["phases"] if not r.get("image")]
     return {"way": way, "seconds": secs, "rows": rows, "checked": checked, "complete": complete,
+            "pro_tools": pro_tools,
             "phases_without_image": phases_without_image, "words": [w for r in got["phases"] for w in r.get("words", [])],
             "mends": mends, "left": list(got.get("left") or [])}
 

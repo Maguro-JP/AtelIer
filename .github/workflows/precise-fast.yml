@@ -13,6 +13,10 @@ on:
       prompt:
         description: 頼み（英語のタグ）
         default: "1girl, solo, standing, full body, waving, red scarf, school uniform, looking at viewer"
+      pro_tools:
+        description: Pro モードと同じ道具で描く
+        type: boolean
+        default: true
   push:
     branches: ["claude/HOTFIX-precise-**"]
     paths:
@@ -26,7 +30,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: precise-fast-${{ github.ref }}
+  group: precise-fast-${{ github.ref }}-${{ inputs.seed || 'default' }}
   cancel-in-progress: true
 jobs:
   precise-fast:
@@ -59,11 +63,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: 置き場を空ける
+        if: ${{ matrix.ways != 'handqc' || !inputs.pro_tools }}
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1; free -g; nproc
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: 部品
+        if: ${{ matrix.ways != 'handqc' || !inputs.pro_tools }}
         run: |
           # ラフ画とアタリの見せる絵は、アプリの筆の部品（PySide6 の QImage）でストロークを描く。無いと筆の絵が作れず、
           # 土台から抜いた線と下描きの絵を保存していた（f9b72da の回）
@@ -71,6 +77,7 @@ jobs:
           pip install -q torch --index-url https://download.pytorch.org/whl/cpu
           pip install -q diffusers transformers accelerate safetensors huggingface_hub pillow numpy scipy scikit-image ai-edge-litert onnxruntime PySide6
       - name: 描く工程だけを 1 回ずつ流す
+        if: ${{ matrix.ways != 'handqc' || !inputs.pro_tools }}
         env:
           QT_QPA_PLATFORM: offscreen
           LLM_HOME: ${{ runner.temp }}/llm
@@ -82,10 +89,11 @@ jobs:
           BENCH_SIZE: ${{ matrix.size }}
           BENCH_SEED: ${{ inputs.seed || '7' }}
           BENCH_WAYS: ${{ matrix.ways }}
+          BENCH_PRO_TOOLS: ${{ inputs.pro_tools && '1' || '0' }}
           BENCH_SEEDS: ${{ matrix.seeds || '1,2,3,4,5,6' }}
         run: python -u -m atelier.bench.phase_bench fast-out
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: ${{ always() && (matrix.ways != 'handqc' || !inputs.pro_tools) }}
         with:
           name: precise-fast-${{ matrix.name }}
           path: fast-out
