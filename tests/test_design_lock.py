@@ -97,6 +97,11 @@ class _RecPainter(Painter):
         return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 3))
 
 
+    def redraw(self, *args, **kwargs):
+        EVENTS.append(("redraw",))
+        raise AssertionError("Pro の工程で模型の描き直しが呼ばれました")
+
+
 class _RecChecks(base_checks(lambda _im: dict(CLEAN_HAND))):
     """検品に渡った絵を全部記録する検品（中身は全部通す偽の検品）"""
 
@@ -141,7 +146,8 @@ class DesignLockTest(unittest.TestCase):
                                   checks=_RecChecks,
                                   say=lambda m: EVENTS.append(("say", m)),
                                   on_preview=lambda im: EVENTS.append(("preview", im.copy())),
-                                  on_base=lambda im: EVENTS.append(("base", im.copy())))
+                                  on_base=lambda im: EVENTS.append(("base", im.copy())),
+                                  prefer_quality=True)
         cls.keep = keep
         cls.base = next((ev[1] for ev in EVENTS if ev[0] == "base"), None)
         cls.rows = {row["phase"]: row for row in cls.got["phases"]}
@@ -211,18 +217,10 @@ class DesignLockTest(unittest.TestCase):
 
     # -- 規則 5 -------------------------------------------------------------
     def test_rule5_generation_only_builds_the_foundation(self):
-        bad = []
-        for ev in EVENTS:
-            if ev[0] == "refine":
-                kind = _brush_of(ev[1])
-                if kind in ("pen", "gpen", "plain"):
-                    bad.append(f"refine（{kind} の言葉、強さ {ev[2]}）")
-            elif ev[0] == "paint" and ev[2] and _brush_of(ev[1]) == "plain":
-                bad.append("paint（頼みの言葉そのまま、base つき = 下塗りの生成経路）")
-        self.assertFalse(bad,
-                         "規則5: 土台作り以外の工程で生成（img2img）が使われている: " + "、".join(bad))
-        foundations = [ev for ev in EVENTS if ev[0] == "paint" and not ev[2] and _brush_of(ev[1]) == "plain"]
-        self.assertEqual(len(foundations), 1, "土台作り（ゼロからの生成）は 1 回だけのはず")
+        calls = [ev for ev in EVENTS if ev[0] in ("paint", "refine", "redraw")]
+        self.assertEqual(len(calls), 1, calls)
+        method, prompt, has_base, _strength = calls[0]
+        self.assertEqual((method, prompt, has_base), ("paint", PROMPT, False))
 
     # -- 規則 6 -------------------------------------------------------------
     def test_rule6_qc_measures_what_the_phase_drew(self):
