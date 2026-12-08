@@ -57,6 +57,63 @@ class TrashPartialMoveTest(unittest.TestCase):
         root = self.trash.root
         return [b.name for b in root.iterdir() if not (b / "manifest.json").exists()] if root.is_dir() else []
 
+    def test_restore_does_not_overwrite_an_earlier_restore(self):
+        original = self._image("a")
+        key = self.trash.put([str(original)])
+        original.write_bytes(b"new image")
+        earlier = original.with_name("a-戻し.png")
+        earlier.write_bytes(b"earlier image")
+        result = self.trash.restore(key)
+        self.assertEqual(earlier.read_bytes(), b"earlier image")
+        self.assertEqual(original.read_bytes(), b"new image")
+        self.assertEqual(result["images"], [str(original.with_name("a-戻し-2.png"))])
+
+    def test_restore_skips_both_occupied_names_and_keeps_the_bundle(self):
+        from atelier.ai.finishers import record_dir
+
+        original = self._image("scene.v2")
+        notes = original.with_name("scene.v2.parts.png")
+        notes.write_bytes(b"saved parts")
+        records = record_dir(original)
+        records.mkdir(parents=True)
+        (records / "check.json").write_bytes(b"saved check")
+        key = self.trash.put([str(original)], [{"path": str(original)}])
+
+        original.write_bytes(b"new image")
+        occupied = original.with_name("scene.v2-戻し.png")
+        occupied.write_bytes(b"earlier restore")
+        occupied_notes = occupied.with_name("scene.v2-戻し.parts.png")
+        occupied_notes.write_bytes(b"earlier parts")
+        result = self.trash.restore(key)
+
+        self.assertEqual(occupied.read_bytes(), b"earlier restore")
+        self.assertEqual(occupied_notes.read_bytes(), b"earlier parts")
+        restored = original.with_name("scene.v2-戻し-2.png")
+        self.assertEqual(result["images"], [str(restored)])
+        self.assertEqual(result["library"][0]["path"], str(restored))
+        self.assertEqual(original.read_bytes(), b"new image")
+        self.assertEqual(restored.read_bytes(), b"scene.v2-png")
+        self.assertEqual(restored.with_suffix(".json").read_bytes(), b"scene.v2-json")
+        self.assertEqual(restored.with_name("scene.v2-戻し-2.parts.png").read_bytes(), b"saved parts")
+        self.assertEqual((record_dir(restored) / "check.json").read_bytes(), b"saved check")
+
+    def test_restore_does_not_discard_a_record_when_only_the_record_conflicts(self):
+        from atelier.ai.finishers import record_dir
+
+        original = self._image("a")
+        records = record_dir(original)
+        records.mkdir(parents=True)
+        (records / "check.json").write_bytes(b"saved check")
+        key = self.trash.put([str(original)])
+        records.mkdir()
+        (records / "check.json").write_bytes(b"new check")
+
+        result = self.trash.restore(key)
+        restored = original.with_name("a-戻し.png")
+        self.assertEqual((records / "check.json").read_bytes(), b"new check")
+        self.assertEqual(result["images"], [str(restored)])
+        self.assertEqual((record_dir(restored) / "check.json").read_bytes(), b"saved check")
+
     def test_locked_second_image_keeps_first_in_place(self):
         a, b = self._image("a"), self._image("b")
         with _locked("b.png"), self.assertRaises(PermissionError):
