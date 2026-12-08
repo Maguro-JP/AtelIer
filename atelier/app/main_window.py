@@ -274,6 +274,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
         self.way_pick.currentIndexChanged.connect(self._pick_way)
+        self.way_pick.activated.connect(self.way_tour)   # 利用者が選んだときだけ、その描き方の案内を出す（tour.py）
         # 描くボタンの帯に並べると、狭い欄で描くボタンが幅 0 に潰れたので、帯のすぐ上の 1 行に置く
         way_row = QHBoxLayout()
         way_row.setSpacing(4)
@@ -895,6 +896,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.trash = Trash(HOME / "trash" if studio is None else Path(self.studio.out) / ".trash")
         # 0.5.19 までの版が書いた赤ペンの直しだけの絵を、履歴・ライブラリーから外してごみ箱へ移す（開いたあと裏で 1 度だけ）
         from PySide6.QtCore import QTimer
+        import time as _time
+        self.opened_at = _time.time()   # これより後に書かれた直しの絵は今の回の物（置く前の絵）なので、片付けで動かさない
         QTimer.singleShot(0, self, self.sweep_old_redpen)   # 窓に結ぶ（先に閉じて消えた窓では呼ばない）
         QTimer.singleShot(0, self, self.sweep_phase_interim)   # 前の版が溜めたPro モードの途中の絵を、1 回だけ聞いてごみ箱へ
         if studio is None:
@@ -1088,7 +1091,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         QTimer.singleShot(5000, self.scheduler.tick)   # 閉じていた間に過ぎた予約は、開いて落ち着いてから 1 回だけ行う
         self._ribbon_toggle.addAction(self.ribbon_bar.toggleViewAction())
         self._bars_menu.addAction(self.bottom_bar.toggleViewAction())
-        for name, tb in (("下の帯", self.bottom_bar), ("道具の設定の帯", self.options)):
+        for name, tb in (("リボン", self.ribbon_bar), ("下の帯", self.bottom_bar), ("道具の設定の帯", self.options)):
             sub = self._where.addMenu(name)
             for label, area in (("上", Qt.TopToolBarArea), ("下", Qt.BottomToolBarArea)):
                 sub.addAction(QAction(label, self, triggered=lambda _=False, tb=tb, area=area: self.place_bar(tb, area)))

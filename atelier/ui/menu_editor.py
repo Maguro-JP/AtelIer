@@ -245,9 +245,7 @@ class Bars:
 
     def set_locked(self, on: bool, save: bool = True):
         """帯を固定する。固定するとドラッグで動かない（うっかり動かして並びが崩れるのを防ぐ）"""
-        for bar in self.w.findChildren(QToolBar):
-            if bar.objectName() == "ribbonbar":
-                continue
+        for bar in self.w.findChildren(QToolBar):   # リボンの帯も含める（前は飛ばし、固定を外してもリボンだけ動かなかった）
             bar.setMovable(not on)
         ribbon = getattr(self.w, "ribbon", None)
         if ribbon is not None:

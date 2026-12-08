@@ -1,6 +1,6 @@
 """土台（頼みの言葉そのままの一発の絵）は 1 回だけ描く。手・足・顔が崩れていたら知らせて、描き直さずに先へ進む。
 
-種を替えて土台を描き直す輪は、崩れの減らない頼みで土台とサムネイルを何枚も描き、本物の模型で 1 枚を 42 分から
+種を替えて土台を描き直す輪は、崩れの減らない頼みで土台とラフ画を何枚も描き、本物の模型で 1 枚を 42 分から
 208〜284 分に延ばした（docs/knowledge/tech/pro-time-restore.md）。土台の崩れはアタリで確かめる物に入れて囲みで直しにいき、
 直りきらなければ残った崩れとして未完成で出す。偽の描き手は種ごとに違う絵を描き、偽の検品は「どの種で描いた土台か」で
 手の崩れを決める（本物の検品と同じく、同じ絵には同じ答えを返す）"""
@@ -84,7 +84,7 @@ class BrokenBaseTest(unittest.TestCase):
 
     def test_unasked_thing_drawn_every_time_is_counted_and_still_moves_on(self):
         """種を替えても描かれ続ける頼んでいない物は、通したことにせず崩れとして数え続ける。
-        土台では手・足・顔だけを見て（#106）、頼んだ物はサムネイル以降の検品が数える。先へ進めるのは
+        土台では手・足・顔だけを見て（#106）、頼んだ物はラフ画以降の検品が数える。先へ進めるのは
         数え落としではなく、各段の見張りが「減らなくなったら一番良い物で進む」役目。
         前は 2 枚続けて描かれた物を通し、その回の全工程と最終の確かめでも数えなくなっていた（検品のすり抜け）"""
         painter = SeedPainter()
@@ -108,6 +108,8 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertIn("頼んでいない: skirt", got["base"]["flaws"])
         self.assertTrue(any("頼んでいない: skirt" in f for f in got["left"]), got["left"])
         self.assertFalse([x for x in said if "として通します" in x], said)
+        self.assertFalse(any(step.get("kind") == "mend" and "頼んでいない: skirt" in step.get("flaws", [])
+                             for step in got["plan"]))
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt"], "judged": False}), ["頼んでいない: skirt"])
         self.assertEqual(phases._extra({"readable": True, "extra": ["skirt", "bag"]}), ["頼んでいない: skirt", "頼んでいない: bag"])
 
@@ -183,11 +185,11 @@ class BrokenBaseTest(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_broken_thumbnail_is_not_redrawn(self):
-        """崩れの残った土台から抜いたサムネイルも描き直さない。崩れはアタリで確かめる物に入れて、アタリで直しにいく"""
+        """崩れの残った土台から抜いたラフ画も描き直さない。崩れはアタリで確かめる物に入れて、アタリで直しにいく"""
         painter = tp.Painter()
         _got, said = self.draw(painter, tp.hand_only_checks(bad_times=2))
         self.assertEqual([x[1] for x in scratch_paints(painter)], [SEED], painter.log)
-        self.assertFalse([s for s in said if "サムネイルを描き直します" in s or "土台を描き直しています" in s], said)
+        self.assertFalse([s for s in said if "ラフ画を描き直します" in s or "土台を描き直しています" in s], said)
         self.assertTrue(any("アタリで確かめる物に入れて" in s for s in said), said)
 
 

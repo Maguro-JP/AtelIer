@@ -166,10 +166,13 @@ class WindowOpsTest(unittest.TestCase):
         self.assertIn("分かりませんでした", lines[0])
 
     def test_fix_keeps_words(self):
-        """直す頼みは、描くワードの欄を書き換えない（前は欄を指示で上書きし、終わると空にした）"""
+        """直す頼みは、描くワードの欄を書き換えない（前は欄を指示で上書きし、終わると空にした）。
+        直すのは囲みの中だけなので、選択で囲んでから頼む（囲みが無いときは test_chat_inside_enclosure が見る）"""
+        from PySide6.QtCore import QRect
         w = self.w
         got = []
         w._draw_now = lambda text: got.append((text, w.mode.currentIndex()))
+        w.canvas.set_selection(QRect(0, 0, 10, 10))
         w.chat_send("右手を下げて")
         self._settle()
         self.assertEqual(got, [("右手を下げて", 2)])

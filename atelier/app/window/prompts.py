@@ -9,7 +9,9 @@ class PromptsMixin:
     """描く言葉と禁止の言葉の履歴・お気に入り・候補（Window が継承する）"""
 
     PROMPT_KEY, FAV_KEY, PROMPT_MAX = "prompts/history", "prompts/favorites", 20
-    EXAMPLES = ("赤いマフラーの女の子", "鎧の騎士 全身", "猫耳の少女 笑顔", "夕暮れの街", "レイヤーを足して")
+    # 描くワードの欄の例は、描画の模型へ渡す絵の言葉だけにする。操作の頼みはチャットで受ける物で、
+    # 例に操作の言葉を並べると、押して「描く」を押しても絵は描かれずに操作が行われた（tests/test_draw_word_examples.py）
+    EXAMPLES = ("赤いマフラーの女の子", "鎧の騎士 全身", "猫耳の少女 笑顔", "夕暮れの街")
 
     def _list(self, key: str) -> list[str]:
         saved = self.settings.store.value(key, []) or []
@@ -228,6 +230,15 @@ class PromptsMixin:
         avoid = list(self.ai_panel.taste()["avoid"])
         avoid += [a for a in self.ai_panel.avoid_words() if a not in avoid]   # 模型の決まりと「〜なし」には engine が足す
         painter.avoid = ", ".join(avoid)
+
+    def _avoid_in_english(self, say):
+        """描く前に、禁止ワード（painter.avoid）の日本語を英語にし、訳せない語を知らせる（Studio.avoid_in_english）。
+        AI の欄は表で一部しか読めない語を書いたまま渡すので、Studio を通らずに painter を使う経路（加工・綺麗にする・広げる・ロゴ）は、
+        描く前にここを呼ぶ。呼ばないと、前は届いていた語（大きな帽子の hat）まで english_only で黙って落ちた。
+        言葉の模型を使うことがあるので、裏の糸で描く経路は裏の糸の中で呼ぶ"""
+        fn = getattr(getattr(self, "studio", None), "avoid_in_english", None)
+        if callable(fn):
+            fn(say)
 
     def draw_again(self):
         """前と同じ頼みを、別の種で描き直す"""

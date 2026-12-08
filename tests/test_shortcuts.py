@@ -18,6 +18,7 @@ from PIL import Image, ImageChops, ImageDraw  # noqa: E402
 
 from atelier.ai.engine import Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests import model_parts  # noqa: E402
 
 # 模型を使わず、本物の加工で画素が変わるはずの物
 PIXEL_CHANGES = ("fin:clean", "fin:denoise", "fin:ink", "fin:air_holy", "fin:air_komorebi", "fin:air_haze", "fin:mat_metal", "fin:mat_gem",
@@ -30,6 +31,10 @@ MODEL_ITEMS = ("fin:refine", "app:chibi", "grow:lr", "grow:tb", "grow:all", "fin
 COMBOS = ("combo:tidy", "combo:tidy_color")
 # 整える・指定した箇所の周辺を整える・ディテール追加（模型を使わない。周辺は囲みが無いと理由を出す）
 KEEPERS = ("fin:face", "fin:around")
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 def app():

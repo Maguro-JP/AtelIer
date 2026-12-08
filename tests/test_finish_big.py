@@ -133,7 +133,9 @@ class GuardTest(unittest.TestCase):
                 src = Image.new("RGB", size, "gray")
                 self.assertEqual(finishers.scores(src, src)["ssim"], expected)
 
-    def test_chain_skips_the_output_of_a_rejected_upscale(self):
+    def test_chain_keeps_the_requested_size_when_the_upscale_fails_the_check(self):
+        # 検品で利用者の指示を止めない。拡大の模型の絵が崩れても、1 つだけ掛けたときと同じく元の絵を頼んだ大きさに
+        # 拡大した絵で次の工程へ進み、検品の結果は知らせに書く
         from atelier.ai import finishers
 
         src = Image.new("RGB", (96, 96), (226, 184, 160))
@@ -147,11 +149,16 @@ class GuardTest(unittest.TestCase):
             lambda image: image.point(lambda value: value + 5), group="style",
         )
         with patch.dict(finishers.REGISTRY, {enlarge.name: enlarge, tint.name: tint}):
+            alone = finishers.run(enlarge.name, src)
             got = finishers.run_chain([enlarge.name, tint.name], src)
+            note = finishers.chain_note()
 
         self.assertTrue(finishers.LAST_CHAIN[0]["rejected"])
-        self.assertEqual(got.size, src.size)
-        self.assertEqual(got.getpixel((10, 10)), (231, 189, 165))
+        self.assertIn("拡大", note)
+        self.assertEqual(got.size, (192, 192))
+        self.assertEqual(alone.size, got.size)
+        want = alone.point(lambda value: value + 5)   # 次の工程は、拡大した大きさの絵に掛かる
+        self.assertIsNone(ImageChops.difference(want, got).getbbox())
 
     def test_chain_finds_the_face_in_the_restyled_image(self):
         from atelier.ai import finishers

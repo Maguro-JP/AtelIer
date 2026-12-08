@@ -12,7 +12,7 @@ BG_DIFF = 30          # 四隅の色からこれだけ離れた画素を人物�
 BALANCE_MOST = 0.6    # 重心が足の幅の中心から、足の幅のこの割合より外れたら「立てない」とする
 HEADS = (2.0, 9.5)    # 等身の範囲。外れたら体の比が崩れている
 EYE_TILT = 0.25       # 左右の目の高さの差が、目の間の幅のこの割合を超えたら崩れ
-WEIGHT_MOST = 0.35    # サムネイルの画面の重さ（暗い塊）の重心が、真ん中から幅のこの割合より外れたら釣り合いが悪い
+WEIGHT_MOST = 0.35    # ラフ画の画面の重さ（暗い塊）の重心が、真ん中から幅のこの割合より外れたら釣り合いが悪い
 LINE_GAP_MOST = 0.75  # 人物の外の輪郭のうち、線の無い所の割合がこれを超えたら輪郭が途切れている
 LINE_CONTRAST_LEAST = 40   # 線の強弱で暗くする画素は、紙（明るさの 90 パーセント点）よりこれ以上暗い物だけ（私の推測）
 LINE_PIECE_LEAST = 12     # 線の強弱で暗くする塊の最小の画素数。これより小さい点は紙の目やハッチングの粒で、太らせると破線になる（私の推測）
@@ -131,8 +131,25 @@ def parts(image):
         return None
 
 
+def parts_known(image):
+    """部位分けの番号の配列を、同じ絵をもう読んだときだけ返す（模型は呼ばない）。読んでいなければ None。
+    部位分けの部品が無い（ImportError）・絵が読めない（OSError、ValueError）ときは黙って None にする。ほかの例外は None にしたうえで
+    記録に残す（全部を黙って捨てると、覚えの鍵の作り方を変えたときの間違いまで「読んでいない」に見え、アタリが前の線のまま進む訳が分からなかった）"""
+    try:
+        from atelier.ai import face_features as facefeat
+        if facefeat._key(image) not in facefeat._SEG:
+            return None
+        return facefeat.seg(image)
+    except (ImportError, OSError, ValueError):
+        return None
+    except Exception:   # noqa: BLE001  描く流れは止めない。訳は記録に残す
+        import logging
+        logging.getLogger(__name__).warning("覚えた部位分けを読めませんでした", exc_info=True)
+        return None
+
+
 def thumb_weight(image) -> dict:
-    """サムネイルの画面の重さ: 64 画素に縮め、暗い塊の重心が真ん中からどれだけ外れているか（幅・高さの割合）"""
+    """ラフ画の画面の重さ: 64 画素に縮め、暗い塊の重心が真ん中からどれだけ外れているか（幅・高さの割合）"""
     import numpy as np
     from PIL import Image
     small = image.convert("L").resize((64, max(8, int(64 * image.height / image.width))), Image.BOX)
@@ -2823,7 +2840,8 @@ def vanishing(image) -> dict:
         y = (math.cos(a1) * r2 - math.cos(a2) * r1) / det
         point = (round(float(x), 1), round(float(y), 1))
     box = _lines_box(image, dg[:2])
-    return {"readable": True, "angle": round(float(angle), 1), "point": point, "box": box}
+    return {"readable": True, "angle": round(float(angle), 1), "point": point, "box": box,
+            "lines": [(float(t1), float(r1)), (float(t2), float(r2))]}   # 2 本の線（法線の角度(度), 距離）。アタリのパースの線に使う
 
 
 EYE_COLOR_MOST = 60.0   # 左右の目の色の差（RGB の距離）がこれを超えたら、左右の目の色が違う（固定の見本で決める。私の推測）
@@ -2962,13 +2980,18 @@ def smooth_streaks(image, boxes):
     return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed
 
 
+LEG_LINE_SOFT = 1.5    # 脚の輪郭の線を引くとき、部位分けの 2 値の境をぼかす幅（画素）。ぼかした境の真ん中をなぞると階段が消える（私の推測）
+LEG_LINE_HALF = 0.22   # ぼかした境の値が 0.5 からこの幅の内を線にする（幅 2 画素ほど、両側へなだらかに薄くなる。私の推測）
+
+
 def outline_legs(image, boxes, parts_arr=None):
-    """透けた脚の直し: 脚と背景の境（picture_flaws.see_through が見る縁）の画素だけを暗くして、背景に溶けた輪郭を戻す。
+    """透けた脚の直し（線を強調する画風のときだけ使う）: 脚と背景の境に、滑らかな暗い線を戻す。
     透けは「縁に輪郭線が無く、脚の色が背景に近い」ことが原因なので、境に暗い線を戻せば検品の物差し（縁の暗さ）で直る。
     模型で脚を描き直すと仕上げの絵の形を崩すので、純粋な操作にする（目の色・端の筋と同じ型）。
-    色は割合で暗くするので色味は残る。脚の内側にもう 1 画素だけ弱く広げて、線が細切れにならないようにする。
-    枠の外と、脚と背景の境でない所は 1 画素も変えない。部位分けが読めなければ何もしない。
-    返すのは (絵, 変えた画素の数)"""
+    前は部位分けの 2 値の縁の 1 画素をそのまま暗くしていたので、斜めの縁が階段（ジャギー）の黒い線になり、奇麗な絵を壊した
+    （帳簿 B-147）。今は 2 値の境をぼかしてから、その真ん中をなぞる線の濃さを画素ごとに決める（縁の画素は中間の濃さになる）。
+    色は割合で暗くするので色味は残る。枠の外と、脚と背景の境から離れた所と、脚・背景でない部位は 1 画素も変えない。
+    部位分けが読めなければ何もしない。返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
     from scipy import ndimage
@@ -2985,15 +3008,15 @@ def outline_legs(image, boxes, parts_arr=None):
     leg = np.isin(p, pf.LEGS)
     bg = p == pf.BACKGROUND
     edge = leg & ~ndimage.binary_erosion(leg) & ndimage.binary_dilation(bg)   # 検品と同じ縁の作り方
-    halo = (leg & ndimage.binary_dilation(edge)) & ~edge   # 輪郭の脚側の隣。弱く暗くして線をつなぐ
+    near = ndimage.binary_dilation(edge, iterations=3) & (leg | bg)   # 線が乗ってよい所: 脚と背景の境の近くの、脚か背景の画素
     in_box = np.zeros((h, w), bool)
     for box in boxes:
         x0, y0, x1, y1 = (int(round(v)) for v in box[:4])
         in_box[max(0, y0):min(h, y1), max(0, x0):min(w, x1)] = True
-    out = a.copy()
-    core = edge & in_box
-    side = halo & in_box
-    out[core] = np.clip(out[core] * 0.42 - 6, 0, 255)
-    out[side] = np.clip(out[side] * 0.7, 0, 255)
+    soft = ndimage.gaussian_filter(leg.astype(np.float32), LEG_LINE_SOFT)
+    ink = np.clip(1.0 - np.abs(soft - 0.5) / LEG_LINE_HALF, 0.0, 1.0)
+    ink = np.where(near & in_box, ink, 0.0)[..., None]
+    out = a * (1.0 - 0.58 * ink) - 6.0 * ink
+    out = np.clip(out, 0, 255)
     changed = int((np.abs(out.round() - a).max(2) >= 1).sum())
     return Image.fromarray(np.clip(out.round(), 0, 255).astype(np.uint8)), changed

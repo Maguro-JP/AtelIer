@@ -1,7 +1,7 @@
 """1 回で描く形と工程に分けて描く形（atelier/ai/phases.py）を、本物の模型・同じ頼み・同じ種で比べる。Actions の phase-bench で動かす。
 
 どちらの絵も、最後に同じ検品（手・足・顔、体、頼んだ物）に通して崩れの数を数え、かかった秒を残す。
-工程に分けた回は、工程ごとの絵（phases/s<種>/01-サムネイル.png 〜 仕上げ.png）と、工程ごとの見る物・判定の数字・
+工程に分けた回は、工程ごとの絵（phases/s<種>/01-ラフ画.png 〜 仕上げ.png）と、工程ごとの見る物・判定の数字・
 秒・常駐のメモリ（MB）・戻った回数を bench.json と phases.json に残す（Actions の artifact で見る）。
 
   python -m atelier.bench.phase_bench 出力の置き場
@@ -99,6 +99,16 @@ class NoChecks:
         return {"readable": False}
 
 
+class DrawChecks(NoChecks):
+    """測る台の draws 用。検品はしないが、体の点（骨組み）だけは本物で読む。ラフ画とアタリの目印は土台の体の点から人物の骨組みを
+    作るので、体の点も「読めない」にすると、本物の模型の回のラフ画とアタリが必ず主役の塊の目印になり、利用者が見る絵と違う道を測った"""
+
+    @staticmethod
+    def points(image):
+        from atelier.ai import phases
+        return phases.Checks.points(image)
+
+
 class CleanChecks(NoChecks):
     """重い検品（頼んだ物・体・手足顔）を「崩れ無し」で通す（BENCH_WAYS=pixels 用）。体の点（骨組み）だけは本物で読む
     （目の光・顔の反転・影の顔よけが体の点を使う）。画素を数える検品（線、ゴミ、色、影、縮めて見るなど）と、
@@ -140,7 +150,7 @@ def picture_numbers(image) -> dict:
     dark = lum < 128
     _lab, n = ndimage.label(dark, structure=np.ones((3, 3), bool))
     return {"sat": t["sat"], "lum": t["lum"], "paper": round(float(np.percentile(lum, 90)), 1), "gap": ln.get("gap"),
-            "max_gap": ln.get("max_gap"), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
+            "max_gap": ln.get("max_gap"), "ink_share": float(dark.mean()), "pieces": int(n), "piece_len": round(float(dark.sum()) / max(int(n), 1), 1)}
 
 
 def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draws") -> dict:
@@ -153,8 +163,10 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
     each.mkdir(parents=True, exist_ok=True)
     based = []
     t = time.perf_counter()
+    pro_tools = os.environ.get("BENCH_PRO_TOOLS") == "1"
     got = phases.draw(painter, prompt, seed, size, keep, say=lambda m: print(f"[{way}] {m}", flush=True),
-                      checks=NoChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"), on_base=based.append)
+                      checks=DrawChecks if way == "draws" else CleanChecks, only_draw=(way == "draws"),
+                      on_base=based.append, prefer_quality=pro_tools)
     secs = round(time.perf_counter() - t, 1)
     rows = []
     for r in got["phases"]:
@@ -162,22 +174,36 @@ def run_draws(out: Path, painter, prompt: str, seed: int, size, way: str = "draw
             continue
         img = Image.open(r["image"]).convert("RGB")
         shutil.copy(r["image"], each / Path(r["image"]).name)
-        made = {k: v for k, v in (r.get("numbers") or {}).items() if isinstance(v, (int, float, str))}   # 描く工程が残した数字（線の埋もれ・太りなど）
-        rows.append({"phase": r["phase"], "seconds": r["seconds"], "file": Path(r["image"]).name, **picture_numbers(img), "made": made})
+        nums = r.get("numbers") or {}
+        made = {k: v for k, v in nums.items() if isinstance(v, (int, float, str))}   # 描く工程が残した数字（線の埋もれ・太りなど）
+        # ラフ画とアタリのストロークの記録（線の本数・線の種類・目印の種類・見せる絵が筆の絵か）と、ラフ画の秒の内訳。
+        # 保存した工程の絵（file）は、利用者に見せる絵（display）がある工程ではその絵
+        sketch = {k: nums[k] for k in ("rough", "rough_seconds") if k in nums}
+        if isinstance(nums.get("atari"), dict) and "strokes" in nums["atari"]:
+            sketch["atari"] = nums["atari"]["strokes"]
+        rows.append({"phase": r["phase"], "seconds": r["seconds"], "file": Path(r["image"]).name, **picture_numbers(img), "made": made,
+                     "changed": bool(r.get("changed")),
+                     **({"sketch": sketch} if sketch else {})})
     got["image"].save(each / "final.png")
-    rows.append({"phase": "最後の絵", "seconds": secs, "file": "final.png", **picture_numbers(got["image"])})
+    checked = way != "draws" and bool(got.get("checked"))
+    complete = checked and bool(got.get("complete"))
+    last_name = "最後の絵" if complete else "最後に保存した絵（未完成）" if checked else "最後に保存した絵（完成未確認）"
+    rows.append({"phase": last_name, "seconds": secs, "file": "final.png", **picture_numbers(got["image"])})
     t = time.perf_counter()
     one = based[0] if based else painter.paint(prompt, seed, size=size)   # 土台は 1 回描きと同じ呼び方（同じ言葉・種・大きさ）で描いた絵
     one.save(each / "one.png")
     rows.append({"phase": "1 回描き（AI モードの初めの 1 枚）", "seconds": round(time.perf_counter() - t, 1), "file": "one.png",
                  "same_as_base": bool(based), **picture_numbers(one)})
     for r in rows:
-        print("DRAWS " + json.dumps(r, ensure_ascii=False), flush=True)
+        print("DRAWS " + json.dumps(r, ensure_ascii=False, default=str), flush=True)
     mends = [{"phase": r["phase"], "item": m.get("item"), "mend": m.get("mend"), "changed": m.get("changed")}
              for r in got["history"] for m in r.get("mends", [])]
     for m in mends:
         print("MEND " + json.dumps(m, ensure_ascii=False, default=str), flush=True)
-    return {"way": way, "seconds": secs, "rows": rows, "words": [w for r in got["phases"] for w in r.get("words", [])],
+    phases_without_image = [r["phase"] for r in got["phases"] if not r.get("image")]
+    return {"way": way, "seconds": secs, "rows": rows, "checked": checked, "complete": complete,
+            "pro_tools": pro_tools,
+            "phases_without_image": phases_without_image, "words": [w for r in got["phases"] for w in r.get("words", [])],
             "mends": mends, "left": list(got.get("left") or [])}
 
 
@@ -261,8 +287,8 @@ def is_check_sample(stem: str) -> bool:
     return bool(m and int(m.group(1)) % 2 == 1)
 
 
-HANDQC_BEFORE = ("v3", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
-HANDQC_AFTER = ("v4", "shade")    # 比べる後の決まり   # 手の検品の固定の見本（絵と、目で見た判定）
+HANDQC_BEFORE = ("v4", "shade")   # 比べる前の決まり（今の main）。直すたびに、ひとつ前の決まりにする
+HANDQC_AFTER = ("v2", "shade")    # 比べる後の決まり（v3・v4 の緩めを外して v2 に戻した）   # 手の検品の固定の見本（絵と、目で見た判定）
 
 
 def run_handqc(out: Path, painter, prompt: str, seeds, size) -> dict:
@@ -364,6 +390,31 @@ def run_handgen(out: Path, painter, kind: str, seeds, size) -> dict:
     return {"way": "handgen", "prompt": prompt, "rows": rows}
 
 
+def shown_log(t0: float):
+    """窓（atelier/app/window/results_and_progress.py の show_preview）へ渡る絵を、届いた時刻と工程の名前で残す。
+    土台の絵（BASE_TAG）と、線画より前の工程の絵（NO_PREVIEW）は窓が出さないので、出た物とは数えない"""
+    from atelier.ai.phases import BASE_TAG, NO_PREVIEW, PHASE_TAG
+    rows = []
+
+    def on_preview(img):
+        info = getattr(img, "info", {}) or {}
+        tag = info.get(PHASE_TAG)
+        row = {"s": round(time.perf_counter() - t0, 1), "phase": (tag or {}).get("phase") if tag is not None else None,
+               "seen": BASE_TAG not in info and (tag is None or (tag or {}).get("phase") not in NO_PREVIEW)}
+        rows.append(row)
+        if tag is not None:
+            print("SHOWN " + json.dumps(row, ensure_ascii=False), flush=True)
+    return on_preview, rows
+
+
+def shown_summary(rows: list) -> dict:
+    """窓に出た工程の絵の並び、途中の絵の数、初めて窓に何かが出るまでの分"""
+    seen = [r for r in rows if r["seen"]]
+    return {"phases": [r["phase"] for r in seen if r["phase"] is not None],
+            "previews": sum(1 for r in seen if r["phase"] is None),
+            "first_minutes": round(seen[0]["s"] / 60, 1) if seen else None}
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -385,8 +436,8 @@ def run(out: Path):
                # 体の検品（sanity）が使う人の枠と部位分け。取っていなかったので、precise-real の体の検品がいつも
                # 「人の数: Can't load image processor」で読めず、仕上げが「検品できませんでした」で落ちた（run 46198115578）
                lambda: qcparts.fetch(only=["person", "parts"]))
-    if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを、画素の検品の組のときに取る
-        fetches = fetches[:1] if "pixels" in ways else ()
+    if set(ways) <= {"draws", "pixels"}:   # 速い確かめは重い検品をしない。体の点の部品だけを取る（ラフ画とアタリの骨組みと画素の検品が使う）
+        fetches = fetches[:1]
     elif all(w_.startswith("handgen-") for w_ in ways):   # 見本を増やす組は、体の点と手・足の模型だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
     elif set(ways) <= {"handqc"}:   # 手の検品の組は、体の点・タグ・手と足の模型を取る（体の検品も掛けるのでタグも要る）
@@ -417,13 +468,16 @@ def run(out: Path):
             continue
         if way in ("draws", "pixels"):
             result["runs"].append(run_draws(out, painter, prompt, seed, (w, h), way))
-            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
             continue
         studio = Studio(Words(), painter, out / way)
         studio.way = way
         t = time.perf_counter()
         said = []
-        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h))
+        # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
+        on_preview, shown = shown_log(t)
+        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h),
+                                 on_preview=on_preview)
         secs = round(time.perf_counter() - t, 1)
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
@@ -449,7 +503,8 @@ def run(out: Path):
                               "total": sum(1 for r in (studio.last_phases or []) if r.get("image")),
                               "carried": sum(1 for x in said if "残った崩れとして次の工程へ進みます" in str(x)),
                               "fixes": sum(1 for x in said if "囲みの中だけを直しています" in str(x)),
-                              "asked": bool(getattr(studio, "last_asked", None)), "minutes": round(secs / 60, 1)}
+                              "asked": bool(getattr(studio, "last_asked", None)), "minutes": round(secs / 60, 1),
+                              "shown": shown_summary(shown)}
             print("SUMMARY " + json.dumps(row["summary"], ensure_ascii=False), flush=True)
         result["runs"].append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "said"}, ensure_ascii=False), flush=True)

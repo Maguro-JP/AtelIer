@@ -1,9 +1,12 @@
-"""透けた脚（脚の輪郭が背景に溶けている）を、脚と背景の境に輪郭を戻して直す。
+"""透けた脚（脚の輪郭が背景に溶けている）の直し方を見る。
 
 前は直す手が無く（phases.REPORT_ONLY）、見つけても「知らせて残します」で残った崩れになり、
 その描画は完成にならなかった。検品には必ず効く直しを用意する、という利用者の決まりに反していた。
-直しは模型で脚を描き直さず、部位分けの脚と背景の境の画素だけを暗くして輪郭を戻す純粋な操作にする
-（目の色・端の筋と同じ型）。枠の外は 1 画素も変えない。
+直し方は頼みの画風で分ける（帳簿 B-147）。
+- 線を強調する画風の頼みでは、模型で脚を描き直さず、部位分けをぼかした境をなぞって滑らかな輪郭線を戻す
+  純粋な操作（phase_tools.outline_legs）にする。枠の外は 1 画素も変えない。
+- 線を強調しない画風の頼みでは、輪郭線を描き足さず（outline_legs は使わない）、透けた所の囲みの中を
+  描き直す（mask boxes）。線は下絵で、塗りの絵に黒い線を描き足すと絵を壊したため。
 直しが尽きたら（部位分けが読めない等で直しが絵を変えられないとき）、工程は止まらずに
 一番良い候補のまま最後まで進むことも確かめる。
 """
@@ -118,14 +121,14 @@ _THUMB = mock.patch.object(phases, "THUMB_SHAPE", False)
 
 
 def setUpModule():
-    _THUMB.start()   # サムネイルの土台の形の試験は他所で見る。ここでは仕上げの直しだけを見る
+    _THUMB.start()   # ラフ画の土台の形の試験は他所で見る。ここでは仕上げの直しだけを見る
 
 
 def tearDownModule():
     _THUMB.stop()
 
 
-def run_flow(ghost=True):
+def run_flow(ghost=True, prompt="1girl, red scarf"):
     class P(ScenePainter):
         pass
     P.scene = staticmethod(lambda size: scene(size, ghost=ghost)[0])
@@ -133,23 +136,34 @@ def run_flow(ghost=True):
     with tempfile.TemporaryDirectory() as d, \
             mock.patch.object(pt, "lines", return_value={"readable": True, "gap": 0.0}), \
             mock.patch.object(pt, "parts", side_effect=lambda image: scene(image.size, ghost=ghost)[1]):
-        got = phases.draw(P(), "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+        got = phases.draw(P(), prompt, 5, (64, 96), Path(d) / "k",
                           say=lambda m: None, checks=make_checks())
     return got
 
 
 class SeeThroughFlowTest(unittest.TestCase):
     def test_see_through_is_mended_and_flow_completes(self):
-        got = run_flow()
+        # 輪郭線を戻す直し（outline_legs）は線を強調する画風の頼みで使う（帳簿 B-147）。その直しで透けが消えて完走する
+        got = run_flow(prompt="1girl, red scarf, manga")
         self.assertEqual(len(got["phases"]), len(phases.PHASES))   # 完走した
         mended = [m for row in got["history"] for m in row["mends"] if m["item"] == "透け"]
         self.assertTrue(mended, "仕上げで透けの直しが走っていない")
         self.assertFalse(any("透け" in x for x in got["left"]), f"透けが残った崩れに残っている: {got['left']}")
 
+    def test_painted_style_redraw_that_keeps_the_ghost_is_not_called_clean(self):
+        # 線を強調しない画風では、輪郭線を描き足さずに囲みの中を描き直す（帳簿 B-147）。この偽の描き手は描き直しても
+        # 同じ透けた脚を描くので、透けは直らない。直らなかった透けは残った崩れとして出し、完成にしない
+        got = run_flow()
+        self.assertEqual(len(got["phases"]), len(phases.PHASES))
+        self.assertTrue([m for row in got["history"] for m in row["mends"] if m["item"] == "透け"])
+        self.assertTrue(any("透け" in x for x in got["left"]), got["left"])
+        self.assertFalse(got["complete"])
+
     def test_unfixable_see_through_still_finishes(self):
-        # 直しが絵を変えられない（尽きた）ときも、工程は止まらず最後まで進み、崩れは知らせて残る
+        # 直しが絵を変えられない（尽きた）ときも、工程は止まらず最後まで進み、崩れは知らせて残る。
+        # 輪郭線を戻す直し（outline_legs）は線を強調する画風のときだけ使うので、その画風の頼みで見る（帳簿 B-147）
         with mock.patch.object(pt, "outline_legs", side_effect=lambda image, boxes, parts_arr=None: (image, 0)):
-            got = run_flow()
+            got = run_flow(prompt="1girl, red scarf, manga")
         self.assertEqual(len(got["phases"]), len(phases.PHASES))
         self.assertTrue(any("透け" in x for x in got["left"]))
         self.assertFalse(got["complete"])

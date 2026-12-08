@@ -30,7 +30,7 @@
 | `styles/`、`casts/`、`config/` | 道具が読む基準と設定 |
 | `android/` | スマホから頼むアプリ（APK）。PC に出た URL を覚えて開く WebView だけを持つ。atelier-e2e の apk の段で組み、Release に付ける。ホーム画面のアイコンは `android/app/src/main/res/mipmap-*/` に置く |
 | `packaging/` | Windows の Setup.exe の組み方（CharacterDesigner のまま。AtelIer 用にはまだ直していない） |
-| `tests/` | テスト。見本の絵は `tests/fixtures/` |
+| `tests/` | テスト。見本の絵は `tests/fixtures/`。モデルの部品（torch、diffusers）の無い機械で、部品の有無だけを埋める空の部品は `tests/stubs/`（使い方と、本物の部品との見分け方は `tests/model_parts.py`） |
 | `scripts/run_tests.py` | テストをファイルごとに別の処理で流す。Actions の 4 組（`--shard I/4`）は `tests/shard_seconds.json` の秒の合計が釣り合うように分ける |
 | `scripts/ci_gate.sh` | Actions の作業ブランチの回で、中身が main に入っている commit の試験と組み立てを飛ばす（atelier-e2e が呼ぶ） |
 | `scripts/unmerged_fixes.py`、`scripts/validate.sh` | 作業ブランチで直した不具合のうち main に無い物を注意に出す（precheck と Actions の unmerged-fixes が呼ぶ） |
@@ -63,7 +63,7 @@
 - `tools/gen/` は置き場に頼って読む平らな台本のまま。キャラクターデザイン専用の台本（bible、charsheet、design など）も、ほかの台本と服飾の資料が読むので残している
 - `characters/`（ドット絵のキャラクターの部品）は `tools/build.py`・`tools/body.py`・`tools/faces.py` と `tests/test_build.py` が読むので残している
 - `atelier/app/migrate.py` は CharacterDesigner からの引き継ぎと、前の版が写した物の片付けの中身。窓は `atelier/app/migrate_dialog.py`
-- モデルの部品（torch、diffusers）を入れた環境では、テストを流していない（`tests/needs_models.txt`）
+- モデルの部品（torch、diffusers）を入れた環境では、テストを流していない。本物の部品の中身を使うテスト（`tests/model_parts.py` の `needs_real` と `tests/test_draw.py` の `needs_models` を付けた物）は、部品の無い機械では飛ばしている
 
 ## CharacterDesigner からの対応表
 
@@ -86,7 +86,9 @@
 | `redpen.py` | `paint/redpen.py` |
 | `timelapse.py` | `paint/timelapse.py` |
 | （AtelIer で足した） | `paint/brush_reveal.py`（Pro モードで描いている回の絵を筆で描き込んで見せる） |
+| （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・ラフ画・アタリ・線画・清書・塗りのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
+| （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
 | `colorpanel.py` | `panels/color_panel.py` |
 | `layerpanel.py` | `panels/layer_panel.py` |
 | `brushpreview.py` | `panels/brush_preview.py` |
@@ -137,6 +139,12 @@
 | `twostage.py` | `ai/two_stage.py` |
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
+| （AtelIer で足した） | `ai/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
+| （AtelIer で足した） | `ai/rough_strokes.py`（ラフ画を鉛筆のストロークの並びとして作る） |
+| （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
+| （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
+| （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
+| （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |
 | `choose.py` | `ai/choose.py` |
 | `composition.py` | `ai/composition.py` |

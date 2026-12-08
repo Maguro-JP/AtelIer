@@ -267,6 +267,9 @@ class ActivityPanel(QWidget):
         a = re.search(r"要る工程 (\d+)→(\d+)", msg)
         if a and self.phase:   # 直しで工程が足されたら、見出しの要る工程の数をすぐ増やす
             self.phase = (self.phase[0], int(a.group(2)), self.phase[2])
+        b = re.search(r"今の工程 (\d+)/(\d+)", msg)
+        if b and self.phase:   # 今の工程が飛ばされて数から外れた。番号も直さないと「工程 55/54」のように要る数を超えて見えた
+            self.phase = (int(b.group(1)), int(b.group(2)), self.phase[2])
         m = re.match(r"(\d+)/(\d+) 枚目", msg)
         if m:
             if (int(m.group(1)), int(m.group(2))) != getattr(self, "sheet", (1, 1)):

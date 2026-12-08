@@ -196,7 +196,7 @@ def by_rules(text: str) -> Op | None:
     m = re.search(r"(ブラシ|ペン|線)を?(もっと|少し)?(太く|細く)", body)
     if m:
         return Op("size", "+" if m.group(3) == "太く" else "-")
-    # 部位を変える頼みは、囲み（無ければ絵全体）を直す
+    # 部位を変える頼みは、囲み（赤ペン・選択）の中を直す。囲みが無ければ窓が赤ペンにして囲んでもらう（絵全体は描き直さない）
     if _FIX.search(body) or region:
         return Op("fix", body if body else core)
     # 今までの言葉の決まり（道具・欄・配置・テーマ・画風など）
@@ -333,7 +333,7 @@ def describe(op: Op) -> str:
     if op.kind == "blur_bg":
         return "背景をぼかしました（新しいレイヤー。元に戻すで戻せます）"
     if op.kind == "fix":
-        return f"「{op.arg}」で直します（囲みがあれば囲みの中、無ければ絵全体。描くワードの欄は変えません）"
+        return f"「{op.arg}」で囲みの中を直します（描くワードの欄は変えません）"
     if op.kind == "draw":
         return f"この回だけ「{op.arg}」で描きます（描くワードの欄は変えません）" if op.arg else "今の描くワードで描きます"
     if op.kind == "draw_many":

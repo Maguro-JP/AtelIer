@@ -29,10 +29,10 @@ class PercentTest(unittest.TestCase):
 
     def test_percent_does_not_go_back_within_one_phase(self):
         p = self.p
-        p.status("工程 2/4「サムネイル／描く」（直し 0 回）: 描く")
+        p.status("工程 2/4「ラフ画／描く」（直し 0 回）: 描く")
         p.status("描いています（1/2）", 1, 2)
         p.status("描いています（2/2）", 2, 2)
-        p.status("「サムネイル」の検品: 崩れは見つかりませんでした")
+        p.status("「ラフ画」の検品: 崩れは見つかりませんでした")
         within = [x for x in self.sent if x >= 0]
         self.assertEqual(within, sorted(within), f"同じ工程の中で割合が戻った: {within}")
         p.status("工程 3/4「アタリ／描く」（直し 0 回）: 描く")
@@ -64,12 +64,12 @@ class ConfirmNumberTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), FakePainter(), Path(d.name)))
         w.closing_checked = True
         w.activity.begin("赤いマフラーの女の子", "Pro モード")
-        w.activity.status("工程 4/45「サムネイル／確かめる 画面の重さ」（直し 0 回）: 見る物: 画面の重さ")
+        w.activity.status("工程 4/45「ラフ画／確かめる 画面の重さ」（直し 0 回）: 見る物: 画面の重さ")
         shown = []
         with mock.patch.object(QMessageBox, "exec", lambda box: shown.append(box.text()) or 0):
-            w.ask_phase(1, "サムネイル", None, {"found": []})
+            w.ask_phase(1, "ラフ画", None, {"found": []})
         self.assertTrue(shown)
-        self.assertIn("工程 4/45「サムネイル」", shown[0])
+        self.assertIn("工程 4/45「ラフ画」", shown[0])
 
 
 class StoppedNumberTest(unittest.TestCase):
@@ -100,6 +100,35 @@ class StoppedNumberTest(unittest.TestCase):
         w.job_kind, w.job_studio = "draw", s
         head, _detail = w._put_stopped_phases()
         self.assertIn("工程 5/45「線画／描く」", head)
+
+    def test_stop_before_any_picture_does_not_claim_hidden_layers(self):
+        """1 枚目の絵が描ける前（ラフ画を描いている間）に止めた回は、隠したレイヤーを置かないので、
+        知らせに「止めた所までの絵は隠したレイヤーにあります」と出さない。前は置いていないのにそう出ていた"""
+        import json
+        from tempfile import TemporaryDirectory
+        from atelier.ai.engine import Studio
+        from test_draw import FakePainter, FakeWords, sweep_windows
+        from atelier.app.main_window import Window
+        QApplication.instance() or QApplication([])
+        d = TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.addCleanup(sweep_windows)
+        s = Studio(FakeWords(), FakePainter(), Path(d.name))
+        w = Window(s)
+        w.closing_checked = True
+        keep = Path(d.name) / ".stages" / "x-phases"
+        keep.mkdir(parents=True)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "drawing", "phase": "ラフ画", "step": "ラフ画／描く", "no": 1, "total": 0, "need": 51, "left": [],
+             "images": [], "names": [], "image": None}, ensure_ascii=False), encoding="utf-8")
+        s.last_phase_keep = keep
+        w.job_kind, w.job_studio = "draw", s
+        names = [l.name for l in w.canvas.layers]
+        head, detail = w._put_stopped_phases()
+        self.assertIn("工程 1/51「ラフ画／描く」", head)
+        self.assertEqual([l.name for l in w.canvas.layers], names)   # 置く絵が無いので、レイヤーは増えない
+        self.assertNotIn("隠したレイヤー", detail)
+        self.assertIn("キャンバスは元のままです", detail)
 
 
 class FixStepTest(unittest.TestCase):

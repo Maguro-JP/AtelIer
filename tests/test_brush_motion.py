@@ -161,6 +161,24 @@ class BrushMotionTest(unittest.TestCase):
         self.assertGreater(np.abs(np.diff(a[:, 1])).sum(), 3 * np.abs(np.diff(a[:, 0])).sum())
 
 
+    def test_direct_color_plan_takes_pigment_from_each_connected_patch(self):
+        from atelier.paint import brush_reveal as br
+
+        after = Image.new("RGB", (340, 280), "white")
+        red, blue = (197, 39, 49), (41, 105, 220)
+        draw = ImageDraw.Draw(after)
+        draw.polygon([(20, 20), (185, 20), (185, 60), (65, 60),
+                      (65, 201), (20, 201)], fill=red)
+        draw.rectangle((210, 30, 315, 202), fill=blue)
+        draw.rectangle((115, 235, 130, 252), fill=red)
+        plan = br.Plan(None, after, group_colors=True)
+        colors = [color for color in plan.pigments.values() if max(color) - min(color) > 30]
+        self.assertEqual(set(colors), {red, blue})
+        self.assertGreater(colors.count(red), 1)
+        switches = sum(a != b for a, b in zip(colors, colors[1:]))
+        self.assertLessEqual(switches, 2)
+
+
 def outside_band(p, n_sub=12):
     """全部のコマで、出た画素のうち、そのコマの間の筆先の通り道（筆の丸の帯）の外にある画素の数を数える。
     筆先が通る前の所が 1 画素でも出たら、点や升を順に埋めるプリンターの動きになる"""
@@ -278,6 +296,43 @@ class HumanOrderTest(unittest.TestCase):
         blue = plan.t[80:91, 82:89]
         self.assertTrue(red.max() < blue.min() or blue.max() < red.min())
 
+    def test_lighter_repaint_uses_separate_paints_instead_of_one_eraser(self):
+        from atelier.paint.brush_reveal import Plan
+
+        cases = (
+            (42, 40, "white", (236, 173, 96), (140, 205, 235)),
+            (10, 12, "white", (236, 173, 96), (140, 205, 235)),
+            (42, 40, (220, 220, 230), (208, 220, 211), (237, 217, 228)),
+        )
+        for half, height, paper, left_color, right_color in cases:
+            with self.subTest(half=half, height=height, paper=paper):
+                before = Image.new("RGB", (180, 180), paper)
+                after = before.copy()
+                left, top = 46, 70
+                mid, right, bottom = left + half, left + 2 * half, top + height
+                ImageDraw.Draw(before).rectangle((left, top, right - 1, bottom - 1), fill=(49, 65, 70))
+                draw = ImageDraw.Draw(after)
+                draw.rectangle((left, top, mid - 1, bottom - 1), fill=left_color)
+                draw.rectangle((mid, top, right - 1, bottom - 1), fill=right_color)
+
+                plan = Plan(before, after)
+                first = plan.t[top:bottom, left:mid]
+                second = plan.t[top:bottom, mid:right]
+                self.assertNotIn("erase", plan.stage)
+                self.assertTrue(first.max() < second.min() or second.max() < first.min())
+                self.assertEqual(plan.frame(1).tobytes(), after.tobytes())
+
+    def test_brush_center_stays_on_a_long_thin_color_region(self):
+        from atelier.paint.brush_reveal import Plan
+
+        image = Image.new("RGB", (300, 300), "white")
+        ImageDraw.Draw(image).rectangle((21, 100, 278, 103), fill=(240, 165, 105))
+        plan = Plan(None, image)
+        points = [(x, y) for t, x, y in plan.tips if plan.is_drawing(t)]
+
+        self.assertGreater(len(points), 10)
+        self.assertTrue(all(20.5 <= x <= 278.5 and 99.5 <= y <= 103.5 for x, y in points))
+
     def test_narrow_accent_waits_for_its_own_color(self):
         from atelier.paint.brush_reveal import Plan
 
@@ -373,6 +428,17 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertFalse(isValid(player.timer))
         qapp.processEvents()
 
+    def test_delayed_phase_frame_finishes_one_stroke_before_starting_the_next(self):
+        from types import SimpleNamespace
+        from atelier.paint.brush_reveal import Player
+
+        plan = SimpleNamespace(_stroke_starts=[0.1, 0.3], strokes=[(0.1, 0.2, "line"), (0.3, 0.4, "line")])
+        player = SimpleNamespace(plan=plan)
+        self.assertEqual(Player._phase_frame_end(player, 0.15, 0.36), 0.2)
+        self.assertEqual(Player._phase_frame_end(player, 0.2, 0.36), 0.3)
+        self.assertEqual(Player._phase_frame_end(player, 0.3, 0.49), 0.4)
+        self.assertEqual(Player._phase_frame_end(player, 0.4, 1.0), 1.0)
+
     def test_queued_stage_does_not_expose_a_later_stage_between_strokes(self):
         from unittest import mock
 
@@ -402,6 +468,60 @@ class PlacedResultRevealTest(unittest.TestCase):
         self.assertEqual(updates, [])
         self.assertIs(player.final, second)
         self.assertIs(player.visible(), third)
+        qapp.processEvents()
+
+    def test_direct_pigment_does_not_repaint_a_neighboring_color(self):
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        self.addCleanup(canvas.close)
+        player = Player(canvas)
+        self.addCleanup(player.finish)
+        target = Image.new("RGB", (160, 120), "white")
+        draw = ImageDraw.Draw(target)
+        red, blue = (205, 30, 35), (36, 55, 212)
+        draw.rectangle((15, 10, 79, 109), fill=red)
+        draw.rectangle((80, 10, 144, 109), fill=blue)
+        plan = player.plan = Plan(None, target, group_colors=True)
+        player.tool = "brush"
+        player.seconds = plan.seconds
+        player._paint_into = lambda _image: None
+
+        red_starts = min(i for i, pigment in plan.pigments.items() if pigment == red)
+        for a, b, _ in plan.strokes[:red_starts]:
+            player._paint(a, b)
+        prior = player._art["cover"].copy()
+        painted = prior[..., 3] > 0
+        self.assertGreater(int(painted.sum()), 1000)
+        for a, b, _ in plan.strokes[red_starts:]:
+            player._paint(a, b)
+        current = player._art["cover"]
+        np.testing.assert_array_equal(current[painted], prior[painted])
+        self.assertGreater(int((current[..., 3] > 0).sum()), int(painted.sum()) + 1000)
+        qapp.processEvents()
+
+    def test_ordered_rough_stage_is_drawn_before_the_finished_layer(self):
+        from unittest import mock
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        qapp = app()
+        canvas = Canvas()
+        player = Player(canvas)
+        self.addCleanup(canvas.close)
+        self.addCleanup(player.finish)
+        rough = Image.new("RGB", (32, 32), "orange")
+        finished = Image.new("RGB", (32, 32), "blue")
+        with mock.patch("atelier.paint.brush_reveal.threading.Thread.start"):
+            player.show(None, rough, keep=True)
+            player.show(rough, finished, ordered=True)
+            self.assertIs(player.final, rough)
+            player._advance()
+            self.assertIs(player.final, finished)
         qapp.processEvents()
 
     def test_new_canvas_clears_the_old_preview_and_pen(self):
@@ -651,6 +771,70 @@ class PlacedResultRevealTest(unittest.TestCase):
             canvas.close()
             canvas.deleteLater()
             qapp.processEvents()
+
+    def test_direct_phase_ink_survives_completion_on_the_layer(self):
+        from PySide6.QtGui import QColor
+        from atelier.app.window.results_and_progress import ResultsAndProgressMixin
+        from atelier.paint.brush_reveal import Player
+        from atelier.paint.canvas import Canvas, blank
+        from tests.test_uifix import app
+        from types import SimpleNamespace
+
+        app()
+        canvas = Canvas()
+        self.addCleanup(canvas.deleteLater)
+        canvas.new_canvas(40, 40)
+        layer = canvas.layers[-1]
+        player = Player(canvas)
+        target = Image.new("RGB", (40, 40), "blue")
+        write = ResultsAndProgressMixin._stroke_layer_writer(SimpleNamespace(canvas=canvas), layer)
+
+        class Replay:
+            paper = blank(40, 40)
+            frames = 0
+
+            def frame(self):
+                if self.frames:
+                    raise StopIteration
+                self.frames += 1
+                ink = blank(40, 40)
+                ink.setPixelColor(10, 10, QColor("red"))
+                return ink, None
+
+        player.show(None, target, replay=Replay(), paint_into=write)
+        self.assertNotEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        player._tick()
+        self.assertEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        player._tick()
+        self.assertEqual(layer.image.pixelColor(10, 10).name(), "#ff0000")
+        self.assertNotEqual(layer.image.pixelColor(30, 30).name(), "#0000ff")
+
+    def test_pro_color_without_a_brush_mark_does_not_reveal_the_target(self):
+        from unittest.mock import patch
+        from PySide6.QtCore import QRectF
+        from atelier.paint.brush_reveal import Plan, Player
+        from atelier.paint.canvas import Canvas
+        from tests.test_uifix import app
+
+        app()
+        canvas = Canvas()
+        self.addCleanup(canvas.deleteLater)
+        player = Player(canvas)
+        before = Image.new("RGB", (120, 120), "white")
+        after = before.copy()
+        ImageDraw.Draw(after).rectangle((35, 30, 85, 90), fill="#a73b31")
+        plan = Plan(before, after)
+        player.plan, player.seconds, player.tool = plan, plan.seconds, "brush"
+        calls = []
+
+        def no_ink(*args, **kwargs):
+            calls.append(kwargs["color"].name())
+            return QRectF(), 0.0
+
+        with patch.object(player, "stamp_path", side_effect=no_ink):
+            frame = player._paint(0.0, 1.0)
+        self.assertIn("#a73b31", calls)
+        self.assertEqual(frame.pixelColor(59, 59).name(), "#ffffff")
 
     def test_brush_radius_does_not_draw_outside_the_paper(self):
         from PySide6.QtCore import QPointF

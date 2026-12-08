@@ -16,6 +16,7 @@
 |---|---|---|
 | Pro モードの囲みの直し（phases.py） | MENDS = 3 回で次の工程へ進む | 進まなかった直しが NO_PROGRESS 回続いたら止める |
 | AI モードの直し（engine.py の draw） | REDRAW_TRIES = 1 | Stall |
+| 言葉の模型の生成（engine.py の Words.chat・Words.stream） | 生成全体で 180〜900 秒（gen_timeout） | 模型の中の進み（Llama.n_tokens）も届く断片も無い間が GEN_STALL_SECONDS（180 秒）続いたら止める |
 | 2 段の描き直し（engine.py） | REDRAW_TRIES = 1 | Stall |
 | 手の直し（engine.py の _fix_hands、two_stage.fix_hands） | FIX_ROUNDS = 6 | Stall |
 | 構図の描き直し（two_stage.py） | COMPOSE_TRIES = 6 | Stall |

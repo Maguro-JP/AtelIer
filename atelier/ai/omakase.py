@@ -194,13 +194,15 @@ def _mask(size, boxes):
     return mask
 
 
-def _default_check(image, prompt):
-    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}"""
+def _default_check(image, prompt, hands=None):
+    """検品（手・足・顔は handcheck、頼んだ物は requestcheck、体の数と目は sanity、数字の作画監督は origqc）。返すのは {readable, bad, regions}。
+    hands は手・足・顔の検品の代わり（Studio._hand_check）。測った絵と結果を覚えさせ、描き終えたあとの検品（Studio._inspect）が
+    同じ絵の手と指をもう一度測らないようにする"""
     from atelier.qc import hand_check as handcheck
     from atelier.qc import original_qc as origqc
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
-    res = handcheck.check(image, asked=prompt)
+    res = hands(image, prompt) if hands is not None else handcheck.check(image, asked=prompt)
     asked = requestcheck.check(image, prompt)
     bad = list(res.get("bad", [])) + [f"描かれていない: {m}" for m in asked.get("missing", [])]
     # 頼んでいない物も崩れとして数える（ほかの描く流れは全部数えているのに、おまかせだけ抜けていて、
@@ -251,7 +253,8 @@ class Omakase:
         self.studio = studio
         self.have = have
         self.painter_for = painter_for or self._painter
-        self.check = check or _default_check
+        hands = getattr(studio, "_hand_check", None)
+        self.check = check or (lambda image, prompt: _default_check(image, prompt, hands=hands))
         self._prompts = {}
         self.style = ""   # AI の欄の画風。頼みの後ろに足す
         self.log = []   # 工程ごとの記録（.json の omakase.steps）
@@ -275,11 +278,8 @@ class Omakase:
         """模型の世代の頼み方（タグか文か）で頼みを直す。同じ形は 2 度直さない"""
         tags = fam(m.family).tags
         if tags not in self._prompts:
-            from atelier.ai.engine import refused
             p = self.studio.words.to_prompt(text, tags=tags)
             p = f"{p}, {self.style}" if self.style else p
-            if refused(p):
-                raise ValueError("子どもを性的に描く頼みは描きません")
             self._prompts[tags] = p
         return self._prompts[tags]
 
@@ -325,8 +325,15 @@ class Omakase:
         s_k = seed
         painter = self.studio.painter
         prompt = self._prompt(text, m) if m is not None else self.studio.words.to_prompt(text)
+        # 訳した直後に、伝わらない語と頼みの打ち消し（帽子なし → hat）を取る（2 段の構図が to_prompt を呼び直すと消えるため）。
+        # 前はどちらも読まず、精度の流れだけ「眼帯」が黙って落ち、「帽子なし」の帽子が描かない物に入らなかった
+        from atelier.ai.engine import tell_lost, vary_background
+        words = self.studio.words
+        tell_lost(self.studio, getattr(words, "untranslated", []), say)
+        negative = list(getattr(words, "negative", []) or [])
+        if negative:
+            say("描かない物: " + ", ".join(negative))
         # 書かれていない所（背景・ポーズ・髪・服・表情・構図・光）を種で選んで足す。足さないと毎回同じ無地の立ち絵になった
-        from atelier.ai.engine import vary_background
         prompt = vary_background(prompt, seed, tags=fam(m.family).tags if m is not None else True, text=text)
         from atelier.ai import composition  # 意図の言葉が書かれていたときだけ構図を足す
         prompt, note = composition.add(text, prompt, tags=fam(m.family).tags if m is not None else True)
@@ -354,7 +361,15 @@ class Omakase:
         if image is None:
             painter = self.painter_for(m) if m is not None else self.studio.painter
             self._note(say, "構図", m, why, seed=s_k)
-            image = self.hires(painter, m, prompt, s_k, size, say)
+            # 頼みの打ち消しは描く間だけ描かない物に足す（速い流れ・Pro・2 段と同じ）。止めた・落ちた回も元に戻し、次の頼みに持ち越さない
+            avoid0 = getattr(painter, "avoid", None)
+            if negative and avoid0 is not None:
+                painter.avoid = ", ".join(a for a in [avoid0] + negative if a)
+            try:
+                image = self.hires(painter, m, prompt, s_k, size, say)
+            finally:
+                if avoid0 is not None:
+                    painter.avoid = avoid0
         res = self.check(image, prompt)   # 最低限の確認は 1 回だけ。崩れが残っても直さず、残った崩れとして返す
         for note in res.get("notes", []):
             say(note)
@@ -428,10 +443,17 @@ def _compose_two(studio, text, seed, two, size, say):
     import time
     from PIL import Image
     from atelier.ai import two_stage as twostage
-    from atelier.ai.engine import english_only, vary_background
+    from atelier.ai.engine import english_only, tell_lost, vary_background
     comp, render = two
-    sentence = vary_background(english_only(studio.words.to_prompt(text, tags=False)), seed, tags=False, text=text)
-    tags = vary_background(english_only(studio.words.to_prompt(text, tags=True)), seed, text=text)
+    sentence = studio.words.to_prompt(text, tags=False)
+    lost = list(getattr(studio.words, "untranslated", []) or [])   # 構図の模型（文）に伝わらない語。次の to_prompt が消すので先に取る
+    tags = studio.words.to_prompt(text, tags=True)
+    lost += list(getattr(studio.words, "untranslated", []) or [])
+    # Omakase.run が知らせた語（最初の訳）は繰り返さず、文の訳で新しく伝わらなかった語だけを知らせる（engine._draw_two と同じく文とタグの両方を見る）
+    told = list(getattr(studio, "last_lost", None) or [])
+    tell_lost(studio, [w for w in dict.fromkeys(lost) if w not in told], say)
+    sentence = vary_background(english_only(sentence), seed, tags=False, text=text)
+    tags = vary_background(english_only(tags), seed, text=text)
     # 1 つの模型で描くときと同じ打ち消し（禁止ワードと頼みの打ち消し）を仕上げに渡す
     avoid = english_only(", ".join(dict.fromkeys(t.strip() for a in [getattr(studio.painter, "avoid", "")]
                                                  + list(getattr(studio.words, "negative", []) or []) for t in str(a or "").split(",") if t.strip())))
@@ -480,11 +502,13 @@ def draw(studio, text: str, seed: int, say, size=None, meta: dict | None = None,
         say("検品を通る絵が出ませんでした（途中）。残った崩れ: " + "、".join(left[:5]))
     elif not readable:
         say("検品できなかったので、通ったかは分かりません（途中）")
+    # 窓が通らなかった絵（検品できなかった絵も）に「描けました」と出さないよう、結果を Studio に残す（engine._reset_draw_record）
+    studio.last_passed, studio.last_left = bool(readable and not left), list(left)
     if m is not None:
         studio.chosen = (m.name, o.plan.summary())
     way = {"single": "precise", favmodels.FAV: "favorites"}.get(mode, "omakase")
     path = studio._save(image, s_k, dict(meta or {}, text=text, prompt=prompt, seed=s_k, model=m.repo if m else getattr(studio.painter, "model", ""),
                                          style=style, way=way, passed=readable and not left, left=left,
                                          omakase=dict(parts=o.plan.parts, plan=o.plan.summary(), steps=o.log)))
-    studio._inspect(path, say)
+    studio._inspect(path, say, image=image)   # 検品で測った絵なら、手と指を測り直さずに結果を記録に残す
     return prompt, path

@@ -15,6 +15,11 @@ sys.path.insert(0, str(ROOT))
 
 from atelier.ai.engine import has_japanese  # noqa: E402
 from tests.test_shortcuts import Base  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 class FakeListener:

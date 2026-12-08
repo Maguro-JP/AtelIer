@@ -1,6 +1,6 @@
 """土台の速さ: 崩れが続いても土台を描き直さず、描く工程の数も増やさない。
 
-- 土台は 1 回だけ描く。種を替えた描き直しは、崩れの減らない頼みで土台とサムネイルを何枚も描き、
+- 土台は 1 回だけ描く。種を替えた描き直しは、崩れの減らない頼みで土台とラフ画を何枚も描き、
   本物の模型で 1 枚を 42 分から 208〜284 分に延ばした（docs/knowledge/tech/pro-time-restore.md）
 - 描く工程の数（steps）は増やさない。増やすと、崩れが続くほど 1 枚が遅くなり、困っている所で一番待たされる"""
 import os
@@ -45,8 +45,8 @@ class BaseStepsTest(unittest.TestCase):
 
 class BaseAndShapeStallTest(unittest.TestCase):
     def test_stalled_hand_and_shape_do_not_redraw_or_go_back(self):
-        """手の崩れ（土台）と骨組みの崩れ（サムネイル）が両方とも直らないとき、土台もサムネイルも描き直さず、
-        アタリからサムネイルへも戻らない。直らなかった崩れは残った崩れとして出し、工程は最後まで進む"""
+        """手の崩れ（土台）と骨組みの崩れ（ラフ画）が両方とも直らないとき、土台もラフ画も描き直さず、
+        アタリからラフ画へも戻らない。直らなかった崩れは残った崩れとして出し、工程は最後まで進む"""
         painter = SeedPainter()
         C = tp.hand_only_checks(bad_times=0)
         C.hands = staticmethod(lambda image, prompt: dict(tp.HAND))   # 手はどの土台でも崩れたまま
@@ -54,8 +54,8 @@ class BaseAndShapeStallTest(unittest.TestCase):
         said = []
         got = draw(painter, C, said)
         self.assertEqual(len(scratch_paints(painter)), 1, painter.log)
-        self.assertFalse([s for s in said if "土台を描き直しています" in s or "サムネイルを描き直します" in s
-                          or "サムネイルへ戻る" in s], said)
+        self.assertFalse([s for s in said if "土台を描き直しています" in s or "ラフ画を描き直します" in s
+                          or "ラフ画へ戻る" in s], said)
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 最後まで工程は進む
 

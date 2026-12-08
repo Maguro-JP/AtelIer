@@ -423,9 +423,15 @@ def finish(tags: str, seed: int, render_model: str, size, composition_path, keep
         passed = bool(checked) and res["readable"] and not res["bad"] and not asked["missing"] and not asked.get("extra") \
             and not requestcheck.counted_duplicates(asked) and not requestcheck.counted_fictional(asked) \
             and not requestcheck.counted_inventory(asked)
+        # passed を偽にした頼んでいない物・棚卸しの物・物の重複・架空の物も結果に書く。書かないと、呼ぶ側（engine._draw_two）の
+        # 残った崩れに入らず、頼んでいない物だけが残った回が崩れ 0 件と数えられ、描き直しが止まり、残った崩れも知らせなかった
         (keep / f"result-{v['name']}.json").write_text(json.dumps({"passed": passed, "seed": seed, "bad": res["bad"],
                                                                    "missing": asked["missing"], "readable": res["readable"],
-                                                                   "checked": checked},
+                                                                   "checked": checked,
+                                                                   "extra": requestcheck.counted_extras(asked),
+                                                                   "inventory": requestcheck.counted_inventory(asked),
+                                                                   "duplicates": requestcheck.counted_duplicates(asked),
+                                                                   "fictional": requestcheck.counted_fictional(asked)},
                                                                   ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"仕上げの結果: {'検品を通りました' if passed else '検品を通りません'}（{handcheck.summary(res)}　"
               f"{requestcheck.summary(asked)}）", flush=True)
@@ -467,6 +473,9 @@ def run_stages(sentence: str, tags: str, seed: int, compose_model: str, render_m
     import os
     import subprocess
     import sys
+    from atelier.ai.engine import english_only
+    # 2 段の模型は Painter を通らないので、段の処理に渡す前に模型に渡る言葉から日本語を除く
+    sentence, tags = english_only(sentence), english_only(tags)
     keep.mkdir(parents=True, exist_ok=True)
     comp = keep / "1-composition.png"
     w, h = size

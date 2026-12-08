@@ -18,6 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from atelier.ai import engine  # noqa: E402
 from atelier.ai.engine import Painter, Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests import model_parts  # noqa: E402
+
+
+def setUpModule():
+    model_parts.assume_installed()   # 描く部品（torch、diffusers）の無い機械でも、部品の有無だけを空の部品で埋めて流す
 
 
 class OOMPainter(Painter):
@@ -194,6 +199,7 @@ class AppSurvivesTest(unittest.TestCase):
         """描いている途中に閉じても、動いている QThread を消さない（消すと Qt がアプリごと落とす）"""
         from atelier.app.main_window import Window
         from tests.test_stop import SlowPainter
+        from shiboken6 import isValid
         a = app()
         with TemporaryDirectory() as d:
             w = Window(Studio(FakeWords(), SlowPainter("step"), Path(d)))
@@ -210,11 +216,12 @@ class AppSurvivesTest(unittest.TestCase):
             w.dirty = False
             w.close()
             end = time.time() + 10
-            while worker.isRunning() and time.time() < end:
+            while isValid(worker) and worker.isRunning() and time.time() < end:
                 a.processEvents()
-                worker.wait(10)
+                if isValid(worker):
+                    worker.wait(10)
             a.processEvents()
-            self.assertFalse(worker.isRunning(), "閉じたあとも裏の糸が動いている")
+            self.assertFalse(isValid(worker) and worker.isRunning(), "閉じたあとも裏の糸が動いている")
             self.assertFalse(w.isVisible())
 
 

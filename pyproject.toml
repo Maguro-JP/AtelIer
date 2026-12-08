@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atelier"
-version = "0.1.0"
+dynamic = ["version"]
 description = "人が使う、AI が使う、AI を使うペイントソフト"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,6 +22,10 @@ dev = ["pyflakes", "scipy", "scikit-image"]
 
 [project.gui-scripts]
 atelier = "atelier.app.main_window:main"
+
+# 版は根の VERSION から読む（1 か所だけに置く方針。pyproject に固定値を書かない）
+[tool.setuptools.dynamic]
+version = { file = "VERSION" }
 
 [tool.setuptools.packages.find]
 include = ["atelier*"]

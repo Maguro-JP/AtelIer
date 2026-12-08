@@ -48,6 +48,7 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
 
 PRESETS = [
     Brush("ペン", hardness=0.95, flow=1.0, spacing=0.08, size_pressure=True),
+    Brush("Gペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.05),   # 値は私の推測。Gペンは筆圧の下限を小さくし、弱い筆圧で髪の毛ほど細く・強い筆圧で太くなる（入り抜き）
     Brush("鉛筆", hardness=0.8, flow=0.7, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55),
     Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3),
     Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0),

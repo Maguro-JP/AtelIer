@@ -59,6 +59,40 @@ class EngineOneShotTest(unittest.TestCase):
         self.assertFalse(meta["passed"], "崩れが残ったのに合格で保存された")
         self.assertEqual(meta["hand_rounds"], [])
 
+    def test_paint_once_and_no_redraw_or_refine(self):
+        """1 つの模型で描く道: paint が 1 回、redraw・refine は 0 回"""
+        painter = FakePainter()
+        painter.redraw = mock.Mock(side_effect=AssertionError("AI モードで redraw を呼んだ"))
+        painter.refine = mock.Mock(side_effect=AssertionError("AI モードで refine を呼んだ"))
+        paint = mock.Mock(wraps=painter.paint)
+        painter.paint = paint
+        s = Studio(FakeWords(), painter, Path(tempfile.mkdtemp()))
+        s.way = "one"
+        with mock.patch("atelier.qc.request_check.check",
+                        return_value={"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}}), \
+                mock.patch("atelier.qc.request_check.summary", return_value=""), \
+                mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
+                mock.patch("atelier.qc.sanity.summary", return_value=""), \
+                mock.patch("atelier.ai.director.slack", return_value={"bad": []}):
+            s.draw("1girl, hand up", 7)
+        self.assertEqual(paint.call_count, 1)
+        painter.redraw.assert_not_called()
+        painter.refine.assert_not_called()
+
+    def test_precise_single_note_says_one_draw(self):
+        """細かい頼み・プリセットで模型を 1 つ選んだ回の知らせは、Pro モードの言い方（工程を分けて描く）をしない"""
+        from atelier.ai import omakase
+        s = Studio(FakeWords(), FakePainter(), Path(tempfile.mkdtemp()))
+        s.way = "auto"
+        said = []
+        with mock.patch.object(s, "image_mode", return_value="single"), \
+                mock.patch("atelier.models.favorites.precise", return_value=True), \
+                mock.patch.object(omakase, "draw", return_value=("p", Path("x.png"))) as od:
+            s._draw("1girl", 7, on_status=said.append)
+        od.assert_called_once()
+        self.assertFalse(any("工程を分けて" in m for m in said), said)
+        self.assertTrue(any("で描きます" in m for m in said), said)
+
 
 class OmakaseOneShotTest(unittest.TestCase):
     """おまかせ（AI モードの既定の模型選び）も一発: 構図 1 回、検品 1 回、直し・描き直し 0 回"""
@@ -105,7 +139,7 @@ class OmakaseOneShotTest(unittest.TestCase):
                 p.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False, default=str), encoding="utf-8")
                 return p
 
-            def _inspect(self, path, say):
+            def _inspect(self, path, say, image=None):
                 pass
 
         def check(image, prompt):
@@ -122,6 +156,129 @@ class OmakaseOneShotTest(unittest.TestCase):
         _image, meta = st.saved
         self.assertFalse(meta["passed"])
         self.assertIn("指が 6 本", meta["left"])
+
+
+class OmakaseFavoriteTwoStageTest(unittest.TestCase):
+    """お気に入りで構図と仕上げの両方を決めたときは、自動の 2 段を探さずに、決めた 2 段で描く"""
+
+    def setUp(self):
+        import os
+        self.tmp = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"ATELIER_HOME": self.tmp.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def test_favorites_with_both_roles_still_use_two_stage(self):
+        """お気に入りで構図と仕上げの両方を決めた（two_fixed）ときは、利用者が選んだ 2 段なので今までどおり 2 段で描く"""
+        from atelier.ai import omakase
+        from atelier.models import favorites as favmodels
+        from tests.test_omakase import COMPOSE, DIT, OK, FakePainter, FakeStudio, checker
+        log = []
+        st = FakeStudio(Path(self.tmp.name))
+        st._two_parts_ready = lambda say: True
+        st._two_stage_models = mock.Mock(side_effect=AssertionError("お気に入りの 2 段で、自動の 2 段を探した"))
+        with mock.patch.object(favmodels, "two_stage", return_value=(DIT, COMPOSE)), \
+                mock.patch.object(omakase, "_compose_two", return_value=(Image.new("RGB", (64, 64)), "tags")) as two:
+            omakase.draw(st, "騎士", 1, lambda m: None, have=[COMPOSE, DIT], painter_for=lambda m: FakePainter(m.repo, log),
+                         check=checker([OK]), size=(128, 192), mode=favmodels.FAV)
+        two.assert_called_once()
+        self.assertNotIn("paint", [e[0] for e in log])
+
+
+class OmakaseHandCheckOnceTest(unittest.TestCase):
+    """手と指の検品は 1 枚に 1 回。おまかせの検品（_default_check）で測った結果を、描き終えたあとの検品（_inspect）が使う"""
+
+    def test_hand_check_runs_once_and_record_is_kept(self):
+        import os
+        from atelier.ai import omakase
+        from tests.test_draw import FakePainter as DrawPainter
+        from tests.test_omakase import COMPOSE
+        hands = {"n": 0}
+        res = {"readable": True, "bad": [], "hands": []}
+
+        def hand_check(image, asked=""):
+            hands["n"] += 1
+            return dict(res)
+        painter = DrawPainter()
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"ATELIER_HOME": d}), \
+                mock.patch("atelier.qc.hand_check.check", side_effect=hand_check), \
+                mock.patch("atelier.qc.request_check.check",
+                           return_value={"readable": True, "missing": [], "extra": [], "people": [], "body": [], "read": {}}), \
+                mock.patch("atelier.qc.sanity.check", return_value={"readable": True, "bad": [], "avoid": []}), \
+                mock.patch("atelier.qc.original_qc.check",
+                           return_value={"readable": True, "measured": True, "bad": [], "regions": [], "notes": []}):
+            s = Studio(FakeWords(), painter, Path(d))
+            _prompt, path = omakase.draw(s, "騎士の女の子", 1, lambda m: None, have=[COMPOSE],
+                                         painter_for=lambda m: painter, size=(64, 96))
+            self.assertEqual(hands["n"], 1, "同じ絵の手と指を 2 度測った")
+            self.assertEqual(len(painter.calls), 1)
+            self.assertEqual(s.last_check, res)
+            from atelier.ai import finishers
+            self.assertEqual(finishers.read_record(path, "check.json"), res, "check.json の記録が残っていない")
+
+
+def _window_bases():
+    """窓の試験の土台（画面の無い本物の窓と、門のある偽の描き手）。読むのに PySide6 が要るので、使う所で読む"""
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("ATELIER_CHECK", "off")
+    from tests import test_layout_while_drawing as LW
+    from tests import test_reveal_pro_only as RP
+    return LW, RP
+
+
+LW, RP = _window_bases()
+
+
+class PreviewsPainter(LW.GatePainter):
+    """描き始めたら途中の絵を 3 枚出し、試験が門を開けるまで待つ"""
+    COLORS = ((90, 90, 160), (60, 140, 60), (160, 60, 60))
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        self.calls.append((prompt, seed))
+        size = kw.get("size") or (64, 96)
+        for c in self.COLORS:
+            if kw.get("on_preview"):
+                kw["on_preview"](Image.new("RGB", size, c))
+        self._hold()
+        return Image.new("RGB", size, LW.DONE)
+
+
+class WindowOneShotTest(RP.Base):
+    """窓: AI モードで描いている間は、途中の絵をキャンバスにもポップアップにも出さない。描き終えたら絵を 1 回で置く"""
+    painter_class = PreviewsPainter
+
+    def setUp(self):
+        super().setUp()
+        from atelier.app.window.jobs import Job
+        gap = mock.patch.object(Job, "PREVIEW_GAP", 0.0)   # 途中の絵を間引かずに全部窓へ渡す（3 枚とも届いたかを数える）
+        gap.start()
+        self.addCleanup(gap.stop)
+
+    def test_no_preview_while_drawing_and_one_result(self):
+        w = self.w
+        frames = len(w.recorder.frames)
+        with RP.Watch(w) as seen:
+            self.start()
+            self.wait(lambda: len(w.recorder.frames) >= frames + len(PreviewsPainter.COLORS), "途中の絵が窓に届かない")
+            self.pump(60)
+            self.assertFalse(RP.overlay_on(w), "AI モードで描いている間に、途中の絵をキャンバスに重ねた")
+            from PySide6.QtWidgets import QLabel
+            self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
+            self.assertEqual(seen.shows, [], "AI モードの途中の絵に筆の見せ方を通した")
+            self.painter.gate.set()
+            LW.wait_idle(self.qapp, w, 120)
+            LW.wait_bg(self.qapp, w)
+            self.assert_plain(seen, "AI モードで描いた絵")
+            self.assertEqual([name for name, _o, _p in seen.put], ["AI の絵 1"], "絵を 1 回で置いていない")
+        self.assertEqual(self.failed, [])
+        self.assertEqual(len(self.painter.calls), 1, "AI モードで 2 回以上描いた")
+        self.assertEqual(len(w.images), 1)
+        self.assert_canvas_is(Image.open(w.images[0]), "AI モードで描いた絵")
+        self.assert_idle()
 
 
 if __name__ == "__main__":

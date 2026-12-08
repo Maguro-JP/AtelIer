@@ -188,20 +188,19 @@ class NotAHandTest(unittest.TestCase):
 
 
 class RatioRangeTest(unittest.TestCase):
-    """手の比の範囲（v3）: 崩れていない手の値が入る幅に広げ、親指の比は変えない"""
+    """手の比の範囲: 3D の素体の手で測った NORMS で比べ、崩れていない手の読み違いに合わせて広げない
+    （閾値は誤りに合わせて動かさず、測り方を直す。docs/knowledge/decisions.md の 2026-11-28）"""
 
-    def test_v3_ranges(self):
+    def test_ranges_are_not_widened(self):
         from atelier.files.paths import use_tools_gen
         use_tools_gen()
         import hands
-        self.assertIn(hands.RULES, ("v3", "v4"))
-        v3, v1 = hands.NORMS_V3, hands.NORMS
-        self.assertEqual(v3["thumb"], v1["thumb"])   # 指の分かれていない塊の手を捕まえる項目は変えない
-        for k, ok_values in (("palm", (0.61, 3.38)), ("index", (0.77, 1.47)), ("ring", (0.70, 1.74)), ("pinky", (0.87, 1.64))):
-            lo, hi = v3[k]
-            self.assertTrue(lo <= ok_values[0] and ok_values[1] <= hi, k)
-        self.assertGreater(v3["pinky"][0], 0.51)   # 崩れた手の小指 0.51・0.22 はまだ外れる
-        self.assertGreater(v3["ring"][0], 0.57)    # 崩れた手の薬指 0.57 はまだ外れる
+        self.assertNotIn(hands.RULES, ("v3", "v4"))   # 広げた範囲（NORMS_V3）と v4 の緩めは台で比べるためだけに残す
+        n = hands.NORMS
+        # 崩れた手の値は外れる。小指 0.51・薬指 0.57 は見本の崩れた手、手のひら 2.5 と中指ほど長い小指 1.0 は広げた範囲で通っていた値
+        for k, broken in (("pinky", 0.51), ("ring", 0.57), ("palm", 2.5), ("pinky", 1.0), ("index", 1.3), ("ring", 1.5)):
+            lo, hi = n[k]
+            self.assertFalse(lo <= broken <= hi, (k, broken))
 
 
 if __name__ == "__main__":

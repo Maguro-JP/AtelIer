@@ -2,7 +2,7 @@
 
 - W1: 土台の手・足・顔は、土台を描いたときの確かめ（base_parts）が読んだ結果を、アタリの確かめが使い回す。
   使い回すのは土台の計測に崩れが無かったときだけ。崩れのある計測は直しの起点なので、従来どおり測り直す
-- W2: 土台の体の検品は、サムネイルで体の形を見たときの結果を、土台の計測（measure_base）が使い回す
+- W2: 土台の体の検品は、ラフ画で体の形を見たときの結果を、土台の計測（measure_base）が使い回す
 - W3: 候補選びの土台との重なりは、土台の主役マスクを候補の数だけ作り直さず、1 回作って使い回す
 
 どれも「同じ絵・同じ頼み・同じタグ」のときだけ使い回し、違えば従来どおり読み直す"""
@@ -96,7 +96,7 @@ class BaseHandsReuseTest(unittest.TestCase):
 
 class BaseBodyReuseTest(unittest.TestCase):
     def test_base_body_not_remeasured_by_measure_base(self):
-        """W2: 土台の体の検品は、体の形を見たとき（body_shape）の 1 回だけ。サムネイルの確かめ（m_thumbs）と
+        """W2: 土台の体の検品は、体の形を見たとき（body_shape）の 1 回だけ。ラフ画の確かめ（m_thumbs）と
         土台の計測（measure_base）は、同じ絵・同じタグの結果を使い回し、読み直さない（0.1.93 の使い回しで 2 回目も消えた）"""
         C, seen = counting_checks()
         run_draw(C, Painter())

@@ -73,6 +73,27 @@ def _group(w, d) -> list:
     return [d] + [t for t in w.tabifiedDockWidgets(d) if not t.isHidden()]
 
 
+def _least(d) -> int:
+    """欄の中身が流す棒を出さずに収まる、本当の一番小さい高さ（見出しを含む）"""
+    title = d.titleBarWidget()
+    body = d.widget()
+    inner = body.widget() if hasattr(body, "widget") and body.widget() is not None else body
+    return inner.minimumSizeHint().height() + (title.sizeHint().height() if title is not None else 24)
+
+
+def _tab_bar_height(w, d) -> int:
+    """d をタブで重ねた組の、見出しの帯（QTabBar）の高さ。重ねていなければ 0。
+    帯は窓の子で、タブの名前が組の欄の見出しと同じ物（前の配置の残りが出ていても、高さは同じ）"""
+    from PySide6.QtWidgets import QTabBar
+    titles = {t.windowTitle() for t in _group(w, d)}
+    if len(titles) < 2:
+        return 0
+    for bar in w.findChildren(QTabBar, options=Qt.FindDirectChildrenOnly):
+        if bar.isVisible() and {bar.tabText(i) for i in range(bar.count())} == titles:
+            return bar.height()
+    return 0
+
+
 def _front(w, d):
     """タブで重ねた欄のうち、前に出ている欄（裏の欄の高さは前の配置のままで当てにならない）"""
     return next((t for t in _group(w, d) if t.isVisible() and not t.visibleRegion().isEmpty()), d)
@@ -116,14 +137,18 @@ def fit_ai(w, final: bool = False):
     if w.dockWidgetArea(ai) != w.dockWidgetArea(front) or ai.geometry().bottom() > front.geometry().top():
         return   # 利用者が動かした配置（AI が履歴の上に無い）には触らない
     want = need(w, "chat")
-    title = front.titleBarWidget()
-    body = front.widget()
-    inner = body.widget() if hasattr(body, "widget") and body.widget() is not None else body
     # 履歴の組は一覧なので、目安の余り（need）ではなく、中身の本当の最小で入るかを見る
-    least = inner.minimumSizeHint().height() + (title.sizeHint().height() if title is not None else 24) + 2
+    least = _least(front) + 2
     room = ai.height() + front.height()
-    if want + least <= room:
-        w.resizeDocks([ai, front], [want, room - want], Qt.Vertical)
+    # 列の本当の高さには、履歴の組のタブの見出しの帯も入る。帯の分を数えずに [want, room - want] を渡すと、Qt が合計を
+    # 列の高さに比で合わせ直し、AI は want より伸びて、履歴は残りより縮む。伸びる前の高さで入るかを決めていたので、
+    # 境目の窓の高さ（書体で変わる。日本語の書体が無い機械では 1280×720）で履歴が一番小さい高さを割り、流す棒が出た。
+    # AI の欄に渡る高さは変えず（書く欄は欄の高さに合わせて伸びるので、伸びた分は指示のタブの余りになっている）、
+    # 伸びたあとの AI の高さと履歴の残りで入るかを決め、決めた高さがそのまま付くように帯の分を足して渡す
+    bar = _tab_bar_height(w, front)
+    grown = round(want * (room + bar) / room) if room else want
+    if grown + least <= room:
+        w.resizeDocks([ai, front], [grown, room - grown + bar], Qt.Vertical)
     elif final:
         w.tabifyDockWidget(front, ai)
         ai.raise_()
@@ -185,8 +210,11 @@ def settle(w):
         if any(f.height() < need(w, k) - 4 for f, k in zip(fronts, keys) if f is w.panels[k][0]):
             fit_heights(w, keys, final=True)
     if w.__dict__.get("_fit_ai"):
-        ai = w.panels["chat"][0]
-        if not ai.isHidden() and not ai.isFloating() and ai.height() < need(w, "chat") - 4:
+        ai, hist = w.panels["chat"][0], w.panels["history"][0]
+        # AI の欄が足りていても、下の履歴が中身より低ければ配り直す。AI の高さだけを見ていたので、窓を少し縮めて
+        # 履歴だけが足りなくなったとき（Qt は減った高さを今の比で配る）に、履歴に流す棒が出たまま残った
+        short = not hist.isHidden() and not hist.isFloating() and _front(w, hist) is hist and hist.height() < _least(hist)
+        if not ai.isHidden() and not ai.isFloating() and (ai.height() < need(w, "chat") - 4 or short):
             fit_ai(w, final=True)
     # 左右の欄の幅も、中身より狭くなった欄だけ広げる
     for k, (d, _) in w.panels.items():

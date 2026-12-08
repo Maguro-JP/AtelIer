@@ -24,7 +24,7 @@ function Shot([string] $name) {
 
 $proc = Start-Process -FilePath $Setup -PassThru
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
-$step = 0; $last = ''
+$step = 0; $last = ''; $lastKey = ''; $lastAt = Get-Date
 while (-not $proc.HasExited) {
   if ((Get-Date) -gt $deadline) { Shot 'timeout'; $proc.Kill(); throw "Setup.exe が $TimeoutSec 秒で終わらない（最後の窓: $last）" }
   $cond = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)
@@ -37,13 +37,16 @@ while (-not $proc.HasExited) {
     $btn = $w.FindFirst($T::Descendants, $btnCond)
     if (-not $btn -or -not $btn.Current.IsEnabled) { continue }
     $sig = "$($w.Current.Name) | $texts | $($btn.Current.Name)"
-    if ($sig -eq $last) { continue }   # 同じ窓で押したばかり。次の窓が出るのを待つ
+    # 押したばかりの窓は、次の窓が出るのを待つ。見出しとボタンが同じ別の窓（続けて出る 2 つの知らせの窓）を同じ窓と取り違えて
+    # 押さずに待ち続けたので、窓の番号も合わせて見分ける。押した合図が届かなかったときに備えて、同じ窓が 30 秒残っていたら押し直す
+    $key = "$($w.Current.NativeWindowHandle) | $sig"
+    if ($key -eq $lastKey -and ((Get-Date) - $lastAt).TotalSeconds -lt 30) { continue }
     $step++
     "$step. $sig" | Tee-Object -Append -FilePath $log
     Shot ("{0:D2}" -f $step)
     # NSIS のボタンは UI Automation の Invoke を持たないことがあるので、Win32 の BM_CLICK を送る
     [W.U]::PostMessage([IntPtr]$btn.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    $last = $sig
+    $last = $sig; $lastKey = $key; $lastAt = Get-Date
   }
   Start-Sleep -Milliseconds 700
 }
