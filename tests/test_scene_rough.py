@@ -156,6 +156,18 @@ class SceneRoughTest(unittest.TestCase):
         self.assertTrue(edits)
         self.assertTrue(any(a.args[1].tobytes() == edits[0] for a in measured.call_args_list))
 
+    def test_full_size_landscape_keeps_a_narrow_color_boundary(self):
+        from atelier.ai import scene_strokes
+
+        ground = (78, 120, 83)
+        trail = (145, 170, 112)
+        reference = Image.new("RGB", (768, 1152), ground)
+        ImageDraw.Draw(reference).line((100, 100, 660, 100), fill=trail)
+        painting, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
+
+        self.assertGreaterEqual(painting.getpixel((300, 100))[0] - ground[0], 0.9 * (trail[0] - ground[0]))
+        self.assertEqual(painting.getpixel((300, 103)), ground)
+
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np
         from skimage import segmentation

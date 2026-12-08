@@ -331,14 +331,16 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
     from atelier.ai.draw_tools import fill_region
 
     w, h = size
-    ratio = min(1.0, (640 if figure else 840) / max(w, h))
+    # Keep standard Pro landscape canvases at full size when identifying
+    # paint areas. Downsampling blends narrow markings into the ground.
+    ratio = min(1.0, (640 if figure else 1152) / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
     rgb = np.asarray(work)
     # Small shapes such as pupils and fingers must survive the base colors.
     # Every connected piece still gets a single solid pigment.
     min_area = 7 if figure else max(14, round(work.width * work.height * 0.00015))
-    regions = felzenszwalb(rgb, scale=80 if figure else 100, sigma=0.8 if figure else 0.85, min_size=min_area)
+    regions = felzenszwalb(rgb, scale=80 if figure else 100, sigma=0.8 if figure else 0.65, min_size=min_area)
     next_id = int(regions.max()) + 1
     claimed = np.zeros(regions.shape, bool)
     for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
@@ -383,7 +385,7 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
         mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
         layer.paste(fill_region(layer.crop(rect), mask, color), rect)
         drawn += 1
-    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure else 0.42)), drawn
+    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure else 0.30)), drawn
 
 
 def highlights(reference, painting, masses):
