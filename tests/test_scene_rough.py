@@ -201,6 +201,29 @@ class SceneRoughTest(unittest.TestCase):
         self.assertTrue(any(m["mend"] == "塗り残しを埋める" and m["changed"] for m in repairs), repairs)
         self.assertFalse(result["complete"])
 
+    def test_landscape_finish_does_not_darken_the_whole_image(self):
+        from atelier.ai import phase_tools as pt
+        from atelier.bench.phase_bench import CleanChecks
+
+        size = (192, 224)
+        base = Image.new("RGB", size, "#3690cd")
+        draw = ImageDraw.Draw(base)
+        draw.rectangle((0, 108, 191, 223), fill="#5e9e47")
+        draw.ellipse((90, 176, 119, 205), fill="#bf362c")
+
+        class Painter:
+            def paint(self, prompt, seed, **kwargs):
+                return base.copy()
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                pt, "shrink_view", return_value={"readable": True, "contrast": 3.1}), patch.object(
+                pt, "prominence_fix", wraps=pt.prominence_fix) as darken:
+            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=CleanChecks,
+                                 prefer_quality=True, thinker_model=None)
+        darken.assert_not_called()
+        self.assertTrue(any("縮めると主役が目立たない" in item for item in result["left"]))
+        self.assertFalse(result["complete"])
+
     def test_finish_keeps_unresolved_perspective_without_model_redraw(self):
         from atelier.ai import phase_tools as pt
 

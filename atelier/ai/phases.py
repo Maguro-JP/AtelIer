@@ -3188,6 +3188,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "saturate"})]
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"mask": "wear"})]
         if item == "縮めて見る":
+            if scene_tools:
+                # A corner-colored mask can cover a whole painted landscape.
+                # Keep the failure visible until there is a measured local repair.
+                return []
             if k == 0:
                 # 主役を際立たせる（純粋な操作）。模型の全体描き直しは #44 で 2 回とも差 0.0 だった
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "prominence"})]
