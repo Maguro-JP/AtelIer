@@ -138,7 +138,7 @@ class ResultsAndProgressMixin:
         return live
 
     def show_draft_preview(self, job, img, drawn):
-        """作業側は、ラフ画・アタリ・線画を画面に描くまで次の仕事を待つ。"""
+        """作業側は、今の工程の筆跡が画面に描き終わるまで次の仕事を待つ。"""
         from atelier.ai.phases import PHASE_TAG
         from PySide6.QtCore import QTimer
         if self.thread is None or job is not self._worker:

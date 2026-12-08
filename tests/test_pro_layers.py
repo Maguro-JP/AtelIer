@@ -396,6 +396,42 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(self.w.canvas.overlay.isVisible())
         self.assertLess(self.flat().getpixel((8, 108))[1], 220)
 
+    def test_job_waits_for_direct_color_before_sending_the_highlight(self):
+        from threading import Event, Thread
+        from atelier.app.window.jobs import Job
+
+        w = self.w
+        job = Job(w.studio, "猫を描く", 3)
+        w.thread, w._worker = object(), job
+        w.canvas.new_canvas(W, H)
+        job.connect_preview(w)
+        returned = Event()
+        paint = Image.new("RGB", (W, H), "#943b32")
+        paint.info[phases.PHASE_TAG] = {"phase": "下塗り", "layer": "塗り", "tool": "brush", "draw_on_layer": True}
+
+        def send_color():
+            job._preview(paint)
+            returned.set()
+
+        worker = Thread(target=send_color, daemon=True)
+        worker.start()
+        try:
+            end = time.monotonic() + 3
+            while self.layer("塗り") is None and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertIsNotNone(self.layer("塗り"))
+            self.assertTrue(w._phase_player.active())
+            self.assertFalse(returned.is_set())
+            w._phase_player.finish()
+            while not returned.is_set() and time.monotonic() < end:
+                self.qapp.processEvents()
+                time.sleep(0.001)
+            self.assertTrue(returned.is_set())
+        finally:
+            w.thread = None
+            worker.join(timeout=0.1)
+
     def test_job_draws_rough_atari_and_ink_in_order(self):
         from threading import Event, Thread
         from atelier.app.window.jobs import Job
