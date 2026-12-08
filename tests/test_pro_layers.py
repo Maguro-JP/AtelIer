@@ -566,6 +566,49 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertIn("scipy", told[0])
         self.assertIsNotNone(self.layer("ラフ画"))
 
+    def test_direct_playback_failure_keeps_stage_ink_and_transparency(self):
+        import atelier.paint.brush_reveal as br
+        from atelier.paint import stroke_render
+
+        for route in ("plan", "replay"):
+            with self.subTest(route=route):
+                self.w.canvas.new_canvas(W, H)
+                self.w._pro_reset()
+                patch = (mock.patch.object(br, "Plan", side_effect=RuntimeError("plan unavailable"))
+                         if route == "plan" else mock.patch.object(stroke_render, "Replay"))
+                with patch as replay:
+                    if route == "replay":
+                        replay.return_value.frame.side_effect = RuntimeError("frame unavailable")
+                    def send_and_wait(phase, name, img):
+                        tag = {"phase": phase, "layer": name, "draw_on_layer": True}
+                        if route == "replay":
+                            tag["strokes"] = [object()]
+                        self.w.show_phase_work(img, tag)
+                        player = self.w._player()
+                        limit = time.monotonic() + 4
+                        while player.active() and time.monotonic() < limit:
+                            self.qapp.processEvents()
+                            time.sleep(0.005)
+                        self.assertFalse(player.active())
+                        panel = self.w.layer_panel.list
+                        self.assertEqual(panel.item(0).text(), name)
+
+                    for phase, gray in (("ラフ画", 145), ("アタリ", 96), ("線画", 30)):
+                        send_and_wait(phase, phase, lines(3, gray))
+                        ink = self.layer(phase).image
+                        self.assertGreater(ink.pixelColor(64, 15).alpha(), 0, phase)
+                        self.assertEqual(ink.pixelColor(2, 2).alpha(), 0, phase)
+                    self.assertEqual(self.state()[-3:], [("ラフ画", .15, True), ("アタリ", .4, True),
+                                                           ("線画", 1., True)])
+                    line = self.layer("線画")
+                    original = line.image.copy()
+                    paint = colored(0)
+                    send_and_wait("下塗り", "塗り", paint)
+                    self.assertTrue(line.visible)
+                    self.assertEqual(line.image, original)
+                    self.assertEqual(self.layer("塗り").image.pixelColor(2, 2).alpha(), 0)
+                    self.assertLess(mad(self.flat(), paint), 1.0)
+
     def _prior(self, size):
         """前の絵（赤）があるキャンバスにする"""
         from PySide6.QtGui import QColor

@@ -191,6 +191,7 @@ class ResultsAndProgressMixin:
                 canvas.show_overlay(None)
             return
         self._pro_tool = pro.tool_of(tag)
+        restore = None
         try:
             replay = None
             strokes = (tag or {}).get("strokes")
@@ -222,15 +223,30 @@ class ResultsAndProgressMixin:
                     prior = blank(*canvas.size_px())
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
+                accepted = layer.image
+                packet = self._pro_src[kind]
+
+                def restore():
+                    if self._pro_src.get(kind) is not packet:
+                        return   # 既に次の工程の絵に置き換わっている
+                    for index, item in enumerate(canvas.layers):
+                        if item is layer:
+                            layer.image = accepted
+                            canvas.items[index].update()
+                            return
+
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
                     self._refresh_layers()
                 drawing["paint_into"] = self._stroke_layer_writer(layer)
+                drawing["restore"] = restore
                 self._pro_draw_on_layer = True
             player.placing = False
             player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
-        except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
+        except Exception as e:   # noqa: BLE001  見せ方の失敗でも採用した絵を残す
+            if restore is not None:
+                restore()
             player.placing = False
             canvas.show_overlay(None)
             self._brush_failed(f"{type(e).__name__}: {e}")
