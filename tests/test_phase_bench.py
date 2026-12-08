@@ -11,12 +11,14 @@ from PIL import Image
 
 
 class ShownTest(unittest.TestCase):
-    def test_phases_run_records_what_reaches_the_window(self):
+    def test_phases_run_records_previews_and_retains_evidence_on_interruption(self):
         from atelier.ai import phases
         from atelier.bench import phase_bench
 
         class FakeStudio:
             """本物の回の形: 途中の絵が何枚も届き、線画より前の工程の絵は届かず、崩れを残して終わる"""
+            interrupted = False
+
             def __init__(self, words, painter, out):
                 self.out, self.last_phases, self.last_passed, self.last_asked = Path(out), None, False, None
 
@@ -31,6 +33,8 @@ class ShownTest(unittest.TestCase):
                         img = Image.new("RGB", (8, 8))
                         img.info[phases.PHASE_TAG] = {"phase": name, "no": 1, "need": 2, "total": 1}
                         on_preview(img)
+                if self.interrupted:
+                    raise SystemExit(124)   # 工程内で止まり、最後の検品・保存には行かない
                 self.out.mkdir(parents=True, exist_ok=True)
                 path = self.out / "got.png"
                 Image.new("RGB", (8, 8), "white").save(path)
@@ -48,6 +52,18 @@ class ShownTest(unittest.TestCase):
                 mock.patch.object(phase_bench, "final_check", lambda *a, **k: {}):
             phase_bench.run(Path(d))
             row = json.loads((Path(d) / "bench.json").read_text(encoding="utf-8"))["runs"][0]
+            out = Path(d) / "interrupted"
+            with mock.patch.dict(os.environ, {"BENCH_SAVE_PARTIAL": "1"}), mock.patch.object(FakeStudio, "interrupted", True):
+                with self.assertRaises(SystemExit) as stop:
+                    phase_bench.run(out)
+            self.assertEqual(stop.exception.code, 124)
+            progress = json.loads((out / "incomplete" / "run.json").read_text(encoding="utf-8"))
+            self.assertIs(progress["complete"], False)
+            with Image.open(out / "incomplete" / "latest-phase.png") as preview:
+                preview.load()
+                self.assertEqual(preview.info["phase"], "下塗り")
+            self.assertFalse((out / "bench.json").exists())
+            self.assertEqual(list(out.glob("*-s*.png")), [])
         shown = row["summary"]["shown"]
         self.assertEqual(shown["phases"], ["線画", "下塗り"])   # 窓が筆で置く工程の絵
         self.assertEqual(shown["previews"], 12)                 # 模型の途中の絵（土台の絵は窓が出さないので数えない）
