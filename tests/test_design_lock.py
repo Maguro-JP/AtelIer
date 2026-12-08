@@ -1,0 +1,252 @@
+"""設計固定試験: 利用者の設計を、壊す変更が入ったら落ちる形で固定する。
+
+この道具の設計は利用者が決めた物で、過去に「直す」変更が設計を壊し続けた
+（ラフ画が抽出に置き換わる、線画が img2img の上塗りになる、描いていない工程が
+完了になる、等）。ここでは設計の規則を 1 つずつ試験にし、今の実装で落ちる規則は
+「今壊れている」ことの証明としてそのまま残す。直す変更は、この試験を通す形で
+入れること。試験の側を設計に合わせて緩めてはならない。
+
+規則（対象の経路と、落ちる条件）:
+1. ラフ画の成果はストロークで描いた絵であること。
+   対象: phases.draw のラフ画の描く段（d_thumbs）と、ラフ画の検品が測る絵。
+   落ちる条件: 検品が測った絵が、その工程でストローク描画（stroke_render.render）
+   した絵と一致しない。または土台からの抽出絵（pt.rough_from）そのものが測られる。
+2. 線画は線を描く工程であること。
+   対象: 線画の描く段（d_lines）。
+   落ちる条件: ペンの言葉で painter.refine（img2img）が呼ばれる。または、線画の
+   記録にストロークの証拠（numbers の strokes）が無く、線に沿う paint（base つき）
+   も呼ばれていない（= 線を描いた証拠が無い）。
+3. 描いていない工程は完了にならないこと。
+   対象: 計画の全ての描く段（plan の kind == "draw" の工程）。
+   落ちる条件: status が "done" なのに、絵が変わっていない（changed が偽）うえに
+   ストロークを描いた証拠も無い。
+4. 土台（裏の生成画像）が利用者に見える所へ出ないこと。
+   対象: 窓への表示の通り道（on_preview）、工程の絵として保存されるファイル、
+   最後の絵、窓のレイヤー構成（results_and_progress.PRO_LAYERS）。
+   落ちる条件: 土台と画素が一致する絵が、表示・保存・レイヤーのどれかに出る。
+   土台が外へ出る通り道は専用の on_base だけである。
+5. 生成（img2img）は土台作り以外で使わないこと。
+   対象: 線画・清書・下塗りの描く段の描き手の呼び出し。
+   落ちる条件: ペンの言葉・Gペンの言葉での refine、または頼みの言葉そのままでの
+   refine / base つき paint（= 下塗りの生成経路）が 1 回でもある。
+   土台作りは頼みの言葉そのままでの paint（base なし）1 回だけが正。
+6. 工程ごとに描いた物が分かれて残り、検品はその工程の描いた物を測ること。
+   対象: ラフ画の検品が測る絵と、工程の成果として保存される絵の一致。
+   それと下塗りの時点でファイルに残るレイヤー（ラフ・線画・清書・下塗り）。
+   落ちる条件: 検品が測った絵が、工程の成果として保存された絵と違う。
+   またはレイヤーのファイルが無い・線画と清書、下塗りが同じ絵になっている。
+
+実行は偽の描き手（refine は絵をずらして返す模型役）と、全部通す偽の検品で
+1 回だけ通し、記録した出来事（描き手の呼び出し・検品に渡った絵・表示に渡った絵・
+ストローク描画の返り値）で判定する。重さは小さい絵（64x96）で軽く回る形にしてある。
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT / ".cache" / "simple" / "lib"))
+sys.path.insert(0, str(ROOT))
+
+from PIL import Image, ImageChops  # noqa: E402
+
+from atelier.ai import phases  # noqa: E402
+from atelier.ai import phase_tools as pt  # noqa: E402
+from atelier.app.window import results_and_progress  # noqa: E402
+from atelier.paint import stroke_render  # noqa: E402
+from tests.test_phases import CLEAN_HAND, Painter  # noqa: E402
+from tests.test_atari_first import base_checks  # noqa: E402
+
+PROMPT = "1girl, red scarf"
+SIZE = (64, 96)
+EVENTS = []   # ("say", 文) / ("paint", 言葉, base つきか, 強さ) / ("refine", 言葉, 強さ)
+              # / ("request", 絵) / ("stroke", 絵) / ("preview", 絵) / ("base", 絵) の順の記録
+
+
+def _same(a, b):
+    return a is not None and b is not None and a.size == b.size and a.convert("RGB").tobytes() == b.convert("RGB").tobytes()
+
+
+def _brush_of(prompt):
+    """描き手に渡った言葉から、どの工程の画材の言葉かを見分ける"""
+    if phases.BRUSH_WORDS["gpen"] in prompt:
+        return "gpen"
+    if phases.BRUSH_WORDS["pen"] in prompt:
+        return "pen"
+    if phases.BRUSH_WORDS["pencil"] in prompt:
+        return "rough"
+    if prompt == PROMPT:
+        return "plain"
+    return "other"
+
+
+class _RecPainter(Painter):
+    """呼び出しを全部記録する描き手。refine は模型と同じく、入力と違う絵を返す"""
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        EVENTS.append(("paint", prompt, kw.get("base") is not None, kw.get("strength")))
+        return super().paint(prompt, seed, on_step=on_step, **kw)
+
+    def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
+        EVENTS.append(("refine", prompt, strength))
+        return ImageChops.add(image.convert("RGB"), image.convert("RGB").point(lambda _v: 3))
+
+
+class _RecChecks(base_checks(lambda _im: dict(CLEAN_HAND))):
+    """検品に渡った絵を全部記録する検品（中身は全部通す偽の検品）"""
+
+    @staticmethod
+    def request(image, prompt):
+        EVENTS.append(("request", image.copy()))
+        return {"readable": True, "missing": [], "extra": [], "people": [], "body": []}
+
+
+def _segment(events, start_mark, end_marks):
+    """知らせ（say）に start_mark を含む所から、次の end_marks のどれかを含む知らせまでの出来事"""
+    out, on = [], False
+    for ev in events:
+        if ev[0] == "say" and start_mark in ev[1]:
+            on = True
+            continue
+        if on and ev[0] == "say" and any(m in ev[1] for m in end_marks):
+            break
+        if on:
+            out.append(ev)
+    return out
+
+
+class DesignLockTest(unittest.TestCase):
+    """設計の規則 1〜6。setUpClass で 1 回だけ描き、各規則はその記録で判定する"""
+
+    @classmethod
+    def setUpClass(cls):
+        EVENTS.clear()
+        cls._tmp = TemporaryDirectory()
+        keep = Path(cls._tmp.name) / "k"
+        orig_render = stroke_render.render
+
+        def rec_render(strokes, size, **kw):
+            out = orig_render(strokes, size, **kw)
+            if out is not None:
+                EVENTS.append(("stroke", out.copy()))
+            return out
+
+        with mock.patch.object(stroke_render, "render", rec_render):
+            cls.got = phases.draw(_RecPainter(), PROMPT, 5, SIZE, keep,
+                                  checks=_RecChecks,
+                                  say=lambda m: EVENTS.append(("say", m)),
+                                  on_preview=lambda im: EVENTS.append(("preview", im.copy())),
+                                  on_base=lambda im: EVENTS.append(("base", im.copy())))
+        cls.keep = keep
+        cls.base = next((ev[1] for ev in EVENTS if ev[0] == "base"), None)
+        cls.rows = {row["phase"]: row for row in cls.got["phases"]}
+        # ラフ画の区間（ラフ画の描く段の開始から、アタリの描く段の開始まで）
+        cls.rough_seg = _segment(EVENTS, "「ラフ画／描く」", ["「アタリ／描く」"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    # -- 規則 1 -------------------------------------------------------------
+    def test_rule1_rough_output_is_the_stroke_picture(self):
+        measured = [ev[1] for ev in self.rough_seg if ev[0] == "request"]
+        strokes = [ev[1] for ev in self.rough_seg if ev[0] == "stroke"]
+        self.assertTrue(measured, "ラフ画の検品が測った絵が記録に無い")
+        self.assertTrue(strokes, "ラフ画の区間でストローク描画が 1 回も無い")
+        extraction = pt.rough_from(self.base) if self.base is not None else None
+        for img in measured:
+            self.assertFalse(_same(img, extraction),
+                             "規則1: ラフ画の検品が、土台からの抽出絵そのものを測っている")
+            self.assertTrue(any(_same(img, s) for s in strokes),
+                            "規則1: ラフ画の検品が測った絵が、ストロークで描いた絵ではない"
+                            "（工程の成果が描いた絵になっていない）")
+
+    # -- 規則 2 -------------------------------------------------------------
+    def test_rule2_line_phase_draws_lines(self):
+        pen_refines = [ev for ev in EVENTS if ev[0] == "refine" and _brush_of(ev[1]) == "pen"]
+        self.assertFalse(pen_refines,
+                         "規則2: 線画の描く段が painter.refine（img2img）で線を作っている")
+        row = self.rows["線画"]
+        strokes = (row.get("numbers") or {}).get("strokes")
+        line_paints = [ev for ev in EVENTS if ev[0] == "paint" and _brush_of(ev[1]) == "pen" and ev[2]]
+        self.assertTrue(strokes or line_paints,
+                        "規則2: 線画に、線を描いた証拠（ストローク、または線に沿う paint）が無い")
+
+    # -- 規則 3 -------------------------------------------------------------
+    def test_rule3_no_completion_without_drawing(self):
+        bad = []
+        for s in self.got["plan"]:
+            if s["kind"] != "draw" or s.get("status") != "done":
+                continue
+            name = phases.NAMES[s["phase"]]
+            row = self.rows.get(name) or {}
+            numbers = row.get("numbers") or {}
+            evidence = numbers.get("strokes") or (numbers.get("rough") or {}).get("strokes")
+            if not s.get("changed") and not evidence:
+                bad.append(f"{name}（diff={s.get('diff')}）")
+        self.assertFalse(bad,
+                         "規則3: 描いていないのに完了になっている工程がある: " + "、".join(bad))
+
+    # -- 規則 4 -------------------------------------------------------------
+    def test_rule4_base_is_never_shown_or_layered(self):
+        self.assertIsNotNone(self.base, "土台が on_base の専用の通り道で渡っていない")
+        previews = [ev[1] for ev in EVENTS if ev[0] == "preview"]
+        for img in previews:
+            self.assertFalse(_same(img, self.base),
+                             "規則4: 土台（裏の生成画像）が表示の通り道（on_preview）に出ている")
+        self.assertFalse(_same(self.got["image"], self.base),
+                         "規則4: 最後の絵が土台そのものになっている")
+        for row in self.got["history"]:
+            if row.get("image"):
+                saved = Image.open(row["image"]).convert("RGB")
+                self.assertFalse(_same(saved, self.base),
+                                 f"規則4: 土台が工程「{row['phase']}」の絵として保存されている")
+        self.assertNotIn("土台", results_and_progress.ResultsAndProgressMixin.PRO_LAYERS,
+                         "規則4: 窓のレイヤー構成に土台のレイヤーがある")
+
+    # -- 規則 5 -------------------------------------------------------------
+    def test_rule5_generation_only_builds_the_foundation(self):
+        bad = []
+        for ev in EVENTS:
+            if ev[0] == "refine":
+                kind = _brush_of(ev[1])
+                if kind in ("pen", "gpen", "plain"):
+                    bad.append(f"refine（{kind} の言葉、強さ {ev[2]}）")
+            elif ev[0] == "paint" and ev[2] and _brush_of(ev[1]) == "plain":
+                bad.append("paint（頼みの言葉そのまま、base つき = 下塗りの生成経路）")
+        self.assertFalse(bad,
+                         "規則5: 土台作り以外の工程で生成（img2img）が使われている: " + "、".join(bad))
+        foundations = [ev for ev in EVENTS if ev[0] == "paint" and not ev[2] and _brush_of(ev[1]) == "plain"]
+        self.assertEqual(len(foundations), 1, "土台作り（ゼロからの生成）は 1 回だけのはず")
+
+    # -- 規則 6 -------------------------------------------------------------
+    def test_rule6_qc_measures_what_the_phase_drew(self):
+        measured = [ev[1] for ev in self.rough_seg if ev[0] == "request"]
+        self.assertTrue(measured, "ラフ画の検品が測った絵が記録に無い")
+        saved_path = self.rows["ラフ画"].get("image")
+        self.assertTrue(saved_path, "ラフ画の工程の絵が保存されていない")
+        saved = Image.open(saved_path).convert("RGB")
+        for img in measured:
+            self.assertTrue(_same(img, saved),
+                            "規則6: ラフ画の検品が測った絵が、工程の成果として保存された絵と違う"
+                            "（検品が、その工程の描いた物ではなく別の絵を測っている）")
+
+    def test_rule6_phase_layers_are_kept_separately(self):
+        files = {p.name: p for p in self.keep.glob("layer-05-*.png")}
+        want = {"layer-05-ラフ.png", "layer-05-線画.png", "layer-05-清書.png", "layer-05-下塗り.png"}
+        self.assertTrue(want <= set(files),
+                        f"規則6: 工程ごとのレイヤーがファイルに残っていない（ある物: {sorted(files)}）")
+        line = Image.open(files["layer-05-線画.png"]).convert("RGB")
+        clean = Image.open(files["layer-05-清書.png"]).convert("RGB")
+        basecoat = Image.open(files["layer-05-下塗り.png"]).convert("RGB")
+        self.assertFalse(_same(line, clean), "規則6: 線画と清書のレイヤーが同じ絵になっている")
+        self.assertFalse(_same(clean, basecoat), "規則6: 清書と下塗りのレイヤーが同じ絵になっている")
+
+
+if __name__ == "__main__":
+    unittest.main()
