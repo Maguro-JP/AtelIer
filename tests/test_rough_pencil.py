@@ -199,6 +199,32 @@ class RoughPencilTest(unittest.TestCase):
                     self.assertEqual({line["tool"] for line in by_phase[phase]["strokes"]}, {tool})
                 self.assertEqual(by_phase["アタリ"]["tool"], "color_pencil")
 
+    def test_pro_keeps_the_same_foundation_on_redo_and_records_added_words(self):
+        from atelier.bench.phase_bench import NoChecks
+
+        painter = RefinePainter()
+        seen, shown = [], []
+
+        def confirm(i, phase, image, row):
+            first = phase not in seen
+            seen.append(phase)
+            if first and phase == "ラフ画":
+                return phases.REDO
+            if first and phase == "清書":
+                return phases.WORDS, "blue ribbon"
+            return phases.GO
+
+        with TemporaryDirectory() as tmp:
+            result = phases.draw(painter, PROMPT, 5, (64, 96), Path(tmp), checks=NoChecks,
+                                 only_draw=True, prefer_quality=True, confirm=confirm, on_preview=shown.append)
+        calls = [call for call in painter.trace if call[0] in ("paint", "refine")]
+        self.assertEqual([call[0] for call in calls], ["paint"])
+        self.assertEqual(seen.count("ラフ画"), 2)
+        self.assertEqual(seen.count("アタリ"), 1)
+        self.assertIn("blue ribbon", result["request_words"])
+        self.assertIn("追加指示の反映を確認できていない: blue ribbon", result["left"])
+        self.assertFalse(result["complete"])
+
     def test_rough_phase_overdraws_once_with_pencil_after_the_base(self):
         painter = RefinePainter()
         got, _said, _shown = self.run_draw(painter, PROMPT)

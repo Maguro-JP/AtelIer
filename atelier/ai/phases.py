@@ -1057,11 +1057,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "直りきらなければ残った崩れとして最後に出します")
 
     def draw_foundation(seed):
+        accepted = st.get("pro_foundation") if prefer_quality else None
+        if accepted is not None:
+            return accepted[1]
         steps0 = getattr(painter, "steps", None)
         try:
             if prefer_quality and isinstance(steps0, int):
                 painter.steps = min(steps0, FOUNDATION_STEPS)
-            return painter.paint(st["prompt"], seed, size=(w, h))
+            image = painter.paint(st["prompt"], seed, size=(w, h))
+            if prefer_quality:
+                st["pro_foundation"] = (seed, image)
+            return image
         finally:
             if isinstance(steps0, int):
                 painter.steps = steps0
@@ -1074,7 +1080,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words = []
         img = st.pop("base_raw", None)   # ラフ画の工程で描いた土台があれば、それを測るだけ（同じ絵を 2 度描かない）
         if img is None:
-            words.append(st["prompt"])
+            if not (prefer_quality and st.get("pro_foundation")):
+                words.append(st["prompt"])
             img = draw_foundation(st.get("seed_pick", st["seed"]))
         got = measure_base(img)
         if hasattr(checks, "keep_image"):
@@ -1227,7 +1234,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st["seed"] + v * 1000
         words = []
         stop()
-        words.append(st["prompt"])
+        accepted = st.get("pro_foundation") if prefer_quality else None
+        if accepted is None:
+            words.append(st["prompt"])
+        else:
+            s = accepted[0]
         t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
         raw = draw_foundation(s)
         t_checks = time.perf_counter()
@@ -1385,7 +1396,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         s = st.get("seed_pick", st["seed"])
         if _explicit_scene(st["prompt"]):
             return draw_scene_atari(base, words)
-        tool_atari = prefer_quality and st["prompt"] == prompt
+        tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
@@ -1845,7 +1856,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        reference = (st.get("base") or {}).get("image") if prefer_quality and st["prompt"] == prompt else None
+        reference = (st.get("base") or {}).get("image") if prefer_quality else None
         color_regions = None
         if reference is not None:
             from atelier.ai import scene_strokes
@@ -2035,7 +2046,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import figure_ink, scene_strokes
             from atelier.paint import stroke_render
 
-            raw = (st.get("base") or {}).get("image") if st["prompt"] == prompt else None
+            raw = (st.get("base") or {}).get("image")
             strokes = []
             if raw is not None:
                 allowed = None if scene_tools else figure_ink.detail_area(pt.parts(raw))
@@ -2190,7 +2201,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         flaws = _people(req) + _missing(req, lineart=True) + _extra(req) + _duplicates(req) + _fictional(req) + _inventory(req)
         numbers = {"missing": len(_missing(req, lineart=True)), "extra": len(_extra(req)),
                    "duplicates": len(_duplicates(req)), "fictional": len(_fictional(req)), "inventory": len(_inventory(req))}
-        if st["prompt"] != prompt and not can_fix:
+        if not prefer_quality and st["prompt"] != prompt and not can_fix:
             flaws.append("追加指示を反映できません（この模型は描き直し不可）")
         # どの種類でも見る物：地平線の傾き（画角）、背景、体から離れた物（位置ずれ）
         regions = []
@@ -3662,6 +3673,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         kind = ans[0] if isinstance(ans, (tuple, list)) else ans
         if kind not in (REDO, WORDS):
             return False
+        if prefer_quality and kind == WORDS:
+            if isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
+                add = str(ans[1]).strip()
+                st["prompt"] = f"{st['prompt']}, {add}"
+                st["added_during_pro"] = [*st.get("added_during_pro", []), add]
+                say(f"追加指示を記録しました: {add}")
+            return False
         backs += 1   # 利用者が頼んだ描き直しだけは、この工程の土台から描く
         added = False
         if kind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
@@ -3679,8 +3697,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         close_rows(target)
         # アタリ自身の描き直しは、直し済みの現在の絵を土台にして差分だけを出す。
         atari = {key: st.get(key) for key in ("image", "base", "atari_mended")} if i == target == 2 else {}
+        pro_state = {key: st[key] for key in ("prompt", "pro_foundation", "added_during_pro") if key in st} if prefer_quality else {}
         st.clear()
         st.update(entry[target])
+        st.update(pro_state)
         if atari:
             st.update(atari, atari_retry=True)
         visits[target] += 1
@@ -4392,8 +4412,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         plan.restart(1, draws, items_by_phase)
                         grew(old)
                     elif akind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
-                        st["prompt"] = f"{st['prompt']}, {str(ans[1]).strip()}"
-                        say(f"言葉を足しました: {str(ans[1]).strip()}")
+                        add = str(ans[1]).strip()
+                        st["prompt"] = f"{st['prompt']}, {add}"
+                        if prefer_quality:
+                            st["added_during_pro"] = [*st.get("added_during_pro", []), add]
+                        say(f"言葉を足しました: {add}")
                         s["status"] = "done"
                         tries[tkey(i, item)] = 0
                         old = plan.need()
@@ -4516,6 +4539,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("最後の絵は最初の絵より形が潰れています（塗りつぶされて原型が残っていない）。崩れの数が減っても、完成にはしません")
     unresolved = (list(asked["left"]) if asked else []) + passed_over + [f for fl in remaining.values() for f in fl] + ([not_better] if not_better else [])
     unresolved += [f for f in final_check["flaws"] if f not in unresolved]
+    if st.get("added_during_pro"):
+        req = checks.request(st["image"], st["prompt"]) if st.get("image") is not None and not only_draw else {}
+
+        def normalize_tag(tag):
+            return " ".join(str(tag).lower().replace("_", " ").split())
+
+        verified = {normalize_tag(tag) for tag in (*((req.get("read") or {}).keys()), *(req.get("unknown_drawn") or ()))}
+        unknown = {normalize_tag(tag) for key in ("missing", "fictional", "unknown_unverified") for tag in (req.get(key) or ())}
+        for text in st["added_during_pro"]:
+            tags = {normalize_tag(tag) for tag in text.split(",") if tag.strip()}
+            if not req.get("readable") or not tags or not tags <= verified - unknown:
+                unresolved.append(f"追加指示の反映を確認できていない: {text}")
     if comparison_unreadable:
         unresolved.append("土台と最後の絵を検品で比較できなかった")
     complete = not unresolved
@@ -4529,7 +4564,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
            "final_severity": final_sev, "final_check": final_check, "gate": gate_log,
            "checklist": checklist_log[-1]["rows"] if checklist_log else [], "checklists": checklist_log,
            # 利用者の指示（頼みの言葉）と AI の補完の指示を、別の欄として並べて残す
-           "request_words": prompt, "complements": [dict(m["complement"], phase=m["phase"], item=m["item"])
+           "request_words": st["prompt"] if prefer_quality else prompt, "complements": [dict(m["complement"], phase=m["phase"], item=m["item"])
                                                     for r in history for m in (r.get("mends") or []) if (m.get("complement") or {}).get("words")]}
     (keep / "phases.json").write_text(json.dumps(out, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return {"image": st["image"], **out, "blocked": None, "unresolved": unresolved}
