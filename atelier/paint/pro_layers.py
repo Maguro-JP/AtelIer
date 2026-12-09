@@ -190,11 +190,11 @@ def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     return Image.fromarray(np.round(out).astype(np.uint8), "RGBA")
 
 
-def paint_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
+def paint_layer(picture: Image.Image, below: Image.Image, *, exact: bool = False) -> Image.Image:
     """工程の色の絵のうち、下のレイヤーの見え方（below）と違う所だけを持つレイヤー（RGBA）。同じ所と、絵の外（透明）は透明にする"""
     p = np.asarray(picture.convert("RGBA"), np.int16)
     b = np.asarray(below.convert("RGB").resize(picture.size), np.int16)
-    differ = (np.abs(p[..., :3] - b).max(axis=2) > SAME_MOST) & (p[..., 3] > 0)
+    differ = (np.abs(p[..., :3] - b).max(axis=2) > (0 if exact else SAME_MOST)) & (p[..., 3] > 0)
     out = np.zeros(p.shape, np.uint8)
     out[differ, :3] = p[differ, :3]
     out[differ, 3] = 255

@@ -6,13 +6,28 @@ from PIL import Image, ImageDraw
 from PySide6.QtTest import QTest
 
 from atelier.ai.finishers import KEY
-from atelier.ai.plus_pipeline import Inspection
+from atelier.ai.plus_pipeline import Defect, Inspection
 from atelier.app.settings import PLUS
 from atelier.app.window.image_convert import qimage_to_pil
 from tests.test_proposals import Flow, choose
 
 
 class PlusWindowTest(Flow):
+    def test_draw_mode_picker_and_settings_use_requested_order(self):
+        from atelier.app.settings import AI_MODE, FIELDS, PRECISE, SELECT
+
+        picker = self.w.way_pick
+        keys = [PRECISE, PLUS, SELECT, AI_MODE]
+        self.assertEqual([picker.itemText(i) for i in range(picker.count())],
+                         ["Pro モード", "Plus モード", "Select モード", "AI モード"])
+        self.assertEqual([picker.itemData(i) for i in range(picker.count())], keys)
+        field = next(field for field in FIELDS if field[0] == "draw_way")
+        self.assertEqual(field[3].removeprefix("choice:").split(","), keys)
+        self.assertEqual(field[4], AI_MODE)
+        for key in keys:
+            choose(self.w, key)
+            self.assertEqual(self.w.settings.get("draw_way"), key)
+
     def test_plus_selector_saves_generated_guide_and_exposes_trace(self):
         guide=Image.new("RGB",(240,320),"ivory")
         d=ImageDraw.Draw(guide)
@@ -30,6 +45,12 @@ class PlusWindowTest(Flow):
         self.assertEqual(self.w.studio.way,"plus")
         self.assertFalse(self.w.proposal_spin.isVisible())
         phases=[]
+        status=[]
+        on_status=self.w.on_status
+        def record_status(message):
+            status.append(message)
+            on_status(message)
+        self.w.on_status=record_status
         draw=self.w.show_phase_work
         def record(image,tag):
             phases.append((tag["layer"],tag.get("plus_trace")))
@@ -38,8 +59,11 @@ class PlusWindowTest(Flow):
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("検品のテスト代替",))):
             self.draw("still life")
         self.assertEqual(len(calls),1)
-        self.assertEqual([p[0] for p in phases],["ラフ画","アタリ","線画","清書","塗り"])
+        self.assertEqual([p[0] for p in phases],["線画","清書","塗り"])
         self.assertTrue(all(p[1] for p in phases))
+        self.assertIn("下絵なぞり・線画", status)
+        self.assertIn("下絵なぞり・清書", status)
+        self.assertFalse(any("ラフ画" in msg or "アタリ" in msg for msg in status), status)
         self.assertEqual(self.w.settings.get("draw_way"),PLUS)
         self.assertTrue(self.w.batch)
         self.w._player().finish()
@@ -47,6 +71,8 @@ class PlusWindowTest(Flow):
         with Image.open(self.w.batch[0]) as im:
             meta=json.loads(im.info[KEY])
             self.assertEqual(meta["drawing_route"],"plus")
+            self.assertTrue(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
+            self.assertTrue(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
@@ -108,6 +134,162 @@ class PlusWindowTest(Flow):
                     self.assertEqual(live.image, snapshots[g], "下層は消さずに保存する")
                 flat = qimage_to_pil(w.canvas.flatten())
                 self.assertEqual([point_rgb(flat, sy) for sy in guide_y], [(255, 255, 255)] * 2)
+
+    def _start_plus_colored_fixture(self):
+        guide = Image.new("RGB", (240, 320), "ivory")
+        d = ImageDraw.Draw(guide)
+        d.rounded_rectangle((30, 70, 145, 222), 16, fill=(38, 125, 127), outline=(22, 59, 63), width=4)
+        d.ellipse((158, 170, 218, 235), fill=(181, 63, 45), outline=(97, 39, 43), width=4)
+        self.painter.paint = lambda *a, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("240x320 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count() - 1)
+        choose(self.w, PLUS)
+        return guide
+
+    def test_plus_underpaint_follows_brush_without_clearing_accepted_ink(self):
+        from PIL import ImageChops
+        from atelier.paint.plus_reveal import ColorReplay
+
+        guide = self._start_plus_colored_fixture()
+        # Near-white still must match the saved/reopened PNG exactly.
+        guide.paste((254, 254, 254), (4, 5, 22, 35))
+        player = self.w._player()
+        show = self.w.show_phase_work
+        checked = []
+
+        def rgb(qimg):
+            return qimage_to_pil(qimg).convert("RGB")
+
+        def watch(image, tag):
+            if tag["layer"] != "塗り":
+                return show(image, tag)
+            before = rgb(self.w.canvas.flatten())
+            clean = self.w._pro_live()["清書"]
+            accepted = clean.image.copy()
+            self.assertIsNotNone(ImageChops.difference(before, Image.new("RGB", before.size, "white")).getbbox())
+            show(image, tag)
+            self.assertTrue(clean.visible, "清書レイヤーを下塗り開始で隠さない")
+            self.assertEqual(clean.image, accepted)
+            self.assertEqual(rgb(self.w.canvas.overlay.pixmap().toImage()).tobytes(), before.tobytes())
+            replay = player._replay
+            self.assertIsInstance(replay, ColorReplay)
+            previous = before
+            changed = 0
+            while True:
+                try:
+                    shown, tip = replay.frame()
+                except StopIteration:
+                    break
+                shown = rgb(shown)
+                bounds = ImageChops.difference(previous, shown).getbbox()
+                if bounds is not None:
+                    self.assertIsNotNone(tip)
+                    x, y, radius = tip
+                    l, t, r, b = bounds
+                    self.assertLessEqual(max(abs(l-x), abs(r-1-x), abs(t-y), abs(b-1-y)), radius+1)
+                    changed += 1
+                previous = shown
+            self.assertGreater(changed, 4)
+            self.assertEqual(previous.tobytes(), guide.tobytes())
+            self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
+            checked.append(True)
+            player.finish()
+
+        self.w.show_phase_work = watch
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("test",))):
+            self.draw("still life")
+        self.assertEqual(checked, [True], self.said)
+        self.assertEqual(len(self.w.batch), 1)
+        self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
+        with Image.open(self.w.batch[0]) as saved:
+            self.assertEqual(saved.convert("RGB").tobytes(), guide.tobytes())
+        self.w.open_path(str(self.w.batch[0]))
+        self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
+
+    def test_plus_waits_for_final_paint_playback_before_finishing(self):
+        self._start_plus_colored_fixture()
+        paint_ready = []
+        finish_state = []
+        player = self.w._player()
+        show = self.w.show_phase_work
+        finish = self.w._finish
+        initial = len(self.w.library.items)
+
+        def watch_paint(image, tag):
+            show(image, tag)
+            if tag["layer"] == "塗り":
+                paint_ready.append((player.active(), len(self.w.batch), len(self.w.library.items)))
+
+        def watch_finish():
+            finish_state.append((player.active(), len(self.w.batch), len(self.w.library.items)))
+            finish()
+
+        self.w.show_phase_work = watch_paint
+        self.w._finish = watch_finish
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.draw("still life")
+        self.assertEqual(paint_ready, [(True, 0, initial)])
+        self.assertEqual(finish_state, [(False, 1, initial + 1)])
+        self.assertEqual(len(self.w.batch), 1)
+
+    def test_plus_stop_still_cancels_while_waiting_for_final_paint_playback(self):
+        self._start_plus_colored_fixture()
+        from atelier.ai.engine import STOP
+        self.addCleanup(STOP.clear)
+        paint_ready = []
+        initial = len(self.w.library.items)
+        show = self.w.show_phase_work
+
+        def watch_paint(image, tag):
+            show(image, tag)
+            if tag["layer"] == "塗り":
+                paint_ready.append(True)
+
+        self.w.show_phase_work = watch_paint
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.start("still life")
+            self.until(lambda: bool(paint_ready))
+            self.assertTrue(self.w._player().active())
+            self.assertIsNotNone(self.w.thread, "再生終了を待たずに仕事が終わった")
+            self.w.stop()
+            self.until(lambda: not any(q.isRunning() for q, *_ in getattr(self.w, "_zombies", [])))
+        self.assertIsNone(self.w.thread)
+        self.assertFalse(self.w._player().active())
+        self.assertFalse(self.w.batch)
+        self.assertEqual(len(self.w.library.items), initial)
+
+    def _draw_review(self, review):
+        guide = Image.new("RGB", (160, 224), "ivory")
+        ImageDraw.Draw(guide).rounded_rectangle((32, 48, 125, 173), 18, fill="#346c72")
+        self.painter.paint = lambda *a, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("160x224 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count()-1)
+        choose(self.w, PLUS)
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=review):
+            self.draw("still life")
+        self.assertEqual(len(self.w.batch), 1)
+        with Image.open(self.w.batch[0]) as im:
+            meta = json.loads(im.info[KEY])
+            self.assertFalse(meta["passed"])
+            self.assertFalse(meta["interim"])
+            return meta
+
+    def test_saved_plus_unavailable_review_is_not_a_defect_or_incomplete(self):
+        note = "指示と生成結果を照合する検品が使えません"
+        meta = self._draw_review(Inspection(unknown=(note,)))
+        self.assertEqual(meta["plus_review"], {"defects": [], "unknown": [note]})
+        self.assertTrue(any("保存しました（品質は未確認）" in msg for msg in self.said), self.said)
+        self.assertFalse(any("未完成です" in msg or "残った崩れ: " + note in msg for msg in self.said), self.said)
+
+    def test_saved_plus_reports_actual_defect_separately_from_unknown(self):
+        found, unread = "指示の赤いリンゴがありません", "色の判定は未確認"
+        meta = self._draw_review(Inspection(defects=(Defect("missing", found),), unknown=(unread,)))
+        self.assertEqual(meta["plus_review"], {"defects": [found], "unknown": [unread]})
+        status = next(msg for msg in self.said if "保存しました（崩れあり）" in msg)
+        self.assertIn("残った崩れ: " + found, status)
+        self.assertIn("確認できなかったこと: " + unread, status)
 
     def test_unchanged_corrected_ink_still_replays(self):
         """A local edit outside the ink cannot turn the second pass into a still."""

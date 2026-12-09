@@ -412,16 +412,25 @@ def clean_face_overdraw(paths, points):
 
 def legacy_trace(reference, tool="pen", *, scene=None):
     """Recover the existing illustration-to-ink conversion and trace its actual strokes."""
-    import math
-    import numpy as np
-    from skimage.morphology import skeletonize
-    from atelier.ai import phase_tools,stroke_shapes
-    from atelier.ai.figure_ink import _chains
+    from atelier.ai import phase_tools
 
     ink=phase_tools.lines_from(reference).convert("RGB")
     if scene is not None:
         from atelier.ai.plus_ink import separate_cast_lines
         ink,_=separate_cast_lines(reference,ink,scene)
+    ops=_legacy_trace_ops(ink,tool)
+    if tool=="pen":
+        ink=ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
+    return ink,ops
+
+
+def _legacy_trace_ops(ink,tool):
+    import math
+    import numpy as np
+    from skimage.morphology import skeletonize
+    from atelier.ai import stroke_shapes
+    from atelier.ai.figure_ink import _chains
+
     w,h=ink.size
     sc=min(1,520/max(w,h))
     w1,h1=max(2,round(w*sc)),max(2,round(h*sc))
@@ -441,9 +450,33 @@ def legacy_trace(reference, tool="pen", *, scene=None):
     for _,pts in by_span[:440]:
         ops.append(stroke_shapes.stroke(tool,(46,40,41),max(1.0,min(w,h)*.0027),
                           pts,"既存の線画をなぞる",w,h,low=.36,high=.84))
-    if tool=="pen":
-        ink=ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
-    return ink,ops
+    return ops
+
+
+def _clean_legacy_ink(ink):
+    """Remove tiny detached weak marks; don't darken or redraw structural lines."""
+    import numpy as np
+    from scipy import ndimage
+
+    luma=np.asarray(ink.convert("L"))
+    labels,count=ndimage.label(luma<=247,structure=np.ones((3,3),dtype=np.uint8))
+    if not count:
+        return ink
+    areas=np.bincount(labels.ravel())
+    darkest=ndimage.minimum(luma,labels,index=np.arange(count+1))
+    candidates=(areas<=max(14,round(max(ink.size)*.032))) & (darkest>=184)
+    candidates[0]=False
+    # Protect even weak components near a solid line (fingertips, lashes and joins).
+    margin=max(1,round(max(ink.size)/192))
+    near=ndimage.maximum_filter(luma<184,size=2*margin+1)
+    candidates[np.unique(labels[near])]=False
+    remove=candidates[labels]
+    if not remove.any():
+        return ink
+    cleaned=ink.copy()
+    mask=Image.fromarray(remove)
+    cleaned.paste("white",(0,0,*ink.size),mask)
+    return cleaned
 
 
 def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
@@ -482,10 +515,15 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     ):
         stop()
         if layer in ("線画","清書") and restored:
-            # Preserve the same converted ink; show it progressively
-            # along sampled pen paths rather than repainting crude facets.
-            ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v) if tool=="pen" else old_ink
-            yield ink,[dict(op,tool=tool) for op in old_ops],layer,tool
+            if layer=="清書":
+                ink=_clean_legacy_ink(old_ink)
+                ops=_legacy_trace_ops(ink,tool) if ink is not old_ink else old_ops
+                if not ops:  # Do not erase all traceable marks from a very sparse guide.
+                    ink,ops=old_ink,old_ops
+            else:
+                ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
+                ops=[dict(op,tool=tool) for op in old_ops]
+            yield ink,ops,layer,tool
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)))
         yield render(ops,reference.size),ops,layer,tool
@@ -523,7 +561,8 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         rows.append(row)
         if on_stage:
             on_stage(image.copy(),dict(row,drawing_strokes=ops))
-        say(name)
+        if facts.get("display_layer") not in ("ラフ画", "アタリ"):
+            say(name)
     stop()
     generation_prompt=(still_life_model_prompt(prompt)
                        if os.environ.get("ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES")=="1" else prompt)
@@ -638,9 +677,11 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         stage(name,frame,**facts)
     if initial.tobytes()!=out.tobytes():
         replay(out,revised=True)
-    notes=[d.note for d in review.defects]+list(review.unknown)
-    if not notes:
-        notes=["仕上がりの目視確認は未実施"]
+    defects = [d.note for d in review.defects]
+    unknown = list(review.unknown)
+    if not defects and not unknown:
+        unknown = ["仕上がりの目視確認は未実施"]
+    notes = defects + unknown
     if trace_marks:
         # Geometry from image measurements may use NumPy scalar coordinates.
         # Convert numeric scalars, not strings, so replay can read the vectors.
@@ -651,8 +692,9 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             raise TypeError(f"Invalid trace value: {type(value).__name__}")
         (keep/"plus-trace-strokes.json").write_text(
             json.dumps(trace_marks,ensure_ascii=False,default=scalar),encoding="utf-8")
-    # The canvas uses the same brush reveal as Pro. The target pixels belong
-    # to the checked/retouched generated guide (not a from-scratch painting).
-    stage("下絵なぞり・塗り",out,source="generated_guide",display_layer="塗り",tool="brush",keep_ink=False)
-    stage("仕上がりの確認",out,left=notes,background_review_s=round(review_seconds,3))
-    return {"image":out,"phases":rows,"left":notes,"complete":False}
+    # Keep the accepted line layer through coloring. The final color can
+    # still locally correct the contour to match the checked generated guide.
+    stage("下絵なぞり・塗り",out,source="generated_guide",display_layer="塗り",tool="brush",keep_ink=True)
+    stage("仕上がりの確認",out,left=defects,unknown=unknown,background_review_s=round(review_seconds,3))
+    return {"image":out,"phases":rows,"left":notes,"complete":False,
+            "review":{"defects":defects,"unknown":unknown}}

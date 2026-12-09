@@ -2775,7 +2775,9 @@ class Studio:
             layer=numbers.get("display_layer")
             # Review images are saved as evidence, but should not flash the
             # complete guide before the user sees the line/pigment process.
-            if on_preview is None or layer is None:
+            # Plus starts its visible playback at ink. Constructive stages
+            # remain in the pipeline and saved stage records, not on the canvas.
+            if on_preview is None or layer is None or layer in ("ラフ画", "アタリ"):
                 return
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,
@@ -2797,7 +2799,8 @@ class Studio:
         self.last_passed=False # Never claim structural or artistic review merely from local checks.
         path=self._save(got["image"],seed,dict(meta or {},text=text,prompt=prompt,seed=seed,style=style,
                         model=getattr(self.painter,"model",""),way="plus",drawing_route="plus",
-                        stages=str(keep),phases=got["phases"],passed=False,interim=False))
+                        stages=str(keep),phases=got["phases"],passed=False,interim=False,
+                        plus_review=got.get("review")))
         return prompt,path
 
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):

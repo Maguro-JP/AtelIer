@@ -1641,7 +1641,7 @@ class WindowFlowTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), Painter(), Path(d.name)))
         old = w.settings.store.value("draw_way")
         try:
-            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["Pro モード", "Select モード", "AI モード", "Plus モード"])   # 既存の位置を保ち Plus を追加
+            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["Pro モード", "Plus モード", "Select モード", "AI モード"])
             self.assertTrue(w.way_pick.toolTip())
             w.choose_way(PRECISE)
             self.assertEqual(w.studio.way, "phases")
@@ -1664,7 +1664,7 @@ class WaySettingTest(unittest.TestCase):
         from atelier.app.settings import AI_MODE, FIELDS, PRECISE, Settings, studio_way
         field = next(f for f in FIELDS if f[0] == "draw_way")
         from atelier.app.settings import PLUS, SELECT
-        self.assertEqual(field[3], f"choice:{AI_MODE},{PRECISE},{SELECT},{PLUS}")   # Select モードは AI モードと同じ描き方で、案を並べて選ぶ
+        self.assertEqual(field[3], f"choice:{PRECISE},{PLUS},{SELECT},{AI_MODE}")   # Select モードは AI モードと同じ描き方で、案を並べて選ぶ
         self.assertEqual(field[4], AI_MODE)   # 既定は AI モード
         self.assertEqual(studio_way(PRECISE, "おまかせ"), "phases")
         self.assertEqual(studio_way(PLUS, "構図と仕上げを分けて描く"), "plus")

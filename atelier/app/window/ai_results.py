@@ -746,6 +746,43 @@ class AiResultsMixin:
         self.notify(why, "error", "")
         self._end(why)
 
+    def _finish_saved_plus(self):
+        """保存の完了と検品の合否は別。崩れと読めなかった検品も分けて伝える。"""
+        if self.job_kind != "draw" or not self.batch or self._phases_asked():
+            return False
+        from atelier.ai.finishers import embedded
+
+        metas = [embedded(path) for path in self.batch]
+        if not all(meta.get("drawing_route") == "plus" and meta.get("interim") is False
+                   and isinstance(meta.get("plus_review"), dict) for meta in metas):
+            return False
+        reviews = [meta["plus_review"] for meta in metas]
+        if not all(isinstance(row.get(key), list) and all(isinstance(note, str) for note in row[key])
+                   for row in reviews for key in ("defects", "unknown")):
+            return False
+        defects = list(dict.fromkeys(note for row in reviews for note in row["defects"]))
+        unknown = list(dict.fromkeys(note for row in reviews for note in row["unknown"]))
+        n = len(metas)
+        result = "保存しました" if n == 1 else f"{n} 枚保存しました"
+        notes = []
+        if defects:
+            result += "（崩れあり）"
+            notes.append("残った崩れ: " + "、".join(defects[:5]))
+        else:
+            result += "（品質は未確認）"
+        if unknown:
+            notes.append("確認できなかったこと: " + "、".join(unknown[:5]))
+        job = getattr(self, "job", None)
+        if getattr(job, "reasons", None) and len(getattr(job, "seeds", ())) > 1:
+            notes.append("描けなかった枚: " + "、".join(job.reasons[:3]))
+            self._debug_failure(result, "\n".join(job.reasons), getattr(job, "trace", ""))
+        detail = "。".join(notes)
+        self.activity.end(result, None, record=False)
+        self.say(result + ("。" + detail if detail else ""))
+        self.notify(result, "error" if defects else "info", detail)
+        self._end(result)
+        return True
+
     def _finish(self):
         self._show_model()   # おまかせで選んだ模型を出す
         self.show_final()
@@ -774,6 +811,8 @@ class AiResultsMixin:
             self.say(result + "。採用する 1 枚を選んでください")
             self.notify(result, "ok", "案を選ぶ窓で、採用する 1 枚を選べます")
             self._end(result)
+            return
+        if self._finish_saved_plus():
             return
         fixed = self.job_kind in ("fix", "chibi")
         bad = getattr(getattr(self, "job_studio", None) or self.studio, "last_flaws", []) if self.job_kind == "fix" else []

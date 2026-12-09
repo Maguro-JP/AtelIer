@@ -76,7 +76,9 @@ class Job(QObject):
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
         layer = tag.get("layer", tag.get("phase"))
-        if self._wait_for_drafts and (tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
+        # Plus の色はレイヤーへ直描きしないが、最後の見せ方が終わる前に仕事を完了しない。
+        plus_color = layer == "塗り" and bool(tag.get("plus_trace"))
+        if self._wait_for_drafts and (plus_color or tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
             from threading import Event
             drawn = Event()
             self.draft_ready.emit(self, img, drawn)
