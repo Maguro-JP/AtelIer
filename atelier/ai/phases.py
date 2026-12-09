@@ -469,16 +469,22 @@ MOTION_WORDS = {"waving": "raised_hand", "wave": "raised_hand", "waving arm": "r
                 "stretching": None, "spinning": None, "kicking": None, "punching": None, "throwing": None}
 
 
-def motion_check(word, points) -> bool | None:
-    """動きの言葉を体の点で測る。描けていれば True、描けていなければ False、測れなければ None"""
-    kind = MOTION_WORDS.get(str(word).strip().lower().replace("_", " "))
-    if kind != "raised_hand" or not points:
+def motion_check(word, points, *, image=None) -> bool | None:
+    """静止画で動きそのものではなく、手を上げた姿勢を測る。"""
+    word = str(word).strip().lower().replace("_", " ")
+    if MOTION_WORDS.get(word) != "raised_hand" or not points:
         return None
-    sh = [points[k][1] for k in ("left_shoulder", "right_shoulder") if k in points]
-    wr = [points[k][1] for k in ("left_wrist", "right_wrist") if k in points]
-    if not sh or not wr:
-        return None
-    return min(wr) < min(sh)   # 画像は上が小さい。手首が肩より上なら、手を上げている
+    # 左右を混ぜず、手首と同じ側の肩を比べる。
+    paired = [(points[s+"_wrist"][1], points[s+"_shoulder"][1]) for s in ("left", "right")
+              if s+"_wrist" in points and s+"_shoulder" in points]
+    if any(wrist < shoulder for wrist, shoulder in paired):
+        return True
+    if image is not None and word in ("waving", "wave", "waving arm"):
+        # 肩より手首が少し低くても、上に開いた手のひらを実測できれば手を振る姿勢。
+        from atelier.qc import hand_check
+        if hand_check.raised_palm(image, points):
+            return True
+    return False if len(paired) == 2 else None
 
 
 # 色の言葉。色の無い線の絵（ラフ画・アタリ）では、色の付いた物の言葉（red scarf）を色抜き（scarf）で確かめる
@@ -892,7 +898,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except Exception:   # noqa: BLE001
             pts = {}
         for m in motions:
-            ok = motion_check(m, pts)
+            ok = motion_check(m, pts, image=image)
             if ok is False:
                 req["missing"].append(m)   # 体の点で測って、描けていない
             elif ok is None and m not in motion_told:

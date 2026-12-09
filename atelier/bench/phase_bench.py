@@ -48,14 +48,16 @@ def final_check(path: Path, prompt: str) -> dict:
     if req.get("readable"):
         # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（Pro モードと同じ扱い）
         from atelier.ai import phases as _ph
+        motion_image = None
         try:
-            pts = handcheck._keypoints(Image.open(path).convert("RGB"))
+            motion_image = Image.open(path).convert("RGB")
+            pts = handcheck._keypoints(motion_image)
         except Exception:   # noqa: BLE001
             pts = {}
         miss = []
         for m in req["missing"]:
             if str(m).strip().lower().replace("_", " ") in _ph.MOTION_WORDS:
-                ok = _ph.motion_check(m, pts)
+                ok = _ph.motion_check(m, pts, image=motion_image)
                 if ok is False:
                     miss.append(m)
                 elif ok is None:

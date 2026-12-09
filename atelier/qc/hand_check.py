@@ -99,6 +99,61 @@ def find_hands(hands, im, keep: bool = True):
     return keep_hands(im, found) if keep else found
 
 
+
+def _palms_and_wrists(im):
+    """Read hand wrist and palm center in canvas coordinates, not the detector box center."""
+    import math
+    import numpy as np
+
+    hands = _hands()
+    if not ensure_models(fetch=False):
+        return
+    for _, _, entry in find_hands(hands, im, keep=False):
+        coords, rotation = entry.split(":")
+        box = tuple(int(x) for x in coords.split(","))
+        crop, rect, angle = hands.best_crop(im, box, float(rotation), return_transform=True)
+        _, points, confidence = hands.landmarks(crop)
+        joints = points[[0, 5, 9, 13, 17]]
+        if not np.isfinite(confidence) or confidence < .8 or not np.isfinite(joints).all() \
+                or (joints < 0).any() or (joints >= 448).any():
+            continue
+        cw, ch = crop.size
+        side = max(cw, ch)
+        center = np.array([(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2])
+        angle = math.radians(angle)
+        rotation_matrix = np.array([[math.cos(angle), -math.sin(angle)], [math.sin(angle), math.cos(angle)]])
+        within = joints * side / 448 - np.array([(side-cw)//2 + cw/2, (side-ch)//2 + ch/2])
+        mapped = within @ rotation_matrix.T + center
+        if (mapped < 0).any() or (mapped >= im.size).any():
+            continue
+        yield tuple(mapped[0]), tuple(mapped[1:].mean(axis=0))
+
+
+def raised_palm(im, points) -> bool:
+    """A raised palm attached to a bent arm; this checks the pose, not finger quality."""
+    from math import dist, isfinite
+
+    arms = [(points[s+"_shoulder"], points[s+"_elbow"], points[s+"_wrist"])
+            for s in ("left", "right") if all(s+k in points for k in ("_shoulder", "_elbow", "_wrist"))]
+    arms = [(s, e, w) for s, e, w in arms if all(isfinite(v) for p in (s, e, w) for v in p)
+            and dist(w, e) > 0]
+    if not any(w[1] < e[1] for _, e, w in arms):
+        return False
+    try:
+        for hand_wrist, palm in _palms_and_wrists(im):
+            if not all(isfinite(v) for p in (hand_wrist, palm) for v in p):
+                continue
+            # Tie a hand to the closest pose wrist. A detector on a face or a
+            # hand from another person must not confirm the current arm.
+            shoulder, elbow, wrist = min(arms, key=lambda a: dist(a[2], hand_wrist))
+            if wrist[1] < elbow[1] and dist(wrist, hand_wrist) <= .30 * dist(wrist, elbow) \
+                    and palm[1] < min(shoulder[1], hand_wrist[1]):
+                return True
+    except (ImportError, RuntimeError, OSError, ValueError):
+        return False
+    return False
+
+
 def _find_palms(hands, im) -> list:
     w, h = im.size
     found: list[tuple[float, float, str]] = []
