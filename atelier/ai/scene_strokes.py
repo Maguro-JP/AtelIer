@@ -334,6 +334,10 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
     # Keep standard Pro landscape canvases at full size when identifying
     # paint areas. Downsampling blends narrow markings into the ground.
     limit = (960 if figure else 1400) if protect_edges else (640 if figure else 1152)
+    if figure and protect_edges and ink_guide is not None:
+        # The last, ink-guided retry must not average thin adjacent
+        # shapes before segmenting standard-sized portrait canvases.
+        limit = 1400
     ratio = min(1.0, limit / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
@@ -352,12 +356,12 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
         if (claimed & mask).sum() > 0.3 * area:
             continue
         claimed |= mask
-        if figure:
+        if figure and not protect_edges:
             regions[mask] = next_id
             next_id += 1
         else:
-            # Use the silhouette to separate the object from the background,
-            # while retaining its independently measured color areas.
+            # The silhouette can separate object and background, but must
+            # not merge separate pigments again on a boundary-preserving retry.
             inside = regions[mask]
             _, groups = np.unique(inside, return_inverse=True)
             regions[mask] = next_id + groups

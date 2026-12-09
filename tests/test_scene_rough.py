@@ -168,6 +168,29 @@ class SceneRoughTest(unittest.TestCase):
         self.assertGreaterEqual(painting.getpixel((300, 100))[0] - ground[0], 0.9 * (trail[0] - ground[0]))
         self.assertEqual(painting.getpixel((300, 103)), ground)
 
+    def test_final_portrait_retry_does_not_average_one_pixel_ink_boundaries(self):
+        from PIL import Image
+        from atelier.ai import scene_strokes
+        from skimage import segmentation
+        import numpy as np
+
+        size = (432, 1152)
+        reference = Image.new("RGB", size, (202, 155, 125))
+        ImageDraw.Draw(reference).line((12, 100, 419, 100), fill=(91, 56, 45))
+        ink = Image.new("L", size, 255)
+        ImageDraw.Draw(ink).line((12, 100, 419, 100), fill=0)
+
+        def segments(rgb, **_):
+            self.assertEqual(rgb.shape[:2], (size[1], size[0]))
+            return (rgb[..., 0] < 150).astype(np.int32)
+
+        with patch.object(segmentation, "felzenszwalb", side_effect=segments), patch.object(
+                scene_strokes, "_chromatic_regions", return_value=[]):
+            paint, _ = scene_strokes.flat_color(reference, size, stop=lambda: None,
+                                                figure=True, protect_edges=True, ink_guide=ink)
+        self.assertEqual(paint.getpixel((200, 100)), (91, 56, 45))
+        self.assertEqual(paint.getpixel((200, 101)), (202, 155, 125))
+
     def test_focal_outline_keeps_two_pigments_inside_it(self):
         import numpy as np
         from skimage import segmentation
@@ -183,10 +206,12 @@ class SceneRoughTest(unittest.TestCase):
         mask[30:66, 24:72] = True
         with patch.object(segmentation, "felzenszwalb", return_value=labels), patch.object(
                 scene_strokes, "_chromatic_regions", return_value=[(50, int(mask.sum()), mask, (24, 30, 71, 65))]):
-            paint, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None)
-        self.assertEqual(paint.getpixel((36, 48)), (220, 65, 64))
-        self.assertEqual(paint.getpixel((60, 48)), (123, 35, 34))
-        self.assertEqual(paint.getpixel((10, 48)), (55, 97, 138))
+            for options in ({}, {"figure": True, "protect_edges": True}):
+                with self.subTest(options=options):
+                    paint, _ = scene_strokes.flat_color(reference, reference.size, stop=lambda: None, **options)
+                    self.assertEqual(paint.getpixel((36, 48)), (220, 65, 64))
+                    self.assertEqual(paint.getpixel((60, 48)), (123, 35, 34))
+                    self.assertEqual(paint.getpixel((10, 48)), (55, 97, 138))
 
     def test_highlight_stays_on_a_bright_ring_off_its_dark_center(self):
         from atelier.ai import scene_strokes
