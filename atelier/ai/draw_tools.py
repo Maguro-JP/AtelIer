@@ -230,6 +230,16 @@ def fill_region(image, mask, color):
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
 
 
+def paint_field(image, coverage, pigment):
+    """塗り: 部位のマスクに沿って RGB の色面を置く。輪郭の被覆率を保つ。"""
+    field = np.asarray(pigment)
+    if field.shape != (image.height, image.width, 3) or coverage.size != image.size:
+        raise ValueError("paint field and coverage must match the drawing")
+    if field.dtype != np.uint8:
+        raise ValueError("paint field must contain byte RGB pigment values")
+    return Image.composite(Image.fromarray(field), image.convert("RGB"), coverage.convert("L"))
+
+
 def gradient_fill(image, mask, color_top, color_bottom, horizontal=False):
     """色: 囲みの中をグラデーションで塗る（縦、または横）"""
     m = _mask_array(mask)
