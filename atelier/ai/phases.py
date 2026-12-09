@@ -1299,7 +1299,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         record = {"source": "generated_underdrawing", "found": flaws, "unverified": unread, "raised_side": side, "pose": pose, "object_counts": counts}
         if side:
             record["pose_points"] = {key: list(joints[key]) for key in
-                                     (f"{side}_wrist", f"{side}_shoulder") if key in joints}
+                                     (f"{side}_wrist", f"{side}_elbow", f"{side}_shoulder") if key in joints}
         st["plus_source"] = record
         (keep / "plus-source.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         if unread:

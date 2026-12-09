@@ -86,7 +86,16 @@ def pose_result(side, points):
     shoulder = points.get(f"{side}_shoulder")
     if wrist is None or shoulder is None:
         return "unverified"
-    return "matched" if wrist[1] < shoulder[1] else "mismatch"
+    if wrist[1] < shoulder[1]:
+        return "matched"
+    elbow = points.get(f"{side}_elbow")
+    # A palm can be raised in front of the chest with its wrist below the
+    # shoulder. Body landmarks alone cannot resolve that case.
+    if elbow is not None:
+        dx, dy = wrist[0] - elbow[0], wrist[1] - elbow[1]
+        if dy > abs(dx):
+            return "mismatch"
+    return "unverified"
 
 
 def requested_counts(prompt):

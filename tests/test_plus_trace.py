@@ -185,7 +185,11 @@ class PlusTest(unittest.TestCase):
         self.assertEqual(plus_trace.raised_side("右手を上げる"), "right")
         self.assertEqual(plus_trace.raised_side("raise the left hand"), "left")
         self.assertEqual(plus_trace.pose_result("right", {"right_wrist": (10, 31), "right_shoulder": (15, 20),
+                                                        "right_elbow": (10, 25),
                                                         "left_wrist": (30, 0)}), "mismatch")
+        self.assertEqual(plus_trace.pose_result("right", {"right_wrist": (274, 334),
+                                                        "right_shoulder": (293, 262),
+                                                        "right_elbow": (174, 343)}), "unverified")
         self.assertEqual(plus_trace.pose_result("right", {}), "unverified")
 
     def test_unreadable_finish_does_not_repeat_the_same_rejected_repair(self):
