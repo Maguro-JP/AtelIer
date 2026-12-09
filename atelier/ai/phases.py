@@ -1256,9 +1256,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             cached = memo.get("plus_paths")
             if cached is None or cached[0] is not source:
-                face = base_points(raw) if traced is None and _is_person() else None
-                cached = memo["plus_paths"] = (source, plus_trace.contours(
-                    source, ink=traced is not None, face_points=face))
+                paths = None
+                if traced is None and _explicit_scene(st["prompt"]):
+                    from atelier.ai import scene_strokes, stroke_shapes
+
+                    precise = still_forms(raw)
+                    paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
+                    smoothed = []
+                    for path in paths:
+                        closed = path[0] == path[-1]
+                        curve = stroke_shapes.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+                        smoothed.append(curve + [curve[0]] if closed else curve)
+                    paths = smoothed
+                if not paths:
+                    face = base_points(raw) if traced is None and _is_person() else None
+                    paths = plus_trace.contours(source, ink=traced is not None, face_points=face)
+                cached = memo["plus_paths"] = (source, paths)
             strokes = plus_trace.strokes(source, cached[1], phase, tool)
         if not strokes:
             raise RuntimeError(f"Plus の生成下絵から「{phase}」に描ける線を確認できません")
