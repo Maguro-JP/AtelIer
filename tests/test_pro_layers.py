@@ -608,6 +608,49 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(self.layer("線画").visible)
         self.assertEqual(self.flat().tobytes(), paint.tobytes())
 
+    def test_pro_direct_underpainting_keeps_ink_until_paint_reaches_it(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        def drain():
+            player = w._phase_player
+            end = time.monotonic() + 5
+            while player.active() and time.monotonic() < end:
+                player._last = time.monotonic() - player.MAX_LAG
+                player._tick()
+                if player.plan is None and player.active():
+                    time.sleep(0.001)
+            self.assertFalse(player.active())
+
+        clean = lines(4, 20)
+        w.show_phase_work(clean, {"phase": "清書", "draw_on_layer": True})
+        drain()
+        accepted_layer = self.layer("清書")
+        accepted_pixels = accepted_layer.image.copy()
+        before = self.flat()
+        self.assertLess(before.getpixel((64, 16))[0], 240)
+        paint = Image.new("RGB", (W, H), "white")
+        ImageDraw.Draw(paint).ellipse((20, 15, 108, 100), fill=(183, 74, 61))
+        w.show_phase_work(paint, {"phase": "下塗り", "keep_ink": False, "draw_on_layer": True})
+        self.assertTrue(accepted_layer.visible)
+        self.assertEqual(self.flat().tobytes(), before.tobytes())
+        drain()
+        self.assertEqual(self.flat().tobytes(), paint.tobytes())
+        self.assertIs(self.layer("清書"), accepted_layer)
+        self.assertEqual(accepted_layer.image, accepted_pixels)
+
+    def test_stop_during_pro_direct_underpaint_does_not_settle_unpainted_pixels(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.show_phase_work(lines(4, 20), {"phase": "清書"})
+        w._phase_player.finish()
+        before = self.flat()
+        paint = colored(2)
+        w.show_phase_work(paint, {"phase": "下塗り", "keep_ink": False, "draw_on_layer": True})
+        w._phase_player.finish()
+        self.assertEqual(self.flat().tobytes(), before.tobytes())
+        self.assertNotEqual(self.flat().tobytes(), paint.tobytes())
+        self.assertTrue(self.layer("清書").visible)
+
     def test_brush_failure_is_told(self):
         """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""
         import atelier.paint.brush_reveal as br
