@@ -2858,11 +2858,15 @@ class Studio:
         self.last_phases = got["phases"]
         self.last_plan = got.get("plan")   # 工程の並び（済んだ工程・残り・聞いて止まった工程）。窓と記録が同じ表を読む
         left, checked = got["left"], got["checked"]
-        # phases.draw が返るのは全部の工程が検品を通ったときだけ（崩れが残る間は工程を足して続け、止めたときは Stopped で抜ける）
+        # 検品に通った結果のほか、直し方を聞くため途中で戻ることもある。
         self.last_passed = bool(checked and not left and got.get("complete"))
         self.last_left = list(left)
         self.last_asked = got.get("asked")   # 窓が「どこで止めたか・直し方」を出す
-        if got.get("complete"):
+        if self.last_asked:
+            phase = self.last_asked.get("phase") or "描画"
+            say(f"「{phase}」で修正を待っています。絵は未完成です。"
+                + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
+        elif self.last_passed:
             say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
         else:   # 最後の工程まで進んだが、囲みの中だけでは直らなかった崩れが残った。「描けました」とは言わず、判断を利用者に渡す
             say(f"最後の工程まで描きました（累計 {got.get('total')} 工程）。囲みの中だけでは直らなかった崩れが残っています: "
@@ -2872,7 +2876,7 @@ class Studio:
         interim = bool(got.get("asked"))
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
                                                    model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
-                                                   phases=got["phases"], passed=checked and not left, interim=interim),
+                                                   phases=got["phases"], passed=self.last_passed, interim=interim),
                           where=keep if interim else None)
         self._inspect(path, say)
         return prompt, path
