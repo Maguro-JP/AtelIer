@@ -466,7 +466,7 @@ class AiResultsMixin:
         # 描き方で使わない欄は出さない。Select モードは提案数の案を描くので、描く枚数は使わない
         self.ai_panel.count_spin.setVisible(not on)
         self.count_label.setVisible(not on)
-        self.button.setToolTip("提案数の案を描いて並べます。採用する 1 枚を選べます（Enter）" if on else "AI で描く（Enter）")
+        self.button.setToolTip("案を並べ、採用後の指示はその絵から続けます。別の絵は新規キャンバスから始めます（Enter）" if on else "AI で描く（Enter）")
 
     def _drop_fix_cands(self):
         """採用されなかった直しの案を保存先から消す（赤ペンの直しは、レイヤーのほかに何も残さない）"""
@@ -564,6 +564,15 @@ class AiResultsMixin:
         q.end()
         return view
 
+    def _select_canvas_base(self):
+        """Continue only while the adopted layer belongs to this canvas."""
+        anchor_ref = getattr(self, "_select_anchor", None)
+        anchor = anchor_ref() if anchor_ref is not None else None
+        if anchor is None or not any(layer is anchor for layer in self.canvas.layers):
+            self._select_anchor = None
+            return None
+        return qimage_to_pil(self.canvas.flatten())
+
     def _on_pick(self, how: str, i):
         """選ぶ窓で、採用する・やり直す・どれも採用しないを選んだ。描いている途中なら、残りの案を描くのを止めてから進める"""
         from atelier.panels.proposal_dialog import ADOPT, CONTINUE, REDO, label
@@ -637,12 +646,17 @@ class AiResultsMixin:
         self._record_result(path)
         cur = self.mode.currentIndex()
         placed = False
+        old_top = self.canvas.layers[-1] if self.canvas.layers else None
         try:
             if cur != ctx["mode"]:   # 置き方（置き換えるか重ねるか）は、描き始めたときの描き方で決める
                 self.mode.blockSignals(True)
                 self.mode.setCurrentIndex(ctx["mode"])
             self.place(path)
             placed = True
+            top = self.canvas.layers[-1] if self.canvas.layers else None
+            if top is not None and top is not old_top:
+                from weakref import ref
+                self._select_anchor = ref(top)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         finally:
