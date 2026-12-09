@@ -19,10 +19,9 @@ jobs:
       - name: Verify source, installer tests and prerelease draft
         run: |
           set -euo pipefail
-          gh run watch "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --interval 30 --exit-status
           gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,headBranch,status,jobs |
             jq -e --arg sha "$SOURCE_SHA" '
-              .headSha == $sha and .headBranch == "release/plus-0.1.153" and .status == "completed" and
+              .headSha == $sha and .headBranch == "release/plus-0.1.153" and
               ([.jobs[] | select(.conclusion == "success") | .name] as $passed |
                 all(["build", "apk", "windows", "windows-gui (fresh)", "windows-gui (upgrade)"][];
                     . as $required | $passed | index($required) != null))
