@@ -3613,11 +3613,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = next((e[1] for e in memo["shape_unsure"] if e[0] is img), [])
         return [f for f in flaws if f in got]
 
+    def guard_fallback(i, reference):
+        if prefer_quality and names[i] == "下塗り":
+            # The generated color guide is only a comparator. A rejected
+            # paint pass must leave the accepted ink and its layers intact.
+            checkpoint = entry[i]
+            st["layers"] = dict(checkpoint["layers"])
+            return checkpoint["image"], "下塗りを採らず清書に戻します"
+        return reference, "この工程の出力を採らず、前の絵で進みます"
+
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はラフ画とアタリで直しきっているので、
         新しく出たのはこの工程が崩した物。その工程の出力を採らずに、工程の入り口の絵で進む（門 admit と同じ考え。止めない・聞かない）。
         線の絵に初めて色を付けた工程（下塗り）は、線の絵とは比べられないので、同じ構図の色の絵（土台）と比べ、
-        崩したときは d_base の門と同じく土台の絵を下塗りにする。読めない絵どうしは比べない"""
+        崩したとき、Pro は採用した清書とレイヤーに戻し、従来の経路は土台へ戻す。読めない絵どうしは比べない"""
         if only_draw or i < 3:
             return
         ent = (entry.get(i) or {}).get("image")
@@ -3668,11 +3677,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     "工程の出力は採り、残った崩れとして数えます")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
-        say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        previous, correction = guard_fallback(i, ref)
+        say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、{correction}")
+        st["image"] = previous   # 門: この工程が崩した出力は採用せず、検品前の絵へ戻す
         row["shape_back"] = new
         if row.get("image"):
-            row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
+            row["image"] = save_img(previous, i, f"{names[i]}-前の絵")
 
     def line_drop(i):
         """線の見張り（line_guard）が比べる (入り口の線の残り, 今の線の残り, 戻す先の絵)。比べられなければ None。
@@ -3699,8 +3709,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def line_guard(i, row):
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
         工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
-        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べ、土台より線を残せていなければ土台を下塗りにする
-        （d_base の門と同じ）。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
+        線の絵に初めて色を付けた下塗りは、同じ構図の色の絵（土台）と比べる。線を残せなければ Pro では清書、
+        従来の経路では土台へ戻す。線の所は線画の線を正とし、色の側が線を消す・ぼかす・ずらす出力を採らない"""
         got = line_drop(i)
         if got is None:
             return
@@ -3709,11 +3719,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
-        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
-        st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
+        previous, correction = guard_fallback(i, ref)
+        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}")
+        st["image"] = previous   # 門: この工程が崩した出力は採用せず、検品前の絵へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):
-            row["image"] = save_img(ref, i, f"{names[i]}-前の絵")
+            row["image"] = save_img(previous, i, f"{names[i]}-前の絵")
 
     def where_fixed(i, item):
         """この工程で直さない崩れを、どこで直す・確かめるか（知らせの言葉）"""

@@ -59,3 +59,26 @@ class ProductionRecoveryTest(unittest.TestCase):
         self.assertEqual(got["asked"]["phase"], "ディテール")
         self.assertEqual(saved["st"]["phase_recovery"]["ディテール"], 2)
         self.assertFalse(any(s["name"].startswith("仕上げ／") and s["status"] == "done" for s in got["plan"]))
+
+    def test_engine_describes_blocked_underpaint_as_unfinished(self):
+        from atelier.ai.engine import Studio
+        from atelier.bench.phase_bench import Words
+
+        with TemporaryDirectory() as d:
+            studio = Studio(Words(), Rec(), Path(d))
+            messages = []
+            result = {
+                "phases": [], "history": [], "total": 11, "checked": True,
+                "left": ["斑点が残っています"], "complete": False, "image": None,
+                "asked": {"phase": "下塗り", "item": "斑点"},
+            }
+            with patch.object(phases, "draw", return_value=result), \
+                    patch.object(studio, "_save", return_value=Path(d) / "preview.png") as save, \
+                    patch.object(studio, "_inspect"):
+                studio._draw_phases("red apple", 7, "", (64, 96), messages.append, None, None)
+            self.assertTrue(any("下塗り" in m and "未完成" in m for m in messages), messages)
+            self.assertFalse(any("最後の工程まで描きました" in m for m in messages), messages)
+            self.assertFalse(studio.last_passed)
+            self.assertFalse(save.call_args.args[2]["passed"])
+            self.assertTrue(save.call_args.args[2]["interim"])
+            self.assertEqual(save.call_args.kwargs["where"], studio.last_phase_keep)
