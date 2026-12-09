@@ -1311,8 +1311,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def plus_ink(tool, *, cleanup=False):
         raw = st["base"]["image"]
         draft = st["image"]
-        cached_ink = st.get("plus_pen")
-        trace = draft if cleanup and (cached_ink is None or cached_ink.tobytes() != draft.tobytes()) else None
+        trace = draft if cleanup else None
         image, strokes = plus_strokes(raw, "clean" if cleanup else "ink", tool, traced=trace)
         if not cleanup:
             st["plus_pen"] = image.copy()

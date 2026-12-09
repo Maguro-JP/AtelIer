@@ -55,6 +55,21 @@ class ShownTest(unittest.TestCase):
 
 
 class DrawStatusTest(unittest.TestCase):
+    def test_plus_still_life_final_check_keeps_uncertain_tags_unverified(self):
+        from atelier.bench import phase_bench
+
+        with mock.patch("atelier.qc.request_check.check", return_value={
+                "readable": True, "missing": ["still life"], "tag_missing": ["still life"]}), \
+                mock.patch("atelier.qc.hand_check.check") as hands, \
+                mock.patch("atelier.qc.sanity.check") as body:
+            report = phase_bench.final_check(Path("unused.png"),
+                                             "still life, scenery, no humans, one blue teapot and one green pear",
+                                             plus=True)
+        hands.assert_not_called()
+        body.assert_not_called()
+        self.assertEqual(report["bad"], [])
+        self.assertEqual(report["unread"], ["タグで確認できない指定: still life"])
+
     def test_fast_bench_marks_saved_picture_as_unverified_and_reports_missing_images(self):
         from atelier.ai import phases
         from atelier.bench import phase_bench

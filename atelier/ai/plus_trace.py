@@ -54,7 +54,7 @@ def construction_strokes(reference, layout, phase):
     if phase == "rough":
         return scene_strokes.pencil(reference, paths, ground)
     # Use the same positions as the sketch, with axes for the enclosed masses.
-    return scene_strokes.guides(reference, paths, masses, ground, short=True)[0]
+    return scene_strokes.guides(reference, paths, masses, ground)[0]
 
 
 def strokes(reference, paths, phase, tool):

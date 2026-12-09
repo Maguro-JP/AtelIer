@@ -255,9 +255,12 @@ class PlusTest(unittest.TestCase):
         self.assertEqual(painter.calls, [("portrait", 19)])
 
     def test_trace_records_one_foundation_and_five_brush_phases(self):
+        from unittest.mock import patch
+
         painter = FixturePainter(sample())
         previews = []
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                plus_trace, "contours", wraps=plus_trace.contours) as trace:
             got = phases.draw(painter, "portrait", 19, painter.image.size, Path(tmp),
                               checks=NoChecks, plus=True, prefer_quality=True, only_draw=True,
                               on_preview=previews.append, thinker_model=None)
@@ -265,6 +268,7 @@ class PlusTest(unittest.TestCase):
             visible = next(im for im in previews if im.info[phases.PHASE_TAG]["phase"] == "アタリ")
             with Image.open(atari["image"]) as saved:
                 self.assertEqual(saved.tobytes(), visible.tobytes())
+        self.assertTrue(any(call.kwargs.get("ink") for call in trace.call_args_list))
         self.assertEqual(painter.calls, [("portrait", 19)])
         self.assertTrue(got["generated_underdrawing"])
         self.assertFalse(got["complete"])

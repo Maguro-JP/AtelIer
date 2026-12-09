@@ -33,7 +33,8 @@ class Words:
         return text
 
 
-def final_check(path: Path, prompt: str) -> dict:
+def final_check(path: Path, prompt: str, *, plus: bool = False) -> dict:
+    from atelier.ai import phases as _ph
     from atelier.qc import hand_check as handcheck
     from atelier.qc import request_check as requestcheck
     from atelier.qc import sanity
@@ -41,17 +42,22 @@ def final_check(path: Path, prompt: str) -> dict:
     req = requestcheck.check(path, prompt, fetch=True)
     # 手と足の検品に、頼んだ物の検品が読んだタグ（靴を履いているか）を渡す。渡さないと、ローファーの先を足の指と数えて
     # 「指を数えられない」と崩れにした（precise-real run 46222795049 の最後の検品）
-    hands = handcheck.check(path, asked=prompt, tags=req.get("read") if req.get("readable") else None)
-    body = sanity.check(path, prompt, tags=req.get("read") if req.get("readable") else None)
+    anatomy = not plus or _ph.subject_kind(prompt, req) != "object"
+    hands, body = {}, {}
+    if anatomy:
+        tags = req.get("read") if req.get("readable") else None
+        hands = handcheck.check(path, asked=prompt, tags=tags)
+        body = sanity.check(path, prompt, tags=tags)
     bad = list(hands.get("bad", [])) + list(body.get("bad", []))
     unread = []
     if req.get("readable"):
         # 動きの言葉は、タグの模型では読めない。体の点で測れる物は測り、測れない物は「読めていない」に分ける（Pro モードと同じ扱い）
-        from atelier.ai import phases as _ph
-        try:
-            pts = handcheck._keypoints(Image.open(path).convert("RGB"))
-        except Exception:   # noqa: BLE001
-            pts = {}
+        pts = {}
+        if anatomy:
+            try:
+                pts = handcheck._keypoints(Image.open(path).convert("RGB"))
+            except Exception:   # noqa: BLE001
+                pass
         miss = []
         for m in req["missing"]:
             if str(m).strip().lower().replace("_", " ") in _ph.MOTION_WORDS:
@@ -60,16 +66,18 @@ def final_check(path: Path, prompt: str) -> dict:
                     miss.append(m)
                 elif ok is None:
                     unread.append(f"動きの言葉: {m}")
+            elif plus and m in req.get("tag_missing", ()):
+                unread.append(f"タグで確認できない指定: {m}")
             else:
                 miss.append(m)
         bad += [f"描かれていない: {m}" for m in miss] + [f"人数が違う: {p}" for p in req.get("people", [])]
     eye_colors = None
-    try:   # 左右の目の色の違い（Pro モードの最終チェックと同じ物差し）
-        from atelier.ai import phase_tools as _pt2
-        ec = _pt2.eye_colors(Image.open(path).convert("RGB"), handcheck._keypoints(Image.open(path).convert("RGB")))
-        eye_colors = ec   # 崩れとしてはまだ出さない（体の点の目が目に乗らない絵で読み違えた。Pro モードの最終チェックと同じ）
-    except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
-        eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
+    if anatomy:
+        try:   # 左右の目の色の違い（Pro モードの最終チェックと同じ物差し）
+            from atelier.ai import phase_tools as _pt2
+            eye_colors = _pt2.eye_colors(Image.open(path).convert("RGB"), pts or handcheck._keypoints(Image.open(path).convert("RGB")))
+        except Exception as e:   # noqa: BLE001  測れなかった訳を残す（握りつぶさない）
+            eye_colors = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     return {"bad": bad, "count": len(bad), "readable": {"hands": hands.get("readable"), "request": req.get("readable"),
                                                         "body": body.get("readable")},
             "body_reason": body.get("reason"), "unread": unread, "eye_colors": eye_colors}   # 体の検品が読めなかった訳（precise-real で理由が残らず、原因を追えなかった）
@@ -518,7 +526,7 @@ def run(out: Path):
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
         from atelier.ai import phase_tools as phasetools
-        row = {"way": way, "seconds": secs, "prompt_used": used, "final": final_check(path, prompt),
+        row = {"way": way, "seconds": secs, "prompt_used": used, "final": final_check(path, prompt, plus=way == "plus"),
                "tone": phasetools.tone(Image.open(path).convert("RGB")), "said": said[-40:]}   # 彩度（sat）を 1 回で描いた絵と比べる
         if studio.last_phases:
             row["phases"] = studio.last_phases
