@@ -2271,6 +2271,10 @@ class Studio:
             if path is not None and path != getattr(self.words, "path", None):
                 self.words = Words(path)
         self.avoid_in_english(say)   # 言葉の模型を選んだあとに訳す（選んだ模型で訳すため）
+        if self.way == "plus":
+            if resume or base is not None or reference is not None:
+                raise ValueError("Plusモードでは、現在は新規描画だけに対応しています")
+            return self._draw_plus(text, seed, style, size, say, on_preview, meta)
         from atelier.models.catalog import family as fam, image_model
         from atelier.models import favorites as favmodels
         mode = self.image_mode()
@@ -2608,6 +2612,8 @@ class Studio:
         """描けるまで、軽い設定・小さい大きさ・別の模型・別の種と段を下げて描く。どの段でも描けなかったときだけ、
         段ごとの理由と次の手を例外にする。前は 1 回落ちただけで「描けませんでした」で止まり、0.5.15 でメモリの見積もりで
         描く前に止めるようにしてからは、それまで描けていた模型と大きさも止まった"""
+        if self.way == "plus":
+            return self.draw(text, seed, on_status=on_status, size=size, **kw)
         say = on_status or (lambda msg: None)
         tried, why, mem = [], [], []
         size0 = size or getattr(self.painter, "size", None)
@@ -2744,6 +2750,55 @@ class Studio:
             if painter is not prev:
                 self.painter = prev
                 painter.unload()
+
+    def _draw_plus(self, text, seed, style, size, say, on_preview, meta):
+        """Generate a single base, then inspect, edit locally and present it."""
+        import time
+        from atelier.ai import phases, plus_pipeline
+        from atelier.models.catalog import family as fam, image_model
+
+        if hasattr(self.painter,"on_note"):
+            self.painter.on_note, self.painter.partial_dir=say,self.out
+        as_tags=fam(image_model(getattr(self.painter,"model","")).family).tags
+        prompt=self._with_character(self.words.to_prompt(text,tags=as_tags))
+        tell_lost(self,getattr(self.words,"untranslated",[]),say)
+        avoid0=getattr(self.painter,"avoid",None)
+        negative=getattr(self.words,"negative",[]) or []
+        if avoid0 is not None and negative:
+            self.painter.avoid=", ".join([a for a in [avoid0]+list(negative) if a])
+        keep=self.out/".stages"/f"{time.time_ns()}-{seed}-plus"
+        self.last_phase_keep=keep
+        say("Plusモード: 生成した下敷きを検品し、局所修正と仕上げを行います")
+
+        def on_stage(im,row):
+            numbers=row["numbers"]
+            layer=numbers.get("display_layer")
+            # Review images are saved as evidence, but should not flash the
+            # complete guide before the user sees the line/pigment process.
+            if on_preview is None or layer is None:
+                return
+            im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
+                "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,
+                "keep_ink":numbers.get("keep_ink",True),"trace_replay":True,"plus_follow_ink":numbers.get("follow_ink",False)}
+            on_preview(im)
+
+        def stop():
+            if STOP.is_set() or getattr(self.painter,"stop",False) is True:
+                raise Stopped("止めました")
+        try:
+            got=plus_pipeline.run(self.painter,f"{prompt}, {style}" if style else prompt,seed,size,keep,
+                                  say=say,on_stage=on_stage,stop=stop,inspection_prompt=text,
+                                  be_inspected=lambda im, requested: plus_pipeline.inspect(im,requested,tags=prompt))
+        finally:
+            if avoid0 is not None:
+                self.painter.avoid=avoid0
+        self.last_phases=got["phases"]
+        self.last_left=list(got["left"])
+        self.last_passed=False # Never claim structural or artistic review merely from local checks.
+        path=self._save(got["image"],seed,dict(meta or {},text=text,prompt=prompt,seed=seed,style=style,
+                        model=getattr(self.painter,"model",""),way="plus",drawing_route="plus",
+                        stages=str(keep),phases=got["phases"],passed=False,interim=False))
+        return prompt,path
 
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
         """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、

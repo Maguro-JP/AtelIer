@@ -72,6 +72,7 @@ def catalog(w) -> dict[str, tuple[str, list[Step]]]:
                                    "ラフから描いた絵と直した所は、一番上の新しいレイヤーに置きます。")]),
         # 描き方の欄（Pro・Select・AI）。利用者が欄で選んだときに出す（TourMixin.way_tour）。Select モードは提案数と案を選ぶ窓まで案内する
         "draw_way": ("描き方", [Step(lambda: w.way_pick, "描き方", "Pro モードは構図・線画・塗り・仕上げなどの工程に分け、工程ごとに確かめて描きます（主な描き方）。\n"
+                                    "Plus モードは生成した絵をなぞり、検品と局所修正を行います。\n"
                                     "Select モードは案を並べて 1 枚を選び、AI モードは今までの描き方で速く描きます。", _show(w, "chat"))]),
         "select_mode": ("Select モード", [
             Step(lambda: w.way_pick, "Select モード", "A 案、B 案…と案を描いて並べ、採用する 1 枚を選びます。\n"

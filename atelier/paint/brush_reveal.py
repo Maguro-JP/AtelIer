@@ -1132,6 +1132,11 @@ class Player:
         if self._replay is not None:
             try:
                 frame, tip = self._replay.frame()
+                for _ in range(1, getattr(self._replay, "visual_rate", 1)):
+                    try:
+                        frame, tip = self._replay.frame()
+                    except StopIteration:
+                        break
                 if self._paint_into is None:
                     self._overlay(frame)
                 else:
