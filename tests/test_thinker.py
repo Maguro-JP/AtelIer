@@ -168,7 +168,9 @@ class PhasesRecordTest(unittest.TestCase):
         prompt = "1girl, solo, classroom, sunset"
         with TemporaryDirectory() as d:
             try:
-                tp.phases.draw(tp.FakePainter(), prompt, 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
+                # 土台は構図の読める絵にする。真っ白な絵（FakePainter）はラフ画で読み取れる
+                # 構図が無く、ラフ画の工程が理由を示して止まる（ごまかさず止まるのが今の作り）
+                tp.phases.draw(tp.Painter(), prompt, 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
                                thinker_model=None)
             except Exception as e:   # 偽の部品の形が変わったときは、この試験を飛ばさず落とす
                 raise AssertionError(e)

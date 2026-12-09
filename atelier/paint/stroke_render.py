@@ -115,8 +115,79 @@ def stages(strokes, size, cuts, paper=(255, 255, 255)) -> list:
     return out
 
 
+# PySide6 が無い所（phase-bench など画面の部品を入れない実行）で描くときの筆の近似値。
+# brush.PRESETS と同じ値を使う（鉛筆の粒・穂先の形までは再現しない。線の位置・太さ・濃さはそろえる）
+_PIL_BRUSH = {
+    "pencil": dict(flow=0.7, size_pressure=True, opacity_pressure=True, min_size=0.15),
+    "color_pencil": dict(flow=0.55, size_pressure=True, opacity_pressure=True, min_size=0.6),
+    "pen": dict(flow=1.0, size_pressure=True, opacity_pressure=False, min_size=0.15),
+    "gpen": dict(flow=1.0, size_pressure=True, opacity_pressure=False, min_size=0.05),
+    "brush": dict(flow=0.5, size_pressure=True, opacity_pressure=True, min_size=0.3),
+    "watercolor": dict(flow=0.35, size_pressure=True, opacity_pressure=True, min_size=0.3),
+}
+
+
+def _render_pil(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=None):
+    """PySide6 が無い所で、同じストロークを PIL で描く。描く処理（phases）は画面の部品が
+    無くても動く決まりで、ラフ画の成果もこの描画を通るので、Qt が無いと 1 枚も描けなかった。
+    曲線のつなぎは Qt の経路と同じ drawing_assist の補間を使い、筆圧で太さと濃さを変える"""
+    from PIL import Image, ImageDraw
+    from atelier.paint import drawing_assist as assist
+    size = tuple(map(int, size))
+    ink = Image.new("RGBA", size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(ink, "RGBA")
+
+    def sheet_now():
+        sheet = paper.convert("RGBA") if isinstance(paper, Image.Image) else Image.new("RGBA", size, tuple(paper) + (255,))
+        sheet.alpha_composite(ink)
+        return sheet.convert("RGB")
+
+    if _sheet is not None:
+        _sheet["sheet"] = sheet_now
+    for k, st in enumerate(strokes):
+        pts = st.get("points") or []
+        if pts:
+            prm = _PIL_BRUSH.get(st.get("tool"), _PIL_BRUSH["pencil"])
+            width = float(st["width"])
+            color = tuple(int(v) for v in st["color"])
+            raw = [(float(x), float(y)) for x, y, _p in pts]
+            prs = [float(p) for _x, _y, p in pts]
+            n = len(raw)
+            tans = [None] * n
+            for j in range(1, n - 1):
+                if raw[j - 1] != raw[j] and raw[j] != raw[j + 1]:
+                    tans[j] = assist.curve_tangent(raw[j - 1], raw[j], raw[j + 1])
+            seq = [(raw[0], prs[0])]
+            for j in range(1, n):
+                mid, ks = assist.curve_points(raw[j - 1], raw[j], tans[j - 1], tans[j])
+                for q, t in zip(mid, ks):
+                    seq.append((q, prs[j - 1] + (prs[j] - prs[j - 1]) * t))
+
+            def dab(pos, pr):
+                d = width * (max(prm["min_size"], pr) if prm["size_pressure"] else 1.0)
+                a = prm["flow"] * (pr if prm["opacity_pressure"] else 1.0)
+                return d, color + (max(0, min(255, int(255 * a))),)
+
+            for (p0, r0), (p1, r1) in zip(seq, seq[1:]):
+                d, fill = dab(p1, r1)
+                wpx = max(1, int(round(d)))
+                draw.line([p0, p1], fill=fill, width=wpx)
+                draw.ellipse([p1[0] - wpx / 2, p1[1] - wpx / 2, p1[0] + wpx / 2, p1[1] + wpx / 2], fill=fill)
+            d, fill = dab(seq[0][0], seq[0][1])
+            wpx = max(1, int(round(d)))
+            draw.ellipse([seq[0][0][0] - wpx / 2, seq[0][0][1] - wpx / 2,
+                          seq[0][0][0] + wpx / 2, seq[0][0][1] + wpx / 2], fill=fill)
+        if on_stroke is not None:
+            on_stroke(k, st)
+    return sheet_now()
+
+
 def render(strokes, size, on_stroke=None, paper=(255, 255, 255), _sheet=None):
     """ストロークを描く順に 1 本ずつ描いた絵（RGB）。on_stroke(番号, ストローク) は 1 本描くたびに呼ぶ"""
+    try:
+        import PySide6  # noqa: F401
+    except ImportError:
+        return _render_pil(strokes, size, on_stroke=on_stroke, paper=paper, _sheet=_sheet)
     from PIL import Image
     size = tuple(map(int, size))
     ink = _Ink(size)
