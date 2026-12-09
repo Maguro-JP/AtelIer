@@ -1260,8 +1260,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if traced is None and _explicit_scene(st["prompt"]):
                     from atelier.ai import scene_strokes, stroke_shapes
 
-                    precise = still_forms(raw)
-                    paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
+                    paths = scene_strokes.composition(raw, detail=True)[0]
                     smoothed = []
                     for path in paths:
                         closed = path[0] == path[-1]
