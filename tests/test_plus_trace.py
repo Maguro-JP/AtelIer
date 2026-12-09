@@ -109,6 +109,35 @@ class PlusTest(unittest.TestCase):
                                                         "left_wrist": (30, 0)}), "mismatch")
         self.assertEqual(plus_trace.pose_result("right", {}), "unverified")
 
+    def test_unreadable_finish_does_not_repeat_the_same_rejected_repair(self):
+        from unittest.mock import patch
+        from atelier.ai import phase_tools
+        from atelier.qc import picture_flaws
+
+        box = (3, 3, 8, 8)
+        marker = (3, 3)
+        painter = FixturePainter(sample())
+        attempts = []
+
+        def edge_streaks(image):
+            repaired = image.convert("RGB").getpixel(marker) == (1, 2, 3)
+            return {"readable": True, "share": 0.5, "boxes": [box] if repaired else [box, (8, 3, 13, 8)]}
+
+        def smooth(image, _boxes):
+            attempts.append(image.convert("RGB").getpixel(marker))
+            self.assertLessEqual(len(attempts), phases.NO_PROGRESS)
+            candidate = image.copy()
+            candidate.putpixel(marker, (1, 2, 3))
+            return candidate, 1
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(picture_flaws, "edge_streaks", edge_streaks), patch.object(
+                phase_tools, "smooth_streaks", smooth):
+            result = phases.draw(painter, "still life, scenery, a vase, no humans", 19, painter.image.size,
+                                 Path(tmp), checks=NoChecks, prefer_quality=True, plus=True, thinker_model=None)
+        self.assertTrue(attempts)
+        self.assertFalse(result["complete"])
+        self.assertTrue(any("端に縦の筋" in item for item in result["unresolved"]))
+
     def test_trace_records_one_foundation_and_five_brush_phases(self):
         painter = FixturePainter(sample())
         previews = []

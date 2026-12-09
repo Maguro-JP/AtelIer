@@ -4069,6 +4069,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 got_flaws = prev
                                 s["reverted"] = True
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
+                        # Count progress only after deciding whether Plus can keep the repair.
+                        if plus and before is not None and (not res.get("readable")
+                                or (res.get("unread") or {}).get(item)
+                                or _severity(got_flaws) >= _severity(prev)):
+                            got_flaws = prev
+                            s["reverted"] = True
                         if prev and got_flaws and was_moved:
                             # 崩れの重さが、それまでの一番軽い所より PROGRESS_MIN 以上下がったときだけ進んだと数え、
                             # 数え直す。下がっては戻る揺れを進みと数えると、回数で切らない直しが終わらない。
@@ -4080,11 +4086,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             else:
                                 best.setdefault(kk, low)
                                 no_progress[kk] = no_progress.get(kk, 0) + 1
-                        if plus and before is not None and (not res.get("readable")
-                                or (res.get("unread") or {}).get(item)
-                                or _severity(got_flaws) >= _severity(prev)):
-                            got_flaws = prev
-                            s["reverted"] = True
                         if prev and _severity(got_flaws) > _severity(prev) and before is not None:
                             # 直しで崩れが増えた。直す前の絵に戻し、手を替えて直し直す（ゼロには戻らない）
                             say(f"「{item}」の直しで崩れが増えたので、直す前の絵に戻します")
