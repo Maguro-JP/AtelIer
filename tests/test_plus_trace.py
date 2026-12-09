@@ -93,6 +93,15 @@ class PlusTest(unittest.TestCase):
         self.assertGreater(clean.getpixel((50, 45))[0], 220)
         self.assertGreater(clean.getpixel((50, 55))[0], 220)
 
+    def test_ink_starts_above_the_floor_and_finishes_each_stroke(self):
+        reference = Image.new("RGB", (100, 100), "white")
+        paths = [[(10, 90), (90, 90)], [(22, 40), (21, 20), (20, 10)]]
+        for phase, tool in (("ink", "pen"), ("clean", "gpen")):
+            top, floor = plus_trace.strokes(reference, paths, phase, tool)
+            self.assertEqual(top["points"][0][:2], (20, 10))
+            self.assertEqual(top["points"][-1][:2], (22, 40))
+            self.assertEqual(floor["points"][0][:2], (10, 90))
+
     def test_faint_face_detail_does_not_enable_faint_background_texture(self):
         reference = Image.new("RGB", (120, 100), (200, 200, 200))
         draw = ImageDraw.Draw(reference)

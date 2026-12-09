@@ -80,6 +80,10 @@ def strokes(reference, paths, phase, tool):
         points = scene_strokes._drawing_order(path, closed=path[0] == path[-1])
         ink.append(stroke_shapes.stroke(tool, (25, 25, 25), width, points, "下絵の線",
                                         w, h, low=0.69, high=0.98))
+    # Work from the upper shapes down. Within a local group keep the
+    # existing long-first order, completing each path before lifting the pen.
+    band = max(8, h * 0.08)
+    ink.sort(key=lambda stroke: int(stroke["points"][0][1] / band))
     return ink
 
 
