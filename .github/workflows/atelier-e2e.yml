@@ -33,7 +33,8 @@ concurrency:
   # main の回は main だけの組にし、作業ブランチの回に待たされない。main は取り消さずに順に流す（Release を飛ばさない）。
   # 作業ブランチは Linux の段だけなので、続けて push したら古い回を止める
   group: atelier-e2e-${{ github.ref == 'refs/heads/main' && 'main' || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # 既に公開不能と確認した回をやり直すときだけ、明示した main の復旧コミットで古い回を止める。
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede-blocked-release]')) }}
 jobs:
   regression:
     runs-on: ubuntu-latest
