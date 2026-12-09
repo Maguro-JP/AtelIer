@@ -194,6 +194,7 @@ class ResultsAndProgressMixin:
         try:
             replay = None
             strokes = (tag or {}).get("strokes")
+            plus = bool((tag or {}).get("plus_trace"))
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
             if direct and strokes and kind == "塗り":
@@ -208,15 +209,23 @@ class ResultsAndProgressMixin:
                     layer.visible = True
                 if strokes:
                     from atelier.paint.stroke_render import Replay
-                    plus = bool((tag or {}).get("plus_trace"))
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
                                     rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus)
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
             after = qimage_to_pil(canvas.flatten())
-            if (tag or {}).get("plus_follow_ink") and before is not None and strokes:
+            retrace = (plus and kind in ("線画", "清書")
+                       and str((tag or {}).get("phase", "")).startswith("修正後なぞり・"))
+            if ((tag or {}).get("plus_follow_ink") or retrace) and before is not None and strokes:
                 from atelier.paint.plus_reveal import InkTraceReplay
+                if retrace:
+                    # A local edit need not change the structural lines. Show
+                    # a faint guide in the overlay so the accepted ink can be
+                    # seen being traced again, without changing saved layers.
+                    from PIL import Image
+                    target = after.convert("RGB")
+                    before = Image.blend(target, Image.new("RGB", target.size, "white"), .74)
                 replay = InkTraceReplay(before, after, strokes, img.size)
             if kind == "塗り" and (tag or {}).get("plus_trace") and before is not None:
                 from atelier.paint.plus_reveal import ColorReplay
