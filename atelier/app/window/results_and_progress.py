@@ -192,7 +192,7 @@ class ResultsAndProgressMixin:
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         # A painterly Pro result may cover ink, but the brush should do the
         # covering locally. Never hide the whole accepted ink on entry to paint.
-        live_pro_color = direct and not plus and kind == "塗り"
+        live_pro_color = direct and not plus and (tag or {}).get("phase") == "下塗り"
         try:
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
                           exact_color=live_pro_color or (plus and kind == "塗り"))

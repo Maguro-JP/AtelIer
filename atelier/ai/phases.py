@@ -4048,7 +4048,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         )
                         out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
                         if strokes and out is not before and out.tobytes() != before.tobytes():
-                            st["image"] = out
+                            st["image"] = out  # 門（admit）が採用した仕上げの絵
                             s["status"] = "done"
                             s["image"] = save_img(out, i, op.label)
                             row.update({"image": s["image"], "changed": True})
