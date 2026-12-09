@@ -497,6 +497,14 @@ def run(out: Path):
                 raise
             row = {"way": way, "seconds": round(time.perf_counter() - t, 1),
                    "error": f"{type(exc).__name__}: {exc}", "summary": {"passed": False, "shown": shown_summary(shown)}}
+            keep = getattr(studio, "last_phase_keep", None)
+            if keep is not None:
+                each = out / way / f"s{seed}"
+                each.mkdir(parents=True, exist_ok=True)
+                for name in ("plus-source.json", "plus-guard.json", "progress.json"):
+                    source = Path(keep) / name
+                    if source.is_file():
+                        shutil.copy(source, each / name)
             result["runs"].append(row)
             print(json.dumps(row, ensure_ascii=False), flush=True)
             (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")

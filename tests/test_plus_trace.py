@@ -112,6 +112,26 @@ class PlusTest(unittest.TestCase):
             self.assertTrue(any("green pear" in value for value in record["unverified"]))
             self.assertFalse(list(keep.glob("*下塗り*")))
 
+    def test_unread_scene_tags_are_recorded_without_blocking_an_observed_still_life(self):
+        from unittest.mock import patch
+
+        class SceneTagger(NoChecks):
+            @staticmethod
+            def request(_image, _prompt):
+                return {"readable": True, "missing": ["still life", "scenery"],
+                        "tag_missing": ["still life", "scenery"]}
+
+        painter = FixturePainter(sample())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                plus_trace, "object_counts", return_value={"blue teapot": 1, "green pear": 1}):
+            got = phases.draw(painter, "still life, scenery, one blue teapot and one green pear", 19,
+                              painter.image.size, Path(tmp), checks=SceneTagger, plus=True,
+                              prefer_quality=True, only_draw=True, thinker_model=None)
+        self.assertFalse(got["complete"])
+        self.assertEqual(got["source_check"]["found"], [])
+        self.assertEqual(set(got["source_check"]["unverified"]), {"still life", "scenery"})
+        self.assertTrue(any(row["phase"] == "下塗り" for row in got["phases"]))
+
     def test_source_missing_blocks_color_and_keeps_record(self):
         class Missing(NoChecks):
             @staticmethod

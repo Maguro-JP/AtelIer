@@ -270,7 +270,7 @@ def check(image, tags: str, fetch: bool = False, model="auto") -> dict:
             inv = inventory_of(tg, tags, got, taken=set(extra_cands) | set(dup_cands), model=model)
             sub = stand_in(tags, full)
             missing = [m for m in tg.missing(tags, full) if m != sub]   # 男女が読めず 1other と読めた頼んだ 1 人は、描かれている
-            return {"readable": True, "missing": missing, "extra": extra, "belong": belong or [],
+            return {"readable": True, "missing": missing, "tag_missing": missing, "extra": extra, "belong": belong or [],
                     "duplicates": dups["duplicates"], "dup_belong": dups["belong"], "dup_judged": dups["judged"],
                     "duplicates_avoid": dups["avoid"],
                     "fictional": fict["fictional"], "unknown_unverified": fict["unverified"],

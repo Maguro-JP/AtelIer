@@ -881,7 +881,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 motion_told.add(m)
                 say(f"この検品は読めていません（動きの言葉: {m}。絵から動きを読む検品がありません）")
         return req
-    checks.request = _request_with_motion
+    def _request_plus(image, prompt_):
+        req = _request_with_motion(image, prompt_)
+        if not isinstance(req, dict) or not req.get("readable"):
+            return req
+        # A classifier below its tag threshold supplied no evidence of
+        # absence. Keep those terms unresolved unless a separate check
+        # confirms the problem (for example an explicit object count).
+        unread = set(req.get("tag_missing", ())) & set(req.get("missing", ()))
+        if not unread:
+            return req
+        return {**req, "missing": [name for name in req["missing"] if name not in unread],
+                "unknown_unverified": list(dict.fromkeys((*req.get("unknown_unverified", ()), *sorted(unread))))}
+
+    checks.request = _request_plus if plus else _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
     # その分の手間を線の質上げに回す。指定が無ければ通常の 11 工程（清書を含む）
     line_art = wants_line_art(prompt)
@@ -1261,7 +1274,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         req = checks.request(raw, st["prompt"])
         memo["rough_reference"] = (raw, st["prompt"], req)
         unread = []
-        flaws = _people(req) + _missing(req) + _duplicates(req)
+        flaws = _people(req) + _missing(req) + _duplicates(req) + _fictional(req)
         if not req.get("readable"):
             unread.append("主役・数・指示との一致")
         elif req.get("unknown_unverified"):
