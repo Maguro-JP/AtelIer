@@ -190,9 +190,12 @@ class ResultsAndProgressMixin:
         before = (None if plus_ink else player.visible()) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
+        # A painterly Pro result may cover ink, but the brush should do the
+        # covering locally. Never hide the whole accepted ink on entry to paint.
+        live_pro_color = direct and not plus and (tag or {}).get("phase") == "下塗り"
         try:
-            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct,
-                          exact_color=plus and kind == "塗り")
+            self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
+                          exact_color=live_pro_color or (plus and kind == "塗り"))
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -247,11 +250,19 @@ class ResultsAndProgressMixin:
                     prior = blank(*canvas.size_px())
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
+                settled = layer.image.copy() if live_pro_color and replay is None else None
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
                     self._refresh_layers()
-                drawing["paint_into"] = self._stroke_layer_writer(layer)
+                writer = self._stroke_layer_writer(layer)
+                if settled is not None:
+                    # The brush creates the intermediate frames. Commit the
+                    # accepted pixels only on its natural last frame, not Stop.
+                    drawing["paint_into"] = lambda frame: writer(settled if player.t >= 1.0 else frame,
+                                                                  replace=player.t >= 1.0)
+                else:
+                    drawing["paint_into"] = writer
                 self._pro_draw_on_layer = True
             player.placing = False
             player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
@@ -268,10 +279,14 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         under = None
 
-        def write(ink):
+        def write(ink, *, replace=False):
             nonlocal under
             index = next((i for i, item in enumerate(canvas.layers) if item is layer), None)
             if index is None:
+                return
+            if replace:
+                layer.image = ink.copy()
+                canvas.items[index].update()
                 return
             if under is None:
                 under = layer.image.copy()
