@@ -179,7 +179,9 @@ class AiResultsMixin:
         tips = {"赤ペンで囲んで直す": "直したい所を赤ペンで囲み、指示の欄の「確定」を押すと、囲んだ中だけを直して続きから進めます",
                 "言葉を足して直す": "足す言葉を書くと、訳して模型に渡し、この工程の崩れの所を直して続けます",
                 "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
-                "このまま進む": "残った崩れを記録に残して、次の工程へ進みます"}
+                "このまま進む": "残った崩れを記録に残して、次の工程へ進みます",
+                "前の工程からやり直す": "採用済みの絵を使い「" + str(ask.get("retry_from", "")) + "」からやり直します",
+                "未完成のまま保存": "崩れを残したまま未完成として保存し、今回の再開を終了します"}
         for name in ask.get("choices") or list(tips):
             b = QPushButton(name, box)
             b.setObjectName("phaseWay")
@@ -209,6 +211,9 @@ class AiResultsMixin:
             if not ok or not add.strip():
                 return False
             answer = ("words", add.strip())
+        elif name == "前の工程からやり直す":
+            from atelier.ai.phases import RETRY_FINAL
+            answer = RETRY_FINAL
         elif name == "構図から描き直す":
             from atelier.ai.phases import RESTART
             answer = RESTART
@@ -858,7 +863,7 @@ class AiResultsMixin:
             self.say((result if unverified else "未完成です。残った崩れ: " + "、".join(bad[:5])) + how)
             if ask.get("key"):
                 way = self.settings.get("phase_way")
-                if way == "毎回聞く":
+                if way == "毎回聞く" or ask.get("terminal_review"):
                     self.offer_phase_ways(ask)
                 else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
                     self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)

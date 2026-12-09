@@ -192,6 +192,8 @@ GROW = 12            # 囲みを広げる画素の数（1 段ごと）。直し�
                       # 描き直して初めてつながる（囲みの中だけでは、縁の切り口が残る）。変化を小さくするのは
                       # 強さの上げ幅と「1 枠ずつ」で行う（利用者の指摘: 一気に消して一気に描くと崩れる）
 RESTART, GO_ON, REDPEN = "restart", "go", "redpen"   # REDPEN の答えは ("redpen", 囲みの白黒の絵の道)
+RETRY_FINAL = "retry_final"
+FINAL_RETRIES = 2
 NO_PROGRESS = 3      # 替える手の数。進まなかった直し（絵が変わらなかった空振り、門や見張りが採らなかった直し、崩れの重さが
                      # 一番軽い所から下がらない直し）がこの回数続いたら、手を替え尽くしたとして残った崩れにする。空振りを別枠
                      # （前の IDLE_MOST = 6）で数えると、強さの段を全部試し、絵の変わらない 1 回 11〜13 分の直しが 6 回続いた。
@@ -4705,6 +4707,43 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 # 同じ手を繰り返すと、確実に効く手（塗り残しを埋める等）に永遠に届かない
                                 if how.get("mask") != "pen":
                                     next_hand(i, item, s, how, k, pure=False)
+                elif kind == "ask" and s.get("terminal_review"):
+                    ask_record = dict(s["terminal_review"])
+                    ans = ask(i, names[i], ask_record["left"], ask_record["choices"]) if ask is not None else None
+                    if ans == RETRY_FINAL and ask_record["remaining_retries"] > 0:
+                        target = names.index(ask_record["retry_from"])
+                        snapshot = entry[target]
+                        retries = st.get("final_retries", 0) + 1
+                        # Reuse the accepted input and never restart generation.
+                        # Keep newer prompt edits and the number of manual retries.
+                        carried = {k: st[k] for k in ("prompt", "pro_foundation", "added_during_pro") if k in st}
+                        st.clear()
+                        st.update(snapshot)
+                        st.update(carried, final_retries=retries)
+                        st["layers"] = dict(snapshot["layers"])
+                        stage = names[target]
+                        if stage in RECOVERY_METHODS:
+                            st["phase_recovery"] = {**st.get("phase_recovery", {}), stage: retries}
+                        close_rows(target)
+                        visits[target] += 1
+                        backs += 1
+                        s["status"] = "done"
+                        old = plan.need()
+                        plan.restart(target, draws, items_by_phase, extra_by_phase)
+                        grew(old)
+                        say(f"最終検品に通らなかったため「{stage}」からやり直します")
+                        plan.advance()
+                        continue
+                    if ans == GO_ON:
+                        # Save only as incomplete, not as a successful drawing
+                        # even if a check returns a different result this time.
+                        st["final_review_dismissed"] = True
+                        passed_over += ask_record["left"]
+                        s["status"] = "done"
+                        plan.advance()
+                        continue
+                    asked = ask_record
+                    break
                 elif kind == "ask":
                     why = s.get("why", "")
                     flaws = list(s.get("flaws", []))
@@ -4810,12 +4849,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
             and strong_lines):
         # 線は下絵として扱い、色で消えてよい。線を戻して途切れを数えるのは、線を強調する画風の頼みのときだけ
-        fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
-        fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
-        if n_px and fixed is not st["image"]:
-            say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
-            st["image"] = fixed   # 門を通した絵（上の admit）
-            final_check["restored"] = n_px
+        # Reopening the waiting screen or choosing to keep the draft must
+        # not paint over the exact image already shown and checkpointed.
+        if not st.get("final_review_dismissed") and not (asked and asked.get("terminal_review")):
+            fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
+            fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
+            if n_px and fixed is not st["image"]:
+                say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
+                st["image"] = fixed   # 門を通した絵（上の admit）
+                final_check["restored"] = n_px
         lm = pt.lines(st["image"])
         if lm.get("readable"):
             if lm["gap"] > pt.LINE_GAP_MOST:
@@ -4870,6 +4912,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if comparison_unreadable:
         unresolved.append("土台と最後の絵を検品で比較できなかった")
     complete = not unresolved
+    def without_stage(flaw):
+        leading, sep, tail = flaw.partition(": ")
+        return tail if sep and leading in names else flaw
+
+    if (not complete and prefer_quality and pause_key and not only_draw and not asked and plan.done()
+            and not st.get("final_review_dismissed") and st.get("image") is not None
+            and (final_check["flaws"] or any(items.item_of(without_stage(f)) in items.REGION_ITEMS
+                                             for f in unresolved))):
+        # A failure discovered with no planned steps left needs a live review
+        # step. Saving Plan.done() directly would make resume call label(None).
+        retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
+        target = names.index(retry_name)
+        left_to_try = max(0, FINAL_RETRIES - st.get("final_retries", 0)) if target in entry else 0
+        choices = (["前の工程からやり直す"] if left_to_try else []) + ["未完成のまま保存"]
+        asked = {"phase": names[-1], "index": n - 1, "item": "最終検品",
+                 "left": list(unresolved), "why": "最後の検品で崩れが残っています",
+                 "choices": choices, "retry_from": retry_name, "remaining_retries": left_to_try,
+                 "terminal_review": True, "key": pause_key}
+        plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
+        asked["step"] = plan.number()[0]
+        entry_step = dict(st)
+        keep_pause("最終検品で崩れが残り、再試行を選べます", {"asked": asked})
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
