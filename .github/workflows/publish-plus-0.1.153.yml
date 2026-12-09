@@ -12,14 +12,14 @@ jobs:
     timeout-minutes: 55
     env:
       GH_TOKEN: ${{ github.token }}
-      BUILD_RUN: "48295525464"
-      SOURCE_SHA: 86cde76def377db13ab769bd6e10f4940e70abc1
+      BUILD_RUN: "48296737297"
+      SOURCE_SHA: bf58a49d9e6fc091a22c599f8da72c2c08307a82
       RELEASE_TAG: v0.1.153
     steps:
       - name: Verify source, installer tests and prerelease draft
         run: |
           set -euo pipefail
-          gh run watch "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --interval 30
+          gh run watch "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --interval 30 --exit-status
           gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,headBranch,status,jobs |
             jq -e --arg sha "$SOURCE_SHA" '
               .headSha == $sha and .headBranch == "release/plus-0.1.153" and .status == "completed" and
