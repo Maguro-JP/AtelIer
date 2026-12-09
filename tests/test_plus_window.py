@@ -51,6 +51,64 @@ class PlusWindowTest(Flow):
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
 
+    def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):
+        from atelier.paint.plus_reveal import InkTraceReplay
+
+        w = self.w
+        size = (160, 224)
+        w.canvas.new_canvas(*size)
+        player = w._player()
+        guides = ("ラフ画", "アタリ")
+        guide_y = (25, 48)
+        snapshots = {}
+
+        def point_rgb(im, y):
+            return im.getpixel((80, y))[:3]
+
+        stages = [
+            ("ラフ画", "pencil", 25, (5, 5, 5), False),
+            ("アタリ", "color_pencil", 48, (15, 50, 240), False),
+            ("線画", "pen", 92, (4, 4, 4), False),
+            ("清書", "gpen", 125, (0, 0, 0), False),
+            ("線画", "pen", 98, (4, 4, 4), True),
+            ("清書", "gpen", 130, (0, 0, 0), True),
+        ]
+        for name, tool, y, color, retrace in stages:
+            with self.subTest(name=name, retrace=retrace):
+                frame = Image.new("RGB", size, "white")
+                ImageDraw.Draw(frame).line((18, y, 142, y), fill=color, width=7)
+                prefix = "修正後なぞり・" if retrace else "下絵なぞり・"
+                ops = [{"what": "既存の線画をなぞる", "tool": tool, "color": color, "width": 7,
+                        "points": [(18, y, 1.0), (80, y, 1.0), (142, y, 1.0)]}]
+                w.show_phase_work(frame, {"phase": prefix + name, "layer": name, "tool": tool,
+                                          "plus_trace": True, "plus_follow_ink": name not in guides,
+                                          "strokes": ops})
+                self.assertEqual(player.tool, tool)
+                if name in guides:
+                    player.finish()
+                    live = w._pro_live()[name]
+                    snapshots[name] = live.image.copy()
+                    self.assertNotEqual(point_rgb(qimage_to_pil(w.canvas.flatten()), y), (255, 255, 255))
+                    continue
+                self.assertIsInstance(player._replay, InkTraceReplay)
+                for where in ("start", "mid"):
+                    self.assertTrue(player.active(), where)
+                    layer = w.canvas.overlay
+                    self.assertTrue(layer.isVisible(), where)
+                    shown = qimage_to_pil(layer.pixmap().toImage())
+                    for sy in guide_y:
+                        self.assertEqual(point_rgb(shown, sy), (255, 255, 255), (where, sy))
+                    if where == "start":
+                        for _ in range(8):
+                            player._tick()
+                player.finish()
+                for g in guides:
+                    live = w._pro_live()[g]
+                    self.assertFalse(live.visible)
+                    self.assertEqual(live.image, snapshots[g], "下層は消さずに保存する")
+                flat = qimage_to_pil(w.canvas.flatten())
+                self.assertEqual([point_rgb(flat, sy) for sy in guide_y], [(255, 255, 255)] * 2)
+
     def test_unchanged_corrected_ink_still_replays(self):
         """A local edit outside the ink cannot turn the second pass into a still."""
         from atelier.paint.plus_reveal import InkTraceReplay
