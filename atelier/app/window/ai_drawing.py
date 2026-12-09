@@ -411,7 +411,7 @@ class AiDrawingMixin:
         """2 段で描ける模型がそろっていて、部品（約 2.9GB）だけが無いときに、取るかを聞く。
         取らないと、おまかせでは黙って 1 つの模型で描き、崩れにくい描き方が使われないままになる"""
         # Pro モード（phases）は 2 段の描き方を使わない。聞くと、描き始めの進みが「確認中」のまま窓の答えを待って止まって見えた
-        if self.studio.way in ("one", "phases") or self.mode.currentIndex() != 0 or getattr(self, "_two_parts_asked", False):
+        if self.studio.way in ("one", "phases", "plus") or self.mode.currentIndex() != 0 or getattr(self, "_two_parts_asked", False):
             return
         from atelier.ai import two_stage as twostage
         try:

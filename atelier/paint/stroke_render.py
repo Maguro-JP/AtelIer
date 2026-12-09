@@ -243,7 +243,7 @@ class _Ink:
 class Replay:
     """実際に描いた点と筆圧を順に再生する。"""
 
-    def __init__(self, strokes, size, paper, opacity, *, transparent=False):
+    def __init__(self, strokes, size, paper, opacity, *, transparent=False, rapid=False, paced=False):
         from PySide6.QtCore import QRect
         self.paper = paper
         self.opacity = 1.0 if transparent else opacity
@@ -256,7 +256,30 @@ class Replay:
         self.ink = _Ink(size)
         # 長い直線も少しずつ進め、曲線と筆圧は render と同じ手順で描く。
         self.stride = max(3.0, max(w, h) / 180)
-        self.steps = self._steps(strokes)
+        self.visual_rate = 2 if paced else 1
+        self.lift_frames = 1 if paced else 3
+        if paced:
+            # Follow the actual line, with a small finite preview budget. A
+            # whole-stroke batch makes a long hair contour appear all at once.
+            from math import hypot
+            span = sum(hypot(b[0]-a[0],b[1]-a[1]) for line in strokes
+                       for a,b in zip(line["points"],line["points"][1:]))
+            self.stride=max(self.stride,span/58)
+        self.rapid = rapid
+        if rapid:
+            from math import ceil
+            self.batch_size = max(1, ceil(len(strokes) / 12))
+            self.sheets = self._whole_strokes(strokes)
+            self.deadline = None
+        else:
+            self.steps = self._steps(strokes)
+
+    def _whole_strokes(self, strokes):
+        for stroke in strokes:
+            tip = None
+            for tip, _distance in self.ink.draw(stroke):
+                pass
+            yield tip
 
     def _steps(self, strokes):
         for stroke in strokes:
@@ -265,17 +288,38 @@ class Replay:
                 drawn = True
                 yield tip, distance
             if drawn:
-                for _ in range(3):  # 筆を離す間を 16 ms の 3 コマ見せる
+                for _ in range(self.lift_frames):  # 筆を離す間を見せる
                     yield None, 0.0
 
     def frame(self):
         from PySide6.QtGui import QPainter
-        distance = 0.0
-        for _ in range(32):
-            tip, length = next(self.steps)
-            distance += length
-            if tip is None or distance >= self.stride:
-                break
+        if self.rapid:
+            from time import monotonic
+            now = monotonic()
+            if self.deadline is None:
+                self.deadline = now + .60
+            elif now >= self.deadline:
+                # Only for a preview overlay on an already committed image.
+                # The real render is complete; don't postpone later work to
+                # finish showing marks which are already on the layer.
+                raise StopIteration
+            tick_deadline = now + .010
+            for j in range(self.batch_size):
+                try:
+                    tip = next(self.sheets)
+                except StopIteration:
+                    if j == 0:
+                        raise
+                    break
+                if monotonic() >= tick_deadline:
+                    break
+        else:
+            distance = 0.0
+            for _ in range(32):
+                tip, length = next(self.steps)
+                distance += length
+                if tip is None or distance >= self.stride:
+                    break
         # 途中の線は一時バッファのまま重ねる。確定済みの線に重ね塗りしない。
         ink = self.ink.image
         if self.ink.buffer is not None:

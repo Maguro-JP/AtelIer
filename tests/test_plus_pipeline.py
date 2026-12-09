@@ -1,0 +1,314 @@
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+from PIL import Image,ImageDraw
+
+PROMPT = ("gouache painting, one glossy teal ceramic mug and one matte red apple, "
+          "a pale wooden kitchen table, off-white background, soft afternoon window light from the right")
+from atelier.ai.plus_pipeline import Defect,HandObservation,Inspection,run,polish,raised_arm_evidence
+
+class Painter:
+    def __init__(self):
+        self.paint_count=0
+        self.redraw_count=0
+        self.base=Image.new("RGB",(120,160),(243,234,220))
+        ImageDraw.Draw(self.base).rectangle((27,30,94,135),fill=(176,109,88))
+    def paint(self,*a,**kw):
+        self.paint_count+=1
+        return self.base.copy()
+    def redraw(self,*a,**kw):
+        self.redraw_count+=1
+        return Image.new("RGB",self.base.size,(112,75,60))
+
+class PlusPipelineTest(TestCase):
+    def test_still_life_model_cues_keep_user_subjects_and_original_review(self):
+        from atelier.ai.plus_pipeline import still_life_model_prompt
+        p=Painter()
+        submitted=[]
+        checked=[]
+        original_paint=p.paint
+        p.paint=lambda prompt,*a,**kw: (submitted.append(prompt),original_paint(*a,**kw))[1]
+        def inspect(image,prompt):
+            checked.append(prompt)
+            return Inspection(unknown=("種類と数は未確認",))
+        with TemporaryDirectory() as folder, patch.dict(os.environ,{"ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES":"1"}):
+            r=run(p,PROMPT,19,p.base.size,Path(folder),be_inspected=inspect)
+        expected=still_life_model_prompt(PROMPT)
+        self.assertEqual(submitted,[expected])
+        self.assertEqual(checked,[PROMPT])
+        self.assertTrue(expected.startswith("a single glossy teal ceramic mug beside a single matte red apple"))
+        self.assertIn("bare pale wood tabletop",expected)
+        self.assertIn("soft afternoon window light from the right",expected)
+        self.assertNotIn("kitchen",expected)
+        self.assertEqual(r["phases"][0]["numbers"]["model_prompt"],expected)
+        self.assertEqual((p.paint_count,p.redraw_count),(1,0))
+        self.assertFalse(r["complete"])
+
+    def test_unverified_still_life_cues_do_not_replace_default_generation(self):
+        p=Painter()
+        p.paint=Mock(wraps=p.paint)
+        with TemporaryDirectory() as folder, patch.dict(os.environ,{"ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES":"0"}):
+            r=run(p,PROMPT,19,p.base.size,Path(folder),be_inspected=lambda *_:Inspection(unknown=("未確認",)))
+        self.assertEqual(p.paint.call_args.args[0],PROMPT)
+        self.assertNotIn("model_prompt",r["phases"][0]["numbers"])
+
+    def test_still_life_cues_preserve_supported_variants_and_do_not_weaken_other_briefs(self):
+        from atelier.ai.plus_pipeline import still_life_model_prompt
+        req=("gouache painting, still life of one glossy cobalt blue ceramic teapot and 1 green pear on a wooden table, "
+             "off-white background, no people")
+        sent=still_life_model_prompt(req)
+        self.assertIn("a single glossy cobalt blue ceramic teapot beside a single green pear",sent)
+        self.assertIn("bare wood tabletop",sent)
+        self.assertIn("no people",sent)
+        self.assertNotIn("pale",sent)
+        for unknown in (req+", fruit bowl",req.replace("gouache painting","watercolor"),"portrait with a wooden table",
+                        req.replace("green pear","yellow pear"),req.replace("one glossy","two glossy"),
+                        req.replace("on a wooden table","under a kitchen window")):
+            self.assertEqual(still_life_model_prompt(unknown),unknown)
+
+    def test_repairs_local_defect_and_protects_other_pixels(self):
+        p=Painter()
+        def check(image,_):
+            if image.getpixel((60,66))==(176,109,88):
+                return Inspection((Defect("hand","hand regions",(47,50,79,89)),))
+            return Inspection(hands=(HandObservation((47,50,79,89),True),))
+        with TemporaryDirectory() as folder:
+            r=run(p,"ink drawing",1,(120,160),Path(folder),be_inspected=check)
+        self.assertEqual((p.paint_count,p.redraw_count),(1,1))
+        self.assertFalse(r["complete"])
+        self.assertTrue(any(s["phase"]=="局所修正を採用" for s in r["phases"]))
+        self.assertEqual(r["image"].crop((0,0,46,160)).tobytes(),p.base.crop((0,0,46,160)).tobytes())
+        self.assertEqual(r["image"].getpixel((60,66)),(112,75,60))
+
+    def test_repair_rejected_if_checker_loses_visibility(self):
+        p=Painter()
+        def check(image,_):
+            if image.getpixel((60,66))==(176,109,88):
+                return Inspection((Defect("hand","hand regions",(47,50,79,89)),))
+            return Inspection(unknown=("unreadable body",))
+        with TemporaryDirectory() as folder:
+            r=run(p,"illustration",1,p.base.size,Path(folder),be_inspected=check)
+        self.assertEqual(p.redraw_count,1)
+        self.assertEqual(r["image"].tobytes(),p.base.tobytes())
+        self.assertTrue(any(s["phase"]=="局所修正を見送り" for s in r["phases"]))
+
+    def test_repair_cannot_hide_the_hand_while_another_hand_stays_readable(self):
+        box=(47,50,79,89)
+        second=HandObservation((88,100,109,137),True)
+        for hands in ((second,), (second,HandObservation(box,False)),
+                      (HandObservation(box,True),), (second,HandObservation(box,True,("余分な指",))),
+                      (second,HandObservation(box,True),HandObservation((49,53,82,93),True))):
+            with self.subTest(hands=hands), TemporaryDirectory() as folder:
+                p=Painter()
+                def check(image,_):
+                    if image.getpixel((60,66))==(176,109,88):
+                        return Inspection((Defect("hand","指の形",box),),hands=(second,))
+                    return Inspection(hands=hands)
+                r=run(p,"portrait",1,p.base.size,Path(folder),be_inspected=check)
+                self.assertEqual(p.redraw_count,1)
+                self.assertEqual(r["image"].tobytes(),p.base.tobytes())
+                self.assertTrue(any(s["phase"]=="局所修正を見送り" for s in r["phases"]))
+                self.assertFalse(any(s["phase"].startswith("修正後なぞり") for s in r["phases"]))
+
+    def test_missing_object_is_not_disguised_with_polish(self):
+        p=Painter()
+        with TemporaryDirectory() as folder:
+            r=run(p,"gouache painting",1,p.base.size,Path(folder),
+                  be_inspected=lambda im, prompt:Inspection((Defect("missing","no pear"),)))
+        self.assertEqual(p.redraw_count,0)
+        self.assertEqual(r["image"].tobytes(),p.base.tobytes())
+        self.assertIn("no pear",r["left"])
+
+    def test_unconfirmed_pose_skips_polish(self):
+        p=Painter()
+        with TemporaryDirectory() as folder:
+            r=run(p,"illustration, raised right palm",1,p.base.size,Path(folder),
+                  be_inspected=lambda *_:Inspection(unknown=("pose unreadable",)))
+        self.assertEqual(r["image"].tobytes(),p.base.tobytes())
+        self.assertIn("pose unreadable",r["left"])
+
+    def test_polish_is_opt_out_and_preserves_outer_pixels(self):
+        p=Painter()
+        after,mask=polish(p.base,"colored illustration")
+        self.assertIsNotNone(mask)
+        self.assertNotEqual(after.getpixel((61,66)),p.base.getpixel((61,66)))
+        self.assertEqual(after.getpixel((30,34)),p.base.getpixel((30,34)))
+        same,mask=polish(p.base,"flat colors")
+        self.assertIs(same,p.base)
+        self.assertIsNone(mask)
+
+    def test_unread_arm_is_unknown_not_pass(self):
+        self.assertIsNone(raised_arm_evidence({},"right",100))
+        self.assertEqual(raised_arm_evidence({"right_wrist":(5,35),"right_elbow":(6,60),
+                         "left_wrist":(10,30),"left_elbow":(10,50)},"right",100),"反対側の手も上がっています")
+
+    def test_engine_plus_uses_edit_workflow_without_legacy_retrace(self):
+        from atelier.ai.engine import Studio
+        from atelier.ai.finishers import KEY
+        from tests.test_draw import FakeWords
+        from unittest.mock import patch
+        p=Painter()
+        p.model="fake"
+        with TemporaryDirectory() as folder:
+            s=Studio(FakeWords(),p,Path(folder))
+            s.way="plus"
+            with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("unverified",))), \
+                 patch.object(s,"_draw_phases",side_effect=AssertionError("legacy trace should not run")):
+                _, output=s.draw_anyway("raised right palm",7,size=p.base.size)
+            with Image.open(output) as im:
+                self.assertEqual(im.tobytes(),p.base.tobytes())
+                self.assertIn('"drawing_route": "plus"',im.info[KEY])
+            self.assertEqual(p.paint_count,1)
+            self.assertIn("unverified",s.last_left)
+
+    def test_studio_plus_compiles_generation_only_and_keeps_saved_original(self):
+        from unittest.mock import patch
+        from atelier.ai.engine import Studio
+        from atelier.ai.finishers import KEY
+        from tests.test_draw import FakeWords
+        from atelier.ai.plus_pipeline import still_life_model_prompt
+        p=Painter()
+        p.model="fake"
+        original=p.paint
+        p.paint=Mock(wraps=original)
+        with TemporaryDirectory() as folder:
+            s=Studio(FakeWords(),p,Path(folder))
+            s.way="plus"
+            with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("unverified",))) as qa, \
+                 patch.dict(os.environ,{"ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES":"1"}):
+                _,out=s.draw_anyway(PROMPT,19,size=p.base.size)
+            self.assertEqual(p.paint.call_args.args[0],still_life_model_prompt(PROMPT))
+            self.assertEqual(qa.call_args.args[1],PROMPT)
+            self.assertEqual(qa.call_args.kwargs["tags"],PROMPT)
+            with Image.open(out) as im:
+                import json
+                data=json.loads(im.info[KEY])
+                self.assertEqual(data["text"],PROMPT)
+                self.assertEqual(data["drawing_route"],"plus")
+                self.assertFalse(data["passed"])
+            self.assertEqual(p.paint_count,1)
+
+    def test_trace_preview_replays_pen_on_blank_paper_and_does_not_change_color_output(self):
+        from atelier.ai.plus_pipeline import trace_progress
+        from atelier.paint.stroke_render import render
+        p=Painter()
+        frames=list(trace_progress(p.base))
+        self.assertGreaterEqual(len(frames),2)
+        self.assertEqual([layer for _,_,layer,_ in frames],["ラフ画","アタリ","線画","清書"])
+        for img,ops,layer,tool in frames:
+            self.assertTrue(all(s["tool"]==tool for s in ops))
+            if not any(s.get("what")=="既存の線画をなぞる" for s in ops):
+                self.assertEqual(img.tobytes(),render(ops,img.size).tobytes())
+            self.assertNotEqual(img.tobytes(),p.base.tobytes())
+        with TemporaryDirectory() as folder:
+            r=run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=lambda *_:Inspection(unknown=("unverified",)))
+            self.assertTrue((Path(folder)/"plus-trace-strokes.json").is_file())
+        self.assertEqual(r["image"].tobytes(),p.base.tobytes())
+        self.assertEqual(r["phases"][-2]["numbers"]["source"],"generated_guide")
+
+    def test_facial_trace_depends_on_visible_edges_and_culls_only_interior(self):
+        from atelier.ai.plus_pipeline import face_trace,clean_face_overdraw
+        image=Image.new("RGB",(180,230),(218,177,149))
+        pts={"left_eye":(65,95),"right_eye":(105,95),"nose":(82,121)}
+        self.assertFalse(face_trace(image,pts))
+        marks=ImageDraw.Draw(image)
+        for x in (65,105):
+            marks.ellipse((x-9,90,x+9,100),fill=(55,38,34))
+        marks.ellipse((69,131,98,141),fill=(140,65,60))
+        self.assertGreaterEqual(len(face_trace(image,pts)),3)
+        paths=[[(30,90),(140,90)],[(19,199),(120,199)]]
+        self.assertEqual(clean_face_overdraw(paths,{}),paths)
+        out=clean_face_overdraw(paths,pts)
+        points=[p for row in out for p in row]
+        self.assertIn((30,90),points)
+        self.assertNotIn((85,90),points)
+        self.assertIn((19,199),points)
+
+    def test_numeric_trace_coordinates_do_not_interrupt_fill_and_final_preview(self):
+        import json
+        import numpy as np
+        p=Painter()
+        def trace(im,_stop):
+            yield im,[{"tool":"pen","points":[(np.int64(2),np.int64(3),np.float64(.8))]}],"清書","gpen"
+        with TemporaryDirectory() as folder:
+            out=run(p,"portrait",1,p.base.size,Path(folder),trace=trace,
+                    be_inspected=lambda *_:Inspection(unknown=("unverified",)))
+            data=json.loads((Path(folder)/"plus-trace-strokes.json").read_text())
+        self.assertEqual(data["清書"][0]["points"][0],[2,3,.8])
+        self.assertEqual([row["phase"] for row in out["phases"]][-2:],["下絵なぞり・塗り","仕上がりの確認"])
+
+    def test_blue_mass_check_rejects_specks_and_reports_multiple_clear_objects_only(self):
+        from atelier.ai.plus_pipeline import blue_object_evidence
+        im=Image.new("RGB",(256,384),(232,229,219))
+        d=ImageDraw.Draw(im)
+        d.ellipse((23,110,115,215),fill=(36,62,119))
+        d.ellipse((67,37,71,42),fill=(36,62,119))
+        self.assertEqual(len(blue_object_evidence(im)),1)
+        d.ellipse((155,120,224,200),fill=(36,63,123))
+        self.assertEqual(len(blue_object_evidence(im)),2)
+
+    def test_head_tilt_needs_a_visible_wrist_and_two_eyes(self):
+        from atelier.ai.plus_pipeline import head_tilt_evidence,relative_head_tilt
+        info={"left_eye":(60,51),"right_eye":(85,42),"right_wrist":(24,53)}
+        self.assertEqual(relative_head_tilt("head tilted toward the raised hand"),1)
+        self.assertTrue(head_tilt_evidence(info,"right",1))
+        self.assertEqual(head_tilt_evidence(info,"right",-1),"顔を傾けた方向が指示と逆です")
+        self.assertIsNone(head_tilt_evidence(info,"left",1))
+
+    def test_existing_ink_reveal_keeps_the_target_and_has_intermediate_paths(self):
+        from atelier.paint.plus_reveal import InkTraceReplay
+        from atelier.app.window.image_convert import qimage_to_pil
+        base=Image.new("RGB",(120,160),"white")
+        target=base.copy()
+        ImageDraw.Draw(target).line([(10,30),(99,70),(105,110)],fill=(20,20,20),width=3)
+        replay=InkTraceReplay(base,target,[{"points":[(10,30,.5),(40,43,.6),(99,70,.7),(105,110,.2)]}],target.size,frames=15)
+        rendered=[qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes() for _ in range(15)]
+        self.assertEqual(rendered[-1],target.tobytes())
+        self.assertGreater(len(set(rendered)),2)
+        self.assertNotEqual(rendered[3],target.tobytes())
+
+    def test_review_and_correction_run_during_first_replay_then_replay_changed_ink(self):
+        from threading import Event
+        p=Painter()
+        checking=Event()
+        replaying=Event()
+        changed=[]
+        unedited=p.base.getpixel((60,66))
+        def check(im,_prompt):
+            if im.getpixel((60,66))==unedited:
+                checking.set()
+                self.assertTrue(replaying.wait(3))
+                return Inspection((Defect("hand","hand regions",(47,50,79,89)),))
+            return Inspection(hands=(HandObservation((47,50,79,89),True),))
+        def trace(im,_stop):
+            changed.append(im.getpixel((60,66))!=unedited)
+            if not changed[-1]:
+                self.assertTrue(checking.wait(3))
+                replaying.set()
+            yield im,[{"tool":"pen","what":"test","points":[(10,30,.5),(40,43,.6)]}],"線画","pen"
+        with TemporaryDirectory() as folder:
+            r=run(p,"ink drawing",1,p.base.size,Path(folder),trace=trace,be_inspected=check)
+        self.assertEqual(changed,[False,True])
+        self.assertIn("修正後なぞり・線画",[row["phase"] for row in r["phases"]])
+        self.assertTrue(next(row for row in r["phases"] if row["phase"]=="局所修正を採用")["numbers"]["background"])
+
+    def test_repair_of_requested_coat_color_cannot_paint_a_scarf_or_face(self):
+        import numpy as np
+        from atelier.ai.plus_pipeline import garment_repair
+        pic=Image.new("RGB",(220,290),(231,227,214))
+        d=ImageDraw.Draw(pic)
+        d.rectangle((42,121,180,275),fill=(166,129,106))
+        d.ellipse((76,48,140,118),fill=(223,161,133))
+        d.rectangle((83,114,138,146),fill=(186,47,36))
+        skin=np.zeros((290,220),dtype=np.uint8)
+        skin[122:275,43:181]=4
+        skin[114:147,83:139]=17
+        out,e=garment_repair(pic,"person in a navy coat and a red scarf",parts=skin)
+        self.assertIsNotNone(e)
+        self.assertLess(e["navy_before"],.15)
+        self.assertGreater(e["navy_after"],.83)
+        self.assertEqual(out.getpixel((104,133)),pic.getpixel((104,133)))
+        self.assertEqual(out.getpixel((104,82)),pic.getpixel((104,82)))
+        self.assertIs(garment_repair(pic,"no navy coat",parts=skin)[0],pic)

@@ -1633,7 +1633,7 @@ class WindowFlowTest(unittest.TestCase):
 
     def test_way_pick_switches_mode(self):
         from atelier.app.main_window import Window
-        from atelier.app.settings import AI_MODE, PRECISE
+        from atelier.app.settings import AI_MODE, PLUS, PRECISE
         from tests.test_editing import app
         app()
         d = TemporaryDirectory()
@@ -1641,7 +1641,7 @@ class WindowFlowTest(unittest.TestCase):
         w = Window(Studio(FakeWords(), Painter(), Path(d.name)))
         old = w.settings.store.value("draw_way")
         try:
-            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["Pro モード", "Select モード", "AI モード"])   # 並びは Pro・Select・AI
+            self.assertEqual([w.way_pick.itemText(i) for i in range(w.way_pick.count())], ["Pro モード", "Select モード", "AI モード", "Plus モード"])   # 既存の位置を保ち Plus を追加
             self.assertTrue(w.way_pick.toolTip())
             w.choose_way(PRECISE)
             self.assertEqual(w.studio.way, "phases")
@@ -1663,10 +1663,11 @@ class WaySettingTest(unittest.TestCase):
         from PySide6.QtCore import QSettings
         from atelier.app.settings import AI_MODE, FIELDS, PRECISE, Settings, studio_way
         field = next(f for f in FIELDS if f[0] == "draw_way")
-        from atelier.app.settings import SELECT
-        self.assertEqual(field[3], f"choice:{AI_MODE},{PRECISE},{SELECT}")   # Select モードは AI モードと同じ描き方で、案を並べて選ぶ
+        from atelier.app.settings import PLUS, SELECT
+        self.assertEqual(field[3], f"choice:{AI_MODE},{PRECISE},{SELECT},{PLUS}")   # Select モードは AI モードと同じ描き方で、案を並べて選ぶ
         self.assertEqual(field[4], AI_MODE)   # 既定は AI モード
         self.assertEqual(studio_way(PRECISE, "おまかせ"), "phases")
+        self.assertEqual(studio_way(PLUS, "構図と仕上げを分けて描く"), "plus")
         self.assertEqual(studio_way(AI_MODE, "おまかせ"), "auto")
         self.assertEqual(studio_way(AI_MODE, "1つの模型で描く"), "one")
         self.assertEqual(studio_way(AI_MODE, "構図と仕上げを分けて描く"), "two")
