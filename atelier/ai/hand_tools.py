@@ -75,3 +75,47 @@ def clear_ghost_finger(image, box, angle):
     if tested["count"] != 4 or not paths:
         return image, None
     return restore_ghost_gaps(image, crop.size, rect, rotation, paths)
+
+
+def repair_guide_ghosts(image, report, recheck, admit):
+    """Repair confirmed ghost gaps in the private guide, never the hand shape."""
+    from collections import Counter
+    from PIL import ImageChops, ImageOps
+
+    ghost = "指の間に薄い指"
+    if not report.get("readable"):
+        return image, report, 0
+
+    def valid_hand(hand):
+        return hand.get("seen") and not hand.get("unreadable") and not hand.get("missed") and hand.get("box")
+
+    def overlap(a, b):
+        area = (a[2] - a[0]) * (a[3] - a[1])
+        ix = min(a[2], b[2]) - max(a[0], b[0])
+        iy = min(a[3], b[3]) - max(a[1], b[1])
+        return area > 0 and ix > 0 and iy > 0 and ix * iy > .5 * area
+
+    targets = [h for h in report.get("hands", ()) if valid_hand(h)
+               and h.get("angle") is not None and any(ghost in f for f in h.get("bad", ()))]
+    n = 0
+    for hand in targets:
+        box = hand["box"]
+        candidate, mask = clear_ghost_finger(image, box, hand["angle"])
+        if mask is None or mask.size != image.size or candidate.size != image.size:
+            continue
+        changes = ImageChops.difference(image.convert("RGB"), candidate.convert("RGB"))
+        # Limit the brush to the returned mask even if a tool implementation changes.
+        if not changes.getbbox() or ImageChops.multiply(changes, ImageOps.invert(mask).convert("RGB")).getbbox():
+            continue
+        if not admit(image, candidate):
+            continue
+        after = recheck(candidate)
+        old_hands, new_hands = report.get("hands", ()), after.get("hands", ())
+        matched = [h for h in new_hands if valid_hand(h) and overlap(box, h["box"])]
+        if (not after.get("readable") or len(new_hands) != len(old_hands)
+                or sum(bool(valid_hand(h)) for h in new_hands) < sum(bool(valid_hand(h)) for h in old_hands)
+                or len(matched) != 1 or any(ghost in f for f in matched[0].get("bad", ()))
+                or Counter(after.get("bad", ())) - Counter(report.get("bad", ()))):
+            continue
+        image, report, n = candidate, after, n + 1
+    return image, report, n

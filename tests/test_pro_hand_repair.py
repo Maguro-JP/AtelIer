@@ -44,6 +44,7 @@ class ProHandRepairTest(unittest.TestCase):
             return after if after is not None else before, [], {}
 
         with TemporaryDirectory() as d, patch.object(phase_dirt, "admit", side_effect=allow), \
+                patch.object(hand_tools, "repair_guide_ghosts", side_effect=lambda image, report, *args: (image, report, 0)), \
                 patch.object(hand_tools, "clear_ghost_finger", side_effect=repair) as action:
             got = phases.draw(Rec(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d), checks=Checks,
                               prefer_quality=True)
