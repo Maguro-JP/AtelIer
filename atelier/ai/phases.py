@@ -1256,7 +1256,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             cached = memo.get("plus_paths")
             if cached is None or cached[0] is not source:
-                cached = memo["plus_paths"] = (source, plus_trace.contours(source, ink=traced is not None))
+                face = base_points(raw) if traced is None and _is_person() else None
+                cached = memo["plus_paths"] = (source, plus_trace.contours(
+                    source, ink=traced is not None, face_points=face))
             strokes = plus_trace.strokes(source, cached[1], phase, tool)
         if not strokes:
             raise RuntimeError(f"Plus の生成下絵から「{phase}」に描ける線を確認できません")

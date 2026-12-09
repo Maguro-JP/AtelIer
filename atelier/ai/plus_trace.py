@@ -7,11 +7,11 @@ import re
 from atelier.ai import figure_ink, scene_strokes, stroke_shapes
 
 
-def contours(reference, *, ink=False):
+def contours(reference, *, ink=False, face_points=None):
     """Keep short, connected features at the resolution used for ink."""
     import numpy as np
     from PIL import Image
-    from scipy.ndimage import label
+    from scipy.ndimage import distance_transform_edt, label
     from skimage.color import rgb2lab
     from skimage.feature import canny
     from skimage.morphology import skeletonize
@@ -27,6 +27,19 @@ def contours(reference, *, ink=False):
         lab = rgb2lab(np.asarray(reference.convert("RGB").resize((sw, sh), Image.Resampling.LANCZOS)))
         planes = (lab[..., 0] / 100, lab[..., 1] / 128, lab[..., 2] / 128)
         edges = np.logical_or.reduce([canny(p, sigma=1.0, low_threshold=0.025, high_threshold=0.065) for p in planes])
+        # Recover faint features only within the detected face. A second
+        # sensitivity pass over hair, clothing and background adds texture lines.
+        pts = face_points or {}
+        eyes = [pts.get(name) for name in ("left_eye", "right_eye")]
+        if all(point is not None for point in eyes) and pts.get("nose") is not None:
+            span = math.dist(eyes[0][:2], eyes[1][:2]) * scale
+            cx, cy = (coordinate * scale for coordinate in pts["nose"][:2])
+            x0, x1 = max(0, int(cx - 0.8 * span)), min(sw, math.ceil(cx + 0.8 * span))
+            y0, y1 = max(0, int(cy - 0.85 * span)), min(sh, math.ceil(cy + 0.95 * span))
+            if span >= 4 and x1 - x0 >= 4 and y1 - y0 >= 4:
+                area = np.s_[y0:y1, x0:x1]
+                faint = canny(planes[0][area], sigma=0.8, low_threshold=0.008, high_threshold=0.028)
+                edges[area] |= faint & (distance_transform_edt(~edges)[area] > 1.4)
     cells, _ = label(edges, np.ones((3, 3), bool))
     sizes = np.bincount(cells.ravel())
     skeleton = skeletonize(edges & (sizes[cells] >= 4))

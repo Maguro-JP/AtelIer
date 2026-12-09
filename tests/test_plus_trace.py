@@ -93,6 +93,18 @@ class PlusTest(unittest.TestCase):
         self.assertGreater(clean.getpixel((50, 45))[0], 220)
         self.assertGreater(clean.getpixel((50, 55))[0], 220)
 
+    def test_faint_face_detail_does_not_enable_faint_background_texture(self):
+        reference = Image.new("RGB", (120, 100), (200, 200, 200))
+        draw = ImageDraw.Draw(reference)
+        draw.line((49, 61, 70, 61), fill=(194, 194, 194), width=2)
+        draw.line((7, 61, 28, 61), fill=(194, 194, 194), width=2)
+        self.assertEqual(plus_trace.contours(reference), [])
+        paths = plus_trace.contours(reference, face_points={
+            "left_eye": (45, 42), "right_eye": (75, 42), "nose": (60, 52),
+        })
+        self.assertTrue(paths)
+        self.assertTrue(all(x >= 45 for path in paths for x, _ in path))
+
     def test_early_count_checks_block_mismatch_and_record_unverified(self):
         from unittest.mock import patch
 
