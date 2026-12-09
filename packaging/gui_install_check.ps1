@@ -12,6 +12,15 @@ Add-Type -Namespace W -Name U -MemberDefinition '[DllImport("user32.dll")] publi
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.TreeScope]
 $log = Join-Path $Out 'pages.txt'
+$setupFile = Get-Item -LiteralPath $Setup
+if ($setupFile.Name -notmatch '^AtelIer-Setup-(\d+\.\d+\.\d+)\.exe$') {
+  throw "インストーラー名に版番号がありません: $($setupFile.Name)"
+}
+$expectedVersion = $Matches[1]
+if ($setupFile.VersionInfo.ProductVersion -ne $expectedVersion) {
+  throw "インストーラー名の版 $expectedVersion とファイルの詳細 $($setupFile.VersionInfo.ProductVersion) が違う"
+}
+$showedVersion = $false
 
 function Shot([string] $name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -37,6 +46,7 @@ while (-not $proc.HasExited) {
     $btn = $w.FindFirst($T::Descendants, $btnCond)
     if (-not $btn -or -not $btn.Current.IsEnabled) { continue }
     $sig = "$($w.Current.Name) | $texts | $($btn.Current.Name)"
+    if ($sig.Contains("AtelIer v$expectedVersion")) { $showedVersion = $true }
     # 押したばかりの窓は、次の窓が出るのを待つ。見出しとボタンが同じ別の窓（続けて出る 2 つの知らせの窓）を同じ窓と取り違えて
     # 押さずに待ち続けたので、窓の番号も合わせて見分ける。押した合図が届かなかったときに備えて、同じ窓が 30 秒残っていたら押し直す
     $key = "$($w.Current.NativeWindowHandle) | $sig"
@@ -52,6 +62,7 @@ while (-not $proc.HasExited) {
 }
 "exit=$($proc.ExitCode) steps=$step" | Tee-Object -Append -FilePath $log
 if ($proc.ExitCode -ne 0) { throw "Setup.exe の終わりの番号が $($proc.ExitCode)" }
+if (-not $showedVersion) { throw "インストーラーの画面に版 $expectedVersion が表示されなかった" }
 if ($step -lt 3) { throw "押した窓が $step 個しかない（コンポーネント・入れる場所・終わりを通っていない）" }
 
 $dir = 'C:\Program Files\AtelIer'
@@ -62,6 +73,7 @@ if ($miss) { throw "入っていない: $($miss -join ', ')" }
 $ver = (Get-Content "$dir\VERSION" -Raw).Trim()
 $reg = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AtelIer').DisplayVersion
 "版: $ver 登録: $reg" | Tee-Object -Append -FilePath $log
+if ($ver -ne $expectedVersion) { throw "インストーラーの版 $expectedVersion と入った版 $ver が違う" }
 if ($ver -ne $reg) { throw "入った版 $ver と登録の版 $reg が違う" }
 $lnk = (New-Object -ComObject WScript.Shell).CreateShortcut('C:\Users\Public\Desktop\AtelIer.lnk')
 "ショートカット: $($lnk.TargetPath) $($lnk.Arguments)" | Tee-Object -Append -FilePath $log

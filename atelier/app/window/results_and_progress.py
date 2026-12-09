@@ -174,12 +174,20 @@ class ResultsAndProgressMixin:
         live = self._pro_live()
         if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
             return
+        plus = bool((tag or {}).get("plus_trace"))
+        plus_ink = plus and kind in ("線画", "清書")
+        if plus_ink:
+            # 製図用のラフと色鉛筆のアタリは残すが、ペン再生の下地にはしない。
+            for guide in ("ラフ画", "アタリ"):
+                if guide in live:
+                    live[guide].visible = False
         existing = kind in live
         direct = bool((tag or {}).get("draw_on_layer"))
         prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
-        before = player.visible() or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        # 前の再生が終わる前に工程が届いても、古い重ね絵をペン再生へ持ち込まない。
+        before = (None if plus_ink else player.visible()) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         try:
@@ -194,7 +202,6 @@ class ResultsAndProgressMixin:
         try:
             replay = None
             strokes = (tag or {}).get("strokes")
-            plus = bool((tag or {}).get("plus_trace"))
             layer = self._pro_live().get(kind)
             # 既にある線の直しは、前の絵から変わる部分だけを描く。
             if direct and strokes and kind == "塗り":
@@ -630,7 +637,14 @@ class ResultsAndProgressMixin:
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。
         キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる。
         note はレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける）"""
-        reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、Pro モードで描いている回の結果だけ
+        reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、工程に分けて描いた結果だけ
+        saved_plus = False
+        if reveal:
+            from atelier.ai.finishers import embedded
+            meta = embedded(path)
+            saved_plus = meta.get("drawing_route") == "plus" and meta.get("interim") is False
+        # この時点で Plus の塗りの再生は終わっている。保存画像へ揃えるときに再度筆を動かさない。
+        reveal = reveal and not saved_plus
         if self.mode.currentIndex() == 0:
             # 新しく描いた絵は、いつも同じ形で置く（キャンバスを置き換え、前の状態は元に戻すで戻せる）。
             # 前は、キャンバスの状態で置き換えたり上に重ねたりが変わり、大きさの違う絵が重なった
@@ -638,13 +652,15 @@ class ResultsAndProgressMixin:
             # 保存先（作業ファイル）も丸ごとの 1 手に積み、元に戻すで戻す。新しく描いた絵は作業ファイルではないので、
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
             # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま前の絵を置き換える（_put_pro_final）
-            if (self.settings.get("result_place") != "別ファイル" and self._put_pro_final(path, replace=True, note=note)) \
+            if (self.settings.get("result_place") != "別ファイル" and
+                    self._put_pro_final(path, replace=True, reveal=not saved_plus, note=note)) \
                     or self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
-            if self.settings.get("result_place") == "別ファイル" or not self._put_pro_final(path, replace=False, note=note):
+            if (self.settings.get("result_place") == "別ファイル" or
+                    not self._put_pro_final(path, replace=False, reveal=not saved_plus, note=note)):
                 self.put_result(path, f"AI の絵 {len(self.images)}{note}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path

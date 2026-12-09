@@ -322,6 +322,7 @@ class AiResultsMixin:
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
         hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
+        visible_at_stop = None
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
@@ -335,7 +336,10 @@ class AiResultsMixin:
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
-                    self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
+                    if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
+                        # The GUI can show partially replayed strokes from
+                        # multiple layers. The worker PNG is a different image.
+                        visible_at_stop = self.canvas.flatten().copy()
                 if not shown and not kept_layers:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
@@ -349,7 +353,7 @@ class AiResultsMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
-        self._keep_stopped(got, studio)
+        self._keep_stopped(got, studio, visible=visible_at_stop)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
@@ -373,19 +377,25 @@ class AiResultsMixin:
             return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
-    def _keep_stopped(self, got: dict, studio):
+    def _keep_stopped(self, got: dict, studio, *, visible=None):
         """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
         写しは日付のフォルダに置く（作業の置き場の絵は途中の絵として見分けるので、そこを指す行は作らない）"""
         import shutil
         src = Path(got.get("image") or "")
         out = getattr(studio, "out", None)
-        if not src.is_file() or out is None:
+        if out is None or (visible is None and not src.is_file()):
             return
         try:
             day = Path(out) / time.strftime("%Y-%m-%d")
             day.mkdir(parents=True, exist_ok=True)
-            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-stopped.png"
-            shutil.copyfile(src, dst)
+            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-stopped.png"
+            if visible is None:
+                shutil.copyfile(src, dst)
+            else:
+                from PySide6.QtCore import QIODevice, QSaveFile
+                stream = QSaveFile(str(dst))
+                if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
+                    raise OSError(stream.errorString())
             job = getattr(self, "job", None)
             item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
                                                     "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",
@@ -466,7 +476,7 @@ class AiResultsMixin:
         # 描き方で使わない欄は出さない。Select モードは提案数の案を描くので、描く枚数は使わない
         self.ai_panel.count_spin.setVisible(not on)
         self.count_label.setVisible(not on)
-        self.button.setToolTip("提案数の案を描いて並べます。採用する 1 枚を選べます（Enter）" if on else "AI で描く（Enter）")
+        self.button.setToolTip("案を並べ、採用後の指示はその絵から続けます。別の絵は新規キャンバスから始めます（Enter）" if on else "AI で描く（Enter）")
 
     def _drop_fix_cands(self):
         """採用されなかった直しの案を保存先から消す（赤ペンの直しは、レイヤーのほかに何も残さない）"""
@@ -564,6 +574,15 @@ class AiResultsMixin:
         q.end()
         return view
 
+    def _select_canvas_base(self):
+        """Continue only while the adopted layer belongs to this canvas."""
+        anchor_ref = getattr(self, "_select_anchor", None)
+        anchor = anchor_ref() if anchor_ref is not None else None
+        if anchor is None or not any(layer is anchor for layer in self.canvas.layers):
+            self._select_anchor = None
+            return None
+        return qimage_to_pil(self.canvas.flatten())
+
     def _on_pick(self, how: str, i):
         """選ぶ窓で、採用する・やり直す・どれも採用しないを選んだ。描いている途中なら、残りの案を描くのを止めてから進める"""
         from atelier.panels.proposal_dialog import ADOPT, CONTINUE, REDO, label
@@ -637,12 +656,17 @@ class AiResultsMixin:
         self._record_result(path)
         cur = self.mode.currentIndex()
         placed = False
+        old_top = self.canvas.layers[-1] if self.canvas.layers else None
         try:
             if cur != ctx["mode"]:   # 置き方（置き換えるか重ねるか）は、描き始めたときの描き方で決める
                 self.mode.blockSignals(True)
                 self.mode.setCurrentIndex(ctx["mode"])
             self.place(path)
             placed = True
+            top = self.canvas.layers[-1] if self.canvas.layers else None
+            if top is not None and top is not old_top:
+                from weakref import ref
+                self._select_anchor = ref(top)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         finally:

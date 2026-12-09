@@ -51,6 +51,128 @@ class PlusWindowTest(Flow):
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
 
+    def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):
+        from atelier.paint.plus_reveal import InkTraceReplay
+
+        w = self.w
+        size = (160, 224)
+        w.canvas.new_canvas(*size)
+        player = w._player()
+        guides = ("ラフ画", "アタリ")
+        guide_y = (25, 48)
+        snapshots = {}
+
+        def point_rgb(im, y):
+            return im.getpixel((80, y))[:3]
+
+        stages = [
+            ("ラフ画", "pencil", 25, (5, 5, 5), False),
+            ("アタリ", "color_pencil", 48, (15, 50, 240), False),
+            ("線画", "pen", 92, (4, 4, 4), False),
+            ("清書", "gpen", 125, (0, 0, 0), False),
+            ("線画", "pen", 98, (4, 4, 4), True),
+            ("清書", "gpen", 130, (0, 0, 0), True),
+        ]
+        for name, tool, y, color, retrace in stages:
+            with self.subTest(name=name, retrace=retrace):
+                frame = Image.new("RGB", size, "white")
+                ImageDraw.Draw(frame).line((18, y, 142, y), fill=color, width=7)
+                prefix = "修正後なぞり・" if retrace else "下絵なぞり・"
+                ops = [{"what": "既存の線画をなぞる", "tool": tool, "color": color, "width": 7,
+                        "points": [(18, y, 1.0), (80, y, 1.0), (142, y, 1.0)]}]
+                w.show_phase_work(frame, {"phase": prefix + name, "layer": name, "tool": tool,
+                                          "plus_trace": True, "plus_follow_ink": name not in guides,
+                                          "strokes": ops})
+                self.assertEqual(player.tool, tool)
+                if name in guides:
+                    player.finish()
+                    live = w._pro_live()[name]
+                    snapshots[name] = live.image.copy()
+                    self.assertNotEqual(point_rgb(qimage_to_pil(w.canvas.flatten()), y), (255, 255, 255))
+                    continue
+                self.assertIsInstance(player._replay, InkTraceReplay)
+                for where in ("start", "mid"):
+                    self.assertTrue(player.active(), where)
+                    layer = w.canvas.overlay
+                    self.assertTrue(layer.isVisible(), where)
+                    shown = qimage_to_pil(layer.pixmap().toImage())
+                    for sy in guide_y:
+                        self.assertEqual(point_rgb(shown, sy), (255, 255, 255), (where, sy))
+                    if where == "start":
+                        for _ in range(8):
+                            player._tick()
+                player.finish()
+                for g in guides:
+                    live = w._pro_live()[g]
+                    self.assertFalse(live.visible)
+                    self.assertEqual(live.image, snapshots[g], "下層は消さずに保存する")
+                flat = qimage_to_pil(w.canvas.flatten())
+                self.assertEqual([point_rgb(flat, sy) for sy in guide_y], [(255, 255, 255)] * 2)
+
+    def _start_plus_colored_fixture(self):
+        guide = Image.new("RGB", (240, 320), "ivory")
+        d = ImageDraw.Draw(guide)
+        d.rounded_rectangle((30, 70, 145, 222), 16, fill=(38, 125, 127), outline=(22, 59, 63), width=4)
+        d.ellipse((158, 170, 218, 235), fill=(181, 63, 45), outline=(97, 39, 43), width=4)
+        self.painter.paint = lambda *a, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("240x320 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count() - 1)
+        choose(self.w, PLUS)
+        return guide
+
+    def test_plus_waits_for_final_paint_playback_before_finishing(self):
+        self._start_plus_colored_fixture()
+        paint_ready = []
+        finish_state = []
+        player = self.w._player()
+        show = self.w.show_phase_work
+        finish = self.w._finish
+        initial = len(self.w.library.items)
+
+        def watch_paint(image, tag):
+            show(image, tag)
+            if tag["layer"] == "塗り":
+                paint_ready.append((player.active(), len(self.w.batch), len(self.w.library.items)))
+
+        def watch_finish():
+            finish_state.append((player.active(), len(self.w.batch), len(self.w.library.items)))
+            finish()
+
+        self.w.show_phase_work = watch_paint
+        self.w._finish = watch_finish
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.draw("still life")
+        self.assertEqual(paint_ready, [(True, 0, initial)])
+        self.assertEqual(finish_state, [(False, 1, initial + 1)])
+        self.assertEqual(len(self.w.batch), 1)
+
+    def test_plus_stop_still_cancels_while_waiting_for_final_paint_playback(self):
+        self._start_plus_colored_fixture()
+        from atelier.ai.engine import STOP
+        self.addCleanup(STOP.clear)
+        paint_ready = []
+        initial = len(self.w.library.items)
+        show = self.w.show_phase_work
+
+        def watch_paint(image, tag):
+            show(image, tag)
+            if tag["layer"] == "塗り":
+                paint_ready.append(True)
+
+        self.w.show_phase_work = watch_paint
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.start("still life")
+            self.until(lambda: bool(paint_ready))
+            self.assertTrue(self.w._player().active())
+            self.assertIsNotNone(self.w.thread, "再生終了を待たずに仕事が終わった")
+            self.w.stop()
+            self.until(lambda: not any(q.isRunning() for q, *_ in getattr(self.w, "_zombies", [])))
+        self.assertIsNone(self.w.thread)
+        self.assertFalse(self.w._player().active())
+        self.assertFalse(self.w.batch)
+        self.assertEqual(len(self.w.library.items), initial)
+
     def _draw_review(self, review):
         guide = Image.new("RGB", (160, 224), "ivory")
         ImageDraw.Draw(guide).rounded_rectangle((32, 48, 125, 173), 18, fill="#346c72")

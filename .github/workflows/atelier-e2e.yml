@@ -81,13 +81,17 @@ jobs:
         run: sh scripts/ci_gate.sh
       - run: sudo apt-get update -q && sudo apt-get install -y -q nsis python3-pil  # build.sh がアイコンの .ico を作るのに使う
         if: steps.gate.outputs.run == 'true'
-      - run: sh packaging/build.sh
+      - id: package
+        run: |
+          sh packaging/build.sh
+          echo "setup=dist/AtelIer-Setup-$(cat VERSION).exe" >> "$GITHUB_OUTPUT"
         if: steps.gate.outputs.run == 'true'
       - uses: actions/upload-artifact@v4
         if: steps.gate.outputs.run == 'true'
         with:
           name: setup
-          path: dist/AtelIer-Setup.exe
+          path: ${{ steps.package.outputs.setup }}
+          if-no-files-found: error
           retention-days: 3
   # スマホから頼むアプリ（APK）。Windows の段と並べて組み、Release に一緒に付ける。目安 約 4 分（Gradle と依存のキャッシュが効けば 約 2 分）
   apk:
@@ -142,7 +146,10 @@ jobs:
       - name: 入れる
         shell: pwsh
         run: |
-          $p = Start-Process -FilePath .\AtelIer-Setup.exe -ArgumentList '/S' -Wait -PassThru
+          $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
+          $setup = $files[0]
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
           "exit=$($p.ExitCode)"
           Get-ChildItem "C:\Program Files\AtelIer" | Select-Object Name
           if (-not (Test-Path "C:\Program Files\AtelIer\python\pythonw.exe")) { throw "入っていない" }
@@ -239,10 +246,16 @@ jobs:
           Get-Process pythonw -ErrorAction SilentlyContinue | Select-Object Id, Path
       - name: 画面で入れる
         shell: powershell
-        run: .\packaging\gui_install_check.ps1 -Setup "$PWD\AtelIer-Setup.exe" -Out "$env:RUNNER_TEMP\gui\first"
+        run: |
+          $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
+          .\packaging\gui_install_check.ps1 -Setup ($files[0].FullName) -Out "$env:RUNNER_TEMP\gui\first"
       - name: 起動したまま、画面で入れ直す
         shell: powershell
-        run: .\packaging\gui_install_check.ps1 -Setup "$PWD\AtelIer-Setup.exe" -Out "$env:RUNNER_TEMP\gui\again"
+        run: |
+          $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
+          .\packaging\gui_install_check.ps1 -Setup ($files[0].FullName) -Out "$env:RUNNER_TEMP\gui\again"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -273,8 +286,21 @@ jobs:
         run: |
           version=$(cat VERSION)
           tag="v$version"
-          gh release view "$tag" >/dev/null 2>&1 && { echo "$tag は公開済み"; exit 0; }
+          sh scripts/check-release-tag.sh "$tag" "$GITHUB_SHA"
+          setup="dist/AtelIer-Setup-$version.exe"
+          apk="dist/AtelIer-Remote-$version.apk"
+          test -s "$setup"
+          test -s "$apk"
+          if release=$(gh release view "$tag" --json isDraft,isPrerelease,assets 2>/dev/null); then
+            jq -e --arg setup "${setup##*/}" --arg apk "${apk##*/}" '
+              (.isDraft or .isPrerelease | not)
+              and ([.assets[].name] | index($setup) != null and index($apk) != null)
+            ' <<< "$release" >/dev/null
+            test -n "$(git ls-remote --tags origin "refs/tags/$tag")"
+            echo "$tag は同じコミットと配布ファイルで公開済み"
+            exit 0
+          fi
           notes_file=$(mktemp)
           bash scripts/release-notes.sh "$version" >"$notes_file"
           printf '\n%s\n' "Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールを通した版です。アプリの「ヘルプ」の「更新を確かめる」から入れられます。AtelIer-Remote の APK は、スマホから頼むアプリです（Android に入れ、PC の「ファイル」→「スマホから頼む」に出た URL を打ちます）。" >>"$notes_file"
-          gh release create "$tag" dist/*.exe dist/*.apk --target "$GITHUB_SHA" --title "AtelIer $tag" --notes-file "$notes_file"
+          gh release create "$tag" "$setup" "$apk" --target "$GITHUB_SHA" --title "AtelIer $tag" --notes-file "$notes_file"

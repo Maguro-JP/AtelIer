@@ -36,10 +36,13 @@ class SeedPainter(FakePainter):
         self.hold, self.gate = set(), threading.Event()
         self.refine_error = None
         self.output_scale = 1
+        self.sources = []
 
     def paint(self, prompt, seed, on_step=None, **kw):
         from PIL import Image
         self.calls.append((prompt, seed))
+        base = kw.get("base")
+        self.sources.append(base.convert("RGB").getpixel((20, 20)) if base is not None else None)
         self.sizes.append(tuple(kw.get("size") or (64, 96)))
         self.step_log.append(self.steps)
         while seed in self.hold and not self.gate.wait(0.01):
@@ -192,6 +195,32 @@ class ProposalsTest(Flow):
 
         self.pick(ADOPT, 0)
         self.assertIsNone(self.box())
+
+    def test_chat_after_adopt_uses_the_adopted_canvas_not_blank(self):
+        from atelier.app.main_window import qimage_to_pil
+
+        self.w.proposal_spin.setValue(3)
+        self.draw()
+        self.pick(ADOPT, 1)
+        source = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
+        self.draw("make the scarf blue")
+        self.assertIsNotNone(self.box())
+        self.assertIsNotNone(self.w.job.base, "採用直後に指示すると白紙から描き始めた")
+        self.assertEqual(self.w.job.base.convert("RGB").tobytes(), source.tobytes())
+        self.assertEqual(self.color(), (60, 40, 40))
+        self.assertEqual(self.painter.sources[-3:], [source.getpixel((20, 20))] * 3)
+
+        self.pick(REDO)
+        self.assertEqual(self.w.job.base.convert("RGB").tobytes(), source.tobytes())
+        self.assertEqual(self.painter.sources[-3:], [source.getpixel((20, 20))] * 3)
+
+    def test_new_canvas_after_adopt_does_not_reuse_stale_select_base(self):
+        self.draw()
+        self.pick(ADOPT, 1)
+        self.w.new_blank(*self.full)
+        self.draw("a different picture")
+        self.assertIsNone(self.w.job.base)
+        self.assertTrue(all(base is None for base in self.painter.sources[-3:]))
 
     def test_ai_mode_is_as_before(self):
         """AI モードは提案数があっても今までどおり 1 回で、頼まれた大きさ・設定の工程の数で描き、選ぶ窓を出さない"""
