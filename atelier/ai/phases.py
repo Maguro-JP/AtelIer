@@ -920,6 +920,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
+    from atelier.ai import finish_recipes
+    recipe_words = f"{original_request or ''}, {prompt}"
+    profile, recipe = finish_recipes.select(recipe_words, line_only=line_art) if prefer_quality else ("neutral", ())
+    custom_finish = profile in ("oil", "watercolor", "gouache", "cel") and not line_art
+    # These operations are real plan steps so Stop/resume and replanning use
+    # the same cursor. Final QC already has its own stage after these passes.
+    extra_by_phase = {9: [(op.key, op.label) for op in recipe if op.key not in ("review", "garment")]} if custom_finish else {}
+    reserve_paper = custom_finish and any(op.key == "reserve" for op in recipe)
     w, h = (size or (832, 1216))
     n = len(phase_info)
     st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
@@ -1769,6 +1777,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if canvas.size != raw.size:
                 sx, sy = canvas.width / raw.width, canvas.height / raw.height
                 paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+        ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
+        if ink_retry:
+            paths, major = figure_ink.paths(canvas, canvas, ink_only=True, trim_short=ink_retry > 1)
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major)
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
@@ -1791,6 +1802,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             # Clean up the accepted ink, including any checked local repairs.
             paths, major = figure_ink.paths(draft, draft)
+        ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
+        if ink_retry:
+            paths, major = figure_ink.paths(draft, draft, ink_only=True, trim_short=ink_retry > 1)
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
@@ -2156,6 +2170,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 allowed = None if scene_tools else figure_ink.detail_area(pt.parts(raw))
                 if scene_tools or allowed is not None:
                     strokes = scene_strokes.detail_strokes(raw, img, allowed=allowed)
+            retry = st.get("phase_recovery", {}).get("ディテール", 0)
+            if retry and strokes:
+                # Keep only the better-supported marks on a retry. A second
+                # method also requires a continuous path, not isolated dots.
+                strokes = strokes[:max(1, len(strokes) // (2 if retry == 1 else 4))]
+                if retry > 1:
+                    strokes = [line for line in strokes if len(line.get("points", ())) >= 3]
             out = img
             while strokes:
                 stop()
@@ -2872,7 +2893,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say(f"一時停止した工程 {j}/{nn}「{plan.label(plan.current())}」から続けます")
     else:
         saved = None
-        plan = Plan.initial(names, draws, HIDDEN, items_by_phase=items_by_phase)
+        plan = Plan.initial(names, draws, HIDDEN, items_by_phase=items_by_phase, extra_by_phase=extra_by_phase)
         final, history, entry, visits = {}, [], {}, [0] * n
         backs, total, fixes = 0, 0, 0
         tries: dict = {}          # (工程, 項目) ごとの、直しの強さの段（手を替えた回数）
@@ -3739,6 +3760,50 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         unread += [f"{it}（{why}）" for it, why in (res.get("unmeasured") or {}).items()]
         return deferred, unread
 
+    RECOVERY_METHODS = {
+        "清書": ("採用済みの線画の輪郭を追い直す", "短い枝線を抑えて輪郭を引き直す"),
+        "下塗り": ("小さい色面に分けて塗り直す", "採用済みの清書を境界に使って塗り直す"),
+        "ディテール": ("描き足す線を絞って進める", "形に沿う加筆に限定してやり直す"),
+    }
+
+    def recover_phase(failed_at, target, row):
+        """Return to the accepted input of the stage that owns the fix, then recheck."""
+        nonlocal backs
+        stage = names[target]
+        choices = RECOVERY_METHODS[stage]
+        used = dict(st.get("phase_recovery", {}))
+        attempt = used.get(stage, st.get("base_retry", 0) if stage == "下塗り" else 0)
+        failure_stage = names[failed_at]
+        failure_key = f"{failure_stage}／やり直し"
+        snapshot = entry.get(target)
+        if attempt < len(choices) and snapshot is not None:
+            used[stage] = attempt + 1
+            say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{choices[attempt]}")
+            row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": choices[attempt]}
+            st.clear()
+            st.update(snapshot)
+            st["layers"] = dict(snapshot["layers"])
+            st["phase_recovery"] = used
+            if stage == "下塗り":
+                st["base_retry"] = attempt + 1
+            close_rows(target)
+            visits[target] += 1
+            backs += 1
+            old = plan.need()
+            plan.restart(target, draws, items_by_phase, extra_by_phase)
+            grew(old)
+            return True
+        flaw = f"「{failure_stage}」の崩れが「{stage}」の修正でも残っています"
+        remaining[failure_key] = [flaw]
+        if not row.get("recovery_offered"):
+            row["recovery_offered"] = True
+            old = plan.need()
+            why = "異なる修正方法を試しても直りませんでした" if snapshot is not None else "戻るための工程記録がありません"
+            plan.insert([step("ask", failed_at, failure_stage, flaws=[flaw], why=why)])
+            grew(old)
+            return True
+        return False
+
     def finish_phase(i, row):
         """工程（11 の工程の 1 つ）の最後の工程が済んだ。記録をまとめ、確かめ（confirm）を受ける。描き直しを頼まれたら True"""
         nonlocal backs
@@ -3747,36 +3812,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
-        if prefer_quality and not only_draw and names[i] == "下塗り":
-            failed = row.get("shape_back") or row.get("line_back")
-            failure_key = "下塗り／やり直し"
-            attempt = st.get("base_retry", 0)
-            if failed and attempt < 2:
-                method = "小さい色面に分け" if attempt == 0 else "採用済みの清書を境界に使い"
-                say(f"下塗りで形や線が崩れたので、清書直後に戻り、{method}塗り直します")
-                snapshot = entry[i]
-                st.clear()
-                st.update(snapshot)
-                st["layers"] = dict(snapshot["layers"])
-                st["base_retry"] = attempt + 1
-                close_rows(i)
-                visits[i] += 1
-                backs += 1
-                old = plan.need()
-                plan.restart(i, draws, items_by_phase)
-                grew(old)
+        failures = row.get("shape_back") or row.get("line_back")
+        if prefer_quality and not only_draw and failures:
+            # A rejected finishing output must restart at the owning paint
+            # stage rather than pretending that its rejected changes finished.
+            stage = names[i]
+            source = names.index("ディテール") if stage == "仕上げ" else i
+            if names[source] in RECOVERY_METHODS and recover_phase(i, source, row):
                 return True
-            if failed:
-                flaw = "下塗りを別の方法でやり直しても、形や線の崩れが残っています"
-                remaining[failure_key] = [flaw]
-                if not row.get("underpaint_recovery_offered"):
-                    row["underpaint_recovery_offered"] = True
-                    old = plan.need()
-                    plan.insert([step("ask", i, "下塗りの形", flaws=[flaw], why="異なる塗り方を2つ試しても直りませんでした")])
-                    grew(old)
-                    return True
-            else:
-                remaining.pop(failure_key, None)
+        elif prefer_quality:
+            remaining.pop(f"{names[i]}／やり直し", None)
         if prefer_quality and i in (3, 4) and st.get("image") is not None:
             # Each ink stage owns its checked result, even if the run is
             # paused here or the request ends before the color stage.
@@ -3867,7 +3912,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         old = plan.need()
         # 積み直しも初めの計画と同じ項目の差し替えで並べる。渡さないと、線画の頼みの「線の仕上げ」に色の項目が並び、
         # 測る台（only_draw）の描き直しに確かめる工程が戻った
-        plan.restart(target, draws, items_by_phase)
+        plan.restart(target, draws, items_by_phase, extra_by_phase)
         grew(old)
         return True
 
@@ -3988,6 +4033,33 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         remaining[no_image] = [f"「{names[i]}」で描画結果を保存できませんでした"]
                     else:
                         remaining.pop(no_image, None)
+                elif kind == "finish":
+                    op = finish_recipes.OPS[s["operation"]]
+                    before, ref = st["image"], (st.get("base") or {}).get("image")
+                    details = row["numbers"].setdefault("仕上げ手法", {"style": profile, "passes": []})
+                    record = {"operation": op.key, "brush": op.tool}
+                    if op.key == "reserve":
+                        s["status"] = "done"
+                        record["status"] = "保護"
+                    elif before is not None and ref is not None:
+                        retry = st.get("phase_recovery", {}).get("ディテール", 0)
+                        candidate, strokes, reason = finish_recipes.render_pass(
+                            op, before, ref, reserve=reserve_paper, conservative=retry,
+                        )
+                        out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
+                        if strokes and out is not before and out.tobytes() != before.tobytes():
+                            st["image"] = out
+                            s["status"] = "done"
+                            s["image"] = save_img(out, i, op.label)
+                            row.update({"image": s["image"], "changed": True})
+                            record.update(status="描画", strokes=len(strokes))
+                        else:
+                            s["status"] = "unchanged"
+                            record.update(status="見送り", reason=reason or "検品で採用されなかった")
+                    else:
+                        s["status"] = "unchanged"
+                        record.update(status="未描画", reason="描画または参照がない")
+                    details["passes"].append(record)
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))
                     got_flaws = list(res["by_item"].get(item, []))
@@ -4586,7 +4658,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         visits[1] += 1
                         tries.clear()
                         old = plan.need()
-                        plan.restart(1, draws, items_by_phase)
+                        plan.restart(1, draws, items_by_phase, extra_by_phase)
                         grew(old)
                     elif akind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
                         add = str(ans[1]).strip()

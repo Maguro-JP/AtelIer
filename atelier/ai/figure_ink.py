@@ -52,7 +52,7 @@ def _chains(mask):
         yield walk(*min(unseen))
 
 
-def paths(reference, draft):
+def paths(reference, draft, *, ink_only=False, trim_short=False):
     """Measure the visible ink detail, keeping sketch-supported shapes first."""
     import numpy as np
     from PIL import Image
@@ -80,12 +80,12 @@ def paths(reference, draft):
     ])
     dark = (fine < 128) | ((fine < 170) & near)
     separate = distance_transform_edt(~dark) > 1.3
-    skeleton = skeletonize(dark | (color_edges & near & separate))
+    skeleton = skeletonize((fine < 150) if ink_only else (dark | (color_edges & near & separate)))
     lengths = []
     scale_x, scale_y = (w - 1) / (sw - 1), (h - 1) / (sh_ - 1)
     for pixels in _chains(skeleton):
         length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
-        if length < max(3.5, 0.01 * min(sw, sh_)):
+        if length < max(5.5 if trim_short else 3.5, (0.018 if trim_short else 0.01) * min(sw, sh_)):
             continue
         y, x = zip(*pixels)
         direction = sh.rdp([(float(px * scale_x), float(py * scale_y)) for py, px in pixels], 0.9 / scale)
