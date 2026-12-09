@@ -86,10 +86,28 @@ MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
 LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
 
 
-def wants_line_art(prompt) -> bool:
-    """線画で終わる頼みか。線画・清書はスタートラインで、指定が無いのに線画で終わることは
-    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）"""
+# Final-output restrictions are stronger than a mention of an ink stage.
+_LINE_ONLY = re.compile(r"線画(?:のみ|だけ)|線だけ|白黒|モノクロ|"
+                        r"\b(?:monochrome|gr[ae]yscale|black and white|line ?art only|ink only)\b")
+_NO_COLOR = re.compile(r"(?:下塗り|着彩|彩色|色塗り|着色)(?:は)?(?:なし|無し|不要)|"
+                       r"\b(?:no|without) (?:colou?r(?: fill|ing)?|flat colou?rs?)\b")
+_COLOR_WORK = re.compile(r"下塗り|着彩|彩色|色塗り|着色|色を(?:塗|つけ|付)|"
+                         r"\b(?:colou?r fill|flat colou?rs?|base colou?rs?|colou?ring|underpaint(?:ing)?)\b|"
+                         r"\b(?:red|blue|green|yellow|purple|pink|orange|brown|white|black) fill\b")
+
+
+def wants_line_art(prompt, *, request=None) -> bool:
+    """Choose an ink-only output, not a color picture that happens to include ink."""
     p = (prompt or "").lower()
+    original = (request or "").lower()
+    if original and (_LINE_ONLY.search(original) or _NO_COLOR.search(original)):
+        return True
+    if original and _COLOR_WORK.search(original):
+        return False
+    if _LINE_ONLY.search(p) or _NO_COLOR.search(p):
+        return True
+    if _COLOR_WORK.search(p):
+        return False
     return any(w in p for w in LINE_ART_WORDS)
 
 
@@ -824,7 +842,7 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False) -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -884,8 +902,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
     # その分の手間を線の質上げに回す。指定が無ければ通常の 11 工程（清書を含む）
-    line_art = wants_line_art(prompt)
-    strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
+    line_art = wants_line_art(prompt, request=original_request)
+    strong_lines = line_art or wants_strong_lines(prompt) or wants_strong_lines(original_request)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
     phase_info = list(PHASES)
     scene_tools = prefer_quality and _explicit_scene(prompt) and not line_art
