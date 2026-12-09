@@ -134,7 +134,14 @@ def measure(img, rule=None):
     sq, lm, presence = landmarks(img)
     a = np.asarray(sq).astype(float)
     # 手のひらの色は指の付け根の 4 点で取る。手首の点は袖口に乗りやすく、手首との中点では袖の色を手の色と取り違えた
-    palm_pts = [lm[k] for k in (5, 9, 13, 17)]
+    palm_pts = lm[list(FAN)]
+    if not np.isfinite(presence) or not np.isfinite(lm).all():
+        return {"presence": 0.0}, ["読めない: 手の関節の座標が不正です"], sq
+    # 負の座標は反対側の画素を読み、右端・下端の外は例外になって検品全体が止まる。
+    # 画素を端に寄せず、手の色を取れない枠を既存の「読めない手」として差し戻す。
+    h, w = a.shape[:2]
+    if (palm_pts < 0).any() or (palm_pts >= (w, h)).any():
+        return {"presence": round(presence, 2)}, ["読めない: 手のひらが検品の枠から外れています"], sq
     palm_col = np.median([a[int(p[1]), int(p[0])] for p in palm_pts], axis=0)
 
     def on_hand(p):
