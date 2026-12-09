@@ -208,11 +208,19 @@ class ResultsAndProgressMixin:
                     layer.visible = True
                 if strokes:
                     from atelier.paint.stroke_render import Replay
-                    replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct)
+                    plus = bool((tag or {}).get("plus_trace"))
+                    replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
+                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus)
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
             after = qimage_to_pil(canvas.flatten())
+            if (tag or {}).get("plus_follow_ink") and before is not None and strokes:
+                from atelier.paint.plus_reveal import InkTraceReplay
+                replay = InkTraceReplay(before, after, strokes, img.size)
+            if kind == "塗り" and (tag or {}).get("plus_trace") and before is not None:
+                from atelier.paint.plus_reveal import ColorReplay
+                replay = ColorReplay(before, after)
             drawing = {}
             if direct:
                 if layer is None:

@@ -1,0 +1,658 @@
+"""Plus is an edit/finish workflow, not a repeat of Pro's drawing stages."""
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+import os
+import re
+
+from PIL import Image,ImageDraw,ImageFilter
+
+
+@dataclass(frozen=True)
+class Defect:
+    kind: str
+    note: str
+    box: tuple[int,int,int,int] | None = None
+
+
+@dataclass(frozen=True)
+class HandObservation:
+    box: tuple[int,int,int,int]
+    readable: bool
+    bad: tuple[str,...] = ()
+
+
+@dataclass(frozen=True)
+class Inspection:
+    defects: tuple[Defect,...] = ()
+    unknown: tuple[str,...] = ()
+    hands: tuple[HandObservation,...] = ()
+
+
+def expect_right_or_left(prompt):
+    m=re.search(r"\braised (right|left) palm\b",prompt,re.I)
+    if m:
+        return m[1].lower()
+    if "右手を開いて上げる" in prompt:
+        return "right"
+    if "左手を開いて上げる" in prompt:
+        return "left"
+    return None
+
+
+def relative_head_tilt(prompt):
+    low=prompt.lower()
+    if "head tilted toward the raised hand" in low or "上げた手の方へ首を傾ける" in prompt:
+        return 1
+    if "head tilted away from the raised hand" in low or "上げた手と反対へ首を傾ける" in prompt:
+        return -1
+    return 0
+
+
+def head_tilt_evidence(points, side, direction):
+    """Measure the tilt toward a visibly present raised wrist, never guess its side."""
+    if not direction:
+        return None
+    left,right,wrist=points.get("left_eye"),points.get("right_eye"),points.get(side+"_wrist")
+    if left is None or right is None or wrist is None:
+        return None
+    a,b=sorted((left,right))
+    width=b[0]-a[0]
+    if width<6 or abs(wrist[0]-(a[0]+b[0])/2)<.65*width:
+        return None
+    slope=(b[1]-a[1])/width
+    toward=-1 if wrist[0] < (a[0]+b[0])/2 else 1
+    if abs(slope)<.07:
+        return "顔の傾きが十分には見えません"
+    if slope*toward*direction<0:
+        return "顔を傾けた方向が指示と逆です"
+    return True
+
+
+def raised_arm_evidence(points, side, height):
+    def lift(side):
+        w,e=points.get(side+"_wrist"),points.get(side+"_elbow")
+        return (e[1]-w[1])/height if w is not None and e is not None else None
+    front=lift(side)
+    other=lift("left" if side=="right" else "right")
+    if other is not None and other>.08:
+        return "反対側の手も上がっています"
+    if front is not None and front<.04:
+        return "指示した側の手が上がっていません"
+    if front is None or abs(front-.06)<.02:
+        return None
+    return True
+
+
+def still_life_model_prompt(prompt):
+    """Keep recognized still-life foregrounds independent of room keywords."""
+    from atelier.ai.plus_style import layout_for
+    if layout_for(prompt) not in ("teapot","mug"):
+        return prompt
+    parts=[p.strip() for p in prompt.split(",")]
+    subject_index=next((i for i,p in enumerate(parts) if re.search(r"\b(?:mug|teapot) and\b",p,re.I)),None)
+    if subject_index is None:
+        return prompt
+    subject=parts[subject_index]
+    table_pattern=r"(?:a )?(pale )?(?:wooden|wood) (?:kitchen )?table"
+    match=re.search(rf" on {table_pattern}$",subject,re.I)
+    table_index=subject_index if match else None
+    if match:
+        subject=subject[:match.start()]
+    else:
+        for i,p in enumerate(parts):
+            match=re.fullmatch(table_pattern,p,re.I)
+            if match:
+                table_index=i
+                break
+    if match is None:
+        return prompt
+    shade="pale " if match[1] else ""
+    subject=re.sub(r"^still life of ","",subject,flags=re.I)
+    subject=re.sub(r"\b(?:one|1)\s+","a single ",subject,flags=re.I)
+    subject=re.sub(r"\s+and\s+"," beside ",subject,flags=re.I)
+    context=[p for i,p in enumerate(parts) if i not in (subject_index,table_index)]
+    return ", ".join([subject,"simple close-up still life, just two objects",
+                      f"bare {shade}wood tabletop",*context])
+
+
+def blue_object_evidence(image):
+    """A cautious count proxy: large and separated blue masses, not a class detector."""
+    import numpy as np
+    from scipy.ndimage import binary_closing, binary_fill_holes, label
+    w,h=image.size
+    ratio=min(1,384/max(w,h))
+    size=(max(3,round(w*ratio)),max(3,round(h*ratio)))
+    rgb=np.asarray(image.convert("RGB").resize(size,Image.Resampling.BOX),dtype=np.int16)
+    r,g,b=np.moveaxis(rgb,2,0)
+    blue=(b-r>=28)&(b-g>=13)&(b>48)&(r<200)
+    close_rounds=max(1,round(max(size)/192))
+    labels,n=label(binary_fill_holes(binary_closing(blue,iterations=close_rounds)))
+    boxes=[]
+    hits=np.bincount(labels.ravel(),minlength=n+1)
+    for k in range(1,n+1):
+        if hits[k] < .0075*size[0]*size[1]:
+            continue
+        yy,xx=np.where(labels==k)
+        x0,x1,y0,y1=xx.min(),xx.max()+1,yy.min(),yy.max()+1
+        if not (.12*size[1] < yy.mean() < .87*size[1]):
+            continue  # avoid mistaking border or floor blue trim for a vessel
+        if min(x1-x0,y1-y0)<.065*size[0]:
+            continue
+        boxes.append(tuple(round(int(v)/ratio) for v in (x0,y0,x1,y1)))
+    return boxes
+
+
+def inspect(image, prompt, *, tags=None):
+    """Do not infer pass from an unavailable detector."""
+    from atelier.qc import request_check
+    defects=[]
+    unknown=[]
+    observed=[]
+    try:
+        check=request_check.check(image,tags or prompt,fetch=False,model=None)
+    except Exception:
+        check={}
+    if check.get("readable"):
+        for thing in check.get("missing") or ():
+            defects.append(Defect("missing",f"指示にある物が確認できません: {thing}"))
+        for thing in check.get("duplicates") or ():
+            defects.append(Defect("duplicate",f"重複の可能性: {thing}"))
+        for thing in check.get("unknown_unverified") or ():
+            unknown.append(f"指示を確認できません: {thing}")
+    else:
+        unknown.append("指示と生成結果を照合する検品が使えません")
+    side=expect_right_or_left(prompt)
+    if side:
+        try:
+            from atelier.ai.two_stage import keypoints
+            pts=keypoints(image,threshold=.40)
+        except Exception:
+            pts={}
+        pose=raised_arm_evidence(pts,side,image.height)
+        direction=relative_head_tilt(prompt)
+        if direction:
+            measured=head_tilt_evidence(pts,side,direction)
+            if isinstance(measured,str):
+                defects.append(Defect("head_tilt",measured))
+            elif measured is None:
+                unknown.append("手に対する顔の傾きを確認できません")
+        if isinstance(pose,str):
+            defects.append(Defect("pose",pose))
+        elif pose is None:
+            unknown.append("指定側の手が上がっているか確認できません")
+        # A wrist is pose evidence, not evidence of five digits or an open palm.
+        try:
+            from atelier.qc import hand_check
+            res=hand_check.check(image,fetch=False,asked=prompt)
+            hands=res.get("hands") or ()
+            for hand in hands:
+                if not hand.get("box"):
+                    continue
+                box=tuple(map(int,hand["box"]))
+                bad=tuple(hand.get("bad") or ())
+                readable=bool(hand.get("seen") and hand.get("measure") and
+                              not hand.get("unreadable") and not hand.get("missed"))
+                observed.append(HandObservation(box,readable,bad))
+                if bad:
+                    defects.append(Defect("hand","手の崩れ: "+"、".join(bad),box))
+                elif not readable:
+                    unknown.append("手の検出枠はありますが形を確認できません")
+            if not hands or not res.get("readable"):
+                unknown.append("手の形と指を検品できません")
+        except Exception:
+            unknown.append("手の形と指を検品できません")
+    from atelier.ai.plus_style import layout_for
+    from atelier.ai.plus_style import plan_for
+    medium=plan_for(prompt)
+    scene=medium[0] if medium else layout_for(prompt)
+    if scene:
+        # Color masses cannot establish exact identity, so do not repair
+        # them automatically or claim the requested pair has been confirmed.
+        if scene=="teapot":
+            blue=blue_object_evidence(image)
+            if len(blue)>1:
+                defects.append(Defect("duplicate","青い大きな色面が複数。急須は1つの指定なので目視で照合してください"))
+        unknown.append("器と果物の種類・数は目視確認が必要です")
+    return Inspection(tuple(defects),tuple(unknown),tuple(observed))
+
+
+def _local_candidate(before, painter, box, prompt, seed):
+    w,h=before.size
+    if len(box)!=4:
+        return None
+    x0,y0,x1,y1=map(int,box)
+    x0,y0,x1,y1=max(0,x0),max(0,y0),min(w,x1),min(h,y1)
+    if x1-x0<14 or y1-y0<14 or (x1-x0)*(y1-y0)>.18*w*h:
+        return None
+    mask=Image.new("L",(w,h))
+    ImageDraw.Draw(mask).rectangle((x0,y0,x1-1,y1-1),fill=255)
+    got=painter.redraw(prompt,seed,before,mask,strength=.58)
+    if got is None or got.size!=before.size:
+        return None
+    edge=min(5,max(1,min(x1-x0,y1-y0)//12))
+    inner=Image.new("L",(w,h))
+    ImageDraw.Draw(inner).rectangle((x0+edge,y0+edge,x1-1-edge,y1-1-edge),fill=255)
+    soft=Image.composite(inner.filter(ImageFilter.GaussianBlur(edge*.7)),Image.new("L",(w,h)),mask)
+    return Image.composite(got.convert("RGB"),before,soft)
+
+
+def _hand_match(region, observation):
+    """Require appreciable overlap *and* little drift. A nearby hand is not evidence."""
+    a,b,c,d=region
+    x,y,u,v=observation.box
+    overlap=max(0,min(c,u)-max(a,x))*max(0,min(d,v)-max(b,y))
+    area=(c-a)*(d-b)+(u-x)*(v-y)-overlap
+    return (area>0 and overlap/area>=.30 and
+            abs((a+c)-(x+u))<=.75*(c-a) and abs((b+d)-(y+v))<=.75*(d-b))
+
+
+def _improves(before, after, target):
+    """Reading fewer defects because the checker stopped working isn't improvement."""
+    old=Counter((d.kind,d.note) for d in before.defects)
+    new=Counter((d.kind,d.note) for d in after.defects)
+    if new-old or Counter(after.unknown)-Counter(before.unknown):
+        return False
+    if sum(d.kind==target.kind for d in after.defects)>=sum(d.kind==target.kind for d in before.defects):
+        return False
+    if target.kind!="hand":
+        return True
+    # Recheck the actual repaired hand, not just the image's global readability.
+    # Two matches are ambiguous, so do not accept the candidate.
+    match=[h for h in after.hands if _hand_match(target.box,h)]
+    if len(match)!=1 or not match[0].readable or match[0].bad:
+        return False
+    for other in before.hands:
+        if _hand_match(target.box,other) or not other.readable or other.bad:
+            continue
+        same=[h for h in after.hands if _hand_match(other.box,h)]
+        if len(same)!=1 or same[0] is match[0] or not same[0].readable or same[0].bad:
+            return False
+    return True
+
+
+def garment_repair(image, requested, *, parts=None):
+    """One independently measurable color edit, limited to verified fabric."""
+    import numpy as np
+    from atelier.ai import garment_finish,phase_tools
+    if not garment_finish.requested(requested):
+        return image,None
+    if parts is None:
+        parts=phase_tools.parts(image)
+    mask,why=garment_finish.resolve(image,image,parts,allow_scarf_anchor=False)
+    if mask is None or not mask.any():
+        return image,None
+    candidate=garment_finish.correct(image,mask)
+    before=np.asarray(image,dtype=np.int16)
+    after=np.asarray(candidate,dtype=np.int16)
+    def fraction(a):
+        r,g,b=np.moveaxis(a[mask],-1,0)
+        return float(((b-r>=9)&(g-r>=4)&(r<125)).mean())
+    old,new=fraction(before),fraction(after)
+    if new<.83 or new-old<.25 or np.any(before[~mask]!=after[~mask]):
+        return image,None
+    return candidate,{"method":why,"pixels":int(mask.sum()),"navy_before":round(old,3),"navy_after":round(new,3)}
+
+
+def polish(image,prompt):
+    """Small depth/color adjustments only where palette and local signal support them."""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt, gaussian_filter, label
+    from atelier.ai.draw_tools import paint_field
+    from atelier.ai.plus_style import style_for
+
+    style=style_for(prompt)
+    if style in ("ink","graphite") or re.search(r"\b(?:flat colors?|no highlights?|no shading)\b|影なし|ハイライトなし",prompt,re.I):
+        return image,None
+    a=np.asarray(image,dtype=float)
+    h,w=a.shape[:2]
+    paper=np.median(np.concatenate((a[:3].reshape(-1,3),a[-3:].reshape(-1,3),a[:,:3].reshape(-1,3),a[:,-3:].reshape(-1,3))),axis=0)
+    luma=a@np.array([.299,.587,.114])
+    # Keep high-contrast contours and edges intact, including those between
+    # light and dark paint. Don't re-grade all of the background.
+    chroma=a.max(axis=2)-a.min(axis=2)
+    body=(np.linalg.norm(a-paper,axis=2)>32) & (chroma>19)
+    groups,n=label(body)
+    if not n:
+        return image,None
+    sizes=np.bincount(groups.ravel())
+    sizes[0]=0
+    use=sizes[groups]>=max(96,.008*w*h)
+    depth=distance_transform_edt(use)
+    sigma=max(1,min(w,h)/240)
+    light=gaussian_filter(luma,sigma*6)
+    dy,dx=np.gradient(gaussian_filter(luma,sigma))
+    edge=np.hypot(dy,dx)
+    mask=np.clip((depth-3*sigma)/(7*sigma),0,1)*np.clip((4.5-edge)/3.5,0,1)
+    # Local pigment adjustment is deliberately modest and hue-preserving.
+    detail=np.clip(luma-light,-12,12)
+    lift=0.95 if style=="watercolor" else 1.35
+    d=np.clip(detail*.23+lift,-3.8,4.1)
+    m=np.uint8(np.round(mask*190))
+    if not m.any():
+        return image,None
+    c=np.uint8(np.round(np.clip(a+d[...,None]*np.array([.96,1,1.02]),0,255)))
+    out=paint_field(image,Image.fromarray(m),c)
+    return out,Image.fromarray(m)
+
+
+def face_trace(reference, points):
+    """Extract measured boundaries of actual facial features, rather than ideal ones."""
+    import math
+    import numpy as np
+    from skimage.feature import canny
+    from atelier.ai.figure_ink import _chains
+    from atelier.ai.stroke_shapes import rdp
+
+    a,b=points.get("left_eye"),points.get("right_eye")
+    if a is None or b is None:
+        return []
+    w,h=reference.size
+    gap=math.dist(a,b)
+    if not .035*w<gap<.32*w or abs(a[1]-b[1])>.45*gap:
+        return []
+    cx,cy=(a[0]+b[0])/2,(a[1]+b[1])/2
+    nose=points.get("nose") or (cx,cy+.51*gap)
+    lip_x=(cx+nose[0])/2
+    boxes=[(x-.34*gap,y-.23*gap,x+.34*gap,y+.23*gap) for x,y in (a,b)]
+    boxes.append((nose[0]-.29*gap,nose[1]-.23*gap,nose[0]+.40*gap,nose[1]+.35*gap))
+    boxes.append((lip_x-.49*gap,nose[1]+.24*gap,lip_x+.49*gap,nose[1]+.77*gap))
+    out=[]
+    gray=np.asarray(reference.convert("L"),dtype=np.float32)/255.
+    for box in boxes:
+        x0,y0,x1,y1=(round(v) for v in box)
+        if not (0<=x0<x1<w and 0<=y0<y1<h and min(x1-x0,y1-y0)>8):
+            continue
+        tile=gray[y0:y1,x0:x1]
+        if np.percentile(tile,90)-np.percentile(tile,10)<.085:
+            continue
+        edges=canny(tile,sigma=max(.7,min(1.4,gap/65)),low_threshold=.04,high_threshold=.09)
+        traces=[]
+        for chain in _chains(edges):
+            plen=sum(math.dist(u,v) for u,v in zip(chain,chain[1:]))
+            if not .13*gap<plen<2.15*gap:
+                continue
+            path=rdp([(float(x+x0),float(y+y0)) for y,x in chain],max(.65,gap/90))
+            if len(path)>1 and len(set(path))>1:
+                traces.append((plen,path))
+        traces.sort(key=lambda x:-x[0])
+        out.extend(p for _,p in traces[:5])
+    return out
+
+
+def clean_face_overdraw(paths, points):
+    """Clip large region boundaries out of the face interior before adding feature ink."""
+    import math
+    from atelier.ai.stroke_shapes import densify
+    a,b=points.get("left_eye"),points.get("right_eye")
+    if a is None or b is None:
+        return paths
+    radius=math.dist(a,b)
+    if radius<8:
+        return paths
+    cx=(a[0]+b[0])/2
+    cy=(a[1]+b[1])/2+.43*radius
+    out=[]
+    for path in paths:
+        seg=[]
+        for p in densify(path,2):
+            # Retain the visible cheek/jaw outline, not tone-region borders
+            # through the eyes, nose and lips.
+            in_face=((p[0]-cx)/(.74*radius))**2+((p[1]-cy)/(1.04*radius))**2<1
+            if in_face:
+                if len(seg)>2:
+                    out.append(seg)
+                seg=[]
+            else:
+                seg.append(p)
+        if len(seg)>2:
+            out.append(seg)
+    return out
+
+
+def legacy_trace(reference, tool="pen", *, scene=None):
+    """Recover the existing illustration-to-ink conversion and trace its actual strokes."""
+    import math
+    import numpy as np
+    from skimage.morphology import skeletonize
+    from atelier.ai import phase_tools,stroke_shapes
+    from atelier.ai.figure_ink import _chains
+
+    ink=phase_tools.lines_from(reference).convert("RGB")
+    if scene is not None:
+        from atelier.ai.plus_ink import separate_cast_lines
+        ink,_=separate_cast_lines(reference,ink,scene)
+    w,h=ink.size
+    sc=min(1,520/max(w,h))
+    w1,h1=max(2,round(w*sc)),max(2,round(h*sc))
+    pixels=np.asarray(ink.convert("L").resize((w1,h1),Image.Resampling.BOX))
+    skeleton=skeletonize(pixels<217)
+    by_span=[]
+    for chain in _chains(skeleton):
+        span=sum(math.dist(a,b) for a,b in zip(chain,chain[1:]))
+        if span<max(2.5,.008*min(w1,h1)):
+            continue
+        pts=stroke_shapes.rdp([(float(x)/sc,float(y)/sc) for y,x in chain],max(.65,.55/sc))
+        if len(set(pts))<2:
+            continue
+        by_span.append((span,pts))
+    by_span.sort(key=lambda obj:-obj[0])
+    ops=[]
+    for _,pts in by_span[:440]:
+        ops.append(stroke_shapes.stroke(tool,(46,40,41),max(1.0,min(w,h)*.0027),
+                          pts,"既存の線画をなぞる",w,h,low=.36,high=.84))
+    if tool=="pen":
+        ink=ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
+    return ink,ops
+
+
+def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
+    """Replay real pen paths on blank paper, labeled as generated-guide tracing."""
+    from atelier.ai import scene_strokes
+    from atelier.paint.stroke_render import render
+
+    stop()
+    paths, _, _ = scene_strokes.composition(reference, detail=True)
+    if not paths:
+        return
+    # Major contours first. Keep tracing a short visual pass, not a second
+    # drawing pipeline. Longer paths tend to carry the silhouette.
+    import math
+    paths.sort(key=lambda p:-sum(math.dist(a,b) for a,b in zip(p,p[1:])))
+    paths=paths[:100]
+    guides=paths[:max(1,min(28,len(paths)//2))]
+    old_ink,old_ops=legacy_trace(reference,"gpen",scene=scene)
+    restored=len(old_ops)>=5
+    details=[]
+    cleaned=paths
+    if portrait and not restored:
+        try:
+            from atelier.ai.two_stage import keypoints
+            points=keypoints(reference,threshold=.5)
+            details=face_trace(reference,points)
+            if len(details)>=5:
+                cleaned=clean_face_overdraw(paths,points)
+        except Exception:
+            pass  # No imaginary eyes drawn on an unconfirmed location.
+    for layer,tool,lines in (
+        ("ラフ画","pencil",guides[:max(1,len(guides)//2)]),
+        ("アタリ","color_pencil",guides),
+        ("線画","pen",cleaned+details),
+        ("清書","gpen",cleaned+details),
+    ):
+        stop()
+        if layer in ("線画","清書") and restored:
+            # Preserve the same converted ink; show it progressively
+            # along sampled pen paths rather than repainting crude facets.
+            ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v) if tool=="pen" else old_ink
+            yield ink,[dict(op,tool=tool) for op in old_ops],layer,tool
+            continue
+        ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)))
+        yield render(ops,reference.size),ops,layer,tool
+
+
+def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):
+    """A bounded generation, inspection, masked repair, finish and final check."""
+    size=size or (832,1216)
+    keep.mkdir(parents=True,exist_ok=True)
+    import json
+    import time
+    t_stage=time.perf_counter()
+    if trace is None:
+        text=inspection_prompt or prompt
+        portrait=bool(re.search(r"\bportrait\b|人物|肖像",text,re.I))
+        scene=None
+        if os.environ.get("ATELIER_EXPERIMENT_PLUS_SEPARATE_INK")=="1":
+            from atelier.ai.plus_style import layout_for
+            scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
+        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
+    rows=[]
+    def stage(name, image, **facts):
+        nonlocal t_stage
+        path=keep/f"{len(rows)+1:02d}-{name}.png"
+        image.save(path)
+        ops=facts.pop("drawing_strokes",[])
+        now=time.perf_counter()
+        row={"phase":name,"image":str(path),"numbers":facts,"seconds":round(now-t_stage,2),
+             "fixed":name in ("局所修正を採用","衣服の固有色だけ修正","確認済みの背景の汚れだけ修正","果物の強い反射だけ調整"),"found":list(facts.get("defects",())),
+             "after":list(facts.get("left",())),"unread":list(facts.get("unknown",())),
+             "presentation_only":name.startswith(("下絵なぞり","修正後なぞり"))}
+        if "left" in facts:
+            row["found"]=list(facts["left"])
+        t_stage=now
+        rows.append(row)
+        if on_stage:
+            on_stage(image.copy(),dict(row,drawing_strokes=ops))
+        say(name)
+    stop()
+    generation_prompt=(still_life_model_prompt(prompt)
+                       if os.environ.get("ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES")=="1" else prompt)
+    image=painter.paint(generation_prompt,seed,size=size)
+    if image is None:
+        raise RuntimeError("Plusモードの生成に失敗しました")
+    out=image.convert("RGB")
+    stage("生成した下敷き",out,**({"model_prompt":generation_prompt}
+                                if generation_prompt!=prompt else {}))
+    stop()
+    asked = inspection_prompt or prompt
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    cancelled=Event()
+
+    def edit_in_background(base):
+        output=base
+        log=[]
+        def note(name,image,**fields):
+            log.append((name,image.copy(),dict(fields,background=True)))
+        begin=time.perf_counter()
+        def check_stop():
+            stop()
+            if cancelled.is_set():
+                raise RuntimeError("Plusの描画を中止しました")
+        check_stop()
+        review=be_inspected(output,asked)
+        note("指示と崩れの確認",output,defects=[d.note for d in review.defects],unknown=review.unknown)
+        check_stop()
+        try:
+            tinted, evidence=garment_repair(output,asked)
+        except Exception:
+            tinted,evidence=output,None  # No trusted mask, keep the original.
+        if evidence is not None:
+            checked=be_inspected(tinted,asked)
+            current={(d.kind,d.note) for d in review.defects}
+            after={(d.kind,d.note) for d in checked.defects}
+            if after<=current and set(checked.unknown)<=set(review.unknown):
+                output,review=tinted,checked
+                note("衣服の固有色だけ修正",output,**evidence)
+        attempts=0
+        for d in review.defects:
+            check_stop()
+            if d not in review.defects or d.box is None or attempts>=2:
+                continue
+            if d.kind in ("reviewed_background_mark","reviewed_apple_glint","reviewed_pear_glint"):
+                from atelier.ai.plus_retouch import repair_dark_mark,soften_fruit_glint
+                attempts+=1
+                if d.kind=="reviewed_background_mark":
+                    candidate,evidence=repair_dark_mark(output,d.box)
+                    name="確認済みの背景の汚れだけ修正"
+                else:
+                    candidate,evidence=soften_fruit_glint(output,d.box,asked,fruit=d.kind.split("_")[1])
+                    name="果物の強い反射だけ調整"
+                checked=be_inspected(candidate,asked) if evidence else None
+                if checked is not None and _improves(review,checked,d):
+                    output,review=candidate,checked
+                    note(name,output,**evidence)
+                else:
+                    note("局所修正を見送り",output,region=d.box,reason="周囲を保った改善を確認できない")
+                continue
+            if not callable(getattr(painter,"redraw",None)):
+                continue
+            attempts+=1
+            from atelier.qc.hand_check import FIX_WORDS
+            try:
+                candidate=_local_candidate(output,painter,d.box,f"{prompt}, {FIX_WORDS.get(d.kind,d.note)}",seed+101*attempts)
+            except Exception as e:
+                check_stop()
+                note("局所修正を見送り",output,region=d.box,reason=f"候補を作れません: {type(e).__name__}")
+                continue
+            check_stop()
+            checked=be_inspected(candidate,asked) if candidate is not None and candidate.tobytes()!=output.tobytes() else None
+            if checked is not None and _improves(review,checked,d):
+                output,review=candidate,checked
+                note("局所修正を採用",output,region=d.box)
+            else:
+                note("局所修正を見送り",output,region=d.box,reason="改善を確認できない、または別の崩れが増えた")
+        check_stop()
+        # A color treatment does not hide an unknown or missing subject.
+        if not review.defects and not review.unknown:
+            candidate, mask=polish(output,asked)
+            if mask is not None and candidate.tobytes()!=output.tobytes():
+                checked=be_inspected(candidate,asked)
+                if not checked.defects and set(checked.unknown)<=set(review.unknown):
+                    output,review=candidate,checked
+                    note("光と色の仕上げ",output)
+        return output,review,log,time.perf_counter()-begin
+
+    trace_marks={}
+    def replay(source, revised=False):
+        for frame,ops,layer,tool in trace(source,stop):
+            if revised and layer not in ("線画","清書"):
+                continue
+            prefix="修正後なぞり・" if revised else "下絵なぞり・"
+            trace_marks[prefix+layer if revised else layer]=ops
+            stage(prefix+layer,frame,strokes=len(ops),source="checked_edit" if revised else "generated_guide",
+                  preview_only=True,display_layer=layer,tool=tool,drawing_strokes=ops,
+                  follow_ink=layer in ("線画","清書") and ops[0].get("what")=="既存の線画をなぞる")
+
+    initial=out
+    with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
+        edit=pool.submit(edit_in_background,initial)
+        try:
+            replay(initial)
+            out,review,edit_log,review_seconds=edit.result()
+        except BaseException:
+            cancelled.set()
+            edit.cancel()
+            raise
+    for name,frame,facts in edit_log:
+        stage(name,frame,**facts)
+    if initial.tobytes()!=out.tobytes():
+        replay(out,revised=True)
+    notes=[d.note for d in review.defects]+list(review.unknown)
+    if not notes:
+        notes=["仕上がりの目視確認は未実施"]
+    if trace_marks:
+        # Geometry from image measurements may use NumPy scalar coordinates.
+        # Convert numeric scalars, not strings, so replay can read the vectors.
+        import numpy as np
+        def scalar(value):
+            if isinstance(value,np.generic):
+                return value.item()
+            raise TypeError(f"Invalid trace value: {type(value).__name__}")
+        (keep/"plus-trace-strokes.json").write_text(
+            json.dumps(trace_marks,ensure_ascii=False,default=scalar),encoding="utf-8")
+    # The canvas uses the same brush reveal as Pro. The target pixels belong
+    # to the checked/retouched generated guide (not a from-scratch painting).
+    stage("下絵なぞり・塗り",out,source="generated_guide",display_layer="塗り",tool="brush",keep_ink=False)
+    stage("仕上がりの確認",out,left=notes,background_review_s=round(review_seconds,3))
+    return {"image":out,"phases":rows,"left":notes,"complete":False}
