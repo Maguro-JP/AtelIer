@@ -1930,7 +1930,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             figure = not _explicit_scene(st["prompt"])
             parts = pt.parts(reference) if figure else None
             say("下塗りを一つの面ずつ塗っています")
-            color, color_regions = scene_strokes.flat_color(reference, img.size, stop=stop, parts=parts, figure=figure)
+            color, color_regions = scene_strokes.flat_color(
+                reference, img.size, stop=stop, parts=parts, figure=figure,
+                **({"protect_edges": True} if st.get("base_retry") else {}),
+                **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
+            )
         elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
@@ -3743,6 +3747,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
+        if prefer_quality and not only_draw and names[i] == "下塗り":
+            failed = row.get("shape_back") or row.get("line_back")
+            failure_key = "下塗り／やり直し"
+            attempt = st.get("base_retry", 0)
+            if failed and attempt < 2:
+                method = "小さい色面に分け" if attempt == 0 else "採用済みの清書を境界に使い"
+                say(f"下塗りで形や線が崩れたので、清書直後に戻り、{method}塗り直します")
+                snapshot = entry[i]
+                st.clear()
+                st.update(snapshot)
+                st["layers"] = dict(snapshot["layers"])
+                st["base_retry"] = attempt + 1
+                close_rows(i)
+                visits[i] += 1
+                backs += 1
+                old = plan.need()
+                plan.restart(i, draws, items_by_phase)
+                grew(old)
+                return True
+            if failed:
+                flaw = "下塗りを別の方法でやり直しても、形や線の崩れが残っています"
+                remaining[failure_key] = [flaw]
+                if not row.get("underpaint_recovery_offered"):
+                    row["underpaint_recovery_offered"] = True
+                    old = plan.need()
+                    plan.insert([step("ask", i, "下塗りの形", flaws=[flaw], why="異なる塗り方を2つ試しても直りませんでした")])
+                    grew(old)
+                    return True
+            else:
+                remaining.pop(failure_key, None)
         if prefer_quality and i in (3, 4) and st.get("image") is not None:
             # Each ink stage owns its checked result, even if the run is
             # paused here or the request ends before the color stage.
@@ -3849,7 +3883,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             step_moved = moved.copy()
             row = phase_row(i)
             if not row["steps"] and not resumed:
-                entry[i] = dict(st)   # 利用者の「この工程を描き直す」は、この工程に入ったときの土台から描く
+                entry[i] = {**st, "layers": dict(st["layers"])}  # レイヤーも工程入口の状態として控える
             resumed = False
             j, nn = plan.number()
             said_no[0] = j
