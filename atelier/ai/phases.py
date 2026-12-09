@@ -1286,6 +1286,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         def measure_rough(image):
             out = image if image.size == (w, h) else image.resize((w, h))
             req, wt = checks.request(out, st["prompt"]), pt.thumb_weight(out)
+            if not only_draw and not prefer_quality and THUMB_SHAPE:
+                # Inspect the drawn rough first; then cache source tags so
+                # later stages do not repeat the same body inspection.
+                memo["rough_reference"] = (raw, st["prompt"], checks.request(raw, st["prompt"]))
             got_m = m_thumbs(out, req)
             broken = checks.failures[before_failures:] + list(got_m.get("hopeless") or [])
             flaws = got_m["flaws"]
