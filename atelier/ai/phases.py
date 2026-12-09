@@ -2046,7 +2046,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 絵（直し済みの構図）に無い所は、色もアタリの絵（直しで描かれた背景）から取る
         base_img = (st.get("base") or {}).get("image")
         atari_img = st["layers"].get("アタリ")
-        if base_img is not None and atari_img is not None and base_img.size == color.size and atari_img.size == color.size \
+        if not plus and base_img is not None and atari_img is not None and base_img.size == color.size and atari_img.size == color.size \
                 and not pt.line_like(atari_img):   # アタリのレイヤーがガイドの線の絵のときは、構図の絵ではないので比べない
             try:
                 base_sub = pt.subject_mask(base_img)
@@ -3054,7 +3054,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """直しの回に保存する工程の絵。どの工程も直した結果の絵そのもの（記録の直しの絵）。アタリの直しの回は、前は色鉛筆の線の絵に
         替えて保存し、直しが絵をどう動かしたか（直しの本題が残り、散らかした斑点が戻ったか）が記録から見えなくなった。
         利用者に見せるアタリの絵（色鉛筆の線）は、直しが下描きを動かした回に atari_lines_after_mend が引き直して別に持つ"""
-        if names[i] == "アタリ":
+        if names[i] == "アタリ" and not plus:
             atari_lines_after_mend(img)
         return img
 
@@ -3992,6 +3992,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     min_diff = 0 if small_stroke else DIFF_MIN
                     s["changed"] = img is not None and (before is None or
                         ((d["mean"] or 0) >= min_diff and (not small_stroke or img.tobytes() != before.tobytes())))
+                    if plus and guide_atari:
+                        guides = got["lines"]
+                        prior_guides = st["layers"].get("アタリ")
+                        if prior_guides is None:
+                            prior_guides = Image.new("RGB", guides.size, "white")
+                        s["diff"] = diff(prior_guides, guides)["mean"]
+                        s["changed"] = prior_guides.tobytes() != guides.tobytes()
+                        st["layers"] = {**st["layers"], "アタリ": guides}
                     s["words"] = list(got.get("words", []))
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
@@ -4132,7 +4140,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 確かめ直しで採った直しを、採った時点で窓へ渡す（v0.1.119 までの、仕上げでも直しごとに筆で見せる動き。
                             # v0.1.120 は仕上げだけ工程の最後の 1 回にして、長い直しの間、画面が止まって見えた）。
                             # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
-                            show_phase(st["image"], i)
+                            if plus and names[i] == "アタリ":
+                                atari_lines_after_mend(st["image"])
+                            else:
+                                show_phase(st["image"], i)
                             mend_shown.add(i)
                         if not s.get("reverted") and before is not None:
                             # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、

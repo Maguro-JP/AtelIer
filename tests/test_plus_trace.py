@@ -236,6 +236,10 @@ class PlusTest(unittest.TestCase):
             got = phases.draw(painter, "portrait", 19, painter.image.size, Path(tmp),
                               checks=NoChecks, plus=True, prefer_quality=True, only_draw=True,
                               on_preview=previews.append, thinker_model=None)
+            atari = next(row for row in got["phases"] if row["phase"] == "アタリ")
+            visible = next(im for im in previews if im.info[phases.PHASE_TAG]["phase"] == "アタリ")
+            with Image.open(atari["image"]) as saved:
+                self.assertEqual(saved.tobytes(), visible.tobytes())
         self.assertEqual(painter.calls, [("portrait", 19)])
         self.assertTrue(got["generated_underdrawing"])
         self.assertFalse(got["complete"])
@@ -243,4 +247,7 @@ class PlusTest(unittest.TestCase):
         for label, tool in (("ラフ画", "pencil"), ("アタリ", "color_pencil"), ("線画", "pen"), ("清書", "gpen")):
             self.assertEqual(tags[label]["tool"], tool)
             self.assertTrue(tags[label]["strokes"])
+        atari = next(row for row in got["phases"] if row["phase"] == "アタリ")
+        self.assertTrue(atari["changed"])
+        self.assertGreater(atari["diff"], 0)
         self.assertTrue(tags["下塗り"]["draw_on_layer"])
