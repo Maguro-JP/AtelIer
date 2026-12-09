@@ -286,7 +286,7 @@ class RoughPictureTest(unittest.TestCase):
     def test_rough_layer_keeps_the_saved_pencil_page_at_the_line_stage(self):
         painter = _RecPainter()
         with TemporaryDirectory() as tmp:
-            result = phases.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks)
+            result = phases.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks, prefer_quality=True)
             row = next(row for row in result["phases"] if row["phase"] == "ラフ画")
             with Image.open(row["image"]) as saved, Image.open(Path(tmp) / "layer-03-ラフ.png") as layer:
                 self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")
