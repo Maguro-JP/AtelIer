@@ -127,7 +127,7 @@ def _foreground_edges(rgb):
     return sorted(candidates, key=len, reverse=True)[:2]
 
 
-def composition(image, *, detail=False):
+def composition(image, *, detail=False, analysis_size=256):
     """Return drawing paths, enclosed masses, and the number of leading ground edges."""
     import numpy as np
     from PIL import Image
@@ -136,7 +136,7 @@ def composition(image, *, detail=False):
     from scipy.ndimage import maximum_filter
 
     w, h = image.size
-    scale = min(1.0, 256 / max(w, h))
+    scale = min(1.0, analysis_size / max(w, h))
     gw, gh = max(2, round(w * scale)), max(2, round(h * scale))
     small = np.asarray(image.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
     labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
