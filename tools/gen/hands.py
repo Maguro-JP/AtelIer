@@ -264,7 +264,7 @@ def straightness(lm) -> list[float]:
     return [float(np.linalg.norm(lm[k + 3] - lm[k]) / (length(lm, [k, k + 1, k + 2, k + 3]) or 1.0)) for k in FAN]
 
 
-def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
+def count_fingers(a, lm, palm_col, tol: float = 120.0, *, ghost_paths=None) -> dict:
     """親指の外の指の本数を数える。数えられないときは count を None にする（自信の無い数で手を落とさない）。
 
     指の付け根から指先までを 5 か所で横に切り、切った線ごとに、手の色の筋を取る（_strips）。
@@ -331,11 +331,11 @@ def count_fingers(a, lm, palm_col, tol: float = 120.0) -> dict:
     # 指の点どうしの一番狭い間（真ん中で切った所）。指 1 本の幅より広く離れていれば、指どうしは重なっていない
     mid = np.array([lm[k] + (lm[k + 3] - lm[k]) * 0.5 for k in FAN])
     out["apart"] = round(float(np.linalg.norm(np.diff(mid, axis=0), axis=1).min()) / (width or 1.0), 2)
-    out["ghost"] = ghost_fingers(a, lm, palm_col, fingers, perp, width)
+    out["ghost"] = ghost_fingers(a, lm, palm_col, fingers, perp, width, paths=ghost_paths)
     return out
 
 
-def ghost_fingers(a, lm, palm_col, fingers, perp, width) -> int:
+def ghost_fingers(a, lm, palm_col, fingers, perp, width, *, paths=None) -> int:
     """数えた指の間に、薄く出た余分な指（下の色が透けた指）がいくつあるか。
     指の間の隙間のうち、指 1 本の幅の 0.6 倍より広い所の真ん中の色を、切った線ごとに見る。
     隙間の色が、手の色と扇の外（背景）の色の間（手の色への近さが背景の 3〜8 割）にある線が 3 本以上なら、薄い指とする。
@@ -354,6 +354,7 @@ def ghost_fingers(a, lm, palm_col, fingers, perp, width) -> int:
         if c1 - c0 < 1.6 * width:   # 隙間が指 0.6 本分に満たない
             continue
         hits = 0
+        trail = []
         for t in CUTS:
             pts = np.array([lm[k] + (lm[k + 3] - lm[k]) * t for k in FAN])
             proj = pts @ perp
@@ -364,7 +365,12 @@ def ghost_fingers(a, lm, palm_col, fingers, perp, width) -> int:
             col = _sample(a, xy[None])[0]
             r = float(np.abs(col - palm_col).sum()) / d_bg
             hits += 0.3 <= r <= 0.8
-        n += hits >= 3
+            if paths is not None:
+                trail.append(tuple(xy))
+        if hits >= 3:
+            n += 1
+            if paths is not None:
+                paths.append((trail, width, palm_col.copy(), bg.copy()))
     return n
 
 
@@ -456,7 +462,7 @@ def detect_palms(im, least=0.5):
     return boxes
 
 
-def best_crop(im, box, rot):
+def best_crop(im, box, rot, *, return_transform=False):
     """--auto の枠は肘と手首からの見当なので、大きさと角度を少しずつ変えて、手らしさが最も高い切り出しを選ぶ。
     模型は手が枠いっぱいで指先が上のときにしか読めず、見当のままでは写っている手の 4 つに 3 つを読めなかった"""
     x0, y0, x1, y1 = box
@@ -468,12 +474,12 @@ def best_crop(im, box, rot):
     cands = [(cx - ux * r * t, cy - uy * r * t, k) for t in (0, 0.5, 0.9) for k in (0.4, 0.6, 0.8, 1.0) if r * k * 2 >= 64]
     for x, y, k in cands or [(cx, cy, 1.0)]:
         for d in (-35, 0, 35):
-            c = im.crop((int(x - r * k), int(y - r * k), int(x + r * k), int(y + r * k)))
-            c = c.rotate(rot + d, expand=True, fillcolor=im.getpixel((0, 0)))
+            rect = (int(x - r * k), int(y - r * k), int(x + r * k), int(y + r * k))
+            c = im.crop(rect).rotate(rot + d, expand=True, fillcolor=im.getpixel((0, 0)))
             p = landmarks(c)[2]
             if best is None or p > best[0]:
-                best = (p, c)
-    return best[1]
+                best = (p, c, rect, rot + d)
+    return best[1:] if return_transform else best[1]
 
 
 def main():
