@@ -387,7 +387,7 @@ class AiResultsMixin:
         import shutil
         src = Path(got.get("image") or "")
         out = getattr(studio, "out", None)
-        if not src.is_file() or out is None:
+        if out is None or (visible is None and not src.is_file()):
             return
         try:
             day = Path(out) / time.strftime("%Y-%m-%d")
@@ -396,11 +396,15 @@ class AiResultsMixin:
             if visible is None:
                 shutil.copyfile(src, dst)
             else:
+                # Two stops in the same second must keep separate library entries.
+                from uuid import uuid4
+                dst = dst.with_name(f"{dst.stem}-{uuid4().hex}{dst.suffix}")
                 visible.save(dst)
             job = getattr(self, "job", None)
             item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
                                                     "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",
-                                                    "stopped": True})
+                                                    "stopped": True, **({"drawing_mode": "plus", "generated_underdrawing": True}
+                                                                         if visible is not None else {})})
         except OSError as e:
             self.say(f"止めた所までの絵をライブラリーに入れられませんでした（{e}）")
             return

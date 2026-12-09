@@ -165,6 +165,27 @@ class PlusTest(unittest.TestCase):
         self.assertFalse(result["complete"])
         self.assertTrue(any("端に縦の筋" in item for item in result["unresolved"]))
 
+    def test_stopped_plus_saves_visible_pixels_without_overwriting_previous_stop(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from atelier.app.window.ai_results import AiResultsMixin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            window = SimpleNamespace(library=Mock(), library_panel=Mock(), job=None)
+            studio = SimpleNamespace(out=Path(tmp), painter=None)
+            first = Image.new("RGB", (12, 12), "#ff0000")
+            second = Image.new("RGB", (12, 12), "#00ff00")
+            with patch("atelier.app.window.ai_results.time.strftime", return_value="fixed"):
+                for image in (first, second):
+                    AiResultsMixin._keep_stopped(window, {"image": "missing.png"}, studio, visible=image)
+            calls = window.library.add_work.call_args_list
+            self.assertEqual(len(calls), 2)
+            self.assertNotEqual(calls[0].args[0], calls[1].args[0])
+            for call, expected in zip(calls, (first, second)):
+                with Image.open(call.args[0]) as saved:
+                    self.assertEqual(saved.tobytes(), expected.tobytes())
+                self.assertTrue(call.args[1]["generated_underdrawing"])
+
     def test_trace_records_one_foundation_and_five_brush_phases(self):
         painter = FixturePainter(sample())
         previews = []
