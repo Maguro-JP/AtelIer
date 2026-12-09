@@ -147,7 +147,7 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
-          if ($files.Count -ne 1) { throw '版番号付きインストーラーが1つ必要です' }
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
           $setup = $files[0]
           $p = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
           "exit=$($p.ExitCode)"
@@ -248,14 +248,14 @@ jobs:
         shell: powershell
         run: |
           $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
-          if ($files.Count -ne 1) { throw '版番号付きインストーラーが1つ必要です' }
-          .\packaging\gui_install_check.ps1 -Setup $files[0].FullName -Out "$env:RUNNER_TEMP\gui\first"
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
+          .\packaging\gui_install_check.ps1 -Setup ($files[0].FullName) -Out "$env:RUNNER_TEMP\gui\first"
       - name: 起動したまま、画面で入れ直す
         shell: powershell
         run: |
           $files = @(Get-ChildItem -File -Filter 'AtelIer-Setup-*.exe')
-          if ($files.Count -ne 1) { throw '版番号付きインストーラーが1つ必要です' }
-          .\packaging\gui_install_check.ps1 -Setup $files[0].FullName -Out "$env:RUNNER_TEMP\gui\again"
+          if ($files.Count -ne 1) { throw 'Expected exactly one versioned installer.' }
+          .\packaging\gui_install_check.ps1 -Setup ($files[0].FullName) -Out "$env:RUNNER_TEMP\gui\again"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
