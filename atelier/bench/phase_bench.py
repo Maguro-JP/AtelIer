@@ -5,7 +5,7 @@
 秒・常駐のメモリ（MB）・戻った回数を bench.json と phases.json に残す（Actions の artifact で見る）。
 
   python -m atelier.bench.phase_bench 出力の置き場
-  環境変数: BENCH_MODEL、BENCH_PROMPT、BENCH_SEED、BENCH_STEPS、BENCH_SIZE（幅x高さ）、BENCH_WAYS（one,phases）
+  環境変数: BENCH_MODEL、BENCH_PROMPT、BENCH_SEED、BENCH_STEPS、BENCH_SIZE（幅x高さ）、BENCH_WAYS（one,phases,plus）
 
 BENCH_WAYS=draws は速い確かめ（Actions の precise-fast）。Pro モードの描く工程だけを、検品と直しの繰り返し無しで 1 回ずつ流し、
 工程ごとの絵と数字（線の途切れ、彩度、紙の明るさ）を draws/ と bench.json とログに出す。同じ頼み・同じ種の 1 回描き
@@ -476,8 +476,18 @@ def run(out: Path):
         said = []
         # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
         on_preview, shown = shown_log(t)
-        used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)), size=(w, h),
-                                 on_preview=on_preview)
+        try:
+            used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)),
+                                     size=(w, h), on_preview=on_preview)
+        except Exception as exc:
+            if "plus" not in ways or way not in ("phases", "plus"):
+                raise
+            row = {"way": way, "seconds": round(time.perf_counter() - t, 1),
+                   "error": f"{type(exc).__name__}: {exc}", "summary": {"passed": False, "shown": shown_summary(shown)}}
+            result["runs"].append(row)
+            print(json.dumps(row, ensure_ascii=False), flush=True)
+            (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+            continue
         secs = round(time.perf_counter() - t, 1)
         shutil.copy(path, out / f"{way}-s{seed}.png")
         from PIL import Image
@@ -488,15 +498,18 @@ def run(out: Path):
             row["phases"] = studio.last_phases
             row["per_phase"] = [{"phase": r["phase"], "seconds": r["seconds"], "mem_mb": r.get("mem_mb"), "numbers": r.get("numbers"),
                                  "left": r["after"] if r["fixed"] else r["found"]} for r in studio.last_phases]
-            each = out / "phases" / f"s{seed}"
+            each = out / way / f"s{seed}"
             each.mkdir(parents=True, exist_ok=True)
             for r in studio.last_phases:
                 if r.get("image"):
                     shutil.copy(r["image"], each / Path(r["image"]).name)
-            src = Path(studio.last_phases[-1]["image"] or "").parent / "phases.json"
-            if src.exists():
-                shutil.copy(src, each / "phases.json")
-        if way == "phases":   # 何工程かかったか、描かない工程を何回描き直したか、全部の工程が検品を通ったか
+            keep = getattr(studio, "last_phase_keep", None)
+            if keep is not None:
+                for name in ("phases.json", "plus-source.json", "plus-guard.json"):
+                    source = Path(keep) / name
+                    if source.is_file():
+                        shutil.copy(source, each / name)
+        if way in ("phases", "plus"):   # 何工程かかったか、描かない工程を何回描き直したか、全部の工程が検品を通ったか
             import re
             begun = [int(m.group(1)) for m in (re.match(r"工程 (\d+)/\d+「", str(x)) for x in said) if m]
             row["summary"] = {"passed": bool(getattr(studio, "last_passed", False)), "steps": max(begun) if begun else 0,
@@ -504,17 +517,17 @@ def run(out: Path):
                               "carried": sum(1 for x in said if "残った崩れとして次の工程へ進みます" in str(x)),
                               "fixes": sum(1 for x in said if "囲みの中だけを直しています" in str(x)),
                               "asked": bool(getattr(studio, "last_asked", None)), "minutes": round(secs / 60, 1),
-                              "shown": shown_summary(shown)}
+                              "left": list(getattr(studio, "last_left", []) or []), "shown": shown_summary(shown)}
             print("SUMMARY " + json.dumps(row["summary"], ensure_ascii=False), flush=True)
         result["runs"].append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "said"}, ensure_ascii=False), flush=True)
         (out / "bench.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     # BENCH_REQUIRE_COMPLETE=1 のときは、Pro モードが最後の工程まで検品を通らなければ落とす（precise-real.yml の段）
     if os.environ.get("BENCH_REQUIRE_COMPLETE") == "1":
-        rows = [r for r in result["runs"] if r["way"] == "phases"]
+        rows = [r for r in result["runs"] if r["way"] in ("phases", "plus")]
         bad = [r.get("summary") for r in rows if not (r.get("summary") or {}).get("passed")]
         if not rows or bad:
-            print("Pro モードが最後の工程まで検品を通らなかった: " + json.dumps(bad, ensure_ascii=False), flush=True)
+            print("工程モードが最後まで検品を通らなかった: " + json.dumps(bad, ensure_ascii=False), flush=True)
             sys.exit(1)
 
 
