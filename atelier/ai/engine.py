@@ -2775,7 +2775,9 @@ class Studio:
             layer=numbers.get("display_layer")
             # Review images are saved as evidence, but should not flash the
             # complete guide before the user sees the line/pigment process.
-            if on_preview is None or layer is None:
+            # Plus starts its visible playback at ink. Constructive stages
+            # remain in the pipeline and saved stage records, not on the canvas.
+            if on_preview is None or layer is None or layer in ("ラフ画", "アタリ"):
                 return
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,

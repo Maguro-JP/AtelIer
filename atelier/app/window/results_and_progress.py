@@ -191,7 +191,8 @@ class ResultsAndProgressMixin:
         if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         try:
-            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct)
+            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct,
+                          exact_color=plus and kind == "塗り")
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -283,7 +284,8 @@ class ResultsAndProgressMixin:
 
         return write
 
-    def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True):
+    def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
+                 exact_color: bool = False):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -346,7 +348,7 @@ class ResultsAndProgressMixin:
             layer.visible = False   # 下の見え方（紙と線画）と違う所だけを置く
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
-            content = pro.paint_layer(fitted, below)
+            content = pro.paint_layer(fitted, below, exact=exact_color)
         self._set_layer_image(layer, content)
         canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
@@ -361,7 +363,8 @@ class ResultsAndProgressMixin:
         layer.image = qimage_from_pil(content).convertToFormat(QImage.Format_ARGB32_Premultiplied)
         layer.path = ""
 
-    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True, note: str = "", stopped: bool = False) -> bool:
+    def _put_pro_final(self, path: str, replace: bool, reveal: bool = True, note: str = "", stopped: bool = False,
+                       exact_color: bool = False) -> bool:
         """Pro モードで描き終えた絵を置く。Pro のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま、
         replace なら前の絵を置き換える（元に戻すで戻せる）。見えている絵は最後の絵と同じにする（「塗り」に違う所を置く）。
         崩れが残った回も、replace を付けずにここを通し、見えている絵をその回で最後に描けた絵にそろえる。
@@ -427,7 +430,7 @@ class ResultsAndProgressMixin:
         if paint is not None:
             paint.visible = False
         below = qimage_to_pil(canvas.flatten())
-        content = pro.paint_layer(picture, below)
+        content = pro.paint_layer(picture, below, exact=exact_color)
         if paint is None and content.getbbox() is not None and not stopped:
             # 線だけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを「塗り」に置いて合わせる
             paint = live["塗り"] = Layer("塗り", blank(*size))
@@ -653,14 +656,14 @@ class ResultsAndProgressMixin:
             # 置いたあとに保存先を外す（残すと、保存で開いていた作業ファイルを新しい絵で確かめも無く上書きした）
             # Pro モードで描いた回は、工程のレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）を残したまま前の絵を置き換える（_put_pro_final）
             if (self.settings.get("result_place") != "別ファイル" and
-                    self._put_pro_final(path, replace=True, reveal=not saved_plus, note=note)) \
+                    self._put_pro_final(path, replace=True, reveal=not saved_plus, note=note, exact_color=saved_plus)) \
                     or self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
             if (self.settings.get("result_place") == "別ファイル" or
-                    not self._put_pro_final(path, replace=False, reveal=not saved_plus, note=note)):
+                    not self._put_pro_final(path, replace=False, reveal=not saved_plus, note=note, exact_color=saved_plus)):
                 self.put_result(path, f"AI の絵 {len(self.images)}{note}", reveal=reveal)
             self.canvas.fit()   # 結果は全体表示で見せる
         self._placed = path

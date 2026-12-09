@@ -1,95 +1,154 @@
-"""A short, area-by-area color reveal for an already edited Plus image."""
-from PIL import Image
-import numpy as np
+"""Brush-path presentation of the accepted Plus raster (not new painting)."""
+import math
+
+from PIL import Image, ImageChops, ImageDraw
+
+
+class _PathReplay:
+    def __init__(self, before, after):
+        from atelier.app.window.image_convert import qimage_from_pil
+        self.before = before.convert("RGB")
+        self.after = after.convert("RGB")
+        self.paper = qimage_from_pil(self.before)
+        difference = ImageChops.difference(self.before, self.after)
+        r, g, b = difference.split()
+        self.remaining = ImageChops.lighter(ImageChops.lighter(r, g), b)
+        self.current = self.before.copy()
+        self.steps = iter(())
+
+    def _dab(self, start, end, radius):
+        """Copy accepted pixels only inside the swept, round brush footprint."""
+        x, y = end
+        left = max(0, int(min(start[0], x) - radius))
+        top = max(0, int(min(start[1], y) - radius))
+        right = min(self.after.width, math.ceil(max(start[0], x) + radius + 1))
+        bottom = min(self.after.height, math.ceil(max(start[1], y) + radius + 1))
+        box = left, top, right, bottom
+        if right <= left or bottom <= top or not self.remaining.crop(box).getbbox():
+            return False
+        mask = Image.new("L", (right-left, bottom-top))
+        draw = ImageDraw.Draw(mask)
+        a = start[0]-left, start[1]-top
+        b = x-left, y-top
+        draw.line((a, b), fill=255, width=2*radius+1)
+        for px, py in (a,b):
+            draw.ellipse((px-radius,py-radius,px+radius,py+radius), fill=255)
+        if not ImageChops.multiply(mask, self.remaining.crop(box)).getbbox():
+            return False
+        self.current.paste(self.after.crop(box), (left, top), mask)
+        self.remaining.paste(0, box, mask)
+        return True
+
+    def _sweep(self, divisions):
+        """Move across remaining color or missed ink in adjacent short passes."""
+        box = self.remaining.getbbox()
+        if box is None:
+            return
+        left, top, right, bottom = box
+        radius = max(3, math.ceil(math.hypot(right-left, bottom-top) / divisions))
+        pitch = max(1, int(radius * .75))
+        for row, y in enumerate(range(top, bottom, pitch)):
+            xs = list(range(left, right, pitch))
+            if row % 2:
+                xs.reverse()
+            previous = None
+            for x in xs:
+                # Break the stroke over empty paper; don't connect separate marks.
+                point = x,y
+                if self._dab(previous or point, point, radius):
+                    previous = point
+                    yield x, y, radius
+                else:
+                    previous = None
+
+    def frame(self):
+        from atelier.app.window.image_convert import qimage_from_pil
+        tip = next(self.steps)
+        return qimage_from_pil(self.current), tip
 
 
 class ColorReplay:
-    def __init__(self,before,after):
+    """Reveal accepted color inside the brush footprint, over accepted ink."""
+    def __init__(self, before, after):
         from atelier.app.window.image_convert import qimage_from_pil
-        self.before=before.convert("RGB")
-        self.after=after.convert("RGB")
-        self.paper=qimage_from_pil(self.before)
-        # Identify broad colors on a small sample; all actual displayed
-        # pixels still come from the accepted, full-size color image.
-        sampled=self.after.resize((128,192),Image.Resampling.BOX)
-        pal=sampled.quantize(colors=7,dither=Image.Dither.NONE)
-        groups=np.array(pal)
-        counts=np.bincount(groups.ravel(),minlength=7)
-        ordering=np.argsort(-counts,kind="stable")
-        part=np.zeros_like(groups,dtype=np.uint8)
-        for i,k in enumerate(ordering):
-            ys,xs=np.where(groups==k)
-            if not len(ys):
-                continue
-            rank=np.argsort(ys+xs/400,kind="stable")
-            step=np.minimum(4,np.arange(len(rank))*5//len(rank))
-            part[ys[rank],xs[rank]]=i*5+step+1
-        self.reveal=Image.fromarray(part).resize(self.after.size,Image.Resampling.NEAREST)
-        self.thresholds=list(np.unique(part))
-        self.frame_no=0
+
+        self.visible = before.convert("RGB")
+        self.after = after.convert("RGB")
+        self.paper = qimage_from_pil(self.visible)
+        self.radius = max(1, min(self.after.size) // 9)
+        step = max(1, int(self.radius * 1.25))
+        w, h = self.after.size
+        xs = sorted({*range(0, w, step), w - 1})
+        ys = sorted({*range(0, h, step), h - 1})
+        self.points = iter((x, y) for row, y in enumerate(ys)
+                           for x in (xs if row % 2 == 0 else reversed(xs)))
+        r = self.radius
+        self.dab = Image.new("L", (2 * r + 1, 2 * r + 1))
+        ImageDraw.Draw(self.dab).ellipse((0, 0, 2 * r, 2 * r), fill=255)
 
     def frame(self):
         from atelier.app.window.image_convert import qimage_from_pil
-        # Hold each region briefly so the transition reads on a normal display.
-        point=self.frame_no//3
-        if point>=len(self.thresholds):
-            raise StopIteration
-        k=self.thresholds[point]
-        self.frame_no+=1
-        area=self.reveal.point(lambda v:255 if v<=k else 0)
-        out=Image.composite(self.after,self.before,area)
-        # The position shown is the actual patch being uncovered, not an
-        # invented moving pen when no pixels are changing.
-        selected=self.reveal.point(lambda v:255 if v==k else 0)
-        bbox=selected.getbbox()
-        tip=None if bbox is None else ((bbox[0]+bbox[2])/2,(bbox[1]+bbox[3])/2,12)
-        return qimage_from_pil(out),tip
+
+        w, h = self.after.size
+        r = self.radius
+        for x, y in self.points:
+            l, t = max(0, x - r), max(0, y - r)
+            box = (l, t, min(w, x + r + 1), min(h, y + r + 1))
+            mask = self.dab.crop((l - x + r, t - y + r, box[2] - x + r, box[3] - y + r))
+            before, after = self.visible.crop(box), self.after.crop(box)
+            shown = Image.composite(after, before, mask)
+            if ImageChops.difference(before, shown).getbbox() is not None:
+                self.visible.paste(shown, box)
+                return qimage_from_pil(self.visible), (x, y, r)
+        raise StopIteration
 
 
-class InkTraceReplay:
-    """Follow real measured ink paths without replacing the converted lines."""
-    def __init__(self,before,after,strokes,source_size,frames=45):
-        from atelier.app.window.image_convert import qimage_from_pil
-        from scipy.ndimage import distance_transform_edt
-        self.before=before.convert("RGB")
-        self.after=after.convert("RGB")
-        self.paper=qimage_from_pil(self.before)
-        w,h=self.after.size
-        scale=min(1.,520/max(w,h))
-        ws,hs=max(2,round(w*scale)),max(2,round(h*scale))
-        source_w,source_h=source_size
-        n=len(strokes)
-        starts=np.zeros((hs,ws),dtype=np.int32)
-        # Seed each path in drawing order. Between seeds, the original ink
-        # reveals beside the closest sampled path, not over the whole frame.
-        timing=[]
-        for op in strokes:
-            for x,y,p in op["points"]:
-                px,py=min(ws-1,max(0,round(x*ws/source_w))),min(hs-1,max(0,round(y*hs/source_h)))
-                if starts[py,px]==0:
-                    timing.append((px,py))
-                    starts[py,px]=len(timing)
-        if timing:
-            where=distance_transform_edt(starts==0,return_distances=False,return_indices=True)
-            order=starts[tuple(where)]
-        else:
-            order=np.arange(ws*hs,dtype=np.int32).reshape(hs,ws)+1
-        self.order=np.uint8(np.clip(order*(frames-1)//max(1,order.max())+1,1,frames))
-        self.order=Image.fromarray(self.order).resize((w,h),Image.Resampling.NEAREST)
-        self.timing=timing
-        self.frames=frames
-        self.index=0
-        self.scale=w/ws,h/hs
+class InkTraceReplay(_PathReplay):
+    """Follow trace paths before covering any remaining accepted marks locally."""
 
-    def frame(self):
-        from atelier.app.window.image_convert import qimage_from_pil
-        if self.index>=self.frames:
-            raise StopIteration
-        self.index+=1
-        target=self.order.point(lambda v:255 if v<=self.index else 0)
-        out=Image.composite(self.after,self.before,target)
-        tip=None
-        if self.timing:
-            x,y=self.timing[min(len(self.timing)-1,len(self.timing)*self.index//self.frames)]
-            tip=(x*self.scale[0],y*self.scale[1],2)
-        return qimage_from_pil(out),tip
+    def __init__(self, before, after, strokes, source_size, frames=45):
+        super().__init__(before, after)
+        self.frames = frames
+        self.steps = self._trace(strokes, source_size, frames)
+
+    def _trace(self, strokes, source_size, frames):
+        w, h = self.after.size
+        sw, sh = source_size
+        paths = [[(round(x*w/sw), round(y*h/sh)) for x, y, _ in op["points"]]
+                 for op in strokes if op["points"]]
+        distance = sum(math.dist(a, b) for path in paths for a, b in zip(path, path[1:]))
+        step = max(2, distance / max(1, frames - len(paths)))
+        radius = max(2, round(max(w,h)/260))
+        count = 0
+        # The presentation stays short even if extraction produced many specks.
+        # Before exceeding the budget, switch to local sweeps for the residue.
+        for path in paths:
+            if count >= frames:
+                break
+            start = path[0]
+            travel = 0.
+            changed = self._dab(start, start, radius)
+            for a, b in zip(path, path[1:]):
+                n = max(1, math.ceil(math.dist(a, b)/step))
+                for i in range(1, n+1):
+                    end = tuple(round(p + (q-p)*i/n) for p, q in zip(a, b))
+                    changed = self._dab(start, end, radius) or changed
+                    travel += math.dist(start, end)
+                    start = end
+                    if travel >= step and changed:
+                        count += 1
+                        yield *end, radius
+                        travel, changed = 0., False
+                        if count >= frames:
+                            break
+                if count >= frames:
+                    break
+            if changed:
+                count += 1
+                yield *start, radius
+        for point in self._sweep(15):
+            count += 1
+            yield point
+        # Nothing to reveal in remaining ticks on a very short path.
+        for _ in range(max(0, frames-count)):
+            yield None

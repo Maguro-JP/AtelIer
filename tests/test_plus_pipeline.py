@@ -23,6 +23,29 @@ class Painter:
         return Image.new("RGB",self.base.size,(112,75,60))
 
 class PlusPipelineTest(TestCase):
+    def test_plus_cleanup_removes_detached_weak_mark_without_darkening(self):
+        from atelier.ai.plus_pipeline import trace_progress
+        ink=Image.new("RGB",(240,320),"white")
+        d=ImageDraw.Draw(ink)
+        for y in (30,60,90,120,150,180):
+            d.line((30,y,180,y),fill=(40,40,40),width=2)
+        d.line((40,210,52,210),fill=(195,195,195),width=1)  # detached texture
+        d.line((40,183,52,183),fill=(195,195,195),width=1)  # weak detail beside strong stroke
+        d.line((40,285,150,285),fill=(200,200,200),width=1)  # sustained structure
+        with patch("atelier.ai.phase_tools.lines_from",return_value=ink), patch(
+            "atelier.ai.scene_strokes.composition",return_value=([[(30,30),(180,30)]],None,None),
+        ):
+            passes={layer:(image,ops) for image,ops,layer,_ in trace_progress(ink)}
+        line,initial=passes["線画"]
+        clean,final=passes["清書"]
+        self.assertLess(line.getpixel((45,210))[0],255)
+        self.assertEqual(clean.getpixel((45,210)),(255,255,255))
+        self.assertEqual(clean.getpixel((45,183)),ink.getpixel((45,183)))
+        self.assertEqual(clean.getpixel((100,285)),ink.getpixel((100,285)))
+        self.assertEqual(clean.getpixel((100,150)),ink.getpixel((100,150)))
+        self.assertTrue(any(any(p[1] == 210 for p in op["points"]) for op in initial))
+        self.assertFalse(any(any(p[1] == 210 for p in op["points"]) for op in final))
+
     def test_still_life_model_cues_keep_user_subjects_and_original_review(self):
         from atelier.ai.plus_pipeline import still_life_model_prompt
         p=Painter()
