@@ -150,7 +150,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
 
         self.canvas = Canvas()
         self.canvas.replay_finished.connect(self._replay_finished)
-        self.canvas.document_reset.connect(self._discard_document_fix_candidates)
+        self.canvas.document_leaving.connect(self._discard_document_fix_candidates)
         self.canvas.set_cursor_style(self.settings.get("cursor"))
         self.canvas.new_canvas()
         self.setCentralWidget(self.canvas)

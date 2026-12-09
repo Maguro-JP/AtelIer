@@ -214,7 +214,7 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、ラフ画 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -2796,6 +2796,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if _is_person():
             return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread}, "unmeasured": sq,
                     "missing": req_missing, "fictional": req_fictional,
+                    "ghost_hands": [{"box": h["box"], "angle": h["angle"]} for h in res.get("hands", ())
+                                    if h.get("box") and h.get("angle") is not None and not h.get("unreadable")
+                                    and any("指の間に薄い指" in f for f in h.get("bad", ()))],
                     "readable": bool(res.get("readable")) and bool(body.get("readable")) and bool(pz.get("readable")) and bool(pts)
                     and bool(sv.get("readable")) and bool(fv.get("readable")) and bool(req.get("readable"))}
         # 動物・人型ロボット・架空の生き物は、顔・足の模型が読めたかどうかで、読めたことにする。人の体の点は要らない
@@ -3234,6 +3237,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 形・数・骨組みはラフ画とアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
             # （仕上げの「骨組みの比」の直しが、絵の形を描き替えた）。後の工程では確かめて知らせるだけにする
             return []
+        if prefer_quality and item == "手" and names[i] == "仕上げ":
+            # The only supported brush correction here is a confirmed
+            # translucent mark in a measured gap, never a whole-hand redraw.
+            ghost_flaws = [f for f in flaws if "指の間に薄い指" in f]
+            if not ghost_flaws:
+                return []
+            return [step("mend", i, item, flaws=ghost_flaws, k=k,
+                         how={"op": "hand_ghost", "regions": [[h["box"], "hand"]], "angle": h["angle"]})
+                    for h in res.get("ghost_hands", ())]
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
             # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。
@@ -4258,10 +4270,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
-                                     "restore_perspective": "遠近の線を戻す"}[op]
+                                     "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く"}[op]
                         if cur is None:
                             s["status"] = "skipped"
                             queue_fix(i, item, s.get("flaws", []), {}, k, why="絵がありません")
+                        elif op == "hand_ghost":
+                            from atelier.ai import hand_tools
+                            say("指の間にだけ残った薄い描き跡を、近くの背景色で直しています")
+                            (box, _region_tag), = how["regions"]
+                            tried, mask = hand_tools.clear_ghost_finger(cur, box, how["angle"])
+                            dd = diff(cur, tried, mask)
+                            changed = mask is not None and (dd.get("inside") or 0) > 0
                         elif op == "restore_perspective":
                             mask = _box_mask(cur.size, [b for b, _ in how.get("regions", [])])
                             tried = cur
