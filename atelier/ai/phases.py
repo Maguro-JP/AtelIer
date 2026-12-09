@@ -1482,8 +1482,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                           "frame": (stroke_frame(base_img) or {}).get("kind"),
                                                           "pencil": guides is not None}   # 見せる絵が色鉛筆のストロークの絵か
         # 鉛筆の下描き（img）は次の線画の土台。アタリのレイヤーには、色鉛筆の線（lines）とそのストロークを別に渡す
+        # 出口の門の比べる相手（gate_ref）は土台にする。下描きは土台の内容を描いた絵で、入り口の
+        # ラフ（疎なストローク）と比べると、土台にもともとある印や形まで「増えた汚れ」に数えて
+        # 下描きを採らなくなる。ただし門が採らないときの戻り先は入り口の絵（ラフ）のままにする
+        # （gate_base に土台を渡すと、門に落ちた回に土台そのものが工程の絵になってしまう）
         return {"image": img, "display": display, "words": words, "numbers": numbers, "lines": guides,
                 "gate": not tool_atari,
+                **({"gate_ref": base_img} if base_img is not None else {}),
                 **({"strokes": atari_list} if guides is not None else {})}
 
     def draw_scene_atari(rough, words):
@@ -1521,6 +1526,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words, note = [], ""
         s = st["seed"] + v * 1000
         base = img
+        # 色合わせ（keep_tone）と汚れの門（admit）の比べる相手は、色の絵である土台にする。
+        # 下描きは土台の構図を色で描く絵で、線のラフ（白い紙に鉛筆の線）に色を合わせると、絵全体が
+        # 褪せて主役と物の境が読めなくなり、アタリの検品が人数や頼んだ物を見落とす。また汚れを
+        # 疎なラフと比べると、土台にもともとある印（雪の点・模様）まで「増えた汚れ」に数えて
+        # 下描きを採らなくなる（どちらも、ラフ画の成果がストロークの絵になってから起きた）。
+        # 土台が無い・大きさが違うときは、今までどおり入り口の絵に合わせる
+        tone_ref = (st.get("base") or {}).get("image")
+        if tone_ref is None or tone_ref.size != img.size:
+            tone_ref = base
+
+        def tone_draft(raw):
+            """下描きの色合わせ。守り（pt.guard）が直しきれないときは、比べた相手の絵そのものを
+            返す作りで、相手が土台だと土台そのものが下描きになってしまう（土台は工程の絵に
+            ならない決まり）。その回は描き重ねた絵のまま進める（汚れは続く門が土台と比べて見る）"""
+            if raw is None:
+                return raw
+            mark = len(tones)
+            out = keep_tone(raw, tone_ref, "下描き")
+            if tone_ref is not base and len(tones) > mark and tones[-1].get("kept_ref"):
+                say("下描き: 色合わせで直しきれなかったので、描き重ねた絵のまま進みます")
+                return raw
+            return out
         # ラフ画の描き重ねを守りが採らなかった回は、今の絵がその抜いたラフで、言葉・種・速さも同じなら同じ計算になる。
         # 同じ結果（採らない）になるので模型を呼ばず、抜いたラフのまま候補選びへ進む
         same = st.get("rough_rejected")
@@ -1532,7 +1559,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("アタリの絵に描き重ねて、顔・手・足を描き込んでいます")
                 tell(rough_prompt())
                 words.append(rough_prompt())
-                img = admit(base, keep_tone(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
+                img = admit(base, tone_draft(painter.refine(rough_prompt(), s, img, strength=REFINE, on_step=on_step)), "下描き", ref=tone_ref)   # アタリの拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
             if v == 0 and img is not None:
                 # 最初のアタリは、複数枚描いて一番良い物を採る。枚数を惜しむ話ではない:
                 # 裏で何枚描いても良いから、一番崩れの少ないアタリで工程を終わらせる
@@ -1565,7 +1592,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     for extra in (500, 501, 502):   # 合わせて最大 4 枚。崩れの無い物が描けたら、そこで止める
                         if best_sev <= 0:
                             break
-                        alt = admit(base, keep_tone(painter.refine(rough_prompt(), s + extra, base, strength=REFINE, on_step=on_step), base, "下描き"), "下描き")
+                        alt = admit(base, tone_draft(painter.refine(rough_prompt(), s + extra, base, strength=REFINE, on_step=on_step)), "下描き", ref=tone_ref)
                         drawn += 1
                         if alt is None or alt.size != img.size:
                             continue
@@ -1581,7 +1608,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("アタリの線に沿って、顔・手・足を描き込んでいます")
                 tell(rough_prompt())
                 words.append(rough_prompt())
-                img = admit(base, keep_tone(painter.paint(rough_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), base, "下描き"), "下描き")
+                img = admit(base, tone_draft(painter.paint(rough_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h))), "下描き", ref=tone_ref)
         else:
             note = "この模型は描き重ねられないので、アタリの絵のまま顔・手・足を確かめます"
         return {"image": img, "words": words, "note": note}
@@ -1667,8 +1694,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if clean_phase and clean_brush in ("pen", "gpen"):
                 img = pt.ink_levels(img)   # 門の外: 線画の工程と同じく、G ペンの線も色の無い黒い線にそろえる（B-145 の線画と同じ扱い）
         say("清書しています（線の強弱を付け、ゴミを消す）")
-        # 出どころの基準は、ラフのレイヤー（線画でなぞる前の絵）。無ければこの工程に入ったときの絵
-        base = entry_img if _explicit_scene(st["prompt"]) else (st["layers"].get("ラフ") or entry_img)
+        # 出どころの基準は、この工程に入ったときの絵（なぞる前の絵）。前はラフのレイヤーを基準にしていたが、
+        # ラフ画がストロークで描いた絵になってから、土台の小さい印（雪の点・汗・細い線）はラフに写らない。
+        # ラフを基準にすると、下描きと線画まで残った印を、清書が「なぞる途中で出た新しいゴミ」として
+        # 消してしまう。清書が消すのは、この工程のなぞりで出た点だけにする（場面の絵と同じ基準）
+        base = entry_img
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return cleaned, words, hit, dust_count
 
@@ -1896,6 +1926,40 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if pt.grain(flat) < pt.grain(color):
                 say("下塗りの色に粒が出たので、面の色に寄せて平らにします（下塗りはベタ塗り）")
                 color = admit(color, flat, "下塗り（粒を平らにする）")
+        # アタリで消した物（余分な人など）を、下塗りが土台の色から塗り戻さない。形と数はアタリで
+        # 直しきる決まりで、土台は直す前の構図のまま残っている。土台に主役としてあって、アタリの
+        # 絵（直し済みの構図）に無い所は、色もアタリの絵（直しで描かれた背景）から取る
+        base_img = (st.get("base") or {}).get("image")
+        atari_img = st["layers"].get("アタリ")
+        if base_img is not None and atari_img is not None and base_img.size == color.size and atari_img.size == color.size \
+                and not pt.line_like(atari_img):   # アタリのレイヤーがガイドの線の絵のときは、構図の絵ではないので比べない
+            try:
+                base_sub = pt.subject_mask(base_img)
+                atari_sub = pt.subject_mask(atari_img)
+            except Exception:   # noqa: BLE001  主役の形が読めなければ、塗り戻しの見張りはしない（従来どおり土台の色で進む）
+                base_sub = atari_sub = None
+            if base_sub is not None and atari_sub is not None \
+                    and int(atari_sub.sum()) >= 0.3 * int(base_sub.sum()):
+                # 消えた物と呼べるのは、土台の主役の塊のうち、アタリの絵でほぼ丸ごと
+                # 無くなった塊だけにする。縁のずれや一部の重なりの違い（読みの差）まで
+                # アタリの絵で塗ると、関係ない所の色や明るさが変わる。アタリの絵の主役が
+                # 土台の主役よりずっと小さいときは、比べる絵がガイドの線などで構図の絵では
+                # ないので、比べない（主役の面積の 3 割は私の推測）
+                import numpy as _np
+                from scipy import ndimage as _ndi
+                lab, n = _ndi.label(base_sub)
+                gone = _np.zeros_like(base_sub)
+                least = max(100, int(0.002 * base_sub.size))   # これ未満の塊は物ではなく欠片（私の推測）
+                for k in range(1, n + 1):
+                    comp = lab == k
+                    size = int(comp.sum())
+                    if size >= least and int((comp & atari_sub).sum()) <= 0.2 * size:
+                        gone |= comp
+                if gone.any():
+                    from PIL import Image as _Image
+                    say("アタリで消した物は、下塗りで塗り戻しません")
+                    color = _Image.composite(atari_img.convert("RGB"), color.convert("RGB"),
+                                             _Image.fromarray((gone * 255).astype("uint8")))
         line = pt.whiten_paper(st["layers"].get("清書") or img)
         numbers = {"color_regions": color_regions} if color_regions is not None else {}
         if over_base and color.size == line.size:
@@ -3776,7 +3840,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     gate_base = got.get("gate_base", before)
                     if got.get("gate", True) and gate_base is not None:
                         # 下塗りでは線の紙と色を比べず、線を戻す加工の前に採った色を基準にする。
-                        img = admit(gate_base, img, f"「{names[i]}」", skip=PEN_SKIP if names[i] == "線画" else ())
+                        # gate_ref を渡した工程（アタリ）は、比べる相手だけを替えて、門に落ちた
+                        # ときの戻り先は入り口の絵のままにする
+                        img = admit(gate_base, img, f"「{names[i]}」", skip=PEN_SKIP if names[i] == "線画" else (),
+                                    ref=got.get("gate_ref"))
                     d = diff(before, img) if img is not None else {"mean": None}
                     s["diff"] = d.get("mean")
                     # Pencil guides can change little of the total page while

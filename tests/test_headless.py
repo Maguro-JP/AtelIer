@@ -51,12 +51,20 @@ class HeadlessTest(unittest.TestCase):
             calls = 0
 
             def paint(self, prompt, seed, on_step=None, size=None, **kw):
-                # 平らな偽の絵は検品を通らず、工程を足し続ける（検品を通るまで描く決まり）。
-                # 画面の部品が要らないことを見るのが目的なので、何枚か描いたら利用者と同じ「止める」を立てる
+                # 偽の絵は検品を通らず、工程を足し続ける（検品を通るまで描く決まり）。
+                # 画面の部品が要らないことを見るのが目的なので、何枚か描いたら利用者と同じ「止める」を立てる。
+                # 平らな 1 色の絵はラフ画で読み取れる構図が無く、ラフ画が理由を示して止まる
+                # （ごまかさず止まるのが今の作り）ので、読める一番簡単な人の形にする
                 Painter.calls += 1
                 if Painter.calls >= 6:
                     self.stop = True
-                return Image.new("RGB", size or (64, 64), (200, 120, 120))
+                from PIL import ImageDraw
+                w, h = size or (64, 64)
+                im = Image.new("RGB", (w, h), (255, 255, 255))
+                dr = ImageDraw.Draw(im)
+                dr.ellipse([w * 0.4, h * 0.05, w * 0.6, h * 0.25], fill=(30, 30, 30))
+                dr.rectangle([w * 0.35, h * 0.25, w * 0.65, h * 0.95], fill=(30, 30, 30))
+                return im
 
             def redraw(self, prompt, seed, image, mask, **kw):
                 return image
