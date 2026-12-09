@@ -1109,7 +1109,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             checks.keep_image(img if got is not None and not got["flaws"] else None)
         st["base"] = {"image": img, "flaws": [] if got is None else got["flaws"],
                       "severity": None if got is None else got["severity"], "kind": None if got is None else got["kind"]}
-        if on_base is not None:
+        if on_base is not None and not plus:
             # 土台の絵は画面に出さないのが決まり。preview（見せる絵の通り道）には流さず、
             # デバッグモードで「何を直そうとしているのか」を薄く重ねて見るためだけに、
             # 専用の渡し口（on_base）で窓へ渡す。前は印を付けて preview に流していたが、
@@ -1290,12 +1290,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not requested and any(word in original for word in ("一つずつ", "ひとつずつ", "1つずつ", "１つずつ")):
             unread.append("それぞれ一つという個数指定")
         side = plus_trace.raised_side(original) or plus_trace.raised_side(st["prompt"])
-        pose = plus_trace.pose_result(side, points(raw)) if side else None
+        joints = points(raw) if side else {}
+        pose = plus_trace.pose_result(side, joints)
         if pose == "unverified":
             unread.append("指定した側の手の挙上")
         if pose == "mismatch":
             flaws.append("生成下絵で指定した側の手が上がっていません")
         record = {"source": "generated_underdrawing", "found": flaws, "unverified": unread, "raised_side": side, "pose": pose, "object_counts": counts}
+        if side:
+            record["pose_points"] = {key: list(joints[key]) for key in
+                                     (f"{side}_wrist", f"{side}_shoulder") if key in joints}
         st["plus_source"] = record
         (keep / "plus-source.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
         if unread:
@@ -1335,6 +1339,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         raw = st.get("plus_foundation") if plus else None
         if raw is None:
             raw = draw_foundation(s)
+            if plus and on_base is not None:
+                # This channel is separate from the canvas preview even when
+                # inspection rejects the source before the first stroke.
+                on_base(raw.copy())
         stop()
         if plus:
             st["plus_foundation"] = raw

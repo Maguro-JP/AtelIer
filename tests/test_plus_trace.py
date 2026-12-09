@@ -139,16 +139,20 @@ class PlusTest(unittest.TestCase):
                 return {"readable": True, "missing": ["pear"], "people": [], "body": []}
 
         painter = FixturePainter(sample())
+        sources, previews = [], []
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "pear"):
             keep = Path(tmp)
             try:
                 phases.draw(painter, "blue teapot, green pear", 19, painter.image.size, keep,
-                            checks=Missing, prefer_quality=True, plus=True, thinker_model=None, pause_key="plus-test-source-rejected")
+                            checks=Missing, prefer_quality=True, plus=True, thinker_model=None, pause_key="plus-test-source-rejected",
+                            on_base=sources.append, on_preview=previews.append)
             finally:
                 self.assertIn("pear", (keep / "plus-source.json").read_text())
                 self.assertIn('"state": "blocked"', (keep / "progress.json").read_text())
                 self.assertFalse(list(keep.glob("*下塗り*")))
                 self.assertEqual(len(painter.calls), 1)
+                self.assertEqual([im.tobytes() for im in sources], [painter.image.tobytes()])
+                self.assertEqual(previews, [])
 
     def test_rejected_paint_does_not_publish_the_generated_source(self):
         import json

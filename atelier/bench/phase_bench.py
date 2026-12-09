@@ -489,9 +489,14 @@ def run(out: Path):
         said = []
         # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
         on_preview, shown = shown_log(t)
+        options = {}
+        if way == "plus":
+            source_image = out / way / f"s{seed}" / "generated-source.png"
+            source_image.parent.mkdir(parents=True, exist_ok=True)
+            options["on_base"] = lambda image: image.save(source_image)
         try:
             used, path = studio.draw(prompt, seed, on_status=lambda m: (said.append(m), print(f"[{way}] {m}", flush=True)),
-                                     size=(w, h), on_preview=on_preview)
+                                     size=(w, h), on_preview=on_preview, **options)
         except Exception as exc:
             if "plus" not in ways or way not in ("phases", "plus"):
                 raise
