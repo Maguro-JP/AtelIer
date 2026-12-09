@@ -1,7 +1,7 @@
 #!/bin/sh
 # AtelIer の Setup.exe を Linux の上で組む（NSIS の makensis。Windows の機械も CI も要らない）。
 #
-#   sh packaging/build.sh          dist/AtelIer-Setup.exe を作る
+#   sh packaging/build.sh          dist/AtelIer-Setup-<VERSION>.exe を作る
 #
 # 中身: Python 本体（python.org の埋め込み版 amd64）、pip、画面の部品（PySide6 6.9.3）、numpy、Pillow、
 # 模型を取る部品（huggingface_hub）、atelier。
@@ -11,7 +11,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PYVER="${ATELIER_PYVER:-3.12.10}"
 PYTAG="$(echo "$PYVER" | cut -d. -f1-2 | tr -d .)"
 VERSION="$(cat "$ROOT/VERSION")"
+printf '%s\n' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
+  echo "Windows インストーラーに使えない版番号: $VERSION" >&2; exit 1
+}
 OUT="$ROOT/dist"
+SETUP="$OUT/AtelIer-Setup-$VERSION.exe"
 B="$OUT/atelier-build"
 SRC="$B/app"
 command -v makensis >/dev/null || { echo "makensis が無い（apt install nsis）" >&2; exit 1; }
@@ -62,5 +66,5 @@ if [ -f "$SRC/atelier/ai/icon/app.png" ]; then
 fi
 
 echo "== Setup.exe"
-makensis -V2 $ICONDEF -DSRC="$SRC" -DOUT="$OUT/AtelIer-Setup.exe" -DVERSION="$VERSION" "$ROOT/packaging/installer.nsi"
-ls -la "$OUT/AtelIer-Setup.exe"
+makensis -V2 $ICONDEF -DSRC="$SRC" -DOUT="$SETUP" -DVERSION="$VERSION" "$ROOT/packaging/installer.nsi"
+ls -la "$SETUP"

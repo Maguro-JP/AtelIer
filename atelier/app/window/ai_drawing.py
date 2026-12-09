@@ -309,7 +309,9 @@ class AiDrawingMixin:
         # Select モードは、提案数の枚（直しなら直した枚）を案として並べ、採用する 1 枚を選んでもらう。
         # 提案数は描く枚数とは別の数で、案を並べる回は描く枚数を使わない。ほかの描き方は今までどおり
         self._dismiss_pick()   # 前の回の選ぶ窓が開いたままなら片付ける（どれも採用しなかった扱い）
-        if mode == 0:
+        if base is None and mode == 0 and self._proposals() > 1:
+            base = self._select_canvas_base()
+        if mode == 0 and base is None:
             self.blank_for_new_drawing()   # 全く違う絵は白紙から描く。前の絵に重ねない（前の絵は元に戻すで戻る）
         else:
             self._blank_turn = None   # ラフから・直すはキャンバスの絵を元にする
@@ -338,7 +340,7 @@ class AiDrawingMixin:
         self.thread = QThread()
         size = self.size_pick.currentData()
         if base is not None:
-            size = fit_size(*(proposal_base.size if proposal_base is not None else self.canvas.size_px()))
+            size = fit_size(*base.size)
         self.job = Job(self.job_studio, text, seeds, base=base, strength=self.strength.value() / 100,
                        style=self.ai_panel.style_tags(), regions=regions, reference=self.ai_panel.reference(),
                        ref_scale=self.ai_panel.ref_scale.value() / 100, meta=meta,
