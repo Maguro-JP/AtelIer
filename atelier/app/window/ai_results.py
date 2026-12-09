@@ -322,6 +322,7 @@ class AiResultsMixin:
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
         hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
+        visible_at_stop = None
         try:
             if got.get("image") and self.canvas.layers:
                 # 止めた所までの絵は検品を通っていないので、キャンバスに出さず、工程の絵と同じく隠したレイヤーにだけ置く
@@ -335,7 +336,10 @@ class AiResultsMixin:
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
-                    self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
+                    if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
+                        # The GUI can show partially replayed strokes from
+                        # multiple layers. The worker PNG is a different image.
+                        visible_at_stop = self.canvas.flatten().copy()
                 if not shown and not kept_layers:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
                     # 積まないと、元に戻すの 1 回で前の絵を開く前まで戻り、隠したレイヤーも黙って消えた
@@ -349,7 +353,7 @@ class AiResultsMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
-        self._keep_stopped(got, studio)
+        self._keep_stopped(got, studio, visible=visible_at_stop)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
@@ -373,19 +377,25 @@ class AiResultsMixin:
             return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
-    def _keep_stopped(self, got: dict, studio):
+    def _keep_stopped(self, got: dict, studio, *, visible=None):
         """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
         写しは日付のフォルダに置く（作業の置き場の絵は途中の絵として見分けるので、そこを指す行は作らない）"""
         import shutil
         src = Path(got.get("image") or "")
         out = getattr(studio, "out", None)
-        if not src.is_file() or out is None:
+        if out is None or (visible is None and not src.is_file()):
             return
         try:
             day = Path(out) / time.strftime("%Y-%m-%d")
             day.mkdir(parents=True, exist_ok=True)
-            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-stopped.png"
-            shutil.copyfile(src, dst)
+            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-stopped.png"
+            if visible is None:
+                shutil.copyfile(src, dst)
+            else:
+                from PySide6.QtCore import QIODevice, QSaveFile
+                stream = QSaveFile(str(dst))
+                if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
+                    raise OSError(stream.errorString())
             job = getattr(self, "job", None)
             item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
                                                     "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",

@@ -154,6 +154,68 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertGreater(layer.image.pixelColor(15, 22).alpha(), 0)
         self.assertEqual(layer.image.pixelColor(50, 60).alpha(), 0)
 
+    def _reopen_latest_library_work(self):
+        from PySide6.QtCore import Qt
+        w = self.w
+        path = w.library.items[0]["path"]
+        works = w.library_panel.works
+        item = next(works.item(i) for i in range(works.count()) if works.item(i).data(Qt.UserRole + 1) == path)
+        works.itemDoubleClicked.emit(item)
+        self.qapp.processEvents()
+        self.assertEqual(w.source_path, path)
+        return self.flat().convert("RGB")
+
+    def test_stop_during_atari_indexes_the_visible_result(self):
+        import json
+        from PySide6.QtCore import QThread
+        from atelier.ai.engine import STOP
+        from atelier.paint.stroke_render import render
+
+        w = self.w
+        w.settings.set("result_place", "上のレイヤー")
+        w.pin_action.setChecked(False)
+        w.canvas.new_canvas(W, H)
+        self.send("ラフ画", lines(2, 150), 1)
+        w.thread = QThread(w)
+        self.addCleanup(STOP.clear)
+        w.job_kind = "draw"
+        w.job_studio = w.studio
+        w._worker = None
+        atari = {"tool": "color_pencil", "color": (40, 70, 190), "width": 5.0, "what": "アタリ",
+                 "points": [(12, 22, 1.0), (92, 22, 1.0)]}
+        calc = render([atari], (W, H))
+        calc.info[phases.PHASE_TAG] = {"phase": "アタリ", "layer": "アタリ", "tool": "color_pencil",
+                                      "strokes": [atari], "draw_on_layer": True}
+        w.show_preview(calc)
+        player = w._phase_player
+        for _ in range(5):
+            player._tick()
+        self.assertTrue(player.active())
+        before_stop = self.flat().convert("RGB")
+        self.assertNotEqual(before_stop.tobytes(), calc.convert("RGB").tobytes())
+        keep = self.d / "phase-stop"
+        keep.mkdir()
+        path = keep / "atari.png"
+        calc.save(path)
+        (keep / "progress.json").write_text(json.dumps(
+            {"state": "running", "phase": "アタリ", "no": 2, "total": 2, "need": 9,
+             "images": [str(path)], "names": ["アタリ"], "image": str(path)}), encoding="utf-8")
+        original_count = len(w.library.items)
+        w.studio.last_phase_keep = keep
+        w.stop()
+        visible = self.flat().convert("RGB")
+        self.assertEqual(visible.tobytes(), before_stop.tobytes())
+        self.assertEqual(len(w.library.items), original_count + 1)
+        reopened = self._reopen_latest_library_work()
+        self.assertEqual(reopened.tobytes(), visible.tobytes(), "保存は停止後のキャンバスと同じ絵にする")
+
+    def test_completed_result_reopens_same_image_from_library(self):
+        path = self._ended_with(colored(3), verdict=True)
+        self.w.thread = None
+        self.assertEqual(self.w.library.items[0]["path"], str(path))
+        visible = self.flat().convert("RGB")
+        self.assertEqual(self._reopen_latest_library_work().tobytes(), visible.tobytes())
+
     def test_live_highlight_adds_pigment_to_existing_color_layer(self):
         from atelier.paint.stroke_render import render
 
