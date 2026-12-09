@@ -114,6 +114,12 @@ class ProgressPopup(QFrame):
         self.adjustSize()
         c = self.w.centralWidget()
         g = c.geometry() if c is not None and c.isVisible() else self.w.rect()
+        from atelier.app.settings import PLUS
+        picker = getattr(self.w, "way_pick", None)
+        if picker is not None and picker.currentData() == PLUS and self.w.width() - g.right() >= 170:
+            self.setFixedWidth(min(WIDTH, self.w.width() - g.right() - 2 * MARGIN))
+            self.adjustSize()
+            return QPoint(self.w.width() - self.width() - MARGIN, g.top() + MARGIN)
         self.setFixedWidth(max(120, min(WIDTH, g.width() - 2 * MARGIN)))   # 絵の欄が狭いときは縮める
         self.adjustSize()
         # 絵の欄が低い・狭いときも欄の外（上のツールバーやチャット）にはみ出さないよう、左上の端で止める

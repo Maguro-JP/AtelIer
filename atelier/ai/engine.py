@@ -2319,6 +2319,11 @@ class Studio:
                 say(f"絵の模型: {m.name}（{why}）")
             else:
                 say("おまかせで選べる絵の模型が手元にありません。今の模型で描きます")
+        if self.way == "plus":
+            if base is not None or reference is not None:
+                raise ValueError("Plus は新規の生成下絵から描きます。キャンバス・参考画像からの描画は別の描き方を選んでください")
+            return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume,
+                                     on_base=on_base, plus=True)
         if self.way == "phases" and base is None and reference is None:
             return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base)
         if self.way == "phases":
@@ -2608,6 +2613,9 @@ class Studio:
         """描けるまで、軽い設定・小さい大きさ・別の模型・別の種と段を下げて描く。どの段でも描けなかったときだけ、
         段ごとの理由と次の手を例外にする。前は 1 回落ちただけで「描けませんでした」で止まり、0.5.15 でメモリの見積もりで
         描く前に止めるようにしてからは、それまで描けていた模型と大きさも止まった"""
+        if self.way == "plus":
+            # A rejected or unreadable tracing run must keep its source and seed.
+            return self.draw(text, seed, on_status=on_status, size=size, **kw)
         say = on_status or (lambda msg: None)
         tried, why, mem = [], [], []
         size0 = size or getattr(self.painter, "size", None)
@@ -2737,21 +2745,24 @@ class Studio:
             if hasattr(self.painter, "on_note"):
                 self.painter.on_note, self.painter.partial_dir = say, self.out
             with self._character_settings():
+                options = {"plus": True} if job.get("plus") else {}
                 return self._draw_phases(text, seed, job.get("style", ""), tuple(job["size"]) if job.get("size") else None,
-                                         say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key)
+                                         say, on_preview, job.get("meta"), resume=True, on_base=on_base, pause_key=key, **options)
         finally:
             painter = self.painter
             if painter is not prev:
                 self.painter = prev
                 painter.unload()
 
-    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
+    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None, *, plus=False):
         """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
         渡す言葉は頼みの訳を書かれた順のまま使い、意図の構図と作風だけを足す（学んだ記録で並べ替えない）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
         import time
         from atelier.ai import phases
         from atelier.models.catalog import family as fam, image_model
+        if plus:
+            say("Plus モード · 生成下絵を作成し、AtelIerの道具でなぞります")
         say("工程に分けて描きます（" + " → ".join(phases.NAMES) + "）")
         say("頼みを描く言葉に直しています")
         as_tags = fam(image_model(getattr(self.painter, "model", "")).family).tags
@@ -2777,6 +2788,8 @@ class Studio:
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
+        if plus:
+            job["plus"] = True
         self.last_phase_keep = keep   # 止めたとき、窓が keep/progress.json から止めた所までの絵と崩れを出す
         steps0 = getattr(self.painter, "steps", None)
         try:
@@ -2784,12 +2797,15 @@ class Studio:
                 # 少ないステップで学習した模型は、設定のステップ数を保つ。
                 if image_model(model).steps > 8:
                     self.painter.steps = max(steps0, PRO_QUALITY_STEPS)
-                say(f"Pro の本描画を {self.painter.steps} ステップで行います")
+                if plus:
+                    say(f"Plus の生成下絵を {self.painter.steps} ステップで作ります")
+                else:
+                    say(f"Pro の本描画を {self.painter.steps} ステップで行います")
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True)
+                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model, *(["plus"] if plus else [])), pause_job=job,
+                              resume=resume, on_base=on_base, prefer_quality=True, **({"plus": True} if plus else {}))
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0
@@ -2813,7 +2829,7 @@ class Studio:
         # 前は日付のフォルダに書き、窓がライブラリーに足していて、聞いて再開するたびに途中の絵が溜まった
         interim = bool(got.get("asked"))
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
-                                                   model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
+                                                   model=getattr(self.painter, "model", ""), way="phases", stages=str(keep), **({"drawing_mode": "plus", "generated_underdrawing": True} if plus else {}),
                                                    phases=got["phases"], passed=checked and not left, interim=interim),
                           where=keep if interim else None)
         self._inspect(path, say)

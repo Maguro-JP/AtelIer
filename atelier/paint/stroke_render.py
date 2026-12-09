@@ -243,7 +243,7 @@ class _Ink:
 class Replay:
     """実際に描いた点と筆圧を順に再生する。"""
 
-    def __init__(self, strokes, size, paper, opacity, *, transparent=False):
+    def __init__(self, strokes, size, paper, opacity, *, transparent=False, speed=1.0, lift_frames=3):
         from PySide6.QtCore import QRect
         self.paper = paper
         self.opacity = 1.0 if transparent else opacity
@@ -255,7 +255,8 @@ class Replay:
         self.scale = sw / w, sh / h
         self.ink = _Ink(size)
         # 長い直線も少しずつ進め、曲線と筆圧は render と同じ手順で描く。
-        self.stride = max(3.0, max(w, h) / 180)
+        self.stride = max(3.0, max(w, h) / 180) * speed
+        self.lift_frames = lift_frames
         self.steps = self._steps(strokes)
 
     def _steps(self, strokes):
@@ -265,7 +266,7 @@ class Replay:
                 drawn = True
                 yield tip, distance
             if drawn:
-                for _ in range(3):  # 筆を離す間を 16 ms の 3 コマ見せる
+                for _ in range(self.lift_frames):  # 筆を離すコマを見せる
                     yield None, 0.0
 
     def frame(self):

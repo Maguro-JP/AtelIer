@@ -1,0 +1,126 @@
+"""Plus tracing contract and safeguards."""
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image, ImageDraw
+
+from atelier.ai import phases, plus_trace
+from atelier.app.settings import AI_MODE, PLUS, PRECISE, SELECT, studio_way
+from atelier.bench.phase_bench import NoChecks
+
+
+def sample():
+    im = Image.new("RGB", (240, 280), "#f4ead4")
+    d = ImageDraw.Draw(im)
+    d.ellipse((46, 28, 192, 213), fill="#f4c3a0", outline="#48342c", width=3)
+    d.ellipse((82, 100, 103, 110), fill="#594440")
+    d.ellipse((138, 100, 150, 109), fill="#a76a61")
+    d.arc((110, 142, 126, 151), 0, 175, fill="#ac6565", width=2)
+    d.line([(180, 194), (200, 159), (213, 153), (221, 160), (216, 176), (213, 193)],
+           fill="#57443c", width=2)
+    return im
+
+
+class FixturePainter:
+    def __init__(self, image):
+        self.image = image
+        self.calls = []
+
+    def paint(self, prompt, seed, **kwargs):
+        self.calls.append((prompt, seed))
+        return self.image.copy()
+
+    def refine(self, *args, **kwargs):
+        self.calls.append("refine")
+        raise AssertionError("unexpected regeneration")
+
+
+class PlusTest(unittest.TestCase):
+    def test_four_mode_dispatch(self):
+        self.assertEqual([studio_way(mode, "") for mode in (AI_MODE, SELECT, PRECISE, PLUS)],
+                         ["auto", "auto", "phases", "plus"])
+
+    def test_clean_keeps_small_eye_mouth_and_hand_features(self):
+        reference = sample()
+        paths = plus_trace.contours(reference)
+        from atelier.paint.stroke_render import render
+
+        for phase, tool in (("ink", "pen"), ("clean", "gpen")):
+            ink = plus_trace.strokes(reference, paths, phase, tool)
+            self.assertTrue(all(stroke["tool"] == tool for stroke in ink))
+            im = render(ink, reference.size).convert("L")
+            for box in ((78, 97, 107, 115), (134, 97, 154, 113), (106, 142, 130, 156), (198, 148, 224, 180)):
+                self.assertLess(im.crop(box).getextrema()[0], 175, (phase, box))
+
+    def test_cleanup_retraces_existing_brush_centres(self):
+        from atelier.paint.stroke_render import render
+
+        ink = Image.new("RGB", (100, 100), "white")
+        ImageDraw.Draw(ink).line((15, 50, 85, 50), fill="black", width=9)
+        old = render(plus_trace.strokes(ink, plus_trace.contours(ink), "clean", "gpen"), ink.size)
+        paths = plus_trace.contours(ink, ink=True)
+        clean = render(plus_trace.strokes(ink, paths, "clean", "gpen"), ink.size)
+        self.assertGreater(old.getpixel((50, 50))[0], 220)
+        self.assertLess(clean.getpixel((50, 50))[0], 150)
+        self.assertGreater(clean.getpixel((50, 45))[0], 220)
+        self.assertGreater(clean.getpixel((50, 55))[0], 220)
+
+    def test_early_count_checks_block_mismatch_and_record_unverified(self):
+        from unittest.mock import patch
+
+        prompt = "still life, one blue teapot and one green pear"
+        self.assertEqual(plus_trace.requested_counts(prompt), [("blue teapot", 1), ("green pear", 1)])
+        painter = FixturePainter(sample())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                plus_trace, "object_counts", return_value={"blue teapot": 2}):
+            keep = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "blue teapot"):
+                phases.draw(painter, prompt, 19, painter.image.size, keep,
+                            checks=NoChecks, prefer_quality=True, plus=True, thinker_model=None)
+            import json
+
+            record = json.loads((keep / "plus-source.json").read_text())
+            self.assertEqual(record["object_counts"], {"blue teapot": 2})
+            self.assertTrue(any("green pear" in value for value in record["unverified"]))
+            self.assertFalse(list(keep.glob("*下塗り*")))
+
+    def test_source_missing_blocks_color_and_keeps_record(self):
+        class Missing(NoChecks):
+            @staticmethod
+            def request(_image, _prompt):
+                return {"readable": True, "missing": ["pear"], "people": [], "body": []}
+
+        painter = FixturePainter(sample())
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "pear"):
+            keep = Path(tmp)
+            try:
+                phases.draw(painter, "blue teapot, green pear", 19, painter.image.size, keep,
+                            checks=Missing, prefer_quality=True, plus=True, thinker_model=None)
+            finally:
+                self.assertIn("pear", (keep / "plus-source.json").read_text())
+                self.assertFalse(list(keep.glob("*下塗り*")))
+                self.assertEqual(len(painter.calls), 1)
+
+    def test_pose_reports_wrong_side_and_unreadable(self):
+        self.assertEqual(plus_trace.raised_side("右手を上げる"), "right")
+        self.assertEqual(plus_trace.raised_side("raise the left hand"), "left")
+        self.assertEqual(plus_trace.pose_result("right", {"right_wrist": (10, 31), "right_shoulder": (15, 20),
+                                                        "left_wrist": (30, 0)}), "mismatch")
+        self.assertEqual(plus_trace.pose_result("right", {}), "unverified")
+
+    def test_trace_records_one_foundation_and_five_brush_phases(self):
+        painter = FixturePainter(sample())
+        previews = []
+        with tempfile.TemporaryDirectory() as tmp:
+            got = phases.draw(painter, "portrait", 19, painter.image.size, Path(tmp),
+                              checks=NoChecks, plus=True, prefer_quality=True, only_draw=True,
+                              on_preview=previews.append, thinker_model=None)
+        self.assertEqual(painter.calls, [("portrait", 19)])
+        self.assertTrue(got["generated_underdrawing"])
+        self.assertFalse(got["complete"])
+        tags = {im.info[phases.PHASE_TAG]["phase"]: im.info[phases.PHASE_TAG] for im in previews}
+        for label, tool in (("ラフ画", "pencil"), ("アタリ", "color_pencil"), ("線画", "pen"), ("清書", "gpen")):
+            self.assertEqual(tags[label]["tool"], tool)
+            self.assertTrue(tags[label]["strokes"])
+        self.assertTrue(tags["下塗り"]["draw_on_layer"])

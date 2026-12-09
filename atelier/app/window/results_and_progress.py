@@ -208,7 +208,10 @@ class ResultsAndProgressMixin:
                     layer.visible = True
                 if strokes:
                     from atelier.paint.stroke_render import Replay
-                    replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct)
+                    options = {}
+                    if tag.get("generated_underdrawing"):
+                        options = {"speed": 2.5 if kind in pro.PENCIL_KINDS else 1.6, "lift_frames": 1}
+                    replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct, **options)
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
