@@ -6,7 +6,7 @@ from PIL import Image, ImageDraw
 from PySide6.QtTest import QTest
 
 from atelier.ai.finishers import KEY
-from atelier.ai.plus_pipeline import Inspection
+from atelier.ai.plus_pipeline import Defect, Inspection
 from atelier.app.settings import PLUS
 from atelier.app.window.image_convert import qimage_to_pil
 from tests.test_proposals import Flow, choose
@@ -50,6 +50,38 @@ class PlusWindowTest(Flow):
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
+
+    def _draw_review(self, review):
+        guide = Image.new("RGB", (160, 224), "ivory")
+        ImageDraw.Draw(guide).rounded_rectangle((32, 48, 125, 173), 18, fill="#346c72")
+        self.painter.paint = lambda *a, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("160x224 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count()-1)
+        choose(self.w, PLUS)
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=review):
+            self.draw("still life")
+        self.assertEqual(len(self.w.batch), 1)
+        with Image.open(self.w.batch[0]) as im:
+            meta = json.loads(im.info[KEY])
+            self.assertFalse(meta["passed"])
+            self.assertFalse(meta["interim"])
+            return meta
+
+    def test_saved_plus_unavailable_review_is_not_a_defect_or_incomplete(self):
+        note = "指示と生成結果を照合する検品が使えません"
+        meta = self._draw_review(Inspection(unknown=(note,)))
+        self.assertEqual(meta["plus_review"], {"defects": [], "unknown": [note]})
+        self.assertTrue(any("保存しました（品質は未確認）" in msg for msg in self.said), self.said)
+        self.assertFalse(any("未完成です" in msg or "残った崩れ: " + note in msg for msg in self.said), self.said)
+
+    def test_saved_plus_reports_actual_defect_separately_from_unknown(self):
+        found, unread = "指示の赤いリンゴがありません", "色の判定は未確認"
+        meta = self._draw_review(Inspection(defects=(Defect("missing", found),), unknown=(unread,)))
+        self.assertEqual(meta["plus_review"], {"defects": [found], "unknown": [unread]})
+        status = next(msg for msg in self.said if "保存しました（崩れあり）" in msg)
+        self.assertIn("残った崩れ: " + found, status)
+        self.assertIn("確認できなかったこと: " + unread, status)
 
     def test_unchanged_corrected_ink_still_replays(self):
         """A local edit outside the ink cannot turn the second pass into a still."""

@@ -638,9 +638,11 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         stage(name,frame,**facts)
     if initial.tobytes()!=out.tobytes():
         replay(out,revised=True)
-    notes=[d.note for d in review.defects]+list(review.unknown)
-    if not notes:
-        notes=["仕上がりの目視確認は未実施"]
+    defects = [d.note for d in review.defects]
+    unknown = list(review.unknown)
+    if not defects and not unknown:
+        unknown = ["仕上がりの目視確認は未実施"]
+    notes = defects + unknown
     if trace_marks:
         # Geometry from image measurements may use NumPy scalar coordinates.
         # Convert numeric scalars, not strings, so replay can read the vectors.
@@ -654,5 +656,6 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
     # The canvas uses the same brush reveal as Pro. The target pixels belong
     # to the checked/retouched generated guide (not a from-scratch painting).
     stage("下絵なぞり・塗り",out,source="generated_guide",display_layer="塗り",tool="brush",keep_ink=False)
-    stage("仕上がりの確認",out,left=notes,background_review_s=round(review_seconds,3))
-    return {"image":out,"phases":rows,"left":notes,"complete":False}
+    stage("仕上がりの確認",out,left=defects,unknown=unknown,background_review_s=round(review_seconds,3))
+    return {"image":out,"phases":rows,"left":notes,"complete":False,
+            "review":{"defects":defects,"unknown":unknown}}

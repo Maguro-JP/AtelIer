@@ -2797,7 +2797,8 @@ class Studio:
         self.last_passed=False # Never claim structural or artistic review merely from local checks.
         path=self._save(got["image"],seed,dict(meta or {},text=text,prompt=prompt,seed=seed,style=style,
                         model=getattr(self.painter,"model",""),way="plus",drawing_route="plus",
-                        stages=str(keep),phases=got["phases"],passed=False,interim=False))
+                        stages=str(keep),phases=got["phases"],passed=False,interim=False,
+                        plus_review=got.get("review")))
         return prompt,path
 
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
