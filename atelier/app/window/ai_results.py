@@ -491,7 +491,8 @@ class AiResultsMixin:
         self._pick_paths, self._pick_prompts = [], {}
         mode = self.mode.currentIndex()
         self._pick_ctx = dict(fix=fix, mode=mode, only=getattr(self, "_fix_only", 0), text=text,
-                              size=tuple(self.size_pick.currentData()) if mode == 0 else None)
+                              size=tuple(self.size_pick.currentData()) if mode == 0 else None,
+                              document=self.canvas.document_epoch)
         box = ProposalDialog(total, fix=fix, parent=self, on_preview=self._pick_preview)
         box.setObjectName("proposalBox")
         box.chosen.connect(self._on_pick)
@@ -523,6 +524,8 @@ class AiResultsMixin:
             self._halt("別の絵を開いたので直しを止めました")
         self._close_pick()
         self._drop_fix_cands()
+        if getattr(self, "_fix_only", 0):
+            self._end_fix_only()
 
     def _dismiss_pick(self):
         """選ぶ窓を開いたまま次の作業を始めたとき。どれも採用しなかった扱いで片付ける（描いた案は履歴に残っている）。
@@ -615,6 +618,8 @@ class AiResultsMixin:
             return
 
         def again():
+            if fix and ctx["document"] != self.canvas.document_epoch:
+                return
             self.mode.setCurrentIndex(ctx["mode"])   # ラフから描いた回は終わると「新規」に戻るので、同じ描き方に戻してから描く
             if fix and only and only <= len(self.canvas.redpen.marks):
                 self._begin_fix_only(only)

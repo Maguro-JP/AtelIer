@@ -387,6 +387,57 @@ class ProposalsTest(Flow):
         self.assertEqual(self.paints(), [100, 101, 100, 101, 102])
         self.assertEqual(self.asked, [(1, False), (3, False)])
 
+    def _start_pending_corrections(self):
+        self.w.proposal_spin.setValue(2)
+        self.draw()
+        self.pick(ADOPT, 0)
+        self.mark()
+        QTest.mouseClick(self.w.button, Qt.LeftButton)
+        self.until(lambda: self.box() is not None and self.box().fix)
+
+    def test_open_image_discards_previous_redpen_proposals(self):
+        from PIL import Image
+
+        self._start_pending_corrections()
+        self.settle()
+        self.assertGreater(self.box().ready(), 0)
+        other = self.d / "unrelated.png"
+        Image.new("RGB", self.w.canvas.size_px(), (223, 190, 170)).save(other)
+        self.w.open_path(str(other))
+        if self.box() is not None:
+            self.pick(ADOPT, 0)
+        self.assertEqual(self.color(), (223, 190, 170))
+        self.assertEqual(len(self.w.canvas.layers), 2)
+        self.assertIsNone(self.box())
+
+    def test_new_canvas_cancels_inflight_redpen_proposals(self):
+        self._start_pending_corrections()
+        self.assertIsNotNone(self.w.thread)
+        self.w.new_blank(*self.w.canvas.size_px())
+        self.settle()
+        self.assertIsNone(self.box())
+        self.assertEqual(self.color(), (255, 255, 255))
+        self.assertEqual(len(self.w.canvas.layers), 2)
+
+    def test_queued_redpen_retry_stays_with_its_source_document(self):
+        self._start_pending_corrections()
+        self.settle()
+        self.assertIsNotNone(self.box())
+        self.w._on_pick(REDO, None)
+        self.w.new_blank(*self.w.canvas.size_px())
+        self.settle()
+        self.assertIsNone(self.box())
+        self.assertEqual(self.color(), (255, 255, 255))
+
+    def test_whole_document_undo_discards_repair_candidates(self):
+        self._start_pending_corrections()
+        self.settle()
+        self.assertIsNotNone(self.box())
+        self.w.tool_actions["pen"].trigger()
+        self.w.canvas.undo()
+        self.settle()
+        self.assertIsNone(self.box())
+
     def test_redpen_fix_offers_proposals(self):
         """採用した絵に赤ペンで指示すると、直しも 3 案を並べる（直せた物から足す。大きさは変えない）。
         採用した 1 つだけがレイヤーになり、印は消え、ほかの案は残らない"""
