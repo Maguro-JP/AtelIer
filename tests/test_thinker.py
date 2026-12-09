@@ -164,14 +164,17 @@ class PhasesRecordTest(unittest.TestCase):
         """Pro モードで直しが入っても、頼みの言葉（request_words）は渡した頼みのままで、補完は別の欄に残る"""
         import json
         from tempfile import TemporaryDirectory
+        from unittest import mock
         from tests import test_phases as tp
         prompt = "1girl, solo, classroom, sunset"
         with TemporaryDirectory() as d:
             try:
                 # 土台は構図の読める絵にする。真っ白な絵（FakePainter）はラフ画で読み取れる
                 # 構図が無く、ラフ画の工程が理由を示して止まる（ごまかさず止まるのが今の作り）
-                tp.phases.draw(tp.Painter(), prompt, 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
-                               thinker_model=None)
+                # THUMB_SHAPE を切るのは同クラスの _sent と同じ（ラフ画で手の崩れを使い切ると囲みの直しに届かない）
+                with mock.patch.object(tp.phases, "THUMB_SHAPE", False):
+                    tp.phases.draw(tp.Painter(), prompt, 1, (64, 96), Path(d), checks=tp.hand_only_checks(),
+                                   thinker_model=None)
             except Exception as e:   # 偽の部品の形が変わったときは、この試験を飛ばさず落とす
                 raise AssertionError(e)
             rec = json.loads((Path(d) / "phases.json").read_text(encoding="utf-8"))
