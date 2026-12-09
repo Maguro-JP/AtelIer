@@ -1,0 +1,50 @@
+name: Publish verified Plus prerelease
+on:
+  push:
+    branches: [ops/publish-plus-0.1.153]
+    paths: [.github/workflows/publish-plus-0.1.153.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BUILD_RUN: "48295525464"
+      SOURCE_SHA: 86cde76def377db13ab769bd6e10f4940e70abc1
+      RELEASE_TAG: v0.1.153
+    steps:
+      - name: Verify source, installer tests and prerelease draft
+        run: |
+          set -euo pipefail
+          gh run watch "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --interval 30
+          gh run view "$BUILD_RUN" -R "$GITHUB_REPOSITORY" --json headSha,headBranch,status,jobs |
+            jq -e --arg sha "$SOURCE_SHA" '
+              .headSha == $sha and .headBranch == "release/plus-0.1.153" and .status == "completed" and
+              ([.jobs[] | select(.conclusion == "success") | .name] as $passed |
+                all(["build", "apk", "windows", "windows-gui (fresh)", "windows-gui (upgrade)"][];
+                    . as $required | $passed | index($required) != null))
+            '
+          gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,targetCommitish |
+            jq -e --arg sha "$SOURCE_SHA" '.isDraft and .isPrerelease and .targetCommitish == $sha'
+      - uses: actions/download-artifact@v4
+        with:
+          name: setup
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+          path: dist
+          run-id: ${{ env.BUILD_RUN }}
+          github-token: ${{ github.token }}
+      - name: Publish verified Windows and Android files
+        run: |
+          set -euo pipefail
+          test -s dist/AtelIer-Setup.exe
+          test -s dist/AtelIer-Remote-0.1.153.apk
+          gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" dist/AtelIer-Setup.exe dist/AtelIer-Remote-0.1.153.apk
+          gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
