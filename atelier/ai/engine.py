@@ -2873,7 +2873,9 @@ class Studio:
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         # 聞いて止まった回の絵は途中の絵。ライブラリーと履歴に入れる最後の絵ではないので、その回の作業の置き場（keep）にだけ置く。
         # 前は日付のフォルダに書き、窓がライブラリーに足していて、聞いて再開するたびに途中の絵が溜まった
-        interim = bool(got.get("asked"))
+        # A terminal QC question comes after all drawing stages. Keep the
+        # visible, incomplete result in the library independently of its checkpoint.
+        interim = bool(self.last_asked and not self.last_asked.get("terminal_review"))
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
                                                    model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
                                                    phases=got["phases"], passed=self.last_passed, interim=interim),

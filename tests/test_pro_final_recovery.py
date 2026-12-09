@@ -75,15 +75,23 @@ class ProFinalRecoveryTest(TestCase):
                 received.append((key, answer))
                 return True
 
+            def say(self, _message):
+                pass
+
+            def offer_paused(self):
+                pass
+
         panel = ReviewPanel()
-        ask = {"phase": "仕上げ", "key": "pending", "retry_from": "清書",
+        ask = {"phase": "仕上げ", "key": "pending", "retry_from": "清書", "terminal_review": True,
                "choices": ["前の工程からやり直す", "未完成のまま保存"], "left": ["線の途切れ"]}
         dialog = panel.offer_phase_ways(ask)
         buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
         self.assertEqual(set(buttons), set(ask["choices"]))
         buttons["前の工程からやり直す"].click()
-        buttons["未完成のまま保存"].click()
-        self.assertEqual(received, [("pending", phases.RETRY_FINAL), ("pending", phases.GO_ON)])
+        with patch.object(pause_keep, "clear") as clear:
+            buttons["未完成のまま保存"].click()
+        clear.assert_called_once_with("pending")
+        self.assertEqual(received, [("pending", phases.RETRY_FINAL)])
         dialog.close()
         panel.close()
         app.processEvents()

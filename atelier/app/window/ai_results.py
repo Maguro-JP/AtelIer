@@ -211,6 +211,17 @@ class AiResultsMixin:
             if not ok or not add.strip():
                 return False
             answer = ("words", add.strip())
+        elif name == "未完成のまま保存" and ask.get("terminal_review") and k:
+            # on_one already saved the terminal draft. End the continuation
+            # directly instead of reopening, repainting and adding it twice.
+            from atelier.files import pause_keep
+            pause_keep.clear(k)
+            if box is not None:
+                box.close()
+                self._phase_ways = None
+            self.say("未完成の絵を保持し、この作業の再開を終了しました")
+            self.offer_paused()
+            return True
         elif name == "前の工程からやり直す":
             from atelier.ai.phases import RETRY_FINAL
             answer = RETRY_FINAL
@@ -262,7 +273,11 @@ class AiResultsMixin:
     def _phases_asked(self) -> bool:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
         studio = getattr(self, "job_studio", None) or self.studio
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(getattr(studio, "last_asked", None))
+        ask = getattr(studio, "last_asked", None)
+        # A terminal review must still place the unfinished image in the
+        # normal canvas, history, library and single-undo path.
+        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(
+            ask and not ask.get("terminal_review"))
 
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
