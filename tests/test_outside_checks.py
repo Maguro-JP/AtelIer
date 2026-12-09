@@ -57,6 +57,32 @@ class Fingers(unittest.TestCase):
         self.assertEqual(r["count"], 4, r)
         self.assertEqual(r["ghost"], 1, r)
 
+    def test_local_ghost_tool_keeps_real_fingers(self):
+        from atelier.ai.hand_tools import restore_ghost_gaps
+
+        a, lm = hand([120, 200, 250, 300], [34] * 4, ghost=(160, 20))
+        paths = []
+        before = hands.count_fingers(a, lm, np.array(SKIN, float), ghost_paths=paths)
+        self.assertEqual(before["ghost"], 1)
+        src = Image.fromarray(a.astype(np.uint8))
+        repaired, mask = restore_ghost_gaps(src, src.size, (0, 0, *src.size), 0, paths)
+        rgb = np.asarray(repaired, dtype=float)
+        after = hands.count_fingers(rgb, lm, np.array(SKIN, float))
+        self.assertEqual((after["count"], after["ghost"]), (4, 0))
+        changed = np.any(rgb != a, axis=-1)
+        self.assertTrue(changed.any())
+        self.assertFalse(changed[:, :150].any())
+        self.assertFalse(changed[:, 171:].any())
+        self.assertFalse((changed & ~(np.asarray(mask) > 0)).any())
+
+    def test_local_ghost_tool_does_not_paint_without_evidence(self):
+        from atelier.ai.hand_tools import restore_ghost_gaps
+
+        src = Image.new("RGB", (100, 100), SKIN)
+        repaired, mask = restore_ghost_gaps(src, src.size, (0, 0, *src.size), 0, [])
+        self.assertIs(repaired, src)
+        self.assertIsNone(mask)
+
     def test_wide_gap_without_ghost(self):
         a, lm = hand([120, 200, 250, 300], [34] * 4)
         r = hands.count_fingers(a, lm, np.array(SKIN, float))
