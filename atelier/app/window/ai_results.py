@@ -179,7 +179,9 @@ class AiResultsMixin:
         tips = {"赤ペンで囲んで直す": "直したい所を赤ペンで囲み、指示の欄の「確定」を押すと、囲んだ中だけを直して続きから進めます",
                 "言葉を足して直す": "足す言葉を書くと、訳して模型に渡し、この工程の崩れの所を直して続けます",
                 "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
-                "このまま進む": "残った崩れを記録に残して、次の工程へ進みます"}
+                "このまま進む": "残った崩れを記録に残して、次の工程へ進みます",
+                "前の工程からやり直す": "採用済みの絵を使い「" + str(ask.get("retry_from", "")) + "」からやり直します",
+                "未完成のまま保存": "崩れを残したまま未完成として保存し、今回の再開を終了します"}
         for name in ask.get("choices") or list(tips):
             b = QPushButton(name, box)
             b.setObjectName("phaseWay")
@@ -209,6 +211,20 @@ class AiResultsMixin:
             if not ok or not add.strip():
                 return False
             answer = ("words", add.strip())
+        elif name == "未完成のまま保存" and ask.get("terminal_review") and k:
+            # on_one already saved the terminal draft. End the continuation
+            # directly instead of reopening, repainting and adding it twice.
+            from atelier.files import pause_keep
+            pause_keep.clear(k)
+            if box is not None:
+                box.close()
+                self._phase_ways = None
+            self.say("未完成の絵を保持し、この作業の再開を終了しました")
+            self.offer_paused()
+            return True
+        elif name == "前の工程からやり直す":
+            from atelier.ai.phases import RETRY_FINAL
+            answer = RETRY_FINAL
         elif name == "構図から描き直す":
             from atelier.ai.phases import RESTART
             answer = RESTART
@@ -257,7 +273,11 @@ class AiResultsMixin:
     def _phases_asked(self) -> bool:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
         studio = getattr(self, "job_studio", None) or self.studio
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(getattr(studio, "last_asked", None))
+        ask = getattr(studio, "last_asked", None)
+        # A terminal review must still place the unfinished image in the
+        # normal canvas, history, library and single-undo path.
+        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(
+            ask and not ask.get("terminal_review"))
 
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
@@ -858,7 +878,7 @@ class AiResultsMixin:
             self.say((result if unverified else "未完成です。残った崩れ: " + "、".join(bad[:5])) + how)
             if ask.get("key"):
                 way = self.settings.get("phase_way")
-                if way == "毎回聞く":
+                if way == "毎回聞く" or ask.get("terminal_review"):
                     self.offer_phase_ways(ask)
                 else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
                     self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
