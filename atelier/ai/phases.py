@@ -920,6 +920,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
+    from atelier.ai import finish_recipes
+    recipe_words = f"{original_request or ''}, {prompt}"
+    profile, recipe = finish_recipes.select(recipe_words, line_only=line_art) if prefer_quality else ("neutral", ())
+    custom_finish = profile in ("oil", "watercolor", "gouache", "cel") and not line_art
+    # These operations are real plan steps so Stop/resume and replanning use
+    # the same cursor. Final QC already has its own stage after these passes.
+    extra_by_phase = {9: [(op.key, op.label) for op in recipe if op.key not in ("review", "garment")]} if custom_finish else {}
+    reserve_paper = custom_finish and any(op.key == "reserve" for op in recipe)
     w, h = (size or (832, 1216))
     n = len(phase_info)
     st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
@@ -2872,7 +2880,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         say(f"一時停止した工程 {j}/{nn}「{plan.label(plan.current())}」から続けます")
     else:
         saved = None
-        plan = Plan.initial(names, draws, HIDDEN, items_by_phase=items_by_phase)
+        plan = Plan.initial(names, draws, HIDDEN, items_by_phase=items_by_phase, extra_by_phase=extra_by_phase)
         final, history, entry, visits = {}, [], {}, [0] * n
         backs, total, fixes = 0, 0, 0
         tries: dict = {}          # (工程, 項目) ごとの、直しの強さの段（手を替えた回数）
@@ -3763,7 +3771,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 visits[i] += 1
                 backs += 1
                 old = plan.need()
-                plan.restart(i, draws, items_by_phase)
+                plan.restart(i, draws, items_by_phase, extra_by_phase)
                 grew(old)
                 return True
             if failed:
@@ -3867,7 +3875,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         old = plan.need()
         # 積み直しも初めの計画と同じ項目の差し替えで並べる。渡さないと、線画の頼みの「線の仕上げ」に色の項目が並び、
         # 測る台（only_draw）の描き直しに確かめる工程が戻った
-        plan.restart(target, draws, items_by_phase)
+        plan.restart(target, draws, items_by_phase, extra_by_phase)
         grew(old)
         return True
 
@@ -3988,6 +3996,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         remaining[no_image] = [f"「{names[i]}」で描画結果を保存できませんでした"]
                     else:
                         remaining.pop(no_image, None)
+                elif kind == "finish":
+                    op = finish_recipes.OPS[s["operation"]]
+                    before, ref = st["image"], (st.get("base") or {}).get("image")
+                    details = row["numbers"].setdefault("仕上げ手法", {"style": profile, "passes": []})
+                    record = {"operation": op.key, "brush": op.tool}
+                    if op.key == "reserve":
+                        s["status"] = "done"
+                        record["status"] = "保護"
+                    elif before is not None and ref is not None:
+                        candidate, strokes, reason = finish_recipes.render_pass(op, before, ref, reserve=reserve_paper)
+                        out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
+                        if strokes and out is not before and out.tobytes() != before.tobytes():
+                            st["image"] = out
+                            s["status"] = "done"
+                            s["image"] = save_img(out, i, op.label)
+                            row.update({"image": s["image"], "changed": True})
+                            record.update(status="描画", strokes=len(strokes))
+                        else:
+                            s["status"] = "unchanged"
+                            record.update(status="見送り", reason=reason or "検品で採用されなかった")
+                    else:
+                        s["status"] = "unchanged"
+                        record.update(status="未描画", reason="描画または参照がない")
+                    details["passes"].append(record)
                 elif kind in ("check", "recheck"):
                     res = measure(i, fresh=(kind == "recheck"))
                     got_flaws = list(res["by_item"].get(item, []))
@@ -4586,7 +4618,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         visits[1] += 1
                         tries.clear()
                         old = plan.need()
-                        plan.restart(1, draws, items_by_phase)
+                        plan.restart(1, draws, items_by_phase, extra_by_phase)
                         grew(old)
                     elif akind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
                         add = str(ans[1]).strip()

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from atelier.ai.phase_items import PHASE_ITEMS
 
-KIND_WORDS = {"draw": "描く", "check": "確かめる", "mend": "直す", "recheck": "確かめ直す", "ask": "聞く"}
+KIND_WORDS = {"draw": "描く", "check": "確かめる", "mend": "直す", "recheck": "確かめ直す", "ask": "聞く", "finish": "仕上げ"}
 SEP = "／"   # 工程の名前と工程の中身の区切り（工程の名前に空白を含めてもよいように、空白では区切らない）
 
 
@@ -25,10 +25,10 @@ def step(kind: str, phase: int, item: str = "", **more) -> dict:
     return {"kind": kind, "phase": phase, "item": item, "status": "todo", **more}
 
 
-def phase_steps(phase: int, draws: bool, items=None) -> list[dict]:
+def phase_steps(phase: int, draws: bool, items=None, extra=None) -> list[dict]:
     """1 つの工程の初めの並び。描く工程（描く工程だけ）と、確かめる項目ごとの確かめる工程"""
     out = [step("draw", phase)] if draws else []
-    return out + [step("check", phase, it) for it in (items if items is not None else PHASE_ITEMS[phase])]
+    return out + [step("finish", phase, label, operation=key) for key, label in (extra or ())] + [step("check", phase, it) for it in (items if items is not None else PHASE_ITEMS[phase])]
 
 
 class Plan:
@@ -41,11 +41,11 @@ class Plan:
         self.pos = pos
 
     @classmethod
-    def initial(cls, names, draws, hidden=(), start: int = 0, items_by_phase=None):
+    def initial(cls, names, draws, hidden=(), start: int = 0, items_by_phase=None, extra_by_phase=None):
         """draws(phase) は、その工程が描くか。items_by_phase は工程ごとの確かめる項目の差し替え（線画の頼みの線の仕上げなど）"""
         p = cls(names, hidden)
         for i in range(start, len(names)):
-            p.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i))
+            p.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i), (extra_by_phase or {}).get(i))
         return p
 
     # 位置
@@ -130,7 +130,7 @@ class Plan:
                 last = k
         return last
 
-    def restart(self, phase: int, draws, items_by_phase=None):
+    def restart(self, phase: int, draws, items_by_phase=None, extra_by_phase=None):
         """今の工程のあとの残りを捨て、phase の工程から先を初めの並びで積み直す（利用者が選んだ描き直しと、
         アタリで直りきらない形・数の崩れの描き直し）。items_by_phase は initial と同じ差し替え（線画の頼みの線の仕上げなど）"""
         for s in self.steps[self.pos + 1:]:
@@ -139,7 +139,7 @@ class Plan:
         dropped = self.steps[self.pos + 1:]
         self.steps = kept
         for i in range(phase, len(self.names)):
-            self.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i))
+            self.steps += phase_steps(i, draws(i), (items_by_phase or {}).get(i), (extra_by_phase or {}).get(i))
         return dropped
 
     def rows(self) -> list[dict]:
