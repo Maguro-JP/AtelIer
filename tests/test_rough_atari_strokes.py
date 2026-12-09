@@ -7,8 +7,8 @@
 - ラフ画は鉛筆のストロークの並び（大きい形から、ゆるく重ねた長い線。顔の中や細部は描かない。主役の枠から外へ出ない）で、
   土台に細部を描き足してもストロークが変わらない（なぞり書きでない）こと
 - アタリは 1 色の色鉛筆のストロークの並び（骨組みの線とパースの線。どれもつながった線）で、消失点を測れないときは
-  人物の上を横切る線を引かず、足元の周りだけに短く引いて仮に置いたと残すこと
-- 体の点が読めないときは人物の骨組みを描かず、主役の塊と箱と軸だけを描き、読めなかったと残すこと
+  消失点への線を引かず、床の四角も当てはめで置かず、引かなかった訳を残すこと（図形の当てはめはしない）
+- 体の点が読めないときは人物の骨組みを描かず、主役の形（領域そのものの輪郭）と中心の印だけを描き、読めなかったと残すこと
 - 窓へ渡る工程の絵（印 PHASE_TAG）に、その絵を描いたストロークの並び（strokes）が付き、土台の体の点を読む回数が増えないこと
 - 模型が土台を描いている間は「ラフ画を描いています」と言わないこと
 を確かめる。決まりの数字は docs/knowledge/tech/rough-and-atari.md の「機械で確かめる決まり」"""
@@ -388,7 +388,7 @@ class RoughStrokesTest(unittest.TestCase):
 
 
 class AtariStrokesTest(unittest.TestCase):
-    """アタリのストロークの決まり（骨組みとパース、1 色、つながった線、頭身の区切り、仮の消失点は足元だけ）"""
+    """アタリのストロークの決まり（骨組みとパース、1 色、つながった線、頭身の区切り、床の四角は置かない）"""
 
     @classmethod
     def setUpClass(cls):
@@ -398,6 +398,7 @@ class AtariStrokesTest(unittest.TestCase):
         whats = [s["what"] for s in self.strokes]
         for need in ("頭身の区切り", "頭の形", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線",
                      "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸", "右手", "左手", "右足", "左足",
+                     "右肩の印", "左肘の印", "右膝の印", "左足首の印",
                      "地面", "目の高さ"):
             self.assertIn(need, whats, whats)
 
@@ -507,7 +508,7 @@ class AtariStrokesTest(unittest.TestCase):
 class NoPointsTest(unittest.TestCase):
     """体の点が読めないとき（模型が無い、物の頼み）は人物の骨組みを当て推量で描かない"""
 
-    def test_mass_rough_and_box_atari(self):
+    def test_mass_rough_and_subject_shape_atari(self):
         base = doll(STAND)
         frame = body_frame.measure(base, points={})
         self.assertEqual(frame["kind"], "mass")
