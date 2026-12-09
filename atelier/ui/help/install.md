@@ -2,7 +2,7 @@
 
 ## 1. 入れる
 
-1. [Releases](https://github.com/Maguro-JP/AtelIer/releases/latest) から `AtelIer-Setup.exe` を取ります
+1. [Releases](https://github.com/Maguro-JP/AtelIer/releases/latest) から `AtelIer-Setup-<版番号>.exe` を取ります
 2. 開いて、案内に沿って入れます。管理者の権限を求められます
 3. デスクトップかスタートメニューの「AtelIer」を開きます
 
@@ -64,7 +64,7 @@ Python などをほかに入れる必要はありません。アプリは、利�
 ## 4. 更新する
 
 - 「ヘルプ」メニューの「更新を確かめる」で、新しい版があれば取って入れます
-- 新しい `AtelIer-Setup.exe` をそのまま入れても更新できます。描いた絵・模型・設定は残ります
+- 新しい `AtelIer-Setup-<版番号>.exe` をそのまま入れても更新できます。描いた絵・模型・設定は残ります
 
 ## 5. 消す
 
