@@ -574,8 +574,11 @@ def _has_word(low, words) -> bool:
 
 
 def _explicit_scene(prompt):
+    from atelier.ai.scene_still_forms import supports
     from atelier.qc import subject_check
 
+    if supports(prompt):
+        return True
     kind = subject_check.kind(prompt)
     if kind == "background":
         return True
@@ -1247,7 +1250,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
         raw = draw_foundation(s)
         stop()
-        if not only_draw and (THUMB_SHAPE or not prefer_quality):
+        if not only_draw and prefer_quality and THUMB_SHAPE:
             # Read the hidden reference during preparation, not as the rough result.
             memo["rough_reference"] = (raw, st["prompt"], checks.request(raw, st["prompt"]))
         phase_note("描く")
@@ -1268,7 +1271,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if scene:
             from atelier.ai import scene_strokes
 
-            paths, masses, ground_count = scene_strokes.composition(raw)
+            precise = still_forms(raw)
+            paths, masses, ground_count = precise[:3] if precise else scene_strokes.composition(raw)
             scene_list = rough_medium(scene_strokes.pencil(raw, paths, ground_count))
             if not scene_list:
                 raise RuntimeError("ラフ画に描ける構図の境界を測れませんでした")
@@ -1310,7 +1314,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         t_strokes = time.perf_counter()
         if scene:
             rough_pic, rough_list = out, scene_list
-            rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="color_regions",
+            rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="observed_still_life" if memo.get("still_forms") else "color_regions",
                              drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
         elif frame is not None:
             from atelier.ai import rough_strokes
@@ -1491,12 +1495,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 **({"gate_ref": base_img} if base_img is not None else {}),
                 **({"strokes": atari_list} if guides is not None else {})}
 
+    def still_forms(raw):
+        if not prefer_quality:
+            return None
+        from atelier.ai import scene_still_forms
+
+        if not scene_still_forms.supports(st["prompt"]) or min(raw.size) < 192:
+            return None
+        saved = memo.get("still_forms")
+        if saved is None or saved[0] is not raw:
+            result = scene_still_forms.composition(raw, st["prompt"])
+            if result is None:
+                raise RuntimeError("ラフ画: 参照からマグの縁・取っ手・リンゴを区別できないため止めました")
+            memo["still_forms"] = (raw, result)
+            return result
+        return saved[1]
+
     def draw_scene_atari(rough, words):
         from atelier.ai import scene_strokes
 
         raw = st["base"]["image"]
         layout = memo.get("scene_layout")
-        paths, masses, ground_count = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        precise = still_forms(raw)
+        paths, masses, ground_count = (precise[:3] if precise else
+            layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw))
         strokes, horizon = scene_strokes.guides(raw, paths, masses, ground_count)
         guides = pencil_picture(strokes, raw.size) if strokes else None
         if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
@@ -1719,8 +1741,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             raw = st["base"]["image"]
             layout = memo.get("scene_layout")
             structure, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
-            paths, _, _ = scene_strokes.composition(raw, detail=True)
-            major = len(structure)
+            precise = still_forms(raw)
+            paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
+            major = len(precise[0]) if precise else len(structure)
             if canvas.size != raw.size:
                 sx, sy = canvas.width / raw.width, canvas.height / raw.height
                 paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
