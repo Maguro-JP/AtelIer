@@ -129,6 +129,33 @@ class PlusTest(unittest.TestCase):
                 self.assertFalse(list(keep.glob("*下塗り*")))
                 self.assertEqual(len(painter.calls), 1)
 
+    def test_rejected_paint_does_not_publish_the_generated_source(self):
+        import json
+        from unittest.mock import patch
+        from atelier.ai import scene_strokes
+
+        reference = sample()
+        candidate = Image.new("RGB", reference.size, "#4c91ad")
+        painter = FixturePainter(reference)
+        previews = []
+
+        class DetectLoss(NoChecks):
+            @staticmethod
+            def request(image, prompt):
+                missing = ["pear"] if image.getpixel((0, 0)) == (76, 145, 173) else []
+                return {"readable": True, "missing": missing}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                scene_strokes, "flat_color", return_value=(candidate, 1)):
+            keep = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "下塗り.*pear"):
+                phases.draw(painter, "still life, scenery, pear, no humans", 19, reference.size, keep,
+                            on_preview=previews.append, checks=DetectLoss, plus=True, prefer_quality=True,
+                            thinker_model=None)
+            self.assertEqual(json.loads((keep / "progress.json").read_text())["state"], "blocked")
+            self.assertFalse(any(image.tobytes() == reference.tobytes() for image in previews))
+            self.assertNotIn("下塗り", [image.info[phases.PHASE_TAG]["phase"] for image in previews])
+
     def test_pose_reports_wrong_side_and_unreadable(self):
         self.assertEqual(plus_trace.raised_side("右手を上げる"), "right")
         self.assertEqual(plus_trace.raised_side("raise the left hand"), "left")
@@ -185,6 +212,22 @@ class PlusTest(unittest.TestCase):
                 with Image.open(call.args[0]) as saved:
                     self.assertEqual(saved.tobytes(), expected.tobytes())
                 self.assertTrue(call.args[1]["generated_underdrawing"])
+
+    def test_rough_redo_reuses_the_generated_source(self):
+        painter = FixturePainter(sample())
+        rough_visits = []
+
+        def confirm(_index, name, _image, _row):
+            if name == "ラフ画":
+                rough_visits.append(name)
+                return phases.REDO if len(rough_visits) == 1 else None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            phases.draw(painter, "portrait", 19, painter.image.size, Path(tmp),
+                        checks=NoChecks, plus=True, prefer_quality=True, only_draw=True,
+                        confirm=confirm, thinker_model=None)
+        self.assertEqual(len(rough_visits), 2)
+        self.assertEqual(painter.calls, [("portrait", 19)])
 
     def test_trace_records_one_foundation_and_five_brush_phases(self):
         painter = FixturePainter(sample())

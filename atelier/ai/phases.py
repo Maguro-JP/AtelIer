@@ -1315,9 +1315,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             s = accepted[0]
         t_base = time.perf_counter()   # ラフ画の秒の内訳（土台を描く・測る・目印・ストローク）。1 工程の秒だけでは、どこが遅いかが記録から分からなかった
-        raw = draw_foundation(s)
+        raw = st.get("plus_foundation") if plus else None
+        if raw is None:
+            raw = draw_foundation(s)
         stop()
         if plus:
+            st["plus_foundation"] = raw
             inspect_plus_source(raw)
             paper, strokes = plus_strokes(raw, "rough", "pencil")
             st.update(base_raw=raw, thumb=paper, seed_pick=s)
@@ -3660,6 +3663,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = next((e[1] for e in memo["shape_unsure"] if e[0] is img), [])
         return [f for f in flaws if f in got]
 
+    class PlusDrawingRejected(RuntimeError):
+        pass
+
+    def reject_plus_foundation_fallback(i, flaws):
+        phase = names[i]
+        msg = f"Plus の「{phase}」を採用できません: " + "、".join(flaws)
+        (keep / "plus-guard.json").write_text(
+            json.dumps({"phase": phase, "reason": flaws}, ensure_ascii=False, indent=2), encoding="utf-8")
+        progress("blocked", flaws)
+        raise PlusDrawingRejected(msg)
+
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数はラフ画とアタリで直しきっているので、
         新しく出たのはこの工程が崩した物。その工程の出力を採らずに、工程の入り口の絵で進む（門 admit と同じ考え。止めない・聞かない）。
@@ -3672,7 +3686,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if ent is None or cur is None or cur is ent or cur.size != ent.size:
             return
         ref = ent
-        if pt.line_like(ent) and not pt.line_like(cur):
+        if (plus and names[i] == "下塗り") or (pt.line_like(ent) and not pt.line_like(cur)):
             ref = (st.get("base") or {}).get("image")
             if ref is None or ref.size != cur.size:
                 return
@@ -3715,6 +3729,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     "工程の出力は採り、残った崩れとして数えます")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
+        if plus and ref is not ent:
+            reject_plus_foundation_fallback(i, new)
+
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、この工程の出力を採らず、前の絵で進みます")
         st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
         row["shape_back"] = new
@@ -3756,6 +3773,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
+        if plus and ref is (st.get("base") or {}).get("image"):
+            reject_plus_foundation_fallback(i, [f"清書の線が消えています（{before_k:.0%} → {after_k:.0%}）"])
+
         say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、この工程の出力を採らず、前の絵で進みます")
         st["image"] = ref   # 門と同じ: この工程が崩した出力を採らず、入り口の絵（下塗りは土台）へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
@@ -3895,7 +3915,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         close_rows(target)
         # アタリ自身の描き直しは、直し済みの現在の絵を土台にして差分だけを出す。
         atari = {key: st.get(key) for key in ("image", "base", "atari_mended")} if i == target == 2 else {}
-        pro_state = {key: st[key] for key in ("prompt", "pro_foundation", "added_during_pro") if key in st} if prefer_quality else {}
+        pro_state = {key: st[key] for key in ("prompt", "pro_foundation", "plus_foundation", "added_during_pro") if key in st} if prefer_quality else {}
         st.clear()
         st.update(entry[target])
         st.update(pro_state)
@@ -3975,6 +3995,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     s["words"] = list(got.get("words", []))
                     if img is not None:
                         st["image"] = img   # 門を通した絵（上の admit。始めの絵と、頼みの柄を入れた絵は比べる相手が無い）
+                        if plus and names[i] == "下塗り":
+                            shape_guard(i, row)
                     row["words"] += s["words"]
                     if i == 1:
                         st.pop("rough_paper", None)
@@ -4637,8 +4659,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         backs += 1
                         row["closed"] = True
                         close_rows(1)
+                        foundation = st.get("plus_foundation") if plus else None
                         st.clear()
                         st.update(entry[1])
+                        if foundation is not None:
+                            st["plus_foundation"] = foundation
                         st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
                         visits[1] += 1
                         tries.clear()
@@ -4680,7 +4705,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             asked["key"] = pause_key
                         break
             except Exception as e:   # noqa: BLE001  止めて捨てずに、この工程に入ったときの計画と土台を残す
-                if not pause_key or isinstance(e, (Stopped, pausekeep.Paused)):
+                if not pause_key or isinstance(e, (Stopped, pausekeep.Paused, PlusDrawingRejected)):
                     raise
                 st.clear()
                 st.update(entry_step)
