@@ -41,6 +41,33 @@ class PlusTest(unittest.TestCase):
         self.assertEqual([studio_way(mode, "") for mode in (AI_MODE, SELECT, PRECISE, PLUS)],
                          ["auto", "auto", "phases", "plus"])
 
+    def test_construction_uses_rough_scene_shape_and_centers(self):
+        reference = Image.new("RGB", (240, 320), "#efdec3")
+        painter = ImageDraw.Draw(reference)
+        painter.ellipse((27, 110, 104, 225), fill="#26759a")
+        painter.ellipse((133, 154, 206, 241), fill="#6a953f")
+        layout = plus_trace.composition(reference)
+        rough = plus_trace.construction_strokes(reference, layout, "rough")
+        atari = plus_trace.construction_strokes(reference, layout, "atari")
+        self.assertTrue(any(stroke["what"] == "塊の中心" for stroke in atari))
+        from atelier.paint.stroke_render import render
+
+        for strokes in (rough, atari):
+            image = render(strokes, reference.size).convert("L")
+            for box in ((20, 100, 113, 233), (126, 145, 212, 249)):
+                self.assertLess(image.crop(box).getextrema()[0], 210)
+
+    def test_plus_paint_can_match_the_saved_pixels(self):
+        from atelier.paint.pro_layers import paint_layer
+
+        below = Image.new("RGB", (2, 2), (245, 245, 245))
+        picture = below.copy()
+        picture.putpixel((1, 1), (244, 246, 245))
+        paint = paint_layer(picture, below, exact=True)
+        self.assertEqual(paint.getpixel((0, 0))[3], 0)
+        self.assertEqual(Image.alpha_composite(below.convert("RGBA"), paint).convert("RGB").tobytes(),
+                         picture.tobytes())
+
     def test_clean_keeps_small_eye_mouth_and_hand_features(self):
         reference = sample()
         paths = plus_trace.contours(reference)

@@ -1236,10 +1236,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import plus_trace
 
         source = raw if traced is None else traced
-        cached = memo.get("plus_paths")
-        if cached is None or cached[0] is not source:
-            cached = memo["plus_paths"] = (source, plus_trace.contours(source, ink=traced is not None))
-        strokes = plus_trace.strokes(source, cached[1], phase, tool)
+        if phase in ("rough", "atari"):
+            if memo.get("plus_layout") is None:
+                memo["plus_layout"] = plus_trace.composition(raw)
+            strokes = plus_trace.construction_strokes(raw, memo["plus_layout"], phase)
+        else:
+            cached = memo.get("plus_paths")
+            if cached is None or cached[0] is not source:
+                cached = memo["plus_paths"] = (source, plus_trace.contours(source, ink=traced is not None))
+            strokes = plus_trace.strokes(source, cached[1], phase, tool)
         if not strokes:
             raise RuntimeError(f"Plus の生成下絵から「{phase}」に描ける線を確認できません")
         image = pencil_picture(strokes, source.size)
@@ -1286,8 +1291,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         raw = st["base"]["image"]
         draft = st["image"]
         cached_ink = st.get("plus_pen")
-        trace = draft if (cleanup and (cached_ink is None or cached_ink.tobytes() != draft.tobytes())
-                          or not cleanup and st.get("atari_mended")) else None
+        trace = draft if cleanup and (cached_ink is None or cached_ink.tobytes() != draft.tobytes()) else None
         image, strokes = plus_strokes(raw, "clean" if cleanup else "ink", tool, traced=trace)
         if not cleanup:
             st["plus_pen"] = image.copy()
@@ -3026,7 +3030,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
                                          **({"generated_underdrawing": True} if plus else {}),
-                                         **({"keep_ink": strong_lines} if lay == "塗り" else {}),
+                                         **({"keep_ink": plus or strong_lines} if lay == "塗り" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_layers.add(lay)
@@ -4749,7 +4753,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got_f = measure_base(st["image"])
         final_sev = None if got_f is None else got_f["severity"]
     comparison_unreadable = base_rec.get("image") is not None and (base_sev is None or final_sev is None)
-    if comparison_unreadable:
+    if comparison_unreadable and not plus:
         say("土台と最後の絵を検品で比較できなかったため、未完成として残します")
     not_better = None
     if base_sev is not None and final_sev is not None and final_sev >= base_sev and (base_sev > 0 or final_sev > 0):
@@ -4788,7 +4792,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     complete = not unresolved
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
-    progress("done" if complete else "asked", unresolved)
+    if plus and not asked and st.get("image") is not None:
+        show_phase(st["image"], n - 1)
+    progress("done" if complete else "review" if plus and not asked else "asked", unresolved)
     out = {"phases": rows, "history": history, "plan": plan.rows(), "left": unresolved, "checked": not comparison_unreadable, "complete": complete,
            "asked": asked, "backs": backs, "total": total, "need": plan.need(), "fixes": fixes,
            "remaining": [f for fl in remaining.values() for f in fl],

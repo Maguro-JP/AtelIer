@@ -2820,9 +2820,9 @@ class Studio:
         self.last_passed = bool(checked and not left and got.get("complete"))
         self.last_left = list(left)
         self.last_asked = got.get("asked")   # 窓が「どこで止めたか・直し方」を出す
-        if got.get("complete"):
+        if not plus and got.get("complete"):
             say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
-        else:   # 最後の工程まで進んだが、囲みの中だけでは直らなかった崩れが残った。「描けました」とは言わず、判断を利用者に渡す
+        elif not plus:   # 最後の工程まで進んだが、囲みの中だけでは直らなかった崩れが残った。「描けました」とは言わず、判断を利用者に渡す
             say(f"最後の工程まで描きました（累計 {got.get('total')} 工程）。囲みの中だけでは直らなかった崩れが残っています: "
                 + "、".join(left[:4]) + "。見て決めてください（赤ペンで囲んで直せます）")
         # 聞いて止まった回の絵は途中の絵。ライブラリーと履歴に入れる最後の絵ではないので、その回の作業の置き場（keep）にだけ置く。

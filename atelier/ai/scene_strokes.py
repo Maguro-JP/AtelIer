@@ -244,7 +244,7 @@ def pencil(image, paths, ground_count):
     return strokes
 
 
-def guides(image, paths, masses, ground_count):
+def guides(image, paths, masses, ground_count, *, short=False):
     """Check major alignments and mark the centers of the separate masses."""
     w, h = image.size
     unit = min(w, h)
@@ -260,10 +260,10 @@ def guides(image, paths, masses, ground_count):
         # Check short stretches at separated locations on those silhouettes.
         xs, ys = zip(*smooth)
         span = max(max(xs) - min(xs), max(ys) - min(ys))
-        if ground_count and span > 0.35 * unit:
+        if short or ground_count and span > 0.35 * unit:
             samples = sh.densify(smooth, max(1, 0.015 * unit))
             radius = max(1, min(len(samples) // 10, 5))
-            for fraction in (0.15, 0.50, 0.85):
+            for fraction in ((0.25, 0.75) if short else (0.15, 0.50, 0.85)):
                 i = round(fraction * (len(samples) - 1))
                 lines.append((samples[max(0, i - radius):i + radius + 1], "面の境のアタリ"))
         else:

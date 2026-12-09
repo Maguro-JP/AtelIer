@@ -42,28 +42,30 @@ def contours(reference, *, ink=False):
     return [path for _, path in paths]
 
 
+def composition(reference):
+    paths, masses, ground = scene_strokes.composition(reference)
+    if not paths:
+        paths = contours(reference)[:8]
+    return paths, masses, ground
+
+
+def construction_strokes(reference, layout, phase):
+    paths, masses, ground = layout
+    if phase == "rough":
+        return scene_strokes.pencil(reference, paths, ground)
+    # Use the same positions as the sketch, with axes for the enclosed masses.
+    return scene_strokes.guides(reference, paths, masses, ground, short=True)[0]
+
+
 def strokes(reference, paths, phase, tool):
     w, h = reference.size
     unit = min(w, h)
-    if phase == "rough":
-        return scene_strokes.pencil(reference, paths[:12], 0)
-    if phase == "atari":
-        guides = []
-        for path in paths[:8]:
-            points = stroke_shapes.densify(path, max(1, unit * 0.008))
-            index = len(points) // 2
-            mark = points[max(0, index - 2):index + 3]
-            if len(set(mark)) > 1:
-                guides.append(stroke_shapes.stroke(tool, (49, 104, 176), max(2, unit * 0.004),
-                                                   mark, "輪郭の位置", w, h, low=0.6, high=0.85))
-        return guides
-
     ink = []
     for path in paths:
         length = sum(math.dist(a, b) for a, b in zip(path, path[1:]))
         width = max(1.25, min(3.6, unit * (0.004 if length > unit * 0.12 else 0.0025)))
         points = scene_strokes._drawing_order(path, closed=path[0] == path[-1])
-        ink.append(stroke_shapes.stroke(tool, (25, 25, 29), width, points, "下絵の線",
+        ink.append(stroke_shapes.stroke(tool, (25, 25, 25), width, points, "下絵の線",
                                         w, h, low=0.69, high=0.98))
     return ink
 

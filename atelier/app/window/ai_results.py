@@ -84,6 +84,13 @@ class AiResultsMixin:
         self._record()
         if interim:
             return
+        player = getattr(self, "_phase_player", None)
+        if getattr(self, "_plus_phase_preview", False) and player is not None and player.active():
+            self._plus_library_pending.append(path)
+        else:
+            self._add_drawn_work(path)
+
+    def _add_drawn_work(self, path: str):
         item = self.library.add_work(path)
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
@@ -321,6 +328,7 @@ class AiResultsMixin:
             head = f"止めました（工程 {got['no']}/{need}「{got.get('step') or got.get('phase', '')}」で止めました）"
         else:   # 番号を書いていない前の版の記録
             head = f"止めました（工程 {total} で止めました）"
+        plus_visible = getattr(self, "_plus_phase_preview", False) and bool(self._pro_live())
         hid = False   # 隠したレイヤーを置いたか。1 枚目の絵が描ける前に止めた回は置く絵が無い
         try:
             if got.get("image") and self.canvas.layers:
@@ -334,7 +342,7 @@ class AiResultsMixin:
                 # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
-                if self.settings.get("result_place") != "別ファイル" and kept_layers:
+                if self.settings.get("result_place") != "別ファイル" and kept_layers and not plus_visible:
                     self._put_pro_final(pic, replace=False, reveal=False, stopped=True)
                 if not shown and not kept_layers:
                     # 工程の絵をまだキャンバスに置いていない回は、隠したレイヤーを足す前の並びを 1 手として積む。
@@ -349,7 +357,7 @@ class AiResultsMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
-        self._keep_stopped(got, studio)
+        self._keep_stopped(got, studio, visible=qimage_to_pil(self.canvas.flatten()) if plus_visible else None)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
@@ -373,7 +381,7 @@ class AiResultsMixin:
             return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
-    def _keep_stopped(self, got: dict, studio):
+    def _keep_stopped(self, got: dict, studio, *, visible=None):
         """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
         写しは日付のフォルダに置く（作業の置き場の絵は途中の絵として見分けるので、そこを指す行は作らない）"""
         import shutil
@@ -385,7 +393,10 @@ class AiResultsMixin:
             day = Path(out) / time.strftime("%Y-%m-%d")
             day.mkdir(parents=True, exist_ok=True)
             dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-stopped.png"
-            shutil.copyfile(src, dst)
+            if visible is None:
+                shutil.copyfile(src, dst)
+            else:
+                visible.save(dst)
             job = getattr(self, "job", None)
             item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
                                                     "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",
@@ -705,6 +716,10 @@ class AiResultsMixin:
 
     def finish(self):
         if self._stale():
+            return
+        player = getattr(self, "_phase_player", None)
+        if getattr(self, "_plus_phase_preview", False) and player is not None and player.active():
+            self._finish_after_replay = self._worker
             return
         try:
             self._finish()

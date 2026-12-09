@@ -98,6 +98,10 @@ class ResultsAndProgressMixin:
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
         self._pro_draw_on_layer = False
+        self._plus_phase_preview = False
+        self._finish_after_replay = None
+        self._plus_library_pending = []
+        self._plus_layer_commit = None
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
 
@@ -174,6 +178,13 @@ class ResultsAndProgressMixin:
         live = self._pro_live()
         if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
             return
+        plus = bool((tag or {}).get("generated_underdrawing"))
+        if plus:
+            self._plus_phase_preview = True
+        if plus and kind == "線画":
+            for guide in ("ラフ画", "アタリ"):
+                if guide in live:
+                    live[guide].visible = False
         existing = kind in live
         direct = bool((tag or {}).get("draw_on_layer"))
         prior = live[kind].image.copy() if direct and existing else None
@@ -183,7 +194,7 @@ class ResultsAndProgressMixin:
         if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         try:
-            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct)
+            self._pro_put(img, kind, keep_ink=(tag or {}).get("keep_ink", True), refresh=not direct, exact=plus)
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -209,7 +220,7 @@ class ResultsAndProgressMixin:
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     options = {}
-                    if tag.get("generated_underdrawing"):
+                    if plus:
                         options = {"speed": 2.5 if kind in pro.PENCIL_KINDS else 1.6, "lift_frames": 1}
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct, **options)
                 else:
@@ -225,6 +236,8 @@ class ResultsAndProgressMixin:
                     prior = blank(*canvas.size_px())
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
+                if plus and kind == "塗り":
+                    self._plus_layer_commit = (layer, layer.image.copy())
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
@@ -233,6 +246,8 @@ class ResultsAndProgressMixin:
                 self._pro_draw_on_layer = True
             player.placing = False
             player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
+            if plus and kind == "塗り" and not player.active():
+                self._commit_plus_paint()
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             player.placing = False
             canvas.show_overlay(None)
@@ -262,7 +277,7 @@ class ResultsAndProgressMixin:
 
         return write
 
-    def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True):
+    def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True, exact: bool = False):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -319,13 +334,13 @@ class ResultsAndProgressMixin:
             live[kind] = layer
         src[kind] = img.copy()
         if kind in pro.LINE_KINDS:
-            content = pro.line_layer(fitted, mono=kind in pro.PENCIL_KINDS)
+            content = pro.line_layer(fitted, mono=kind in pro.PENCIL_KINDS or (exact and kind in ("線画", "清書")))
         else:
             was = layer.visible
             layer.visible = False   # 下の見え方（紙と線画）と違う所だけを置く
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
-            content = pro.paint_layer(fitted, below)
+            content = pro.paint_layer(fitted, below, exact=exact)
         self._set_layer_image(layer, content)
         canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
@@ -406,7 +421,7 @@ class ResultsAndProgressMixin:
         if paint is not None:
             paint.visible = False
         below = qimage_to_pil(canvas.flatten())
-        content = pro.paint_layer(picture, below)
+        content = pro.paint_layer(picture, below, exact=getattr(self, "_plus_phase_preview", False))
         if paint is None and content.getbbox() is not None and not stopped:
             # 線だけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを「塗り」に置いて合わせる
             paint = live["塗り"] = Layer("塗り", blank(*size))
@@ -423,7 +438,11 @@ class ResultsAndProgressMixin:
         if direct and kind in pro.KINDS:
             layer = canvas.layers[top]
             after = qimage_to_pil(canvas.flatten())
-            layer.image = prior_ink.get(kind) or blank(*size)
+            if getattr(self, "_plus_phase_preview", False) and before is not None and before.tobytes() == after.tobytes():
+                reveal = direct = False
+                self._player().placing = False
+            else:
+                layer.image = prior_ink.get(kind) or blank(*size)
         canvas.rebuild()
         if resized:
             canvas.fit()
@@ -681,6 +700,9 @@ class ResultsAndProgressMixin:
         from atelier.ai import engine
         t0 = time.time()
         engine.STOP.set()
+        self._finish_after_replay = None
+        self._plus_library_pending = []
+        self._plus_layer_commit = None
         player = getattr(self, "_phase_player", None)
         if player is not None:
             player.finish()   # 見せている筆と、順番を待っている工程の絵も止める（止めたあとに古い工程を見せ続けない）
@@ -955,7 +977,27 @@ class ResultsAndProgressMixin:
         if tray is not None:
             tray.showMessage(title, text, tray.icon(), 8000)
 
+    def _commit_plus_paint(self):
+        pending = getattr(self, "_plus_layer_commit", None)
+        self._plus_layer_commit = None
+        if pending is not None:
+            layer, image = pending
+            if any(layer is item for item in self.canvas.layers):
+                layer.image = image
+                self.canvas.rebuild()
+                self._refresh_layers()
+
     def _replay_finished(self):
+        self._commit_plus_paint()
+        pending = getattr(self, "_plus_library_pending", [])
+        self._plus_library_pending = []
+        for path in pending:
+            self._add_drawn_work(path)
+        worker = getattr(self, "_finish_after_replay", None)
+        self._finish_after_replay = None
+        if worker is not None and worker is getattr(self, "_worker", None) and self.thread is not None:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self, lambda: self.finish() if worker is getattr(self, "_worker", None) else None)
         if self.thread is None and not getattr(self, "asking", False):
             self.stop_button.setEnabled(False)
 
