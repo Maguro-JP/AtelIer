@@ -123,9 +123,10 @@ class PlusTest(unittest.TestCase):
             keep = Path(tmp)
             try:
                 phases.draw(painter, "blue teapot, green pear", 19, painter.image.size, keep,
-                            checks=Missing, prefer_quality=True, plus=True, thinker_model=None)
+                            checks=Missing, prefer_quality=True, plus=True, thinker_model=None, pause_key="plus-test-source-rejected")
             finally:
                 self.assertIn("pear", (keep / "plus-source.json").read_text())
+                self.assertIn('"state": "blocked"', (keep / "progress.json").read_text())
                 self.assertFalse(list(keep.glob("*下塗り*")))
                 self.assertEqual(len(painter.calls), 1)
 

@@ -444,6 +444,19 @@ def run(out: Path):
         fetches = (fetches[0], fetches[1], fetches[2], fetches[3], fetches[4])
     elif set(ways) <= {"mends"}:   # 直しの組は、手・足の囲みを取る検品の部品だけを取る
         fetches = (fetches[0], fetches[2], fetches[3])
+    if "plus" in ways:
+        from atelier.ai.plus_trace import requested_counts
+
+        if requested_counts(prompt):
+            def fetch_object_counter():
+                from atelier.files.paths import use_tools_gen
+
+                use_tools_gen()
+                import pieces
+
+                snapshot_download(pieces.MODEL, cache_dir=str(Path(os.environ["HF_HOME"]) / "hub"))
+
+            fetches += (fetch_object_counter,)
     for fetch in fetches:
         try:
             fetch()   # 検品の部品を先に取る（取らないと検品できず、崩れ 0 と読み違える）

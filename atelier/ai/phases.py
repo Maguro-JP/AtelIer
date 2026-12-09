@@ -1252,6 +1252,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             raise RuntimeError("Plus の筆跡を描画できません")
         return image, strokes
 
+    class PlusDrawingRejected(RuntimeError):
+        pass
+
     def inspect_plus_source(raw):
         from atelier.ai import plus_trace
 
@@ -1285,7 +1288,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if unread:
             say("Plus の生成下絵で未確認: " + "、".join(unread))
         if flaws:
-            raise RuntimeError("Plus の生成下絵が指示と一致しません: " + "、".join(flaws))
+            progress("blocked", flaws)
+            raise PlusDrawingRejected("Plus の生成下絵が指示と一致しません: " + "、".join(flaws))
 
     def plus_ink(tool, *, cleanup=False):
         raw = st["base"]["image"]
@@ -3662,9 +3666,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """shape_of が測った img の崩れのうち、判断できなかった頼んでいない物"""
         got = next((e[1] for e in memo["shape_unsure"] if e[0] is img), [])
         return [f for f in flaws if f in got]
-
-    class PlusDrawingRejected(RuntimeError):
-        pass
 
     def reject_plus_foundation_fallback(i, flaws):
         phase = names[i]
