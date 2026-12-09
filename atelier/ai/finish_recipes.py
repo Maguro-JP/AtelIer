@@ -118,7 +118,7 @@ def _states(image, source):
     return (w,h,gw,gh,dst,ref,mask,inner,y_ref,y_out,dy,dx,e)
 
 
-def render_pass(op, image, source, *, reserve=False, color_target=None, specular_blue=False):
+def render_pass(op, image, source, *, reserve=False, color_target=None, specular_blue=False, conservative=0):
     """Paint proposed tool strokes; output and trace remain separate from QC."""
     import math
     import numpy as np
@@ -170,6 +170,9 @@ def render_pass(op, image, source, *, reserve=False, color_target=None, specular
     else:
         return image,[], "この工程に変更を加えない"
     want=inner&support&~open_paper
+    if conservative > 1:
+        from scipy.ndimage import binary_erosion
+        want &= binary_erosion(inner, iterations=2)
     step=max(4,round(min(gw,gh)/42))
     sites=[]
     for y in range(step,gh-step,step):
@@ -178,6 +181,8 @@ def render_pass(op, image, source, *, reserve=False, color_target=None, specular
     sites.sort(key=lambda t:(-t[0],t[1],t[2]))
     limit={"shadows":80,"glaze":120,"edges":64,"hard":64,"tint":48,"dry":98,"light":22,"hatch":150,"air":42,"specular":10}[op.key]
     pressure={"glaze":.42,"edges":.58,"shadows":.56,"hard":.54,"tint":.48,"dry":.65,"light":.52,"hatch":.59,"air":.37,"specular":.50}[op.key]
+    if conservative:
+        limit=max(1, limit // (2 if conservative == 1 else 4))
     strokes=[]
     for _,y,x in sites[:limit]:
         strength={"shadows":.35,"tint":.20,"glaze":.24,"edges":.3,"hard":.47,"dry":.27,"light":.46,"hatch":.0,"air":.24,"specular":.52}[op.key]
