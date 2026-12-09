@@ -1405,6 +1405,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
         return got_d
 
+    def mend_atari_guide():
+        """Repair a measured gap before its outlines and colors are traced."""
+        from atelier.ai import hand_tools
+
+        base = st.get("base") or {}
+        raw = base.get("image")
+        if raw is None or base.get("kind") != "person":
+            return 0
+        tags = st.get("base_tags")
+        cached = memo.get("base_parts")
+        report = (cached[3] if cached is not None and cached[0] is raw
+                  and cached[1] == st["prompt"] and cached[3] is not None else hands_of(raw, tags))
+
+        def admit(before, candidate):
+            kept, rejected, _ = pd.admit(before, candidate, ref=before)
+            return kept is candidate and not rejected
+
+        repaired, checked, count = hand_tools.repair_guide_ghosts(
+            raw, report, lambda img: hands_of(img, tags), admit)
+        if count:
+            # Keep the original quality baseline and single generated source.
+            # The corrected working guide supplies both ink and base colors.
+            st["base"] = {**base, "image": repaired}
+            request = checks.request(repaired, st["prompt"])
+            memo["base_parts"] = (repaired, st["prompt"], request, checked)
+            say(f"アタリの基準で指の間の薄い跡を {count} か所補修し、同じ手を検品しました")
+        return count
+
     def d_atari(v):
         # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
         # 下描きを描き重ねる。線の工程なので色は付けない。返す前に st["image"] を描く前の土台に戻す（描く工程の前後比較が働くように）
@@ -1417,6 +1445,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return draw_scene_atari(base, words)
         tool_atari = prefer_quality
         retry = st.pop("atari_retry", False) and base is not None
+        hand_repairs = mend_atari_guide() if tool_atari and not only_draw and not retry else 0
         got = st.get("thumb")   # 一時停止をまたいでも、選んだ構図から描き重ねる。
         if retry:
             say("今のアタリを土台に描き直します")
@@ -1505,6 +1534,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif rough is not None and rough.size == img.size:
             display = pt.underlay(img, rough)
         numbers = {"brush": rough_brush}
+        if hand_repairs:
+            numbers["guide_hand_repairs"] = hand_repairs
         if ginfo is not None:
             numbers["atari"] = {"source": ginfo["source"], "elements": sorted(ginfo["elements"]),
                                 **({"unread": ginfo["unread"]} if ginfo.get("unread") else {})}
