@@ -135,6 +135,7 @@ class PlusTest(unittest.TestCase):
 
     def test_unread_scene_tags_are_recorded_without_blocking_an_observed_still_life(self):
         from unittest.mock import patch
+        from atelier.ai import scene_strokes
 
         class SceneTagger(NoChecks):
             @staticmethod
@@ -144,10 +145,12 @@ class PlusTest(unittest.TestCase):
 
         painter = FixturePainter(sample())
         with tempfile.TemporaryDirectory() as tmp, patch.object(
-                plus_trace, "object_counts", return_value={"blue teapot": 1, "green pear": 1}):
-            got = phases.draw(painter, "still life, scenery, one blue teapot and one green pear", 19,
+                plus_trace, "object_counts", return_value={"blue teapot": 1, "green pear": 1}), patch.object(
+                scene_strokes, "composition", wraps=scene_strokes.composition) as layout:
+            got = phases.draw(painter, "still life, scenery, no humans, one blue teapot and one green pear", 19,
                               painter.image.size, Path(tmp), checks=SceneTagger, plus=True,
                               prefer_quality=True, only_draw=True, thinker_model=None)
+        self.assertTrue(any(call.kwargs.get("detail") for call in layout.call_args_list))
         self.assertFalse(got["complete"])
         self.assertEqual(got["source_check"]["found"], [])
         self.assertEqual(set(got["source_check"]["unverified"]), {"still life", "scenery"})
@@ -281,11 +284,13 @@ class PlusTest(unittest.TestCase):
 
     def test_trace_records_one_foundation_and_five_brush_phases(self):
         from unittest.mock import patch
+        from atelier.ai import scene_strokes
 
         painter = FixturePainter(sample())
         previews = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(
-                plus_trace, "contours", wraps=plus_trace.contours) as trace:
+                plus_trace, "contours", wraps=plus_trace.contours) as trace, patch.object(
+                scene_strokes, "composition", wraps=scene_strokes.composition) as layout:
             got = phases.draw(painter, "portrait", 19, painter.image.size, Path(tmp),
                               checks=NoChecks, plus=True, prefer_quality=True, only_draw=True,
                               on_preview=previews.append, thinker_model=None)
@@ -294,6 +299,7 @@ class PlusTest(unittest.TestCase):
             with Image.open(atari["image"]) as saved:
                 self.assertEqual(saved.tobytes(), visible.tobytes())
         self.assertTrue(any(call.kwargs.get("ink") for call in trace.call_args_list))
+        self.assertFalse(any(call.kwargs.get("detail") for call in layout.call_args_list))
         self.assertEqual(painter.calls, [("portrait", 19)])
         self.assertTrue(got["generated_underdrawing"])
         self.assertFalse(got["complete"])
