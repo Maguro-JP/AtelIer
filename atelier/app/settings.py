@@ -21,6 +21,7 @@ AI_MODE = "AI モード（今までの描き方。速い）"
 PRECISE = "Pro モード（工程に分けて描く）"
 PLUS = "Plus モード（生成した絵をなぞり、検品・修正）"
 SELECT = "Select モード（案を並べて選ぶ）"   # 描き方は AI モードと同じで、提案数の案を描いて並べ、採用する 1 枚を選ぶ
+DRAW_WAY_ORDER = (PRECISE, PLUS, SELECT, AI_MODE)   # 利用者が指定した表示順。保存する値は変更しない。
 _OLD_WAY = {"精度優先（工程に分けて描く）": PRECISE,   # 前の版の呼び名で保存された設定を読めるようにする
             "工程に分けて描く": PRECISE, "おまかせ": AI_MODE, "1つの模型で描く": AI_MODE, "構図と仕上げを分けて描く": AI_MODE}
 
@@ -43,7 +44,7 @@ MODEL_FIELDS = [
     ("model_dir", "模型の置き場", "模型", "model_dir", "", ""),
 ]
 FIELDS = [
-    ("draw_way", "描き方", "描き方", f"choice:{AI_MODE},{PRECISE},{SELECT},{PLUS}", AI_MODE,
+    ("draw_way", "描き方", "描き方", "choice:" + ",".join(DRAW_WAY_ORDER), AI_MODE,
      "AI モード: 今までの描き方で、速く描く。中の描き方は下の「AI モードの描き方」で選ぶ。"
      "Plus モード: 生成した絵をなぞる間に検品・局所修正し、採用した修正をなぞり直す。"
      "Select モード: AI モードと同じ描き方で、A 案、B 案…と提案数の案を描いて並べ、採用する 1 枚を選ぶ。採用した絵に赤ペンで指示すると、"

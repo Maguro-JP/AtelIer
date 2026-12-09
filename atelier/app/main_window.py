@@ -260,21 +260,21 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         count_label.setBuddy(self.ai_panel.count_spin)
         count_label.setToolTip(self.ai_panel.count_spin.toolTip())
         self.count_label = count_label
-        # 描き方のモード（Pro モード / Select モード / AI モード）。設定の奥に入れると切り替えられず、どちらで描いたか分からなかった
-        from atelier.app.settings import AI_MODE, PLUS, PRECISE, SELECT
+        # 描き方は常に Pro、Plus、Select、AI の順。保存済み設定は行番号でなく値で選ぶ。
+        from atelier.app.settings import AI_MODE, DRAW_WAY_ORDER, PLUS, PRECISE, SELECT
         self.way_pick = QComboBox()
-        # 並びは Pro・Select・AI の順（利用者の決定）。番号では選ばず、値（findData）で選ぶ
-        self.way_pick.addItem("Pro モード", PRECISE)
-        self.way_pick.setItemData(0, PRECISE + "。構図 → 体型と姿勢 → 線画 → 塗り → 仕上げの順に、工程ごとに検品して描く", Qt.ToolTipRole)
-        self.way_pick.addItem("Select モード", SELECT)
-        self.way_pick.setItemData(1, SELECT + "。A 案、B 案…と描いて並べ、採用する 1 枚を選ぶ。赤ペンの直しも案を並べる", Qt.ToolTipRole)
-        self.way_pick.addItem("AI モード", AI_MODE)
-        self.way_pick.setItemData(2, AI_MODE, Qt.ToolTipRole)
-        self.way_pick.addItem("Plus モード", PLUS)
-        self.way_pick.setItemData(self.way_pick.findData(PLUS), PLUS, Qt.ToolTipRole)
-        self.way_pick.setToolTip("Plus モード: 生成した絵をなぞり、検品と局所修正を行う。"
-                                 "描き方。Pro モード: 工程に分けて描き、工程ごとに検品する。"
-                                 "Select モード: 案を並べて、採用する 1 枚を選ぶ。AI モード: 今までの描き方で速く描く")
+        labels = {
+            PRECISE: ("Pro モード", PRECISE + "。工程ごとに検品して描く"),
+            PLUS: ("Plus モード", PLUS + "。生成した絵をなぞり、検品と局所修正を行う"),
+            SELECT: ("Select モード", SELECT + "。案を並べ、採用する1枚を選ぶ。赤ペンの直しも案を並べる"),
+            AI_MODE: ("AI モード", AI_MODE),
+        }
+        for way in DRAW_WAY_ORDER:
+            label, tip = labels[way]
+            self.way_pick.addItem(label, way)
+            self.way_pick.setItemData(self.way_pick.count() - 1, tip, Qt.ToolTipRole)
+        self.way_pick.setToolTip("描き方。Pro: 工程ごとに検品する。Plus: 生成した絵をなぞり、検品と局所修正を行う。"
+                                 "Select: 案を並べて採用する1枚を選ぶ。AI: 今までの描き方で速く描く")
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
         self.way_pick.currentIndexChanged.connect(self._pick_way)
