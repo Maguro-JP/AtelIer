@@ -50,3 +50,29 @@ class PlusWindowTest(Flow):
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
+
+    def test_unchanged_corrected_ink_still_replays(self):
+        """A local edit outside the ink cannot turn the second pass into a still."""
+        from atelier.paint.plus_reveal import InkTraceReplay
+
+        ink = Image.new("RGB", (240, 320), "white")
+        ImageDraw.Draw(ink).line([(24, 46), (96, 148), (197, 250)], fill="black", width=5)
+        ops = [{"tool": "pen", "points": [(24, 46, .5), (96, 148, .55), (197, 250, .4)]}]
+        self.w.canvas.new_canvas(240, 320)
+        tag = {"phase": "下絵なぞり・線画", "layer": "線画", "tool": "pen",
+               "plus_trace": True, "strokes": ops}
+        player = self.w._player()
+        self.w.show_phase_work(ink, tag)
+        player.finish()
+        before = qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes()
+        with patch.object(player, "show") as show:
+            self.w.show_phase_work(ink, dict(tag, phase="修正後なぞり・線画"))
+        replay = show.call_args.kwargs["replay"]
+        self.assertIsInstance(replay, InkTraceReplay)
+        player.finish()
+        first = qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes()
+        self.assertNotEqual(first, before)
+        for _ in range(replay.frames - 1):
+            last = qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes()
+        self.assertEqual(last, before)
+        self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(), before)
