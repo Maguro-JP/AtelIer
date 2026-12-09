@@ -167,6 +167,26 @@ class CleanPhaseTest(unittest.TestCase):
         rows = {r["phase"]: r for r in got["phases"]}
         self.assertEqual(rows["線画"]["numbers"].get("clean_brush"), "gpen")   # 線画の中で清書する（前のまま）
 
+    def test_pro_line_art_mentioned_with_requested_coloring_does_not_skip_color(self):
+        # A request can specify how to draw the ink without making ink the final output.
+        for prompt in ("1girl, black line art, red and blue fill, highlights",
+                       "赤いリンゴの線画を引き、赤で下塗りして光とハイライトを足す"):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(phases.wants_line_art(prompt))
+                self.assertTrue(phases.wants_strong_lines(prompt))
+                got, _p, _s, _said = run(prompt, prefer_quality=True, only_draw=True)
+                names = [step["name"] for step in got["plan"]]
+                self.assertIn("清書／描く", names)
+                self.assertIn("下塗り／描く", names)
+                self.assertIn("影／描く", names)
+                self.assertNotIn("線の仕上げ／描く", names)
+
+    def test_line_art_only_does_not_treat_subject_colors_as_coloring(self):
+        self.assertTrue(phases.wants_line_art("line art of a red apple"))
+        self.assertTrue(phases.wants_line_art("赤いリンゴの線画だけ、下塗りなし"))
+        self.assertTrue(phases.wants_line_art("line art only, no color fill"))
+        self.assertTrue(phases.wants_line_art("monochrome, highlights"))
+
 
 class ToolTagTest(unittest.TestCase):
     def tags(self, shown):

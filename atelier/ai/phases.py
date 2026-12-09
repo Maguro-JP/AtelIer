@@ -86,10 +86,28 @@ MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
 LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
 
 
-def wants_line_art(prompt) -> bool:
-    """線画で終わる頼みか。線画・清書はスタートラインで、指定が無いのに線画で終わることは
-    しない。指定があれば、色の工程の代わりに線の質を上げて線画で完成にする（利用者の規則）"""
+# Final-output restrictions are stronger than a mention of an ink stage.
+_LINE_ONLY = re.compile(r"線画(?:のみ|だけ)|線だけ|白黒|モノクロ|"
+                        r"\b(?:monochrome|gr[ae]yscale|black and white|line ?art only|ink only)\b")
+_NO_COLOR = re.compile(r"(?:下塗り|着彩|彩色|色塗り|着色)(?:は)?(?:なし|無し|不要)|"
+                       r"\b(?:no|without) (?:colou?r(?: fill|ing)?|flat colou?rs?)\b")
+_COLOR_WORK = re.compile(r"下塗り|着彩|彩色|色塗り|着色|色を(?:塗|つけ|付)|"
+                         r"\b(?:colou?r fill|flat colou?rs?|base colou?rs?|colou?ring|underpaint(?:ing)?)\b|"
+                         r"\b(?:red|blue|green|yellow|purple|pink|orange|brown|white|black) fill\b")
+
+
+def wants_line_art(prompt, *, request=None) -> bool:
+    """Choose an ink-only output, not a color picture that happens to include ink."""
     p = (prompt or "").lower()
+    original = (request or "").lower()
+    if original and (_LINE_ONLY.search(original) or _NO_COLOR.search(original)):
+        return True
+    if original and _COLOR_WORK.search(original):
+        return False
+    if _LINE_ONLY.search(p) or _NO_COLOR.search(p):
+        return True
+    if _COLOR_WORK.search(p):
+        return False
     return any(w in p for w in LINE_ART_WORDS)
 
 
@@ -824,7 +842,7 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False) -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -884,8 +902,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     checks.request = _request_with_motion
     # 線画の頼みなら、工程は線画までの 4 つ＋「線の仕上げ」。色の工程は置かず、
     # その分の手間を線の質上げに回す。指定が無ければ通常の 11 工程（清書を含む）
-    line_art = wants_line_art(prompt)
-    strong_lines = wants_strong_lines(prompt)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
+    line_art = wants_line_art(prompt, request=original_request)
+    strong_lines = line_art or wants_strong_lines(prompt) or wants_strong_lines(original_request)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
     phase_info = list(PHASES)
     scene_tools = prefer_quality and _explicit_scene(prompt) and not line_art
@@ -1912,7 +1930,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             figure = not _explicit_scene(st["prompt"])
             parts = pt.parts(reference) if figure else None
             say("下塗りを一つの面ずつ塗っています")
-            color, color_regions = scene_strokes.flat_color(reference, img.size, stop=stop, parts=parts, figure=figure)
+            color, color_regions = scene_strokes.flat_color(
+                reference, img.size, stop=stop, parts=parts, figure=figure,
+                **({"protect_edges": True} if st.get("base_retry") else {}),
+                **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
+            )
         elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
@@ -3725,6 +3747,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line_guard(i, row)
         if i >= 4:   # 清書（線画の頼みは線の仕上げ）・下塗り・光源・影・艶・ディテール・仕上げ: 清書の線を埋めうる工程の出口で確かめる
             line_integrity(i, row)
+        if prefer_quality and not only_draw and names[i] == "下塗り":
+            failed = row.get("shape_back") or row.get("line_back")
+            failure_key = "下塗り／やり直し"
+            attempt = st.get("base_retry", 0)
+            if failed and attempt < 2:
+                method = "小さい色面に分け" if attempt == 0 else "採用済みの清書を境界に使い"
+                say(f"下塗りで形や線が崩れたので、清書直後に戻り、{method}塗り直します")
+                snapshot = entry[i]
+                st.clear()
+                st.update(snapshot)
+                st["layers"] = dict(snapshot["layers"])
+                st["base_retry"] = attempt + 1
+                close_rows(i)
+                visits[i] += 1
+                backs += 1
+                old = plan.need()
+                plan.restart(i, draws, items_by_phase)
+                grew(old)
+                return True
+            if failed:
+                flaw = "下塗りを別の方法でやり直しても、形や線の崩れが残っています"
+                remaining[failure_key] = [flaw]
+                if not row.get("underpaint_recovery_offered"):
+                    row["underpaint_recovery_offered"] = True
+                    old = plan.need()
+                    plan.insert([step("ask", i, "下塗りの形", flaws=[flaw], why="異なる塗り方を2つ試しても直りませんでした")])
+                    grew(old)
+                    return True
+            else:
+                remaining.pop(failure_key, None)
         if prefer_quality and i in (3, 4) and st.get("image") is not None:
             # Each ink stage owns its checked result, even if the run is
             # paused here or the request ends before the color stage.
@@ -3831,7 +3883,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             step_moved = moved.copy()
             row = phase_row(i)
             if not row["steps"] and not resumed:
-                entry[i] = dict(st)   # 利用者の「この工程を描き直す」は、この工程に入ったときの土台から描く
+                entry[i] = {**st, "layers": dict(st["layers"])}  # レイヤーも工程入口の状態として控える
             resumed = False
             j, nn = plan.number()
             said_no[0] = j

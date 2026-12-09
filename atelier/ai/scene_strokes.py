@@ -320,7 +320,7 @@ def ink(image, paths, tool, *, major_count):
     return strokes
 
 
-def flat_color(reference, size, *, stop, parts=None, figure=False):
+def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges=False, ink_guide=None):
     """Choose a solid pigment for each connected area of the selected sketch."""
     import numpy as np
     from PIL import Image, ImageFilter
@@ -333,14 +333,19 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
     w, h = size
     # Keep standard Pro landscape canvases at full size when identifying
     # paint areas. Downsampling blends narrow markings into the ground.
-    ratio = min(1.0, (640 if figure else 1152) / max(w, h))
+    limit = (960 if figure else 1400) if protect_edges else (640 if figure else 1152)
+    ratio = min(1.0, limit / max(w, h))
     work = reference.convert("RGB").resize((max(2, round(w * ratio)), max(2, round(h * ratio))),
                                            Image.Resampling.BOX)
     rgb = np.asarray(work)
     # Small shapes such as pupils and fingers must survive the base colors.
     # Every connected piece still gets a single solid pigment.
     min_area = 7 if figure else max(14, round(work.width * work.height * 0.00015))
-    regions = felzenszwalb(rgb, scale=80 if figure else 100, sigma=0.8 if figure else 0.65, min_size=min_area)
+    # A rejected first attempt has already shown that coarse areas are too
+    # destructive. Keep narrow contours by using smaller regions and less blur.
+    regions = felzenszwalb(rgb, scale=(45 if figure else 60) if protect_edges else (80 if figure else 100),
+                           sigma=0.45 if protect_edges else (0.8 if figure else 0.65),
+                           min_size=max(4, min_area // 2) if protect_edges else min_area)
     next_id = int(regions.max()) + 1
     claimed = np.zeros(regions.shape, bool)
     for _, area, mask, _ in sorted(_chromatic_regions(rgb), key=lambda item: item[1], reverse=True):
@@ -363,6 +368,11 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
         part_ids = np.asarray(Image.fromarray(np.asarray(parts, dtype=np.int32)).resize(
             work.size, Image.Resampling.NEAREST))
         regions = regions.astype(np.int64) + next_id * part_ids.astype(np.int64)
+    if ink_guide is not None:
+        # The finer regions still lost a checked part. Split the paint masks
+        # at accepted ink, but sample pigment from the reference, not from ink.
+        ink = np.asarray(ink_guide.convert("L").resize(work.size, Image.Resampling.BOX)) < 155
+        regions = regions.astype(np.int64) * 2 + ink.astype(np.int64)
     regions = label(regions + 1, connectivity=1)
     counts = np.bincount(regions.ravel())
     sample_bounds = find_objects(regions + 1)
@@ -385,7 +395,9 @@ def flat_color(reference, size, *, stop, parts=None, figure=False):
         mask = Image.fromarray((ids[box] == i).astype(np.uint8) * 255)
         layer.paste(fill_region(layer.crop(rect), mask, color), rect)
         drawn += 1
-    return layer.filter(ImageFilter.GaussianBlur(0.65 if figure else 0.30)), drawn
+    if ink_guide is not None:
+        return layer, drawn
+    return layer.filter(ImageFilter.GaussianBlur(0.25 if protect_edges else (0.65 if figure else 0.30))), drawn
 
 
 def highlights(reference, painting, masses):
