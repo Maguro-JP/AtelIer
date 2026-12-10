@@ -1,7 +1,7 @@
 """ライブラリー（作った絵）と資料（ドキュメント）を貯め、そこから利用者の好みを読み取る。
 
 決まった物しか作れない道具にしないため、描く言葉の足し方は利用者の手元で育てる。
-- 作品: 描いた絵はすべて自動で入る。「好き」「いまいち」を付けられる
+- 作品: 描いた絵は通常自動で入る（検品で崩れが確認された Plus の絵などは除く）。「好き」「いまいち」を付けられる
 - 資料: 利用者が置いた参考の絵やメモ。言葉（タグ）を付けられる
 - 好み: 「好き」の作品と資料に多く出る言葉・作風・模型を数え、「いまいち」に多く出る言葉を避ける
 置き場は利用者ごとのデータの置き場（paths.HOME / library）。git にもアプリの本体にも入れない。
@@ -188,6 +188,13 @@ class Library:
         if not meta:
             from atelier.ai.finishers import sidecar
             meta = sidecar(path)   # PNG に埋めた頼み。前の版の絵は隣の .json
+        # A saved PNG and a completed artwork are different. Plus can keep
+        # a rejected result for recovery without teaching the Library from it.
+        review = meta.get("plus_review")
+        defects = review.get("defects") if isinstance(review, dict) else None
+        if (meta.get("drawing_route") == "plus" and meta.get("passed") is False
+                and isinstance(defects, list) and any(isinstance(note, str) and note.strip() for note in defects)):
+            return {}
         from atelier.files.redpen_clean import is_redpen_result
         if meta.get("mode") == "直す" or is_redpen_result(path):
             return {}   # 赤ペンの直しだけの絵は作品にしない（レイヤーにだけ置く）
