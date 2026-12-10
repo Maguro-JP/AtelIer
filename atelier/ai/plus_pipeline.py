@@ -542,7 +542,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
         trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
     rows=[]
-    def stage(name, image, **facts):
+    def stage(name, image, *, uninspected=False, **facts):
         nonlocal t_stage
         path=keep/f"{len(rows)+1:02d}-{name}.png"
         image.save(path)
@@ -552,6 +552,8 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
              "fixed":name in ("局所修正を採用","衣服の固有色だけ修正","確認済みの背景の汚れだけ修正","果物の強い反射だけ調整"),"found":list(facts.get("defects",())),
              "after":list(facts.get("left",())),"unread":list(facts.get("unknown",())),
              "presentation_only":name.startswith(("下絵なぞり","修正後なぞり"))}
+        if uninspected:
+            row["uninspected"]=True
         if "left" in facts:
             row["found"]=list(facts["left"])
         t_stage=now
@@ -567,7 +569,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
     if image is None:
         raise RuntimeError("Plusモードの生成に失敗しました")
     out=image.convert("RGB")
-    stage("生成した下敷き",out,**({"model_prompt":generation_prompt}
+    stage("生成した下敷き",out,uninspected=True,**({"model_prompt":generation_prompt}
                                 if generation_prompt!=prompt else {}))
     stop()
     asked = inspection_prompt or prompt

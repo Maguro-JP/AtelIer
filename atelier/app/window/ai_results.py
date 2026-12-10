@@ -323,7 +323,10 @@ class AiResultsMixin:
             left = r["after"] if r["fixed"] else r["found"]
             # この工程では直さない崩れ・読めなかった検品（phases の deferred_of）も出す。無いときだけ「見つかりませんでした」
             other = list(r.get("deferred") or []) + [f"読めなかった検品 {u}" for u in (r.get("unread") or [])]
-            text = "残った崩れ " + "、".join(left[:3]) if left else ("崩れは見つかりませんでした" if not other else "この工程で直す崩れは残っていません")
+            if not left and not other and (r.get("uninspected") or r.get("presentation_only")):
+                text = "この工程では検品していません"
+            else:
+                text = "残った崩れ " + "、".join(left[:3]) if left else ("崩れは見つかりませんでした" if not other else "この工程で直す崩れは残っていません")
             if other:
                 text += "。" + "、".join(other[:3])
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
