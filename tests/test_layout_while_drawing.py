@@ -119,6 +119,7 @@ class Base(unittest.TestCase):
         self.d = Path(self.tmp.name)
         self.painter = self.painter_class()
         self.studio = Studio(FakeWords(), self.painter, self.d)
+        self.studio.pro_ink_first = False  # These entrance/replay tests cover the retained draft route.
         self.w = w = Window(self.studio)
         w.settings.set("output_dir", str(self.d / "out"))
         w.check_ai = lambda: {"torch": True, "image": True, "words": True, "reason": ""}

@@ -52,6 +52,25 @@ class InkFirstTest(unittest.TestCase):
         self.assertIn("下塗り", names)
         self.assertNotIn("アタリ", names)
 
+    def test_normal_review_does_not_require_rough_phase_items(self):
+        # The app enables review; only_draw supplies a separate item mapping.
+        # A plain color prompt otherwise has no mapping before plan creation.
+        class ReviewedClean(Clean):
+            failures = []
+        ref = Image.new("RGB", (192, 256), "#a0c3dd")
+        ImageDraw.Draw(ref).polygon([(0, 155), (192, 139), (192, 256), (0, 256)], fill="#385c40")
+
+        class Painter:
+            def paint(self, *args, **kwargs):
+                return ref.copy()
+
+        with TemporaryDirectory() as folder:
+            result = phases.draw(Painter(), "landscape, field, gouache painting", 7, ref.size, Path(folder),
+                                 checks=ReviewedClean, prefer_quality=True, ink_first=True,
+                                 thinker_model=None)
+        self.assertFalse(any(s["phase"] in (1, 2) for s in result["plan"]))
+        self.assertIn("線画", [row["phase"] for row in result["phases"]])
+
     def test_legacy_start_is_unchanged(self):
         self.assertEqual(self.run_pro("landscape, hills, line art only", first=False)[:2], ["ラフ画", "アタリ"])
 

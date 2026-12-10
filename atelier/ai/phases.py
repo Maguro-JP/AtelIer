@@ -3001,7 +3001,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if st.get("ink_first"):
         # Keep the established IDs and skip both phases rather than
         # misreporting them as completed or inserting them again on retry.
-        items_by_phase = {**items_by_phase, 1: [], 2: []}
+        items_by_phase = {**(items_by_phase or {}), 1: [], 2: []}
         covers[3] = list(dict.fromkeys([*covers[3], *covers[2]]))
         if saved is None:
             plan.steps = [step_ for step_ in plan.steps if step_["phase"] not in (1, 2)]
