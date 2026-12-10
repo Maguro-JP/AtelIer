@@ -124,6 +124,28 @@ class PlusPathReplayTest(unittest.TestCase):
             rgb=np.asarray(qimage_to_pil(frame).convert("RGB"))
         np.testing.assert_array_equal(rgb,pixels)
 
+    def test_paint_lifts_when_skipped_dabs_leave_the_visible_tip_elsewhere(self):
+        import math
+        before = Image.new("RGB", (220,170), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((20,20,160,110), fill="#af2436")
+        draw.ellipse((90,40,216,160), fill="#328192")
+        replay = ColorReplay(before, after)
+        last = None
+        previous = before
+        lifts = 0
+        for frame, tip in iter(replay.frame, None):
+            shown = qimage_to_pil(frame).convert("RGB")
+            if tip is None:
+                self.assertEqual(shown.tobytes(), previous.tobytes())
+                lifts += 1
+            elif last is not None:
+                self.assertLessEqual(math.dist(last[:2], tip[:2]), replay.radius * 2)
+            last, previous = tip, shown
+        self.assertGreater(lifts, 0)
+        self.assertEqual(previous.tobytes(), after.tobytes())
+
     def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
         before=Image.new("RGB",(240,160),"white")
         final=Image.new("RGB",before.size,"#66438c")
