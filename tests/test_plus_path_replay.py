@@ -57,6 +57,32 @@ class PlusPathReplayTest(unittest.TestCase):
             previous = tip
         np.testing.assert_array_equal(np.asarray(qimage_to_pil(frame).convert("RGB")), np.asarray(after))
 
+    def test_fallback_contours_advance_bounded_runs_without_combining_lines(self):
+        import math
+        before = Image.new("RGB", (247, 113), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        draw.line([(8, 20), (82, 20), (144, 45), (226, 45)], fill="black", width=3)
+        draw.line([(8, 91), (113, 91), (226, 74)], fill="black", width=3)
+        replay = InkTraceReplay(before, after, [], after.size)
+        previous = np.asarray(before)
+        last_tip = None
+        changed_frames = 0
+        for frame, tip in iter(replay.frame, None):
+            current = np.asarray(qimage_to_pil(frame).convert("RGB"))
+            y, x = np.where(np.any(previous != current, axis=2))
+            if tip is None:
+                self.assertEqual(len(x), 0, "a pen lift must never paint")
+            elif len(x):
+                changed_frames += 1
+                self.assertTrue(np.all(y < 55) or np.all(y > 65))
+                self.assertLessEqual(np.hypot(x - tip[0], y - tip[1]).max(), 13)
+                if last_tip is not None:
+                    self.assertLessEqual(math.dist(last_tip[:2], tip[:2]), 11)
+            previous, last_tip = current, tip
+        np.testing.assert_array_equal(previous, np.asarray(after))
+        self.assertLess(changed_frames, 95)
+
     def test_short_budget_never_switches_the_next_curve_to_paper_printing(self):
         before=Image.new("RGB",(240,180),"white")
         after=before.copy()

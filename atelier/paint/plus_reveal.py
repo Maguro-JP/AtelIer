@@ -41,7 +41,7 @@ class _PathReplay:
         self.last_capsule = (start, end, radius)
         return True
 
-    def _remaining_lines(self, radius):
+    def _remaining_lines(self, radius, *, group_connected=False):
         """Recover missed curves from the changed ink, not from scan rows."""
         import numpy as np
         from scipy import ndimage as ndi
@@ -54,19 +54,41 @@ class _PathReplay:
         spine=skeletonize(np.ascontiguousarray(mask))
         cursor = None
         for chain in _chains(spine):
-            last=None
+            last = None
+            pending = None
+            travel = 0.
+            dabs = 0
             for i,(y,x) in enumerate(chain):
                 if i % max(2,radius) and i!=len(chain)-1:
                     continue
                 point=(int(x),int(y))
                 start = last or point
                 if cursor is not None and math.dist(cursor, start) > radius * 2:
+                    if pending is not None:
+                        yield pending
+                        pending, travel, dabs = None, 0., 0
                     yield None
                     cursor = None
+                span = math.dist(cursor or start, start) + math.dist(start, point)
+                # Group nearby accepted dabs within this skeleton chain only.
+                # Flush before touching the next segment if it would overshoot.
+                if pending is not None and travel + span > max(10, radius * 3):
+                    yield pending
+                    pending, travel, dabs = None, 0., 0
                 if self._dab(start,point,radius):
-                    yield *point,radius
                     cursor = point
+                    if group_connected:
+                        pending = (*point, radius)
+                        travel += span
+                        dabs += 1
+                        if dabs == 3:
+                            yield pending
+                            pending, travel, dabs = None, 0., 0
+                    else:
+                        yield *point,radius
                 last=point
+            if pending is not None:
+                yield pending
         # Wide dabs/edges can leave isolated remnants. Visit the remnants as
         # components, never sweep through unrelated parts of the picture.
         residual=np.asarray(self.remaining)>0
@@ -255,6 +277,9 @@ class InkTraceReplay(_PathReplay):
         # up separated contours on the same tick.
         self.visual_rate = 1
         self.steps = self._trace(strokes, source_size, frames)
+
+    def _remaining_lines(self, radius):
+        return super()._remaining_lines(radius, group_connected=True)
 
     def _trace(self, strokes, source_size, frames):
         w, h = self.after.size

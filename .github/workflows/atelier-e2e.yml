@@ -37,7 +37,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[supersede-blocked-release]')) }}
 jobs:
   regression:
-    runs-on: ubuntu-latest
+    # Pin the Qt test runtime: some 26.04 runners lack Ubuntu apt sources.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     # 1 台で全部を流すと約 9 分かかり、Release までの一番長い段だった。4 台に分けて並べて流す。
     # 組は tests/shard_seconds.json の秒の合計が釣り合うように分ける（前は名前の順に配り、1 組目だけ約 7 分かかった）
@@ -60,7 +61,26 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は
         # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（部品の中身を使わない試験は空の部品 tests/stubs で流し、使う試験だけを飛ばす。tests/model_parts.py）
-        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
+        run: |
+          # An installed, loadable EGL needs no apt index or mirror.
+          probe_egl() {
+            python -c 'from ctypes import CDLL; CDLL("libEGL.so.1")' >/dev/null 2>&1
+          }
+          if ! probe_egl; then
+            for attempt in 1 2 3; do
+              if sudo apt-get -q -o Acquire::Retries=2 update &&
+                 sudo apt-get -y -q -o Acquire::Retries=2 install libegl1 &&
+                 probe_egl; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "::error::Qt EGL runtime could not be loaded on this runner"
+                exit 1
+              fi
+              sleep "$((attempt * 5))"
+            done
+          fi
+          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
       - name: torch の要らない試験の全部
         if: steps.gate.outputs.run == 'true'
         env:
