@@ -3,7 +3,7 @@
 name: precise-real
 on:
   push:
-    branches: [main, dot/qa-rejected-underpaint] # temporary for one fixed-fixture QA proof
+    branches: [main]
     paths:
       - "atelier/**"
       - "tools/**"
