@@ -453,7 +453,9 @@ class ImageEditingMixin:
     def _batch_done(self, res: dict):
         from atelier.ai import batch
         for p in res["done"]:
-            self.library_panel.add(self.library.add_work(p))
+            item = self.library.add_work(p)
+            if item:
+                self.library_panel.add(item)
         self.batch_result = res
         self.activity.end("一括生成を終えました", None, record=False)
         self.notify("一括生成を終えました", "info" if res["failed"] or res["stopped"] else "ok", batch.summary(res))
