@@ -7,7 +7,7 @@ from PIL import Image,ImageDraw
 
 PROMPT = ("gouache painting, one glossy teal ceramic mug and one matte red apple, "
           "a pale wooden kitchen table, off-white background, soft afternoon window light from the right")
-from atelier.ai.plus_pipeline import Defect,HandObservation,Inspection,run,polish,raised_arm_evidence
+from atelier.ai.plus_pipeline import Defect,HandObservation,Inspection,run,run_processing,polish,raised_arm_evidence
 
 class Painter:
     def __init__(self):
@@ -98,12 +98,42 @@ class PlusPipelineTest(TestCase):
                 return Inspection((Defect("hand","hand regions",(47,50,79,89)),))
             return Inspection(hands=(HandObservation((47,50,79,89),True),))
         with TemporaryDirectory() as folder:
-            r=run(p,"ink drawing",1,(120,160),Path(folder),be_inspected=check)
+            r=run_processing(p,"ink drawing",1,(120,160),Path(folder),be_inspected=check)
         self.assertEqual((p.paint_count,p.redraw_count),(1,1))
         self.assertFalse(r["complete"])
         self.assertTrue(any(s["phase"]=="局所修正を採用" for s in r["phases"]))
         self.assertEqual(r["image"].crop((0,0,46,160)).tobytes(),p.base.crop((0,0,46,160)).tobytes())
         self.assertEqual(r["image"].getpixel((60,66)),(112,75,60))
+
+    def test_studio_plus_does_not_start_processing_or_change_generated_pixels(self):
+        import json
+        from atelier.ai.engine import Studio
+        from atelier.ai.finishers import KEY
+        from tests.test_draw import FakeWords
+
+        for assessment in (Inspection(), Inspection((Defect("hand", "visible defect", (47,50,79,89)),))):
+            with self.subTest(assessment=assessment), TemporaryDirectory() as folder:
+                painter=Painter()
+                painter.model="fake"
+                studio=Studio(FakeWords(),painter,Path(folder))
+                studio.way="plus"
+                def read_only_view(image, *_args, **_kw):
+                    # The inspection is handed a private copy of the candidate.
+                    image.putpixel((3,3), (255,0,0))
+                    return assessment
+                with patch("atelier.ai.plus_pipeline.inspect",side_effect=read_only_view) as inspect, \
+                     patch("atelier.ai.plus_pipeline.garment_repair",return_value=(painter.base,None)) as recolor, \
+                     patch("atelier.ai.plus_pipeline.polish",return_value=(painter.base,None)) as finish:
+                    _,path=studio.draw_anyway("raised right palm",17,size=painter.base.size)
+                with Image.open(path) as saved:
+                    self.assertEqual(saved.tobytes(),painter.base.tobytes())
+                    meta=json.loads(saved.info[KEY])
+                    self.assertEqual(meta["plus_review"]["defects"],[d.note for d in assessment.defects])
+                    self.assertFalse(any(x["fixed"] for x in meta["phases"]))
+                self.assertEqual((painter.paint_count,painter.redraw_count),(1,0))
+                inspect.assert_called_once()
+                recolor.assert_not_called()
+                finish.assert_not_called()
 
     def test_engine_saves_original_when_initial_checker_throws(self):
         from atelier.ai.engine import Studio
@@ -127,7 +157,7 @@ class PlusPipelineTest(TestCase):
             with self.subTest(failure=failure), TemporaryDirectory() as folder:
                 p=Painter()
                 checker=Mock(side_effect=[Inspection((Defect("hand","hand regions",(47,50,79,89)),)),failure])
-                result=run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=checker,trace=lambda *_:())
+                result=run_processing(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=checker,trace=lambda *_:())
                 self.assertEqual((p.paint_count,p.redraw_count),(1,1))
                 self.assertEqual(result["image"].tobytes(),p.base.tobytes())
                 self.assertEqual(result["left"],["hand regions"])
@@ -147,7 +177,7 @@ class PlusPipelineTest(TestCase):
                 return Inspection((Defect("hand","hand regions",(47,50,79,89)),))
             return Inspection(unknown=("unreadable body",))
         with TemporaryDirectory() as folder:
-            r=run(p,"illustration",1,p.base.size,Path(folder),be_inspected=check)
+            r=run_processing(p,"illustration",1,p.base.size,Path(folder),be_inspected=check)
         self.assertEqual(p.redraw_count,1)
         self.assertEqual(r["image"].tobytes(),p.base.tobytes())
         self.assertTrue(any(s["phase"]=="局所修正を見送り" for s in r["phases"]))
@@ -164,7 +194,7 @@ class PlusPipelineTest(TestCase):
                     if image.getpixel((60,66))==(176,109,88):
                         return Inspection((Defect("hand","指の形",box),),hands=(second,))
                     return Inspection(hands=hands)
-                r=run(p,"portrait",1,p.base.size,Path(folder),be_inspected=check)
+                r=run_processing(p,"portrait",1,p.base.size,Path(folder),be_inspected=check)
                 self.assertEqual(p.redraw_count,1)
                 self.assertEqual(r["image"].tobytes(),p.base.tobytes())
                 self.assertTrue(any(s["phase"]=="局所修正を見送り" for s in r["phases"]))
@@ -202,7 +232,7 @@ class PlusPipelineTest(TestCase):
         self.assertEqual(raised_arm_evidence({"right_wrist":(5,35),"right_elbow":(6,60),
                          "left_wrist":(10,30),"left_elbow":(10,50)},"right",100),"反対側の手も上がっています")
 
-    def test_engine_plus_uses_edit_workflow_without_legacy_retrace(self):
+    def test_engine_plus_traces_without_processing_or_legacy_retrace(self):
         from atelier.ai.engine import Studio
         from atelier.ai.finishers import KEY
         from tests.test_draw import FakeWords
@@ -350,7 +380,7 @@ class PlusPipelineTest(TestCase):
                 replaying.set()
             yield im,[{"tool":"pen","what":"test","points":[(10,30,.5),(40,43,.6)]}],"線画","pen"
         with TemporaryDirectory() as folder:
-            r=run(p,"ink drawing",1,p.base.size,Path(folder),trace=trace,be_inspected=check)
+            r=run_processing(p,"ink drawing",1,p.base.size,Path(folder),trace=trace,be_inspected=check)
         self.assertEqual(changed,[False], "the repair must not retrace the entire picture")
         names=[row["phase"] for row in r["phases"]]
         self.assertEqual(names.count("下絵なぞり・塗り"),1)

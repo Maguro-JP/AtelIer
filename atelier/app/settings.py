@@ -19,7 +19,7 @@ from atelier.files.paths import default_output_dir
 # Pro モードは工程に分けて描く（atelier/ai/phases.py）。前は 4 つが 1 つの欄に並び、どれが今までの描き方か分からなかった
 AI_MODE = "AI モード（今までの描き方。速い）"
 PRECISE = "Pro モード（工程に分けて描く）"
-PLUS = "Plus モード（生成した絵をなぞり、検品・修正）"
+PLUS = "Plus モード（生成した絵をなぞり、検品・修正）"  # 保存値。表示文とは分け、既存設定を維持する。
 SELECT = "Select モード（案を並べて選ぶ）"   # 描き方は AI モードと同じで、提案数の案を描いて並べ、採用する 1 枚を選ぶ
 DRAW_WAY_ORDER = (PRECISE, PLUS, SELECT, AI_MODE)   # 利用者が指定した表示順。保存する値は変更しない。
 _OLD_WAY = {"精度優先（工程に分けて描く）": PRECISE,   # 前の版の呼び名で保存された設定を読めるようにする
@@ -46,7 +46,7 @@ MODEL_FIELDS = [
 FIELDS = [
     ("draw_way", "描き方", "描き方", "choice:" + ",".join(DRAW_WAY_ORDER), AI_MODE,
      "AI モード: 今までの描き方で、速く描く。中の描き方は下の「AI モードの描き方」で選ぶ。"
-     "Plus モード: 生成した絵をなぞる間に検品・局所修正し、採用した修正をなぞり直す。"
+     "Plus モード: 生成した絵を透過でなぞる。検品は結果を知らせるだけで、加工・修正は別機能で行う。"
      "Select モード: AI モードと同じ描き方で、A 案、B 案…と提案数の案を描いて並べ、採用する 1 枚を選ぶ。採用した絵に赤ペンで指示すると、"
      "直しも案を並べる。どれも採用しないときはやり直せる。"
      "Pro モード: 1 つの模型で、人の描き方の 11 の工程（目的・ラフ画・アタリ・線画・清書・下塗り・光源・影・ハイライト・ディテール・仕上げ）に分けて描き、"
@@ -143,6 +143,11 @@ class SettingsDialog(QDialog):
                 forms[tab] = QFormLayout(page)
                 tabs.addTab(page, tab)
             w = self._input(kind, settings.get(key))
+            if key == "draw_way":
+                for index, mode in enumerate(DRAW_WAY_ORDER):
+                    w.setItemData(index, mode)
+                    if mode == PLUS:
+                        w.setItemText(index, "Plus モード（生成した絵を透過でなぞる）")
             w.setToolTip(tip)
             forms[tab].addRow(label, w)
             self.inputs[key] = (kind, w)
@@ -218,7 +223,7 @@ class SettingsDialog(QDialog):
     def value(self, key: str):
         kind, w = self.inputs[key]
         if isinstance(w, QComboBox):
-            return w.currentText().strip()
+            return w.currentData() if key == "draw_way" else w.currentText().strip()
         if isinstance(w, QCheckBox):
             return int(w.isChecked())
         if isinstance(w, (QSpinBox, QDoubleSpinBox)):

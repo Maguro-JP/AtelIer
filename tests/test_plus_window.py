@@ -15,7 +15,7 @@ from tests.test_proposals import Flow, choose
 
 class PlusWindowTest(Flow):
     def test_draw_mode_picker_and_settings_use_requested_order(self):
-        from atelier.app.settings import AI_MODE, FIELDS, PRECISE, SELECT
+        from atelier.app.settings import AI_MODE, FIELDS, PRECISE, SELECT, SettingsDialog
 
         picker = self.w.way_pick
         keys = [PRECISE, PLUS, SELECT, AI_MODE]
@@ -28,6 +28,13 @@ class PlusWindowTest(Flow):
         for key in keys:
             choose(self.w, key)
             self.assertEqual(self.w.settings.get("draw_way"), key)
+        choose(self.w, PLUS)
+        dialog = SettingsDialog(self.w.settings)
+        pick = dialog.inputs["draw_way"][1]
+        self.assertIn("透過", pick.currentText())
+        self.assertNotIn("修正", pick.currentText())
+        self.assertEqual(dialog.value("draw_way"), PLUS)
+        dialog.close()
 
     def test_plus_selector_saves_generated_guide_and_exposes_trace(self):
         guide=Image.new("RGB",(240,320),"ivory")

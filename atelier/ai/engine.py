@@ -2752,7 +2752,7 @@ class Studio:
                 painter.unload()
 
     def _draw_plus(self, text, seed, style, size, say, on_preview, meta):
-        """Generate a single base, then inspect, edit locally and present it."""
+        """Generate once, trace through transparency, and report review without editing."""
         import time
         from atelier.ai import phases, plus_pipeline
         from atelier.models.catalog import family as fam, image_model
@@ -2768,7 +2768,7 @@ class Studio:
             self.painter.avoid=", ".join([a for a in [avoid0]+list(negative) if a])
         keep=self.out/".stages"/f"{time.time_ns()}-{seed}-plus"
         self.last_phase_keep=keep
-        say("Plusモード: 生成した下敷きを検品し、局所修正と仕上げを行います")
+        say("Plusモード: 生成した絵をなぞって表示します。加工・修正は行いません")
 
         def on_stage(im,row):
             numbers=row["numbers"]

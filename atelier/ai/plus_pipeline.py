@@ -537,7 +537,18 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
 
 
 def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):
-    """A bounded generation, inspection, masked repair, finish and final check."""
+    """Trace the generation as-is. Inspection cannot edit Plus's source."""
+    return _run(painter,prompt,seed,size,keep,be_inspected=be_inspected,say=say,on_stage=on_stage,stop=stop,
+                inspection_prompt=inspection_prompt,trace=trace,processing=False)
+
+
+def run_processing(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):
+    """Explicit processing trial for the isolated repair workflow, never called by Plus."""
+    return _run(painter,prompt,seed,size,keep,be_inspected=be_inspected,say=say,on_stage=on_stage,stop=stop,
+                inspection_prompt=inspection_prompt,trace=trace,processing=True)
+
+
+def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,inspection_prompt,trace,processing):
     size=size or (832,1216)
     keep.mkdir(parents=True,exist_ok=True)
     import json
@@ -587,7 +598,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
     from threading import Event
     cancelled=Event()
 
-    def edit_in_background(base):
+    def review_in_background(base):
         output=base
         log=[]
         def note(name,image,**fields):
@@ -602,7 +613,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             # generation, admit an unverified edit, or swallow Stop.
             check_stop()
             try:
-                result=be_inspected(image,asked)
+                result=be_inspected(image.copy(),asked)
             except Exception as error:
                 from atelier.ai.engine import Stopped
                 if isinstance(error,Stopped):
@@ -616,6 +627,8 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             note("指示と崩れの確認",output,defects=[],unknown=review.unknown)
             return output,review,log,time.perf_counter()-begin
         note("指示と崩れの確認",output,defects=[d.note for d in review.defects],unknown=review.unknown)
+        if not processing:
+            return output,review,log,time.perf_counter()-begin
         check_stop()
         try:
             tinted, evidence=garment_repair(output,asked)
@@ -694,13 +707,13 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
 
     initial=out
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
-        edit=pool.submit(edit_in_background,initial)
+        work=pool.submit(review_in_background,initial)
         try:
             replay_initial(initial)
-            out,review,edit_log,review_seconds=edit.result()
+            out,review,edit_log,review_seconds=work.result()
         except BaseException:
             cancelled.set()
-            edit.cancel()
+            work.cancel()
             raise
     for name,frame,facts in edit_log:
         stage(name,frame,**facts)

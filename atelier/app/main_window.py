@@ -265,7 +265,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.way_pick = QComboBox()
         labels = {
             PRECISE: ("Pro モード", PRECISE + "。工程ごとに検品して描く"),
-            PLUS: ("Plus モード", PLUS + "。生成した絵をなぞり、検品と局所修正を行う"),
+            PLUS: ("Plus モード", "生成した絵を透過でなぞる。加工・修正は別機能"),
             SELECT: ("Select モード", SELECT + "。案を並べ、採用する1枚を選ぶ。赤ペンの直しも案を並べる"),
             AI_MODE: ("AI モード", AI_MODE),
         }
@@ -273,7 +273,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
             label, tip = labels[way]
             self.way_pick.addItem(label, way)
             self.way_pick.setItemData(self.way_pick.count() - 1, tip, Qt.ToolTipRole)
-        self.way_pick.setToolTip("描き方。Pro: 工程ごとに検品する。Plus: 生成した絵をなぞり、検品と局所修正を行う。"
+        self.way_pick.setToolTip("描き方。Pro: 工程ごとに検品する。Plus: 生成した絵を透過でなぞる。"
                                  "Select: 案を並べて採用する1枚を選ぶ。AI: 今までの描き方で速く描く")
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
