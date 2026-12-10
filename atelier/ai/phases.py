@@ -946,9 +946,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 工程ごとの道具（画材）。指定が無ければ、見ただけで工程が分かるようにラフ=鉛筆、
     # 線画=ペン、清書=Gペン。頼みに画材の指定があれば、線の工程は全部その画材で描く
     medium = request_medium(prompt)
-    rough_brush = medium or "pencil"   # ラフ（ラフ画・アタリ）
-    pen_brush = medium or "pen"        # 線画のペンなぞり
-    clean_brush = medium or "gpen"     # 清書（線画の次の清書の工程と、線画モードの線の仕上げ）
+    # In Pro, the colored pencil is a construction guide, not the pen
+    # for line art or cleanup. Keep media-specific routes such as watercolor.
+    stage_medium = None if prefer_quality and medium == "color_pencil" else medium
+    rough_brush = stage_medium or "pencil"
+    pen_brush = stage_medium or "pen"
+    clean_brush = stage_medium or "gpen"
 
     def tell(words):
         say(f"{WORDS_NOTE}{words}")
@@ -1810,10 +1813,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cleaned, hit, dust_count = clean_lines(img, clean_brush, base=base)
         return cleaned, words, hit, dust_count
 
+    def cleanup_ink_source():
+        # The last preview/current canvas can be a guide or a composite when
+        # restoring a checkpoint. Only the line phase owns cleanup input.
+        layers = st["layers"]
+        line = layers.get("線画")
+        if line is None:
+            raise RuntimeError("清書に使う線画がありません。線画の工程からやり直してください")
+        for draft in (layers.get("ラフ"), layers.get("アタリ")):
+            if (draft is not None and line.size == draft.size and line.mode == draft.mode
+                    and line.tobytes() == draft.tobytes()):
+                raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
+        return line
+
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
-        canvas = st["image"]
+        canvas = cleanup_ink_source() if cleanup else st["image"]
         if cleanup:
             accepted = saved_scene_plan("scene_pen_layout", canvas)
             if accepted is not None:
@@ -1850,7 +1866,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import figure_ink, ink_shadow, scene_strokes
 
         raw = st["base"]["image"]
-        draft = st["image"]
+        draft = cleanup_ink_source() if cleanup else st["image"]
         ink_layout = st.get("figure_ink_layout")
         same_ink = (cleanup and ink_layout is not None and draft.size == ink_layout[2].size
                     and draft.tobytes() == ink_layout[2].tobytes())
@@ -1900,10 +1916,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """線の仕上げ: 線画の頼みのときだけ置く工程。色の工程の代わりに、線の質を上げる
         （弱い描き重ねで線を整え直し、清書をもう一度かける）。線が薄くなる描き重ねは
         採用しない。線画はスタートラインだが、線画の頼みではここが完成の質を決める"""
-        if st["image"] is None:
-            return {"image": None}
         if prefer_quality and st.get("base"):
             return ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+        if st["image"] is None:
+            return {"image": None}
         cleaned, words, hit, dust_count = gpen_pass(v, "線の仕上げ", "線の仕上げをしています（色には進まず、線の質を上げます）")
         return {"image": cleaned, "words": words, "gate": False,   # 出口の汚れの門に掛けない（d_clean と同じ。G ペンの線の太りを捨てない）
                 "numbers": {"pixels": hit, "dust": dust_count, "brush": clean_brush}}
@@ -1912,10 +1928,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """清書: 線画（細いペンの線）を G ペン（頼みに画材の指定があればその画材）でなぞり直し、線の強弱を付けてゴミを消す。
         前は線画の工程の中の後処理で、線画の絵がそのまま G ペンの線になり、工程の表示にも清書が出なかった。
         線画の頼みの線の仕上げと同じ処理（gpen_pass）を使う。返す絵は清書の線（色の工程はこの線を使う）"""
-        if st["image"] is None:
-            return {"image": None}
         if prefer_quality and st.get("base"):
             return ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+        if st["image"] is None:
+            return {"image": None}
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
         display = None
         rough = st["layers"].get("ラフ")
@@ -3065,9 +3081,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 shown_last[0] = key
                 shown = img.copy()
                 j, nn = plan.number()
-                tool = tool_of(names[i], medium)
+                tool = tool_of(names[i], stage_medium)
                 if lay == "ラフ画":
-                    tool = tool_of("ラフ画", medium)
+                    tool = tool_of("ラフ画", stage_medium)
                 if prefer_quality and strokes and all(line["tool"] == strokes[0]["tool"] for line in strokes):
                     tool = strokes[0]["tool"]
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
@@ -4052,9 +4068,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             st["layers"]["ラフ"] = st["image"]  # 従来の線・ゴミ検品の参照を保つ
                         paper = st.get("rough_paper", st["layers"]["ラフ"])
                         paper.save(keep / f"layer-{2 + 1:02d}-ラフ.png")
-                    if i == 4 and st.get("image") is not None:
-                        # 線画のレイヤーを残す（清書の工程・線画の頼みの線の仕上げの入り口の線）。清書のレイヤーは、
-                        # 清書が済むまでの間、線画の線を入れておく（清書の出口の線の見張り line_guard の比べる線）
+                    if i == 4 and st.get("image") is not None and not prefer_quality:
+                        # The older non-Pro route has no independently accepted
+                        # pen result. Pro must never copy an untyped canvas here.
                         st["layers"].setdefault("線画", st["image"])
                         st["layers"]["清書"] = st["image"]
                     if names[i] == "下塗り" and st.get("image") is not None:

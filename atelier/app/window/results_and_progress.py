@@ -175,19 +175,19 @@ class ResultsAndProgressMixin:
         if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
-        plus_ink = plus and kind in ("線画", "清書")
-        if plus_ink:
-            # 製図用のラフと色鉛筆のアタリは残すが、ペン再生の下地にはしない。
+        direct = bool((tag or {}).get("draw_on_layer"))
+        separate_ink = (plus or direct) and kind in ("線画", "清書")
+        if separate_ink:
+            # アタリとラフは編集用に残すが、線画と清書の表示に混ぜない。
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
         existing = kind in live
-        direct = bool((tag or {}).get("draw_on_layer"))
         prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         # 前の再生が終わる前に工程が届いても、古い重ね絵をペン再生へ持ち込まない。
-        before = (None if plus_ink else player.visible()) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
+        before = (None if separate_ink else player.visible()) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
         if not direct and before is not None and not player.active():
             player.cover(before)   # 置く前に覆う。置く途中の更新で工程の完成絵が画面や欄に先に出ないように
         # A painterly Pro result may cover ink, but the brush should do the
