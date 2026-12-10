@@ -4375,10 +4375,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     before = st.get("image")
                     s["status"] = "skipped"
                     if prepared is not None and before is not None and pro_stages._matching(prepared, st["layers"].get("清書")):
-                        out, layer = pro_stages.atmosphere(before, prepared, recipe_words)
-                        if layer is not None and out.tobytes() != before.tobytes():
+                        candidate, layer = pro_stages.atmosphere(before, prepared, recipe_words)
+                        out = admit(before, candidate, "背景の光の効果")
+                        if layer is not None and out is not before and out.tobytes() != before.tobytes():
                             layer.save(keep / "layer-10-エフェクト.png")
-                            st["image"] = out
+                            st["image"] = out  # 門（admit）が採用した背景の効果だけを保存
                             s.update(status="done", changed=True)
                             s["image"] = save_img(out, i, "背景の光の効果", shown=out)
                             row.update(image=s["image"], changed=True)
