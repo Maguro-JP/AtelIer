@@ -959,13 +959,15 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
 
 
-    def _ended_with(self, final, undone=True, verdict=False):
+    def _ended_with(self, final, undone=True, verdict=False, working_preview=False):
         """崩れが残った回（undone）か止めた回の描き終わりを、本物の窓の入口（on_one・stop）で通す"""
         import json
         w = self.w
         for k, (phase, img) in enumerate(SEQ[:5], 1):
             self.send(phase, img, k)
-        path = self.d / "last.png"
+        path = (self.d / ".stages" / "turn-phases" / "review-preview.png"
+                if working_preview else self.d / "last.png")
+        path.parent.mkdir(parents=True, exist_ok=True)
         final.save(path)
         keep = self.d / "keep"
         keep.mkdir(exist_ok=True)
@@ -992,6 +994,21 @@ class ProLayersWindowTest(unittest.TestCase):
         w._phase_player.finish()
         self.qapp.processEvents()
         return path
+
+    def test_unapproved_working_preview_does_not_add_an_undo_step(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        before = self.flat().convert("RGB").tobytes()
+        self._ended_with(colored(3), working_preview=True)
+        self.assertIsNotNone(w._pro_undo, "続けて赤ペンで直すときの元に戻す位置を失わない")
+        self.assertTrue(w._pro_live())
+        w.thread = None
+        w.canvas.set_tool("pen")
+        w.shared["undo"].trigger()
+        self.qapp.processEvents()
+        names = {layer.name.split("（")[0] for layer in w.canvas.layers}
+        self.assertFalse(names.intersection(pro.KINDS), "未検品プレビューが勝手に別の元に戻す手を積みました")
+        self.assertEqual(self.flat().convert("RGB").tobytes(), before)
 
     def test_pro_result_without_a_verdict_is_marked_incomplete(self):
         self._ended_with(colored(3), verdict=None)

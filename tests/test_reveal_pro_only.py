@@ -626,7 +626,12 @@ class ProModeTest(Base):
                 self.assertTrue(w.put_result(str(extra), "加工"))
                 self.assert_plain(seen, "Pro モードの回のあとに置いた加工の結果")
             player.finish()
-        self.assertEqual(len(w.images), 1)
+        self.assertEqual(len(w.batch), 1)
+        if self.studio.last_passed:
+            self.assertEqual(w.images, w.batch)
+        else:
+            self.assertEqual(w.images, [])
+            self.assertEqual(Path(w.batch[0]).name, "review-preview.png")
         self.assert_idle()
 
     def test_first_of_two_pictures_is_shown_by_the_brush_after_the_next_one_has_started(self):

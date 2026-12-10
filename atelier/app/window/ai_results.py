@@ -54,7 +54,12 @@ class AiResultsMixin:
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
-                    self._put_pro_final(path, replace=False, note="（検品を通っていない）")
+                    first_undo = getattr(self, "_pro_undo", None)
+                    if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
+                        # This preview settles the same turn, not a new user
+                        # edit. Keep its initial undo anchor for another retry.
+                        if preview and first_undo is not None and self._fold_pro_undo():
+                            self._pro_undo = first_undo
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
                 ask=(getattr(studio,"last_asked",None) or {}).get("key")
