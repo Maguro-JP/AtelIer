@@ -240,7 +240,7 @@ class ResultsAndProgressMixin:
                 replay = InkTraceReplay(before, after, strokes, img.size)
             if kind == "塗り" and (tag or {}).get("plus_trace") and before is not None:
                 from atelier.paint.plus_reveal import ColorReplay
-                replay = ColorReplay(before, after)
+                replay = ColorReplay(before, after, repaired=bool((tag or {}).get("plus_local_repair")))
             drawing = {}
             if direct:
                 if layer is None:

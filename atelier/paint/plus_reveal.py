@@ -82,13 +82,36 @@ class _PathReplay:
 class ColorReplay(_PathReplay):
     """Follow adjacent patches of the same pigment, not parallel image rows."""
 
-    def __init__(self, before, after):
+    def __init__(self, before, after, *, repaired=False):
         super().__init__(before,after)
         self.radius=max(2,round(min(self.after.size)/15))
         # Two adjacent brush dabs per UI tick; the replay API still applies
         # only one local footprint on each frame.
         self.visual_rate=2
-        self.steps=self._paint_regions()
+        self.steps=self._local_repair() if repaired else self._paint_regions()
+
+    def _local_repair(self):
+        import numpy as np
+        from scipy import ndimage as ndi
+        from skimage.measure import find_contours
+
+        support=np.asarray(self.remaining)>0
+        ids,_=ndi.label(support,np.ones((3,3),bool))
+        for k,box in enumerate(ndi.find_objects(ids),1):
+            if box is None:
+                continue
+            yy,xx=box
+            measured=ids[box]==k
+            r=max(2,min(self.radius//2,round(min(measured.shape)/4)))
+            for edge in find_contours(np.pad(measured,1),.5):
+                prev=None
+                for y,x in edge[::max(2,r//2)]:
+                    point=(round(x+xx.start-1),round(y+yy.start-1))
+                    if self._dab(prev or point,point,r):
+                        yield *point,r
+                    prev=point
+        # Cover only remaining holes inside the already corrected patches.
+        yield from self._paint_regions()
 
     def _paint_regions(self):
         import numpy as np

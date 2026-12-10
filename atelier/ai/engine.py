@@ -2781,7 +2781,8 @@ class Studio:
                 return
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,
-                "keep_ink":numbers.get("keep_ink",True),"trace_replay":True,"plus_follow_ink":numbers.get("follow_ink",False)}
+                "keep_ink":numbers.get("keep_ink",True),"trace_replay":True,"plus_follow_ink":numbers.get("follow_ink",False),
+                "plus_local_repair":bool(numbers.get("repair_bounds"))}
             on_preview(im)
 
         def stop():

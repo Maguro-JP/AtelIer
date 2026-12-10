@@ -63,6 +63,16 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertEqual(qimage_to_pil(frame).getpixel((1,1)),(255,255,255))
         self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+2)
 
+    def test_accepted_local_repair_does_not_reveal_other_parts_again(self):
+        base=Image.new("RGB",(240,180),"#d0d4d9")
+        ImageDraw.Draw(base).rectangle((40,35,180,140),fill="#477c85")
+        fixed=base.copy()
+        ImageDraw.Draw(fixed).ellipse((84,70,134,112),fill="#aa2540")
+        run=ColorReplay(base,fixed,repaired=True)
+        frame,tip=run.frame()
+        self.assertTrue(80<tip[0]<140 and 66<tip[1]<116)
+        self.assert_local_frames(base,fixed,ColorReplay(base,fixed,repaired=True),run.radius+5)
+
     def test_partial_curve_is_one_contiguous_line_from_origin_to_tip(self):
         from scipy.ndimage import label
         before = Image.new("RGB", (240,160), "white")

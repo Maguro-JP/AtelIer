@@ -229,7 +229,7 @@ class PlusPipelineTest(TestCase):
             r=run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=lambda *_:Inspection(unknown=("unverified",)))
             self.assertTrue((Path(folder)/"plus-trace-strokes.json").is_file())
         self.assertEqual(r["image"].tobytes(),p.base.tobytes())
-        self.assertEqual(r["phases"][-2]["numbers"]["source"],"generated_guide")
+        self.assertEqual(next(row for row in r["phases"] if row["phase"]=="下絵なぞり・塗り")["numbers"]["source"],"generated_guide")
 
     def test_facial_trace_depends_on_visible_edges_and_culls_only_interior(self):
         from atelier.ai.plus_pipeline import face_trace,clean_face_overdraw
@@ -260,7 +260,10 @@ class PlusPipelineTest(TestCase):
                     be_inspected=lambda *_:Inspection(unknown=("unverified",)))
             data=json.loads((Path(folder)/"plus-trace-strokes.json").read_text())
         self.assertEqual(data["清書"][0]["points"][0],[2,3,.8])
-        self.assertEqual([row["phase"] for row in out["phases"]][-2:],["下絵なぞり・塗り","仕上がりの確認"])
+        names=[row["phase"] for row in out["phases"]]
+        self.assertEqual(names.count("下絵なぞり・塗り"),1)
+        self.assertLess(names.index("下絵なぞり・塗り"),names.index("指示と崩れの確認"))
+        self.assertEqual(names[-1],"仕上がりの確認")
 
     def test_blue_mass_check_rejects_specks_and_reports_multiple_clear_objects_only(self):
         from atelier.ai.plus_pipeline import blue_object_evidence
@@ -313,8 +316,14 @@ class PlusPipelineTest(TestCase):
             yield im,[{"tool":"pen","what":"test","points":[(10,30,.5),(40,43,.6)]}],"線画","pen"
         with TemporaryDirectory() as folder:
             r=run(p,"ink drawing",1,p.base.size,Path(folder),trace=trace,be_inspected=check)
-        self.assertEqual(changed,[False,True])
-        self.assertIn("修正後なぞり・線画",[row["phase"] for row in r["phases"]])
+        self.assertEqual(changed,[False], "the repair must not retrace the entire picture")
+        names=[row["phase"] for row in r["phases"]]
+        self.assertEqual(names.count("下絵なぞり・塗り"),1)
+        self.assertLess(names.index("下絵なぞり・塗り"),names.index("局所修正を採用"))
+        self.assertLess(names.index("局所修正を採用"),names.index("修正後なぞり・補修"))
+        repaired=next(row for row in r["phases"] if row["phase"]=="修正後なぞり・補修")
+        x0,y0,x1,y1=repaired["numbers"]["repair_bounds"]
+        self.assertTrue(47<=x0<x1<=79 and 50<=y0<y1<=89)
         self.assertTrue(next(row for row in r["phases"] if row["phase"]=="局所修正を採用")["numbers"]["background"])
 
     def test_repair_of_requested_coat_color_cannot_paint_a_scarf_or_face(self):
