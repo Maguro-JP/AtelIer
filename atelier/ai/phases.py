@@ -850,7 +850,8 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None,
+         qa_rejected_underpaint=None) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -3753,6 +3754,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     "工程の出力は採り、残った崩れとして数えます")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
+        if qa_rejected_underpaint is not None and prefer_quality and names[i] == "下塗り":
+            # Only the synthetic benchmark supplies this sink. Preserve the rejected
+            # attempt before rollback without sending it to the canvas or save history.
+            flat = st.get("layers", {}).get("下塗り")
+            qa_rejected_underpaint(int(st.get("base_retry", 0)), ref.copy(), ent.copy(),
+                                   flat.copy() if flat is not None else None, cur.copy(), tuple(new))
         previous, correction = guard_fallback(i, ref)
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、{correction}")
         st["image"] = previous   # 門: この工程が崩した出力は採用せず、検品前の絵へ戻す
