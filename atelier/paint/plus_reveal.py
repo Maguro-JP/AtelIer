@@ -52,14 +52,20 @@ class _PathReplay:
         if not mask.any():
             return
         spine=skeletonize(np.ascontiguousarray(mask))
+        cursor = None
         for chain in _chains(spine):
             last=None
             for i,(y,x) in enumerate(chain):
                 if i % max(2,radius) and i!=len(chain)-1:
                     continue
                 point=(int(x),int(y))
-                if self._dab(last or point,point,radius):
+                start = last or point
+                if cursor is not None and math.dist(cursor, start) > radius * 2:
+                    yield None
+                    cursor = None
+                if self._dab(start,point,radius):
                     yield *point,radius
+                    cursor = point
                 last=point
         # Wide dabs/edges can leave isolated remnants. Visit the remnants as
         # components, never sweep through unrelated parts of the picture.
@@ -72,8 +78,14 @@ class _PathReplay:
             yy,xx=np.nonzero(lab[box]==k)
             for y,x in zip(yy+sy.start,xx+sx.start):
                 point=(int(x),int(y))
+                if not self.remaining.getpixel(point):
+                    continue
+                if cursor is not None and math.dist(cursor, point) > radius * 2:
+                    yield None
+                    cursor = None
                 if self._dab(point,point,radius):
                     yield *point,radius
+                    cursor = point
 
     def frame(self):
         from atelier.app.window.image_convert import qimage_from_pil
@@ -257,6 +269,9 @@ class InkTraceReplay(_PathReplay):
             if changed:
                 count+=1
                 yield *start,radius
+        if self.remaining.getbbox():
+            # Fallback paths may start far from the last supplied stroke.
+            yield None
         for point in self._remaining_lines(radius):
             count+=1
             yield point
