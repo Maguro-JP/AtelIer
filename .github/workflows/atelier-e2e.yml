@@ -60,7 +60,20 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         # pyyaml は workflow のファイルを読む試験（tests/test_workflows.py）に要る。psutil・onnxruntime・huggingface_hub・safetensors は
         # 試験が読み込む部品（メモリの見積もり、検品の小さな模型、模型の置き場）。torch と diffusers は入れない（部品の中身を使わない試験は空の部品 tests/stubs で流し、使う試験だけを飛ばす。tests/model_parts.py）
-        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 && pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
+        run: |
+          # A runner can start without Ubuntu package indexes. Retry only
+          # the prerequisite; never treat a missing dependency as passing.
+          for attempt in 1 2 3; do
+            if sudo apt-get -q -o Acquire::Retries=2 update && sudo apt-get -y -q -o Acquire::Retries=2 install libegl1; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "::error::libegl1 could not be installed after three Ubuntu package-index refreshes"
+              exit 1
+            fi
+            sleep "$((attempt * 5))"
+          done
+          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
       - name: torch の要らない試験の全部
         if: steps.gate.outputs.run == 'true'
         env:
@@ -287,21 +300,9 @@ jobs:
         run: |
           version=$(cat VERSION)
           tag="v$version"
-          sh scripts/check-release-tag.sh "$tag" "$GITHUB_SHA"
           setup="dist/AtelIer-Setup-$version.exe"
           apk="dist/AtelIer-Remote-$version.apk"
-          test -s "$setup"
-          test -s "$apk"
-          if release=$(gh release view "$tag" --json isDraft,isPrerelease,assets 2>/dev/null); then
-            jq -e --arg setup "${setup##*/}" --arg apk "${apk##*/}" '
-              (.isDraft or .isPrerelease | not)
-              and ([.assets[].name] | index($setup) != null and index($apk) != null)
-            ' <<< "$release" >/dev/null
-            test -n "$(git ls-remote --tags origin "refs/tags/$tag")"
-            echo "$tag は同じコミットと配布ファイルで公開済み"
-            exit 0
-          fi
           notes_file=$(mktemp)
           bash scripts/release-notes.sh "$version" >"$notes_file"
           printf '\n%s\n' "Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールを通した版です。アプリの「ヘルプ」の「更新を確かめる」から入れられます。AtelIer-Remote の APK は、スマホから頼むアプリです（Android に入れ、PC の「ファイル」→「スマホから頼む」に出た URL を打ちます）。" >>"$notes_file"
-          gh release create "$tag" "$setup" "$apk" --target "$GITHUB_SHA" --title "AtelIer $tag" --notes-file "$notes_file"
+          bash scripts/publish-verified-release.sh "$tag" "$GITHUB_SHA" "$setup" "$apk" "$notes_file"
