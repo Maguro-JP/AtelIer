@@ -46,14 +46,20 @@ _BOTH_RAISED = re.compile(
     r"|\bboth\s+hands\s+(?:are\s+)?(?:raised|lifted)\b",
     re.I,
 )
+_GROUPED_HAND = rf"{_HAND_OWNER}(?:right|left)\s+(?:bare\s+|open\s+)?(?:hand|palm)"
+_GROUPED_RAISED = re.compile(
+    rf"\b(?:rais(?:e|es|ed|ing)|lift(?:s|ed|ing)?)\s+{_GROUPED_HAND}\s+(?:and|or)\s+{_GROUPED_HAND}\b"
+    rf"|\b{_GROUPED_HAND}\s+(?:and|or)\s+{_GROUPED_HAND}\s+(?:(?:is|are)\s+)?(?:raised|lifted)\b",
+    re.I,
+)
 _JA_RAISED_HAND = re.compile(r"([左右])手(?:を|が|も)(?:開いて)?上げ(?:る|て|た|ます|ながら)")
-_JA_BOTH_RAISED = re.compile(r"両手(?:を|が|も|は)(?:開いて)?上げ")
+_JA_BOTH_RAISED = re.compile(r"(?:両手|[左右]手(?:か|または|又は|と|および)[左右]手)(?:を|が|も|は)(?:開いて)?上げ")
 
 
 def expect_right_or_left(prompt):
     sides = set()
     for clause in re.split(r"[,.!?;\n、。！？；]+",prompt):
-        if _BOTH_RAISED.search(clause) or _JA_BOTH_RAISED.search(clause):
+        if _BOTH_RAISED.search(clause) or _GROUPED_RAISED.search(clause) or _JA_BOTH_RAISED.search(clause):
             return None
         for m in _RAISED_HAND.finditer(clause):
             prefix = re.split(r"\b(?:and|but|while)\b",clause[:m.start()],flags=re.I)[-1]

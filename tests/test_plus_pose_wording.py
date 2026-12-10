@@ -14,6 +14,7 @@ class PlusPoseWording(TestCase):
             ("Hold her left hand up and leave her right hand down.","left"),
             ("人物画。右手を上げて手のひらを見せる。左手は下ろす。","right"),
             ("左手を上げる人物。右手は下ろしたまま。","left"),
+            ("Raise her right hand and leave her left hand down.","right"),
             ("右手を開いて上げる","right"),("raised right palm","right")]:
             with self.subTest(text=text):self.assertEqual(expect_right_or_left(text),side)
     def test_no_single_side_must_not_activate_the_pose_rule(self):
@@ -22,7 +23,10 @@ class PlusPoseWording(TestCase):
                      "do not raise her right hand","not her right hand raised",
                      "without a raised right palm","without raising her left hand",
                      "no raised right palm","raise her right hand, both hands raised",
-                     "raise her right and left hands","両手を上げる","左手を上げない",
+                     "raise her right and left hands","raise her right hand and her left hand",
+                     "raise her right hand or her left hand","right hand or left hand raised",
+                     "right hand and left hand raised","右手か左手を上げる","右手と左手を上げる",
+                     "両手を上げる","左手を上げない",
                      "左手を上げる必要はない","右手を上げて左手も上げる",
                      "右手を上げる。両手は上げない。","両手を上げる。右手を上げる。"]:
             with self.subTest(text=text):self.assertIsNone(expect_right_or_left(text))
