@@ -135,20 +135,22 @@ class PlusPathReplayTest(unittest.TestCase):
             self.assertEqual(qimage_to_pil(frame).getpixel((119,100))[:3],(255,255,255))
         self.assertEqual(qimage_to_pil(frame).getpixel((80,20))[:3],(0,0,0))
 
-    def test_broad_pigment_precedes_accepted_texture(self):
-        before=Image.new("RGB",(180,150),"white")
-        pixels=np.full((150,180,3),(140,40,130),dtype=np.uint8)
-        pixels[::2,::2]=(240,160,49)
-        target=Image.fromarray(pixels)
-        replay=ColorReplay(before,target)
-        painted,_=replay.frame()
-        rgb=np.asarray(qimage_to_pil(painted).convert("RGB"))
-        self.assertFalse(np.any(np.all(rgb == (240,160,49),axis=2)))
-        self.assertTrue(np.any(rgb != 255))
-        for frame,_ in iter(replay.frame,None):
-            # Iteration ends naturally via StopIteration.
-            rgb=np.asarray(qimage_to_pil(frame).convert("RGB"))
-        np.testing.assert_array_equal(rgb,pixels)
+    def test_initial_color_reveals_only_accepted_pixels_through_the_brush_mask(self):
+        before = Image.new("RGB", (180, 150), "white")
+        pixels = np.full((150, 180, 3), (140, 40, 130), dtype=np.uint8)
+        pixels[::2, ::2] = (240, 160, 49)
+        replay = ColorReplay(before, Image.fromarray(pixels))
+        seen = np.zeros(pixels.shape[:2], dtype=bool)
+        for frame, tip in iter(replay.frame, None):
+            now = np.asarray(qimage_to_pil(frame).convert("RGB"))
+            revealed = np.all(now == pixels, axis=2)
+            self.assertTrue(np.all(np.all(now == 255, axis=2) | revealed),
+                            "Plus reveals the source raster, never substitute colors")
+            self.assertTrue(np.all(~seen | revealed), "an already revealed pixel must not be repainted")
+            if tip is None:
+                np.testing.assert_array_equal(revealed, seen)
+            seen = revealed
+        self.assertTrue(seen.all())
 
     def test_paint_lifts_when_skipped_dabs_leave_the_visible_tip_elsewhere(self):
         import math
@@ -183,19 +185,23 @@ class PlusPathReplayTest(unittest.TestCase):
         draw.polygon([(135, 145), (185, 43), (220, 145)], fill="#b65036")
         replay = ColorReplay(before, accepted)
 
+        import math
         frames = lifts = 0
         last = before.tobytes()
+        last_tip = None
         for image, tip in iter(replay.frame, None):
             shown = qimage_to_pil(image).convert("RGB").tobytes()
             frames += 1
             if tip is None:
                 self.assertEqual(shown, last, "a pen lift must not reveal pixels")
                 lifts += 1
-            last = shown
+            elif last_tip is not None:
+                self.assertLessEqual(math.dist(last_tip[:2], tip[:2]), replay.radius * 2)
+            last, last_tip = shown, tip
 
         # The old three-dab minimum took 3756 ticks on this fixture.
         self.assertLessEqual(frames, 3000)
-        self.assertGreater(lifts, 20)
+        self.assertGreater(lifts, 0)
         self.assertEqual(last, accepted.tobytes())
 
     def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):

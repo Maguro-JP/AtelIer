@@ -123,7 +123,9 @@ class ColorReplay(_PathReplay):
         self.radius=max(2,round(min(self.after.size)/15))
         # Each displayed frame advances only one continuous brush segment.
         self.visual_rate=1
-        self.steps=self._local_repair() if repaired else self._lay_color_then_finish()
+        # Plus reveals the accepted image through the transparent brush mask
+        # once. A second, manufactured palette is not part of the source.
+        self.steps=self._local_repair() if repaired else self._paint_regions(brisk=True)
         self._last_color_tip = None
 
     def _lift(self):
@@ -141,32 +143,6 @@ class ColorReplay(_PathReplay):
         if self._dab(start, end, radius):
             self._last_color_tip = end
             yield *end, radius
-
-    def _lay_color_then_finish(self):
-        # Lay broad pigment before revealing any of the accepted texture.
-        # Copying ready-made eyelashes, shadows and cloth highlights through
-        # a round mask made the brush look like a hole in a white overlay.
-        import numpy as np
-        final=self.after
-        low=final.filter(ImageFilter.GaussianBlur(max(1.,self.radius*.33)))
-        flats=low.quantize(colors=16,method=Image.Quantize.MEDIANCUT,dither=Image.Dither.NONE).convert("RGB")
-        dry=np.asarray(self.before.convert("L")) < 145
-        if dry.any():
-            flats.paste(self.before,(0,0),Image.fromarray(dry))
-        self.after=flats
-        self._update_remaining()
-        try:
-            yield from self._paint_regions(brisk=True)
-        finally:
-            self.after=final
-        self._update_remaining()
-        if self.remaining.getbbox():
-            yield from self._lift()
-            yield from self._paint_regions(radius=max(3, round(self.radius*.57)), brisk=True)
-
-    def _update_remaining(self):
-        r,g,b=ImageChops.difference(self.current,self.after).split()
-        self.remaining=ImageChops.lighter(ImageChops.lighter(r,g),b)
 
     @staticmethod
     def pressure_radius(radius, phase):
