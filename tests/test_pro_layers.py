@@ -799,6 +799,43 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(int((alpha > 0).sum()), expect)
         self.assertGreater(frames["4:清書"], 0)
 
+    def test_restart_restores_accepted_earlier_paint_before_worker_starts(self):
+        from PySide6.QtCore import QThread
+        from atelier.ai.phases import RETRY_FINAL
+        from atelier.files import pause_keep
+
+        w=self.w
+        clean=lines(4,20)
+        prior=colored(1)
+        latest=colored(3)
+        job={"text":"test","seeds":[7],"size":[W,H]}
+        checkpoint={"plan":{},"st":{"image":latest,"layers":{"清書":clean}},
+                    "entry":{9:{"image":prior,"layers":{"清書":clean}}},
+                    "final":{9:{"phase":"仕上げ"}},
+                    "asked":{"retry_from":"仕上げ"}}
+        w.studio.phase_answer=RETRY_FINAL
+        with mock.patch.object(pause_keep,"ROOT",self.d/"paused"), mock.patch.object(QThread,"start",lambda _:None):
+            pause_keep.save("earlier","phases","前の工程",job,checkpoint)
+            self.assertTrue(w.resume_paused("earlier"))
+            self.assertEqual(self.flat().tobytes(),prior.tobytes())
+            self.assertIsNotNone(self.layer("清書"))
+            self.assertIsNotNone(self.layer("塗り"))
+            w.thread=None
+
+    def test_missing_phase_checkpoint_does_not_start_a_blank_job(self):
+        from PySide6.QtCore import QThread
+        from atelier.files import pause_keep
+        w=self.w
+        w._pro_put(colored(2),"塗り",exact_color=True)
+        before=self.flat().tobytes()
+        with mock.patch.object(pause_keep,"ROOT",self.d/"paused"), mock.patch.object(QThread,"start") as started:
+            job={"text":"test","seeds":[7],"size":[W,H]}
+            pause_keep.save("missing","phases","前の工程",job,{"st":None})
+            self.assertFalse(w.resume_paused("missing"))
+            started.assert_not_called()
+            self.assertEqual(self.flat().tobytes(),before)
+            self.assertIsNotNone(pause_keep.info("missing"))
+
     def test_resumed_run_after_clean_line_keeps_its_layers(self):
         """清書のあとで一時停止した回を再開しても、止める前のラフ画・アタリ・線画・清書のレイヤーに続きを描き、
         色を置くときは清書の線を残して線画・アタリ・ラフ画を隠す（hide_for）"""

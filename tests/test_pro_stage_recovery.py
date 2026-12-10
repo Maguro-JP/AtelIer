@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from PIL import ImageDraw
 
-from atelier.ai import finish_recipes, phase_dirt, phases
+from atelier.ai import finish_recipes, phase_dirt, phase_tools, phases
 from atelier.files import pause_keep
 from tests.test_phase_tools import Clean, Rec
 
@@ -36,6 +36,7 @@ class ProductionRecoveryTest(unittest.TestCase):
             return after if after is not None else before, [], {}
 
         with TemporaryDirectory() as d, patch.object(finish_recipes, "render_pass", side_effect=finish), \
+                patch.object(phase_tools,"lines",return_value={"readable":True,"gap":.02,"max_gap":.01}), \
                 patch.object(phase_dirt, "admit", side_effect=allow), patch.object(pause_keep, "ROOT", Path(d) / "paused"):
             got = phases.draw(Rec(), "red apple, oil painting", 7, (64, 96), Path(d) / "stage",
                               checks=Checks, prefer_quality=True, pause_key="pro-recovery")
@@ -69,16 +70,16 @@ class ProductionRecoveryTest(unittest.TestCase):
             messages = []
             result = {
                 "phases": [], "history": [], "total": 11, "checked": True,
-                "left": ["斑点が残っています"], "complete": False, "image": None,
+                "left": ["斑点が残っています"], "complete": False, "image": object(),
                 "asked": {"phase": "下塗り", "item": "斑点"},
             }
             with patch.object(phases, "draw", return_value=result), \
                     patch.object(studio, "_save", return_value=Path(d) / "preview.png") as save, \
-                    patch.object(studio, "_inspect"):
+                    patch.object(pause_keep, "save_preview", return_value=Path(d) / "preview.png") as preview, \
+                 patch.object(studio, "_inspect"):
                 studio._draw_phases("red apple", 7, "", (64, 96), messages.append, None, None)
             self.assertTrue(any("下塗り" in m and "未完成" in m for m in messages), messages)
             self.assertFalse(any("最後の工程まで描きました" in m for m in messages), messages)
             self.assertFalse(studio.last_passed)
-            self.assertFalse(save.call_args.args[2]["passed"])
-            self.assertTrue(save.call_args.args[2]["interim"])
-            self.assertEqual(save.call_args.kwargs["where"], studio.last_phase_keep)
+            save.assert_not_called()
+            preview.assert_called_once()

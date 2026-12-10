@@ -10,6 +10,12 @@ from tests.test_phase_tools import Clean, Rec
 
 
 class ProFinalRecoveryTest(TestCase):
+    def test_finish_retries_target_the_stage_that_can_fix_the_issue(self):
+        self.assertEqual(phases.final_retry_owner(phases.NAMES,["ハイライト: 目の光が無い"]),"ハイライト")
+        self.assertEqual(phases.final_retry_owner(phases.NAMES,["塗り残しがある"]),"下塗り")
+        self.assertEqual(phases.final_retry_owner(phases.NAMES,["影が不足","外の輪郭が途切れている"]),"清書")
+        self.assertIsNone(phases.final_retry_owner(phases.NAMES,["検品できませんでした（線の途切れ）"]))
+
     def test_final_line_failure_can_resume_from_accepted_work(self):
         marker = (169, 19, 131)
         calls = []
@@ -60,10 +66,24 @@ class ProFinalRecoveryTest(TestCase):
             finish = phases.draw(*args, **kwargs, resume=True, answer=phases.GO_ON)
             self.assertEqual(finish["image"].tobytes(), stored)
             self.assertFalse(finish["complete"])
-            self.assertIsNone(finish["asked"])
-            self.assertIsNone(pause_keep.state("final-gap"))
+            self.assertIsNotNone(finish["asked"])
+            self.assertEqual(finish["asked"]["choices"],["作業を保留"])
+            self.assertIsNotNone(pause_keep.state("final-gap"))
 
-    def test_terminal_review_buttons_keep_retry_and_save_separate(self):
+    def test_review_preview_replaces_one_file_and_clears_with_checkpoint(self):
+        from PIL import Image
+        with TemporaryDirectory() as p, patch.object(pause_keep,"ROOT",Path(p)):
+            before=Image.new("RGB",(24,24),"#804236")
+            after=Image.new("RGB",(24,24),"#706536")
+            first=pause_keep.save_preview("same-task",before)
+            self.assertEqual(first,pause_keep.save_preview("same-task",after))
+            self.assertEqual(len(list(Path(p).glob("*.png"))),1)
+            with Image.open(first) as stored:
+                self.assertEqual(stored.tobytes(),after.tobytes())
+            pause_keep.clear("same-task")
+            self.assertFalse(first.exists())
+
+    def test_terminal_review_stays_private_when_held(self):
         from PySide6.QtWidgets import QApplication, QPushButton, QWidget
         from atelier.app.window.ai_results import AiResultsMixin
 
@@ -83,14 +103,14 @@ class ProFinalRecoveryTest(TestCase):
 
         panel = ReviewPanel()
         ask = {"phase": "仕上げ", "key": "pending", "retry_from": "清書", "terminal_review": True,
-               "choices": ["前の工程からやり直す", "未完成のまま保存"], "left": ["線の途切れ"]}
+               "choices": ["前の工程からやり直す", "作業を保留"], "left": ["線の途切れ"]}
         dialog = panel.offer_phase_ways(ask)
         buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
         self.assertEqual(set(buttons), set(ask["choices"]))
         buttons["前の工程からやり直す"].click()
         with patch.object(pause_keep, "clear") as clear:
-            buttons["未完成のまま保存"].click()
-        clear.assert_called_once_with("pending")
+            buttons["作業を保留"].click()
+        clear.assert_not_called()
         self.assertEqual(received, [("pending", phases.RETRY_FINAL)])
         dialog.close()
         panel.close()

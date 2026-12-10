@@ -106,10 +106,21 @@ def listing() -> list[dict]:
     return out
 
 
+def save_preview(k: str, image) -> Path:
+    """Keep a single review image per unfinished task, outside saved works."""
+    d=root()
+    d.mkdir(parents=True,exist_ok=True)
+    path=d/f"{k}.preview.png"
+    part=d/f"{k}.preview.png.part"
+    image.save(part,format="PNG")
+    part.replace(path)
+    return path
+
+
 def clear(k: str | None):
     if not k:
         return
-    for suf in (".json", ".pickle"):
+    for suf in (".json", ".pickle", ".preview.png"):
         (root() / f"{k}{suf}").unlink(missing_ok=True)
 
 

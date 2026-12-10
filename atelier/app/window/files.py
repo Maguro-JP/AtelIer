@@ -441,27 +441,36 @@ class FilesMixin:
             return True
         if kind == "draw":
             pausekeep.clear(k)   # 1 回で描く回は、まだ描いていない種から描き直す（途中の工程は持たない）
+        live_resume = kind == "phases" and self._pro_paused_live(k)
+        keep_current = self.settings.get("result_place") == "別ファイル" or self.pin_action.isChecked()
+        checkpoint = None
+        if kind == "phases" and not live_resume:
+            saved = pausekeep.state(k)
+            if not isinstance(saved, dict) or not isinstance(saved.get("st"), dict) or "plan" not in saved:
+                self.say("再開用の工程が読めないため、今の絵をそのまま残しました")
+                return False
+            checkpoint = self._pro_resume_checkpoint(saved, getattr(self.studio, "phase_answer", None))
         self.say(f"続きから始めます: {rec['label']}")
         self.activity.begin(job.get("text", ""), "再開")
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）
         size = tuple(job["size"]) if job.get("size") else self.size_pick.currentData()
-        # 続きも「新規」で描く仕事なので白紙から描く。一時停止で落ちた回は前の絵へ戻しているので、白紙にしないと
-        # Pro モードの筆の出発点が前の絵になった。
-        # ただし、一時停止した同じ回の Pro のレイヤー（ラフ画・アタリ・線画・清書）がまだキャンバスにあれば、白紙にせずそこへ続きを描く。
-        # 白紙にすると、そのレイヤーがキャンバスから外れ、止める前の工程の絵を捨てて塗りだけの絵になった
-        if kind == "phases" and self._pro_paused_live(k):
-            self._reveal_end()   # 前の回の筆と重ね絵は外す（筆の出発点は今見えているレイヤーの絵）
+        if live_resume or (checkpoint is not None and not keep_current):
+            self._reveal_end()
             self._blank_turn = None
         else:
+            # White is only the correct starting state when nothing has
+            # been inked and the checkpoint does not contain a canvas yet.
             self.blank_for_new_drawing(size)
         self.batch, self.batch_items = [], []
         self.job_kind = "draw"
         self.job_studio = self.studio
         self._pro_reset()   # 前の回の Pro のレイヤーに、再開した回の絵を入れない
-        if kind == "phases":
-            self._pro_resume(k)   # 一時停止した同じ回の続きは、止める前のラフ画・アタリ・線画・清書のレイヤーにそのまま描く
+        if live_resume:
+            self._pro_resume(k)
+        elif checkpoint is not None and not keep_current:
+            self._pro_restore_snapshot(checkpoint)
         self.thread = QThread()
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,

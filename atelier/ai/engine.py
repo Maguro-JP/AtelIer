@@ -2835,6 +2835,14 @@ class Studio:
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
+        checkpoint_key = pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model)
+        if resume:
+            stored=(pausekeep.info(checkpoint_key) or {}).get("job") or {}
+            if stored.get("work_dir"):
+                candidate=Path(stored["work_dir"])
+                if candidate.parent.resolve()==keep.parent.resolve() and candidate.is_dir():
+                    keep=candidate
+        job["work_dir"]=str(keep)
         self.last_phase_keep = keep   # 止めたとき、窓が keep/progress.json から止めた所までの絵と崩れを出す
         steps0 = getattr(self.painter, "steps", None)
         try:
@@ -2846,7 +2854,7 @@ class Studio:
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
+                              pause_key=checkpoint_key, pause_job=job,
                               resume=resume, on_base=on_base, prefer_quality=True, original_request=text)
         finally:
             if isinstance(steps0, int):
@@ -2871,15 +2879,14 @@ class Studio:
         else:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
-        # 聞いて止まった回の絵は途中の絵。ライブラリーと履歴に入れる最後の絵ではないので、その回の作業の置き場（keep）にだけ置く。
-        # 前は日付のフォルダに書き、窓がライブラリーに足していて、聞いて再開するたびに途中の絵が溜まった
-        # A terminal QC question comes after all drawing stages. Keep the
-        # visible, incomplete result in the library independently of its checkpoint.
-        interim = bool(self.last_asked and not self.last_asked.get("terminal_review"))
+        if self.last_asked:
+            # A review candidate is not a saved work. Keep one replaceable
+            # preview for this checkpoint, independently of drawing history.
+            self.last_check = None
+            return prompt, pausekeep.save_preview(checkpoint_key, got["image"])
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
                                                    model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
-                                                   phases=got["phases"], passed=self.last_passed, interim=interim),
-                          where=keep if interim else None)
+                                                   phases=got["phases"], passed=self.last_passed, interim=False))
         self._inspect(path, say)
         return prompt, path
 
