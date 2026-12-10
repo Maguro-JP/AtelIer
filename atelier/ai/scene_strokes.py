@@ -445,12 +445,22 @@ def highlights(reference, painting, masses):
         center = coords[np.argmin(np.where(deepest, distance, np.inf))].astype(float)
         room = float(clearance[int(center[1]), int(center[0])]) - 0.5
         width = min(max(2.5, float(minor)), max_width, 2 * room)
+        if major > 1.5 * minor:
+            width *= .71  # Reserve room for a tapered stroke in a long narrow highlight.
         color = tuple(map(int, np.median(rgb[y0 + margin + yy, x0 + margin + xx], axis=0)))
         half = max(0.0, min(room - width / 2, 0.45 * width, float(major - minor) / 2))
         center += (x0 + margin, y0 + margin)
         endpoints = [tuple(center - axes[0] * half), tuple(center + axes[0] * half)]
         path = _drawing_order(endpoints, closed=False)
-        strokes.append(sh.stroke("brush", color, width, path, "塗った面のハイライト", w, h, flat=1.0))
+        if half >= .6:
+            # Include a pressure-bearing midpoint even on short highlights.
+            # Constant pressure 1 made both ends as thick as the middle.
+            path = [path[0], tuple(center), path[-1]]
+            strokes.append(sh.stroke("brush", color, width, path, "塗った面のハイライト", w, h,
+                                     step=max(.3,half*.5), low=.38, high=.91))
+        else:
+            strokes.append(sh.stroke("brush", color, width, [tuple(center)], "塗った面のハイライト", w, h,
+                                     flat=.57))
     return strokes
 
 

@@ -29,7 +29,9 @@ class AiResultsMixin:
             self._on_proposal(prompt, path)
             return
         # Pro モードで聞いて止まった回の絵は途中の絵。隠したレイヤーにだけ置き、ライブラリーと描いた絵の履歴には入れない
-        interim = self._phases_asked()
+        studio = getattr(self, "job_studio", None) or self.studio
+        interim = self._phases_asked() or (
+            getattr(studio, "way", None) == "phases" and self._phases_undone())
         if not interim:
             self.images.append(path)
         first = not self.batch
@@ -40,16 +42,19 @@ class AiResultsMixin:
         try:
             if self.job_kind == "chibi":
                 self.put_result(path, "ちびキャラ")
-            elif first and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
+            elif first and not interim and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and interim:
                 # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
-                if self.settings.get("result_place") != "別ファイル":
+                if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
                     self._put_pro_final(path, replace=False)
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
+                ask=(getattr(studio,"last_asked",None) or {}).get("key")
+                if ask:
+                    self._pro_keep_paused(ask)
             elif first:
                 # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
@@ -181,8 +186,10 @@ class AiResultsMixin:
                 "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
                 "このまま進む": "残った崩れを記録に残して、次の工程へ進みます",
                 "前の工程からやり直す": "採用済みの絵を使い「" + str(ask.get("retry_from", "")) + "」からやり直します",
-                "未完成のまま保存": "崩れを残したまま未完成として保存し、今回の再開を終了します"}
+                "作業を保留": "完成品として保存せず、この段階を保持します"}
         for name in ask.get("choices") or list(tips):
+            if name == "未完成のまま保存":
+                name = "作業を保留"
             b = QPushButton(name, box)
             b.setObjectName("phaseWay")
             b.setToolTip(tips.get(name, ""))
@@ -211,15 +218,11 @@ class AiResultsMixin:
             if not ok or not add.strip():
                 return False
             answer = ("words", add.strip())
-        elif name == "未完成のまま保存" and ask.get("terminal_review") and k:
-            # on_one already saved the terminal draft. End the continuation
-            # directly instead of reopening, repainting and adding it twice.
-            from atelier.files import pause_keep
-            pause_keep.clear(k)
+        elif name in ("作業を保留", "未完成のまま保存") and ask.get("terminal_review") and k:
             if box is not None:
                 box.close()
                 self._phase_ways = None
-            self.say("未完成の絵を保持し、この作業の再開を終了しました")
+            self.say("完成品として保存せず、続きから直せる状態で保留しました")
             self.offer_paused()
             return True
         elif name == "前の工程からやり直す":
@@ -274,10 +277,7 @@ class AiResultsMixin:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
         studio = getattr(self, "job_studio", None) or self.studio
         ask = getattr(studio, "last_asked", None)
-        # A terminal review must still place the unfinished image in the
-        # normal canvas, history, library and single-undo path.
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(
-            ask and not ask.get("terminal_review"))
+        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
