@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import gc
+from hashlib import sha256
 import json
 import os
 import re
@@ -1266,6 +1267,22 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None
 
     # 描く工程。どれも {"image", "words", "note", "numbers"} を返し、測ることも直すこともしない
+    def scene_identity(image):
+        # Content rather than object identity: pause/resume reconstructs
+        # PIL images even when the drawing has not changed.
+        return image.mode, image.size, sha256(image.tobytes()).hexdigest(), st["prompt"]
+
+    def saved_scene_plan(kind, image):
+        plan = st.get(kind)
+        if plan is None or plan[0] != scene_identity(image):
+            return None
+        return [list(path) for path in plan[1]], *plan[2:]
+
+    def save_scene_plan(kind, image, paths, *rest):
+        # A fresh immutable plan is safe in the shallow snapshots used for
+        # retry/pause. Never edit old accepted paths or reuse a changed image.
+        st[kind] = (scene_identity(image), tuple(tuple(tuple(pt) for pt in path) for path in paths), *rest)
+
     def d_thumbs(v):
         # ラフ画は「何を何処に描くか」を描く工程。頼みの言葉そのままで土台を 1 枚描き（生成はこの 1 回だけ。画面には出さない）、
         # その絵から何が描かれているかを読み取り、構図を鉛筆のストロークで描いた絵が、この工程の成果になる。
@@ -1313,7 +1330,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             rough = pencil_picture(scene_list, raw.size)
             if rough is None:
                 raise RuntimeError("ラフ画を鉛筆で描けませんでした")
-            memo["scene_layout"] = (raw, paths, masses, ground_count)
+            save_scene_plan("scene_layout", raw, paths, tuple(tuple(m) for m in masses), ground_count)
             img = rough
         else:
             img = None   # 成果は下で作るストロークの絵。ここではまだ無い
@@ -1584,10 +1601,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import scene_strokes
 
         raw = st["base"]["image"]
-        layout = memo.get("scene_layout")
+        layout = saved_scene_plan("scene_layout", raw)
         precise = still_forms(raw)
         paths, masses, ground_count = (precise[:3] if precise else
-            layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw))
+            layout if layout is not None else scene_strokes.composition(raw))
         strokes, horizon = scene_strokes.guides(raw, paths, masses, ground_count)
         guides = pencil_picture(strokes, raw.size) if strokes else None
         if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
@@ -1798,18 +1815,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         canvas = st["image"]
         if cleanup:
-            accepted = memo.get("scene_pen_layout")
-            if accepted is not None and canvas.size == accepted[2].size and canvas.tobytes() == accepted[2].tobytes():
-                paths, major = accepted[:2]
+            accepted = saved_scene_plan("scene_pen_layout", canvas)
+            if accepted is not None:
+                paths, major = accepted
             else:
-                # Trace the checked ink after local repairs and after resume.
+                # A pixel-changing correction (or a legacy pause without
+                # paths) must not receive the earlier, now obsolete contour.
                 paths, major = figure_ink.paths(canvas, canvas)
         elif st.get("atari_mended"):
             paths, major = figure_ink.paths(canvas, canvas)
         else:
             raw = st["base"]["image"]
-            layout = memo.get("scene_layout")
-            structure, _, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+            layout = saved_scene_plan("scene_layout", raw)
+            structure, _, _ = layout if layout is not None else scene_strokes.composition(raw)
             precise = still_forms(raw)
             paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
             major = len(precise[0]) if precise else len(structure)
@@ -1824,7 +1842,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
         if not cleanup:
-            memo["scene_pen_layout"] = (paths, major, image.copy())
+            save_scene_plan("scene_pen_layout", image, paths, major)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False,
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
 
@@ -2151,8 +2169,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         raw = (st.get("base") or {}).get("image")
         if img is None or raw is None:
             return {"image": img}
-        layout = memo.get("scene_layout")
-        _, masses, _ = layout[1:] if layout is not None and layout[0] is raw else scene_strokes.composition(raw)
+        layout = saved_scene_plan("scene_layout", raw)
+        _, masses, _ = layout if layout is not None else scene_strokes.composition(raw)
         strokes = scene_strokes.highlights(raw, img, masses)
         if not strokes:
             return {"image": img, "idle": "塗った面の内側に描き足す光が見つかりませんでした"}
