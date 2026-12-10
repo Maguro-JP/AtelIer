@@ -57,6 +57,32 @@ class PlusPathReplayTest(unittest.TestCase):
             previous = tip
         np.testing.assert_array_equal(np.asarray(qimage_to_pil(frame).convert("RGB")), np.asarray(after))
 
+    def test_fallback_contours_advance_bounded_runs_without_combining_lines(self):
+        import math
+        before = Image.new("RGB", (247, 113), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        draw.line([(8, 20), (82, 20), (144, 45), (226, 45)], fill="black", width=3)
+        draw.line([(8, 91), (113, 91), (226, 74)], fill="black", width=3)
+        replay = InkTraceReplay(before, after, [], after.size)
+        previous = np.asarray(before)
+        last_tip = None
+        changed_frames = 0
+        for frame, tip in iter(replay.frame, None):
+            current = np.asarray(qimage_to_pil(frame).convert("RGB"))
+            y, x = np.where(np.any(previous != current, axis=2))
+            if tip is None:
+                self.assertEqual(len(x), 0, "a pen lift must never paint")
+            elif len(x):
+                changed_frames += 1
+                self.assertTrue(np.all(y < 55) or np.all(y > 65))
+                self.assertLessEqual(np.hypot(x - tip[0], y - tip[1]).max(), 13)
+                if last_tip is not None:
+                    self.assertLessEqual(math.dist(last_tip[:2], tip[:2]), 11)
+            previous, last_tip = current, tip
+        np.testing.assert_array_equal(previous, np.asarray(after))
+        self.assertLess(changed_frames, 95)
+
     def test_short_budget_never_switches_the_next_curve_to_paper_printing(self):
         before=Image.new("RGB",(240,180),"white")
         after=before.copy()
@@ -145,6 +171,32 @@ class PlusPathReplayTest(unittest.TestCase):
             last, previous = tip, shown
         self.assertGreater(lifts, 0)
         self.assertEqual(previous.tobytes(), after.tobytes())
+
+    def test_ordinary_color_replay_stays_within_frame_budget_without_skipping_lifts(self):
+        before = Image.new("RGB", (240, 180), "white")
+        yy, xx = np.indices((180, 240))
+        accepted = Image.fromarray(np.stack(
+            (188 + xx // 4, 90 + yy // 3, 85 + (xx + yy) // 5), axis=-1
+        ).astype("uint8"))
+        draw = ImageDraw.Draw(accepted)
+        draw.ellipse((30, 20, 133, 123), fill="#41788a")
+        draw.polygon([(135, 145), (185, 43), (220, 145)], fill="#b65036")
+        replay = ColorReplay(before, accepted)
+
+        frames = lifts = 0
+        last = before.tobytes()
+        for image, tip in iter(replay.frame, None):
+            shown = qimage_to_pil(image).convert("RGB").tobytes()
+            frames += 1
+            if tip is None:
+                self.assertEqual(shown, last, "a pen lift must not reveal pixels")
+                lifts += 1
+            last = shown
+
+        # The old three-dab minimum took 3756 ticks on this fixture.
+        self.assertLessEqual(frames, 3000)
+        self.assertGreater(lifts, 20)
+        self.assertEqual(last, accepted.tobytes())
 
     def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
         before=Image.new("RGB",(240,160),"white")
