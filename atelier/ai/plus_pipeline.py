@@ -585,8 +585,24 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             stop()
             if cancelled.is_set():
                 raise RuntimeError("Plusの描画を中止しました")
-        check_stop()
-        review=be_inspected(output,asked)
+        def checked_image(image):
+            # A failed optional checker must not discard a successful
+            # generation, admit an unverified edit, or swallow Stop.
+            check_stop()
+            try:
+                result=be_inspected(image,asked)
+            except Exception as error:
+                from atelier.ai.engine import Stopped
+                if isinstance(error,Stopped):
+                    raise
+                result=None
+            check_stop()
+            return result if isinstance(result,Inspection) else None
+        review=checked_image(output)
+        if review is None:
+            review=Inspection(unknown=("指示と崩れの検品ができなかったため、元の画像をそのまま残しました",))
+            note("指示と崩れの確認",output,defects=[],unknown=review.unknown)
+            return output,review,log,time.perf_counter()-begin
         note("指示と崩れの確認",output,defects=[d.note for d in review.defects],unknown=review.unknown)
         check_stop()
         try:
@@ -594,10 +610,10 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         except Exception:
             tinted,evidence=output,None  # No trusted mask, keep the original.
         if evidence is not None:
-            checked=be_inspected(tinted,asked)
+            checked=checked_image(tinted)
             current={(d.kind,d.note) for d in review.defects}
-            after={(d.kind,d.note) for d in checked.defects}
-            if after<=current and set(checked.unknown)<=set(review.unknown):
+            if checked is not None and ({(d.kind,d.note) for d in checked.defects}<=current
+                                        and set(checked.unknown)<=set(review.unknown)):
                 output,review=tinted,checked
                 note("衣服の固有色だけ修正",output,**evidence)
         attempts=0
@@ -614,7 +630,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
                 else:
                     candidate,evidence=soften_fruit_glint(output,d.box,asked,fruit=d.kind.split("_")[1])
                     name="果物の強い反射だけ調整"
-                checked=be_inspected(candidate,asked) if evidence else None
+                checked=checked_image(candidate) if evidence else None
                 if checked is not None and _improves(review,checked,d):
                     output,review=candidate,checked
                     note(name,output,**evidence)
@@ -632,7 +648,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
                 note("局所修正を見送り",output,region=d.box,reason=f"候補を作れません: {type(e).__name__}")
                 continue
             check_stop()
-            checked=be_inspected(candidate,asked) if candidate is not None and candidate.tobytes()!=output.tobytes() else None
+            checked=checked_image(candidate) if candidate is not None and candidate.tobytes()!=output.tobytes() else None
             if checked is not None and _improves(review,checked,d):
                 output,review=candidate,checked
                 note("局所修正を採用",output,region=d.box)
@@ -643,8 +659,8 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         if not review.defects and not review.unknown:
             candidate, mask=polish(output,asked)
             if mask is not None and candidate.tobytes()!=output.tobytes():
-                checked=be_inspected(candidate,asked)
-                if not checked.defects and set(checked.unknown)<=set(review.unknown):
+                checked=checked_image(candidate)
+                if checked is not None and not checked.defects and not checked.unknown:
                     output,review=candidate,checked
                     note("光と色の仕上げ",output)
         return output,review,log,time.perf_counter()-begin
