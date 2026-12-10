@@ -63,7 +63,7 @@ class ProFinalRecoveryTest(TestCase):
             self.assertIsNone(finish["asked"])
             self.assertIsNone(pause_keep.state("final-gap"))
 
-    def test_terminal_review_buttons_keep_retry_and_save_separate(self):
+    def test_terminal_review_buttons_keep_red_pen_and_hold_separate(self):
         from PySide6.QtWidgets import QApplication, QPushButton, QWidget
         from atelier.app.window.ai_results import AiResultsMixin
 
@@ -83,15 +83,16 @@ class ProFinalRecoveryTest(TestCase):
 
         panel = ReviewPanel()
         ask = {"phase": "仕上げ", "key": "pending", "retry_from": "清書", "terminal_review": True,
-               "choices": ["前の工程からやり直す", "未完成のまま保存"], "left": ["線の途切れ"]}
+               "choices": ["赤ペンで囲んで直す", "作業を保留"], "left": ["線の途切れ"]}
         dialog = panel.offer_phase_ways(ask)
         buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
         self.assertEqual(set(buttons), set(ask["choices"]))
-        buttons["前の工程からやり直す"].click()
+        buttons["赤ペンで囲んで直す"].click()
+        self.assertEqual(panel._phase_pen, ask)
         with patch.object(pause_keep, "clear") as clear:
-            buttons["未完成のまま保存"].click()
-        clear.assert_called_once_with("pending")
-        self.assertEqual(received, [("pending", phases.RETRY_FINAL)])
+            buttons["作業を保留"].click()
+        clear.assert_not_called()
+        self.assertEqual(received, [])
         dialog.close()
         panel.close()
         app.processEvents()

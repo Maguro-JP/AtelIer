@@ -165,7 +165,7 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(w.source_path, path)
         return self.flat().convert("RGB")
 
-    def test_stop_during_atari_indexes_the_visible_result(self):
+    def test_stop_during_atari_keeps_visible_work_outside_the_library(self):
         import json
         from PySide6.QtCore import QThread
         from atelier.ai.engine import STOP
@@ -205,9 +205,10 @@ class ProLayersWindowTest(unittest.TestCase):
         w.stop()
         visible = self.flat().convert("RGB")
         self.assertEqual(visible.tobytes(), before_stop.tobytes())
-        self.assertEqual(len(w.library.items), original_count + 1)
-        reopened = self._reopen_latest_library_work()
-        self.assertEqual(reopened.tobytes(), visible.tobytes(), "保存は停止後のキャンバスと同じ絵にする")
+        self.assertEqual(len(w.library.items), original_count)
+        with Image.open(keep / "stopped-preview.png") as preview:
+            self.assertEqual(preview.convert("RGB").tobytes(), visible.tobytes(),
+                             "作品ではなく、作業用の控えに停止後と同じ絵を保存する")
 
     def test_completed_result_reopens_same_image_from_library(self):
         path = self._ended_with(colored(3), verdict=True)
@@ -958,13 +959,15 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), Image.open(second)), 1.0)
 
 
-    def _ended_with(self, final, undone=True, verdict=False):
+    def _ended_with(self, final, undone=True, verdict=False, working_preview=False):
         """崩れが残った回（undone）か止めた回の描き終わりを、本物の窓の入口（on_one・stop）で通す"""
         import json
         w = self.w
         for k, (phase, img) in enumerate(SEQ[:5], 1):
             self.send(phase, img, k)
-        path = self.d / "last.png"
+        path = (self.d / ".stages" / "turn-phases" / "review-preview.png"
+                if working_preview else self.d / "last.png")
+        path.parent.mkdir(parents=True, exist_ok=True)
         final.save(path)
         keep = self.d / "keep"
         keep.mkdir(exist_ok=True)
@@ -991,6 +994,21 @@ class ProLayersWindowTest(unittest.TestCase):
         w._phase_player.finish()
         self.qapp.processEvents()
         return path
+
+    def test_unapproved_working_preview_does_not_add_an_undo_step(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        before = self.flat().convert("RGB").tobytes()
+        self._ended_with(colored(3), working_preview=True)
+        self.assertIsNotNone(w._pro_undo, "続けて赤ペンで直すときの元に戻す位置を失わない")
+        self.assertTrue(w._pro_live())
+        w.thread = None
+        w.canvas.set_tool("pen")
+        w.shared["undo"].trigger()
+        self.qapp.processEvents()
+        names = {layer.name.split("（")[0] for layer in w.canvas.layers}
+        self.assertFalse(names.intersection(pro.KINDS), "未検品プレビューが勝手に別の元に戻す手を積みました")
+        self.assertEqual(self.flat().convert("RGB").tobytes(), before)
 
     def test_pro_result_without_a_verdict_is_marked_incomplete(self):
         self._ended_with(colored(3), verdict=None)

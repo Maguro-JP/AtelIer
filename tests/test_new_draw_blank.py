@@ -345,6 +345,10 @@ class ProStopAndResumeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
+        from tests.legacy_sketch_case import start_legacy_sketch
+        legacy = start_legacy_sketch()
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         self.atari_entered = threading.Event()

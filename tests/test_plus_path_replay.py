@@ -61,7 +61,7 @@ class PlusPathReplayTest(unittest.TestCase):
         frame,tip=replay.frame()
         self.assertTrue(85<tip[0]<165 and 55<tip[1]<135)
         self.assertEqual(qimage_to_pil(frame).getpixel((1,1)),(255,255,255))
-        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+2)
+        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+2)
 
     def test_accepted_local_repair_does_not_reveal_other_parts_again(self):
         base=Image.new("RGB",(240,180),"#d0d4d9")
@@ -73,6 +73,71 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertTrue(80<tip[0]<140 and 66<tip[1]<116)
         self.assert_local_frames(base,fixed,ColorReplay(base,fixed,repaired=True),run.radius+5)
 
+    def test_each_new_contour_lifts_pen_before_drawing_any_pixel(self):
+        before=Image.new("RGB",(200,120),"white")
+        after=before.copy()
+        drawer=ImageDraw.Draw(after)
+        drawer.line((15,20,80,20),fill="black",width=3)
+        drawer.line((119,100,185,100),fill="black",width=3)
+        trace=[{"points":[(15,20,1),(80,20,1)]},{"points":[(119,100,1),(185,100,1)]}]
+        replay=InkTraceReplay(before,after,trace,after.size)
+        self.assertEqual(replay.visual_rate,1)
+        while True:
+            frame,tip=replay.frame()
+            if tip is None:
+                break
+            self.assertEqual(qimage_to_pil(frame).getpixel((119,100))[:3],(255,255,255))
+        self.assertEqual(qimage_to_pil(frame).getpixel((80,20))[:3],(0,0,0))
+
+    def test_broad_pigment_precedes_accepted_texture(self):
+        before=Image.new("RGB",(180,150),"white")
+        pixels=np.full((150,180,3),(140,40,130),dtype=np.uint8)
+        pixels[::2,::2]=(240,160,49)
+        target=Image.fromarray(pixels)
+        replay=ColorReplay(before,target)
+        painted,_=replay.frame()
+        rgb=np.asarray(qimage_to_pil(painted).convert("RGB"))
+        self.assertFalse(np.any(np.all(rgb == (240,160,49),axis=2)))
+        self.assertTrue(np.any(rgb != 255))
+        for frame,_ in iter(replay.frame,None):
+            # Iteration ends naturally via StopIteration.
+            rgb=np.asarray(qimage_to_pil(frame).convert("RGB"))
+        np.testing.assert_array_equal(rgb,pixels)
+
+    def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
+        before=Image.new("RGB",(240,160),"white")
+        final=Image.new("RGB",before.size,"#66438c")
+        replay=ColorReplay(before,final)
+        r=replay.radius
+        self.assertLess(replay.pressure_radius(r,0), r)
+        self.assertLess(replay.pressure_radius(r,1), r)
+        self.assertEqual(replay.pressure_radius(r,.5),r)
+        widths=set()
+        for _ in range(35):
+            _img,tip=replay.frame()
+            if tip is not None:
+                widths.add(tip[2])
+        self.assertGreater(len(widths),1)
+
+    def test_paint_does_not_punch_two_disjoint_dabs_in_one_frame(self):
+        from scipy.ndimage import label
+        before=Image.new("RGB",(220,144),"white")
+        after=before.copy()
+        ImageDraw.Draw(after).rectangle((40,24,175,119),fill="#af2436")
+        replay=ColorReplay(before,after)
+        self.assertEqual(replay.visual_rate,1)
+        pixels=np.asarray(before)
+        first_area=0
+        for _ in range(28):
+            frame,tip=replay.frame()
+            next_pixels=np.asarray(qimage_to_pil(frame).convert("RGB"))
+            diff=np.any(next_pixels!=pixels,axis=2)
+            painted=np.any(next_pixels!=np.asarray(before),axis=2)
+            self.assertLessEqual(label(painted,np.ones((3,3)))[1],1)
+            if tip is not None:
+                first_area+=int(diff.sum())
+            pixels=next_pixels
+        self.assertGreater(first_area,500)
     def test_partial_curve_is_one_contiguous_line_from_origin_to_tip(self):
         from scipy.ndimage import label
         before = Image.new("RGB", (240,160), "white")

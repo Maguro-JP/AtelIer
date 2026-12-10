@@ -851,7 +851,7 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None, ink_first: bool = False) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -939,7 +939,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     reserve_paper = custom_finish and any(op.key == "reserve" for op in recipe)
     w, h = (size or (832, 1216))
     n = len(phase_info)
-    st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
+    st = {"image": None, "ink_first": bool(ink_first and prefer_quality), "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
           "layers": {}}   # レイヤー: 線画・清書・下塗りを別々に残す。表示と検品は合成した st["image"] で行う
     memo = {"measured": {}, "check": False, "shape_unsure": []}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
@@ -1830,6 +1830,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import figure_ink, scene_strokes
 
         canvas = cleanup_ink_source() if cleanup else st["image"]
+        if not cleanup and st.get("ink_first"):
+            canvas = Image.new("RGB", st["base"]["image"].size, "white")
         if cleanup:
             accepted = saved_scene_plan("scene_pen_layout", canvas)
             if accepted is not None:
@@ -1838,7 +1840,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # A pixel-changing correction (or a legacy pause without
                 # paths) must not receive the earlier, now obsolete contour.
                 paths, major = figure_ink.paths(canvas, canvas)
-        elif st.get("atari_mended"):
+        elif st.get("atari_mended") and not st.get("ink_first"):
             paths, major = figure_ink.paths(canvas, canvas)
         else:
             raw = st["base"]["image"]
@@ -1867,13 +1869,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         raw = st["base"]["image"]
         draft = cleanup_ink_source() if cleanup else st["image"]
+        direct = not cleanup and st.get("ink_first")
+        if direct:
+            draft = Image.new("RGB", raw.size, "white")
         ink_layout = st.get("figure_ink_layout")
         same_ink = (cleanup and ink_layout is not None and draft.size == ink_layout[2].size
                     and draft.tobytes() == ink_layout[2].tobytes())
         # If the accepted image was changed by local repairs, trace those
         # edits rather than resurrecting the old shadow strokes.
         shadow = st.get("figure_ink_shadow") if same_ink else None
-        if not cleanup:
+        if direct:
+            from atelier.ai import direct_ink
+            actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
+            paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
+        elif not cleanup:
             paths, major = figure_ink.paths(raw, draft)
         elif same_ink:
             paths, major = ink_layout[:2]
@@ -1952,9 +1961,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は太らせる加工だけで、線を描く工程になっていなかった（利用者の指摘）"""
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
+        if prefer_quality and st.get("ink_first") and not st.get("base"):
+            words += paint_base()
         raw = (st.get("base") or {}).get("image")
-        if prefer_quality and img is not None and raw is not None:
-            return ink_scene(pen_brush) if scene else ink_figure(pen_brush)
+        if prefer_quality and raw is not None and (img is not None or st.get("ink_first")):
+            result = ink_scene(pen_brush) if scene else ink_figure(pen_brush)
+            result["words"] = words
+            return result
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
@@ -2308,7 +2321,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "idle": None if (drawn or toned) else f"{why}（汚れが増えていないかを次の確かめで見ます）"}
 
     def draws(i):
-        return i in DRAWS or (i == 8 and scene_tools)   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
+        return (i in DRAWS or (i == 8 and scene_tools)) and not (st.get("ink_first") and i in (1, 2))   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
 
     drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 7: d_shadow, 9: d_detail}
     if scene_tools:
@@ -3001,6 +3014,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         passed_over: list = []    # 利用者が「このまま進む」を選んだ崩れ
         remaining: dict = {}      # 直らずに次の工程へ持ち越した崩れ（項目ごと）。あとの確かめで消えたら外す
         phase_left: dict = {}     # 工程ごとの、項目ごとの残った崩れ
+    if st.get("ink_first"):
+        # Keep the established IDs and skip both phases rather than
+        # misreporting them as completed or inserting them again on retry.
+        items_by_phase = {**(items_by_phase or {}), 1: [], 2: []}
+        covers[3] = list(dict.fromkeys([*covers[3], *covers[2]]))
+        if saved is None:
+            plan.steps = [step_ for step_ in plan.steps if step_["phase"] not in (1, 2)]
     asked = None
     resumed = saved is not None
     # 部品不足・例外で読めなかった検品の理由のうち、直しを 1 度試した物。同じ理由で
@@ -4013,7 +4033,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             entry[i]["prompt"] = f"{entry[i]['prompt']}, {add}"
             say(f"言葉を足しました: {add}")
             added = True
-        target = 2 if added and i >= 2 else i
+        target = (3 if st.get("ink_first") else 2) if added and i >= 2 else i
         if target != i:
             entry[target] = dict(entry.get(target) or entry[i])
             entry[target]["prompt"] = entry[i]["prompt"]
@@ -4061,7 +4081,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             t0 = time.time()
             try:
                 if kind == "draw":
-                    if i == 3 and st.get("image") is not None:
+                    if i == 3 and st.get("image") is not None and not st.get("ink_first"):
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
                         if not (_explicit_scene(st["prompt"]) or prefer_quality) or "ラフ" not in st["layers"]:
@@ -4353,7 +4373,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         say("消せる欠片は無いので、離れた物の囲みを描き直します")
                         how = {"mask": "boxes", "regions": how["regions"]}
                         op = None
-                    if prefer_quality and op not in PURE_OPS:
+                    if prefer_quality and how.get("mask") == "pen":
+                        from atelier.ai import redpen_local
+                        marked=mend_mask(cur,how) if cur is not None else None
+                        fixed, name=redpen_local.repair(cur,marked,
+                                                       reference=(st.get("base") or {}).get("image"),
+                                                       defects=s.get("flaws", []))
+                        if name:
+                            st["image"] = admit(cur, fixed, "赤ペンの範囲内の直し")
+                        if name and st["image"] is not cur:
+                            s["status"]="done"
+                            s["changed"]=True
+                            fixes += 1
+                            show_phase(st["image"],i)
+                            say(f"赤ペンで囲った中の「{name}」だけを直しました")
+                        else:
+                            s["status"]="unchanged"
+                            say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
+                    elif prefer_quality and op not in PURE_OPS:
                         # Older saved plans can contain a pending model repair.
                         s["status"] = "skipped"
                         queue_fix(i, item, s.get("flaws", []), {}, k, why="この工程で使える道具ではこの崩れを直せません")
@@ -4769,6 +4806,26 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 elif kind == "ask" and s.get("terminal_review"):
                     ask_record = dict(s["terminal_review"])
                     ans = ask(i, names[i], ask_record["left"], ask_record["choices"]) if ask is not None else None
+                    if prefer_quality and isinstance(ans,(tuple,list)) and len(ans)>1 and ans[0]==REDPEN:
+                        from atelier.ai import redpen_local
+                        current=st.get("image")
+                        marked=mend_mask(current,{"mask":"pen","pen":str(ans[1])}) if current is not None else None
+                        corrected,name=redpen_local.repair(current,marked,
+                                                          reference=(st.get("base") or {}).get("image"),
+                                                          defects=ask_record.get("left",()))
+                        if name:
+                            st["image"] = admit(current, corrected, "最終検品・赤ペンの範囲内の直し")
+                        if not name or st["image"] is current:
+                            say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
+                            asked=ask_record
+                            break
+                        st["final_local_only"]=True
+                        fixes+=1
+                        show_phase(st["image"],i)
+                        say(f"赤ペンで囲った中の「{name}」だけを直しました。完成できるか検品し直します")
+                        s["status"]="done"
+                        plan.advance()
+                        continue
                     if ans == RETRY_FINAL and ask_record["remaining_retries"] > 0:
                         target = names.index(ask_record["retry_from"])
                         snapshot = entry[target]
@@ -4817,13 +4874,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         backs += 1
                         row["closed"] = True
                         close_rows(1)
+                        first = 3 if st.get("ink_first") else 1
                         st.clear()
-                        st.update(entry[1])
-                        st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
-                        visits[1] += 1
+                        st.update(entry[first])
+                        st["seed"] = st.get("seed", seed) + 7919 * (visits[first] + 1)
+                        visits[first] += 1
                         tries.clear()
                         old = plan.need()
-                        plan.restart(1, draws, items_by_phase, extra_by_phase)
+                        plan.restart(first, draws, items_by_phase, extra_by_phase)
                         grew(old)
                     elif akind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
                         add = str(ans[1]).strip()
@@ -4910,7 +4968,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 線は下絵として扱い、色で消えてよい。線を戻して途切れを数えるのは、線を強調する画風の頼みのときだけ
         # Reopening the waiting screen or choosing to keep the draft must
         # not paint over the exact image already shown and checkpointed.
-        if not st.get("final_review_dismissed") and not (asked and asked.get("terminal_review")):
+        if not (st.get("final_review_dismissed") or st.get("final_local_only")) and not (asked and asked.get("terminal_review")):
             fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
             fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
             if n_px and fixed is not st["image"]:
@@ -4984,7 +5042,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
         target = names.index(retry_name)
         left_to_try = max(0, FINAL_RETRIES - st.get("final_retries", 0)) if target in entry else 0
-        choices = (["前の工程からやり直す"] if left_to_try else []) + ["未完成のまま保存"]
+        choices = ["赤ペンで囲んで直す", "作業を保留"]
         asked = {"phase": names[-1], "index": n - 1, "item": "最終検品",
                  "left": list(unresolved), "why": "最後の検品で崩れが残っています",
                  "choices": choices, "retry_from": retry_name, "remaining_retries": left_to_try,

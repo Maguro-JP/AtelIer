@@ -493,7 +493,6 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     import math
     paths.sort(key=lambda p:-sum(math.dist(a,b) for a,b in zip(p,p[1:])))
     paths=paths[:100]
-    guides=paths[:max(1,min(28,len(paths)//2))]
     old_ink,old_ops=legacy_trace(reference,"gpen",scene=scene)
     restored=len(old_ops)>=5
     details=[]
@@ -508,8 +507,6 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
         except Exception:
             pass  # No imaginary eyes drawn on an unconfirmed location.
     for layer,tool,lines in (
-        ("ラフ画","pencil",guides[:max(1,len(guides)//2)]),
-        ("アタリ","color_pencil",guides),
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
     ):
@@ -660,7 +657,7 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             trace_marks[layer]=ops
             stage("下絵なぞり・"+layer,frame,strokes=len(ops),source="generated_guide",
                   preview_only=True,display_layer=layer,tool=tool,drawing_strokes=ops,
-                  follow_ink=layer in ("線画","清書") and ops[0].get("what")=="既存の線画をなぞる")
+                  follow_ink=layer in ("線画","清書"))
         # Preview the generated pigment while inspection still runs. The
         # corrected image is a local delta over this result, not a new pass
         # beginning on the white canvas.
