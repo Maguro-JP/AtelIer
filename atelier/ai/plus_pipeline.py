@@ -20,6 +20,7 @@ class HandObservation:
     box: tuple[int,int,int,int]
     readable: bool
     bad: tuple[str,...] = ()
+    visible_non_thumb_fingers: int | None = None
 
 
 @dataclass(frozen=True)
@@ -191,9 +192,12 @@ def inspect(image, prompt, *, tags=None):
                     continue
                 box=tuple(map(int,hand["box"]))
                 bad=tuple(hand.get("bad") or ())
-                readable=bool(hand.get("seen") and hand.get("measure") and
+                measure=hand.get("measure")
+                readable=bool(hand.get("seen") and measure and
                               not hand.get("unreadable") and not hand.get("missed"))
-                observed.append(HandObservation(box,readable,bad))
+                finger_scan=measure.get("fingers") if isinstance(measure,dict) else None
+                count=finger_scan.get("count") if readable and isinstance(finger_scan,dict) else None
+                observed.append(HandObservation(box,readable,bad,count if type(count) is int else None))
                 if bad:
                     defects.append(Defect("hand","手の崩れ: "+"、".join(bad),box))
                 elif not readable:
@@ -261,6 +265,12 @@ def _improves(before, after, target):
     # Two matches are ambiguous, so do not accept the candidate.
     match=[h for h in after.hands if _hand_match(target.box,h)]
     if len(match)!=1 or not match[0].readable or match[0].bad:
+        return False
+    # A warning can disappear when merged fingers are misread as bent.
+    # Keep the count if all four non-thumb fingers were already visible.
+    if (match[0].visible_non_thumb_fingers != 4
+            and any(h.readable and h.visible_non_thumb_fingers == 4
+                    and _hand_match(target.box,h) for h in before.hands)):
         return False
     for other in before.hands:
         if _hand_match(target.box,other) or not other.readable or other.bad:
