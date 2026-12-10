@@ -2847,7 +2847,7 @@ class Studio:
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text)
+                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text, ink_first=True)
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0

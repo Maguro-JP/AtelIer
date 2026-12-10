@@ -851,7 +851,7 @@ def read_old_names(saved: dict) -> dict:
 
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
-         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
+         resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None, ink_first: bool = False) -> dict:
     """計画（atelier/ai/phase_plan.py の工程の並び）に沿って 1 枚を描く。返り値は {"image": 最後の絵, "phases": 工程ごとの最後の記録,
     "history": 全部の記録, "plan": 工程の並び, "left": [], "checked": True, "complete": True, "backs": 戻った回数,
     "total": 累計の工程の数, "need": 要る工程の数}。
@@ -939,7 +939,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     reserve_paper = custom_finish and any(op.key == "reserve" for op in recipe)
     w, h = (size or (832, 1216))
     n = len(phase_info)
-    st = {"image": None, "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
+    st = {"image": None, "ink_first": bool(ink_first and prefer_quality), "prompt": prompt, "thumb": None, "points": {}, "light": {}, "height": 0, "seed": seed,
           "layers": {}}   # レイヤー: 線画・清書・下塗りを別々に残す。表示と検品は合成した st["image"] で行う
     memo = {"measured": {}, "check": False, "shape_unsure": []}   # 測った結果を使い回す（同じ絵を 2 度測らない）
     tones = []
@@ -1814,6 +1814,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import figure_ink, scene_strokes
 
         canvas = st["image"]
+        if canvas is None and st.get("ink_first"):
+            canvas = Image.new("RGB", st["base"]["image"].size, "white")
         if cleanup:
             accepted = saved_scene_plan("scene_pen_layout", canvas)
             if accepted is not None:
@@ -1851,13 +1853,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
         raw = st["base"]["image"]
         draft = st["image"]
+        direct = not cleanup and st.get("ink_first")
+        if direct and draft is None:
+            draft = Image.new("RGB", raw.size, "white")
         ink_layout = st.get("figure_ink_layout")
         same_ink = (cleanup and ink_layout is not None and draft.size == ink_layout[2].size
                     and draft.tobytes() == ink_layout[2].tobytes())
         # If the accepted image was changed by local repairs, trace those
         # edits rather than resurrecting the old shadow strokes.
         shadow = st.get("figure_ink_shadow") if same_ink else None
-        if not cleanup:
+        if direct:
+            from atelier.ai import direct_ink
+            actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
+            paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
+        elif not cleanup:
             paths, major = figure_ink.paths(raw, draft)
         elif same_ink:
             paths, major = ink_layout[:2]
@@ -1936,9 +1945,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は太らせる加工だけで、線を描く工程になっていなかった（利用者の指摘）"""
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
+        if prefer_quality and st.get("ink_first") and not st.get("base"):
+            words += paint_base()
         raw = (st.get("base") or {}).get("image")
-        if prefer_quality and img is not None and raw is not None:
-            return ink_scene(pen_brush) if scene else ink_figure(pen_brush)
+        if prefer_quality and raw is not None and (img is not None or st.get("ink_first")):
+            result = ink_scene(pen_brush) if scene else ink_figure(pen_brush)
+            result["words"] = words
+            return result
         if scene and img is not None and raw is not None:
             from atelier.ai import scene_strokes
 
@@ -2292,7 +2305,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "idle": None if (drawn or toned) else f"{why}（汚れが増えていないかを次の確かめで見ます）"}
 
     def draws(i):
-        return i in DRAWS or (i == 8 and scene_tools)   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
+        return (i in DRAWS or (i == 8 and scene_tools)) and not (st.get("ink_first") and i in (1, 2))   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
 
     drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 7: d_shadow, 9: d_detail}
     if scene_tools:
@@ -2985,6 +2998,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         passed_over: list = []    # 利用者が「このまま進む」を選んだ崩れ
         remaining: dict = {}      # 直らずに次の工程へ持ち越した崩れ（項目ごと）。あとの確かめで消えたら外す
         phase_left: dict = {}     # 工程ごとの、項目ごとの残った崩れ
+    if st.get("ink_first"):
+        # Keep the established IDs and skip both phases rather than
+        # misreporting them as completed or inserting them again on retry.
+        items_by_phase = {**items_by_phase, 1: [], 2: []}
+        covers[3] = list(dict.fromkeys([*covers[3], *covers[2]]))
+        if saved is None:
+            plan.steps = [step_ for step_ in plan.steps if step_["phase"] not in (1, 2)]
     asked = None
     resumed = saved is not None
     # 部品不足・例外で読めなかった検品の理由のうち、直しを 1 度試した物。同じ理由で
@@ -4045,7 +4065,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             t0 = time.time()
             try:
                 if kind == "draw":
-                    if i == 3 and st.get("image") is not None:
+                    if i == 3 and st.get("image") is not None and not st.get("ink_first"):
                         # ラフをレイヤーとして残す。線画はこの上に描き、工程の絵では
                         # ラフを薄くして下に敷く（利用者の進め方）。検品と直しは線の絵で行う
                         if not (_explicit_scene(st["prompt"]) or prefer_quality) or "ラフ" not in st["layers"]:
@@ -4801,13 +4821,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         backs += 1
                         row["closed"] = True
                         close_rows(1)
+                        first = 3 if st.get("ink_first") else 1
                         st.clear()
-                        st.update(entry[1])
-                        st["seed"] = st.get("seed", seed) + 7919 * (visits[1] + 1)
-                        visits[1] += 1
+                        st.update(entry[first])
+                        st["seed"] = st.get("seed", seed) + 7919 * (visits[first] + 1)
+                        visits[first] += 1
                         tries.clear()
                         old = plan.need()
-                        plan.restart(1, draws, items_by_phase, extra_by_phase)
+                        plan.restart(first, draws, items_by_phase, extra_by_phase)
                         grew(old)
                     elif akind == WORDS and isinstance(ans, (tuple, list)) and len(ans) > 1 and str(ans[1]).strip():
                         add = str(ans[1]).strip()
