@@ -1,0 +1,112 @@
+"""Verify separated Pro stages and the gates between them with deterministic fixtures."""
+import os
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+import numpy as np
+from PIL import Image, ImageDraw
+from atelier.ai import phases, phase_tools as pt, clean_review
+from atelier.ai.pro_art import stages, review
+from atelier.ai.pro_art.effects import atmosphere
+from tests.test_editing import app
+from tests.test_phase_tools import Clean
+
+
+def portrait():
+    picture = Image.new("RGB", (224, 288), "#dfe5e9")
+    labels = Image.new("L", picture.size)
+    p, m = ImageDraw.Draw(picture), ImageDraw.Draw(labels)
+    def ellipse(box, rgb, k):
+        p.ellipse(box, fill=rgb, outline="black", width=2)
+        m.ellipse(box, fill=k)
+    def polygon(points, rgb, k):
+        p.polygon(points, fill=rgb, outline="black")
+        m.polygon(points, fill=k)
+    polygon([(68,158),(153,157),(214,287),(22,287)],"#b48e78",4)
+    ellipse((48,21,185,178),"#30344f",2)
+    ellipse((70,65,159,165),"#e1b898",11)
+    p.arc((68,34,159,101),180,300,fill="#7179a1",width=8)
+    p.arc((83,95,107,117),170,355,fill="#322630",width=3)
+    p.arc((124,92,150,113),173,355,fill="#322630",width=3)
+    p.arc((103,122,130,143),12,160,fill="#99464c",width=3)
+    polygon([(58,157),(139,155),(182,170),(173,204),(71,197)],"#a13650",17)
+    p.polygon([(72,176),(173,172),(166,190),(80,189)],fill="#762c41")
+    p.polygon([(155,203),(180,209),(200,286),(165,286)],fill="#8b6859")
+    return picture,np.asarray(labels)
+
+
+class Seen(Clean):
+    failures=[]
+
+
+class Painter:
+    def __init__(self,image):
+        self.image=image
+        self.calls=0
+
+    def paint(self,*args,**kwargs):
+        self.calls+=1
+        return self.image.copy()
+
+
+class ProArtTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.qt=app()
+
+    def test_pro_layers_are_independent(self):
+        reference,labels=portrait()
+        clean=Image.new("L",reference.size,255)
+        ImageDraw.Draw(clean).line((44,141,173,141),fill=0,width=3)
+        canvas=stages.paint_flats(reference,clean,labels)
+        self.assertIsNotNone(canvas)
+        before=np.asarray(canvas["image"]).copy()
+        self.assertTrue(stages._matching(canvas,clean))
+        changed=clean.copy();changed.putpixel((0,0),0)
+        self.assertFalse(stages._matching(canvas,changed))
+        self.assertTrue(np.array_equal(before,np.asarray(canvas["image"])))
+        safety=labels>0
+        out,overlay=atmosphere(canvas["image"],safety)
+        self.assertFalse(overlay.getbbox())
+        self.assertEqual(out.tobytes(),canvas["image"].tobytes())
+        out,overlay=atmosphere(canvas["image"],safety,enabled=True)
+        self.assertTrue(overlay.getbbox())
+        self.assertTrue(np.array_equal(before[safety],np.asarray(out)[safety]))
+        self.assertFalse(np.asarray(overlay)[safety,3].any())
+
+    def test_review_never_skips_failed_clean_to_color(self):
+        seen={"hands":[{"box":[0,0,20,25],"seen":True,"measure":{"count":5},"bad":[]}]}
+        self.assertTrue(clean_review.hands(seen,{"hands":[]}))
+        self.assertFalse(clean_review.hands(seen,seen))
+        e={stage:{"status":"pass"} for stage in review.ORDER}
+        e["清書"]={"status":"unread"};e["下塗り"]={"status":"fail"}
+        self.assertEqual(review.final_route(e)["return_to"],"清書")
+        self.assertFalse(review.final_route(e)["complete"])
+        e["清書"]={"status":"pass"};e["下塗り"]={"status":"pass"}
+        e["エフェクト"]={"status":"skip","optional":True}
+        self.assertTrue(review.final_route(e)["complete"])
+
+    def test_live_pro_stage_schedule(self):
+        reference,labels=portrait()
+        req="portrait, woman in a red scarf and coat, illustration, background glow"
+        with TemporaryDirectory() as folder, patch.object(pt,"parts",lambda _:labels), patch.object(
+                pt,"light",return_value={"readable":True,"dx":-20,"dy":-25,"side":"左"}):
+            output=Path(folder)
+            painter=Painter(reference)
+            got=phases.draw(painter,req,3,reference.size,output, original_request=req,
+                            prefer_quality=True,ink_first=True,only_draw=True,checks=Seen,
+                            thinker_model=None)
+            self.assertEqual(painter.calls,1)
+            self.assertFalse(any(x["phase"] in (1,2) for x in got["plan"]))
+            stage_names=[x["phase"] for x in got["phases"]]
+            self.assertEqual([k for k in stage_names if k in ("清書","下塗り","影","面の光","ハイライト")],
+                             ["清書","下塗り","影","面の光","ハイライト"])
+            self.assertTrue((output/"layer-06-下塗り.png").is_file())
+            self.assertTrue((output/"mask-08-落ちる影.png").is_file())
+            self.assertTrue((output/"mask-09-面の光.png").is_file())
+            self.assertTrue((output/"mask-10-ハイライト.png").is_file())
+            self.assertTrue((output/"layer-10-エフェクト.png").is_file())
