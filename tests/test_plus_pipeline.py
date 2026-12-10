@@ -105,6 +105,41 @@ class PlusPipelineTest(TestCase):
         self.assertEqual(r["image"].crop((0,0,46,160)).tobytes(),p.base.crop((0,0,46,160)).tobytes())
         self.assertEqual(r["image"].getpixel((60,66)),(112,75,60))
 
+    def test_engine_saves_original_when_initial_checker_throws(self):
+        from atelier.ai.engine import Studio
+        from atelier.ai.finishers import KEY
+        from tests.test_draw import FakeWords
+        p=Painter()
+        p.model="fake"
+        with TemporaryDirectory() as folder:
+            studio=Studio(FakeWords(),p,Path(folder))
+            studio.way="plus"
+            with patch("atelier.ai.plus_pipeline.inspect",side_effect=OSError("checker offline")):
+                _,path=studio.draw_anyway("navy coat",17,size=p.base.size)
+            with Image.open(path) as saved:
+                self.assertEqual(saved.tobytes(),p.base.tobytes())
+                self.assertIn('"passed": false',saved.info[KEY])
+            self.assertTrue(any("元の画像" in note for note in studio.last_left))
+            self.assertEqual((p.paint_count,p.redraw_count),(1,0))
+
+    def test_checker_failure_or_invalid_result_rejects_candidate_without_stopping(self):
+        for failure in (OSError("checker offline"), None):
+            with self.subTest(failure=failure), TemporaryDirectory() as folder:
+                p=Painter()
+                checker=Mock(side_effect=[Inspection((Defect("hand","hand regions",(47,50,79,89)),)),failure])
+                result=run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=checker,trace=lambda *_:())
+                self.assertEqual((p.paint_count,p.redraw_count),(1,1))
+                self.assertEqual(result["image"].tobytes(),p.base.tobytes())
+                self.assertEqual(result["left"],["hand regions"])
+                self.assertIn("局所修正を見送り",[row["phase"] for row in result["phases"]])
+                self.assertFalse(any(row["phase"].startswith("修正後なぞり") for row in result["phases"]))
+
+    def test_inspection_stop_is_not_treated_as_a_missing_checker(self):
+        from atelier.ai.engine import Stopped
+        p=Painter()
+        with TemporaryDirectory() as folder, self.assertRaises(Stopped):
+            run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=Mock(side_effect=Stopped),trace=lambda *_:())
+
     def test_repair_rejected_if_checker_loses_visibility(self):
         p=Painter()
         def check(image,_):
