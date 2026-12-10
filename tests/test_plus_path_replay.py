@@ -37,6 +37,26 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assert_local_frames(before,after,InkTraceReplay(before,after,trace,after.size),30)
 
 
+    def test_recovered_contours_lift_before_leaving_the_previous_line(self):
+        before = Image.new("RGB", (240, 160), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        for a, b in [((12,20),(66,20)), ((172,120),(227,120))]:
+            draw.line((a,b), fill="black", width=3)
+        paths = [{"points": [(12,20,1),(66,20,1)]}]
+        trace = InkTraceReplay(before, after, paths, after.size)
+        previous = None
+        while True:
+            try:
+                frame, tip = trace.frame()
+            except StopIteration:
+                break
+            if tip is not None and previous is not None:
+                self.assertLessEqual(np.hypot(tip[0]-previous[0], tip[1]-previous[1]), 25,
+                                     "the pen must be lifted before jumping to another stroke")
+            previous = tip
+        np.testing.assert_array_equal(np.asarray(qimage_to_pil(frame).convert("RGB")), np.asarray(after))
+
     def test_short_budget_never_switches_the_next_curve_to_paper_printing(self):
         before=Image.new("RGB",(240,180),"white")
         after=before.copy()
