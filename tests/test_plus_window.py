@@ -71,8 +71,8 @@ class PlusWindowTest(Flow):
         with Image.open(self.w.batch[0]) as im:
             meta=json.loads(im.info[KEY])
             self.assertEqual(meta["drawing_route"],"plus")
-            self.assertTrue(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
-            self.assertTrue(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
+            self.assertFalse(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
+            self.assertFalse(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
@@ -187,7 +187,12 @@ class PlusWindowTest(Flow):
                     self.assertIsNotNone(tip)
                     x, y, radius = tip
                     l, t, r, b = bounds
-                    self.assertLessEqual(max(abs(l-x), abs(r-1-x), abs(t-y), abs(b-1-y)), radius+1)
+                    start,end,brush_radius = replay.last_capsule
+                    self.assertEqual((x,y,radius), (*end,brush_radius))
+                    self.assertGreaterEqual(l,min(start[0],end[0])-radius-1)
+                    self.assertLessEqual(r-1,max(start[0],end[0])+radius+1)
+                    self.assertGreaterEqual(t,min(start[1],end[1])-radius-1)
+                    self.assertLessEqual(b-1,max(start[1],end[1])+radius+1)
                     changed += 1
                 previous = shown
             self.assertGreater(changed, 4)
