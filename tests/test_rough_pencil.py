@@ -209,10 +209,13 @@ class RoughPencilTest(unittest.TestCase):
                 models = [call for call in painter.trace if call[0] in ("paint", "refine")]
                 self.assertEqual([(call[0], call[1]) for call in models], [("paint", prompt)])
                 by_phase = {image.info[phases.PHASE_TAG]["phase"]: image.info[phases.PHASE_TAG] for image in shown}
-                for phase in ("ラフ画", "線画", "清書"):
-                    self.assertEqual(by_phase[phase]["tool"], tool)
+                # Colored pencils belong to construction, not to Pro ink.
+                stage_tools = dict(zip(("ラフ画", "線画", "清書"), ("pencil", "pen", "gpen"))) \
+                    if tool == "color_pencil" else {name: tool for name in ("ラフ画", "線画", "清書")}
+                for phase, expected in stage_tools.items():
+                    self.assertEqual(by_phase[phase]["tool"], expected)
                     self.assertTrue(by_phase[phase]["strokes"])
-                    self.assertEqual({line["tool"] for line in by_phase[phase]["strokes"]}, {tool})
+                    self.assertEqual({line["tool"] for line in by_phase[phase]["strokes"]}, {expected})
                 self.assertEqual(by_phase["アタリ"]["tool"], "color_pencil")
 
     def test_pro_keeps_the_same_foundation_on_redo_and_records_added_words(self):
