@@ -37,6 +37,26 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assert_local_frames(before,after,InkTraceReplay(before,after,trace,after.size),30)
 
 
+    def test_recovered_contours_lift_before_leaving_the_previous_line(self):
+        before = Image.new("RGB", (240, 160), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        for a, b in [((12,20),(66,20)), ((172,120),(227,120))]:
+            draw.line((a,b), fill="black", width=3)
+        paths = [{"points": [(12,20,1),(66,20,1)]}]
+        trace = InkTraceReplay(before, after, paths, after.size)
+        previous = None
+        while True:
+            try:
+                frame, tip = trace.frame()
+            except StopIteration:
+                break
+            if tip is not None and previous is not None:
+                self.assertLessEqual(np.hypot(tip[0]-previous[0], tip[1]-previous[1]), 25,
+                                     "the pen must be lifted before jumping to another stroke")
+            previous = tip
+        np.testing.assert_array_equal(np.asarray(qimage_to_pil(frame).convert("RGB")), np.asarray(after))
+
     def test_short_budget_never_switches_the_next_curve_to_paper_printing(self):
         before=Image.new("RGB",(240,180),"white")
         after=before.copy()
@@ -103,6 +123,28 @@ class PlusPathReplayTest(unittest.TestCase):
             # Iteration ends naturally via StopIteration.
             rgb=np.asarray(qimage_to_pil(frame).convert("RGB"))
         np.testing.assert_array_equal(rgb,pixels)
+
+    def test_paint_lifts_when_skipped_dabs_leave_the_visible_tip_elsewhere(self):
+        import math
+        before = Image.new("RGB", (220,170), "white")
+        after = before.copy()
+        draw = ImageDraw.Draw(after)
+        draw.rectangle((20,20,160,110), fill="#af2436")
+        draw.ellipse((90,40,216,160), fill="#328192")
+        replay = ColorReplay(before, after)
+        last = None
+        previous = before
+        lifts = 0
+        for frame, tip in iter(replay.frame, None):
+            shown = qimage_to_pil(frame).convert("RGB")
+            if tip is None:
+                self.assertEqual(shown.tobytes(), previous.tobytes())
+                lifts += 1
+            elif last is not None:
+                self.assertLessEqual(math.dist(last[:2], tip[:2]), replay.radius * 2)
+            last, previous = tip, shown
+        self.assertGreater(lifts, 0)
+        self.assertEqual(previous.tobytes(), after.tobytes())
 
     def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
         before=Image.new("RGB",(240,160),"white")

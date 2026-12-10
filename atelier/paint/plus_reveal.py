@@ -52,14 +52,20 @@ class _PathReplay:
         if not mask.any():
             return
         spine=skeletonize(np.ascontiguousarray(mask))
+        cursor = None
         for chain in _chains(spine):
             last=None
             for i,(y,x) in enumerate(chain):
                 if i % max(2,radius) and i!=len(chain)-1:
                     continue
                 point=(int(x),int(y))
-                if self._dab(last or point,point,radius):
+                start = last or point
+                if cursor is not None and math.dist(cursor, start) > radius * 2:
+                    yield None
+                    cursor = None
+                if self._dab(start,point,radius):
                     yield *point,radius
+                    cursor = point
                 last=point
         # Wide dabs/edges can leave isolated remnants. Visit the remnants as
         # components, never sweep through unrelated parts of the picture.
@@ -72,8 +78,14 @@ class _PathReplay:
             yy,xx=np.nonzero(lab[box]==k)
             for y,x in zip(yy+sy.start,xx+sx.start):
                 point=(int(x),int(y))
+                if not self.remaining.getpixel(point):
+                    continue
+                if cursor is not None and math.dist(cursor, point) > radius * 2:
+                    yield None
+                    cursor = None
                 if self._dab(point,point,radius):
                     yield *point,radius
+                    cursor = point
 
     def frame(self):
         from atelier.app.window.image_convert import qimage_from_pil
@@ -90,6 +102,23 @@ class ColorReplay(_PathReplay):
         # Each displayed frame advances only one continuous brush segment.
         self.visual_rate=1
         self.steps=self._local_repair() if repaired else self._lay_color_then_finish()
+        self._last_color_tip = None
+
+    def _lift(self):
+        if self._last_color_tip is not None:
+            self._last_color_tip = None
+            yield None
+
+    def _paint_dab(self, start, end, radius):
+        # A skipped dab changes neither the canvas nor the onscreen tip.
+        # Travel is measured from the tip the viewer actually saw, not
+        # from the end of an invisible, already-painted branch.
+        tip = self._last_color_tip
+        if tip is not None and math.dist(tip, end) > 2 * self.radius:
+            yield from self._lift()
+        if self._dab(start, end, radius):
+            self._last_color_tip = end
+            yield *end, radius
 
     def _lay_color_then_finish(self):
         # Lay broad pigment before revealing any of the accepted texture.
@@ -110,7 +139,7 @@ class ColorReplay(_PathReplay):
             self.after=final
         self._update_remaining()
         if self.remaining.getbbox():
-            yield None
+            yield from self._lift()
             yield from self._paint_regions(radius=max(3, round(self.radius*.57)))
 
     def _update_remaining(self):
@@ -139,8 +168,7 @@ class ColorReplay(_PathReplay):
                 prev=None
                 for y,x in edge[::max(2,r//2)]:
                     point=(round(x+xx.start-1),round(y+yy.start-1))
-                    if self._dab(prev or point,point,r):
-                        yield *point,r
+                    yield from self._paint_dab(prev or point, point, r)
                     prev=point
         # Cover only remaining holes inside the already corrected patches.
         yield from self._paint_regions()
@@ -177,10 +205,9 @@ class ColorReplay(_PathReplay):
             cy,cx=center
             point=xs[cx],ys[cy]
             if cursor is not None and math.dist(cursor,point) > r*2:
-                yield None
+                yield from self._lift()
             light=self.pressure_radius(r,0.)
-            if self._dab(point,point,light):
-                yield *point,light
+            yield from self._paint_dab(point, point, light)
             cursor=point
             # Traverse a physical adjacency tree. Walking back along an
             # already painted branch lifts the brush; it never paints a
@@ -197,21 +224,20 @@ class ColorReplay(_PathReplay):
                 yy,xx=other
                 a,b=(xs[x],ys[y]),(xs[xx],ys[yy])
                 if math.dist(cursor,a) > r*.5:
-                    yield None
+                    yield from self._lift()
                 hops=max(3,math.ceil(math.dist(a,b)/max(3,r*.50)))
                 last=a
                 for n in range(1,hops+1):
                     tip=tuple(round(p+(q-p)*n/hops) for p,q in zip(a,b))
                     pressure=self.pressure_radius(r,n/(hops+1))
-                    if self._dab(last,tip,pressure):
-                        yield *tip,pressure
+                    yield from self._paint_dab(last, tip, pressure)
                     last=tip
                 cursor=b
                 stack.append(other)
         # Small seams left by a light touch use a smaller pen before the
         # final frame. The broad brush never jumps across them.
         if self.remaining.getbbox():
-            yield None
+            yield from self._lift()
             yield from self._remaining_lines(max(2, r//3))
 
 
@@ -257,6 +283,9 @@ class InkTraceReplay(_PathReplay):
             if changed:
                 count+=1
                 yield *start,radius
+        if self.remaining.getbbox():
+            # Fallback paths may start far from the last supplied stroke.
+            yield None
         for point in self._remaining_lines(radius):
             count+=1
             yield point
