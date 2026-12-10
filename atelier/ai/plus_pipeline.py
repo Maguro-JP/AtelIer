@@ -30,15 +30,47 @@ class Inspection:
     hands: tuple[HandObservation,...] = ()
 
 
+# Require an explicit raising verb or state, not a hand anywhere in the text.
+_HAND_OWNER = r"(?:(?:a|the|her|his|their|your|my)\s+)?"
+_RAISED_HAND = re.compile(
+    rf"\b(?:rais(?:e|es|ed|ing)|lift(?:s|ed|ing)?)\s+{_HAND_OWNER}"
+    r"(?P<verb_side>right|left)\s+(?:bare\s+|open\s+)?(?:hand|palm)\b"
+    rf"|\b(?:hold|holds|holding)\s+{_HAND_OWNER}"
+    r"(?P<hold_side>right|left)\s+(?:hand|palm)\s+up\b"
+    r"|\b(?P<state_side>right|left)\s+(?:hand|palm)\s+(?:is\s+)?(?:raised|lifted)\b",
+    re.I,
+)
+_NEGATED_RAISE = re.compile(r"\b(?:no|not|never|without)\b|\b\w+n['’]t\b", re.I)
+_BOTH_RAISED = re.compile(
+    r"\b(?:rais(?:e|ed|ing)|lift(?:ed|ing)?)\s+(?:both\s+hands|(?:the\s+)?right\s+and\s+(?:the\s+)?left\s+hands|(?:the\s+)?left\s+and\s+(?:the\s+)?right\s+hands)"
+    r"|\bboth\s+hands\s+(?:are\s+)?(?:raised|lifted)\b",
+    re.I,
+)
+_GROUPED_HAND = rf"{_HAND_OWNER}(?:right|left)\s+(?:bare\s+|open\s+)?(?:hand|palm)"
+_GROUPED_RAISED = re.compile(
+    rf"\b(?:rais(?:e|es|ed|ing)|lift(?:s|ed|ing)?)\s+{_GROUPED_HAND}\s+(?:and|or)\s+{_GROUPED_HAND}\b"
+    rf"|\b{_GROUPED_HAND}\s+(?:and|or)\s+{_GROUPED_HAND}\s+(?:(?:is|are)\s+)?(?:raised|lifted)\b",
+    re.I,
+)
+_JA_RAISED_HAND = re.compile(r"([左右])手(?:を|が|も)(?:開いて)?上げ(?:る|て|た|ます|ながら)")
+_JA_BOTH_RAISED = re.compile(r"(?:両手|[左右]手(?:か|または|又は|と|および)[左右]手)(?:を|が|も|は)(?:開いて)?上げ")
+
+
 def expect_right_or_left(prompt):
-    m=re.search(r"\braised (right|left) palm\b",prompt,re.I)
-    if m:
-        return m[1].lower()
-    if "右手を開いて上げる" in prompt:
-        return "right"
-    if "左手を開いて上げる" in prompt:
-        return "left"
-    return None
+    sides = set()
+    for clause in re.split(r"[,.!?;\n、。！？；]+",prompt):
+        if _BOTH_RAISED.search(clause) or _GROUPED_RAISED.search(clause) or _JA_BOTH_RAISED.search(clause):
+            return None
+        for m in _RAISED_HAND.finditer(clause):
+            prefix = re.split(r"\b(?:and|but|while)\b",clause[:m.start()],flags=re.I)[-1]
+            if _NEGATED_RAISE.search(prefix) or _NEGATED_RAISE.search(m[0]):
+                continue
+            sides.add(next(v.lower() for v in m.groups() if v))
+        for m in _JA_RAISED_HAND.finditer(clause):
+            if re.match(r"必要(?:は|が)ない|なと|ことなく|のはやめ",clause[m.end():]):
+                continue
+            sides.add("right" if m[1]=="右" else "left")
+    return next(iter(sides)) if len(sides)==1 else None
 
 
 def relative_head_tilt(prompt):
