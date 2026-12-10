@@ -518,7 +518,7 @@ class NoPointsTest(unittest.TestCase):
         aw = {s["what"] for s in atari}
         self.assertNotIn("主役の塊", rw)   # 主役の外形はなぞらず（土台の輪郭に沿ったなぞり書きになった）、色の塊ごとの単純な形で描く
         self.assertIn("大きな色の塊", rw)
-        self.assertIn("中心の軸", rw)
+        self.assertNotIn("中心の軸", rw)
         self.assertFalse(rw & {"頭", "胸", "骨盤", "動きの線"}, rw)
         self.assertIn("主役の形", aw)
         # 主役の形は矩形の箱ではない（塊そのものの輪郭なので、枠の内側にも点が来る）
