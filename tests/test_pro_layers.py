@@ -624,6 +624,37 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(saved_guide.visible)
         self.assertEqual(self.flat().getpixel((32, 85)), (255, 255, 255))
 
+    def test_matching_final_settles_on_the_same_layer_without_whiting_out(self):
+        w=self.w
+        w.canvas.new_canvas(W,H)
+        image=Image.new("RGB",(W,H),"#9f4532")
+        path=self.d/"already-painted.png"
+        image.save(path)
+        w._pro_put(image,"塗り",exact_color=True)
+        w._pro_draw_on_layer=True
+        layer=self.layer("塗り")
+        before=self.flat().tobytes()
+        recorder=[]
+        player=w._player()
+        show=player.show
+        def spy(*a,**k):
+            write=k["paint_into"]
+            def record(frame):
+                write(frame)
+                recorder.append(self.flat().tobytes())
+            k["paint_into"]=record
+            return show(*a,**k)
+        with mock.patch.object(player,"show",side_effect=spy):
+            self.assertTrue(w._put_pro_final(str(path),replace=False,exact_color=True))
+        self.assertEqual(self.flat().tobytes(),before)
+        for _ in range(4):
+            if player.active():
+                player._tick()
+        self.assertFalse(player.active())
+        self.assertIs(self.layer("塗り"),layer)
+        self.assertEqual(recorder,[before])
+        self.assertEqual(self.flat().tobytes(),before)
+
     def test_existing_clean_repair_clears_only_its_transparent_pixels(self):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
 

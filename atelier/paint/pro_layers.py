@@ -229,8 +229,9 @@ def transparent_share(img: Image.Image) -> float:
 class LocalCorrectionReplay:
     """Reveal accepted changes on the existing transparent layer, never on paper."""
 
-    def __init__(self, current, target):
+    def __init__(self, current, target, *, settle_unchanged=False):
         self._current = current
+        self._settle_unchanged = settle_unchanged
         self._target = target.copy()
         self._work = None
         self._tiles = []
@@ -256,6 +257,9 @@ class LocalCorrectionReplay:
         if self._work is None:
             self._prepare()
         if self._cursor >= len(self._tiles):
+            if self._settle_unchanged and not self._tiles:
+                self._settle_unchanged = False
+                return self._target.copy(),None
             raise StopIteration
         end = min(len(self._tiles), self._cursor+self._batch)
         if end == len(self._tiles):

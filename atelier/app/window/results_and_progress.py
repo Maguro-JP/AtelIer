@@ -469,6 +469,7 @@ class ResultsAndProgressMixin:
         if direct and kind in pro.KINDS:
             layer = canvas.layers[top]
             after = qimage_to_pil(canvas.flatten())
+            settled = layer.image.copy()
             layer.image = prior_ink.get(kind) or blank(*size)
         canvas.rebuild()
         if resized:
@@ -478,8 +479,10 @@ class ResultsAndProgressMixin:
         if direct and kind in pro.KINDS:
             player = self._player()
             player.placing = False
+            replay = pro.LocalCorrectionReplay(lambda: layer.image, settled, settle_unchanged=True)
+            write = self._stroke_layer_writer(layer)
             player.show(before, after, keep=False, tool=getattr(self, "_pro_tool", None),
-                        ordered=True, paint_into=self._stroke_layer_writer(layer))
+                        ordered=True, replay=replay, paint_into=lambda frame: write(frame, replace=True))
         elif reveal:
             self._reveal_placed(before)
         else:
