@@ -591,6 +591,7 @@ class PhasesTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
             painter = Painter()
             s = Studio(FakeWords(), painter, Path(d))
+            s.pro_ink_first = False  # Exercise all stages of a retained older route.
             s.way = "phases"
             prompt, path = s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertEqual(prompt, "1girl, red scarf")   # 背景や構図の言葉を足さない
@@ -1560,6 +1561,7 @@ class WindowFlowTest(unittest.TestCase):
         d = TemporaryDirectory()
         self.addCleanup(d.cleanup)
         s = Studio(FakeWords(), Painter(), Path(d.name))
+        s.pro_ink_first = False  # This progress test expects all old phases.
         s.way = "phases"
         w = Window(s)
         try:

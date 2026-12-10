@@ -2174,6 +2174,9 @@ class Studio:
         # 描き方。"auto" は、構図の模型・SDXL の模型・2 段の部品がそろっていれば 2 段で描く。"one" は 1 つの模型、"two" は必ず 2 段。
         # "phases" は 1 つの模型で、構図・体型と姿勢・線画・塗り・仕上げの工程に分けて描く（atelier/ai/phases.py）
         self.way = "auto"
+        # Pro starts with actual ink for now. Preserve the previous drawing
+        # route for old saved work and for separately developing the draft.
+        self.pro_ink_first = True
         # 開いたキャラクター（拡張が studio_hooks で渡す。CharacterDesigner の character_designer/chara_file.py の for_studio の形）。描く言葉の前に、利用者が書いたその人物の設定の言葉を置き、
         # 禁止ワード・参考画像・LoRA もその人物の物を使う。None なら何もしない
         self.character: dict | None = None
@@ -2847,7 +2850,7 @@ class Studio:
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text)
+                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text, ink_first=self.pro_ink_first)
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0

@@ -362,6 +362,7 @@ class ResumeButtonTest(KeepDir):
         painter = Painter()
         studio = engine.Studio(FakeWords(), painter, self.d)
         a = app()
+        studio.pro_ink_first = False  # This test intentionally pauses while drawing the old draft.
         w = Window(studio)
         original = w.settings.get("draw_way"), w.settings.get("phase_confirm")
         w.show()
