@@ -224,3 +224,50 @@ def transparent_share(img: Image.Image) -> float:
     """透明な画素の割合（線のレイヤーが白で塗られていないかを数で見る）"""
     a = np.asarray(img.convert("RGBA"))[..., 3]
     return float((a == 0).mean())
+
+
+class LocalCorrectionReplay:
+    """Reveal accepted changes on the existing transparent layer, never on paper."""
+
+    def __init__(self, current, target, *, settle_unchanged=False):
+        self._current = current
+        self._settle_unchanged = settle_unchanged
+        self._target = target.copy()
+        self._work = None
+        self._tiles = []
+        self._cursor = 0
+
+    def _prepare(self):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+
+        self._work = np.array(qimage_to_pil_rgba(self._current()), copy=True)
+        self._new = np.asarray(qimage_to_pil_rgba(self._target))
+        changed = np.any(self._work != self._new, axis=-1)
+        h,w = changed.shape
+        tile = max(8, round(min(w,h)/18))
+        ny,nx = (h+tile-1)//tile,(w+tile-1)//tile
+        block = np.pad(changed,((0,ny*tile-h),(0,nx*tile-w)))
+        self._tiles = list(map(tuple, np.argwhere(block.reshape(ny,tile,nx,tile).any(axis=(1,3)))))
+        self._tile_size = tile
+        self._batch = max(1,(len(self._tiles)+15)//16)
+
+    def frame(self):
+        from atelier.app.window.image_convert import qimage_from_pil
+
+        if self._work is None:
+            self._prepare()
+        if self._cursor >= len(self._tiles):
+            if self._settle_unchanged and not self._tiles:
+                self._settle_unchanged = False
+                return self._target.copy(),None
+            raise StopIteration
+        end = min(len(self._tiles), self._cursor+self._batch)
+        if end == len(self._tiles):
+            self._cursor = end
+            return self._target.copy(),None
+        t = self._tile_size
+        for y,x in self._tiles[self._cursor:end]:
+            py,px = slice(y*t,(y+1)*t),slice(x*t,(x+1)*t)
+            self._work[py,px] = self._new[py,px]
+        self._cursor = end
+        return qimage_from_pil(Image.fromarray(self._work)),None

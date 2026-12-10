@@ -172,17 +172,17 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         kind = pro.kind_of(tag)
         live = self._pro_live()
-        if kind == "アタリ" and any(k in live for k in ("線画", "清書", "塗り")):
+        if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
-        if separate_ink:
+        existing = kind in live
+        if separate_ink and not existing:
             # アタリとラフは編集用に残すが、線画と清書の表示に混ぜない。
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
-        existing = kind in live
         prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
@@ -207,8 +207,13 @@ class ResultsAndProgressMixin:
             replay = None
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
-            # 既にある線の直しは、前の絵から変わる部分だけを描く。
-            if direct and strokes and kind == "塗り":
+            local_edit = direct and not plus and existing and (
+                kind in ("線画", "清書") or (kind == "塗り" and not strokes)
+            )
+            # 差分は現在の透明なレイヤー上にだけ反映。消す線には白を置かない。
+            if local_edit:
+                replay = pro.LocalCorrectionReplay(lambda: layer.image, layer.image)
+            elif direct and strokes and kind == "塗り":
                 from atelier.paint.stroke_render import Replay
 
                 replay = Replay(strokes, img.size, canvas.flatten(), layer.opacity, transparent=True)
@@ -240,7 +245,7 @@ class ResultsAndProgressMixin:
                 replay = InkTraceReplay(before, after, strokes, img.size)
             if kind == "塗り" and (tag or {}).get("plus_trace") and before is not None:
                 from atelier.paint.plus_reveal import ColorReplay
-                replay = ColorReplay(before, after)
+                replay = ColorReplay(before, after, repaired=bool((tag or {}).get("plus_local_repair")))
             drawing = {}
             if direct:
                 if layer is None:
@@ -256,7 +261,9 @@ class ResultsAndProgressMixin:
                 if hasattr(self, "_refresh_layers"):
                     self._refresh_layers()
                 writer = self._stroke_layer_writer(layer)
-                if settled is not None:
+                if local_edit:
+                    drawing["paint_into"] = lambda frame: writer(frame, replace=True)
+                elif settled is not None:
                     # The brush creates the intermediate frames. Commit the
                     # accepted pixels only on its natural last frame, not Stop.
                     drawing["paint_into"] = lambda frame: writer(settled if player.t >= 1.0 else frame,
@@ -462,6 +469,7 @@ class ResultsAndProgressMixin:
         if direct and kind in pro.KINDS:
             layer = canvas.layers[top]
             after = qimage_to_pil(canvas.flatten())
+            settled = layer.image.copy()
             layer.image = prior_ink.get(kind) or blank(*size)
         canvas.rebuild()
         if resized:
@@ -471,8 +479,10 @@ class ResultsAndProgressMixin:
         if direct and kind in pro.KINDS:
             player = self._player()
             player.placing = False
+            replay = pro.LocalCorrectionReplay(lambda: layer.image, settled, settle_unchanged=True)
+            write = self._stroke_layer_writer(layer)
             player.show(before, after, keep=False, tool=getattr(self, "_pro_tool", None),
-                        ordered=True, paint_into=self._stroke_layer_writer(layer))
+                        ordered=True, replay=replay, paint_into=lambda frame: write(frame, replace=True))
         elif reveal:
             self._reveal_placed(before)
         else:

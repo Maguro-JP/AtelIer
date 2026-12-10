@@ -624,6 +624,104 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(saved_guide.visible)
         self.assertEqual(self.flat().getpixel((32, 85)), (255, 255, 255))
 
+    def test_matching_final_settles_on_the_same_layer_without_whiting_out(self):
+        w=self.w
+        w.canvas.new_canvas(W,H)
+        image=Image.new("RGB",(W,H),"#9f4532")
+        path=self.d/"already-painted.png"
+        image.save(path)
+        w._pro_put(image,"塗り",exact_color=True)
+        w._pro_draw_on_layer=True
+        layer=self.layer("塗り")
+        before=self.flat().tobytes()
+        recorder=[]
+        player=w._player()
+        show=player.show
+        def spy(*a,**k):
+            write=k["paint_into"]
+            def record(frame):
+                write(frame)
+                recorder.append(self.flat().tobytes())
+            k["paint_into"]=record
+            return show(*a,**k)
+        with mock.patch.object(player,"show",side_effect=spy):
+            self.assertTrue(w._put_pro_final(str(path),replace=False,exact_color=True))
+        self.assertEqual(self.flat().tobytes(),before)
+        for _ in range(4):
+            if player.active():
+                player._tick()
+        self.assertFalse(player.active())
+        self.assertIs(self.layer("塗り"),layer)
+        self.assertEqual(recorder,[before])
+        self.assertEqual(self.flat().tobytes(),before)
+
+    def test_existing_clean_repair_clears_only_its_transparent_pixels(self):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        rough = Image.new("RGB", (W, H), "white")
+        ImageDraw.Draw(rough).line((15, 12, 109, 12), fill="gray", width=3)
+        w._pro_put(rough, "ラフ画")
+        guide = Image.new("RGB", (W, H), "white")
+        ImageDraw.Draw(guide).line((15, 97, 109, 97), fill="#1953d2", width=4)
+        w._pro_put(guide, "アタリ")
+        ink = Image.new("RGB", (W, H), "white")
+        d = ImageDraw.Draw(ink)
+        d.line((15, 25, 95, 25), fill="black", width=5)
+        d.line((20, 60, 45, 60), fill="black", width=5)
+        w._pro_put(ink, "清書")
+        layer = self.layer("清書")
+        layer.opacity = .63
+        saved = qimage_to_pil_rgba(layer.image)
+        guide_layer = self.layer("アタリ")
+        self.assertFalse(guide_layer.visible)
+        guide_pixels = guide_layer.image.copy()
+        fixed = ink.copy()
+        d = ImageDraw.Draw(fixed)
+        d.rectangle((19, 57, 46, 63), fill="white")
+        d.line((23, 68, 45, 68), fill="black", width=5)
+        w.show_phase_work(fixed, {"phase":"清書","draw_on_layer":True})
+        self.assertEqual(qimage_to_pil_rgba(layer.image).tobytes(),saved.tobytes())
+        for _ in range(25):
+            if not w._phase_player.active():
+                break
+            w._phase_player._tick()
+            frame = qimage_to_pil_rgba(layer.image)
+            self.assertEqual(frame.crop((10,19,100,35)).tobytes(), saved.crop((10,19,100,35)).tobytes())
+        self.assertFalse(w._phase_player.active())
+        self.assertIs(self.layer("清書"), layer)
+        self.assertAlmostEqual(layer.opacity, .63)
+        self.assertEqual(guide_layer.image, guide_pixels)
+        out = qimage_to_pil_rgba(layer.image)
+        self.assertEqual(out.getpixel((25,60))[3], 0)
+        self.assertGreater(out.getpixel((31,68))[3], 200)
+        w.show_phase_work(rough, {"phase":"ラフ画", "draw_on_layer":True})
+        self.assertFalse(self.layer("ラフ画").visible)
+
+    def test_color_correction_keeps_other_paint_and_uses_existing_opacity(self):
+        w=self.w
+        w.canvas.new_canvas(W,H)
+        before=Image.new("RGB",(W,H),"#c2394a")
+        w._pro_put(before,"塗り")
+        paint=self.layer("塗り")
+        paint.opacity=.48
+        saved=paint.image.copy()
+        fixed=before.copy()
+        ImageDraw.Draw(fixed).rectangle((25,31,45,50),fill="#43965e")
+        w.show_phase_work(fixed,{"phase":"下塗り","draw_on_layer":True})
+        self.assertEqual(paint.image,saved)
+        for _ in range(25):
+            if not w._phase_player.active():
+                break
+            w._phase_player._tick()
+        self.assertFalse(w._phase_player.active())
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        old,out=qimage_to_pil_rgba(saved),qimage_to_pil_rgba(paint.image)
+        self.assertEqual(out.crop((70,70,W,H)).tobytes(),old.crop((70,70,W,H)).tobytes())
+        self.assertNotEqual(out.getpixel((30,36)),old.getpixel((30,36)))
+        self.assertAlmostEqual(paint.opacity,.48)
+
     def test_pro_direct_underpainting_keeps_ink_until_paint_reaches_it(self):
         w = self.w
         w.canvas.new_canvas(W, H)

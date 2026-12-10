@@ -653,21 +653,25 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
         return output,review,log,time.perf_counter()-begin
 
     trace_marks={}
-    def replay(source, revised=False):
+    def replay_initial(source):
         for frame,ops,layer,tool in trace(source,stop):
-            if revised and layer not in ("線画","清書"):
+            if not ops:
                 continue
-            prefix="修正後なぞり・" if revised else "下絵なぞり・"
-            trace_marks[prefix+layer if revised else layer]=ops
-            stage(prefix+layer,frame,strokes=len(ops),source="checked_edit" if revised else "generated_guide",
+            trace_marks[layer]=ops
+            stage("下絵なぞり・"+layer,frame,strokes=len(ops),source="generated_guide",
                   preview_only=True,display_layer=layer,tool=tool,drawing_strokes=ops,
                   follow_ink=layer in ("線画","清書") and ops[0].get("what")=="既存の線画をなぞる")
+        # Preview the generated pigment while inspection still runs. The
+        # corrected image is a local delta over this result, not a new pass
+        # beginning on the white canvas.
+        stage("下絵なぞり・塗り",source,source="generated_guide",preview_only=True,
+              display_layer="塗り",tool="brush",keep_ink=True)
 
     initial=out
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
         edit=pool.submit(edit_in_background,initial)
         try:
-            replay(initial)
+            replay_initial(initial)
             out,review,edit_log,review_seconds=edit.result()
         except BaseException:
             cancelled.set()
@@ -675,8 +679,11 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             raise
     for name,frame,facts in edit_log:
         stage(name,frame,**facts)
-    if initial.tobytes()!=out.tobytes():
-        replay(out,revised=True)
+    from PIL import ImageChops
+    repair=ImageChops.difference(initial,out).getbbox()
+    if repair is not None:
+        stage("修正後なぞり・補修",out,source="checked_edit",preview_only=True,
+              display_layer="塗り",tool="brush",keep_ink=True,repair_bounds=repair)
     defects = [d.note for d in review.defects]
     unknown = list(review.unknown)
     if not defects and not unknown:
@@ -692,9 +699,6 @@ def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _
             raise TypeError(f"Invalid trace value: {type(value).__name__}")
         (keep/"plus-trace-strokes.json").write_text(
             json.dumps(trace_marks,ensure_ascii=False,default=scalar),encoding="utf-8")
-    # Keep the accepted line layer through coloring. The final color can
-    # still locally correct the contour to match the checked generated guide.
-    stage("下絵なぞり・塗り",out,source="generated_guide",display_layer="塗り",tool="brush",keep_ink=True)
     stage("仕上がりの確認",out,left=defects,unknown=unknown,background_review_s=round(review_seconds,3))
     return {"image":out,"phases":rows,"left":notes,"complete":False,
             "review":{"defects":defects,"unknown":unknown}}
