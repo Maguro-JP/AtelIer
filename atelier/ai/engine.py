@@ -2883,6 +2883,9 @@ class Studio:
         if not self.last_passed:
             # Keep one replaceable work preview, not an exported artwork.
             self.last_check = None
+            if got["image"] is None:
+                raise pausekeep.Paused("未完成のため一時停止しました。描けた絵はありません",
+                                       checkpoint_key if pausekeep.info(checkpoint_key) else None)
             keep.mkdir(parents=True,exist_ok=True)
             path = keep / "review-preview.png"
             temporary = keep / "review-preview.part"

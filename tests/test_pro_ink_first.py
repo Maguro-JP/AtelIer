@@ -82,6 +82,35 @@ class InkFirstTest(unittest.TestCase):
             self.assertNotIn("ラフ画",[row["phase"] for row in studio.last_phases])
             self.assertNotIn("アタリ",[row["phase"] for row in studio.last_phases])
 
+    def test_default_color_studio_does_not_require_optional_phase_overrides(self):
+        from atelier.ai.engine import Studio
+        from tests.test_draw import FakeWords
+        from unittest.mock import patch
+
+        ref=Image.new("RGB", (192,256), "#a0c3dd")
+        ImageDraw.Draw(ref).polygon([(0,166),(63,112),(100,126),(191,114),
+                                     (191,255),(0,255)], "#38664d")
+        class Painter:
+            model="fake"
+            def paint(self, *_args, **_kw):
+                return ref.copy()
+
+        true_draw=phases.draw
+        def measured(*args, **kwargs):
+            return true_draw(*args, **kwargs, checks=Clean, thinker_model=None)
+
+        tagged=[]
+        with TemporaryDirectory() as folder, patch.object(phases,"draw",side_effect=measured):
+            studio=Studio(FakeWords(),Painter(),Path(folder))
+            _,output=studio._draw_phases("landscape, hills",7,None,ref.size,lambda _msg:None,
+                                       lambda image:tagged.append(image.info[phases.PHASE_TAG]), {})
+            self.assertTrue(output.is_file())
+            self.assertEqual(tagged[0]["phase"],"線画")
+            names=[row["phase"] for row in studio.last_phases]
+            self.assertNotIn("ラフ画",names)
+            self.assertNotIn("アタリ",names)
+            self.assertIn("下塗り",names)
+
     def test_legacy_start_is_unchanged(self):
         self.assertEqual(self.run_pro("landscape, hills, line art only", first=False)[:2], ["ラフ画", "アタリ"])
 

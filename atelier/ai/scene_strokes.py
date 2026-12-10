@@ -460,7 +460,7 @@ def highlights(reference, painting, masses):
                                      step=max(.3,half*.5), low=.38, high=.91))
         else:
             strokes.append(sh.stroke("brush", color, width, [tuple(center)], "塗った面のハイライト", w, h,
-                                     flat=.57))
+                                     flat=1.0))
     return strokes
 
 

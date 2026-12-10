@@ -3017,7 +3017,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if st.get("ink_first"):
         # Keep the established IDs and skip both phases rather than
         # misreporting them as completed or inserting them again on retry.
-        items_by_phase = {**items_by_phase, 1: [], 2: []}
+        items_by_phase = {**(items_by_phase or {}), 1: [], 2: []}
         covers[3] = list(dict.fromkeys([*covers[3], *covers[2]]))
         if saved is None:
             plan.steps = [step_ for step_ in plan.steps if step_["phase"] not in (1, 2)]
@@ -4380,11 +4380,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                                        reference=(st.get("base") or {}).get("image"),
                                                        defects=s.get("flaws", []))
                         if name:
-                            st["image"]=fixed
+                            st["image"] = admit(cur, fixed, "赤ペンの範囲内の直し")
+                        if name and st["image"] is not cur:
                             s["status"]="done"
                             s["changed"]=True
                             fixes += 1
-                            show_phase(fixed,i)
+                            show_phase(st["image"],i)
                             say(f"赤ペンで囲った中の「{name}」だけを直しました")
                         else:
                             s["status"]="unchanged"
@@ -4812,14 +4813,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         corrected,name=redpen_local.repair(current,marked,
                                                           reference=(st.get("base") or {}).get("image"),
                                                           defects=ask_record.get("left",()))
-                        if not name:
+                        if name:
+                            st["image"] = admit(current, corrected, "最終検品・赤ペンの範囲内の直し")
+                        if not name or st["image"] is current:
                             say("囲った中で道具による修正を確認できませんでした。元の絵を残します")
                             asked=ask_record
                             break
-                        st["image"]=corrected
                         st["final_local_only"]=True
                         fixes+=1
-                        show_phase(corrected,i)
+                        show_phase(st["image"],i)
                         say(f"赤ペンで囲った中の「{name}」だけを直しました。完成できるか検品し直します")
                         s["status"]="done"
                         plan.advance()
