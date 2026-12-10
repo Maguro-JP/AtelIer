@@ -572,6 +572,7 @@ class ProModeTest(Base):
         from atelier.app.settings import PRECISE
         w = self.w
         self.way(PRECISE)
+        self.studio._legacy_sketch_route = True  # Retain playback coverage for legacy guide layers.
         self.assertEqual(self.studio.way, "phases")
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
@@ -634,6 +635,7 @@ class ProModeTest(Base):
         from atelier.app.settings import PRECISE
         w = self.w
         self.way(PRECISE)
+        self.studio._legacy_sketch_route = True  # Retain playback coverage for legacy guide layers.
         w.ai_panel.set_count(2)
         self.addCleanup(w.ai_panel.set_count, 1)
         C, _ = TP.checks(False)

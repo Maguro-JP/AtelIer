@@ -325,15 +325,15 @@ def _run_base():
 
 
 class ProRunReachesLayersTest(_run_base()):
-    """描く側（phases.draw）が付けた印が窓まで届き、1 回の Pro モードの回で ラフ画・アタリ・線画・清書・塗り の
-    5 つのレイヤーが立つかを、偽の模型で窓の経路を通して確かめる（上の試験は印を自分で付けた絵を渡している）"""
+    """描く側（phases.draw）が付けた印が窓まで届き、1 回の Pro モードで線画・清書・塗りの
+    3 つのレイヤーが立つかを、偽の模型で窓の経路を通して確かめる（上の試験は印を自分で付けた絵を渡している）"""
 
     def setUp(self):
         from tests import test_layout_entrances as LE
         self.painter_class = LE.GatePhasePainter
         super().setUp()
 
-    def test_tags_from_the_drawer_make_five_layers(self):
+    def test_tags_from_the_drawer_make_native_ink_clean_and_paint_layers(self):
         from atelier.ai import phase_tools as pt
         from atelier.app.settings import PRECISE
         from atelier.app.window.results_and_progress import ResultsAndProgressMixin as ResultsAndProgress
@@ -372,18 +372,18 @@ class ProRunReachesLayersTest(_run_base()):
         for tag in tags:
             self.assertIn(tag.get("layer"), pro.KINDS, tag)
             self.assertIn("tool", tag, tag)
-        want = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
+        want = {"線画": "pen", "清書": "gpen", "塗り": "brush"}
         got = {}
         for tag in tags:
             got.setdefault(tag["layer"], set()).add(tag["tool"])
-        self.assertEqual(set(got), set(pro.KINDS), f"届いた印のレイヤー: {got}")
+        self.assertEqual(set(got), set(want), f"届いた印のレイヤー: {got}")
         for kind, tool in want.items():
             self.assertEqual(got[kind], {tool}, kind)
         self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
-        # 窓には 5 つのレイヤーが下から順に 1 枚ずつ立っている
+        # 窓には 3 つのレイヤーが下から順に 1 枚ずつ立っている
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
         names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
-        self.assertEqual(names, list(pro.KINDS))
+        self.assertEqual(names, list(want))
         if self.studio.last_passed is False:
             self.assertIn("検品を通っていない", w.canvas.layers[w.canvas.current].name)
 

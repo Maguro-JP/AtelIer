@@ -361,6 +361,7 @@ class ResumeButtonTest(KeepDir):
 
         painter = Painter()
         studio = engine.Studio(FakeWords(), painter, self.d)
+        studio._legacy_sketch_route = True  # Exercise a legacy checkpoint already stopped at guides.
         a = app()
         w = Window(studio)
         original = w.settings.get("draw_way"), w.settings.get("phase_confirm")

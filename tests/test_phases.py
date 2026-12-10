@@ -595,7 +595,7 @@ class PhasesTest(unittest.TestCase):
             prompt, path = s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertEqual(prompt, "1girl, red scarf")   # 背景や構図の言葉を足さない
             self.assertTrue(path.exists())
-            self.assertEqual([r["phase"] for r in s.last_phases], phases.NAMES)
+            self.assertEqual([r["phase"] for r in s.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
             s.way = "one"
             s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertIsNone(s.last_phases)
@@ -1603,14 +1603,14 @@ class WindowFlowTest(unittest.TestCase):
                     time.sleep(0.01)
                 qapp.processEvents()
                 self.assertIsNone(w.thread, "描く処理が終わらない")
-                self.assertEqual([r["phase"] for r in s.last_phases], phases.NAMES)
+                self.assertEqual([r["phase"] for r in s.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
                 self.assertEqual(events, ["one", "done"])   # 1 枚が出来た・終わったの信号は全部の工程のあとに 1 回ずつ
                 self.assertEqual(len(ends), 1)
                 # 進み具合の欄に計画の「工程 i/N 名前／描く・確かめる…」が順に出て、終わるまで帯は満ちない（目的は出さない）
                 heads = [re.match(r"工程 (\d+)/(\d+)　(.+?)／", st) for st, *_ in seen]
                 heads = [(int(m.group(1)), int(m.group(2)), m.group(3)) for m in heads if m]
                 self.assertEqual([x[2] for x in heads if x[2] == "目的"], [])
-                for name in phases.NAMES[1:]:
+                for name in phases.NAMES[3:]:
                     self.assertTrue(any(x[2] == name for x in heads), name)
                 nums = [x[0] for x in heads]
                 self.assertEqual(sorted(set(nums)), list(range(1, max(nums) + 1)))

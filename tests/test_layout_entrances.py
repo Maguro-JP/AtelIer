@@ -234,7 +234,7 @@ class PreciseTest(LW.Base):
         self.assertEqual(fired, len(changes), "工程が終わる前に入口を全部起こせなかった")
         self.assertEqual(self.failed, [])
         self.assertEqual(self.done, [1])
-        self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
+        self.assertEqual([r["phase"] for r in self.studio.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
         self.assertEqual(len(w.images), 1)
         # 描き終わったあとの裏の処理が残っている間は「裏の処理中」と出る。終わるのを待ってから、待機中に戻ることを見る
         end = time.time() + 60

@@ -41,3 +41,20 @@ class ProPendingLibraryTest(Flow):
         path=self.result(True)
         self.assertNotIn(".stages",path.parts)
         self.assertEqual(len(self.w.library.items),before+1)
+
+    def test_queued_review_preview_stays_private_after_studio_starts_next_image(self):
+        choose(self.w, PRECISE)
+        self.w.job_kind = "draw"
+        self.w.batch, self.w.batch_items = [], []
+        preview = self.d / ".stages" / "earlier-phases" / "review-preview.png"
+        preview.parent.mkdir(parents=True)
+        Image.new("RGB", (64, 80), "white").save(preview)
+        self.w.studio._reset_draw_record()
+        before = len(self.w.library.items)
+        with patch.object(self.w, "place"), patch.object(self.w, "run_io"):
+            self.w.on_one("still life", str(preview))
+        self.assertIn(str(preview), self.w.batch)
+        self.assertNotIn(str(preview), self.w.images)
+        self.assertEqual(len(self.w.library.items), before)
+        self.assertFalse(any(self.w.history.item(i).data(Qt.UserRole) == str(preview)
+                             for i in range(self.w.history.count())))

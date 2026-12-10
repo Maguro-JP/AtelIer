@@ -30,7 +30,12 @@ class AiResultsMixin:
             return
         # Pro モードで聞いて止まった回の絵は途中の絵。隠したレイヤーにだけ置き、ライブラリーと描いた絵の履歴には入れない
         studio = getattr(self, "job_studio", None) or self.studio
-        interim = self._phases_asked() or (
+        # Worker metadata is reset before the next batch item starts; the
+        # emitted work-preview path still identifies the previous unapproved item.
+        routed = Path(path)
+        preview = (self.job_kind == "draw" and routed.name == "review-preview.png"
+                   and routed.parent.parent.name == ".stages")
+        interim = preview or self._phases_asked() or (
             getattr(studio, "way", None) == "phases" and self._phases_undone())
         if not interim:
             self.images.append(path)
@@ -49,7 +54,7 @@ class AiResultsMixin:
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
-                    self._put_pro_final(path, replace=False)
+                    self._put_pro_final(path, replace=False, note="（検品を通っていない）")
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
                 ask=(getattr(studio,"last_asked",None) or {}).get("key")
@@ -373,7 +378,8 @@ class AiResultsMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
-        self._keep_stopped(got, studio, visible=visible_at_stop)
+        if visible_at_stop is not None:
+            self._keep_stopped_preview(f.parent, visible_at_stop)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
@@ -397,34 +403,13 @@ class AiResultsMixin:
             return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
-    def _keep_stopped(self, got: dict, studio, *, visible=None):
-        """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
-        写しは日付のフォルダに置く（作業の置き場の絵は途中の絵として見分けるので、そこを指す行は作らない）"""
-        import shutil
-        src = Path(got.get("image") or "")
-        out = getattr(studio, "out", None)
-        if out is None or (visible is None and not src.is_file()):
-            return
-        try:
-            day = Path(out) / time.strftime("%Y-%m-%d")
-            day.mkdir(parents=True, exist_ok=True)
-            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-stopped.png"
-            if visible is None:
-                shutil.copyfile(src, dst)
-            else:
-                from PySide6.QtCore import QIODevice, QSaveFile
-                stream = QSaveFile(str(dst))
-                if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
-                    raise OSError(stream.errorString())
-            job = getattr(self, "job", None)
-            item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
-                                                    "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",
-                                                    "stopped": True})
-        except OSError as e:
-            self.say(f"止めた所までの絵をライブラリーに入れられませんでした（{e}）")
-            return
-        if item:
-            self.library_panel.add(item)
+    def _keep_stopped_preview(self, keep: Path, visible):
+        """表示中の筆運びを作業フォルダにだけ残す。未検品の絵は作品にしない。"""
+        from PySide6.QtCore import QIODevice, QSaveFile
+
+        stream = QSaveFile(str(keep / "stopped-preview.png"))
+        if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
+            self.say(f"止めた所までの表示を作業フォルダに残せませんでした（{stream.errorString()}）")
 
     def _on_fixed(self, path: str):
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
