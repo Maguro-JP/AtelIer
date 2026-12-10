@@ -1829,29 +1829,54 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "numbers": {"brush": tool, "strokes": len(strokes)}}
 
     def ink_figure(tool, *, cleanup=False):
-        from atelier.ai import figure_ink, scene_strokes
+        from atelier.ai import figure_ink, ink_shadow, scene_strokes
 
         raw = st["base"]["image"]
         draft = st["image"]
         ink_layout = st.get("figure_ink_layout")
+        same_ink = (cleanup and ink_layout is not None and draft.size == ink_layout[2].size
+                    and draft.tobytes() == ink_layout[2].tobytes())
+        # If the accepted image was changed by local repairs, trace those
+        # edits rather than resurrecting the old shadow strokes.
+        shadow = st.get("figure_ink_shadow") if same_ink else None
         if not cleanup:
             paths, major = figure_ink.paths(raw, draft)
-        elif ink_layout is not None and draft.size == ink_layout[2].size and draft.tobytes() == ink_layout[2].tobytes():
+        elif same_ink:
             paths, major = ink_layout[:2]
         else:
-            # Clean up the accepted ink, including any checked local repairs.
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if ink_retry:
-            paths, major = figure_ink.paths(draft, draft, ink_only=True, trim_short=ink_retry > 1)
+            contour_ink = shadow["contours"] if shadow else draft
+            paths, major = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=ink_retry > 1)
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")
+        contours = image
+        marks = []
+        if not cleanup and tool in ("pen", "gpen") and ink_shadow.requested(f"{original_request or ''}, {st['prompt']}"):
+            stop()
+            marks = ink_shadow.plan(raw, contours, pt.parts(raw))
+        elif shadow:
+            marks = ink_shadow.keep_clear(shadow["strokes"], contours)
+        if marks:
+            stop()
+            rendered = pencil_picture(strokes + marks, draft.size)
+            if rendered is not None:
+                image, strokes = rendered, strokes + marks
+            else:
+                marks = []
         if not cleanup:
             st["figure_ink_layout"] = (paths, major, image)
-        return {"image": image, "shown": image, "strokes": strokes, "gate": False,
-                "numbers": {"brush": tool, "strokes": len(strokes)}}
+            if marks:
+                st["figure_ink_shadow"] = {"contours": contours, "strokes": marks}
+            else:
+                st.pop("figure_ink_shadow", None)
+        numbers = {"brush": tool, "strokes": len(strokes)}
+        if marks:
+            numbers["shadow_strokes"] = len(marks)
+        return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):
         """線の仕上げ: 線画の頼みのときだけ置く工程。色の工程の代わりに、線の質を上げる
