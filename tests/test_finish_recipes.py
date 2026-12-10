@@ -46,6 +46,24 @@ class FinishRecipeTest(unittest.TestCase):
         self.assertNotEqual(after.tobytes(),base.tobytes())
         self.assertEqual(after.getpixel((4,4)),(255,255,255))
 
+    def test_finish_uses_canvas_pigment_not_reference_hue(self):
+        base = Image.new("RGB", (112, 128), "white")
+        ImageDraw.Draw(base).ellipse((20, 22, 92, 104), fill=(180, 135, 90))
+        reference_a = Image.new("RGB", base.size, "white")
+        reference_b = reference_a.copy()
+        # Different hues, approximately equal value, identical subject.
+        ImageDraw.Draw(reference_a).ellipse((20, 22, 92, 104), fill=(125, 104, 143))
+        ImageDraw.Draw(reference_b).ellipse((20, 22, 92, 104), fill=(101, 116, 144))
+        _, steps = select("gouache")
+        result_a, lines_a, _ = render_pass(steps[0], base, reference_a)
+        result_b, lines_b, _ = render_pass(steps[0], base, reference_b)
+        self.assertTrue(lines_a and lines_b)
+        self.assertEqual(result_a.tobytes(), result_b.tobytes())
+        self.assertNotEqual(result_a.tobytes(), base.tobytes())
+        r, g, b = result_a.getpixel((56, 60))
+        self.assertGreaterEqual(r, g)
+        self.assertGreaterEqual(g, b)
+
     def test_app_enqueues_and_executes_different_pro_style_finishing_steps(self):
         from tests.test_phase_tools import run
         styles = {
