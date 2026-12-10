@@ -849,6 +849,31 @@ def read_old_names(saved: dict) -> dict:
     return saved
 
 
+def final_retry_owner(names, unresolved):
+    """Return to the stage which owns the defect, not uniformly to line work."""
+    from atelier.ai import phase_items as items
+
+    groups = {
+        "清書": {"線の途切れ", "線の強弱"},
+        "下塗り": {"色の差", "色のにじみ", "色の薄さ", "塗り残し", "斑点"},
+        "光源": {"光の向き"},
+        "影": {"影", "影の締まり"},
+        "ハイライト": {"目の光", "水の光", "葉のつや"},
+        "ディテール": {"ディテール"},
+    }
+    found=set()
+    for flaw in unresolved:
+        lead,sep,text=flaw.partition(": ")
+        text=text if sep and lead in names else flaw
+        if text.startswith(items.UNREADABLE):
+            continue
+        kind=items.item_of(text)
+        found.update(p for p,keys in groups.items() if kind in keys)
+        if kind in items.REGION_ITEMS:
+            found.add(names[-1])
+    return next((p for p in names if p in found),None)
+
+
 def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, on_step=None, checks=Checks, on_preview=None,
          confirm=None, pause_key: str | None = None, pause_job: dict | None = None, ask=None, answer=None,
          resume: bool = False, on_base=None, only_draw: bool = False, thinker_model="auto", prefer_quality: bool = False, original_request=None) -> dict:
@@ -4768,6 +4793,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     next_hand(i, item, s, how, k, pure=False)
                 elif kind == "ask" and s.get("terminal_review"):
                     ask_record = dict(s["terminal_review"])
+                    ask_record["choices"] = [
+                        "作業を保留" if name == "未完成のまま保存" else name
+                        for name in ask_record["choices"]
+                    ]
                     ans = ask(i, names[i], ask_record["left"], ask_record["choices"]) if ask is not None else None
                     if ans == RETRY_FINAL and ask_record["remaining_retries"] > 0:
                         target = names.index(ask_record["retry_from"])
@@ -4791,14 +4820,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         plan.restart(target, draws, items_by_phase, extra_by_phase)
                         grew(old)
                         say(f"最終検品に通らなかったため「{stage}」からやり直します")
-                        plan.advance()
-                        continue
-                    if ans == GO_ON:
-                        # Save only as incomplete, not as a successful drawing
-                        # even if a check returns a different result this time.
-                        st["final_review_dismissed"] = True
-                        passed_over += ask_record["left"]
-                        s["status"] = "done"
                         plan.advance()
                         continue
                     asked = ask_record
@@ -4971,20 +4992,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if comparison_unreadable:
         unresolved.append("土台と最後の絵を検品で比較できなかった")
     complete = not unresolved
-    def without_stage(flaw):
-        leading, sep, tail = flaw.partition(": ")
-        return tail if sep and leading in names else flaw
+    retry_name = final_retry_owner(names, unresolved)
 
     if (not complete and prefer_quality and pause_key and not only_draw and not asked and plan.done()
-            and not st.get("final_review_dismissed") and st.get("image") is not None
-            and (final_check["flaws"] or any(items.item_of(without_stage(f)) in items.REGION_ITEMS
-                                             for f in unresolved))):
-        # A failure discovered with no planned steps left needs a live review
-        # step. Saving Plan.done() directly would make resume call label(None).
-        retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
-        target = names.index(retry_name)
+            and not st.get("final_review_dismissed") and st.get("image") is not None):
+        # Save a live review step; without an owning stage the unfinished
+        # result can be explicitly kept, but no speculative retry is offered.
+        target = names.index(retry_name) if retry_name is not None else None
         left_to_try = max(0, FINAL_RETRIES - st.get("final_retries", 0)) if target in entry else 0
-        choices = (["前の工程からやり直す"] if left_to_try else []) + ["未完成のまま保存"]
+        choices = (["前の工程からやり直す"] if left_to_try else []) + ["作業を保留"]
         asked = {"phase": names[-1], "index": n - 1, "item": "最終検品",
                  "left": list(unresolved), "why": "最後の検品で崩れが残っています",
                  "choices": choices, "retry_from": retry_name, "remaining_retries": left_to_try,
