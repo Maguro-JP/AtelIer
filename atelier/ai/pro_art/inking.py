@@ -93,7 +93,16 @@ def split_structural(img, labels, paths):
         # darker wide feature on the other side. Measure it at both scales.
         local_paper=sample(nd.maximum_filter(sm[...,0],15),xy)
         face_mark=(local_material==11)&(here+28<local_paper)&(here<53)
-        shape=different|pigment|ink|face_mark|sample(keep_comp.astype(np.uint8),xy,0).astype(bool)
+        # Segmentation merges shirt and jacket. A sharp black/white
+        # fabric join is still a physical edge even with no chroma step.
+        a_near=sample(sm[...,0],xy-1.7*norm)
+        b_near=sample(sm[...,0],xy+1.7*norm)
+        pale_cloth_join=(np.isin(local_material,(4,5,6,7,8,9,10,16,17))
+                        & (ma==mb) & (ma==local_material)
+                        & (np.maximum(la,lb)>70) & (np.minimum(la,lb)<38)
+                        & (np.abs(a_near-b_near)>25)
+                        & (np.abs(la-lb)>np.hypot(aa-ab,ba-bb)*1.9))
+        shape=different|pigment|ink|face_mark|pale_cloth_join|sample(keep_comp.astype(np.uint8),xy,0).astype(bool)
         # Bridge only tiny interruptions without reattaching whole shadows.
         vote=nd.uniform_filter1d(shape.astype(float),size=7,mode='nearest')
         good=(vote>=.53)
@@ -170,6 +179,10 @@ def select(reference, labels):
             x=x.clip(0,w-1);y=y.clip(0,h-1)
             if near[y,x].mean()<.57:at.append(path)
         structural=at
+    # Use the actual fallback-pigment edges as support, not a blind dilation
+    # that could unite separate fingers, eyes, or folds across white paper.
+    evidence=edge_evidence(reference)[0]
+    structural=join_supported(structural,evidence,max_gap=min(8.,min(reference.size)*.021))
     raw=nd.gaussian_filter(np.asarray(reference.convert("L"),float),1.1)
     gy,gx=np.gradient(raw)
     g=np.hypot(gy,gx)
@@ -243,3 +256,61 @@ def accepted_paths(before, after, paths, major_count):
             continue
         kept.append(sh.rdp([(float(px), float(py)) for px, py in zip(x, y)], .6))
     return kept, main
+
+
+def join_supported(paths, evidence, *, max_gap=7.0):
+    """Join two stroke tips only when both point into the same observed line."""
+    h,w=evidence.shape
+    tips=[]
+    for k,path in enumerate(paths):
+        if len(path)<2 or path[0]==path[-1]:
+            continue
+        q=np.asarray(sh.densify(path,1.0),float)
+        if len(q)<5:
+            continue
+        for side, tail in enumerate((q,q[::-1])):
+            vec=tail[0]-tail[min(5,len(tail)-1)]
+            norm=float(np.linalg.norm(vec))
+            if norm>0:
+                tips.append((k,side,tail[0],vec/norm))
+    if len(tips)<2:
+        return paths
+    from scipy.spatial import cKDTree
+    positions=np.array([t[2] for t in tips])
+    matches={}
+    for a,b in sorted(cKDTree(positions).query_pairs(max_gap)):
+        i,_,p,u=tips[a]
+        j,_,q,v=tips[b]
+        d=float(np.linalg.norm(q-p))
+        if i==j or d<1.4:
+            continue
+        step=(q-p)/d
+        if u@step<.80 or v@(-step)<.80:
+            continue
+        xy=np.rint(np.linspace(p,q,max(5,round(d*2)))[1:-1]).astype(int)
+        x,y=xy.T
+        hits=evidence[y.clip(0,h-1),x.clip(0,w-1)]
+        if hits.mean()<.76:
+            continue
+        cost=d*(3-u@step+v@step)
+        for source,target in ((a,b),(b,a)):
+            matches.setdefault(source,[]).append((cost,target))
+    choices={}
+    for a, options in matches.items():
+        options.sort()
+        if len(options)==1 or options[0][0]*1.24<options[1][0]:
+            choices[a]=options[0][1]
+    output=[]
+    joined=set()
+    for a,b in choices.items():
+        if a>b or choices.get(b)!=a:
+            continue
+        i,left,_,_=tips[a]
+        j,right,_,_=tips[b]
+        if i in joined or j in joined:
+            continue
+        p=list(paths[i] if left else paths[i][::-1])
+        q=list(paths[j][::-1] if right else paths[j])
+        output.append(p+q)
+        joined.update((i,j))
+    return output+[p for k,p in enumerate(paths) if k not in joined]

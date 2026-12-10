@@ -58,6 +58,45 @@ class ProArtTest(unittest.TestCase):
     def setUpClass(cls):
         cls.qt=app()
 
+    def test_only_observed_collinear_gaps_join(self):
+        from atelier.ai.pro_art.inking import join_supported
+        left=[(4.,10.),(16.,10.)]
+        collinear=[(22.,10.),(38.,10.)]
+        separate=[(22.,13.),(38.,13.)]
+        evidence=np.zeros((40,44),bool)
+        self.assertEqual(len(join_supported([left,collinear,separate],evidence)),3)
+        evidence[10,16:23]=True
+        joined=join_supported([left,collinear,separate],evidence)
+        self.assertEqual(len(joined),2)
+        self.assertIn(separate,joined)
+        self.assertIn(left+collinear,joined)
+
+    def test_garment_join_is_not_discarded_as_a_luminance_shadow(self):
+        from atelier.ai.pro_art.inking import split_structural
+        rgb=np.full((88,110,3),225,dtype=np.uint8)
+        rgb[:,30:58]=40
+        for x in range(58,110):
+            rgb[:,x]=int(40+min(195,(x-58)*5))
+        labels=np.full(rgb.shape[:2],4,dtype=np.uint8)
+        paths=[[(x,12),(x,71)] for x in (30,78)]
+        chosen=split_structural(Image.fromarray(rgb),labels,paths)
+        self.assertEqual(len(chosen),1)
+        self.assertAlmostEqual(chosen[0][0][0],30)
+
+    def test_monochrome_portrait_uses_structural_ink_without_color(self):
+        from atelier.ai.pro_art import inking
+        reference,labels=portrait()
+        prompt="portrait, woman, line art only"
+        with TemporaryDirectory() as folder, patch.object(pt,"parts",return_value=labels), patch.object(
+                inking,"select",wraps=inking.select) as selected:
+            p=Painter(reference)
+            result=phases.draw(p,prompt,11,reference.size,Path(folder),original_request=prompt,
+                               only_draw=True,prefer_quality=True,ink_first=True,checks=Seen,thinker_model=None)
+            self.assertTrue(selected.called)
+            self.assertEqual(p.calls,1)
+            self.assertEqual([r["phase"] for r in result["phases"] if r.get("image")],["線画","線の仕上げ"])
+            self.assertFalse((Path(folder)/"layer-06-下塗り.png").is_file())
+
     def test_pro_layers_are_independent(self):
         reference,labels=portrait()
         clean=Image.new("L",reference.size,255)

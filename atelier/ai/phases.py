@@ -941,6 +941,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # Medium-specific and existing scene routes keep their own recipes.
     staged_pro = bool(ink_first and prefer_quality and not line_art and not scene_tools and
                       profile in ("neutral", "cel"))
+    structural_pro_ink = staged_pro or bool(ink_first and prefer_quality and line_art and not scene_tools)
     if staged_pro:
         names[8], names[9] = "面の光", "ハイライト"
         phase_info[8] = ("面の光", "光源に向く面にだけ柔らかい光を足す", *phase_info[8][2:])
@@ -1897,17 +1898,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if direct:
             from atelier.ai import direct_ink
             actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
-            labels = pt.parts(raw) if staged_pro else None
+            labels = pt.parts(raw) if structural_pro_ink else None
             if labels is not None:
                 from atelier.ai.pro_art import inking
                 paths, major = inking.select(raw, labels)
             else:
                 paths, major = (), 0
+            st["figure_ink_structural"] = bool(paths and labels is not None)
             if not paths:
                 paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
         elif not cleanup:
             paths, major = figure_ink.paths(raw, draft)
-        elif staged_pro and ink_layout is not None and draft.size == ink_layout[2].size:
+        elif (staged_pro or st.get("figure_ink_structural")) and ink_layout is not None and draft.size == ink_layout[2].size:
             from atelier.ai.pro_art import inking
             paths, major = inking.accepted_paths(ink_layout[2], draft, *ink_layout[:2])
             attempt = st.get("phase_recovery", {}).get("清書", 0)
@@ -1920,7 +1922,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if ink_retry and not (staged_pro and ink_layout is not None):
+        if ink_retry and not ((staged_pro or st.get("figure_ink_structural")) and ink_layout is not None):
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=ink_retry > 1)
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major)
