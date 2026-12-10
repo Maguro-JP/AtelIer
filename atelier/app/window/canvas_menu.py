@@ -53,12 +53,6 @@ class CanvasMenuMixin:
             m.addSeparator()
         from atelier.ai import fix_menu as fixmenu
         fixmenu.add_to_menu(self, m, n)   # 修正依頼と、模型を使わない整える・揃える・消す（atelier/ai/fix_menu.py の 1 か所）
-        from atelier.app.window.texture_tool import open_material_tool
-        material = m.addAction("素材の質感…", lambda: open_material_tool(self, mark=n))
-        material.setObjectName("material_texture")
-        material.setEnabled(not self.thread and bool(c.layers) and
-                            (c.selection is not None or bool(c.redpen.marks)))
-        material.setToolTip("選択または赤ペンの範囲内に、数・濃度・向きを調整した質感レイヤーを重ねます")
         # 言葉で指示する。登録した指示は shortcuts.fill_menu が小さなメニューに入れずに上へ並べ、1 回で呼べる
         m.addAction("言葉で指示…", self.open_text_instruction).setToolTip(
             "言葉を書いて、今の絵（囲みがあれば囲みの中）を直す・加工する・描くことができます。書いた言葉は登録できます")
@@ -74,6 +68,12 @@ class CanvasMenuMixin:
         # 画風の変更は、隠す設定によらず画風を全部並べる（見本の投稿のように、1 枚の絵を選んだ画風に変える入口）
         self.fill_style_menu(self._submenu(m, "画風の変更"))
         shortcuts.fill_menu(self, m, self.shortcut_store(), skip=("style",))   # ★・よく使う物を上に、残りは処理の種類ごと
+        from atelier.app.window.texture_tool import open_material_tool
+        material = m.addAction("素材の質感…", lambda: open_material_tool(self, mark=n))
+        material.setObjectName("material_texture")
+        material.setEnabled(not self.thread and bool(c.layers) and
+                            (c.selection is not None or bool(c.redpen.marks)))
+        material.setToolTip("選択または赤ペンの範囲内に、数・濃度・向きを調整した質感レイヤーを重ねます")
         m.addSeparator()
         # 道具・表示・選択は左端の帯やメニューと同じ操作を足す（名前もキーも、今の道具の印もそろう）
         tools = m.addMenu("道具")
