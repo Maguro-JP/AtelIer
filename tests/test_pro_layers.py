@@ -608,6 +608,22 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(self.layer("線画").visible)
         self.assertEqual(self.flat().tobytes(), paint.tobytes())
 
+    def test_pro_direct_ink_hides_but_keeps_the_colored_construction_layer(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        guide = Image.new("RGB", (W, H), "white")
+        ImageDraw.Draw(guide).line((12, 85, 105, 85), fill=(18, 53, 211), width=7)
+        w.show_phase_work(guide, {"phase": "アタリ", "tool": "color_pencil"})
+        w._phase_player.finish()
+        saved_guide = self.layer("アタリ")
+        self.assertTrue(saved_guide.visible)
+        pixels = saved_guide.image.copy()
+        w.show_phase_work(lines(4, 20), {"phase": "線画", "tool": "pen", "draw_on_layer": True})
+        self.assertIs(self.layer("アタリ"), saved_guide)
+        self.assertEqual(saved_guide.image, pixels)
+        self.assertFalse(saved_guide.visible)
+        self.assertEqual(self.flat().getpixel((32, 85)), (255, 255, 255))
+
     def test_pro_direct_underpainting_keeps_ink_until_paint_reaches_it(self):
         w = self.w
         w.canvas.new_canvas(W, H)

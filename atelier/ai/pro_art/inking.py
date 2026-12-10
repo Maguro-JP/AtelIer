@@ -105,12 +105,71 @@ def split_structural(img, labels, paths):
                 if hi-lo<13:continue
                 approved.append(sh.rdp(list(map(tuple,xy[lo:hi])),.44))
         decisions=(decisions[0]+int(good.sum()),decisions[1]+len(good))
-    # print('supported native path samples',*decisions,flush=True)
     return approved
+
+def observed_silhouette(reference, labels):
+    # Recover a coherent main perimeter without using brightness bands
+    # within the subject as separate silhouettes.
+    from skimage.measure import find_contours
+    subject=np.asarray(labels)>0
+    n,_=nd.label(subject)
+    cnt=np.bincount(n.ravel());cnt[0]=0
+    keep=np.flatnonzero(cnt>=max(50,round(subject.size*.002)))
+    area=np.isin(n,keep)
+    padded=np.pad(area,3,mode="edge")
+    area=nd.binary_fill_holes(nd.binary_closing(padded,iterations=2))[3:-3,3:-3]
+    if not area.any():return area,[]
+    a=color.rgb2lab(np.asarray(reference.convert("RGB")))
+    smooth=np.stack([nd.gaussian_filter(a[...,i],.85) for i in range(3)],axis=-1)
+    gy,gx=np.gradient(smooth,axis=(0,1))
+    contrast=np.sqrt((gx**2+gy**2).sum(axis=2))
+    w,h=reference.size
+    paths=[]
+    for yx in find_contours(nd.gaussian_filter(area.astype(float),1.2),.5):
+        if len(yx)<max(65,min(reference.size)*.21):continue
+        xy=yx[:,::-1].copy()
+        tx=np.gradient(nd.gaussian_filter1d(xy,2.0,axis=0),axis=0)
+        normal=np.c_[-tx[:,1],tx[:,0]]/np.maximum(.01,np.linalg.norm(tx,axis=1,keepdims=True))
+        offsets=np.arange(-4,5,dtype=float)
+        candidate=xy[None,:,:]+offsets[:,None,None]*normal[None,:,:]
+        xx,yy=np.rint(candidate).astype(int).transpose(2,0,1)
+        xx=xx.clip(0,w-1);yy=yy.clip(0,h-1)
+        rank=contrast[yy,xx]-(np.abs(offsets)*.7)[:,None]
+        best=offsets[np.argmax(rank,axis=0)]
+        best=np.where(rank.max(axis=0)>2.3,best,0)
+        xy+=normal*nd.median_filter(best,size=9)[:,None]
+        # The outer hair may be reconstructed as a continuous stroke, but
+        # the crop frame or an incomplete collar is not a silhouette.
+        look=nd.maximum_filter(np.isin(labels,(1,2)),size=17)
+        ix,iy=np.rint(xy).astype(int).T
+        ix=ix.clip(0,w-1);iy=iy.clip(0,h-1)
+        segment=look[iy,ix] & (iy>2) & (iy<h-4) & (ix>2) & (ix<w-4)
+        ends=np.flatnonzero(np.diff(np.r_[False,segment,False]))
+        for start,end in zip(ends[::2],ends[1::2]):
+            if end-start<24:continue
+            path=sh.rdp(list(map(tuple,xy[start:end])),1.45)
+            if len(path)<3:continue
+            paths.append(sh.chaikin(path,closed=False,times=1))
+    return area,paths
 
 def select(reference, labels):
     candidates,_=plan(reference,1.15,.055,.105)
     structural=split_structural(reference,labels,candidates)
+    area,perimeter=observed_silhouette(reference,labels)
+    if perimeter:
+        # Don't duplicate the main outside line or turn adjacent tone into
+        # a second border. Keep the full original scene off subject.
+        w,h=reference.size
+        hair=nd.maximum_filter(np.isin(labels,(1,2)),size=19)
+        near=((nd.distance_transform_edt(area)+nd.distance_transform_edt(~area))<5.6)&hair
+        at=[]
+        for path in structural:
+            q=np.rint(sh.densify(path,1.5)).astype(int)
+            if len(q)<4:continue
+            x,y=q.T
+            x=x.clip(0,w-1);y=y.clip(0,h-1)
+            if near[y,x].mean()<.57:at.append(path)
+        structural=at
     raw=nd.gaussian_filter(np.asarray(reference.convert("L"),float),1.1)
     gy,gx=np.gradient(raw)
     g=np.hypot(gy,gx)
@@ -120,7 +179,7 @@ def select(reference, labels):
         x=x.clip(0,reference.width-1);y=y.clip(0,reference.height-1)
         return float(np.percentile(g[y,x],70))
     ordered=sorted(((prominence(p),p) for p in structural if len(p)>=2),key=lambda x:-x[0])
-    return [p for _,p in ordered],sum(a>=7 for a,_ in ordered)
+    return perimeter+[p for _,p in ordered],len(perimeter)+sum(a>=7 for a,_ in ordered)
 
 def cleanup(reference, paths, major_count):
     good,*_=edge_evidence(reference)

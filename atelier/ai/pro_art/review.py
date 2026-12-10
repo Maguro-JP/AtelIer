@@ -28,3 +28,14 @@ def paint_gaps(flat_alpha, clear_gray, expected):
         if size>=15:
             kept.append((size,(px.start,py.start,px.stop,py.stop)))
     return sorted(kept,reverse=True)
+
+
+def retry_from(names, stage_left, fallback):
+    """Return to the earliest affected stage that actually owns drawing."""
+    candidates={"清書","下塗り","影","面の光","ハイライト"}
+    for i,stage in enumerate(names):
+        if stage not in candidates: continue
+        bits=stage_left.get(str(i),{})
+        if any(bool(x) for x in bits.values()):
+            return stage
+    return fallback

@@ -89,6 +89,8 @@ class ProArtTest(unittest.TestCase):
         e["清書"]={"status":"pass"};e["下塗り"]={"status":"pass"}
         e["エフェクト"]={"status":"skip","optional":True}
         self.assertTrue(review.final_route(e)["complete"])
+        self.assertEqual(review.retry_from(["線画","清書","下塗り","影"],{"1":{"線":["欠け"]},"3":{"影":["逆方向"]}},"影"),"清書")
+        self.assertEqual(review.retry_from(["線画","清書","下塗り","影"],{"1":{"線":[]},"2":{"色":["塗り残し"]}},"影"),"下塗り")
 
     def test_live_pro_stage_schedule(self):
         reference,labels=portrait()
@@ -110,3 +112,29 @@ class ProArtTest(unittest.TestCase):
             self.assertTrue((output/"mask-09-面の光.png").is_file())
             self.assertTrue((output/"mask-10-ハイライト.png").is_file())
             self.assertTrue((output/"layer-10-エフェクト.png").is_file())
+
+    def test_hair_perimeter_preserves_open_crop(self):
+        from atelier.ai.pro_art.inking import observed_silhouette
+        ref,labels=portrait()
+        area,paths=observed_silhouette(ref,labels)
+        self.assertTrue(paths)
+        # The shoulder continues out of frame; a hair-contour repair
+        # must not draw a line to "close" the crop mask there.
+        self.assertTrue(area[-1].any())
+        self.assertTrue(all(0 < y < 199 for path in paths for _,y in path))
+
+    def test_hard_shadow_does_not_become_a_solid_line(self):
+        from atelier.ai.pro_art.inking import split_structural
+        a=np.full((80,100,3),202,dtype=np.uint8)
+        a[:,10:40]=(187,164,138);a[:,40:70]=(147,128,106)
+        a[:,70:90]=(75,145,172);a[:,53:56]=(25,23,24)
+        part=np.zeros((80,100),dtype=np.uint8);part[:,10:90]=4
+        paths=split_structural(Image.fromarray(a),part,[[(x,10),(x,69)] for x in (10,40,54,70,90)])
+        self.assertEqual({round(path[0][0]) for path in paths},{10,54,70,90})
+
+    def test_uncertain_wrist_does_not_invent_a_hand_at_crop_edge(self):
+        crop={"hands":[{"box":[0,70,30,100],"seen":True,"measure":{},
+                         "missed":True,"arm_share":0,"bad":["手の形が読めない"]}]}
+        self.assertFalse(clean_review.hands(crop, {}, size=(100,100)))
+        self.assertTrue(clean_review.hands(crop, {}, size=(100,100), require_visible=True))
+        self.assertTrue(clean_review.hands(crop, {}, size=(100,200)))

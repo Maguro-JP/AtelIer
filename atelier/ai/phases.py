@@ -4072,7 +4072,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if _is_person():
                 before = hands_of(ref, st.get("base_tags")) if ref is not None else {}
                 actual = hands_of(img, req.get("read"))
-                failures.extend(clean_review.hands(before, actual))
+                hands_words = ("waving", "hand", "palm", "finger", "手を", "手のひら", "指")
+                explicit = any(k in st["prompt"].lower() for k in hands_words)
+                failures.extend(clean_review.hands(before, actual, size=img.size, require_visible=explicit))
         failures = list(dict.fromkeys(failures))
         row["numbers"]["清書の形の検品"] = {"passed": not failures, "failures": failures}
         if not failures:
@@ -5210,6 +5212,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # A failure discovered with no planned steps left needs a live review
         # step. Saving Plan.done() directly would make resume call label(None).
         retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
+        if staged_pro:
+            from atelier.ai.pro_art import review as art_review
+            retry_name = art_review.retry_from(names, phase_left, retry_name)
         target = names.index(retry_name)
         left_to_try = max(0, FINAL_RETRIES - st.get("final_retries", 0)) if target in entry else 0
         choices = (["前の工程からやり直す"] if left_to_try else []) + ["未完成のまま保存"]

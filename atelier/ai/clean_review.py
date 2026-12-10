@@ -1,10 +1,15 @@
 """Pro pre-color review helpers. A reference localizes parts, never validates ink."""
-def _boxes(records):
+def _boxes(records, size=None, require_visible=False):
     out = []
     for row in records or ():
         box = row.get("box")
         if (not row.get("seen", True) or len(box or ()) != 4
                 or box[0] >= box[2] or box[1] >= box[3]):
+            continue
+        if (size and row.get("missed") and not require_visible and row.get("arm_share")==0
+                and not row.get("measure") and max(0,size[1]-box[3])<=1):
+            # A wrist estimation alone at the bottom crop, in cloth
+            # with no visible hand evidence, must not add a new part.
             continue
         out.append((box, row))
     return out
@@ -17,10 +22,10 @@ def _iou(a, b):
     return overlap / max(1, area(a) + area(b) - overlap)
 
 
-def hands(reference, ink):
+def hands(reference, ink, *, size=None, require_visible=False):
     """Use visible regions as prompts for verification, not a presumed count."""
-    before = _boxes(reference.get("hands"))
-    after = _boxes(ink.get("hands"))
+    before = _boxes(reference.get("hands"), size, require_visible)
+    after = _boxes(ink.get("hands"), size, require_visible)
     failures = []
     used = set()
     for a, _ in before:
