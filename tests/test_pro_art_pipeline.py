@@ -71,6 +71,19 @@ class ProArtTest(unittest.TestCase):
         self.assertIn(separate,joined)
         self.assertIn(left+collinear,joined)
 
+    def test_two_confirmed_gaps_become_one_pen_stroke(self):
+        from atelier.ai.pro_art.inking import join_supported
+        a = [(4., 10.), (16., 10.)]
+        b = [(34., 10.), (22., 10.)]  # Stored in reverse.
+        c = [(40., 10.), (54., 10.)]
+        other = [(40., 14.), (54., 14.)]
+        evidence = np.zeros((24, 60), bool)
+        evidence[10, 16:23] = True
+        self.assertEqual(len(join_supported([a, b, c, other], evidence)), 3)
+        evidence[10, 34:41] = True
+        self.assertEqual(join_supported([a, b, c, other], evidence),
+                         [a + b[::-1] + c, other])
+
     def test_garment_join_is_not_discarded_as_a_luminance_shadow(self):
         from atelier.ai.pro_art.inking import split_structural
         rgb=np.full((88,110,3),225,dtype=np.uint8)
@@ -151,6 +164,24 @@ class ProArtTest(unittest.TestCase):
             self.assertTrue((output/"mask-09-面の光.png").is_file())
             self.assertTrue((output/"mask-10-ハイライト.png").is_file())
             self.assertTrue((output/"layer-10-エフェクト.png").is_file())
+
+    def test_clean_check_does_not_repaint_or_remove_tone(self):
+        from atelier.ai.pro_art.stages import cleanup_preview
+        ink = Image.new("RGB", (70, 50), "white")
+        ImageDraw.Draw(ink).line([(7, 6), (52, 6)], fill="black", width=2)
+        ImageDraw.Draw(ink).point((63, 39), fill="black")
+        tone = Image.new("RGBA", ink.size, (38, 38, 38, 0))
+        ImageDraw.Draw(tone).rectangle((18, 17, 41, 25), fill=(38, 38, 38, 140))
+        old = ink.tobytes()
+        shown = cleanup_preview(ink, tone)
+        self.assertEqual(ink.tobytes(), old)
+        repaired = ink.copy()
+        ImageDraw.Draw(repaired).point((63, 39), fill="white")
+        updated = cleanup_preview(repaired, tone)
+        differs = np.any(np.asarray(shown) != np.asarray(updated), axis=2)
+        self.assertEqual(np.argwhere(differs).tolist(), [[39, 63]])
+        self.assertEqual(updated.getpixel((20, 18)), shown.getpixel((20, 18)))
+        self.assertEqual(updated.getpixel((23, 6)), (0, 0, 0))
 
     def test_cleanup_keeps_pen_centers_and_never_revives_an_erased_line(self):
         from atelier.ai.pro_art.inking import accepted_paths

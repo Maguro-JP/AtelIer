@@ -300,17 +300,42 @@ def join_supported(paths, evidence, *, max_gap=7.0):
         options.sort()
         if len(options)==1 or options[0][0]*1.24<options[1][0]:
             choices[a]=options[0][1]
-    output=[]
-    joined=set()
-    for a,b in choices.items():
-        if a>b or choices.get(b)!=a:
+    # A stroke may have a trusted neighbour at *both* tips. The old
+    # one-join-per-path guard left A–B and C separate even when B–C was
+    # independently supported. Walk the matched tips instead, so each
+    # connected chain is rendered in one pen-down. Never add new matches
+    # during this walk, or merge merely because destinations are close.
+    links = {}
+    for a, b in choices.items():
+        if choices.get(b) == a:
+            links[tips[a][:2]] = tips[b][:2]
+    seen = set()
+    output = []
+
+    def walk(i, entered_at):
+        stroke = []
+        while i not in seen:
+            seen.add(i)
+            points = paths[i] if entered_at == 0 else paths[i][::-1]
+            stroke.extend(points)
+            nxt = links.get((i, 1 - entered_at))
+            if nxt is None:
+                break
+            i, entered_at = nxt
+        return stroke
+
+    for i, path in enumerate(paths):
+        if i in seen:
             continue
-        i,left,_,_=tips[a]
-        j,right,_,_=tips[b]
-        if i in joined or j in joined:
-            continue
-        p=list(paths[i] if left else paths[i][::-1])
-        q=list(paths[j][::-1] if right else paths[j])
-        output.append(p+q)
-        joined.update((i,j))
-    return output+[p for k,p in enumerate(paths) if k not in joined]
+        free = [side for side in (0, 1) if (i, side) not in links]
+        if len(free) == 2:
+            seen.add(i)
+            output.append(path)
+        elif free:
+            output.append(walk(i, free[0]))
+    # For a closed match graph, keep a single continuous traversal, but
+    # don't invent a closing mark or draw two strokes over the same path.
+    for i in range(len(paths)):
+        if i not in seen:
+            output.append(walk(i, 0))
+    return output

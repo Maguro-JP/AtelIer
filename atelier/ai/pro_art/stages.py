@@ -93,6 +93,14 @@ def atmosphere(img, staged, prompt):
     out,overlay=effects.atmosphere(img,figure,enabled=True)
     return out,overlay
 
+def cleanup_preview(ink, tone):
+    """Show the accepted tone without treating it as ink or painting it again."""
+    if tone is None or tone.mode != "RGBA" or tone.size != ink.size:
+        return ink
+    from atelier.ai import draw_tools
+    return draw_tools.paint_field(ink, tone.getchannel("A"), np.asarray(tone.convert("RGB")))
+
+
 def cleanup_tone(ref, ink, labels, prompt, profile):
     if no_shadow(prompt):
         return None
@@ -114,6 +122,6 @@ def cleanup_tone(ref, ink, labels, prompt, profile):
     shown,alpha=tones.screen(ink,level,chosen or "グラデーション網点")
     if not alpha.any():
         return None
-    layer=Image.new("RGBA",ink.size,(58,58,58,0))
+    layer=Image.new("RGBA",ink.size,(38,38,38,0))
     layer.putalpha(Image.fromarray(alpha))
     return shown,layer

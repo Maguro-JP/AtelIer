@@ -3292,6 +3292,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         show_phase(pic, i_atari, layer="アタリ", strokes=lines)
         return {"frame": fr.get("kind"), "count": rec["count"], "drawn": rec["drawn"]}
 
+    def show_cleanup_tone(img, i):
+        if names[i] == "清書" and staged_pro:
+            from atelier.ai.pro_art.stages import cleanup_preview
+            return cleanup_preview(img, st["layers"].get("清書トーン"))
+        return img
+
     def save_img(img, i, name_tail, shown=None, publish=True, strokes=None):
         """工程の絵を保存する。線画は保存用の薄いラフを敷く前の絵（shown）を窓に渡し、直しは確かめ直してから渡す。
         ラフ画はストロークで描いた絵を保存し、同じ絵とストロークを窓に渡す"""
@@ -4491,7 +4497,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             # 確かめ直しで採った直しを、採った時点で窓へ渡す（v0.1.119 までの、仕上げでも直しごとに筆で見せる動き。
                             # v0.1.120 は仕上げだけ工程の最後の 1 回にして、長い直しの間、画面が止まって見えた）。
                             # 取り消した直しは上の分岐で戻すので渡らない。仕上げは、出口の線の見張りが捨てる絵を渡さない
-                            show_phase(st["image"], i)
+                            show_phase(show_cleanup_tone(st["image"], i), i)
                             mend_shown.add(i)
                         if not s.get("reverted") and before is not None:
                             # 直す前に読めなかった項目が、直した後の絵で測れて崩れが出た。この直しの責任にはしない（_broken_by_mend）が、
@@ -4811,7 +4817,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-直し", publish=False)
+                                s["image"] = mrow["image"] = save_img(show_cleanup_tone(kept_of(i, tried), i), i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 say(f"直しで絵がほとんど変わらなかったので（差 {dd['mean']}）、試した数に入れず、次の手で直し直します")
@@ -4987,7 +4993,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
-                                s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
+                                s["image"] = mrow["image"] = save_img(show_cleanup_tone(kept_of(i, tried), i), i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
                                 # 絵がほとんど変わらなかった直しは工程として数えず、囲みを広げ、強さを上げて直し直す（同じ入力を繰り返さない）
