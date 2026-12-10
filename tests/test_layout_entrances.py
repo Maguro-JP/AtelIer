@@ -200,6 +200,8 @@ class PreciseTest(LW.Base):
         from atelier.ui import layouts as L
         w = self.w
         self.studio.way = "phases"
+        w.size_pick.addItem("配置試験", (256, 384))
+        w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
@@ -234,8 +236,13 @@ class PreciseTest(LW.Base):
         self.assertEqual(fired, len(changes), "工程が終わる前に入口を全部起こせなかった")
         self.assertEqual(self.failed, [])
         self.assertEqual(self.done, [1])
-        self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
-        self.assertEqual(len(w.images), 1)
+        self.assertEqual([r["phase"] for r in self.studio.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
+        self.assertEqual(len(w.batch), 1, "配置変更で描画結果が欠落しています")
+        if self.studio.last_passed:
+            self.assertEqual(w.images, w.batch)
+        else:
+            self.assertEqual(w.images, [])
+            self.assertEqual(Path(w.batch[0]).name, "review-preview.png")
         # 描き終わったあとの裏の処理が残っている間は「裏の処理中」と出る。終わるのを待ってから、待機中に戻ることを見る
         end = time.time() + 60
         while (w.activity.background or w.stop_button.isEnabled()) and time.time() < end:

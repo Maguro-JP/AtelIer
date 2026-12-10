@@ -108,7 +108,12 @@ class UndoneTurnTest(RP.Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
-            self.assertFalse(w._phases_asked())
+            self.assertTrue(w._phases_asked())
+            self.assertTrue(self.studio.last_asked["terminal_review"])
+            self.assertEqual(len(w.batch), 1)
+            self.assertEqual(Path(w.batch[0]).name, "review-preview.png")
+            self.assertNotIn(w.batch[0], w.images)
+            self.assertFalse(any(item["path"] == w.batch[0] for item in w.library.items))
             names = [n for n, _ov, _br in seen.put]
             # Pro モードの回は、工程を描いてきた Pro のレイヤー（ラフ画・アタリ・線画・清書・塗り）に描いた絵を置く（_put_pro_final。Watch.put には RP.PRO_FINAL の名前で控える）。
             # 検品を通っていないことは、見えている一番上のレイヤーの名前で見分ける（下で見る）。合成コピーは追加しない

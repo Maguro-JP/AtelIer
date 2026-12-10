@@ -29,7 +29,14 @@ class AiResultsMixin:
             self._on_proposal(prompt, path)
             return
         # Pro モードで聞いて止まった回の絵は途中の絵。隠したレイヤーにだけ置き、ライブラリーと描いた絵の履歴には入れない
-        interim = self._phases_asked()
+        studio = getattr(self, "job_studio", None) or self.studio
+        # Worker metadata is reset before the next batch item starts; the
+        # emitted work-preview path still identifies the previous unapproved item.
+        routed = Path(path)
+        preview = (self.job_kind == "draw" and routed.name == "review-preview.png"
+                   and routed.parent.parent.name == ".stages")
+        interim = preview or self._phases_asked() or (
+            getattr(studio, "way", None) == "phases" and self._phases_undone())
         if not interim:
             self.images.append(path)
         first = not self.batch
@@ -40,16 +47,24 @@ class AiResultsMixin:
         try:
             if self.job_kind == "chibi":
                 self.put_result(path, "ちびキャラ")
-            elif first and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
+            elif first and not interim and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and interim:
                 # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
                 # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
                 # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
-                if self.settings.get("result_place") != "別ファイル":
-                    self._put_pro_final(path, replace=False)
+                if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
+                    first_undo = getattr(self, "_pro_undo", None)
+                    if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
+                        # This preview settles the same turn, not a new user
+                        # edit. Keep its initial undo anchor for another retry.
+                        if preview and first_undo is not None and self._fold_pro_undo():
+                            self._pro_undo = first_undo
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
+                ask=(getattr(studio,"last_asked",None) or {}).get("key")
+                if ask:
+                    self._pro_keep_paused(ask)
             elif first:
                 # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
@@ -181,8 +196,10 @@ class AiResultsMixin:
                 "構図から描き直す": "ラフ画（構図）の工程から、種を変えて描き直します",
                 "このまま進む": "残った崩れを記録に残して、次の工程へ進みます",
                 "前の工程からやり直す": "採用済みの絵を使い「" + str(ask.get("retry_from", "")) + "」からやり直します",
-                "未完成のまま保存": "崩れを残したまま未完成として保存し、今回の再開を終了します"}
+                "作業を保留": "完成品として保存せず、この段階を保持します"}
         for name in ask.get("choices") or list(tips):
+            if name == "未完成のまま保存":
+                name = "作業を保留"
             b = QPushButton(name, box)
             b.setObjectName("phaseWay")
             b.setToolTip(tips.get(name, ""))
@@ -211,15 +228,11 @@ class AiResultsMixin:
             if not ok or not add.strip():
                 return False
             answer = ("words", add.strip())
-        elif name == "未完成のまま保存" and ask.get("terminal_review") and k:
-            # on_one already saved the terminal draft. End the continuation
-            # directly instead of reopening, repainting and adding it twice.
-            from atelier.files import pause_keep
-            pause_keep.clear(k)
+        elif name in ("作業を保留", "未完成のまま保存") and ask.get("terminal_review") and k:
             if box is not None:
                 box.close()
                 self._phase_ways = None
-            self.say("未完成の絵を保持し、この作業の再開を終了しました")
+            self.say("完成品として保存せず、続きから直せる状態で保留しました")
             self.offer_paused()
             return True
         elif name == "前の工程からやり直す":
@@ -274,10 +287,7 @@ class AiResultsMixin:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
         studio = getattr(self, "job_studio", None) or self.studio
         ask = getattr(studio, "last_asked", None)
-        # A terminal review must still place the unfinished image in the
-        # normal canvas, history, library and single-undo path.
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(
-            ask and not ask.get("terminal_review"))
+        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
@@ -373,7 +383,8 @@ class AiResultsMixin:
                     self._refresh_layers()
         except (OSError, ValueError) as e:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
-        self._keep_stopped(got, studio, visible=visible_at_stop)
+        if visible_at_stop is not None:
+            self._keep_stopped_preview(f.parent, visible_at_stop)
         self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
@@ -397,34 +408,13 @@ class AiResultsMixin:
             return "キャンバスは元のままです。止めるまでに描けた工程の絵はありません"
         return "キャンバスは元のままです。止めた所までの絵は隠したレイヤーにあります"
 
-    def _keep_stopped(self, got: dict, studio, *, visible=None):
-        """止めたときは、その回の絵（止めた所までの絵）を 1 枚だけライブラリーに入れる。工程の絵は作業の置き場に残したまま。
-        写しは日付のフォルダに置く（作業の置き場の絵は途中の絵として見分けるので、そこを指す行は作らない）"""
-        import shutil
-        src = Path(got.get("image") or "")
-        out = getattr(studio, "out", None)
-        if out is None or (visible is None and not src.is_file()):
-            return
-        try:
-            day = Path(out) / time.strftime("%Y-%m-%d")
-            day.mkdir(parents=True, exist_ok=True)
-            dst = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns()}-stopped.png"
-            if visible is None:
-                shutil.copyfile(src, dst)
-            else:
-                from PySide6.QtCore import QIODevice, QSaveFile
-                stream = QSaveFile(str(dst))
-                if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
-                    raise OSError(stream.errorString())
-            job = getattr(self, "job", None)
-            item = self.library.add_work(str(dst), {"text": getattr(job, "text", ""), "style_name": "", "seed": None,
-                                                    "model": getattr(getattr(studio, "painter", None), "model", ""), "way": "phases",
-                                                    "stopped": True})
-        except OSError as e:
-            self.say(f"止めた所までの絵をライブラリーに入れられませんでした（{e}）")
-            return
-        if item:
-            self.library_panel.add(item)
+    def _keep_stopped_preview(self, keep: Path, visible):
+        """表示中の筆運びを作業フォルダにだけ残す。未検品の絵は作品にしない。"""
+        from PySide6.QtCore import QIODevice, QSaveFile
+
+        stream = QSaveFile(str(keep / "stopped-preview.png"))
+        if not stream.open(QIODevice.WriteOnly) or not visible.save(stream, "PNG") or not stream.commit():
+            self.say(f"止めた所までの表示を作業フォルダに残せませんでした（{stream.errorString()}）")
 
     def _on_fixed(self, path: str):
         """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
