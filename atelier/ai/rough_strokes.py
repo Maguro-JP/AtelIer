@@ -15,7 +15,7 @@
 描かない決まり。利用者、2026-12-09）。顔の形・頭・手も、読み取った塊自身の外形の線で描く。
 
 体の点が読めないとき（kind="mass"。物・動物・風景の頼みもここ）は、人物の骨組みを当て推量で描かず、塊ごとの外形の線
-（部位分けが読めれば部位ごと、読めなければ色の塊ごと）・背景の線と構図の線（中心の軸、足元の線）だけを描く。
+（部位分けが読めれば部位ごと、読めなければ色の塊ごと）・背景の線と足元の線だけを描く。
 
 人物の線は主役の枠から頭の高さの 0.3 倍より外へ出さない（背景の線は除く）。乱数は種を固定し、同じ土台からは同じ線になる。
 
@@ -529,7 +529,7 @@ def _thickness(m):
 
 
 def _mass_plan(base, frame, labels=None):
-    """体の点が無いときのラフ画: 中心の軸、部位ごと（部位分けが読めなければ色の塊ごと）の単純な形、背景の線、足元の線。
+    """体の点が無いときのラフ画: 部位ごと（部位分けが読めなければ色の塊ごと）の単純な形、背景の線、足元の線。
     主役の外形はなぞらない（主役の塊の外形の線は、土台の輪郭に沿った 900 点ほどのなぞり書きになった）"""
     import numpy as np
     from atelier.ai import rough_blocks as rb
@@ -555,8 +555,8 @@ def _mass_plan(base, frame, labels=None):
     def add(pts, what, low=0.3, high=0.8):
         out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=low, high=high))
 
-    cx = (sbox[0] + sbox[2]) / 2
-    add([(cx, sbox[1]), (cx, sbox[3])], "中心の軸", low=0.15, high=0.4)
+    # The bounding box center is a layout value, not an observed contour.
+    # Don't ink a vertical line through the subject when pose is unavailable.
     named = _named_blocks(labels, f, *fig.shape) if labels is not None else []
     source = info["source"]
     if named:   # 部位分けが読めた: 部位ごとに単純な形（髪・上着・スカート・脚・靴など）
