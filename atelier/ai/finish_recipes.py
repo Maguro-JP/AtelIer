@@ -118,6 +118,26 @@ def _states(image, source):
     return (w,h,gw,gh,dst,ref,mask,inner,y_ref,y_out,dy,dx,e)
 
 
+def brush_pigment(key, painted_rgb, value_delta):
+    """Choose a pigment from existing paint and neutral black or white."""
+    import numpy as np
+
+    rgb = np.asarray(painted_rgb, dtype=float)
+    delta = float(value_delta)
+    if key == "hatch":
+        # Graphite is achromatic, even when the reference is colored.
+        value = float(rgb @ np.array([.299, .587, .114]))
+        return np.full(3, np.clip(value - 45, 48, 142))
+    strengths = {"shadows": .36, "tint": .20, "glaze": .23, "edges": .16,
+                 "hard": .38, "dry": .24, "light": .42, "air": .20, "specular": .52}
+    white = key in ("tint", "light", "air", "specular") or (key != "shadows" and delta > 0)
+    strength = strengths[key] * np.clip(abs(delta) / 48., .26, 1.)
+    if key == "glaze" and abs(delta) < 3:
+        # A difference in reference hue alone never paints over the canvas.
+        return rgb
+    return rgb * (1. - strength) + (255. if white else 0.) * strength
+
+
 def render_pass(op, image, source, *, reserve=False, color_target=None, specular_blue=False, conservative=0):
     """Paint proposed tool strokes; output and trace remain separate from QC."""
     import math
@@ -170,6 +190,8 @@ def render_pass(op, image, source, *, reserve=False, color_target=None, specular
     else:
         return image,[], "この工程に変更を加えない"
     want=inner&support&~open_paper
+    if op.key == "glaze":
+        want &= abs(delta) >= 3
     if conservative > 1:
         from scipy.ndimage import binary_erosion
         want &= binary_erosion(inner, iterations=2)
@@ -185,9 +207,9 @@ def render_pass(op, image, source, *, reserve=False, color_target=None, specular
         limit=max(1, limit // (2 if conservative == 1 else 4))
     strokes=[]
     for _,y,x in sites[:limit]:
-        strength={"shadows":.35,"tint":.20,"glaze":.24,"edges":.3,"hard":.47,"dry":.27,"light":.46,"hatch":.0,"air":.24,"specular":.52}[op.key]
-        rgb=dst[y,x]*(1-strength)+ref[y,x]*strength
-        if op.key=="hatch": rgb=np.full(3,max(50,min(150,yref[y,x]-26)))
+        # The reference can suggest lighting and placement, never pigment.
+        # Mix each brush color from the paint already on the canvas.
+        rgb = brush_pigment(op.key, dst[y, x], delta[y, x])
         n=math.hypot(dx[y,x],dy[y,x])
         vx,vy=((-dy[y,x]/n,dx[y,x]/n) if n>1.45 else (1.,-.36))
         half=1.6 if op.key in ("light","tint","specular") else 2.5
