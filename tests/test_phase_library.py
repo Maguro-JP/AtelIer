@@ -46,10 +46,14 @@ class PhaseLibraryTest(unittest.TestCase):
 
     def window(self):
         from atelier.app.main_window import Window
+        from atelier.app.settings import PRECISE
         from atelier.files.library import Library
         s = Studio(FakeWords(), Painter(), self.d / "out")
         s.way = "phases"
         w = Window(s)
+        w.choose_way(PRECISE)
+        w.size_pick.addItem("64×96 test", (64, 96))
+        w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         w.library = Library(self.d / "lib")
         w.library_panel.refresh()
         return w, s
@@ -90,7 +94,7 @@ class PhaseLibraryTest(unittest.TestCase):
         w, s = self.window()
         try:
             before = counts(self.d / "lib")
-            self.draw(w)
+            self.draw(w, lambda g: dict(g, complete=True, checked=True, left=[], asked=None))
             after = counts(self.d / "lib")
             print("通った回: 描く前", before, "描いた後", after)
             self.assertEqual(after - before, 1)
@@ -100,14 +104,14 @@ class PhaseLibraryTest(unittest.TestCase):
         finally:
             self.close(w)
 
-    def test_left_flaws_end_adds_one(self):
+    def test_left_flaws_end_adds_none(self):
         w, s = self.window()
         try:
             before = counts(self.d / "lib")
             self.draw(w, lambda g: dict(g, complete=False, left=["手の指が多い"], unresolved=["手の指が多い"]))
             after = counts(self.d / "lib")
             print("崩れが残って終わった回: 描く前", before, "描いた後", after)
-            self.assertEqual(after - before, 1)
+            self.assertEqual(after, before)
         finally:
             self.close(w)
 
@@ -115,12 +119,14 @@ class PhaseLibraryTest(unittest.TestCase):
         w, s = self.window()
         try:
             before = counts(self.d / "lib")
-            asked = {"phase": "アタリ", "index": 2, "left": ["人数が違う"], "why": "試験", "choices": ["このまま進む"]}
+            asked = {"phase": "線画", "index": 3, "left": ["人数が違う"], "why": "試験", "choices": ["このまま進む"]}
             self.draw(w, lambda g: dict(g, complete=False, asked=asked, left=["人数が違う"]))
             after = counts(self.d / "lib")
             print("聞いて止まった回: 描く前", before, "描いた後", after)
             self.assertEqual(after, before)   # 途中の絵。再開した回が最後の絵を 1 枚入れる
-            self.assertEqual(w.history.count(), 0)
+            from PySide6.QtCore import Qt
+            self.assertFalse(any(w.history.item(i).data(Qt.UserRole) == str(w.batch[0])
+                                 for i in range(w.history.count())))
             snapshots = [l for l in w.canvas.layers if l.name == "検品を通っていない絵"]
             if w._pro_live():
                 self.assertFalse(snapshots)
@@ -131,7 +137,7 @@ class PhaseLibraryTest(unittest.TestCase):
         finally:
             self.close(w)
 
-    def test_stop_adds_one(self):
+    def test_stop_keeps_stage_without_adding_library_work(self):
         w, s = self.window()
         try:
             keep = s.out / ".stages" / "x-phases"
@@ -146,8 +152,26 @@ class PhaseLibraryTest(unittest.TestCase):
             w._put_stopped_phases()
             after = counts(self.d / "lib")
             print("止めた回: 描く前", before, "止めた後", after)
-            self.assertEqual(after - before, 1)
-            self.assertNotIn(".stages", Path(w.library.items[0]["path"]).parts)
+            self.assertEqual(after, before, "停止した絵を作品として書き出さない")
+            self.assertTrue(img.is_file(), "止めた所までの工程画像を残す")
+            self.assertFalse(list(s.out.glob("*/*-stopped.png")))
+        finally:
+            self.close(w)
+
+    def test_visible_partial_strokes_replace_only_the_work_preview(self):
+        from PySide6.QtGui import QColor, QImage
+        w, s = self.window()
+        try:
+            keep = s.out / ".stages" / "stroke-playback"
+            keep.mkdir(parents=True)
+            image = QImage(8, 8, QImage.Format_ARGB32)
+            for color in ("#ef1429", "#3ec042"):
+                image.fill(QColor(color))
+                w._keep_stopped_preview(keep, image)
+            self.assertEqual(sorted(p.name for p in keep.iterdir()), ["stopped-preview.png"])
+            saved = QImage(str(keep / "stopped-preview.png"))
+            self.assertEqual(saved.pixelColor(0, 0).name(), "#3ec042")
+            self.assertEqual(counts(self.d / "lib"), 0)
         finally:
             self.close(w)
 

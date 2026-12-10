@@ -2775,8 +2775,7 @@ class Studio:
             layer=numbers.get("display_layer")
             # Review images are saved as evidence, but should not flash the
             # complete guide before the user sees the line/pigment process.
-            # Plus starts its visible playback at ink. Constructive stages
-            # remain in the pipeline and saved stage records, not on the canvas.
+            # Plus starts at ink, without construction stages in the plan.
             if on_preview is None or layer is None or layer in ("ラフ画", "アタリ"):
                 return
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
@@ -2811,7 +2810,8 @@ class Studio:
         import time
         from atelier.ai import phases
         from atelier.models.catalog import family as fam, image_model
-        say("工程に分けて描きます（" + " → ".join(phases.NAMES) + "）")
+        shown_phases = [name for name in phases.NAMES if name not in ("ラフ画", "アタリ")]
+        say("工程に分けて描きます（" + " → ".join(shown_phases) + "）")
         say("頼みを描く言葉に直しています")
         as_tags = fam(image_model(getattr(self.painter, "model", "")).family).tags
         prompt = self._with_character(self.words.to_prompt(text, tags=as_tags))
@@ -2836,6 +2836,14 @@ class Studio:
         from atelier.files import pause_keep as pausekeep
         model = getattr(self.painter, "model", "")
         job = {"text": text, "seeds": [seed], "style": style, "size": list(size) if size else None, "meta": meta or {}, "model": model}
+        checkpoint_key = pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model)
+        if resume:
+            known=(pausekeep.info(checkpoint_key) or {}).get("job") or {}
+            if known.get("work_dir"):
+                existing=Path(known["work_dir"])
+                if existing.parent.resolve() == keep.parent.resolve() and existing.is_dir():
+                    keep=existing
+        job["work_dir"]=str(keep)
         self.last_phase_keep = keep   # 止めたとき、窓が keep/progress.json から止めた所までの絵と崩れを出す
         steps0 = getattr(self.painter, "steps", None)
         try:
@@ -2847,8 +2855,8 @@ class Studio:
             got = phases.draw(self.painter, prompt, seed, size, keep, say=say, on_preview=on_preview,
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
-                              pause_key=pause_key or pausekeep.key("phases", text, seed, style, tuple(size) if size else None, model), pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text)
+                              pause_key=checkpoint_key, pause_job=job,
+                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text, ink_first=True)
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0
@@ -2872,15 +2880,21 @@ class Studio:
         else:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
-        # 聞いて止まった回の絵は途中の絵。ライブラリーと履歴に入れる最後の絵ではないので、その回の作業の置き場（keep）にだけ置く。
-        # 前は日付のフォルダに書き、窓がライブラリーに足していて、聞いて再開するたびに途中の絵が溜まった
-        # A terminal QC question comes after all drawing stages. Keep the
-        # visible, incomplete result in the library independently of its checkpoint.
-        interim = bool(self.last_asked and not self.last_asked.get("terminal_review"))
+        if not self.last_passed:
+            # Keep one replaceable work preview, not an exported artwork.
+            self.last_check = None
+            if got["image"] is None:
+                raise pausekeep.Paused("未完成のため一時停止しました。描けた絵はありません",
+                                       checkpoint_key if pausekeep.info(checkpoint_key) else None)
+            keep.mkdir(parents=True,exist_ok=True)
+            path = keep / "review-preview.png"
+            temporary = keep / "review-preview.part"
+            got["image"].save(temporary,format="PNG")
+            temporary.replace(path)
+            return prompt, path
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
                                                    model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
-                                                   phases=got["phases"], passed=self.last_passed, interim=interim),
-                          where=keep if interim else None)
+                                                   phases=got["phases"], passed=True, interim=False))
         self._inspect(path, say)
         return prompt, path
 

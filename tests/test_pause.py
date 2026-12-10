@@ -373,7 +373,9 @@ class ResumeButtonTest(KeepDir):
             w.size_pick.addItem("試験", (64, 96))
             w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
             C = base_checks(lambda _im: dict(CLEAN_HAND))
+            from tests.legacy_sketch_case import start_legacy_sketch
             with ExitStack() as patches:
+                patches.enter_context(start_legacy_sketch())
                 patches.enter_context(mock.patch.object(Player, "PHASE_RATE", 8.0))
                 patches.enter_context(mock.patch.object(atari_guides, "corroborated_draft", side_effect=pause_atari))
                 for name in ("request", "body", "points", "pose", "hands"):

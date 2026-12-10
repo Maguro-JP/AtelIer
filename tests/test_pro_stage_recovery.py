@@ -72,13 +72,12 @@ class ProductionRecoveryTest(unittest.TestCase):
                 "left": ["斑点が残っています"], "complete": False, "image": None,
                 "asked": {"phase": "下塗り", "item": "斑点"},
             }
+            from atelier.files.pause_keep import Paused
             with patch.object(phases, "draw", return_value=result), \
-                    patch.object(studio, "_save", return_value=Path(d) / "preview.png") as save, \
-                    patch.object(studio, "_inspect"):
+                    patch.object(studio, "_save") as save, \
+                    patch.object(studio, "_inspect"), self.assertRaises(Paused):
                 studio._draw_phases("red apple", 7, "", (64, 96), messages.append, None, None)
             self.assertTrue(any("下塗り" in m and "未完成" in m for m in messages), messages)
             self.assertFalse(any("最後の工程まで描きました" in m for m in messages), messages)
             self.assertFalse(studio.last_passed)
-            self.assertFalse(save.call_args.args[2]["passed"])
-            self.assertTrue(save.call_args.args[2]["interim"])
-            self.assertEqual(save.call_args.kwargs["where"], studio.last_phase_keep)
+            save.assert_not_called()

@@ -71,8 +71,8 @@ class PlusWindowTest(Flow):
         with Image.open(self.w.batch[0]) as im:
             meta=json.loads(im.info[KEY])
             self.assertEqual(meta["drawing_route"],"plus")
-            self.assertTrue(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
-            self.assertTrue(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
+            self.assertFalse(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
+            self.assertFalse(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
@@ -187,7 +187,12 @@ class PlusWindowTest(Flow):
                     self.assertIsNotNone(tip)
                     x, y, radius = tip
                     l, t, r, b = bounds
-                    self.assertLessEqual(max(abs(l-x), abs(r-1-x), abs(t-y), abs(b-1-y)), radius+1)
+                    start,end,brush_radius = replay.last_capsule
+                    self.assertEqual((x,y,radius), (*end,brush_radius))
+                    self.assertGreaterEqual(l,min(start[0],end[0])-radius-1)
+                    self.assertLessEqual(r-1,max(start[0],end[0])+radius+1)
+                    self.assertGreaterEqual(t,min(start[1],end[1])-radius-1)
+                    self.assertLessEqual(b-1,max(start[1],end[1])+radius+1)
                     changed += 1
                 previous = shown
             self.assertGreater(changed, 4)
@@ -234,23 +239,32 @@ class PlusWindowTest(Flow):
         self.assertEqual(len(self.w.batch), 1)
 
     def test_plus_stop_still_cancels_while_waiting_for_final_paint_playback(self):
-        self._start_plus_colored_fixture()
         from atelier.ai.engine import STOP
+        from atelier.paint.plus_reveal import ColorReplay
+        guide = self._start_plus_colored_fixture()
         self.addCleanup(STOP.clear)
         paint_ready = []
         initial = len(self.w.library.items)
         show = self.w.show_phase_work
 
+        def ready_paint(_painter, _prompt, _seed, _size, _keep, *, on_stage, **_kwargs):
+            # This test targets cancellation after the worker reaches its
+            # final preview. Actual image processing and early pen timing
+            # are covered by the other Plus drawing tests.
+            on_stage(guide.copy(), {"phase": "仕上げ", "numbers": {"display_layer": "塗り", "tool": "brush"}})
+            return {"image": guide, "phases": [], "left": []}
+
         def watch_paint(image, tag):
             show(image, tag)
             if tag["layer"] == "塗り":
-                paint_ready.append(True)
+                player = self.w._player()
+                paint_ready.append((player.active(), isinstance(player._replay, ColorReplay)))
 
         self.w.show_phase_work = watch_paint
-        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+        with patch("atelier.ai.plus_pipeline.run", side_effect=ready_paint):
             self.start("still life")
-            self.until(lambda: bool(paint_ready))
-            self.assertTrue(self.w._player().active())
+            self.until(lambda: bool(paint_ready) or self.w.thread is None)
+            self.assertEqual(paint_ready, [(True, True)], self.said)
             self.assertIsNotNone(self.w.thread, "再生終了を待たずに仕事が終わった")
             self.w.stop()
             self.until(lambda: not any(q.isRunning() for q, *_ in getattr(self.w, "_zombies", [])))

@@ -101,10 +101,10 @@ class ResultsAndProgressMixin:
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
 
-    def _pro_keep_paused(self):
+    def _pro_keep_paused(self, k=None):
         """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
         残さないと再開した回が止める前のラフ画・アタリ・線画・清書を知らず、その上に白い紙を重ねて塗りに線ごと入れ、描き終わりにそれらのレイヤーを捨てた"""
-        k = getattr(getattr(self, "job", None), "paused", None)
+        k = k or getattr(getattr(self, "job", None), "paused", None)
         live = self._pro_live()
         if k and live:
             kept = getattr(self, "_pro_paused", None) or {}
@@ -127,6 +127,83 @@ class ResultsAndProgressMixin:
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
                 self._pro_undo = got[2] if len(got) > 2 else None
+
+    @staticmethod
+    def _pro_resume_checkpoint(saved, answer=None):
+        """Locate the accepted picture, never the raw generated reference."""
+        from PIL import Image
+        from atelier.ai.phases import RETRY_FINAL
+
+        current = saved["st"]
+        target = (saved.get("asked") or {}).get("retry_from") if answer == RETRY_FINAL else None
+        if target:
+            entries=saved.get("entry") or {}
+            for index,row in (saved.get("final") or {}).items():
+                if row.get("phase")==target:
+                    slot=entries.get(index,entries.get(str(index)))
+                    if isinstance(slot,dict) and isinstance(slot.get("image"),Image.Image):
+                        return slot
+        if isinstance(current.get("image"),Image.Image):
+            return current
+        layers=current.get("layers") or {}
+        for name in ("仕上げ","塗り","下塗り","清書","線画","アタリ","ラフ"):
+            if isinstance(layers.get(name),Image.Image):
+                return {**current,"image":layers[name]}
+        return None
+
+    def _pro_restore_snapshot(self, checkpoint):
+        """Rebuild the editable phase layers if the old window no longer holds them."""
+        from PIL import Image
+        from PySide6.QtGui import QColor
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint.canvas import Layer, blank
+        from atelier.paint import pro_layers as pro
+
+        picture = checkpoint["image"].convert("RGB")
+        size = picture.size
+        payload = checkpoint.get("layers") or {}
+        sources={}
+        live={pro.PAPER:Layer(pro.PAPER,blank(*size,QColor("white")))}
+        for name in pro.LINE_KINDS:
+            image=payload.get("ラフ" if name=="ラフ画" else name)
+            if not isinstance(image,Image.Image) or image.size!=size:
+                continue
+            sources[name]=image.copy()
+            layer=Layer(name,blank(*size))
+            self._set_layer_image(layer,pro.line_layer(image,mono=name in pro.PENCIL_KINDS))
+            live[name]=layer
+        top=next((name for name in reversed(pro.LINE_KINDS) if name in live),None)
+        same_line=top is not None and sources[top].convert("RGB").tobytes()==picture.tobytes()
+        if "線画" in live or "清書" in live or not same_line:
+            # Construction stays editable but is not baked into the restored
+            # artwork. Choosing an earlier phase never recreates it as ink.
+            for name in ("ラフ画","アタリ"):
+                if name in live and name!=top:
+                    live[name].visible=False
+        if "清書" in live and "線画" in live:
+            live["線画"].visible=False
+        canvas=self.canvas
+        had=bool(canvas.layers)
+        if had:
+            canvas.snapshot_all(whole=True)
+        canvas._reset(list(live.values()),len(live)-1,keep_undo=had)
+        if not same_line:
+            below=qimage_to_pil(canvas.flatten())
+            layer=Layer("塗り",blank(*size))
+            self._set_layer_image(layer,pro.paint_layer(picture,below,exact=True))
+            canvas.layers.append(layer)
+            live["塗り"]=layer
+            sources["塗り"]=picture.copy()
+            canvas.current=len(canvas.layers)-1
+            canvas.rebuild()
+        self._pro_layers,self._pro_src=live,sources
+        self._pro_undo=canvas.undo_stack[-1] if had and canvas.undo_stack else None
+        self._pro_draw_on_layer=True
+        self.project_path,self.source_path=None,None
+        if hasattr(self,"_refresh_layers"):
+            self._refresh_layers()
+        canvas.fit()
+
 
     def _pro_live(self) -> dict:
         """この回の Pro モードのレイヤーのうち、まだキャンバスにある物（元に戻すで消えた物は外す）。種類 → レイヤー"""
