@@ -221,7 +221,7 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
         measured[f"{s}脚"] = "points" if (k is not None and a is not None) else ("upper" if k is not None else "unread")
         if k is None or a is None:
             unread.append(f"{s}脚" if k is None else f"{s}すね")
-    # 手と足の塊: 土台の手・足の検品の枠を近い手首・足首に結び付け、無ければ関節の向きの先に置く
+    # 手と足の塊: 検品の枠を近い関節に結び付け、枠が無ければ画面内だけで関節の先を推定する
     hand_boxes, foot_boxes = {s: None for s in SIDES}, {s: None for s in SIDES}
     for kind, store, joints in (("hands", hand_boxes, wrists), ("feet", foot_boxes, ankles)):
         for item in (hands or {}).get(kind) or []:
@@ -242,7 +242,12 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
             n_ = math.hypot(dx, dy) or 1.0
             c = (wr[0] + dx / n_ * H * 0.3, wr[1] + dy / n_ * H * 0.3)
             rx, ry = H * 0.17, H * 0.22
-            hand_boxes[s] = (c[0] - rx, c[1] - ry, c[0] + rx, c[1] + ry)
+            if not (0 <= wr[0] < w and 0 <= wr[1] < h and 0 <= c[0] < w and 0 <= c[1] < h):
+                # 手首だけでは画面外の手を確認できない。画面の縁で閉じた偽の輪郭を追加しない。
+                measured[f"{s}手"] = "outside"
+                unread.append(f"{s}手（画面外に続くため形を確認できません）")
+            else:
+                hand_boxes[s] = (c[0] - rx, c[1] - ry, c[0] + rx, c[1] + ry)
         if foot_boxes[s] is None and ankles[s] is not None:
             a = ankles[s]
             sole_s = sole_below(mask, a, H, other=ankles["左" if s == "右" else "右"])

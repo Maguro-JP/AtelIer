@@ -1777,5 +1777,26 @@ class RoundSixTest(unittest.TestCase):
         self.assertIn("KeyError", "\n".join(got.output))
 
 
+class CroppedHandConstructionTest(unittest.TestCase):
+    def test_unobserved_hand_is_not_closed_at_frame_edge(self):
+        pose = {**STAND, "right_elbow": (92, 169), "right_wrist": (90, 201), "left_wrist": (166, 175)}
+        im = doll(pose).crop((0, 0, SIZE[0], 208))
+        frame = body_frame.measure(im, points=pose)
+        self.assertIsNone(frame["hands"]["右"])
+        self.assertIsNotNone(frame["hands"]["左"])
+        self.assertEqual(frame["wrists"]["右"], pose["right_wrist"])
+        self.assertEqual(frame["measured"]["右手"], "outside")
+        for strokes in (rough_strokes.strokes(im, frame), atari_strokes.strokes(im, frame)[0]):
+            marks = {s["what"] for s in strokes}
+            self.assertNotIn("右手", marks)
+
+    def test_observed_partial_hand_and_visible_other_side_are_preserved(self):
+        pose = {**STAND, "right_elbow": (92, 169), "right_wrist": (90, 201), "left_wrist": (166, 162)}
+        im = doll(pose).crop((0, 0, SIZE[0], 208))
+        frame = body_frame.measure(im, points=pose, hands={"hands": [{"box": [86, 194, 101, 208]}]})
+        self.assertEqual(frame["hands"]["右"], (86, 194, 101, 208))
+        self.assertIsNotNone(frame["hands"]["左"])
+
+
 if __name__ == "__main__":
     unittest.main()
