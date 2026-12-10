@@ -96,6 +96,7 @@ class ProgressPopup(QFrame):
         window.activity.changed.connect(self.update_state)
         # × で閉じたら、その 1 回分が終わるまで出し直さない（前は次の進みの知らせのたびにまた出た）。次の 1 回で戻す
         self.dismissed = False
+        self._canvas_progress = None
         window.activity.begun.connect(self._new_run)
         # 描き終わったあとに消すための時計（描いている間は止める）
         self.fade = QTimer(self)
@@ -157,7 +158,23 @@ class ProgressPopup(QFrame):
             self.fade.start(sec * 1000)
         return True
 
+    def _clear_canvas_progress(self):
+        if self._canvas_progress is not None:
+            bar = self.w.statusBar()
+            if bar.currentMessage() == self._canvas_progress:
+                bar.clearMessage()
+            self._canvas_progress = None
+
+    def keep_canvas_visible(self, phase: str):
+        """Keep live Plus playback in view; write its progress below the drawing."""
+        self.anim.stop()
+        self.pulse.stop()
+        self.hide()
+        self._canvas_progress = f"{self.heading()}  |  {phase}"
+        self.w.statusBar().showMessage(self._canvas_progress)
+
     def _new_run(self):
+        self._clear_canvas_progress()
         self.fade.stop()
         self.dismissed = False
         self.set_error("")
@@ -216,6 +233,7 @@ class ProgressPopup(QFrame):
         if pct != -2 and (self.dismissed or self.panel_shown()):
             return
         if pct == -2:
+            self._clear_canvas_progress()
             if not self.finished(title, text):
                 return
         else:
@@ -236,7 +254,13 @@ class ProgressPopup(QFrame):
     def update_state(self, text: str, pct: int):
         act = self.w.activity
         self.show_alive()
+        if pct >= -1 and self._canvas_progress is not None:
+            mode = getattr(act, "mode", "")
+            phase = text[len(mode) + 2:] if mode and text.startswith(mode + ": ") else text
+            self.keep_canvas_visible(phase)
+            return
         if pct == -2:   # 終わった。結果を出したまま残す。長いエラー文は短くし、中身は折りたたむ
+            self._clear_canvas_progress()
             self.title.setText("終わりました" if len(text) <= SHORT else short_line(text))
             self.text.setText(text if len(text) <= 2 * SHORT else "")
             self.set_error(text if len(text) > SHORT else "")
