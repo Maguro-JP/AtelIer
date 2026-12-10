@@ -52,6 +52,7 @@ jobs:
           BENCH_SEED: "7"
           BENCH_WAYS: phases
           BENCH_REQUIRE_COMPLETE: "1"
+          BENCH_CAPTURE_REJECTED_UNDERPAINT: "1"
         run: python -u -m atelier.bench.phase_bench precise-out
       - uses: actions/upload-artifact@v4
         if: always()

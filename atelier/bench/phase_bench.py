@@ -417,6 +417,29 @@ def shown_summary(rows: list) -> dict:
             "first_minutes": round(seen[0]["s"] / 60, 1) if seen else None}
 
 
+def rejected_underpaint_log(directory: Path):
+    """Keep a compact, explicitly rejected diagnostic outside the stage output."""
+    captured = 0
+
+    def capture(variant, ref, ink, flat, result, reasons):
+        nonlocal captured
+        if captured >= 3:
+            return
+        captured += 1
+        directory.mkdir(parents=True, exist_ok=True)
+        if captured == 1:
+            ref.save(directory / "reference.png")
+            ink.save(directory / "accepted-ink.png")
+        stem = f"reject-{captured:02d}"
+        result.save(directory / f"{stem}-composite.png")
+        if flat is not None:
+            flat.save(directory / f"{stem}-flat.png")
+        (directory / f"{stem}.json").write_text(
+            json.dumps({"accepted": False, "variant": variant, "reasons": reasons}, ensure_ascii=False),
+            encoding="utf-8")
+    return capture
+
+
 def run(out: Path):
     from atelier.ai.engine import Painter, Studio
     from atelier.qc import hand_check as handcheck
@@ -474,6 +497,8 @@ def run(out: Path):
             continue
         studio = Studio(Words(), painter, out / way)
         studio.way = way
+        if way == "phases" and os.environ.get("BENCH_CAPTURE_REJECTED_UNDERPAINT") == "1":
+            studio.qa_rejected_underpaint = rejected_underpaint_log(out / "qa-rejected-underpaint" / f"s{seed}")
         t = time.perf_counter()
         said = []
         # 窓と同じく途中の絵を受け取り、窓へ渡る絵の数と時刻を残す。受け取らないと、本物の回で筆が何分も動かなくても記録に残らない
