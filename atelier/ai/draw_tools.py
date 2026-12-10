@@ -326,6 +326,13 @@ def pattern_image_fill(image, mask, pattern=None, material=None, scale=None):
     return Image.fromarray(np.clip(a, 0, 255).astype("uint8"))
 
 
+def material_texture(image, mask, *, material, count=16, density=35, angle=0, seed=7, protect_ink=True):
+    """選択範囲にだけ、線や明暗と独立した素材の細かい質感を掛ける。"""
+    from atelier.paint.material_texture import apply
+    return apply(image, mask, material=material, count=count, density=density, angle=angle,
+                 seed=seed, protect_ink=protect_ink)
+
+
 TOOLS = {
     "stroke": ("ブラシで線を引く（pen/gpen/pencil/watercolor/paint/spray/drybrush）", stroke),
     "draw_line": ("直線を引く", draw_line),
@@ -335,6 +342,7 @@ TOOLS = {
     "gradient_fill": ("囲みの中をグラデーションで塗る", gradient_fill),
     "tint": ("囲みの中の色味を寄せる", tint),
     "pattern_fill": ("囲みの中を柄で塗る（水玉・縞・チェック・網点）", pattern_fill),
+    "material_texture": ("選択範囲に素材の質感（布、革、木、金属、陶器、石、ガラス、紙）。数と濃度は独立", material_texture),
     "pattern_image_fill": ("囲みの中を画像の柄で塗る（素材の柄をタイル状に敷く）", pattern_image_fill),
 }
 

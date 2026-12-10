@@ -53,6 +53,12 @@ class CanvasMenuMixin:
             m.addSeparator()
         from atelier.ai import fix_menu as fixmenu
         fixmenu.add_to_menu(self, m, n)   # 修正依頼と、模型を使わない整える・揃える・消す（atelier/ai/fix_menu.py の 1 か所）
+        from atelier.app.window.texture_tool import open_material_tool
+        material = m.addAction("素材の質感…", lambda: open_material_tool(self, mark=n))
+        material.setObjectName("material_texture")
+        material.setEnabled(not self.thread and bool(c.layers) and
+                            (c.selection is not None or bool(c.redpen.marks)))
+        material.setToolTip("選択または赤ペンの範囲内に、数・濃度・向きを調整した質感レイヤーを重ねます")
         # 言葉で指示する。登録した指示は shortcuts.fill_menu が小さなメニューに入れずに上へ並べ、1 回で呼べる
         m.addAction("言葉で指示…", self.open_text_instruction).setToolTip(
             "言葉を書いて、今の絵（囲みがあれば囲みの中）を直す・加工する・描くことができます。書いた言葉は登録できます")
