@@ -41,7 +41,7 @@ class _PathReplay:
         self.last_capsule = (start, end, radius)
         return True
 
-    def _remaining_lines(self, radius):
+    def _remaining_lines(self, radius, *, group_connected=False):
         """Recover missed curves from the changed ink, not from scan rows."""
         import numpy as np
         from scipy import ndimage as ndi
@@ -54,19 +54,41 @@ class _PathReplay:
         spine=skeletonize(np.ascontiguousarray(mask))
         cursor = None
         for chain in _chains(spine):
-            last=None
+            last = None
+            pending = None
+            travel = 0.
+            dabs = 0
             for i,(y,x) in enumerate(chain):
                 if i % max(2,radius) and i!=len(chain)-1:
                     continue
                 point=(int(x),int(y))
                 start = last or point
                 if cursor is not None and math.dist(cursor, start) > radius * 2:
+                    if pending is not None:
+                        yield pending
+                        pending, travel, dabs = None, 0., 0
                     yield None
                     cursor = None
+                span = math.dist(cursor or start, start) + math.dist(start, point)
+                # Group nearby accepted dabs within this skeleton chain only.
+                # Flush before touching the next segment if it would overshoot.
+                if pending is not None and travel + span > max(10, radius * 3):
+                    yield pending
+                    pending, travel, dabs = None, 0., 0
                 if self._dab(start,point,radius):
-                    yield *point,radius
                     cursor = point
+                    if group_connected:
+                        pending = (*point, radius)
+                        travel += span
+                        dabs += 1
+                        if dabs == 3:
+                            yield pending
+                            pending, travel, dabs = None, 0., 0
+                    else:
+                        yield *point,radius
                 last=point
+            if pending is not None:
+                yield pending
         # Wide dabs/edges can leave isolated remnants. Visit the remnants as
         # components, never sweep through unrelated parts of the picture.
         residual=np.asarray(self.remaining)>0
@@ -134,13 +156,13 @@ class ColorReplay(_PathReplay):
         self.after=flats
         self._update_remaining()
         try:
-            yield from self._paint_regions()
+            yield from self._paint_regions(brisk=True)
         finally:
             self.after=final
         self._update_remaining()
         if self.remaining.getbbox():
             yield from self._lift()
-            yield from self._paint_regions(radius=max(3, round(self.radius*.57)))
+            yield from self._paint_regions(radius=max(3, round(self.radius*.57)), brisk=True)
 
     def _update_remaining(self):
         r,g,b=ImageChops.difference(self.current,self.after).split()
@@ -173,7 +195,7 @@ class ColorReplay(_PathReplay):
         # Cover only remaining holes inside the already corrected patches.
         yield from self._paint_regions()
 
-    def _paint_regions(self, *, radius=None):
+    def _paint_regions(self, *, radius=None, brisk=False):
         import numpy as np
         from scipy import ndimage as ndi
 
@@ -225,7 +247,11 @@ class ColorReplay(_PathReplay):
                 a,b=(xs[x],ys[y]),(xs[xx],ys[yy])
                 if math.dist(cursor,a) > r*.5:
                     yield from self._lift()
-                hops=max(3,math.ceil(math.dist(a,b)/max(3,r*.50)))
+                # Advance along one adjacent capsule per frame. The ordinary
+                # passes need not take three tiny hops per grid edge, but
+                # inspected local repairs retain their deliberate short steps.
+                stride = max(3, r * (.65 if brisk else .50))
+                hops = max(1 if brisk else 3, math.ceil(math.dist(a,b) / stride))
                 last=a
                 for n in range(1,hops+1):
                     tip=tuple(round(p+(q-p)*n/hops) for p,q in zip(a,b))
@@ -251,6 +277,9 @@ class InkTraceReplay(_PathReplay):
         # up separated contours on the same tick.
         self.visual_rate = 1
         self.steps = self._trace(strokes, source_size, frames)
+
+    def _remaining_lines(self, radius):
+        return super()._remaining_lines(radius, group_connected=True)
 
     def _trace(self, strokes, source_size, frames):
         w, h = self.after.size
