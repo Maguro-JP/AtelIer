@@ -1907,17 +1907,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
         elif not cleanup:
             paths, major = figure_ink.paths(raw, draft)
+        elif staged_pro and ink_layout is not None and draft.size == ink_layout[2].size:
+            from atelier.ai.pro_art import inking
+            paths, major = inking.accepted_paths(ink_layout[2], draft, *ink_layout[:2])
+            attempt = st.get("phase_recovery", {}).get("清書", 0)
+            if attempt != 1:
+                selected, n_major = inking.cleanup(raw, paths, major)
+                if selected:
+                    paths, major = selected, n_major
         elif same_ink:
             paths, major = ink_layout[:2]
-            if staged_pro and cleanup:
-                from atelier.ai.pro_art import inking
-                selected, n_major=inking.cleanup(raw, paths, major)
-                if selected:
-                    paths, major=selected,n_major
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if ink_retry:
+        if ink_retry and not (staged_pro and ink_layout is not None):
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=ink_retry > 1)
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major)

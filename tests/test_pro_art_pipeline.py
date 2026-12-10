@@ -113,6 +113,24 @@ class ProArtTest(unittest.TestCase):
             self.assertTrue((output/"mask-10-ハイライト.png").is_file())
             self.assertTrue((output/"layer-10-エフェクト.png").is_file())
 
+    def test_cleanup_keeps_pen_centers_and_never_revives_an_erased_line(self):
+        from atelier.ai.pro_art.inking import accepted_paths
+        before=Image.new("RGB",(90,75),"white")
+        d=ImageDraw.Draw(before)
+        d.line([(10,20),(75,20)],fill="black",width=3)
+        d.line([(10,35),(75,35)],fill="black",width=3)
+        d.line([(10,48),(75,48)],fill="black",width=2) # raster hatching, not a structural path
+        after=before.copy()
+        d=ImageDraw.Draw(after)
+        d.rectangle((35,16,52,23),fill="white")
+        d.line([(20,56),(60,56)],fill="black",width=3)
+        paths,n=accepted_paths(before,after,[[(10,20),(75,20)],[(10,35),(75,35)]],1)
+        self.assertEqual(n,2)
+        self.assertEqual(paths[2],[(10,35),(75,35)])
+        self.assertTrue(all(not (38 < x < 50) for path in paths[:2] for x,_ in path))
+        self.assertTrue(any(all(54 <= y <= 57 for _,y in path) for path in paths[3:]))
+        self.assertFalse(any(any(45 < y < 51 for _,y in path) for path in paths))
+
     def test_hair_perimeter_preserves_open_crop(self):
         from atelier.ai.pro_art.inking import observed_silhouette
         ref,labels=portrait()
@@ -138,3 +156,31 @@ class ProArtTest(unittest.TestCase):
         self.assertFalse(clean_review.hands(crop, {}, size=(100,100)))
         self.assertTrue(clean_review.hands(crop, {}, size=(100,100), require_visible=True))
         self.assertTrue(clean_review.hands(crop, {}, size=(100,200)))
+
+    def test_pausing_before_shadows_keeps_the_same_filled_geometry(self):
+        from atelier.files import pause_keep
+        from atelier.ai.pro_art import shade
+        reference,labels=portrait()
+        engine=shade.native_shadow
+        request="portrait, woman, plain color illustration"
+        with TemporaryDirectory() as folder, patch.object(pause_keep,"ROOT",Path(folder)/"pause"), patch.object(
+                pt,"parts",lambda _:labels), patch.object(
+                pt,"light",return_value={"readable":True,"dx":-20,"dy":-25,"side":"左"}):
+            maker=Painter(reference)
+            args=(maker,request,7,reference.size,Path(folder)/"first")
+            kwargs=dict(prefer_quality=True,ink_first=True,only_draw=True,checks=Seen,thinker_model=None)
+            baseline=phases.draw(*args,**kwargs)
+            self.assertEqual(maker.calls,1)
+            retry=Painter(reference)
+            args=(retry,request,7,reference.size,Path(folder)/"retry")
+            kwargs["pause_key"]="ink-to-color"
+            with patch.object(shade,"native_shadow",side_effect=TimeoutError("fixed interrupt")):
+                with self.assertRaises(pause_keep.Paused):
+                    phases.draw(*args,**kwargs)
+            saved=pause_keep.state("ink-to-color")
+            self.assertEqual(saved["st"]["pro_art"]["flat"].mode,"RGBA")
+            with patch.object(shade,"native_shadow",side_effect=engine) as resumed_shadow:
+                again=phases.draw(*args,**kwargs,resume=True)
+            self.assertEqual(retry.calls,1)
+            self.assertEqual(baseline["image"].tobytes(),again["image"].tobytes())
+            self.assertTrue(resumed_shadow.called)

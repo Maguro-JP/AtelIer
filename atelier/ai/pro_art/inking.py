@@ -195,3 +195,51 @@ def cleanup(reference, paths, major_count):
         out.append(path)
         count+=int(j<major_count)
     return out,count
+
+
+def accepted_paths(before, after, paths, major_count):
+    """Keep accepted pen centers; only measure the ink that the edit added.
+
+    Re-reading an entire corrected raster as color edges doubles line rims,
+    picks up the erased hatching, and loses fine face strokes.
+    """
+    if before.size != after.size:
+        return [], 0
+    old = np.asarray(before.convert("L"), dtype=np.int16)
+    ink = np.asarray(after.convert("L"), dtype=np.int16)
+    if np.array_equal(old, ink):
+        return paths, major_count
+    h, w = ink.shape
+    actual = nd.maximum_filter(ink < 220, size=3)
+    kept = []
+    main = 0
+    for j, path in enumerate(paths):
+        points = sh.densify(path, .75)
+        if not points:
+            continue
+        x, y = np.rint(points).astype(int).T
+        x, y = x.clip(0, w-1), y.clip(0, h-1)
+        survives = actual[y, x]
+        # Never remove untouched vector strokes just because a very thin
+        # antialiased endpoint has few dark pixels.
+        erased = nd.maximum_filter((old < 220) & (ink - old > 26), size=5)[y, x]
+        survives |= ~erased
+        if survives.all():
+            segments = [path]
+        else:
+            changes = np.flatnonzero(np.diff(np.r_[False, survives, False]))
+            segments = [sh.rdp(points[a:b], .4) for a, b in zip(changes[::2], changes[1::2]) if b-a >= 3]
+        kept.extend(segments)
+        if j < major_count:
+            main += len(segments)
+    add = (ink < 170) & (old - ink > 45)
+    add = morphology.skeletonize(np.ascontiguousarray(add))
+    near_old = nd.maximum_filter(old < 200, size=3)
+    for chain in figure_ink._chains(add):
+        if len(chain) < 5:
+            continue
+        y, x = np.array(chain).T
+        if (near_old[y, x]).mean() > .8:
+            continue
+        kept.append(sh.rdp([(float(px), float(py)) for px, py in zip(x, y)], .6))
+    return kept, main
