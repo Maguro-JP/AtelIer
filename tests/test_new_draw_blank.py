@@ -345,7 +345,10 @@ class ProStopAndResumeTest(Base):
         from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
-        self.studio._legacy_sketch_route = True  # This fixture explicitly pauses inside pre-existing guides.
+        from tests.legacy_sketch_case import start_legacy_sketch
+        legacy = start_legacy_sketch()
+        legacy.start()
+        self.addCleanup(legacy.stop)
         self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         self.atari_entered = threading.Event()

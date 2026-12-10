@@ -165,7 +165,7 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertEqual(w.source_path, path)
         return self.flat().convert("RGB")
 
-    def test_stop_during_atari_indexes_the_visible_result(self):
+    def test_stop_during_atari_keeps_visible_work_outside_the_library(self):
         import json
         from PySide6.QtCore import QThread
         from atelier.ai.engine import STOP
@@ -205,9 +205,10 @@ class ProLayersWindowTest(unittest.TestCase):
         w.stop()
         visible = self.flat().convert("RGB")
         self.assertEqual(visible.tobytes(), before_stop.tobytes())
-        self.assertEqual(len(w.library.items), original_count + 1)
-        reopened = self._reopen_latest_library_work()
-        self.assertEqual(reopened.tobytes(), visible.tobytes(), "保存は停止後のキャンバスと同じ絵にする")
+        self.assertEqual(len(w.library.items), original_count)
+        with Image.open(keep / "stopped-preview.png") as preview:
+            self.assertEqual(preview.convert("RGB").tobytes(), visible.tobytes(),
+                             "作品ではなく、作業用の控えに停止後と同じ絵を保存する")
 
     def test_completed_result_reopens_same_image_from_library(self):
         path = self._ended_with(colored(3), verdict=True)
