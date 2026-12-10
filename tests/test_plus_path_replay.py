@@ -146,6 +146,32 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertGreater(lifts, 0)
         self.assertEqual(previous.tobytes(), after.tobytes())
 
+    def test_ordinary_color_replay_stays_within_frame_budget_without_skipping_lifts(self):
+        before = Image.new("RGB", (240, 180), "white")
+        yy, xx = np.indices((180, 240))
+        accepted = Image.fromarray(np.stack(
+            (188 + xx // 4, 90 + yy // 3, 85 + (xx + yy) // 5), axis=-1
+        ).astype("uint8"))
+        draw = ImageDraw.Draw(accepted)
+        draw.ellipse((30, 20, 133, 123), fill="#41788a")
+        draw.polygon([(135, 145), (185, 43), (220, 145)], fill="#b65036")
+        replay = ColorReplay(before, accepted)
+
+        frames = lifts = 0
+        last = before.tobytes()
+        for image, tip in iter(replay.frame, None):
+            shown = qimage_to_pil(image).convert("RGB").tobytes()
+            frames += 1
+            if tip is None:
+                self.assertEqual(shown, last, "a pen lift must not reveal pixels")
+                lifts += 1
+            last = shown
+
+        # The old three-dab minimum took 3756 ticks on this fixture.
+        self.assertLessEqual(frames, 3000)
+        self.assertGreater(lifts, 20)
+        self.assertEqual(last, accepted.tobytes())
+
     def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
         before=Image.new("RGB",(240,160),"white")
         final=Image.new("RGB",before.size,"#66438c")
