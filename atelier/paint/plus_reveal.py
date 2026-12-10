@@ -134,13 +134,13 @@ class ColorReplay(_PathReplay):
         self.after=flats
         self._update_remaining()
         try:
-            yield from self._paint_regions()
+            yield from self._paint_regions(brisk=True)
         finally:
             self.after=final
         self._update_remaining()
         if self.remaining.getbbox():
             yield from self._lift()
-            yield from self._paint_regions(radius=max(3, round(self.radius*.57)))
+            yield from self._paint_regions(radius=max(3, round(self.radius*.57)), brisk=True)
 
     def _update_remaining(self):
         r,g,b=ImageChops.difference(self.current,self.after).split()
@@ -173,7 +173,7 @@ class ColorReplay(_PathReplay):
         # Cover only remaining holes inside the already corrected patches.
         yield from self._paint_regions()
 
-    def _paint_regions(self, *, radius=None):
+    def _paint_regions(self, *, radius=None, brisk=False):
         import numpy as np
         from scipy import ndimage as ndi
 
@@ -225,7 +225,11 @@ class ColorReplay(_PathReplay):
                 a,b=(xs[x],ys[y]),(xs[xx],ys[yy])
                 if math.dist(cursor,a) > r*.5:
                     yield from self._lift()
-                hops=max(3,math.ceil(math.dist(a,b)/max(3,r*.50)))
+                # Advance along one adjacent capsule per frame. The ordinary
+                # passes need not take three tiny hops per grid edge, but
+                # inspected local repairs retain their deliberate short steps.
+                stride = max(3, r * (.65 if brisk else .50))
+                hops = max(1 if brisk else 3, math.ceil(math.dist(a,b) / stride))
                 last=a
                 for n in range(1,hops+1):
                     tip=tuple(round(p+(q-p)*n/hops) for p,q in zip(a,b))
