@@ -1,5 +1,6 @@
 """Exercise the visible Plus selector, worker, saved result and draw replay."""
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 from PIL import Image, ImageDraw
@@ -311,6 +312,40 @@ class PlusWindowTest(Flow):
         status = next(msg for msg in self.said if "保存しました（崩れあり）" in msg)
         self.assertIn("残った崩れ: " + found, status)
         self.assertIn("確認できなかったこと: " + unread, status)
+
+    def test_plus_with_confirmed_defect_preserves_image_but_not_artwork_index(self):
+        from atelier.files.library import Library
+
+        before = list(self.w.library.items)
+        self._draw_review(Inspection(
+            defects=(Defect("missing", "指示の赤いリンゴがありません"),),
+            unknown=("色の判定は未確認",),
+        ))
+        path = Path(self.w.batch[0])
+        self.assertTrue(path.is_file())
+        self.assertIn(str(path), self.w.images)
+        self.assertEqual(list(self.w.library.items), before)
+        self.assertEqual(Library(self.w.library.root).items, before)
+        self.assertTrue(any("作品には追加していません" in msg for msg in self.said), self.said)
+        with Image.open(path) as saved:
+            image = saved.convert("RGB")
+            self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
+        self.w.open_path(str(path))
+        self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
+        self.assertTrue(path.is_file())
+
+    def test_plus_batch_indexes_unverified_work_but_not_known_defects(self):
+        paths = []
+        image = Image.new("RGB", (96, 128), "ivory")
+        for seed, defects in ((321, ["頼んだ果物がありません"]), (322, [])):
+            paths.append(str(self.w.studio._save(image, seed, dict(
+                drawing_route="plus", way="plus", passed=False, interim=False,
+                plus_review={"defects": defects, "unknown": ["品質は未確認"]},
+            ))))
+        self.w._batch_done(dict(done=paths, total=2, failed=[], stopped=False))
+        self.assertNotIn(paths[0], [row["path"] for row in self.w.library.items])
+        self.assertIn(paths[1], [row["path"] for row in self.w.library.items])
+        self.assertTrue(all(Path(path).is_file() for path in paths))
 
     def test_unchanged_corrected_ink_still_replays(self):
         """A local edit outside the ink cannot turn the second pass into a still."""

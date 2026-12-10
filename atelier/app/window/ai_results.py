@@ -786,6 +786,7 @@ class AiResultsMixin:
         if defects:
             result += "（崩れあり）"
             notes.append("残った崩れ: " + "、".join(defects[:5]))
+            notes.append("崩れが確認された絵は作品には追加していません。履歴から開けます")
         else:
             result += "（品質は未確認）"
         if unknown:
