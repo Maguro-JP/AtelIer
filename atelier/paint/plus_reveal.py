@@ -15,6 +15,7 @@ class _PathReplay:
         self.remaining = ImageChops.lighter(ImageChops.lighter(r, g), b)
         self.current = self.before.copy()
         self.steps = iter(())
+        self.last_capsule = None
 
     def _dab(self, start, end, radius):
         """Copy accepted pixels only inside the swept, round brush footprint."""
@@ -37,6 +38,7 @@ class _PathReplay:
             return False
         self.current.paste(self.after.crop(box), (left, top), mask)
         self.remaining.paste(0, box, mask)
+        self.last_capsule = (start, end, radius)
         return True
 
     def _remaining_lines(self, radius):
@@ -85,10 +87,40 @@ class ColorReplay(_PathReplay):
     def __init__(self, before, after, *, repaired=False):
         super().__init__(before,after)
         self.radius=max(2,round(min(self.after.size)/15))
-        # Two adjacent brush dabs per UI tick; the replay API still applies
-        # only one local footprint on each frame.
-        self.visual_rate=2
-        self.steps=self._local_repair() if repaired else self._paint_regions()
+        # Each displayed frame advances only one continuous brush segment.
+        self.visual_rate=1
+        self.steps=self._local_repair() if repaired else self._lay_color_then_finish()
+
+    def _lay_color_then_finish(self):
+        # Lay broad pigment before revealing any of the accepted texture.
+        # Copying ready-made eyelashes, shadows and cloth highlights through
+        # a round mask made the brush look like a hole in a white overlay.
+        import numpy as np
+        final=self.after
+        low=final.filter(ImageFilter.GaussianBlur(max(1.,self.radius*.33)))
+        flats=low.quantize(colors=16,method=Image.Quantize.MEDIANCUT,dither=Image.Dither.NONE).convert("RGB")
+        dry=np.asarray(self.before.convert("L")) < 145
+        if dry.any():
+            flats.paste(self.before,(0,0),Image.fromarray(dry))
+        self.after=flats
+        self._update_remaining()
+        try:
+            yield from self._paint_regions()
+        finally:
+            self.after=final
+        self._update_remaining()
+        if self.remaining.getbbox():
+            yield None
+            yield from self._paint_regions(radius=max(3, round(self.radius*.57)))
+
+    def _update_remaining(self):
+        r,g,b=ImageChops.difference(self.current,self.after).split()
+        self.remaining=ImageChops.lighter(ImageChops.lighter(r,g),b)
+
+    @staticmethod
+    def pressure_radius(radius, phase):
+        # Ease in and out, and keep a full-width cover pass in the middle.
+        return max(2, round(radius * (.73 + .27 * math.sin(math.pi * phase))))
 
     def _local_repair(self):
         import numpy as np
@@ -113,14 +145,13 @@ class ColorReplay(_PathReplay):
         # Cover only remaining holes inside the already corrected patches.
         yield from self._paint_regions()
 
-    def _paint_regions(self):
+    def _paint_regions(self, *, radius=None):
         import numpy as np
         from scipy import ndimage as ndi
-        from collections import deque
 
         w,h=self.after.size
-        r=self.radius
-        pitch=max(1,round(r*1.25))
+        r=radius or self.radius
+        pitch=max(1,round(r*.87))
         xs=sorted({*range(0,w,pitch),w-1})
         ys=sorted({*range(0,h,pitch),h-1})
         guide=np.asarray(self.after.filter(ImageFilter.BoxBlur(max(1,r//3))))
@@ -140,19 +171,48 @@ class ColorReplay(_PathReplay):
                 regions.append((sat,len(points),center,points))
         # Paint the material patches first; leave the neutral field until
         # there is a visible drawing to work around.
+        cursor = None
         for _sat,_n,center,points in sorted(regions,key=lambda a:(-(a[0]*a[1]**.45),-a[1],a[2])):
-            front=deque([center])
             points.remove(center)
-            while front:
-                y,x=front.popleft()
-                point=xs[x],ys[y]
-                if self._dab(point,point,r):
-                    yield *point,r
-                for dy,dx in ((0,-1),(-1,0),(0,1),(1,0),(-1,-1),(-1,1),(1,1),(1,-1)):
-                    other=y+dy,x+dx
-                    if other in points:
-                        points.remove(other)
-                        front.append(other)
+            cy,cx=center
+            point=xs[cx],ys[cy]
+            if cursor is not None and math.dist(cursor,point) > r*2:
+                yield None
+            light=self.pressure_radius(r,0.)
+            if self._dab(point,point,light):
+                yield *point,light
+            cursor=point
+            # Traverse a physical adjacency tree. Walking back along an
+            # already painted branch lifts the brush; it never paints a
+            # line across a white or unrelated gap to reach another patch.
+            stack=[center]
+            while stack:
+                y,x=stack[-1]
+                other=next(((y+dy,x+dx) for dy,dx in ((0,1),(1,0),(0,-1),(-1,0),
+                           (1,1),(-1,1),(1,-1),(-1,-1)) if (y+dy,x+dx) in points),None)
+                if other is None:
+                    stack.pop()
+                    continue
+                points.remove(other)
+                yy,xx=other
+                a,b=(xs[x],ys[y]),(xs[xx],ys[yy])
+                if math.dist(cursor,a) > r*.5:
+                    yield None
+                hops=max(3,math.ceil(math.dist(a,b)/max(3,r*.50)))
+                last=a
+                for n in range(1,hops+1):
+                    tip=tuple(round(p+(q-p)*n/hops) for p,q in zip(a,b))
+                    pressure=self.pressure_radius(r,n/(hops+1))
+                    if self._dab(last,tip,pressure):
+                        yield *tip,pressure
+                    last=tip
+                cursor=b
+                stack.append(other)
+        # Small seams left by a light touch use a smaller pen before the
+        # final frame. The broad brush never jumps across them.
+        if self.remaining.getbbox():
+            yield None
+            yield from self._remaining_lines(max(2, r//3))
 
 
 class InkTraceReplay(_PathReplay):
@@ -161,12 +221,9 @@ class InkTraceReplay(_PathReplay):
     def __init__(self, before, after, strokes, source_size, frames=45):
         super().__init__(before, after)
         self.frames = frames
-        total = sum(math.dist(a[:2],b[:2]) for op in strokes
-                    for a,b in zip(op["points"],op["points"][1:]))
-        scale=max(after.width/source_size[0],after.height/source_size[1])
-        # Keep a complex source responsive without dropping the later
-        # contours. UI ticks can advance consecutive brush footprints.
-        self.visual_rate=min(12,max(1,math.ceil((total*scale/14+len(strokes))/160)))
+        # Multiple raw steps per frame used to cross pen lifts and light
+        # up separated contours on the same tick.
+        self.visual_rate = 1
         self.steps = self._trace(strokes, source_size, frames)
 
     def _trace(self, strokes, source_size, frames):
@@ -180,7 +237,9 @@ class InkTraceReplay(_PathReplay):
         count=0
         # Even late paths are traced. The duration changes with the path;
         # there is no scene-wide print pass when the budget is reached.
-        for path in paths:
+        for index,path in enumerate(paths):
+            if index:
+                yield None  # Pen lift: do not reveal the next line yet.
             start=path[0]
             travel=0.
             changed=self._dab(start,start,radius)

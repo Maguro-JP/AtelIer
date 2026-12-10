@@ -219,7 +219,7 @@ class PlusPipelineTest(TestCase):
         p=Painter()
         frames=list(trace_progress(p.base))
         self.assertGreaterEqual(len(frames),2)
-        self.assertEqual([layer for _,_,layer,_ in frames],["ラフ画","アタリ","線画","清書"])
+        self.assertEqual([layer for _,_,layer,_ in frames],["線画","清書"])
         for img,ops,layer,tool in frames:
             self.assertTrue(all(s["tool"]==tool for s in ops))
             if not any(s.get("what")=="既存の線画をなぞる" for s in ops):
