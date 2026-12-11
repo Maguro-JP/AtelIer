@@ -133,12 +133,20 @@ class LibraryPanel(QWidget):
         recovery.addWidget(self.open_unfinished)
         self.tabs.addTab(recovery_page, "未完成")
         self._unfinished_page = recovery_page
+        from atelier.panels.library_folders import LibraryFolders
+        self.folder_images = LibraryFolders(self.w)
+        self.tabs.addTab(self.folder_images, "フォルダ")
+        self.tabs.currentChanged.connect(self._tab_changed)
         from PySide6.QtGui import QAction
         for view in (self.works, self.docs):   # 選んだ絵を Delete キーで消す（確かめてからごみ箱へ）
             act = QAction("消す（ごみ箱へ）", view, shortcut="Delete", shortcutContext=Qt.WidgetWithChildrenShortcut)
             act.triggered.connect(lambda _=False, v=view: self.w.delete_images([it.data(Qt.UserRole + 1) for it in v.selectedItems()]))
             view.addAction(act)
         self.refresh()
+
+    def _tab_changed(self, _index):
+        if self.tabs.currentWidget() is self.folder_images:
+            self.folder_images.activate()
 
     # ---- 見せる ----
     def _icon(self, path: str) -> QIcon | None:
