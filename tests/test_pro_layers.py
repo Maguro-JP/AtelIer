@@ -995,6 +995,38 @@ class ProLayersWindowTest(unittest.TestCase):
         self.qapp.processEvents()
         return path
 
+    def test_native_pro_review_does_not_repaint_accepted_layers(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        w.job_kind = "draw"
+        w.job_studio = w.studio
+        w.batch, w.batch_items = [], []
+        for j, (phase, source) in enumerate((("清書", lines(3, 20)), ("下塗り", colored(0))), 1):
+            img = source.copy()
+            img.info[phases.PHASE_TAG] = {"phase": phase, "layer": "清書" if j == 1 else "塗り",
+                                          "draw_on_layer": True, "no": j, "need": 2, "total": j}
+            w.show_preview(img)
+            w._phase_player.finish()
+        self.assertTrue(w._pro_draw_on_layer)
+        before = self.flat().tobytes()
+        images = {k: v.image.cacheKey() for k, v in w._pro_live().items()}
+        selection = w.canvas.layers[w.canvas.current]
+        undo = list(w.canvas.undo_stack)
+        path = self.d / ".stages" / "turn-phases" / "review-preview.png"
+        path.parent.mkdir(parents=True)
+        colored(3).save(path)
+        self.assertNotEqual(self.flat().convert("RGB").tobytes(), colored(3).tobytes())
+        w.on_one("example", str(path))
+        self.assertFalse(w._phase_player.active(), "QC started another painting replay")
+        self.assertEqual(self.flat().tobytes(), before)
+        self.assertEqual({k: v.image.cacheKey() for k, v in w._pro_live().items()}, images)
+        self.assertIs(w.canvas.layers[w.canvas.current], selection)
+        self.assertEqual(w.canvas.undo_stack, undo)
+        self.assertNotIn(str(path), w.images)
+        self.assertEqual(w.batch, [str(path)])
+        self.assertTrue(path.is_file())
+
     def test_unapproved_working_preview_does_not_add_an_undo_step(self):
         w = self.w
         w.canvas.new_canvas(W, H)
