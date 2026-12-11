@@ -766,7 +766,12 @@ class AiResultsMixin:
         path = self.batch[0]
         if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
-        if getattr(self, "_placed", None) != path:
+        saved_first = getattr(getattr(self, "job", None), "plus_first_preview", None)
+        if saved_first == (path, self.canvas.document_epoch) and self.work_key is None:
+            # Restore the first sheet with its own editable layers, not the
+            # last sheet's canvas under the first sheet's history selection.
+            self.show_history_image(path)
+        elif getattr(self, "_placed", None) != path:
             self.place(path)
         for row in range(self.history.count()):
             if self.history.item(row).data(Qt.UserRole) == path:
