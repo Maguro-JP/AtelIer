@@ -2802,7 +2802,8 @@ class Studio:
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,
                 "keep_ink":numbers.get("keep_ink",True),"trace_replay":True,"plus_follow_ink":numbers.get("follow_ink",False),
-                "plus_local_repair":bool(numbers.get("repair_bounds"))}
+                "plus_local_repair":bool(numbers.get("repair_bounds")),
+                "plus_recovery_source":str(keep/"01-生成した下敷き.png")}
             on_preview(im)
 
         def stop():
@@ -2892,13 +2893,13 @@ class Studio:
         self.last_passed = bool(checked and not left and got.get("complete"))
         self.last_left = list(left)
         self.last_asked = got.get("asked")   # 窓が「どこで止めたか・直し方」を出す
-        if self.last_asked:
+        if self.last_asked and (got["image"] is None or getattr(self, "phase_ask", None) is not None):
             phase = self.last_asked.get("phase") or "描画"
-            say(f"「{phase}」で修正を待っています。絵は未完成です。"
+            say(f"「{phase}」で作業を保留しました。絵は未完成です。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         elif self.last_passed:
             say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
-        else:
+        elif not self.last_asked:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         if not self.last_passed:
@@ -3059,6 +3060,28 @@ class Studio:
         path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}.png"
         info = PngImagePlugin.PngInfo()
         info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False, default=str))
+        if meta.get("drawing_route") == "plus":
+            # Same second and fixed seed must not replace a previously drawn PNG.
+            # Encode before claiming the filename, then never open an existing one.
+            from io import BytesIO
+            encoded = BytesIO()
+            image.save(encoded, format="PNG", pnginfo=info)
+            content = encoded.getbuffer()
+            stem = path.stem
+            for i in range(1, 10001):
+                candidate = path if i == 1 else path.with_name(f"{stem}-{i}.png")
+                try:
+                    f = candidate.open("xb")
+                except FileExistsError:
+                    continue
+                try:
+                    with f:
+                        f.write(content)
+                except BaseException:
+                    candidate.unlink(missing_ok=True)
+                    raise
+                return candidate
+            raise OSError("同じ名前の Plus 保存が多すぎます。既存のPNGは変更していません")
         image.save(path, pnginfo=info)
         return path
 

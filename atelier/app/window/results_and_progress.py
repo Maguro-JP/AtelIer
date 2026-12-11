@@ -272,7 +272,8 @@ class ResultsAndProgressMixin:
         live_pro_color = direct and not plus and (tag or {}).get("phase") == "下塗り"
         try:
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
-                          exact_color=live_pro_color or (plus and kind == "塗り"))
+                          exact_color=live_pro_color or (plus and kind == "塗り"),
+                          retain_lineart=direct and not plus and (kind == "清書" or live_pro_color))
         except (OSError, ValueError) as e:
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
@@ -386,7 +387,7 @@ class ResultsAndProgressMixin:
         return write
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
-                 exact_color: bool = False):
+                 exact_color: bool = False, retain_lineart: bool = False):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -396,6 +397,7 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         if not canvas.layers:
             canvas.new_canvas(*img.size)
+        selection = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
         live = self._pro_live()
         self._pro_layers = live
         src = self._pro_src = getattr(self, "_pro_src", None) or {}
@@ -422,6 +424,8 @@ class ResultsAndProgressMixin:
         if layer is None:
             earlier = pro.KINDS[:pro.KINDS.index(kind)]
             for name, value in pro.FADE.get(kind, {}).items():
+                if retain_lineart and name == "線画":
+                    continue  # New G-pen marks cover only the areas being drawn.
                 previous = 1.0
                 for stage in earlier:
                     if stage in live:
@@ -429,6 +433,8 @@ class ResultsAndProgressMixin:
                 if name in live and live[name].opacity == previous:
                     live[name].opacity = value
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
+                if retain_lineart and name == "線画":
+                    continue  # The partial cleanup does not own all accepted ink.
                 if name in live:
                     live[name].visible = False
             layer = Layer(kind, blank(*size))
@@ -451,7 +457,8 @@ class ResultsAndProgressMixin:
             layer.visible = was
             content = pro.paint_layer(fitted, below, exact=exact_color)
         self._set_layer_image(layer, content)
-        canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
+        active = next((i for i, x in enumerate(canvas.layers) if x is selection), None)
+        canvas.current = active if active is not None else next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
             canvas.rebuild()
             if hasattr(self, "_refresh_layers"):
@@ -486,6 +493,7 @@ class ResultsAndProgressMixin:
         with Image.open(path) as f:
             final = f.convert("RGB")
         canvas = self.canvas
+        selection = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
         src = dict(getattr(self, "_pro_src", None) or {})
         direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False)
                       and (not replace or final.size == canvas.size_px()))
@@ -503,7 +511,9 @@ class ResultsAndProgressMixin:
             paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*size, QColor("white")))
             if resized:
                 paper.image = blank(*size, QColor("white"))
-            stack = [paper] + [live[k] for k in pro.KINDS if k in live]
+            order = [live[k] for k in pro.KINDS if k in live]
+            kept = [layer for layer in canvas.layers if any(layer is stage for stage in order)]
+            stack = [paper] + kept + [stage for stage in order if not any(stage is layer for layer in kept)]
             if resized:   # 線は元の工程の絵から、新しい大きさで作り直す（縮めた線を引き伸ばさない）
                 for k in pro.LINE_KINDS:
                     if k in live and k in src:
@@ -541,7 +551,7 @@ class ResultsAndProgressMixin:
             paint.visible = shown if stopped else True
         self._pro_layers = live
         top = max(i for i, x in enumerate(canvas.layers) if any(x is v for v in live.values()))
-        canvas.current = top
+        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selection), top)
         kind = next((k for k, v in live.items() if v is canvas.layers[top]), None)
         if note and kind is not None:
             canvas.layers[top].name = kind + note   # 検品を通っていない絵は、見えている一番上のレイヤーの名前で見分ける
@@ -787,9 +797,13 @@ class ResultsAndProgressMixin:
             player.finish()
             self.statusBar().showMessage("筆の表示を止めました", 4000)
             return
+        worker = getattr(self, "_worker", None)
         t0 = time.time()
         if not self._halt("止めました"):
             return
+        source = self._plus_stopped_source(worker)
+        if source is not None:
+            self.say(f"Plusを中断しました。生成した下敷きは完成PNGとは別に残っています: {source}")
         if getattr(self, "_adopting", None):   # 採用した案を仕上げている途中で止めた。小さい案は履歴に残っている
             self._adopting = None
             self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
@@ -814,6 +828,24 @@ class ResultsAndProgressMixin:
         self.hide_progress_if_idle()
         self.last_stop_ui = time.time() - t0
         self.statusBar().showMessage(f"止めました（{self.last_stop_ui:.2f} 秒）", 4000)
+
+    @staticmethod
+    def _plus_stopped_source(worker):
+        from pathlib import Path
+
+        saved = getattr(worker, "plus_recovery_source", None)
+        directory = getattr(getattr(worker, "studio", None), "out", None)
+        if saved is None or directory is None:
+            return None
+        try:
+            path = Path(saved).resolve()
+            root = (Path(directory) / ".stages").resolve()
+            if ((path.parent.parent == root) and path.name == "01-生成した下敷き.png"
+                    and path.is_file() and path.stat().st_size > 0):
+                return path
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
 
     def _halt(self, end: str = "止めました") -> bool:
         """裏で動いている 1 回分を止めて、画面をすぐ待機に戻す（stop の 1〜3）。知らせは呼び手が出す。

@@ -3000,7 +3000,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         moved.update(saved.get("moved") or ())
         st.clear()
         st.update(saved["st"])
-        if saved.get("asked") and answer is not None:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
+        row = plan.current()
+        skip_legacy_construction = (
+            prefer_quality and ink_first and row is not None and row["phase"] in (1, 2)
+        )
+        if skip_legacy_construction:
+            # Keep saved picture/layers/history. Only retire the old unstarted
+            # construction work, since new Pro draws directly from its guide.
+            accepted = st.get("layers") or {}
+            if any(isinstance(accepted.get(name), Image.Image) for name in ("線画", "清書", "塗り", "下塗り", "仕上げ")):
+                raise pausekeep.Paused("描いた線や色が残っているため、上書きせず途中保存を残しました", pause_key)
+            base = (st.get("base") or {}).get("image")
+            if not isinstance(base, Image.Image):
+                raise pausekeep.Paused("元絵が無いため、描き直さず途中保存を残しました", pause_key)
+            st["ink_first"] = True
+            plan.steps[plan.pos:] = [row for row in plan.steps[plan.pos:] if row["phase"] not in (1, 2)]
+            next_row = plan.current()
+            if next_row is None or (next_row["phase"], next_row["kind"]) != (3, "draw"):
+                raise pausekeep.Paused("線画から続ける工程が無いため、途中保存を残しました", pause_key)
+        if saved.get("asked") and answer is not None and not skip_legacy_construction:   # 止めて聞いた工程に、窓で選んだ答えを渡す（一度だけ）
             given = [answer]
             ask = lambda *_a: given.pop() if given else None   # noqa: E731
         j, nn = plan.number()
@@ -4864,7 +4882,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     why = s.get("why", "")
                     flaws = list(s.get("flaws", []))
                     choices = ["赤ペンで囲んで直す", "言葉を足して直す", "構図から描き直す", "このまま進む"]
-                    say(f"「{names[i]}」で崩れが残りました（{why}）: " + "、".join(flaws[:4]) + "。直し方を選んでください: " + "、".join(choices))
+                    reason = f"「{names[i]}」で崩れが残りました（{why}）: " + "、".join(flaws[:4])
+                    if ask is not None:
+                        say(reason + "。直し方を選んでください: " + "、".join(choices))
                     ans = ask(i, names[i], flaws, choices) if ask is not None else None
                     akind = ans[0] if isinstance(ans, (tuple, list)) else ans
                     s["answer"] = akind
@@ -4914,7 +4934,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if pause_key:   # 窓のボタンで選んだ答えを持って、この聞く工程から続けられるように残す
                             s["status"] = "todo"
                             entry_step = dict(st)
-                            keep_pause(f"「{names[i]}」で崩れが残って止まり、直し方を待っています", {"asked": asked})
+                            keep_pause(f"「{names[i]}」で崩れが残ったため保留", {"asked": asked})
                             asked["key"] = pause_key
                         break
             except Exception as e:   # noqa: BLE001  止めて捨てずに、この工程に入ったときの計画と土台を残す
@@ -5050,7 +5070,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
         asked["step"] = plan.number()[0]
         entry_step = dict(st)
-        keep_pause("最終検品で崩れが残り、再試行を選べます", {"asked": asked})
+        keep_pause("最終検品で崩れが残ったため保留", {"asked": asked})
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
