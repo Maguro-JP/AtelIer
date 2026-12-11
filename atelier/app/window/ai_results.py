@@ -76,6 +76,8 @@ class AiResultsMixin:
                 self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
+        if preview:
+            self._report_unfinished_pro_export(routed, studio)
         if not interim:
             self.batch_items.append(self.activity.add(path, prompt))
         if first and not interim and not self.pin_action.isChecked():
@@ -106,6 +108,25 @@ class AiResultsMixin:
         # 裏の糸で埋める（PNG を書き直すので 1 枚 0.1 秒ほどかかる。別名に書いてから替えるので、読む側は壊れた絵を見ない）
         from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
+
+    def _report_unfinished_pro_export(self, snapshot, studio):
+        import json
+        try:
+            root = Path(studio.out).resolve()
+            stage = snapshot.parent.resolve()
+            if stage.parent != (root / ".stages").resolve():
+                return
+            report = json.loads((stage / "review-preview.export").read_text(encoding="utf-8"))
+            name = report.get("name", "")
+            if isinstance(name, str) and name and Path(name).name == name:
+                saved = root / "未完成" / name
+                if saved.suffix == ".png" and saved.is_file():
+                    self.say(f"未完成PNGを保存しました: {saved}")
+                    return
+            if "error" in report:
+                self.say("未完成PNGを描いた絵のフォルダーに保存できませんでした。途中記録は残しています。")
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
 
     def choose_way(self, value: str):
         """描き方の欄を値で選ぶ（並びの番号に頼らない）"""
