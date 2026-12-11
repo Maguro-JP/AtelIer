@@ -333,9 +333,6 @@ class AiDrawingMixin:
         self._apply_avoid()
         self.job_studio = self._fix_studio() if mode == 2 else self.studio
         self._pro_reset()   # Pro モードの工程のレイヤーの覚えを空にする（回ごとに新しく足す）
-        if not hasattr(self, "_phase_ask"):
-            self._phase_ask = PhaseAsk(self)
-        self.job_studio.phase_confirm = self._phase_ask if self.settings.get("phase_confirm") else None
         self.before_heavy(self.job_studio.painter)
         self.thread = QThread()
         size = self.size_pick.currentData()
@@ -345,6 +342,9 @@ class AiDrawingMixin:
                        style=self.ai_panel.style_tags(), regions=regions, reference=self.ai_panel.reference(),
                        ref_scale=self.ai_panel.ref_scale.value() / 100, meta=meta,
                        size=size)
+        self.job.phase_document_epoch = self.canvas.document_epoch
+        if self.job_studio.way == "phases" and self.settings.get("phase_confirm"):
+            self.job.phase_confirm = PhaseAsk(self, self.job)
         self._worker = self.job
         self.job.moveToThread(self.thread)
         self.thread.started.connect(self.job.run)

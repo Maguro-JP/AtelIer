@@ -7,7 +7,7 @@ from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QMessageBox
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.jobs import Bridge
-from atelier.app.window.jobs import Job
+from atelier.app.window.jobs import Job, PhaseAsk
 from atelier.app.window.process_check import crashed_before
 from pathlib import Path
 import os
@@ -476,6 +476,9 @@ class FilesMixin:
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,
                        resume=True, phase_resume=k if kind == "phases" else None)
+        self.job.phase_document_epoch = self.canvas.document_epoch
+        if kind == "phases" and self.settings.get("phase_confirm"):
+            self.job.phase_confirm = PhaseAsk(self, self.job)
         self._worker = self.job
         self.job.moveToThread(self.thread)
         self.thread.started.connect(self.job.run)
