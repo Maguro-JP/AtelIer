@@ -149,6 +149,7 @@ class ProToolLayersTest(unittest.TestCase):
         w = self.w
         w._pro_put(SEQ[0][1], "ラフ画")
         layer = self.layer("ラフ画")
+        w.canvas.select(next(i for i, other in enumerate(w.canvas.layers) if other is layer))
         row = w.layer_panel.list.currentItem()
         row.setCheckState(Qt.Unchecked)
         self.assertFalse(layer.visible)
@@ -385,7 +386,8 @@ class ProRunReachesLayersTest(_run_base()):
         names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
         self.assertEqual(names, list(want))
         if self.studio.last_passed is False:
-            self.assertIn("検品を通っていない", w.canvas.layers[w.canvas.current].name)
+            results = [layer for layer in w.canvas.layers if layer.name.split("（")[0] in pro.KINDS]
+            self.assertIn("検品を通っていない", results[-1].name)
 
 
 class ToolStyleTest(unittest.TestCase):
