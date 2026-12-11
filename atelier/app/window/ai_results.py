@@ -816,10 +816,17 @@ class AiResultsMixin:
         n = len(metas)
         result = "保存しました" if n == 1 else f"{n} 枚保存しました"
         notes = []
+        recovered = False
         if defects:
             result += "（崩れあり）"
             notes.append("残った崩れ: " + "、".join(defects[:5]))
-            notes.append("崩れが確認された絵は作品には追加していません。履歴から開けます")
+            defective = {p for p, row in zip(self.batch, reviews) if row["defects"]}
+            saved = defective & {row["path"] for row in self.library.unfinished()}
+            recovered = bool(saved)
+            if saved:
+                notes.append(f"{len(saved)} 枚をライブラリーの「未完成」に登録しました。作品には追加していません")
+            if saved != defective:
+                notes.append("ライブラリーの「未完成」に登録できなかった絵は、履歴から確認できます")
         else:
             result += "（品質は未確認）"
         if unknown:
@@ -831,7 +838,8 @@ class AiResultsMixin:
         detail = "。".join(notes)
         self.activity.end(result, None, record=False)
         self.say(result + ("。" + detail if detail else ""))
-        self.notify(result, "error" if defects else "info", detail)
+        self.notify(result, "error" if defects else "info", detail,
+                    on_click=self.library_panel.show_unfinished if recovered else None)
         self._end(result)
         return True
 

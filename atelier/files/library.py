@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import os
+import logging
 import shutil
+import sqlite3
 import time
 import uuid
 from collections import Counter
@@ -52,6 +54,15 @@ def _normalize(rows) -> list[dict]:
                 row[key] = ""
         out.append(row)
     return out
+
+
+def plus_defects(meta) -> list[str]:
+    review = meta.get("plus_review")
+    notes = review.get("defects") if isinstance(review, dict) else None
+    if (meta.get("drawing_route") == "plus" and meta.get("passed") is False
+            and isinstance(notes, list)):
+        return [note.strip() for note in notes if isinstance(note, str) and note.strip()]
+    return []
 
 
 def _under(path: str, root: Path) -> bool:
@@ -111,6 +122,7 @@ class Library:
         from atelier.files.paths import HOME
         self.root = Path(root) if root else HOME / "library"
         self.index = self.root / "index.json"
+        self.unfinished_index = self.root / "plus-unfinished.sqlite3"
         self.items: list[dict] = []
         self.load()
 
@@ -188,22 +200,74 @@ class Library:
         if not meta:
             from atelier.ai.finishers import sidecar
             meta = sidecar(path)   # PNG に埋めた頼み。前の版の絵は隣の .json
-        # A saved PNG and a completed artwork are different. Plus can keep
-        # a rejected result for recovery without teaching the Library from it.
-        review = meta.get("plus_review")
-        defects = review.get("defects") if isinstance(review, dict) else None
-        if (meta.get("drawing_route") == "plus" and meta.get("passed") is False
-                and isinstance(defects, list) and any(isinstance(note, str) and note.strip() for note in defects)):
-            return {}
         from atelier.files.redpen_clean import is_redpen_result
-        if meta.get("mode") == "直す" or is_redpen_result(path):
-            return {}   # 赤ペンの直しだけの絵は作品にしない（レイヤーにだけ置く）
+        if meta.get("mode") == "直す" or (meta.get("drawing_route") == "plus" and meta.get("interim") is True):
+            return {}
+        defects = plus_defects(meta)
+        if defects:
+            try:
+                return self._add_unfinished(path, defects)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                logging.getLogger(__name__).warning("未完成の一覧に登録できません: %s", exc)
+                return {}   # PNG and legacy artwork index remain untouched.
+        if is_redpen_result(path):
+            return {}   # 赤ペンの直しはレイヤーにだけ置く
         item = {"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(path), "added": time.strftime("%Y-%m-%d %H:%M"),
                 "text": meta.get("text", ""), "prompt": meta.get("prompt", ""), "style": meta.get("style_name", ""),
                 "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "tags": [], "note": "", "seen": True}
         self.items.insert(0, item)
         self.save()
         return item
+
+    @staticmethod
+    def _unfinished_row(row):
+        row_id, path, added, note = row
+        return {"id": row_id, "kind": "unfinished", "path": path, "added": added,
+                "note": note, "text": "", "tags": [], "rating": NONE}
+
+    def unfinished(self, *, strict=False):
+        """Read the distinct local store, never creating or repairing files on read."""
+        from contextlib import closing
+
+        try:
+            if not self.unfinished_index.is_symlink() and not self.unfinished_index.exists():
+                return []
+            uri = self.unfinished_index.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=.4)) as db:
+                rows = db.execute("SELECT id, path, added, note FROM pending ORDER BY seq DESC").fetchall()
+            return [self._unfinished_row(row) for row in rows]
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if strict:
+                raise OSError("未完成一覧を読み込めません") from exc
+            return []
+
+    def _add_unfinished(self, path, defects):
+        from contextlib import closing
+
+        target = Path(path)
+        if not target.is_file():
+            return {}
+        key = os.path.normcase(os.path.abspath(target))
+        self.root.mkdir(parents=True, exist_ok=True)
+        if self.unfinished_index.is_symlink():
+            raise OSError("未完成索引のリンクを変更しません")
+        # SQLite serializes inserts across processes. Separate PNGs do not
+        # compete to replace a whole list. A retried path keeps its same ID.
+        with closing(sqlite3.connect(self.unfinished_index, timeout=.4)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""CREATE TABLE IF NOT EXISTS pending (
+                seq INTEGER PRIMARY KEY,
+                path_key TEXT NOT NULL UNIQUE,
+                id TEXT NOT NULL,
+                path TEXT NOT NULL,
+                added TEXT NOT NULL,
+                note TEXT NOT NULL)""")
+            db.execute("""INSERT OR IGNORE INTO pending(path_key, id, path, added, note)
+                VALUES(?, ?, ?, ?, ?)""",
+                (key, uuid.uuid4().hex[:12], str(target), time.strftime("%Y-%m-%d %H:%M"),
+                 "残った崩れ: " + "、".join(defects[:5])))
+            row = db.execute("SELECT id, path, added, note FROM pending WHERE path_key = ?", (key,)).fetchone()
+        return self._unfinished_row(row)
 
     def add_doc(self, src: str, note: str = "", tags: list[str] | None = None) -> dict:
         """資料を足す。元のファイルが消えても困らないよう、ライブラリーの置き場に写しを取る"""
