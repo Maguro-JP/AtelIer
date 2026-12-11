@@ -1009,9 +1009,10 @@ class Player:
         class _Touch(QObject):   # 見せている途中にキャンバスを触ったら、すぐ最後の絵にする（邪魔しない）
             def eventFilter(s, obj, e):
                 from PySide6.QtCore import QEvent
-                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active() and self._paint_into is None:
+                if e.type() in (QEvent.MouseButtonPress, QEvent.TabletPress, QEvent.Wheel, QEvent.KeyPress) and self.active() and self._paint_into is None and self._skip_on_input:
                     self.finish()
                 return False
+        self._skip_on_input = True
         self._touch = _Touch()
         canvas.installEventFilter(self._touch)
         canvas.viewport().installEventFilter(self._touch)
@@ -1047,7 +1048,8 @@ class Player:
         return self.shown
 
     def show(self, before: Image.Image | None, after: Image.Image, keep: bool = False, max_seconds: float | None = None,
-             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None, paint_into=None):
+             tool: str | None = None, mark=None, *, ordered: bool = False, replay=None, paint_into=None,
+             skip_on_input: bool = True):
         """前の絵から次の絵への筆の運びを見せる。keep=False は絵を先にレイヤーへ置いた場合で、見せ終えたら重ね絵を外す。
         keep=True は途中の絵で、最後に重ね絵として残す。max_seconds は前の互換のために受けるだけで、縮めない。
         tool は Pro モードの工程の画材（印の tool）で、筆の名前・太さ・入り抜き・往復・筆先の形を画材に合わせる（運びは同じ）。
@@ -1059,13 +1061,15 @@ class Player:
                 # 描き上がった工程の絵がその後ろに溜まり、画面の筆が今描いている工程から大きく遅れた。
                 # 途中の絵の運びはそこで打ち切り、描き上がった絵の運びを先に見せる。
                 # 画材と印も渡す（渡さないと、打ち切って始めた工程の絵だけ既定の筆になり、縮小図にも出なかった）
+                self._skip_on_input = skip_on_input
                 self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
                 self._start(self.final, after, keep)
                 return
             # 届いた順に全部並べる（出発点は 1 つ前の絵）。前は最新の 1 枚だけを残し、
             # 見せている間に進んだ工程の絵が飛ばされた
-            self._pending.append((after, keep, tool, mark, replay, paint_into))
+            self._pending.append((after, keep, tool, mark, replay, paint_into, skip_on_input))
             return
+        self._skip_on_input = skip_on_input
         self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = tool, mark, replay, paint_into
         self._start(before, after, keep)
 
@@ -1475,7 +1479,7 @@ class Player:
         """今の絵を確定し、次の絵が届いていればそこへ続ける。"""
         if self._pending:
             self._drawn()
-            after, keep, self._start_tool, self._start_mark, self._start_replay, self._start_paint_into = self._pending.popleft()
+            after, keep, self._start_tool, self._start_mark, self._start_replay, self._start_paint_into, self._skip_on_input = self._pending.popleft()
             self._start(self.final, after, keep)
         else:
             self.finish()
