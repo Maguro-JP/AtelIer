@@ -1146,10 +1146,16 @@ class Player:
                 else:
                     self._paint_into(frame)
                 self._tip(tip)
+                presented = getattr(self._replay, "plus_presented", None)
+                if presented is not None:
+                    presented(frame)
             except StopIteration:
+                self._plus_terminal("exhausted")
                 self._advance()
             except Exception as e:  # noqa: BLE001  置いた絵は残す
-                self._fail(f"{type(e).__name__}: {e}")
+                reason = f"{type(e).__name__}: {e}"
+                if not self._plus_terminal(reason):
+                    self._fail(reason)
                 self._advance()
             return
         if self.t < 0:
@@ -1489,8 +1495,16 @@ class Player:
         レイヤーの欄に先に出ない（置く処理の途中で画面の更新が走っても覆いが効く）"""
         self._overlay(im)
 
+    def _plus_terminal(self, reason):
+        ended = getattr(self._replay, "plus_finish", None)
+        if ended is not None:
+            ended(reason)
+            return True
+        return False
+
     def finish(self):
         """今の移りを最後まで飛ばす。keep でなければ重ね絵を外し、置いてある絵（AI の絵そのもの）を見せる"""
+        self._plus_terminal("筆の表示が中断されました")
         # 飛ばすとき（キャンバスを触った・レイヤーを消した）は、続きの筆も見せない。ただし行き着く形は、待っていた最後の絵の形にする。
         # 途中の絵（keep）を見せている間に、出来た絵（置いてあって keep でない）が待ちに入っていると、待ちを捨てるだけでは
         # 途中の絵の重ね絵が出来た絵の上に残り、描くのが途中で止まったように見えた

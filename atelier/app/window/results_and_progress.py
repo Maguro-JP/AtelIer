@@ -264,7 +264,11 @@ class ResultsAndProgressMixin:
                 ownership = lambda: signature(installed_layer)
                 installed = ownership()
             else:
-                self.show_phase_work(img, img.info[PHASE_TAG])
+                tag = img.info[PHASE_TAG]
+                if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り"):
+                    drawn.plus_receipt = {}
+                    tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
+                self.show_phase_work(img, tag)
         except Exception as e:  # noqa: BLE001
             failed(f"{type(e).__name__}: {e}")
             return
@@ -284,7 +288,7 @@ class ResultsAndProgressMixin:
                 release()
         wait_until_drawn()
 
-    def _before_mandatory_pro_install(self):
+    def _before_mandatory_pro_install(self, *, clear_overlay=True):
         canvas = self.canvas
         from PySide6.QtGui import QImage
         layers = [(l, QImage(l.image), l.path, l.visible, l.opacity) for l in canvas.layers]
@@ -306,7 +310,8 @@ class ResultsAndProgressMixin:
                 stack[:] = snapshot
             for key, val in prior.items():
                 setattr(self, key, val)
-            canvas.show_overlay(None)
+            if clear_overlay:
+                canvas.show_overlay(None)
             canvas.rebuild()
             self._refresh_layers()
             canvas.history_changed.emit()
@@ -348,6 +353,8 @@ class ResultsAndProgressMixin:
             self.work_save()
             job.plus_first_preview = (batch[0], canvas.document_epoch)
             self.work_key = None
+        if tag.get("_plus_receipt") is not None:
+            return self._show_guarded_plus_stage(img, tag, kind, live)
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
         existing = kind in live
@@ -462,6 +469,132 @@ class ResultsAndProgressMixin:
                 raise
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
+
+    def _show_guarded_plus_stage(self, image, tag, kind, live):
+        """Reveal to an overlay first; commit only positively presented pixels."""
+        from PIL import Image, ImageChops
+        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.canvas import Layer
+        from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
+
+        canvas = self.canvas
+        player = self._player()
+        receipt = tag["_plus_receipt"]
+        job = tag["_plus_job"]
+        if player.active():
+            receipt["reason"] = "前の筆の工程がまだ終わっていません"
+            return
+        epoch = canvas.document_epoch
+        job_epoch = getattr(job, "phase_document_epoch", epoch)
+        if job_epoch is not None and job_epoch != epoch:
+            receipt["reason"] = "作業中の作品が切り替わりました"
+            return
+        # The target composite is a hypothetical stage, not an edit to
+        # the live document. Restore membership and history, not just pixels.
+        rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
+        tool = pro.tool_of(tag)
+
+        def install():
+            self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
+                          exact_color=kind == "塗り")
+
+        player.placing = True
+        try:
+            install()
+            after = qimage_to_pil(canvas.flatten()).convert("RGB")
+        finally:
+            try:
+                rollback()
+            finally:
+                player.placing = False
+        before = qimage_to_pil(canvas.flatten()).convert("RGB")
+
+        def stamp():
+            return (canvas.current,
+                    tuple((id(item), item.image.cacheKey(), item.visible, item.opacity, item.locked,
+                           item.name, item.path) for item in canvas.layers),
+                    tuple(tuple(map(id, stack)) for stack in (canvas.undo_stack, canvas.redo_stack)))
+
+        expected = stamp()
+
+        def owned():
+            return (job is self._worker and self.thread is not None and canvas.document_epoch == epoch
+                    and canvas.buffer is None and stamp() == expected)
+
+        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair"))) if kind == "塗り"
+                  else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
+        outer = self
+        run_frame = replay.frame
+        class Guard:
+            paper = replay.paper
+            visual_rate = 1
+            last_frame = None
+            terminal = False
+
+            def frame(self):
+                if not owned():
+                    raise RuntimeError("作品かレイヤーが変更されました")
+                return run_frame()
+
+            def plus_presented(self, frame):
+                # The frame just offered to the overlay is a new QImage.
+                # Convert it only once at the terminal commit.
+                self.last_frame = frame
+
+            def plus_finish(self, why):
+                if self.terminal:
+                    return
+                self.terminal = True
+                receipt["reason"] = why
+                if not owned():
+                    receipt["reason"] = "作品かレイヤーが変更されました"
+                    return
+                player.placing = True
+                try:
+                    shown = before if self.last_frame is None else qimage_to_pil(self.last_frame).convert("RGB")
+                    if (why == "exhausted" and not replay.remaining.getbbox()
+                            and shown.tobytes() == after.tobytes()):
+                        undo_install, _ = outer._before_mandatory_pro_install(clear_overlay=False)
+                        try:
+                            install()
+                            if qimage_to_pil(canvas.flatten()).convert("RGB").tobytes() != shown.tobytes():
+                                raise ValueError("表示と確定の画素が異なります")
+                            outer._pro_tool = tool
+                            canvas.rebuild()
+                        except Exception:
+                            undo_install()
+                            raise
+                        receipt["accepted"] = True
+                        # Never record the pending full target or an aborted
+                        # frame as a successful drawing stage.
+                        outer.recorder.add_presented(shown)
+                        return
+                    if why == "exhausted":
+                        receipt["reason"] = "筆で描いた画素から工程の完了を確認できません"
+                    # Persist the actual last presented frame independently of
+                    # the guide/target. Preserve the user's prior layers.
+                    fields = ImageChops.difference(before, shown).split()
+                    mask = ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2])
+                    if mask.getbbox():
+                        mask = mask.point(lambda p: 255 if p else 0)
+                        partial = shown.convert("RGBA")
+                        partial.putalpha(mask)
+                        canvas.snapshot_all()
+                        canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
+                        canvas.rebuild()
+                        receipt["partial"] = shown.copy()
+                except Exception as error:
+                    receipt["reason"] = f"表示途中を確定できません（{error}）"
+                finally:
+                    player.placing = False
+        guard = Guard()
+        replay.frame = guard.frame
+        replay.plus_presented = guard.plus_presented
+        replay.plus_finish = guard.plus_finish
+        player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False)
+        if player.active() and self.activity.started is not None:
+            self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
 
     def _stroke_layer_writer(self, layer):
         """筆の透明なインクを工程のレイヤーに重ねる。再生開始時の下地を一度だけ控える。"""

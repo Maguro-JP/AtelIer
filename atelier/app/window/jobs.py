@@ -128,6 +128,12 @@ class Job(QObject):
             if drawn.error:
                 from atelier.files.pause_keep import PhaseInstallFailed
                 raise PhaseInstallFailed(drawn.error)
+            if tag.get("plus_trace") and layer in ("線画", "清書", "塗り"):
+                from atelier.ai.plus_pipeline import PlusReplayIncomplete
+                receipt = getattr(drawn, "plus_receipt", {})
+                if not receipt.get("accepted"):
+                    raise PlusReplayIncomplete(layer, receipt.get("reason") or "筆の完了を確認できません",
+                                               receipt.get("partial"))
             return
         if PHASE_TAG in info or BASE_TAG in info:
             # 工程の絵は間引かない（間引くと描けた工程が窓に出なかった）。土台の絵も 1 枚だけなのでそのまま渡す
@@ -231,6 +237,7 @@ class Job(QObject):
         前は 1 枚の例外が外へ抜けて、まだ描いていない枚まで全部取り消された"""
         from atelier.app import debug_log as debuglog
         from atelier.ai.engine import Stopped, explain
+        from atelier.ai.plus_pipeline import PlusReplayIncomplete
         self.drawn, self.reasons = 0, []
         many = len(self.seeds) > 1
         for i, seed in enumerate(self.seeds, 1):
@@ -239,7 +246,7 @@ class Job(QObject):
             try:
                 self._draw_one(seed)
                 self.drawn += 1
-            except Stopped:
+            except (Stopped, PlusReplayIncomplete):
                 raise
             except Exception as e:   # noqa: BLE001  1 枚だけの失敗で、ほかの枚を取り消さない
                 from atelier.files import pause_keep as pausekeep
