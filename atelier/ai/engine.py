@@ -3099,8 +3099,27 @@ class Studio:
         path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}.png"
         info = PngImagePlugin.PngInfo()
         info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False, default=str))
-        image.save(path, pnginfo=info)
-        return path
+        # New drawings must be independent even with the same seed and clock
+        # tick, including across parallel windows/processes. Encode before
+        # claiming the path, and never open an earlier drawing for writing.
+        from io import BytesIO
+        encoded = BytesIO()
+        image.save(encoded, format="PNG", pnginfo=info)
+        with encoded.getbuffer() as png:
+            for n in range(1, 10001):
+                target = path if n == 1 else path.with_name(f"{path.stem}-{n}.png")
+                try:
+                    destination = target.open("xb")
+                except FileExistsError:
+                    continue
+                try:
+                    with destination:
+                        destination.write(png)
+                except BaseException:
+                    target.unlink(missing_ok=True)
+                    raise
+                return target
+        raise FileExistsError(f"絵を保存する新しい名前が見つかりません: {path}")
 
     def _fix_once(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale):
         """1 回直して、縁に出た継ぎ目だけを元に戻し、残る所を細く描き直す"""
