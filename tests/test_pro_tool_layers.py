@@ -346,9 +346,9 @@ class ProRunReachesLayersTest(_run_base()):
         tags = []
         real = ResultsAndProgress.show_phase_work
 
-        def spy(win, img, tag):
+        def spy(win, img, tag, **kwargs):
             tags.append(dict(tag))
-            return real(win, img, tag)
+            return real(win, img, tag, **kwargs)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}),
                    mock.patch.object(ResultsAndProgress, "show_phase_work", spy)]
