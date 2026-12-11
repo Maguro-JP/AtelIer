@@ -587,7 +587,7 @@ class ResultsAndProgressMixin:
         elif not (replace and self._merge_pro_undo()):
             canvas.snapshot_all(whole=replace)
         if replace:
-            player.add("描き終わりの用意", lambda: self._pro_replace(live, final.size))
+            player.add("描き終わりの用意", lambda: self._pro_replace(live))
         if "塗り" in live or any(k == "塗り" for k, _p in getattr(player, "items", [])) or not pro.is_line_picture(final):
             tool = (getattr(self, "_pro_tools", None) or {}).get("塗り", "brush")
             player.add("塗り", lambda: self._pro_prepare(final, "塗り", tool, live))
@@ -631,8 +631,6 @@ class ResultsAndProgressMixin:
             settled = layer.image.copy()
             layer.image = prior_ink.get(kind) or blank(*size)
         canvas.rebuild()
-        if resized:
-            canvas.fit()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
         if direct and kind in pro.KINDS:

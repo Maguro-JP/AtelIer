@@ -1042,13 +1042,118 @@ class ReportedFailuresWindowTest(unittest.TestCase):
             w.ask_phase(2, "線画", _painted(), {"decides": "", "found": []})
         self.assertEqual([], icons)
 
-    def test_bigger_final_resizes_the_canvas_without_model_pixels(self):
-        """描き終わりの絵が大きい（高画質）ときは、キャンバスをその大きさにする。重ね絵は出さず、準備のコマでストロークを進めない"""
+    def test_bigger_final_keeps_the_canvas_and_changes_layers_only_by_tools(self):
+        """描き終わりの絵が大きい（高画質）ときも、道具で描いたレイヤーを引き伸ばさない（引き伸ばすと道具の経路の外で画素が変わる）。
+        キャンバスの大きさはそのままで、描き終わりの絵はその大きさの手本として読み、道具で近づける"""
         final = _painted().resize((WW * 2, WH * 2), Image.NEAREST)
+        sizes = set()
+        orig = self.w.canvas.rebuild
+
+        def rebuild():
+            sizes.update(L.image.size().toTuple() for L in self.w.canvas.layers)
+            orig()
+        self.w.canvas.rebuild = rebuild
         n = self.run_all(final=final)
-        self.assertEqual(tuple(final.size), tuple(self.w.canvas.size_px()))
+        self.assertEqual((WW, WH), tuple(self.w.canvas.size_px()))
+        self.assertEqual({(WW, WH)}, sizes | {L.image.size().toTuple() for L in self.w.canvas.layers}, "レイヤーの大きさを変えた")
+        self.assertEqual(0, n["N9"], n)
         self.assertEqual(0, n["overlays"], n)
         self.assertEqual(0, n["setup_with_strokes"], n)
+
+    def test_stop_before_the_tools_get_a_phase_pastes_no_model_picture(self):
+        """Pro モードの回で、工程の絵が道具にまだ届いていない（_pro_src が空）うちに止めても、模型の絵をレイヤーに貼らない"""
+        import json
+        w = self.w
+        self.begin_run()
+        calls = []
+        w.canvas.add_phase_layers = lambda pairs: calls.append([nm for nm, _ in pairs])
+        p = self.d / "p1.png"
+        _painted().save(p)
+        keep = self.d / "keep-early"
+        keep.mkdir()
+        (keep / "progress.json").write_text(json.dumps({"total": 1, "need": 6, "no": 1, "phase": "ラフ画", "step": "ラフ画",
+                                                         "image": str(p), "names": ["ラフ画"], "images": [str(p)]}), encoding="utf-8")
+        w.studio.last_phase_keep = str(keep)
+        w.job_studio = w.studio
+        n0 = [L.name for L in w.canvas.layers]
+        w.thread = None   # 止めた（_halt のあと）
+        got = w._put_stopped_phases()
+        self.assertIsNotNone(got)
+        self.assertEqual([], calls, "止めたときに工程の絵をレイヤーに貼った")
+        self.assertEqual(n0, [L.name for L in w.canvas.layers])
+
+
+def _thick_arc(w=240, h=240, width=9):
+    im = Image.new("RGB", (w, h), "white")
+    ImageDraw.Draw(im).arc((30, 30, 210, 210), 190, 350, fill=(90, 90, 90), width=width)
+    ImageDraw.Draw(im).line((40, 200, 200, 170), fill=(90, 90, 90), width=width)
+    return im
+
+
+def _core_alpha(c, y, x0, x1, half=1):
+    from atelier.app.window.image_convert import qimage_to_pil_rgba
+    a = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))[..., 3].astype(np.float64)
+    return a[y - half:y + half + 1, x0:x1]
+
+
+class ThirdRoundTest(unittest.TestCase):
+    """2 回目の確かめで落ちた所を、1 つずつ再現する試験"""
+
+    def test_thick_line_is_drawn_with_long_strokes_along_the_line(self):
+        """道具より太い線は、線に沿って並べた長いストロークで引く。線を横切る往復（短い切れ端と点の山）にしない"""
+        from atelier.paint.line_ops import line_ops
+        from atelier.paint.tool_ops import PENCIL_COLOR
+        ops = line_ops(_thick_arc(), "pencil", color=PENCIL_COLOR)
+        L = np.array([o.length for o in ops])
+        # この大きさでは鉛筆は 1 画素なので、9 画素の線は 4〜5 本を並べて引く（線 2 本で 30 本まで）。往復で塗ると 74 本で、点が半分あった
+        self.assertLessEqual(len(ops), 30, (len(ops), np.round(np.sort(L), 1)))
+        self.assertGreaterEqual(float(np.median(L)), 60.0, np.round(np.sort(L), 1))
+        self.assertEqual(0, int((L == 0).sum()), np.round(np.sort(L), 1))
+
+    def test_pencil_and_colored_pencil_show_the_paper_grain(self):
+        """鉛筆と色鉛筆の線は紙の目でざらつき（同じ太さのペンはざらつかない）。同じ所を 2 回なぞっても、紙の凹は白く残る"""
+        c = make_canvas(400, 120)
+        rows = {"鉛筆": 20, "色鉛筆": 50, "ペン": 80}
+        for nm, y in rows.items():
+            c.draw_stroke([(20, y), (380, y)], color="#303030", size=7, brush=nm)
+        share = {}
+        for nm, y in rows.items():
+            a = _core_alpha(c, y, 60, 340)
+            share[nm] = float((a < 0.8 * a.max()).mean())
+        self.assertGreater(share["鉛筆"], 0.15, share)
+        self.assertGreater(share["色鉛筆"], 0.15, share)
+        self.assertLess(share["ペン"], 0.02, share)
+        y = rows["鉛筆"]
+        before = _core_alpha(c, y, 60, 340)
+        c.draw_stroke([(20, y), (380, y)], color="#303030", size=7, brush="鉛筆")
+        after = _core_alpha(c, y, 60, 340)
+        light = before < 0.8 * before.max()
+        self.assertLess(float(after[light].mean()), float(after[~light].mean()) - 10, "なぞり直すと紙の凹まで埋まった")
+
+    def test_watercolor_is_its_own_brush(self):
+        """頼みで画材に水彩を指定したら、既定の「筆」と違う「水彩の筆」（1 本では透ける）で描く。人もブラシの欄から選べる"""
+        from atelier.paint.brush import PRESETS
+        from atelier.paint.tool_ops import BRUSH_OF
+        self.assertEqual("水彩の筆", BRUSH_OF["watercolor"])
+        self.assertIn("水彩の筆", [b.name for b in PRESETS])
+        c = make_canvas(200, 120)
+        c.draw_stroke([(20, 30), (180, 30)], color="#2050c0", size=20, brush="筆")
+        c.draw_stroke([(20, 90), (180, 90)], color="#2050c0", size=20, brush="水彩の筆")
+        self.assertGreater(_core_alpha(c, 30, 60, 140).max(), 240)
+        self.assertLess(_core_alpha(c, 90, 60, 140).max(), 0.65 * 255)
+
+    def test_fill_job_is_quick_to_make_on_the_ui_thread(self):
+        """塗りの工程の ToolJob を作るのは画面の糸。重い計算（手本をならす・塗る所を決める）は裏の計算に回し、作るのは速い"""
+        from atelier.paint.tool_player import ToolJob
+        big = _painted().resize((1200, 1600), Image.BILINEAR)
+        arr = np.asarray(big).astype(np.int16)
+        arr = np.clip(arr + np.random.default_rng(3).normal(0, 6, arr.shape), 0, 255).astype(np.uint8)
+        c0 = time.thread_time()
+        job = ToolJob(Image.fromarray(arr), "fill", "brush")
+        took = time.thread_time() - c0
+        self.assertLess(took, 0.3, f"ToolJob を作るのに {took:.2f} 秒かかった")
+        self.assertTrue(job.first_ops())   # 裏の計算で用意して、操作を作れる
+        self.assertIsNotNone(job.region)
 
 
 if __name__ == "__main__":

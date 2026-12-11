@@ -35,22 +35,32 @@ class ToolJob:
     sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
 
     def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None):
+        # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
+        # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
+        # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
         self.sample = rgb_on_white(sample)
-        if kind == "fill":
-            # 塗りの手本は、筆で出せない 1〜2 画素のざらつきをならした物（fill_ops.smooth_colors）。近さもこの手本で測る
-            # （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）
-            from atelier.paint.fill_ops import smooth_colors
-            self.raw = self.sample
-            self.sample = smooth_colors(self.sample)
+        self.raw = self.sample
         self.kind, self.tool, self.color = kind, tool, color
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
-        self.region = region_of(self.sample, self.below) if kind == "fill" else None
+        self.region = None
+        self._prepared = kind != "fill"
         # 描くレイヤーに先に描いてある物（同じ工程の描き直し、描き終わりの絵を前の工程のレイヤーにそろえるとき）。
         # あれば、初めから全部を描き直さず、比べて違う所だけを消して描き足す（全部を描き直すと、同じ線や色をもう一度なぞった）
         self.existing = existing if existing is not None and np.asarray(existing)[..., 3].any() else None
 
+    def _prepare(self):
+        """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
+        （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）。裏のスレッドで 1 回だけ行う"""
+        if self._prepared:
+            return
+        from atelier.paint.fill_ops import smooth_colors
+        self.sample = smooth_colors(self.raw)
+        self.region = region_of(self.sample, self.below)
+        self._prepared = True
+
     def first_ops(self, start=(0.0, 0.0)) -> list:
+        self._prepare()
         if self.existing is not None:
             return self.refine(self.existing, 0, start)
         if self.kind == "fill":
@@ -58,11 +68,13 @@ class ToolJob:
         return line_ops(self.sample, self.tool, color=self.color, start=start)
 
     def score(self, layer_rgba: np.ndarray) -> dict:
+        self._prepare()
         if self.kind == "fill":
             return score_colors(composite(self.below, layer_rgba), self.sample, self.region)
         return score_lines(layer_rgba, self.sample)
 
     def refine(self, layer_rgba: np.ndarray, round_no: int, start=(0.0, 0.0)) -> list:
+        self._prepare()
         if self.kind == "fill":
             return refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start)
         return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start)

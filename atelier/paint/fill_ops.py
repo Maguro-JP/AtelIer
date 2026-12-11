@@ -25,6 +25,7 @@ from atelier.paint.tool_ops import order_near, rgb_on_white, stroke_to_op
 
 GRAIN_TOL = 90   # まわり（3×3）の中央値とこれ以内しか違わない画素は、ざらつきとみてならす（目や細い線のような
                  # はっきり違う小さな所は残す。全部をならすと、小さい絵で目や口が消えた）
+SIMILAR = 40    # あとで塗る色の所でも、手本の色がこれ以内の差なら穂先を掛けてよい（なだらかな色の段。私の推測）
 BLEED = 2       # 境目で、あとで塗る色の所へ掛けてよい幅（画素）
 
 
@@ -119,6 +120,16 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
         # 広く掛けてよいことにすると背景の色が人物を塗りつぶしたので、境目の幅だけにする。先に塗った（明るい）色の所へも
         # 1 画素だけは掛けてよい（暗い色の縁が届かず、下の明るい色がレース状の筋で見えた）
         allowed = own | (dilate(own, 1) & inside) | (dilate(own, BLEED) & (gmap > g) & inside)
+        if kind != "erase":
+            # あとで塗る色の所でも、手本の色がこの色と近い所（なだらかな背景の、となりの色の段）は、穂先を掛けてよい。
+            # 掛けた所はあとの色が上から塗る。段の境で穂先を細くしたり切ったりすると、段と段の間にレース状の筋と
+            # 塗り残しが残り、背景がしみのように見えた。遠い色（人物の脚・服）の所へは今までどおり掛けない
+            pts = np.vstack([op.points for op in mine])
+            pad = int(np.ceil(max(op.size for op in mine) / 2.0 + 3))
+            x0, y0 = max(0, int(pts[:, 0].min()) - pad), max(0, int(pts[:, 1].min()) - pad)
+            x1, y1 = min(w, int(pts[:, 0].max()) + pad + 2), min(h, int(pts[:, 1].max()) + pad + 2)
+            near = np.abs(A[y0:y1, x0:x1].astype(np.int16) - np.asarray(c, np.int16)).max(axis=2) <= SIMILAR
+            allowed[y0:y1, x0:x1] |= (gmap[y0:y1, x0:x1] > g) & near & inside[y0:y1, x0:x1]
         mine = fit_ops(mine, _room(allowed, mine, hi), brushes)
         ops += mine
         if mine:

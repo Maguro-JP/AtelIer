@@ -316,6 +316,8 @@ class AiResultsMixin:
         工程の絵は記録のフォルダー（工程の記録）に残っている"""
         if getattr(self, "_pro_src", None):
             return True
+        if getattr(getattr(self, "job", None), "phased", False) is True:
+            return True   # 工程に分けて描いた回（工程の絵が道具に届く前に終わっても、模型の絵は貼らない）
         return hasattr(self, "_pro_live") and bool(self._pro_live())
 
     def _put_phases(self, also: tuple[str, str] | None = None):

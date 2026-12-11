@@ -13,7 +13,7 @@ from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPa
 from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
-from atelier.paint.brush import PRESETS, Brush, Dabs, stamp
+from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, stamp
 
 UNDO_BYTES = 1_500_000_000   # 元に戻すに使うメモリの上限（約 1.5GB）
 TOOL_NAMES = {"redpen": "赤ペン", "eraser": "消しゴム", "blur": "ぼかし", "fill": "塗りつぶし", "gradient": "グラデーション", "line": "直線",
@@ -1619,6 +1619,10 @@ class Canvas(QGraphicsView):
             color = QColor(0, 0, 0) if erase else self.stroke_color()
             dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
                                       pressure_from=pressure_from)
+            if not erase and (brush.grain > 0 or brush.max_alpha < 1.0):
+                # 鉛筆・色鉛筆は紙の凸にだけ付く（凹は何度なぞっても白く残る）。点ごとの乱数では重なりで消えた。
+                # 水彩の筆は 1 本の線では透ける（brush.apply_tooth）
+                apply_tooth(target, dirty, brush.grain, brush.max_alpha)
         if not erase and self._buffer_rect is not None:
             self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self.current].update(dirty)   # 線を引いた四角だけ描き直す

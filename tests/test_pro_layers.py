@@ -332,10 +332,13 @@ class ProLayersWindowTest(unittest.TestCase):
         drain(w)
         self.assertEqual(self.state(), [("紙", 1.0, True), ("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True),
                                         ("塗り", 1.0, True)])
-        # 描き終わりの絵の大きさにする（高い画素の仕上げ。道具で描いたレイヤーをアプリの「大きさを変える」で合わせ、
-        # その大きさで道具が描き足す。模型の絵は貼らない）
-        self.assertEqual(w.canvas.size_px(), final.size)
-        self.assertLess(mad(self.flat(), final), PAINT_MAD)   # 見えている絵は最後の絵に近い
+        # キャンバスの大きさは変えない（道具で描いたレイヤーを引き伸ばすと、道具の経路の外で画素が変わる）。描き終わりの絵は
+        # キャンバスの大きさに収めた手本として読み、道具で近づける。模型の絵は貼らない
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.tool_ops import rgb_on_white
+        self.assertEqual(w.canvas.size_px(), (150, 150))
+        want = Image.fromarray(rgb_on_white(pro.fit(final, (150, 150))))   # 余りは透明（紙の白が見える）
+        self.assertLess(mad(self.flat(), want), PAINT_MAD)   # 見えている絵は最後の絵に近い
         self.assertEqual(w.canvas.layers[w.canvas.current].name, "塗り")
         w.canvas.undo()   # 1 回で描き始める前に戻る（置き換えは初めの 1 枚の 1 手にまとめる。_merge_pro_undo）
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
