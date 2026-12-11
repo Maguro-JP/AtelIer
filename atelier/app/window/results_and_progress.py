@@ -787,9 +787,13 @@ class ResultsAndProgressMixin:
             player.finish()
             self.statusBar().showMessage("筆の表示を止めました", 4000)
             return
+        worker = getattr(self, "_worker", None)
         t0 = time.time()
         if not self._halt("止めました"):
             return
+        source = self._plus_stopped_source(worker)
+        if source is not None:
+            self.say(f"Plusを中断しました。生成した下敷きは完成PNGとは別に残っています: {source}")
         if getattr(self, "_adopting", None):   # 採用した案を仕上げている途中で止めた。小さい案は履歴に残っている
             self._adopting = None
             self.say("仕上げを止めました。採用した案は履歴にあります（押すとキャンバスに出ます）")
@@ -814,6 +818,24 @@ class ResultsAndProgressMixin:
         self.hide_progress_if_idle()
         self.last_stop_ui = time.time() - t0
         self.statusBar().showMessage(f"止めました（{self.last_stop_ui:.2f} 秒）", 4000)
+
+    @staticmethod
+    def _plus_stopped_source(worker):
+        from pathlib import Path
+
+        saved = getattr(worker, "plus_recovery_source", None)
+        directory = getattr(getattr(worker, "studio", None), "out", None)
+        if saved is None or directory is None:
+            return None
+        try:
+            path = Path(saved).resolve()
+            root = (Path(directory) / ".stages").resolve()
+            if ((path.parent.parent == root) and path.name == "01-生成した下敷き.png"
+                    and path.is_file() and path.stat().st_size > 0):
+                return path
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return None
 
     def _halt(self, end: str = "止めました") -> bool:
         """裏で動いている 1 回分を止めて、画面をすぐ待機に戻す（stop の 1〜3）。知らせは呼び手が出す。

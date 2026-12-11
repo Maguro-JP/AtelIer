@@ -93,6 +93,9 @@ class Job(QObject):
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
         layer = tag.get("layer", tag.get("phase"))
+        if tag.get("plus_trace") and tag.get("plus_recovery_source"):
+            # Identifies only this worker's generated reference, never saved art.
+            self.plus_recovery_source = tag["plus_recovery_source"]
         # Plus の色はレイヤーへ直描きしないが、最後の見せ方が終わる前に仕事を完了しない。
         plus_color = layer == "塗り" and bool(tag.get("plus_trace"))
         if self._wait_for_drafts and (plus_color or tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
