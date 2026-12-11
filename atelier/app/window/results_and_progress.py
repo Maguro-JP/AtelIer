@@ -252,6 +252,17 @@ class ResultsAndProgressMixin:
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
+        job = getattr(self, "job", None)
+        batch = getattr(self, "batch", None)
+        if (plus and job is not None and job is getattr(self, "_worker", None)
+                and self.job_kind == "draw" and len(job.seeds) > 1 and batch
+                and self.work_key == batch[0] and not self.pin_action.isChecked()
+                and not hasattr(job, "plus_first_preview")):
+            # A later sheet reuses the live layers. Stop them from becoming
+            # edits to the first file, which has just been placed and selected.
+            self.work_save()
+            job.plus_first_preview = (batch[0], canvas.document_epoch)
+            self.work_key = None
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
         existing = kind in live
