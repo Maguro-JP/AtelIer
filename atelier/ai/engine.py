@@ -2802,7 +2802,8 @@ class Studio:
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,
                 "keep_ink":numbers.get("keep_ink",True),"trace_replay":True,"plus_follow_ink":numbers.get("follow_ink",False),
-                "plus_local_repair":bool(numbers.get("repair_bounds"))}
+                "plus_local_repair":bool(numbers.get("repair_bounds")),
+                "plus_recovery_source":str(keep/"01-生成した下敷き.png")}
             on_preview(im)
 
         def stop():
@@ -3059,6 +3060,28 @@ class Studio:
         path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}.png"
         info = PngImagePlugin.PngInfo()
         info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False, default=str))
+        if meta.get("drawing_route") == "plus":
+            # Same second and fixed seed must not replace a previously drawn PNG.
+            # Encode before claiming the filename, then never open an existing one.
+            from io import BytesIO
+            encoded = BytesIO()
+            image.save(encoded, format="PNG", pnginfo=info)
+            content = encoded.getbuffer()
+            stem = path.stem
+            for i in range(1, 10001):
+                candidate = path if i == 1 else path.with_name(f"{stem}-{i}.png")
+                try:
+                    f = candidate.open("xb")
+                except FileExistsError:
+                    continue
+                try:
+                    with f:
+                        f.write(content)
+                except BaseException:
+                    candidate.unlink(missing_ok=True)
+                    raise
+                return candidate
+            raise OSError("同じ名前の Plus 保存が多すぎます。既存のPNGは変更していません")
         image.save(path, pnginfo=info)
         return path
 
