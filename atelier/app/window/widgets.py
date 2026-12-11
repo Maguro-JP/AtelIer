@@ -41,16 +41,41 @@ class Navigator(QLabel):
         self.timer.timeout.connect(self.redraw)
         canvas.changed.connect(self.timer.start)
         canvas.history_changed.connect(self.timer.start)
+        self.replay_timer = QTimer(self)
+        self.replay_timer.setSingleShot(True)
+        self.replay_timer.setInterval(80)
+        self.replay_timer.timeout.connect(self.redraw)
+        self._using_overlay = False
+        canvas.replay_frame_changed.connect(self._replay_frame)
         canvas.horizontalScrollBar().valueChanged.connect(self.update)
         canvas.verticalScrollBar().valueChanged.connect(self.update)
         canvas.zoomed.connect(self.update)
 
+    def _overlay_pixmap(self):
+        overlay = getattr(self.canvas, "overlay", None)
+        return overlay.pixmap() if overlay is not None and overlay.isVisible() else None
+
+    def _replay_frame(self):
+        if not self.isVisible():
+            return
+        if self._using_overlay != (self._overlay_pixmap() is not None):
+            # Never leave a previously rendered thumbnail over the beginning
+            # of a replay, or leave a replay thumbnail at its end.
+            self.replay_timer.stop()
+            self.redraw()
+        elif not self.replay_timer.isActive():
+            # Throttle, rather than restarting a debounce on each brush tick.
+            self.replay_timer.start()
+
     def redraw(self):
         if not self.isVisible() or not self.canvas.layers:
             return
-        img = self.canvas.flatten().scaled(max(1, self.width() - 8), max(1, self.height() - 8), Qt.KeepAspectRatio,
-                                           Qt.SmoothTransformation)
-        self.setPixmap(QPixmap.fromImage(img))
+        visible = self._overlay_pixmap()
+        self._using_overlay = visible is not None
+        if visible is None:
+            visible = QPixmap.fromImage(self.canvas.flatten())
+        self.setPixmap(visible.scaled(max(1, self.width() - 8), max(1, self.height() - 8),
+                                      Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def showEvent(self, e):
         super().showEvent(e)

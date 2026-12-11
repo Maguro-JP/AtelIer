@@ -135,6 +135,7 @@ class Canvas(QGraphicsView):
     document_epoch = 0
     document_reset = Signal()   # 別の絵に替えるので、前の絵の一時表示を外す
     replay_finished = Signal()  # 描画結果を見せる筆が止まった
+    replay_frame_changed = Signal()  # 筆の表示だけが進んだ（レイヤー欄・保存には通知しない）
     color_picked = Signal(QColor)
     zoomed = Signal(float)
     brush_changed = Signal(int)
@@ -718,11 +719,15 @@ class Canvas(QGraphicsView):
             self.overlay.setTransformationMode(Qt.SmoothTransformation)
             self.scene().addItem(self.overlay)
         if img is None:
+            was_visible = self.overlay.isVisible()
             self.overlay.setVisible(False)
+            if was_visible:
+                self.replay_frame_changed.emit()
             return
         w, h = self.size_px()
         self.overlay.setPixmap(QPixmap.fromImage(img).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
         self.overlay.setVisible(True)
+        self.replay_frame_changed.emit()
 
     # ---- レイヤー ----
     def _new_name(self) -> str:
