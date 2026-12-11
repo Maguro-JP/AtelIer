@@ -106,6 +106,7 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         ok = size_i * k >= 0.5
         band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
         band[~ok] = -99
+        band = merge_short_runs(band, pts)
         start = 0
         for i in range(1, len(pts) + 1):
             if i < len(pts) and band[i] == band[start]:
@@ -115,6 +116,42 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
                 out.append(Op(op.tool, op.color, s, pts[start:i], prs[start:i], op.kind))
             start = i
     return out
+
+
+SHORT_RUN_PX = 4.0   # 太さを替えて切った区間がこれより短ければ、隣の細い方の区間に入れる（1 本の線を短いかけらに切らない）
+
+
+def merge_short_runs(band: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """太さの段（band）の続く区間のうち、道のりが SHORT_RUN_PX より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
+    筆を上げる所（-99）は変えない（そこは一番細い太さでも届く所）。細い方へそろえるので、はみ出しは増えない"""
+    band = band.copy()
+    if len(band) < 3:
+        return band
+    seg = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    for _ in range(4):
+        cuts = np.nonzero(np.diff(band))[0] + 1
+        starts = np.concatenate([[0], cuts])
+        ends = np.concatenate([cuts, [len(band)]])
+        changed = False
+        for i, (a, b) in enumerate(zip(starts, ends)):
+            if band[a] == -99 or len(starts) == 1:
+                continue
+            if seg[b - 1] - seg[a] >= SHORT_RUN_PX:
+                continue
+            nb = [band[starts[i - 1]]] if i > 0 else []
+            nb += [band[starts[i + 1]]] if i + 1 < len(starts) else []
+            nb = [v for v in nb if v != -99]
+            if not nb:
+                continue
+            v = min(nb + [band[a]])
+            if v != band[a]:
+                band[a:b] = v
+                changed = True
+            elif any(x != v for x in nb):
+                continue
+        if not changed:
+            break
+    return band
 
 
 def _runs(ok: np.ndarray):

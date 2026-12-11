@@ -24,6 +24,7 @@ class Brush:
     grain: float = 0.0           # 紙の目（鉛筆のざらつき）。0 で無し
     min_size: float = 0.15       # 筆圧が弱いときの太さの下限（太さに対する割合）
     tip: Image.Image | None = None   # 穂先の画像（素材）。灰色の値がそのまま濃さになる。None なら丸い点
+    max_alpha: float = 1.0       # 1 本の線の濃さの上限（水彩のように、1 本では透けて重ねた所だけ濃くなる絵の具）
 
     def to_dict(self) -> dict:
         # 穂先の画像は辞書にできない（素材ファイルの側で持つ）ので、形だけ返す
@@ -38,7 +39,7 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     src = base if base is not None else PRESETS[0]
     b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
     params = material.get("params") or {}
-    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size"):
+    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha"):
         if k in params:
             setattr(b, k, params[k])
     tip = material.get("tip")
@@ -59,6 +60,10 @@ PRESETS = [
     Brush("細いペン", hardness=0.95, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0),
     # G ペン: 筆圧で線の太さが大きく変わる（弱いと 0.1 mm、強いと 1 mm ほど）。濃さは変わらない（インク）
     Brush("G ペン", hardness=0.95, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.1),
+    # 水彩の筆: 水で薄めた絵の具は透けて、1 回では薄く、重ねた所だけ濃くなる。縁はやわらかい（穂先は筆と同じ丸筆。
+    # 濃さは筆の半分ほど。値は私の推測）。頼みで画材に水彩を指定したときの塗りの道具
+    Brush("水彩の筆", hardness=0.4, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.3,
+          max_alpha=0.55),
     Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
 ]
 
@@ -216,3 +221,59 @@ def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size
     p.end()
     pad = widest / 2 + 2
     return QRectF(a, b).normalized().adjusted(-pad, -pad, pad, pad), t - dist
+
+
+# ---- 紙の目（鉛筆・色鉛筆のざらつき） ----
+# 鉛筆の芯（黒鉛）や色鉛筆の芯（ろう）は、紙の凸の所にだけ付き、凹の所は白く残る。凹凸は紙に付いた物なので、
+# 点ごとに乱数で薄くしても（Dabs._make の grain）、点が 1 本の線の中で何十回も重なると平均されて消え、なめらかな線になった。
+# そこで紙の凹凸を絵の座標で 1 枚の模様として持ち、1 本の線の濃さの上限をその場所の紙の高さで決める（同じ場所は何度なぞっても
+# 同じ凹が白く残る）。上限は筆圧によらず場所だけで決める（筆圧で上限を変えると、同じ線の前に置いた所まで薄くなり、
+# 道具の先から離れた所の見え方が変わった）。
+TOOTH_SIDE = 128     # 紙の凹凸の模様の 1 辺（画素）。絵の上に敷き詰める
+_TOOTH = None
+
+
+def paper_tooth():
+    """紙の高さ（0〜1）の模様（TOOTH_SIDE の正方形、float32）。種は決めてあり、毎回同じ紙になる"""
+    global _TOOTH
+    if _TOOTH is None:
+        import numpy as np
+        rng = np.random.default_rng(20261206)
+        n = rng.random((TOOTH_SIDE, TOOTH_SIDE)).astype(np.float32)
+        # 紙の繊維の粒（1〜2 画素）にする: 隣とならし、横に少し長い粒にする（画用紙の目）
+        sm = (n + 0.6 * np.roll(n, 1, 1) + 0.6 * np.roll(n, -1, 1) + 0.3 * np.roll(n, 1, 0) + 0.3 * np.roll(n, -1, 0)) / 2.8
+        lo, hi = float(sm.min()), float(sm.max())
+        _TOOTH = (sm - lo) / max(1e-6, hi - lo)
+    return _TOOTH
+
+
+def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float):
+    """絵の (x0, y0) から幅 w・高さ h の所の、1 本の線の濃さの上限（0〜1、float32 の (h, w)）。
+    紙の凸（高さ 1）は 1、凹（高さ 0）は 1 - 0.7·grain まで"""
+    import numpy as np
+    t = paper_tooth()
+    ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
+    xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
+    depth = np.clip((0.8 - t[ys, xs]) / 0.6, 0.0, 1.0)          # 凹の深さ（凸の上の方は 0）
+    return np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
+
+
+def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0):
+    """線用の下書き target（前乗算の ARGB32）の rect の中で、濃さを紙の目の上限（と ceiling）で抑える（色も同じ割合で抑える）。
+    上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない"""
+    import numpy as np
+    if grain <= 0 and ceiling >= 1.0:
+        return
+    r = rect.toAlignedRect().intersected(target.rect())
+    if r.isEmpty():
+        return
+    bpl = target.bytesPerLine() // 4
+    buf = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), bpl, 4)
+    view = buf[r.top():r.bottom() + 1, r.left():r.right() + 1]
+    a = view[..., 3].astype(np.float32)
+    cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), max(0.0, grain)) * (255.0 * min(1.0, ceiling))
+    over = a > cap + 0.5
+    if not over.any():
+        return
+    k = np.where(over, cap / np.maximum(a, 1.0), 1.0)[..., None]
+    view[...] = np.where(over[..., None], np.rint(view * k), view).astype(np.uint8)
