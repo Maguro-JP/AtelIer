@@ -566,7 +566,7 @@ class ProModeTest(Base):
     その回の最中・あとに置く加工の結果は、筆を通さない"""
     painter_class = LE.GatePhasePainter
 
-    def test_phase_pictures_and_result_are_shown_by_the_brush(self):
+    def test_phase_pictures_draw_and_only_approved_result_replays(self):
         from atelier.ai import phase_tools as pt
         from atelier.ai import phases
         from atelier.app.settings import PRECISE
@@ -608,18 +608,27 @@ class ProModeTest(Base):
             self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
             # 工程の絵（線画から先）は筆で見せる
             self.assertIn(("ほか", False), seen.shows, "Pro モードの工程の絵を筆で見せていない")
-            # その回の結果も筆で見せる。置いた直後は筆が動いていて、出来た絵はまだ重ね絵の下にある
-            self.assertIn(("結果", False), seen.shows, "Pro モードの回の結果を筆で見せていない")
-            self.assertEqual(seen.put, [(PRO_FINAL, False, True)])
-            # 見せ終えたら、置いてある絵がそのまま見える
+            # Only an approved result can use the existing terminal replay.
+            # A review snapshot is not a second painting instruction.
             player = w._phase_player
-            player.timer.setInterval(1)
-            self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
-            self.pump(30)
-            self.assertFalse(overlay_on(w))
-            self.assertIsNotNone(seen.last_result_stroke, "結果をレイヤーに描いていません")
-            self.assertEqual(flat(w).convert("RGB").tobytes(), seen.last_result_stroke,
-                             "最後の筆跡を表示後に別の絵へ差し替えました")
+            if self.studio.last_passed:
+                # その回の結果も筆で見せる。置いた直後は筆が動いていて、出来た絵はまだ重ね絵の下にある
+                self.assertIn(("結果", False), seen.shows, "Pro モードの回の結果を筆で見せていない")
+                self.assertEqual(seen.put, [(PRO_FINAL, False, True)])
+                # 見せ終えたら、置いてある絵がそのまま見える
+                player.timer.setInterval(1)
+                self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
+                self.pump(30)
+                self.assertFalse(overlay_on(w))
+                self.assertIsNotNone(seen.last_result_stroke, "結果をレイヤーに描いていません")
+                self.assertEqual(flat(w).convert("RGB").tobytes(), seen.last_result_stroke,
+                                 "最後の筆跡を表示後に別の絵へ差し替えました")
+            else:
+                self.assertNotIn(("結果", False), seen.shows)
+                self.assertFalse(any(kind == PRO_FINAL for kind, _overlay, _active in seen.put))
+                self.assertFalse(player.active())
+                self.assertFalse(overlay_on(w))
+                self.assertIsNone(seen.last_result_stroke)
             seen.clear()
             with self.subTest("Pro モードの回のあとに置いた加工の結果は、筆を通さない（描き手に前の回の工程の記録が残っていても）"):
                 ImageChops.invert(flat(w)).save(extra)

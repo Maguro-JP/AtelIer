@@ -50,16 +50,25 @@ class AiResultsMixin:
             elif first and not interim and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and interim:
-                # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
-                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
-                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
+                # Pro の検品用 PNG は途中の絵。筆で描いたレイヤーがあれば画素は変えない。
+                # 編集レイヤーがない回は従来通り工程画像を隠して残す。
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
-                    first_undo = getattr(self, "_pro_undo", None)
-                    if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
-                        # This preview settles the same turn, not a new user
-                        # edit. Keep its initial undo anchor for another retry.
-                        if preview and first_undo is not None and self._fold_pro_undo():
-                            self._pro_undo = first_undo
+                    live = self._pro_live() if preview and getattr(self, "_pro_draw_on_layer", False) else {}
+                    if live:
+                        # The review PNG is a worker snapshot, not a command to
+                        # repaint the user's independently editable native layers.
+                        for layer in reversed(self.canvas.layers):
+                            kind = next((k for k, item in live.items()
+                                         if item is layer and k != "紙"), None)
+                            if kind is not None and layer.visible:
+                                layer.name = kind + "（検品を通っていない）"
+                                break
+                    else:
+                        first_undo = getattr(self, "_pro_undo", None)
+                        if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
+                            # Historical preview-only jobs have no live native commit.
+                            if preview and first_undo is not None and self._fold_pro_undo():
+                                self._pro_undo = first_undo
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
                 ask=(getattr(studio,"last_asked",None) or {}).get("key")
