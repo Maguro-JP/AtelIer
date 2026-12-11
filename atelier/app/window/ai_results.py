@@ -649,7 +649,7 @@ class AiResultsMixin:
         prompt = self._pick_prompts.get(path, "")
         have = QImageReader(path).size()
         if size is None or (have.width(), have.height()) == tuple(size) or self.thread is not None:
-            self._adopted((path, ""), name, path, branch=branch)
+            self._adopted((path, ""), name, path, ctx, prompt, branch=branch)
             return
         studio = self.studio
         self.say(f"{name}を採用しました。{size[0]}×{size[1]} に仕上げます")
@@ -662,14 +662,21 @@ class AiResultsMixin:
             task = self.task
             return studio.finish_proposal(path, prompt, size, on_status=task.status.emit, on_step=on_step)
         fresh_stop(studio)   # 残りの案を止めたときに立てた旗を戻す（Task は描き手の旗までは戻さない）
-        self._run_task(work, lambda got: self._adopted(got, name, path, branch=branch))
+        self._run_task(work, lambda got: self._adopted(got, name, path, ctx, prompt, branch=branch))
 
-    def _adopted(self, got, name: str, small: str, *, branch: bool = False):
+    def _adopted(self, got, name: str, small: str, ctx: dict, prompt: str, *, branch: bool = False):
         """採用した案（仕上げた絵）をキャンバスに置き、描いた絵として履歴・ライブラリー・記録に入れる"""
         path, note = str(got[0]), got[1]
-        ctx = self._pick_ctx
-        prompt = self._pick_prompts.get(small, "")
         self._adopting = None
+        if ctx["document"] != self.canvas.document_epoch:
+            # The result belongs to the document that offered this choice.
+            # Retain its finished PNG in history without touching the active art.
+            if path != small:
+                self.batch_items.append(self.activity.add(path, prompt))
+            msg = "別の絵を開いたので、仕上げた案はキャンバスに置かず履歴に残しました"
+            self.say(msg)
+            self._end(msg)
+            return
         self.images.append(path)
         self._record_result(path)
         cur = self.mode.currentIndex()
