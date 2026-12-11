@@ -57,7 +57,12 @@ class PlusBatch(Flow):
         print("selected/canvas:", w.batch[0], "center-left", frame.getpixel((10,45)), "center-right", frame.getpixel((70,45)), "expected", expected.getpixel((10,45)), expected.getpixel((70,45)))
         self.assertEqual(frame.tobytes(), expected.tobytes(), "the selected first image differs from visible canvas")
         self.assertEqual(str(w.work_key), w.batch[0])
-        self.assertTrue(all(kind in {layer.name for layer in w.canvas.layers} for kind in ("線画", "清書", "塗り")))
+        # Pro/Plus layer display names may carry a review annotation.
+        # This test still requires all three separately editable layers
+        # and the exact first PNG pixels; a plain PNG cannot pass.
+        names = [layer.name for layer in w.canvas.layers]
+        kinds = {name.removesuffix("（検品を通っていない）") for name in names}
+        self.assertTrue({"線画", "清書", "塗り"} <= kinds, names)
         all_paths = {w.history.item(i).data(Qt.UserRole): w.history.item(i) for i in range(w.history.count())}
         for path in (w.batch[-1], w.batch[0]):
             w.history.itemClicked.emit(all_paths[path])
