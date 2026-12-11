@@ -65,6 +65,31 @@ class PenAndGPen(unittest.TestCase):
         self.assertEqual(sr.brush_for("gpen").name, "Gペン")
         self.assertIn("Gペン", [b.name for b in br.PRESETS])
 
+    def test_pro_accepted_grid_preserves_centers_and_gpen_material(self):
+        from PIL import Image
+        from atelier.ai import scene_strokes
+        image = Image.new("RGB", (512, 512), "white")
+        # Irregular sample intervals and a close separate contour.
+        p = [(34, 30), (35, 35), (38, 39), (36, 46), (39, 48), (41, 62), (42, 73)]
+        q = [(x + 5, y) for x, y in p]
+        paths = [p, q]
+        line = scene_strokes.ink(image, paths, "pen", major_count=1)
+        previous = scene_strokes.ink(image, paths, "gpen", major_count=1)
+        clean = scene_strokes.ink(image, paths, "gpen", major_count=1, accepted_pen_grid=True)
+        def xy(mark):
+            return [point[:2] for point in mark["points"]]
+        self.assertEqual(len(clean), 2)
+        self.assertNotEqual(xy(previous[0]), xy(line[0]))
+        for old, drawn, accepted in zip(previous, clean, line):
+            self.assertEqual(xy(drawn), xy(accepted))
+            for key in ("tool", "width", "color", "what"):
+                self.assertEqual(drawn[key], old[key])
+            self.assertGreater(max(p[2] for p in drawn["points"]), drawn["points"][0][2])
+            self.assertEqual(drawn["points"][0][2], drawn["points"][-1][2])
+        result = sr.render(clean, image.size)
+        for x in (35, 40):
+            self.assertLess(np.asarray(result.convert("L"))[36:42, x-1:x+4].min(), 160)
+
     def test_pen_line_width_varies_less_than_pencil(self):
         pen = heights(sr.render([line("pen", CONST)], SIZE))[30:250]
         pencil = heights(sr.render([line("pencil", CONST)], SIZE))[30:250]

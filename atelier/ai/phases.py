@@ -1855,7 +1855,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if ink_retry:
             paths, major = figure_ink.paths(canvas, canvas, ink_only=True, trim_short=ink_retry > 1)
-        strokes = scene_strokes.ink(canvas, paths, tool, major_count=major)
+        grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
+        strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
+            scene_strokes.ink(canvas, paths, tool, major_count=major)
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
@@ -1892,7 +1894,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if ink_retry:
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=ink_retry > 1)
-        strokes = scene_strokes.ink(draft, paths, tool, major_count=major)
+        grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
+        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
+            scene_strokes.ink(draft, paths, tool, major_count=major)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")
