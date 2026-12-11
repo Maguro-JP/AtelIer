@@ -210,6 +210,44 @@ class AiResultsMixin:
         box.show()
         return box
 
+    def _review_preview_path(self):
+        if self.job_kind != "draw":
+            return None
+        previews = [Path(p) for p in getattr(self, "batch", ())
+                    if Path(p).name == "review-preview.png" and Path(p).parent.parent.name == ".stages"]
+        # Do not silently choose among multiple different unfinished works.
+        return previews[0] if len(previews) == 1 and previews[0].is_file() else None
+
+    def _save_review_png(self, source: Path) -> bool:
+        """Export only the chosen worker preview, without moving, resuming or registering it."""
+        from PySide6.QtCore import QIODevice, QSaveFile
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QFileDialog
+
+        image = QImage(str(source), "PNG")  # Snapshot before the modal file chooser.
+        if image.isNull():
+            self.notify("未完成画像を読み込めませんでした", "error")
+            return False
+        target, _ = QFileDialog.getSaveFileName(self, "未完成PNGを書き出す", "unfinished.png", "PNG (*.png)")
+        if not target:
+            return False
+        if Path(target).resolve() == source.resolve():
+            self.notify("途中保存とは別の場所を選んでください", "error")
+            return False
+        stream = QSaveFile(target)
+        if not stream.open(QIODevice.WriteOnly):
+            self.notify("未完成PNGを書き出せませんでした", "error", stream.errorString())
+            return False
+        if not image.save(stream, "PNG"):
+            stream.cancelWriting()
+            self.notify("未完成PNGを書き出せませんでした", "error", Path(target).name)
+            return False
+        if not stream.commit():
+            self.notify("未完成PNGを書き出せませんでした", "error", stream.errorString())
+            return False
+        self.notify("未完成PNGを書き出しました", "ok", Path(target).name)
+        return True
+
     def pick_phase_way(self, ask: dict, name: str) -> bool:
         """押した直し方を答えにして、止めた工程から続ける。赤ペンは、囲んで「確定」を押すまで待つ"""
         k = ask.get("key")
@@ -874,31 +912,34 @@ class AiResultsMixin:
         self.activity.end(result, None, record=False)
         if undone:
             ask = getattr(studio, "last_asked", None) or {}
-            # Pro モードは直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
-            how = ("。「" + ask["phase"] + "」で止めました。直し方: " + "、".join(ask.get("choices") or [])) if ask.get("phase") else ""
+            # Automatic local recovery already tried the allowed repairs. A
+            # saved legacy policy cannot skip QC, discard the drawing, or
+            # require the user to pick a repair. Show only its reason and
+            # leave the exact checkpoint available through ordinary Resume.
+            held = bool(ask.get("key") and self.offer_paused(key=ask["key"], quiet=True))
+            phase = ask.get("phase")
+            how = f"。「{phase}」で" + ("作業を保留しました" if held else "止めました") if phase else ""
             self.say((result if unverified else "未完成です。残った崩れ: " + "、".join(bad[:5])) + how)
-            if ask.get("key"):
-                way = self.settings.get("phase_way")
-                if way == "毎回聞く" or ask.get("terminal_review"):
-                    self.offer_phase_ways(ask)
-                else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
-                    self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
-                    QTimer.singleShot(0, lambda a=ask, n=way: self.pick_phase_way(a, n))
         elif failed:
             self.say(("未完成です" if n <= 1 else result) + "。残った崩れ: " + "、".join(bad[:5]))
         else:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
         placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
                   else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
-        self.notify(result if fixed or undone or failed else "描けました", "error" if bad or unverified else "ok",
-                    (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
-                     "新しいレイヤーに重ねました。見て決めてください") if fixed else
-                    (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
-                     else "検品結果を確認できません。" + self._work_note() if unverified
-                     else placed if n > 1
-                     else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
-                     else placed),
-                    on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
+        preview = self._review_preview_path() if undone else None
+        if preview is not None:
+            self.notify(result, "error", self._work_note() + "。この通知を押すと未完成PNGを書き出せます。",
+                        on_click=lambda source=preview: self._save_review_png(source))
+        else:
+            self.notify(result if fixed or undone or failed else "描けました", "error" if bad or unverified else "ok",
+                        (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
+                         "新しいレイヤーに重ねました。見て決めてください") if fixed else
+                        (f"崩れ {len(bad)} 件。検品を通っていません。" + placed if failed
+                         else "検品結果を確認できません。" + self._work_note() if unverified
+                         else placed if n > 1
+                         else f"崩れ {len(bad)} 件。検品を通っていません。" + self._work_note() if undone
+                         else placed),
+                        on_click=lambda: (self.panels["history"][0].show(), self.activity.tabs.setCurrentIndex(0)))
         self._end("未完成" if undone or failed else "できました")
 
     def make_chibi(self):
