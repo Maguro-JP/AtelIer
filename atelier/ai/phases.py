@@ -4864,7 +4864,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     why = s.get("why", "")
                     flaws = list(s.get("flaws", []))
                     choices = ["赤ペンで囲んで直す", "言葉を足して直す", "構図から描き直す", "このまま進む"]
-                    say(f"「{names[i]}」で崩れが残りました（{why}）: " + "、".join(flaws[:4]) + "。直し方を選んでください: " + "、".join(choices))
+                    reason = f"「{names[i]}」で崩れが残りました（{why}）: " + "、".join(flaws[:4])
+                    if ask is not None:
+                        say(reason + "。直し方を選んでください: " + "、".join(choices))
                     ans = ask(i, names[i], flaws, choices) if ask is not None else None
                     akind = ans[0] if isinstance(ans, (tuple, list)) else ans
                     s["answer"] = akind
@@ -4914,7 +4916,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         if pause_key:   # 窓のボタンで選んだ答えを持って、この聞く工程から続けられるように残す
                             s["status"] = "todo"
                             entry_step = dict(st)
-                            keep_pause(f"「{names[i]}」で崩れが残って止まり、直し方を待っています", {"asked": asked})
+                            keep_pause(f"「{names[i]}」で崩れが残ったため保留", {"asked": asked})
                             asked["key"] = pause_key
                         break
             except Exception as e:   # noqa: BLE001  止めて捨てずに、この工程に入ったときの計画と土台を残す
@@ -5050,7 +5052,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
         asked["step"] = plan.number()[0]
         entry_step = dict(st)
-        keep_pause("最終検品で崩れが残り、再試行を選べます", {"asked": asked})
+        keep_pause("最終検品で崩れが残ったため保留", {"asked": asked})
     if complete or (not asked and pause_key):
         pausekeep.clear(pause_key)
     progress("done" if complete else "asked", unresolved)
