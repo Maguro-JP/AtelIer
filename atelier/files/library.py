@@ -132,28 +132,8 @@ class Library:
         except (OSError, ValueError):
             self.items = []
         self.items = _normalize(self.items)
-        self._drop_redpen_results()
-
-    def _drop_redpen_results(self):
-        """前の版が作品として足した、赤ペンの直しだけの絵（直した所のほかは透明）を外す。直しはレイヤーにだけ置く物で、
-        作品ではない。絵のファイルには触らない。1 度見た項目には印を付け、次に開くときは読み直さない"""
-        from atelier.files.redpen_clean import is_redpen_result
-        keep, changed = [], False
-        self.dropped_redpen = []   # 外した絵の置き場。アプリがごみ箱へ移す（ファイルは消さない）
-        for item in self.items:
-            if item.get("kind") == "work" and not item.get("seen"):
-                changed = True
-                if Path(item.get("path", "")).is_file() and is_redpen_result(item["path"]):
-                    self.dropped_redpen.append(item["path"])
-                    continue
-                item["seen"] = True
-            keep.append(item)
-        self.items = keep
-        if changed:
-            try:
-                self.save()
-            except OSError:
-                pass
+        # A metadata flag is not proof a legacy image/index row belongs to
+        # an old temporary red-pen output. Keep existing rows/files intact.
 
     def phase_interim(self) -> list[str]:
         """前の版が作品として足した、Pro モードの途中の絵の置き場。見分けられる物だけを返す（裏の糸で呼ぶ。PNG を読む）。

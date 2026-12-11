@@ -1,6 +1,6 @@
 """赤ペンの直しのレイヤー・確定のボタン・印の右クリック。
 1. 赤ペンの直しのレイヤーを消したら、画面の画素・履歴・ライブラリー・出力の置き場・作業の保存・仮の置き場に何も残らないか。
-   0.5.19 までの版が出力の置き場に書いた直しだけの絵（直した所のほかは透明）は、履歴とライブラリーから外れてごみ箱へ移るか
+   0.5.19 までの版が出力の置き場に書いた直しの絵は、起動だけでは自動で移さず明示的なごみ箱操作なら戻せるか
 2. 赤ペンの指示の欄の「確定」を押すと、Enter と同じく指示が入って欄が閉じるか
 3. 赤ペンの印の右クリックから加工を押すと、その印の囲みの中だけが変わるか（囲みの外は 1 画素も変えない）
 直しは本物と同じ経路（赤ペンで囲む → Window.send の直す形 → 裏の糸の Job → Studio.fix）で、小さな偽の模型で流す"""
@@ -231,7 +231,7 @@ class RedPen3Test(Base):
     def test_delete_key(self):
         self.delete_by("key")
 
-    def test_old_redpen_files_go_to_trash(self):
+    def test_legacy_redpen_files_require_explicit_trash(self):
         from atelier.ai.finishers import KEY
         from atelier.files.library import Library
         from PIL import PngImagePlugin
@@ -250,9 +250,12 @@ class RedPen3Test(Base):
         w.history.clear()
         w.activity.add(str(old), "")   # 0.5.19 の画面で履歴に並んでいた形
         w.images.append(str(old))
-        w.settings.store.remove(w.SWEPT_KEY)
-        w.sweep_old_redpen()
         self.settle(w)
+        self.assertTrue(old.exists())
+        self.assertTrue(Path(str(old) + ".parts.png").exists())
+        self.assertEqual(w.trash.entries(), [])
+        self.assertEqual({i["id"] for i in w.library.items}, {"x", "y"})
+        self.assertTrue(w.delete_images([str(old)], ask=False))   # Explicit action after confirmation.
         print("ごみ箱:", [e.get("label") for e in w.trash.entries()], "残ったファイル:", self.files())
         self.assertFalse(old.exists(), "前の版の直しの絵が出力の置き場に残っている")
         self.assertFalse(Path(str(old) + ".parts.png").exists(), "部位分けの残りが残っている")
@@ -262,7 +265,7 @@ class RedPen3Test(Base):
         self.assertNotIn(str(old), w.images)
         entries = w.trash.entries()
         self.assertEqual(len(entries), 1)
-        self.assertEqual(entries[0]["label"], "前の版の赤ペンの直し")
+        self.assertEqual(entries[0]["label"], old.name)
         # 戻せる（消すのは利用者がごみ箱で選んだときだけ）
         self.assertTrue(w.restore_trash(entries[0]["key"]))
         self.assertTrue(old.exists())

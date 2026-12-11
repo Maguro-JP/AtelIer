@@ -2,7 +2,7 @@
 
 0.5.19 までの版は、赤ペンの直しの結果を出力の置き場に書き、履歴とライブラリーに足していた。
 レイヤーを消してもその絵が残り、履歴・ライブラリーから押すと透明な絵が出て、ゴミに見えた。
-今の版は直しをレイヤーにだけ置くので、残った絵はアプリがごみ箱へ移す（消すのは利用者がごみ箱で選んだときだけ）。
+今の版は直しをレイヤーにだけ置く。残った絵を自動では移さない（古い目印は利用者の作品と区別できない）。
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def is_redpen_result(path: str | Path) -> bool:
-    """赤ペンの直しだけの絵か（PNG に埋めた mode が「直す」）"""
+    """歴史的な PNG の目印を読む。画像が中間成果物であることの証明には使わない。"""
     from atelier.ai.finishers import embedded
     try:
         return embedded(path).get("mode") == "直す"

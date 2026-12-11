@@ -48,64 +48,6 @@ class LayersAndSelectionMixin:
         self.notify("ごみ箱へ移しました", "ok", "押すと戻します", on_click=lambda: self.restore_trash(key))
         return key
 
-    SWEPT_KEY = "cleanup/redpen_0519"   # 前の版の赤ペンの直しを見終えた出力の置き場（利用者の設定。2 度目からは読まない）
-
-    def sweep_old_redpen(self):
-        """0.5.19 までの版は、赤ペンの直しの結果（直した所のほかは透明な絵）を出力の置き場に書き、履歴とライブラリーに足していた。
-        レイヤーを消してもその絵が残り、履歴・ライブラリーから押すと透明な絵が出て、ゴミに見えた。
-        その絵を履歴・ライブラリーから外し、ファイルは消さずにごみ箱へ移す（本当に消すのは利用者がごみ箱で選んだときだけ）"""
-        if getattr(self, "_io_closed", False):
-            return
-        from atelier.files import redpen_clean as redpenclean
-        roots = []
-        # 試験（描く仕組みを渡したとき）は、その出力の置き場だけを見る（利用者の本物の置き場に触らない）
-        own = getattr(self, "_own_studio", True)
-        for r in (getattr(self.studio, "out", None), self.settings.get("output_dir") if own else None):
-            if r and str(Path(r).resolve()) not in [str(Path(x).resolve()) for x in roots]:
-                roots.append(r)
-        done_roots = set(filter(None, str(self.settings.store.value(self.SWEPT_KEY) or "").split("\n")))
-        todo = [r for r in roots if str(Path(r).resolve()) not in done_roots]
-        dropped = list(getattr(self.library, "dropped_redpen", []))
-        self.library.dropped_redpen = []
-        if not todo and not dropped:
-            return
-
-        since = getattr(self, "opened_at", None)
-
-        def before_open(p) -> bool:
-            # 今の回の直しの絵は、置くまでの間だけ出力の置き場にある。探しと直しが重なると、その絵をごみ箱へ移して
-            # 直しのレイヤーが置かれなかった。窓を開いたより後に書かれた絵は、前の版の物ではないので動かさない
-            try:
-                return since is None or p.stat().st_mtime < since
-            except OSError:
-                return False   # 探している間に置かれて消えた絵
-
-        def work():
-            found = [str(p) for p in redpenclean.old_redpen_files(todo) if before_open(p)]
-            return found + [p for p in dropped if p not in found and Path(p).is_file()]
-
-        def done(found):
-            if isinstance(found, BaseException):
-                return
-            self.settings.store.setValue(self.SWEPT_KEY, "\n".join(sorted(done_roots | {str(Path(r).resolve()) for r in todo})))
-            if not found:
-                return
-            items = self.library.take(found)
-            try:
-                self.trash.put(found, items, label="前の版の赤ペンの直し")
-            except OSError:
-                self.library.put_back(items)
-                return
-            gone = set(found)
-            for row in reversed(range(self.history.count())):
-                if self.history.item(row).data(Qt.UserRole) in gone:
-                    self.history.takeItem(row)
-            self.images = [p for p in self.images if p not in gone]
-            self.library_panel.refresh()
-            self._trash_changed()
-            self.statusBar().showMessage(f"前の版の赤ペンの直しの絵 {len(found)} 枚を、履歴とライブラリーから外してごみ箱へ移しました", 8000)
-        self.run_io(work, done, "前の版の赤ペンの直しを片付け")
-
     def sweep_missing_library(self):
         """起動時に、ライブラリーの登録の道に無い絵を自動で探す（利用者の指示）。
         保存先やピクチャの場所が変わって道だけ古くなった絵を、同名で探して
