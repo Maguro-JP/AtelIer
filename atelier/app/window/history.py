@@ -30,6 +30,15 @@ class HistoryMixin:
         m.addSeparator()
         m.addAction("この設定で描き直す", lambda: self.redo_from(path))
         m.addAction("頼みの言葉を書く欄に入れる", lambda: self._prompt_from(path))
+        from atelier.ai.finishers import embedded
+        from atelier.files.library import plus_defects
+        if plus_defects(embedded(path)):
+            m.addAction("保存した場所を開く", lambda: self.open_folder(path))
+            m.addAction("消す（ごみ箱へ）…", lambda: self.delete_images([path]))
+            if not run:
+                return m
+            exec_once(m, self.history.mapToGlobal(pos))
+            return None
         m.addAction("頼みの言葉を描くワードに登録する", lambda: self._prompt_from(path, pin=True))
         from atelier.ai import own_style as ownstyle
         m.addAction("★ お気に入りを外す" if ownstyle.is_favorite(path) else "★ お気に入りにする",
