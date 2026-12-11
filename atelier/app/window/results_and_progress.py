@@ -385,6 +385,7 @@ class ResultsAndProgressMixin:
             if replace:
                 layer.image = ink.copy()
                 canvas.items[index].update()
+                canvas.replay_frame_changed.emit()
                 return
             if under is None:
                 under = layer.image.copy()
@@ -394,6 +395,7 @@ class ResultsAndProgressMixin:
             q.end()
             layer.image = out
             canvas.items[index].update()
+            canvas.replay_frame_changed.emit()
 
         return write
 
