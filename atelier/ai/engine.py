@@ -2693,9 +2693,30 @@ class Studio:
     last_phases: list | None = None
     phase_confirm = None   # 工程ごとに確かめるときにアプリが入れる。(i, 名前, 絵, 記録) を受けて "go"・"redo"・("words", 足す言葉) を返す
 
+    _job_phase_confirmation = threading.local()
+
+    def phase_confirmation_for_job(self, callback):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def scope():
+            local = self._job_phase_confirmation
+            missing = object()
+            prior = getattr(local, "owner", missing)
+            local.owner = self, callback
+            try:
+                yield
+            finally:
+                if prior is missing:
+                    del local.owner
+                else:
+                    local.owner = prior
+        return scope()
+
     def _phase_confirm(self, as_tags):
         """利用者が足した言葉は、頼みと同じく訳してから模型に渡す（日本語の頼みをそのまま絵の模型に渡さない）"""
-        ask = self.phase_confirm
+        owner, callback = getattr(self._job_phase_confirmation, "owner", (None, None))
+        ask = callback if owner is self else self.phase_confirm
         if ask is None:
             return None
 
