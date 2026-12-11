@@ -4,8 +4,6 @@
 直しは本物と同じ経路（Window.send の直す形 → 裏の糸の Job → Studio.fix → on_one）で、小さな偽の模型で流す"""
 import os
 import sys
-import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -15,7 +13,6 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT))
 
-from atelier.ai.engine import Studio  # noqa: E402
 from tests import test_layerkeep as layerkeep  # noqa: E402
 from tests.test_draw import assume_parts  # noqa: E402
 
@@ -91,38 +88,16 @@ class HiddenRedpenKeptTest(unittest.TestCase):
         c.redo()
         self.assertEqual(self.redpen_layers(c), made, "やり直すで直しのレイヤーが戻らない")
 
-    def test_startup_sweep_leaves_fix_in_progress(self):
-        """開いた直後の片付け（sweep_old_redpen）は前の版の直しの絵だけを動かし、今の回の直しの絵（置く前に出力の置き場に
-        一度書く）はごみ箱へ移さない。前は片付けの探しと直しが重なると、置く前の直しの絵がごみ箱へ移り、
-        直しのレイヤーが置かれなかった（Actions と手元で 4〜30 回に 1 回）。重なる順を決めて流す"""
+    def test_startup_does_not_sweep_and_active_fix_is_kept(self):
+        """An old PNG label never triggers startup cleanup or races the real correction worker."""
         from atelier.files import redpen_clean
-        written, scanned = threading.Event(), threading.Event()
-        real_scan, real_fix = redpen_clean.old_redpen_files, Studio.fix
-
-        def scan(roots):
-            written.wait(30)   # 直しの絵が出力の置き場に書かれてから探す
-            try:
-                return real_scan(roots)
-            finally:
-                scanned.set()
-
-        def fix(studio, *a, **k):
-            out = real_fix(studio, *a, **k)
-            written.set()
-            scanned.wait(30)
-            q = getattr(self.w, "_io_queue", None)
-            end = time.time() + 30
-            while q is not None and q.unfinished_tasks and time.time() < end:
-                time.sleep(0.01)   # 片付けの答えが画面の糸に届いてから、直しの絵を渡す（落ちた回と同じ順）
-            return out
-
         self.close(self.w)
-        with mock.patch.object(redpen_clean, "old_redpen_files", scan), mock.patch.object(Studio, "fix", fix):
+        with mock.patch.object(redpen_clean, "old_redpen_files", wraps=redpen_clean.old_redpen_files) as scan:
             self.w = w = self.window()
             w.show_history_image(str(self.a))
             self.redpen_fix(w)
             self.wait(w)
-        self.assertTrue(scanned.is_set(), "片付けが動いていない（試験の前提が崩れた）")
+            scan.assert_not_called()
         self.assertEqual(sum(l.redpen for l in w.canvas.layers), 1, [l.name for l in w.canvas.layers])
         self.assertEqual(w.trash.entries(), [], "今の回の直しの絵がごみ箱へ移った")
 
