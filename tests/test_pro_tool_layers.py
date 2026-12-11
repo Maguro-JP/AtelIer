@@ -344,11 +344,14 @@ class ProRunReachesLayersTest(_run_base()):
         self.way(PRECISE)
         C, _ = TP.checks(False)
         tags = []
+        mandatory = set()
         real = ResultsAndProgress.show_phase_work
 
-        def spy(win, img, tag):
+        def spy(win, img, tag, **kwargs):
             tags.append(dict(tag))
-            return real(win, img, tag)
+            if kwargs.get("require_install"):
+                mandatory.add(tag.get("layer"))
+            return real(win, img, tag, **kwargs)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}),
                    mock.patch.object(ResultsAndProgress, "show_phase_work", spy)]
@@ -368,6 +371,7 @@ class ProRunReachesLayersTest(_run_base()):
         if player is not None:
             player.finish()
         self.assertEqual(self.failed, [])
+        self.assertTrue({"線画", "清書"} <= mandatory, mandatory)
         # 描く側の印には layer と tool があり、約束の組（レイヤー → 画材）で届く
         self.assertTrue(tags, "工程の絵が窓に届いていない")
         for tag in tags:
