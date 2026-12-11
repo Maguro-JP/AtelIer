@@ -522,10 +522,10 @@ class NewBrushesTest(unittest.TestCase):
     def test_new_tools_are_in_the_brush_list_and_draw(self):
         from atelier.paint.brush import PRESETS
         names = [b.name for b in PRESETS]
-        for nm in ("色鉛筆", "細いペン", "G ペン", "鉛筆", "筆", "消しゴム", "ペン"):
+        for nm in ("色鉛筆", "細いペン", "Gペン", "鉛筆", "筆", "消しゴム", "ペン"):
             self.assertIn(nm, names)
         c = make_canvas(120, 120)
-        for nm in ("色鉛筆", "細いペン", "G ペン"):
+        for nm in ("色鉛筆", "細いペン", "Gペン"):
             c.draw_stroke([(10, 20), (110, 20 + 20 * names.index(nm) % 80)], color="#3366cc", size=6, brush=nm)
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         self.assertGreater(int((np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))[..., 3] > 0).sum()), 200)
@@ -565,7 +565,7 @@ WINDOW_SEQ = [("ラフ画", _figure(2, (150, 150, 150)), "ラフ画", "pencil"),
 def drain(win, rate: float = 50.0, limit: int = 2_000_000) -> int:
     """窓の道具の順番待ち（ToolQueue）を、描き終えるまでコマを進める（試験は PRO_TOOL_THREADED を外して使う）。
     rate は全体の速さの倍率で、操作は捨てない（何本描いたかは変わらない）。進めたコマの数を返す"""
-    pl = getattr(win, "_phase_player", None)
+    pl = getattr(win, "_pro_tool_queue", None)
     if pl is None or not hasattr(pl, "step"):
         return 0
     pl.rate = rate
@@ -643,7 +643,7 @@ class WindowDriver:
         f.colors[self.stroke_id] = color
 
     def player(self):
-        return getattr(self.w, "_phase_player", None)
+        return getattr(self.w, "_pro_tool_queue", None)
 
     def active(self):
         p = self.player()
@@ -786,7 +786,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.addCleanup(self._close)
 
     def _close(self):
-        pl = getattr(self.w, "_phase_player", None)
+        pl = getattr(self.w, "_pro_tool_queue", None)
         if pl is not None:
             pl.finish()
         self.w.thread = None
@@ -826,7 +826,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         n = window_measure(drv, grab_every=grab_every)
         n["undo_steps"] = len(w.canvas.undo_stack) - undo0
         n["layers"] = [(l.name, round(l.opacity, 2), l.visible) for l in w.canvas.layers if l.name in pro.KINDS]
-        player = getattr(w, "_phase_player", None)
+        player = getattr(w, "_pro_tool_queue", None)
         n["log"] = [] if player is None or not hasattr(player, "log") else player.log
         return n
 
@@ -867,7 +867,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.begin_run()
         for k, (phase, img, layer, tool) in enumerate(WINDOW_SEQ, 1):
             self.send(phase, img, k, layer, tool)
-        pl = w._phase_player
+        pl = w._pro_tool_queue
         for _ in range(200):
             pl.step(DT)
         self.assertEqual("ラフ画", pl.current)
@@ -890,7 +890,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         w = self.w
         self.begin_run()
         self.send(*[WINDOW_SEQ[2][i] for i in (0, 1)], 1, "線画", "pen")
-        pl = w._phase_player
+        pl = w._pro_tool_queue
         for _ in range(40):
             pl.step(DT)
         pl.pause()
@@ -910,7 +910,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.begin_run()
         for k, (phase, img, layer, tool) in enumerate(WINDOW_SEQ[:3], 1):
             self.send(phase, img, k, layer, tool)
-        pl = w._phase_player
+        pl = w._pro_tool_queue
         self.assertEqual(2, pl.waiting())
         while pl.active():
             pl.step(DT)
@@ -926,7 +926,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         w.job_kind = "draw"
         w.show_preview(_painted())
         self.assertTrue(w.canvas.overlay.isVisible())
-        pl = getattr(w, "_phase_player", None)
+        pl = getattr(w, "_pro_tool_queue", None)
         self.assertFalse(pl is not None and pl.active())
         _ = qimage_to_pil
 

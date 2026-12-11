@@ -14,7 +14,7 @@ from PIL import Image
 from atelier.paint import tool_motion
 
 # 工程の画材（tool_motion.TOOLS の鍵、工程の印の tool）→ ブラシの欄の名前（atelier/paint/brush.py の PRESETS）
-BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペン", "gpen": "G ペン",
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペン", "gpen": "Gペン",
             "brush": "筆", "watercolor": "水彩の筆", "eraser": "消しゴム"}
 # アタリを色鉛筆で引くときの 1 本の色（水色。下描きを水色の色鉛筆で取る描き方が多い。値は私の推測）。
 # 頼みに色の指定があれば指定が勝つ。決めるのは呼ぶ側（どの色で引くかを line_ops の color に渡す）

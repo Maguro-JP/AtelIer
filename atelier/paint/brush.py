@@ -114,8 +114,6 @@ PRESETS = [
     Brush("色鉛筆", hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6),
     # 細いペン（ミリペン・丸ペン）: 決まった太さ（0.2〜0.5 mm）の線が筆圧によらず出る
     Brush("細いペン", hardness=0.95, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0),
-    # G ペン: 筆圧で線の太さが大きく変わる（弱いと 0.1 mm、強いと 1 mm ほど）。濃さは変わらない（インク）
-    Brush("G ペン", hardness=0.95, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.1),
     # 水彩の筆: 水で薄めた絵の具は透けて、1 回では薄く、重ねた所だけ濃くなる。縁はやわらかい（穂先は筆と同じ丸筆。
     # 濃さは筆の半分ほど。値は私の推測）。頼みで画材に水彩を指定したときの塗りの道具
     Brush("水彩の筆", hardness=0.4, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.3,

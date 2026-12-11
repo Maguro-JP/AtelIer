@@ -310,16 +310,6 @@ class AiResultsMixin:
         ask = getattr(studio, "last_asked", None)
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
-    def _pro_tooled(self) -> bool:
-        """この回の工程を、Pro モードでアプリの道具で描いた（描いている）か。そうなら模型の工程の絵をレイヤーに貼らない
-        （隠したレイヤーでも、レイヤーの欄の小さい絵と目の印で見えてしまい、道具がまだ描いていない絵が先に出た）。
-        工程の絵は記録のフォルダー（工程の記録）に残っている"""
-        if getattr(self, "_pro_src", None):
-            return True
-        if getattr(getattr(self, "job", None), "phased", False) is True:
-            return True   # 工程に分けて描いた回（工程の絵が道具に届く前に終わっても、模型の絵は貼らない）
-        return hasattr(self, "_pro_live") and bool(self._pro_live())
-
     def _put_phases(self, also: tuple[str, str] | None = None):
         """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""
@@ -330,7 +320,7 @@ class AiResultsMixin:
         from atelier.ui.phase_display import drawn
         rows = drawn(rows)   # 描かない工程（目的）は番号にもレイヤーにも出さない
         pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
-        if self._pro_live():
+        if self._pro_live() or getattr(self, "_pro_tool_used", False):
             # The canvas already holds editable layers. The phase files are
             # composite snapshots and must not be inserted as extra layers.
             pairs = []
@@ -399,6 +389,8 @@ class AiResultsMixin:
                 # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
+                # 道具で描いた回は、模型の工程の絵を隠したレイヤーにも貼らない（道具が描いた所までをそのまま残す）
+                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False)
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
                     if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
                         # The GUI can show partially replayed strokes from
