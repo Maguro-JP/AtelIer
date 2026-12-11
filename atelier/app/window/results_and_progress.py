@@ -764,8 +764,9 @@ class ResultsAndProgressMixin:
                     or self.put_result(path, f"AI の絵 {len(self.images)}{note}", replace=True, whole=True, reveal=reveal):
                 self.work_opened(path)
                 self.project_path = None
-                if self.thread is not None and getattr(self._worker, "phase_confirm", None) is not None:
-                    self._worker.phase_document_epoch = self.canvas.document_epoch
+                worker = getattr(self, "_worker", None)
+                if self.thread is not None and getattr(worker, "phase_confirm", None) is not None:
+                    worker.phase_document_epoch = self.canvas.document_epoch
             self.origin_prompt = getattr(self, "last_text", "")   # 直しのときに、元の頼みと食い違いを見る
         else:
             if (self.settings.get("result_place") == "別ファイル" or
