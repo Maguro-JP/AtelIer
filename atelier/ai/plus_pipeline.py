@@ -538,6 +538,13 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
         yield render(ops,reference.size),ops,layer,tool
 
 
+class PlusReplayIncomplete(RuntimeError):
+    """The worker did not receive a successful presentation receipt."""
+    def __init__(self, layer, why, partial=None):
+        super().__init__(f"Plusの{layer}は未完了です（{why}）")
+        self.partial = partial
+
+
 def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):
     """Trace the generation as-is. Inspection cannot edit Plus's source."""
     return _run(painter,prompt,seed,size,keep,be_inspected=be_inspected,say=say,on_stage=on_stage,stop=stop,
