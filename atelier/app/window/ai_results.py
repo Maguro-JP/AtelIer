@@ -74,6 +74,11 @@ class AiResultsMixin:
                 ask=(getattr(studio,"last_asked",None) or {}).get("key")
                 if ask:
                     self._pro_keep_paused(ask)
+            elif first and self.settings.get("result_place") != "別ファイル" and self._pro_canvas_edited_after_last_stage():
+                # The approved PNG still belongs in history/Library. A later
+                # editor operation belongs to the user, not to this result.
+                self._worker.pro_terminal_deferred_path = path
+                self.say("新しい絵は履歴に残しました。工程の後に編集されたキャンバスは置き換えていません")
             elif first:
                 # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
@@ -773,6 +778,8 @@ class AiResultsMixin:
         if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
+        if getattr(getattr(self, "job", None), "pro_terminal_deferred_path", None) == path:
+            return
         if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
         saved_first = getattr(getattr(self, "job", None), "plus_first_preview", None)

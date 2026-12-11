@@ -995,6 +995,43 @@ class ProLayersWindowTest(unittest.TestCase):
         self.qapp.processEvents()
         return path
 
+    def test_approved_pro_completion_keeps_a_post_stage_layer_edit(self):
+        from atelier.app.window.jobs import Job
+        from PySide6.QtGui import QColor
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        self.send("下塗り", colored(0), 1)
+        w.job_kind = "draw"
+        w.batch, w.batch_items = [], []
+        w.job_studio = w.studio
+        w.job = w._worker = Job(w.studio, "particular scene", [7])
+        w.job.pro_final_canvas = w._pro_final_canvas_stamp()
+        w.studio.last_passed = True
+        w.studio.last_phases = [
+            {"phase": "下塗り", "seconds": 1, "fixed": False, "found": []},
+        ]
+        w.studio.way = "phases"
+        w.pin_action.setChecked(False)
+        w.settings.set("result_place", "上のレイヤー")
+        w.canvas.current = len(w.canvas.layers)-1
+        w.canvas.add_layer()
+        user = w.canvas.layers[-1]
+        user.image.setPixelColor(15, 15, QColor("red"))
+        w.canvas.rebuild()
+        before = self.flat().tobytes()
+        undo = list(w.canvas.undo_stack)
+        final = self.d / "approved.png"
+        colored(0).save(final)
+        w.on_one("example", str(final))
+        w.show_final()
+        self.assertIn(str(final), w.images)
+        self.assertTrue(final.is_file())
+        self.assertIs(user, w.canvas.layers[-1])
+        self.assertEqual(self.flat().tobytes(), before)
+        self.assertEqual(w.canvas.undo_stack, undo)
+        self.assertFalse(w._phase_player.active())
+
     def test_native_pro_review_does_not_repaint_accepted_layers(self):
         w = self.w
         w.canvas.new_canvas(W, H)

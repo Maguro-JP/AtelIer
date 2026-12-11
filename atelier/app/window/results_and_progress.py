@@ -285,8 +285,23 @@ class ResultsAndProgressMixin:
             elif mandatory and player is not None and player.failed:
                 failed(player.failed)
             else:
+                if mandatory and len(job.seeds) == 1:
+                    job.pro_final_canvas = self._pro_final_canvas_stamp()
                 release()
         wait_until_drawn()
+
+    def _pro_final_canvas_stamp(self):
+        """State accepted by the just-finished native stage, not by final PNG."""
+        canvas = self.canvas
+        return (canvas.document_epoch,
+                tuple((id(layer), layer.image.cacheKey(), layer.name, layer.opacity, layer.visible,
+                       layer.locked, layer.path) for layer in canvas.layers),
+                tuple(map(id, canvas.undo_stack)), tuple(map(id, canvas.redo_stack)))
+
+    def _pro_canvas_edited_after_last_stage(self):
+        job = getattr(self, "_worker", None)
+        stamp = getattr(job, "pro_final_canvas", None)
+        return stamp is not None and (self.canvas.buffer is not None or stamp != self._pro_final_canvas_stamp())
 
     def _before_mandatory_pro_install(self, *, clear_overlay=True):
         canvas = self.canvas
