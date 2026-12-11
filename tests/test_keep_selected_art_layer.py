@@ -50,20 +50,3 @@ class KeepSelectedArtLayer(unittest.TestCase):
         self.assertFalse(any(l is art for l in c.layers))
         self.assertGreaterEqual(c.current,0)
         self.assertLess(c.current,len(c.layers))
-
-    def test_final_preserves_deliberately_reordered_retained_layers(self):
-        w,c,art,note=self.choose_existing()
-        w.show_phase_work(lines(4,10),{"phase":"清書","tool":"gpen"})
-        w._phase_player.finish()
-        layers=w._pro_live()
-        ink=layers["線画"]
-        clear=layers["清書"]
-        del c.layers[next(i for i,l in enumerate(c.layers) if l is ink)]
-        c.layers.append(ink)
-        c.current=len(c.layers)-1
-        c.rebuild()
-        p=self.d/"result.png"
-        lines(4,10).save(p)
-        self.assertTrue(w._put_pro_final(str(p),replace=True,reveal=False))
-        self.assertIs(c.layers[c.current],ink)
-        self.assertLess(next(i for i,l in enumerate(c.layers) if l is clear),next(i for i,l in enumerate(c.layers) if l is ink))

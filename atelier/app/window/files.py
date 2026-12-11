@@ -407,17 +407,10 @@ class FilesMixin:
         self.dirty = False
         self.close()
 
-    def offer_paused(self, *, key: str | None = None, quiet: bool = False) -> bool:
+    def offer_paused(self) -> bool:
         """一時停止して残した件（atelier/files/pause_keep.py）があれば、進みの欄に「再開」を出す。起動したときの「続きから」もここ"""
         from atelier.files import pause_keep as pausekeep
-        if key is not None:
-            record = pausekeep.info(key)
-            if (not record or record.get("kind") != "phases" or not record.get("has_state")
-                    or not (pausekeep.root() / f"{key}.pickle").is_file()):
-                return False
-            got = [record]
-        else:
-            got = pausekeep.listing()
+        got = pausekeep.listing()
         if not got:
             self.activity.offer_resume(None)
             return False
@@ -426,8 +419,7 @@ class FilesMixin:
         dock = self.findChild(QDockWidget, "progress")
         if dock is not None and dock.isHidden():
             dock.show()   # 利用者が閉じていた欄でも、残した件があることに気づけるように出す
-        if not quiet:
-            self.notify("続きから始められます", "info", got[0]["label"] + "。進み具合の欄の「再開」で続けます")
+        self.notify("続きから始められます", "info", got[0]["label"] + "。進み具合の欄の「再開」で続けます")
         return True
 
     def resume_paused(self, k: str) -> bool:
