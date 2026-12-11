@@ -349,7 +349,8 @@ class ResultsAndProgressMixin:
                     drawing["paint_into"] = writer
                 self._pro_draw_on_layer = True
             player.placing = False
-            player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay, **drawing)
+            player.show(before, after, keep=False, tool=self._pro_tool, ordered=True, replay=replay,
+                        skip_on_input=not plus, **drawing)
             if plus and player.active() and self.activity.started is not None:
                 self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
