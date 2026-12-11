@@ -477,6 +477,7 @@ class ProLayersWindowTest(unittest.TestCase):
     def test_job_waits_for_direct_color_before_sending_the_highlight(self):
         from threading import Event, Thread
         from atelier.app.window.jobs import Job
+        from atelier.paint.brush_reveal import Player
 
         w = self.w
         job = Job(w.studio, "猫を描く", 3)
@@ -501,10 +502,12 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertIsNotNone(self.layer("塗り"))
             self.assertTrue(w._phase_player.active())
             self.assertFalse(returned.is_set())
-            w._phase_player.finish()
-            while not returned.is_set() and time.monotonic() < end:
-                self.qapp.processEvents()
-                time.sleep(0.001)
+            # Manual finish interrupts; a successful receipt requires natural replay.
+            end = time.monotonic() + 10
+            with mock.patch.object(Player, "PHASE_RATE", 20.0):
+                while not returned.is_set() and time.monotonic() < end:
+                    self.qapp.processEvents()
+                    time.sleep(0.001)
             self.assertTrue(returned.is_set())
         finally:
             w.thread = None

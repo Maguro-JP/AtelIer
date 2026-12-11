@@ -239,6 +239,10 @@ class ResultsAndProgressMixin:
         def release():
             if getattr(self, "_mandatory_pro_ack", None) is drawn:
                 self._mandatory_pro_ack = None
+            player = getattr(self, "_phase_player", None)
+            if getattr(player, "_mandatory_pro_ack", None) is drawn:
+                player._mandatory_pro_ack = None
+                player._mandatory_pro_ownership = None
             drawn.set()
 
         def failed(e):
@@ -248,7 +252,7 @@ class ResultsAndProgressMixin:
                     if not owned():
                         drawn.stale = True
                     elif rollback is not None and (installed is None or ownership() == installed):
-                        rollback()
+                        rollback(preserve_selection=True)
                 else:
                     self._brush_failed(str(e))
             finally:
@@ -263,6 +267,10 @@ class ResultsAndProgressMixin:
                 installed_layer = self._pro_live().get(pro.kind_of(tag))
                 ownership = lambda: signature(installed_layer)
                 installed = ownership()
+                player = getattr(self, "_phase_player", None)
+                if player is not None and player.active():
+                    player._mandatory_pro_ack = drawn
+                    player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
             else:
                 tag = img.info[PHASE_TAG]
                 if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り"):
@@ -280,10 +288,17 @@ class ResultsAndProgressMixin:
                 release()
                 return
             player = getattr(self, "_phase_player", None)
-            if player is not None and player.active():
+            if mandatory and ownership is not None and ownership() != installed:
+                if player is not None and player.active():
+                    player.finish()
+                failed("描く途中でレイヤーの状態が変更されました")
+            elif player is not None and player.active():
                 QTimer.singleShot(player.TICK_MS, self, wait_until_drawn)
             elif mandatory and player is not None and player.failed:
                 failed(player.failed)
+            elif (mandatory and getattr(drawn, "expected_local_paint", None) is not None
+                  and (installed_layer is None or installed_layer.image != drawn.expected_local_paint)):
+                failed("確定する塗りの画素が、最後まで描かれていません")
             else:
                 if mandatory and len(job.seeds) == 1:
                     job.pro_final_canvas = self._pro_final_canvas_stamp()
@@ -316,11 +331,12 @@ class ResultsAndProgressMixin:
                      _pro_tool=getattr(self, "_pro_tool", None),
                      _pro_draw_on_layer=getattr(self, "_pro_draw_on_layer", False))
 
-        def rollback():
+        def rollback(*, preserve_selection=False):
+            selected = canvas.layers[canvas.current] if preserve_selection and 0 <= canvas.current < len(canvas.layers) else None
             canvas.layers[:] = [l for l, *_ in layers]
             for layer, image, path, visible, opacity in layers:
                 layer.image, layer.path, layer.visible, layer.opacity = image, path, visible, opacity
-            canvas.current = current
+            canvas.current = next((i for i, l in enumerate(canvas.layers) if l is selected), current)
             for stack, snapshot in history:
                 stack[:] = snapshot
             for key, val in prior.items():
@@ -334,8 +350,7 @@ class ResultsAndProgressMixin:
         def signature(drawing_layer):
             # Native replay changes only the working image. An edit, deletion,
             # layer property change or undo while waiting belongs to the user.
-            return (id(canvas.layers[canvas.current]) if 0 <= canvas.current < len(canvas.layers) else None,
-                    tuple((id(l), l.name, l.visible, l.opacity, l.locked, l.path,
+            return (tuple((id(l), l.name, l.visible, l.opacity, l.locked, l.path,
                            None if l is drawing_layer else l.image.cacheKey()) for l in canvas.layers),
                     tuple(tuple(map(id, stack)) for stack, _snapshot in history))
 
@@ -457,6 +472,10 @@ class ResultsAndProgressMixin:
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
                 settled = layer.image.copy() if live_pro_color and replay is None else None
+                if mandatory and local_edit and kind == "塗り" and not live_pro_color:
+                    # LocalCorrectionReplay promises the exact target raster on
+                    # its last frame; never apply this rule to native strokes.
+                    self._mandatory_pro_ack.expected_local_paint = layer.image.copy()
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
