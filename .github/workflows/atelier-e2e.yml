@@ -157,7 +157,7 @@ jobs:
   # Release を決める最小の段。入れる・起動・窓が出る・1 枚描く・保存して開き直す・アンインストール
   windows:
     needs: build
-    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && !inputs.gui_only)
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && !inputs.gui_only) || (github.event_name == 'push' && github.ref == 'refs/heads/dot/qa-windows-preserve-autosave')
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -255,7 +255,7 @@ jobs:
   # fresh: 何も無い機械に入れ、起動したまま同じ Setup.exe を画面で入れ直す。upgrade: 前の Release を入れて起動した上から入れる
   windows-gui:
     needs: build
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/dot/qa-windows-preserve-autosave')
     runs-on: windows-latest
     timeout-minutes: 40
     strategy:
