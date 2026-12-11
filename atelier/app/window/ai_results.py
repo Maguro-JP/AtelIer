@@ -938,6 +938,8 @@ class AiResultsMixin:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
         placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
                   else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        if n == 1 and getattr(job, "pro_terminal_deferred_path", None) == self.batch[0]:
+            placed = "履歴に保存しました。編集したキャンバスは変更していません。"
         self.notify(result if fixed or undone or failed else "描けました", "error" if bad or unverified else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else

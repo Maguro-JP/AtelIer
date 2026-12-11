@@ -1024,7 +1024,12 @@ class ProLayersWindowTest(unittest.TestCase):
         final = self.d / "approved.png"
         colored(0).save(final)
         w.on_one("example", str(final))
-        w.show_final()
+        from unittest.mock import patch
+        with patch.object(w, "notify") as notice, patch.object(w, "_end"):
+            w._finish()
+        message = notice.call_args.args[2]
+        self.assertIn("履歴に保存しました", message)
+        self.assertNotIn("キャンバスに出しました", message)
         self.assertIn(str(final), w.images)
         self.assertTrue(final.is_file())
         self.assertIs(user, w.canvas.layers[-1])
