@@ -396,6 +396,7 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         if not canvas.layers:
             canvas.new_canvas(*img.size)
+        selection = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
         live = self._pro_live()
         self._pro_layers = live
         src = self._pro_src = getattr(self, "_pro_src", None) or {}
@@ -451,7 +452,8 @@ class ResultsAndProgressMixin:
             layer.visible = was
             content = pro.paint_layer(fitted, below, exact=exact_color)
         self._set_layer_image(layer, content)
-        canvas.current = next(i for i, x in enumerate(canvas.layers) if x is layer)
+        active = next((i for i, x in enumerate(canvas.layers) if x is selection), None)
+        canvas.current = active if active is not None else next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
             canvas.rebuild()
             if hasattr(self, "_refresh_layers"):
@@ -486,6 +488,7 @@ class ResultsAndProgressMixin:
         with Image.open(path) as f:
             final = f.convert("RGB")
         canvas = self.canvas
+        selection = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
         src = dict(getattr(self, "_pro_src", None) or {})
         direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False)
                       and (not replace or final.size == canvas.size_px()))
@@ -541,7 +544,7 @@ class ResultsAndProgressMixin:
             paint.visible = shown if stopped else True
         self._pro_layers = live
         top = max(i for i, x in enumerate(canvas.layers) if any(x is v for v in live.values()))
-        canvas.current = top
+        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selection), top)
         kind = next((k for k, v in live.items() if v is canvas.layers[top]), None)
         if note and kind is not None:
             canvas.layers[top].name = kind + note   # 検品を通っていない絵は、見えている一番上のレイヤーの名前で見分ける

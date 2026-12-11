@@ -98,6 +98,15 @@ class UndoneTurnTest(RP.Base):
         patches[-1].start()
         self.addCleanup(patches[-1].stop)
         with RP.Watch(w) as seen:
+            final_selection = []
+            audited_put = w._put_pro_final
+            def record_selection(*args, **kwargs):
+                chosen = w.canvas.layers[w.canvas.current]
+                result = audited_put(*args, **kwargs)
+                if result:
+                    final_selection.append((chosen, w.canvas.layers[w.canvas.current]))
+                return result
+            self.enterContext(mock.patch.object(w, "_put_pro_final", side_effect=record_selection))
             self.start()
             seen.clear()
             self.painter.gate.set()
@@ -125,7 +134,8 @@ class UndoneTurnTest(RP.Base):
             self.assertTrue(top.visible)
             self.assertIn("検品を通っていない", top.name, "見えている一番上のレイヤーの名前で、検品を通っていないことが分からない")
             self.assertIn(top.name.split("（")[0], w.PRO_LAYERS, "描いた絵を Pro のレイヤーの一番上に置いていない")
-            self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1, "置いた絵のレイヤーを選んでいない")
+            self.assertEqual(len(final_selection), 1)
+            self.assertIs(final_selection[0][0], final_selection[0][1], "作業中に選んだレイヤーが置き換わりました")
             player = w._phase_player
             player.timer.setInterval(1)
             self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
