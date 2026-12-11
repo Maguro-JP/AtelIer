@@ -259,7 +259,19 @@ class AiDrawingMixin:
             self.mode.setCurrentIndex(2)   # 赤ペンの印があるときの頼みは、印の所を直す頼みとして受ける
         if self.mode.currentIndex() == 2 and not self.canvas.redpen.marks and self.canvas.selection_mask() is None:
             self.mode.setCurrentIndex(0)   # 直す所が無いときは、止めずに新しく描く頼みとして受ける（直すのままで止まっていた）
-        st = self.check_ai()
+        try:
+            st = self.check_ai()
+        except Exception as e:  # Model availability failed before the worker was created.
+            from atelier.app import debug_log as debuglog
+            debuglog.exception("描画前の模型確認", e)
+            detail = str(e).strip().splitlines()
+            message = "描画を始められません。模型の確認に失敗しました"
+            if detail:
+                message += f"（{detail[0]}）"
+            self.progress_popup.tell("描けません", message)
+            self.statusBar().showMessage(message, 8000)
+            self.say(message)
+            return
         if not st["image"]:
             self.say(st["reason"] or "AI が使えません")
             self.progress_popup.tell("描けません", st["reason"] or "AI が使えません")   # 描く前に止まったことも右下に出す
