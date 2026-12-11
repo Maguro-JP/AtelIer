@@ -2912,12 +2912,48 @@ class Studio:
             temporary = keep / "review-preview.part"
             got["image"].save(temporary,format="PNG")
             temporary.replace(path)
+            import json
+            try:
+                exported = self._save_unfinished_pro_png(path, seed)
+            except OSError as e:
+                report = {"error": str(e)}
+            else:
+                report = {"name": exported.name}
+            # This is tied to the emitted preview, not mutable Studio state
+            # that another image in the batch will replace.
+            marker = keep / "review-preview.export"
+            try:
+                report_tmp = marker.with_suffix(".export.part")
+                report_tmp.write_text(json.dumps(report, ensure_ascii=False), encoding="utf-8")
+                report_tmp.replace(marker)
+            except OSError:
+                pass
             return prompt, path
         path = self._save(got["image"], seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
                                                    model=getattr(self.painter, "model", ""), way="phases", stages=str(keep),
                                                    phases=got["phases"], passed=True, interim=False))
         self._inspect(path, say)
         return prompt, path
+
+    def _save_unfinished_pro_png(self, snapshot, seed):
+        """Write a separate visible draft while keeping the resumable preview private."""
+        import os
+        from pathlib import Path
+        from shutil import copyfileobj
+        from tempfile import mkstemp
+        from time import strftime
+
+        folder = self.out / "未完成"
+        folder.mkdir(parents=True, exist_ok=True)
+        fd, name = mkstemp(prefix=f"{strftime('%Y%m%d-%H%M%S')}-{seed}-未完成-", suffix=".png", dir=folder)
+        path = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as output, snapshot.open("rb") as source:
+                copyfileobj(source, output)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return path
 
     def _draw_two(self, text, seed, two, style, size, say, meta):
         """構図（文で頼める模型）と仕上げ（SDXL のアニメの模型）を分けて描く（atelier/ai/two_stage.py）"""
