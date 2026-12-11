@@ -2693,9 +2693,30 @@ class Studio:
     last_phases: list | None = None
     phase_confirm = None   # 工程ごとに確かめるときにアプリが入れる。(i, 名前, 絵, 記録) を受けて "go"・"redo"・("words", 足す言葉) を返す
 
+    _job_phase_confirmation = threading.local()
+
+    def phase_confirmation_for_job(self, callback):
+        from contextlib import contextmanager
+
+        @contextmanager
+        def scope():
+            local = self._job_phase_confirmation
+            missing = object()
+            prior = getattr(local, "owner", missing)
+            local.owner = self, callback
+            try:
+                yield
+            finally:
+                if prior is missing:
+                    del local.owner
+                else:
+                    local.owner = prior
+        return scope()
+
     def _phase_confirm(self, as_tags):
         """利用者が足した言葉は、頼みと同じく訳してから模型に渡す（日本語の頼みをそのまま絵の模型に渡さない）"""
-        ask = self.phase_confirm
+        owner, callback = getattr(self._job_phase_confirmation, "owner", (None, None))
+        ask = callback if owner is self else self.phase_confirm
         if ask is None:
             return None
 
@@ -3110,7 +3131,9 @@ class Studio:
         from PIL import Image as _Image, ImageChops as _Chops
         touched = _Image.new("L", image.size, 0)
         for k, (mask, note) in enumerate(regions, 1):
-            touched = _Chops.lighter(touched, mask.convert("L"))
+            selection = mask.convert("L").resize(image.size)
+            accepted = selection.point(lambda v: 255 if v > 127 else 0) if check else selection
+            touched = _Chops.lighter(touched, accepted)
             say(f"頼みを描く言葉に直しています（{k}/{len(regions)} か所目）")
             if k == 1 and check:
                 source = self.source_words(source, image, say)
@@ -3145,7 +3168,7 @@ class Studio:
             if check:
                 # 境目の色・明るさ・線を元の絵に合わせる（atelier/ai/seam_fix.py。囲みの中の縁の帯だけを数字で合わせ、外は変えない）。
                 # 模型での描き直しには繋げない
-                m = mask.convert("L").resize(image.size).point(lambda v: 255 if v > 127 else 0)
+                m = accepted
                 result = _Image.composite(result.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
                 result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
                 self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))

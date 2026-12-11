@@ -7,6 +7,7 @@ from PySide6.QtCore import Signal
 from atelier.ai.engine import Studio
 from atelier.paint.canvas import preload
 import time
+import weakref
 
 
 class PhaseAsk(QObject):
@@ -14,24 +15,38 @@ class PhaseAsk(QObject):
     待つ間も止めるボタンは効く（止める旗を 0.2 秒ごとに見る）"""
     ask = Signal(object)
 
-    def __init__(self, window):
+    def __init__(self, window, job=None):
         super().__init__()
         self.window = window
+        self.job_ref = weakref.ref(job) if job is not None else None
+        studio = job.studio if job is not None else getattr(window, "job_studio", None) or window.studio
+        self.painter = getattr(studio, "painter", None)
         self.ask.connect(self._show, Qt.QueuedConnection)
 
     def __call__(self, i, name, image, row):
         import threading
         box = {"event": threading.Event(), "answer": "go", "i": i, "name": name, "image": image, "row": row}
         self.ask.emit(box)
-        painter = getattr(getattr(self.window, "job_studio", None) or self.window.studio, "painter", None)
         while not box["event"].wait(0.2):
-            if getattr(painter, "stop", False) is True:
+            if getattr(self.painter, "stop", False) is True:
                 break
         return box["answer"]
 
+    def _current_owner(self):
+        if self.job_ref is None:
+            return True
+        job = self.job_ref()
+        w = self.window
+        return (job is not None and w.thread is not None and job is w._worker
+                and job.phase_document_epoch == w.canvas.document_epoch)
+
     def _show(self, box):
         try:
-            box["answer"] = self.window.ask_phase(box["i"], box["name"], box["image"], box["row"])
+            if not self._current_owner():
+                return  # Keep the neutral answer, but always release the worker.
+            answer = self.window.ask_phase(box["i"], box["name"], box["image"], box["row"])
+            if self._current_owner():
+                box["answer"] = answer
         finally:
             box["event"].set()
 
@@ -50,6 +65,8 @@ class Job(QObject):
                  regions=None, reference=None, ref_scale: float = 0.6, meta: dict | None = None, check: bool = True,
                  resume: bool = False, phase_resume: str | None = None):
         super().__init__()
+        self.phase_confirm = None
+        self.phase_document_epoch = None
         self.seeds = [seeds] if isinstance(seeds, int) else list(seeds)
         self.studio, self.text, self.style = studio, text, style
         self.base, self.strength, self.size = base, strength, size
@@ -114,7 +131,11 @@ class Job(QObject):
     def _run(self):
         self.studio.proposal = bool(self.meta.get("proposal"))   # 案を並べる回は、案を描くだけにして速く出す
         try:
-            self._run_job()
+            if isinstance(self.studio, Studio):
+                with self.studio.phase_confirmation_for_job(self.phase_confirm):
+                    self._run_job()
+            else:
+                self._run_job()
         finally:
             self.studio.proposal = False
 
