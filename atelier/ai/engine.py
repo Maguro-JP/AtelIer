@@ -718,7 +718,11 @@ class Words:
         return _LOADED.get(str(self.path))
 
     def ready(self) -> bool:
-        return self.path.is_file()   # 「使わない」を選ぶと空の名前になる
+        try:
+            return self.path.is_file()   # 「使わない」を選ぶと空の名前になる
+        except OSError:
+            # 言葉の模型は任意。読めなければ既存の辞書へ回し、描画は取りやめない。
+            return False
 
     def ask(self, system: str, text: str, max_tokens: int = 64, one_line: bool = True) -> str:
         """1 回の問い。one_line なら 1 行目で止める（使うのは 1 行目だけなので、残りを作らせない）"""
