@@ -3102,7 +3102,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
                     return
-                shown_last[0] = key
                 shown = img.copy()
                 j, nn = plan.number()
                 tool = tool_of(names[i], stage_medium)
@@ -3115,8 +3114,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
+                shown_last[0] = key
                 shown_layers.add(lay)
-            except Stopped:
+            except (Stopped, pausekeep.PhaseInstallFailed):
                 raise
             except Exception as e:   # noqa: BLE001  見せるだけ。描く流れは止めないが、黙って捨てない
                 say(f"「{names[i]}」の絵を窓に渡せませんでした（{type(e).__name__}: {e}）。描くのは続けます")
@@ -4926,6 +4926,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             except Exception as e:   # noqa: BLE001  止めて捨てずに、この工程に入ったときの計画と土台を残す
                 if not pause_key or isinstance(e, (Stopped, pausekeep.Paused)):
                     raise
+                if isinstance(e, pausekeep.PhaseInstallFailed):
+                    s["status"] = "todo"
+                    # In line-first Pro the foundation is accepted inside the
+                    # first ink item. Keep only that reference, not the layer
+                    # whose display failed or any later artwork.
+                    for key in ("pro_foundation", "base"):
+                        if not entry_step.get(key) and st.get(key) is not None:
+                            entry_step[key] = st[key]
                 st.clear()
                 st.update(entry_step)
                 keep_pause(f"「{label}」で一時停止", {"mend_before": step_mend_before, "moved": step_moved})
