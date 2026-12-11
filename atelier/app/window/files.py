@@ -114,6 +114,9 @@ class FilesMixin:
                     self.notify("開けませんでした", "error", str(got))
                     return
                 project.apply(self.canvas, got)
+                # この作業ファイルを開いた後は、以前の画像を上書きする対象にしない。
+                # apply が積んだ元に戻すの記録には、以前の画像と保存先が残る。
+                self.source_path = None
                 # 自動保存から戻したときは、自動保存の場所に上書き保存しない
                 own = path.lower().endswith(project.SUFFIX)   # 前の形のファイルには上書きしない（保存のときに置き場を聞く）
                 self.project_path, self.dirty = (None, True) if restore else (path if own else None, False)

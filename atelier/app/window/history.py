@@ -139,6 +139,7 @@ class HistoryMixin:
         self.canvas.redpen.undone.clear()
         self.work_opened(path)
         self.project_path = None   # 出した履歴の絵は作業ファイルではない（work_open と同じ。残すと保存で作業ファイルを上書きした）
+        self.source_path = None    # 前に開いた画像を、この履歴の絵で上書きしない。
         self._record()
 
     # ---- 絵ごとの作業を残す・戻す（atelier/files/work_keep.py） ----
@@ -282,6 +283,7 @@ class HistoryMixin:
         # 戻した絵は作業ファイルではない。保存先を残すと、保存で開いていた作業ファイルをこの絵で確かめも無く上書きした
         # （作業ファイルを開いていたときの保存先は、上の丸ごとの 1 手に積んであり、元に戻すで戻る）
         self.project_path = None
+        self.source_path = None    # 復元した作業を、以前の別画像へ上書きしない。
         self._refresh_layers()
         return True
 
