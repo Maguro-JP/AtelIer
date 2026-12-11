@@ -304,7 +304,7 @@ def guides(image, paths, masses, ground_count):
     return strokes, horizon
 
 
-def ink(image, paths, tool, *, major_count):
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
     """Trace the measured silhouettes with the app pen and explicit pressure."""
     w, h = image.size
     width = max(1.8, min(w, h) * (0.005 if tool == "gpen" else 0.003))
@@ -314,9 +314,24 @@ def ink(image, paths, tool, *, major_count):
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
         points = _drawing_order(points, closed=closed)
         major = i < major_count
-        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
-                                 width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
-                                 low=0.42 if tool == "gpen" and not closed else 0.86, high=0.97))
+        low = 0.42 if tool == "gpen" and not closed else 0.86
+        spacing = None
+        if accepted_pen_grid and tool == "gpen":
+            # Keep the accepted line-art trajectory's actual sample locations.
+            # Pen material/width affect the mark, not the geometry it follows.
+            spacing = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
+        mark = sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
+                         width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
+                         step=spacing, low=low, high=0.97)
+        if spacing is not None:
+            xy = [(x, y) for x, y, _ in mark["points"]]
+            distances = [0.0]
+            for a, b in zip(xy, xy[1:]):
+                distances.append(distances[-1] + math.dist(a, b))
+            length = distances[-1] or 1.0
+            mark["points"] = [(x, y, sh.pressure_at(d / length, low, 0.97))
+                              for (x, y), d in zip(xy, distances)]
+        strokes.append(mark)
     return strokes
 
 
