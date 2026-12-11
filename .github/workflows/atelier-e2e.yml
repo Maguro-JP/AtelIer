@@ -205,11 +205,35 @@ jobs:
                     "C:\ProgramData\AtelIer\library\keep.txt",
                     "C:\LLM\keep.txt")
           foreach ($f in $mine) { New-Item -ItemType File -Force -Path $f | Out-Null }
+          # Write a real pause record for a drawing whose only copy is the checkpoint.
+          # A silent uninstall must not delete or change either recovery file.
+          $program = @'
+          from atelier.files import pause_keep
+          pause_keep.save("installer-recovery-fixture", "draw", "Windows installer QA",
+                         {"text": "installer recovery fixture"}, {"cursor": 7, "image": b"saved work"})
+          '@
+          $appDir = "C:\Program Files\AtelIer"
+          Push-Location $appDir
+          try {
+            $program | & "$appDir\python\python.exe" -E -s -
+            if ($LASTEXITCODE -ne 0) { throw "Could not write the recovery fixture" }
+          } finally { Pop-Location }
+          $resume = @("C:\ProgramData\AtelIer\autosave\paused\installer-recovery-fixture.json",
+                      "C:\ProgramData\AtelIer\autosave\paused\installer-recovery-fixture.pickle")
+          $resumeHash = @{}
+          foreach ($f in $resume) { $resumeHash[$f] = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash }
           $p = Start-Process -FilePath "C:\Program Files\AtelIer\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           # アンインストーラーは自分を一時の場所に写して動くので、終わるまで待つ
           for ($i = 0; $i -lt 60 -and (Test-Path "C:\Program Files\AtelIer\Uninstall.exe"); $i++) { Start-Sleep 2 }
           $lost = $mine | Where-Object { -not (Test-Path $_) }
           if ($lost) { throw "アンインストールが利用者の物を消した: $($lost -join ', ')" }
+          foreach ($f in $resume) {
+            if (-not (Test-Path -LiteralPath $f) -or
+                (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash -ne $resumeHash[$f]) {
+              throw "アンインストールが途中再開の控えを消したか書き換えた: $f"
+            }
+          }
+          foreach ($f in $resume) { Remove-Item -LiteralPath $f }
           $extra = Get-ChildItem -Force "C:\Program Files\AtelIer" | Where-Object { $_.Name -ne "mine" }
           if ($extra) { foreach ($e in $extra) { Write-Host "残った: $($e.FullName)" }; throw "インストール先にアプリの物が残った: $(($extra | ForEach-Object Name) -join ', ')" }
           foreach ($f in $mine) { Remove-Item -Force $f }

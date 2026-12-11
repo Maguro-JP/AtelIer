@@ -160,9 +160,8 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   SetShellVarContext all
-  ; 取った更新の Setup.exe と自動保存の控えは、部品を残すときも消す（作業ファイルではなく一時の物）
+  ; 取った更新の Setup.exe は一時ファイル。autosave は未保存の作業・途中再開の控えなので残す。
   RMDir /r "$COMMONPROGRAMDATA\${APP}\updates"
-  RMDir /r "$COMMONPROGRAMDATA\${APP}\autosave"
   Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
   Delete "$SMPROGRAMS\${APP}\Uninstall.lnk"
   RMDir "$SMPROGRAMS\${APP}"
