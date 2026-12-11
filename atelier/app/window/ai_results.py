@@ -908,16 +908,14 @@ class AiResultsMixin:
         self.activity.end(result, None, record=False)
         if undone:
             ask = getattr(studio, "last_asked", None) or {}
-            # Pro モードは直せない崩れで止まる。描き直し続けずに、どこで止まったかと直し方の候補を出して利用者に選んでもらう
-            how = ("。「" + ask["phase"] + "」で止めました。直し方: " + "、".join(ask.get("choices") or [])) if ask.get("phase") else ""
+            # Automatic local recovery already tried the allowed repairs. A
+            # saved legacy policy cannot skip QC, discard the drawing, or
+            # require the user to pick a repair. Show only its reason and
+            # leave the exact checkpoint available through ordinary Resume.
+            held = bool(ask.get("key") and self.offer_paused(key=ask["key"], quiet=True))
+            phase = ask.get("phase")
+            how = f"。「{phase}」で" + ("作業を保留しました" if held else "止めました") if phase else ""
             self.say((result if unverified else "未完成です。残った崩れ: " + "、".join(bad[:5])) + how)
-            if ask.get("key"):
-                way = self.settings.get("phase_way")
-                if way == "毎回聞く" or ask.get("terminal_review"):
-                    self.offer_phase_ways(ask)
-                else:   # 聞かずに既定の進め方で続ける（止めるのは利用者だけ）。決めたことは状態の帯に 1 行だけ出す
-                    self.statusBar().showMessage(f"崩れが残ったので「{way}」で続けます（決め方は「設定」の「描き方」で変えられます）", 8000)
-                    QTimer.singleShot(0, lambda a=ask, n=way: self.pick_phase_way(a, n))
         elif failed:
             self.say(("未完成です" if n <= 1 else result) + "。残った崩れ: " + "、".join(bad[:5]))
         else:

@@ -2896,13 +2896,13 @@ class Studio:
         self.last_passed = bool(checked and not left and got.get("complete"))
         self.last_left = list(left)
         self.last_asked = got.get("asked")   # 窓が「どこで止めたか・直し方」を出す
-        if self.last_asked:
+        if self.last_asked and (got["image"] is None or getattr(self, "phase_ask", None) is not None):
             phase = self.last_asked.get("phase") or "描画"
-            say(f"「{phase}」で修正を待っています。絵は未完成です。"
+            say(f"「{phase}」で作業を保留しました。絵は未完成です。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         elif self.last_passed:
             say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
-        else:
+        elif not self.last_asked:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         if not self.last_passed:
