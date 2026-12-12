@@ -6,9 +6,10 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from atelier.ai import figure_ink, hand_tools, phase_dirt, phases
+from atelier.ai import figure_ink, hand_tools, phase_dirt
 from tests.test_phase_tools import Clean, Rec
 from tests.test_phases import CLEAN_HAND
+from tests import pro_stop
 
 
 class ProAtariHandGuideTest(unittest.TestCase):
@@ -54,7 +55,7 @@ class ProAtariHandGuideTest(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})), \
                 patch.object(hand_tools, "clear_ghost_finger", side_effect=repair) as action, \
                 patch.object(figure_ink, "paths", side_effect=paths):
-            got = phases.draw(Painter(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d),
+            got = pro_stop.draw(Painter(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d),
                               checks=Checks, prefer_quality=True)
         action.assert_called_once()
         self.assertEqual(len(source), 1, "Pro must not regenerate the guide")
