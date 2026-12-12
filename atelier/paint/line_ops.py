@@ -23,7 +23,7 @@ from atelier.paint import tool_motion
 from atelier.paint.stroke_marks import dilate, line_half, split
 from atelier.paint.stroke_paths import cell_size, dot, pieces, trace
 from atelier.paint.tool_fit import distance_to, fit_ops, solid_share
-from atelier.paint.tool_ops import ink_mask, order_near, rgb_on_white, stroke_to_op
+from atelier.paint.tool_ops import ink_mask, order_by_place, order_near, rgb_on_white, stroke_to_op
 
 
 BIG_FIRST = ("pencil",)   # 大きな形から描く道具（ラフ画の鉛筆）
@@ -107,6 +107,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     brush = next((b for b in PRESETS if b.name == BRUSH_OF.get(tool, "")), None)
     lane = hi * (solid_share(brush) if brush is not None else 1.0)
     for c in order:
+        first = len(ops)
         thick = []
         found = by_color[c]
         # ラフ画（鉛筆）は人と同じく大きな形から描き、細かい所はあとにする。ほかの線の道具は近い順（行き来を減らす）
@@ -137,6 +138,15 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
                 ops.append(op)
                 cur = op.points[-1]
+        if tool not in BIG_FIRST and len(ops) - first > 1:
+            # 線の密集した所（顔・手・髪の束）は、その場所の線を全部描き終えてから、近い次の場所へ移る。太い線の帯も、
+            # 色の最後にまとめず、その場所の線と一緒に描く（あとで同じ場所へ戻らない）
+            mine = ops[first:]
+            seq = order_by_place([o.points[0] for o in mine], [o.points[-1] for o in mine],
+                                 [o.points[len(o.points) // 2] for o in mine], (w, h),
+                                 start=ops[first - 1].points[-1] if first else start)
+            ops[first:] = [mine[i] for i in seq]
+            cur = ops[-1].points[-1]
     if ops:
         room = distance_to(~allowed, hi / 2.0 + 3)
         ops = fit_ops(ops, room, {b.name: b for b in PRESETS})

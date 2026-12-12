@@ -60,6 +60,69 @@ def marks(n=6):
     return im
 
 
+PLACES = ((40, 40, 130, 130), (190, 40, 280, 130), (40, 190, 130, 280), (190, 190, 280, 280))
+
+
+def dense_places():
+    """線の密集した場所が 4 つ離れて並ぶ絵（顔、手、髪の束、服のしわ）。行の順に描くと、上の 2 つの場所を行き来する"""
+    im = Image.new("RGB", (SIZE, SIZE), "white")
+    d = ImageDraw.Draw(im)
+    # 顔: 輪郭と目と口と前髪
+    d.ellipse((50, 50, 120, 120), outline=INK, width=2)
+    d.ellipse((68, 75, 76, 83), outline=INK, width=2)
+    d.ellipse((94, 75, 102, 83), outline=INK, width=2)
+    d.arc((75, 90, 95, 105), 20, 160, fill=INK, width=2)
+    for i in range(5):
+        d.line((60 + 11 * i, 52, 66 + 11 * i, 70), fill=INK, width=2)
+    # 手: 手のひらと 5 本の指
+    d.ellipse((205, 85, 255, 125), outline=INK, width=2)
+    for i in range(5):
+        d.line((208 + 11 * i, 86, 200 + 14 * i, 45), fill=INK, width=2)
+    # 髪の束: 並んだ曲線
+    for i in range(7):
+        d.arc((45 + 6 * i, 195, 115 + 6 * i, 275), 200, 320, fill=INK, width=2)
+    # 服のしわ
+    for i in range(6):
+        d.line((200 + 12 * i, 200, 210 + 12 * i, 270), fill=INK, width=2)
+    return im
+
+
+def stroke_list(frames):
+    """コマの表を、ストローク（筆を上げずに続くコマの、新しく出た画素の重心の表）に分ける"""
+    out, lifted = [], True
+    for f in frames:
+        if f is None:
+            lifted = True
+            continue
+        ys, xs = np.nonzero(f)
+        if lifted or not out:
+            out.append([])
+        out[-1].append((float(xs.mean()), float(ys.mean())))
+        lifted = False
+    return out
+
+
+def returns_to_places(strokes):
+    """場所（PLACES の枠）を離れたあとで、また同じ場所に戻ったストロークの数"""
+    seen, now, back = set(), None, 0
+    for st in strokes:
+        x, y = st[len(st) // 2]
+        place = next((i for i, (x0, y0, x1, y1) in enumerate(PLACES) if x0 <= x <= x1 and y0 <= y <= y1), None)
+        if place is None or place == now:
+            continue
+        if place in seen:
+            back += 1
+        seen.add(place)
+        now = place
+    return back
+
+
+def breaks_in_strokes(strokes):
+    """1 本のストロークの中で、筆先が跳んだ（コマの間で対角線の 5% より遠くへ移った）所の数"""
+    far = 0.05 * math.hypot(SIZE, SIZE)
+    return sum(1 for st in strokes for a, b in zip(st, st[1:]) if math.dist(a, b) > far)
+
+
 def replay_frames(replay):
     """plus_reveal の再生を 1 歩ずつ進め、歩ごとに新しく出た画素（None は筆を上げた所）"""
     prev = np.asarray(replay.remaining) > 0
@@ -185,6 +248,34 @@ class ProStrokeOrderTest(unittest.TestCase):
         from atelier.paint.tool_ops import rgb_on_white
         m = motion(op_frames(line_ops(rgb_on_white(marks()), "pen")))
         self.assertEqual(m["reciprocations"], 0, m)
+
+
+class PlaceTest(unittest.TestCase):
+    """線の密集した所（顔・手・髪の束）は、その場所の線を全部描き終えてから、近い次の場所へ移る。1 本のストロークは
+    始点から終点まで続いた道で引く。直す前（0.1.205）は、Pro の線で同じ場所に戻る回数が 3 回、Plus の線で 13 回"""
+
+    @classmethod
+    def setUpClass(cls):
+        from tests.test_uifix import app
+        app()
+
+    def test_pro_lines_finish_each_place_before_leaving(self):
+        from atelier.paint.line_ops import line_ops
+        from atelier.paint.tool_ops import rgb_on_white
+        ops = line_ops(rgb_on_white(dense_places()), "pen")
+        strokes = stroke_list(op_frames(ops))
+        self.assertEqual(returns_to_places(strokes), 0)
+        self.assertEqual(breaks_in_strokes(strokes), 0)
+        for op in ops:   # 1 本の道の点は続いている（点の間が 3 画素より空かない）
+            gaps = np.hypot(*np.diff(op.points, axis=0).T) if len(op.points) > 1 else np.zeros(0)
+            self.assertLessEqual(float(gaps.max(initial=0.0)), 3.0)
+
+    def test_plus_lines_finish_each_place_before_leaving(self):
+        from atelier.paint.plus_reveal import InkTraceReplay
+        im = dense_places()
+        strokes = stroke_list(replay_frames(InkTraceReplay(Image.new("RGB", im.size, "white"), im, [], im.size)))
+        self.assertEqual(returns_to_places(strokes), 0)
+        self.assertEqual(breaks_in_strokes(strokes), 0)
 
 
 class PlusStrokeOrderTest(unittest.TestCase):
