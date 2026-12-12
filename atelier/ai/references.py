@@ -230,12 +230,6 @@ class RefSets:
         self._save([x for x in self.all() if x["name"] != name] + [d])
         return d
 
-    def remove_image(self, name: str, path: str):
-        d = self.get(name)
-        if d:
-            d["images"] = [p for p in d["images"] if p != path]
-            self._save([x for x in self.all() if x["name"] != name] + [d])
-
     def remove(self, name: str):
         self._save([d for d in self.all() if d["name"] != name])
 

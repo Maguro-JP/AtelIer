@@ -20,11 +20,6 @@ def _signal(rgb):
     return grey_closing(light,size=(7,7),mode="reflect")-light
 
 
-def dark_mark_pixels(image,box):
-    tile=_crop(image,box)
-    return 0 if tile is None else int((_signal(tile)>9).sum())
-
-
 def repair_dark_mark(image,box):
     """Never discover or edit text automatically. This requires a reviewed box."""
     import numpy as np
@@ -88,12 +83,6 @@ def _spark(tile):
     # diffuse shading is much broader and should remain in the image.
     dim=np.min(tile,axis=2)
     return dim-grey_opening(dim,size=(17,17),mode="reflect")
-
-
-def matte_peak(image,box):
-    import numpy as np
-    tile=_crop(image,box)
-    return 0. if tile is None else float(np.percentile(_spark(tile),99))
 
 
 def soften_fruit_glint(image,box,prompt,*,fruit):

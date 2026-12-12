@@ -116,6 +116,7 @@ class DrawTourTest(unittest.TestCase):
                 self.assertEqual([ly.name for ly in w.canvas.layers], before)                     # 2 回目で前の絵に戻る
 
                 n = len(w.canvas.layers)                     # ラフから描いた絵は、元の絵を残して一番上に足す
+                picked = w.canvas.current
                 w.mode.setCurrentIndex(1)
                 w.entry.setText("1girl, red scarf")
                 w.send()
@@ -124,7 +125,7 @@ class DrawTourTest(unittest.TestCase):
                     app.processEvents()
                     time.sleep(0.01)
                 self.assertEqual(len(w.canvas.layers), n + 1)
-                self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1)
+                self.assertEqual(w.canvas.current, picked)   # 一番上に足し、利用者の選んだレイヤーは動かさない
                 self.assertIn("ラフから", said)
                 self.assertIn("一番上の新しいレイヤー", said)
                 # 欄の案内も、AI の絵が前の絵に重なるとだけは書かない（新しく描いた絵は置き換える）

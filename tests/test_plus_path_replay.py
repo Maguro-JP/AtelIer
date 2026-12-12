@@ -120,7 +120,9 @@ class PlusPathReplayTest(unittest.TestCase):
         frame,tip=replay.frame()
         self.assertEqual(replay.color[:3], (212,212,212))
         self.assertEqual(qimage_to_pil(frame).getpixel((125,95)),(255,255,255))
-        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+2)
+        # 筆は置いた画素を数歩まとめて 1 コマにする（縁を 1 画素ずつなぞる筆で、画素ごとに 1 コマにしない）。まとめる道のりは
+        # 筆の半径の 0.4 倍まで。前の許し（半径 + 半径の半分 + 2）は、太い筆を 1 歩ずつ見せる作りの数字だった
+        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+3)
 
     def test_accepted_local_repair_does_not_reveal_other_parts_again(self):
         base=Image.new("RGB",(240,180),"#d0d4d9")
@@ -217,20 +219,23 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertGreater(lifts, 0)
         self.assertEqual(last, accepted.tobytes())
 
-    def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
+    def test_brush_width_follows_the_width_of_the_shape(self):
+        """前は入りと抜きで筆を細くする（筆圧）ことを確かめていた。筆の太さは形の幅に合わせる作りに変えたので（細い所は
+        細い筆、広い所は上限の太さまで。入り抜きで細くすると縁に細かい塗り残しが出た）、細い所と広い所で太さが変わることを見る"""
         before=Image.new("RGB",(240,160),"white")
-        final=Image.new("RGB",before.size,"#66438c")
+        final=before.copy()
+        draw=ImageDraw.Draw(final)
+        draw.rectangle((20,20,120,140),fill="#66438c")    # 広い所
+        draw.rectangle((120,76,220,81),fill="#66438c")    # 幅 6 画素の細い所
         replay=ColorReplay(before,final)
         r=replay.radius
-        self.assertLess(replay.pressure_radius(r,0), r)
-        self.assertLess(replay.pressure_radius(r,1), r)
-        self.assertEqual(replay.pressure_radius(r,.5),r)
-        widths=set()
-        for _ in range(35):
-            _img,tip=replay.frame()
-            if tip is not None:
-                widths.add(tip[2])
-        self.assertGreater(len(widths),1)
+        thin, wide = [], []
+        for _img,tip in iter(replay.frame,None):
+            if tip is None:
+                continue
+            (thin if tip[0] > 130 else wide).append(tip[2])
+        self.assertLessEqual(max(thin), 3)
+        self.assertEqual(max(wide), r)
 
     def test_paint_does_not_punch_two_disjoint_dabs_in_one_frame(self):
         from scipy.ndimage import label
@@ -250,7 +255,9 @@ class PlusPathReplayTest(unittest.TestCase):
             if tip is not None:
                 first_area+=int(diff.sum())
             pixels=next_pixels
-        self.assertGreater(first_area,500)
+        # 筆は形の縁の画素を、収まる太さ（縁では画素 1 つ）でなぞってから中を太い筆で埋める。初めの 28 コマは縁をなぞる
+        # 細い筆なので、前の「太い筆で 500 画素より多く」は、形からはみ出す太い筆を前提にした数字だった。塗り進むことだけを見る
+        self.assertGreater(first_area,50)
     def test_partial_curve_is_one_contiguous_line_from_origin_to_tip(self):
         from scipy.ndimage import label
         before = Image.new("RGB", (240,160), "white")
@@ -367,3 +374,38 @@ class PlusOneColorPaintTest(unittest.TestCase):
         reach = np.min(np.hypot(xs[:, None] - tips[None, :, 0], ys[:, None] - tips[None, :, 1]), axis=1)
         self.assertLessEqual(reach.max(), replay.radius)
         np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(after))
+
+    def test_no_stroke_places_a_pixel_outside_its_color_shape(self):
+        """1 本の筆が置く画素は、その色の形（同じ 1 色にまとめた画素）の中だけ。形の外へはみ出す画素は 0"""
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        checked = 0
+        for changed, colors, tip, color, _stage in _play(replay):
+            if not len(colors):
+                continue
+            key, seeds, _order = replay._grouped["value"]
+            group = [g for g, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color]
+            self.assertEqual(len(group), 1)
+            outside = int((changed & (key != group[0])).sum())
+            self.assertEqual(outside, 0, f"色 {color} の筆が形の外に {outside} 画素を置いた")
+            checked += 1
+        self.assertGreater(checked, 50)
+
+    def test_brush_is_never_wider_than_the_shape(self):
+        """筆の太さ（直径）は、筆先の所での形の内接円の直径を超えない（形の外の一番近い画素の真ん中までの距離の 2 倍）"""
+        from scipy.ndimage import distance_transform_edt
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        room = {}
+        checked = 0
+        for changed, colors, tip, color, _stage in _play(replay):
+            if tip is None or not len(colors):
+                continue
+            key, seeds, _order = replay._grouped["value"]
+            g = next(i for i, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color)
+            if g not in room:
+                room[g] = distance_transform_edt(np.pad(key == g, 1))[1:-1, 1:-1]
+            x, y, radius = tip
+            self.assertLessEqual(2 * radius, 2 * room[g][y, x], f"筆先 {(x, y)} の太さ {2 * radius}")
+            checked += 1
+        self.assertGreater(checked, 50)

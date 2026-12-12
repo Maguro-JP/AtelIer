@@ -47,8 +47,11 @@ class UnderpaintStrokeTest(unittest.TestCase):
             runs.append(run)
         runs = np.array(runs)
         width = 2 * replay.radius
-        self.assertGreaterEqual(float(np.median(runs)), 4 * width, (runs / width).round(1).tolist())
-        self.assertLessEqual(int((runs < width).sum()), 0.2 * len(runs), (runs / width).round(1).tolist())
+        # 筆の太さは形の幅に合わせ、形の縁は細い筆でなぞる。前は筆の幅の 4 倍を求めていたが、それは形の幅によらない極太の
+        # 筆の数字だった（形からはみ出して塗った）。細い所の筆は短くなるので、真ん中の長さは上限の筆の幅の 1.5 倍、
+        # 1 回置いただけの点のような筆（上限の筆の幅の 5 分の 1 より短い）は 15% までにする
+        self.assertGreaterEqual(float(np.median(runs)), 1.5 * width, (runs / width).round(1).tolist())
+        self.assertLessEqual(int((runs < 0.2 * width).sum()), 0.15 * len(runs), (runs / width).round(1).tolist())
         np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(art))
 
     def test_pro_underpaint_strokes_are_many_brush_widths_long(self):
