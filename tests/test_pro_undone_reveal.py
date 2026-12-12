@@ -26,6 +26,7 @@ from tests import test_layout_entrances as LE  # noqa: E402
 from tests import test_phases as TP  # noqa: E402
 from tests import test_reveal_pro_only as RP  # noqa: E402
 from tests.test_draw import wait_bg  # noqa: E402
+from tests import pro_stop  # noqa: E402
 
 
 def noise(size, seed: int) -> Image.Image:
@@ -81,6 +82,9 @@ class UndoneTurnTest(RP.Base):
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
         patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose")]
         patches += [mock.patch.object(phases.Checks, "hands", staticmethod(hands_never_fixed()))]
+        # 手が直らない回は、検品を通るまで直しの工程を足し続ける（atelier/ai/phases.py の again）。
+        # 足し始めた所で利用者と同じく止め、止めた所までの絵を検品を通っていない絵として窓へ返す（tests/pro_stop.py）
+        patches += [mock.patch.object(phases, "draw", side_effect=pro_stop.draw)]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -118,8 +122,6 @@ class UndoneTurnTest(RP.Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
-            self.assertTrue(w._phases_asked())
-            self.assertTrue(self.studio.last_asked["terminal_review"])
             self.assertEqual(len(w.batch), 1)
             self.assertEqual(Path(w.batch[0]).name, "review-preview.png")
             self.assertNotIn(w.batch[0], w.images)
@@ -167,6 +169,7 @@ class StepNumberTest(RP.Base):
             heads.append((msg, panel.state.text()))
             return out
         patches.append(mock.patch.object(type(w.activity), "status", spy))
+        patches.append(mock.patch.object(phases, "draw", side_effect=pro_stop.draw))   # 直しの工程を足し始めたら止める
         for p in patches:
             p.start()
             self.addCleanup(p.stop)

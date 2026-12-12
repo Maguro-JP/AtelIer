@@ -15,6 +15,7 @@ from PIL import Image
 from atelier.ai import phases
 
 EXTENDED = "直しの工程を足して続けます"   # again が直しの工程を足すときの知らせ
+REAL_DRAW = phases.draw   # 試験が phases.draw を差し替えて、そこからこれを呼んでも回り込まないように、読み込んだ時の物を使う
 BACK = re.compile(r"の検品で崩れを見つけたので「(.+?)」へ戻り")   # recover_phase が工程へ戻るときの知らせ
 
 
@@ -38,7 +39,7 @@ def draw(painter, prompt, seed, size, keep, say=None, backs_to_stop=None, **kw) 
             painter.stop = True   # 利用者が「止める」を押した
 
     try:
-        return phases.draw(painter, prompt, seed, size, keep, say=hear, **kw)
+        return REAL_DRAW(painter, prompt, seed, size, keep, say=hear, **kw)
     except Exception as e:   # noqa: BLE001  止めのボタンで止まった（Stopped）ときだけ記録を読む
         if type(e).__name__ != "Stopped":
             raise
@@ -56,4 +57,4 @@ def draw(painter, prompt, seed, size, keep, say=None, backs_to_stop=None, **kw) 
     # 工程の並びも、足し始めた直しの工程（まだ済んでいない todo）を外し、足す前の並びにする
     backs = max(0, rec.get("backs", 0) - len(extended))
     plan = [s for s in rec["plan"] if s.get("status") != "todo"]
-    return {**rec, "backs": backs, "plan": plan, "phases": rows, "image": image, "complete": False, "asked": None, "stopped": True}
+    return {**rec, "backs": backs, "plan": plan, "phases": rows, "image": image, "complete": False, "checked": False, "asked": None, "stopped": True}
