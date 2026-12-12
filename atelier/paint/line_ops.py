@@ -30,10 +30,12 @@ BIG_FIRST = ("pencil",)   # 大きな形から描く道具（ラフ画の鉛筆�
 BAND_FROM = 1.6   # 線の太さが道具の太さのこれだけ倍より太い所は、線に沿った帯に分けて引く（私の推測）
 
 
-def bands(pcs: list, shape, lane: float, start, edge: float | None = None) -> list:
+def bands(pcs: list, shape, lane: float, start, edge: float | None = None, flip: bool = False) -> list:
     """道具より太い線（と塗った所）を、縁から内へ道具の幅 lane ずつの帯に分け、帯ごとに線に沿って 1 本ずつ引くストロークにする。
     人が細い鉛筆で太い線を描くときは、線に沿って何本か並べて引く。前は線を横切って往復で塗り（sweep）、太い線が数千本の
-    短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。返すのは [Stroke]"""
+    短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。
+    flip（塗り）では、帯の枝を今の筆の位置に近い端から運ぶ（stroke_paths.chain_near）。線の帯では向きを変えない
+    （細い線を何本かの帯で引くとき、帯ごとに向きを逆にすると、線の上を行って戻る往復になった）。返すのは [Stroke]"""
     h, w = shape
     m = np.zeros((h, w), bool)
     for pc in pcs:
@@ -58,7 +60,7 @@ def bands(pcs: list, shape, lane: float, start, edge: float | None = None) -> li
         one = np.where(key == k, 0, -1)
         found = pieces(one, ["line"], 1)
         for pc in order_near(found, cur - (x0, y0)):
-            sts = dot(pc) if len(pc.cells) == 1 else trace(pc, bw, step / 2.0)
+            sts = dot(pc) if len(pc.cells) == 1 else trace(pc, bw, step / 2.0, flip=flip)
             for st in sts:
                 py, px = np.divmod(st.pix, bw)
                 st.pix = (py + y0) * w + (px + x0)

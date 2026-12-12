@@ -66,6 +66,34 @@ def _walk_near(cells, start):
     return out
 
 
+def _near_chains(chains, start):
+    """線のかけら（(y, x) の表の表）を、今の筆の位置から一番近い端の物へ順にたどる並びにする。近い方の端から入るよう
+    向きも裏返す。細線化の線は左上の画素から順に取り出されるので、そのまま描くと行ごとに左から右へ描いては左へ戻り、
+    プリンターの印字のように見えた"""
+    import numpy as np
+    chains=[c for c in chains if len(c)]
+    if len(chains) < 2:
+        return chains
+    heads=np.array([c[0] for c in chains],float)
+    tails=np.array([c[-1] for c in chains],float)
+    left=np.ones(len(chains),bool)
+    at=None if start is None else np.array((start[1],start[0]),float)
+    out=[]
+    for _ in range(len(chains)):
+        if at is None:
+            j=int(np.argmax(left)); flip=False
+        else:
+            dh=np.where(left,np.hypot(*(heads-at).T),np.inf)
+            dt=np.where(left,np.hypot(*(tails-at).T),np.inf)
+            j=int(np.argmin(np.minimum(dh,dt)))
+            flip=bool(dt[j] < dh[j])
+        left[j]=False
+        c=chains[j][::-1] if flip else chains[j]
+        out.append(c)
+        at=np.array(c[-1],float)
+    return out
+
+
 class _PathReplay:
     def __init__(self, before, after):
         from atelier.app.window.image_convert import qimage_from_pil
@@ -103,7 +131,7 @@ class _PathReplay:
         self.last_capsule = (start, end, radius)
         return True
 
-    def _remaining_lines(self, radius, *, group_connected=False):
+    def _remaining_lines(self, radius, *, group_connected=False, start=None):
         """Recover missed curves from the changed ink, not from scan rows."""
         import numpy as np
         from scipy import ndimage as ndi
@@ -114,8 +142,10 @@ class _PathReplay:
         if not mask.any():
             return
         spine=skeletonize(np.ascontiguousarray(mask))
+        if start is None:
+            start=getattr(self,"_resume",None)   # 前に筆を上げた所（_trace と _paint_regions が置く）
         cursor = None
-        for chain in _chains(spine):
+        for chain in _near_chains(list(_chains(spine)), start):
             last = None
             pending = None
             travel = 0.
@@ -290,11 +320,31 @@ class ColorReplay(_PathReplay):
                 center=min(points,key=lambda p: ((p[0]-mean[0])**2+(p[1]-mean[1])**2,p))
                 y,x=center
                 sat=int(guide[ys[y],xs[x]].max())-int(guide[ys[y],xs[x]].min())
-                regions.append((sat,len(points),center,points))
+                regions.append((sat,len(points),center,points,int(color)))
         # Paint the material patches first; leave the neutral field until
         # there is a visible drawing to work around.
+        # 色は 1 つずつ塗る。1 色の所を、今の筆の位置から近い順に塗り終えてから次の色へ移る。前は色の所を色の濃さと大きさの順に
+        # 並べ、色を替えながら絵の端から端へ跳び回った
+        # 色の境目をならした guide には、境目に沿って細く中間の色が出る。この小さな所を 1 色として扱うと、絵じゅうの境目を
+        # 1 色ずつ巡って跳び回る。小さな所は色を塗り終えたあとに、近い順にまとめて塗る（多くは隣の色の筆で塗り終えている）
+        small=max(3,round(len(xs)*len(ys)*.002))
+        regions=[(sat,n,center,points,color if n >= small else -1) for sat,n,center,points,color in regions]
+        weight={}
+        for sat,n,_c,_p,color in regions:
+            w_,m_=weight.get(color,(0.,0))
+            weight[color]=(w_+sat*n**.45,m_+n)
+        def ordered():
+            # 次の所は、塗り終えた今の筆の位置（cursor）から一番近い所。ジェネレーターなので、1 つ塗り終えてから選ぶ
+            for color in sorted(weight,key=lambda c:(c == -1,-weight[c][0],-weight[c][1],c)):
+                group=[g for g in regions if g[4] == color]
+                while group:
+                    if cursor is None:
+                        j=min(range(len(group)),key=lambda k:(-group[k][1],group[k][2]))
+                    else:
+                        j=min(range(len(group)),key=lambda k:(xs[group[k][2][1]]-cursor[0])**2+(ys[group[k][2][0]]-cursor[1])**2)
+                    yield group.pop(j)
         cursor = None
-        for _sat,_n,center,points in sorted(regions,key=lambda a:(-(a[0]*a[1]**.45),-a[1],a[2])):
+        for _sat,_n,center,points,_color in ordered():
             # 色の所は、人が塗るように縁から内へ、輪郭に沿って一周ずつ塗る。前は格子を決まった向きの順で深さ優先にたどり、
             # 帯を行き来するプリンターの動きに見えた
             # 外の輪から内の輪へ、輪の中は隣の升へたどる 1 本の道にする（角度の順や決まった向きの順にしない）
@@ -335,6 +385,7 @@ class ColorReplay(_PathReplay):
         # Small seams left by a light touch use a smaller pen before the
         # final frame. The broad brush never jumps across them.
         if self.remaining.getbbox():
+            self._resume = cursor
             yield from self._lift()
             yield from self._remaining_lines(max(2, r//3))
 
@@ -387,6 +438,7 @@ class InkTraceReplay(_PathReplay):
         if self.remaining.getbbox():
             # Fallback paths may start far from the last supplied stroke.
             yield None
+        self._resume = paths[-1][-1] if paths else None
         for point in self._remaining_lines(radius):
             count+=1
             yield point

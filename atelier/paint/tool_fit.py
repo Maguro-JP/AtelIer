@@ -97,6 +97,7 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
             continue
         R = op.size / 2.0
         pts, prs = densify(op.points, op.pressures, max(0.75, R / 3.0))
+        pts = steer(dist, pts)
         room = np.maximum(0.0, _at(dist, pts) - MARGIN)    # その点で穂先の丸に許される半径
         k = np.maximum(float(b.min_size), prs) if b.size_pressure else np.ones(len(prs))
         size_i = np.minimum(op.size, 2.0 * room / np.maximum(k, 1e-6))
@@ -106,7 +107,7 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         ok = size_i * k >= 0.5
         band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
         band[~ok] = -99
-        band = merge_short_runs(band, pts)
+        band = merge_short_runs(band, pts, max(SHORT_RUN_PX, op.size))
         start = 0
         for i in range(1, len(pts) + 1):
             if i < len(pts) and band[i] == band[start]:
@@ -118,11 +119,38 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
     return out
 
 
+STEER_TO = 1.0    # 描いてはいけない所までの距離がこれより近い点は、遠ざかる向きへずらす（私の推測の値）
+STEER_MAX = 1.0   # 1 つの点をずらす道のりの上限（画素）。縁を通る線が形から離れない
+
+
+def steer(dist: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """縁を通る道の点のうち、描いてはいけない所にほとんど触れる点を、離れる向きへ少しだけずらす（人が縁で筆先を内へ寄せる）。
+    前は、そういう点で 1〜3 画素ずつ筆を上げ、縁の一周が 1 画素ほどの短いかけらに切れて、点を打って飛び回るように見えた"""
+    pts = np.asarray(pts, np.float64).copy()
+    if not len(pts):
+        return pts
+    h_ = 0.5
+    for _ in range(int(STEER_MAX / 0.25)):
+        d = _at(dist, pts)
+        low = d < STEER_TO
+        if not low.any():
+            break
+        p = pts[low]
+        gx = _at(dist, p + (h_, 0.0)) - _at(dist, p - (h_, 0.0))
+        gy = _at(dist, p + (0.0, h_)) - _at(dist, p - (0.0, h_))
+        n = np.hypot(gx, gy)
+        move = n > 1e-6
+        idx = np.nonzero(low)[0][move]
+        pts[idx, 0] += 0.25 * gx[move] / n[move]
+        pts[idx, 1] += 0.25 * gy[move] / n[move]
+    return pts
+
+
 SHORT_RUN_PX = 4.0   # 太さを替えて切った区間がこれより短ければ、隣の細い方の区間に入れる（1 本の線を短いかけらに切らない）
 
 
-def merge_short_runs(band: np.ndarray, pts: np.ndarray) -> np.ndarray:
-    """太さの段（band）の続く区間のうち、道のりが SHORT_RUN_PX より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
+def merge_short_runs(band: np.ndarray, pts: np.ndarray, shortest: float = SHORT_RUN_PX) -> np.ndarray:
+    """太さの段（band）の続く区間のうち、道のりが shortest（既定は SHORT_RUN_PX。fit_ops は筆の太さ）より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
     筆を上げる所（-99）は変えない（そこは一番細い太さでも届く所）。細い方へそろえるので、はみ出しは増えない"""
     band = band.copy()
     if len(band) < 3:
@@ -136,7 +164,7 @@ def merge_short_runs(band: np.ndarray, pts: np.ndarray) -> np.ndarray:
         for i, (a, b) in enumerate(zip(starts, ends)):
             if band[a] == -99 or len(starts) == 1:
                 continue
-            if seg[b - 1] - seg[a] >= SHORT_RUN_PX:
+            if seg[b - 1] - seg[a] >= shortest:
                 continue
             nb = [band[starts[i - 1]]] if i > 0 else []
             nb += [band[starts[i + 1]]] if i + 1 < len(starts) else []
