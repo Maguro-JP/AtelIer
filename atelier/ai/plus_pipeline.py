@@ -581,8 +581,25 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
         trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
     rows=[]
-    def stage(name, image, *, uninspected=False, **facts):
+    from atelier.ai.phases import count_note
+    # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
+    # 待ち終えてから名前だけを知らせたので、再生の間ずっと前の段の名前が出ていた。N は、これから必ず来る段（下の always）と、
+    # ここまでに見せた段の数。なぞる下絵のレイヤーの数と、確かめの途中の段は前もって分からないので、来た時に N を足す
+    always=["生成した下敷き","下絵なぞり・塗り","指示と崩れの確認","仕上がりの確認"]
+    shown=[0]
+    def announce(name):
+        shown[0]+=1
+        if name in always:
+            always.remove(name)
+        n=shown[0]+len(always)
+        say(f"工程 {shown[0]}/{n}「{name}」")
+        say(count_note(shown[0],n,shown[0]))   # Plus は描き直さないので、累計は見せた段の数と同じ
+
+    def stage(name, image, *, uninspected=False, announced=False, **facts):
         nonlocal t_stage
+        hidden=facts.get("display_layer") in ("ラフ画", "アタリ")   # 窓に出さない下絵の段は、番号にも数えない
+        if not announced and not hidden:
+            announce(name)
         path=keep/f"{len(rows)+1:02d}-{name}.png"
         image.save(path)
         ops=facts.pop("drawing_strokes",[])
@@ -599,16 +616,15 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         rows.append(row)
         if on_stage:
             on_stage(image.copy(),dict(row,drawing_strokes=ops))
-        if facts.get("display_layer") not in ("ラフ画", "アタリ"):
-            say(name)
     stop()
     generation_prompt=(still_life_model_prompt(prompt)
                        if os.environ.get("ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES")=="1" else prompt)
+    announce("生成した下敷き")   # 模型が描いている間も、今の段を出す（描き終わってから出すと、描いている間は前の知らせのまま）
     image=painter.paint(generation_prompt,seed,size=size)
     if image is None:
         raise RuntimeError("Plusモードの生成に失敗しました")
     out=image.convert("RGB")
-    stage("生成した下敷き",out,uninspected=True,**({"model_prompt":generation_prompt}
+    stage("生成した下敷き",out,uninspected=True,announced=True,**({"model_prompt":generation_prompt}
                                 if generation_prompt!=prompt else {}))
     stop()
     asked = inspection_prompt or prompt
