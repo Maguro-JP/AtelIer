@@ -31,10 +31,6 @@ class ProToolDrawMixin:
         return (bool(self.PRO_TOOL_DRAW) and self._pro_drawing()
                 and getattr(self, "settings", None) is not None and self.settings.get("draw_way") != PLUS)
 
-    def _tool_drawing(self) -> bool:
-        queue = getattr(self, "_pro_tool_queue", None)
-        return queue is not None and queue.active()
-
     def _wants_tool_draw(self, tag: dict) -> bool:
         from atelier.paint import pro_layers as pro
         tag = tag or {}
@@ -164,6 +160,8 @@ class ProToolDrawMixin:
         canvas.snapshot_all()
         if not live:
             self._tool_first(img.size, live)
+        # 道具で清書を描き始める前に、ラフ画とアタリを隠す（なぞる元は手本の清書の絵だけ。見えているラフ画とアタリを下地に入れない）
+        self._retire_sketches(kind, live)
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
         if fresh:

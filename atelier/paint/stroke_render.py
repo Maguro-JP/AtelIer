@@ -81,6 +81,7 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color, *, step=None):
                 yield (pos.x() + ox, pos.y() + oy, size * max(brush.min_size, pr) / 2), distance / parts
 
 
+QUICK = 4.0   # ラフ画の筆の 1 コマの道のりを、ほかの線の工程の何倍にするか（1 コマ 16 ミリ秒で長い辺の約 2% 進む。私の推測）
 STAGES_MOST = 6   # 窓で見せる区切りの数の上限（1 区切りごとに筆の移りが 1 つ。移りの長さには下限があるので、増やすと見せる時間が延びる。私の推測）
 
 
@@ -243,7 +244,7 @@ class _Ink:
 class Replay:
     """実際に描いた点と筆圧を順に再生する。"""
 
-    def __init__(self, strokes, size, paper, opacity, *, transparent=False, rapid=False, paced=False):
+    def __init__(self, strokes, size, paper, opacity, *, transparent=False, rapid=False, paced=False, quick=False):
         from PySide6.QtCore import QRect
         self.paper = paper
         self.opacity = 1.0 if transparent else opacity
@@ -258,6 +259,11 @@ class Replay:
         self.stride = max(3.0, max(w, h) / 180)
         self.visual_rate = 2 if paced else 1
         self.lift_frames = 1 if paced else 3
+        if quick:
+            # ラフ画は利用者が時間をかけて見たい工程ではない（見たいのは線画から先）。1 本ずつ筆で描くのは変えず、
+            # 1 コマに進む道のりを QUICK 倍にし、筆を離す間を 1 コマにする
+            self.stride *= QUICK
+            self.lift_frames = 1
         if paced:
             # Follow the actual line, with a small finite preview budget. A
             # whole-stroke batch makes a long hair contour appear all at once.

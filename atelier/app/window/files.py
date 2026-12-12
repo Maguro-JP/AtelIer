@@ -466,6 +466,7 @@ class FilesMixin:
                 return False
         self.say(f"続きから始めます: {rec['label']}")
         self.activity.begin(job.get("text", ""), "再開")
+        self.activity.quiet = kind == "phases"   # 再開した Pro の回も、確かめは進み具合の欄に出さない
         self.button.setEnabled(False)
         self.stop_button.setEnabled(True)
         self._dismiss_pick()   # 案を選ぶ窓が開いたままなら片付ける（続きの絵を案として受け取らない）

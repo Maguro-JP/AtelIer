@@ -263,7 +263,8 @@ class ProLayersWindowTest(unittest.TestCase):
         self.w._put_phases(also=(str(path), "検品を通っていない絵"))
 
         self.assertEqual(self.state(), before)
-        self.assertTrue(any("下塗り" in line for line in self.said))
+        # 確かめは裏で行う。直しの要らなかった工程の検品の結果は会話に流さない
+        self.assertFalse(any("下塗り" in line for line in self.said), self.said)
 
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""

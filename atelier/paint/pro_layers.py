@@ -47,6 +47,24 @@ def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
     return got
 
 
+def retire_sketches(live) -> list:
+    """清書の工程に入ったときに、ラフ画とアタリのレイヤー（live の中の物）を隠す。返りは隠した名前。
+    清書がなぞる元は線画と描き終わりの絵だけで、見えているラフ画とアタリの線を清書の線と取り違えさせないため。
+    隠すだけで消さず、出し直すのは利用者だけ（ここは出さない）"""
+    hidden = []
+    for name in HIDE["清書"]:
+        layer = live.get(name)
+        if layer is not None and layer.visible:
+            layer.visible = False
+            hidden.append(name)
+    return hidden
+
+
+def after_clean(kind) -> bool:
+    """kind（レイヤーの種類）が清書か、清書から後の種類か"""
+    return kind in KINDS and KINDS.index(kind) >= KINDS.index("清書")
+
+
 def top_line(live) -> str:
     """線で終わる頼みの最後の線を置くレイヤー（清書があれば清書、無ければ線画）"""
     return "清書" if "清書" in live else "線画"

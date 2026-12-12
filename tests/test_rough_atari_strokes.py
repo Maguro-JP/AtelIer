@@ -608,7 +608,11 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         strokes = tags[0].get("strokes")
         self.assertTrue(strokes, tags[0])
         self.assertEqual({s["tool"] for s in strokes}, {"pencil"})
-        self.assertEqual(strokes[0]["what"], "動きの線")   # 一番大きい動きの線から描く
+        # ラフ画は模型の絵の輪郭だけを、長い線から描く（動きの線・中心の線のような目安の線は描かない）
+        self.assertEqual({s["what"] for s in strokes}, {"輪郭"})
+        from atelier.ai import stroke_shapes
+        lengths = [stroke_shapes.length(s) for s in strokes]
+        self.assertEqual(lengths[0], max(lengths))
 
     def test_atari_tag_has_one_color_pencil_strokes(self):
         tags = tags_of(self.shown, "アタリ")
@@ -639,8 +643,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         """保存したラフ画の工程の絵は、窓へ渡した鉛筆の絵と同じ（検品が測る抜いたラフではない）"""
         rough = [im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "ラフ画"][0]
         row = [r for r in self.got["phases"] if r["phase"] == "ラフ画"][0]
-        self.assertEqual(row["numbers"]["rough"]["frame"], "figure")
-        self.assertGreaterEqual(row["numbers"]["rough"]["strokes"], 15)
+        self.assertEqual(row["numbers"]["rough"]["frame"], "outline")
+        self.assertGreaterEqual(row["numbers"]["rough"]["strokes"], 1)
         self.assertEqual(rough.size, (64, 96))
 
     def test_base_points_are_read_once(self):
@@ -670,7 +674,7 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 if only_draw:
                     # 測る台は土台の 1 回だけ。最後の絵の目の色では読まない（前は 2 回目を最後の絵で呼んだ）
                     self.assertEqual(len(PointsClean.seen), 1, len(PointsClean.seen))
-                self.assertEqual(rows["ラフ画"]["numbers"]["rough"]["frame"], "figure")
+                self.assertEqual(rows["ラフ画"]["numbers"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わず、輪郭から描く
                 self.assertEqual(rows["アタリ"]["numbers"]["atari"]["strokes"]["frame"], "figure")
                 cut = np.asarray(pt.rough_from(base).resize((64, 96)).convert("RGB"), dtype=np.int16)
                 for k, a in shown.items():
@@ -683,13 +687,12 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
             with self.subTest(only_draw=only_draw), TemporaryDirectory() as d:
                 got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Clean, only_draw=only_draw)
                 rows = {r["phase"]: r["numbers"] for r in got["phases"]}
-                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "mass")
-                self.assertTrue(any("体の点" in u for u in rows["ラフ画"]["rough"]["unread"]), rows["ラフ画"]["rough"])
+                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わない
                 self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
                 self.assertIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
 
     def test_points_error_reason_is_kept(self):
-        """体の点の模型が例外で止まったら、ラフ画とアタリは塊の目印で続け、止まった訳を目印の unread（記録）に残す。
+        """体の点の模型が例外で止まったら、アタリは塊の目印で続け、止まった訳を知らせる（ラフ画は体の点を使わない）。
         同じ土台では読み直さない（測る台の道で模型の呼び出しは 1 回）。前は訳を捨て、「体の点が読めません」としか残らなかった"""
         calls = []
 
@@ -702,10 +705,13 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         for only_draw in (True, False):
             calls.clear()
             with self.subTest(only_draw=only_draw), TemporaryDirectory() as d:
-                got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Raising, only_draw=only_draw)
-                rough = {r["phase"]: r["numbers"] for r in got["phases"]}["ラフ画"]["rough"]
-                self.assertEqual(rough["frame"], "mass")
-                self.assertTrue(any("RuntimeError" in u and "体の点の模型が止まった" in u for u in rough["unread"]), rough["unread"])
+                said = []
+                got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=said.append, checks=Raising, only_draw=only_draw)
+                rows = {r["phase"]: r["numbers"] for r in got["phases"]}
+                # ラフ画は体の点を使わない（輪郭から描く）。体の点を読むのはアタリで、止まった訳はそこで知らせる
+                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "outline")
+                self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
+                self.assertTrue(any("RuntimeError" in m and "体の点の模型が止まった" in m for m in said), said)
                 if only_draw:
                     self.assertEqual(len(calls), 1, len(calls))
 
@@ -735,7 +741,7 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # 前はラフ画の中に鉛筆の描き重ね（内側の下描き）が 1 回あったが、ラフ画の成果はストロークで描いた絵になり、無くなった
         self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
         nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
-        self.assertEqual(nums["ラフ画"]["rough"]["frame"], "figure")
+        self.assertEqual(nums["ラフ画"]["rough"]["frame"], "outline")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
 
     def test_foundation_setup_stays_out_of_drawing_progress(self):
@@ -901,7 +907,7 @@ class BenchDrawsTest(unittest.TestCase):
             rows = {r["phase"]: r for r in got["rows"]}
             files = {k: (Path(d) / "draws" / rows[k]["file"]).is_file() for k in ("ラフ画", "アタリ")}
         self.assertEqual(files, {"ラフ画": True, "アタリ": True})
-        self.assertEqual(rows["ラフ画"]["sketch"]["rough"]["frame"], "figure")
+        self.assertEqual(rows["ラフ画"]["sketch"]["rough"]["frame"], "outline")
         self.assertTrue(rows["ラフ画"]["sketch"]["rough"]["pencil"])
         self.assertEqual(set(rows["ラフ画"]["sketch"]["rough_seconds"]), {"base", "checks", "frame", "strokes"})
         self.assertEqual(rows["アタリ"]["sketch"]["atari"]["frame"], "figure")
@@ -1606,7 +1612,7 @@ class RoundFiveTest(unittest.TestCase):
         self.assertIn("頭の形", atari["drawn"])
         self.assertIn("中心線", atari["drawn"])
         self.assertNotIn("主役の形", atari["drawn"])
-        self.assertEqual(rough["source"], "parts")
+        self.assertEqual(rough["source"], "outline")   # ラフ画は部位分けではなく模型の絵の輪郭から描く
         stripped, _rough, n0 = run(strip=True)
         self.assertIn("主役の形", stripped["drawn"])   # 部位分けを渡さないと主役の形になる（この試験が渡す道を見ている）
         self.assertEqual(n, n0)

@@ -230,14 +230,38 @@ class RefSets:
         self._save([x for x in self.all() if x["name"] != name] + [d])
         return d
 
-    def remove_image(self, name: str, path: str):
-        d = self.get(name)
-        if d:
-            d["images"] = [p for p in d["images"] if p != path]
-            self._save([x for x in self.all() if x["name"] != name] + [d])
-
     def remove(self, name: str):
         self._save([d for d in self.all() if d["name"] != name])
+
+    def rename(self, old: str, new: str) -> dict:
+        """組の名前を直す。対象が前の名前のまま（キャラクターの登録で名前を対象にした組）なら、対象も一緒に直す"""
+        new = new.strip()
+        if not new:
+            raise ValueError("組の名前を入れてください")
+        items = self.all()
+        d = next((x for x in items if x["name"] == old), None)
+        if d is None:
+            raise ValueError(f"「{old}」の組がありません")
+        if new != old and any(x["name"] == new for x in items):
+            raise ValueError(f"「{new}」の組は既にあります")
+        if d.get("target") == old:
+            d["target"] = new
+        d["name"] = new
+        self._save(items)
+        return d
+
+    def drop_image(self, name: str, image) -> dict | None:
+        """組から絵を 1 枚外す。絵が残らなければ組ごと消して None を返す（絵のファイルは消さない）"""
+        items = self.all()
+        d = next((x for x in items if x["name"] == name), None)
+        if d is None:
+            return None
+        d["images"] = [p for p in d.get("images", []) if p != str(Path(image))]
+        if not d["images"]:
+            self._save([x for x in items if x is not d])
+            return None
+        self._save(items)
+        return d
 
     def for_target(self, kind: str, target: str) -> list[dict]:
         return [d for d in self.all() if d["kind"] == kind and d["target"] == target]
@@ -326,6 +350,7 @@ class RefSetDialog(QDialog):
                                ("絵を足す…", "手元の絵を組に足します。絵は写さず、置き場の道だけを残します", self.add_images),
                                ("参考画像に使う", "組の絵を 1 枚に並べて参考画像に置きます。描くとき IP-Adapter で見た目を寄せます", self.use),
                                ("書き出す", "kohya の形（絵と同じ名前の .txt）で書き出します。学習は外の道具で行います", self.export),
+                               ("名前を直す", "選んだ組の名前を、上の「名前」の欄に書いた名前に直します", self.rename),
                                ("消す", "選んだ組を一覧から消します（絵は消しません）", self.remove)):
             b = QPushButton(label)
             b.setToolTip(tip)
@@ -414,6 +439,20 @@ class RefSetDialog(QDialog):
         self.status.setText(f"{len(res['images'])} 枚を書き出しました: {res['folder']}"
                             + (f"（見つからない絵 {len(res['missing'])} 枚）" if res["missing"] else ""))
         return res
+
+    def rename(self):
+        it = self.sets.currentItem()
+        if not it:
+            self.status.setText("組を選んでください")
+            return None
+        try:
+            d = self.store.rename(it.text(), self.name.text())
+        except ValueError as e:
+            self.status.setText(str(e))
+            return None
+        self.refill(d["name"])
+        self.status.setText(f"名前を「{d['name']}」に直しました")
+        return d
 
     def remove(self):
         it = self.sets.currentItem()

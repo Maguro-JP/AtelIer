@@ -35,8 +35,14 @@ class FolderLibrary(Flow):
         before = {p: p.read_bytes() for p in (image, companion, legacy)}
         library_items = list(self.w.library.items)
         self.w.library_panel.tabs.setCurrentWidget(self.gallery)
-        with patch("atelier.panels.library_folders.QFileDialog.getExistingDirectory", return_value=str(old.parent)):
-            self.gallery.choose_folder()
+        # フォルダの足し外しは欄ではなく設定の「保存」で行う（欄の見出しの歯車から開く）
+        from atelier.app.settings import SettingsDialog
+        dlg = SettingsDialog(self.w.settings, self.w, "保存")
+        with patch("atelier.app.settings.QFileDialog.getExistingDirectory", return_value=str(old.parent)):
+            dlg.add_linked()
+        dlg.save()
+        self.gallery.rebuild(str(old.parent))
+        self.gallery.scan()
         wait_bg(self.qapp, self.w)
         self.assertEqual(self.gallery.model.stringList(), [str(Path(old.name) / image.name)])
         idx = self.gallery.proxy.index(0, 0)
@@ -51,8 +57,10 @@ class FolderLibrary(Flow):
         self.assertEqual(self.w.library.items, library_items)
         second = LibraryFolders(self.w)
         self.assertIn(str(old.parent), second.linked())
-        second.rebuild(str(old.parent))
-        second.unlink_folder()
+        dlg = SettingsDialog(self.w.settings, self.w, "保存")
+        dlg.linked.setCurrentRow(0)
+        dlg.drop_linked()
+        dlg.save()
         wait_bg(self.qapp, self.w)
         self.assertNotIn(str(old.parent), second.linked())
         self.assertEqual({p: p.read_bytes() for p in before}, before)
@@ -75,7 +83,6 @@ class FolderLibrary(Flow):
         wait_bg(self.qapp, self.w)
         self.assertEqual(self.gallery.model.stringList(), [one.name, two.name, str(Path("subdirectory") / "third.png")])
         self.assertEqual(self.gallery.status.text(), "3 枚")
-        self.assertFalse(self.gallery.unlink.isEnabled())
 
     def test_identifies_decodable_images_without_relying_on_extensions(self):
         root = self.d / "any folder"

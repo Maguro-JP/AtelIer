@@ -73,6 +73,9 @@ FIELDS = [
     ("notify", "知らせ", "操作", "choice:デスクトップにも出す,画面の中だけ", "デスクトップにも出す",
      "ほかのウィンドウを見ている間に描き終わったら、デスクトップの通知とタスクバーの点滅で知らせる"),
     ("first_tool", "起動したときの道具", "操作", "choice:前に使った道具,ペン,手", "前に使った道具", "起動したときに持つ道具。初めはペン（なぞれば線が出る）で、次からは前に使った道具。右ボタンのドラッグでは、どの道具でも絵を動かせる"),
+    ("shortcuts", "ショートカットキー", "操作", "choice:使う,使わない", "使う",
+     "使わないにすると、メニュー・道具・欄の操作に付いたキー（Ctrl+S、F5 など）を全部効かなくする。"
+     "文字の入力欄での入力とコピー・貼り付け、緊急停止（Shift+Esc）は効く。使うに戻すと元のキーに戻る。保存するとすぐ効く"),
     ("cursor_hide", "カーソルを隠す", "操作", "choice:止まったら隠す,いつも出す", "止まったら隠す",
      "絵の上でマウスを止めて 1.5 秒たつとカーソルを隠す。動かすとすぐ出る"),
     ("timelapse", "タイムラプス", "操作", "choice:記録する,記録しない", "記録する", "線を引くたび、AI が描く工程ごとに写しを撮り、描いた過程を残す"),
@@ -125,12 +128,13 @@ class Settings:
 
 
 class SettingsDialog(QDialog):
-    """設定ウィンドウ。タブごとに項目を並べる"""
+    """設定ウィンドウ。タブごとに項目を並べる。tab を渡すと、そのタブを開いた形で出す（欄の歯車から「保存」を開く）"""
 
-    def __init__(self, settings: Settings, parent=None):
+    def __init__(self, settings: Settings, parent=None, tab: str = ""):
         super().__init__(parent)
         self.setWindowTitle("設定")
         self.resize(560, 360)
+        first = tab   # 下の for で tab を使い回すので、開くタブは先に控える
         self.settings = settings
         self.inputs = {}
         tabs = QTabWidget()
@@ -149,6 +153,16 @@ class SettingsDialog(QDialog):
             w.setToolTip(tip)
             forms[tab].addRow(label, w)
             self.inputs[key] = (kind, w)
+        self.tabs, self.pages = tabs, {tabs.tabText(i): tabs.widget(i) for i in range(tabs.count())}
+        self._linked_rows(forms["保存"])
+        # 好みはライブラリーの評価から裏で読み取る。読み取った言葉と「好みで描く」の切り替えは、欄ではなくここに置く
+        win = parent if parent is not None and hasattr(parent, "library") and hasattr(parent, "layout_store") else None
+        self.window = win
+        if win is not None:
+            self.pages["好み"] = self._taste_page(win)
+            tabs.addTab(self.pages["好み"], "好み")
+        if first:
+            self.open_tab(first)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("保存")
         buttons.button(QDialogButtonBox.Cancel).setText("やめる")
@@ -157,6 +171,78 @@ class SettingsDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(tabs)
         lay.addWidget(buttons)
+
+    def open_tab(self, name: str) -> bool:
+        page = self.pages.get(name)
+        if page is not None:
+            self.tabs.setCurrentWidget(page)
+        return page is not None
+
+    def _linked_rows(self, form: QFormLayout):
+        """ライブラリーの「フォルダ」のタブに並べるフォルダ。画像は写さず、登録だけを持つ"""
+        from PySide6.QtWidgets import QListWidget
+        from atelier.panels.library_folders import linked_folders
+        box = QWidget()
+        col = QVBoxLayout(box)
+        col.setContentsMargins(0, 0, 0, 0)
+        self.linked = QListWidget()
+        self.linked.setToolTip("ライブラリーの「フォルダ」のタブで見るフォルダ。画像は写さず、そのまま見ます")
+        self.linked.addItems(linked_folders(self.settings.store))
+        self.linked.setMaximumHeight(96)
+        row = QHBoxLayout()
+        add = QPushButton("フォルダを追加…")
+        add.setToolTip("画像が入っているフォルダを、ライブラリーの「フォルダ」のタブに足します")
+        add.clicked.connect(lambda: self.add_linked())
+        drop = QPushButton("一覧から外す")
+        drop.setToolTip("選んだフォルダの登録だけを外します。画像やフォルダは消しません")
+        drop.clicked.connect(self.drop_linked)
+        row.addWidget(add)
+        row.addWidget(drop)
+        row.addStretch(1)
+        col.addWidget(self.linked)
+        col.addLayout(row)
+        from PySide6.QtWidgets import QSizePolicy
+        box.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)   # 余った高さで一覧とボタンの間が空かないように
+        form.addRow("ライブラリーのフォルダ", box)
+
+    def add_linked(self, folder: str | None = None):
+        import os
+        if folder is None:
+            folder = QFileDialog.getExistingDirectory(self, "画像が入っているフォルダを選ぶ", "")
+            if not folder:
+                return
+        folder = os.path.abspath(folder)
+        have = {os.path.normcase(self.linked.item(i).text()) for i in range(self.linked.count())}
+        if os.path.normcase(folder) not in have:
+            self.linked.addItem(folder)
+
+    def drop_linked(self):
+        for it in self.linked.selectedItems() or ([self.linked.currentItem()] if self.linked.currentItem() else []):
+            self.linked.takeItem(self.linked.row(it))
+
+    def _taste_page(self, win) -> QWidget:
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QLabel
+        from atelier.panels.library_panel import taste_text
+        page = QWidget()
+        col = QVBoxLayout(page)
+        self.taste_summary = QLabel(taste_text(win.library.profile()))
+        self.taste_summary.setWordWrap(True)
+        self.taste_summary.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        self.taste_summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.use_taste = QCheckBox("好みで描く（読み取った言葉を描く言葉に足す）")
+        self.use_taste.setToolTip("好きな絵に多い言葉を足し、いまいち・嫌い・不快な絵に多い言葉を避けて描きます。既定は切っています")
+        self.use_taste.setChecked(bool(int(win.layout_store.value("use_taste", 0))))
+        make = QPushButton("好みを AI プリセットにする")
+        make.setToolTip("読み取った好み（画風と言葉）を、自分の AI プリセットとして残します")
+        make.clicked.connect(lambda: win.library_panel.make_preset())
+        row = QHBoxLayout()
+        row.addWidget(make)
+        row.addStretch(1)
+        col.addWidget(self.taste_summary, 1)
+        col.addWidget(self.use_taste)
+        col.addLayout(row)
+        return page
 
     def _input(self, kind: str, value):
         if kind.startswith("int"):
@@ -233,8 +319,12 @@ class SettingsDialog(QDialog):
         return w.text().strip()
 
     def save(self):
+        from atelier.panels.library_folders import save_linked
         for key in self.inputs:
             self.settings.set(key, self.value(key))
+        save_linked(self.settings.store, [self.linked.item(i).text() for i in range(self.linked.count())])
+        if self.window is not None:
+            self.window.layout_store.setValue("use_taste", int(self.use_taste.isChecked()))
         apply_debug(self.settings)
         self.accept()
 

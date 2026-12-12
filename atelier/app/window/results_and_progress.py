@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QColorDialog
 from atelier.app.window.constants import TOOLS
 from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
@@ -112,6 +111,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
+        self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
 
     def _pro_keep_paused(self, k=None):
         """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
@@ -404,6 +404,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
+        if not plus:
+            # 筆の出発点（before）と下の見え方（flatten）を測る前に隠す。見えているラフ画とアタリを清書の下地に入れない
+            self._retire_sketches(kind, live)
         job = getattr(self, "job", None)
         batch = getattr(self, "batch", None)
         if (plus and job is not None and job is getattr(self, "_worker", None)
@@ -474,7 +477,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
-                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus)
+                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画")
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
@@ -744,6 +747,56 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             canvas.replay_frame_changed.emit()
 
         return write
+
+    def _retire_sketches(self, kind: str, live: dict, *, line: bool = False) -> list:
+        """Pro の工程が線画から先へ進んだら、ラフ画とアタリのレイヤーを隠す。返りは隠した名前。
+        清書に入ったとき（清書から後の種類が、清書より前の種類の次に来たとき）と、色の工程（塗り）に入ったときの、移り目の 1 回だけ隠す。
+        見えたままだと、清書がラフ画とアタリの線まで清書しようとし、下塗りの間もラフ画が見え続けた。
+        line（工程の知らせから呼ぶとき）は、色の工程に入ったときに線画も隠す（清書があるときだけ。下塗りの間に見えるのは清書の線と色だけにする）。
+        表示に戻すのは利用者だけで、同じ工程の中で利用者が出したレイヤーは隠し直さない。選んだレイヤーと並びには触らない。
+        Pro の見張り（atelier/paint/pro_guard.py）があれば、ラフ画とアタリは見張りの通す口（retire_sketches）で隠す"""
+        from atelier.paint import pro_layers as pro
+        last = getattr(self, "_pro_last_kind", None)
+        self._pro_last_kind = kind
+        entering = pro.after_clean(kind) and (not pro.after_clean(last) or (kind == "塗り" and last != "塗り"))
+        if not entering:
+            return []
+        try:
+            from atelier.paint import pro_guard
+        except ImportError:
+            hidden = pro.retire_sketches(live)
+        else:
+            hidden = pro_guard.retire_sketches(live, kind)
+        ink = live.get("線画")
+        if line and kind == "塗り" and "清書" in live and ink is not None and ink.visible:
+            ink.visible = False   # 清書の元になった線画。清書の線と 2 重に見えないように（pro.hide_for の塗りと同じ決まり）
+            hidden.append("線画")
+        if hidden:
+            self.canvas.rebuild()
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+        return hidden
+
+    def _pro_phase_status(self, msg: str) -> list:
+        """工程の知らせ（「工程 i/N「名前／…」」）で、Pro の工程が清書か色の工程に入ったことを知り、絵が届く前にラフ画とアタリ
+        （色の工程では線画も）を隠す。工程の絵が届くのは描き終えてからなので、絵を待つと下塗りを描いている間ずっとラフ画と線画が見えた"""
+        import re
+        m = re.search(r"工程 \d+/\d+「([^」／]+)", msg or "")
+        if m is None:
+            return []
+        from atelier.ai import phases
+        name = phases.phase_name(m.group(1))
+        if name not in phases.NAMES or name in phases.HIDDEN:
+            return []
+        if not self._pro_drawing():
+            return []
+        from atelier.app.settings import PLUS
+        if getattr(self, "settings", None) is not None and self.settings.get("draw_way") == PLUS:
+            return []
+        queue = getattr(self, "_pro_tool_queue", None)
+        if queue is not None and (queue.active() or queue.waiting()):
+            return []   # 道具がまだ前の工程を描いている。描いている線のレイヤーを隠さない（届いた絵の側で隠す）
+        return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
                  exact_color: bool = False):
@@ -1422,11 +1475,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self.progress_popup.tell("止めました" if stop else why, "" if stop else why)
         self.notify("止めました" if stop else why, "info" if stop or "一時停止" in why else "error", "")
         self._end(why)
-
-    def pick_color(self):
-        c = QColorDialog.getColor(self.canvas.color, self, "色")
-        if c.isValid():
-            self.color_panel.set_color(c)
 
     def ask_text(self, pos):
         """文字の道具で押した所に置く文字を聞く。空なら何もしない"""
