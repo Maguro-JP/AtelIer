@@ -845,19 +845,6 @@ def _components(image):
     return lab, sizes, int(np.argmax(sizes)) + 1
 
 
-def _component_boxes(lab, sizes, big, keep):
-    """連結成分のうち、keep(番号, 大きさ, 枠) が真の物の枠 (x0, y0, x1, y1) の一覧"""
-    from scipy import ndimage
-    boxes = []
-    for k, sl in enumerate(ndimage.find_objects(lab), 1):
-        if k == big or sl is None:
-            continue
-        box = (sl[1].start, sl[0].start, sl[1].stop, sl[0].stop)
-        if keep(k, sizes[k - 1], box):
-            boxes.append(box)
-    return boxes
-
-
 def _dust_labels(image, base=None):
     """ゴミとみなす成分の番号の一覧と、成分の表を返す。主役・実の線から離れた所に孤立した
     小さな塊だけをゴミとする。主役の中にある小さな塊（目・ボタン・模様）や、線の近くの欠片は
@@ -2357,26 +2344,6 @@ HAZE_MOST = 15        # 暗い方から 5% の明るさが、前の絵よりこ�
 FRAME_MOST = 10       # 縁の帯と内側の帯の明るさの差が、前の絵よりこれだけ大きくなったら枠が出ている
 FADE_MOST = 0.75      # 彩度の平均が前の絵のこの割合を下回ったら色が褪せている
 FLAT_MOST = 0.75      # 明るさのばらつきが前の絵のこの割合を下回ったら、ぼやけて平たくなっている
-
-
-def on_subject_regions(image, regions):
-    """検品の枠のうち、主役の絵に重なっている物だけを返す。
-
-    背景の何も無い所を「崩れた手」と読んだ枠をそのまま直すと、直しがそこに
-    手を描いてしまう（関係ない所に手足が量産される）。主役の範囲が取れない・
-    主役が写っていない・範囲が絵の大半を覆っていて切り分けられないときは、
-    判断できないので枠をそのまま返す（判断できない物を止めない）。
-    """
-    seg = parts(image)
-    subj = (seg > 0) if seg is not None else silhouette(image)
-    if subj is None or not subj.any() or subj.mean() > 0.5:
-        return regions
-    kept = []
-    for b, t in regions:
-        x0, y0, x1, y1 = (int(c) for c in b)
-        if subj[max(0, y0):max(0, y1), max(0, x0):max(0, x1)].any():
-            kept.append((b, t))
-    return kept
 
 
 def ink_share(image) -> float:

@@ -1582,23 +1582,6 @@ def read_record(path: str | Path, name: str):
     return None
 
 
-def move_records(src: str | Path, dst: str | Path) -> bool:
-    """絵を動かしたときに、記録も新しい場所の物として付け替える"""
-    import shutil
-    a, b = record_dir(src), record_dir(dst)
-    if not a.is_dir() or a == b:
-        return False
-    if b.exists():
-        shutil.rmtree(b, ignore_errors=True)
-    b.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(a), str(b))
-    try:
-        (b / "source.txt").write_text(str(Path(dst).resolve()), encoding="utf-8")
-    except OSError:
-        pass
-    return True
-
-
 def outpaint(image, left: int = 0, top: int = 0, right: int = 0, bottom: int = 0, painter=None, prompt: str = "",
              seed: int = 0):
     """絵の外へ広げる。広げた所だけを描き（painter.redraw）、元の絵の画素は 1 つも変えない。

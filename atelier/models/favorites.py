@@ -160,10 +160,6 @@ def label(name: str) -> str:
     return f"編成: {name}"
 
 
-def any_set() -> bool:
-    return bool(load())
-
-
 def resolve(role: str, have, data: dict | None = None):
     """役目のお気に入りの模型（手元にあり、ブロックしていない物）。無ければ None"""
     repo = _roles(load() if data is None else data).get(OLD_ROLES.get(role, role), "")

@@ -118,10 +118,6 @@ class PromptsMixin:
         last = str(self.layout_store.value("last_tool", "") or "")
         return last if last in self.tool_actions else "pen"
 
-    def voice_input(self):
-        """描くワードの欄のマイクを押すのと同じ"""
-        self.mic_button.press()
-
     def _toggle_fav(self):
         text = self.entry.text().strip() or self.last_text
         if text and text in self.favorite_prompts():

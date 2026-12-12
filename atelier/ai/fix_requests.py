@@ -87,10 +87,3 @@ def add_user(name: str, prompt: str = "", strength: float | None = None) -> dict
     return dict(item, part=USER_PART)
 
 
-def remove_user(name: str) -> bool:
-    items = _read(user_file())
-    keep = [r for r in items if r["name"] != name]
-    if len(keep) == len(items):
-        return False
-    user_file().write_text(json.dumps({"requests": keep}, ensure_ascii=False, indent=1), encoding="utf-8")
-    return True
