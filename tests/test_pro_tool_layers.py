@@ -5,7 +5,8 @@
 
 描く側（atelier/ai/phases.py）が付ける印 {"phase", "no", "need", "total", "layer", "tool"} の付いた絵を順に渡し、数で確かめる:
 - レイヤーが下から ラフ画・アタリ・線画・清書・塗り の順に 1 枚ずつ立ち、同じ工程の描き直しではレイヤーが増えない
-- 清書は線画とは別のレイヤーで、清書を置くと線画・アタリ・ラフ画が薄くなる。色を置くと清書の線を残して下描きを隠す（消さない）
+- 清書は線画とは別のレイヤーで、清書を置くと線画・アタリ・ラフ画が薄くなり、ラフ画とアタリはその 1 回だけ隠す（消さない）。
+  線画は清書の下敷きとして薄いまま残す（設計の表 atelier/ai/pro_design.py。確かめる間に隠して出すことはしない）
 - アタリのレイヤーは色を残す（色鉛筆）。色を捨てるのはラフ画（鉛筆）だけ
 - 工程の絵は手本としてだけ使い、印の tool の道具（鉛筆・色鉛筆・細いペン・G ペン・筆。頼みの画材が watercolor なら水彩の筆）で 1 本ずつ描く
 - tool や layer の無い前の版の印でも落ちず、工程の名前から種類と画材を決める
@@ -195,8 +196,8 @@ class ProToolLayersTest(unittest.TestCase):
         # 清書: 線画とは別のレイヤー。線画を薄くし、アタリとラフ画を隠す
         # 清書を置くときは線画 0.3・アタリ 0.2・ラフ画 0.1（docs/knowledge/decisions.md 2026-12-05）
         self.assertEqual(states["清書"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True), ("清書", 1.0, True)])
-        # 塗り: 清書の線を残し、ラフ画・アタリ・線画は隠す（消さない）
-        self.assertEqual(states["下塗り"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        # 塗り: 清書の線を残す。ラフ画とアタリは清書のときに隠したまま、線画は薄いまま（消さない）
+        self.assertEqual(states["下塗り"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                           ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 色の工程で見えている絵は工程の絵に近い（道具で描いたので画素は同じにならない。色の差の平均で見る）
         self.assertLess(mad(self.flat(), SEQ[-1][1]), 12.0)
@@ -241,7 +242,7 @@ class ProToolLayersTest(unittest.TestCase):
         got["線画"] = self.send("線画", SEQ[2][1], 3, drop=("tool", "layer"))
         got["清書"] = self.send("清書", SEQ[3][1], 4, drop=("tool", "layer"))
         got["影"] = self.send("影", SEQ[4][1], 5)
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "影"])   # 影も自分のレイヤー（設計の表）
         want = {"ラフ画": "鉛筆", "アタリ": "色鉛筆", "線画": "細いペン", "清書": "Gペン", "影": "筆"}
         for phase, name in want.items():
             self.assertEqual(set(got[phase]), {name.replace(" ", "")}, phase)
@@ -308,7 +309,7 @@ class ProToolLayersTest(unittest.TestCase):
         final = painted()
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                             ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
@@ -333,11 +334,11 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), after), 1.0)
 
     def test_line_ending_puts_last_lines_on_clean_layer(self):
-        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、線画・アタリ・ラフ画は隠す。塗りは作らない"""
+        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、アタリ・ラフ画は隠し、線画は薄いまま残す。塗りは作らない"""
         self._run(SEQ[:4])
         final = figure(5, (0, 0, 0))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                             ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
 
@@ -399,15 +400,17 @@ class ProRunReachesLayersTest(_run_base()):
         for tag in tags:
             self.assertIn(tag.get("layer"), pro.KINDS, tag)
             self.assertIn("tool", tag, tag)
-        want = {"線画": "pen", "清書": "gpen", "塗り": "brush"}
+        from atelier.ai import pro_design
         got = {}
         for tag in tags:
             got.setdefault(tag["layer"], set()).add(tag["tool"])
-        self.assertEqual(set(got), set(want), f"届いた印のレイヤー: {got}")
-        for kind, tool in want.items():
-            self.assertEqual(got[kind], {tool}, kind)
+        # 線画・清書・塗りは必ず届き、どの工程も設計の表の工程のレイヤーと画材の組で届く（影なども自分のレイヤー）
+        self.assertTrue({"線画", "清書", "塗り"} <= set(got), f"届いた印のレイヤー: {got}")
+        for kind, tools in got.items():
+            self.assertEqual(tools, {pro_design.medium_of(kind)}, kind)
+        want = [k for k in pro.KINDS if k in got]
         self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
-        # 窓には 3 つのレイヤーが下から順に 1 枚ずつ立っている
+        # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
         names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
         self.assertEqual(names, list(want))
