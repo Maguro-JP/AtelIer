@@ -13,11 +13,11 @@
 | 場所 | 役割 |
 |---|---|
 | `atelier/app/` | 窓と起動。設定、キーの割り当て、モード、更新、落ちたときの記録、スマホから頼む受け口（`phone_server.py` とスマホのページ `phone_page.py`、ホーム画面のアイコン `atelier/assets/phone/`）、Company から頼む口（`company_link.py`） |
-| `atelier/app/window/` | 窓（`main_window.py` の `Window`）を役目ごとに分けた mixin と部品。ファイルの開閉と保存（`files.py`）、AI の描画（`ai_drawing.py`）と結果（`ai_results.py`）、チャット（`chat.py`）、描く言葉（`prompts.py`）、赤ペン（`redpen.py`）、キャンバスの右クリック（`canvas_menu.py`）、レイヤーと選択（`layers_and_selection.py`）、画像の加工（`image_editing.py`）、模型（`models.py`）、履歴（`history.py`）、モードとロゴ（`modes_and_logos.py`）、設定とデバッグ（`settings_and_debug.py`）、結果の置き方と進み（`results_and_progress.py`）、欄と帯の配置（`layout.py`）、ツアー（`tour.py`）、スマホから頼む（`phone.py`）、Company から頼む（`company.py`）。補助は `jobs.py`、`widgets.py`、`image_convert.py`、`process_check.py`、`constants.py`。`main_window.py` には起動の準備、`Window.__init__`、`main` が残り、前の名前を再輸出する |
+| `atelier/app/window/` | 窓（`main_window.py` の `Window`）を役目ごとに分けた mixin と部品。ファイルの開閉と保存（`files.py`）、AI の描画（`ai_drawing.py`）と結果（`ai_results.py`）、チャット（`chat.py`）、描く言葉（`prompts.py`）、赤ペン（`redpen.py`）、キャンバスの右クリック（`canvas_menu.py`）、レイヤーと選択（`layers_and_selection.py`）、画像の加工（`image_editing.py`）、模型（`models.py`）、履歴（`history.py`）、モードとロゴ（`modes_and_logos.py`）、設定とデバッグ（`settings_and_debug.py`）、保存先の引っ越しとライブラリーの突き合わせ（`storage_move.py`）、結果の置き方と進み（`results_and_progress.py`）、欄と帯の配置（`layout.py`）、ツアー（`tour.py`）、スマホから頼む（`phone.py`）、Company から頼む（`company.py`）。補助は `jobs.py`、`widgets.py`、`image_convert.py`、`process_check.py`、`constants.py`。`main_window.py` には起動の準備、`Window.__init__`、`main` が残り、前の名前を再輸出する |
 | `atelier/paint/` | 作画の中核。キャンバス、ブラシ、描く補助、赤ペンの印、タイムラプス |
 | `atelier/panels/` | 欄。カラー、ブラシの見本、レイヤー、AI、チャット、ライブラリー、進みと履歴 |
 | `atelier/ui/` | 見た目と操作の土台。テーマ、アイコン、ロゴ、言語、欄の配置、メニューの編集、知らせ、ツアー、ヘルプ |
-| `atelier/files/` | 置き場とファイル。作業ファイル、ごみ箱、ライブラリー、取得、一時停止の記録 |
+| `atelier/files/` | 置き場とファイル。作業ファイル、ごみ箱、ライブラリー、描いた絵の保存先（`storage.py`。保存・一覧・引っ越しの 1 か所）、取得、一時停止の記録 |
 | `atelier/ai/` | AI を使う。絵のモデルで描く・直す・加工する・拡大する・画風を替える・自動選択。`phase_dirt.py` は Pro モードの汚れの物差しと、前より汚い絵を次へ渡さない門 |
 | `atelier/models/` | モデルの一覧と管理。目録、初回の取得、お気に入り、評価 |
 | `atelier/words/` | 頼みの言葉。日本語の語の表、単語辞書、学び |
@@ -141,6 +141,7 @@
 | `trash.py` | `files/trash.py` |
 | `folders.py` | `files/folders.py` |
 | `library.py` | `files/library.py` |
+| （AtelIer で足した） | `files/storage.py`（描いた絵の保存先・保存・一覧・引っ越し） |
 | `fetchfile.py` | `files/fetch_file.py` |
 | `sent.py` | `files/sent.py` |
 | `pausekeep.py` | `files/pause_keep.py` |

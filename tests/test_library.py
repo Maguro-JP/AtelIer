@@ -101,7 +101,8 @@ class CheckLibraryTest(unittest.TestCase):
 
 
 class CheckLibraryPanelTest(unittest.TestCase):
-    """「ライブラリーを確かめる」ボタンが、確かめの結果を窓に渡すこと（本物の窓、offscreen）。窓は出さない"""
+    """「ライブラリーを確かめる」ボタンが、確かめの結果を窓に渡すこと（本物の窓、offscreen）。窓は出さない。
+    ファイルの無い行は一覧を並べたときに外れるので、確かめの結果にも残らない"""
 
     def setUp(self):
         from tests.test_editing import app
@@ -143,9 +144,10 @@ class CheckLibraryPanelTest(unittest.TestCase):
             buttons[0].click()
             self.assertEqual(dlg.call_count, 1)
             rep = dlg.call_args[0][1]
+            # 保存先のファイルを正とするので、ファイルの無い行は並べ直したときに一覧から外れている
             self.assertEqual(rep["exist"], 1)
-            self.assertEqual(rep["missing"], 1)
-            self.assertEqual(rep["rows"], 2)
+            self.assertEqual(rep["missing"], 0)
+            self.assertEqual(rep["rows"], 1)
         w.hide()
         w.deleteLater()
 

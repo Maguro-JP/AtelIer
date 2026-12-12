@@ -32,7 +32,10 @@ class ProPendingLibraryTest(Flow):
         path=self.result(False)
         self.assertEqual(path.name,"review-preview.png")
         self.assertTrue(path.is_file())
-        self.assertEqual(len(self.w.library.items),before)
+        # 作業の控え（review-preview）は一覧に入れない。保存先に書いた未完成の絵だけが、印付きで 1 行増える
+        self.assertNotIn(str(path),[row["path"] for row in self.w.library.items])
+        self.assertEqual(len(self.w.library.items),before+1)
+        self.assertEqual(len(self.w.library.unfinished()),1)
         self.assertFalse(any(self.w.history.item(i).data(Qt.UserRole)==str(path)
                              for i in range(self.w.history.count())))
 
