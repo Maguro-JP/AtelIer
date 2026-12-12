@@ -83,10 +83,11 @@ class RemoveBackgroundLayerTest(unittest.TestCase):
         c = self.w.canvas
         names = [l.name for l in c.layers]
         images = [l.image.copy() for l in c.layers]
+        picked = c.current
         self.w.remove_background()
         self.wait()
         self.assertEqual([l.name for l in c.layers], names + ["背景を消した絵"])   # 利用者のレイヤーは潰さない
-        self.assertEqual(c.current, len(c.layers) - 1)                         # 置いた結果を選ぶ
+        self.assertEqual(c.current, picked)                                    # 結果は一番上に置き、選択は動かさない
         for layer, img in zip(c.layers, images):
             self.assertEqual(layer.image, img, layer.name)                      # 元のレイヤーの画素はそのまま
         top = c.layers[-1].image

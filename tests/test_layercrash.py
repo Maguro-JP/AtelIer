@@ -138,10 +138,12 @@ class LayerCrashTest(unittest.TestCase):
         self.assertTrue(self.c.redpen.hidden[0])
 
     def test_ai_layer_row(self):
+        picked = self.c.current
         self.c.add_image_layer(str(self.src), "AI の絵")
         self.pump()
-        self.assertEqual(self.c.layers[self.c.current].name, "AI の絵")
-        self.menu(self.lp.row_of(self.c.current), "このレイヤーを消す")
+        self.assertEqual(self.c.current, picked)   # AI の絵は一番上に足し、選択は動かさない
+        self.assertEqual(self.c.layers[-1].name, "AI の絵")
+        self.menu(self.lp.row_of(len(self.c.layers) - 1), "このレイヤーを消す")
         self.assertNotIn("AI の絵", [x.name for x in self.c.layers])
         self.c.undo()
         self.pump()

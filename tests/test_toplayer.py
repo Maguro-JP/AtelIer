@@ -1,5 +1,7 @@
-"""AI の結果（描いた・直した・加工した・綺麗にした・広げた）が、どの経路でも一番上の新しいレイヤーに置かれて選ばれるか。
-前は結果を一番下に入れ、上の空のレイヤーを選んでいたため、結果が出たことに気づけなかった"""
+"""AI の結果（描いた・直した・加工した・綺麗にした・広げた）が、どの経路でも一番上の新しいレイヤーに置かれるか。
+前は結果を一番下に入れ、上の空のレイヤーを選んでいたため、結果が出たことに気づけなかった。
+レイヤーを足す結果では、利用者の選んだレイヤーを動かさない（前は結果を選び、選択が勝手に替わった）。
+キャンバスを丸ごと置き換える結果（新しく描いた絵・大きさの変わる結果）は前のレイヤーが無いので、置き換えた絵が選ばれる"""
 import os
 import sys
 import unittest
@@ -48,9 +50,11 @@ class TopLayerTest(unittest.TestCase):
         Image.new("RGB", size, (10, 200, 30)).save(p)
         return str(p)
 
-    def assertTop(self, name):
+    def assertTop(self, name, picked=None):
+        """結果 name が一番上にあるか。picked を渡したら、選択がその番号のまま動いていないか（渡さないのは置き換えた結果）"""
         c = self.w.canvas
-        self.assertEqual(c.current, len(c.layers) - 1, [l.name for l in c.layers])
+        want = len(c.layers) - 1 if picked is None else picked
+        self.assertEqual(c.current, want, [l.name for l in c.layers])
         self.assertEqual(c.layers[-1].name, name)
 
     def test_default_is_top_layer(self):
@@ -61,8 +65,9 @@ class TopLayerTest(unittest.TestCase):
 
     def test_same_size_result_keeps_original_below(self):
         n = len(self.w.canvas.layers)
+        picked = self.w.canvas.current
         self.w.put_result(self.png("r.png"), "AI の直し 1")
-        self.assertTop("AI の直し 1")
+        self.assertTop("AI の直し 1", picked)
         self.assertEqual(len(self.w.canvas.layers), n + 1)
         self.w.canvas.undo()
         self.assertEqual(len(self.w.canvas.layers), n)
@@ -78,14 +83,15 @@ class TopLayerTest(unittest.TestCase):
     def test_drawing_on_canvas_is_top(self):
         self.w.mode.setCurrentIndex(1)
         self.w.images.append("x")
-        self.w.canvas.select(0)   # 下のレイヤーを選んでいても、結果は一番上
+        self.w.canvas.select(0)   # 下のレイヤーを選んでいても、結果は一番上。選択は下のレイヤーのまま
         self.w.place(self.png("on.png"))
-        self.assertTop("AI の絵 1")
+        self.assertTop("AI の絵 1", 0)
 
     def test_finished_same_size_and_upscaled(self):
         base = figure()
+        picked = self.w.canvas.current
         self.w._place_finished("clean", base, base.copy())
-        self.assertTop("綺麗にした絵")
+        self.assertTop("綺麗にした絵", picked)
         self.w._place_finished("clean", base, base.resize((192, 256)))
         self.assertTop("綺麗にした絵（拡大）")
         self.assertEqual(self.w.canvas.size_px(), (192, 256))
@@ -105,7 +111,7 @@ class TopLayerTest(unittest.TestCase):
                     break
                 import time
                 time.sleep(0.01)
-            self.assertTop(name)
+            self.assertTop(name, 0)
 
     def test_separate_file_leaves_canvas(self):
         self.w.settings.set("result_place", "別ファイル")
