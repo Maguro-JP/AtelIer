@@ -1897,12 +1897,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
         return line
 
-    def retrace_ink(cleanup, ink_retry):
-        """清書は線画の線（描いたインク）をなぞり直す。線画を描いた道（元の色の絵から測った縁）をそのまま G ペンで引き直すと、
-        線画の切れ端・点・色の境の短い縁まで清書に写り、清書がゴミの線だけの絵になった（清書の中身の不具合）。
-        線画のインクから 1 本ずつの線を測り直し、短いかけらと二重の縁を落として引く。線画から描き始める回（ink_first）は、
-        採った線画の道をそのまま引く前の形のまま（検品で戻ったときだけなぞり直す）"""
-        return bool(ink_retry) or (cleanup and not st.get("ink_first"))
+    def retrace_ink(cleanup, ink_retry, traced=False):
+        """清書は線画の線を 1 本残らず G ペンでなぞる。線画の道がそのまま残っていれば（traced: 線画を描いた道を採ったまま、
+        直しで絵が変わっていない）、その道を 1 本ずつそのまま引く。線画の墨を測り直して短い線と長い線の近くを走る線を落とすと、
+        顔の縁と髪の縁のように並んで走る線が清書から消えた（線画の墨をなぞった割合 0.889）。
+        線画の道が無い・直しで絵が変わった回だけ、線画のインクから線を測り直す（古い道で直した所を戻さない）。
+        検品で清書に戻ったときもなぞり直す"""
+        return bool(ink_retry) or (cleanup and not traced and not st.get("ink_first"))
 
     def keep_weights(paths, ink):
         """なぞり直した線を、線画で主の輪郭（濃い線）だった物から先に並べ、その数を返す（ink の線の濃さで分ける）。
@@ -1945,7 +1946,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 sx, sy = canvas.width / raw.width, canvas.height / raw.height
                 paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if retrace_ink(cleanup, ink_retry):
+        if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
             paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
@@ -2004,7 +2005,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if retrace_ink(cleanup, ink_retry):
+        if retrace_ink(cleanup, ink_retry, traced=same_ink):
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
