@@ -6,7 +6,7 @@
 - 工程ごとにレイヤーを 1 枚ずつ作り、下の工程は薄くする
 - 線は 1 本ずつ、色は 1 色ずつ置く。なぞって見せる描き方はしない
 - 工程の数に上限は無く、検品に通るまで直しの工程を足す
-- 画面には「工程 i/N 名前」と、かかった工程の累計を出す
+- 画面（進み具合の欄の 1 か所）には 1 行で「工程 i/N 名前　累計 m 工程」を出し、直しで工程が足されたら N をその場で増やす
 
 本物の窓（offscreen の Window）に、描く側（atelier/ai/phases.py）と同じ印（layer_of・tool_of）を付けた工程の絵を渡し、
 道具の列（ToolQueue）をコマごとに進めて最後まで描かせる。描く 1 回は setUpClass で 1 度だけ流し（重いので）、
@@ -302,37 +302,72 @@ class ProFixPhasesTest(unittest.TestCase):
 
 
 class ProProgressDisplayTest(unittest.TestCase):
-    def test_screen_shows_phase_i_of_n_name_and_total(self):
-        """画面（進みの欄）には「工程 i/N 名前」と、かかった工程の累計を出す。直しで工程が足されたら N も増える。
-        知らせは描く側（atelier/ai/phases.py）が出す形のまま渡す"""
+    def test_one_line_shows_phase_need_and_total_while_fixes_add_steps(self):
+        """進み具合の欄の 1 か所に、1 行で「工程 i/N 名前　累計 m 工程」を出す（利用者の指示）。
+        直しが 2 回入る偽の模型（手の検品が 1 回だけ崩れを返し、アタリで直しと確かめ直しが 2 組足される）で描く側から流し、
+        N が直しの足された場で増えること、i が今の工程の番号、m が直しを含めて描いた工程の数であること、
+        数が詳細の文や会話の知らせ（「直し n 回」「要る工程 a→b」）に重ねて出ないことを見る"""
+        import re
+        from unittest import mock
+        from atelier.ai import phase_tools as pt
         from atelier.ai import phases
         from atelier.ai.engine import Studio
         from atelier.app.main_window import Window
         from tests.test_draw import FakePainter, FakeWords
         from tests.test_editing import app
+        from tests.test_phases import Painter, hand_only_checks
         app()
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        keep = Path(tmp.name) / "k"
+        said = []
+        with mock.patch.object(phases, "THUMB_SHAPE", False), \
+                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+            got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), keep, say=said.append, checks=hand_only_checks(1))
+        self.assertTrue(got["complete"])
+        self.assertEqual(got["fixes"], 2, "直しが 2 回入る場面になっていない")
+        # 数は COUNT_NOTE の知らせにだけ載る。ほかの知らせの文に「累計」「直し n 回」「要る工程」を書かない
+        sentences = [m for m in said if not m.startswith(phases.COUNT_NOTE)]
+        self.assertEqual([m for m in sentences if re.search(r"累計|直し \d+ 回|要る工程|今の工程 \d", m)], [])
+
         w = Window(Studio(FakeWords(), FakePainter(), Path(tmp.name)))
         self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
-        said = []
-        keep = Path(tmp.name) / "k"
-        from tests.test_design_lock import _RecChecks, _RecPainter, PROMPT, SIZE
-        phases.draw(_RecPainter(), PROMPT, 5, SIZE, keep, checks=_RecChecks, say=said.append, prefer_quality=True)
-        from atelier.ui.phase_display import relabel
-        heads = [m for m in said if m.startswith("工程 ") and "累計" in m and relabel(m) is not None]   # 描かない工程（目的）は画面に出さない
-        self.assertTrue(heads, said[:20])
-        w.activity.begin(PROMPT, "Pro")
-        for m in heads:
-            w.activity.status(m)
-            i, n = w.activity.phase[0], w.activity.phase[1]
-            text = w.activity.state.text()
-            self.assertIn(f"工程 {i}/{n}　", text)
-            self.assertIn(w.activity.phase[2], text)
-            self.assertRegex(text, r"累計 \d+ 工程")
-        w.activity.status("要る工程 9→12")
-        self.assertEqual(w.activity.phase[1], 12)
-        self.assertIn(f"/{12}　", w.activity.state.text())
+        panel = w.activity
+        panel.begin("1girl, red scarf", "Pro")
+        line = re.compile(r"工程 (\d+)/(\d+) ([^\n　]+)　累計 (\d+) 工程")
+        seen, head_no, want = [], None, None
+        for msg in said:
+            panel.status(msg)
+            h = re.match(r"工程 (\d+)/(\d+)「", msg)
+            if h and int(h.group(1)) > 0:
+                head_no = int(h.group(1))
+                if want:   # 工程の知らせで i と N が替わる。m は次の数の知らせまで前のまま
+                    want = (head_no, int(h.group(2)), want[2])
+            c = re.match(re.escape(phases.COUNT_NOTE) + r"(\d+)/(\d+)、累計 (\d+)", msg)
+            if c:
+                want = tuple(int(x) for x in c.groups())
+                self.assertEqual(want[0], head_no, msg)   # i は直前の工程の知らせの番号
+            if panel.phase is None or want is None:
+                continue
+            text = panel.state.text()
+            g = line.fullmatch(text)
+            self.assertIsNotNone(g, text)   # 1 行（改行も括弧の書き足しも無い）で、決めた形
+            self.assertEqual(tuple(int(g.group(k)) for k in (1, 2, 4)), want, (msg, text))
+            # 同じ数を欄のほかの所（詳細・担当編集者・時間・裏の処理）に出さない
+            for other in (panel.detail.text(), panel.editor.text(), panel.time.text(), panel.alive.text()):
+                self.assertNotRegex(other, r"累計|工程 \d+/\d+", (msg, other))
+            seen.append(want)
+        self.assertTrue(seen)
+        ns = [n for _i, n, _m in seen]
+        ms = [m for _i, _n, m in seen]
+        self.assertEqual(ns, sorted(ns), "N が減った")   # この場面では工程は飛ばされず、N は増えるだけ
+        self.assertGreaterEqual(len(set(ns)), 3, f"直しの 2 回で N が 2 回増えていない: {sorted(set(ns))}")
+        self.assertEqual(ns[-1], got["need"])
+        self.assertEqual(ms, sorted(ms), "累計が減った")
+        self.assertEqual(ms[-1], got["total"])
+        drawn = [f for f in keep.iterdir() if re.match(r"\d{3}-\d{2}-.*\.png$", f.name)]
+        self.assertEqual(ms[-1], len(drawn))   # m は直しを含めて描いた（保存した）工程の絵の数
+        self.assertEqual(seen[-1][0], ns[-1])   # 最後の工程まで行の番号が進む
 
 
 if __name__ == "__main__":

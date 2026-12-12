@@ -1,0 +1,126 @@
+"""Pro の線画・清書のレイヤーが、ゴミ（切れ端・点・二重線・補助線）を描かず、形の線だけを描くこと。
+
+利用者の指摘（2026-12-12）: 「線画はゴミを描く工程ではない」「清書はゴミだけを描く工程ではない」
+「ラフ画で毎回真ん中に線を引き、それがあとの工程でゴミとして邪魔をしている」。
+library/samples の本物の絵を土台にして Pro を 1 回流し（模型は呼ばない）、窓へ渡る工程の絵を数で測る。
+上限は main の値（線画の切れ端 6、二重線 30）から、直した後の値（0、0）へ寄せた所に置いた（担当の推測）。
+測り方は tests/line_layer_measure.py。"""
+import math
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from atelier.ai import phases  # noqa: E402
+from atelier.ai import stroke_shapes  # noqa: E402
+from tests import line_layer_measure as lm  # noqa: E402
+from tests.test_phase_tools import Clean  # noqa: E402
+
+SAMPLE = ROOT / "library" / "samples" / "people" / "anime-ideal-female.png"
+
+
+class _Enough(Exception):
+    pass
+
+
+def run_pro(last="下塗り"):
+    ref = Image.open(SAMPLE).convert("RGB")
+    ref = ref.resize((384, round(ref.height * 384 / ref.width)))
+
+    class Painter:
+        model = "fake"
+
+        def paint(self, *_a, **_k):
+            return ref.copy()
+
+    shown = {}
+
+    def preview(img):
+        tag = img.info.get(phases.PHASE_TAG) or {}
+        shown.setdefault(tag.get("layer"), (img.copy(), list(tag.get("strokes") or [])))
+        if tag.get("phase") == last:
+            raise _Enough
+
+    with TemporaryDirectory() as folder:
+        try:
+            phases.draw(Painter(), "a girl standing, full body", 7, ref.size, Path(folder), checks=Clean, only_draw=True,
+                        prefer_quality=True, original_request="a girl standing, full body", on_preview=preview)
+        except _Enough:
+            pass
+    return ref, shown
+
+
+class LineLayersHaveNoLitter(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.ref, cls.shown = run_pro()
+        for name in ("ラフ画", "線画", "清書"):
+            assert name in cls.shown, (name, list(cls.shown))
+
+    def measure(self, name):
+        img, strokes = self.shown[name]
+        return {**lm.pieces(img), "doubled": lm.doubled(strokes, img.size), "off": lm.off_contour(img, self.ref)}
+
+    def test_line_art_has_only_shape_lines(self):
+        """線画: 切れ端 2 まで、点 0、二重線 2 まで、元の絵の縁から離れた墨 5% まで"""
+        got = self.measure("線画")
+        self.assertLessEqual(got["fragments"], 2, got)
+        self.assertEqual(got["dots"], 0, got)
+        self.assertLessEqual(got["doubled"], 2, got)
+        self.assertLessEqual(got["off"], 0.05, got)
+
+    def test_clean_lines_trace_the_whole_line_art(self):
+        """清書: 線画の墨の 85% 以上をなぞり、線画のある升目の 90% 以上に行き渡り、切れ端 2・点 0・二重線 2 まで"""
+        got = self.measure("清書")
+        line_art, clean = self.shown["線画"][0], self.shown["清書"][0]
+        got.update(covered=lm.covered(line_art, clean), spread=lm.spread(line_art, clean))
+        self.assertGreaterEqual(got["covered"], 0.85, got)
+        self.assertGreaterEqual(got["spread"], 0.90, got)
+        self.assertLessEqual(got["fragments"], 2, got)
+        self.assertEqual(got["dots"], 0, got)
+        self.assertLessEqual(got["doubled"], 2, got)
+
+    def test_guide_lines_stay_in_the_rough_and_atari_layers(self):
+        """ラフ画・アタリの中心線や軸の線（目安だけの線）は、線画から後のレイヤーに 1 画素も写らない。
+        元の絵の縁から離れた所（縁の上は本物の形の線と重なるので除く）で、目安の線の上に墨が無いこと"""
+        from scipy.ndimage import distance_transform_edt
+        from skimage.feature import canny
+
+        guides = [s for name in ("ラフ画", "アタリ") for s in (self.shown.get(name) or (None, []))[1]
+                  if stroke_shapes.is_guide(s.get("what"))]
+        self.assertTrue(guides, "ラフ画とアタリに目安の線がありません（測る物が無い）")
+        ref = np.asarray(self.ref.convert("RGB"), np.float32) / 255.0
+        edges = np.logical_or.reduce([canny(ref[..., c], sigma=1.5) for c in range(3)])
+        free = distance_transform_edt(~edges) > 0.02 * min(self.ref.size)
+        w, h = self.ref.size
+        on = np.zeros((h, w), bool)
+        for s in guides:
+            pts = [(float(p[0]), float(p[1])) for p in s["points"]]
+            for a, b in zip(pts, pts[1:]):
+                n = max(1, int(math.dist(a, b)))
+                for t in range(n + 1):
+                    x, y = round(a[0] + (b[0] - a[0]) * t / n), round(a[1] + (b[1] - a[1]) * t / n)
+                    if 0 <= x < w and 0 <= y < h:
+                        on[y, x] = True
+        on &= free
+        self.assertGreater(on.sum(), 20)
+        for name in ("線画", "清書"):
+            img = self.shown[name][0].resize((w, h))
+            self.assertEqual(int((lm.ink(img) & on).sum()), 0, name)
+        if "塗り" in self.shown:
+            paint = np.asarray(self.shown["塗り"][0].convert("L").resize((w, h)), np.float32)
+            raw = np.asarray(self.ref.convert("L"), np.float32)
+            self.assertLess(float((raw[on] - paint[on]).mean()), 10.0, "塗りに目安の線の暗さが残っています")
+
+
+if __name__ == "__main__":
+    unittest.main()
