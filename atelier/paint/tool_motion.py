@@ -35,11 +35,6 @@ class Tool:
         """ストロークの進み u（0〜1）での筆圧。入りと抜きで 0、真ん中で 1（太さの割合は low から 1 まで）"""
         return math.sin(math.pi * min(1.0, max(0.0, u))) ** 0.6
 
-    def radius_px(self, u: float, px_mm: float) -> float:
-        """進み u での穂先の半径（画素）。筆圧で太さの変わる画材だけが入り抜きで細くなる"""
-        k = self.low + (1.0 - self.low) * self.pressure(u) if self.width_by_pressure else 1.0
-        return 0.5 * self.tip_mm * px_mm * k
-
     def speed_px(self, px_mm: float) -> float:
         """描く速さの平均（画素／秒）。入り抜きの山が上限を超えないように、上限を PEAK で割る"""
         return self.speed_mm_s * px_mm / PEAK
@@ -59,7 +54,6 @@ BRUSH_MM = (2.0, 20.0)    # 面を塗る筆の太さ（直径）の下限と上�
 ERASER_MM = (2.3, 5.0)
 MIN_PX = 1.0              # 小さい絵では実物の太さが 1 画素より細くなる。そのときも 1 画素の線にする（見えない線を引かない）
 LINE_TOOL = "pen"         # 画材の指定の無い移り（途中の絵・描き終わりの絵）の線
-FILL_TOOL = "brush"       # 画材の指定の無い移りの面
 
 
 def size_range_px(key: str, px_mm: float) -> tuple[float, float]:
@@ -79,17 +73,6 @@ def size_range_px(key: str, px_mm: float) -> tuple[float, float]:
 def px_per_mm(size) -> float:
     """絵の大きさ（幅, 高さ）から、1 mm が何画素か"""
     return max(size) / PAPER_LONG_MM
-
-
-def tool_for(name: str | None, kind: str) -> Tool:
-    """移りの画材（印の tool）と動きの種類（line・fill・erase）から、使う画材。消すときはいつも消しゴム。
-    線の画材（鉛筆・色鉛筆・ペン・G ペン）の工程で面が出たら、その面は同じ画材で塗りつぶす（持ち替えない）"""
-    if kind == "erase":
-        return TOOLS["eraser"]
-    got = TOOLS.get(name or "")
-    if got is not None:
-        return got
-    return TOOLS[LINE_TOOL if kind == "line" else FILL_TOOL]
 
 
 def ease(u):

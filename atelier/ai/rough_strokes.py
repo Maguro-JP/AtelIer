@@ -635,5 +635,3 @@ def _mass_plan(base, frame, labels=None):
     return out, res
 
 
-def mass_strokes(base, frame) -> list:
-    return _mass_plan(base, frame)[0]

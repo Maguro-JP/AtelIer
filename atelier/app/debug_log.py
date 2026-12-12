@@ -114,7 +114,3 @@ def listen(fn) -> None:
         _listeners.append(fn)
 
 
-def unlisten(fn) -> None:
-    with _lock:
-        if fn in _listeners:
-            _listeners.remove(fn)

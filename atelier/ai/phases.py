@@ -649,11 +649,6 @@ def subject_kind(prompt, req=None) -> str:
     return "object" if _explicit_scene(prompt) else "person"
 
 
-def is_person_subject(prompt, req=None) -> bool:
-    """後方互換: 描く物が人物かどうか。subject_kind が "person" のときだけ真"""
-    return subject_kind(prompt, req) == "person"
-
-
 def _background_flaws(prompt, req) -> list[str]:
     """背景の検品: 頼んだ場所・背景と、タガーが読んだ背景が合っているか。
     頼んだ場所が読めず、代わりに別の場所が高く読めたら、背景が違う。頼んだ場所が読めないだけなら、頼んだ物の検品が見る"""

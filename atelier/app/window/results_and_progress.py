@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QColorDialog
 from atelier.app.window.constants import TOOLS
 from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
@@ -1352,11 +1351,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self.progress_popup.tell("止めました" if stop else why, "" if stop else why)
         self.notify("止めました" if stop else why, "info" if stop or "一時停止" in why else "error", "")
         self._end(why)
-
-    def pick_color(self):
-        c = QColorDialog.getColor(self.canvas.color, self, "色")
-        if c.isValid():
-            self.color_panel.set_color(c)
 
     def ask_text(self, pos):
         """文字の道具で押した所に置く文字を聞く。空なら何もしない"""
