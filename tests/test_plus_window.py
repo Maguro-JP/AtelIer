@@ -85,6 +85,36 @@ class PlusWindowTest(Flow):
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
 
+    def test_plus_clean_ink_brushes_over_a_faded_line_art(self):
+        """清書を筆で描く間、下の線画は薄くなっている。濃いままの線画の上に清書の線が出て、二重線に見えた"""
+        guide = Image.new("RGB", (240, 320), "ivory")
+        ImageDraw.Draw(guide).rounded_rectangle((30, 70, 200, 260), radius=16, fill=(38, 125, 127),
+                                                outline=(22, 59, 63), width=6)
+        self.painter.paint = lambda prompt, seed, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("240×320 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count() - 1)
+        choose(self.w, PLUS)
+        seen = []
+        draw = self.w.show_phase_work
+
+        def record(image, tag):
+            out = draw(image, tag)
+            if tag.get("layer") == "清書" and self.w._player().active():
+                names = [layer.name for layer in self.w.canvas.layers]
+                line = self.w._pro_live().get("線画")
+                seen.append((line.opacity if line is not None else None, names))
+            return out
+        self.w.show_phase_work = record
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.draw("still life")
+        self.assertTrue(seen, "清書を筆で描く所を通っていない")
+        for opacity, names in seen:
+            self.assertIsNotNone(opacity)
+            self.assertLess(opacity, 1.0, "清書を筆で描く間、線画が濃いまま")
+            self.assertLessEqual(names.count("清書"), 1, names)   # 工程のレイヤーと同じ名前を 2 枚並べない
+        self.w._player().finish()
+
     def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):
         from atelier.paint.plus_reveal import InkTraceReplay
 
@@ -183,8 +213,10 @@ class PlusWindowTest(Flow):
             self.assertIsInstance(replay, ColorReplay)
             # 途中の絵はキャンバスに重ねない（覗く窓は外した）が、筆が通った所の色はキャンバスのレイヤーに
             # 塗られていく。前は筆の間ずっと下塗りの前の絵のままで、描き終わりに塗りが一度に出ていた。
-            # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い
-            previous = before
+            # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い。
+            # 下の線画を隠すのは筆を入れる前に 1 度だけ（隠さないと、ずれた線と 2 本に見える）。筆はその絵から始める
+            previous = rgb(self.w.canvas.flatten())
+            self.assertEqual(previous.tobytes(), replay.before.tobytes())
             changed = 0
             with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
                 while player.active():
@@ -324,7 +356,7 @@ class PlusWindowTest(Flow):
         self.assertIn("残った崩れ: " + found, status)
         self.assertIn("確認できなかったこと: " + unread, status)
 
-    def test_plus_with_confirmed_defect_preserves_image_but_not_artwork_index(self):
+    def test_plus_with_confirmed_defect_is_listed_as_unfinished(self):
         from atelier.files.library import Library
 
         before = list(self.w.library.items)
@@ -335,9 +367,12 @@ class PlusWindowTest(Flow):
         path = Path(self.w.batch[0])
         self.assertTrue(path.is_file())
         self.assertIn(str(path), self.w.images)
-        self.assertEqual(list(self.w.library.items), before)
-        self.assertEqual(Library(self.w.library.root).items, before)
-        self.assertTrue(any("作品には追加していません" in msg for msg in self.said), self.said)
+        # 崩れの確認された絵は、未完成の印付きで同じ一覧に 1 行だけ増え、完成の作品（好み・学習）には入らない
+        self.assertEqual([r["path"] for r in self.w.library.unfinished()], [str(path)])
+        self.assertEqual(len(self.w.library.items), len(before) + 1)
+        self.assertEqual([r["path"] for r in Library(self.w.library.root).unfinished()], [str(path)])
+        self.assertNotIn(str(path), [r["path"] for r in self.w.library.works()])
+        self.assertTrue(any("未完成の印を付けて" in msg for msg in self.said), self.said)
         with Image.open(path) as saved:
             image = saved.convert("RGB")
             self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
@@ -345,7 +380,7 @@ class PlusWindowTest(Flow):
         self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
         self.assertTrue(path.is_file())
 
-    def test_plus_batch_indexes_unverified_work_but_not_known_defects(self):
+    def test_plus_batch_marks_known_defects_unfinished(self):
         paths = []
         image = Image.new("RGB", (96, 128), "ivory")
         for seed, defects in ((321, ["頼んだ果物がありません"]), (322, [])):
@@ -354,8 +389,9 @@ class PlusWindowTest(Flow):
                 plus_review={"defects": defects, "unknown": ["品質は未確認"]},
             ))))
         self.w._batch_done(dict(done=paths, total=2, failed=[], stopped=False))
-        self.assertNotIn(paths[0], [row["path"] for row in self.w.library.items])
-        self.assertIn(paths[1], [row["path"] for row in self.w.library.items])
+        self.assertNotIn(paths[0], [row["path"] for row in self.w.library.works()])
+        self.assertIn(paths[0], [row["path"] for row in self.w.library.unfinished()])
+        self.assertIn(paths[1], [row["path"] for row in self.w.library.works()])
         self.assertTrue(all(Path(path).is_file() for path in paths))
 
     def test_unchanged_corrected_ink_still_replays(self):

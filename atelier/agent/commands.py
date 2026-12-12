@@ -245,6 +245,19 @@ def _extend():
     COMMANDS.append(Command("like", "好きな絵として覚えました", "mark the last picture as liked", rate_last(1), ("この絵が好き", "これ好き", "気に入った")))
     COMMANDS.append(Command("dislike", "いまいちな絵として覚えました", "mark the last picture as disliked", rate_last(-1),
                             ("いまいち", "好きじゃない")))
+    COMMANDS.append(Command("hate", "嫌いな絵として覚えました", "mark the last picture as hated", rate_last(-2), ("嫌い",)))
+    COMMANDS.append(Command("unpleasant", "不快な絵として覚えました", "mark the last picture as unpleasant", rate_last(-3),
+                            ("不快",)))
+
+    def flag_last(flag):
+        def run(w, _a):
+            works = w.library.works()
+            if works:
+                w.library_panel.set_flag(works[0]["id"], flag, True)
+        return run
+    COMMANDS.append(Command("broken", "壊れてる絵として印を付けました（好みの評価はそのままです）",
+                            "mark the last picture as broken, keeping its rating", flag_last("broken"),
+                            ("壊れてる", "壊れている")))
     COMMANDS.append(Command("check_update", "更新を確かめます", "check for a new version of the app",
                             lambda w, a: w.check_update(manual=True), ("更新を確", "アップデート")))
     COMMANDS.append(Command("edit_theme", "テーマを作る窓を開きます", "open the theme editor to change colors, pattern and effects",

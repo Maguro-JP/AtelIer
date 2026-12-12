@@ -559,11 +559,11 @@ class RedPen3Test(Base):
         w.activity.add(str(res), "線画")
         w.images.append(str(res))
         w.put_result(str(res), "線画")
-        self.assertEqual(c.layers[c.current].path, str(res))
+        self.assertEqual(c.layers[-1].path, str(res))   # 一番上に置く（選択は動かさない）
         n = len(c.layers)
         panel = w.layer_panel
         panel.refresh()
-        panel.list.setCurrentRow(panel.row_of(c.current))
+        panel.list.setCurrentRow(panel.row_of(n - 1))   # 利用者が結果のレイヤーを選ぶ
         self.press_yes(w)
         from PySide6.QtWidgets import QAbstractButton
         next(b for b in panel.findChildren(QAbstractButton) if b.text() == "－").click()

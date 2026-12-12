@@ -354,7 +354,7 @@ class PhasesTest(unittest.TestCase):
     def test_nine_phases_in_order(self):
         # 清書（G ペン）は線画の次の 1 つの工程（利用者の設計、2026-12-05。前は線画の中の後処理）
         self.assertEqual(phases.NAMES, ["目的", "ラフ画", "アタリ", "線画", "清書",
-                                        "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"])
+                                        "下塗り", "光源", "影", "明暗", "ハイライト", "ディテール", "仕上げ"])
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
 
@@ -387,7 +387,8 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(all(r["readable"] and not (r["after"] if r["fixed"] else r["found"]) for r in got["phases"]))
         self.assertEqual(painter.steps, 20)
         self.assertTrue(any(s.startswith("工程 1/") for s in said))
-        self.assertTrue(all("累計" not in s for s in said))   # 累計の表記は出さない（利用者の指示）
+        # 累計は進み具合の欄の 1 行にだけ出す。欄へ数だけを渡す知らせ（COUNT_NOTE）のほかの文には書かない
+        self.assertTrue(all("累計" not in s for s in said if not s.startswith(phases.COUNT_NOTE)))
 
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)
@@ -4911,9 +4912,9 @@ class DetailPhaseTest(PhasesTest):
 
     def test_detail_phase_position_and_items(self):
         from atelier.ai import phase_items as items
-        self.assertEqual(phases.NAMES[9], "ディテール")   # 清書の工程が線画の次に入り、色の工程は 1 つずつ後ろへずれた
-        self.assertEqual(phases.NAMES[10], "仕上げ")
-        self.assertEqual(items.PHASE_ITEMS[9], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
+        self.assertEqual(phases.NAMES[10], "ディテール")   # 清書が線画の次に、明暗が影の次に入り、色の工程は後ろへずれた
+        self.assertEqual(phases.NAMES[11], "仕上げ")
+        self.assertEqual(items.PHASE_ITEMS[10], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
         for i in range(phases.NAMES.index("清書") + 1, len(items.PHASE_ITEMS)):
             self.assertNotIn("ゴミ", items.PHASE_ITEMS[i])   # 清書より後の工程は、ゴミを消す項目を持たない
 
@@ -5224,6 +5225,23 @@ class FromBaseTest(unittest.TestCase):
         run = dark[48, 10:24]                                           # 左の縦の輪郭を横に切る
         self.assertLessEqual(int(run.sum()), 2, "1 画素の線が太った")
         self.assertTrue(run.any())
+
+    def test_lines_from_keeps_a_thick_dark_line_one_line(self):
+        """Plus の線（solid）では、太い暗い線を中まで線のまま抜く。前はぼかしの差で両側の縁だけが線になり、Plus の筆がその 2 本の縁を
+        別々になぞって二重線に見えた（384 画素の絵で幅 9 画素の線の真ん中が 120、1024 画素で幅 14 画素が 189）。
+        広い暗い面（黒い髪や服）は、今までどおり縁だけを線にする"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        for side, width in ((384, 9), (1024, 14)):
+            with self.subTest(side=side, width=width):
+                im = Image.new("RGB", (side, side), "white")
+                d = ImageDraw.Draw(im)
+                d.line((20, side // 2, side - 20, side // 2), fill=(20, 20, 20), width=width)
+                d.rectangle((20, side - 160, side - 20, side - 20), fill=(20, 20, 20))
+                a = np.asarray(pt.lines_from(im, solid=True).convert("L"))
+                rows = np.nonzero(np.asarray(im.convert("L"))[:side // 2 + 20, side // 2] < 128)[0]
+                self.assertLess(int(a[rows, side // 2].max()), 64, "太い線の中が抜けて 2 本の線になった")
+                self.assertGreater(int(a[side - 90, side // 2]), 200, "広い暗い面が塗りつぶしの線になった")
 
     def test_ink_levels_firms_faint_lines(self):
         """線をそろえる: 濃い線と薄い線が混ざった線画でも、薄い線（指の線）を黒まで引き上げる。紙のむらは線にしない。

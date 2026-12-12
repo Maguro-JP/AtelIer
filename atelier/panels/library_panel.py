@@ -1,6 +1,6 @@
 """ライブラリーの欄。作品（描いた絵）・資料（置いた参考）・好み（読み取った結果）のタブ。
 
-作品に「好き」「いまいち」を付け、資料に言葉を付けると、好みのタブに読み取った言葉が出る。
+作品に好みの評価（好き・いまいち・嫌い・不快）と印（壊れてる）を付け、資料に言葉を付けると、好みのタブに読み取った言葉が出る。
 「好みを描く言葉に足す」を入れると、描くたびにその言葉を足し、避ける言葉を外して描く。
 """
 from __future__ import annotations
@@ -13,9 +13,17 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QIn
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QTabWidget,
                                QVBoxLayout, QWidget)
 
-from atelier.files.library import DISLIKE, LIKE, NONE, exists, format_check
+from atelier.files.library import BROKEN, DISLIKE, FLAGS, HATE, LIKE, NONE, UNPLEASANT, exists, format_check
 
-MARK = {LIKE: "♥ 好き", DISLIKE: "× いまいち", NONE: ""}
+MARK = {LIKE: "♥ 好き", DISLIKE: "× いまいち", HATE: "✕ 嫌い", UNPLEASANT: "⛔ 不快", NONE: ""}
+FLAG_MARK = {BROKEN: "⚠ 壊れてる"}
+
+
+def mark_text(it: dict) -> str:
+    """評価と印を 1 つの見出しにする（好きだけど壊れている絵は「♥ 好き ⚠ 壊れてる」）"""
+    parts = [MARK.get(it.get("rating"), "")]
+    parts += [FLAG_MARK.get(f, FLAGS.get(f, "")) for f in it.get("flags", [])]
+    return " ".join(p for p in parts if p)
 
 
 class LibraryCheckDialog(QDialog):
@@ -80,7 +88,7 @@ class LibraryPanel(QWidget):
         lay.addWidget(check)
 
         self.works = _grid()
-        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」を付けると、好みを学びます")
+        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」「嫌い」「不快」と「壊れてる」の印を付けると、好みを学びます")
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
         # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
         self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
@@ -178,8 +186,8 @@ class LibraryPanel(QWidget):
             return "ファイルが無い"
         star = "★" if it["kind"] == "work" and it["path"] in self._favs else ""
         if it["kind"] == "work" and it.get("unfinished"):
-            return "未完成" + (" " + MARK[it["rating"]] if MARK.get(it["rating"]) else "")
-        return star + MARK.get(it["rating"], "") if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
+            return "未完成" + (" " + mark_text(it) if mark_text(it) else "")
+        return star + mark_text(it) if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
 
     def _item(self, it: dict) -> QListWidgetItem:
         item = QListWidgetItem(self._label(it))
@@ -262,7 +270,7 @@ class LibraryPanel(QWidget):
     def refresh_summary(self):
         p = self.w.library.profile()
         if p["rated"] == 0:
-            text = "まだ好みを読み取れていません。\n作品を右クリックして「好き」「いまいち」を付けるか、資料に言葉を付けてください。"
+            text = "まだ好みを読み取れていません。\n作品を右クリックして「好き」「いまいち」「嫌い」「不快」を付けるか、資料に言葉を付けてください。"
         else:
             lines = [f"「好き」の絵 {p['liked']} 枚から読み取りました。"]
             if p["style"]:
@@ -274,6 +282,8 @@ class LibraryPanel(QWidget):
             if not p["tags"] and not p["avoid"]:
                 lines.append("同じ要素が 2 回以上出るまで、言葉は足しません。")
             text = "\n".join(lines)
+        if p.get("broken"):
+            text += f"\n「壊れてる」の絵 {p['broken']} 枚は、好みに数えず、崩れの手本として残しています。"
         self.summary.setText(text)
 
     # ---- 操作 ----
@@ -300,9 +310,21 @@ class LibraryPanel(QWidget):
             exec_once(m, view.mapToGlobal(pos))
             return None
         if entry["kind"] == "work":
-            m.addAction("♥ 好き", lambda: self.rate(item_id, LIKE))
-            m.addAction("× いまいち", lambda: self.rate(item_id, DISLIKE))
-            m.addAction("評価を外す", lambda: self.rate(item_id, NONE))
+            # 好みは 1 つだけ選べる。選んでいる物に印を付け、もう一度選ぶと外れる
+            for value in (LIKE, DISLIKE, HATE, UNPLEASANT):
+                act = m.addAction(MARK[value])
+                act.setCheckable(True)
+                act.setChecked(entry["rating"] == value)
+                act.triggered.connect(lambda on, v=value: self.rate(item_id, v if on else NONE))
+            m.addAction("評価を外す", lambda: self.rate(item_id, NONE)).setEnabled(entry["rating"] != NONE)
+            # 好みとは別の軸の印。好みと一緒に付けられる
+            for flag in FLAGS:
+                act = m.addAction(FLAG_MARK.get(flag, FLAGS[flag]))
+                act.setCheckable(True)
+                act.setChecked(flag in entry.get("flags", []))
+                act.setToolTip("好みの評価とは別に付ける印です。壊れた絵は検品の崩れの手本として残し、好みには数えません")
+                act.triggered.connect(lambda on, f=flag: self.set_flag(item_id, f, on))
+            m.addSeparator()
             from atelier.ai import own_style as ownstyle
             m.addAction("★ お気に入りを外す" if ownstyle.is_favorite(path) else "★ お気に入りにする",
                         lambda: (ownstyle.toggle(path), self.relabel([path])))
@@ -373,6 +395,11 @@ class LibraryPanel(QWidget):
     def rate(self, item_id: str, rating: int):
         self.w.library.rate(item_id, rating)
         self.w.feature_tour("taste")
+        entry = self.w.library.get(item_id)
+        self.relabel([entry["path"]] if entry else None)
+
+    def set_flag(self, item_id: str, flag: str, on: bool):
+        self.w.library.set_flag(item_id, flag, on)
         entry = self.w.library.get(item_id)
         self.relabel([entry["path"]] if entry else None)
 

@@ -53,19 +53,20 @@ def _neighbors(y, x, gh, gw):
             yield ny, nx
 
 
-def _flood_background(g, step):
-    """絵の縁から、隣との差が step 未満の所だけを流した背景"""
+def _flood_background(g, step, cut_bottom=False):
+    """絵の縁から、隣との差が step 未満の所だけを流した背景。cut_bottom（人物が絵の下の縁で切れている）なら、
+    下の縁からは流さない（胸から上の絵で、下の縁に付いた服から背景が流れ込み、胴が背景になった）"""
     import numpy as np
     gh, gw = g.shape[:2]
     seen = np.zeros((gh, gw), bool)
     q = deque()
-    for y in range(gh):
+    for y in range(gh - (gh // 4 if cut_bottom else 0)):   # 切れた絵の左右の縁の下の 4 分の 1 は、服や腕が付くので流さない
         for x in (0, gw - 1):
             if not seen[y, x]:
                 seen[y, x] = True
                 q.append((y, x))
     for x in range(gw):
-        for y in (0, gh - 1):
+        for y in ((0,) if cut_bottom else (0, gh - 1)):
             if not seen[y, x]:
                 seen[y, x] = True
                 q.append((y, x))
@@ -96,7 +97,7 @@ def _sane(m):
     return float(lower.max()) <= 1.6 * float(np.median(upper))
 
 
-def edge_stop_figure(g, keep_at=None, allowed=None):
+def edge_stop_figure(g, keep_at=None, allowed=None, cut_bottom=False):
     """絵の縁から背景を流し、流れ着かなかった所を人物の外形とする。
     まず細かい差（FINE_STEP）で流す。肌と壁の色が近い脚も、薄い主線で背景から分かれる。
     keep_at（升目の (行, 列) の並び。体の点）があれば、allowed（足元の周りなど、人物がいてよい所）に限ってから、
@@ -104,7 +105,7 @@ def edge_stop_figure(g, keep_at=None, allowed=None):
     体の点が無ければ、床の縁や家具が人物につながったときに細い所を落とす幅を上げて切り離し、一番大きな塊を返す。
     どちらでも形が通らなければ（絵の縁に付く、足元が床ごと広がる）、粗い差（BG_STEP）で流した形を使う（脚が背景に溶ける）"""
     import numpy as np
-    fine = ~_flood_background(g, FINE_STEP)
+    fine = ~_flood_background(g, FINE_STEP, cut_bottom)
     if keep_at:
         m = opened(fine, 1)
         if allowed is not None:
@@ -113,14 +114,14 @@ def edge_stop_figure(g, keep_at=None, allowed=None):
         for c, n in components(m):
             if n >= 4 and any(c[max(0, y - 1):y + 2, max(0, x - 1):x + 2].any() for y, x in keep_at):
                 out |= c
-        if out.any() and not out[:, :2].any() and not out[:, -2:].any():
-            return out
+        if out.any() and (cut_bottom or (not out[:, :2].any() and not out[:, -2:].any())):
+            return out   # 下で切れた絵は、腕や服が左右の縁にも付く
     else:
         for r in (2, 3, 4):
             cand = largest(opened(fine, r))
             if _sane(cand):
                 return cand
-    fig = opened(~_flood_background(g, BG_STEP), 1)
+    fig = opened(~_flood_background(g, BG_STEP, cut_bottom), 1)
     if allowed is not None:
         fig &= allowed
     if not keep_at:
@@ -347,7 +348,11 @@ def figure_blocks(base, frame, labels=None):
         allowed = (rr < knee_y) | ((cc > min(xs_) - 0.08 * H_) & (cc < max(xs_) + 0.08 * H_))
         if frame.get("feet_y") is not None:   # 足の裏より下（明るい床、影）は外形に入れない（床が靴の下の板として外形に入った）
             allowed &= rr < frame["feet_y"] + 0.03 * H_
-    fig = edge_stop_figure(g, keep_at, allowed)
+    pm_ = frame.get("mask")
+    # 人物が絵の下の縁で切れている（胸から上の絵）: 足も足首も無く、主役の形が下の縁に付いている
+    cut = frame.get("feet_y") is None and not any(q is not None for q in (frame.get("ankles") or {}).values()) and \
+        (pm_ is None or bool(np.asarray(pm_)[-1].any()))
+    fig = edge_stop_figure(g, keep_at, allowed, cut_bottom=cut)
     pm = frame.get("mask")
     if pm is not None and (frame.get("measured") or {}).get("mask") == "paper":
         # 紙が無地の土台は、紙との差の形のほうが確か（主線の切れ目から背景が流れ込まない）
@@ -425,11 +430,20 @@ def figure_blocks(base, frame, labels=None):
         e = frame["elbows"].get(s)
         if e is not None:
             cands.append(((shs[s][0] + e[0]) / 2, (shs[s][1] + e[1]) / 2))
-    seed = _pick_seed(g, f, cands, torso_zone)
+    # 脇の候補で塊が小さいとき（袖の白やベルトの色を拾った）は、胸の真ん中からも読む（胸から上の絵で、胴の服が読めなかった）
+    chest = [(frame["neck"][0], sh_y + H * t) for t in (0.6, 0.9, 1.3)]
     coat = None
-    if seed is not None:
+    tried = set()
+    for c in cands + chest:
+        seed = _pick_seed(g, f, [c], torso_zone)
+        if seed is None or seed in tried:
+            continue
+        tried.add(seed)
         coat = keep("上着", grow_from(g, f, seed, cands, torso_zone & (rows < frame["bottom"])), within=fig & ~skin)
-    else:
+        if coat is not None:
+            unread.pop("上着", None)
+            break
+    if not tried:
         unread["上着"] = "胴の色を読めませんでした"
     # マフラー: 首の周りの彩度の高い塊（首より上から胸へ）。上着の後に読み、上着の色の所は取らない
     sh_w = abs(shs["左"][0] - shs["右"][0])
@@ -475,6 +489,15 @@ def figure_blocks(base, frame, labels=None):
     seed = _pick_seed(g, f, [(frame["nose_x"], frame["eye_y"] + 0.2 * H), (hcx, frame["eye_y"] + 0.15 * H)], face_zone)
     if seed is not None:
         keep("顔", grow(g, seed, face_zone, ref_dist=REF_DIST * 0.8), share=0.5)   # 顔は目と前髪で欠けるので、半分の広さから描く
+    if cut:
+        # 絵の下の縁で切れた細い塊（胸から上の絵の、縁にわずかに入ったズボンやスカートの帯）は、形が読めないので描かない。
+        # 描くと、下の縁に小さな潰れた輪が残った
+        for b in list(blocks):
+            ys_ = np.nonzero(b["mask"].any(axis=1))[0]
+            if len(ys_) and (gh - 1 - ys_[-1]) * f <= 0.3 * H and (ys_[-1] - ys_[0] + 1) * f < 0.6 * H:
+                blocks.remove(b)
+                taken &= ~b["mask"]
+                unread[b["what"]] = "絵の下の縁で切れていて、形が読めません"
     return _finish(blocks, {"source": "color", "grid": f, "figure": fig, "unread": unread, "taken": taken.copy(),
                             "g": raw_g})
 

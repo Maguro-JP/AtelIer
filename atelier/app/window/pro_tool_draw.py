@@ -32,10 +32,6 @@ class ProToolDrawMixin:
         return (bool(self.PRO_TOOL_DRAW) and self._pro_drawing()
                 and getattr(self, "settings", None) is not None and self.settings.get("draw_way") != PLUS)
 
-    def _tool_drawing(self) -> bool:
-        queue = getattr(self, "_pro_tool_queue", None)
-        return queue is not None and queue.active()
-
     def _wants_tool_draw(self, tag: dict) -> bool:
         from atelier.paint import pro_layers as pro
         tag = tag or {}

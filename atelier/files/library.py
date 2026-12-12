@@ -1,9 +1,11 @@
 """ライブラリー（作った絵）と資料（ドキュメント）を貯め、そこから利用者の好みを読み取る。
 
 決まった物しか作れない道具にしないため、描く言葉の足し方は利用者の手元で育てる。
-- 作品: 描いた絵は自動で入る（崩れの残った絵は未完成の印を付けて同じ一覧に入る）。「好き」「いまいち」を付けられる
+- 作品: 描いた絵は自動で入る（崩れの残った絵は未完成の印を付けて同じ一覧に入る）。
+  好みの評価（好き・いまいち・嫌い・不快）を 1 つ付けられ、それとは別の軸の印（壊れてる）を一緒に付けられる
 - 資料: 利用者が置いた参考の絵やメモ。言葉（タグ）を付けられる
-- 好み: 「好き」の作品と資料に多く出る言葉・作風・模型を数え、「いまいち」に多く出る言葉を避ける
+- 好み: 「好き」の作品と資料に多く出る言葉・作風・模型を数え、「いまいち」「嫌い」「不快」に多く出る言葉を避ける。
+  嫌いと不快はいまいちより重く数える。印（壊れてる）は好みに数えない（好きだけど壊れている絵の、好きの言葉は数える）
 索引（index.json）は利用者ごとのデータの置き場（paths.HOME / library）に置き、作品の絵は保存先に置く。
 作品の一覧は保存先のファイルを正とし、索引は評価・言葉などの記録だけを持つ（scan と apply。atelier/files/storage.py）。
 未完成の絵も同じ索引・同じ一覧に、未完成の印（unfinished）を付けて入れる。
@@ -19,6 +21,14 @@ from collections import Counter
 from pathlib import Path
 
 LIKE, NONE, DISLIKE = 1, 0, -1
+# いまいちより強い評価。前の版の値（1・0・-1）はそのまま読めるよう、新しい段階は下に足す（変換はしない）
+HATE, UNPLEASANT = -2, -3
+RATINGS = (LIKE, NONE, DISLIKE, HATE, UNPLEASANT)
+# 避ける重さ。嫌い・不快は 1 枚でいまいち 2 枚・3 枚と同じだけ避ける
+AVOID_WEIGHT = {DISLIKE: 1, HATE: 2, UNPLEASANT: 3}
+# 好みとは別の軸の印。好みと一緒に付けられる。足すときはここに行を足す
+BROKEN = "broken"
+FLAGS = {BROKEN: "壊れてる"}
 MIN_SEEN = 2   # 好みにするには、少なくとも 2 回出た言葉だけを使う（1 回だけの偶然に振り回されない）
 # 好みに数えない言葉（どの絵にも付く決まり文句）
 COMMON = {"masterpiece", "best quality", "1girl", "1boy", "solo", "simple background", "white background", ""}
@@ -44,8 +54,11 @@ def _normalize(rows) -> list[dict]:
         ids.add(row["id"])
         if row.get("kind") not in ("work", "doc"):
             row["kind"] = "work"
-        if row.get("rating") not in (LIKE, NONE, DISLIKE):
+        if row.get("rating") not in RATINGS or isinstance(row.get("rating"), bool):
             row["rating"] = NONE
+        # 知らない印も消さずに持つ（後の版で足した印を前の版で開いても失わない）
+        flags = row.get("flags") if isinstance(row.get("flags"), list) else []
+        row["flags"] = list(dict.fromkeys(f for f in flags if isinstance(f, str) and f))
         if not isinstance(row.get("tags"), list):
             row["tags"] = []
         row["tags"] = [str(t) for t in row["tags"] if t]
@@ -214,7 +227,7 @@ class Library:
         unfinished = bool(defects) or storage.is_unfinished(path, meta)
         item = {"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(path), "added": time.strftime("%Y-%m-%d %H:%M"),
                 "text": meta.get("text", ""), "prompt": meta.get("prompt", ""), "style": meta.get("style_name", ""),
-                "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "tags": [],
+                "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                 "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished}
         self.items.insert(0, item)
         self.save()
@@ -224,7 +237,7 @@ class Library:
     def _unfinished_row(row):
         row_id, path, added, note = row
         return {"id": row_id, "kind": "work", "path": path, "added": added, "note": note, "text": "", "prompt": "",
-                "style": "", "model": "", "tags": [], "rating": NONE, "seen": True, "unfinished": True}
+                "style": "", "model": "", "tags": [], "rating": NONE, "flags": [], "seen": True, "unfinished": True}
 
     def _legacy_unfinished(self, strict=False) -> list[dict]:
         """前の版が別の索引（plus-unfinished.sqlite3）に分けて持った未完成の行。読むだけで、書かない"""
@@ -274,7 +287,7 @@ class Library:
             new.append({"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(f), "added": added,
                         "text": str(meta.get("text") or ""), "prompt": str(meta.get("prompt") or ""),
                         "style": str(meta.get("style_name") or ""), "model": str(meta.get("model") or ""),
-                        "seed": meta.get("seed"), "rating": NONE, "tags": [],
+                        "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                         "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
                         "seen": True, "unfinished": storage.is_unfinished(f, meta)})
         gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i)]
@@ -321,7 +334,7 @@ class Library:
         dst = docs / f"{uuid.uuid4().hex[:8]}-{Path(src).name}"
         shutil.copy2(src, dst)
         item = {"id": uuid.uuid4().hex[:12], "kind": "doc", "path": str(dst), "added": time.strftime("%Y-%m-%d %H:%M"),
-                "text": "", "prompt": "", "style": "", "model": "", "seed": None, "rating": LIKE,
+                "text": "", "prompt": "", "style": "", "model": "", "seed": None, "rating": LIKE, "flags": [],
                 "tags": [t.strip().lower() for t in (tags or []) if t.strip()], "note": note}
         self.items.insert(0, item)
         self.save()
@@ -335,6 +348,21 @@ class Library:
         if item:
             item["rating"] = rating
             self.save()
+
+    def set_flag(self, item_id: str, flag: str, on: bool):
+        """好みとは別の軸の印（壊れてる など）を付ける・外す。評価には触らない"""
+        item = self.get(item_id)
+        if not item:
+            return
+        flags = [f for f in item.get("flags", []) if f != flag]
+        if on:
+            flags.append(flag)
+        item["flags"] = flags
+        self.save()
+
+    def flagged(self, flag: str = BROKEN) -> list[dict]:
+        """印の付いた作品。壊れてるの印の付いた絵は、検品の崩れの手本として残す"""
+        return [i for i in self.items if i["kind"] == "work" and flag in i.get("flags", [])]
 
     def set_tags(self, item_id: str, tags: list[str], note: str | None = None):
         item = self.get(item_id)
@@ -446,7 +474,7 @@ class Library:
     # ---- 好み ----
     def profile(self, top: int = 8) -> dict:
         """好みの言葉・避ける言葉・よく選ぶ作風と模型。評価が少ないうちは空のまま（勝手に寄せない）"""
-        like, dislike = Counter(), Counter()
+        like, dislike, strong = Counter(), Counter(), Counter()
         styles, models = Counter(), Counter()
         rated = 0
         for i in self.items:
@@ -461,11 +489,19 @@ class Library:
                     styles[i["style"]] += 1
                 if i.get("model"):
                     models[i["model"]] += 1
-            elif i["rating"] == DISLIKE:
+            elif i["rating"] in AVOID_WEIGHT:
                 rated += 1
-                dislike.update(words)
+                weight = AVOID_WEIGHT[i["rating"]]
+                for word in words:
+                    dislike[word] += weight
+                    if i["rating"] != DISLIKE:
+                        strong[word] += weight
+            # 印（壊れてる）は好みに数えない。好きだけど壊れている絵も、上の評価のとおりに数える
         tags = [t for t, n in like.most_common() if n >= MIN_SEEN and n > dislike[t]][:top]
-        avoid = [t for t, n in dislike.most_common() if n >= MIN_SEEN and like[t] == 0][:top]
+        # いまいちだけの言葉は、好きに 1 度も出ないときだけ避ける（前の版と同じ）。
+        # 嫌い・不快の言葉は、好きに出た回数より重ければ避ける
+        avoid = [t for t, n in dislike.most_common() if n >= MIN_SEEN and (like[t] == 0 or strong[t] > like[t])][:top]
         return {"tags": tags, "avoid": avoid, "style": styles.most_common(1)[0][0] if styles else "",
                 "model": models.most_common(1)[0][0] if models else "", "rated": rated,
-                "liked": sum(1 for i in self.items if i["rating"] == LIKE)}
+                "liked": sum(1 for i in self.items if i["rating"] == LIKE),
+                "broken": len(self.flagged(BROKEN))}

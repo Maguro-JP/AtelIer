@@ -2111,13 +2111,6 @@ BACKGROUND_WORDS = ("background", "outdoors", "indoors", "scenery", "landscape",
                     "underwater", "space", "desert", "snow", "rain", "cherry blossoms", "bokeh", "背景")
 
 
-def has_background(prompt: str) -> bool:
-    """頼みに背景・場所の言葉があるか"""
-    import re
-    low = prompt.lower()
-    return any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", low) for w in BACKGROUND_WORDS)
-
-
 def background_words(prompt: str) -> str:
     """頼みの言葉から背景・場所の言葉だけを残す。余分な人を消した所の描き直しに使う。
     人の言葉を渡すと、消した所に人を描き戻してしまう。背景の言葉が無ければ "background, scenery" """
@@ -2916,7 +2909,7 @@ class Studio:
             say(f"「{phase}」で作業を保留しました。絵は未完成です。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         elif self.last_passed:
-            say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
+            say("全部の工程が検品を通りました")   # 累計の工程の数は進み具合の欄の 1 行にだけ出す（同じ数を文で重ねない）
         elif not self.last_asked:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))

@@ -104,7 +104,7 @@ class MarkFixRequestTest(unittest.TestCase):
     def fixed_alpha(self):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         c = self.w.canvas
-        top = c.layers[c.current]
+        top = c.layers[-1]   # 直しは一番上に置く（利用者の選んだレイヤーは動かさないので、選んでいるレイヤーではない）
         self.assertTrue(top.redpen, "赤ペンの直しのレイヤーが一番上に無い")
         return qimage_to_pil_rgba(top.image).getchannel("A")
 

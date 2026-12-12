@@ -152,6 +152,7 @@
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
 | （AtelIer で足した） | `ai/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
+| （AtelIer で足した） | `ai/figure_guess.py`（体の点の模型が使えないとき、顔の肌と主役の形から人物の体の 17 点の見当を測る） |
 | （AtelIer で足した） | `ai/rough_strokes.py`（ラフ画を鉛筆のストロークの並びとして作る） |
 | （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
 | （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |

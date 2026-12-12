@@ -3,7 +3,7 @@
 前のアタリは、土台の部位の輪郭を部位ごとの色で塗った絵（atari_guides.derived_atari の絵）で、人物のまわりを色の点々の輪が
 囲むだけだった。中心線も 14 画素おきの破線だった。アタリは形と位置の骨組みを測って引く線と、パースの線
 （docs/knowledge/tech/rough-and-atari.md）。1 色の水色の色鉛筆で、どれもつながった線として並べる。服や体の輪郭は描かない
-（頭・手・足だけは、大きさと位置の目安として、領域そのものの輪郭を引く）。
+（手・足だけは、大きさと位置の目安として、領域そのものの輪郭を引く。頭は円と十字）。
 
 人物の骨組み（body_frame.measure の kind="figure"。土台の体の 17 点から作った物）があるときは、
 頭身の区切り → 頭の形と十字 → 中心線 → 肩と腰の線 → 腕と脚の軸 → 関節の印 → 手と足 → パースの線、の順。
@@ -12,7 +12,8 @@
 ただし部位分けの番号（labels）を渡されれば、部位の塊から測った骨組みを描く（測れた物だけ。腕は腕の塊が胴と分かれたときだけ）。
 
 図形の当てはめはしない（利用者の決まり: 「ラフ画を図形で描こうとするの不快。勿論アタリも不快」）。
-頭・手・足・主役は、読み取った領域そのものの輪郭を線で描く（楕円・台形・矩形を式や比から作らない）。
+手・足・主役は、読み取った領域そのものの輪郭を線で描く（楕円・台形・矩形を式や比から作らない）。
+ただし頭だけは、利用者の設計「頭の円と十字」に従い、測った頭の枠に収まる円（楕円）で描く（2026-12-12）。
 関節は、点の上に十字の印を引く。領域が読めない部位は、図形で埋めずに描かず、訳を残す。
 
 パースの線（decisions 486 と F97 の取りまとめの決まり）:
@@ -84,6 +85,12 @@ def _region_loop(mask, box, U):
         dense.append(((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
     soft = sh.chaikin(dense, closed=True, times=3)
     return [(x + x0, y + y0) for x, y in soft + [soft[0]]]
+
+
+def head_circle(x0, top, x1, chin):
+    """頭の円（楕円）: 枠に収まる、閉じた 1 周の輪。アタリの頭は円と十字で取る（利用者の設計）。
+    塊そのものの輪郭で描くと、顎の所で平らに切れ、ポニーテールやゴーグルで形が崩れ、頭の円に見えなかった"""
+    return sh.ellipse((x0 + x1) / 2, (top + chin) / 2, max(1.0, (x1 - x0) / 2), max(1.0, (chin - top) / 2), n=64)
 
 
 def _row_line(w, row):
@@ -233,15 +240,11 @@ def _parts_figure(labels, add, unread, w, h, lw):
     if head is None or torso is None:
         return None
     measured = []
-    # 頭の形と十字: 頭（髪・顔・帽子）の塊そのものの輪郭（楕円を当てはめない）。十字の縦は顔の塊の真ん中（顔の向き）、
+    # 頭の円と十字: 頭（髪・顔・帽子）の塊の枠に収まる円（楕円）。十字の縦は顔の塊の真ん中（顔の向き）、
     # 横は頭の形の真ん中
     ys, xs = np.nonzero(head)
     x0, top, x1, chin = float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1)
-    loop = _region_loop(head, (x0, top, x1, chin), chin - top)
-    if loop:
-        add(loop, "頭の形")
-    else:
-        unread["頭の形"] = "頭の形を部位分けの塊から読めません"
+    add(head_circle(x0, top, x1, chin), "頭の形")
     face = part([PART_FACE])
     fx = float(np.nonzero(face)[1].mean()) if face is not None else (x0 + x1) / 2
     add([(fx, top), (fx, chin)], "十字・縦")
@@ -322,12 +325,8 @@ def _figure(frame, add, unread, w, h, lw, body):
         y = min(top + k * H, end)
         add([(rx - W * 0.15, y), (rx + W * 0.15, y)], "頭身の区切り")
         k += 1
-    # 2. 頭の形と十字: 頭の枠の中の主役の形の一番大きな塊そのものの輪郭（楕円を当てはめない）
-    loop = _region_loop(body, (x0, top, x1, chin), H)
-    if loop:
-        add(loop, "頭の形")
-    else:
-        unread["頭の形"] = "頭の形を主役の形から読めません"
+    # 2. 頭の円と十字: 測った頭の枠（髪を含むてっぺんから顎まで、髪の端から端まで）に収まる円（楕円）
+    add(head_circle(x0, top, x1, chin), "頭の形")
     nx = frame["nose_x"]
     add([(nx, top), (nx, chin)], "十字・縦")
     add([(x0, frame["eye_y"]), (x1, frame["eye_y"])], "十字・横")

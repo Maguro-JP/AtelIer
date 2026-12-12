@@ -2227,7 +2227,7 @@ class UsabilityFixTest(unittest.TestCase):
             img.save(str(p))
             w.canvas.select(0)
             w.canvas.add_image_layer(str(p), "AI の直し")
-            self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1)
+            self.assertEqual(w.canvas.current, 0)   # 一番上に足し、利用者の選んだレイヤーは動かさない
             self.assertEqual(w.canvas.layers[-1].name, "AI の直し")
 
 

@@ -23,17 +23,19 @@ from atelier.paint import tool_motion
 from atelier.paint.stroke_marks import dilate, line_half, split
 from atelier.paint.stroke_paths import cell_size, dot, pieces, trace
 from atelier.paint.tool_fit import distance_to, fit_ops, solid_share
-from atelier.paint.tool_ops import ink_mask, order_near, rgb_on_white, stroke_to_op
+from atelier.paint.tool_ops import ink_mask, order_by_place, order_near, rgb_on_white, stroke_to_op
 
 
 BIG_FIRST = ("pencil",)   # 大きな形から描く道具（ラフ画の鉛筆）
 BAND_FROM = 1.6   # 線の太さが道具の太さのこれだけ倍より太い所は、線に沿った帯に分けて引く（私の推測）
 
 
-def bands(pcs: list, shape, lane: float, start, edge: float | None = None) -> list:
+def bands(pcs: list, shape, lane: float, start, edge: float | None = None, flip: bool = False) -> list:
     """道具より太い線（と塗った所）を、縁から内へ道具の幅 lane ずつの帯に分け、帯ごとに線に沿って 1 本ずつ引くストロークにする。
     人が細い鉛筆で太い線を描くときは、線に沿って何本か並べて引く。前は線を横切って往復で塗り（sweep）、太い線が数千本の
-    短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。返すのは [Stroke]"""
+    短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。
+    flip（塗り）では、帯の枝を今の筆の位置に近い端から運ぶ（stroke_paths.chain_near）。線の帯では向きを変えない
+    （細い線を何本かの帯で引くとき、帯ごとに向きを逆にすると、線の上を行って戻る往復になった）。返すのは [Stroke]"""
     h, w = shape
     m = np.zeros((h, w), bool)
     for pc in pcs:
@@ -58,7 +60,7 @@ def bands(pcs: list, shape, lane: float, start, edge: float | None = None) -> li
         one = np.where(key == k, 0, -1)
         found = pieces(one, ["line"], 1)
         for pc in order_near(found, cur - (x0, y0)):
-            sts = dot(pc) if len(pc.cells) == 1 else trace(pc, bw, step / 2.0)
+            sts = dot(pc) if len(pc.cells) == 1 else trace(pc, bw, step / 2.0, flip=flip)
             for st in sts:
                 py, px = np.divmod(st.pix, bw)
                 st.pix = (py + y0) * w + (px + x0)
@@ -105,6 +107,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     brush = next((b for b in PRESETS if b.name == BRUSH_OF.get(tool, "")), None)
     lane = hi * (solid_share(brush) if brush is not None else 1.0)
     for c in order:
+        first = len(ops)
         thick = []
         found = by_color[c]
         # ラフ画（鉛筆）は人と同じく大きな形から描き、細かい所はあとにする。ほかの線の道具は近い順（行き来を減らす）
@@ -135,6 +138,15 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
                 ops.append(op)
                 cur = op.points[-1]
+        if tool not in BIG_FIRST and len(ops) - first > 1:
+            # 線の密集した所（顔・手・髪の束）は、その場所の線を全部描き終えてから、近い次の場所へ移る。太い線の帯も、
+            # 色の最後にまとめず、その場所の線と一緒に描く（あとで同じ場所へ戻らない）
+            mine = ops[first:]
+            seq = order_by_place([o.points[0] for o in mine], [o.points[-1] for o in mine],
+                                 [o.points[len(o.points) // 2] for o in mine], (w, h),
+                                 start=ops[first - 1].points[-1] if first else start)
+            ops[first:] = [mine[i] for i in seq]
+            cur = ops[-1].points[-1]
     if ops:
         room = distance_to(~allowed, hi / 2.0 + 3)
         ops = fit_ops(ops, room, {b.name: b for b in PRESETS})

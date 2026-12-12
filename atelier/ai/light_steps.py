@@ -68,7 +68,8 @@ def tone(image, lit: dict, subject=None, keep=None):
     if t is None:
         return image, 0
     lum = pt.luminance(img)
-    weight = m & (lum >= LINE_DARK)
+    # 紙（塗っていない所）は変えない。紙の近くの薄い画素を暗くすると、紙から浮いた点（ゴミ）が生まれた
+    weight = m & (lum >= LINE_DARK) & np.asarray(pt.silhouette(img), bool)
     if keep is not None:
         weight &= ~np.asarray(keep, bool)
     factor = 1.0 + TONE_STEP * t * weight

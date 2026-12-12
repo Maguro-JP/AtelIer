@@ -1,6 +1,7 @@
 """アタリは図形を当てはめない（利用者の決まり 2026-12-09: 「ラフ画を図形で描こうとするの不快。勿論アタリも不快」）。
+ただし頭は、利用者の設計「頭の円と十字」に従って円（楕円）で描く（2026-12-12）。
 
-頭・関節・手・足・主役・床について、式や比から作る図形（楕円・台形・矩形）ではなく、
+関節・手・足・主役・床について、式や比から作る図形（楕円・台形・矩形）ではなく、
 読み取った領域そのものの輪郭や、点の上に引く印・軸の線で描くことを確かめる。
 頭の枠・手足の枠は、領域そのものよりわざと大きく作ってある（当てはめなら枠の大きさの図形になり、
 領域の輪郭なら領域の大きさになるので、見分けられる）。
@@ -92,8 +93,8 @@ class NoShapeFittingTest(unittest.TestCase):
         for s in self.strokes:
             self.by_what.setdefault(s["what"], []).append(s)
 
-    def test_ellipse_is_never_called(self):
-        """楕円のプリミティブ自体を使わない（頭・関節・手の当てはめの道具だった）"""
+    def test_ellipse_is_only_the_head_circle(self):
+        """楕円は頭の円の 1 つだけ（関節・手・足・主役の当てはめには使わない）"""
         calls = []
         real = sh.ellipse
         sh.ellipse = lambda *a, **k: (calls.append(1), real(*a, **k))[1]
@@ -104,18 +105,19 @@ class NoShapeFittingTest(unittest.TestCase):
                                               "feet_y": 240.0})
         finally:
             sh.ellipse = real
-        self.assertEqual(calls, [])
+        self.assertEqual(calls, [1])   # 骨組みのある回の頭の円。塊の目印の回は使わない
 
-    def test_head_is_the_regions_own_contour(self):
-        """頭は、頭の枠に合わせた楕円ではなく、頭の領域そのものの輪郭。枠は領域より大きいので、
-        輪の大きさが枠ではなく領域に合うことで見分ける"""
+    def test_head_is_a_circle_in_the_measured_head_box(self):
+        """頭は、測った頭の枠（てっぺんから顎、髪の端から端）に収まる閉じた円（楕円）。顎の所で平らに切れない"""
         self.assertIn("頭の形", self.by_what)
         pts = self.by_what["頭の形"][0]["points"]
         self.assertLess(math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]), 3.0)   # 閉じた輪
-        got, want = bbox(pts), poly_bbox(HEAD_POLY)
-        for g, w_ in zip(got, want):
-            self.assertAlmostEqual(g, w_, delta=3.5, msg=(got, want))
-        self.assertGreaterEqual(on_boundary_share(pts, _mask()), 0.85)
+        x0, top, x1, chin = figure_frame()["head_box"]
+        for g, w_ in zip(bbox(pts), (x0, top, x1, chin)):
+            self.assertAlmostEqual(g, w_, delta=1.5)
+        cx, cy, rx, ry = (x0 + x1) / 2, (top + chin) / 2, (x1 - x0) / 2, (chin - top) / 2
+        for x, y, *_p in pts:   # どの点も楕円の上（平らな辺が無い）
+            self.assertAlmostEqual(((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2, 1.0, delta=0.08)
 
     def test_joints_are_cross_marks_on_the_points(self):
         """関節は丸ではなく、点の上に引いた十字の印（横と縦の短い線）"""
@@ -186,7 +188,7 @@ class MassSubjectTest(unittest.TestCase):
 
 class PartsFigureTest(unittest.TestCase):
     def test_parts_head_and_feet_are_region_contours(self):
-        """部位分けの経路でも、頭は楕円（縦長にする式）、足は台形にせず、塊そのものの輪郭にする"""
+        """部位分けの経路でも、足は台形にせず塊そのものの輪郭にする。頭は頭の塊の枠に収まる円"""
         lab_img = Image.new("L", (W, Hh), 0)
         d = ImageDraw.Draw(lab_img)
         d.rectangle([86, 18, 116, 66], fill=2)      # 頭（髪）
@@ -210,7 +212,9 @@ class PartsFigureTest(unittest.TestCase):
         self.assertNotIn("主役の形", by_what)
         head_mask = (lab == 2) | (lab == 11)
         pts = by_what["頭の形"][0]["points"]
-        self.assertGreaterEqual(on_boundary_share(pts, head_mask), 0.8)
+        ys, xs = np.nonzero(head_mask)   # 頭の円は頭の塊の枠に収まる
+        for g, w_ in zip(bbox(pts), (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)):
+            self.assertAlmostEqual(g, float(w_), delta=1.5)
         for what, poly in (("右足", FOOT_R), ("左足", FOOT_L)):
             self.assertIn(what, by_what)
             got, want = bbox(by_what[what][0]["points"]), poly_bbox(poly)
