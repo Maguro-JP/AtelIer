@@ -278,6 +278,24 @@ class Checks:
         return {"readable": True, "points": twostage.keypoints(image)}
 
     @staticmethod
+    def points_lacking(image, kp) -> str:
+        """体の点が足りないときの崩れの文（足りていれば空）。要る点の数は絵で決める。主役が絵の下の縁で切れている絵
+        （上半身の絵など）は、腰から下・手が絵に無いので、顔と両肩だけを要る点にする。前は 17 点のうち 10 点を必ず要るとし、
+        上半身の絵（顔と肩の 7 点）を「骨組みが読めない」にして、アタリの工程で絵に無い物を描き直させていた"""
+        try:
+            from atelier.ai import phase_tools as pt
+            m = pt.subject_mask(image)
+            cut = bool(m.any() and m[-1].any())
+        except Exception:   # noqa: BLE001  主役の形が取れなければ、前と同じ 10 点で見る
+            cut = False
+        if not cut:
+            return f"骨組みが読めない（体の点 {len(kp)}/17）" if len(kp) < 10 else ""
+        face = any(k in kp for k in ("nose", "left_eye", "right_eye"))
+        if face and "left_shoulder" in kp and "right_shoulder" in kp:
+            return ""
+        return f"骨組みが読めない（顔と両肩の点が読めません。体の点 {len(kp)}/17）"
+
+    @staticmethod
     def pose(image):
         """骨組みを読み、骨の比を測る。map は骨組みを重ねた絵（工程の絵に残す）"""
         try:
@@ -288,8 +306,9 @@ class Checks:
         except Exception as e:   # noqa: BLE001  骨組みの部品が無い。見ていない物を通ったことにしない
             return {"readable": False, "bad": [], "reason": f"骨組みを読めません（{e}）"}
         bad = []
-        if len(kp) < 10:
-            bad.append(f"骨組みが読めない（体の点 {len(kp)}/17）")
+        lack = Checks.points_lacking(image, kp)
+        if lack:
+            bad.append(lack)
         for chain in sanity.ARM_CHAINS + sanity.LEG_CHAINS:
             r = sanity.bone_ratio(kp, chain)
             if sanity.bone_off(r):
@@ -1575,11 +1594,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
-            memo["atari_parts"] = bool(atari_rec and "skeleton" in atari_rec)   # 土台で部位の骨組みを引いたか（直しのあとの引き直しで見る）
+            memo["atari_parts"] = bool(atari_rec and (atari_rec.get("skeleton") or {}).get("source") == "parts")   # 土台で部位の骨組みを引いたか（直しのあとの引き直しで見る）
             if atari_list:
                 persp = atari_rec["perspective"]
                 say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
-                    + (f"。引かなかった線: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
+                    # 並べるのは、絵の中に在るのに測れなかった物だけ（絵に無い物は引く物にも数えない。atari_strokes の冒頭）
+                    + (f"。在るのに測れなかった物: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
                 guides = pencil_picture(atari_list, base_img.size)
                 if guides is not None:
                     if guides.size != img.size:
@@ -3435,9 +3455,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         got = memo.get("base_frame")
         was = got[1] if got is not None else None
         person = was is not None and was.get("kind") == "figure"
+        upper = was is not None and bool(was.get("points"))   # 土台が上半身の絵（頭と肩の点だけ読めた）
         try:
             # 土台が塊の目印だった（人物でない頼み・体の点が読めない）ときは体の点を読まない（模型を呼ぶ回数を増やさない）
-            fr = body_frame.measure(img, points=points(img) if person else {})
+            fr = body_frame.measure(img, points=points(img) if person or upper else {})
             # 部位分けは、直したあとの下描きを検品などがもう読んでいればその結果だけを使う（読ませるために模型を呼ばない）
             labels = pt.parts_known(img) if fr.get("kind") != "figure" else None
             if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):

@@ -153,7 +153,7 @@ class NoShapeFittingTest(unittest.TestCase):
         self.assertNotIn("箱の上", self.by_what)
         self.assertNotIn("floor", self.info["perspective"])
         self.assertNotIn("floor", self.info["perspective"]["drawn"])
-        self.assertIn("床の四角", self.info["unread"])
+        self.assertNotIn("床の四角", self.info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertIn("地面", self.by_what)
 
 
@@ -170,7 +170,7 @@ class MassSubjectTest(unittest.TestCase):
         whats = {s["what"] for s in strokes}
         self.assertFalse(whats & {"主役の箱", "主役の形", "中心の印"}, whats)
         self.assertLessEqual(whats, {"地面", "目の高さ", "消失点への線"})
-        self.assertIn("人物の骨組み", info["unread"])
+        self.assertNotIn("人物の骨組み", info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
 
 
 class PartsFigureTest(unittest.TestCase):

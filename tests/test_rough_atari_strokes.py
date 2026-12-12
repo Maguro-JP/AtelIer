@@ -7,7 +7,7 @@
 - ラフ画は鉛筆のストロークの並び（大きい形から、ゆるく重ねた長い線。顔の中や細部は描かない。主役の枠から外へ出ない）で、
   土台に細部を描き足してもストロークが変わらない（なぞり書きでない）こと
 - アタリは 1 色の色鉛筆のストロークの並び（頭の丸と十字・肩と腰の線・関節の印・測れたパースの線。どれもつながった線）で、
-  消失点や地平線を測れないときはその線を引かず、床の四角も当てはめで置かず、引かなかった訳を残すこと（図形の当てはめはしない）
+  消失点や地平線を測れないときはその線を引かず、床の四角も当てはめで置かず、絵に無い物を「引かなかった線」に数えないこと（図形の当てはめはしない）
 - 体の点が読めないときは人物の線を描かず、読めなかったと残すこと
 - 窓へ渡る工程の絵（印 PHASE_TAG）に、その絵を描いたストロークの並び（strokes）が付き、土台の体の点を読む回数が増えないこと
 - 模型が土台を描いている間は「ラフ画を描いています」と言わないこと
@@ -166,7 +166,7 @@ class FrameFromPointsTest(unittest.TestCase):
         rough = rough_strokes.strokes(base, frame)
         atari, info = atari_strokes.strokes(base, frame)
         self.assertNotIn("左肘の印", [s["what"] for s in atari])
-        self.assertIn("左肘の印", info["unread"])
+        self.assertNotIn("左肘の印", info["unread"])   # 読めなかった点は要らない物。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertFalse([s for s in rough if s["what"].startswith("左") and ("腕" in s["what"] or s["what"] == "左手")])
 
 
@@ -416,7 +416,7 @@ class AtariStrokesTest(unittest.TestCase):
         # 地平線の無い白い紙では、目の高さを仮に置かない（当て推量の線を描かない。2026-12-12）
         H = self.frame["head_h"]
         self.assertFalse([s for s in self.strokes if s["what"] == "目の高さ"])
-        self.assertIn("目の高さ", self.info["unread"])
+        self.assertNotIn("目の高さ", self.info["unread"])   # 地平線の無い絵には目の高さの線が要らない。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertEqual(self.info["assumed"], [])
         # 地面は足の裏（人形の靴の下の端は足首 + 16）。靴を横切らない
         g = ys[0]
@@ -436,7 +436,7 @@ class AtariStrokesTest(unittest.TestCase):
         self.assertNotIn("floor", self.info["perspective"])
         self.assertNotIn("floor", self.info["perspective"]["drawn"])
         self.assertNotIn("vanish", self.info["perspective"]["drawn"])
-        self.assertIn("床の四角", self.info["unread"])
+        self.assertNotIn("床の四角", self.info["unread"])   # 床の四角は決め打ちの一覧の物。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertIn("地面", whats)
 
     def test_head_is_a_circle_in_the_head_box(self):
@@ -497,18 +497,22 @@ class NoPointsTest(unittest.TestCase):
         # 体の点も部位分けも無いときは、人物の線（主役の輪郭・中心の印・仮に置いた目の高さも）を描かず、測れたパースの線だけ
         self.assertLessEqual(aw, {"地面", "消失点への線"}, aw)
         self.assertEqual(info["assumed"], [])
-        self.assertIn("人物の骨組み", info["unread"])
+        self.assertNotIn("人物の骨組み", info["unread"])   # 体の点が無い絵の人物の線は要らない物。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))
 
     def test_missing_points_are_named(self):
-        """腰の点だけが無いときは、読めなかったのが腰だと残す（目も肩も読めなかったように書かない）"""
+        """腰の点だけが無いときは、目印には読めなかったのが腰だと残し（目も肩も読めなかったように書かない）、アタリは読めた頭と肩から
+        引く（腰・脚の線は引かず、引かなかった線にも数えない）"""
         base = doll(STAND)
         pts = {k: v for k, v in STAND.items() if not k.endswith("_hip")}
         frame = body_frame.measure(base, points=pts)
         self.assertEqual(frame["kind"], "mass")
-        _a, info = atari_strokes.strokes(base, frame)
-        self.assertIn("腰", info["unread"]["人物の骨組み"])
-        self.assertNotIn("肩", info["unread"]["人物の骨組み"])
+        self.assertTrue(any("腰" in u and "肩" not in u for u in frame["unread"] if u.startswith("体の点")), frame["unread"])
+        atari, info = atari_strokes.strokes(base, frame)
+        whats = {s["what"] for s in atari}
+        self.assertLessEqual({"頭の形", "肩の線"}, whats)
+        self.assertFalse({w for w in whats if "腰" in w or "膝" in w or "足首" in w}, whats)
+        self.assertEqual(info["unread"], {})
 
     def test_broken_points_do_not_make_a_figure(self):
         """全部の点が同じ所にある壊れた結果では、人物の骨組みを描かない（白紙の上に骨組みを描いた）"""
@@ -655,7 +659,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 rows = {r["phase"]: r["numbers"] for r in got["phases"]}
                 self.assertEqual(rows["ラフ画"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わない
                 self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
-                self.assertIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
+                # 体の点が 1 つも無い絵の人物の線は要らない物（読めなかった訳は道具が止まったときだけ残す）。絵に無い物は引かなかった線に数えない（2026-12-12）
+                self.assertNotIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
 
     def test_points_error_reason_is_kept(self):
         """体の点の模型が例外で止まったら、アタリは塊の目印で続け、止まった訳を知らせる（ラフ画は体の点を使わない）。
