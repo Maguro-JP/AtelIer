@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+from atelier.ai import hair_strokes
 from atelier.ai import stroke_shapes as sh
 
 
@@ -423,7 +424,7 @@ def _joints(paths, reach):
     return out
 
 
-def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None):
     """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
     3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
     from atelier.paint import tool_motion
@@ -431,6 +432,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
     px_mm = tool_motion.px_per_mm((w, h))
     outer = _outer_contour(paths, (w, h))
     joints = _joints(paths, max(3.0, GPEN_OUTER_MM * px_mm))
+    is_hair, root = _hair_of(paths, hair)
     strokes = []
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
@@ -440,6 +442,8 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
         points = gpen_smooth(points, closed=closed)
         if closed:   # ならすと一番上の点が動くので、輪はならした後の一番上から描き始める
             points = _drawing_order(points[:-1], closed=True)
+        elif is_hair[i]:   # 髪の線は根元から毛先へ払う
+            points = hair_strokes.root_first(points, root)
         tier = "outer" if outer[i] and major else "inner" if major else "detail"
         mm = {"outer": GPEN_OUTER_MM, "inner": GPEN_INNER_MM, "detail": GPEN_DETAIL_MM}[tier]
         width = round(max(GPEN_FLOOR[tier], mm * px_mm), 2)
@@ -455,6 +459,8 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
         j0, j1 = joints[i]
         if xy and path[0] != path[-1] and math.dist(xy[0], path[0]) > math.dist(xy[0], path[-1]):
             j0, j1 = j1, j0   # 描く向きを逆にした線は、端のつながりも入れ替える
+        if is_hair[i] and not closed:
+            j1 = False   # 髪の毛先は、ほかの線（毛束のもう 1 本）に合わさっていても払って尖らせる
         tip = max(GPEN_LOW, GPEN_TIP_PX / width)   # 抜きの先も GPEN_TIP_PX 画素の線で残し、薄れて点や切れ端に割れないようにする
         mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
                           for (x, y), s in zip(xy, dist)]
@@ -462,10 +468,19 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
     return strokes
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
-    """Trace the measured silhouettes with the app pen and explicit pressure."""
+def _hair_of(paths, hair):
+    """道ごとに髪の線か、と根元の見当。hair は髪の形（真偽の配列）か None（読めない・人物でない絵）"""
+    if hair is None:
+        return [False] * len(paths), None
+    return hair_strokes.hair_paths(paths, hair), hair_strokes.crown(hair)
+
+
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None):
+    """Trace the measured silhouettes with the app pen and explicit pressure.
+    hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる"""
     if tool == "gpen":
-        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid)
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair)
+    is_hair, root = _hair_of(paths, hair)
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)
     strokes = []
@@ -473,6 +488,8 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
         points = _drawing_order(points, closed=closed)
+        if is_hair[i] and not closed:   # 髪の線は根元から毛先へ払う
+            points = hair_strokes.root_first(points, root)
         major = i < major_count
         # 細い補足の線も、入り・抜きの細い所で途切れて点にならない太さを持たせる（1.3 画素の線の端が 1 画素の点に割れた）
         thin = max(width * 0.68, MINOR_WIDTH)

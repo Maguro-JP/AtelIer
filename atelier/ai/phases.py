@@ -2103,8 +2103,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
-        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
-            scene_strokes.ink(draft, paths, tool, major_count=major)
+        # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
+        # 読めなければ None で、前と同じ引き方）
+        from atelier.ai import hair_strokes
+        hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw))
+        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair) if grid else \
+            scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")
