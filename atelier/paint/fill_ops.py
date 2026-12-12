@@ -19,7 +19,7 @@ import numpy as np
 from atelier.paint import tool_motion
 from atelier.paint.stroke_marks import dilate, lum, split
 from atelier.paint.tool_fit import distance_to, fit_ops
-from atelier.paint.stroke_paths import cell_size, dot, pieces, sweep, trace
+from atelier.paint.stroke_paths import cell_size, dot, pieces, trace
 from atelier.paint.tool_ops import order_near, rgb_on_white, stroke_to_op
 
 
@@ -105,7 +105,10 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 r = float(min(lane_r, max(min(lo, lane_r), thick / 2.0)))
                 # 帯の幅は 1.7r。点の縁の薄い所が帯の境に来ると白い筋が残ったので、点のほぼ塗りつぶせる半径が帯の半分を
                 # 越える太さまで許す（隣の帯と重ねて運ぶ。はみ出しは fit_ops が止める）
-                sts, cap = sweep(pc, r, cur, w), 2 * r * 1.4
+                # 往復の帯（sweep）はプリンターの印字の動きに見えたので使わない。人と同じく、形の縁から内へ、形に沿って
+                # 一周ずつ塗る（line_ops.bands。縁からの距離で帯に分け、帯ごとに形に沿って運ぶ）
+                from atelier.paint.line_ops import bands
+                sts, cap = bands([pc], (h, w), 1.7 * r, cur), 2 * r * 1.4
             for st in sts:
                 op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
                 if kind != "erase" and len(st.path) > 1:
