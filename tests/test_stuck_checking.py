@@ -58,6 +58,9 @@ class Base(unittest.TestCase):
         w.choose_way(PRECISE)
         w._pick_way()   # 設定に Pro モードが残っていて欄の番号が変わらないときも、描き手に効かせる
         self.assertEqual(w.studio.way, "phases")
+        # Pro の工程は道具が 1 工程 20 秒ほどで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+        # 確認中の表示なので、道具の速さだけを上げる
+        w._tool_queue().rate = 50.0
         return w
 
     def wait(self, w, until, sec=30):
@@ -69,8 +72,14 @@ class Base(unittest.TestCase):
             time.sleep(0.01)
         return False
 
-    def finish(self, w, sec=60):
-        self.assertTrue(self.wait(w, lambda: w.thread is None, sec), "描き終わらない")
+    def finish(self, w, sec=120):
+        # 回の全体の秒では切らない。進み（工程・途中の絵・道具の筆）が sec 秒止まったときだけ落とす
+        from atelier.ai import progress_watch
+        watch = progress_watch.StallClock(float(sec))
+        while w.thread is not None and not watch.stalled():
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(w.thread, "描き終わらない（進みが止まった）")
 
 
 class ChoosingModelTest(Base):

@@ -8,6 +8,7 @@
 隠したレイヤーだけに入れて画面から消さない。途中の絵（ノイズの絵）の運びは、描き上がった工程の絵より先に立たない。
 窓・描き手（engine.Studio）・工程（phases）は本物で、絵の模型と検品の模型だけを偽物にする。
 """
+import functools
 import os
 import sys
 import time
@@ -103,23 +104,35 @@ class UndoneTurnTest(RP.Base):
         self.addCleanup(patches[-1].stop)
         with RP.Watch(w) as seen:
             selected = []
-            on_one = w.on_one
-            def record_review(*args, **kwargs):
+            on_one = type(w).on_one
+
+            @functools.wraps(on_one)
+            def record_review(win, *args, **kwargs):
                 def state():
                     return (w.canvas.layers[w.canvas.current], RP.flat(w).tobytes(),
                             tuple((id(layer), layer.image.cacheKey()) for layer in w.canvas.layers))
                 before = state()
-                on_one(*args, **kwargs)
+                on_one(win, *args, **kwargs)
                 selected.append((before, state()))
-            self.enterContext(mock.patch.object(w, "on_one", side_effect=record_review))
+            # 窓の型の口として、元の名前（functools.wraps）のまま差し替える。窓の 1 つの物に Mock を置いたり、名前の違う関数を
+            # 置いたりすると、PySide6 は窓の口とみず、描く仕事の知らせ（one）を描く側のスレッドで直に呼んだ（道具の順番待ちの
+            # タイマーをそのスレッドからは始められず、検品を通っていない名前が足されないまま残った）。アプリと同じく窓のスレッドで受ける
+            self.enterContext(mock.patch.object(type(w), "on_one", record_review))
+            # Pro は工程を道具で描く（0.1.196）。道具は 1 工程 20 秒ほどで描くので（0.1.250）速さだけを上げ、回の全体の秒では
+            # 切らずに進みが 120 秒止まったときだけ落とす
+            queue = w._tool_queue()
+            queue.rate = 50.0
             self.start()
             seen.clear()
             self.painter.gate.set()
-            end = time.time() + 600
-            while w.thread is not None and time.time() < end:
+            from atelier.ai import progress_watch
+            watch = progress_watch.StallClock(120.0)
+            while w.thread is not None and not watch.stalled():
                 self.pump(50)
-            self.assertIsNone(w.thread, "Pro モードの回が終わらない")
+            self.assertIsNone(w.thread, "Pro モードの回の進みが 120 秒止まった")
             wait_bg(self.qapp, w)
+            # 検品を通っていない名前は、道具が描いている工程を描き終えたあとに足す（_tool_note）。順番待ちが空くまで待つ
+            self.wait(lambda: not queue.active(), "道具が描き終わらない", 120)
             self.assertEqual(self.failed, [])
             self.assertIs(self.studio.last_passed, False, "崩れが残る回になっていない（この試験の場面ではない）")
             self.assertEqual(len(w.batch), 1)
@@ -136,7 +149,7 @@ class UndoneTurnTest(RP.Base):
             self.assertIn(top.name.split("（")[0], w.PRO_LAYERS)
             self.assertEqual(len(selected), 1)
             self.assertEqual(*selected[0])
-            self.assertFalse(w._phase_player.active())
+            self.assertFalse(queue.active())
             self.assertFalse(RP.overlay_on(w))
         self.assertIsNone(w.project_path, "新しく描いた絵の保存先に、開いていた作業ファイルが残っている")
         wait_bg(self.qapp, w)   # 筆が終わった時点で始まる保存も待機表示へ戻るまで待つ

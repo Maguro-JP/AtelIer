@@ -46,6 +46,7 @@ class ToolQueue:
         self.on_idle = None        # 全部描き終えた・止めたときに呼ぶ口
         self.on_fail = None        # 工程を用意できなかったときに理由を受け取る口
         self.log: list = []        # 描いた工程ごとの {name, strokes, scores, plan_seconds, error}
+        self.failures: list = []   # 描けなかった理由（用意できなかった・描く途中で止まった）。待つ側が自分の工程の分を読む
         self._kick = QTimer(canvas if isinstance(canvas, QObject) else None)
         self._kick.setSingleShot(True)
         self._kick.setInterval(0)
@@ -173,5 +174,6 @@ class ToolQueue:
             self.on_idle()
 
     def _fail(self, why: str):
+        self.failures.append(why)
         if callable(self.on_fail):
             self.on_fail(why)

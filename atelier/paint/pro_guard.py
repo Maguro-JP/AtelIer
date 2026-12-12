@@ -249,6 +249,16 @@ def _made(canvas) -> list:
     return got
 
 
+def adopt(canvas, layers):
+    """一時停止した回を再開するとき、その回で Pro が立てたレイヤーを、続きの回でも Pro が立てた物として覚え直す。
+    再開は同じ回の続きで、途中まで描いた工程のレイヤー（道具が止まった影など）に続きを描く。覚え直さないと、
+    始めからあった利用者のレイヤーとして見張り、続きを描くと設計違反で止まった"""
+    if canvas is None:
+        return
+    made = _made(canvas)
+    made.extend(x for x in layers if x is not None and not any(x is m for m in made))
+
+
 def forget(canvas):
     """新しい回を始めるときに、前の回で Pro が立てたレイヤーの覚えを捨てる（前の回の絵は、次の回では利用者の絵）"""
     if canvas is not None:

@@ -1654,7 +1654,8 @@ class WindowFlowTest(unittest.TestCase):
                 self.assertEqual(events, ["one", "done"])   # 1 枚が出来た・終わったの信号は全部の工程のあとに 1 回ずつ
                 self.assertEqual(len(ends), 1)
                 # 進み具合の欄に計画の「工程 i/N 名前／描く・確かめる…」が順に出て、終わるまで帯は満ちない（目的は出さない）
-                heads = [re.match(r"工程 (\d+)/(\d+)　(.+?)／", st) for st, *_ in seen]
+                # 0.1.213 から見出しは 1 行「工程 i/N 名前　累計 m 工程」で、番号と名前の間は半角の空き
+                heads = [re.match(r"工程 (\d+)/(\d+) (.+?)／", st) for st, *_ in seen]
                 heads = [(int(m.group(1)), int(m.group(2)), m.group(3)) for m in heads if m]
                 self.assertEqual([x[2] for x in heads if x[2] == "目的"], [])
                 for name in phases.NAMES[3:]:
@@ -3082,7 +3083,10 @@ class BaseLineRestoreTest(unittest.TestCase):
         # 本物の絵では髪の塊・掌の粒・背景の破線が色の絵に焼き付いた（検証 46133315625）。
         # 色の絵の線（15px）が 1 本だけ残り、清書の線（5px、2px ずれ）と合わさった太さにならない
         self.assertEqual(runs, [(27, 15)], f"下塗りの結果に清書の線が重なっている: {runs}")
-        self.assertLess(line_img.getpixel((32, 48)), 100, "清書のレイヤーが残っていない")
+        # 清書のレイヤーは線の所に墨を持って残る。偽の模型は描き重ねで絵を変えないので、線画は下敷き（5px の帯の輪郭の
+        # 鉛筆の線。0.1.209 から中心線などの目安の線は下敷きに入れない）を写し、線は帯の両の縁（30 と 34 の近く）に乗る。
+        # 前は下敷きに入っていたアタリの中心線がたまたま帯の真ん中（32）に重なっていたので、真ん中の 1 画素で見ていた
+        self.assertLess(min(line_img.getpixel((x, 48)) for x in range(26, 39)), 100, "清書のレイヤーが残っていない")
 
 
 def blotchy_image(size):

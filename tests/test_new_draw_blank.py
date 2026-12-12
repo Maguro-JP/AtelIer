@@ -50,6 +50,20 @@ def has_prev(im: Image.Image) -> bool:
     return bool((np.abs(a - np.array(PREV)).sum(axis=2) < 12).any())
 
 
+def spy_tool_starts(w, befores):
+    """Pro は工程を道具で描く（0.1.196）。道具が工程を描き始めるときのキャンバスの見え方を befores に控える
+    （筆の見せ方の回の Player.show の出発点に当たる）。道具の速さだけを上げる（1 工程 20 秒ほど、0.1.250）"""
+    queue = w._tool_queue()
+    queue.rate = 50.0
+    start = queue.player.start
+
+    def spy(job, index, *a, **k):
+        befores.append(RP.flat(w).copy())
+        return start(job, index, *a, **k)
+    queue.player.start = spy
+    return queue
+
+
 class FailPainter(LW.GatePainter):
     """門で待ったあと、boom が立っていれば描けずに落ちる偽の模型"""
     boom = False
@@ -186,7 +200,6 @@ class ProModeTest(Base):
         from atelier.ai import phase_tools as pt
         from atelier.ai import phases
         from atelier.app.settings import PRECISE
-        from atelier.paint import brush_reveal as br
         w = self.w
         self.way(PRECISE)
         self.want = tuple(w.size_pick.currentData())
@@ -195,13 +208,7 @@ class ProModeTest(Base):
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
         patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
         befores = []
-        show = br.Player.show
-
-        def spy(player, before, after, keep=False, max_seconds=None, **kw):
-            # kw は工程の画材（tool）など。受け取らないと工程の絵の筆が TypeError で落ち、控えに残らなかった
-            befores.append(before.copy() if before is not None else None)
-            return show(player, before, after, keep, max_seconds, **kw)
-        patches.append(mock.patch.object(br.Player, "show", spy))
+        queue = spy_tool_starts(w, befores)
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -214,13 +221,11 @@ class ProModeTest(Base):
         self.assertIsNone(w.thread, "Pro モードの回が終わらない")
         wait_bg(self.qapp, w)
         self.assertEqual(self.failed, [])
-        self.assertTrue(befores, "筆で見せていない")
+        self.assertTrue(befores, "道具で描いていない")
         self.assertIsNotNone(befores[0])
         self.assertTrue(is_white(befores[0]), "Pro モードの筆の出発点が白紙でない（前の絵から描き込んでいる）")
         self.assertFalse(any(b is not None and has_prev(b) for b in befores), "筆の出発点に前の絵が入っている")
-        player = w._phase_player
-        player.timer.setInterval(1)
-        self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
+        self.wait(lambda: not queue.active(), "道具が描き終わらない", 300)
         self.assertFalse(has_prev(RP.flat(w)), "描き終えた絵に前の絵が残っている")
         self.assertIsNone(w.project_path)
 
@@ -375,14 +380,7 @@ class ProStopAndResumeTest(Base):
                    mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
         patches += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
         self.befores = []
-        show = br.Player.show
-        befores = self.befores
-
-        def spy(player, before, after, keep=False, max_seconds=None, **kw):
-            # kw は工程の画材（tool）など。受け取らないと工程の絵の筆が TypeError で落ち、控えに残らなかった
-            befores.append(before.copy() if before is not None else None)
-            return show(player, before, after, keep, max_seconds, **kw)
-        patches.append(mock.patch.object(br.Player, "show", spy))
+        self.queue = spy_tool_starts(w, self.befores)
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -423,7 +421,8 @@ class ProStopAndResumeTest(Base):
         self.wait(lambda: "ラフ画" in w._pro_live(), "ラフ画が工程のレイヤーに描かれていない")
         self.wait(self.atari_entered.is_set, "アタリの描画まで進んでいない", 120)
         self.assertNotIn("線画", w._pro_live(), "この試験の前提: まだ線画がキャンバスに出ていない")
-        w._phase_player.finish()
+        # Pro は工程を道具で描き、描き手は道具が描き終わるまで待つ（0.1.245）。アタリに入った時には、ラフ画は描き終えている
+        self.assertFalse(self.queue.active(), "この試験の前提: ラフ画を道具が描き終えていない")
         look = [(layer.name, layer.visible, round(layer.opacity, 3)) for layer in w.canvas.layers]
         w.stop()
         self.qapp.processEvents()
@@ -436,18 +435,22 @@ class ProStopAndResumeTest(Base):
         self.assertEqual(after, look, "止めたときに、見えていたレイヤーの表示か不透明度が変わった（レイヤーが増えた・隠れた）")
         self.assertIn("ラフ画", str(notes[-1]))
         self.assertNotIn("キャンバスは元のまま", str(notes[-1]))
+        # 道具で描く回は、元に戻すの 1 手が工程 1 つぶん（tests/test_pro_draw_with_tools.py の 1 工程 1 手）。止めた回も同じで、
+        # 道具が立てた工程のレイヤーの数だけ戻すと白紙に、もう 1 手（白紙にした手）で前の絵に戻る。止めたときに手を足さない
+        from atelier.paint import pro_layers as pro
+        drawn = [layer.name for layer in w.canvas.layers if layer.name in pro.KINDS]
         w.canvas.set_tool("pen")
         steps = []
         while len(w.canvas.undo_stack) > self.prev_undo and len(steps) < 10:
             w.shared["undo"].trigger()
             self.qapp.processEvents()
             steps.append([layer.name for layer in w.canvas.layers])
-            if len(steps) == 1:
-                self.assertTrue(is_white(RP.flat(w)), "元に戻すの 1 手目で、この回の描いた物が残っている（白紙に戻らない）")
-        self.assertEqual(len(steps), 2, f"止めたあと前の絵に戻るまでの元に戻すの手の数が 2 でない: {steps}")
-        self.assertFalse(any(n.startswith("止めた所までの絵") for n in steps[0]), f"元に戻すの 1 手目で隠したレイヤーが外れない: {steps[0]}")
-        self.assertNotIn("ラフ画", steps[0], f"元に戻すの 1 手目でラフ画のレイヤーが外れない: {steps[0]}")
-        self.assert_previous("止めたあと元に戻す 2 手")
+            if len(steps) == len(drawn):
+                self.assertTrue(is_white(RP.flat(w)), f"工程の手を戻しても、この回の描いた物が残っている（白紙に戻らない）: {steps}")
+        self.assertEqual(len(steps), len(drawn) + 1, f"止めたあと前の絵に戻るまでの元に戻すの手の数が、工程の数 + 1 でない: {drawn} {steps}")
+        self.assertFalse(any(n in pro.KINDS or n.startswith("止めた所までの絵") for n in steps[len(drawn) - 1]),
+                         f"工程の手を戻しても、この回のレイヤーが外れない: {steps}")
+        self.assert_previous("止めたあと元に戻す")
 
     def _pause_at(self, *, after_rough: bool):
         """土台またはアタリで時間切れにして、保存した回を返す。"""
@@ -475,11 +478,9 @@ class ProStopAndResumeTest(Base):
         self.assertIsNone(w.thread, "再開した回が終わらない")
         wait_bg(self.qapp, w)
         self.assertEqual(self.failed, [])
-        self.assertTrue(self.befores, "筆で見せていない")
+        self.assertTrue(self.befores, "道具で描いていない")
         self.assertFalse(any(b is not None and has_prev(b) for b in self.befores), "筆の出発点に前の絵が入っている")
-        player = w._phase_player
-        player.timer.setInterval(1)
-        self.wait(lambda: not player.active(), "筆の見せ方が終わらない", 300)
+        self.wait(lambda: not self.queue.active(), "道具が描き終わらない", 300)
         self.assertFalse(has_prev(RP.flat(w)), "描き終えた絵に前の絵が残っている")
 
     def test_resume_starts_the_brush_from_blank(self):
@@ -530,11 +531,17 @@ class ProStopAndResumeTest(Base):
         self._finish_resumed()
         kinds = set(pro.KINDS)
         self.assertTrue(kinds & {layer.name for layer in w.canvas.layers}, "この試験の前提: 描き終えた回に Pro のレイヤーが無い")
+        # 道具で描く回は、元に戻すの 1 手が工程 1 つぶん（tests/test_pro_draw_with_tools.py の 1 工程 1 手）。再開した回も、
+        # 道具が描いた工程の数と描き終わりの置き換えの 1 手を戻せば、Pro のレイヤーが全部外れる（止める前の工程の手も残っている）
         w.canvas.set_tool("pen")
-        w.shared["undo"].trigger()
-        self.qapp.processEvents()
+        most = len(self.queue.log) + 2
+        steps = 0
+        while steps < most and any(layer.name in kinds for layer in w.canvas.layers):
+            w.shared["undo"].trigger()
+            self.qapp.processEvents()
+            steps += 1
         left = [layer.name for layer in w.canvas.layers if layer.name in kinds]
-        self.assertEqual(left, [], f"再開した回で、元に戻す 1 回のあとも Pro のレイヤーが残った: {[l.name for l in w.canvas.layers]}")
+        self.assertEqual(left, [], f"再開した回で、元に戻すを {steps} 回しても Pro のレイヤーが残った: {[l.name for l in w.canvas.layers]}")
 
 
 if __name__ == "__main__":
