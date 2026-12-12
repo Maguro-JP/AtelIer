@@ -34,7 +34,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める。
                 # ラフ画・アタリ・線画から先の絵は、工程ごとのレイヤーに筆で描き込む（show_phase_work）
                 return
-            self.show_phase_work(img, img.info[PHASE_TAG])
+            from atelier.paint import pro_guard
+            # Pro の工程の絵を置く間は、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする。Plus は別の見せ方
+            with pro_guard.drawing(self.canvas if self._pro_tool_way() else None):
+                self.show_phase_work(img, img.info[PHASE_TAG])
             return
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
@@ -102,6 +105,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        from atelier.paint import pro_guard
+        pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
@@ -263,10 +268,29 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             finally:
                 release()
 
+        tag = img.info[PHASE_TAG]
+        if mandatory and self._pro_tool_way() and self._wants_tool_draw(tag):
+            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れ、道具が描き終えるまで描き手を待たせる
+            # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
+            # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
+            try:
+                self.show_phase_work(img, tag, require_install=True)
+            except Exception as e:  # noqa: BLE001
+                failed(f"{type(e).__name__}: {e}")
+                return
+
+            def wait_for_tool():
+                if owned() and self._tool_drawing():
+                    QTimer.singleShot(50, self, wait_for_tool)
+                    return
+                if not owned():
+                    drawn.stale = True
+                release()
+            wait_for_tool()
+            return
         try:
             if mandatory:
                 rollback, signature = self._before_mandatory_pro_install()
-                tag = img.info[PHASE_TAG]
                 self.show_phase_work(img, tag, require_install=True)
                 from atelier.paint import pro_layers as pro
                 installed_layer = self._pro_live().get(pro.kind_of(tag))
@@ -374,7 +398,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り"))):
+            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
                 self.tool_draw_phase(img, tag)
             return
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):

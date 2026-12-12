@@ -623,8 +623,10 @@ class ProModeTest(Base):
             wait_bg(self.qapp, w)
             self.assertEqual(self.failed, [])
             self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)   # 全部の工程が終わった
-            # 工程の絵（線画から先）は筆で見せる
-            self.assertIn(("ほか", False), seen.shows, "Pro モードの工程の絵を筆で見せていない")
+            # 工程の絵（線画から先）は手本としてだけ使い、道具で工程のレイヤーに描く（出来た絵を筆の形で写して見せない）
+            self.assertNotIn(("ほか", False), seen.shows, "Pro モードの工程の絵を、出来た絵を写す筆で見せた")
+            queue = getattr(w, "_pro_tool_queue", None)
+            self.assertTrue(queue is not None and any(r["strokes"] for r in queue.log), "Pro モードの工程を道具で描いていない")
             # Only an approved result can use the existing terminal replay.
             # A review snapshot is not a second painting instruction.
             player = w._phase_player
