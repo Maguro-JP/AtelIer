@@ -183,8 +183,10 @@ class PlusWindowTest(Flow):
             self.assertIsInstance(replay, ColorReplay)
             # 途中の絵はキャンバスに重ねない（覗く窓は外した）が、筆が通った所の色はキャンバスのレイヤーに
             # 塗られていく。前は筆の間ずっと下塗りの前の絵のままで、描き終わりに塗りが一度に出ていた。
-            # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い
-            previous = before
+            # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い。
+            # 下の線画を隠すのは筆を入れる前に 1 度だけ（隠さないと、ずれた線と 2 本に見える）。筆はその絵から始める
+            previous = rgb(self.w.canvas.flatten())
+            self.assertEqual(previous.tobytes(), replay.before.tobytes())
             changed = 0
             with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
                 while player.active():
