@@ -34,7 +34,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める。
                 # ラフ画・アタリ・線画から先の絵は、工程ごとのレイヤーに筆で描き込む（show_phase_work）
                 return
-            self.show_phase_work(img, img.info[PHASE_TAG])
+            from atelier.paint import pro_guard
+            # Pro の工程の絵を置く間は、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする。Plus は別の見せ方
+            with pro_guard.drawing(self.canvas if self._pro_tool_way() else None):
+                self.show_phase_work(img, img.info[PHASE_TAG])
             return
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
@@ -75,7 +78,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 pass
         self.recorder.add(img)
 
-    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
+    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
 
     def _player(self):
         """筆の見せ方（brush_reveal.Player）。窓に 1 つ。失敗したときは知らせを 1 行出す"""
@@ -102,6 +105,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        from atelier.paint import pro_guard
+        pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
@@ -263,10 +268,29 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             finally:
                 release()
 
+        tag = img.info[PHASE_TAG]
+        if mandatory and self._pro_tool_way() and self._wants_tool_draw(tag):
+            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れ、道具が描き終えるまで描き手を待たせる
+            # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
+            # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
+            try:
+                self.show_phase_work(img, tag, require_install=True)
+            except Exception as e:  # noqa: BLE001
+                failed(f"{type(e).__name__}: {e}")
+                return
+
+            def wait_for_tool():
+                if owned() and self._tool_drawing():
+                    QTimer.singleShot(50, self, wait_for_tool)
+                    return
+                if not owned():
+                    drawn.stale = True
+                release()
+            wait_for_tool()
+            return
         try:
             if mandatory:
                 rollback, signature = self._before_mandatory_pro_install()
-                tag = img.info[PHASE_TAG]
                 self.show_phase_work(img, tag, require_install=True)
                 from atelier.paint import pro_layers as pro
                 installed_layer = self._pro_live().get(pro.kind_of(tag))
@@ -278,7 +302,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
             else:
                 tag = img.info[PHASE_TAG]
-                if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り"):
+                if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
                     drawn.plus_receipt = {}
                     tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
                 self.show_phase_work(img, tag)
@@ -374,7 +398,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り"))):
+            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
                 self.tool_draw_phase(img, tag)
             return
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
@@ -406,7 +430,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
-        mandatory = require_install and direct and not plus and kind in ("線画", "清書", "塗り")
+        mandatory = require_install and direct and not plus and kind in ("線画", "清書") + pro.COLOR_KINDS
         prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
         if mandatory and not player.active():
@@ -421,7 +445,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live_pro_color = direct and not plus and (tag or {}).get("phase") == "下塗り"
         try:
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
-                          exact_color=live_pro_color or (plus and kind == "塗り"))
+                          exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS))
         except (OSError, ValueError) as e:
             if mandatory:
                 player.placing = False
@@ -435,12 +459,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             strokes = (tag or {}).get("strokes")
             layer = self._pro_live().get(kind)
             local_edit = direct and not plus and existing and (
-                kind in ("線画", "清書") or (kind == "塗り" and not strokes)
+                kind in ("線画", "清書") or (kind in pro.COLOR_KINDS and not strokes)
             )
             # 差分は現在の透明なレイヤー上にだけ反映。消す線には白を置かない。
             if local_edit:
                 replay = pro.LocalCorrectionReplay(lambda: layer.image, layer.image)
-            elif direct and strokes and kind == "塗り":
+            elif direct and strokes and kind in pro.COLOR_KINDS:
                 from atelier.paint.stroke_render import Replay
 
                 replay = Replay(strokes, img.size, canvas.flatten(), layer.opacity, transparent=True)
@@ -453,7 +477,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
-                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus)
+                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画")
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
@@ -470,7 +494,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     target = after.convert("RGB")
                     before = Image.blend(target, Image.new("RGB", target.size, "white"), .74)
                 replay = InkTraceReplay(before, after, strokes, img.size)
-            if kind == "塗り" and (tag or {}).get("plus_trace") and before is not None:
+            if kind in pro.COLOR_KINDS and (tag or {}).get("plus_trace") and before is not None:
                 from atelier.paint.plus_reveal import ColorReplay
                 replay = ColorReplay(before, after, repaired=bool((tag or {}).get("plus_local_repair")))
             drawing = {}
@@ -482,7 +506,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     prior = blank(*canvas.size_px())
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
-                if mandatory and local_edit and kind == "塗り" and not live_pro_color:
+                if mandatory and local_edit and kind in pro.COLOR_KINDS and not live_pro_color:
                     # LocalCorrectionReplay promises the exact target raster on
                     # its last frame; never apply this rule to native strokes.
                     self._mandatory_pro_ack.expected_local_paint = layer.image.copy()
@@ -537,7 +561,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
-                          exact_color=kind == "塗り")
+                          exact_color=kind in pro.COLOR_KINDS)
 
         player.placing = True
         existing = list(canvas.layers)
@@ -618,7 +642,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return (job is self._worker and self.thread is not None and canvas.document_epoch == epoch
                     and canvas.buffer is None and stamp() == expected)
 
-        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair"))) if kind == "塗り"
+        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair"))) if kind in pro.COLOR_KINDS
                   else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
         outer = self
         run_frame = replay.frame
@@ -922,7 +946,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         else:
             size, resized = canvas.size_px(), False
         picture = pro.fit(final, size)
-        if "塗り" not in live and not stopped:
+        if not pro.has_color(live) and not stopped:
             # 線で終わる頼み: 最後の絵は線の絵。一番上の線（清書があれば清書、無ければ線画）のレイヤーを最後の線にし、
             # その下の線のレイヤーは隠す（消さない）
             top = pro.top_line(live)
@@ -934,15 +958,17 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 canvas.layers.append(live[top])
             self._set_layer_image(live[top], pro.line_layer(picture))
             live[top].visible = True
-        paint = live.get("塗り")
+        # 影・明暗・ハイライトのレイヤーがあれば、最後の絵との違いは一番上の「仕上げ」に置く（塗りに戻すと上の影の分まで塗りに入る）
+        last = pro.final_kind(live)
+        paint = live.get(last)
         shown = paint.visible if paint is not None else True
         if paint is not None:
             paint.visible = False
         below = qimage_to_pil(canvas.flatten())
         content = pro.paint_layer(picture, below, exact=exact_color)
         if paint is None and content.getbbox() is not None and not stopped:
-            # 線だけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを「塗り」に置いて合わせる
-            paint = live["塗り"] = Layer("塗り", blank(*size))
+            # 今のレイヤーだけでは最後の絵と見え方が違う所（紙が白でない線の絵など）が残った。違う所だけを置いて合わせる
+            paint = live[last] = Layer(last, blank(*size))
             canvas.layers.append(paint)
         if paint is not None:
             self._set_layer_image(paint, content)

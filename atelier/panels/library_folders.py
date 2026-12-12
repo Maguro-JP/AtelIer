@@ -6,10 +6,28 @@ from pathlib import Path
 from threading import Event
 
 from PySide6.QtCore import QSize, QSortFilterProxyModel, QStringListModel, Qt, QTimer
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QListView, QPushButton, QVBoxLayout, QWidget)
 
 _SETTING = "library_linked_image_folders"
+
+
+def linked_folders(store) -> list[str]:
+    """登録したフォルダ。設定の窓の「保存」で足し外しする（欄には設定を並べない）"""
+    value = store.value(_SETTING, [])
+    if isinstance(value, str):
+        value = [value]
+    return [x for x in value if isinstance(x, str) and x] if isinstance(value, (list, tuple)) else []
+
+
+def save_linked(store, folders) -> None:
+    keep, seen = [], set()
+    for f in folders:
+        k = os.path.normcase(os.path.abspath(f))
+        if f and k not in seen:
+            seen.add(k)
+            keep.append(f)
+    store.setValue(_SETTING, keep)
 
 
 def scan_images(folder: Path, stop: Event) -> tuple[list[str], list[str]]:
@@ -52,14 +70,9 @@ class LibraryFolders(QWidget):
         line = QHBoxLayout()
         self.folders = QComboBox()
         line.addWidget(self.folders, 1)
-        add = QPushButton("フォルダを追加…")
-        add.clicked.connect(self.choose_folder)
-        line.addWidget(add)
-        self.unlink = QPushButton("一覧から外す")
-        self.unlink.setToolTip("フォルダの登録だけを外します。画像やフォルダは消しません")
-        self.unlink.clicked.connect(self.unlink_folder)
-        line.addWidget(self.unlink)
+        self.folders.setToolTip("見るフォルダ。フォルダの足し外しは、欄の見出しの歯車（設定の「保存」）で行います")
         refresh = QPushButton("更新")
+        refresh.setToolTip("フォルダの中の画像を読み直します")
         refresh.clicked.connect(self.scan)
         line.addWidget(refresh)
         lay.addLayout(line)
@@ -96,10 +109,7 @@ class LibraryFolders(QWidget):
         self.rebuild()
 
     def linked(self):
-        value = self.w.settings.store.value(_SETTING, [])
-        if isinstance(value, str):
-            value = [value]
-        return [x for x in value if isinstance(x, str) and x] if isinstance(value, (list, tuple)) else []
+        return linked_folders(self.w.settings.store)
 
     @staticmethod
     def key(path):
@@ -124,16 +134,10 @@ class LibraryFolders(QWidget):
                 self.folders.setCurrentIndex(selected)
         finally:
             self.folders.blockSignals(False)
-        self.unlink.setEnabled(bool(self.folders.currentData()) and self.folders.currentData() != output)
 
     def activate(self):
         self.rebuild()
         self.scan()
-
-    def choose_folder(self):
-        folder = QFileDialog.getExistingDirectory(self, "画像が入っているフォルダを選ぶ", self.folders.currentData() or "")
-        if folder:
-            self.link_folder(folder)
 
     def link_folder(self, folder):
         folder = os.path.abspath(folder)
@@ -148,16 +152,8 @@ class LibraryFolders(QWidget):
         self.rebuild(folder)
         self.scan()
 
-    def unlink_folder(self):
-        cur = self.folders.currentData()
-        if not cur or not self.unlink.isEnabled():
-            return
-        self.w.settings.store.setValue(_SETTING, [x for x in self.linked() if self.key(x) != self.key(cur)])
-        self.activate()
-
     def scan(self, *_):
         cur = self.folders.currentData()
-        self.unlink.setEnabled(bool(cur) and cur != self.w.settings.get("output_dir"))
         if self.stop_scan is not None:
             self.stop_scan.set()
         ticket = self.stop_scan = Event()
@@ -165,7 +161,7 @@ class LibraryFolders(QWidget):
         self.preview_changed()
         self.model.setStringList([])
         if not cur:
-            self.status.setText("画像が入っているフォルダを追加できます。")
+            self.status.setText("欄の見出しの歯車（設定の「保存」）で、画像が入っているフォルダを追加できます。")
             return
         root = Path(os.path.abspath(cur))
         self.status.setText("画像を探しています…")

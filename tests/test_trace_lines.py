@@ -61,7 +61,13 @@ def line_art(path, request, width):
 
 class LineArtTracesThePicture(unittest.TestCase):
     def check(self, path, request, width, strokes_at_least):
+        from atelier.paint import stroke_render
+
         ref, (img, strokes) = line_art(path, request, width)
+        # 線画の影（ペンの斜線、ink_shadow）は線画と同じ工程・同じレイヤーに描く決まり。影は参照の絵の線ではないので、
+        # なぞりの数は輪郭と形の線のストロークだけで測る（影まで入れると、狐の子の適合率が 0.749 になる）
+        strokes = [s for s in strokes if s.get("what") != "線で入れる影"]
+        img = stroke_render.render(strokes, img.size)
         got = trace_lines.agreement(img, ref)
         got.update(lm.pieces(img), doubled=lm.doubled(strokes, img.size))
         got["strokes"] = len(strokes)

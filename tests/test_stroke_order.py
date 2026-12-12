@@ -309,7 +309,11 @@ class PlusStrokeOrderTest(unittest.TestCase):
         m = motion(replay_frames(ColorReplay(Image.new("RGB", im.size, "white"), im)))
         self.assertEqual(m["reciprocations"], 0, m)
         self.assertLessEqual(m["dots"], 5, m)
-        self.assertLessEqual(m["jump_sum"], 9.0, m)
+        # 筆の太さを形の幅に合わせ、形の外へ 1 画素も出さないことにした（利用者の指示）。丸と丸の間や絵の端に残る細い背景を
+        # 細い筆で拾いに行くので、移る距離の合計は 19.5 前後になった（形からはみ出す太い筆では 7〜9.8）。
+        # 色を替えながら跳び回る崩れは、往復 0 と色の数だけの切り替え（test_plus_path_replay）で見る。ここは測った値の上に
+        # 少しの余裕を置き、細い所の拾い方が今より遠回りになったら落ちるようにする
+        self.assertLessEqual(m["jump_sum"], 21.0, m)
 
 
 if __name__ == "__main__":

@@ -64,9 +64,17 @@ class NoStepCapTest(TestCase):
     def test_failing_check_keeps_adding_steps_until_stop(self):
         """検品がずっと落ちる。工程の数・最終検品の描き直しの回数（前の 2 回）・進まなかった直しの数（3）・時間を
         超えて直しの工程が足され続け、止めのボタンでだけ止まる"""
-        always_bad = lambda im: {"readable": True, "gap": .90, "max_gap": .90}   # noqa: E731
+        calls = [0]
+
+        def still_bad_but_moving(_im):
+            # 崩れは残るが、測るたびに数字が少しずつ動く（進みは止まっていない）。数字が動かない回は
+            # 「進みが止まった」として終わる（test_unchanged_measure_ends_the_run）ので、ここでは動かす
+            calls[0] += 1
+            v = round(.90 - calls[0] * 1e-5, 5)
+            return {"readable": True, "gap": v, "max_gap": v}
+
         stop_after = phases.NO_PROGRESS + 3
-        got, err, said, rounds, clock = self.run_job(always_bad, stop_after=stop_after)
+        got, err, said, rounds, clock = self.run_job(still_bad_but_moving, stop_after=stop_after)
         self.assertIsNone(got, "検品を通っていない絵で描き終えた")
         self.assertEqual(type(err).__name__, "Stopped", err)   # 止めたのは利用者の「止める」だけ
         self.assertEqual(len(rounds), stop_after)
@@ -77,3 +85,14 @@ class NoStepCapTest(TestCase):
         self.assertGreater(needs[-1], needs[0], needs[-5:])
         self.assertGreater(clock.now, 24 * 3600, "時計が 1 日進んでも打ち切らない")
         self.assertFalse(any("未完成" in m or "途中の絵として保存" in m for m in said), [m for m in said if "未完成" in m])
+
+    def test_unchanged_measure_ends_the_run(self):
+        """直しを足しても測った数字が 1 つも変わらない（進みが止まった）なら、回数ではなくそこで描き終える。
+        前は清書で残った線の途切れ（0.278）が仕上げの直しで変わらないまま、仕上げの直しが足され続けて終わらなかった。
+        止めのボタンは、終わらなかったときに試験を止めるためだけに押す（押されたら落ちる）"""
+        stuck = lambda im: {"readable": True, "gap": .90, "max_gap": .90}   # noqa: E731
+        got, err, said, rounds, _clock = self.run_job(stuck, stop_after=phases.NO_PROGRESS + 20)
+        self.assertIsNone(err, f"進みが止まったのに直しが足され続けた（{len(rounds)} 回）")
+        self.assertFalse(got["complete"])   # 通っていない絵を「出来た」にはしない
+        self.assertTrue(any("進みが止まった" in m for m in said), said[-5:])
+        self.assertLessEqual(len(rounds), 2, rounds)

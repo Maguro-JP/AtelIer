@@ -1,4 +1,4 @@
-"""Pro モードの 1 枚を、人の描き方と同じレイヤー（紙・ラフ画・アタリ・線画・清書・塗り）に分けるための計算。
+"""Pro モードの 1 枚を、人の描き方と同じレイヤー（紙・ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ）に分けるための計算。
 
 窓（atelier/app/window/results_and_progress.py の show_phase_work）が、工程の絵を受け取るたびに使う。
 前は作業用のレイヤー 1 枚の中身を、白い紙ごとの不透明な工程の絵で差し替えていた。線画の前にレイヤーが白で塗られ、
@@ -8,6 +8,9 @@
 - 色を捨てるのはラフ画（鉛筆）だけ。アタリは色鉛筆の線なので色を残す
 - 工程ごとの画材（鉛筆・色鉛筆・細いペン・G ペン・筆）は、描く側が印の tool に入れて渡す。tool の無い前の版の印は種類から決める
 - 「塗り」は、下のレイヤーの見え方と違う所だけを持つ（同じ所は透明）。見えている絵は工程の絵と同じになる
+- 影・明暗・ハイライトは、塗りの上にそれぞれ別のレイヤーとして置き、その工程で変わった所だけを持つ。
+  塗りや仕上げに混ぜると、利用者が影だけを薄くする・消すことができない。描き終わりの絵との違い（仕上げ）は、
+  影の工程があれば一番上の「仕上げ」に置き、塗りへ戻さない（塗りへ戻すと、上の影のレイヤーの分まで塗りに入った）
 - 不透明度の値は私の推測。どれも普通のレイヤーなので、利用者はレイヤーの欄で変えられる
 """
 from __future__ import annotations
@@ -15,9 +18,13 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
+from atelier.ai import pro_design as _design  # noqa: E402  工程のレイヤーと画材は設計の表から読む（書き写さない）
+
 PAPER = "紙"
-KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")   # 下から上の順
+KINDS = tuple(p.layer for p in _design.PHASES)   # 下から上の順。工程ごとに別のレイヤー（色の工程も「塗り」1 つにまとめない）
 LINE_KINDS = KINDS[:4]
+COLOR_KINDS = KINDS[4:]   # 筆で塗るレイヤー。下の見え方と違う所だけを持つ
+SHADE_KINDS = ("影", "明暗", "ハイライト")   # 塗りのあとに、それぞれ別のレイヤーに描く工程
 PENCIL_KINDS = ("ラフ画",)   # 鉛筆の線のレイヤー（色を持たせない）。アタリは色鉛筆なので色を残す
 # 新しい種類のレイヤーを足すときに、下のレイヤーへ掛ける不透明度（私の推測の値）。
 # アタリを置くときにラフ画を下げ、線画を置くときにアタリを下げてラフ画をもう一段下げる。
@@ -31,7 +38,7 @@ PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色�
 PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
-TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
+TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
@@ -43,6 +50,17 @@ def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
     if kind == "塗り" and "清書" in live:
         got = got + ("線画",)
     return got
+
+
+def final_kind(live) -> str:
+    """描き終わりの絵と、今の見え方との違いを置くレイヤー。影・明暗・ハイライトのレイヤーがあれば一番上の「仕上げ」、
+    無ければ前のまま「塗り」。影のレイヤーの下の塗りに置くと、上のレイヤーの分まで塗りに入る"""
+    return "仕上げ" if any(k in live for k in SHADE_KINDS + ("仕上げ",)) else "塗り"
+
+
+def has_color(live) -> bool:
+    """色のレイヤー（塗りから仕上げまで）が 1 枚でもあるか。無ければ線で終わる頼み"""
+    return any(k in live for k in COLOR_KINDS)
 
 
 def retire_sketches(live) -> list:
@@ -77,7 +95,7 @@ def tool_of(tag: dict) -> str:
 
 
 def kind_of(tag: dict) -> str:
-    """工程の絵の印から、描くレイヤーの種類（ラフ画・アタリ・線画・清書・塗り）。印に layer が無い前の版の絵は工程の名前で決める"""
+    """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
     got = (tag or {}).get("layer")
     if got in KINDS:
         return got

@@ -108,7 +108,7 @@ class PlusReplayFailure(Flow):
         guide, calls, stages = self.configure()
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["線画","清書","塗り"])
+        self.assertEqual(stages,["線画","清書","塗り","影","明暗","ハイライト"])
         self.assertEqual(len(calls),1)
         path,=self.w.batch
         with Image.open(path) as saved:
@@ -118,7 +118,7 @@ class PlusReplayFailure(Flow):
         guide, calls, stages = self.configure(count=2)
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["線画","清書","塗り"]*2)
+        self.assertEqual(stages,["線画","清書","塗り","影","明暗","ハイライト"]*2)
         self.assertEqual(len(calls),2)
         self.assertEqual(len(set(self.w.batch)),2)
         for path in self.w.batch:

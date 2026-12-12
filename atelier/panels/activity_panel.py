@@ -59,6 +59,10 @@ class ActivityPanel(QWidget):
         self.editor.setToolTip("担当編集者が進めている工程と、検品で見つけたこと")
         self.editor_log: list[str] = []
         self.phase, self.phase_last, self.words_log = None, None, []   # 工程に分けて描くときの今の工程と、模型に渡した言葉
+        # Pro と Plus で描く回は、確かめ（検品）を裏で行い、詳細の行に出さない（atelier/ui/phase_display.py の quiet）。
+        # 窓が描き始めに立て、begin が下ろす
+        self.quiet = False
+        self.step_label = ""
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(10)
@@ -229,6 +233,7 @@ class ActivityPanel(QWidget):
         self.sheet = (1, 1)
         self.phase, self.phase_last, self.words_log = None, None, []
         self.phase_pct, self.phase_total, self.phase_steps = None, None, None
+        self.quiet, self.step_label = False, ""
         self.detail.setToolTip("")
         self.started = time.time()
         self.text, self.mode = text, mode
@@ -266,10 +271,22 @@ class ActivityPanel(QWidget):
             if c:
                 self.phase_total = int(c.group(3))
                 if self.phase:   # 直しで工程が足されたら N をすぐ増やす。飛ばされた工程で番号が N を超えたら i も直す
-                    self.phase = (int(c.group(1)), int(c.group(2)), self.phase[2])
+                    i, n = int(c.group(1)), int(c.group(2))
+                    self.phase = (i, n, self.phase[2])
                     self._phase_line()
+                    # 帯と外へ出す割合も今の i/N で出し直す。前は前の i/N の割合のままで、N が増えても帯が進んだ所に残った
                     seen = getattr(self, "phase_pct", None)
-                    self.changed.emit(f"{self.mode}: {self.state.text()}", min(seen[1], 99) if seen else -1)
+                    # 同じ工程の中なら、工程の中で進んだ分（描画の i/n）は保ったまま、新しい N で割り直す
+                    frac = 0.0
+                    if seen is not None and seen[0][0] == i:
+                        frac = min(max(seen[1] * seen[0][1] / 100 - (i - 1), 0.0), 1.0)
+                    pct = seen[1] if seen is not None and seen[0] == (i, n) else int(((i - 1) + frac) * 100 / max(n, 1))
+                    self.phase_pct = ((i, n), pct)
+                    self._busy(False)
+                    self.bar.setRange(0, 100)
+                    self.bar.setValue(min(pct, 99))
+                    self.phase_last = (i, n)
+                    self.changed.emit(f"{self.mode}: {self.state.text()}", min(pct, 99))
             return
         text = msg   # 詳細に出す文
         p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
@@ -283,9 +300,17 @@ class ActivityPanel(QWidget):
                 # 次の 1 枚を始めた。前の枚の工程（最後の「仕上げ」と 99%）を出したままにすると、次の枚の準備の間も
                 # 前の枚の最後の工程で止まって見えたので、工程の覚えを戻して頭から数え直す
                 self.phase, self.phase_last, self.phase_pct, self.phase_total = None, None, None, None
+                self.step_label = ""
                 self._mark(0)
                 self._busy(True)
             self.set_sheet(int(m.group(1)), int(m.group(2)))
+        if self.quiet:
+            # 確かめの文は出さず、直しが要ったときだけ短い 1 行にする。見出しの 1 行（工程 i/N 名前　累計 m 工程）は下で書き換える
+            if p:
+                self.step_label = p.group(3)
+            from atelier.ui.phase_display import quiet
+            shown_text = quiet(text, self.step_label, bool(p))
+            text = self.detail.text() if shown_text is None else shown_text
         if msg.startswith("担当編集者:"):
             self.editor_log.append(msg)
             self.editor.setText(msg)

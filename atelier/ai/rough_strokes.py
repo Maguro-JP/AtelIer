@@ -1,5 +1,8 @@
 """ラフ画を、鉛筆のストロークの並びとして作る。
 
+Pro のラフ画の工程が使うのは、下の outline_plan（描き終わりの絵の輪郭から少し荒い鉛筆の線を作る。2026-12-12）。
+次の段落からの plan（人形の部品と目安の線）は前の作りで、工程からは呼ばない（docs/knowledge/tech/rough-outline.md）。
+
 前のラフ画は、出来上がった絵（土台）の暗い所を全部線にした絵（phase_tools.rough_from）で、まつ毛やスカートのひだまで入った
 なぞり書きだった。その次の作りは、頭の丸・胸の卵形・手足の筒の「人形」で、アタリの骨組みを鉛筆でもう一度描いただけになり、
 土台に何が描いてあるか（どんな服の人物が、どんな所に立っているか）がラフ画から読めなかった。
@@ -647,4 +650,177 @@ def _mass_plan(base, frame, labels=None):
         res["pieces"] = piece_names
     return out, res
 
+
+
+
+# ラフ画を、描き終わりの絵（模型の絵）の輪郭から作る道（2026-12-12）。
+# 上の plan は、塊を台形・筒・弧に置き換えた「人形」になり、中心の線・動きの線のような目安の線も描いた。利用者から見ると
+# 絵の設計図として読めないごみの線で、体の点を読む・塊を読むのに数秒、20 本前後の線を窓で描き終えるのに 10〜30 秒かかった。
+# ここでは、模型の絵の色の境目（顔・体・服・手・持ち物の輪郭）を読み、長い順に、少し荒い鉛筆の線にする。
+# 目安の線は作らない（線の元は全部、絵の境目）。模型を呼ばないので、1 枚 0.5 秒前後で作れる。
+WORK_LONG = 320       # 境目を読む作業の大きさ（長い辺の画素）。小さいほど速く、細部（まつ毛・布の模様）を拾わない（私の推測）
+EDGE_SIGMA = 1.8      # 境目を読む前のぼかし（作業の大きさの画素）。細かい模様と髪の毛の 1 本ずつを拾わない（私の推測）
+EDGE_LOW, EDGE_HIGH = 0.8, 0.92  # 境目の強さの分位（Canny の閾値）。弱い境目（陰の濃淡）を線にしない（私の推測）
+LINE_LEAST = 0.035    # これより短い線（作業の大きさの長い辺の倍）は描かない（ごみの線）（私の推測）
+OUTLINE_MOST = 40     # ラフ画の線の本数の上限。長い線から取り、輪郭の長さの大半を描ければ残りは描かない（私の推測）
+LENGTH_SHARE = 0.95   # 輪郭の長さの合計のこの割合を描けたら、残りの短い線は描かない（私の推測）
+SIMPLIFY = 0.8        # 線の点を間引く大きさ（作業の大きさの画素）。荒い鉛筆の線にする（私の推測）
+WOBBLE = 0.0025       # 線のゆるい揺れ（絵の長い辺の倍）。なぞり書きに見えない程度の手の揺れ（私の推測）
+BG_DIFF = 14.0        # 背景の色（絵の縁の色）からこの差（Lab）より離れた所を主役とみる（私の推測）
+
+
+def _work_image(base):
+    from PIL import Image
+    w, h = base.size
+    k = min(1.0, WORK_LONG / max(w, h))
+    small = base.convert("RGB").resize((max(8, round(w * k)), max(8, round(h * k))), Image.BILINEAR) if k < 1 else base.convert("RGB")
+    return small, k
+
+
+def subject_mask(lab, edges):
+    """主役の形（作業の大きさの真偽）。縁の色（背景）から離れた色と境目を合わせて閉じ、穴を埋めた大きな塊。
+    色だけでは、背景に近い色の肌や白い服が主役から抜けた（胴の境目を捨てた）。読めなければ None"""
+    import numpy as np
+    from scipy import ndimage
+    rim = np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])
+    bg = np.median(rim, axis=0)
+    fg = (np.linalg.norm(lab - bg, axis=2) > BG_DIFF) | edges
+    fg = ndimage.binary_fill_holes(ndimage.binary_closing(fg, iterations=3))
+    lab_fg, n = ndimage.label(fg)
+    if not n:
+        return None
+    sizes = ndimage.sum(fg, lab_fg, range(1, n + 1))
+    big = np.zeros(n + 1, bool)
+    big[1:] = sizes >= 0.25 * sizes.max()
+    subject = big[lab_fg]
+    return subject if 0.03 <= subject.mean() <= 0.85 else None
+
+
+def outline_edges(base):
+    """模型の絵の色の境目（真偽の升目、作業の大きさ）と、作業の大きさへの倍率。主役が読めれば、主役の周りの境目だけを残す
+    （背景の模様・星・雪を線にしない）。主役の外形の輪を別に足すと、同じ所の境目と 2 重の線になった"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color, feature
+    small, k = _work_image(base)
+    lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
+    edges = np.zeros(lab.shape[:2], bool)
+    for c, wgt in ((0, 1.0), (1, 1.6), (2, 1.6)):   # 明るさと、色の差（明るさの差の小さい境目も拾う）
+        edges |= feature.canny(lab[..., c] * wgt, sigma=EDGE_SIGMA, low_threshold=EDGE_LOW, high_threshold=EDGE_HIGH,
+                               use_quantiles=True)
+    subject = subject_mask(lab, edges)
+    if subject is not None:
+        near = ndimage.binary_dilation(subject, iterations=2)
+        edges &= near
+    return edges, k
+
+
+_NB = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
+
+
+def trace_lines(edges):
+    """細くした境目を、つながった点の列（作業の大きさの (x, y)）にたどる。端の点から始め、曲がりの少ない向きへ進む"""
+    import numpy as np
+    from skimage.morphology import skeletonize
+    sk = skeletonize(np.asarray(edges, bool))
+    h, w = sk.shape
+    on = set(zip(*np.nonzero(sk)))
+    if not on:
+        return []
+
+    def nbrs(p):
+        y, x = p
+        return [(y + dy, x + dx) for dy, dx in _NB if (y + dy, x + dx) in on]
+    deg = {p: len(nbrs(p)) for p in on}
+    seen = set()
+    paths = []
+    starts = sorted(on, key=lambda p: (deg[p] != 1, p))
+    for s in starts:
+        if s in seen:
+            continue
+        path, cur, prev = [s], s, None
+        seen.add(s)
+        while True:
+            cand = [q for q in nbrs(cur) if q not in seen]
+            if not cand:
+                break
+            if prev is not None:
+                vy, vx = cur[0] - prev[0], cur[1] - prev[1]
+                cand.sort(key=lambda q: -((q[0] - cur[0]) * vy + (q[1] - cur[1]) * vx))
+            prev, cur = cur, cand[0]
+            seen.add(cur)
+            path.append(cur)
+        paths.append([(float(x), float(y)) for y, x in path])
+    return paths
+
+
+JOIN = 2.5   # 端どうしがこの距離（作業の大きさの画素）の内の線は 1 本につなぐ（枝分かれで切れた輪郭を 1 筆にする。私の推測）
+
+
+def join_lines(paths, gap=JOIN):
+    """端の近い線をつないで、1 本の長い線にする（向きは必要なら逆にする）。境目の枝分かれで輪郭が細かく切れ、
+    本数が増えた（1 本ごとに筆を上げて移る時間がかかる）"""
+    paths = [list(p) for p in paths if len(p) >= 2]
+    merged = True
+    while merged:
+        merged = False
+        paths.sort(key=len, reverse=True)
+        for i, a in enumerate(paths):
+            for j in range(i + 1, len(paths)):
+                b = paths[j]
+                pairs = ((a[-1], b[0], a + b), (a[-1], b[-1], a + b[::-1]), (a[0], b[-1], b + a), (a[0], b[0], b[::-1] + a))
+                for p, q, joined in pairs:
+                    if math.hypot(p[0] - q[0], p[1] - q[1]) <= gap:
+                        paths[i] = joined
+                        del paths[j]
+                        merged = True
+                        break
+                if merged:
+                    break
+            if merged:
+                break
+    return paths
+
+
+def outline_plan(base):
+    """模型の絵の輪郭から、ラフ画の鉛筆のストロークを長い順に返す。返すのは (ストローク, 内訳)。plan と同じ形"""
+    import numpy as np
+    from skimage.measure import approximate_polygon
+    w, h = base.size
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
+    edges, k = outline_edges(base)
+    long_side = max(edges.shape)
+    least = LINE_LEAST * long_side
+    lines = []
+    for p in join_lines(trace_lines(edges)):
+        if len(p) < 2:
+            continue
+        L = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
+        if L < least:
+            continue
+        lines.append((L, p))
+    lines.sort(key=lambda t: -t[0])
+    total = sum(L for L, _ in lines)
+    keep, got = [], 0.0
+    for L, p in lines:
+        if len(keep) >= OUTLINE_MOST or (got >= LENGTH_SHARE * total and keep):
+            break
+        keep.append(p)
+        got += L
+    rng = _rng(7)
+    amp = WOBBLE * max(w, h)
+    out = []
+    for i, p in enumerate(keep):
+        q = approximate_polygon(np.asarray(p), tolerance=SIMPLIFY)
+        pts = [(x / k, y / k) for x, y in q]
+        pts = rf.chaikin_open(pts, 2)
+        if amp > 0 and len(pts) >= 3:
+            ph = rng.uniform(0, 2 * math.pi)
+            n = len(pts)
+            pts = [(x + amp * math.sin(ph + 2.0 * math.pi * j / n), y + amp * math.cos(ph * 1.3 + 2.0 * math.pi * j / n))
+                   for j, (x, y) in enumerate(pts)]
+        out.append(sh.stroke(TOOL, COLOR, lw, pts, "輪郭", w, h, low=0.35, high=0.85))
+    info = {"source": "outline", "drawn": list(dict.fromkeys(s["what"] for s in out)), "unread": {}, "count": len(out),
+            "covered": round(got / total, 3) if total else 0.0}
+    return out, info
 

@@ -489,7 +489,7 @@ def _clean_legacy_ink(ink):
     return cleaned
 
 
-def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
+def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, shade=True):
     """Replay real pen paths on blank paper, labeled as generated-guide tracing."""
     from atelier.ai import scene_strokes
     from atelier.paint.stroke_render import render
@@ -518,6 +518,9 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 cleaned=clean_face_overdraw(paths,points)
         except Exception:
             pass  # No imaginary eyes drawn on an unconfirmed location.
+    # 線画の影は線画と一緒に描く（頼みが影を断ったとき＝shade が偽のときだけ描かない）
+    shadow=(_line_shadow(reference,old_ink if restored else render(scene_strokes.ink(reference,cleaned+details,"pen",major_count=min(12,len(cleaned))),reference.size))
+            if shade else [])
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
@@ -541,10 +544,23 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 else:
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
                     ops=[dict(op,tool=tool) for op in old_ops]
+            marks=[dict(op,tool=tool) for op in shadow]
+            if marks:
+                ink,ops=render(marks,reference.size,paper=ink),ops+marks
             yield ink,ops,layer,tool
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)))
+        ops=ops+[dict(op,tool=tool) for op in shadow]
         yield render(ops,reference.size),ops,layer,tool
+
+
+def _line_shadow(reference, ink):
+    """線画の影: 線画と一緒に描く、暗い面の斜線（ink_shadow）。描けない絵では空"""
+    from atelier.ai import ink_shadow, phase_tools
+    try:
+        return ink_shadow.plan_any(reference,ink,phase_tools.parts(reference))
+    except Exception:  # noqa: BLE001  影の線が引けなくても、線画そのものは描く
+        return []
 
 
 class PlusReplayIncomplete(RuntimeError):
@@ -579,10 +595,29 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         if os.environ.get("ATELIER_EXPERIMENT_PLUS_SEPARATE_INK")=="1":
             from atelier.ai.plus_style import layout_for
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
-        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
+        from atelier.ai.ink_shadow import declined
+        shade=not declined(text)
+        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene,shade=shade)
     rows=[]
-    def stage(name, image, *, uninspected=False, **facts):
+    from atelier.ai.phases import count_note
+    # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
+    # 待ち終えてから名前だけを知らせたので、再生の間ずっと前の段の名前が出ていた。N は、これから必ず来る段（下の always）と、
+    # ここまでに見せた段の数。なぞる下絵のレイヤーの数と、確かめの途中の段は前もって分からないので、来た時に N を足す
+    always=["生成した下敷き","下絵なぞり・塗り","指示と崩れの確認","仕上がりの確認"]
+    shown=[0]
+    def announce(name):
+        shown[0]+=1
+        if name in always:
+            always.remove(name)
+        n=shown[0]+len(always)
+        say(f"工程 {shown[0]}/{n}「{name}」")
+        say(count_note(shown[0],n,shown[0]))   # Plus は描き直さないので、累計は見せた段の数と同じ
+
+    def stage(name, image, *, uninspected=False, announced=False, **facts):
         nonlocal t_stage
+        hidden=facts.get("display_layer") in ("ラフ画", "アタリ")   # 窓に出さない下絵の段は、番号にも数えない
+        if not announced and not hidden:
+            announce(name)
         path=keep/f"{len(rows)+1:02d}-{name}.png"
         image.save(path)
         ops=facts.pop("drawing_strokes",[])
@@ -599,16 +634,15 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         rows.append(row)
         if on_stage:
             on_stage(image.copy(),dict(row,drawing_strokes=ops))
-        if facts.get("display_layer") not in ("ラフ画", "アタリ"):
-            say(name)
     stop()
     generation_prompt=(still_life_model_prompt(prompt)
                        if os.environ.get("ATELIER_EXPERIMENT_PLUS_STILL_MODEL_CUES")=="1" else prompt)
+    announce("生成した下敷き")   # 模型が描いている間も、今の段を出す（描き終わってから出すと、描いている間は前の知らせのまま）
     image=painter.paint(generation_prompt,seed,size=size)
     if image is None:
         raise RuntimeError("Plusモードの生成に失敗しました")
     out=image.convert("RGB")
-    stage("生成した下敷き",out,uninspected=True,**({"model_prompt":generation_prompt}
+    stage("生成した下敷き",out,uninspected=True,announced=True,**({"model_prompt":generation_prompt}
                                 if generation_prompt!=prompt else {}))
     stop()
     asked = inspection_prompt or prompt
@@ -720,8 +754,13 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         # Preview the generated pigment while inspection still runs. The
         # corrected image is a local delta over this result, not a new pass
         # beginning on the white canvas.
-        stage("下絵なぞり・塗り",source,source="generated_guide",preview_only=True,
-              display_layer="塗り",tool="brush",keep_ink=True)
+        # 塗りは陰影を抜いた固有色にし、影・明暗・ハイライトはそれぞれ別のレイヤーに筆で描く（塗りに混ぜない）。
+        # 4 枚目は生成の絵そのものなので、重ねた見え方は前と同じ
+        from atelier.ai import light_steps
+        steps=light_steps.split(source)
+        for layer in ("塗り","影","明暗","ハイライト"):
+            stage("下絵なぞり・"+layer,steps[layer],source="generated_guide",preview_only=True,
+                  display_layer=layer,tool="brush",keep_ink=True)
 
     initial=out
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
@@ -738,8 +777,9 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     from PIL import ImageChops
     repair=ImageChops.difference(initial,out).getbbox()
     if repair is not None:
+        # 直した所は一番上の「仕上げ」に置く（影・明暗・ハイライトのレイヤーの下の塗りへ戻さない）
         stage("修正後なぞり・補修",out,source="checked_edit",preview_only=True,
-              display_layer="塗り",tool="brush",keep_ink=True,repair_bounds=repair)
+              display_layer="仕上げ",tool="brush",keep_ink=True,repair_bounds=repair)
     defects = [d.note for d in review.defects]
     unknown = list(review.unknown)
     if not defects and not unknown:

@@ -1,10 +1,8 @@
 """アタリは図形を当てはめない（利用者の決まり 2026-12-09: 「ラフ画を図形で描こうとするの不快。勿論アタリも不快」）。
 ただし頭は、利用者の設計「頭の円と十字」に従って円（楕円）で描く（2026-12-12）。
 
-関節・手・足・主役・床について、式や比から作る図形（楕円・台形・矩形）ではなく、
-読み取った領域そのものの輪郭や、点の上に引く印・軸の線で描くことを確かめる。
-頭の枠・手足の枠は、領域そのものよりわざと大きく作ってある（当てはめなら枠の大きさの図形になり、
-領域の輪郭なら領域の大きさになるので、見分けられる）。
+関節・手・足・主役・床について、式や比から作る図形（楕円・台形・矩形）を描かず、関節は点の上に引く印で描くことを確かめる。
+アタリは測って計算した線だけを足す工程になり、手・足・主役の輪郭そのものも描かなくなった（2026-12-12）。
 """
 import math
 import unittest
@@ -52,7 +50,7 @@ def figure_frame():
             "knees": {"右": (91.0, 182.0), "左": (115.0, 182.0)}, "ankles": {"右": (91.0, 224.0), "左": (115.0, 224.0)},
             "hands": dict(HAND_BOX), "feet": dict(FOOT_BOX),
             "subject_box": (44.0, 10.0, 158.0, 244.0), "mask": _mask(), "feet_y": 240.0, "bottom": 240.0,
-            "elements": {}, "unread": []}
+            "elements": {}, "unread": [], "measured": {"右足の裏": "mask", "左足の裏": "mask"}}
 
 
 def bbox(pts):
@@ -108,11 +106,12 @@ class NoShapeFittingTest(unittest.TestCase):
         self.assertEqual(calls, [1])   # 骨組みのある回の頭の円。塊の目印の回は使わない
 
     def test_head_is_a_circle_in_the_measured_head_box(self):
-        """頭は、測った頭の枠（てっぺんから顎、髪の端から端）に収まる閉じた円（楕円）。顎の所で平らに切れない"""
+        """頭は、絵から測った頭の枠（measured_head）に収まる閉じた円（楕円）。顎の所で平らに切れない"""
         self.assertIn("頭の形", self.by_what)
         pts = self.by_what["頭の形"][0]["points"]
         self.assertLess(math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]), 3.0)   # 閉じた輪
-        x0, top, x1, chin = figure_frame()["head_box"]
+        x0, top, x1, chin = atari_strokes.measured_head(self.base, figure_frame())[0]
+        self.assertEqual(top, float(HEAD_POLY[0][1]))   # てっぺんは頭の形の上の端（体の点の見当の枠の 10 ではない）
         for g, w_ in zip(bbox(pts), (x0, top, x1, chin)):
             self.assertAlmostEqual(g, w_, delta=1.5)
         cx, cy, rx, ry = (x0 + x1) / 2, (top + chin) / 2, (x1 - x0) / 2, (chin - top) / 2
@@ -136,23 +135,15 @@ class NoShapeFittingTest(unittest.TestCase):
                     self.assertAlmostEqual((max(xs) + min(xs)) / 2, c[0], delta=1.0)
                     self.assertAlmostEqual((max(ys) + min(ys)) / 2, c[1], delta=1.0)
 
-    def test_hands_and_feet_are_region_contours(self):
-        """手は楕円、足は比から作る台形ではなく、それぞれ枠の中の領域そのものの輪郭。
-        当てはめなら輪の幅は枠の幅に一致する（台形は下辺が枠いっぱい、楕円は枠そのもの）"""
-        mask = _mask()
-        for what, box in (("右手", HAND_BOX["右"]), ("左手", HAND_BOX["左"]),
-                          ("右足", FOOT_BOX["右"]), ("左足", FOOT_BOX["左"])):
-            self.assertIn(what, self.by_what)
-            pts = self.by_what[what][0]["points"]
-            got = bbox(pts)
-            self.assertGreaterEqual(got[0], box[0] + 4, (what, got, box))   # 左右は枠より内側（領域の幅）
-            self.assertLessEqual(got[2], box[2] - 4, (what, got, box))
-            self.assertGreaterEqual(region_share(pts, mask, box), 0.85, what)
+    def test_hands_feet_and_guesses_are_not_drawn(self):
+        """手・足の輪郭、頭身の区切り、中心線、腕と脚の軸は描かない（測った線だけを足す。2026-12-12）"""
+        for what in ("右手", "左手", "右足", "左足", "頭身の区切り", "中心線", "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸"):
+            self.assertNotIn(what, self.by_what, what)
 
     def test_axis_lines_are_drawn(self):
-        """軸の線（アタリの本体）は今までどおり引かれている"""
-        for need in ("頭身の区切り", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線",
-                     "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸", "地面", "目の高さ"):
+        """頭の十字、肩と腰の線、地面（足の裏を測れた）は引かれている。白い紙に地平線は無いので目の高さは引かない"""
+        self.assertNotIn("目の高さ", self.by_what)
+        for need in ("十字・縦", "十字・横", "肩の線", "腰の線", "地面"):
             self.assertIn(need, self.by_what, need)
 
     def test_floor_box_is_not_drawn(self):
@@ -167,28 +158,24 @@ class NoShapeFittingTest(unittest.TestCase):
 
 
 class MassSubjectTest(unittest.TestCase):
-    def test_subject_is_its_own_contour_not_a_box(self):
-        """主役は矩形の箱ではなく、塊そのものの輪郭。L 字の塊で確かめる（箱なら縁の上にしか点が無く、
-        塊の輪郭なら内側の角を通る）"""
+    def test_subject_outline_is_not_drawn(self):
+        """体の点も部位分けも無い塊の目印では、主役の箱も主役の輪郭も描かない（測った人物の線が無いので、パースの線だけ）"""
         m = np.zeros((180, 160), bool)
-        m[20:160, 20:60] = True     # 縦の棒
-        m[120:160, 20:120] = True   # 下の横棒（内側の角は (60, 120)）
+        m[20:160, 20:60] = True
+        m[120:160, 20:120] = True
         base = Image.new("RGB", (160, 180), (255, 255, 255))
         frame = {"kind": "mass", "size": (160, 180), "subject": m, "subject_box": (20.0, 20.0, 120.0, 160.0),
                  "elements": {}, "unread": [], "feet_y": 158.0}
         strokes, info = atari_strokes.strokes(base, frame)
         whats = {s["what"] for s in strokes}
-        self.assertNotIn("主役の箱", whats)
-        self.assertIn("主役の形", whats)
-        pts = [s for s in strokes if s["what"] == "主役の形"][0]["points"]
-        near = min(math.hypot(x - 60, y - 120) for x, y, _p in pts)
-        self.assertLessEqual(near, 10.0)   # 内側の角を通る（矩形の箱なら一番近くても 40 画素先の縁になる）
-        self.assertGreaterEqual(on_boundary_share(pts, m), 0.85)
+        self.assertFalse(whats & {"主役の箱", "主役の形", "中心の印"}, whats)
+        self.assertLessEqual(whats, {"地面", "目の高さ", "消失点への線"})
+        self.assertIn("人物の骨組み", info["unread"])
 
 
 class PartsFigureTest(unittest.TestCase):
     def test_parts_head_and_feet_are_region_contours(self):
-        """部位分けの経路でも、足は台形にせず塊そのものの輪郭にする。頭は頭の塊の枠に収まる円"""
+        """部位分けの経路では、頭は頭の塊の枠に収まる円。足・脚の軸・中心線は描かない"""
         lab_img = Image.new("L", (W, Hh), 0)
         d = ImageDraw.Draw(lab_img)
         d.rectangle([86, 18, 116, 66], fill=2)      # 頭（髪）
@@ -215,11 +202,9 @@ class PartsFigureTest(unittest.TestCase):
         ys, xs = np.nonzero(head_mask)   # 頭の円は頭の塊の枠に収まる
         for g, w_ in zip(bbox(pts), (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)):
             self.assertAlmostEqual(g, float(w_), delta=1.5)
-        for what, poly in (("右足", FOOT_R), ("左足", FOOT_L)):
-            self.assertIn(what, by_what)
-            got, want = bbox(by_what[what][0]["points"]), poly_bbox(poly)
-            for g, w_ in zip(got, want):
-                self.assertAlmostEqual(g, w_, delta=3.5, msg=(what, got, want))
+        for what in ("右足", "左足", "右脚の軸", "左脚の軸", "中心線"):
+            self.assertNotIn(what, by_what)
+        self.assertIn("肩の線", by_what)
 
 
 if __name__ == "__main__":
