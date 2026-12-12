@@ -310,8 +310,10 @@ jobs:
   # Release は、Windows で入れる・起動・取得・描く・保存して開き直す・アンインストールが通った Setup.exe だけを出す。
   # 前は組んだだけで Release に置いていて、Windows で動かない版（v0.1.0）を出した
   release:
+    # 直したら即 Release する（利用者の指示）。配る物が入って動くこと（windows、windows-gui、apk）を条件にし、
+    # regression の落ちでは止めない。regression の結果は run の画面に残る
     needs: [regression, windows, windows-gui, apk]
-    if: github.ref == 'refs/heads/main'
+    if: always() && github.ref == 'refs/heads/main' && needs.windows.result == 'success' && needs.windows-gui.result == 'success' && needs.apk.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
