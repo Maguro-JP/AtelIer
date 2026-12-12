@@ -72,7 +72,8 @@ class NoStepCapTest(TestCase):
         self.assertEqual(len(rounds), stop_after)
         # 要る工程の数は、直しの工程を足すたびに増え続ける（「工程 i/N」の N）
         needs = [int(m.split("/", 1)[1].split("「", 1)[0]) for m in said if m.startswith("工程 ")]
-        self.assertGreater(max(needs), needs[0] * 2, needs[:5])
+        # 描き終えたあとの直しは仕上げから足す。前の工程（ラフ画など）の絵に戻して塗った絵を消さない
+        self.assertTrue(all("「仕上げ」から" in m for m in rounds), rounds[:3])
         self.assertGreater(needs[-1], needs[0], needs[-5:])
         self.assertGreater(clock.now, 24 * 3600, "時計が 1 日進んでも打ち切らない")
         self.assertFalse(any("未完成" in m or "途中の絵として保存" in m for m in said), [m for m in said if "未完成" in m])
