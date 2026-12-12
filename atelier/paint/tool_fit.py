@@ -106,7 +106,9 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         ok = size_i * k >= 0.5
         band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
         band[~ok] = -99
-        band = merge_short_runs(band, pts)
+        # 塗りは、筆の幅より短い区間も隣の細い方にそろえる。4 画素で切ると、縁で太さを替えるたびに筆の幅より短い
+        # かけらの筆が生まれ、下塗りを点で打っているように見えた（細い方へそろえるので、はみ出しは増えない）
+        band = merge_short_runs(band, pts, max(SHORT_RUN_PX, op.size) if op.kind == "fill" else SHORT_RUN_PX)
         start = 0
         for i in range(1, len(pts) + 1):
             if i < len(pts) and band[i] == band[start]:
@@ -121,8 +123,8 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
 SHORT_RUN_PX = 4.0   # 太さを替えて切った区間がこれより短ければ、隣の細い方の区間に入れる（1 本の線を短いかけらに切らない）
 
 
-def merge_short_runs(band: np.ndarray, pts: np.ndarray) -> np.ndarray:
-    """太さの段（band）の続く区間のうち、道のりが SHORT_RUN_PX より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
+def merge_short_runs(band: np.ndarray, pts: np.ndarray, short: float = SHORT_RUN_PX) -> np.ndarray:
+    """太さの段（band）の続く区間のうち、道のりが short（既定は SHORT_RUN_PX）より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
     筆を上げる所（-99）は変えない（そこは一番細い太さでも届く所）。細い方へそろえるので、はみ出しは増えない"""
     band = band.copy()
     if len(band) < 3:
@@ -136,7 +138,7 @@ def merge_short_runs(band: np.ndarray, pts: np.ndarray) -> np.ndarray:
         for i, (a, b) in enumerate(zip(starts, ends)):
             if band[a] == -99 or len(starts) == 1:
                 continue
-            if seg[b - 1] - seg[a] >= SHORT_RUN_PX:
+            if seg[b - 1] - seg[a] >= short:
                 continue
             nb = [band[starts[i - 1]]] if i > 0 else []
             nb += [band[starts[i + 1]]] if i + 1 < len(starts) else []

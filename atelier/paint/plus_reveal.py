@@ -207,6 +207,8 @@ class ColorReplay:
         self.color = None    # いま塗っている色（芯の色）。筆が画素を置いたコマで変わる
         self.stage = None    # いまの筆の役目（edge: 形の縁をなぞる、fill: 中を埋める、gap: 細い筆で隙間を埋める）
         self._tip = None     # 見えている筆先の位置（上げているときは None）
+        self._glide = None   # 画素を置かずに運んでいる筆の、まだ見せていない位置
+        self.last_capsule = None   # 最後に画素を置いた筆の区切り (始め, 終わり, 半径)
         # 色のまとめ（_groups）は大きな絵で十数秒かかる（1024×499 の絵で 69 色、13.6 秒）。画面の糸で計算すると、その間
         # 窓が止まったので、裏の糸で計算し、終わるまでは筆を上げたまま待つ
         self._grouped = {}
@@ -279,20 +281,28 @@ class ColorReplay:
             return False
         self._now[y0:y1, x0:x1][put] = self._goal[y0:y1, x0:x1][put]
         self._left[y0:y1, x0:x1][put] = False
+        self.last_capsule = (start, end, radius)
         return True
 
     def _stroke(self, start, end, radius, allow, origin, color, stage):
-        """筆の 1 区切り。何も置かない区切りは、キャンバスも見えている筆先も変えない。見えている筆先から遠い所へ移るときは、
-        先に筆を上げる（筆先が飛んで、離れた 2 か所が続けて現れないように）"""
+        """筆の 1 区切り。見えている筆先から遠い所へ移るときは、先に筆を上げる（筆先が飛んで、離れた 2 か所が続けて
+        現れないように）。同じ色の形の上は、もう塗った所や形のすき間を通るときも筆を上げずに運ぶ（置く画素が無い区切りで
+        筆を上げると、1 本の筆が点のような短い筆に切れた）。画素を置かない運びは、筆の半径ほど進むごとに 1 コマだけ見せる"""
         if self._tip is not None and math.dist(self._tip, end) > 2 * self.radius:
-            self._tip = None
+            self._tip = self._glide = None
             yield None
         if self._dab(start, end, radius, allow, origin):
-            self._tip = end
+            self._tip, self._glide = end, None
             self.color, self.stage = color, stage
             yield (*end, radius)
+        elif self._tip is not None and self.color == color:
+            self._glide = end
+            if math.dist(self._tip, end) >= self.radius:
+                self._tip, self._glide = end, None
+                self.stage = stage
+                yield (*end, radius)
 
-    def _shape_path(self, region, origin, rr, at):
+    def _shape_path(self, region, origin, rr, at, real=None):
         """形（region。origin は左上の位置）を塗る筆の通り道。形を筆の幅ほどの升に分け、外の升の輪（縁）から内の輪へ、
         輪の中は今の位置から近い升へたどる。縁の輪は形の縁の画素を、内の輪は升の真ん中に近い画素を通る。
         返すのは [(輪の番号, [(x, y), ...]), ...]（輪の番号 0 が縁）"""
@@ -301,7 +311,10 @@ class ColorReplay:
         oy, ox = origin
         pitch = max(1, int(round(rr * 1.2)))
         # erode は絵の外を形の続きとみるので、外に 1 升の空きを足してから細らせる（形が枠に触れていても縁を取る）
-        rim = region & ~erode(np.pad(region, 1), 1)[1:-1, 1:-1]
+        # 升の並び（輪と道のつながり）は、近いかけらをまとめた塊（region）で作り、筆の通る点は本当の画素（real）から選ぶ。
+        # 太らせた塊の縁をなぞると、筆が形の外を回り、形の縁に届かなかった
+        real = region if real is None else real & region
+        rim = real & ~erode(np.pad(real, 1), 1)[1:-1, 1:-1]
         ys, xs = np.nonzero(region)
         by, bx = ys // pitch, xs // pitch
         gh, gw = int(by.max()) + 1, int(bx.max()) + 1
@@ -314,11 +327,15 @@ class ColorReplay:
             if not inner.any():
                 break
             depth += inner[1:-1, 1:-1]
-        ring_of = depth[by, bx]
         on_rim = rim[ys, xs]
+        # 形の縁の画素を持つ升は、升の並びの上で内側にあっても縁の輪にする（斜めの縁では、縁の画素の升が升の並びの
+        # 内側に入り、縁の一部がなぞられずに残った）
+        has_rim = np.zeros((gh, gw), bool)
+        has_rim[by[on_rim], bx[on_rim]] = True
+        ring_of = np.where(has_rim[by, bx], 0, np.maximum(1, depth[by, bx]))
         # 縁の輪の升では縁の画素を、ほかの升では升の真ん中に近い画素を、その升の通り道の点にする
         far = (ys - (by * pitch + pitch / 2.0)) ** 2 + (xs - (bx * pitch + pitch / 2.0)) ** 2
-        far = far + np.where((ring_of == 0) & ~on_rim, 1e9, 0.0)
+        far = far + np.where(real[ys, xs], 0.0, 1e9) + np.where((ring_of == 0) & ~on_rim, 1e8, 0.0)
         cell = by * gw + bx
         pick = np.lexsort((far, cell))
         _, first = np.unique(cell[pick], return_index=True)
@@ -331,17 +348,22 @@ class ColorReplay:
             at = out[-1][1][-1]
         return out
 
-    def _paint_shape(self, region, allow, origin, rr, color, gap):
+    def _paint_shape(self, region, allow, origin, rr, color, gap, real=None):
         stride = max(1.0, rr * .4)
         at = self._tip
-        for ring, points in self._shape_path(region, origin, rr, at):
+        for ring, points in self._shape_path(region, origin, rr, at, real):
             stage = "gap" if gap else ("edge" if ring == 0 else "fill")
+            if ring == 0 and len(points) > 2 and math.dist(points[-1], points[0]) <= 4 * max(1, rr):
+                # 縁は一周して始めの所まで戻る（戻らないと、始めと終わりの間の縁だけがなぞられずに残った）
+                points = points + [points[0]]
             runs = [[points[0]]]
             for p in points[1:]:
                 if math.dist(runs[-1][-1], p) > 2 * rr + 1:
                     runs.append([])
                 runs[-1].append(p)
             for run in runs:
+                if len(run) == 1 and rr >= 2:
+                    run = _stroke_across(run[0], region, origin, rr)
                 last = run[0]
                 for n, p in enumerate(run):
                     ease = min(.5, min(n + 1, len(run) - n) / 6)
@@ -384,18 +406,37 @@ class ColorReplay:
                 todo = mine & self._left[y0:y1, x0:x1]
                 if not todo.any():
                     break
-                shapes = self._shapes(todo, max(0, rr // 4))
+                shapes = self._shapes(todo, rr)
                 while shapes:
                     here = self._tip
                     j = 0 if here is None else min(range(len(shapes)), key=lambda i: math.dist(
                         here, (shapes[i][1][0] + x0, shapes[i][1][1] + y0)))
                     region, _ = shapes.pop(j)
-                    yield from self._paint_shape(region, mine, (y0, x0), rr, color, gap)
+                    yield from self._paint_shape(region, mine, (y0, x0), rr, color, gap, todo)
                 # 筆の幅で届かなかった隙間は、同じ色のうちに細い筆で埋める（次の色へ移る前に、この色を塗り終える）
                 rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
         if self._tip is not None:
-            self._tip = None
+            self._tip = self._glide = None
             yield None
+
+
+def _stroke_across(point, region, origin, rr):
+    """離れた 1 点だけの筆を、その所の形の長い向きに沿った、筆の幅の 2 倍ほどの 1 本にする（形の中の、ほかの筆から
+    離れた小さな袋（脚の間など）に筆を 1 回だけ置くと、点を打つように見えた。置く画素は形の中だけなので、はみ出さない）"""
+    import numpy as np
+    oy, ox = origin
+    x, y = point[0] - ox, point[1] - oy
+    win = region[max(0, y - 2 * rr):y + 2 * rr + 1, max(0, x - 2 * rr):x + 2 * rr + 1]
+    yy, xx = np.nonzero(win)
+    if len(xx) < 3:
+        return [point]
+    pts = np.stack([xx, yy], 1).astype(float)
+    d = pts - pts.mean(0)
+    axis = np.linalg.eigh(d.T @ d)[1][:, 1]
+    reach = 2.0 * rr
+    a = (round(point[0] - axis[0] * reach), round(point[1] - axis[1] * reach))
+    b = (round(point[0] + axis[0] * reach), round(point[1] + axis[1] * reach))
+    return [a, tuple(point), b]
 
 
 def _walk_nearest(xs, ys, start):

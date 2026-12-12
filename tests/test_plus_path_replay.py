@@ -358,8 +358,8 @@ class PlusOneColorPaintTest(unittest.TestCase):
         self.assertEqual(stages[0], "edge")
         self.assertNotIn("edge", stages[1:])
         self.assertIn("fill", stages)
-        # 縁の筆は形の縁の画素を通り、中の筆は縁から筆の半分より内側を通る
-        self.assertEqual(max(edge_depth), 1)
+        # 縁の筆は形の縁の画素の近く（縁の点どうしを結ぶ弦の分だけ内側）を通り、中の筆は縁から筆の半分より内側を通る
+        self.assertLessEqual(max(edge_depth), 3)
         self.assertGreater(np.median(fill_depth), replay.radius / 2)
         # 縁の筆は形を一周する（縁の画素のどれも、縁の筆先のどれかから筆の幅の中にある）
         ys, xs = np.nonzero(depth == 1)

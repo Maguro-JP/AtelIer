@@ -123,6 +123,8 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 cur = op.points[-1]
         if not mine:
             continue
+        if kind != "erase":
+            mine = _join_near(mine)
         own = gmap == g
         # 境目は、あとで塗る（暗い）色の所へ BLEED 画素まで掛けてよい。自分の色の所だけにすると、どちらの色の穂先も
         # 境目の画素に届かず、色と色の間に紙の白い筋が残った。掛けた所はあとの色が上から塗る（人の塗り重ねと同じ）。
@@ -144,6 +146,24 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
         if mine:
             cur = mine[-1].points[-1]
     return ops
+
+
+def _join_near(ops: list) -> list:
+    """同じ色の続くストロークで、前の終わりと次の始めが筆の幅より近いものは、筆を上げずに 1 本につなぐ。
+    つながずに 1 本ずつ上げると、小さな塊や帯のかけらごとに短い点のような筆になり、下塗りを点で打っているように見えた。
+    つないだ所の太さは太い方にそろえ、はみ出す所はあとの fit_ops が細くする"""
+    out = []
+    for op in ops:
+        prev = out[-1] if out else None
+        if (prev is not None and prev.kind == op.kind and prev.tool == op.tool and prev.color == op.color
+                and float(np.hypot(*(prev.points[-1] - op.points[0]))) <= max(prev.size, op.size)):
+            prev.points = np.vstack([prev.points, op.points])
+            prev.pressures = np.concatenate([prev.pressures, op.pressures])
+            prev.size = max(prev.size, op.size)
+            prev.__post_init__()
+            continue
+        out.append(op)
+    return out
 
 
 def _room(allowed: np.ndarray, ops: list, hi: float) -> np.ndarray:
