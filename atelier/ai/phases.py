@@ -1537,7 +1537,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base_img = (st.get("base") or {}).get("image")
         if base_img is not None:
             try:
-                _drawn, ginfo = ag.derived_atari(base_img)
+                ginfo = ag.atari_info(base_img)   # 内訳だけ（部位の輪郭の色分けの絵はレイヤーに出さないので描かない）
             except Exception:   # noqa: BLE001  部位分けが取れなくても、アタリの工程は土台とラフで続ける
                 ginfo = None
             frame = stroke_frame(base_img)
@@ -1565,14 +1565,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
         st["atari_mended"] = retry and st.get("atari_mended", False)
         if tool_atari:
+            # アタリは測って計算した線だけを足すので、測れる物が無い絵（人物でなく、足元も地平線も消失点も測れない）では線が無い。
+            # 当て推量の線で埋めず、止めもせず、ラフ画のまま次へ進む（前は主役の輪郭を必ず引いていたので、ここで止めていた）
             if guides is None or guides.convert("L").getextrema()[0] == 255:
-                raise RuntimeError("ラフ画から色鉛筆で引けるアタリが読み取れませんでした")
+                say("アタリに足せる、測って計算した線がありません。ラフ画のまま進みます")
             # 線画の下敷きへ渡すのは形の線だけ（中心線・軸・印・パースの線はアタリのレイヤーの中だけに置く）
             from atelier.ai import stroke_shapes
-            shape_lines = stroke_shapes.shape_only(atari_list)
+            shape_lines = stroke_shapes.shape_only(atari_list) if guides is not None else []
             shape_guides = pencil_picture(shape_lines, base_img.size) if shape_lines else None
             if shape_guides is not None and shape_guides.size != img.size:
                 shape_guides = shape_guides.resize(img.size)
+            if shape_guides is None and base_img is not None:
+                # 形の線が無い回（アタリが頭の丸を引けなかった回）も、下描きはラフから作り直した新しい絵にする。ラフの絵そのものを
+                # 下描きにすると、直しの回のアタリが前と同じ絵の検品の結果を使い回し、同じ崩れで直しの工程を足し続けた
+                from PIL import Image as _Image
+                shape_guides = _Image.new("L", img.size, 255)
             img = ag.corroborated_draft(img, shape_guides, base_img) if shape_guides is not None else img
         else:
             if guides is None:
