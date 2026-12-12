@@ -1,7 +1,8 @@
 """色の手本（塗りの工程の絵）を、1 色ずつの塗りのストローク（tool_ops.Op）に分ける。
 
 - 手本と下の見え方（below）の差の画素を、色の近い画素ごとに 1 色にまとめる（stroke_marks.split の面の跡。差 24 以内を 1 色）
-- 色は明るい色から暗い色の順に塗る（水彩で明るい色から重ねる描き方。暗い色の縁が明るい色のはみ出しを覆う）。
+- 色は広い面（画素の多い色）の下地から、細かい所（画素の少ない色）の順に塗る（人の塗り方。前は明るい色から暗い色の順で、
+  小さな明るい所が広い下地より先に塗られた）。境目のはみ出しは、あとで塗る色が上から覆う（下の allowed）。
   1 色の所を全部塗り終えてから、道具を上げて次の色に替える（1 本のストロークが置く色は 1 つ）
 - 1 色の中は、つながった塊ごとに、今の位置から近い順。広い塊は長い向きに往復する帯（stroke_paths.sweep）、
   筆の幅に収まる細い塊は真ん中をなぞる 1 本（stroke_paths.trace）、1 升の塊は点を置く 1 手
@@ -70,8 +71,9 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
         kind = marks.kinds[pc.key]
         c = marks.colors[pc.key]
         by_color.setdefault((kind, c), []).append(pc)
-    # 消す所が先（消してから描く）、次に明るい色から暗い色へ
-    order = sorted(by_color, key=lambda kc: (kc[0] != "erase", -float(lum(np.array(kc[1], np.float32)))))
+    # 消す所が先（消してから描く）、次に広い面の色から細かい所の色へ（画素の数が同じなら明るい色から）
+    area = {kc: sum(len(pc.pix) for pc in by_color[kc]) for kc in by_color}
+    order = sorted(by_color, key=lambda kc: (kc[0] != "erase", -area[kc], -float(lum(np.array(kc[1], np.float32)))))
     # 画素ごとに、塗る順の何番目の色か（-1 は塗らない所）。その色を塗るときに穂先を掛けてよいのは、その色の所と境目だけ
     # （下の allowed）。あとで塗る暗い色の所まで広く掛けてよいことにすると、背景の色の太い往復で人物の脚や服まで塗りつぶし、あとから上を
     # 塗り直す動きになった
@@ -121,6 +123,8 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 cur = op.points[-1]
         if not mine:
             continue
+        if kind != "erase":
+            mine = _join_near(mine)
         own = gmap == g
         # 境目は、あとで塗る（暗い）色の所へ BLEED 画素まで掛けてよい。自分の色の所だけにすると、どちらの色の穂先も
         # 境目の画素に届かず、色と色の間に紙の白い筋が残った。掛けた所はあとの色が上から塗る（人の塗り重ねと同じ）。
@@ -142,6 +146,24 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
         if mine:
             cur = mine[-1].points[-1]
     return ops
+
+
+def _join_near(ops: list) -> list:
+    """同じ色の続くストロークで、前の終わりと次の始めが筆の幅より近いものは、筆を上げずに 1 本につなぐ。
+    つながずに 1 本ずつ上げると、小さな塊や帯のかけらごとに短い点のような筆になり、下塗りを点で打っているように見えた。
+    つないだ所の太さは太い方にそろえ、はみ出す所はあとの fit_ops が細くする"""
+    out = []
+    for op in ops:
+        prev = out[-1] if out else None
+        if (prev is not None and prev.kind == op.kind and prev.tool == op.tool and prev.color == op.color
+                and float(np.hypot(*(prev.points[-1] - op.points[0]))) <= max(prev.size, op.size)):
+            prev.points = np.vstack([prev.points, op.points])
+            prev.pressures = np.concatenate([prev.pressures, op.pressures])
+            prev.size = max(prev.size, op.size)
+            prev.__post_init__()
+            continue
+        out.append(op)
+    return out
 
 
 def _room(allowed: np.ndarray, ops: list, hi: float) -> np.ndarray:

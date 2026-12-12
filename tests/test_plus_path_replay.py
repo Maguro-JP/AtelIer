@@ -111,15 +111,18 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assert_local_frames(before,after,replay,30)
         self.assertTrue(replay.assert_traced)
 
-    def test_color_follows_the_subject_before_the_background(self):
+    def test_color_starts_with_the_broad_ground_before_the_subject(self):
+        """塗りは広い面の下地から細かい所へ。広い灰色を塗り終えるまで、小さい赤い丸の色は 1 画素も出ない"""
         before=Image.new("RGB",(240,180),"white")
         final=Image.new("RGB",(240,180),"#d4d4d4")
         ImageDraw.Draw(final).ellipse((85,55,165,135),fill="#ac1d37")
         replay=ColorReplay(before,final)
         frame,tip=replay.frame()
-        self.assertTrue(85<tip[0]<165 and 55<tip[1]<135)
-        self.assertEqual(qimage_to_pil(frame).getpixel((1,1)),(255,255,255))
-        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+2)
+        self.assertEqual(replay.color[:3], (212,212,212))
+        self.assertEqual(qimage_to_pil(frame).getpixel((125,95)),(255,255,255))
+        # 筆は置いた画素を数歩まとめて 1 コマにする（縁を 1 画素ずつなぞる筆で、画素ごとに 1 コマにしない）。まとめる道のりは
+        # 筆の半径の 0.4 倍まで。前の許し（半径 + 半径の半分 + 2）は、太い筆を 1 歩ずつ見せる作りの数字だった
+        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+3)
 
     def test_accepted_local_repair_does_not_reveal_other_parts_again(self):
         base=Image.new("RGB",(240,180),"#d0d4d9")
@@ -216,20 +219,23 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertGreater(lifts, 0)
         self.assertEqual(last, accepted.tobytes())
 
-    def test_paint_pressure_uses_a_narrower_tip_at_the_ends(self):
+    def test_brush_width_follows_the_width_of_the_shape(self):
+        """前は入りと抜きで筆を細くする（筆圧）ことを確かめていた。筆の太さは形の幅に合わせる作りに変えたので（細い所は
+        細い筆、広い所は上限の太さまで。入り抜きで細くすると縁に細かい塗り残しが出た）、細い所と広い所で太さが変わることを見る"""
         before=Image.new("RGB",(240,160),"white")
-        final=Image.new("RGB",before.size,"#66438c")
+        final=before.copy()
+        draw=ImageDraw.Draw(final)
+        draw.rectangle((20,20,120,140),fill="#66438c")    # 広い所
+        draw.rectangle((120,76,220,81),fill="#66438c")    # 幅 6 画素の細い所
         replay=ColorReplay(before,final)
         r=replay.radius
-        self.assertLess(replay.pressure_radius(r,0), r)
-        self.assertLess(replay.pressure_radius(r,1), r)
-        self.assertEqual(replay.pressure_radius(r,.5),r)
-        widths=set()
-        for _ in range(35):
-            _img,tip=replay.frame()
-            if tip is not None:
-                widths.add(tip[2])
-        self.assertGreater(len(widths),1)
+        thin, wide = [], []
+        for _img,tip in iter(replay.frame,None):
+            if tip is None:
+                continue
+            (thin if tip[0] > 130 else wide).append(tip[2])
+        self.assertLessEqual(max(thin), 3)
+        self.assertEqual(max(wide), r)
 
     def test_paint_does_not_punch_two_disjoint_dabs_in_one_frame(self):
         from scipy.ndimage import label
@@ -249,7 +255,9 @@ class PlusPathReplayTest(unittest.TestCase):
             if tip is not None:
                 first_area+=int(diff.sum())
             pixels=next_pixels
-        self.assertGreater(first_area,500)
+        # 筆は形の縁の画素を、収まる太さ（縁では画素 1 つ）でなぞってから中を太い筆で埋める。初めの 28 コマは縁をなぞる
+        # 細い筆なので、前の「太い筆で 500 画素より多く」は、形からはみ出す太い筆を前提にした数字だった。塗り進むことだけを見る
+        self.assertGreater(first_area,50)
     def test_partial_curve_is_one_contiguous_line_from_origin_to_tip(self):
         from scipy.ndimage import label
         before = Image.new("RGB", (240,160), "white")
@@ -268,3 +276,136 @@ class PlusPathReplayTest(unittest.TestCase):
                 tx,ty,_ = tip
                 self.assertTrue(drawn[ty,tx], "tip stays at the end of the trace")
         np.testing.assert_array_equal(drawn,np.asarray(after.convert("L"))<128)
+
+
+def _two_tone_fixture():
+    """広い下地、2 色の服、肌の階調、小さな点。色の違う所が筆の幅より近くに並ぶ（筆が境をまたぐ）"""
+    before = Image.new("RGB", (240, 180), "white")
+    yy, xx = np.indices((180, 240))
+    art = np.zeros((180, 240, 3), np.uint8)
+    art[...] = (214, 222, 230)
+    art[40:150, 40:120] = (176, 42, 58)
+    art[40:150, 120:200] = (40, 66, 150)
+    skin = (yy - 30) ** 2 + (xx - 120) ** 2 < 22 ** 2
+    art[skin] = np.stack([238 - xx[skin] // 12, 200 - xx[skin] // 12, 180 - xx[skin] // 12], -1)
+    art[100:104, 60:64] = (250, 220, 60)
+    art[120:123, 170:173] = (250, 220, 60)
+    return before, Image.fromarray(art)
+
+
+def _play(replay):
+    """コマごとに (新しく置いた画素の位置と色, 筆先, いまの色, 筆の役目) を返す"""
+    previous = np.asarray(replay.before).copy()
+    for qimg, tip in iter(replay.frame, None):
+        now = np.asarray(qimage_to_pil(qimg).convert("RGB"))
+        changed = np.any(previous != now, axis=2)
+        yield changed, now[changed], tip, replay.color, replay.stage
+        previous = now
+
+
+class PlusOneColorPaintTest(unittest.TestCase):
+    """Plus の塗りは、仕上がった絵を筆の跡で透かさず、人の塗り方で 1 色ずつ塗る"""
+
+    def test_one_stroke_places_a_single_color(self):
+        from atelier.paint.stroke_marks import TOL_MEASURED
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        painted = 0
+        for changed, colors, tip, color, _stage in _play(replay):
+            if not len(colors):
+                continue
+            painted += 1
+            self.assertIsNotNone(tip)
+            # 1 回の筆が置く画素は、その筆の 1 色の幅の中だけ（筆が赤と青の境をまたいでも、もう一方の色は出ない）
+            gap = np.abs(colors.astype(int) - np.asarray(color, int)).max()
+            self.assertLessEqual(gap, TOL_MEASURED, f"筆の色 {color} から {gap} 離れた色を置いた")
+            self.assertLessEqual(int(np.ptp(colors.astype(int), axis=0).max()), 2 * TOL_MEASURED)
+        self.assertGreater(painted, 50)
+        np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(after))
+
+    def test_each_color_is_finished_before_the_next(self):
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        _key, seeds, order = replay._groups()
+        sequence = []
+        for _changed, colors, _tip, color, _stage in _play(replay):
+            if len(colors) and (not sequence or sequence[-1] != color):
+                sequence.append(color)
+        # 色の切り替わりは色の数と同じ（1 色を塗り終えてから次へ進み、前の色に戻らない）
+        self.assertEqual(len(sequence), len(order))
+        self.assertEqual(len(set(sequence)), len(sequence))
+        # 広い面の下地（一番多い色）から始め、細かい所（小さな黄色い点）で終える
+        self.assertEqual(sequence[0], tuple(int(v) for v in seeds[order[0]]))
+        self.assertLess(abs(sequence[0][0] - 214) + abs(sequence[0][2] - 230), 16)
+        self.assertGreater(sequence[-1][0], 230)
+        self.assertGreater(sequence[-1][1], 200)
+
+    def test_each_shape_is_outlined_then_filled_inside(self):
+        from atelier.paint.stroke_marks import erode
+        before = Image.new("RGB", (240, 180), "white")
+        after = before.copy()
+        ImageDraw.Draw(after).ellipse((40, 20, 200, 160), fill="#3d7a5c")
+        shape = np.any(np.asarray(after) != 255, axis=2)
+        depth = np.zeros(shape.shape, int)   # 縁からの距離（升）
+        inner = shape
+        while inner.any():
+            depth += inner
+            inner = erode(np.pad(inner, 1), 1)[1:-1, 1:-1]
+        replay = ColorReplay(before, after)
+        stages, edge_depth, fill_depth, edge_tips = [], [], [], []
+        for _changed, colors, tip, _color, stage in _play(replay):
+            if not len(colors):
+                continue
+            if not stages or stages[-1] != stage:
+                stages.append(stage)
+            (edge_depth if stage == "edge" else fill_depth).append(depth[tip[1], tip[0]])
+            if stage == "edge":
+                edge_tips.append(tip[:2])
+        # 縁をなぞる筆が先に一周し、そのあと中を埋める（縁に戻らない）
+        self.assertEqual(stages[0], "edge")
+        self.assertNotIn("edge", stages[1:])
+        self.assertIn("fill", stages)
+        # 縁の筆は形の縁の画素の近く（縁の点どうしを結ぶ弦の分だけ内側）を通り、中の筆は縁から筆の半分より内側を通る
+        self.assertLessEqual(max(edge_depth), 3)
+        self.assertGreater(np.median(fill_depth), replay.radius / 2)
+        # 縁の筆は形を一周する（縁の画素のどれも、縁の筆先のどれかから筆の幅の中にある）
+        ys, xs = np.nonzero(depth == 1)
+        tips = np.array(edge_tips)
+        reach = np.min(np.hypot(xs[:, None] - tips[None, :, 0], ys[:, None] - tips[None, :, 1]), axis=1)
+        self.assertLessEqual(reach.max(), replay.radius)
+        np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(after))
+
+    def test_no_stroke_places_a_pixel_outside_its_color_shape(self):
+        """1 本の筆が置く画素は、その色の形（同じ 1 色にまとめた画素）の中だけ。形の外へはみ出す画素は 0"""
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        checked = 0
+        for changed, colors, tip, color, _stage in _play(replay):
+            if not len(colors):
+                continue
+            key, seeds, _order = replay._grouped["value"]
+            group = [g for g, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color]
+            self.assertEqual(len(group), 1)
+            outside = int((changed & (key != group[0])).sum())
+            self.assertEqual(outside, 0, f"色 {color} の筆が形の外に {outside} 画素を置いた")
+            checked += 1
+        self.assertGreater(checked, 50)
+
+    def test_brush_is_never_wider_than_the_shape(self):
+        """筆の太さ（直径）は、筆先の所での形の内接円の直径を超えない（形の外の一番近い画素の真ん中までの距離の 2 倍）"""
+        from scipy.ndimage import distance_transform_edt
+        before, after = _two_tone_fixture()
+        replay = ColorReplay(before, after)
+        room = {}
+        checked = 0
+        for changed, colors, tip, color, _stage in _play(replay):
+            if tip is None or not len(colors):
+                continue
+            key, seeds, _order = replay._grouped["value"]
+            g = next(i for i, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color)
+            if g not in room:
+                room[g] = distance_transform_edt(np.pad(key == g, 1))[1:-1, 1:-1]
+            x, y, radius = tip
+            self.assertLessEqual(2 * radius, 2 * room[g][y, x], f"筆先 {(x, y)} の太さ {2 * radius}")
+            checked += 1
+        self.assertGreater(checked, 50)

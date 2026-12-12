@@ -473,3 +473,4 @@
 | F98 | 評価の段階を増やす。好き・いまいちに、嫌い・不快を足し、好みとは別に「壊れてる」の印を一緒に付けられるようにする（2026-12-12） | 入れた（一覧の表示、右クリック、チャットの言葉、好みの集計、試験） | atelier/files/library.py、atelier/panels/library_panel.py、atelier/agent/commands.py、tests/test_rating_levels.py |
 | F100 | 評価を全部、絵文字のスタンプ形式にする。一覧では絵の隅に小さなスタンプを重ね、意味はツールチップで出し、場所を取らない（2026-12-12） | 入れた（一覧のスタンプ、ツールチップ、右クリック、選んだ時だけのスタンプの帯、試験） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
 | F100 | ラフ画を速くし、線画に近い設計図にする。線画より荒くてよいが、人形・中心の線・ごみの線は描かない（2026-12-12） | 入れた（輪郭からの鉛筆の線、筆の運びを速く、試験） | atelier/ai/rough_strokes.py、atelier/ai/phases.py、atelier/paint/stroke_render.py、tests/test_rough_outline.py |
+| F101 | ライブラリーの欄から好みのタブと設定を外す。好みは裏で読み取り設定の窓で見る。作品の右クリックからキャラクターとして登録する。フォルダなどの設定は見出しの歯車から設定の「保存」へ飛ばす（2026-12-12） | 入れた（好みのタブを外し設定の「好み」へ、右クリックの登録・名前を直す・登録を外す、歯車、試験） | atelier/panels/library_panel.py、atelier/panels/library_folders.py、atelier/app/settings.py、atelier/ai/references.py、tests/test_library_panel_settings.py |
