@@ -122,7 +122,8 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assertEqual(qimage_to_pil(frame).getpixel((125,95)),(255,255,255))
         # 筆は置いた画素を数歩まとめて 1 コマにする（縁を 1 画素ずつなぞる筆で、画素ごとに 1 コマにしない）。まとめる道のりは
         # 筆の半径の 0.4 倍まで。前の許し（半径 + 半径の半分 + 2）は、太い筆を 1 歩ずつ見せる作りの数字だった
-        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+3)
+        # 中を埋める筆は縁の画素まで 1.5 画素先に届く（縁を別の筆でなぞらない）ので、その分を足す
+        self.assert_local_frames(before,final,ColorReplay(before,final),replay.radius+max(3,replay.radius//2)+3+1.5)
 
     def test_accepted_local_repair_does_not_reveal_other_parts_again(self):
         base=Image.new("RGB",(240,180),"#d0d4d9")
@@ -293,6 +294,17 @@ def _two_tone_fixture():
     return before, Image.fromarray(art)
 
 
+def _ellipse_fixture():
+    art = Image.new("RGB", (240, 180), "white")
+    ImageDraw.Draw(art).ellipse((40, 20, 200, 160), fill="#3d7a5c")
+    return art
+
+
+def _underpaint_fixture():
+    from tests.test_underpaint_strokes import underpaint
+    return underpaint()
+
+
 def _play(replay):
     """コマごとに (新しく置いた画素の位置と色, 筆先, いまの色, 筆の役目) を返す"""
     previous = np.asarray(replay.before).copy()
@@ -340,40 +352,49 @@ class PlusOneColorPaintTest(unittest.TestCase):
         self.assertGreater(sequence[-1][0], 230)
         self.assertGreater(sequence[-1][1], 200)
 
-    def test_each_shape_is_outlined_then_filled_inside(self):
-        from atelier.paint.stroke_marks import erode
+    def test_color_step_never_shows_an_outline_drawn_for_the_fill(self):
+        """塗るための枠線は見せない。形の縁だけを先に一周する筆（edge）は 1 画素も置かず、どのコマでも、塗った縁の画素の
+        そばには塗った中の画素がある（枠線だけが見えるコマが無い）。最後のコマは採用した絵と同じ。
+        前は形ごとに縁を細い筆で一周してから中を塗り、この楕円で最大 600 画素の枠線だけが見えていた"""
+        from scipy.ndimage import distance_transform_edt
+        from atelier.paint.stroke_marks import dilate
         before = Image.new("RGB", (240, 180), "white")
-        after = before.copy()
-        ImageDraw.Draw(after).ellipse((40, 20, 200, 160), fill="#3d7a5c")
-        shape = np.any(np.asarray(after) != 255, axis=2)
-        depth = np.zeros(shape.shape, int)   # 縁からの距離（升）
-        inner = shape
-        while inner.any():
-            depth += inner
-            inner = erode(np.pad(inner, 1), 1)[1:-1, 1:-1]
-        replay = ColorReplay(before, after)
-        stages, edge_depth, fill_depth, edge_tips = [], [], [], []
-        for _changed, colors, tip, _color, stage in _play(replay):
-            if not len(colors):
-                continue
-            if not stages or stages[-1] != stage:
-                stages.append(stage)
-            (edge_depth if stage == "edge" else fill_depth).append(depth[tip[1], tip[0]])
-            if stage == "edge":
-                edge_tips.append(tip[:2])
-        # 縁をなぞる筆が先に一周し、そのあと中を埋める（縁に戻らない）
-        self.assertEqual(stages[0], "edge")
-        self.assertNotIn("edge", stages[1:])
-        self.assertIn("fill", stages)
-        # 縁の筆は形の縁の画素の近く（縁の点どうしを結ぶ弦の分だけ内側）を通り、中の筆は縁から筆の半分より内側を通る
-        self.assertLessEqual(max(edge_depth), 3)
-        self.assertGreater(np.median(fill_depth), replay.radius / 2)
-        # 縁の筆は形を一周する（縁の画素のどれも、縁の筆先のどれかから筆の幅の中にある）
-        ys, xs = np.nonzero(depth == 1)
-        tips = np.array(edge_tips)
-        reach = np.min(np.hypot(xs[:, None] - tips[None, :, 0], ys[:, None] - tips[None, :, 1]), axis=1)
-        self.assertLessEqual(reach.max(), replay.radius)
-        np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(after))
+        # 枠線を引く時間も掛けない。見せるコマの数は、前（楕円 244、下塗り 1,225）より少ない（いま 139 と 908）
+        for after, most in ((_ellipse_fixture(), 160), (_underpaint_fixture(), 1000)):
+            replay = ColorReplay(before, after)
+            depth = None
+            edge_pixels = fill_pixels = peak = frames = 0
+            for changed, colors, tip, _color, stage in _play(replay):
+                frames += 1
+                if depth is None:
+                    key = replay._grouped["value"][0]
+                    depth = np.zeros(key.shape)
+                    for g in np.unique(key[key >= 0]):
+                        m = key == g
+                        depth[m] = distance_transform_edt(np.pad(m, 1))[1:-1, 1:-1][m]
+                if not len(colors):
+                    continue
+                if stage == "edge":
+                    edge_pixels += int(changed.sum())
+                else:
+                    fill_pixels += int(changed.sum())
+                painted = np.any(np.asarray(replay.current) != np.asarray(before), axis=2)
+                lone = 0
+                # 縁の画素（形の外まで 1.5 より近い）を塗ったのに、そばの同じ色の中（2.5 より深い）がまだ塗られていなければ
+                # 枠線だけが見えている。中の無い細い所は数えない
+                for g in np.unique(key[changed & (depth < 1.5)]):
+                    mine = key == g
+                    reach = replay.radius + 2
+                    rim = painted & mine & (depth < 1.5) & dilate(mine & (depth >= 2.5), reach)
+                    lone += int((rim & ~dilate(painted & mine & (depth >= 2.5), reach)).sum())
+                peak = max(peak, lone)
+            # 前は楕円で 600 画素の枠線だけが見えた。いまは筆の丸の縁の数画素だけ（楕円で 0、下塗りで 4）
+            self.assertLessEqual(peak, 12, f"枠線だけが {peak} 画素見えた")
+            self.assertEqual(edge_pixels, 0)
+            self.assertGreater(fill_pixels, 0)
+            self.assertLessEqual(frames, most)
+            # 塗りの結果は変えない（見せ方だけを変えた。最後のコマは採用した絵と 1 画素も違わない）
+            np.testing.assert_array_equal(np.asarray(replay.current), np.asarray(after))
 
     def test_no_stroke_places_a_pixel_outside_its_color_shape(self):
         """1 本の筆が置く画素は、その色の形（同じ 1 色にまとめた画素）の中だけ。形の外へはみ出す画素は 0"""

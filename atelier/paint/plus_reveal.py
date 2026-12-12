@@ -360,7 +360,10 @@ class ColorReplay:
             self._tip = self._glide = None
             yield None
         radius = self._fit_radius(start, end, radius)
-        if self._dab(start, end, radius, allow, origin):
+        # 中を埋める筆は、形の縁の画素（筆の丸の外の 1.5 画素まで）も同じ筆で置く。置くのは今の色の形の中だけなので、
+        # はみ出さない。縁を別の筆でなぞる時間も、縁の残りを細い筆で巡り直す時間も掛けない（Plus は速さも求める）
+        reach = radius + 1.5 if stage == "fill" else radius
+        if self._dab(start, end, reach, allow, origin):
             self.color, self.stage = color, stage
             if self._tip is not None and math.dist(self._tip, end) < show:
                 self._held = (*end, radius)
@@ -387,7 +390,9 @@ class ColorReplay:
         depth, (oy, ox) = self._fit
         h, w = depth.shape
         mid = ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
-        room = min(float(depth[min(h - 1, max(0, round(p[1]) - oy)), min(w - 1, max(0, round(p[0]) - ox))])
+        # 形の箱の外の点は形の外（近さ 0）。前は箱の縁の近さを読み、形の外へ伸びた筆（_stroke_across）が形の外で太さを持った
+        room = min(float(depth[round(p[1]) - oy, round(p[0]) - ox])
+                   if 0 <= round(p[1]) - oy < h and 0 <= round(p[0]) - ox < w else 0.0
                    for p in (start, mid, end))
         # 一番近い外の画素の真ん中まで room。丸はその手前まで（置く画素は真ん中が丸の中にある画素なので、外の画素は入らない）
         return max(0.0, min(float(radius), math.floor((room - .05) * 10) / 10))
@@ -455,6 +460,11 @@ class ColorReplay:
         stride = max(1.0, rr * .4)
         at = self._tip
         for ring, points in self._shape_path(region, origin, rr, at, real):
+            if ring == 0 and not gap:
+                # 塗るための枠線（形の縁を細い筆で先に一周する筆）は見せない。中を埋める帯の筆で縁の近くまで塗り、
+                # 届かなかった縁の画素は、同じ形を離れる前の細い筆（gap）が埋める。前は形ごとに枠線を引いてから
+                # 中を塗り、枠線だけが見えるコマが続いた
+                continue
             stage = "gap" if gap else ("edge" if ring == 0 else "fill")
             if ring == 0 and len(points) > 2 and math.dist(points[-1], points[0]) <= 4 * max(1, rr):
                 # 縁は一周して始めの所まで戻る（戻らないと、始めと終わりの間の縁だけがなぞられずに残った）
