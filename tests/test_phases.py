@@ -1654,7 +1654,8 @@ class WindowFlowTest(unittest.TestCase):
                 self.assertEqual(events, ["one", "done"])   # 1 枚が出来た・終わったの信号は全部の工程のあとに 1 回ずつ
                 self.assertEqual(len(ends), 1)
                 # 進み具合の欄に計画の「工程 i/N 名前／描く・確かめる…」が順に出て、終わるまで帯は満ちない（目的は出さない）
-                heads = [re.match(r"工程 (\d+)/(\d+)　(.+?)／", st) for st, *_ in seen]
+                # 0.1.213 から見出しは 1 行「工程 i/N 名前　累計 m 工程」で、番号と名前の間は半角の空き
+                heads = [re.match(r"工程 (\d+)/(\d+) (.+?)／", st) for st, *_ in seen]
                 heads = [(int(m.group(1)), int(m.group(2)), m.group(3)) for m in heads if m]
                 self.assertEqual([x[2] for x in heads if x[2] == "目的"], [])
                 for name in phases.NAMES[3:]:
