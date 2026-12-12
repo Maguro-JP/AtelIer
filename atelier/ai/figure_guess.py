@@ -273,4 +273,22 @@ def points(image, mask=None) -> dict:
         wr = (last[0], last[1] - 0.25 * H)
         el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
         out[f"{side}_elbow"], out[f"{side}_wrist"] = el, wr
+    if cut:
+        # 胸から上の絵: 腕をたどれなかった側は、下ろした上腕とみて、肩から 1.4 頭下（私の推測）に肘を置く（絵の外でもよい）。
+        # 肩から肘への線の絵の中の所が 7 割以上主役の形の上にある側だけ（上げた腕の側は、線が主役の外へ出るので置かない）。
+        # 白い袖は紙と色が近く、形から欠ける所があるので 7 割にした
+        for side, sign in (("right", -1), ("left", 1)):
+            if f"{side}_elbow" in out:
+                continue
+            a = out[f"{side}_shoulder"]
+            e = (a[0] + sign * 0.1 * H, a[1] + 1.4 * H)
+            end = min(e[1], h - 1.0)
+            n = max(2, int(end - a[1]))
+            on = []
+            for t in range(n):
+                y = a[1] + (end - a[1]) * t / n
+                x = a[0] + (e[0] - a[0]) * (y - a[1]) / (e[1] - a[1])
+                on.append(bool(mask[int(min(h - 1, max(0, y))), int(min(w - 1, max(0, x)))]))
+            if sum(on) >= 0.7 * len(on):
+                out[f"{side}_elbow"] = e
     return {k: (float(x), float(y)) for k, (x, y) in out.items()}

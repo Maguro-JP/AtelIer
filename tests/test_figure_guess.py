@@ -37,6 +37,23 @@ class FigureGuess(unittest.TestCase):
             self.assertGreater(p["left_shoulder"][0], p["nose"][0], name)
             self.assertLess(p["right_ankle"][1], im.height, name)
 
+    def test_bust_rough_draws_torso_and_sleeves(self):
+        """胸から上だけの絵（立ち絵の上 42% を切った物）でも、ラフ画に上着と両袖が出て、絵の下の縁に沿う線を引かない"""
+        from atelier.ai import body_frame, rough_strokes
+        for name in ("base-female.png", "outfit-white-hoodie.png", "race-elf-male.png"):
+            full = Image.open(PEOPLE / name).convert("RGB")
+            im = full.crop((0, 0, full.width, int(full.height * 0.42)))
+            frame = body_frame.measure(im, points=figure_guess.points(im))
+            strokes, info = rough_strokes.plan(im, frame)
+            for need in ("上着", "右袖", "左袖"):
+                self.assertIn(need, info.get("drawn") or [], name)
+            if name == "base-female.png":   # 下の縁にわずかに入ったスカートの帯は、形が読めないので描かない
+                self.assertNotIn("スカート", info.get("drawn") or [], name)
+            for s in strokes:
+                pts = s.points if hasattr(s, "points") else s["points"]
+                along = sum(1 for p in pts if p[1] >= im.height - 2)
+                self.assertLess(along, max(3, len(pts) // 2), (name, s.get("what") if isinstance(s, dict) else None))
+
     def test_no_guess_without_a_human_face(self):
         """人の肌の色の顔が無い絵・何人も並んだ絵では見当を作らない（塊の目印のまま）"""
         for name in ("skin-blue-female.png", "body-types-female.png"):
