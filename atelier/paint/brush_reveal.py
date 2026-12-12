@@ -1590,8 +1590,30 @@ class Player:
         except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
             pass
 
+    def _detail(self, pos, kind: str, drawing: bool = True):
+        """細かい所を描いている間の枠・筆の大きさの円・拡大の小窓（Canvas.show_detail）に、筆の位置と半径を渡す。
+        筆を上げた（pos が None の）コマでは消さない（細かい筆の間の短い移りで小窓が点滅しないように）。見せ終えたら消す"""
+        show = getattr(self.canvas, "show_detail", None)
+        if show is None:
+            return
+        try:
+            if pos is None:
+                if not self.timer.isActive():
+                    self.canvas.hide_detail()
+                return
+            x, y, r = pos
+            w, h = self.canvas.size_px()
+            fw, fh = self.final.size if self.final is not None else (w, h)
+            st = self.style()
+            if st is not None and kind != "erase":
+                r *= st.tip
+            show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing)
+        except Exception:   # noqa: BLE001  見せ方の添え物の失敗で、筆の再生を止めない
+            pass
+
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
+        self._detail(pos, kind, drawing)
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QBrush, QColor, QPen
         from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsRectItem

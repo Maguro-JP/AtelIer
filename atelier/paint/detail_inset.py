@@ -1,0 +1,250 @@
+"""AI が描く様子の再生で、細かい所を描いている間だけ、いま描いている所を二重に見せる（Canvas.show_detail が使う）。
+
+- 全体の絵の上: いま描いている所を囲む枠と、筆の大きさの円（太さの輪だけ。筆先の印や筆の絵は出さない）
+- 画面の隅の小窓（ワイプ）: 枠の中を拡大した絵。小窓の中でも、筆の大きさの円を出す
+
+細かい所の目や髪の先、縁の整えは、全体を見ている画面では数画素にしかならず、何を描いているのか分からなかった。
+太い筆・広い塗りの間は出さない（邪魔しない）。
+
+枠と円はキャンバスの drawForeground（画面にだけ描く前景）で描き、場面（QGraphicsScene）の項目にもレイヤーの画素にも入れない。
+小窓は場面を描き写すだけなので、保存する絵・レイヤー・元に戻すの履歴には何も残らない。
+"""
+from __future__ import annotations
+
+import time
+from collections import deque
+
+DETAIL_SCREEN_D = 6.0    # 画面での筆の直径がこの画素以下なら細かい（私の推測）
+SMALL_AREA_PX = 64.0     # 直近の筆の動いた範囲が、画面でこの画素四方に収まれば細かい（私の推測）
+WIDE_AREA_PX = 180.0     # 細い筆でも、直近に動いた範囲が画面でこれより広ければ出さない（広い塗り・長い線は全体で見える。私の推測）
+THICK_SCREEN_D = 20.0    # 画面での筆の直径がこれより太ければ、範囲が小さくても出さない（太い筆。私の推測）
+TRAIL_SECONDS = 1.0      # 動いた範囲を見る長さ（秒）
+AREA_SECONDS = 0.3       # 範囲で決めるのは、この秒より長く見てから（太い筆の描き始めの 1 点だけを狭い範囲と見ないように）
+HOLD_SECONDS = 0.6       # 細かくなくなってから消すまでの間（細かい筆と移りが交互のとき、枠が点滅しないように）
+FRAME_IMAGE = 96.0       # 枠の一辺の絵の画素の目安（小窓で絵の画素を 2 倍ほどに見る。動いた範囲が広ければ広げる）
+FRAME_SCREEN_MIN = 28.0  # 枠の一辺の画面の画素の下限と上限（拡大して見ているときに枠が大きすぎない、縮めて見ているときに小さすぎない）
+FRAME_SCREEN_MAX = 80.0
+INSET_PX = 200           # 小窓の一辺の上限（画面の画素）
+INSET_SHARE = 0.4        # 小窓の一辺は、キャンバスの画面の短い辺のこの割合まで（小さい窓で絵を覆い隠さない）
+INSET_MARGIN = 12        # 小窓と画面の端の間
+MIN_RING_SCREEN = 2.5    # 全体の絵の上の円の半径の下限（画面の画素）。細すぎる筆でも輪が見えるように。小窓の中は実の大きさ
+
+
+class DetailInset:
+    """キャンバスの上の枠・円と、隅の小窓。feed(x, y, r) を再生のコマごとに呼び、hide() で消す。x, y, r は絵の画素"""
+
+    def __init__(self, canvas, clock=time.monotonic):
+        self.canvas = canvas
+        self.clock = clock
+        self.trail: deque = deque()
+        self.tip = None        # (x, y, r) 絵の画素
+        self.frame = None      # (x0, y0, side) 絵の画素。None なら出していない
+        self.last_detail = None
+        self.widget = None
+        self._dirty = None     # 前に描いた前景の四角（画面）。動いたら前と今の両方を描き直す
+
+    # ---- 判定 ----
+    def scale(self) -> float:
+        """絵の 1 画素が画面の何画素か"""
+        z = self.canvas.zoom() if hasattr(self.canvas, "zoom") else 1.0
+        return max(1e-6, float(z))
+
+    def is_detail(self) -> bool:
+        if self.tip is None:
+            return False
+        s = self.scale()
+        d = 2.0 * self.tip[2] * s
+        if d > THICK_SCREEN_D:
+            return False
+        ext = self.extent() * s
+        if d <= DETAIL_SCREEN_D:
+            return ext <= WIDE_AREA_PX
+        if len(self.trail) < 2 or self.trail[-1][0] - self.trail[0][0] < AREA_SECONDS:
+            return False
+        return ext <= SMALL_AREA_PX
+
+    def extent(self) -> float:
+        """直近の筆の動いた範囲の長い辺（絵の画素。筆の太さを含む。紙から上げて移った道は数えない）"""
+        if not self.trail:
+            return 2.0 * self.tip[2] if self.tip is not None else 0.0
+        xs = [p[1] for p in self.trail]
+        ys = [p[2] for p in self.trail]
+        r = max(p[3] for p in self.trail)
+        return max(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * r
+
+    # ---- 動かす ----
+    def feed(self, x: float, y: float, r: float, drawing: bool = True):
+        """drawing は筆が紙に付いているか。上げて移る間は円だけを動かし、動いた範囲には数えない
+        （細かい所から次の細かい所へ移るたびに、範囲が広いと見て消さないように）"""
+        now = self.clock()
+        self.tip = (float(x), float(y), max(0.0, float(r)))
+        if drawing:
+            self.trail.append((now, *self.tip))
+        while self.trail and now - self.trail[0][0] > TRAIL_SECONDS:
+            self.trail.popleft()
+        if self.is_detail():
+            self.last_detail = now
+        elif self.last_detail is None or now - self.last_detail > HOLD_SECONDS:
+            self._off()
+            return
+        self._place_frame()
+        self._repaint()
+
+    def hide(self):
+        self.tip = None
+        self.trail.clear()
+        self.last_detail = None
+        self._off()
+
+    def visible(self) -> bool:
+        return self.frame is not None
+
+    def _off(self):
+        if self.frame is None and (self.widget is None or not self.widget.isVisible()):
+            return
+        self.frame = None
+        if self.widget is not None:
+            self.widget.hide()
+        self._repaint()
+
+    def _place_frame(self):
+        """枠は筆が中にある間は動かさない（毎コマ動くと見づらい）。筆が枠の縁に近づいたら、筆を真ん中にして置き直す"""
+        s = self.scale()
+        x, y, r = self.tip
+        want = max(FRAME_IMAGE, self.extent() + 16.0 / s)
+        want = min(FRAME_SCREEN_MAX, max(FRAME_SCREEN_MIN, want * s)) / s
+        w, h = self.canvas.size_px()
+        want = max(4.0, min(want, float(max(w, h))))
+        if self.frame is not None:
+            fx, fy, side = self.frame
+            pad = min(side * 0.15, side / 2 - 0.5)
+            inside = fx + pad + r <= x <= fx + side - pad - r and fy + pad + r <= y <= fy + side - pad - r
+            if inside and abs(side - want) < want * 0.35:
+                return
+        fx = min(max(0.0, x - want / 2), max(0.0, w - want))
+        fy = min(max(0.0, y - want / 2), max(0.0, h - want))
+        self.frame = (fx, fy, want)
+
+    # ---- 描く ----
+    def _repaint(self):
+        """前景の枠と円の所だけを描き直し、小窓を描き直す"""
+        vp = self.canvas.viewport()
+        now = self._screen_box()
+        for box in (self._dirty, now):
+            if box is not None:
+                vp.update(box)
+        self._dirty = now
+        if self.frame is None:
+            return
+        wid = self._inset()
+        wid.place()
+        if not wid.isVisible():
+            wid.show()
+            wid.raise_()
+        wid.update()
+
+    def _screen_box(self):
+        if self.frame is None:
+            return None
+        from PySide6.QtCore import QRectF
+        fx, fy, side = self.frame
+        x, y, r = self.tip
+        rr = max(r, MIN_RING_SCREEN / self.scale())
+        box = QRectF(fx, fy, side, side).united(QRectF(x - rr, y - rr, 2 * rr, 2 * rr))
+        return self.canvas.mapFromScene(box).boundingRect().adjusted(-4, -4, 4, 4)
+
+    def paint_overlay(self, painter):
+        """Canvas.drawForeground から呼ぶ（場面の座標）。白い縁と濃い線の 2 重で、白い紙でも濃い色の上でも見える"""
+        if self.frame is None or self.tip is None:
+            return
+        from PySide6.QtCore import QPointF, QRectF, Qt
+        from PySide6.QtGui import QColor, QPen
+        fx, fy, side = self.frame
+        x, y, r = self.tip
+        rr = max(r, MIN_RING_SCREEN / self.scale())
+        painter.save()
+        painter.setBrush(Qt.NoBrush)
+        rect = QRectF(fx, fy, side, side)
+        halo = QPen(QColor(255, 255, 255, 220), 3)
+        halo.setCosmetic(True)
+        line = QPen(QColor(30, 110, 255, 235), 1.5)
+        line.setCosmetic(True)
+        line.setStyle(Qt.DashLine)
+        for pen in (halo, line):
+            painter.setPen(pen)
+            painter.drawRect(rect)
+        ring_halo = QPen(QColor(255, 255, 255, 220), 2.5)
+        ring_halo.setCosmetic(True)
+        ring = QPen(QColor(20, 20, 20, 235), 1.0)
+        ring.setCosmetic(True)
+        for pen in (ring_halo, ring):
+            painter.setPen(pen)
+            painter.drawEllipse(QPointF(x, y), rr, rr)
+        painter.restore()
+
+    def _inset(self):
+        if self.widget is None:
+            self.widget = _InsetView(self)
+        return self.widget
+
+
+def _inset_class():
+    from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+    from PySide6.QtGui import QColor, QPainter, QPen
+    from PySide6.QtWidgets import QWidget
+
+    class InsetView(QWidget):
+        """枠の中を拡大して見せる小窓。キャンバスの画面の子で、押しても何もしない（下のキャンバスの操作を邪魔しない）"""
+
+        def __init__(self, owner):
+            super().__init__(owner.canvas.viewport())
+            self.owner = owner
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            self.setToolTip("細かい所を拡大して見せています")
+
+        def place(self):
+            """右下に置く。枠が右下にかかるときは左下へ逃がす（描いている所を小窓で隠さない）"""
+            vp = self.parentWidget().rect()
+            n = int(max(80, min(INSET_PX, INSET_SHARE * min(vp.width(), vp.height()))))
+            if self.width() != n:
+                self.setFixedSize(n, n)
+            right = QRect(vp.right() - INSET_MARGIN - n + 1, vp.bottom() - INSET_MARGIN - n + 1, n, n)
+            box = self.owner._dirty
+            if box is not None and box.intersects(right):
+                right.moveLeft(vp.left() + INSET_MARGIN)
+            self.move(right.topLeft())
+
+        def paintEvent(self, _e):
+            o = self.owner
+            if o.frame is None or o.tip is None:
+                return
+            fx, fy, side = o.frame
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, False)   # 拡大した画素の縁をぼかさない（細部の線を見る小窓）
+            inner = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+            p.fillRect(self.rect(), QColor(255, 255, 255))
+            o.canvas.scene().render(p, inner, QRectF(fx, fy, side, side), Qt.IgnoreAspectRatio)
+            k = inner.width() / side
+            x, y, r = o.tip
+            c = QPointF(inner.left() + (x - fx) * k, inner.top() + (y - fy) * k)
+            rr = max(1.5, r * k)
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 220), 2.5))
+            p.drawEllipse(c, rr, rr)
+            p.setPen(QPen(QColor(20, 20, 20, 235), 1.0))
+            p.drawEllipse(c, rr, rr)
+            p.setPen(QPen(QColor(30, 110, 255), 2))
+            p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
+            p.end()
+
+    return InsetView
+
+
+_INSET_CLASS = []   # PySide6 を読むのは初めて小窓を出すときだけにする（判定だけの試験で窓の部品を読まない）
+
+
+def _InsetView(owner):
+    if not _INSET_CLASS:
+        _INSET_CLASS.append(_inset_class())
+    return _INSET_CLASS[0](owner)
