@@ -4078,7 +4078,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             j, nn = plan.number()
             said_no[0] = j
             label = "ラフ画／構図の準備" if i == 1 and kind == "draw" else plan.label(s)
-            say(f"工程 {j}/{nn}「{label}」（直し {fixes} 回）: "
+            say(f"工程 {j}/{nn}「{label}」（直し {fixes} 回、累計 {total} 工程）: "   # 画面は「工程 i/N 名前」とかかった工程の累計を出す
                 + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
             progress("drawing", left_now)
             tones.clear()

@@ -1,4 +1,6 @@
-"""Pro draws native ink from one internal reference, without rough or guides."""
+"""Pro の描く道が、設計の工程の順（ラフ画 → アタリ → 線画 …）で始まるかを見る。
+
+前は本物の描く道が ink_first で線画から描き始め、ラフ画とアタリを飛ばしていた（設計と逆）。"""
 import sys
 import unittest
 from pathlib import Path
@@ -12,7 +14,7 @@ from tests.test_phase_tools import Clean
 
 
 class InkFirstTest(unittest.TestCase):
-    def run_pro(self, request, *, first=True):
+    def run_pro(self, request):
         ref = Image.new("RGB", (192, 256), "#a0c3dd")
         d = ImageDraw.Draw(ref)
         d.polygon([(0, 166), (63, 112), (100, 126), (192, 109), (192, 256), (0, 256)], "#3d6157")
@@ -29,30 +31,16 @@ class InkFirstTest(unittest.TestCase):
 
         painter = Painter()
         with TemporaryDirectory() as folder:
-            result = phases.draw(painter, request, 7, ref.size, Path(folder), checks=Clean,
-                                 only_draw=True, prefer_quality=True, ink_first=first,
+            phases.draw(painter, request, 7, ref.size, Path(folder), checks=Clean,
+                                 only_draw=True, prefer_quality=True,
                                  original_request=request,
                                  on_preview=lambda image: shown.append(image.copy()))
             self.assertEqual(painter.made, 1)
             tags = [image.info[phases.PHASE_TAG] for image in shown]
-            if first:
-                target = shown[0]
-                self.assertEqual((tags[0]["phase"], tags[0]["tool"]), ("線画", "pen"))
-                self.assertTrue(tags[0]["strokes"])
-                self.assertNotEqual(target.tobytes(), ref.tobytes())
-                self.assertEqual(target.getpixel((0, 0)), (255, 255, 255))
-                self.assertFalse(any(s["phase"] in (1, 2) for s in result["plan"]))
             return [tag["phase"] for tag in tags]
 
-    def test_line_art_begins_at_pen_and_has_no_color_pass(self):
-        self.assertEqual(self.run_pro("landscape, hills, line art only"), ["線画", "線の仕上げ"])
-
-    def test_colored_result_starts_at_pen_and_then_paints(self):
-        names = self.run_pro("landscape, hills, gouache painting")
-        self.assertIn("下塗り", names)
-        self.assertNotIn("アタリ", names)
-
-    def test_real_studio_route_starts_at_ink_with_the_default_switch(self):
+    def test_real_studio_route_starts_at_rough_with_a_pencil(self):
+        """本物の描く道（Studio._draw_phases）は、ラフ画（鉛筆）→ アタリ（色鉛筆）→ 線画（細いペン）の順に描く。線画から始めない"""
         from atelier.ai.engine import Studio
         from tests.test_draw import FakeWords
         from unittest.mock import patch
@@ -68,7 +56,7 @@ class InkFirstTest(unittest.TestCase):
         true_draw=phases.draw
         tags=[]
         def measured(*args, **kwargs):
-            self.assertTrue(kwargs["ink_first"])
+            self.assertFalse(kwargs.get("ink_first", False))
             return true_draw(*args, **kwargs, only_draw=True, checks=Clean, thinker_model=None)
 
         with TemporaryDirectory() as folder, patch.object(phases,"draw",side_effect=measured):
@@ -77,12 +65,14 @@ class InkFirstTest(unittest.TestCase):
                                        lambda _msg:None,
                                        lambda image:tags.append(image.info[phases.PHASE_TAG]), {})
             self.assertTrue(output.is_file())
-            self.assertEqual(tags[0]["phase"],"線画")
-            self.assertEqual(tags[0]["tool"],"pen")
-            self.assertNotIn("ラフ画",[row["phase"] for row in studio.last_phases])
-            self.assertNotIn("アタリ",[row["phase"] for row in studio.last_phases])
+            got=[(t["phase"],t["tool"]) for t in tags]
+            self.assertEqual(got[:3],[("ラフ画","pencil"),("アタリ","color_pencil"),("線画","pen")],got)
+            names=[row["phase"] for row in studio.last_phases]
+            self.assertIn("ラフ画",names)
+            self.assertIn("アタリ",names)
 
-    def test_default_color_studio_does_not_require_optional_phase_overrides(self):
+    def test_default_color_studio_draws_every_phase_from_rough_to_paint(self):
+        """色の付く頼みの本物の描く道は、ラフ画とアタリを飛ばさず、下塗りまで描く"""
         from atelier.ai.engine import Studio
         from tests.test_draw import FakeWords
         from unittest.mock import patch
@@ -105,14 +95,15 @@ class InkFirstTest(unittest.TestCase):
             _,output=studio._draw_phases("landscape, hills",7,None,ref.size,lambda _msg:None,
                                        lambda image:tagged.append(image.info[phases.PHASE_TAG]), {})
             self.assertTrue(output.is_file())
-            self.assertEqual(tagged[0]["phase"],"線画")
+            self.assertEqual(tagged[0]["phase"],"ラフ画")
             names=[row["phase"] for row in studio.last_phases]
-            self.assertNotIn("ラフ画",names)
-            self.assertNotIn("アタリ",names)
+            self.assertIn("ラフ画",names)
+            self.assertIn("アタリ",names)
             self.assertIn("下塗り",names)
 
-    def test_legacy_start_is_unchanged(self):
-        self.assertEqual(self.run_pro("landscape, hills, line art only", first=False)[:2], ["ラフ画", "アタリ"])
+    def test_phases_start_at_rough_and_atari(self):
+        """描く側（phases.draw）の既定の工程は、ラフ画とアタリから始まる"""
+        self.assertEqual(self.run_pro("landscape, hills, line art only")[:2], ["ラフ画", "アタリ"])
 
 
 if __name__ == "__main__":

@@ -311,7 +311,7 @@ class ActivityPanel(QWidget):
                 pct = max(pct, seen[1])
             self.phase_pct = ((i, n), pct)
             run = getattr(self, "phase_total", None)
-            self.state.setText(f"工程 {i}/{n}　{name}" + (f"（累計 {run} 工程）" if run else "")
+            self.state.setText(f"工程 {i}/{n}　{name}" + (f"（累計 {run} 工程）" if run is not None else "")
                                + (f"  {step}/{total}" if step is not None and total else ""))
             pct = min(pct, 99)
         else:

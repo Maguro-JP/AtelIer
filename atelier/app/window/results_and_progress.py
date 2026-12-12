@@ -1031,7 +1031,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """描けた絵を置く。新しく描いて、まだ何も描いていないキャンバスなら絵を開く。
         キャンバスを元に描いたときと、描いている途中なら、元の絵を残して新しいレイヤーとして重ねる。
         note はレイヤーの名前の後ろに足す言葉（検品を通っていない絵に付ける）"""
-        reveal = self._pro_drawing()   # 筆で描き込んで見せるのは、工程に分けて描いた結果だけ
+        # 筆でなぞって見せるのは Plus の回の結果だけ。Pro の回は工程を道具で描き（_put_pro_final）、道具で描けない結果
+        # （工程の絵が 1 枚も届かなかった回など）はそのまま出す（なぞって見せる描き方はしない）
+        reveal = self._pro_drawing() and not self._pro_tool_way()
         saved_plus = False
         if reveal:
             from atelier.ai.finishers import embedded
