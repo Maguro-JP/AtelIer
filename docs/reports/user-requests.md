@@ -471,3 +471,4 @@
 | F96 | Pro モードは、出来上がった絵をのぞかせる窓ではなく、アプリの道具（鉛筆・色鉛筆・細いペン・G ペン・筆）を使って描かせる。指示に沿わない作りを指示どおりに直す（2026-12-06） | 直している（F94 と同じ。窓への組み込みまで入れた） | atelier/paint/tool_queue.py、atelier/paint/brush_reveal.py、atelier/paint/brush.py、atelier/app/window/results_and_progress.py |
 | F97 | Pro と Plus の全工程を設計どおりに完成させる。Pro はラフ画（鉛筆）→アタリ（色鉛筆）→線画（細いペン）→清書（G ペン）→塗り→仕上げを道具で 1 本ずつ別レイヤーに描く（2026-12-11） | Pro の工程を道具で描く経路を窓に配線した。Plus の未完成の工程と 42 分の時間合わせは未着手 |
 | F98 | 評価の段階を増やす。好き・いまいちに、嫌い・不快を足し、好みとは別に「壊れてる」の印を一緒に付けられるようにする（2026-12-12） | 入れた（一覧の表示、右クリック、チャットの言葉、好みの集計、試験） | atelier/files/library.py、atelier/panels/library_panel.py、atelier/agent/commands.py、tests/test_rating_levels.py |
+| F100 | 評価を全部、絵文字のスタンプ形式にする。一覧では絵の隅に小さなスタンプを重ね、意味はツールチップで出し、場所を取らない（2026-12-12） | 入れた（一覧のスタンプ、ツールチップ、右クリック、選んだ時だけのスタンプの帯、試験） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
