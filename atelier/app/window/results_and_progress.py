@@ -541,36 +541,14 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         try:
             install()
             after = qimage_to_pil(canvas.flatten()).convert("RGB")
-<<<<<<< HEAD
-            looks = {id(item): (item.visible, item.opacity) for item in canvas.layers}
-=======
             # 工程を置くと下のレイヤーが薄くなる・隠れる（清書で線画を 0.3 に、塗りで線画を隠す）。
             # 前は筆の間ずっと下の線画が元の濃さのまま残り、新しい線と少しずれて 2 本に見えた
             settled = {id(item): (item.visible, item.opacity) for item in existing}
->>>>>>> origin/claude/FIX-plus-double-20261212
         finally:
             try:
                 rollback()
             finally:
                 player.placing = False
-<<<<<<< HEAD
-        # 下の工程を薄くする・隠すのは、筆で描き始める前に済ませる（人も下書きを薄くしてから描く）。
-        # 済ませずに筆を動かすと、濃いままの線画の上に清書の線が出て二重線に見えた。
-        # 確定できなかった回も濃さを戻さない（見えている絵を筆のあとに出し直さない）
-        faded = False
-        # 塗りの回は、線のレイヤーの見え方を筆の間に変えない（塗りの画素は、確定する見え方との違いとして作るため）
-        for item in (canvas.layers if kind in pro.LINE_KINDS else ()):
-            look = looks.get(id(item))
-            if look is not None and look != (item.visible, item.opacity):
-                item.visible, item.opacity = look
-                faded = True
-        if faded:
-            canvas.rebuild()
-        before = qimage_to_pil(canvas.flatten()).convert("RGB")
-        # 筆が通った画素を描き込むレイヤー。覗く窓（show_overlay）を外したあと、筆の途中の絵の行き先が無く、
-        # 筆の間はキャンバスが変わらず、描き終わりに工程の絵が一度に出ていた。確定と途中の保存の前に外す
-        brushed = Layer(f"{kind}（筆で描いている所）", blank(*canvas.size_px()))   # 工程のレイヤーと同じ名前を 2 枚並べない
-=======
         original = qimage_to_pil(canvas.flatten()).convert("RGB")
         # 人が清書の前に下描きを薄くするのと同じく、筆を入れる前に下のレイヤーの見え方だけを先に合わせる。
         # 確定と途中で止めた回は、元の見え方に戻してから扱う（install が同じ見え方を付け直す）
@@ -584,7 +562,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         # 同じ名前のレイヤーが既にある（同じ種類の工程をもう一度描く）ときは、名前を分けて 2 枚に見せない
         taken = {item.name for item in canvas.layers}
         brushed = Layer(kind if kind not in taken else f"{kind}（筆の途中）", blank(*canvas.size_px()))
->>>>>>> origin/claude/FIX-plus-double-20261212
         canvas.layers.append(brushed)
         canvas.rebuild()
 
