@@ -24,6 +24,17 @@ TONE_R = 3            # 紙のトーンとみる明るい差の、正方形の�
 REDRAW_SHARE = 12.0 / 384.0   # 新しい線からこの距離（絵の長い辺の割合）までの消える線は「引き直した線」（前の版と同じ値）
 
 
+def channel_max(a):
+    """RGB（最後の軸が 3）の画素ごとの最大。a.max(axis=-1) と同じ値。3 つの面を要素ごとに比べる方が、長さ 3 の軸で畳むより
+    10 倍ほど速い（実寸の絵の描き足しを考える間の、いちばん大きい部分だった）"""
+    return np.maximum(np.maximum(a[..., 0], a[..., 1]), a[..., 2])
+
+
+def channel_min(a):
+    """RGB の画素ごとの最小。a.min(axis=-1) と同じ値（channel_max と同じ理由）"""
+    return np.minimum(np.minimum(a[..., 0], a[..., 1]), a[..., 2])
+
+
 def lum(a):
     a = a.astype(np.float32)
     return a[..., 0] * 0.299 + a[..., 1] * 0.587 + a[..., 2] * 0.114
@@ -31,7 +42,7 @@ def lum(a):
 
 def chroma(a):
     a = a.astype(np.int16)
-    return a.max(axis=-1) - a.min(axis=-1)
+    return channel_max(a) - channel_min(a)
 
 
 def line_like(arr) -> bool:
@@ -39,7 +50,7 @@ def line_like(arr) -> bool:
     arr = np.asarray(arr, np.float32)
     lm = arr[..., 0] * 0.299 + arr[..., 1] * 0.587 + arr[..., 2] * 0.114
     mid = float(((lm > 40) & (lm < 200)).mean())
-    sat = float((arr.max(axis=2) - arr.min(axis=2)).mean())
+    sat = float((channel_max(arr) - channel_min(arr)).mean())
     return mid <= 0.10 and sat <= 15.0
 
 
@@ -159,7 +170,7 @@ def white_paint(A, B):
     none = np.zeros(A.shape[:2], bool)
     if not line_like(B):
         return none
-    white = (A.min(axis=2) >= WHITE_LEAST) & (B.min(axis=2) >= WHITE_LEAST)
+    white = (channel_min(A) >= WHITE_LEAST) & (channel_min(B) >= WHITE_LEAST)
     lab, n = label(white)
     if not n:
         return none
@@ -229,15 +240,18 @@ def _ink_keys(A, la, line, thick, key, kinds, colors, seeds):
     太い所（thick。塗った瞳、黒く塗った髪）はその系統の色の面の跡にする。どちらも同じ道具・同じ 1 色
     （鉛筆のラフは灰色の系統 1 つで、色を替えない）。線の縁の薄い画素（紙と混ざって彩度の落ちた所）は、
     すぐそばの色の付いた線の系統にする（縁だけが別の灰色の線として、もう 1 度なぞられないように）"""
-    ch = chroma(A)
-    a = A.astype(np.float32)
-    mx = a.max(axis=2)
-    mn = a.min(axis=2)
+    # 色相は線の画素だけで計算する（線の外は -1 にするので、絵全体で計算しても使わない）。式は画素ごとに同じなので値も同じ。
+    # 絵全体で計算すると、実寸の絵の描き足しを考える 1 回ごとに 0.1 秒ほどかかった
+    group = np.full(line.shape, -1, np.int32)
+    sub = A[line]
+    ch = chroma(sub)
+    a = sub.astype(np.float32)
+    mx = channel_max(a)
+    mn = channel_min(a)
     rgb_d = np.maximum(mx - mn, 1e-6)
     r_, g_, b_ = a[..., 0], a[..., 1], a[..., 2]
     hue = np.where(mx == r_, ((g_ - b_) / rgb_d) % 6, np.where(mx == g_, (b_ - r_) / rgb_d + 2, (r_ - g_) / rgb_d + 4)) * 60.0
-    group = np.where(ch >= GRAY_CHROMA, (hue // (360 // HUE_BINS)).astype(np.int32) + 1, 0)
-    group[~line] = -1
+    group[line] = np.where(ch >= GRAY_CHROMA, (hue // (360 // HUE_BINS)).astype(np.int32) + 1, 0)
     colored = [g for g in np.unique(group[line]) if g > 0]
     if colored:
         best_n = np.zeros(line.shape, np.int32)

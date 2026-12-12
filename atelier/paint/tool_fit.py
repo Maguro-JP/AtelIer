@@ -73,14 +73,18 @@ def densify(points: np.ndarray, pressures: np.ndarray, step: float):
     """点の間を step 画素より細かくする（間の点でも穂先の太さを確かめるため）"""
     if len(points) < 2:
         return points, pressures
-    out_p, out_r = [points[:1]], [pressures[:1]]
-    for i in range(1, len(points)):
-        a, b = points[i - 1], points[i]
-        n = max(1, int(np.ceil(float(np.hypot(*(b - a))) / max(0.5, step))))
-        t = (np.arange(1, n + 1) / n)[:, None]
-        out_p.append(a + (b - a) * t)
-        out_r.append(pressures[i - 1] + (pressures[i] - pressures[i - 1]) * t[:, 0])
-    return np.vstack(out_p), np.concatenate(out_r)
+    # 区間ごとの Python の繰り返しをやめ、全部の区間を 1 度に作る（式は区間ごとと同じなので値も同じ）。
+    # 実寸の絵の描き足しでは 1 回に数千本の操作があり、区間ごとの繰り返しが目立った
+    a, b = points[:-1], points[1:]
+    d = b - a
+    n = np.maximum(1, np.ceil(np.hypot(d[:, 0], d[:, 1]) / max(0.5, step)).astype(np.int64))
+    seg = np.repeat(np.arange(len(n)), n)
+    k = np.arange(len(seg)) - np.repeat(np.cumsum(n) - n, n) + 1
+    t = k / n[seg]
+    pr = np.asarray(pressures)
+    out_p = a[seg] + d[seg] * t[:, None]
+    out_r = pr[:-1][seg] + (pr[1:] - pr[:-1])[seg] * t
+    return np.vstack([points[:1], out_p]), np.concatenate([pressures[:1], out_r])
 
 
 def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
@@ -136,8 +140,11 @@ def steer(dist: np.ndarray, pts: np.ndarray) -> np.ndarray:
         if not low.any():
             break
         p = pts[low]
-        gx = _at(dist, p + (h_, 0.0)) - _at(dist, p - (h_, 0.0))
-        gy = _at(dist, p + (0.0, h_)) - _at(dist, p - (0.0, h_))
+        m = len(p)
+        # 4 つの向きの読みを 1 回にまとめる（_at は点ごとの式なので、まとめても値は同じ）
+        v = _at(dist, np.concatenate([p + (h_, 0.0), p - (h_, 0.0), p + (0.0, h_), p - (0.0, h_)]))
+        gx = v[:m] - v[m:2 * m]
+        gy = v[2 * m:3 * m] - v[3 * m:]
         n = np.hypot(gx, gy)
         move = n > 1e-6
         idx = np.nonzero(low)[0][move]
