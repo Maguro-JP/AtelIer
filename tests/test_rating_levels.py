@@ -138,22 +138,77 @@ class RatingMenuTest(unittest.TestCase):
         item = w.library.add_work(str(self.pic), {"prompt": "x"})
         w.library_panel.refresh()
         acts = self.menu()
-        for label in ("♥ 好き", "× いまいち", "✕ 嫌い", "⛔ 不快", "⚠ 壊れてる", "評価を外す"):
+        for label in ("❤️ 好き", "😐 いまいち", "👎 嫌い", "🤢 不快", "💥 壊れてる", "評価を外す"):
             self.assertIn(label, acts)
-        acts["♥ 好き"].trigger()
-        self.menu()["⚠ 壊れてる"].trigger()
+        acts["❤️ 好き"].trigger()
+        self.menu()["💥 壊れてる"].trigger()
         entry = w.library.get(item["id"])
         self.assertEqual((entry["rating"], entry["flags"]), (LIKE, [BROKEN]))
-        self.assertEqual(w.library_panel.works.item(0).text(), "♥ 好き ⚠ 壊れてる")
         acts = self.menu()
-        self.assertTrue(acts["♥ 好き"].isChecked() and acts["⚠ 壊れてる"].isChecked())
-        acts["⛔ 不快"].trigger()   # 好みは 1 つだけ。不快に替わり、印は残る
+        self.assertTrue(acts["❤️ 好き"].isChecked() and acts["💥 壊れてる"].isChecked())
+        acts["🤢 不快"].trigger()   # 好みは 1 つだけ。不快に替わり、印は残る
         self.assertEqual((entry["rating"], entry["flags"]), (UNPLEASANT, [BROKEN]))
-        self.menu()["⚠ 壊れてる"].trigger()   # 印を外す
-        self.menu()["⛔ 不快"].trigger()       # 選んでいる評価をもう一度選ぶと外れる
+        self.menu()["💥 壊れてる"].trigger()   # 印を外す
+        self.menu()["🤢 不快"].trigger()       # 選んでいる評価をもう一度選ぶと外れる
         self.assertEqual((entry["rating"], entry["flags"]), (NONE, []))
-        self.assertEqual(w.library_panel.works.item(0).text(), "")
         self.assertFalse(self.menu()["評価を外す"].isEnabled())
+
+    def test_stamps_on_picture_not_in_name(self):
+        """評価と印は絵の隅のスタンプで出し、名前の横に文字で並べない。意味はツールチップで出す"""
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QHelpEvent
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        from atelier.panels.library_panel import STAMPS_ROLE
+        w = self.w
+        item = w.library.add_work(str(self.pic), {"prompt": "x"})
+        w.library.rate(item["id"], LIKE)
+        w.library.set_flag(item["id"], BROKEN, True)
+        w.library_panel.refresh()
+        view = w.library_panel.works
+        row = view.item(0)
+        self.assertEqual(row.data(STAMPS_ROLE), [("❤️", "好き"), ("💥", "壊れてる")])
+        self.assertEqual(row.text(), "")                    # 名前の横に文字を足さない
+        self.assertIn("❤️ 好き", row.toolTip())
+        self.assertIn("💥 壊れてる", row.toolTip())
+        # スタンプに合わせたときは、そのスタンプの意味だけを出す
+        delegate = view.itemDelegate()
+        opt = QStyleOptionViewItem()
+        opt.rect = view.visualItemRect(row)
+        rects = delegate._rects(opt, 2)
+        shown = []
+        with mock.patch("atelier.panels.library_panel.QToolTip.showText", lambda pos, text, *a: shown.append(text)):
+            for r in rects:
+                ev = QHelpEvent(QEvent.ToolTip, r.center(), view.viewport().mapToGlobal(r.center()))
+                self.assertTrue(delegate.helpEvent(ev, view, opt, view.indexFromItem(row)))
+        self.assertEqual(shown, ["❤️ 好き", "💥 壊れてる"])
+        # 隅に描いたスタンプが、絵の上に実際に出る（白い丸の画素がある）
+        img = view.viewport().grab().toImage()
+        c = img.pixelColor(rects[0].center().x() - 6, rects[0].center().y())
+        self.assertGreater(min(c.red(), c.green(), c.blue()), 200)
+
+    def test_stamp_bar_only_when_selected(self):
+        w = self.w
+        item = w.library.add_work(str(self.pic), {"prompt": "x"})
+        panel = w.library_panel
+        panel.refresh()
+        panel.tabs.setCurrentWidget(panel.works)
+        panel.works.clearSelection()
+        self.assertTrue(panel.stamp_bar.isHidden())        # 選んでいない時は場所を取らない
+        panel.works.item(0).setSelected(True)
+        self.assertFalse(panel.stamp_bar.isHidden())
+        like, broken = panel.stamp_buttons[("rating", LIKE)], panel.stamp_buttons[("flag", BROKEN)]
+        self.assertEqual(like.toolTip(), "❤️ 好き")
+        like.click()
+        broken.click()
+        entry = w.library.get(item["id"])
+        self.assertEqual((entry["rating"], entry["flags"]), (LIKE, [BROKEN]))
+        self.assertTrue(like.isChecked() and broken.isChecked())
+        like.click()                                       # もう一度押すと外れる
+        broken.click()
+        self.assertEqual((entry["rating"], entry["flags"]), (NONE, []))
+        self.assertLessEqual(panel.stamp_bar.sizeHint().height(), 40)
+        panel.works.clearSelection()
+        self.assertTrue(panel.stamp_bar.isHidden())
 
     def test_chat_words(self):
         from atelier.agent.chat_ops import by_rules
