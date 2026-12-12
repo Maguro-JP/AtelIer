@@ -166,7 +166,8 @@ class ProToolDrawMixin:
         if fresh:
             layer.visible = True   # 描き直しの工程では、利用者がレイヤーの欄で隠したレイヤーを勝手に出さない
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
-        canvas.current = index
+        # 選択は動かさない。道具は index のレイヤーを指して描く（tool_work_begin）。前はここで工程のレイヤーを選び、
+        # 利用者の選んだレイヤーが工程ごとに勝手に替わった
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()

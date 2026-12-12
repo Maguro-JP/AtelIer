@@ -147,7 +147,7 @@ class ToolPlayer:
         self.reset()
         self.job = job
         self.canvas.tool_work_begin(layer, record=record)
-        self.layer = self.canvas.current
+        self.layer = self.canvas.tool_work_layer()   # 描く先は作業のレイヤー（利用者の選んだレイヤーは動かさない）
         px = tool_motion.px_per_mm(self.canvas.size_px())
         self.px_mm = px
         self._compute(lambda: job.first_ops(self.pos))

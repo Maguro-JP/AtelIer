@@ -465,7 +465,7 @@ class AiResultsMixin:
         try:
             before = len(self.canvas.layers)
             if self._put_fix(path, f"赤ペンの直し {n}" + ("（崩れあり）" if bad else "")) and len(self.canvas.layers) > before:
-                self.canvas.layers[self.canvas.current].redpen = True   # 消したら何も残さない直しのレイヤーの印
+                self.canvas.layers[-1].redpen = True   # 消したら何も残さない直しのレイヤーの印
                 placed = True
         except (OSError, ValueError) as e:
             self.say(f"直しをレイヤーに置けませんでした（{e}）")

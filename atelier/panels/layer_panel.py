@@ -117,6 +117,9 @@ class LayerPanel(QWidget):
         # 「－」を押すと選んだ印ではなくレイヤーが消えた
         old = self.list.currentItem()
         keep = old.data(ROLE_INDEX) if old is not None else None
+        # 欄のスクロール位置は、利用者が自分で動かすまで変えない。作り直すと一番上へ戻り、選んだ行へ飛ぶので、前の位置に戻す
+        # （前は AI がレイヤーを足すたびに欄が勝手に動き、見ていた行を見失った）
+        scrolled = self.list.verticalScrollBar().value()
         self.list.blockSignals(True)
         self.list.clear()
         pen = getattr(c, "redpen", None)
@@ -159,6 +162,8 @@ class LayerPanel(QWidget):
                 self.list.setCurrentItem(item)
         if keep_item is not None:
             self.list.setCurrentItem(keep_item)
+        self.list.doItemsLayout()   # スクロールの幅を今の行の数で決めてから戻す（遅らせた並べ直しのままだと 0 に切り詰められる）
+        self.list.verticalScrollBar().setValue(scrolled)
         if c.layers:
             layer = c.layers[max(0, min(c.current, len(c.layers) - 1))]   # 消した直後の古い番号でも落ちない
             self.opacity.blockSignals(True)
