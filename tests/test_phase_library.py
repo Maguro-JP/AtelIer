@@ -78,13 +78,17 @@ class PhaseLibraryTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "points", staticmethod(C.points)), \
              mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
+            # Pro の工程は道具が 1 工程 20 秒ほどで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+            # 工程の絵のライブラリーなので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
+            w._tool_queue().rate = 50.0
+            from atelier.ai import progress_watch
             w._draw_now("赤いマフラーの子")
-            t = time.time()
-            while w.thread is not None and time.time() - t < 120:
+            watch = progress_watch.StallClock(120.0)
+            while w.thread is not None and not watch.stalled():
                 self.qapp.processEvents()
                 time.sleep(0.01)
             self.qapp.processEvents()
-        self.assertIsNone(w.thread, "描く処理が終わらない")
+        self.assertIsNone(w.thread, "描く処理が終わらない（進みが 120 秒止まった）")
 
     def close(self, w):
         w.dirty = False

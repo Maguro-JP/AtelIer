@@ -135,6 +135,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         got = (getattr(self, "_pro_paused", None) or {}).pop(k, None)
         if got:
             self._pro_layers, self._pro_src = dict(got[0]), dict(got[1])
+            from atelier.paint import pro_guard
+            pro_guard.adopt(self.canvas, [x for x in got[0].values() if any(x is y for y in self.canvas.layers)])
             if self._pro_live():   # 元に戻すなどで消えたレイヤーは外す
                 # 止める前の初めの 1 手（描く前の並び）を戻す。描き終わりの置き換えをこの 1 手にまとめ、元に戻す 1 回で描く前に戻す。
                 # 前の版の覚え（2 つ組）には無いので None のまま（そのときは置き換えを別の 1 手で積む前の動き）
@@ -273,6 +275,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れ、道具が描き終えるまで描き手を待たせる
             # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
             # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
+            queue = self._tool_queue()
+            told = len(queue.failures)
             try:
                 self.show_phase_work(img, tag, require_install=True)
             except Exception as e:  # noqa: BLE001
@@ -285,6 +289,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 if mandatory and not owned():
                     drawn.stale = True
+                why = queue.failures[told:]
+                if mandatory and why and owned():
+                    # 道具がこの工程を描き終えずに止まった（計算が落ちた、描いていたレイヤーが無くなった）。描き終えたことにして
+                    # 次の工程へ進まず、描き手を止めてこの工程から再開できるようにする（描いた所までのレイヤーは残す）
+                    failed(why[-1])
+                    return
                 release()
             wait_for_tool()
             return

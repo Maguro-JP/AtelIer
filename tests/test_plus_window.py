@@ -219,8 +219,20 @@ class PlusWindowTest(Flow):
             previous = rgb(self.w.canvas.flatten())
             self.assertEqual(previous.tobytes(), replay.before.tobytes())
             changed = 0
+            # 1 コマの間に筆が画素を置いた区切り。0.1.219 から、短い区切り（縁を 1 画素ずつなぞる筆）は続けて置いてから
+            # 1 コマにまとめるので、1 コマで変わる所は最後の 1 区切りではなく、そのコマで置いた区切りを合わせた所になる
+            placed = []
+            dab = replay._dab
+
+            def record_dab(start, end, radius, allow, origin):
+                put = dab(start, end, radius, allow, origin)
+                if put:
+                    placed.append((start, end, radius))
+                return put
+            replay._dab = record_dab
             with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
                 while player.active():
+                    placed.clear()
                     player._tick()
                     self.assertFalse(hasattr(self.w.canvas, "overlay"))
                     shown = rgb(self.w.canvas.flatten())
@@ -231,13 +243,13 @@ class PlusWindowTest(Flow):
                         bounds = ImageChops.difference(previous, shown).getbbox()
                         if bounds is not None:
                             self.assertIsNotNone(tip)
-                            x, y, radius = tip
+                            self.assertTrue(placed, "筆が画素を置いていないコマで絵が変わった")
                             l, t, r, b = bounds
-                            start, end, brush_radius = replay.last_capsule
-                            self.assertGreaterEqual(l, min(start[0], end[0]) - brush_radius - 1)
-                            self.assertLessEqual(r - 1, max(start[0], end[0]) + brush_radius + 1)
-                            self.assertGreaterEqual(t, min(start[1], end[1]) - brush_radius - 1)
-                            self.assertLessEqual(b - 1, max(start[1], end[1]) + brush_radius + 1)
+                            # 変わった所は、そのコマで筆が通った区切りの外に出ない
+                            self.assertGreaterEqual(l, min(min(s[0], e[0]) - rr for s, e, rr in placed) - 1)
+                            self.assertLessEqual(r - 1, max(max(s[0], e[0]) + rr for s, e, rr in placed) + 1)
+                            self.assertGreaterEqual(t, min(min(s[1], e[1]) - rr for s, e, rr in placed) - 1)
+                            self.assertLessEqual(b - 1, max(max(s[1], e[1]) + rr for s, e, rr in placed) + 1)
                             changed += 1
                     previous = shown
             self.assertGreater(changed, 4, "下塗りが筆で塗られていかない")

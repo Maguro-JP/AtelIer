@@ -1589,6 +1589,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     if "アタリ" not in shown_layers:
                         show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
         st["atari_mended"] = retry and st.get("atari_mended", False)
+        if not retry:
+            st.pop("removed", None)   # 描き直したアタリには、前のアタリで消した物の囲みは当てはまらない
         if tool_atari:
             # アタリは測って計算した線だけを足すので、測れる物が無い絵（人物でなく、足元も地平線も消失点も測れない）では線が無い。
             # 当て推量の線で埋めず、止めもせず、ラフ画のまま次へ進む（前は主役の輪郭を必ず引いていたので、ここで止めていた）
@@ -1696,6 +1698,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if "アタリ" not in shown_layers:
             show_phase(guides, 2, layer="アタリ", strokes=strokes, pending_save=True)
         st["atari_mended"] = False
+        st.pop("removed", None)
         names_drawn = list(dict.fromkeys(line["what"] for line in strokes))
         numbers = {"brush": "color_pencil", "atari": {
             "perspective": {"horizon": horizon},
@@ -2329,6 +2332,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if pt.grain(flat) < pt.grain(color):
                 say("下塗りの色に粒が出たので、面の色に寄せて平らにします（下塗りはベタ塗り）")
                 color = admit(color, flat, "下塗り（粒を平らにする）")
+        removed = st.get("removed")
+        if removed is not None and removed.size == color.size and removed.getextrema()[1] != 0:
+            # アタリで消した物（余分な人、重なった物）を、下塗りが土台の色から塗り戻さない。土台は直す前の構図のままなので、
+            # 消した囲みの中は囲みの外の色を流し込んで消す。アタリのレイヤーの画素は使わない（色鉛筆の線と中心線が塗りに写る）
+            say("アタリで消した物は、下塗りで塗り戻しません")
+            color = pt.erase_fill(color, removed)
         # 清書から後は線画（清書）だけを下敷きにし、ラフ画とアタリのレイヤーは参照も合成もしない。
         # 前はアタリのレイヤーが線の絵と読めないとき、その画素を下塗りの色の絵へ合成していて、
         # アタリの色鉛筆の線（中心線も）が塗りと仕上がりに残った
@@ -2801,6 +2810,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "missing": list(req.get("missing", [])) if req.get("readable") else [],
                 "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
                 "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
+
+    def remember_removed(item, mask):
+        """アタリで消す直し（人数・物の重複）の囲みを覚える。土台の絵は直す前のままなので、下塗りがこの囲みの中を
+        土台の色から塗り戻さないようにする"""
+        if item not in ("人数", "物の重複") or mask is None:
+            return
+        from PIL import ImageChops
+        mk = mask.convert("L")
+        prev = st.get("removed")
+        st["removed"] = mk if prev is None or prev.size != mk.size else ImageChops.lighter(prev, mk)
 
     def dust_origin(i):
         """ゴミの出どころの規則で「初めからあった印」とみなす絵。線画まではラフ（ラフにあった印はゴミに数えない）、
@@ -5126,6 +5145,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                     st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
+                                    remember_removed(item, mask)
                                 s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-直し", publish=False)
                                 s["status"] = "done"
                             else:
@@ -5302,6 +5322,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
+                                    if not full:
+                                        remember_removed(item, m)
                                 s["image"] = mrow["image"] = save_img(kept_of(i, tried), i, f"{names[i]}-{'赤ペンの' if how.get('mask') == 'pen' else ''}直し", publish=False)
                                 s["status"] = "done"
                             else:
