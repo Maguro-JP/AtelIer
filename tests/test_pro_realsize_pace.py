@@ -6,6 +6,7 @@
 - 工程ごとの道具の秒が、目安と描き足しの回の目安の和に収まる
 - 受け取った操作は全部ストロークとして描いた（捨てていない）、工程のレイヤーが全部立った
 - 実寸では速めた工程がある（人の手の速さのままでは収まらない大きさで試している）
+- 描き終わりの見えている絵が、最後の工程の手本（模型の絵）と画素ごとに FINISH_TOL の内に収まる（仕上げの画素合わせ）
 """
 import os
 import sys
@@ -45,6 +46,14 @@ class RealSizeProRunTest(NB.Base):
         ps = [mock.patch.object(w, "_keep_original", lambda x: x),
               mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
         ps += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
+        jobs = []
+        from atelier.paint.tool_player import ToolJob
+        job_init = ToolJob.__init__
+
+        def keep_job(job, *a, **k):
+            job_init(job, *a, **k)
+            jobs.append(job)
+        ps.append(mock.patch.object(ToolJob, "__init__", keep_job))
         for p in ps:
             p.start()
             self.addCleanup(p.stop)
@@ -85,6 +94,18 @@ class RealSizeProRunTest(NB.Base):
         # 道具の秒の合計は、全部の工程の目安と描き足しの回の和の中（人の手の速さのままでは 1 回が 15 分を超えた）
         rounds = sum(len(e["paces"]) for e in log)
         self.assertLessEqual(frames * DT, len(log) * (ToolPlayer.PHASE_SECONDS + 1.0) + rounds * ToolPlayer.ROUND_SECONDS + 5.0)
+        # 最後の工程の手本（模型の描いた仕上げの絵）と、見えている絵を画素ごとに比べる。仕上げの画素合わせ
+        # （refine_ops.finish_pixels）のあとは、差が FINISH_TOL を超える画素が 1 つも無い（前は 24 を超える画素が 249、
+        # 8 を超える画素が 7,926 残った）
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint.refine_ops import FINISH_TOL
+        last = [j for j in jobs if j.kind == "fill"]
+        self.assertTrue(last, "塗りの工程を道具で描いていない")
+        shown = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
+        off = np.abs(shown - np.asarray(last[-1].raw, np.int16)).max(axis=2) > FINISH_TOL
+        print(f"  描き終わりと {FINISH_TOL} より違う画素: {int(off.sum())}", file=sys.stderr)
+        self.assertEqual(0, int(off.sum()), np.argwhere(off)[:10].tolist())
         layers = [layer.name for layer in w.canvas.layers]
         for kind in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
             self.assertIn(kind, layers, f"工程のレイヤーが無い: {layers}")

@@ -292,8 +292,12 @@ class ProToolLayersTest(unittest.TestCase):
         なぞって見せる見せ方（brush_reveal）は通らない"""
         import atelier.paint.brush_reveal as br
         self._run(SEQ)
+        # 描き終わりの絵は最後の工程と違う所を持たせる。同じ絵だと、塗りの工程の画素合わせで既に手本どおりになっていて、
+        # 描き足す所が無い（前は塗りの縁の画素が残り、同じ絵でも描き足していた）
+        final = painted()
+        final.paste((250, 120, 120), (40, 40, 60, 60))
         with mock.patch.object(br.Player, "show", side_effect=AssertionError("描き終わりの絵をなぞって見せた")):
-            got = self.strokes(lambda: self._place_final(painted()))
+            got = self.strokes(lambda: self._place_final(final))
         self.assertTrue(got)
         self.assertEqual(set(got), {"筆"})
 
