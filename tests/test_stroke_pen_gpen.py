@@ -81,7 +81,10 @@ class PenAndGPen(unittest.TestCase):
         self.assertEqual(len(clean), 2)
         self.assertNotEqual(xy(previous[0]), xy(line[0]))
         for old, drawn, accepted in zip(previous, clean, line):
-            self.assertEqual(xy(drawn), xy(accepted))
+            # 清書の G ペンは線画の道をならして引く（ガタつきを消す）。線画の道からは GPEN_KEEP 画素の内に留まる
+            ref = np.asarray(xy(accepted))
+            far = max(float(np.hypot(*(ref - np.asarray(q)).T).min()) for q in xy(drawn))
+            self.assertLessEqual(far, scene_strokes.GPEN_KEEP + 0.35)
             for key in ("tool", "width", "color", "what"):
                 self.assertEqual(drawn[key], old[key])
             self.assertGreater(max(p[2] for p in drawn["points"]), drawn["points"][0][2])

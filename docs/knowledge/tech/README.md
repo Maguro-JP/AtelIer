@@ -5,6 +5,7 @@
 
 | 題 | 段 | 技術の場所 | 日付 |
 |---|---|---|---|
+| [清書の G ペンの線を、太らせるだけでなく入り抜きと強弱のある線にする](2026-12-12-gpen-line.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-12 |
 | [Pro モードの工程を、アプリの道具で 1 本ずつ描く](2026-12-06-drawing-tools.md) | 実装 | `atelier/paint/canvas.py` | 2026-12-06 |
 | [Pro モードの描き終わるまでの時間を、描き直しと直しの回し方で延ばさない](pro-time-restore.md) | 実装 | `atelier/ai/phases.py` |  |
 | [ラフ画とアタリを、鉛筆と色鉛筆のストロークの並びとして描く](rough-and-atari.md) | 実装 | `atelier/ai/body_frame.py` |  |
