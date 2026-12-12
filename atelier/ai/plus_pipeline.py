@@ -424,7 +424,7 @@ def legacy_trace(reference, tool="pen", *, scene=None):
     """Recover the existing illustration-to-ink conversion and trace its actual strokes."""
     from atelier.ai import phase_tools
 
-    ink=phase_tools.lines_from(reference).convert("RGB")
+    ink=phase_tools.lines_from(reference,solid=True).convert("RGB")
     if scene is not None:
         from atelier.ai.plus_ink import separate_cast_lines
         ink,_=separate_cast_lines(reference,ink,scene)
@@ -530,8 +530,17 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 if not ops:  # Do not erase all traceable marks from a very sparse guide.
                     ink,ops=old_ink,old_ops
             else:
-                ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
-                ops=[dict(op,tool=tool) for op in old_ops]
+                # 線画は清書の元になる、つながった輪郭の線だけにする。線の絵の細線化をそのまま
+                # なぞると、毛羽・かけら・点・縁の 2 本取りが糸くずとナメクジになった
+                from atelier.ai.figure_ink import ink_paths
+
+                pen_lines,major=ink_paths(old_ink,reference=reference if scene is None else None)  # 顔と手の小さな形の線も残す
+                if pen_lines:
+                    ops=scene_strokes.ink(reference,pen_lines,tool,major_count=major)
+                    ink=render(ops,reference.size)
+                else:
+                    ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
+                    ops=[dict(op,tool=tool) for op in old_ops]
             yield ink,ops,layer,tool
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)))

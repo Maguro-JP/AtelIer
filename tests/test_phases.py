@@ -387,7 +387,8 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(all(r["readable"] and not (r["after"] if r["fixed"] else r["found"]) for r in got["phases"]))
         self.assertEqual(painter.steps, 20)
         self.assertTrue(any(s.startswith("工程 1/") for s in said))
-        self.assertTrue(all("累計" not in s for s in said))   # 累計の表記は出さない（利用者の指示）
+        # 累計は進み具合の欄の 1 行にだけ出す。欄へ数だけを渡す知らせ（COUNT_NOTE）のほかの文には書かない
+        self.assertTrue(all("累計" not in s for s in said if not s.startswith(phases.COUNT_NOTE)))
 
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)
@@ -5224,6 +5225,23 @@ class FromBaseTest(unittest.TestCase):
         run = dark[48, 10:24]                                           # 左の縦の輪郭を横に切る
         self.assertLessEqual(int(run.sum()), 2, "1 画素の線が太った")
         self.assertTrue(run.any())
+
+    def test_lines_from_keeps_a_thick_dark_line_one_line(self):
+        """Plus の線（solid）では、太い暗い線を中まで線のまま抜く。前はぼかしの差で両側の縁だけが線になり、Plus の筆がその 2 本の縁を
+        別々になぞって二重線に見えた（384 画素の絵で幅 9 画素の線の真ん中が 120、1024 画素で幅 14 画素が 189）。
+        広い暗い面（黒い髪や服）は、今までどおり縁だけを線にする"""
+        import numpy as np
+        from PIL import Image, ImageDraw
+        for side, width in ((384, 9), (1024, 14)):
+            with self.subTest(side=side, width=width):
+                im = Image.new("RGB", (side, side), "white")
+                d = ImageDraw.Draw(im)
+                d.line((20, side // 2, side - 20, side // 2), fill=(20, 20, 20), width=width)
+                d.rectangle((20, side - 160, side - 20, side - 20), fill=(20, 20, 20))
+                a = np.asarray(pt.lines_from(im, solid=True).convert("L"))
+                rows = np.nonzero(np.asarray(im.convert("L"))[:side // 2 + 20, side // 2] < 128)[0]
+                self.assertLess(int(a[rows, side // 2].max()), 64, "太い線の中が抜けて 2 本の線になった")
+                self.assertGreater(int(a[side - 90, side // 2]), 200, "広い暗い面が塗りつぶしの線になった")
 
     def test_ink_levels_firms_faint_lines(self):
         """線をそろえる: 濃い線と薄い線が混ざった線画でも、薄い線（指の線）を黒まで引き上げる。紙のむらは線にしない。

@@ -228,7 +228,7 @@ class ActivityPanel(QWidget):
         self.stop_tool.show()
         self.sheet = (1, 1)
         self.phase, self.phase_last, self.words_log = None, None, []
-        self.phase_pct = None
+        self.phase_pct, self.phase_total, self.phase_steps = None, None, None
         self.detail.setToolTip("")
         self.started = time.time()
         self.text, self.mode = text, mode
@@ -247,7 +247,7 @@ class ActivityPanel(QWidget):
 
     def status(self, msg: str, step: int | None = None, total: int | None = None):
         import re
-        from atelier.ai.phases import COMPLEMENT_NOTE, WORDS_NOTE
+        from atelier.ai.phases import COMPLEMENT_NOTE, COUNT_NOTE, WORDS_NOTE
         from atelier.ui.phase_display import relabel
         shown = relabel(msg)
         if shown is None:   # 描かない工程（目的）は見せない。番号は描く工程だけで数える
@@ -259,17 +259,24 @@ class ActivityPanel(QWidget):
             self.words_log.append((f"工程 {self.phase[0]}/{self.phase[1]}「{self.phase[2]}」: " if self.phase else "") + msg)
             self.detail.setToolTip("\n".join(self.words_log[-12:]))
             return
-        p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」", msg)
+        if msg.startswith(COUNT_NOTE):
+            # 工程の数（今の工程 i、要る工程の数 N、累計 m）。見出しの 1 行だけを書き換え、文としては出さない。
+            # 前は数が工程の知らせの文（「直し n 回、累計 m 工程」）や「要る工程 a→b」にも載り、詳細の文と見出しに同じ数が並んだ
+            c = re.match(re.escape(COUNT_NOTE) + r"(\d+)/(\d+)、累計 (\d+)", msg)
+            if c:
+                self.phase_total = int(c.group(3))
+                if self.phase:   # 直しで工程が足されたら N をすぐ増やす。飛ばされた工程で番号が N を超えたら i も直す
+                    self.phase = (int(c.group(1)), int(c.group(2)), self.phase[2])
+                    self._phase_line()
+                    seen = getattr(self, "phase_pct", None)
+                    self.changed.emit(f"{self.mode}: {self.state.text()}", min(seen[1], 99) if seen else -1)
+            return
+        text = msg   # 詳細に出す文
+        p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
         if p:   # 工程に分けて描く（atelier/ai/phases.py）。どの工程かを覚え、帯は全体の進みで出す
             self.phase = (int(p.group(1)), int(p.group(2)), p.group(3))
-            c = re.search(r"累計 (\d+) 工程", msg)   # 知らせは「（直し n 回、累計 m 工程）」。前は「（累計」で探して一度も出なかった
-            self.phase_total = int(c.group(1)) if c else None
-        a = re.search(r"要る工程 (\d+)→(\d+)", msg)
-        if a and self.phase:   # 直しで工程が足されたら、見出しの要る工程の数をすぐ増やす
-            self.phase = (self.phase[0], int(a.group(2)), self.phase[2])
-        b = re.search(r"今の工程 (\d+)/(\d+)", msg)
-        if b and self.phase:   # 今の工程が飛ばされて数から外れた。番号も直さないと「工程 55/54」のように要る数を超えて見えた
-            self.phase = (int(b.group(1)), int(b.group(2)), self.phase[2])
+            # 番号と名前は見出しの 1 行に出すので、詳細には工程の中でしている事だけを出す（同じ番号を 2 か所に出さない）
+            text = msg[p.end():] or self.detail.text()
         m = re.match(r"(\d+)/(\d+) 枚目", msg)
         if m:
             if (int(m.group(1)), int(m.group(2))) != getattr(self, "sheet", (1, 1)):
@@ -310,9 +317,8 @@ class ActivityPanel(QWidget):
             if seen is not None and seen[0] == (i, n):
                 pct = max(pct, seen[1])
             self.phase_pct = ((i, n), pct)
-            run = getattr(self, "phase_total", None)
-            self.state.setText(f"工程 {i}/{n}　{name}" + (f"（累計 {run} 工程）" if run is not None else "")
-                               + (f"  {step}/{total}" if step is not None and total else ""))
+            self.phase_steps = (step, total) if step is not None and total else None
+            self._phase_line()
             pct = min(pct, 99)
         else:
             if step is not None and total:
@@ -324,11 +330,21 @@ class ActivityPanel(QWidget):
             self.state.setText(n + (waiting or STAGE_TITLE.get(self.stage, "準備中"))
                                + (f"  {step}/{total}" if step is not None and total else ""))
         self.last_step = time.time()
-        self.detail.setText(msg)   # 今している事を文でも出す（帯だけでは止まって見える）
+        self.detail.setText(text)   # 今している事を文でも出す（帯だけでは止まって見える）
         self.changed.emit(f"{self.mode}: {self.state.text()}", pct)
-        self.progress_view.setToolTip(f"{msg}\n{self.mode}\n{self.text}")
+        self.progress_view.setToolTip(f"{text}\n{self.mode}\n{self.text}")
         self._show_time()
         self._fit()
+
+    def _phase_line(self):
+        """進み具合の欄の見出しの 1 行「工程 i/N 名前　累計 m 工程」。工程の数は、ここ 1 か所にだけ出す"""
+        if not self.phase:
+            return
+        i, n, name = self.phase
+        run = getattr(self, "phase_total", None)
+        steps = getattr(self, "phase_steps", None)
+        self.state.setText(f"工程 {i}/{n} {name}" + (f"　累計 {run} 工程" if run is not None else "")
+                           + (f"  {steps[0]}/{steps[1]}" if steps else ""))
 
     def _show_time(self):
         self._show_alive()

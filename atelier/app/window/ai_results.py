@@ -54,7 +54,12 @@ class AiResultsMixin:
                 # 編集レイヤーがない回は従来通り工程画像を隠して残す。
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
                     live = self._pro_live() if preview and getattr(self, "_pro_draw_on_layer", False) else {}
-                    if live:
+                    if preview and getattr(self, "_pro_tool_used", False):
+                        # 道具で工程を描いた回（既定の経路）も同じ。検品の写しを手本に道具で描き直すと（_put_pro_final →
+                        # tool_draw_final）、清書で止まった回に写しの色の「塗り」が足され、描いた絵が崩れて終わった。
+                        # 名前だけを、まだ描いている工程を描き終えたあとに足す
+                        self._tool_queue().add("名前", lambda: self._tool_note("（検品を通っていない）"))
+                    elif live:
                         # The review PNG is a worker snapshot, not a command to
                         # repaint the user's independently editable native layers.
                         for layer in reversed(self.canvas.layers):
@@ -412,7 +417,8 @@ class AiResultsMixin:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         if visible_at_stop is not None:
             self._keep_stopped_preview(f.parent, visible_at_stop)
-        self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
+        # 要る工程の数と累計は進み具合の欄の 1 行（工程 i/N 名前　累計 m 工程）にだけ出す。同じ数を文にして会話に重ねない
+        self.say(head)
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 

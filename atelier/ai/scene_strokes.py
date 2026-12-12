@@ -304,6 +304,9 @@ def guides(image, paths, masses, ground_count):
     return strokes, horizon
 
 
+MINOR_WIDTH = 1.8   # 補足の線の太さの下限（画素。私の推測）
+
+
 def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
     """Trace the measured silhouettes with the app pen and explicit pressure."""
     w, h = image.size
@@ -320,9 +323,10 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
             # Keep the accepted line-art trajectory's actual sample locations.
             # Pen material/width affect the mark, not the geometry it follows.
             spacing = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
+        # 細い補足の線も、入り・抜きの細い所で途切れて点にならない太さを持たせる（1.3 画素の線の端が 1 画素の点に割れた）
         mark = sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
-                         width if major else width * 0.68, points, "輪郭" if major else "形の補足", w, h,
-                         step=spacing, low=low, high=0.97)
+                         width if major else max(width * 0.68, MINOR_WIDTH), points, "輪郭" if major else "形の補足", w, h,
+                         step=spacing or (None if major else width * 0.68), low=low, high=0.97)   # 点の並び（経路）は太さを上げる前と同じ
         if spacing is not None:
             xy = [(x, y) for x, y, _ in mark["points"]]
             distances = [0.0]

@@ -212,3 +212,21 @@ def outline(mask, scale, eps, longest):
                 [(z[0] + (z[0] - y[0]) / lz * ext, z[1] + (z[1] - y[1]) / lz * ext)]
         res.append(p)
     return res
+
+
+# 描くための目安だけの線（中心の線、軸、印、目の高さ、パースの線）。ラフ画とアタリのレイヤーの中にだけ置き、
+# あとの工程（線画の下敷き、模型の描き重ね、塗り）へ渡す絵には入れない。入れると、線画や塗りがその線を
+# 形の線としてなぞり、仕上がりの真ん中にゴミの縦線が残った（利用者の指摘、2026-12-12）
+GUIDE_NAMES = frozenset(("動きの線", "中心の軸", "中心線", "中心の印", "十字・横", "十字・縦", "頭身の区切り",
+                         "消失点への線", "目の高さ", "地面", "塊の中心", "地平線", "斜面の向き", "目の位置"))
+
+
+def is_guide(what) -> bool:
+    """ストロークの名前が、目安だけの線か（形の線ではない）"""
+    what = str(what or "")
+    return what in GUIDE_NAMES or what.endswith(("の印", "の軸", "の向き"))
+
+
+def shape_only(strokes):
+    """目安だけの線を除いたストロークの並び"""
+    return [s for s in strokes or () if not is_guide(s.get("what"))]

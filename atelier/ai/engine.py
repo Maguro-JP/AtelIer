@@ -2916,7 +2916,7 @@ class Studio:
             say(f"「{phase}」で作業を保留しました。絵は未完成です。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
         elif self.last_passed:
-            say(f"全部の工程が検品を通りました（累計 {got.get('total', len(got['history']))} 工程）")
+            say("全部の工程が検品を通りました")   # 累計の工程の数は進み具合の欄の 1 行にだけ出す（同じ数を文で重ねない）
         elif not self.last_asked:
             say("検品を通過していないため、途中の絵として保存します。"
                 + (" 残っている問題: " + "、".join(left[:4]) if left else ""))
