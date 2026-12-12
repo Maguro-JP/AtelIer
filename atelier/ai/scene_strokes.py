@@ -311,9 +311,11 @@ MINOR_WIDTH = 1.8   # 補足の線の太さの下限（画素。私の推測）
 # 清書の G ペン。G ペンは筆圧でペン先が開いて太くなる（docs/knowledge/tech/2026-12-12-gpen-line.md）。前の清書は線画の道を
 # 線画より太い 1 つの太さで引き直すだけで、内側の細い線まで外の輪郭と同じ黒い太線になり、線画のガタつきもそのまま太って
 # 「線を太くしただけで汚い」線になった。太さは道具の実物の寸法（mm、tool_motion）から決め、外の輪郭 > 中の長い線 > 細部の順にする
-GPEN_OUTER_MM = 0.8    # 外の輪郭の一番太い所（G ペンの主線 0.5 mm に強い筆圧を足した所。私の推測）
-GPEN_INNER_MM = 0.55   # 中の長い線（髪の束・服の境）の一番太い所（私の推測）
-GPEN_DETAIL_MM = 0.4   # 細部（目・口・しわ・短い線）の一番太い所（私の推測）
+GPEN_OUTER_MM = 1.2    # 外の輪郭の一番太い所（筆圧 1、重なりの所の太り）。0.8 mm では線画の細いペン（2.5 画素）と同じ太さに
+                       # 見え、「線画を太くしただけ」と言われた（実寸の人物 2 枚で清書の太さの中央値が線画の 1.13〜1.17 倍）（私の推測）
+GPEN_INNER_MM = 0.8    # 中の長い線（髪の束・服の境）の一番太い所（私の推測）
+GPEN_DETAIL_MM = 0.5   # 細部（目・口・しわ・短い線）の一番太い所（私の推測）
+GPEN_EYE_MM = (0.8, 0.55)   # 目の上まぶた・まつ毛の太さの元（前の外の輪郭・中の線の太さ。目の線の形は eye_strokes が決める）
 # 小さい絵で実物の太さが細すぎるときの下限（画素）。段ごとに分け、小さい絵でも外の輪郭 > 中の線 > 細部の順を崩さない（私の推測）
 GPEN_FLOOR = {"outer": 2.4, "inner": 1.9, "detail": 1.5}
 GPEN_LOW = 0.15        # 入り抜きの一番細い所の筆圧（Gペンの筆の min_size より上。私の推測）
@@ -324,6 +326,9 @@ GPEN_IN = 3.0          # 入りの長さ（一番太い所の太さの何倍か�
 GPEN_OUT = 5.0         # 抜きの長さ（同じ）。抜きは払って長く細くなる（私の推測）
 GPEN_SMOOTH = 3.0      # 道をならす幅（画素、道のりに沿ったぼかしの σ）。1 画素の段とガタつきを消す（私の推測）
 GPEN_KEEP = 1.2        # ならした道が線画の道から離れてよい距離の上限（画素）。清書は線画の線を 1 本ずつ忠実になぞる
+GPEN_BODY = (0.7, 0.16)   # 線の胴の筆圧（両端の間の一番細い所と、真ん中の膨らみ）。胴を一番太い所より細くし、重なりの所だけを太らせる（私の推測）
+GPEN_SWELL = 0.3       # 重なりの所（ほかの線の端が触れる所）で足す筆圧。G ペンは線が合わさる所で筆圧が掛かりインクが溜まる（私の推測）
+GPEN_SWELL_REACH = 2.5  # 太らせる範囲（その線の太さの何倍の距離か）（私の推測）
 
 
 def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, low=GPEN_LOW):
@@ -345,7 +350,7 @@ def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, l
         return t * t * (3 - 2 * t)
     rise = smooth(s / lin) if lin > 0 else 1.0
     fall = smooth((length - s) / lout) if lout > 0 else 1.0
-    body = 0.9 + 0.1 * math.sin(math.pi * min(1.0, max(0.0, s / length)))
+    body = GPEN_BODY[0] + GPEN_BODY[1] * math.sin(math.pi * min(1.0, max(0.0, s / length)))
     return round(min(low_in + (body - low_in) * rise, low_out + (body - low_out) * fall), 3)
 
 
@@ -434,7 +439,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
     outer = _outer_contour(paths, (w, h))
     joints = _joints(paths, max(3.0, GPEN_OUTER_MM * px_mm))
     is_hair, root = _hair_of(paths, hair)
-    strokes = []
+    strokes, touches = [], []
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
@@ -466,13 +471,40 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
                           for (x, y), s in zip(xy, dist)]
         strokes.append(mark)
+        touches.extend((i, mark["points"][k][:2]) for k, joined in ((0, j0), (-1, j1)) if joined and mark["points"])
+    _swell(strokes, touches)
     if eyes:
         # 目は、なぞった道の代わりに、上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳を、まぶたの向きに沿って引く（eye_strokes）
-        tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_OUTER_MM * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_INNER_MM * px_mm),
+        tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_EYE_MM[0] * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_EYE_MM[1] * px_mm),
                  "lower": max(GPEN_TIP_PX * 2, 0.5 * max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)),
                  "iris": max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)}
         strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "gpen", width_of=lambda tier: round(tiers[tier], 2))
     return strokes
+
+
+def _swell(strokes, touches):
+    """重なりの所の太り: ほかの線の端が触れる所の近く（その線の太さの GPEN_SWELL_REACH 倍の内）の筆圧を、なめらかに足す。
+    touches は (触れた線の番号, 端の点)。自分の端では太らせない（つながる端の筆圧は GPEN_JOINT のまま）"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    if not touches:
+        return
+    owner = np.asarray([i for i, _ in touches])
+    tree = cKDTree(np.asarray([p for _, p in touches], np.float64))
+    for i, st in enumerate(strokes):
+        if len(st["points"]) < 3:
+            continue
+        reach = GPEN_SWELL_REACH * st["width"]
+        xy = np.asarray([p[:2] for p in st["points"]], np.float64)
+        bump = np.zeros(len(xy))
+        for k, near in enumerate(tree.query_ball_point(xy, reach)):
+            for j in near:
+                if owner[j] == i:
+                    continue
+                t = 1.0 - math.dist(xy[k], tree.data[j]) / reach
+                bump[k] = max(bump[k], t * t * (3 - 2 * t))
+        if bump.any():
+            st["points"] = [(x, y, round(min(1.0, p + GPEN_SWELL * b), 3)) for (x, y, p), b in zip(st["points"], bump)]
 
 
 def _hair_of(paths, hair):

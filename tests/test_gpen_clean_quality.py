@@ -129,6 +129,32 @@ class GPenCleanQuality(unittest.TestCase):
             self.assertGreaterEqual(max(ps[0], ps[-1]), scene_strokes.GPEN_JOINT - 0.01)
             self.assertLessEqual(min(ps[0], ps[-1]), 0.5)
 
+    def test_lines_swell_where_another_line_meets_them(self):
+        """重なりの所の太り: ほかの線の端が触れる所は、同じ線の離れた所より筆圧が強い"""
+        a = [(100.0 + k, 400.0) for k in range(400)]
+        b = [(300.0, 200.0 + k) for k in range(200)]   # a の真ん中に下から触れる
+        st = scene_strokes.ink(self.white, [a, b], "gpen", major_count=2)[0]
+        p = {round(x): q for x, y, q in st["points"]}
+        near = max(q for x, q in p.items() if abs(x - 300) <= 2)
+        far = np.median([q for x, q in p.items() if 180 <= x <= 230])
+        self.assertGreater(near, far + 0.15, (near, far))
+
+    def test_clean_lines_differ_from_the_line_art(self):
+        """清書は線画の細いペンを太くしただけにしない（前は線の胴の太さが外の輪郭で線画の 1.6 倍、中の線で 1.1 倍しかなく、
+        線画と同じ線に見えた）: 外の輪郭の胴は線画の線の 1.8 倍より、中の長い線の胴は 1.2 倍より太く、細部の線は外の輪郭の 6 割より細い"""
+        outer = square(300, 400, 200)
+        inner = wavy(180, 380, 240)
+        detail = wavy(250, 300, 60)
+        img = Image.new("RGB", (832, 1216), "white")
+        pen = scene_strokes.ink(img, [outer, inner, detail], "pen", major_count=2)
+        gp = scene_strokes.ink(img, [outer, inner, detail], "gpen", major_count=2)
+
+        def body(st):
+            ps = sorted(q for _, _, q in st["points"])
+            return st["width"] * ps[len(ps) // 2]
+        self.assertGreater(body(gp[0]), 1.8 * body(pen[0]), (body(gp[0]), body(pen[0])))
+        self.assertGreater(body(gp[1]), 1.2 * body(pen[1]), (body(gp[1]), body(pen[1])))
+        self.assertLess(gp[2]["width"], 0.6 * gp[0]["width"])
 
 if __name__ == "__main__":
     unittest.main()
