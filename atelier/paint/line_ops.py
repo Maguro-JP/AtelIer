@@ -89,6 +89,10 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     marks = split(A, B, px_mm)
     if marks.mode == "none":
         return []
+    # 線の道具が描くのはインクの所だけ。中間の灰色の多い線の絵（ぼけた太い鉛筆の線）は split が色の絵とみて、線に囲まれた
+    # 紙の白を「白く塗った物」（white_paint）の面にした。そのまま運ぶと、囲まれた紙を鉛筆で塗りつぶし、何十万画素の面を
+    # 1 画素ずつの帯に分けて計算が何分も終わらなかった
+    marks.key[(A == 255).all(axis=2)] = -1
     ink = marks.key >= 0
     half = float(line_half(ink)) if ink.any() else 1.0
     cell = cell_size((w, h))
@@ -109,6 +113,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     for c in order:
         first = len(ops)
         thick = []
+        banded = []
         found = by_color[c]
         # ラフ画（鉛筆）は人と同じく大きな形から描き、細かい所はあとにする。ほかの線の道具は近い順（行き来を減らす）
         seq = sorted(found, key=lambda p: -p.area) if tool in BIG_FIRST else order_near(found, cur)
@@ -117,7 +122,13 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 sts = dot(pc)
             elif pc.thickness_px() > max(BAND_FROM * hi, 2.0 * cell):
                 if tool in BIG_FIRST:   # 大きな形から描く道具は、太い形もその順のまま帯に分けて引く（あとに回すと小さな印が先になる）
-                    for st in bands([pc], (h, w), lane, cur):
+                    if any(pc is x for x in banded):
+                        continue
+                    # 1 本の太い線は升の区切りで幾つもの塊に分かれる。塊ごとに帯へ分けると、線を横切る短い切れ端と点の山に
+                    # なった（0.1.198）。この色の太い塊は、いちばん大きな塊の番で全部まとめて帯に分け、線に沿った長いストロークで引く
+                    group = [x for x in seq if len(x.cells) > 1 and x.thickness_px() > max(BAND_FROM * hi, 2.0 * cell)]
+                    banded.extend(group)
+                    for st in bands(group, (h, w), lane, cur):
                         op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
                         ops.append(op)
                         cur = op.points[-1]

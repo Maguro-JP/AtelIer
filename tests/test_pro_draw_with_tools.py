@@ -854,8 +854,12 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         for tool, v in n["N7_mm_s"].items():
             self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
         # 工程ごとの新しいレイヤーと、下を薄くする・色を置くときに下描きを隠す決まりは今までどおり
-        self.assertEqual([x[0] for x in n["layers"]], list(pro.KINDS), n["layers"])
-        self.assertEqual(n["layers"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, False),
+        # この試験の回が送る工程は 5 つ（WINDOW_SEQ）。0.1.236 から影・明暗・ハイライト、0.1.244 から仕上げも工程の
+        # レイヤーの種類（pro.KINDS）にあるが、送っていない工程のレイヤーは立てない。立てたレイヤーは種類の順に並ぶ
+        self.assertEqual([x[0] for x in n["layers"]], list(pro.KINDS)[:5], n["layers"])
+        # 隠すのは清書に移るときのラフ画とアタリだけ（pro_guard.retire_sketches）。0.1.230 から Pro が描いている間は
+        # レイヤーの表示を切り替えないので、線画は清書を置くときに薄くした（0.3）まま見えている
+        self.assertEqual(n["layers"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                        ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 工程ごとに、その工程の道具で描いた（描いた工程の記録）。描き終わりの絵は塗りの筆で近づけた
         names = [r["name"] for r in n["log"]]
@@ -1118,6 +1122,30 @@ class ThirdRoundTest(unittest.TestCase):
         self.assertLessEqual(len(ops), 30, (len(ops), np.round(np.sort(L), 1)))
         self.assertGreaterEqual(float(np.median(L)), 60.0, np.round(np.sort(L), 1))
         self.assertEqual(0, int((L == 0).sum()), np.round(np.sort(L), 1))
+
+    def test_soft_rough_line_does_not_fill_the_paper_it_surrounds(self):
+        """ぼけた太い鉛筆の線（中間の灰色が多く、線の絵とみられない絵）で囲んだ紙を、線の道具の面にしない。
+        前は囲まれた紙の白を白く塗った物の面にして帯に分け、実寸のラフ画で道具の計算が何分も終わらなかった"""
+        from unittest import mock
+        from PIL import ImageFilter
+        from atelier.paint import line_ops as lo
+        from atelier.paint.stroke_marks import line_like
+        from atelier.paint.tool_ops import PENCIL_COLOR
+        im = Image.new("RGB", (160, 240), "white")
+        ImageDraw.Draw(im).rectangle((20, 20, 140, 220), outline=(110, 110, 110), width=16)
+        im = im.filter(ImageFilter.GaussianBlur(3))
+        self.assertFalse(line_like(np.asarray(im)), "この試験の場面（線の絵とみられない線）になっていない")
+        ink = int((np.asarray(im).min(axis=2) < 255).sum())
+        handed = []
+        real = lo.bands
+
+        def bands(pcs, *a, **k):
+            handed.append(sum(len(pc.pix) for pc in pcs))
+            return real(pcs, *a, **k)
+        with mock.patch.object(lo, "bands", bands):
+            ops = lo.line_ops(im, "pencil", color=PENCIL_COLOR)
+        self.assertTrue(ops)
+        self.assertLessEqual(sum(handed), ink, "線に囲まれた紙まで鉛筆の帯に分けた")
 
     def test_pencil_and_colored_pencil_show_the_paper_grain(self):
         """鉛筆と色鉛筆の線は紙の目でざらつき（同じ太さのペンはざらつかない）。同じ所を 2 回なぞっても、紙の凹は白く残る"""
