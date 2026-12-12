@@ -6,9 +6,9 @@
 - 人物の骨組みは土台の体の 17 点から作り、関節の印は渡した点の上、頭の形は頭の枠に収まる円であること（上げた腕・曲げた脚・横向きでも）
 - ラフ画は鉛筆のストロークの並び（大きい形から、ゆるく重ねた長い線。顔の中や細部は描かない。主役の枠から外へ出ない）で、
   土台に細部を描き足してもストロークが変わらない（なぞり書きでない）こと
-- アタリは 1 色の色鉛筆のストロークの並び（骨組みの線とパースの線。どれもつながった線）で、消失点を測れないときは
-  消失点への線を引かず、床の四角も当てはめで置かず、引かなかった訳を残すこと（図形の当てはめはしない）
-- 体の点が読めないときは人物の骨組みを描かず、主役の形（領域そのものの輪郭）と中心の印だけを描き、読めなかったと残すこと
+- アタリは 1 色の色鉛筆のストロークの並び（頭の丸と十字・肩と腰の線・関節の印・測れたパースの線。どれもつながった線）で、
+  消失点や地平線を測れないときはその線を引かず、床の四角も当てはめで置かず、引かなかった訳を残すこと（図形の当てはめはしない）
+- 体の点が読めないときは人物の線を描かず、読めなかったと残すこと
 - 窓へ渡る工程の絵（印 PHASE_TAG）に、その絵を描いたストロークの並び（strokes）が付き、土台の体の点を読む回数が増えないこと
 - 模型が土台を描いている間は「ラフ画を描いています」と言わないこと
 を確かめる。決まりの数字は docs/knowledge/tech/rough-and-atari.md の「機械で確かめる決まり」"""
@@ -119,7 +119,7 @@ def made(points):
 
 
 class FrameFromPointsTest(unittest.TestCase):
-    """骨組みは体の点から。関節の印は渡した点の上、頭の形は頭の大きさ、腕と脚の軸は点を結ぶ線の上"""
+    """骨組みは体の点から。関節の印は渡した点の上、頭の形は頭の大きさ"""
 
     def check_pose(self, points):
         base, frame, _rough, (atari, _info) = made(points)
@@ -142,12 +142,6 @@ class FrameFromPointsTest(unittest.TestCase):
         real_w, real_h = HEAD[2] - HEAD[0], HEAD[3] - HEAD[1]
         self.assertAlmostEqual((max(xs) - min(xs)) / real_w, 1.0, delta=0.15)
         self.assertAlmostEqual((max(ys) - min(ys)) / real_h, 1.0, delta=0.15)
-        for s in atari:   # 腕と脚の軸の折れ目は、渡した関節の点
-            if s["what"].endswith(("腕の軸", "脚の軸")):
-                lim = "elbow" if "腕" in s["what"] else "knee"
-                q = points[f"{side[s['what'][0]]}_{lim}"]
-                near = min(math.hypot(x - q[0], y - q[1]) for x, y, _p in s["points"])
-                self.assertLessEqual(near, 1.5, s["what"])
         return frame, atari
 
     def test_standing(self):
@@ -171,8 +165,8 @@ class FrameFromPointsTest(unittest.TestCase):
         frame = body_frame.measure(base, points=pts)
         rough = rough_strokes.strokes(base, frame)
         atari, info = atari_strokes.strokes(base, frame)
-        self.assertNotIn("左腕の軸", [s["what"] for s in atari])
-        self.assertIn("左腕の軸", info["unread"])
+        self.assertNotIn("左肘の印", [s["what"] for s in atari])
+        self.assertIn("左肘の印", info["unread"])
         self.assertFalse([s for s in rough if s["what"].startswith("左") and ("腕" in s["what"] or s["what"] == "左手")])
 
 
@@ -388,7 +382,7 @@ class RoughStrokesTest(unittest.TestCase):
 
 
 class AtariStrokesTest(unittest.TestCase):
-    """アタリのストロークの決まり（骨組みとパース、1 色、つながった線、頭身の区切り、床の四角は置かない）"""
+    """アタリのストロークの決まり（頭・肩と腰・関節・測れたパース、1 色、つながった線、床の四角は置かない）"""
 
     @classmethod
     def setUpClass(cls):
@@ -396,11 +390,12 @@ class AtariStrokesTest(unittest.TestCase):
 
     def test_all_parts_of_the_frame_are_drawn(self):
         whats = [s["what"] for s in self.strokes]
-        for need in ("頭身の区切り", "頭の形", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線",
-                     "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸", "右手", "左手", "右足", "左足",
-                     "右肩の印", "左肘の印", "右膝の印", "左足首の印",
-                     "地面", "目の高さ"):
+        for need in ("頭の形", "十字・縦", "十字・横", "肩の線", "腰の線",
+                     "右肩の印", "左肘の印", "右膝の印", "左足首の印", "地面"):
             self.assertIn(need, whats, whats)
+        # 測って計算した線だけを足す（2026-12-12）。当て推量の目安や輪郭は描かない
+        for gone in ("頭身の区切り", "中心線", "右腕の軸", "左脚の軸", "右手", "左足", "目の高さ"):
+            self.assertNotIn(gone, whats)
 
     def test_one_color_pencil_and_connected_lines(self):
         self.assertEqual({s["tool"] for s in self.strokes}, {"color_pencil"})
@@ -418,20 +413,11 @@ class AtariStrokesTest(unittest.TestCase):
         ys = [p[1] for p in ground[0]["points"]]
         self.assertGreaterEqual(max(xs) - min(xs), 0.9 * SIZE[0])
         self.assertLessEqual(max(ys) - min(ys), 0.5)
-        # 目の高さは画面の端から端まで 1 本の水平な線（アタリは目安の線なので人物の上を通ってよい。前は人物の上で切っていた）
-        eyes = [s for s in self.strokes if s["what"] == "目の高さ"]
-        self.assertEqual(len(eyes), 1)
-        rows = {round(p[1], 1) for s in eyes for p in s["points"]}
-        self.assertEqual(len(rows), 1, rows)
-        eye = rows.pop()
-        exs = [p[0] for p in eyes[0]["points"]]
-        self.assertGreaterEqual(max(exs) - min(exs), 0.9 * SIZE[0])
-        # 地平線の無い絵の目の高さは、首の付け根の少し下（調べ物の決まり）。顔の目の行（頭の十字・横）に重ねない
+        # 地平線の無い白い紙では、目の高さを仮に置かない（当て推量の線を描かない。2026-12-12）
         H = self.frame["head_h"]
-        self.assertAlmostEqual(eye, self.frame["neck"][1] + atari_strokes.EYE_BELOW_NECK * H, delta=1)
-        cross = [s for s in self.strokes if s["what"] == "十字・横"][0]["points"][0][1]
-        self.assertGreater(abs(eye - cross), 0.3 * H, (eye, cross))
-        self.assertTrue(any("目の高さ" in a for a in self.info["assumed"]), self.info["assumed"])
+        self.assertFalse([s for s in self.strokes if s["what"] == "目の高さ"])
+        self.assertIn("目の高さ", self.info["unread"])
+        self.assertEqual(self.info["assumed"], [])
         # 地面は足の裏（人形の靴の下の端は足首 + 16）。靴を横切らない
         g = ys[0]
         sole = max(STAND["right_ankle"][1], STAND["left_ankle"][1]) + 16
@@ -452,7 +438,6 @@ class AtariStrokesTest(unittest.TestCase):
         self.assertNotIn("vanish", self.info["perspective"]["drawn"])
         self.assertIn("床の四角", self.info["unread"])
         self.assertIn("地面", whats)
-        self.assertIn("目の高さ", whats)
 
     def test_head_is_a_circle_in_the_head_box(self):
         """頭は利用者の設計「頭の円と十字」の円（楕円）で、測った頭の枠に収まる。輪は閉じていて、枠の大部分を占める"""
@@ -466,16 +451,6 @@ class AtariStrokesTest(unittest.TestCase):
         self.assertLessEqual(max(ys), chin + 1)
         self.assertGreaterEqual(max(xs) - min(xs), 0.7 * (x1 - x0))
         self.assertGreaterEqual(max(ys) - min(ys), 0.7 * (chin - top))
-
-    def test_head_ticks_are_one_head_apart(self):
-        H = self.frame["head_h"]
-        ticks = sorted(s["points"][0][1] for s in self.strokes if s["what"] == "頭身の区切り" and
-                       abs(s["points"][0][1] - s["points"][-1][1]) < 1)
-        self.assertGreaterEqual(len(ticks), 3, ticks)
-        for a, b in zip(ticks, ticks[1:]):
-            self.assertAlmostEqual(b - a, H, delta=0.1 * H)
-        ground = [s for s in self.strokes if s["what"] == "地面"][0]["points"][0][1]
-        self.assertLessEqual(max(ticks), ground + 1, (ticks, ground))   # 区切りは地面より下へ出ない
 
     def test_no_traced_outline_of_the_figure(self):
         """人物の外形をなぞった閉じた輪が無い（頭・手・足の、領域そのものの輪郭は除く）"""
@@ -491,7 +466,7 @@ class AtariStrokesTest(unittest.TestCase):
         """白い紙に描いたとき、アタリの色鉛筆の線は、ラフ画の鉛筆の線の 0.6 倍以上の濃さと、同じくらいの太さで読める"""
         from atelier.paint import stroke_render
         rough = [s for s in made(STAND)[2] if s["what"] in ("右脚", "左脚")]   # 外形は描かなくなったので、脚の筒の線と比べる
-        atari = [s for s in self.strokes if s["what"] in ("中心線", "右脚の軸", "左脚の軸")]
+        atari = [s for s in self.strokes if s["what"] in ("肩の線", "腰の線", "頭の形")]
 
         def ink(strokes):
             a = np.asarray(stroke_render.render(strokes, SIZE).convert("L"), dtype=np.float64)
@@ -519,18 +494,9 @@ class NoPointsTest(unittest.TestCase):
         self.assertIn("大きな色の塊", rw)
         self.assertIn("中心の軸", rw)
         self.assertFalse(rw & {"頭", "胸", "骨盤", "動きの線"}, rw)
-        self.assertIn("主役の形", aw)
-        # 主役の形は矩形の箱ではない（塊そのものの輪郭なので、枠の内側にも点が来る）
-        loop = [s for s in atari if s["what"] == "主役の形"][0]
-        bx0, by0, bx1, by1 = frame["subject_box"]
-        self.assertTrue(any(bx0 + 2 < p[0] < bx1 - 2 and by0 + 2 < p[1] < by1 - 2 for p in loop["points"]))
-        self.assertIn("目の高さ", aw)   # 骨組みが無くても目の高さの線は引き、仮に置いたと残す
-        self.assertTrue(any("目の高さ" in a for a in info["assumed"]), info["assumed"])
-        self.assertFalse(aw & {"頭の形", "中心線", "肩の線", "右腕の軸"}, aw)
-        # 中心は主役の上下の縁の短い印だけ。主役を頭から足まで縦に割る線にしない
-        bh = frame["subject_box"][3] - frame["subject_box"][1]
-        for st in [s for s in atari if s["what"] == "中心の印"]:
-            self.assertLessEqual(length(st), 0.2 * bh, length(st))
+        # 体の点も部位分けも無いときは、人物の線（主役の輪郭・中心の印・仮に置いた目の高さも）を描かず、測れたパースの線だけ
+        self.assertLessEqual(aw, {"地面", "消失点への線"}, aw)
+        self.assertEqual(info["assumed"], [])
         self.assertIn("人物の骨組み", info["unread"])
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))
 
@@ -622,7 +588,7 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         self.assertEqual({s["tool"] for s in strokes}, {"color_pencil"})
         self.assertEqual(len({tuple(s["color"]) for s in strokes}), 1)   # 部位ごとに色を分けない
         whats = {s["what"] for s in strokes}
-        for need in ("頭の形", "中心線", "右腕の軸", "目の高さ"):
+        for need in ("頭の形", "肩の線", "右肘の印"):
             self.assertIn(need, whats)
         rec = [r for r in self.got["phases"] if r["phase"] == "アタリ"][0]["numbers"]["atari"]
         self.assertIn(rec["source"], ("parts", "mask"))   # 部位分けの内訳は記録に残す
@@ -1104,8 +1070,10 @@ class RoundFourShapesTest(unittest.TestCase):
             self.assertLessEqual(len(band), 1, (pose is LOW_FEET, band))
 
     def test_eye_level_is_one_level_line_across_the_picture(self):
-        """S6: 目の高さの線は人物の上で切らず、画面の端から端まで 1 本の水平な線（幅の 90% 以上、傾き 1 度以内）"""
-        _b, _f, _r, (atari, _info) = made(STAND)
+        """S6: 目の高さの線は人物の上で切らず、画面の端から端まで 1 本の水平な線（幅の 90% 以上、傾き 1 度以内）。
+        目の高さは地平線を測れたときだけ引くので、壁と床の境のある部屋の人形で見る"""
+        base = doll(STAND, room=True)
+        atari, _info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
         eyes = [polyline(st) for st in atari if st["what"] == "目の高さ"]
         self.assertEqual(len(eyes), 1)
         q = eyes[0]
@@ -1114,14 +1082,14 @@ class RoundFourShapesTest(unittest.TestCase):
         self.assertLessEqual(tilt, 1.0)
 
     def test_guide_lines_are_whole_lines(self):
-        """S7: 長い真っ直ぐな目安の線（頭身の区切りの縦、目の高さ、地面）は、それぞれ 1 本のつながった線で、途中で太さが段にならない
-        （筆圧で太さの変わる筆では、長い線の途中で太さが段になり、縮めて見ると切れて見えた。箱の辺は図形の当てはめとして外した）"""
+        """S7: 長い真っ直ぐな目安の線（目の高さ、地面）は、それぞれ 1 本のつながった線で、途中で太さが段にならない
+        （筆圧で太さの変わる筆では、長い線の途中で太さが段になり、縮めて見ると切れて見えた。箱の辺は図形の当てはめとして外した）。
+        目の高さは地平線を測れたときだけ引くので、部屋の人形で見る"""
         from atelier.paint import stroke_render
-        _b, frame, _r, (atari, info) = made(STAND)
-        ruler = [st for st in atari if st["what"] == "頭身の区切り" and abs(polyline(st)[0][0] - polyline(st)[-1][0]) < 1]
-        self.assertEqual(len(ruler), 1)
-        sides = ruler + [st for st in atari if st["what"] in ("目の高さ", "地面")]
-        self.assertEqual(len(sides), 3)
+        base = doll(STAND, room=True)
+        atari, info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
+        sides = [st for st in atari if st["what"] in ("目の高さ", "地面")]
+        self.assertEqual(len(sides), 2)
         for st in sides:
             self.assertEqual(len({p for _x, _y, p in st["points"]}), 1, st["what"])   # 筆圧が一定
             a = np.asarray(stroke_render.render([st], SIZE).convert("L"), dtype=np.float64)
@@ -1236,17 +1204,17 @@ class RoundFourCheckTest(unittest.TestCase):
             self.assertLessEqual(total_turning(q, H), 30.0)
 
     def test_long_guides_have_no_width_step_on_a_big_picture(self):
-        """S7: 本物の土台と同じ大きさ（768x1152）の人形で、頭身の区切りの縦の線・目の高さ・地面の線を 1 本ずつ描き、
+        """S7: 本物の土台と同じ大きさ（768x1152）の部屋の人形で、目の高さ・地面の線を 1 本ずつ描き、
         線の真ん中の行（列）ごとの墨の量の変わりが中ほどの値の 1 割を越えない（筆圧で点の太さが刻みをまたぐ所で、
         太さが段になって縮めた絵で切れて見えた。小さな人形の絵では刻みをまたがず、段が出なかった）"""
         from atelier.paint import stroke_render
         k = 3
-        base = doll(STAND).resize((SIZE[0] * k, SIZE[1] * k), Image.NEAREST)
+        base = doll(STAND, room=True).resize((SIZE[0] * k, SIZE[1] * k), Image.NEAREST)
         pts = {n: (x * k, y * k) for n, (x, y) in STAND.items()}
         frame = body_frame.measure(base, points=pts)
         atari, _info = atari_strokes.strokes(base, frame)
-        long_ = [st for st in atari if st["what"] in ("頭身の区切り", "目の高さ", "地面") and length(st) >= 0.25 * base.size[0]]   # 頭身の区切りの短い横の刻みは除く
-        self.assertEqual(sorted(st["what"] for st in long_), ["地面", "目の高さ", "頭身の区切り"])
+        long_ = [st for st in atari if st["what"] in ("目の高さ", "地面") and length(st) >= 0.25 * base.size[0]]
+        self.assertEqual(sorted(st["what"] for st in long_), ["地面", "目の高さ"])
         for st in long_:
             a = np.asarray(stroke_render.render([st], base.size).convert("L"), dtype=np.float64)
             q = polyline(st)
@@ -1300,29 +1268,21 @@ class RoundFourCheckTest(unittest.TestCase):
         self.assertNotIn("主役の塊", whats)
 
     def test_mass_atari_with_parts_draws_a_measured_skeleton(self):
-        """S9: 体の点が無くても部位分けが読めれば、部位の塊から測った骨組み（頭の形と十字、中心線、肩の線、腰の線、脚の軸、足）を
-        描き、主役の形は描かない。腕は袖と胴が 1 つの塊なので引かず、訳を残す。脚の軸の両端は脚の塊の上。部位分けが無ければ主役の形のまま"""
+        """S9: 体の点が無くても部位分けが読めれば、部位の塊から測った頭の形と十字、肩の線、腰の線を描き、
+        中心線・脚と腕の軸・足・主役の形は描かない（測った物だけを足す）。部位分けが無ければ人物の線を描かない"""
         base = doll(STAND)
         frame = body_frame.measure(base, points={})
         lab = doll_labels(base, STAND)
         atari, info = atari_strokes.strokes(base, frame, labels=lab)
         whats = {st["what"] for st in atari}
-        for name in ("頭の形", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線", "右脚の軸", "左脚の軸", "右足", "左足"):
+        for name in ("頭の形", "十字・縦", "十字・横", "肩の線", "腰の線"):
             self.assertIn(name, whats)
-        self.assertNotIn("主役の形", whats)
-        self.assertFalse(whats & {"右腕の軸", "左腕の軸"})
-        self.assertIn("右腕の軸", info["unread"])
-        from scipy import ndimage
-        for s, num in (("右", 12), ("左", 13)):
-            leg = ndimage.binary_dilation(lab == num, iterations=2)
-            q = polyline([st for st in atari if st["what"] == f"{s}脚の軸"][0])
-            for x, y in (q[0], q[-1]):
-                self.assertTrue(leg[int(round(y)), int(round(x))], (s, x, y))
+        self.assertFalse(whats & {"主役の形", "中心線", "右脚の軸", "左脚の軸", "右足", "左足", "右腕の軸", "左腕の軸"}, whats)
         head = [polyline(st) for st in atari if st["what"] == "頭の形"][0]
         hx, hy = sum(p[0] for p in head) / len(head), sum(p[1] for p in head) / len(head)
         self.assertTrue(HEAD[0] <= hx <= HEAD[2] and HEAD[1] <= hy <= HEAD[3], (hx, hy))
         plain, _i = atari_strokes.strokes(base, frame)
-        self.assertIn("主役の形", {st["what"] for st in plain})
+        self.assertFalse({st["what"] for st in plain} & {"主役の形", "頭の形"})
 
 
 class RoundFourFixTest(unittest.TestCase):
@@ -1575,7 +1535,7 @@ class RoundFiveTest(unittest.TestCase):
         self.assertGreaterEqual(float((big & np.asarray(im, bool)).sum() / big.sum()), 0.82)
 
     def test_atari_gets_the_parts_without_more_parts_calls(self):
-        """道: 体の点が無くて部位分けが読める回は、phases の流れでもアタリに部位の塊から測った骨組み（頭の形・中心線）が出て、主役の形は出ない。
+        """道: 体の点が無くて部位分けが読める回は、phases の流れでもアタリに部位の塊から測った骨組み（頭の形・肩の線）が出て、主役の形は出ない。
         部位分けの模型はラフ画と同じ土台で 1 回だけ（アタリが部位分けを受け取らない版と同じ回数）"""
         from unittest import mock
         from atelier.ai import face_features as facefeat
@@ -1610,11 +1570,11 @@ class RoundFiveTest(unittest.TestCase):
         atari, rough, n = run(strip=False)
         self.assertEqual(atari["frame"], "mass")
         self.assertIn("頭の形", atari["drawn"])
-        self.assertIn("中心線", atari["drawn"])
+        self.assertIn("肩の線", atari["drawn"])
         self.assertNotIn("主役の形", atari["drawn"])
         self.assertEqual(rough["source"], "outline")   # ラフ画は部位分けではなく模型の絵の輪郭から描く
         stripped, _rough, n0 = run(strip=True)
-        self.assertIn("主役の形", stripped["drawn"])   # 部位分けを渡さないと主役の形になる（この試験が渡す道を見ている）
+        self.assertNotIn("頭の形", stripped["drawn"])   # 部位分けを渡さないと人物の線が出ない（この試験が渡す道を見ている）
         self.assertEqual(n, n0)
         self.assertGreaterEqual(n, 1)
 
