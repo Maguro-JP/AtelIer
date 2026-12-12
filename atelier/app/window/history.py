@@ -190,19 +190,94 @@ class HistoryMixin:
     def _work_keep(self, key: str, state: dict, wait: bool = False):
         """state を key の絵の作業のファイルに裏の糸で書く。開いただけの絵（開いたときに置いた絵から画素が変わっていない）には
         置かず、前に書いた物を消す。見分けはファイルを読まない（work_keep.plain）ので、画面の糸で済ませる"""
+        from atelier.files import project_file as project
         from atelier.files import work_keep as workkeep
+        layered = self._library_layers_file(key)
         if workkeep.plain(state, self.__dict__.get("_work_base", {}).get(key)):
             def gone(v):
                 if isinstance(v, BaseException):   # 前に書いた作業のファイルが残り、次に開くとその作業が戻る（作業を失ったのではない）
                     self.notify("前の作業のファイルを消せませんでした", "error", str(v))
-            self.run_io(lambda: workkeep.remove(key), gone, "作業の保存")
+
+            def drop():
+                workkeep.remove(key)
+                if layered is not None:
+                    # 絵 1 枚に戻した（赤ペンの直しのレイヤーを消したなど）。ライブラリーにも前のレイヤーを残さない
+                    layered.unlink(missing_ok=True)
+            self.run_io(drop, gone, "作業の保存")
         else:
             def done(v):
                 if isinstance(v, BaseException):
                     self.notify("作業を残せませんでした", "error", str(v))
-            self.run_io(lambda: workkeep.write(state, key), done, "作業の保存")
+            snap = project.snapshot_of(state) if layered is not None else None
+
+            def keep():
+                workkeep.write(state, key)
+                if snap is not None:
+                    project.write(snap, layered)   # 別名に書いてから置き換える（書いている途中で落ちても前の作業ファイルは壊れない）
+            self.run_io(keep, done, "作業の保存")
         if wait:
             self.wait_io()
+
+    def _library_layers_file(self, key: str):
+        """key がライブラリーの作品なら、そのレイヤーを残す作業ファイルの場所（atelier/files/project_file.py の beside）。
+        作品でなければ None（手元の絵の隣に勝手に作業ファイルを作らない）"""
+        from atelier.files import project_file as project
+        lib = getattr(self, "library", None)
+        if lib is None or not key or not lib.has_work(key):
+            return None
+        return project.beside(key)
+
+    def _library_layers_read(self, key: str):
+        """ライブラリーの作品のレイヤーの作業ファイルを、絵ごとの作業の形で読む。無ければ None。
+        あるのに読めなければ ValueError（work_keep.read と同じ。絵だけを出すと、次の保存が読めなかった作業ファイルを上書きする）"""
+        import zipfile
+        from atelier.files import project_file as project
+        layered = self._library_layers_file(key)
+        if layered is None or not layered.is_file():
+            return None
+        try:
+            return project.work_state(project.read(layered))
+        except (OSError, KeyError, zipfile.BadZipFile) as e:
+            raise ValueError("レイヤーの作業ファイルが壊れています") from e
+
+    def library_keep_layers(self, path: str):
+        """ライブラリーに入れた絵が今キャンバスに出ている絵なら、そのレイヤーを今すぐ作業ファイルに残す。
+        絵を替えるまで待つと、そのまま落ちたときや、ライブラリーから先に開いたときに、合成した絵しか残っていなかった"""
+        from atelier.files import work_keep as workkeep
+        key = getattr(self, "work_key", None)
+        if not key or not self.canvas.layers or str(key) != str(path):
+            return
+        self._work_keep(str(key), workkeep.capture(self.canvas))
+
+    def open_library_work(self, path: str):
+        """ライブラリーの作品を開く。レイヤー（Pro と Plus の工程、赤ペン、利用者が描いたレイヤー）が残っていれば、
+        名前・表示・順番・不透明度ごと戻す。残っていない前の項目は、今までどおり絵 1 枚を開く"""
+        from atelier.files import project_file as project
+        path = str(path)
+        if path.lower().endswith(project.READABLE) or not Path(path).is_file():
+            self.open_path(path)   # 絵の無い作業ファイルの項目と、無いファイルの知らせは今までの開き方に任せる
+            return
+        self.work_save()
+        try:
+            restored = self.work_open(path)
+        except ValueError as e:
+            self.notify("開けませんでした", "error", f"{e}。この絵の作業（レイヤー・赤ペンの印）のファイルは書き換えずに残しています")
+            return
+        if not restored:
+            from atelier.paint.canvas import preload
+            if not preload(path):
+                self.notify("開けませんでした", "error", f"絵を読めません。ファイルが壊れているか、大きすぎる絵です（{path}）")
+                return
+            self.canvas.replace_with_image(path, "AI の絵")
+            self.canvas.redpen.clear()   # 赤ペンの印は前の絵の物（その絵の作業に残してある）
+            self.canvas.redpen.undone.clear()
+            self.work_opened(path)
+            self._refresh_layers()
+        self.inspect_prompt = ""   # 前の絵の言葉で、開いた絵を検品しない
+        self._fix_from = path
+        self.project_path = None
+        self.source_path = path
+        self.dirty = False
 
     def work_opened(self, key: str):
         """key の絵を開いてキャンバスに置いた（残っていた作業から戻したのではない）。work_key にし、置いた絵を覚える。
@@ -268,6 +343,8 @@ class HistoryMixin:
         if state is None:
             self.wait_io()   # 書いている途中の作業を読まない
             state = workkeep.read(str(key))
+            if state is None:
+                state = self._library_layers_read(str(key))
             if state is None:
                 return False
         c = self.canvas

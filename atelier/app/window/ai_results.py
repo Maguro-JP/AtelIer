@@ -123,6 +123,7 @@ class AiResultsMixin:
         item = self.library.add_work(path)
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
+            self.library_keep_layers(path)   # 工程・赤ペン・描いたレイヤーを作業ファイルにまとめて残す
         # 頼み・種・設定は描いたときに PNG に埋めてある。埋まっていない絵（前の版で描き、隣に .json だけがある物）だけ、
         # 裏の糸で埋める（PNG を書き直すので 1 枚 0.1 秒ほどかかる。別名に書いてから替えるので、読む側は壊れた絵を見ない）
         from atelier.ai import finishers
@@ -732,6 +733,7 @@ class AiResultsMixin:
         item = self.library.add_work(path)
         if item:
             self.library_panel.add(item)
+            self.library_keep_layers(path)
         from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
         if note:

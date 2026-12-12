@@ -193,7 +193,7 @@ class LibraryPanel(QWidget):
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
         # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
         self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
-                                                                   lambda: self.w.open_path(it.data(Qt.UserRole + 1))))
+                                                                   lambda: self.w.open_library_work(it.data(Qt.UserRole + 1))))
         self.tabs.addTab(self.works, "作品")
 
         docs_page = QWidget()
@@ -292,6 +292,13 @@ class LibraryPanel(QWidget):
         if hit is not None and hit[0] == key:
             return hit[1]
         from PySide6.QtGui import QImageReader
+        from atelier.files import project_file as project
+        if path.lower().endswith(project.READABLE):   # 絵の無い作業ファイルの項目は、見えているレイヤーを重ねて縮める
+            img = project.preview(path)
+            img = img.scaled(176, 240, Qt.KeepAspectRatio, Qt.SmoothTransformation) if not img.isNull() else img
+            icon = QIcon(QPixmap.fromImage(img)) if not img.isNull() else None
+            self._icons[path] = (key, icon)
+            return icon
         reader = QImageReader(path)
         size = reader.size()
         if size.isValid() and size.width() > 0 and size.height() > 0:

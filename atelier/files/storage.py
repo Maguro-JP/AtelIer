@@ -150,7 +150,8 @@ def is_unfinished(path, meta: dict | None = None) -> bool:
 def _sidecars(path: Path) -> list[Path]:
     """前の版が絵の隣に書いた頼みの .json と部位分けの .parts.png。絵と一緒に運ぶ"""
     out = []
-    for extra in (path.with_suffix(".json"), path.with_name(path.stem + ".parts.png")):
+    # レイヤーの作業ファイル（a.atelier。atelier/files/project_file.py の beside）も運ぶ。運ばないと移した先で合成の絵だけになる
+    for extra in (path.with_suffix(".json"), path.with_name(path.stem + ".parts.png"), path.with_suffix(".atelier")):
         if extra.is_file() and extra != path:
             out.append(extra)
     return out
