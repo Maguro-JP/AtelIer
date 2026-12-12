@@ -2896,7 +2896,7 @@ class Studio:
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=checkpoint_key, pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text, ink_first=True)
+                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text)   # ラフ画（鉛筆）とアタリ（色鉛筆）から描く（設計の工程の順。線画から始めない）
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0
