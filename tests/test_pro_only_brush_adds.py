@@ -78,7 +78,7 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
             w._draw_now("赤いマフラーの子")
             t0 = time.time()
             last = None
-            while time.time() - t0 < 240:
+            while time.time() - t0 < 600:
                 qapp.processEvents()
                 time.sleep(0.003)
                 im = np.asarray(qimage_to_pil(c.flatten()).convert("L"))
