@@ -88,6 +88,10 @@ FIELDS = [
     ("debug", "デバッグモード", "デバッグ", "bool", 0,
      "下に「記録」の欄を出し、工程・模型に渡した言葉・例外の全文・空きメモリを流す。記録は HOME の logs にも残し、"
      "7 日より古い物は消す。落ちたとき・描けなかったときは理由の全文を窓で出す"),
+    ("debug_dev", "AtelIer Dev を使う", "デバッグ", "bool", 0,
+     "本体の開発中の描画経路や絵画モデルを試す。デバッグモードがオンのときだけ有効。通常の描画は変えない"),
+    ("debug_labs", "AtelIer Labs を使う", "デバッグ", "bool", 0,
+     "Designer連携など、Labsに対応した試験用の拡張を使う。デバッグモードがオンのときだけ有効。既存の拡張は変えない"),
 ] + [(f"notice_{k}", label, "通知", "notice", _notice_default(k),
        "この種類の通知を出すか、何秒で消すか、押すまで残すか。消えた通知は進み具合の欄の「知らせ」で見返せる")
       for k, label, *_ in _NOTICE_KINDS] + [(f"debug_{k}", f"外す: {label}", "デバッグ", "bool", 0, tip + "（デバッグモードがオンのときだけ効く）")
@@ -123,6 +127,15 @@ class Settings:
             return float(value)
         return str(value)
 
+    def experimental_enabled(self, channel: str) -> bool:
+        """試験項目の表示・実行直前に確認する。通常機能はこの判定に通さない。"""
+        if channel not in ("dev", "labs"):
+            return False
+        try:
+            return self.get("debug") == 1 and self.get(f"debug_{channel}") == 1
+        except (TypeError, ValueError):
+            return False
+
     def set(self, key: str, value):
         self.store.setValue(key, value)
 
@@ -153,6 +166,11 @@ class SettingsDialog(QDialog):
             w.setToolTip(tip)
             forms[tab].addRow(label, w)
             self.inputs[key] = (kind, w)
+        debug = self.inputs["debug"][1]
+        for channel in ("debug_dev", "debug_labs"):
+            choice = self.inputs[channel][1]
+            choice.setEnabled(debug.isChecked())
+            debug.toggled.connect(choice.setEnabled)
         self.tabs, self.pages = tabs, {tabs.tabText(i): tabs.widget(i) for i in range(tabs.count())}
         self._linked_rows(forms["保存"])
         # 好みはライブラリーの評価から裏で読み取る。読み取った言葉と「好みで描く」の切り替えは、欄ではなくここに置く
