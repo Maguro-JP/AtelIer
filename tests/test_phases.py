@@ -2979,7 +2979,10 @@ class LayerTest(unittest.TestCase):
         """下塗りの記録に、残したレイヤー（アタリ・ラフ・線画・清書・下塗り）が出る。
         アタリは土台から起こした色分けガイドのレイヤー（atelier/ai/atari_guides.py）"""
         got, rows, img = self.run_layered()
-        self.assertEqual(rows["下塗り"]["numbers"].get("layers"), ["アタリ", "ラフ", "線画", "清書", "下塗り"])
+        # 0.1.240 からアタリは測って計算した線だけを引き、測れる線が無い絵（この偽の模型の絵）ではアタリのレイヤーを作らない
+        # （当て推量の線で埋めない。decisions 2026-12-12）。アタリのレイヤーは、アタリが線を引いたときだけ記録に出る
+        drew = ((rows["アタリ"]["numbers"].get("atari") or {}).get("strokes") or {}).get("count", 0)
+        self.assertEqual(rows["下塗り"]["numbers"].get("layers"), (["アタリ"] if drew else []) + ["ラフ", "線画", "清書", "下塗り"])
 
     def test_grey_paper_line_art_still_gets_color(self):
         """線画の紙が灰色でも、下塗りに色が乗り、線は残る（検証 46030668432 の不具合）"""
