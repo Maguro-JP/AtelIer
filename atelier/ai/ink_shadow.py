@@ -1,4 +1,9 @@
-"""Optional ink shading for Pro: reference geometry in, actual pen strokes out."""
+"""線画の影: 色の土台の暗い面に、ペンの斜線（ハッチング）を線画の工程の中で描く。土台の形から、実際のペンのストロークを返す。
+
+線画の影は線画と一緒に描く（線画のレイヤー、線画の工程の中。利用者の決まり）。前は頼みに「ハッチング」などの言葉が
+あるときだけ描いていた。今は、頼みが影を断ったとき（declined）だけ描かない。
+部位分け（labels）が無い絵では、色合いで面を分けて（hue_labels）同じ決まりで描く。
+"""
 from __future__ import annotations
 
 import math
@@ -16,7 +21,45 @@ def requested(text: str) -> bool:
     return bool(_HATCH.search(words) and not _NO_HATCH.search(words))
 
 
-def plan(ref, ink, labels):
+def declined(text: str) -> bool:
+    """頼みが線の影を断っているか（「影なし」「ハッチングなし」「no shadows」など）"""
+    return bool(_NO_HATCH.search(text.casefold()))
+
+
+HUE_BINS = 12   # hue_labels: 色合いを分ける数（私の推測）
+
+
+def hue_labels(ref):
+    """部位分けの無い絵の面の分け方。影の側と光の側で色合いは変わりにくいので、色合いの段ごとに 1 つの面とする。
+    色の薄い所（灰色の服・髪）は 1 つの面にまとめ、紙は 0（描かない）にする。返すのは (番号の配列, 面の番号の並び)"""
+    import numpy as np
+    a = np.asarray(ref.convert("RGB"), dtype=np.float32)
+    h, w = a.shape[:2]
+    k = max(2, min(w, h) // 20)
+    corners = np.concatenate([a[:k, :k].reshape(-1, 3), a[:k, -k:].reshape(-1, 3),
+                              a[-k:, :k].reshape(-1, 3), a[-k:, -k:].reshape(-1, 3)])
+    paper = np.median(corners, axis=0)
+    drawn = np.abs(a - paper).max(axis=2) > 24
+    hsv = np.asarray(ref.convert("RGB").convert("HSV"), dtype=np.int32)
+    labels = np.zeros((h, w), np.uint8)
+    colored = drawn & (hsv[..., 1] >= 40)
+    labels[colored] = 1 + (hsv[..., 0][colored] * HUE_BINS // 256).astype(np.uint8)
+    labels[drawn & ~colored] = HUE_BINS + 1
+    return labels, tuple(range(1, HUE_BINS + 2))
+
+
+def plan_any(ref, ink, labels):
+    """部位分けがあれば plan、無いか描く所が無ければ、色合いで分けた面（hue_labels）で plan する"""
+    marks = plan(ref, ink, labels) if labels is not None else []
+    if marks:
+        return marks
+    if ref.size != ink.size:
+        ref = ref.resize(ink.size)
+    plain, keys = hue_labels(ref)
+    return plan(ref, ink, plain, keys)
+
+
+def plan(ref, ink, labels, keys=(2, 4, 5, 6, 7, 17)):
     """Draw selected dark planes in a material, not all dark pigment as shadow."""
     import numpy as np
     from PIL import Image
@@ -39,7 +82,7 @@ def plan(ref, ink, labels):
     native = []
     # Match luminance within its material, not relative to the full paper:
     # a dark coat is not itself a shadow. Skin/hands and backgrounds untouched.
-    for key in (2, 4, 5, 6, 7, 17):
+    for key in keys:
         material = labels == key
         if material.sum() < w * h * .001:
             continue

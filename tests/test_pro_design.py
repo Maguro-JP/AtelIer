@@ -185,11 +185,11 @@ class ProDesignTest(unittest.TestCase):
         return next((x for x in self.rec.after[k] if x[0] == name), None)
 
     def test_phases_are_drawn_in_the_designed_order(self):
-        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げは塗りのレイヤーに描く）"""
+        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げは影・明暗・ハイライトより上の「仕上げ」のレイヤーに描く）"""
         from atelier.ai import phases
         got = [r["name"] for r in self.rec.log]
         self.assertEqual(got, [phases.layer_of(p) for p in PHASES], got)
-        self.assertEqual(got, ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り"])
+        self.assertEqual(got, ["ラフ画", "アタリ", "線画", "清書", "塗り", "仕上げ"])
         for r in self.rec.log:
             self.assertIsNone(r["error"], r)
             self.assertGreater(r["strokes"], 0, r)

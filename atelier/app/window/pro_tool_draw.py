@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 # 道具で描く工程。Plus と、レイヤーへ直に直す回（draw_on_layer）は今までの経路のまま
-TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")
+TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")
 
 
 class ProToolDrawMixin:
@@ -233,8 +233,11 @@ class ProToolDrawMixin:
         live = self._pro_live()
         self._pro_layers = live
         queue = self._tool_queue()
-        if "塗り" in live or any(k == "塗り" for k, _p in queue.items) or not pro.is_line_picture(final):
-            queue.add("塗り", lambda: self._tool_prepare(final, "塗り", pro.TOOL_OF["塗り"]))
+        waiting = [k for k, _p in queue.items]
+        if pro.has_color(live) or any(k in pro.COLOR_KINDS for k in waiting) or not pro.is_line_picture(final):
+            # 影・明暗・ハイライトを描いた（描く）回は、最後の絵との違いを一番上の「仕上げ」に描く（塗りに戻さない）
+            last = pro.final_kind(dict.fromkeys(list(live) + waiting))
+            queue.add(last, lambda: self._tool_prepare(final, last, pro.TOOL_OF[last]))
         else:
             def top():
                 live = self._run_layers()
