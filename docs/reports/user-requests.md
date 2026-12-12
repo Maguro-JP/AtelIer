@@ -478,3 +478,4 @@
 | F102 | 作品の右クリックのメニューを縦に短くする。評価のスタンプを横 1 列のボタンに並べ、名前はツールチップに出す（2026-12-12） | 入れた（横 1 列のスタンプ、左右のキーで選ぶ、重なっていた「評価を外す」の行を外す、試験。メニューの高さ 353 px から 247 px） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
 | F102 | Plus の色塗りで、塗るための枠線を引くところを見せない。枠線を引く時間も掛けない（Pro はそのまま）（2026-12-12） | 入れた（枠線の筆を外し、中を埋める筆が縁まで置く、試験） | atelier/paint/plus_reveal.py、tests/test_plus_path_replay.py |
 | F102 | Plus の塗りの結果で、境目が線のように残り、塗り残しが見えるのを直す。人が描いたとしても残さない（2026-12-12） | 入れた（固有色を面ごとに測り、境目のぼけの画素を隣の面の色で塗る、試験。手本で境目の帯 971 画素 → 0） | atelier/ai/light_steps.py、tests/test_plus_fill_gaps.py |
+| F103 | Pro モードで AI が描いている間、キャンバスに筆の印（道具の先の丸と柄）を出さない。線はそのまま描く（Plus は別の経路なのでそのまま）（2026-12-12） | 入れた（道具の先を出さない、試験） | atelier/paint/tool_player.py、tests/test_pro_draw_with_tools.py |

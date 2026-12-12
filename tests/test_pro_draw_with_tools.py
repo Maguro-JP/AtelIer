@@ -8,7 +8,7 @@
 - N3 道具が紙に付いていないコマで変わった画素（描き終わりのあとも含む）と、重ね絵を出した回数。0 であること
 - N4 1 コマで進んだストロークの数の最大。1 であること
 - N5 1 本のストロークが置いた色の数（白い紙の上で変わった画素の、紙からの色の向き）。1 であること
-- N6 描いているコマのうち、窓の写しに道具の先が写っている割合と、画面での大きさ
+- N6 描いているコマのうち、窓の写しに道具の先（筆の印）が写っている割合。Pro は筆の印を出さないので 0 であること
 - N7 描いている間の先の速さの最大（mm/秒）とコマの間の飛び
 - N8 描いたレイヤーが手本にどこまで近いか（回ごと）。回を重ねると近づき、進みが止まったら終わること
 - N9 道具の経路（brush.stamp がレイヤーか線用の下書きに置いた四角）の外で変わった画素。0 であること
@@ -449,8 +449,7 @@ class ToolsOnCanvasTest(unittest.TestCase):
         ImageDraw.Draw(line).line((112, 20, 112, 220), fill=(15, 15, 15), width=4)
         n, c, pl = run_tools(line, "line", "gpen", grab_every=7)
         self.check(n)
-        self.assertEqual(1.0, n["N6_share"], n)
-        self.assertGreaterEqual(n["N6_screen_px"], 12, n)
+        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない
         from atelier.paint import tool_motion
         for tool, v in n["N7_mm_s"].items():                  # 道具ごとの速さの上限（G ペン 60 mm/秒、消しゴム 120 mm/秒）
             self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
@@ -849,7 +848,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(1, n["N4"], n)
         self.assertEqual(1, n["N5"], n)
         self.assertEqual(0, n["N9"], n)
-        self.assertEqual(1.0, n["N6_share"], n)
+        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない
         from atelier.paint import tool_motion
         for tool, v in n["N7_mm_s"].items():
             self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
@@ -1003,6 +1002,36 @@ class ReportedFailuresTest(unittest.TestCase):
         last = max(i for i, s in enumerate(seen) if s[2])
         missing = [i for i in range(first, last + 1) if not seen[i][1]]
         self.assertEqual([], missing[:10], f"{len(missing)} コマで道具の先が消えた")
+
+
+class ProReplayHasNoMarkerTest(unittest.TestCase):
+    """Pro の道具の描く様子に、筆の印（道具の先の丸と柄）やカーソルの印を重ねない。線は描く"""
+
+    def test_no_marker_item_is_painted_while_tools_draw(self):
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint.tool_player import ToolJob
+        c = make_canvas(240, 240)
+        calls = []
+        real_show = c.show_tool_tip
+        c.show_tool_tip = lambda *a, **k: (calls.append(a), real_show(*a, **k))
+
+        def marks():   # レイヤーの絵の上に重なる物（筆の印・カーソル・赤ペンの枠など）の、見えているかどうか
+            from atelier.paint.canvas import LayerItem
+            return {id(it): it.isVisible() for it in c.scene().items() if not isinstance(it, LayerItem)}
+        before = marks()
+        drv = ToolDriver(c, ToolJob(sample_five_lines(), "line", "pen"))
+        frames = drawing = 0
+        while drv.active():
+            f = drv.step()
+            frames += 1
+            drawing += int(f.drawing)
+            self.assertEqual(before, marks(), f"{frames} コマ目で印が重なった")
+        self.assertEqual([], calls, "筆の印を出した")
+        tip = getattr(c, "_tool_tip", None)
+        self.assertTrue(tip is None or not tip.paper.isVisible())
+        self.assertGreater(drawing, 0)
+        lay = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))
+        self.assertGreater(int((lay[..., 3] > 0).sum()), 500, "線が描かれていない")
 
 
 class ReportedFailuresWindowTest(unittest.TestCase):

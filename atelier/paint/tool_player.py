@@ -11,7 +11,7 @@
   道具か色を替えるときは持ち替えの間を置く
 - 1 回描き終えたら、描いたレイヤーと手本を比べ（refine_ops）、はみ出した所を消しゴムで消してから足りない所を細い道具で
   描き足す。誤りが減らなくなるまで繰り返す。回数と秒では切らない。止めるのは進みが止まったときと、stop が呼ばれたときだけ
-- 道具の先は描いている間ずっと見せる（Canvas.show_tool_tip。紙に付いている間はいまの 1 色、上げている間は点線の輪）
+- 道具の先（筆の印）は画面に出さない。描いた線だけが見える。先の位置は tip_state で数えるためだけに持つ
 - 速さは描く量で決める（pace）。1 工程の道具の時間の目安（PHASE_SECONDS）を決め、操作が届いたら、その操作を人の手の速さで
   描く秒を見積もり、目安の残りに収まらなければ、全部の操作を同じ倍率で速める。ストローク・工程・レイヤーは 1 本も捨てず、
   描く途中で止めない（実寸の絵は手本の線と面が多く、人の手の速さのままだと 1 工程に数分かかり、描けない・終わらないに見えた）。
@@ -421,9 +421,5 @@ class ToolPlayer:
         return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
 
     def _show_tip(self):
-        st = self.tip_state()
-        if st is None:
-            self.canvas.hide_tool_tip()
-            return
-        x, y, r, c, tool, drawing = st
-        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, c if tool != "eraser" else (255, 255, 255), tool, drawing)
+        # Pro の描く様子には筆の印（先の丸と柄）を重ねない。前は描いている間ずっと出していたが、絵の上に乗って邪魔だった
+        self.canvas.hide_tool_tip()
