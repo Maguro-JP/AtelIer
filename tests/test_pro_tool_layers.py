@@ -424,6 +424,10 @@ class ProRunReachesLayersTest(_run_base()):
             self.pump(50)
         self.assertIsNone(w.thread, "Pro モードの回が終わらない")
         wait_bg(self.qapp, w)
+        # 順番待ちに工程が残っていれば、速めて描き終えさせてからレイヤーを見る（操作は捨てない）
+        from tests.test_pro_draw_with_tools import drain
+        drain(w, rate=200.0)
+        self.qapp.processEvents()
         player = getattr(w, "_phase_player", None)
         if player is not None:
             player.finish()
