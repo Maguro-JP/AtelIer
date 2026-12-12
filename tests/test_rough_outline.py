@@ -22,7 +22,9 @@ PICTURES = [ROOT / "tests/fixtures/yukionna.png", ROOT / "tests/fixtures/people/
 OVERLAP_LEAST = 0.75   # ラフ画の墨のうち、絵の輪郭の近く（長い辺の 1.5%）に乗る割合の下限（直した版は 0.82〜0.99）
 STROKE_ON_LEAST = 0.25  # 1 本の線の点のうち、絵の輪郭の近くにある割合の下限（直した版の一番低い線は 0.33。輪郭の無い所に引く中心の線は 0 に近い）
 PLAN_MOST_S = 3.0      # 線を作って筆で描く秒の上限（直した版は 1 枚 0.3〜0.8 秒。前の版は目印と線だけで 3.6〜7.1 秒）
-FRAMES_MOST = 600      # 窓で描き終えるコマの数の上限（1 コマ 16 ミリ秒で 10 秒。直した版は 197〜419、前の版は 419〜1290）
+FRAMES_MOST = 600      # 窓で描き終えるコマの数の上限（1 コマ 16 ミリ秒で 10 秒。探る 2 本目を重ねた版は 291〜555、その前は 197〜419）
+MAIN_COVER_LEAST = 0.8  # 手本の主な輪郭を覆う割合の下限（直した版は 0.837〜0.995）
+STRAY_MOST = 0.06      # 手本の境目から離れた墨の割合の上限（直した版は 0〜0.041）
 
 
 def picture_edges(raw):
@@ -91,6 +93,42 @@ class RoughOutlineTest(unittest.TestCase):
                     counts[quick] = n
             self.assertLess(counts[True], FRAMES_MOST, name)
             self.assertLess(counts[True] * 3, counts[False], name)   # ラフ画の筆はほかの線の工程の 3 倍より速く描き終える
+
+    def test_big_forms_first_and_light_searching_lines(self):
+        """絵師のラフの描き方: 一番大きな形（主役の外形）から描き、形の大きさは描く順に小さくなる。大きい形には
+        少しずらした 2 本目の軽い線が重なる。短い切れ端（細部）は描かない"""
+        for name, raw, strokes, info, _pic, _s in self.got:
+            sizes = info["form_size"]
+            self.assertEqual(len(sizes), len(strokes), name)
+            self.assertGreater(info["silhouette"], 0, name)
+            self.assertEqual(sizes, sorted(sizes, reverse=True), name)   # 形の大きさは描く順に小さくなる
+            self.assertEqual(sizes[0], max(sizes), name)   # 1 本目は一番大きな形（外形）の線
+            self.assertGreater(info["second_passes"], 0, name)
+            least = rough_strokes.INNER_LEAST * max(raw.size)
+            short = [k for k, s in enumerate(strokes) if stroke_shapes.length(s) < least * 0.95]
+            self.assertEqual(short, [], name)
+            # 2 本目の線は 1 本目より軽い（筆圧の一番強い所が低い）
+            highs = sorted({round(max(q[2] for q in s["points"]), 2) for s in strokes})
+            self.assertLessEqual(highs[0], rough_strokes.SECOND_PRESSURE[1] + 0.01, name)
+
+    def test_main_outlines_are_covered_and_nothing_is_added(self):
+        """手本の主な輪郭（つながった長さが長い辺の 8% 以上の境目）を覆い、手本の境目から離れた所に墨を置かない
+        （直した版の数字: 覆う割合 0.84〜1.00、離れた墨は墨の 0〜4.1%）"""
+        from scipy import ndimage
+        for name, raw, _strokes, _info, pic, _s in self.got:
+            L = max(raw.size)
+            edges = picture_edges(raw)
+            lab, n = ndimage.label(edges, structure=np.ones((3, 3)))
+            sizes = ndimage.sum(edges, lab, range(1, n + 1))
+            keep = np.zeros(n + 1, bool)
+            keep[1:] = sizes >= 0.08 * L
+            main = keep[lab]
+            ink = np.asarray(pic.convert("L")) < 200
+            tol = max(2, round(0.015 * L))
+            cover = float((main & ndimage.binary_dilation(ink, iterations=tol)).sum() / main.sum())
+            self.assertGreater(cover, MAIN_COVER_LEAST, (name, round(cover, 3)))
+            stray = float((ink & ~ndimage.binary_dilation(edges, iterations=tol)).sum() / ink.sum())
+            self.assertLess(stray, STRAY_MOST, (name, round(stray, 3)))
 
 
 if __name__ == "__main__":
