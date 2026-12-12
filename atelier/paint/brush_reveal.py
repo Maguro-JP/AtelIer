@@ -1015,9 +1015,12 @@ class Player:
     STYLES = TOOL_STYLES   # 工程の画材（Pro モードの工程の絵の印の tool）ごとの筆の見せ方
 
     def __init__(self, canvas):
-        from PySide6.QtCore import QObject, QTimer
+        from PySide6.QtCore import QObject, Qt, QTimer
         self.canvas = canvas
         self.timer = QTimer(canvas if isinstance(canvas, QObject) else None)
+        # Plus の塗り（plus_reveal.ColorReplay）は 1 コマに筆の 1 区切りなので、コマの間の揃い方がそのまま筆の速さの揃い方になる。
+        # 既定の CoarseTimer は Windows では普通の Windows のタイマーで、16 ミリ秒のコマが揃わない（Qt の文書）
+        self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.setInterval(self.TICK_MS)
         self.timer.timeout.connect(self._tick)
         self.queue: deque = deque(maxlen=1)   # 裏の糸で計算し終えた運び（新しい物だけを残す）
