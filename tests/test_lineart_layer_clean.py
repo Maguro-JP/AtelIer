@@ -119,10 +119,12 @@ def pro_layer(raw):
 
 
 def plus_layer(raw):
-    """Plus の線画（plus_pipeline.trace_progress の「線画」のレイヤー）"""
+    """Plus の線画（plus_pipeline.trace_progress の「線画」のレイヤー）の輪郭と形の線。
+    0.1.236 から線画の影（暗い面の斜線）も線画のレイヤーに描く。斜線は短く、輪郭から離れた面の中に引く物なので、
+    輪郭の線の切れ端・はみ出しの数に混ぜない（影を断った頼みと同じ shade=False の線で測る）"""
     from atelier.ai import plus_pipeline
 
-    for frame, ops, layer, _tool in plus_pipeline.trace_progress(raw, portrait=True):
+    for frame, ops, layer, _tool in plus_pipeline.trace_progress(raw, portrait=True, shade=False):
         if layer == "線画":
             return ops, frame
     raise AssertionError("Plus が線画のレイヤーを出さない")
