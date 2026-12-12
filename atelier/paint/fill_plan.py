@@ -33,7 +33,9 @@ def plan(before_rgb: np.ndarray, goal_rgb: np.ndarray, radius: int | None = None
     rp.visual_rate = 1
     rp.color = rp.stage = rp._tip = rp._glide = rp.last_capsule = rp._fit = rp._held = None
     grouped = rp._groups()
-    rp._grouped = {"value": grouped}
+    # ColorReplay._paint は (key, seeds, order, strips) の 4 つを読む。Pro の筆は色ごとの整え（refine_group）で
+    # 境目を直すので、筋を隣の色の筆で置く Plus の動き（strips）は使わない（使うと筆の向きのそろいが下がった）
+    rp._grouped = {"value": (*grouped, np.zeros(grouped[0].shape, bool))}
     rp._ready = threading.Event()
     rp._ready.set()
     strokes, cur, col = [], [], None
