@@ -197,5 +197,52 @@ class LineArtIsOneSmoothLine(unittest.TestCase):
         self.assertGreater(len(rest), 100)                            # 離れた残り（斜めの所）は残る
 
 
+class LineArtSkipsLightSteps(unittest.TestCase):
+    """人の線画は形の輪郭と部位の境を引き、同じ物の中の影と光の境（同じ色相の明るさだけの段）は引かない（影は塗りの工程が
+    別のレイヤーに描く）。前は色の境目をそのまま線にし、影の境を塊の形に囲んだ（この絵で影の境の 82% に線が乗った）"""
+
+    def setUp(self):
+        from PIL import ImageDraw, ImageFilter
+
+        im = Image.new("RGB", (320, 320), (40, 48, 70))   # 暗い背景
+        d = ImageDraw.Draw(im)
+        d.ellipse([60, 60, 260, 260], fill=(236, 204, 186))              # 肌の色の丸
+        d.chord([60, 60, 260, 260], 300, 120, fill=(212, 170, 156))       # その影（同じ色相で少し暗い）
+        d.rectangle([120, 140, 200, 175], fill=(200, 30, 45))             # 色相の違う部位（リボン）
+        self.im = im.filter(ImageFilter.GaussianBlur(1.0))
+
+    def share(self, draw):
+        """draw で引いた 1 画素の線のうち、線画の道から 3 画素の内にある割合"""
+        from PIL import ImageDraw
+        from scipy.ndimage import distance_transform_edt
+
+        paths, _ = trace_lines.paths(self.im)
+        ink = Image.new("L", self.im.size, 0)
+        pen = ImageDraw.Draw(ink)
+        for p in paths:
+            pen.line(p, fill=255, width=1)
+        near = distance_transform_edt(np.asarray(ink) == 0) <= 3
+        mark = Image.new("L", self.im.size, 0)
+        draw(ImageDraw.Draw(mark))
+        mark = np.asarray(mark) > 0
+        return float((near & mark).sum() / mark.sum())
+
+    def test_outline_and_part_border_are_drawn(self):
+        self.assertGreater(self.share(lambda g: g.ellipse([60, 60, 260, 260], outline=255)), 0.9)
+        self.assertGreater(self.share(lambda g: g.rectangle([120, 140, 200, 175], outline=255)), 0.9)
+
+    def test_shadow_border_is_not_drawn(self):
+        # 影の境の真ん中の所（丸の縁とリボンから離れた所）。直す前は 0.82
+        self.assertLess(self.share(lambda g: g.line([(209, 87), (183, 132)], fill=255)), 0.1)
+        self.assertLess(self.share(lambda g: g.line([(137, 183), (111, 228)], fill=255)), 0.1)
+
+    def test_truth_leaves_out_the_shadow_border(self):
+        # 正解の線（drawn_truth）も影の境を数えない。影の境を正解に数えると、影を囲む線画ほど再現率が高く出た
+        truth = trace_lines.drawn_truth(self.im)
+        raw = trace_lines.source(self.im)
+        self.assertGreater(raw[87:132, 183:210].sum(), 20)
+        self.assertEqual(truth[87:132, 183:210].sum(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -33,6 +33,10 @@ CORE_SHARE = 0.15      # 顔とみる肌の塊の中で、はっきり肌の色�
 TOP_DARK = 0.3         # 目の穴の上の 3.5 割の行で、暗い画素の割合の下限（まぶたの線とまつ毛。私の推測）
 SKIN_SAT = 0.07        # これより彩度の低い画素（白目・白い服）は肌とみない（私の推測）
 RIM = 0.12             # 瞳を探すとき、目の穴の縁から内へ離す幅（目の高さの倍。私の推測）
+LASH_LEAST = 4.0       # これより短く（画素）なるまつ毛は引かない。小さな目で 2 画素のまつ毛を引くと、線画に点が残った
+                       # （Plus の anime-ideal-female の 512 画素で 2 つ。私の推測）
+EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
+                       # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
 EYE_SHARE = 0.6        # 道の点のこの割合より多くが目の所（少し広げた）にある線を、目の線とみる（私の推測）
 
 # 塗りの順の役目（小さいほど先に塗る）
@@ -328,7 +332,9 @@ def lash_paths(eye):
         # 横の外向きから lift だけ上へ起こす（絵の座標は下が正なので、上は sin が負）。目尻の線の向きは使わない
         # （目尻で下がる上まぶたの向きを元にすると、まつ毛が下を向いた）
         a = (0.0 if outward > 0 else math.pi) - lift * outward
-        L = max(2.0, length * wdt)
+        L = length * wdt
+        if L < LASH_LEAST:
+            continue
         bend = a + 0.2 * outward   # 根元は少し横へ寝かせ、先で起こす（払う形）
         mx, my = sx + 0.5 * L * math.cos(bend), sy + 0.5 * L * math.sin(bend)
         out.append([(sx, sy), (mx, my), (sx + L * math.cos(a), sy + L * math.sin(a))])
@@ -384,6 +390,8 @@ def strokes(eyes, size, tool, *, width_of):
             pr = [round(0.2 + 0.8 * (1 - k / max(1, n - 1)) ** 1.5, 3) for k in range(n)]   # 根元で太く、先へ払って細く
             st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
             out.append(st)
+        if e.get("height", EYE_DETAIL) < EYE_DETAIL:
+            continue
         lower = e["lower"]
         # 下まぶたは目尻の側の 6 割だけを細く引く（全部を引くと目が線で囲まれて見えた。私の推測）
         lower = lower[:max(2, int(round(0.6 * len(lower))))]

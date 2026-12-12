@@ -43,6 +43,24 @@ SOFT_SIDE = 3.0       # 線の両脇を測る距離（画素）
 SOFT_VALLEY, SOFT_HUE, SOFT_STEP = 8.0, 10.0, 40.0   # 谷の深さ・色相の差・明るさの段（Lab）がどれもこれより小さい所を毛羽の点とみる（私の推測）
 SOFT_SHARE = 0.6      # 点のこの割合より多くが毛羽の点なら、毛羽の線
 SOFT_LONG = 0.06      # これより長い（割合、短い辺）毛羽の線は形の線として残す（私の推測）
+# 影と光の境: 同じ物（同じ色相・同じ部位）の中の明るさの段だけの境。人の線画は形の輪郭・部位の境・意味のある内側の線
+# （髪の流れ、しわ、目鼻口）だけを引き、影の境は塗りの工程が別のレイヤーに描く。色の境目をそのまま線にすると、髪の影・
+# 服の明暗・瞳の中の段を塊の形に囲んだ線が残った（2026-12-12）。線の両脇の色が「同じ色相で明るさだけ違う」所を影の境とみて、
+# その所だけを線から切る。描いた線（周りより暗い谷）・色相の違う境・人物と背景の境・部位分けで部位の違う境は残す
+LIGHT_SIDE = 4.0      # 線の両脇を測る距離（画素）。影の境のぼけ（2〜3 画素）の外の色を読む（私の推測）
+LIGHT_VALLEY = 6.0    # 真ん中が両脇よりこれ（Lab の L）以上暗い所は描いた線とみて残す（私の推測）
+LIGHT_HUE = 30.0      # 両脇の色相の差（度）がこれより小さければ同じ色相（私の推測）
+LIGHT_GRAY = 6.0      # 彩度（Lab の a・b の長さ）がこれより小さい色は色味の無い色（白・灰・黒。私の推測）
+LIGHT_CHROMA = 0.5    # 色味のある両脇の彩度の比（小÷大）がこれより小さい境は、色の濃さの違う別の物（金髪とくすんだ背景。私の推測）
+LIGHT_TINT = 25.0     # 色味の無い色の影は、彩度がこれより小さい寒色（青・紫・灰）とみる（白い髪・白い服の影。私の推測）
+LIGHT_RATIO = 0.62    # 暗い側と明るい側の明るさの比（L+5 の比）がこれより大きい段だけを影とみる。もっと大きな段は物の境
+                       # （茶色の髪と肌の比は 0.5 前後。肌の影は 0.85 前後。私の推測）
+LIGHT_INK = 35.0      # 明るい所（明るい側が LIGHT_LIT より明るい）で、LIGHT_NEAR 画素の内にこれより暗い（Lab の L）画素がある所は、
+LIGHT_LIT = 55.0      # 目・口・鼻の穴のような描き込みの縁とみて残す（白目と瞳の縁、まつ毛のそば。影の境の近くには濃い墨が無い。私の推測）
+LIGHT_NEAR = 6
+LIGHT_BACK = 12.0     # 背景: 各行の左右の端の色（行ごとに左右の間を補う）から Lab でこの内の、端につながる画素（私の推測）
+LIGHT_RUN = 12        # これより短い（画素）影の境の続きは切らない（線の中の測りのむら）。つなぐ距離（LINK_GAP、832 画素の絵で
+                       # 10 画素）より長くし、切ったあとにつなぎ直しても、切った所を跨いではつながらないようにする（私の推測）
 
 
 def _work(reference):
@@ -57,7 +75,8 @@ def _work(reference):
 
 
 def source(reference):
-    """参照の絵の線（正解）: 色の境目と暗い線を合わせて細線化し、点・切れ端・毛羽を落とした 1 画素の線（bool の配列、測った大きさ）"""
+    """参照の絵の色の境目と暗い線を合わせて細線化し、点・切れ端・毛羽を落とした 1 画素の線（bool の配列、測った大きさ）。
+    影と光の境も入る（線の元の候補）。人が引く線（正解）は drawn_truth"""
     import numpy as np
     from scipy import ndimage
     from skimage.feature import canny
@@ -119,6 +138,8 @@ def paths(reference):
     lines = _link([p for _, _, p in found], LINK_GAP * min(w, h))
     lines = _trim_doubles(lines, (w, h))
     lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
+    lines = _cut_light(reference, lines)   # 影と光の境の所を切る
+    lines = _link(lines, min(LINK_GAP * min(w, h), LIGHT_RUN - 1))   # 切った残りと続く線をつなぎ直す（切った所は跨がない）
     soft = _soft_share(reference, lines)
     found = []
     for points, share in zip(lines, soft):
@@ -313,6 +334,106 @@ def _soft_share(reference, lines):
     return out
 
 
+def _light_points(reference, line, lab, body, labels, ink=None):
+    """線の点（1 画素おき）ごとに、影と光の境（同じ物の中の明るさだけの段）かどうか"""
+    import numpy as np
+    from scipy.ndimage import map_coordinates
+
+    r = np.asarray(line, np.float64)
+    if len(r) < 3:
+        return np.zeros(len(r), bool)
+    t = np.gradient(r, axis=0)
+    t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+    n = np.stack([-t[:, 1], t[:, 0]], 1)
+    h, w = body.shape
+
+    def at(q):
+        return np.stack([map_coordinates(lab[..., c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)], -1)
+
+    def cell(q):
+        return np.rint(q[:, 1]).astype(int).clip(0, h - 1), np.rint(q[:, 0]).astype(int).clip(0, w - 1)
+    qa, qb = r + LIGHT_SIDE * n, r - LIGHT_SIDE * n
+    c, a, b = at(r), at(qa), at(qb)
+    valley = np.minimum(a[:, 0], b[:, 0]) - c[:, 0]
+    ridge = c[:, 0] - np.maximum(a[:, 0], b[:, 0])   # 周りより明るい細い筋（暗い背景の上の髪の毛先）。両脇が同じ色でも形の線
+    first = (a[:, 0] >= b[:, 0])[:, None]
+    hi, lo = np.where(first, a, b), np.where(first, b, a)
+    ratio = (lo[:, 0] + 5.0) / (hi[:, 0] + 5.0)
+    ch, cl = np.hypot(hi[:, 1], hi[:, 2]), np.hypot(lo[:, 1], lo[:, 2])
+    turn = np.degrees(np.abs(np.angle(np.exp(1j * (np.arctan2(hi[:, 2], hi[:, 1]) - np.arctan2(lo[:, 2], lo[:, 1]))))))
+    gray = np.minimum(ch, cl) < LIGHT_GRAY
+    other = np.where(ch < cl, lo[:, 2], hi[:, 2])   # 色味のある側の b（負なら青・紫の寒色）
+    tint = (np.maximum(ch, cl) < LIGHT_GRAY) | ((np.maximum(ch, cl) < LIGHT_TINT) & (other < 2.0))
+    same = np.where(gray, tint, (turn < LIGHT_HUE) & (np.minimum(ch, cl) > LIGHT_CHROMA * np.maximum(ch, cl)))
+    ya, xa = cell(qa)
+    yb, xb = cell(qb)
+    same &= body[ya, xa] == body[yb, xb]   # 人物と背景の境は形の輪郭
+    if labels is not None:
+        same &= labels[ya, xa] == labels[yb, xb]   # 部位の違う境（顔と髪、服の重なり）は線
+    if ink is not None:
+        yc, xc = cell(r)
+        same &= ~(ink[yc, xc] & (hi[:, 0] > LIGHT_LIT))
+    return same & (valley < LIGHT_VALLEY) & (ridge < LIGHT_VALLEY) & (ratio > LIGHT_RATIO)
+
+
+def _figure(lab):
+    """人物（背景でない所）の真偽の配列。背景は、各行の左右の端の色を行ごとに左右の間で補った色から LIGHT_BACK の内にあり、
+    絵の端につながる画素。四隅の色 1 つを背景にすると、上から下へ色の移る背景や端に模様のある背景で人物の形を取り違え、
+    白い髪と白い背景・金髪とくすんだ背景の境を影の境と読んで切った"""
+    import numpy as np
+    from scipy import ndimage
+
+    h, w, _ = lab.shape
+    b = max(2, w // 50)
+    left, right = np.median(lab[:, :b], axis=1), np.median(lab[:, -b:], axis=1)
+    t = np.linspace(0.0, 1.0, w)[None, :, None]
+    back = np.linalg.norm(lab - (left[:, None, :] * (1 - t) + right[:, None, :] * t), axis=2) <= LIGHT_BACK
+    parts, _ = ndimage.label(back)
+    edge = np.unique(np.concatenate([parts[0], parts[-1], parts[:, 0], parts[:, -1]]))
+    return ~np.isin(parts, edge[edge > 0])
+
+
+def _cut_light(reference, lines, shortest=None):
+    """影と光の境の所（LIGHT_RUN 画素より長い続き）を線から切り、残りの shortest（既定は TRIM_MIN の割合）より長い所だけを線にする"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter, median_filter, minimum_filter
+    from skimage.color import rgb2lab
+
+    from atelier.ai import phase_tools as pt
+    from atelier.ai import stroke_shapes as sh
+
+    rgb = reference.convert("RGB")
+    lab = rgb2lab(np.asarray(rgb, np.float32) / 255.0)
+    lab = np.stack([gaussian_filter(lab[..., c], 1.0) for c in range(3)], -1)
+    body = _figure(lab)
+    labels = pt.parts_known(reference)
+    ink = minimum_filter(lab[..., 0], size=2 * LIGHT_NEAR + 1) < LIGHT_INK
+    if labels is not None and np.asarray(labels).shape != body.shape:
+        labels = None
+    if shortest is None:
+        shortest = TRIM_MIN * min(reference.size)
+
+    def length(p):
+        return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
+    out = []
+    for line in lines:
+        dense = sh.densify(line, 1.0) + [tuple(line[-1])]
+        if len(dense) < LIGHT_RUN:
+            out.append(line)
+            continue
+        light = median_filter(_light_points(reference, [p[:2] for p in dense], lab, body, labels, ink).astype(np.uint8), 5, mode="nearest") > 0
+        runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(light.astype(int)) != 0) + 1)
+        for r in runs:
+            if light[r[0]] and len(r) < LIGHT_RUN:
+                light[r] = False
+        if not light.any():
+            out.append(line)
+            continue
+        runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(light.astype(int)) != 0) + 1)
+        out.extend(p for p in ([dense[k] for k in r] for r in runs if not light[r[0]]) if len(p) >= 2 and length(p) >= shortest)
+    return out
+
+
 def fit(points):
     """点の並びを、なめらかな 1 本の曲線（3 次のスプライン）に合わせ直した点の並び（2 画素おき）。
     元の線から FIT_KEEP 画素より離れた所はその距離まで戻し、端の点は動かさない（つなぎ目がずれない）"""
@@ -356,8 +477,28 @@ def _around(mask, point):
             if (dy or dx) and 0 <= y + dy < h and 0 <= x + dx < w and mask[y + dy, x + dx]}
 
 
+def drawn_truth(reference):
+    """人の線画が引く線（正解）: source の線から、影と光の境（同じ色相・同じ部位の明るさだけの段）の所を除いた物（測った大きさ）。
+    影の境も正解に数えると、影の境を引かない線画ほど再現率が下がり、影を塊の形に囲む線画を良いと測った"""
+    import numpy as np
+
+    from atelier.ai import figure_ink
+
+    skeleton = source(reference)
+    if not skeleton.any():
+        return skeleton
+    work, _ = _work(reference)
+    chains = [[(float(x), float(y)) for y, x in c] for c in figure_ink._chains(skeleton) if len(c) >= 2]
+    keep = np.zeros_like(skeleton)
+    h, w = keep.shape
+    for piece in _cut_light(work, chains, shortest=0.0):
+        q = np.rint(np.asarray(piece)).astype(int)
+        keep[q[:, 1].clip(0, h - 1), q[:, 0].clip(0, w - 1)] = True
+    return keep & skeleton
+
+
 def agreement(line_art, reference) -> dict:
-    """線画の線が参照の絵の線（正解）にどれだけ重なるか。
+    """線画の線が、人の線画が引く線（drawn_truth、正解）にどれだけ重なるか。
     recall は正解の線のうち線画の線から TOLERANCE 画素の内にある割合、precision は線画の線（細線化）のうち
     正解の線から TOLERANCE 画素の内にある割合"""
     import numpy as np
@@ -365,7 +506,7 @@ def agreement(line_art, reference) -> dict:
     from scipy.ndimage import distance_transform_edt
     from skimage.morphology import skeletonize
 
-    truth = source(reference)
+    truth = drawn_truth(reference)
     size = (truth.shape[1], truth.shape[0])
     ink = np.asarray(line_art.convert("L").resize(size, Image.Resampling.BOX)) < 200
     drawn = skeletonize(ink)
