@@ -489,7 +489,7 @@ def _clean_legacy_ink(ink):
     return cleaned
 
 
-def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, shade=True):
+def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     """Replay real pen paths on blank paper, labeled as generated-guide tracing."""
     from atelier.ai import scene_strokes
     from atelier.paint.stroke_render import render
@@ -518,9 +518,7 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
                 cleaned=clean_face_overdraw(paths,points)
         except Exception:
             pass  # No imaginary eyes drawn on an unconfirmed location.
-    # 線画の影は線画と一緒に描く（頼みが影を断ったとき＝shade が偽のときだけ描かない）
-    shadow=(_line_shadow(reference,old_ink if restored else render(scene_strokes.ink(reference,cleaned+details,"pen",major_count=min(12,len(cleaned))),reference.size))
-            if shade else [])
+    # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の段（light_steps.split）が、影のレイヤーにだけ描く
     # 人物の絵では、髪の線を根元から毛先へ払い、毛先を尖らせる（hair_strokes。読めなければ None で前と同じ引き方）
     from atelier.ai import hair_strokes
     hair=hair_strokes.mask(reference) if portrait else None
@@ -550,23 +548,10 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
                 else:
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
                     ops=[dict(op,tool=tool) for op in old_ops]
-            marks=[dict(op,tool=tool) for op in shadow]
-            if marks:
-                ink,ops=render(marks,reference.size,paper=ink),ops+marks
             yield ink,ops,layer,tool
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes)
-        ops=ops+[dict(op,tool=tool) for op in shadow]
         yield render(ops,reference.size),ops,layer,tool
-
-
-def _line_shadow(reference, ink):
-    """線画の影: 線画と一緒に描く、暗い面の斜線（ink_shadow）。描けない絵では空"""
-    from atelier.ai import ink_shadow, phase_tools
-    try:
-        return ink_shadow.plan_any(reference,ink,phase_tools.parts(reference))
-    except Exception:  # noqa: BLE001  影の線が引けなくても、線画そのものは描く
-        return []
 
 
 class PlusReplayIncomplete(RuntimeError):
@@ -601,9 +586,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         if os.environ.get("ATELIER_EXPERIMENT_PLUS_SEPARATE_INK")=="1":
             from atelier.ai.plus_style import layout_for
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
-        from atelier.ai.ink_shadow import declined
-        shade=not declined(text)
-        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene,shade=shade)
+        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
     rows=[]
     from atelier.ai.phases import count_note
     # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
