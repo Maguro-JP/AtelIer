@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 from atelier.files.paths import HUB  # noqa: E402
+from atelier.ai import progress_watch  # noqa: E402
 IMAGE_MODEL = os.environ.get("ATELIER_IMAGE_MODEL", "Laxhar/noobai-XL-Vpred-1.0")
 # ラフ（線の下描き）の形に沿って描かせる部品。元の絵を描き直す img2img では、ラフの線がそのまま残って絵にならなかった
 SKETCH_ADAPTER = "TencentARC/t2i-adapter-sketch-sdxl-1.0"
@@ -113,7 +114,7 @@ DISK_NOTE = "まだメモリが足りないので、重みをディスクへ退�
 LOW_MEMORY_NOTE = "メモリが足りないので、メモリを使わない設定（部品の出し入れ、注意の分割、小さめの大きさ）に切り替えて描きます"
 
 
-MEMORY_WAIT_S = 120.0   # メモリが空くのを待つ秒。過ぎたら一時停止にして途中を残す
+MEMORY_WAIT_S = 120.0   # 空きが増えないまま待つ秒（増えたら数え直す）。増えなくなってから過ぎたら一時停止にして途中を残す
 
 
 class MemoryPaused(MemoryError):
@@ -633,10 +634,9 @@ def _model_progress(llm):
 
 
 def _run_watching(fn, progress, stall: float):
-    """fn を別の糸で走らせ、progress() の値が stall 秒の間変わらなければ TimeoutError。
+    """fn を別の糸で走らせ、progress() の値も回のほかの進み（progress_watch.beat）も stall 秒の間変わらなければ TimeoutError。
     進んでいる間は何秒かかっても待つ。終わったときの例外はそのまま上げる"""
     import threading
-    import time
     box: dict = {}
 
     def run():
@@ -645,17 +645,22 @@ def _run_watching(fn, progress, stall: float):
         except BaseException as e:   # noqa: BLE001  模型側の例外は呼び出し側の扱いに任せる
             box["error"] = e
 
+    from atelier.ai import progress_watch
     t = threading.Thread(target=run, daemon=True)
-    last, since = progress(), time.monotonic()
+    # 模型の中の進みに加えて、回のほかの進み（拡散の 1 歩、工程、途中の絵、道具の筆）も見る。
+    # 前は言葉の模型のトークンだけを見ていて、絵の模型が描き進んでいる間でも秒で切れることがあった
+    own = [progress()]
+    watch = progress_watch.StallClock(stall, progress)
     t.start()
     while True:
-        t.join(max(0.0, min(GEN_WATCH_STEP, stall - (time.monotonic() - since))))
+        t.join(max(0.0, min(GEN_WATCH_STEP, watch.left())))
         if not t.is_alive():
             break
         now = progress()
-        if now != last:
-            last, since = now, time.monotonic()
-        elif time.monotonic() - since >= stall:
+        if now != own[0]:
+            own[0] = now
+            progress_watch.beat()   # 言葉の模型の 1 トークンも、回の進み（ほかの見張りも数え直す）
+        if watch.stalled():
             raise TimeoutError(f"言葉の模型の生成が {stall:g} 秒の間進みませんでした")
     if "error" in box:
         raise box["error"]
@@ -1746,6 +1751,7 @@ class Painter:
         lightened = []
 
         def step(p, i, _t, kw):
+            progress_watch.beat()   # 拡散の 1 歩は進み。止まった見張りはここから数え直す
             if self.stop:
                 p._interrupt = True
             if on_step:
@@ -1944,6 +1950,7 @@ class Painter:
         total = max(1, int(steps * strength))
 
         def step(p, i, _t, kw):
+            progress_watch.beat()   # 拡散の 1 歩は進み
             if self.stop:
                 p._interrupt = True
             if on_step:
@@ -1999,6 +2006,7 @@ class Painter:
         total = max(1, int(steps * strength))
 
         def step(p, i, _t, kw):
+            progress_watch.beat()   # 拡散の 1 歩は進み
             if self.stop:
                 p._interrupt = True
             if on_step:

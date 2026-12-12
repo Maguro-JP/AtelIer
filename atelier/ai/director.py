@@ -187,8 +187,10 @@ class Plan:
         self.say(f"担当編集者: 仕上げ — {result}")
 
     def slow(self, limit: float = 600.0) -> bool:
-        """今の工程の秒が長すぎる"""
-        return self.at is not None and time.time() - self.at > limit
+        """今の工程の進みが limit 秒止まっている。工程に入った時と、最後に進んだ時（progress_watch.beat）の新しい方から測る。
+        前は工程に入った時からの秒で測り、描き進んでいる工程も長すぎると数えた"""
+        from atelier.ai import progress_watch
+        return self.at is not None and min(time.time() - self.at, progress_watch.idle()) > limit
 
     def record(self) -> dict:
         self._close()

@@ -22,19 +22,32 @@ from tests import test_new_draw_blank as NB  # noqa: E402
 from tests import test_phases as TP  # noqa: E402
 from tests import test_reveal_pro_only as RP  # noqa: E402
 
-RUN_LIMIT = 240   # 模型の回（偽の模型）が終わるまでの上限の秒。0.1.245 では 150〜185 秒で終わった
+STALL = 180.0   # 何も進まないまま待つ秒（progress_watch.STALL_SECONDS）。回の全体の秒では切らない。動いたら数え直す
 
 
 class ProRunEndsTest(NB.Base):
     painter_class = LE.GatePhasePainter
 
     def test_new_pro_run_ends_and_the_picture_reaches_the_canvas(self):
+        self.run_pro_from_new()
+
+    @unittest.skipUnless(os.environ.get("ATELIER_PRO_REALSIZE") == "1", "本物の大きさは長くかかるので、ATELIER_PRO_REALSIZE=1 のときだけ流す")
+    def test_new_pro_run_at_real_size_is_not_cut_off(self):
+        """利用者と同じ 768x1152 で「新規」から描く。回の全体が長くても、進んでいる間は切らずに最後まで描く"""
+        self.run_pro_from_new(size=(768, 1152))
+
+    def run_pro_from_new(self, size=None):
         from atelier.ai import phase_tools as pt
+        from atelier.ai import progress_watch
         from atelier.ai import phases
         from atelier.app.settings import PRECISE
         from tests.test_pro_draw_with_tools import drain
         w = self.w
         self.way(PRECISE)
+        if size is not None:
+            if w.size_pick.findData(size) < 0:
+                w.size_pick.addItem("試験", size)
+            w.size_pick.setCurrentIndex(w.size_pick.findData(size))
         self.want = tuple(w.size_pick.currentData())
         C, _ = TP.checks(False)
         patches = [mock.patch.object(w, "_keep_original", lambda x: x),
@@ -49,9 +62,13 @@ class ProRunEndsTest(NB.Base):
         self.assert_blank_while_drawing("Pro モードで描いている途中")
         self.painter.gate.set()
         t0 = time.time()
-        while w.thread is not None and time.time() - t0 < RUN_LIMIT:
+        # 回の全体の秒では切らない。工程・途中の絵・道具の筆・拡散の 1 歩のどれかが届けば数え直し、
+        # 何も進まないまま STALL 秒経ったときだけ、描けない（止まった）として落とす
+        watch = progress_watch.StallClock(STALL)
+        while w.thread is not None and not watch.stalled():
             self.pump(50)
-        self.assertIsNone(w.thread, f"Pro モードの回が {RUN_LIMIT} 秒で終わらない（描けない）")
+        print(f"Pro の回 {self.want[0]}x{self.want[1]}: {time.time() - t0:.0f} 秒で終わった", file=sys.stderr, flush=True)
+        self.assertIsNone(w.thread, f"Pro モードの回が {STALL:g} 秒の間進まない（描けない）")
         NB.wait_bg(self.qapp, w)
         self.assertEqual(self.failed, [])
         self.assertTrue(self.done, "回が完了していない")

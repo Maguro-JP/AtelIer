@@ -108,8 +108,10 @@ class Job(QObject):
 
     def _preview(self, img):
         """途中の絵は工程ごとに届く。全部を画面の糸に積むと、速い模型では置く処理が溜まって画面とメモリを圧迫したので、間を空けて渡す"""
+        from atelier.ai import progress_watch
         from atelier.ai.phases import BASE_TAG, PHASE_TAG
         from atelier.paint.pro_layers import COLOR_KINDS
+        progress_watch.beat()   # 途中の絵は進み（止まった見張りはここから数え直す）
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
         layer = tag.get("layer", tag.get("phase"))
@@ -153,8 +155,10 @@ class Job(QObject):
     def _say(self, msg: str):
         """工程の知らせ。止める旗が立っていれば、ここで止める（旗を見ない工程の区切りでも止まる）"""
         from atelier.app import debug_log as debuglog
+        from atelier.ai import progress_watch
         from atelier.ai.engine import check_stop
         check_stop()
+        progress_watch.beat()   # 工程・歩の知らせは進み
         debuglog.log("工程", msg)
         self.status.emit(msg)
 
@@ -350,8 +354,10 @@ class Task(QObject):
         fresh_stop(None, self)
 
     def _step(self, i, n):
+        from atelier.ai import progress_watch
         from atelier.ai.engine import check_stop
         check_stop()
+        progress_watch.beat()
         self.status.emit(f"描いています（{i}/{n}）")
 
     def run(self):
