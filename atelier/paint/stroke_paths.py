@@ -304,22 +304,55 @@ def chain_near(strokes: list, flip: bool = False) -> list:
 CHUNK = 1 << 20   # 画素と区間の組を一度に何個まで測るか（メモリを抑える）
 
 
+PROJECT_TILE = 16          # 画素を何画素四方の升にまとめて、近い区間だけを比べるか
+PROJECT_BRUTE = 1 << 16   # 画素の数 × 区間の数がこれ以下なら、全部の組を比べる（升に分ける手間の方が大きい）
+
+
+def _project_all(p0, dx, dy, L2, arc, xs, ys):
+    """xs, ys（列）の画素を、区間 p0〜p0+(dx, dy) の全部と比べて、いちばん近い区間の上の道のりを返す"""
+    f = np.clip(((xs - p0[:, 0]) * dx + (ys - p0[:, 1]) * dy) / L2, 0.0, 1.0)
+    d = (p0[:, 0] + f * dx - xs) ** 2 + (p0[:, 1] + f * dy - ys) ** 2
+    j = d.argmin(axis=1)
+    r = np.arange(len(j))
+    return arc[j] + f[r, j] * (arc[j + 1] - arc[j])
+
+
 def project(pts, arc, x, y):
     """画素 (x, y) を、折れ線 pts の上のいちばん近い所へ写し、その道のり（arc の単位）を返す。
     道の全部の区間から選ぶ（道が自分と交わる・折り返すとき、升の持ち主の点の近くだけを見ると、もう一方の通りの画素を
-    遠い時刻に出してしまい、その時の筆先から離れた所に色が出た）"""
+    遠い時刻に出してしまい、その時の筆先から離れた所に色が出た）。
+    実寸の絵では画素と区間の組が数億になり、描き足しを考える間（1 回 5〜10 秒）の大半を占めた。そこで画素を升にまとめ、
+    升の真ん中から一番近い区間の距離 d と升の半径 R で、升のどの画素にとっても一番近い区間は、真ん中からの距離が
+    d + 2R 以内の区間に限られる（三角不等式）ことを使い、その区間とだけ比べる。選ぶ区間も同じ距離のときの順も、
+    全部と比べたときと同じになる"""
     p0, p1 = pts[:-1], pts[1:]
     dx, dy = p1[:, 0] - p0[:, 0], p1[:, 1] - p0[:, 1]
     L2 = np.maximum(dx * dx + dy * dy, 1e-12)
     out = np.empty(len(x))
-    step = max(1, CHUNK // max(1, len(p0)))
-    for s0 in range(0, len(x), step):
-        xs, ys = x[s0:s0 + step, None], y[s0:s0 + step, None]
-        f = np.clip(((xs - p0[:, 0]) * dx + (ys - p0[:, 1]) * dy) / L2, 0.0, 1.0)
-        d = (p0[:, 0] + f * dx - xs) ** 2 + (p0[:, 1] + f * dy - ys) ** 2
-        j = d.argmin(axis=1)
-        r = np.arange(len(j))
-        out[s0:s0 + step] = arc[j] + f[r, j] * (arc[j + 1] - arc[j])
+    if len(x) * len(p0) <= PROJECT_BRUTE:
+        out[:] = _project_all(p0, dx, dy, L2, arc, x[:, None], y[:, None])
+        return out
+    tile = np.floor(y / PROJECT_TILE).astype(np.int64) * (1 << 20) + np.floor(x / PROJECT_TILE).astype(np.int64)
+    order = np.argsort(tile, kind="stable")
+    cuts = np.nonzero(np.diff(tile[order]))[0] + 1
+    for grp in np.split(order, cuts):
+        gx, gy = x[grp], y[grp]
+        cx, cy = 0.5 * (gx.min() + gx.max()), 0.5 * (gy.min() + gy.max())
+        R = float(np.hypot(gx.max() - cx, gy.max() - cy))
+        fc = np.clip(((cx - p0[:, 0]) * dx + (cy - p0[:, 1]) * dy) / L2, 0.0, 1.0)
+        dc = np.sqrt((p0[:, 0] + fc * dx - cx) ** 2 + (p0[:, 1] + fc * dy - cy) ** 2)
+        near = np.nonzero(dc <= dc.min() + 2.0 * R + 1e-6)[0]   # 増える順のまま（同じ距離なら番号の小さい区間を選ぶ）
+        step = max(1, CHUNK // max(1, len(near)))
+        for s0 in range(0, len(grp), step):
+            part = grp[s0:s0 + step]
+            xs, ys = x[part, None], y[part, None]
+            q0, qx, qy, qL = p0[near], dx[near], dy[near], L2[near]
+            f = np.clip(((xs - q0[:, 0]) * qx + (ys - q0[:, 1]) * qy) / qL, 0.0, 1.0)
+            d = (q0[:, 0] + f * qx - xs) ** 2 + (q0[:, 1] + f * qy - ys) ** 2
+            k = d.argmin(axis=1)
+            j = near[k]
+            r = np.arange(len(k))
+            out[part] = arc[j] + f[r, k] * (arc[j + 1] - arc[j])
     return out
 
 

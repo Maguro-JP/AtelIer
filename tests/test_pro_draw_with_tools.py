@@ -785,6 +785,9 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
         self.w.tour_first = lambda *a, **k: False
         self.w.PRO_TOOL_THREADED = False   # 試験はコマを自分で進める（画面のタイマーを使わない）
+        # ここは人の手の速さでの道具の運び（1 コマ 1 本、道具ごとの速さの上限）を数える。窓は工程を目安の秒に収めるため
+        # 速めるが（ToolPlayer.paced）、速めた回の時間と全部描いたことは tests/test_pro_realsize_pace.py が確かめる
+        self.w._tool_queue().player.paced = False
         self.w.resize(1100, 760)
         self.w.show()
         self.qapp.processEvents()
