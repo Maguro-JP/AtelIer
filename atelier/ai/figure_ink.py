@@ -186,7 +186,7 @@ def _drop_doubles(chains, gap):
     return kept
 
 
-def paths(reference, draft, *, ink_only=False, trim_short=False):
+def paths(reference, draft, *, ink_only=False, trim_short=False, folds=True):
     """Measure the visible ink detail, keeping sketch-supported shapes first."""
     import numpy as np
     from PIL import Image
@@ -215,10 +215,14 @@ def paths(reference, draft, *, ink_only=False, trim_short=False):
     dark = (fine < 128) | ((fine < 170) & near)
     separate = distance_transform_edt(~dark) > 1.3
     skeleton = skeletonize((fine < 150) if ink_only else (dark | (color_edges & near & separate)))
-    return _pen_paths(skeleton, fine, near, (w, h), scale, trim_short=trim_short)
+    found = _pen_paths(skeleton, fine, near, (w, h), scale, trim_short=trim_short, folds=folds)
+    if folds:
+        return found
+    # 人物の線画（folds=False）だけ、顔と手の小さな形の線を足す。清書や場面の線は前のまま
+    return _with_details(found, reference, pt.lines_from(reference.convert("RGB")))
 
 
-def ink_paths(ink, *, trim_short=False):
+def ink_paths(ink, *, trim_short=False, reference=None):
     """出来ている線の絵（白地に黒の線）を、paths と同じ掃除を通したペンの線にする。
     線の絵の細線化をそのまま線にすると、縁の毛羽・陰の縁のかけら・点・2 本取りがそのままペンの線になる（Plus の線画）"""
     import numpy as np
@@ -231,11 +235,22 @@ def ink_paths(ink, *, trim_short=False):
     fine = np.asarray(ink.convert("L").resize((sw, sh_), Image.Resampling.BOX))
     if not (fine < 150).any():
         return [], 0
-    return _pen_paths(skeletonize(fine < 150), fine, np.ones_like(fine, bool), (w, h), scale,
-                      trim_short=trim_short, shortest=SHORTEST_INK)
+    found = _pen_paths(skeletonize(fine < 150), fine, np.ones_like(fine, bool), (w, h), scale,
+                       trim_short=trim_short, shortest=SHORTEST_INK, folds=False)
+    return _with_details(found, reference, ink) if reference is not None else found
 
 
-def _pen_paths(skeleton, fine, near, size, scale, *, trim_short=False, shortest=SHORTEST):
+def _with_details(found, reference, ink):
+    """顔と手の範囲の、短い目・口・指の線を足す（長い線の掃除の基準では切れ端として消える）。
+    清書の工程に渡すため、輪郭の線と同じ濃い線（major）として、長い輪郭の線のすぐ後に置く"""
+    from atelier.ai import figure_details
+
+    lines, major = found
+    extra = figure_details.lines(reference, ink, lines)
+    return lines[:major] + extra + lines[major:], major + len(extra)
+
+
+def _pen_paths(skeleton, fine, near, size, scale, *, trim_short=False, shortest=SHORTEST, folds=True):
     """細線化した線から、枝を払い、ならし、つなぎ、2 本目とかけらを捨てたペンの線（元の大きさの x, y）"""
     from scipy.ndimage import binary_dilation
 
@@ -261,6 +276,8 @@ def _pen_paths(skeleton, fine, near, size, scale, *, trim_short=False, shortest=
         if not strong and float(inked[y, x].mean()) < FAINT_SHARE:
             continue   # 濃い線の上に乗らない短い色の縁（肌の陰の境）は、ペンの線にしない
         anchored = float(near[y, x].mean()) >= 0.45
+        if not folds and not (strong and anchored):
+            continue   # 短い補足の線（服のしわ・陰の縁）は、線画では薄く細い線として浮くので描かない
         lengths.append((strong and anchored, length, direction))
     lengths.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     return [path for _, _, path in lengths], sum(major for major, _, _ in lengths)
