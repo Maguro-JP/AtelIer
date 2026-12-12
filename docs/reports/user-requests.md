@@ -477,3 +477,4 @@
 | F99 | アタリは、ラフ画に計算した正しい情報（頭の丸と十字、肩と腰の線、関節の位置、パースの線）だけを足す工程にし、当て推量の線を描かず、短い時間で終える（2026-12-12） | 入れた（測った線だけにした、頭と肩を絵から測る、4.8 秒から 1.8 秒、試験） | atelier/ai/atari_strokes.py、atelier/ai/atari_guides.py、tests/test_atari_measured.py |
 | F102 | 作品の右クリックのメニューを縦に短くする。評価のスタンプを横 1 列のボタンに並べ、名前はツールチップに出す（2026-12-12） | 入れた（横 1 列のスタンプ、左右のキーで選ぶ、重なっていた「評価を外す」の行を外す、試験。メニューの高さ 353 px から 247 px） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
 | F102 | Plus の色塗りで、塗るための枠線を引くところを見せない。枠線を引く時間も掛けない（Pro はそのまま）（2026-12-12） | 入れた（枠線の筆を外し、中を埋める筆が縁まで置く、試験） | atelier/paint/plus_reveal.py、tests/test_plus_path_replay.py |
+| F103 | 清書の G ペンの質を上げる。太くするだけで汚く見えるので、入り抜き・くっきりした縁・迷いの無い線・外の輪郭は太く中の線は細く、にする（2026-12-12） | 入れた（線画の道のならし、太さの 3 段、離れた端の入り抜き、試験） | atelier/ai/scene_strokes.py、tests/test_gpen_clean_quality.py |
