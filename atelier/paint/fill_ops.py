@@ -1,5 +1,9 @@
 """色の手本（塗りの工程の絵）を、1 色ずつの塗りのストローク（tool_ops.Op）に分ける。
 
+色の絵（線の絵でない手本）は shape_ops で塗る。筆の通り道は Plus の塗りと同じ決め方（fill_plan）で、色は広い順に 1 つずつ、
+形に沿った帯で、届かない隙間はその形のうちに細い筆。下の決まり（帯・はみ出さない・ざらつきをならす）は、線の絵の手本
+（split の lines の回）を塗る経路と、はみ出さない所の決め方として残る。
+
 - 手本と下の見え方（below）の差の画素を、色の近い画素ごとに 1 色にまとめる（stroke_marks.split の面の跡。差 24 以内を 1 色）
 - 色は広い面（画素の多い色）の下地から、細かい所（画素の少ない色）の順に塗る（人の塗り方。前は明るい色から暗い色の順で、
   小さな明るい所が広い下地より先に塗られた）。境目のはみ出しは、あとで塗る色が上から覆う（下の allowed）。
@@ -14,6 +18,8 @@
   少ししか違わない画素をならした物（smooth_colors）。追うと、1 画素ずつ別の色で点を打ち、面を塗る動きにならなかった
 """
 from __future__ import annotations
+
+import math
 
 import numpy as np
 
@@ -50,15 +56,22 @@ def _brushes() -> dict:
     return {b.name: b for b in PRESETS}
 
 
-def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: float | None = None, only=None) -> list:
-    """sample（手本）と below（いま見えている絵）から、塗りの操作の列。only を渡すと、その画素だけを塗る"""
+def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: float | None = None, only=None,
+             plan_out: dict | None = None) -> list:
+    """sample（手本）と below（いま見えている絵）から、塗りの操作の列。only を渡すと、その画素だけを塗る。
+    plan_out（辞書）を渡すと、色の絵の塗り（shape_ops）の画素ごとの色の順（"gmap"）を入れて返す。色ごとの操作は group に
+    その順を持つ（tool_player が、1 色を塗り終えたところで、その色の所だけを比べて描き足すのに使う）"""
     A = rgb_on_white(sample).copy()
     B = rgb_on_white(below)
     h, w = A.shape[:2]
+    from atelier.paint.stroke_marks import line_like
+    lines = line_like(A)   # 手本そのもので決める（only で下の見え方に替えたあとの絵は、下の線の絵に見えることがある）
     if only is not None:
         m = ~np.asarray(only, bool)
         A[m] = B[m]
     px_mm = tool_motion.px_per_mm((w, h))
+    if not lines:
+        return shape_ops(A, B, tool, px_mm, size_cap, plan_out)
     marks = split(A, B, px_mm)
     if marks.mode == "none":
         return []
@@ -147,6 +160,100 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
         if mine:
             cur = mine[-1].points[-1]
     return ops
+
+
+def shape_ops(A: np.ndarray, B: np.ndarray, tool: str, px_mm: float, size_cap: float | None = None,
+              plan_out: dict | None = None) -> list:
+    """色の絵を、Plus の塗りと同じ決め方（fill_plan.plan）の筆の通り道で塗る操作の列。
+    色は広い順に 1 つずつ、色の中は形ごとに近い順、形の中は縁から内へ形に沿った帯、届かない隙間はその形を離れる前に細い筆。
+    塗るのは手本が下の見え方とはっきり違う所（refine_ops.REGION_MIN）だけ。穂先を掛けてよい所は、前の帯の塗り方と同じ
+    （その色の所と、境目の 1〜BLEED 画素）で、fit_ops が縁で穂先を細くする"""
+    from atelier.paint.fill_plan import plan
+    from atelier.paint.refine_ops import REGION_MIN
+    from atelier.paint.tool_fit import solid_share
+    from atelier.paint.tool_ops import BRUSH_OF, Op
+    h, w = A.shape[:2]
+    inside = channel_max(np.abs(A.astype(np.int16) - B.astype(np.int16))) > REGION_MIN
+    goal = np.where(inside[..., None], A, B).astype(np.uint8)
+    if not inside.any():
+        return []
+    hi = 0.5 * tool_motion.BRUSH_MM[1] * px_mm
+    if size_cap is not None:
+        hi = max(0.5, min(hi, size_cap / 2.0))
+    radius = max(1, int(round(min(hi, max(2.0, min(w, h) / 15.0)))))
+    strokes, key, seeds, order = plan(B, goal, radius)
+    if not strokes:
+        return []
+    brushes = _brushes()
+    b = brushes.get(BRUSH_OF.get(tool, "筆"))
+    share = solid_share(b) if b is not None else 1.0
+    rank = np.full(len(seeds), -1, np.int32)
+    for g, k in enumerate(order):
+        rank[k] = g
+    gmap = np.where(key >= 0, rank[np.maximum(key, 0)], -1)
+    gmap[~inside] = -1
+    if plan_out is not None:
+        plan_out["gmap"] = gmap
+    groups: dict = {}
+    for k in order:
+        groups.setdefault(tuple(int(v) for v in seeds[k]), []).append(int(rank[k]))
+    ops, run, run_color = [], [], None
+
+    def close_run():
+        if not run:
+            return
+        gs = groups.get(run_color, [])
+        own = np.isin(gmap, gs)
+        g = min(gs) if gs else 0
+        allowed = own | (dilate(own, 1) & inside) | (dilate(own, BLEED) & (gmap > g) & inside)
+        # 仕上がりの色（goal）がこの色と COLOR_TOL より近い所は、穂先がどれだけ掛かっても、比べる物差しでは合ったまま。
+        # 掛けてよいことにして、縁まで太い筆で届かせる。掛けないと、影の縁や背景の縁を細い筆で何度もこすった
+        from atelier.paint.refine_ops import COLOR_TOL
+        near = channel_max(np.abs(goal.astype(np.int16) - np.asarray(run_color, np.int16))) <= COLOR_TOL
+        allowed |= dilate(own, FRINGE_PX) & near
+        for op in fit_ops(_join_near(run), _room(allowed, run, hi), brushes):
+            op.group = g
+            ops.append(op)
+        run.clear()
+    for color, tips in strokes:
+        if color != run_color:
+            close_run()
+            run_color = color
+        # Plus の筆は丸の中の画素をそのまま置く。本物の筆は縁が薄いので、ほぼ塗りつぶせる半径（solid_share）が
+        # Plus の半径と縁の 1 画素に届く太さにする（はみ出す所は fit_ops が細くする）。Plus の 1 本の中で半径が
+        # 大きく替わる所（形の幅が替わる所）は、太さの段ごとに分ける（一番太い所の太さで通すと、細い所で fit_ops が
+        # 1 本全部を細い筆にした）
+        for seg in _radius_runs(tips):
+            pts = np.array([t[:2] for t in seg], np.float64)
+            r = max(max(t[2] for t in seg), 0.5)
+            size = min(2.0 * (r + 1.0) / share, 2.0 * hi / share)
+            run.append(Op(tool, color, size, pts, np.ones(len(pts)), "fill"))
+    close_run()
+    return ops
+
+
+FRINGE_PX = 3      # 近い色の所へ穂先の縁を掛けてよい幅（画素。私の推測）
+RADIUS_STEP = 1.6   # Plus の 1 本の中で、半径がこれだけ倍替わったら別の太さの操作に分ける（私の推測）
+
+
+def _radius_runs(tips: list) -> list:
+    """Plus の筆先の並び [(x, y, 半径)] を、半径の近い続き（続きの始めの半径から RADIUS_STEP 倍の中）ごとに分ける。
+    分けた所は前の点を次の始めにも入れ、間を空けない。筆の幅より短い続きは分けずに前の続きに入れる（半径が 1 点だけ
+    揺れた所で切ると、短い点のような筆になった）"""
+    out = []
+    for t in tips:
+        r = max(t[2], 0.5)
+        if out:
+            r0, seg = out[-1]
+            ln = sum(math.dist(a[:2], b[:2]) for a, b in zip(seg, seg[1:]))
+            if max(r, r0) / min(r, r0) < RADIUS_STEP or ln < 2.0 * max(r, r0):
+                seg.append(t)
+                out[-1][0] = max(r0, r) if ln < 2.0 * max(r, r0) else r0
+                continue
+            out.append([r, [seg[-1], t]])
+            continue
+        out.append([r, [t]])
+    return [seg for _, seg in out]
 
 
 def _join_near(ops: list) -> list:

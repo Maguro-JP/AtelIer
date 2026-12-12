@@ -16,6 +16,8 @@
   描く秒を見積もり、目安の残りに収まらなければ、全部の操作を同じ倍率で速める。ストローク・工程・レイヤーは 1 本も捨てず、
   描く途中で止めない（実寸の絵は手本の線と面が多く、人の手の速さのままだと 1 工程に数分かかり、描けない・終わらないに見えた）。
   目安を使い切ったあとの描き足しも、1 回を ROUND_SECONDS ほどに収めて最後まで描く（回数と秒では切らない）
+- 塗りの工程は、1 色（fill_ops.shape_ops の group）を塗り終えたら、次の色へ移る前に、その色の所だけを比べて整える
+  （ToolJob.refine_group。進みが止まるまで）。全部の色を塗ってから絵全体を直すと、直すたびに全部の色へ戻って点を打った
 - 工程 1 つぶん（初めの描き込みと描き足しの全部）を元に戻すの 1 手にまとめる（私の推測。人の 1 本ずつでは戻す手が多すぎる）
 重い計算（手本から操作を作る、比べて描き足しを作る）は別のスレッドで行い、画面のスレッドは止めない。
 """
@@ -55,6 +57,7 @@ class ToolJob:
         self.existing = existing if existing is not None and np.asarray(existing)[..., 3].any() else None
         # 描き始める前からレイヤーにあった画素（前の工程・前の回が描いた物）。消しゴムはここに掛けない（refine_ops._own）
         self.protect = None if self.existing is None else np.asarray(self.existing)[..., 3] > 0
+        self.gmap = None   # 塗りの画素ごとの色の順（fill_ops.shape_ops）。色ごとの描き足し（refine_group）に使う
 
     def _prepare(self):
         """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
@@ -71,9 +74,11 @@ class ToolJob:
         if self.existing is not None:
             return self.refine(self.existing, 0, start)
         if self.kind == "fill":
-            # 塗りの消しゴムは塗りのレイヤーしか消せない。下のレイヤーの線を「消す所」とみた操作（erase）は何も消さず、
-            # 消しゴムだけが絵の上に出た。塗りの工程では消しゴムを出さない（消してから描く。描かない所は描かない）
-            return [op for op in fill_ops(self.sample, self.below, self.tool, start=start) if op.kind != "erase"]
+            out: dict = {}
+            ops = fill_ops(self.sample, self.below, self.tool, start=start, plan_out=out)
+            self.gmap = out.get("gmap")
+            # 塗りの工程では消しゴムを出さない（下のレイヤーの線は消せず、消しゴムだけが絵の上に出た）
+            return [op for op in ops if op.kind != "erase"]
         return line_ops(self.sample, self.tool, color=self.color, start=start)
 
     def score(self, layer_rgba: np.ndarray) -> dict:
@@ -85,8 +90,26 @@ class ToolJob:
     def refine(self, layer_rgba: np.ndarray, round_no: int, start=(0.0, 0.0)) -> list:
         self._prepare()
         if self.kind == "fill":
-            return refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
+            ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
+            for op in ops:
+                op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
+            return ops
         return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
+
+    def refine_group(self, layer_rgba: np.ndarray, group, round_no: int, start=(0.0, 0.0)):
+        """1 色（group）を塗り終えたところで、その色の所（と縁の 1 画素）だけを手本と比べ、近さと直す操作を返す。
+        人は 1 つの色の所を塗り終えてから、その縁と塗り残しを細い筆で整え、次の色へ移る。前は全部の色を塗ってから
+        絵全体を比べて直し、直すたびに全部の色へ戻って点を打った（塗り方が汚く見えた）"""
+        from atelier.paint.stroke_marks import dilate
+        self._prepare()
+        own = dilate(self.gmap == group, 1)
+        sc = score_colors(composite(self.below, layer_rgba), self.sample, self.region & own)
+        # 直しの 1 回目から、初めの塗りより細い筆にする（round_no + 1。初めの太さでは、縁の細い塗り残しを広く塗り直した）
+        ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no + 1, start, protect=self.protect, only=own)
+        for op in ops:
+            op.group = None
+            op.touch = group   # 整えている色（測る台が、どの色の所の筆かを数えるのに使う）
+        return sc, ops
 
 
 def near_text(scores: list) -> str:
@@ -152,6 +175,11 @@ class ToolPlayer:
         self.paces: list = []    # 回ごとの pace
         self.spent = 0.0         # この工程で、移る・描くに使った実の秒（rate と pace で割った秒）
         self.ops_given = 0       # この工程で受け取った操作の数（描いたストロークの数と比べ、捨てていないかを見る）
+        self._local = None        # いま整えている色（group）。整えている間は、その色の残りの操作を _held に預ける
+        self._held: deque = deque()
+        self._local_errors: list = []
+        self._local_done: set = set()
+        self.local_rounds = 0     # 色ごとに整えた回の数（全部の色の合計）
         self._ready: deque = deque(maxlen=1)
         self._token = 0
         self._last = None
@@ -261,6 +289,18 @@ class ToolPlayer:
             self.error = f"{type(out).__name__}: {out}"
             self._finish()
             return True
+        if isinstance(out, tuple) and len(out) == 3:
+            _, sc, ops = out
+            self._local_errors.append(sc["error"])
+            self.local_rounds += 1
+            if not ops or not progressed(self._local_errors):
+                self._end_local()
+                return True
+            self.ops = deque(ops)
+            self.ops_given += len(self.ops)
+            self._set_pace(self.ops)
+            self._next()
+            return True
         if isinstance(out, tuple):
             sc, ops = out
             self.scores.append(sc)
@@ -316,10 +356,58 @@ class ToolPlayer:
             self.error = f"{type(e).__name__}: {e}"
             self._finish()
 
+    def _local_due(self) -> bool:
+        """1 色（group）の操作を描き終えた（次の操作が別の色か、操作が尽きた）なら、次の色へ移る前に、その色の所だけを比べて
+        整える回を始める。始めたら True"""
+        if self._local is not None or self.job is None or getattr(self.job, "gmap", None) is None:
+            return False
+        g = getattr(self.last_op, "group", None)
+        if g is None or g in self._local_done:
+            return False
+        if self.ops and getattr(self.ops[0], "group", None) == g:
+            return False
+        self._local, self._held, self._local_errors = g, self.ops, []
+        self.ops = deque()
+        self._ask_local()
+        return True
+
+    def _ask_local(self):
+        i = self.canvas.tool_work_layer()
+        if i < 0:
+            self.error = "描いていたレイヤーが無くなりました"
+            self._finish()
+            return
+        self.layer = i
+        img = layer_rgba(self.canvas, i)
+        job, g, rnd, start = self.job, self._local, len(self._local_errors), self.pos
+
+        def fn():
+            sc, ops = job.refine_group(img, g, rnd, start)
+            return ("local", sc, ops)
+        self._compute(fn)
+        self.phase = "wait"
+
+    def _end_local(self):
+        """整える回を終え、預けておいた残りの色の操作へ戻る"""
+        self._local_done.add(self._local)
+        self._local = None
+        self.ops, self._held = self._held, deque()
+        self.op = None
+        if self.ops:
+            # 残りの色の速さを決め直す（整える回の速さのままだと、残りの色を整える回の目安の速さで描き、工程の目安を越えた）
+            self._set_pace(self.ops)
+        self._next()
+
     def _next(self):
         """次の操作へ。道具を上げて移る時間を決める（道具か色を替えるときは持ち替えの間を足す）"""
+        if self._local is None and self._local_due():
+            self.op = None
+            return
         if not self.ops:
             self.op = None
+            if self._local is not None:
+                self._ask_local()
+                return
             self._ask_refine()
             return
         self.op = self.ops.popleft()

@@ -480,3 +480,4 @@
 | F102 | Plus の塗りの結果で、境目が線のように残り、塗り残しが見えるのを直す。人が描いたとしても残さない（2026-12-12） | 入れた（固有色を面ごとに測り、境目のぼけの画素を隣の面の色で塗る、試験。手本で境目の帯 971 画素 → 0） | atelier/ai/light_steps.py、tests/test_plus_fill_gaps.py |
 | F103 | Pro モードで AI が描いている間、キャンバスに筆の印（道具の先の丸と柄）を出さない。線はそのまま描く（Plus は別の経路なのでそのまま）（2026-12-12） | 入れた（道具の先を出さない、試験） | atelier/paint/tool_player.py、tests/test_pro_draw_with_tools.py |
 | F103 | 清書の G ペンの質を上げる。太くするだけで汚く見えるので、入り抜き・くっきりした縁・迷いの無い線・外の輪郭は太く中の線は細く、にする（2026-12-12） | 入れた（線画の道のならし、太さの 3 段、離れた端の入り抜き、試験） | atelier/ai/scene_strokes.py、tests/test_gpen_clean_quality.py |
+| F103 | Pro モードの塗りは、塗り上がりではなく塗り方が汚い。Plus の方が人が塗っている感じがするので、Pro の色の工程を Plus の塗り方（色ごと・広い所から・形に沿って・その色を整えてから次へ）にそろえる（Plus は変えない）（2026-12-12） | 入れた（Plus の計画で筆の通り道を作り、色ごとに整えてから次の色へ、試験） | atelier/paint/fill_plan.py、atelier/paint/fill_ops.py、atelier/paint/tool_player.py、tests/test_pro_paint_order.py |
