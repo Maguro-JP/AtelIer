@@ -4181,7 +4181,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def recover_phase(failed_at, target, row, rejected=None, failures=()):
         """Return to the accepted input of the stage that owns the fix, then recheck.
-        同じ工程の出力（rejected）と同じ崩れ（failures）が前の戻りと同じなら、進みが止まったとみて戻らない（False）。
+        清書へ戻るときは、出力（rejected）と崩れ（failures）が前の戻りと同じなら、進みが止まったとみて戻らない（False）。
         回数では切らない。同じ入力から同じ絵を描いて同じ理由で捨てるのを繰り返すと、清書が終わらず下塗りへ進まなかった"""
         nonlocal backs
         stage = names[target]
@@ -4191,7 +4191,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         failure_stage = names[failed_at]
         failure_key = f"{failure_stage}／やり直し"
         snapshot = entry.get(target)
-        if snapshot is not None and rejected is not None:
+        if snapshot is not None and rejected is not None and stage == "清書":
+            # 清書は線画を決まった道でなぞり直すだけで、種も模型も使わない。同じ線画から同じ清書が出たら、何度戻っても同じになる。
+            # 下塗りとディテールは戻るたびに直し方と種が替わるので、ここでは止めない（tests/test_pro_underpaint_rollback.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)))
