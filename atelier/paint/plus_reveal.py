@@ -291,6 +291,14 @@ class ColorReplay:
         threading.Thread(target=self._group_in_background, daemon=True).start()
         self.steps = self._paint()
 
+    # 中を埋める筆が、形の縁と境目の筋の画素にだけさらに届かせる分（rim_reach）、残った画素を最後の 1 画素の筆で埋めるか
+    # （sweep_left）、境目の筋を置くために色の箱を広げる画素の数（box_margin）。Plus はどれも使う（縁と筋を前の絵のまま
+    # 残さず、最後のコマを採用した絵とそろえる）。Pro の塗りの計画（fill_plan）は 0・False・0 にする。Pro は本物の筆で描き、
+    # 境目は色ごとの整えで直すので、縁へ伸ばす筆と広げた箱（帯の点を選ぶ升がずれる）が筆の向きのそろいを下げた
+    rim_reach = 1.5
+    sweep_left = True
+    box_margin = 3
+
     def _group_in_background(self):
         try:
             key, seeds, order = self._groups()
@@ -384,9 +392,9 @@ class ColorReplay:
         # 縁の画素と境目の筋（allow に入れた隣の色の細い筋）には、さらに 1.5 画素先まで届かせる。帯の筆が縁の近くを
         # 通るときに縁まで置き、縁だけが前の絵のまま輪のように残る間を作らない
         fill = stage == "fill"
-        self._edge_extra = 1.5 if fill else 0.0
+        self._edge_extra = self.rim_reach if fill else 0.0
         try:
-            placed = self._dab(start, end, radius + 3.0 if fill else radius, allow, origin)
+            placed = self._dab(start, end, radius + 1.5 + self.rim_reach if fill else radius, allow, origin)
         finally:
             self._edge_extra = 0.0
         if placed:
@@ -574,8 +582,9 @@ class ColorReplay:
         for g in order:
             ys, xs = np.nonzero(key == g)
             # 境目の筋を置くために、色の箱を筋の幅（2 画素）と縁に届く分だけ広げる
-            y0, y1 = max(0, int(ys.min()) - 3), min(h, int(ys.max()) + 4)
-            x0, x1 = max(0, int(xs.min()) - 3), min(w, int(xs.max()) + 4)
+            m = self.box_margin
+            y0, y1 = max(0, int(ys.min()) - m), min(h, int(ys.max()) + 1 + m)
+            x0, x1 = max(0, int(xs.min()) - m), min(w, int(xs.max()) + 1 + m)
             mine = key[y0:y1, x0:x1] == g
             if not (mine & self._left[y0:y1, x0:x1]).any():
                 continue   # 前の色の筆が、境目の筋として全部置いた
@@ -610,12 +619,13 @@ class ColorReplay:
                     left = int((region & mine & self._left[y0:y1, x0:x1]).sum())
                     if gap and rr == 0 and left and left >= int(todo.sum()):
                         # 一番細い筆でも進まない画素は、最後の筆で 1 画素ずつ埋める（同じ所を回り続けない）
-                        full = np.zeros_like(self._left)
-                        full[y0:y1, x0:x1] = region & mine
-                        yield from self._sweep(full, color)
+                        if self.sweep_left:
+                            full = np.zeros_like(self._left)
+                            full[y0:y1, x0:x1] = region & mine
+                            yield from self._sweep(full, color)
                         break
                     rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
-        if self._left.any():
+        if self.sweep_left and self._left.any():
             # どの色の筆でも残った画素。最後の筆で埋め、最後のコマを採用した絵とそろえる
             yield from self._sweep(self._left.copy(), None)
         yield from self.flush()

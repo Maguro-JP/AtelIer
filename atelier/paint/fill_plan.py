@@ -36,6 +36,9 @@ def plan(before_rgb: np.ndarray, goal_rgb: np.ndarray, radius: int | None = None
     # ColorReplay._paint は (key, seeds, order, strips) の 4 つを読む。Pro の筆は色ごとの整え（refine_group）で
     # 境目を直すので、筋を隣の色の筆で置く Plus の動き（strips）は使わない（使うと筆の向きのそろいが下がった）
     rp._grouped = {"value": (*grouped, np.zeros(grouped[0].shape, bool))}
+    # 縁と筋へさらに届かせる筆、筋のために広げる色の箱、最後の 1 画素の筆も使わない（0.1.266 で Plus に入れたもの。
+    # Pro で使うと筆の向きのそろいが 0.146 から 0.131 に下がった。Pro の残りは比べたあとの描き足しが埋める）
+    rp.rim_reach, rp.sweep_left, rp.box_margin = 0.0, False, 0
     rp._ready = threading.Event()
     rp._ready.set()
     strokes, cur, col = [], [], None
