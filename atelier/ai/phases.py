@@ -63,13 +63,15 @@ SKETCH_PHASES = ("ラフ画", "アタリ")   # 保存する工程の絵が線の
 # 土台（色の付いた一発の絵）、模型の拡散の途中の絵（ラフ画とアタリは模型に途中の絵を渡させない）、色分けのガイド（アタリの display）、
 # 骨組みを重ねた確かめの絵は、show_phase には渡さない。どの工程の絵も保存し、描き終えたら隠したレイヤーに置く
 # （atelier/app/window/ai_results.py の _put_phases）
-LAYER_OF = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "清書": "清書", "線の仕上げ": "線画"}   # 工程 → 窓が描くレイヤー。ほか（下塗り〜仕上げ）は「塗り」
+LAYER_OF = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "清書": "清書", "線の仕上げ": "線画",
+            "影": "影", "明暗": "明暗", "ハイライト": "ハイライト", "ディテール": "仕上げ", "仕上げ": "仕上げ"}   # 工程 → 窓が描くレイヤー。ほか（下塗り）は「塗り」。
+# 影・明暗・ハイライトは工程ごとに別のレイヤー（利用者の指示、2026-12-12）。順は 清書 → 塗り → 影 → 明暗 → ハイライト → 仕上げ
 # 工程 → 窓の筆の画材（利用者の設計、2026-12-05）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、色の工程は筆。
 # 線画だけを描く頼みの「線の仕上げ」は、清書と同じ G ペン。頼みに画材の指定があれば、線の工程（ここに名前のある工程）はその画材にする（tool_of）
 TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "線の仕上げ": "gpen"}
 # 直しの種の番号。種は工程の番号から作る（mseed）ので、清書を工程に足して番号がずれても、前からある工程の直しの種は前の版と同じにする
 # （同じ頼み・同じ種で模型に渡る種を変えない）。清書は前の版に無い工程なので、前の番号と重ならない 10（私の推測）
-SEED_NO = {"目的": 0, "ラフ画": 1, "アタリ": 2, "線画": 3, "下塗り": 4, "線の仕上げ": 4, "光源": 5, "影": 6, "ハイライト": 7,
+SEED_NO = {"目的": 0, "ラフ画": 1, "アタリ": 2, "線画": 3, "下塗り": 4, "線の仕上げ": 4, "光源": 5, "明暗": 5, "影": 6, "ハイライト": 7,
            "ディテール": 8, "仕上げ": 9, "清書": 10}
 ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。ラフ画・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
@@ -152,8 +154,9 @@ PHASES = [
     ("線画", "細いペンでなぞって、太さのそろった線にする（強弱と仕上げは次の清書。形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、手・足・顔の崩れの数、描かれていない物"),
     ("清書", "G ペンでなぞり直して線に強弱を付け、ゴミを消して線を仕上げる", "輪郭の途切れ、線のメリハリ、ゴミ", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数"),
     ("下塗り", "部位ごとの色", "色の塊、色の数", "色の数（colors）"),
-    ("光源", "光の向き 1 つ", "光の来る側", "左右・上下の明るさの差（dx, dy）"),
-    ("影", "影 1 段目・2 段目", "影の向きのそろい、影が光より明るくないか", "影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
+    # 塗りのあと、影 → 明暗 → ハイライトを工程ごとに別のレイヤーへ描く（利用者の指示、2026-12-12）。光の向きは影の工程で測る
+    ("影", "光の向きを決め、土台の絵で暗い所（影）だけを塗りの上に置く", "光の来る側、影の向きのそろい、影が光より明るくないか", "左右・上下の明るさの差（dx, dy）、影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
+    ("明暗", "影とハイライトの間の、中間の明るさの調子を置く", "明暗の調子", "置いた画素の数"),
     ("ハイライト", "光と艶（物の艶、水の光、葉のつや。目のある物は目の光）", "目の中の光、水の光、葉のつや", "両目の一番明るい画素（eye_max）、水の明るさの広がり、葉の明るさの広がり"),
     ("ディテール", "頼みの言葉だけで質感と小さい印を描き足す（線と顔の枠は前の絵のまま。新しい物も質感の言葉も足さず、前より汚れる描き重ねは採らない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
     ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
@@ -727,7 +730,7 @@ def _grow(mask, r):
     return mask if r <= 0 else grow_image(mask, 2 * r + 1)
 
 
-DRAWS = (1, 2, 3, 4, 5, 7, 9)   # 描く工程のある工程（ラフ画、アタリ、線画、清書、下塗り、影、ディテール。線画だけの頼みは 4 が線の仕上げ）。ほかは測るだけで、描く工程を表に置かない
+DRAWS = (1, 2, 3, 4, 5, 6, 7, 8, 9)   # 描く工程のある工程（ラフ画、アタリ、線画、清書、下塗り、影、明暗、ハイライト、ディテール。線画だけの頼みは 4 が線の仕上げ）。ほかは測るだけ
 
 
 def phase_name(name: str) -> str:
@@ -928,7 +931,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         items_by_phase = {4: ["ゴミ", "線の強弱", "線の途切れ"]}   # 線の仕上げは線の質を上げる工程なので、線の強弱も扱う（通常の線画では扱わない）。線の途切れはここでも最後に見る
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
-        items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
+        items_by_phase = {i: (["光の向き"] if names[i] == "影" else []) for i in range(len(names))}
     from atelier.ai import finish_recipes
     recipe_words = f"{original_request or ''}, {prompt}"
     profile, recipe = finish_recipes.select(recipe_words, line_only=line_art) if prefer_quality else ("neutral", ())
@@ -2186,29 +2189,42 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": out, "words": words, "gate_base": color,
                 "numbers": {"layers": list(st["layers"]), **numbers}}
 
+    def tone_step(name):
+        """影・明暗・ハイライトの工程の絵（atelier/ai/tone_layers.py）。土台（頼みの言葉そのままの、陰影の付いた絵）と今の塗りを比べ、
+        この工程の画素（影なら一段暗い所、ハイライトなら一段明るい所、明暗はそのほかの違う所）だけを土台の色で置く。
+        線（今の絵の暗い墨）と、土台と同じ所には置かない。どの工程も前の工程の画素を変えないので、窓のレイヤーは工程ごとに分かれる"""
+        from atelier.ai import tone_layers
+        img = st["image"]
+        raw = (st.get("base") or {}).get("image") or st.get("base_raw")
+        if img is None or raw is None:
+            return {"image": img, "gate": False, "idle": f"{name}を置く元の絵（土台）がありません"}
+        if raw.size != img.size:
+            raw = raw.resize(img.size)
+        keep_m = tone_layers.ink_mask(img)
+        layer_ink = st.get("layers", {}).get("清書")
+        if layer_ink is not None:
+            keep_m |= tone_layers.ink_mask(layer_ink.resize(img.size))
+        m = tone_layers.masks(img, raw, keep_m)[name]
+        if not m.any():
+            return {"image": img, "gate": False, "numbers": {"pixels": 0}, "idle": f"{name}を置く所がありませんでした"}
+        import numpy as np
+        cur = np.asarray(img.convert("RGB")).copy()
+        cur[m] = np.asarray(raw.convert("RGB"))[m]
+        out = Image.fromarray(cur, "RGB")
+        say(f"{name}を置いています（{int(m.sum())} 画素）")
+        return {"image": out, "shown": out, "gate": False, "numbers": {"pixels": int(m.sum())}}
+
     def d_shadow(v):
-        img, lit = st["image"], st.get("light") or {}
-        keep_m = None
-        fb = pt.face_box(st.get("points") or {})
-        if fb:
-            import numpy as np
-            keep_m = np.zeros((img.height, img.width), bool)
-            x0, y0, x1, y1 = (int(max(0, c)) for c in fb)
-            keep_m[y0:y1, x0:x1] = True   # 顔に濃い影を足さない
-        say("影の 2 段目を、光源と反対の側の暗い所だけに置いています")
-        seg = pt.parts(img)   # 人物の形が読めれば、影は人物の中だけに置く（背景に影の段を付けない）
-        subject = (seg > 0) if seg is not None and (seg > 0).sum() >= 50 else None
-        out, hit = pt.shade_second(img, lit, keep_m, subject)
-        out = admit(img, out, "影")
-        if out is img:
-            hit = 0
-        idle = None
-        if not hit:
-            # 影を置けなかった訳。影は光の向きと主役の形の両方が読めたときだけ置く（読めない形に置くと背景に影の段が付いた）
-            idle = ("光の向きが読めなかったので、影の 2 段目は置いていません" if not lit.get("readable")
-                    else "主役の形（部位分け）が読めなかったので、影の 2 段目は置いていません" if subject is None
-                    else "影の側に、一段暗くする所がありませんでした")
-        return {"image": out, "numbers": {"pixels": hit}, "idle": idle}
+        lit = pt.light(st["image"]) if st.get("image") is not None else {}
+        if lit.get("readable"):
+            st["light"] = lit
+        return tone_step("影")
+
+    def d_tone(_v):
+        return tone_step("明暗")
+
+    def d_shine(_v):
+        return tone_step("ハイライト")
 
     def d_scene_shine(_v):
         from atelier.ai import scene_strokes
@@ -2343,7 +2359,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def draws(i):
         return (i in DRAWS or (i == 8 and scene_tools)) and not (st.get("ink_first") and i in (1, 2))   # 4 は清書（線画だけの頼みは線の仕上げ）で、どちらも描く工程
 
-    drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 7: d_shadow, 9: d_detail}
+    drawer = {1: d_thumbs, 2: d_atari, 3: d_lines, 4: d_clean, 5: d_base, 6: d_shadow, 7: d_tone, 8: d_shine, 9: d_detail}
     if scene_tools:
         drawer[8] = d_scene_shine
     if line_art:
@@ -2692,6 +2708,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"光源を{lit['side']}{'上' if lit['dy'] < 0 else '下'}に決めました")
         return {"flaws": ["光の向きが決まらない（明るさが平たい）"] if flat else [], "numbers": lit, "readable": bool(lit.get("readable"))}
 
+    def m_lit_shadow(img):
+        """影の工程の確かめ: 光の向き（前は光源の工程）と、影が光より明るくないか"""
+        lit = m_light(img)
+        sh = m_shadow(img)
+        return {"flaws": lit["flaws"] + sh["flaws"], "numbers": {**lit["numbers"], **sh["numbers"]},
+                "readable": lit["readable"] and sh["readable"]}
+
+    def m_tone(img):
+        return {"flaws": [], "numbers": {}, "readable": True}
+
     def m_shadow(img):
         sh = pt.shadows(img, st.get("light") or {})
         # 暗い画素の左右比率は線画・髪・服の色にも左右されるため、影側が光側より明るいかだけを主に見る
@@ -2939,7 +2965,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable"))}
 
     # 清書（4）は線画と同じ物差し（m_lines）で測り、線画と同じ項目を扱う（線画だけの頼みの線の仕上げと同じ。新しい検品は足さない）
-    measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
+    measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_lines, m_base, m_lit_shadow, m_tone, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
     # 「消えた」ことにしない（持ち越した崩れが黙って外れる事故の再発防止）
     atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
@@ -2956,8 +2982,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
               ["線の途切れ", "ゴミ", "画角"],
               ["線の途切れ", "ゴミ", "画角"],   # 清書: 線画と同じ
               ["色の差", "色のにじみ", "斑点", "塗り残し", "色の薄さ"],
-              ["光の向き"],
-              ["影"],
+              ["光の向き", "影"],
+              [],
               ["目の光", "水の光", "葉のつや"],
               ["ディテール", "影の締まり"],
               # 仕上げは、形・数の項目（人数・骨組みの比など）は直さない（新しく出た物は工程の出口の

@@ -711,8 +711,17 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         # Preview the generated pigment while inspection still runs. The
         # corrected image is a local delta over this result, not a new pass
         # beginning on the white canvas.
-        stage("下絵なぞり・塗り",source,source="generated_guide",preview_only=True,
+        # 人の順で、固有色の塗り → 影 → 明暗 → ハイライト を別のレイヤーに置く。
+        # 前は陰影ごと 1 枚の「塗り」に置いていたので、影やハイライトがレイヤーの欄で分からなかった。
+        from atelier.ai import tone_layers
+        lines=tone_layers.ink_mask(source)
+        flat=tone_layers.flatten(source,keep=lines)
+        stage("下絵なぞり・塗り",flat,source="generated_guide",preview_only=True,
               display_layer="塗り",tool="brush",keep_ink=True)
+        for name,frame,painted in tone_layers.stages(flat,source,keep=lines):
+            if painted:
+                stage("下絵なぞり・"+name,frame,source="generated_guide",preview_only=True,
+                      display_layer=name,tool="brush",keep_ink=True)
 
     initial=out
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
@@ -730,7 +739,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     repair=ImageChops.difference(initial,out).getbbox()
     if repair is not None:
         stage("修正後なぞり・補修",out,source="checked_edit",preview_only=True,
-              display_layer="塗り",tool="brush",keep_ink=True,repair_bounds=repair)
+              display_layer="仕上げ",tool="brush",keep_ink=True,repair_bounds=repair)
     defects = [d.note for d in review.defects]
     unknown = list(review.unknown)
     if not defects and not unknown:

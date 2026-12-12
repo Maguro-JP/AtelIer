@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 # 道具で描く工程。Plus と、レイヤーへ直に直す回（draw_on_layer）は今までの経路のまま
-TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")
+TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")
 
 
 class ProToolDrawMixin:

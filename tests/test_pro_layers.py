@@ -49,7 +49,6 @@ def colored(k: int) -> Image.Image:
     return im
 
 
-LAYER = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "線の仕上げ": "線画", "清書": "清書"}   # phases.layer_of と同じ（印は phases.py が付ける）
 SEQ = [("ラフ画", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20)), ("線画", lines(4, 10)),
        ("下塗り", colored(0)), ("影", colored(1)), ("仕上げ", colored(2))]
 
@@ -101,7 +100,7 @@ class ProLayersWindowTest(unittest.TestCase):
     def send(self, phase, img, k, frames=None):
         """工程の絵を 1 枚、描いている途中の窓に渡す（Job の preview と同じ入口）。筆のこまが 1 つ進むまで待ってから見せ終える"""
         img = img.copy()
-        img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": LAYER.get(phase, "塗り")}
+        img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": phases.layer_of(phase)}
         count = {"n": 0}
         # 筆のこま: タイマーの 1 回の進みのうち、運び（plan か replay）がある間の物を数える。途中の絵はキャンバスに
         # 重ねないので、見せた絵ではなく筆の進みを数える。Player._tick を差し替えると、タイマーは作った時の関数を
@@ -285,10 +284,13 @@ class ProLayersWindowTest(unittest.TestCase):
         for key in ("3:線画", "4:線画"):
             st = seen[key][0]
             self.assertEqual(st[len(base):], [("ラフ画", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)], (key, st))
-        # 4. 色: ラフ画とアタリを隠し（消さない）、新規レイヤー「塗り」。影・仕上げでは増やさない
-        for key in ("5:下塗り", "6:影", "7:仕上げ"):
+        # 4. 色: ラフ画とアタリを隠し（消さない）、新規レイヤー「塗り」。影・仕上げは工程ごとに新しいレイヤーを上に足す
+        made = [("塗り", 1.0, True)]
+        for key, kind in (("5:下塗り", None), ("6:影", "影"), ("7:仕上げ", "仕上げ")):
+            if kind:
+                made.append((kind, 1.0, True))
             st = seen[key][0]
-            self.assertEqual(st[len(base):], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True), ("塗り", 1.0, True)],
+            self.assertEqual(st[len(base):], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True)] + made,
                              (key, st))
         # 5. 色の工程では、見えている絵は工程の絵と同じ
         for key in ("5:下塗り", "6:影", "7:仕上げ"):

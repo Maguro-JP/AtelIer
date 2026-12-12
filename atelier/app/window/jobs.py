@@ -113,10 +113,10 @@ class Job(QObject):
         tag = info.get(PHASE_TAG) or {}
         layer = tag.get("layer", tag.get("phase"))
         # Plus の色はレイヤーへ直描きしないが、最後の見せ方が終わる前に仕事を完了しない。
-        plus_color = layer == "塗り" and bool(tag.get("plus_trace"))
+        plus_color = layer in ("塗り", "影", "明暗", "ハイライト", "仕上げ") and bool(tag.get("plus_trace"))
         if self._wait_for_drafts and (plus_color or tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
             mandatory = bool(tag.get("draw_on_layer") and not tag.get("plus_trace")
-                             and layer in ("線画", "清書", "塗り"))
+                             and layer in ("線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"))
             drawn = DraftAck(mandatory=mandatory)
             self.draft_ready.emit(self, img, drawn)
             while not drawn.wait(0.1):
@@ -128,7 +128,7 @@ class Job(QObject):
             if drawn.error:
                 from atelier.files.pause_keep import PhaseInstallFailed
                 raise PhaseInstallFailed(drawn.error)
-            if tag.get("plus_trace") and layer in ("線画", "清書", "塗り"):
+            if tag.get("plus_trace") and layer in ("線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
                 from atelier.ai.plus_pipeline import PlusReplayIncomplete
                 receipt = getattr(drawn, "plus_receipt", {})
                 if not receipt.get("accepted"):
