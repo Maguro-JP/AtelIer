@@ -487,7 +487,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
-                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画")
+                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画",
+                                    careful=not plus and kind in ("線画", "清書"))
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)

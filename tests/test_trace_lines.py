@@ -244,5 +244,69 @@ class LineArtSkipsLightSteps(unittest.TestCase):
         self.assertEqual(truth[87:132, 183:210].sum(), 0)
 
 
+KNIGHT = ROOT / "library" / "feedback" / "baseline" / "2026-10-18" / "knight" / "knight-stand-s5.jpg"
+
+
+class LineArtIsSteady(unittest.TestCase):
+    """線画の線は迷わない: 真っ直ぐな縁は真っ直ぐ、曲がる所はなめらかな弧にし、色の段の縁の波打ちと、照りや色の塊の縁の
+    小さな輪を残さない（利用者の指摘「ナメクジが描いた絵」）。波打ちは、線の長さ 100 画素あたりの曲がりの向きの入れ替わりの数
+    （trace_lines.wiggle）で測る。騎士の絵（実寸 832×1216）で、直す前は 1.354、色の段の小さな輪は 12 個のうち全部が残った"""
+
+    def test_wavy_straight_edge_becomes_straight(self):
+        # 長さ 400 画素の縁が、振れ幅 2 画素・20 画素おきに波打つ。ならすと真っ直ぐになり、端は動かない
+        raw = [(100.0 + k, 300.0 + 2.0 * math.sin(k * math.pi / 10)) for k in range(401)]
+        out = trace_lines.calm(raw, 832)
+        self.assertGreater(trace_lines.wiggle([raw], (832, 1216))["flips_per_100px"], 3.0)
+        self.assertEqual(trace_lines.wiggle([out], (832, 1216))["flips_per_100px"], 0.0)
+        self.assertLess(max(abs(y - 300.0) for _, y in out), 0.5)
+        self.assertEqual(out[0], raw[0])
+        self.assertEqual(out[-1], raw[-1])
+
+    def test_corner_stays_sharp(self):
+        # 波打つ 2 本の縁が直角に会う角は、ならしても角のまま（角の点が残り、角を丸めない）
+        a = [(100.0 + k, 100.0 + 1.5 * math.sin(k / 3)) for k in range(150)]
+        b = [(249.0 + 1.5 * math.sin(k / 3), 100.0 + k) for k in range(1, 150)]
+        out = trace_lines.calm(a + b, 832)
+        self.assertLess(min(math.dist(p, (249.0, 100.0)) for p in out), 2.5)
+        self.assertEqual(trace_lines.wiggle([out], (832, 1216))["flips_per_100px"], 0.0)
+
+    def test_highlight_ring_is_not_drawn_but_a_dark_hole_and_an_eye_are(self):
+        from PIL import ImageDraw, ImageFilter
+
+        im = Image.new("RGB", (400, 400), (235, 230, 232))   # 明るい背景
+        d = ImageDraw.Draw(im)
+        d.rectangle([60, 60, 340, 340], fill=(120, 128, 150))       # 鎧の板
+        d.ellipse([119, 115, 141, 129], fill=(245, 245, 250))       # 照り（中が明るい小さな塊）
+        d.ellipse([236, 203, 264, 221], fill=(15, 15, 20))          # 覗き穴（中が暗い小さな穴）
+        d.rectangle([80, 250, 200, 330], fill=(120, 96, 86))        # 肌の色の所
+        d.ellipse([129, 281, 151, 295], fill=(250, 250, 250))       # 白目（中が明るいが、色味が肌と違う）
+        im = im.filter(ImageFilter.GaussianBlur(1.0))
+        paths, _ = trace_lines.paths(im)
+
+        def around(cx, cy):
+            return [p for p in paths if all(abs(x - cx) < 30 and abs(y - cy) < 22 for x, y in p)]
+        self.assertEqual(around(130, 122), [])
+        self.assertTrue(around(250, 212))
+        self.assertTrue(around(140, 288))   # 照りと同じく中が明るい白目は、色味が違うので描く
+
+    def test_knight_lines_are_steady(self):
+        """騎士の絵: 波打ち 0.9 以下（直す前 1.354）、色の段の小さな輪 0（直す前は 12 個の輪を全部描いた）、
+        正解の線の再現率 0.80 以上（直す前 0.824）"""
+        from PIL import ImageDraw
+
+        ref = Image.open(KNIGHT).convert("RGB")
+        paths, _ = trace_lines.paths(ref)
+        got = trace_lines.wiggle(paths, ref.size)
+        self.assertLessEqual(got["flips_per_100px"], 0.9, got)
+        u = min(ref.size)
+        loops = [p for p in paths if trace_lines._loop(p, sum(math.dist(a, b) for a, b in zip(p, p[1:])), u)]
+        self.assertEqual([p[0] for p in loops if trace_lines._color_step(ref, p)], [])
+        img = Image.new("RGB", ref.size, "white")
+        d = ImageDraw.Draw(img)
+        for p in paths:
+            d.line(p, fill="black", width=2)
+        self.assertGreaterEqual(trace_lines.agreement(img, ref)["recall"], 0.80)
+
+
 if __name__ == "__main__":
     unittest.main()

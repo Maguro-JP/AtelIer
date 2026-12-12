@@ -88,12 +88,14 @@ class RealSizeProRunTest(NB.Base):
             self.assertIsNone(e["error"], e)
             self.assertGreater(e["strokes"], 0, e)
             self.assertEqual(e["ops"], e["strokes"], f"受け取った操作を描いていない: {e}")
-            bound = ToolPlayer.PHASE_SECONDS + ToolPlayer.ROUND_SECONDS * (len(e["paces"]) + 1) + 1.0
+            # 目安は工程ごと（線画・清書は丁寧に引く CAREFUL_SECONDS、ほかは PHASE_SECONDS）
+            self.assertIn(e["target"], (ToolPlayer.PHASE_SECONDS, ToolPlayer.CAREFUL_SECONDS), e)
+            bound = e["target"] + ToolPlayer.ROUND_SECONDS * (len(e["paces"]) + 1) + 1.0
             self.assertLessEqual(e["seconds"], bound, f"工程の道具の秒が目安に収まっていない: {e}")
         self.assertTrue(any(max(e["paces"] or [1.0]) > 1.0 for e in log), "実寸でも速めた工程が無い（大きさが効いていない）")
         # 道具の秒の合計は、全部の工程の目安と描き足しの回の和の中（人の手の速さのままでは 1 回が 15 分を超えた）
         rounds = sum(len(e["paces"]) for e in log)
-        self.assertLessEqual(frames * DT, len(log) * (ToolPlayer.PHASE_SECONDS + 1.0) + rounds * ToolPlayer.ROUND_SECONDS + 5.0)
+        self.assertLessEqual(frames * DT, sum(e["target"] + 1.0 for e in log) + rounds * ToolPlayer.ROUND_SECONDS + 5.0)
         # 最後の工程の手本（模型の描いた仕上げの絵）と、見えている絵を画素ごとに比べる。仕上げの画素合わせ
         # （refine_ops.finish_pixels）のあとは、差が FINISH_TOL を超える画素が 1 つも無い（前は 24 を超える画素が 249、
         # 8 を超える画素が 7,926 残った）

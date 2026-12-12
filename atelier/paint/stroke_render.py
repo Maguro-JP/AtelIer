@@ -81,6 +81,9 @@ def _stamp_path(target, brush, dabs, ox, oy, points, size, color, *, step=None):
                 yield (pos.x() + ox, pos.y() + oy, size * max(brush.min_size, pr) / 2), distance / parts
 
 
+CAREFUL = 0.5   # 線画・清書の筆の 1 コマの道のりを、ほかの線の工程の何倍にするか。線画は 1 本ずつ丁寧に引く工程で、ラフ画と同じ速さでは
+                # 適当に速く描いているように見えた（2026-12-12。1 コマ 16 ミリ秒で長い辺の約 0.3%。私の推測）
+CAREFUL_LIFT = (6, 12)   # 線画・清書で、1 本引いてから次の線に移るまでの間（コマ。約 0.1〜0.2 秒。線ごとに少し違う間にする。私の推測）
 QUICK = 4.0   # ラフ画の筆の 1 コマの道のりを、ほかの線の工程の何倍にするか（1 コマ 16 ミリ秒で長い辺の約 2% 進む。私の推測）
 QUICK_FRAMES = 600   # ラフ画を窓で描き終えるコマの数の目安（1 コマ 16 ミリ秒で 10 秒前後。私の推測）
 STAGES_MOST = 6   # 窓で見せる区切りの数の上限（1 区切りごとに筆の移りが 1 つ。移りの長さには下限があるので、増やすと見せる時間が延びる。私の推測）
@@ -245,7 +248,7 @@ class _Ink:
 class Replay:
     """実際に描いた点と筆圧を順に再生する。"""
 
-    def __init__(self, strokes, size, paper, opacity, *, transparent=False, rapid=False, paced=False, quick=False):
+    def __init__(self, strokes, size, paper, opacity, *, transparent=False, rapid=False, paced=False, quick=False, careful=False):
         from PySide6.QtCore import QRect
         self.paper = paper
         self.opacity = 1.0 if transparent else opacity
@@ -278,6 +281,12 @@ class Replay:
         # 太さの 32 倍しか進まず、鉛筆画のラフ画が 1,800〜3,400 コマかかった
         thin = min((float(line["width"]) for line in strokes if line.get("points")), default=1.0)
         self.steps_most = max(32, math.ceil(2 * self.stride / max(0.5, thin)) + 8) if quick else 32
+        self.lifts = None
+        if careful and not quick:
+            # 線画・清書は 1 本ずつ時間をかけて引き、引き終えたら少し間を置いて次の線へ移る（間は線の番号で決め、毎回同じ再生にする）
+            self.stride *= CAREFUL
+            lo, hi = CAREFUL_LIFT
+            self.lifts = [lo + (k * 7919) % (hi - lo + 1) for k in range(len(strokes))]
         if paced:
             # Follow the actual line, with a small finite preview budget. A
             # whole-stroke batch makes a long hair contour appear all at once.
@@ -302,13 +311,13 @@ class Replay:
             yield tip
 
     def _steps(self, strokes):
-        for stroke in strokes:
+        for k, stroke in enumerate(strokes):
             drawn = False
             for tip, distance in self.ink.draw(stroke, step=self.stride):
                 drawn = True
                 yield tip, distance
             if drawn:
-                for _ in range(self.lift_frames):  # 筆を離す間を見せる
+                for _ in range(self.lifts[k] if self.lifts else self.lift_frames):  # 筆を離す間を見せる
                     yield None, 0.0
         if not self.lift_frames:   # 最後の線の終わりまでを 1 コマに見せてから終える
             yield None, 0.0

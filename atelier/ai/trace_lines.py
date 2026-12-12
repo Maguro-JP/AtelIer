@@ -21,7 +21,8 @@ HOLE = 10             # 線に囲まれたこれ以下の画素の穴は埋め�
 MIN_PIECE = 0.025     # つながった線の長さがこの割合（短い辺）より短い物は点・切れ端として描かない
 SPUR = 0.012          # 分かれ目から出るこれより短い枝は縁の毛羽として払う
 MIN_CHAIN = 7         # 分かれ目どうしを結ぶこれより短い線（画素）は、隣の線と重なるだけなので描かない
-STUB = 0.035         # 片方の端が浮いた（どこにもつながらない）これより短い線（割合、短い辺）は、線から生えた切れ端なので描かない
+STUB = 0.02          # 片方の端が浮いた（どこにもつながらない）これより短い線（割合、短い辺）は、線から生えた切れ端なので描かない
+                      # （0.035 では鎧の継ぎ目・指・髪の束の短い内側の線まで落ちた。2026-12-12）
 SMOOTH = 1            # 画素の並びをならす幅（画素）。1 画素の段を消すだけで、形の曲がりは変えない
 MAJOR = 0.075         # この割合より長い線を主の線（濃い線）にする。ほかは形の補足
 DOUBLE = 3            # 長い線のこの画素の内を並んで走る短い線は、同じ線の 2 本目として描かない（境目と暗い線が並んだ所）
@@ -36,13 +37,13 @@ LINK_GAP = 0.012      # 端と端がこの割合（短い辺）より近く、�
 LINK_TURN = 0.6       # つなぐ所の向きの揃い（cos）。これより曲がる所はつながない（別の線の分かれ目。私の推測）
 FIT_RMS = 0.6         # スプラインが画素の並びから離れてよい平均の距離（画素）。画素の段だけを消す（私の推測）
 FIT_KEEP = 1.5        # 合わせた曲線が元の線から離れてよい距離の上限（画素）。形を変えない
-TRIM_MIN = 0.028      # 2 本目の所を切った残りが、この割合（短い辺）より短ければ捨てる（私の推測）
+TRIM_MIN = 0.024      # 2 本目の所を切った残りが、この割合（短い辺）より短ければ捨てる（私の推測。0.028 では内側の線が減った）
 # 毛羽: 描いた線（周りより暗い谷）でも色の境（色相の差）でもない、明るさのなだらかな段だけの短い線。人のペン入れでは
 # 引かない線で、線の脇に短いかけらが生えて毛羽立って見えた。長い物（髪の流れ・服の大きな境）は残す
 SOFT_SIDE = 3.0       # 線の両脇を測る距離（画素）
 SOFT_VALLEY, SOFT_HUE, SOFT_STEP = 8.0, 10.0, 40.0   # 谷の深さ・色相の差・明るさの段（Lab）がどれもこれより小さい所を毛羽の点とみる（私の推測）
 SOFT_SHARE = 0.6      # 点のこの割合より多くが毛羽の点なら、毛羽の線
-SOFT_LONG = 0.06      # これより長い（割合、短い辺）毛羽の線は形の線として残す（私の推測）
+SOFT_LONG = 0.04      # これより長い（割合、短い辺）毛羽の線は形の線として残す（私の推測。0.06 では服のしわ・髪の流れが減った）
 # 影と光の境: 同じ物（同じ色相・同じ部位）の中の明るさの段だけの境。人の線画は形の輪郭・部位の境・意味のある内側の線
 # （髪の流れ、しわ、目鼻口）だけを引き、影の境は塗りの工程が別のレイヤーに描く。色の境目をそのまま線にすると、髪の影・
 # 服の明暗・瞳の中の段を塊の形に囲んだ線が残った（2026-12-12）。線の両脇の色が「同じ色相で明るさだけ違う」所を影の境とみて、
@@ -61,6 +62,24 @@ LIGHT_NEAR = 6
 LIGHT_BACK = 12.0     # 背景: 各行の左右の端の色（行ごとに左右の間を補う）から Lab でこの内の、端につながる画素（私の推測）
 LIGHT_RUN = 12        # これより短い（画素）影の境の続きは切らない（線の中の測りのむら）。つなぐ距離（LINK_GAP、832 画素の絵で
                        # 10 画素）より長くし、切ったあとにつなぎ直しても、切った所を跨いではつながらないようにする（私の推測）
+# 迷いの無い線（2026-12-12、利用者の指摘「ナメクジが描いた絵」）。fit は画素の段だけを消し、元の線から 1.5 画素より離れないので、
+# 色の塊の縁の波打ち（10〜40 画素おきに曲がりの向きが変わる揺れ）がそのまま残った。人の線画は、真っ直ぐな縁を真っ直ぐに、
+# 曲がる所をなめらかな弧に引く。角（向きが短い間で大きく変わる所）で線を区切り、区切りの間を弧の長さに沿ってならし、
+# ほぼ真っ直ぐな区切りは直線にする。色の段の縁から生まれた小さな閉じた輪・雫も描かない
+CORNER_ARM = 0.012    # 角を測る腕の長さ（割合、短い辺）。この前後の点を結ぶ向きの差で角を見る（私の推測）
+CORNER_TURN = 60.0    # 腕の前後で向きがこれ（度）より大きく変わる所を角とみて、区切る（私の推測）
+CALM = 0.008          # 区切りの間をならす幅（ガウスの標準偏差、割合、短い辺）。これより短い波の揺れを消す（私の推測）
+CALM_KEEP = 0.006     # ならした線が元の線から離れてよい距離の上限（割合、短い辺。832 画素の絵で 5 画素。私の推測）
+STRAIGHT = 0.012      # 区切りの弦からの離れの最大が、区切りの長さのこの割合（かつ 2.5 画素）より小さければ直線にする（私の推測）
+LOOP = 0.2            # 端と端が LOOP_GAP より近い（閉じた・閉じかけた）線で、長さがこの割合（短い辺）より短い物を小さな輪とみる
+LOOP_GAP = 0.02       # （色の段の縁の小さな輪と雫。私の推測）
+HOLE_DARK = 12.0      # 小さな輪の中が、輪のすぐ外よりこれ（明るさ 0〜100）以上明るければ照りの塊の縁とみて描かない（私の推測）
+LOOP_FLAT = 15.0      # 小さな輪の中の明るさの幅（95 分位 − 5 分位）がこれより小さく、中が外より暗くもない輪は、色の段の塊の縁とみて描かない。
+                      # 中に濃い所と明るい所のある輪（目、装飾）と、中が暗い穴（瞳、覗き穴）は形の線なので残す（私の推測）
+WIGGLE_STEP = 0.0075  # 波打ちを数える点の間（割合、短い辺。832 画素の絵で 6 画素）
+CALM_FROM = 0.6       # 長さ 100 画素あたりの曲がりの向きの入れ替わりがこれより多い線だけをならす（描いた線の細かな形は残す。私の推測）
+WIGGLE_BEND = 12.0    # 同じ向きに続けて曲がった角度の和がこれ（度）以上の曲がりだけを数える（画素の段の揺れは数えない）
+
 
 
 def _work(reference):
@@ -145,8 +164,13 @@ def paths(reference):
     for points, share in zip(lines, soft):
         points = fit(points)
         length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+        if 100.0 * _bends(points, min(w, h)) / max(length, 1.0) > CALM_FROM:
+            points = calm(points, min(w, h))
+            length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
         if share > SOFT_SHARE and length < SOFT_LONG * min(w, h):
             continue
+        if _loop(points, length, min(w, h)) and _color_step(reference, points):
+            continue   # 色の段・照りの縁から生まれた小さな輪・雫
         found.append((length >= MAJOR * min(w, h), length, points))
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     return [p for _, _, p in found], sum(major for major, _, _ in found)
@@ -306,8 +330,9 @@ def _trim_doubles(lines, size):
     return kept
 
 
-def _soft_share(reference, lines):
-    """線ごとに、毛羽の点（暗い谷でも色の境でもなく、明るさの段も小さい所）の割合"""
+def _soft_share(reference, lines, inked=None):
+    """線ごとに、毛羽の点（暗い谷でも色の境でもなく、明るさの段も小さい所）の割合。
+    inked に list を渡すと、線ごとの描いた線の点（真ん中が両脇より SOFT_VALLEY 以上暗い谷）の割合を足す"""
     import numpy as np
     from scipy.ndimage import gaussian_filter, map_coordinates
     from skimage.color import rgb2lab
@@ -319,6 +344,8 @@ def _soft_share(reference, lines):
         r = np.asarray([p[:2] for p in line], np.float64)
         if len(r) < 3:
             out.append(0.0)
+            if inked is not None:
+                inked.append(0.0)
             continue
         t = np.gradient(r, axis=0)
         t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
@@ -328,6 +355,8 @@ def _soft_share(reference, lines):
             return np.stack([map_coordinates(lab[..., c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)], -1)
         c, a, b = at(r), at(r + SOFT_SIDE * n), at(r - SOFT_SIDE * n)
         valley = np.minimum(a[:, 0], b[:, 0]) - c[:, 0]
+        if inked is not None:
+            inked.append(float((valley >= SOFT_VALLEY).mean()))
         hue = np.hypot(*(a[:, 1:] - b[:, 1:]).T)
         step = np.abs(a[:, 0] - b[:, 0])
         out.append(float(((valley < SOFT_VALLEY) & (hue < SOFT_HUE) & (step < SOFT_STEP)).mean()))
@@ -468,6 +497,179 @@ def fit(points):
     else:
         sm[0], sm[-1] = pts[0], pts[-1]
     return [(float(x), float(y)) for x, y in sm]
+
+
+def _corners(r, k):
+    """点の並び（1 画素おき）の角の番号。腕 k と腕 2k のどちらで測っても向きが CORNER_TURN（腕 2k は 7 割）より変わる所の、
+    いちばん大きく曲がる点。腕 k だけで測ると、波打ちの山の 1 つ 1 つを角と読んで、揺れを区切りとして残した"""
+    import numpy as np
+
+    n = len(r)
+    if n < 4 * k + 3:
+        return []
+
+    def turn(arm):
+        idx = np.arange(arm, n - arm)
+        a, b = r[idx] - r[idx - arm], r[idx + arm] - r[idx]
+        c = (a * b).sum(1) / np.maximum(np.hypot(*a.T) * np.hypot(*b.T), 1e-9)
+        out = np.zeros(n)
+        out[idx] = np.degrees(np.arccos(np.clip(c, -1.0, 1.0)))
+        return out
+    near, far = turn(k), turn(2 * k)
+    hit = (near > CORNER_TURN) & (far > 0.7 * CORNER_TURN)
+    found = []
+    for i in np.flatnonzero(hit):
+        lo, hi = max(0, i - k), min(n, i + k + 1)
+        if near[i] >= near[lo:hi].max() and (not found or i - found[-1] > k):
+            found.append(int(i))
+    return found
+
+
+def calm(points, unit):
+    """線を迷いの無い線に引き直した点の並び（2 画素おき）: 角で区切り、区切りの間を弧の長さに沿ってならし（CALM）、
+    ほぼ真っ直ぐな区切りは直線にする。ならした線は元の線から CALM_KEEP より離さず、端と角の点は動かさない"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d
+
+    pts = np.asarray([p[:2] for p in points], np.float64)
+    if len(pts) < 3:
+        return [tuple(p) for p in points]
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    if arc[-1] < 8:
+        return [tuple(p) for p in points]
+    closed = math.dist(pts[0], pts[-1]) < 1.0
+    s = np.linspace(0.0, arc[-1], int(math.ceil(arc[-1])) + 1)
+    r = np.stack([np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])], 1)
+    sigma, keep = max(1.0, CALM * unit), max(1.5, CALM_KEEP * unit)
+    k = max(3, round(CORNER_ARM * unit))
+    cuts = [0] + _corners(r, k) + [len(r) - 1]
+    out = []
+    for a, b in zip(cuts, cuts[1:]):
+        piece = r[a:b + 1]
+        m = len(piece)
+        if m < 3:
+            sm = piece.copy()
+        elif closed and len(cuts) == 2:
+            sm = np.stack([gaussian_filter1d(piece[:-1, c], min(sigma, m / 4), mode="wrap") for c in range(2)], 1)
+            sm = np.vstack([sm, sm[:1]])
+        else:
+            # 端の外を点対称に折り返してならす（端の向きと位置を保ち、端で線が縮まない）
+            pad = min(m - 1, int(3 * sigma))
+            ext = np.vstack([2 * piece[0] - piece[pad:0:-1], piece, 2 * piece[-1] - piece[-2:-pad - 2:-1]])
+            sm = np.stack([gaussian_filter1d(ext[:, c], min(sigma, m / 4), mode="nearest") for c in range(2)], 1)[pad:pad + m]
+            sm[0], sm[-1] = piece[0], piece[-1]
+        d = sm - piece
+        far = np.hypot(*d.T)
+        over = far > keep
+        sm[over] = piece[over] + d[over] * (keep / far[over])[:, None]
+        chord = piece[-1] - piece[0]
+        span = float(np.hypot(*chord))
+        if span > 1.0 and m >= 3 and not (closed and len(cuts) == 2):
+            v = sm - piece[0]
+            off = np.abs(chord[0] * v[:, 1] - chord[1] * v[:, 0]) / span
+            if float(off.max()) < max(2.5, STRAIGHT * (m - 1)):
+                t = np.linspace(0.0, 1.0, m)[:, None]
+                sm = piece[0] + t * chord
+        out.append(sm if not out else sm[1:])
+    r = np.vstack(out)   # 1 画素おきのまま（区切りの点の番号は cuts と同じ）
+    pick = sorted(set(range(0, len(r), 2)) | set(cuts) | {len(r) - 1})
+    return [(float(x), float(y)) for x, y in r[pick]]
+
+
+def _bends(points, unit):
+    """線の、有意な曲がり（同じ向きに WIGGLE_BEND 度以上続けて曲がる所）の向きが入れ替わった回数"""
+    import numpy as np
+
+    p = np.asarray([q[:2] for q in points], np.float64)
+    if len(p) < 2:
+        return 0
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+    step = max(3.0, WIGGLE_STEP * unit)
+    if arc[-1] < 4 * step:
+        return 0
+    s = np.arange(0.0, arc[-1] + 1e-9, step)
+    r = np.stack([np.interp(s, arc, p[:, 0]), np.interp(s, arc, p[:, 1])], 1)
+    d = np.diff(r, axis=0)
+    t = np.degrees(np.angle(np.exp(1j * np.diff(np.arctan2(d[:, 1], d[:, 0])))))
+    runs = []
+    for v in t:
+        sign = 1 if v > 0 else -1
+        if runs and runs[-1][0] == sign:
+            runs[-1][1] += abs(v)
+        else:
+            runs.append([sign, abs(v)])
+    big = [run[0] for run in runs if run[1] >= WIGGLE_BEND]
+    return sum(1 for x, y in zip(big, big[1:]) if x != y)
+
+
+def wiggle(paths, size) -> dict:
+    """線画の波打ちの物差し: 線の長さ 100 画素あたりの、曲がりの向きの入れ替わりの数（flips_per_100px）と、
+    小さな閉じた輪・雫の数（small_loops: 端と端が LOOP_GAP より近く、長さが LOOP より短い線）。どちらも小さいほど良い"""
+    u = min(size)
+    total, flips, loops = 0.0, 0, 0
+    for p in paths:
+        if len(p) < 2:
+            continue
+        length = sum(math.dist(a[:2], b[:2]) for a, b in zip(p, p[1:]))
+        total += length
+        flips += _bends(p, u)
+        loops += _loop(p, length, u)
+    return {"flips_per_100px": round(100.0 * flips / max(total, 1.0), 3), "small_loops": loops, "length": round(total)}
+
+
+def _color_step(reference, points):
+    """小さな輪が、同じ物の中の色の段・照りの縁か: 輪の中とすぐ外（3 画素の帯）が同じ色味で明るさだけが違い（_same_color）、
+    中が外より HOLE_DARK 以上明るい（照り）か、中の明るさの幅が LOOP_FLAT より小さく中が外より暗くない（平らな色の塊）。
+    色味の違う輪（肌の中の白目、服の上の色の違うボタン）、中に濃淡のある輪（瞳と白目のある目、装飾）、中が暗い穴（瞳、覗き穴）は False"""
+    got = _inside(reference, points)
+    if got is None:
+        return False
+    dark, spread, core, ring = got
+    if not _same_color(core, ring):
+        return False
+    return dark <= -HOLE_DARK or (spread < LOOP_FLAT and dark < HOLE_DARK)
+
+
+def _same_color(a, b):
+    """2 つの Lab の色が、同じ物の明るさ違い（同じ色相・同じくらいの彩度、または色味の無い色と寒色の淡い色）か。_light_points と同じ物差し"""
+    ca, cb = math.hypot(a[1], a[2]), math.hypot(b[1], b[2])
+    if min(ca, cb) < LIGHT_GRAY:
+        other = a if ca > cb else b
+        return max(ca, cb) < LIGHT_GRAY or (max(ca, cb) < LIGHT_TINT and other[2] < 2.0)
+    turn = abs(math.degrees(math.atan2(a[2], a[1]) - math.atan2(b[2], b[1]))) % 360.0
+    return min(turn, 360.0 - turn) < LIGHT_HUE and min(ca, cb) > LIGHT_CHROMA * max(ca, cb)
+
+
+def _inside(reference, points):
+    """線（開いた線は端と端を結んで閉じる）の中と、すぐ外（3 画素の帯）を比べる。返りは (中が外よりどれだけ暗いか（明るさ 0〜100 の差。
+    負なら中が明るい）, 中の明るさの幅（95 分位 − 5 分位）, 中の Lab の平均, 外の Lab の平均)。小さすぎて測れなければ None"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import binary_dilation, binary_erosion
+    from skimage.color import rgb2lab
+
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    x0, y0 = max(0, int(min(xs)) - 6), max(0, int(min(ys)) - 6)
+    x1, y1 = min(reference.width, int(max(xs)) + 7), min(reference.height, int(max(ys)) + 7)
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return None
+    sheet = Image.new("L", (x1 - x0, y1 - y0), 0)
+    ImageDraw.Draw(sheet).polygon([(x - x0, y - y0) for x, y in zip(xs, ys)], fill=255)
+    inside = np.asarray(sheet) > 0
+    core = binary_erosion(inside, iterations=1)
+    ring = binary_dilation(inside, iterations=4) & ~binary_dilation(inside, iterations=1)
+    if not core.any() or not ring.any():
+        return None
+    lab = rgb2lab(np.asarray(reference.convert("RGB").crop((x0, y0, x1, y1)), np.float32) / 255.0)
+    light = lab[..., 0]
+    lo, hi = np.percentile(light[inside], [5, 95])
+    return (float(light[ring].mean() - light[core].mean()), float(hi - lo),
+            lab[core].mean(axis=0).tolist(), lab[ring].mean(axis=0).tolist())
+
+
+def _loop(points, length, unit):
+    return len(points) > 2 and math.dist(points[0][:2], points[-1][:2]) < LOOP_GAP * unit and length < LOOP * unit
 
 
 def _around(mask, point):

@@ -155,7 +155,8 @@ class ToolQueue:
         p = self.player
         self.log.append({"name": self.current, "strokes": p.strokes_done, "scores": list(scores),
                          "plan_seconds": list(p.plan_seconds), "error": p.error,
-                         "paces": list(p.paces), "seconds": round(p.spent, 2), "ops": p.ops_given})
+                         "paces": list(p.paces), "seconds": round(p.spent, 2), "ops": p.ops_given,
+                         "target": p.phase_seconds()})
         if p.error:
             self._fail(f"{self.current}: {p.error}")
         self.current = None
