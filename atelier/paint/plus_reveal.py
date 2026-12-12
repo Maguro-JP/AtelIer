@@ -255,7 +255,10 @@ class ColorReplay:
     - 色は広い面（画素の多い色）から細かい所（少ない色）の順に塗る。1 色を全部塗り終えてから次の色に移り、前の色に戻らない
     - 1 色の中は形（近いかけらをまとめた塊）ごとに、今の筆の位置から近い順。形ごとに、まず縁をなぞり、そのあと中を
       縁から内への輪に沿って筆の幅で埋める。筆の幅で届かなかった隙間は、同じ色のうちに細い筆で同じ順に埋める
-    - 最後のコマは、採用した絵と 1 画素も違わない（Plus の確定は、見せた絵と採用した絵が同じことを確かめてから置く）
+    - 色と色の境目のぼけの画素（細い筋になった別の色）は、隣の色を塗る筆が一緒に置く。形の縁の画素は、中を埋める筆が
+      縁まで押し付けて置く。前は境目の筋と縁が、その色の番になるまで前の絵のまま残り、塗った面の間に枠の線のように見えた
+    - 最後のコマは、採用した絵と 1 画素も違わない。どの色の筆でも残った画素は、最後の細い筆で埋めてから終える
+      （Plus の確定は、見せた絵と採用した絵が同じことを確かめてから置く）
     使うのは numpy と Pillow だけ（配る版に scipy と scikit-image は入っていない）。
     """
 
@@ -280,6 +283,7 @@ class ColorReplay:
         self.last_capsule = None   # 最後に画素を置いた筆の区切り (始め, 終わり, 半径)
         self._fit = None           # いま塗っている色の形の中の近さ（_inner_depth）と、その左上の位置
         self._held = None          # 置いたまま、まだ見せていない筆の区切りの終わり（flush で 1 コマにする）
+        self._edge_extra = 0.0     # 中を埋める筆で、形の縁と境目の筋の画素にだけ届く分（それ以外の画素はその分だけ手前まで）
         # 色のまとめ（_groups）は大きな絵で十数秒かかる（1024×499 の絵で 69 色、13.6 秒）。画面の糸で計算すると、その間
         # 窓が止まったので、裏の糸で計算し、終わるまでは筆を上げたまま待つ
         self._grouped = {}
@@ -289,7 +293,8 @@ class ColorReplay:
 
     def _group_in_background(self):
         try:
-            self._grouped["value"] = self._groups()
+            key, seeds, order = self._groups()
+            self._grouped["value"] = (key, seeds, order, _thin_strips(key))
         except Exception as error:   # noqa: BLE001  画面の糸の _paint で、同じ失敗として出し直す
             self._grouped["error"] = error
         finally:
@@ -341,7 +346,14 @@ class ColorReplay:
         dx, dy = end[0] - ax, end[1] - ay
         n = dx * dx + dy * dy
         t = np.clip(((xx - ax) * dx + (yy - ay) * dy) / n, 0.0, 1.0) if n else 0.0
-        near = (xx - (ax + t * dx)) ** 2 + (yy - (ay + t * dy)) ** 2 <= radius * radius + 1e-6
+        d2 = (xx - (ax + t * dx)) ** 2 + (yy - (ay + t * dy)) ** 2
+        near = d2 <= radius * radius + 1e-6
+        if self._edge_extra:
+            # 縁（形の外まで 2.5 画素の内）と境目の筋（形の外。近さ 0）の画素は丸の外まで、それ以外は手前まで
+            depth, (fy, fx) = self._fit
+            rim = depth[y0 - fy:y1 - fy, x0 - fx:x1 - fx] <= 2.5
+            inner = max(0.0, radius - self._edge_extra)
+            near &= rim | (d2 <= inner * inner + 1e-6)
         put = sub & near
         if not put.any():
             return False
@@ -362,8 +374,15 @@ class ColorReplay:
         radius = self._fit_radius(start, end, radius)
         # 中を埋める筆は、形の縁の画素（筆の丸の外の 1.5 画素まで）も同じ筆で置く。置くのは今の色の形の中だけなので、
         # はみ出さない。縁を別の筆でなぞる時間も、縁の残りを細い筆で巡り直す時間も掛けない（Plus は速さも求める）
-        reach = radius + 1.5 if stage == "fill" else radius
-        if self._dab(start, end, reach, allow, origin):
+        # 縁の画素と境目の筋（allow に入れた隣の色の細い筋）には、さらに 1.5 画素先まで届かせる。帯の筆が縁の近くを
+        # 通るときに縁まで置き、縁だけが前の絵のまま輪のように残る間を作らない
+        fill = stage == "fill"
+        self._edge_extra = 1.5 if fill else 0.0
+        try:
+            placed = self._dab(start, end, radius + 3.0 if fill else radius, allow, origin)
+        finally:
+            self._edge_extra = 0.0
+        if placed:
             self.color, self.stage = color, stage
             if self._tip is not None and math.dist(self._tip, end) < show:
                 self._held = (*end, radius)
@@ -490,6 +509,37 @@ class ColorReplay:
                         last = tip
                 yield from self.flush()
 
+    def _sweep(self, mask, color):
+        """mask の残りの画素を、今の筆先から近い順に、1 画素の細い筆でなぞって埋める（最後の筆）。離れた所へは筆を上げて移る"""
+        import numpy as np
+        ys, xs = np.nonzero(mask & self._left)
+        if not len(ys):
+            return
+        yield from self.flush()
+        fit, self._fit = self._fit, (np.zeros(mask.shape, np.float64), (0, 0))
+        self.stage = "gap"
+        if color is not None:
+            self.color = color
+        count = 0
+        try:
+            for x, y in _walk_nearest(xs, ys, self._tip):
+                if not self._left[y, x]:
+                    continue
+                if self._tip is not None and math.dist(self._tip, (x, y)) > 2 * self.radius:
+                    yield from self.flush()
+                    self._tip = self._glide = None
+                    yield None
+                if color is None:
+                    self.color = tuple(int(v) for v in self._goal[y, x])
+                if self._dab((x, y), (x, y), .75, mask, (0, 0)):
+                    count += 1
+                    self._held = (x, y, 1)
+                    if self._tip is None or count % 3 == 0:
+                        yield from self.flush()
+            yield from self.flush()
+        finally:
+            self._fit = fit   # 同じ色の次の形は、その色の近さで塗る
+
     def _shapes(self, mask, join):
         """mask の近いかけらを、筆の 4 分の 1 ほどの間で 1 つの形にまとめる（散った細かい点を 1 つずつ別に塗らない）"""
         import numpy as np
@@ -510,12 +560,21 @@ class ColorReplay:
             yield None
         if "error" in self._grouped:
             raise self._grouped["error"]
-        key, seeds, order = self._grouped["value"]
+        key, seeds, order, strips = self._grouped["value"]
+        from atelier.paint.stroke_marks import dilate
         r = self.radius
+        h, w = key.shape
         for g in order:
             ys, xs = np.nonzero(key == g)
-            y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+            # 境目の筋を置くために、色の箱を筋の幅（2 画素）と縁に届く分だけ広げる
+            y0, y1 = max(0, int(ys.min()) - 3), min(h, int(ys.max()) + 4)
+            x0, x1 = max(0, int(xs.min()) - 3), min(w, int(xs.max()) + 4)
             mine = key[y0:y1, x0:x1] == g
+            if not (mine & self._left[y0:y1, x0:x1]).any():
+                continue   # 前の色の筆が、境目の筋として全部置いた
+            # この色の筆が一緒に置いてよい画素。この色の画素と、この色に 2 画素の内で接する別の色の細い筋（色の境目のぼけ）。
+            # 筋は、その色の番を待つと、塗った面と面の間に前の絵のままの線として残った。置く色は採用した絵の色のまま
+            allow = mine | (strips[y0:y1, x0:x1] & dilate(mine, 2))
             # 形の中の各画素から形の外までの距離。筆の丸はその手前まで（筆の丸が形の中に収まる太さ。細い所は細い筆、
             # 広い所でも self.radius まで）。前は形の幅によらず極太の筆の跡を見せ、形からはみ出して塗っているように見えた
             self._fit = (_inner_depth(mine, max(mine.shape)), (y0, x0))
@@ -540,12 +599,47 @@ class ColorReplay:
                         j = 0 if here is None else min(range(len(parts)), key=lambda i: math.dist(
                             here, (parts[i][1][0] + x0, parts[i][1][1] + y0)))
                         part, _ = parts.pop(j)
-                        yield from self._paint_shape(part, mine, (y0, x0), rr, color, gap, todo)
+                        yield from self._paint_shape(part, allow, (y0, x0), rr, color, gap, todo)
+                    left = int((region & mine & self._left[y0:y1, x0:x1]).sum())
+                    if gap and rr == 0 and left and left >= int(todo.sum()):
+                        # 一番細い筆でも進まない画素は、最後の筆で 1 画素ずつ埋める（同じ所を回り続けない）
+                        full = np.zeros_like(self._left)
+                        full[y0:y1, x0:x1] = region & mine
+                        yield from self._sweep(full, color)
+                        break
                     rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
+        if self._left.any():
+            # どの色の筆でも残った画素。最後の筆で埋め、最後のコマを採用した絵とそろえる
+            yield from self._sweep(self._left.copy(), None)
         yield from self.flush()
         if self._tip is not None:
             self._tip = self._glide = None
             yield None
+
+
+def _thin_strips(key):
+    """色の番号の表（key。変わらない画素は -1）のうち、細い筋になった色の画素（幅 4 画素まで）。色と色の境目のぼけと、
+    線のまわりのぼけが、別の色として分かれた画素がこれになる。広い面の縁の画素は、2 画素の内に面の奥（縁から 3 画素より奥）の
+    画素があるので入らない"""
+    import numpy as np
+    from atelier.paint.stroke_marks import dilate
+    h, w = key.shape
+
+    def inner(mask):
+        p = np.pad(mask, 1)
+        out = mask.copy()
+        for dy in range(3):
+            for dx in range(3):
+                out &= p[dy:dy + h, dx:dx + w]
+        return out
+
+    p = np.pad(key, 1, constant_values=-2)
+    same = np.ones((h, w), bool)
+    for dy in range(3):
+        for dx in range(3):
+            same &= p[dy:dy + h, dx:dx + w] == key
+    deep = inner(same & (key >= 0))   # 縁から 3 画素より奥（同じ色の 5×5 の真ん中）
+    return (key >= 0) & ~dilate(deep, 2)
 
 
 def _inner_depth(mask, most):
