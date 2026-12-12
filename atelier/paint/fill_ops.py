@@ -108,11 +108,19 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 # 往復の帯（sweep）はプリンターの印字の動きに見えたので使わない。人と同じく、形の縁から内へ、形に沿って
                 # 一周ずつ塗る（line_ops.bands。縁からの距離で帯に分け、帯ごとに形に沿って運ぶ）
                 from atelier.paint.line_ops import bands
+<<<<<<< HEAD
+                sts, cap = bands([pc], (h, w), 1.7 * r, cur, edge=1.0), 2 * r * 1.4
+=======
                 sts, cap = bands([pc], (h, w), 1.7 * r, cur), 2 * r * 1.4
+>>>>>>> origin/main
             for st in sts:
                 op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
                 if kind != "erase" and len(st.path) > 1:
                     op.pressures[:] = 1.0   # 塗りは押し付けて同じ太さで運ぶ（入り抜きで細くすると帯の端に塗り残しが出た）
+                if getattr(st, "ring", None) == 0 and len(st.path) > 1:
+                    # 一番外の輪は縁の画素の真ん中を通る。輪の幅（1 画素）の太さで運ぶと穂先の縁の薄い所しか縁に掛からず、
+                    # 縁が薄く残った。帯と同じ太さで運び、はみ出しは fit_ops が止める
+                    op.size = max(op.size, 2.0 * r)
                 mine.append(op)
                 cur = op.points[-1]
         if not mine:
