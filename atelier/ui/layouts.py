@@ -202,6 +202,11 @@ def settle(w):
     ウィンドウを広げると Qt は増えた高さを今の比で配り、色の欄のように中身の多い欄が足りないまま残った。
     収まっている列は動かさない（利用者が境目をドラッグして決めた高さを崩さない）"""
     drop_stale_tab_bars(w)
+    if not w.__dict__.get("_fit_cols") and not w.__dict__.get("_fit_ai"):
+        # この起動でアプリが配置を当てていない（利用者が保存した並びを戻した）ときは、欄の幅も高さも動かさない。
+        # 起動のたびに欄を中身に合わせて広げ直し、利用者の並びを勝手に変えていた
+        hide_stale_tabbars(w)
+        return
     for keys in list(w.__dict__.get("_fit_cols", [])):
         docks = [w.panels[k][0] for k in keys]
         if not all(not d.isHidden() and not d.isFloating() for d in docks):
