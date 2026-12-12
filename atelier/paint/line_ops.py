@@ -30,7 +30,7 @@ BIG_FIRST = ("pencil",)   # 大きな形から描く道具（ラフ画の鉛筆�
 BAND_FROM = 1.6   # 線の太さが道具の太さのこれだけ倍より太い所は、線に沿った帯に分けて引く（私の推測）
 
 
-def bands(pcs: list, shape, lane: float, start) -> list:
+def bands(pcs: list, shape, lane: float, start, edge: float | None = None) -> list:
     """道具より太い線（と塗った所）を、縁から内へ道具の幅 lane ずつの帯に分け、帯ごとに線に沿って 1 本ずつ引くストロークにする。
     人が細い鉛筆で太い線を描くときは、線に沿って何本か並べて引く。前は線を横切って往復で塗り（sweep）、太い線が数千本の
     短い往復と点に分かれた。帯は縁からの距離（tool_fit.distance_to）で分け、外の帯から内の帯へ描く。返すのは [Stroke]"""
@@ -43,7 +43,12 @@ def bands(pcs: list, shape, lane: float, start) -> list:
     sub = m[y0:y1, x0:x1]
     step = max(1.0, float(lane))
     deep = distance_to(~sub, 64.0)   # 縁の画素が 1
-    band = np.floor((deep - 1.0) / step).astype(np.int32)
+    if edge is None:
+        band = np.floor((deep - 1.0) / step).astype(np.int32)
+    else:
+        # 一番外の輪だけを細く（edge 画素）取り、縁まで穂先を届かせる。太い輪の真ん中を通すと、縁の 1〜2 画素が塗り残った
+        e = max(1.0, float(edge))
+        band = np.where(deep <= e, 0, np.floor((deep - e - 1.0) / step).astype(np.int32) + 1).astype(np.int32)
     key = np.where(sub, band, -1)
     nb = int(key.max()) + 1
     bw = sub.shape[1]
@@ -58,6 +63,7 @@ def bands(pcs: list, shape, lane: float, start) -> list:
                 py, px = np.divmod(st.pix, bw)
                 st.pix = (py + y0) * w + (px + x0)
                 st.path = st.path + (x0, y0)
+                st.ring = k
                 out.append(st)
                 cur = st.path[-1]
     return out
