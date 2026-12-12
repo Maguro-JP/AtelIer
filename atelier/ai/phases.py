@@ -1979,14 +1979,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if st["image"] is None:
             return {"image": None}
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
+        # 清書の工程の絵は清書の線そのもの。ラフ画とアタリは線画までの物で、清書から後の絵（表示用の合成も）には敷かない。
+        # 前は薄くしたラフを下に敷いた合成を清書の工程の絵にしていて、ラフとアタリの線（中心線も）が清書の絵に残って見えた
         display = None
-        rough = st["layers"].get("ラフ")
-        if not _explicit_scene(st["prompt"]) and rough is not None and cleaned is not None and rough.size == cleaned.size:
-            under = rough
-            rmask = pt.dust_mask(rough)
-            if rmask is not None and rmask.getextrema()[1] != 0:
-                under = pt.erase_fill(rough, rmask)   # 門の外: 見せるための下敷きだけに使う（次の工程へは渡さない）
-            display = pt.underlay(cleaned, under)
         # 出口の汚れの門に掛けない（"gate": False）。G ペンの線は線画より太るのが正しく、門は清書の線を線画に戻した（B-145）。
         # 線の強弱とゴミ消しは clean_lines の中で門を通し、線が消える出力は出口の line_guard が採らない
         return {"image": cleaned, "display": display, "words": words, "gate": False,
@@ -2137,40 +2132,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if pt.grain(flat) < pt.grain(color):
                 say("下塗りの色に粒が出たので、面の色に寄せて平らにします（下塗りはベタ塗り）")
                 color = admit(color, flat, "下塗り（粒を平らにする）")
-        # アタリで消した物（余分な人など）を、下塗りが土台の色から塗り戻さない。形と数はアタリで
-        # 直しきる決まりで、土台は直す前の構図のまま残っている。土台に主役としてあって、アタリの
-        # 絵（直し済みの構図）に無い所は、色もアタリの絵（直しで描かれた背景）から取る
-        base_img = (st.get("base") or {}).get("image")
-        atari_img = st["layers"].get("アタリ")
-        if base_img is not None and atari_img is not None and base_img.size == color.size and atari_img.size == color.size \
-                and not pt.line_like(atari_img):   # アタリのレイヤーがガイドの線の絵のときは、構図の絵ではないので比べない
-            try:
-                base_sub = pt.subject_mask(base_img)
-                atari_sub = pt.subject_mask(atari_img)
-            except Exception:   # noqa: BLE001  主役の形が読めなければ、塗り戻しの見張りはしない（従来どおり土台の色で進む）
-                base_sub = atari_sub = None
-            if base_sub is not None and atari_sub is not None \
-                    and int(atari_sub.sum()) >= 0.3 * int(base_sub.sum()):
-                # 消えた物と呼べるのは、土台の主役の塊のうち、アタリの絵でほぼ丸ごと
-                # 無くなった塊だけにする。縁のずれや一部の重なりの違い（読みの差）まで
-                # アタリの絵で塗ると、関係ない所の色や明るさが変わる。アタリの絵の主役が
-                # 土台の主役よりずっと小さいときは、比べる絵がガイドの線などで構図の絵では
-                # ないので、比べない（主役の面積の 3 割は私の推測）
-                import numpy as _np
-                from scipy import ndimage as _ndi
-                lab, n = _ndi.label(base_sub)
-                gone = _np.zeros_like(base_sub)
-                least = max(100, int(0.002 * base_sub.size))   # これ未満の塊は物ではなく欠片（私の推測）
-                for k in range(1, n + 1):
-                    comp = lab == k
-                    size = int(comp.sum())
-                    if size >= least and int((comp & atari_sub).sum()) <= 0.2 * size:
-                        gone |= comp
-                if gone.any():
-                    from PIL import Image as _Image
-                    say("アタリで消した物は、下塗りで塗り戻しません")
-                    color = _Image.composite(atari_img.convert("RGB"), color.convert("RGB"),
-                                             _Image.fromarray((gone * 255).astype("uint8")))
+        # 清書から後は線画（清書）だけを下敷きにし、ラフ画とアタリのレイヤーは参照も合成もしない。
+        # 前はアタリのレイヤーが線の絵と読めないとき、その画素を下塗りの色の絵へ合成していて、
+        # アタリの色鉛筆の線（中心線も）が塗りと仕上がりに残った
         line = pt.whiten_paper(st["layers"].get("清書") or img)
         numbers = {"color_regions": color_regions} if color_regions is not None else {}
         if over_base and color.size == line.size:
@@ -2585,7 +2549,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "fictional": list(req.get("fictional", [])) if req.get("readable") else [],
                 "note": note, "tilt": tilt_h, "readable": readable and not sc_unread}
 
-    def m_lines(img):
+    def dust_origin(i):
+        """ゴミの出どころの規則で「初めからあった印」とみなす絵。線画まではラフ（ラフにあった印はゴミに数えない）、
+        清書から後は線画。清書から後もラフを基準にすると、ラフ画とアタリから写った線（中心線も）が
+        「初めからあった印」として消されずに残った"""
+        layers = st["layers"]
+        if i > LATE_FROM and layers.get("線画") is not None:
+            return layers["線画"]
+        return None if i > LATE_FROM else layers.get("ラフ")
+
+    def m_lines(img, i=LATE_FROM):
         m = pt.lines(img)
         flaws = []
         regions = []
@@ -2596,7 +2569,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaws.append(f"線が途中でずれている（途切れが {m['max_gap']}）")
             if m.get("weight") is not None and m["weight"] < pt.LINE_WEIGHT_LEAST:
                 flaws.append("線の強弱が無い（外の輪郭が細く薄い）")
-        d = pt.dust(img, base=st["layers"].get("ラフ"))   # 出どころの規則: ラフにあった印はゴミに数えない（清書の消し方と物差しをそろえる）
+        d = pt.dust(img, base=dust_origin(i))   # 出どころの規則: ラフ（清書から後は線画）にあった印はゴミに数えない（清書の消し方と物差しをそろえる）
         if d.get("readable") and d["count"]:
             flaws.append(f"ゴミがある（{d['count']} 個）")
             regions += [(b, "dust") for b in d["boxes"]]
@@ -2956,7 +2929,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable"))}
 
     # 清書（4）は線画と同じ物差し（m_lines）で測り、線画と同じ項目を扱う（線画だけの頼みの線の仕上げと同じ。新しい検品は足さない）
-    measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_lines, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
+    def m_clean(img):
+        return m_lines(img, LATE_FROM + 1)   # 清書（線の仕上げ）のゴミは、線画を出どころの基準にして数える
+
+    measurer = [m_purpose, m_thumbs, m_atari, m_lines, m_clean, m_base, m_light, m_shadow, m_shine, m_detail, m_finish]
     # 工程ごとの検品が実際に測っている項目。測っていない項目の崩れを、その工程の確かめで
     # 「消えた」ことにしない（持ち越した崩れが黙って外れる事故の再発防止）
     atari_covers = ["人数", "頼んだ物", "物の重複", "架空の物", "画角", "背景", "位置ずれ", "画面の重さ", "重心と等身", "骨組みの比", "手", "足", "顔"]
@@ -2988,7 +2964,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                "頼んだ物", "物の重複", "架空の物"]]
     if line_art:
         # 線の仕上げ（工程 4）は、線画と同じ物差しで測り、線画の項目に線の強弱を足して扱う
-        measurer = measurer[:4] + [m_lines]
+        measurer = measurer[:4] + [m_clean]
         covers = covers[:4] + [covers[3] + ["線の強弱"]]
     assert len(measurer) == n and len(covers) == n
 
@@ -4612,8 +4588,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             if how.get("what") == "dust":
                                 # ゴミは塊そのものだけを消す。枠の円で広げると、線の欠片が集まった所（顔など）が
                                 # 紙の色の塊で覆われる（検証 45696035067 の仕上げ: 円の囲みが頭の 19% を覆った）
-                                # 出どころの規則: ラフに最初からあった印は消さない
-                                mask = pt.dust_mask(cur, base=st["layers"].get("ラフ"))
+                                # 出どころの規則: ラフ（清書から後は線画）に最初からあった印は消さない
+                                mask = pt.dust_mask(cur, base=dust_origin(i))
                                 if mask is not None and (mask.getextrema()[1] == 0 or _share(mask) > GROW_MOST):
                                     mask = None
                             else:
