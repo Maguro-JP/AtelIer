@@ -225,7 +225,7 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 3   # 線画の番号（目的 0、ラフ画 1、アタリ 2、線画 3）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -1562,7 +1562,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base_img = (st.get("base") or {}).get("image")
         if base_img is not None:
             try:
-                _drawn, ginfo = ag.derived_atari(base_img)
+                ginfo = ag.atari_info(base_img)   # 内訳だけ（部位の輪郭の色分けの絵はレイヤーに出さないので描かない）
             except Exception:   # noqa: BLE001  部位分けが取れなくても、アタリの工程は土台とラフで続ける
                 ginfo = None
             frame = stroke_frame(base_img)
@@ -1590,14 +1590,21 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         show_phase(guides, 2, layer="アタリ", strokes=atari_list, pending_save=True)
         st["atari_mended"] = retry and st.get("atari_mended", False)
         if tool_atari:
+            # アタリは測って計算した線だけを足すので、測れる物が無い絵（人物でなく、足元も地平線も消失点も測れない）では線が無い。
+            # 当て推量の線で埋めず、止めもせず、ラフ画のまま次へ進む（前は主役の輪郭を必ず引いていたので、ここで止めていた）
             if guides is None or guides.convert("L").getextrema()[0] == 255:
-                raise RuntimeError("ラフ画から色鉛筆で引けるアタリが読み取れませんでした")
+                say("アタリに足せる、測って計算した線がありません。ラフ画のまま進みます")
             # 線画の下敷きへ渡すのは形の線だけ（中心線・軸・印・パースの線はアタリのレイヤーの中だけに置く）
             from atelier.ai import stroke_shapes
-            shape_lines = stroke_shapes.shape_only(atari_list)
+            shape_lines = stroke_shapes.shape_only(atari_list) if guides is not None else []
             shape_guides = pencil_picture(shape_lines, base_img.size) if shape_lines else None
             if shape_guides is not None and shape_guides.size != img.size:
                 shape_guides = shape_guides.resize(img.size)
+            if shape_guides is None and base_img is not None:
+                # 形の線が無い回（アタリが頭の丸を引けなかった回）も、下描きはラフから作り直した新しい絵にする。ラフの絵そのものを
+                # 下描きにすると、直しの回のアタリが前と同じ絵の検品の結果を使い回し、同じ崩れで直しの工程を足し続けた
+                from PIL import Image as _Image
+                shape_guides = _Image.new("L", img.size, 255)
             img = ag.corroborated_draft(img, shape_guides, base_img) if shape_guides is not None else img
         else:
             if guides is None:
@@ -1890,12 +1897,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
         return line
 
-    def retrace_ink(cleanup, ink_retry):
-        """清書は線画の線（描いたインク）をなぞり直す。線画を描いた道（元の色の絵から測った縁）をそのまま G ペンで引き直すと、
-        線画の切れ端・点・色の境の短い縁まで清書に写り、清書がゴミの線だけの絵になった（清書の中身の不具合）。
-        線画のインクから 1 本ずつの線を測り直し、短いかけらと二重の縁を落として引く。線画から描き始める回（ink_first）は、
-        採った線画の道をそのまま引く前の形のまま（検品で戻ったときだけなぞり直す）"""
-        return bool(ink_retry) or (cleanup and not st.get("ink_first"))
+    def retrace_ink(cleanup, ink_retry, traced=False):
+        """清書は線画の線を 1 本残らず G ペンでなぞる。線画の道がそのまま残っていれば（traced: 線画を描いた道を採ったまま、
+        直しで絵が変わっていない）、その道を 1 本ずつそのまま引く。線画の墨を測り直して短い線と長い線の近くを走る線を落とすと、
+        顔の縁と髪の縁のように並んで走る線が清書から消えた（線画の墨をなぞった割合 0.889）。
+        線画の道が無い・直しで絵が変わった回だけ、線画のインクから線を測り直す（古い道で直した所を戻さない）。
+        検品で清書に戻ったときもなぞり直す"""
+        return bool(ink_retry) or (cleanup and not traced and not st.get("ink_first"))
 
     def keep_weights(paths, ink):
         """なぞり直した線を、線画で主の輪郭（濃い線）だった物から先に並べ、その数を返す（ink の線の濃さで分ける）。
@@ -1938,7 +1946,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 sx, sy = canvas.width / raw.width, canvas.height / raw.height
                 paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if retrace_ink(cleanup, ink_retry):
+        if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
             paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
@@ -1985,13 +1993,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
             paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
         elif not cleanup:
-            paths, major = figure_ink.paths(raw, draft, folds=False)   # 線画は輪郭と形の線だけ（薄いしわの線を載せない）
+            # 線画は描き終わりの参照の絵の輪郭と中の線（顔・目・口・髪の束・服のしわ・手指）を 1 本ずつなぞる（trace_lines）。
+            # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（facebox-fox で再現率 0.436）
+            from atelier.ai import trace_lines
+            paths, major = trace_lines.paths(raw)
+            if draft.size != raw.size:
+                sx, sy = draft.width / raw.width, draft.height / raw.height
+                paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
         elif same_ink:
             paths, major = ink_layout[:2]
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if retrace_ink(cleanup, ink_retry):
+        if retrace_ink(cleanup, ink_retry, traced=same_ink):
             contour_ink = shadow["contours"] if shadow else draft
             paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
@@ -3626,6 +3640,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "posterize"})]
         if item == "線の強弱":
             return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "thicken"})]
+        if item == "線の途切れ" and prefer_quality and k == 0 and names[i] in ("線画", "清書", "線の仕上げ"):
+            # 外の輪郭の線の無い所にだけ線を引いて閉じる（純粋な操作）。前は Pro に直す手が無く、清書で残った途切れが
+            # 最後の検品で崩れとして出続け、仕上げ（清書のレイヤーに触らない）の直しが足され続けた。
+            # 同じ入力から同じ絵しか出ないので 1 段だけ。Pro でない描き方は今までどおり下の汎用の直し（模型の描き直し）で直す
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "join_lines"})]
         if item == "文字":
             regs = [[list(b), t] for b, t in res.get("regions", []) if t == "text"]
             if regs:
@@ -4325,6 +4344,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     judged: dict = {}         # again が完成と判定した結果。返すときに同じ絵を測り直さない（知らせも 2 度出さない）
     last_round: list = [None]   # 前の回に仕上げで直しを足したときの絵。絵が変わらないまま同じ直しを足し続けない
+    seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
 
     def again_from(v):
         """検品を通らなかった崩れを、どの工程から直し直すか。仕上げの囲みの直しで直せる崩れだけなら仕上げ（n - 1）。
@@ -4375,6 +4395,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             judged.update(v=v, image=st.get("image"))
             return False
         left_now = list(own)   # ここで止めたら、窓と記録（phases.json）にこの崩れを出す
+        left_key = tuple(sorted(own))
+        if left_key in seen_left:
+            # 直しの工程を 1 回り足しても、測った崩れ（数字を含む）が前の回と 1 つも変わらない。進みが止まったので、
+            # 回数ではなくここで描き終える。通っていない崩れは残った崩れとして返し、完成にはしない
+            # （前は清書で残った線の途切れ 0.278 が、清書のレイヤーに触らない仕上げの直しで変わらないまま、直しが足され続けた）
+            say("直しの工程を足しても、測った崩れが前の回から変わりません。進みが止まったので、残った崩れを付けて描き終えます: "
+                + "、".join(own[:4]))
+            return False
+        seen_left.add(left_key)
         target = again_from(v)
         # 仕上げまで描いた絵を前の工程の入口の絵（ラフ画など）で置き換えない。置き換えると、塗った絵がラフ画に戻り、
         # 止めたときにラフ画が保存された。描き終えたあとの直しは、今の絵を土台にした仕上げの直しだけで行う
@@ -4757,7 +4786,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "erase_detached": "欠片を消す", "blotch": "斑点を消す",
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
-                                     "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く"}[op]
+                                     "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く",
+                                     "join_lines": "途切れた線をつなぐ"}[op]
                         if cur is None:
                             s["status"] = "skipped"
                             queue_fix(i, item, s.get("flaws", []), {}, k, why="絵がありません")
@@ -4802,6 +4832,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 絵全体の操作なので、外も中も全体の差
                             changed = (dd["mean"] or 0) >= DIFF_MIN
+                        elif op == "join_lines":
+                            say("外の輪郭の線の無い所にだけ線を引いて、途切れをつないでいます: " + "、".join(s.get("flaws", [])[:3]))
+                            tried, _hit = pt.join_lines(cur)
+                            dd = diff(cur, tried)
+                            dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 輪郭の全周を見る操作なので、外も中も全体の差
+                            changed = _hit > 0
                         elif op == "shine":
                             kind = how.get("shine") or "water"
                             say(f"{'水に光の筋' if kind == 'water' else '葉につやの点'}を付けています: " + "、".join(s.get("flaws", [])[:3]))

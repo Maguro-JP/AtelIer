@@ -320,10 +320,21 @@ def _regions_from_mask(base):
             i = parent[i]
         return i
 
-    wide = [ndimage.binary_dilation(m, iterations=3) for m, _rgb, _box in blobs]
+    # 広げた塊は、塊の枠を 3 画素広げた所の中だけで作って比べる（絵全体の大きさの配列を塊ごとに作ると、768x1152 で
+    # 広げるのと比べるのに 0.5 秒かかった。3 回広げた形は枠の 3 画素の外へ出ないので、結果は絵全体で比べたときと同じ）
+    hh, ww = mask.shape
+    wide = []
+    for m, _rgb, (bx0, by0, bx1, by1) in blobs:
+        x0_, y0_, x1_, y1_ = max(0, bx0 - 3), max(0, by0 - 3), min(ww, bx1 + 3), min(hh, by1 + 3)
+        wide.append(((x0_, y0_, x1_, y1_), ndimage.binary_dilation(m[y0_:y1_, x0_:x1_], iterations=3)))
     for i in range(len(blobs)):
+        (ax0, ay0, ax1, ay1), wi = wide[i]
         for j in range(i + 1, len(blobs)):
-            if (wide[i] & blobs[j][0]).any():
+            bx0, by0, bx1, by1 = blobs[j][2]
+            x0_, y0_, x1_, y1_ = max(ax0, bx0), max(ay0, by0), min(ax1, bx1), min(ay1, by1)
+            if x0_ >= x1_ or y0_ >= y1_:
+                continue
+            if (wi[y0_ - ay0:y1_ - ay0, x0_ - ax0:x1_ - ax0] & blobs[j][0][y0_:y1_, x0_:x1_]).any():
                 parent[find(i)] = find(j)
     body_root = find(big_i)
     regions: dict[str, object] = {}
@@ -473,12 +484,18 @@ def derived_atari(base, labels=None, regions=None):
     部位を正直に残す（無いことにしない代わり、あることにもしない）。
     この絵（部位の輪郭の色分け）はアタリのレイヤーには出さない（F97）。内訳は工程の記録と、パースの線を測る手がかりに使う"""
     base = base.convert("RGB")
-    regions, subject, source, unread = regions if regions is not None else regions_of(base, labels)
-    img = _draw(base.size, regions, subject)
+    regions = regions if regions is not None else regions_of(base, labels)
+    return _draw(base.size, regions[0], regions[1]), atari_info(base, regions=regions)
+
+
+def atari_info(base, labels=None, regions=None):
+    """derived_atari の内訳だけ（部位の輪郭の色分けの絵は描かない）。アタリの工程はこの絵をレイヤーに出さず内訳だけを
+    記録に残すので、絵を描く分の時間（768x1152 で約 0.3 秒）をかけない"""
+    regions, subject, source, unread = regions if regions is not None else regions_of(base.convert("RGB"), labels)
     elements = {}
     for name, m in regions.items():
         elements[name] = {"color": GUIDE_COLORS[name], "box": _box(m), "pixels": int(m.sum())}
-    return img, {"source": source, "elements": elements, "subject": _box(subject), "unread": list(unread)}
+    return {"source": source, "elements": elements, "subject": _box(subject), "unread": list(unread)}
 
 
 def corroborated_draft(rough, guides, reference):
@@ -572,6 +589,25 @@ def _clip_to_point(t, rho, point, w, h):
     return [far[0], far[1], near[0], near[1]]
 
 
+HORIZON_SIDE = 384   # 地平線は長い辺をこの画素数まで縮めた絵で測る（768x1152 の土台で 2.7 秒かかっていた。地平線は絵の幅を渡る横の段なので、縮めても読める）
+
+
+def _horizon_small(base):
+    """phase_tools.horizon を、長い辺を HORIZON_SIDE まで縮めた絵で測り、高さを元の絵の画素に戻す。
+    縮めるのは縦横同じ倍率なので、傾き（度）はそのまま使える。段を拾い損ねないよう、縮めは近い画素を取る（ぼかさない）"""
+    from PIL import Image
+    from atelier.ai import phase_tools as pt
+    w, h = base.size
+    k = HORIZON_SIDE / max(w, h)
+    if k >= 1:
+        return pt.horizon(base)
+    small = base.resize((max(6, round(w * k)), max(3, round(h * k))), Image.NEAREST)
+    hz = pt.horizon(small)
+    if hz.get("readable"):
+        hz = {**hz, "row": int(round((hz["row"] + 0.5) * h / small.size[1] - 0.5))}
+    return hz
+
+
 def measure_perspective(base, info, size=None):
     """パースの線を土台の絵から測る（引かない）。線は測った結果からだけ決め、測れなかった線は訳を残す（想像で作らない）。
     - 目の高さの線: 地平線（phase_tools.horizon）が読めればその高さと傾き。読めなければ顔の部位の目の高さ（derived_atari の目の線と同じ割合）。
@@ -591,7 +627,7 @@ def measure_perspective(base, info, size=None):
     rec = {"drawn": [], "unread": {}}
     elements = (info or {}).get("elements") or {}
     try:
-        hz = pt.horizon(base)
+        hz = _horizon_small(base)
     except Exception as e:   # noqa: BLE001  地平線が測れない絵は、測れないとして残す
         hz = {"readable": False, "reason": f"{type(e).__name__}: {e}"}
     tilt = hz.get("tilt") if hz.get("readable") else None
