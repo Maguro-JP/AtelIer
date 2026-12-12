@@ -988,15 +988,56 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         絵はもうレイヤーにあるので、見せ終えたら重ね絵を外す。加工・修正・AI モードの結果はここを通さない（そのまま出す）"""
         try:
             from atelier.app.window.image_convert import qimage_to_pil
+            from PIL import Image
             from atelier.paint.brush_reveal import Player
             if getattr(self, "_phase_player", None) is None:
                 self._phase_player = Player(self.canvas)
-            self._phase_player.placing = False
+            player = self._phase_player
+            player.placing = False
+            canvas = self.canvas
+            after = qimage_to_pil(canvas.flatten())
+            # 覗く窓（重ね絵）を外したので、置いた絵はそのままではすぐ見えてしまう（いきなり結果が出た）。
+            # 筆が描いている間の絵は一番上の見えているレイヤーに描き込み、描き終えたら（飛ばしたときも）レイヤーを置いた絵に戻す
+            shown = [i for i, x in enumerate(canvas.layers) if x.visible]
+            if before is None or not shown or before.size != after.size:
+                before = Image.new("RGB", after.size, "white")   # 前の絵が無い回は白い紙から描く
+            layer = canvas.layers[shown[-1]] if shown else None
+            if layer is None:
+                return
+            settled, was = layer.image.copy(), (layer.opacity, layer.visible)
+            from atelier.app.window.image_convert import qimage_from_pil
+            from PySide6.QtGui import QImage
+            layer.image = qimage_from_pil(before.convert("RGB")).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+            layer.opacity = 1.0
+            canvas.rebuild()
+            write = self._stroke_layer_writer(layer)
+            done = []
+
+            def settle():
+                if done:
+                    return
+                done.append(True)
+                try:
+                    canvas.replay_finished.disconnect(settle)
+                except (RuntimeError, TypeError):
+                    pass
+                if any(x is layer for x in canvas.layers):
+                    layer.image = settled
+                    layer.opacity, layer.visible = was
+                    canvas.rebuild()
+                    if hasattr(self, "_refresh_layers"):
+                        self._refresh_layers()
+            canvas.replay_finished.connect(settle)
             # 描き終わりの絵は最後の工程の絵から出来ているので、最後に届いた工程の画材で描き込む（色の工程なら筆、線で終わる頼みなら G ペン）。
             # 前は画材を渡さず、既定のペンと筆の筆になっていた
-            self._phase_player.show(before, qimage_to_pil(self.canvas.flatten()), keep=False, tool=getattr(self, "_pro_tool", None))
+            player.show(before, after, keep=False, tool=getattr(self, "_pro_tool", None),
+                        paint_into=lambda frame: write(frame, replace=True))
+            if not player.active():
+                settle()
         except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
-            pass
+            settle_now = locals().get("settle")
+            if callable(settle_now):
+                settle_now()
 
     def _put_fix(self, path: str, name: str) -> bool:
         """囲んだ所の直しは、直した所だけのレイヤーにして置く。絵全体の写しを重ねると、
