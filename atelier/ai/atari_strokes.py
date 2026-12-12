@@ -323,7 +323,8 @@ def _figure(frame, add, unread, w, h, lw, body):
         add([(rx - W * 0.15, y), (rx + W * 0.15, y)], "頭身の区切り")
         k += 1
     # 2. 頭の形と十字: 頭の枠の中の主役の形の一番大きな塊そのものの輪郭（楕円を当てはめない）
-    loop = _region_loop(body, (x0, top, x1, chin), H)
+    # 枠の横は少し広げて取る（頭の幅は主役の形で測った髪の端なので、枠ぴったりで切ると左右が真っ直ぐな箱の輪郭になった）
+    loop = _region_loop(body, (x0 - 0.15 * H, top - 0.05 * H, x1 + 0.15 * H, chin), H)
     if loop:
         add(loop, "頭の形")
     else:
