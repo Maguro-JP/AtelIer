@@ -75,6 +75,7 @@ SEED_NO = {"目的": 0, "ラフ画": 1, "アタリ": 2, "線画": 3, "下塗り"
 ROUGH_WORDS = "rough pencil sketch, light sketchy lines, construction lines, monochrome, greyscale, white background, no color"   # ラフ画の言葉（鉛筆や色鉛筆でさっと描く）。ラフ画・アタリで頼みの訳に足す
 PEN_WORDS = "lineart, clean inked lines, monochrome, greyscale, white background, no color"   # 線画の言葉（ペンでなぞって描く）。線画で頼みの訳に足す
 DETAIL_WORDS = "detailed texture, fine details, intricate details, delicate details"   # ディテールの言葉（質感の足し方だけ。新しく描く物の言葉は入れない）。ディテールで頼みの訳に足す
+MAJOR_INK = 48   # 清書で線画の線をなぞり直すとき、線の真ん中がこれより暗ければ主の輪郭（線画の主の線は 22、補足は 68 の色で引く。間を取った私の推測）
 GPEN_WORDS = "clean inked lines drawn with a G-pen, varied line weight, tapered stroke ends, bold outer contours, thin inner lines, monochrome, greyscale, white background, no color"   # 清書の言葉（Gペンで仕上げる）。線の仕上げで頼みの訳に足す
 WATERCOLOR_WORDS = "watercolor painting, soft translucent color washes, wet edges, paper texture"   # 画材に水彩の指定があったときだけ使う言葉
 # 画材（draw_tools の BRUSHES の名前と、色鉛筆の color_pencil）→ 模型に渡す描き方の言葉。色鉛筆の指定は、前に鉛筆として読んでいた頃と
@@ -1863,6 +1864,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
         return line
 
+    def retrace_ink(cleanup, ink_retry):
+        """清書は線画の線（描いたインク）をなぞり直す。線画を描いた道（元の色の絵から測った縁）をそのまま G ペンで引き直すと、
+        線画の切れ端・点・色の境の短い縁まで清書に写り、清書がゴミの線だけの絵になった（清書の中身の不具合）。
+        線画のインクから 1 本ずつの線を測り直し、短いかけらと二重の縁を落として引く。線画から描き始める回（ink_first）は、
+        採った線画の道をそのまま引く前の形のまま（検品で戻ったときだけなぞり直す）"""
+        return bool(ink_retry) or (cleanup and not st.get("ink_first"))
+
+    def keep_weights(paths, ink):
+        """なぞり直した線を、線画で主の輪郭（濃い線）だった物から先に並べ、その数を返す（ink の線の濃さで分ける）。
+        線画のインクから測り直すと、どの線も線画の上に乗るので全部が主の輪郭になり、内側の細い線（形の補足）が無くなって
+        清書の線の強弱が消えた。線画の細い線は薄い灰色で引いてあるので、線の真ん中の暗さで主か補足かを決め直す"""
+        import numpy
+        gray = numpy.asarray(ink.convert("L"))
+        h_, w_ = gray.shape
+        major, minor = [], []
+        for path in paths:
+            xs = numpy.clip(numpy.rint([x for x, _ in path]).astype(int), 0, w_ - 1)
+            ys = numpy.clip(numpy.rint([y for _, y in path]).astype(int), 0, h_ - 1)
+            (major if float(numpy.median(gray[ys, xs])) <= MAJOR_INK else minor).append(path)
+        return major + minor, len(major)
+
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
@@ -1890,8 +1912,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 sx, sy = canvas.width / raw.width, canvas.height / raw.height
                 paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if ink_retry:
-            paths, major = figure_ink.paths(canvas, canvas, ink_only=True, trim_short=ink_retry > 1)
+        if retrace_ink(cleanup, ink_retry):
+            paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
@@ -1928,9 +1950,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
-        if ink_retry:
+        if retrace_ink(cleanup, ink_retry):
             contour_ink = shadow["contours"] if shadow else draft
-            paths, major = figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=ink_retry > 1)
+            paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major)
