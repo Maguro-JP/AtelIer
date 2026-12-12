@@ -61,11 +61,13 @@ class OnlyMeasuredLinesTest(unittest.TestCase):
             self.assertEqual(info["assumed"], [])
 
     def test_no_points_and_no_parts_draws_no_figure_lines(self):
-        """体の点も部位分けも無いときは、人物の線を当て推量で描かない（主役の輪郭や中心の印も描かない）"""
+        """体の点も部位分けも無く、人物の頼みでもないときは、人物の線を当て推量で描かない（主役の輪郭や中心の印も描かない）。
+        絵に写る物には、物ごとの当たり（形・向き・幅）だけを付ける"""
         base = doll(STAND)
         frame = body_frame.measure(base, points={})
         strokes, info = atari_strokes.strokes(base, frame)
-        self.assertEqual({s["what"] for s in strokes} - {"地面", "目の高さ", "消失点への線"}, set())
+        self.assertEqual({s["what"] for s in strokes} - {"地面", "目の高さ", "消失点への線", "物の当たり", "物の向きの軸", "物の幅の軸"},
+                         set())
         self.assertNotIn("人物の骨組み", info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
 
     def test_guessed_points_are_measured_again_on_the_figure(self):

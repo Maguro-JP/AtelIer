@@ -142,6 +142,62 @@ class FromPictureTest(unittest.TestCase):
         self.assertLess(abs(mf["ankles"]["右"][1] - STAND["right_ankle"][1]), 0.3 * mf["head_h"], mf["ankles"])
 
 
+
+def still_life(size=(384, 256)):
+    """人のいない物の絵: 白い紙に、赤い丸・傾いた青い四角・緑の三角の 3 つの物"""
+    im = Image.new("RGB", size, "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((20, 60, 110, 150), fill=(200, 40, 40))
+    d.polygon([(150, 40), (250, 70), (230, 140), (130, 110)], fill=(40, 70, 200))
+    d.polygon([(300, 200), (370, 200), (335, 120)], fill=(40, 160, 60))
+    return im
+
+
+def object_count(atari):
+    return sum(s["what"] == "物の向きの軸" for s in atari)
+
+
+class EveryThingGetsAtariTest(unittest.TestCase):
+    """アタリは顔を描くための物ではなく、絵の中の物ごとに付ける物。人物の骨組み（頭の十字・頭身）は人物の物だけで、
+    人物のほかの物（小物・乗り物・建物・背景の大きな形）にも、物ごとに形・向き・大きさの当たりを付ける"""
+
+    def test_still_life_gets_one_atari_per_object(self):
+        """人のいない物の絵: 写っている 3 つの物に 3 つずつの当たり（形・向き・幅）が付き、人物の線は無い"""
+        base = still_life()
+        atari, info = atari_strokes.strokes(base, body_frame.measure(base, points={}))
+        self.assertEqual(object_count(atari), 3, [s["what"] for s in atari])
+        self.assertEqual(sum(s["what"] == "物の当たり" for s in atari), 3)
+        self.assertEqual(len(info["objects"]), 3)
+        self.assertEqual(body_lines({s["what"] for s in atari}), set())
+        # 傾いた四角の向きは、描いた辺の傾き（約 17 度）に沿う
+        box = min(info["objects"], key=lambda o: abs(o["center"][0] - 190))
+        self.assertLess(abs(((box["angle"] + 90) % 180) - 90 - 16.7), 6, box)
+
+    def test_landscape_gets_atari_for_each_big_shape(self):
+        """人のいない風景: 地（空）を除いた背景の大きな形（山と草地）の 2 つに当たりが付く。境のにじみの筋は物に数えない"""
+        base = landscape()
+        atari, info = atari_strokes.strokes(base, body_frame.measure(base, points={}))
+        self.assertEqual(object_count(atari), 2, info["objects"])
+
+    def test_person_and_object_get_their_own_atari(self):
+        """人物の横に物（ボール）がある絵: 人物には骨組み、ボールには物の当たり。ボールに頭や関節の線を引かない"""
+        base = doll(STAND)
+        ImageDraw.Draw(base).ellipse((190, 300, 240, 350), fill=(230, 160, 20))
+        for pts, person in ((STAND, False), ({}, True)):
+            atari, info = atari_strokes.strokes(base, body_frame.measure(base, points=pts), person=person)
+            whats = {s["what"] for s in atari}
+            self.assertLessEqual({"頭の形", "肩の線", "腰の線"}, whats)
+            self.assertEqual(object_count(atari), 1, info["objects"])
+            x0, y0, x1, y1 = info["objects"][0]["box"]
+            self.assertTrue(185 <= x0 and x1 <= 245 and 295 <= y0 and y1 <= 355, info["objects"][0])
+
+    def test_object_outlines_stay_out_of_the_line_art(self):
+        """物の当たりは目安の線で、線画の下敷き（形の線）へは渡らない"""
+        from atelier.ai import stroke_shapes
+        atari, _info = atari_strokes.strokes(still_life(), body_frame.measure(still_life(), points={}))
+        self.assertEqual([s for s in stroke_shapes.shape_only(atari) if s["what"].startswith("物")], [])
+
+
 class AtariStepTest(unittest.TestCase):
     """描く流れ（精度優先）のアタリの工程が 1 回で終わり、絵に無い物の線を引き直さない"""
 

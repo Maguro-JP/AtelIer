@@ -497,7 +497,7 @@ class NoPointsTest(unittest.TestCase):
         self.assertIn("中心の軸", rw)
         self.assertFalse(rw & {"頭", "胸", "骨盤", "動きの線"}, rw)
         # 体の点も部位分けも無いときは、人物の線（主役の輪郭・中心の印・仮に置いた目の高さも）を描かず、測れたパースの線だけ
-        self.assertLessEqual(aw, {"地面", "消失点への線"}, aw)
+        self.assertLessEqual(aw, {"地面", "消失点への線", "物の当たり", "物の向きの軸", "物の幅の軸"}, aw)   # 物ごとの当たりだけ
         self.assertEqual(info["assumed"], [])
         self.assertNotIn("人物の骨組み", info["unread"])   # 体の点が無い絵の人物の線は要らない物。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))

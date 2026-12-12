@@ -1,12 +1,15 @@
 """アタリを、色鉛筆のストロークの並び（ラフ画の上に足す、測って計算した線）として作る。
 
-アタリは、絵の設計図であるラフ画に、計算した詳しく正しい情報を足す工程。描くのは次の物だけで、どれも描き終わりの絵
-（土台。模型の絵）と体の点から計算した位置に引く:
+アタリは、絵の設計図であるラフ画に、計算した詳しく正しい情報を足す工程。顔を描くための物ではなく、絵の中の物を見つけて、
+物ごとに付ける。人物には骨組み（下の頭・中心線・肩と腰・手足）を、人物のほかの物（動物・乗り物・建物・小物・背景の大きな形）には
+物の当たり（objects: 形をならした外形・向きの軸・幅の軸）を付ける。頭の十字や頭身の見方は人物にだけ使う。
+人物の骨組みは、描き終わりの絵（土台。模型の絵）と体の点から計算した位置に引く:
 - 頭の丸と十字: 丸は描き終わりの絵の頭（主役の形のてっぺん・頭の形の幅・顔の肌の顎）を測った枠に収まる楕円。
   十字の縦は鼻の位置を通る頭の経線（顔の向き）、横は目の高さで、どちらも丸の中だけに引く
 - 体の中心線: 顎から肩の真ん中・腰の真ん中を通す線（主役の形から測った目印では、行ごとの胴の区間の真ん中を通す折れ線）
 - 肩と腰の線（傾き）: 体の点の肩と腰を結ぶ。肩は、描き終わりの絵の肩の上の縁の傾きが読めればその傾きにする
 - 手足の関節と棒: 関節（肩・肘・手首・腰・膝・足首）の上の十字の印と、肩→肘→手首・腰→膝→足首を結ぶ棒（「の軸」。目安の線）
+- 物の当たり: 色の塊から見つけた物ごとに、外形・主軸（向き）・主軸に直角な幅（大きさ）。紙・空・背景の地には付けない
 - パースの線: 測れた物だけ。目の高さは地平線（phase_tools.horizon）が読めたとき、地面は足の裏を主役の形で測れたとき、
   消失点への線は背景の斜めの直線 2 本から消失点を測れたとき
 
@@ -118,7 +121,7 @@ def strokes(base, frame, persp=None, labels=None, person=False):
         out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0, flat=flat))
 
     persp = perspective(base, frame, persp)
-    skeleton = None
+    skeleton, mf = None, None
     present = []
     if frame.get("kind") == "figure" and (frame.get("measured") or {}).get("points") == "guess":
         # 体の点が見当（figure_guess の比で置いた点）だけ: 肩・腰・膝・足首は主役の形で測り直してから引く（見当の比の位置には引かない）
@@ -151,6 +154,16 @@ def strokes(base, frame, persp=None, labels=None, person=False):
         failed = [u for u in (frame.get("unread") or []) if u.startswith(("体の点を読めなかった訳", "体の点の見当"))]
         if skeleton is None and failed:
             unread["人物の骨組み"] = failed[0]
+    # 人物のほかの物（動物・乗り物・建物・小物・背景の大きな形）: 物ごとに形・向き・大きさの当たり
+    person_mask = None
+    if skeleton is not None and skeleton.get("source") == "mask" and mf is not None:
+        person_mask = _person_part(mf)
+    elif frame.get("kind") == "figure":
+        person_mask = _person_part(frame)
+    things = objects(base, person_mask)
+    for i, ob in enumerate(things, 1):
+        _object_lines(ob, add)
+        present.append(f"物{i}")
     # パースの線（測れた物だけ。測れない絵には、その線が要らない）
     drawn_p = []
     eye = persp.get("eye_level") if "eye_level" in persp["drawn"] else None
@@ -182,6 +195,7 @@ def strokes(base, frame, persp=None, labels=None, person=False):
             drawn.append(s["what"])
     return out, {"drawn": drawn, "unread": unread, "assumed": [], "count": len(out), "perspective": persp,
                  "measured": measured, "present": list(dict.fromkeys(present)),
+                 "objects": [{k: v for k, v in ob.items() if k != "outline"} for ob in things],
                  **({"skeleton": skeleton} if skeleton is not None else {})}
 
 
@@ -757,3 +771,148 @@ def mask_frame(base, frame):
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,
             "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "mask": m, "feet_y": foot,
             "center_line": center, "measured": src}
+
+
+OBJECT_LEAST = 0.004   # 物とみる塊の、絵に対する最小の広さ（これより小さい色の欠片は物にしない。私の推測）
+OBJECT_BIG = 0.08      # この広さ以上の色の塊は、それだけで 1 つの物（山・草地・建物の壁のような背景の大きな形。私の推測）
+BACKDROP_NEAR = 28     # 地の色とこの値（RGB の各成分）より近い塊は地（なだらかな背景が左右 2 つの塊に割れた絵。私の推測）
+THIN = 0.05           # 平均の太さ（広さ ÷ 長さ）が絵の短い辺のこの割合より細く、2 つの大きな塊に挟まれた塊は境の色の筋（私の推測）
+OBJECTS_MOST = 12      # 当たりを付ける物の数の上限（大きい順。描く手の負担と見やすさのため。私の推測）
+
+
+def objects(base, person=None):
+    """絵の中の物（人物のほか）を、色の塊から見つける。返すのは大きい順の
+    [{"box": (x0, y0, x1, y1), "center": (x, y), "angle": 向きの度, "length": 長さ, "width": 幅, "area": 割合, "outline": [(x, y)]}]。
+    - 色の近い画素の塊（felzenszwalb）に分け、地（絵の縁を一番長く占める塊。紙・空・背景の壁）と、四辺すべてに触れる塊、
+      二辺以上に触れて地の色に近い塊（なだらかな背景が割れた物）、白い紙の色の塊は物にしない
+    - 広さが OBJECT_BIG 以上の塊は、それだけで 1 つの物（背景の大きな形）
+    - それより小さい塊は、隣り合う物どうしをまとめて 1 つの物にする（車の窓と車体を別の物と数えない）
+    - 人物（person。主役の形を少し太らせた形）に 3 割以上重なる塊は、人物の骨組みで当たりを付けるので物にしない
+    向きと大きさは、塊の画素の主軸（2 次のモーメント）と、その軸に沿った端から端までの長さで測る。
+    部品（scipy・scikit-image）が無ければ空"""
+    import numpy as np
+    from PIL import Image
+    try:
+        from scipy import ndimage
+        from skimage.measure import find_contours
+        from skimage.segmentation import felzenszwalb
+    except Exception:   # noqa: BLE001  部品が無ければ物の当たりは引かない
+        return []
+    w, h = base.size
+    scale = min(1.0, 256 / max(w, h))
+    gw, gh = max(8, round(w * scale)), max(8, round(h * scale))
+    small = np.asarray(base.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
+    labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
+    n = int(labels.max()) + 1
+    area = np.bincount(labels.ravel(), minlength=n) / float(gw * gh)
+    edges = [set(np.unique(e).tolist()) for e in (labels[0], labels[-1], labels[:, 0], labels[:, -1])]
+    touch = {k: sum(k in e for e in edges) for k in set.union(*edges)}
+    border = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    most = int(np.bincount(border).argmax())   # 縁を一番長く占める塊が地（紙、空、背景の壁）。その色に近い塊も地
+    ground = small[labels == most].reshape(-1, 3).mean(axis=0)
+    backdrop = {most}
+    for k, t in touch.items():   # 四辺に触れる塊と、二辺以上に触れて縁の色（紙・背景の地の色）に近い塊は、物ではなく地
+        if t == 4 or (t >= 2 and np.abs(small[labels == k].reshape(-1, 3).mean(axis=0) - ground).max() < BACKDROP_NEAR):
+            backdrop.add(k)
+    a = small.astype(np.int16)
+    light, chroma = a.mean(axis=2), a.max(axis=2) - a.min(axis=2)
+    paper = (light > 235) & (chroma < 14)
+    pmask = None
+    if person is not None:
+        pmask = np.asarray(Image.fromarray(np.asarray(person, bool).astype(np.uint8) * 255).resize((gw, gh), Image.NEAREST)) > 0
+        pmask = ndimage.binary_dilation(pmask, iterations=2)   # 人物の縁のにじみの塊を、人物の外の物と数えない
+    big, big_ids, small_union = [], set(backdrop), np.zeros((gh, gw), bool)
+    for k in range(n):
+        if k in backdrop or area[k] < OBJECT_LEAST / 4:
+            continue
+        m = labels == k
+        if paper[m].mean() > 0.6:
+            continue
+        if pmask is not None and (pmask & m).sum() >= 0.3 * m.sum():
+            continue
+        if area[k] >= OBJECT_BIG:
+            big.append(m)
+            big_ids.add(k)
+        else:
+            small_union |= m
+    lab, nn = ndimage.label(small_union)
+    masks = big + [lab == j for j in range(1, nn + 1)]
+    masks = [m for m in masks if m.mean() >= OBJECT_LEAST]
+    masks.sort(key=lambda m: -m.sum())
+    out = []
+    sx, sy = (w - 1) / max(1, gw - 1), (h - 1) / max(1, gh - 1)
+    for m in masks[:OBJECTS_MOST]:
+        ys, xs = np.nonzero(m)
+        X, Y = xs * sx, ys * sy
+        cx, cy = float(X.mean()), float(Y.mean())
+        cov = np.cov(np.vstack([X - cx, Y - cy])) if len(X) > 2 else np.eye(2)
+        vals, vecs = np.linalg.eigh(cov)
+        u = vecs[:, int(np.argmax(vals))]
+        v = np.array([-u[1], u[0]])
+        pu, pv = (X - cx) * u[0] + (Y - cy) * u[1], (X - cx) * v[0] + (Y - cy) * v[1]
+        length = float(pu.max() - pu.min())
+        if not any(m is b for b in big) and len(X) * sx * sy / max(1.0, length) < THIN * min(w, h) and _between(m, labels, big_ids):
+            continue   # 2 つの大きな塊（地か背景の大きな形）の境ににじんだ色の細い筋は、物ではない
+        contours = find_contours(np.pad(m, 1).astype(float), 0.5)
+        outline = []
+        if contours:
+            ring = max(contours, key=len)
+            outline = [(float((x - 1) * sx), float((y - 1) * sy)) for y, x in ring]
+            outline = sh.rdp(outline, 0.012 * min(w, h))
+            if outline and outline[0] != outline[-1]:
+                outline.append(outline[0])
+        out.append({"box": (float(X.min()), float(Y.min()), float(X.max()), float(Y.max())), "center": (cx, cy),
+                    "angle": round(math.degrees(math.atan2(u[1], u[0])), 1),
+                    "axis": ((cx + pu.min() * u[0], cy + pu.min() * u[1]), (cx + pu.max() * u[0], cy + pu.max() * u[1])),
+                    "cross": ((cx + pv.min() * v[0], cy + pv.min() * v[1]), (cx + pv.max() * v[0], cy + pv.max() * v[1])),
+                    "length": float(pu.max() - pu.min()), "width": float(pv.max() - pv.min()),
+                    "area": round(float(m.mean()), 4), "outline": outline})
+    return out
+
+
+def _object_lines(ob, add):
+    """1 つの物の当たり: 形（塊の外形をならした閉じた線）、向き（主軸の端から端）、大きさ（主軸に直角な幅の端から端）。
+    どれも目安の線（stroke_shapes.is_guide）で、線画の下敷きへは渡さない"""
+    if len(ob["outline"]) >= 4:
+        add(ob["outline"], "物の当たり")
+    add(list(ob["axis"]), "物の向きの軸")
+    if ob["width"] >= 2:
+        add(list(ob["cross"]), "物の幅の軸")
+
+
+def _between(m, labels, big_ids):
+    """塊 m のすぐ外の 1 画素の輪の 7 割以上が大きな塊（地・背景の大きな形）で、そのうち 2 つ以上がそれぞれ輪の 2 割以上を占めるか。
+    塊の境の色のにじみ（山と草地の境の筋）を見分ける。空の前の竿のように 1 つの塊に囲まれた細い物は、ここで落とさない"""
+    import numpy as np
+    from scipy import ndimage
+    ring = ndimage.binary_dilation(m) & ~m
+    if not ring.any():
+        return False
+    ids, counts = np.unique(labels[ring], return_counts=True)
+    total = counts.sum()
+    share = {int(i): c / total for i, c in zip(ids, counts) if int(i) in big_ids}
+    return sum(share.values()) >= 0.7 and sum(v >= 0.2 for v in share.values()) >= 2
+
+
+def _person_part(frame):
+    """人物の目印の主役の形のうち、人物の体（頭の枠の真ん中・肩・腰の点）に掛かる塊だけ。主役の形は紙と違う画素を全部含むので、
+    人物の横に置いた物（ボール、鞄）まで人物に入れると、その物に当たりが付かなかった"""
+    import numpy as np
+    mask = frame.get("mask")
+    if mask is None:
+        return None
+    m = np.asarray(mask, bool)
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001
+        return m
+    lab, n = ndimage.label(m)
+    if n <= 1:
+        return m
+    h, w = m.shape
+    x0, t, x1, chin = frame["head_box"]
+    pts = [((x0 + x1) / 2, (t + chin) / 2)]
+    for store in (frame.get("shoulders") or {}, frame.get("hips") or {}):
+        pts += [c for c in store.values() if c is not None]
+    keep = {int(lab[int(min(h - 1, max(0, y))), int(min(w - 1, max(0, x)))]) for x, y in pts} - {0}
+    return np.isin(lab, list(keep)) if keep else m
