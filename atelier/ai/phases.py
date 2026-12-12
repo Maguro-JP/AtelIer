@@ -1927,7 +1927,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
             paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
         elif not cleanup:
-            paths, major = figure_ink.paths(raw, draft)
+            paths, major = figure_ink.paths(raw, draft, folds=False)   # 線画は輪郭と形の線だけ（薄いしわの線を載せない）
         elif same_ink:
             paths, major = ink_layout[:2]
         else:

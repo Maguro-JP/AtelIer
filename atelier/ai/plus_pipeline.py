@@ -534,7 +534,7 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 # なぞると、毛羽・かけら・点・縁の 2 本取りが糸くずとナメクジになった
                 from atelier.ai.figure_ink import ink_paths
 
-                pen_lines,major=ink_paths(old_ink)
+                pen_lines,major=ink_paths(old_ink,reference=reference if scene is None else None)  # 顔と手の小さな形の線も残す
                 if pen_lines:
                     ops=scene_strokes.ink(reference,pen_lines,tool,major_count=major)
                     ink=render(ops,reference.size)
