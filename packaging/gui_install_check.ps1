@@ -22,6 +22,10 @@ if ($setupFile.VersionInfo.ProductVersion -ne $expectedVersion) {
 }
 $showedVersion = $false
 
+# get-characterdesigner.ps1 が残す、CharacterDesigner を取れなかった理由の控え。写しと一緒に $Out へ写して artifact に入れる
+$cdNote = Join-Path $env:TEMP 'AtelIer-get-characterdesigner.log'
+function KeepNote { if (Test-Path $cdNote) { Copy-Item -Force $cdNote (Join-Path $Out 'get-characterdesigner.log') } }
+
 function Shot([string] $name) {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -35,7 +39,7 @@ $proc = Start-Process -FilePath $Setup -PassThru
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
 $step = 0; $last = ''; $lastKey = ''; $lastAt = Get-Date
 while (-not $proc.HasExited) {
-  if ((Get-Date) -gt $deadline) { Shot 'timeout'; $proc.Kill(); throw "Setup.exe が $TimeoutSec 秒で終わらない（最後の窓: $last）" }
+  if ((Get-Date) -gt $deadline) { Shot 'timeout'; KeepNote; $proc.Kill(); throw "Setup.exe が $TimeoutSec 秒で終わらない（最後の窓: $last）" }
   $cond = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)
   $wins = $A::RootElement.FindAll($T::Children, $cond)
   foreach ($w in $wins) {
@@ -44,6 +48,14 @@ while (-not $proc.HasExited) {
       Select-Object -First 4 | ForEach-Object { $_.Current.Name }) -join ' / '
     $btnCond = New-Object System.Windows.Automation.PropertyCondition($A::AutomationIdProperty, '1')
     $btn = $w.FindFirst($T::Descendants, $btnCond)
+    if (-not $btn) {
+      # MB_OK だけの知らせの窓（「CharacterDesigner を取れませんでした」など）は、OK のボタンの番号が 1 ではなく 2（IDCANCEL）になる。
+      # 番号 1 だけを探していたので押せず、インストールの途中のまま 900 秒待って落ちた（0.1.262 の fresh）。
+      # ボタンが 1 つだけの窓は、利用者と同じにそのボタン（OK）を押す。NSIS の本体の窓は必ず番号 1 を持つので、ここには来ない
+      $btnType = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+      $all = @($w.FindAll($T::Descendants, $btnType))
+      if ($all.Count -eq 1) { $btn = $all[0] }
+    }
     if (-not $btn -or -not $btn.Current.IsEnabled) { continue }
     $sig = "$($w.Current.Name) | $texts | $($btn.Current.Name)"
     if ($sig.Contains("AtelIer v$expectedVersion")) { $showedVersion = $true }
@@ -53,6 +65,10 @@ while (-not $proc.HasExited) {
     if ($key -eq $lastKey -and ((Get-Date) - $lastAt).TotalSeconds -lt 30) { continue }
     $step++
     "$step. $sig" | Tee-Object -Append -FilePath $log
+    if ($sig.Contains('CharacterDesigner を取れませんでした') -or $sig.Contains('拡張だけの Setup がまだありません')) {
+      # AtelIer だけを入れて先へ進む道は正しいが、CharacterDesigner が入らなかったことを Actions の画面に出す
+      Write-Output "::warning::Setup.exe が CharacterDesigner を入れられなかった: $sig"
+    }
     Shot ("{0:D2}" -f $step)
     # NSIS のボタンは UI Automation の Invoke を持たないことがあるので、Win32 の BM_CLICK を送る
     [W.U]::PostMessage([IntPtr]$btn.Current.NativeWindowHandle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
@@ -61,6 +77,7 @@ while (-not $proc.HasExited) {
   Start-Sleep -Milliseconds 700
 }
 "exit=$($proc.ExitCode) steps=$step" | Tee-Object -Append -FilePath $log
+KeepNote
 if ($proc.ExitCode -ne 0) { throw "Setup.exe の終わりの番号が $($proc.ExitCode)" }
 if (-not $showedVersion) { throw "インストーラーの画面に版 $expectedVersion が表示されなかった" }
 if ($step -lt 3) { throw "押した窓が $step 個しかない（コンポーネント・入れる場所・終わりを通っていない）" }
