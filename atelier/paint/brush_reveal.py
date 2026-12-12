@@ -269,6 +269,36 @@ def _sweep(ys, xs, r, cur):
     return out
 
 
+def _chain(groups, start):
+    """近くにある同じ色の小さなかけら（groups は (ys, xs) の表）を、1 本の筆の通り道でつなぐ。
+    かけらごとに 1 回ずつ筆を置くと、点を打つように見えた。かけらの長い向きの両端を、近い順にたどる線にする。
+    返すのは (ys, xs, 筆先の点の表 [(道のりの位置, y, x)], 全長)。画素の時刻は呼び手が筆先の通り道から求め直す"""
+    cents = [(float(g[0].mean()), float(g[1].mean())) for g in groups]
+    pts = []
+    cy, cx = start
+    for i in _greedy(cents, start):
+        ys, xs = groups[i]
+        a = np.stack([ys, xs], 1).astype(np.float64)
+        m = a.mean(0)
+        d = a - m
+        if len(a) > 2:
+            e1 = np.linalg.eigh(d.T @ d / len(a))[1][:, 1]
+        else:
+            e1 = np.array([0.0, 1.0])
+        u = d @ e1
+        ends = [m + float(u.min()) * e1, m + float(u.max()) * e1]
+        if np.hypot(*(ends[1] - (cy, cx))) < np.hypot(*(ends[0] - (cy, cx))):
+            ends.reverse()
+        pts.extend(ends)
+        cy, cx = ends[-1]
+    pp = np.array(pts)
+    cum = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pp, axis=0).T))]) if len(pp) > 1 else np.zeros(1)
+    tips = [(float(cum[j]), float(pp[j, 0]), float(pp[j, 1])) for j in range(len(pp))]
+    ys = np.concatenate([g[0] for g in groups])
+    xs = np.concatenate([g[1] for g in groups])
+    return ys, xs, tips, max(1.0, float(cum[-1]))
+
+
 def _ease(u):
     """ストロークの中の進み（0〜1）を時刻へ写す。入りと抜きはゆっくり、真ん中は速い（人の筆の緩急）。
     単調に増えるので、筆先が通る順は変わらない"""
@@ -649,17 +679,31 @@ class Plan:
                 done[sg[1], sg[2]] = True
             small = small & ((_edt_s(~done) > 2.5) | accent)
         if small.any():
-            if self.group_colors:
-                # Finish one connected patch and its pigment before moving.
-                for color in np.unique(small_key[small]):
-                    groups = clumps(small & (small_key == color), 0)
-                    for ys, xs in sorted(groups, key=lambda group: -weight(*group)):
+            # 同じ色の小さなかけらは、近い物どうしを 1 本の筆でつないで塗る（かけらごとに筆を置くと点を打つように見えた）。
+            # 広い塊は今までどおり往復で塗り切る
+            reach = max(12.0, 8.0 * sr)
+            for color in np.unique(small_key[small]):
+                part = small & (small_key == color)
+                pieces = clumps(part, 0)
+                big_p = [g for g in pieces if len(g[0]) > 4.0 * sr * sr]
+                tiny = [g for g in pieces if len(g[0]) <= 4.0 * sr * sr]
+                for ys, xs in sorted(big_p, key=lambda group: -weight(*group)):
+                    if self.group_colors:
                         self.pigments[len(segs)] = pigment(ys, xs)
-                        add_zig("fill", ys, xs, sr)
-            else:
-                groups = [group for color in np.unique(small_key[small])
-                          for group in clumps(small & (small_key == color), sr * 0.5)]
-                run_zig("fill", groups, lambda n_: sr)
+                    add_zig("fill", ys, xs, sr)
+                if not tiny:
+                    continue
+                lab_t = np.zeros((h, w), np.int32)
+                for k_, (ys, xs) in enumerate(tiny, 1):
+                    lab_t[ys, xs] = k_
+                for cy_, cx_ in clumps(lab_t > 0, reach / 2):
+                    ids = np.unique(lab_t[cy_, cx_])
+                    members = [tiny[k_ - 1] for k_ in ids if k_ > 0]
+                    ys, xs, tps, L = _chain(members, tuple(cur))
+                    if self.group_colors:
+                        self.pigments[len(segs)] = pigment(ys, xs)
+                    segs.append(("fill", ys, xs, np.zeros(len(ys)), L, tps, sr))
+                    cur[0], cur[1] = tps[-1][1], tps[-1][2]
         stages.append(("detail", t0, len(segs)))
 
         # 筆で描かない小さな差は、一番近いストロークの画素の仲間にする（そのストロークの筆が通ったときに一緒に入れ替える）

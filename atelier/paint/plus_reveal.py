@@ -205,7 +205,18 @@ class ColorReplay(_PathReplay):
             if cursor is not None and math.dist(cursor,point) > r*2:
                 yield from self._lift()
             light=self.pressure_radius(r,0.)
-            yield from self._paint_dab(point, point, light)
+            if points:
+                yield from self._paint_dab(point, point, light)
+            else:
+                # 1 升だけの色の所に筆を 1 回置くと、点を打つように見えた（1 枚の色の絵で 149 本のうち 62 本）。
+                # 来た向きに沿って、升の幅ほどの短い 1 本で塗る
+                way=(point[0]-cursor[0],point[1]-cursor[1]) if cursor is not None and cursor != point else (1,0)
+                k=pitch*.6/max(1e-6,math.hypot(*way))
+                a=(round(point[0]-way[0]*k),round(point[1]-way[1]*k))
+                b=(round(point[0]+way[0]*k),round(point[1]+way[1]*k))
+                yield from self._paint_dab(a, a, light)
+                yield from self._paint_dab(a, point, self.pressure_radius(r,.5))
+                yield from self._paint_dab(point, b, light)
             cursor=point
             # Traverse a physical adjacency tree. Walking back along an
             # already painted branch lifts the brush; it never paints a
