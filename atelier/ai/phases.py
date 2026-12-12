@@ -2110,8 +2110,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 読めなければ None で、前と同じ引き方）
         from atelier.ai import hair_strokes
         hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw))
-        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair) if grid else \
-            scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair)
+        # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
+        # 目が読めなければ None で、前と同じなぞり方）
+        from atelier.ai import eye_strokes
+        eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size)
+        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes) if grid else \
+            scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")

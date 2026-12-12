@@ -319,7 +319,14 @@ class ColorReplay:
             _fill_keys(self._goal, self._left, key, kinds, colors, seeds)
         sizes = np.bincount(key[key >= 0], minlength=len(kinds))
         order = sorted(range(len(kinds)), key=lambda g: (-int(sizes[g]), g))
-        return key, seeds, [g for g in order if sizes[g]]
+        order = [g for g in order if sizes[g]]
+        # 目の所は、ほかを塗り終えてから 白目 → 瞳の下塗り → 瞳の縁と上の暗い所 → 瞳孔 → 下の光 → ハイライト の順に塗る
+        # （人の目の塗り方。広い順のままだと、瞳の光が瞳の下塗りより先に塗られることがあった）。目が読めない絵は前のまま
+        if order:
+            from atelier.ai import eye_strokes
+            roles = eye_strokes.paint_roles(self._goal)
+            key, seeds, order = eye_strokes.reorder_groups(key, seeds, order, roles)
+        return key, seeds, order
 
     def _dab(self, start, end, radius, allow, origin):
         """start から end へ、半径 radius の丸い筆を 1 回運ぶ。置くのは allow（いま塗っている色の画素。origin は allow の

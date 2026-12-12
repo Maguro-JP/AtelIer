@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 
+from atelier.ai import eye_strokes
 from atelier.ai import hair_strokes
 from atelier.ai import stroke_shapes as sh
 
@@ -424,7 +425,7 @@ def _joints(paths, reach):
     return out
 
 
-def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None):
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None):
     """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
     3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
     from atelier.paint import tool_motion
@@ -465,6 +466,12 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None):
         mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
                           for (x, y), s in zip(xy, dist)]
         strokes.append(mark)
+    if eyes:
+        # 目は、なぞった道の代わりに、上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳を、まぶたの向きに沿って引く（eye_strokes）
+        tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_OUTER_MM * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_INNER_MM * px_mm),
+                 "lower": max(GPEN_TIP_PX * 2, 0.5 * max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)),
+                 "iris": max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)}
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "gpen", width_of=lambda tier: round(tiers[tier], 2))
     return strokes
 
 
@@ -475,11 +482,13 @@ def _hair_of(paths, hair):
     return hair_strokes.hair_paths(paths, hair), hair_strokes.crown(hair)
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None):
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
-    hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる"""
+    hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
+    eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
+    下まぶた（細い）・瞳の線に替える。None なら前と同じ線"""
     if tool == "gpen":
-        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair)
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes)
     is_hair, root = _hair_of(paths, hair)
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)
@@ -496,6 +505,10 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None):
         strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
                                  width if major else thin, points, "輪郭" if major else "形の補足", w, h,
                                  step=None if major else width * 0.68, low=0.86, high=0.97))
+    if eyes:
+        # 線画の目も、上まぶたは主の線より太く、下まぶたは細く引く（太さの段は私の推測）
+        tiers = {"lid": width * 1.4, "lash": width * 1.1, "lower": max(1.2, width * 0.6), "iris": max(width * 0.68, MINOR_WIDTH * 0.75)}
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: round(tiers[tier], 2))
     return strokes
 
 
