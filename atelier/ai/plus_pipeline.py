@@ -524,6 +524,9 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
     # 人物の絵では、髪の線を根元から毛先へ払い、毛先を尖らせる（hair_strokes。読めなければ None で前と同じ引き方）
     from atelier.ai import hair_strokes
     hair=hair_strokes.mask(reference) if portrait else None
+    # 人物の絵では、目を上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳の線で引く（eye_strokes。読めなければ None で前と同じ）
+    from atelier.ai import eye_strokes
+    eyes=eye_strokes.find(reference) if portrait else None
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
@@ -542,7 +545,7 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
 
                 pen_lines,major=ink_paths(old_ink,reference=reference if scene is None else None)  # 顔と手の小さな形の線も残す
                 if pen_lines:
-                    ops=scene_strokes.ink(reference,pen_lines,tool,major_count=major,hair=hair)
+                    ops=scene_strokes.ink(reference,pen_lines,tool,major_count=major,hair=hair,eyes=eyes)
                     ink=render(ops,reference.size)
                 else:
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
@@ -552,7 +555,7 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
                 ink,ops=render(marks,reference.size,paper=ink),ops+marks
             yield ink,ops,layer,tool
             continue
-        ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair)
+        ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes)
         ops=ops+[dict(op,tool=tool) for op in shadow]
         yield render(ops,reference.size),ops,layer,tool
 
