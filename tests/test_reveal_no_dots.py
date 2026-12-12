@@ -48,6 +48,31 @@ class RevealNoDotsTest(unittest.TestCase):
         self.assertGreater(n, 0)
         self.assertLessEqual(d, 6, f"細かい所の筆 {n} 本のうち {d} 本が点を打つだけの筆")
 
+    def test_plus_color_replay_does_not_tap_single_dabs(self):
+        """Plus の塗り（plus_reveal.ColorReplay）も、1 升だけの色の所に筆を 1 回置いて点を打たない"""
+        from atelier.paint.plus_reveal import ColorReplay
+        rng = np.random.default_rng(5)
+        after = Image.new("RGB", (240, 240), "white")
+        g = ImageDraw.Draw(after)
+        g.rectangle([10, 10, 230, 230], fill=(90, 110, 70))
+        for _ in range(30):   # 面の中の、色の違う小さな所（1 升ほど）
+            x, y = rng.integers(20, 210, 2)
+            g.ellipse([int(x), int(y), int(x) + 12, int(y) + 12], fill=tuple(int(v) for v in rng.integers(0, 255, 3)))
+        r = ColorReplay(Image.new("RGB", (240, 240), "white"), after)
+        strokes, cur = [], 0
+        for step in r.steps:
+            if step is None:
+                if cur:
+                    strokes.append(cur)
+                cur = 0
+            else:
+                cur += 1
+        if cur:
+            strokes.append(cur)
+        single = sum(1 for n in strokes if n == 1)
+        # 直す前は 29 本のうち 12 本（41%）、直したあとは 25 本のうち 4 本。もう塗った所に重なって 1 回で終わる筆は残る
+        self.assertLessEqual(single, max(2, len(strokes) // 5), f"筆 {len(strokes)} 本のうち {single} 本が 1 回置くだけの点")
+
 
 if __name__ == "__main__":
     unittest.main()
