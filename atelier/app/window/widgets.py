@@ -195,6 +195,7 @@ class PanelTitle(QWidget):
         self.label = QLabel(dock.windowTitle())
         row.addWidget(self.label)
         row.addStretch()
+        self.row = row
         place = QPushButton("⋯")
         place.setToolTip("置き場所（左・右・下・上・別ウィンドウ）")
         place.setFixedSize(22, 20)
@@ -211,6 +212,16 @@ class PanelTitle(QWidget):
             row.addWidget(b)
             if text == "▁":
                 self.collapse_button = b
+
+    def add_button(self, text: str, tip: str, fn) -> "QPushButton":
+        """欄ごとのボタンを見出しに足す（置き場所のボタンの左）。説明はボタンの中に書かず、ツールチップで出す"""
+        b = QPushButton(text)
+        b.setToolTip(tip)
+        b.setFixedSize(22, 20)
+        b.setFlat(True)
+        b.clicked.connect(lambda: fn())
+        self.row.insertWidget(2, b)   # 0: 見出し、1: 伸びる所。その次に置く
+        return b
 
     def place_menu(self):
         """欄の置き場所を選ぶメニュー。どの欄も左右・下・上と別ウィンドウに置ける"""

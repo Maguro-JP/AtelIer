@@ -951,6 +951,10 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         prog.visibilityChanged.connect(lambda on: on and QTimer.singleShot(0, lambda: fit_dock_height(prog, self.activity.progress_view.height())))
         for key, (d, _area) in self.panels.items():
             d.setTitleBarWidget(PanelTitle(d))
+            if d is libdock:   # ライブラリーの設定（保存先・フォルダ）は欄に並べず、見出しの歯車から設定の「保存」を開く
+                self.library_gear = d.titleBarWidget().add_button(
+                    "⚙", "ライブラリーの設定（描いた絵の保存先・見るフォルダ）を開きます。好みは設定の「好み」にあります",
+                    lambda: self.open_settings("保存"))
             # 欄の中で、自分のメニューを持たない所を右クリックしても、使えるメニューを出す（押しても何も出ない所を作らない）
             d.setContextMenuPolicy(Qt.CustomContextMenu)
             d.customContextMenuRequested.connect(lambda pos, d=d, k=key: exec_once(self.area_menu(k), d.mapToGlobal(pos)))

@@ -102,10 +102,12 @@ class SettingsAndDebugMixin:
         n = confirm.forget(self)
         self.notify("確かめの窓をまた出します" if n else "聞かないにした窓はありません", "ok")
 
-    def open_settings(self):
-        """設定ウィンドウを開き、保存されたら描く仕組みに当てる。絵の模型を替えたときだけ読み直す"""
+    def open_settings(self, tab: str = ""):
+        """設定ウィンドウを開き、保存されたら描く仕組みに当てる。絵の模型を替えたときだけ読み直す。
+        tab を渡すとそのタブを開いて出す（ライブラリーの欄の歯車は「保存」）"""
         old_dir = str(self.settings.get("output_dir"))
-        dlg = SettingsDialog(self.settings, self)
+        dlg = SettingsDialog(self.settings, self, tab if isinstance(tab, str) else "")   # メニューからは triggered の真偽が来る
+        self.settings_dialog = dlg
         if dlg.exec():
             g = self.settings.get
             from atelier.ai import memory_budget as membudget
@@ -122,6 +124,9 @@ class SettingsAndDebugMixin:
             self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(g("draw_way"))))
             self.way_pick.blockSignals(False)
             self.statusBar().showMessage("設定を保存しました")
+            panel = getattr(self, "library_panel", None)
+            if panel is not None:   # 設定で足し外ししたフォルダを、ライブラリーの「フォルダ」のタブに出す
+                panel.folder_images.rebuild()
             self.storage_changed(old_dir, str(g("output_dir")))   # 保存先を変えたら、今ある絵を移すかを聞く
 
     # ---- デバッグモード（atelier/app/debug_log.py） ----

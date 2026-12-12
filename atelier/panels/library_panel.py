@@ -1,7 +1,8 @@
-"""ライブラリーの欄。作品（描いた絵）・資料（置いた参考）・好み（読み取った結果）のタブ。
+"""ライブラリーの欄。作品（描いた絵）・資料（置いた参考）・フォルダのタブ。
 
-作品に好みの評価（好き・いまいち・嫌い・不快）と印（壊れてる）を付け、資料に言葉を付けると、好みのタブに読み取った言葉が出る。
-「好みを描く言葉に足す」を入れると、描くたびにその言葉を足し、避ける言葉を外して描く。
+作品に好みの評価（好き・いまいち・嫌い・不快）と印（壊れてる）を付け、資料に言葉を付けると、裏で好みを読み取る。
+読み取った言葉と「好みで描く」の切り替えは、欄には出さず設定の窓の「好み」に置く（欄は絵を見る所にし、裏の情報で場所を取らない）。
+保存先やフォルダの登録も設定の窓の「保存」に置き、欄の見出しの歯車から開く。
 """
 from __future__ import annotations
 
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListView,
+from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListView,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QTabWidget,
                                QVBoxLayout, QWidget)
 
@@ -88,7 +89,8 @@ class LibraryPanel(QWidget):
         lay.addWidget(check)
 
         self.works = _grid()
-        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」「嫌い」「不快」と「壊れてる」の印を付けると、好みを学びます")
+        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」「嫌い」「不快」と「壊れてる」の印を付けると、"
+                              "裏で好みを学びます。右クリックの「キャラクターとして登録…」で、名前を付けてキャラクターにできます")
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
         # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
         self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
@@ -102,28 +104,12 @@ class LibraryPanel(QWidget):
         self.docs.setToolTip("置いた資料。右クリックで言葉を付けたり、参考画像にしたりできます")
         self.docs.customContextMenuRequested.connect(lambda pos: self._menu(self.docs, pos))
         add = QPushButton("資料を足す")
-        add.setToolTip("好きな絵柄の絵やメモの画像を置きます。言葉を付けると好みに入ります")
+        add.setToolTip("好きな絵柄の絵やメモの画像を置きます。言葉を付けると、裏で好みに入ります")
         add.clicked.connect(self.add_doc)
         dl.addWidget(self.docs, 1)
         dl.addWidget(add)
         self.tabs.addTab(docs_page, "資料")
 
-        taste = QWidget()
-        tl = QVBoxLayout(taste)
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        self.summary.setAlignment(Qt.AlignTop | Qt.AlignLeft)
-        self.use = QCheckBox("好みを描く言葉に足す")
-        self.use.setToolTip("好きな絵に多い言葉を足し、いまいちな絵に多い言葉を避けて描きます")
-        self.use.setChecked(bool(int(self.w.layout_store.value("use_taste", 0))))
-        self.use.toggled.connect(lambda on: self.w.layout_store.setValue("use_taste", int(on)))
-        make = QPushButton("好みを AI プリセットにする")
-        make.setToolTip("読み取った好み（画風と言葉）を、自分の AI プリセットとして残します")
-        make.clicked.connect(self.make_preset)
-        tl.addWidget(self.summary, 1)
-        tl.addWidget(self.use)
-        tl.addWidget(make)
-        self.tabs.addTab(taste, "好み")
         from atelier.panels.library_folders import LibraryFolders
         self.folder_images = LibraryFolders(self.w)
         self.tabs.addTab(self.folder_images, "フォルダ")
@@ -238,7 +224,6 @@ class LibraryPanel(QWidget):
             self._icons.pop(gone, None)
         for hook in self.refresh_hooks:
             hook()
-        self.refresh_summary()
 
     def relabel(self, paths=None):
         """評価・★ が変わった絵の見出しだけを書き直す（一覧は作り直さず、絵も読み直さない）"""
@@ -254,7 +239,6 @@ class LibraryPanel(QWidget):
             entry = lib.get(item.data(Qt.UserRole))
             if entry:
                 item.setText(self._label(entry))
-        self.refresh_summary()
 
     def drop(self, paths):
         """消した絵を一覧から外す（ほかの絵は作り直さない）"""
@@ -265,26 +249,6 @@ class LibraryPanel(QWidget):
                     view.takeItem(i)
         for p in gone:
             self._icons.pop(p, None)
-        self.refresh_summary()
-
-    def refresh_summary(self):
-        p = self.w.library.profile()
-        if p["rated"] == 0:
-            text = "まだ好みを読み取れていません。\n作品を右クリックして「好き」「いまいち」「嫌い」「不快」を付けるか、資料に言葉を付けてください。"
-        else:
-            lines = [f"「好き」の絵 {p['liked']} 枚から読み取りました。"]
-            if p["style"]:
-                lines.append(f"よく選ぶ画風: {p['style']}")
-            if p["tags"]:
-                lines.append("好きな要素: " + ", ".join(p["tags"]))
-            if p["avoid"]:
-                lines.append("避ける要素: " + ", ".join(p["avoid"]))
-            if not p["tags"] and not p["avoid"]:
-                lines.append("同じ要素が 2 回以上出るまで、言葉は足しません。")
-            text = "\n".join(lines)
-        if p.get("broken"):
-            text += f"\n「壊れてる」の絵 {p['broken']} 枚は、好みに数えず、崩れの手本として残しています。"
-        self.summary.setText(text)
 
     # ---- 操作 ----
     def _menu(self, view: QListWidget, pos, run: bool = True):
@@ -331,6 +295,13 @@ class LibraryPanel(QWidget):
             m.addAction("学習用に集める", self.w.collect_favorites)
             m.addSeparator()
             m.addAction("この設定で描き直す", lambda: self.w.redo_from(path))
+            m.addSeparator()
+            reg = m.addAction("キャラクターとして登録…", lambda: self.register_character(path))
+            reg.setToolTip("この絵に名前を付けて、キャラクターとして登録します（絵は写さず、置き場の道だけを残します）")
+            for ch in self.characters_of(path):
+                name = ch["name"]
+                m.addAction(f"キャラクター「{name}」の名前を直す…", lambda n=name: self.rename_character(n))
+                m.addAction(f"キャラクター「{name}」の登録を外す", lambda n=name: self.unregister_character(n, path))
         else:
             m.addAction("参考画像にする", lambda: (self.w.reference.load(path), self.w.ai_panel.use_ref.setChecked(True)))
         m.addAction("今の絵に重ねる", lambda: self.w.layer_from_file(path, "ライブラリーの絵"))
@@ -391,6 +362,56 @@ class LibraryPanel(QWidget):
         """右クリックした絵と、一緒に選んでいる絵"""
         picked = [it.data(Qt.UserRole + 1) for it in view.selectedItems()]
         return picked if path in picked else [path]
+
+    # ---- キャラクターの登録（置き場は参考画像の組 atelier/ai/references.py の「キャラクター」の組） ----
+    def characters_of(self, path: str) -> list[dict]:
+        """この絵を持つキャラクター"""
+        from atelier.ai.references import RefSets
+        want = str(Path(path))
+        return [d for d in RefSets().all() if d["kind"] == "character" and want in d.get("images", [])]
+
+    def register_character(self, path: str, name: str | None = None) -> dict | None:
+        """絵を、名前を付けたキャラクターとして登録する。同じ名前があれば、その組に絵を足す"""
+        from atelier.ai.references import RefSets
+        if name is None:
+            name, ok = QInputDialog.getText(self, "キャラクターとして登録", "キャラクターの名前",
+                                            text=Path(path).stem)
+            if not ok:
+                return None
+        name = (name or "").strip()
+        if not name:
+            self.w.notify("名前が空なので登録しませんでした", "info")
+            return None
+        store = RefSets()
+        old = store.get(name)
+        if old is not None and old["kind"] != "character":
+            self.w.notify("同じ名前の模型の組があります", "error", f"「{name}」は別の名前にしてください")
+            return None
+        d = store.put(name, "character", (old or {}).get("target") or name, [path])
+        self.w.notify(f"キャラクター「{name}」を登録しました", "ok",
+                      "右クリックで名前を直す・登録を外すができます。「学習セット」の窓でも直せます")
+        return d
+
+    def rename_character(self, old: str, new: str | None = None) -> dict | None:
+        from atelier.ai.references import RefSets
+        if new is None:
+            new, ok = QInputDialog.getText(self, "キャラクターの名前を直す", "新しい名前", text=old)
+            if not ok:
+                return None
+        try:
+            d = RefSets().rename(old, new)
+        except ValueError as e:
+            self.w.notify("名前を直せませんでした", "error", str(e))
+            return None
+        self.w.notify(f"キャラクターの名前を「{d['name']}」に直しました", "ok")
+        return d
+
+    def unregister_character(self, name: str, path: str):
+        """この絵をキャラクターから外す。絵が残っていなければ、キャラクターそのものを消す（絵のファイルは消さない）"""
+        from atelier.ai.references import RefSets
+        left = RefSets().drop_image(name, path)
+        self.w.notify(f"キャラクター「{name}」の登録を外しました" if left is None else
+                      f"キャラクター「{name}」からこの絵を外しました（残り {len(left['images'])} 枚）", "ok")
 
     def rate(self, item_id: str, rating: int):
         self.w.library.rate(item_id, rating)
@@ -464,3 +485,23 @@ class LibraryPanel(QWidget):
 
 def _has_ja(text: str) -> bool:
     return any(ord(ch) > 0x3000 for ch in text)
+
+
+def taste_text(p: dict) -> str:
+    """読み取った好みを、設定の窓の「好み」に出す文にする"""
+    if p["rated"] == 0:
+        text = "まだ好みを読み取れていません。\nライブラリーの作品を右クリックして「好き」「いまいち」「嫌い」「不快」を付けるか、資料に言葉を付けてください。"
+    else:
+        lines = [f"「好き」の絵 {p['liked']} 枚から読み取りました。"]
+        if p["style"]:
+            lines.append(f"よく選ぶ画風: {p['style']}")
+        if p["tags"]:
+            lines.append("好きな要素: " + ", ".join(p["tags"]))
+        if p["avoid"]:
+            lines.append("避ける要素: " + ", ".join(p["avoid"]))
+        if not p["tags"] and not p["avoid"]:
+            lines.append("同じ要素が 2 回以上出るまで、言葉は足しません。")
+        text = "\n".join(lines)
+    if p.get("broken"):
+        text += f"\n「壊れてる」の絵 {p['broken']} 枚は、好みに数えず、崩れの手本として残しています。"
+    return text
