@@ -18,6 +18,7 @@ from __future__ import annotations
 import numpy as np
 
 from atelier.paint import tool_motion
+from atelier.paint.stroke_marks import channel_max
 from atelier.paint.stroke_marks import dilate, lum, split
 from atelier.paint.tool_fit import distance_to, fit_ops
 from atelier.paint.stroke_paths import cell_size, dot, pieces, trace
@@ -39,7 +40,7 @@ def smooth_colors(rgb: np.ndarray, passes: int = 2) -> np.ndarray:
         h, w = a.shape[:2]
         stack = np.stack([p[y:y + h, x:x + w] for y in range(3) for x in range(3)], 0)
         med = np.median(stack, axis=0).astype(np.uint8)
-        grain = np.abs(a.astype(np.int16) - med.astype(np.int16)).max(axis=2) <= GRAIN_TOL
+        grain = channel_max(np.abs(a.astype(np.int16) - med.astype(np.int16))) <= GRAIN_TOL
         a = np.where(grain[..., None], med, a)
     return a
 
@@ -86,7 +87,7 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
     # 境目で掛けてよいのは、手本が下の絵とはっきり違う所（比べる側 refine_ops.region_of と同じ線）だけ。薄い縁まで掛けると、
     # 比べたあとに「はみ出し」とみて消しゴムで消し、描いてから消す動きが戻った
     from atelier.paint.refine_ops import REGION_MIN
-    inside = (np.abs(A.astype(np.int16) - B.astype(np.int16)).max(axis=2) > REGION_MIN) & (gmap >= 0)
+    inside = (channel_max(np.abs(A.astype(np.int16) - B.astype(np.int16))) > REGION_MIN) & (gmap >= 0)
     from atelier.paint.tool_fit import solid_share
     from atelier.paint.tool_ops import BRUSH_OF
     b = brushes.get(BRUSH_OF.get(tool, "筆"))
@@ -139,7 +140,7 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
             pad = int(np.ceil(max(op.size for op in mine) / 2.0 + 3))
             x0, y0 = max(0, int(pts[:, 0].min()) - pad), max(0, int(pts[:, 1].min()) - pad)
             x1, y1 = min(w, int(pts[:, 0].max()) + pad + 2), min(h, int(pts[:, 1].max()) + pad + 2)
-            near = np.abs(A[y0:y1, x0:x1].astype(np.int16) - np.asarray(c, np.int16)).max(axis=2) <= SIMILAR
+            near = channel_max(np.abs(A[y0:y1, x0:x1].astype(np.int16) - np.asarray(c, np.int16))) <= SIMILAR
             allowed[y0:y1, x0:x1] |= (gmap[y0:y1, x0:x1] > g) & near & inside[y0:y1, x0:x1]
         mine = fit_ops(mine, _room(allowed, mine, hi), brushes)
         ops += mine
