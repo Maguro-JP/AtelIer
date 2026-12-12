@@ -44,7 +44,7 @@ EN.update({
     "スポイト": "Eyedropper", "手のひら": "Hand", "拡大（Shift か右クリックで縮小）": "Zoom (Shift or right-click to zoom out)",
     "赤ペン（AI に直す所を囲む）": "Red Pen (circle what AI should fix)", "赤ペン": "Red Pen", "道具": "Tools",
     # 共通の操作
-    "新規キャンバス": "New Canvas", "ごみ箱…": "Trash…", "赤ペンの印を全部消す": "Clear All Red Pen Marks",
+    "新規キャンバス": "New Canvas", "ごみ箱…": "Trash…", "前の保存先の絵を移す…": "Move Pictures from Previous Folder…", "赤ペンの印を全部消す": "Clear All Red Pen Marks",
     "すべてを選択": "Select All", "選択を解除": "Deselect", "全体を表示": "Fit to Window", "左に回す": "Rotate Left",
     "右に回す": "Rotate Right", "回転を戻す": "Reset Rotation", "新しいレイヤー": "New Layer", "レイヤーを消す": "Delete Layer",
     "選択範囲の中を消す": "Clear Selection", "選択範囲を塗る": "Fill Selection", "選択範囲を AI で直す": "Fix Selection with AI",

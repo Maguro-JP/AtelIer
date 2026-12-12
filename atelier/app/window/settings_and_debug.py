@@ -94,6 +94,7 @@ class SettingsAndDebugMixin:
 
     def open_settings(self):
         """設定ウィンドウを開き、保存されたら描く仕組みに当てる。絵の模型を替えたときだけ読み直す"""
+        old_dir = str(self.settings.get("output_dir"))
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             g = self.settings.get
@@ -109,6 +110,7 @@ class SettingsAndDebugMixin:
             self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(g("draw_way"))))
             self.way_pick.blockSignals(False)
             self.statusBar().showMessage("設定を保存しました")
+            self.storage_changed(old_dir, str(g("output_dir")))   # 保存先を変えたら、今ある絵を移すかを聞く
 
     # ---- デバッグモード（atelier/app/debug_log.py） ----
     def apply_debug_mode(self):

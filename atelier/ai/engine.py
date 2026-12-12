@@ -2933,11 +2933,13 @@ class Studio:
             temporary.replace(path)
             import json
             try:
-                exported = self._save_unfinished_pro_png(path, seed)
+                exported = self._save_unfinished_pro_png(path, seed, dict(
+                    meta or {}, text=text, prompt=prompt, style=style, model=getattr(self.painter, "model", ""),
+                    stages=str(keep), phases=got["phases"]))
             except OSError as e:
                 report = {"error": str(e)}
-            else:
-                report = {"name": exported.name}
+            else:   # 保存先からの道（日付のフォルダー/名前）。窓が会話に出し、ライブラリーに足す
+                report = {"name": Path(exported).relative_to(self.out).as_posix()}
             # This is tied to the emitted preview, not mutable Studio state
             # that another image in the batch will replace.
             marker = keep / "review-preview.export"
@@ -2954,25 +2956,18 @@ class Studio:
         self._inspect(path, say)
         return prompt, path
 
-    def _save_unfinished_pro_png(self, snapshot, seed):
-        """Write a separate visible draft while keeping the resumable preview private."""
-        import os
-        from pathlib import Path
-        from shutil import copyfileobj
-        from tempfile import mkstemp
-        from time import strftime
-
-        folder = self.out / "未完成"
-        folder.mkdir(parents=True, exist_ok=True)
-        fd, name = mkstemp(prefix=f"{strftime('%Y%m%d-%H%M%S')}-{seed}-未完成-", suffix=".png", dir=folder)
-        path = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as output, snapshot.open("rb") as source:
-                copyfileobj(source, output)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
-        return path
+    def _save_unfinished_pro_png(self, snapshot, seed, meta=None):
+        """未完成の絵を、完成の絵と同じ保存先（日付のフォルダー）に未完成の印を付けて 1 枚だけ書く。
+        前は保存先の下に未完成だけのフォルダーを作って分けたため、置き場が散らばり、一覧も 2 つに割れた"""
+        import time
+        from PIL import Image
+        from atelier.files import storage
+        with Image.open(snapshot) as im:
+            im.load()
+            image = im.copy()
+        meta = dict(meta or {}, way="phases", seed=seed, passed=False, interim=False)
+        return storage.save_png(image, storage.day_folder(self.out), f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}",
+                                meta, unfinished=True)
 
     def _draw_two(self, text, seed, two, style, size, say, meta):
         """構図（文で頼める模型）と仕上げ（SDXL のアニメの模型）を分けて描く（atelier/ai/two_stage.py）"""
@@ -3103,38 +3098,12 @@ class Studio:
 
     def _save(self, image, seed: int, meta: dict, where: Path | None = None, tag: str = "") -> Path:
         """絵を残し、頼み・描く言葉・種・作風・模型を PNG の文字の欄に埋める。履歴から同じ設定で描き直すため。
-        保存先には絵だけを置く（隣に .json を書くと、利用者には中身の分からないファイルが絵の数だけ並んだ）"""
-        import json
+        保存先には絵だけを 1 枚置く（書き方は atelier/files/storage.py の 1 か所。崩れの残った絵は未完成の印が付く）"""
         import time
-        from PIL import PngImagePlugin
-        from atelier.ai.finishers import KEY
-        day = Path(where) if where is not None else self.out / time.strftime("%Y-%m-%d")   # 日付ごとのフォルダに分ける。前に保存した絵は動かさない
-        day.mkdir(parents=True, exist_ok=True)
+        from atelier.files import storage
+        day = Path(where) if where is not None else storage.day_folder(self.out)   # 日付ごとのフォルダに分ける。前に保存した絵は動かさない
         # 種を固定して描き直しても前の絵を消さない。tag は同じ種の別の絵（案を仕上げた絵）を、元の絵と同じ秒でも別の名前にする
-        path = day / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}.png"
-        info = PngImagePlugin.PngInfo()
-        info.add_itxt(KEY, json.dumps(meta, ensure_ascii=False, default=str))
-        # New drawings must be independent even with the same seed and clock
-        # tick, including across parallel windows/processes. Encode before
-        # claiming the path, and never open an earlier drawing for writing.
-        from io import BytesIO
-        encoded = BytesIO()
-        image.save(encoded, format="PNG", pnginfo=info)
-        with encoded.getbuffer() as png:
-            for n in range(1, 10001):
-                target = path if n == 1 else path.with_name(f"{path.stem}-{n}.png")
-                try:
-                    destination = target.open("xb")
-                except FileExistsError:
-                    continue
-                try:
-                    with destination:
-                        destination.write(png)
-                except BaseException:
-                    target.unlink(missing_ok=True)
-                    raise
-                return target
-        raise FileExistsError(f"絵を保存する新しい名前が見つかりません: {path}")
+        return storage.save_png(image, day, f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}", meta)
 
     def _fix_once(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale):
         """1 回直して、縁に出た継ぎ目だけを元に戻し、残る所を細く描き直す"""

@@ -461,7 +461,7 @@ class CanvasMenuMixin:
         self.in_background(work, done, "透過")
 
     def remove_background(self):
-        """四隅から続く背景の色を透明にした絵を、一番上の新しいレイヤーに置いて選ぶ（元に戻すで戻せる）。囲みがあれば囲みの中だけ消す"""
+        """四隅から続く背景の色を透明にした絵を、一番上の新しいレイヤーに置く（選択は動かさない。元に戻すで戻せる）。囲みがあれば囲みの中だけ消す"""
         from atelier.ai import post_effects as postfx
         from PIL import ImageChops
         src = qimage_to_pil(self.canvas.flatten()).convert("RGBA")

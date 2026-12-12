@@ -71,11 +71,13 @@ class Base(unittest.TestCase):
 
 class ChibiButtonTest(Base):
     def test_button_starts_chibi_and_puts_result_on_top_layer(self):
-        """AI の欄の「ちびキャラに」を押すと、今の絵を模型が描き直し、結果を一番上の新しいレイヤーに置いて選ぶ。元の絵は残す"""
+        """AI の欄の「ちびキャラに」を押すと、今の絵を模型が描き直し、結果を一番上の新しいレイヤーに置く。元の絵は残す。
+        利用者の選んだレイヤーは動かさない"""
         from atelier.ai import post_effects as postfx
         w = self.w
         w.edit_image(str(self.src))
         n = len(w.canvas.layers)
+        picked = w.canvas.current
         below = [self.layer_bytes(i) for i in range(n)]
         w.ai_panel.chibi_button.click()
         self.assertIsNotNone(w.thread, "押しても加工が始まっていません")
@@ -85,7 +87,7 @@ class ChibiButtonTest(Base):
         self.assertEqual(len(w.canvas.layers), n + 1)
         top = len(w.canvas.layers) - 1
         self.assertEqual(w.canvas.layers[top].name, "ちびキャラ")
-        self.assertEqual(w.canvas.current, top)                              # 結果に気づけるよう、一番上に置いて選ぶ
+        self.assertEqual(w.canvas.current, picked)                           # 結果は一番上に置き、選択は動かさない
         self.assertTrue(w.canvas.layers[top].visible)
         self.assertEqual([self.layer_bytes(i) for i in range(n)], below)     # 元の絵は下にそのまま残る
         self.assertTrue(w.button.isEnabled())                                # 終わったら次を頼める
@@ -101,12 +103,13 @@ class ChibiButtonTest(Base):
         self.assertNotIn("redraw", [c[0] for c in self.painter.calls])       # 新しく描いた（描き直しではない）
         self.assertEqual(len(w.images), 1)
         n = len(w.canvas.layers)
+        picked = w.canvas.current
         w.ai_panel.chibi_button.click()
         self.wait()
         self.assertEqual([c[0] for c in self.painter.calls[drawn:]], ["redraw"])
         self.assertEqual(len(w.canvas.layers), n + 1)
-        self.assertEqual(w.canvas.layers[w.canvas.current].name, "ちびキャラ")
-        self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1)
+        self.assertEqual(w.canvas.layers[-1].name, "ちびキャラ")
+        self.assertEqual(w.canvas.current, picked)   # 選択は動かさない
 
 
 class MixinNamesTest(unittest.TestCase):

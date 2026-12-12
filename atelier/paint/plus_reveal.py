@@ -4,6 +4,68 @@ import math
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 
+def _spine_path(yy, xx, start, radius):
+    """かけら（画素の y, x）を塗る筆の通り道。長い向き（主軸）に沿って、start に近い端から反対の端まで 1 本で通る。
+    筆の太さより幅のあるかけらは、主軸に沿った帯を縁から内へ（外側の帯から順に）通る。返すのは通り道の点の表の表"""
+    import numpy as np
+    pts=np.stack([xx,yy],1).astype(float)
+    m=pts.mean(0)
+    d=pts-m
+    e1=np.linalg.eigh(d.T@d/len(pts))[1][:,1] if len(pts) > 2 else np.array([1.0,0.0])
+    e2=np.array([-e1[1],e1[0]])
+    u,v=d@e1,d@e2
+    lanes=max(1,int(np.ceil((v.max()-v.min()+1)/(2*radius))))
+    centers=np.linspace(v.min(),v.max(),lanes) if lanes > 1 else [float(v.mean())]
+    order=sorted(range(len(centers)),key=lambda i:-abs(centers[i]-float(v.mean())))   # 縁の帯から内へ
+    paths=[]
+    at=start
+    for i in order:
+        sel=np.abs(v-centers[i]) <= radius + 1 if lanes > 1 else np.ones(len(v),bool)
+        if not sel.any():
+            continue
+        a,b=float(u[sel].min()),float(u[sel].max())
+        ends=[tuple(int(round(c)) for c in m+a*e1+centers[i]*e2),tuple(int(round(c)) for c in m+b*e1+centers[i]*e2)]
+        if at is not None and math.dist(at,ends[1]) < math.dist(at,ends[0]):
+            ends.reverse()
+        n=max(1,int(math.dist(*ends)/max(2,radius)))
+        path=[tuple(int(round(p+(q-p)*k/n)) for p,q in zip(*ends)) for k in range(n+1)]
+        paths.append(path)
+        at=path[-1]
+    return paths
+
+
+def _rings(points):
+    """格子の点の集まり（(y, x) の集合）を、縁から内への輪に分ける（輪の中の順は _walk_near で決める）"""
+    import numpy as np
+    from scipy import ndimage as ndi
+    pts=np.array(sorted(points))
+    if len(pts) == 0:
+        return []
+    y0,x0=pts.min(0)
+    grid=np.zeros(tuple(pts.max(0)-pts.min(0)+3),bool)
+    grid[pts[:,0]-y0+1,pts[:,1]-x0+1]=True
+    depth=ndi.distance_transform_cdt(grid,metric="chessboard")[pts[:,0]-y0+1,pts[:,1]-x0+1]
+    cy,cx=pts.mean(0)
+    out=[]
+    for d in sorted(set(depth.tolist())):
+        ring=pts[depth == d]
+        ang=np.arctan2(ring[:,0]-cy,ring[:,1]-cx)
+        out.append([tuple(map(int,p)) for p in ring[np.argsort(ang,kind="stable")]])
+    return out
+
+
+def _walk_near(cells, start):
+    """升の表を、start（無ければ最初の升）から一番近い升へ順にたどる並びにする"""
+    left=list(cells)
+    out=[]
+    at=start
+    while left:
+        j=0 if at is None else min(range(len(left)),key=lambda k:(left[k][0]-at[0])**2+(left[k][1]-at[1])**2)
+        at=left.pop(j)
+        out.append(at)
+    return out
+
+
 class _PathReplay:
     def __init__(self, before, after):
         from atelier.app.window.image_convert import qimage_from_pil
@@ -89,25 +151,45 @@ class _PathReplay:
                 last=point
             if pending is not None:
                 yield pending
-        # Wide dabs/edges can leave isolated remnants. Visit the remnants as
-        # components, never sweep through unrelated parts of the picture.
+        # 太い筆の縁に残ったかけらは、今の筆の位置から近い順に 1 つずつ、かけらの長い向きに沿った 1 本で塗る。
+        # 前はかけらの画素を行ごとに左から右へ 1 画素ずつ置き、プリンターの印字のように見えた
         residual=np.asarray(self.remaining)>0
         lab,_=ndi.label(residual,np.ones((3,3),bool))
+        comps=[]
         for k,box in enumerate(ndi.find_objects(lab),1):
             if box is None:
                 continue
             sy,sx=box
             yy,xx=np.nonzero(lab[box]==k)
-            for y,x in zip(yy+sy.start,xx+sx.start):
-                point=(int(x),int(y))
-                if not self.remaining.getpixel(point):
-                    continue
-                if cursor is not None and math.dist(cursor, point) > radius * 2:
+            comps.append((yy+sy.start,xx+sx.start))
+        here=cursor
+        # 細い筆の 4 分の 1 にも満たない数画素の残りは、筆を運んで 1 回だけ置くと点を打つように見えた。
+        # 筆先を見せずに先に埋め、次のコマの絵に含める（最後のコマが受け入れた絵と同じになるのは変わらない）
+        crumb=math.pi*radius*radius/4
+        quiet=None
+        for yy,xx in [c for c in comps if len(c[0]) < crumb]:
+            for y,x in zip(yy.tolist(),xx.tolist()):
+                if self._dab((x,y),(x,y),1):
+                    quiet=(x,y)
+        comps=[c for c in comps if len(c[0]) >= crumb]
+        if quiet is not None and not comps:
+            # 埋めた所を見せるコマを 1 つ足す。筆先は最後に塗った所に置いたまま（跳んで点を打たない）
+            if here is None:
+                yield None
+                here=quiet
+            yield *here,radius
+        while comps:
+            j=0 if here is None else min(range(len(comps)),key=lambda i:math.dist(here,(comps[i][1].mean(),comps[i][0].mean())))
+            yy,xx=comps.pop(j)
+            for path in _spine_path(yy,xx,here,radius):
+                if here is not None and math.dist(here,path[0]) > radius * 2:
                     yield None
-                    cursor = None
-                if self._dab(point,point,radius):
-                    yield *point,radius
-                    cursor = point
+                prev=path[0]
+                for point in path:
+                    if self._dab(prev,point,radius):
+                        yield *point,radius
+                    prev=here=point
+
 
     def frame(self):
         from atelier.app.window.image_convert import qimage_from_pil
@@ -133,16 +215,30 @@ class ColorReplay(_PathReplay):
             self._last_color_tip = None
             yield None
 
-    def _paint_dab(self, start, end, radius):
+    def _paint_dab(self, start, end, radius, *, leave_crumbs=False):
         # A skipped dab changes neither the canvas nor the onscreen tip.
         # Travel is measured from the tip the viewer actually saw, not
         # from the end of an invisible, already-painted branch.
         tip = self._last_color_tip
+        fresh = tip is None or math.dist(tip, end) > 2 * self.radius
+        if fresh and leave_crumbs and self._crumb(end, radius):
+            # 塗った所を通り抜けた先の、筆の幅より小さな塗り残しに太い筆を 1 回だけ置くと、点を打つように見えた。
+            # 小さな残りは、あとの細い筆が形に沿って続けて塗る
+            return
         if tip is not None and math.dist(tip, end) > 2 * self.radius:
             yield from self._lift()
         if self._dab(start, end, radius):
             self._last_color_tip = end
             yield *end, radius
+
+    def _crumb(self, at, radius):
+        """True when only a sliver smaller than a fifth of the brush is left under it."""
+        x,y=at
+        box=(max(0,x-radius),max(0,y-radius),min(self.after.width,x+radius+1),min(self.after.height,y+radius+1))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return True
+        left=sum(1 for v in self.remaining.crop(box).getdata() if v)
+        return left < math.pi*radius*radius/5
 
     @staticmethod
     def pressure_radius(radius, phase):
@@ -199,54 +295,43 @@ class ColorReplay(_PathReplay):
         # there is a visible drawing to work around.
         cursor = None
         for _sat,_n,center,points in sorted(regions,key=lambda a:(-(a[0]*a[1]**.45),-a[1],a[2])):
-            points.remove(center)
-            cy,cx=center
-            point=xs[cx],ys[cy]
-            if cursor is not None and math.dist(cursor,point) > r*2:
-                yield from self._lift()
-            light=self.pressure_radius(r,0.)
-            if points:
-                yield from self._paint_dab(point, point, light)
-            else:
-                # 1 升だけの色の所に筆を 1 回置くと、点を打つように見えた（1 枚の色の絵で 149 本のうち 62 本）。
-                # 来た向きに沿って、升の幅ほどの短い 1 本で塗る
-                way=(point[0]-cursor[0],point[1]-cursor[1]) if cursor is not None and cursor != point else (1,0)
+            # 色の所は、人が塗るように縁から内へ、輪郭に沿って一周ずつ塗る。前は格子を決まった向きの順で深さ優先にたどり、
+            # 帯を行き来するプリンターの動きに見えた
+            # 外の輪から内の輪へ、輪の中は隣の升へたどる 1 本の道にする（角度の順や決まった向きの順にしない）
+            ring=[]
+            at=None if cursor is None else (cursor[1],cursor[0])
+            for cells in _rings(points):
+                ring.extend(_walk_near(cells, at))
+                at=ring[-1]
+            ring=[(xs[x],ys[y]) for y,x in ring]
+            if len(ring) == 1:
+                # 1 升だけの所に筆を 1 回置くと点を打つように見えた。来た向きに沿った升の幅ほどの短い 1 本にする
+                p0=ring[0]
+                way=(p0[0]-cursor[0],p0[1]-cursor[1]) if cursor is not None and cursor != p0 else (1,0)
                 k=pitch*.6/max(1e-6,math.hypot(*way))
-                a=(round(point[0]-way[0]*k),round(point[1]-way[1]*k))
-                b=(round(point[0]+way[0]*k),round(point[1]+way[1]*k))
-                yield from self._paint_dab(a, a, light)
-                yield from self._paint_dab(a, point, self.pressure_radius(r,.5))
-                yield from self._paint_dab(point, b, light)
-            cursor=point
-            # Traverse a physical adjacency tree. Walking back along an
-            # already painted branch lifts the brush; it never paints a
-            # line across a white or unrelated gap to reach another patch.
-            stack=[center]
-            while stack:
-                y,x=stack[-1]
-                other=next(((y+dy,x+dx) for dy,dx in ((0,1),(1,0),(0,-1),(-1,0),
-                           (1,1),(-1,1),(1,-1),(-1,-1)) if (y+dy,x+dx) in points),None)
-                if other is None:
-                    stack.pop()
-                    continue
-                points.remove(other)
-                yy,xx=other
-                a,b=(xs[x],ys[y]),(xs[xx],ys[yy])
-                if math.dist(cursor,a) > r*.5:
+                ring=[(round(p0[0]-way[0]*k),round(p0[1]-way[1]*k)),p0,(round(p0[0]+way[0]*k),round(p0[1]+way[1]*k))]
+            stride=max(3,r*(.65 if brisk else .50))
+            # 筆を上げずに続けて運ぶ所を 1 本の筆とし、1 本ごとに入りと抜きを細く、途中は太くする
+            # （領域全体で 1 回だけ筆圧を変えると、始めの何コマも同じ太さが続いた）
+            runs=[[ring[0]]]
+            for point in ring[1:]:
+                if math.dist(runs[-1][-1],point) > r*2:
+                    runs.append([])
+                runs[-1].append(point)
+            for run in runs:
+                if cursor is not None and math.dist(cursor,run[0]) > r*2:
                     yield from self._lift()
-                # Advance along one adjacent capsule per frame. The ordinary
-                # passes need not take three tiny hops per grid edge, but
-                # inspected local repairs retain their deliberate short steps.
-                stride = max(3, r * (.65 if brisk else .50))
-                hops = max(1 if brisk else 3, math.ceil(math.dist(a,b) / stride))
-                last=a
-                for n in range(1,hops+1):
-                    tip=tuple(round(p+(q-p)*n/hops) for p,q in zip(a,b))
-                    pressure=self.pressure_radius(r,n/(hops+1))
-                    yield from self._paint_dab(last, tip, pressure)
-                    last=tip
-                cursor=b
-                stack.append(other)
+                last=run[0]
+                # 短い筆は細かく運ぶ。粗く運ぶと、塗り残しに掛かるのが 1 回だけになり、点を打つように見えた
+                step=stride if len(run) > 3 else max(2,r*.2)
+                for n,point in enumerate(run):
+                    ease=min(.5,min(n+1,len(run)-n)/6)
+                    hops=max(1,math.ceil(math.dist(last,point)/step))
+                    for q in range(1,hops+1):
+                        tip=tuple(round(p_+(q_-p_)*q/hops) for p_,q_ in zip(last,point))
+                        yield from self._paint_dab(last,tip,self.pressure_radius(r,ease),leave_crumbs=True)
+                        last=tip
+                    cursor=point
         # Small seams left by a light touch use a smaller pen before the
         # final frame. The broad brush never jumps across them.
         if self.remaining.getbbox():

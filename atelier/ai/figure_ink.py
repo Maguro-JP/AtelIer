@@ -11,14 +11,7 @@ def _chains(mask):
     import numpy as np
 
     cells = set(zip(*np.nonzero(mask)))
-    neighbors = {}
-    for y, x in cells:
-        adjacent = []
-        for dy, dx in ((-1, 0), (0, -1), (0, 1), (1, 0), (-1, -1), (-1, 1), (1, -1), (1, 1)):
-            node = (y + dy, x + dx)
-            if node in cells and not (dy and dx and ((y + dy, x) in cells or (y, x + dx) in cells)):
-                adjacent.append(node)
-        neighbors[y, x] = adjacent
+    neighbors = _neighbors_of(cells)
     unseen = {tuple(sorted((a, b))) for a, adjacent in neighbors.items() for b in adjacent}
 
     def walk(a, b):
@@ -52,6 +45,146 @@ def _chains(mask):
         yield walk(*min(unseen))
 
 
+# 線画の線の掃除（2026-12-12、利用者の指摘「糸くず、ナメクジ」）。縁を細線化しただけの線は、縁の毛羽が枝になり、
+# 陰の縁が 1〜2% の長さのかけらになり、色の縁が濃い線の両脇に並んで縁を 2 本で取った。人がペンで引く線にするため、
+# 枝を払い、点の並びをならし、切れ目をつなぎ、並んだ 2 本目と短いかけらを捨てる。長さはどれも作業の絵の短い辺の倍（私の推測）
+SPUR = 0.03          # 分かれ目から出るこれより短い枝（縁の毛羽）は払う
+SMOOTH = 0.01        # 点の並びをならす幅（画素のぎざぎざを消し、形の曲がりは残す）
+JOIN_GAP = 0.02      # 端と端がこれより近く、向きが続く線は 1 本につなぐ
+DOUBLE_GAP = 0.012   # 長い線のこの内側を並んで走る短い線は、同じ縁の 2 本目として捨てる
+SHORTEST = 0.025     # これより短いかけらは線にしない
+SHORTEST_RETRY = 0.035
+FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
+
+
+def _neighbors_of(cells):
+    out = {}
+    for y, x in cells:
+        adjacent = []
+        for dy, dx in ((-1, 0), (0, -1), (0, 1), (1, 0), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            node = (y + dy, x + dx)
+            if node in cells and not (dy and dx and ((y + dy, x) in cells or (y, x + dx) in cells)):
+                adjacent.append(node)
+        out[y, x] = adjacent
+    return out
+
+
+def _prune_spurs(mask, longest):
+    """分かれ目から端まで longest より短い枝を払う（縁の毛羽）。払うと分かれ目が消えて新しい枝が見えるので 3 回まで繰り返す"""
+    import numpy as np
+
+    mask = mask.copy()
+    for _ in range(3):
+        cells = set(zip(*np.nonzero(mask)))
+        nb = _neighbors_of(cells)
+        cut = False
+        for path in list(_chains(mask)):
+            if len(path) < 2:
+                continue
+            if len(nb.get(path[0], ())) != 1:
+                path = path[::-1]
+            if len(nb.get(path[0], ())) != 1:
+                continue   # 端の無い線（輪、分かれ目どうしの線）は枝ではない
+            # 端から最初の分かれ目までが枝。線が分かれ目を通り抜けていても、払うのは端の側だけ（通り抜けた先は切らない）
+            fork = next((k for k in range(1, len(path)) if len(nb.get(path[k], ())) >= 3), None)
+            if fork is None:
+                continue
+            if sum(math.dist(a, b) for a, b in zip(path[:fork + 1], path[1:fork + 1])) >= longest:
+                continue
+            for y, x in path[:fork]:
+                mask[y, x] = False
+            cut = True
+        if not cut:
+            break
+    return mask
+
+
+def _smooth(pixels, width):
+    """画素の並び（y, x）を、幅 width の移動平均でならした点の並び（浮動小数）。端は動かさない（つなぎ目がずれない）"""
+    import numpy as np
+
+    p = np.asarray(pixels, dtype=float)
+    k = int(round(width))
+    if len(p) < 5 or k < 1:
+        return [tuple(q) for q in p]
+    closed = len(p) > 3 and math.dist(p[0], p[-1]) <= 1.5
+    if closed:
+        pad = np.concatenate([p[-k:], p, p[:k]])
+    else:
+        pad = np.concatenate([np.repeat(p[:1], k, 0), p, np.repeat(p[-1:], k, 0)])
+    kernel = np.ones(2 * k + 1) / (2 * k + 1)
+    out = np.stack([np.convolve(pad[:, c], kernel, mode="valid") for c in range(2)], 1)
+    if not closed:
+        out[0], out[-1] = p[0], p[-1]
+    return [tuple(q) for q in out]
+
+
+def _tangent(path, at_end, reach=6):
+    a = path[-1] if at_end else path[0]
+    b = path[max(0, len(path) - 1 - reach)] if at_end else path[min(len(path) - 1, reach)]
+    d = math.dist(a, b) or 1.0
+    return ((a[0] - b[0]) / d, (a[1] - b[1]) / d)   # 端から外へ向く
+
+
+def _join(chains, gap):
+    """端と端が gap より近く、向きがまっすぐ続く線を 1 本につなぐ（途切れた輪郭を 1 本の線にする）"""
+    chains = [list(c) for c in chains if len(c) >= 2]
+    merged = True
+    while merged:
+        merged = False
+        best = None
+        for i, a in enumerate(chains):
+            for j, b in enumerate(chains):
+                if i >= j:
+                    continue
+                for ea in (True, False):
+                    for eb in (True, False):
+                        pa, pb = (a[-1] if ea else a[0]), (b[-1] if eb else b[0])
+                        d = math.dist(pa, pb)
+                        if d > gap:
+                            continue
+                        ta, tb = _tangent(a, ea), _tangent(b, eb)
+                        if d > 0.5:
+                            v = ((pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d)
+                            if ta[0] * v[0] + ta[1] * v[1] < 0.7 or -(tb[0] * v[0] + tb[1] * v[1]) < 0.7:
+                                continue
+                        elif ta[0] * tb[0] + ta[1] * tb[1] > -0.7:
+                            continue
+                        if best is None or d < best[0]:
+                            best = (d, i, j, ea, eb)
+        if best is not None:
+            _, i, j, ea, eb = best
+            a, b = chains[i], chains[j]
+            a = a if ea else a[::-1]
+            b = b if not eb else b[::-1]
+            chains[i] = a + b
+            del chains[j]
+            merged = True
+    return chains
+
+
+def _drop_doubles(chains, gap):
+    """長い線のすぐ脇（gap の内側）を並んで走る短い線は、同じ縁の 2 本目なので捨てる（縁を 2 本取らない）"""
+    import numpy as np
+
+    def length(c):
+        return sum(math.dist(a, b) for a, b in zip(c, c[1:]))
+
+    order = sorted(chains, key=length, reverse=True)
+    kept, pts = [], np.zeros((0, 2))
+    for c in order:
+        arr = np.asarray(c, dtype=float)
+        if len(pts):
+            step = max(1, len(arr) // 40)
+            probe = arr[::step]
+            d = np.sqrt(((probe[:, None, :] - pts[None, :, :]) ** 2).sum(-1)).min(1)
+            if (d <= gap).mean() >= 0.6:
+                continue
+        kept.append(c)
+        pts = np.concatenate([pts, arr[:: max(1, len(arr) // 200)]])
+    return kept
+
+
 def paths(reference, draft, *, ink_only=False, trim_short=False):
     """Measure the visible ink detail, keeping sketch-supported shapes first."""
     import numpy as np
@@ -81,17 +214,26 @@ def paths(reference, draft, *, ink_only=False, trim_short=False):
     dark = (fine < 128) | ((fine < 170) & near)
     separate = distance_transform_edt(~dark) > 1.3
     skeleton = skeletonize((fine < 150) if ink_only else (dark | (color_edges & near & separate)))
+    u = min(sw, sh_)
+    from scipy.ndimage import binary_dilation
+    inked = binary_dilation(fine < 150, iterations=1)
+    skeleton = _prune_spurs(skeleton, SPUR * u)
+    chains = _join([_smooth(pixels, SMOOTH * u) for pixels in _chains(skeleton)], JOIN_GAP * u)
+    chains = [_smooth(c, SMOOTH * u) for c in _drop_doubles(chains, DOUBLE_GAP * u)]   # つなぎ目の折れもならす
     lengths = []
     scale_x, scale_y = (w - 1) / (sw - 1), (h - 1) / (sh_ - 1)
-    for pixels in _chains(skeleton):
+    for pixels in chains:
         length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
-        if length < max(5.5 if trim_short else 3.5, (0.018 if trim_short else 0.01) * min(sw, sh_)):
+        if length < (SHORTEST_RETRY if trim_short else SHORTEST) * u:
             continue
-        y, x = zip(*pixels)
+        y = [min(sh_ - 1, max(0, round(py))) for py, _ in pixels]
+        x = [min(sw - 1, max(0, round(px))) for _, px in pixels]
         direction = sh.rdp([(float(px * scale_x), float(py * scale_y)) for py, px in pixels], 0.9 / scale)
         if len(set(direction)) < 2:
             continue
-        strong = length >= 0.075 * min(sw, sh_)
+        strong = length >= 0.075 * u
+        if not strong and float(inked[y, x].mean()) < FAINT_SHARE:
+            continue   # 濃い線の上に乗らない短い色の縁（肌の陰の境）は、ペンの線にしない
         anchored = float(near[y, x].mean()) >= 0.45
         lengths.append((strong and anchored, length, direction))
     lengths.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))

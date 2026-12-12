@@ -77,12 +77,13 @@ class StyleMarkLayerTest(unittest.TestCase):
         self.mark((10, 10, 40, 40))
         self.mark((50, 70, 90, 120))   # ほかの印には掛けない
         n = len(c.layers)
+        picked = c.current
         with mock.patch.object(finishers, "run_chain", fake_chain), \
                 mock.patch.object(type(self.w), "_finisher_ready", lambda *_: (True, "")):
             self.w.style_mark("style_anime", 1)
             self.wait()
         self.assertEqual(len(c.layers), n + 1)
-        self.assertEqual(c.current, len(c.layers) - 1)
+        self.assertEqual(c.current, picked)   # 結果は一番上に置き、利用者の選んだレイヤーは動かさない
         self.assertEqual(c.layers[-1].name, "画風: アニメの塗り")
         alpha = qimage_to_pil_rgba(c.layers[-1].image).getchannel("A")
         inside = finishers.binary(qimage_to_pil(c.redpen.masks()[0]).convert("L"), alpha.size)

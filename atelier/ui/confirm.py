@@ -18,11 +18,12 @@ KINDS = {
     "intent": "元の頼みと食い違う頼み",
     "forget": "一覧・辞書・プリセットから消す",
     "two_parts": "構図と仕上げを分ける部品を取る",
+    "move_storage": "前の保存先の絵を移す",
 }
 
 # 取り返しのつかない操作。この窓だけは「次から聞かない」を初めは外しておく（毎回確かめる）。
 # ほかの窓は初めの 1 回だけ聞き、答えを覚えて次から聞かない。何度も選ばせると作業が止まって不快だったため
-IRREVERSIBLE = {"overwrite", "delete_images", "forget"}
+IRREVERSIBLE = {"overwrite", "delete_images", "forget", "move_storage"}
 
 # 時間のかかる処理の目安。これより大きいときだけ聞く
 BIG_UPSCALE_PX = 4096 * 4096   # 拡大したあとの画素の数

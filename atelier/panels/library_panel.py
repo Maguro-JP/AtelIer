@@ -80,7 +80,7 @@ class LibraryPanel(QWidget):
         lay.addWidget(check)
 
         self.works = _grid()
-        self.works.setToolTip("描いた絵。右クリックで「好き」「いまいち」を付けると、好みを学びます")
+        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」を付けると、好みを学びます")
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
         # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
         self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
@@ -116,23 +116,6 @@ class LibraryPanel(QWidget):
         tl.addWidget(self.use)
         tl.addWidget(make)
         self.tabs.addTab(taste, "好み")
-        recovery_page = QWidget()
-        recovery = QVBoxLayout(recovery_page)
-        recovery.setContentsMargins(0, 4, 0, 0)
-        self.unfinished_view = QListWidget()
-        self.unfinished_view.setSelectionMode(QListWidget.SingleSelection)
-        self.unfinished_view.setContextMenuPolicy(Qt.NoContextMenu)
-        self.unfinished_view.setToolTip("Plusで崩れを確認したPNG。完成作品・好み・学習には入りません")
-        self.unfinished_view.itemDoubleClicked.connect(self._open_unfinished)
-        self.open_unfinished = QPushButton("選んだ未完成PNGを開く")
-        self.open_unfinished.clicked.connect(lambda: self._open_unfinished(self.unfinished_view.currentItem()))
-        self.unfinished_status = QLabel()
-        self.unfinished_status.setWordWrap(True)
-        recovery.addWidget(self.unfinished_status)
-        recovery.addWidget(self.unfinished_view, 1)
-        recovery.addWidget(self.open_unfinished)
-        self.tabs.addTab(recovery_page, "未完成")
-        self._unfinished_page = recovery_page
         from atelier.panels.library_folders import LibraryFolders
         self.folder_images = LibraryFolders(self.w)
         self.tabs.addTab(self.folder_images, "フォルダ")
@@ -194,66 +177,55 @@ class LibraryPanel(QWidget):
         if not exists(it):
             return "ファイルが無い"
         star = "★" if it["kind"] == "work" and it["path"] in self._favs else ""
-        if it["kind"] == "unfinished":
-            return Path(it["path"]).name
+        if it["kind"] == "work" and it.get("unfinished"):
+            return "未完成" + (" " + MARK[it["rating"]] if MARK.get(it["rating"]) else "")
         return star + MARK.get(it["rating"], "") if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
 
     def _item(self, it: dict) -> QListWidgetItem:
         item = QListWidgetItem(self._label(it))
         gone = not exists(it)
-        icon = None if it["kind"] == "unfinished" else self._missing_icon() if gone else self._icon(it["path"])
+        icon = self._missing_icon() if gone else self._icon(it["path"])
         if icon is not None:
             item.setIcon(icon)
         item.setData(Qt.UserRole, it["id"])
         item.setData(Qt.UserRole + 1, it["path"])
         tip = [f"ファイルが見つかりません（{it['path']}）" if gone else
-               it["path"] if it["kind"] == "unfinished" else "", it["added"], it.get("text") or it.get("note", "")]
+               "未完成の絵（完成の絵と同じ保存先にあります。好みと学習には入りません）" if it.get("unfinished") else "",
+               it["added"], it.get("text") or it.get("note", "")]
         if it.get("tags"):
             tip.append("言葉: " + ", ".join(it["tags"]))
         item.setToolTip("\n".join(t for t in tip if t))
         return item
 
     def add(self, item: dict):
-        """足した 1 枚だけを先頭に並べる（全部を読み直さない）"""
-        if item["kind"] == "unfinished":
-            view = self.unfinished_view
-            if not any(view.item(i).data(Qt.UserRole) == item["id"] for i in range(view.count())):
-                view.insertItem(0, self._item(item))
+        """足した 1 枚だけを先頭に並べる（全部を読み直さない）。同じ絵が並んでいれば並べ直さない"""
+        view = self.works if item["kind"] == "work" else self.docs
+        if any(view.item(i).data(Qt.UserRole) == item["id"] for i in range(view.count())):
             return
-        (self.works if item["kind"] == "work" else self.docs).insertItem(0, self._item(item))
+        view.insertItem(0, self._item(item))
 
     def show_unfinished(self):
+        """未完成の絵を見せる。未完成は作品の一覧に印付きで並んでいるので、作品のタブを出して先頭の未完成を選ぶ"""
         if not self.w.panel_in_front("library"):
             self.w.toggle_panel("library")
-        self._refresh_unfinished()
-        self.tabs.setCurrentWidget(self._unfinished_page)
-
-    def _open_unfinished(self, item):
-        if item is not None:
-            self.w.open_path(item.data(Qt.UserRole + 1))
-
-    def _refresh_unfinished(self):
-        try:
-            pending = self.w.library.unfinished(strict=True)
-            self.unfinished_status.setText("")
-        except OSError:
-            pending = []
-            self.unfinished_status.setText("未完成の一覧を読み込めません。絵には触れていません。履歴や保存先をご確認ください。")
-        self.unfinished_view.clear()
-        for item in pending:
-            self.unfinished_view.addItem(self._item(item))
-        return pending
+        self.tabs.setCurrentWidget(self.works)
+        for i in range(self.works.count()):
+            entry = self.w.library.get(self.works.item(i).data(Qt.UserRole))
+            if entry and entry.get("unfinished"):
+                self.works.setCurrentRow(i)
+                break
 
     def refresh(self):
         from atelier.ai.own_style import favorites
         self._favs = set(favorites())   # 1 回だけ読み、並べる絵ごとに読み直さない
         lib = self.w.library
-        pending = self._refresh_unfinished()
-        for view, rows in ((self.works, lib.works()), (self.docs, lib.docs())):
+        # 保存先のファイルを正とする。ファイルの無くなった作品の行は索引から外す（「ファイルが無い」で並べて残さない）
+        lib.apply({"gone": [i["id"] for i in lib.listing() if not exists(i)]})
+        for view, rows in ((self.works, lib.listing()), (self.docs, lib.docs())):
             view.clear()
             for it in rows:
                 view.addItem(self._item(it))
-        live = {it["path"] for it in [*lib.items, *pending]}
+        live = {it["path"] for it in lib.items}
         for gone in [p for p in self._icons if p not in live]:   # 消した絵の小さな絵は持ち続けない
             self._icons.pop(gone, None)
         for hook in self.refresh_hooks:

@@ -1,16 +1,16 @@
 """ライブラリー（作った絵）と資料（ドキュメント）を貯め、そこから利用者の好みを読み取る。
 
 決まった物しか作れない道具にしないため、描く言葉の足し方は利用者の手元で育てる。
-- 作品: 描いた絵は通常自動で入る（検品で崩れが確認された Plus の絵などは除く）。「好き」「いまいち」を付けられる
+- 作品: 描いた絵は自動で入る（崩れの残った絵は未完成の印を付けて同じ一覧に入る）。「好き」「いまいち」を付けられる
 - 資料: 利用者が置いた参考の絵やメモ。言葉（タグ）を付けられる
 - 好み: 「好き」の作品と資料に多く出る言葉・作風・模型を数え、「いまいち」に多く出る言葉を避ける
-置き場は利用者ごとのデータの置き場（paths.HOME / library）。git にもアプリの本体にも入れない。
+索引（index.json）は利用者ごとのデータの置き場（paths.HOME / library）に置き、作品の絵は保存先に置く。
+作品の一覧は保存先のファイルを正とし、索引は評価・言葉などの記録だけを持つ（scan と apply。atelier/files/storage.py）。
+未完成の絵も同じ索引・同じ一覧に、未完成の印（unfinished）を付けて入れる。
 """
 from __future__ import annotations
 
 import json
-import os
-import logging
 import shutil
 import sqlite3
 import time
@@ -49,6 +49,7 @@ def _normalize(rows) -> list[dict]:
         if not isinstance(row.get("tags"), list):
             row["tags"] = []
         row["tags"] = [str(t) for t in row["tags"] if t]
+        row["unfinished"] = row.get("unfinished") is True
         for key in ("added", "text", "prompt", "style", "model", "note"):
             if not isinstance(row.get(key), str):
                 row[key] = ""
@@ -203,18 +204,18 @@ class Library:
         from atelier.files.redpen_clean import is_redpen_result
         if meta.get("mode") == "直す" or (meta.get("drawing_route") == "plus" and meta.get("interim") is True):
             return {}
-        defects = plus_defects(meta)
-        if defects:
-            try:
-                return self._add_unfinished(path, defects)
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                logging.getLogger(__name__).warning("未完成の一覧に登録できません: %s", exc)
-                return {}   # PNG and legacy artwork index remain untouched.
         if is_redpen_result(path):
             return {}   # 赤ペンの直しはレイヤーにだけ置く
+        from atelier.files import storage
+        have = next((i for i in self.items if storage.same(i["path"], path)), None)
+        if have is not None:   # 同じ絵を 2 度足さない（足し直しても同じ行を返す）
+            return have
+        defects = plus_defects(meta)
+        unfinished = bool(defects) or storage.is_unfinished(path, meta)
         item = {"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(path), "added": time.strftime("%Y-%m-%d %H:%M"),
                 "text": meta.get("text", ""), "prompt": meta.get("prompt", ""), "style": meta.get("style_name", ""),
-                "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "tags": [], "note": "", "seen": True}
+                "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "tags": [],
+                "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished}
         self.items.insert(0, item)
         self.save()
         return item
@@ -222,15 +223,14 @@ class Library:
     @staticmethod
     def _unfinished_row(row):
         row_id, path, added, note = row
-        return {"id": row_id, "kind": "unfinished", "path": path, "added": added,
-                "note": note, "text": "", "tags": [], "rating": NONE}
+        return {"id": row_id, "kind": "work", "path": path, "added": added, "note": note, "text": "", "prompt": "",
+                "style": "", "model": "", "tags": [], "rating": NONE, "seen": True, "unfinished": True}
 
-    def unfinished(self, *, strict=False):
-        """Read the distinct local store, never creating or repairing files on read."""
+    def _legacy_unfinished(self, strict=False) -> list[dict]:
+        """前の版が別の索引（plus-unfinished.sqlite3）に分けて持った未完成の行。読むだけで、書かない"""
         from contextlib import closing
-
         try:
-            if not self.unfinished_index.is_symlink() and not self.unfinished_index.exists():
+            if self.unfinished_index.is_symlink() or not self.unfinished_index.exists():
                 return []
             uri = self.unfinished_index.absolute().as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True, timeout=.4)) as db:
@@ -238,36 +238,81 @@ class Library:
             return [self._unfinished_row(row) for row in rows]
         except (OSError, ValueError, sqlite3.Error) as exc:
             if strict:
-                raise OSError("未完成一覧を読み込めません") from exc
+                raise OSError("前の版の未完成の一覧を読み込めません") from exc
             return []
 
-    def _add_unfinished(self, path, defects):
-        from contextlib import closing
+    def unfinished(self, *, strict=False):
+        """未完成の印の付いた作品。完成の作品と同じ索引・同じ一覧に入っている"""
+        return [i for i in self.items if i["kind"] == "work" and i.get("unfinished")]
 
-        target = Path(path)
-        if not target.is_file():
-            return {}
-        key = os.path.normcase(os.path.abspath(target))
-        self.root.mkdir(parents=True, exist_ok=True)
-        if self.unfinished_index.is_symlink():
-            raise OSError("未完成索引のリンクを変更しません")
-        # SQLite serializes inserts across processes. Separate PNGs do not
-        # compete to replace a whole list. A retried path keeps its same ID.
-        with closing(sqlite3.connect(self.unfinished_index, timeout=.4)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE IF NOT EXISTS pending (
-                seq INTEGER PRIMARY KEY,
-                path_key TEXT NOT NULL UNIQUE,
-                id TEXT NOT NULL,
-                path TEXT NOT NULL,
-                added TEXT NOT NULL,
-                note TEXT NOT NULL)""")
-            db.execute("""INSERT OR IGNORE INTO pending(path_key, id, path, added, note)
-                VALUES(?, ?, ?, ?, ?)""",
-                (key, uuid.uuid4().hex[:12], str(target), time.strftime("%Y-%m-%d %H:%M"),
-                 "残った崩れ: " + "、".join(defects[:5])))
-            row = db.execute("SELECT id, path, added, note FROM pending WHERE path_key = ?", (key,)).fetchone()
-        return self._unfinished_row(row)
+    # ---- 保存先と合わせる（ファイルの側を正とする） ----
+    def scan(self, root) -> dict:
+        """保存先のファイルと索引を比べる（裏の糸で呼ぶ。索引は読むだけで変えない）。
+        返すのは、索引に無いファイルの新しい行（new）と、ファイルの無い作品の行の id（gone）"""
+        from atelier.files import storage
+        from atelier.ai.finishers import embedded
+        rows = list(self.items)
+        known = {storage._key(i["path"]) for i in rows}
+        new = []
+        for row in self._legacy_unfinished():   # 前の版の別の索引の未完成も、同じ一覧へ入れる
+            if storage._key(row["path"]) not in known and Path(row["path"]).is_file():
+                known.add(storage._key(row["path"]))
+                new.append(row)
+        for f in storage.walk(root):
+            k = storage._key(f)
+            if k in known:
+                continue
+            known.add(k)
+            meta = embedded(f) if f.suffix.lower() == ".png" else {}
+            if meta.get("mode") == "直す":
+                continue   # 赤ペンの直しだけの絵はレイヤーにだけ置く物で、作品にしない
+            try:
+                added = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime))
+            except OSError:
+                continue
+            defects = plus_defects(meta)
+            new.append({"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(f), "added": added,
+                        "text": str(meta.get("text") or ""), "prompt": str(meta.get("prompt") or ""),
+                        "style": str(meta.get("style_name") or ""), "model": str(meta.get("model") or ""),
+                        "seed": meta.get("seed"), "rating": NONE, "tags": [],
+                        "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "",
+                        "seen": True, "unfinished": storage.is_unfinished(f, meta)})
+        gone = [i["id"] for i in rows if i["kind"] == "work" and not exists(i)]
+        return {"new": new, "gone": gone}
+
+    def apply(self, found: dict) -> bool:
+        """scan の結果を索引に映す（画面の糸で呼ぶ）。変わったら True"""
+        gone = set(found.get("gone") or [])
+        new = list(found.get("new") or [])
+        if not gone and not new:
+            return False
+        from atelier.files import storage
+        self.items = [i for i in self.items if i["id"] not in gone]
+        known = {storage._key(i["path"]) for i in self.items}
+        self.items.extend(r for r in _normalize(new) if storage._key(r["path"]) not in known)
+        self.items.sort(key=lambda i: i.get("added", ""), reverse=True)
+        self.save()
+        return True
+
+    def sync(self, root) -> dict:
+        """保存先と索引を合わせる（scan と apply を続けて行う）。数を返す"""
+        found = self.scan(root)
+        self.apply(found)
+        return {"added": len(found["new"]), "dropped": len(found["gone"])}
+
+    def repath(self, moved: dict) -> int:
+        """移した絵の行の道を、移した先に直す。直した数を返す"""
+        from atelier.files import storage
+        to = {storage._key(k): v for k, v in (moved or {}).items()}
+        n = 0
+        for i in self.items:
+            new = to.get(storage._key(i["path"]))
+            if new:
+                i["path"] = new
+                n += 1
+        if n:
+            self.save()
+        return n
 
     def add_doc(self, src: str, note: str = "", tags: list[str] | None = None) -> dict:
         """資料を足す。元のファイルが消えても困らないよう、ライブラリーの置き場に写しを取る"""
@@ -340,54 +385,6 @@ class Library:
     def missing(self) -> list[dict]:
         return [i for i in self.items if not exists(i)]
 
-    def find_missing(self, search_roots: list[Path] | None = None) -> int:
-        """登録の道に絵が無い項目を、同名の絵を探して付け替える（起動時の自動探索）。
-
-        探す場所は、ライブラリーの置き場・保存先・ピクチャ（利用者が Windows で
-        設定した場所）・AtelIer のデータの置き場。同名が 1 つだけ見つかったとき
-        だけ付け替える。複数あったら、どれが本物か分からないので付け替えない
-        （当てずっぽうに付け替えると、別の絵をその作品として見せることになる）。
-        探す量には上限を置く（ドライブ全体を歩かない）。付け替えた件数を返す"""
-        if search_roots is None:
-            from atelier.files import paths
-            roots = [self.root, self.root.parent, paths.pictures_dir(),
-                     paths.default_output_dir(), paths.HOME]
-            search_roots = list(dict.fromkeys(r for r in roots if r))
-        missing = self.missing()
-        if not missing:
-            return 0
-        want = {Path(i["path"]).name.lower(): i for i in missing if Path(i["path"]).name}
-        found: dict[str, list[Path]] = {}
-        budget = 20000   # 見るファイル数の上限。これを超えたら、その先は探さない
-        for root in search_roots:
-            if budget <= 0:
-                break
-            try:
-                root = Path(root)
-                if not root.is_dir():
-                    continue
-                for dirpath, _dirs, files in os.walk(root):
-                    for name in files:
-                        budget -= 1
-                        if budget < 0:
-                            break
-                        key = name.lower()
-                        if key in want:
-                            found.setdefault(key, []).append(Path(dirpath) / name)
-                    if budget < 0:
-                        break
-            except OSError:
-                continue
-        fixed = 0
-        for key, item in want.items():
-            hits = found.get(key, [])
-            if len(hits) == 1:
-                item["path"] = str(hits[0])
-                fixed += 1
-        if fixed:
-            self.save()
-        return fixed
-
     def check(self) -> dict:
         """ライブラリーの中身を確かめる。何百件でも一気に見る（絵は読まず、あるかないかだけ見る）。
         CharacterDesigner の置き場を指す道で、AtelIer の置き場に絵がある物は「直せる物」として数える。
@@ -436,6 +433,11 @@ class Library:
                 "fixable": fixable, "missing_items": missing_items}
 
     def works(self) -> list[dict]:
+        """完成の作品（好み・学習・描き直しの候補に使う）。未完成の印の付いた絵は入れない"""
+        return [i for i in self.items if i["kind"] == "work" and not i.get("unfinished")]
+
+    def listing(self) -> list[dict]:
+        """ライブラリーの作品の一覧に並べる物。完成も未完成も同じ一覧に入れる（未完成は印で見分ける）"""
         return [i for i in self.items if i["kind"] == "work"]
 
     def docs(self) -> list[dict]:
@@ -448,6 +450,8 @@ class Library:
         styles, models = Counter(), Counter()
         rated = 0
         for i in self.items:
+            if i.get("unfinished"):
+                continue   # 未完成の絵は好みに数えない
             words = set(_tags(i.get("prompt", ""))) | set(i.get("tags", []))
             words -= COMMON
             if i["rating"] == LIKE:
