@@ -417,11 +417,13 @@ def _outline(image):
     return {"lum": lum, "m": m, "filled": filled, "edge": edge, "dark": dark, "near": near}
 
 
-def join_lines(image):
+def join_lines(image, allowed=None):
     """線の途切れの直し: 外の輪郭のうち線の無い所（lines が途切れと数える画素）にだけ、線の色で線を引いて輪郭を閉じる。
     消してから描き直さない（今ある線と紙はそのまま）。引くのは lines と同じ物差しの外の輪郭の上だけなので、
     直したあとに lines で測り直すと、引いた所は途切れに数えられない。
     線の絵（白い紙に線だけの絵）にだけ掛ける。色を塗った絵の外の輪郭に線を足すと、線を強調しない画風の絵を変える。
+    allowed（bool の配列）を渡すと、その中にだけ引く。Pro の清書は線画の線の所、線画は元絵の線の所だけに引く。
+    渡さないと、線の絵の外形の推し量りの縁に、元絵にも線画にも無い線を引いた（ラフ画の線の上を横切ることもあった）。
     返すのは (絵, 変えた画素の数)"""
     import numpy as np
     from PIL import Image
@@ -429,6 +431,8 @@ def join_lines(image):
     if o is None or not line_like(image):
         return image, 0
     miss = o["edge"] & ~o["near"]
+    if allowed is not None:
+        miss &= allowed
     if not miss.any():
         return image, 0
     a = np.array(image.convert("RGB"), dtype=np.uint8)
