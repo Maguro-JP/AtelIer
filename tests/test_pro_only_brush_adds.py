@@ -3,7 +3,7 @@
 前は、工程の切り替わり（検品のあと）に下の工程のレイヤーを隠してキャンバスが白紙に戻ってから描き始め、
 描き終わりのコマで工程の絵に差し替え、最後に描き終わりの絵を「塗り」に作り直して出し直していた。
 筆が描いた物がそのまま工程の結果になり、絵が消えたり一度に入れ替わったりしないことを、コマごとに数える。
-下の工程を薄くする（pro.FADE）のと、清書から後にラフ画とアタリを隠す（pro.HIDE）のは決まりなので、消えたとは数えない。
+下の工程を薄くする（pro.FADE）のと、線画が終わって清書に入ったらラフ画とアタリを隠す（pro.HIDE）のは決まりなので、消えたとは数えない。
 """
 from __future__ import annotations
 
@@ -95,6 +95,8 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
             gone = {n for n, v, _o in la if v} - {n for n, v, _o in lb if v}
             if gone and gone <= {"ラフ画", "アタリ", "線画"} and any(n.startswith(("清書", "塗り")) for n, _v, _o in lb):
                 continue   # 清書から後は、線画までの下描きを隠す決まり（pro.HIDE）。工程の切り替わりの 1 回だけ
+            if gone and gone <= {"ラフ画", "アタリ"} and any(n == "線画" and v for n, v, _o in lb):
+                continue   # 線画が終わって清書に入ったら（清書の絵が届く前の工程の知らせで）、ラフ画とアタリを隠す決まり
             lost = float(((a < DRAWN) & (b >= PAPER)).mean())
             gain = float(((a >= PAPER) & (b < DRAWN)).mean())
             worst_lost = max(worst_lost, (lost, (tb, lb)), key=lambda x: x[0])
