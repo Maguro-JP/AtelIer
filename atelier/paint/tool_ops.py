@@ -43,6 +43,7 @@ class Op:
     points: np.ndarray
     pressures: np.ndarray
     kind: str = "line"             # line・fill・erase
+    group: object = None           # 塗りの色の順（fill_ops.shape_ops）。同じ group の操作が 1 色。無ければ None
     length: float = field(init=False, default=0.0)
 
     def __post_init__(self):

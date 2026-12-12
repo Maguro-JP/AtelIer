@@ -128,15 +128,23 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
     return ops
 
 
-def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0)) -> list:
-    """塗りの工程の描き足しと消し。塗らない所に付いた色を消してから、色の違う所を細い筆で塗り直す"""
+def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0),
+                only=None) -> list:
+    """塗りの工程の描き足しと消し。塗らない所に付いた色を消してから、色の違う所を細い筆で塗り直す。
+    only（bool の配列）を渡すと、その画素の中だけを直す（1 色を塗り終えたところで、その色の所だけを直すとき）"""
     region = region_of(sample, below_rgb)
     vis = composite(below_rgb, layer_rgba)
     A = rgb_on_white(sample)
     h, w = region.shape
     bad = channel_max(np.abs(vis.astype(np.int16) - A.astype(np.int16))) > COLOR_TOL
     cap = max(2.0, 40.0 / (1 + round_no))
+    if only is not None:
+        bad = bad & np.asarray(only, bool)
     spill = bad & ~region & (layer_rgba[..., 3] > 0)
+    if only is not None:
+        # 1 色を整える回は塗り足すだけにし、消しゴムに持ち替えない（色ごとに筆と消しゴムを行き来した）。
+        # はみ出しは全部の色を塗ったあとの比べ（only 無し）でまとめて消す
+        spill = np.zeros_like(spill)
     ops = _erase_ops(spill, w, cap, start, (layer_rgba[..., 3] > 0) & ~spill & ~bad)
     fix = bad & region
     if fix.sum() >= SPECK:
