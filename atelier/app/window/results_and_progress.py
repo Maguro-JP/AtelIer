@@ -269,19 +269,24 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 release()
 
         tag = img.info[PHASE_TAG]
-        if mandatory and self._pro_tool_way() and self._wants_tool_draw(tag):
-            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れたら描き手を先へ進める。順番待ちは届いた工程を
-            # 捨てずに届いた順に全部描く（ラフ画・アタリと同じ）。前は道具が人の速さで描き終えるまで描き手を待たせたので、
-            # 128x192 の絵でも道具の 1 回に 17 分かかり、模型が次の工程を描けず、回が終わらなかった（描けない）。
+        if self._pro_tool_way() and self._wants_tool_draw(tag):
+            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れ、道具が描き終えるまで描き手を待たせる
+            # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
             # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
             try:
                 self.show_phase_work(img, tag, require_install=True)
             except Exception as e:  # noqa: BLE001
                 failed(f"{type(e).__name__}: {e}")
                 return
-            if not owned():
-                drawn.stale = True
-            release()
+
+            def wait_for_tool():
+                if owned() and self._tool_drawing():
+                    QTimer.singleShot(50, self, wait_for_tool)
+                    return
+                if mandatory and not owned():
+                    drawn.stale = True
+                release()
+            wait_for_tool()
             return
         try:
             if mandatory:
@@ -886,6 +891,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
+        if getattr(self, "_pro_tool_used", False) and getattr(self, "_pro_draw_on_layer", False) and not stopped:
+            # 道具で工程のレイヤーに直に描いた回（精度優先の既定）は、道具が描いた物がこの回の結果。描き終わりの絵で描き直さず、
+            # 検品を通っていない絵は、描いている工程を描き終えたあとに名前だけを足す
+            if note:
+                self._tool_queue().add("名前", lambda: self._tool_note(note))
+            return True
         if getattr(self, "_pro_tool_used", False) or (reveal and not stopped and not self._pro_live() and self._pro_tool_turn()):
             # 道具で描く Pro の回は、工程の絵がまだ道具に届いていなくても、描き終わりの絵を手本にして道具で描く（なぞって見せない）
             return self.tool_draw_final(path, reveal=reveal and not stopped, replace=replace and not stopped, note=note)

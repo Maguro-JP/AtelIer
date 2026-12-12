@@ -72,10 +72,13 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "points", staticmethod(C.points)), \
              mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
+            # Pro は道具で工程のレイヤーに 1 本ずつ描き、描き手は道具が描き終えるまで待つ。人の速さのままでは 1 回に 15 分かかるので、
+            # 道具の速さだけを上げる（1 コマに描き足す量の上限 GAIN_MOST はそのまま見る）
+            w._tool_queue().rate = 10.0
             w._draw_now("赤いマフラーの子")
             t0 = time.time()
             last = None
-            while time.time() - t0 < 240:
+            while time.time() - t0 < 600:
                 qapp.processEvents()
                 time.sleep(0.003)
                 im = np.asarray(qimage_to_pil(c.flatten()).convert("L"))
@@ -83,7 +86,8 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
                     frames.append((round(time.time() - t0, 2), im, [(l.name, l.visible, round(l.opacity, 2)) for l in c.layers]))
                     last = im
                 pp = getattr(w, "_phase_player", None)
-                if w.thread is None and not (pp is not None and pp.active()) and time.time() - t0 > 3:
+                if (w.thread is None and not (pp is not None and pp.active()) and not w._tool_drawing()
+                        and time.time() - t0 > 3):
                     break
             qapp.processEvents()
         names = [l.name for l in c.layers]
