@@ -247,5 +247,68 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             self.assertEqual(hits, [], "清書のストロークが、ラフ画とアタリにしか無い線の上を通った")
 
 
+    def test_line_art_exit_never_becomes_the_rough_copy(self):
+        """線画の出口の形・数の見張りが崩れを読んでも、線画を入り口の鉛筆の下描き（ラフ画とアタリから作った絵）に戻さない。
+        前は戻していて、線画のレイヤーが下描きの写しになり、清書がラフ画とアタリの写しをなぞった。
+        ラフ画にだけ形の線（下描きに写る線）の印を足し、見張りが線画の出口でだけ崩れを読むようにして流す"""
+        import sys as _sys
+        from atelier.ai import rough_strokes, stroke_shapes
+        from tests.test_phase_tools import Clean
+
+        ref = _figure()
+
+        class Painter:
+            def paint(self, *_args, **_kwargs):
+                return ref.copy()
+
+        def with_mark(real):
+            def wrapped(base, frame, *a, **k):
+                got, info = real(base, frame, *a, **k)
+                w, h = base.size
+                sx, sy = w / ref.width, h / ref.height
+                mark = stroke_shapes.stroke("pencil", (20, 20, 20), 3.0, [(MARK_X0 * sx, MARK_Y * sy), (MARK_X1 * sx, MARK_Y * sy)],
+                                            "頭の形", w, h, flat=1.0)
+                return list(got) + [mark], info
+            return wrapped
+
+        inks, got, flagged = set(), {}, []
+
+        def keep(image):
+            tag = image.info.get(phases.PHASE_TAG) or {}
+            if tag.get("layer") == "線画":
+                inks.add(image.tobytes())
+            got.setdefault(tag.get("layer"), []).append(image.copy())
+
+        class Checks(Clean):
+            @staticmethod
+            def request(image, prompt):
+                frames = []
+                f = _sys._getframe(1)
+                while f is not None:
+                    frames.append(f.f_code.co_name)
+                    f = f.f_back
+                if "shape_of" in frames and image.tobytes() in inks:
+                    flagged.append(True)   # 線画の出口の見張りだけが、ペンの線に新しい崩れを読む
+                    return {"readable": True, "missing": [], "extra": ["red balloon"], "read": []}
+                return Clean.request(image, prompt)
+
+        with TemporaryDirectory() as folder, \
+                mock.patch.object(rough_strokes, "plan", with_mark(rough_strokes.plan)), \
+                mock.patch.object(phases, "SAME_CHECKS", ("body", "points", "pose", "hands")):   # 頼みの検品の使い回しを外し、見張りの呼び出しを届かせる
+            phases.draw(Painter(), "a girl standing in a meadow", 7, ref.size, Path(folder), checks=Checks,
+                        prefer_quality=True, original_request="a girl standing in a meadow", on_preview=keep)
+
+        def on_mark(image):
+            a = np.asarray(image.convert("L").resize(ref.size))
+            return int((a[MARK_Y - MARK_NEAR:MARK_Y + MARK_NEAR + 1, MARK_X0 + MARK_NEAR:MARK_X1 - MARK_NEAR] < 200).sum())
+
+        self.assertTrue(flagged, "線画の出口の見張りが崩れを読んでいない（試験の前提が崩れている）")
+        self.assertTrue(any(on_mark(im) for im in got.get("ラフ画", [])), "印の線がラフ画に届いていない")
+        for lay in ("線画", "清書"):
+            self.assertTrue(got.get(lay), f"{lay}の絵が窓に渡っていない: {list(got)}")
+            for im in got[lay]:
+                self.assertEqual(on_mark(im), 0, f"{lay}に、ラフ画にしか無い線がある（下描きの写し）")
+
+
 if __name__ == "__main__":
     unittest.main()
