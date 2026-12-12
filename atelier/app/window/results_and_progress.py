@@ -921,7 +921,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def put_result(self, path: str, name: str, replace: bool = False, whole: bool = False, reveal: bool = False) -> bool:
         """AI の結果を置く。設定「AI の結果の置き場」が「別ファイル」なら新しい作業ファイル（別のウィンドウ）で開き、
-        今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置いて選ぶ。キャンバスに置いたら True。
+        今のキャンバスには触らない。既定の「上のレイヤー」なら一番上の新しいレイヤーに置く（利用者の選んだレイヤーは動かさない）。キャンバスに置いたら True。
         結果は筆を通さず、置いた所でそのままキャンバスに出す（加工・修正・AI モード・Select モード）。
         reveal は Pro モードで描いている回の描いた絵だけ（place が立てる）で、置く前の絵から筆で描き込む様子を見せる"""
         if self.settings.get("result_place") == "別ファイル":

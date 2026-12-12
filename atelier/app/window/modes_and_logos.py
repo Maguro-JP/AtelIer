@@ -341,7 +341,7 @@ class ModesAndLogosMixin:
             return path
         if f is not None and f.group == "style" and out.size == base.size:
             from atelier.ai import restyle
-            self.put_result(str(path), f"画風: {f.label}")   # 一番上の新しいレイヤーに置いて選ぶ。元の絵は下に残す
+            self.put_result(str(path), f"画風: {f.label}")   # 一番上の新しいレイヤーに置く（選択は動かさない）。元の絵は下に残す
             self.notify(f"{f.label}に描き替えました（新しいレイヤー）", "ok", restyle.note() + "見比べて、使うか消すかを決めてください")
             return path
         if out.size == base.size:

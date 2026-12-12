@@ -441,7 +441,7 @@ class AiResultsMixin:
             self.say(f"止めた所までの表示を作業フォルダに残せませんでした（{stream.errorString()}）")
 
     def _on_fixed(self, path: str):
-        """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置いて選ぶ。描いた絵の履歴・ライブラリーには載せない
+        """赤ペン・選択範囲の直しの結果は、一番上の新しいレイヤーにだけ置く（選択は動かさない）。描いた絵の履歴・ライブラリーには載せない
         （レイヤーを消せば何も残らない）。崩れが見つかっても隠さずに見せ、崩れは会話に書いて判断を利用者に渡す"""
         self.batch.append(path)
         lost = getattr(getattr(self, "job_studio", None) or self.studio, "last_fix_lost", None)

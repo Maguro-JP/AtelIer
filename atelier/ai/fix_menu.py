@@ -172,7 +172,7 @@ def apply_tool(win, key: str, n: int = 0) -> bool:
     preload(str(path))
     if hasattr(win, "_reveal_end"):
         win._reveal_end()   # 加工の結果は筆を通さずにそのまま出す（前の Pro モードの回の筆・覆いは終わらせる）
-    win.canvas.place_result(str(path), label)   # 一番上の新しいレイヤーに置いて選ぶ。元に戻すで戻せる
+    win.canvas.place_result(str(path), label)   # 一番上の新しいレイヤーに置く（選択は動かさない）。元に戻すで戻せる
     if hasattr(win, "layer_panel"):
         win._refresh_layers()
     win.notify(f"{label}（新しいレイヤー）", "ok", f"{count} 画素を変えました。レイヤーを隠すか消すと元の絵に戻ります")
