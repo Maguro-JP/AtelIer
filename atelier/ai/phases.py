@@ -11,10 +11,11 @@
   確かめる工程が崩れを見つけたら、直す工程と確かめ直す工程を表に差し込む。表示・一時停止・聞く所・記録は全部この表から出す
 - 描く工程は測らない・直さない。測るのは確かめる工程、直すのは直す工程だけ（前は 1 つの工程の中で描く・測る・直すを全部していた）
 - 構図（ラフ画）を選んだあとは、ゼロから描かない。ただし形・構図・数の崩れ（phase_items.SHAPE_ITEMS）は、ラフ画とアタリで直しきる。
-  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。土台・ラフ画・アタリはどれも 1 回だけ描き、
+  アタリを描き始める前に、確かめる物の一覧（make_checklist）を作る。工程の途中では、土台・ラフ画・アタリはどれも 1 回だけ描き、
   種を替えた描き直しも、アタリからラフ画へ戻る描き直しもしない。囲みの直しで直りきらない形の崩れは、残った崩れとして
-  知らせて先へ進む（未完成として出す）。描き直しの輪は、本物の模型で 1 枚を 42 分から 208〜284 分に延ばした
-  （docs/knowledge/tech/pro-time-restore.md）。線画から後の工程は形を直さず、
+  知らせて先へ進む。全部の工程が済んでも検品を通っていなければ、その崩れを決めた工程（形・数はアタリ、線は清書、
+  手・足・顔などの囲める崩れは仕上げ）から直しの工程を足して続ける（again）。工程の数・直しの回数・時間では打ち切らず、
+  検品を通っていない絵で描き終えない。止めるのは利用者の「止める」と、進みの止まり・メモリの見張りだけ。線画から後の工程は形を直さず、
   形・数の崩れや線画の線の消えを新しく出した工程の出力は採らない（shape_guard、line_guard）
 - 土台（2026-11-26 の方針）: アタリの頭で、頼みの言葉そのままで一発の絵を描く（生成 AI の一発は、人間で言う 80 点のラフ画）。
   工程の仕事は、その 80 点を 100 点へ磨き上げること。土台は検品一式（頼んだ物・手足顔・体・ゴミ）で測って崩れの重さを基準として持ち、
@@ -195,8 +196,7 @@ GROW = 12            # 囲みを広げる画素の数（1 段ごと）。直し�
                       # 描き直して初めてつながる（囲みの中だけでは、縁の切り口が残る）。変化を小さくするのは
                       # 強さの上げ幅と「1 枠ずつ」で行う（利用者の指摘: 一気に消して一気に描くと崩れる）
 RESTART, GO_ON, REDPEN = "restart", "go", "redpen"   # REDPEN の答えは ("redpen", 囲みの白黒の絵の道)
-RETRY_FINAL = "retry_final"
-FINAL_RETRIES = 2
+RETRY_FINAL = "retry_final"   # 最終検品から前の工程へ戻って描き直す答え。回数で打ち切らない
 NO_PROGRESS = 3      # 替える手の数。進まなかった直し（絵が変わらなかった空振り、門や見張りが採らなかった直し、崩れの重さが
                      # 一番軽い所から下がらない直し）がこの回数続いたら、手を替え尽くしたとして残った崩れにする。空振りを別枠
                      # （前の IDLE_MOST = 6）で数えると、強さの段を全部試し、絵の変わらない 1 回 11〜13 分の直しが 6 回続いた。
@@ -3966,10 +3966,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         failure_stage = names[failed_at]
         failure_key = f"{failure_stage}／やり直し"
         snapshot = entry.get(target)
-        if attempt < len(choices) and snapshot is not None:
+        if snapshot is not None:
+            # 直し方の数で打ち切らない。用意した直し方を使い切ったら初めの直し方に戻り、種を替えて（visits）検品を通るまで続ける
+            method = choices[attempt % len(choices)]
             used[stage] = attempt + 1
-            say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{choices[attempt]}")
-            row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": choices[attempt]}
+            say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{method}")
+            row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": method}
             st.clear()
             st.update(snapshot)
             st["layers"] = dict(snapshot["layers"])
@@ -3988,7 +3990,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not row.get("recovery_offered"):
             row["recovery_offered"] = True
             old = plan.need()
-            why = "異なる修正方法を試しても直りませんでした" if snapshot is not None else "戻るための工程記録がありません"
+            why = "戻るための工程記録がありません"
             plan.insert([step("ask", failed_at, failure_stage, flaws=[flaw], why=why)])
             grew(old)
             return True
@@ -4106,10 +4108,183 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         grew(old)
         return True
 
+    def judge():
+        """最後の検品（完成の判定）。全部の工程が済んだ所で呼ぶ。続けるか（again）と、返す結果の両方がこれを使う"""
+        # 最終チェック（仕上げの後、完成の前）: 清書より後の直しで消えた線が無いかを見る。
+        # 線は清書のレイヤーに残っているので、途切れた線分（残っている線に両端がつながる物）
+        # だけをレイヤーから戻せる。戻した上で線の途切れとゴミを数え直し、途切れが残れば
+        # 完成にせず、残った崩れとして出す
+        final_check = {"flaws": [], "restored": 0, "dust": None}
+        if st.get("image") is not None and _is_person():
+            # 左右の目の色の違い。直す手はまだ無いが、気付いて残った崩れとして出す（描き直しには回さない）
+            # 崩れとして出すのは仕上げの検品（surface_flaws、atelier/qc/picture_flaws.py の eye_colors）。そちらは目の点が瞳に
+            # 乗っていない絵を読めないとして外す（前は点が肌に乗った絵の差 218〜223 を目の色の違いと読み違えた）。ここは数字を残す
+            from atelier.qc import picture_flaws as pf
+            if only_draw:
+                # 測る台（only_draw）は描く工程だけを流す。体の点の模型は土台 1 枚につき 1 回（ラフ画とアタリの目印）だけ呼び、
+                # 最後の絵では読まない（前は検品の無い読み手で「読めない」になり、模型を呼ばなかった。数字は測る台では使わない）
+                ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
+            else:
+                try:
+                    ec = pf.eye_colors(st["image"], points(st["image"]))
+                except Exception:   # noqa: BLE001
+                    ec = {"readable": False}
+            final_check["eye_colors"] = ec
+        line_layer = st["layers"].get("清書")
+        if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
+                and strong_lines):
+            # 線は下絵として扱い、色で消えてよい。線を戻して途切れを数えるのは、線を強調する画風の頼みのときだけ
+            # Reopening the waiting screen or choosing to keep the draft must
+            # not paint over the exact image already shown and checkpointed.
+            if not (st.get("final_review_dismissed") or st.get("final_local_only")) and not (asked and asked.get("terminal_review")):
+                fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
+                fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
+                if n_px and fixed is not st["image"]:
+                    say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
+                    st["image"] = fixed   # 門を通した絵（上の admit）
+                    final_check["restored"] = n_px
+            lm = pt.lines(st["image"])
+            if lm.get("readable"):
+                if lm["gap"] > pt.LINE_GAP_MOST:
+                    final_check["flaws"].append(f"外の輪郭が途切れている（{lm['gap']}）")
+                if lm.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
+                    final_check["flaws"].append(f"線が途中でずれている（途切れが {lm['max_gap']}）")
+        if st.get("image") is not None:
+            dd = pt.dust(st["image"])
+            if dd.get("readable"):
+                final_check["dust"] = dd["count"]
+        # 磨き上げの最低条件: 最後の絵の崩れの重さが、土台（80 点の一発の絵）より小さくなければ完成にしない。
+        # 土台も最後も崩れが無ければ（比べる検品で 0 同士なら）悪くなってはいないので、そのまま完成にする
+        base_rec = st.get("base") or {}
+        base_sev = base_rec.get("severity")
+        final_sev = None
+        if base_sev is not None and st.get("image") is not None:
+            got_f = measure_base(st["image"])
+            final_sev = None if got_f is None else got_f["severity"]
+        comparison_unreadable = base_rec.get("image") is not None and (base_sev is None or final_sev is None)
+        if comparison_unreadable:
+            say("土台と最後の絵を検品で比較できなかったため、完成にはしません")
+        not_better = None
+        if base_sev is not None and final_sev is not None and final_sev >= base_sev and (base_sev > 0 or final_sev > 0):
+            not_better = f"最初の絵より良くなっていない（崩れの重さ {base_sev} → {final_sev}）"
+            say(f"最後の絵の崩れの重さは {final_sev} で、土台の {base_sev} より小さくなっていません")
+        if not_better is None and base_rec.get("image") is not None and st.get("image") is not None:
+            # 形の見張り: 崩れの数が減っていても、塗りつぶされて原型が無くなっていたら
+            # 良くなったことにはならない（利用者の指摘: 殆ど塗りつぶされて原型が無くなった。
+            # でも判定は良くなってるの？）。数だけでなく、形が残っているかも見る
+            db, da = pt.detail_density(base_rec["image"]), pt.detail_density(st["image"])
+            # 潰れたと言えるのは、密度と鋭さの両方が半分以下になったときだけ（片方だけの
+            # 低下は、柔らかい画風や単純な色面でも起きる。両方いっぺんに無くなるのが
+            # 「塗りつぶされて原型が無い」状態）
+            if (db.get("readable") and da.get("readable")
+                    and da["sharp"] < db["sharp"] * FORM_CRUSH and da["density"] < db["density"] * FORM_CRUSH):
+                not_better = "最初の絵より形が潰れている（塗りつぶされて原型が残っていない）"
+                say("最後の絵は最初の絵より形が潰れています（塗りつぶされて原型が残っていない）。崩れの数が減っても、完成にはしません")
+        unresolved = (list(asked["left"]) if asked else []) + passed_over + [f for fl in remaining.values() for f in fl] + ([not_better] if not_better else [])
+        unresolved += [f for f in final_check["flaws"] if f not in unresolved]
+        if st.get("added_during_pro"):
+            req = checks.request(st["image"], st["prompt"]) if st.get("image") is not None and not only_draw else {}
+
+            def normalize_tag(tag):
+                return " ".join(str(tag).lower().replace("_", " ").split())
+
+            verified = {normalize_tag(tag) for tag in (*((req.get("read") or {}).keys()), *(req.get("unknown_drawn") or ()))}
+            unknown = {normalize_tag(tag) for key in ("missing", "fictional", "unknown_unverified") for tag in (req.get(key) or ())}
+            for text in st["added_during_pro"]:
+                tags = {normalize_tag(tag) for tag in text.split(",") if tag.strip()}
+                if not req.get("readable") or not tags or not tags <= verified - unknown:
+                    unresolved.append(f"追加指示の反映を確認できていない: {text}")
+        if comparison_unreadable:
+            unresolved.append("土台と最後の絵を検品で比較できなかった")
+        complete = not unresolved
+        return {"final_check": final_check, "base_rec": base_rec, "base_sev": base_sev, "final_sev": final_sev,
+                "comparison_unreadable": comparison_unreadable, "unresolved": unresolved, "complete": complete}
+
+    judged: dict = {}         # again が完成と判定した結果。返すときに同じ絵を測り直さない（知らせも 2 度出さない）
+    last_round: list = [None]   # 前の回に仕上げで直しを足したときの絵。絵が変わらないまま同じ直しを足し続けない
+
+    def again_from(v):
+        """検品を通らなかった崩れを、どの工程から直し直すか。仕上げの囲みの直しで直せる崩れだけなら仕上げ（n - 1）。
+        形・数・構図の崩れ、線の途切れ、土台より良くなっていない絵は、それを決めた工程まで戻って描き直す"""
+        first = min((k for k in entry if k >= 2), default=n - 1)
+        own = [f for f in v["unresolved"] if f not in passed_over]
+        by_item = {it: fl for it, fl in remaining.items() if any(f in own for f in fl)}
+        loose = [f for f in own if not any(f in fl for fl in remaining.values())]
+        targets = []
+        for it in by_item:
+            stage, sep, _rest = it.partition("／")
+            if sep and stage in names:
+                targets.append(names.index(stage))
+            elif it == "線の完全性":
+                targets.append(names.index("清書") if "清書" in names else first)
+            elif (it in covers[n - 1] and it not in REPORT_ONLY and it not in composition_mended
+                    and (it in items.REGION_ITEMS or it not in items.SHAPE_ITEMS)):
+                targets.append(n - 1)
+            else:
+                owners = [j for j in range(first, n) if it in covers[j]]
+                targets.append(min(owners) if owners else first)
+        for f in loose:
+            if f in v["final_check"]["flaws"]:
+                targets.append(names.index("清書") if "清書" in names else first)
+            else:   # 土台より良くなっていない、比べられなかった、足した言葉が確かめられない: 構図の工程から描き直す
+                targets.append(first)
+        target = min(targets) if targets else n - 1
+        if target == n - 1 and last_round[0] is not None and st.get("image") is not None \
+                and last_round[0].tobytes() == st["image"].tobytes():
+            # 前の回に仕上げで足した直しで、絵が 1 画素も変わらなかった。同じ直しを足し続けず、決めた工程から描き直す
+            owners = [j for it in by_item for j in range(first, n - 1) if it in covers[j]]
+            target = min(owners) if owners else first
+        return target
+
+    def again():
+        """全部の工程が済んだ。検品を通っていなければ、直しの工程を足して続ける（True を返して描く輪を続ける）。
+        工程の数・直しの回数・時間では打ち切らない。止めるのは利用者の「止める」（stop の Stopped）と、模型の進みが止まった・
+        メモリが危ないときの見張り（engine の見張りと memory_budget.Watch）だけ。
+        前はここで「残った崩れ」を付けて未完成のまま返し、検品を通っていない絵で描き終えていた。
+        利用者が「このまま進む」を選んだ崩れ（passed_over）と、利用者に聞いて止まった回（asked）は続けない"""
+        nonlocal backs
+        if not prefer_quality or only_draw or asked or st.get("image") is None \
+                or st.get("final_review_dismissed") or st.get("final_local_only"):
+            return False
+        v = judge()
+        own = [f for f in v["unresolved"] if f not in passed_over]
+        if not own:
+            judged.update(v=v, image=st.get("image"))
+            return False
+        target = again_from(v)
+        old = plan.need()
+        if target != n - 1 and entry.get(target) is None:
+            target = n - 1   # 戻る工程の入り口の記録が無い（途中保存の古い版など）。仕上げの直しで続ける
+        if target == n - 1:
+            # 仕上げの確かめから直し直す。今の絵を土台にし、崩れのある所だけを囲んで直す（絵全体は描き直さない）。
+            # 新しい回の記録（phase_row）が、進まなかった直しの数えを数え直す。強さの段（tries）は持ち越して、同じ手を繰り返さない
+            last_round[0] = st["image"].copy()
+            for it in [it for it in remaining if it in covers[n - 1]]:
+                remaining.pop(it, None)
+        else:
+            snapshot = entry.get(target)
+            carried = {k: st[k] for k in ("prompt", "pro_foundation", "added_during_pro", "phase_recovery") if k in st}
+            st.clear()
+            st.update(snapshot)
+            st.update(carried)
+            st["layers"] = dict(snapshot["layers"])
+            remaining.clear()
+            if target <= 2:
+                composition_mended.clear()
+            last_round[0] = None
+        close_rows(target)
+        visits[target] += 1
+        backs += 1
+        plan.restart(target, draws, items_by_phase, extra_by_phase)
+        grew(old)
+        say(f"検品を通っていないので、「{names[target]}」から直しの工程を足して続けます（残っている崩れ: "
+            + "、".join(own[:4]) + "）")
+        return True
+
     entry_step = dict(st)
     left_now: list = []
     try:
-        while not plan.done():
+        while not plan.done() or again():   # 済んでも検品を通っていなければ、直しの工程を足して続ける
             stop()
             s = plan.current()
             i, item, kind = s["phase"], s.get("item", ""), s["kind"]
@@ -4877,7 +5052,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["status"]="done"
                         plan.advance()
                         continue
-                    if ans == RETRY_FINAL and ask_record["remaining_retries"] > 0:
+                    if ans == RETRY_FINAL and ask_record.get("retry_from") in names \
+                            and names.index(ask_record["retry_from"]) in entry:
                         target = names.index(ask_record["retry_from"])
                         snapshot = entry[target]
                         retries = st.get("final_retries", 0) + 1
@@ -5003,93 +5179,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                           encoding="utf-8")
         raise
     rows = [final[k] for k in range(n) if final.get(k) is not None]
-    # 最終チェック（仕上げの後、完成の前）: 清書より後の直しで消えた線が無いかを見る。
-    # 線は清書のレイヤーに残っているので、途切れた線分（残っている線に両端がつながる物）
-    # だけをレイヤーから戻せる。戻した上で線の途切れとゴミを数え直し、途切れが残れば
-    # 完成にせず、残った崩れとして出す
-    final_check = {"flaws": [], "restored": 0, "dust": None}
-    if st.get("image") is not None and _is_person():
-        # 左右の目の色の違い。直す手はまだ無いが、気付いて残った崩れとして出す（描き直しには回さない）
-        # 崩れとして出すのは仕上げの検品（surface_flaws、atelier/qc/picture_flaws.py の eye_colors）。そちらは目の点が瞳に
-        # 乗っていない絵を読めないとして外す（前は点が肌に乗った絵の差 218〜223 を目の色の違いと読み違えた）。ここは数字を残す
-        from atelier.qc import picture_flaws as pf
-        if only_draw:
-            # 測る台（only_draw）は描く工程だけを流す。体の点の模型は土台 1 枚につき 1 回（ラフ画とアタリの目印）だけ呼び、
-            # 最後の絵では読まない（前は検品の無い読み手で「読めない」になり、模型を呼ばなかった。数字は測る台では使わない）
-            ec = {"readable": False, "reason": "測る台では最後の目の色を読みません"}
-        else:
-            try:
-                ec = pf.eye_colors(st["image"], points(st["image"]))
-            except Exception:   # noqa: BLE001
-                ec = {"readable": False}
-        final_check["eye_colors"] = ec
-    line_layer = st["layers"].get("清書")
-    if (st.get("image") is not None and line_layer is not None and line_layer.size == st["image"].size
-            and strong_lines):
-        # 線は下絵として扱い、色で消えてよい。線を戻して途切れを数えるのは、線を強調する画風の頼みのときだけ
-        # Reopening the waiting screen or choosing to keep the draft must
-        # not paint over the exact image already shown and checkpointed.
-        if not (st.get("final_review_dismissed") or st.get("final_local_only")) and not (asked and asked.get("terminal_review")):
-            fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
-            fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
-            if n_px and fixed is not st["image"]:
-                say(f"最終チェック: 直しで消えた線（{n_px} 画素）を、清書のレイヤーから戻しました")
-                st["image"] = fixed   # 門を通した絵（上の admit）
-                final_check["restored"] = n_px
-        lm = pt.lines(st["image"])
-        if lm.get("readable"):
-            if lm["gap"] > pt.LINE_GAP_MOST:
-                final_check["flaws"].append(f"外の輪郭が途切れている（{lm['gap']}）")
-            if lm.get("max_gap", 0) > pt.LINE_MAX_GAP_MOST:
-                final_check["flaws"].append(f"線が途中でずれている（途切れが {lm['max_gap']}）")
-    if st.get("image") is not None:
-        dd = pt.dust(st["image"])
-        if dd.get("readable"):
-            final_check["dust"] = dd["count"]
-    # 磨き上げの最低条件: 最後の絵の崩れの重さが、土台（80 点の一発の絵）より小さくなければ完成にしない。
-    # 土台も最後も崩れが無ければ（比べる検品で 0 同士なら）悪くなってはいないので、そのまま完成にする
-    base_rec = st.get("base") or {}
-    base_sev = base_rec.get("severity")
-    final_sev = None
-    if base_sev is not None and st.get("image") is not None:
-        got_f = measure_base(st["image"])
-        final_sev = None if got_f is None else got_f["severity"]
-    comparison_unreadable = base_rec.get("image") is not None and (base_sev is None or final_sev is None)
-    if comparison_unreadable:
-        say("土台と最後の絵を検品で比較できなかったため、未完成として残します")
-    not_better = None
-    if base_sev is not None and final_sev is not None and final_sev >= base_sev and (base_sev > 0 or final_sev > 0):
-        not_better = f"最初の絵より良くなっていない（崩れの重さ {base_sev} → {final_sev}）"
-        say(f"最後の絵の崩れの重さは {final_sev} で、土台の {base_sev} より小さくなっていません")
-    if not_better is None and base_rec.get("image") is not None and st.get("image") is not None:
-        # 形の見張り: 崩れの数が減っていても、塗りつぶされて原型が無くなっていたら
-        # 良くなったことにはならない（利用者の指摘: 殆ど塗りつぶされて原型が無くなった。
-        # でも判定は良くなってるの？）。数だけでなく、形が残っているかも見る
-        db, da = pt.detail_density(base_rec["image"]), pt.detail_density(st["image"])
-        # 潰れたと言えるのは、密度と鋭さの両方が半分以下になったときだけ（片方だけの
-        # 低下は、柔らかい画風や単純な色面でも起きる。両方いっぺんに無くなるのが
-        # 「塗りつぶされて原型が無い」状態）
-        if (db.get("readable") and da.get("readable")
-                and da["sharp"] < db["sharp"] * FORM_CRUSH and da["density"] < db["density"] * FORM_CRUSH):
-            not_better = "最初の絵より形が潰れている（塗りつぶされて原型が残っていない）"
-            say("最後の絵は最初の絵より形が潰れています（塗りつぶされて原型が残っていない）。崩れの数が減っても、完成にはしません")
-    unresolved = (list(asked["left"]) if asked else []) + passed_over + [f for fl in remaining.values() for f in fl] + ([not_better] if not_better else [])
-    unresolved += [f for f in final_check["flaws"] if f not in unresolved]
-    if st.get("added_during_pro"):
-        req = checks.request(st["image"], st["prompt"]) if st.get("image") is not None and not only_draw else {}
-
-        def normalize_tag(tag):
-            return " ".join(str(tag).lower().replace("_", " ").split())
-
-        verified = {normalize_tag(tag) for tag in (*((req.get("read") or {}).keys()), *(req.get("unknown_drawn") or ()))}
-        unknown = {normalize_tag(tag) for key in ("missing", "fictional", "unknown_unverified") for tag in (req.get(key) or ())}
-        for text in st["added_during_pro"]:
-            tags = {normalize_tag(tag) for tag in text.split(",") if tag.strip()}
-            if not req.get("readable") or not tags or not tags <= verified - unknown:
-                unresolved.append(f"追加指示の反映を確認できていない: {text}")
-    if comparison_unreadable:
-        unresolved.append("土台と最後の絵を検品で比較できなかった")
-    complete = not unresolved
+    v = judged.pop("v", None) if judged.get("image") is st.get("image") else None
+    v = v or judge()
+    final_check, base_rec, base_sev, final_sev = v["final_check"], v["base_rec"], v["base_sev"], v["final_sev"]
+    comparison_unreadable, unresolved, complete = v["comparison_unreadable"], v["unresolved"], v["complete"]
     def without_stage(flaw):
         leading, sep, tail = flaw.partition(": ")
         return tail if sep and leading in names else flaw
@@ -5101,12 +5194,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # A failure discovered with no planned steps left needs a live review
         # step. Saving Plan.done() directly would make resume call label(None).
         retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
-        target = names.index(retry_name)
-        left_to_try = max(0, FINAL_RETRIES - st.get("final_retries", 0)) if target in entry else 0
         choices = ["赤ペンで囲んで直す", "作業を保留"]
         asked = {"phase": names[-1], "index": n - 1, "item": "最終検品",
                  "left": list(unresolved), "why": "最後の検品で崩れが残っています",
-                 "choices": choices, "retry_from": retry_name, "remaining_retries": left_to_try,
+                 "choices": choices, "retry_from": retry_name,
                  "terminal_review": True, "key": pause_key}
         plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
         tell_count()   # 聞く工程を足した分も N に入れる
