@@ -38,12 +38,13 @@ class PlusPipelineTest(TestCase):
             passes={layer:(image,ops) for image,ops,layer,_ in trace_progress(ink)}
         line,initial=passes["線画"]
         clean,final=passes["清書"]
-        self.assertLess(line.getpixel((45,210))[0],255)
+        # 線画は清書の元になる輪郭の線だけで、離れた弱い切れ端は線画にも描かない（糸くず）
+        self.assertEqual(line.getpixel((45,210)),(255,255,255))
         self.assertEqual(clean.getpixel((45,210)),(255,255,255))
         self.assertEqual(clean.getpixel((45,183)),ink.getpixel((45,183)))
         self.assertEqual(clean.getpixel((100,285)),ink.getpixel((100,285)))
         self.assertEqual(clean.getpixel((100,150)),ink.getpixel((100,150)))
-        self.assertTrue(any(any(p[1] == 210 for p in op["points"]) for op in initial))
+        self.assertFalse(any(any(round(p[1]) == 210 for p in op["points"]) for op in initial))
         self.assertFalse(any(any(p[1] == 210 for p in op["points"]) for op in final))
 
     def test_still_life_model_cues_keep_user_subjects_and_original_review(self):
