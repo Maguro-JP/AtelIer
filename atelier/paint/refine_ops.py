@@ -13,7 +13,7 @@ import numpy as np
 
 from atelier.paint.fill_ops import fill_ops
 from atelier.paint.line_ops import line_ops
-from atelier.paint.stroke_marks import dilate, label
+from atelier.paint.stroke_marks import channel_max, dilate, label
 from atelier.paint.stroke_paths import cell_size, pieces, trace
 from atelier.paint.tool_ops import ink_mask, rgb_on_white, stroke_to_op
 
@@ -67,12 +67,12 @@ def score_lines(layer_rgba: np.ndarray, sample) -> dict:
 
 def region_of(sample, below) -> np.ndarray:
     A, B = rgb_on_white(sample).astype(np.int16), rgb_on_white(below).astype(np.int16)
-    return np.abs(A - B).max(axis=2) > REGION_MIN
+    return channel_max(np.abs(A - B)) > REGION_MIN
 
 
 def score_colors(visible_rgb: np.ndarray, sample, region: np.ndarray) -> dict:
     A = rgb_on_white(sample).astype(np.int16)
-    d = np.abs(visible_rgb.astype(np.int16) - A).max(axis=2)
+    d = channel_max(np.abs(visible_rgb.astype(np.int16) - A))
     n = max(1, int(region.sum()))
     mean = float(d[region].mean()) if region.any() else 0.0
     close = float((d[region] <= COLOR_TOL).sum()) / n
@@ -134,7 +134,7 @@ def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str
     vis = composite(below_rgb, layer_rgba)
     A = rgb_on_white(sample)
     h, w = region.shape
-    bad = np.abs(vis.astype(np.int16) - A.astype(np.int16)).max(axis=2) > COLOR_TOL
+    bad = channel_max(np.abs(vis.astype(np.int16) - A.astype(np.int16))) > COLOR_TOL
     cap = max(2.0, 40.0 / (1 + round_no))
     spill = bad & ~region & (layer_rgba[..., 3] > 0)
     ops = _erase_ops(spill, w, cap, start, (layer_rgba[..., 3] > 0) & ~spill & ~bad)
