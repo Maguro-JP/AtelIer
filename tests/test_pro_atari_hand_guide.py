@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from atelier.ai import figure_ink, hand_tools, phase_dirt
+from atelier.ai import hand_tools, phase_dirt, trace_lines
 from tests.test_phase_tools import Clean, Rec
 from tests.test_phases import CLEAN_HAND
 from tests import pro_stop
@@ -21,7 +21,7 @@ class ProAtariHandGuideTest(unittest.TestCase):
         repaired = (13, 19, 23)
         source = []
         references = []
-        real_paths = figure_ink.paths
+        real_paths = trace_lines.paths
 
         class Painter(Rec):
             def paint(self, *args, **kwargs):
@@ -48,13 +48,14 @@ class ProAtariHandGuideTest(unittest.TestCase):
             mask.putpixel(target, 255)
             return out, mask
 
-        def paths(reference, draft, **kwargs):
+        def paths(reference):
+            # 線画は元絵（補修した手の跡の絵）の線を trace_lines で 1 本ずつなぞる（0.1.239 から）
             references.append(reference)
-            return real_paths(reference, draft, **kwargs)
+            return real_paths(reference)
 
         with TemporaryDirectory() as d, patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})), \
                 patch.object(hand_tools, "clear_ghost_finger", side_effect=repair) as action, \
-                patch.object(figure_ink, "paths", side_effect=paths):
+                patch.object(trace_lines, "paths", side_effect=paths):
             got = pro_stop.draw(Painter(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d),
                               checks=Checks, prefer_quality=True)
         action.assert_called_once()

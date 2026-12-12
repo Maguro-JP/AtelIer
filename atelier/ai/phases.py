@@ -1947,6 +1947,35 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import ink_source
         return ink_source.ink(line)
 
+    def scene_ink_paths(raw, size):
+        """場面の線画の道と主の線の数: 元絵（raw）の色の塊の境目だけから測り、size の大きさにそろえる（ラフ画・アタリは読まない）"""
+        from atelier.ai import scene_strokes
+        layout = saved_scene_plan("scene_layout", raw)
+        structure, _, _ = layout if layout is not None else scene_strokes.composition(raw)
+        precise = still_forms(raw)
+        paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
+        major = len(precise[0]) if precise else len(structure)
+        if tuple(size) != raw.size:
+            sx, sy = size[0] / raw.width, size[1] / raw.height
+            paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+        return paths, major
+
+    def scene_lines(reference, paths, size):
+        """場面の線画の元の線: 元絵の線（trace_lines）と、元絵から測った色の塊の境目の道（paths）を size の大きさで合わせた物。
+        paths はこの工程で元絵（reference）だけから測った道で、ラフ画・アタリの絵は読んでいない"""
+        import numpy
+        from PIL import Image as _Image, ImageDraw as _Draw
+        from atelier.ai import ink_source
+        truth = ink_source.reference_lines(reference)
+        if truth.shape != (size[1], size[0]):
+            truth = numpy.asarray(_Image.fromarray(truth).resize(size, _Image.Resampling.NEAREST))
+        sheet = _Image.new("L", size, 0)
+        pen = _Draw.Draw(sheet)
+        for path in paths:
+            if len(path) >= 2:
+                pen.line([(float(x), float(y)) for x, y, *_ in path], fill=255, width=1)
+        return truth | (numpy.asarray(sheet) > 0)
+
     def retrace_ink(cleanup, ink_retry, traced=False):
         """清書は線画の線を 1 本残らず G ペンでなぞる。線画の道がそのまま残っていれば（traced: 線画を描いた道を採ったまま、
         直しで絵が変わっていない）、その道を 1 本ずつそのまま引く。線画の墨を測り直して短い線と長い線の近くを走る線を落とすと、
@@ -1976,7 +2005,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った下描き）の画素は使わない（大きさだけをそろえる）
         if cleanup:
             canvas = cleanup_ink_source()
-            ink_guard(canvas, "清書")
+            # 場面の線画は元絵の色の塊の境目もなぞるので、清書の元（線画のレイヤー）もその境目を元の線として比べる
+            ink_guard(canvas, "清書", allowed=scene_lines(ink_reference(), scene_ink_paths(ink_reference(), canvas.size)[0], canvas.size))
         else:
             size = st["image"].size if st.get("image") is not None else st["base"]["image"].size
             canvas = Image.new("RGB", size, "white")
@@ -1993,14 +2023,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # ラフ画とアタリの線が線画に入った。直した回も元絵からなぞる（地平線を回した直しは元絵を回して写す）
             raw = traced_from = ink_reference()
             ink_guard(raw, "線画", reference=raw)
-            layout = saved_scene_plan("scene_layout", raw)
-            structure, _, _ = layout if layout is not None else scene_strokes.composition(raw)
-            precise = still_forms(raw)
-            paths = precise[3] if precise else scene_strokes.composition(raw, detail=True)[0]
-            major = len(precise[0]) if precise else len(structure)
-            if canvas.size != raw.size:
-                sx, sy = canvas.width / raw.width, canvas.height / raw.height
-                paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+            paths, major = scene_ink_paths(raw, canvas.size)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
             paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
@@ -2014,7 +2037,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if cleanup:
             ink_guard(image, "清書の線", allowed=line_layer_lines(canvas))
         else:
-            ink_guard(image, "線画の線", reference=traced_from)
+            # 場面の線画の道は元絵の色の塊の境目（scene_strokes.composition / still_forms）から作るので、元の線には
+            # trace_lines の線に加えてその境目も入れる。trace_lines だけを元の線にすると、同じ元絵から作った場面のラフ画と
+            # 線画が重なる所（細い道の内と外の輪郭）を「ラフ画にだけある線」と読み違え、線画が描けずに止まった
+            ink_guard(image, "線画の線", allowed=scene_lines(traced_from, paths, canvas.size))
         numbers = {"brush": tool, "strokes": len(strokes)}
         raw = (st.get("base") or {}).get("image")
         marks = []

@@ -78,22 +78,29 @@ class Visible(Flow):
             self.assertEqual(row["visible"],row["settled"])
         self.assertEqual(completed["nav"],completed["settled"])
     def test_pro_direct_ink_updates_dock_without_waiting_for_replay_end(self):
+        """Pro の線画は道具（細いペン）でレイヤーに 1 本ずつ描く（PRO_TOOL_DRAW、brush_reveal の筆は Plus の物）。
+        描いている途中でも、ナビゲーターは描き終わりを待たずにキャンバスの絵に追いつき、手本の絵の画素（赤い印）は出さない"""
         w,p=self.arrange()
+        w.PRO_TOOL_THREADED=False   # 試験がコマを進める
         before=self.row()
         stroke={"tool":"pen","color":(10,25,130),"width":6.0,"points":[(8,30,1.0),(114,30,1.0),(114,140,1.0),(8,140,1.0)]}
         stage=render([stroke],(W,H))
         ImageDraw.Draw(stage).rectangle((22,50,96,109),fill="red")
         stage.info[PHASE_TAG]={"phase":"線画","layer":"線画","tool":"pen","strokes":[stroke],"draw_on_layer":True}
         w.show_preview(stage)
-        self.assertTrue(p.active())
+        queue=w._tool_queue()
+        self.assertTrue(queue.active())
+        queue.step(0.05)   # 工程の用意（レイヤーを立てる）のコマ
         QTest.qWait(455)
         started=self.row()
-        for _ in range(2): p._tick()
+        for _ in range(3):
+            queue.step(0.05)
+        self.assertTrue(queue.active(),"試験の前提: まだ描き終わっていない")
         QTest.qWait(125)
         partial=self.row()
         pos=w.canvas.flatten().pixelColor(48,76).getRgb()[:3]
         self.save([before,started,partial,{"injected_red_sentinel":pos}])
-        self.assertNotEqual(partial["visible"],started["visible"])
+        self.assertNotEqual(partial["settled"],started["settled"])
         self.assertFalse(partial["overlay_visible"])
         self.assertNotEqual(pos,(255,0,0))
         self.assertEqual(partial["nav"],partial["visible"])
