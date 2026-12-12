@@ -309,7 +309,7 @@ class AiResultsMixin:
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
     def _put_phases(self, also: tuple[str, str] | None = None):
-        """工程ごとの検品を会話に出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
+        """直しが要った工程を会話に 1 行で出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""
         studio = getattr(self, "job_studio", None) or self.studio
         rows = getattr(studio, "last_phases", None) if self.job_kind == "draw" else None
@@ -338,17 +338,13 @@ class AiResultsMixin:
                 player.placing = placing
         if also is not None and hasattr(self, "_refresh_layers"):
             self._refresh_layers()
-        for r in rows:
-            left = r["after"] if r["fixed"] else r["found"]
-            # この工程では直さない崩れ・読めなかった検品（phases の deferred_of）も出す。無いときだけ「見つかりませんでした」
-            other = list(r.get("deferred") or []) + [f"読めなかった検品 {u}" for u in (r.get("unread") or [])]
-            if not left and not other and (r.get("uninspected") or r.get("presentation_only")):
-                text = "この工程では検品していません"
-            else:
-                text = "残った崩れ " + "、".join(left[:3]) if left else ("崩れは見つかりませんでした" if not other else "この工程で直す崩れは残っていません")
-            if other:
-                text += "。" + "、".join(other[:3])
-            self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
+        # 確かめ（検品）は裏で行い、工程ごとの結果を会話に流さない。前は工程ごとに「「線画」4 秒: 残った崩れ 〜」を 1 行ずつ出し、
+        # Pro で 10 行、Plus でも段の数だけ会話が流れた。残った崩れは描き終わりの 1 行（_finish）にまとめてあり、
+        # 工程ごとの結果は作業フォルダーの記録に残る。ここで出すのは、直しが要った工程の短い 1 行だけ
+        fixed = list(dict.fromkeys(r["phase"] for r in rows if r.get("fixed")))
+        if fixed:
+            from atelier.ui.phase_display import FIX_LINE
+            self.say(f"{FIX_LINE}: " + "、".join(fixed[:5]))
 
     def _pro_tool_turn(self) -> bool:
         """止めた回が、工程を道具で描く Pro の回だったか。道具にまだ工程が届く前に止めた回でも、模型の工程の絵を

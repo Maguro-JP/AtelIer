@@ -5,7 +5,7 @@
 
 | 題 | 段 | 技術の場所 | 日付 |
 |---|---|---|---|
-| [Pro モードの描き終わるまでの時間を、描き直しと直しの回し方で延ばさない](pro-time-restore.md) | 実装 | `atelier/ai/phases.py` |  |
-| [ラフ画とアタリを、鉛筆と色鉛筆のストロークの並びとして描く](rough-and-atari.md) | アルゴリズム |  |  |
 | [Pro モードの工程を、アプリの道具で 1 本ずつ描く](2026-12-06-drawing-tools.md) | 実装 | `atelier/paint/canvas.py` | 2026-12-06 |
 | [Pro モードの描き終わるまでの時間を、描き直しと直しの回し方で延ばさない](pro-time-restore.md) | 実装 | `atelier/ai/phases.py` |  |
+| [ラフ画とアタリを、鉛筆と色鉛筆のストロークの並びとして描く](rough-and-atari.md) | 実装 | `atelier/ai/body_frame.py` |  |
+| [ラフ画を、描き終わりの絵の輪郭から少し荒い鉛筆の線で描く](rough-outline.md) | 実装 | `atelier/ai/rough_strokes.py` |  |

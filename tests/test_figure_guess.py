@@ -73,11 +73,12 @@ class ProSketchWithoutPoseModel(unittest.TestCase):
         for need in ("頭の形", "十字・縦", "十字・横", "肩の線", "腰の線", "右脚の軸", "左脚の軸", "右膝の印", "左膝の印"):
             self.assertIn(need, got)
 
-    def test_rough_draws_parts_not_one_outline(self):
+    def test_rough_draws_outlines_of_the_picture_without_guides(self):
+        """ラフ画は模型の絵の輪郭の線だけ（人形の部品や中心の線・動きの線のような目安の線を描かない）"""
+        from atelier.ai import stroke_shapes
         got = self.whats("ラフ画")
-        self.assertNotIn("外形", got)
-        for need in ("髪", "顔の形", "右脚", "左脚"):
-            self.assertIn(need, got)
+        self.assertEqual(got, {"輪郭"})
+        self.assertFalse([w for w in got if stroke_shapes.is_guide(w)])
 
 
 if __name__ == "__main__":

@@ -7,8 +7,7 @@
 """
 from __future__ import annotations
 
-# 道具で描く工程。Plus と、レイヤーへ直に直す回（draw_on_layer）は今までの経路のまま
-TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")
+from atelier.paint.pro_layers import KINDS as TOOL_KINDS   # 道具で描く工程（設計の表の工程のレイヤー全部）。Plus は今までの経路のまま
 
 
 class ProToolDrawMixin:
@@ -35,7 +34,9 @@ class ProToolDrawMixin:
     def _wants_tool_draw(self, tag: dict) -> bool:
         from atelier.paint import pro_layers as pro
         tag = tag or {}
-        if not self.PRO_TOOL_DRAW or tag.get("plus_trace") or tag.get("draw_on_layer"):
+        # Pro はレイヤーへ直に描く回（draw_on_layer。精度優先の既定）も道具で描く。前はこの回だけ出来た絵を筆の形で写し
+        # （brush_reveal の paint_into）、レイヤーの絵を差し替え、確かめる間にレイヤーを隠して出していた（利用者の設計に反する）
+        if not self.PRO_TOOL_DRAW or tag.get("plus_trace"):
             return False
         return pro.kind_of(tag) in TOOL_KINDS
 
@@ -120,9 +121,9 @@ class ProToolDrawMixin:
                     previous = pro.FADE.get(stage, {}).get(name, previous)
             if name in live and live[name].opacity == previous:
                 live[name].opacity = value
-        for name in pro.hide_for(kind, live):
-            if name in live:
-                live[name].visible = False
+        # ラフ画とアタリは線画までの物。清書から後の工程に移るときに 1 回だけ隠す（消さない。確かめる間に隠して出すことはしない）
+        from atelier.paint import pro_guard
+        pro_guard.retire_sketches(live, kind)
         layer = Layer(kind, blank(*canvas.size_px()))
         rank = pro.KINDS.index(kind)
         above = [live[k] for k in pro.KINDS[rank + 1:] if k in live]
@@ -174,10 +175,8 @@ class ProToolDrawMixin:
         if kind in pro.LINE_KINDS:
             color = PENCIL_COLOR if tool == "pencil" else None   # 鉛筆は芯の 1 色。色鉛筆・ペンは手本の線の色で 1 色ずつ
             return index, ToolJob(sample, "line", tool, color=color, existing=existing)
-        was = layer.visible
-        layer.visible = False
-        below = qimage_to_pil(canvas.flatten())
-        layer.visible = was
+        # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーを除いて重ねて計算する
+        below = qimage_to_pil(canvas.flatten(without=layer))
         return index, ToolJob(sample, "fill", tool, below=below, existing=existing)
 
     def _tool_replace(self):
@@ -231,15 +230,18 @@ class ProToolDrawMixin:
         live = self._pro_live()
         self._pro_layers = live
         queue = self._tool_queue()
-        if "塗り" in live or any(k == "塗り" for k, _p in queue.items) or not pro.is_line_picture(final):
-            queue.add("塗り", lambda: self._tool_prepare(final, "塗り", pro.TOOL_OF["塗り"]))
+        colors = [k for k in pro.KINDS[len(pro.LINE_KINDS):] if k in live or any(k == q for q, _p in queue.items)]
+        if colors or not pro.is_line_picture(final):
+            # 色の工程のあと: 一番上の色の工程のレイヤーで、見えている絵を描き終わりの絵に近づける
+            kind = colors[-1] if colors else "塗り"
+            queue.add(kind, lambda: self._tool_prepare(final, kind, pro.TOOL_OF[kind]))
         else:
             def top():
+                from atelier.ai import pro_design
+                from atelier.paint import pro_guard
                 live = self._run_layers()
                 kind = pro.top_line(live)
-                for k in pro.hide_for("塗り", live):
-                    if k in live and k != kind:
-                        live[k].visible = False
+                pro_guard.retire_sketches(live, pro_design.CLEAN)   # 線で終わる頼みの最後の線も、清書から後の線
                 return self._tool_prepare(final, kind, pro.TOOL_OF[kind])
             queue.add(pro.top_line(live), top)
         if replace:

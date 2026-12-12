@@ -263,7 +263,8 @@ class ProLayersWindowTest(unittest.TestCase):
         self.w._put_phases(also=(str(path), "検品を通っていない絵"))
 
         self.assertEqual(self.state(), before)
-        self.assertTrue(any("下塗り" in line for line in self.said))
+        # 確かめは裏で行う。直しの要らなかった工程の検品の結果は会話に流さない
+        self.assertFalse(any("下塗り" in line for line in self.said), self.said)
 
     def test_phases_go_to_their_own_layers(self):
         """白いだけのキャンバス: 紙は足さず、ラフ画・アタリ・線画・塗りが別のレイヤーになり、白で塗らない"""
@@ -1238,11 +1239,12 @@ class PhaseTagTest(unittest.TestCase):
     """phases.py が窓へ渡す印に、描くレイヤーが入る"""
 
     def test_layer_of(self):
+        # 色の工程も設計の表（atelier/ai/pro_design.py）の工程ごとのレイヤー。光源は絵を描かないので下塗りと同じ「塗り」
         self.assertEqual([phases.layer_of(n) for n in phases.NAMES[1:]],
-                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
+                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "影", "ハイライト", "仕上げ", "仕上げ"])
         self.assertEqual(phases.layer_of("線の仕上げ"), "線画")
         self.assertEqual(phases.layer_of("サムネイル"), "ラフ画")   # 前の名前の記録
-        self.assertEqual(pro.kind_of({"phase": "影"}), "塗り")       # layer の無い前の版の印
+        self.assertEqual(pro.kind_of({"phase": "影"}), "影")         # layer の無い前の版の印も、工程の名前からレイヤーを決める
 
 
 if __name__ == "__main__":

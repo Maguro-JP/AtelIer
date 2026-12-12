@@ -20,8 +20,16 @@ class ToolQueue:
         from atelier.paint.tool_player import ToolPlayer
         self.canvas = canvas
         self.threaded = threaded
+        from atelier.paint import pro_guard
         self.player = ToolPlayer(canvas, threaded=threaded)
         self.player.on_done = self._done
+        # 道具の筆が進む間（画面のタイマーからも、試験の step からも）は Pro が描いている間。設計に反する操作を例外にする
+        player_step = self.player.step
+
+        def guarded_step(dt):
+            with pro_guard.drawing(canvas):
+                return player_step(dt)
+        self.player.step = guarded_step
         self.items: deque = deque()
         self.current = None        # いま描いている工程の名前
         self.paused = False
@@ -62,6 +70,11 @@ class ToolQueue:
 
     def step(self, dt: float):
         """dt 秒だけ進める（試験と、タイマーを使わないとき）"""
+        from atelier.paint import pro_guard
+        with pro_guard.drawing(self.canvas):
+            self._step(dt)
+
+    def _step(self, dt: float):
         if self.paused:
             return
         if self.current is None and self.items:
@@ -99,6 +112,12 @@ class ToolQueue:
 
     # ---- 中 ----
     def _start_next(self):
+        """次の工程を用意して描き始める。用意（レイヤーを立てる・下を薄くする）も Pro が描いている間として見張る"""
+        from atelier.paint import pro_guard
+        with pro_guard.drawing(self.canvas):
+            self._start_next_guarded()
+
+    def _start_next_guarded(self):
         while self.items and not self.paused and not self.player.active():
             name, prepare = self.items.popleft()
             try:
