@@ -598,7 +598,8 @@ class PhasesTest(unittest.TestCase):
             prompt, path = s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertEqual(prompt, "1girl, red scarf")   # 背景や構図の言葉を足さない
             self.assertTrue(path.exists())
-            self.assertEqual([r["phase"] for r in s.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
+            # 0.1.198 から Pro はラフ画（鉛筆）とアタリ（色鉛筆）から描く（engine の ink_first を外した。線画から始めない）
+            self.assertEqual([r["phase"] for r in s.last_phases], phases.NAMES)
             s.way = "one"
             s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertIsNone(s.last_phases)
@@ -1636,15 +1637,20 @@ class WindowFlowTest(unittest.TestCase):
                     job.one.connect(lambda *_: events.append("one"))
                     job.done.connect(lambda: events.append("done"))
                     record(job)
+                # Pro の工程は道具が 1 工程 20 秒ほどで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+                # 工程の並びと進みの表示なので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
+                w._tool_queue().rate = 50.0
+                from atelier.ai import progress_watch
                 with mock.patch.object(w, "_record_job", side_effect=record_and_watch):
                     w._draw_now("赤いマフラーの子")
-                t = time.time()
-                while w.thread is not None and time.time() - t < 120:
+                watch = progress_watch.StallClock(120.0)
+                while w.thread is not None and not watch.stalled():
                     qapp.processEvents()
                     time.sleep(0.01)
                 qapp.processEvents()
-                self.assertIsNone(w.thread, "描く処理が終わらない")
-                self.assertEqual([r["phase"] for r in s.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
+                self.assertIsNone(w.thread, "描く処理が終わらない（進みが 120 秒止まった）")
+                # 0.1.198 から Pro はラフ画（鉛筆）とアタリ（色鉛筆）から描く（engine の ink_first を外した。線画から始めない）
+                self.assertEqual([r["phase"] for r in s.last_phases], phases.NAMES)
                 self.assertEqual(events, ["one", "done"])   # 1 枚が出来た・終わったの信号は全部の工程のあとに 1 回ずつ
                 self.assertEqual(len(ends), 1)
                 # 進み具合の欄に計画の「工程 i/N 名前／描く・確かめる…」が順に出て、終わるまで帯は満ちない（目的は出さない）
