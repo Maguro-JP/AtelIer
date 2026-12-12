@@ -206,13 +206,14 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             def paint(self, *_args, **_kwargs):
                 return ref.copy()
 
-        def with_mark(real, tool):
-            def wrapped(base, frame, *a, **k):
-                got, info = real(base, frame, *a, **k)
+        def with_mark(real, tool, what="中心線"):
+            # ラフ画は rough_strokes.outline_plan(base)、アタリは atari_strokes.strokes(base, frame, ...) で作る
+            def wrapped(base, *a, **k):
+                got, info = real(base, *a, **k)
                 w, h = base.size
                 sx, sy = w / ref.width, h / ref.height
                 mark = stroke_shapes.stroke(tool, (20, 20, 20), 3.0, [(MARK_X0 * sx, MARK_Y * sy), (MARK_X1 * sx, MARK_Y * sy)],
-                                            "中心線", w, h, flat=1.0)
+                                            what, w, h, flat=1.0)
                 return list(got) + [mark], info
             return wrapped
 
@@ -223,7 +224,7 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             got.setdefault(tag.get("layer"), []).append((image.copy(), list(tag.get("strokes") or [])))
 
         with TemporaryDirectory() as folder, \
-                mock.patch.object(rough_strokes, "plan", with_mark(rough_strokes.plan, "pencil")), \
+                mock.patch.object(rough_strokes, "outline_plan", with_mark(rough_strokes.outline_plan, "pencil", "輪郭")), \
                 mock.patch.object(atari_strokes, "strokes", with_mark(atari_strokes.strokes, "color_pencil")):
             phases.draw(Painter(), "a girl standing in a meadow", 7, ref.size, Path(folder), checks=Clean, only_draw=True,
                         prefer_quality=True, original_request="a girl standing in a meadow", on_preview=keep)
@@ -234,8 +235,9 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             return int((band < 200).sum())
 
         # 印がラフ画かアタリに届いている（届かないまま通る試験にしない）
-        guide = [on_mark(im) for lay in ("ラフ画", "アタリ") for im, _s in got.get(lay, [])]
-        self.assertTrue(guide and max(guide) > 0, f"印の線がラフ画・アタリに届いていない: {guide}")
+        for lay in ("ラフ画", "アタリ"):   # 両方に届いている（片方の差し込みが空振りしたまま通る試験にしない）
+            guide = [on_mark(im) for im, _s in got.get(lay, [])]
+            self.assertTrue(guide and max(guide) > 0, f"印の線が{lay}に届いていない: {guide}")
         cleans = got.get("清書", [])
         self.assertTrue(cleans, f"清書の絵が窓に渡っていない: {list(got)}")
         for image, strokes in cleans:

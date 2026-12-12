@@ -59,8 +59,9 @@ class PhaseImagesTest(unittest.TestCase):
                 return center_line(im) if phases.ROUGH_WORDS in prompt_ else im
 
         def with_center(real, what, tool):
-            def wrapped(base, frame, *a, **k):
-                lines, info = real(base, frame, *a, **k)
+            # ラフ画は rough_strokes.outline_plan(base)、アタリは atari_strokes.strokes(base, frame, ...) で作る
+            def wrapped(base, *a, **k):
+                lines, info = real(base, *a, **k)
                 w, h = base.size
                 # 縦の中心線と、肩の高さの横の線（体の上の縁に重ねる。下敷きの補強が土台の縁と重なる所を拾うので）
                 axis = stroke_shapes.stroke(tool, MARK, 2.0, [(w / 2, 1), (w / 2, h - 2)], what, w, h, flat=1.0)
@@ -72,7 +73,7 @@ class PhaseImagesTest(unittest.TestCase):
         sent = []
         with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
                 mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
-                mock.patch.object(rough_strokes, "plan", with_center(rough_strokes.plan, "中心の軸", "pencil")), \
+                mock.patch.object(rough_strokes, "outline_plan", with_center(rough_strokes.outline_plan, "中心の軸", "pencil")), \
                 mock.patch.object(atari_strokes, "strokes", with_center(atari_strokes.strokes, "中心線", "color_pencil")):
             keep = Path(d) / "k"
             got = phases.draw(RoughPainter(), prompt, 5, (64, 96), keep, checks=C, prefer_quality=prefer_quality,
@@ -93,6 +94,8 @@ class PhaseImagesTest(unittest.TestCase):
         guide = {k: v for k, v in counts.items() if k.endswith("-ラフ.png") or "-ラフ画" in k or "-アタリ" in k}
         guide_sent = [n for lay, n in sent if lay in ("ラフ画", "アタリ")]
         self.assertGreater(sum(guide.values()) + sum(guide_sent), 0, (counts, sent))
+        if prefer_quality:   # Pro はラフ画にも印が届く（ラフ画の差し込みが空振りしたまま通る試験にしない）
+            self.assertGreater(sum(n for lay, n in sent if lay == "ラフ画"), 0, sent)
         checked = []
         for name, n in counts.items():
             stem = name[:-4] if name.endswith(".png") else name
