@@ -334,7 +334,7 @@ class AiResultsMixin:
         from atelier.ui.phase_display import drawn
         rows = drawn(rows)   # 描かない工程（目的）は番号にもレイヤーにも出さない
         pairs = [(f"工程 {i}: {r['phase']}", r["image"]) for i, r in enumerate(rows, 1) if r.get("image")]
-        if self._pro_live():
+        if self._pro_live() or getattr(self, "_pro_tool_used", False):
             # The canvas already holds editable layers. The phase files are
             # composite snapshots and must not be inserted as extra layers.
             pairs = []
@@ -403,6 +403,8 @@ class AiResultsMixin:
                 # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
+                # 道具で描いた回は、模型の工程の絵を隠したレイヤーにも貼らない（道具が描いた所までをそのまま残す）
+                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False)
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
                     if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
                         # The GUI can show partially replayed strokes from

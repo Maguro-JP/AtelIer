@@ -1,0 +1,135 @@
+"""AI がアプリの道具で描くときの「操作」（1 本のストローク）。手本から作り（line_ops・fill_ops・refine_ops）、
+tool_player が 1 つずつ Canvas の道具の経路（tool_stroke_begin → tool_stroke_to → tool_stroke_end）で実行する。
+
+1 つの操作は、道具 1 つ・色 1 つ・太さ 1 つと、点と筆圧の列。紙に付けてから上げるまでの 1 本で、操作の間は道具を上げて移る。
+色を替える・道具を替えるのは操作の間だけ（持ち替え）。模型の絵は手本として読むだけで、キャンバスに貼らない。
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from PIL import Image
+
+from atelier.paint import tool_motion
+
+# 工程の画材（tool_motion.TOOLS の鍵、工程の印の tool）→ ブラシの欄の名前（atelier/paint/brush.py の PRESETS）
+BRUSH_OF = {"pencil": "鉛筆", "color_pencil": "色鉛筆", "pen": "細いペン", "gpen": "Gペン",
+            "brush": "筆", "watercolor": "水彩の筆", "eraser": "消しゴム"}
+# アタリを色鉛筆で引くときの 1 本の色（水色。下描きを水色の色鉛筆で取る描き方が多い。値は私の推測）。
+# 頼みに色の指定があれば指定が勝つ。決めるのは呼ぶ側（どの色で引くかを line_ops の color に渡す）
+ATARI_COLOR = (70, 150, 220)
+# 鉛筆の芯の 1 色（黒鉛の濃い灰色。濃さは筆圧と紙の目で変わる。値は私の推測）。ラフ画の鉛筆は手本の色を使わず、この 1 色で引く
+PENCIL_COLOR = (70, 70, 70)
+INK_DROP = 22    # 線の手本で、紙の明るさよりこれだけ暗い所を線とみる（これより薄い所は紙のトーンや線の縁のごく薄い所）
+INK_LUM = 235   # 紙が明るくても、これより明るい所は線とみない
+
+
+def ink_mask(rgb: np.ndarray) -> np.ndarray:
+    """線の手本の、線とみる画素（bool）。紙の明るさは絵の明るい方から 1 割の所で測る（灰色の紙でも線を拾う）。
+    決まった暗さ（明るさ 200 より暗い所）だけを線にすると、縮めた絵の細い線（灰色の 1〜2 画素）を落とした"""
+    a = rgb.astype(np.float32)
+    lm = a[..., 0] * 0.299 + a[..., 1] * 0.587 + a[..., 2] * 0.114
+    paper = float(np.percentile(lm, 90))
+    return lm < min(INK_LUM, paper - INK_DROP)
+
+
+@dataclass
+class Op:
+    """1 本のストローク。points は (N, 2) の絵の画素、pressures は (N,) の筆圧（0〜1）、size は筆圧 1 での太さ（画素）"""
+    tool: str                      # tool_motion.TOOLS の鍵（速さと道具の先の形）
+    color: tuple                   # (r, g, b)。このストロークが置く 1 色（消しゴムは使わない）
+    size: float
+    points: np.ndarray
+    pressures: np.ndarray
+    kind: str = "line"             # line・fill・erase
+    length: float = field(init=False, default=0.0)
+
+    def __post_init__(self):
+        self.points = np.asarray(self.points, np.float64).reshape(-1, 2)
+        self.pressures = np.clip(np.asarray(self.pressures, np.float64).reshape(-1), 0.0, 1.0)
+        if len(self.pressures) != len(self.points):
+            raise ValueError("筆圧の数は点の数と一致させてください")
+        self.color = tuple(int(v) for v in self.color[:3])
+        seg = np.hypot(*np.diff(self.points, axis=0).T) if len(self.points) > 1 else np.zeros(0)
+        self.arc = np.concatenate([[0.0], np.cumsum(seg)])
+        self.length = float(self.arc[-1])
+
+    @property
+    def brush(self) -> str:
+        return BRUSH_OF.get(self.tool, "細いペン")
+
+    def at(self, s: float):
+        """道のり s での (x, y, 筆圧)"""
+        if len(self.points) == 1:
+            return float(self.points[0, 0]), float(self.points[0, 1]), float(self.pressures[0])
+        s = min(max(s, 0.0), self.length)
+        return (float(np.interp(s, self.arc, self.points[:, 0])), float(np.interp(s, self.arc, self.points[:, 1])),
+                float(np.interp(s, self.arc, self.pressures)))
+
+
+def rgb_on_white(img) -> np.ndarray:
+    """PIL の絵（RGBA なら白い紙の上に置いた見え方）を uint8 の RGB にする"""
+    if isinstance(img, np.ndarray):
+        a = img
+        if a.ndim == 3 and a.shape[2] == 4:
+            al = a[..., 3:4].astype(np.float32) / 255.0
+            return np.rint(a[..., :3] * al + 255.0 * (1 - al)).astype(np.uint8)
+        return a[..., :3].astype(np.uint8)
+    if img.mode in ("RGBA", "LA", "P"):
+        im = img.convert("RGBA")
+        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        bg.alpha_composite(im)
+        return np.asarray(bg.convert("RGB"))
+    return np.asarray(img.convert("RGB"))
+
+
+def taper(u: np.ndarray, low: float) -> np.ndarray:
+    """入りと抜きで弱く、真ん中で 1 の筆圧の掛け率（tool_motion.Tool.pressure と同じ形。low は一番弱い所）"""
+    return low + (1.0 - low) * np.sin(np.pi * np.clip(u, 0.0, 1.0)) ** 0.6
+
+
+def stroke_to_op(st, tool: str, color, kind: str, width: int, size_cap: float | None = None, min_size: float = 1.0,
+                 px_mm: float | None = None) -> Op:
+    """stroke_paths.Stroke（通り道と、その道が受け持つ画素）を操作にする。太さは道が受け持つ画素までの距離（need）から決め、
+    筆圧は点ごとの need の割合と入り抜き（道具の low）を掛ける。筆圧で太さの変わらない道具（細いペン）は、太さだけが効く。
+    px_mm を渡すと、太さを道具の実物の太さの範囲（tool_motion.size_range_px）に収める。塗り（fill）は、点の縁の薄い所で
+    受け持つ画素が塗り残らないよう、点のほぼ塗りつぶせる半径（tool_fit.solid_share）で need を覆う太さにする"""
+    st.settle(width)
+    need = np.maximum(np.asarray(st.need, np.float64) - 0.5, 0.5)
+    if not len(need):
+        need = np.array([0.5])
+    half = float(np.percentile(need, 70))
+    reach = half
+    if kind == "fill":
+        from atelier.paint.brush import PRESETS
+        from atelier.paint.tool_fit import solid_share
+        b = next((x for x in PRESETS if x.name == BRUSH_OF.get(tool, "")), None)
+        if b is not None:
+            reach = half / solid_share(b)
+    size = max(min_size, 2.0 * reach)
+    if size_cap is not None:
+        size = max(min_size, min(size, size_cap))
+    if px_mm is not None:
+        lo, hi = tool_motion.size_range_px(tool, px_mm)
+        size = max(min(min_size, lo), min(size, hi))
+    t = tool_motion.TOOLS.get(tool, tool_motion.TOOLS["pen"])
+    if len(st.path) > 1 and st.length > 0:
+        u = st.arc / st.length
+        pr = np.clip(need / max(half, 1e-6), 0.1, 1.0) * taper(u, t.low)
+    else:
+        pr = np.ones(len(st.path))
+    return Op(tool, color, size, st.path, pr, kind)
+
+
+def order_near(groups: list, start=(0.0, 0.0)) -> list:
+    """塊（center を持つ物）を、今の位置から近い順に並べる（大きい順に並べると、遠くと近くを行き来した）"""
+    left = list(groups)
+    out = []
+    cur = np.asarray(start, np.float64)
+    while left:
+        i = min(range(len(left)), key=lambda k: float(np.hypot(*(np.asarray(left[k].center) - cur))))
+        g = left.pop(i)
+        out.append(g)
+        cur = np.asarray(g.center, np.float64)
+    return out

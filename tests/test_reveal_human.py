@@ -172,6 +172,9 @@ class QueueTest(unittest.TestCase):
         from tests.test_works import window
         with TemporaryDirectory() as d:
             w = window(d)
+            # 筆（brush_reveal.Player）で工程の絵を見せる経路を測る。Pro の既定の道具で描く経路は
+            # tests/test_pro_draw_with_tools.py が測る
+            w.PRO_TOOL_DRAW = False
             try:
                 body(w)
             finally:

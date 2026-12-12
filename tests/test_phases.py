@@ -1950,6 +1950,9 @@ class WorkLayerTest(unittest.TestCase):
         qapp = app()
         d = Path(self.enterContext(TemporaryDirectory()))
         w = Window(Studio(FakeWords(), Painter(), d))
+        # 工程の絵をそのままレイヤーに置く見せ方（筆の経路）の決まりを測る。Pro の既定の道具で描く経路は
+        # 手本に近づけるだけで画素は同じにならないので、tests/test_pro_draw_with_tools.py が別に測る
+        w.PRO_TOOL_DRAW = False
         self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
         w.canvas.new_canvas(64, 64) if hasattr(w.canvas, "new_canvas") else None
         before = [(l.name, l.visible) for l in w.canvas.layers]

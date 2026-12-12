@@ -10,12 +10,13 @@ from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
 from atelier.app.window.jobs import Task
 from atelier.ui.icons import icon
+from atelier.app.window.pro_tool_draw import ProToolDrawMixin
 from pathlib import Path
 import sys
 import time
 
 
-class ResultsAndProgressMixin:
+class ResultsAndProgressMixin(ProToolDrawMixin):
     """結果の置き方、止める処理、裏の処理の後片付け、進みの表示（Window が継承する）"""
 
     def show_preview(self, img):
@@ -99,6 +100,7 @@ class ResultsAndProgressMixin:
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
@@ -369,6 +371,11 @@ class ResultsAndProgressMixin:
         canvas = self.canvas
         kind = pro.kind_of(tag)
         live = self._pro_live()
+        if self._wants_tool_draw(tag):
+            # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
+            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り"))):
+                self.tool_draw_phase(img, tag)
+            return
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
@@ -751,6 +758,8 @@ class ResultsAndProgressMixin:
         （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
+        if getattr(self, "_pro_tool_used", False):
+            return self.tool_draw_final(path, reveal=reveal and not stopped)
         live = self._pro_live()
         if not live:
             return False
@@ -1059,6 +1068,11 @@ class ResultsAndProgressMixin:
         2. 旗を見ない重い工程（模型の読み込み、言葉の模型の答え待ち、検品、仕上げ）の裏の糸へ Stopped を投げ込む
         3. 裏の糸の終わりを待たずに、画面をすぐ待機に戻す。止めた回の答えは捨てる（キャンバスは元のまま）
         4. 裏の糸が終わったら、メモリを返す（_reap）"""
+        if getattr(self, "_pro_tool_queue", None) is not None and self._pro_tool_queue.active():
+            self._pro_tool_queue.finish()   # 道具を上げ、残りの工程は描かない（描いた所までは残る）
+            if self.thread is None:
+                self.statusBar().showMessage("道具で描くのを止めました", 4000)
+                return
         player = getattr(self, "_phase_player", None)
         if self.thread is None and not getattr(self, "asking", False) and player is not None and player.active():
             player.finish()

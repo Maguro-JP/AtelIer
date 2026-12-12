@@ -163,6 +163,9 @@ class Base(LW.Base):
 
     def setUp(self):
         super().setUp()
+        # この試験は筆（brush_reveal.Player）で見せる経路と、AI モードでは見せないことを測る。
+        # Pro の既定の道具で描く経路は tests/test_pro_draw_with_tools.py が測る
+        self.w.PRO_TOOL_DRAW = False
         from atelier.app.settings import AI_MODE
         self.way(AI_MODE)
         self.addCleanup(lambda: self.w.settings.set("draw_way", AI_MODE))   # 次の試験の窓に描き方を残さない

@@ -1,0 +1,371 @@
+"""AI がアプリの道具で描く様子を、1 本ずつ時間をかけて実行する（Pro モードで描いている回の工程に使う）。
+
+手本（模型が描いた工程の絵）は、どこに・どの道具で・何色で描くかを読むためだけに使い、キャンバスには貼らない。
+レイヤーの画素を置くのは、人が筆で描くときと同じ Canvas の道具の経路（tool_stroke_begin → tool_stroke_to → tool_stroke_end。
+中は begin_stroke → _paint → brush.stamp → end_stroke）だけ。
+
+- 操作（tool_ops.Op）を 1 つずつ実行する。1 本は始めから終わりまで続けて引き、操作の間は道具を上げて移る。
+  1 コマで進むストロークは 1 本まで（ストロークを描き終えたコマでは次のストロークを始めない）
+- 速さは道具ごとの上限（tool_motion）の中。1 本の中は入りと抜きが遅く、真ん中が速い。上げて移るときは描くより速く、
+  道具か色を替えるときは持ち替えの間を置く
+- 1 回描き終えたら、描いたレイヤーと手本を比べ（refine_ops）、はみ出した所を消しゴムで消してから足りない所を細い道具で
+  描き足す。誤りが減らなくなるまで繰り返す。回数と秒では切らない。止めるのは進みが止まったときと、stop が呼ばれたときだけ
+- 道具の先は描いている間ずっと見せる（Canvas.show_tool_tip。紙に付いている間はいまの 1 色、上げている間は点線の輪）
+- 工程 1 つぶん（初めの描き込みと描き足しの全部）を元に戻すの 1 手にまとめる（私の推測。人の 1 本ずつでは戻す手が多すぎる）
+重い計算（手本から操作を作る、比べて描き足しを作る）は別のスレッドで行い、画面のスレッドは止めない。
+"""
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+
+import numpy as np
+
+from atelier.paint import tool_motion
+from atelier.paint.fill_ops import fill_ops
+from atelier.paint.line_ops import line_ops
+from atelier.paint.refine_ops import (composite, progressed, refine_fill, refine_lines, region_of, score_colors,
+                                      score_lines)
+from atelier.paint.tool_ops import rgb_on_white
+
+
+class ToolJob:
+    """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
+    sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
+
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None):
+        # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
+        # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
+        # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
+        self.sample = rgb_on_white(sample)
+        self.raw = self.sample
+        self.kind, self.tool, self.color = kind, tool, color
+        h, w = self.sample.shape[:2]
+        self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
+        self.region = None
+        self._prepared = kind != "fill"
+        # 描くレイヤーに先に描いてある物（同じ工程の描き直し、描き終わりの絵を前の工程のレイヤーにそろえるとき）。
+        # あれば、初めから全部を描き直さず、比べて違う所だけを消して描き足す（全部を描き直すと、同じ線や色をもう一度なぞった）
+        self.existing = existing if existing is not None and np.asarray(existing)[..., 3].any() else None
+
+    def _prepare(self):
+        """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
+        （ならさずに追うと、ざらつきの 1 画素ごとに別の色で点を打ち、何千色も持ち替えた）。裏のスレッドで 1 回だけ行う"""
+        if self._prepared:
+            return
+        from atelier.paint.fill_ops import smooth_colors
+        self.sample = smooth_colors(self.raw)
+        self.region = region_of(self.sample, self.below)
+        self._prepared = True
+
+    def first_ops(self, start=(0.0, 0.0)) -> list:
+        self._prepare()
+        if self.existing is not None:
+            return self.refine(self.existing, 0, start)
+        if self.kind == "fill":
+            return fill_ops(self.sample, self.below, self.tool, start=start)
+        return line_ops(self.sample, self.tool, color=self.color, start=start)
+
+    def score(self, layer_rgba: np.ndarray) -> dict:
+        self._prepare()
+        if self.kind == "fill":
+            return score_colors(composite(self.below, layer_rgba), self.sample, self.region)
+        return score_lines(layer_rgba, self.sample)
+
+    def refine(self, layer_rgba: np.ndarray, round_no: int, start=(0.0, 0.0)) -> list:
+        self._prepare()
+        if self.kind == "fill":
+            return refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start)
+        return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start)
+
+
+def near_text(scores: list) -> str:
+    """回ごとの近さ（refine_ops の score）の最後を、人に見せる 1 つの数にする。線は手本の線を覆った割合、塗りは色の合った割合"""
+    if not scores:
+        return ""
+    last = scores[-1]
+    v = last.get("cover", last.get("close"))
+    return "" if v is None else f"{round(100 * float(v))}%"
+
+
+def layer_rgba(canvas, index: int) -> np.ndarray:
+    """キャンバスのレイヤーの画素（前乗算でない RGBA の uint8）"""
+    from atelier.app.window.image_convert import qimage_to_pil_rgba
+    return np.asarray(qimage_to_pil_rgba(canvas.layers[index].image))
+
+
+PIXEL_CENTER = 0.5   # 操作の点は画素の番号（画素の真ん中）。キャンバスの座標では画素 i は i〜i+1 なので、真ん中は i+0.5
+
+
+class ToolPlayer:
+    """canvas（atelier/paint/canvas.py の Canvas）の 1 枚のレイヤーに、ToolJob を道具で描く。
+    start で始め、画面のスレッドのタイマー（TICK_MS）で進む。試験は threaded=False にして step(dt) で進められる"""
+
+    TICK_MS = 16
+    MAX_LAG = 0.25    # 1 コマで進める実の秒の上限（画面が長く止まったあと、道具が一気に進まないように）
+
+    def __init__(self, canvas, threaded: bool = True):
+        from PySide6.QtCore import QObject, QTimer
+        self.canvas = canvas
+        self.threaded = threaded
+        self.timer = QTimer(canvas if isinstance(canvas, QObject) else None)
+        self.timer.setInterval(self.TICK_MS)
+        self.timer.timeout.connect(self._tick)
+        self.job: ToolJob | None = None
+        self.layer = -1
+        self.rate = 1.0          # 全体の速さの倍率（全部の操作を同じ倍率で速める・遅くする。操作は捨てない）
+        self.on_done = None      # 描き終えたとき（止めたときも）に scores を受け取る口
+        self.reset()
+
+    def reset(self):
+        self.ops: deque = deque()
+        self.op = None
+        self.last_op = None      # 最後に持った操作（比べている間も、その道具の先を見せる）
+        self.phase = "idle"      # idle・wait（計算待ち）・travel（上げて移る）・draw（紙に付けて描く）・done
+        self.t = 0.0
+        self.dur = 0.0
+        self.pos = (0.0, 0.0)
+        self.from_pos = (0.0, 0.0)
+        self.s_prev = 0.0
+        self.last_brush = None
+        self.round = 0
+        self.scores: list = []   # 回ごとの近さ（refine_ops の score。初めの描き込みのあとから）
+        self.errors: list = []
+        self.error = None        # 止まった理由（描いていたレイヤーが無くなった、計算が落ちたなど）。描き終えたときは None
+        self.strokes_done = 0
+        self.plan_seconds: list = []   # 操作を作るのにかかった秒（回ごと）
+        self._ready: deque = deque(maxlen=1)
+        self._token = 0
+        self._last = None
+        self.paused = False
+
+    # ---- 始める・止める ----
+    def start(self, job: ToolJob, layer: int | None = None, record: bool = True):
+        """layer のレイヤーに job を描き始める。record を外すと、元に戻すには積まない（呼び手が工程の前に並びの丸ごとを積むとき）"""
+        self.stop()
+        self.reset()
+        self.job = job
+        self.canvas.tool_work_begin(layer, record=record)
+        self.layer = self.canvas.current
+        px = tool_motion.px_per_mm(self.canvas.size_px())
+        self.px_mm = px
+        self._compute(lambda: job.first_ops(self.pos))
+        self.phase = "wait"
+        if self.threaded:
+            self._last = None
+            self.timer.start()
+
+    def active(self) -> bool:
+        return self.phase not in ("idle", "done")
+
+    def pause(self):
+        """一時停止。描いている途中のストロークはそこで道具を上げる（再開すると同じ所から続きを引く）"""
+        if not self.active() or self.paused:
+            return
+        self.paused = True
+        self.timer.stop()
+        if self.phase == "draw":
+            self.canvas.tool_stroke_end()
+
+    def resume(self):
+        if not self.paused:
+            return
+        self.paused = False
+        if self.phase == "draw" and self.op is not None:
+            x, y, p = self.op.at(self.s_prev)
+            self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
+        if self.threaded:
+            self._last = None
+            self.timer.start()
+
+    def stop(self):
+        """止める。描いた所までを残し、元に戻すの 1 手にまとめる"""
+        if self.phase in ("idle", "done"):
+            return
+        self.timer.stop()
+        self._token += 1
+        self._finish()
+
+    def _finish(self):
+        self.timer.stop()
+        try:
+            self.canvas.tool_stroke_end()
+            self.canvas.tool_work_end()
+        finally:
+            self.canvas.hide_tool_tip()
+            self.phase = "done"
+        if callable(self.on_done):
+            self.on_done(self.scores)
+
+    # ---- 裏の計算 ----
+    def _compute(self, fn):
+        self._token += 1
+        tok = self._token
+        box = self._ready = deque(maxlen=1)
+
+        def work():
+            t0 = time.perf_counter()
+            try:
+                out = fn()
+            except Exception as e:   # noqa: BLE001  計算の失敗は理由を残して止める（黙って描いたことにしない）
+                out = e
+            if tok == self._token:
+                box.append((out, time.perf_counter() - t0))
+        if self.threaded:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
+
+    def _ask_refine(self):
+        """描いたレイヤーを手本と比べ、近さを残し、描き足し・消しを裏で作る"""
+        i = self.canvas.tool_work_layer()   # 並びが変わっても（隠したレイヤーを下に足したなど）描いているレイヤーの実物を見る
+        if i < 0:
+            self.error = "描いていたレイヤーが無くなりました"
+            self._finish()
+            return
+        self.layer = i
+        img = layer_rgba(self.canvas, i)
+        job, rnd, start = self.job, self.round, self.pos
+
+        def fn():
+            sc = job.score(img)
+            return sc, job.refine(img, rnd, start)
+        self._compute(fn)
+        self.phase = "wait"
+
+    def _take(self) -> bool:
+        """裏の計算が届いていれば受け取って次へ進む。届いていなければ False"""
+        if not self._ready:
+            return False
+        out, secs = self._ready.pop()
+        self.plan_seconds.append(round(secs, 3))
+        if isinstance(out, Exception):
+            self.error = f"{type(out).__name__}: {out}"
+            self._finish()
+            return True
+        if isinstance(out, tuple):
+            sc, ops = out
+            self.scores.append(sc)
+            self.errors.append(sc["error"])
+            self.round += 1
+            if not ops or not progressed(self.errors):
+                self._finish()
+                return True
+        else:
+            ops = out
+        self.ops = deque(ops)
+        if not self.ops:
+            self._ask_refine()
+            return True
+        self._next()
+        return True
+
+    # ---- 進める ----
+    def _tick(self):
+        now = time.monotonic()
+        dt = self.TICK_MS / 1000.0 if self._last is None else min(self.MAX_LAG, max(0.0, now - self._last))
+        self._last = now
+        try:
+            self.step(dt)
+        except Exception as e:   # noqa: BLE001  画面のタイマーの中で落とさない。理由を残して止める（描いた所までは残す）
+            self.error = f"{type(e).__name__}: {e}"
+            self._finish()
+
+    def _next(self):
+        """次の操作へ。道具を上げて移る時間を決める（道具か色を替えるときは持ち替えの間を足す）"""
+        if not self.ops:
+            self.op = None
+            self._ask_refine()
+            return
+        self.op = self.ops.popleft()
+        self.last_op = self.op
+        self.from_pos = self.pos
+        x0, y0 = self.op.points[0]
+        dist = float(np.hypot(x0 - self.pos[0], y0 - self.pos[1]))
+        d = max(tool_motion.PEN_LIFT_S, dist / (tool_motion.TRAVEL_MM_S * self.px_mm))
+        key = (self.op.brush, self.op.color)
+        if self.last_brush is not None and key != self.last_brush:
+            d += tool_motion.SWITCH_S
+        self.last_brush = key
+        self.phase, self.t, self.dur = "travel", 0.0, d
+
+    def _draw_seconds(self, op) -> float:
+        if op.length <= 0:
+            return tool_motion.DOT_S
+        t = tool_motion.TOOLS.get(op.tool, tool_motion.TOOLS["pen"])
+        return op.length / t.speed_px(self.px_mm)
+
+    def step(self, dt: float):
+        """dt 秒（実の秒）だけ進める"""
+        if self.paused or not self.active():
+            return
+        budget = dt * self.rate
+        while self.active():
+            if self.phase == "wait":
+                if not self._take():
+                    break
+                continue
+            if self.phase == "travel":
+                adv = min(budget, self.dur - self.t)
+                self.t += adv
+                budget -= adv
+                k = 1.0 if self.dur <= 0 else self.t / self.dur
+                x0, y0 = self.op.points[0]
+                self.pos = (self.from_pos[0] + (x0 - self.from_pos[0]) * k, self.from_pos[1] + (y0 - self.from_pos[1]) * k)
+                if self.t < self.dur - 1e-12:
+                    break
+                x, y, p = self.op.at(0.0)
+                self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
+                self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._draw_seconds(self.op), 0.0
+                self.pos = (x, y)
+                continue
+            if self.phase == "draw":
+                adv = min(budget, self.dur - self.t)
+                self.t += adv
+                budget -= adv
+                tau = 1.0 if self.dur <= 0 else self.t / self.dur
+                u = float(np.interp(tau, *tool_motion.ease_table())) if self.op.length > 0 else 1.0
+                self._feed(u * self.op.length)
+                if self.t < self.dur - 1e-12:
+                    break
+                self.canvas.tool_stroke_end()
+                self.strokes_done += 1
+                self._next()
+                break   # 1 コマで進むストロークは 1 本まで。次のストロークは次のコマから
+        self._show_tip()
+
+    def _feed(self, s: float):
+        """道のり s_prev から s までを、通り道の折れ目ごとに道具で引く"""
+        op = self.op
+        if s <= self.s_prev and op.length > 0:
+            return
+        if op.length > 0:
+            inner = op.arc[(op.arc > self.s_prev) & (op.arc < s)]
+            for v in list(inner) + [s]:
+                x, y, p = op.at(float(v))
+                self.canvas.tool_stroke_to(x + PIXEL_CENTER, y + PIXEL_CENTER, p)
+            self.pos = (x, y)
+        self.s_prev = s
+
+    def tip_state(self):
+        """いまの道具の先 (x, y, 半径, 色, 道具, 紙に付いているか)。見せる物が無ければ None"""
+        if self.phase == "wait" and self.last_op is not None:
+            # 比べて次の描き足しを考えている間も、道具は紙の上で止まって見える（上げた形）。隠すと先が消えて見えた
+            op = self.last_op
+            return (self.pos[0], self.pos[1], op.size / 2.0, op.color, op.tool, False)
+        if self.op is None or self.phase not in ("travel", "draw"):
+            return None
+        drawing = self.phase == "draw"
+        p = self.op.at(self.s_prev)[2] if drawing else 1.0
+        brush = self.canvas.brushes.get(self.op.brush)
+        k = max(brush.min_size, p) if brush is not None and brush.size_pressure else 1.0
+        return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
+
+    def _show_tip(self):
+        st = self.tip_state()
+        if st is None:
+            self.canvas.hide_tool_tip()
+            return
+        x, y, r, c, tool, drawing = st
+        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, c if tool != "eraser" else (255, 255, 255), tool, drawing)

@@ -1,0 +1,158 @@
+"""色の手本（塗りの工程の絵）を、1 色ずつの塗りのストローク（tool_ops.Op）に分ける。
+
+- 手本と下の見え方（below）の差の画素を、色の近い画素ごとに 1 色にまとめる（stroke_marks.split の面の跡。差 24 以内を 1 色）
+- 色は明るい色から暗い色の順に塗る（水彩で明るい色から重ねる描き方。暗い色の縁が明るい色のはみ出しを覆う）。
+  1 色の所を全部塗り終えてから、道具を上げて次の色に替える（1 本のストロークが置く色は 1 つ）
+- 1 色の中は、つながった塊ごとに、今の位置から近い順。広い塊は長い向きに往復する帯（stroke_paths.sweep）、
+  筆の幅に収まる細い塊は真ん中をなぞる 1 本（stroke_paths.trace）、1 升の塊は点を置く 1 手
+- 筆の太さは塊の太さに合わせ、実物の筆の幅（tool_motion.BRUSH_MM、2〜20 mm）の中に収める。size_cap で上限を下げられる
+  （描き足しの回で、細い筆に持ち替える）
+- はみ出さない: 1 色を塗るとき、その色の所と境目の数画素（BLEED）の外（紙の白や、離れたほかの色の所）には穂先を掛けない
+  （tool_fit.fit_ops）。残った細い隙間は、比べたあと（refine_ops）に細い筆で塗る
+- 手本の色の揺れのうち、筆で出せない細かいざらつき（1〜2 画素ごとの色の揺れ）は追わない。塗る手本は、まわりの中央値と
+  少ししか違わない画素をならした物（smooth_colors）。追うと、1 画素ずつ別の色で点を打ち、面を塗る動きにならなかった
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from atelier.paint import tool_motion
+from atelier.paint.stroke_marks import dilate, lum, split
+from atelier.paint.tool_fit import distance_to, fit_ops
+from atelier.paint.stroke_paths import cell_size, dot, pieces, sweep, trace
+from atelier.paint.tool_ops import order_near, rgb_on_white, stroke_to_op
+
+
+GRAIN_TOL = 90   # まわり（3×3）の中央値とこれ以内しか違わない画素は、ざらつきとみてならす（目や細い線のような
+                 # はっきり違う小さな所は残す。全部をならすと、小さい絵で目や口が消えた）
+SIMILAR = 40    # あとで塗る色の所でも、手本の色がこれ以内の差なら穂先を掛けてよい（なだらかな色の段。私の推測）
+BLEED = 2       # 境目で、あとで塗る色の所へ掛けてよい幅（画素）
+
+
+def smooth_colors(rgb: np.ndarray, passes: int = 2) -> np.ndarray:
+    """1〜2 画素の色のざらつきをならす。3×3 の中央値との差が GRAIN_TOL 以内の画素だけを中央値に替える
+    （色の境目と、まわりとはっきり違う小さな所は残る）。uint8 の RGB を返す"""
+    a = np.asarray(rgb, np.uint8)
+    for _ in range(passes):
+        p = np.pad(a, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        h, w = a.shape[:2]
+        stack = np.stack([p[y:y + h, x:x + w] for y in range(3) for x in range(3)], 0)
+        med = np.median(stack, axis=0).astype(np.uint8)
+        grain = np.abs(a.astype(np.int16) - med.astype(np.int16)).max(axis=2) <= GRAIN_TOL
+        a = np.where(grain[..., None], med, a)
+    return a
+
+
+def _brushes() -> dict:
+    from atelier.paint.brush import PRESETS
+    return {b.name: b for b in PRESETS}
+
+
+def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: float | None = None, only=None) -> list:
+    """sample（手本）と below（いま見えている絵）から、塗りの操作の列。only を渡すと、その画素だけを塗る"""
+    A = rgb_on_white(sample).copy()
+    B = rgb_on_white(below)
+    h, w = A.shape[:2]
+    if only is not None:
+        m = ~np.asarray(only, bool)
+        A[m] = B[m]
+    px_mm = tool_motion.px_per_mm((w, h))
+    marks = split(A, B, px_mm)
+    if marks.mode == "none":
+        return []
+    cell = cell_size((w, h))
+    lo, hi = (0.5 * v * px_mm for v in tool_motion.BRUSH_MM)
+    if size_cap is not None:
+        hi = max(0.5, min(hi, size_cap / 2.0))
+        lo = min(lo, hi)
+    by_color: dict = {}
+    for pc in pieces(marks.key, marks.kinds, cell):
+        kind = marks.kinds[pc.key]
+        c = marks.colors[pc.key]
+        by_color.setdefault((kind, c), []).append(pc)
+    # 消す所が先（消してから描く）、次に明るい色から暗い色へ
+    order = sorted(by_color, key=lambda kc: (kc[0] != "erase", -float(lum(np.array(kc[1], np.float32)))))
+    # 画素ごとに、塗る順の何番目の色か（-1 は塗らない所）。その色を塗るときに穂先を掛けてよいのは、その色の所と境目だけ
+    # （下の allowed）。あとで塗る暗い色の所まで広く掛けてよいことにすると、背景の色の太い往復で人物の脚や服まで塗りつぶし、あとから上を
+    # 塗り直す動きになった
+    rank = np.full(len(marks.kinds), -1, np.int32)
+    for g, kc in enumerate(order):
+        for pc in by_color[kc]:
+            rank[pc.key] = g
+    gmap = np.where(marks.key >= 0, rank[np.maximum(marks.key, 0)], -1)
+    brushes = _brushes()
+    # 境目で掛けてよいのは、手本が下の絵とはっきり違う所（比べる側 refine_ops.region_of と同じ線）だけ。薄い縁まで掛けると、
+    # 比べたあとに「はみ出し」とみて消しゴムで消し、描いてから消す動きが戻った
+    from atelier.paint.refine_ops import REGION_MIN
+    inside = (np.abs(A.astype(np.int16) - B.astype(np.int16)).max(axis=2) > REGION_MIN) & (gmap >= 0)
+    from atelier.paint.tool_fit import solid_share
+    from atelier.paint.tool_ops import BRUSH_OF
+    b = brushes.get(BRUSH_OF.get(tool, "筆"))
+    # 帯の半分（0.85r）が、一番太い筆のほぼ塗りつぶせる半径に収まる帯にする（収まらないと帯の境に白い筋が残った）
+    lane_r = hi * (solid_share(b) if b is not None else 1.0) / 0.85 * 0.95
+    ops = []
+    cur = np.asarray(start, np.float64)
+    for g, (kind, c) in enumerate(order):
+        use = "eraser" if kind == "erase" else tool
+        mine = []
+        for pc in order_near(by_color[(kind, c)], cur):
+            thick = pc.thickness_px()
+            if len(pc.cells) == 1:
+                sts, cap = dot(pc), max(1.0, min(2 * hi, thick + cell))
+            elif thick <= 2 * lo + cell:
+                sts, cap = trace(pc, w, thick / 2.0), 2 * hi
+            else:
+                r = float(min(lane_r, max(min(lo, lane_r), thick / 2.0)))
+                # 帯の幅は 1.7r。点の縁の薄い所が帯の境に来ると白い筋が残ったので、点のほぼ塗りつぶせる半径が帯の半分を
+                # 越える太さまで許す（隣の帯と重ねて運ぶ。はみ出しは fit_ops が止める）
+                sts, cap = sweep(pc, r, cur, w), 2 * r * 1.4
+            for st in sts:
+                op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
+                if kind != "erase" and len(st.path) > 1:
+                    op.pressures[:] = 1.0   # 塗りは押し付けて同じ太さで運ぶ（入り抜きで細くすると帯の端に塗り残しが出た）
+                mine.append(op)
+                cur = op.points[-1]
+        if not mine:
+            continue
+        own = gmap == g
+        # 境目は、あとで塗る（暗い）色の所へ BLEED 画素まで掛けてよい。自分の色の所だけにすると、どちらの色の穂先も
+        # 境目の画素に届かず、色と色の間に紙の白い筋が残った。掛けた所はあとの色が上から塗る（人の塗り重ねと同じ）。
+        # 広く掛けてよいことにすると背景の色が人物を塗りつぶしたので、境目の幅だけにする。先に塗った（明るい）色の所へも
+        # 1 画素だけは掛けてよい（暗い色の縁が届かず、下の明るい色がレース状の筋で見えた）
+        allowed = own | (dilate(own, 1) & inside) | (dilate(own, BLEED) & (gmap > g) & inside)
+        if kind != "erase":
+            # あとで塗る色の所でも、手本の色がこの色と近い所（なだらかな背景の、となりの色の段）は、穂先を掛けてよい。
+            # 掛けた所はあとの色が上から塗る。段の境で穂先を細くしたり切ったりすると、段と段の間にレース状の筋と
+            # 塗り残しが残り、背景がしみのように見えた。遠い色（人物の脚・服）の所へは今までどおり掛けない
+            pts = np.vstack([op.points for op in mine])
+            pad = int(np.ceil(max(op.size for op in mine) / 2.0 + 3))
+            x0, y0 = max(0, int(pts[:, 0].min()) - pad), max(0, int(pts[:, 1].min()) - pad)
+            x1, y1 = min(w, int(pts[:, 0].max()) + pad + 2), min(h, int(pts[:, 1].max()) + pad + 2)
+            near = np.abs(A[y0:y1, x0:x1].astype(np.int16) - np.asarray(c, np.int16)).max(axis=2) <= SIMILAR
+            allowed[y0:y1, x0:x1] |= (gmap[y0:y1, x0:x1] > g) & near & inside[y0:y1, x0:x1]
+        mine = fit_ops(mine, _room(allowed, mine, hi), brushes)
+        ops += mine
+        if mine:
+            cur = mine[-1].points[-1]
+    return ops
+
+
+def _room(allowed: np.ndarray, ops: list, hi: float) -> np.ndarray:
+    """allowed（穂先を掛けてよい所）の外までの距離。ops の通る所のまわりだけを測る（大きな絵で全面を測らない）"""
+    h, w = allowed.shape
+    pts = np.vstack([op.points for op in ops])
+    pad = int(np.ceil(max(op.size for op in ops) / 2.0 + 3))
+    x0, y0 = max(0, int(np.floor(pts[:, 0].min())) - pad), max(0, int(np.floor(pts[:, 1].min())) - pad)
+    x1, y1 = min(w, int(np.ceil(pts[:, 0].max())) + pad + 1), min(h, int(np.ceil(pts[:, 1].max())) + pad + 1)
+    full = np.zeros((h, w), np.float32)
+    sub = ~allowed[y0:y1, x0:x1]
+    # 切り出しの外は測っていないので、絵の中に続く縁は描いてはいけない所とみる（届かない距離で測る）。絵の外は紙が無いので
+    # 描いてよい（縁まで塗る）
+    big = np.pad(sub, 1, constant_values=False)
+    big[0, :] |= y0 > 0
+    big[-1, :] |= y1 < h
+    big[:, 0] |= x0 > 0
+    big[:, -1] |= x1 < w
+    d = distance_to(big, pad + 1)[1:-1, 1:-1]
+    full[y0:y1, x0:x1] = d
+    return full
