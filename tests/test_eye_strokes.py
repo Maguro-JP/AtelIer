@@ -135,6 +135,31 @@ class EyeLineTest(unittest.TestCase):
         self.assertFalse(any(st["what"].startswith("目・") for st in before))
 
 
+class SmallEyeTest(unittest.TestCase):
+    """小さな目（全身の絵の顔）は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線を上まぶたから 2〜4 画素の内に並べると
+    同じ所を 2 本で引いた線になり、2 画素のまつ毛は線画の点になった（384 画素の人物で 2 本の線が 6 本、512 画素で点が 2 つ）"""
+
+    def eye(self, scale):
+        up = [(100 + k * scale, 50 - 2 * scale * math.sin(math.pi * k / 10)) for k in range(11)]
+        low = [(100 + k * scale, 50 + 4 * scale) for k in range(10, -1, -1)]
+        return dict(upper=up, lower=low, iris=(100 + 5 * scale, 50 + 1.5 * scale, 2 * scale, 2.5 * scale),
+                    width=10.0 * scale, height=6.0 * scale)
+
+    def test_small_eye_draws_only_the_lid(self):
+        ops = eye_strokes.strokes([self.eye(1.4)], (300, 200), "pen", width_of=lambda tier: 1.2)
+        names = {st["what"] for st in ops}
+        self.assertIn("目・上まぶた", names)
+        self.assertLessEqual(names, {"目・上まぶた", "目・まつ毛"})
+        for st in ops:
+            if st["what"] == "目・まつ毛":
+                pts = st["points"]
+                self.assertGreaterEqual(math.dist(pts[0][:2], pts[-1][:2]), eye_strokes.LASH_LEAST - 0.5)
+
+    def test_large_eye_keeps_every_line(self):
+        ops = eye_strokes.strokes([self.eye(4)], (300, 300), "pen", width_of=lambda tier: 1.2)
+        self.assertTrue({"目・上まぶた", "目・まつ毛", "目・下まぶた", "目・瞳"} <= {st["what"] for st in ops})
+
+
 def role_spans(order, key, roles):
     """役目ごとの塗る順（塗る順の何番目か）の最初と最後"""
     rank = np.full(int(key.max()) + 1, -1)
