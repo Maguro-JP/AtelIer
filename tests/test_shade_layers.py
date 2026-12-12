@@ -8,7 +8,6 @@
 """
 import os
 import sys
-import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +48,18 @@ class ShadedPainter(Rec):
         return shaded(kw.get("size") or (W, H))
 
 
+class Seen(Clean):
+    """崩れを返さず、目と肩の点も読める偽の検品。点が無いと仕上げの検品が「検品できません」になり、
+    検品を通るまで直しの工程を足し続ける（工程の数に上限は無い）ので、描き終わらない"""
+
+    @staticmethod
+    def points(image):
+        w, h = image.size
+        return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+
 def changed(a, b) -> int:
     x = np.asarray(a.convert("RGB"), np.int16)
     y = np.asarray(b.convert("RGB").resize(a.size), np.int16)
@@ -59,7 +70,7 @@ def pro_run():
     shown, said = [], []
     with TemporaryDirectory() as d:
         got = phases.draw(ShadedPainter(), "1girl, school uniform", 7, (W, H), Path(d) / "k", say=said.append,
-                          checks=Clean, prefer_quality=True,
+                          checks=Seen, prefer_quality=True,
                           on_preview=lambda im: shown.append(im.copy()) if phases.PHASE_TAG in im.info else None)
     return got, shown, said
 
@@ -131,21 +142,21 @@ class ProShadeLayersTest(unittest.TestCase):
         w.resize(1100, 760)
         w.show()
         qapp.processEvents()
+        w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める（tests/test_pro_draw_with_tools.py の drain）
         w.canvas.new_canvas(W, H)
         chosen = w.canvas.layers[w.canvas.current]
-        w.thread = object()
+        from tests.test_pro_draw_with_tools import drain
+        w.thread = object()   # 描いている間だけ受け取る
         try:
             paint_seen = None
             for im in self.shown:
                 w.show_preview(im)
-                player = w._phase_player
-                # 本物の Pro と同じく、工程の筆を描き終えてから次の工程を渡す（飛ばすと、筆の途中のレイヤーのまま次へ進む）
-                t = time.time()
-                while player.active() and time.time() - t < 180:
-                    qapp.processEvents()
-                self.assertFalse(player.active(), im.info[phases.PHASE_TAG]["phase"])
+                qapp.processEvents()
                 if im.info[phases.PHASE_TAG]["layer"] == "塗り":
                     paint_seen = im
+            w.thread = None
+            drain(w)
+            qapp.processEvents()
             layers = {l.name: l for l in w.canvas.layers}
             for name in SHADES:
                 self.assertIn(name, layers)
@@ -160,7 +171,14 @@ class ProShadeLayersTest(unittest.TestCase):
                 if name in layers:
                     layers[name].visible = False
             w.canvas.rebuild()
-            self.assertEqual(changed(qimage_to_pil(w.canvas.flatten()), paint_seen), 0)
+            # 道具（筆）で描くので画素は工程の絵と同じにはならない。影のレイヤーのある画素で、隠した見え方が
+            # 影の工程の絵より塗りの工程の絵に近ければ、影は塗りに混ざっていない
+            shadow_seen = next(im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "影")
+            at = np.asarray(qimage_to_pil_rgba(layers["影"].image))[..., 3] > 0
+            hidden = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.float32)[at]
+            to_paint = float(np.abs(hidden - np.asarray(paint_seen.convert("RGB"), np.float32)[at]).mean())
+            to_shadow = float(np.abs(hidden - np.asarray(shadow_seen.convert("RGB"), np.float32)[at]).mean())
+            self.assertLess(to_paint, to_shadow, (to_paint, to_shadow))
             # 線画の影は線画のレイヤーにある
             line = next(im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "線画")
             marks = [s for s in line.info[phases.PHASE_TAG]["strokes"] if s.get("what") == SHADOW_WHAT]
