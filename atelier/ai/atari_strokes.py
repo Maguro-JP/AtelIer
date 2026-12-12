@@ -1,20 +1,26 @@
 """アタリを、色鉛筆のストロークの並び（ラフ画の上に足す、測って計算した線）として作る。
 
-アタリは、絵の設計図であるラフ画に、計算した詳しく正しい情報を足す工程。描くのは次の 4 つだけで、どれも描き終わりの絵
-（土台。模型の絵）と体の点から計算した位置に引く:
+アタリは、絵の設計図であるラフ画に、計算した詳しく正しい情報を足す工程。顔を描くための物ではなく、絵の中の物を見つけて、
+物ごとに付ける。人物には骨組み（下の頭・中心線・肩と腰・手足）を、人物のほかの物（動物・乗り物・建物・小物・背景の大きな形）には
+物の当たり（objects: 形をならした外形・向きの軸・幅の軸）を付ける。頭の十字や頭身の見方は人物にだけ使う。
+人物の骨組みは、描き終わりの絵（土台。模型の絵）と体の点から計算した位置に引く:
 - 頭の丸と十字: 丸は描き終わりの絵の頭（主役の形のてっぺん・頭の形の幅・顔の肌の顎）を測った枠に収まる楕円。
   十字の縦は鼻の位置を通る頭の経線（顔の向き）、横は目の高さで、どちらも丸の中だけに引く
+- 体の中心線: 顎から肩の真ん中・腰の真ん中を通す線（主役の形から測った目印では、行ごとの胴の区間の真ん中を通す折れ線）
 - 肩と腰の線（傾き）: 体の点の肩と腰を結ぶ。肩は、描き終わりの絵の肩の上の縁の傾きが読めればその傾きにする
-- 関節の位置: 体の点（肩・肘・手首・腰・膝・足首）の上の十字の印
+- 手足の関節と棒: 関節（肩・肘・手首・腰・膝・足首）の上の十字の印と、肩→肘→手首・腰→膝→足首を結ぶ棒（「の軸」。目安の線）
+- 物の当たり: 色の塊から見つけた物ごとに、外形・主軸（向き）・主軸に直角な幅（大きさ）。紙・空・背景の地には付けない
 - パースの線: 測れた物だけ。目の高さは地平線（phase_tools.horizon）が読めたとき、地面は足の裏を主役の形で測れたとき、
   消失点への線は背景の斜めの直線 2 本から消失点を測れたとき
 
-前のアタリは、頭身の区切り・中心線・腕と脚の軸・手と足と主役の輪郭・仮に置いた目の高さ・中心の印も描いていた。
-当て推量の形やずれた線、意味の無い線が混ざり、見る人に不快なだけだった（利用者の指摘、2026-12-12）。
-体の点が模型で読めず見当（figure_guess）だけのときは、見当の位置に肩・腰・関節を描かない（頭の丸と十字は絵から測るので描く）。
+頭身の区切り・手と足と主役の輪郭・仮に置いた目の高さ・中心の印は描かない。当て推量の形やずれた線が混ざり、見る人に不快なだけだった
+（利用者の指摘、2026-12-12）。中心線と手足の棒は、同じ日の利用者の指示で、測った関節と胴の真ん中を結ぶ物だけを引く。
+体の点が模型で読めず見当（figure_guess の、立った人の比で置いた点）だけのときと、人物の頼みで体の点も部位分けも読めない
+塊の目印のとき（姿勢の模型の無い回、顔の肌の見えない鎧の人）は、mask_frame が主役の形（マスク）から頭・肩・股・脚を測り直して引く。
+測れない物（股の分かれ目が服に隠れた腰の高さ）は立った人の比で置き、出どころを ratio と残す。腕は主役の形から腕をたどれた側だけ。
 腰の点が無い上半身の絵は、読めた頭と肩の点から頭の丸と十字、肩の線、肩・肘・手首の印を描く。
 体の点が無く部位分けが読めたときは、部位の塊から測った頭の丸と十字、肩と腰の線だけを描く。
-どちらも無いときは人物の線を描かず、測れたパースの線だけにする。
+どれも無いとき（人のいない絵、物の頼み）は人物の線を描かず、測れたパースの線だけにする。
 
 引く線の一覧は決め打ちしない。何が要るかは描く絵によって変わるので、絵の中に見つかった物（読めた体の点のうち主役の形の上に
 ある物、測れた地平線・足の裏・斜めの直線）からだけ決める。絵に無い物（上半身の絵の脚、人のいない絵の体、地平線の無い絵の目の高さ、
@@ -99,10 +105,11 @@ def perspective(base, frame, persp=None):
     return persp
 
 
-def strokes(base, frame, persp=None, labels=None):
+def strokes(base, frame, persp=None, labels=None, person=False):
     """描き終わりの絵（土台）と体の点から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
     内訳: {"drawn": [描いた線の what], "unread": {線: 絵の中に在るのに測れなかった訳}, "assumed": [], "count", "perspective",
     "measured", "present": [絵の中に見つかった物]}。引く線は present からだけ決める（決め打ちの一覧と照らさない）。
+    person は頼みが人物の絵か（体の点が読めない塊の目印でも、主役の形から人物の骨組みを測って引く。物・風景では引かない）。
     assumed は仮に置いた物の一覧で、仮に置く線を描かなくなったので空のまま返す（記録の形を変えない）"""
     w, h = base.size
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
@@ -114,9 +121,17 @@ def strokes(base, frame, persp=None, labels=None):
         out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=0.75, high=1.0, flat=flat))
 
     persp = perspective(base, frame, persp)
-    skeleton = None
+    skeleton, mf = None, None
     present = []
-    if frame.get("kind") == "figure":
+    if frame.get("kind") == "figure" and (frame.get("measured") or {}).get("points") == "guess":
+        # 体の点が見当（figure_guess の比で置いた点）だけ: 肩・腰・膝・足首は主役の形で測り直してから引く（見当の比の位置には引かない）
+        mf = mask_frame(base, frame)
+        if mf is not None:
+            _figure(base, mf, add, unread, measured, lw, present)
+            skeleton = {"source": "mask", "measured": dict(mf["measured"])}
+        else:
+            _figure(base, frame, add, unread, measured, lw, present)
+    elif frame.get("kind") == "figure":
         _figure(base, frame, add, unread, measured, lw, present)
     else:
         upper = _upper_frame(base, frame)
@@ -127,11 +142,28 @@ def strokes(base, frame, persp=None, labels=None):
             skeleton = _parts_figure(labels, add, unread, w, h)
             if skeleton is not None:
                 present += skeleton["measured"]
+        if skeleton is None and person:
+            # 人物の頼みで、体の点も部位分けも読めなかった絵（姿勢の模型が無い回、顔の肌の見えない鎧の人など）:
+            # 主役の形（マスク）から頭・中心線・肩と腰・手足を測って引く。測れなければ引かない
+            mf = mask_frame(base, frame)
+            if mf is not None:
+                _figure(base, mf, add, unread, measured, lw, present)
+                skeleton = {"source": "mask", "measured": dict(mf["measured"])}
         # 体の点も部位の塊も無い絵（人のいない絵）は、人物の線を要らない物として引かず、訳も残さない。
         # ただし体の点の模型が例外で止まった（絵に人がいるかを読めなかった）ときは、道具の訳として残す（黙って捨てない）
         failed = [u for u in (frame.get("unread") or []) if u.startswith(("体の点を読めなかった訳", "体の点の見当"))]
         if skeleton is None and failed:
             unread["人物の骨組み"] = failed[0]
+    # 人物のほかの物（動物・乗り物・建物・小物・背景の大きな形）: 物ごとに形・向き・大きさの当たり
+    person_mask = None
+    if skeleton is not None and skeleton.get("source") == "mask" and mf is not None:
+        person_mask = _person_part(mf)
+    elif frame.get("kind") == "figure":
+        person_mask = _person_part(frame)
+    things = objects(base, person_mask)
+    for i, ob in enumerate(things, 1):
+        _object_lines(ob, add)
+        present.append(f"物{i}")
     # パースの線（測れた物だけ。測れない絵には、その線が要らない）
     drawn_p = []
     eye = persp.get("eye_level") if "eye_level" in persp["drawn"] else None
@@ -163,6 +195,7 @@ def strokes(base, frame, persp=None, labels=None):
             drawn.append(s["what"])
     return out, {"drawn": drawn, "unread": unread, "assumed": [], "count": len(out), "perspective": persp,
                  "measured": measured, "present": list(dict.fromkeys(present)),
+                 "objects": [{k: v for k, v in ob.items() if k != "outline"} for ob in things],
                  **({"skeleton": skeleton} if skeleton is not None else {})}
 
 
@@ -408,10 +441,14 @@ def shoulder_line(frame):
 
 
 def _figure(base, frame, add, unread, measured, lw, present=None):
-    """人物の線: 頭の丸と十字、肩と腰の線、関節の印。体の点が見当（figure_guess）だけのときは、頭の丸と十字だけ。
+    """人物の線: 頭の丸と十字、体の中心線、肩と腰の線、手足の関節の印と棒。体の点が見当（figure_guess）だけの目印が
+    ここへ来たとき（主役の形から測り直せなかったとき）は、頭の丸と十字だけ。
     引くのは絵の中に在る物（present_point）だけで、無い関節・無い腰の線は引かず、引かなかった線にも数えない"""
     present = [] if present is None else present
-    box, src = measured_head(base, frame)
+    if (frame.get("measured") or {}).get("頭") == "skin":   # 主役の形から測った目印は、頭も顔の形の肌の塊で測り済み
+        box, src = frame["head_box"], {"top": "mask", "chin": "skin", "width": "skin"}
+    else:
+        box, src = measured_head(base, frame)
     measured["頭"] = src
     head_cross(add, box, frame["nose_x"], frame["eye_y"])
     present.append("頭")
@@ -430,12 +467,36 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
         lines.append(("肩の線", (ra, la)))
     if all(here["腰"].values()):
         lines.append(("腰の線", (hps["右"], hps["左"])))
+    # 体の中心線: 頭の下（顎）から首・肩の真ん中・腰の真ん中を通す。主役の形から測った目印は、行ごとの胴の真ん中の折れ線を持つ
+    center = frame.get("center_line")
+    if not center and here["肩"]["右"] is not None and here["肩"]["左"] is not None:
+        chin_x = (box[0] + box[2]) / 2
+        center = [(chin_x, box[3]), ((shs["右"][0] + shs["左"][0]) / 2, (shs["右"][1] + shs["左"][1]) / 2)]
+        if here["腰"]["右"] is not None and here["腰"]["左"] is not None:
+            center.append(((hps["右"][0] + hps["左"][0]) / 2, (hps["右"][1] + hps["左"][1]) / 2))
+    if center and len(center) >= 2:
+        add([(float(x), float(y)) for x, y in center], "中心線")
+        present.append("中心線")
     for name, (a, b) in lines:
         present.append(name)
         if math.hypot(b[0] - a[0], b[1] - a[1]) >= SHORT_LINE * W:
             add([a, b], name)
         else:   # 横向きで線が短い。線は引かず、関節の印で示す（無い物ではないので測った訳に残す）
             measured[name] = "short"
+    # 手足の棒: 絵の中に在る関節を、肩→肘→手首、腰→膝→足首の順に結ぶ。肘の無い腕は手首へ結ばない（曲がりが分からない）
+    for limb, chain in (("腕", ("肩", "肘", "手首")), ("脚", ("腰", "膝", "足首"))):
+        for s in ("右", "左"):
+            run = []
+            for joint in chain:
+                c = here[joint][s]
+                if c is None:
+                    if limb == "腕" or not run:   # 肘が無い腕は曲がりが分からないので切る。膝の読めない脚は、腰から足首へ真っ直ぐ結ぶ
+                        break
+                    continue
+                run.append((float(c[0]), float(c[1])))
+            if len(run) >= 2:
+                add(run, f"{s}{limb}の軸")
+                present.append(f"{s}{limb}")
     r = max(lw * 2, H * JOINT_TICK)
     for joint, store in here.items():
         for s in ("右", "左"):
@@ -445,3 +506,413 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
             add([(c[0] - r, c[1]), (c[0] + r, c[1])], f"{s}{joint}の印")
             add([(c[0], c[1] - r), (c[0], c[1] + r)], f"{s}{joint}の印")
             present.append(f"{s}{joint}")
+
+
+LEG_RUN = (0.12, 1.4)     # 脚とみる区間の幅（頭の高さの倍）。これより細い区間は服の紐、太い区間は床や裾（私の推測）
+SHOULDER_SHARE = 0.85     # 肩の高さは、顎の下 1.2 頭の間で、主役の形の幅が一番広い幅のこの割合に初めて届く行（私の推測）
+BODY_WIDE = 2.6           # 胴の区間とみる幅の上限（頭の高さの倍）。これより広い行は腕や持ち物が胴に付いている（私の推測）
+HIP_RANGE = (0.38, 0.62)  # 股（脚が 2 本に分かれる所）とみる高さは、頭のてっぺんから足の裏までのこの割合の間（私の推測）
+SHOULDER_WIDE = 1.5       # ただし幅が頭の高さのこの倍に届けば肩とみる（裾の広がる上着で、一番広い幅が裾の幅になる。私の推測）
+SHOULDER_OVER_NECK = 0.7  # または首の幅より頭の高さのこの倍だけ広い（前の開いた上着で、胴の区間が白いシャツだけになる絵。私の推測）
+NECK = 0.25               # 肩は顎から頭の高さのこの倍より下（腕を上げた絵では顎の高さから腕の幅になる。私の推測）
+TILT_MOST = 0.3           # 肩の左右の上の縁の高さの差がこの頭の高さの倍を超えたら傾きを読まない（私の推測）
+FACE_ASPECT = (0.6, 1.5)  # 顔とみる肌の塊の、幅 ÷ 高さの範囲（横に長い肌の塊は腕。私の推測）
+
+
+def _runs(row):
+    import numpy as np
+    d = np.diff(np.r_[0, row.astype(np.int8), 0])
+    return list(zip(np.nonzero(d == 1)[0].tolist(), np.nonzero(d == -1)[0].tolist()))
+
+
+def _run_at(row, x):
+    runs = _runs(row)
+    if not runs:
+        return None
+    return min(runs, key=lambda r: 0 if r[0] <= x < r[1] else min(abs(r[0] - x), abs(r[1] - 1 - x)))
+
+
+def _skin_head(base, m, top, bottom):
+    """顔の肌の塊から頭の枠を測る。主役の上の 35% にある肌の塊のうち、顔の形（幅 ÷ 高さが FACE_ASPECT の内）で一番大きな物を顔とみる。
+    figure_guess.face は一番上の大きな肌の塊を顔にするので、頭の上に上げた腕の肌を顔と読んだ（腕を上げた手本で頭の丸が腕の上に出た）。
+    頭のてっぺんは顔の真ん中の列を上へたどった主役の形の端（顔の高さの 1.6 倍まで）、幅は目の高さの主役の形の区間（髪を含む）で、
+    それが顔の肌の幅の 1.0〜1.6 倍に入らなければ（腕が頭に重なる）顔の肌の幅の 1.3 倍。返すのは (頭の枠, 鼻の列, 目の行)。読めなければ None"""
+    import numpy as np
+    from scipy import ndimage
+    from atelier.ai import figure_guess as fg
+    tall = bottom - top
+    lim = int(top + 0.35 * tall)
+    sk = ndimage.binary_opening(fg.skin(base), iterations=1) & m
+    sk[lim:] = False
+    lab, n = ndimage.label(sk)
+    if not n:
+        return None
+    least = fg.SKIN_LEAST * m.shape[0] * m.shape[1]
+    best = None
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        bh, bw = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+        area = int((lab[sl] == k).sum())
+        if area < least or not (FACE_ASPECT[0] <= bw / max(1, bh) <= FACE_ASPECT[1]):
+            continue
+        if best is None or area > best[0]:
+            best = (area, sl, k)
+    if best is None:
+        return None
+    sl = best[1]
+    fx0, fx1, fy0, chin = sl[1].start, sl[1].stop, sl[0].start, sl[0].stop
+    blob = lab[sl] == best[2]
+    widths = blob.sum(axis=1)
+    widest = int(widths.max())
+    for i in range(len(widths) // 2, len(widths)):   # 首とつながった肌は、顔の下半分で幅が細くなる所（首）を顎とする
+        if widths[i] < 0.6 * widest:
+            chin = fy0 + i
+            break
+    cols = np.nonzero(blob[:max(1, chin - fy0)].any(axis=0))[0]   # 顔の幅は顎より上の肌だけで測る（首や肩の肌を入れない）
+    if len(cols):
+        fx0, fx1 = sl[1].start + int(cols[0]), sl[1].start + int(cols[-1]) + 1
+    fh = chin - fy0
+    c = int((fx0 + fx1) / 2)
+    r = fy0
+    while r > 0 and m[r - 1, c] and chin - r < 1.6 * fh:
+        r -= 1
+    fw = fx1 - fx0
+    eye = fy0 + 0.45 * (chin - fy0)
+    half, mid = 0.65 * fw, float(c)
+    run = _run_at(m[int(eye)], c)   # 髪を含む頭の幅: 目の高さの主役の形の区間（腕が頭に重なって広すぎれば顔の幅の 1.3 倍）
+    if run is not None and 1.0 * fw <= run[1] - run[0] <= 1.6 * fw:
+        half, mid = (run[1] - run[0]) / 2, (run[0] + run[1]) / 2
+    return (mid - half, float(r), mid + half, float(chin)), float(c), float(eye)
+
+
+def _mask_head(m, top, bottom):
+    """顔の肌が読めないときの頭の枠: 主役の形の上から首（幅が一番細くなる行）まで。
+    首は、てっぺんから背の 7〜25% の間で、そこより上の一番広い幅の 8 割より細い一番細い行。読めなければ None"""
+    import numpy as np
+    tall = bottom - top
+    if tall < 20:
+        return None
+    cols = np.nonzero(m[top:top + max(3, int(0.04 * tall))].any(axis=0))[0]
+    if not len(cols):
+        return None
+    cx = float(np.median(cols))
+    widths = []
+    for y in range(top, int(top + 0.25 * tall)):
+        run = _run_at(m[y], int(round(cx)))
+        widths.append((y, run))
+        if run is not None:
+            cx = (run[0] + run[1]) / 2
+    best = None
+    widest = 0
+    for y, run in widths:
+        wd = 0 if run is None else run[1] - run[0]
+        if y < top + 0.07 * tall:
+            widest = max(widest, wd)
+            continue
+        if run is not None and wd < 0.8 * widest and (best is None or wd < best[1][1] - best[1][0]):
+            best = (y, run)
+        widest = max(widest, wd)
+    if best is None:
+        return None
+    neck = best[0]
+    spans = [r for y, r in widths if y < neck and r is not None]
+    x0 = float(np.median([r[0] for r in spans[len(spans) // 3:]]))
+    x1 = float(np.median([r[1] for r in spans[len(spans) // 3:]]))
+    return x0, float(top), x1, float(neck)
+
+
+def _foot_row(m, top, bottom, cx, H):
+    """足の裏の行: 下から上へ、真ん中の近くの脚の幅の区間（合わせて頭の 0.3 倍以上）があり、頭の 0.15 倍上の行にも
+    同じ所に区間がある（厚みのある塊）初めての行。主役の形の一番下は、剣の先や床の輪のこともある（鎧の手本では剣の先、
+    腕を上げた手本では床に描いた輪の細い線を足の裏に読んだ）"""
+    up = max(2, int(0.15 * H))
+
+    def feet(y):
+        runs = [r for r in _runs(m[y]) if LEG_RUN[0] * H <= r[1] - r[0] <= BODY_WIDE * H and abs((r[0] + r[1]) / 2 - cx) < 1.6 * H]
+        return runs if sum(r[1] - r[0] for r in runs) >= 0.3 * H else []
+    for y in range(bottom, int(top + 0.6 * (bottom - top)), -1):
+        above = feet(y - up)
+        if any(a[0] < r[1] and r[0] < a[1] for r in feet(y) for a in above):
+            return float(y)
+    return None
+
+
+def mask_frame(base, frame):
+    """主役の形（マスク）から測った人物の目印（_figure が引く形）。体の点の見当（figure_guess）の目印か、塊の目印から作る。
+    見当の点は顔の肌と立った人の比で置いた物なので、頭から下は使わずに主役の形で測り直す:
+    - 頭: 顔の形の肌の塊（_skin_head）。読めなければ主役の形の上から首まで（_mask_head）
+    - 肩: 顎の下で、主役の形の幅が一番広い幅の SHOULDER_SHARE に届く行。左右は区間の端の少し内側
+    - 中心線: 顎から腰までの、行ごとの胴の区間の真ん中（腕や持ち物が付いて広い行は前の真ん中のまま）
+    - 腰: 足元から上へ 2 本の脚の区間をたどって分かれ目（股）を測る。股が測れない（裾の長い服、脚が付いた立ち方）ときは
+      背の半分（立った人の比。figure_guess.HIP_AT）に置き、出どころを ratio と残す
+    - 膝・足首: 脚の区間の真ん中。足首は足の裏の少し上、膝は腰と足首の真ん中の高さ（高さは比、左右は絵から）
+    - 肘・手首: 見当の目印が主役の形から腕をたどれた側だけ（figure_guess が胴から離れた腕の区間をたどった点）
+    頭か肩が測れないときは None"""
+    import numpy as np
+    mask = frame.get("mask") if frame.get("kind") == "figure" else frame.get("subject")
+    if mask is None:
+        return None
+    m = np.asarray(mask, bool)
+    h, w = m.shape
+    rows = np.nonzero(m.any(axis=1))[0]
+    if not len(rows):
+        return None
+    top, bottom = int(rows[0]), int(rows[-1])
+    src = {}
+    got = None
+    try:
+        got = _skin_head(base, m, top, bottom)
+    except Exception:   # noqa: BLE001  scipy が無ければ主役の形の首で測る
+        got = None
+    if got is not None:
+        (x0, t, x1, chin), nose_x, eye_y = got
+        src["頭"] = "skin"
+    else:
+        got = _mask_head(m, top, bottom)
+        if got is None:
+            return None
+        x0, t, x1, chin = got
+        nose_x, eye_y = (x0 + x1) / 2, t + 0.55 * (chin - t)   # 顔の見えない頭は、十字を頭の真ん中に置く（目は頭の下寄り）
+        src["頭"] = "mask"
+    H = max(4.0, chin - t)
+    cx = (x0 + x1) / 2
+    foot = _foot_row(m, top, bottom, cx, H) if bottom < h - 3 else None
+    tall = (foot if foot is not None else bottom) - t
+    if tall < 2.5 * H:
+        return None
+    # 肩
+    band = []
+    for y in range(int(chin), int(min(h - 1, chin + 1.2 * H))):
+        run = _run_at(m[y], int(round(cx)))
+        band.append((y, run, 0 if run is None else min(run[1] - run[0], BODY_WIDE * H)))
+    widest = max((b[2] for b in band), default=0)
+    neck_w = min((b[2] for b in band if b[0] <= chin + 0.5 * H and b[2] > 0), default=0)
+    need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H, neck_w + SHOULDER_OVER_NECK * H))
+    pick = next((b for b in band if b[0] >= chin + NECK * H and b[2] >= need), None)
+    if pick is None:
+        return None
+    sh_y, sh_run = pick[0], pick[1]
+    half = min(max((sh_run[1] - sh_run[0]) / 2 - 0.25 * H, 0.5 * H), 1.1 * H)
+    edge = {}
+    for s, sign in (("右", -1), ("左", 1)):
+        c = int(round(min(w - 1, max(0, cx + sign * half))))
+        lo = int(chin + NECK * H)   # 首より下から読む（顎の横に垂れた髪の縁を肩の縁と読まない）
+        col = np.nonzero(m[lo:int(min(h, chin + 1.4 * H)), c])[0]
+        edge[s] = lo + col[0] if len(col) else sh_y
+    mid = (edge["右"] + edge["左"]) / 2
+    if abs(edge["右"] - edge["左"]) > TILT_MOST * H:   # 片方の列が肩当てや髪の縁を読んだ。傾きは読めないので水平に置く
+        edge = {"右": mid, "左": mid}
+    # 肩の関節は肩の上の縁より少し下（頭の高さの 0.15 倍。私の推測）。左右の高さの差は、それぞれの列の上の縁の差のまま
+    shoulders = {s: (float(cx + sign * half), float(sh_y + 0.15 * H + (edge[s] - mid))) for s, sign in (("右", -1), ("左", 1))}
+    src["肩"] = "mask"
+
+    def legs_at(y, mid=None):   # 脚の区間: 体の真ん中の右と左で、それぞれ一番広い脚の幅の区間（剣や裾の切れ端より脚が広い）
+        mid = cx if mid is None else mid
+        runs = [r for r in _runs(m[int(min(h - 1, max(0, y)))]) if LEG_RUN[0] * H <= r[1] - r[0] <= LEG_RUN[1] * H
+                and abs((r[0] + r[1]) / 2 - mid) < 1.6 * H]
+        rr = [r for r in runs if (r[0] + r[1]) / 2 < mid]
+        ll = [r for r in runs if (r[0] + r[1]) / 2 >= mid]
+        if not rr or not ll:
+            return []
+        return [max(rr, key=lambda r: r[1] - r[0]), max(ll, key=lambda r: r[1] - r[0])]
+    crotch = None
+    if foot is not None:
+        y = int(foot - 0.3 * H)
+        while y > t + HIP_RANGE[0] * tall and len(legs_at(y)) == 2:
+            crotch = y
+            y -= 1
+    if crotch is not None and crotch <= t + HIP_RANGE[1] * tall:
+        hip_y = crotch - 0.25 * H
+        src["腰"] = "crotch"
+    else:
+        from atelier.ai import figure_guess as fg
+        hip_y = t + fg.HIP_AT * tall
+        src["腰"] = "ratio"
+    hip_y = min(hip_y, h - 1.0)
+    hrun = _run_at(m[int(hip_y)], int(round(cx)))
+    hip_half = 0.45 * H
+    if hrun is not None and hrun[1] - hrun[0] <= BODY_WIDE * H:
+        hip_half = min(max((hrun[1] - hrun[0]) / 2 - 0.35 * H, 0.3 * H), 0.75 * H)
+    # 中心線
+    center = []
+    x = cx
+    for y in np.linspace(chin, hip_y, 7):
+        run = _run_at(m[int(min(h - 1, y))], int(round(x)))
+        if run is not None and run[1] - run[0] <= BODY_WIDE * H:
+            mx = (run[0] + run[1]) / 2
+            if abs(mx - x) <= 0.35 * H:
+                x = mx
+        center.append((float(x), float(y)))
+    hx = center[-1][0]
+    hips = {"右": (hx - hip_half, float(hip_y)), "左": (hx + hip_half, float(hip_y))}
+    # 膝と足首（高さは比、左右は脚の区間。2 本に分かれた行を高さの近くで探す）
+    none = {"右": None, "左": None}
+    knees, ankles = dict(none), dict(none)
+    if foot is not None:
+        a_y = foot - 0.25 * H
+        k_y = (hip_y + a_y) / 2
+        for name, yy, store, up, reach in (("膝", k_y, knees, hips, 0.8 * H), ("足首", a_y, ankles, knees, 0.6 * H)):
+            runs = None
+            for dy in sorted(range(-int(0.6 * H), int(0.6 * H) + 1, 2), key=abs):
+                if len(legs_at(yy + dy, hx)) == 2:
+                    runs = legs_at(yy + dy, hx)
+                    break
+            if runs is None:
+                continue
+            rx, lx = (runs[0][0] + runs[0][1]) / 2, (runs[1][0] + runs[1][1]) / 2
+            ur, ul = up["右"], up["左"]
+            if (ur is not None and abs(rx - ur[0]) > reach) or (ul is not None and abs(lx - ul[0]) > reach):
+                continue   # 上の関節の真下から大きく外れる区間は、脚ではなく裾や持ち物
+            store["右"], store["左"] = (float(rx), float(yy)), (float(lx), float(yy))
+            src[name] = "mask"
+    elbows = dict(frame.get("elbows") or none) if frame.get("kind") == "figure" else dict(none)
+    wrists = dict(frame.get("wrists") or none) if frame.get("kind") == "figure" else dict(none)
+    src["points"] = "mask"
+    return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
+            "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,
+            "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "mask": m, "feet_y": foot,
+            "center_line": center, "measured": src}
+
+
+OBJECT_LEAST = 0.004   # 物とみる塊の、絵に対する最小の広さ（これより小さい色の欠片は物にしない。私の推測）
+OBJECT_BIG = 0.08      # この広さ以上の色の塊は、それだけで 1 つの物（山・草地・建物の壁のような背景の大きな形。私の推測）
+BACKDROP_NEAR = 28     # 地の色とこの値（RGB の各成分）より近い塊は地（なだらかな背景が左右 2 つの塊に割れた絵。私の推測）
+THIN = 0.05           # 平均の太さ（広さ ÷ 長さ）が絵の短い辺のこの割合より細く、2 つの大きな塊に挟まれた塊は境の色の筋（私の推測）
+OBJECTS_MOST = 12      # 当たりを付ける物の数の上限（大きい順。描く手の負担と見やすさのため。私の推測）
+
+
+def objects(base, person=None):
+    """絵の中の物（人物のほか）を、色の塊から見つける。返すのは大きい順の
+    [{"box": (x0, y0, x1, y1), "center": (x, y), "angle": 向きの度, "length": 長さ, "width": 幅, "area": 割合, "outline": [(x, y)]}]。
+    - 色の近い画素の塊（felzenszwalb）に分け、地（絵の縁を一番長く占める塊。紙・空・背景の壁）と、四辺すべてに触れる塊、
+      二辺以上に触れて地の色に近い塊（なだらかな背景が割れた物）、白い紙の色の塊は物にしない
+    - 広さが OBJECT_BIG 以上の塊は、それだけで 1 つの物（背景の大きな形）
+    - それより小さい塊は、隣り合う物どうしをまとめて 1 つの物にする（車の窓と車体を別の物と数えない）
+    - 人物（person。主役の形を少し太らせた形）に 3 割以上重なる塊は、人物の骨組みで当たりを付けるので物にしない
+    向きと大きさは、塊の画素の主軸（2 次のモーメント）と、その軸に沿った端から端までの長さで測る。
+    部品（scipy・scikit-image）が無ければ空"""
+    import numpy as np
+    from PIL import Image
+    try:
+        from scipy import ndimage
+        from skimage.measure import find_contours
+        from skimage.segmentation import felzenszwalb
+    except Exception:   # noqa: BLE001  部品が無ければ物の当たりは引かない
+        return []
+    w, h = base.size
+    scale = min(1.0, 256 / max(w, h))
+    gw, gh = max(8, round(w * scale)), max(8, round(h * scale))
+    small = np.asarray(base.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
+    labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
+    n = int(labels.max()) + 1
+    area = np.bincount(labels.ravel(), minlength=n) / float(gw * gh)
+    edges = [set(np.unique(e).tolist()) for e in (labels[0], labels[-1], labels[:, 0], labels[:, -1])]
+    touch = {k: sum(k in e for e in edges) for k in set.union(*edges)}
+    border = np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]])
+    most = int(np.bincount(border).argmax())   # 縁を一番長く占める塊が地（紙、空、背景の壁）。その色に近い塊も地
+    ground = small[labels == most].reshape(-1, 3).mean(axis=0)
+    backdrop = {most}
+    for k, t in touch.items():   # 四辺に触れる塊と、二辺以上に触れて縁の色（紙・背景の地の色）に近い塊は、物ではなく地
+        if t == 4 or (t >= 2 and np.abs(small[labels == k].reshape(-1, 3).mean(axis=0) - ground).max() < BACKDROP_NEAR):
+            backdrop.add(k)
+    a = small.astype(np.int16)
+    light, chroma = a.mean(axis=2), a.max(axis=2) - a.min(axis=2)
+    paper = (light > 235) & (chroma < 14)
+    pmask = None
+    if person is not None:
+        pmask = np.asarray(Image.fromarray(np.asarray(person, bool).astype(np.uint8) * 255).resize((gw, gh), Image.NEAREST)) > 0
+        pmask = ndimage.binary_dilation(pmask, iterations=2)   # 人物の縁のにじみの塊を、人物の外の物と数えない
+    big, big_ids, small_union = [], set(backdrop), np.zeros((gh, gw), bool)
+    for k in range(n):
+        if k in backdrop or area[k] < OBJECT_LEAST / 4:
+            continue
+        m = labels == k
+        if paper[m].mean() > 0.6:
+            continue
+        if pmask is not None and (pmask & m).sum() >= 0.3 * m.sum():
+            continue
+        if area[k] >= OBJECT_BIG:
+            big.append(m)
+            big_ids.add(k)
+        else:
+            small_union |= m
+    lab, nn = ndimage.label(small_union)
+    masks = big + [lab == j for j in range(1, nn + 1)]
+    masks = [m for m in masks if m.mean() >= OBJECT_LEAST]
+    masks.sort(key=lambda m: -m.sum())
+    out = []
+    sx, sy = (w - 1) / max(1, gw - 1), (h - 1) / max(1, gh - 1)
+    for m in masks[:OBJECTS_MOST]:
+        ys, xs = np.nonzero(m)
+        X, Y = xs * sx, ys * sy
+        cx, cy = float(X.mean()), float(Y.mean())
+        cov = np.cov(np.vstack([X - cx, Y - cy])) if len(X) > 2 else np.eye(2)
+        vals, vecs = np.linalg.eigh(cov)
+        u = vecs[:, int(np.argmax(vals))]
+        v = np.array([-u[1], u[0]])
+        pu, pv = (X - cx) * u[0] + (Y - cy) * u[1], (X - cx) * v[0] + (Y - cy) * v[1]
+        length = float(pu.max() - pu.min())
+        if not any(m is b for b in big) and len(X) * sx * sy / max(1.0, length) < THIN * min(w, h) and _between(m, labels, big_ids):
+            continue   # 2 つの大きな塊（地か背景の大きな形）の境ににじんだ色の細い筋は、物ではない
+        contours = find_contours(np.pad(m, 1).astype(float), 0.5)
+        outline = []
+        if contours:
+            ring = max(contours, key=len)
+            outline = [(float((x - 1) * sx), float((y - 1) * sy)) for y, x in ring]
+            outline = sh.rdp(outline, 0.012 * min(w, h))
+            if outline and outline[0] != outline[-1]:
+                outline.append(outline[0])
+        out.append({"box": (float(X.min()), float(Y.min()), float(X.max()), float(Y.max())), "center": (cx, cy),
+                    "angle": round(math.degrees(math.atan2(u[1], u[0])), 1),
+                    "axis": ((cx + pu.min() * u[0], cy + pu.min() * u[1]), (cx + pu.max() * u[0], cy + pu.max() * u[1])),
+                    "cross": ((cx + pv.min() * v[0], cy + pv.min() * v[1]), (cx + pv.max() * v[0], cy + pv.max() * v[1])),
+                    "length": float(pu.max() - pu.min()), "width": float(pv.max() - pv.min()),
+                    "area": round(float(m.mean()), 4), "outline": outline})
+    return out
+
+
+def _object_lines(ob, add):
+    """1 つの物の当たり: 形（塊の外形をならした閉じた線）、向き（主軸の端から端）、大きさ（主軸に直角な幅の端から端）。
+    どれも目安の線（stroke_shapes.is_guide）で、線画の下敷きへは渡さない"""
+    if len(ob["outline"]) >= 4:
+        add(ob["outline"], "物の当たり")
+    add(list(ob["axis"]), "物の向きの軸")
+    if ob["width"] >= 2:
+        add(list(ob["cross"]), "物の幅の軸")
+
+
+def _between(m, labels, big_ids):
+    """塊 m のすぐ外の 1 画素の輪の 7 割以上が大きな塊（地・背景の大きな形）で、そのうち 2 つ以上がそれぞれ輪の 2 割以上を占めるか。
+    塊の境の色のにじみ（山と草地の境の筋）を見分ける。空の前の竿のように 1 つの塊に囲まれた細い物は、ここで落とさない"""
+    import numpy as np
+    from scipy import ndimage
+    ring = ndimage.binary_dilation(m) & ~m
+    if not ring.any():
+        return False
+    ids, counts = np.unique(labels[ring], return_counts=True)
+    total = counts.sum()
+    share = {int(i): c / total for i, c in zip(ids, counts) if int(i) in big_ids}
+    return sum(share.values()) >= 0.7 and sum(v >= 0.2 for v in share.values()) >= 2
+
+
+def _person_part(frame):
+    """人物の目印の主役の形のうち、人物の体（頭の枠の真ん中・肩・腰の点）に掛かる塊だけ。主役の形は紙と違う画素を全部含むので、
+    人物の横に置いた物（ボール、鞄）まで人物に入れると、その物に当たりが付かなかった"""
+    import numpy as np
+    mask = frame.get("mask")
+    if mask is None:
+        return None
+    m = np.asarray(mask, bool)
+    try:
+        from scipy import ndimage
+    except Exception:   # noqa: BLE001
+        return m
+    lab, n = ndimage.label(m)
+    if n <= 1:
+        return m
+    h, w = m.shape
+    x0, t, x1, chin = frame["head_box"]
+    pts = [((x0 + x1) / 2, (t + chin) / 2)]
+    for store in (frame.get("shoulders") or {}, frame.get("hips") or {}):
+        pts += [c for c in store.values() if c is not None]
+    keep = {int(lab[int(min(h - 1, max(0, y))), int(min(w - 1, max(0, x)))]) for x, y in pts} - {0}
+    return np.isin(lab, list(keep)) if keep else m
