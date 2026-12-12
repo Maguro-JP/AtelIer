@@ -1181,6 +1181,33 @@ class ToolsTest(unittest.TestCase):
         self.assertGreater(opened["max_gap"], closed["max_gap"])
         self.assertGreater(opened["gap"], closed["gap"])
 
+    def test_join_lines_closes_long_missing_side_only_there(self):
+        """線の途切れの直し: 輪郭の辺が丸ごと無い線の絵を、無い所にだけ線を引いて閉じる。
+        前は Pro の線画・清書に線の途切れを直す手が無く、清書で残った途切れ（0.278）が
+        最後の検品で崩れとして出続け、仕上げの直しが終わらずに足され続けた"""
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+        from PIL import ImageDraw
+        broken = sketch((64, 96))
+        d = ImageDraw.Draw(broken)
+        x = int(64 * 0.65)
+        d.line([x, 25, x, 90], fill=(255, 255, 255), width=3)   # 体の輪郭の右辺を丸ごと消す
+        self.assertGreater(pt.lines(broken)["max_gap"], pt.LINE_MAX_GAP_MOST)
+        joined, n_px = pt.join_lines(broken)
+        self.assertGreater(n_px, 0)
+        self.assertLessEqual(pt.lines(joined)["max_gap"], pt.LINE_MAX_GAP_MOST)
+        a, b = np.asarray(broken), np.asarray(joined)
+        changed = (a != b).any(axis=2)
+        self.assertEqual(int(changed.sum()), n_px)
+        ys, xs = np.nonzero(changed)
+        # 引いた線は消した右辺の辺りだけ（ほかの線と紙は 1 画素も変えない）
+        self.assertTrue(((xs >= x - 3) & (xs <= x + 3)).all(), sorted(set(xs.tolist())))
+        # 閉じた線の絵には何もしない
+        closed = sketch((64, 96))
+        same, n0 = pt.join_lines(closed)
+        self.assertEqual(n0, 0)
+        self.assertEqual(same.tobytes(), closed.tobytes())
+
     def test_dust_finds_specks(self):
         """ゴミ: 主役から離れた小さな点をゴミと見る。きれいな絵は 0 個"""
         from PIL import ImageDraw
