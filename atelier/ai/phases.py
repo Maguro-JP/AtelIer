@@ -1897,6 +1897,56 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
         return line
 
+    def guide_pictures():
+        """ラフ画とアタリの絵（目安の線）。線画・清書のなぞる元に入れてはいけない物の一覧（ink_source.check に渡す）。
+        線画の入り口の下描きは入れない（線画から描き始める回は、入り口の絵が元絵そのものになり、元絵を目安の線と取り違える）"""
+        layers = st.get("layers") or {}
+        raw = (st.get("base") or {}).get("image")
+        return [g for g in (layers.get("ラフ"), layers.get("アタリ"), st.get("rough_paper"), st.get("thumb"))
+                if g is not None and g is not raw]
+
+    def ink_reference():
+        """線画がなぞる元絵（土台）。アタリで地平線を回して直した回は、元絵を同じ角度に回す（ラフ画・アタリの絵はなぞらない）"""
+        raw = st["base"]["image"]
+        angle = st.get("horizon_rotation")
+        if angle:
+            raw = raw.rotate(angle, resample=Image.BICUBIC, fillcolor=pt.paper_color(raw))
+        return raw
+
+    def ink_guard(source, what, *, reference=None, allowed=None):
+        """なぞる元（source）にラフ画・アタリの線が入っていれば例外（ink_source.GuideInkLeak）。元絵そのものか線画のレイヤーだけを通す"""
+        from atelier.ai import ink_source
+        if reference is None and allowed is None:
+            reference = (st.get("base") or {}).get("image")
+        return ink_source.check(source, guides=guide_pictures(), what=what, reference=reference, allowed=allowed)
+
+    def join_allowed(i, img):
+        """線の途切れの直し（join_lines）が線を引いてよい所。Pro の清書（線の仕上げ）は線画の線の近く、線画は元絵の線の近くだけ。
+        元絵にも線画にも無い線を清書に足さない（清書は線画をなぞる工程）。Pro でなければ今までどおり制限しない"""
+        if not prefer_quality:
+            return None
+        import numpy
+        from PIL import Image as _Image
+        from scipy.ndimage import distance_transform_edt
+        from atelier.ai import ink_source
+        if names[i] == "線画":
+            if not st.get("base"):
+                return numpy.zeros((img.height, img.width), bool)
+            src = ink_source.reference_lines(ink_reference())
+        else:
+            line = (st.get("layers") or {}).get("線画")
+            if line is None:
+                return numpy.zeros((img.height, img.width), bool)
+            src = ink_source.ink(line)
+        if src.shape != (img.height, img.width):
+            src = numpy.asarray(_Image.fromarray(src).resize(img.size, _Image.Resampling.NEAREST))
+        return distance_transform_edt(~src) <= ink_source.CLEAR if src.any() else src
+
+    def line_layer_lines(line):
+        """清書の元の線: 線画のレイヤーの墨（清書が線画にある線だけをなぞったかを数える物差し）"""
+        from atelier.ai import ink_source
+        return ink_source.ink(line)
+
     def retrace_ink(cleanup, ink_retry, traced=False):
         """清書は線画の線を 1 本残らず G ペンでなぞる。線画の道がそのまま残っていれば（traced: 線画を描いた道を採ったまま、
         直しで絵が変わっていない）、その道を 1 本ずつそのまま引く。線画の墨を測り直して短い線と長い線の近くを走る線を落とすと、
@@ -1922,9 +1972,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, ink_shadow, scene_strokes
 
-        canvas = cleanup_ink_source() if cleanup else st["image"]
-        if not cleanup and st.get("ink_first"):
-            canvas = Image.new("RGB", st["base"]["image"].size, "white")
+        # なぞる元は、線画なら元絵だけ、清書なら線画のレイヤーだけ（ラフ画とアタリは目安の線で、なぞらない）。
+        # 線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った下描き）の画素は使わない（大きさだけをそろえる）
+        if cleanup:
+            canvas = cleanup_ink_source()
+            ink_guard(canvas, "清書")
+        else:
+            size = st["image"].size if st.get("image") is not None else st["base"]["image"].size
+            canvas = Image.new("RGB", size, "white")
         if cleanup:
             accepted = saved_scene_plan("scene_pen_layout", canvas)
             if accepted is not None:
@@ -1933,10 +1988,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # A pixel-changing correction (or a legacy pause without
                 # paths) must not receive the earlier, now obsolete contour.
                 paths, major = figure_ink.paths(canvas, canvas)
-        elif st.get("atari_mended") and not st.get("ink_first"):
-            paths, major = figure_ink.paths(canvas, canvas)
         else:
-            raw = st["base"]["image"]
+            # 前はアタリを直した回（atari_mended）に、ここで今の絵（ラフ画とアタリの下描き）を測ってなぞり、
+            # ラフ画とアタリの線が線画に入った。直した回も元絵からなぞる（地平線を回した直しは元絵を回して写す）
+            raw = traced_from = ink_reference()
+            ink_guard(raw, "線画", reference=raw)
             layout = saved_scene_plan("scene_layout", raw)
             structure, _, _ = layout if layout is not None else scene_strokes.composition(raw)
             precise = still_forms(raw)
@@ -1954,6 +2010,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
+        # 描いた線も見る（なぞる元を選び直しても、別の道から目安の線が入り込んだら止める）
+        if cleanup:
+            ink_guard(image, "清書の線", allowed=line_layer_lines(canvas))
+        else:
+            ink_guard(image, "線画の線", reference=traced_from)
         numbers = {"brush": tool, "strokes": len(strokes)}
         raw = (st.get("base") or {}).get("image")
         marks = []
@@ -1978,7 +2039,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import figure_ink, ink_shadow, scene_strokes
 
         raw = st["base"]["image"]
-        draft = cleanup_ink_source() if cleanup else st["image"]
+        # なぞる元は、線画なら元絵だけ、清書なら線画のレイヤーだけ。線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った
+        # 下描き）の画素は使わない（大きさだけをそろえる）
+        if cleanup:
+            draft = cleanup_ink_source()
+            ink_guard(draft, "清書")
+        else:
+            ink_guard(raw, "線画", reference=raw)
+            draft = Image.new("RGB", st["image"].size if st.get("image") is not None else raw.size, "white")
         direct = not cleanup and st.get("ink_first")
         if direct:
             draft = Image.new("RGB", raw.size, "white")
@@ -2014,6 +2082,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")
+        # 描いた線も見る（なぞる元を選び直しても、別の道から目安の線が入り込んだら止める）
+        if cleanup:
+            ink_guard(image, "清書の線", allowed=line_layer_lines(draft))
+        else:
+            ink_guard(image, "線画の線", reference=raw)
         contours = image
         marks = []
         if not cleanup and tool in ("pen", "gpen") and not ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
@@ -2056,8 +2129,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """清書: 線画（細いペンの線）を G ペン（頼みに画材の指定があればその画材）でなぞり直し、線の強弱を付けてゴミを消す。
         前は線画の工程の中の後処理で、線画の絵がそのまま G ペンの線になり、工程の表示にも清書が出なかった。
         線画の頼みの線の仕上げと同じ処理（gpen_pass）を使う。返す絵は清書の線（色の工程はこの線を使う）"""
-        if prefer_quality and st.get("base"):
-            return ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+        if prefer_quality:
+            # Pro の清書は線画のレイヤーだけをなぞる（今の絵を G ペンで描き重ねる下の道は使わない）。影の線を描き直す土台が無ければ描く
+            words = [] if st.get("base") else paint_base()
+            got = ink_scene(clean_brush, cleanup=True) if _explicit_scene(st["prompt"]) else ink_figure(clean_brush, cleanup=True)
+            got["words"] = words
+            return got
         if st["image"] is None:
             return {"image": None}
         cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
@@ -2075,10 +2152,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         前は太らせる加工だけで、線を描く工程になっていなかった（利用者の指摘）"""
         img, words = st["image"], []
         scene = _explicit_scene(st["prompt"])
-        if prefer_quality and st.get("ink_first") and not st.get("base"):
+        if prefer_quality and not st.get("base"):
+            # Pro の線画は元絵（土台）だけをなぞる。土台が無い回（途中から続けた回など）は、ラフ画とアタリの下描きを
+            # ペンでなぞり直す下の道へ落とさず、土台を描いてから元絵をなぞる（下の道はラフ画とアタリの線を線画に入れた）
             words += paint_base()
         raw = (st.get("base") or {}).get("image")
-        if prefer_quality and raw is not None and (img is not None or st.get("ink_first")):
+        if prefer_quality:
             result = ink_scene(pen_brush) if scene else ink_figure(pen_brush)
             result["words"] = words
             return result
@@ -3988,13 +4067,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"「{names[i]}」で頼みの一部か判断できなかった物が新しく読めました（{'、'.join(kept[:3])}）。"
                     "工程の出力は採り、残った崩れとして数えます")
             return
-        if prefer_quality and names[i] == "線画" and ref is ent:
+        if prefer_quality and names[i] in ("線画", "清書", "線の仕上げ") and ref is ent:
             # Pro の線画の入り口の絵は、ラフ画とアタリから作った鉛筆の下描き。ここへ戻すと線画のレイヤーが下描きの写しになり、
             # 清書はその線画（ラフ画とアタリの写し）をなぞった。ペンの線は採る。形・数は後の工程の出口と最後の検品が測り直す
-            # （ここで残った崩れに積むと、線画の線の読みの揺れが直す手の無い崩れとして残り、描き直しが終わらなかった）
+            # （ここで残った崩れに積むと、線画の線の読みの揺れが直す手の無い崩れとして残り、描き直しが終わらなかった）。
+            # 清書（線の仕上げ）は線画を G ペンでなぞるだけなので、形・数を変えない。線の絵の読みの揺れで清書を捨てて清書へ戻ると、
+            # 同じ線画から同じ清書を描いては捨てるのを繰り返し、清書が終わらず下塗りへ進まなかった
             row["shape_kept"] = list(new)
             gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5], "kept": True})
-            say(f"「線画」で形・数の崩れが新しく読めました（{'、'.join(new[:3])}）。ラフ画とアタリの下描きには戻さず、"
+            say(f"「{names[i]}」で形・数の崩れが新しく読めました（{'、'.join(new[:3])}）。ラフ画とアタリの下描きには戻さず、"
                 "ペンの線を採って進みます。形・数は後の工程と最後の検品で測り直します")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
@@ -4098,8 +4179,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         "ディテール": ("描き足す線を絞って進める", "形に沿う加筆に限定してやり直す"),
     }
 
-    def recover_phase(failed_at, target, row):
-        """Return to the accepted input of the stage that owns the fix, then recheck."""
+    def recover_phase(failed_at, target, row, rejected=None, failures=()):
+        """Return to the accepted input of the stage that owns the fix, then recheck.
+        同じ工程の出力（rejected）と同じ崩れ（failures）が前の戻りと同じなら、進みが止まったとみて戻らない（False）。
+        回数では切らない。同じ入力から同じ絵を描いて同じ理由で捨てるのを繰り返すと、清書が終わらず下塗りへ進まなかった"""
         nonlocal backs
         stage = names[target]
         choices = RECOVERY_METHODS[stage]
@@ -4108,6 +4191,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         failure_stage = names[failed_at]
         failure_key = f"{failure_stage}／やり直し"
         snapshot = entry.get(target)
+        if snapshot is not None and rejected is not None:
+            import hashlib
+            seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
+            key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)))
+            if key in seen:
+                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも変わりません（同じ絵と同じ崩れ）"
+                remaining[failure_key] = [flaw]
+                row["recovery_stalled"] = True
+                say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
+                return False
+            seen.add(key)
         if snapshot is not None:
             # 直し方の数で打ち切らない。用意した直し方を使い切ったら初めの直し方に戻り、種を替えて（visits）検品を通るまで続ける
             method = choices[attempt % len(choices)]
@@ -4152,7 +4246,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # stage rather than pretending that its rejected changes finished.
             stage = names[i]
             source = names.index("ディテール") if stage == "仕上げ" else i
-            if names[source] in RECOVERY_METHODS and recover_phase(i, source, row):
+            if names[source] in RECOVERY_METHODS and recover_phase(i, source, row, rejected=checked_image, failures=failures):
                 return True
         elif prefer_quality:
             remaining.pop(f"{names[i]}／やり直し", None)
@@ -4834,7 +4928,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             changed = (dd["mean"] or 0) >= DIFF_MIN
                         elif op == "join_lines":
                             say("外の輪郭の線の無い所にだけ線を引いて、途切れをつないでいます: " + "、".join(s.get("flaws", [])[:3]))
-                            tried, _hit = pt.join_lines(cur)
+                            tried, _hit = pt.join_lines(cur, allowed=join_allowed(i, cur))
                             dd = diff(cur, tried)
                             dd["outside"], dd["inside"] = dd["mean"], dd["mean"]   # 輪郭の全周を見る操作なので、外も中も全体の差
                             changed = _hit > 0
