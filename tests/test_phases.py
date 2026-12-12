@@ -354,7 +354,7 @@ class PhasesTest(unittest.TestCase):
     def test_nine_phases_in_order(self):
         # 清書（G ペン）は線画の次の 1 つの工程（利用者の設計、2026-12-05。前は線画の中の後処理）
         self.assertEqual(phases.NAMES, ["目的", "ラフ画", "アタリ", "線画", "清書",
-                                        "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"])
+                                        "下塗り", "光源", "影", "明暗", "ハイライト", "ディテール", "仕上げ"])
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
 
@@ -1973,9 +1973,9 @@ class WorkLayerTest(unittest.TestCase):
         from tests.test_pro_draw_with_tools import drain
         drain(w)
         log = [r["name"] for r in w._pro_tool_queue.log]
-        self.assertEqual(log, ["アタリ", "塗り", "塗り"], log)   # 届いた工程を全部、届いた順に道具で描いた
+        self.assertEqual(log, ["アタリ", "塗り", "影"], log)   # 届いた工程を全部、届いた順に道具で描いた
         names = [l.name for l in w.canvas.layers]
-        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」に描き足す（増やさない）
+        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り", "影"], names)   # 影は塗りの上の「影」のレイヤーに描く
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
         color = top.image.pixelColor(30, 30)
@@ -4912,9 +4912,9 @@ class DetailPhaseTest(PhasesTest):
 
     def test_detail_phase_position_and_items(self):
         from atelier.ai import phase_items as items
-        self.assertEqual(phases.NAMES[9], "ディテール")   # 清書の工程が線画の次に入り、色の工程は 1 つずつ後ろへずれた
-        self.assertEqual(phases.NAMES[10], "仕上げ")
-        self.assertEqual(items.PHASE_ITEMS[9], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
+        self.assertEqual(phases.NAMES[10], "ディテール")   # 清書が線画の次に、明暗が影の次に入り、色の工程は後ろへずれた
+        self.assertEqual(phases.NAMES[11], "仕上げ")
+        self.assertEqual(items.PHASE_ITEMS[10], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
         for i in range(phases.NAMES.index("清書") + 1, len(items.PHASE_ITEMS)):
             self.assertNotIn("ゴミ", items.PHASE_ITEMS[i])   # 清書より後の工程は、ゴミを消す項目を持たない
 

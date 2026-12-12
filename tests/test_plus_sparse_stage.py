@@ -48,12 +48,16 @@ class PlusSparseStageTest(Flow):
             self.draw("minimal subject")
         self.assertEqual(observed, [("線画", InkTraceReplay, True, True, 0),
                                     ("清書", InkTraceReplay, True, True, 0),
-                                    ("塗り", ColorReplay, True, True, 0)])
+                                    ("塗り", ColorReplay, True, True, 0),
+                                    ("影", ColorReplay, True, True, 0),
+                                    ("明暗", ColorReplay, True, True, 0),
+                                    ("ハイライト", ColorReplay, True, True, 0)])
         self.assertEqual(qc.call_count, 1)
         path, = self.w.batch
         data = embedded(path)
         self.assertEqual([x["phase"] for x in data["phases"]],
                          ["生成した下敷き", "下絵なぞり・線画", "下絵なぞり・清書", "下絵なぞり・塗り",
+                          "下絵なぞり・影", "下絵なぞり・明暗", "下絵なぞり・ハイライト",
                           "指示と崩れの確認", "仕上がりの確認"])
         with Image.open(path) as out:
             self.assertEqual(out.convert("RGB").tobytes(), guide.tobytes())

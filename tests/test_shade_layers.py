@@ -1,0 +1,222 @@
+"""影・明暗・ハイライトを、塗りのあとにそれぞれ別のレイヤーに筆で描く（Pro と Plus。利用者の決まり、2026-12-12）。
+
+確かめること:
+- 工程の順は 清書 → 下塗り（塗り）→ 影 → 明暗 → ハイライト → 仕上げ で、「工程 i/N 名前」に 影・明暗・ハイライト が出る
+- 描き終わると、窓に「影」「明暗」「ハイライト」の 3 枚が別々にあり、どれも中身がある（Pro は本物の窓、Plus は工程の絵）
+- 塗りのレイヤーには影・明暗・ハイライトを混ぜない（3 枚を隠すと、塗りの工程の絵の見え方に戻る）
+- 線画の影は、線画の工程の中で線画と一緒に描き、線画のレイヤーにある
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from atelier.ai import light_steps, phases  # noqa: E402
+from tests.test_phase_tools import Clean, Rec  # noqa: E402
+
+W, H = 160, 240
+SHADES = ("影", "明暗", "ハイライト")
+SHADOW_WHAT = "線で入れる影"
+
+
+def shaded(size=(W, H)):
+    """色の土台の手本: 顔と服に、影の側の暗い面と光の点がある人物"""
+    im = Image.new("RGB", (W, H), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse([40, 20, 120, 100], fill=(235, 200, 170), outline=(20, 20, 20), width=2)
+    g.rectangle([45, 100, 115, 220], fill=(70, 90, 200), outline=(20, 20, 20), width=2)
+    g.rectangle([47, 102, 78, 218], fill=(35, 45, 120))
+    g.pieslice([42, 22, 118, 98], 90, 270, fill=(185, 150, 125))
+    g.ellipse([95, 40, 105, 50], fill=(255, 245, 235))
+    return im.resize(tuple(size)) if tuple(size) != (W, H) else im
+
+
+class ShadedPainter(Rec):
+    """白紙から描くと、陰影のある色の人物を返す偽の描き手"""
+
+    def paint(self, prompt, seed, on_step=None, **kw):
+        super().paint(prompt, seed, on_step=on_step, **kw)
+        return shaded(kw.get("size") or (W, H))
+
+
+class Seen(Clean):
+    """崩れを返さず、目と肩の点も読める偽の検品。点が無いと仕上げの検品が「検品できません」になり、
+    検品を通るまで直しの工程を足し続ける（工程の数に上限は無い）ので、描き終わらない"""
+
+    @staticmethod
+    def points(image):
+        w, h = image.size
+        return {"readable": True, "points": {"left_eye": (w * .45, h * .15), "right_eye": (w * .55, h * .15),
+                "nose": (w * .5, h * .18), "left_ear": (w * .4, h * .15), "right_ear": (w * .6, h * .15),
+                "left_shoulder": (w * .4, h * .27), "right_shoulder": (w * .6, h * .27)}}
+
+
+def changed(a, b) -> int:
+    x = np.asarray(a.convert("RGB"), np.int16)
+    y = np.asarray(b.convert("RGB").resize(a.size), np.int16)
+    return int((np.abs(x - y).max(axis=2) > 0).sum())
+
+
+def pro_run():
+    shown, said = [], []
+    with TemporaryDirectory() as d:
+        got = phases.draw(ShadedPainter(), "1girl, school uniform", 7, (W, H), Path(d) / "k", say=said.append,
+                          checks=Seen, prefer_quality=True,
+                          on_preview=lambda im: shown.append(im.copy()) if phases.PHASE_TAG in im.info else None)
+    return got, shown, said
+
+
+class SplitTest(unittest.TestCase):
+    def test_plus_split_keeps_the_picture_and_fills_each_layer(self):
+        """Plus: 生成の絵を 塗り・影・明暗・ハイライト の積み重ねに分ける。どの段も前の段と違い、最後は元の絵そのもの"""
+        im = shaded()
+        steps = light_steps.split(im)
+        self.assertEqual(list(steps), ["塗り", "影", "明暗", "ハイライト"])
+        self.assertGreater(changed(steps["塗り"], im), 0)   # 塗りは陰影を抜いた固有色
+        for prev, name in zip(("塗り", "影", "明暗"), SHADES):
+            self.assertGreater(changed(steps[name], steps[prev]), 0, name)
+        self.assertEqual(steps["ハイライト"].tobytes(), im.tobytes())
+
+
+class ProShadeLayersTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.got, cls.shown, cls.said = pro_run()
+
+    def tags(self):
+        return [im.info[phases.PHASE_TAG] for im in self.shown]
+
+    def test_order_and_progress_names(self):
+        """工程の順は 清書 → 下塗り → 影 → 明暗 → ハイライト → 仕上げ。「工程 i/N 名前」に 3 つの工程が出る"""
+        at = [phases.NAMES.index(n) for n in ("清書", "下塗り", "影", "明暗", "ハイライト", "仕上げ")]
+        self.assertEqual(at, sorted(at))
+        for name in SHADES:
+            self.assertTrue(any(m.startswith("工程 ") and f"「{name}／描く」" in m for m in self.said), name)
+            self.assertEqual(phases.layer_of(name), name)
+        self.assertEqual(phases.layer_of("下塗り"), "塗り")
+        self.assertEqual(phases.layer_of("仕上げ"), "仕上げ")
+
+    def test_each_shade_goes_to_its_own_layer_with_content(self):
+        """影・明暗・ハイライトの絵は、それぞれ同じ名前のレイヤーへ筆（brush）で渡り、前の工程の絵と違う所がある"""
+        tags = self.tags()
+        for name in SHADES:
+            k = next(i for i, t in enumerate(tags) if t["layer"] == name)
+            self.assertEqual(tags[k]["phase"], name)
+            self.assertEqual(tags[k]["tool"], "brush")
+            self.assertGreater(changed(self.shown[k], self.shown[k - 1]), 0, name)
+        layers = [t["layer"] for t in tags]
+        self.assertLess(layers.index("塗り"), layers.index("影"))
+        self.assertLess(layers.index("影"), layers.index("明暗"))
+        self.assertLess(layers.index("明暗"), layers.index("ハイライト"))
+
+    def test_line_shadow_is_drawn_in_the_line_art_phase(self):
+        """線画の影（斜線）は、線画の工程の絵とストロークに入る（線画のレイヤーに描く）"""
+        rows = {r["phase"]: r for r in self.got["phases"]}
+        self.assertGreater(rows["線画"]["numbers"].get("shadow_strokes", 0), 0, rows["線画"]["numbers"])
+        line = next(t for t in self.tags() if t["layer"] == "線画")
+        self.assertTrue(any(s.get("what") == SHADOW_WHAT for s in line.get("strokes") or []))
+
+    def test_window_keeps_three_separate_layers(self):
+        """本物の窓に Pro の工程の絵を流すと、影・明暗・ハイライトの 3 枚が別々にあり、どれも中身がある。
+        3 枚を隠すと塗りの工程の絵の見え方に戻り（塗りに混ぜていない）、線画の影は線画のレイヤーにある。
+        利用者の選んだレイヤーは動かさない"""
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from tests.test_draw import FakePainter, FakeWords
+        from tests.test_editing import app
+
+        qapp = app()
+        d = Path(self.enterContext(TemporaryDirectory()))
+        w = Window(Studio(FakeWords(), FakePainter(), d))
+        w.tour_first = lambda *a, **k: False
+        w.resize(1100, 760)
+        w.show()
+        qapp.processEvents()
+        w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める（tests/test_pro_draw_with_tools.py の drain）
+        w.canvas.new_canvas(W, H)
+        chosen = w.canvas.layers[w.canvas.current]
+        from tests.test_pro_draw_with_tools import drain
+        w.thread = object()   # 描いている間だけ受け取る
+        try:
+            paint_seen = None
+            for im in self.shown:
+                w.show_preview(im)
+                qapp.processEvents()
+                if im.info[phases.PHASE_TAG]["layer"] == "塗り":
+                    paint_seen = im
+            w.thread = None
+            drain(w)
+            qapp.processEvents()
+            layers = {l.name: l for l in w.canvas.layers}
+            for name in SHADES:
+                self.assertIn(name, layers)
+                alpha = np.asarray(qimage_to_pil_rgba(layers[name].image))[..., 3]
+                self.assertGreater(int((alpha > 0).sum()), 0, f"{name} のレイヤーが空")
+            self.assertEqual([n for n in (l.name for l in w.canvas.layers) if n in SHADES], list(SHADES))
+            names = [l.name for l in w.canvas.layers]
+            self.assertLess(names.index("塗り"), names.index("影"))
+            self.assertIs(w.canvas.layers[w.canvas.current], chosen)
+            # 3 枚と仕上げを隠すと、塗りの工程の絵と同じ見え方（塗りに影を混ぜていない）
+            for name in SHADES + ("仕上げ",):
+                if name in layers:
+                    layers[name].visible = False
+            w.canvas.rebuild()
+            # 道具（筆）で描くので画素は工程の絵と同じにはならない。影のレイヤーのある画素で、隠した見え方が
+            # 影の工程の絵より塗りの工程の絵に近ければ、影は塗りに混ざっていない
+            shadow_seen = next(im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "影")
+            at = np.asarray(qimage_to_pil_rgba(layers["影"].image))[..., 3] > 0
+            hidden = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.float32)[at]
+            to_paint = float(np.abs(hidden - np.asarray(paint_seen.convert("RGB"), np.float32)[at]).mean())
+            to_shadow = float(np.abs(hidden - np.asarray(shadow_seen.convert("RGB"), np.float32)[at]).mean())
+            self.assertLess(to_paint, to_shadow, (to_paint, to_shadow))
+            # 線画の影は線画のレイヤーにある
+            line = next(im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "線画")
+            marks = [s for s in line.info[phases.PHASE_TAG]["strokes"] if s.get("what") == SHADOW_WHAT]
+            ink = np.asarray(qimage_to_pil_rgba(layers["線画"].image))[..., 3]
+            hit = sum(1 for s in marks
+                      if ink[int(round(s["points"][len(s["points"]) // 2][1])), int(round(s["points"][len(s["points"]) // 2][0]))] > 0)
+            self.assertGreater(hit, len(marks) // 2, (hit, len(marks)))
+        finally:
+            pl = getattr(w, "_phase_player", None)
+            if pl is not None:
+                pl.finish()
+            w.thread = None
+            w.dirty = False
+            w.close()
+
+
+class PlusShadeStagesTest(unittest.TestCase):
+    def test_plus_stages_put_shades_on_their_own_layers_and_line_shadow_on_line_art(self):
+        """Plus: 塗りのあとに 影・明暗・ハイライト の段がそれぞれの表示レイヤーで渡り、どれも前の段と違う。
+        線画の段のストロークに線画の影が入る"""
+        from atelier.ai import plus_pipeline
+
+        stages = []
+        with TemporaryDirectory() as d:
+            plus_pipeline.run(ShadedPainter(), "1girl, school uniform", 7, (W, H), Path(d) / "k",
+                              be_inspected=lambda im, p: None,
+                              on_stage=lambda im, row: stages.append((row["numbers"].get("display_layer"), im, row)))
+        shown = [(layer, im, row) for layer, im, row in stages if layer]
+        layers = [s[0] for s in shown]
+        for name in ("塗り",) + SHADES:
+            self.assertIn(name, layers)
+        k = layers.index("塗り")
+        self.assertEqual(layers[k:k + 4], ["塗り", "影", "明暗", "ハイライト"])
+        for j in range(k + 1, k + 4):
+            self.assertGreater(changed(shown[j][1], shown[j - 1][1]), 0, layers[j])
+        line = next(row for layer, _im, row in shown if layer == "線画")
+        self.assertTrue(any(s.get("what") == SHADOW_WHAT for s in line["drawing_strokes"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
