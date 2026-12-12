@@ -133,3 +133,76 @@ def order_near(groups: list, start=(0.0, 0.0)) -> list:
         out.append(g)
         cur = np.asarray(g.center, np.float64)
     return out
+
+
+PLACE_LINK = 0.06   # 線の真ん中どうしがこれ（絵の対角線に対する割合）より近い線は、同じ場所の線（顔・手・髪の束）とみる（私の推測）
+PLACE_SPAN = 0.25   # 1 つの場所の広さの上限（対角線に対する割合）。つながった線で絵全体が 1 つの場所にならないよう、超えたら分ける
+PLACE_TILE = 1 / 6  # 広すぎる場所を分ける升の辺（対角線に対する割合）
+
+
+def places(mids: np.ndarray, size) -> np.ndarray:
+    """線の真ん中の点 mids（(N, 2) の x, y）を、場所（線の密集した所）に分け、点ごとの場所の番号を返す。
+    近い線どうしをつないだ塊を 1 つの場所にし、広すぎる塊は升で分ける"""
+    mids = np.asarray(mids, np.float64).reshape(-1, 2)
+    n = len(mids)
+    if not n:
+        return np.zeros(0, np.int64)
+    diag = float(np.hypot(*size))
+    link = max(1.0, PLACE_LINK * diag)
+    parent = np.arange(n)
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    cell = np.floor(mids / link).astype(np.int64)
+    bucket: dict = {}
+    for i, (cx, cy) in enumerate(cell.tolist()):
+        bucket.setdefault((cx, cy), []).append(i)
+    for (cx, cy), idx in bucket.items():
+        near = [j for dx in (-1, 0, 1) for dy in (-1, 0, 1) for j in bucket.get((cx + dx, cy + dy), ())]
+        near = np.array(near)
+        for i in idx:
+            close = near[np.hypot(*(mids[near] - mids[i]).T) <= link]
+            for j in close.tolist():
+                a, b = find(i), find(j)
+                if a != b:
+                    parent[max(a, b)] = min(a, b)
+    root = np.array([find(i) for i in range(n)])
+    tile = max(1.0, PLACE_TILE * diag)
+    key = {}
+    out = np.empty(n, np.int64)
+    for r in np.unique(root).tolist():
+        sel = np.nonzero(root == r)[0]
+        wide = float(np.ptp(mids[sel], axis=0).max()) > PLACE_SPAN * diag
+        for i in sel.tolist():
+            k = (r,) + (tuple(np.floor(mids[i] / tile).astype(int).tolist()) if wide else ())
+            out[i] = key.setdefault(k, len(key))
+    return out
+
+
+def order_by_place(starts, ends, mids, size, start=None) -> list:
+    """線（始まり・終わり・真ん中の点）を描く順の添字の表にする。場所（places）の線を全部描き終えてから次の場所へ移り、
+    次の場所は今の筆の位置から一番近い線のある場所。場所の中は今の位置から始まりが一番近い線へ順に移る。
+    前は線を近い順にだけ並べ、密集した所の線を少し描いては離れ、あとでまた戻ってきた（場所の行き来）"""
+    starts = np.asarray(starts, np.float64).reshape(-1, 2)
+    ends = np.asarray(ends, np.float64).reshape(-1, 2)
+    n = len(starts)
+    if n < 2:
+        return list(range(n))
+    place = places(mids, size)
+    left = np.ones(n, bool)
+    at = starts[0] if start is None else np.asarray(start, np.float64)
+    out = []
+    while left.any():
+        d = np.where(left, np.hypot(*(starts - at).T), np.inf)
+        here = place == place[int(np.argmin(d))]   # 一番近い線のある場所へ移り、その場所を描き終える
+        while (left & here).any():
+            d = np.where(left & here, np.hypot(*(starts - at).T), np.inf)
+            j = int(np.argmin(d))
+            left[j] = False
+            out.append(j)
+            at = ends[j]
+    return out
+
