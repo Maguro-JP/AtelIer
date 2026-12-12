@@ -193,7 +193,10 @@ class DesignLockTest(unittest.TestCase):
             name = phases.NAMES[s["phase"]]
             row = self.rows.get(name) or {}
             numbers = row.get("numbers") or {}
-            evidence = numbers.get("strokes") or (numbers.get("rough") or {}).get("strokes")
+            # アタリの描いた線の数は numbers["atari"]["strokes"]["count"]（アタリは描いた線を返し、st["image"] は描く前の土台に戻す）
+            atari = (numbers.get("atari") or {}).get("strokes")
+            evidence = (numbers.get("strokes") or (numbers.get("rough") or {}).get("strokes")
+                        or (atari.get("count") if isinstance(atari, dict) else None))
             if not s.get("changed") and not evidence:
                 bad.append(f"{name}（diff={s.get('diff')}）")
         self.assertFalse(bad,

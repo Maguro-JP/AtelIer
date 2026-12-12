@@ -72,9 +72,17 @@ class QuietCheckFlow(Flow):
     def assert_quiet(self, log, said_before, notes_before):
         checks = [row for row in log if row["checking"]]
         self.assertTrue(checks, "確かめの工程が 1 つも届いていない（試験が確かめの間を見ていない）")
+        mend_shown = 0
         for prev, row in zip(log, log[1:]):
             if prev["checking"] and row["checking"]:
+                if prev["canvas"] != row["canvas"] and "／確かめ直す" in row["msg"] and "崩れは見つかりませんでした" in row["msg"]:
+                    # 確かめ直しで採った直しの絵は、採った時点で窓へ渡して筆で描く（phases.py の mend_shown、v0.1.119 からの設計）。
+                    # 変わるのは採った直しの絵だけで、確かめの途中の絵や印ではない
+                    mend_shown += 1
+                    continue
                 self.assertEqual(prev["canvas"], row["canvas"], f"確かめの間にキャンバスかレイヤーが変わった: {row['msg']}")
+        self.assertLessEqual(mend_shown, sum(1 for row in log if "／直す" in row["msg"] and row["msg"].startswith("工程 ")),
+                             "直していないのに確かめ直しの間にキャンバスが変わった")
         for row in log:
             self.assertEqual(row["dialogs"], [], f"確かめの間に窓が出た: {row['msg']}")
             self.assertEqual(row["marks"], 0, f"確かめの印がキャンバスに出た: {row['msg']}")
@@ -103,11 +111,18 @@ class QuietCheckFlow(Flow):
         log = self.watch(checking)
         said_before, notes_before = len(self.said), w.activity.notes.count()
         draw = phases.draw
+        # Pro の工程は道具が 1 工程 20 秒ほどの速さで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+        # 確かめの間の静かさなので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
+        w._tool_queue().rate = 50.0
         with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), \
                 mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Clean)):
             self.start("1girl, manga, red scarf")
-            wait_idle(self.qapp, w, 60)
+            from atelier.ai import progress_watch
+            watch = progress_watch.StallClock(120.0)
+            while w.thread is not None and not watch.stalled():
+                wait_idle(self.qapp, w, 1)
             wait_bg(self.qapp, w)
+        self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
         self.assertTrue(w.batch, "Pro で 1 枚も描けていない")
         said = self.assert_quiet(log, said_before, notes_before)
         # 見出しの 1 行（工程 i/N 名前　累計 m 工程）は出し続ける
@@ -128,7 +143,17 @@ class QuietCheckFlow(Flow):
         w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         choose(w, PLUS)
         self.assertEqual(w.studio.way, "plus")
-        log = self.watch(lambda msg: msg.startswith(PLUS_CHECKS))
+        current = {"check": False}
+
+        def checking(msg):
+            # 0.1.235 から Plus の段の知らせは「工程 i/N「名前」」の見出し。見出しの名前が確かめの段なら、次の見出しまでを確かめの間とみる
+            import re
+            m = re.match(r"工程 \d+/\d+「([^」]+)」", msg)
+            if m:
+                current["check"] = m.group(1).startswith(PLUS_CHECKS)
+            return current["check"] or msg.startswith(PLUS_CHECKS)
+
+        log = self.watch(checking)
         said_before, notes_before = len(self.said), w.activity.notes.count()
         shown = []
         show = w.show_phase_work
@@ -137,8 +162,8 @@ class QuietCheckFlow(Flow):
         with mock.patch("atelier.ai.plus_pipeline.inspect", return_value=review):
             self.draw("still life")
         self.assertTrue(w.batch, "Plus で 1 枚も描けていない")
-        # 確かめの段の絵はキャンバスへ渡さない（渡るのは筆でなぞる線画・清書・塗りだけ）
-        self.assertTrue(set(shown) <= {"線画", "清書", "塗り"}, shown)
+        # 確かめの段の絵はキャンバスへ渡さない（渡るのは筆でなぞる線画・清書・塗りと、0.1.236 からの影・明暗・ハイライトだけ）
+        self.assertTrue(set(shown) <= {"線画", "清書", "塗り", "影", "明暗", "ハイライト"}, shown)
         said = self.assert_quiet(log, said_before, notes_before)
         # 残った崩れは描き終わりの 1 行で伝える（確かめを隠しても、崩れは隠さない）
         self.assertTrue(any("残った崩れ: 指示の赤いリンゴがありません" in msg for msg in said), said)

@@ -30,6 +30,17 @@ class ProHoldAndResume(Flow):
         w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         w.pin_action.setChecked(False)
         choose(w, PRECISE)
+        # Pro の工程は道具が 1 工程 20 秒ほどで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+        # 止めた所の保存と再開なので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
+        w._tool_queue().rate = 50.0
+
+        def wait_job():
+            from atelier.ai import progress_watch
+            watch = progress_watch.StallClock(120.0)
+            while w.thread is not None and not watch.stalled():
+                wait_idle(self.qapp, w, 1)
+            wait_bg(self.qapp, w)
+            self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
 
         marker = (169, 19, 131)
         draw = phases.draw
@@ -49,8 +60,7 @@ class ProHoldAndResume(Flow):
                 patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Clean)), \
                 patch.object(phase_dirt, "admit", side_effect=lambda before, after, **kw: (after or before, [], {})):
             self.start("1girl, manga, red scarf")
-            wait_idle(self.qapp, w, 20)
-            wait_bg(self.qapp, w)
+            wait_job()
             self.assertTrue(w.studio.last_asked["terminal_review"])
             self.assertFalse(w.studio.last_passed)
             self.assertIsNone(getattr(w, "_phase_ways", None))
@@ -67,8 +77,7 @@ class ProHoldAndResume(Flow):
             model_count = len(self.painter.rec)
 
             QTest.mouseClick(w.activity.resume_tool, Qt.LeftButton)
-            wait_idle(self.qapp, w, 20)
-            wait_bg(self.qapp, w)
+            wait_job()
             self.assertIsNone(getattr(w, "_phase_ways", None))
             self.assertFalse(w.studio.last_passed)
             self.assertEqual(w.studio.last_asked["key"], key)

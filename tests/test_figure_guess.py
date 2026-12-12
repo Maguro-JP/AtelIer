@@ -69,9 +69,13 @@ class ProSketchWithoutPoseModel(unittest.TestCase):
         return {s.get("what") for s in self.shown[layer][1]}
 
     def test_atari_has_head_cross_shoulders_hips_and_limbs(self):
+        """体の点が見当だけ（体の点の模型が無い）のアタリは、頭の丸と十字だけで、肩・腰・関節の当て推量の線を描かない
+        （decisions.md 2026-12-12「アタリは…体の点が見当だけのときは肩・腰・関節も描かない」）"""
         got = self.whats("アタリ")
-        for need in ("頭の形", "十字・縦", "十字・横", "肩の線", "腰の線", "右脚の軸", "左脚の軸", "右膝の印", "左膝の印"):
+        for need in ("頭の形", "十字・縦", "十字・横"):
             self.assertIn(need, got)
+        for guess in ("肩の線", "腰の線", "右脚の軸", "左脚の軸", "右膝の印", "左膝の印"):
+            self.assertNotIn(guess, got)
 
     def test_rough_draws_outlines_of_the_picture_without_guides(self):
         """ラフ画は模型の絵の輪郭の線だけ（人形の部品や中心の線・動きの線のような目安の線を描かない）"""

@@ -31,7 +31,13 @@ class ToolQueue:
 
         def guarded_step(dt):
             with pro_guard.drawing(canvas):
-                return player_step(dt)
+                got = player_step(dt)
+            # 筆が進んだコマを知らせる（ナビゲーターは間引いて作り直す）。canvas.changed だけだと、ナビゲーターの待ち（400ms）が
+            # 筆の 1 コマごとに延び、道具で描いている間ずっと描く前の縮小図のままだった
+            frame = getattr(canvas, "replay_frame_changed", None)
+            if frame is not None:
+                frame.emit()
+            return got
         self.player.step = guarded_step
         self.items: deque = deque()
         self.current = None        # いま描いている工程の名前

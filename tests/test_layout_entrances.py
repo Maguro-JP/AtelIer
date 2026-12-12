@@ -219,10 +219,14 @@ class PreciseTest(LW.Base):
         self.pump()
         self.assertTrue(self.drawing())
         self.stray_keys()
+        # Pro の工程は道具が 1 工程 20 秒ほどで描き、描き手は描き終わるまで待つ（0.1.245、0.1.250）。この試験が見るのは
+        # 配置の入口なので、道具の速さだけを上げ、回の全体の秒では切らずに進みが 120 秒止まったときだけ落とす
+        w._tool_queue().rate = 50.0
+        from atelier.ai import progress_watch
+        watch = progress_watch.StallClock(120.0)
         self.painter.gate.set()   # ここから工程が進む。進んでいる間に、残りの入口を間を空けて起こす
         fired = 1
-        end = time.time() + 240
-        while w.thread is not None and time.time() < end:
+        while w.thread is not None and not watch.stalled():
             if fired < len(changes):
                 changes[fired]()
                 fired += 1
@@ -236,7 +240,8 @@ class PreciseTest(LW.Base):
         self.assertEqual(fired, len(changes), "工程が終わる前に入口を全部起こせなかった")
         self.assertEqual(self.failed, [])
         self.assertEqual(self.done, [1])
-        self.assertEqual([r["phase"] for r in self.studio.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
+        # 0.1.198 から Pro はラフ画（鉛筆）とアタリ（色鉛筆）から描く（engine の ink_first を外した。線画から始めない）
+        self.assertEqual([r["phase"] for r in self.studio.last_phases], phases.NAMES)
         self.assertEqual(len(w.batch), 1, "配置変更で描画結果が欠落しています")
         if self.studio.last_passed:
             self.assertEqual(w.images, w.batch)

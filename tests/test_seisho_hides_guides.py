@@ -262,12 +262,13 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
                 return ref.copy()
 
         def with_mark(real):
-            def wrapped(base, frame, *a, **k):
-                got, info = real(base, frame, *a, **k)
+            # ラフ画の線は描き終わりの絵の輪郭（rough_strokes.outline_plan、0.1.227 から）。印はその並びに足す
+            def wrapped(base, *a, **k):
+                got, info = real(base, *a, **k)
                 w, h = base.size
                 sx, sy = w / ref.width, h / ref.height
                 mark = stroke_shapes.stroke("pencil", (20, 20, 20), 3.0, [(MARK_X0 * sx, MARK_Y * sy), (MARK_X1 * sx, MARK_Y * sy)],
-                                            "頭の形", w, h, flat=1.0)
+                                            "輪郭", w, h, flat=1.0)
                 return list(got) + [mark], info
             return wrapped
 
@@ -293,7 +294,7 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
                 return Clean.request(image, prompt)
 
         with TemporaryDirectory() as folder, \
-                mock.patch.object(rough_strokes, "plan", with_mark(rough_strokes.plan)), \
+                mock.patch.object(rough_strokes, "outline_plan", with_mark(rough_strokes.outline_plan)), \
                 mock.patch.object(phases, "SAME_CHECKS", ("body", "points", "pose", "hands")):   # 頼みの検品の使い回しを外し、見張りの呼び出しを届かせる
             phases.draw(Painter(), "a girl standing in a meadow", 7, ref.size, Path(folder), checks=Checks,
                         prefer_quality=True, original_request="a girl standing in a meadow", on_preview=keep)

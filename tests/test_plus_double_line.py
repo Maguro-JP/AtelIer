@@ -89,7 +89,8 @@ class PlusDoubleLine(Flow):
 
     def test_no_shifted_second_line_while_brushing_or_at_the_end(self):
         guide, stages, frames, names, ends = self.run_plus()
-        self.assertEqual(stages, ["線画", "清書", "塗り"])
+        # 0.1.236 から Plus も塗りのあとに影・明暗・ハイライトをそれぞれのレイヤーに筆で描く
+        self.assertEqual(stages, ["線画", "清書", "塗り", "影", "明暗", "ハイライト"])
         self.assertEqual(doubled(line(INK_Y)), 0)
         self.assertGreater(doubled(ImageChops.darker(line(SKETCH_Y), line(INK_Y))), 0,
                            "数え方が 2 本の線を見つけられない")

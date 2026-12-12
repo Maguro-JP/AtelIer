@@ -152,14 +152,12 @@ class CleanPhaseTest(unittest.TestCase):
         self.assertEqual(added, [("refine", f"{P}, {phases.GPEN_WORDS}", 7, 20, phases.SHINE),
                                  ("refine", P, 7, 20, phases.SHINE)])
         self.assertEqual([c for c in calls if c not in added], BEFORE_PLAIN)
-        _got, p2, _s2, _said2 = run(L)
-        # 線画だけの頼みは、線の仕上げで線の途切れの直し（redraw 3 回）が入る。ラフ画が
-        # ストロークで描いた絵になってから、線の絵は閉じた輪郭ではなく筆の線の集まりになり、
-        # 途切れが残るため（前は土台から抜いた閉じた輪郭だった）。直しの言葉・種・強さは
-        # 他の直しと同じ決まり（種は 516 ずつ、強さは 0.45 → 0.5 → 0.55）
-        self.assertEqual(brief(p2.rec), BEFORE_LINEART + [("redraw", L, 647, 16, 0.45),
-                                                          ("redraw", L, 1163, 16, 0.5),
-                                                          ("redraw", L, 1679, 16, 0.55)])
+        _got2, p2, _s2, said2 = run(L)
+        # 線画だけの頼みは前の版と全く同じ言葉・種・強さ・歩数で模型を呼ぶ。0.1.227 でラフ画が絵の輪郭の鉛筆の線になってから、
+        # 線の絵に途切れが残らず、線の途切れの直し（redraw）は呼ばない。途切れの確かめは毎回通り、崩れを見つけていないこと
+        # （確かめを飛ばして呼び数が減ったのではないこと）も見る
+        self.assertEqual(brief(p2.rec), BEFORE_LINEART)
+        self.assertTrue(any("「線の仕上げ／確かめる 線の途切れ」: 崩れは見つかりませんでした" in m for m in said2), said2[-20:])
 
     def test_line_art_request_keeps_line_finish(self):
         """線画だけの頼みは前のまま、線画の次が線の仕上げで終わり、清書の工程を置かない"""
