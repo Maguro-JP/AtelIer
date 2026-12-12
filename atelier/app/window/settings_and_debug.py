@@ -68,9 +68,19 @@ class SettingsAndDebugMixin:
         open_folder(DATA)
 
     def open_keys(self):
+        from atelier.app import shortcut_switch
         from atelier.app.key_bindings import KeyDialog
-        if KeyDialog(self, self.layout_store).exec():
-            self.statusBar().showMessage("キーの設定を保存しました", 4000)
+        # ショートカットキーを使わない間も、キーの設定の窓には本来のキーを出す（外したままだと全部が空に見え、
+        # 保存すると空のキーで上書きされる）。閉じたら、設定どおりにまた外す
+        off = self.settings.get("shortcuts") == shortcut_switch.OFF
+        if off:
+            shortcut_switch.turn_on(self)
+        try:
+            if KeyDialog(self, self.layout_store).exec():
+                self.statusBar().showMessage("キーの設定を保存しました", 4000)
+        finally:
+            if off:
+                shortcut_switch.turn_off(self)
 
     def reset_layout(self):
         """欄と帯を初めの並びに戻し、ウィンドウを画面に収める（並びが崩れて操作できなくなったときの戻り道）"""
@@ -104,6 +114,8 @@ class SettingsAndDebugMixin:
             self.strength.setValue(int(g("rough_follow") * 100))
             self.check_ai()
             self.canvas.set_cursor_style(g("cursor"))
+            from atelier.app import shortcut_switch
+            shortcut_switch.apply_all(g("shortcuts"))   # ショートカットキーの使う・使わないは、開いている全部の窓にすぐ当てる
             self.apply_debug_mode()
             from atelier.app.settings import PRECISE
             self.way_pick.blockSignals(True)   # 設定で替えた描き方を、描くボタンの横の欄にも出す

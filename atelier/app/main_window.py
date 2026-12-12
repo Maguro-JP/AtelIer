@@ -1135,6 +1135,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         from atelier.app import key_bindings as keys
         keys.apply(self, self.layout_store)
         self.setup_customizing()
+        from atelier.app import shortcut_switch
+        shortcut_switch.apply(self, self.settings.get("shortcuts"))   # 設定でショートカットキーを使わないにしていたら、キーを外す
         # 起動したときの道具。初めは手（絵を動かして見る）。描くときにペンを選ぶ。設定でペンにもできる
         self.select_tool("pen" if self.settings.get("first_tool") == "ペン" else "hand")
         self.apply_debug_mode()   # デバッグモード（既定はオフ。オンなら下に「記録」の欄を出す）
