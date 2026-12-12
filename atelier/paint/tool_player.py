@@ -53,6 +53,8 @@ class ToolJob:
         # 描くレイヤーに先に描いてある物（同じ工程の描き直し、描き終わりの絵を前の工程のレイヤーにそろえるとき）。
         # あれば、初めから全部を描き直さず、比べて違う所だけを消して描き足す（全部を描き直すと、同じ線や色をもう一度なぞった）
         self.existing = existing if existing is not None and np.asarray(existing)[..., 3].any() else None
+        # 描き始める前からレイヤーにあった画素（前の工程・前の回が描いた物）。消しゴムはここに掛けない（refine_ops._own）
+        self.protect = None if self.existing is None else np.asarray(self.existing)[..., 3] > 0
 
     def _prepare(self):
         """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
@@ -69,7 +71,9 @@ class ToolJob:
         if self.existing is not None:
             return self.refine(self.existing, 0, start)
         if self.kind == "fill":
-            return fill_ops(self.sample, self.below, self.tool, start=start)
+            # 塗りの消しゴムは塗りのレイヤーしか消せない。下のレイヤーの線を「消す所」とみた操作（erase）は何も消さず、
+            # 消しゴムだけが絵の上に出た。塗りの工程では消しゴムを出さない（消してから描く。描かない所は描かない）
+            return [op for op in fill_ops(self.sample, self.below, self.tool, start=start) if op.kind != "erase"]
         return line_ops(self.sample, self.tool, color=self.color, start=start)
 
     def score(self, layer_rgba: np.ndarray) -> dict:
@@ -81,8 +85,8 @@ class ToolJob:
     def refine(self, layer_rgba: np.ndarray, round_no: int, start=(0.0, 0.0)) -> list:
         self._prepare()
         if self.kind == "fill":
-            return refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start)
-        return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start)
+            return refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
+        return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
 
 
 def near_text(scores: list) -> str:
