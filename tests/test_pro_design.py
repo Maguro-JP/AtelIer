@@ -305,7 +305,6 @@ class ProProgressDisplayTest(unittest.TestCase):
     def test_screen_shows_phase_i_of_n_name_and_total(self):
         """画面（進みの欄）には「工程 i/N 名前」と、かかった工程の累計を出す。直しで工程が足されたら N も増える。
         知らせは描く側（atelier/ai/phases.py）が出す形のまま渡す"""
-        from atelier.ai import phases
         from atelier.ai.engine import Studio
         from atelier.app.main_window import Window
         from tests.test_draw import FakePainter, FakeWords
@@ -318,7 +317,8 @@ class ProProgressDisplayTest(unittest.TestCase):
         said = []
         keep = Path(tmp.name) / "k"
         from tests.test_design_lock import _RecChecks, _RecPainter, PROMPT, SIZE
-        phases.draw(_RecPainter(), PROMPT, 5, SIZE, keep, checks=_RecChecks, say=said.append, prefer_quality=True)
+        from tests import pro_stop
+        pro_stop.draw(_RecPainter(), PROMPT, 5, SIZE, keep, checks=_RecChecks, say=said.append, prefer_quality=True)
         from atelier.ui.phase_display import relabel
         heads = [m for m in said if m.startswith("工程 ") and "累計" in m and relabel(m) is not None]   # 描かない工程（目的）は画面に出さない
         self.assertTrue(heads, said[:20])

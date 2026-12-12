@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from atelier.ai import phases
 from atelier.bench.phase_bench import DrawChecks
+from tests import pro_stop
 
 PROMPT = "scenery, no humans, a red ball on green grass, blue sky, white clouds, sunny day, masterpiece, best quality"
 
@@ -148,7 +149,7 @@ class SceneRoughTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 figure_ink, "paths", wraps=figure_ink.paths) as measured:
-            result = phases.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
+            result = pro_stop.draw(Painter(), PROMPT, 41, size, Path(tmp), checks=DrawChecks,
                                  confirm=adjust, prefer_quality=True)
             clean = next(row for row in result["phases"] if row["phase"] == "清書")
             with Image.open(clean["image"]) as image:
@@ -318,7 +319,7 @@ class SceneRoughTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 scene_strokes, "flat_color", return_value=(incomplete, 3)), patch.object(
                 pt, "coverage_mask", side_effect=coverage):
-            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=Checks,
+            result = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=Checks,
                                  prefer_quality=True, thinker_model=None)
         self.assertEqual(model_calls, ["paint"])
         self.assertTrue(any("描かれていない: red ball" in item for item in result["left"]))
@@ -343,7 +344,7 @@ class SceneRoughTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 pt, "shrink_view", return_value={"readable": True, "contrast": 3.1}), patch.object(
                 pt, "prominence_fix", wraps=pt.prominence_fix) as darken:
-            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=CleanChecks,
+            result = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=CleanChecks,
                                  prefer_quality=True, thinker_model=None)
         darken.assert_not_called()
         self.assertTrue(any("縮めると主役が目立たない" in item for item in result["left"]))
@@ -379,7 +380,7 @@ class SceneRoughTest(unittest.TestCase):
 
         bad_perspective = {"readable": True, "angle": 2.0, "box": (25, 45, 80, 88)}
         with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", return_value=bad_perspective):
-            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+            result = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                                  thinker_model=None, prefer_quality=True, say=status)
         finish = next(row for row in result["phases"] if row["phase"] == "仕上げ")
         repairs = [row for row in finish["mends"] if row["item"] == "遠近の収束"]
@@ -411,7 +412,7 @@ class SceneRoughTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(scene_strokes, "detail_strokes", return_value=marks), \
              patch.object(pt, "new_specks", side_effect=specks):
-            got = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+            got = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                               thinker_model=None, prefer_quality=True)
             detail = next(row for row in got["phases"] if row["phase"] == "ディテール")
             self.assertEqual(detail["numbers"]["detail_strokes"], 1)
@@ -442,7 +443,7 @@ class SceneRoughTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", side_effect=measure), \
              patch.object(pt, "shrink_view", return_value={"readable": True, "contrast": 20.0}), \
              patch.object(scene_strokes, "detail_strokes", return_value=[stroke]):
-            result = phases.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
+            result = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                                  thinker_model=None, prefer_quality=True)
             finish = next(row for row in result["phases"] if row["phase"] == "仕上げ")
             repairs = [row for row in finish["mends"] if row["item"] == "遠近の収束" and row["changed"]]

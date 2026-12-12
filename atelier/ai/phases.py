@@ -4197,7 +4197,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         メモリが危ないときの見張り（engine の見張りと memory_budget.Watch）だけ。
         前はここで「残った崩れ」を付けて未完成のまま返し、検品を通っていない絵で描き終えていた。
         利用者が「このまま進む」を選んだ崩れ（passed_over）と、利用者に聞いて止まった回（asked）は続けない"""
-        nonlocal backs
+        nonlocal backs, left_now
         if not prefer_quality or only_draw or asked or st.get("image") is None \
                 or st.get("final_review_dismissed") or st.get("final_local_only"):
             return False
@@ -4206,6 +4206,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if not own:
             judged.update(v=v, image=st.get("image"))
             return False
+        left_now = list(own)   # ここで止めたら、窓と記録（phases.json）にこの崩れを出す
         target = again_from(v)
         old = plan.need()
         if target != n - 1 and entry.get(target) is None:
@@ -5128,7 +5129,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     except Stopped:
         progress("stopped", left_now)
         (keep / "phases.json").write_text(json.dumps({"history": history, "plan": plan.rows(), "left": left_now, "stopped": True,
-                                                      "total": total, "need": plan.need()}, ensure_ascii=False, indent=1, default=str),
+                                                      "total": total, "need": plan.need(), "backs": backs, "fixes": fixes}, ensure_ascii=False, indent=1, default=str),
                                           encoding="utf-8")
         raise
     rows = [final[k] for k in range(n) if final.get(k) is not None]
