@@ -1,4 +1,4 @@
-"""Pro モードで 1 回描くごとに、ライブラリーに増えるのは利用者が見る最後の絵 1 枚だけかを、本物の窓の経路（offscreen、偽の模型）で数える。
+"""Pro モードで 1 回描くごとに、ライブラリーに増えるのは利用者が見る最後の絵 1 枚だけ（崩れが残れば未完成の印付き）かを、本物の窓の経路（offscreen、偽の模型）で数える。
 0.1.16 までは、崩れが残って聞いて止まるたびに途中の絵がライブラリーと履歴に足され、描き続けると溜まった。
 溜まった分は、起動のときに 1 回だけ聞いてごみ箱へ移せる（戻せる）ことも確かめる"""
 from __future__ import annotations
@@ -111,7 +111,9 @@ class PhaseLibraryTest(unittest.TestCase):
             self.draw(w, lambda g: dict(g, complete=False, left=["手の指が多い"], unresolved=["手の指が多い"]))
             after = counts(self.d / "lib")
             print("崩れが残って終わった回: 描く前", before, "描いた後", after)
-            self.assertEqual(after, before)
+            # 崩れの残った絵は、保存先に未完成の印付きで 1 枚だけ置かれ、同じ一覧に 1 行だけ増える
+            self.assertEqual(after, before + 1)
+            self.assertEqual(len(w.library.unfinished()), 1)
         finally:
             self.close(w)
 
@@ -123,7 +125,8 @@ class PhaseLibraryTest(unittest.TestCase):
             self.draw(w, lambda g: dict(g, complete=False, asked=asked, left=["人数が違う"]))
             after = counts(self.d / "lib")
             print("聞いて止まった回: 描く前", before, "描いた後", after)
-            self.assertEqual(after, before)   # 途中の絵。再開した回が最後の絵を 1 枚入れる
+            self.assertEqual(after, before + 1)   # 止まった所の絵は未完成の印付きで 1 行だけ。作業の控えは入れない
+            self.assertEqual(len(w.library.unfinished()), 1)
             from PySide6.QtCore import Qt
             self.assertFalse(any(w.history.item(i).data(Qt.UserRole) == str(w.batch[0])
                                  for i in range(w.history.count())))
