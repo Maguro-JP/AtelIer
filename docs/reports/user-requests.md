@@ -475,3 +475,4 @@
 | F100 | ラフ画を速くし、線画に近い設計図にする。線画より荒くてよいが、人形・中心の線・ごみの線は描かない（2026-12-12） | 入れた（輪郭からの鉛筆の線、筆の運びを速く、試験） | atelier/ai/rough_strokes.py、atelier/ai/phases.py、atelier/paint/stroke_render.py、tests/test_rough_outline.py |
 | F101 | ライブラリーの欄から好みのタブと設定を外す。好みは裏で読み取り設定の窓で見る。作品の右クリックからキャラクターとして登録する。フォルダなどの設定は見出しの歯車から設定の「保存」へ飛ばす（2026-12-12） | 入れた（好みのタブを外し設定の「好み」へ、右クリックの登録・名前を直す・登録を外す、歯車、試験） | atelier/panels/library_panel.py、atelier/panels/library_folders.py、atelier/app/settings.py、atelier/ai/references.py、tests/test_library_panel_settings.py |
 | F99 | アタリは、ラフ画に計算した正しい情報（頭の丸と十字、肩と腰の線、関節の位置、パースの線）だけを足す工程にし、当て推量の線を描かず、短い時間で終える（2026-12-12） | 入れた（測った線だけにした、頭と肩を絵から測る、4.8 秒から 1.8 秒、試験） | atelier/ai/atari_strokes.py、atelier/ai/atari_guides.py、tests/test_atari_measured.py |
+| F102 | 作品の右クリックのメニューを縦に短くする。評価のスタンプを横 1 列のボタンに並べ、名前はツールチップに出す（2026-12-12） | 入れた（横 1 列のスタンプ、左右のキーで選ぶ、重なっていた「評価を外す」の行を外す、試験。メニューの高さ 353 px から 247 px） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
