@@ -1241,6 +1241,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return fr0
         try:
             fr = body_frame.measure(raw, points=pts, hands=hands)
+            if (isinstance(fr, dict) and fr.get("kind") == "mass" and subject_kind(st["prompt"], req_) != "object"
+                    and pt.parts(raw) is None):
+                # 体の点の模型も部位分けの模型も無い人物の絵: 顔の肌と主役の形から点の見当を取り、頭の丸・胴・手足の骨組みで描く。
+                # 塊の目印のままだと、ラフ画とアタリが人物の外形の袋 1 つと中心線だけになった。部位分けが読めれば、
+                # ラフ画とアタリは部位の塊から測るので（見当より確か）、見当は使わない。部位分けはこのあとラフ画が同じ土台で読む
+                from atelier.ai import figure_guess
+                try:
+                    guess = {**figure_guess.points(raw), **pts}
+                except Exception as e:   # noqa: BLE001  見当が取れなければ塊の目印のまま（訳は残す）
+                    guess = {}
+                    fr["unread"] = list(fr.get("unread") or []) + [f"体の点の見当（{type(e).__name__}）"]
+                if guess:
+                    got_ = body_frame.measure(raw, points=guess, hands=hands)
+                    if got_.get("kind") == "figure":
+                        got_.setdefault("measured", {})["points"] = "guess"
+                        got_["unread"] = list(got_.get("unread") or []) + ["体の点（模型で読めず、顔の肌と主役の形からの見当）"]
+                        fr = got_
             if why is not None and isinstance(fr, dict) and fr.get("kind") == "mass":
                 fr["unread"] = list(fr.get("unread") or []) + [f"体の点を読めなかった訳（{why}）"]
         except Exception as e:   # noqa: BLE001  目印が測れなくても工程は続ける（ラフ画とアタリの線を描かない）。訳は知らせる
