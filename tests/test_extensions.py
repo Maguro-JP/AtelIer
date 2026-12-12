@@ -113,7 +113,7 @@ class WithoutExtensionTest(Base):
         self.assertNotIn(CHARA_MENU, self.menus(w))
         self.assertFalse(hasattr(w, "chara_menu"))
         self.assertEqual([t for t in self.file_items(w) if "キャラクター" in t], [])
-        self.assertEqual(self.library_tabs(w), ["作品", "資料", "好み", "フォルダ"])
+        self.assertEqual(self.library_tabs(w), ["作品", "資料", "フォルダ"])
         self.assertEqual(list(modes.MODES), ["illustrator", "logo"])
         self.assertEqual(list(w.mode_actions), ["illustrator", "logo"])
         self.assertEqual([b for b in modes.ModeDialog(w).buttons], ["illustrator", "logo"])
