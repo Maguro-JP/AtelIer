@@ -354,7 +354,7 @@ class PlusWindowTest(Flow):
         self.assertIn("残った崩れ: " + found, status)
         self.assertIn("確認できなかったこと: " + unread, status)
 
-    def test_plus_with_confirmed_defect_preserves_image_but_not_artwork_index(self):
+    def test_plus_with_confirmed_defect_is_listed_as_unfinished(self):
         from atelier.files.library import Library
 
         before = list(self.w.library.items)
@@ -365,9 +365,12 @@ class PlusWindowTest(Flow):
         path = Path(self.w.batch[0])
         self.assertTrue(path.is_file())
         self.assertIn(str(path), self.w.images)
-        self.assertEqual(list(self.w.library.items), before)
-        self.assertEqual(Library(self.w.library.root).items, before)
-        self.assertTrue(any("作品には追加していません" in msg for msg in self.said), self.said)
+        # 崩れの確認された絵は、未完成の印付きで同じ一覧に 1 行だけ増え、完成の作品（好み・学習）には入らない
+        self.assertEqual([r["path"] for r in self.w.library.unfinished()], [str(path)])
+        self.assertEqual(len(self.w.library.items), len(before) + 1)
+        self.assertEqual([r["path"] for r in Library(self.w.library.root).unfinished()], [str(path)])
+        self.assertNotIn(str(path), [r["path"] for r in self.w.library.works()])
+        self.assertTrue(any("未完成の印を付けて" in msg for msg in self.said), self.said)
         with Image.open(path) as saved:
             image = saved.convert("RGB")
             self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
@@ -375,7 +378,7 @@ class PlusWindowTest(Flow):
         self.assertEqual(image.tobytes(), qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes())
         self.assertTrue(path.is_file())
 
-    def test_plus_batch_indexes_unverified_work_but_not_known_defects(self):
+    def test_plus_batch_marks_known_defects_unfinished(self):
         paths = []
         image = Image.new("RGB", (96, 128), "ivory")
         for seed, defects in ((321, ["頼んだ果物がありません"]), (322, [])):
@@ -384,8 +387,9 @@ class PlusWindowTest(Flow):
                 plus_review={"defects": defects, "unknown": ["品質は未確認"]},
             ))))
         self.w._batch_done(dict(done=paths, total=2, failed=[], stopped=False))
-        self.assertNotIn(paths[0], [row["path"] for row in self.w.library.items])
-        self.assertIn(paths[1], [row["path"] for row in self.w.library.items])
+        self.assertNotIn(paths[0], [row["path"] for row in self.w.library.works()])
+        self.assertIn(paths[0], [row["path"] for row in self.w.library.unfinished()])
+        self.assertIn(paths[1], [row["path"] for row in self.w.library.works()])
         self.assertTrue(all(Path(path).is_file() for path in paths))
 
     def test_unchanged_corrected_ink_still_replays(self):
