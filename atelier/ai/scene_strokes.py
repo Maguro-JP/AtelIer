@@ -306,38 +306,179 @@ def guides(image, paths, masses, ground_count):
 
 MINOR_WIDTH = 1.8   # 補足の線の太さの下限（画素。私の推測）
 
+# 清書の G ペン。G ペンは筆圧でペン先が開いて太くなる（docs/knowledge/tech/2026-12-12-gpen-line.md）。前の清書は線画の道を
+# 線画より太い 1 つの太さで引き直すだけで、内側の細い線まで外の輪郭と同じ黒い太線になり、線画のガタつきもそのまま太って
+# 「線を太くしただけで汚い」線になった。太さは道具の実物の寸法（mm、tool_motion）から決め、外の輪郭 > 中の長い線 > 細部の順にする
+GPEN_OUTER_MM = 0.8    # 外の輪郭の一番太い所（G ペンの主線 0.5 mm に強い筆圧を足した所。私の推測）
+GPEN_INNER_MM = 0.55   # 中の長い線（髪の束・服の境）の一番太い所（私の推測）
+GPEN_DETAIL_MM = 0.4   # 細部（目・口・しわ・短い線）の一番太い所（私の推測）
+# 小さい絵で実物の太さが細すぎるときの下限（画素）。段ごとに分け、小さい絵でも外の輪郭 > 中の線 > 細部の順を崩さない（私の推測）
+GPEN_FLOOR = {"outer": 2.4, "inner": 1.9, "detail": 1.5}
+GPEN_LOW = 0.15        # 入り抜きの一番細い所の筆圧（Gペンの筆の min_size より上。私の推測）
+GPEN_TIP_PX = 0.7      # 入り抜きの先の一番細い太さ（画素）。これより細いと縁の薄い画素だけになり、線が途切れて点に見えた（私の推測）
+GPEN_LOOP_LOW = 0.7    # 閉じた輪（目・ボタン）のつなぎ目の筆圧。輪のつなぎ目で切れて見えないよう細くしすぎない（私の推測）
+GPEN_JOINT = 0.85     # ほかの線につながる端の筆圧。つながる所で細くすると、線と線の継ぎ目が欠けて見えた（私の推測）
+GPEN_IN = 3.0          # 入りの長さ（一番太い所の太さの何倍か）。入りは速く太くなる（私の推測）
+GPEN_OUT = 5.0         # 抜きの長さ（同じ）。抜きは払って長く細くなる（私の推測）
+GPEN_SMOOTH = 3.0      # 道をならす幅（画素、道のりに沿ったぼかしの σ）。1 画素の段とガタつきを消す（私の推測）
+GPEN_KEEP = 1.2        # ならした道が線画の道から離れてよい距離の上限（画素）。清書は線画の線を 1 本ずつ忠実になぞる
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
-    """Trace the measured silhouettes with the app pen and explicit pressure."""
+
+def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, low=GPEN_LOW):
+    """G ペンの筆圧（0〜1）。s は道のり、length は線の長さ、peak は一番太い所の太さ（画素）。
+    入りは GPEN_IN×peak、抜きは GPEN_OUT×peak の長さでなめらかに太く・細くなり（短い線は長さの 3 割まで）、
+    その間はほぼ一定の太さに真ん中で少し膨らむ。前の pressure_at は線の全長で正弦の山を作るので、長い線は
+    真ん中だけが太くどこも同じ形にならず、短い閉じた線は入り抜きが無かった。joint_in・joint_out は、その端が
+    ほかの線につながる（離れた端ではない）こと。つながる端は細くしない"""
+    if length <= 0:
+        return 1.0
+    low = GPEN_LOOP_LOW if closed else low
+    low_in = GPEN_JOINT if joint_in else low
+    low_out = GPEN_JOINT if joint_out else low
+    lin = min(0.3 * length, GPEN_IN * peak)
+    lout = min(0.35 * length, GPEN_OUT * peak)
+
+    def smooth(t):
+        t = min(1.0, max(0.0, t))
+        return t * t * (3 - 2 * t)
+    rise = smooth(s / lin) if lin > 0 else 1.0
+    fall = smooth((length - s) / lout) if lout > 0 else 1.0
+    body = 0.9 + 0.1 * math.sin(math.pi * min(1.0, max(0.0, s / length)))
+    return round(min(low_in + (body - low_in) * rise, low_out + (body - low_out) * fall), 3)
+
+
+def gpen_smooth(points, *, closed):
+    """線画の道を、1 画素の段とガタつきを消した 1 本の迷いの無い道にする。道のりに沿ってぼかし（σ = GPEN_SMOOTH）、
+    元の道から GPEN_KEEP 画素より離れた所は、その距離まで戻す（清書は線画の形から離れない）。端の点は動かさない"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter1d
+    pts = np.asarray(points, np.float64)
+    if len(pts) < 4:
+        return [tuple(p) for p in points]
+    seg = np.hypot(*np.diff(pts, axis=0).T)
+    arc = np.concatenate([[0.0], np.cumsum(seg)])
+    if arc[-1] < 4:
+        return [tuple(p) for p in points]
+    s = np.linspace(0.0, arc[-1], max(4, int(math.ceil(arc[-1])) + 1))   # 1 画素おきに並べ直す
+    r = np.stack([np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])], 1)
+    mode = "wrap" if closed else "nearest"
+    body = r[:-1] if closed else r
+    sm = np.stack([gaussian_filter1d(body[:, k], GPEN_SMOOTH, mode=mode) for k in (0, 1)], 1)
+    if closed:
+        sm = np.vstack([sm, sm[:1]])
+    d = sm - r
+    far = np.hypot(*d.T)
+    over = far > GPEN_KEEP
+    sm[over] = r[over] + d[over] * (GPEN_KEEP / far[over])[:, None]
+    if not closed:
+        sm[0], sm[-1] = r[0], r[-1]
+    return [(float(x), float(y)) for x, y in sm]
+
+
+def _outer_contour(paths, size):
+    """道ごとに、絵の外の輪郭（線で囲んだ形の一番外の縁）に乗る線か。線を太らせて穴を埋めた形の縁の近くに、
+    点の半分以上がある線を外の輪郭とみる"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import binary_dilation, binary_fill_holes, distance_transform_edt
+    w, h = size
+    im = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(im)
+    for path in paths:
+        if len(path) > 1:
+            d.line([tuple(p) for p in path], fill=255, width=1)
+    m = np.asarray(im) > 0
+    reach = max(2, int(round(min(w, h) * 0.004)))
+    shape = binary_fill_holes(binary_dilation(m, iterations=reach))
+    edge = distance_transform_edt(shape) <= 1.0
+    near = distance_transform_edt(~edge) <= reach + 2
+    out = []
+    for path in paths:
+        xs = np.clip(np.rint([p[0] for p in path]).astype(int), 0, w - 1)
+        ys = np.clip(np.rint([p[1] for p in path]).astype(int), 0, h - 1)
+        out.append(bool(len(path) > 1 and near[ys, xs].mean() >= 0.5))
+    return out
+
+
+def _joints(paths, reach):
+    """道ごとに (始めの端, 終わりの端) がほかの線につながるか。端から reach 画素の内に、ほかの道の点があればつながるとみる"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    pts, owner = [], []
+    for i, path in enumerate(paths):
+        for p in path:
+            pts.append(p[:2])
+            owner.append(i)
+    if not pts:
+        return []
+    tree = cKDTree(np.asarray(pts, np.float64))
+    owner = np.asarray(owner)
+    out = []
+    for i, path in enumerate(paths):
+        ends = []
+        for p in (path[0], path[-1]):
+            near = tree.query_ball_point(p[:2], reach)
+            ends.append(bool(len(near) and (owner[near] != i).any()))
+        out.append(tuple(ends))
+    return out
+
+
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid):
+    """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
+    3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
+    from atelier.paint import tool_motion
     w, h = image.size
-    width = max(1.8, min(w, h) * (0.005 if tool == "gpen" else 0.003))
+    px_mm = tool_motion.px_per_mm((w, h))
+    outer = _outer_contour(paths, (w, h))
+    joints = _joints(paths, max(3.0, GPEN_OUTER_MM * px_mm))
     strokes = []
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
         points = _drawing_order(points, closed=closed)
         major = i < major_count
-        low = 0.42 if tool == "gpen" and not closed else 0.86
-        spacing = None
-        if accepted_pen_grid and tool == "gpen":
-            # Keep the accepted line-art trajectory's actual sample locations.
-            # Pen material/width affect the mark, not the geometry it follows.
-            spacing = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
-        # 細い補足の線も、入り・抜きの細い所で途切れて点にならない太さを持たせる（1.3 画素の線の端が 1 画素の点に割れた）。
-        # G ペンは墨 1 色で、内側の線も灰色に薄めない（灰色の細い線は抜きで切れ、清書が細切れの線に見えた）
-        thin = max(width * 0.68, MINOR_WIDTH)
-        mark = sh.stroke(tool, (22, 22, 25) if major or tool == "gpen" else (68, 68, 70),
-                         width if major else thin, points, "輪郭" if major else "形の補足", w, h,
-                         step=spacing or (None if major else width * 0.68), low=low, high=0.97)   # 点の並び（経路）は太さを上げる前と同じ
-        if spacing is not None:
-            xy = [(x, y) for x, y, _ in mark["points"]]
-            distances = [0.0]
-            for a, b in zip(xy, xy[1:]):
-                distances.append(distances[-1] + math.dist(a, b))
-            length = distances[-1] or 1.0
-            mark["points"] = [(x, y, sh.pressure_at(d / length, low, 0.97))
-                              for (x, y), d in zip(xy, distances)]
+        points = gpen_smooth(points, closed=closed)
+        if closed:   # ならすと一番上の点が動くので、輪はならした後の一番上から描き始める
+            points = _drawing_order(points[:-1], closed=True)
+        tier = "outer" if outer[i] and major else "inner" if major else "detail"
+        mm = {"outer": GPEN_OUTER_MM, "inner": GPEN_INNER_MM, "detail": GPEN_DETAIL_MM}[tier]
+        width = round(max(GPEN_FLOOR[tier], mm * px_mm), 2)
+        step = max(0.75, width * 0.25)   # 入り抜きの細い所でも太さが点の間で跳ばないよう、細かく並べる
+        if accepted_pen_grid:
+            step = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
+        # what は線画と同じ名前のまま（線画の線と清書の線を 1 本ずつ突き合わせる所がある）。外の輪郭かどうかは太さに出る
+        mark = sh.stroke("gpen", (22, 22, 25), width, points, "輪郭" if major else "形の補足", w, h, step=step)
+        xy = [(x, y) for x, y, _ in mark["points"]]
+        dist = [0.0]
+        for a, b in zip(xy, xy[1:]):
+            dist.append(dist[-1] + math.dist(a, b))
+        j0, j1 = joints[i]
+        if xy and path[0] != path[-1] and math.dist(xy[0], path[0]) > math.dist(xy[0], path[-1]):
+            j0, j1 = j1, j0   # 描く向きを逆にした線は、端のつながりも入れ替える
+        tip = max(GPEN_LOW, GPEN_TIP_PX / width)   # 抜きの先も GPEN_TIP_PX 画素の線で残し、薄れて点や切れ端に割れないようにする
+        mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
+                          for (x, y), s in zip(xy, dist)]
         strokes.append(mark)
+    return strokes
+
+
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False):
+    """Trace the measured silhouettes with the app pen and explicit pressure."""
+    if tool == "gpen":
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid)
+    w, h = image.size
+    width = max(1.8, min(w, h) * 0.003)
+    strokes = []
+    for i, path in enumerate(paths):
+        closed = path[0] == path[-1]
+        points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
+        points = _drawing_order(points, closed=closed)
+        major = i < major_count
+        # 細い補足の線も、入り・抜きの細い所で途切れて点にならない太さを持たせる（1.3 画素の線の端が 1 画素の点に割れた）
+        thin = max(width * 0.68, MINOR_WIDTH)
+        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
+                                 width if major else thin, points, "輪郭" if major else "形の補足", w, h,
+                                 step=None if major else width * 0.68, low=0.86, high=0.97))
     return strokes
 
 
