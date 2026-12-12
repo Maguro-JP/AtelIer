@@ -100,25 +100,27 @@ class ProLayersWindowTest(unittest.TestCase):
 
     def send(self, phase, img, k, frames=None):
         """工程の絵を 1 枚、描いている途中の窓に渡す（Job の preview と同じ入口）。筆のこまが 1 つ進むまで待ってから見せ終える"""
-        import atelier.paint.brush_reveal as br
         img = img.copy()
         img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": LAYER.get(phase, "塗り")}
         count = {"n": 0}
-        real = br.Player._tick
+        # 筆のこま: タイマーの 1 回の進みのうち、運び（plan か replay）がある間の物を数える。途中の絵はキャンバスに
+        # 重ねないので、見せた絵ではなく筆の進みを数える。Player._tick を差し替えると、タイマーは作った時の関数を
+        # 持ち続けるので、初めの send で作った Player の数えだけが進み、後の工程は 0 になった。タイマーに直に数えをつなぐ
+        player = self.w._player()
 
-        def counting(player):
-            # 筆のこま: 運び（plan か replay）がある間の 1 回の進み。途中の絵はキャンバスに重ねないので、
-            # 見せた絵ではなく筆の進みを数える
+        def counting():
             if player.plan is not None or player._replay is not None:
                 count["n"] += 1
-            return real(player)
+        player.timer.timeout.connect(counting)
         self.w.thread = object()   # 描いている間だけ受け取る
-        with mock.patch.object(br.Player, "_tick", counting):
+        try:
             self.w.show_preview(img)
             t = time.time()
-            while time.time() - t < 20 and count["n"] < 2 and self.w._phase_player.active():
+            while time.time() - t < 20 and count["n"] < 2 and player.active():
                 self.qapp.processEvents()
                 time.sleep(0.005)
+        finally:
+            player.timer.timeout.disconnect(counting)
         self.w._phase_player.finish()
         self.qapp.processEvents()
         if frames is not None:
