@@ -252,7 +252,20 @@ def plan(base, frame, labels=None):
         pts = sh.spline(pts) if smooth and len(pts) >= 3 else pts
         if keep_in:
             pts = [(min(box[2], max(box[0], x)), min(box[3], max(box[1], y))) for x, y in pts]
-        out.append(sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=low, high=high))
+        # 絵の縁に沿う所は描かない: 絵の外へ続く人物（胸から上の絵）の塊は、縁で閉じた輪になり、絵の下の縁に横線が残った
+        on_edge = [x <= 1.5 or y <= 1.5 or x >= w - 2.5 or y >= h - 2.5 for x, y in pts]
+        runs, cur = [], []
+        for k, p in enumerate(pts):
+            if on_edge[k] and (k == 0 or on_edge[k - 1]) and (k + 1 == len(pts) or on_edge[k + 1]):
+                if len(cur) >= 2:
+                    runs.append(cur)
+                cur = []
+            else:
+                cur.append(p)
+        if len(cur) >= 2:
+            runs.append(cur)
+        for r in runs:
+            out.append(sh.stroke(TOOL, COLOR, lw, r, what, w, h, low=low, high=high))
 
     blocks, info = rb.figure_blocks(base, frame, labels=labels)
     unread = dict(info["unread"])
