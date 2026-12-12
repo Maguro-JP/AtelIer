@@ -424,7 +424,7 @@ def legacy_trace(reference, tool="pen", *, scene=None):
     """Recover the existing illustration-to-ink conversion and trace its actual strokes."""
     from atelier.ai import phase_tools
 
-    ink=phase_tools.lines_from(reference).convert("RGB")
+    ink=phase_tools.lines_from(reference,solid=True).convert("RGB")
     if scene is not None:
         from atelier.ai.plus_ink import separate_cast_lines
         ink,_=separate_cast_lines(reference,ink,scene)

@@ -396,8 +396,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
         existing = kind in live
-        if separate_ink and not existing:
-            # アタリとラフは編集用に残すが、線画と清書の表示に混ぜない。
+        if separate_ink and not existing and plus:
+            # Plus は、アタリとラフを編集用に残すが、線画と清書の表示に混ぜない。
+            # Pro は隠さず、下の工程を薄くして（pro.FADE）その上に描く。前は線画の筆の入りでラフ画とアタリが消え、
+            # キャンバスが一度白紙に戻ってから描き始めたように見えた
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
@@ -477,7 +479,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     prior = blank(*canvas.size_px())
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
-                settled = layer.image.copy() if live_pro_color and replay is None else None
                 if mandatory and local_edit and kind == "塗り" and not live_pro_color:
                     # LocalCorrectionReplay promises the exact target raster on
                     # its last frame; never apply this rule to native strokes.
@@ -489,12 +490,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 writer = self._stroke_layer_writer(layer)
                 if local_edit:
                     drawing["paint_into"] = lambda frame: writer(frame, replace=True)
-                elif settled is not None:
-                    # The brush creates the intermediate frames. Commit the
-                    # accepted pixels only on its natural last frame, not Stop.
-                    drawing["paint_into"] = lambda frame: writer(settled if player.t >= 1.0 else frame,
-                                                                  replace=player.t >= 1.0)
                 else:
+                    # 筆が描いた画素が、そのまま工程の結果。前は描き終わりのコマで工程の絵（settled）に差し替え、
+                    # 筆で塗っていない色までまとめて出た
                     drawing["paint_into"] = writer
                 self._pro_draw_on_layer = True
             player.placing = False
@@ -542,15 +540,28 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         try:
             install()
             after = qimage_to_pil(canvas.flatten()).convert("RGB")
+            looks = {id(item): (item.visible, item.opacity) for item in canvas.layers}
         finally:
             try:
                 rollback()
             finally:
                 player.placing = False
+        # 下の工程を薄くする・隠すのは、筆で描き始める前に済ませる（人も下書きを薄くしてから描く）。
+        # 済ませずに筆を動かすと、濃いままの線画の上に清書の線が出て二重線に見えた。
+        # 確定できなかった回も濃さを戻さない（見えている絵を筆のあとに出し直さない）
+        faded = False
+        # 塗りの回は、線のレイヤーの見え方を筆の間に変えない（塗りの画素は、確定する見え方との違いとして作るため）
+        for item in (canvas.layers if kind in pro.LINE_KINDS else ()):
+            look = looks.get(id(item))
+            if look is not None and look != (item.visible, item.opacity):
+                item.visible, item.opacity = look
+                faded = True
+        if faded:
+            canvas.rebuild()
         before = qimage_to_pil(canvas.flatten()).convert("RGB")
         # 筆が通った画素を描き込むレイヤー。覗く窓（show_overlay）を外したあと、筆の途中の絵の行き先が無く、
         # 筆の間はキャンバスが変わらず、描き終わりに工程の絵が一度に出ていた。確定と途中の保存の前に外す
-        brushed = Layer(kind, blank(*canvas.size_px()))
+        brushed = Layer(f"{kind}（筆で描いている所）", blank(*canvas.size_px()))   # 工程のレイヤーと同じ名前を 2 枚並べない
         canvas.layers.append(brushed)
         canvas.rebuild()
 
@@ -738,6 +749,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         previous = pro.FADE.get(stage, {}).get(name, previous)
                 if name in live and live[name].opacity == previous:
                     live[name].opacity = value
+            # アタリとラフ画は線画までの物。清書から後は隠す（pro.HIDE。消さない）
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
                     live[name].visible = False
@@ -804,6 +816,18 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         src = dict(getattr(self, "_pro_src", None) or {})
         direct = bool(reveal and getattr(self, "_pro_draw_on_layer", False)
                       and (not replace or final.size == canvas.size_px()))
+        if getattr(self, "_pro_draw_on_layer", False) and not stopped:
+            # 筆で工程のレイヤーに描いた回は、筆が描いた物がこの回の結果。最後の絵で画素を差し替えない・前の絵のレイヤーを外さない
+            # （前は描き終わりに「塗り」を最後の絵に作り直して筆で出し直し、まとめて絵が出てきた）。名前だけで見分ける
+            self._pro_layers = live
+            layers = canvas.layers
+            top = max((i for i, x in enumerate(layers) if x.visible and any(x is v for v in live.values())), default=None)
+            kind = next((k for k, v in live.items() if top is not None and v is layers[top]), None)
+            if note and kind is not None and kind != pro.PAPER:
+                layers[top].name = kind + note
+                if hasattr(self, "_refresh_layers"):
+                    self._refresh_layers()
+            return True
         prior_ink = {k: layer.image.copy() for k, layer in live.items()} if direct else {}
         before = self._reveal_start(cover=not direct) if reveal else None
         if stopped:
