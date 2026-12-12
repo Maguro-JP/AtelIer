@@ -181,17 +181,36 @@ class PlusWindowTest(Flow):
             self.assertFalse(hasattr(self.w.canvas, "overlay"))   # 途中の絵はキャンバスに重ねない
             replay = player._replay
             self.assertIsInstance(replay, ColorReplay)
-            # 筆の途中の絵はキャンバスに重ねない（覗く窓は外した）。筆が進む間、工程の絵は先に置かれず、
-            # 見えているキャンバスは下塗りの前のまま。筆が描き終わると、工程の絵がレイヤーに入る
-            ticks = 0
-            while player.active():
-                player._tick()
-                ticks += 1
-                if player.active():
+            # 途中の絵はキャンバスに重ねない（覗く窓は外した）が、筆が通った所の色はキャンバスのレイヤーに
+            # 塗られていく。前は筆の間ずっと下塗りの前の絵のままで、描き終わりに塗りが一度に出ていた。
+            # 毎コマ、見えているキャンバスが変わるのは筆先の通った所だけで、工程の絵が先に置かれることは無い
+            previous = before
+            changed = 0
+            with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
+                while player.active():
+                    player._tick()
                     self.assertFalse(hasattr(self.w.canvas, "overlay"))
-                    self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), before.tobytes())
-            self.assertGreater(ticks, 4)
+                    shown = rgb(self.w.canvas.flatten())
+                    if player.active():
+                        paints = [l for l in self.w.canvas.layers if l.name.startswith("塗り")]
+                        self.assertLessEqual(len(paints), 1, "筆の途中で「塗り」を 2 枚にしない")
+                        tip = tip_updates.call_args.args[0]
+                        bounds = ImageChops.difference(previous, shown).getbbox()
+                        if bounds is not None:
+                            self.assertIsNotNone(tip)
+                            x, y, radius = tip
+                            l, t, r, b = bounds
+                            start, end, brush_radius = replay.last_capsule
+                            self.assertGreaterEqual(l, min(start[0], end[0]) - brush_radius - 1)
+                            self.assertLessEqual(r - 1, max(start[0], end[0]) + brush_radius + 1)
+                            self.assertGreaterEqual(t, min(start[1], end[1]) - brush_radius - 1)
+                            self.assertLessEqual(b - 1, max(start[1], end[1]) + brush_radius + 1)
+                            changed += 1
+                    previous = shown
+            self.assertGreater(changed, 4, "下塗りが筆で塗られていかない")
             self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
+            paints = [l for l in self.w.canvas.layers if l.name.startswith("塗り")]
+            self.assertEqual(len(paints), 1, [l.name for l in self.w.canvas.layers])
             checked.append(True)
 
         self.w.show_phase_work = watch

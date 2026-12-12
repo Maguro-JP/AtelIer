@@ -514,7 +514,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         from PIL import ImageChops
         from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
         from atelier.paint import pro_layers as pro
-        from atelier.paint.canvas import Layer
+        from atelier.paint.canvas import Layer, blank
         from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
 
         canvas = self.canvas
@@ -548,11 +548,39 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             finally:
                 player.placing = False
         before = qimage_to_pil(canvas.flatten()).convert("RGB")
+        # 筆が通った画素を描き込むレイヤー。覗く窓（show_overlay）を外したあと、筆の途中の絵の行き先が無く、
+        # 筆の間はキャンバスが変わらず、描き終わりに工程の絵が一度に出ていた。確定と途中の保存の前に外す
+        brushed = Layer(kind, blank(*canvas.size_px()))
+        canvas.layers.append(brushed)
+        canvas.rebuild()
+
+        def unbrush():
+            if any(item is brushed for item in canvas.layers):
+                # 外す処理でレイヤーの知らせが出ても、筆を先に終わらせない（途中の保存より前に終わりの知らせが出ていた）
+                player.placing = True
+                try:
+                    canvas.layers[:] = [item for item in canvas.layers if item is not brushed]
+                    canvas.current = min(canvas.current, len(canvas.layers) - 1)
+                    canvas.rebuild()
+                finally:
+                    player.placing = False
+
+        def paint_into(frame):
+            index = next((i for i, item in enumerate(canvas.layers) if item is brushed), None)
+            if index is None:
+                return
+            fields = ImageChops.difference(before, replay.current).split()
+            ink = replay.current.convert("RGBA")
+            ink.putalpha(ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2]).point(
+                lambda p: 255 if p else 0))
+            brushed.image = qimage_from_pil(ink)
+            canvas.items[index].update()
+            canvas.replay_frame_changed.emit()
 
         def stamp():
             return (canvas.current,
                     tuple((id(item), item.image.cacheKey(), item.visible, item.opacity, item.locked,
-                           item.name, item.path) for item in canvas.layers),
+                           item.name, item.path) for item in canvas.layers if item is not brushed),
                     tuple(tuple(map(id, stack)) for stack in (canvas.undo_stack, canvas.redo_stack)))
 
         expected = stamp()
@@ -586,6 +614,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     return
                 self.terminal = True
                 receipt["reason"] = why
+                unbrush()
                 if not owned():
                     receipt["reason"] = "作品かレイヤーが変更されました"
                     return
@@ -631,7 +660,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         replay.frame = guard.frame
         replay.plus_presented = guard.plus_presented
         replay.plus_finish = guard.plus_finish
-        player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False)
+        player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False,
+                    paint_into=paint_into)
         if player.active() and self.activity.started is not None:
             self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
 
