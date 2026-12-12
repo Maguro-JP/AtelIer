@@ -179,8 +179,3 @@ def set_term(word: str, tags: str, source: str = "user"):
     _save(data)
 
 
-def remove_term(word: str):
-    data = _load()
-    data["terms"].pop(word, None)
-    data.get("term_source", {}).pop(word, None)
-    _save(data)

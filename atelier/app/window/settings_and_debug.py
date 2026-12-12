@@ -68,9 +68,19 @@ class SettingsAndDebugMixin:
         open_folder(DATA)
 
     def open_keys(self):
+        from atelier.app import shortcut_switch
         from atelier.app.key_bindings import KeyDialog
-        if KeyDialog(self, self.layout_store).exec():
-            self.statusBar().showMessage("キーの設定を保存しました", 4000)
+        # ショートカットキーを使わない間も、キーの設定の窓には本来のキーを出す（外したままだと全部が空に見え、
+        # 保存すると空のキーで上書きされる）。閉じたら、設定どおりにまた外す
+        off = self.settings.get("shortcuts") == shortcut_switch.OFF
+        if off:
+            shortcut_switch.turn_on(self)
+        try:
+            if KeyDialog(self, self.layout_store).exec():
+                self.statusBar().showMessage("キーの設定を保存しました", 4000)
+        finally:
+            if off:
+                shortcut_switch.turn_off(self)
 
     def reset_layout(self):
         """欄と帯を初めの並びに戻し、ウィンドウを画面に収める（並びが崩れて操作できなくなったときの戻り道）"""
@@ -94,6 +104,7 @@ class SettingsAndDebugMixin:
 
     def open_settings(self):
         """設定ウィンドウを開き、保存されたら描く仕組みに当てる。絵の模型を替えたときだけ読み直す"""
+        old_dir = str(self.settings.get("output_dir"))
         dlg = SettingsDialog(self.settings, self)
         if dlg.exec():
             g = self.settings.get
@@ -103,12 +114,15 @@ class SettingsAndDebugMixin:
             self.strength.setValue(int(g("rough_follow") * 100))
             self.check_ai()
             self.canvas.set_cursor_style(g("cursor"))
+            from atelier.app import shortcut_switch
+            shortcut_switch.apply_all(g("shortcuts"))   # ショートカットキーの使う・使わないは、開いている全部の窓にすぐ当てる
             self.apply_debug_mode()
             from atelier.app.settings import PRECISE
             self.way_pick.blockSignals(True)   # 設定で替えた描き方を、描くボタンの横の欄にも出す
             self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(g("draw_way"))))
             self.way_pick.blockSignals(False)
             self.statusBar().showMessage("設定を保存しました")
+            self.storage_changed(old_dir, str(g("output_dir")))   # 保存先を変えたら、今ある絵を移すかを聞く
 
     # ---- デバッグモード（atelier/app/debug_log.py） ----
     def apply_debug_mode(self):

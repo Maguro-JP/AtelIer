@@ -501,21 +501,6 @@ def corroborated_draft(rough, guides, reference):
     return Image.fromarray(out.round().astype(np.uint8)).convert(rough.mode)
 
 
-def overlay_guides(rough, guides):
-    """ラフの上にガイドを重ねた絵。ガイドの線がある所はガイドの色、それ以外はラフのまま。
-    下描き（模型の描き重ね）はこの絵から描くので、描き重ねの出発点が土台とずれない"""
-    import numpy as np
-    from PIL import Image
-    g = guides.convert("RGB")
-    if g.size != rough.size:
-        g = g.resize(rough.size, Image.NEAREST)
-    ga = np.asarray(g, dtype=np.int16)
-    ink = (255 - ga).max(axis=2) > 20
-    out = np.asarray(rough.convert("RGB")).copy()
-    out[ink] = ga[ink]
-    return Image.fromarray(out)
-
-
 def guide_pixels(image):
     """絵の中のガイドの線（紙でない所）の真偽の配列"""
     from atelier.ai import phase_tools as pt

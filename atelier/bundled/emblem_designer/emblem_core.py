@@ -134,14 +134,6 @@ def _star_points(cx: float, cy: float, outer: float, inner: float) -> str:
     return " ".join(points)
 
 
-def _polygon_points(cx: float, cy: float, radius: float, sides: int, rotation: float = -math.pi / 2) -> str:
-    points = []
-    for i in range(sides):
-        angle = rotation + i * 2 * math.pi / sides
-        points.append(f"{_fmt(cx + radius * math.cos(angle))},{_fmt(cy + radius * math.sin(angle))}")
-    return " ".join(points)
-
-
 def _shield_path(cx: float, cy: float, r: float) -> str:
     return (
         f"M {_fmt(cx - r)} {_fmt(cy - r * 0.75)} "

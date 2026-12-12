@@ -144,6 +144,13 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
     nose = p.get("nose")
     if mask is None:
         mask = pt.subject_mask(base)
+        try:   # 紙のぼかしや後光を主役に入れない形（figure_guess.solid）が取れれば、そちらを使う
+            from atelier.ai import figure_guess
+            tight = figure_guess.solid(base) & mask
+            if mask_reliable(tight) and tight.sum() >= 0.5 * mask.sum():
+                mask = tight
+        except Exception:   # noqa: BLE001  scipy が無ければ前の形のまま
+            pass
     if not (all(sh.values()) and all(hp.values()) and (eyes or nose)):
         missing = [n for n, v in (("肩", all(sh.values())), ("腰", all(hp.values())), ("目", bool(eyes or nose))) if not v]
         return mass_frame(base, mask, unread=[f"体の点（{'・'.join(missing)}）"])

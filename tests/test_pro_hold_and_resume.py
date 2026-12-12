@@ -59,10 +59,11 @@ class ProHoldAndResume(Flow):
             state = pause_keep.state(key)
             self.assertIsNotNone(state)
             expected = state["st"]["image"].convert("RGB").tobytes()
-            draft, = (w.studio.out / "未完成").glob("*.png")
+            from atelier.files import storage
+            draft, = [p for p in storage.walk(w.studio.out) if storage.is_unfinished(p)]   # 完成の絵と同じ保存先に印付きで 1 枚
             with Image.open(draft) as im:
                 self.assertEqual(im.convert("RGB").tobytes(), expected)
-            self.assertNotIn(str(draft), [str(it["path"]) for it in w.library.items])
+            self.assertEqual([str(it["path"]) for it in w.library.unfinished()], [str(draft)])
             model_count = len(self.painter.rec)
 
             QTest.mouseClick(w.activity.resume_tool, Qt.LeftButton)

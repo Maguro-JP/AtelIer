@@ -154,15 +154,6 @@ def fit_ai(w, final: bool = False):
         ai.raise_()
 
 
-def _top_first(w, keys: list[str]):
-    """上の欄から中身が収まる高さを配り、残りを最後の欄（一覧）に回す。全部は収まらない低い画面でも、
-    タブにまとめず、伸び縮みしても困らない一覧だけを縮める"""
-    docks = [w.panels[k][0] for k in keys]
-    room = sum(d.height() for d in docks) or max(w.height() - 120, 400)
-    want = [need(w, k) for k in keys[:-1]]
-    w.resizeDocks(docks, want + [max(120, room - sum(want))], Qt.Vertical)
-
-
 def drop_stale_tab_bars(w) -> int:
     """前の配置のタブの見出し（QTabBar）の残りを隠す。欄を並べ直すと、Qt は前のタブの見出しを窓の子として
     出したまま残し、配置を当てるたびに同じ見出しが重なって（幅の違う物は少しずれて）、履歴の見出しが二重に見えた。

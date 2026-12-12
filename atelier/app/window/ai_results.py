@@ -54,7 +54,12 @@ class AiResultsMixin:
                 # 編集レイヤーがない回は従来通り工程画像を隠して残す。
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
                     live = self._pro_live() if preview and getattr(self, "_pro_draw_on_layer", False) else {}
-                    if live:
+                    if preview and getattr(self, "_pro_tool_used", False):
+                        # 道具で工程を描いた回（既定の経路）も同じ。検品の写しを手本に道具で描き直すと（_put_pro_final →
+                        # tool_draw_final）、清書で止まった回に写しの色の「塗り」が足され、描いた絵が崩れて終わった。
+                        # 名前だけを、まだ描いている工程を描き終えたあとに足す
+                        self._tool_queue().add("名前", lambda: self._tool_note("（検品を通っていない）"))
+                    elif live:
                         # The review PNG is a worker snapshot, not a command to
                         # repaint the user's independently editable native layers.
                         for layer in reversed(self.canvas.layers):
@@ -132,10 +137,13 @@ class AiResultsMixin:
                 return
             report = json.loads((stage / "review-preview.export").read_text(encoding="utf-8"))
             name = report.get("name", "")
-            if isinstance(name, str) and name and Path(name).name == name:
-                saved = root / "未完成" / name
+            if isinstance(name, str) and name and ".." not in Path(name).parts and not Path(name).is_absolute():
+                saved = root / name   # 完成の絵と同じ保存先に、未完成の印を付けて置いてある（atelier/files/storage.py）
                 if saved.suffix == ".png" and saved.is_file():
                     self.say(f"未完成PNGを保存しました: {saved}")
+                    item = self.library.add_work(str(saved))
+                    if item:   # 完成の絵と同じ一覧に、未完成の印を付けて並べる
+                        self.library_panel.add(item)
                     return
             if "error" in report:
                 self.say("未完成PNGを描いた絵のフォルダーに保存できませんでした。途中記録は残しています。")
@@ -409,7 +417,8 @@ class AiResultsMixin:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         if visible_at_stop is not None:
             self._keep_stopped_preview(f.parent, visible_at_stop)
-        self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
+        # 要る工程の数と累計は進み具合の欄の 1 行（工程 i/N 名前　累計 m 工程）にだけ出す。同じ数を文にして会話に重ねない
+        self.say(head)
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 
@@ -822,9 +831,9 @@ class AiResultsMixin:
             saved = defective & {row["path"] for row in self.library.unfinished()}
             recovered = bool(saved)
             if saved:
-                notes.append(f"{len(saved)} 枚をライブラリーの「未完成」に登録しました。作品には追加していません")
+                notes.append(f"{len(saved)} 枚を未完成の印を付けてライブラリーの作品に並べました")
             if saved != defective:
-                notes.append("ライブラリーの「未完成」に登録できなかった絵は、履歴から確認できます")
+                notes.append("ライブラリーに登録できなかった絵は、履歴から確認できます")
         else:
             result += "（品質は未確認）"
         if unknown:
