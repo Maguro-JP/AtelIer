@@ -92,7 +92,8 @@ class RateDeleteTest(unittest.TestCase):
         ids = [it["id"] for it in self.w.library.works()]
         worst = self.timed(lambda i: panel.rate(ids[i], (LIKE, DISLIKE, NONE)[i % 3]))
         self.assertLess(worst, LIMIT, f"好き・いまいちで {worst:.2f} 秒固まった")
-        self.assertIn("好き", panel.works.item(0).text() + panel.works.item(3).text())
+        # 評価は名前の横の文字ではなく、絵の隅のスタンプとツールチップで出る
+        self.assertIn("好き", panel.works.item(0).toolTip() + panel.works.item(3).toolTip())
         worst = self.timed(lambda i: (ownstyle.set_favorite(self.paths[i], True, learn=False), panel.relabel([self.paths[i]])))
         self.assertLess(worst, LIMIT, f"★ で {worst:.2f} 秒固まった")
         worst = self.timed(lambda i: self.w.judge(self.paths[i], "good"))

@@ -1858,7 +1858,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line = layers.get("線画")
         if line is None:
             raise RuntimeError("清書に使う線画がありません。線画の工程からやり直してください")
-        for draft in (layers.get("ラフ"), layers.get("アタリ")):
+        drafted = (entry.get(names.index("線画")) or {}).get("image") if "線画" in names else None
+        for draft in (layers.get("ラフ"), layers.get("アタリ"), drafted):
             if (draft is not None and line.size == draft.size and line.mode == draft.mode
                     and line.tobytes() == draft.tobytes()):
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
@@ -3855,6 +3856,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"「{names[i]}」で頼みの一部か判断できなかった物が新しく読めました（{'、'.join(kept[:3])}）。"
                     "工程の出力は採り、残った崩れとして数えます")
             return
+        if prefer_quality and names[i] == "線画" and ref is ent:
+            # Pro の線画の入り口の絵は、ラフ画とアタリから作った鉛筆の下描き。ここへ戻すと線画のレイヤーが下描きの写しになり、
+            # 清書はその線画（ラフ画とアタリの写し）をなぞった。ペンの線は採る。形・数は後の工程の出口と最後の検品が測り直す
+            # （ここで残った崩れに積むと、線画の線の読みの揺れが直す手の無い崩れとして残り、描き直しが終わらなかった）
+            row["shape_kept"] = list(new)
+            gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5], "kept": True})
+            say(f"「線画」で形・数の崩れが新しく読めました（{'、'.join(new[:3])}）。ラフ画とアタリの下描きには戻さず、"
+                "ペンの線を採って進みます。形・数は後の工程と最後の検品で測り直します")
+            return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
         previous, correction = guard_fallback(i, ref)
         say(f"「{names[i]}」で形・数の崩れが新しく出たので（{'、'.join(new[:3])}）、{correction}")
@@ -4252,9 +4262,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             judged.update(v=v, image=st.get("image"))
             return False
         target = again_from(v)
+        # 仕上げまで描いた絵を前の工程の入口の絵（ラフ画など）で置き換えない。置き換えると、塗った絵がラフ画に戻り、
+        # 止めたときにラフ画が保存された。描き終えたあとの直しは、今の絵を土台にした仕上げの直しだけで行う
+        target = n - 1   # 回数では打ち切らない。止めるのは利用者の「止める」だけで、そのときも絵は仕上げの絵のまま
         old = plan.need()
-        if target != n - 1 and entry.get(target) is None:
-            target = n - 1   # 戻る工程の入り口の記録が無い（途中保存の古い版など）。仕上げの直しで続ける
         if target == n - 1:
             # 仕上げの確かめから直し直す。今の絵を土台にし、崩れのある所だけを囲んで直す（絵全体は描き直さない）。
             # 新しい回の記録（phase_row）が、進まなかった直しの数えを数え直す。強さの段（tries）は持ち越して、同じ手を繰り返さない
