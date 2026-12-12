@@ -98,6 +98,7 @@
 | （AtelIer で足した） | `paint/tool_motion.py`（画材ごとの穂先の太さ・入り抜き・速さ） |
 | （AtelIer で足した） | `paint/tool_fit.py`（描いてはいけない所までの距離を測り、穂先が届かない太さに操作を合わせる） |
 | （AtelIer で足した） | `paint/brush_tip.py`（AI が使っている道具の先と柄を画面に出す） |
+| （AtelIer で足した） | `paint/detail_inset.py`（AI の描く様子の再生で、細かい所を描いている間だけ、枠と筆の大きさの円と、隅の拡大の小窓を出す） |
 | （AtelIer で足した） | `paint/pro_guard.py`（Pro モードが描いている間に、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする見張り） |
 | （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・ラフ画・アタリ・線画・清書・塗りのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
