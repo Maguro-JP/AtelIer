@@ -107,11 +107,15 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
             if len(pc.cells) == 1:
                 sts = dot(pc)
             elif pc.thickness_px() > max(BAND_FROM * hi, 2.0 * cell):
-                if tool in BIG_FIRST:   # 大きな形から描く道具は、太い形もその順のまま帯に分けて引く（あとに回すと小さな印が先になる）
-                    for st in bands([pc], (h, w), lane, cur):
-                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
-                        ops.append(op)
-                        cur = op.points[-1]
+                if tool in BIG_FIRST:
+                    # 大きな形から描く道具は、いちばん大きな太い形の順で、太い形をまとめて帯に分けて引く（あとに回すと小さな印が
+                    # 先になる）。帯は太い形をまとめて分ける（1 つずつ分けると、帯が短いかけらに切れた）
+                    if not thick:
+                        thick = [p for p in seq if len(p.cells) > 1 and p.thickness_px() > max(BAND_FROM * hi, 2.0 * cell)]
+                        for st in bands(thick, (h, w), lane, cur):
+                            op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
+                            ops.append(op)
+                            cur = op.points[-1]
                     continue
                 thick.append(pc)   # 道具より太い所は、あとで線に沿った帯に分けて 1 本ずつ引く
                 continue
@@ -124,7 +128,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
                 op = stroke_to_op(st, tool, c, "line", w, size_cap=cap, px_mm=px_mm)
                 ops.append(op)
                 cur = op.points[-1]
-        if thick:
+        if thick and tool not in BIG_FIRST:
             for st in bands(thick, (h, w), lane, cur):
                 op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
                 ops.append(op)

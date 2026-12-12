@@ -34,7 +34,9 @@ class ProDraftInstallHold(Flow):
     def test_queued_replay_failure_does_not_undo_new_canvas_edit(self):
         self.exercise_clean_failure("replay-edited")
 
-    def test_first_line_install_preserves_old_document_and_foundation(self):
+    def test_line_install_on_an_opened_picture_rolls_back_to_before_the_line(self):
+        """開いた絵の上で描いた回で、必ず置く線画の工程が置く途中で落ちたら、線画を置く前（ラフ画とアタリを描いた所）に戻して止める。
+        前は線画から描き始めていたので、線画の前は開いた絵そのものだった"""
         self.exercise_clean_failure("install", target="線画")
 
     def test_queued_mandatory_ack_rejects_replacement_document(self):
@@ -88,11 +90,11 @@ class ProDraftInstallHold(Flow):
             current=self.d/"previous.png"
             Image.new("RGB",(64,96),"#7f48bc").save(current)
             w.open_path(str(current))
-        previous=read_canvas(w)
         original=w._pro_put
         draw=phases.draw
         visited=[]
         before=[]
+        done=[]   # 落とす工程の 1 つ前の工程を置き終えた所（線画の前はアタリを描き終えた所）
         def install(img,kind,**kw):
             visited.append(kind)
             if kind==target and not before:
@@ -100,7 +102,10 @@ class ProDraftInstallHold(Flow):
                 if failure=="install":
                     original(img,kind,**kw)
                     raise OSError("test: after partial clean install")
-            return original(img,kind,**kw)
+            got=original(img,kind,**kw)
+            if not before:
+                done[:]=[read_canvas(w)]
+            return got
         show=Player.show
         replay_failed=[]
         edited=[]
@@ -132,26 +137,26 @@ class ProDraftInstallHold(Flow):
             if failure.startswith("replay"):
                 self.assertTrue(replay_failed,"fault did not reach Qt timer")
             records=pause_keep.listing()
-            expected = edited[0] if failure=="replay-edited" else previous if target=="線画" else before[0]
+            # 線画を置く途中で落ちたら、線画の工程に入る前（アタリを描き終えた所）に戻す
+            expected = edited[0] if failure=="replay-edited" else done[0] if target=="線画" else before[0]
             print("visited", visited, "paused", [(r["kind"],r["label"]) for r in records],
                   "expected artwork preserved", read_canvas(w)[1:]==expected[1:], flush=True)
-            self.assertEqual(visited,["線画","清書"] if target=="清書" else ["線画"])
+            # Pro は設計の工程の順に、ラフ画・アタリから描く（線画から始めない）
+            self.assertEqual(visited,["ラフ画","アタリ","線画","清書"] if target=="清書" else ["ラフ画","アタリ","線画"])
             if failure=="replay-edited":
                 self.assertEqual(read_canvas(w),edited[0])
                 self.assertNotEqual(read_canvas(w),before[0])
             elif target=="線画":
-                self.assertEqual(read_canvas(w)[1:],previous[1:])
+                # 文書・レイヤーの並び・見え方は、アタリを描き終えた所と同じ（アタリの筆の見せ方はそのあとも進むので画素は比べない）
+                self.assertEqual(read_canvas(w)[:3],expected[:3])
+                self.assertNotIn("線画",read_canvas(w)[1])
             else:
-                self.assertEqual(read_canvas(w),before[0])
+                self.assertEqual(read_canvas(w),expected)
             record,=records
             self.assertEqual(record["kind"],"phases")
             saved=pause_keep.state(record["key"])
             self.assertIn(target,record["label"])
-            if target=="線画":
-                self.assertIsNone(saved["st"]["image"])
-                self.assertIsNotNone(saved["st"]["base"]["image"])
-            else:
-                self.assertIsNotNone(saved["st"]["image"])
+            self.assertIsNotNone(saved["st"]["image"])   # 線画の前でも、ラフ画とアタリを描いた絵が残る
             self.assertTrue(w.activity.resume_tool.isVisible())
             if failure=="replay-edited":
                 return

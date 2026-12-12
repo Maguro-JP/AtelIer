@@ -236,7 +236,7 @@ class PreciseTest(LW.Base):
         self.assertEqual(fired, len(changes), "工程が終わる前に入口を全部起こせなかった")
         self.assertEqual(self.failed, [])
         self.assertEqual(self.done, [1])
-        self.assertEqual([r["phase"] for r in self.studio.last_phases], [phases.NAMES[0], *phases.NAMES[3:]])
+        self.assertEqual([r["phase"] for r in self.studio.last_phases], list(phases.NAMES))   # ラフ画とアタリも飛ばさない（設計の工程の順）
         self.assertEqual(len(w.batch), 1, "配置変更で描画結果が欠落しています")
         if self.studio.last_passed:
             self.assertEqual(w.images, w.batch)

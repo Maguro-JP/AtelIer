@@ -324,9 +324,11 @@ class PresentationStartsBlankTest(unittest.TestCase):
         early = frames[max(1, len(frames) // 10)]
         paper = mad(white, base)
         self.assertGreater(mad(early, base), 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {mad(early, base):.1f} / 白い紙 {paper:.1f}）")
-        # 描き進むほど、渡したラフ画（手本）へ近づく（鉛筆は芯の 1 色なので手本と同じにはならない。64x96 の偽の描き手で序盤 14.7・最後 11.7）
-        to_early, to_late = mad(early, first), mad(frames[-1], first)
-        self.assertLess(to_late + 2.0, to_early, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
+        # 描き進むほど、渡したラフ画（手本）へ近づく（鉛筆は芯の 1 色なので手本と同じにはならない）。ラフ画は大きな形から描くので、
+        # 序盤のコマでもう大きな形が入る。白い紙より十分に近づき、序盤より遠ざからないことを見る
+        to_white, to_early, to_late = mad(frames[0], first), mad(early, first), mad(frames[-1], first)
+        self.assertLess(to_late + 2.0, to_white, f"描き進んでもラフ画に近づかない（白い紙 {to_white:.2f} / 最後 {to_late:.2f}）")
+        self.assertLessEqual(to_late, to_early + 0.5, f"描き進むとラフ画から遠ざかった（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
         # 道具は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(frames[len(frames) // 2].convert("L"), np.float32)
         drawn = float((mid < 250).mean())
