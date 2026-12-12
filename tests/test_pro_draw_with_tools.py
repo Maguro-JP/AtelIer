@@ -184,7 +184,8 @@ class ToolDriver:
         self.cur = None
         self.overlays = 0
         orig_begin, orig_to = canvas.tool_stroke_begin, canvas.tool_stroke_to
-        orig_overlay = canvas.show_overlay
+        # 覗く窓（Canvas.show_overlay）は外した。前の作りを測るときだけ、重ね絵を出した回数を数える
+        orig_overlay = getattr(canvas, "show_overlay", None)
 
         def begin(x, y, brush, color, size, pressure=1.0):
             orig_begin(x, y, brush, color, size, pressure)
@@ -201,7 +202,9 @@ class ToolDriver:
             if img is not None:
                 self.overlays += 1
             orig_overlay(img)
-        canvas.tool_stroke_begin, canvas.tool_stroke_to, canvas.show_overlay = begin, to, overlay
+        canvas.tool_stroke_begin, canvas.tool_stroke_to = begin, to
+        if orig_overlay is not None:
+            canvas.show_overlay = overlay
         self.player.start(job)
 
     def _add(self, x, y, pressure):
@@ -601,7 +604,7 @@ class WindowDriver:
         self.setup = False
         c = self.canvas
         orig_begin, orig_to, orig_end = (getattr(c, k, None) for k in ("tool_stroke_begin", "tool_stroke_to", "tool_stroke_end"))
-        orig_overlay, orig_rebuild = c.show_overlay, c.rebuild
+        orig_overlay, orig_rebuild = getattr(c, "show_overlay", None), c.rebuild   # 覗く窓は外した（前の作りを測るときだけある）
 
         def begin(x, y, brush, color, size, pressure=1.0):
             orig_begin(x, y, brush, color, size, pressure)
@@ -629,7 +632,9 @@ class WindowDriver:
         self.live = False
         if hasattr(c, "tool_stroke_begin"):   # 道具の経路の無い前の作り（窓でのぞかせる筆）も同じ物差しで測る
             c.tool_stroke_begin, c.tool_stroke_to, c.tool_stroke_end = begin, to, end
-        c.show_overlay, c.rebuild = overlay, rebuild
+        c.rebuild = rebuild
+        if orig_overlay is not None:
+            c.show_overlay = overlay
 
     def _add(self, x, y, pressure):
         b, size, color = self.cur
@@ -755,7 +760,7 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
         cmod.stamp = real
     n["N5"] = max([color_count(stroke_before[i].reshape(-1, 3).astype(np.float64), stroke_after[i].reshape(-1, 3).astype(np.float64))
                    for i in stroke_after] or [0])
-    n["overlays"] = driver.overlays
+    n["overlays"] = driver.overlays + int(hasattr(getattr(driver, "canvas", None), "overlay"))   # 重ね絵の部品が立っていても数える
     n["N6_share"] = (n["N6_seen"] / n["N6_checked"]) if n["N6_checked"] else None
     n["N6_screen_px"] = round(float(np.median(n["N6_screen_px"])), 1) if n["N6_screen_px"] else None
     ms = n.pop("frame_ms")
@@ -918,14 +923,14 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertTrue(all(r["strokes"] > 0 for r in pl.log), pl.log)
 
     def test_ai_mode_preview_stays_plain(self):
-        """AI モードの途中の絵は今までどおり重ね絵で 1 回で出す（道具は動かない）"""
+        """AI モードの途中の絵はキャンバスに重ねない（覗く窓は外した）。道具も動かない"""
         from atelier.app.window.image_convert import qimage_to_pil
         w = self.w
         w.thread = object()
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.show_preview(_painted())
-        self.assertTrue(w.canvas.overlay.isVisible())
+        self.assertFalse(hasattr(w.canvas, "overlay"), "AI モードの途中の絵をキャンバスに重ねた")
         pl = getattr(w, "_pro_tool_queue", None)
         self.assertFalse(pl is not None and pl.active())
         _ = qimage_to_pil

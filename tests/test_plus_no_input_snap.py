@@ -33,7 +33,7 @@ class PlusNoInputSnap(Flow):
                 self.assertTrue(pl.active())
                 pl._tick()
                 def actual():
-                    layer = w.canvas.overlay
+                    layer = getattr(w.canvas, "overlay", None)   # 覗く窓は外した。無ければキャンバスの絵を見る
                     return qimage_to_pil(layer.pixmap().toImage() if layer is not None and layer.isVisible() else w.canvas.flatten()).convert("RGB").tobytes()
                 before=actual()
                 self.assertNotEqual(before,count[-1].tobytes())

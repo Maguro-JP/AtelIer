@@ -159,15 +159,7 @@ class AiResultsMixin:
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
         from PySide6.QtWidgets import QInputDialog, QMessageBox
-        from atelier.ai.phases import NO_PREVIEW
-        from atelier.paint import pro_layers as pro
-        player = getattr(self, "_phase_player", None)
-        kind = pro.kind_of({"phase": name})
-        if (name not in (*NO_PREVIEW, "アタリ") and image is not None and kind not in self._pro_live()
-                and not (player and player.active())):
-            overlay = self._draft_overlay(image, name) if name == "ラフ画" else image
-            if overlay is not None:
-                self.canvas.show_overlay(qimage_from_pil(overlay))
+        # 工程の絵はキャンバスに重ねない（覗く窓は外した）。見るのはキャンバスのレイヤー
         left = row["after"] if row.get("fixed") else row.get("found", [])
         from atelier.ui.phase_display import number
         j = number(i + 1, name)
@@ -196,22 +188,6 @@ class AiResultsMixin:
             add, ok = QInputDialog.getText(self, "言葉を足して描き直す", "足す言葉:")
             return ("words", add) if ok and add.strip() else "go"
         return "go"
-
-    def _draft_overlay(self, draft, kind: str):
-        """途中保存などで下描きのレイヤーが無い場合に限り、線をキャンバスに重ねる。"""
-        from atelier.app.window.image_convert import qimage_to_pil
-        from atelier.paint import pro_layers as pro
-        canvas = self.canvas
-        if kind in self._pro_live():
-            return None
-        below = qimage_to_pil(canvas.flatten()).convert("RGBA") if canvas.layers else None
-        size = below.size if below is not None else draft.size
-        if below is None:
-            from PIL import Image
-            below = Image.new("RGBA", size, "white")
-        lines = pro.line_layer(pro.fit(draft, size), mono=kind in pro.PENCIL_KINDS)
-        below.alpha_composite(lines)
-        return below.convert("RGB")
 
     def offer_phase_ways(self, ask: dict):
         """Pro モードが崩れを直せずに止めたとき、直し方の 4 つのボタンを窓に出す。どれも一時停止の続き（pause_keep）から進める。
@@ -366,6 +342,14 @@ class AiResultsMixin:
                 text += "。" + "、".join(other[:3])
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
+    def _pro_tool_turn(self) -> bool:
+        """止めた回が、工程を道具で描く Pro の回だったか。道具にまだ工程が届く前に止めた回でも、模型の工程の絵を
+        レイヤーに貼らない（貼ると道具が描いていない絵が出る）。Plus の回は今までどおり"""
+        from atelier.app.settings import PLUS
+        job = getattr(self, "job", None)
+        return (bool(getattr(self, "PRO_TOOL_DRAW", False)) and getattr(job, "phased", False) is True
+                and self.settings.get("draw_way") != PLUS)
+
     def _put_stopped_phases(self):
         """「止める」を押されたら、描けた編集レイヤーを保つ。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
@@ -404,7 +388,7 @@ class AiResultsMixin:
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
                 # 道具で描いた回は、模型の工程の絵を隠したレイヤーにも貼らない（道具が描いた所までをそのまま残す）
-                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False)
+                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False) or self._pro_tool_turn()
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
                     if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
                         # The GUI can show partially replayed strokes from
@@ -555,7 +539,6 @@ class AiResultsMixin:
         player = getattr(self, "_phase_player", None)
         if player is not None and image is not None:
             player.finish()
-        self.canvas.show_overlay(image)
 
     def _close_pick(self):
         """選ぶ窓を片付ける。キャンバスに重ねて見せていた案も外す"""
@@ -563,7 +546,6 @@ class AiResultsMixin:
         self._picking = False
         if box is not None:
             box.dismiss()
-            self.canvas.show_overlay(None)
         return box
 
     def _discard_document_fix_candidates(self):
@@ -776,7 +758,6 @@ class AiResultsMixin:
     def show_final(self):
         """描き終えたら、1 枚目の絵をキャンバスに出して履歴で選ぶ。途中の絵（重ねた下描き）は必ず消す。
         途中の絵の知らせが絵の知らせより後に届くと、仕上がった絵の上に途中の絵が残り、出来た絵が見えなかった"""
-        self.canvas.show_overlay(None)
         if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
@@ -809,7 +790,6 @@ class AiResultsMixin:
         進みの欄は工程の途中のまま、描くボタンは押せず、裏の糸も残って、閉じるとアプリごと落ちた"""
         from atelier.app import debug_log as debuglog
         self.job_trace = debuglog.exception(where, e)
-        self.canvas.show_overlay(None)
         why = f"{where}でうまくいきませんでした（{e}）。描けた絵は履歴から押すと出せます"
         self.say(why)
         self.notify(why, "error", "")

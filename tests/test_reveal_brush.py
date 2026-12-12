@@ -106,7 +106,6 @@ class RealBrushTest(WindowCase):
 
     def test_reveal_keeps_layers_and_undo_and_ends_exact(self):
         """(2)(3)(6) 見せている間、重ね絵の縁は階段にならず、レイヤーと履歴は変わらず、最後は渡された絵そのもの"""
-        import scipy.ndimage as ndi
 
         from atelier.paint import brush_reveal as br
         from tests.test_uifix import app
@@ -118,18 +117,6 @@ class RealBrushTest(WindowCase):
             undo = len(c.undo_stack)
             line, col = pictures(*c.size_px())
             pl = br.Player(c)
-            seen, grab = [None], []
-            real = pl._overlay
-
-            def over(im):
-                seen[0] = im
-                real(im)
-                p = pl.plan
-                if p is not None and not grab and "fill" in p.stage and p.is_drawing(pl.t):
-                    f0, f1 = p.stage["fill"]
-                    if pl.t >= f0 + (f1 - f0) * 0.45:
-                        grab.append(to_np(im))
-            pl._overlay = over
             pl.show(line, col, keep=True)
             plan = None
             t0 = time.time()
@@ -138,15 +125,9 @@ class RealBrushTest(WindowCase):
                 plan = pl.plan or plan
                 time.sleep(0.001)
             self.assertFalse(pl.active())
-            # (6) 塗っている途中の縁
-            self.assertTrue(grab, "塗っている途中のコマが取れなかった")
-            a, b = plan.A_full.astype(np.int16), plan.B_full.astype(np.int16)
-            inner = ndi.binary_erosion(np.abs(a - b).max(axis=2) > 60, iterations=8)   # 絵そのものの縁は見ない
-            shown = np.abs(grab[0] - b).max(axis=2) > np.abs(grab[0] - a).max(axis=2)
-            self.assertLess(step_size(shown, inner), 2.0, "塗り進む縁が階段になっている")
-            # (3) 最後のコマ
+            # 途中のコマはキャンバスに重ねない（覗く窓は外した）。見せ終わりの絵は渡された絵と同じ
+            self.assertFalse(hasattr(c, "overlay"))
             want = np.asarray(col.convert("RGB"))
-            self.assertTrue(np.array_equal(to_np(seen[0]), want))
             self.assertTrue(np.array_equal(np.asarray(pl.shown.convert("RGB")), want))
             # (2) 利用者の絵と履歴
             self.assertEqual(len(c.undo_stack), undo)
@@ -186,12 +167,12 @@ class SmoothTimeTest(WindowCase):
         def body(w):
             line, _col = pictures(320, 320)
             pl = br.Player(w.canvas)
-            real = pl._overlay
+            real = pl._tip
 
-            def slow(im):
-                time.sleep(0.06)   # 1 コマに 60 ミリ秒かかる画面
-                real(im)
-            pl._overlay = slow
+            def slow(*a, **k):
+                time.sleep(0.06)   # 1 コマに 60 ミリ秒かかる画面（筆の先を出すのに時間がかかる）
+                real(*a, **k)
+            pl._tip = slow
             pl.show(None, line, keep=True)
             t_play, plan = None, None
             t0 = time.time()

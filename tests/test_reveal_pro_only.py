@@ -436,7 +436,7 @@ class OldBrushTest(Base):
         player = w._phase_player
         player.timer.setInterval(600_000)
         self.assertTrue(player.active(), "Pro モードの工程の絵で筆が動いていない")
-        self.assertTrue(overlay_on(w))
+        self.assertFalse(overlay_on(w), "筆の途中の絵をキャンバスに重ねた")
         return player
 
     def assert_ended(self, player, shows: int, seen: Watch, what: str):
@@ -520,7 +520,7 @@ class OldBrushTest(Base):
             player = self.brush_running()
             player.finish()
             player.cover(stages(w.canvas.size_px())[0])
-            self.assertTrue(overlay_on(w))
+            self.assertFalse(overlay_on(w), "覆いの絵をキャンバスに重ねた")
             shows = len(seen.shows)
             out = ImageChops.invert(stages(w.canvas.size_px())[1])
             path = self.d / "out.png"

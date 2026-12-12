@@ -92,7 +92,6 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
             w = self._window(d)
             try:
                 img = Image.new("RGB", (64, 96), (200, 40, 40))
-                w.canvas.show_overlay(None)
                 box = self._ask(w, 0, "目的", img)
                 overlay = getattr(w.canvas, "overlay", None)
                 self.assertTrue(overlay is None or not overlay.isVisible(), "「目的」の絵がキャンバスに出た")
@@ -124,7 +123,6 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 self.assertGreater(int((a[..., 3] > 0).sum()), 50, "アタリのレイヤーに線が無い")
                 draft = Image.new("RGB", (64, 96), "white")   # 確かめに渡る st["image"]（鉛筆の下描き。白い紙ごと）
                 ImageDraw.Draw(draft).ellipse([15, 20, 49, 60], outline=(60, 60, 60), width=2)
-                w.canvas.show_overlay(None)
                 box = self._ask(w, 2, "アタリ", draft)
                 self.assertIsNone(box.pixmap)
                 shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
@@ -151,15 +149,13 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.canvas.rebuild()
                 draft = Image.new("RGB", (64, 96), "white")
                 ImageDraw.Draw(draft).line([5, 48, 59, 48], fill=(220, 30, 30), width=3)
-                w.canvas.show_overlay(None)
                 box = self._ask(w, 2, "アタリ", draft)
                 self.assertIsNone(box.pixmap)
-                self.assertFalse(w.canvas.overlay.isVisible())
+                self.assertFalse(hasattr(w.canvas, "overlay"))
                 over = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
                 corner = over[2, 2]
                 self.assertLess(int(abs(corner - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {corner}）")
             finally:
-                w.canvas.show_overlay(None)
                 w.hide()
                 w.deleteLater()
 
@@ -186,20 +182,16 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             w = self._window(d)
             try:
-                # レイヤーが無い回: 色を抜いた線だけを、下の絵（緑一色）の上に重ねる
+                # レイヤーが無い回: 渡った絵はキャンバスに重ねない（覗く窓は外した）。下の絵（緑一色）はそのまま見える
                 w.canvas.layers[0].image.fill(QColor(30, 160, 60))
                 w.canvas.rebuild()
-                w.canvas.show_overlay(None)
                 box = self._ask(w, 1, "ラフ画", colored())
                 self.assertIsNone(box.pixmap)
-                overlay = w.canvas.overlay
-                self.assertTrue(overlay.isVisible(), "「ラフ画」の絵がキャンバスに出ない")
-                over = qimage_to_pil(overlay.pixmap().toImage()).convert("RGB")
-                a = np.asarray(over, np.int16)
+                self.assertFalse(hasattr(w.canvas, "overlay"), "「ラフ画」の絵をキャンバスに重ねた")
+                a = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
                 self.assertLess(int(abs(a[2, 2] - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {a[2, 2]}）")
                 red = (a[..., 0] - a[..., 1] > 80) & (a[..., 0] > 150)
                 self.assertEqual(int(red.sum()), 0, "ラフ画の確かめで、色の付いた絵をキャンバスに重ねた（鉛筆の線にしていない）")
-                w.canvas.show_overlay(None)
                 # ラフ画のレイヤーがある回: キャンバスに重ねず、窓にはレイヤーの見え方（色の無い線）を出す
                 w.canvas.layers[0].image.fill(QColor("white"))
                 w.canvas.rebuild()
@@ -209,34 +201,28 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w._phase_player.finish()
                 spin()
                 self.assertIn("ラフ画", [l.name for l in w.canvas.layers], "この試験の前提: ラフ画のレイヤーが無い")
-                w.canvas.show_overlay(None)
                 box = self._ask(w, 1, "ラフ画", colored())
                 self.assertIsNone(box.pixmap)
-                overlay = getattr(w.canvas, "overlay", None)
-                self.assertTrue(overlay is None or not overlay.isVisible(), "ラフ画のレイヤーがあるのに、渡った絵をキャンバスに重ねた")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "ラフ画のレイヤーがあるのに、渡った絵をキャンバスに重ねた")
                 shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
                 self.assertLess(saturated(shown), 10, "キャンバスのラフ画に色が残っている（鉛筆のレイヤーの見え方でない）")
             finally:
                 pl = getattr(w, "_phase_player", None)
                 if pl is not None:
                     pl.finish()
-                w.canvas.show_overlay(None)
                 w.hide()
                 w.deleteLater()
 
-    def test_line_phase_image_is_shown(self):
+    def test_line_phase_image_is_not_overlaid(self):
         with TemporaryDirectory() as d:
             w = self._window(d)
             try:
                 img = Image.new("RGB", (64, 96), (40, 40, 200))
                 for i, name in ((1, "ラフ画"), (3, "線画")):   # ラフ画は最初に見せる工程の絵。確かめる窓でも出す
-                    w.canvas.show_overlay(None)
                     box = self._ask(w, i, name, img)
-                    overlay = getattr(w.canvas, "overlay", None)
-                    self.assertTrue(overlay is not None and overlay.isVisible(), f"「{name}」の絵がキャンバスに出ない")
+                    self.assertFalse(hasattr(w.canvas, "overlay"), f"「{name}」の絵をキャンバスに重ねた")
                     self.assertIsNone(box.pixmap)
             finally:
-                w.canvas.show_overlay(None)
                 w.hide()
                 w.deleteLater()
 
@@ -251,7 +237,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.show_phase_work(clean, {"phase": "清書"})
                 w._phase_player.finish()
                 self._ask(w, 4, "清書", Image.new("RGB", (64, 96), "blue"))
-                self.assertFalse(w.canvas.overlay.isVisible())
+                self.assertFalse(hasattr(w.canvas, "overlay"))
                 self.assertEqual(w.canvas.flatten().pixelColor(2, 2).name(), "#ffffff")
             finally:
                 w._reveal_end()
@@ -275,11 +261,10 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 box = self._ask(w, 1, "ラフ画", rough)
                 self.assertIsNone(box.pixmap)
                 self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
-                frame = w.canvas.overlay.pixmap().toImage()
-                self.assertEqual(frame.pixelColor(10, 12).red(), 255)
+                # 確かめの窓を出している間も、途中の絵はキャンバスに重ねない。筆は止まらず、描き終わるとレイヤーに線が入る
+                self.assertFalse(hasattr(w.canvas, "overlay"))
                 player._tick()
-                frame = w.canvas.overlay.pixmap().toImage()
-                self.assertLess(frame.pixelColor(10, 12).red(), 220)
+                self.assertTrue(player.active() or w.canvas.flatten().pixelColor(50, 12).red() < 220)
                 player.finish()
                 self.assertLess(w.canvas.flatten().pixelColor(50, 12).red(), 220)
             finally:

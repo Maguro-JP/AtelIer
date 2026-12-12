@@ -160,7 +160,7 @@ class MidDrawBrushTest(unittest.TestCase):
                 w.show_preview(line_art())
                 player = getattr(w, "_phase_player", None)
                 self.assertFalse(player is not None and player.active(), "Pro モードの回ではない途中の絵を筆で見せている")
-                self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの回ではない途中の絵を重ね絵で出している")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "Pro モードの回ではない途中の絵を重ね絵で出している")
                 # Pro モードで描いている最中にする（描く仕事が裏で動いていて、描き手が工程に分けて描いている）
                 w.job = w._worker = object()
                 w.job_kind = "draw"

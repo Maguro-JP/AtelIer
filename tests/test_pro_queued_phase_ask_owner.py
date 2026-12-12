@@ -74,7 +74,8 @@ class ProQueuedPhaseAskOwner(Flow):
         self.assertEqual(self.exercise_queued_question(stop=True), ([], ["go"], False))
 
     def test_same_job_and_artwork_get_dialog_and_redraw_response(self):
-        self.assertEqual(self.exercise_queued_question(), ([("phase_confirm", True)], ["redo"], True))
+        # 確かめの窓は出て描き直しの返事も届く。工程の絵はキャンバスに重ねない（覗く窓は外した）
+        self.assertEqual(self.exercise_queued_question(), ([("phase_confirm", False)], ["redo"], False))
 
     def test_studio_callback_is_bound_per_active_worker(self):
         """Stopping a worker does not let it pick up the next worker's dialog."""

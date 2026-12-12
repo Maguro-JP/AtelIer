@@ -245,10 +245,10 @@ class PreviewTest(unittest.TestCase):
             frames = len(w.recorder.frames)
             w.show_preview(Image.new("RGB", (25, 25), "red"))
             w.thread = None
-            self.assertFalse(w.canvas.overlay.isVisible(), "Pro モードの回ではない途中の絵をキャンバスに重ねた")
+            self.assertFalse(hasattr(w.canvas, "overlay"), "Pro モードの回ではない途中の絵をキャンバスに重ねた")
             self.assertEqual(len(w.recorder.frames), frames + 1, "途中の絵が窓に届いていない（捨てた所で通っている）")
             w.fail("止めました")
-            self.assertFalse(w.canvas.overlay.isVisible())
+            self.assertFalse(hasattr(w.canvas, "overlay"))
 
 
 class SettingsTest(unittest.TestCase):

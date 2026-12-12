@@ -1029,7 +1029,6 @@ class Player:
         self.finish()
         if self.shown is not None:
             self.shown = None
-            self.canvas.show_overlay(None)
 
     def _layers_changed(self):
         """置いた絵を見せている途中にレイヤーが変わった（消した・隠した・元に戻した）ら、すぐ見せ終える。
@@ -1098,19 +1097,12 @@ class Player:
         self._tip(None)
         if self._replay is not None:
             self.failed = ""
-            if self._paint_into is None:
-                self._overlay(self._replay.paper)
-            else:
-                self.canvas.show_overlay(None)
             self.timer.start()
             return
-        # 計算の間は前の絵を重ねておく（置いた絵がいきなり見えないように）
-        if self._paint_into is None:
-            self._overlay(before if before is not None else Image.new("RGB", after.size, "white"))
-        else:
+        # 途中の絵はキャンバスに重ねない（覗く窓は外した）。レイヤーに描き込むときは今見えている絵から始める
+        if self._paint_into is not None:
             from atelier.app.window.image_convert import qimage_to_pil
             before = qimage_to_pil(self.canvas.flatten())
-            self.canvas.show_overlay(None)
 
         group_colors = self._paint_into is not None
 
@@ -1144,9 +1136,7 @@ class Player:
                         frame, tip = self._replay.frame()
                     except StopIteration:
                         break
-                if self._paint_into is None:
-                    self._overlay(frame)
-                else:
+                if self._paint_into is not None:
                     self._paint_into(frame)
                 self._tip(tip)
                 presented = getattr(self._replay, "plus_presented", None)
@@ -1203,8 +1193,6 @@ class Player:
             return
         if self._paint_into is None and not self._on_screen():
             return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
-        if self._paint_into is None:
-            self._overlay(self._paint(t0, self.t))
         self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
 
     def _phase_frame_end(self, start: float, stop: float) -> float:
@@ -1498,9 +1486,7 @@ class Player:
                 self._advancing = False
 
     def cover(self, im):
-        """今見えている絵で重ね絵を覆う。結果を置く前に呼ぶと、置いた絵が画面や
-        レイヤーの欄に先に出ない（置く処理の途中で画面の更新が走っても覆いが効く）"""
-        self._overlay(im)
+        """前は今見えている絵で重ね絵を覆った。途中の絵をキャンバスに重ねない形にしたので、何もしない（呼ぶ側の口だけ残す）"""
 
     def _plus_terminal(self, reason):
         ended = getattr(self._replay, "plus_finish", None)
@@ -1532,10 +1518,8 @@ class Player:
         self._art = None
         self._tip(None)
         if self.final is not None and self.keep:
-            self._overlay(self.final)
             self.shown = self.final
         else:
-            self.canvas.show_overlay(None)
             self.shown = None
         self._drawn()
         self.final = None
@@ -1558,11 +1542,6 @@ class Player:
             self.on_drawn(self.final, mark)
         except Exception:   # noqa: BLE001  知らせの失敗で見せ方を止めない
             pass
-
-    def _overlay(self, im):
-        """重ね絵を置く。im は PIL の絵か、もう画面の形になっている QImage"""
-        from atelier.app.window.image_convert import qimage_from_pil
-        self.canvas.show_overlay(qimage_from_pil(im) if isinstance(im, Image.Image) else im)
 
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
