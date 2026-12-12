@@ -342,14 +342,6 @@ class AiResultsMixin:
                 text += "。" + "、".join(other[:3])
             self.say(f"「{r['phase']}」{r['seconds']} 秒: " + text + ("（1 回直しました）" if r["fixed"] else ""))
 
-    def _pro_tool_turn(self) -> bool:
-        """止めた回が、工程を道具で描く Pro の回だったか。道具にまだ工程が届く前に止めた回でも、模型の工程の絵を
-        レイヤーに貼らない（貼ると道具が描いていない絵が出る）。Plus の回は今までどおり"""
-        from atelier.app.settings import PLUS
-        job = getattr(self, "job", None)
-        return (bool(getattr(self, "PRO_TOOL_DRAW", False)) and getattr(job, "phased", False) is True
-                and self.settings.get("draw_way") != PLUS)
-
     def _put_stopped_phases(self):
         """「止める」を押されたら、描けた編集レイヤーを保つ。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         裏の糸は止められて返りが無いので、phases.draw が工程ごとに書く progress.json から読む。「描けました」「完成」とは出さない。
@@ -387,8 +379,9 @@ class AiResultsMixin:
                 # 線画などに写さない（stopped は線のレイヤーを書き換えず、塗りのレイヤーがあるときだけ違う所を置く）
                 pic = got.get("canvas_image") or got["image"]
                 kept_layers = self._pro_live()
-                # 道具で描いた回は、模型の工程の絵を隠したレイヤーにも貼らない（道具が描いた所までをそのまま残す）
-                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False) or self._pro_tool_turn()
+                # 道具で描いた回は、模型の工程の絵を隠したレイヤーにも貼らない（道具が描いた所までをそのまま残す）。
+                # 道具がまだ描いていない回は、止めた所までの絵を隠したレイヤーに残す（残さないと何も保存されなかった）
+                kept_layers = kept_layers or getattr(self, "_pro_tool_used", False)
                 if self.settings.get("result_place") != "別ファイル" and kept_layers:
                     if self._put_pro_final(pic, replace=False, reveal=False, stopped=True):
                         # The GUI can show partially replayed strokes from

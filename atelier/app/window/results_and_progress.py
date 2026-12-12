@@ -396,8 +396,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
         existing = kind in live
-        if separate_ink and not existing:
-            # アタリとラフは編集用に残すが、線画と清書の表示に混ぜない。
+        if separate_ink and not existing and (plus or kind == "清書"):
+            # アタリとラフは編集用に残すが、清書（と Plus の線）の表示に混ぜない。Pro の線画では隠さず薄くする
+            # （pro_layers.FADE。隠すと描いたラフ画とアタリが消えて白紙に戻って見え、線画を白紙から描くように見えた）
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
@@ -756,8 +757,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
-        if getattr(self, "_pro_tool_used", False) or (reveal and not stopped and not self._pro_live() and self._pro_tool_turn()):
-            # 道具で描く Pro の回は、工程の絵がまだ道具に届いていなくても、描き終わりの絵を手本にして道具で描く（なぞって見せない）
+        if getattr(self, "_pro_tool_used", False):
+            # 道具で工程を描いた回だけ、描き終わりの絵も道具で描く。工程のレイヤーが無い回（途中から続けた回など）を道具へ回すと、
+            # 前の絵を白い紙で覆ってから描き終わりの絵を道具でなぞり直し、白紙に戻ったうえに描き終わりの絵と違う絵になった
             return self.tool_draw_final(path, reveal=reveal and not stopped, replace=replace and not stopped, note=note)
         live = self._pro_live()
         if not live:
