@@ -72,6 +72,7 @@ class RedPenFixTest(unittest.TestCase):
         before = qimage_to_pil(c.flatten()).convert("RGB")
         hist, lib, imgs = self.w.history.count(), len(self.w.library.works()), list(self.w.images)
         n = len(c.layers)
+        picked = c.current
         said = []
         self.w.notify = lambda title, *a, **k: said.append(title)
         self.mark()
@@ -79,8 +80,8 @@ class RedPenFixTest(unittest.TestCase):
         self.assertEqual(self.w.mode.currentIndex(), 2)
         self.press()
         self.assertEqual(len(c.layers), n + 1, said)
-        self.assertEqual(c.current, len(c.layers) - 1)      # 一番上を選ぶ
-        self.assertTrue(c.layers[c.current].visible)         # 見える
+        self.assertEqual(c.current, picked)                  # 一番上に置き、選択は動かさない
+        self.assertTrue(c.layers[-1].visible)                # 見える
         self.assertEqual(self.w.history.count(), hist)       # 描いた絵の履歴に載せない
         self.assertEqual(len(self.w.library.works()), lib)   # ライブラリーに載せない
         self.assertEqual(self.w.images, imgs)
@@ -105,7 +106,7 @@ class RedPenFixTest(unittest.TestCase):
             eng.flaws = old
         c = self.w.canvas
         self.assertEqual(len([x for x in self.painter.calls if x[0] == "redraw"]), 1)
-        self.assertTrue(c.layers[c.current].visible)
+        self.assertTrue(c.layers[-1].visible)
 
     def test_failure_is_one_line_without_cannot_draw(self):
         said = []
@@ -132,14 +133,15 @@ class RedPenFixTest(unittest.TestCase):
         if hide_first:   # 隠した印の所は加工しない
             c.redpen.set_shown(1, False) if hasattr(c.redpen, "set_shown") else None
         hist, n = self.w.history.count(), len(c.layers)
+        picked = c.current
         said = []
         self.w.notify = lambda title, kind="", body="", **k: said.append(f"{title} {body}")
         self.w.run_shortcut(sid)
         wait_idle(self.qapp, self.w, 120)
         wait_bg(self.qapp, self.w)
         self.assertEqual(len(c.layers), n + 1, said)
-        self.assertEqual(c.current, len(c.layers) - 1)
-        self.assertTrue(c.layers[c.current].visible)
+        self.assertEqual(c.current, picked)                  # 一番上に置き、選択は動かさない
+        self.assertTrue(c.layers[-1].visible)
         self.assertEqual(self.w.history.count(), hist)
         after = qimage_to_pil(c.flatten()).convert("RGB")
         diff = ImageChops.difference(before, after).convert("L").point(lambda v: 255 if v else 0)
