@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PIL import Image, ImageDraw
 from atelier.ai import phases
 from tests.test_phase_tools import Clean
+from tests import pro_stop
 
 
 class InkFirstTest(unittest.TestCase):
@@ -85,9 +86,9 @@ class InkFirstTest(unittest.TestCase):
             def paint(self, *_args, **_kw):
                 return ref.copy()
 
-        true_draw=phases.draw
         def measured(*args, **kwargs):
-            return true_draw(*args, **kwargs, checks=Clean, thinker_model=None)
+            # 偽の模型の絵は Pro の検品を通らない。直しの工程を足し始めたら利用者と同じく止める（tests/pro_stop.py）
+            return pro_stop.draw(*args, **kwargs, checks=Clean, thinker_model=None)
 
         tagged=[]
         with TemporaryDirectory() as folder, patch.object(phases,"draw",side_effect=measured):
