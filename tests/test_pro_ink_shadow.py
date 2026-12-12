@@ -11,6 +11,7 @@ from atelier.ai import ink_shadow, phase_dirt, phases, stroke_shapes as sh
 from atelier.files import pause_keep
 from atelier.paint import stroke_render
 from tests.test_phase_tools import Clean, Rec
+from tests import pro_stop
 
 
 class ProInkShadowTest(TestCase):
@@ -74,7 +75,7 @@ class ProInkShadowTest(TestCase):
             saved = pause_keep.state("shadow-resume")
             self.assertTrue(saved["st"]["figure_ink_shadow"]["strokes"])
             self.assertEqual(plan.call_count, 1)
-            got = phases.draw(*args, **options, resume=True)
+            got = pro_stop.draw(*args, **options, resume=True)
             phases_by_name = {r["phase"]: r for r in got["phases"]}
             self.assertEqual(plan.call_count, 1)
             self.assertGreaterEqual(retain.call_count, 1)
