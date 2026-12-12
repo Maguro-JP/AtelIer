@@ -20,6 +20,10 @@ from typing import Callable
 ROOT: Path | None = None   # 試験が置き場を差し替える
 
 
+class PhaseInstallFailed(RuntimeError):
+    """A mandatory Pro stage never reached its drawing layer."""
+
+
 class Paused(Exception):
     """一時停止した。key の件を読めば続きから始められる"""
 

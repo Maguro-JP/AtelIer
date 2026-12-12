@@ -184,30 +184,34 @@ class PlusWindowTest(Flow):
             self.assertIsInstance(replay, ColorReplay)
             previous = before
             changed = 0
-            while True:
-                try:
-                    shown, tip = replay.frame()
-                except StopIteration:
-                    break
-                shown = rgb(shown)
-                bounds = ImageChops.difference(previous, shown).getbbox()
-                if bounds is not None:
-                    self.assertIsNotNone(tip)
-                    x, y, radius = tip
-                    l, t, r, b = bounds
-                    start,end,brush_radius = replay.last_capsule
-                    self.assertEqual((x,y,radius), (*end,brush_radius))
-                    self.assertGreaterEqual(l,min(start[0],end[0])-radius-1)
-                    self.assertLessEqual(r-1,max(start[0],end[0])+radius+1)
-                    self.assertGreaterEqual(t,min(start[1],end[1])-radius-1)
-                    self.assertLessEqual(b-1,max(start[1],end[1])+radius+1)
-                    changed += 1
-                previous = shown
+            with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
+                while player.active():
+                    player._tick()
+                    if player.active():
+                        # The stage's ending image is not allowed to be
+                        # installed before its brush pixels are presented.
+                        self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), before.tobytes())
+                        shown = rgb(self.w.canvas.overlay.pixmap().toImage())
+                    else:
+                        shown = rgb(self.w.canvas.flatten())
+                    tip = tip_updates.call_args.args[0]
+                    bounds = ImageChops.difference(previous, shown).getbbox()
+                    if bounds is not None:
+                        self.assertIsNotNone(tip)
+                        x, y, radius = tip
+                        l, t, r, b = bounds
+                        start,end,brush_radius = replay.last_capsule
+                        self.assertEqual((x,y,radius), (*end,brush_radius))
+                        self.assertGreaterEqual(l,min(start[0],end[0])-radius-1)
+                        self.assertLessEqual(r-1,max(start[0],end[0])+radius+1)
+                        self.assertGreaterEqual(t,min(start[1],end[1])-radius-1)
+                        self.assertLessEqual(b-1,max(start[1],end[1])+radius+1)
+                        changed += 1
+                    previous = shown
             self.assertGreater(changed, 4)
             self.assertEqual(previous.tobytes(), guide.tobytes())
             self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
             checked.append(True)
-            player.finish()
 
         self.w.show_phase_work = watch
         with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("test",))):

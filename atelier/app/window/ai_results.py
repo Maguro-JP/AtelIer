@@ -50,21 +50,35 @@ class AiResultsMixin:
             elif first and not interim and self.pin_action.isChecked() and self.mode.currentIndex() == 0:
                 self.say("表示する絵を固定しているので、新しい絵は履歴に入れました（押すと出ます）")
             elif first and interim:
-                # Pro モードで聞いて止まった回の絵は途中の絵なので、キャンバスに出さない。
-                # 工程の絵と止まった所の絵は、隠したレイヤーにだけ置く（目の印で出して見比べる）。
-                # 筆で描いてきた Pro のレイヤーがあれば、見えている絵をこの回で最後に描けた絵にそろえる（「出来た」とは出さない）
+                # Pro の検品用 PNG は途中の絵。筆で描いたレイヤーがあれば画素は変えない。
+                # 編集レイヤーがない回は従来通り工程画像を隠して残す。
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
-                    first_undo = getattr(self, "_pro_undo", None)
-                    if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
-                        # This preview settles the same turn, not a new user
-                        # edit. Keep its initial undo anchor for another retry.
-                        if preview and first_undo is not None and self._fold_pro_undo():
-                            self._pro_undo = first_undo
+                    live = self._pro_live() if preview and getattr(self, "_pro_draw_on_layer", False) else {}
+                    if live:
+                        # The review PNG is a worker snapshot, not a command to
+                        # repaint the user's independently editable native layers.
+                        for layer in reversed(self.canvas.layers):
+                            kind = next((k for k, item in live.items()
+                                         if item is layer and k != "紙"), None)
+                            if kind is not None and layer.visible:
+                                layer.name = kind + "（検品を通っていない）"
+                                break
+                    else:
+                        first_undo = getattr(self, "_pro_undo", None)
+                        if self._put_pro_final(path, replace=False, note="（検品を通っていない）"):
+                            # Historical preview-only jobs have no live native commit.
+                            if preview and first_undo is not None and self._fold_pro_undo():
+                                self._pro_undo = first_undo
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
                 ask=(getattr(studio,"last_asked",None) or {}).get("key")
                 if ask:
                     self._pro_keep_paused(ask)
+            elif first and self.settings.get("result_place") != "別ファイル" and self._pro_canvas_edited_after_last_stage():
+                # The approved PNG still belongs in history/Library. A later
+                # editor operation belongs to the user, not to this result.
+                self._worker.pro_terminal_deferred_path = path
+                self.say("新しい絵は履歴に残しました。工程の後に編集されたキャンバスは置き換えていません")
             elif first:
                 # 崩れが残ったまま全部の工程を終えた回の絵も、描いた絵として一番上に置いて筆で見せる。
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
@@ -766,6 +780,8 @@ class AiResultsMixin:
         if not self.batch or self.job_kind != "draw" or self.pin_action.isChecked() or getattr(self, "_picking", False):
             return
         path = self.batch[0]
+        if getattr(getattr(self, "job", None), "pro_terminal_deferred_path", None) == path:
+            return
         if self._phases_asked():   # 聞いて止まった回の途中の絵はキャンバスに出さない（隠したレイヤーにだけ置いてある）
             return
         saved_first = getattr(getattr(self, "job", None), "plus_first_preview", None)
@@ -924,6 +940,8 @@ class AiResultsMixin:
             self.say(result if fixed else f"{n} 枚描きました。履歴から選べます" if n > 1 else "描きました")
         placed = (f"1 枚目をキャンバスに出しました。ほかの {n - 1} 枚は履歴を押すと出ます" if n > 1
                   else "キャンバスに出しました（元に戻すで前の絵に戻せます）")
+        if n == 1 and getattr(job, "pro_terminal_deferred_path", None) == self.batch[0]:
+            placed = "履歴に保存しました。編集したキャンバスは変更していません。"
         self.notify(result if fixed or undone or failed else "描けました", "error" if bad or unverified else "ok",
                     (f"崩れ {len(bad)} 件。一番上のレイヤーに置きました。見て決めてください" if bad else
                      "新しいレイヤーに重ねました。見て決めてください") if fixed else

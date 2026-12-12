@@ -29,11 +29,19 @@ class Recorder:
     def __init__(self):
         self.frames: list[Image.Image] = []
         self.enabled = True
+        self._actual_only = False
         self._job_start: int | None = None   # AI が描き始めたときの枚数（途中の絵が届いたかを見る）
 
     def begin_job(self):
         """AI が描き始めた。描き終えた所（end_job）で、途中の絵が 1 枚も届いていなければ逆算して足す"""
         self._job_start = len(self.frames)
+        self._actual_only = False
+
+    def add_presented(self, image):
+        """Capture an accepted renderer frame without fabricating other frames."""
+        if self.enabled:
+            self._actual_only = True
+            self.add(image)
 
     def add_phases(self, images):
         """工程に分けて描いた絵（下絵、線画、塗り、仕上げなど）を順に足す"""
@@ -44,10 +52,11 @@ class Recorder:
         """AI の絵が仕上がった。途中の絵が 2 枚以上届いていればそのまま、足りなければ逆算した工程を足す。
         返りは使った作り方（"preview" か "reconstruct"、記録しないときは ""）"""
         start, self._job_start = self._job_start, None
+        actual_only, self._actual_only = self._actual_only, False
         if not self.enabled:
             return ""
         got = len(self.frames) - (start if start is not None else len(self.frames))
-        if got >= 2:
+        if actual_only or got >= 2:
             self.add(final)
             return "preview"
         self.add_phases(reconstruct(final, before))

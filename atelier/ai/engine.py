@@ -2816,6 +2816,21 @@ class Studio:
             got=plus_pipeline.run(self.painter,f"{prompt}, {style}" if style else prompt,seed,size,keep,
                                   say=say,on_stage=on_stage,stop=stop,inspection_prompt=text,
                                   be_inspected=lambda im, requested: plus_pipeline.inspect(im,requested,tags=prompt))
+        except plus_pipeline.PlusReplayIncomplete as error:
+            # The rendered work was not completed. Keep a separate partial
+            # for recovery, never report the untouched guide as completed art.
+            if error.partial is not None:
+                partial = keep / "plus-visible-partial.png"
+                temp = partial.with_suffix(".part")
+                try:
+                    error.partial.save(temp, format="PNG")
+                    temp.replace(partial)
+                except OSError as save_error:
+                    temp.unlink(missing_ok=True)
+                    error.args = (f"{error}。表示途中のPNGは保存できませんでした（{save_error}）",)
+                else:
+                    error.args = (f"{error}。表示途中のPNG: {partial}",)
+            raise
         finally:
             if avoid0 is not None:
                 self.painter.avoid=avoid0

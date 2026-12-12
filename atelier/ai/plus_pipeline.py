@@ -496,15 +496,17 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
 
     stop()
     paths, _, _ = scene_strokes.composition(reference, detail=True)
-    if not paths:
+    # The coarse scene pass can miss sparse fine lines. Examine the same
+    # already-supported line extractor before skipping both ink stages.
+    old_ink,old_ops=legacy_trace(reference,"gpen",scene=scene)
+    if not paths and not old_ops:
         return
     # Major contours first. Keep tracing a short visual pass, not a second
     # drawing pipeline. Longer paths tend to carry the silhouette.
     import math
     paths.sort(key=lambda p:-sum(math.dist(a,b) for a,b in zip(p,p[1:])))
     paths=paths[:100]
-    old_ink,old_ops=legacy_trace(reference,"gpen",scene=scene)
-    restored=len(old_ops)>=5
+    restored=len(old_ops)>=5 or not paths
     details=[]
     cleaned=paths
     if portrait and not restored:
@@ -534,6 +536,13 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
             continue
         ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)))
         yield render(ops,reference.size),ops,layer,tool
+
+
+class PlusReplayIncomplete(RuntimeError):
+    """The worker did not receive a successful presentation receipt."""
+    def __init__(self, layer, why, partial=None):
+        super().__init__(f"Plusの{layer}は未完了です（{why}）")
+        self.partial = partial
 
 
 def run(painter,prompt,seed,size,keep: Path,*, be_inspected=inspect,say=lambda _m:None,on_stage=None,stop=lambda:None,inspection_prompt=None,trace=None):

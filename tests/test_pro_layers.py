@@ -477,6 +477,7 @@ class ProLayersWindowTest(unittest.TestCase):
     def test_job_waits_for_direct_color_before_sending_the_highlight(self):
         from threading import Event, Thread
         from atelier.app.window.jobs import Job
+        from atelier.paint.brush_reveal import Player
 
         w = self.w
         job = Job(w.studio, "猫を描く", 3)
@@ -501,10 +502,12 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertIsNotNone(self.layer("塗り"))
             self.assertTrue(w._phase_player.active())
             self.assertFalse(returned.is_set())
-            w._phase_player.finish()
-            while not returned.is_set() and time.monotonic() < end:
-                self.qapp.processEvents()
-                time.sleep(0.001)
+            # Manual finish interrupts; a successful receipt requires natural replay.
+            end = time.monotonic() + 10
+            with mock.patch.object(Player, "PHASE_RATE", 20.0):
+                while not returned.is_set() and time.monotonic() < end:
+                    self.qapp.processEvents()
+                    time.sleep(0.001)
             self.assertTrue(returned.is_set())
         finally:
             w.thread = None
@@ -994,6 +997,80 @@ class ProLayersWindowTest(unittest.TestCase):
         w._phase_player.finish()
         self.qapp.processEvents()
         return path
+
+    def test_approved_pro_completion_keeps_a_post_stage_layer_edit(self):
+        from atelier.app.window.jobs import Job
+        from PySide6.QtGui import QColor
+
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        self.send("下塗り", colored(0), 1)
+        w.job_kind = "draw"
+        w.batch, w.batch_items = [], []
+        w.job_studio = w.studio
+        w.job = w._worker = Job(w.studio, "particular scene", [7])
+        w.job.pro_final_canvas = w._pro_final_canvas_stamp()
+        w.studio.last_passed = True
+        w.studio.last_phases = [
+            {"phase": "下塗り", "seconds": 1, "fixed": False, "found": []},
+        ]
+        w.studio.way = "phases"
+        w.pin_action.setChecked(False)
+        w.settings.set("result_place", "上のレイヤー")
+        w.canvas.current = len(w.canvas.layers)-1
+        w.canvas.add_layer()
+        user = w.canvas.layers[-1]
+        user.image.setPixelColor(15, 15, QColor("red"))
+        w.canvas.rebuild()
+        before = self.flat().tobytes()
+        undo = list(w.canvas.undo_stack)
+        final = self.d / "approved.png"
+        colored(0).save(final)
+        w.on_one("example", str(final))
+        from unittest.mock import patch
+        with patch.object(w, "notify") as notice, patch.object(w, "_end"):
+            w._finish()
+        message = notice.call_args.args[2]
+        self.assertIn("履歴に保存しました", message)
+        self.assertNotIn("キャンバスに出しました", message)
+        self.assertIn(str(final), w.images)
+        self.assertTrue(final.is_file())
+        self.assertIs(user, w.canvas.layers[-1])
+        self.assertEqual(self.flat().tobytes(), before)
+        self.assertEqual(w.canvas.undo_stack, undo)
+        self.assertFalse(w._phase_player.active())
+
+    def test_native_pro_review_does_not_repaint_accepted_layers(self):
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        w.job_kind = "draw"
+        w.job_studio = w.studio
+        w.batch, w.batch_items = [], []
+        for j, (phase, source) in enumerate((("清書", lines(3, 20)), ("下塗り", colored(0))), 1):
+            img = source.copy()
+            img.info[phases.PHASE_TAG] = {"phase": phase, "layer": "清書" if j == 1 else "塗り",
+                                          "draw_on_layer": True, "no": j, "need": 2, "total": j}
+            w.show_preview(img)
+            w._phase_player.finish()
+        self.assertTrue(w._pro_draw_on_layer)
+        before = self.flat().tobytes()
+        images = {k: v.image.cacheKey() for k, v in w._pro_live().items()}
+        selection = w.canvas.layers[w.canvas.current]
+        undo = list(w.canvas.undo_stack)
+        path = self.d / ".stages" / "turn-phases" / "review-preview.png"
+        path.parent.mkdir(parents=True)
+        colored(3).save(path)
+        self.assertNotEqual(self.flat().convert("RGB").tobytes(), colored(3).tobytes())
+        w.on_one("example", str(path))
+        self.assertFalse(w._phase_player.active(), "QC started another painting replay")
+        self.assertEqual(self.flat().tobytes(), before)
+        self.assertEqual({k: v.image.cacheKey() for k, v in w._pro_live().items()}, images)
+        self.assertIs(w.canvas.layers[w.canvas.current], selection)
+        self.assertEqual(w.canvas.undo_stack, undo)
+        self.assertNotIn(str(path), w.images)
+        self.assertEqual(w.batch, [str(path)])
+        self.assertTrue(path.is_file())
 
     def test_unapproved_working_preview_does_not_add_an_undo_step(self):
         w = self.w

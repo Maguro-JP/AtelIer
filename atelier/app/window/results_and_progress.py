@@ -87,6 +87,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def _brush_failed(self, why: str):
         """筆の見せ方が失敗した。絵はもうレイヤーにあるので消さず、見せられなかったことだけを 1 行知らせる（1 回の描画で 1 度）"""
+        if getattr(self, "_mandatory_pro_ack", None) is not None:
+            return  # The mandatory worker reports a held phase, not an installed layer.
         key = (id(getattr(self, "job", None)), why)
         if getattr(self, "_brush_told", None) == key:
             return
@@ -220,25 +222,143 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         """作業側は、今の工程の筆跡が画面に描き終わるまで次の仕事を待つ。"""
         from atelier.ai.phases import PHASE_TAG
         from PySide6.QtCore import QTimer
-        if self.thread is None or job is not self._worker:
+        mandatory = bool(getattr(drawn, "mandatory", False))
+
+        def owned():
+            return (self.thread is not None and job is self._worker and
+                    (not mandatory or job.phase_document_epoch == self.canvas.document_epoch))
+
+        if not owned():
+            if mandatory:
+                drawn.stale = True
             drawn.set()
             return
-        try:
-            self.show_phase_work(img, img.info[PHASE_TAG])
-        except Exception as e:  # noqa: BLE001  作業側を待たせたままにしない
-            self._brush_failed(f"{type(e).__name__}: {e}")
+
+        rollback = ownership = installed = None
+        if mandatory:
+            self._mandatory_pro_ack = drawn
+
+        def release():
+            if getattr(self, "_mandatory_pro_ack", None) is drawn:
+                self._mandatory_pro_ack = None
+            player = getattr(self, "_phase_player", None)
+            if getattr(player, "_mandatory_pro_ack", None) is drawn:
+                player._mandatory_pro_ack = None
+                player._mandatory_pro_ownership = None
             drawn.set()
+
+        def failed(e):
+            try:
+                if mandatory:
+                    drawn.error = str(e)
+                    if not owned():
+                        drawn.stale = True
+                    elif rollback is not None and (installed is None or ownership() == installed):
+                        rollback(preserve_selection=True)
+                else:
+                    self._brush_failed(str(e))
+            finally:
+                release()
+
+        try:
+            if mandatory:
+                rollback, signature = self._before_mandatory_pro_install()
+                tag = img.info[PHASE_TAG]
+                self.show_phase_work(img, tag, require_install=True)
+                from atelier.paint import pro_layers as pro
+                installed_layer = self._pro_live().get(pro.kind_of(tag))
+                ownership = lambda: signature(installed_layer)
+                installed = ownership()
+                player = getattr(self, "_phase_player", None)
+                if player is not None and player.active():
+                    player._mandatory_pro_ack = drawn
+                    player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
+            else:
+                tag = img.info[PHASE_TAG]
+                if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り"):
+                    drawn.plus_receipt = {}
+                    tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
+                self.show_phase_work(img, tag)
+        except Exception as e:  # noqa: BLE001
+            failed(f"{type(e).__name__}: {e}")
             return
 
         def wait_until_drawn():
+            if not owned():
+                if mandatory:
+                    drawn.stale = True
+                release()
+                return
             player = getattr(self, "_phase_player", None)
-            if job is self._worker and self.thread is not None and player is not None and player.active():
+            if mandatory and ownership is not None and ownership() != installed:
+                if player is not None and player.active():
+                    player.finish()
+                failed("描く途中でレイヤーの状態が変更されました")
+            elif player is not None and player.active():
                 QTimer.singleShot(player.TICK_MS, self, wait_until_drawn)
+            elif mandatory and player is not None and player.failed:
+                failed(player.failed)
+            elif (mandatory and getattr(drawn, "expected_local_paint", None) is not None
+                  and (installed_layer is None or installed_layer.image != drawn.expected_local_paint)):
+                failed("確定する塗りの画素が、最後まで描かれていません")
             else:
-                drawn.set()
+                if mandatory and len(job.seeds) == 1:
+                    job.pro_final_canvas = self._pro_final_canvas_stamp()
+                release()
         wait_until_drawn()
 
-    def show_phase_work(self, img, tag: dict):
+    def _pro_final_canvas_stamp(self):
+        """State accepted by the just-finished native stage, not by final PNG."""
+        canvas = self.canvas
+        return (canvas.document_epoch,
+                tuple((id(layer), layer.image.cacheKey(), layer.name, layer.opacity, layer.visible,
+                       layer.locked, layer.path) for layer in canvas.layers),
+                tuple(map(id, canvas.undo_stack)), tuple(map(id, canvas.redo_stack)))
+
+    def _pro_canvas_edited_after_last_stage(self):
+        job = getattr(self, "_worker", None)
+        stamp = getattr(job, "pro_final_canvas", None)
+        return stamp is not None and (self.canvas.buffer is not None or stamp != self._pro_final_canvas_stamp())
+
+    def _before_mandatory_pro_install(self, *, clear_overlay=True):
+        canvas = self.canvas
+        from PySide6.QtGui import QImage
+        layers = [(l, QImage(l.image), l.path, l.visible, l.opacity) for l in canvas.layers]
+        current = canvas.current
+        history = [(stack, list(stack)) for stack in
+                   (canvas.undo_stack, canvas.undo_names, canvas.redo_stack, canvas.redo_names)]
+        prior = dict(_pro_layers=dict(getattr(self, "_pro_layers", {}) or {}),
+                     _pro_src=dict(getattr(self, "_pro_src", {}) or {}),
+                     _pro_undo=getattr(self, "_pro_undo", None),
+                     _pro_tool=getattr(self, "_pro_tool", None),
+                     _pro_draw_on_layer=getattr(self, "_pro_draw_on_layer", False))
+
+        def rollback(*, preserve_selection=False):
+            selected = canvas.layers[canvas.current] if preserve_selection and 0 <= canvas.current < len(canvas.layers) else None
+            canvas.layers[:] = [l for l, *_ in layers]
+            for layer, image, path, visible, opacity in layers:
+                layer.image, layer.path, layer.visible, layer.opacity = image, path, visible, opacity
+            canvas.current = next((i for i, l in enumerate(canvas.layers) if l is selected), current)
+            for stack, snapshot in history:
+                stack[:] = snapshot
+            for key, val in prior.items():
+                setattr(self, key, val)
+            if clear_overlay:
+                canvas.show_overlay(None)
+            canvas.rebuild()
+            self._refresh_layers()
+            canvas.history_changed.emit()
+
+        def signature(drawing_layer):
+            # Native replay changes only the working image. An edit, deletion,
+            # layer property change or undo while waiting belongs to the user.
+            return (tuple((id(l), l.name, l.visible, l.opacity, l.locked, l.path,
+                           None if l is drawing_layer else l.image.cacheKey()) for l in canvas.layers),
+                    tuple(tuple(map(id, stack)) for stack, _snapshot in history))
+
+        return rollback, signature
+
+    def show_phase_work(self, img, tag: dict, *, require_install=False):
         """Pro モードで工程の絵が描けたら、人の描き方と同じレイヤー（下から 紙・ラフ画・アタリ・線画・清書・塗り）に置き、
         置く前に見えていた絵から、その工程の画材（印の tool。鉛筆・色鉛筆・細いペン・G ペン・筆）で描き込む様子を見せる
         （atelier/paint/brush_reveal.py）。
@@ -270,6 +390,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self.work_save()
             job.plus_first_preview = (batch[0], canvas.document_epoch)
             self.work_key = None
+        if tag.get("_plus_receipt") is not None:
+            return self._show_guarded_plus_stage(img, tag, kind, live)
         direct = bool((tag or {}).get("draw_on_layer"))
         separate_ink = (plus or direct) and kind in ("線画", "清書")
         existing = kind in live
@@ -278,8 +400,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             for guide in ("ラフ画", "アタリ"):
                 if guide in live:
                     live[guide].visible = False
+        mandatory = require_install and direct and not plus and kind in ("線画", "清書", "塗り")
         prior = live[kind].image.copy() if direct and existing else None
         player = self._player()
+        if mandatory and not player.active():
+            player.failed = ""
         player.placing = True   # 工程の絵を置いてレイヤーが変わっても、描いている筆を飛ばさない
         # 前の再生が終わる前に工程が届いても、古い重ね絵をペン再生へ持ち込まない。
         before = (None if separate_ink else player.visible()) or (qimage_to_pil(canvas.flatten()) if canvas.layers else None)
@@ -292,6 +417,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
                           exact_color=live_pro_color or (plus and kind == "塗り"))
         except (OSError, ValueError) as e:
+            if mandatory:
+                player.placing = False
+                raise
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
             if not player.active():
@@ -351,6 +479,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
                 settled = layer.image.copy() if live_pro_color and replay is None else None
+                if mandatory and local_edit and kind == "塗り" and not live_pro_color:
+                    # LocalCorrectionReplay promises the exact target raster on
+                    # its last frame; never apply this rule to native strokes.
+                    self._mandatory_pro_ack.expected_local_paint = layer.image.copy()
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
@@ -374,8 +506,136 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             player.placing = False
             canvas.show_overlay(None)
+            if mandatory:
+                raise
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
+
+    def _show_guarded_plus_stage(self, image, tag, kind, live):
+        """Reveal to an overlay first; commit only positively presented pixels."""
+        from PIL import Image, ImageChops
+        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.canvas import Layer
+        from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
+
+        canvas = self.canvas
+        player = self._player()
+        receipt = tag["_plus_receipt"]
+        job = tag["_plus_job"]
+        if player.active():
+            receipt["reason"] = "前の筆の工程がまだ終わっていません"
+            return
+        epoch = canvas.document_epoch
+        job_epoch = getattr(job, "phase_document_epoch", epoch)
+        if job_epoch is not None and job_epoch != epoch:
+            receipt["reason"] = "作業中の作品が切り替わりました"
+            return
+        # The target composite is a hypothetical stage, not an edit to
+        # the live document. Restore membership and history, not just pixels.
+        rollback, _ = self._before_mandatory_pro_install(clear_overlay=False)
+        tool = pro.tool_of(tag)
+
+        def install():
+            self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
+                          exact_color=kind == "塗り")
+
+        player.placing = True
+        try:
+            install()
+            after = qimage_to_pil(canvas.flatten()).convert("RGB")
+        finally:
+            try:
+                rollback()
+            finally:
+                player.placing = False
+        before = qimage_to_pil(canvas.flatten()).convert("RGB")
+
+        def stamp():
+            return (canvas.current,
+                    tuple((id(item), item.image.cacheKey(), item.visible, item.opacity, item.locked,
+                           item.name, item.path) for item in canvas.layers),
+                    tuple(tuple(map(id, stack)) for stack in (canvas.undo_stack, canvas.redo_stack)))
+
+        expected = stamp()
+
+        def owned():
+            return (job is self._worker and self.thread is not None and canvas.document_epoch == epoch
+                    and canvas.buffer is None and stamp() == expected)
+
+        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair"))) if kind == "塗り"
+                  else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
+        outer = self
+        run_frame = replay.frame
+        class Guard:
+            paper = replay.paper
+            visual_rate = 1
+            last_frame = None
+            terminal = False
+
+            def frame(self):
+                if not owned():
+                    raise RuntimeError("作品かレイヤーが変更されました")
+                return run_frame()
+
+            def plus_presented(self, frame):
+                # The frame just offered to the overlay is a new QImage.
+                # Convert it only once at the terminal commit.
+                self.last_frame = frame
+
+            def plus_finish(self, why):
+                if self.terminal:
+                    return
+                self.terminal = True
+                receipt["reason"] = why
+                if not owned():
+                    receipt["reason"] = "作品かレイヤーが変更されました"
+                    return
+                player.placing = True
+                try:
+                    shown = before if self.last_frame is None else qimage_to_pil(self.last_frame).convert("RGB")
+                    if (why == "exhausted" and not replay.remaining.getbbox()
+                            and shown.tobytes() == after.tobytes()):
+                        undo_install, _ = outer._before_mandatory_pro_install(clear_overlay=False)
+                        try:
+                            install()
+                            if qimage_to_pil(canvas.flatten()).convert("RGB").tobytes() != shown.tobytes():
+                                raise ValueError("表示と確定の画素が異なります")
+                            outer._pro_tool = tool
+                            canvas.rebuild()
+                        except Exception:
+                            undo_install()
+                            raise
+                        receipt["accepted"] = True
+                        # Never record the pending full target or an aborted
+                        # frame as a successful drawing stage.
+                        outer.recorder.add_presented(shown)
+                        return
+                    if why == "exhausted":
+                        receipt["reason"] = "筆で描いた画素から工程の完了を確認できません"
+                    # Persist the actual last presented frame independently of
+                    # the guide/target. Preserve the user's prior layers.
+                    fields = ImageChops.difference(before, shown).split()
+                    mask = ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2])
+                    if mask.getbbox():
+                        mask = mask.point(lambda p: 255 if p else 0)
+                        partial = shown.convert("RGBA")
+                        partial.putalpha(mask)
+                        canvas.snapshot_all()
+                        canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
+                        canvas.rebuild()
+                        receipt["partial"] = shown.copy()
+                except Exception as error:
+                    receipt["reason"] = f"表示途中を確定できません（{error}）"
+                finally:
+                    player.placing = False
+        guard = Guard()
+        replay.frame = guard.frame
+        replay.plus_presented = guard.plus_presented
+        replay.plus_finish = guard.plus_finish
+        player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False)
+        if player.active() and self.activity.started is not None:
+            self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
 
     def _stroke_layer_writer(self, layer):
         """筆の透明なインクを工程のレイヤーに重ねる。再生開始時の下地を一度だけ控える。"""

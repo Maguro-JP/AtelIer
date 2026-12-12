@@ -51,6 +51,23 @@ class PhaseAsk(QObject):
             box["event"].set()
 
 
+class DraftAck:
+    """The workspace must install a mandatory layer, not just release the wait."""
+
+    def __init__(self, mandatory=False):
+        from threading import Event
+        self.event = Event()
+        self.mandatory = mandatory
+        self.error = None
+        self.stale = False
+
+    def wait(self, timeout):
+        return self.event.wait(timeout)
+
+    def set(self):
+        self.event.set()
+
+
 class Job(QObject):
     """AI の 1 回分を裏で回す。描く（枚数分）か、直す（regions を渡したとき）"""
     status = Signal(str)
@@ -83,6 +100,8 @@ class Job(QObject):
     PREVIEW_GAP = 0.4   # 途中の絵を画面に渡す間（秒）
 
     def connect_preview(self, window):
+        if self.phase_document_epoch is None:
+            self.phase_document_epoch = getattr(getattr(window, "canvas", None), "document_epoch", None)
         self.preview.connect(window.show_preview)
         self.draft_ready.connect(window.show_draft_preview, Qt.QueuedConnection)
         self._wait_for_drafts = True
@@ -96,12 +115,25 @@ class Job(QObject):
         # Plus の色はレイヤーへ直描きしないが、最後の見せ方が終わる前に仕事を完了しない。
         plus_color = layer == "塗り" and bool(tag.get("plus_trace"))
         if self._wait_for_drafts and (plus_color or tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
-            from threading import Event
-            drawn = Event()
+            mandatory = bool(tag.get("draw_on_layer") and not tag.get("plus_trace")
+                             and layer in ("線画", "清書", "塗り"))
+            drawn = DraftAck(mandatory=mandatory)
             self.draft_ready.emit(self, img, drawn)
             while not drawn.wait(0.1):
                 self._stopped()
             self._stopped()
+            if drawn.stale:
+                from atelier.ai.engine import Stopped
+                raise Stopped("描画先が変わりました")
+            if drawn.error:
+                from atelier.files.pause_keep import PhaseInstallFailed
+                raise PhaseInstallFailed(drawn.error)
+            if tag.get("plus_trace") and layer in ("線画", "清書", "塗り"):
+                from atelier.ai.plus_pipeline import PlusReplayIncomplete
+                receipt = getattr(drawn, "plus_receipt", {})
+                if not receipt.get("accepted"):
+                    raise PlusReplayIncomplete(layer, receipt.get("reason") or "筆の完了を確認できません",
+                                               receipt.get("partial"))
             return
         if PHASE_TAG in info or BASE_TAG in info:
             # 工程の絵は間引かない（間引くと描けた工程が窓に出なかった）。土台の絵も 1 枚だけなのでそのまま渡す
@@ -205,6 +237,7 @@ class Job(QObject):
         前は 1 枚の例外が外へ抜けて、まだ描いていない枚まで全部取り消された"""
         from atelier.app import debug_log as debuglog
         from atelier.ai.engine import Stopped, explain
+        from atelier.ai.plus_pipeline import PlusReplayIncomplete
         self.drawn, self.reasons = 0, []
         many = len(self.seeds) > 1
         for i, seed in enumerate(self.seeds, 1):
@@ -213,7 +246,7 @@ class Job(QObject):
             try:
                 self._draw_one(seed)
                 self.drawn += 1
-            except Stopped:
+            except (Stopped, PlusReplayIncomplete):
                 raise
             except Exception as e:   # noqa: BLE001  1 枚だけの失敗で、ほかの枚を取り消さない
                 from atelier.files import pause_keep as pausekeep
