@@ -51,6 +51,7 @@ INK_FIRM_FULL = 0.40      # 線をそろえる: 紙からの暗さがこの割�
 INK_SPECK_SIDE = 18       # 線をそろえる: 塊の長い辺（周りを 2 画素ふくらませて測る）がこれ以下の孤立した欠片は、濃さを引き上げない（私の推測）
 LINE_THIN_LOW = 30.0      # 線を抜く: 細い線を埋めた絵との差がこれ以下なら紙（私の推測）
 LINE_THIN_HIGH = 90.0     # 線を抜く: 細い線を埋めた絵との差がこれ以上なら線の黒（私の推測）
+LINE_SOLID_DARK = 100.0    # 線を抜く: これより暗い線の幅ほどの所は、縁だけでなく中まで線にする（0〜255 の明るさ。私の推測）
 ROUGH_DARKNESS = 0.6      # ラフを抜く: 鉛筆の線の濃さ（ペンの黒を 1 として。私の推測）
 ROUGH_COARSE = 1.6        # ラフを抜く: ぼかしの幅の倍率（細部を拾わない。私の推測）
 # 暗い画素の左右の割合は髪・服の色にも左右されるので、極端な場合（3 割未満）だけ見る（私の推測）
@@ -506,7 +507,7 @@ def weight_lines(image, r=None):
     return Image.fromarray(out), int(changed.sum())
 
 
-def lines_from(image, darkness: float = 1.0, coarse: float = 1.0):
+def lines_from(image, darkness: float = 1.0, coarse: float = 1.0, solid: bool = False):
     """色の絵から、線だけを白い紙の上に抜いた絵を返す（周りより暗い細い所が線になる）。
 
     Pro モードの線の工程は、前は「鉛筆のラフ」の言葉で別の絵を白紙から描かせ、その線に
@@ -531,6 +532,17 @@ def lines_from(image, darkness: float = 1.0, coarse: float = 1.0):
     smooth = ndimage.gaussian_filter(lum, s * 0.6)
     thin = ndimage.grey_closing(smooth, size=(2 * r + 1, 2 * r + 1)) - smooth
     ink = np.maximum(ink, np.clip((thin - LINE_THIN_LOW) / (LINE_THIN_HIGH - LINE_THIN_LOW), 0, 1))
+    # ぼかしの幅より太い暗い線は、ぼかしの差では両側の縁だけが線になり、中が抜けた 2 本の線になった
+    # （384 画素の絵で幅 9 画素の線の真ん中が 120、幅 14 画素で 255）。線の幅ほどの暗い所は中まで線にする。
+    # 広い暗い面（黒い髪や服）は、開く処理で残るので今までどおり縁だけが線になる
+    # Plus の線（solid）だけに掛ける。Pro の工程の線の検品と直しは、前の抜き方のまま（変えると検品の結果が変わった）
+    k = max(5, round(min(image.size) / 80 * coarse))
+    dark = lum < LINE_SOLID_DARK
+    if solid and dark.any():
+        yy, xx = np.ogrid[-k:k + 1, -k:k + 1]
+        wide = ndimage.binary_opening(dark, structure=(yy * yy + xx * xx) <= k * k)
+        filled = dark & ~wide
+        ink = np.maximum(ink, filled * np.clip((LINE_SOLID_DARK + 60 - lum) / 100.0, 0, 1))
     ink = ink * min(max(darkness, 0.0), 1.0)
     return Image.fromarray((255 * (1 - ink)).astype("uint8")).convert("RGB")
 
