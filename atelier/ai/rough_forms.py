@@ -681,58 +681,6 @@ def _px(x, y, f):
     return ((x + 0.5) * f, (y + 0.5) * f)
 
 
-def _ellipse(cx, cy, rx, ry, ang=0.0):
-    """頂点 SHAPE_MOST 個の楕円の角を丸めた閉じた輪（画素の座標）"""
-    ca, sa = math.cos(ang), math.sin(ang)
-    poly = []
-    for k in range(SHAPE_MOST):
-        t = 2 * math.pi * k / SHAPE_MOST
-        x, y = rx * math.cos(t), ry * math.sin(t)
-        poly.append((cx + x * ca - y * sa, cy + x * sa + y * ca))
-    return rounded_loop(poly, times=2)
-
-
-def oval_of(mask, f):
-    """塊を包む楕円（主な軸の向きに傾ける）。広がりは 5〜95 パーセンタイル（縁の欠けや毛先に引かれない）"""
-    import numpy as np
-    ys, xs = np.nonzero(np.asarray(mask, bool))
-    if len(ys) < 3:
-        return None
-    P = np.stack([(xs + 0.5) * f, (ys + 0.5) * f], axis=1).astype(float)
-    c = P.mean(axis=0)
-    vals, vecs = np.linalg.eigh(np.cov((P - c).T) + np.eye(2) * 1e-6)
-    u, v = vecs[:, 1], vecs[:, 0]
-    a, b = (P - c) @ u, (P - c) @ v
-    a0, a1 = np.percentile(a, 5), np.percentile(a, 95)
-    b0, b1 = np.percentile(b, 5), np.percentile(b, 95)
-    mid = c + u * (a0 + a1) / 2 + v * (b0 + b1) / 2
-    rx, ry = max(f, (a1 - a0) / 2 + f / 2), max(f, (b1 - b0) / 2 + f / 2)
-    return _ellipse(float(mid[0]), float(mid[1]), float(rx), float(ry), math.atan2(u[1], u[0]))
-
-
-def trapezoid_of(mask, f, open_top=False):
-    """塊を、上の 1/4 の行の幅と下の 1/4 の行の幅で測った台形にする（広がる形はそのまま台形）。
-    open_top なら上の辺を描かない（上の塊の下の辺が兼ねる）。返すのは (閉じているか, 点の列)"""
-    import numpy as np
-    m = np.asarray(mask, bool)
-    rows = np.nonzero(m.any(axis=1))[0]
-    if len(rows) < 2:
-        return None
-    y0, y1 = int(rows.min()), int(rows.max())
-    q = max(1, (y1 - y0 + 1) // 4)
-
-    def span(r0, r1):
-        xs = np.nonzero(m[r0:r1])[1]
-        return float(np.percentile(xs, 3)) * f, (float(np.percentile(xs, 97)) + 1) * f
-    tl, tr = span(y0, y0 + q)
-    bl, br = span(y1 + 1 - q, y1 + 1)
-    top, bot = y0 * f, (y1 + 1) * f
-    if open_top:
-        return False, [(tl, top), (bl, bot), (br, bot), (tr, top)]
-    quad = [(tl, top), (tr, top), (br, bot), (bl, bot)]
-    return True, quad + [quad[0]]
-
-
 def leg_tube(mask, f, U):
     """脚の塊を、膝で 1 回まで折れる筒の閉じた輪にする（頂点 6 個の角を丸めた輪）。芯は行ごとの真ん中、太さは付け根・膝・足首のまわりの行の幅の中ほど。
     太ももとすねと靴下を色ごとに別の形にすると、脚が切れ切れになった"""
@@ -774,12 +722,6 @@ def leg_tube(mask, f, U):
     side_a = [_px(*(p + nv * h), f) for p, (nv, h) in zip(axis, offs)]
     side_b = [_px(*(p - nv * h), f) for p, (nv, h) in zip(axis, offs)]
     return rounded_loop(side_a + side_b[::-1], times=2)
-
-
-def contour_runs(mask, f, U):
-    """塊自身の外形の線（開いた線の並び）。図形（楕円・台形・筒）を当てはめず、塊の縁から線を起こす"""
-    from atelier.ai import stroke_shapes as sh
-    return sh.outline(mask, f, 0.07 * U, 1.6 * U)
 
 
 def contour_loop(mask, f, U):
