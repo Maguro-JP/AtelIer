@@ -489,9 +489,8 @@ class CanvasMenuMixin:
                 if self.open_in_new_file(str(got)):
                     self.notify("背景を消した絵を別ファイルで開きました", "ok", "今の絵は変えていません")
                 return
-            before = self._reveal_start()
+            self._reveal_end()   # 加工の結果は筆を通さずにそのまま出す（前の Pro モードの回の筆・覆いは終わらせる）
             self.canvas.place_result(str(got), "背景を消した絵", hide_below=True)   # 下を隠さないと、消した背景が下の絵で埋まって見える
-            self._reveal_placed(before)
             self._refresh_layers()
             self.dirty = True
             self.notify("背景を消しました（新しいレイヤー）", "ok", "下のレイヤーは隠して残しています（目の印で戻せます）。元に戻すでも戻せます")

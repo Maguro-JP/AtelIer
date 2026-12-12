@@ -37,6 +37,18 @@ class PlusPathReplayTest(unittest.TestCase):
         self.assert_local_frames(before,after,InkTraceReplay(before,after,trace,after.size),30)
 
 
+    def test_separate_color_patches_change_only_where_the_brush_is(self):
+        """Two distant patches never change together while the tip is elsewhere (issue #165)."""
+        before=Image.new("RGB",(240,160),"white")
+        after=before.copy()
+        pen=ImageDraw.Draw(after)
+        pen.rectangle((10,10,60,60),fill=(200,40,40))
+        pen.rectangle((170,90,230,150),fill=(40,60,200))
+        replay=ColorReplay(before,after)
+        # One frame advances one capsule: the changed pixels stay within the
+        # dab radius plus one stride of the tip, far less than the 110 px gap.
+        self.assert_local_frames(before,after,replay,2*replay.radius)
+
     def test_recovered_contours_lift_before_leaving_the_previous_line(self):
         before = Image.new("RGB", (240, 160), "white")
         after = before.copy()

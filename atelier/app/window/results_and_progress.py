@@ -49,6 +49,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self._reveal_end()
             self.recorder.add(img)   # タイムラプスの記録は今までどおり残す
             return
+        if self._pro_tool_way():
+            # 道具で描く Pro の回は、拡散の途中の絵をなぞって見せない（完成に向かう絵を筆の跡からのぞかせる見せ方はしない）。
+            # 道具の手本は工程の絵（show_phase_work）と描き終わりの絵（tool_draw_final）だけ
+            self.recorder.add(img)
+            return
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
         player = getattr(self, "_phase_player", None)
@@ -751,8 +756,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
-        if getattr(self, "_pro_tool_used", False):
-            return self.tool_draw_final(path, reveal=reveal and not stopped)
+        if getattr(self, "_pro_tool_used", False) or (reveal and not stopped and not self._pro_live() and self._pro_tool_turn()):
+            # 道具で描く Pro の回は、工程の絵がまだ道具に届いていなくても、描き終わりの絵を手本にして道具で描く（なぞって見せない）
+            return self.tool_draw_final(path, reveal=reveal and not stopped, replace=replace and not stopped, note=note)
         live = self._pro_live()
         if not live:
             return False
@@ -920,6 +926,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if player is not None:
             player.finish()
             player.shown = None   # 外した重ね絵を、次の見せ方の出発点にしない
+        queue = getattr(self, "_pro_tool_queue", None)
+        if queue is not None and queue.active() and not (self.thread is not None and self._pro_drawing()):
+            # 前の Pro の回の道具がまだ描いている所へ、ほかの結果を置く・別の回を描く。道具を上げ、残りの工程は描かない
+            # （描いた所までは残る）。描き続けると、置いた結果のあとに前の回の工程のレイヤーを立てて上から描いた
+            queue.finish()
 
     def _reveal_start(self, *, cover: bool = True):
         """Pro モードで描いている回の結果を置く前に呼ぶ（put_result の reveal）。

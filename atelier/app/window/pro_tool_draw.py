@@ -12,7 +12,7 @@ TOOL_KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")
 
 
 class ProToolDrawMixin:
-    PRO_TOOL_DRAW = True       # Pro モードの工程を道具で描く。False で前の見せ方（brush_reveal）に戻す
+    PRO_TOOL_DRAW = True       # Pro モードの工程を道具で描く（設計。brush_reveal でなぞって見せる経路は Plus のための物）
     PRO_TOOL_THREADED = True   # 道具の計算を別のスレッドで行い、画面のタイマーで進める（試験は False にして step で進める）
 
     def _tool_queue(self):
@@ -25,6 +25,12 @@ class ProToolDrawMixin:
             queue.on_change = self._tool_progress
             queue.on_idle = self._tool_idle
         return queue
+
+    def _pro_tool_way(self) -> bool:
+        """今の回が、工程を道具で描く Pro の回か（Plus と AI モードは違う）"""
+        from atelier.app.settings import PLUS
+        return (bool(self.PRO_TOOL_DRAW) and self._pro_drawing()
+                and getattr(self, "settings", None) is not None and self.settings.get("draw_way") != PLUS)
 
     def _tool_drawing(self) -> bool:
         queue = getattr(self, "_pro_tool_queue", None)
@@ -109,8 +115,14 @@ class ProToolDrawMixin:
         layer = live.get(kind)
         if layer is not None:
             return layer
+        earlier = pro.KINDS[:pro.KINDS.index(kind)]
         for name, value in pro.FADE.get(kind, {}).items():
-            if name in live:
+            # 前の工程で薄くしたままの濃さのときだけ薄くする。利用者がレイヤーの欄で変えた濃さは残す（_pro_put と同じ決まり）
+            previous = 1.0
+            for stage in earlier:
+                if stage in live:
+                    previous = pro.FADE.get(stage, {}).get(name, previous)
+            if name in live and live[name].opacity == previous:
                 live[name].opacity = value
         for name in pro.hide_for(kind, live):
             if name in live:
@@ -149,8 +161,10 @@ class ProToolDrawMixin:
         canvas.snapshot_all()
         if not live:
             self._tool_first(img.size, live)
+        fresh = kind not in live
         layer = self._tool_layer(kind, live)
-        layer.visible = True
+        if fresh:
+            layer.visible = True   # 描き直しの工程では、利用者がレイヤーの欄で隠したレイヤーを勝手に出さない
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
         canvas.current = index
         canvas.rebuild()
@@ -167,8 +181,47 @@ class ProToolDrawMixin:
         layer.visible = was
         return index, ToolJob(sample, "fill", tool, below=below, existing=existing)
 
-    def tool_draw_final(self, path: str, reveal: bool = True) -> bool:
+    def _tool_replace(self):
+        """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。
+        並びの丸ごとを 1 手で積むので、元に戻すで前の絵に戻る。前の工程を描き終えてから行う（描いている途中にレイヤーの番号を変えない）。
+        白いだけのキャンバスから描いた回も同じ形（紙と工程のレイヤー）にそろえる"""
+        from PySide6.QtGui import QColor
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.canvas import Layer, blank
+        live = self._run_layers()
+        canvas = self.canvas
+        kinds = [live[k] for k in pro.KINDS if k in live]
+        if not kinds:
+            return None
+        canvas.snapshot_all(whole=True)
+        canvas._clear_marks()   # 前の絵の赤ペンの枠を新しい絵の上に残さない（place_result の置き換えと同じ）
+        paper = live.get(pro.PAPER) or Layer(pro.PAPER, blank(*canvas.size_px(), QColor("white")))
+        selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
+        canvas.layers = [paper] + kinds
+        live[pro.PAPER] = paper
+        canvas.set_selection(None)
+        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selected), len(canvas.layers) - 1)
+        canvas.rebuild()
+        if hasattr(self, "_refresh_layers"):
+            self._refresh_layers()
+        return None
+
+    def _tool_note(self, note: str):
+        """描き終わりのあと（ToolQueue の prepare。道具は描かない）。検品を通っていない絵は、見えている一番上の工程のレイヤーの名前に
+        note を足して見分けられるようにする（_put_pro_final と同じ決まり）"""
+        from atelier.paint import pro_layers as pro
+        live = self._run_layers()
+        canvas = self.canvas
+        tops = [i for i, x in enumerate(canvas.layers) if x.visible and any(x is live[k] for k in pro.KINDS if k in live)]
+        if tops and not canvas.layers[tops[-1]].name.endswith(note):
+            canvas.layers[tops[-1]].name += note
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+        return None
+
+    def tool_draw_final(self, path: str, reveal: bool = True, replace: bool = False, note: str = "") -> bool:
         """描き終わりの絵も手本としてだけ使い、前の工程を描き終えてから、見えている絵を道具でその絵に近づける。
+        replace（新しく描いた回）は、描き終えたあとに前の絵のレイヤーを外して紙と工程のレイヤーだけにする（_tool_replace）。
         止めた回（reveal を外す）は何も描き足さない（描いた所までが残る）。模型の絵はレイヤーに貼らない"""
         if not reveal:
             return True
@@ -190,5 +243,9 @@ class ProToolDrawMixin:
                         live[k].visible = False
                 return self._tool_prepare(final, kind, pro.TOOL_OF[kind])
             queue.add(pro.top_line(live), top)
+        if replace:
+            queue.add("前の絵を外す", self._tool_replace)
+        if note:
+            queue.add("名前", lambda: self._tool_note(note))
         self.stop_button.setEnabled(True)
         return True

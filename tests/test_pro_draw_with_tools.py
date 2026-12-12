@@ -864,6 +864,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         diff = float(np.abs(flat - np.asarray(_painted(), np.float32)).mean())
         self.assertLess(diff, 12.0, diff)
         # 元に戻すは工程 1 つぶんが 1 手。新しく描いた回は、描き終わりに前の絵を外す 1 手が増える（道具は描かない）
+        self.assertEqual(names, ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り"], names)
         self.assertEqual(n["undo_steps"], len(n["log"]) + 1, n)
 
     def test_stop_keeps_what_was_drawn_and_draws_nothing_after(self):
