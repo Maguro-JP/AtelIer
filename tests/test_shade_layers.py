@@ -4,7 +4,7 @@
 - 工程の順は 清書 → 下塗り（塗り）→ 影 → 明暗 → ハイライト → 仕上げ で、「工程 i/N 名前」に 影・明暗・ハイライト が出る
 - 描き終わると、窓に「影」「明暗」「ハイライト」の 3 枚が別々にあり、どれも中身がある（Pro は本物の窓、Plus は工程の絵）
 - 塗りのレイヤーには影・明暗・ハイライトを混ぜない（3 枚を隠すと、塗りの工程の絵の見え方に戻る）
-- 線画の影は、線画の工程の中で線画と一緒に描き、線画のレイヤーにある
+- 影は影のレイヤーにだけ描く。線画と清書のレイヤーには、影の斜線を 1 本も描かない（Pro と Plus）
 """
 import os
 import sys
@@ -25,7 +25,17 @@ from tests.test_phase_tools import Clean, Rec  # noqa: E402
 
 W, H = 160, 240
 SHADES = ("影", "明暗", "ハイライト")
-SHADOW_WHAT = "線で入れる影"
+SHADOW_WHAT = "線で入れる影"   # 前の版が線画と清書に引いた、影の斜線のストロークの名前
+
+
+def shadow_pixels(strokes, size) -> int:
+    """影の斜線のストロークが描く画素の数（0 なら線のレイヤーに影は無い）"""
+    from atelier.paint.stroke_render import render
+
+    marks = [s for s in strokes or () if s.get("what") == SHADOW_WHAT]
+    if not marks:
+        return 0
+    return int((np.asarray(render(marks, size).convert("L")) < 250).sum())
 
 
 def shaded(size=(W, H)):
@@ -118,16 +128,22 @@ class ProShadeLayersTest(unittest.TestCase):
         self.assertLess(layers.index("影"), layers.index("明暗"))
         self.assertLess(layers.index("明暗"), layers.index("ハイライト"))
 
-    def test_line_shadow_is_drawn_in_the_line_art_phase(self):
-        """線画の影（斜線）は、線画の工程の絵とストロークに入る（線画のレイヤーに描く）"""
+    def test_no_shadow_in_line_art_or_clean_ink(self):
+        """線画と清書の工程の絵には、影の斜線が 1 本も無い（影は影のレイヤーにだけ描く。直す前は 17 本 374 画素と 16 本 357 画素）"""
         rows = {r["phase"]: r for r in self.got["phases"]}
-        self.assertGreater(rows["線画"]["numbers"].get("shadow_strokes", 0), 0, rows["線画"]["numbers"])
-        line = next(t for t in self.tags() if t["layer"] == "線画")
-        self.assertTrue(any(s.get("what") == SHADOW_WHAT for s in line.get("strokes") or []))
+        for name in ("線画", "清書"):
+            self.assertNotIn("shadow_strokes", rows[name]["numbers"], name)
+        seen = set()
+        for im in self.shown:
+            tag = im.info[phases.PHASE_TAG]
+            if tag["layer"] in ("線画", "清書"):
+                seen.add(tag["layer"])
+                self.assertEqual(shadow_pixels(tag.get("strokes"), im.size), 0, tag["layer"])
+        self.assertEqual(seen, {"線画", "清書"})
 
     def test_window_keeps_three_separate_layers(self):
         """本物の窓に Pro の工程の絵を流すと、影・明暗・ハイライトの 3 枚が別々にあり、どれも中身がある。
-        3 枚を隠すと塗りの工程の絵の見え方に戻り（塗りに混ぜていない）、線画の影は線画のレイヤーにある。
+        3 枚を隠すと塗りの工程の絵の見え方に戻る（塗りに混ぜていない）。
         利用者の選んだレイヤーは動かさない"""
         from atelier.ai.engine import Studio
         from atelier.app.main_window import Window
@@ -179,13 +195,6 @@ class ProShadeLayersTest(unittest.TestCase):
             to_paint = float(np.abs(hidden - np.asarray(paint_seen.convert("RGB"), np.float32)[at]).mean())
             to_shadow = float(np.abs(hidden - np.asarray(shadow_seen.convert("RGB"), np.float32)[at]).mean())
             self.assertLess(to_paint, to_shadow, (to_paint, to_shadow))
-            # 線画の影は線画のレイヤーにある
-            line = next(im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "線画")
-            marks = [s for s in line.info[phases.PHASE_TAG]["strokes"] if s.get("what") == SHADOW_WHAT]
-            ink = np.asarray(qimage_to_pil_rgba(layers["線画"].image))[..., 3]
-            hit = sum(1 for s in marks
-                      if ink[int(round(s["points"][len(s["points"]) // 2][1])), int(round(s["points"][len(s["points"]) // 2][0]))] > 0)
-            self.assertGreater(hit, len(marks) // 2, (hit, len(marks)))
         finally:
             pl = getattr(w, "_phase_player", None)
             if pl is not None:
@@ -196,9 +205,9 @@ class ProShadeLayersTest(unittest.TestCase):
 
 
 class PlusShadeStagesTest(unittest.TestCase):
-    def test_plus_stages_put_shades_on_their_own_layers_and_line_shadow_on_line_art(self):
+    def test_plus_stages_put_shades_on_their_own_layers_and_none_on_ink(self):
         """Plus: 塗りのあとに 影・明暗・ハイライト の段がそれぞれの表示レイヤーで渡り、どれも前の段と違う。
-        線画の段のストロークに線画の影が入る"""
+        線画と清書の段には影の斜線が 1 本も無い（直す前は 18 本 383 画素と 18 本 392 画素）"""
         from atelier.ai import plus_pipeline
 
         stages = []
@@ -214,8 +223,10 @@ class PlusShadeStagesTest(unittest.TestCase):
         self.assertEqual(layers[k:k + 4], ["塗り", "影", "明暗", "ハイライト"])
         for j in range(k + 1, k + 4):
             self.assertGreater(changed(shown[j][1], shown[j - 1][1]), 0, layers[j])
-        line = next(row for layer, _im, row in shown if layer == "線画")
-        self.assertTrue(any(s.get("what") == SHADOW_WHAT for s in line["drawing_strokes"]))
+        inks = [(layer, im, row) for layer, im, row in shown if layer in ("線画", "清書")]
+        self.assertEqual({layer for layer, _im, _row in inks}, {"線画", "清書"})
+        for layer, im, row in inks:
+            self.assertEqual(shadow_pixels(row.get("drawing_strokes"), im.size), 0, layer)
 
 
 if __name__ == "__main__":

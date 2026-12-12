@@ -386,7 +386,9 @@ class ProDesignTableTest(unittest.TestCase):
         self.assertEqual([p.order for p in d.PHASES], list(range(1, 10)))
         self.assertEqual([p.medium for p in d.PHASES[:4]], ["pencil", "color_pencil", "pen", "gpen"])
         self.assertEqual({p.medium for p in d.PHASES[4:]}, {"brush"})
-        self.assertIn("線画の影", d.phase("線画").holds)   # 線画の影も線画のレイヤー
+        # 影は影のレイヤーにだけ描く。線画にも清書にも影を一緒に描かない
+        self.assertFalse(d.phase("線画").holds)
+        self.assertFalse(d.phase("清書").holds)
 
     def test_each_phase_has_its_own_layer_and_lower_phases_as_underlay(self):
         """工程ごとに別のレイヤー。下敷きは前の工程だけ。清書から後に残さないのはラフ画とアタリだけ"""
