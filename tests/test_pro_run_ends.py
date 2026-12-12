@@ -1,9 +1,8 @@
 """Pro モードで「新規」から描き、模型の回が終わって、仕上げまでの絵がキャンバスに来ることを、窓の経路で確かめる。
 
-道具は本番と同じく画面のタイマーと裏のスレッドで、人の速さ（rate 1）で描く。前は線画・清書・塗りなどの工程で、
-道具が描き終えるまで模型の描き手を待たせた。道具は 128x192 の絵でも工程ぜんぶに 17 分ほどかかるので、
-模型が次の工程へ進めず、回が終わらなかった（利用者には描けないように見えた）。
-回が終わったあとは、順番待ちに残った工程を速めて描き終えさせ、届いた工程がキャンバスのレイヤーに描かれたかを見る。
+道具は本番と同じく画面のタイマーと裏のスレッドで、人の速さ（rate 1）で描く。0.1.244 では、模型の回が 240 秒を過ぎても
+終わらず（偽の模型・128x192 で、道具の工程を描き終えるのを待つ間に次の工程が進まなかった）、利用者には描けないように見えた。
+回が終わったあとに順番待ちが残っていれば速めて描き終えさせ、届いた工程がキャンバスのレイヤーに描かれたかを見る。
 """
 import os
 import sys
@@ -23,7 +22,7 @@ from tests import test_new_draw_blank as NB  # noqa: E402
 from tests import test_phases as TP  # noqa: E402
 from tests import test_reveal_pro_only as RP  # noqa: E402
 
-RUN_LIMIT = 240   # 模型の回（偽の模型）が終わるまでの上限の秒。道具を待たなければ 1 分ほどで終わる
+RUN_LIMIT = 240   # 模型の回（偽の模型）が終わるまでの上限の秒。0.1.245 では 150〜185 秒で終わった
 
 
 class ProRunEndsTest(NB.Base):
@@ -52,7 +51,7 @@ class ProRunEndsTest(NB.Base):
         t0 = time.time()
         while w.thread is not None and time.time() - t0 < RUN_LIMIT:
             self.pump(50)
-        self.assertIsNone(w.thread, f"Pro モードの回が {RUN_LIMIT} 秒で終わらない（道具が描き終えるのを模型が待っている）")
+        self.assertIsNone(w.thread, f"Pro モードの回が {RUN_LIMIT} 秒で終わらない（描けない）")
         NB.wait_bg(self.qapp, w)
         self.assertEqual(self.failed, [])
         self.assertTrue(self.done, "回が完了していない")

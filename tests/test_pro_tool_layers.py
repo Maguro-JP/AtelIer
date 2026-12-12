@@ -424,7 +424,7 @@ class ProRunReachesLayersTest(_run_base()):
             self.pump(50)
         self.assertIsNone(w.thread, "Pro モードの回が終わらない")
         wait_bg(self.qapp, w)
-        # 模型の回は道具を待たずに終わる。順番待ちに残った工程は、速めて描き終えさせてからレイヤーを見る（操作は捨てない）
+        # 順番待ちに工程が残っていれば、速めて描き終えさせてからレイヤーを見る（操作は捨てない）
         from tests.test_pro_draw_with_tools import drain
         drain(w, rate=200.0)
         self.qapp.processEvents()
