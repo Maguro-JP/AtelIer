@@ -106,6 +106,7 @@ class TextInstructionTest(Flow):
 
     def test_fix_whole_picture_japanese_goes_through_words_and_lands_on_top(self):
         n = len(self.w.canvas.layers)
+        picked = self.w.canvas.current
         dlg = self.open_dialog()
         self.assertEqual(dlg.where.text(), "直す所: 絵全体")
         dlg.edit.setText("目を大きく")
@@ -116,7 +117,7 @@ class TextInstructionTest(Flow):
         self.assertFalse(has_japanese(redraws[-1][1]), redraws[-1][1])   # 日本語をそのまま絵の模型に渡さない
         c = self.w.canvas
         self.assertGreater(len(c.layers), n)
-        self.assertEqual(c.current, len(c.layers) - 1)              # 結果は一番上の新しいレイヤーで、選んだ状態
+        self.assertEqual(c.current, picked)                         # 結果は一番上の新しいレイヤーで、選択は動かさない
 
     def test_region_and_effect_and_draw(self):
         from PySide6.QtCore import QRect

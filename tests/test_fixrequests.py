@@ -161,12 +161,13 @@ class FixRequestWindowTest(unittest.TestCase):
         before = qimage_to_pil(c.flatten()).convert("RGB")
         self.mark()
         n = len(c.layers)
+        picked = c.current
         self.menu = self.w.build_canvas_menu(None)
         act = _find(self.menu, "囲んだ物を消す")
         act.trigger()
         QTest.qWait(20)
         self.assertEqual(len(c.layers), n + 1)
-        self.assertEqual(c.current, len(c.layers) - 1)
+        self.assertEqual(c.current, picked)   # 結果は一番上に置き、利用者の選んだレイヤーは動かさない
         after = qimage_to_pil(c.flatten()).convert("RGB")
         mask = self.w._region_mask().resize(before.size).point(lambda v: 255 if v > 127 else 0)
         from PIL import ImageChops

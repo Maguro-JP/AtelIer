@@ -111,10 +111,11 @@ class ResultPlaceToolsEffectsTest(unittest.TestCase):
         from atelier.ai import fix_menu
         self.mark()
         n = len(self.w.canvas.layers)
+        picked = self.w.canvas.current
         self.assertTrue(fix_menu.apply_tool(self.w, "erase"))
         c = self.w.canvas
         self.assertEqual(len(c.layers), n + 1)
-        self.assertEqual(c.current, len(c.layers) - 1)
+        self.assertEqual(c.current, picked)   # 結果は一番上に置き、利用者の選んだレイヤーは動かさない
         self.assertEqual(c.layers[-1].name, "囲んだ物を消す")
 
     def test_effect_opens_whole_result_in_separate_file(self):
@@ -138,9 +139,10 @@ class ResultPlaceToolsEffectsTest(unittest.TestCase):
         base = figure()
         out = base.copy()
         out.paste((0, 200, 0), (10, 10, 40, 40))
+        picked = self.w.canvas.current
         self.w._place_finished("detail", base, out)
         c = self.w.canvas
-        self.assertEqual(c.current, len(c.layers) - 1)
+        self.assertEqual(c.current, picked)   # 結果は一番上に置き、利用者の選んだレイヤーは動かさない
         self.assertEqual(c.layers[-1].name, "エフェクト: ディテール追加")
         alpha = qimage_to_pil_rgba(c.layers[-1].image).getchannel("A")
         self.assertEqual(alpha.getbbox(), (10, 10, 40, 40))                     # 変わった画素だけのレイヤー

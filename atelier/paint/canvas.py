@@ -388,7 +388,8 @@ class Canvas(QGraphicsView):
         self.fit()
 
     def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False, whole: bool = False):
-        """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置いて選ぶ。
+        """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置く。利用者の選んだレイヤーは動かさない
+        （置いた結果は一番上に出るので見て気づける。前は結果を選び、利用者の選んだレイヤーが勝手に替わった）。
         前は結果を一番下に入れて空のレイヤーを上に選んでいたため、結果が出たことに気づけなかった。
         replace は新しく描いた絵・大きさの変わる結果（拡大・広げる）で、キャンバスを結果 1 枚に置き換える
         （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる。
@@ -410,8 +411,8 @@ class Canvas(QGraphicsView):
                 for layer in self.layers:
                     layer.visible = False
             self.layers.append(Layer(name, img, path=str(path)))
-        self.current = len(self.layers) - 1
-        if replace:
+        if replace:   # 前のレイヤーは無くなるので、置き換えた絵（一番上）を描く先にする
+            self.current = len(self.layers) - 1
             self.set_selection(None)
         self.rebuild()
         if replace and resized:
@@ -428,9 +429,9 @@ class Canvas(QGraphicsView):
         p = QPainter(layer)
         p.drawImage(0, 0, img.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         p.end()
-        # 一番上に重ねる。選んでいたレイヤーの真上に差し込むと、利用者の線の下に入ったり、次の線が AI の絵に描かれたりした
+        # 一番上に重ねる。選んでいたレイヤーの真上に差し込むと、利用者の線の下に入ったり、次の線が AI の絵に描かれたりした。
+        # 選択は動かさない（利用者が選んだレイヤーに描き続けられるように）
         self.layers.append(Layer(name, layer))
-        self.current = len(self.layers) - 1
         self.rebuild()
 
     def _clear_marks(self):
@@ -674,11 +675,12 @@ class Canvas(QGraphicsView):
         out = blank(rect.width(), rect.height())
         p = QPainter(out)
         p.translate(-rect.x(), -rect.y())
+        painting = self._paint_index() if self.buffer is not None else -1
         for i, layer in enumerate(self.layers):
             if layer.visible:
                 p.setOpacity(layer.opacity)
                 p.drawImage(0, 0, layer.image)
-                if self.buffer is not None and i == self.current:
+                if self.buffer is not None and i == painting:
                     p.setOpacity(layer.opacity * self.paint_opacity())
                     p.drawImage(0, 0, self.buffer)
         p.end()
@@ -694,10 +696,11 @@ class Canvas(QGraphicsView):
             it.setZValue(z)
             self.scene().addItem(it)
             self.items.append(it)
-        if self.buffer is not None and 0 <= self.current < len(self.items):
+        painting = self._paint_index() if self.buffer is not None else -1
+        if 0 <= painting < len(self.items):
             # 線を引いている途中に並びが変わった（AI が道具で描いている間に隠したレイヤーを足したなど）。
             # 引きかけの線の下書きを新しい部品に付け直す。付け直さないと、引きかけの線が見えなくなり、上げたときにまとめて現れた
-            self.items[self.current].buffer, self.items[self.current].buffer_opacity = self.buffer, self.paint_opacity()
+            self.items[painting].buffer, self.items[painting].buffer_opacity = self.buffer, self.paint_opacity()
         w, h = self.size_px()
         if self.scene().sceneRect() != QRectF(0, 0, w, h):   # 元に戻すで大きさの違う絵に戻ったとき
             self.scene().setSceneRect(QRectF(0, 0, w, h))
@@ -770,6 +773,16 @@ class Canvas(QGraphicsView):
         self.current = j
         self.rebuild()
         self.changed.emit()
+
+    def _paint_index(self) -> int:
+        """線を描き込むレイヤーの番号。AI の道具が筆を紙に付けている間は道具の作業のレイヤー、ほかは利用者の選んだレイヤー。
+        AI は選択を動かさずに自分のレイヤーへ描く。前は AI が描くたびに選択を作業のレイヤーへ移したので、
+        利用者が選んだレイヤーが勝手に替わり、欄の選択も動いた"""
+        if getattr(self, "_tool_live", None) is not None:
+            i = self.tool_work_layer()
+            if i >= 0:
+                return i
+        return self.current
 
     def select(self, i: int):
         if 0 <= i < len(self.layers):
@@ -1240,6 +1253,7 @@ class Canvas(QGraphicsView):
     # 線が筆先より 1 区切り遅れて出た。呼ぶ側が筆先の動きに合わせて細かく点を渡す
     def tool_work_begin(self, layer: int | None = None, record: bool = True):
         """AI の道具の作業を始める。layer のレイヤー（省けば今のレイヤー）に描き、終わりに元に戻すの 1 手にまとめる。
+        利用者の選んだレイヤー（current）は動かさない（描く先は _paint_index が作業のレイヤーにする）。
         record を外すと、終わりに元に戻すへ積まない（呼び手がレイヤーを立てる前に並びの丸ごとを積み、工程 1 つぶんを 1 手にするとき）"""
         if not self.layers:
             raise RuntimeError("描画先のキャンバスがありません")
@@ -1248,8 +1262,6 @@ class Canvas(QGraphicsView):
         i = self.current if layer is None else int(layer)
         if not 0 <= i < len(self.layers):
             raise ValueError(f"レイヤーの番号が範囲の外です: {i}")
-        if i != self.current:
-            self.select(i)
         if not self.editable(i):
             raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
         self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record)
@@ -1305,8 +1317,6 @@ class Canvas(QGraphicsView):
         i = self.tool_work_layer()
         if i < 0:
             raise RuntimeError("道具の作業で描くレイヤーがありません")
-        if i != self.current:   # 描いている間に利用者が別のレイヤーを選んでも、道具の作業のレイヤーに描く
-            self.current = i
         ink = QColor(color) if not isinstance(color, (tuple, list)) else QColor(*[int(v) for v in color[:3]])
         if not ink.isValid():
             raise ValueError(f"色を解釈できません: {color}")
@@ -1338,12 +1348,13 @@ class Canvas(QGraphicsView):
 
     def tool_stroke_end(self):
         """筆を紙から上げる（線用の下書きをレイヤーへ重ねる）。人の設定を元に戻す"""
-        live, self._tool_live = getattr(self, "_tool_live", None), None
+        live = getattr(self, "_tool_live", None)
         if live is None:
             return
         try:
-            self.end_stroke()
+            self.end_stroke()   # _tool_live を残したまま重ねる（重ねる先は作業のレイヤー。利用者の選んだレイヤーではない）
         finally:
+            self._tool_live = None
             (self.tool, self.brush, self.color, self.size, self.carry, self.stroke_len,
              self.color_mode, self.brush_opacity, self.symmetry) = live
             self._apply_cursor()
@@ -1376,7 +1387,7 @@ class Canvas(QGraphicsView):
             spare, self._spare = self._spare, None
             self.buffer = spare if spare is not None and spare.size() == QSize(w, h) else blank(w, h)
             self._buffer_rect = QRectF()
-            it = self.items[self.current]
+            it = self.items[self._paint_index()]
             it.buffer, it.buffer_opacity = self.buffer, self.paint_opacity()
 
     def end_stroke(self):
@@ -1386,7 +1397,7 @@ class Canvas(QGraphicsView):
             # 線を描いた四角が分かっていれば、そこだけを重ねる（大きな絵で全面を重ねると、離すたびに数十ミリ秒止まった）
             area, self._buffer_rect = self._buffer_rect, None
             box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
-            p = QPainter(self.layers[self.current].image)
+            p = QPainter(self.layers[self._paint_index()].image)
             if self.selection is not None:
                 p.setClipPath(self.selection_path())
             if box is not None:
@@ -1400,7 +1411,7 @@ class Canvas(QGraphicsView):
                 p.fillRect(box, Qt.transparent)
                 p.end()
                 self._spare = self.buffer
-            it = self.items[self.current]
+            it = self.items[self._paint_index()]
             it.buffer = None
             it.update()
             self.buffer = None
@@ -1409,7 +1420,7 @@ class Canvas(QGraphicsView):
 
     def _keep_outside(self, before: QImage):
         """じかにレイヤーを変えた道具（消しゴム・ぼかし）の、選択範囲の外を元に戻す"""
-        img = self.layers[self.current].image
+        img = self.layers[self._paint_index()].image
         outside = QPainterPath()
         outside.addRect(QRectF(img.rect()))
         inside = self.selection_path()
@@ -1418,7 +1429,7 @@ class Canvas(QGraphicsView):
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.drawImage(0, 0, before)
         p.end()
-        self.items[self.current].update()
+        self.items[self._paint_index()].update()
 
     def stroke(self, a: QPointF, b: QPointF, pressure: float = 1.0):
         """a から b まで今のブラシで描く。線の途中でなければ、その 1 区切りだけで線を描き終える"""
@@ -1477,7 +1488,7 @@ class Canvas(QGraphicsView):
         """入力が止まった。線を引いている途中なら、待っていた区切りを描く（線を終えたあとに時計が鳴っても描かない）"""
         if self.last is not None and self.qs_shape is None:
             self._trail_flush()
-            self.items[self.current].update()
+            self.items[self._paint_index()].update()
         else:
             self._trail_drop()
 
@@ -1590,7 +1601,7 @@ class Canvas(QGraphicsView):
 
     def _paint(self, a: QPointF, b: QPointF, pressure: float, pressure_from: float | None = None):
         erase = self.tool == "eraser"
-        target = self.layers[self.current].image if erase else self.buffer
+        target = self.layers[self._paint_index()].image if erase else self.buffer
         if self.tool == "spray":
             dirty = self.spray(target, b, pressure)
         else:
@@ -1605,7 +1616,7 @@ class Canvas(QGraphicsView):
                 apply_tooth(target, dirty, brush.grain, brush.max_alpha)
         if not erase and self._buffer_rect is not None:
             self._buffer_rect = self._buffer_rect.united(dirty)
-        self.items[self.current].update(dirty)   # 線を引いた四角だけ描き直す
+        self.items[self._paint_index()].update(dirty)   # 線を引いた四角だけ描き直す
 
     def spray(self, target: QImage, pos: QPointF, pressure: float = 1.0) -> QRectF:
         """スプレー。太さを半径にした円の中に細かな点を散らす（中ほど多い）。筆圧が強いほど点が多い"""
@@ -1627,7 +1638,7 @@ class Canvas(QGraphicsView):
 
     def smudge(self, a: QPointF, b: QPointF):
         """指先。a の所の絵をつまんで b へ引きずり、色を伸ばす（ぼかしと同じく、じかにレイヤーを変える）"""
-        img = self.layers[self.current].image
+        img = self.layers[self._paint_index()].image
         r = max(2, self.size // 2)
         dist = ((b.x() - a.x()) ** 2 + (b.y() - a.y()) ** 2) ** 0.5
         n = max(1, int(dist / max(1, r / 3)))
@@ -1652,7 +1663,7 @@ class Canvas(QGraphicsView):
             dirty = dirty.united(dst)
             prev = cur
         p.end()
-        self.items[self.current].update(QRectF(dirty))
+        self.items[self._paint_index()].update(QRectF(dirty))
 
     def place_text(self, pos: QPointF, text: str, px: int | None = None):
         """文字の道具。押した所を左上にして、描く色で文字を置く（大きさは太さの 4 倍、最小 8 画素）"""
@@ -2006,7 +2017,7 @@ class Canvas(QGraphicsView):
 
     def blur(self, a: QPointF, b: QPointF):
         """なぞった所をぼかす。筆の大きさの円の中を、縮めて戻した絵で置き換える"""
-        img = self.layers[self.current].image
+        img = self.layers[self._paint_index()].image
         r = max(2, self.size // 2)
         n = max(1, int(((b.x() - a.x()) ** 2 + (b.y() - a.y()) ** 2) ** 0.5 / max(1, r / 2)))
         dirty = QRect()
@@ -2031,7 +2042,7 @@ class Canvas(QGraphicsView):
             p.restore()
             dirty = dirty.united(box)
         p.end()
-        self.items[self.current].update(QRectF(dirty))
+        self.items[self._paint_index()].update(QRectF(dirty))
 
     # ---- 押して離すまでで決まる道具 ----
     def set_selection(self, rect: QRect | None, shape: QPainterPath | None = None):

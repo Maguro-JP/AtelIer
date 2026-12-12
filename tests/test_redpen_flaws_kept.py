@@ -88,6 +88,7 @@ class RedPenFlawsKeptTest(unittest.TestCase):
         w, c = self.w, self.w.canvas
         before = qimage_to_pil(c.flatten()).convert("RGB")
         n = len(c.layers)
+        picked = c.current
         c.set_tool("redpen")
         pen = c.redpen
         pen.begin(QPointF(60, 40))
@@ -111,8 +112,8 @@ class RedPenFlawsKeptTest(unittest.TestCase):
         self.assertTrue(flaws, said)                                        # 本物の検品が崩れを見つけている
         self.assertEqual(len([x for x in self.painter.calls if x[0] == "redraw"]), 1)   # 崩れを理由に直し続けない
         self.assertEqual(len(c.layers), n + 1, [l.name for l in c.layers])
-        top = c.layers[c.current]
-        self.assertEqual(c.current, len(c.layers) - 1)                      # 一番上に置いて選ぶ
+        top = c.layers[-1]
+        self.assertEqual(c.current, picked)                                 # 一番上に置き、選択は動かさない
         self.assertIn("崩れあり", top.name)                                 # 崩れのある直しだと分かる名前
         self.assertTrue(top.visible)
         after = qimage_to_pil(c.flatten()).convert("RGB")
