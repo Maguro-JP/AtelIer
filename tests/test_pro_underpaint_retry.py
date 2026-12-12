@@ -5,9 +5,10 @@ import unittest
 from unittest.mock import patch
 
 from PIL import Image
-from atelier.ai import phases, scene_strokes
+from atelier.ai import scene_strokes
 from atelier.files import pause_keep
 from tests.test_phase_tools import Clean, Rec
+from tests import pro_stop
 
 
 class ProUnderpaintRetryTest(unittest.TestCase):
@@ -29,14 +30,8 @@ class ProUnderpaintRetryTest(unittest.TestCase):
 
         with TemporaryDirectory() as d, patch.object(scene_strokes, "flat_color", side_effect=fill), \
                 patch.object(pause_keep, "ROOT", Path(d) / "paused"):
-            result = phases.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
+            result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
                                  checks=ShapeCheck, prefer_quality=True, say=log.append, pause_key="trial")
-            if fail_attempts == 3:
-                checkpoint = pause_keep.state("trial")
-                self.assertIsNotNone(checkpoint)
-                self.assertEqual(checkpoint["st"]["base_retry"], 2)
-                self.assertIn("清書", checkpoint["st"]["layers"])
-                self.assertEqual(checkpoint["plan"]["steps"][checkpoint["plan"]["pos"]]["kind"], "ask")
         return result, options, log
 
     def test_rejected_underpaint_is_repeated_before_running_later_stages(self):
@@ -54,9 +49,11 @@ class ProUnderpaintRetryTest(unittest.TestCase):
         self.assertEqual(result["backs"], 2)
         self.assertIsNone(result["asked"])
 
-    def test_exhausted_options_do_not_start_shading_or_declare_completion(self):
+    def test_exhausted_options_keep_retrying_until_the_underpaint_passes(self):
+        """用意した直し方（2 つ）を使い切っても打ち切らず、検品を通るまで下塗りへ戻り続け、通ってから影へ進む。
+        前は 2 回で止めて利用者に聞き、未完成で返した"""
         result, options, log = self.run_with(3)
-        self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-30:])
-        self.assertEqual(result["asked"]["phase"], "下塗り")
-        self.assertFalse(result["complete"])
-        self.assertFalse(any(s["name"].startswith("影／") and s["status"] == "done" for s in result["plan"]))
+        self.assertEqual(len(options), 4, log[-30:])
+        self.assertEqual(options[:3], [(False, False), (True, False), (True, True)], log[-30:])
+        self.assertIsNone(result["asked"])
+        self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in result["plan"]))

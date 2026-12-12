@@ -61,6 +61,7 @@ from atelier.app.window import results_and_progress  # noqa: E402
 from atelier.paint import stroke_render  # noqa: E402
 from tests.test_phases import CLEAN_HAND, Painter  # noqa: E402
 from tests.test_atari_first import base_checks  # noqa: E402
+from tests import pro_stop  # noqa: E402
 
 PROMPT = "1girl, red scarf"
 SIZE = (64, 96)
@@ -142,7 +143,7 @@ class DesignLockTest(unittest.TestCase):
             return out
 
         with mock.patch.object(stroke_render, "render", rec_render):
-            cls.got = phases.draw(_RecPainter(), PROMPT, 5, SIZE, keep,
+            cls.got = pro_stop.draw(_RecPainter(), PROMPT, 5, SIZE, keep,
                                   checks=_RecChecks,
                                   say=lambda m: EVENTS.append(("say", m)),
                                   on_preview=lambda im: EVENTS.append(("preview", im.copy())),
@@ -286,7 +287,7 @@ class RoughPictureTest(unittest.TestCase):
     def test_rough_layer_keeps_the_saved_pencil_page_at_the_line_stage(self):
         painter = _RecPainter()
         with TemporaryDirectory() as tmp:
-            result = phases.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks, prefer_quality=True)
+            result = pro_stop.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks, prefer_quality=True)
             row = next(row for row in result["phases"] if row["phase"] == "ラフ画")
             with Image.open(row["image"]) as saved, Image.open(Path(tmp) / "layer-03-ラフ.png") as layer:
                 self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")

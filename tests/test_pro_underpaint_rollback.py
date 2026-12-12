@@ -1,4 +1,4 @@
-"""Rejected Pro pigment must not replace the accepted ink in a paused drawing."""
+"""Rejected Pro pigment must not replace the accepted ink while Pro keeps returning to the underpaint."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -7,9 +7,10 @@ from unittest.mock import patch
 import numpy as np
 from PIL import ImageDraw
 
-from atelier.ai import phase_dirt, phase_tools as pt, phases, scene_strokes
+from atelier.ai import phase_dirt, phase_tools as pt, scene_strokes
 from atelier.files import pause_keep
 from tests.test_phase_tools import Clean, Rec
+from tests import pro_stop
 
 
 class ProUnderpaintRollbackTest(unittest.TestCase):
@@ -50,15 +51,14 @@ class ProUnderpaintRollbackTest(unittest.TestCase):
                 patch.object(pause_keep, "ROOT", Path(d) / "paused"), \
                 patch.object(pt, "line_kept", side_effect=lambda _ink, current:
                              0.0 if marker == "line_back" and corrupted(current) else 1.0):
-            got = phases.draw(Rec(), "red apple, cel shading", 7, (64, 96), Path(d) / "stage",
-                              checks=Checks, prefer_quality=True, pause_key="underpaint-rejected", confirm=confirm)
-            saved = pause_keep.state("underpaint-rejected")
-            self.assertEqual(got["asked"]["phase"], "下塗り")
-            self.assertEqual(got["backs"], 2)
+            got = pro_stop.draw(Rec(), "red apple, cel shading", 7, (64, 96), Path(d) / "stage",
+                                checks=Checks, prefer_quality=True, pause_key="underpaint-rejected", confirm=confirm,
+                                backs_to_stop=3)   # 前の版の上限（2 回）を超えて戻ったら、利用者が止める
+            # 下塗りが毎回採られなくても、直し方の数で打ち切らず下塗りへ戻り続ける。止めたのは利用者
+            self.assertTrue(got.get("stopped"))
+            self.assertEqual(got["backs"], 3)
             rejected = [r for r in got["history"] if r["phase"] == "下塗り" and marker in r]
             self.assertEqual(len(rejected), 3)
             self.assertFalse(got["complete"])
             self.assertEqual(len(checked_ink), 1)
-            self.assertEqual(saved["st"]["image"].tobytes(), checked_ink[0].tobytes())
-            self.assertNotIn("下塗り", saved["st"]["layers"])
             self.assertEqual(got["image"].tobytes(), checked_ink[0].tobytes())

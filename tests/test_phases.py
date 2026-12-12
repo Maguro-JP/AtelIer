@@ -4,6 +4,7 @@
 利用者に聞いて止まらず、絵の全体も描き直さない。絵を前のまま残し、残った崩れとして次の工程へ進み、最後に知らせる。
 累計は絵が変わった回だけを数える。
 偽の検品は必ず「何回目かで通る」形にして、試験が終わらなくならないようにする"""
+import json
 import os
 import re
 import sys
@@ -22,6 +23,7 @@ from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai.engine import Stopped, Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests import pro_stop  # noqa: E402
 
 HAND = {"readable": True, "bad": ["手 1: 指が 6 本"], "hands": [{"box": [10, 10, 30, 30], "bad": ["指が 6 本"], "seen": True}],
         "feet": [], "faces": []}
@@ -622,16 +624,27 @@ class PhasesTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "points", staticmethod(C.points)), \
              mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
-            s = Studio(FakeWords(), Painter(), Path(d))
+            painter = Painter()
+            s = Studio(FakeWords(), painter, Path(d))
             s.way = "phases"
             calls = []
 
             def ask(i, name, image, row):
                 calls.append(i)
                 return ("words", "赤いマフラー") if len(calls) == 1 else "go"
+
+            def hear(message):
+                # 偽の模型の絵は Pro の検品を通らず、直しの工程を足し続ける。足し始めたら利用者と同じく止める（tests/pro_stop.py）
+                if pro_stop.EXTENDED in message:
+                    painter.stop = True
             s.phase_confirm = ask
-            s.draw("赤いマフラーの子", 7, lambda m: None)
-            words = [w for r in s.last_phases for w in r["words"]]
+            try:
+                s.draw("赤いマフラーの子", 7, hear)
+                rows = s.last_phases
+            except Exception as e:   # noqa: BLE001  止めのボタンで止まったときは、止めた所までの記録を読む
+                self.assertIn("Stopped", type(e).__name__ + repr(e.__context__) + repr(e.__cause__), e)
+                rows = json.loads((Path(s.last_phase_keep) / "phases.json").read_text(encoding="utf-8"))["history"]
+            words = [w for r in rows for w in r["words"]]
             self.assertFalse(any("マフラー" in w for w in words), words)   # 日本語のまま模型に渡さない
 
 
@@ -4716,8 +4729,8 @@ class StageStepsTest(unittest.TestCase):
         painter = StepPainter()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
-            phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                        say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
+            pro_stop.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                          say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
     def test_atari_mends_are_light_and_previewed(self):
