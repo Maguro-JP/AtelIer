@@ -46,7 +46,10 @@ def center_line(im: Image.Image) -> Image.Image:
 class PhaseImagesTest(unittest.TestCase):
     """phases.draw を偽の模型で流し、保存した工程の絵・レイヤーと最後の絵を数える"""
 
-    def run_draw(self, prompt):
+    def run_draw(self, prompt, prefer_quality=False):
+        """偽の模型で 1 枚描き、保存した絵の目印の数と、窓へ渡した絵（レイヤーごと）の目印の数を返す。
+        Pro（prefer_quality）はラフ画とアタリを鉛筆と色鉛筆のストロークで描くので、そのストロークに目印の色の中心線を足す"""
+        from atelier.ai import atari_strokes, rough_strokes, stroke_shapes
         from tests.test_phases import Painter, checks
 
         class RoughPainter(Painter):
@@ -55,11 +58,25 @@ class PhaseImagesTest(unittest.TestCase):
                 im = super().paint(prompt_, seed, on_step=on_step, **kw)
                 return center_line(im) if phases.ROUGH_WORDS in prompt_ else im
 
+        def with_center(real, what, tool):
+            def wrapped(base, frame, *a, **k):
+                lines, info = real(base, frame, *a, **k)
+                w, h = base.size
+                # 縦の中心線と、肩の高さの横の線（体の上の縁に重ねる。下敷きの補強が土台の縁と重なる所を拾うので）
+                axis = stroke_shapes.stroke(tool, MARK, 2.0, [(w / 2, 1), (w / 2, h - 2)], what, w, h, flat=1.0)
+                across = stroke_shapes.stroke(tool, MARK, 2.0, [(w * 0.3, h * 0.25), (w * 0.7, h * 0.25)], "肩の線", w, h, flat=1.0)
+                return list(lines) + [axis, across], info
+            return wrapped
+
         C, _seen = checks(False)
+        sent = []
         with TemporaryDirectory() as d, mock.patch.object(phases, "THUMB_SHAPE", False), \
-                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
+                mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                mock.patch.object(rough_strokes, "plan", with_center(rough_strokes.plan, "中心の軸", "pencil")), \
+                mock.patch.object(atari_strokes, "strokes", with_center(atari_strokes.strokes, "中心線", "color_pencil")):
             keep = Path(d) / "k"
-            got = phases.draw(RoughPainter(), prompt, 5, (64, 96), keep, checks=C)
+            got = phases.draw(RoughPainter(), prompt, 5, (64, 96), keep, checks=C, prefer_quality=prefer_quality,
+                              on_preview=lambda im: sent.append(((im.info.get(phases.PHASE_TAG) or {}).get("layer"), marked(im))))
             counts = {}
             for p in sorted(keep.glob("*.png")):
                 with Image.open(p) as f:
@@ -67,28 +84,55 @@ class PhaseImagesTest(unittest.TestCase):
             final = got["image"]
             final = Image.open(final) if isinstance(final, (str, Path)) else final
             counts["最後の絵"] = marked(final)
-        return got, counts
+        return got, counts, sent
 
-    def test_no_guide_pixels_after_line_phase(self):
-        _got, counts = self.run_draw("1girl, red scarf")
+    def check(self, counts, sent, prefer_quality=False):
         names = phases.NAMES
         late = names[names.index("清書"):]
-        # 印が届いていること: ラフのレイヤーかアタリの工程の絵に中心線がある
-        guide = {k: v for k, v in counts.items()
-                 if k.endswith("-ラフ.png") or "-アタリ" in k}
-        self.assertGreater(sum(guide.values()), 0, counts)
+        # 印が届いていること: ラフ画かアタリの絵に中心線がある
+        guide = {k: v for k, v in counts.items() if k.endswith("-ラフ.png") or "-ラフ画" in k or "-アタリ" in k}
+        guide_sent = [n for lay, n in sent if lay in ("ラフ画", "アタリ")]
+        self.assertGreater(sum(guide.values()) + sum(guide_sent), 0, (counts, sent))
         checked = []
         for name, n in counts.items():
             stem = name[:-4] if name.endswith(".png") else name
-            # 工程の絵（NNN-II-名前）、確かめの絵（II-名前-確かめ）、レイヤー（layer-II-名前）、最後の絵
+            # 工程の絵（NNN-II-名前）、確かめの絵（II-名前-確かめ）、レイヤー（layer-II-名前）、最後の絵。
+            # 線画はレイヤーと確かめの絵を見る（工程の絵の保存用の合成は、線画までの物として薄いラフを敷く）
             parts = stem.split("-")
             phase = next((p for p in parts if p in names), None)
-            if name == "最後の絵" or phase in late:
+            # Pro のアタリの確かめの絵は、線画がなぞる下描き（下敷き）そのもの。目安の線を入れない
+            draft = prefer_quality and phase == "アタリ" and "確かめ" in name
+            if name == "最後の絵" or phase in late or draft or (phase == "線画" and (name.startswith("layer-") or "確かめ" in name)):
                 checked.append(name)
                 self.assertEqual(n, 0, f"{name} にラフ画・アタリの画素が {n} 個残っています")
         self.assertIn("最後の絵", checked)
+        self.assertTrue(any("線画" in k for k in checked), checked)
         self.assertTrue(any("清書" in k for k in checked), checked)
+        # 窓の線画・清書・塗りのレイヤーへ渡した絵
+        later = [(lay, n) for lay, n in sent if lay in ("線画", "清書", "塗り")]
+        self.assertTrue(any(lay == "線画" for lay, _n in later), sent)
+        for lay, n in later:
+            self.assertEqual(n, 0, f"窓の「{lay}」のレイヤーへ渡した絵にラフ画・アタリの画素が {n} 個あります")
+        return checked
+
+    def test_no_guide_pixels_from_line_phase_on(self):
+        _got, counts, sent = self.run_draw("1girl, red scarf")
+        checked = self.check(counts, sent)
         self.assertTrue(any("下塗り" in k for k in checked), checked)
+
+    def test_pro_no_guide_pixels_from_line_phase_on(self):
+        _got, counts, sent = self.run_draw("1girl, red scarf", prefer_quality=True)
+        checked = self.check(counts, sent, prefer_quality=True)
+        self.assertTrue(any("アタリ-確かめ" in k for k in checked), checked)
+
+    def test_construction_lines_are_guides(self):
+        """アタリとラフ画のストロークのうち、線画の下敷きへ渡すのは形の線（頭・顔・手・足・服など）だけ。
+        中心線・軸・関節の印・肩と腰の線・頭身の区切り・目の高さ・地面は目安の線で、ラフ画とアタリのレイヤーの中にだけ置く"""
+        from atelier.ai import stroke_shapes
+        for what in ("中心線", "中心の軸", "中心の印", "肩の線", "腰の線", "右腕の軸", "左膝の印", "頭身の区切り", "目の高さ", "地面", "動きの線"):
+            self.assertTrue(stroke_shapes.is_guide(what), what)
+        for what in ("頭の形", "顔の形", "右手", "左足", "髪", "上着", "スカート"):
+            self.assertFalse(stroke_shapes.is_guide(what), what)
 
 
 class WindowCompositeTest(unittest.TestCase):
