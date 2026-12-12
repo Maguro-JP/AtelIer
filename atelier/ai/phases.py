@@ -1596,7 +1596,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 try:
                     # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
                     # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
-                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img))
+                    atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img),
+                                                                    person=subject_kind(st["prompt"]) != "object")
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
@@ -3460,7 +3461,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):
                 say("直したアタリの下描きの部位分けが無いので、色鉛筆の線は前の部位の骨組みのまま進みます")
                 return None
-            lines, rec = atari_strokes.strokes(img, fr, labels=labels)
+            lines, rec = atari_strokes.strokes(img, fr, labels=labels, person=subject_kind(st["prompt"]) != "object")
         except Exception as e:   # noqa: BLE001  線が引けなくても直しの流れは続ける（前の線のまま）。訳は知らせる
             say(f"直したアタリの色鉛筆の線を引き直せませんでした（{type(e).__name__}: {e}）。前の線のまま進みます")
             return None
