@@ -1,7 +1,8 @@
 """Brush-path presentation of the accepted Plus raster (not new painting)."""
 import math
+import threading
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+from PIL import Image, ImageChops, ImageDraw
 
 
 def _spine_path(yy, xx, start, radius):
@@ -32,38 +33,6 @@ def _spine_path(yy, xx, start, radius):
         paths.append(path)
         at=path[-1]
     return paths
-
-
-def _rings(points):
-    """格子の点の集まり（(y, x) の集合）を、縁から内への輪に分ける（輪の中の順は _walk_near で決める）"""
-    import numpy as np
-    from scipy import ndimage as ndi
-    pts=np.array(sorted(points))
-    if len(pts) == 0:
-        return []
-    y0,x0=pts.min(0)
-    grid=np.zeros(tuple(pts.max(0)-pts.min(0)+3),bool)
-    grid[pts[:,0]-y0+1,pts[:,1]-x0+1]=True
-    depth=ndi.distance_transform_cdt(grid,metric="chessboard")[pts[:,0]-y0+1,pts[:,1]-x0+1]
-    cy,cx=pts.mean(0)
-    out=[]
-    for d in sorted(set(depth.tolist())):
-        ring=pts[depth == d]
-        ang=np.arctan2(ring[:,0]-cy,ring[:,1]-cx)
-        out.append([tuple(map(int,p)) for p in ring[np.argsort(ang,kind="stable")]])
-    return out
-
-
-def _walk_near(cells, start):
-    """升の表を、start（無ければ最初の升）から一番近い升へ順にたどる並びにする"""
-    left=list(cells)
-    out=[]
-    at=start
-    while left:
-        j=0 if at is None else min(range(len(left)),key=lambda k:(left[k][0]-at[0])**2+(left[k][1]-at[1])**2)
-        at=left.pop(j)
-        out.append(at)
-    return out
 
 
 def _near_chains(chains, start, size):
@@ -276,167 +245,352 @@ class _PathReplay:
         return qimage_from_pil(self.current), tip
 
 
-class ColorReplay(_PathReplay):
-    """Follow adjacent patches of the same pigment, not parallel image rows."""
+class ColorReplay:
+    """Plus の塗りの工程を、人の塗り方で 1 色ずつ塗って見せる。
+
+    前は筆の丸い跡を窓にして、仕上がった絵をそのまま透かして出していた（筆が通った所に、その下の全部の色が一度に現れる）。
+    塗っているようには見えず、透かしているのが分かった。いまは次の決まりで塗る。
+    - 変わる画素を、色の近い画素ごとに 1 色にまとめる（stroke_marks._fill_keys。Pro の塗りの fill_ops と同じ物差しで、
+      1 色の画素は芯の色から TOL_MEASURED 以内）。1 回の筆が置くのは、その 1 色の画素だけ
+    - 色は広い面（画素の多い色）から細かい所（少ない色）の順に塗る。1 色を全部塗り終えてから次の色に移り、前の色に戻らない
+    - 1 色の中は形（近いかけらをまとめた塊）ごとに、今の筆の位置から近い順。形ごとに、まず縁をなぞり、そのあと中を
+      縁から内への輪に沿って筆の幅で埋める。筆の幅で届かなかった隙間は、同じ色のうちに細い筆で同じ順に埋める
+    - 最後のコマは、採用した絵と 1 画素も違わない（Plus の確定は、見せた絵と採用した絵が同じことを確かめてから置く）
+    使うのは numpy と Pillow だけ（配る版に scipy と scikit-image は入っていない）。
+    """
 
     def __init__(self, before, after, *, repaired=False):
-        super().__init__(before,after)
-        self.radius=max(2,round(min(self.after.size)/15))
-        # Each displayed frame advances only one continuous brush segment.
-        self.visual_rate=1
-        # Plus reveals the accepted image through the transparent brush mask
-        # once. A second, manufactured palette is not part of the source.
-        self.steps=self._local_repair() if repaired else self._paint_regions(brisk=True)
-        self._last_color_tip = None
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_from_pil
+        self.before = before.convert("RGB")
+        self.after = after.convert("RGB")
+        self.paper = qimage_from_pil(self.before)
+        self._now = np.array(self.before, dtype=np.uint8)
+        self._goal = np.asarray(self.after, dtype=np.uint8)
+        self._left = (self._now != self._goal).any(axis=2)
+        # 直しの回（repaired）も同じ塗り方。変わった所だけが塗る所になるので、直していない所はもう一度出ない
+        self.repaired = repaired
+        self.radius = max(2, round(min(self.after.size) / 15))
+        # 1 コマで進むのは、続いた筆の 1 区切りだけ
+        self.visual_rate = 1
+        self.color = None    # いま塗っている色（芯の色）。筆が画素を置いたコマで変わる
+        self.stage = None    # いまの筆の役目（edge: 形の縁をなぞる、fill: 中を埋める、gap: 細い筆で隙間を埋める）
+        self._tip = None     # 見えている筆先の位置（上げているときは None）
+        self._glide = None   # 画素を置かずに運んでいる筆の、まだ見せていない位置
+        self.last_capsule = None   # 最後に画素を置いた筆の区切り (始め, 終わり, 半径)
+        self._fit = None           # いま塗っている色の形の中の近さ（_inner_depth）と、その左上の位置
+        self._held = None          # 置いたまま、まだ見せていない筆の区切りの終わり（flush で 1 コマにする）
+        # 色のまとめ（_groups）は大きな絵で十数秒かかる（1024×499 の絵で 69 色、13.6 秒）。画面の糸で計算すると、その間
+        # 窓が止まったので、裏の糸で計算し、終わるまでは筆を上げたまま待つ
+        self._grouped = {}
+        self._ready = threading.Event()
+        threading.Thread(target=self._group_in_background, daemon=True).start()
+        self.steps = self._paint()
 
-    def _lift(self):
-        if self._last_color_tip is not None:
-            self._last_color_tip = None
+    def _group_in_background(self):
+        try:
+            self._grouped["value"] = self._groups()
+        except Exception as error:   # noqa: BLE001  画面の糸の _paint で、同じ失敗として出し直す
+            self._grouped["error"] = error
+        finally:
+            self._ready.set()
+
+    @property
+    def current(self):
+        return Image.fromarray(self._now.copy(), "RGB")
+
+    @property
+    def remaining(self):
+        import numpy as np
+        return Image.fromarray(self._left.astype(np.uint8) * 255, "L")
+
+    def frame(self):
+        from atelier.app.window.image_convert import qimage_from_pil
+        tip = next(self.steps)
+        return qimage_from_pil(self.current), tip
+
+    def _groups(self):
+        """変わる画素を 1 色ずつにまとめる。返すのは (画素ごとの色の番号, 芯の色の表, 塗る順)"""
+        import numpy as np
+        from atelier.paint.stroke_marks import _fill_keys
+        key = np.full(self._left.shape, -1, np.int32)
+        kinds, colors, seeds = [], [], []
+        if self._left.any():
+            _fill_keys(self._goal, self._left, key, kinds, colors, seeds)
+        sizes = np.bincount(key[key >= 0], minlength=len(kinds))
+        order = sorted(range(len(kinds)), key=lambda g: (-int(sizes[g]), g))
+        return key, seeds, [g for g in order if sizes[g]]
+
+    def _dab(self, start, end, radius, allow, origin):
+        """start から end へ、半径 radius の丸い筆を 1 回運ぶ。置くのは allow（いま塗っている色の画素。origin は allow の
+        左上の位置）の中で、まだ塗っていない画素だけ。置いたら True"""
+        import numpy as np
+        oy, ox = origin
+        ah, aw = allow.shape
+        x0 = max(ox, int(math.floor(min(start[0], end[0]) - radius)))
+        y0 = max(oy, int(math.floor(min(start[1], end[1]) - radius)))
+        x1 = min(ox + aw, int(math.ceil(max(start[0], end[0]) + radius)) + 1)
+        y1 = min(oy + ah, int(math.ceil(max(start[1], end[1]) + radius)) + 1)
+        if x1 <= x0 or y1 <= y0:
+            return False
+        sub = allow[y0 - oy:y1 - oy, x0 - ox:x1 - ox] & self._left[y0:y1, x0:x1]
+        if not sub.any():
+            return False
+        yy, xx = np.mgrid[y0:y1, x0:x1]
+        ax, ay = start
+        dx, dy = end[0] - ax, end[1] - ay
+        n = dx * dx + dy * dy
+        t = np.clip(((xx - ax) * dx + (yy - ay) * dy) / n, 0.0, 1.0) if n else 0.0
+        near = (xx - (ax + t * dx)) ** 2 + (yy - (ay + t * dy)) ** 2 <= radius * radius + 1e-6
+        put = sub & near
+        if not put.any():
+            return False
+        self._now[y0:y1, x0:x1][put] = self._goal[y0:y1, x0:x1][put]
+        self._left[y0:y1, x0:x1][put] = False
+        self.last_capsule = (start, end, radius)
+        return True
+
+    def _stroke(self, start, end, radius, allow, origin, color, stage, show=0.0):
+        """筆の 1 区切り。見えている筆先から遠い所へ移るときは、先に筆を上げる（筆先が飛んで、離れた 2 か所が続けて
+        現れないように）。同じ色の形の上は、もう塗った所や形のすき間を通るときも筆を上げずに運ぶ（置く画素が無い区切りで
+        筆を上げると、1 本の筆が点のような短い筆に切れた）。画素を置かない運びは、筆の半径ほど進むごとに 1 コマだけ見せる。
+        show より短い区切りは、続けて置いてから 1 コマにまとめる（縁を 1 画素ずつなぞる筆で、画素ごとに 1 コマにしない）"""
+        if self._tip is not None and math.dist(self._tip, end) > 2 * self.radius:
+            yield from self.flush()
+            self._tip = self._glide = None
+            yield None
+        radius = self._fit_radius(start, end, radius)
+        if self._dab(start, end, radius, allow, origin):
+            self.color, self.stage = color, stage
+            if self._tip is not None and math.dist(self._tip, end) < show:
+                self._held = (*end, radius)
+                return
+            self._tip, self._glide, self._held = end, None, None
+            yield (*end, radius)
+        elif self._tip is not None and self.color == color:
+            self._glide = end
+            if math.dist(self._tip, end) >= self.radius:
+                yield from self.flush()
+                self._tip, self._glide = end, None
+                self.stage = stage
+                yield (*end, radius)
+
+    def flush(self):
+        """置いたまま見せていない筆の区切りがあれば、その終わりを筆先にした 1 コマにする"""
+        if self._held is not None:
+            held, self._held = self._held, None
+            self._tip, self._glide = held[:2], None
+            yield held
+
+    def _fit_radius(self, start, end, radius):
+        """筆の半径を、区切りの始め・真ん中・終わりで形の中に収まる太さまで細くする"""
+        depth, (oy, ox) = self._fit
+        h, w = depth.shape
+        mid = ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
+        room = min(float(depth[min(h - 1, max(0, round(p[1]) - oy)), min(w - 1, max(0, round(p[0]) - ox))])
+                   for p in (start, mid, end))
+        # 一番近い外の画素の真ん中まで room。丸はその手前まで（置く画素は真ん中が丸の中にある画素なので、外の画素は入らない）
+        return max(0.0, min(float(radius), math.floor((room - .05) * 10) / 10))
+
+    def _shape_path(self, region, origin, rr, at, real=None):
+        """形（region。origin は左上の位置）を塗る筆の通り道。筆の丸が形に収まる太さで、縁から内へ帯ごとに形に沿って運ぶ。
+        - 1 本目の帯は、縁から rr+1 の近さの線（半径 rr の筆の丸が形の縁に届く所）。これが縁をなぞる筆
+        - 筆の幅より細い所（その近さに届かない所）は、形の真ん中の尾根（近さが周りより小さくない画素）を、収まる太さの筆でなぞる
+        - 2 本目からは、筆の幅（2rr）ずつ内の近さの線
+        帯の上の画素を筆の半径ほどの升ごとに 1 つ選び、今の位置から近い順にたどる。real（まだ塗っていない画素）から
+        筆の幅より離れた点は通らない。返すのは [(帯の番号, [(x, y), ...]), ...]（帯の番号 0 が縁）"""
+        import numpy as np
+        from atelier.paint.stroke_marks import dilate
+        oy, ox = origin
+        depth, _ = self._fit
+        real = region if real is None else real
+        near = region & dilate(real, max(1, rr + 1))
+        rr = max(1, rr)
+        first = float(rr)   # 縁の帯は、半径 rr の丸が縁の画素に届く近さ
+        d = np.where(near, depth, 0)
+        p = np.pad(d, 1)
+        h, w = d.shape
+        peak = np.ones_like(near)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy or dx:
+                    peak &= d >= p[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+        ring = np.full(d.shape, -1, np.int32)
+        lane = 1.6 * rr   # 帯の間（筆の幅より狭くして、帯と帯の間を空けない）
+        k = np.round((d - first) / lane)
+        on = (d >= first - .5) & (np.abs(d - first - k * lane) < .5)
+        ring[on] = k[on].astype(np.int32) + 1
+        thin = near & (d > 0) & (d < first - .5) & peak
+        ring[thin] = 1
+        # 一番内の帯より内に残る真ん中（尾根）も、その深さの帯で通る（通らないと、形の真ん中が塗り残った）
+        core = near & peak & (d >= first) & (ring < 0)
+        ring[core] = np.ceil((d[core] - first) / lane).astype(np.int32) + 1
+        # 輪 0 は形の縁の画素そのもの。収まる太さ（縁では画素 1 つ）の筆で縁を一続きになぞる。帯の丸だけで縁まで
+        # 届かせると、縁の点を結ぶ弦が内へ反る所で縁の画素が細かく残り、細い筆で絵じゅうを巡り直した
+        ring[near & (d > 0) & (d < 1.5)] = 0
+        ys, xs = np.nonzero(ring >= 0)
+        if not len(ys):
+            ys, xs = np.nonzero(near & (d > 0))
+            if not len(ys):
+                return []
+            ring[ys, xs] = 0
+        pitch = max(1, int(round(rr * 0.9)))
+        rk = ring[ys, xs]
+        step = np.where(rk == 0, 1, pitch)   # 縁は画素ごと、帯は筆の半径ほどの升ごとに 1 点
+        by, bx = ys // step, xs // step
+        far = (ys - (by * step + step / 2.0)) ** 2 + (xs - (bx * step + step / 2.0)) ** 2
+        cell = (rk.astype(np.int64) * (h + 2) + by) * (w + 2) + bx
+        pick = np.lexsort((far, cell))
+        _, first_i = np.unique(cell[pick], return_index=True)
+        chosen = pick[first_i]
+        px, py, pr = xs[chosen] + ox, ys[chosen] + oy, rk[chosen]
+        out = []
+        for k in sorted(set(pr.tolist())):
+            sel = pr == k
+            out.append((k, _walk_nearest(px[sel], py[sel], at)))
+            at = out[-1][1][-1]
+        return out
+
+    def _paint_shape(self, region, allow, origin, rr, color, gap, real=None):
+        stride = max(1.0, rr * .4)
+        at = self._tip
+        for ring, points in self._shape_path(region, origin, rr, at, real):
+            stage = "gap" if gap else ("edge" if ring == 0 else "fill")
+            if ring == 0 and len(points) > 2 and math.dist(points[-1], points[0]) <= 4 * max(1, rr):
+                # 縁は一周して始めの所まで戻る（戻らないと、始めと終わりの間の縁だけがなぞられずに残った）
+                points = points + [points[0]]
+            runs = [[points[0]]]
+            for p in points[1:]:
+                if math.dist(runs[-1][-1], p) > (2.5 if ring == 0 else 2 * rr + 1):
+                    runs.append([])
+                runs[-1].append(p)
+            for run in runs:
+                if ring and rr >= 2 and sum(math.dist(a, b) for a, b in zip(run, run[1:])) < 2 * rr:
+                    # 筆の幅より短い筆（離れた 1〜2 点だけの所）は、真ん中の点で形に沿った 1 本にする
+                    run = _stroke_across(run[len(run) // 2], region, origin, rr)
+                last = run[0]
+                for p in run:
+                    # 塗りは押し付けて同じ太さで運ぶ（入り抜きで細くすると、縁に細かい塗り残しが点のように残った）。
+                    # 太さは _fit_radius が形の幅に合わせる
+                    size = rr
+                    hops = max(1, math.ceil(math.dist(last, p) / stride))
+                    for q in range(1, hops + 1):
+                        tip = tuple(round(a + (b - a) * q / hops) for a, b in zip(last, p))
+                        yield from self._stroke(last, tip, size, allow, origin, color, stage, show=stride)
+                        last = tip
+                yield from self.flush()
+
+    def _shapes(self, mask, join):
+        """mask の近いかけらを、筆の 4 分の 1 ほどの間で 1 つの形にまとめる（散った細かい点を 1 つずつ別に塗らない）"""
+        import numpy as np
+        from atelier.paint.stroke_marks import dilate, label
+        lab, n = label(dilate(mask, join) if join else mask)
+        out = []
+        for k in range(1, n + 1):
+            ys, xs = np.nonzero(lab == k)
+            out.append((lab == k, (float(xs.mean()), float(ys.mean()))))
+        return out
+
+    def _paint(self):
+        import numpy as np
+        # 初めのコマだけは少し待つ（小さな絵はこの間に終わり、初めのコマから塗り始める）。そのあとは 1 コマごとに短く待つ
+        wait = 1.0
+        while not self._ready.wait(wait):
+            wait = .03
+            yield None
+        if "error" in self._grouped:
+            raise self._grouped["error"]
+        key, seeds, order = self._grouped["value"]
+        r = self.radius
+        for g in order:
+            ys, xs = np.nonzero(key == g)
+            y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+            mine = key[y0:y1, x0:x1] == g
+            # 形の中の各画素から形の外までの距離。筆の丸はその手前まで（筆の丸が形の中に収まる太さ。細い所は細い筆、
+            # 広い所でも self.radius まで）。前は形の幅によらず極太の筆の跡を見せ、形からはみ出して塗っているように見えた
+            self._fit = (_inner_depth(mine, max(mine.shape)), (y0, x0))
+            color = tuple(int(v) for v in seeds[g])
+            todo = mine & self._left[y0:y1, x0:x1]
+            shapes = self._shapes(todo, r)
+            while shapes:
+                here = self._tip
+                j = 0 if here is None else min(range(len(shapes)), key=lambda i: math.dist(
+                    here, (shapes[i][1][0] + x0, shapes[i][1][1] + y0)))
+                region, _ = shapes.pop(j)
+                rr, gap = r, False
+                while True:
+                    todo = region & mine & self._left[y0:y1, x0:x1]
+                    if not todo.any():
+                        break
+                    # 筆の幅で届かなかった隙間は、その形を離れる前に細い筆で埋める（色の全部の形を塗ってから隙間を巡り直すと、
+                    # 絵じゅうを跳び回った）
+                    parts = self._shapes(todo, rr) if gap else [(region, (0.0, 0.0))]
+                    while parts:
+                        here = self._tip
+                        j = 0 if here is None else min(range(len(parts)), key=lambda i: math.dist(
+                            here, (parts[i][1][0] + x0, parts[i][1][1] + y0)))
+                        part, _ = parts.pop(j)
+                        yield from self._paint_shape(part, mine, (y0, x0), rr, color, gap, todo)
+                    rr, gap = (max(0, rr // 3) if rr > 1 else 0), True
+        yield from self.flush()
+        if self._tip is not None:
+            self._tip = self._glide = None
             yield None
 
-    def _paint_dab(self, start, end, radius, *, leave_crumbs=False):
-        # A skipped dab changes neither the canvas nor the onscreen tip.
-        # Travel is measured from the tip the viewer actually saw, not
-        # from the end of an invisible, already-painted branch.
-        tip = self._last_color_tip
-        fresh = tip is None or math.dist(tip, end) > 2 * self.radius
-        if fresh and leave_crumbs and self._crumb(end, radius):
-            # 塗った所を通り抜けた先の、筆の幅より小さな塗り残しに太い筆を 1 回だけ置くと、点を打つように見えた。
-            # 小さな残りは、あとの細い筆が形に沿って続けて塗る
-            return
-        if tip is not None and math.dist(tip, end) > 2 * self.radius:
-            yield from self._lift()
-        if self._dab(start, end, radius):
-            self._last_color_tip = end
-            yield *end, radius
 
-    def _crumb(self, at, radius):
-        """True when only a sliver smaller than a fifth of the brush is left under it."""
-        x,y=at
-        box=(max(0,x-radius),max(0,y-radius),min(self.after.width,x+radius+1),min(self.after.height,y+radius+1))
-        if box[2] <= box[0] or box[3] <= box[1]:
-            return True
-        left=sum(1 for v in self.remaining.crop(box).getdata() if v)
-        return left < math.pi*radius*radius/5
+def _inner_depth(mask, most):
+    """mask の各画素から mask の外の一番近い画素までの距離（外は 0）。半径が距離より小さい丸は、形の外の画素の真ん中を含まない。
+    scipy があればユークリッドの距離。無ければ正方形で細らせた回数（ユークリッドより小さいか同じ。most で打ち切る）。
+    正方形の近さで帯を作ると、斜めの所で帯と帯の間が空き、細い筆の描き直しが何百回も続いた"""
+    import numpy as np
+    try:
+        from scipy.ndimage import distance_transform_edt
+    except ImportError:
+        from atelier.paint.stroke_marks import erode
+        depth = np.zeros(mask.shape, np.float64)
+        inner = np.pad(mask, 1)
+        for _ in range(int(most)):
+            if not inner.any():
+                break
+            depth += inner[1:-1, 1:-1]
+            inner = erode(inner, 1)
+        return depth
+    return distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1]
 
-    @staticmethod
-    def pressure_radius(radius, phase):
-        # Ease in and out, and keep a full-width cover pass in the middle.
-        return max(2, round(radius * (.73 + .27 * math.sin(math.pi * phase))))
 
-    def _local_repair(self):
-        import numpy as np
-        from scipy import ndimage as ndi
-        from skimage.measure import find_contours
+def _stroke_across(point, region, origin, rr):
+    """離れた 1 点の筆を、その所の形の長い向きに沿った、筆の幅の 2 倍ほどの 1 本にする（形の中の、ほかの筆から
+    離れた小さな袋（脚の間など）に筆を 1 回だけ置くと、点を打つように見えた。置く画素は形の中だけなので、はみ出さない）"""
+    import numpy as np
+    oy, ox = origin
+    x, y = point[0] - ox, point[1] - oy
+    win = region[max(0, y - 2 * rr):y + 2 * rr + 1, max(0, x - 2 * rr):x + 2 * rr + 1]
+    yy, xx = np.nonzero(win)
+    if len(xx) < 3:
+        return [point]
+    pts = np.stack([xx, yy], 1).astype(float)
+    d = pts - pts.mean(0)
+    axis = np.linalg.eigh(d.T @ d)[1][:, 1]
+    reach = 2.0 * rr
+    a = (round(point[0] - axis[0] * reach), round(point[1] - axis[1] * reach))
+    b = (round(point[0] + axis[0] * reach), round(point[1] + axis[1] * reach))
+    return [a, tuple(point), b]
 
-        support=np.asarray(self.remaining)>0
-        ids,_=ndi.label(support,np.ones((3,3),bool))
-        for k,box in enumerate(ndi.find_objects(ids),1):
-            if box is None:
-                continue
-            yy,xx=box
-            measured=ids[box]==k
-            r=max(2,min(self.radius//2,round(min(measured.shape)/4)))
-            for edge in find_contours(np.pad(measured,1),.5):
-                prev=None
-                for y,x in edge[::max(2,r//2)]:
-                    point=(round(x+xx.start-1),round(y+yy.start-1))
-                    yield from self._paint_dab(prev or point, point, r)
-                    prev=point
-        # Cover only remaining holes inside the already corrected patches.
-        yield from self._paint_regions()
 
-    def _paint_regions(self, *, radius=None, brisk=False):
-        import numpy as np
-        from scipy import ndimage as ndi
-
-        w,h=self.after.size
-        r=radius or self.radius
-        pitch=max(1,round(r*.87))
-        xs=sorted({*range(0,w,pitch),w-1})
-        ys=sorted({*range(0,h,pitch),h-1})
-        guide=np.asarray(self.after.filter(ImageFilter.BoxBlur(max(1,r//3))))
-        colors=guide[np.ix_(ys,xs)]//42
-        ids=(colors[...,0].astype(int)*49+colors[...,1].astype(int)*7+colors[...,2])
-        regions=[]
-        for color in np.unique(ids):
-            lab,n=ndi.label(ids==color,np.ones((3,3),bool))
-            for k in range(1,n+1):
-                points={tuple(x) for x in np.argwhere(lab==k)}
-                if not points:
-                    continue
-                mean=np.mean(tuple(points),axis=0)
-                center=min(points,key=lambda p: ((p[0]-mean[0])**2+(p[1]-mean[1])**2,p))
-                y,x=center
-                sat=int(guide[ys[y],xs[x]].max())-int(guide[ys[y],xs[x]].min())
-                regions.append((sat,len(points),center,points,int(color)))
-        # Paint the material patches first; leave the neutral field until
-        # there is a visible drawing to work around.
-        # 色は 1 つずつ塗る。1 色の所を、今の筆の位置から近い順に塗り終えてから次の色へ移る。前は色の所を色の濃さと大きさの順に
-        # 並べ、色を替えながら絵の端から端へ跳び回った
-        # 色の境目をならした guide には、境目に沿って細く中間の色が出る。この小さな所を 1 色として扱うと、絵じゅうの境目を
-        # 1 色ずつ巡って跳び回る。小さな所は色を塗り終えたあとに、近い順にまとめて塗る（多くは隣の色の筆で塗り終えている）
-        small=max(3,round(len(xs)*len(ys)*.002))
-        regions=[(sat,n,center,points,color if n >= small else -1) for sat,n,center,points,color in regions]
-        weight={}
-        for sat,n,_c,_p,color in regions:
-            w_,m_=weight.get(color,(0.,0))
-            weight[color]=(w_+sat*n**.45,m_+n)
-        def ordered():
-            # 次の所は、塗り終えた今の筆の位置（cursor）から一番近い所。ジェネレーターなので、1 つ塗り終えてから選ぶ
-            for color in sorted(weight,key=lambda c:(c == -1,-weight[c][0],-weight[c][1],c)):
-                group=[g for g in regions if g[4] == color]
-                while group:
-                    if cursor is None:
-                        j=min(range(len(group)),key=lambda k:(-group[k][1],group[k][2]))
-                    else:
-                        j=min(range(len(group)),key=lambda k:(xs[group[k][2][1]]-cursor[0])**2+(ys[group[k][2][0]]-cursor[1])**2)
-                    yield group.pop(j)
-        cursor = None
-        for _sat,_n,center,points,_color in ordered():
-            # 色の所は、人が塗るように縁から内へ、輪郭に沿って一周ずつ塗る。前は格子を決まった向きの順で深さ優先にたどり、
-            # 帯を行き来するプリンターの動きに見えた
-            # 外の輪から内の輪へ、輪の中は隣の升へたどる 1 本の道にする（角度の順や決まった向きの順にしない）
-            ring=[]
-            at=None if cursor is None else (cursor[1],cursor[0])
-            for cells in _rings(points):
-                ring.extend(_walk_near(cells, at))
-                at=ring[-1]
-            ring=[(xs[x],ys[y]) for y,x in ring]
-            if len(ring) == 1:
-                # 1 升だけの所に筆を 1 回置くと点を打つように見えた。来た向きに沿った升の幅ほどの短い 1 本にする
-                p0=ring[0]
-                way=(p0[0]-cursor[0],p0[1]-cursor[1]) if cursor is not None and cursor != p0 else (1,0)
-                k=pitch*.6/max(1e-6,math.hypot(*way))
-                ring=[(round(p0[0]-way[0]*k),round(p0[1]-way[1]*k)),p0,(round(p0[0]+way[0]*k),round(p0[1]+way[1]*k))]
-            stride=max(3,r*(.65 if brisk else .50))
-            # 筆を上げずに続けて運ぶ所を 1 本の筆とし、1 本ごとに入りと抜きを細く、途中は太くする
-            # （領域全体で 1 回だけ筆圧を変えると、始めの何コマも同じ太さが続いた）
-            runs=[[ring[0]]]
-            for point in ring[1:]:
-                if math.dist(runs[-1][-1],point) > r*2:
-                    runs.append([])
-                runs[-1].append(point)
-            for run in runs:
-                if cursor is not None and math.dist(cursor,run[0]) > r*2:
-                    yield from self._lift()
-                last=run[0]
-                # 短い筆は細かく運ぶ。粗く運ぶと、塗り残しに掛かるのが 1 回だけになり、点を打つように見えた
-                step=stride if len(run) > 3 else max(2,r*.2)
-                for n,point in enumerate(run):
-                    ease=min(.5,min(n+1,len(run)-n)/6)
-                    hops=max(1,math.ceil(math.dist(last,point)/step))
-                    for q in range(1,hops+1):
-                        tip=tuple(round(p_+(q_-p_)*q/hops) for p_,q_ in zip(last,point))
-                        yield from self._paint_dab(last,tip,self.pressure_radius(r,ease),leave_crumbs=True)
-                        last=tip
-                    cursor=point
-        # Small seams left by a light touch use a smaller pen before the
-        # final frame. The broad brush never jumps across them.
-        if self.remaining.getbbox():
-            self._resume = cursor
-            yield from self._lift()
-            yield from self._remaining_lines(max(2, r//3))
+def _walk_nearest(xs, ys, start):
+    """点の表を、start（無ければ最初の点）から、まだ通っていない一番近い点へ順にたどる並びにする"""
+    import numpy as np
+    pts = np.stack([np.asarray(xs, np.float64), np.asarray(ys, np.float64)], 1)
+    left = np.ones(len(pts), bool)
+    out = []
+    at = None if start is None else np.asarray(start[:2], np.float64)
+    for _ in range(len(pts)):
+        idx = np.flatnonzero(left)
+        j = idx[0] if at is None else idx[int(np.argmin(((pts[idx] - at) ** 2).sum(1)))]
+        left[j] = False
+        at = pts[j]
+        out.append((int(at[0]), int(at[1])))
+    return out
 
 
 class InkTraceReplay(_PathReplay):
