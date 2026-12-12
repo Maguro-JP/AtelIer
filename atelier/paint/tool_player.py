@@ -280,6 +280,8 @@ class ToolPlayer:
             return
         self.op = self.ops.popleft()
         self.last_op = self.op
+        from atelier.ai import progress_watch
+        progress_watch.beat()   # 道具の 1 筆は進み（言葉の模型やメモリを待つ見張りも数え直す）
         self.from_pos = self.pos
         x0, y0 = self.op.points[0]
         dist = float(np.hypot(x0 - self.pos[0], y0 - self.pos[1]))

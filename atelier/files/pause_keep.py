@@ -45,7 +45,9 @@ def key(*parts) -> str:
 
 
 def is_pause(e: BaseException) -> bool:
-    """止めて捨てる代わりに一時停止にする打ち切りか。メモリの見張り・メモリ不足・時間切れ・取得の切れ"""
+    """止めて捨てる代わりに一時停止にする打ち切りか。メモリの見張り・メモリ不足・進みの止まり・取得の切れ。
+    TimeoutError は、進みが止まってから測った見張り（progress_watch）と、届く物が途切れた取得だけが出す。
+    描き進んでいる回を、全体の秒で一時停止にはしない"""
     if isinstance(e, Paused):
         return True
     if type(e).__name__ in ("Stopped",):
@@ -119,7 +121,11 @@ def clear(k: str | None):
 
 def wait_memory(need_gb: float, wait_s: float = 120.0, step_s: float = 5.0, free: Callable[[], float] | None = None,
                 sleep: Callable[[float], None] = time.sleep, stopped: Callable[[], bool] = lambda: False) -> bool:
-    """模型を降ろしたあと、空きが need_gb になるまで待つ。空けば True。待ちきれなければ False（呼び手が一時停止にする）"""
+    """模型を降ろしたあと、空きが need_gb になるまで待つ。空けば True。
+    wait_s は待つ全体の秒ではなく、空きが増えない（ほかの進みも無い）まま待つ秒。空きが前の一番多い所より
+    増えた回と、回のほかの進み（progress_watch.beat）が届いた回は、そこから数え直す。
+    前は空きが増え続けていても 120 秒で一時停止にしていた。増えなくなってから wait_s 待っても空かなければ False（呼び手が一時停止にする）"""
+    from atelier.ai import progress_watch
     if free is None:
         def free():
             try:
@@ -127,11 +133,21 @@ def wait_memory(need_gb: float, wait_s: float = 120.0, step_s: float = 5.0, free
                 return psutil.virtual_memory().available / 1e9
             except Exception:   # noqa: BLE001  測れなければ待たない
                 return float("inf")
-    waited = 0.0
+    waited = [0.0]
+    best = [free()]
+    if best[0] >= need_gb:
+        return True
+
+    def grew():
+        return round(best[0], 2)   # 0.01GB より細かい揺れは進みに数えない
+
+    watch = progress_watch.StallClock(wait_s, grew, clock=lambda: waited[0])
     while True:
-        if free() >= need_gb:
-            return True
-        if stopped() or waited >= wait_s:
+        if stopped() or watch.stalled():
             return False
         sleep(step_s)
-        waited += step_s
+        waited[0] += step_s
+        now = free()
+        if now >= need_gb:
+            return True
+        best[0] = max(best[0], now)

@@ -16,7 +16,9 @@
 |---|---|---|
 | Pro モードの囲みの直し（phases.py） | MENDS = 3 回で次の工程へ進む | 進まなかった直しが NO_PROGRESS 回続いたら止める |
 | AI モードの直し（engine.py の draw） | REDRAW_TRIES = 1 | Stall |
-| 言葉の模型の生成（engine.py の Words.chat・Words.stream） | 生成全体で 180〜900 秒（gen_timeout） | 模型の中の進み（Llama.n_tokens）も届く断片も無い間が GEN_STALL_SECONDS（180 秒）続いたら止める |
+| 言葉の模型の生成（engine.py の Words.chat・Words.stream） | 生成全体で 180〜900 秒（gen_timeout）。そのあとは言葉の模型のトークンだけを見ていた | 模型の中の進み（Llama.n_tokens）も、届く断片も、回のほかの進み（progress_watch.beat）も無い間が GEN_STALL_SECONDS（180 秒）続いたら止める |
+| メモリの空きを待つ（pause_keep.wait_memory、engine.py の MEMORY_WAIT_S） | 待ち始めから 120 秒で一時停止 | 空きが増えた回と回のほかの進みで数え直し、増えなくなってから 120 秒で一時停止 |
+| 工程の遅さ（director.py の Plan.slow） | 工程に入った時から 600 秒 | 工程に入った時と最後に進んだ時の新しい方から 600 秒 |
 | 2 段の描き直し（engine.py） | REDRAW_TRIES = 1 | Stall |
 | 手の直し（engine.py の _fix_hands、two_stage.fix_hands） | FIX_ROUNDS = 6 | Stall |
 | 構図の描き直し（two_stage.py） | COMPOSE_TRIES = 6 | Stall |
@@ -25,11 +27,17 @@
 | チャットの枚数（chat_plan.py） | MAX_REPEAT = 20 | 頼んだ数のまま |
 | 構図の意図（composition.py） | 先の 2 つまで | 全部。見る向きが逆の組だけ、先に書かれた方に合わせる |
 
+## 止まってから測る見張り（atelier/ai/progress_watch.py）
+
+描く回を終わらせてよいのは、進みが止まったときだけです。測るのは最後に進んだ時からで、動いたら 0 秒へ戻します。
+進みの合図は `progress_watch.beat()` の 1 か所に集めます。拡散の 1 歩（engine.py の callback_on_step_end）、
+工程の知らせと途中の絵（jobs.py の Job）、道具の 1 筆（tool_player.py）、言葉の模型の 1 トークン（engine._run_watching）が合図を出します。
+見張り（`StallClock`）はみなこの合図を見るので、どれかが動いていれば、ほかの見張りも止まったと数えません。
+
 ## 安全の上限（残す。今は数で決めていて、実際の状態で決める形に替えられる案）
 
 | 場所 | 今 | 替える案 |
 |---|---|---|
-| engine.py の MEMORY_WAIT_S | 120 秒で一時停止 | 空きのメモリが増えている間は待ち、増えなくなったら一時停止 |
 | canvas.py の UNDO_BYTES | 1.5GB | 空きのメモリの割合（memory_budget.budget()） |
 | work_keep.py の KEEP_UNDO | 絵 4 枚 | ディスクとメモリの空き |
 | timelapse.py の MAX_SIDE・MAX_FRAMES | 640・1200 | 出来るファイルの大きさとメモリの空き。コマを捨てずに 1 コマを短くする |
