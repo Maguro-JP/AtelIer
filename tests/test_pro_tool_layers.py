@@ -314,6 +314,40 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
 
+    def test_final_after_shades_goes_to_its_own_finish_layer(self):
+        """影・ハイライトのあとの描き終わりの絵は、一番上の「仕上げ」のレイヤーに筆で描く（工程ごとに別のレイヤー。
+        _put_pro_final の final_kind と同じ）。前は一番上の色の工程（ハイライト）のレイヤーに描き足していた。
+        ほかの工程のレイヤーの画素と、利用者の選んだレイヤーは変えない。画素は筆の経路だけが置く"""
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        w = self.w
+        shadow = painted()
+        ImageDraw.Draw(shadow).rectangle([35, 100, 60, 180], fill=(40, 45, 120))
+        light = shadow.copy()
+        ImageDraw.Draw(light).ellipse([80, 40, 92, 52], fill=(255, 250, 240))
+        self._run(SEQ)
+        self.send("影", shadow, len(SEQ) + 1, {"layer": "影", "tool": "brush"})
+        self.send("ハイライト", light, len(SEQ) + 2, {"layer": "ハイライト", "tool": "brush"})
+        # 利用者が影のレイヤーを選んでいる（前の絵のレイヤーは描き終わりの置き換えで外れるので、工程のレイヤーを選ぶ）
+        w.canvas.select(next(i for i, l in enumerate(w.canvas.layers) if l.name == "影"))
+        chosen = w.canvas.layers[w.canvas.current]
+        before = {l.name: np.asarray(qimage_to_pil_rgba(l.image)).copy() for l in w.canvas.layers if l.name in pro.KINDS}
+        final = light.copy()
+        ImageDraw.Draw(final).rectangle([45, 130, 85, 160], fill=(230, 60, 60))
+        with mock.patch.object(type(w), "_set_layer_image", side_effect=AssertionError("筆を通さずに画素を置いた")):
+            got = self.strokes(lambda: self._place_final(final))
+        self.assertTrue(got)
+        self.assertEqual(set(got), {"筆"})
+        names = [l.name for l in w.canvas.layers]
+        self.assertIn("仕上げ", names)
+        self.assertEqual(names[-1], "仕上げ")   # 仕上げは最後の工程で、一番上
+        self.assertEqual(sorted(before), sorted(n for n in names if n in pro.KINDS and n != "仕上げ"))
+        for l in w.canvas.layers:
+            if l.name in before:
+                self.assertTrue(np.array_equal(np.asarray(qimage_to_pil_rgba(l.image)), before[l.name]), l.name)
+        alpha = np.asarray(qimage_to_pil_rgba(self.layer("仕上げ").image))[..., 3]
+        self.assertGreater(int((alpha > 0).sum()), 0)
+        self.assertIs(w.canvas.layers[w.canvas.current], chosen)
+
     def test_undo_returns_to_the_picture_before_the_run(self):
         """元に戻すは工程 1 つぶんが 1 手。描き終わりまで全部戻すと描く前の絵に戻り、やり直すで描いた絵に戻る"""
         w = self.w

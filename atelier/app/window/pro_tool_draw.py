@@ -232,8 +232,10 @@ class ProToolDrawMixin:
         queue = self._tool_queue()
         colors = [k for k in pro.KINDS[len(pro.LINE_KINDS):] if k in live or any(k == q for q, _p in queue.items)]
         if colors or not pro.is_line_picture(final):
-            # 色の工程のあと: 一番上の色の工程のレイヤーで、見えている絵を描き終わりの絵に近づける
-            kind = colors[-1] if colors else "塗り"
+            # 色の工程のあと: 描き終わりの絵との違いは pro.final_kind と同じレイヤーに筆で描く。影・明暗・ハイライトのあとは
+            # 最後の工程の「仕上げ」のレイヤー（工程ごとに別のレイヤー）。前は一番上の色の工程（ハイライトなど）に描き足していた。
+            # 順番待ちの工程もまだレイヤーが無いので、名前だけで数える
+            kind = pro.final_kind(colors)
             queue.add(kind, lambda: self._tool_prepare(final, kind, pro.TOOL_OF[kind]))
         else:
             def top():
