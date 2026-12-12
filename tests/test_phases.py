@@ -387,7 +387,8 @@ class PhasesTest(unittest.TestCase):
         self.assertTrue(all(r["readable"] and not (r["after"] if r["fixed"] else r["found"]) for r in got["phases"]))
         self.assertEqual(painter.steps, 20)
         self.assertTrue(any(s.startswith("工程 1/") for s in said))
-        self.assertTrue(all("累計" not in s for s in said))   # 累計の表記は出さない（利用者の指示）
+        # 累計は進み具合の欄の 1 行にだけ出す。欄へ数だけを渡す知らせ（COUNT_NOTE）のほかの文には書かない
+        self.assertTrue(all("累計" not in s for s in said if not s.startswith(phases.COUNT_NOTE)))
 
     def test_thumbnail_direct_and_reused(self):
         got, painter, *_ = self.run_phases(always_bad=False)

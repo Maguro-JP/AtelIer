@@ -184,7 +184,7 @@ class StepNumberTest(RP.Base):
         over = [(m, t) for m, t, i, n in shown if i > n]
         self.assertEqual(over, [], f"今の工程の番号が要る工程の数を超えた（{len(over)} 回）: {over[:3]}")
         # 飛ばされた工程（数から外れる）が実際にあった回か。無ければこの試験の場面になっていない
-        self.assertTrue(any("要る工程" in m for m, _t, _i, _n in shown), "要る工程が変わる場面になっていない")
+        self.assertGreater(len({n for _m, _t, _i, n in shown}), 1, "要る工程が変わる場面になっていない")
 
 
 if __name__ == "__main__":
