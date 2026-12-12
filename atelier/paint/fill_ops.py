@@ -100,7 +100,7 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
             if len(pc.cells) == 1:
                 sts, cap = dot(pc), max(1.0, min(2 * hi, thick + cell))
             elif thick <= 2 * lo + cell:
-                sts, cap = trace(pc, w, thick / 2.0), 2 * hi
+                sts, cap = trace(pc, w, thick / 2.0, flip=True), 2 * hi
             else:
                 r = float(min(lane_r, max(min(lo, lane_r), thick / 2.0)))
                 # 帯の幅は 1.7r。点の縁の薄い所が帯の境に来ると白い筋が残ったので、点のほぼ塗りつぶせる半径が帯の半分を
@@ -108,7 +108,7 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 # 往復の帯（sweep）はプリンターの印字の動きに見えたので使わない。人と同じく、形の縁から内へ、形に沿って
                 # 一周ずつ塗る（line_ops.bands。縁からの距離で帯に分け、帯ごとに形に沿って運ぶ）
                 from atelier.paint.line_ops import bands
-                sts, cap = bands([pc], (h, w), 1.7 * r, cur, edge=1.0), 2 * r * 1.4
+                sts, cap = bands([pc], (h, w), 1.7 * r, cur, edge=1.0, flip=True), 2 * r * 1.4
             for st in sts:
                 op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
                 if kind != "erase" and len(st.path) > 1:

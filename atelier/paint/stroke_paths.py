@@ -166,10 +166,11 @@ def upper_end(a, b):
 LEFT_LAYERS = 2   # 道の持ち物のすぐ外に残ったかけらを、何升まで持ち物に足すか（斜めの線の段の角が 1〜2 升残る）
 
 
-def trace(piece: Piece, width: int, half_px: float):
+def trace(piece: Piece, width: int, half_px: float, flip: bool = False):
     """線（か細い面）の塊を、1 本ずつのストロークに分ける。残りの升の中でいちばん長い道を 1 本取り、その太さの分の
     まわりの升をその道の持ち物にして外し、残りで同じことを繰り返す（幹 → 枝の順）。half_px は線の太さの半分（画素）で、
-    道から何升までを持ち物にするかを決める（枝や隣の線を幹の持ち物にして、遠くの画素が幹の筆で出ないように）。返すのは [Stroke]"""
+    道から何升までを持ち物にするかを決める（枝や隣の線を幹の持ち物にして、遠くの画素が幹の筆で出ないように）。
+    flip を渡すと、向きを問わない塗りの道は、近い端から運ぶ（chain_near）。返すのは [Stroke]"""
     remaining = set(piece.cells)
     out_paths = []      # [(道の升の表, {升: 道の何番目})]
     while remaining:
@@ -257,7 +258,47 @@ def trace(piece: Piece, width: int, half_px: float):
         # 画素ごとに、道の上のいちばん近い位置を取る（点の番号のままだと升ごとにまとめて出て線の先が角張った点々に見え、
         # かけらを持たせた点が道の向きにずれると穂先の丸が大きくなった）
         st.pos = project(pts, st.arc, px[sel] + 0.0, py[sel] + 0.0)
-    return [s for s in strokes if len(s.pix)]
+    return chain_near([s for s in strokes if len(s.pix)], flip)
+
+
+def reverse(st: Stroke) -> Stroke:
+    """同じ道を逆の向きに運ぶストローク（画素の道のりの位置も裏返す）"""
+    out = Stroke(st.kind, st.key, st.path[::-1].copy(), st.pix, st.length - np.asarray(st.pos, np.float64))
+    for k, v in vars(st).items():
+        if k not in vars(out):   # 呼び手が足した印（帯の番号 ring など）
+            setattr(out, k, v)
+    return out
+
+
+def _back(a: Stroke, b: Stroke) -> bool:
+    """b が a のすぐ横を逆の向きに戻る（帯を行って戻る往復の）ストロークか"""
+    va, vb = a.end - a.start, b.end - b.start
+    la, lb = float(np.hypot(*va)), float(np.hypot(*vb))
+    return la > 1e-6 and lb > 1e-6 and float(np.dot(va, vb)) / (la * lb) < -0.7
+
+
+def chain_near(strokes: list, flip: bool = False) -> list:
+    """幹（初めの 1 本）のあと、枝を、今の筆の位置（前の 1 本の終わり）から始まりが一番近い順に並べる。
+    枝は残りの升の左上から順に取り出すので、取り出した順のまま引くと、左右に分かれた枝を行ごとに左・右・左と
+    往復して引き、プリンターの印字のように見えた。flip（向きを問わない塗りの道）では、終わりの方が近い道を逆向きに運ぶ
+    （輪を描き終えた所から、次の道の遠い端へ跳ばない）。ただし逆にすると前の 1 本の横を逆の向きに戻る道は、向きを変えない
+    （帯を行って戻る往復になる）"""
+    if not strokes:
+        return strokes
+    out = [strokes[0]]
+    left = list(strokes[1:])
+    while left:
+        at = out[-1].end
+
+        def gap(k):
+            d = float(np.hypot(*(left[k].start - at)))
+            return min(d, float(np.hypot(*(left[k].end - at)))) if flip else d
+        j = min(range(len(left)), key=gap)
+        st = left.pop(j)
+        if flip and np.hypot(*(st.end - at)) < np.hypot(*(st.start - at)) and not _back(out[-1], reverse(st)):
+            st = reverse(st)
+        out.append(st)
+    return out
 
 
 CHUNK = 1 << 20   # 画素と区間の組を一度に何個まで測るか（メモリを抑える）
