@@ -12,6 +12,7 @@
 - はみ出さない: 手本の線（とその 1 画素のまわり）の外には穂先を掛けない（tool_fit.fit_ops）
 - 色: 指定（color）があれば全部その 1 色（1 本の色鉛筆・1 本のペン）。無ければ系統ごとの手本のインクの色で、
   系統が替わるときが持ち替え。系統は多い順に描き終えてから次へ移る
+- 順: ラフ画の鉛筆は大きな形（画素の多いつながり）から描く。ほかの道具は今の位置から近い順
 使うのは numpy と Pillow だけ（配る版に scipy は入っていない）。
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ from atelier.paint.tool_fit import distance_to, fit_ops, solid_share
 from atelier.paint.tool_ops import ink_mask, order_near, rgb_on_white, stroke_to_op
 
 
+BIG_FIRST = ("pencil",)   # 大きな形から描く道具（ラフ画の鉛筆）
 BAND_FROM = 1.6   # 線の太さが道具の太さのこれだけ倍より太い所は、線に沿った帯に分けて引く（私の推測）
 
 
@@ -98,10 +100,19 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
     lane = hi * (solid_share(brush) if brush is not None else 1.0)
     for c in order:
         thick = []
-        for pc in order_near(by_color[c], cur):
+        found = by_color[c]
+        # ラフ画（鉛筆）は人と同じく大きな形から描き、細かい所はあとにする。ほかの線の道具は近い順（行き来を減らす）
+        seq = sorted(found, key=lambda p: -p.area) if tool in BIG_FIRST else order_near(found, cur)
+        for pc in seq:
             if len(pc.cells) == 1:
                 sts = dot(pc)
             elif pc.thickness_px() > max(BAND_FROM * hi, 2.0 * cell):
+                if tool in BIG_FIRST:   # 大きな形から描く道具は、太い形もその順のまま帯に分けて引く（あとに回すと小さな印が先になる）
+                    for st in bands([pc], (h, w), lane, cur):
+                        op = stroke_to_op(st, tool, c, "line", w, size_cap=size_cap, px_mm=px_mm)
+                        ops.append(op)
+                        cur = op.points[-1]
+                    continue
                 thick.append(pc)   # 道具より太い所は、あとで線に沿った帯に分けて 1 本ずつ引く
                 continue
             else:
