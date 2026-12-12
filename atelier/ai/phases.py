@@ -2022,7 +2022,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return major + minor, len(major)
 
     def ink_scene(tool, *, cleanup=False):
-        from atelier.ai import figure_ink, ink_shadow, scene_strokes
+        from atelier.ai import figure_ink, scene_strokes
 
         # なぞる元は、線画なら元絵だけ、清書なら線画のレイヤーだけ（ラフ画とアタリは目安の線で、なぞらない）。
         # 線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った下描き）の画素は使わない（大きさだけをそろえる）
@@ -2064,28 +2064,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # trace_lines の線に加えてその境目も入れる。trace_lines だけを元の線にすると、同じ元絵から作った場面のラフ画と
             # 線画が重なる所（細い道の内と外の輪郭）を「ラフ画にだけある線」と読み違え、線画が描けずに止まった
             ink_guard(image, "線画の線", allowed=scene_lines(traced_from, paths, canvas.size))
+        # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の工程が、影のレイヤーにだけ描く
         numbers = {"brush": tool, "strokes": len(strokes)}
-        raw = (st.get("base") or {}).get("image")
-        marks = []
-        if (not cleanup and raw is not None and tool in ("pen", "gpen")
-                and not ink_shadow.declined(f"{original_request or ''}, {st['prompt']}")):
-            # 線画の影は、線画の工程の中で線画と一緒に描く（ink_figure と同じ）
-            stop()
-            marks = ink_shadow.plan_any(raw.resize(canvas.size) if raw.size != canvas.size else raw, image, pt.parts(raw))
-            st["scene_ink_shadow"] = marks
-        elif cleanup and accepted is not None and st.get("scene_ink_shadow"):
-            # 採った線画の道（影の線を含まない）からなぞり直す清書は、線画の影の線も残す（輪郭を太らせない所だけ）
-            marks = ink_shadow.keep_clear(st["scene_ink_shadow"], image)
-        rendered = pencil_picture(strokes + marks, canvas.size) if marks else None
-        if rendered is not None:
-            image, strokes = rendered, strokes + marks
-            numbers.update({"strokes": len(strokes), "shadow_strokes": len(marks)})
         if not cleanup:
             save_scene_plan("scene_pen_layout", image, paths, major)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def ink_figure(tool, *, cleanup=False):
-        from atelier.ai import figure_ink, ink_shadow, scene_strokes
+        from atelier.ai import figure_ink, scene_strokes
 
         raw = st["base"]["image"]
         # なぞる元は、線画なら元絵だけ、清書なら線画のレイヤーだけ。線画の紙は白い紙にし、今の絵（ラフ画とアタリから作った
@@ -2102,9 +2088,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ink_layout = st.get("figure_ink_layout")
         same_ink = (cleanup and ink_layout is not None and draft.size == ink_layout[2].size
                     and draft.tobytes() == ink_layout[2].tobytes())
-        # If the accepted image was changed by local repairs, trace those
-        # edits rather than resurrecting the old shadow strokes.
-        shadow = st.get("figure_ink_shadow") if same_ink else None
         if direct:
             from atelier.ai import direct_ink
             actors = PERSON_WORDS + ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS
@@ -2123,8 +2106,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=same_ink):
-            contour_ink = shadow["contours"] if shadow else draft
-            paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
+            paths, major = keep_weights(figure_ink.paths(draft, draft, ink_only=True, trim_short=True)[0], draft)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
@@ -2144,30 +2126,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_guard(image, "清書の線", allowed=line_layer_lines(draft))
         else:
             ink_guard(image, "線画の線", reference=raw)
-        contours = image
-        marks = []
-        if not cleanup and tool in ("pen", "gpen") and not ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
-            # 線画の影は、線画の工程の中で線画と一緒に描く（頼みが影を断ったときだけ描かない）
-            stop()
-            marks = ink_shadow.plan_any(raw, contours, pt.parts(raw))
-        elif shadow:
-            marks = ink_shadow.keep_clear(shadow["strokes"], contours)
-        if marks:
-            stop()
-            rendered = pencil_picture(strokes + marks, draft.size)
-            if rendered is not None:
-                image, strokes = rendered, strokes + marks
-            else:
-                marks = []
+        # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の工程が、影のレイヤーにだけ描く
         if not cleanup:
             st["figure_ink_layout"] = (paths, major, image)
-            if marks:
-                st["figure_ink_shadow"] = {"contours": contours, "strokes": marks}
-            else:
-                st.pop("figure_ink_shadow", None)
+            st.pop("figure_ink_shadow", None)   # 前の版で止めた回の控えに残る、線画の影の線を使わない
         numbers = {"brush": tool, "strokes": len(strokes)}
-        if marks:
-            numbers["shadow_strokes"] = len(marks)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):
