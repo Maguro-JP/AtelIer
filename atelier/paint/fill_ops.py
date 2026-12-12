@@ -108,11 +108,7 @@ def fill_ops(sample, below, tool: str = "brush", start=(0.0, 0.0), size_cap: flo
                 # 往復の帯（sweep）はプリンターの印字の動きに見えたので使わない。人と同じく、形の縁から内へ、形に沿って
                 # 一周ずつ塗る（line_ops.bands。縁からの距離で帯に分け、帯ごとに形に沿って運ぶ）
                 from atelier.paint.line_ops import bands
-<<<<<<< HEAD
                 sts, cap = bands([pc], (h, w), 1.7 * r, cur, edge=1.0), 2 * r * 1.4
-=======
-                sts, cap = bands([pc], (h, w), 1.7 * r, cur), 2 * r * 1.4
->>>>>>> origin/main
             for st in sts:
                 op = stroke_to_op(st, use, c, "erase" if kind == "erase" else "fill", w, size_cap=cap, px_mm=px_mm)
                 if kind != "erase" and len(st.path) > 1:
