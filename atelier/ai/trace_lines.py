@@ -28,6 +28,22 @@ DOUBLE = 3            # 長い線のこの画素の内を並んで走る短い�
 DOUBLE_SHARE = 0.5    # 短い線の点のこの割合より多くが長い線の近くなら 2 本目とみる
 TOLERANCE = 2         # 測るときの許し（画素）。なぞった道が元の線からこの内にあれば重なったとみる
 
+# 線を 1 本の長い線にする（2026-12-12、利用者の指摘「線画はまだ落書きでラフレベル」）。画素の並びを分かれ目ごとに切った道は、
+# 1 本の輪郭を 2〜10 本の短いストロークで描き、継ぎ目と 3〜12 画素の切れが残り、画素の段で揺れた（実寸の人物 2 枚で
+# 739 本、切れ 101 か所、曲率の乱れの 90 分位 14.7〜18.2 度）。人がペンで引くように、向きの続く線を 1 本につなぎ、
+# 並んだ 2 本目の所だけを切り、なめらかな曲線（スプライン）に合わせ直す
+LINK_GAP = 0.012      # 端と端がこの割合（短い辺）より近く、向きが続く線は 1 本につなぐ（切れを埋める。私の推測）
+LINK_TURN = 0.6       # つなぐ所の向きの揃い（cos）。これより曲がる所はつながない（別の線の分かれ目。私の推測）
+FIT_RMS = 0.6         # スプラインが画素の並びから離れてよい平均の距離（画素）。画素の段だけを消す（私の推測）
+FIT_KEEP = 1.5        # 合わせた曲線が元の線から離れてよい距離の上限（画素）。形を変えない
+TRIM_MIN = 0.028      # 2 本目の所を切った残りが、この割合（短い辺）より短ければ捨てる（私の推測）
+# 毛羽: 描いた線（周りより暗い谷）でも色の境（色相の差）でもない、明るさのなだらかな段だけの短い線。人のペン入れでは
+# 引かない線で、線の脇に短いかけらが生えて毛羽立って見えた。長い物（髪の流れ・服の大きな境）は残す
+SOFT_SIDE = 3.0       # 線の両脇を測る距離（画素）
+SOFT_VALLEY, SOFT_HUE, SOFT_STEP = 8.0, 10.0, 40.0   # 谷の深さ・色相の差・明るさの段（Lab）がどれもこれより小さい所を毛羽の点とみる（私の推測）
+SOFT_SHARE = 0.6      # 点のこの割合より多くが毛羽の点なら、毛羽の線
+SOFT_LONG = 0.06      # これより長い（割合、短い辺）毛羽の線は形の線として残す（私の推測）
+
 
 def _work(reference):
     from PIL import Image
@@ -100,6 +116,17 @@ def paths(reference):
             continue
         found.append((length >= MAJOR * u, length, points))
     found = _drop_doubles(found, (w, h))
+    lines = _link([p for _, _, p in found], LINK_GAP * min(w, h))
+    lines = _trim_doubles(lines, (w, h))
+    lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
+    soft = _soft_share(reference, lines)
+    found = []
+    for points, share in zip(lines, soft):
+        points = fit(points)
+        length = sum(math.dist(a, b) for a, b in zip(points, points[1:]))
+        if share > SOFT_SHARE and length < SOFT_LONG * min(w, h):
+            continue
+        found.append((length >= MAJOR * min(w, h), length, points))
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     return [p for _, _, p in found], sum(major for major, _, _ in found)
 
@@ -123,6 +150,203 @@ def _drop_doubles(found, size):
         for dy, dx in disk:
             near[(ys + dy).clip(0, h - 1), (xs + dx).clip(0, w - 1)] = True
     return kept
+
+
+def _tangent(points, at_end, reach=6.0):
+    """端から外へ向く単位の向き。端から reach 画素ほど戻った点との差で測る（画素の段で向きが跳ばない）"""
+    seq = points[::-1] if at_end else points
+    a = seq[0]
+    b = seq[-1]
+    run = 0.0
+    for p, q in zip(seq, seq[1:]):
+        run += math.dist(p, q)
+        if run >= reach:
+            b = q
+            break
+    d = math.dist(a, b) or 1.0
+    return ((a[0] - b[0]) / d, (a[1] - b[1]) / d)
+
+
+def _link(lines, gap):
+    """向きの続く端どうしを 1 本につなぐ。近い組から順に、端 1 つにつき 1 回だけつなぎ、輪にはしない。
+    端が同じ点（分かれ目）でも離れていても、つなぐ向きが両方の線の向きと LINK_TURN より揃うときだけつなぐ"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    lines = [list(p) for p in lines if len(p) >= 2]
+    ends, tans, who = [], [], []
+    for i, p in enumerate(lines):
+        if math.dist(p[0], p[-1]) < 1.0:
+            continue   # 閉じた輪はつながない
+        for at_end in (False, True):
+            ends.append(p[-1] if at_end else p[0])
+            tans.append(_tangent(p, at_end))
+            who.append((i, at_end))
+    if len(ends) < 2:
+        return lines
+    pts = np.asarray(ends, np.float64)
+    pairs = []
+    for a, b in cKDTree(pts).query_pairs(max(gap, 1.5)):
+        if who[a][0] == who[b][0]:
+            continue
+        d = float(np.hypot(*(pts[a] - pts[b])))
+        ta, tb = tans[a], tans[b]
+        if d > 1.5:
+            v = ((pts[b][0] - pts[a][0]) / d, (pts[b][1] - pts[a][1]) / d)
+            fit_ = min(ta[0] * v[0] + ta[1] * v[1], -(tb[0] * v[0] + tb[1] * v[1]))
+        else:
+            fit_ = -(ta[0] * tb[0] + ta[1] * tb[1])
+        if fit_ >= LINK_TURN:
+            pairs.append((d + 4.0 * (1.0 - fit_), a, b))
+    pairs.sort()
+    group = list(range(len(lines)))
+
+    def root(i):
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+    mate = {}
+    for _, a, b in pairs:
+        if a in mate or b in mate:
+            continue
+        ra, rb = root(who[a][0]), root(who[b][0])
+        if ra == rb:
+            continue   # 輪になる（同じ線の両端をつなぐ）つなぎはしない
+        group[ra] = rb
+        mate[a], mate[b] = b, a
+    end_of = {w: k for k, w in enumerate(who)}
+    used, out = set(), []
+    for i, p in enumerate(lines):
+        if i in used:
+            continue
+        # つながった列の片方の端（ほかの線につながっていない端）まで戻ってから、順に足していく
+        start, at_end = i, False
+        seen = {i}
+        while True:
+            k = end_of.get((start, at_end))
+            if k is None or k not in mate:
+                break
+            j, j_end = who[mate[k]]
+            if j in seen:
+                break
+            seen.add(j)
+            start, at_end = j, not j_end
+        chain, cur, enter_end = [], start, at_end
+        while True:
+            used.add(cur)
+            seg = lines[cur][::-1] if enter_end else lines[cur]
+            chain.extend(seg if not chain or math.dist(chain[-1], seg[0]) > 0.5 else seg[1:])
+            k = end_of.get((cur, not enter_end))
+            if k is None or k not in mate:
+                break
+            nxt, n_end = who[mate[k]]
+            if nxt in used:
+                break
+            cur, enter_end = nxt, n_end
+        out.append(chain)
+    return out
+
+
+def _trim_doubles(lines, size):
+    """長い線から順に置き、置いた線の DOUBLE 画素の内を並んで走る所だけを切る（並んだ 2 本目の所を消し、残りの線は残す）"""
+    import numpy as np
+
+    from atelier.ai import stroke_shapes as sh
+
+    w, h = size
+    near = np.zeros((h, w), bool)
+    disk = [(dy, dx) for dy in range(-DOUBLE, DOUBLE + 1) for dx in range(-DOUBLE, DOUBLE + 1) if dy * dy + dx * dx <= DOUBLE * DOUBLE]
+    shortest = TRIM_MIN * min(w, h)
+
+    def length(p):
+        return sum(math.dist(a, b) for a, b in zip(p, p[1:]))
+    kept = []
+    for line in sorted(lines, key=length, reverse=True):
+        dense = sh.densify(line, 1.0) + [tuple(line[-1])]
+        q = np.rint(np.asarray(dense)).astype(int)
+        xs, ys = q[:, 0].clip(0, w - 1), q[:, 1].clip(0, h - 1)
+        on = near[ys, xs]
+        # 端の数画素は分かれ目でほかの線に触れるのが当たり前なので、2 本目と数えない
+        on[:DOUBLE + 2] = False
+        on[-(DOUBLE + 2):] = False
+        if on.any():
+            runs = np.split(np.arange(len(dense)), np.flatnonzero(np.diff(on.astype(int)) != 0) + 1)
+            pieces = [[dense[k] for k in r] for r in runs if not on[r[0]]]
+            pieces = [p for p in pieces if len(p) >= 2 and length(p) >= shortest]
+        else:
+            pieces = [line]
+        for piece in pieces:
+            kept.append(piece)
+            d = np.rint(np.asarray(sh.densify(piece, 1.0) + [tuple(piece[-1])])).astype(int)
+            px, py = d[:, 0].clip(0, w - 1), d[:, 1].clip(0, h - 1)
+            for dy, dx in disk:
+                near[(py + dy).clip(0, h - 1), (px + dx).clip(0, w - 1)] = True
+    return kept
+
+
+def _soft_share(reference, lines):
+    """線ごとに、毛羽の点（暗い谷でも色の境でもなく、明るさの段も小さい所）の割合"""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter, map_coordinates
+    from skimage.color import rgb2lab
+
+    lab = rgb2lab(np.asarray(reference.convert("RGB"), np.float32) / 255.0)
+    lab = np.stack([gaussian_filter(lab[..., c], 0.8) for c in range(3)], -1)
+    out = []
+    for line in lines:
+        r = np.asarray([p[:2] for p in line], np.float64)
+        if len(r) < 3:
+            out.append(0.0)
+            continue
+        t = np.gradient(r, axis=0)
+        t /= np.maximum(np.hypot(*t.T), 1e-9)[:, None]
+        n = np.stack([-t[:, 1], t[:, 0]], 1)
+
+        def at(q):
+            return np.stack([map_coordinates(lab[..., c], [q[:, 1], q[:, 0]], order=1, mode="nearest") for c in range(3)], -1)
+        c, a, b = at(r), at(r + SOFT_SIDE * n), at(r - SOFT_SIDE * n)
+        valley = np.minimum(a[:, 0], b[:, 0]) - c[:, 0]
+        hue = np.hypot(*(a[:, 1:] - b[:, 1:]).T)
+        step = np.abs(a[:, 0] - b[:, 0])
+        out.append(float(((valley < SOFT_VALLEY) & (hue < SOFT_HUE) & (step < SOFT_STEP)).mean()))
+    return out
+
+
+def fit(points):
+    """点の並びを、なめらかな 1 本の曲線（3 次のスプライン）に合わせ直した点の並び（2 画素おき）。
+    元の線から FIT_KEEP 画素より離れた所はその距離まで戻し、端の点は動かさない（つなぎ目がずれない）"""
+    import numpy as np
+    from scipy.interpolate import splev, splprep
+
+    pts = np.asarray([p[:2] for p in points], np.float64)
+    if len(pts) < 5:
+        return [tuple(p) for p in points]
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    if arc[-1] < 6:
+        return [tuple(p) for p in points]
+    closed = math.dist(pts[0], pts[-1]) < 1.0
+    s = np.linspace(0.0, arc[-1], int(math.ceil(arc[-1])) + 1)
+    r = np.stack([np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])], 1)
+    if closed:
+        r[-1] = r[0]
+    try:
+        tck, _ = splprep([r[:, 0], r[:, 1]], u=s / s[-1], s=len(r) * FIT_RMS ** 2, k=3, per=1 if closed else 0)
+        n = max(4, int(math.ceil(arc[-1] / 2.0)) + 1)
+        t = np.linspace(0.0, 1.0, n)
+        sm = np.stack(splev(t, tck), 1)
+    except Exception:   # noqa: BLE001  合わせられない並び（重なった点など）は、元の点の並びのまま描く
+        return [tuple(p) for p in points]
+    ref = np.stack([np.interp(t * s[-1], s, r[:, 0]), np.interp(t * s[-1], s, r[:, 1])], 1)
+    d = sm - ref
+    far = np.hypot(*d.T)
+    over = far > FIT_KEEP
+    sm[over] = ref[over] + d[over] * (FIT_KEEP / far[over])[:, None]
+    if closed:
+        sm[-1] = sm[0]
+    else:
+        sm[0], sm[-1] = pts[0], pts[-1]
+    return [(float(x), float(y)) for x, y in sm]
 
 
 def _around(mask, point):

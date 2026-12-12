@@ -5,6 +5,7 @@
 library の本物の絵を土台にして Pro を線画まで 1 回流し（模型は呼ばない）、窓へ渡る線画の絵を
 参照の絵の線（atelier/ai/trace_lines.source）と比べる。再現率は正解の線のうち線画の線から 2 画素の内にある割合、
 適合率は線画の線のうち正解の線から 2 画素の内にある割合。どちらも 0.85 以上。"""
+import math
 import os
 import sys
 import unittest
@@ -16,6 +17,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ATELIER_CHECK", "off")
 sys.path.insert(0, str(ROOT))
 
+import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from atelier.ai import phases, trace_lines  # noqa: E402
@@ -143,6 +145,57 @@ class LineArtTracesThePicture(unittest.TestCase):
         self.assertGreaterEqual(whole["recall"], 0.85, whole)
         self.assertLess(trace_lines.agreement(drawn(paths[:max(1, major // 4)]), ref)["recall"], 0.7)
         self.assertLess(trace_lines.agreement(drawn(paths, shift=6), ref)["precision"], 0.6)
+
+
+def _wobble(points):
+    """2 画素おきの向きの変化（曲率）の、隣どうしの差の中央値（度）。なめらかな曲線は 0 に近い"""
+    q = np.asarray([p[:2] for p in points], float)
+    arc = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(q, axis=0).T))])
+    s = np.arange(0, arc[-1], 2.0)
+    r = np.stack([np.interp(s, arc, q[:, 0]), np.interp(s, arc, q[:, 1])], 1)
+    ang = np.unwrap(np.arctan2(*np.diff(r, axis=0).T[::-1]))
+    return float(np.degrees(np.median(np.abs(np.diff(ang, 2)))))
+
+
+class LineArtIsOneSmoothLine(unittest.TestCase):
+    """線画の線は、1 本の輪郭を短いストロークの継ぎ合わせで描かず、切れと並んだ 2 本目を残さず、画素の段で揺れない
+    （利用者の指摘「線画はまだ落書きでラフレベル」。実寸の人物 2 枚で、直す前は 739 本・切れ 101 か所・曲率の乱れの
+    90 分位 14.7〜18.2 度、直した後は 457 本・切れ 15 か所・4.2〜7.0 度）"""
+
+    def test_broken_line_is_linked_into_one(self):
+        # 1 本の曲線を、分かれ目（同じ点）と 6 画素の切れで 3 本に割った物は 1 本につなぐ
+        curve = [(100.0 + k, 200.0 + 30 * math.sin(k / 80)) for k in range(240)]
+        parts = [curve[:80], curve[79:150], curve[156:]]
+        out = trace_lines._link(parts, 10.0)
+        self.assertEqual(len(out), 1, [len(p) for p in out])
+        self.assertGreater(len(out[0]), 230)
+
+    def test_sharp_corner_is_not_linked(self):
+        # 向きが直角に変わる所（別の線の分かれ目）はつながない
+        a = [(100.0 + k, 100.0) for k in range(60)]
+        b = [(159.0, 100.0 + k) for k in range(60)]
+        self.assertEqual(len(trace_lines._link([a, b], 10.0)), 2)
+
+    def test_fit_smooths_pixel_steps_without_leaving_the_line(self):
+        rng = np.random.default_rng(5)
+        raw = [(float(100 + k), float(round(200 + 25 * math.sin(k / 50) + rng.uniform(-0.8, 0.8)))) for k in range(200)]
+        out = trace_lines.fit(raw)
+        ref = np.asarray(raw)
+        far = max(float(np.hypot(*(ref - p).T).min()) for p in out)
+        self.assertLessEqual(far, trace_lines.FIT_KEEP + 0.01)
+        self.assertLess(_wobble(out), _wobble(raw) * 0.5, (_wobble(out), _wobble(raw)))
+        self.assertEqual(out[0], raw[0])
+        self.assertEqual(out[-1], raw[-1])
+
+    def test_only_the_doubled_stretch_is_cut(self):
+        # 長い線の 2 画素脇を途中まで並んで走る線は、並んだ所だけを切り、離れた残りは残す
+        long_ = [(50.0 + k, 100.0) for k in range(300)]
+        side = [(100.0 + k, 102.0) for k in range(100)] + [(199.0 + k, 102.0 + k) for k in range(1, 120)]
+        out = trace_lines._trim_doubles([long_, side], (600, 400))
+        self.assertEqual(len(out), 2)
+        rest = min(out, key=len)
+        self.assertTrue(all(y > 102.5 for _, y in rest), rest[:5])   # 並んだ所（y = 102）は残らない
+        self.assertGreater(len(rest), 100)                            # 離れた残り（斜めの所）は残る
 
 
 if __name__ == "__main__":
