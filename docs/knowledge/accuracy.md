@@ -2,6 +2,7 @@
 
 `tools/gen/accuracy_bench.py` が台を流して書く表。数字は 0〜100 で、高いほど良い。
 前の数字より下がった物には ▼ を付ける。直す順番は、この表で一番低い機能から。今流せる台は `tools/gen/accuracy_bench.py` の BENCHES に並べる。
+ラフ画・アタリ・線画・清書・塗りの工程ごとの精度は、別の台 `tools/phase_accuracy.py` で測り、[phase-accuracy.md](phase-accuracy.md) に書く。
 日付の古い行は、0.5.23 で外れた台（chatdraw/accuracy.py）で測った前の数字で、今は流していない。
 
 | 機能 | 数字 | 前の数字 | 日付（日本時間） |
