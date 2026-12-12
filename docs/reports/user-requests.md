@@ -477,3 +477,4 @@
 | F99 | アタリは、ラフ画に計算した正しい情報（頭の丸と十字、肩と腰の線、関節の位置、パースの線）だけを足す工程にし、当て推量の線を描かず、短い時間で終える（2026-12-12） | 入れた（測った線だけにした、頭と肩を絵から測る、4.8 秒から 1.8 秒、試験） | atelier/ai/atari_strokes.py、atelier/ai/atari_guides.py、tests/test_atari_measured.py |
 | F102 | 作品の右クリックのメニューを縦に短くする。評価のスタンプを横 1 列のボタンに並べ、名前はツールチップに出す（2026-12-12） | 入れた（横 1 列のスタンプ、左右のキーで選ぶ、重なっていた「評価を外す」の行を外す、試験。メニューの高さ 353 px から 247 px） | atelier/panels/library_panel.py、tests/test_rating_levels.py |
 | F102 | Plus の色塗りで、塗るための枠線を引くところを見せない。枠線を引く時間も掛けない（Pro はそのまま）（2026-12-12） | 入れた（枠線の筆を外し、中を埋める筆が縁まで置く、試験） | atelier/paint/plus_reveal.py、tests/test_plus_path_replay.py |
+| F103 | Pro モードで AI が描いている間、キャンバスに筆の印（道具の先の丸と柄）を出さない。線はそのまま描く（Plus は別の経路なのでそのまま）（2026-12-12） | 入れた（道具の先を出さない、試験） | atelier/paint/tool_player.py、tests/test_pro_draw_with_tools.py |
