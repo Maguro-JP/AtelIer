@@ -6,7 +6,6 @@ from atelier.ai import phase_dirt, phases
 from atelier.app.settings import PRECISE
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.files import pause_keep
-from atelier.paint.brush_reveal import Player
 from tests.test_draw import wait_idle, wait_bg
 from tests.test_phase_tools import Clean, Rec
 from tests.test_proposals import Flow, choose
@@ -16,6 +15,9 @@ def read_canvas(w):
     return (w.canvas.document_epoch, [l.name for l in w.canvas.layers],
             [(l.visible,l.opacity) for l in w.canvas.layers],
             qimage_to_pil(w.canvas.flatten()).tobytes())
+
+
+DRAW = phases.draw   # 差し替える前の本物の phases.draw
 
 
 class ProDraftInstallHold(Flow):
@@ -75,6 +77,11 @@ class ProDraftInstallHold(Flow):
             w.thread=None
 
     def exercise_clean_failure(self, failure, target="清書"):
+        """Pro は工程を道具で描く（PRO_TOOL_DRAW、0.1.196）。道具の工程の用意（レイヤーを立てる）か、描いている途中の筆で
+        落ちたら、描き手はその工程を描き終えたことにせず、その工程から再開できる形で止まる。途中まで描いた所と
+        利用者の手の直しは消さない（道具は筆で描くので、巻き戻す画素の差し替えは無い）"""
+        from atelier.ai import progress_watch
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
         w=self.w
         w.feature_tour=lambda *_:None
         w.settings.set("result_place","キャンバスに置く")
@@ -88,77 +95,84 @@ class ProDraftInstallHold(Flow):
             current=self.d/"previous.png"
             Image.new("RGB",(64,96),"#7f48bc").save(current)
             w.open_path(str(current))
-        previous=read_canvas(w)
-        original=w._pro_put
-        draw=phases.draw
-        visited=[]
-        before=[]
-        def install(img,kind,**kw):
-            visited.append(kind)
-            if kind==target and not before:
-                before.append(read_canvas(w))
-                if failure=="install":
-                    original(img,kind,**kw)
-                    raise OSError("test: after partial clean install")
-            return original(img,kind,**kw)
-        show=Player.show
-        replay_failed=[]
+        queue=w._tool_queue()
+        queue.rate=50.0   # 道具は 1 工程 20 秒ほどで描く（0.1.250）。この試験が見るのは落ちたときの扱いなので、速さだけを上げる
+        player=queue.player
+        prepare=w._tool_prepare
+        faults=[]
         edited=[]
-        def motion(player,*a,**kw):
-            rep=kw.get("replay")
-            if failure.startswith("replay") and visited[-1:]==["清書"] and rep is not None and not replay_failed:
-                def broken_frame():
-                    replay_failed.append(True)
-                    if failure == "replay-edited":
-                        from PySide6.QtGui import QColor
-                        from PySide6.QtCore import QRect
-                        w.canvas.color=QColor("#007733")
-                        w.canvas.set_selection(QRect(5,5,14,10))
-                        self.assertTrue(w.canvas.fill_selection())
-                        edited.append(read_canvas(w))
-                    raise OSError("test: native replay tick")
-                rep.frame=broken_frame
-            return show(player,*a,**kw)
+
+        def broken_prepare(img,kind,tool,*a,**kw):
+            got=prepare(img,kind,tool,*a,**kw)
+            if failure=="install" and kind==target and not faults:
+                faults.append(kind)
+                raise OSError("test: after partial clean install")   # レイヤーを立てたあとで落ちる
+            return got
+
+        step=player.step
+        def broken_step(dt):
+            if failure.startswith("replay") and queue.current==target and player.strokes_done>=2 and not faults:
+                faults.append(target)
+                if failure=="replay-edited":
+                    # 道具が描いている間に、利用者が自分のレイヤーへ手で塗る
+                    from PySide6.QtGui import QColor
+                    from PySide6.QtCore import QRect
+                    w.canvas.add_layer()
+                    w.canvas.layers[w.canvas.current].name="利用者の手描き"
+                    w.canvas.color=QColor("#007733")
+                    w.canvas.set_selection(QRect(5,5,14,10))
+                    self.assertTrue(w.canvas.fill_selection())
+                    mine=w.canvas.layers[w.canvas.current]
+                    edited.append((mine,qimage_to_pil_rgba(mine.image).tobytes()))
+                raise OSError("test: native replay tick")   # 画面のタイマーの中で落ちる
+            return step(dt)
+        player.step=broken_step
+
+        def wait_run():
+            watch=progress_watch.StallClock(120.0)
+            while w.thread is not None and not watch.stalled():
+                wait_idle(self.qapp,w,1)
+            wait_bg(self.qapp,w)
+            self.assertIsNone(w.thread,"回の進みが 120 秒止まった")
+
         with patch.object(pause_keep,"ROOT",self.d/"paused"), \
-                patch.object(Player,"PHASE_RATE",12.0), \
-                patch.object(Player,"show",motion), \
-                patch.object(w,"_pro_put",side_effect=install), \
-                patch.object(phases,"draw",side_effect=lambda *a,**kw:draw(*a,**kw,checks=Clean)), \
+                patch.object(w,"_tool_prepare",side_effect=broken_prepare), \
+                patch.object(phases,"draw",side_effect=lambda *a,**kw:DRAW(*a,**kw,checks=Clean)), \
                 patch.object(phase_dirt,"admit",side_effect=lambda before,after,**kw:(after or before,[],{})):
             self.start("1girl, manga, red scarf")
-            wait_idle(self.qapp,w,30)
-            wait_bg(self.qapp,w)
-            self.assertTrue(before,"fault did not reach GUI")
-            if failure.startswith("replay"):
-                self.assertTrue(replay_failed,"fault did not reach Qt timer")
+            wait_run()
+            self.assertTrue(faults,"fault did not reach GUI")
+            names=[x["name"] for x in queue.log]
             records=pause_keep.listing()
-            expected = edited[0] if failure=="replay-edited" else previous if target=="線画" else before[0]
-            print("visited", visited, "paused", [(r["kind"],r["label"]) for r in records],
-                  "expected artwork preserved", read_canvas(w)[1:]==expected[1:], flush=True)
-            self.assertEqual(visited,["線画","清書"] if target=="清書" else ["線画"])
+            print("tool log", [(x["name"],x["error"]) for x in queue.log], "paused", [(r["kind"],r["label"]) for r in records], flush=True)
+            # 落ちた工程の後の工程は描かない
+            order=["ラフ画","アタリ","線画","清書"]
+            self.assertFalse(any(n in names for n in order[order.index(target)+1:]+["塗り"]),names)
+            # 止まる前に描き終えた工程（ラフ画・アタリなど）のレイヤーは、描いたまま残る（土台を消さない）
+            layers={x.name:x for x in w.canvas.layers}
+            for name in order[:order.index(target)]:
+                self.assertIn(name,layers,list(layers))
+                self.assertGreater(qimage_to_pil_rgba(layers[name].image).getextrema()[3][1],0,name)
             if failure=="replay-edited":
-                self.assertEqual(read_canvas(w),edited[0])
-                self.assertNotEqual(read_canvas(w),before[0])
-            elif target=="線画":
-                self.assertEqual(read_canvas(w)[1:],previous[1:])
-            else:
-                self.assertEqual(read_canvas(w),before[0])
+                mine,pix=edited[0]
+                self.assertTrue(any(mine is x for x in w.canvas.layers),"利用者のレイヤーが消えた")
+                self.assertEqual(qimage_to_pil_rgba(mine.image).tobytes(),pix,"利用者の手の直しが戻された")
             record,=records
             self.assertEqual(record["kind"],"phases")
             saved=pause_keep.state(record["key"])
             self.assertIn(target,record["label"])
-            if target=="線画":
-                self.assertIsNone(saved["st"]["image"])
-                self.assertIsNotNone(saved["st"]["base"]["image"])
-            else:
-                self.assertIsNotNone(saved["st"]["image"])
+            # 0.1.198 から Pro はラフ画とアタリから描くので、線画で止まっても途中保存には描き終えた工程の絵がある
+            self.assertIsNotNone(saved["st"]["image"])
+            self.assertIsNotNone(saved["st"]["base"]["image"])
             self.assertTrue(w.activity.resume_tool.isVisible())
             if failure=="replay-edited":
                 return
             saved_model_calls=len(self.painter.rec)
+            before=len(queue.log)
             QTest.mouseClick(w.activity.resume_tool,Qt.LeftButton)
-            wait_idle(self.qapp,w,30)
-            wait_bg(self.qapp,w)
-            self.assertGreaterEqual(visited.count(target),2)
+            wait_run()
+            post=[x["name"] for x in queue.log[before:]]
+            self.assertEqual(post[0],target,post)   # 再開はその工程から描く
+            self.assertIn("塗り",post)
             self.assertEqual(len([x for x in self.painter.rec if x["op"]=="paint"]),1)
             self.assertGreaterEqual(len(self.painter.rec),saved_model_calls)
