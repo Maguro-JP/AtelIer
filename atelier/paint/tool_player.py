@@ -140,12 +140,17 @@ class ToolPlayer:
     ROUND_SECONDS = 2.0    # 目安を使い切ったあとの描き足し 1 回の目安（実の秒。私の推測）
 
     def __init__(self, canvas, threaded: bool = True):
-        from PySide6.QtCore import QObject, QTimer
+        from PySide6.QtCore import QObject, Qt, QTimer
         self.canvas = canvas
         self.threaded = threaded
         self.timer = QTimer(canvas if isinstance(canvas, QObject) else None)
+        # 既定の CoarseTimer は Windows では普通の Windows のタイマー（Qt の文書）で、16 ミリ秒を頼んでもコマの間が
+        # 揃わない。コマの間が揃わないと、1 コマで線の伸びる長さも揃わず、ペンの線がカクカク伸びて見えた
+        self.timer.setTimerType(Qt.PreciseTimer)
         self.timer.setInterval(self.TICK_MS)
         self.timer.timeout.connect(self._tick)
+        self._dt_avg = self.TICK_MS / 1000.0   # コマの間の均し（_paced_dt）
+        self._dt_debt = 0.0                     # 経ったが、まだ筆に渡していない実の秒（負なら先に進めた秒）
         self.job: ToolJob | None = None
         self.layer = -1
         self.rate = 1.0          # 全体の速さの倍率（全部の操作を同じ倍率で速める・遅くする。操作は捨てない）
@@ -346,9 +351,30 @@ class ToolPlayer:
         self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
+    DT_FOLLOW = 0.1   # コマの間の均しが、新しいコマの間へ寄る割合
+    DT_CATCH = 0.15   # 均した秒と実際に経った秒の差のうち、1 コマで取り戻す割合
+
+    def _paced_dt(self, raw: float) -> float:
+        """実際に経った秒 raw から、このコマで筆を進める秒を決める。コマの間の均しを基に、経った秒との差は少しずつ取り戻す。
+        経った秒をそのまま使うと、コマの間が 16 と 31 ミリ秒で入れ替わる・時々 80 ミリ秒止まるたびに、線の伸びが 2〜5 倍に
+        跳ねてカクカクして見えた。均すのは進める時刻の配り方だけで、合計はほぼ経った秒のまま（全体の長さを延ばさない）。
+        ストロークの点と道のりは変えない（描き上がる絵は、コマの区切り方による 1 画素未満の端数の違いを除いて同じ）"""
+        tick = self.TICK_MS / 1000.0
+        raw = min(self.MAX_LAG, max(0.0, raw))
+        self._dt_avg += (raw - self._dt_avg) * self.DT_FOLLOW
+        self._dt_debt = min(self.MAX_LAG, self._dt_debt + raw)
+        use = max(0.0, self._dt_avg + (self._dt_debt - self._dt_avg) * self.DT_CATCH)
+        self._dt_debt = max(-tick, self._dt_debt - use)
+        return use
+
     def _tick(self):
         now = time.monotonic()
-        dt = self.TICK_MS / 1000.0 if self._last is None else min(self.MAX_LAG, max(0.0, now - self._last))
+        if self._last is None:
+            # 始め・再開の初めのコマ。止まっていた間の秒は数えない
+            self._dt_avg, self._dt_debt = self.TICK_MS / 1000.0, 0.0
+            dt = self.TICK_MS / 1000.0
+        else:
+            dt = self._paced_dt(now - self._last)
         self._last = now
         try:
             self.step(dt)
