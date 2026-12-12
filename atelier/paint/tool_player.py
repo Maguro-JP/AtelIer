@@ -5,12 +5,17 @@
 中は begin_stroke → _paint → brush.stamp → end_stroke）だけ。
 
 - 操作（tool_ops.Op）を 1 つずつ実行する。1 本は始めから終わりまで続けて引き、操作の間は道具を上げて移る。
-  1 コマで進むストロークは 1 本まで（ストロークを描き終えたコマでは次のストロークを始めない）
+  人の手の速さで描く回は、1 コマで進むストロークは 1 本まで（ストロークを描き終えたコマでは次のストロークを始めない）。
+  速めた回（下の pace）は、コマの予算の分だけ何本も進む
 - 速さは道具ごとの上限（tool_motion）の中。1 本の中は入りと抜きが遅く、真ん中が速い。上げて移るときは描くより速く、
   道具か色を替えるときは持ち替えの間を置く
 - 1 回描き終えたら、描いたレイヤーと手本を比べ（refine_ops）、はみ出した所を消しゴムで消してから足りない所を細い道具で
   描き足す。誤りが減らなくなるまで繰り返す。回数と秒では切らない。止めるのは進みが止まったときと、stop が呼ばれたときだけ
 - 道具の先は描いている間ずっと見せる（Canvas.show_tool_tip。紙に付いている間はいまの 1 色、上げている間は点線の輪）
+- 速さは描く量で決める（pace）。1 工程の道具の時間の目安（PHASE_SECONDS）を決め、操作が届いたら、その操作を人の手の速さで
+  描く秒を見積もり、目安の残りに収まらなければ、全部の操作を同じ倍率で速める。ストローク・工程・レイヤーは 1 本も捨てず、
+  描く途中で止めない（実寸の絵は手本の線と面が多く、人の手の速さのままだと 1 工程に数分かかり、描けない・終わらないに見えた）。
+  目安を使い切ったあとの描き足しも、1 回を ROUND_SECONDS ほどに収めて最後まで描く（回数と秒では切らない）
 - 工程 1 つぶん（初めの描き込みと描き足しの全部）を元に戻すの 1 手にまとめる（私の推測。人の 1 本ずつでは戻す手が多すぎる）
 重い計算（手本から操作を作る、比べて描き足しを作る）は別のスレッドで行い、画面のスレッドは止めない。
 """
@@ -104,6 +109,8 @@ class ToolPlayer:
 
     TICK_MS = 16
     MAX_LAG = 0.25    # 1 コマで進める実の秒の上限（画面が長く止まったあと、道具が一気に進まないように）
+    PHASE_SECONDS = 20.0   # 1 工程の道具の時間の目安（実の秒。私の推測）。超えそうなら速める（止めない・捨てない）
+    ROUND_SECONDS = 2.0    # 目安を使い切ったあとの描き足し 1 回の目安（実の秒。私の推測）
 
     def __init__(self, canvas, threaded: bool = True):
         from PySide6.QtCore import QObject, QTimer
@@ -115,6 +122,8 @@ class ToolPlayer:
         self.job: ToolJob | None = None
         self.layer = -1
         self.rate = 1.0          # 全体の速さの倍率（全部の操作を同じ倍率で速める・遅くする。操作は捨てない）
+        self.paced = False       # 工程の目安（PHASE_SECONDS）に収める速め方をするか。窓の順番待ち（ToolQueue）が入れる。
+        #                          道具だけを動かす所（試験の台など）は人の手の速さのまま
         self.on_done = None      # 描き終えたとき（止めたときも）に scores を受け取る口
         self.reset()
 
@@ -135,6 +144,10 @@ class ToolPlayer:
         self.error = None        # 止まった理由（描いていたレイヤーが無くなった、計算が落ちたなど）。描き終えたときは None
         self.strokes_done = 0
         self.plan_seconds: list = []   # 操作を作るのにかかった秒（回ごと）
+        self.pace = 1.0          # この回の操作を目安に収める速さの倍率（1 より小さくしない。人の手より遅くはしない）
+        self.paces: list = []    # 回ごとの pace
+        self.spent = 0.0         # この工程で、移る・描くに使った実の秒（rate と pace で割った秒）
+        self.ops_given = 0       # この工程で受け取った操作の数（描いたストロークの数と比べ、捨てていないかを見る）
         self._ready: deque = deque(maxlen=1)
         self._token = 0
         self._last = None
@@ -258,8 +271,35 @@ class ToolPlayer:
         if not self.ops:
             self._ask_refine()
             return True
+        self.ops_given += len(self.ops)
+        self._set_pace(self.ops)
         self._next()
         return True
+
+    def ops_seconds(self, ops) -> float:
+        """ops を人の手の速さ（pace 1）で描く秒の見積もり。移る・持ち替える・描くを _next と _draw_seconds と同じ決まりで足す"""
+        pos, last, total = self.pos, self.last_brush, 0.0
+        for op in ops:
+            x0, y0 = op.points[0]
+            total += max(tool_motion.PEN_LIFT_S, float(np.hypot(x0 - pos[0], y0 - pos[1])) / (tool_motion.TRAVEL_MM_S * self.px_mm))
+            key = (op.brush, op.color)
+            if last is not None and key != last:
+                total += tool_motion.SWITCH_S
+            last = key
+            total += self._draw_seconds(op)
+            pos = tuple(op.points[-1][:2])
+        return total
+
+    def _set_pace(self, ops):
+        """この回の操作が、工程の目安の残り（使い切ったあとは ROUND_SECONDS）に収まる速さの倍率を決める。
+        操作の数も道のりも変えず、時間だけを縮める"""
+        if not self.paced:
+            self.pace = 1.0
+            return
+        room = max(self.PHASE_SECONDS - self.spent, self.ROUND_SECONDS)
+        need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
+        self.pace = max(1.0, need / room)
+        self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
     def _tick(self):
@@ -300,7 +340,18 @@ class ToolPlayer:
         """dt 秒（実の秒）だけ進める"""
         if self.paused or not self.active():
             return
-        budget = dt * self.rate
+        pace = self.pace
+        budget = dt * self.rate * pace
+        try:
+            self._advance(budget)
+        finally:
+            # 進めた分（人の手の速さでの秒）を、実の秒に直して足す。途中で次の回の pace に替わっても、
+            # このコマの予算はこのコマの初めの pace と rate で作ったので、それで割る
+            self.spent += (budget - self._left) / (pace * self.rate) if self.rate > 0 else 0.0
+        self._show_tip()
+
+    def _advance(self, budget: float):
+        self._left = budget
         while self.active():
             if self.phase == "wait":
                 if not self._take():
@@ -310,6 +361,7 @@ class ToolPlayer:
                 adv = min(budget, self.dur - self.t)
                 self.t += adv
                 budget -= adv
+                self._left = budget
                 k = 1.0 if self.dur <= 0 else self.t / self.dur
                 x0, y0 = self.op.points[0]
                 self.pos = (self.from_pos[0] + (x0 - self.from_pos[0]) * k, self.from_pos[1] + (y0 - self.from_pos[1]) * k)
@@ -324,6 +376,7 @@ class ToolPlayer:
                 adv = min(budget, self.dur - self.t)
                 self.t += adv
                 budget -= adv
+                self._left = budget
                 tau = 1.0 if self.dur <= 0 else self.t / self.dur
                 u = float(np.interp(tau, *tool_motion.ease_table())) if self.op.length > 0 else 1.0
                 self._feed(u * self.op.length)
@@ -332,8 +385,11 @@ class ToolPlayer:
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
                 self._next()
-                break   # 1 コマで進むストロークは 1 本まで。次のストロークは次のコマから
-        self._show_tip()
+                if self.pace <= 1.0:
+                    break   # 1 コマで進むストロークは 1 本まで。次のストロークは次のコマから
+                # 速めた回（pace > 1）は、このコマの予算が残る間は次のストロークへ進む。1 コマ 1 本のままだと、ストロークの
+                # 数 × 16 ミリ秒より速くは描けず、ストロークの多い実寸の工程が目安に収まらなかった（1 本ずつ道具で引くのは同じ）
+                continue
 
     def _feed(self, s: float):
         """道のり s_prev から s までを、通り道の折れ目ごとに道具で引く"""

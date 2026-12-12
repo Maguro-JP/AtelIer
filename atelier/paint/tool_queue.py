@@ -22,6 +22,9 @@ class ToolQueue:
         self.threaded = threaded
         from atelier.paint import pro_guard
         self.player = ToolPlayer(canvas, threaded=threaded)
+        # 窓で描く工程は、描く量によらず 1 工程が目安の秒（ToolPlayer.PHASE_SECONDS）ほどで描き終わるよう、速さだけを上げる。
+        # 実寸の絵を人の手の速さのまま描くと 1 回が 15 分を超え、描けない・終わらないに見えた（ストロークは捨てない）
+        self.player.paced = True
         self.player.on_done = self._done
         # 道具の筆が進む間（画面のタイマーからも、試験の step からも）は Pro が描いている間。設計に反する操作を例外にする
         player_step = self.player.step
@@ -144,7 +147,8 @@ class ToolQueue:
     def _done(self, scores):
         p = self.player
         self.log.append({"name": self.current, "strokes": p.strokes_done, "scores": list(scores),
-                         "plan_seconds": list(p.plan_seconds), "error": p.error})
+                         "plan_seconds": list(p.plan_seconds), "error": p.error,
+                         "paces": list(p.paces), "seconds": round(p.spent, 2), "ops": p.ops_given})
         if p.error:
             self._fail(f"{self.current}: {p.error}")
         self.current = None

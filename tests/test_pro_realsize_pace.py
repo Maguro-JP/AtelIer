@@ -1,0 +1,94 @@
+"""実寸（768×1152）の Pro の 1 回が、道具で全部の工程を描き終える時間に収まるかを、本物の窓の経路（偽の模型）で確かめる。
+
+道具は人の手の速さで描くので、実寸の絵では 1 工程に 1〜3 分かかり（手本の線と面が多い）、1 回が 15 分を超えて
+「描けない・終わらない」に見えた。今は 1 工程の目安（ToolPlayer.PHASE_SECONDS）に収まるよう速さだけを上げる（pace）。
+ここでは、道具の時計を画面のタイマーでなく試験のコマ（DT 秒）で進め、機械の速さによらない秒で測る。
+- 工程ごとの道具の秒が、目安と描き足しの回の目安の和に収まる
+- 受け取った操作は全部ストロークとして描いた（捨てていない）、工程のレイヤーが全部立った
+- 実寸では速めた工程がある（人の手の速さのままでは収まらない大きさで試している）
+"""
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tests import test_layout_entrances as LE  # noqa: E402
+from tests import test_new_draw_blank as NB  # noqa: E402
+from tests import test_phases as TP  # noqa: E402
+
+SIZE = (768, 1152)
+DT = 0.016
+
+
+class RealSizeProRunTest(NB.Base):
+    painter_class = LE.GatePhasePainter
+
+    def test_real_size_run_ends_with_every_phase_drawn(self):
+        from atelier.ai import phase_tools as pt, phases
+        from atelier.app.settings import PRECISE
+        from atelier.paint.tool_player import ToolPlayer
+        w = self.w
+        self.way(PRECISE)
+        # way は試験用の小さな大きさと速い道具にする。ここでは実寸と人の手の速さ（rate 1）で、コマを試験が進める
+        w._pro_tool_queue = None
+        w.PRO_TOOL_THREADED = False
+        sizes = w.size_pick
+        if sizes.findData(SIZE) < 0:
+            sizes.addItem("実寸", SIZE)
+        sizes.setCurrentIndex(sizes.findData(SIZE))
+        C, _ = TP.checks(False)
+        ps = [mock.patch.object(w, "_keep_original", lambda x: x),
+              mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0})]
+        ps += [mock.patch.object(phases.Checks, k, staticmethod(getattr(C, k))) for k in ("request", "body", "points", "pose", "hands")]
+        for p in ps:
+            p.start()
+            self.addCleanup(p.stop)
+        t0 = time.time()
+        self.start()
+        self.painter.gate.set()
+        end = time.time() + 1500   # 機械が止まったときだけの安全の上限（描き終えるかは下の道具の秒で見る）
+        frames = 0
+        q = lambda: getattr(w, "_pro_tool_queue", None)   # noqa: E731
+        while (w.thread is not None or (q() is not None and q().active())) and time.time() < end:
+            self.pump(5)
+            queue = q()
+            while queue is not None and queue.active() and time.time() < end:
+                self.assertEqual(1.0, queue.rate)
+                queue.step(DT)
+                frames += 1
+                if frames % 50 == 0:
+                    self.pump(1)   # 描き手（裏のスレッド）の知らせも受ける
+        wall = time.time() - t0
+        queue = q()
+        self.assertIsNotNone(queue, "道具で描いていない")
+        self.assertFalse(queue.active(), "道具が描き終えていない")
+        self.assertIsNone(w.thread, "描き手が終わっていない")
+        self.assertEqual(self.failed, [])
+        self.assertEqual(w.canvas.size_px(), SIZE)
+        log = queue.log
+        names = [e["name"] for e in log]
+        print(f"\n実寸 {SIZE}: 道具の秒 {frames * DT:.1f}、実の秒 {wall:.1f}、工程 {names}", file=sys.stderr)
+        for e in log:
+            print(f"  {e['name']}: ストローク {e['strokes']}/{e['ops']}、回 {len(e['scores'])}、道具の秒 {e['seconds']}、"
+                  f"速さ {e['paces']}", file=sys.stderr)
+            self.assertIsNone(e["error"], e)
+            self.assertGreater(e["strokes"], 0, e)
+            self.assertEqual(e["ops"], e["strokes"], f"受け取った操作を描いていない: {e}")
+            bound = ToolPlayer.PHASE_SECONDS + ToolPlayer.ROUND_SECONDS * (len(e["paces"]) + 1) + 1.0
+            self.assertLessEqual(e["seconds"], bound, f"工程の道具の秒が目安に収まっていない: {e}")
+        self.assertTrue(any(max(e["paces"] or [1.0]) > 1.0 for e in log), "実寸でも速めた工程が無い（大きさが効いていない）")
+        # 道具の秒の合計は、全部の工程の目安と描き足しの回の和の中（人の手の速さのままでは 1 回が 15 分を超えた）
+        rounds = sum(len(e["paces"]) for e in log)
+        self.assertLessEqual(frames * DT, len(log) * (ToolPlayer.PHASE_SECONDS + 1.0) + rounds * ToolPlayer.ROUND_SECONDS + 5.0)
+        layers = [layer.name for layer in w.canvas.layers]
+        for kind in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
+            self.assertIn(kind, layers, f"工程のレイヤーが無い: {layers}")
+
+
+if __name__ == "__main__":
+    unittest.main()
