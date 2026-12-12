@@ -379,11 +379,25 @@ def lines(image) -> dict:
     """線画を見る: 外の輪郭のうち線（暗い画素）の無い所の割合と、線と周りの明るさの差。
     weight は外の輪郭の帯のうち暗い画素の割合（線の強弱。太く濃い外の輪郭ほど高い）。
     max_gap は線の無い所が続く一番長い区間の割合（線のズレ。一か所で長く途切れていたら線がずれている）"""
+    o = _outline(image)
+    if o is None:
+        return {"readable": False}
+    lum, m, filled, edge, dark, near = o["lum"], o["m"], o["filled"], o["edge"], o["dark"], o["near"]
+    gap = 1.0 - float((edge & near).sum()) / max(int(edge.sum()), 1)
+    contrast = float(lum[m & ~dark].mean() - lum[dark & m].mean()) if (dark & m).any() and (m & ~dark).any() else 0.0
+    band = _dilate(filled, 1) & ~_erode(filled, 2)
+    weight = float((band & dark).sum()) / max(int(band.sum()), 1)
+    return {"readable": True, "gap": round(gap, 3), "contrast": round(contrast, 1),
+            "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3)}
+
+
+def _outline(image):
+    """lines と join_lines が同じ物差しで使う、外の輪郭の帯（edge）と線（dark、その近く near）。形が小さすぎれば None"""
     import numpy as np
     lum = luminance(image)
     m = silhouette(image)
     if m.sum() < 50:
-        return {"readable": False}
+        return None
     filled = _filled_silhouette(image)   # 外の輪郭だけを見る（内側の細い線は外の輪郭ではない）
     ref = filled
     if _erode(m, 1).sum() < m.sum() * 0.65:
@@ -400,12 +414,37 @@ def lines(image) -> dict:
     edge = ref & ~_erode(ref, 1)
     dark = lum <= np.percentile(lum[m], 20)   # 線は一番暗い所。真っ黒な線だけのとき 20 パーセント点が 0 になるので、< ではなく <= で見る
     near = _dilate(dark, 2)
-    gap = 1.0 - float((edge & near).sum()) / max(int(edge.sum()), 1)
-    contrast = float(lum[m & ~dark].mean() - lum[dark & m].mean()) if (dark & m).any() and (m & ~dark).any() else 0.0
-    band = _dilate(filled, 1) & ~_erode(filled, 2)
-    weight = float((band & dark).sum()) / max(int(band.sum()), 1)
-    return {"readable": True, "gap": round(gap, 3), "contrast": round(contrast, 1),
-            "weight": round(weight, 3), "max_gap": round(_max_gap_run(edge, near), 3)}
+    return {"lum": lum, "m": m, "filled": filled, "edge": edge, "dark": dark, "near": near}
+
+
+def join_lines(image):
+    """線の途切れの直し: 外の輪郭のうち線の無い所（lines が途切れと数える画素）にだけ、線の色で線を引いて輪郭を閉じる。
+    消してから描き直さない（今ある線と紙はそのまま）。引くのは lines と同じ物差しの外の輪郭の上だけなので、
+    直したあとに lines で測り直すと、引いた所は途切れに数えられない。
+    線の絵（白い紙に線だけの絵）にだけ掛ける。色を塗った絵の外の輪郭に線を足すと、線を強調しない画風の絵を変える。
+    返すのは (絵, 変えた画素の数)"""
+    import numpy as np
+    from PIL import Image
+    o = _outline(image)
+    if o is None or not line_like(image):
+        return image, 0
+    miss = o["edge"] & ~o["near"]
+    if not miss.any():
+        return image, 0
+    a = np.array(image.convert("RGB"), dtype=np.uint8)
+    ink = np.median(a[o["dark"] & o["m"]], axis=0).astype(np.uint8)   # 今ある線の色で引く（黒で決め打ちしない）
+    changed = miss & (a != ink).any(axis=-1)
+    if not changed.any():
+        return image, 0
+    a[changed] = ink
+    out = Image.fromarray(a, "RGB")
+    if image.mode == "RGBA":
+        alpha = np.array(image.getchannel("A"))
+        alpha[changed] = 255
+        out.putalpha(Image.fromarray(alpha, "L"))
+    elif image.mode != "RGB":
+        out = out.convert(image.mode)
+    return out, int(changed.sum())
 
 
 def outline_radius(image) -> int:
