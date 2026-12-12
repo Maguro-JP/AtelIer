@@ -163,21 +163,31 @@ class _PathReplay:
             yy,xx=np.nonzero(lab[box]==k)
             comps.append((yy+sy.start,xx+sx.start))
         here=cursor
-        # 細い筆の 4 分の 1 にも満たない数画素の残りは、筆を運んで 1 回だけ置くと点を打つように見えた。
-        # 筆先を見せずに先に埋め、次のコマの絵に含める（最後のコマが受け入れた絵と同じになるのは変わらない）
+        # 細い筆の 4 分の 1 にも満たない数画素の残りは、筆を上げて 1 回だけ置くと点を打つように見えた。
+        # 今の筆の位置から近い順に、筆を上げずに滑らせて（塗った所の上は色を変えずに通る）続けて触れる
         crumb=math.pi*radius*radius/4
-        quiet=None
-        for yy,xx in [c for c in comps if len(c[0]) < crumb]:
-            for y,x in zip(yy.tolist(),xx.tolist()):
-                if self._dab((x,y),(x,y),1):
-                    quiet=(x,y)
-        comps=[c for c in comps if len(c[0]) >= crumb]
-        if quiet is not None and not comps:
-            # 埋めた所を見せるコマを 1 つ足す。筆先は最後に塗った所に置いたまま（跳んで点を打たない）
-            if here is None:
+        while True:
+            small=[c for c in comps if len(c[0]) < crumb and self.remaining.getpixel((int(c[1][0]),int(c[0][0])))]
+            if not small:
+                break
+            j=0 if here is None else min(range(len(small)),key=lambda i:math.dist(here,(small[i][1].mean(),small[i][0].mean())))
+            yy,xx=small[j]
+            comps=[c for c in comps if c is not small[j]]
+            to=(int(round(xx.mean())),int(round(yy.mean())))
+            if here is not None:
+                hops=max(1,math.ceil(math.dist(here,to)/max(2,radius*1.5)))
+                for q in range(1,hops):
+                    yield tuple(round(a+(b-a)*q/hops) for a,b in zip(here,to))+(radius,)
+            else:
                 yield None
-                here=quiet
-            yield *here,radius
+            first=(int(xx[0]),int(yy[0]))
+            last=(int(xx[-1]),int(yy[-1]))
+            if self._dab(first,last,radius):
+                yield *last,radius
+            for y,x in zip(yy.tolist(),xx.tolist()):
+                if self.remaining.getpixel((x,y)) and self._dab((x,y),(x,y),1):   # 筆の幅から外れた画素
+                    yield x,y,radius
+            here=to
         while comps:
             j=0 if here is None else min(range(len(comps)),key=lambda i:math.dist(here,(comps[i][1].mean(),comps[i][0].mean())))
             yy,xx=comps.pop(j)

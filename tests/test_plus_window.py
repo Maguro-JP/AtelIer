@@ -85,6 +85,36 @@ class PlusWindowTest(Flow):
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())
 
+    def test_plus_clean_ink_brushes_over_a_faded_line_art(self):
+        """清書を筆で描く間、下の線画は薄くなっている。濃いままの線画の上に清書の線が出て、二重線に見えた"""
+        guide = Image.new("RGB", (240, 320), "ivory")
+        ImageDraw.Draw(guide).rounded_rectangle((30, 70, 200, 260), radius=16, fill=(38, 125, 127),
+                                                outline=(22, 59, 63), width=6)
+        self.painter.paint = lambda prompt, seed, **kw: guide.copy()
+        self.w.feature_tour = lambda *a: None
+        self.w.size_pick.addItem("240×320 test", guide.size)
+        self.w.size_pick.setCurrentIndex(self.w.size_pick.count() - 1)
+        choose(self.w, PLUS)
+        seen = []
+        draw = self.w.show_phase_work
+
+        def record(image, tag):
+            out = draw(image, tag)
+            if tag.get("layer") == "清書" and self.w._player().active():
+                names = [layer.name for layer in self.w.canvas.layers]
+                line = self.w._pro_live().get("線画")
+                seen.append((line.opacity if line is not None else None, names))
+            return out
+        self.w.show_phase_work = record
+        with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("検品のテスト代替",))):
+            self.draw("still life")
+        self.assertTrue(seen, "清書を筆で描く所を通っていない")
+        for opacity, names in seen:
+            self.assertIsNotNone(opacity)
+            self.assertLess(opacity, 1.0, "清書を筆で描く間、線画が濃いまま")
+            self.assertLessEqual(names.count("清書"), 1, names)   # 工程のレイヤーと同じ名前を 2 枚並べない
+        self.w._player().finish()
+
     def test_plus_pen_preview_never_displays_old_rough_or_colored_guides(self):
         from atelier.paint.plus_reveal import InkTraceReplay
 

@@ -715,8 +715,9 @@ class ProModeTest(Base):
             job.one.connect(w.on_one)
             w.on_one(*completed[0])
             self.wait(lambda: len(w.images) == 1, "1 枚目が置かれない")
-            self.assertEqual(seen.put, [(PRO_FINAL, False, True)], "2 枚目を描き始めたあとに置いた 1 枚目が、筆を通らずに出た")
-            self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [("結果", False)])
+            # 工程は筆でレイヤーに描き終えている。描き終わりの絵で描き直さない（まとめて絵が出てきた）ので、置いたあとに筆は動かない
+            self.assertEqual(seen.put, [(PRO_FINAL, False, False)], "1 枚目を置くときに、描き終わりの絵を筆で出し直した")
+            self.assertEqual([(k, keep) for k, keep in seen.shows if k == "結果"], [])
             release.set()
             end = time.time() + 600
             while w.thread is not None and time.time() < end:

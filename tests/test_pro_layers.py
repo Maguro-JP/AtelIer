@@ -610,7 +610,8 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertFalse(self.layer("線画").visible)
         self.assertEqual(self.flat().tobytes(), paint.tobytes())
 
-    def test_pro_direct_ink_hides_but_keeps_the_colored_construction_layer(self):
+    def test_pro_direct_ink_fades_but_keeps_showing_the_colored_construction_layer(self):
+        """Pro の筆で線画を描くとき、アタリは隠さず薄くするだけ（隠すと工程の切り替わりで絵が消えて見えた）"""
         w = self.w
         w.canvas.new_canvas(W, H)
         guide = Image.new("RGB", (W, H), "white")
@@ -623,10 +624,12 @@ class ProLayersWindowTest(unittest.TestCase):
         w.show_phase_work(lines(4, 20), {"phase": "線画", "tool": "pen", "draw_on_layer": True})
         self.assertIs(self.layer("アタリ"), saved_guide)
         self.assertEqual(saved_guide.image, pixels)
-        self.assertFalse(saved_guide.visible)
-        self.assertEqual(self.flat().getpixel((32, 85)), (255, 255, 255))
+        self.assertTrue(saved_guide.visible)
+        self.assertLess(saved_guide.opacity, 1.0)
+        self.assertNotEqual(self.flat().getpixel((32, 85)), (255, 255, 255))
 
-    def test_matching_final_settles_on_the_same_layer_without_whiting_out(self):
+    def test_final_does_not_repaint_brushed_layers(self):
+        """筆で工程のレイヤーに描いた回は、描き終わりの絵で画素を差し替えず、筆も動かし直さない（まとめて絵が出てきた）"""
         w=self.w
         w.canvas.new_canvas(W,H)
         image=Image.new("RGB",(W,H),"#9f4532")
@@ -646,15 +649,14 @@ class ProLayersWindowTest(unittest.TestCase):
                 recorder.append(self.flat().tobytes())
             k["paint_into"]=record
             return show(*a,**k)
+        image2=Image.new("RGB",(W,H),"#2a6f9e")
+        path2=self.d/"different-final.png"
+        image2.save(path2)
         with mock.patch.object(player,"show",side_effect=spy):
-            self.assertTrue(w._put_pro_final(str(path),replace=False,exact_color=True))
-        self.assertEqual(self.flat().tobytes(),before)
-        for _ in range(4):
-            if player.active():
-                player._tick()
+            self.assertTrue(w._put_pro_final(str(path2),replace=False,exact_color=True))
         self.assertFalse(player.active())
         self.assertIs(self.layer("塗り"),layer)
-        self.assertEqual(recorder,[before])
+        self.assertEqual(recorder,[])
         self.assertEqual(self.flat().tobytes(),before)
 
     def test_existing_clean_repair_clears_only_its_transparent_pixels(self):
@@ -750,7 +752,11 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertTrue(accepted_layer.visible)
         self.assertEqual(self.flat().tobytes(), before.tobytes())
         drain()
-        self.assertEqual(self.flat().tobytes(), paint.tobytes())
+        # 筆が塗った物がそのまま結果（描き終わりのコマで工程の絵に差し替えない）。塗った所は工程の絵の色に近い
+        import numpy as np
+        got = np.asarray(self.flat().convert("RGB"), np.int16)
+        want = np.asarray(paint.convert("RGB"), np.int16)
+        self.assertLess(float(np.abs(got[40:80, 40:90] - want[40:80, 40:90]).mean()), 40.0)
         self.assertIs(self.layer("清書"), accepted_layer)
         self.assertEqual(accepted_layer.image, accepted_pixels)
 
