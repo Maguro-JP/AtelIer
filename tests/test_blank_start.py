@@ -73,7 +73,11 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
 
     def _window(self, d):
         from tests.test_works import window
-        return window(d)
+        w = window(d)
+        # この試験は筆（brush_reveal.Player と _phase_player）で工程の絵を見せる経路を測る。
+        # Pro の既定の道具で描く経路は tests/test_pro_draw_with_tools.py が測る
+        w.PRO_TOOL_DRAW = False
+        return w
 
     def _ask(self, w, i, name, img):
         FakeBox.instances = []

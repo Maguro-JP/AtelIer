@@ -78,7 +78,7 @@ class ProToolDrawMixin:
         src[kind] = img.copy()
         sample = img.copy()
         self._pro_tool_used = True
-        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, live))
+        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool))
         self.stop_button.setEnabled(True)
         self.recorder.add(img)
 
@@ -126,8 +126,18 @@ class ProToolDrawMixin:
         live[kind] = layer
         return layer
 
-    def _tool_prepare(self, img, kind: str, tool: str, live: dict):
+    def _run_layers(self) -> dict:
+        """この回の工程のレイヤー（種類 → レイヤー）。描き始めるときに読み直し、窓に持たせた 1 つの dict に書き足す。
+        順番待ちに入れたときの dict を持ち回ると、_pro_live が毎回新しい dict を返すので、先の工程が立てたレイヤーが
+        後の工程から見えず、影が「塗り」をもう 1 枚立てていた"""
+        live = self._pro_live()
+        self._pro_layers = live
+        return live
+
+    def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)"""
+        if live is None:
+            live = self._run_layers()
         import numpy as np
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
@@ -170,14 +180,15 @@ class ProToolDrawMixin:
         self._pro_layers = live
         queue = self._tool_queue()
         if "塗り" in live or any(k == "塗り" for k, _p in queue.items) or not pro.is_line_picture(final):
-            queue.add("塗り", lambda: self._tool_prepare(final, "塗り", pro.TOOL_OF["塗り"], live))
+            queue.add("塗り", lambda: self._tool_prepare(final, "塗り", pro.TOOL_OF["塗り"]))
         else:
             def top():
+                live = self._run_layers()
                 kind = pro.top_line(live)
                 for k in pro.hide_for("塗り", live):
                     if k in live and k != kind:
                         live[k].visible = False
-                return self._tool_prepare(final, kind, pro.TOOL_OF[kind], live)
+                return self._tool_prepare(final, kind, pro.TOOL_OF[kind])
             queue.add(pro.top_line(live), top)
         self.stop_button.setEnabled(True)
         return True
