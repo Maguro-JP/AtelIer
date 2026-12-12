@@ -390,6 +390,9 @@ class ToolPlayer:
         self._local = None
         self.ops, self._held = self._held, deque()
         self.op = None
+        if self.ops:
+            # 残りの色の速さを決め直す（整える回の速さのままだと、残りの色を整える回の目安の速さで描き、工程の目安を越えた）
+            self._set_pace(self.ops)
         self._next()
 
     def _next(self):
