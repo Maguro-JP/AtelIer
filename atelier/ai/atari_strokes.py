@@ -12,8 +12,15 @@
 前のアタリは、頭身の区切り・中心線・腕と脚の軸・手と足と主役の輪郭・仮に置いた目の高さ・中心の印も描いていた。
 当て推量の形やずれた線、意味の無い線が混ざり、見る人に不快なだけだった（利用者の指摘、2026-12-12）。
 体の点が模型で読めず見当（figure_guess）だけのときは、見当の位置に肩・腰・関節を描かない（頭の丸と十字は絵から測るので描く）。
+腰の点が無い上半身の絵は、読めた頭と肩の点から頭の丸と十字、肩の線、肩・肘・手首の印を描く。
 体の点が無く部位分けが読めたときは、部位の塊から測った頭の丸と十字、肩と腰の線だけを描く。
-どちらも無いときは人物の線を描かず、測れたパースの線だけにする。描かなかった物は訳を残す。
+どちらも無いときは人物の線を描かず、測れたパースの線だけにする。
+
+引く線の一覧は決め打ちしない。何が要るかは描く絵によって変わるので、絵の中に見つかった物（読めた体の点のうち主役の形の上に
+ある物、測れた地平線・足の裏・斜めの直線）からだけ決める。絵に無い物（上半身の絵の脚、人のいない絵の体、地平線の無い絵の目の高さ、
+床の四角）は、引く物にも「引かなかった線」にも入れない。前は決まった一覧と照らして、無い物を「引かなかった線」として毎回並べ、
+主役の形の外に置かれた体の点にも関節の印を引いて、絵に無い物の線を繰り返し引いていた（利用者の指摘、2026-12-12）。
+内訳の unread には、絵の中に在るのに測れなかった物だけを入れる。
 
 図形の当てはめはしない（利用者の決まり）。頭だけは利用者の設計「頭の円と十字」に従い、測った頭の枠に収まる楕円で描く。
 """
@@ -36,6 +43,7 @@ GUIDE_PRESSURE = 0.9   # 長い真っ直ぐな目安の線の一定の筆圧（�
 SHOULDER_REACH = 0.5   # 肩の点から上へ主役の形をたどる長さ（頭の高さの倍）。これより上まで形が続く側（髪や上げた腕が重なる）は、肩の上の縁を読めない
 SHOULDER_AGREE = 20.0  # 絵の肩の上の縁の傾きが、体の点の肩の傾きとこの度数以内なら、絵の傾きで線を引く（離れすぎは別の物の縁を読んだとみる。私の推測）
 HEAD_WIDE_MOST = 1.35  # 頭の形の幅として取る区間は、体の点から出した頭の幅のこの倍まで（広げた髪や肩まで頭にしない。私の推測）
+ON_SUBJECT = 0.12      # 体の点がこの距離（頭の高さの倍）の内に主役の形があれば、その点は絵の中に在る物とみる（私の推測）
 SECONDS_MOST = 3.0     # アタリの工程（内訳・線を測る・筆で描く）にかける秒の上限。768x1152 の人形の土台で、直す前は 4.8 秒、直したあとは 1.8 秒（試験が見る）
 
 
@@ -67,7 +75,10 @@ def perspective(base, frame, persp=None):
     if "eye_level" in persp["drawn"] and eye.get("source") != "horizon":
         persp["drawn"].remove("eye_level")
         persp.pop("eye_level", None)
-        persp["unread"]["eye_level"] = "背景に地平線が無いので、目の高さは測れません（仮に置きません）"
+    if "eye_level" not in persp["drawn"]:
+        persp["unread"].pop("eye_level", None)   # 地平線の無い絵には目の高さの線が無い（無い物を「測れなかった」にしない）
+    if "vanish" not in persp["drawn"]:
+        persp["unread"].pop("vanish", None)      # 斜めの直線の無い絵には消失点への線が無い
     if frame.get("kind") == "figure":
         soles = [v for k, v in (frame.get("measured") or {}).items() if k.endswith("足の裏")]
         if frame.get("feet_y") is not None and "mask" in soles:   # 地面は、主役の形で測った足の裏
@@ -79,14 +90,19 @@ def perspective(base, frame, persp=None):
             persp.pop("ground", None)
             if "ground" in persp["drawn"]:
                 persp["drawn"].remove("ground")
-            persp["unread"]["ground"] = ("足元が絵の外にあります" if frame.get("feet_y") is None
-                                         else "足の裏を主役の形で測れません（見当の高さには引きません）")
+            if frame.get("feet_y") is not None:   # 足は絵の中に在るのに、足の裏を測れなかった
+                persp["unread"]["ground"] = "足の裏を主役の形で測れません（見当の高さには引きません）"
+            else:   # 足元が絵に無い（上半身の絵など）。無い物の線は要らない
+                persp["unread"].pop("ground", None)
+    elif "ground" not in persp["drawn"]:
+        persp["unread"].pop("ground", None)
     return persp
 
 
 def strokes(base, frame, persp=None, labels=None):
     """描き終わりの絵（土台）と体の点から、アタリの色鉛筆のストロークを描く順に返す。返すのは (ストローク, 内訳)。
-    内訳: {"drawn": [描いた線の what], "unread": {線: 引かなかった訳}, "assumed": [], "count", "perspective", "measured"}。
+    内訳: {"drawn": [描いた線の what], "unread": {線: 絵の中に在るのに測れなかった訳}, "assumed": [], "count", "perspective",
+    "measured", "present": [絵の中に見つかった物]}。引く線は present からだけ決める（決め打ちの一覧と照らさない）。
     assumed は仮に置いた物の一覧で、仮に置く線を描かなくなったので空のまま返す（記録の形を変えない）"""
     w, h = base.size
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
@@ -99,47 +115,104 @@ def strokes(base, frame, persp=None, labels=None):
 
     persp = perspective(base, frame, persp)
     skeleton = None
+    present = []
     if frame.get("kind") == "figure":
-        _figure(base, frame, add, unread, measured, lw)
+        _figure(base, frame, add, unread, measured, lw, present)
     else:
-        missing = [u for u in (frame.get("unread") or []) if u.startswith("体の点")]
-        missing = missing[0] if missing else "体の点が読めません"
-        skeleton = _parts_figure(labels, add, unread, w, h) if labels is not None else None
-        if skeleton is not None:   # 体の点が無くても部位分けが読めた: 部位の塊から測った頭の丸と十字、肩と腰の線
-            unread["人物の骨組み"] = missing + "。部位分けの塊から測った頭・肩・腰だけを描きました（関節の位置は描きません）"
-        else:
-            unread["人物の骨組み"] = missing + "。測れる人物の線が無いので、測れたパースの線だけを描きました"
-    # パースの線（測れた物だけ）
+        upper = _upper_frame(base, frame)
+        if upper is not None:   # 腰の点が無い上半身の絵: 読めた頭と肩の点から測る（脚・腰は絵に無いので要らない）
+            _figure(base, upper, add, unread, measured, lw, present)
+            skeleton = {"source": "points-upper", "measured": list(present)}
+        elif labels is not None:
+            skeleton = _parts_figure(labels, add, unread, w, h)
+            if skeleton is not None:
+                present += skeleton["measured"]
+        # 体の点も部位の塊も無い絵（人のいない絵）は、人物の線を要らない物として引かず、訳も残さない。
+        # ただし体の点の模型が例外で止まった（絵に人がいるかを読めなかった）ときは、道具の訳として残す（黙って捨てない）
+        failed = [u for u in (frame.get("unread") or []) if u.startswith(("体の点を読めなかった訳", "体の点の見当"))]
+        if skeleton is None and failed:
+            unread["人物の骨組み"] = failed[0]
+    # パースの線（測れた物だけ。測れない絵には、その線が要らない）
     drawn_p = []
     eye = persp.get("eye_level") if "eye_level" in persp["drawn"] else None
     ground = persp.get("ground") if "ground" in persp["drawn"] else None
     if ground is not None:
         add(_row_line(w, ground["row"]), "地面", flat=GUIDE_PRESSURE)
         drawn_p.append("ground")
-    else:
-        unread["地面"] = persp["unread"].get("ground", "足元を測れません")
+        present.append("地面")
+    elif "ground" in persp["unread"]:   # 足は絵に在るのに測れなかったときだけ残す
+        unread["地面"] = persp["unread"]["ground"]
     if eye is not None:
         # 地平線は測った傾きのまま、画面の端から端まで 1 本の線で引く
         dy = math.tan(math.radians(eye.get("tilt") or 0.0)) * (w / 2)
         add([(0.0, eye["row"] - dy), (w - 1.0, eye["row"] + dy)], "目の高さ", flat=GUIDE_PRESSURE)
         drawn_p.append("eye_level")
-    else:
-        unread["目の高さ"] = persp["unread"].get("eye_level", "目の高さを測れません")
+        present.append("地平線")
     segs = (persp.get("vanish") or {}).get("segments") or [] if "vanish" in persp["drawn"] else []
     if segs:
         for sg in segs:   # 背景の斜めの直線から測った消失点へ向かう線（decisions 486）
             add([(sg[0], sg[1]), (sg[2], sg[3])], "消失点への線")
         drawn_p.append("vanish")
-    else:
-        persp["unread"].setdefault("vanish", "背景に測れる斜めの直線が無いので、消失点を測れません")
-    unread["床の四角"] = "床の形は土台から線で読めないので、四角を当てはめず置きません"
+        present.append("消失点")
+    if "all" in persp["unread"]:   # パースを測る所が例外で止まった（絵の物ではなく道具の訳）
+        unread["パース"] = persp["unread"]["all"]
     persp["drawn"] = drawn_p
     drawn = []
     for s in out:
         if s["what"] not in drawn:
             drawn.append(s["what"])
     return out, {"drawn": drawn, "unread": unread, "assumed": [], "count": len(out), "perspective": persp,
-                 "measured": measured, **({"skeleton": skeleton} if skeleton is not None else {})}
+                 "measured": measured, "present": list(dict.fromkeys(present)),
+                 **({"skeleton": skeleton} if skeleton is not None else {})}
+
+
+def _upper_frame(base, frame):
+    """腰の点が無い（上半身の絵の）塊の目印に、読めた体の点（body_frame が残す frame["points"]）から、頭と肩と腕だけの
+    人物の目印を作る。肩 2 つと目か鼻が読めなければ None。腰・膝・足首は入れない（絵に無い物の線を引かない）"""
+    from atelier.ai import body_frame as bf
+    p = bf.clean_points(frame.get("points"))
+    sh = {s: p.get(f"{bf._POINT_NAME[s]}_shoulder") for s in bf.SIDES}
+    eyes = [q for q in (p.get("left_eye"), p.get("right_eye")) if q is not None]
+    nose = p.get("nose")
+    if not (all(sh.values()) and (eyes or nose)):
+        return None
+    sh_y = (sh["右"][1] + sh["左"][1]) / 2
+    eye_y = sum(q[1] for q in eyes) / len(eyes) if eyes else nose[1] - 0.1 * (sh_y - nose[1])
+    if sh_y - eye_y < 3.0:
+        return None
+    H = max(4.0, bf.HEAD_FROM_EYES * (sh_y - eye_y))
+    nose_x = nose[0] if nose is not None else sum(q[0] for q in eyes) / len(eyes)
+    cx = (eyes[0][0] + eyes[1][0]) / 2 if len(eyes) == 2 else nose_x
+    hw = H * 0.9
+    top = eye_y - bf.TOP_ABOVE_EYES * H
+    side = {s: bf._POINT_NAME[s] for s in bf.SIDES}
+    elbows = {s: p.get(f"{side[s]}_elbow") for s in bf.SIDES}
+    wrists = {s: (p.get(f"{side[s]}_wrist") if elbows[s] is not None else None) for s in bf.SIDES}
+    none = {s: None for s in bf.SIDES}
+    mask = frame.get("subject")
+    return {"kind": "figure", "size": base.size, "head_box": (cx - hw / 2, top, cx + hw / 2, top + H), "head_h": H,
+            "head_w": hw, "eye_y": eye_y, "nose_x": nose_x, "shoulders": sh, "hips": dict(none), "elbows": elbows,
+            "wrists": wrists, "knees": dict(none), "ankles": dict(none), "mask": mask, "feet_y": None,
+            "measured": {"points": "upper"}}
+
+
+def present_point(c, frame, H):
+    """体の点 c が絵の中に在る物か: 絵の中にあり、主役の形が読めるときは、その点の近く（頭の高さの ON_SUBJECT 倍の内）に主役の形がある。
+    姿勢の模型は絵に無い関節（上半身の絵の腰・膝、服に隠れた手首）にも点を置くことがあり、そのまま印を引くと、絵に無い物の線になった"""
+    if c is None:
+        return False
+    w, h = frame["size"]
+    if not (0 <= c[0] < w and 0 <= c[1] < h):
+        return False
+    mask = frame.get("mask")
+    if mask is None:
+        return True
+    import numpy as np
+    m = np.asarray(mask, bool)
+    r = max(2, int(round(ON_SUBJECT * H)))
+    x, y = int(round(c[0])), int(round(c[1]))
+    win = m[max(0, y - r):y + r + 1, max(0, x - r):x + r + 1]
+    return bool(win.any())
 
 
 PART_LEAST = 0.0005   # 部位分けの塊とみる、絵の面積に対するこの割合（これより小さい番号の欠片は読めなかったことにする。担当の推測）
@@ -206,14 +279,12 @@ def _parts_figure(labels, add, unread, w, h):
         fy, fx = np.nonzero(face)
         nose_x, eye_y = float(fx.mean()), float(fy.min() + 0.45 * (fy.max() + 1 - fy.min()))
         head_cross(add, (x0, top, x1, chin), nose_x, eye_y)
-    else:
+    else:   # 顔の見えない頭（後ろ姿など）。顔が無いので十字は要らない
         add(head_circle(x0, top, x1, chin), "頭の形")
-        unread["十字"] = "部位分けで顔の塊が読めないので、顔の向きと目の高さを測れません"
     measured.append("頭")
     lower = part(list(PART_LOWER))
     for name, mask in (("肩の線", torso), ("腰の線", lower)):
-        if mask is None:
-            unread[name] = "部位分けで下の服の塊が読めません"
+        if mask is None:   # その部位が絵に無い（上半身の絵の腰など）。無い物の線は要らない
             continue
         cols = np.nonzero(mask.any(axis=0))[0]
         got = _top_edge(mask, float(cols.min()), float(cols.max() + 1))
@@ -336,33 +407,41 @@ def shoulder_line(frame):
     return (a[0], my + (a[0] - mx) * k), (b[0], my + (b[0] - mx) * k), "picture"
 
 
-def _figure(base, frame, add, unread, measured, lw):
-    """人物の線: 頭の丸と十字、肩と腰の線、関節の印。体の点が見当（figure_guess）だけのときは、頭の丸と十字だけ"""
+def _figure(base, frame, add, unread, measured, lw, present=None):
+    """人物の線: 頭の丸と十字、肩と腰の線、関節の印。体の点が見当（figure_guess）だけのときは、頭の丸と十字だけ。
+    引くのは絵の中に在る物（present_point）だけで、無い関節・無い腰の線は引かず、引かなかった線にも数えない"""
+    present = [] if present is None else present
     box, src = measured_head(base, frame)
     measured["頭"] = src
     head_cross(add, box, frame["nose_x"], frame["eye_y"])
+    present.append("頭")
     if (frame.get("measured") or {}).get("points") == "guess":
         unread["肩と腰の線・関節の位置"] = "体の点を模型で読めず見当しか無いので、見当の位置には描きません"
         return
     H, W = frame["head_h"], frame["head_w"]
     shs, hps = frame["shoulders"], frame["hips"]
-    ra, la, how = shoulder_line(frame)
-    measured["肩の傾き"] = how
-    for name, (a, b) in (("肩の線", (ra, la)), ("腰の線", (hps["右"], hps["左"]))):
+    here = {joint: {s: (store.get(s) if present_point(store.get(s), frame, H) else None) for s in ("右", "左")}
+            for joint, store in (("肩", shs), ("肘", frame["elbows"]), ("手首", frame["wrists"]), ("腰", hps),
+                                 ("膝", frame["knees"]), ("足首", frame["ankles"]))}
+    lines = []
+    if all(here["肩"].values()):
+        ra, la, how = shoulder_line(frame)
+        measured["肩の傾き"] = how
+        lines.append(("肩の線", (ra, la)))
+    if all(here["腰"].values()):
+        lines.append(("腰の線", (hps["右"], hps["左"])))
+    for name, (a, b) in lines:
+        present.append(name)
         if math.hypot(b[0] - a[0], b[1] - a[1]) >= SHORT_LINE * W:
             add([a, b], name)
-        else:
-            unread[name] = "横向きで線が短いので、関節の印だけにしました"
-    E, WR, K, A = frame["elbows"], frame["wrists"], frame["knees"], frame["ankles"]
+        else:   # 横向きで線が短い。線は引かず、関節の印で示す（無い物ではないので測った訳に残す）
+            measured[name] = "short"
     r = max(lw * 2, H * JOINT_TICK)
-    for joint, store in (("肩", shs), ("肘", E), ("手首", WR), ("腰", hps), ("膝", K), ("足首", A)):
+    for joint, store in here.items():
         for s in ("右", "左"):
-            c = store.get(s)
-            if c is None:
-                unread[f"{s}{joint}の印"] = f"{joint}の点が読めません"
-                continue
-            if not (0 <= c[0] < frame["size"][0] and 0 <= c[1] < frame["size"][1]):
-                unread[f"{s}{joint}の印"] = f"{joint}の点が絵の外にあります"
+            c = store[s]
+            if c is None:   # 絵に無い関節（絵の外・主役の形の外・模型が読まなかった）。要らない物なので訳も残さない
                 continue
             add([(c[0] - r, c[1]), (c[0] + r, c[1])], f"{s}{joint}の印")
             add([(c[0], c[1] - r), (c[0], c[1] + r)], f"{s}{joint}の印")
+            present.append(f"{s}{joint}")

@@ -56,7 +56,7 @@ class OnlyMeasuredLinesTest(unittest.TestCase):
                 self.assertIn(need, whats)
             # 白い紙に地平線は無い: 目の高さは仮に置かず、描かない
             self.assertNotIn("目の高さ", whats)
-            self.assertIn("目の高さ", info["unread"])
+            self.assertNotIn("目の高さ", info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
             self.assertEqual(info["assumed"], [])
 
     def test_no_points_and_no_parts_draws_no_figure_lines(self):
@@ -65,7 +65,7 @@ class OnlyMeasuredLinesTest(unittest.TestCase):
         frame = body_frame.measure(base, points={})
         strokes, info = atari_strokes.strokes(base, frame)
         self.assertEqual({s["what"] for s in strokes} - {"地面", "目の高さ", "消失点への線"}, set())
-        self.assertIn("人物の骨組み", info["unread"])
+        self.assertNotIn("人物の骨組み", info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
 
     def test_guessed_points_draw_only_the_head(self):
         """体の点が見当（figure_guess）だけのときは、見当の位置に肩・腰・関節を描かない"""
