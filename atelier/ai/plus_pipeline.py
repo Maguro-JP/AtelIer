@@ -519,7 +519,7 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None, s
         except Exception:
             pass  # No imaginary eyes drawn on an unconfirmed location.
     # 線画の影は線画と一緒に描く（頼みが影を断ったとき＝shade が偽のときだけ描かない）
-    shadow=(_line_shadow(reference,old_ink if restored else render(scene_strokes.ink(reference,cleaned+details,"pen"),reference.size))
+    shadow=(_line_shadow(reference,old_ink if restored else render(scene_strokes.ink(reference,cleaned+details,"pen",major_count=min(12,len(cleaned))),reference.size))
             if shade else [])
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),

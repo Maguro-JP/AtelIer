@@ -67,7 +67,7 @@ class PlusWindowTest(Flow):
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("検品のテスト代替",))):
             self.draw("still life")
         self.assertEqual(len(calls),1)
-        self.assertEqual([p[0] for p in phases],["線画","清書","塗り"])
+        self.assertEqual([p[0] for p in phases],["線画","清書","塗り","影","明暗","ハイライト"])
         self.assertTrue(all(p[1] for p in phases))
         self.assertIn("下絵なぞり・線画", status)
         self.assertIn("下絵なぞり・清書", status)

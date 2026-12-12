@@ -64,7 +64,7 @@ class ProInkShadowTest(TestCase):
         interrupted = []
         keep = ink_shadow.keep_clear
         with TemporaryDirectory() as work, patch.object(pause_keep, "ROOT", Path(work) / "paused"), \
-                patch.object(ink_shadow, "plan", side_effect=fixture) as plan, \
+                patch.object(ink_shadow, "plan_any", side_effect=fixture) as plan, \
                 patch.object(ink_shadow, "keep_clear", side_effect=interrupt_once) as retain, \
                 patch.object(phase_dirt, "admit", side_effect=lambda _before, after, **_: (after, [], {})):
             args = Rec(), "1girl, school uniform, hatching", 7, (64, 96), Path(work) / "drawing"

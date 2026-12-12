@@ -80,12 +80,13 @@ def kind_of(tag: dict) -> str:
     got = (tag or {}).get("layer")
     if got in KINDS:
         return got
+    # layer の無い印は、影・明暗・ハイライト・仕上げのレイヤーが無かった前の版の物。その版と同じく色は全部「塗り」に置く
     phase = (tag or {}).get("phase", "")
-    if phase in KINDS:   # 工程の名前がそのままレイヤーの種類の名前（清書など）
+    if phase in KINDS[:5]:   # 工程の名前がそのままレイヤーの種類の名前（清書など）
         return phase
     from atelier.ai.phases import layer_of
     got = layer_of(phase)
-    return got if got in KINDS else "塗り"
+    return got if got in KINDS[:5] else "塗り"
 
 
 def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:

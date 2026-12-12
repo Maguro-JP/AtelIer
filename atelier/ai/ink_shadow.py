@@ -56,10 +56,18 @@ def plan_any(ref, ink, labels):
     if ref.size != ink.size:
         ref = ref.resize(ink.size)
     plain, keys = hue_labels(ref)
-    return plan(ref, ink, plain, keys)
+    # 面を 1 つずつ、plan が描く面の番号（2）にして渡す（plan の決まりと呼び方は部位分けの絵と同じまま）
+    marks = []
+    for key in keys:
+        one = (plain == key).astype(plain.dtype) * 2
+        if one.any():
+            marks += plan(ref, ink, one)[:256 - len(marks)]
+        if len(marks) >= 256:
+            break
+    return marks
 
 
-def plan(ref, ink, labels, keys=(2, 4, 5, 6, 7, 17)):
+def plan(ref, ink, labels):
     """Draw selected dark planes in a material, not all dark pigment as shadow."""
     import numpy as np
     from PIL import Image
@@ -82,7 +90,7 @@ def plan(ref, ink, labels, keys=(2, 4, 5, 6, 7, 17)):
     native = []
     # Match luminance within its material, not relative to the full paper:
     # a dark coat is not itself a shadow. Skin/hands and backgrounds untouched.
-    for key in keys:
+    for key in (2, 4, 5, 6, 7, 17):
         material = labels == key
         if material.sum() < w * h * .001:
             continue

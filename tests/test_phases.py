@@ -1972,9 +1972,9 @@ class WorkLayerTest(unittest.TestCase):
         from tests.test_pro_draw_with_tools import drain
         drain(w)
         log = [r["name"] for r in w._pro_tool_queue.log]
-        self.assertEqual(log, ["アタリ", "塗り", "塗り"], log)   # 届いた工程を全部、届いた順に道具で描いた
+        self.assertEqual(log, ["アタリ", "塗り", "影"], log)   # 届いた工程を全部、届いた順に道具で描いた
         names = [l.name for l in w.canvas.layers]
-        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」に描き足す（増やさない）
+        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り", "影"], names)   # 影は塗りの上の「影」のレイヤーに描く
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
         color = top.image.pixelColor(30, 30)

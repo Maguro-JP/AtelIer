@@ -1233,7 +1233,7 @@ class PhaseTagTest(unittest.TestCase):
 
     def test_layer_of(self):
         self.assertEqual([phases.layer_of(n) for n in phases.NAMES[1:]],
-                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "塗り", "塗り", "塗り", "塗り"])
+                         ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り", "影", "明暗", "ハイライト", "仕上げ", "仕上げ"])
         self.assertEqual(phases.layer_of("線の仕上げ"), "線画")
         self.assertEqual(phases.layer_of("サムネイル"), "ラフ画")   # 前の名前の記録
         self.assertEqual(pro.kind_of({"phase": "影"}), "塗り")       # layer の無い前の版の印

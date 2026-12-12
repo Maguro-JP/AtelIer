@@ -16,7 +16,7 @@ class GuardedPlusSafety(Flow):
         self.w._player().timer.setInterval(0)
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))),patch("atelier.paint.timelapse.reconstruct",wraps=timelapse.reconstruct) as synthetic:
             self.draw("minimal subject")
-        self.assertEqual(stages,["線画","清書","塗り"])
+        self.assertEqual(stages,["線画","清書","塗り","影","明暗","ハイライト"])
         self.assertEqual(len(self.w.batch),1)
         rec=self.w.recorder
 
@@ -97,5 +97,5 @@ class GuardedPlusSafety(Flow):
              patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
         self.assertEqual(observations,[("下絵なぞり・" + stage, stage, True, True)
-                                       for stage in ("線画", "清書", "塗り")])
-        self.assertEqual(finishes, [(3,False)])
+                                       for stage in ("線画", "清書", "塗り", "影", "明暗", "ハイライト")])
+        self.assertEqual(finishes, [(6,False)])
