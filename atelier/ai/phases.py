@@ -31,7 +31,8 @@
   一番軽い所より PROGRESS_MIN 以上下がらない直し。これが NO_PROGRESS 回続いたら、その項目の直しをやめて残った崩れにし、次へ進む。
   同じ操作で同じ結果になる直しは繰り返さない。重さは 0 より下がらず、進んだと数えるたびに PROGRESS_MIN ずつ下がるので、直しは必ず終わる
 - 模型に渡す言葉は頼みを訳した言葉だけ。ただし線の工程では、ラフ（ラフ画・アタリ）は鉛筆のラフの言葉（ROUGH_WORDS）、線画はペンの言葉（PEN_WORDS）、清書は G ペンの言葉（GPEN_WORDS）を足す。渡した言葉は「模型に渡す言葉:」の知らせにし、進み具合の欄の詳細にだけ置く
-- 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。計画が伸びたら「要る工程 a→b」を出す
+- 工程の始めには必ず「工程 i/N「名前」」の知らせを出す（i と N は計画の中の見せる工程の番号と数）。工程の番号・要る工程の数・累計の工程の数が
+  変わるたびに COUNT_NOTE の知らせを出す（直しで計画が伸びたら、その場で N を増やす）。数は進み具合の欄の 1 行にだけ出し、文にはしない
 - 前の工程の絵に描き重ねたら、前の絵の色と明るさに合わせる（phase_tools.guard）
 - 描く処理・清書・直し・後処理の出力は、全部 1 つの門（draw の中の admit。物差しは atelier/ai/phase_dirt.py）を通してから次へ渡す。
   前の絵より汚れ（斑点、縁のギザギザ、二重の輪郭、色むら、線の太り）が増えた出力は採らず、前の絵のまま進む。止めない・聞かない。
@@ -238,6 +239,14 @@ def fix_words(regions):
             seen.append(w)
     return ", ".join(seen)
 COMPLEMENT_NOTE = "AI の補完の指示: "   # 思考の模型が足した言葉。利用者の頼みの言葉とは別に、詳細にだけ出す
+COUNT_NOTE = "工程の数: "   # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」の数だけを渡す知らせ。欄が読んで行を書き換え、文としては出さない
+
+
+def count_note(i: int, n: int, total: int) -> str:
+    """今の工程の番号 i、今わかっている要る工程の数 n、直しを含めてここまでに描いた工程の数 total を、欄へ渡す知らせにする"""
+    return f"{COUNT_NOTE}{i}/{n}、累計 {total}"
+
+
 WORDS_NOTE = "模型に渡す言葉: "   # この頭の知らせは会話に出さず、進み具合の欄の詳細にだけ置く（atelier/panels/activity_panel.py）
 GO, REDO, WORDS = "go", "redo", "words"   # 工程の確かめの答え
 
@@ -3199,6 +3208,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img.save(path)
         if publish:
             show_phase(shown if shown is not None else img, i, strokes=strokes)
+        try:
+            tell_count()   # 工程の途中の直しで描いた絵も、その場で累計に足して欄へ出す
+        except Stopped:
+            # 窓の知らせは止める旗を見る。保存した絵の道を返す前に止めると、保存した絵が記録から漏れるので、ここでは止めない
+            # （旗は立ったままなので、次の区切りで止まる）
+            pass
         return str(path)
 
     def keep_pause(why_label, extra=None):
@@ -3514,23 +3529,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return [step("mend", i, item, flaws=[f], k=k, how={"mask": "shape", "flaws": [f], **({"regions": regs} if regs else {})})
                 for f in flaws]
 
-    said_no = [0]   # 窓に最後に知らせた今の工程の番号（「工程 i/N」と「今の工程 i/N」）
+    said_no = [0]   # 窓に最後に知らせた今の工程の番号（「工程 i/N」と COUNT_NOTE）
+    told = [None]   # 窓に最後に知らせた (今の工程の番号, 要る工程の数, 累計)。同じ数を 2 度知らせない
+
+    def tell_count():
+        """進み具合の欄の 1 行の数（今の工程 i、要る工程の数 N、累計 m）を、変わったときだけ知らせる"""
+        key = (said_no[0], plan.need(), total)
+        if key[0] and key != told[0]:
+            told[0] = key
+            say(count_note(*key))
 
     def grew(old):
-        """要る工程の数が変わったら知らせる。今の工程が飛ばされて数から外れ、前に知らせた番号が要る工程の数を超えたときは、
-        今の工程の番号も知らせ直す。要る工程の数だけを知らせると、窓の見出しは前に知らせた番号のまま N だけが減り、
-        「工程 55/54」と出た。超えないときは番号を知らせ直さない（見出しの番号が 1 つ戻って見えるのを避ける。
+        """要る工程の数が変わったら、その場で欄の数（COUNT_NOTE）を知らせ直す。今の工程が飛ばされて数から外れ、前に知らせた番号が
+        要る工程の数を超えたときは、今の工程の番号も直して知らせる。N だけを直すと、窓の見出しは前に知らせた番号のまま
+        「工程 55/54」と出た。超えないときは番号を直さない（見出しの番号が 1 つ戻って見えるのを避ける。
         次の工程の知らせが飛ばした工程と同じ番号で続く）"""
         new = plan.need()
         cur = plan.current()
         now = plan.reached() if cur is not None and plan.shown(cur) else 0
-        fix = f"（今の工程 {now}/{new}）" if now and said_no[0] > new else ""
-        if now and fix:
+        if now and said_no[0] > new:
             said_no[0] = now
-        if new != old:
-            say(f"要る工程 {old}→{new}{fix}")
-        elif fix:
-            say(fix.strip("（）"))
+        tell_count()   # old と同じ数なら知らせない（tell_count が前に知らせた数と比べる）
 
     def make_checklist(row):
         """アタリを描き始める前に、アタリで確かめる物の一覧を作る（atelier/ai/phase_items.py の checklist）。
@@ -4078,8 +4097,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             j, nn = plan.number()
             said_no[0] = j
             label = "ラフ画／構図の準備" if i == 1 and kind == "draw" else plan.label(s)
-            say(f"工程 {j}/{nn}「{label}」（直し {fixes} 回、累計 {total} 工程）: "   # 画面は「工程 i/N 名前」とかかった工程の累計を出す
+            # 数（i/N と累計）は COUNT_NOTE で欄の 1 行にだけ出す。ここに「直し n 回、累計 m 工程」を足すと、同じ数が文でも出て欄が汚れた
+            say(f"工程 {j}/{nn}「{label}」: "
                 + (phase_info[i][1] if kind == "draw" else f"見る物: {phase_info[i][2]}" if kind in ("check", "recheck") else "、".join(s.get("flaws", [])[:3])))
+            tell_count()
             progress("drawing", left_now)
             tones.clear()
             t0 = time.time()
@@ -5062,6 +5083,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                  "choices": choices, "retry_from": retry_name, "remaining_retries": left_to_try,
                  "terminal_review": True, "key": pause_key}
         plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
+        tell_count()   # 聞く工程を足した分も N に入れる
         asked["step"] = plan.number()[0]
         entry_step = dict(st)
         keep_pause("最終検品で崩れが残ったため保留", {"asked": asked})

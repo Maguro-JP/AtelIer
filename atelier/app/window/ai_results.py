@@ -412,7 +412,8 @@ class AiResultsMixin:
             self.say(f"止めた所までの絵をレイヤーに置けませんでした（{e}）")
         if visible_at_stop is not None:
             self._keep_stopped_preview(f.parent, visible_at_stop)
-        self.say(head + f"。要る工程は今 {need}、累計 {total} 工程を描きました")
+        # 要る工程の数と累計は進み具合の欄の 1 行（工程 i/N 名前　累計 m 工程）にだけ出す。同じ数を文にして会話に重ねない
+        self.say(head)
         self.say("残った崩れ: " + ("、".join(left[:5]) if left else "この工程はまだ検品していません"))
         return head, (f"残った崩れ {len(left)} 件。" if left else "") + self._work_note(hidden=hid)
 
