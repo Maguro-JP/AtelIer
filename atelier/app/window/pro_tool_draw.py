@@ -85,6 +85,8 @@ class ProToolDrawMixin:
         src[kind] = img.copy()
         sample = img.copy()
         self._pro_tool_used = True
+        if tag.get("draw_on_layer"):
+            self._pro_draw_on_layer = True   # 工程のレイヤーに描いた物がこの回の結果（描き終わりの絵で描き直さない。_put_pro_final）
         self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool))
         self.stop_button.setEnabled(True)
         self.recorder.add(img)
