@@ -59,7 +59,8 @@ class ShowFinalTest(unittest.TestCase):
 
 class RefineThumbTest(unittest.TestCase):
     """refine の完成した出力は、進みポップアップのサムネイルに即座に出さない。
-    キャンバスへの筆の見せ方は従来どおり行う。印のない途中の絵（拡散の途中）は、Pro モードで描いている回なら従来どおり出す"""
+    Pro の回の途中の絵（refine の出力も、印のない拡散の途中も）は、キャンバスにもなぞって見せない。
+    工程は道具が 1 画ずつ描くので、途中の絵は記録にだけ残す"""
 
     def make_window(self):
         from atelier.ai.engine import Studio
@@ -79,7 +80,7 @@ class RefineThumbTest(unittest.TestCase):
         from atelier.ai.engine import REFINE_TAG
         w = self.make_window()
         # refine の完成した出力は、Pro モードの線画の工程から届く。窓を Pro モードで描いている最中の形にする
-        # （描く仕事が裏で動いていて、描き手が工程に分けて描いている）。筆で見せるのは Pro モードで描いている回だけ
+        # （描く仕事が裏で動いていて、描き手が工程に分けて描いている）
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.studio.last_phase_keep = w.studio.out / "phases"
@@ -89,14 +90,12 @@ class RefineThumbTest(unittest.TestCase):
         w.show_preview(im)
         from PySide6.QtWidgets import QLabel
         self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
-        player = getattr(w, "_phase_player", None)
-        self.assertIsNotNone(player)                              # キャンバスの見せ方は行う
-        self.addCleanup(player.finish)
+        self.assert_not_traced(w)
 
     def test_plain_preview_uses_only_canvas(self):
         w = self.make_window()
         # 途中の絵を見せるのは Pro モードで描いている回だけ（AI モードの回はキャンバスにもポップアップにも出さない）。
-        # 印のない途中の絵もキャンバスで描き、ポップアップに縮小図を出さない
+        # 印のない途中の絵も、なぞって見せず、ポップアップに縮小図を出さない
         w.job = w._worker = object()
         w.job_kind = "draw"
         w.studio.last_phase_keep = w.studio.out / "phases"
@@ -104,8 +103,16 @@ class RefineThumbTest(unittest.TestCase):
         w.show_preview(solid((40, 40, 220)))
         from PySide6.QtWidgets import QLabel
         self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
-        self.assertTrue(w._phase_player.active())
-        self.addCleanup(w._phase_player.finish)
+        self.assert_not_traced(w)
+
+    def assert_not_traced(self, w):
+        """Pro の回の途中の絵は、なぞって見せない（工程は道具が 1 画ずつ描く。pro_tool_draw.py）。
+        筆の見せ方も道具の列も動かず、覗く窓（重ね絵）も立たない"""
+        player = getattr(w, "_phase_player", None)
+        self.assertFalse(player is not None and player.active(), "途中の絵をなぞって見せました")
+        queue = getattr(w, "_pro_tool_queue", None)
+        self.assertFalse(queue is not None and queue.active(), "途中の絵を道具で描き始めました")
+        self.assertFalse(hasattr(w.canvas, "overlay"))
 
 
 class LayerPanelIconTest(unittest.TestCase):

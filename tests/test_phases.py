@@ -1944,18 +1944,20 @@ class WorkLayerTest(unittest.TestCase):
     （前は作業用のレイヤー 1 枚の中身を差し替えていた。レイヤー分けの細かい確かめは tests/test_pro_layers.py）"""
 
     def test_work_layer_on_top_and_undoable(self):
+        """工程の絵は手本として、道具で種類ごとのレイヤーに描く（atelier/app/window/pro_tool_draw.py）。
+        下塗りと影は同じ「塗り」のレイヤーに描き（前は影がもう 1 枚「塗り」を立てた）、元のレイヤーは変えず、
+        元に戻すは工程 1 つぶんが 1 手（docs/knowledge/decisions.md 2026-12-06）"""
         from PIL import Image
         from atelier.app.main_window import Window
         from tests.test_editing import app
         qapp = app()
         d = Path(self.enterContext(TemporaryDirectory()))
         w = Window(Studio(FakeWords(), Painter(), d))
-        # 工程の絵をそのままレイヤーに置く見せ方（筆の経路）の決まりを測る。Pro の既定の道具で描く経路は
-        # 手本に近づけるだけで画素は同じにならないので、tests/test_pro_draw_with_tools.py が別に測る
-        w.PRO_TOOL_DRAW = False
+        w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める
         self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
-        w.canvas.new_canvas(64, 64) if hasattr(w.canvas, "new_canvas") else None
+        w.canvas.new_canvas(64, 64)
         before = [(l.name, l.visible) for l in w.canvas.layers]
+        undo0 = len(w.canvas.undo_stack)
         w.thread = object()   # 描いている間だけ受け取る
         for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((210, 60, 60), "影")), 1):
             im = Image.new("RGB", (64, 64), "white")
@@ -1966,45 +1968,23 @@ class WorkLayerTest(unittest.TestCase):
             im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
             w.show_preview(im)
             qapp.processEvents()
-            if getattr(w, "_phase_player", None) is not None:
-                w._phase_player.finish()
         w.thread = None
+        from tests.test_pro_draw_with_tools import drain
+        drain(w)
+        log = [r["name"] for r in w._pro_tool_queue.log]
+        self.assertEqual(log, ["アタリ", "塗り", "塗り"], log)   # 届いた工程を全部、届いた順に道具で描いた
         names = [l.name for l in w.canvas.layers]
-        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」の中身を替える（増やさない）
+        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」に描き足す（増やさない）
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
-        self.assertEqual(top.image.pixelColor(30, 30).red(), 210)   # 3 回目の絵に置き直した
+        color = top.image.pixelColor(30, 30)
+        # 3 回目の手本（影の色）に道具で近づけた。道具で描くので画素は手本と同じにはならない
+        self.assertLess(max(abs(color.red() - 210), abs(color.green() - 60), abs(color.blue() - 60)), 25, color.name())
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:len(before)]], before)   # 元のレイヤーはそのまま
-        w.canvas.undo()
+        self.assertEqual(len(w.canvas.undo_stack) - undo0, len(log))
+        for _ in log:
+            w.canvas.undo()
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
-
-    def test_tool_path_puts_each_kind_on_one_layer(self):
-        """Pro の既定の道具で描く経路でも、下塗りと影は同じ「塗り」のレイヤーに描く（前は影がもう 1 枚「塗り」を立てた）"""
-        from PIL import Image
-        from atelier.app.main_window import Window
-        from tests.test_editing import app
-        qapp = app()
-        d = Path(self.enterContext(TemporaryDirectory()))
-        w = Window(Studio(FakeWords(), Painter(), d))
-        w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める
-        self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
-        w.canvas.new_canvas(64, 64)
-        before = [l.name for l in w.canvas.layers]
-        w.thread = object()
-        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((210, 60, 60), "影")), 1):
-            im = Image.new("RGB", (64, 64), "white")
-            for x in range(8, 56):
-                for y in range(8, 56):
-                    if name != "アタリ" or x in (8, 55) or y in (8, 55):
-                        im.putpixel((x, y), c)
-            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
-            w.show_preview(im)
-            qapp.processEvents()
-        w.thread = None
-        queue = w._pro_tool_queue
-        while queue.active():
-            queue.step(0.016)
-        self.assertEqual([l.name for l in w.canvas.layers], before + ["アタリ", "塗り"])
 
 
 class NoSketchModelTest(unittest.TestCase):

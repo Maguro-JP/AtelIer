@@ -146,11 +146,12 @@ class BrushRevealTest(unittest.TestCase):
 
 class MidDrawBrushTest(unittest.TestCase):
     def test_mid_preview_moves_the_brush(self):
-        """Pro モードで描いている途中の絵も筆で見せる。裏で描いていても、画面上は今筆が動いている。
-        前は途中の絵を重ね絵に直接置くだけで、筆は動かなかった。
-        Pro モードで描いている回でなければ、途中の絵は筆を通さず、キャンバスにも出さない（仕上がった絵を 1 回で置く）"""
+        """Pro モードの拡散の途中の絵は、なぞって見せない（Pro の工程は道具で 1 本ずつ描く。atelier/app/window/pro_tool_draw.py）。
+        Plus モード（生成した絵をなぞる描き方）の途中の絵は、今までどおり筆の再生で見せる。
+        どちらでもない回の途中の絵は、筆を通さず、キャンバスにも出さない（仕上がった絵を 1 回で置く）"""
         from tempfile import TemporaryDirectory
 
+        from atelier.app.settings import PLUS, PRECISE
         from tests.test_uifix import app, spin
         from tests.test_works import window
         with TemporaryDirectory() as d:
@@ -165,11 +166,23 @@ class MidDrawBrushTest(unittest.TestCase):
                 w.job = w._worker = object()
                 w.job_kind = "draw"
                 w.studio.last_phase_keep = Path(d) / "phases"
+                w.settings.set("draw_way", PRECISE)
+                frames = len(w.recorder.frames)
+                mid = line_art()
+                ImageDraw.Draw(mid).rectangle((2, 2, 8, 8), fill="black")   # 前の途中の絵と違う絵（同じ絵は記録に重ねない）
+                w.show_preview(mid)
+                player = getattr(w, "_phase_player", None)
+                self.assertFalse(player is not None and player.active(), "Pro の途中の絵をなぞって見せた")
+                queue = getattr(w, "_pro_tool_queue", None)
+                self.assertFalse(queue is not None and queue.active(), "途中の絵を道具の手本にした（手本は工程の絵だけ）")
+                self.assertFalse(hasattr(w.canvas, "overlay"))
+                self.assertEqual(len(w.recorder.frames), frames + 1)   # タイムラプスの記録は残す
+                # Plus モードの回の途中の絵は筆の再生で見せる。移りは手数のままで縮めない（上限で筆を速めない）
+                w.settings.set("draw_way", PLUS)
                 w.show_preview(line_art())
                 player = getattr(w, "_phase_player", None)
-                self.assertIsNotNone(player)   # 途中の絵でも筆の再生を使う
+                self.assertIsNotNone(player)
                 self.assertTrue(player.active())
-                # 移りは手数のままで縮めない（上限で筆を速めない）
                 import time
                 for _ in range(100):
                     app().processEvents()
@@ -179,10 +192,13 @@ class MidDrawBrushTest(unittest.TestCase):
                 self.assertIsNotNone(player.plan)
                 self.assertAlmostEqual(player.seconds, player.plan.seconds)
             finally:
+                w.settings.set("draw_way", PRECISE)
+                pl = getattr(w, "_phase_player", None)
+                if pl is not None:
+                    pl.finish()
                 w.hide()
                 w.deleteLater()
                 spin()
-
 
 if __name__ == "__main__":
     unittest.main()
