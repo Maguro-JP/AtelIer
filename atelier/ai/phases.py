@@ -2116,7 +2116,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        reference = (st.get("base") or {}).get("image") if prefer_quality else None
+        reference = None
+        if prefer_quality:
+            # Pro の下塗りは筆で色を置く工程で、模型に描かせない。色の元は、もう出来ている参照の絵（土台。土台の記録が
+            # 無い回は、描き終わっている土台の絵）だけ。前は土台の記録が無い回に下の描き重ね（img2img）へ落ちて、
+            # 下塗りで画像生成を呼んでいた
+            reference = (st.get("base") or {}).get("image")
+            if reference is None:
+                reference = (st.get("pro_foundation") or (None, None))[1]
         color_regions = None
         if reference is not None:
             from atelier.ai import scene_strokes
@@ -2129,6 +2136,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 **({"protect_edges": True} if st.get("base_retry") else {}),
                 **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
             )
+        elif prefer_quality:
+            return {"image": img, "words": words,
+                    "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
         elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
