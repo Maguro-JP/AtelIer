@@ -160,6 +160,8 @@
 | （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
 | （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
+| （AtelIer で足した） | `ai/hair_strokes.py`（人物の絵の髪の形と根元の見当。線画と清書の髪の線を根元から毛先へ引き、毛先を尖らせるために scene_strokes.ink が読む） |
+| （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
 | （AtelIer で足した） | `ai/stroke_shapes.py`（ストロークの辞書の形と、楕円・なめらかな曲線・筆圧の部品） |
 | `omakase.py` | `ai/omakase.py` |
 | `choose.py` | `ai/choose.py` |
