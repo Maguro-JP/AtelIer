@@ -4,14 +4,13 @@
 - レイヤーの名前と順。紙は前の絵があるキャンバスにだけ足す。新規レイヤーは一番上に足し、名前に工程の番号を入れない
 - 各時点の不透明度と表示（アタリでラフ画 0.4、線画でアタリ 0.4・ラフ画 0.15、色でラフ画とアタリを隠す）
 - 線のレイヤーは線だけ（透明な画素が大半。前は白い紙ごとの不透明な絵で塗っていた）
-- 工程の絵は手本で、レイヤーには道具（atelier/paint/tool_queue.py）が描く。色の工程で見えている絵（canvas.flatten）は
-  工程の絵に近い（道具で描くので同じにはならない。差の平均で見る）。模型の絵はレイヤーに貼らない
-- 同じ種類の絵でレイヤーが増えない。描き終わりは Pro のレイヤーを残して前の絵を置き換え、元に戻すで戻る（工程 1 つぶんが 1 手）
-- 工程の絵が届くたびに道具のストロークが 1 本以上描かれる。道具で描けないときは黙らずに知らせる
+- 色の工程で見えている絵（canvas.flatten）は工程の絵と同じ（差の平均 1 未満）
+- 同じ種類の絵でレイヤーが増えない。描き終わりは Pro のレイヤーを残して前の絵を置き換え、元に戻すで戻る
+- 工程の絵が届くたびに筆（brush_reveal.Player）のこまが 1 つ以上進む。筆が動かせないときは黙らずに知らせる
 """
-from tests.test_pro_draw_with_tools import drain  # noqa: E402
 import os
 import sys
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -32,9 +31,6 @@ import importlib.util  # noqa: E402
 HAVE_SCIPY = importlib.util.find_spec("scipy") is not None   # 筆の運び（brush_reveal.Plan）は scipy で作る
 
 W, H = 128, 192
-# 道具で描いた見えている絵と手本の、色の差の平均の上限（0〜255）。道具の線の太さ・塗りの筆の跡の分だけ違う
-PAINT_MAD = 12.0
-LINE_MAD = 6.0
 
 
 def lines(width: int, gray: int) -> Image.Image:
@@ -73,7 +69,6 @@ class ProLayersWindowTest(unittest.TestCase):
         self.d = Path(self.enterContext(TemporaryDirectory()))
         self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
         self.w.tour_first = lambda *a, **k: False
-        self.w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める（drain）
         self.w.resize(1100, 760)
         self.w.show()
         self.qapp.processEvents()
@@ -101,16 +96,27 @@ class ProLayersWindowTest(unittest.TestCase):
         return [(l.name, round(l.opacity, 2), l.visible) for l in self.w.canvas.layers]
 
     def send(self, phase, img, k, frames=None):
-        """工程の絵を 1 枚、描いている途中の窓に渡し（Job の preview と同じ入口）、道具が描き終えるまでコマを進める。
-        frames には、その工程で道具が描いたストロークの数を入れる"""
+        """工程の絵を 1 枚、描いている途中の窓に渡す（Job の preview と同じ入口）。筆のこまが 1 つ進むまで待ってから見せ終える"""
+        import atelier.paint.brush_reveal as br
         img = img.copy()
         img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": LAYER.get(phase, "塗り")}
+        count = {"n": 0}
+        real = br.Player._paint
+
+        def counting(player, t0, t1):
+            count["n"] += 1
+            return real(player, t0, t1)
         self.w.thread = object()   # 描いている間だけ受け取る
-        self.w.show_preview(img)
-        drain(self.w)
+        with mock.patch.object(br.Player, "_paint", counting):
+            self.w.show_preview(img)
+            t = time.time()
+            while time.time() - t < 20 and count["n"] < 2 and self.w._phase_player.active():
+                self.qapp.processEvents()
+                time.sleep(0.005)
+        self.w._phase_player.finish()
         self.qapp.processEvents()
         if frames is not None:
-            frames[f"{k}:{phase}"] = self.w._phase_player.log[-1]["strokes"]
+            frames[f"{k}:{phase}"] = count["n"]
         return img
 
     def test_live_atari_draws_into_the_layer_without_showing_the_reference(self):
@@ -276,12 +282,12 @@ class ProLayersWindowTest(unittest.TestCase):
             st = seen[key][0]
             self.assertEqual(st[len(base):], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True), ("塗り", 1.0, True)],
                              (key, st))
-        # 5. 色の工程では、見えている絵は工程の絵に近い（道具で描くので同じにはならない）
+        # 5. 色の工程では、見えている絵は工程の絵と同じ
         for key in ("5:下塗り", "6:影", "7:仕上げ"):
             _st, shown, img = seen[key]
-            self.assertLess(mad(shown, img), PAINT_MAD, key)
-        # 6. 線画の時点の見えている絵も線画の絵に近い（薄いラフ・アタリが透ける分と、道具の線の太さの分だけ違う）
-        self.assertLess(mad(seen["4:線画"][1], SEQ[3][1]), LINE_MAD)
+            self.assertLess(mad(shown, img), 1.0, key)
+        # 6. 線画の時点の見えている絵も線画の絵に近い（薄いラフ・アタリが透ける分だけ違う）
+        self.assertLess(mad(seen["4:線画"][1], SEQ[3][1]), 2.0)
         # 7. 線のレイヤーは線だけ: 透明な画素が大半で、不透明な所は線の暗い所
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         for name in ("ラフ画", "アタリ", "線画"):
@@ -295,16 +301,13 @@ class ProLayersWindowTest(unittest.TestCase):
         paint = qimage_to_pil_rgba(self.layer("塗り").image)
         self.assertGreater(pro.transparent_share(paint), 0.2)
         self.assertEqual(paint.getpixel((2, 2))[3], 0)
-        # 9. 元に戻すは工程 1 つぶんが 1 手。工程の数だけ戻すと Pro のレイヤーは全部消え、前の大きさのキャンバスに戻る
-        self.assertEqual(len(w.canvas.undo_stack) - undo0, self.undo_steps())
-        self.assertEqual(self.undo_steps(), len(SEQ))
-        w.canvas.undo()   # 最後の工程（仕上げ）の 1 手を戻しても、レイヤーの並びは残る
-        self.assertIn("塗り", [l.name for l in w.canvas.layers])
-        for _ in range(len(SEQ) - 1):
-            w.canvas.undo()
+        # 9. 元に戻す 1 回で Pro のレイヤーは全部消え、前の大きさのキャンバスに戻る
+        self.assertEqual(len(w.canvas.undo_stack) - undo0, 1)
+        w.canvas.undo()
         self.assertEqual([l.name for l in w.canvas.layers], base)
-        # 10. 道具: 工程の絵が届くたびに、ストロークが 1 本以上描かれる（線画・塗りでも）
-        self.assertTrue(all(n >= 1 for n in frames.values()), frames)
+        # 10. 筆: 工程の絵が届くたびに、こまが 1 つ以上進む（線画・塗りでも）
+        if HAVE_SCIPY:
+            self.assertTrue(all(n >= 1 for n in frames.values()), frames)
 
     def test_paper_on_prior_picture_and_final_replaces_it(self):
         """前の絵があるキャンバス: 白い紙を足してから描き、描き終わりは Pro のレイヤーを残して前の絵を置き換える（元に戻す 1 回で描く前に戻る）"""
@@ -329,16 +332,11 @@ class ProLayersWindowTest(unittest.TestCase):
         w.job_kind = "draw"
         w.mode.setCurrentIndex(0)
         w.place(str(path))
-        drain(w)
+        w._phase_player.finish()
         self.assertEqual(self.state(), [("紙", 1.0, True), ("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True),
                                         ("塗り", 1.0, True)])
-        # キャンバスの大きさは変えない（道具で描いたレイヤーを引き伸ばすと、道具の経路の外で画素が変わる）。描き終わりの絵は
-        # キャンバスの大きさに収めた手本として読み、道具で近づける。模型の絵は貼らない
-        from atelier.paint import pro_layers as pro
-        from atelier.paint.tool_ops import rgb_on_white
-        self.assertEqual(w.canvas.size_px(), (150, 150))
-        want = Image.fromarray(rgb_on_white(pro.fit(final, (150, 150))))   # 余りは透明（紙の白が見える）
-        self.assertLess(mad(self.flat(), want), PAINT_MAD)   # 見えている絵は最後の絵に近い
+        self.assertEqual(w.canvas.size_px(), final.size)
+        self.assertLess(mad(self.flat(), final), 1.0)   # 見えている絵は最後の絵と同じ
         self.assertEqual(w.canvas.layers[w.canvas.current].name, "塗り")
         w.canvas.undo()   # 1 回で描き始める前に戻る（置き換えは初めの 1 枚の 1 手にまとめる。_merge_pro_undo）
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
@@ -360,9 +358,9 @@ class ProLayersWindowTest(unittest.TestCase):
         w.job_kind = "draw"
         w.mode.setCurrentIndex(0)
         w.place(str(path))
-        drain(w)
+        w._phase_player.finish()
         self.assertEqual(self.state(), [("紙", 1.0, True), ("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True)])
-        self.assertLess(mad(self.flat(), final), LINE_MAD)
+        self.assertLess(mad(self.flat(), final), 1.0)
 
     def test_pencil_layers_have_no_color(self):
         """ラフ画のレイヤーは鉛筆の線だけ。色の付いた絵が届いても色を捨てて明るさだけにする。
@@ -769,24 +767,24 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertTrue(self.layer("清書").visible)
 
     def test_brush_failure_is_told(self):
-        """道具の操作が作れなかったら、模型の絵を代わりに貼らず、描けなかったことを 1 行知らせ、次の工程は描く"""
-        import atelier.paint.tool_player as tp
-        real = tp.ToolJob.first_ops
+        """筆の運びが作れなかったら（scipy が無いなど）、絵はレイヤーに置いたまま、見せられなかったことを 1 行知らせる"""
+        import atelier.paint.brush_reveal as br
 
-        def broken(job, *a, **k):
-            if job.tool == "pencil":
-                raise ImportError("No module named 'scipy'")
-            return real(job, *a, **k)
-        with mock.patch.object(tp.ToolJob, "first_ops", broken):
-            self.send("ラフ画", SEQ[0][1], 1)
-            self.send("アタリ", SEQ[1][1], 2)
-        told = [m for m in self.said if "道具で描けなかった所があります" in m]
+        def broken(*a, **k):
+            raise ImportError("No module named 'scipy'")
+        with mock.patch.object(br, "Plan", broken):
+            self.w.thread = object()
+            img = SEQ[0][1].copy()
+            img.info[phases.PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 7, "total": 1, "layer": "ラフ画"}
+            self.w.show_preview(img)
+            t = time.time()
+            while time.time() - t < 10 and not [m for m in self.said if "筆で描き込む様子を見せられませんでした" in m]:
+                self.qapp.processEvents()
+                time.sleep(0.005)
+        told = [m for m in self.said if "筆で描き込む様子を見せられませんでした" in m]
         self.assertEqual(len(told), 1, self.said[-3:])
         self.assertIn("scipy", told[0])
-        from atelier.app.window.image_convert import qimage_to_pil_rgba
-        rough = np.asarray(qimage_to_pil_rgba(self.layer("ラフ画").image))
-        self.assertEqual(int((rough[..., 3] > 0).sum()), 0)   # 描けなかった工程のレイヤーに模型の絵を貼らない
-        self.assertGreater(self.w._phase_player.log[-1]["strokes"], 0)   # 次の工程（アタリ）は描いた
+        self.assertIsNotNone(self.layer("ラフ画"))
 
     def _prior(self, size):
         """前の絵（赤）があるキャンバスにする"""
@@ -808,10 +806,14 @@ class ProLayersWindowTest(unittest.TestCase):
                     lay = self.layer(phase)
                     from atelier.app.window.image_convert import qimage_to_pil_rgba
                     alpha = np.asarray(qimage_to_pil_rgba(lay.image))[..., 3]
-                    # 余白（fit の透明）を紙と読まず、手本の線を道具の線で覆った（覆った割合は道具の記録の最後の近さ）
-                    self.assertGreater(int((alpha > 0).sum()), 500, (size, phase))
-                    self.assertGreaterEqual(self.w._phase_player.log[-1]["scores"][-1]["cover"], 0.9, (size, phase))
-                self.assertGreater(frames["2:アタリ"], 0)   # アタリの道具のストローク
+                    # 同じ線の絵を白い余白で収めたときの線の画素の数（大きさが同じなら余白の色に関わらず同じになるはず）
+                    white = Image.new("RGB", size, "white")
+                    fitted = pro.fit(img, size)
+                    white.paste(fitted, (0, 0), fitted)
+                    expect = int((np.asarray(pro.line_layer(white, mono=phase in pro.PENCIL_KINDS))[..., 3] > 0).sum())
+                    self.assertGreater(expect, 500)
+                    self.assertEqual(int((alpha > 0).sum()), expect, (size, phase))
+                self.assertGreater(frames["2:アタリ"], 0)   # アタリの筆のこま
                 shown = np.asarray(self.flat().convert("L"), np.float32)
                 self.assertLess(float(shown.min()), 100.0)   # 線画の工程のあとの見えている絵に線がある（白い紙のままではない）
 
@@ -828,12 +830,15 @@ class ProLayersWindowTest(unittest.TestCase):
         w.job_kind = "draw"
         w.mode.setCurrentIndex(1)
         w.place(str(path))
-        drain(w)
+        w._phase_player.finish()
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         alpha = np.asarray(qimage_to_pil_rgba(self.layer("線画").image))[..., 3]
-        self.assertGreater(int((alpha > 0).sum()), 1000)
-        self.assertEqual(w._phase_player.log[-1]["name"], "線画")   # 最後の線は線画のレイヤーに線の道具で描き足した
-        self.assertGreaterEqual(w._phase_player.log[-1]["scores"][-1]["cover"], 0.9)
+        white = Image.new("RGB", (300, 300), "white")
+        fitted = pro.fit(final, (300, 300))
+        white.paste(fitted, (0, 0), fitted)
+        expect = int((np.asarray(pro.line_layer(white))[..., 3] > 0).sum())
+        self.assertGreater(expect, 1000)
+        self.assertEqual(int((alpha > 0).sum()), expect)
         self.assertTrue(self.layer("線画").visible)
         self.assertIsNone(self.layer("塗り"))   # 線だけで最後の絵と同じに見える（線を「塗り」で背負わない）
 
@@ -935,7 +940,7 @@ class ProLayersWindowTest(unittest.TestCase):
         first = self.d / "a.png"
         colored(3).save(first)
         w.place(str(first))
-        drain(w)
+        w._phase_player.finish()
         self.assertIn("塗り", [l.name for l in w.canvas.layers])
         rec = {"job": {"text": "x", "seeds": [1]}, "kind": "draw", "label": "x"}
         with mock.patch.object(pause_keep, "info", lambda k: rec), mock.patch.object(pause_keep, "clear", lambda k: None), \
@@ -945,7 +950,7 @@ class ProLayersWindowTest(unittest.TestCase):
         second = self.d / "b.png"
         Image.new("RGB", (200, 300), (10, 120, 60)).save(second)
         w.place(str(second))
-        drain(w)
+        w._phase_player.finish()
         names = [l.name for l in w.canvas.layers]
         self.assertTrue(any(n.startswith("AI の絵") for n in names), names)
         for k in ("紙", *pro.KINDS):
@@ -976,10 +981,7 @@ class ProLayersWindowTest(unittest.TestCase):
         if undone:
             w.thread = object()
             w.on_one("1girl", str(path))
-            drain(w)
         else:
-            from atelier.app.window.image_convert import qimage_to_pil_rgba
-            self.kept = [(l, np.asarray(qimage_to_pil_rgba(l.image)).copy()) for l in w.canvas.layers]
             (keep / "progress.json").write_text(json.dumps(
                 {"state": "running", "phase": "下塗り", "step": "下塗り／描く", "no": 4, "total": 5, "need": 9,
                  "left": ["手: 指の数が違います"], "images": [str(path)], "names": ["下塗り"], "image": str(path)},
@@ -988,8 +990,8 @@ class ProLayersWindowTest(unittest.TestCase):
             w.thread = None
             got = w._put_stopped_phases()
             self.assertIsNotNone(got)
-            self.assertFalse(w._phase_player.active())   # 止めたあとに道具を動かさない
-            drain(w)
+            self.assertFalse(w._phase_player.active())   # 止めたあとに筆を動かさない
+        w._phase_player.finish()
         self.qapp.processEvents()
         return path
 

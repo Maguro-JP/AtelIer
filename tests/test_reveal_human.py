@@ -183,13 +183,10 @@ class QueueTest(unittest.TestCase):
                 spin()
 
     def test_worker_is_not_held_and_every_stage_is_shown_in_order(self):
-        """描く側は道具が描き終わるのを待たずに次の工程へ進み、画面の糸も止めない。届いた工程の絵は 1 枚も捨てず、
-        届いた順に道具で描く。模型の絵を筆の窓（brush_reveal.Player）でのぞかせない（Pro モードは道具が描く）"""
         from PySide6.QtCore import QObject, Signal
 
         from atelier.ai.phases import PHASE_TAG
         from atelier.paint import brush_reveal as br
-        from tests.test_pro_draw_with_tools import drain
         from tests.test_uifix import app
 
         class Emitter(QObject):
@@ -197,66 +194,104 @@ class QueueTest(unittest.TestCase):
 
         def body(w):
             pics = stage_pictures(w.canvas.size_px())
-            ui_block, peeks = [], []
-            real_start = br.Player._start
+            started, ui_block, ui_wall = [], [], []
+            real_start, real_tick, real_plan = br.Player._start, br.Player._tick, br.Plan
+            # 機械が混んでいるとき（試験を並べて流す、ほかの処理が CPU を使う）は、この処理が順番を待っている間も
+            # 時計が進む。壁の時計で測ると、その待ちまで「画面の糸を止めた」「見せるのが遅い」に数えて、回ごとに別の所で落ちた。
+            # 測る物は、この処理が自分で使った時間（糸の CPU 時間）と、機械に待たされた分を除いた見せる長さにする
+            plan_cpu, waited_plan, clamped = [0.0], [0.0], [0.0]
+
+            class TimedPlan(real_plan):   # 運びの計算（裏の糸）が自分で使った時間
+                def __init__(s, *a, **k):
+                    c = time.thread_time()
+                    super().__init__(*a, **k)
+                    plan_cpu[0] += time.thread_time() - c
+
+                def fill(s):
+                    c = time.thread_time()
+                    super().fill()
+                    plan_cpu[0] += time.thread_time() - c
+
+                def prepare_play(s):
+                    c = time.thread_time()
+                    super().prepare_play()
+                    plan_cpu[0] += time.thread_time() - c
+
+            def spy(self, before, after, keep):
+                started.append(np.asarray(after.convert("RGB")).copy())
+                self._spy_prev = time.monotonic()
+                return real_start(self, before, after, keep)
+
+            def tick(self):
+                now = time.monotonic()
+                prev = getattr(self, "_spy_prev", None)
+                if self.t < 0 and prev is not None:
+                    waited_plan[0] += now - prev   # 運びの計算が届くのを待っている（壁の時計）
+                elif self.t >= 0 and self._last is not None:
+                    clamped[0] += max(0.0, now - self._last - self.MAX_LAG)   # コマが遅れて、筆が進めずに失った時間
+                self._spy_prev = now
+                return real_tick(self)
+
             real_show = w.show_phase_work
 
             def timed(img, tag):
-                c0 = time.thread_time()   # この処理が自分で使った時間（機械が混んで待たされた分は数えない）
+                t0, c0 = time.time(), time.thread_time()
                 real_show(img, tag)
                 ui_block.append(time.thread_time() - c0)
+                ui_wall.append(time.time() - t0)
             em = Emitter()
             em.made.connect(timed)
             waited = []
 
-            def worker():   # 描く側。工程の絵が出来るたびに渡し、描き終わりを待たずに次の工程へ進む
+            def worker():   # 描く側。工程の絵が出来るたびに渡し、見せ終わりを待たずに次の工程へ進む
                 t0 = time.time()
                 for i, im in enumerate(pics):
-                    tag = {"no": i + 1, "need": len(pics), "phase": "下塗り", "layer": "塗り", "tool": "brush"}
+                    tag = {"no": i + 1, "need": len(pics), "phase": "試し"}
                     im.info[PHASE_TAG] = tag
                     em.made.emit(im, tag)
                     time.sleep(0.05)   # 次の工程を描く時間の代わり
                 waited.append(time.time() - t0 - 0.05 * len(pics))
-            br.Player._start = lambda self, *a, **k: (peeks.append(1), real_start(self, *a, **k))[1]
-            # 道具が描く順: 工程を描き始めるとき（_pro_prepare、画面の糸）に作った ToolJob の手本を、作った順に取る。
-            # 描き始めの用意で画面の糸を止めた時間も測る（塗りの手本をならす重い計算を画面の糸でしていた）
-            real_prepare = w._pro_prepare
-            jobs, prep_block = [], []
-
-            def prepare(*a, **k):
-                c0 = time.thread_time()
-                out = real_prepare(*a, **k)
-                prep_block.append(time.thread_time() - c0)
-                jobs.append(np.asarray(out[1].raw).copy())
-                return out
-            w._pro_prepare = prepare
+            br.Player._start, br.Player._tick, br.Plan = spy, tick, TimedPlan
             try:
-                w.thread = object()
-                w.job = w._worker = type("Job", (), {"phased": True})()
-                w.job_kind = "draw"
                 th = threading.Thread(target=worker)
-                th.start()
                 t0 = time.time()
-                while (th.is_alive() or len(ui_block) < len(pics)) and time.time() - t0 < 90:
+                th.start()
+                seconds, plans, fastest = [], [], 1.0
+                while time.time() - t0 < 90:
                     app().processEvents()
+                    pl = getattr(w, "_phase_player", None)
+                    if pl is not None and pl.plan is not None and not any(pl.plan is q for q in plans):
+                        plans.append(pl.plan)   # 運びを持ち続ける（捨てると、次の運びが同じ番地に出来て見分けられない）
+                        seconds.append(pl.plan.seconds)
+                    fastest = max(fastest, getattr(pl, "rate", 1.0) if pl is not None else 1.0)
+                    if not th.is_alive() and len(ui_block) == len(pics) and pl is not None and not pl.active():
+                        break
                     time.sleep(0.002)
+                took = time.time() - t0
                 th.join(5)
-                w.thread = None
-                drain(w)
             finally:
-                br.Player._start = real_start
-                w._pro_prepare = real_prepare
+                br.Player._start, br.Player._tick, br.Plan = real_start, real_tick, real_plan
+            # 機械に待たされた分: 運びの計算を待った壁の時計のうち、計算そのものに使っていない時間と、遅れたコマで失った時間
+            busy = max(0.0, waited_plan[0] - plan_cpu[0]) + clamped[0]
             self.assertTrue(waited and waited[0] < 0.5, f"描く側が {waited} 秒待たされた")
-            self.assertLess(max(ui_block), 0.5, f"画面の糸を {max(ui_block):.2f} 秒止めた")
-            self.assertLess(max(prep_block), 0.5, f"工程の描き始めの用意で画面の糸を {max(prep_block):.2f} 秒止めた")
-            self.assertEqual(peeks, [], "模型の絵を筆の窓でのぞかせた")
-            log = w._phase_player.log
-            self.assertEqual(len(log), len(pics), f"{len(pics)} 枚のうち {len(log)} 枚しか描いていない")
-            self.assertTrue(all(r["strokes"] > 0 and r["error"] is None for r in log), log)
-            # 届いた順に、その工程の絵を手本にして描く（1 枚ずつ、渡された絵と手本が 1 画素も違わない）
-            self.assertEqual(len(jobs), len(pics))
-            for k, (got, want) in enumerate(zip(jobs, pics)):
-                self.assertTrue(np.array_equal(got, np.asarray(want.convert("RGB"))), f"{k + 1} 番目に描いた手本が {k + 1} 枚目の絵と違う")
+            self.assertLess(max(ui_block), 0.5, f"画面の糸を {max(ui_block):.2f} 秒止めた（壁の時計では {max(ui_wall):.2f} 秒）")
+            # 工程の絵は 1 枚も飛ばさず、届いた順に見せる
+            self.assertEqual(len(started), len(pics), f"{len(pics)} 枚のうち {len(started)} 枚しか見せていない")
+            for got, want in zip(started, pics):
+                self.assertTrue(np.array_equal(got, np.asarray(want.convert("RGB"))))
+            # たまった分は速めて追い付く
+            self.assertGreater(fastest, 1.5, "待ちがたまっても筆が速まっていない")
+            self.assertLess(took - busy, sum(seconds) + 2.0,
+                            f"{took - busy:.1f} 秒かかった（壁の時計 {took:.1f} 秒から機械に待たされた {busy:.1f} 秒を除いた。"
+                            f"等速なら {sum(seconds):.1f} 秒）")
+            # (b) 見せ終わった絵は、渡された最後の絵と 1 画素も違わない
+            from atelier.app.window.image_convert import qimage_to_pil
+            end = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"))
+            self.assertTrue(np.array_equal(end, np.asarray(pics[-1].convert("RGB"))))
+            print(f"\n[測った値] 描く側が待った {waited[0]:.3f} 秒 / 画面の糸を止めた最大 {max(ui_block) * 1000:.0f} ミリ秒"
+                  f"（壁の時計 {max(ui_wall) * 1000:.0f} ミリ秒） / {len(pics)} 枚を {took:.1f} 秒で見せた"
+                  f"（運びの計算 {plan_cpu[0]:.1f} 秒、待った {waited_plan[0]:.1f} 秒、遅れたコマ {clamped[0]:.1f} 秒。"
+                  f"等速なら {sum(seconds):.1f} 秒）")
         self._run(body)
 
     def test_every_queued_picture_ends_exactly_as_given(self):
