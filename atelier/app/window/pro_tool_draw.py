@@ -157,6 +157,8 @@ class ProToolDrawMixin:
         canvas.snapshot_all()
         if not live:
             self._tool_first(img.size, live)
+        # 道具で清書を描き始める前に、ラフ画とアタリを隠す（なぞる元は手本の清書の絵だけ。見えているラフ画とアタリを下地に入れない）
+        self._retire_sketches(kind, live)
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
         if fresh:
