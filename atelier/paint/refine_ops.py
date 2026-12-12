@@ -136,15 +136,21 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
 
 
 def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0),
-                protect=None) -> list:
-    """塗りの工程の描き足しと消し。塗らない所に付いた色を消してから、色の違う所を細い筆で塗り直す"""
+                protect=None, only=None) -> list:
+    """塗りの工程の描き足しと消し。塗らない所に付いた色を消してから、色の違う所を細い筆で塗り直す。
+    only（bool の配列）を渡すと、その画素の中だけを直す。protect の画素は消さない"""
     region = region_of(sample, below_rgb)
     vis = composite(below_rgb, layer_rgba)
     A = rgb_on_white(sample)
     h, w = region.shape
     bad = channel_max(np.abs(vis.astype(np.int16) - A.astype(np.int16))) > COLOR_TOL
     cap = max(2.0, 40.0 / (1 + round_no))
+    if only is not None:
+        bad = bad & np.asarray(only, bool)
     spill = _own(bad & ~region & (layer_rgba[..., 3] > 0), protect)
+    if only is not None:
+        # 1 色を整える回は塗り足すだけにし、はみ出しは全部の色を塗ったあとの比べでまとめて消す
+        spill = np.zeros_like(spill)
     keep = (layer_rgba[..., 3] > 0) & ~spill & (~bad if protect is None else ~bad | protect)
     ops = _erase_ops(spill, w, cap, start, keep)
     fix = bad & region
