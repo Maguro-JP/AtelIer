@@ -109,14 +109,15 @@ class Job(QObject):
     def _preview(self, img):
         """途中の絵は工程ごとに届く。全部を画面の糸に積むと、速い模型では置く処理が溜まって画面とメモリを圧迫したので、間を空けて渡す"""
         from atelier.ai.phases import BASE_TAG, PHASE_TAG
+        from atelier.paint.pro_layers import COLOR_KINDS
         info = getattr(img, "info", {})
         tag = info.get(PHASE_TAG) or {}
         layer = tag.get("layer", tag.get("phase"))
         # Plus の色はレイヤーへ直描きしないが、最後の見せ方が終わる前に仕事を完了しない。
-        plus_color = layer == "塗り" and bool(tag.get("plus_trace"))
+        plus_color = layer in COLOR_KINDS and bool(tag.get("plus_trace"))
         if self._wait_for_drafts and (plus_color or tag.get("draw_on_layer") or layer in ("ラフ画", "アタリ", "線画", "清書")):
             mandatory = bool(tag.get("draw_on_layer") and not tag.get("plus_trace")
-                             and layer in ("線画", "清書", "塗り"))
+                             and layer in ("線画", "清書") + COLOR_KINDS)
             drawn = DraftAck(mandatory=mandatory)
             self.draft_ready.emit(self, img, drawn)
             while not drawn.wait(0.1):
@@ -128,7 +129,7 @@ class Job(QObject):
             if drawn.error:
                 from atelier.files.pause_keep import PhaseInstallFailed
                 raise PhaseInstallFailed(drawn.error)
-            if tag.get("plus_trace") and layer in ("線画", "清書", "塗り"):
+            if tag.get("plus_trace") and layer in ("線画", "清書") + COLOR_KINDS:
                 from atelier.ai.plus_pipeline import PlusReplayIncomplete
                 receipt = getattr(drawn, "plus_receipt", {})
                 if not receipt.get("accepted"):

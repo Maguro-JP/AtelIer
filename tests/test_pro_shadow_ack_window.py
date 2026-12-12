@@ -14,6 +14,7 @@ from atelier.paint.pro_layers import LocalCorrectionReplay
 from tests.test_draw import wait_bg, wait_idle
 from tests.test_phase_tools import Clean, Rec
 from tests.test_proposals import Flow, choose
+from tests import pro_stop
 
 def rgb(canvas):
     return qimage_to_pil(canvas.flatten()).convert("RGB").tobytes()
@@ -61,7 +62,6 @@ class ProShadowAckWindow(Flow):
         w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         choose(w, PRECISE)
 
-        actual_draw = phases.draw
         actual_show = w.show_phase_work
         actual_tick = Player._tick
         actual_local_frame = LocalCorrectionReplay.frame
@@ -178,7 +178,8 @@ class ProShadowAckWindow(Flow):
                 (LocalCorrectionReplay, "frame", {"new": local_frame}),
                 (w, "show_phase_work", {"new": during_stage}),
                 (w, "_before_mandatory_pro_install", {"new": preexisting_manual}),
-                (phases, "draw", {"side_effect": lambda *a, **kw: actual_draw(*a, **kw, checks=Clean)}),
+                # 偽の模型の絵は Pro の検品を通らない。直しの工程を足し始めたら利用者と同じく止める（tests/pro_stop.py）
+                (phases, "draw", {"side_effect": lambda *a, **kw: pro_stop.draw(*a, **kw, checks=Clean)}),
                 (phase_dirt, "admit", {"side_effect": lambda before, after, **kw: (after or before, [], {})}),
                 (pt, "light", {"return_value": {"readable": True, "dx": 7.0, "dy": -8.0, "side": "右"}}),
                 (pt, "shade_second", {"side_effect": generated_shadow}),

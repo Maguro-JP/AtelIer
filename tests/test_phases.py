@@ -4,6 +4,7 @@
 利用者に聞いて止まらず、絵の全体も描き直さない。絵を前のまま残し、残った崩れとして次の工程へ進み、最後に知らせる。
 累計は絵が変わった回だけを数える。
 偽の検品は必ず「何回目かで通る」形にして、試験が終わらなくならないようにする"""
+import json
 import os
 import re
 import sys
@@ -22,6 +23,7 @@ from atelier.ai import phases  # noqa: E402
 from atelier.ai import phase_tools as pt  # noqa: E402
 from atelier.ai.engine import Stopped, Studio  # noqa: E402
 from tests.test_draw import FakePainter, FakeWords  # noqa: E402
+from tests import pro_stop  # noqa: E402
 
 HAND = {"readable": True, "bad": ["手 1: 指が 6 本"], "hands": [{"box": [10, 10, 30, 30], "bad": ["指が 6 本"], "seen": True}],
         "feet": [], "faces": []}
@@ -354,7 +356,7 @@ class PhasesTest(unittest.TestCase):
     def test_nine_phases_in_order(self):
         # 清書（G ペン）は線画の次の 1 つの工程（利用者の設計、2026-12-05。前は線画の中の後処理）
         self.assertEqual(phases.NAMES, ["目的", "ラフ画", "アタリ", "線画", "清書",
-                                        "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"])
+                                        "下塗り", "光源", "影", "明暗", "ハイライト", "ディテール", "仕上げ"])
         for name, decides, looks, numbers in phases.PHASES:
             self.assertTrue(decides and looks and numbers, name)   # 工程ごとに見る物と判定の数字を決めてある
 
@@ -622,16 +624,27 @@ class PhasesTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "points", staticmethod(C.points)), \
              mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
-            s = Studio(FakeWords(), Painter(), Path(d))
+            painter = Painter()
+            s = Studio(FakeWords(), painter, Path(d))
             s.way = "phases"
             calls = []
 
             def ask(i, name, image, row):
                 calls.append(i)
                 return ("words", "赤いマフラー") if len(calls) == 1 else "go"
+
+            def hear(message):
+                # 偽の模型の絵は Pro の検品を通らず、直しの工程を足し続ける。足し始めたら利用者と同じく止める（tests/pro_stop.py）
+                if pro_stop.EXTENDED in message:
+                    painter.stop = True
             s.phase_confirm = ask
-            s.draw("赤いマフラーの子", 7, lambda m: None)
-            words = [w for r in s.last_phases for w in r["words"]]
+            try:
+                s.draw("赤いマフラーの子", 7, hear)
+                rows = s.last_phases
+            except Exception as e:   # noqa: BLE001  止めのボタンで止まったときは、止めた所までの記録を読む
+                self.assertIn("Stopped", type(e).__name__ + repr(e.__context__) + repr(e.__cause__), e)
+                rows = json.loads((Path(s.last_phase_keep) / "phases.json").read_text(encoding="utf-8"))["history"]
+            words = [w for r in rows for w in r["words"]]
             self.assertFalse(any("マフラー" in w for w in words), words)   # 日本語のまま模型に渡さない
 
 
@@ -1973,9 +1986,9 @@ class WorkLayerTest(unittest.TestCase):
         from tests.test_pro_draw_with_tools import drain
         drain(w)
         log = [r["name"] for r in w._pro_tool_queue.log]
-        self.assertEqual(log, ["アタリ", "塗り", "塗り"], log)   # 届いた工程を全部、届いた順に道具で描いた
+        self.assertEqual(log, ["アタリ", "塗り", "影"], log)   # 届いた工程を全部、届いた順に道具で描いた
         names = [l.name for l in w.canvas.layers]
-        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り"], names)   # 影は「塗り」に描き足す（増やさない）
+        self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り", "影"], names)   # 影は塗りの上の「影」のレイヤーに描く
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
         color = top.image.pixelColor(30, 30)
@@ -4716,8 +4729,8 @@ class StageStepsTest(unittest.TestCase):
         painter = StepPainter()
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
                 mock.patch.object(pt, "shrink_view", (lambda _im: {"readable": True, "contrast": 0.0}) if shrink else pt.shrink_view):
-            phases.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
-                        say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
+            pro_stop.draw(painter, "1girl, red scarf", 5, (64, 96), Path(d) / "k",
+                          say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
     def test_atari_mends_are_light_and_previewed(self):
@@ -4912,9 +4925,9 @@ class DetailPhaseTest(PhasesTest):
 
     def test_detail_phase_position_and_items(self):
         from atelier.ai import phase_items as items
-        self.assertEqual(phases.NAMES[9], "ディテール")   # 清書の工程が線画の次に入り、色の工程は 1 つずつ後ろへずれた
-        self.assertEqual(phases.NAMES[10], "仕上げ")
-        self.assertEqual(items.PHASE_ITEMS[9], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
+        self.assertEqual(phases.NAMES[10], "ディテール")   # 清書が線画の次に、明暗が影の次に入り、色の工程は後ろへずれた
+        self.assertEqual(phases.NAMES[11], "仕上げ")
+        self.assertEqual(items.PHASE_ITEMS[10], ["ディテール"])   # 影の締まりは影の工程で直す（ディテールで描き直すと汚した）
         for i in range(phases.NAMES.index("清書") + 1, len(items.PHASE_ITEMS)):
             self.assertNotIn("ゴミ", items.PHASE_ITEMS[i])   # 清書より後の工程は、ゴミを消す項目を持たない
 

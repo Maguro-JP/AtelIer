@@ -4,8 +4,9 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from atelier.ai import phase_dirt, phases
+from atelier.ai import phase_dirt
 from tests.test_phase_tools import Clean, Rec
+from tests import pro_stop
 
 
 class ProHandRepairTest(unittest.TestCase):
@@ -46,7 +47,7 @@ class ProHandRepairTest(unittest.TestCase):
         with TemporaryDirectory() as d, patch.object(phase_dirt, "admit", side_effect=allow), \
                 patch.object(hand_tools, "repair_guide_ghosts", side_effect=lambda image, report, *args: (image, report, 0)), \
                 patch.object(hand_tools, "clear_ghost_finger", side_effect=repair) as action:
-            got = phases.draw(Rec(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d), checks=Checks,
+            got = pro_stop.draw(Rec(), "1girl, red scarf, cel shading", 7, (64, 96), Path(d), checks=Checks,
                               prefer_quality=True)
         action.assert_called_once()
         final = next(r for r in got["history"] if r["phase"] == "仕上げ")
