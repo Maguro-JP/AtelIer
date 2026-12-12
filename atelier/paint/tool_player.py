@@ -169,6 +169,11 @@ class ToolPlayer:
     MAX_LAG = 0.25    # 1 コマで進める実の秒の上限（画面が長く止まったあと、道具が一気に進まないように）
     PHASE_SECONDS = 20.0   # 1 工程の道具の時間の目安（実の秒。私の推測）。超えそうなら速める（止めない・捨てない）
     ROUND_SECONDS = 2.0    # 目安を使い切ったあとの描き足し 1 回の目安（実の秒。私の推測）
+    # 線画（細いペン）と清書（G ペン）は 1 本ずつ丁寧に引く工程。ラフ画・アタリと同じ 20 秒に収めると、実寸の線画（約 14,000 画素の線）を
+    # 人の手の 4 倍ほどの速さで引き、適当に速く描いて見えた（2026-12-12）。目安を長くし、線と線の間に少し間を置く（どちらも私の推測）
+    CAREFUL_TOOLS = ("pen", "gpen")
+    CAREFUL_SECONDS = 75.0   # 線画・清書の道具の時間の目安（実の秒）
+    CAREFUL_REST = (0.08, 0.2)   # 線画・清書で、1 本引き終えてから次の線を引き始めるまでに置く間（実の秒。線ごとに少し違う間）
 
     def __init__(self, canvas, threaded: bool = True):
         from PySide6.QtCore import QObject, Qt, QTimer
@@ -198,6 +203,7 @@ class ToolPlayer:
         self.t = 0.0
         self.dur = 0.0
         self.pos = (0.0, 0.0)
+        self.rest_t = 0.0
         self.from_pos = (0.0, 0.0)
         self.s_prev = 0.0
         self.last_brush = None
@@ -382,12 +388,29 @@ class ToolPlayer:
         self._next()
         return True
 
+    def careful(self) -> bool:
+        """今の工程が、1 本ずつ丁寧に引く線の工程（線画・清書）か"""
+        job = self.job
+        return job is not None and job.kind == "line" and job.tool in self.CAREFUL_TOOLS
+
+    def phase_seconds(self) -> float:
+        """今の工程の道具の時間の目安（実の秒）"""
+        return self.CAREFUL_SECONDS if self.careful() else self.PHASE_SECONDS
+
+    def _rest(self, n: int) -> float:
+        """n 本目の線の前に置く間（実の秒）。丁寧に引く工程だけ。毎回同じ再生になるよう、線の番号で決める"""
+        if not self.careful() or n <= 0:
+            return 0.0
+        lo, hi = self.CAREFUL_REST
+        return lo + (hi - lo) * ((n * 7919) % 13) / 12.0
+
     def ops_seconds(self, ops) -> float:
         """ops を人の手の速さ（pace 1）で描く秒の見積もり。移る・持ち替える・描くを _next と _draw_seconds と同じ決まりで足す"""
         pos, last, total = self.pos, self.last_brush, 0.0
-        for op in ops:
+        for k, op in enumerate(ops):
             x0, y0 = op.points[0]
             total += max(tool_motion.PEN_LIFT_S, float(np.hypot(x0 - pos[0], y0 - pos[1])) / (tool_motion.TRAVEL_MM_S * self.px_mm))
+            total += self._rest(self.strokes_done + k)
             key = (op.brush, op.color)
             if last is not None and key != last:
                 total += tool_motion.SWITCH_S
@@ -402,7 +425,7 @@ class ToolPlayer:
         if not self.paced:
             self.pace = 1.0
             return
-        room = max(self.PHASE_SECONDS - self.spent, self.ROUND_SECONDS)
+        room = max(self.phase_seconds() - self.spent, self.ROUND_SECONDS)
         need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
         self.pace = max(1.0, need / room)
         self.paces.append(round(self.pace, 2))
@@ -525,7 +548,8 @@ class ToolPlayer:
         self.from_pos = self.pos
         x0, y0 = self.op.points[0]
         dist = float(np.hypot(x0 - self.pos[0], y0 - self.pos[1]))
-        d = max(tool_motion.PEN_LIFT_S, dist / (tool_motion.TRAVEL_MM_S * self.px_mm))
+        self.rest_t = self._rest(self.strokes_done)   # 移る前に、引き終えた所で道具を止めておく秒
+        d = max(tool_motion.PEN_LIFT_S, dist / (tool_motion.TRAVEL_MM_S * self.px_mm)) + self.rest_t
         key = (self.op.brush, self.op.color)
         if self.last_brush is not None and key != self.last_brush:
             d += tool_motion.SWITCH_S
@@ -564,7 +588,8 @@ class ToolPlayer:
                 self.t += adv
                 budget -= adv
                 self._left = budget
-                k = 1.0 if self.dur <= 0 else self.t / self.dur
+                rest = self.rest_t
+                k = 1.0 if self.dur <= rest else min(1.0, max(0.0, (self.t - rest) / (self.dur - rest)))
                 x0, y0 = self.op.points[0]
                 self.pos = (self.from_pos[0] + (x0 - self.from_pos[0]) * k, self.from_pos[1] + (y0 - self.from_pos[1]) * k)
                 if self.t < self.dur - 1e-12:
@@ -587,8 +612,11 @@ class ToolPlayer:
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
                 self._next()
-                if self.pace <= 1.0:
+                if self.pace <= 1.0 and not (self.phase == "travel" and self.rest_t >= budget > 0):
                     break   # 1 コマで進むストロークは 1 本まで。次のストロークは次のコマから
+                # 線画・清書の線の間の間（rest_t）がこのコマの残りより長いときは、残りを間に使う（道具は引き終えた所で止まったままで、
+                # 次の線はこのコマでは始まらない）。残りを捨てると、コマの間の揺れで捨てる秒が変わり、再生の長さが 4% 揺れた。
+                # 間の中で道具を動かすと、引いたコマの先が次の線の方へ跳び、描く速さが 60 mm/秒を超えて見えた
                 # 速めた回（pace > 1）は、このコマの予算が残る間は次のストロークへ進む。1 コマ 1 本のままだと、ストロークの
                 # 数 × 16 ミリ秒より速くは描けず、ストロークの多い実寸の工程が目安に収まらなかった（1 本ずつ道具で引くのは同じ）
                 continue
