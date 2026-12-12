@@ -397,6 +397,19 @@ def run_tools(sample, kind, tool, below=None, color=None, prefill=None, grab_eve
     return n, c, drv.player
 
 
+def _path_pixels(path, w, h):
+    """通り道が真ん中の近く（0.35 画素の内）を通る画素の番号（画素合わせの点が覆う画素）"""
+    path = np.asarray(path, np.float64)
+    if len(path) > 1:
+        seg = np.diff(path, axis=0)
+        n = np.maximum(1, np.ceil(np.hypot(seg[:, 0], seg[:, 1]) / 0.25)).astype(int)
+        path = np.vstack([path[:1]] + [path[i] + seg[i] * (np.arange(1, n[i] + 1) / n[i])[:, None] for i in range(len(seg))])
+    near = np.abs(path - np.rint(path)).max(axis=1) <= 0.35
+    xy = np.rint(path[near]).astype(int)
+    ok = (xy[:, 0] >= 0) & (xy[:, 0] < w) & (xy[:, 1] >= 0) & (xy[:, 1] < h)
+    return np.unique(xy[ok, 1] * w + xy[ok, 0])
+
+
 class ToolOpsTest(unittest.TestCase):
     """配列だけの試験: 手本から作る操作の形"""
 
@@ -430,6 +443,39 @@ class ToolOpsTest(unittest.TestCase):
         self.assertTrue(progressed([0.5, 0.3, 0.2]))
         self.assertFalse(progressed([0.2, 0.2, 0.2]))
         self.assertFalse(progressed([0.3, 0.0]))
+
+    def test_pixel_finish_reaches_every_pixel_off_the_sample(self):
+        """仕上げの画素合わせは、手本と違う画素を全部、その工程の道具の通り道に入れ、その画素の手本の色で塗る。
+        塗りの縁の 1 画素・紙のまま残った角・紙に付いた色を、1 つも拾い残さない。通り道は横か縦にだけ動き、点は画素の真ん中に置く
+        （斜めに動くと点が画素の角に寄り、隣の画素に掛かった）"""
+        from atelier.paint.refine_ops import FINISH_MARGIN, FINISH_SIZE, FINISH_TOL, composite, finish_pixels
+        sample = np.asarray(sample_line_next_to_red())
+        h, w = sample.shape[:2]
+        below = np.full_like(sample, 255)
+        layer = np.zeros((h, w, 4), np.uint8)
+        paint = sample.min(axis=2) < 250
+        layer[paint, :3] = sample[paint]
+        layer[paint, 3] = 255
+        layer[30:211, 200, 3] = 120        # 右の縁の 1 画素が薄い
+        layer[210, 120:201, 3] = 0         # 下の縁の 1 画素が塗り残り
+        layer[100:104, 116:118] = (210, 40, 40, 90)   # 線と面の間の紙に付いた色
+        bad = np.abs(composite(below, layer).astype(int) - sample.astype(int)).max(axis=2) > FINISH_TOL - FINISH_MARGIN
+        sc, ops = finish_pixels(layer, below, sample, "brush")
+        self.assertEqual(int(bad.sum()), sc["pixels"])
+        reach = set()
+        for op in ops:
+            self.assertEqual((FINISH_SIZE, "brush", "fill"), (op.size, op.tool, op.kind))
+            d = np.abs(np.diff(op.points, axis=0))
+            self.assertTrue(np.all((d[:, 0] < 0.1) | (d[:, 1] < 0.1)), "斜めに動いた")
+            got = set(_path_pixels(op.points, w, h).tolist())
+            reach |= got
+            for i in got:
+                y, x = divmod(i, w)
+                self.assertTrue(bad[y, x], (y, x, "違っていない画素を塗った"))
+                self.assertLessEqual(int(np.abs(np.asarray(op.color) - sample[y, x].astype(int)).max()), FINISH_TOL // 2 + 1)
+        self.assertEqual(set(), set(np.flatnonzero(bad).tolist()) - reach, "拾い残した画素がある")
+        _, none = finish_pixels(np.dstack([sample, np.full((h, w), 255, np.uint8)]), below, sample)
+        self.assertEqual([], none)
 
 
 class ToolsOnCanvasTest(unittest.TestCase):
@@ -468,7 +514,11 @@ class ToolsOnCanvasTest(unittest.TestCase):
         n, _c, pl = run_tools(sample_three_colors().resize((150, 150), Image.NEAREST), "fill", "brush")
         self.check(n)
         closes = [s["close"] for s in n["N8"]]
-        self.assertGreater(closes[-1], closes[0])
+        # 1 色ごとの画素合わせで、初めの比べで既に 1.0 になることがある。そのときは 1.0 のまま終わる（下がらない）
+        if closes[0] < 1.0:
+            self.assertGreater(closes[-1], closes[0])
+        else:
+            self.assertEqual(1.0, closes[-1], closes)
         self.assertGreaterEqual(closes[-1], 0.95, n)
 
     def test_extra_line_is_erased_with_strokes(self):
@@ -965,6 +1015,12 @@ class ReportedFailuresTest(unittest.TestCase):
         lay = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))
         white = np.asarray(sample.convert("RGB")).min(axis=2) > 250
         self.assertLess(float(((lay[..., 3] > 32) & white).mean()), 0.005, "手本の白い所に置いた")
+        # 仕上げの画素合わせのあとは、手本と FINISH_TOL より違う画素が 1 つも無い（前は縁の 1 画素の薄い所が 28 画素残った）
+        from atelier.paint.refine_ops import FINISH_TOL, composite
+        shown = composite(np.full_like(np.asarray(sample), 255), lay).astype(int)
+        off = np.abs(shown - np.asarray(sample).astype(int)).max(axis=2) > FINISH_TOL
+        self.assertEqual(0, int(off.sum()), np.argwhere(off)[:10].tolist())
+        self.assertEqual(0, n["N8"][-1].get("pixels"), n["N8"][-3:])
 
     def test_line_tool_width_follows_the_real_tool(self):
         """線の道具の太さは本物の道具の太さの幅に収まる（細いペンで面を塗るような太さにしない）"""

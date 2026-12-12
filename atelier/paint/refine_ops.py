@@ -164,6 +164,135 @@ def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str
     return ops
 
 
+FINISH_TOL = 8        # 仕上げの画素合わせで直す、手本との色の差（各色の差の最大）。これより違う画素を 1 つも残さない（8 は目で見分けにくい差。私の推測）
+FINISH_MARGIN = 2     # 画素合わせが直す差は FINISH_TOL よりこれだけ小さくする。キャンバスの重ね方（Qt の前乗算と丸め）と
+                      # composite の差が 1〜2 あり、FINISH_TOL ちょうどで止めると、見えている絵で 9 の差の画素が 6 残った
+FINISH_SIZE = 1.0     # 画素合わせの筆先の太さ。画素の真ん中に置いた点は、その画素だけに付き、上下左右の画素には掛からない。
+                      # 1.25 の細いペンでは隣へ 5 分掛かり、線の隣の白い画素を汚しては消す往復が止まらなかった
+FINISH_DABS = 16      # 画素合わせで 1 つの画素に重ねる点の数。筆（流量 0.5）の 1.0 画素の点は 1 つで画素の 25% ほどしか覆わず
+                      # （濃さ 65/255）、16 回で 99% を越える。点は筆を画素の上で小さく回して重ねる（道のり 0.5 画素ごとに 1 点）
+FINISH_STEP = 4       # 画素合わせで 1 色にまとめる色の刻み（各色）。まとめた色の平均と各画素の差は刻みの半分ほどで、FINISH_TOL に収まる
+TAP_RADIUS = 0.04     # 1 画素を叩く筆の小さな輪の半径（画素）。点が画素の真ん中から動かず、隣に掛からない
+
+
+def finish_pixels(layer_rgba: np.ndarray, below_rgb: np.ndarray, target, tool: str = "brush", start=(0.0, 0.0),
+                  groups=None, only=None, tol: int = FINISH_TOL - FINISH_MARGIN) -> tuple:
+    """仕上げの画素合わせ。描いたレイヤーを下の見え方に重ねた絵と手本を画素ごとに比べ、差が tol を超える画素を全部拾い、
+    その工程の道具（tool）の細い先で、その画素だけを手本の色で塗る（手本が下の見え方のままの所は、下の見え方の色で塗り戻す。
+    塗りの工程では消しゴムを出さない）。比べの物差し（COLOR_TOL 24）と小さい外れを直さない決まり（SPECK）の下に、塗りの縁の
+    1 画素の薄い所、紙のまま残った角、帯の色の段が残った（実寸の Pro で、描き終わりと手本の差が 24 を超える画素が 249、
+    8 を超える画素が 7,926）。
+    通り道は横に並んだ同じ色の画素の列ごとに 1 本で、列の上を FINISH_DABS 回ぶん行き来する（1 画素の列は小さな輪）。
+    横にだけ動かすのは、斜めに動くと点が画素の角に寄り、隣の画素に掛かったため。groups（画素ごとの塗る色の順、-1 は無し）を
+    渡すと、その順の色の所ごとにまとめ、操作の touch にその順を入れる（色の所を行き来しない）。only（bool）を渡すと、その中だけを見る
+    （1 色を塗り終えたところで、その色の所だけを合わせる）。
+    返すのは ({"pixels": 残った画素の数, "error": その割合}, 操作の列)"""
+    from atelier.paint.tool_ops import Op
+    A = rgb_on_white(target)
+    vis = composite(below_rgb, layer_rgba)
+    bad = channel_max(np.abs(vis.astype(np.int16) - A.astype(np.int16))) > tol
+    if only is not None:
+        bad &= np.asarray(only, bool)
+    n = int(bad.sum())
+    sc = {"pixels": n, "error": round(n / max(1, bad.size), 6)}
+    if not n:
+        return sc, []
+    h, w = bad.shape
+    ys, xs = np.nonzero(bad)
+    q = (A[ys, xs] // FINISH_STEP).astype(np.int64)
+    code = (q[:, 0] * 64 + q[:, 1]) * 64 + q[:, 2]
+    g = np.asarray(groups)[ys, xs].astype(np.int64) if groups is not None else np.zeros(len(ys), np.int64)
+    gkey = np.where(g < 0, np.iinfo(np.int32).max, g)
+    # 横の列: 同じ行で、x が続き、色の刻みと色の順が同じ画素
+    order = np.lexsort((xs, code, ys, gkey))
+    ys, xs, code, g, gkey = ys[order], xs[order], code[order], g[order], gkey[order]
+    brk = np.ones(len(ys), bool)
+    brk[1:] = (ys[1:] != ys[:-1]) | (xs[1:] != xs[:-1] + 1) | (code[1:] != code[:-1]) | (gkey[1:] != gkey[:-1])
+    starts = np.nonzero(brk)[0]
+    ends = np.concatenate([starts[1:], [len(ys)]])
+    runs = []
+    one = ends - starts == 1
+    for a, b in zip(starts[~one], ends[~one]):
+        runs.append((int(gkey[a]), int(ys[a]), int(xs[a]), int(g[a]), False, int(xs[a]), int(xs[b - 1])))
+    # 横に 1 画素だけの画素（縦の縁）は、縦に続く同じ色の画素と縦の列にまとめる（1 画素ずつ叩くと操作が何倍にも増えた）
+    s1 = starts[one]
+    o2 = np.lexsort((ys[s1], xs[s1], code[s1], gkey[s1]))
+    v = s1[o2]
+    vb = np.ones(len(v), bool)
+    vb[1:] = (xs[v][1:] != xs[v][:-1]) | (ys[v][1:] != ys[v][:-1] + 1) | (code[v][1:] != code[v][:-1]) | (gkey[v][1:] != gkey[v][:-1])
+    vs = np.nonzero(vb)[0]
+    for a, b in zip(vs, np.concatenate([vs[1:], [len(v)]])):
+        i, j = v[a], v[b - 1]
+        runs.append((int(gkey[i]), int(ys[i]), int(xs[i]), int(g[i]), True, int(ys[i]), int(ys[j])))
+    # 色の順ごとに、今の筆の位置から近い列へ順に移る（近い端から入る）。行の順に並べると、形の左の縁と右の縁を行ごとに往復した
+    ops = []
+    cur = np.asarray(start, np.float64)
+    by: dict = {}
+    for r in runs:
+        by.setdefault(r[0], []).append(r)
+    for gk in sorted(by):
+        items = by[gk]
+        paths, cols = [], []
+        for _, y, x, gv, vertical, a0, a1 in items:
+            if vertical:
+                cols.append(tuple(int(c) for c in np.rint(A[a0:a1 + 1, x].reshape(-1, 3).mean(axis=0))))
+                paths.append(_tap_path(a0, a1, x)[:, ::-1])
+            else:
+                cols.append(tuple(int(c) for c in np.rint(A[y, a0:a1 + 1].reshape(-1, 3).mean(axis=0))))
+                paths.append(_tap_path(a0, a1, y))
+        for i, rev in _near_chain([p[0] for p in paths], [p[-1] for p in paths], cur):
+            path = paths[i][::-1] if rev else paths[i]
+            op = Op(tool, cols[i], FINISH_SIZE, path, np.ones(len(path)), "fill")
+            if groups is not None and items[i][3] >= 0:
+                op.touch = items[i][3]
+            ops.append(op)
+            cur = path[-1]
+    return sc, ops
+
+
+def _near_chain(heads: list, tails: list, start) -> list:
+    """通り道の並べ方。今の位置から一番近い端を持つ道へ順に移る。返すのは [(道の番号, 逆向きに通るか)]"""
+    h = np.asarray(heads, np.float64).reshape(-1, 2)
+    t = np.asarray(tails, np.float64).reshape(-1, 2)
+    left = np.ones(len(h), bool)
+    cur = np.asarray(start, np.float64)
+    out = []
+    for _ in range(len(h)):
+        dh = np.where(left, np.abs(h - cur).sum(axis=1), np.inf)
+        dt = np.where(left, np.abs(t - cur).sum(axis=1), np.inf)
+        i, j = int(dh.argmin()), int(dt.argmin())
+        if dt[j] < dh[i]:
+            out.append((j, True))
+            cur = h[j]
+            left[j] = False
+        else:
+            out.append((i, False))
+            cur = t[i]
+            left[i] = False
+    return out
+
+
+def _tap_path(x0: int, x1: int, y: int) -> np.ndarray:
+    """画素の列 x0〜x1（行 y）を FINISH_DABS 回ぶん塗る通り道。点は道のり 0.5 画素ごとに 1 つ置かれる（brush.stamp）。
+    列が 1 画素なら、その画素の真ん中で小さな輪を回す。2 画素より長い列は、列の端から端までを行き来する"""
+    if x1 == x0:
+        turns = FINISH_DABS * 0.5 / (2 * np.pi * TAP_RADIUS)
+        t = np.linspace(0.0, 2 * np.pi * turns, int(np.ceil(turns * 12)) + 1)
+        return np.stack([x0 + TAP_RADIUS * np.sin(t), y - TAP_RADIUS * np.cos(t)], 1)
+    # 1 往復で、列の中ほどの画素には 4 点（行きと帰りに 2 点ずつ）、端の画素には 3 点ほどが付く
+    trips = int(np.ceil(FINISH_DABS / 3.0))
+    xs = [float(x0), float(x1)] * trips + [float(x0)]
+    return np.array([[x, float(y)] for x in xs])
+
+
+def pixels_stalled(left: list) -> bool:
+    """画素合わせの回ごとの残りの数から、止めるか。残りが 0 か、2 回続けてそれまでの一番少ない数を下回らなかったら止める
+    （回数と秒では切らない。点の縁で数が 1〜2 画素行き来することがあり、「前の回より減らない」では止まらなかった）"""
+    if not left:
+        return False
+    return left[-1] == 0 or (len(left) >= 3 and min(left[-2:]) >= min(left[:-2]))
+
+
 def progressed(errors: list) -> bool:
     """誤りの数字の並びから、まだ進んでいるか。最後の 2 回が続けて PROGRESS_MIN より減らなければ止まったとみる"""
     if len(errors) < 3:
