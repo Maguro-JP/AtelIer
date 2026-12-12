@@ -54,6 +54,7 @@ JOIN_GAP = 0.02      # 端と端がこれより近く、向きが続く線は 1 
 DOUBLE_GAP = 0.012   # 長い線のこの内側を並んで走る短い線は、同じ縁の 2 本目として捨てる
 SHORTEST = 0.025     # これより短いかけらは線にしない
 SHORTEST_RETRY = 0.035
+SHORTEST_INK = 0.04  # 出来ている線の絵には陰と服のしわの細かい線が多く、2.5% からでは切れ端が線の 2〜3 割になった
 FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
 
 
@@ -214,8 +215,33 @@ def paths(reference, draft, *, ink_only=False, trim_short=False):
     dark = (fine < 128) | ((fine < 170) & near)
     separate = distance_transform_edt(~dark) > 1.3
     skeleton = skeletonize((fine < 150) if ink_only else (dark | (color_edges & near & separate)))
-    u = min(sw, sh_)
+    return _pen_paths(skeleton, fine, near, (w, h), scale, trim_short=trim_short)
+
+
+def ink_paths(ink, *, trim_short=False):
+    """出来ている線の絵（白地に黒の線）を、paths と同じ掃除を通したペンの線にする。
+    線の絵の細線化をそのまま線にすると、縁の毛羽・陰の縁のかけら・点・2 本取りがそのままペンの線になる（Plus の線画）"""
+    import numpy as np
+    from PIL import Image
+    from skimage.morphology import skeletonize
+
+    w, h = ink.size
+    scale = min(1.0, 480 / max(w, h))
+    sw, sh_ = max(2, round(w * scale)), max(2, round(h * scale))
+    fine = np.asarray(ink.convert("L").resize((sw, sh_), Image.Resampling.BOX))
+    if not (fine < 150).any():
+        return [], 0
+    return _pen_paths(skeletonize(fine < 150), fine, np.ones_like(fine, bool), (w, h), scale,
+                      trim_short=trim_short, shortest=SHORTEST_INK)
+
+
+def _pen_paths(skeleton, fine, near, size, scale, *, trim_short=False, shortest=SHORTEST):
+    """細線化した線から、枝を払い、ならし、つなぎ、2 本目とかけらを捨てたペンの線（元の大きさの x, y）"""
     from scipy.ndimage import binary_dilation
+
+    w, h = size
+    sh_, sw = skeleton.shape
+    u = min(sw, sh_)
     inked = binary_dilation(fine < 150, iterations=1)
     skeleton = _prune_spurs(skeleton, SPUR * u)
     chains = _join([_smooth(pixels, SMOOTH * u) for pixels in _chains(skeleton)], JOIN_GAP * u)
@@ -224,7 +250,7 @@ def paths(reference, draft, *, ink_only=False, trim_short=False):
     scale_x, scale_y = (w - 1) / (sw - 1), (h - 1) / (sh_ - 1)
     for pixels in chains:
         length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
-        if length < (SHORTEST_RETRY if trim_short else SHORTEST) * u:
+        if length < (max(shortest, SHORTEST_RETRY) if trim_short else shortest) * u:
             continue
         y = [min(sh_ - 1, max(0, round(py))) for py, _ in pixels]
         x = [min(sw - 1, max(0, round(px))) for _, px in pixels]
