@@ -186,11 +186,11 @@ class ProDesignTest(unittest.TestCase):
         return next((x for x in self.rec.after[k] if x[0] == name), None)
 
     def test_phases_are_drawn_in_the_designed_order(self):
-        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げは塗りのレイヤーに描く）"""
+        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げも塗りとは別の自分のレイヤーに描く）"""
         from atelier.ai import phases
         got = [r["name"] for r in self.rec.log]
         self.assertEqual(got, [phases.layer_of(p) for p in PHASES], got)
-        self.assertEqual(got, ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り"])
+        self.assertEqual(got, ["ラフ画", "アタリ", "線画", "清書", "塗り", "仕上げ"])
         for r in self.rec.log:
             self.assertIsNone(r["error"], r)
             self.assertGreater(r["strokes"], 0, r)
@@ -637,11 +637,12 @@ class ProRunFollowsDesignTest(unittest.TestCase):
             self.assertEqual(names.count(layer), 1, (layer, names))
 
     def test_sketches_are_not_kept_after_the_clean_line(self):
+        """ラフ画とアタリは線画までの物で、清書から後は合成に入れない（隠す。消さないので、利用者はレイヤーの欄で出せる）"""
         from atelier.ai import pro_design as d
         if d.CLEAN not in {d.phase(p).name for p in self.sent if d.phase(p) is not None}:
             self.skipTest("清書まで描かなかった")
-        names = [x[0] for x in self.layers]
-        self.assertFalse(set(names) & set(d.SKETCHES), names)
+        shown = [name for name, _opacity, visible in self.layers if visible]
+        self.assertFalse(set(shown) & set(d.SKETCHES), self.layers)
 
     def test_no_violation_at_all(self):
         """見張りの記録が空（ほかの試験が見ない種類の違反も含めて）"""

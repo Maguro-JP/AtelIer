@@ -15,8 +15,10 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
+from atelier.ai import pro_design as _design  # noqa: E402  工程のレイヤーと画材は設計の表から読む（書き写さない）
+
 PAPER = "紙"
-KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り")   # 下から上の順
+KINDS = tuple(p.layer for p in _design.PHASES)   # 下から上の順。工程ごとに別のレイヤー（色の工程も「塗り」1 つにまとめない）
 LINE_KINDS = KINDS[:4]
 PENCIL_KINDS = ("ラフ画",)   # 鉛筆の線のレイヤー（色を持たせない）。アタリは色鉛筆なので色を残す
 # 新しい種類のレイヤーを足すときに、下のレイヤーへ掛ける不透明度（私の推測の値）。
@@ -31,7 +33,6 @@ PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色�
 PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
-from atelier.ai import pro_design as _design  # noqa: E402  画材は設計の表から読む（書き写さない）
 TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
 
 
@@ -60,7 +61,7 @@ def tool_of(tag: dict) -> str:
 
 
 def kind_of(tag: dict) -> str:
-    """工程の絵の印から、描くレイヤーの種類（ラフ画・アタリ・線画・清書・塗り）。印に layer が無い前の版の絵は工程の名前で決める"""
+    """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
     got = (tag or {}).get("layer")
     if got in KINDS:
         return got

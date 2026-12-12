@@ -268,10 +268,21 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             finally:
                 release()
 
+        tag = img.info[PHASE_TAG]
+        if mandatory and self._pro_tool_way() and self._wants_tool_draw(tag):
+            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れるだけで、レイヤーの画素はまだ置かない。
+            # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は当てはまらないので、受け取ったらすぐ描き手を進める。
+            # 道具は届いた順に全部描く
+            try:
+                self.show_phase_work(img, tag, require_install=True)
+            except Exception as e:  # noqa: BLE001
+                failed(f"{type(e).__name__}: {e}")
+                return
+            release()
+            return
         try:
             if mandatory:
                 rollback, signature = self._before_mandatory_pro_install()
-                tag = img.info[PHASE_TAG]
                 self.show_phase_work(img, tag, require_install=True)
                 from atelier.paint import pro_layers as pro
                 installed_layer = self._pro_live().get(pro.kind_of(tag))
@@ -379,7 +390,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り"))):
+            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
                 self.tool_draw_phase(img, tag)
             return
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):

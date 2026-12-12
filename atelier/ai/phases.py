@@ -66,9 +66,10 @@ SKETCH_PHASES = _design.SKETCHES   # 設計の表で清書から後に残さな�
 # 土台（色の付いた一発の絵）、模型の拡散の途中の絵（ラフ画とアタリは模型に途中の絵を渡させない）、色分けのガイド（アタリの display）、
 # 骨組みを重ねた確かめの絵は、show_phase には渡さない。どの工程の絵も保存し、描き終えたら隠したレイヤーに置く
 # （atelier/app/window/ai_results.py の _put_phases）
-# 工程 → 窓が描くレイヤー。線の工程は設計の表（atelier/ai/pro_design.py）から読む。ほか（下塗り〜仕上げ）は「塗り」。
+# 工程 → 窓が描くレイヤー。設計の表（atelier/ai/pro_design.py）から読む（色の工程も工程ごとに別のレイヤー）。
 # 線の仕上げ（線画だけの頼みの最後の線）は、今の窓が線画のレイヤーに描くので、表（清書）とは別にここで決めている
-LAYER_OF = {**{p.name: p.layer for p in _design.LINES}, "線の仕上げ": "線画"}
+LAYER_OF = {**{p.name: p.layer for p in _design.PHASES},
+            **{name: _design.layer_of(name) for name in _design.ALIASES}, "線の仕上げ": "線画"}
 # 工程 → 窓の筆の画材（利用者の設計、2026-12-05）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、色の工程は筆。
 # 線画だけを描く頼みの「線の仕上げ」は、清書と同じ G ペン。頼みに画材の指定があれば、線の工程（ここに名前のある工程）はその画材にする（tool_of）
 TOOL_OF = {**{p.name: p.medium for p in _design.LINES}, "線の仕上げ": _design.medium_of("線の仕上げ")}   # 設計の表から読む
@@ -749,7 +750,7 @@ def phase_name(name: str) -> str:
 
 
 def layer_of(phase: str) -> str:
-    """工程の絵を、窓のどのレイヤー（ラフ画・アタリ・線画・清書・塗り）に描くか（atelier/paint/pro_layers.py が読む）"""
+    """工程の絵を、窓のどのレイヤー（設計の表の工程のレイヤー）に描くか（atelier/paint/pro_layers.py が読む）"""
     return LAYER_OF.get(phase_name(phase), "塗り")
 
 

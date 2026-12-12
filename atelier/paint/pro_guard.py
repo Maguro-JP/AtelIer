@@ -6,7 +6,9 @@
 drawing() の中で例外にする操作:
 - 画素を筆以外で置く: 筆の見せ方の paint_into（brush_reveal.Player.show に渡す）、レイヤーの絵の差し替え（Layer.image への代入。
   中身が同じ色一色どうし（白紙の大きさを合わせる）は画素を置かないので通す）、絵の貼り付け（Canvas.paste_image・paste_layer）
-- レイヤーの表示の切り替え（Layer.visible の値を変える。確かめる間に隠して出す、も含む）
+- レイヤーの表示の切り替え（Layer.visible の値を変える。確かめる間に隠して出す、も含む）。
+  例外は 1 つだけ: 清書から後の工程に移るときに、ラフ画とアタリを retire_sketches() で 1 回だけ隠すこと
+  （設計: ラフ画とアタリは線画までの物で、清書から後は合成に入れない。隠したら出し直さない）
 - 利用者の選択の変更（Canvas.select で別のレイヤーを選ぶ）
 
 drawing() を抜けるときに確かめること（中で 1 回ずつ見張れない物）:
@@ -121,7 +123,8 @@ def install():
             if name in ("image", "visible") and _armed() and name in self.__dict__:
                 if _canvas_of_layer(self) is not None:
                     old = self.__dict__[name]
-                    if name == "visible" and bool(old) != bool(value):
+                    retiring = name == "visible" and not value and getattr(_LOCAL, "retiring", None) is self
+                    if name == "visible" and bool(old) != bool(value) and not retiring:
                         violate(f"レイヤー「{self.name}」の表示を{'出しました' if value else '隠しました'}")
                     if name == "image" and not _same_pixels(old, value):
                         violate(f"レイヤー「{self.name}」の絵を差し替えました（setImage）")
@@ -155,6 +158,28 @@ def install():
             return real(self, *a, **k)
         return guarded
     _hook(brush_reveal.Player, "show", show_guard)
+
+
+def retire_sketches(live: dict, kind: str) -> list:
+    """kind（工程かレイヤーの名前）が清書から後の工程なら、ラフ画とアタリのレイヤー（live の中の物）を隠す。返りは隠した名前。
+    工程の移り目に 1 回だけ隠し、出し直さない。見張りが通すのはこの口の、設計の表で清書から後に残さない工程（SKETCHES）を
+    隠すことだけ（確かめる間に隠して出す往復は、今までどおり例外）"""
+    from atelier.ai import pro_design as design
+    got, clean = design.phase(kind), design.phase(design.CLEAN)
+    if got is None or got.order < clean.order:
+        return []
+    hidden = []
+    for name in design.SKETCHES:
+        layer = live.get(name)
+        if layer is None or not layer.visible:
+            continue
+        _LOCAL.retiring = layer
+        try:
+            layer.visible = False
+        finally:
+            _LOCAL.retiring = None
+        hidden.append(name)
+    return hidden
 
 
 def _snapshot(canvas) -> dict:
