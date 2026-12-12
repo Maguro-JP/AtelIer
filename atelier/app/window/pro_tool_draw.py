@@ -60,6 +60,11 @@ class ProToolDrawMixin:
                                      + (f"（あと {left} 工程）" if left else ""), 0)
         self.stop_button.setEnabled(True)
 
+    def _tool_drawing(self) -> bool:
+        """道具の順番待ちに、描いている工程か描き始めていない工程が残っているか（描き手はこれが False になるまで待つ）"""
+        queue = getattr(self, "_pro_tool_queue", None)
+        return queue is not None and queue.active()
+
     def _tool_idle(self):
         if self.thread is None:
             self.stop_button.setEnabled(False)
