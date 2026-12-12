@@ -305,15 +305,6 @@ class QueueTest(unittest.TestCase):
         def body(w):
             pics = stage_pictures((240, 240))
             pl = br.Player(w.canvas)
-            ends = []
-            show_overlay = pl._overlay
-
-            def record(frame):
-                if isinstance(frame, Image.Image):
-                    ends.append(frame.convert("RGB").tobytes())
-                show_overlay(frame)
-
-            pl._overlay = record
             pl.show(None, pics[0], keep=True)
             for im in pics[1:]:
                 pl.show(None, im, keep=True)
@@ -321,10 +312,8 @@ class QueueTest(unittest.TestCase):
             while pl.active() and time.time() - t0 < 90:
                 app().processEvents()
                 time.sleep(0.002)
-            self.assertEqual(ends[0], Image.new("RGB", pics[0].size, "white").tobytes())
-            self.assertEqual(len(ends[1:]), len(pics))
-            for frame, want in zip(ends[1:], pics):
-                self.assertEqual(frame, want.convert("RGB").tobytes())
+            # 途中の絵はキャンバスに重ねない（覗く窓は外した）。見せ終わりの絵は渡された最後の絵と同じ
+            self.assertFalse(hasattr(w.canvas, "overlay"))
             self.assertTrue(np.array_equal(np.asarray(pl.shown.convert("RGB")), np.asarray(pics[-1])))
         self._run(body)
 
@@ -390,12 +379,13 @@ class FinishWithPendingTest(unittest.TestCase):
         self.assertFalse(pl._pending)
         self.assertIs(pl.final, done)
         pl.finish()
-        self.assertFalse(c.overlay.isVisible())   # 重ね絵は外れ、置いてある出来た絵が見える
+        self.assertFalse(hasattr(c, "overlay"))   # 重ね絵は外れ、置いてある出来た絵が見える
         self.assertFalse(pl._pending)
         pl.show(blank, mid, keep=True)
-        pl.show(mid, done, keep=True)       # 待ちの最後も途中の絵なら、その絵を重ね絵として残す
+        pl.show(mid, done, keep=True)       # 待ちの最後も途中の絵なら、その絵を見えている絵として持つ（キャンバスには重ねない）
         pl.finish()
-        self.assertTrue(c.overlay.isVisible())
+        self.assertFalse(hasattr(c, "overlay"))
+        self.assertIs(pl.shown, done)
 
 
 class TopDownTest(unittest.TestCase):

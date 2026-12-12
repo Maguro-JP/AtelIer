@@ -460,9 +460,8 @@ class PlacedResultRevealTest(unittest.TestCase):
             player.show(None, first, keep=True)
             player.show(first, second, keep=True)
             player.show(second, third, keep=True)
-            with mock.patch.object(player, "_overlay", wraps=player._overlay) as overlay:
-                player._advance()
-                overlay.assert_called_once_with(first)
+            player._advance()
+            self.assertFalse(hasattr(canvas, "overlay"))   # 次の移りへ進んでも、途中の絵はキャンバスに重ねない
 
         self.assertTrue(player.active())
         self.assertEqual(updates, [])
@@ -543,7 +542,7 @@ class PlacedResultRevealTest(unittest.TestCase):
 
         self.assertFalse(player.active())
         self.assertFalse(player.tip_item.isVisible())
-        self.assertFalse(canvas.overlay.isVisible())
+        self.assertFalse(hasattr(canvas, "overlay"))
         self.assertIsNone(player.visible())
         qapp.processEvents()
 
@@ -565,7 +564,7 @@ class PlacedResultRevealTest(unittest.TestCase):
                 self.assertTrue(w.put_result(str(pb), "元の絵"))
                 player = getattr(w, "_phase_player", None)
                 self.assertFalse(player is not None and player.active(), "Pro モードの回ではない結果を筆で見せている")
-                self.assertFalse(w.canvas.overlay.isVisible(), "置いた結果が重ね絵の下に隠れている")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "置いた結果が重ね絵の下に隠れている")
                 self.assertEqual(w.canvas.layers[-1].name, "元の絵")
                 self.assertTrue(w.put_result(str(pa), "Pro モードの回の結果", reveal=True))
                 player = w._phase_player
@@ -612,7 +611,7 @@ class PlacedResultRevealTest(unittest.TestCase):
                 next(a for a in m.actions() if a.text() == "囲んだ物を消す").trigger()
                 player = getattr(w, "_phase_player", None)
                 self.assertFalse(player is not None and player.active(), "加工の結果を筆で見せている")
-                self.assertFalse(w.canvas.overlay.isVisible(), "置いた結果が重ね絵の下に隠れている")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "置いた結果が重ね絵の下に隠れている")
                 self.assertEqual(len(w.canvas.layers), layers + 1)   # 結果は一番上の新しいレイヤーに置かれている
                 self.assertEqual(w.canvas.layers[-1].name, "囲んだ物を消す")
             finally:
@@ -664,14 +663,14 @@ class PlacedResultRevealTest(unittest.TestCase):
                 pl.plan, pl.t, pl.seconds, pl.final = plan, 0.1, 2.0, after
                 pl.timer.start()
                 with mock.patch.object(pl, "_on_screen", return_value=False), \
-                        mock.patch.object(pl, "_overlay") as over, mock.patch.object(plan, "frame", wraps=plan.frame) as fr:
+                        mock.patch.object(plan, "frame", wraps=plan.frame) as fr:
                     pl._tick()
                     self.assertGreater(pl.t, 0.1)
-                    over.assert_not_called()
                     fr.assert_not_called()
-                with mock.patch.object(pl, "_on_screen", return_value=True), mock.patch.object(pl, "_overlay") as over:
+                with mock.patch.object(pl, "_on_screen", return_value=True):
                     pl._tick()
-                    over.assert_called_once()
+                # 途中の絵はキャンバスに重ねない（覗く窓は外した）
+                self.assertFalse(hasattr(w.canvas, "overlay"))
                 w.hide()
                 self.assertFalse(pl._on_screen())
             finally:

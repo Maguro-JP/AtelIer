@@ -138,13 +138,12 @@ class LayerPanel(QWidget):
                 keep_item = item
         live_ids = {id(layer) for layer in c.layers}
         self._icons = {key: value for key, value in self._icons.items() if key in live_ids}
-        presenting = getattr(c, "overlay", None) is not None and c.overlay.isVisible()
         for i in reversed(range(len(c.layers))):
             layer = c.layers[i]
             on = i == c.current
             key, revision = id(layer), layer.image.cacheKey()
             cached = self._icons.get(key)
-            if not presenting and (cached is None or cached[0] != revision):
+            if cached is None or cached[0] != revision:
                 cached = self._icons[key] = (revision, QIcon(thumbnail(layer.image)))
             item = QListWidgetItem(cached[1] if cached is not None else QIcon(), layer.name)
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)

@@ -127,9 +127,8 @@ class PlusWindowTest(Flow):
                 self.assertIsInstance(player._replay, InkTraceReplay)
                 for where in ("start", "mid"):
                     self.assertTrue(player.active(), where)
-                    layer = w.canvas.overlay
-                    self.assertTrue(layer.isVisible(), where)
-                    shown = qimage_to_pil(layer.pixmap().toImage())
+                    self.assertFalse(hasattr(w.canvas, "overlay"), where)   # 途中の絵はキャンバスに重ねない
+                    shown = qimage_to_pil(w.canvas.flatten())
                     for sy in guide_y:
                         self.assertEqual(point_rgb(shown, sy), (255, 255, 255), (where, sy))
                     if where == "start":
@@ -179,37 +178,19 @@ class PlusWindowTest(Flow):
             show(image, tag)
             self.assertTrue(clean.visible, "清書レイヤーを下塗り開始で隠さない")
             self.assertEqual(clean.image, accepted)
-            self.assertEqual(rgb(self.w.canvas.overlay.pixmap().toImage()).tobytes(), before.tobytes())
+            self.assertFalse(hasattr(self.w.canvas, "overlay"))   # 途中の絵はキャンバスに重ねない
             replay = player._replay
             self.assertIsInstance(replay, ColorReplay)
-            previous = before
-            changed = 0
-            with patch.object(player, "_tip", wraps=player._tip) as tip_updates:
-                while player.active():
-                    player._tick()
-                    if player.active():
-                        # The stage's ending image is not allowed to be
-                        # installed before its brush pixels are presented.
-                        self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), before.tobytes())
-                        shown = rgb(self.w.canvas.overlay.pixmap().toImage())
-                    else:
-                        shown = rgb(self.w.canvas.flatten())
-                    tip = tip_updates.call_args.args[0]
-                    bounds = ImageChops.difference(previous, shown).getbbox()
-                    if bounds is not None:
-                        self.assertIsNotNone(tip)
-                        x, y, radius = tip
-                        l, t, r, b = bounds
-                        start,end,brush_radius = replay.last_capsule
-                        self.assertEqual((x,y,radius), (*end,brush_radius))
-                        self.assertGreaterEqual(l,min(start[0],end[0])-radius-1)
-                        self.assertLessEqual(r-1,max(start[0],end[0])+radius+1)
-                        self.assertGreaterEqual(t,min(start[1],end[1])-radius-1)
-                        self.assertLessEqual(b-1,max(start[1],end[1])+radius+1)
-                        changed += 1
-                    previous = shown
-            self.assertGreater(changed, 4)
-            self.assertEqual(previous.tobytes(), guide.tobytes())
+            # 筆の途中の絵はキャンバスに重ねない（覗く窓は外した）。筆が進む間、工程の絵は先に置かれず、
+            # 見えているキャンバスは下塗りの前のまま。筆が描き終わると、工程の絵がレイヤーに入る
+            ticks = 0
+            while player.active():
+                player._tick()
+                ticks += 1
+                if player.active():
+                    self.assertFalse(hasattr(self.w.canvas, "overlay"))
+                    self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), before.tobytes())
+            self.assertGreater(ticks, 4)
             self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
             checked.append(True)
 

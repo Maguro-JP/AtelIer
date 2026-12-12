@@ -100,22 +100,27 @@ class ProLayersWindowTest(unittest.TestCase):
 
     def send(self, phase, img, k, frames=None):
         """工程の絵を 1 枚、描いている途中の窓に渡す（Job の preview と同じ入口）。筆のこまが 1 つ進むまで待ってから見せ終える"""
-        import atelier.paint.brush_reveal as br
         img = img.copy()
         img.info[phases.PHASE_TAG] = {"phase": phase, "no": k, "need": len(SEQ), "total": k, "layer": LAYER.get(phase, "塗り")}
         count = {"n": 0}
-        real = br.Player._paint
+        # 筆のこま: タイマーの 1 回の進みのうち、運び（plan か replay）がある間の物を数える。途中の絵はキャンバスに
+        # 重ねないので、見せた絵ではなく筆の進みを数える。Player._tick を差し替えると、タイマーは作った時の関数を
+        # 持ち続けるので、初めの send で作った Player の数えだけが進み、後の工程は 0 になった。タイマーに直に数えをつなぐ
+        player = self.w._player()
 
-        def counting(player, t0, t1):
-            count["n"] += 1
-            return real(player, t0, t1)
+        def counting():
+            if player.plan is not None or player._replay is not None:
+                count["n"] += 1
+        player.timer.timeout.connect(counting)
         self.w.thread = object()   # 描いている間だけ受け取る
-        with mock.patch.object(br.Player, "_paint", counting):
+        try:
             self.w.show_preview(img)
             t = time.time()
-            while time.time() - t < 20 and count["n"] < 2 and self.w._phase_player.active():
+            while time.time() - t < 20 and count["n"] < 2 and player.active():
                 self.qapp.processEvents()
                 time.sleep(0.005)
+        finally:
+            player.timer.timeout.disconnect(counting)
         self.w._phase_player.finish()
         self.qapp.processEvents()
         if frames is not None:
@@ -437,7 +442,6 @@ class ProLayersWindowTest(unittest.TestCase):
         self.assertIn("描いた所までのレイヤー（ラフ画・アタリ）", told[-1][1])
 
     def test_rough_and_atari_follow_the_original_strokes(self):
-        from atelier.app.window.image_convert import qimage_to_pil
         from atelier.paint import stroke_render
 
         def send(layer, tool, color, y):
@@ -452,29 +456,22 @@ class ProLayersWindowTest(unittest.TestCase):
         send("アタリ", "color_pencil", (180, 40, 40), 80)
         player = self.w._phase_player
 
-        def frame_at(x, y):
-            return qimage_to_pil(self.w.canvas.overlay.pixmap().toImage()).getpixel((x, y))
-
+        # 筆の途中のコマはキャンバスに重ねない（覗く窓は外した）。画材が順に替わり、描き終わるとレイヤーに入る
         player._tick()
-        self.assertLess(frame_at(16, 20)[1], 220)
-        self.assertEqual(frame_at(104, 20), (255, 255, 255))
-        self.assertEqual(frame_at(8, 48), (255, 255, 255))
+        self.assertFalse(hasattr(self.w.canvas, "overlay"))
         for _ in range(200):
             if player.tool == "color_pencil":
                 break
             player._tick()
         self.assertEqual(player.tool, "color_pencil")
         player._tick()
-        r, g, b = frame_at(16, 80)
-        self.assertGreater(r, max(g, b))
-        self.assertEqual(frame_at(8, 108), (255, 255, 255))
-        self.assertLess(frame_at(16, 20)[1], 255)  # 下のラフ画が残る
+        self.assertFalse(hasattr(self.w.canvas, "overlay"))
         for _ in range(200):
             if not player.active():
                 break
             player._tick()
         self.assertFalse(player.active())
-        self.assertFalse(self.w.canvas.overlay.isVisible())
+        self.assertFalse(hasattr(self.w.canvas, "overlay"))
         self.assertLess(self.flat().getpixel((8, 108))[1], 220)
 
     def test_job_waits_for_direct_color_before_sending_the_highlight(self):
@@ -571,9 +568,7 @@ class ProLayersWindowTest(unittest.TestCase):
             self.assertEqual(sent, ["ラフ画", "アタリ"])
             self.assertEqual(player.tool, "pen")
             self.assertTrue(player.active())
-            before = self.w.canvas.overlay.pixmap().toImage()
-            self.assertEqual(before.pixelColor(20, 130).red(), 255)
-            self.assertLess(before.pixelColor(20, 80).green(), 255)
+            self.assertFalse(hasattr(self.w.canvas, "overlay"))   # 途中の絵はキャンバスに重ねない
             wait_for(lambda: player.plan is not None)
             self.assertTrue(player.plan.strokes)
             player.finish()
@@ -585,7 +580,7 @@ class ProLayersWindowTest(unittest.TestCase):
             self.w.show_phase_work(clean, {"layer": "清書", "tool": "gpen"})
             self.assertFalse(self.layer("アタリ").visible)
             self.assertFalse(self.layer("ラフ画").visible)
-            self.assertEqual(self.w.canvas.overlay.pixmap().toImage().pixelColor(20, 80).green(), 255)
+            self.assertFalse(hasattr(self.w.canvas, "overlay"))
             player.finish()
             original = self.flat().tobytes()
             self.w.show_phase_work(Image.new("RGB", (W, H), "blue"), {"layer": "アタリ"})

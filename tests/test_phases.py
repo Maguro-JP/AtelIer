@@ -1978,6 +1978,34 @@ class WorkLayerTest(unittest.TestCase):
         w.canvas.undo()
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers], before)
 
+    def test_tool_path_puts_each_kind_on_one_layer(self):
+        """Pro の既定の道具で描く経路でも、下塗りと影は同じ「塗り」のレイヤーに描く（前は影がもう 1 枚「塗り」を立てた）"""
+        from PIL import Image
+        from atelier.app.main_window import Window
+        from tests.test_editing import app
+        qapp = app()
+        d = Path(self.enterContext(TemporaryDirectory()))
+        w = Window(Studio(FakeWords(), Painter(), d))
+        w.PRO_TOOL_THREADED = False   # 道具のコマは試験が進める
+        self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
+        w.canvas.new_canvas(64, 64)
+        before = [l.name for l in w.canvas.layers]
+        w.thread = object()
+        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((210, 60, 60), "影")), 1):
+            im = Image.new("RGB", (64, 64), "white")
+            for x in range(8, 56):
+                for y in range(8, 56):
+                    if name != "アタリ" or x in (8, 55) or y in (8, 55):
+                        im.putpixel((x, y), c)
+            im.info[phases.PHASE_TAG] = {"phase": name, "no": k + 6, "need": 30, "total": k, "layer": phases.layer_of(name)}
+            w.show_preview(im)
+            qapp.processEvents()
+        w.thread = None
+        queue = w._pro_tool_queue
+        while queue.active():
+            queue.step(0.016)
+        self.assertEqual([l.name for l in w.canvas.layers], before + ["アタリ", "塗り"])
+
 
 class NoSketchModelTest(unittest.TestCase):
     """線に沿う部品も範囲の直しも無い世代（FLUX.1 など）でも、線画と塗りの工程を描き重ねで進める（前は構図の絵のまま止まっていた）"""

@@ -173,14 +173,14 @@ class FinalImageTest(unittest.TestCase):
             w.on_one("p", str(path))
             w.show_preview(Image.new("RGB", (8, 8), "blue"))   # 絵の知らせのあとに届いた途中の絵
             # 途中の絵を重ねるのは Pro モードで描いている回だけ（show_preview）。この回の遅れて届いた途中の絵は、置いた絵の上に重ねない
-            self.assertFalse(w.canvas.overlay.isVisible())
+            self.assertFalse(hasattr(w.canvas, "overlay"))
             w.thread = None
             w.finish()
-            self.assertFalse(w.canvas.overlay.isVisible())
+            self.assertFalse(hasattr(w.canvas, "overlay"))
             self.assertEqual(w.canvas.layers[-1].image.pixelColor(5, 5), QColor("red"))
             self.assertEqual(w.history.currentItem().data(Qt.UserRole), str(path))
             w.show_preview(Image.new("RGB", (8, 8), "blue"))   # 描き終えたあとの途中の絵は出さない
-            self.assertFalse(w.canvas.overlay.isVisible())
+            self.assertFalse(hasattr(w.canvas, "overlay"))
 
     def test_broken_check_result_still_places_picture(self):
         from PIL import Image

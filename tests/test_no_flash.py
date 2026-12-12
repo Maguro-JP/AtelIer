@@ -49,14 +49,12 @@ class ShowFinalTest(unittest.TestCase):
         self.addCleanup(lambda: (setattr(w, "dirty", False), w.close()))
         return w
 
-    def test_show_final_strips_stale_overlay_when_idle(self):
-        from atelier.app.window.image_convert import qimage_from_pil
+    def test_show_final_leaves_no_overlay(self):
+        """描き終わりの絵を置いても、キャンバスに重ね絵の部品は立たない（覗く窓は外した）"""
         w = self.make_window()
-        w.canvas.show_overlay(qimage_from_pil(solid((200, 200, 200))))   # 残った途中の絵の重ね絵
-        self.assertTrue(w.canvas.overlay.isVisible())
         w.batch, w.job_kind, w._placed = ["x.png"], "draw", "x.png"
         w.show_final()
-        self.assertFalse(w.canvas.overlay.isVisible())            # 従来どおり外れる
+        self.assertFalse(hasattr(w.canvas, "overlay"))
 
 
 class RefineThumbTest(unittest.TestCase):
@@ -111,7 +109,8 @@ class RefineThumbTest(unittest.TestCase):
 
 
 class LayerPanelIconTest(unittest.TestCase):
-    def test_layer_rows_show_current_images_without_revealing_an_overlay(self):
+    def test_layer_rows_show_current_images(self):
+        """レイヤーの欄の縮小図は、レイヤーの絵が変わった次の更新で今の絵になる（重ね絵が無いので待たない）"""
         from atelier.paint.canvas import Canvas, blank
         from atelier.panels.layer_panel import LayerPanel
         from tests.test_uifix import app
@@ -127,11 +126,8 @@ class LayerPanelIconTest(unittest.TestCase):
         self.assertTrue(all(not item.icon().isNull() for item in rows))
         from PySide6.QtGui import QColor
         icon = rows[0].icon().cacheKey()
-        canvas.show_overlay(canvas.layers[0].image)
+        self.assertFalse(hasattr(canvas, "overlay"))
         canvas.layers[-1].image = blank(60, 60, QColor("red"))
-        panel.refresh()
-        self.assertEqual(panel.list.item(0).icon().cacheKey(), icon)
-        canvas.show_overlay(None)
         panel.refresh()
         self.assertNotEqual(panel.list.item(0).icon().cacheKey(), icon)
 

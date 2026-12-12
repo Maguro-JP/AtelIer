@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
@@ -712,26 +712,6 @@ class Canvas(QGraphicsView):
         self._update_axis()
         self._update_ruler()
         self.changed.emit()
-
-    # ---- AI が描いている途中の絵 ----
-    def show_overlay(self, img: QImage | None):
-        """AI の途中の絵を、キャンバスいっぱいに薄く重ねて見せる。None で消す"""
-        if not hasattr(self, "overlay"):
-            from PySide6.QtWidgets import QGraphicsPixmapItem
-            self.overlay = QGraphicsPixmapItem()
-            self.overlay.setZValue(1e8)
-            self.overlay.setTransformationMode(Qt.SmoothTransformation)
-            self.scene().addItem(self.overlay)
-        if img is None:
-            was_visible = self.overlay.isVisible()
-            self.overlay.setVisible(False)
-            if was_visible:
-                self.replay_frame_changed.emit()
-            return
-        w, h = self.size_px()
-        self.overlay.setPixmap(QPixmap.fromImage(img).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
-        self.overlay.setVisible(True)
-        self.replay_frame_changed.emit()
 
     # ---- レイヤー ----
     def _new_name(self) -> str:

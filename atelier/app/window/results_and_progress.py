@@ -5,7 +5,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QColorDialog
 from atelier.app.window.constants import TOOLS
-from atelier.app.window.image_convert import qimage_from_pil
 from atelier.app.window.jobs import Job
 from atelier.app.window.jobs import PAUSED_HEAD
 from atelier.app.window.jobs import Task
@@ -38,7 +37,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 return
             self.show_phase_work(img, img.info[PHASE_TAG])
             return
-        q = qimage_from_pil(img)
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
             # 案を選ぶ窓にもう案が出ている間は、キャンバスには選んだ案を出している。次の案の途中の絵で上書きしない
@@ -69,8 +67,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 from atelier.ai.phases import TOOL_TAG
                 # 描く側が付けた今の工程の画材（線画なら細いペン）。印の無い途中の絵（前の版の描き手）は今までの筆のまま
                 player.show(before, img, keep=True, tool=getattr(img, "info", {}).get(TOOL_TAG))
-            except Exception:   # noqa: BLE001  見せ方の失敗で途中の絵を出さないことはしない
-                self.canvas.show_overlay(q)
+            except Exception:   # noqa: BLE001  見せ方の失敗で描く流れを止めない（途中の絵はキャンバスに重ねない）
+                pass
         self.recorder.add(img)
 
     PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
@@ -343,8 +341,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 stack[:] = snapshot
             for key, val in prior.items():
                 setattr(self, key, val)
-            if clear_overlay:
-                canvas.show_overlay(None)
             canvas.rebuild()
             self._refresh_layers()
             canvas.history_changed.emit()
@@ -422,8 +418,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 raise
             self.say(f"描けた工程の絵をレイヤーに置けませんでした（{e}）")
             player.placing = False
-            if not player.active():
-                canvas.show_overlay(None)
             return
         self._pro_tool = pro.tool_of(tag)
         try:
@@ -505,7 +499,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 self.progress_popup.keep_canvas_visible(str(tag.get("phase") or kind))
         except Exception as e:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
             player.placing = False
-            canvas.show_overlay(None)
             if mandatory:
                 raise
             self._brush_failed(f"{type(e).__name__}: {e}")
@@ -513,7 +506,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def _show_guarded_plus_stage(self, image, tag, kind, live):
         """Reveal to an overlay first; commit only positively presented pixels."""
-        from PIL import Image, ImageChops
+        from PIL import ImageChops
         from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer
@@ -850,8 +843,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         ordered=True, replay=replay, paint_into=lambda frame: write(frame, replace=True))
         elif reveal:
             self._reveal_placed(before)
-        else:
-            canvas.show_overlay(None)
         return True
 
     def _fold_pro_undo(self) -> bool:
@@ -929,7 +920,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if player is not None:
             player.finish()
             player.shown = None   # 外した重ね絵を、次の見せ方の出発点にしない
-        self.canvas.show_overlay(None)
 
     def _reveal_start(self, *, cover: bool = True):
         """Pro モードで描いている回の結果を置く前に呼ぶ（put_result の reveal）。
@@ -965,7 +955,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # 前は画材を渡さず、既定のペンと筆の筆になっていた
             self._phase_player.show(before, qimage_to_pil(self.canvas.flatten()), keep=False, tool=getattr(self, "_pro_tool", None))
         except Exception:   # noqa: BLE001  見せ方の失敗で絵を出さないことはしない（絵はもうレイヤーにある）
-            self.canvas.show_overlay(None)
+            pass
 
     def _put_fix(self, path: str, name: str) -> bool:
         """囲んだ所の直しは、直した所だけのレイヤーにして置く。絵全体の写しを重ねると、
@@ -1144,7 +1134,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if not worker.isRunning():
             worker.quit()
         self.thread, self._worker = None, None
-        self.canvas.show_overlay(None)
         if self.activity.started is not None:
             self.activity.end(end)
         self.stop_button.setEnabled(False)
@@ -1261,7 +1250,6 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
     def _fail(self, why: str):
         if getattr(self, "_fix_hid", None):
             self._end_fix_only()
-        self.canvas.show_overlay(None)
         self._adopting = None
         if hasattr(self, "_pick_settle"):
             self._pick_settle()   # 案を描いている途中で落ちたら、描けた案だけを選ぶ窓に残す

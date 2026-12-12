@@ -54,7 +54,8 @@ class Visible(Flow):
     def save(self, rows):
         if "PROBE_DIR" in os.environ:
             Path(os.environ["PROBE_DIR"],self._testMethodName+".json").write_text(json.dumps(rows,indent=2))
-    def test_plus_overlay_dock_follows_actual_partial_and_completion(self):
+    def test_plus_replay_puts_no_overlay_and_dock_shows_the_canvas(self):
+        """Plus の筆の途中でも、途中の絵はキャンバスに重ねない（覗く窓は外した）。ナビゲーターはキャンバスの絵と同じ"""
         w,p=self.arrange()
         guide=Image.new("RGB",(W,H),"white")
         draw=ImageDraw.Draw(guide)
@@ -72,11 +73,9 @@ class Visible(Flow):
         QTest.qWait(100)
         completed=self.row()
         self.save([waiting,partial,completed])
-        self.assertNotEqual(waiting["visible"],waiting["settled"])
-        self.assertNotEqual(partial["visible"],waiting["visible"])
-        self.assertNotEqual(partial["visible"],partial["settled"])
-        self.assertEqual(waiting["nav"],waiting["visible"])
-        self.assertEqual(partial["nav"],partial["visible"])
+        for row in (waiting,partial,completed):
+            self.assertFalse(row["overlay_visible"])
+            self.assertEqual(row["visible"],row["settled"])
         self.assertEqual(completed["nav"],completed["settled"])
     def test_pro_direct_ink_updates_dock_without_waiting_for_replay_end(self):
         w,p=self.arrange()
