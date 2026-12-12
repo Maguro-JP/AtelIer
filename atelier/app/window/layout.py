@@ -845,6 +845,9 @@ class LayoutMixin:
             if a is not None:
                 a.setShortcut(QKeySequence())
                 a.setEnabled(False)
+        queue = getattr(self, "_pro_tool_queue", None)
+        if queue is not None:   # 道具の順番待ちのタイマーを止める（残すと、閉じた窓の道具が描き続けた）
+            queue.finish()
         if getattr(self, "_io_queue", None) is not None:   # 保存の糸を終える（窓ごとに残ると増え続けた）
             self._io_closed = True
             self._io_queue.put(None)
