@@ -89,6 +89,19 @@ class LineLayersHaveNoLitter(unittest.TestCase):
         self.assertEqual(got["dots"], 0, got)
         self.assertLessEqual(got["doubled"], 2, got)
 
+    def test_clean_lines_follow_every_line_art_stroke(self):
+        """清書は線画の道を 1 本ずつ G ペンでなぞる。線画の墨を測り直して短い線と近くの線を落とすと、
+        顔の縁と髪の縁のように並ぶ線が消えた（なぞった割合 0.889）。線画の線（影を除く）と同じ数・同じ並びの線があること"""
+        def contours(name):
+            return [s for s in self.shown[name][1] if s.get("what") in ("輪郭", "形の補足")]
+
+        line_art, clean = contours("線画"), contours("清書")
+        self.assertTrue(line_art)
+        self.assertEqual(len(clean), len(line_art), (len(line_art), len(clean)))
+        for a, b in zip(line_art, clean):
+            for i in (0, -1):
+                self.assertLessEqual(math.dist(a["points"][i][:2], b["points"][i][:2]), 2.0, (a["points"][i], b["points"][i]))
+
     def test_guide_lines_stay_in_the_rough_and_atari_layers(self):
         """ラフ画・アタリの中心線や軸の線（目安だけの線）は、線画から後のレイヤーに 1 画素も写らない。
         元の絵の縁から離れた所（縁の上は本物の形の線と重なるので除く）で、目安の線の上に墨が無いこと"""
