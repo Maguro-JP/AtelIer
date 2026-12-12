@@ -153,7 +153,11 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
             pass
     if not (all(sh.values()) and all(hp.values()) and (eyes or nose)):
         missing = [n for n, v in (("肩", all(sh.values())), ("腰", all(hp.values())), ("目", bool(eyes or nose))) if not v]
-        return mass_frame(base, mask, unread=[f"体の点（{'・'.join(missing)}）"])
+        fr = mass_frame(base, mask, unread=[f"体の点（{'・'.join(missing)}）"])
+        # 読めた点は捨てずに渡す。上半身の絵（腰から下が絵に無い）でも、頭と肩は読めているので、アタリはそこから測って引く
+        # （捨てると、頭も肩もある絵でアタリの線が 1 本も無かった）
+        fr["points"] = dict(p)
+        return fr
     bad = broken_points(sh, hp, eyes, nose, w, h)
     if bad:
         return mass_frame(base, mask, unread=[f"体の点（{bad}）"])
