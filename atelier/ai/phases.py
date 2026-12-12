@@ -1946,7 +1946,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = direct_ink.paths(raw, figure=_has_word(st["prompt"].lower(), actors))
         elif not cleanup:
             # 線画は描き終わりの参照の絵の輪郭と中の線（顔・目・口・髪の束・服のしわ・手指）を 1 本ずつなぞる（trace_lines）。
-            # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（再現率 0.39）
+            # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（facebox-fox で再現率 0.436）
             from atelier.ai import trace_lines
             paths, major = trace_lines.paths(raw)
             if draft.size != raw.size:
