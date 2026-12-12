@@ -472,10 +472,13 @@ class ResultsAndProgressMixin:
                 if prior.size() != layer.image.size():
                     prior = prior.scaled(layer.image.size())
                 settled = layer.image.copy() if live_pro_color and replay is None else None
-                if mandatory and local_edit and kind == "塗り" and not live_pro_color:
-                    # LocalCorrectionReplay promises the exact target raster on
-                    # its last frame; never apply this rule to native strokes.
-                    self._mandatory_pro_ack.expected_local_paint = layer.image.copy()
+                if mandatory and kind == "塗り" and (local_edit or settled is not None):
+                    # Both local raster correction and direct underpaint promise
+                    # exact target pixels on their normal last frame. A Plan
+                    # can exhaust without drawing (for example, a subthreshold
+                    # color change); an idle player alone is not a receipt.
+                    # Native stroke replay is deliberately not compared here.
+                    self._mandatory_pro_ack.expected_local_paint = settled if settled is not None else layer.image.copy()
                 layer.image = prior
                 canvas.rebuild()
                 if hasattr(self, "_refresh_layers"):
