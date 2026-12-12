@@ -35,7 +35,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める。
                 # ラフ画・アタリ・線画から先の絵は、工程ごとのレイヤーに筆で描き込む（show_phase_work）
                 return
-            self.show_phase_work(img, img.info[PHASE_TAG])
+            from atelier.paint import pro_guard
+            # Pro の工程の絵を置く間は、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする。Plus は別の見せ方
+            with pro_guard.drawing(self.canvas if self._pro_tool_way() else None):
+                self.show_phase_work(img, img.info[PHASE_TAG])
             return
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
@@ -103,6 +106,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        from atelier.paint import pro_guard
+        pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）

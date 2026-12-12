@@ -1,0 +1,230 @@
+"""Pro モードが描いている間に、設計（atelier/ai/pro_design.py）に反する操作を例外にする見張り。
+
+設計に反する直しが入るたびに別の所が壊れたので、守らせたい決まりを文で頼まず、実行の手前で止める。
+見張るのは Pro の処理が動いている間（drawing() の中）だけで、利用者が自分でレイヤーを選ぶ・隠す・貼るのは止めない。
+
+drawing() の中で例外にする操作:
+- 画素を筆以外で置く: 筆の見せ方の paint_into（brush_reveal.Player.show に渡す）、レイヤーの絵の差し替え（Layer.image への代入。
+  中身が同じ色一色どうし（白紙の大きさを合わせる）は画素を置かないので通す）、絵の貼り付け（Canvas.paste_image・paste_layer）
+- レイヤーの表示の切り替え（Layer.visible の値を変える。確かめる間に隠して出す、も含む）
+- 利用者の選択の変更（Canvas.select で別のレイヤーを選ぶ）
+
+drawing() を抜けるときに確かめること（中で 1 回ずつ見張れない物）:
+- 利用者の選んだレイヤーが、選んだままか（レイヤーを差し込んで番号がずれ、別のレイヤーを指していないか）
+- 始めからあったレイヤー（Pro が立てたレイヤーを除く）の並び・表示・画素が変わっていないか（今ある絵を白紙に戻さない）
+
+例外はその場で投げ、同じ内容を VIOLATIONS にも残す。例外を広く受け止める所（工程の用意の失敗を知らせて次へ進む所など）で
+握りつぶされても、試験と知らせから違反が見えるようにするため。
+"""
+from __future__ import annotations
+
+import sys
+import threading
+from collections import deque
+from contextlib import contextmanager
+
+VIOLATIONS: deque = deque(maxlen=500)   # 起きた違反（何が、どの関数で）。古い物から捨てる
+RAISE = True   # 違反を例外にする。試験が 1 回の流れの違反を全部集めるときだけ、記録だけにして最後まで流す
+
+_LOCAL = threading.local()   # Pro の処理は画面の糸で動く。裏の糸の操作を見張りに巻き込まない
+
+
+class ProDesignViolation(RuntimeError):
+    """Pro が描いている間に、設計に反する操作が呼ばれた"""
+
+
+def _armed() -> dict:
+    got = getattr(_LOCAL, "armed", None)
+    if got is None:
+        got = _LOCAL.armed = {}
+    return got
+
+
+def _culprit() -> str:
+    """違反した操作を呼んだ関数（見張りと見張られる部品の外で一番近い物）"""
+    skip = (__file__, "canvas.py", "brush_reveal.py", "contextlib.py")
+    f = sys._getframe(1)
+    while f is not None:
+        name = f.f_code.co_filename
+        if not any(name.endswith(s) for s in skip) and "dataclasses" not in name and "<string>" not in name:
+            module = f.f_globals.get("__name__", "?")
+            return f"{module}.{f.f_code.co_name}"
+        f = f.f_back
+    return "?"
+
+
+def violate(what: str):
+    """違反を残して例外にする"""
+    where = _culprit()
+    VIOLATIONS.append({"what": what, "where": where})
+    if not RAISE:
+        return
+    raise ProDesignViolation(f"Pro の設計に反します: {what}（{where}）")
+
+
+def active(canvas) -> bool:
+    return id(canvas) in _armed()
+
+
+def _canvas_of_layer(layer):
+    for state in _armed().values():
+        if any(layer is item for item in state["canvas"].layers):
+            return state["canvas"]
+    return None
+
+
+def _flat_color(img):
+    """絵が 1 色だけならその色（ARGB の数）、違えば None"""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    if img is None or img.isNull():
+        return None
+    im = img.convertToFormat(QImage.Format_ARGB32)
+    data = np.frombuffer(im.constBits(), np.uint32, count=im.width() * im.height())
+    return int(data[0]) if data.size and bool((data == data[0]).all()) else None
+
+
+def _same_pixels(old, new) -> bool:
+    if old is new:
+        return True
+    try:
+        if old.cacheKey() == new.cacheKey():
+            return True
+    except AttributeError:
+        return False
+    if old.size() == new.size() and old.convertToFormat(new.format()) == new:
+        return True
+    a, b = _flat_color(old), _flat_color(new)
+    return a is not None and a == b
+
+
+def _hook(cls, name: str, make):
+    """cls.name を見張りの口で包む。包んだ物が外されていたら（試験の差し替えが元に戻したなど）包み直す"""
+    current = cls.__dict__.get(name) or getattr(cls, name)
+    if getattr(current, "_pro_guard", False):
+        return
+    wrapped = make(current)
+    wrapped._pro_guard = True
+    wrapped.__name__ = getattr(current, "__name__", name)
+    wrapped.__doc__ = getattr(current, "__doc__", None)
+    setattr(cls, name, wrapped)
+
+
+def install():
+    """見張りの口を部品に付ける。部品の側には何も書かず、見張りの決まりをこのファイル 1 か所に置く。
+    drawing() に入るたびに呼び、外れていた口だけを付け直す"""
+    from atelier.paint import brush_reveal
+    from atelier.paint.canvas import Canvas, Layer
+
+    def setattr_guard(plain):
+        def guarded(self, name, value):
+            if name in ("image", "visible") and _armed() and name in self.__dict__:
+                if _canvas_of_layer(self) is not None:
+                    old = self.__dict__[name]
+                    if name == "visible" and bool(old) != bool(value):
+                        violate(f"レイヤー「{self.name}」の表示を{'出しました' if value else '隠しました'}")
+                    if name == "image" and not _same_pixels(old, value):
+                        violate(f"レイヤー「{self.name}」の絵を差し替えました（setImage）")
+            plain(self, name, value)
+        return guarded
+    _hook(Layer, "__setattr__", setattr_guard)
+
+    def refuse(what):
+        def make(real):
+            def guarded(self, *a, **k):
+                if active(self):
+                    violate(what)
+                return real(self, *a, **k)
+            return guarded
+        return make
+    _hook(Canvas, "paste_image", refuse("絵を貼り付けました（paste_image）"))
+    _hook(Canvas, "paste_layer", refuse("レイヤーを貼り付けました（paste_layer）"))
+
+    def select_guard(real):
+        def guarded(self, i):
+            if active(self) and i != self.current:
+                violate(f"利用者の選んだレイヤーを替えました（select {self.current} → {i}）")
+            return real(self, i)
+        return guarded
+    _hook(Canvas, "select", select_guard)
+
+    def show_guard(real):
+        def guarded(self, *a, **k):
+            if k.get("paint_into") is not None and active(getattr(self, "canvas", None)):
+                violate("筆で描かずに、出来た絵をレイヤーへ写しました（paint_into）")
+            return real(self, *a, **k)
+        return guarded
+    _hook(brush_reveal.Player, "show", show_guard)
+
+
+def _snapshot(canvas) -> dict:
+    """始めの選択と、始めからあったレイヤーの表示と絵（Qt の暗黙の共有で持つので写さない。描かれたら絵が分かれる）"""
+    from PySide6.QtGui import QImage
+    layers = list(canvas.layers)
+    selected = layers[canvas.current] if 0 <= canvas.current < len(layers) else None
+    return {"canvas": canvas, "depth": 0, "selected": selected,
+            "before": [(layer, layer.visible, QImage(layer.image)) for layer in layers]}
+
+
+def _check_exit(state, made: list):
+    canvas = state["canvas"]
+    layers = list(canvas.layers)
+    selected = state["selected"]
+    if selected is not None and any(selected is x for x in layers):
+        now = layers[canvas.current] if 0 <= canvas.current < len(layers) else None
+        if now is not selected:
+            violate(f"利用者の選んだレイヤー「{selected.name}」から「{getattr(now, 'name', '?')}」へ選択が動きました")
+    own = [entry for entry in state["before"] if not any(entry[0] is m for m in made)]
+    kept = [entry for entry in own if any(entry[0] is x for x in layers)]
+    order = [next(i for i, x in enumerate(layers) if x is entry[0]) for entry in kept]
+    if order != sorted(order):
+        violate("始めからあったレイヤーの並びを動かしました")
+    for layer, visible, image in kept:
+        if layer.visible != visible:
+            violate(f"始めからあったレイヤー「{layer.name}」の表示を変えました")
+        if not _same_pixels(image, layer.image):
+            violate(f"始めからあったレイヤー「{layer.name}」の画素を変えました（今ある絵には描かない）")
+
+
+@contextmanager
+def drawing(canvas):
+    """この中は Pro の処理が canvas に描いている間。入れ子にしてよい（一番外を抜けるときに確かめる）"""
+    if canvas is None or not hasattr(canvas, "layers"):
+        yield
+        return
+    install()
+    armed = _armed()
+    key = id(canvas)
+    state = armed.get(key)
+    if state is None:
+        state = armed[key] = _snapshot(canvas)
+    state["depth"] += 1
+    ok = False
+    try:
+        yield
+        ok = True
+    finally:
+        state["depth"] -= 1
+        if state["depth"] == 0:
+            del armed[key]
+            before = state["before"]
+            made = _made(canvas)
+            made.extend(x for x in canvas.layers if not any(x is entry[0] for entry in before)
+                        and not any(x is m for m in made))
+            if ok:
+                _check_exit(state, made)
+
+
+def _made(canvas) -> list:
+    """Pro が立てたレイヤー（並びと画素を利用者の物として見張らない）。窓の同じ canvas に 1 つ"""
+    got = getattr(canvas, "_pro_guard_made", None)
+    if got is None:
+        got = []
+        canvas._pro_guard_made = got
+    return got
+
+
+def forget(canvas):
+    """新しい回を始めるときに、前の回で Pro が立てたレイヤーの覚えを捨てる（前の回の絵は、次の回では利用者の絵）"""
+    if canvas is not None:
+        canvas._pro_guard_made = []

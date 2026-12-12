@@ -97,6 +97,7 @@
 | （AtelIer で足した） | `paint/tool_motion.py`（画材ごとの穂先の太さ・入り抜き・速さ） |
 | （AtelIer で足した） | `paint/tool_fit.py`（描いてはいけない所までの距離を測り、穂先が届かない太さに操作を合わせる） |
 | （AtelIer で足した） | `paint/brush_tip.py`（AI が使っている道具の先と柄を画面に出す） |
+| （AtelIer で足した） | `paint/pro_guard.py`（Pro モードが描いている間に、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする見張り） |
 | （AtelIer で足した） | `paint/pro_layers.py`（Pro モードの 1 枚を紙・ラフ画・アタリ・線画・清書・塗りのレイヤーに分ける計算と、工程ごとの画材） |
 | （AtelIer で足した） | `paint/adjust.py`（色・明るさ・背景のぼかしを模型なしで少し変える） |
 | （AtelIer で足した） | `paint/stroke_render.py`（ストロークの並びを、窓なしで筆の部品で 1 本ずつ順に描く。Pro モードのラフ画とアタリ） |
@@ -151,6 +152,7 @@
 | `twostage.py` | `ai/two_stage.py` |
 | `phases.py` | `ai/phases.py` |
 | `phasetools.py` | `ai/phase_tools.py` |
+| （AtelIer で足した） | `ai/pro_design.py`（Pro モードの工程の設計の表。名前・順番・画材・レイヤー・下敷き・清書から後に残すか。phases.py と pro_layers.py が読む） |
 | （AtelIer で足した） | `ai/body_frame.py`（土台の体の 17 点から、ラフ画とアタリの骨組みの目印を測る。点が無ければ主役の塊の目印） |
 | （AtelIer で足した） | `ai/rough_strokes.py`（ラフ画を鉛筆のストロークの並びとして作る） |
 | （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |

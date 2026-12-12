@@ -31,7 +31,8 @@ PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色�
 PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
-TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "塗り": "brush"}
+from atelier.ai import pro_design as _design  # noqa: E402  画材は設計の表から読む（書き写さない）
+TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
