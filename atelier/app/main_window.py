@@ -116,13 +116,14 @@ from atelier.app.window.prompts import PromptsMixin  # noqa: E402
 from atelier.app.window.redpen import RedpenMixin  # noqa: E402
 from atelier.app.window.results_and_progress import ResultsAndProgressMixin  # noqa: E402
 from atelier.app.window.settings_and_debug import SettingsAndDebugMixin  # noqa: E402
+from atelier.app.window.storage_move import StorageMoveMixin  # noqa: E402
 from atelier.app.window.tour import TourMixin  # noqa: E402
 
 # 前からこのモジュールの名前で読まれている物（試験、道具、拡張）を、置き場を移したあとも同じ名前で出す
 __all__ = ['Bridge', 'Job', 'MARK_OK', 'Navigator', 'NoteEdit', 'PANEL', 'PANEL_ORDER', 'PAUSED_HEAD', 'PanelTitle', 'PhaseAsk', 'REDPEN_SHAPES', 'Reference', 'SHAPE_TIPS', 'TOOLS', 'Task', '_BIG_ICON_STYLE', '_big_icon_style', 'crashed_before', 'exec_once', 'fit_size', 'fresh_stop', 'gray_to_pil', 'guarded', 'pid_alive', 'qimage_from_pil', 'qimage_to_pil', 'qimage_to_pil_rgba', 'QFileDialog', 'Window', 'dark', 'main', 'THEME', 'DATA', 'ROOT']
 
 
-class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, QMainWindow):
+class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixin, ChatMixin, PromptsMixin, RedpenMixin, CanvasMenuMixin, LayersAndSelectionMixin, ImageEditingMixin, ModelsMixin, HistoryMixin, ModesAndLogosMixin, SettingsAndDebugMixin, StorageMoveMixin, ResultsAndProgressMixin, LayoutMixin, TourMixin, FullscreenMixin, GroupMixin, QMainWindow):
     """作画ソフトの並び: 左に頼みの欄、真ん中に絵、右に描いた絵の一覧、下に進み"""
 
     def __init__(self, studio: Studio | None = None):
@@ -483,6 +484,9 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.folder_menu = file.addMenu("ディレクトリを開く")
         self.folder_menu.aboutToShow.connect(lambda: folders.fill_menu(self.folder_menu, self.settings, self))
         folders.fill_menu(self.folder_menu, self.settings, self)
+        move_prev = QAction("前の保存先の絵を移す…", self, triggered=self.move_previous_storage)
+        move_prev.setToolTip("前の保存先や散らばった置き場に残っている絵を、今の保存先へ全部移します")
+        file.addAction(move_prev)
         file.addSeparator()
         file.addAction(S["trash"])
         file.addSeparator()
@@ -905,7 +909,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         QTimer.singleShot(0, self, self.sweep_old_redpen)   # 窓に結ぶ（先に閉じて消えた窓では呼ばない）
         QTimer.singleShot(0, self, self.sweep_phase_interim)   # 前の版が溜めたPro モードの途中の絵を、1 回だけ聞いてごみ箱へ
         if studio is None:
-            QTimer.singleShot(0, self, self.sweep_missing_library)   # 登録の道に無い絵を自動で探して付け替える（本番のライブラリーだけ）
+            QTimer.singleShot(0, self, self.sync_library)   # 保存先のファイルを正としてライブラリーを合わせる（本番のライブラリーだけ）
         self.library_panel = LibraryPanel(self)
         self.thread_main = QThread.currentThread()
         self._learn_runner()

@@ -132,10 +132,13 @@ class AiResultsMixin:
                 return
             report = json.loads((stage / "review-preview.export").read_text(encoding="utf-8"))
             name = report.get("name", "")
-            if isinstance(name, str) and name and Path(name).name == name:
-                saved = root / "未完成" / name
+            if isinstance(name, str) and name and ".." not in Path(name).parts and not Path(name).is_absolute():
+                saved = root / name   # 完成の絵と同じ保存先に、未完成の印を付けて置いてある（atelier/files/storage.py）
                 if saved.suffix == ".png" and saved.is_file():
                     self.say(f"未完成PNGを保存しました: {saved}")
+                    item = self.library.add_work(str(saved))
+                    if item:   # 完成の絵と同じ一覧に、未完成の印を付けて並べる
+                        self.library_panel.add(item)
                     return
             if "error" in report:
                 self.say("未完成PNGを描いた絵のフォルダーに保存できませんでした。途中記録は残しています。")
@@ -822,9 +825,9 @@ class AiResultsMixin:
             saved = defective & {row["path"] for row in self.library.unfinished()}
             recovered = bool(saved)
             if saved:
-                notes.append(f"{len(saved)} 枚をライブラリーの「未完成」に登録しました。作品には追加していません")
+                notes.append(f"{len(saved)} 枚を未完成の印を付けてライブラリーの作品に並べました")
             if saved != defective:
-                notes.append("ライブラリーの「未完成」に登録できなかった絵は、履歴から確認できます")
+                notes.append("ライブラリーに登録できなかった絵は、履歴から確認できます")
         else:
             result += "（品質は未確認）"
         if unknown:
