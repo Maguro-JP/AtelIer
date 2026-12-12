@@ -69,6 +69,9 @@ class ProLayersWindowTest(unittest.TestCase):
         self.d = Path(self.enterContext(TemporaryDirectory()))
         self.w = Window(Studio(FakeWords(), FakePainter(), self.d))
         self.w.tour_first = lambda *a, **k: False
+        # この試験は筆（brush_reveal.Player）で工程を見せる経路を測る。Pro の既定は道具で描く経路（pro_tool_draw）で、
+        # そちらは test_pro_draw_with_tools が測る。ここでは前の見せ方に切り替えて、レイヤーの決まりと筆の経路を確かめる
+        self.w.PRO_TOOL_DRAW = False
         self.w.resize(1100, 760)
         self.w.show()
         self.qapp.processEvents()
