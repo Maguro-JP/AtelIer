@@ -1052,6 +1052,9 @@ class Canvas(QGraphicsView):
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
+        detail = getattr(self, "_detail", None)
+        if detail is not None:
+            detail.paint_overlay(painter)
         if self.ruler and self.layers:
             self._draw_guides(painter)
         if not self.grid or not self.layers:
@@ -1377,6 +1380,18 @@ class Canvas(QGraphicsView):
     def hide_tool_tip(self):
         if getattr(self, "_tool_tip", None) is not None:
             self._tool_tip.hide()
+
+    def show_detail(self, x: float, y: float, radius: float, drawing: bool = True):
+        """AI の描く様子の再生のコマごとに、いま描いている所（絵の画素）と筆の半径を渡す。細かい所を描いている間だけ、
+        枠と筆の大きさの円と、隅の拡大の小窓を出す（atelier/paint/detail_inset.py。画面にだけ描き、画素には入れない）"""
+        if getattr(self, "_detail", None) is None:
+            from atelier.paint.detail_inset import DetailInset
+            self._detail = DetailInset(self)
+        self._detail.feed(x, y, radius, drawing)
+
+    def hide_detail(self):
+        if getattr(self, "_detail", None) is not None:
+            self._detail.hide()
 
     def begin_stroke(self):
         """線の描き始め。消しゴムはレイヤーから直接消し、ほかは線用の下書きに描く"""

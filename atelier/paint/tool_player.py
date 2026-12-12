@@ -244,6 +244,7 @@ class ToolPlayer:
             self.canvas.tool_work_end()
         finally:
             self.canvas.hide_tool_tip()
+            self.canvas.hide_detail()
             self.phase = "done"
         if callable(self.on_done):
             self.on_done(self.scores)
@@ -541,3 +542,9 @@ class ToolPlayer:
     def _show_tip(self):
         # Pro の描く様子には筆の印（先の丸と柄）を重ねない。前は描いている間ずっと出していたが、絵の上に乗って邪魔だった
         self.canvas.hide_tool_tip()
+        # 細かい所を描いている間だけ、枠と筆の大きさの円と拡大の小窓を出す（筆の印ではない。太い筆の間は Canvas の側が出さない）
+        st = self.tip_state() if self.active() and not self.paused else None
+        if st is None:
+            self.canvas.hide_detail()
+        else:
+            self.canvas.show_detail(st[0] + PIXEL_CENTER, st[1] + PIXEL_CENTER, st[2], st[5])
