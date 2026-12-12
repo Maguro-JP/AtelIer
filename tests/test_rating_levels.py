@@ -130,28 +130,73 @@ class RatingMenuTest(unittest.TestCase):
 
     def menu(self):
         view = self.w.library_panel.works
-        m = self.w.library_panel._menu(view, view.visualItemRect(view.item(0)).center(), run=False)
-        return {a.text(): a for a in m.actions() if a.text()}
+        return self.w.library_panel._menu(view, view.visualItemRect(view.item(0)).center(), run=False)
+
+    def stamps(self, menu=None):
+        """メニューのスタンプの列の、意味 → ボタン"""
+        from atelier.panels.library_panel import StampRow
+        rows = [a.defaultWidget() for a in (menu or self.menu()).actions()
+                if hasattr(a, "defaultWidget") and isinstance(a.defaultWidget(), StampRow)]
+        self.assertEqual(len(rows), 1)
+        return {b.accessibleName(): b for b in rows[0].buttons}
+
+    def test_stamps_in_one_row(self):
+        """評価 4 つと壊れてるは、縦に並べず横 1 列のボタンにし、名前はボタンの中でなくツールチップに出す"""
+        self.w.library.add_work(str(self.pic), {"prompt": "x"})
+        self.w.library_panel.refresh()
+        m = self.menu()
+        texts = [a.text() for a in m.actions() if not a.isSeparator()]
+        for word in ("好き", "いまいち", "嫌い", "不快", "壊れてる", "評価を外す"):
+            self.assertFalse(any(word in t for t in texts), texts)   # 文字の行としては出さない
+        buttons = self.stamps(m)
+        self.assertEqual(list(buttons), ["好き", "いまいち", "嫌い", "不快", "壊れてる"])
+        m.popup(m.pos())
+        self.qapp.processEvents()
+        ys = {b.mapTo(m, b.rect().topLeft()).y() for b in buttons.values()}
+        self.assertEqual(len(ys), 1)   # 全部が同じ高さに並ぶ
+        for word, b in buttons.items():
+            self.assertEqual(len(b.text()), len(b.text().strip()))
+            self.assertNotIn(word, b.text())
+            self.assertIn(word, b.toolTip())
+        m.close()
 
     def test_menu_sets_and_clears(self):
         w = self.w
         item = w.library.add_work(str(self.pic), {"prompt": "x"})
         w.library_panel.refresh()
-        acts = self.menu()
-        for label in ("❤️ 好き", "😐 いまいち", "👎 嫌い", "🤢 不快", "💥 壊れてる", "評価を外す"):
-            self.assertIn(label, acts)
-        acts["❤️ 好き"].trigger()
-        self.menu()["💥 壊れてる"].trigger()
         entry = w.library.get(item["id"])
+        for word, value in (("好き", LIKE), ("いまいち", DISLIKE), ("嫌い", HATE), ("不快", UNPLEASANT)):
+            self.stamps()[word].click()   # どのスタンプも押せば付く
+            self.assertEqual(entry["rating"], value)
+            self.assertTrue(self.stamps()[word].isChecked())
+        self.stamps()["好き"].click()
+        self.stamps()["壊れてる"].click()
         self.assertEqual((entry["rating"], entry["flags"]), (LIKE, [BROKEN]))
-        acts = self.menu()
-        self.assertTrue(acts["❤️ 好き"].isChecked() and acts["💥 壊れてる"].isChecked())
-        acts["🤢 不快"].trigger()   # 好みは 1 つだけ。不快に替わり、印は残る
+        got = self.stamps()
+        self.assertTrue(got["好き"].isChecked() and got["壊れてる"].isChecked())
+        got["不快"].click()   # 好みは 1 つだけ。不快に替わり、印は残る
         self.assertEqual((entry["rating"], entry["flags"]), (UNPLEASANT, [BROKEN]))
-        self.menu()["💥 壊れてる"].trigger()   # 印を外す
-        self.menu()["🤢 不快"].trigger()       # 選んでいる評価をもう一度選ぶと外れる
+        self.stamps()["壊れてる"].click()   # 印を外す
+        self.stamps()["不快"].click()       # 選んでいる評価をもう一度押すと外れる
         self.assertEqual((entry["rating"], entry["flags"]), (NONE, []))
-        self.assertFalse(self.menu()["評価を外す"].isEnabled())
+
+    def test_stamps_by_keyboard(self):
+        """上下のキーで列に来て、左右で選び、Enter で付ける"""
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        item = self.w.library.add_work(str(self.pic), {"prompt": "x"})
+        self.w.library_panel.refresh()
+        m = self.menu()
+        buttons = list(self.stamps(m).values())
+        m.popup(m.pos())
+        self.qapp.processEvents()
+        QTest.keyClick(m, Qt.Key_Down)
+        self.qapp.processEvents()
+        self.assertTrue(buttons[0].hasFocus())
+        QTest.keyClick(buttons[0], Qt.Key_Right)
+        self.assertTrue(buttons[1].hasFocus())
+        QTest.keyClick(buttons[1], Qt.Key_Return)
+        self.assertEqual(self.w.library.get(item["id"])["rating"], DISLIKE)
 
     def test_stamps_on_picture_not_in_name(self):
         """評価と印は絵の隅のスタンプで出し、名前の横に文字で並べない。意味はツールチップで出す"""

@@ -12,7 +12,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QInputDialog, QListView,
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate,
-                               QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
+                               QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget, QWidgetAction)
 
 from atelier.files.library import BROKEN, DISLIKE, FLAGS, HATE, LIKE, NONE, UNPLEASANT, exists, format_check
 
@@ -114,6 +114,59 @@ def _grid() -> QListWidget:
     v.setContextMenuPolicy(Qt.CustomContextMenu)
     v.setSelectionMode(QListWidget.ExtendedSelection)   # Ctrl や Shift で何枚か選んでまとめて消せる
     return v
+
+
+class StampRow(QWidget):
+    """メニューの中に置くスタンプの横 1 列。押すと付き、付いている物を押すと外れて、メニューを閉じる。
+    キーボードでは、上下でこの列に来て、左右で選び、Enter か Space で押す"""
+
+    def __init__(self, menu: QMenu):
+        super().__init__(menu)
+        self.menu = menu
+        self.buttons: list[QToolButton] = []
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 2, 6, 2)
+        lay.setSpacing(2)
+        lay.addStretch(1)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def add(self, stamp: str, word: str, checked: bool, apply, note: str = "") -> QToolButton:
+        b = QToolButton(self)
+        b.setAutoRaise(True)
+        b.setCheckable(True)
+        b.setChecked(checked)
+        b.setText(stamp)
+        b.setToolTip(f"{stamp} {word}" + ("（付いています。押すと外れます）" if checked else "") + note)
+        b.setAccessibleName(word)
+        b.setFocusPolicy(Qt.StrongFocus)
+        b.setMinimumSize(30, 28)
+        b.clicked.connect(lambda on: (apply(on), self.menu.close()))
+        b.installEventFilter(self)   # 左右のキーは、ボタンが先に受けるとメニューの項目が動いたので、列で先に受ける
+        self.layout().insertWidget(len(self.buttons), b)
+        self.buttons.append(b)
+        return b
+
+    def focusInEvent(self, event):
+        # メニューが上下のキーでこの列に来たら、付いているスタンプ（無ければ左端）に合わせる
+        on = [b for b in self.buttons if b.isChecked()]
+        if self.buttons:
+            (on or self.buttons)[0].setFocus(Qt.TabFocusReason)
+        super().focusInEvent(event)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and obj in self.buttons and self._key(self.buttons.index(obj), event.key()):
+            return True
+        return super().eventFilter(obj, event)
+
+    def _key(self, now: int, key) -> bool:
+        if key in (Qt.Key_Left, Qt.Key_Right):
+            step = -1 if key == Qt.Key_Left else 1
+            self.buttons[(now + step) % len(self.buttons)].setFocus(Qt.TabFocusReason)
+            return True
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self.buttons[now].click()
+            return True
+        return False
 
 
 class LibraryPanel(QWidget):
@@ -363,6 +416,22 @@ class LibraryPanel(QWidget):
             self._icons.pop(p, None)
 
     # ---- 操作 ----
+    def _stamp_row_action(self, menu: QMenu, item_id: str, entry: dict) -> QWidgetAction:
+        """右クリックのメニューに入れる、スタンプ（評価 4 つと壊れてるの印）の横 1 列"""
+        row = StampRow(menu)
+        flags = entry.get("flags", [])
+        for value in STAMP:
+            row.add(STAMP[value], RATING_WORD[value], entry["rating"] == value,
+                    lambda on, v=value: self.rate(item_id, v if on else NONE))
+        for flag in FLAGS:
+            row.add(FLAG_STAMP.get(flag, "🏷️"), FLAGS[flag], flag in flags,
+                    lambda on, f=flag: self.set_flag(item_id, f, on),
+                    "（好みの評価とは別の印です。壊れた絵は検品の崩れの手本として残し、好みには数えません）")
+        act = QWidgetAction(menu)
+        act.setDefaultWidget(row)
+        act.setText("スタンプ")   # 項目の名前。ほかの試験や読み上げが文字で探せるように
+        return act
+
     def _menu(self, view: QListWidget, pos, run: bool = True):
         from atelier.app.main_window import exec_once
         it = view.itemAt(pos)
@@ -386,20 +455,9 @@ class LibraryPanel(QWidget):
             exec_once(m, view.mapToGlobal(pos))
             return None
         if entry["kind"] == "work":
-            # 好みは 1 つだけ選べる。選んでいる物に印を付け、もう一度選ぶと外れる
-            for value in STAMP:
-                act = m.addAction(f"{STAMP[value]} {RATING_WORD[value]}")
-                act.setCheckable(True)
-                act.setChecked(entry["rating"] == value)
-                act.triggered.connect(lambda on, v=value: self.rate(item_id, v if on else NONE))
-            m.addAction("評価を外す", lambda: self.rate(item_id, NONE)).setEnabled(entry["rating"] != NONE)
-            # 好みとは別の軸の印。好みと一緒に付けられる
-            for flag in FLAGS:
-                act = m.addAction(f"{FLAG_STAMP.get(flag, '🏷️')} {FLAGS[flag]}")
-                act.setCheckable(True)
-                act.setChecked(flag in entry.get("flags", []))
-                act.setToolTip("好みの評価とは別に付ける印です。壊れた絵は検品の崩れの手本として残し、好みには数えません")
-                act.triggered.connect(lambda on, f=flag: self.set_flag(item_id, f, on))
+            # 評価と印は、縦に 6 行並べると長かったので、スタンプを横 1 列に並べる。名前はツールチップに出す。
+            # 好みは 1 つだけ選べ、選んでいる物をもう一度押すと外れる（「評価を外す」の行はこれと同じなので置かない）
+            m.addAction(self._stamp_row_action(m, item_id, entry))
             m.addSeparator()
             from atelier.ai import own_style as ownstyle
             m.addAction("★ お気に入りを外す" if ownstyle.is_favorite(path) else "★ お気に入りにする",
