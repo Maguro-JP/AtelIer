@@ -1446,13 +1446,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 前は体の点と塊から台形・筒・弧の「人形」と中心の線・動きの線を描き、目印を測るのと線を作るのに数秒、
             # 窓で描き終えるのに 10〜30 秒かかったうえ、絵の設計図として読めなかった（docs/knowledge/tech/rough-outline.md）
             try:
-                rough_list, rough_info = rough_strokes.outline_plan(raw)
+                # ラフ画は鉛筆だけで描き上げる鉛筆画（当たり・大きい形・細部・斜線の調子の順に、筆圧を上げながら重ねる）。
+                # 輪郭の線だけでは、物ごとの面と明暗が無く、何が描いてあるか読めなかった（docs/knowledge/tech/rough-pencil.md）
+                rough_list, rough_info = rough_strokes.pencil_plan(raw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
             if rough_list:
                 phase_note("鉛筆で描く")
-                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、長い輪郭から）")
+                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、当たりから調子まで）")
                 rough_list = rough_medium(rough_list)
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
@@ -1499,11 +1501,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
         return got_d
 
+    ROUGH_PENCIL_ONLY = ("当たり", "細部", "調子")   # ラフ画のレイヤーにだけ置く鉛筆画の線（rough_strokes.pencil_plan）
+
     def shape_rough(strokes, shown):
         """あとの工程（アタリの下描き・線画の下敷き）へ渡すラフ画の絵。中心の線などの目安の線（stroke_shapes.is_guide）は
         ラフ画のレイヤーの中にだけ置き、ここでは描かない。描けなければ見せた絵のまま"""
         from atelier.ai import stroke_shapes
-        body = stroke_shapes.shape_only(strokes)
+        # 鉛筆画の当たり・細部・調子の斜線もここでは描かない。アタリの下描きと線画の下敷きに要るのは形の線（輪郭）で、
+        # 斜線の面を線と取り違えさせない。渡すと、アタリの直しで引き直した線が直した下描きに付いて動かなくなった
+        body = [line for line in stroke_shapes.shape_only(strokes) if line.get("what") not in ROUGH_PENCIL_ONLY]
         if not body or len(body) == len(strokes or ()):
             return shown
         pic = pencil_picture(body, shown.size)

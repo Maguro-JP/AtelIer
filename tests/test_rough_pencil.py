@@ -90,7 +90,8 @@ class RoughPencilTest(unittest.TestCase):
             painter.trace.append(("say", text))
 
         with TemporaryDirectory() as tmp, mock.patch.object(
-                rough_strokes, "outline_plan", return_value=(strokes, {"source": "outline", "drawn": ["肩から胴"], "unread": {}})):
+                rough_strokes, "pencil_plan", return_value=(strokes, {"source": "pencil", "drawn": ["肩から胴"], "unread": {}})):
+            # ラフ画の工程が線を作るのは pencil_plan（鉛筆画。輪郭の線は、その中で outline_plan から取る）
             result = phases.draw(painter, PROMPT, 5, size, Path(tmp), checks=Checks,
                                  only_draw=True, prefer_quality=True, say=say, on_preview=shown.append)
             with Image.open(Path(tmp) / "layer-03-ラフ.png") as saved_rough:

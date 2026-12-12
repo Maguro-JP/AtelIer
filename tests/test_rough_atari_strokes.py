@@ -578,8 +578,12 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         strokes = tags[0].get("strokes")
         self.assertTrue(strokes, tags[0])
         self.assertEqual({s["tool"] for s in strokes}, {"pencil"})
-        # ラフ画は模型の絵の輪郭だけを、長い線から描く（動きの線・中心の線のような目安の線は描かない）
-        self.assertEqual({s["what"] for s in strokes}, {"輪郭"})
+        # ラフ画は鉛筆画（当たり・輪郭・細部・調子の斜線）。動きの線・中心の線のような目安の線は描かない
+        whats = {s["what"] for s in strokes}
+        self.assertIn("輪郭", whats)
+        self.assertLessEqual(whats, {"当たり", "輪郭", "細部", "調子"})
+        from atelier.ai import stroke_shapes as _sh
+        self.assertFalse([w for w in whats if _sh.is_guide(w)])
         from atelier.ai import stroke_shapes
         lengths = [stroke_shapes.length(s) for s in strokes]
         self.assertEqual(lengths[0], max(lengths))
@@ -1579,7 +1583,7 @@ class RoundFiveTest(unittest.TestCase):
         self.assertIn("頭の形", atari["drawn"])
         self.assertIn("肩の線", atari["drawn"])
         self.assertNotIn("主役の形", atari["drawn"])
-        self.assertEqual(rough["source"], "outline")   # ラフ画は部位分けではなく模型の絵の輪郭から描く
+        self.assertEqual(rough["source"], "pencil")   # ラフ画は部位分けではなく模型の絵から鉛筆画で描く（輪郭は outline_plan）
         stripped, _rough, n0 = run(strip=True)
         self.assertNotIn("頭の形", stripped["drawn"])   # 部位分けを渡さないと人物の線が出ない（この試験が渡す道を見ている）
         self.assertEqual(n, n0)

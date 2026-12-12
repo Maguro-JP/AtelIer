@@ -1,6 +1,7 @@
 """ラフ画を、鉛筆のストロークの並びとして作る。
 
-Pro のラフ画の工程が使うのは、下の outline_plan（描き終わりの絵の輪郭から少し荒い鉛筆の線を作る。2026-12-12）。
+Pro のラフ画の工程が使うのは、一番下の pencil_plan（鉛筆だけで描き上げる鉛筆画。当たり・大きい形・細部・斜線の調子の順。
+2026-12-12）。大きい形と内側の形の線は、その中で outline_plan（描き終わりの絵の輪郭から少し荒い鉛筆の線を作る）から取る。
 次の段落からの plan（人形の部品と目安の線）は前の作りで、工程からは呼ばない（docs/knowledge/tech/rough-outline.md）。
 
 前のラフ画は、出来上がった絵（土台）の暗い所を全部線にした絵（phase_tools.rough_from）で、まつ毛やスカートのひだまで入った
@@ -985,4 +986,214 @@ def outline_plan(base):
     info = {"source": "outline", "drawn": list(dict.fromkeys(s["what"] for s in out)), "unread": {}, "count": len(out),
             "covered": round(min(1.0, got / total), 3), "silhouette": len(rings), "second_passes": len(seconds),
             "form_size": form_size}
+    return out, info
+
+
+# 鉛筆画としてのラフ画（2026-12-12 の直し）: ラフ画は鉛筆だけで描き上げる絵で、外形の線だけの下書きではない。
+# 輪郭の線だけでは、物ごとの面と明暗が無く、何が描いてあるか読めなかった（手本を灰色にした絵とぼかして比べた明暗の相関が
+# 0.14〜0.75。前と後の数字は docs/knowledge/tech/rough-pencil.md）。人の鉛筆画と同じ順に、筆圧を上げながら重ねる:
+# 1. 薄い当たりの線（主役の外形を大きく落とした輪）、2. 大きい形と内側の形（outline_plan の線）、3. 細部（短い境目）、
+# 4. 調子（手本の暗さの段ごとの斜線。暗い段ほど向きを変えて重ね、筆圧を上げる）。画材は鉛筆のまま（灰色・紙目・筆圧）。
+ATARI_TOL = 7.0        # 当たりの線の点を間引く大きさ（作業の大きさの画素）。形を大きく取る（私の推測）
+ATARI_PRESSURE = (0.12, 0.3)   # 当たりの線は一番薄く（私の推測）
+DETAIL_LONG = 560      # 細部の境目を読む大きさ（長い辺の画素）。WORK_LONG より細かく、目・指・ひだを拾う（私の推測）
+DETAIL_SIGMA = 1.4     # 細部の境目を読む前のぼかし（私の推測）
+DETAIL_LEAST = 0.012   # 細部の線の長さの下限（絵の長い辺の倍。私の推測）
+DETAIL_PRESSURE = (0.4, 0.8)
+DETAIL_APART = 0.006   # 形の線からこの近さ（絵の長い辺の倍）の内を通る細部の境目は、同じ線の 2 重になるので描かない（私の推測）
+TONE_SIGMA = 1.2       # 調子の段を分ける前のぼかし（作業の大きさの画素）。斜線は面の明暗で、画素の粒は拾わない（私の推測）
+# 調子の段: (手本の灰色がこの値より暗い所, 斜線の向きのずらし（度）, 間隔（線の太さの倍）, 筆圧)。暗い段ほど向きを変えて重ねる。
+# 値は 3 枚（騎士・コート・腕を上げた人物）で、ぼかした明暗の相関が高く、紙の白が残る所が手本の明るい所と合うように選んだ（私の推測）
+TONE_STEPS = ((232, 0, 3.2, 0.42), (196, 90, 3.0, 0.55), (150, 45, 2.6, 0.7), (100, -45, 2.2, 0.85), (60, 0, 1.6, 1.0))
+TONE_BASE_ANGLE = 60.0  # 1 段目の斜線の向き（度。右利きの人が引きやすい右上がり）。塊ごとに、その塊の向きで少し変える
+TONE_AREA_LEAST = 0.0015   # これより小さい（作業の大きさの面積の倍）調子の塊は描かない（粒の調子を引かない。私の推測）
+HATCH_LEAST = 2.0       # 斜線の 1 本の長さの下限（線の太さの倍）
+HATCH_RUNG_MOST = 10    # 1 筆でつなぐ斜線の本数（鉛筆を離さずに往復させる、ジグザグの斜線）（私の推測）
+HATCH_RAGGED = 0.8      # 斜線の端を出し入れする幅（間隔の倍。私の推測）
+HATCH_JOIN = 3.0        # 隣の斜線の端がこの距離（間隔の倍）の内なら、鉛筆を離さずにつなぐ（私の推測）
+
+
+def _atari_lines(subject, k, w, h, lw):
+    """薄い当たりの線。主役の外形を大きく落とした輪を、軽い線で描く"""
+    out = []
+    for pts in silhouette_lines(subject, tol=ATARI_TOL)[:3]:
+        full = rf.chaikin_open([(x / k, y / k) for x, y in pts], 2)
+        for part in _split(full, PIECE * max(w, h) * 1.5, PIECE_OVERLAP * max(w, h)):
+            one = sh.stroke(TOOL, COLOR, lw, part, "当たり", w, h, low=ATARI_PRESSURE[0], high=ATARI_PRESSURE[1])
+            if len(one["points"]) >= 2:
+                out.append(one)
+    return out
+
+
+def _detail_lines(base, drawn, subject_full, lw):
+    """細部の線（目・口・指・ひだ・鎧の継ぎ目など、形の線より短い境目）。形の線の近くを通る境目は描かない"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    from skimage import color, feature
+    from skimage.measure import approximate_polygon
+    from skimage.draw import line as draw_line
+    w, h = base.size
+    L0 = max(w, h)
+    kd = min(1.0, DETAIL_LONG / L0)
+    small = base.convert("RGB").resize((max(8, round(w * kd)), max(8, round(h * kd))), Image.BILINEAR) if kd < 1 else base.convert("RGB")
+    lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
+    edges = np.zeros(lab.shape[:2], bool)
+    for c, wgt in ((0, 1.0), (1, 1.6), (2, 1.6)):
+        edges |= feature.canny(lab[..., c] * wgt, sigma=DETAIL_SIGMA, low_threshold=EDGE_LOW, high_threshold=EDGE_HIGH,
+                               use_quantiles=True)
+    eh, ew = edges.shape
+    if subject_full is not None:
+        sub = np.asarray(Image.fromarray(subject_full.astype(np.uint8) * 255).resize((ew, eh), Image.NEAREST)) > 0
+        edges &= ndimage.binary_dilation(sub, iterations=2)
+    taken = np.zeros((eh, ew), bool)
+    for s in drawn:
+        pts = s["points"]
+        for (x0, y0, _a), (x1, y1, _b) in zip(pts, pts[1:]):
+            rr, cc = draw_line(int(round(y0 * kd)), int(round(x0 * kd)), int(round(y1 * kd)), int(round(x1 * kd)))
+            ok = (rr >= 0) & (rr < eh) & (cc >= 0) & (cc < ew)
+            taken[rr[ok], cc[ok]] = True
+    taken = ndimage.binary_dilation(taken, iterations=max(1, round(DETAIL_APART * max(eh, ew))))
+    least = DETAIL_LEAST * L0
+    out = []
+    for p in join_lines(trace_lines(edges & ~taken)):
+        q = approximate_polygon(np.asarray(p), tolerance=SIMPLIFY)
+        pts = [(float(x) / kd, float(y) / kd) for x, y in q]
+        Ln = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        if Ln < least:
+            continue
+        one = sh.stroke(TOOL, COLOR, lw, rf.chaikin_open(pts, 1), "細部", w, h, low=DETAIL_PRESSURE[0], high=DETAIL_PRESSURE[1])
+        if len(one["points"]) >= 2:
+            out.append((Ln, one))
+    out.sort(key=lambda t: -t[0])   # 長い細部から
+    return [s for _L, s in out]
+
+
+def _hatch_runs(mask, k, angle, gap, least, rng=None):
+    """mask（作業の大きさの真偽）の内を通る、angle（度）の向きの平行な線の内の部分（元の大きさの点の 2 点）の並び。
+    線は gap（元の大きさの画素）おきに引く。返すのは線ごとの区間の並び（線の順）"""
+    import numpy as np
+    mh, mw = mask.shape
+    H, W = mh / k, mw / k
+    a = math.radians(angle)
+    dx, dy = math.cos(a), math.sin(a)
+    nx, ny = -dy, dx
+    corners = [(0, 0), (W, 0), (0, H), (W, H)]
+    cs = [x * nx + y * ny for x, y in corners]
+    ts = [x * dx + y * dy for x, y in corners]
+    t = np.arange(min(ts), max(ts), max(1.0, 0.7 / k))
+    lines = []
+    c = min(cs) + gap / 2
+    while c < max(cs):
+        xs, ys = c * nx + t * dx, c * ny + t * dy
+        ix, iy = (xs * k).astype(int), (ys * k).astype(int)
+        ok = (ix >= 0) & (ix < mw) & (iy >= 0) & (iy < mh)
+        on = np.zeros(len(t), bool)
+        on[ok] = mask[iy[ok], ix[ok]]
+        runs = []
+        if on.any():
+            d = np.diff(np.concatenate([[0], on.astype(np.int8), [0]]))
+            for s0, e0 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+                t0, t1 = float(t[s0]), float(t[e0 - 1])
+                if rng is not None:   # 端を少し出し入れする（段の境目が定規で切ったような直線に見えないように）
+                    t0 += rng.uniform(-HATCH_RAGGED, HATCH_RAGGED) * gap
+                    t1 += rng.uniform(-HATCH_RAGGED, HATCH_RAGGED) * gap
+                if t1 - t0 >= least:
+                    runs.append(((c * nx + t0 * dx, c * ny + t0 * dy), (c * nx + t1 * dx, c * ny + t1 * dy)))
+        lines.append(runs)
+        c += gap
+    return lines
+
+
+def _zigzag(lines, join, most):
+    """隣り合う斜線の区間を、鉛筆を離さずに往復する 1 筆（点の列）につなぐ。人が斜線を入れるときと同じ動き"""
+    chains, open_ = [], []   # open_: (点の列, 本数, 最後の区間の終わりの点)
+    for runs in lines:
+        nxt = []
+        used = set()
+        for pts, n, end in open_:
+            best, bd = None, join
+            for j, (a, b) in enumerate(runs):
+                if j in used:
+                    continue
+                for s, e in ((a, b), (b, a)):
+                    d = math.hypot(s[0] - end[0], s[1] - end[1])
+                    if d < bd:
+                        best, bd = (j, s, e), d
+            if best is None or n >= most:
+                chains.append(pts)
+                continue
+            j, s, e = best
+            used.add(j)
+            nxt.append((pts + [s, e], n + 1, e))
+        for j, (a, b) in enumerate(runs):
+            if j not in used:
+                nxt.append(([a, b], 1, b))
+        open_ = nxt
+    chains += [pts for pts, _n, _e in open_]
+    return chains
+
+
+def _tone_lines(base, k, lw, rng):
+    """調子の斜線。手本を灰色にした絵の暗さを段に分け、段ごとに向きを変えた斜線を重ねる（暗い所ほど本数が増えて濃くなる）。
+    1 段目の向きは塊ごとに、その塊の長い向きから少し回す（物ごとの面を、斜線の向きの違いで分けて見せる）"""
+    import numpy as np
+    from scipy import ndimage
+    small, _ = _work_image(base)
+    gray = ndimage.gaussian_filter(np.asarray(small.convert("L"), np.float32), TONE_SIGMA)
+    w, h = base.size
+    area_least = TONE_AREA_LEAST * gray.size
+    out = []
+    for level, (under, turn, spacing, press) in enumerate(TONE_STEPS):
+        # 背景も主役と同じ段と筆圧で描く（明暗の配置を手本に合わせる）。灰色の背景の絵（コート）で、背景を 1 段明るくすると
+        # ぼかした明暗の相関が 0.87 から 0.71 に、背景の筆圧を 0.6 倍にすると 0.62 に下がった
+        mask = ndimage.binary_opening(gray < under, iterations=1)
+        lab_, n = ndimage.label(mask)
+        if not n:
+            continue
+        sizes = ndimage.sum(mask, lab_, range(1, n + 1))
+        for i in np.argsort(-sizes):
+            if sizes[i] < area_least:
+                break
+            part = lab_ == (i + 1)
+            ys, xs = np.nonzero(part)
+            if len(xs) >= 3:   # 塊の長い向き（画素の散らばりの主軸）
+                _ev, evec = np.linalg.eigh(np.cov(np.vstack([xs, ys])))
+                axis = math.degrees(math.atan2(evec[1, 1], evec[0, 1]))
+            else:
+                axis = 0.0
+            angle = TONE_BASE_ANGLE + turn + (0.25 * ((axis % 180) - 90) if level == 0 else 0.0) + rng.uniform(-6, 6)
+            gap = spacing * lw
+            for pts in _zigzag(_hatch_runs(part, k, angle, gap, HATCH_LEAST * lw, rng), HATCH_JOIN * gap, HATCH_RUNG_MOST):
+                pts = [(x + rng.uniform(-0.3, 0.3) * lw, y + rng.uniform(-0.3, 0.3) * lw) for x, y in pts]
+                one = sh.stroke(TOOL, COLOR, lw, pts, "調子", w, h, low=press * 0.75, high=press)
+                if len(one["points"]) >= 2:
+                    out.append(one)
+    return out
+
+
+def pencil_plan(base):
+    """模型の絵から、鉛筆だけで描き上げるラフ画のストロークを、人の描く順（当たり・大きい形・細部・調子）で返す。
+    返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
+    import numpy as np
+    from PIL import Image
+    from skimage import color
+    w, h = base.size
+    lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
+    edges, k = outline_edges(base)
+    small, _ = _work_image(base)
+    lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
+    subject = subject_mask(lab, edges)
+    rng = _rng(11)
+    atari = _atari_lines(subject, k, w, h, lw) if subject is not None else []
+    forms, info = outline_plan(base)
+    subject_full = None
+    if subject is not None:
+        subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
+    details = _detail_lines(base, atari + forms, subject_full, lw)
+    tone = _tone_lines(base, k, lw, rng)
+    out = atari + forms + details + tone
+    info = dict(info)
+    info.update({"source": "pencil", "count": len(out), "drawn": list(dict.fromkeys(s["what"] for s in out)),
+                 "stages": {"当たり": len(atari), "形": len(forms), "細部": len(details), "調子": len(tone)}})
     return out, info
