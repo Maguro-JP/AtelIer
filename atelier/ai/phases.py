@@ -1420,7 +1420,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             before_failures = len(checks.failures)   # 測る間に読めなかった検品だけを、このラフ画の「読めなかった」にする（線作りの分は入れない）
             out, rows = measure_rough(rough_pic)
             checks_after_drawing = time.perf_counter() - t_end
-            st["thumb"], st["seed_pick"] = out, s
+            st["thumb"], st["seed_pick"] = shape_rough(rough_list, out), s
             rough_pic = out
             rough_rec.update(drawn=True, adopted=True)
             if not only_draw and not prefer_quality:
@@ -1432,6 +1432,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if rough_pic is not None:
             got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
         return got_d
+
+    def shape_rough(strokes, shown):
+        """あとの工程（アタリの下描き・線画の下敷き）へ渡すラフ画の絵。中心の線などの目安の線（stroke_shapes.is_guide）は
+        ラフ画のレイヤーの中にだけ置き、ここでは描かない。描けなければ見せた絵のまま"""
+        from atelier.ai import stroke_shapes
+        body = stroke_shapes.shape_only(strokes)
+        if not body or len(body) == len(strokes or ()):
+            return shown
+        pic = pencil_picture(body, shown.size)
+        return shown if pic is None or pic.convert("L").getextrema()[0] == 255 else pic
 
     def mend_atari_guide():
         """Repair a measured gap before its outlines and colors are traced."""
@@ -1535,7 +1545,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if tool_atari:
             if guides is None or guides.convert("L").getextrema()[0] == 255:
                 raise RuntimeError("ラフ画から色鉛筆で引けるアタリが読み取れませんでした")
-            img = ag.corroborated_draft(img, guides, base_img)
+            # 線画の下敷きへ渡すのは形の線だけ（中心線・軸・印・パースの線はアタリのレイヤーの中だけに置く）
+            from atelier.ai import stroke_shapes
+            shape_lines = stroke_shapes.shape_only(atari_list)
+            shape_guides = pencil_picture(shape_lines, base_img.size) if shape_lines else None
+            if shape_guides is not None and shape_guides.size != img.size:
+                shape_guides = shape_guides.resize(img.size)
+            img = ag.corroborated_draft(img, shape_guides, base_img) if shape_guides is not None else img
         else:
             if guides is None:
                 say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
