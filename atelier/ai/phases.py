@@ -1232,7 +1232,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             except Exception as e:   # noqa: BLE001  体の点が読めなくても塊の目印で続ける（読めなかった点の名前は目印の unread に残る）。
                 # 例外の訳は知らせる（黙って塊の目印にすると、本物の回で人物の骨組みにならなかった訳が記録から追えない）
                 why = f"{type(e).__name__}: {e}"
-                say(f"土台の体の点を読めませんでした（{why}）。ラフ画とアタリは主役の塊の目印で描きます")
+                say(f"土台の体の点を読めませんでした（{why}）。アタリは主役の塊の目印で描きます")
+                memo["base_points_said"] = raw
                 pts = {}
                 # 同じ土台で読み直さない（アタリと記録の目印で 2 度、同じ例外で模型を呼び、同じ知らせを出さない）
                 memo["base_points"], memo["base_points_why"] = (raw, {}), (raw, why)
@@ -1265,6 +1266,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         fr = got_
             if why is not None and isinstance(fr, dict) and fr.get("kind") == "mass":
                 fr["unread"] = list(fr.get("unread") or []) + [f"体の点を読めなかった訳（{why}）"]
+                if memo.get("base_points_said") is not raw:
+                    # 読めなかった訳は 1 度だけ知らせる。前はラフ画がここを先に通って知らせていた。ラフ画が体の点を
+                    # 使わなくなり、測る台の道では訳が記録の外へ出なくなった
+                    memo["base_points_said"] = raw
+                    say(f"土台の体の点を読めませんでした（{why}）。アタリは主役の塊の目印で描きます")
         except Exception as e:   # noqa: BLE001  目印が測れなくても工程は続ける（ラフ画とアタリの線を描かない）。訳は知らせる
             say(f"ラフ画とアタリの目印を測れませんでした（{type(e).__name__}: {e}）")
             fr = None
@@ -1390,32 +1396,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rough_rec = {"drawn": False, "adopted": False}
         phase_note("鉛筆の線を決める")
         t_frame = time.perf_counter()
-        frame = None if scene else stroke_frame(raw)
-        t_strokes = time.perf_counter()
+        t_strokes = t_frame
         if scene:
             rough_pic, rough_list = out, scene_list
             rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="observed_still_life" if memo.get("still_forms") else "color_regions",
                              drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
-        elif frame is not None:
+        else:
             from atelier.ai import rough_strokes
-            # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
-            # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
+            # ラフ画は絵の設計図。線の元は描き終わりの絵（土台）の輪郭で、体の点や部位の塊は読まない（模型を呼ばない）。
+            # 前は体の点と塊から台形・筒・弧の「人形」と中心の線・動きの線を描き、目印を測るのと線を作るのに数秒、
+            # 窓で描き終えるのに 10〜30 秒かかったうえ、絵の設計図として読めなかった（docs/knowledge/tech/rough-outline.md）
             try:
-                rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
+                rough_list, rough_info = rough_strokes.outline_plan(raw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
             if rough_list:
                 phase_note("鉛筆で描く")
-                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
+                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、長い輪郭から）")
                 rough_list = rough_medium(rough_list)
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
                     rough_pic = rough_pic.resize((w, h))
-            rough_rec.update({"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or []),
-                         # 描けた部位は drawn_parts（drawn はストロークで描いた絵が成果になったかで、下で決める）
-                         "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
-                         "pencil": rough_pic is not None})   # 成果の絵が鉛筆のストロークの絵か（偽なら色の塊からの線に切り替えた）
+            rough_rec.update({"strokes": len(rough_list), "frame": "outline", "unread": [],
+                              "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
+                              "covered": rough_info.get("covered"), "pencil": rough_pic is not None})
         if not scene:
             if rough_pic is None or rough_pic.convert("L").getextrema()[0] == 255:
                 from atelier.ai import scene_strokes
