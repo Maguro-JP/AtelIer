@@ -353,11 +353,16 @@ class ResumeButtonTest(KeepDir):
             return corroborate(rough, guides, reference)
 
         def wait_for_job():
-            end = time.monotonic() + 120
-            while w.thread is not None and time.monotonic() < end:
+            # 回の全体の秒では切らない。工程・途中の絵・道具の筆のどれかが届けば数え直し、
+            # 何も進まないまま 120 秒経ったときだけ、回が止まったとして落とす（progress_watch）
+            from atelier.ai import progress_watch
+            watch = progress_watch.StallClock(120.0)
+            t0 = time.monotonic()
+            while w.thread is not None and not watch.stalled():
                 a.processEvents()
                 time.sleep(0.01)
-            self.assertIsNone(w.thread)
+            print(f"回: {time.monotonic() - t0:.0f} 秒", file=sys.stderr, flush=True)
+            self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
 
         painter = Painter()
         studio = engine.Studio(FakeWords(), painter, self.d)
@@ -372,6 +377,9 @@ class ResumeButtonTest(KeepDir):
             w.mode.setCurrentIndex(0)
             w.size_pick.addItem("試験", (64, 96))
             w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
+            # Pro の線画・清書・色は道具が人の速さで描く。この試験が見るのは途中保存からの再開なので、道具の速さだけを上げる
+            # （人の速さのままでは 64x96 でも再開の回に 640 秒かかり、試験の待ちの 120 秒を超えて落ちていた）
+            w._tool_queue().rate = 50.0
             C = base_checks(lambda _im: dict(CLEAN_HAND))
             from tests.legacy_sketch_case import start_legacy_sketch
             with ExitStack() as patches:
