@@ -54,7 +54,12 @@ class AiResultsMixin:
                 # 編集レイヤーがない回は従来通り工程画像を隠して残す。
                 if self.settings.get("result_place") != "別ファイル" and not self.pin_action.isChecked():
                     live = self._pro_live() if preview and getattr(self, "_pro_draw_on_layer", False) else {}
-                    if live:
+                    if preview and getattr(self, "_pro_tool_used", False):
+                        # 道具で工程を描いた回（既定の経路）も同じ。検品の写しを手本に道具で描き直すと（_put_pro_final →
+                        # tool_draw_final）、清書で止まった回に写しの色の「塗り」が足され、描いた絵が崩れて終わった。
+                        # 名前だけを、まだ描いている工程を描き終えたあとに足す
+                        self._tool_queue().add("名前", lambda: self._tool_note("（検品を通っていない）"))
+                    elif live:
                         # The review PNG is a worker snapshot, not a command to
                         # repaint the user's independently editable native layers.
                         for layer in reversed(self.canvas.layers):
