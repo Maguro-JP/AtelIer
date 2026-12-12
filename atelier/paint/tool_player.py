@@ -18,6 +18,9 @@
   目安を使い切ったあとの描き足しも、1 回を ROUND_SECONDS ほどに収めて最後まで描く（回数と秒では切らない）
 - 塗りの工程は、1 色（fill_ops.shape_ops の group）を塗り終えたら、次の色へ移る前に、その色の所だけを比べて整える
   （ToolJob.refine_group。進みが止まるまで）。全部の色を塗ってから絵全体を直すと、直すたびに全部の色へ戻って点を打った
+- 塗りの工程は、描き足しの進みが止まったら、仕上げの画素合わせ（refine_ops.finish_pixels）で、手本（ならす前の模型の絵）と
+  FINISH_TOL より違う画素を 1 つずつ拾い、その工程の筆の細い先でその画素だけを塗る。1 色の整えの最後と、工程の最後の 2 か所で行う。
+  比べの物差し（COLOR_TOL 24）と小さい外れを直さない決まり（SPECK）の下で、縁の 1 画素の薄い所や紙のまま残った角が残った
 - 工程 1 つぶん（初めの描き込みと描き足しの全部）を元に戻すの 1 手にまとめる（私の推測。人の 1 本ずつでは戻す手が多すぎる）
 重い計算（手本から操作を作る、比べて描き足しを作る）は別のスレッドで行い、画面のスレッドは止めない。
 """
@@ -32,8 +35,8 @@ import numpy as np
 from atelier.paint import tool_motion
 from atelier.paint.fill_ops import fill_ops
 from atelier.paint.line_ops import line_ops
-from atelier.paint.refine_ops import (composite, progressed, refine_fill, refine_lines, region_of, score_colors,
-                                      score_lines)
+from atelier.paint.refine_ops import (composite, finish_pixels, pixels_stalled, progressed, refine_fill, refine_lines,
+                                      region_of, score_colors, score_lines)
 from atelier.paint.tool_ops import rgb_on_white
 
 
@@ -96,19 +99,47 @@ class ToolJob:
             return ops
         return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
 
-    def refine_group(self, layer_rgba: np.ndarray, group, round_no: int, start=(0.0, 0.0)):
+    def refine_group(self, layer_rgba: np.ndarray, group, round_no: int, start=(0.0, 0.0), pixels: bool = False):
         """1 色（group）を塗り終えたところで、その色の所（と縁の 1 画素）だけを手本と比べ、近さと直す操作を返す。
         人は 1 つの色の所を塗り終えてから、その縁と塗り残しを細い筆で整え、次の色へ移る。前は全部の色を塗ってから
         絵全体を比べて直し、直すたびに全部の色へ戻って点を打った（塗り方が汚く見えた）"""
         from atelier.paint.stroke_marks import dilate
         self._prepare()
         own = dilate(self.gmap == group, 1)
+        if pixels:
+            # 描き足しの進みが止まったあと、その色の所の画素を手本（ならす前）の色に合わせる（refine_ops.finish_pixels）。
+            # 全部の色を塗ってから合わせると、色ごとに戻って点を打ち、筆が絵じゅうを飛んだ
+            # 見るのは、その色の所と、その色の穂先が掛かってよい境目の幅（fill_ops.BLEED）の、前に塗った色の所と塗らない所。
+            # 境目で前の色に掛かった筆の縁を、ここで直す（全部の色のあとに直すと、前の色へ戻った）。あとで塗る色の所は見ない
+            from atelier.paint.fill_ops import BLEED
+            mine = dilate(self.gmap == group, BLEED + 1) & (self.gmap <= group)
+            sc = score_colors(composite(self.below, layer_rgba), self.raw, region_of(self.raw, self.below) & own)
+            px, ops = finish_pixels(layer_rgba, self.below, self.raw, self.tool, start, groups=self.gmap, only=mine)
+            sc["pixels"] = px["pixels"]
+            for op in ops:
+                op.group = None
+                op.touch = group   # 前の色の所の画素も、整えている色の筆として数える（その色の筆の縁を直す筆）
+            return sc, ops
         sc = score_colors(composite(self.below, layer_rgba), self.sample, self.region & own)
         # 直しの 1 回目から、初めの塗りより細い筆にする（round_no + 1。初めの太さでは、縁の細い塗り残しを広く塗り直した）
         ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no + 1, start, protect=self.protect, only=own)
         for op in ops:
             op.group = None
             op.touch = group   # 整えている色（測る台が、どの色の所の筆かを数えるのに使う）
+        return sc, ops
+
+
+    def finish(self, layer_rgba: np.ndarray, start=(0.0, 0.0)):
+        """仕上げの画素合わせ（refine_ops.finish_pixels）。描き足しの進みが止まったあとに、手本と違う画素を 1 つずつ拾って直す。
+        比べる手本はならす前の手本（模型の絵そのもの）。線の工程は線の道具の質（紙の目・筆圧の濃さ）を残すので行わない（None）"""
+        if self.kind != "fill":
+            return None
+        self._prepare()
+        px, ops = finish_pixels(layer_rgba, self.below, self.raw, self.tool, start, groups=self.gmap)
+        # 回ごとの近さ（scores）の形は描き足しの回と同じにし、残った画素の数を足す。近さはならす前の手本で測る（ならした手本で
+        # 測ると、手本そのものに合わせた仕上げの工程の近さが 42% と出た）
+        sc = score_colors(composite(self.below, layer_rgba), self.raw, region_of(self.raw, self.below))
+        sc["pixels"] = px["pixels"]
         return sc, ops
 
 
@@ -184,7 +215,11 @@ class ToolPlayer:
         self._held: deque = deque()
         self._local_errors: list = []
         self._local_done: set = set()
+        self._local_px = False       # いま整えている色で、画素合わせ（ToolJob.refine_group の pixels）に入ったか
+        self._local_left: list = []  # その色の画素合わせの回ごとの、残った画素の数
         self.local_rounds = 0     # 色ごとに整えた回の数（全部の色の合計）
+        self._pixels = False      # 仕上げの画素合わせ（ToolJob.finish）の回に入ったか
+        self._pixel_left: list = []   # 画素合わせの回ごとの、手本と違って残った画素の数
         self._ready: deque = deque(maxlen=1)
         self._token = 0
         self._last = None
@@ -295,13 +330,33 @@ class ToolPlayer:
             self.error = f"{type(out).__name__}: {out}"
             self._finish()
             return True
+        if isinstance(out, tuple) and len(out) == 3 and out[0] == "pixels":
+            _, sc, ops = out
+            self._pixel_left.append(sc["pixels"])
+            self.scores.append(sc)
+            if not ops or pixels_stalled(self._pixel_left):
+                self._finish()
+                return True
+            self.ops = deque(ops)
+            self.ops_given += len(self.ops)
+            self._set_pace(self.ops)
+            self._next()
+            return True
         if isinstance(out, tuple) and len(out) == 3:
             _, sc, ops = out
-            self._local_errors.append(sc["error"])
             self.local_rounds += 1
-            if not ops or not progressed(self._local_errors):
-                self._end_local()
-                return True
+            if "pixels" in sc:
+                self._local_left.append(sc["pixels"])
+                if not ops or pixels_stalled(self._local_left):
+                    self._end_local()
+                    return True
+            else:
+                self._local_errors.append(sc["error"])
+                if not ops or not progressed(self._local_errors):
+                    # 描き足しの進みが止まったら、その色の所の画素合わせへ移る（_ask_local の pixels）
+                    self._local_px = True
+                    self._ask_local()
+                    return True
             self.ops = deque(ops)
             self.ops_given += len(self.ops)
             self._set_pace(self.ops)
@@ -313,7 +368,8 @@ class ToolPlayer:
             self.errors.append(sc["error"])
             self.round += 1
             if not ops or not progressed(self.errors):
-                self._finish()
+                if not self._ask_pixels():
+                    self._finish()
                 return True
         else:
             ops = out
@@ -394,6 +450,7 @@ class ToolPlayer:
         if self.ops and getattr(self.ops[0], "group", None) == g:
             return False
         self._local, self._held, self._local_errors = g, self.ops, []
+        self._local_px, self._local_left = False, []
         self.ops = deque()
         self._ask_local()
         return True
@@ -406,13 +463,34 @@ class ToolPlayer:
             return
         self.layer = i
         img = layer_rgba(self.canvas, i)
-        job, g, rnd, start = self.job, self._local, len(self._local_errors), self.pos
+        job, g, rnd, start, px = self.job, self._local, len(self._local_errors), self.pos, self._local_px
 
         def fn():
-            sc, ops = job.refine_group(img, g, rnd, start)
+            sc, ops = job.refine_group(img, g, rnd, start, pixels=True) if px else job.refine_group(img, g, rnd, start)
             return ("local", sc, ops)
         self._compute(fn)
         self.phase = "wait"
+
+    def _ask_pixels(self) -> bool:
+        """描き足しの進みが止まったら、仕上げの画素合わせの回を裏で作る（ToolJob.finish が None を返す工程は行わない）。
+        始めたら True"""
+        job = self.job
+        if job is None or not hasattr(job, "finish") or (not self._pixels and getattr(job, "kind", None) != "fill"):
+            return False
+        i = self.canvas.tool_work_layer()
+        if i < 0:
+            return False
+        self._pixels = True
+        self.layer = i
+        img = layer_rgba(self.canvas, i)
+        start = self.pos
+
+        def fn():
+            sc, ops = job.finish(img, start)
+            return ("pixels", sc, ops)
+        self._compute(fn)
+        self.phase = "wait"
+        return True
 
     def _end_local(self):
         """整える回を終え、預けておいた残りの色の操作へ戻る"""
@@ -434,6 +512,9 @@ class ToolPlayer:
             self.op = None
             if self._local is not None:
                 self._ask_local()
+                return
+            if self._pixels:
+                self._ask_pixels()
                 return
             self._ask_refine()
             return
