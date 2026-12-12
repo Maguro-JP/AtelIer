@@ -1,0 +1,149 @@
+"""Pro と Plus の確かめ（検品）は裏で行い、利用者には進み具合の欄の 1 行と、直しが要ったときの短い 1 行だけを見せる。
+
+前は確かめる工程ごとに「見る物: 〜」と「〜: 崩れは見つかりませんでした」が進み具合の欄に流れ、描き終わると工程ごとの検品の
+結果が会話に 1 行ずつ（Pro で 10 行、Plus でも段の数だけ）出て、描く様子より確かめが目立った。
+偽の模型で Pro と Plus を窓から 1 回ずつ描き、確かめの間にキャンバスの表示とレイヤーが変わらないこと、確かめのための窓や
+印が出ないこと、知らせの文が決めた数を超えないことを確かめる。"""
+import hashlib
+import os
+from unittest import mock
+
+from PIL import Image, ImageDraw
+from PySide6.QtWidgets import QApplication, QDialog
+
+from atelier.ai import phases
+from atelier.ai.plus_pipeline import Defect, Inspection
+from atelier.app.settings import PLUS, PRECISE
+from atelier.app.window.image_convert import qimage_to_pil
+from atelier.files import pause_keep
+from atelier.ui.phase_display import CHECK_KINDS, FIX_LINE, PLUS_CHECKS, step_kind
+from tests.test_draw import wait_bg, wait_idle
+from tests.test_phase_tools import Clean, Rec
+from tests.test_proposals import Flow, choose
+
+# 確かめの結果や途中を言う文。進み具合の欄の詳細の行と会話に出してはいけない
+CHECK_TEXT = ("見る物", "崩れは見つかりませんでした", "の検品", "この工程では検品していません", "指示と崩れの確認", "仕上がりの確認")
+# 描いている間に会話に出してよい文の数。描きます・直しが要った工程・未完成の保存先・描き終わりの結果の 4 つまで
+SAID_LIMIT = 4
+NOTES_LIMIT = 2   # 「知らせ」のタブに残る通知。描き終わりの 1 件（と筆の失敗の 1 件）まで
+
+
+class QuietCheckFlow(Flow):
+    painter_class = Rec
+
+    def setUp(self):
+        scoped = mock.patch.dict(os.environ, {"ATELIER_CHECK": "off"})
+        scoped.start()
+        self.addCleanup(scoped.stop)
+        super().setUp()
+        w = self.w
+        w.feature_tour = lambda *_: None
+        w.settings.set("result_place", "キャンバスに置く")
+        w.settings.set("phase_confirm", False)
+        w.pin_action.setChecked(False)
+
+    def tearDown(self):
+        self.w.closing_checked = True
+        self.w.close()
+        self.tmp.cleanup()
+
+    def snapshot(self):
+        """キャンバスの見え方（重ねた絵）と、レイヤーの並び・名前・表示"""
+        c = self.w.canvas
+        picture = hashlib.sha256(qimage_to_pil(c.flatten()).convert("RGB").tobytes()).hexdigest()
+        return picture, [(id(layer), layer.name, layer.visible) for layer in c.layers]
+
+    def dialogs(self):
+        return [x for x in QApplication.topLevelWidgets() if isinstance(x, QDialog) and x.isVisible()]
+
+    def watch(self, checking):
+        """届いた知らせごとに、確かめの間か（checking(msg) が決める）、キャンバス、窓、赤ペンの印、詳細の行を控える"""
+        log = []
+        on_status = self.w.on_status
+
+        def record(msg):
+            on_status(msg)
+            log.append({"msg": msg, "checking": checking(msg), "canvas": self.snapshot(), "dialogs": self.dialogs(),
+                        "marks": len(self.w.canvas.redpen.marks), "detail": self.w.activity.detail.text(),
+                        "state": self.w.activity.state.text()})
+        self.w.on_status = record
+        return log
+
+    def assert_quiet(self, log, said_before, notes_before):
+        checks = [row for row in log if row["checking"]]
+        self.assertTrue(checks, "確かめの工程が 1 つも届いていない（試験が確かめの間を見ていない）")
+        for prev, row in zip(log, log[1:]):
+            if prev["checking"] and row["checking"]:
+                self.assertEqual(prev["canvas"], row["canvas"], f"確かめの間にキャンバスかレイヤーが変わった: {row['msg']}")
+        for row in log:
+            self.assertEqual(row["dialogs"], [], f"確かめの間に窓が出た: {row['msg']}")
+            self.assertEqual(row["marks"], 0, f"確かめの印がキャンバスに出た: {row['msg']}")
+            self.assertFalse(any(t in row["detail"] for t in CHECK_TEXT), f"確かめの文を詳細の行に出した: {row['detail']}")
+        said = self.said[said_before:]
+        self.assertLessEqual(len(said), SAID_LIMIT, said)
+        self.assertFalse(any(t in msg for msg in said for t in CHECK_TEXT[:4]), said)
+        self.assertFalse(any(" 秒: " in msg for msg in said), f"工程ごとの検品の行を会話に流した: {said}")
+        self.assertLessEqual(self.w.activity.notes.count() - notes_before, NOTES_LIMIT)
+        return said
+
+    def test_pro_checks_quietly(self):
+        w = self.w
+        w.size_pick.addItem("quiet test", (64, 96))
+        w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
+        choose(w, PRECISE)
+        current = {"kind": ""}
+
+        def checking(msg):
+            import re
+            m = re.match(r"工程 \d+/\d+「([^」]+)」", msg)
+            if m:
+                current["kind"] = step_kind(m.group(1))
+            return current["kind"] in CHECK_KINDS
+
+        log = self.watch(checking)
+        said_before, notes_before = len(self.said), w.activity.notes.count()
+        draw = phases.draw
+        with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), \
+                mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Clean)):
+            self.start("1girl, manga, red scarf")
+            wait_idle(self.qapp, w, 60)
+            wait_bg(self.qapp, w)
+        self.assertTrue(w.batch, "Pro で 1 枚も描けていない")
+        said = self.assert_quiet(log, said_before, notes_before)
+        # 見出しの 1 行（工程 i/N 名前　累計 m 工程）は出し続ける
+        self.assertTrue(any(row["state"].startswith("工程 ") and "累計" in row["state"] for row in log))
+        # 直しが要った工程は短い 1 行で出す（この偽の模型では下塗りの色を直す）
+        mends = [row for row in log if row["msg"].startswith("工程 ") and "／直す" in row["msg"]]
+        if mends:
+            self.assertTrue(any(row["detail"].startswith(FIX_LINE) for row in log))
+            self.assertTrue(any(msg.startswith(FIX_LINE) for msg in said), said)
+
+    def test_plus_checks_quietly(self):
+        w = self.w
+        guide = Image.new("RGB", (160, 224), "ivory")
+        d = ImageDraw.Draw(guide)
+        d.rounded_rectangle((32, 48, 125, 173), 18, fill="#346c72", outline="#1d3b3f", width=4)
+        self.painter.paint = lambda *a, **kw: guide.copy()
+        w.size_pick.addItem("quiet plus", guide.size)
+        w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
+        choose(w, PLUS)
+        self.assertEqual(w.studio.way, "plus")
+        log = self.watch(lambda msg: msg.startswith(PLUS_CHECKS))
+        said_before, notes_before = len(self.said), w.activity.notes.count()
+        shown = []
+        show = w.show_phase_work
+        w.show_phase_work = lambda image, tag: (shown.append(tag.get("layer")), show(image, tag))[1]
+        review = Inspection(defects=(Defect("missing", "指示の赤いリンゴがありません"),), unknown=("色の判定は未確認",))
+        with mock.patch("atelier.ai.plus_pipeline.inspect", return_value=review):
+            self.draw("still life")
+        self.assertTrue(w.batch, "Plus で 1 枚も描けていない")
+        # 確かめの段の絵はキャンバスへ渡さない（渡るのは筆でなぞる線画・清書・塗りだけ）
+        self.assertTrue(set(shown) <= {"線画", "清書", "塗り"}, shown)
+        said = self.assert_quiet(log, said_before, notes_before)
+        # 残った崩れは描き終わりの 1 行で伝える（確かめを隠しても、崩れは隠さない）
+        self.assertTrue(any("残った崩れ: 指示の赤いリンゴがありません" in msg for msg in said), said)
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

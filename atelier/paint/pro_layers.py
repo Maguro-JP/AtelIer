@@ -18,8 +18,10 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
+from atelier.ai import pro_design as _design  # noqa: E402  工程のレイヤーと画材は設計の表から読む（書き写さない）
+
 PAPER = "紙"
-KINDS = ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")   # 下から上の順
+KINDS = tuple(p.layer for p in _design.PHASES)   # 下から上の順。工程ごとに別のレイヤー（色の工程も「塗り」1 つにまとめない）
 LINE_KINDS = KINDS[:4]
 COLOR_KINDS = KINDS[4:]   # 筆で塗るレイヤー。下の見え方と違う所だけを持つ
 SHADE_KINDS = ("影", "明暗", "ハイライト")   # 塗りのあとに、それぞれ別のレイヤーに描く工程
@@ -36,8 +38,7 @@ PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色�
 PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
-TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen",
-           **{k: "brush" for k in KINDS[4:]}}
+TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
@@ -62,6 +63,24 @@ def has_color(live) -> bool:
     return any(k in live for k in COLOR_KINDS)
 
 
+def retire_sketches(live) -> list:
+    """清書の工程に入ったときに、ラフ画とアタリのレイヤー（live の中の物）を隠す。返りは隠した名前。
+    清書がなぞる元は線画と描き終わりの絵だけで、見えているラフ画とアタリの線を清書の線と取り違えさせないため。
+    隠すだけで消さず、出し直すのは利用者だけ（ここは出さない）"""
+    hidden = []
+    for name in HIDE["清書"]:
+        layer = live.get(name)
+        if layer is not None and layer.visible:
+            layer.visible = False
+            hidden.append(name)
+    return hidden
+
+
+def after_clean(kind) -> bool:
+    """kind（レイヤーの種類）が清書か、清書から後の種類か"""
+    return kind in KINDS and KINDS.index(kind) >= KINDS.index("清書")
+
+
 def top_line(live) -> str:
     """線で終わる頼みの最後の線を置くレイヤー（清書があれば清書、無ければ線画）"""
     return "清書" if "清書" in live else "線画"
@@ -76,17 +95,16 @@ def tool_of(tag: dict) -> str:
 
 
 def kind_of(tag: dict) -> str:
-    """工程の絵の印から、描くレイヤーの種類（KINDS のどれか）。印に layer が無い前の版の絵は工程の名前で決める"""
+    """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
     got = (tag or {}).get("layer")
     if got in KINDS:
         return got
-    # layer の無い印は、影・明暗・ハイライト・仕上げのレイヤーが無かった前の版の物。その版と同じく色は全部「塗り」に置く
     phase = (tag or {}).get("phase", "")
-    if phase in KINDS[:5]:   # 工程の名前がそのままレイヤーの種類の名前（清書など）
+    if phase in KINDS:   # 工程の名前がそのままレイヤーの種類の名前（清書など）
         return phase
     from atelier.ai.phases import layer_of
     got = layer_of(phase)
-    return got if got in KINDS[:5] else "塗り"
+    return got if got in KINDS else "塗り"
 
 
 def paper_color(rgb: np.ndarray, given: np.ndarray | None = None) -> np.ndarray:

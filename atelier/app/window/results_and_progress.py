@@ -34,7 +34,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 # 目的の工程の絵はキャンバスへ出さない（描かない工程）。工程の側でも渡さないが、万一届いても窓で受け止める。
                 # ラフ画・アタリ・線画から先の絵は、工程ごとのレイヤーに筆で描き込む（show_phase_work）
                 return
-            self.show_phase_work(img, img.info[PHASE_TAG])
+            from atelier.paint import pro_guard
+            # Pro の工程の絵を置く間は、設計に反する操作（筆を通さない画素、表示の切り替え、選択の変更）を例外にする。Plus は別の見せ方
+            with pro_guard.drawing(self.canvas if self._pro_tool_way() else None):
+                self.show_phase_work(img, img.info[PHASE_TAG])
             return
         box = getattr(self, "_pick_box", None)
         if box is not None and box.ready():
@@ -102,10 +105,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        from atelier.paint import pro_guard
+        pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
         self._pro_tool_used = False
         self._pro_draw_on_layer = False
         self._pro_undo = None   # この回の初めの 1 枚で積んだ「元に戻す」の 1 手（_put_pro_final が描き終わりの置き換えとまとめる）
         self._pro_tool = None   # この回で最後に届いた工程の絵の画材。描き終わりの絵はこの画材の筆で描き込む（_reveal_placed）
+        self._pro_last_kind = None   # この回で最後に届いた工程のレイヤーの種類。清書に入った移り目を見分ける（_retire_sketches）
 
     def _pro_keep_paused(self, k=None):
         """一時停止した回の Pro のレイヤーの覚えを、一時停止の鍵ごとに残す。resume_paused は回を始めるときに _pro_reset で覚えを空にするので、
@@ -262,10 +268,29 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             finally:
                 release()
 
+        tag = img.info[PHASE_TAG]
+        if mandatory and self._pro_tool_way() and self._wants_tool_draw(tag):
+            # 道具で描く Pro の工程は、手本を道具の順番待ち（ToolQueue）に入れ、道具が描き終えるまで描き手を待たせる
+            # （筆の見せ方の回と同じく、工程の筆跡が画面に描き終わってから次の工程へ進む）。
+            # 置いた画素を確かめて巻き戻す仕組み（筆の見せ方の回の物）は、道具が筆で描くので当てはまらない
+            try:
+                self.show_phase_work(img, tag, require_install=True)
+            except Exception as e:  # noqa: BLE001
+                failed(f"{type(e).__name__}: {e}")
+                return
+
+            def wait_for_tool():
+                if owned() and self._tool_drawing():
+                    QTimer.singleShot(50, self, wait_for_tool)
+                    return
+                if not owned():
+                    drawn.stale = True
+                release()
+            wait_for_tool()
+            return
         try:
             if mandatory:
                 rollback, signature = self._before_mandatory_pro_install()
-                tag = img.info[PHASE_TAG]
                 self.show_phase_work(img, tag, require_install=True)
                 from atelier.paint import pro_layers as pro
                 installed_layer = self._pro_live().get(pro.kind_of(tag))
@@ -373,12 +398,15 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り"))):
+            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
                 self.tool_draw_phase(img, tag)
             return
         if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
             return
         plus = bool((tag or {}).get("plus_trace"))
+        if not plus:
+            # 筆の出発点（before）と下の見え方（flatten）を測る前に隠す。見えているラフ画とアタリを清書の下地に入れない
+            self._retire_sketches(kind, live)
         job = getattr(self, "job", None)
         batch = getattr(self, "batch", None)
         if (plus and job is not None and job is getattr(self, "_worker", None)
@@ -449,7 +477,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
-                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus)
+                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画")
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
                     before = qimage_to_pil(paper)
@@ -719,6 +747,56 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             canvas.replay_frame_changed.emit()
 
         return write
+
+    def _retire_sketches(self, kind: str, live: dict, *, line: bool = False) -> list:
+        """Pro の工程が線画から先へ進んだら、ラフ画とアタリのレイヤーを隠す。返りは隠した名前。
+        清書に入ったとき（清書から後の種類が、清書より前の種類の次に来たとき）と、色の工程（塗り）に入ったときの、移り目の 1 回だけ隠す。
+        見えたままだと、清書がラフ画とアタリの線まで清書しようとし、下塗りの間もラフ画が見え続けた。
+        line（工程の知らせから呼ぶとき）は、色の工程に入ったときに線画も隠す（清書があるときだけ。下塗りの間に見えるのは清書の線と色だけにする）。
+        表示に戻すのは利用者だけで、同じ工程の中で利用者が出したレイヤーは隠し直さない。選んだレイヤーと並びには触らない。
+        Pro の見張り（atelier/paint/pro_guard.py）があれば、ラフ画とアタリは見張りの通す口（retire_sketches）で隠す"""
+        from atelier.paint import pro_layers as pro
+        last = getattr(self, "_pro_last_kind", None)
+        self._pro_last_kind = kind
+        entering = pro.after_clean(kind) and (not pro.after_clean(last) or (kind == "塗り" and last != "塗り"))
+        if not entering:
+            return []
+        try:
+            from atelier.paint import pro_guard
+        except ImportError:
+            hidden = pro.retire_sketches(live)
+        else:
+            hidden = pro_guard.retire_sketches(live, kind)
+        ink = live.get("線画")
+        if line and kind == "塗り" and "清書" in live and ink is not None and ink.visible:
+            ink.visible = False   # 清書の元になった線画。清書の線と 2 重に見えないように（pro.hide_for の塗りと同じ決まり）
+            hidden.append("線画")
+        if hidden:
+            self.canvas.rebuild()
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+        return hidden
+
+    def _pro_phase_status(self, msg: str) -> list:
+        """工程の知らせ（「工程 i/N「名前／…」」）で、Pro の工程が清書か色の工程に入ったことを知り、絵が届く前にラフ画とアタリ
+        （色の工程では線画も）を隠す。工程の絵が届くのは描き終えてからなので、絵を待つと下塗りを描いている間ずっとラフ画と線画が見えた"""
+        import re
+        m = re.search(r"工程 \d+/\d+「([^」／]+)", msg or "")
+        if m is None:
+            return []
+        from atelier.ai import phases
+        name = phases.phase_name(m.group(1))
+        if name not in phases.NAMES or name in phases.HIDDEN:
+            return []
+        if not self._pro_drawing():
+            return []
+        from atelier.app.settings import PLUS
+        if getattr(self, "settings", None) is not None and self.settings.get("draw_way") == PLUS:
+            return []
+        queue = getattr(self, "_pro_tool_queue", None)
+        if queue is not None and (queue.active() or queue.waiting()):
+            return []   # 道具がまだ前の工程を描いている。描いている線のレイヤーを隠さない（届いた絵の側で隠す）
+        return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
                  exact_color: bool = False):

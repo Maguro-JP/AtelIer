@@ -315,3 +315,5 @@ class RedpenMixin:
         # 「（i/n）」だけを読んでいたときは、直しの間ずっと帯が往復したまま何歩目かが出なかった
         m = re.search(r"（(\d+)/(\d+)[）・]", msg)
         self.activity.status(msg, *(int(m.group(1)), int(m.group(2))) if m else (None, None))
+        if hasattr(self, "_pro_phase_status"):
+            self._pro_phase_status(msg)   # Pro の工程が清書・色の工程に入ったら、ラフ画とアタリ（色の工程では線画も）を隠す

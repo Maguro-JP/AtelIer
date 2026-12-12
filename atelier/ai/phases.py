@@ -55,23 +55,25 @@ import sys
 import time
 from pathlib import Path
 
+from atelier.ai import pro_design as _design   # 工程・順番・画材・レイヤーの設計の表（ここに書き写さない）
+
 # 工程の名前、決める物、見る物、判定の数字
 HIDDEN = ("目的",)   # 描かない工程。利用者に見せる番号と名前から外す（atelier/ui/phase_display.py と同じ）
 OLD_NAMES = {"サムネイル": "ラフ画"}   # 前の名前 → 今の名前。前の版が残した記録（途中保存、絵の横の工程の記録）を読むときに通す
 NO_PREVIEW = ("目的",)   # 絵をキャンバスに出さない工程（描いている途中の絵も、描けた工程の絵も出さない）。描けた工程の絵は SHOW_FROM から出す
 SHOW_FROM = "ラフ画"   # 最初に見える絵はラフ画。描けたら窓が工程ごとのレイヤー（ラフ画・アタリ・線画・塗り）に筆で描き込んで見せる。
-SKETCH_PHASES = ("ラフ画", "アタリ")   # 保存する工程の絵が線のレイヤーの線そのもの（鉛筆・色鉛筆のストロークの絵）の工程。止めた回に「最後に描けた絵」として線画などへ写さない
+SKETCH_PHASES = _design.SKETCHES   # 設計の表で清書から後に残さない工程（ラフ画・アタリ）。保存する工程の絵が線のレイヤーの線そのもの（鉛筆・色鉛筆のストロークの絵）の工程。止めた回に「最後に描けた絵」として線画などへ写さない
 # 描けたアタリの線も「アタリ」のレイヤーに描いて見せる（利用者の決まり、2026-12-05。ラフ画を描いたらアタリは新規レイヤーに描く）。
 # 土台（色の付いた一発の絵）、模型の拡散の途中の絵（ラフ画とアタリは模型に途中の絵を渡させない）、色分けのガイド（アタリの display）、
 # 骨組みを重ねた確かめの絵は、show_phase には渡さない。どの工程の絵も保存し、描き終えたら隠したレイヤーに置く
 # （atelier/app/window/ai_results.py の _put_phases）
-# 工程 → 窓が描くレイヤー。下塗りと光源は「塗り」。影・明暗・ハイライトは、それぞれ同じ名前の別のレイヤーに筆で描く
-# （塗りや仕上げに混ぜない。利用者の決まり）。ディテールと仕上げは一番上の「仕上げ」（影の上の塗りの直しを塗りへ戻さない）
-LAYER_OF = {"ラフ画": "ラフ画", "アタリ": "アタリ", "線画": "線画", "清書": "清書", "線の仕上げ": "線画",
-            "影": "影", "明暗": "明暗", "ハイライト": "ハイライト", "ディテール": "仕上げ", "仕上げ": "仕上げ"}
+# 工程 → 窓が描くレイヤー。設計の表（atelier/ai/pro_design.py）から読む（色の工程も工程ごとに別のレイヤー）。
+# 線の仕上げ（線画だけの頼みの最後の線）は、今の窓が線画のレイヤーに描くので、表（清書）とは別にここで決めている
+LAYER_OF = {**{p.name: p.layer for p in _design.PHASES},
+            **{name: _design.layer_of(name) for name in _design.ALIASES}, "線の仕上げ": "線画"}
 # 工程 → 窓の筆の画材（利用者の設計、2026-12-05）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、色の工程は筆。
 # 線画だけを描く頼みの「線の仕上げ」は、清書と同じ G ペン。頼みに画材の指定があれば、線の工程（ここに名前のある工程）はその画材にする（tool_of）
-TOOL_OF = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen", "線の仕上げ": "gpen"}
+TOOL_OF = {**{p.name: p.medium for p in _design.LINES}, "線の仕上げ": _design.medium_of("線の仕上げ")}   # 設計の表から読む
 # 直しの種の番号。種は工程の番号から作る（mseed）ので、清書を工程に足して番号がずれても、前からある工程の直しの種は前の版と同じにする
 # （同じ頼み・同じ種で模型に渡る種を変えない）。清書は前の版に無い工程なので、前の番号と重ならない 10（私の推測）
 SEED_NO = {"目的": 0, "ラフ画": 1, "アタリ": 2, "線画": 3, "下塗り": 4, "線の仕上げ": 4, "光源": 5, "影": 6, "ハイライト": 7,
@@ -745,7 +747,7 @@ def phase_name(name: str) -> str:
 
 
 def layer_of(phase: str) -> str:
-    """工程の絵を、窓のどのレイヤー（ラフ画・アタリ・線画・清書・塗り）に描くか（atelier/paint/pro_layers.py が読む）"""
+    """工程の絵を、窓のどのレイヤー（設計の表の工程のレイヤー）に描くか（atelier/paint/pro_layers.py が読む）"""
     return LAYER_OF.get(phase_name(phase), "塗り")
 
 
@@ -1248,7 +1250,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             except Exception as e:   # noqa: BLE001  体の点が読めなくても塊の目印で続ける（読めなかった点の名前は目印の unread に残る）。
                 # 例外の訳は知らせる（黙って塊の目印にすると、本物の回で人物の骨組みにならなかった訳が記録から追えない）
                 why = f"{type(e).__name__}: {e}"
-                say(f"土台の体の点を読めませんでした（{why}）。ラフ画とアタリは主役の塊の目印で描きます")
+                say(f"土台の体の点を読めませんでした（{why}）。アタリは主役の塊の目印で描きます")
+                memo["base_points_said"] = raw
                 pts = {}
                 # 同じ土台で読み直さない（アタリと記録の目印で 2 度、同じ例外で模型を呼び、同じ知らせを出さない）
                 memo["base_points"], memo["base_points_why"] = (raw, {}), (raw, why)
@@ -1281,6 +1284,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         fr = got_
             if why is not None and isinstance(fr, dict) and fr.get("kind") == "mass":
                 fr["unread"] = list(fr.get("unread") or []) + [f"体の点を読めなかった訳（{why}）"]
+                if memo.get("base_points_said") is not raw:
+                    # 読めなかった訳は 1 度だけ知らせる。前はラフ画がここを先に通って知らせていた。ラフ画が体の点を
+                    # 使わなくなり、測る台の道では訳が記録の外へ出なくなった
+                    memo["base_points_said"] = raw
+                    say(f"土台の体の点を読めませんでした（{why}）。アタリは主役の塊の目印で描きます")
         except Exception as e:   # noqa: BLE001  目印が測れなくても工程は続ける（ラフ画とアタリの線を描かない）。訳は知らせる
             say(f"ラフ画とアタリの目印を測れませんでした（{type(e).__name__}: {e}）")
             fr = None
@@ -1406,32 +1414,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         rough_rec = {"drawn": False, "adopted": False}
         phase_note("鉛筆の線を決める")
         t_frame = time.perf_counter()
-        frame = None if scene else stroke_frame(raw)
-        t_strokes = time.perf_counter()
+        t_strokes = t_frame
         if scene:
             rough_pic, rough_list = out, scene_list
             rough_rec.update(drawn=True, adopted=True, strokes=len(rough_list), frame="scene", source="observed_still_life" if memo.get("still_forms") else "color_regions",
                              drawn_parts=list(dict.fromkeys(line["what"] for line in rough_list)), pencil=True)
-        elif frame is not None:
+        else:
             from atelier.ai import rough_strokes
-            # 部位分けは、アタリのガイド（atari_guides.derived_atari）が同じ土台で読む物を先に読むだけ。face_features が絵の中身で
-            # 覚えるので、模型を呼ぶ回数は増えない。部位分けの模型が無ければ None で、ラフ画は色の塊から塊を読む
+            # ラフ画は絵の設計図。線の元は描き終わりの絵（土台）の輪郭で、体の点や部位の塊は読まない（模型を呼ばない）。
+            # 前は体の点と塊から台形・筒・弧の「人形」と中心の線・動きの線を描き、目印を測るのと線を作るのに数秒、
+            # 窓で描き終えるのに 10〜30 秒かかったうえ、絵の設計図として読めなかった（docs/knowledge/tech/rough-outline.md）
             try:
-                rough_list, rough_info = rough_strokes.plan(raw, frame, labels=pt.parts(raw))
+                rough_list, rough_info = rough_strokes.outline_plan(raw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
             if rough_list:
                 phase_note("鉛筆で描く")
-                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、大きい形から）")
+                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、長い輪郭から）")
                 rough_list = rough_medium(rough_list)
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
                     rough_pic = rough_pic.resize((w, h))
-            rough_rec.update({"strokes": len(rough_list), "frame": frame.get("kind"), "unread": list(frame.get("unread") or []),
-                         # 描けた部位は drawn_parts（drawn はストロークで描いた絵が成果になったかで、下で決める）
-                         "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
-                         "pencil": rough_pic is not None})   # 成果の絵が鉛筆のストロークの絵か（偽なら色の塊からの線に切り替えた）
+            rough_rec.update({"strokes": len(rough_list), "frame": "outline", "unread": [],
+                              "source": rough_info["source"], "drawn_parts": rough_info["drawn"], "not_drawn": rough_info["unread"],
+                              "covered": rough_info.get("covered"), "pencil": rough_pic is not None})
         if not scene:
             if rough_pic is None or rough_pic.convert("L").getextrema()[0] == 255:
                 from atelier.ai import scene_strokes
@@ -1874,7 +1881,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         line = layers.get("線画")
         if line is None:
             raise RuntimeError("清書に使う線画がありません。線画の工程からやり直してください")
-        for draft in (layers.get("ラフ"), layers.get("アタリ")):
+        drafted = (entry.get(names.index("線画")) or {}).get("image") if "線画" in names else None
+        for draft in (layers.get("ラフ"), layers.get("アタリ"), drafted):
             if (draft is not None and line.size == draft.size and line.mode == draft.mode
                     and line.tobytes() == draft.tobytes()):
                 raise RuntimeError("清書に使う線画がラフまたはアタリと同じです。線画の工程からやり直してください")
@@ -2137,7 +2145,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 彩度 6.4・紙の明るさ 170 のまま。強さ 0.6 でも同じ）。土台（頼みの言葉そのままの絵）の色を
         # 線の下に敷き、その上に描き重ねる。色の位置は土台、線の位置は清書で、同じ絵から出ている
         over_base, under = False, base_in
-        reference = (st.get("base") or {}).get("image") if prefer_quality else None
+        reference = None
+        if prefer_quality:
+            # Pro の下塗りは筆で色を置く工程で、模型に描かせない。色の元は、もう出来ている参照の絵（土台。土台の記録が
+            # 無い回は、描き終わっている土台の絵）だけ。前は土台の記録が無い回に下の描き重ね（img2img）へ落ちて、
+            # 下塗りで画像生成を呼んでいた
+            reference = (st.get("base") or {}).get("image")
+            if reference is None:
+                reference = (st.get("pro_foundation") or (None, None))[1]
         color_regions = None
         if reference is not None:
             from atelier.ai import scene_strokes
@@ -2150,6 +2165,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 **({"protect_edges": True} if st.get("base_retry") else {}),
                 **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
             )
+        elif prefer_quality:
+            return {"image": img, "words": words,
+                    "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
         elif can_refine:
             strength = BASE_COLOR
             base_img = (st.get("base") or {}).get("image")
@@ -3948,6 +3966,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         remaining[it].append(f"{names[i]}: {f}")
                 say(f"「{names[i]}」で頼みの一部か判断できなかった物が新しく読めました（{'、'.join(kept[:3])}）。"
                     "工程の出力は採り、残った崩れとして数えます")
+            return
+        if prefer_quality and names[i] == "線画" and ref is ent:
+            # Pro の線画の入り口の絵は、ラフ画とアタリから作った鉛筆の下描き。ここへ戻すと線画のレイヤーが下描きの写しになり、
+            # 清書はその線画（ラフ画とアタリの写し）をなぞった。ペンの線は採る。形・数は後の工程の出口と最後の検品が測り直す
+            # （ここで残った崩れに積むと、線画の線の読みの揺れが直す手の無い崩れとして残り、描き直しが終わらなかった）
+            row["shape_kept"] = list(new)
+            gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5], "kept": True})
+            say(f"「線画」で形・数の崩れが新しく読めました（{'、'.join(new[:3])}）。ラフ画とアタリの下描きには戻さず、"
+                "ペンの線を採って進みます。形・数は後の工程と最後の検品で測り直します")
             return
         gate_log.append({"where": f"「{names[i]}」の出口（形・数）", "why": new[:5]})
         previous, correction = guard_fallback(i, ref)

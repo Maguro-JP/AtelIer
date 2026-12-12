@@ -345,13 +345,9 @@ class PlusWindowTest(Flow):
         found, unread = "指示の赤いリンゴがありません", "色の判定は未確認"
         meta = self._draw_review(Inspection(defects=(Defect("missing", found),), unknown=(unread,)))
         self.assertEqual(meta["plus_review"], {"defects": [found], "unknown": [unread]})
-        for phase in ("生成した下敷き", "下絵なぞり・線画", "下絵なぞり・清書", "下絵なぞり・塗り"):
-            msg = next(msg for msg in self.said if msg.startswith(f"「{phase}」"))
-            self.assertIn("この工程では検品していません", msg)
-            self.assertNotIn("崩れは見つかりませんでした", msg)
-        checked = next(msg for msg in self.said if msg.startswith("「仕上がりの確認」"))
-        self.assertIn(found, checked)
-        self.assertIn(unread, checked)
+        # 確かめは裏で行い、段ごとの検品の行は会話に流さない。崩れと読めなかった検品は、描き終わりの 1 行で分けて伝える
+        for phase in ("生成した下敷き", "下絵なぞり・線画", "下絵なぞり・清書", "下絵なぞり・塗り", "仕上がりの確認"):
+            self.assertFalse(any(msg.startswith(f"「{phase}」") for msg in self.said), self.said)
         status = next(msg for msg in self.said if "保存しました（崩れあり）" in msg)
         self.assertIn("残った崩れ: " + found, status)
         self.assertIn("確認できなかったこと: " + unread, status)

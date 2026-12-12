@@ -17,6 +17,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("ATELIER_CHECK", "off")
@@ -185,7 +186,7 @@ class ProDesignTest(unittest.TestCase):
         return next((x for x in self.rec.after[k] if x[0] == name), None)
 
     def test_phases_are_drawn_in_the_designed_order(self):
-        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げは影・明暗・ハイライトより上の「仕上げ」のレイヤーに描く）"""
+        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げも塗りとは別の自分のレイヤーに描く）"""
         from atelier.ai import phases
         got = [r["name"] for r in self.rec.log]
         self.assertEqual(got, [phases.layer_of(p) for p in PHASES], got)
@@ -368,6 +369,284 @@ class ProProgressDisplayTest(unittest.TestCase):
         drawn = [f for f in keep.iterdir() if re.match(r"\d{3}-\d{2}-.*\.png$", f.name)]
         self.assertEqual(ms[-1], len(drawn))   # m は直しを含めて描いた（保存した）工程の絵の数
         self.assertEqual(seen[-1][0], ns[-1])   # 最後の工程まで行の番号が進む
+
+
+class ProDesignTableTest(unittest.TestCase):
+    """設計の表（atelier/ai/pro_design.py）があり、工程と順番を決める所がこの表を読む"""
+
+    def test_table_is_a_frozen_tuple_in_the_designed_order(self):
+        """表は凍結した dataclass のタプルで、順番・画材・レイヤーは利用者の設計のとおり"""
+        from dataclasses import FrozenInstanceError, is_dataclass
+        from atelier.ai import pro_design as d
+        self.assertIsInstance(d.PHASES, tuple)
+        self.assertTrue(all(is_dataclass(p) for p in d.PHASES))
+        with self.assertRaises(FrozenInstanceError):
+            d.PHASES[0].medium = "brush"
+        self.assertEqual(d.NAMES, ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"))
+        self.assertEqual([p.order for p in d.PHASES], list(range(1, 10)))
+        self.assertEqual([p.medium for p in d.PHASES[:4]], ["pencil", "color_pencil", "pen", "gpen"])
+        self.assertEqual({p.medium for p in d.PHASES[4:]}, {"brush"})
+        self.assertIn("線画の影", d.phase("線画").holds)   # 線画の影も線画のレイヤー
+
+    def test_each_phase_has_its_own_layer_and_lower_phases_as_underlay(self):
+        """工程ごとに別のレイヤー。下敷きは前の工程だけ。清書から後に残さないのはラフ画とアタリだけ"""
+        from atelier.ai import pro_design as d
+        layers = [p.layer for p in d.PHASES]
+        self.assertEqual(len(set(layers)), len(layers), layers)
+        for p in d.PHASES:
+            for under in p.underlay:
+                self.assertLess(d.phase(under).order, p.order, (p.name, under))
+            if p.order >= d.phase(d.CLEAN).order:
+                self.assertFalse(set(p.underlay) & set(d.SKETCHES), p)
+        self.assertEqual(d.SKETCHES, ("ラフ画", "アタリ"))
+
+    def test_order_check_allows_fix_phases_without_a_limit(self):
+        """工程の数に上限は無い。直しで同じ工程が何度続いても順番の違反にしない。戻る並びは違反にする"""
+        from atelier.ai import pro_design as d
+        self.assertEqual(d.order_problems(["ラフ画", "アタリ"] + ["線画"] * 30 + ["清書", "塗り"] + ["仕上げ"] * 50), [])
+        self.assertTrue(d.order_problems(["線画", "ラフ画"]))
+        self.assertTrue(d.order_problems(["ラフ画", "知らない工程"]))
+
+    def test_phases_and_layers_read_the_table(self):
+        """描く側（phases.py）とレイヤーの計算（pro_layers.py）は、線の工程のレイヤーと画材を表から読む（書き写さない）"""
+        from atelier.ai import phases, pro_design as d
+        from atelier.paint import pro_layers
+        self.assertIs(phases._design, d)
+        for p in d.LINES:
+            self.assertEqual(phases.layer_of(p.name), p.layer)
+            self.assertEqual(phases.tool_of(p.name), p.medium)
+            self.assertEqual(pro_layers.TOOL_OF[p.layer], p.medium)
+        self.assertEqual(pro_layers.TOOL_OF["塗り"], d.medium_of("塗り"))
+        self.assertEqual(tuple(phases.SKETCH_PHASES), d.SKETCHES)
+
+    def test_drawing_phases_follow_the_designed_order(self):
+        """描く側の工程の並び（phases.NAMES）は、設計の順番に反しない"""
+        from atelier.ai import phases, pro_design as d
+        self.assertEqual(d.order_problems(phases.NAMES), [], phases.NAMES)
+
+    def test_every_phase_lands_on_its_own_layer(self):
+        """描く側が工程の絵を置くレイヤーは、設計の表の工程ごとのレイヤー（色の工程も 1 つの「塗り」にまとめない）"""
+        from atelier.ai import phases, pro_design as d
+        got = {name: phases.layer_of(name) for name in phases.NAMES if d.phase(name) is not None}
+        want = {name: d.layer_of(name) for name in got}
+        self.assertEqual(got, want)
+
+
+def _blank_canvas(w=32, h=32):
+    from atelier.paint.canvas import Canvas
+    from tests.test_editing import app
+    app()
+    c = Canvas()
+    c.new_canvas(w, h)
+    return c
+
+
+class ProGuardTest(unittest.TestCase):
+    """実行時の見張り（atelier/paint/pro_guard.py）: Pro が描いている間に設計に反する操作を例外にする"""
+
+    def setUp(self):
+        from atelier.paint import pro_guard
+        self.g = pro_guard
+        self.c = _blank_canvas()
+        self.addCleanup(self.c.close)
+
+    def test_visibility_toggle_raises_while_drawing_only(self):
+        layer = self.c.layers[-1]
+        with self.g.drawing(self.c):
+            with self.assertRaises(self.g.ProDesignViolation):
+                layer.visible = False
+            layer.visible = True   # 値の変わらない代入は切り替えではない
+        layer.visible = False      # 描いていない間（利用者の操作）は止めない
+        layer.visible = True
+
+    def test_replacing_layer_pixels_raises_but_resizing_blank_paper_passes(self):
+        from PySide6.QtGui import QColor
+        from atelier.paint.canvas import blank
+        layer = self.c.layers[-1]
+        with self.g.drawing(self.c):
+            layer.image = blank(64, 64, layer.image.pixelColor(0, 0))   # 同じ一色の紙の大きさを合わせるだけ
+            with self.assertRaises(self.g.ProDesignViolation):
+                layer.image = blank(64, 64, QColor("red"))
+
+    def test_paste_and_selection_change_raise(self):
+        from atelier.paint.canvas import blank
+        with self.g.drawing(self.c):
+            with self.assertRaises(self.g.ProDesignViolation):
+                self.c.paste_image(blank(8, 8))
+            with self.assertRaises(self.g.ProDesignViolation):
+                self.c.paste_layer()
+            other = 0 if self.c.current else 1
+            with self.assertRaises(self.g.ProDesignViolation):
+                self.c.select(other)
+
+    def test_paint_into_raises(self):
+        from PIL import Image
+        from atelier.paint.brush_reveal import Player
+        player = Player(self.c)
+        im = Image.new("RGB", self.c.size_px(), "white")
+        with self.g.drawing(self.c):
+            with self.assertRaises(self.g.ProDesignViolation):
+                player.show(im, im, paint_into=lambda frame: None)
+
+    def test_exit_checks_selection_and_user_pixels(self):
+        """抜けるときに、利用者の選んだレイヤーがずれていないか、始めからあった絵が変わっていないかを見る"""
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.paint.canvas import Layer, blank
+        self.c.current = len(self.c.layers) - 1
+        with self.assertRaises(self.g.ProDesignViolation):
+            with self.g.drawing(self.c):
+                self.c.layers.insert(0, Layer("ラフ画", blank(*self.c.size_px())))   # 下に足して番号がずれ、選択が別のレイヤーを指す
+        self.c.current = len(self.c.layers) - 1
+        with self.assertRaises(self.g.ProDesignViolation):
+            with self.g.drawing(self.c):
+                p = QPainter(self.c.layers[-1].image)
+                p.fillRect(0, 0, 4, 4, QColor("red"))   # 今ある絵に描く
+                p.end()
+
+    def test_pro_entry_points_are_guarded(self):
+        """道具の順番待ち（用意と筆の進み）と、窓が工程の絵を受け取る口は、Pro が描いている間として見張る"""
+        from atelier.paint.tool_queue import ToolQueue
+        seen = []
+        queue = ToolQueue(self.c, threaded=False)
+        queue.add("ラフ画", lambda: seen.append(self.g.active(self.c)))
+        self.assertEqual(seen, [True])
+        self.assertFalse(self.g.active(self.c))
+        src = Path(__file__).resolve().parents[1] / "atelier" / "app" / "window" / "results_and_progress.py"
+        self.assertIn("pro_guard.drawing(self.canvas if self._pro_tool_way() else None)", src.read_text(encoding="utf-8"))
+
+
+class ProRunFollowsDesignTest(unittest.TestCase):
+    """偽の模型で Pro を 1 回（phases.draw から窓まで）流し、設計が全部守られているかを見る。違反は見張りの記録から読む。
+    見張りが例外にすることは ProGuardTest が見る。この 1 回は、直す人が違反を一度に全部見られるよう、記録だけにして最後まで流す"""
+    maxDiff = None   # 違反した関数の一覧を、落ちたときに全部出す
+
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtGui import QColor, QPainter
+        from atelier.ai import phases
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint import pro_guard
+        from tests.test_design_lock import _RecChecks, _RecPainter, PROMPT, SIZE
+        from tests.test_draw import FakePainter, FakeWords
+        from tests.test_editing import app
+
+        qapp = app()
+        tmp = TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        w = Window(Studio(FakeWords(), FakePainter(), d))
+        w.tour_first = lambda *a, **k: False
+        w.PRO_TOOL_THREADED = False
+        w.resize(1100, 760)
+        w.show()
+        qapp.processEvents()
+        c = w.canvas
+        c.new_canvas(*SIZE)
+        mine = c.layers[-1]
+        p = QPainter(mine.image)
+        p.fillRect(4, 4, 10, 10, QColor(200, 30, 30))   # 利用者の今ある絵
+        p.end()
+        c.current = len(c.layers) - 1
+        cls.user_layers = list(c.layers)
+        cls.user_pixels = [np.asarray(qimage_to_pil_rgba(x.image)).copy() for x in c.layers]
+        cls.selected = mine
+
+        class Job:
+            phased = True
+        w.mode.setCurrentIndex(0)
+        w._pro_reset()
+        w.job = w._worker = Job()
+        w.thread = object()
+        w.job_kind = "draw"
+        pro_guard.VIOLATIONS.clear()
+        record_only = mock.patch.object(pro_guard, "RAISE", False)
+        record_only.start()
+        cls.addClassCleanup(record_only.stop)
+        cls.sent = []
+
+        def on_preview(img):
+            tag = getattr(img, "info", {}).get(phases.PHASE_TAG)
+            if tag:
+                cls.sent.append(tag.get("phase"))
+            try:
+                w.show_preview(img)
+            except pro_guard.ProDesignViolation:
+                pass   # 見張りの記録に残る。残りの工程も流して、違反を全部集める
+            player = getattr(w, "_phase_player", None)
+            if player is not None and player.active():
+                player.finish()
+            queue = getattr(w, "_pro_tool_queue", None)
+            for _ in range(20000):
+                if queue is None or not queue.active():
+                    break
+                try:
+                    queue.step(0.5)
+                except pro_guard.ProDesignViolation:
+                    pass
+            qapp.processEvents()
+
+        try:
+            phases.draw(_RecPainter(), PROMPT, 5, SIZE, d / "keep", checks=_RecChecks, on_preview=on_preview, prefer_quality=True)
+        finally:
+            w.thread = None
+        cls.violations = list(pro_guard.VIOLATIONS)
+        cls.layers = [(x.name, round(x.opacity, 2), x.visible) for x in c.layers]
+        cls.final = list(c.layers)
+        cls.current = c.layers[c.current] if 0 <= c.current < len(c.layers) else None
+        cls.pixels_now = {id(x): np.asarray(qimage_to_pil_rgba(x.image)).copy() for x in c.layers}
+        queue = getattr(w, "_pro_tool_queue", None)
+        if queue is not None:
+            queue.finish()
+        w.dirty = False
+        w.close()
+
+    def _violations(self, *words):
+        return sorted({f"{v['where']}: {v['what']}" for v in self.violations if any(word in v["what"] for word in words)})
+
+    def test_phases_arrive_in_the_designed_order(self):
+        from atelier.ai import pro_design as d
+        self.assertTrue(self.sent)
+        self.assertEqual(d.order_problems(self.sent), [], self.sent)
+
+    def test_pixels_are_only_brushed(self):
+        """画素は筆で描いた分だけ（貼る・差し替える・出来た絵を写すことをしない）"""
+        self.assertEqual(self._violations("paint_into", "setImage", "貼り付け"), [])
+
+    def test_layers_are_not_hidden_or_shown(self):
+        """確かめる間も含めて、レイヤーを隠したり出したりしない"""
+        self.assertEqual(self._violations("表示"), [])
+
+    def test_user_selection_and_picture_stay(self):
+        """利用者の選んだレイヤーと並び、今ある絵を動かさない・白紙に戻さない"""
+        self.assertEqual(self._violations("選択", "並び", "画素を変えました"), [])
+        if any(x is self.selected for x in self.final):
+            self.assertIs(self.current, self.selected)
+        for layer, before in zip(self.user_layers, self.user_pixels):
+            if id(layer) in self.pixels_now:
+                self.assertTrue(np.array_equal(self.pixels_now[id(layer)], before), layer.name)
+
+    def test_each_drawn_phase_has_its_own_layer(self):
+        from atelier.ai import pro_design as d
+        names = [x[0] for x in self.layers]
+        drawn = {d.layer_of(p) for p in self.sent if d.phase(p) is not None}
+        if d.CLEAN in {d.phase(p).name for p in self.sent if d.phase(p) is not None}:
+            drawn -= set(d.SKETCHES)
+        for layer in sorted(drawn):
+            self.assertEqual(names.count(layer), 1, (layer, names))
+
+    def test_sketches_are_not_kept_after_the_clean_line(self):
+        """ラフ画とアタリは線画までの物で、清書から後は合成に入れない（隠す。消さないので、利用者はレイヤーの欄で出せる）"""
+        from atelier.ai import pro_design as d
+        if d.CLEAN not in {d.phase(p).name for p in self.sent if d.phase(p) is not None}:
+            self.skipTest("清書まで描かなかった")
+        shown = [name for name, _opacity, visible in self.layers if visible]
+        self.assertFalse(set(shown) & set(d.SKETCHES), self.layers)
+
+    def test_no_violation_at_all(self):
+        """見張りの記録が空（ほかの試験が見ない種類の違反も含めて）"""
+        self.assertEqual(self._violations(""), [])
 
 
 if __name__ == "__main__":

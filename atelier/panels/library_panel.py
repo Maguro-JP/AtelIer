@@ -7,23 +7,66 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QIcon, QPixmap
+from PySide6.QtCore import QEvent, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QListView,
-                               QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate,
+                               QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
 from atelier.files.library import BROKEN, DISLIKE, FLAGS, HATE, LIKE, NONE, UNPLEASANT, exists, format_check
 
-MARK = {LIKE: "♥ 好き", DISLIKE: "× いまいち", HATE: "✕ 嫌い", UNPLEASANT: "⛔ 不快", NONE: ""}
-FLAG_MARK = {BROKEN: "⚠ 壊れてる"}
+# 評価と印は、絵の隅に重ねる絵文字のスタンプ 1 つずつで見せる。文字で名前の横に並べると、段階を増やすたびに場所を取った
+STAMP = {LIKE: "❤️", DISLIKE: "😐", HATE: "👎", UNPLEASANT: "🤢"}
+RATING_WORD = {LIKE: "好き", DISLIKE: "いまいち", HATE: "嫌い", UNPLEASANT: "不快"}
+FLAG_STAMP = {BROKEN: "💥"}
+STAMPS_ROLE = Qt.UserRole + 2   # 一覧の項目に持たせる [(スタンプ, 意味), ...]
 
 
-def mark_text(it: dict) -> str:
-    """評価と印を 1 つの見出しにする（好きだけど壊れている絵は「♥ 好き ⚠ 壊れてる」）"""
-    parts = [MARK.get(it.get("rating"), "")]
-    parts += [FLAG_MARK.get(f, FLAGS.get(f, "")) for f in it.get("flags", [])]
-    return " ".join(p for p in parts if p)
+def stamps(it: dict) -> list[tuple[str, str]]:
+    """作品に付いた評価と印のスタンプと意味。好きだけど壊れている絵は [(❤️, 好き), (💥, 壊れてる)]"""
+    out = []
+    if it.get("rating") in STAMP:
+        out.append((STAMP[it["rating"]], RATING_WORD[it["rating"]]))
+    for f in it.get("flags", []):
+        if f in FLAGS:   # 知らない印（後の版の印）は索引に残すが、意味が分からないので出さない
+            out.append((FLAG_STAMP.get(f, "🏷️"), FLAGS[f]))
+    return out
+
+
+class StampDelegate(QStyledItemDelegate):
+    """絵の右上の隅に、小さなスタンプを重ねて描く。スタンプにカーソルを合わせると意味を出す"""
+    SIZE = 18
+
+    def _rects(self, option, n):
+        r = option.rect
+        s = self.SIZE
+        return [QRect(r.right() - 4 - s * (i + 1) - 2 * i, r.top() + 4, s, s) for i in range(n)]
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        marks = index.data(STAMPS_ROLE) or []
+        if not marks:
+            return
+        painter.save()
+        f = QFont(painter.font())
+        f.setPixelSize(self.SIZE - 5)
+        painter.setFont(f)
+        for rect, (stamp, _word) in zip(self._rects(option, len(marks)), marks):
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 220))   # 暗い絵の上でも見えるよう、白い丸を敷く
+            painter.drawEllipse(rect)
+            painter.setPen(QColor("#000000"))
+            painter.drawText(rect, Qt.AlignCenter, stamp)
+        painter.restore()
+
+    def helpEvent(self, event, view, option, index):
+        marks = index.data(STAMPS_ROLE) or []
+        if event.type() == QEvent.ToolTip:
+            for rect, (stamp, word) in zip(self._rects(option, len(marks)), marks):
+                if rect.contains(event.pos()):
+                    QToolTip.showText(event.globalPos(), f"{stamp} {word}", view)
+                    return True
+        return super().helpEvent(event, view, option, index)
 
 
 class LibraryCheckDialog(QDialog):
@@ -82,13 +125,16 @@ class LibraryPanel(QWidget):
         lay.setContentsMargins(6, 4, 6, 6)
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs)
+        lay.addWidget(self._make_stamp_bar())
         check = QPushButton("ライブラリーを確かめる")
         check.setToolTip("一覧の絵が本当にあるか、無い物の道がどこを指しているかを確かめます（絵は読みません）")
         check.clicked.connect(self.check_library)
         lay.addWidget(check)
 
         self.works = _grid()
-        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックで「好き」「いまいち」「嫌い」「不快」と「壊れてる」の印を付けると、好みを学びます")
+        self.works.setToolTip("保存先にある絵。未完成の絵も「未完成」の印を付けて並びます。右クリックか下のスタンプで評価（❤️😐👎🤢）と印（💥）を付けると、好みを学びます")
+        self.works.setItemDelegate(StampDelegate(self.works))
+        self.works.itemSelectionChanged.connect(self._sync_stamp_bar)
         self.works.customContextMenuRequested.connect(lambda pos: self._menu(self.works, pos))
         # ダブルクリックは開くだけ（レイヤーに足すと勝手に増えた）。重ねるのは右クリックの「今の絵に重ねる」
         self.works.itemDoubleClicked.connect(lambda it: self._need(it.data(Qt.UserRole), it.data(Qt.UserRole + 1),
@@ -135,7 +181,60 @@ class LibraryPanel(QWidget):
             view.addAction(act)
         self.refresh()
 
+    # ---- スタンプの帯 ----
+    def _make_stamp_bar(self) -> QWidget:
+        """作品を選んでいる時だけ出す、スタンプの小さな帯。押すと付き、もう一度押すと外れる（評価は 1 つだけ、印は評価と一緒に）"""
+        bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        self.stamp_buttons: dict = {}
+        keys = [("rating", v) for v in STAMP] + [("flag", f) for f in FLAGS]
+        for kind, key in keys:
+            b = QToolButton()
+            b.setAutoRaise(True)
+            b.setCheckable(True)
+            stamp = STAMP[key] if kind == "rating" else FLAG_STAMP.get(key, "🏷️")
+            word = RATING_WORD[key] if kind == "rating" else FLAGS[key]
+            b.setText(stamp)
+            b.setToolTip(f"{stamp} {word}" + ("（好みとは別の印。好みには数えません）" if kind == "flag" else ""))
+            b.clicked.connect(lambda on, k=kind, v=key: self._stamp_clicked(k, v, on))
+            row.addWidget(b)
+            self.stamp_buttons[(kind, key)] = b
+        row.addStretch(1)
+        bar.setVisible(False)
+        self.stamp_bar = bar
+        return bar
+
+    def _selected_works(self) -> list[dict]:
+        lib = self.w.library
+        rows = [lib.get(it.data(Qt.UserRole)) for it in self.works.selectedItems()]
+        return [r for r in rows if r and r.get("kind") == "work"]
+
+    def _sync_stamp_bar(self):
+        chosen = self._selected_works() if self.tabs.currentWidget() is self.works else []
+        self.stamp_bar.setVisible(bool(chosen))
+        for (kind, key), b in self.stamp_buttons.items():
+            on = bool(chosen) and all((r["rating"] == key) if kind == "rating" else (key in r.get("flags", []))
+                                      for r in chosen)
+            b.setChecked(on)
+
+    def _stamp_clicked(self, kind: str, key, on: bool):
+        """選んでいる作品すべてに、スタンプを付ける・外す"""
+        lib = self.w.library
+        chosen = self._selected_works()
+        for r in chosen:
+            if kind == "rating":
+                lib.rate(r["id"], key if on else NONE)
+            else:
+                lib.set_flag(r["id"], key, on)
+        if chosen and kind == "rating":
+            self.w.feature_tour("taste")
+        self.relabel([r["path"] for r in chosen])
+        self._sync_stamp_bar()
+
     def _tab_changed(self, _index):
+        self._sync_stamp_bar()
         if self.tabs.currentWidget() is self.folder_images:
             self.folder_images.activate()
 
@@ -186,8 +285,13 @@ class LibraryPanel(QWidget):
             return "ファイルが無い"
         star = "★" if it["kind"] == "work" and it["path"] in self._favs else ""
         if it["kind"] == "work" and it.get("unfinished"):
-            return "未完成" + (" " + mark_text(it) if mark_text(it) else "")
-        return star + mark_text(it) if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
+            return "未完成"
+        return star if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
+
+    @staticmethod
+    def _stamp_tip(it: dict) -> str:
+        marks = stamps(it) if it["kind"] == "work" else []
+        return "評価: " + "　".join(f"{s} {w}" for s, w in marks) if marks else ""
 
     def _item(self, it: dict) -> QListWidgetItem:
         item = QListWidgetItem(self._label(it))
@@ -197,13 +301,18 @@ class LibraryPanel(QWidget):
             item.setIcon(icon)
         item.setData(Qt.UserRole, it["id"])
         item.setData(Qt.UserRole + 1, it["path"])
+        item.setData(STAMPS_ROLE, stamps(it) if it["kind"] == "work" else [])
+        item.setToolTip(self._tip(it))
+        return item
+
+    def _tip(self, it: dict) -> str:
+        gone = not exists(it)
         tip = [f"ファイルが見つかりません（{it['path']}）" if gone else
                "未完成の絵（完成の絵と同じ保存先にあります。好みと学習には入りません）" if it.get("unfinished") else "",
-               it["added"], it.get("text") or it.get("note", "")]
+               self._stamp_tip(it), it["added"], it.get("text") or it.get("note", "")]
         if it.get("tags"):
             tip.append("言葉: " + ", ".join(it["tags"]))
-        item.setToolTip("\n".join(t for t in tip if t))
-        return item
+        return "\n".join(t for t in tip if t)
 
     def add(self, item: dict):
         """足した 1 枚だけを先頭に並べる（全部を読み直さない）。同じ絵が並んでいれば並べ直さない"""
@@ -254,7 +363,10 @@ class LibraryPanel(QWidget):
             entry = lib.get(item.data(Qt.UserRole))
             if entry:
                 item.setText(self._label(entry))
+                item.setData(STAMPS_ROLE, stamps(entry))
+                item.setToolTip(self._tip(entry))
         self.refresh_summary()
+        self._sync_stamp_bar()
 
     def drop(self, paths):
         """消した絵を一覧から外す（ほかの絵は作り直さない）"""
@@ -311,15 +423,15 @@ class LibraryPanel(QWidget):
             return None
         if entry["kind"] == "work":
             # 好みは 1 つだけ選べる。選んでいる物に印を付け、もう一度選ぶと外れる
-            for value in (LIKE, DISLIKE, HATE, UNPLEASANT):
-                act = m.addAction(MARK[value])
+            for value in STAMP:
+                act = m.addAction(f"{STAMP[value]} {RATING_WORD[value]}")
                 act.setCheckable(True)
                 act.setChecked(entry["rating"] == value)
                 act.triggered.connect(lambda on, v=value: self.rate(item_id, v if on else NONE))
             m.addAction("評価を外す", lambda: self.rate(item_id, NONE)).setEnabled(entry["rating"] != NONE)
             # 好みとは別の軸の印。好みと一緒に付けられる
             for flag in FLAGS:
-                act = m.addAction(FLAG_MARK.get(flag, FLAGS[flag]))
+                act = m.addAction(f"{FLAG_STAMP.get(flag, '🏷️')} {FLAGS[flag]}")
                 act.setCheckable(True)
                 act.setChecked(flag in entry.get("flags", []))
                 act.setToolTip("好みの評価とは別に付ける印です。壊れた絵は検品の崩れの手本として残し、好みには数えません")
