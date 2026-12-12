@@ -69,8 +69,9 @@ class PlusWindowTest(Flow):
         self.assertEqual(len(calls),1)
         self.assertEqual([p[0] for p in phases],["線画","清書","塗り"])
         self.assertTrue(all(p[1] for p in phases))
-        self.assertIn("下絵なぞり・線画", status)
-        self.assertIn("下絵なぞり・清書", status)
+        # 段の名前は、進み具合の欄の見出し「工程 i/N「名前」」で知らせる
+        self.assertTrue(any("「下絵なぞり・線画」" in msg for msg in status), status)
+        self.assertTrue(any("「下絵なぞり・清書」" in msg for msg in status), status)
         self.assertFalse(any("ラフ画" in msg or "アタリ" in msg for msg in status), status)
         self.assertEqual(self.w.settings.get("draw_way"),PLUS)
         self.assertTrue(self.w.batch)

@@ -1280,6 +1280,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             head = names[cur["phase"]] if cur else names[0]
         except Exception:   # noqa: BLE001  計画の前（描き始める前）は知らせない
             return
+        if not j:   # 今の工程が数から外れた（飛ばした）とき、「工程 0/N」を出さない。欄は前に知らせた番号のまま
+            return
         say(f"工程 {j}/{nn}「{head}／{what}」")
 
     def pencil_picture(strokes_, size):
@@ -5201,6 +5203,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                  "choices": choices, "retry_from": retry_name,
                  "terminal_review": True, "key": pause_key}
         plan.insert([step("ask", n - 1, "最終検品", terminal_review=asked)], at=plan.pos)
+        # 聞く工程も 1 つの工程として、入ったその時に見出しと数を知らせる。前は N だけを足し、欄は前の工程の番号と名前のままだった
+        j, nn = plan.number()
+        said_no[0] = j
+        say(f"工程 {j}/{nn}「{plan.label(plan.current())}」: {asked['why']}")
         tell_count()   # 聞く工程を足した分も N に入れる
         asked["step"] = plan.number()[0]
         entry_step = dict(st)

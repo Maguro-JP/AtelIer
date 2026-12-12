@@ -266,10 +266,22 @@ class ActivityPanel(QWidget):
             if c:
                 self.phase_total = int(c.group(3))
                 if self.phase:   # 直しで工程が足されたら N をすぐ増やす。飛ばされた工程で番号が N を超えたら i も直す
-                    self.phase = (int(c.group(1)), int(c.group(2)), self.phase[2])
+                    i, n = int(c.group(1)), int(c.group(2))
+                    self.phase = (i, n, self.phase[2])
                     self._phase_line()
+                    # 帯と外へ出す割合も今の i/N で出し直す。前は前の i/N の割合のままで、N が増えても帯が進んだ所に残った
                     seen = getattr(self, "phase_pct", None)
-                    self.changed.emit(f"{self.mode}: {self.state.text()}", min(seen[1], 99) if seen else -1)
+                    # 同じ工程の中なら、工程の中で進んだ分（描画の i/n）は保ったまま、新しい N で割り直す
+                    frac = 0.0
+                    if seen is not None and seen[0][0] == i:
+                        frac = min(max(seen[1] * seen[0][1] / 100 - (i - 1), 0.0), 1.0)
+                    pct = seen[1] if seen is not None and seen[0] == (i, n) else int(((i - 1) + frac) * 100 / max(n, 1))
+                    self.phase_pct = ((i, n), pct)
+                    self._busy(False)
+                    self.bar.setRange(0, 100)
+                    self.bar.setValue(min(pct, 99))
+                    self.phase_last = (i, n)
+                    self.changed.emit(f"{self.mode}: {self.state.text()}", min(pct, 99))
             return
         text = msg   # 詳細に出す文
         p = re.match(r"工程 (\d+)/(\d+)「([^」]+)」[:：]?\s*", msg)
