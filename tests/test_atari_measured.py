@@ -1,8 +1,8 @@
 """アタリは、ラフ画の上に、描き終わりの絵（土台）と体の点から測って計算した線だけを足す（利用者の指摘、2026-12-12）。
 
 確かめること:
-- 描く線は、頭の丸と十字・肩と腰の線・関節の印・測れたパースの線の 4 つの種類だけ（頭身の区切り・中心線・軸・手足の輪郭・
-  仮に置いた目の高さを描かない）
+- 描く線は、頭の丸と十字・体の中心線・肩と腰の線・関節の印と手足の棒・測れたパースの線の種類だけ（頭身の区切り・手足の輪郭・
+  仮に置いた目の高さを描かない。中心線と手足の棒は、測った関節と胴の真ん中を結ぶ物だけ。2026-12-12 の利用者の指示）
 - 頭の丸の中心と大きさが、描き終わりの絵の頭と一致する（体の点の目がずれていても、絵から測る）
 - 肩の線の傾きが、描き終わりの絵の肩の傾きと一致する（体の点の肩が水平でも、絵の肩が傾いていれば絵に合わせる）
 - 関節の印は体の点の上にある
@@ -24,11 +24,12 @@ from tests.test_rough_atari_strokes import BENT, HEAD, RAISED, SIDE, SIZE, STAND
 # 肩を傾けた人形（絵の肩の傾きは右肩から左肩への線の傾き）
 TILT_DOWN = {**STAND, "right_shoulder": (102, 90), "left_shoulder": (154, 102)}
 TILT_UP = {**STAND, "right_shoulder": (102, 100), "left_shoulder": (154, 92)}
-ALLOWED = {"頭の形", "十字・縦", "十字・横", "肩の線", "腰の線", "地面", "目の高さ", "消失点への線"}
+ALLOWED = {"頭の形", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線", "地面", "目の高さ", "消失点への線"}
+STICKS = {f"{s}{limb}の軸" for s in ("右", "左") for limb in ("腕", "脚")}
 
 
 def kinds_ok(what):
-    return what in ALLOWED or what.endswith("の印")
+    return what in ALLOWED or what in STICKS or what.endswith("の印")
 
 
 def polyline(st):
@@ -67,16 +68,26 @@ class OnlyMeasuredLinesTest(unittest.TestCase):
         self.assertEqual({s["what"] for s in strokes} - {"地面", "目の高さ", "消失点への線"}, set())
         self.assertNotIn("人物の骨組み", info["unread"])   # 絵に無い物は引かなかった線に数えない（2026-12-12）
 
-    def test_guessed_points_draw_only_the_head(self):
-        """体の点が見当（figure_guess）だけのときは、見当の位置に肩・腰・関節を描かない"""
+    def test_guessed_points_are_measured_again_on_the_figure(self):
+        """体の点が見当（figure_guess の比で置いた点）だけのときは、見当の位置ではなく、主役の形から測り直した肩・腰・膝・足首に引く。
+        人形の正しい体の点から、肩と足首は頭の高さの 0.3 倍、腰と膝は 0.5 倍の内に来る（腰は股が服に隠れると背の比で置く）"""
         base = doll(STAND)
         frame = body_frame.measure(base, points=STAND)
         frame["measured"] = {**frame["measured"], "points": "guess"}
         strokes, info = atari_strokes.strokes(base, frame)
         whats = {s["what"] for s in strokes}
-        self.assertIn("頭の形", whats)
-        self.assertFalse({w for w in whats if w.endswith("の印")} | (whats & {"肩の線", "腰の線"}), whats)
-        self.assertIn("肩と腰の線・関節の位置", info["unread"])
+        self.assertLessEqual({"頭の形", "中心線", "肩の線", "腰の線", "右脚の軸", "左脚の軸"}, whats)
+        self.assertEqual(info["skeleton"]["source"], "mask")
+        H = frame["head_h"]
+        for joint, key, near in (("肩", "shoulder", 0.3), ("腰", "hip", 0.5), ("膝", "knee", 0.5), ("足首", "ankle", 0.3)):
+            for s_, n in (("右", "right"), ("左", "left")):
+                mark = [s for s in strokes if s["what"] == f"{s_}{joint}の印"]
+                self.assertTrue(mark, f"{s_}{joint}")
+                xs = [p[0] for m in mark for p in m["points"]]
+                ys = [p[1] for m in mark for p in m["points"]]
+                c = ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+                t = STAND[f"{n}_{key}"]
+                self.assertLess(((c[0] - t[0]) ** 2 + (c[1] - t[1]) ** 2) ** 0.5, near * H, f"{s_}{joint} {c} {t}")
 
 
 class HeadMatchesThePictureTest(unittest.TestCase):

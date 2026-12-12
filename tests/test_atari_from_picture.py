@@ -102,6 +102,45 @@ class FromPictureTest(unittest.TestCase):
         self.assertLessEqual(need, whats, need - whats)
         self.assertEqual(info["unread"], {})
 
+    def test_full_figure_gets_center_line_and_limb_sticks(self):
+        """体の点の読めた全身の絵: 体の中心線と、肩→肘→手首・腰→膝→足首の棒を引く。棒は目安の線（線画の下敷きへ渡さない）"""
+        from atelier.ai import stroke_shapes
+        base = doll(STAND)
+        atari, _info = atari_strokes.strokes(base, body_frame.measure(base, points=STAND))
+        whats = {s["what"] for s in atari}
+        self.assertLessEqual({"中心線", "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸"}, whats)
+        self.assertTrue(all(stroke_shapes.is_guide(w) for w in whats - {"頭の形"}), whats)
+        stick = next(s for s in atari if s["what"] == "右脚の軸")
+        self.assertLess(abs(stick["points"][0][1] - STAND["right_hip"][1]), 3)
+        self.assertLess(abs(stick["points"][-1][1] - STAND["right_ankle"][1]), 3)
+
+    def test_person_without_points_is_measured_from_the_mask(self):
+        """姿勢の模型も部位分けも読めない人物の絵（偽の模型の回）: 主役の形から測った頭・中心線・肩と腰・脚を引く。
+        人物の頼みでなければ（person=False）、同じ塊の目印でも体の線を引かない（絵に無い物の線を引かない）"""
+        base = doll(STAND)
+        frame = body_frame.measure(base, points={})
+        self.assertEqual(frame["kind"], "mass")
+        atari, info = atari_strokes.strokes(base, frame, person=True)
+        whats = {s["what"] for s in atari}
+        self.assertLessEqual({"頭の形", "十字・縦", "十字・横", "中心線", "肩の線", "腰の線", "右脚の軸", "左脚の軸",
+                              "右膝の印", "左足首の印", "地面"}, whats)
+        self.assertEqual(info["skeleton"]["source"], "mask")
+        ring = next(s for s in atari if s["what"] == "頭の形")
+        ys = [p[1] for p in ring["points"]]
+        self.assertLess(abs(max(ys) - STAND["nose"][1]) , 40)   # 頭の丸の下（顎）は鼻の少し下（人形の顎）
+        plain, _ = atari_strokes.strokes(base, frame)
+        self.assertEqual(body_lines({s["what"] for s in plain}), set())
+
+    def test_mask_frame_ignores_a_sword_tip_and_a_floor_ring(self):
+        """足の裏は、主役の形の一番下（剣の先や床の細い輪）ではなく、厚みのある足の幅の塊で測る"""
+        im = doll(STAND)
+        d = ImageDraw.Draw(im)
+        d.ellipse((30, 330, 226, 380), outline=(90, 90, 90), width=3)   # 足元の細い輪
+        frame = body_frame.measure(im, points={})
+        mf = atari_strokes.mask_frame(im, frame)
+        self.assertIsNotNone(mf)
+        self.assertLess(abs(mf["ankles"]["右"][1] - STAND["right_ankle"][1]), 0.3 * mf["head_h"], mf["ankles"])
+
 
 class AtariStepTest(unittest.TestCase):
     """描く流れ（精度優先）のアタリの工程が 1 回で終わり、絵に無い物の線を引き直さない"""

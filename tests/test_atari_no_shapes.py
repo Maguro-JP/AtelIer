@@ -136,8 +136,9 @@ class NoShapeFittingTest(unittest.TestCase):
                     self.assertAlmostEqual((max(ys) + min(ys)) / 2, c[1], delta=1.0)
 
     def test_hands_feet_and_guesses_are_not_drawn(self):
-        """手・足の輪郭、頭身の区切り、中心線、腕と脚の軸は描かない（測った線だけを足す。2026-12-12）"""
-        for what in ("右手", "左手", "右足", "左足", "頭身の区切り", "中心線", "右腕の軸", "左腕の軸", "右脚の軸", "左脚の軸"):
+        """手・足の輪郭と頭身の区切りは描かない（測った線だけを足す。2026-12-12）。中心線と手足の棒は、測った関節と胴の真ん中を
+        結ぶ線として引く（同じ日の利用者の指示「頭の丸と十字、体の中心線、肩と腰の線、手足の関節と棒、地面」）"""
+        for what in ("右手", "左手", "右足", "左足", "頭身の区切り"):
             self.assertNotIn(what, self.by_what, what)
 
     def test_axis_lines_are_drawn(self):
