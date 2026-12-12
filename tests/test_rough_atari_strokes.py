@@ -393,8 +393,10 @@ class AtariStrokesTest(unittest.TestCase):
         for need in ("頭の形", "十字・縦", "十字・横", "肩の線", "腰の線",
                      "右肩の印", "左肘の印", "右膝の印", "左足首の印", "地面"):
             self.assertIn(need, whats, whats)
-        # 測って計算した線だけを足す（2026-12-12）。当て推量の目安や輪郭は描かない
-        for gone in ("頭身の区切り", "中心線", "右腕の軸", "左脚の軸", "右手", "左足", "目の高さ"):
+        # 測って計算した線だけを足す（2026-12-12）。当て推量の目安や輪郭は描かない。中心線と手足の棒は、測った関節を結ぶ物として引く
+        for need in ("中心線", "右腕の軸", "左脚の軸"):
+            self.assertIn(need, whats, whats)
+        for gone in ("頭身の区切り", "右手", "左足", "目の高さ"):
             self.assertNotIn(gone, whats)
 
     def test_one_color_pencil_and_connected_lines(self):
@@ -495,7 +497,7 @@ class NoPointsTest(unittest.TestCase):
         self.assertIn("中心の軸", rw)
         self.assertFalse(rw & {"頭", "胸", "骨盤", "動きの線"}, rw)
         # 体の点も部位分けも無いときは、人物の線（主役の輪郭・中心の印・仮に置いた目の高さも）を描かず、測れたパースの線だけ
-        self.assertLessEqual(aw, {"地面", "消失点への線"}, aw)
+        self.assertLessEqual(aw, {"地面", "消失点への線", "物の当たり", "物の向きの軸", "物の幅の軸"}, aw)   # 物ごとの当たりだけ
         self.assertEqual(info["assumed"], [])
         self.assertNotIn("人物の骨組み", info["unread"])   # 体の点が無い絵の人物の線は要らない物。絵に無い物は引かなかった線に数えない（2026-12-12）
         self.assertTrue(any("人物の骨組み" in u for u in frame["unread"]))
@@ -578,8 +580,12 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         strokes = tags[0].get("strokes")
         self.assertTrue(strokes, tags[0])
         self.assertEqual({s["tool"] for s in strokes}, {"pencil"})
-        # ラフ画は模型の絵の輪郭だけを、長い線から描く（動きの線・中心の線のような目安の線は描かない）
-        self.assertEqual({s["what"] for s in strokes}, {"輪郭"})
+        # ラフ画は鉛筆画（当たり・輪郭・細部・調子の斜線）。動きの線・中心の線のような目安の線は描かない
+        whats = {s["what"] for s in strokes}
+        self.assertIn("輪郭", whats)
+        self.assertLessEqual(whats, {"当たり", "輪郭", "細部", "調子"})
+        from atelier.ai import stroke_shapes as _sh
+        self.assertFalse([w for w in whats if _sh.is_guide(w)])
         from atelier.ai import stroke_shapes
         lengths = [stroke_shapes.length(s) for s in strokes]
         self.assertEqual(lengths[0], max(lengths))
@@ -1566,7 +1572,7 @@ class RoundFiveTest(unittest.TestCase):
         def run(strip):
             calls.clear()
             real = atari_strokes.strokes
-            cut = (lambda base, frame, persp=None, labels=None: real(base, frame, persp)) if strip else real
+            cut = (lambda base, frame, persp=None, labels=None, person=False: real(base, frame, persp)) if strip else real
             with TemporaryDirectory() as d, mock.patch.dict(facefeat._SEG, clear=True), \
                     mock.patch.object(facefeat, "ready", lambda: True), \
                     mock.patch.object(finishers, "_gen", lambda _name: Model), \
@@ -1579,7 +1585,7 @@ class RoundFiveTest(unittest.TestCase):
         self.assertIn("頭の形", atari["drawn"])
         self.assertIn("肩の線", atari["drawn"])
         self.assertNotIn("主役の形", atari["drawn"])
-        self.assertEqual(rough["source"], "outline")   # ラフ画は部位分けではなく模型の絵の輪郭から描く
+        self.assertEqual(rough["source"], "pencil")   # ラフ画は部位分けではなく模型の絵から鉛筆画で描く（輪郭は outline_plan）
         stripped, _rough, n0 = run(strip=True)
         self.assertNotIn("頭の形", stripped["drawn"])   # 部位分けを渡さないと人物の線が出ない（この試験が渡す道を見ている）
         self.assertEqual(n, n0)

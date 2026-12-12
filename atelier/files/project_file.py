@@ -105,9 +105,8 @@ def apply(canvas, got: tuple[dict, list]) -> dict:
     前の絵は赤ペンの印と窓の保存先ごと 1 手として積み、「元に戻す」で戻せる（画像を開く Canvas.show_image と同じ）。
     前は元に戻すの記録ごと消していたので、開くだけで保存していない絵が確かめも無く捨てられ、戻せなかった。
     保存先は窓が置き換える前に積む（呼び手は apply のあとで保存先を開いた作業ファイルにする）"""
-    from atelier.paint.canvas import Layer
-    manifest, parts = got
-    layers = [Layer(name, img, visible, opacity) for name, img, visible, opacity in parts]
+    manifest, _parts = got
+    layers = work_state(got)["layers"]   # ロックと赤ペンの直しの印も戻す（無い前の版の作業ファイルは外したまま）
     keep = bool(canvas.layers)
     if keep:
         canvas.snapshot_all(whole=True)
@@ -129,6 +128,70 @@ def apply(canvas, got: tuple[dict, list]) -> dict:
 def load(canvas, path: str | Path) -> dict:
     """path の作業ファイルを canvas に開く。返すのは manifest（作業ファイルに残した設定）"""
     return apply(canvas, read(path))
+
+
+# ---- ライブラリーの作品のレイヤー ----
+# ライブラリーの一覧と縮小の絵は合成した PNG のまま使い、レイヤーは同じ名前の作業ファイル（a.png なら a.atelier）に残す。
+# 名前を「絵の名前.」で始めるので、ごみ箱へ移すときも付属のファイルとして絵と一緒に動く（atelier/files/trash.py の companions）。
+# 前は絵ごとの作業（work_keep）を絵を替えたときにしか書かず、ライブラリーから開くと合成の PNG だけが出て、
+# 描いたレイヤーに戻れなかった
+def beside(image: str | Path) -> Path:
+    """絵の隣に置く、その絵のレイヤーの作業ファイル"""
+    p = Path(image)
+    return p if p.suffix.lower() == SUFFIX else p.with_suffix(SUFFIX)
+
+
+def snapshot_of(state: dict) -> dict:
+    """絵ごとの作業（work_keep.capture か work_keep.read の中身）を、作業ファイルに書く形にする。画素は写さずに共有する"""
+    info = state["info"]
+    manifest = {"version": VERSION, "app": APP, "size": list(info.get("size") or [0, 0]),
+                "current": int(info.get("current", 0)), "layers": [],
+                "marks": list(info.get("marks") or []), "notes": list(info.get("notes") or []),
+                "hidden": list(info.get("hidden") or []), "shapes": list(info.get("shapes") or [])}
+    images = []
+    for i, layer in enumerate(state["layers"]):
+        name = f"layers/{i:03d}.png"
+        images.append((name, layer.image))
+        manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
+                                   "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False))})
+    return {"manifest": manifest, "images": images}
+
+
+def work_state(got: tuple[dict, list]) -> dict:
+    """read の結果を、絵ごとの作業（work_keep.apply に渡せる形）にする。ロックと赤ペンの直しの印も戻す"""
+    from atelier.paint.canvas import Layer
+    manifest, parts = got
+    rows = manifest.get("layers") or []
+    layers = []
+    for i, (name, img, visible, opacity) in enumerate(parts):
+        row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
+        layers.append(Layer(name, img, visible, opacity, bool(row.get("locked", False)), bool(row.get("redpen", False))))
+    info = {k: manifest.get(k) for k in ("size", "current", "marks", "notes", "hidden", "shapes")}
+    info["current"] = int(info.get("current") or 0)
+    for k in ("marks", "notes", "hidden", "shapes"):
+        info[k] = list(info.get(k) or [])
+    return {"layers": layers, "info": info}
+
+
+def preview(path: str | Path) -> QImage:
+    """作業ファイルの見えているレイヤーを重ねた絵（絵の PNG が無い作業ファイルの縮小の絵に使う）。読めなければ null の絵"""
+    from PySide6.QtGui import QPainter
+    try:
+        manifest, parts = read(path)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return QImage()
+    w, h = (manifest.get("size") or [0, 0])[:2]
+    if not parts or w <= 0 or h <= 0:
+        return QImage()
+    out = QImage(int(w), int(h), QImage.Format_ARGB32_Premultiplied)
+    out.fill(0)
+    qp = QPainter(out)
+    for _name, img, visible, opacity in parts:
+        if visible:
+            qp.setOpacity(opacity)
+            qp.drawImage(0, 0, img)
+    qp.end()
+    return out
 
 
 # ---- PSD ----

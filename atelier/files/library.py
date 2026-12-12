@@ -271,9 +271,24 @@ class Library:
             if storage._key(row["path"]) not in known and Path(row["path"]).is_file():
                 known.add(storage._key(row["path"]))
                 new.append(row)
-        for f in storage.walk(root):
+        from atelier.files.project_file import SUFFIX
+        for f in storage.walk(root, storage.IMAGES + (SUFFIX,)):
             k = storage._key(f)
             if k in known:
+                continue
+            if f.suffix.lower() == SUFFIX:
+                # 絵と組の作業ファイル（a.png と a.atelier）は、絵の行 1 つにまとめる（レイヤーは開くときに読む）。
+                # 絵が無い作業ファイルだけを 1 つの作品として並べる
+                if any(f.with_suffix(x).is_file() for x in storage.IMAGES):
+                    continue
+                known.add(k)
+                try:
+                    added = time.strftime("%Y-%m-%d %H:%M", time.localtime(f.stat().st_mtime))
+                except OSError:
+                    continue
+                new.append({"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(f), "added": added, "text": "",
+                            "prompt": "", "style": "", "model": "", "seed": None, "rating": NONE, "flags": [], "tags": [],
+                            "note": "", "seen": True, "unfinished": False})
                 continue
             known.add(k)
             meta = embedded(f) if f.suffix.lower() == ".png" else {}
@@ -339,6 +354,11 @@ class Library:
         self.items.insert(0, item)
         self.save()
         return item
+
+    def has_work(self, path) -> bool:
+        """path の絵がライブラリーの作品か"""
+        from atelier.files import storage
+        return any(i["kind"] == "work" and storage.same(i["path"], path) for i in self.items)
 
     def get(self, item_id: str) -> dict | None:
         return next((i for i in self.items if i["id"] == item_id), None)

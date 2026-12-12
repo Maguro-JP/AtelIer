@@ -190,7 +190,15 @@ class ProToolDrawMixin:
             return index, ToolJob(sample, "line", tool, color=color, existing=existing)
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーを除いて重ねて計算する
         below = qimage_to_pil(canvas.flatten(without=layer))
-        return index, ToolJob(sample, "fill", tool, below=below, existing=existing)
+        # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
+        # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく道具の裏のスレッドで行う（ToolJob の aim）
+        src = getattr(self, "_pro_src", None) or {}
+        fill = pro.fit(src["塗り"], canvas.size_px()) if src.get("塗り") is not None else None
+        from PIL import Image
+
+        def aim(raw, under, kind=kind, fill=fill):
+            return np.asarray(pro.layer_target(kind, Image.fromarray(raw), Image.fromarray(under), fill).convert("RGB"))
+        return index, ToolJob(sample, "fill", tool, below=below, existing=existing, aim=aim)
 
     def _tool_replace(self):
         """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。

@@ -85,6 +85,7 @@ CAREFUL = 0.5   # 線画・清書の筆の 1 コマの道のりを、ほかの�
                 # 適当に速く描いているように見えた（2026-12-12。1 コマ 16 ミリ秒で長い辺の約 0.3%。私の推測）
 CAREFUL_LIFT = (6, 12)   # 線画・清書で、1 本引いてから次の線に移るまでの間（コマ。約 0.1〜0.2 秒。線ごとに少し違う間にする。私の推測）
 QUICK = 4.0   # ラフ画の筆の 1 コマの道のりを、ほかの線の工程の何倍にするか（1 コマ 16 ミリ秒で長い辺の約 2% 進む。私の推測）
+QUICK_FRAMES = 600   # ラフ画を窓で描き終えるコマの数の目安（1 コマ 16 ミリ秒で 10 秒前後。私の推測）
 STAGES_MOST = 6   # 窓で見せる区切りの数の上限（1 区切りごとに筆の移りが 1 つ。移りの長さには下限があるので、増やすと見せる時間が延びる。私の推測）
 
 
@@ -267,6 +268,19 @@ class Replay:
             # 1 コマに進む道のりを QUICK 倍にし、筆を離す間を 1 コマにする
             self.stride *= QUICK
             self.lift_frames = 1
+            # 鉛筆画のラフ画（斜線の調子まで描き込む）は線の長さが輪郭だけの版の 5〜20 倍あり、同じ速さでは窓で描き終えるのに
+            # 数分かかった。中身は削らず、1 コマに進む道のりを延ばして QUICK_FRAMES コマ前後で描き終える。本数が多いときは
+            # 筆を離す間のコマも入れない（1 本ごとに 1 コマ足すと、本数だけでコマの数が決まった）
+            from math import hypot
+            span = sum(hypot(b[0] - a[0], b[1] - a[1]) for line in strokes
+                       for a, b in zip(line["points"], line["points"][1:]))
+            self.stride = max(self.stride, span / QUICK_FRAMES)
+            if len(strokes) > QUICK_FRAMES // 4:
+                self.lift_frames = 0
+        # 1 コマで進める刻みの数の上限。刻みは点の間（線の太さ前後）ごとなので、32 のままでは道のりを延ばしても 1 コマに
+        # 太さの 32 倍しか進まず、鉛筆画のラフ画が 1,800〜3,400 コマかかった
+        thin = min((float(line["width"]) for line in strokes if line.get("points")), default=1.0)
+        self.steps_most = max(32, math.ceil(2 * self.stride / max(0.5, thin)) + 8) if quick else 32
         self.lifts = None
         if careful and not quick:
             # 線画・清書は 1 本ずつ時間をかけて引き、引き終えたら少し間を置いて次の線へ移る（間は線の番号で決め、毎回同じ再生にする）
@@ -305,6 +319,8 @@ class Replay:
             if drawn:
                 for _ in range(self.lifts[k] if self.lifts else self.lift_frames):  # 筆を離す間を見せる
                     yield None, 0.0
+        if not self.lift_frames:   # 最後の線の終わりまでを 1 コマに見せてから終える
+            yield None, 0.0
 
     def frame(self):
         from PySide6.QtGui import QPainter
@@ -330,7 +346,7 @@ class Replay:
                     break
         else:
             distance = 0.0
-            for _ in range(32):
+            for _ in range(self.steps_most):
                 tip, length = next(self.steps)
                 distance += length
                 if tip is None or distance >= self.stride:

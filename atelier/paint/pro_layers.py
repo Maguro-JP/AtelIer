@@ -8,6 +8,9 @@
 - 色を捨てるのはラフ画（鉛筆）だけ。アタリは色鉛筆の線なので色を残す
 - 工程ごとの画材（鉛筆・色鉛筆・細いペン・G ペン・筆）は、描く側が印の tool に入れて渡す。tool の無い前の版の印は種類から決める
 - 「塗り」は、下のレイヤーの見え方と違う所だけを持つ（同じ所は透明）。見えている絵は工程の絵と同じになる
+- 「塗り」に置くのは、工程の絵そのものでなく、物ごとの固有色だけの絵（layer_target。light_steps.base_colors）。
+  影・明暗・ハイライトを外しても塗りとして完成しているように、手本の陰影とハイライトの色を塗りに入れない。
+  手本の陰影は、上の影・明暗・ハイライトのレイヤーが、重ねた見え方を手本に合わせる形で受け持つ
 - 影・明暗・ハイライトは、塗りの上にそれぞれ別のレイヤーとして置き、その工程で変わった所だけを持つ。
   塗りや仕上げに混ぜると、利用者が影だけを薄くする・消すことができない。描き終わりの絵との違い（仕上げ）は、
   影の工程があれば一番上の「仕上げ」に置き、塗りへ戻さない（塗りへ戻すと、上の影のレイヤーの分まで塗りに入った）
@@ -235,6 +238,33 @@ def paint_layer(picture: Image.Image, below: Image.Image, *, exact: bool = False
     out[differ, :3] = p[differ, :3]
     out[differ, 3] = 255
     return Image.fromarray(out, "RGBA")
+
+
+def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None) -> Image.Image:
+    """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
+    fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
+    - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
+    - 影: 工程の絵のうち、下の見え方より暗い画素だけ（明るい画素は下の見え方のまま。影のレイヤーに光を描かない）
+    - 明暗: 工程の絵のうち、塗りの工程の絵でハイライトだった画素（固有色より SPLIT_SHADE より明るい画素）を除いた所。
+      除いた所はハイライトのレイヤーが描く
+    - ハイライト・仕上げ・ほか: 工程の絵そのもの（上に重ねて、見え方を工程の絵に合わせる）"""
+    from atelier.ai import light_steps
+    if kind == "塗り":
+        return light_steps.base_split(picture)["flat"].copy()
+    if kind not in ("影", "明暗"):
+        return picture
+    p = np.asarray(picture.convert("RGB"))
+    b = np.asarray(below.convert("RGB").resize(picture.size))
+    if kind == "影":
+        w8 = np.array([0.299, 0.587, 0.114], np.float32)
+        darker = p.astype(np.float32) @ w8 < b.astype(np.float32) @ w8
+        return Image.fromarray(np.where(darker[..., None], p, b).astype(np.uint8))
+    if fill_picture is None:
+        return picture
+    high = light_steps.base_split(fill_picture.convert("RGB").resize(picture.size))["high"]
+    out = p.copy()
+    out[high] = b[high]
+    return Image.fromarray(out)
 
 
 def fit(img: Image.Image, size: tuple[int, int]) -> Image.Image:

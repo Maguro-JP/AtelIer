@@ -875,7 +875,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             layer.visible = False   # 下の見え方（紙と線画）と違う所だけを置く
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
-            content = pro.paint_layer(fitted, below, exact=exact_color)
+            fill = pro.fit(src["塗り"], size) if src.get("塗り") is not None else None
+            content = pro.paint_layer(pro.layer_target(kind, fitted, below, fill), below, exact=exact_color)
         self._set_layer_image(layer, content)
         active = next((i for i, x in enumerate(canvas.layers) if x is selection), None)
         canvas.current = active if active is not None else next(i for i, x in enumerate(canvas.layers) if x is layer)

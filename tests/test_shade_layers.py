@@ -5,6 +5,8 @@
 - 描き終わると、窓に「影」「明暗」「ハイライト」の 3 枚が別々にあり、どれも中身がある（Pro は本物の窓、Plus は工程の絵）
 - 塗りのレイヤーには影・明暗・ハイライトを混ぜない（3 枚を隠すと、塗りの工程の絵の見え方に戻る）
 - 影は影のレイヤーにだけ描く。線画と清書のレイヤーには、影の斜線を 1 本も描かない（Pro と Plus）
+- 塗りは塗りだけで完成している。影・明暗・ハイライト・仕上げを隠すと、肌は 1 色の肌の色で、ハイライトの所に跡が無く、
+  人物の中に紙の見える穴が無い（Pro は本物の窓で道具が描いたレイヤー、Plus は塗りの段の絵）
 """
 import os
 import sys
@@ -195,6 +197,91 @@ class ProShadeLayersTest(unittest.TestCase):
             to_paint = float(np.abs(hidden - np.asarray(paint_seen.convert("RGB"), np.float32)[at]).mean())
             to_shadow = float(np.abs(hidden - np.asarray(shadow_seen.convert("RGB"), np.float32)[at]).mean())
             self.assertLess(to_paint, to_shadow, (to_paint, to_shadow))
+        finally:
+            pl = getattr(w, "_phase_player", None)
+            if pl is not None:
+                pl.finish()
+            w.thread = None
+            w.dirty = False
+            w.close()
+
+
+def fill_alone_numbers(view, paint=None) -> dict:
+    """影・明暗・ハイライトを隠した見え方（塗りだけ）の数。手本（shaded）の肌の面で測る。
+    - trace: ハイライトの点の所の平均の色と、点のまわり（光の側の肌）の平均の色の差（各色の差の最大）
+    - spread: 肌の影の側と光の側の平均の色の差（各色の差の最大。肌が 1 色なら小さい）
+    - holes: 人物の中（塗りの工程の絵 paint で紙でない所を、中の白い点ごと埋めて、外の線の縁の 3 画素を除いた所。paint が無ければ手本）で、
+      紙の白が見えている画素の数。外の線の外側のぼけ（灰色の縁）は紙の側なので数えない"""
+    from scipy import ndimage
+    v = np.asarray(view.convert("RGB"), np.int16)
+    yy, xx = np.mgrid[:H, :W]
+    skin = ((xx - 80) / 36.0) ** 2 + ((yy - 60) / 36.0) ** 2 <= 1.0           # 肌の楕円の内側（線から 4 画素離す）
+    spot = ((xx - 100) / 4.0) ** 2 + ((yy - 45) / 4.0) ** 2 <= 1.0
+    ring = ndimage.binary_dilation(spot, iterations=5) & ~ndimage.binary_dilation(spot, iterations=2) & skin & (xx > 84)
+    lit, dark = skin & (xx > 84) & ~ndimage.binary_dilation(spot, iterations=2), skin & (xx < 76)
+    mean = lambda m: v[m].mean(axis=0)   # noqa: E731
+    figure = np.asarray((paint or shaded()).convert("RGB").resize((W, H))).min(axis=2) < 250
+    figure = ndimage.binary_erosion(ndimage.binary_fill_holes(figure), iterations=3)
+    return {"trace": float(np.abs(mean(spot) - mean(ring)).max()), "spread": float(np.abs(mean(lit) - mean(dark)).max()),
+            "holes": int((figure & (v.min(axis=2) >= 250)).sum())}
+
+
+FILL_TOL = 8   # 塗りだけの見え方で、同じ肌の面の中の色の差の上限（refine_ops.FINISH_TOL と同じ、目で見分けにくい差）
+
+
+class FillAloneTest(unittest.TestCase):
+    """塗りは塗りで完成させる。影・明暗・ハイライトを外すと、肌にハイライトの跡や影の色が残り、穴が開くことが無い"""
+
+    def test_plus_paint_step_is_one_skin_color_without_holes(self):
+        """Plus の塗りの段（light_steps.split の 塗り）。前は周りの明るさにそろえただけで、ハイライトの点が紙の色のまま残った"""
+        got = fill_alone_numbers(light_steps.split(shaded())["塗り"])
+        self.assertLessEqual(got["trace"], FILL_TOL, got)
+        self.assertLessEqual(got["spread"], FILL_TOL, got)
+        self.assertEqual(0, got["holes"], got)
+
+    def test_pro_window_paint_layer_alone_is_one_skin_color_without_holes(self):
+        """Pro の本物の窓で、道具が描き終えたレイヤーのうち、影・明暗・ハイライト・仕上げを隠した見え方。
+        前は塗りのレイヤーに塗りの工程の絵（陰影の入った絵）をそのまま描いていた。全部を重ねた見え方は、最後の工程の絵と
+        画素ごとに FINISH_TOL の内に収まったまま（重ねた見え方は悪くしない）"""
+        from atelier.ai.engine import Studio
+        from atelier.app.main_window import Window
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint.refine_ops import FINISH_TOL
+        from tests.test_draw import FakePainter, FakeWords
+        from tests.test_editing import app
+        from tests.test_pro_draw_with_tools import drain
+
+        _got, shown, _said = pro_run()
+        qapp = app()
+        d = Path(self.enterContext(TemporaryDirectory()))
+        w = Window(Studio(FakeWords(), FakePainter(), d))
+        w.tour_first = lambda *a, **k: False
+        w.resize(1100, 760)
+        w.show()
+        qapp.processEvents()
+        w.PRO_TOOL_THREADED = False
+        w.canvas.new_canvas(W, H)
+        w.thread = object()
+        try:
+            for im in shown:
+                w.show_preview(im)
+                qapp.processEvents()
+            w.thread = None
+            drain(w)
+            qapp.processEvents()
+            whole = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
+            last = np.asarray(shown[-1].convert("RGB"), np.int16)
+            self.assertEqual(0, int((np.abs(whole - last).max(axis=2) > FINISH_TOL).sum()))
+            layers = {l.name: l for l in w.canvas.layers}
+            for name in SHADES + ("仕上げ",):
+                if name in layers:
+                    layers[name].visible = False
+            paint = next(im for im in reversed(shown) if im.info[phases.PHASE_TAG]["layer"] == "塗り")
+            view = qimage_to_pil(w.canvas.flatten())
+            got = fill_alone_numbers(view, paint)
+            self.assertLessEqual(got["trace"], FILL_TOL, got)
+            self.assertLessEqual(got["spread"], FILL_TOL, got)
+            self.assertEqual(0, got["holes"], got)
         finally:
             pl = getattr(w, "_phase_player", None)
             if pl is not None:

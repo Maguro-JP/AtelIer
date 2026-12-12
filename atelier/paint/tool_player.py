@@ -44,7 +44,7 @@ class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
     sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None):
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
         # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
         # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
@@ -61,6 +61,9 @@ class ToolJob:
         # 描き始める前からレイヤーにあった画素（前の工程・前の回が描いた物）。消しゴムはここに掛けない（refine_ops._own）
         self.protect = None if self.existing is None else np.asarray(self.existing)[..., 3] > 0
         self.gmap = None   # 塗りの画素ごとの色の順（fill_ops.shape_ops）。色ごとの描き足し（refine_group）に使う
+        # 塗りの工程で、工程の絵からこのレイヤーの手本を作る関数（(手本の RGB, 下の見え方の RGB) → RGB）。重いので _prepare で呼ぶ。
+        # 塗りのレイヤーは固有色だけ、影は暗い所だけを持たせる（atelier/paint/pro_layers.py の layer_target）
+        self.aim = aim
 
     def _prepare(self):
         """塗りの手本を、筆で出せない 1〜2 画素のざらつきをならした物にし（fill_ops.smooth_colors）、塗る所を決める。近さもこの手本で測る
@@ -68,6 +71,8 @@ class ToolJob:
         if self._prepared:
             return
         from atelier.paint.fill_ops import smooth_colors
+        if self.aim is not None:
+            self.raw = rgb_on_white(np.asarray(self.aim(self.raw, self.below)))
         self.sample = smooth_colors(self.raw)
         self.region = region_of(self.sample, self.below)
         self._prepared = True

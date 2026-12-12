@@ -20,12 +20,10 @@ TONE_STEP = 0.07      # 明暗: 主役の光の側の端で明るくし、影の
 LINE_DARK = 70        # これより暗い画素は線とみて、明暗とハイライトで変えない
 HIGH_SHARE = 0.10     # ハイライト: 光の側の面のうち、明るい方からこの割合を光らせる
 HIGH_MIX = 0.4        # ハイライト: 白へ寄せる割合
-SPLIT_SHADE = 12      # split: 周りの明るさよりこれだけ暗い所を影、明るい所をハイライトとみる（0〜255）
-SPLIT_TONE = 3        # split: 周りの明るさとの差がこれを超える残りを明暗とみる
+SPLIT_SHADE = 12      # split: 固有色の塗りよりこれだけ暗い所を影、明るい所をハイライトとみる（0〜255）
 PAPER_NEAR = 24       # split: 紙の色との差がこれ以下の所は紙（どの工程でも変えない）
-BAND_REACH = 3        # split: 境目の画素の色を探す近さ（画素。境目のぼけの幅より少し広く。私の推測）
-CHROMA_STEP = 0.06    # split: 隣の画素と色味（r, g, b の割合）がこれより違えば色の境目（私の推測）
-BAND_WIDTH = 2        # split: 紙と線の芯の際から、境目のぼけとみる幅（画素。私の推測）
+BAND_REACH = 3        # base_colors: 境目の画素の色を探す近さ（画素。境目のぼけの幅より少し広く。私の推測）
+BAND_WIDTH = 2        # base_colors: 紙と線の芯の際から、境目のぼけとみる幅（画素。私の推測）
 
 
 def light_or_assumed(lit: dict | None) -> dict:
@@ -112,15 +110,84 @@ def highlight(image, lit: dict, subject=None, keep=None):
 
 def split(picture) -> dict:
     """色の絵を、塗り・影・明暗・ハイライトの積み重ねの 4 枚に分ける。返すのは {名前: 絵}。
-    「塗り」は、影・明暗・ハイライトの画素を周りの明るさにそろえた固有色の絵。「影」は塗りに暗い所を戻した絵、
-    「明暗」はさらに中くらいの明るさの流れを戻した絵、「ハイライト」は元の絵そのもの（重ねた見え方は元の絵と同じ）。
-    紙と線（暗い画素）は「塗り」のまま変えない。
+    「塗り」は物ごとの固有色だけの絵（base_colors）。影・明暗・ハイライトを全部外しても、塗りとして完成している
+    （前は周りの明るさにそろえただけで、ゆるい明暗とハイライトの跡が塗りに残った）。
+    「影」は塗りに、塗りより SPLIT_SHADE より暗い画素を戻した絵、「明暗」はさらに、塗りより明るい画素のうちハイライトでない
+    （SPLIT_SHADE の内の）画素と、ほかの差の残りを戻した絵、「ハイライト」は元の絵そのもの（重ねた見え方は元の絵と同じ）。
+    紙と線の芯は「塗り」のまま変えない"""
+    img = picture.convert("RGB")
+    orig = np.asarray(img)
+    flat = np.asarray(base_split(img)["flat"])
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    d = orig.astype(np.float32) @ w8 - flat.astype(np.float32) @ w8
+    differ = np.abs(orig.astype(np.int16) - flat.astype(np.int16)).max(axis=2) > 0
+    shade = differ & (d < -SPLIT_SHADE)
+    high = differ & (d > SPLIT_SHADE)
+    shaded = flat.copy()
+    shaded[shade] = orig[shade]
+    toned = orig.copy()
+    toned[high] = flat[high]
+    return {"塗り": Image.fromarray(flat.copy()), "影": Image.fromarray(shaded), "明暗": Image.fromarray(toned),
+            "ハイライト": img.copy()}
 
-    周りの明るさは、色の境目（色味の段差と、紙・線の際）で区切った面ごとに測る。前は境目をまたいで絵全体をぼかして
-    測ったので、隣り合う色（髪と肌、服と服）の明るさが混ざり、境目に沿って明るい帯・暗い帯が残った（塗りの段で
-    塗り残しや線のように見え、ハイライトの段まで消えなかった）。境目の画素（色の段差の中間の画素）は、線の芯を越えない
-    近くの面か紙の色のうち元の色に近い色で塗り、線の際と隣の色の際まで塗りを届かせる（人が塗りを線の下まで少し重ねるのと同じ）。境目の画素の
-    元の色は、暗ければ影、そうでなければハイライトの段で戻す"""
+
+_BASE_CACHE: list = []   # base_split の覚え（絵の中身の指紋, 結果）。同じ工程の絵を塗り・明暗・窓の置き直しで何度も分けない
+
+
+def base_split(picture) -> dict:
+    """固有色の塗り（base_colors）と、元の絵が塗りよりハイライトとみるほど明るい画素（high）。
+    返すのは {"flat": 絵, "high": bool の配列}。832×1216 で 1 秒ほどかかるので、同じ絵は覚えた結果を返す"""
+    import hashlib
+    img = picture.convert("RGB")
+    key = (img.size, hashlib.blake2b(img.tobytes(), digest_size=16).digest())
+    for k, got in _BASE_CACHE:
+        if k == key:
+            return got
+    flat = base_colors(img)
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    d = np.asarray(img, np.float32) @ w8 - np.asarray(flat, np.float32) @ w8
+    got = {"flat": flat, "high": d > SPLIT_SHADE}
+    _BASE_CACHE.append((key, got))
+    del _BASE_CACHE[:-2]
+    return got
+
+
+BASE_MID = (0.5, 0.8)     # base_colors: 面の代表の色に使う画素の明るさの順位の幅。中ほどより少し明るい側（光の当たる面の色。下の影の面と、上の 1 割ほどのハイライトを入れない。私の推測）
+BASE_SMALL = 0.002        # base_colors: 塗る所の画素のこの割合より小さい面は、接する所の一番多い隣の面にまとめる（ハイライトの点、影の欠片。私の推測）
+BASE_HUE = 0.035          # base_colors: 隣り合う面の色味（r, g, b の割合の平均）の差がこれ以下なら、同じ物の明るさ違いとみてまとめる（私の推測）
+BASE_BIN = 0.03           # base_colors: 初めの面を分ける色味の刻み（r と g の割合）
+BASE_ANGLE = 8.0          # base_colors: 色の濃い面どうしは、色相（Lab の色相の角度）の差がこれ以下で、色の濃さの比が BASE_CHROMA_RATIO の内なら、
+                          # 同じ物の明るさ違いとみる（アニメの影は色味を少し濃く寄せる。私の推測）
+BASE_CHROMA_RATIO = 1.4   # base_colors: 色相で比べる 2 つの面の色の濃さ（Lab の彩度）の比の上限（1.6 では赤茶の髪と肌が 1 つになり、1.3 では
+                          # 青い服とその影（彩度の比 1.32）が別の物になった）
+BASE_AB = 12.0            # base_colors: 色味の差でまとめる 2 つの面の、Lab の a, b の差の上限（淡い肌と白い服は r, g, b の割合が近いが、
+                          # 肌は赤と黄に寄り、白い服の影は青に寄る。私の推測）
+BASE_DARK_L = 25.0        # base_colors: Lab の L がこれより暗い面どうしは、色味によらず同じ暗い物とみる（私の推測）
+BASE_LOOSE = 2.0          # base_colors: 小さな面を隣にまとめるときに、しきい値を緩める倍率
+BASE_TINY = 24            # base_colors: これより小さい面（画素）は、明るさ（Lab の L）の差が BASE_TINY_L より小さければ、色味によらず
+                          # 接する所の一番多い隣にまとめる（ぼけの粒）。明るさの離れた粒（瞳の欠片）はまとめない（目が肌の色に消えた）
+BASE_TINY_L = 20.0
+HIGH_PALE = 0.6           # base_colors: 隣より明るく、色の濃さが隣のこの割合より淡い、塗る所の HIGH_AREA より小さい面はハイライトとみて隣にまとめる
+HIGH_AREA = 0.01          # base_colors: ハイライトとみる面の大きさの上限（塗る所の画素の割合。顔の肌の面より小さく。私の推測）
+HIGH_LIFT = 8.0           # base_colors: ハイライトとみる面の、隣より明るい差（Lab の L）の下限
+BASE_CHROMA = 15.0        # base_colors: 色相で比べる面の色の濃さ（Lab の彩度）の下限。これより淡い色（白・灰・肌の明るい所）の色相は揺れるので比べない
+THICK_DARK = 3            # base_colors: 暗い画素のうち、この半径の円が収まる太さの所は線でなく暗い色の面（黒い服など）とみる
+
+
+def base_colors(picture, *, with_parts: bool = False):
+    """色の絵から、物ごとの固有色だけの「塗り」の絵を作る（影・明暗・ハイライトを抜いた色）。
+    塗りのレイヤーは、影・明暗・ハイライトを外しても塗りとして完成しているべきで、手本の陰影の色をそのまま塗りに置くと、
+    ハイライトを外した肌に肌でない色が残った。
+
+    - 初めの面は、色味（明るさを除いた r, g の割合）を BASE_BIN で刻んだ同じ升の、上下左右につながった画素。
+      影は明るさを変えても色味をあまり変えないので、同じ物の影の面と光の面は近い升になる
+    - 隣り合う面（線の芯を挟まない）を、色味の差の小さい組から順にまとめる。まとめるかは、まとめた面どうしの色味の平均で決める
+      （1 画素ずつの近さでつなぐと、髪から肌、肌から白い服へと、なだらかな移り目を伝って全部が 1 つになった）
+    - 小さな面（ハイライトの点、影の欠片、線の縁のぼけ）は、接する所の一番多い隣の面にまとめる
+    - まとめた面ごとに、明るさの中ほどの画素（BASE_MID の順位）の平均の色を固有色にし、面の画素を全部その 1 色で塗る
+    - 線の芯（細い暗い画素）は線のまま。太い暗い所（黒い服）は面として塗る。紙（PAPER_NEAR の内）は変えない
+    返すのは絵。with_parts なら (絵, 画素ごとの面の番号（0 は面でない所）)"""
+    from scipy import ndimage
     img = picture.convert("RGB")
     a = np.asarray(img, np.float32)
     h, w = a.shape[:2]
@@ -129,35 +196,163 @@ def split(picture) -> dict:
     corners = np.concatenate([a[:k, :k].reshape(-1, 3), a[:k, -k:].reshape(-1, 3),
                               a[-k:, :k].reshape(-1, 3), a[-k:, -k:].reshape(-1, 3)])
     paper = np.median(corners, axis=0)
-    paint = (np.abs(a - paper).max(axis=2) > PAPER_NEAR) & (lum >= LINE_DARK)
-    edge = _color_edges(a, paint)
-    face = paint & ~edge
-    sigma = max(2.0, min(w, h) / 24.0)
-    around = _around_by_face(lum, face, sigma)
-    d = lum - around
-    shade = face & (d < -SPLIT_SHADE)
-    high = face & (d > SPLIT_SHADE)
-    mid = face & ~shade & ~high & (np.abs(d) > SPLIT_TONE)
-    lit = shade | high | mid
-    flat = a.copy()
-    ratio = around / np.maximum(lum, 1.0)
-    flat[lit] = np.clip(a[lit] * ratio[lit][:, None], 0, 255)
-    flat = np.round(flat).astype(np.uint8)
-    orig = np.asarray(img)
-    # 境目の画素は、近く（BAND_REACH 画素の内）の面か紙のうち、元の色に一番近い塗りの色にする。一番近い画素の色に
-    # するだけでは、色の段差の中間の画素が反対側の面や紙の色になり、境目に細い塗り残しの線が出た。
-    # 線の芯（暗い画素）は線のまま
-    band = edge & paint
-    if band.any() and face.any():
-        flat[band] = _band_colors(a, flat, band, face | (~paint & (lum >= LINE_DARK) & ~edge), face,
-                                  lum < LINE_DARK)
-    dark = band & (lum < flat.astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32))
-    shaded = flat.copy()
-    shaded[shade | dark] = orig[shade | dark]
-    toned = shaded.copy()
-    toned[mid] = orig[mid]
-    return {"塗り": Image.fromarray(flat), "影": Image.fromarray(shaded), "明暗": Image.fromarray(toned),
-            "ハイライト": img.copy()}
+    dark = lum < LINE_DARK
+    disk = np.hypot(*np.mgrid[-THICK_DARK:THICK_DARK + 1, -THICK_DARK:THICK_DARK + 1]) <= THICK_DARK
+    core = dark & ~ndimage.binary_opening(dark, structure=disk)
+    near = (np.abs(a - paper).max(axis=2) <= PAPER_NEAR) & ~dark
+    # 紙の色に近くても、絵の縁につながらない小さな所（HIGH_AREA より小さい）は紙でなく、面の中の白に近いハイライト。
+    # 紙とみると、塗りのハイライトの所が抜けて紙のまま残った
+    nl, nn = ndimage.label(near)
+    if nn:
+        edge_ids = np.unique(np.r_[nl[0], nl[-1], nl[:, 0], nl[:, -1]])
+        size = np.bincount(nl.ravel(), minlength=nn + 1)
+        enclosed = (size < HIGH_AREA * h * w)
+        enclosed[edge_ids] = False
+        enclosed[0] = False
+        near &= ~enclosed[nl]
+    paint = ~near & ~core
+    # 紙と線の芯の際のぼけ（BAND_WIDTH の幅）は面に入れず、あとで近くの面か紙の色にする（_band_colors）。面に入れると、
+    # 線の縁のぼけが線に沿って長くつながった暗い面になり、塗りに線の影のような帯が残った
+    band = paint & ndimage.binary_dilation(~paint, iterations=BAND_WIDTH)
+    face = paint & ~band
+    flat = np.asarray(img).copy()
+    chroma = a / np.maximum(a.sum(axis=2, keepdims=True), 1.0)
+    q = np.floor(chroma[..., :2] / BASE_BIN).astype(np.int32)
+    code = q[..., 0] * 64 + q[..., 1] + 1
+    code[~face] = 0
+    # 同じ升の上下左右のつながり（升ごとに数え、番号を重ならないように足す）
+    lab = np.zeros((h, w), np.int64)
+    n = 0
+    for c in np.unique(code[code > 0]):
+        sub, m = ndimage.label(code == c)
+        lab[sub > 0] = sub[sub > 0] + n
+        n += m
+    if not n:
+        return (Image.fromarray(flat), lab) if with_parts else Image.fromarray(flat)
+    li = lab.ravel()
+    area = np.bincount(li, minlength=n + 1).astype(np.float64)
+    hsum = np.stack([np.bincount(li, chroma[..., c].ravel(), n + 1) for c in range(3)], 1)
+    hsum[0] = 0
+    from skimage.color import rgb2lab
+    lab3 = rgb2lab(a / 255.0)
+    absum = np.stack([np.bincount(li, lab3[..., c].ravel(), n + 1) for c in range(3)], 1)   # L, a, b の和
+    absum[0] = 0
+    lp = []
+    for p, q2 in ((lab[:, :-1], lab[:, 1:]), (lab[:-1], lab[1:])):
+        ok = (p > 0) & (q2 > 0) & (p != q2)
+        lp.append(np.stack([p[ok], q2[ok]], 1))
+    pr = np.sort(np.concatenate(lp), axis=1).reshape(-1, 2)
+    pr, touch = np.unique(pr, axis=0, return_counts=True)
+    pf = pr   # 線と紙の際は面に入れていないので、隣り合う面は線を挟まない
+    root = np.arange(n + 1)
+
+    def find(i):
+        while root[i] != i:
+            root[i] = root[root[i]]
+            i = root[i]
+        return i
+
+    def resolve(ids):
+        """find を配列のまま（1 つずつ呼ぶと、面の組の数だけ回って 832×1216 で数秒かかった）"""
+        r = root[ids]
+        while True:
+            up = root[r]
+            if (up == r).all():
+                return r
+            r = up
+
+    def join(i, j):
+        ri, rj = find(i), find(j)
+        if ri == rj:
+            return False
+        area[rj] += area[ri]
+        hsum[rj] += hsum[ri]
+        absum[rj] += absum[ri]
+        root[ri] = rj
+        return True
+
+    paint_n = max(1.0, float(paint.sum()))
+
+    def apart(gi, gj, loose=1.0):
+        """まとめた面どうしの違い（0 以下なら同じ物）。色味の差から BASE_HUE を引いた値（Lab の a, b の差が BASE_AB を超える組は
+        除く）と、色の濃い面どうしの色相の差から BASE_ANGLE を引いた値（の BASE_HUE 倍の目盛り）と、ハイライトの組の小さい方。
+        loose は小さな面を隣にまとめるときの緩め（しきい値に掛ける倍率）"""
+        gi, gj = np.atleast_1d(gi), np.atleast_1d(gj)
+        ai, aj = absum[gi] / area[gi, None], absum[gj] / area[gj, None]
+        d = np.abs(hsum[gi] / area[gi, None] - hsum[gj] / area[gj, None]).max(axis=1) - BASE_HUE * loose
+        d = np.where(np.hypot(ai[:, 1] - aj[:, 1], ai[:, 2] - aj[:, 2]) <= BASE_AB * loose, d, np.inf)
+        ci, cj = np.hypot(ai[:, 1], ai[:, 2]), np.hypot(aj[:, 1], aj[:, 2])
+        ang = np.degrees(np.abs(np.angle(np.exp(1j * (np.arctan2(ai[:, 2], ai[:, 1]) - np.arctan2(aj[:, 2], aj[:, 1]))))))
+        ratio = np.maximum(ci, cj) / np.maximum(np.minimum(ci, cj), 1e-3)
+        by_hue = np.where((ci >= BASE_CHROMA) & (cj >= BASE_CHROMA) & (ratio <= BASE_CHROMA_RATIO * loose),
+                          (ang - BASE_ANGLE * loose) / BASE_ANGLE * BASE_HUE, np.inf)
+        # ハイライト: 小さく、隣より明るく、隣より淡い面（白へ寄せた光）
+        hi_i = (area[gi] < HIGH_AREA * paint_n) & (ai[:, 0] > aj[:, 0] + HIGH_LIFT) & (ci < HIGH_PALE * cj)
+        hi_j = (area[gj] < HIGH_AREA * paint_n) & (aj[:, 0] > ai[:, 0] + HIGH_LIFT) & (cj < HIGH_PALE * ci)
+        by_high = np.where(hi_i | hi_j, -1e-6, np.inf)
+        # 暗い面どうし（黒い髪・瞳・黒い服）は、暗い画素の色味の揺れが大きいので、色味によらず同じ暗い物とみる
+        # （色味の升で細かく割れた瞳の欠片が、ごく小さな粒として隣の肌にまとめられ、目が消えた）
+        by_dark = np.where((ai[:, 0] < BASE_DARK_L * loose) & (aj[:, 0] < BASE_DARK_L * loose), -1e-6, np.inf)
+        return np.minimum(np.minimum(np.minimum(d, by_hue), by_high), by_dark)
+
+    changed = True
+    while changed and len(pf):   # まとめた面の平均が動くので、まとめるものが無くなるまで見直す
+        changed = False
+        gi, gj = resolve(pf[:, 0]), resolve(pf[:, 1])
+        live = gi != gj
+        if not live.any():
+            break
+        d = np.where(live, apart(gi, gj), np.inf)
+        for t in np.argsort(d):
+            if d[t] > 0:
+                break
+            ri, rj = find(gi[t]), find(gj[t])
+            if ri != rj and apart(ri, rj)[0] <= 0:
+                changed |= join(ri, rj)
+    small_at = BASE_SMALL * max(1.0, float(paint.sum()))
+    changed = True
+    while changed:   # 小さな面を、接する所の一番多い隣へ（小さい順に）
+        changed = False
+        gi, gj = resolve(pr[:, 0]), resolve(pr[:, 1])
+        live = gi != gj
+        best: dict = {}
+        for s, o, t in zip(np.r_[gi[live], gj[live]], np.r_[gj[live], gi[live]], np.r_[touch[live], touch[live]]):
+            if area[s] < small_at:
+                best[s] = best.get(s, {})
+                best[s][o] = best[s].get(o, 0) + t
+        for s in sorted(best, key=lambda x: area[x]):
+            rs = find(s)
+            if rs != s or area[rs] >= small_at:
+                continue
+            # 色の離れた小さな面（目、口、ボタン）は物そのものなので、その面の色のまま残す。まとめるのは、ごく小さな粒と、
+            # 緩めた物差しで同じ物の明るさ違いかハイライトとみる隣だけ
+            ok = [o for o in best[s] if apart(rs, find(o), BASE_LOOSE)[0] <= 0 or (
+                area[rs] < BASE_TINY and abs(absum[rs, 0] / area[rs] - absum[find(o), 0] / area[find(o)]) < BASE_TINY_L)]
+            if ok:
+                changed |= join(rs, find(max(ok, key=best[s].get)))
+    group = resolve(np.arange(n + 1))
+    glab = group[lab]
+    glab[lab == 0] = 0
+    gi = glab.ravel()
+    idx = np.nonzero(gi > 0)[0]
+    order = idx[np.lexsort((lum.ravel()[idx], gi[idx]))]
+    gs = gi[order]
+    starts = np.r_[0, np.nonzero(gs[1:] != gs[:-1])[0] + 1]
+    ends = np.r_[starts[1:], len(gs)]
+    rgb = a.reshape(-1, 3)
+    colors = np.zeros((n + 1, 3), np.uint8)
+    for s, e in zip(starts, ends):
+        c = e - s
+        lo = s + int(c * BASE_MID[0])
+        hi = max(lo + 1, s + int(np.ceil(c * BASE_MID[1])))
+        colors[gs[s]] = np.clip(np.round(rgb[order[lo:hi]].mean(axis=0)), 0, 255).astype(np.uint8)
+    flat[face] = colors[glab[face]]
+    if band.any():
+        settled = face | (~paint & ~core & ~ndimage.binary_dilation(paint, iterations=1))
+        flat[band] = _band_colors(a, flat, band, settled, face, core)
+    if with_parts:
+        return Image.fromarray(flat), glab
+    return Image.fromarray(flat)
 
 
 def _band_colors(a: np.ndarray, flat: np.ndarray, band: np.ndarray, settled: np.ndarray,
@@ -194,44 +389,3 @@ def _band_colors(a: np.ndarray, flat: np.ndarray, band: np.ndarray, settled: np.
         _, (iy, ix) = ndimage.distance_transform_edt(~face, return_indices=True)
         got[left] = flat[iy[ys[left], xs[left]], ix[ys[left], xs[left]]]
     return got
-
-
-def _color_edges(a: np.ndarray, paint: np.ndarray) -> np.ndarray:
-    """色の境目の画素。上下左右の隣と色味（明るさを除いた色の割合）が CHROMA_STEP より違う画素と、紙・線の芯に接する
-    画素の、BAND_WIDTH 画素の周り（境目のぼけの幅）。明るさだけが変わる所（同じ色の影の段差、なだらかな明暗）は
-    境目にしない（境目にすると、影が面として固有色に残り、影の段に分けられなかった）"""
-    from scipy import ndimage
-    chroma = a / np.maximum(a.sum(axis=2, keepdims=True), 1.0)
-    step = np.zeros(a.shape[:2], bool)
-    dx = np.abs(chroma[:, 1:] - chroma[:, :-1]).max(axis=2) > CHROMA_STEP
-    dy = np.abs(chroma[1:] - chroma[:-1]).max(axis=2) > CHROMA_STEP
-    step[:, 1:] |= dx
-    step[:, :-1] |= dx
-    step[1:] |= dy
-    step[:-1] |= dy
-    step = ndimage.binary_dilation(step, iterations=1) | ndimage.binary_dilation(~paint, iterations=BAND_WIDTH)
-    return step & paint
-
-
-def _around_by_face(lum: np.ndarray, face: np.ndarray, sigma: float) -> np.ndarray:
-    """面（境目で区切ったつながり）ごとに、その面の中だけで測った周りの明るさ。面の外の画素は混ぜない"""
-    from scipy import ndimage
-    around = lum.copy()
-    lab, n = ndimage.label(face)
-    if not n:
-        return around
-    reach = int(np.ceil(4 * sigma))
-    for k, box in enumerate(ndimage.find_objects(lab), 1):
-        if box is None:
-            continue
-        ys, xs = box
-        y0, y1 = max(0, ys.start - reach), min(lum.shape[0], ys.stop + reach)
-        x0, x1 = max(0, xs.start - reach), min(lum.shape[1], xs.stop + reach)
-        m = lab[y0:y1, x0:x1] == k
-        if m.sum() < 30:
-            around[y0:y1, x0:x1][m] = float(lum[y0:y1, x0:x1][m].mean())
-            continue
-        wsum = ndimage.gaussian_filter(m.astype(np.float32), sigma)
-        got = ndimage.gaussian_filter(lum[y0:y1, x0:x1] * m, sigma) / np.maximum(wsum, 1e-3)
-        around[y0:y1, x0:x1][m] = got[m]
-    return around
