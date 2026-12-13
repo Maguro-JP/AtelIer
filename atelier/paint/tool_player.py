@@ -182,7 +182,12 @@ class ToolPlayer:
     # 線画（細いペン）と清書（G ペン）は 1 本ずつ丁寧に引く工程。ラフ画・アタリと同じ 20 秒に収めると、実寸の線画（約 14,000 画素の線）を
     # 人の手の 4 倍ほどの速さで引き、適当に速く描いて見えた（2026-12-12）。目安を長くし、線と線の間に少し間を置く（どちらも私の推測）
     CAREFUL_TOOLS = ("pen", "gpen")
-    CAREFUL_SECONDS = 75.0   # 線画・清書の道具の時間の目安（実の秒）
+    CAREFUL_SECONDS = 75.0   # 線画・清書の道具の時間の目安（実の秒）。下の TOOL_SECONDS が工程ごとに配り直す
+    # 工程ごとの配り直し（2026-12-13、利用者の指摘「線画はペンだけだから細部まで確り描く必要は無い。時間を取られるよりは、清書以降に
+    # 時間をあげてほしい」）。線画（細いペン）の目安を 30 秒縮め、その分を清書（G ペン）に 20 秒、塗りから仕上げまでの 5 工程に 2 秒ずつ回す。
+    # 合計は変えない。どれも目安で、超えそうなら速めるだけ（止めない・捨てない）。秒の配り方は私の推測
+    TOOL_SECONDS = {"pen": CAREFUL_SECONDS - 30.0, "gpen": CAREFUL_SECONDS + 20.0}
+    COLOR_SECONDS = PHASE_SECONDS + 2.0   # 塗りから仕上げまで（筆で面を塗る工程）の目安
     CAREFUL_REST = (0.08, 0.2)   # 線画・清書で、1 本引き終えてから次の線を引き始めるまでに置く間（実の秒。線ごとに少し違う間）
 
     def __init__(self, canvas, threaded: bool = True):
@@ -405,7 +410,9 @@ class ToolPlayer:
 
     def phase_seconds(self) -> float:
         """今の工程の道具の時間の目安（実の秒）"""
-        return self.CAREFUL_SECONDS if self.careful() else self.PHASE_SECONDS
+        if self.careful():
+            return self.TOOL_SECONDS.get(self.job.tool, self.CAREFUL_SECONDS)
+        return self.COLOR_SECONDS if self.job is not None and self.job.kind == "fill" else self.PHASE_SECONDS
 
     def _rest(self, n: int) -> float:
         """n 本目の線の前に置く間（実の秒）。丁寧に引く工程だけ。毎回同じ再生になるよう、線の番号で決める"""

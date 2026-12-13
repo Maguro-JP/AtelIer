@@ -174,6 +174,7 @@ FOUNDATION_STEPS = 20   # 表に出さない構図の基準に使うステップ
 EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
 LINE_STEPS = 0.8      # 線画の描く速さ。清書以降（下塗り・光源・影・ディテール・仕上げ）は割合 1.0 で時間をかける
 LINE_STRENGTH = 0.6   # 下描き: アタリの線に沿う強さ（T2I-Adapter の効き。0.8 では霞みと枠が出た）
+HAIR_STRAND = 0.06    # 線画で引かない髪の 1 本 1 本: 髪の上の補足の線で、長さがこの割合（短い辺）より短い物。長い髪の流れは引く（私の推測）
 LINE_INK_KEEP = 0.6   # 線画: ペンなぞりのあと、濃い線の割合が土台のこの割合を切ったら線の暗さを戻す（私の推測）
 REFINE = 0.45         # 下描き: アタリの絵に描き重ねる強さ（色と明るさを残す）
 REPAINT = 0.35        # 服・髪・持ち物: 描かれていない物を足すときの描き直しの強さ（形は残す）
@@ -2028,6 +2029,49 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             (major if float(numpy.median(gray[ys, xs])) <= MAJOR_INK else minor).append(path)
         return major + minor, len(major)
 
+    def shape_lines(paths, major, hair=None):
+        """線画で引く道: 細部の描き込みのうち、髪の 1 本 1 本（髪の上の短い補足の線）だけを除いた物。線画はペンだけの下描きで、
+        髪の毛の 1 本ずつまで描き込むと時間を取り、清書から後の工程に時間を回せなかった。顔の目鼻口・髪の大きな流れ・服の形と
+        しわ・手と指・持ち物は、何の絵か分かるよう線画でも引く（線を減らしすぎると、何の絵か分からなかった）。
+        除いた線は清書が G ペンで引く（道は figure_ink_layout に全部を残す）。髪の形が読めない絵は何も除かない"""
+        if hair is None or len(paths) <= major:
+            return paths, major
+        import math
+        from atelier.ai import hair_strokes
+        is_hair = hair_strokes.hair_paths(paths, hair)
+        u = min(hair.shape)
+        keep = [path for i, path in enumerate(paths)
+                if i < major or not is_hair[i] or sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:])) >= HAIR_STRAND * u]
+        return keep, major
+
+    def missed_lines(reference, paths, size):
+        """清書で足す線: 元絵の人の線のうち、paths（size の大きさの道）から離れた所（trace_lines.missed）を size の大きさにした物。
+        清書は線画の道をなぞるだけで終わらず、線画の道が落とした短い線（兜の格子、鍔、輪郭の切れ目）も引く"""
+        from atelier.ai import trace_lines
+        sx, sy = reference.width / size[0], reference.height / size[1]
+        found = trace_lines.missed(reference, [[(p[0] * sx, p[1] * sy) for p in path] for path in paths])
+        return [[(p[0] / sx, p[1] / sy) for p in path] for path in found]
+
+    def with_details(paths, major, planned, planned_major, size, planned_size, hair=None):
+        """線画のインクから測り直した清書の道に、線画で引かなかった細部の線（計画の道のうち shape_lines が選ばなかった物）を足す。
+        測り直すのは線画の形の線だけなので、足さないと細部の線がどの工程にも描かれずに消える"""
+        drawn = {tuple(tuple(q[:2]) for q in path) for path in shape_lines(planned, planned_major, hair)[0]}
+        details = [path for path in planned if tuple(tuple(q[:2]) for q in path) not in drawn]
+        if tuple(size) != tuple(planned_size):
+            sx, sy = size[0] / planned_size[0], size[1] / planned_size[1]
+            details = [[(p[0] * sx, p[1] * sy) for p in path] for path in details]
+        return list(paths) + details, major
+
+    def reference_lines_at(reference, size):
+        """元絵の線（ink_source.reference_lines）を size の大きさにそろえた物"""
+        import numpy
+        from PIL import Image as _Image
+        from atelier.ai import ink_source
+        truth = ink_source.reference_lines(reference)
+        if truth.shape != (size[1], size[0]):
+            truth = numpy.asarray(_Image.fromarray(truth).resize(tuple(size), _Image.Resampling.NEAREST))
+        return truth
+
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
@@ -2058,6 +2102,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if retrace_ink(cleanup, ink_retry, traced=cleanup and accepted is not None):
             paths, major = keep_weights(figure_ink.paths(canvas, canvas, ink_only=True, trim_short=True)[0], canvas)
         grid = bool(prefer_quality and st.get("ink_first") and cleanup and accepted is not None and not ink_retry)
+        if cleanup:
+            paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
         image = pencil_picture(strokes, canvas.size)
@@ -2065,7 +2111,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             raise RuntimeError("構図からペンで描ける線がありません")
         # 描いた線も見る（なぞる元を選び直しても、別の道から目安の線が入り込んだら止める）
         if cleanup:
-            ink_guard(image, "清書の線", allowed=line_layer_lines(canvas))
+            # 清書は線画の道が落とした元絵の線も引くので、元絵の線と色の塊の境目も元の線に数える
+            ink_guard(image, "清書の線", allowed=line_layer_lines(canvas) | scene_lines(ink_reference(), paths, canvas.size))
         else:
             # 場面の線画の道は元絵の色の塊の境目（scene_strokes.composition / still_forms）から作るので、元の線には
             # trace_lines の線に加えてその境目も入れる。trace_lines だけを元の線にすると、同じ元絵から作った場面のラフ画と
@@ -2114,11 +2161,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=same_ink):
             paths, major = keep_weights(figure_ink.paths(draft, draft, ink_only=True, trim_short=True)[0], draft)
-        grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
         from atelier.ai import hair_strokes
         hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw))
+        if retrace_ink(cleanup, ink_retry, traced=same_ink) and ink_layout is not None:
+            paths, major = with_details(paths, major, ink_layout[0], ink_layout[1], draft.size, ink_layout[2].size, hair)
+        grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
+        layout = (paths, major)
+        if not cleanup and not direct:
+            paths, major = shape_lines(paths, major, hair)   # 髪の 1 本 1 本は清書が引く
+        if cleanup and prefer_quality:
+            paths = list(paths) + missed_lines(raw, paths, draft.size)   # 線画の道が落とした短い線も清書で引く
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
@@ -2130,12 +2184,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             raise RuntimeError("人物の構図からペンで描ける線がありません")
         # 描いた線も見る（なぞる元を選び直しても、別の道から目安の線が入り込んだら止める）
         if cleanup:
-            ink_guard(image, "清書の線", allowed=line_layer_lines(draft))
+            # 清書は線画の線に加えて、線画で引かなかった髪の 1 本 1 本と線画の道が落とした元絵の線を引く。元絵の線も元の線に数える
+            ink_guard(image, "清書の線", allowed=line_layer_lines(draft) | reference_lines_at(raw, draft.size))
         else:
             ink_guard(image, "線画の線", reference=raw)
         # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の工程が、影のレイヤーにだけ描く
         if not cleanup:
-            st["figure_ink_layout"] = (paths, major, image)
+            st["figure_ink_layout"] = (*layout, image)   # 清書がなぞる道は、線画で引かなかった髪の 1 本 1 本も含めた全部
             st.pop("figure_ink_shadow", None)   # 前の版で止めた回の控えに残る、線画の影の線を使わない
         numbers = {"brush": tool, "strokes": len(strokes)}
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}

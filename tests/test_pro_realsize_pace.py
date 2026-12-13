@@ -89,8 +89,8 @@ class RealSizeProRunTest(NB.Base):
             self.assertIsNone(e["error"], e)
             self.assertGreater(e["strokes"], 0, e)
             self.assertEqual(e["ops"], e["strokes"], f"受け取った操作を描いていない: {e}")
-            # 目安は工程ごと（線画・清書は丁寧に引く CAREFUL_SECONDS、ほかは PHASE_SECONDS）
-            self.assertIn(e["target"], (ToolPlayer.PHASE_SECONDS, ToolPlayer.CAREFUL_SECONDS), e)
+            # 目安は工程ごと（線画・清書は丁寧に引く TOOL_SECONDS、塗りから仕上げは COLOR_SECONDS、ほかは PHASE_SECONDS）
+            self.assertIn(e["target"], (ToolPlayer.PHASE_SECONDS, ToolPlayer.COLOR_SECONDS, *ToolPlayer.TOOL_SECONDS.values()), e)
             self.assertLessEqual(len(set(e["paces"])), 1, f"工程の途中で速さが変わった: {e}")
         self.assertTrue(any(max(e["paces"] or [1.0]) > 1.0 for e in log), "実寸でも速めた工程が無い（大きさが効いていない）")
         # 最後の工程の手本（模型の描いた仕上げの絵）と、見えている絵を画素ごとに比べる。仕上げの画素合わせ
