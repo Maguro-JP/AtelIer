@@ -6,9 +6,11 @@
 | 題 | 段 | 技術の場所 | 日付 |
 |---|---|---|---|
 | [清書の G ペンの線を、太らせるだけでなく入り抜きと強弱のある線にする](2026-12-12-gpen-line.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-12 |
-| [人の絵師のようにストロークで描く: 髪の線を根元から毛先へ払い、毛束の先を尖らせる](2026-12-12-human-like-drawing.md) | 実装 | `atelier/ai/hair_strokes.py`、`atelier/ai/eye_strokes.py` | 2026-12-12 |
+| [人の絵師のようにストロークで描く: 髪の線を根元から毛先へ払い、毛束の先を尖らせる](2026-12-12-human-like-drawing.md) | 実装 | `atelier/ai/hair_strokes.py` | 2026-12-12 |
 | [Pro モードの工程を、アプリの道具で 1 本ずつ描く](2026-12-06-drawing-tools.md) | 実装 | `atelier/paint/canvas.py` | 2026-12-06 |
+| [ブラシごとに実在の画材の性質を持たせ、役目と描き味を分ける](brush-media.md) | 実装 | `atelier/paint/brush.py` |  |
 | [Pro モードの描き終わるまでの時間を、描き直しと直しの回し方で延ばさない](pro-time-restore.md) | 実装 | `atelier/ai/phases.py` |  |
 | [固有名詞を名前のまま絵の模型へ渡し、描く前に調べる](proper-names.md) | 実装 | `atelier/words/proper_names.py` | 2026-12-13 |
 | [ラフ画とアタリを、鉛筆と色鉛筆のストロークの並びとして描く](rough-and-atari.md) | 実装 | `atelier/ai/body_frame.py` |  |
 | [ラフ画を、描き終わりの絵の輪郭から少し荒い鉛筆の線で描く](rough-outline.md) | 実装 | `atelier/ai/rough_strokes.py` |  |
+| [ラフ画を、鉛筆だけで描き上げる鉛筆画にする](rough-pencil.md) | 実装 |  |  |

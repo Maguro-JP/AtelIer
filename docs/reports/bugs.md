@@ -1336,3 +1336,14 @@
 - 直した日:
 - 担当: 上書きで入れる道の担当（2026-12-13）
 - 止める試験: tests/test_workflows.py（apk の段が鍵を置いて Gradle に渡し、前の Release と証明書を比べる）、tests/test_keepsettings.py（Setup.exe の登録の名前と入れる場所が版で変わらず、動いているアプリを閉じてから置く）。鍵の secrets（APK_KEYSTORE_BASE64、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS、APK_KEY_PASSWORD）は利用者が入れる
+## B-181 ペンキ・スプレー・ドライブラシが、アプリでは穂先の画像を使わず丸い点で描く
+- 重さ: 軽い
+- 状態: 修正済み
+- 見つけた日: 2026-12-13
+- 知った所: ブラシの画材の性質を作る作業で、キャンバスのブラシを読んで見つけた
+- 症状: キャンバスはブラシを Brush(**b.to_dict()) で写していて、to_dict が穂先の画像（tip）を落とすため、平筆・点の散布・毛の筋の穂先が使われず、3 本とも丸い点の線になっていた
+- 再現の手順: Canvas() を作り、canvas.brushes["ペンキ"].tip を見る（None だった）
+- 直したコミット:
+- 修正版:
+- 直した日: 2026-12-13
+- 止める試験: tests/test_brush_media.py の test_canvas_brushes_keep_their_tip_images
