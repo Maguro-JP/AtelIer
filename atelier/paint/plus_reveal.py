@@ -298,6 +298,9 @@ class ColorReplay:
     rim_reach = 1.5
     sweep_left = True
     box_margin = 3
+    # 見えている筆先から離れた筆の始めへ、筆を付けたまま滑らせて見せるか（_stroke。Plus は使う。Pro の塗りの計画 fill_plan は
+    # 筆先の位置を計画の点として使うので、滑らせる点を入れない）
+    slide_visible = True
 
     def _group_in_background(self):
         try:
@@ -387,6 +390,12 @@ class ColorReplay:
             self._tip = self._glide = None
             yield None
         radius = self._fit_radius(start, end, radius)
+        if self.slide_visible and self._tip is not None:
+            # 筆の始め（start）が、見えている筆先から今の筆の幅（形に合わせた太さ。塗りの筆は縁へ届かせる分を足す）より離れて
+            # いれば、筆を付けたまま筆の幅ずつ滑らせて見せてから置く。前は細い筆も太い筆の半径（self.radius）の 2 倍までは
+            # 見せずに跳び、1 画素ほどの筆が跳んだ先で置くのを繰り返して、ミミズが走るように見えた（B-190）。上げずに滑らせるのは、
+            # 上げると 1 本の筆が点のような短い筆に切れたため
+            yield from self._slide(start, 2 * max(1.5, radius + (1.5 + self.rim_reach if stage == "fill" else 0.0)), radius)
         # 中を埋める筆は、形の縁の画素（筆の丸の外の 1.5 画素まで）も同じ筆で置く。置くのは今の色の形の中だけなので、
         # はみ出さない。縁を別の筆でなぞる時間も、縁の残りを細い筆で巡り直す時間も掛けない（Plus は速さも求める）
         # 縁の画素と境目の筋（allow に入れた隣の色の細い筋）には、さらに 1.5 画素先まで届かせる。帯の筆が縁の近くを
@@ -411,6 +420,20 @@ class ColorReplay:
                 self._tip, self._glide = end, None
                 self.stage = stage
                 yield (*end, radius)
+
+    def _slide(self, to, step, radius):
+        """見えている筆先から to まで step より離れていれば、筆を付けたまま step ずつ滑らせて、to の step の内まで見せる。
+        to そのものはコマにせず、続けて置く筆のコマで見せる（滑らせ終わりを別のコマにすると、手本でコマの数が 1 割ほど増えた）。
+        筆先（_tip）は最後に見せた所にする（見せていない to にすると、次の筆がそこから測って、見えている筆先から跳んだ）"""
+        if self._tip is None or math.dist(self._tip, to) <= step:
+            return
+        yield from self.flush()
+        tip = self._tip
+        hops = math.ceil(math.dist(tip, to) / step)
+        for q in range(1, hops):
+            here = (tip[0] + (to[0] - tip[0]) * q / hops, tip[1] + (to[1] - tip[1]) * q / hops)
+            self._tip, self._glide = here, None
+            yield (*here, radius)
 
     def flush(self):
         """置いたまま見せていない筆の区切りがあれば、その終わりを筆先にした 1 コマにする"""

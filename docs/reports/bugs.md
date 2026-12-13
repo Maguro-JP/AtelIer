@@ -1411,3 +1411,17 @@
 - 直した日:
 - 担当: Pro の塗りのミミズの担当（claude/FIX-worm-1213）
 - 止める試験: tests/test_pro_paint_lifts_between_strokes.py の test_brush_is_lifted_between_strokes
+## B-190 Plus の塗りで、細い筆が見えている筆先から跳んで置き、ミミズが走るように見える
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13 21:43
+- 知った所: ユーザーの発言（Plus の塗りでミミズが走る。筆を離しているか、入力が残っていないか）
+- 症状: Plus の色の工程（塗り・影・明暗）で、細い所に合わせて細めた筆と隙間を埋める細い筆（半径 0〜1 画素）が、紙に付いたまま見えている筆先から離れた所へ見せずに移って点を置くことを繰り返し、細い点の列が走って見える
+- 原因: atelier/paint/plus_reveal.py の ColorReplay._stroke が、筆を付けたまま見せずに運んでよい距離を、いつも太い筆の半径（self.radius）の 2 倍で決めていた。細い筆も同じ距離まで見せずに跳んだ。Plus の塗りは Canvas の tool_stroke_* を通らず、押したままの入力が残る経路は無い。筆を上げているコマで画素は変わっていない（0 画素）
+- 再現の手順: tests/test_plus_paint_lifts_between_strokes.py（ぼかしと粒を入れた人物を本物の窓の Plus で流し、置いた区切りの始めが筆の今の位置からその筆の幅より離れていた数と、その画素・上げている間に変わった画素を数える）。直す前は 塗り 177 回・364 画素、影 178 回・178 画素、明暗 408 回・967 画素
+- 直し方: 筆の始めが見えている筆先からその筆の幅（形に合わせた太さ。塗りの筆は縁へ届かせる分を足す）より離れていれば、筆を付けたまま筆の幅ずつ滑らせて見せてから置く（_slide）。筆を上げる形にすると、1 本の筆が点のような短い筆に切れた（tests/test_stroke_order の点が 5 から 32、tests/test_underpaint_strokes の長さが 1.5 倍の幅から 0.2 倍）ので滑らせる形にした。Pro の塗りの計画（fill_plan）には入れない（slide_visible = False）。直した後は 3 工程とも 0 回・0 画素。滑らせるコマが増え、コマの数は 塗り 1,575 → 3,196、影 1,559 → 2,546、明暗 3,482 → 7,085（1 コマ 16 ミリ秒で、塗りが約 25 秒から約 51 秒）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Plus の塗りのミミズの担当（claude/FIX-plus-worm-1213）
+- 止める試験: tests/test_plus_paint_lifts_between_strokes.py の test_brush_never_jumps_from_the_visible_tip_and_paints_nothing_between_strokes
