@@ -61,6 +61,19 @@ def isolate():
 
 isolate()
 
+GIL_TURN_S = 0.0005   # 裏のスレッドが Python の実行の権利（GIL）を持ち続けてよい秒（Python の既定は 0.005。私の推測）
+
+
+def share_turns():
+    """画面のスレッドが、裏の重い計算（塗りの運び・線の順・確かめ）の間も、すぐ実行の権利を取り戻せるようにする。
+    numpy や Qt を 1 回呼ぶたびに画面のスレッドは権利を手放し、裏のスレッドが Python を回している間は、取り戻すのに
+    最長 0.005 秒待つ。1 コマで数百回呼ぶと、それだけで 1〜3 秒止まり、Windows では「応答なし」になった（B-191）。
+    0.0005 秒にすると、同じ 200 回の呼び出しが 0.1 秒から 0.003 秒になった（裏の計算はその分だけ遅くなる）"""
+    sys.setswitchinterval(GIL_TURN_S)
+
+
+share_turns()
+
 # 部品はデータの置き場に入れる（入れたアプリ本体の場所は書き換えない）
 for lib in (DATA / "simple" / "lib", DATA / "gen" / "lib", DATA / "llm" / "lib"):
     if lib.exists() and str(lib) not in sys.path:

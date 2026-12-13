@@ -1,0 +1,105 @@
+"""Pro の色の工程を実寸（1024×1536）で描く間、画面のスレッドが 0.5 秒より長く止まらないこと（B-191、Windows の「応答なし」）。
+
+本物の窓（offscreen の Window）で、清書の線と塗りを置いたあとに、確かめのあとの直しの絵が来た形（「塗り（直し）」）を、
+工程の用意（_tool_prepare）から ToolPlayer の本物のタイマーで塗り始めるまで流す。画面のスレッドに 50 ミリ秒ごとの時計を置き、
+時計の間が空いた一番長い秒を測る。前は直した囲み（_mend_box。絵全体のならしを 3 回）を画面のスレッドで求め、
+工程の移り目に 1.0〜1.6 秒止まった。
+"""
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
+
+from tests import test_pro_draw_with_tools as T  # noqa: E402
+
+W, H = 1024, 1536
+MOST = 0.5     # 画面のスレッドが止まってよい一番長い秒
+BEAT_MS = 50   # 画面のスレッドの時計の間
+
+
+def _picture(seed, face=(240, 200, 170)):
+    """模型の塗りの絵に近い手本（ぼかしと粒 ±5）"""
+    im = Image.new("RGB", (W, H), "white")
+    g = ImageDraw.Draw(im)
+    g.ellipse((80, 60, 600, 700), fill=face)
+    g.rectangle((200, 700, 800, 1400), fill=(80, 90, 200))
+    a = np.asarray(im.filter(ImageFilter.GaussianBlur(1)), np.float32)
+    a += np.random.default_rng(seed).integers(-5, 6, a.shape)
+    return Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+
+
+class ProPaintWindowResponsiveTest(unittest.TestCase):
+    setUp = T.ProWindowDrawsWithToolsTest.setUp
+    _close = T.ProWindowDrawsWithToolsTest._close
+
+    def test_mend_phase_does_not_stall_the_window(self):
+        from PySide6.QtCore import QEventLoop, QTimer
+        from atelier.app.window.image_convert import qimage_from_pil
+        from atelier.paint.tool_player import ToolPlayer
+        w = self.w
+        w.canvas.new_canvas(W, H)
+        line = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(line).ellipse((80, 60, 600, 700), outline=(0, 0, 0, 255), width=4)
+        w._tool_prepare(line.convert("RGB"), "清書", "gpen")
+        w._run_layers()["清書"].image = qimage_from_pil(line)
+        first = _picture(1)
+        w._tool_prepare(first, "塗り", "brush")
+        w._run_layers()["塗り"].image = qimage_from_pil(first.convert("RGBA"))
+        w.canvas.rebuild()
+        self.qapp.processEvents()
+
+        gaps, last = [], [time.monotonic()]
+
+        def beat():
+            now = time.monotonic()
+            gaps.append(now - last[0])
+            last[0] = now
+        player = ToolPlayer(w.canvas, threaded=True)
+        player.rate = 8.0
+        got = {}
+
+        def begin():
+            index, job = w._tool_prepare(_picture(2, (230, 180, 150)), "塗り", "brush", previous=first)
+            got["name"], got["job"] = w.canvas.layers[index].name, job
+            player.start(job, index)
+        loop = QEventLoop()
+        end = time.monotonic() + 120
+        seen = {}
+
+        def check():
+            job = got.get("job")
+            if job is not None and job._started:
+                seen.setdefault("frames", job.frames)
+                if job.frames - seen["frames"] > 60 or not player.active():
+                    loop.quit()   # 塗り始めてから 60 コマ（1 秒ほど）見た
+            if time.monotonic() > end:
+                loop.quit()
+        hb, chk = QTimer(), QTimer()
+        hb.setInterval(BEAT_MS)
+        hb.timeout.connect(beat)
+        chk.setInterval(100)
+        chk.timeout.connect(check)
+        hb.start()
+        chk.start()
+        QTimer.singleShot(200, begin)
+        loop.exec()
+        hb.stop()
+        chk.stop()
+        player.stop()
+        self.assertEqual("塗り（直し）", got.get("name"))
+        self.assertTrue(got["job"]._started, "120 秒で塗り始めなかった")
+        self.assertIsNone(player.error)
+        worst = max(gaps)
+        print(f"\n画面のスレッドが止まった一番長い秒: {worst:.2f}（時計 {len(gaps)} 回）", file=sys.stderr)
+        self.assertLessEqual(worst, MOST, f"画面のスレッドが {worst:.2f} 秒止まった（Windows では「応答なし」になる）")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -292,13 +292,16 @@ class ProToolDrawMixin:
         sample_rgb = sample.convert("RGB")
 
         before = qimage_to_pil(canvas.flatten(without=hide)).convert("RGB")
-        box = self._mend_box(previous, sample_rgb, canvas.size_px()) if mend else None
+        size = canvas.size_px()
 
         def target():
             got = pro.layer_target(kind, sample_rgb, below_rgb, fill).convert("RGB")
             if ink is not None and ink[0].shape == (got.height, got.width):
                 got = pro.fill_under_lines(got, *ink)
             if mend:
+                # 直した囲みも裏のスレッドで求める（ならしを絵全体に 3 回かけ、1024×1536 で 1 秒ほどかかる）。
+                # 前は画面のスレッドで求め、直しの工程の移り目に窓が 1.5 秒ほど止まった（応答なし。B-191）
+                box = self._mend_box(previous, sample_rgb, size)
                 # 直しは囲み（直しの絵が前の絵と違う所）の中だけ。囲みの外は今の見え方のまま（筆は何も置かない）
                 keep = np.asarray(before) if box is None else np.where(box[..., None], np.asarray(got), np.asarray(before))
                 got = Image.fromarray(keep.astype(np.uint8))

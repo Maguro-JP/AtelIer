@@ -1527,3 +1527,17 @@
 - 直した日:
 - 担当: Pro のラフの担当（claude/FIX-pro-rough-1213）
 - 止める試験: tests/test_rough_reads_as_picture.py の test_rough_follows_the_main_contours_of_a_full_size_picture
+
+## B-191 Pro で描いている間に窓が止まり、Windows で「応答なし」になる
+- 重さ: 致命的
+- 状態: 修正中
+- 見つけた日: 2026-12-13 23:53
+- 知った所: ユーザーの発言（応答無しになる）
+- 症状: Pro の色の工程（塗り・塗り（直し）・影など）の移り目や塗っている途中で、窓が 1〜3 秒以上反応しなくなり、Windows で「応答なし」と出る
+- 原因: (1) 直しの工程の用意（atelier/app/window/pro_tool_draw.py の _tool_prepare）で、直した囲み（_mend_box。絵全体のならしを 3 回）を画面のスレッドで求めていた（1024×1536 で 1.0〜1.4 秒）。(2) 塗る順（human_paint.plan、light_steps.base_colors）や線の順（line_ops）を裏のスレッドが Python で回している間、画面のスレッドは numpy や Qt を 1 回呼ぶたびに実行の権利（GIL）を取り戻すのに最長 0.005 秒待ち、1 コマで数百回呼ぶと 1 秒を超えて止まった。(3) 塗る順を作っている間も、毎コマ絵全体（6 MB）を 3 回写してレイヤーに置き直していた
+- 再現の手順: 本物の窓（offscreen）で 1024×1536 の清書と塗りを置き、確かめのあとの直しの絵（塗り）を _tool_prepare から ToolPlayer の本物のタイマーで塗り始める。50 ミリ秒ごとの時計の間の一番長い秒を測る（直す前 2.29 秒）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: claude/FIX-hang-1213
+- 止める試験: tests/test_pro_paint_window_responsive.py の test_mend_phase_does_not_stall_the_window
