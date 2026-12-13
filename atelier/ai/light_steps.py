@@ -169,8 +169,13 @@ BASE_TINY = 24            # base_colors: これより小さい面（画素）は
 BASE_TINY_L = 20.0
 HIGH_PALE = 0.6           # base_colors: 隣より明るく、色の濃さが隣のこの割合より淡い、塗る所の HIGH_AREA より小さい面はハイライトとみて隣にまとめる
 HIGH_AREA = 0.01          # base_colors: ハイライトとみる面の大きさの上限（塗る所の画素の割合。顔の肌の面より小さく。私の推測）
+HIGH_MAX_L = 50.0         # base_colors: ハイライトとみる面の、隣より明るい差（Lab の L）の上限。黒い髪の隙間の白や黒い袖の白い飾りを
+                          # ハイライトとして暗い面にまとめると、面の色が明るい側へ引かれ、黒い髪が灰になって隣の白まで流れた（私の推測）
 HIGH_LIFT = 8.0           # base_colors: ハイライトとみる面の、隣より明るい差（Lab の L）の下限
 BASE_CHROMA = 15.0        # base_colors: 色相で比べる面の色の濃さ（Lab の彩度）の下限。これより淡い色（白・灰・肌の明るい所）の色相は揺れるので比べない
+BASE_GRAY_L = 30.0        # base_colors: 色の淡い面（Lab の彩度が BASE_CHROMA より淡い、白・灰・黒）どうしは、色味が近くても明るさ（Lab の L）の差が
+                          # これを超えればまとめない。淡い色は色味の割合がどれも同じになり、黒い髪と灰の帽子、白い飾りと灰の鎧が 1 つの面になって、
+                          # 塗りの色が隣の物へ流れて見えた（液漏れ）。アニメの影の段の差はこれより小さい（私の推測）
 THICK_DARK = 3            # base_colors: 暗い画素のうち、この半径の円が収まる太さの所は線でなく暗い色の面（黒い服など）とみる
 
 
@@ -282,6 +287,8 @@ def base_colors(picture, *, with_parts: bool = False):
         d = np.abs(hsum[gi] / area[gi, None] - hsum[gj] / area[gj, None]).max(axis=1) - BASE_HUE * loose
         d = np.where(np.hypot(ai[:, 1] - aj[:, 1], ai[:, 2] - aj[:, 2]) <= BASE_AB * loose, d, np.inf)
         ci, cj = np.hypot(ai[:, 1], ai[:, 2]), np.hypot(aj[:, 1], aj[:, 2])
+        pale = (ci < BASE_CHROMA) & (cj < BASE_CHROMA)
+        d = np.where(pale & (np.abs(ai[:, 0] - aj[:, 0]) > BASE_GRAY_L * loose), np.inf, d)
         ang = np.degrees(np.abs(np.angle(np.exp(1j * (np.arctan2(ai[:, 2], ai[:, 1]) - np.arctan2(aj[:, 2], aj[:, 1]))))))
         ratio = np.maximum(ci, cj) / np.maximum(np.minimum(ci, cj), 1e-3)
         by_hue = np.where((ci >= BASE_CHROMA) & (cj >= BASE_CHROMA) & (ratio <= BASE_CHROMA_RATIO * loose),
@@ -289,7 +296,7 @@ def base_colors(picture, *, with_parts: bool = False):
         # ハイライト: 小さく、隣より明るく、隣より淡い面（白へ寄せた光）
         hi_i = (area[gi] < HIGH_AREA * paint_n) & (ai[:, 0] > aj[:, 0] + HIGH_LIFT) & (ci < HIGH_PALE * cj)
         hi_j = (area[gj] < HIGH_AREA * paint_n) & (aj[:, 0] > ai[:, 0] + HIGH_LIFT) & (cj < HIGH_PALE * ci)
-        by_high = np.where(hi_i | hi_j, -1e-6, np.inf)
+        by_high = np.where((hi_i | hi_j) & (np.abs(ai[:, 0] - aj[:, 0]) <= HIGH_MAX_L), -1e-6, np.inf)
         # 暗い面どうし（黒い髪・瞳・黒い服）は、暗い画素の色味の揺れが大きいので、色味によらず同じ暗い物とみる
         # （色味の升で細かく割れた瞳の欠片が、ごく小さな粒として隣の肌にまとめられ、目が消えた）
         by_dark = np.where((ai[:, 0] < BASE_DARK_L * loose) & (aj[:, 0] < BASE_DARK_L * loose), -1e-6, np.inf)
