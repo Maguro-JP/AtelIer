@@ -658,8 +658,10 @@ def _mass_plan(base, frame, labels=None):
 # 上の plan は、塊を台形・筒・弧に置き換えた「人形」になり、中心の線・動きの線のような目安の線も描いた。利用者から見ると
 # 絵の設計図として読めないごみの線で、体の点を読む・塊を読むのに数秒、20 本前後の線を窓で描き終えるのに 10〜30 秒かかった。
 # ここでは、模型の絵の色の境目（顔・体・服・手・持ち物の輪郭）を読み、長い順に、少し荒い鉛筆の線にする。
-# 目安の線は作らない（線の元は全部、絵の境目）。模型を呼ばないので、1 枚 0.5 秒前後で作れる。
-WORK_LONG = 320       # 境目を読む作業の大きさ（長い辺の画素）。小さいほど速く、細部（まつ毛・布の模様）を拾わない（私の推測）
+# 目安の線は作らない（線の元は全部、絵の境目）。模型は呼ばない。
+WORK_LONG = 1100      # 境目を読む作業の大きさ（長い辺の画素）。これより小さい絵は元の大きさで読む（私の推測）
+                      # 前は 320 で、模型が描いた実寸の絵（長い辺 2000〜3500 画素）では人物の幅が 30〜60 画素に潰れ、
+                      # 顔・髪・腕・服の境目が 1 つの塊の縁になって、ラフ画が何の絵か分からない袋の形になった（B-192）
 EDGE_SIGMA = 1.8      # 境目を読む前のぼかし（作業の大きさの画素）。細かい模様と髪の毛の 1 本ずつを拾わない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.8, 0.92  # 境目の強さの分位（Canny の閾値）。弱い境目（陰の濃淡）を線にしない（私の推測）
 LINE_LEAST = 0.035    # これより短い線（作業の大きさの長い辺の倍）は描かない（ごみの線）（私の推測）
@@ -832,27 +834,40 @@ JOIN = 2.5   # 端どうしがこの距離（作業の大きさの画素）の�
 
 def join_lines(paths, gap=JOIN):
     """端の近い線をつないで、1 本の長い線にする（向きは必要なら逆にする）。境目の枝分かれで輪郭が細かく切れ、
-    本数が増えた（1 本ごとに筆を上げて移る時間がかかる）"""
+    本数が増えた（1 本ごとに筆を上げて移る時間がかかる）。
+    長い線から順に、その両端の近くにある別の線の端を探してつなぐ。前の作りは 1 回つなぐたびに全部の組を最初から
+    比べ直し、実寸の絵（長い辺 3500 画素）を細かい作業の大きさで読むと、ここだけで 40 秒を超えた"""
+    import numpy as np
+    from scipy.spatial import cKDTree
     paths = [list(p) for p in paths if len(p) >= 2]
-    merged = True
-    while merged:
-        merged = False
-        paths.sort(key=len, reverse=True)
-        for i, a in enumerate(paths):
-            for j in range(i + 1, len(paths)):
-                b = paths[j]
-                pairs = ((a[-1], b[0], a + b), (a[-1], b[-1], a + b[::-1]), (a[0], b[-1], b + a), (a[0], b[0], b[::-1] + a))
-                for p, q, joined in pairs:
-                    if math.hypot(p[0] - q[0], p[1] - q[1]) <= gap:
-                        paths[i] = joined
-                        del paths[j]
-                        merged = True
-                        break
-                if merged:
+    if len(paths) < 2:
+        return paths
+    paths.sort(key=len, reverse=True)
+    ends = np.array([pt[:2] for p in paths for pt in (p[0], p[-1])], float)
+    tree = cKDTree(ends)
+    alive = [True] * len(paths)
+    out = []
+    for i in range(len(paths)):
+        if not alive[i]:
+            continue
+        alive[i] = False
+        cur = paths[i]
+        grown = True
+        while grown:
+            grown = False
+            for tail in (True, False):
+                q = cur[-1] if tail else cur[0]
+                for e in sorted(tree.query_ball_point(q[:2], gap)):
+                    j, at_end = divmod(e, 2)
+                    if not alive[j]:
+                        continue
+                    b = paths[j] if at_end == 0 else paths[j][::-1]   # b は q の側の端から始まる向き
+                    cur = cur + b if tail else b[::-1] + cur
+                    alive[j] = False
+                    grown = True
                     break
-            if merged:
-                break
-    return paths
+        out.append(cur)
+    return out
 
 
 # 絵師のラフの描き方（2026-12-12 の直し）: 一番大きな形（主役の外形）から描き、形を外さないように主な輪郭を覆う。
@@ -870,8 +885,8 @@ SECOND_SHIFT = 0.003  # 探る 2 本目の線のずれ（絵の長い辺の倍�
 SECOND_TRIM = 0.2    # 探る 2 本目の線は、両端からこの割合を短くする（同じ線を 2 回なぞった形にしない。私の推測）
 SECOND_MOST = 0.1    # 探る 2 本目を重ねるのは、大きい方から何割の形まで（細めの形は 1 本で描く。窓で描く時間を抑える。私の推測）
 OFF_EDGE = 0.012      # 手本の境目からこの倍（絵の長い辺）より離れた線の部分は描かない（手本に無い物の線を引かない。私の推測）
-# 線の本数と長さの合計には上限を置かない。前は窓で描き終えるコマの数（600、10 秒）に収めるため、本数を 72、
-# 長さの合計を絵の長い辺の 14 倍で打ち切り、小さい形の線を描かずに落としていた
+# 線の本数と長さの合計の上限は置かない（前は 72 本・長い辺の 14 倍で打ち切り、大きい方の形だけを描いて、顔・腕・服の中の
+# 線が残らなかった）。窓の筆は 1 コマに進む道のりを延ばして描き終えるので、中身を削らない
 ON_EDGE_NEAR = 0.012  # 1 本の線が手本の境目の上にあるとみる近さ（絵の長い辺の倍。私の推測）
 STRONG_EDGE_SHARE = 0.95   # はっきりした境目とみる強さの分位（私の推測）
 STRONG_NEAR = 0.012       # はっきりした境目の近くとみる幅（絵の長い辺の倍。私の推測）
@@ -1104,7 +1119,7 @@ def _atari_lines(subject, k, w, h, lw):
 SMOOTH_SHARE = 0.012   # 形の線をならす幅（絵の長い辺の倍）。境目の細かい凹凸（袖の縁・髪の毛先のギザギザ）を拾わない（私の推測）
 SKETCH_SHIFT = 0.0045  # 探りの線のずれ（絵の長い辺の倍）。重ね描きの幅（私の推測）
 SKETCH_PRESSURE = (0.15, 0.4)   # 探りの線の筆圧（形の線より軽い。私の推測）
-DETAIL_LONG = 560      # 細部の境目を読む大きさ（長い辺の画素）。WORK_LONG より細かく、目・指・ひだを拾う（私の推測）
+DETAIL_LONG = 1800     # 細部の境目を読む大きさ（長い辺の画素）。WORK_LONG より細かく、目・指・ひだを拾う（前の 560 では実寸の絵の顔が潰れた。私の推測）
 DETAIL_SIGMA = 1.4     # 細部の境目を読む前のぼかし（私の推測）
 DETAIL_LEAST = 0.02    # 主役の内の線の長さの下限（絵の長い辺の倍）。髪の 1 本ずつ・質感の短い筋は描かない（私の推測）
 FACE_LEAST = 0.006     # 顔の高さ（主役の上の 1/5）の線は、この短さまで描く（目・鼻・口は短い。私の推測）
