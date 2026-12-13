@@ -334,9 +334,21 @@ GPEN_KEEP = 1.2        # ならした道が線画の道から離れてよい距�
 GPEN_BODY = (0.7, 0.16)   # 線の胴の筆圧（両端の間の一番細い所と、真ん中の膨らみ）。胴を一番太い所より細くし、重なりの所だけを太らせる（私の推測）
 GPEN_SWELL = 0.3       # 重なりの所（ほかの線の端が触れる所）で足す筆圧。G ペンは線が合わさる所で筆圧が掛かりインクが溜まる（私の推測）
 GPEN_SWELL_REACH = 2.5  # 太らせる範囲（その線の太さの何倍の距離か）（私の推測）
+# 入り抜きと強弱（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」「全然魅力が見せれてない」）。実寸の剣士の絵で、清書の
+# 細いペンの線（105 本、全体の 6 割）が筆圧一定で両端まで同じ太さの管になり、開いた線のうち入り抜きのある線は 16% だった。
+# 線画の鉛筆も全部が 1.8 画素の 1 つの太さで、紙の目で点線に割れた。人のペン入れは、離れた端を払って細くし、外の輪郭を太く、
+# 内側を細く引く。短い細いペンの線は前のまま一定の筆圧にする（入り抜きで細ると浮いた切れ端に見えた。decisions.md 2026-12-13）
+FINE_TAPER = 4.0       # 細いペンの線で、長さが太さのこの倍より長い物だけ、離れた端に入り抜きを付ける（私の推測）
+FINE_LOW = 0.35        # 細いペンの抜きの一番細い所の筆圧（ペンの筆の min_size 0.15 より上。私の推測）
+FINE_BODY = (0.92, 0.08)   # 細いペンの胴の筆圧（ほぼ一定で、真ん中を少しだけ太く。私の推測）
+PENCIL_MM = {"outer": 0.5, "inner": 0.4, "minor": 0.3}   # 線画の鉛筆の太さ（実物の芯 0.3〜0.5 mm。私の推測）
+PENCIL_FLOOR = {"outer": 2.4, "inner": 2.0, "minor": MINOR_WIDTH}   # 小さい絵での下限（画素。紙の目で割れない太さ。私の推測）
+PENCIL_BODY = (0.86, 0.1)  # 鉛筆の線の胴の筆圧（私の推測）
+PENCIL_LOW = 0.3       # 鉛筆の離れた端の筆圧（私の推測）
+PENCIL_TIP_PX = 1.4    # 鉛筆の抜きの先の一番細い太さ（画素）。0.7 では紙の目で先が 6 画素以下の点に割れた（384 画素の絵で 3 つ、1.2 では 512 画素の狐の子で 7 つ。私の推測）
 
 
-def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, low=GPEN_LOW):
+def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, low=GPEN_LOW, body=GPEN_BODY, joint=GPEN_JOINT):
     """G ペンの筆圧（0〜1）。s は道のり、length は線の長さ、peak は一番太い所の太さ（画素）。
     入りは GPEN_IN×peak、抜きは GPEN_OUT×peak の長さでなめらかに太く・細くなり（短い線は長さの 3 割まで）、
     その間はほぼ一定の太さに真ん中で少し膨らむ。前の pressure_at は線の全長で正弦の山を作るので、長い線は
@@ -345,8 +357,8 @@ def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, l
     if length <= 0:
         return 1.0
     low = GPEN_LOOP_LOW if closed else low
-    low_in = GPEN_JOINT if joint_in else low
-    low_out = GPEN_JOINT if joint_out else low
+    low_in = joint if joint_in else low
+    low_out = joint if joint_out else low
     lin = min(0.3 * length, GPEN_IN * peak)
     lout = min(0.35 * length, GPEN_OUT * peak)
 
@@ -355,7 +367,7 @@ def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, l
         return t * t * (3 - 2 * t)
     rise = smooth(s / lin) if lin > 0 else 1.0
     fall = smooth((length - s) / lout) if lout > 0 else 1.0
-    body = GPEN_BODY[0] + GPEN_BODY[1] * math.sin(math.pi * min(1.0, max(0.0, s / length)))
+    body = body[0] + body[1] * math.sin(math.pi * min(1.0, max(0.0, s / length)))
     return round(min(low_in + (body - low_in) * rise, low_out + (body - low_out) * fall), 3)
 
 
@@ -467,8 +479,13 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         what = "輪郭" if major else "形の補足"
         # what は線画と同じ名前のまま（線画の線と清書の線を 1 本ずつ突き合わせる所がある）。外の輪郭かどうかは太さに出る
         if tier in FINE_TIERS:
-            # 細いペンは筆圧で太さが変わらない（入り抜きを付けない）。重なりの所の太りも付けない
-            strokes.append(sh.stroke("pen", (22, 22, 25), width, points, what, w, h, step=step, flat=1.0))
+            # 細いペンは重なりの所の太りを付けない。短い線は筆圧一定（入り抜きで細ると切れ端に見える）、長い線は離れた端だけを払う
+            mark = sh.stroke("pen", (22, 22, 25), width, points, what, w, h, step=step, flat=1.0)
+            j0, j1 = joints[i]
+            if is_hair[i] and not closed:
+                j1 = False
+            _taper(mark, path, (j0, j1), width, closed=closed, low=FINE_LOW, body=FINE_BODY, joint=1.0, least=FINE_TAPER)
+            strokes.append(mark)
             continue
         mark = sh.stroke("gpen", (22, 22, 25), width, points, what, w, h, step=step)
         xy = [(x, y) for x, y, _ in mark["points"]]
@@ -494,6 +511,25 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         # 顔の中の線なので細いペンで引く（太さの段はそのまま）
         strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: round(tiers[tier], 2))
     return strokes
+
+
+def _taper(mark, path, joints, width, *, closed, low, body, joint, least=0.0, tip_px=GPEN_TIP_PX):
+    """ストロークの筆圧を、離れた端で払って細く、つながる端は joint のままにする（gpen_pressure の形）。
+    長さが太さの least 倍より短い線と閉じた輪は変えない。描く向きを逆にした線は、端のつながりも入れ替える"""
+    xy = [(x, y) for x, y, _ in mark["points"]]
+    if len(xy) < 3 or closed:
+        return
+    dist = [0.0]
+    for a, b in zip(xy, xy[1:]):
+        dist.append(dist[-1] + math.dist(a, b))
+    if dist[-1] < least * width:
+        return
+    j0, j1 = joints
+    if math.dist(xy[0], path[0][:2]) > math.dist(xy[0], path[-1][:2]):
+        j0, j1 = j1, j0
+    tip = min(joint, max(low, tip_px / max(width, 1e-6)))
+    mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=False, joint_in=j0, joint_out=j1, low=tip, body=body, joint=joint))
+                      for (x, y), s in zip(xy, dist)]
 
 
 def _swell(strokes, touches):
@@ -539,6 +575,13 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)
     strokes = []
+    pencil = tool == "pencil"
+    if pencil:
+        from atelier.paint import tool_motion
+        px_mm = tool_motion.px_per_mm((w, h))
+        outer = _outer_contour(paths, (w, h))
+        joints = _joints(paths, max(3.0, PENCIL_MM["outer"] * 2 * px_mm))
+        pencil_width = {k: round(max(PENCIL_FLOOR[k], PENCIL_MM[k] * px_mm), 2) for k in PENCIL_MM}
     for i, path in enumerate(paths):
         closed = path[0] == path[-1]
         points = sh.chaikin(path[:-1] if closed else path, closed=closed, times=1)
@@ -557,6 +600,18 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
                                      step=width * 0.5, low=0.75, high=1.0))
             continue
         # 補足の線（顔の中・髪の流れ・服のしわ）は、前の 68 の灰では鉛筆の紙の目に消え、何の絵か読めなかった。細いまま濃くする（私の推測）
+        if pencil:
+            # 鉛筆の線画も強弱を付ける: 外の輪郭を太く、中の長い線、補足の線の順に細く。離れた端は払って細くする
+            tier = ("outer" if outer[i] else "inner") if major else "minor"
+            pw = pencil_width[tier]
+            mark = sh.stroke(tool, (22, 22, 25) if major else (40, 40, 42), pw, points, "輪郭" if major else "形の補足", w, h,
+                             step=max(0.75, pw * 0.4), flat=PENCIL_BODY[0])
+            j0, j1 = joints[i]
+            if is_hair[i] and not closed:
+                j1 = False
+            _taper(mark, path, (j0, j1), pw, closed=closed, low=PENCIL_LOW, body=PENCIL_BODY, joint=PENCIL_BODY[0], tip_px=PENCIL_TIP_PX)
+            strokes.append(mark)
+            continue
         strokes.append(sh.stroke(tool, (22, 22, 25) if major else (50, 50, 52),
                                  width if major else thin, points, "輪郭" if major else "形の補足", w, h,
                                  step=None if major else width * 0.68, low=low, high=high))
