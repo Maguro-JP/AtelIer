@@ -1,12 +1,20 @@
 """Pro の色の工程（塗り・影・明暗・ハイライト・仕上げ）を、人の塗り方の筆の運び（atelier/paint/human_paint.py）で塗る頼み。
 
+レイヤーに置く画素（docs/knowledge/tech/2026-12-13-paint-layers.md）:
+- 塗り（下塗り）は不透明な固有色。線の下も面として塗る（線は上の清書のレイヤーが受け持つ）
+- 影・明暗・ハイライト・仕上げは、下の見え方を残したまま重ねる半透明の画素。下の色 b の上で手本の色 t に見える画素のうち、
+  一番透明な物（不透明度 a を一番小さくし、色は b + (t - b) / a）を置く。影の所は暗い色の薄い膜（乗算と同じ向き）、
+  ハイライトの所は明るい色の薄い膜（スクリーンと同じ向き）になり、レイヤーを隠すと下の塗りがそのまま見える。
+  前は手本の色の不透明な画素を置き、影のレイヤーが下の塗りを隠した（影のレイヤーを薄くすると色が抜けた）
+
 前は Plus の塗り（plus_reveal.ColorReplay）の運びをそのまま使い、色ごと・形ごとに 1 つの区画を縁から内へ帯で埋め切ってから
 次へ移り、最後に 1 画素の筆で残りを拾った（区画を順に埋めるプリンターのような動き）。いまは太い筆から細い筆へ、
 形の流れに沿ったストロークを絵全体に重ねて塗る。どの色も筆で置き、最後に残りを一度に置くことはしない（手本との差は
 refine_ops.FINISH_TOL の 8 以下に収まるまで細い筆で塗る）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
 
 筆の運びの計算（手本を作る layer_target と、ストロークの通り道）は、画面のスレッドでなく裏のスレッドで先に進めておき、
-画面のコマは出来た通り道を一定の速さ（1 コマに一番太い筆の半径の SPEED_R 倍の道のり）でたどるだけにする。
+画面のコマは出来た通り道を一定の速さでたどるだけにする（速さは人の筆の速さ。道のりが長くて目安の秒に収まらない工程だけ、
+工程の始めに上げる。前は 1 コマに一番太い筆の半径の 1.2 倍進め、人の筆の 12 倍ほどの速さで絵全体を 1 秒ほどで塗った）。
 前は 1 コマに筆の 1 区切りを進めたので、縁をなぞる 1 画素の区切りではのろのろ這い（ナメクジ）、長い区切りでは急に速くなった
 （1 コマの筆の移りの変動係数 0.76〜1.15）。また手本を作る layer_target（832×1216 で 1 秒ほど）を画面のスレッドで計算し、
 その間は窓が止まった。
@@ -21,18 +29,22 @@ import numpy as np
 
 
 class ReplayJob:
-    """工程のレイヤーを、before（いまの見え方）の上で after（工程の手本の見え方）になるまで、Plus の筆の運びで塗る。
+    """工程のレイヤーを、before（いまの見え方）の上で after（工程の手本の見え方）になるまで、人の塗り方の筆の運びで塗る。
     after は絵か、絵を返す関数（裏のスレッドで呼ぶ。重い手本の計算を画面のスレッドでしない）。
-    existing はレイヤーに前からある画素（RGBA）。筆が置いた画素だけを、手本の色の不透明な画素にする"""
+    existing はレイヤーに前からある画素（RGBA）。筆が置いた画素だけを、重ねた見え方が手本になる画素にする"""
 
     replay_job = True
     kind = "fill"
-    SPEED_R = 1.2      # 1 コマ（1/60 秒）に筆先が進む道のり（一番太い筆の半径の倍数。太い筆でざっくり塗る速さ。私の推測）
+    SECONDS = 22.0     # 1 工程の筆の時間の目安（実の秒。tool_player.ToolPlayer.COLOR_SECONDS と同じ）。道のりが長い工程だけ速める
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
-    LEAD_FRAMES = 60   # 裏の計算がこれだけのコマの道のりを先に作るまで、描き始めない（途中で追いついて止まらないように）
 
-    def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush"):
+    def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
+                 allow_white: bool = False, under=None, exact: bool = False):
         self.tool = tool
+        self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
+        self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
+        self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
+        self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）
         self.before = before.convert("RGB")
         self._make = after if callable(after) else None
         self.after = None if callable(after) else after.convert("RGB")
@@ -75,7 +87,9 @@ class ReplayJob:
             with self._lock:
                 self.after = after
             self.radius = max(2, round(min(after.size) / 15))   # Plus の筆と同じ太さを、一番太い筆にする
-            for event in human_paint.plan(self.before, after, self.radius):
+            self._values = self._layer_values(after)
+            for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
+                                             under=self.under):
                 with self._lock:
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
@@ -83,27 +97,55 @@ class ReplayJob:
         finally:
             self._planned = True
 
+    def _layer_values(self, after):
+        """画素ごとに、筆が置いたらレイヤーに入れる (R, G, B, A)。重ねた見え方が手本（after）になる。
+        塗りは不透明な手本の色。ほかは下の見え方（below）の上で手本に見える、一番透明な画素"""
+        t = np.asarray(after, np.float32)
+        out = np.empty(t.shape[:2] + (4,), np.uint8)
+        if self.opaque:
+            out[..., :3] = np.asarray(after, np.uint8)
+            out[..., 3] = 255
+            return out.reshape(-1, 4)
+        b = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
+        d = t - b
+        # 向きをそろえる: ならした差が暗くする向きの所では明るくする色を置かず、明るくする向きの所では暗くする色を置かない。
+        # 模型の絵の粒で 1 画素ずつ向きが入れ替わると、影の膜の中に白い点、光の膜の中に黒い点が混ざって水玉のように見えた
+        from atelier.paint.human_paint import _blur
+        # 仕上げは描き終わりの絵なので、粒の 1 画素も手本に合わせる（向きをそろえると 9〜11 違う点が残った）
+        if not self.exact:
+            sm = _blur(d, 1)
+            d = np.where(sm < 0, np.minimum(d, 0.0), np.maximum(d, 0.0))
+        # 色ごとに要る不透明度: 暗くする色は b / b（色 0 まで下げてよい）、明るくする色は 255 - b まで上げてよい
+        need = np.where(d < 0, -d / np.maximum(b, 1.0), d / np.maximum(255.0 - b, 1.0)).max(axis=2)
+        a8 = np.clip(np.ceil(need * 255.0), 1, 255)
+        c = b + d * (255.0 / a8)[..., None]
+        out[..., :3] = np.clip(np.round(c), 0, 255).astype(np.uint8)
+        out[..., 3] = a8.astype(np.uint8)
+        return out.reshape(-1, 4)
+
     # ---- 画面のスレッド: 出来た運びを一定の速さでたどる ----
-    def _path_ahead(self) -> float:
-        """まだたどっていない、出来ている運びの道のり（画素）"""
+    def _path_ahead(self, lifted: float = 1.0) -> float:
+        """まだたどっていない、出来ている運びの道のり（画素）。筆を上げて運ぶ所は lifted 倍で数える"""
         with self._lock:
             events = self._events[self._at:]
-        total, prev = 0.0, self._pos
+        total, prev, up = 0.0, self._pos, False
         for e in events:
             if e[0] != "move":
-                prev = None if e[0] == "lift" else prev
+                up = up or e[0] == "lift"
                 continue
             if prev is not None:
-                total += math.dist(prev[:2], e[1][:2])
-            prev = e[1]
+                total += math.dist(prev[:2], e[1][:2]) * (lifted if up else 1.0)
+            prev, up = e[1], False
         return total
 
     def _start_speed(self):
-        r = float(self.radius or 4)
+        """1 コマの道のり。人の筆の速さ（tool_motion の筆）で塗り、それで目安の秒（SECONDS）に収まらない長い工程だけ、
+        工程の始めに速さを上げる。どちらも工程の終わりまで変えない（筆の速さは一定）"""
         from atelier.paint import tool_motion
         px_mm = tool_motion.px_per_mm(self.before.size)
-        least = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0
-        self.speed = max(least, self.SPEED_R * r)
+        human = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0
+        total = self._path_ahead(lifted=1.0 / self.TRAVEL_X)
+        self.speed = max(human, total / (self.SECONDS * 60.0))
 
     def advance(self, n: int):
         """筆を n コマ進める。返すのは最後のコマの筆の先 (x, y, 半径) か None（上げている・待っている）"""
@@ -111,13 +153,12 @@ class ReplayJob:
             raise self._error
         self.dabs = []
         if not self._started:
-            # 先に十分な道のりが出来るか、計算が終わるまで待つ（描き始めてから追いついて止まらないように）
-            if self.radius is None or self.after is None:
+            # 塗る順を全部作り終えるまで待つ（道のり全体から一定の速さを決める。描き始めてから追いついて止まらないように）
+            if not self._planned:
                 return None
-            if self.speed is None:
-                self._start_speed()
-            if not self._planned and self._path_ahead() < self.speed * self.LEAD_FRAMES:
-                return None
+            if self._error is not None:
+                raise self._error
+            self._start_speed()
             self._started = True
         for _ in range(max(1, int(n))):
             self._budget = min(self._budget, 0.0) + self.speed
@@ -168,10 +209,9 @@ class ReplayJob:
         return self._pos
 
     def _put(self, idx, color):
-        """idx の画素に筆の色を不透明に置く"""
+        """idx の画素に、その画素のレイヤーの値（_layer_values）を置く"""
         flat = self._layer.reshape(-1, 4)
-        flat[idx, :3] = color
-        flat[idx, 3] = 255
+        flat[idx] = self._values[idx]
         self._placed.reshape(-1)[idx] = True
 
     def _finish(self):
