@@ -663,8 +663,6 @@ WORK_LONG = 320       # 境目を読む作業の大きさ（長い辺の画素�
 EDGE_SIGMA = 1.8      # 境目を読む前のぼかし（作業の大きさの画素）。細かい模様と髪の毛の 1 本ずつを拾わない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.8, 0.92  # 境目の強さの分位（Canny の閾値）。弱い境目（陰の濃淡）を線にしない（私の推測）
 LINE_LEAST = 0.035    # これより短い線（作業の大きさの長い辺の倍）は描かない（ごみの線）（私の推測）
-OUTLINE_MOST = 72     # ラフ画の線の本数の上限。長い輪郭は短めの線に分け、大きい形には 2 本目を重ねるので、前の版の 40 より多い。
-                      # 窓で描き終えるコマの数が 600（10 秒）を超えない数（3 枚で測った。私の推測）
 SIMPLIFY = 0.8        # 線の点を間引く大きさ（作業の大きさの画素）。荒い鉛筆の線にする（私の推測）
 WOBBLE = 0.0025       # 線のゆるい揺れ（絵の長い辺の倍）。なぞり書きに見えない程度の手の揺れ（私の推測）
 BG_DIFF = 14.0        # 背景の色（絵の縁の色）からこの差（Lab）より離れた所を主役とみる（私の推測）
@@ -872,9 +870,8 @@ SECOND_SHIFT = 0.003  # 探る 2 本目の線のずれ（絵の長い辺の倍�
 SECOND_TRIM = 0.2    # 探る 2 本目の線は、両端からこの割合を短くする（同じ線を 2 回なぞった形にしない。私の推測）
 SECOND_MOST = 0.1    # 探る 2 本目を重ねるのは、大きい方から何割の形まで（細めの形は 1 本で描く。窓で描く時間を抑える。私の推測）
 OFF_EDGE = 0.012      # 手本の境目からこの倍（絵の長い辺）より離れた線の部分は描かない（手本に無い物の線を引かない。私の推測）
-DRAW_MOST = 14      # ラフ画の線の長さの合計の上限（絵の長い辺の倍）。窓で描き終えるコマの数を 600（10 秒）の内にする（私の推測）
-LIFT_COST = 0.02      # 筆を離して次の線へ移る 1 コマを、道のりに直した長さ（絵の長い辺の倍。stroke_render.QUICK の 1 コマ分）
-SECOND_ROOM = 0.1     # 長さの上限のうち、探る 2 本目のために残す割合（私の推測）
+# 線の本数と長さの合計には上限を置かない。前は窓で描き終えるコマの数（600、10 秒）に収めるため、本数を 72、
+# 長さの合計を絵の長い辺の 14 倍で打ち切り、小さい形の線を描かずに落としていた
 ON_EDGE_NEAR = 0.012  # 1 本の線が手本の境目の上にあるとみる近さ（絵の長い辺の倍。私の推測）
 STRONG_EDGE_SHARE = 0.95   # はっきりした境目とみる強さの分位（私の推測）
 STRONG_NEAR = 0.012       # はっきりした境目の近くとみる幅（絵の長い辺の倍。私の推測）
@@ -1030,8 +1027,6 @@ def outline_plan(base):
     amp = WOBBLE * L0
     piece, overlap = PIECE * L0, PIECE_OVERLAP * L0
     second_n = max(1, math.ceil(SECOND_MOST * len(shapes))) if shapes else 0
-    budget = DRAW_MOST * L0   # 窓で 1 本ずつ描く長さの上限（線の長さと、筆を離す 1 コマ分の道のりの合計）
-    lift = LIFT_COST * L0
 
     def make(pts, lo, hi, whole=False):
         if amp > 0 and len(pts) >= 3:
@@ -1050,13 +1045,11 @@ def outline_plan(base):
             return None
         return one
 
-    # 1 回目: 大きい形から、1 本目の線で形を取る（長さの上限の SECOND_ROOM を 2 本目に残す）
+    # 1 回目: 大きい形から、1 本目の線で形を取る
     plan_ = []   # (形の番号, 形の大きさ, 線の点の列, 1 本目のストローク)
-    used, got = 0.0, 0.0
+    got = 0.0
     for si, (_size, kind, p) in enumerate(shapes):
         sil = kind == "silhouette"
-        if len(plan_) >= OUTLINE_MOST or used >= (1 - SECOND_ROOM) * budget:
-            break
         got += sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
         full = rf.chaikin_open([(x / k, y / k) for x, y in p], 2)
         for part in _split(full, piece, overlap):
@@ -1064,17 +1057,15 @@ def outline_plan(base):
                 one = make(run, *PRESSURE, whole=sil)
                 if one is not None:
                     plan_.append((si, round(_size / k, 1), run, one))
-                    used += sh.length(one) + lift
-    # 2 回目: 大きい方の形に、少しずらした軽い 2 本目を重ねる（探る線）。長さの上限の内だけ
+    # 2 回目: 大きい方の形に、少しずらした軽い 2 本目を重ねる（探る線）
     seconds = {}
     for j, (si, _sz, run, _one) in enumerate(plan_):
-        if si >= second_n or len(plan_) + len(seconds) >= OUTLINE_MOST:
+        if si >= second_n:
             continue
         d = rng.choice((-1, 1)) * SECOND_SHIFT * L0
         two = make(_trim(_shift(run, d), SECOND_TRIM), *SECOND_PRESSURE)
-        if two is not None and used + sh.length(two) + lift <= budget:
+        if two is not None:
             seconds[j] = two
-            used += sh.length(two) + lift
     out, form_size = [], []
     for j, (si, sz, _run, one) in enumerate(plan_):   # 描く順は形ごと（1 本目のすぐ後に 2 本目）
         for s_ in (one, seconds.get(j)):

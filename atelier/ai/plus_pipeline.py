@@ -682,10 +682,10 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
                                         and set(checked.unknown)<=set(review.unknown)):
                 output,review=tinted,checked
                 note("衣服の固有色だけ修正",output,**evidence)
-        attempts=0
+        attempts=0  # 種をずらす数え。直す崩れの数には上限を置かない（前は 2 件で打ち切り、3 件目からの崩れを直さずに残した）
         for d in review.defects:
             check_stop()
-            if d not in review.defects or d.box is None or attempts>=2:
+            if d not in review.defects or d.box is None:
                 continue
             if d.kind in ("reviewed_background_mark","reviewed_apple_glint","reviewed_pear_glint"):
                 from atelier.ai.plus_retouch import repair_dark_mark,soften_fruit_glint

@@ -171,9 +171,8 @@ PHASES = [
 NAMES = [p[0] for p in PHASES]
 # ラフ画は土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、ラフ画だけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
-FOUNDATION_STEPS = 20   # 表に出さない構図の基準に使うステップ数の上限
-EARLY_STEPS = 0.5     # アタリの描く速さ（工程の数の割合）。アタリはラフで、線画や清書と同じレベルまで仕上げない
-LINE_STEPS = 0.8      # 線画の描く速さ。清書以降（下塗り・光源・影・ディテール・仕上げ）は割合 1.0 で時間をかける
+# 描く工程の数（ステップ数）は、土台・アタリ・線画・直しのどれも設定のまま描く。時間を理由に減らさない（質が先。
+# 前は土台を 20、アタリを 0.5 倍、線画を 0.8 倍に減らしていた）
 LINE_STRENGTH = 0.6   # 下描き: アタリの線に沿う強さ（T2I-Adapter の効き。0.8 では霞みと枠が出た）
 HAIR_STRAND = 0.06    # 線画で引かない髪の 1 本 1 本: 髪の上の補足の線で、長さがこの割合（短い辺）より短い物。長い髪の流れは引く（私の推測）
 LINE_INK_KEEP = 0.6   # 線画: ペンなぞりのあと、濃い線の割合が土台のこの割合を切ったら線の暗さを戻す（私の推測）
@@ -1150,18 +1149,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         accepted = st.get("pro_foundation") if prefer_quality else None
         if accepted is not None:
             return accepted[1]
-        steps0 = getattr(painter, "steps", None)
-        try:
-            if prefer_quality and isinstance(steps0, int):
-                painter.steps = min(steps0, FOUNDATION_STEPS)
-            image = painter.paint(st["prompt"], seed, size=(w, h))
-            tell(st["prompt"])
-            if prefer_quality:
-                st["pro_foundation"] = (seed, image)
-            return image
-        finally:
-            if isinstance(steps0, int):
-                painter.steps = steps0
+        image = painter.paint(st["prompt"], seed, size=(w, h))
+        tell(st["prompt"])
+        if prefer_quality:
+            st["pro_foundation"] = (seed, image)
+        return image
 
     def paint_base():
         """土台: 頼みの言葉そのままで一発で描いた絵（人間で言う 80 点のラフ画）。工程はこの絵を 100 点へ磨き上げる。
@@ -1202,26 +1194,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """今の描く工程の数（偽の模型など持たない物は None）。同じ計算かどうかの見分けに使う"""
         s0 = getattr(painter, "steps", None)
         return s0 if isinstance(s0, int) else None
-
-    def steps(ratio, *, preparation=False):
-        s0 = getattr(painter, "steps", None)
-        if isinstance(s0, int) and (preparation or not prefer_quality):
-            painter.steps = max(4, int(s0 * ratio))
-        return s0
-
-    def unsteps(s0):
-        if isinstance(s0, int):
-            painter.steps = s0
-
-    def stage_steps(i):
-        """工程ごとの描く速さ（工程の数の割合）。序盤（ラフ画・アタリ）はラフで十分なので
-        軽くし、線画は少し軽く、清書以降（清書・下塗り・光源・影・ディテール・仕上げ）は 1.0。
-        時間をかけるべきは線画以降、特に清書以降（利用者の指示、2026-11-27）。線画だけの頼みの線の仕上げは前のまま線画と同じ速さ"""
-        if i <= 2:
-            return EARLY_STEPS
-        if i == 3 or (line_art and i == 4):
-            return LINE_STEPS
-        return 1.0
 
     def hands_of(img, tags=None):
         """手・足・顔の検品。読んだタグ（靴を履いているか）を渡す。タグを渡さないと、靴の先を足の指として数え、
@@ -1571,13 +1543,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         elif tool_atari:
             img = base
         else:
-            s0 = steps(EARLY_STEPS)
-            try:
-                tell(rough_prompt())
-                words.append(rough_prompt())
-                img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも模型の拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
-            finally:
-                unsteps(s0)
+            tell(rough_prompt())
+            words.append(rough_prompt())
+            img = painter.paint(rough_prompt(), s, on_step=on_step, size=(w, h))   # アタリも模型の拡散の途中の絵は窓へ渡さない（描けた線は show_phase で渡す）
         if tool_atari and (img is None or img.convert("L").getextrema()[0] == 255):
             raise RuntimeError("アタリを引くためのラフ画がありません")
         # アタリのガイドは、土台の絵（完成形）そのものから起こす。土台と別の絵を描くと最初から
@@ -1643,17 +1611,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         else:
             if guides is None:
                 say("色鉛筆で引けるアタリを決められませんでした。画面にはラフ画を残します")
-            s0 = steps(EARLY_STEPS)
-            try:
-                d = draft_from(img, v)
-                img = d["image"]
-                words += d["words"]
-                if st["prompt"] != prompt:
-                    w2 = d_wear(img, v)
-                    img = w2["image"]
-                    words += w2["words"]
-            finally:
-                unsteps(s0)
+            d = draft_from(img, v)
+            img = d["image"]
+            words += d["words"]
+            if st["prompt"] != prompt:
+                w2 = d_wear(img, v)
+                img = w2["image"]
+                words += w2["words"]
         # 見せ方: アタリはラフの上に描く物。ラフを薄く下に敷いた合成を表示に使うと、
         # 筆の見せ方でラフの線が消えず、新しい線だけが足されていく。敷かないと、
         # ずれた線が二重に見えてチラつき、後から元の線を消す汚い見え方になる
@@ -1842,7 +1806,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         words.append(words2)
         protect = [b for b in [pt.face_box(st.get("points") or {})] if b]
         mask, by_parts = pt.wear_mask(img, protect)
-        tried = _inside(keep_tone(painter.redraw(words2, st["seed"] + 131 + v * 1000, img, mask, strength=REPAINT, max_scale=1.0), img, "服・髪・持ち物", mask), img, mask)
+        tried = _inside(keep_tone(painter.redraw(words2, st["seed"] + 131 + v * 1000, img, mask, strength=REPAINT), img, "服・髪・持ち物", mask), img, mask)
         tried = admit(img, tried, "服・髪・持ち物")
         return {"image": tried, "words": words, "numbers": {"by_parts": by_parts}}
 
@@ -2256,22 +2220,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             img = scene_strokes.pen_reference(raw, img)
         base_line = img   # ペンでなぞる前の線。なぞった絵の線が薄れたら、暗さをここから戻す
         s = st["seed"] + v * 1000
-        s0 = steps(LINE_STEPS)   # 線画は少し軽く描く。時間をかけるのは清書以降
-        try:
-            if can_refine:
-                say("ラフをペンでなぞって、線画を描いています")
-                tell(pen_prompt())
-                words.append(pen_prompt())
-                img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
-            elif can_line:
-                say("ラフをペンでなぞって、線画を描いています")
-                tell(pen_prompt())
-                words.append(pen_prompt())
-                img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
-            else:
-                say("この模型は描き重ねられないので、ラフのまま線を確かめます")
-        finally:
-            unsteps(s0)
+        if can_refine:
+            say("ラフをペンでなぞって、線画を描いています")
+            tell(pen_prompt())
+            words.append(pen_prompt())
+            img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
+        elif can_line:
+            say("ラフをペンでなぞって、線画を描いています")
+            tell(pen_prompt())
+            words.append(pen_prompt())
+            img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
+        else:
+            say("この模型は描き重ねられないので、ラフのまま線を確かめます")
         if base_line is not None and img is not None:
             # 線の濃さの見張り。色と明るさの見張り（keep_tone）は暗い所の下位 5% を見るので、
             # 細い線が薄くなる崩れを見逃す。濃い線の割合が土台の 6 割を切ったら、土台の線の
@@ -5234,11 +5194,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 words = f"{', '.join(str(x) for x in missing)}, {words}"
                             say(f"アタリ全体を描き直しています（強さ {strength}）: " + "、".join(s.get("flaws", [])[:3]))
                             tell(words)
-                            s0 = steps(stage_steps(i))
-                            try:
-                                raw = painter.refine(words, mseed, cur, strength=strength, on_step=on_step)
-                            finally:
-                                unsteps(s0)
+                            raw = painter.refine(words, mseed, cur, strength=strength, on_step=on_step)
                             # 下描きの描き重ねと同じ守りを掛ける。守りが無いと、直しのたびに霞んで色が薄くなり、
                             # 汚れが広がって良いアタリが壊れる（検証 45696035067: アタリの直しのあとで対比 35.9 → 12.8）
                             kept = keep_tone(raw, cur, "構図の直し")
@@ -5305,17 +5261,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 tell(words)
                                 if sent != words:
                                     say(f"{COMPLEMENT_NOTE}{hint['words']}")
-                                # 線の段階（〜線画。線画モードの「線の仕上げ」も）の直しは、絵を広げずに
-                                # 描く。線だけの絵に細部の画素数を稼ぐ広げは要らず、広げた分だけ
-                                # 1 回の直しが重くなる（画素数 2.25 倍）。色の段階の直しは今までどおり広げる。
-                                # 速さも工程ごとに分ける（序盤は軽く、清書以降はそのまま）。
-                                # 途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
-                                s0 = steps(stage_steps(i))
-                                try:
-                                    raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step,
-                                                         max_scale=1.0 if i <= 4 else None)
-                                finally:
-                                    unsteps(s0)
+                                # 直しはどの工程でも、絵を広げて設定のステップ数で描く（前は線の段階だけ、時間を理由に
+                                # 広げず、ステップ数も減らしていた）。途中の絵も出す（on_step）。出さないと、直しの間ずっと筆が止まって見える
+                                raw = painter.redraw(sent, mseed, cur, m, strength=strength, clean=clean, on_step=on_step)
                                 if how.get("mask") == "wear":
                                     raw = keep_tone(raw, cur, "服・髪・持ち物", m)
                                 tried = _inside(raw, cur, m)
