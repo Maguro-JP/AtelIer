@@ -149,9 +149,16 @@ def user_terms() -> dict[str, str]:
     """利用者が画面で直した語（読めなかった語に付けたタグ）と、言葉の模型が 1 語ずつ訳した語。表より先に引く"""
     try:
         from atelier.words import dictionary as worddict
-        return worddict.terms()
+        from atelier.words.proper_names import table
+        # 広く知られた名前の表を下に敷き、利用者の辞書を上に重ねる（利用者が直した読みを正にする）。
+        # 前は表に無い名前が読めなかった語になり、東京タワーの夜景が night だけになった
+        return {**table(), **worddict.terms()}
     except Exception:   # 置き場が読めなくても表だけで読む
-        return {}
+        try:
+            from atelier.words.proper_names import table
+            return table()
+        except Exception:
+            return {}
 
 
 def _kind(ch: str) -> str:
