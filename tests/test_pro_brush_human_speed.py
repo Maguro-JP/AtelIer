@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np  # noqa: E402
+from atelier.paint import replay_job  # noqa: E402
 from PIL import Image  # noqa: E402
 
 SHEET = Path(__file__).resolve().parents[1] / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg"
@@ -32,7 +33,7 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         end = time.time() + 300
         while job.advance(1) is None and not job.done and time.time() < end:
             time.sleep(0.05)   # 裏のスレッドが筆の運びを作り終えるまで（描き始める前は筆を出さない）
-        human = tool_motion.TOOLS["brush"].speed_px(tool_motion.px_per_mm(figure.size)) / 60.0
+        human = tool_motion.TOOLS["brush"].speed_px(tool_motion.px_per_mm(figure.size)) / 60.0 * replay_job.PRO_PACE
         self.assertAlmostEqual(human, job.speed, delta=human * 1e-6, msg="筆の速さが人の筆の速さと違う")
         moves, prev = [], None
         while not job.done:
