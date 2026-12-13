@@ -2,8 +2,9 @@
 
 - 色の工程は人の塗り方の運び（atelier/paint/human_paint.py）で、太い筆から細い筆へ重ねて塗る。前は Plus の塗りの運びで
   区画を縁から帯で埋め切ってから次へ移り、最後に 1 画素の筆で残りを拾った（プリンターのような動き）
-- 線は下絵。清書の線のレイヤーは色のレイヤーより上に置き、色のレイヤーは線の下も面として塗る（線の形の穴を開けない）。
-  色の筆は線をなぞらない（線を消しに行く動きを見せない）。描いた線は、どの画風でも消さない・隠さない（0.1.308）
+- 線は下絵。清書の線のレイヤーは色のレイヤーの下に置き（decisions.md 2026-12-05 の順）、色で消えてよい。色のレイヤーは
+  線の下も面として塗る（線の形の穴を開けない）。色の筆は線をなぞらない（線を消しに行く動きを見せない）。
+  描いた線のレイヤーは、どの画風でも消さない・隠さない（0.1.308）。線を強調する画風は、一番上の「線の重ね」が線を見せる
 """
 import os
 import sys
@@ -48,6 +49,7 @@ class ProColorPhaseTest(unittest.TestCase):
         from atelier.paint.tool_player import ToolPlayer
         w = self.w
         w._pro_keep_lines = keep_lines
+        w._pro_keep_ink = keep_lines   # 線の重ねを置く回か（_pro_line_overlay が読む）
         size = w.canvas.size_px()
         line = _lines(size)
         w._tool_prepare(line.convert("RGB"), "清書", "gpen")
@@ -91,25 +93,38 @@ class ProColorPhaseTest(unittest.TestCase):
 
     def _order(self):
         names = [x.name for x in self.w.canvas.layers]
-        return names.index("清書") > names.index("塗り")
+        return names.index("清書") < names.index("塗り")
 
     def test_strong_line_style_keeps_the_clean_lines(self):
+        """線を強調する画風: 清書は塗りの下（表の順）。描き終えたあとの線の重ね（一番上）で、清書の線の芯が見える"""
+        from atelier.app.window.image_convert import qimage_to_pil
         p, core, out, paint, _steps = self._paint(True)
-        self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
-        kept = float((out[core].max(axis=1) < 90).mean())
-        self.assertGreaterEqual(kept, 0.99, f"清書の線の芯のうち塗りのあとも見える割合 {kept:.3f}")
+        self.assertTrue(self._order(), "清書のレイヤーが塗りの下に無い")
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
         far = ~core & (flat.min(axis=2) < 250)
         self.assertEqual(0, int((np.abs(out - flat).max(axis=2) > FINISH)[far].sum()), "線の外の塗る所が手本と違う")
         self.w._tool_prepare(_flat(self.w.canvas.size_px()), "影", "brush")
         self.assertTrue(self.w._run_layers()["清書"].visible, "線を強調する画風で清書を隠した")
+        self.w._pro_line_overlay()
+        names = [x.name for x in self.w.canvas.layers]
+        self.assertEqual(names[-1], "線の重ね")
+        self.assertLess(names.index("清書"), names.index("塗り"))
+        self.assertLess(names.index("塗り"), names.index("影"))
+        # 線の重ね（周りの色を暗くした色トレス。pro.TRACE_DARK）は、清書の線の芯を全部、濃い画素で受け持つ
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        over = np.asarray(qimage_to_pil_rgba(self.w._run_layers()["線の重ね"].image))
+        kept = float((over[..., 3][core] >= 128).mean())
+        self.assertGreaterEqual(kept, 0.99, f"清書の線の芯のうち線の重ねが受け持つ割合 {kept:.3f}")
+        shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
+        self.assertLess(float(shown[core].mean()), float(flat[core].mean()) * 0.8, "線の重ねの線が見え方で暗くなっていない")
 
     def test_default_style_follows_the_painting(self):
-        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。色の工程の途中（影）でも、
-        描き終えたあと（_tool_lines_to_sketch）でも清書を隠さない。見え方は線の外で手本と FINISH の内で同じ"""
+        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの下（色で消えてよい）。
+        色の工程の途中（影）でも、描き終えたあと（_tool_lines_to_sketch）でも清書のレイヤーを隠さない・消さない。
+        見え方は線の外で手本と FINISH の内で同じ"""
         p, core, out, paint, _steps = self._paint(False)
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
-        self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
+        self.assertTrue(self._order(), "清書のレイヤーが塗りの下に無い")
         body = (255 - flat).max(axis=2) > FINISH   # 紙と FINISH より違う、塗る所（それより小さい差は筆で塗らずに残す）
         self.assertTrue((paint[..., 3][core & body] == 255).all(), "塗りのレイヤーに線の形の穴がある")
         self.assertEqual(0, int((paint[..., :3].max(axis=2) < 90)[core & body].sum()), "塗りのレイヤーが線の下を線の色で塗った")
@@ -117,14 +132,14 @@ class ProColorPhaseTest(unittest.TestCase):
         self.assertTrue(self.w._run_layers()["清書"].visible, "描き終える前に清書を隠した（絵の線が一度に消える）")
         self.w._tool_lines_to_sketch()
         self.assertTrue(self.w._run_layers()["清書"].visible, "描き終えたあとに清書を隠した（描いた線を消さない）")
-        from atelier.app.window.image_convert import qimage_to_pil
-        # 線は隠さないので、見え方は線の所で清書の線、線の外で手本と FINISH の内で同じ（0.1.308 までの試験は清書を隠したあとの
-        # 見え方を線の所も含めて手本と比べ、線の画素 1553 を違いとして数えていた。設計は「描いた線は消さない・隠さない」）
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        # 清書のレイヤーは隠さないが、塗りの下にあるので、見え方は線の外で手本と FINISH の内で同じ（線の所は塗りの面の色）
         shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
         # 線の下とみる所は、清書の線の芯を 1 画素広げた所（_ink_core。線の下を面の色で埋める所）
         line = np.asarray(_lines(out.shape[1::-1]).filter(ImageFilter.MaxFilter(3)))[..., 3] > 0
         self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH)[~line].sum()), "線の外の見え方が手本と違う")
-        self.assertGreaterEqual(float((shown[core].max(axis=1) < 90).mean()), 0.99, "清書の線の芯が見えない")
+        ink = np.asarray(qimage_to_pil_rgba(self.w._run_layers()["清書"].image))[..., 3] >= 128
+        self.assertTrue((ink == core).all(), "清書のレイヤーの線を消した・変えた")
 
     def test_color_phase_paints_with_layered_brush_strokes(self):
         """太い筆から細い筆へ重ねて塗る。置いた画素はどのコマも、そのコマの筆の区切りの中（最後に一度に置く所が無い）"""
@@ -224,8 +239,8 @@ class ProColorPhaseTest(unittest.TestCase):
             grow[1:-1, 1:-1] = grow[1:-1, 1:-1] & grow[:-2, 1:-1] & grow[2:, 1:-1] & grow[1:-1, :-2] & grow[1:-1, 2:]
         self.assertEqual(0, int(((np.abs(prev - shown0).max(axis=2) > 0) & grow).sum()), "直しの囲みの外の見え方が変わった")
         names = [x.name for x in w.canvas.layers]
+        self.assertLess(names.index("清書"), names.index("塗り"))
         self.assertLess(names.index("塗り"), names.index("塗り（直し）"))
-        self.assertLess(names.index("塗り（直し）"), names.index("清書"))
         mend = np.asarray(qimage_to_pil_rgba(w._run_layers()["塗り（直し）"].image))
         face = np.zeros(core.shape, bool)
         face[40:80, 40:90] = True
