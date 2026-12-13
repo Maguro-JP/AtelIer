@@ -15,6 +15,7 @@ TOP_ROWS = 0.02         # 人物の上の端から、この割合（人物の高
 HAIR_DIFF = 20.0        # 髪の色からこの差（Lab）の内を髪とみる（影の段の付いた髪も入る幅。私の推測）
 HAIR_LEAST, HAIR_MOST = 0.004, 0.45   # 髪とみる広さの割合（絵の広さの倍）。外れたら読めないとする（私の推測）
 SKIN_LEAST = 0.03       # 髪の囲みの中で髪でない所のうち、肌の色の割合がこれ以上なら顔の付いた髪とみる（空や背景の帯を髪にしない。私の推測）
+GUESS_SIDE = 320        # 髪の塊の見当を付ける絵の長い辺（画素）。縁はこの大きさに縛られず、元の大きさで決め直す
 SKIN_APART = 12.0       # 髪の色と肌の色の差（Lab）がこれより小さい絵は、髪を色で分けられないとする（私の推測）
 HAIR_SHARE = 0.6        # 道の点のこの割合より多くが髪の上にある線を、髪の線とみる（私の推測）
 CROWN_THIN = 0.04       # 根元の見当で落とす細い毛の太さの半分（髪の高さの倍）。アホ毛より太く、頭の髪の塊より細い（私の推測）
@@ -43,7 +44,9 @@ def mask(image, size=None, labels=None):
             return _resize(hair, out_size)
         return None
     from skimage import color
-    k = min(1.0, 320 / max(rgb_img.size))
+    # 髪の塊の見当は縮めた絵で付け（縁の毛羽・線の際の灰色の輪を髪につなげない）、縁は元の大きさの色で決め直す
+    # （_edge_at_full）。前は縮めた絵の髪をそのまま引き伸ばして返し、実寸の絵（長い辺 2000〜3500 画素）では縁が 11 画素刻みに粗くなった
+    k = min(1.0, GUESS_SIDE / max(rgb_img.size))
     small = rgb_img.resize((max(8, round(rgb_img.width * k)), max(8, round(rgb_img.height * k))), Image.BILINEAR)
     rgb = np.asarray(small)
     lab = color.rgb2lab(rgb.astype(np.float32) / 255.0)
@@ -64,6 +67,7 @@ def mask(image, size=None, labels=None):
     to_hair = np.linalg.norm(lab - tone, axis=2)
     skin = fg & _skin(rgb) & ~seed
     near = fg & (to_hair < HAIR_DIFF)
+    skin_tone = None
     if skin.sum() >= 20:
         # 肌に近い色の髪（金・橙）では、髪の色の幅が顔や体の肌まで広がった。肌の色に近い画素は髪から外し、
         # 2 つの色が見分けられないほど近いときは読めないとする
@@ -85,7 +89,39 @@ def mask(image, size=None, labels=None):
     rest = ~hair[box] & fg[box]
     if not rest.any() or _skin(rgb[box])[rest].mean() < SKIN_LEAST:
         return None
+    if k < 1.0:
+        hair = _edge_at_full(rgb_img, hair, np.median(rim, axis=0), tone, skin_tone)
     return _resize(hair, out_size)
+
+
+def _edge_at_full(rgb_img, hair_small, ground, tone, skin_tone):
+    """縮めた絵の髪（hair_small）の縁の帯だけを、元の大きさの画素の色で髪かどうか決め直す。帯の外は縮めた絵の判定のまま。
+    帯の幅は縮めた絵の 1 画素の広さより少し広く取る（引き伸ばした階段の角が帯に収まる）"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color
+
+    W, H = rgb_img.size
+    coarse = _resize(hair_small, (W, H))
+    r = int(math.ceil(max(W, H) / max(hair_small.shape))) + 1
+    band = ndimage.binary_dilation(coarse, iterations=r) & ~ndimage.binary_erosion(coarse, iterations=r)
+    ys, xs = np.nonzero(band)
+    if not len(ys):
+        return coarse
+    lab = color.rgb2lab(np.asarray(rgb_img)[ys, xs].astype(np.float32)[None] / 255.0)[0]
+    to_hair = np.linalg.norm(lab - tone, axis=1)
+    keep = (np.linalg.norm(lab - ground, axis=1) > BG_DIFF) & (to_hair < HAIR_DIFF)
+    if skin_tone is not None:
+        keep &= to_hair < np.linalg.norm(lab - skin_tone, axis=1)
+    out = coarse & ~band
+    out[ys[keep], xs[keep]] = True
+    # 帯の中で、帯の内側の髪につながらない欠片（線の際の灰色・肌の陰）は髪にしない
+    parts, _ = ndimage.label(out, structure=np.ones((3, 3)))
+    core = np.unique(parts[coarse & ~band])
+    fine = np.isin(parts, core[core > 0])
+    if not (HAIR_LEAST <= fine.mean() <= HAIR_MOST):
+        return coarse   # 細い髪で帯の内側が残らないときは、縮めた絵の判定を使う
+    return fine
 
 
 def _resize(m, size):
@@ -119,8 +155,8 @@ def hair_paths(paths, hair):
     from scipy.ndimage import binary_dilation
     if hair is None:
         return [False] * len(paths)
-    wide = binary_dilation(hair, iterations=2)
-    h, w = wide.shape
+    h, w = hair.shape
+    wide = binary_dilation(hair, iterations=max(2, round(min(h, w) / 300)))   # 髪の縁の線の太さほど広げる（線は絵が大きいほど太い）
     out = []
     for path in paths:
         if len(path) < 2:
