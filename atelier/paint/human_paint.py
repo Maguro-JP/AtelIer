@@ -1,17 +1,18 @@
 """Pro の色の工程（塗り・影・明暗・ハイライト・仕上げ）の筆の運びを、人の塗り方で作る。
 
-前は Plus の塗り（plus_reveal.ColorReplay）の運びを使っていた。色ごと・形ごとに 1 つの区画を縁から内へ帯で埋め切ってから
-次の区画へ移り、最後に 1 画素の筆で残りを拾うので、区画を順に埋めるプリンターのような動きに見えた。
-ここでは人と同じく、太い筆から細い筆へ、絵全体に何度も重ねて塗る（絵を描く手順をまねる手法の、太さを替えて重ねる
-ストローク。A. Hertzmann, "Painterly Rendering with Curved Brush Strokes of Multiple Sizes", SIGGRAPH 1998 を元にした）。
-- 筆の太さごとに 1 回ずつ、絵全体を塗る（太い筆でざっくり → 細い筆で整える）。1 つの区画を塗り切ってから次へ、をしない
-- 1 本のストロークは、形の流れ（色の境目の向きを広くならした向き。髪の流れ、服のしわ、体の丸み）に沿って曲がりながら伸びる
-- 筆の色は、そのストロークの始めの所の手本の色（筆の太さでならした色）の 1 色。色の違う所に来たら筆を上げる
-- 筆が置くのは、塗る所（手本と今の見え方が違う所）の中で、筆の色が手本の色に TOL の内で近く、今の色より手本に近づく画素だけ。
-  今の色を手本から遠ざける画素（前の工程の色を消す・壊す所）には置かない
-- 次のストロークは、今の筆の近くの候補からばらばらに選ぶ（升や行の順にたどらない）
-- 細い筆は、手本との差が NEED[-1]（refine_ops.FINISH_TOL と同じ 8）を超える画素が無くなるまで重ねる。それより小さい差は
-  目で見分けにくいので残す。最後に残りを一度に置く・1 画素の筆で拾い回る動きはしない（どの色も筆で塗る）
+人の塗り方（docs/knowledge/tech/2026-12-13-paint-layers.md）:
+- 描いた物（線・前の工程の色）は消さない。上のレイヤーに重ねて描く。影は暗くする所だけ、ハイライトは明るくする所だけに置く
+- 大きな面を太い筆で、形の流れに沿って、色ごとにざっくり塗ってから、細い筆で細部へ移る。区画を 1 つずつ埋め切らない
+- 下塗りの「透明部分をロック」「クリッピング」と同じく、筆は塗る物の形の中だけに色を置く（はみ出しを消して整えない）
+
+前の作り（0.1.306〜0.1.308）は、筆の 1 色（ならした手本の色）を、手本に近づく画素だけに置いた。筆の丸の中で置く画素と
+置かない画素がまだらになり（水玉のように見えた）、太い筆が 1 秒ほどで絵全体を塗ってから、細い筆の何千本もの短い
+ストロークで残りを拾った。ここでは次の形にする。
+- 塗る所は、ならした今の見え方と、ならした手本の差が NEED を超える所（模型の絵の粒の違いで、まだらな塗る所を作らない）
+- 1 本のストロークは、始めの所の手本の色を筆の色とし、筆の丸の中で、塗る所かつ手本の色が筆の色と TOL の内の画素に、
+  その画素の手本の色を置く（形の中だけに置く。置いた画素は手本そのものなので、見え方が手本から遠ざかる画素は出ない）
+- 太い筆は、筆の丸の多くが塗る所に入る所（大きな面）からだけ始める。細かい所は細い筆に残す
+- 紙の白に戻す（色の上に紙の白を置く）画素は塗る所に入れない（消しゴムと同じになる）。ハイライトの工程だけは白い光を置ける
 使うのは numpy だけ（配る版に scipy は入っていない）。
 """
 from __future__ import annotations
@@ -20,12 +21,16 @@ import math
 
 import numpy as np
 
-TOL = (56, 36, 22, 14)     # 筆の太さの段ごとの、筆の色と手本の色の差の上限（各色の差の最大。太い筆ほど広く。私の推測）
-NEED = (40, 24, 14, 2)     # 段ごとの、塗る所とみる手本との差（これより違う画素だけを塗る）。最後の段を 8 にすると、なめらかな面に筆ごとの 8 までの色の段が帯や斜めの筋として見えた（256×384 で帯の画素 1387、2 で 0。私の推測の値）
+TOL = (48, 32, 20, 12)     # 段ごとの、筆の色と同じ物とみる手本の色の差（ならした色の各色の差の最大。太い筆ほど広く。私の推測）
+NEED = 6                   # ならした今の見え方と手本の差がこれを超える所を塗る（模型の絵の粒は 4〜6 ほど違う。私の推測）
 SIZES = (1.0, 0.55, 0.3, 0.16)   # 段ごとの筆の半径（基の半径に掛ける）。私の推測
-MAX_STEPS = 14             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
-FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限（ふつうは 2〜3 回で塗る所が無くなる）
+FIT = 0.55                 # 太い筆の段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
+MAX_STEPS = 24             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
+FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
+FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
+SHARP = 24                 # 1 画素の差がこれを超える所は、ならした差によらず塗る（模型の絵の粒より大きい差。私の推測）
+PAPER = 250                # 紙の白とみる明るさ（各色の最小）
 
 
 def _blur(a: np.ndarray, r: int) -> np.ndarray:
@@ -61,72 +66,96 @@ def _flow(ref: np.ndarray, r: float):
     return np.cos(theta), np.sin(theta), strength
 
 
-def plan(before, target, radius: float, seed: int = 7):
+def todo_of(cur, goal, allow_white=False):
+    """塗る所: ならした見え方の差が NEED を超える画素。色の上に紙の白を置く画素は入れない（allow_white の工程だけ置く）"""
+    diff = np.abs(_blur(cur, 1) - _blur(goal, 1)).max(axis=2)
+    # ならすと細い角や 1 画素の色の境目の違いが薄まるので、1 画素で SHARP より違う所も塗る（粒の揺れはこれより小さい）
+    todo = (diff > NEED) | (np.abs(cur - goal).max(axis=2) > SHARP)
+    # 1 画素で FINISH より違う画素も塗る（描き終わりが手本と見分けられないように）。離れた点は、細い筆が形の流れに沿って
+    # 長く伸ばすストロークの通り道で一緒に拾う（点ごとに筆を置き直さない）
+    todo |= np.abs(cur - goal).max(axis=2) > FINISH
+    if not allow_white:
+        todo &= ~((goal.min(axis=2) >= PAPER) & (cur.min(axis=2) < PAPER))
+    return todo
+
+
+def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
-    ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）"""
+    ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
+    置いた画素は、その画素の手本の色にする（呼び手が手本から作ったレイヤーの画素を写す）。
+    under は上のレイヤーの線に隠れる所（bool の配列）。線の下と線の縁のにじみは、隣の面を塗る筆が色を問わずに一緒に置く
+    （人も線の下まで面の色で塗る。前はこの細い帯を一番細い筆が何千回も点で拾い、水玉のように見えた）"""
     cur = np.array(before, np.int16)
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
+    left = todo_of(cur, goal, allow_white)   # 塗る所（置いたら外す）
+    ref = _blur(goal, 1)                     # 同じ物かを見る色（粒をならした手本）
+    under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
     pos = None
-    # 最後の細い筆は、塗る所が無くなるまで重ねる（1 回目の候補の升に始めの点が無かった所を拾う）。最後の段は始めの画素の
-    # 手本の色で塗るので、1 回ごとに候補の画素は必ず塗られ、塗る所は減り続ける。FINE_MOST は機械が止まったときだけの安全の上限
+    flows = {}
+
     def stages():
         yield from enumerate(SIZES)
         for _ in range(FINE_MOST):
-            if not (np.abs(cur - goal).max(axis=2) > NEED[-1]).any():
+            if not left.any():
                 return
             yield len(SIZES) - 1, SIZES[-1]
     for stage, k in stages():
+        if not left.any():
+            break
         r = max(1.5, float(radius) * k)
-        tol, need = TOL[stage], NEED[stage]
+        tol = TOL[stage]
         last = stage == len(SIZES) - 1
-        # 最後の細い筆は手本の色そのもので塗る（ならした色では 1〜2 画素の線や境目のぼけに届かない）
-        ref = goal.astype(np.float32) if last else _blur(goal, max(1, int(round(r / 2))))
-        fx, fy, _ = _flow(_blur(goal, max(1, int(round(r)))), r)
-        err = np.abs(cur - goal).max(axis=2)
-        todo = err > need
-        if not todo.any():
+        if stage not in flows:
+            flows[stage] = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]   # 最後の細い筆を重ねる回は同じ流れを使い回す
+        fx, fy = flows[stage]
+        fit = _blur(left.astype(np.float32), max(1, int(round(r * 0.7)))) if not last else left.astype(np.float32)
+        ok = left & (fit >= (FIT if not last else 0.5))
+        if not ok.any():
             continue
-        # 始めの候補: 筆の半径ほどの升ごとに、手本との差の一番大きい画素（升は候補を選ぶためだけ。たどる順は下で決める）
+        # 始めの候補: 筆の半径ほどの升ごとに、筆の丸の多くが塗る所に入る画素（升は候補を選ぶためだけ。たどる順は下で決める）
         cell = max(1, int(round(r)))
-        ys, xs = np.nonzero(todo)
+        ys, xs = np.nonzero(ok)
         key = (ys // cell) * (w // cell + 2) + xs // cell
-        order = np.lexsort((-err[ys, xs], key))
+        order = np.lexsort((-fit[ys, xs], key))
         _, first = np.unique(key[order], return_index=True)
         cand = order[first]
-        cx, cy = xs[cand].astype(np.float64), ys[cand].astype(np.float64)
+        cx, cy = xs[cand], ys[cand]
         # 色の近い候補をまとめ、広い色から塗る（人は 1 色を取ったら、その色の所をざっくり塗る）
-        col = (ref[cy.astype(int), cx.astype(int)] // 40).astype(np.int64)
+        col = (ref[cy, cx] // 40).astype(np.int64)
         ckey = (col[:, 0] * 8 + col[:, 1]) * 8 + col[:, 2]
         groups = sorted(set(ckey.tolist()), key=lambda g: -int((ckey == g).sum()))
         for g in groups:
-            left = np.nonzero(ckey == g)[0]
-            while len(left):
+            rest = np.nonzero(ckey == g)[0]
+            while len(rest):
                 if pos is None:
-                    j = left[rng.integers(len(left))]
+                    j = rest[rng.integers(len(rest))]
                 else:
-                    d = (cx[left] - pos[0]) ** 2 + (cy[left] - pos[1]) ** 2
-                    near = left[np.argpartition(d, NEAR_PICK)[:NEAR_PICK]] if len(left) > NEAR_PICK else left
+                    d = (cx[rest] - pos[0]) ** 2 + (cy[rest] - pos[1]) ** 2
+                    near = rest[np.argpartition(d, NEAR_PICK)[:NEAR_PICK]] if len(rest) > NEAR_PICK else rest
                     j = near[rng.integers(len(near))]
-                left = left[left != j]
+                rest = rest[rest != j]
                 x0, y0 = int(cx[j]), int(cy[j])
-                if np.abs(cur[y0, x0] - goal[y0, x0]).max() <= need:
+                if not left[y0, x0]:
                     continue   # 前のストロークが塗った
-                color = np.clip(np.round(ref[y0, x0]), 0, 255).astype(np.int16)
-                pts = _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h)
-                events = list(_lay(pts, r, color, cur, goal, tol, need, w, h))
+                color = ref[y0, x0]
+                pts = _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, 0.0 if last else FIT * 0.6, under)
+                events = list(_lay(pts, r, color, left, ref, tol, w, h, under))
+                while len(events) > 1 and not len(events[-1][2]):
+                    events.pop()   # 何も置かない終わりの区切りは筆を運ばない
                 if not any(len(e[2]) for e in events):
                     continue
                 if pos is not None:
                     yield ("lift",)
                 yield from events
-                pos = pts[-1]
+                pos = events[-1][1][:2]
 
 
-def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h):
-    """(x0, y0) から、形の流れに沿って曲がりながら伸ばすストロークの点の並び。色が筆の色から tol より離れたら止める"""
+def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, least, under):
+    """(x0, y0) から、形の流れに沿って曲がりながら伸ばすストロークの点の並び。色が筆の色から tol より離れたら止め、
+    筆の丸の中の塗る所の割合（fit）が least を下回ったら止める（塗り終えた所の上を筆が這わない）"""
     pts = [(float(x0), float(y0))]
     dx = dy = 0.0
     x, y = float(x0), float(y0)
@@ -144,18 +173,18 @@ def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h):
         jx, jy = int(round(nx)), int(round(ny))
         if not (0 <= jx < w and 0 <= jy < h):
             break
-        if np.abs(ref[jy, jx] - color).max() > tol:
+        if (np.abs(ref[jy, jx] - color).max() > tol and not under[jy, jx]) or fit[jy, jx] < least:
             break
         x, y, dx, dy = nx, ny, vx, vy
         pts.append((x, y))
     return pts
 
 
-def _lay(pts, r, color, cur, goal, tol, need, w, h):
-    """点の並びを筆でたどり、区切りごとに置いた画素を出す。cur をその場で塗る"""
-    flat_cur = cur.reshape(-1, 3)
+def _lay(pts, r, color, left, ref, tol, w, h, under):
+    """点の並びを筆でたどり、区切りごとに置いた画素を出す。置くのは筆の丸の中の、塗る所（left）で手本の色が筆の色と
+    tol の内の画素。置いた画素は left から外す"""
     prev = pts[0]
-    ctuple = tuple(int(v) for v in color)
+    ctuple = tuple(int(round(float(v))) for v in color)
     yield ("move", (float(prev[0]), float(prev[1]), float(r)), np.zeros(0, np.int64), [], ctuple)   # 筆を置く所
     seq = pts if len(pts) > 1 else [pts[0], pts[0]]
     for p in seq[1:]:
@@ -171,15 +200,9 @@ def _lay(pts, r, color, cur, goal, tol, need, w, h):
             n = ddx * ddx + ddy * ddy
             t = np.clip(((xx - a[0]) * ddx + (yy - a[1]) * ddy) / n, 0.0, 1.0) if n else 0.0
             inside = (xx - (a[0] + t * ddx)) ** 2 + (yy - (a[1] + t * ddy)) ** 2 <= r * r
-            c = cur[y0:y1, x0:x1]
-            g = goal[y0:y1, x0:x1]
-            now_err = np.abs(c - g).max(axis=2)
-            near = np.abs(g - color).max(axis=2)   # 筆の色と手本の差（画素ごと）
-            # 置くのは今の色より手本に近づく画素だけ（各色の差の最大でも和でも）。前の工程の色を手本から遠ざけない
-            closer = (near < now_err) & (np.abs(g - color).sum(axis=2) <= np.abs(c - g).sum(axis=2))
-            ok = inside & (now_err > need) & (near <= tol) & closer
-            ys, xs = np.nonzero(ok)
+            same = (np.abs(ref[y0:y1, x0:x1] - color).max(axis=2) <= tol) | under[y0:y1, x0:x1]
+            ys, xs = np.nonzero(inside & same & left[y0:y1, x0:x1])
             idx = (ys + y0) * w + (xs + x0)
-            flat_cur[idx] = color
+            left.reshape(-1)[idx] = False
         yield ("move", (float(b[0]), float(b[1]), float(r)), idx, [(tuple(a), tuple(b), float(r))] if len(idx) else [], ctuple)
         prev = p
