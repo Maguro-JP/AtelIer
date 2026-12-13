@@ -44,13 +44,15 @@ class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
     sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True):
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
         # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
         # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
         self.sample = rgb_on_white(sample)
         self.raw = self.sample
         self.kind, self.tool, self.color = kind, tool, color
+        # 消しゴムを使うか。ラフ画は鉛筆で描き重ねるだけで、消しゴムで消して直さない（ハイライトも消して作らず、紙の白を残す）
+        self.erase = erase
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
         self.region = None
@@ -102,7 +104,8 @@ class ToolJob:
             for op in ops:
                 op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
             return ops
-        return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
+        ops = refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
+        return ops if self.erase else [op for op in ops if op.kind != "erase"]
 
     def refine_group(self, layer_rgba: np.ndarray, group, round_no: int, start=(0.0, 0.0), pixels: bool = False):
         """1 色（group）を塗り終えたところで、その色の所（と縁の 1 画素）だけを手本と比べ、近さと直す操作を返す。

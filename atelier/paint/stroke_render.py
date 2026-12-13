@@ -237,12 +237,42 @@ class _Ink:
         self.origin = QPoint(ox, oy)
         self.buffer = QImage(ex - ox, ey - oy, QImage.Format_ARGB32_Premultiplied)
         self.buffer.fill(0)
-        yield from _stamp_path(self.buffer, brush_for(st["tool"]), self.dabs, ox, oy, pts, width,
+        brush = brush_for(st["tool"])
+        yield from _stamp_path(self.buffer, brush, self.dabs, ox, oy, pts, width,
                                QColor(*[int(v) for v in st["color"]]), step=step)
+        if brush.grain > 0 or brush.max_alpha < 1.0:
+            # 窓のキャンバスと同じく、鉛筆の黒鉛は紙の凸にだけ付ける（canvas の apply_tooth）。ここで掛けないと、
+            # 細い鉛筆の線（点の大きさ 2 画素以下は点の粒が付かない）が、なめらかなデジタルの灰色の線に見えた
+            _tooth_at(self.buffer, ox, oy, brush.grain, brush.max_alpha)
         painter = QPainter(self.image)
         painter.drawImage(self.origin, self.buffer)
         painter.end()
         self.buffer = None
+
+
+TOOTH_SOFT = 0.15   # 紙の目の一番深い凹に残る濃さの割合の下限。0 なら凹は真っ白（私の推測）
+TOOTH_BITE = 1.0    # 凹の深さ 1 で濃さを下げる割合（紙の目の強さ grain の倍。私の推測）
+
+
+def _tooth_at(buffer, ox: int, oy: int, grain: float, ceiling: float):
+    """下書き buffer（前乗算の ARGB32、絵の (ox, oy) に置く）の濃さを、絵の上の位置の紙の目で下げ、上限でも抑える。
+    紙の目は brush と同じ模様を、下書きの左上でなく絵の上の位置で取る（線ごとに紙の目がずれると、重ねた線が凹を埋めた）"""
+    import numpy as np
+    from atelier.paint.brush import TOOTH_SIDE, paper_tooth, tooth_cap
+    w, h = buffer.width(), buffer.height()
+    if w <= 0 or h <= 0:
+        return
+    bpl = buffer.bytesPerLine() // 4
+    view = np.frombuffer(buffer.bits(), np.uint8).reshape(h, bpl, 4)[:, :w]
+    a = view[..., 3].astype(np.float32)
+    tooth = tooth_cap(ox, oy, w, h, max(0.0, grain))
+    t = paper_tooth()
+    depth = np.clip((0.8 - t[(np.arange(oy, oy + h) % TOOTH_SIDE)[:, None], (np.arange(ox, ox + w) % TOOTH_SIDE)[None, :]]) / 0.6, 0.0, 1.0)
+    # 鉛筆の芯は紙の凸にしか触れず、凹が白く残る。上限で抑えるだけでは、上限より薄い線と、点の重なりで真っ黒になった線の芯に
+    # 紙の目が出ず、なめらかなデジタルの線に見えた。凹の深さに比例して濃さを下げ（筆圧によらず紙の目が出て、縁もかすれる）、上限でも抑える
+    want = np.minimum(a * np.clip(1.0 - TOOTH_BITE * grain * depth, TOOTH_SOFT, 1.0), tooth * (255.0 * min(1.0, ceiling)))
+    k = (want / np.maximum(a, 1.0))[..., None]
+    view[...] = np.where((a > 0)[..., None], np.rint(view * k), view).astype(np.uint8)
 
 
 class Replay:

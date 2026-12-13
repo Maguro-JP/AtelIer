@@ -50,6 +50,14 @@ SIDE = {**STAND, "right_shoulder": (126, 96), "left_shoulder": (131, 96), "right
 HEAD = (102, 18, 154, 82)   # 人形の頭（髪を含む）の枠
 
 
+
+GRAIN_SPAN = 9   # 紙の目の粒をならす幅（画素）。線の太さの段（線を継いだ所）は、この幅でならしても残る
+
+
+def grainless(ink):
+    """線に沿った墨の量を、紙の目の粒の幅でならした物（端は切る）"""
+    return np.convolve(ink, np.ones(GRAIN_SPAN) / GRAIN_SPAN, mode="valid")
+
 def doll(points, details=False, room=False):
     """体の点から人形の土台の絵を描く。頭は HEAD の楕円、胴は肩と腰の四角、手足は関節を結ぶ太い線、首にマフラー。
     details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きならラフ画が変わる所）。
@@ -1114,7 +1122,8 @@ class RoundFourShapesTest(unittest.TestCase):
                             for t in range(int(lo) + 6, int(hi) - 6)])
             med = float(np.median(ink))
             self.assertEqual(int((ink < 0.3 * med).sum()), 0, st["what"])   # 途切れが無い
-            self.assertEqual(int((np.abs(np.diff(ink)) > 0.1 * med).sum()), 0, st["what"])   # 太さの段が無い
+            # 太さの段が無い。鉛筆の紙の目（1〜2 画素の粒）の濃淡は段ではないので、粒より長い幅でならしてから比べる
+            self.assertEqual(int((np.abs(np.diff(grainless(ink))) > 0.1 * med).sum()), 0, st["what"])
 
 
 def turning_signs(pts, H, step=0.1, least=3.0):
@@ -1238,7 +1247,7 @@ class RoundFourCheckTest(unittest.TestCase):
                             for t in range(int(lo) + 6, int(hi) - 6)])
             med = float(np.median(ink))
             self.assertEqual(int((ink < 0.3 * med).sum()), 0, st["what"])
-            self.assertLessEqual(float(np.abs(np.diff(ink)).max()), 0.1 * med, st["what"])
+            self.assertLessEqual(float(np.abs(np.diff(grainless(ink))).max()), 0.1 * med, st["what"])
 
     def test_mass_rough_fits_simple_shapes_and_draws_both_shoes(self):
         """S8: 体の点が無いときのラフ画は、主役の外形をなぞらず（主役の塊の線が無い）、色の塊ごとの単純な形（1 つの形のうねりは
