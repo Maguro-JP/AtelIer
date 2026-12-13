@@ -1657,3 +1657,17 @@
 - 直した日:
 - 担当: 試験の失敗の担当（claude/FIX-phases-tests-1213）
 - 止める試験: tests/test_phases.py、tests/test_phase_dirt.py
+
+## B-196 清書の道具とラフ画の線の名前を見る 2 つの試験が、今の描き分けを落としている（main でも落ちる）
+- 重さ: 軽い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13
+- 知った所: 試験の流し直し（main の 4033a7f で tests.test_scene_rough と tests.test_figure_guess が 1 件ずつ落ちた）
+- 症状: test_pro_scene_publishes_the_pen_and_cleanup_strokes_without_model_inking は清書の線の道具が gpen だけと見ていたが、清書は細部と髪の流れを細いペン（pen）で引く（scene_strokes.FINE_TIERS、0.1.302 から）。test_rough_draws_outlines_of_the_picture_without_guides はラフ画の線の名前を 当たり・輪郭・細部・調子 に限っていたが、ラフ画は探りの重ね線と背景の物も描く（rough_strokes.pencil_plan、0.1.301 から）
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_scene_rough tests.test_figure_guess（直す前は 1 件ずつ失敗）
+- 直し方: 試験の側を設計（decisions.md 2026-12-13 の清書の描き分け）に合わせた。清書は使う道具が gpen と pen の内で gpen を含むこと、線画は pencil だけ、ラフ画は pencil_plan の段の名前の内で目安の線を含まないことを見る。コードは変えていない
+- 直したコミット:
+- 修正版:
+- 直した日: 2026-12-13
+- 担当: 試験の担当（claude/FIX-scene-rough-1213）
+- 止める試験: tests/test_scene_rough.py、tests/test_figure_guess.py

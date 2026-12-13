@@ -76,12 +76,12 @@ class ProSketchWithoutPoseModel(unittest.TestCase):
             self.assertIn(need, got)
 
     def test_rough_draws_outlines_of_the_picture_without_guides(self):
-        """ラフ画は模型の絵から描く鉛筆画の線だけ（当たり・輪郭・細部・調子の斜線。人形の部品や中心の線・動きの線のような
-        目安の線を描かない）"""
+        """ラフ画は模型の絵から描く鉛筆画の線だけ（当たり・輪郭・探りの重ね線・細部・背景の物・調子の斜線。rough_strokes.pencil_plan。
+        人形の部品や中心の線・動きの線のような目安の線を描かない）"""
         from atelier.ai import stroke_shapes
         got = self.whats("ラフ画")
         self.assertIn("輪郭", got)
-        self.assertLessEqual(got, {"当たり", "輪郭", "細部", "調子"})
+        self.assertLessEqual(got, {"当たり", "輪郭", "探り", "細部", "背景", "調子"})
         self.assertFalse([w for w in got if stroke_shapes.is_guide(w)])
 
 
