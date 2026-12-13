@@ -1,9 +1,10 @@
 """Pro の色の工程の塗り方と、清書の線の扱いを、本物の窓の工程の立て方（_tool_prepare）と Canvas・ToolPlayer で数える試験。
 
-- 色の工程は Plus の塗りと同じ仕組み（plus_reveal.ColorReplay）で、工程のレイヤーの手本の画素を筆の形で置く。前は本物の
-  柔らかい筆で塗って縁を細い筆で何千回も合わせ（ナメクジの跡のような動き）、32 画素のかけらの画素合わせで四角く埋めた
-- 線は下絵として扱い、色で消えてよい（既定）。線を強調する画風の頼み（工程の印の keep_ink）のときだけ、色の工程は清書の
-  線の芯を塗らない。前は画風によらず色のレイヤーが清書の線を覆い、塗りの手本に線が無いと線が全部消えた
+- 色の工程は人の塗り方の運び（atelier/paint/human_paint.py）で、太い筆から細い筆へ重ねて塗る。前は Plus の塗りの運びで
+  区画を縁から帯で埋め切ってから次へ移り、最後に 1 画素の筆で残りを拾った（プリンターのような動き）
+- 線は下絵。清書の線のレイヤーは色のレイヤーより上に置き、色のレイヤーは線の下も面として塗る（線の形の穴を開けない）。
+  色の筆は線をなぞらない（線を消しに行く動きを見せない）。線を強調する画風（工程の印の keep_ink）では清書を見せたまま、
+  そうでない画風では塗りを描き終えたあとに清書を隠して下絵にする
 """
 import os
 import sys
@@ -44,7 +45,7 @@ class ProColorPhaseTest(unittest.TestCase):
     _close = T.ProWindowDrawsWithToolsTest._close
 
     def _paint(self, keep_lines):
-        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
+        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil, qimage_to_pil_rgba
         from atelier.paint.tool_player import ToolPlayer
         w = self.w
         w._pro_keep_lines = keep_lines
@@ -57,33 +58,73 @@ class ProColorPhaseTest(unittest.TestCase):
         p = ToolPlayer(w.canvas, threaded=False)
         p.rate = 50.0
         p.start(job, index)
+        steps = []   # 筆が画素を置いたコマごとの (置いた区切り, 増えた画素)
+        prev = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
         while p.active():
             p.step(0.05)
+            now = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
+            changed = (now != prev).any(axis=2)
+            if changed.any() or job.dabs:
+                steps.append((list(job.dabs), changed))
+            prev = now
         self.assertIsNone(p.error)
         core = np.asarray(line)[..., 3] >= 128
         out = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
-        return p, core, out
+        paint = np.asarray(qimage_to_pil_rgba(w._run_layers()["塗り"].image)).astype(int)
+        return p, core, out, paint, steps
+
+    def _order(self):
+        names = [x.name for x in self.w.canvas.layers]
+        return names.index("清書") > names.index("塗り")
 
     def test_strong_line_style_keeps_the_clean_lines(self):
-        p, core, out = self._paint(True)
+        p, core, out, paint, _steps = self._paint(True)
+        self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
         kept = float((out[core].max(axis=1) < 90).mean())
         self.assertGreaterEqual(kept, 0.99, f"清書の線の芯のうち塗りのあとも見える割合 {kept:.3f}")
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
-        paint = ~core & (flat.min(axis=2) < 250)
-        self.assertEqual(0, int((np.abs(out - flat).max(axis=2) > 0)[paint].sum()), "線の外の塗る所が手本と違う")
+        far = ~core & (flat.min(axis=2) < 250)
+        self.assertEqual(0, int((np.abs(out - flat).max(axis=2) > FINISH)[far].sum()), "線の外の塗る所が手本と違う")
+        self.w._tool_prepare(_flat(self.w.canvas.size_px()), "影", "brush")
+        self.assertTrue(self.w._run_layers()["清書"].visible, "線を強調する画風で清書を隠した")
 
     def test_default_style_follows_the_painting(self):
-        """線を強調しない画風では、色の工程の見え方が手本と画素ごとに同じ（線は色で消えてよい）"""
-        p, core, out = self._paint(False)
+        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。塗りを描き終えて次の色の工程に
+        入ると清書を隠し、見え方は手本と FINISH の内で同じ"""
+        p, core, out, paint, _steps = self._paint(False)
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
-        self.assertEqual(0, int((np.abs(out - flat).max(axis=2) > 0).sum()))
+        self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
+        body = (255 - flat).max(axis=2) > FINISH   # 紙と FINISH より違う、塗る所（それより小さい差は筆で塗らずに残す）
+        self.assertTrue((paint[..., 3][core & body] == 255).all(), "塗りのレイヤーに線の形の穴がある")
+        self.assertEqual(0, int((paint[..., :3].max(axis=2) < 90)[core & body].sum()), "塗りのレイヤーが線の下を線の色で塗った")
+        self.w._tool_prepare(_flat(self.w.canvas.size_px()), "影", "brush")
+        self.assertFalse(self.w._run_layers()["清書"].visible, "塗りのあとに清書を下絵として隠していない")
+        from atelier.app.window.image_convert import qimage_to_pil
+        shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
+        self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH).sum()))
 
-    def test_color_phase_paints_with_plus_like_strokes(self):
-        """Plus の塗りと同じく、色ごと・形ごとの少ない筆で塗る（前は 4,000 本ほど、1 画素以下の筆が 3,000 本ほど）"""
-        p, core, out = self._paint(False)
+    def test_color_phase_paints_with_layered_brush_strokes(self):
+        """太い筆から細い筆へ重ねて塗る。置いた画素はどのコマも、そのコマの筆の区切りの中（最後に一度に置く所が無い）"""
+        p, core, out, paint, steps = self._paint(False)
         self.assertGreater(p.strokes_done, 0)
-        self.assertLessEqual(p.strokes_done, 200, p.strokes_done)
-        self.assertEqual(1.0, p.scores[-1]["close"], p.scores)
+        h, w = core.shape
+        yy, xx = np.mgrid[0:h, 0:w]
+        outside = 0
+        radii = []
+        for dabs, changed in steps:
+            inside = np.zeros_like(changed)
+            for a, b, r in dabs:
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                n = dx * dx + dy * dy
+                t = np.clip(((xx - a[0]) * dx + (yy - a[1]) * dy) / n, 0, 1) if n else 0.0
+                inside |= (xx - (a[0] + t * dx)) ** 2 + (yy - (a[1] + t * dy)) ** 2 <= (r + 1) ** 2
+                radii.append(r)
+            outside += int((changed & ~inside).sum())
+        self.assertEqual(0, outside, "筆の区切りの外で画素が変わった（一度に置いた所がある）")
+        self.assertGreater(radii[0], radii[-1], "太い筆から細い筆の順に塗っていない")
+
+
+FINISH = 8   # refine_ops.FINISH_TOL（細い筆で塗り終える手本との差）
 
 
 if __name__ == "__main__":

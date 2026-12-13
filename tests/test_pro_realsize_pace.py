@@ -119,7 +119,8 @@ class RealSizeProRunTest(NB.Base):
         off = np.abs(shown - np.asarray(goal, np.int16)).max(axis=2) > FINISH_TOL
         print(f"  描き終わりと {FINISH_TOL} より違う画素: {int(off.sum())}", file=sys.stderr)
         self.assertEqual(0, int(off.sum()), np.argwhere(off)[:10].tolist())
-        layers = [layer.name for layer in w.canvas.layers]
+        # 検品を通っていない回は、一番上の Pro のレイヤーの名前に印が付く（ai_results）。印の前の種類で見る
+        layers = [layer.name.split("（")[0] for layer in w.canvas.layers]
         for kind in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
             self.assertIn(kind, layers, f"工程のレイヤーが無い: {layers}")
 
