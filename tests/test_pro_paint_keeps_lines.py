@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np  # noqa: E402
-from PIL import Image, ImageDraw  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
 from tests import test_pro_draw_with_tools as T  # noqa: E402
 
@@ -55,17 +55,32 @@ class ProColorPhaseTest(unittest.TestCase):
         w.canvas.rebuild()
         index, job = w._tool_prepare(_flat(size), "塗り", "brush")
         p = ToolPlayer(w.canvas, threaded=False)
-        p.rate = 50.0
+        p.rate = 10.0
         p.start(job, index)
         steps = []   # 筆が画素を置いたコマごとの (置いた区切り, 増えた画素)
         prev = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
+        self.tip_frames = self.tip_shown = 0
+        shown = []
+        real_tip = w.canvas.show_tool_tip
+
+        def tip(*a, **k):
+            real_tip(*a, **k)
+            tv = w.canvas._tool_tip
+            shown.append(tv.ring.isVisible() and tv.anchor.isVisible())
+        w.canvas.show_tool_tip = tip
         while p.active():
+            del shown[:]
             p.step(0.05)
+            if job.dabs and not job.done:
+                # 筆が画素を置いたコマ（描き終えたコマは筆先を隠すので数えない）。窓に穂先の丸（brush_tip.TipView の ring）を出したかを数える
+                self.tip_frames += 1
+                self.tip_shown += int(bool(shown) and all(shown))
             now = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
             changed = (now != prev).any(axis=2)
             if changed.any() or job.dabs:
                 steps.append((list(job.dabs), changed))
             prev = now
+        w.canvas.show_tool_tip = real_tip
         self.assertIsNone(p.error)
         core = np.asarray(line)[..., 3] >= 128
         out = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
@@ -104,7 +119,8 @@ class ProColorPhaseTest(unittest.TestCase):
         # 線は隠さないので、見え方は線の所で清書の線、線の外で手本と FINISH の内で同じ（0.1.308 までの試験は清書を隠したあとの
         # 見え方を線の所も含めて手本と比べ、線の画素 1553 を違いとして数えていた。設計は「描いた線は消さない・隠さない」）
         shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
-        line = np.asarray(_lines(out.shape[1::-1]))[..., 3] > 0
+        # 線の下とみる所は、清書の線の芯を 1 画素広げた所（_ink_core。線の下を面の色で埋める所）
+        line = np.asarray(_lines(out.shape[1::-1]).filter(ImageFilter.MaxFilter(3)))[..., 3] > 0
         self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH)[~line].sum()), "線の外の見え方が手本と違う")
         self.assertGreaterEqual(float((shown[core].max(axis=1) < 90).mean()), 0.99, "清書の線の芯が見えない")
 
@@ -126,6 +142,8 @@ class ProColorPhaseTest(unittest.TestCase):
                 radii.append(r)
             outside += int((changed & ~inside).sum())
         self.assertEqual(0, outside, "筆の区切りの外で画素が変わった（一度に置いた所がある）")
+        self.assertGreater(self.tip_frames, 0)
+        self.assertEqual(self.tip_frames, self.tip_shown, "色の工程のコマで筆先の丸が出ていない")
         self.assertGreater(radii[0], radii[-1], "太い筆から細い筆の順に塗っていない")
 
     def test_shadow_layer_only_darkens_and_keeps_the_paint(self):
@@ -162,7 +180,8 @@ class ProColorPhaseTest(unittest.TestCase):
         drawn = layer[..., 3] > 0
         self.assertGreater(int(drawn.sum()), 0, "影を塗っていない")
         self.assertTrue((layer[..., 3][drawn] < 255).all(), "影のレイヤーが不透明な画素で下の塗りを隠した")
-        self.assertFalse(drawn[:, : size[0] // 2 - 4].any(), "影の無い所に影のレイヤーが色を置いた")
+        near = np.asarray(_lines(size).filter(ImageFilter.MaxFilter(7)))[..., 3] > 0   # 線の下と縁は上の清書に隠れる
+        self.assertFalse((drawn & ~near)[:, : size[0] // 2 - 4].any(), "影の無い所に影のレイヤーが色を置いた")
         luma = np.array([0.299, 0.587, 0.114])
         self.assertTrue(((prev @ luma) <= (before @ luma) + 1)[~core].all(), "影の工程で見え方が明るくなった")
 

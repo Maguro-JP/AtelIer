@@ -28,6 +28,7 @@ FIT = 0.55                 # 太い筆の段で、筆の丸の中の塗る所の
 MAX_STEPS = 24             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
 FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
+SHARP = 24                 # 1 画素の差がこれを超える所は、ならした差によらず塗る（模型の絵の粒より大きい差。私の推測）
 PAPER = 250                # 紙の白とみる明るさ（各色の最小）
 
 
@@ -67,7 +68,8 @@ def _flow(ref: np.ndarray, r: float):
 def todo_of(cur, goal, allow_white=False):
     """塗る所: ならした見え方の差が NEED を超える画素。色の上に紙の白を置く画素は入れない（allow_white の工程だけ置く）"""
     diff = np.abs(_blur(cur, 1) - _blur(goal, 1)).max(axis=2)
-    todo = diff > NEED
+    # ならすと細い角や 1 画素の色の境目の違いが薄まるので、1 画素で SHARP より違う所も塗る（粒の揺れはこれより小さい）
+    todo = (diff > NEED) | (np.abs(cur - goal).max(axis=2) > SHARP)
     if not allow_white:
         todo &= ~((goal.min(axis=2) >= PAPER) & (cur.min(axis=2) < PAPER))
     return todo
