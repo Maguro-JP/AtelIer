@@ -227,11 +227,11 @@ def _pieces(ys, xs, code, g, gkey, shape, start) -> list:
     """直す画素（ys, xs と、画素ごとの色の刻み code・色の順 g）を、塗る順のかけらの列にする。
     色の順（gkey）ごとに、つながった同じ色の塊（8 近傍）に分け、塊を大きい順（面積の 2 倍ごとの段）、段の中は近い順に並べ、
     塊の中は PIECE_PX の升で切ったかけらを、今の位置から近い順にたどる。返すのは {"ys", "xs", "g"} の辞書の列"""
-    from scipy import ndimage
+    # 塊分けは numpy だけの stroke_marks.label（配る版に scipy は入っていない。scipy.ndimage.label では配った版の塗りが止まった）
+    from atelier.paint.stroke_marks import label
     h, w = shape
     out = []
     cur = np.asarray(start, np.float64)
-    eight = np.ones((3, 3), bool)
     for gk in np.unique(gkey).tolist():
         sel = np.nonzero(gkey == gk)[0]
         blobs = []
@@ -240,7 +240,7 @@ def _pieces(ys, xs, code, g, gkey, shape, start) -> list:
             y0, x0 = int(ys[idx].min()), int(xs[idx].min())
             m = np.zeros((int(ys[idx].max()) - y0 + 1, int(xs[idx].max()) - x0 + 1), bool)
             m[ys[idx] - y0, xs[idx] - x0] = True
-            lab, n = ndimage.label(m, structure=eight)
+            lab, n = label(m)
             ids = lab[ys[idx] - y0, xs[idx] - x0]
             for k in range(1, n + 1):
                 blobs.append(idx[ids == k])
