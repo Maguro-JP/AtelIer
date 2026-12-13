@@ -23,6 +23,8 @@ from atelier.words import dictionary as _wd  # noqa: E402
 _home = lambda: _Path(os.environ.get("ATELIER_HOME") or _DATA)   # 試験が ATELIER_HOME を替えたときはそちらに従う
 _wl.log_file = lambda: _home() / "draw_log.jsonl"
 _wd.dict_file = lambda: _home() / "words.json"
+# 描く前の固有名詞の調べ物（atelier/words/research.py）を、試験の間はネットに出さない（偽の相手を使う試験は web=True を渡す）
+os.environ.setdefault("ATELIER_NO_WEB", "1")
 
 
 

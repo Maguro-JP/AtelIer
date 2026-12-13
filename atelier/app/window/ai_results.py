@@ -124,10 +124,39 @@ class AiResultsMixin:
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
             self.library_keep_layers(path)   # 工程・赤ペン・描いたレイヤーを作業ファイルにまとめて残す
+        self._keep_research()
         # 頼み・種・設定は描いたときに PNG に埋めてある。埋まっていない絵（前の版で描き、隣に .json だけがある物）だけ、
         # 裏の糸で埋める（PNG を書き直すので 1 枚 0.1 秒ほどかかる。別名に書いてから替えるので、読む側は壊れた絵を見ない）
         from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
+
+    def _keep_research(self):
+        """描く前に調べた固有名詞の資料を、ライブラリーの資料に入れる（利用者が見られるように）。
+        参考の絵を資料の絵にし、説明の文と元のページはメモ（ツールチップ）に書く。資料の一覧は絵を並べる所なので、
+        絵の無い資料は入れず、進みの表示に出した保存先（data_home()/research）に残す。
+        同じ名前の資料は 2 度入れない。好みの数えに入らないよう、評価は付けない"""
+        from atelier.files.library import NONE
+        have = {str(d.get("note", "")).split("\n")[0] for d in self.library.docs()}
+        for rec in getattr(self.studio, "last_research", None) or []:
+            head = f"資料: {rec.get('word', '')}（{rec.get('source', '')}）"
+            src = rec.get("image")
+            if head in have or not src or not Path(src).is_file():
+                continue
+            extract = ""
+            try:
+                import json
+                extract = json.loads((Path(src).parent / "info.json").read_text(encoding="utf-8")).get("extract", "")
+            except (OSError, ValueError):
+                pass
+            note = "\n".join(x for x in (head, rec.get("name", ""), rec.get("page", ""), extract[:300]) if x)
+            try:
+                doc = self.library.add_doc(src, note, tags=["資料", rec.get("name", "")])
+            except OSError as e:
+                self.say(f"資料をライブラリーに入れられませんでした（{e}）")
+                continue
+            self.library.rate(doc["id"], NONE)
+            self.library_panel.add(doc)
+            have.add(head)
 
     def _report_unfinished_pro_export(self, snapshot, studio):
         import json
