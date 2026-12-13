@@ -221,21 +221,26 @@ class ProToolDrawMixin:
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーを除いて重ねて計算する
         below = qimage_to_pil(canvas.flatten(without=layer))
         # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
-        # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく道具の裏のスレッドで行う（ToolJob の aim）
+        # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う
+        # （replay_job.ReplayJob は手本を返す関数を受け取る）。前はここで計算し、工程の移り目に窓が 1 秒ほど止まった
         src = getattr(self, "_pro_src", None) or {}
         fill = pro.fit(src["塗り"], canvas.size_px()) if src.get("塗り") is not None else None
-        from PIL import Image
         from atelier.paint.replay_job import ReplayJob
-        # 色の工程は Plus の塗りと同じ仕組みで、工程のレイヤーの手本の画素を筆の形で置く（atelier/paint/replay_job.py）。
-        # 前は本物の筆で塗って縁を細い筆で何千回も合わせ、Plus より塗り方が悪く見えた
-        target = np.array(pro.layer_target(kind, sample.convert("RGB"), below.convert("RGB"), fill).convert("RGB"))
-        under = np.asarray(below.convert("RGB"))
-        if getattr(self, "_pro_keep_lines", False):
-            ink = self._ink_core(layer)
-            if ink is not None and ink.shape == target.shape[:2]:
-                target[ink] = under[ink]   # 線の芯は下の見え方（清書の線）のまま。色のレイヤーが線を覆わない
+        # 色の工程は Plus の塗りと同じ筆の運びで、工程のレイヤーの手本の画素を筆の形で置く（atelier/paint/replay_job.py）
+        below_rgb = below.convert("RGB")
+        sample_rgb = sample.convert("RGB")
+        under = np.asarray(below_rgb)
+        # 線を強調する画風では、線の芯は下の見え方（清書の線）のまま。色のレイヤーが線を覆わない（芯はレイヤーを読むので画面のスレッドで取る）
+        ink = self._ink_core(layer) if getattr(self, "_pro_keep_lines", False) else None
+
+        def target():
+            from PIL import Image
+            got = np.array(pro.layer_target(kind, sample_rgb, below_rgb, fill).convert("RGB"))
+            if ink is not None and ink.shape == got.shape[:2]:
+                got[ink] = under[ink]
+            return Image.fromarray(got)
         before = qimage_to_pil(canvas.flatten()).convert("RGB")
-        return index, ReplayJob(before, Image.fromarray(target), existing, below=below.convert("RGB"), tool=tool)
+        return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool)
 
     INK_KEEP = 128   # 線の芯とみる線のレイヤーの濃さ（alpha × 不透明度、0〜255。私の推測）
 

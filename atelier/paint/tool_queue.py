@@ -126,7 +126,12 @@ class ToolQueue:
     def wait_reason(self):
         """いま筆が止まっている理由。動いているとき・描いていないときは None"""
         p = self.player
-        if self.current is None or self.paused or p.phase != "wait":
+        if self.current is None or self.paused:
+            return None
+        if p.phase == "replay":
+            # 色の工程は、裏で塗る順を作り終えるまで筆を出さない（replay_job.ReplayJob の描き始め）
+            return None if getattr(p.job, "_started", True) else "手本から塗る順を作っています"
+        if p.phase != "wait":
             return None
         return "描いた所を手本と比べて、次に描き足す線を考えています" if p.round or p.scores or p._local is not None \
             else "手本から描く線を作っています"
