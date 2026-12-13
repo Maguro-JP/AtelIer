@@ -45,6 +45,7 @@ class DrawModelDialog(QDialog):
         self.bridge.arrived.connect(self._arrived)
 
         self.mode = QLabel()
+        self.mode.setWordWrap(True)
         self.mode.setToolTip("問い合わせる相手。描画モデルが無ければ言語モデルの補助、どちらも無ければ使えません")
         self.where_label = QLabel()
         self.where_label.setToolTip("対象は今の選択範囲と、選んでいるレイヤーです。変えたら窓を押し直すと読み直します")
@@ -65,6 +66,7 @@ class DrawModelDialog(QDialog):
         self.drop_button.clicked.connect(self.drop)
         self.result = QLabel()
         self.result.setWordWrap(True)
+        self.result.setMinimumWidth(380)
         self.result.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.log_button = QPushButton("記録を開始")
         self.log_button.setToolTip("選んだフォルダーに、筆ごとの局所の前後の絵（PNG）と筆の操作（JSON）を書きます。外へは送りません")
@@ -97,8 +99,9 @@ class DrawModelDialog(QDialog):
         """相手と対象を読み直す。相手を探すだけで、問い合わせはしない"""
         words = getattr(getattr(self.main, "studio", None), "words", None)
         self.advisor, label, why = draw_advisor.detect(words, self.where)
+        from atelier.dev import draw_model_find
         self.mode.setText(f"{label}　{why}")
-        self.mode.setToolTip(why)
+        self.mode.setToolTip(f"{why}\n描画モデルの置き場: {self.where or draw_model_find.root()}")
         target, problem = draw_state.target_of(self.canvas)
         if target is None:
             self.where_label.setText(problem)
@@ -107,12 +110,19 @@ class DrawModelDialog(QDialog):
             self.where_label.setText(f"範囲 {x}, {y}　{w}×{h}　レイヤー「{target.layer_name}」")
         self._buttons()
 
+    def _fit(self):
+        """折り返した文が切れないように、幅はそのままで高さだけ合わせる"""
+        need = self.layout().totalHeightForWidth(self.width())
+        if need > self.height():
+            self.resize(self.width(), need)
+
     def _buttons(self):
         running = self._worker is not None
         self.ask_button.setText("止める" if running else "次の一筆を提案")
         self.ask_button.setEnabled(running or self.advisor is not None)
         self.adopt_button.setEnabled(not running and self.proposal is not None and self.proposal.kind == STROKE)
         self.drop_button.setEnabled(self.proposal is not None)
+        self._fit()
 
     def changeEvent(self, e):
         super().changeEvent(e)
@@ -142,7 +152,7 @@ class DrawModelDialog(QDialog):
         self.refresh()
         target, problem = draw_state.target_of(self.canvas)
         if self.advisor is None or target is None:
-            self.result.setText(problem or self.mode.toolTip())
+            self.result.setText(problem or self.mode.text())
             return False
         tools = self.advisor.tools([n for n in self.canvas.brushes if n != "消しゴム"])
         if not tools:

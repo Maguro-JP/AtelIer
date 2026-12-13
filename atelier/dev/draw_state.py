@@ -24,7 +24,7 @@ def state_id(canvas) -> str:
     for layer in canvas.layers:
         digest.update(repr((layer.name, layer.visible, layer.locked, round(layer.opacity, 4))).encode())
         image = layer.image
-        digest.update(repr((image.width(), image.height(), int(image.format()))).encode())
+        digest.update(repr((image.width(), image.height(), image.format().value)).encode())
         digest.update(bytes(image.constBits()))
     return digest.hexdigest()[:32]
 

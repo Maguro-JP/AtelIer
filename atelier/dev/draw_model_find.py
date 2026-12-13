@@ -51,7 +51,7 @@ def find(where: Path | None = None) -> tuple[DrawModel | None, str]:
     """使える描画モデルを 1 つ返す。無いとき・読めないときは (None, 理由)"""
     base = where if where is not None else root()
     if not base.is_dir():
-        return None, f"描画モデルが入っていません（{base}）"
+        return None, "描画モデルが入っていません"
     problems = []
     for folder in sorted(p for p in base.iterdir() if p.is_dir()):
         manifest = folder / "model.json"
@@ -72,4 +72,4 @@ def find(where: Path | None = None) -> tuple[DrawModel | None, str]:
             problems.append(f"{folder.name}: {e}")
     if problems:
         return None, "描画モデルを読めません（" + "／".join(problems) + "）"
-    return None, f"描画モデルが入っていません（{base}）"
+    return None, "描画モデルが入っていません"
