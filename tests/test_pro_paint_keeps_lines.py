@@ -166,6 +166,50 @@ class ProColorPhaseTest(unittest.TestCase):
         luma = np.array([0.299, 0.587, 0.114])
         self.assertTrue(((prev @ luma) <= (before @ luma) + 1)[~core].all(), "影の工程で見え方が明るくなった")
 
+    def test_second_underpaint_after_check_keeps_the_paint(self):
+        """確かめる工程のあとに下塗り（塗り）の絵がもう一度来ても、描いた塗りのレイヤーの画素は 1 つも消さない・変えない。
+        直しは塗りのすぐ上の「塗り（直し）」に、直した囲み（直しの絵が前の絵と違う所）の中だけ重ねて塗る。囲みの外の見え方は
+        1 画素も変えず、見え方は白く戻らない"""
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.paint.tool_player import ToolPlayer
+        p, core, out, paint, _steps = self._paint(False)
+        w = self.w
+        size = w.canvas.size_px()
+        again = _flat(size)
+        g = ImageDraw.Draw(again)
+        g.ellipse(BOX[0], fill=(230, 180, 150))           # 顔の色を直した絵
+        g.rectangle((0, 0, size[0], 12), fill="white")   # 紙の白に戻す所（描いた色を消す向き。塗らない）
+        held = np.asarray(qimage_to_pil_rgba(w._run_layers()["塗り"].image)).copy()
+        shown0 = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+        index, job = w._tool_prepare(again, "塗り", "brush", previous=_flat(size))
+        self.assertEqual("塗り（直し）", w.canvas.layers[index].name)
+        pl = ToolPlayer(w.canvas, threaded=False)
+        pl.rate = 50.0
+        pl.start(job, index)
+        prev, white = shown0, 0
+        while pl.active():
+            pl.step(0.05)
+            now = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+            white += int(((prev.min(axis=2) < 250) & (now.min(axis=2) >= 250)).sum())
+            prev = now
+        self.assertIsNone(pl.error)
+        after = np.asarray(qimage_to_pil_rgba(w._run_layers()["塗り"].image))
+        self.assertEqual(0, int((after != held).any(axis=2).sum()), "確かめのあとに塗りのレイヤーの画素を変えた")
+        self.assertEqual(0, white, "確かめのあとに見え方が白く戻った")
+        outside = (np.asarray(again).astype(int) == np.asarray(_flat(size)).astype(int)).all(axis=2)
+        outside[:20] = False   # 紙の白にした帯の縁のにじみ（_mend_box が囲みを広げる幅）は囲みの中
+        grow = outside.copy()
+        for _ in range(4):
+            grow[1:-1, 1:-1] = grow[1:-1, 1:-1] & grow[:-2, 1:-1] & grow[2:, 1:-1] & grow[1:-1, :-2] & grow[1:-1, 2:]
+        self.assertEqual(0, int(((np.abs(prev - shown0).max(axis=2) > 0) & grow).sum()), "直しの囲みの外の見え方が変わった")
+        names = [x.name for x in w.canvas.layers]
+        self.assertLess(names.index("塗り"), names.index("塗り（直し）"))
+        self.assertLess(names.index("塗り（直し）"), names.index("清書"))
+        mend = np.asarray(qimage_to_pil_rgba(w._run_layers()["塗り（直し）"].image))
+        face = np.zeros(core.shape, bool)
+        face[40:80, 40:90] = True
+        self.assertGreater(int((mend[..., 3] > 0)[face & ~core].sum()), 0, "直しの絵の顔の色を重ねて塗っていない")
+
 
 FINISH = 8   # refine_ops.FINISH_TOL（細い筆で塗り終える手本との差）
 
