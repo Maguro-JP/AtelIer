@@ -105,6 +105,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_keep_lines = False   # 線を強調する画風の回だけ True（工程の印の keep_ink。pro_tool_draw）
         from atelier.paint import pro_guard
         pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
         self._pro_tool_used = False

@@ -106,6 +106,10 @@ class ProToolDrawMixin:
             ink_source.check(img, guides=[src.get("ラフ画"), src.get("アタリ")], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
         src[kind] = img.copy()
+        if "keep_ink" in tag:
+            # 線を強調する画風の頼み（phases.wants_strong_lines）だけ、色の工程が清書の線の芯を塗らない（利用者の決まり:
+            # 線は下絵として扱い色で消えてよい。線を残すのは漫画やイラストなど線を強調する画風のときだけ）
+            self._pro_keep_lines = bool(tag["keep_ink"])
         sample = img.copy()
         self._pro_tool_used = True
         if tag.get("draw_on_layer"):
@@ -216,10 +220,36 @@ class ProToolDrawMixin:
         src = getattr(self, "_pro_src", None) or {}
         fill = pro.fit(src["塗り"], canvas.size_px()) if src.get("塗り") is not None else None
         from PIL import Image
+        from atelier.paint.replay_job import ReplayJob
+        # 色の工程は Plus の塗りと同じ仕組みで、工程のレイヤーの手本の画素を筆の形で置く（atelier/paint/replay_job.py）。
+        # 前は本物の筆で塗って縁を細い筆で何千回も合わせ、Plus より塗り方が悪く見えた
+        target = np.array(pro.layer_target(kind, sample.convert("RGB"), below.convert("RGB"), fill).convert("RGB"))
+        under = np.asarray(below.convert("RGB"))
+        if getattr(self, "_pro_keep_lines", False):
+            ink = self._ink_core(layer)
+            if ink is not None and ink.shape == target.shape[:2]:
+                target[ink] = under[ink]   # 線の芯は下の見え方（清書の線）のまま。色のレイヤーが線を覆わない
+        before = qimage_to_pil(canvas.flatten()).convert("RGB")
+        return index, ReplayJob(before, Image.fromarray(target), existing, below=below.convert("RGB"), tool=tool)
 
-        def aim(raw, under, kind=kind, fill=fill):
-            return np.asarray(pro.layer_target(kind, Image.fromarray(raw), Image.fromarray(under), fill).convert("RGB"))
-        return index, ToolJob(sample, "fill", tool, below=below, existing=existing, aim=aim)
+    INK_KEEP = 128   # 線の芯とみる線のレイヤーの濃さ（alpha × 不透明度、0〜255。私の推測）
+
+    def _ink_core(self, layer):
+        """layer より下にある、見えている線のレイヤー（ラフ画・アタリ・線画・清書）の線の芯（bool の配列）。無ければ None"""
+        import numpy as np
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        canvas = self.canvas
+        live = self._run_layers()
+        lines = [live[k] for k in pro.LINE_KINDS if k in live]
+        at = next((i for i, x in enumerate(canvas.layers) if x is layer), len(canvas.layers))
+        core = None
+        for x in canvas.layers[:at]:
+            if not x.visible or not any(x is y for y in lines):
+                continue
+            m = np.asarray(qimage_to_pil_rgba(x.image))[..., 3].astype(np.float32) * float(x.opacity) >= self.INK_KEEP
+            core = m if core is None else (core | m)
+        return core
 
     def _tool_replace(self):
         """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。

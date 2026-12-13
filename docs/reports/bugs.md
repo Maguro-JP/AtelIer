@@ -1370,7 +1370,8 @@
 - 修正版:
 - 直した日:
 - 担当: Pro の塗りの担当（claude/FIX-pro-paint2-1213）
-- 止める試験: まだ入れていない（線を残すと、最後の工程の絵に線が無い所で、全部を重ねた見え方が最後の絵と合わなくなる。tests/test_shade_layers.py の決まりとぶつかるので、どちらに合わせるかを決めてから入れる）
+- 直し方: 線を強調する画風の頼み（工程の印の keep_ink。phases.wants_strong_lines）のときだけ、色の工程は清書の線の芯を塗らない。ほかの画風は線を下絵として扱い、色で消えてよい（利用者の決まり）
+- 止める試験: tests/test_pro_paint_keeps_lines.py の test_strong_line_style_keeps_the_clean_lines と test_default_style_follows_the_painting
 ## B-187 配った版で Pro の塗りの画素合わせが scipy を読もうとして止まる
 - 重さ: 致命的
 - 状態: 修正中
@@ -1383,3 +1384,16 @@
 - 直した日:
 - 担当: Pro の塗りの担当（claude/FIX-pro-paint2-1213）
 - 止める試験: tests/test_pro_paint_no_scan.py の test_pixel_finish_runs_without_scipy
+## B-188 Pro の塗りが、ナメクジの跡のように細い筆で縁を何千回もなぞり、四角いかけらで埋める
+- 重さ: 重い
+- 状態: 修正中
+- 見つけた日: 2026-12-13
+- 知った所: ユーザーの発言（Pro の塗り方がおかしい、ナメクジが塗っていたり四角く塗っていたりする、Plus と同じような工程のはず）
+- 症状: Pro の色の工程は本物の「筆」（柔らかい縁・流量 0.5）で塗り、縁の薄い画素を 1 画素ほどの細い筆で何千回も合わせ、最後に 32 画素のかけら（refine_ops の PIECE_PX）ごとの画素合わせで埋めた。768×1152 の塗りの工程 1 つで 22,399 本（Plus は 76 本）
+- 再現の手順: tests/test_pro_paint_keeps_lines.py の test_color_phase_paints_with_plus_like_strokes を 0.1.299 の作りで流す（数千本になる）
+- 直し方: 色の工程（塗り・影・明暗・ハイライト・仕上げ）を Plus の塗りと同じ仕組み（plus_reveal.ColorReplay。手本の画素を色ごと・形ごとに筆の丸の形で置く）にした（atelier/paint/replay_job.py）。工程ごとのレイヤーはそのまま
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Pro の塗りの担当（claude/FIX-pro-paint3-1213）
+- 止める試験: tests/test_pro_paint_keeps_lines.py の test_color_phase_paints_with_plus_like_strokes

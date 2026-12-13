@@ -245,11 +245,12 @@ class ProDesignTest(unittest.TestCase):
         self.assertEqual({s[1] for s in self.strokes_of(4)}, {"Gペン"})
 
     def test_paint_and_finish_put_color_with_a_brush(self):
-        """塗りと仕上げは、線の道具ではなく、色を置く筆で描く"""
+        """塗りと仕上げは、線の道具ではなく、Plus の塗りと同じ筆（atelier/paint/replay_job.py）で、色ごと・形ごとに塗る"""
         for k in (5, 6):
             got = {s[1] for s in self.strokes_of(k)}
-            self.assertTrue(got, k)
-            self.assertFalse(got & {"鉛筆", "色鉛筆", "細いペン", "Gペン"}, (k, got))
+            self.assertFalse(got, (k, got))   # Canvas の線の道具も柔らかい筆も使わない
+            r = self.rec.log[k - 1]
+            self.assertGreater(r["strokes"], 0, r)
 
     def test_each_phase_has_its_own_layer(self):
         """工程ごとにレイヤーを 1 枚ずつ作る（同じ名前のレイヤーを 2 枚作らない）"""

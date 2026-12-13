@@ -249,6 +249,14 @@ class ToolPlayer:
         self.job = job
         self.canvas.tool_work_begin(layer, record=record)
         self.layer = self.canvas.tool_work_layer()   # 描く先は作業のレイヤー（利用者の選んだレイヤーは動かさない）
+        if getattr(job, "replay_job", False):
+            # Pro の色の工程は Plus の塗りと同じ仕組みで塗る（atelier/paint/replay_job.py）。ストロークの計算と描き足しの回は無い
+            job.begin()
+            self.phase = "replay"
+            if self.threaded:
+                self._last = None
+                self.timer.start()
+            return
         px = tool_motion.px_per_mm(self.canvas.size_px())
         self.px_mm = px
         self._compute(lambda: job.first_ops(self.pos))
@@ -578,6 +586,9 @@ class ToolPlayer:
         """dt 秒（実の秒）だけ進める"""
         if self.paused or not self.active():
             return
+        if self.phase == "replay":
+            self._replay_step(dt)
+            return
         pace = self.pace
         budget = dt * self.rate * pace
         try:
@@ -587,6 +598,33 @@ class ToolPlayer:
             # このコマの予算はこのコマの初めの pace と rate で作ったので、それで割る
             self.spent += (budget - self._left) / (pace * self.rate) if self.rate > 0 else 0.0
         self._show_tip()
+
+    REPLAY_FPS = 60.0   # Plus の塗りと同じく、1 コマ（画面の 1/60 秒）に筆の 1 区切りを進める（rate 倍）
+
+    def _replay_step(self, dt: float):
+        """Plus の塗りの筆を進め、工程のレイヤーに、筆が通った所までの画素を置く。描き終えたら近さを測って終える"""
+        from atelier.app.window.image_convert import qimage_from_pil
+        from PIL import Image
+        job = self.job
+        i = self.canvas.tool_work_layer()
+        if i < 0:
+            self.error = "描いていたレイヤーが無くなりました"
+            self._finish()
+            return
+        n = max(1, int(round(dt * self.rate * self.REPLAY_FPS)))
+        tip = job.advance(n)
+        self.spent += dt
+        self.strokes_done = job.strokes
+        self.ops_given = job.strokes
+        layer = job.layer_rgba()
+        from atelier.paint import pro_guard
+        pro_guard.replay_paint(self.canvas, self.canvas.layers[i], qimage_from_pil(Image.fromarray(layer, "RGBA")))
+        self.canvas.items[i].update()
+        if tip is not None:
+            self.pos = (float(tip[0]), float(tip[1]))
+        if job.done:
+            self.scores.append(job.score(layer))
+            self._finish()
 
     def _advance(self, budget: float):
         self._left = budget
@@ -648,6 +686,12 @@ class ToolPlayer:
 
     def tip_state(self):
         """いまの道具の先 (x, y, 半径, 色, 道具, 紙に付いているか)。見せる物が無ければ None"""
+        if self.phase == "replay":
+            job = self.job
+            if not job.dabs:
+                return None
+            (_a, (x, y), r) = job.dabs[-1]
+            return (float(x), float(y), r, job.replay.color or (0, 0, 0), job.tool, True)
         if self.phase == "wait" and self.last_op is not None:
             # 比べて次の描き足しを考えている間も、道具は紙の上で止まって見える（上げた形）。隠すと先が消えて見えた
             op = self.last_op

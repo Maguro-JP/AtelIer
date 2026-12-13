@@ -55,6 +55,14 @@ class RealSizeProRunTest(NB.Base):
             job_init(job, *a, **k)
             jobs.append(job)
         ps.append(mock.patch.object(ToolJob, "__init__", keep_job))
+        # 色の工程は Plus の塗りの仕組み（replay_job.ReplayJob）。手本は工程のレイヤーを重ねた見え方（after）
+        from atelier.paint.replay_job import ReplayJob
+        replay_init = ReplayJob.__init__
+
+        def keep_replay(job, *a, **k):
+            replay_init(job, *a, **k)
+            jobs.append(job)
+        ps.append(mock.patch.object(ReplayJob, "__init__", keep_replay))
         for p in ps:
             p.start()
             self.addCleanup(p.stop)
@@ -87,7 +95,11 @@ class RealSizeProRunTest(NB.Base):
             print(f"  {e['name']}: ストローク {e['strokes']}/{e['ops']}、回 {len(e['scores'])}、道具の秒 {e['seconds']}、"
                   f"速さ {e['paces']}", file=sys.stderr)
             self.assertIsNone(e["error"], e)
-            self.assertGreater(e["strokes"], 0, e)
+            if e["strokes"] == 0:
+                # 色の工程は Plus の塗りの仕組み（replay_job）で、見え方が既に工程の手本どおりなら筆を出さない
+                self.assertEqual(1.0, e["scores"][-1]["close"], e)
+            else:
+                self.assertGreater(e["strokes"], 0, e)
             self.assertEqual(e["ops"], e["strokes"], f"受け取った操作を描いていない: {e}")
             # 目安は工程ごと（線画・清書は丁寧に引く CAREFUL_SECONDS、ほかは PHASE_SECONDS）
             self.assertIn(e["target"], (ToolPlayer.PHASE_SECONDS, ToolPlayer.CAREFUL_SECONDS), e)
@@ -102,7 +114,9 @@ class RealSizeProRunTest(NB.Base):
         last = [j for j in jobs if j.kind == "fill"]
         self.assertTrue(last, "塗りの工程を道具で描いていない")
         shown = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
-        off = np.abs(shown - np.asarray(last[-1].raw, np.int16)).max(axis=2) > FINISH_TOL
+        goal = getattr(last[-1], "raw", None)
+        goal = last[-1].after if goal is None else goal
+        off = np.abs(shown - np.asarray(goal, np.int16)).max(axis=2) > FINISH_TOL
         print(f"  描き終わりと {FINISH_TOL} より違う画素: {int(off.sum())}", file=sys.stderr)
         self.assertEqual(0, int(off.sum()), np.argwhere(off)[:10].tolist())
         layers = [layer.name for layer in w.canvas.layers]
