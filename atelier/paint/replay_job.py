@@ -39,8 +39,9 @@ class ReplayJob:
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
-                 allow_white: bool = False, under=None):
+                 allow_white: bool = False, under=None, exact: bool = False):
         self.tool = tool
+        self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
         self.under = under              # 上のレイヤーの線に隠れる所（human_paint.plan の under）
@@ -110,8 +111,10 @@ class ReplayJob:
         # 向きをそろえる: ならした差が暗くする向きの所では明るくする色を置かず、明るくする向きの所では暗くする色を置かない。
         # 模型の絵の粒で 1 画素ずつ向きが入れ替わると、影の膜の中に白い点、光の膜の中に黒い点が混ざって水玉のように見えた
         from atelier.paint.human_paint import _blur
-        sm = _blur(d, 1)
-        d = np.where(sm < 0, np.minimum(d, 0.0), np.maximum(d, 0.0))
+        # 仕上げは描き終わりの絵なので、粒の 1 画素も手本に合わせる（向きをそろえると 9〜11 違う点が残った）
+        if not self.exact:
+            sm = _blur(d, 1)
+            d = np.where(sm < 0, np.minimum(d, 0.0), np.maximum(d, 0.0))
         # 色ごとに要る不透明度: 暗くする色は b / b（色 0 まで下げてよい）、明るくする色は 255 - b まで上げてよい
         need = np.where(d < 0, -d / np.maximum(b, 1.0), d / np.maximum(255.0 - b, 1.0)).max(axis=2)
         a8 = np.clip(np.ceil(need * 255.0), 1, 255)

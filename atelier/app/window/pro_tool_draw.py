@@ -320,7 +320,8 @@ class ProToolDrawMixin:
                 g[:, :-1] |= under[:, 1:]
                 under = g
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
-                                allow_white=(kind == "ハイライト"), under=under)
+                                allow_white=(kind == "ハイライト"), under=under,
+                                exact=(kind == "仕上げ"))
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
