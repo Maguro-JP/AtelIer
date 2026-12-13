@@ -364,12 +364,11 @@ def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float):
     return np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
 
 
-def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0, granulation: float = 0.0):
+def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0):
     """線用の下書き target（前乗算の ARGB32）の rect の中で、濃さを紙の目の上限（と ceiling）で抑える（色も同じ割合で抑える）。
-    上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない。
-    granulation は水彩の粒: 顔料は紙の凹に溜まるので、凹ほど上限を上げ、凸ほど下げる（鉛筆の紙の目とは向きが逆）"""
+    上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない"""
     import numpy as np
-    if grain <= 0 and ceiling >= 1.0 and granulation <= 0:
+    if grain <= 0 and ceiling >= 1.0:
         return
     r = rect.toAlignedRect().intersected(target.rect())
     if r.isEmpty():
@@ -382,8 +381,6 @@ def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0
         cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), grain) * (255.0 * min(1.0, ceiling))
     else:
         cap = np.float32(255.0 * min(1.0, ceiling))   # 紙の目が無ければ上限は 1 つの数（模様を作らない分だけ速い）
-    if granulation > 0:
-        cap = np.minimum(255.0, cap * granule_gain(r.left(), r.top(), r.width(), r.height(), granulation))
     over = a > cap + 0.5
     if not over.any():
         return
@@ -391,20 +388,11 @@ def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0
     view[...] = np.where(over[..., None], np.rint(view * k), view).astype(np.uint8)
 
 
-def granule_gain(x0: int, y0: int, w: int, h: int, granulation: float):
-    """水彩の粒の濃さの倍率（float32 の (h, w)）。紙の凹（高さ 0）は 1 + 0.6·g、凸（高さ 1）は 1 - 0.6·g"""
-    import numpy as np
-    t = granule_map()
-    ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
-    xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
-    return (1.0 + 1.2 * float(granulation) * (0.5 - t[ys, xs])).astype(np.float32)
-
-
 _GRANULE = None
 
 
 def granule_map():
-    """水彩の粒の溜まる紙の凹凸（0〜1、TOOTH_SIDE の正方形）。紙の目の模様を 2 倍に広げてならした物。
+    """水彩の粒の溜まる紙の凹凸（0〜1、TOOTH_SIDE の正方形）。粒の濃さの倍率は 1 + 1.2·g·(0.5 − 高さ)（凹ほど濃い。wash_merge）。紙の目の模様を 2 倍に広げてならした物。
     鉛筆の紙の目（1〜2 画素）のままでは、顔料の粒が細かな砂嵐に見え、鉛筆と見分けにくかった"""
     global _GRANULE
     if _GRANULE is None:
@@ -422,23 +410,6 @@ def granule_map():
 # 点を重ねて濃くする描き方では、筆圧や速さで点の重なりが変わるたびに 1 本の線の中に濃淡が出た。アルコールマーカーや
 # 水彩の 1 回の塗りは、線の中が均一で、乾いた上に重ねた所だけ濃くなる。そこで区切りごとの点を別の下書きに描いて上限で抑え、
 # 線の下書きへは「濃い方を取る」で重ねる（足さない）。上限を区切りごとに変えれば、水が減って薄くなる筆も前に塗った所を薄めない。
-
-def merge_max(target: QImage, src: QImage, rect: QRectF):
-    """src の rect の画素を、target の同じ所より濃い（透明度の大きい）所だけ target へ写し、src の rect は消す。
-    どちらも前乗算の ARGB32 で同じ大きさ"""
-    import numpy as np
-    r = rect.toAlignedRect().intersected(target.rect()).intersected(src.rect())
-    if r.isEmpty():
-        return
-    tb = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), target.bytesPerLine() // 4, 4)
-    sb = np.frombuffer(src.bits(), np.uint8).reshape(src.height(), src.bytesPerLine() // 4, 4)
-    tv = tb[r.top():r.bottom() + 1, r.left():r.right() + 1]
-    sv = sb[r.top():r.bottom() + 1, r.left():r.right() + 1]
-    take = sv[..., 3] > tv[..., 3]
-    if take.any():
-        tv[take] = sv[take]
-    sv[...] = 0
-
 
 _TILED: dict = {}
 
@@ -460,8 +431,8 @@ def _tile(name: str, pattern, x0: int, y0: int, w: int, h: int):
 
 def wash_merge(target: QImage, src: QImage, rect: QRectF, ceiling: float, grain: float = 0.0, granulation: float = 0.0):
     """wash の 1 区切り: src（区切りの点だけの下書き）の rect の濃さを上限（ceiling・紙の目・粒）で抑え、
-    target（線の下書き）より濃い所だけ写し、src の rect を消す。apply_tooth と merge_max を続けて呼ぶのと同じ結果を、
-    配列を 1 回だけ読んで出す"""
+    target（線の下書き）より濃い所だけ写し、src の rect を消す。区切りごとに配列を 1 回だけ読む
+    （上限で抑える処理と写す処理を分けると、短い区切りを何千回も描くので重かった）"""
     import numpy as np
     r = rect.toAlignedRect().intersected(target.rect()).intersected(src.rect())
     if r.isEmpty():

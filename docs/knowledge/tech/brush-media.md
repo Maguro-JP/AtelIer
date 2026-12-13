@@ -29,7 +29,7 @@
 
 入力は 1 本の線の区切り（a から b、筆圧）。ブラシの性質ごとに次を足す（`atelier/paint/canvas.py` の `_paint`・`end_stroke`、`atelier/paint/brush.py`）。
 
-1. wash（水彩・マーカー）: 区切りの点を、線の下書きとは別の下書きに流量 1 で描き、上限（max_alpha × 水の残り）と紙の模様で抑えてから、線の下書きへ「透明度の大きい方を取る」で重ねる（`merge_max`）。1 本の中は濃さを足さないので均一で、上限を区切りごとに変えても前に塗った所は薄くならない
+1. wash（水彩・マーカー）: 区切りの点を、線の下書きとは別の下書きに流量 1 で描き、上限（max_alpha × 水の残り）と紙の模様で抑えてから、線の下書きへ「透明度の大きい方を取る」で重ねる（wash_merge。上限で抑える処理と写す処理を 1 回の配列の読みにまとめた）。1 本の中は濃さを足さないので均一で、上限を区切りごとに変えても前に塗った所は薄くならない
 2. 水の残り（水彩）: 線の長さ L、太さ s、尽きるまでの長さ D·s で、k = L / (D·s) を smoothstep に通し、残り = 1 − 0.65·k。残りが減るほど上限を下げ、紙の凸だけに付く紙の目（grain）を最大 0.9 足す（かすれ）
 3. 粒（水彩）: 紙の模様を 2 倍に広げてならした高さ t（0〜1）で、上限に 1 + 1.2·g·(0.5 − t) を掛ける（凹ほど濃い）
 4. 縁の溜まり（水彩）: 手を離したとき、線の透明度 a と、半径 max(1.5, 0.12·s) でぼかした透明度 b から、縁 e = max(0, a − b)。新しい透明度 = a·(1 − 0.35·w) + 2.2·w·e（w は強さ）。色は前乗算のまま同じ割合で直す
@@ -40,7 +40,7 @@
 
 ## 技術
 
-- `atelier/paint/brush.py`: Brush の項目（role・blend・wash・wet_edge・granulation・dry_out・pickup・taper・crisp）、merge_max、water_load、taper_gain、wet_edge、granule_map・granule_gain、picked_color、apply_tooth の粒、Dabs の crisp、Brush.copy
+- `atelier/paint/brush.py`: Brush の項目（role・blend・wash・wet_edge・granulation・dry_out・pickup・taper・crisp）、wash_merge、water_load、taper_gain、wet_edge、granule_map、picked_color、apply_tooth の上限が 1 つの数のときの近道、Dabs の crisp、Brush.copy
 - `atelier/paint/canvas.py`: _paint（wash・入り・塗り込み）、end_stroke（縁の溜まり・掛け算）、with_buffer と LayerItem.paint・flatten（描いている途中の掛け算の見せ方）、_picked
 - 試験: `tests/test_brush_media.py`（水彩の透けと重ね・縁・水の尽き、マーカーの均一と重ね、鉛筆の紙の目、色鉛筆の混ざり、Gペンの入り、細いペンの芯、筆の塗り込み、全ブラシの見分け、穂先の画像、ツールチップ、消しゴムが変わらないこと）
 
