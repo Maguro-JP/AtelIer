@@ -1527,3 +1527,16 @@
 - 直した日:
 - 担当: Pro のラフの担当（claude/FIX-pro-rough-1213）
 - 止める試験: tests/test_rough_reads_as_picture.py の test_rough_follows_the_main_contours_of_a_full_size_picture
+
+## B-194 Pro の塗りが人物を 640 画素に縮めて面を分け、縁が階段になり、目・口・指・靴の模様が消える
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13 15:00
+- 知った所: Pro モードの質の洗い出し（atelier/ai/scene_strokes.py の flat_color）
+- 症状: 人物の面を長い辺 640 画素まで縮めて分け、番号を NEAREST で元の大きさへ戻して面ごとに 1 色で塗るので、縁が縮めた倍率の階段になり、瞳・口・指・靴の模様が隣の面に吸われる。実寸の剣士の正面（1940 画素）で、顔の手本と違う画素が 16.3%、tee4k（4096 画素）で 17.4% あった
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_flat_color_quality（直す前の main では、顔の手本と違う画素 0.093 と 0.163 で落ちる）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Pro の塗りの担当（claude/FIX-pro-flat-1213）
+- 止める試験: tests/test_pro_flat_color_quality.py

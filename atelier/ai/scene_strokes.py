@@ -687,7 +687,16 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
         if counts[i]:
             box = sample_bounds[i]
             colors.append((int(i), tuple(map(int, np.median(rgb[box][regions[box] == i], axis=0).round()))))
-    ids = np.asarray(Image.fromarray(regions.astype(np.int32)).resize(size, Image.Resampling.NEAREST))
+    full = np.asarray(reference.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+                      if reference.size != tuple(size) else reference.convert("RGB"))
+    pigments = np.zeros((int(regions.max()) + 1, 3), np.float32)
+    for i, color in colors:
+        pigments[i] = color
+    # The areas are found on a reduced copy only to keep the large strokes few.
+    # Spreading their numbers with NEAREST made every edge a staircase of the
+    # reduction ratio. Each full-size pixel takes the neighbouring area whose
+    # pigment is closest to the reference, so edges follow the original picture.
+    ids = _snap_regions(regions, pigments, full, size)
     bounds = find_objects(ids + 1)
     layer = Image.new("RGB", size, "white")
     drawn = 0
@@ -703,7 +712,91 @@ def flat_color(reference, size, *, stop, parts=None, figure=False, protect_edges
         drawn += 1
     if ink_guide is not None:
         return layer, drawn
+    # Paint large first, then correct small. One pigment per large area erased
+    # eyes, mouths, fingers and shoe marks; small full-size touches put back
+    # only the places that still differ clearly from the reference.
+    stop()
+    layer, touches = _small_touches(layer, full, ids)
+    drawn += touches
     return layer.filter(ImageFilter.GaussianBlur(0.25 if protect_edges else (0.65 if figure else 0.30))), drawn
+
+
+# A pixel is corrected when it differs from the reference by more than this
+# RGB distance after the large areas are painted (私の推測).
+TOUCH_GAP = 48
+# Touches smaller than this many full-size pixels are left to the large area,
+# so isolated anti-aliased edge pixels do not each become a stroke. It grows
+# with the long side beyond TOUCH_SIDE so a 4K picture does not need several
+# times more strokes for the same marks (私の推測).
+TOUCH_MIN_AREA = 8
+TOUCH_SIDE = 1216
+# Width of one pigment step when grouping the pixels of a touch (私の推測).
+TOUCH_STEP = 40
+
+
+def _snap_regions(regions, pigments, full, size):
+    """Spread area numbers from the reduced segmentation to the full size.
+    Each pixel chooses among the four nearest reduced areas the one whose pigment
+    is closest to its own reference colour."""
+    import numpy as np
+
+    w, h = size
+    h0, w0 = regions.shape
+    if (w0, h0) == (w, h):
+        return regions.astype(np.int32)
+    ys = (np.arange(h) + 0.5) * h0 / h - 0.5
+    xs = (np.arange(w) + 0.5) * w0 / w - 0.5
+    y0 = np.clip(np.floor(ys).astype(int), 0, h0 - 1)
+    x0 = np.clip(np.floor(xs).astype(int), 0, w0 - 1)
+    y1, x1 = np.minimum(y0 + 1, h0 - 1), np.minimum(x0 + 1, w0 - 1)
+    out = np.empty((h, w), np.int32)
+    chunk = max(1, 2_000_000 // max(1, w))   # bound memory on 4K pictures
+    for top in range(0, h, chunk):
+        rows = slice(top, min(h, top + chunk))
+        ry0, ry1 = y0[rows][:, None], y1[rows][:, None]
+        cand = np.stack([regions[ry0, x0[None, :]], regions[ry0, x1[None, :]],
+                         regions[ry1, x0[None, :]], regions[ry1, x1[None, :]]])
+        ref = full[rows].astype(np.float32)
+        cost = ((pigments[cand] - ref[None]) ** 2).sum(axis=-1)
+        out[rows] = np.take_along_axis(cand, cost.argmin(axis=0)[None], axis=0)[0]
+    return out
+
+
+def _small_touches(layer, full, ids):
+    """Correct, at full size, the places where the large areas lost the reference.
+    Each connected group of similar reference colours gets one mean pigment."""
+    import numpy as np
+    from PIL import Image
+    from skimage.measure import label
+
+    paint = np.asarray(layer).copy()
+    ref = full.astype(np.int32)
+    gap = np.sqrt(((paint.astype(np.int32) - ref) ** 2).sum(axis=-1))
+    wrong = gap > TOUCH_GAP
+    # Bright marks above the painted area belong to the highlight step, which
+    # finds them with the same measure (highlights()). Putting them back here
+    # would leave that step nothing to paint.
+    lit = np.asarray(Image.fromarray(full).convert("L"), np.int16)
+    painted = np.asarray(layer.convert("L"), np.int16)
+    wrong &= ~((lit >= 188) & (lit - painted >= 38))
+    if not wrong.any():
+        return layer, 0
+    q = (ref // TOUCH_STEP).astype(np.int64)
+    key = (q[..., 0] * 64 + q[..., 1]) * 64 + q[..., 2] + 1
+    # A touch stays inside one large area so it never bridges two shapes.
+    key = np.where(wrong, key + (ids.astype(np.int64) + 1) * 64 ** 3, 0)
+    groups = label(key, background=0, connectivity=2)
+    flat = groups.ravel()
+    counts = np.bincount(flat)
+    keep = counts >= TOUCH_MIN_AREA * max(1.0, max(ids.shape) / TOUCH_SIDE)
+    keep[0] = False
+    if not keep[1:].any():
+        return layer, 0
+    sums = np.stack([np.bincount(flat, weights=full[..., c].ravel(), minlength=len(counts)) for c in range(3)], axis=1)
+    mean = (sums / np.maximum(counts, 1)[:, None]).round().astype(np.uint8)
+    chosen = keep[groups]
+    paint[chosen] = mean[groups[chosen]]
+    return Image.fromarray(paint), int(keep.sum())
 
 
 def highlights(reference, painting, masses):
