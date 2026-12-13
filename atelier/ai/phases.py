@@ -2591,6 +2591,32 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return None, "描き足すと前の絵より汚れるので、描き足した絵は採りません"
         return out, ""
 
+    def note_mend(before, after):
+        """直し（検品の直し・赤ペン）が変えた画素を覚える。仕上げの手本合わせは、この画素を手本に戻さない。
+        手本そのものの崩れ（透けた指など）を後の工程で直したとき、手本に寄せるとその崩れが戻り、直しと手本合わせが
+        交互に同じ所を書き換えて工程が終わらなかった"""
+        import numpy
+        if before is None or after is None or before.size != after.size:
+            return
+        moved = (numpy.asarray(before.convert("RGB")) != numpy.asarray(after.convert("RGB"))).any(axis=2)
+        old = st.get("mended")
+        st["mended"] = moved if old is None or old.shape != moved.shape else (old | moved)   # 新しい配列（dict(st) の控えを書き換えない）
+
+    def detail_keep(img):
+        """仕上げの手本合わせが手本に戻さない画素。直しで変えた所（note_mend）と、線を強調する画風では清書の線
+        （線の見張り line_guard が守る線。手本に寄せると清書の線が手本の線の位置へ消え、見張りが仕上げを捨てて工程が終わらなかった）"""
+        import numpy
+        keep = st.get("mended")
+        keep = keep if keep is not None and keep.shape == (img.height, img.width) else None
+        line = (st.get("layers") or {}).get("清書")
+        if strong_lines and line is not None:
+            from scipy import ndimage
+            if line.size != img.size:
+                line = line.convert("RGB").resize(img.size)
+            ink = ndimage.binary_dilation(pt.line_pixels(line), iterations=pt.LINE_KEPT_NEAR + 1)
+            keep = ink if keep is None else (keep | ink)
+        return None if keep is None else numpy.asarray(keep, dtype=bool)
+
     def d_detail(v):
         """ディテール: 前の工程の絵に、頼みの言葉だけで質感と小さい印を描き足す。線と顔の枠は前の絵のまま残し、
         前より汚れる描き重ねは採らない（仕上げとディテールで絵を汚さない。汚さなければ工程が進むほど奇麗になる）。
@@ -2599,13 +2625,26 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img is None:
             return {"image": img}
         if prefer_quality:
-            from atelier.ai import figure_ink, scene_strokes
+            from atelier.ai import figure_ink, reference_restore, scene_strokes
             from atelier.paint import stroke_render
 
             raw = (st.get("base") or {}).get("image")
             strokes = []
+            restored = 0
+            labels = pt.parts(raw) if raw is not None else None
             if raw is not None:
-                allowed = None if scene_tools else figure_ink.detail_area(pt.parts(raw))
+                # 塗りで消えた目・指・縁を、手本（土台の絵）に寄せて戻す。戻した細部は手本の物なので、汚れは手本と比べる
+                # （前の絵と比べると、手本の瞳の光やまつ毛の隙間を斑点・二重の輪郭と数えて戻した細部を全部捨てた）
+                fixed, restored = reference_restore.toward_reference(raw, img, labels=labels, keep=detail_keep(img))
+                if restored:
+                    guide = raw if raw.size == img.size else raw.convert("RGB").resize(img.size, Image.Resampling.LANCZOS)
+                    kept = admit(img, fixed, "仕上げの手本合わせ", ref=guide)
+                    if kept is img:
+                        restored = 0
+                    else:
+                        say(f"前の工程で手本から崩れた目・指・縁を、手本に寄せて戻しました（{restored} 画素）")
+                        img = kept
+                allowed = None if scene_tools else figure_ink.detail_area(labels)
                 if scene_tools or allowed is not None:
                     strokes = scene_strokes.detail_strokes(raw, img, allowed=allowed)
             retry = st.get("phase_recovery", {}).get("ディテール", 0)
@@ -2630,10 +2669,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 strokes = strokes[:len(strokes) // 2]
             drawn = out is not img
             out, toned = tone_pattern(out)
+            # 汚れの見張りの基準は、手本に寄せたあとの絵にする（戻した手本の細部を増えた汚れと数えて戻さない）
             st["detail_entry"] = out if toned else img
-            return {"image": out, "shown": out, "strokes": strokes if drawn and not toned else [],
-                    "numbers": {"detail_strokes": len(strokes) if drawn else 0}, "gate": False,
-                    "idle": None if drawn or toned else "形に沿って描き足せる細部が見つかりませんでした"}
+            changed = drawn or toned or bool(restored)
+            return {"image": out, "shown": out, "strokes": strokes if drawn and not toned and not restored else [],
+                    "numbers": {"detail_strokes": len(strokes) if drawn else 0, "restored_px": restored}, "gate": False,
+                    "idle": None if changed else "手本から崩れた所も、形に沿って描き足せる細部も見つかりませんでした"}
         out, why = detail_pass(img, st["seed"] + v * 1000)
         drawn = out is not None
         if not drawn:
@@ -5209,6 +5250,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 fixes += 1
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                note_mend(cur, tried)
                                 st["image"] = tried   # 門を通した絵（上の admit）
                                 if op == "rotate":
                                     st["horizon_rotation"] = st.get("horizon_rotation", 0.0) + angle
@@ -5376,6 +5418,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 fixes += 1
                                 moved.add(tkey(i, item))
                                 mend_before.setdefault((i, item), (measure(i), dict(st)))   # 責任の判定用: 直す前の絵と検品結果
+                                note_mend(cur, tried)
                                 st["image"] = tried   # 門を通した絵（上の admit。赤ペンの直しは利用者の指示なので門の外）
                                 if i == 2:
                                     st["atari_mended"] = True   # アタリの構図が土台から離れた（手・足の指は、アタリそのもので測る）
