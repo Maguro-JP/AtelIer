@@ -89,8 +89,8 @@ class ProColorPhaseTest(unittest.TestCase):
         self.assertTrue(self.w._run_layers()["清書"].visible, "線を強調する画風で清書を隠した")
 
     def test_default_style_follows_the_painting(self):
-        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。塗りを描き終えて次の色の工程に
-        入ると清書を隠し、見え方は手本と FINISH の内で同じ"""
+        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。途中の色の工程（影）では清書を
+        見せたままにし、色の工程を描き終えたあと（_tool_lines_to_sketch）に清書を隠す。隠したあとの見え方は手本と FINISH の内で同じ"""
         p, core, out, paint, _steps = self._paint(False)
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
         self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
@@ -98,7 +98,9 @@ class ProColorPhaseTest(unittest.TestCase):
         self.assertTrue((paint[..., 3][core & body] == 255).all(), "塗りのレイヤーに線の形の穴がある")
         self.assertEqual(0, int((paint[..., :3].max(axis=2) < 90)[core & body].sum()), "塗りのレイヤーが線の下を線の色で塗った")
         self.w._tool_prepare(_flat(self.w.canvas.size_px()), "影", "brush")
-        self.assertFalse(self.w._run_layers()["清書"].visible, "塗りのあとに清書を下絵として隠していない")
+        self.assertTrue(self.w._run_layers()["清書"].visible, "描き終える前に清書を隠した（絵の線が一度に消える）")
+        self.w._tool_lines_to_sketch()
+        self.assertFalse(self.w._run_layers()["清書"].visible, "描き終えたあとに清書を下絵として隠していない")
         from atelier.app.window.image_convert import qimage_to_pil
         shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
         self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH).sum()))

@@ -117,7 +117,10 @@ class ProToolDrawMixin:
         if tag.get("draw_on_layer"):
             self._pro_draw_on_layer = True   # 工程のレイヤーに描いた物がこの回の結果（描き終わりの絵で描き直さない。_put_pro_final）
         parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
-        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag))
+        last = kind == pro.KINDS[-1]   # 最後の色の工程（仕上げ）。絵の線の色も清書の下に塗り、描き終えたら清書を下絵にする
+        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last))
+        if last:
+            self._tool_queue().add("線を下絵にする", self._tool_lines_to_sketch)
         self.stop_button.setEnabled(True)
         self.recorder.add(img)
 
@@ -179,7 +182,8 @@ class ProToolDrawMixin:
         self._pro_layers = live
         return live
 
-    def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None):
+    def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None,
+                      last: bool = False):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)"""
         if live is None:
             live = self._run_layers()
@@ -224,20 +228,21 @@ class ProToolDrawMixin:
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - 清書（無ければ線画）のレイヤーは、色のレイヤーより上に置く。色のレイヤーは線の下も面として塗り、線の形の穴を開けない
         # - 色の手本の線の芯は、周りの面の色で埋める（pro.fill_under_lines）。色の筆が線をなぞって線を消しに行く動きを無くす
-        # - 線を強調しない画風では、塗りを描き終えたあと（塗りより後の色の工程の初め）に線画と清書を隠して下絵にする
+        # - 線を強調しない画風では、最後の色の工程（last、描き終わりの絵に合わせる工程）だけは線の芯を埋めずに、絵の線の色を
+        #   清書の下に筆で塗っておき、描き終えてから線画と清書を隠して下絵にする（_tool_lines_to_sketch）。前は塗りの次の工程の
+        #   初めに隠したので、描き終わりの見え方から絵の線が消え、重ねた見え方が最後の工程の絵と 948 画素違った
         ink = self._ink_core()
         self._ink_on_top(live)
-        if kind != "塗り" and not getattr(self, "_pro_keep_lines", False):
-            from atelier.paint import pro_guard
-            if pro_guard.retire_ink(live):
-                canvas.rebuild()
-                if hasattr(self, "_refresh_layers"):
-                    self._refresh_layers()
+        sketch = []   # 描き終えたら隠す線のレイヤー。最後の色の工程では、隠したあとの見え方（これらを除いた見え方）で塗る
+        if last and not getattr(self, "_pro_keep_lines", False):
+            ink = None
+            sketch = [x for x in (self._run_layers().get("線画"), self._run_layers().get("清書")) if x is not None]
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（色のレイヤーの上に置いた清書）を除いて重ねて計算する。
         # 塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
-        below = qimage_to_pil(canvas.flatten(without=[layer, *above]))
+        hide = [*above, *(x for x in sketch if not any(x is a for a in above))]   # 線画（0.3）が下に重なっていると、隠したときに線の縁が紙の白に戻った
+        below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
         # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
         # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う
         # （replay_job.ReplayJob は手本を返す関数を受け取る）。前はここで計算し、工程の移り目に窓が 1 秒ほど止まった
@@ -252,8 +257,20 @@ class ProToolDrawMixin:
             if ink is not None and ink[0].shape == (got.height, got.width):
                 got = pro.fill_under_lines(got, *ink)
             return got
-        before = qimage_to_pil(canvas.flatten(without=above)).convert("RGB")
+        before = qimage_to_pil(canvas.flatten(without=hide)).convert("RGB")
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool)
+
+    def _tool_lines_to_sketch(self):
+        """線を強調しない画風の回で、色の工程を描き終えたあとに線画と清書を隠して下絵にする（順番待ちの最後の 1 つ）。
+        絵の線の色は最後の色の工程が清書の下に塗ってあるので、隠しても見え方はほとんど変わらない"""
+        if getattr(self, "_pro_keep_lines", False):
+            return None
+        from atelier.paint import pro_guard
+        if pro_guard.retire_ink(self._run_layers()):
+            self.canvas.rebuild()
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+        return None
 
     INK_KEEP = 128   # 線の芯とみる線のレイヤーの濃さ（alpha、0〜255。私の推測）
 
@@ -364,9 +381,10 @@ class ProToolDrawMixin:
             # 最後の工程の「仕上げ」のレイヤー（工程ごとに別のレイヤー）。前は一番上の色の工程（ハイライトなど）に描き足していた。
             # 順番待ちの工程もまだレイヤーが無いので、名前だけで数える
             kind = pro.final_kind(colors)
-            queue.add(kind, lambda: self._tool_prepare(final, kind, pro.TOOL_OF[kind]))
+            queue.add(kind, lambda: self._tool_prepare(final, kind, pro.TOOL_OF[kind], last=True))
             # 線を強調する画風の回は、描き終えたあとに清書の線を色トレスした「線の重ね」を一番上に置く（道具は描かない）
             queue.add(pro.OVERLAY, lambda: self._pro_line_overlay())
+            queue.add("線を下絵にする", self._tool_lines_to_sketch)
         else:
             def top():
                 from atelier.ai import pro_design
