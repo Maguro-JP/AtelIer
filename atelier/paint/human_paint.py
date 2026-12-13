@@ -2,7 +2,8 @@
 
 人の塗り方（docs/knowledge/tech/2026-12-13-paint-layers.md）:
 - 描いた物（線・前の工程の色）は消さない。上のレイヤーに重ねて描く。影は暗くする所だけ、ハイライトは明るくする所だけに置く
-- 大きな面を太い筆で、形の流れに沿って、色ごとにざっくり塗ってから、細い筆で細部へ移る。区画を 1 つずつ埋め切らない
+- 大きな面を太い筆で、形の流れに沿って、色ごとにざっくり塗ってから、残った所だけを中くらいの筆の少ない手数で直す。
+  細い筆の短いストロークを積み上げて合わせない（10 塗るのに 1 を 10 回ではなく、9 と 1）。区画を 1 つずつ埋め切らない
 - 下塗りの「透明部分をロック」「クリッピング」と同じく、筆は塗る物の形の中だけに色を置く（はみ出しを消して整えない）
 
 前の作り（0.1.306〜0.1.308）は、筆の 1 色（ならした手本の色）を、手本に近づく画素だけに置いた。筆の丸の中で置く画素と
@@ -21,12 +22,14 @@ import math
 
 import numpy as np
 
-TOL = (48, 32, 20, 12)     # 段ごとの、筆の色と同じ物とみる手本の色の差（ならした色の各色の差の最大。太い筆ほど広く。私の推測）
+TOL = (72, 48)             # 段ごとの、筆の色と同じ物とみる手本の色の差（ならした色の各色の差の最大。太い筆ほど広く。私の推測）
 NEED = 6                   # ならした今の見え方と手本の差がこれを超える所を塗る（模型の絵の粒は 4〜6 ほど違う。私の推測）
-SIZES = (1.0, 0.55, 0.3, 0.16)   # 段ごとの筆の半径（基の半径に掛ける）。私の推測
-FIT = 0.55                 # 太い筆の段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
-MAX_STEPS = 24             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
-FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限
+SIZES = (1.0, 0.55)        # 大きく塗る段の筆の半径（基の半径に掛ける）。私の推測
+FIT = 0.35                 # 大きく塗る段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
+KEEP = 0.15                # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
+MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
+MEND = 0.3                 # 直しの筆の半径（基の半径に掛ける）。大きく塗った残りだけを、色を問わず手本の色で拾う
+REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
 SHARP = 24                 # 1 画素の差がこれを超える所は、ならした差によらず塗る（模型の絵の粒より大きい差。私の推測）
@@ -83,9 +86,16 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
-    置いた画素は、その画素の手本の色にする（呼び手が手本から作ったレイヤーの画素を写す）。
-    under は上のレイヤーの線に隠れる所（bool の配列）。線の下と線の縁のにじみは、隣の面を塗る筆が色を問わずに一緒に置く
-    （人も線の下まで面の色で塗る。前はこの細い帯を一番細い筆が何千回も点で拾い、水玉のように見えた）"""
+    置いた画素は、その画素の手本の色にする（呼び手が手本から作ったレイヤーの画素を写す）。1 つの画素は 1 回で手本の量を置き、
+    薄い色を何度も重ねて合わせない。
+    under は上のレイヤーの線に隠れる所（bool の配列）。線の下と線の縁のにじみは、隣の面を塗る筆が色を問わずに一緒に置く。
+
+    運びは人の効率の良い塗り方にする（10 塗るのに 1 を 10 回ではなく、9 と 1、11 に 1 直し）:
+    1. 大きく塗る: 太い筆 2 段で、形の流れに沿って長く塗る。色の幅を広く取り、塗り終えた所の上を少し越えて伸ばしてよい
+       （塗る所の外の画素は変えないので、越えても絵は変わらない）
+    2. 直す: 残った所だけを、中くらいの筆で色を問わずに拾う。近くの残りは筆を上げずにつないで 1 本で拾う
+    前は太い筆の後に細い筆 2 段を重ね、一番細い筆（半径 2.7 画素ほど）の短いストロークを何百本も置いて残りを合わせた
+    （256×384 の影の工程で 662 本のうち 632 本が一番細い筆）"""
     cur = np.array(before, np.int16)
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
@@ -94,25 +104,14 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     ref = _blur(goal, 1)                     # 同じ物かを見る色（粒をならした手本）
     under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
     pos = None
-    flows = {}
-
-    def stages():
-        yield from enumerate(SIZES)
-        for _ in range(FINE_MOST):
-            if not left.any():
-                return
-            yield len(SIZES) - 1, SIZES[-1]
-    for stage, k in stages():
+    for stage, k in enumerate(SIZES):
         if not left.any():
             break
         r = max(1.5, float(radius) * k)
         tol = TOL[stage]
-        last = stage == len(SIZES) - 1
-        if stage not in flows:
-            flows[stage] = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]   # 最後の細い筆を重ねる回は同じ流れを使い回す
-        fx, fy = flows[stage]
-        fit = _blur(left.astype(np.float32), max(1, int(round(r * 0.7)))) if not last else left.astype(np.float32)
-        ok = left & (fit >= (FIT if not last else 0.5))
+        fx, fy = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]
+        fit = _blur(left.astype(np.float32), max(1, int(round(r * 0.7))))
+        ok = left & (fit >= FIT)
         if not ok.any():
             continue
         # 始めの候補: 筆の半径ほどの升ごとに、筆の丸の多くが塗る所に入る画素（升は候補を選ぶためだけ。たどる順は下で決める）
@@ -141,7 +140,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
                 if not left[y0, x0]:
                     continue   # 前のストロークが塗った
                 color = ref[y0, x0]
-                pts = _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, 0.0 if last else FIT * 0.6, under)
+                pts = _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, KEEP, under)
                 events = list(_lay(pts, r, color, left, ref, tol, w, h, under))
                 while len(events) > 1 and not len(events[-1][2]):
                     events.pop()   # 何も置かない終わりの区切りは筆を運ばない
@@ -151,6 +150,64 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
                     yield ("lift",)
                 yield from events
                 pos = events[-1][1][:2]
+    yield from _mend(left, ref, max(1.5, float(radius) * MEND), w, h, pos)
+
+
+def _mend(left, ref, r, w, h, pos):
+    """大きく塗った残り（left）を直す運び。筆の丸の中の残りは、色を問わずその画素の手本の色にする。
+    次の残りが REACH × 半径より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて一番近い残りへ移る"""
+    step = max(1.0, r * 0.9)
+    reach = r * REACH
+    while left.any():
+        ys, xs = np.nonzero(left)
+        i = 0 if pos is None else int(np.argmin((xs - pos[0]) ** 2 + (ys - pos[1]) ** 2))
+        x, y = float(xs[i]), float(ys[i])
+        ctuple = tuple(int(round(float(v))) for v in ref[int(y), int(x)])
+        if pos is not None:
+            yield ("lift",)
+        idx = _seg(left, (x, y), (x, y), r, w, h)
+        yield ("move", (x, y, float(r)), idx, [((x, y), (x, y), float(r))] if len(idx) else [], ctuple)
+        for _ in range(MAX_STEPS * 4):
+            x0, x1 = max(0, int(x - reach) - 1), min(w, int(x + reach) + 2)
+            y0, y1 = max(0, int(y - reach) - 1), min(h, int(y + reach) + 2)
+            sy, sx = np.nonzero(left[y0:y1, x0:x1])
+            if not len(sy):
+                break
+            d2 = (sx + x0 - x) ** 2 + (sy + y0 - y) ** 2
+            k = int(np.argmin(d2))
+            dist = math.sqrt(float(d2[k]))
+            if dist > reach:
+                break
+            tx, ty = float(sx[k] + x0), float(sy[k] + y0)
+            # 残りが筆の丸の縁に入るところまで進む（1 区切りは半径の 0.9 倍まで）
+            go = min(step, max(1.0, dist - r * 0.8))
+            nx, ny = x + (tx - x) * go / dist, y + (ty - y) * go / dist
+            idx = _seg(left, (x, y), (nx, ny), r, w, h)
+            yield ("move", (nx, ny, float(r)), idx, [((x, y), (nx, ny), float(r))] if len(idx) else [], ctuple)
+            x, y = nx, ny
+        pos = (x, y)
+
+
+def _seg(left, a, b, r, w, h, keep=None):
+    """a から b へ筆（半径 r）を運んだ区切りの丸の中で、left の画素（keep があれば keep も満たす物）の番号。置いたら left から外す"""
+    x0 = max(0, int(math.floor(min(a[0], b[0]) - r)))
+    y0 = max(0, int(math.floor(min(a[1], b[1]) - r)))
+    x1 = min(w, int(math.ceil(max(a[0], b[0]) + r)) + 1)
+    y1 = min(h, int(math.ceil(max(a[1], b[1]) + r)) + 1)
+    if x1 <= x0 or y1 <= y0:
+        return np.zeros(0, np.int64)
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    ddx, ddy = b[0] - a[0], b[1] - a[1]
+    n = ddx * ddx + ddy * ddy
+    t = np.clip(((xx - a[0]) * ddx + (yy - a[1]) * ddy) / n, 0.0, 1.0) if n else 0.0
+    inside = (xx - (a[0] + t * ddx)) ** 2 + (yy - (a[1] + t * ddy)) ** 2 <= r * r
+    m = inside & left[y0:y1, x0:x1]
+    if keep is not None:
+        m &= keep(y0, y1, x0, x1)
+    ys, xs = np.nonzero(m)
+    idx = (ys + y0) * w + (xs + x0)
+    left.reshape(-1)[idx] = False
+    return idx
 
 
 def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, least, under):
@@ -189,20 +246,7 @@ def _lay(pts, r, color, left, ref, tol, w, h, under):
     seq = pts if len(pts) > 1 else [pts[0], pts[0]]
     for p in seq[1:]:
         a, b = prev, p
-        x0 = max(0, int(math.floor(min(a[0], b[0]) - r)))
-        y0 = max(0, int(math.floor(min(a[1], b[1]) - r)))
-        x1 = min(w, int(math.ceil(max(a[0], b[0]) + r)) + 1)
-        y1 = min(h, int(math.ceil(max(a[1], b[1]) + r)) + 1)
-        idx = np.zeros(0, np.int64)
-        if x1 > x0 and y1 > y0:
-            yy, xx = np.mgrid[y0:y1, x0:x1]
-            ddx, ddy = b[0] - a[0], b[1] - a[1]
-            n = ddx * ddx + ddy * ddy
-            t = np.clip(((xx - a[0]) * ddx + (yy - a[1]) * ddy) / n, 0.0, 1.0) if n else 0.0
-            inside = (xx - (a[0] + t * ddx)) ** 2 + (yy - (a[1] + t * ddy)) ** 2 <= r * r
-            same = (np.abs(ref[y0:y1, x0:x1] - color).max(axis=2) <= tol) | under[y0:y1, x0:x1]
-            ys, xs = np.nonzero(inside & same & left[y0:y1, x0:x1])
-            idx = (ys + y0) * w + (xs + x0)
-            left.reshape(-1)[idx] = False
+        idx = _seg(left, a, b, r, w, h,
+                   keep=lambda y0, y1, x0, x1: (np.abs(ref[y0:y1, x0:x1] - color).max(axis=2) <= tol) | under[y0:y1, x0:x1])
         yield ("move", (float(b[0]), float(b[1]), float(r)), idx, [(tuple(a), tuple(b), float(r))] if len(idx) else [], ctuple)
         prev = p
