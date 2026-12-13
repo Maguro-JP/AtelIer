@@ -346,6 +346,16 @@ PENCIL_FLOOR = {"outer": 2.4, "inner": 2.0, "minor": MINOR_WIDTH}   # 小さい�
 PENCIL_BODY = (0.86, 0.1)  # 鉛筆の線の胴の筆圧（私の推測）
 PENCIL_LOW = 0.3       # 鉛筆の離れた端の筆圧（私の推測）
 PENCIL_TIP_PX = 1.4    # 鉛筆の抜きの先の一番細い太さ（画素）。0.7 では紙の目で先が 6 画素以下の点に割れた（384 画素の絵で 3 つ、1.2 では 512 画素の狐の子で 7 つ。私の推測）
+# 外の輪郭の G ペンの強弱（2026-12-13、利用者の指摘「外の輪郭を描く G ペンの太さが一様で、重く見える」）。前の外の輪郭は
+# 胴の筆圧が 0.7〜0.86 でほぼ一定、両端もほかの線につながるので細らず、実寸の剣士の絵で太さの 90 分位 ÷ 10 分位が 1.41 の
+# 一様に太い線だった。人の G ペンは、曲がり角と重なりの手前で筆圧が掛かって太く、まっすぐ伸びる所は速く引いて細く、
+# 影になる側（光と反対を向く縁）を太く引いて形の厚みを出す。線の数・位置は変えず、筆圧だけを変える
+OUTER_STRETCH = 0.46   # まっすぐ伸びる所（曲がり 0、光の側）の胴の筆圧（私の推測）
+OUTER_CURVE = 0.38     # 曲がり角で足す筆圧（私の推測）
+OUTER_SHADE = 0.32     # 影の側（縁の外向きが光と反対）で足す筆圧（私の推測）
+OUTER_BEND_R = 2.5     # 曲がりの半径がその線の太さのこの倍より小さい所を、曲がり角として一番太くする（私の推測）
+OUTER_DARK = 40.0      # 元の絵で、縁のすぐ内側が奥より明るさでこれだけ暗い所を、影の側として一番太くする（0〜255。私の推測）
+OUTER_TEE = 0.35       # ほかの線の途中に突き当たる端（T の字）の筆圧。突き当たる先の線が継ぎ目を覆うので、人は抜いて入れる（私の推測）
 
 
 def gpen_pressure(s, length, peak, *, closed, joint_in=False, joint_out=False, low=GPEN_LOW, body=GPEN_BODY, joint=GPEN_JOINT):
@@ -399,7 +409,7 @@ def gpen_smooth(points, *, closed):
     return [(float(x), float(y)) for x, y in sm]
 
 
-def _outer_contour(paths, size):
+def _outer_contour(paths, size, *, with_shape=False):
     """道ごとに、絵の外の輪郭（線で囲んだ形の一番外の縁）に乗る線か。線を太らせて穴を埋めた形の縁の近くに、
     点の半分以上がある線を外の輪郭とみる"""
     import numpy as np
@@ -421,7 +431,91 @@ def _outer_contour(paths, size):
         xs = np.clip(np.rint([p[0] for p in path]).astype(int), 0, w - 1)
         ys = np.clip(np.rint([p[1] for p in path]).astype(int), 0, h - 1)
         out.append(bool(len(path) > 1 and near[ys, xs].mean() >= 0.5))
+    return (out, shape) if with_shape else out
+
+
+def _tee_ends(paths, reach):
+    """道ごとに (始めの端, 終わりの端) が、ほかの線の途中（その線の端から reach の 2 倍より離れた所）に突き当たるか"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    pts, owner, mid = [], [], []
+    for i, path in enumerate(paths):
+        arc = np.concatenate([[0.0], np.cumsum([math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:])])]) if len(path) > 1 else np.zeros(1)
+        closed = len(path) > 1 and tuple(path[0][:2]) == tuple(path[-1][:2])
+        for p, a in zip(path, arc):
+            pts.append(p[:2])
+            owner.append(i)
+            mid.append(closed or min(a, arc[-1] - a) > 2 * reach)
+    if not pts:
+        return []
+    tree = cKDTree(np.asarray(pts, np.float64))
+    owner, mid = np.asarray(owner), np.asarray(mid)
+    out = []
+    for i, path in enumerate(paths):
+        ends = []
+        for p in (path[0], path[-1]):
+            near = [k for k in tree.query_ball_point(p[:2], reach) if owner[k] != i]
+            ends.append(bool(near) and bool(mid[near].all()))
+        out.append(tuple(ends))
     return out
+
+
+def _outer_weight(xy, width, shape, light, lum=None):
+    """外の輪郭の線の、点ごとの胴の筆圧（0〜1）。曲がり角で太く、まっすぐ伸びる所で細く、影の側の縁で太い。
+    shape は線で囲んだ形（真偽の配列）、light は光の来る向き（light_steps.light_or_assumed の dx・dy）。
+    lum（元の絵の明るさ、shape と同じ大きさ）があれば、縁のすぐ内側が奥より暗い所（絵の影が縁に落ちている所）も影の側とみる。
+    光の向きだけでは、上下の明るさの差（髪と脚の色の差）に引かれて左右の影が読めなかった"""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt, gaussian_filter, gaussian_filter1d
+    a = np.asarray(xy, np.float64)
+    n = len(a)
+    if n < 3:
+        return np.full(n, OUTER_STRETCH + OUTER_CURVE)
+    seg = np.hypot(*np.diff(a, axis=0).T)
+    ds = max(float(np.median(seg)), 1e-3)
+    sig = max(1.0, 0.6 * width / ds)
+    sm = np.stack([gaussian_filter1d(a[:, k], sig, mode="nearest") for k in (0, 1)], 1)
+    tx, ty = np.gradient(sm[:, 0]), np.gradient(sm[:, 1])
+    theta = np.unwrap(np.arctan2(ty, tx))
+    kappa = np.abs(np.gradient(theta)) / ds
+    kappa = gaussian_filter1d(kappa, sig, mode="nearest")
+    t = np.clip(kappa * OUTER_BEND_R * width, 0.0, 1.0)
+    bend = t * t * (3 - 2 * t)
+    shade = np.zeros(n)
+    if shape is not None and shape.any():
+        # 形の外向き: 形の内側の距離の勾配の逆向き（縁を少しぼかして向きをならす）
+        inside = gaussian_filter(distance_transform_edt(shape) - distance_transform_edt(~shape), max(2.0, width))
+        gy, gx = np.gradient(inside)
+        h, w = shape.shape
+        xs = np.clip(np.rint(a[:, 0]).astype(int), 0, w - 1)
+        ys = np.clip(np.rint(a[:, 1]).astype(int), 0, h - 1)
+        nx, ny = -gx[ys, xs], -gy[ys, xs]
+        norm = np.hypot(nx, ny) + 1e-9
+        lx, ly = float(light.get("dx", -1.0)), float(light.get("dy", -1.0))
+        ln = math.hypot(lx, ly)
+        if ln < 1e-6:
+            lx, ly, ln = -1.0, -1.0, math.sqrt(2.0)
+        facing = (nx * lx + ny * ly) / norm / ln   # 1 なら光の方を向く縁、-1 なら光と反対（影の側）
+        u = np.clip(-facing / 0.7, 0.0, 1.0)
+        u = u * u * (3 - 2 * u)
+        if lum is not None:
+            ux, uy = nx / norm, ny / norm
+            near_d = width + 2.0
+            deep_d = near_d + max(6.0, 0.02 * min(w, h))
+
+            def at(d):
+                qx = np.clip(np.rint(a[:, 0] - ux * d).astype(int), 0, w - 1)
+                qy = np.clip(np.rint(a[:, 1] - uy * d).astype(int), 0, h - 1)
+                return lum[qy, qx], shape[qy, qx]
+            near, _ = at(near_d)
+            deep, inside_deep = at(deep_d)
+            v = np.clip((deep - near) / OUTER_DARK, 0.0, 1.0) * inside_deep
+            # 縁の内側が形の中のふつうの明るさより暗い所（暗い色の面・影の塊が縁に接する所）も、影の側として太くする
+            mid = float(np.median(lum[shape]))
+            v = np.maximum(v, np.clip((mid - near) / (2.0 * OUTER_DARK), 0.0, 1.0))
+            u = np.clip(0.5 * u + v * v * (3 - 2 * v), 0.0, 1.0)
+        shade = gaussian_filter1d(u, sig, mode="nearest")
+    return np.clip(OUTER_STRETCH + OUTER_CURVE * bend + OUTER_SHADE * shade, 0.0, 1.0)
 
 
 def _joints(paths, reach):
@@ -447,14 +541,22 @@ def _joints(paths, reach):
     return out
 
 
-def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None):
+def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=None, light=None, reference=None):
     """清書の G ペンのストローク。道は線画の道をならした物（線画から GPEN_KEEP 画素の内）、太さは外の輪郭・中の長い線・細部の
     3 段、筆圧は入り抜きのある形（gpen_pressure）。線の色は墨 1 色"""
     from atelier.paint import tool_motion
     w, h = image.size
     px_mm = tool_motion.px_per_mm((w, h))
-    outer = _outer_contour(paths, (w, h))
+    from atelier.ai import light_steps
+    outer, shape = _outer_contour(paths, (w, h), with_shape=True)
     joints = _joints(paths, max(3.0, GPEN_OUTER_MM * px_mm))
+    tees = _tee_ends(paths, max(3.0, GPEN_OUTER_MM * px_mm))
+    light = light_steps.light_or_assumed(light)
+    lum = None
+    if reference is not None:
+        import numpy as np
+        from PIL import ImageFilter
+        lum = np.asarray(reference.convert("L").resize((w, h)).filter(ImageFilter.GaussianBlur(2)), np.float32)
     is_hair, root = _hair_of(paths, hair)
     strokes, touches = [], []
     for i, path in enumerate(paths):
@@ -498,8 +600,22 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         if is_hair[i] and not closed:
             j1 = False   # 髪の毛先は、ほかの線（毛束のもう 1 本）に合わさっていても払って尖らせる
         tip = max(GPEN_LOW, GPEN_TIP_PX / width)   # 抜きの先も GPEN_TIP_PX 画素の線で残し、薄れて点や切れ端に割れないようにする
-        mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
-                          for (x, y), s in zip(xy, dist)]
+        if tier == "outer":
+            # 外の輪郭: 入り抜きの形（胴 1）に、曲がり・影の側で決めた胴の筆圧を掛ける。ほかの線の端に続く端は胴のまま
+            # （続く線も同じ所で同じ太さになる）、ほかの線の途中に突き当たる端は OUTER_TEE まで抜く
+            t0, t1 = tees[i]
+            if xy and path[0] != path[-1] and math.dist(xy[0], path[0]) > math.dist(xy[0], path[-1]):
+                t0, t1 = t1, t0
+            weight = _outer_weight(xy, width, shape, light, lum)
+            lo_in = max(tip, OUTER_TEE) if (j0 and t0) else tip
+            lo_out = max(tip, OUTER_TEE) if (j1 and t1) else tip
+            env = [min(gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0 and not t0, joint_out=True, low=lo_in, body=(1.0, 0.0), joint=1.0),
+                       gpen_pressure(s, dist[-1], width, closed=closed, joint_in=True, joint_out=j1 and not t1, low=lo_out, body=(1.0, 0.0), joint=1.0))
+                   for s in dist]
+            mark["points"] = [(x, y, round(max(tip, e * float(wt)), 3)) for (x, y), e, wt in zip(xy, env, weight)]
+        else:
+            mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
+                              for (x, y), s in zip(xy, dist)]
         strokes.append(mark)
         touches.extend((i, mark["points"][k][:2]) for k, joined in ((0, j0), (-1, j1)) if joined and mark["points"])
     _swell(strokes, touches)
@@ -564,13 +680,14 @@ def _hair_of(paths, hair):
     return hair_strokes.hair_paths(paths, hair), hair_strokes.crown(hair)
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None):
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
-    下まぶた（細い）・瞳の線に替える。None なら前と同じ線"""
+    下まぶた（細い）・瞳の線に替える。None なら前と同じ線。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
+    影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
     if tool == "gpen":
-        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes)
+        return _gpen_ink(image, paths, major_count=major_count, accepted_pen_grid=accepted_pen_grid, hair=hair, eyes=eyes, light=light, reference=reference)
     is_hair, root = _hair_of(paths, hair)
     w, h = image.size
     width = max(1.8, min(w, h) * 0.003)

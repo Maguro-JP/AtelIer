@@ -120,13 +120,15 @@ class GPenCleanQuality(unittest.TestCase):
         self.assertGreater(sts[1]["width"], sts[2]["width"])
 
     def test_joined_ends_do_not_thin(self):
-        """ほかの線につながる端は細くしない（継ぎ目が欠けて見えないように）"""
+        """ほかの線につながる端は細くしない（継ぎ目が欠けて見えないように）。外の輪郭は胴の太さが曲がりと影の側で
+        変わるので（_outer_weight）、つながる端はその線の胴より細くならないことを見る。中の線は GPEN_JOINT のまま"""
         a = [(100.0 + k, 300.0) for k in range(200)]
         b = [(299.0 + k, 300.0) for k in range(200)]
         sts = scene_strokes.ink(self.white, [a, b], "gpen", major_count=2)
         for st in sts:
             ps = [p[2] for p in st["points"]]
-            self.assertGreaterEqual(max(ps[0], ps[-1]), scene_strokes.GPEN_JOINT - 0.01)
+            body = float(np.median(ps[len(ps) // 3: 2 * len(ps) // 3]))
+            self.assertGreaterEqual(max(ps[0], ps[-1]), min(scene_strokes.GPEN_JOINT, body) - 0.01)
             self.assertLessEqual(min(ps[0], ps[-1]), 0.5)
 
     def test_lines_swell_where_another_line_meets_them(self):
