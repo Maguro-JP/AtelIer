@@ -100,7 +100,7 @@ class ProColorPhaseTest(unittest.TestCase):
         self.w._tool_prepare(_flat(self.w.canvas.size_px()), "影", "brush")
         self.assertTrue(self.w._run_layers()["清書"].visible, "描き終える前に清書を隠した（絵の線が一度に消える）")
         self.w._tool_lines_to_sketch()
-        self.assertFalse(self.w._run_layers()["清書"].visible, "描き終えたあとに清書を下絵として隠していない")
+        self.assertTrue(self.w._run_layers()["清書"].visible, "描き終えたあとに清書を隠した（描いた線を消さない）")
         from atelier.app.window.image_convert import qimage_to_pil
         shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
         self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH).sum()))
