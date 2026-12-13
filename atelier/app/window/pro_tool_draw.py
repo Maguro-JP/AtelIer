@@ -117,7 +117,7 @@ class ProToolDrawMixin:
         if tag.get("draw_on_layer"):
             self._pro_draw_on_layer = True   # 工程のレイヤーに描いた物がこの回の結果（描き終わりの絵で描き直さない。_put_pro_final）
         parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
-        last = kind == pro.KINDS[-1]   # 最後の色の工程（仕上げ）。絵の線の色も清書の下に塗り、描き終えたら清書を下絵にする
+        last = kind == pro.KINDS[-1]   # 最後の色の工程（仕上げ）。描き終えたあとの線の扱い（_tool_lines_to_sketch。線は隠さない）を後ろに積む
         self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last))
         if last:
             self._tool_queue().add("線を下絵にする", self._tool_lines_to_sketch)
@@ -228,20 +228,15 @@ class ProToolDrawMixin:
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - 清書（無ければ線画）のレイヤーは、色のレイヤーより上に置く。色のレイヤーは線の下も面として塗り、線の形の穴を開けない
         # - 色の手本の線の芯は、周りの面の色で埋める（pro.fill_under_lines）。色の筆が線をなぞって線を消しに行く動きを無くす
-        # - 線を強調しない画風では、最後の色の工程（last、描き終わりの絵に合わせる工程）だけは線の芯を埋めずに、絵の線の色を
-        #   清書の下に筆で塗っておき、描き終えてから線画と清書を隠して下絵にする（_tool_lines_to_sketch）。前は塗りの次の工程の
-        #   初めに隠したので、描き終わりの見え方から絵の線が消え、重ねた見え方が最後の工程の絵と 948 画素違った
+        # - 描いた線は最後まで隠さない（0.1.308）。最後の色の工程（仕上げ）も、ほかの色の工程と同じく線の芯を面の色で埋めた手本で塗る。
+        #   前は最後の工程だけ、線を隠したあとの見え方で絵の線の色を清書の下に塗っていた（線を隠さなくなってからは要らない）
         ink = self._ink_core()
         self._ink_on_top(live)
-        sketch = []   # 描き終えたら隠す線のレイヤー。最後の色の工程では、隠したあとの見え方（これらを除いた見え方）で塗る
-        if last and not getattr(self, "_pro_keep_lines", False):
-            ink = None
-            sketch = [x for x in (self._run_layers().get("線画"), self._run_layers().get("清書")) if x is not None]
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（色のレイヤーの上に置いた清書）を除いて重ねて計算する。
         # 塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
-        hide = [*above, *(x for x in sketch if not any(x is a for a in above))]   # 線画（0.3）が下に重なっていると、隠したときに線の縁が紙の白に戻った
+        hide = list(above)
         below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
         # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
         # 固有色を求めるのは重い（832×1216 で 1 秒ほど）ので、画面のスレッドでなく、塗りの運びを作る裏のスレッドで行う
@@ -258,7 +253,23 @@ class ProToolDrawMixin:
                 got = pro.fill_under_lines(got, *ink)
             return got
         before = qimage_to_pil(canvas.flatten(without=hide)).convert("RGB")
-        return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool)
+        # 塗り（下塗り）は不透明な固有色、影から後は下の見え方を残す半透明の画素で重ねる（replay_job._layer_values）。
+        # 紙の白を色の上に置けるのは、ハイライトの白い光だけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）
+        # 線の下と縁のにじみ（線の芯を UNDER_GROW 画素広げた所）は、隣の面を塗る筆が一緒に塗る（human_paint.plan の under）
+        under = None
+        if ink is not None:
+            under = ink[0].copy()
+            for _ in range(self.UNDER_GROW):
+                g = under.copy()
+                g[1:] |= under[:-1]
+                g[:-1] |= under[1:]
+                g[:, 1:] |= under[:, :-1]
+                g[:, :-1] |= under[:, 1:]
+                under = g
+        return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り"),
+                                allow_white=(kind == "ハイライト"), under=under)
+
+    UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
     def _tool_lines_to_sketch(self):
         """順番待ちの最後の 1 つ。前は線画と清書を隠していたが、描いた物を消す動きになるのでやめた"""

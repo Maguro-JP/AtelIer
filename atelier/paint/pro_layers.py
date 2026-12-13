@@ -338,27 +338,45 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
     - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
-    - 影: 工程の絵のうち、下の見え方より暗い画素だけ（明るい画素は下の見え方のまま。影のレイヤーに光を描かない）
+    - 影: 工程の絵のうち、下の見え方より暗い所だけ（粒をならした明るさで比べる。明るい所は下の見え方のまま。影のレイヤーに光を描かない）
     - 明暗: 工程の絵のうち、塗りの工程の絵でハイライトだった画素（固有色より SPLIT_SHADE より明るい画素）を除いた所。
       除いた所はハイライトのレイヤーが描く
-    - ハイライト・仕上げ・ほか: 工程の絵そのもの（上に重ねて、見え方を工程の絵に合わせる）"""
+    - ハイライト: 工程の絵のうち、下の見え方より明るい所だけ（暗い所は下の見え方のまま）
+    - 仕上げ・ほか: 工程の絵そのもの（上に重ねて、見え方を工程の絵に合わせる）"""
     from atelier.ai import light_steps
     if kind == "塗り":
-        return light_steps.base_split(picture)["flat"].copy()
-    if kind not in ("影", "明暗"):
+        # 固有色は、粒を 3×3 の中央値でならした絵から求める。模型の絵の粒のまま求めると、陰のある暗い面（茶色の髪の影の側）の
+        # 粒が細い暗い画素（線）とみなされて元の色のまま残り、塗りの手本が水玉のような点の集まりになった（256×384 の試しの絵）
+        from PIL import ImageFilter
+        return light_steps.base_split(picture.convert("RGB").filter(ImageFilter.MedianFilter(3)))["flat"].copy()
+    if kind not in ("影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))
     b = np.asarray(below.convert("RGB").resize(picture.size))
     if kind == "影":
+        # 暗い所は、粒をならした明るさで SHADE_MIN より暗い所。画素ごとに比べると、模型の絵の粒の違いで暗い画素と明るい画素が
+        # まだらに混ざり、影のレイヤーが水玉のような点の集まりになった
+        from atelier.paint.human_paint import _blur
         w8 = np.array([0.299, 0.587, 0.114], np.float32)
-        darker = p.astype(np.float32) @ w8 < b.astype(np.float32) @ w8
-        return Image.fromarray(np.where(darker[..., None], p, b).astype(np.uint8))
+        darker = _blur(p.astype(np.float32) @ w8, 1) < _blur(b.astype(np.float32) @ w8, 1) - SHADE_MIN
+        # 影の所でも、粒で下より明るい色は下の色のまま（影のレイヤーは暗くするだけ。乗算と同じ向き）
+        return Image.fromarray(np.where(darker[..., None], np.minimum(p, b), b).astype(np.uint8))
+    if kind == "ハイライト":
+        # ハイライトは明るくする所だけ（スクリーンと同じ向き）。粒をならした明るさで下より SHADE_MIN 明るい所に、下より明るい色だけを置く。
+        # 前は工程の絵そのものを手本にし、ハイライトのレイヤーが前の工程の色を暗い色や別の色で塗り替えていた
+        from atelier.paint.human_paint import _blur
+        w8 = np.array([0.299, 0.587, 0.114], np.float32)
+        lighter = _blur(p.astype(np.float32) @ w8, 1) > _blur(b.astype(np.float32) @ w8, 1) + SHADE_MIN
+        return Image.fromarray(np.where(lighter[..., None], np.maximum(p, b), b).astype(np.uint8))
     if fill_picture is None:
         return picture
     high = light_steps.base_split(fill_picture.convert("RGB").resize(picture.size))["high"]
     out = p.copy()
     out[high] = b[high]
     return Image.fromarray(out)
+
+
+SHADE_MIN = 3.0   # layer_target の影: ならした明るさがこれより暗い所を影とみる（0〜255。模型の絵の粒の揺れより少し大きく。私の推測）
 
 
 def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:

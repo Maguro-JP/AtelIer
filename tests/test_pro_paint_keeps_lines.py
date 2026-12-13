@@ -3,8 +3,7 @@
 - 色の工程は人の塗り方の運び（atelier/paint/human_paint.py）で、太い筆から細い筆へ重ねて塗る。前は Plus の塗りの運びで
   区画を縁から帯で埋め切ってから次へ移り、最後に 1 画素の筆で残りを拾った（プリンターのような動き）
 - 線は下絵。清書の線のレイヤーは色のレイヤーより上に置き、色のレイヤーは線の下も面として塗る（線の形の穴を開けない）。
-  色の筆は線をなぞらない（線を消しに行く動きを見せない）。線を強調する画風（工程の印の keep_ink）では清書を見せたまま、
-  そうでない画風では塗りを描き終えたあとに清書を隠して下絵にする
+  色の筆は線をなぞらない（線を消しに行く動きを見せない）。描いた線は、どの画風でも消さない・隠さない（0.1.308）
 """
 import os
 import sys
@@ -89,8 +88,8 @@ class ProColorPhaseTest(unittest.TestCase):
         self.assertTrue(self.w._run_layers()["清書"].visible, "線を強調する画風で清書を隠した")
 
     def test_default_style_follows_the_painting(self):
-        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。途中の色の工程（影）では清書を
-        見せたままにし、色の工程を描き終えたあと（_tool_lines_to_sketch）に清書を隠す。隠したあとの見え方は手本と FINISH の内で同じ"""
+        """線を強調しない画風: 塗りのレイヤーは線の下も面として塗り（穴が無い）、清書は塗りの上。色の工程の途中（影）でも、
+        描き終えたあと（_tool_lines_to_sketch）でも清書を隠さない。見え方は線の外で手本と FINISH の内で同じ"""
         p, core, out, paint, _steps = self._paint(False)
         flat = np.asarray(_flat(out.shape[1::-1])).astype(int)
         self.assertTrue(self._order(), "清書のレイヤーが塗りより上に無い")
@@ -102,8 +101,12 @@ class ProColorPhaseTest(unittest.TestCase):
         self.w._tool_lines_to_sketch()
         self.assertTrue(self.w._run_layers()["清書"].visible, "描き終えたあとに清書を隠した（描いた線を消さない）")
         from atelier.app.window.image_convert import qimage_to_pil
+        # 線は隠さないので、見え方は線の所で清書の線、線の外で手本と FINISH の内で同じ（0.1.308 までの試験は清書を隠したあとの
+        # 見え方を線の所も含めて手本と比べ、線の画素 1553 を違いとして数えていた。設計は「描いた線は消さない・隠さない」）
         shown = np.asarray(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")).astype(int)
-        self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH).sum()))
+        line = np.asarray(_lines(out.shape[1::-1]))[..., 3] > 0
+        self.assertEqual(0, int((np.abs(shown - flat).max(axis=2) > FINISH)[~line].sum()), "線の外の見え方が手本と違う")
+        self.assertGreaterEqual(float((shown[core].max(axis=1) < 90).mean()), 0.99, "清書の線の芯が見えない")
 
     def test_color_phase_paints_with_layered_brush_strokes(self):
         """太い筆から細い筆へ重ねて塗る。置いた画素はどのコマも、そのコマの筆の区切りの中（最後に一度に置く所が無い）"""
@@ -124,6 +127,44 @@ class ProColorPhaseTest(unittest.TestCase):
             outside += int((changed & ~inside).sum())
         self.assertEqual(0, outside, "筆の区切りの外で画素が変わった（一度に置いた所がある）")
         self.assertGreater(radii[0], radii[-1], "太い筆から細い筆の順に塗っていない")
+
+    def test_shadow_layer_only_darkens_and_keeps_the_paint(self):
+        """影は塗りの上の別のレイヤーに、暗くする所だけを置く。影のレイヤーの画素は半透明（下の塗りを隠さない）で、
+        重ねた見え方は下の見え方より明るくならない。筆が塗る間、どのコマも見え方が手本から遠ざからず、白く戻らず、線の画素も変わらない"""
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.paint.tool_player import ToolPlayer
+        p, core, out, paint, _steps = self._paint(False)
+        w = self.w
+        size = w.canvas.size_px()
+        shade = np.asarray(_flat(size)).astype(np.float32)
+        shade[:, size[0] // 2:] *= 0.7   # 右半分に影
+        shade = Image.fromarray(shade.astype(np.uint8))
+        before = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+        index, job = w._tool_prepare(shade, "影", "brush")
+        pl = ToolPlayer(w.canvas, threaded=False)
+        pl.rate = 50.0
+        pl.start(job, index)
+        prev = before
+        away = white = moved = 0
+        while pl.active():
+            pl.step(0.05)
+            now = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
+            if job.after is not None and job._started:
+                goal = np.asarray(job.after).astype(int)
+                e0, e1 = np.abs(prev - goal).max(axis=2), np.abs(now - goal).max(axis=2)
+                away += int(((e1 > e0 + 2) & ~core).sum())
+                white += int(((prev.min(axis=2) < 250) & (now.min(axis=2) >= 250)).sum())
+                moved += int(((np.abs(now - prev).max(axis=2) > 2) & core).sum())
+            prev = now
+        self.assertIsNone(pl.error)
+        self.assertEqual((0, 0, 0), (away, white, moved), "手本から遠ざかった画素、白く戻った画素、線の画素が変わった数")
+        layer = np.asarray(qimage_to_pil_rgba(w._run_layers()["影"].image)).astype(int)
+        drawn = layer[..., 3] > 0
+        self.assertGreater(int(drawn.sum()), 0, "影を塗っていない")
+        self.assertTrue((layer[..., 3][drawn] < 255).all(), "影のレイヤーが不透明な画素で下の塗りを隠した")
+        self.assertFalse(drawn[:, : size[0] // 2 - 4].any(), "影の無い所に影のレイヤーが色を置いた")
+        luma = np.array([0.299, 0.587, 0.114])
+        self.assertTrue(((prev @ luma) <= (before @ luma) + 1)[~core].all(), "影の工程で見え方が明るくなった")
 
 
 FINISH = 8   # refine_ops.FINISH_TOL（細い筆で塗り終える手本との差）
