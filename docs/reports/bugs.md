@@ -1425,3 +1425,17 @@
 - 直した日:
 - 担当: Plus の塗りのミミズの担当（claude/FIX-plus-worm-1213）
 - 止める試験: tests/test_plus_paint_lifts_between_strokes.py の test_brush_never_jumps_from_the_visible_tip_and_paints_nothing_between_strokes
+## B-191 Pro の色の工程の筆が、人の筆より速く走る
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13
+- 知った所: ユーザーの発言（Pro の筆のスピードが高速になっている）
+- 症状: Pro の色の工程（塗り・影・明暗・ハイライト・仕上げ）で、紙に付けて塗る筆が人の筆の速さ（tool_motion の筆 120 mm/秒）の何倍もの速さで走る
+- 原因: atelier/paint/replay_job.py の ReplayJob._start_speed が、工程を目安の秒（SECONDS = 22）に収めようと、道のりが長い工程だけ筆の速さを max(人の筆, 道のり ÷ 22 秒) に上げていた（0.1.311 から）。0.1.314 の手数削減と 0.1.305 の PEAK は原因ではない（0.1.314 は道のりを短くし、速さの倍率を下げていた）
+- 再現の手順: tests/test_pro_brush_human_speed.py（模型の描いた設定画 library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg の横向きの人物を元の画素のまま 540×1952 で切り出し、塗りの筆の紙に付けたコマの移りを測る）。人の筆は 911 画素/秒で、直す前は塗り 2,276 画素/秒（2.5 倍）・影 1,971 画素/秒（2.2 倍）、0.1.313 の運びでは塗り 33,541 画素/秒（36.8 倍）・影 11,677 画素/秒（12.8 倍）
+- 直し方: 色の工程の筆の速さを、道のりによらず人の筆の速さに固定した（筆を上げて運ぶ所は今までどおり TRAVEL_X 倍）。速さだけを変え、ストロークの数・順・置く画素は同じ（同じ絵で描き終わりのレイヤーの違う画素 0、ストローク 267 本のまま）。道のりの長い工程はその分長くかかる（この絵の塗りは 22 秒から 55 秒）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Pro の筆の速さの担当（claude/FIX-pro-speed-1213）
+- 止める試験: tests/test_pro_brush_human_speed.py の test_brush_keeps_human_speed_on_real_size_figure
