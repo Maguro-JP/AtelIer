@@ -48,7 +48,10 @@ PHASES = ("ラフ画", "アタリ", "線画", "清書", "塗り")
 MODES = ("pro", "plus")
 BASELINE = ROOT / "docs" / "knowledge" / "phase-accuracy.json"
 TABLE = ROOT / "docs" / "knowledge" / "phase-accuracy.md"
-OUT = ROOT / ".cache" / "phase-accuracy"
+sys.path.insert(0, str(ROOT / "tools" / "gen"))
+from cdhome import HOME  # noqa: E402
+
+OUT = HOME / "phase-accuracy"
 
 # 手本: 実寸（832×1216）の、服を着た人物の全身の絵。背景が単色かなだらかな物を選んだ（人物の形を縁の色から取れるように）
 SAMPLES = (
