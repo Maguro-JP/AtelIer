@@ -23,6 +23,7 @@ class ProToolDrawMixin:
             queue.on_fail = self._tool_failed
             queue.on_change = self._tool_progress
             queue.on_idle = self._tool_idle
+            queue.on_wait = self._tool_wait
         return queue
 
     def _pro_tool_way(self) -> bool:
@@ -60,6 +61,16 @@ class ProToolDrawMixin:
                                      + (f"（あと {left} 工程）" if left else ""), 0)
         self.stop_button.setEnabled(True)
 
+    def _tool_wait(self, why):
+        """筆が止まっている間は、止まっている理由を状態の帯に出す（黙って止まると、止まった・壊れたに見えた）。動き出したら戻す"""
+        queue = getattr(self, "_pro_tool_queue", None)
+        if queue is None or queue.current is None:
+            return
+        if why is None:
+            self._tool_progress(queue.current)
+            return
+        self.statusBar().showMessage(f"「{queue.current}」: {why}（その間、筆は止まっています）", 0)
+
     def _tool_drawing(self) -> bool:
         """道具の順番待ちに、描いている工程か描き始めていない工程が残っているか（描き手はこれが False になるまで待つ）"""
         queue = getattr(self, "_pro_tool_queue", None)
@@ -69,6 +80,11 @@ class ProToolDrawMixin:
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
+        if queue is not None and queue.log and self.thread is not None:
+            # 描き手（模型）がまだ次の工程の絵を描いている。届くまで筆は止まるので、その理由を出す
+            self.statusBar().showMessage(f"「{queue.log[-1].get('name')}」を描き終えました。次の工程の絵を模型が描いています"
+                                         "（届くまで筆は止まっています）", 0)
+            return
         if queue is not None and queue.log:
             from atelier.paint.tool_player import near_text
             near = near_text(queue.log[-1].get("scores") or [])
