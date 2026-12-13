@@ -5,6 +5,8 @@
 
 | 題 | 段 | 技術の場所 | 日付 |
 |---|---|---|---|
+| [線画と清書の線に、入り抜き・強弱・途切れの無さを持たせる](2026-12-13-line-appeal.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-13 |
+| [Pro の塗りの工程を、人と同じく下の色を残したまま上のレイヤーに重ねて塗る](2026-12-13-paint-layers.md) | 実装 | `atelier/paint/human_paint.py` | 2026-12-13 |
 | [清書の G ペンの線を、太らせるだけでなく入り抜きと強弱のある線にする](2026-12-12-gpen-line.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-12 |
 | [人の絵師のようにストロークで描く: 髪の線を根元から毛先へ払い、毛束の先を尖らせる](2026-12-12-human-like-drawing.md) | 実装 | `atelier/ai/hair_strokes.py` | 2026-12-12 |
 | [Pro モードの工程を、アプリの道具で 1 本ずつ描く](2026-12-06-drawing-tools.md) | 実装 | `atelier/paint/canvas.py` | 2026-12-06 |
