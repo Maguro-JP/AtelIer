@@ -3,7 +3,7 @@
 #
 #   sh packaging/build.sh          dist/AtelIer-Setup-<VERSION>.exe を作る
 #
-# 中身: Python 本体（python.org の埋め込み版 amd64）、pip、画面の部品（PySide6 6.9.3）、numpy、Pillow、
+# 中身: Python 本体（python.org の埋め込み版 amd64）、pip、画面の部品（PySide6 6.9.3）、numpy、Pillow、スマホとつなぐ QR の部品（segno）、
 # 模型を取る部品（huggingface_hub）、atelier。
 # 入れないもの: 絵を描く部品（torch など）と模型。torch は機械の GPU で版が変わるので、初めて起動したときに合う版を取る。
 set -eu
@@ -46,13 +46,13 @@ echo "== 部品（Windows 用の wheel）"
 W="--platform win_amd64 --python-version $PYVER --implementation cp --only-binary=:all: -q --disable-pip-version-check"
 SP="$SRC/python/Lib/site-packages"
 # PySide6 は 6.9.3 に固定する（6.12.0 は線を数百本引くと落ちた）
-python3 -m pip install $W --target "$SP" pip "PySide6-Essentials==6.9.3" numpy Pillow huggingface_hub
+python3 -m pip install $W --target "$SP" pip "PySide6-Essentials==6.9.3" numpy Pillow segno huggingface_hub
 
 echo "== 同梱物の欠けを見る"
 missing=""
 for f in VERSION python/python.exe python/pythonw.exe atelier/app/main_window.py atelier/qc/hand_check.py atelier/qc/request_check.py tools/gen/hands.py tools/gen/tagger.py tools/gen/cdhome.py atelier/ui/help/install.md atelier/ui/help/manual.md atelier/ui/help_view.py atelier/app/migrate.py atelier/files/paths.py atelier/models/first_setup.py \
          python/Lib/site-packages/PySide6 python/Lib/site-packages/numpy python/Lib/site-packages/PIL \
-         python/Lib/site-packages/huggingface_hub python/Lib/site-packages/pip; do
+         python/Lib/site-packages/huggingface_hub python/Lib/site-packages/segno python/Lib/site-packages/pip; do
   [ -e "$SRC/$f" ] || missing="$missing $f"
 done
 [ -z "$missing" ] || { echo "欠けている:$missing" >&2; exit 1; }

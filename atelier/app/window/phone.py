@@ -5,12 +5,15 @@ from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
+from PySide6.QtWidgets import QDialog
 
+from atelier.app import phone_link
 from atelier.app.phone_server import PhoneServer
-from atelier.app.phone_server import new_token
+from atelier.app.phone_server import lan_address
 
-TOKEN_KEY = "phone/token"
+TOKEN_KEY = "phone/token"   # 前の版が合言葉を置いていた QSettings の鍵。今は phone.json に移し、読むのは引き継ぎのときだけ
 RECENT_IMAGES = 30   # スマホに出す出来た絵の数（新しい順）。多いとスマホの通信が重くなる
+QR_SIZE = 320   # QR を出す大きさ（画素）。スマホのカメラで 30〜50 cm 離れても読める大きさ（私の推測）
 
 
 class PhoneAsks(QObject):
@@ -19,17 +22,40 @@ class PhoneAsks(QObject):
     stopped = Signal()   # スマホの「止める」。止める処理そのものは窓の stop（緊急停止）と同じ物を使う
 
 
+def qr_pixmap(url: str, size: int = QR_SIZE):
+    """URL の QR を、白地に黒の角の立った画像にする。QR を作る部品が無ければ None"""
+    from PySide6.QtGui import QColor, QImage, QPixmap
+    rows = phone_link.qr_rows(url)
+    if rows is None:
+        return None
+    n = len(rows)
+    img = QImage(n, n, QImage.Format_RGB32)
+    black, white = QColor(0, 0, 0).rgb(), QColor(255, 255, 255).rgb()
+    for y, row in enumerate(rows):
+        for x, v in enumerate(row):
+            img.setPixel(x, y, black if v else white)
+    scale = max(1, size // n)
+    return QPixmap.fromImage(img.scaled(n * scale, n * scale, Qt.IgnoreAspectRatio, Qt.FastTransformation))
+
+
 class PhoneMixin:
-    """「ファイル」→「スマホから頼む」。既定は切ってあり、入れたときだけサーバーを立てる（Window が継承する）"""
+    """「ファイル」→「スマホから頼む」。入れると受け口を立て、QR を大きく出す（Window が継承する）"""
+
+    # ---- 控え（合言葉・番号・つないだスマホ）。利用者のデータの置き場の phone.json に置き、入れ直しても残す ----
+    def phone_info(self) -> dict:
+        info = getattr(self, "_phone_info", None)
+        if info is None:
+            store = self.settings.store
+            old = str(store.value(TOKEN_KEY, "") or "")
+            info = self._phone_info = phone_link.load(old_token=old)
+        return info
+
+    def phone_save(self):
+        phone_link.save(self.phone_info())
 
     def phone_token(self) -> str:
-        """合言葉は覚えておき、スマホのブックマークが次の起動でも使えるようにする"""
-        store = self.settings.store
-        token = str(store.value(TOKEN_KEY, "") or "")
-        if not token:
-            token = new_token()
-            store.setValue(TOKEN_KEY, token)
-        return token
+        """合言葉は控えに残し、スマホのホーム画面のアイコンが次の起動でも入れ直しのあとでも使えるようにする"""
+        return self.phone_info()["token"]
 
     def phone_on(self) -> bool:
         server = getattr(self, "_phone", None)
@@ -46,11 +72,19 @@ class PhoneMixin:
             self._phone_timer = QTimer(self)
             self._phone_timer.setInterval(1000)
             self._phone_timer.timeout.connect(self._phone_status)
-        self._phone = PhoneServer(self._phone_bridge.asked.emit, self.phone_token(),
+        info = self.phone_info()
+        self._phone = PhoneServer(self._phone_bridge.asked.emit, info["token"], port=int(info.get("port") or 0) or 8771,
                                   on_stop=self._phone_bridge.stopped.emit)
         url = self._phone.start()
+        if info.get("port") != self._phone.port:
+            info["port"] = self._phone.port
+            self.phone_save()
+        # 名前（<name>.local）で見つける口。開けなければ名前を空にし、スマホは IP で開く
+        self._phone_mdns = phone_link.MdnsResponder(info["name"], lan_address)
+        self._phone.name = info["name"] if self._phone_mdns.start() else ""
         self._phone_status()
         self._phone_timer.start()
+        self._phone_button_update()
         return url
 
     def stop_phone(self):
@@ -58,10 +92,28 @@ class PhoneMixin:
         if server is not None:
             self._phone_timer.stop()
             server.stop()
-        self._phone = None
+        mdns = getattr(self, "_phone_mdns", None)
+        if mdns is not None:
+            mdns.stop()
+        self._phone = self._phone_mdns = None
+        self._phone_button_update()
+
+    def phone_autostart(self):
+        """起動したときに、設定どおりに受け口を立てる（既定は、前につないだことがあるときだけ）。黙って立て、窓は出さない"""
+        if not phone_link.should_autostart(self.phone_info()) or self.phone_on():
+            return
+        try:
+            self.start_phone()
+        except OSError:
+            return
+        action = getattr(self, "phone_action", None)
+        if action is not None:
+            action.blockSignals(True)
+            action.setChecked(True)
+            action.blockSignals(False)
 
     def toggle_phone(self, on: bool):
-        """メニューの入り切り。入れたら URL を窓に出す"""
+        """メニューの入り切り。入れたら QR を大きく出す"""
         if not on:
             self.stop_phone()
             self.statusBar().showMessage("スマホから頼むのを止めました", 4000)
@@ -74,21 +126,36 @@ class PhoneMixin:
             return
         self.show_phone_url(url)
 
+    def _phone_button_update(self):
+        """帯の「スマホ」ボタン。立っている間だけ出し、押すと QR をもう一度出す"""
+        from PySide6.QtWidgets import QToolButton
+        btn = getattr(self, "_phone_button", None)
+        if btn is None:
+            btn = self._phone_button = QToolButton(self)
+            btn.setText("スマホ")
+            btn.setAutoRaise(True)
+            btn.clicked.connect(lambda: self.show_phone_url(self.start_phone()))
+            self.statusBar().addPermanentWidget(btn)
+        on = self.phone_on()
+        btn.setVisible(on)
+        phones = self.phone_info().get("phones", [])
+        btn.setToolTip("スマホから頼む受け口が開いています。押すと、つなぐための QR を出します"
+                       + (f"（つないだスマホ: {len(phones)} 台）" if phones else ""))
+
     def show_phone_url(self, url: str):
-        from PySide6.QtGui import QGuiApplication
-        from PySide6.QtWidgets import QMessageBox
-        box = QMessageBox(QMessageBox.Information, "スマホから頼む",
-                          "同じ Wi-Fi のスマホのブラウザで、次の URL を開きます。\n"
-                          "スマホでは AtelIer-Remote（スマホ版）が開きます。\n"
-                          "頼んだ絵は、この PC の AtelIer がいつもと同じように描きます。", parent=self)
-        box.setInformativeText(f"<p style='font-size:18px'><b>{url}</b></p>")
-        box.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        copy = box.addButton("URL をコピー", QMessageBox.ActionRole)
-        box.addButton("閉じる", QMessageBox.AcceptRole)
-        box.exec()
-        if box.clickedButton() is copy:
-            QGuiApplication.clipboard().setText(url)
-            self.statusBar().showMessage("URL をコピーしました", 4000)
+        dlg = PhoneDialog(self, url)
+        self._phone_dialog = dlg
+        dlg.exec()
+
+    def phone_revoke(self) -> str:
+        """合言葉を取り消して新しくする。前の合言葉で開いていたスマホは、もうつながらない"""
+        info = phone_link.revoke(self.phone_info())
+        self.phone_save()
+        self.settings.store.remove(TOKEN_KEY)   # 前の版の控えから、古い合言葉が戻ってこないようにする
+        if self._phone is not None:
+            self._phone.token = info["token"]
+            return self._phone.url()
+        return ""
 
     def _phone_asked(self, text: str):
         """スマホの頼みを、チャットに書いた頼みと同じ入口で描く。言葉は足さず・変えずに渡す"""
@@ -136,6 +203,13 @@ class PhoneMixin:
         server = getattr(self, "_phone", None)
         if server is None:
             return
+        seen = server.take_seen()
+        if seen:
+            info = self.phone_info()
+            for ua in seen:
+                phone_link.note_phone(info, phone_link.phone_label(ua))
+            self.phone_save()
+            self._phone_button_update()
         title, text, busy, paths = self.remote_snapshot()
         # 今の頼みは、PC から入れた物でもスマホで追えるように写しへ足す（頼みの言葉は last_text が持っている）
         current = str(getattr(self, "last_text", "") or "") if busy else ""
@@ -146,3 +220,102 @@ class PhoneMixin:
             nxt = server.pop_queued()
             if nxt is not None:
                 self._phone_asked(nxt)
+
+
+class PhoneDialog(QDialog):
+    """つなぐための窓。QR を大きく出し、スマホのカメラで読めばそのまま開く。
+    URL のコピー、起動したときの立て方、合言葉の取り消し、受け口を止める、をここに集める"""
+
+    def __init__(self, win, url: str):
+        super().__init__(win)
+        from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
+        self.win = win
+        self.setWindowTitle("スマホとつなぐ")
+        lay = QVBoxLayout(self)
+        lead = QLabel("スマホのカメラで QR コードを読むと、AtelIer-Remote が開きます。\n"
+                      "スマホと PC は同じ Wi-Fi につないでください。一度つないだスマホは、次から開くだけでつながります。")
+        lead.setWordWrap(True)
+        lay.addWidget(lead)
+        self.qr = QLabel(alignment=Qt.AlignCenter)
+        lay.addWidget(self.qr, 0, Qt.AlignCenter)
+        self.url = QLabel(alignment=Qt.AlignCenter)
+        self.url.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.url.setWordWrap(True)
+        lay.addWidget(self.url)
+        self.phones = QLabel()
+        self.phones.setWordWrap(True)
+        lay.addWidget(self.phones)
+        auto_row = QHBoxLayout()
+        auto_row.addWidget(QLabel("アプリを起動したとき"))
+        self.auto = QComboBox()
+        for mode in phone_link.AUTO_MODES:
+            self.auto.addItem(phone_link.AUTO_LABELS[mode], mode)
+        self.auto.setCurrentIndex(phone_link.AUTO_MODES.index(win.phone_info().get("auto", "used")))
+        self.auto.setToolTip("次にアプリを起動したとき、スマホの受け口を自動で開くかを選びます")
+        self.auto.currentIndexChanged.connect(self._auto_changed)
+        auto_row.addWidget(self.auto, 1)
+        lay.addLayout(auto_row)
+        row = QHBoxLayout()
+        self.copy = QPushButton("URL をコピー")
+        self.copy.setToolTip("QR が読めないときは、この URL をスマホへ送って開きます")
+        self.copy.clicked.connect(self._copy)
+        self.revoke = QPushButton("合言葉を取り消す")
+        self.revoke.setToolTip("今までにつないだスマホを、つながらないようにします。新しい QR を読んだスマホだけがつながります")
+        self.revoke.clicked.connect(self._revoke)
+        self.stop = QPushButton("受け口を止める")
+        self.stop.setToolTip("スマホからの頼みを受けるのを止めます。メニューの「スマホから頼む」でまた開けます")
+        self.stop.clicked.connect(self._stop)
+        close = QPushButton("閉じる")
+        close.setDefault(True)
+        close.clicked.connect(self.accept)
+        for b in (self.copy, self.revoke, self.stop):
+            row.addWidget(b)
+        row.addStretch(1)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.set_url(url)
+
+    def set_url(self, url: str):
+        self.current = url
+        pix = qr_pixmap(url)
+        if pix is None:
+            self.qr.setText("QR コードを作る部品（segno）が入っていません。下の URL をスマホのブラウザで開いてください")
+        else:
+            self.qr.setPixmap(pix)
+        self.url.setText(f"<span style='font-size:13px'>{url}</span>")
+        phones = self.win.phone_info().get("phones", [])
+        if phones:
+            import time
+            last = time.strftime("%m/%d %H:%M", time.localtime(phones[0]["last"]))
+            names = "、".join(dict.fromkeys(p["label"] for p in phones))
+            self.phones.setText(f"つないだスマホ: {names}（最後は {last}）")
+        else:
+            self.phones.setText("まだスマホはつながっていません")
+
+    def _auto_changed(self, i: int):
+        self.win.phone_info()["auto"] = self.auto.itemData(i)
+        self.win.phone_save()
+
+    def _copy(self):
+        from PySide6.QtGui import QGuiApplication
+        QGuiApplication.clipboard().setText(self.current)
+        self.win.statusBar().showMessage("URL をコピーしました", 4000)
+
+    def _revoke(self):
+        from PySide6.QtWidgets import QMessageBox
+        ok = QMessageBox.question(self, "合言葉を取り消す",
+                                  "今までにつないだスマホは、つながらなくなります。新しい QR を読み直したスマホだけがつながります。取り消しますか？")
+        if ok != QMessageBox.Yes:
+            return
+        url = self.win.phone_revoke()
+        if url:
+            self.set_url(url)
+        self.win.statusBar().showMessage("合言葉を取り消しました。新しい QR を読んでください", 6000)
+
+    def _stop(self):
+        action = getattr(self.win, "phone_action", None)
+        if action is not None and action.isChecked():
+            action.setChecked(False)   # 入り切りの口（toggle_phone）を通し、メニューの印と揃える
+        else:
+            self.win.stop_phone()
+        self.accept()

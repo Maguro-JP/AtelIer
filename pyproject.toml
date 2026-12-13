@@ -13,6 +13,8 @@ dependencies = [
     "PySide6>=6.6",
     "numpy>=1.26",
     "pillow>=10",
+    # スマホとつなぐ QR を作る（純 Python、依存なし、BSD-3-Clause）。無くても URL で開ける
+    "segno>=1.6",
 ]
 
 [project.optional-dependencies]
