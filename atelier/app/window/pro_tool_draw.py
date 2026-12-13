@@ -173,14 +173,15 @@ class ProToolDrawMixin:
             self._tool_first(img.size, live)
         # 道具で清書を描き始める前に、ラフ画とアタリを隠す（なぞる元は手本の清書の絵だけ。見えているラフ画とアタリを下地に入れない）
         self._retire_sketches(kind, live)
+        hidden = live.get(kind)
+        if hidden is not None and not hidden.visible and not hidden.locked:
+            # 2 枚描く回の 2 枚目は 1 枚目の工程のレイヤーを使い回す。1 枚目の塗りの工程で隠した線画には道具で描けずに止まり、
+            # 表示を出し直すと Pro の見張り（pro_guard）が設計に反すると止めた。隠したレイヤーには触らず、新しいレイヤーを立てて描く
+            live.pop(kind)
         fresh = kind not in live
         layer = self._tool_layer(kind, live)
         if fresh:
             layer.visible = True   # 描き直しの工程では、利用者がレイヤーの欄で隠したレイヤーを勝手に出さない
-        elif not layer.visible and not layer.locked:
-            # 2 枚描く回の 2 枚目は 1 枚目の工程のレイヤーを使い回す。1 枚目の塗りの工程で隠した線画に道具で描くと、
-            # 隠れたレイヤーには描けずに工程が止まった（show_phase_work の直しと同じ決まり。ロックは利用者の物なので触らない）
-            layer.visible = True
         index = next(i for i, x in enumerate(canvas.layers) if x is layer)
         # 選択は動かさない。道具は index のレイヤーを指して描く（tool_work_begin）。前はここで工程のレイヤーを選び、
         # 利用者の選んだレイヤーが工程ごとに勝手に替わった
