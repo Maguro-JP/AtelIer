@@ -25,6 +25,21 @@ class Brush:
     min_size: float = 0.15       # 筆圧が弱いときの太さの下限（太さに対する割合）
     tip: Image.Image | None = None   # 穂先の画像（素材）。灰色の値がそのまま濃さになる。None なら丸い点
     max_alpha: float = 1.0       # 1 本の線の濃さの上限（水彩のように、1 本では透けて重ねた所だけ濃くなる絵の具）
+    # ---- 画材の性質（docs/knowledge/tech/brush-media.md）。値はどれも私の推測 ----
+    role: str = ""               # ブラシの欄のツールチップに出す役目と特徴（1〜2 行）
+    blend: str = "normal"        # 1 本の線をレイヤーへ重ねる式。multiply は透明な色の掛け算（下の色が透け、重ねた所が濃くなる）
+    wash: bool = False           # 1 本の線の中では濃さを足さず、いちばん濃い点の濃さにする（線の中が均一で、別の線を重ねた所だけ濃い）
+    wet_edge: float = 0.0        # 乾くとき縁に色が溜まる強さ（水彩の wet-on-dry）。手を離したときに掛ける
+    granulation: float = 0.0     # 顔料が紙の凹に溜まる粒の強さ（水彩）。紙の目の模様の凹ほど濃い
+    dry_out: float = 0.0         # 筆の水分が尽きるまでの線の長さ（太さの何倍か）。0 は尽きない。尽きるほど薄く、紙の凸だけに付いてかすれる
+    pickup: float = 0.0          # 塗り込み: レイヤーの下の色を筆に取り込んで混ぜる強さ（筆）
+    taper: float = 0.0           # 入り: 描き始めから太さの何倍の長さで細い先から太くなるか（Gペン）
+    crisp: bool = False          # 細い点でも芯を真っ黒にする（細いペン。1〜2 画素の線が灰色にぼけない）
+
+    def copy(self) -> "Brush":
+        """同じ値のブラシ（穂先の画像も持つ）。to_dict から作り直すと穂先が落ちる"""
+        from dataclasses import replace
+        return replace(self)
 
     def to_dict(self) -> dict:
         # 穂先の画像は辞書にできない（素材ファイルの側で持つ）ので、形だけ返す
@@ -39,7 +54,8 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     src = base if base is not None else PRESETS[0]
     b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
     params = material.get("params") or {}
-    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha"):
+    for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha",
+              "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp"):
         if k in params:
             setattr(b, k, params[k])
     tip = material.get("tip")
@@ -99,26 +115,53 @@ def _dry_tip(size: int = 48, seed: int = 20261210) -> Image.Image:
     return img
 
 
+# 各ブラシは実在の画材の性質に合わせて、そのブラシにしか出せない描き味と役目を持たせた（根拠は
+# docs/knowledge/tech/brush-media.md と docs/knowledge/tech/2026-12-06-drawing-tools.md）。数値はどれも私の推測。
+# 名前は変えない（AI の描く工程が名前で道具を選ぶ: tool_ops.BRUSH_OF、stroke_render.BRUSH_OF、brush_reveal）
 PRESETS = [
-    Brush("ペン", hardness=0.95, flow=1.0, spacing=0.08, size_pressure=True),
-    Brush("Gペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.05),   # 値は私の推測。Gペンは筆圧の下限を小さくし、弱い筆圧で髪の毛ほど細く・強い筆圧で太くなる（入り抜き）
-    Brush("鉛筆", hardness=0.8, flow=0.7, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55),
-    Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3),
-    Brush("ペンキ", hardness=1.0, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.2, tip=_flat_tip()),   # 値は私の推測。平筆。太く均一で覆う力が強く、平たい穂先で縁が平らになる
-    Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0),
-    Brush("マーカー", hardness=0.9, flow=0.1, spacing=0.08, size_pressure=False, opacity_pressure=True, min_size=1.0),   # 値は私の推測。半透明で重ねて濃くなるのがマーカーの質。1 本の中で点が何度も重なるため、流量を小さくしないと 1 本で真っ黒になる
-    Brush("スプレー", hardness=0.0, flow=0.22, spacing=0.09, size_pressure=True, opacity_pressure=True, min_size=0.5, tip=_spray_tip()),   # 値は私の推測。点の散布で描き、重ねるほど濃くなる
-    Brush("ドライブラシ", hardness=0.9, flow=0.9, spacing=0.18, size_pressure=True, opacity_pressure=True, grain=0.45, min_size=0.2, tip=_dry_tip()),   # 値は私の推測。毛の筋と紙の目でかすれが出る特殊な筆。筆圧が低いと被覆が欠ける
-    # 色鉛筆・細いペン・G ペンは実物の寸法と使い方から決めた（出典は docs/knowledge/tech/2026-12-06-drawing-tools.md）。
-    # 色鉛筆: ろうの芯は紙の目に引っかかって薄くざらつき、押すほど濃く少し太くなる（芯は 3.8 mm、削った先は細い）
-    Brush("色鉛筆", hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6),
-    # 細いペン（ミリペン・丸ペン）: 決まった太さ（0.2〜0.5 mm）の線が筆圧によらず出る
-    Brush("細いペン", hardness=0.95, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0),
-    # 水彩の筆: 水で薄めた絵の具は透けて、1 回では薄く、重ねた所だけ濃くなる。縁はやわらかい（穂先は筆と同じ丸筆。
-    # 濃さは筆の半分ほど。値は私の推測）。頼みで画材に水彩を指定したときの塗りの道具
-    Brush("水彩の筆", hardness=0.4, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.3,
-          max_alpha=0.55),
-    Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0),
+    # ペン（サインペン・ボールペン）: 筆圧によらず同じ太さ・同じ濃さの線。縁はなめらか
+    Brush("ペン", hardness=0.9, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
+          role="均一な線。筆圧で太さも濃さも変わらない、普段使いの線画用。"),
+    # Gペン: 柔らかいペン先が開いて、筆圧で髪の毛ほどから太い線まで変わる。描き始めは細い先から太くなる（入り）
+    Brush("Gペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=True, min_size=0.05, taper=1.2,
+          role="入り抜きと強弱のある主線（清書）用。描き始めは細く入り、筆圧で細い線から太い線まで変わる。"),
+    # 鉛筆: 黒鉛は紙の凸にだけ付き、凹が白く残る。押すほど濃い
+    Brush("鉛筆", hardness=0.8, flow=0.7, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55,
+          role="下描き・ラフ画用。紙の目が白く残るざらつき。押すほど濃い。"),
+    # 筆（油彩・アクリルの丸筆）: 塗った先の色を筆に取り込み、混ぜながら塗り込む
+    Brush("筆", hardness=0.6, flow=0.5, spacing=0.06, size_pressure=True, opacity_pressure=True, min_size=0.3, pickup=0.35,
+          role="塗り込み用。下に塗った色を筆に取り込み、混ぜながら塗る。"),
+    # ペンキ（ガッシュ・平筆）: 顔料が多く不透明で、下の色を覆い隠す。平たい穂先で縁が平ら
+    Brush("ペンキ", hardness=1.0, flow=1.0, spacing=0.05, size_pressure=True, min_size=0.2, tip=_flat_tip(),
+          role="覆う塗り用。不透明で下の色を隠す。平筆の平らな縁で面を塗る。"),
+    # エアブラシ: 霧で縁が無く、同じ所に吹くほど少しずつ濃くなる
+    Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0,
+          role="ぼかし用。縁の無い霧で、吹き重ねるほど少しずつ濃くなる。陰影やグラデーションに。"),
+    # マーカー（アルコールマーカー）: 1 本の中は均一な透明色で、乾いた上に重ねた所だけ濃くなる
+    Brush("マーカー", hardness=0.9, flow=0.1, spacing=0.08, size_pressure=False, opacity_pressure=False, min_size=1.0,
+          max_alpha=0.45, wash=True, blend="multiply",
+          role="均一な透明色。1 本の中はむらが無く、線を重ねた所だけ濃くなる（アルコールマーカー）。"),
+    # スプレー: 点を散らして吹き付ける。重ねるほど点が増える
+    Brush("スプレー", hardness=0.0, flow=0.22, spacing=0.09, size_pressure=True, opacity_pressure=True, min_size=0.5, tip=_spray_tip(),
+          role="散布用。細かな点を吹き付ける。重ねるほど点が増える。"),
+    # ドライブラシ: ほとんど乾いた筆で、毛の筋と紙の凸だけに絵の具が付いてかすれる
+    Brush("ドライブラシ", hardness=0.9, flow=0.9, spacing=0.18, size_pressure=True, opacity_pressure=True, grain=0.45, min_size=0.2,
+          tip=_dry_tip(),
+          role="かすれ用。乾いた筆の毛の筋と紙の目で、途切れたかすれが出る。質感や光に。"),
+    # 色鉛筆: ろうの芯は紙の目に引っかかって薄くざらつき、透けるので重ねると色が混ざって深まる（不透明に塗りつぶさない）
+    Brush("色鉛筆", hardness=0.75, flow=0.55, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.7, min_size=0.6,
+          max_alpha=0.8, blend="multiply",
+          role="紙の目のざらつきと透ける色。重ねると下の色と混ざって深まる。"),
+    # 細いペン（ミリペン・丸ペン）: 決まった細い太さの線が筆圧によらず出る。細い線でも芯が濃い
+    Brush("細いペン", hardness=1.0, flow=1.0, spacing=0.06, size_pressure=False, min_size=1.0, crisp=True,
+          role="細部用。太さが変わらず縁がくっきりで、1〜2 画素の細い線も濃く出る。"),
+    # 水彩の筆: 透明な色を掛け算で重ね、乾くと縁に色が溜まり、顔料が紙の凹に溜まる。水が減ると薄くかすれる
+    Brush("水彩の筆", hardness=0.7, flow=0.35, spacing=0.05, size_pressure=True, opacity_pressure=True, min_size=0.3,
+          max_alpha=0.55, wash=True, blend="multiply", wet_edge=0.6, granulation=0.45, dry_out=60.0,
+          role="透明な水彩。下の色が透け、重ねた所が濃くなる。乾くと縁に色が溜まり、紙の目に粒が出る。\n"
+               "長く引くと水が減って薄くかすれる。"),
+    Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
+          role="描いた所を消す。"),
 ]
 
 
@@ -148,7 +191,8 @@ class Dabs:
         self.cache: dict = {}
         self.bytes = 0
 
-    def tip(self, diameter: float, hardness: float, color: QColor, grain: float, x: float, y: float) -> tuple[QImage, int, int]:
+    def tip(self, diameter: float, hardness: float, color: QColor, grain: float, x: float, y: float,
+            crisp: bool = False) -> tuple[QImage, int, int]:
         """絵の座標 (x, y) を中心にした点の絵と、それを置く左上の画素（整数）を返す。
         点の中心を画素の境目に丸めず、端数ごとの絵を使う。丸めると、斜めの線や曲線の縁が 1 画素の階段になった"""
         d = quantize_diameter(diameter)
@@ -159,12 +203,12 @@ class Dabs:
             ix, kx = ix + 1, 0
         if ky == n:
             iy, ky = iy + 1, 0
-        key = (d, round(hardness, 2), color.rgb(), round(grain, 2), n, kx, ky)
+        key = (d, round(hardness, 2), color.rgb(), round(grain, 2), n, kx, ky, crisp)
         img = self.cache.get(key)
         side = int(math.ceil(d)) + 3
         mid = side // 2
         if img is None:
-            img = self._make(d, hardness, color, grain, side, mid + kx / n, mid + ky / n)
+            img = self._make(d, hardness, color, grain, side, mid + kx / n, mid + ky / n, crisp)
             if self.bytes > CACHE_BYTES:
                 self.cache.clear()
                 self.bytes = 0
@@ -213,7 +257,8 @@ class Dabs:
         return img, ix - mid, iy - mid
 
     @staticmethod
-    def _make(d: float, hardness: float, color: QColor, grain: float, side: int, cx: float, cy: float) -> QImage:
+    def _make(d: float, hardness: float, color: QColor, grain: float, side: int, cx: float, cy: float,
+              crisp: bool = False) -> QImage:
         """点の絵を作る。芯（半径の hardness 倍まで）は濃さ 1、そこから縁へ真っすぐ薄くなる丸。
         濃さは画素の中を細かく分けた平均で決める。絵の部品の放射グラデーションで描くと、細い点（1〜3 画素）は
         中心の端数で面積が 0〜8 割まで変わり、細い線が途切れたり太さがむらになったりした"""
@@ -227,6 +272,11 @@ class Dabs:
         alpha = np.clip((mid - rho) / ramp + 0.5, 0.0, 1.0)
         if sub > 1:
             alpha = alpha.reshape(side, sub, side, sub).mean(axis=(1, 3))
+        if crisp:
+            # 細いペン: 1〜2 画素の点は、面積で割った濃さが芯でも 1 に届かず、細い線が灰色にぼけた。芯を 1 にそろえる
+            peak = float(alpha.max())
+            if 0.0 < peak < 1.0:
+                alpha = alpha / peak
         if grain > 0 and d > 2:
             # 紙の目: 点のいくつかの画素を薄くして、鉛筆のようなざらつきを出す
             hit = np.random.default_rng(side).random(alpha.shape) < grain * 0.5
@@ -260,7 +310,7 @@ def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size
         if brush.tip is not None:
             img, ox, oy = dabs.tip_dab(psize, brush.tip, color, brush.grain, x, y)
         else:
-            img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y)
+            img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y, brush.crisp)
         p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
         p.drawImage(ox, oy, img)
         widest = max(widest, img.width())
@@ -312,11 +362,12 @@ def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float):
     return np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
 
 
-def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0):
+def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0, granulation: float = 0.0):
     """線用の下書き target（前乗算の ARGB32）の rect の中で、濃さを紙の目の上限（と ceiling）で抑える（色も同じ割合で抑える）。
-    上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない"""
+    上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない。
+    granulation は水彩の粒: 顔料は紙の凹に溜まるので、凹ほど上限を上げ、凸ほど下げる（鉛筆の紙の目とは向きが逆）"""
     import numpy as np
-    if grain <= 0 and ceiling >= 1.0:
+    if grain <= 0 and ceiling >= 1.0 and granulation <= 0:
         return
     r = rect.toAlignedRect().intersected(target.rect())
     if r.isEmpty():
@@ -325,9 +376,130 @@ def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0
     buf = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), bpl, 4)
     view = buf[r.top():r.bottom() + 1, r.left():r.right() + 1]
     a = view[..., 3].astype(np.float32)
-    cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), max(0.0, grain)) * (255.0 * min(1.0, ceiling))
+    if grain > 0:
+        cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), grain) * (255.0 * min(1.0, ceiling))
+    else:
+        cap = np.float32(255.0 * min(1.0, ceiling))   # 紙の目が無ければ上限は 1 つの数（模様を作らない分だけ速い）
+    if granulation > 0:
+        cap = np.minimum(255.0, cap * granule_gain(r.left(), r.top(), r.width(), r.height(), granulation))
     over = a > cap + 0.5
     if not over.any():
         return
-    k = np.where(over, cap / np.maximum(a, 1.0), 1.0)[..., None]
+    k = np.where(over, np.broadcast_to(cap, a.shape) / np.maximum(a, 1.0), 1.0)[..., None]
     view[...] = np.where(over[..., None], np.rint(view * k), view).astype(np.uint8)
+
+
+def granule_gain(x0: int, y0: int, w: int, h: int, granulation: float):
+    """水彩の粒の濃さの倍率（float32 の (h, w)）。紙の凹（高さ 0）は 1 + 0.6·g、凸（高さ 1）は 1 - 0.6·g"""
+    import numpy as np
+    t = granule_map()
+    ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
+    xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
+    return (1.0 + 1.2 * float(granulation) * (0.5 - t[ys, xs])).astype(np.float32)
+
+
+_GRANULE = None
+
+
+def granule_map():
+    """水彩の粒の溜まる紙の凹凸（0〜1、TOOTH_SIDE の正方形）。紙の目の模様を 2 倍に広げてならした物。
+    鉛筆の紙の目（1〜2 画素）のままでは、顔料の粒が細かな砂嵐に見え、鉛筆と見分けにくかった"""
+    global _GRANULE
+    if _GRANULE is None:
+        import numpy as np
+        t = paper_tooth()
+        half = TOOTH_SIDE // 2
+        big = np.kron(t[:half, :half], np.ones((2, 2), np.float32))
+        sm = (big + np.roll(big, 1, 0) + np.roll(big, 1, 1) + np.roll(np.roll(big, 1, 0), 1, 1)) / 4
+        lo, hi = float(sm.min()), float(sm.max())
+        _GRANULE = ((sm - lo) / max(1e-6, hi - lo)).astype(np.float32)
+    return _GRANULE
+
+
+# ---- 1 本の線の中で濃さを足さない描き方（wash）と、画材の性質 ----
+# 点を重ねて濃くする描き方では、筆圧や速さで点の重なりが変わるたびに 1 本の線の中に濃淡が出た。アルコールマーカーや
+# 水彩の 1 回の塗りは、線の中が均一で、乾いた上に重ねた所だけ濃くなる。そこで区切りごとの点を別の下書きに描いて上限で抑え、
+# 線の下書きへは「濃い方を取る」で重ねる（足さない）。上限を区切りごとに変えれば、水が減って薄くなる筆も前に塗った所を薄めない。
+
+def merge_max(target: QImage, src: QImage, rect: QRectF):
+    """src の rect の画素を、target の同じ所より濃い（透明度の大きい）所だけ target へ写し、src の rect は消す。
+    どちらも前乗算の ARGB32 で同じ大きさ"""
+    import numpy as np
+    r = rect.toAlignedRect().intersected(target.rect()).intersected(src.rect())
+    if r.isEmpty():
+        return
+    tb = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), target.bytesPerLine() // 4, 4)
+    sb = np.frombuffer(src.bits(), np.uint8).reshape(src.height(), src.bytesPerLine() // 4, 4)
+    tv = tb[r.top():r.bottom() + 1, r.left():r.right() + 1]
+    sv = sb[r.top():r.bottom() + 1, r.left():r.right() + 1]
+    take = sv[..., 3] > tv[..., 3]
+    if take.any():
+        tv[take] = sv[take]
+    sv[...] = 0
+
+
+def water_load(length: float, size: float, dry_out: float) -> float:
+    """線の長さ length まで引いた筆に残る水の割合（1〜0.35）。dry_out は尽きるまでの長さ（太さの何倍か）、0 は尽きない。
+    尽ききっても 0 にしない（水彩の筆は、乾ききる前に紙の凸だけに付くかすれになる）"""
+    if dry_out <= 0:
+        return 1.0
+    k = max(0.0, min(1.0, length / max(1.0, dry_out * size)))
+    return 1.0 - 0.65 * k * k * (3 - 2 * k)
+
+
+def taper_gain(length: float, size: float, taper: float) -> float:
+    """入り: 描き始めから length の所の太さの倍率（0〜1）。taper は太くなりきるまでの長さ（太さの何倍か）"""
+    if taper <= 0:
+        return 1.0
+    k = max(0.0, min(1.0, length / max(1.0, taper * size)))
+    return k * k * (3 - 2 * k)
+
+
+def wet_edge(target: QImage, rect: QRectF, strength: float, radius: float):
+    """乾くときに縁へ色が溜まる（wet-on-dry の edge darkening）。線の濃さを近くの平均と比べ、縁（平均より濃い所）を濃く、
+    中を少し薄くする。target は 1 本の線の下書き（前乗算の ARGB32）。手を離したときに 1 回だけ掛ける"""
+    import numpy as np
+    from PIL import ImageFilter
+    if strength <= 0:
+        return
+    pad = int(math.ceil(radius * 3)) + 2
+    r = rect.toAlignedRect().adjusted(-pad, -pad, pad, pad).intersected(target.rect())
+    if r.isEmpty():
+        return
+    buf = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), target.bytesPerLine() // 4, 4)
+    view = buf[r.top():r.bottom() + 1, r.left():r.right() + 1]
+    a8 = view[..., 3]
+    if not a8.any():
+        return
+    a = a8.astype(np.float32) / 255.0
+    blur = np.asarray(Image.fromarray(a8.copy()).filter(ImageFilter.GaussianBlur(radius)), np.float32) / 255.0
+    edge = np.clip(a - blur, 0.0, 1.0)
+    s = float(strength)
+    new = np.clip(a * (1.0 - 0.35 * s) + 2.2 * s * edge, 0.0, 1.0)
+    new = np.where(a > 0, new, 0.0)
+    k = (new / np.maximum(a, 1.0 / 255.0))[..., None]
+    view[...] = np.clip(np.rint(view.astype(np.float32) * k), 0, 255).astype(np.uint8)
+    # 前乗算の色が濃さを超えないように（丸めで 1 だけはみ出すのを防ぐ）
+    view[..., :3] = np.minimum(view[..., :3], view[..., 3:4])
+
+
+def picked_color(layer: QImage, x: float, y: float, radius: float):
+    """塗り込みの筆が取り込む下の色: レイヤーの (x, y) の周り（半径 radius）の色の、濃さで重みを付けた平均と、
+    その所の濃さの平均（0〜1）を返す。何も塗っていなければ (None, 0)"""
+    import numpy as np
+    rr = max(1, int(round(radius)))
+    x0, y0 = max(0, int(x) - rr), max(0, int(y) - rr)
+    x1, y1 = min(layer.width(), int(x) + rr + 1), min(layer.height(), int(y) + rr + 1)
+    if x1 <= x0 or y1 <= y0:
+        return None, 0.0
+    if layer.format() != QImage.Format_ARGB32_Premultiplied:
+        layer = layer.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    buf = np.frombuffer(layer.constBits(), np.uint8).reshape(layer.height(), layer.bytesPerLine() // 4, 4)
+    v = buf[y0:y1, x0:x1].astype(np.float32)
+    total = float(v[..., 3].sum())
+    if total <= 0:
+        return None, 0.0
+    # 前乗算の色の合計を濃さの合計で割ると、濃さで重みを付けた元の色になる
+    b, g, r_ = (float(v[..., i].sum()) / total for i in range(3))
+    return QColor(int(min(255, round(r_ * 255))), int(min(255, round(g * 255))), int(min(255, round(b * 255)))), \
+        total / (255.0 * v.shape[0] * v.shape[1])

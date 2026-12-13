@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
@@ -13,6 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPa
 from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
 
+from atelier.paint import brush as brush_media
 from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, stamp
 
 UNDO_BYTES = 1_500_000_000   # 元に戻すに使うメモリの上限（約 1.5GB）
@@ -103,6 +106,7 @@ class LayerItem(QGraphicsItem):
         self.layer = layer
         self.buffer: QImage | None = None   # 描いている途中の線（手を離すとレイヤーへ重ねる）
         self.buffer_opacity = 1.0
+        self.buffer_blend = "normal"         # 描いている途中の線の重ね方（ブラシの blend。手を離したときと同じ式で見せる）
         # 大きさは作ったときに覚える。layer.image を差し替えて大きさが変わったまま場面から外すと、
         # 場面の索引が古い四角で項目を探せず、消したあとの描き直しで落ちた（レイヤーを消すとクラッシュ）
         self._rect = QRectF(0, 0, layer.image.width(), layer.image.height())
@@ -123,10 +127,28 @@ class LayerItem(QGraphicsItem):
             return
         r = option.exposedRect.toAlignedRect().intersected(self.layer.image.rect())
         p.setOpacity(self.layer.opacity)
+        if self.buffer is not None and self.buffer_blend != "normal":
+            # 掛け算の線は、このレイヤーの絵とだけ掛ける（下のレイヤーまで掛けると、手を離したときと色が変わった）
+            p.drawImage(r.topLeft(), with_buffer(self.layer.image, self.buffer, r, self.buffer_opacity, self.buffer_blend))
+            return
         p.drawImage(r.topLeft(), self.layer.image, r)
         if self.buffer is not None:
             p.setOpacity(self.layer.opacity * self.buffer_opacity)
             p.drawImage(r.topLeft(), self.buffer, r)
+
+
+BLEND_MODES = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter.CompositionMode_Multiply}
+
+
+def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: str) -> QImage:
+    """レイヤーの絵 image の四角 r に、描いている途中の線 buffer を blend の式で重ねた絵（r の大きさ）"""
+    out = image.copy(r)
+    p = QPainter(out)
+    p.setCompositionMode(BLEND_MODES.get(blend, QPainter.CompositionMode_SourceOver))
+    p.setOpacity(opacity)
+    p.drawImage(0, 0, buffer, r.x(), r.y(), r.width(), r.height())
+    p.end()
+    return out
 
 
 class Canvas(QGraphicsView):
@@ -211,10 +233,14 @@ class Canvas(QGraphicsView):
         self.fill_shapes = False   # 四角と楕円を塗りつぶすか（線だけか）
         self.size = 6
         self.brush_opacity = 1.0
-        self.brushes = {b.name: Brush(**b.to_dict()) for b in PRESETS}
+        # 穂先の画像ごと写す（to_dict から作り直すと穂先が落ち、ペンキ・スプレー・ドライブラシが丸い点になっていた）
+        self.brushes = {b.name: b.copy() for b in PRESETS}
         self.brush = self.brushes["ペン"]
         self.dabs = Dabs()
         self.buffer: QImage | None = None
+        self._media: Brush | None = None     # 今の線の画材（ペンの道具で描いている線だけ。スプレーやぼかしの道具は None）
+        self._wash: QImage | None = None     # wash のブラシが区切りごとの点を描く下書き（線用の下書きと同じ大きさ。使い回す）
+        self._load_color: QColor | None = None   # 塗り込みの筆が今持っている色
         self._buffer_rect: QRectF | None = None   # 線の下書きに描いた四角。None は分からない（全面を重ねる）
         self._spare: QImage | None = None         # 使い終えて消してある下書き（次の線で使い回す）
         self.carry = 0.0
@@ -681,6 +707,10 @@ class Canvas(QGraphicsView):
         for i, layer in enumerate(self.layers):
             if layer.visible and layer is not without:
                 p.setOpacity(layer.opacity)
+                blend = self._stroke_blend()
+                if self.buffer is not None and i == painting and blend != "normal":
+                    p.drawImage(rect.topLeft(), with_buffer(layer.image, self.buffer, rect, self.paint_opacity(), blend))
+                    continue
                 p.drawImage(0, 0, layer.image)
                 if self.buffer is not None and i == painting:
                     p.setOpacity(layer.opacity * self.paint_opacity())
@@ -703,6 +733,7 @@ class Canvas(QGraphicsView):
             # 線を引いている途中に並びが変わった（AI が道具で描いている間に隠したレイヤーを足したなど）。
             # 引きかけの線の下書きを新しい部品に付け直す。付け直さないと、引きかけの線が見えなくなり、上げたときにまとめて現れた
             self.items[painting].buffer, self.items[painting].buffer_opacity = self.buffer, self.paint_opacity()
+            self.items[painting].buffer_blend = self._stroke_blend()
         w, h = self.size_px()
         if self.scene().sceneRect() != QRectF(0, 0, w, h):   # 元に戻すで大きさの違う絵に戻ったとき
             self.scene().setSceneRect(QRectF(0, 0, w, h))
@@ -1398,6 +1429,8 @@ class Canvas(QGraphicsView):
         self.carry = 0.0
         self.stroke_len = 0.0
         self._stroke_pressure = None
+        self._media = self.brush if self.tool == "pen" and self.brush.name != "消しゴム" else None
+        self._load_color = None
         if self.tool not in ("eraser", "blur", "smudge"):
             w, h = self.size_px()
             # 前の線で使った下書きを使い回す（描いた四角だけ消してある）。大きな絵で毎回作り直すと、描き始めが数十ミリ秒遅れた
@@ -1406,6 +1439,12 @@ class Canvas(QGraphicsView):
             self._buffer_rect = QRectF()
             it = self.items[self._paint_index()]
             it.buffer, it.buffer_opacity = self.buffer, self.paint_opacity()
+            it.buffer_blend = self._stroke_blend()
+
+    def _stroke_blend(self) -> str:
+        """今の線をレイヤーへ重ねる式（ブラシの blend）。ペンの道具の線だけがブラシの式を使う"""
+        media = getattr(self, "_media", None)
+        return media.blend if media is not None and media.blend in BLEND_MODES else "normal"
 
     def end_stroke(self):
         """手を離したら、下書きの線を濃さを掛けてレイヤーへ重ねる"""
@@ -1413,12 +1452,21 @@ class Canvas(QGraphicsView):
         if self.buffer is not None:
             # 線を描いた四角が分かっていれば、そこだけを重ねる（大きな絵で全面を重ねると、離すたびに数十ミリ秒止まった）
             area, self._buffer_rect = self._buffer_rect, None
+            media, blend = self._media, self._stroke_blend()
+            if media is not None and media.wet_edge > 0:
+                # 水彩: 乾くときに縁へ色が溜まる。線を引き終えて乾く所なので、手を離したときに 1 回だけ掛ける
+                radius = max(1.5, float(self.size) * 0.12)
+                brush_media.wet_edge(self.buffer, area if area is not None else QRectF(self.buffer.rect()), media.wet_edge, radius)
+                if area is not None:
+                    pad = math.ceil(radius * 3) + 2
+                    area = area.adjusted(-pad, -pad, pad, pad)
             box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
             p = QPainter(self.layers[self._paint_index()].image)
             if self.selection is not None:
                 p.setClipPath(self.selection_path())
             if box is not None:
                 p.setClipRect(box, Qt.IntersectClip)
+            p.setCompositionMode(BLEND_MODES[blend])
             p.setOpacity(self.paint_opacity())
             p.drawImage(0, 0, self.buffer)
             p.end()
@@ -1430,8 +1478,10 @@ class Canvas(QGraphicsView):
                 self._spare = self.buffer
             it = self.items[self._paint_index()]
             it.buffer = None
+            it.buffer_blend = "normal"
             it.update()
             self.buffer = None
+            self._media = None
         elif self.selection is not None and self.undo_stack and self.undo_stack[-1][0] == "one":
             self._keep_outside(self.undo_stack[-1][2])
 
@@ -1625,15 +1675,58 @@ class Canvas(QGraphicsView):
             brush = self.brushes["消しゴム"] if erase and self.brush.name != "消しゴム" else self.brush
             size = self.size * (2 if erase and brush is not self.brush else 1)
             color = QColor(0, 0, 0) if erase else self.stroke_color()
-            dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
-                                      pressure_from=pressure_from)
-            if not erase and (brush.grain > 0 or brush.max_alpha < 1.0):
-                # 鉛筆・色鉛筆は紙の凸にだけ付く（凹は何度なぞっても白く残る）。点ごとの乱数では重なりで消えた。
-                # 水彩の筆は 1 本の線では透ける（brush.apply_tooth）
-                apply_tooth(target, dirty, brush.grain, brush.max_alpha)
+            media = None if erase else self._media
+            seg = math.hypot(b.x() - a.x(), b.y() - a.y())
+            if media is not None and media.taper > 0:
+                # Gペンの入り: 描き始めは細い先から太くなる（筆圧の無いマウスでも入りが出る）
+                start = pressure if pressure_from is None else pressure_from
+                pressure_from = start * brush_media.taper_gain(self.stroke_len, size, media.taper)
+                pressure = pressure * brush_media.taper_gain(self.stroke_len + seg, size, media.taper)
+            if media is not None and media.pickup > 0:
+                color = self._picked(color, b, size, seg, media.pickup)
+            if media is not None and media.wash and self.buffer is not None:
+                # 1 本の中で濃さを足さない: 区切りの点を別の下書きに描いて上限で抑え、線の下書きへ濃い方を取って重ねる
+                if self._wash is None or self._wash.size() != self.buffer.size():
+                    self._wash = blank(self.buffer.width(), self.buffer.height())
+                load = brush_media.water_load(self.stroke_len + seg, size, media.dry_out)
+                # 点は流量 1 で置く（濃さは上限が決める）。区切りの点だけを描く下書きなので、流量の小さな点では
+                # 区切りの中の点の数で濃さが変わり、線が薄く、むらになった
+                if getattr(self, "_wash_brush", (None, None))[0] is not brush:
+                    from dataclasses import replace
+                    self._wash_brush = (brush, replace(brush, flow=1.0))
+                dirty, self.carry = stamp(self._wash, self._wash_brush[1], self.dabs, a, b, size, color, pressure, self.carry,
+                                          pressure_from=pressure_from)
+                # 水が減ると薄くなり、紙の凸だけに付いてかすれる（鉛筆の紙の目と同じ向き）
+                dry = (1.0 - load) / 0.65                 # 0（たっぷり）〜1（尽きた）
+                apply_tooth(self._wash, dirty, brush.grain + 0.9 * dry, brush.max_alpha * load, media.granulation)
+                brush_media.merge_max(target, self._wash, dirty)
+            else:
+                dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
+                                          pressure_from=pressure_from)
+                if not erase and (brush.grain > 0 or brush.max_alpha < 1.0):
+                    # 鉛筆・色鉛筆は紙の凸にだけ付く（凹は何度なぞっても白く残る）。点ごとの乱数では重なりで消えた。
+                    # 色鉛筆は 1 本の線では透ける（brush.apply_tooth）
+                    apply_tooth(target, dirty, brush.grain, brush.max_alpha)
         if not erase and self._buffer_rect is not None:
             self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self._paint_index()].update(dirty)   # 線を引いた四角だけ描き直す
+
+    def _picked(self, color: QColor, at: QPointF, size: float, seg: float, pickup: float) -> QColor:
+        """塗り込みの筆の色。筆に残っている色へ、at の下に塗ってある色を、塗ってある濃さと動いた長さに応じて取り込む。
+        取り込んだ色は少しずつ選んだ色へ戻る（絵の具を筆に足し続けるので、下の色だけにはならない）"""
+        held = QColor(color) if self._load_color is None else self._load_color
+        under, cover = brush_media.picked_color(self.layers[self._paint_index()].image, at.x(), at.y(), size * 0.35)
+        step = min(1.0, seg / max(1.0, size * 0.5)) if seg > 0 else 0.25
+        r, g, b_ = held.redF(), held.greenF(), held.blueF()
+        if under is not None:
+            k = pickup * cover * step
+            r, g, b_ = r + (under.redF() - r) * k, g + (under.greenF() - g) * k, b_ + (under.blueF() - b_) * k
+        back = 0.12 * step                          # 選んだ色へ戻る割合
+        r, g, b_ = r + (color.redF() - r) * back, g + (color.greenF() - g) * back, b_ + (color.blueF() - b_) * back
+        # 色は 1/64 刻みにそろえる（区切りごとに違う色の点を作り置きして、点の作り置きが膨らまないように）
+        q = lambda v: min(255, int(round(v * 63)) * 255 // 63)   # noqa: E731
+        self._load_color = QColor(q(r), q(g), q(b_))
+        return self._load_color
 
     def spray(self, target: QImage, pos: QPointF, pressure: float = 1.0) -> QRectF:
         """スプレー。太さを半径にした円の中に細かな点を散らす（中ほど多い）。筆圧が強いほど点が多い"""

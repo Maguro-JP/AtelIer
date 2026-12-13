@@ -633,6 +633,8 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.brush_list = QListWidget()
         for b in self.canvas.brushes.values():
             self.brush_list.addItem(b.name)
+            # 役目と特徴はボタン（行）の中に書かず、カーソルを合わせたときに出す
+            self.brush_list.item(self.brush_list.count() - 1).setToolTip(b.role)
         self.brush_list.currentTextChanged.connect(self._brush_selected)
         self.hardness = QSlider(Qt.Horizontal)
         self.hardness.setRange(0, 100)
