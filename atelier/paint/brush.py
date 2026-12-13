@@ -65,11 +65,12 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
 
 def _flat_tip(size: int = 96) -> Image.Image:
     """平筆（ペンキ）の穂先。横に平たい帯で、帯の中は一様に濃い。帯の上下が塗り跡の平らな縁になる。
-    穂先は回らない（stamp の仕組み）ので、平らな縁が効くのは横方向のなぞり。値は私の推測"""
+    穂先は回らない（stamp の仕組み）ので、平らな縁が効くのは横方向のなぞり。
+    帯の高さは幅の 56%。4 割だと横に引いた線が細いペンほどになり、覆う塗りに使えなかった。値は私の推測"""
     from PIL import ImageDraw
     img = Image.new("L", (size, size), 0)
     d = ImageDraw.Draw(img)
-    d.rectangle([0, int(size * 0.31), size - 1, int(size * 0.69)], fill=255)
+    d.rectangle([0, int(size * 0.22), size - 1, int(size * 0.78)], fill=255)
     return img
 
 
@@ -137,8 +138,9 @@ PRESETS = [
     # エアブラシ: 霧で縁が無く、同じ所に吹くほど少しずつ濃くなる
     Brush("エアブラシ", hardness=0.0, flow=0.08, spacing=0.05, size_pressure=False, opacity_pressure=True, min_size=1.0,
           role="ぼかし用。縁の無い霧で、吹き重ねるほど少しずつ濃くなる。陰影やグラデーションに。"),
-    # マーカー（アルコールマーカー）: 1 本の中は均一な透明色で、乾いた上に重ねた所だけ濃くなる
-    Brush("マーカー", hardness=0.9, flow=0.1, spacing=0.08, size_pressure=False, opacity_pressure=False, min_size=1.0,
+    # マーカー（アルコールマーカー）: 1 本の中は均一な透明色で、乾いた上に重ねた所だけ濃くなる。筆圧は濃さに出す
+    # （前からの決まり。tests/test_stroke_new_tools.py）。同じ筆圧で引いた 1 本の中は均一
+    Brush("マーカー", hardness=0.9, flow=0.1, spacing=0.08, size_pressure=False, opacity_pressure=True, min_size=1.0,
           max_alpha=0.45, wash=True, blend="multiply",
           role="均一な透明色。1 本の中はむらが無く、線を重ねた所だけ濃くなる（アルコールマーカー）。"),
     # スプレー: 点を散らして吹き付ける。重ねるほど点が増える
@@ -435,6 +437,52 @@ def merge_max(target: QImage, src: QImage, rect: QRectF):
     take = sv[..., 3] > tv[..., 3]
     if take.any():
         tv[take] = sv[take]
+    sv[...] = 0
+
+
+_TILED: dict = {}
+
+
+def _tile(name: str, pattern, x0: int, y0: int, w: int, h: int):
+    """敷き詰めた模様の (x0, y0) から幅 w・高さ h の所。TOOTH_SIDE より小さい四角は、2 倍に敷いた模様から切り出す
+    （区切りごとに添字の表を作ると、短い区切りを何千回も描く wash のブラシで重かった）"""
+    import numpy as np
+    if w <= TOOTH_SIDE and h <= TOOTH_SIDE:
+        big = _TILED.get(name)
+        if big is None:
+            big = _TILED[name] = np.tile(pattern, (2, 2))
+        ox, oy = x0 % TOOTH_SIDE, y0 % TOOTH_SIDE
+        return big[oy:oy + h, ox:ox + w]
+    ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
+    xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
+    return pattern[ys, xs]
+
+
+def wash_merge(target: QImage, src: QImage, rect: QRectF, ceiling: float, grain: float = 0.0, granulation: float = 0.0):
+    """wash の 1 区切り: src（区切りの点だけの下書き）の rect の濃さを上限（ceiling・紙の目・粒）で抑え、
+    target（線の下書き）より濃い所だけ写し、src の rect を消す。apply_tooth と merge_max を続けて呼ぶのと同じ結果を、
+    配列を 1 回だけ読んで出す"""
+    import numpy as np
+    r = rect.toAlignedRect().intersected(target.rect()).intersected(src.rect())
+    if r.isEmpty():
+        return
+    tb = np.frombuffer(target.bits(), np.uint8).reshape(target.height(), target.bytesPerLine() // 4, 4)
+    sb = np.frombuffer(src.bits(), np.uint8).reshape(src.height(), src.bytesPerLine() // 4, 4)
+    y0, y1, x0, x1 = r.top(), r.bottom() + 1, r.left(), r.right() + 1
+    tv, sv = tb[y0:y1, x0:x1], sb[y0:y1, x0:x1]
+    a = sv[..., 3].astype(np.float32)
+    cap = np.float32(255.0 * min(1.0, ceiling))
+    if grain > 0:
+        t = _tile("tooth", paper_tooth(), x0, y0, x1 - x0, y1 - y0)
+        cap = cap * np.clip(1.0 - 0.7 * float(grain) * np.clip((0.8 - t) / 0.6, 0.0, 1.0), 0.0, 1.0)
+    if granulation > 0:
+        t = _tile("granule", granule_map(), x0, y0, x1 - x0, y1 - y0)
+        cap = np.minimum(255.0, cap * (1.0 + 1.2 * float(granulation) * (0.5 - t)))
+    k = np.minimum(1.0, cap / np.maximum(a, 1.0))
+    capped = np.rint(sv * k[..., None]).astype(np.uint8)
+    take = capped[..., 3] > tv[..., 3]
+    if take.any():
+        tv[take] = capped[take]
     sv[...] = 0
 
 

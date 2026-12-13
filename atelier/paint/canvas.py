@@ -1698,8 +1698,8 @@ class Canvas(QGraphicsView):
                                           pressure_from=pressure_from)
                 # 水が減ると薄くなり、紙の凸だけに付いてかすれる（鉛筆の紙の目と同じ向き）
                 dry = (1.0 - load) / 0.65                 # 0（たっぷり）〜1（尽きた）
-                apply_tooth(self._wash, dirty, brush.grain + 0.9 * dry, brush.max_alpha * load, media.granulation)
-                brush_media.merge_max(target, self._wash, dirty)
+                brush_media.wash_merge(target, self._wash, dirty, brush.max_alpha * load, brush.grain + 0.9 * dry,
+                                       media.granulation)
             else:
                 dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
                                           pressure_from=pressure_from)
