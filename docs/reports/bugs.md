@@ -1684,3 +1684,17 @@
 - 修正版: 0.1.327
 - 直した日: 2026-12-14 00:10
 - 止める試験: tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes
+## B-196 tests/test_pro_tool_layers.py の 4 件（each_phase・final_after_shades・final_is_drawn・old_tags）が落ちる
+- 重さ: 軽い
+- 状態: 直した
+- 見つけた日: 2026-12-13
+- 知った所: 親のセッションからの依頼（main でも 4 件落ちる既存の失敗として）
+- 症状: 手元の /home/user/AtelIer で tests.test_pro_tool_layers を流すと 15 件中 4 件が落ちる
+- 原因: 手元の作業の木が 0.1.309（ce93233）の detached HEAD のままで、origin/main ではなかった。落ちる 4 件は、レイヤーの順を下から 紙・ラフ画・アタリ・線画・清書・塗り・塗り（直し）・影・明暗・ハイライト・仕上げ・線の重ね に固定する前（0.1.312 と 0.1.325 で直した所、B-191）のコード。origin/main（4033a7f、0.1.334）では 15 件とも通る（2 回流して 2 回とも OK、127 秒）
+- 再現の手順: 0.1.309 の作業の木で `QT_QPA_PLATFORM=offscreen ATELIER_CHECK=off python3 -m unittest tests.test_pro_tool_layers` は FAILED (failures=4)、origin/main では OK
+- 直し方: コードも試験も変えない（試験の期待はどれも decisions.md 2026-12-13 の決めた順と合っている）。落ちたかを見るときは origin/main から作った作業の木で流す
+- 直したコミット: 5e0a595（0.1.312）、35041fd（0.1.325）
+- 修正版: 0.1.325
+- 直した日: 2026-12-13
+- 担当: レイヤーの順の試験の担当（claude/FIX-tool-layers-1213）
+- 止める試験: tests/test_pro_tool_layers.py
