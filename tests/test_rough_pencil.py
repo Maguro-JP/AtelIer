@@ -111,7 +111,7 @@ class RoughPencilTest(unittest.TestCase):
                           if painter.trace[i][0] == "say" and painter.trace[i][1].startswith("工程 "))
         self.assertFalse(any(call[0] in ("paint", "refine") for call in painter.trace[base_start:next_phase]))
         tags = {im.info[phases.PHASE_TAG]["phase"]: im.info[phases.PHASE_TAG] for im in shown}
-        for phase, tool in (("線画", "pen"), ("清書", "gpen")):
+        for phase, tool in (("線画", "pencil"), ("清書", "gpen")):
             self.assertTrue(tags[phase]["strokes"])
             self.assertEqual({line["tool"] for line in tags[phase]["strokes"]}, {tool})
 
@@ -211,7 +211,7 @@ class RoughPencilTest(unittest.TestCase):
                 self.assertEqual([(call[0], call[1]) for call in models], [("paint", prompt)])
                 by_phase = {image.info[phases.PHASE_TAG]["phase"]: image.info[phases.PHASE_TAG] for image in shown}
                 # Colored pencils belong to construction, not to Pro ink.
-                stage_tools = dict(zip(("ラフ画", "線画", "清書"), ("pencil", "pen", "gpen"))) \
+                stage_tools = dict(zip(("ラフ画", "線画", "清書"), ("pencil", "pencil", "gpen"))) \
                     if tool == "color_pencil" else {name: tool for name in ("ラフ画", "線画", "清書")}
                 for phase, expected in stage_tools.items():
                     self.assertEqual(by_phase[phase]["tool"], expected)

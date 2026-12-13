@@ -121,7 +121,7 @@ class SceneRoughTest(unittest.TestCase):
             self.assertTrue(Path(pen["image"]).is_file())
             self.assertTrue((Path(tmp) / "layer-04-線画.png").is_file())
         self.assertFalse(any("monochrome" in prompt for prompt in refined))
-        for phase, tool in (("線画", "pen"), ("清書", "gpen")):
+        for phase, tool in (("線画", "pencil"), ("清書", "gpen")):
             self.assertTrue(seen[phase]["draw_on_layer"])
             self.assertTrue(seen[phase]["strokes"])
             self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
