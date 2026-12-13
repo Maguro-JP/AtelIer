@@ -295,15 +295,24 @@ def _regions_from_mask(base):
     key = bins[..., 0] * 36 + bins[..., 1] * 6 + bins[..., 2]
     min_blob = max(15, int(total * 0.0015))
     blobs = []   # (塊の真偽の配列, 平均色, 枠)
-    for k in np.unique(key[mask]):
+    # 色ごとの画素の数も 1 回で数え、塊になりえない少ない色では全画面の比べを作らない
+    color_counts = np.bincount(key[mask].ravel())
+    for k in np.nonzero(color_counts >= min_blob)[0]:
         sub = mask & (key == k)
-        if sub.sum() < min_blob:
-            continue
+        # 塊の大きさと枠は、ラベル付けの結果から 1 回で全部数える。塊ごとに lab == j と m.sum() で
+        # 全画面を数え直すと、細かい塊の多い絵で数千回になり、832x1216 で数分、4K で数十分止まった
         lab, n = ndimage.label(sub, structure=np.ones((3, 3), int))
-        for j in range(1, n + 1):
-            m = lab == j
-            if m.sum() >= min_blob:
-                blobs.append((m, a[m].mean(axis=0), _box(m)))
+        sizes = np.bincount(lab.ravel(), minlength=n + 1)
+        keep = np.nonzero(sizes[1:] >= min_blob)[0] + 1
+        if not len(keep):
+            continue
+        slices = ndimage.find_objects(lab)
+        for j in keep:
+            sy, sx = slices[j - 1]
+            local = lab[sy, sx] == j
+            m = np.zeros(mask.shape, dtype=bool)
+            m[sy, sx] = local
+            blobs.append((m, a[sy, sx][local].mean(axis=0), (sx.start, sy.start, sx.stop, sy.stop)))
     if not blobs:
         return {}, mask, []
     big_i = max(range(len(blobs)), key=lambda i: int(blobs[i][0].sum()))
