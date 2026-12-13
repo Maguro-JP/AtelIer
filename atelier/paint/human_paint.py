@@ -10,7 +10,8 @@
 - 筆が置くのは、塗る所（手本と今の見え方が違う所）の中で、筆の色が手本の色に TOL の内で近く、今の色より手本に近づく画素だけ。
   今の色を手本から遠ざける画素（前の工程の色を消す・壊す所）には置かない
 - 次のストロークは、今の筆の近くの候補からばらばらに選ぶ（升や行の順にたどらない）
-- 細い筆でも残った、手本との差の画素は、最後に一度に置く（1 画素の筆で拾い回る動きは見せない）
+- 細い筆は、手本との差が NEED[-1]（refine_ops.FINISH_TOL と同じ 8）を超える画素が無くなるまで重ねる。それより小さい差は
+  目で見分けにくいので残す。最後に残りを一度に置く・1 画素の筆で拾い回る動きはしない（どの色も筆で塗る）
 使うのは numpy だけ（配る版に scipy は入っていない）。
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ TOL = (56, 36, 22, 14)     # 筆の太さの段ごとの、筆の色と手本の
 NEED = (40, 24, 14, 8)     # 段ごとの、塗る所とみる手本との差（これより違う画素だけを塗る。最後の段は refine_ops.FINISH_TOL と同じ 8。これより小さい差は筆を見せずに最後に一度に置く）
 SIZES = (1.0, 0.55, 0.3, 0.16)   # 段ごとの筆の半径（基の半径に掛ける）。私の推測
 MAX_STEPS = 14             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
-FINE_AGAIN = 2             # 最後の細い筆を重ねる回数（私の推測）
+FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限（ふつうは 2〜3 回で塗る所が無くなる）
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 
 
@@ -63,16 +64,21 @@ def _flow(ref: np.ndarray, r: float):
 def plan(before, target, radius: float, seed: int = 7):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
-    ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）
-    ("final", 置いた画素の番号)  最後に一度に置く残り（手本の色）"""
+    ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）"""
     cur = np.array(before, np.int16)
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
     pos = None
-    # 最後の細い筆は、残りが減らなくなるまで何回か重ねる（1 回目の候補の升に始めの点が無かった所を拾う）
-    stages = list(enumerate(SIZES)) + [(len(SIZES) - 1, SIZES[-1])] * FINE_AGAIN
-    for stage, k in stages:
+    # 最後の細い筆は、塗る所が無くなるまで重ねる（1 回目の候補の升に始めの点が無かった所を拾う）。最後の段は始めの画素の
+    # 手本の色で塗るので、1 回ごとに候補の画素は必ず塗られ、塗る所は減り続ける。FINE_MOST は機械が止まったときだけの安全の上限
+    def stages():
+        yield from enumerate(SIZES)
+        for _ in range(FINE_MOST):
+            if not (np.abs(cur - goal).max(axis=2) > NEED[-1]).any():
+                return
+            yield len(SIZES) - 1, SIZES[-1]
+    for stage, k in stages():
         r = max(1.5, float(radius) * k)
         tol, need = TOL[stage], NEED[stage]
         last = stage == len(SIZES) - 1
@@ -117,10 +123,6 @@ def plan(before, target, radius: float, seed: int = 7):
                     yield ("lift",)
                 yield from events
                 pos = pts[-1]
-    rest = np.nonzero((np.abs(cur - goal).max(axis=2) > 0).reshape(-1))[0]
-    if len(rest):
-        cur.reshape(-1, 3)[rest] = goal.reshape(-1, 3)[rest]
-        yield ("final", rest)
 
 
 def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h):
@@ -173,7 +175,9 @@ def _lay(pts, r, color, cur, goal, tol, need, w, h):
             g = goal[y0:y1, x0:x1]
             now_err = np.abs(c - g).max(axis=2)
             near = np.abs(g - color).max(axis=2)   # 筆の色と手本の差（画素ごと）
-            ok = inside & (now_err > need) & (near <= tol) & (near < now_err)
+            # 置くのは今の色より手本に近づく画素だけ（各色の差の最大でも和でも）。前の工程の色を手本から遠ざけない
+            closer = (near < now_err) & (np.abs(g - color).sum(axis=2) <= np.abs(c - g).sum(axis=2))
+            ok = inside & (now_err > need) & (near <= tol) & closer
             ys, xs = np.nonzero(ok)
             idx = (ys + y0) * w + (xs + x0)
             flat_cur[idx] = color

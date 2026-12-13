@@ -332,6 +332,45 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     return Image.fromarray(out)
 
 
+def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:
+    """ink（線の芯の bool の配列）の画素のうち、手本が線の色（ink_rgb。清書のレイヤーの色）で描かれている画素を、
+    周りの線でない画素の色で埋めた絵。色のレイヤーの手本に使う。
+    色のレイヤーは線の下も面として塗り（線の形の穴を開けない）、色の筆が線をなぞらない。線は上の清書のレイヤーが受け持つ"""
+    a = np.asarray(picture.convert("RGB"), np.float32).copy()
+    todo = np.asarray(ink, bool).copy()
+    if todo.shape != a.shape[:2] or not todo.any():
+        return picture.convert("RGB")
+    known = ~todo
+    for _ in range(max(a.shape[:2])):
+        if not todo.any():
+            break
+        h, w = known.shape
+        pk = np.pad(known, 1)   # 絵の外は線でない画素として数えない
+        pa = np.pad(a * known[..., None], ((1, 1), (1, 1), (0, 0)))
+        acc = np.zeros_like(a)
+        cnt = np.zeros(a.shape[:2], np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
+            acc += pa[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+            cnt += pk[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+        grow = todo & (cnt > 0)
+        if not grow.any():
+            break
+        a[grow] = acc[grow] / cnt[grow][:, None]
+        known = known | grow
+        todo = todo & ~grow
+    # 埋めるのは、手本がそこで線の色で描かれている画素だけ（手本が線の下も面の色で描いていれば、その色のまま）。
+    # 明るさだけで線とみると、紙の隣の青い服や肌の縁まで紙の色で埋めて、塗りのレイヤーに穴が開いた
+    orig = np.asarray(picture.convert("RGB"), np.float32)
+    if ink_rgb is None:
+        ink_rgb = np.zeros_like(orig)
+    line = np.abs(orig - np.asarray(ink_rgb, np.float32)).max(axis=2) <= LINE_NEAR
+    out = np.where((np.asarray(ink, bool) & line)[..., None], a, orig)
+    return Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8))
+
+
+LINE_NEAR = 48     # fill_under_lines: 清書の線の色とこれ以内の手本の画素を、線が描かれた画素とみる（各色の差の最大。私の推測）
+
+
 def fit(img: Image.Image, size: tuple[int, int]) -> Image.Image:
     """絵をキャンバスの大きさに、縦横比を保って真ん中に収める（はみ出さない。余りは透明）。同じ大きさならそのまま"""
     img = img.convert("RGBA")

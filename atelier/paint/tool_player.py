@@ -723,7 +723,7 @@ class ToolPlayer:
             if tip is None:
                 return None
             x, y, r = tip
-            return (float(x), float(y), r, job.color or (0, 0, 0), job.tool, True)
+            return (float(x), float(y), r, job.color or (0, 0, 0), job.tool, bool(getattr(job, "touching", True)))
         if self.phase == "wait" and self.last_op is not None:
             # 比べて次の描き足しを考えている間も、道具は紙の上で止まって見える（上げた形）。隠すと先が消えて見えた
             op = self.last_op

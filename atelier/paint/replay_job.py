@@ -2,8 +2,8 @@
 
 前は Plus の塗り（plus_reveal.ColorReplay）の運びをそのまま使い、色ごと・形ごとに 1 つの区画を縁から内へ帯で埋め切ってから
 次へ移り、最後に 1 画素の筆で残りを拾った（区画を順に埋めるプリンターのような動き）。いまは太い筆から細い筆へ、
-形の流れに沿ったストロークを絵全体に重ねて塗る。最後のコマは手本と 1 画素も違わない（細い筆でも残った小さな差だけを、
-筆を上げてから一度に置く）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
+形の流れに沿ったストロークを絵全体に重ねて塗る。どの色も筆で置き、最後に残りを一度に置くことはしない（手本との差は
+refine_ops.FINISH_TOL の 8 以下に収まるまで細い筆で塗る）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
 
 筆の運びの計算（手本を作る layer_target と、ストロークの通り道）は、画面のスレッドでなく裏のスレッドで先に進めておき、
 画面のコマは出来た通り道を一定の速さ（1 コマに一番太い筆の半径の SPEED_R 倍の道のり）でたどるだけにする。
@@ -28,7 +28,7 @@ class ReplayJob:
     replay_job = True
     kind = "fill"
     SPEED_R = 1.2      # 1 コマ（1/60 秒）に筆先が進む道のり（一番太い筆の半径の倍数。太い筆でざっくり塗る速さ。私の推測）
-    LIFT_FRAMES = 1    # 筆を上げて次の所へ置き直すコマの数（ストロークが多いので 1 コマ。私の推測）
+    TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
     LEAD_FRAMES = 60   # 裏の計算がこれだけのコマの道のりを先に作るまで、描き始めない（途中で追いついて止まらないように）
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush"):
@@ -40,7 +40,6 @@ class ReplayJob:
         self.sample = sample
         self.below = below
         self.radius = None        # 一番太い筆の半径（裏の計算が手本の大きさから決める）
-        self.final_pixels = 0     # 筆のあとに一度に置いた残りの画素の数
         self.strokes = 0
         self.frames = 0
         self.done = False
@@ -54,7 +53,7 @@ class ReplayJob:
         self._at = 0              # 次にたどる運びの番号
         self._pos = None          # 見えている筆先 (x, y, r)。上げているときは None
         self._budget = 0.0        # このコマに残っている道のり（画素）
-        self._lifting = 0         # 筆を上げて置き直している残りのコマ
+        self._up = False          # 筆を上げて運んでいるか（筆先は見せたまま、紙には付けない）
         self._started = False
         self._layer = None
         self.speed = None         # 1 コマの道のり（画素）。描き始めに決め、工程の終わりまで変えない
@@ -125,14 +124,11 @@ class ReplayJob:
             self.frames += 1
             moved = False
             while True:
-                if self._lifting:
-                    self._lifting -= 1
-                    self._budget = 0.0
-                    break
+                planned = self._planned   # 先に読む（読んだあとに計算が最後の運びを足して終えても、取りこぼさない）
                 with self._lock:
                     event = self._events[self._at] if self._at < len(self._events) else None
                 if event is None:
-                    if self._planned:
+                    if planned:
                         self._finish()
                         return None
                     if not moved:
@@ -140,37 +136,28 @@ class ReplayJob:
                     break
                 if self._budget <= 0.0:
                     break
-                if event[0] == "move" and self._pos is not None:
-                    gap = math.dist(self._pos[:2], event[1][:2])
-                    if gap > self._budget:
-                        # 長い区切り（筆を浮かせて運ぶ所など）は、このコマの道のりの分だけ筆先を進め、画素は区切りの終わりで置く。
-                        # 1 コマで区切りの終わりまで跳ぶと、そのコマだけ速く見えた
-                        k = self._budget / gap
+                if event[0] == "lift":
+                    self._at += 1
+                    self._up = True   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
+                    continue
+                _kind, tip, idx, capsules, color = event
+                if self._pos is not None:
+                    # 筆を上げて運ぶ所は TRAVEL_X 倍の速さ、塗る所は一定の速さ。区切りの終わりまで届かないコマは、
+                    # そのコマの道のりの分だけ筆先を進める（1 コマで跳ばない）。画素は区切りの終わりで置く
+                    rate = self.TRAVEL_X if self._up else 1.0
+                    gap = math.dist(self._pos[:2], tip[:2])
+                    if gap > self._budget * rate:
+                        k = self._budget * rate / gap
                         x, y, r = self._pos
-                        self._pos = (x + (event[1][0] - x) * k, y + (event[1][1] - y) * k, event[1][2])
+                        self._pos = (x + (tip[0] - x) * k, y + (tip[1] - y) * k, tip[2])
                         self._budget = 0.0
                         moved = True
                         break
+                    self._budget -= gap / rate
                 self._at += 1
-                if event[0] == "final":
-                    # 細い筆でも残った、手本との小さな差（refine_ops.FINISH_TOL より小さい差が主）を、筆を上げてから一度に置く
-                    self._put(event[1], None)
-                    self.final_pixels += int(len(event[1]))
-                    continue
-                if event[0] == "lift":
-                    if self._pos is not None:
-                        self._pos = None
-                        self._lifting = self.LIFT_FRAMES - 1
-                        self._budget = 0.0
-                        break
-                    continue
-                _kind, tip, idx, capsules, color = event
-                if self._pos is None:
+                if self._up or self._pos is None:
                     self.strokes += 1   # 筆を紙に付けた回数（Plus のストロークの数え方）
-                    step = 0.0
-                else:
-                    step = math.dist(self._pos[:2], tip[:2])
-                self._budget -= step
+                    self._up = False
                 self._pos = tip
                 moved = True
                 if color is not None:
@@ -181,12 +168,9 @@ class ReplayJob:
         return self._pos
 
     def _put(self, idx, color):
-        """idx の画素に筆の色（None なら手本の色）を不透明に置く"""
+        """idx の画素に筆の色を不透明に置く"""
         flat = self._layer.reshape(-1, 4)
-        if color is None:
-            flat[idx, :3] = np.asarray(self.after, np.uint8).reshape(-1, 3)[idx]
-        else:
-            flat[idx, :3] = color
+        flat[idx, :3] = color
         flat[idx, 3] = 255
         self._placed.reshape(-1)[idx] = True
 
@@ -196,8 +180,13 @@ class ReplayJob:
 
     @property
     def tip(self):
-        """見えている筆先 (x, y, 半径)。上げている・待っているときは None"""
+        """見えている筆先 (x, y, 半径)。待っているときは None"""
         return self._pos
+
+    @property
+    def touching(self) -> bool:
+        """筆が紙に付いているか（上げて運んでいる間は False）"""
+        return self._pos is not None and not self._up
 
     def layer_rgba(self) -> np.ndarray:
         """いまのコマのレイヤーの画素。筆が置いた所は、手本の色の不透明な画素"""
