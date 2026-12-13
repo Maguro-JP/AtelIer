@@ -1446,15 +1446,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 前は体の点と塊から台形・筒・弧の「人形」と中心の線・動きの線を描き、目印を測るのと線を作るのに数秒、
             # 窓で描き終えるのに 10〜30 秒かかったうえ、絵の設計図として読めなかった（docs/knowledge/tech/rough-outline.md）
             try:
-                # ラフ画は鉛筆だけで描き上げる鉛筆画（当たり・大きい形・細部・斜線の調子の順に、筆圧を上げながら重ねる）。
-                # 輪郭の線だけでは、物ごとの面と明暗が無く、何が描いてあるか読めなかった（docs/knowledge/tech/rough-pencil.md）
+                # ラフ画は鉛筆でさっと描く形の当たり（当たりの線と大きい形の線だけ）。斜線の調子まで重ねた版は、背景の暗い絵で
+                # 余白まで斜線で埋め、ペンで塗りつぶしたように見えた（rough_strokes.pencil_plan の注）
                 rough_list, rough_info = rough_strokes.pencil_plan(raw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
             if rough_list:
                 phase_note("鉛筆で描く")
-                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本、当たりから調子まで）")
+                say(f"ラフ画を描いています（鉛筆で {len(rough_list)} 本）")
                 rough_list = rough_medium(rough_list)
                 rough_pic = pencil_picture(rough_list, raw.size)
                 if rough_pic is not None and rough_pic.size != (w, h):
