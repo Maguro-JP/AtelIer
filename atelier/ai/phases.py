@@ -71,7 +71,8 @@ SKETCH_PHASES = _design.SKETCHES   # 設計の表で清書から後に残さな�
 # 線の仕上げ（線画だけの頼みの最後の線）は、今の窓が線画のレイヤーに描くので、表（清書）とは別にここで決めている
 LAYER_OF = {**{p.name: p.layer for p in _design.PHASES},
             **{name: _design.layer_of(name) for name in _design.ALIASES}, "線の仕上げ": "線画"}
-# 工程 → 窓の筆の画材（利用者の設計、2026-12-05）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、色の工程は筆。
+# 工程 → 窓の筆の画材（利用者の設計、2026-12-05。線画は 2026-12-13 に鉛筆へ）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、
+# 線画は鉛筆（鉛筆画）、清書は G ペン（線画の鉛筆の線の上からのペン入れ）、色の工程は筆。
 # 線画だけを描く頼みの「線の仕上げ」は、清書と同じ G ペン。頼みに画材の指定があれば、線の工程（ここに名前のある工程）はその画材にする（tool_of）
 TOOL_OF = {**{p.name: p.medium for p in _design.LINES}, "線の仕上げ": _design.medium_of("線の仕上げ")}   # 設計の表から読む
 # 直しの種の番号。種は工程の番号から作る（mseed）ので、清書を工程に足して番号がずれても、前からある工程の直しの種は前の版と同じにする
@@ -992,7 +993,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # for line art or cleanup. Keep media-specific routes such as watercolor.
     stage_medium = None if prefer_quality and medium == "color_pencil" else medium
     rough_brush = stage_medium or "pencil"
-    pen_brush = stage_medium or "pen"
+    # Pro の線画は鉛筆で描く鉛筆画（清書が、その鉛筆の線の上から G ペンでペン入れする）。模型に渡す線画の言葉は
+    # 前と同じペンの言葉のまま（pen_words。言葉を変えて、前に伝わっていた線画の指示が伝わらなくならないように）
+    pen_brush = stage_medium or ("pencil" if prefer_quality else "pen")
+    pen_words = BRUSH_WORDS[stage_medium] if stage_medium else PEN_WORDS
     clean_brush = stage_medium or "gpen"
 
     def tell(words):
@@ -1004,7 +1008,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def pen_prompt():
         """線画を描く言葉（頼みの訳に、線画の画材の言葉を足した物）。線画で使う"""
-        return f"{st['prompt']}, {BRUSH_WORDS[pen_brush]}"
+        return f"{st['prompt']}, {pen_words}"
 
     def gpen_prompt():
         """清書を描く言葉（頼みの訳に、清書の画材の言葉を足した物）。清書と線の仕上げで使う"""
@@ -1014,7 +1018,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         """線の工程の、線の描き方だけの言葉（頼みの訳は入れない）。その工程の画材の言葉"""
         if names[i] == "清書":
             return BRUSH_WORDS[clean_brush]
-        return BRUSH_WORDS[rough_brush] if i <= 2 else BRUSH_WORDS[pen_brush] if i == 3 else ""
+        return BRUSH_WORDS[rough_brush] if i <= 2 else pen_words if i == 3 else ""
 
     def phase_prompt(i):
         """工程 i で直すときに模型に渡す言葉。ラフの工程（ラフ画・アタリ）は鉛筆のラフの言葉、線画はペンの言葉、清書は G ペンの言葉、
@@ -1446,8 +1450,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 前は体の点と塊から台形・筒・弧の「人形」と中心の線・動きの線を描き、目印を測るのと線を作るのに数秒、
             # 窓で描き終えるのに 10〜30 秒かかったうえ、絵の設計図として読めなかった（docs/knowledge/tech/rough-outline.md）
             try:
-                # ラフ画は鉛筆でさっと描く形の当たり（当たりの線と大きい形の線だけ）。斜線の調子まで重ねた版は、背景の暗い絵で
-                # 余白まで斜線で埋め、ペンで塗りつぶしたように見えた（rough_strokes.pencil_plan の注）
+                # ラフ画は鉛筆の絵（形の線に軽い探りの線を重ね、顔・髪・服の中の線と、主役の上だけの黒鉛の濃淡まで描く）。
+                # 斜線は余白に引かず、筆圧を鉛筆の軽さに抑える（rough_strokes.pencil_plan の注）
                 rough_list, rough_info = rough_strokes.pencil_plan(raw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
@@ -1501,13 +1505,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             got_d.update({"display": rough_pic, "shown": rough_pic, "strokes": rough_list})
         return got_d
 
-    ROUGH_PENCIL_ONLY = ("当たり", "細部", "調子")   # ラフ画のレイヤーにだけ置く鉛筆画の線（rough_strokes.pencil_plan）
+    ROUGH_PENCIL_ONLY = ("当たり", "探り", "細部", "背景", "調子")   # ラフ画のレイヤーにだけ置くスケッチの線（rough_strokes.pencil_plan）
 
     def shape_rough(strokes, shown):
         """あとの工程（アタリの下描き・線画の下敷き）へ渡すラフ画の絵。中心の線などの目安の線（stroke_shapes.is_guide）は
         ラフ画のレイヤーの中にだけ置き、ここでは描かない。描けなければ見せた絵のまま"""
         from atelier.ai import stroke_shapes
-        # 鉛筆画の当たり・細部・調子の斜線もここでは描かない。アタリの下描きと線画の下敷きに要るのは形の線（輪郭）で、
+        # スケッチの当たり・探りの重ね線・細部・背景の物・調子の斜線もここでは描かない。アタリの下描きと線画の下敷きに要るのは形の線（輪郭）で、
         # 斜線の面を線と取り違えさせない。渡すと、アタリの直しで引き直した線が直した下描きに付いて動かなくなった
         body = [line for line in stroke_shapes.shape_only(strokes) if line.get("what") not in ROUGH_PENCIL_ONLY]
         if not body or len(body) == len(strokes or ()):

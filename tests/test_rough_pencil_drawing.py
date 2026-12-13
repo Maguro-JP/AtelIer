@@ -1,8 +1,8 @@
-"""ラフ画を、鉛筆でさっと描く形の当たりにすること（rough_strokes.pencil_plan）。
+"""ラフ画を、鉛筆のスケッチとして描くこと（rough_strokes.pencil_plan）。
 
-2026-12-12 の版は鉛筆画として細部の境目と斜線の調子まで重ね、背景の暗い絵で余白まで斜線で埋めた（2026-12-13 に外した。
-余白と線の本数は tests/test_rough_quick_pencil.py が見る）。ここでは本物の人物の絵 3 枚で、描く順と筆圧が人の下書きと
-同じこと（薄い当たりから形の線へ）、画材が鉛筆のままであること、窓で描き終えるコマの数が目安の内にあることを確かめる。
+余白・筆圧・描き込みは tests/test_rough_quick_pencil.py が見る。ここでは本物の人物の絵 3 枚で、描く順が人のスケッチと
+同じこと（薄い当たり・形の線・探りの重ね線・細部・背景の物・斜線の調子）、当たりが一番薄く形の線が一番強いこと、
+画材が鉛筆のままであること、窓で描き終えるコマの数が目安の内にあることを確かめる。
 """
 import sys
 import unittest
@@ -19,7 +19,7 @@ from atelier.paint import stroke_render  # noqa: E402
 
 PICTURES = [ROOT / "tests/fixtures/yukionna.png", ROOT / "tests/fixtures/people/base-female.png",
             ROOT / "tests/fixtures/people/anime-ideal-female.png"]
-ORDER = ["当たり", "輪郭"]
+ORDER = ["当たり", "輪郭", "探り", "細部", "背景", "調子"]
 
 
 class RoughPencilDrawingTest(unittest.TestCase):
@@ -32,17 +32,19 @@ class RoughPencilDrawingTest(unittest.TestCase):
             pic = stroke_render.render(strokes, raw.size)
             cls.got.append((path.name, raw, strokes, info, pic, None))
 
-    def test_drawn_in_the_order_of_a_pencil_drawing_with_rising_pressure(self):
-        """薄い当たりから大きい形（輪郭）の順に描き、段ごとの一番強い筆圧が上がっていく"""
+    def test_drawn_in_the_order_of_a_pencil_sketch(self):
+        """薄い当たり・形の線・探りの重ね線・細部・背景の物・斜線の調子の順に描く。当たりが一番薄く、形の線が一番強い
+        （背景の物は無地の背景の絵では無い）"""
         for name, _raw, strokes, info, _pic, _before in self.got:
             whats = [s["what"] for s in strokes]
-            self.assertEqual(list(dict.fromkeys(whats)), ORDER, name)
+            seen = list(dict.fromkeys(whats))
+            self.assertEqual(seen, [w for w in ORDER if w in seen], name)
             self.assertEqual(whats, sorted(whats, key=ORDER.index), name)   # 段は混ざらない
-            self.assertGreater(info["stages"]["当たり"], 0, name)
-            self.assertGreater(info["stages"]["形"], 0, name)
-            highs = [max(p[2] for s in strokes if s["what"] == w for p in s["points"]) for w in ORDER]
-            self.assertEqual(highs, sorted(highs), (name, highs))
-            self.assertLess(highs[0], highs[-1], name)
+            for stage in ("当たり", "形", "探り", "細部", "調子"):
+                self.assertGreater(info["stages"][stage], 0, (name, stage))
+            highs = {w: max(p[2] for s in strokes if s["what"] == w for p in s["points"]) for w in seen}
+            self.assertEqual(min(highs, key=highs.get), "当たり", (name, highs))
+            self.assertEqual(max(highs, key=highs.get), "輪郭", (name, highs))
 
     def test_medium_stays_pencil(self):
         """画材は鉛筆のまま（鉛筆の道具・灰色・筆圧で濃さが変わる）。墨は灰色で、真っ黒にならない"""
