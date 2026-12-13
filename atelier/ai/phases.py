@@ -2121,7 +2121,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = trace_lines.paths(raw)
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
-                paths = [[(x * sx, y * sy) for x, y in path] for path in paths]
+                # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）
+                paths = [type(path)((x * sx, y * sy) for x, y in path) for path in paths]
         elif same_ink:
             paths, major = ink_layout[:2]
         else:

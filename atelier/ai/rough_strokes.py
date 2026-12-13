@@ -1432,6 +1432,7 @@ def _tone_lines(base, subject, k, lw, rng):
     return out
 
 
+FACE_PROTECT = 0.05    # 顔の線を引かない、ほかの段の長い線の長さの下限（割合、短い辺。私の推測）
 FACE_MARK_PRESSURE = (0.35, 0.65)   # 目・眉・鼻・口の鉛筆の線の筆圧（0.25〜0.55 では紙の目に消えて見えなかった。私の推測）
 BROW_LIFT = 0.9        # 眉は目の上の端から目の高さのこの倍だけ上（私の推測）
 NOSE_DOWN = 0.32       # 鼻は両目の中ほどから、両目の間の距離のこの倍だけ下（アニメ調の手本の 1 枚で 0.31。私の推測）
@@ -1493,6 +1494,25 @@ def _face_marks(base, lw):
     return out
 
 
+def _face_lines(base, drawn, lw):
+    """目が対で読めない絵（横顔、全身の中の小さな顔）の、目と眉の鉛筆の線。清書と同じ顔の線（trace_lines.face_lines）を、
+    元の大きさのまま軽い鉛筆で引く。drawn（当たりと大きい形のストローク）の長い線の近くは、その線が受け持つので引かない。
+    前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった"""
+    from atelier.ai import trace_lines
+    w, h = base.size
+    try:
+        found = trace_lines.face_lines(base, [s["points"] for s in drawn], protect_least=FACE_PROTECT * min(w, h))
+    except Exception:   # noqa: BLE001  顔の線が測れなくても、ほかの線は描く
+        return []
+    fw = max(1.0, 0.8 * lw)
+    out = []
+    for pts in found:
+        one = sh.stroke(TOOL, COLOR, fw, [tuple(p[:2]) for p in pts], "細部", w, h, low=FACE_MARK_PRESSURE[0], high=FACE_MARK_PRESSURE[1])
+        if len(one["points"]) >= 2:
+            out.append(one)
+    return out
+
+
 def pencil_plan(base):
     """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
     返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
@@ -1513,7 +1533,7 @@ def pencil_plan(base):
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
     details, back = _detail_lines(base, atari + forms, subject_full, lw)
-    details = _face_marks(base, lw) + details
+    details = (_face_marks(base, lw) or _face_lines(base, atari + forms, lw)) + details
     tone = _tone_lines(base, subject, k, lw, rng)
     out = atari + forms + sketch + details + back + tone
     info = dict(info)

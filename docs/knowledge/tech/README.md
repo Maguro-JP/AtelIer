@@ -5,6 +5,7 @@
 
 | 題 | 段 | 技術の場所 | 日付 |
 |---|---|---|---|
+| [線画・清書・ラフ画の目と眉を、元の大きさの線にする](2026-12-13-face-lines.md) | 実装 | `atelier/ai/trace_lines.py` | 2026-12-13 |
 | [線画と清書の線に、入り抜き・強弱・途切れの無さを持たせる](2026-12-13-line-appeal.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-13 |
 | [Pro の塗りの工程を、人と同じく下の色を残したまま上のレイヤーに重ねて塗る](2026-12-13-paint-layers.md) | 実装 | `atelier/paint/human_paint.py` | 2026-12-13 |
 | [清書の G ペンの線を、太らせるだけでなく入り抜きと強弱のある線にする](2026-12-12-gpen-line.md) | 実装 | `atelier/ai/scene_strokes.py` | 2026-12-12 |
