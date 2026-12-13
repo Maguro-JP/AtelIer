@@ -1425,3 +1425,9 @@
 - 直した日:
 - 担当: Plus の塗りのミミズの担当（claude/FIX-plus-worm-1213）
 - 止める試験: tests/test_plus_paint_lifts_between_strokes.py の test_brush_never_jumps_from_the_visible_tip_and_paints_nothing_between_strokes
+
+## B-191 色の工程でペンの印（穂先の丸と柄）がまた出る（重い）
+
+- 状態: 修正済み
+- 原因: 0.1.311 で ToolPlayer._show_replay_tip が色の工程のコマに TipView を出す形に戻り、F103 に反した。
+- 直し: _show_replay_tip は _show_tip だけを呼ぶ。筆の大きさの円（F104）は残す。試験 test_pro_paint_keeps_lines が TipView 0 コマを止める。

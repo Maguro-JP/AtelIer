@@ -743,16 +743,9 @@ class ToolPlayer:
         return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
 
     def _show_replay_tip(self):
-        """色の工程の筆先（穂先の丸と柄）と筆の大きさの円を、塗っているコマごとに見せる。筆先が無い（待っている・描き終えた）ときは隠す。
-        前は色の工程のコマで筆先を見せる所を通らず、筆の跡の無い面が平らに置かれていくように見えた"""
-        st = self.tip_state() if self.active() and not self.paused else None
-        if st is None:
-            self.canvas.hide_tool_tip()
-            self.canvas.hide_detail()
-            return
-        x, y, r, color, tool, touching = st
-        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, color, tool, touching)
-        self.canvas.show_detail(x + PIXEL_CENTER, y + PIXEL_CENTER, r, touching)
+        """色の工程も線の工程と同じく、筆の印（穂先の丸と柄、brush_tip.TipView）は出さず、細かい所の枠と筆の大きさの円だけを渡す。
+        0.1.311 で色の工程のコマに筆の印を出したら、出さないと決めたペンの絵の印が Pro の描く様子に戻った"""
+        self._show_tip()
 
     def _show_tip(self):
         # Pro の描く様子には筆の印（先の丸と柄）を重ねない。前は描いている間ずっと出していたが、絵の上に乗って邪魔だった

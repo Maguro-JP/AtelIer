@@ -61,28 +61,29 @@ class ProColorPhaseTest(unittest.TestCase):
         p.start(job, index)
         steps = []   # 筆が画素を置いたコマごとの (置いた区切り, 増えた画素)
         prev = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
-        self.tip_frames = self.tip_shown = 0
-        shown = []
-        real_tip = w.canvas.show_tool_tip
+        # 筆が画素を置いたコマごとに、筆の印（brush_tip.TipView の丸と柄）が見えたか、筆の大きさの円（show_detail）を渡したかを数える
+        self.tip_frames = self.tip_shown = self.detail_fed = 0
+        fed = []
+        real_detail = w.canvas.show_detail
 
-        def tip(*a, **k):
-            real_tip(*a, **k)
-            tv = w.canvas._tool_tip
-            shown.append(tv.ring.isVisible() and tv.anchor.isVisible())
-        w.canvas.show_tool_tip = tip
+        def detail(*a, **k):
+            fed.append(a)
+            return real_detail(*a, **k)
+        w.canvas.show_detail = detail
         while p.active():
-            del shown[:]
+            del fed[:]
             p.step(0.05)
             if job.dabs and not job.done:
-                # 筆が画素を置いたコマ（描き終えたコマは筆先を隠すので数えない）。窓に穂先の丸（brush_tip.TipView の ring）を出したかを数える
+                tv = getattr(w.canvas, "_tool_tip", None)
                 self.tip_frames += 1
-                self.tip_shown += int(bool(shown) and all(shown))
+                self.tip_shown += int(tv is not None and any(x.isVisible() for x in (tv.ring, tv.anchor, tv.shaft)))
+                self.detail_fed += int(bool(fed))
             now = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
             changed = (now != prev).any(axis=2)
             if changed.any() or job.dabs:
                 steps.append((list(job.dabs), changed))
             prev = now
-        w.canvas.show_tool_tip = real_tip
+        w.canvas.show_detail = real_detail
         self.assertIsNone(p.error)
         core = np.asarray(line)[..., 3] >= 128
         out = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB")).astype(int)
@@ -145,7 +146,8 @@ class ProColorPhaseTest(unittest.TestCase):
             outside += int((changed & ~inside).sum())
         self.assertEqual(0, outside, "筆の区切りの外で画素が変わった（一度に置いた所がある）")
         self.assertGreater(self.tip_frames, 0)
-        self.assertEqual(self.tip_frames, self.tip_shown, "色の工程のコマで筆先の丸が出ていない")
+        self.assertEqual(0, self.tip_shown, "色の工程のコマで筆の印（ペンの絵の丸と柄）を出した（F103）")
+        self.assertEqual(self.tip_frames, self.detail_fed, "色の工程のコマで筆の大きさの円を渡していない（F104）")
         self.assertGreater(radii[0], radii[-1], "太い筆から細い筆の順に塗っていない")
 
     def test_shadow_layer_only_darkens_and_keeps_the_paint(self):
