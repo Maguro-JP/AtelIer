@@ -441,7 +441,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if guide in live:
                     live[guide].visible = False
         mandatory = require_install and direct and not plus and kind in ("線画", "清書") + pro.COLOR_KINDS
-        prior = live[kind].image.copy() if direct and existing else None
+        if direct and existing and not live[kind].visible and not live[kind].locked:
+            # 前の絵（2 枚描くときの 1 枚目）で清書のあとに隠した線画を、次の絵の線画の筆がそのまま使うと、
+            # 隠れたレイヤーには描けずに工程が止まった。描く工程の前に見える状態へ戻す（ロックは利用者の物なので触らない）
+            live[kind].visible = True
+        prior =live[kind].image.copy() if direct and existing else None
         player = self._player()
         if mandatory and not player.active():
             player.failed = ""
