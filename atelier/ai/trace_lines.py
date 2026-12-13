@@ -79,6 +79,12 @@ LOOP_FLAT = 15.0      # 小さな輪の中の明るさの幅（95 分位 − 5 �
 WIGGLE_STEP = 0.0075  # 波打ちを数える点の間（割合、短い辺。832 画素の絵で 6 画素）
 CALM_FROM = 0.6       # 長さ 100 画素あたりの曲がりの向きの入れ替わりがこれより多い線だけをならす（描いた線の細かな形は残す。私の推測）
 WIGGLE_BEND = 12.0    # 同じ向きに続けて曲がった角度の和がこれ（度）以上の曲がりだけを数える（画素の段の揺れは数えない）
+# 途切れ（2026-12-13、利用者の指摘「線画のクオリティが低すぎる」）。実寸の剣士の絵で、前髪の下の縁・服の縁が 8〜15 画素の切れで
+# 点線になり、清書の G ペンが切れ端ごとに入り抜きを付けて、なおさら点線に見えた。人は 1 本の線で引く。向きのよく揃った端どうしは、
+# 間が人の線の上にあるときだけ、LINK_GAP より遠くてもつなぐ
+BRIDGE_GAP = 0.03     # つなぐ端どうしの距離の上限（割合、短い辺。私の推測）
+BRIDGE_TURN = 0.9     # 向きの揃い（cos）の下限。LINK_TURN より厳しくし、別の線どうしをつながない（私の推測）
+BRIDGE_ON = 0.6       # つなぐ間の点のこの割合より多くが、人の線から TOLERANCE 画素の内にあること（私の推測）
 # 顔の目・眉・口・鼻の印（2026-12-13、利用者の指摘「顔の線が薄い・目が見つからない」）。全身の絵では目は短い辺の 2〜3% の小さな形で、
 # 線の道（paths）は点・切れ端・小さな輪・影の境を落とす決まりに当たり、yukionna と base-female の線画と清書に目鼻口が 1 本も無かった。
 # 主役の上の方（頭の高さ）にある、まわりより暗い墨（まつ毛・瞳・口の線）を細線化し、道から離れた物だけを顔の印として足す
@@ -167,6 +173,7 @@ def paths(reference):
     lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
     lines = _cut_light(reference, lines)   # 影と光の境の所を切る
     lines = _link(lines, min(LINK_GAP * min(w, h), LIGHT_RUN - 1))   # 切った残りと続く線をつなぎ直す（切った所は跨がない）
+    lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
     soft = _soft_share(reference, lines)
     found = []
     for points, share in zip(lines, soft):
@@ -299,7 +306,7 @@ def _tangent(points, at_end, reach=6.0):
     return ((a[0] - b[0]) / d, (a[1] - b[1]) / d)
 
 
-def _link(lines, gap):
+def _link(lines, gap, turn=LINK_TURN, accept=None):
     """向きの続く端どうしを 1 本につなぐ。近い組から順に、端 1 つにつき 1 回だけつなぎ、輪にはしない。
     端が同じ点（分かれ目）でも離れていても、つなぐ向きが両方の線の向きと LINK_TURN より揃うときだけつなぐ"""
     import numpy as np
@@ -328,7 +335,7 @@ def _link(lines, gap):
             fit_ = min(ta[0] * v[0] + ta[1] * v[1], -(tb[0] * v[0] + tb[1] * v[1]))
         else:
             fit_ = -(ta[0] * tb[0] + ta[1] * tb[1])
-        if fit_ >= LINK_TURN:
+        if fit_ >= turn and (accept is None or d <= 1.5 or accept(pts[a], pts[b])):
             pairs.append((d + 4.0 * (1.0 - fit_), a, b))
     pairs.sort()
     group = list(range(len(lines)))
@@ -378,6 +385,29 @@ def _link(lines, gap):
             cur, enter_end = nxt, n_end
         out.append(chain)
     return out
+
+
+def _bridge(reference, lines):
+    """向きのよく揃った端どうしを、間が人の線（drawn_truth）の上にあるときだけ、BRIDGE_GAP まで離れていても 1 本につなぐ。
+    影と光の境で切った所は人の線に無いので跨がない"""
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt
+
+    truth = drawn_truth(reference)
+    if not truth.any():
+        return lines
+    th, tw = truth.shape
+    w, h = reference.size
+    sx, sy = tw / w, th / h
+    near = distance_transform_edt(~truth) <= TOLERANCE
+
+    def accept(a, b):
+        n = max(2, int(math.dist(a, b)))
+        t = np.linspace(0.0, 1.0, n + 1)[1:-1]
+        xs = np.clip(np.rint((a[0] + (b[0] - a[0]) * t) * sx).astype(int), 0, tw - 1)
+        ys = np.clip(np.rint((a[1] + (b[1] - a[1]) * t) * sy).astype(int), 0, th - 1)
+        return bool(len(t) == 0 or near[ys, xs].mean() >= BRIDGE_ON)
+    return _link(lines, BRIDGE_GAP * min(w, h), turn=BRIDGE_TURN, accept=accept)
 
 
 def _trim_doubles(lines, size):
