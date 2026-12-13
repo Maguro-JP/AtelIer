@@ -651,10 +651,14 @@ class ToolPlayer:
         self.spent += dt
         self.strokes_done = job.strokes
         self.ops_given = job.strokes
-        layer = job.layer_rgba()
-        from atelier.paint import pro_guard
-        pro_guard.replay_paint(self.canvas, self.canvas.layers[i], qimage_from_pil(Image.fromarray(layer, "RGBA")))
-        self.canvas.items[i].update()
+        # 筆が画素を置いたコマだけ、レイヤーの絵を写し直す。塗る順を作っている間と筆を上げて運ぶ間は画素が変わらないので写さない。
+        # 前は毎コマ、絵全体（1024×1536 で 6 MB）を 3 回写し、裏の計算と重なると画面のスレッドが 0.5 秒を超えて止まった（B-191）
+        if getattr(job, "dirty", True) or job.done:
+            layer = job.layer_rgba()
+            job.dirty = False
+            from atelier.paint import pro_guard
+            pro_guard.replay_paint(self.canvas, self.canvas.layers[i], qimage_from_pil(Image.fromarray(layer, "RGBA")))
+            self.canvas.items[i].update()
         if tip is not None:
             self.pos = (float(tip[0]), float(tip[1]))
         self._show_replay_tip()
