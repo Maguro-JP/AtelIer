@@ -1932,9 +1932,8 @@ class Painter:
 
         絵全体を upscale 倍（既定 1.5 倍）に広げて描かせ、元の大きさに戻して直す所だけを重ねる（hires_inpaint）。直す所の外の画素は 1 つも変えない。
         直す所を切り出して別に描いて貼る形も、絵全体を描き直す形もとらない（どちらも元の絵が崩れた）。
-        max_scale は広げる倍率の上限。線の段階（ラフ・線画）の直しでは 1.0（広げない）で呼ばれる:
-        線だけの絵に細部の画素数は要らず、広げた分だけ 1 回の直しが重くなる（知識の記録でも、
-        広げたときの出来の差は実際の模型で測られていない）。
+        max_scale は広げる倍率の上限。工程の直しからは渡さない（どの工程でも広げる。前は線の段階だけ、
+        時間を理由に 1.0 で広げずに描いていた）。
         strength が小さいほど元の絵に近いまま直す。足りなければ同じ所をもう一度直す。
         clean でも囲みを丸ごと消さず、強さも上げない（redraw_base の訳を見る）。
         """
@@ -1986,8 +1985,7 @@ class Painter:
         fit = ((nw * nh) / (image.size[0] * image.size[1])) ** 0.5
         scale = self.redraw_scale(image.size) * min(1.0, fit)
         if max_scale is not None:
-            # 広げる倍率の上限の指定（線の段階の直しは 1.0 = 広げない。線だけの絵に細部の
-            # 画素数は要らず、広げると画素数 2.25 倍の時間がそのまま掛かる）
+            # 広げる倍率の上限の指定（呼ぶ側が指定したときだけ）
             scale = min(scale, max_scale)
         self.lighten(self._inpaint, getattr(self, "redraw_plan", None))
         return hires_inpaint(image, mask, run, scale)

@@ -22,7 +22,7 @@ PICTURES = [ROOT / "tests/fixtures/yukionna.png", ROOT / "tests/fixtures/people/
 OVERLAP_LEAST = 0.75   # ラフ画の墨のうち、絵の輪郭の近く（長い辺の 1.5%）に乗る割合の下限（直した版は 0.82〜0.99）
 STROKE_ON_LEAST = 0.25  # 1 本の線の点のうち、絵の輪郭の近くにある割合の下限（直した版の一番低い線は 0.33。輪郭の無い所に引く中心の線は 0 に近い）
 PLAN_MOST_S = 3.0      # 線を作って筆で描く秒の上限（直した版は 1 枚 0.3〜0.8 秒。前の版は目印と線だけで 3.6〜7.1 秒）
-FRAMES_MOST = 600      # 窓で描き終えるコマの数の上限（1 コマ 16 ミリ秒で 10 秒。探る 2 本目を重ねた版は 291〜555、その前は 197〜419）
+FRAMES_MOST = 900      # 窓で描き終えるコマの数の上限（stroke_render.QUICK_FRAMES の 1.5 倍。線の数は上限を外したので、窓の筆の道のりの調整で収まるかを見る。test_rough_pencil_drawing と同じ）
 MAIN_COVER_LEAST = 0.8  # 手本の主な輪郭を覆う割合の下限（直した版は 0.837〜0.995）
 STRAY_MOST = 0.06      # 手本の境目から離れた墨の割合の上限（直した版は 0〜0.041）
 
@@ -79,7 +79,6 @@ class RoughOutlineTest(unittest.TestCase):
         QApplication.instance() or QApplication([])   # QImage と筆の部品に要る
         for name, raw, strokes, _info, _pic, seconds in self.got:
             self.assertLess(seconds, PLAN_MOST_S, name)
-            self.assertLessEqual(len(strokes), rough_strokes.OUTLINE_MOST, name)
             counts = {}
             for quick in (True, False):
                 paper = QImage(raw.width, raw.height, QImage.Format_ARGB32_Premultiplied)
