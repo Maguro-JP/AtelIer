@@ -1690,7 +1690,9 @@ class Canvas(QGraphicsView):
                 start = pressure if pressure_from is None else pressure_from
                 pressure_from = start * brush_media.taper_gain(self.stroke_len, size, media.taper)
                 pressure = pressure * brush_media.taper_gain(self.stroke_len + seg, size, media.taper)
-            if media is not None and media.pickup > 0:
+            if media is not None and media.pickup > 0 and getattr(self, "_tool_live", None) is None:
+                # 筆が下の色を取るのは人の手の線だけ。道具の作業（AI）は手本の色を 1 色で置く。取り込んだ色が手本からずれると、
+                # 道具の作業がずれた色を誤りとみて消しゴムを出し、その縁で前の工程の塗りを削った（test_pro_eraser_keeps_work）
                 color = self._picked(color, b, size, seg, media.pickup)
             if media is not None and media.wash and self.buffer is not None:
                 # 1 本の中で濃さを足さない: 区切りの点を別の下書きに描いて上限で抑え、線の下書きへ濃い方を取って重ねる
