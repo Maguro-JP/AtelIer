@@ -44,15 +44,18 @@ from atelier.paint.tool_ops import rgb_on_white
 
 class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
-    sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
+    sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）。
+    parts は線の工程で道具を使い分けるときの [(道具, 受け持ちの画素の bool の配列), ...]（清書の G ペンと細いペン）。
+    並びの順に描く。無ければ全部を tool で描く。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, parts=None):
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
         # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
         # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
         self.sample = rgb_on_white(sample)
         self.raw = self.sample
         self.kind, self.tool, self.color = kind, tool, color
+        self.parts = [(t, np.asarray(m, bool)) for t, m in parts] if parts and kind == "line" else None
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
         self.region = None
@@ -89,6 +92,14 @@ class ToolJob:
             self.gmap = out.get("gmap")
             # 塗りの工程では消しゴムを出さない（下のレイヤーの線は消せず、消しゴムだけが絵の上に出た）
             return [op for op in ops if op.kind != "erase"]
+        if self.parts:
+            ops = []
+            for tool, mine in self.parts:
+                got = line_ops(self.sample, tool, color=self.color, start=start, only=mine)
+                if got:
+                    start = tuple(got[-1].points[-1][:2])
+                ops += got
+            return ops
         return line_ops(self.sample, self.tool, color=self.color, start=start)
 
     def score(self, layer_rgba: np.ndarray) -> dict:
@@ -103,6 +114,15 @@ class ToolJob:
             ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
             for op in ops:
                 op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
+            return ops
+        if self.parts:
+            ops = []
+            for k, (tool, mine) in enumerate(self.parts):
+                got = refine_lines(layer_rgba, self.sample, tool, self.color, round_no, start, protect=self.protect,
+                                   only=mine, erase=k == 0)
+                if got:
+                    start = tuple(got[-1].points[-1][:2])
+                ops += got
             return ops
         return refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
 
