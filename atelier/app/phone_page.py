@@ -50,6 +50,7 @@ button:disabled { opacity:.5; }
 #queue { margin:0; padding-left:20px; font-size:14px; }
 #queue li { overflow-wrap:anywhere; }
 #now { width:100%; margin-top:8px; border-radius:8px; display:block; }
+#now[hidden] { display:none; }   /* display:block が hidden に勝ち、描いていないときも壊れた絵の印が出ていた */
 #nowCap { font-size:12px; color:var(--sub); margin-top:4px; }
 #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; }
 #grid a { display:block; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--line); }
@@ -90,6 +91,17 @@ button:disabled { opacity:.5; }
 <script>
 const k = new URLSearchParams(location.search).get("k") || "";
 const q = "?k=" + encodeURIComponent(k);
+// 合言葉を端末に覚える。次からは URL に合言葉が無くても（ホーム画面のアイコン・ブックマーク）そのままつながる
+try { if (k) localStorage.setItem("atelier-remote-k", k); } catch (e) {}
+// IP で開いたときは、PC の名前（<名前>.local）でも届くかを確かめ、届けば名前の URL で開き直す。
+// 名前の URL なら、PC の IP が変わってもホーム画面のアイコンからつながる。届かない端末では IP のまま使う
+const HOST = "{{HOST}}";
+if (HOST && location.host !== HOST && /^[0-9.]+(:[0-9]+)?$/.test(location.host)) {
+  const ctl = new AbortController(); setTimeout(() => ctl.abort(), 2500);
+  fetch("http://" + HOST + "/hello", {signal: ctl.signal}).then(r => r.json()).then(j => {
+    if (j && j.app === "AtelIer-Remote" && HOST.startsWith(j.name + ".local")) location.replace("http://" + HOST + "/" + q);
+  }).catch(() => {});
+}
 const go = document.getElementById("go"), msg = document.getElementById("msg"), stopBtn = document.getElementById("stop");
 let shown = "", busy = false;
 go.onclick = async () => {
