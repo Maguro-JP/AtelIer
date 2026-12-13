@@ -58,7 +58,6 @@ def reference_lines(reference):
 def guide_only(guides, allowed):
     """目安の線にだけある画素: guides（ラフ画・アタリの絵）の墨のうち、allowed（元の線）から CLEAR 画素より離れた所"""
     import numpy as np
-    from scipy.ndimage import distance_transform_edt
 
     h, w = allowed.shape
     marks = np.zeros((h, w), bool)
@@ -69,7 +68,33 @@ def guide_only(guides, allowed):
         return marks
     if not allowed.any():
         return marks
-    return marks & (distance_transform_edt(~allowed) > CLEAR)
+    return marks & ~near(allowed, CLEAR)
+
+
+def near(mask, r: int):
+    """mask の画素から（ユークリッドの距離で）r 画素以内の所。scipy.ndimage.distance_transform_edt(~mask) <= r と同じ画素。
+    numpy だけで測る。この見張りは窓（画面のスレッド）で清書の手本を受け取るときに通る。配る版（packaging/build.sh）の本体には
+    scipy が無く（描く部品と一緒に gen/lib に入る）、窓の側の部品が scipy の有無で止まらないようにする"""
+    import math
+
+    from atelier.paint.stroke_marks import _shift_or
+
+    rows = {}
+    out = mask.copy()
+    h = mask.shape[0]
+    for dy in range(-r, r + 1):
+        hx = int(math.isqrt(r * r - dy * dy))
+        if hx not in rows:
+            rows[hx] = _shift_or(mask, hx, 1) if hx > 0 else mask
+        m = rows[hx]
+        if dy == 0:
+            out |= m
+        elif abs(dy) < h:
+            if dy > 0:
+                out[dy:] |= m[:-dy]
+            else:
+                out[:dy] |= m[-dy:]
+    return out
 
 
 def check(source, *, guides, what, reference=None, allowed=None) -> int:
