@@ -223,7 +223,7 @@ class ProToolDrawMixin:
             # 描く側のストローク（人の描く順の、形に沿った長い線）があれば、その順に引く。無ければ手本の絵からなぞり直す
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）
-            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=kind != pro.KINDS[0], parts=parts,
+            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts,
                                   plan=plan)
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - 清書（無ければ線画）のレイヤーは、色のレイヤーより上に置く。色のレイヤーは線の下も面として塗り、線の形の穴を開けない
@@ -261,15 +261,8 @@ class ProToolDrawMixin:
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool)
 
     def _tool_lines_to_sketch(self):
-        """線を強調しない画風の回で、色の工程を描き終えたあとに線画と清書を隠して下絵にする（順番待ちの最後の 1 つ）。
-        絵の線の色は最後の色の工程が清書の下に塗ってあるので、隠しても見え方はほとんど変わらない"""
-        if getattr(self, "_pro_keep_lines", False):
-            return None
-        from atelier.paint import pro_guard
-        if pro_guard.retire_ink(self._run_layers()):
-            self.canvas.rebuild()
-            if hasattr(self, "_refresh_layers"):
-                self._refresh_layers()
+        """順番待ちの最後の 1 つ。前は線画と清書を隠していたが、描いた物を消す動きになるのでやめた"""
+        # 描いた線は消さない・隠さない（人は描いた物を消して整えない）。線は色の下絵として、色のレイヤーの上にそのまま残す
         return None
 
     INK_KEEP = 128   # 線の芯とみる線のレイヤーの濃さ（alpha、0〜255。私の推測）
