@@ -1629,3 +1629,17 @@
 - 直した日:
 - 担当: Pro の影の担当（claude/FIX-pro-shade-1213）
 - 止める試験: tests/test_pro_shade_reference.py
+## B-198 tests/test_phases.py の 3 件と tests/test_phase_dirt.py の 1 件が落ちる（main でも落ちる）
+- 重さ: 軽い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-14 01:14
+- 知った所: 親のセッションからの依頼（main でも落ちる既存の失敗）
+- 症状: test_color_starts_from_clean_lines（下塗りの絵にゴミが 1 個）、test_clean_spares_base_marks_and_removes_new_speck（体の横の細い印が線画に残る）、test_work_layer_on_top_and_undoable（影のレイヤーが空）、test_post_processes_are_wrapped_by_the_gate（下塗りの erase_fill が門にも「門の外」にも書かれていない）
+- 原因: 1. 下塗りの粒を平らにする所が、明るさ 80 未満の線の芯だけを元のまま残し、芯の間の少し明るい画素（88、98）を紙の色にしたので、清書の線が途切れて欠片がゴミになった。2. ラフ画の主役の形（rough_strokes.subject_mask）が、閉じる 3 回で主役から数画素の小さな印までつなぎ、外形が印を回り込んだ（0.1.276 から）。3. 影のレイヤーは下より暗い所だけを描く（0.1.280）のに、試験の影の手本が下塗りより明るい色だった（試験の側の間違い）。4. アタリで消した物を下塗りで消す erase_fill（0.1.261）に、門の外の理由が書かれていなかった
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_phases tests.test_phase_dirt
+- 直し方: 1. 芯に接する画素で、元の色の絵のほうが暗い所も線として元のままにした。2. 閉じる前に、3 画素の内にほかの塊が無い小さな塊だけを外した（全部の小さな塊を外すと、細い輪郭の欠片まで抜けて頭の外形が消えた）。3. 試験の影の手本を下塗りより暗い色にし、重ねた見え方を比べる形に直した。4. erase_fill の行に門の外の理由を書いた（門で汚れと比べて戻すと、消した人を塗り戻す）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: 試験の失敗の担当（claude/FIX-phases-tests-1213）
+- 止める試験: tests/test_phases.py、tests/test_phase_dirt.py

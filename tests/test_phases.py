@@ -2007,7 +2007,7 @@ class WorkLayerTest(unittest.TestCase):
         before = [(l.name, l.visible) for l in w.canvas.layers]
         undo0 = len(w.canvas.undo_stack)
         w.thread = object()   # 描いている間だけ受け取る
-        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((210, 60, 60), "影")), 1):
+        for k, (c, name) in enumerate((((10, 10, 10), "アタリ"), ((200, 50, 50), "下塗り"), ((140, 30, 30), "影")), 1):
             im = Image.new("RGB", (64, 64), "white")
             for x in range(8, 56):
                 for y in range(8, 56):
@@ -2025,9 +2025,11 @@ class WorkLayerTest(unittest.TestCase):
         self.assertEqual(names, [n for n, _v in before] + ["アタリ", "塗り", "影"], names)   # 影は塗りの上の「影」のレイヤーに描く
         top = w.canvas.layers[-1]
         self.assertTrue(top.visible)
-        color = top.image.pixelColor(30, 30)
+        # 影のレイヤーは下の見え方より暗い所だけを、下を透かす半透明の画素で描く（pro.layer_target、0.1.280）。
+        # そのため影の手本は下塗りより暗い色にし、重ねた見え方を比べる
+        color = w.canvas.flatten().pixelColor(30, 30)
         # 3 回目の手本（影の色）に道具で近づけた。道具で描くので画素は手本と同じにはならない
-        self.assertLess(max(abs(color.red() - 210), abs(color.green() - 60), abs(color.blue() - 60)), 25, color.name())
+        self.assertLess(max(abs(color.red() - 140), abs(color.green() - 30), abs(color.blue() - 30)), 25, color.name())
         self.assertEqual([(l.name, l.visible) for l in w.canvas.layers[:len(before)]], before)   # 元のレイヤーはそのまま
         self.assertEqual(len(w.canvas.undo_stack) - undo0, len(log))
         for _ in log:

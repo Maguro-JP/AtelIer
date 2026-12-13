@@ -667,6 +667,8 @@ EDGE_LOW, EDGE_HIGH = 0.8, 0.92  # 境目の強さの分位（Canny の閾値）
 LINE_LEAST = 0.035    # これより短い線（作業の大きさの長い辺の倍）は描かない（ごみの線）（私の推測）
 SIMPLIFY = 0.8        # 線の点を間引く大きさ（作業の大きさの画素）。荒い鉛筆の線にする（私の推測）
 WOBBLE = 0.0025       # 線のゆるい揺れ（絵の長い辺の倍）。なぞり書きに見えない程度の手の揺れ（私の推測）
+SPECK_SHARE = 0.0005   # 主役の形を閉じる前に外す、離れた小さな塊の大きさ（作業の大きさの画素の数への割合。私の推測）
+SPECK_GAP = 3   # この画素の内にほかの塊が無い小さな塊を、離れた印とみる（閉じる 3 回で埋まる隙間の半分。私の推測）
 BG_DIFF = 14.0        # 背景の色（絵の縁の色）からこの差（Lab）より離れた所を主役とみる（私の推測）
 
 
@@ -695,6 +697,25 @@ def subject_mask(lab, edges):
     import numpy as np
     from scipy import ndimage
     fg = (background_off(lab) > BG_DIFF) | edges
+    # 閉じる前に、ほかの塊から離れた小さな塊（汗の線、点、ゴミ）を外す。閉じると、主役から数画素の所の小さな印が主役に
+    # つながり、外形がその印を回り込んで、ラフ画と線画に印が入った（ラフ画は構図だけを描き、小さな印はディテールの工程で描く）。
+    # 小さな塊を全部外すと、細い輪郭が途切れてできた欠片（隣の欠片と 1〜2 画素で並ぶ）まで抜けて頭の外形が消えたので、
+    # SPECK_GAP 画素の内にほかの塊が無い小さな塊だけを外す。主役の中の小さな塊（目、ボタン）は、閉じたあとに穴として埋まる
+    pieces, m = ndimage.label(fg)
+    if m:
+        counts = np.bincount(pieces.ravel())
+        least = max(16, SPECK_SHARE * fg.size)
+        hh, ww = fg.shape
+        for t, sl in enumerate(ndimage.find_objects(pieces), 1):
+            if sl is None or counts[t] >= least:
+                continue
+            y0, y1 = max(0, sl[0].start - SPECK_GAP), min(hh, sl[0].stop + SPECK_GAP)
+            x0, x1 = max(0, sl[1].start - SPECK_GAP), min(ww, sl[1].stop + SPECK_GAP)
+            sub = pieces[y0:y1, x0:x1]
+            own = sub == t
+            ring = ndimage.binary_dilation(own, iterations=SPECK_GAP)
+            if not ((sub != 0) & ~own & ring).any():
+                fg[y0:y1, x0:x1] &= ~own
     fg = ndimage.binary_fill_holes(ndimage.binary_closing(fg, iterations=3))
     lab_fg, n = ndimage.label(fg)
     if not n:

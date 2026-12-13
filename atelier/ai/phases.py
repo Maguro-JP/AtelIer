@@ -2344,7 +2344,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             import numpy as np
             from PIL import Image as _Image
             ca, fa = np.asarray(color.convert("RGB")), np.asarray(flat.convert("RGB")).copy()
-            dark = (np.asarray(pt.luminance(color)) < 80) | (np.asarray(pt.luminance(flat)) < 80)   # 線を消す向きも、線を太らせる向きも止める
+            lc, lf = np.asarray(pt.luminance(color)), np.asarray(pt.luminance(flat))
+            dark = (lc < 80) | (lf < 80)   # 線を消す向きも、線を太らせる向きも止める
+            # 線の芯（80 未満）だけを残すと、芯の間の少し明るい画素（にじみ、80〜120 ほど）が平らにされて線が途切れ、
+            # 途切れた欠片が主役から離れたゴミになった（清書でゴミを消した線画が、下塗りでゴミを持った）。
+            # 芯に接する画素で、元の色の絵のほうが暗い所（線のにじみ）も線として元のままにする
+            grown = dark.copy()
+            grown[1:] |= dark[:-1]
+            grown[:-1] |= dark[1:]
+            grown[:, 1:] |= dark[:, :-1]
+            grown[:, :-1] |= dark[:, 1:]
+            dark |= grown & (lc < lf)
             fa[dark] = ca[dark]
             flat = _Image.fromarray(fa)
             if pt.grain(flat) < pt.grain(color):
@@ -2355,7 +2365,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # アタリで消した物（余分な人、重なった物）を、下塗りが土台の色から塗り戻さない。土台は直す前の構図のままなので、
             # 消した囲みの中は囲みの外の色を流し込んで消す。アタリのレイヤーの画素は使わない（色鉛筆の線と中心線が塗りに写る）
             say("アタリで消した物は、下塗りで塗り戻しません")
-            color = pt.erase_fill(color, removed)
+            color = pt.erase_fill(color, removed)   # 門の外: アタリで消すと決めた物の消し。門で汚れと比べて戻すと、消した人を塗り戻す
         # 清書から後は線画（清書）だけを下敷きにし、ラフ画とアタリのレイヤーは参照も合成もしない。
         # 前はアタリのレイヤーが線の絵と読めないとき、その画素を下塗りの色の絵へ合成していて、
         # アタリの色鉛筆の線（中心線も）が塗りと仕上がりに残った
