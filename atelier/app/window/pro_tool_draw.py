@@ -166,13 +166,8 @@ class ProToolDrawMixin:
         from atelier.paint import pro_guard
         pro_guard.retire_sketches(live, kind)
         layer = Layer(kind, blank(*canvas.size_px()))
-        rank = pro.KINDS.index(kind)
-        above = [live[k] for k in pro.KINDS[rank + 1:] if k in live]
-        if above:
-            at = next(i for i, x in enumerate(canvas.layers) if any(x is a for a in above))
-            canvas.layers.insert(at, layer)
-        else:
-            canvas.layers.append(layer)
+        # 順は pro.rank の 1 か所で決める（上の工程・直し・線の重ねが先にあれば、その下に差し込む）
+        canvas.layers.insert(pro.insert_at(canvas.layers, live, kind), layer)
         live[kind] = layer
         return layer
 
@@ -202,14 +197,14 @@ class ProToolDrawMixin:
 
     def _tool_mend_layer(self, kind: str, live: dict):
         """kind の直しを重ねるレイヤー（「塗り（直し）」「塗り（直し2）」…）。kind のレイヤーと前の直しのレイヤーのすぐ上に立てる"""
+        from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         canvas = self.canvas
         names = [k for k in live if k == kind or k.startswith(f"{kind}（直し")]
         n = len(names)
         name = f"{kind}（直し）" if n == 1 else f"{kind}（直し{n}）"
         layer = Layer(name, blank(*canvas.size_px()))
-        at = max(i for i, x in enumerate(canvas.layers) if any(x is live[k] for k in names))
-        canvas.layers.insert(at + 1, layer)
+        canvas.layers.insert(pro.insert_at(canvas.layers, live, name), layer)
         live[name] = layer
         return layer
 
@@ -273,15 +268,17 @@ class ProToolDrawMixin:
             return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts,
                                   plan=plan)
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
-        # - 清書（無ければ線画）のレイヤーは、色のレイヤーより上に置く。色のレイヤーは線の下も面として塗り、線の形の穴を開けない
+        # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
+        #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の
+        #   「線の重ね」が線を受け持つ。0.1.306 から色の工程のたびに清書を一番上の色のレイヤーの上へ動かしていたため、
+        #   影・明暗・ハイライトを立てるたびに清書が色のレイヤーの間を行き来し、レイヤーの順が工程ごとに入れ替わった
+        # - 色のレイヤーは線の下も面として塗り、線の形の穴を開けない
         # - 色の手本の線の芯は、周りの面の色で埋める（pro.fill_under_lines）。色の筆が線をなぞって線を消しに行く動きを無くす
         # - 描いた線は最後まで隠さない（0.1.308）。最後の色の工程（仕上げ）も、ほかの色の工程と同じく線の芯を面の色で埋めた手本で塗る。
         #   前は最後の工程だけ、線を隠したあとの見え方で絵の線の色を清書の下に塗っていた（線を隠さなくなってからは要らない）
         ink = self._ink_core()
-        self._ink_on_top(live)
-        index = next(i for i, x in enumerate(canvas.layers) if x is layer)
-        # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（色のレイヤーの上に置いた清書）を除いて重ねて計算する。
-        # 塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
+        # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーと上のレイヤー（工程を戻ったときの上の色のレイヤー）を除いて
+        # 重ねて計算する。塗りの運びが見る「今の見え方」も上のレイヤーを除く（清書の線の下も、このレイヤーの面として塗る）
         above = canvas.layers[index + 1:]
         hide = list(above)
         below = qimage_to_pil(canvas.flatten(without=[layer, *hide]))
@@ -327,13 +324,13 @@ class ProToolDrawMixin:
 
     def _tool_lines_to_sketch(self):
         """順番待ちの最後の 1 つ。前は線画と清書を隠していたが、描いた物を消す動きになるのでやめた"""
-        # 描いた線は消さない・隠さない（人は描いた物を消して整えない）。線は色の下絵として、色のレイヤーの上にそのまま残す
+        # 描いた線は消さない・隠さない（人は描いた物を消して整えない）。線は色の下絵として、色のレイヤーの下にそのまま残す
         return None
 
     INK_KEEP = 128   # 線の芯とみる線のレイヤーの濃さ（alpha、0〜255。私の推測）
 
     def _ink_layer(self, live):
-        """色のレイヤーの上に置く線のレイヤー（清書。無ければ線画）。無ければ None"""
+        """色の工程が下に敷く線のレイヤー（清書。無ければ線画）。無ければ None"""
         return live.get("清書") or live.get("線画")
 
     def _ink_core(self):
@@ -360,28 +357,6 @@ class ProToolDrawMixin:
             rgb[sl_to][fill] = rgba[..., :3][sl_from][fill]
         return grown, rgb
 
-    def _ink_on_top(self, live):
-        """線のレイヤーを、色のレイヤー（塗り・影・明暗・ハイライト・仕上げ）より上に動かす。利用者の選んだレイヤーは選んだまま"""
-        from atelier.paint import pro_layers as pro
-        canvas = self.canvas
-        line = self._ink_layer(live)
-        colors = [live[k] for k in pro.COLOR_KINDS if k in live]
-        if line is None or not colors:
-            return
-        at = [i for i, x in enumerate(canvas.layers) if any(x is c for c in colors)]
-        here = next((i for i, x in enumerate(canvas.layers) if x is line), None)
-        if here is None or here > max(at):
-            return
-        selected = canvas.layers[canvas.current] if 0 <= canvas.current < len(canvas.layers) else None
-        canvas.layers.pop(here)
-        top = max(i for i, x in enumerate(canvas.layers) if any(x is c for c in colors))
-        canvas.layers.insert(top + 1, line)
-        if selected is not None:
-            canvas.current = next(i for i, x in enumerate(canvas.layers) if x is selected)
-        canvas.rebuild()
-        if hasattr(self, "_refresh_layers"):
-            self._refresh_layers()
-
     def _tool_replace(self):
         """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。
         並びの丸ごとを 1 手で積むので、元に戻すで前の絵に戻る。前の工程を描き終えてから行う（描いている途中にレイヤーの番号を変えない）。
@@ -391,8 +366,7 @@ class ProToolDrawMixin:
         from atelier.paint.canvas import Layer, blank
         live = self._run_layers()
         canvas = self.canvas
-        # 工程のレイヤーは、いまの並びのまま残す（線は色のレイヤーの上、直しのレイヤーは直した工程のすぐ上）。前は工程の表の順に
-        # 並べ直したので、色のレイヤーの上に置いた清書が塗りの下へ戻り、描き終わりに線が塗りに隠れた
+        # 工程のレイヤーは、いまの並びのまま残す（工程の表の順。直しのレイヤーは直した工程のすぐ上、線の重ねは一番上）
         kinds = [x for x in canvas.layers if x is not live.get(pro.PAPER) and any(x is v for v in live.values())]
         if not kinds:
             return None
@@ -403,7 +377,7 @@ class ProToolDrawMixin:
         canvas.layers = [paper] + kinds
         live[pro.PAPER] = paper
         canvas.set_selection(None)
-        # 選んでいたレイヤーが外れたときは、一番上の色の工程のレイヤーを選ぶ（清書は色の上に置くので、一番上を選ぶと線の層になった）
+        # 選んでいたレイヤーが外れたときは、一番上の色の工程のレイヤーを選ぶ（一番上は線の重ねのことがある）
         colors = [i for i, x in enumerate(canvas.layers) if any(x is live[k] for k in pro.COLOR_KINDS if k in live)]
         fallback = colors[-1] if colors else len(canvas.layers) - 1
         canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selected), fallback)

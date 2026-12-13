@@ -1468,8 +1468,31 @@
 - 原因: 調べていない（線画の道を測る trace_lines と、鉛筆の線の描き方の前の変更のどれかで増えたとみているが、どの変更かは確かめていない）
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_trace_lines
 - 直し方: まだ。claude/LINE-appeal-1213 で点は 0、切れ端は 2・3 に減ったが、並んだ 2 本目は 4・13 のまま
+## B-191 Pro のレイヤーの重ね方と順番が、工程を進めるたびに入れ替わる
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13
+- 知った所: ユーザーの発言（レイヤーの重ね方、順番がおかしい）
+- 症状: Pro の色の工程に入るたびに、清書（無ければ線画）が一番上の色のレイヤーの上へ動いた。影・明暗・ハイライトを新しく立てると、そのレイヤーは清書の上に乗り、次の工程の始めに清書がまた上へ移るので、レイヤーの欄の並びが工程ごとに入れ替わった。決めた順（decisions.md 2026-12-05 の 下から ラフ画・アタリ・線画・清書・塗り）とも違い、清書が塗りの上にあった
+- 原因: 0.1.306 で足した atelier/app/window/pro_tool_draw.py の _ink_on_top（色の工程のたびに線のレイヤーを色のレイヤーの上へ動かす）と、新しい工程のレイヤーを工程の表の順だけで差し込む _tool_layer が、互いの順を崩した。0.1.312 は試験の並びを動いたあとの順に合わせ、0.1.303 から落ちていた test_pro_tool_layers の 4 件のうち 2 件は、この順の違いを止めていた
+- 再現の手順: tests/test_pro_tool_layers.py の test_old_tags_without_tool_or_layer（清書のあとに影を送ると、影が清書の上でなく下に来るはずの所で、清書・影の順が入れ替わる）
+- 直し方: _ink_on_top を外し、順位を atelier/paint/pro_layers.py の rank（工程の表の順、直しは元の工程のすぐ上、線の重ねは一番上）の 1 か所で決め、新しいレイヤーと直しのレイヤーは insert_at の位置に差し込む。線を強調する画風の線は、描き終えたあとの一番上の「線の重ね」が受け持つ
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Pro のレイヤーの順の担当（claude/FIX-pro-layer-order-1213）
+- 止める試験: tests/test_pro_tool_layers.py の test_final_after_shades_goes_to_its_own_finish_layer、tests/test_pro_paint_keeps_lines.py の test_second_underpaint_after_check_keeps_the_paint
+## B-192 Pro の線画と清書に、目と細いペンの足しの線で二重の線と切れ端が出る
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-13
+- 知った所: 落ちた試験（tests/test_pro_line_layers.py の 2 件）
+- 症状: library/samples の人物を 384 画素で流すと、線画は切れ端 3・点 1・二重線 4（上限 2・0・2）、清書は二重線 8（上限 2）になる。二重の線は、線画は目の上まぶた 2 本と、それに沿う「顔」の線 2 本、清書は上まぶた 2 本と、G ペンの線に沿う細いペンの「形の補足」6 本
+- 原因: git bisect で最初に落ちたのは 0.1.265（目の線 eye_strokes を足した）。eye_strokes.replace は目の囲みに入る道だけを外すので、目に沿う「顔」の線が残る。0.1.302 から清書が足す細いペンの線（missed_lines）は、G ペンの線から 2 画素の内に並ぶ物も足す。試験の上限（利用者の指摘「線画はゴミを描く工程ではない」）は今の設計とも合っているので、直すのはコードの側
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_line_layers
 - 直したコミット:
 - 修正版:
 - 直した日:
 - 担当:
 - 止める試験: tests/test_trace_lines.py の上の 2 本
+- 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
