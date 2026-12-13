@@ -158,6 +158,21 @@ def _measured(image, memo):
     return value
 
 
+def admit_toward(before, after, reference, skip=(), memo=None):
+    """手本（reference）の色へ寄せる処理の門。手本の色を写すと、手本が初めから持っているぼけ・グラデーション・縁も写るので、
+    前の絵より増えたかだけで見ると、手本の絵そのものを汚れと数えて見送った（Pro の影・明暗・ハイライト）。
+    前の絵と手本の両方より増えた項目だけを、増えた汚れとみる。手本が無い・大きさが違えば admit と同じ。返す形も admit と同じ"""
+    if reference is None or after is None or reference.size != after.size:
+        return admit(before, after, skip=skip, memo=memo)
+    kept, why, numbers = admit(before, after, skip=skip, memo=memo)
+    if not why:
+        return kept, why, numbers
+    _, why_ref, _ = admit(before, after, ref=reference, skip=skip, memo=memo)
+    also = {w.split("が増えた")[0] for w in why_ref}
+    why = [w for w in why if w.split("が増えた")[0] in also]
+    return (before if why else after), why, numbers
+
+
 def admit(before, after, ref=None, skip=(), memo=None):
     """門: 後の絵が前より汚いか測れなければ、前の絵を返す。返すのは (採る絵, 見送る理由, 測った数字)。
     ref は比べる相手を替えるときに渡す（線の絵に初めて色を塗るときは、同じ構図の色の絵と比べる）。

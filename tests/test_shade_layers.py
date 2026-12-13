@@ -118,13 +118,21 @@ class ProShadeLayersTest(unittest.TestCase):
         self.assertEqual(phases.layer_of("仕上げ"), "仕上げ")
 
     def test_each_shade_goes_to_its_own_layer_with_content(self):
-        """影・明暗・ハイライトの絵は、それぞれ同じ名前のレイヤーへ筆（brush）で渡り、前の工程の絵と違う所がある"""
+        """影・明暗・ハイライトの絵は、それぞれ同じ名前のレイヤーへ筆（brush）で渡り、3 つで前の工程の絵を変える。
+        Pro は手本（模型が描いた絵）の明るさの形から描くので、塗りがもう手本と同じ明るさの所（この平らな手本のハイライトの点）は
+        描き足さない。どの工程も手本から遠ざけない（窓の 3 枚に中身があることは test_window_keeps_three_separate_layers が見る）"""
         tags = self.tags()
+        ref = np.asarray(shaded(), np.int16)
+        total = 0
         for name in SHADES:
             k = next(i for i, t in enumerate(tags) if t["layer"] == name)
             self.assertEqual(tags[k]["phase"], name)
             self.assertEqual(tags[k]["tool"], "brush")
-            self.assertGreater(changed(self.shown[k], self.shown[k - 1]), 0, name)
+            total += changed(self.shown[k], self.shown[k - 1])
+            now = np.abs(np.asarray(self.shown[k].convert("RGB"), np.int16) - ref).mean()
+            before = np.abs(np.asarray(self.shown[k - 1].convert("RGB"), np.int16) - ref).mean()
+            self.assertLessEqual(now, before, name)
+        self.assertGreater(total, 0)
         layers = [t["layer"] for t in tags]
         self.assertLess(layers.index("塗り"), layers.index("影"))
         self.assertLess(layers.index("影"), layers.index("明暗"))
