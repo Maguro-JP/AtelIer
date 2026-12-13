@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, Qt, QTimer
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QToolButton, QVBoxLayout
 
 WIDTH, MARGIN = 340, 16
@@ -122,6 +122,22 @@ class ProgressPopup(QFrame):
         y = max(g.top(), g.bottom() - self.height() - MARGIN)
         return QPoint(x, y)
 
+    def resting_rect(self):
+        """出ているときの、止まる所の矩形（ウィンドウの座標）。せり上がりの途中は止まる所を返す。出ていなければ None。
+        拡大の小窓（atelier/paint/detail_inset.py）が、これを見て重ならない隅へよける"""
+        if not self.isVisible():
+            return None
+        if self.anim.state() == QPropertyAnimation.Running:
+            return QRect(self.anim.endValue(), self.size())
+        return self.geometry()
+
+    def _nudge_inset(self):
+        """ポップアップが出た・動いたら、出ている拡大の小窓を置き直す（小窓は筆が動いたときにしか置き直されないため）"""
+        d = getattr(getattr(self.w, "canvas", None), "_detail", None)
+        wid = getattr(d, "widget", None)
+        if wid is not None and wid.isVisible():
+            wid.place()
+
     def pop(self):
         """下からせり上がって出る。もう出ているときは場所を合わせて一番上に出し直す。
         出ているときに場所だけ合わせていたので、あとから付け直した欄（浮かせて戻した欄、作り直した AI の欄）や
@@ -131,6 +147,7 @@ class ProgressPopup(QFrame):
             if self.anim.state() != QPropertyAnimation.Running:
                 self.move(end)
             self.raise_()
+            self._nudge_inset()
             return
         self.move(end.x(), self.w.height())
         self.show()
@@ -139,6 +156,7 @@ class ProgressPopup(QFrame):
         self.anim.setStartValue(QPoint(end.x(), self.w.height()))
         self.anim.setEndValue(end)
         self.anim.start()
+        self._nudge_inset()
 
     ERROR_WORDS = ("できませんでした", "描けません", "エラー", "失敗", "落ち", "足りません")
 
@@ -245,6 +263,7 @@ class ProgressPopup(QFrame):
         """ウィンドウの大きさが変わったら、右下に付け直す"""
         if self.isVisible() and self.anim.state() != QPropertyAnimation.Running:
             self.move(self.target())
+            self._nudge_inset()
 
     def heading(self) -> str:
         """見出し: 何枚目を描いているか。何枚目かを先に出す（% や決まり文句より大事）"""
