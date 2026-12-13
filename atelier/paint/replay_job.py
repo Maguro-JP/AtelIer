@@ -30,6 +30,10 @@ import threading
 import numpy as np
 
 
+# Pro の色の工程は人の筆より速く、Plus より遅く見せる（人の筆の何倍か。筆の動きは毎コマ見せる）
+PRO_PACE = 2.0
+
+
 class ReplayJob:
     """工程のレイヤーを、before（いまの見え方）の上で after（工程の手本の見え方）になるまで、人の塗り方の筆の運びで塗る。
     after は絵か、絵を返す関数（裏のスレッドで呼ぶ。重い手本の計算を画面のスレッドでしない）。
@@ -144,7 +148,7 @@ class ReplayJob:
         道のりが長い工程でも速めない（目安の秒に収めようと速めると、人の手では出ない速さで筆が走って見えた）"""
         from atelier.paint import tool_motion
         px_mm = tool_motion.px_per_mm(self.before.size)
-        self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0
+        self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0 * PRO_PACE
 
     def advance(self, n: int):
         """筆を n コマ進める。返すのは最後のコマの筆の先 (x, y, 半径) か None（上げている・待っている）"""
