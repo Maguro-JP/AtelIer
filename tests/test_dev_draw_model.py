@@ -1,0 +1,259 @@
+"""AtelIer Dev の描画モデルの試作（docs/knowledge/model-roles.md の「描画モデルの試験導入」と「デバッグ時の検出」の表）。
+
+確かめること:
+- Dev がオフなら、設定のメニューに項目が無く、試験の中身を読まず、言語モデルへの問い合わせが 0 件（別の処理で窓を作って数える）
+- Dev がオンなら項目が出て、押すと窓が開く。オフに戻すと項目が消え、窓が閉じる
+- 描画モデル（命令で動かす本物と同じ経路の小さな台本）の提案を採用すると、一筆が足され、元に戻すで画素まで戻る
+- 提案のあとに絵が変わったら・範囲の外の点なら、当てずに理由を出す
+- 描画モデルが無いときの表示（言語モデルによる補助・使えません）と、言語モデルの不正な答えを当てないこと
+- 作画ログは「記録を開始」のあとだけ書き、Dev をオフにしたら書かない。書けなくても筆は止まらない
+"""
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import time
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("ATELIER_CHECK", "off")
+sys.path.insert(0, str(ROOT))
+
+from PySide6.QtCore import QRect, QSettings  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from atelier.app import debug_log  # noqa: E402
+from atelier.app.settings import Settings  # noqa: E402
+from atelier.app.window import dev_entry  # noqa: E402
+from tests.test_brushtools import drag, window  # noqa: E402
+
+# 描画モデルの代わりの台本。頼みの範囲の中に横線を 1 本返す。部位が「外」なら範囲の外の点を返す
+FAKE_MODEL = textwrap.dedent('''
+    import json, sys
+    req = json.load(sys.stdin)
+    x, y, w, h = req["region"]
+    cy = y + h // 2
+    pts = [[x + 4, cy], [x + w // 2, cy], [x + w - 5, cy]]
+    if req["part"] == "外":
+        pts.append([x + w + 30, cy])
+    print(json.dumps({"state_id": req["state_id"], "kind": "stroke",
+                      "stroke": {"points": pts, "size": 6, "color": "#c02020", "brush": req["tools"][0]}}))
+''')
+
+
+def model_home(folder: Path) -> Path:
+    draw = folder / "draw"
+    (draw / "fake").mkdir(parents=True)
+    (draw / "fake" / "run.py").write_text(FAKE_MODEL, encoding="utf-8")
+    (draw / "fake" / "model.json").write_text(json.dumps(
+        {"name": "試験の台本", "protocol": 1, "command": ["python", "run.py"], "tools": ["ペン", "鉛筆"]}), encoding="utf-8")
+    return draw
+
+
+class AdviceWords:
+    """言語モデルの代わり。答えの文を決めて返し、問い合わせの数を数える"""
+
+    def __init__(self, answer: str):
+        self.answer, self.calls = answer, 0
+
+    def ready(self):
+        return True
+
+    def ask(self, system, text, max_tokens=64, one_line=True):
+        self.calls += 1
+        return self.answer
+
+
+class DevDrawModelTest(unittest.TestCase):
+    def setUp(self):
+        self.app = QApplication.instance() or QApplication([])
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(mock.patch.object(debug_log, "folder", return_value=self.folder / "logs"))
+        self.addCleanup(debug_log.configure, False)
+        self.w = window()
+        self.addCleanup(self.close_window)
+        self.w.settings = Settings(QSettings(str(self.folder / "settings.ini"), QSettings.IniFormat))
+
+    def close_window(self):
+        self.w.closing_checked = True   # 描いた絵の「保存しますか」の窓で止まらない
+        self.w.close()
+
+    def dev(self, on: bool):
+        self.w.settings.set("debug", 1)
+        self.w.settings.set("debug_dev", 1 if on else 0)
+        self.w.apply_debug_mode()
+        self.app.processEvents()
+
+    def entry(self):
+        return [a for a in self.w.setting_menu.actions() if a.text() == dev_entry.LABEL]
+
+    def dialog(self, where: Path):
+        from atelier.dev.draw_model_dialog import DrawModelDialog
+        d = DrawModelDialog(self.w, where)
+        self.addCleanup(d.close)
+        d.show()
+        self.app.processEvents()
+        return d
+
+    def wait(self, d):
+        end = time.monotonic() + 30
+        while d._worker is not None and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.assertIsNone(d._worker, "問い合わせが終わりませんでした")
+
+    def select(self, rect=QRect(40, 40, 100, 80)):
+        self.w.canvas.set_selection(rect)
+
+    def test_dev_off_has_no_entry_and_asks_nothing(self):
+        script = textwrap.dedent(f'''
+            import os, sys
+            sys.path.insert(0, {str(ROOT)!r})
+            from PySide6.QtWidgets import QApplication
+            app = QApplication([])
+            from pathlib import Path
+            from atelier.app import debug_log
+            debug_log.folder = lambda: Path("LOGS")
+            from atelier.ai import engine
+            calls = []
+            engine.Words.ask = lambda *a, **k: calls.append("ask")
+            engine.Words.chat = lambda *a, **k: calls.append("chat")
+            from PySide6.QtCore import QSettings
+            from atelier.app.settings import Settings
+            from tests.test_brushtools import window
+            from atelier.app.window import dev_entry
+            w = window()
+            w.settings = Settings(QSettings({str(Path("SETTINGS"))!r}, QSettings.IniFormat))
+            texts = []
+            for debug in (0, 1):
+                w.settings.set("debug", debug)
+                w.settings.set("debug_dev", 0)
+                w.apply_debug_mode()
+                app.processEvents()
+                texts.append([a.text() for a in w.setting_menu.actions()])
+            loaded = sorted(m for m in sys.modules if m.startswith("atelier.dev"))
+            print("RESULT", dev_entry.LABEL in sum(texts, []), texts[0] == texts[1], loaded, len(calls))
+        ''')
+        script = script.replace("SETTINGS", str(self.folder / "sub.ini")).replace("LOGS", str(self.folder / "logs"))
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", ATELIER_CHECK="off")
+        out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, timeout=300, cwd=ROOT)
+        line = next((ln for ln in out.stdout.splitlines() if ln.startswith("RESULT")), "")
+        self.assertEqual(line, "RESULT False True [] 0", out.stdout[-2000:] + out.stderr[-2000:])
+
+    def test_dev_on_shows_entry_and_off_removes_it(self):
+        self.dev(True)
+        self.assertEqual(len(self.entry()), 1)
+        with mock.patch("atelier.dev.draw_model_find.root", return_value=self.folder / "none"):
+            self.entry()[0].trigger()
+            self.app.processEvents()
+            d = self.w._dev_dialog
+            self.assertTrue(d is not None and d.isVisible())
+        self.dev(False)
+        self.assertEqual(self.entry(), [])
+        self.assertIsNone(self.w._dev_dialog)
+        self.assertFalse(d.isVisible())
+        self.assertIsNone(dev_entry.open_dialog(self.w))   # オフなら、ほかの経路から呼ばれても開かない
+
+    def test_adopted_stroke_is_drawn_and_undo_restores_it(self):
+        self.dev(True)
+        d = self.dialog(model_home(self.folder))
+        self.assertTrue(d.mode.text().startswith("描画モデル使用"), d.mode.text())
+        self.select()
+        before = self.w.canvas.layers[self.w.canvas.current].image.copy()
+        self.assertTrue(d.ask())
+        self.wait(d)
+        self.assertEqual(d.proposal.kind, "stroke", d.result.text())
+        self.assertIsNotNone(d._overlay)
+        self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, before)   # 候補は重ねるだけで描かない
+        self.assertTrue(d.adopt_button.isEnabled())
+        d.adopt_button.click()
+        after = self.w.canvas.layers[self.w.canvas.current].image
+        self.assertNotEqual(after, before, d.result.text())
+        self.assertEqual(after.pixelColor(90, 80).red(), 0xc0)
+        self.assertIsNone(d._overlay)
+        self.w.canvas.undo()
+        self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, before)
+
+    def test_changed_canvas_or_outside_point_is_refused(self):
+        self.dev(True)
+        d = self.dialog(model_home(self.folder))
+        self.select()
+        d.ask()
+        self.wait(d)
+        self.w.canvas.draw_stroke([(50, 50), (60, 60)], size=3)   # 提案のあとに絵を変える
+        changed = self.w.canvas.layers[self.w.canvas.current].image.copy()
+        why = d.adopt()
+        self.assertIn("変わりました", why)
+        self.assertIn("適用しません", d.result.text())
+        self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, changed)
+        d.part.setText("外")
+        d.ask()
+        self.wait(d)
+        self.assertIn("範囲の外", d.adopt())
+        self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, changed)
+        d.ask()
+        self.wait(d)
+        self.w.canvas.set_locked(self.w.canvas.current, True)
+        self.assertIn("ロック中", d.adopt())
+
+    def test_without_draw_model(self):
+        self.dev(True)
+        empty = self.folder / "draw"
+        d = self.dialog(empty)   # 言語モデルも無い（試験の FakeWords には ask が無い）
+        self.assertTrue(d.mode.text().startswith("使えません"), d.mode.text())
+        self.assertFalse(d.ask_button.isEnabled())
+        words = AdviceWords('{"brush": "鉛筆", "size": 3, "color": "#203040", "note": "前髪の外側を細く", "points": [[1, 2]]}')
+        self.w.studio.words = words
+        d.refresh()
+        self.assertTrue(d.mode.text().startswith("言語モデルによる補助"), d.mode.text())
+        self.select()
+        before = self.w.canvas.layers[self.w.canvas.current].image.copy()
+        d.ask()
+        self.wait(d)
+        self.assertEqual((words.calls, d.proposal.kind), (1, "advice"))
+        self.assertIn("座標は保留", d.result.text())
+        self.assertFalse(d.adopt_button.isEnabled())
+        self.assertTrue(d.adopt())   # 助言は描かない
+        words.answer = "わかりません"
+        d.ask()
+        self.wait(d)
+        self.assertIsNone(d.proposal)
+        self.assertIn("回答が不正", d.result.text())
+        self.assertEqual(self.w.canvas.layers[self.w.canvas.current].image, before)
+
+    def test_draw_log_only_while_started_and_dev_on(self):
+        self.dev(True)
+        d = self.dialog(self.folder / "none")
+        out = self.folder / "log"
+        out.mkdir()
+        c = self.w.canvas
+        self.w.select_tool("pen")
+        drag(c, [(30, 30), (80, 40)])
+        self.assertEqual(list(out.iterdir()), [])   # 始めるまで書かない
+        self.assertEqual(d.start_log(str(out)), "")
+        drag(c, [(30, 60), (90, 70)])
+        session = next(out.iterdir())
+        names = sorted(p.name for p in session.iterdir())
+        self.assertEqual(names, ["0001-after.png", "0001-before.png", "0001.json"])
+        op = json.loads((session / "0001.json").read_text(encoding="utf-8"))
+        self.assertEqual(op["kind"], "人の筆")
+        self.w.settings.set("debug_dev", 0)   # 窓が開いたままでも、書く直前に Dev を確かめて書かない
+        drag(c, [(30, 90), (90, 95)])
+        self.assertEqual(len(list(session.iterdir())), 3)
+        self.assertFalse(d.log.active)
+        self.w.settings.set("debug_dev", 1)
+        self.assertEqual(d.start_log(str(self.folder / "log2")), "")
+        d.log.folder = self.folder / "消えたフォルダー"   # 書けない置き場でも、筆は止まらない
+        before = c.layers[c.current].image.copy()
+        drag(c, [(30, 120), (90, 125)])
+        self.assertNotEqual(c.layers[c.current].image, before)
+        self.assertIn("書けません", d.log_label.text())
+
+
+if __name__ == "__main__":
+    unittest.main()
