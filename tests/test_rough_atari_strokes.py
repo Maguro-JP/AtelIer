@@ -595,8 +595,11 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         from atelier.ai import stroke_shapes as _sh
         self.assertFalse([w for w in whats if _sh.is_guide(w)])
         from atelier.ai import stroke_shapes
-        lengths = [stroke_shapes.length(s) for s in strokes]
-        self.assertEqual(lengths[0], max(lengths))
+        # 1 本目は形の線（当たり・輪郭）の中で一番大きい形の線。当たりの輪は同じ長さに分けるので 1 割の差は同じ大きさとみる。
+        # 調子の斜線は何本かを 1 筆につなぐので、長さが形の大きさを表さない（比べない）
+        forms = [stroke_shapes.length(s) for s in strokes if s["what"] in ("当たり", "輪郭")]
+        self.assertEqual(strokes[0]["what"], "当たり")
+        self.assertGreaterEqual(forms[0], 0.9 * max(forms))
 
     def test_atari_tag_has_one_color_pencil_strokes(self):
         tags = tags_of(self.shown, "アタリ")
