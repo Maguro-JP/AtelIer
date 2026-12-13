@@ -135,8 +135,28 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         with:
           gradle-version: "8.10.2"
+      # 署名の鍵を Release ごとに同じにする。android/app/build.gradle は APK_KEYSTORE_FILE があればその鍵で署名するが、
+      # ここで渡していなかったので、組むたびにランナーが作る debug の鍵で署名され、Release ごとに証明書が変わっていた
+      # （0.1.290・0.1.291・0.1.292 の APK で 3 つとも違う）。Android は証明書の違う APK を上書きで入れられないので、
+      # 利用者は古いアプリを消してから入れるしかなく、消すと覚えていた PC の URL も消えた。
+      # 鍵はリポジトリに置かず、secrets の APK_KEYSTORE_BASE64（keystore を base64 にした物）から置く
+      - name: 署名の鍵を置く
+        if: steps.gate.outputs.run == 'true'
+        env:
+          APK_KEYSTORE_BASE64: ${{ secrets.APK_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$APK_KEYSTORE_BASE64" ]; then
+            echo "::warning::secrets の APK_KEYSTORE_BASE64 が無いので debug の鍵で署名します。この APK は前の版の上から入れられません（アプリを消してから入れることになります）"
+            exit 0
+          fi
+          printf '%s' "$APK_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/atelier-release.keystore"
+          echo "APK_KEYSTORE_FILE=$RUNNER_TEMP/atelier-release.keystore" >> "$GITHUB_ENV"
       # Maven Central は混むと 429（Too Many Requests）を返し、依存を取れずに落ちる（main で 1 度起きた）。間を空けて 3 回まで組み直す
       - if: steps.gate.outputs.run == 'true'
+        env:
+          APK_KEYSTORE_PASSWORD: ${{ secrets.APK_KEYSTORE_PASSWORD }}
+          APK_KEY_ALIAS: ${{ secrets.APK_KEY_ALIAS }}
+          APK_KEY_PASSWORD: ${{ secrets.APK_KEY_PASSWORD }}
         run: |
           for i in 1 2 3; do
             gradle -p android assembleRelease --no-daemon && exit 0
@@ -148,6 +168,17 @@ jobs:
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk "dist/AtelIer-Remote-$(cat VERSION).apk"
+      # 前の Release の APK と署名の証明書が同じか（同じでないと、スマホで上から入れられない）。数秒で終わる
+      - name: 前の版の上から入れられるか（署名の証明書）
+        if: steps.gate.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.assets[] | select(.name | endswith(".apk")) | .id' | head -n 1) || id=
+          if [ -z "$id" ]; then echo "前の Release に APK が無いので比べません"; exit 0; fi
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/previous.apk"
+          python3 scripts/apk_signer.py "$RUNNER_TEMP/previous.apk" dist/*.apk \
+            || echo "::warning::この APK は前の Release と署名の証明書が違うので、スマホで上から入れられません（アプリを消してから入れることになります）"
       - uses: actions/upload-artifact@v4
         if: steps.gate.outputs.run == 'true'
         with:

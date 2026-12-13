@@ -1323,3 +1323,16 @@
 - 直した日:
 - 担当: ラフ画をなぞらない線画の担当（2026-12-12）
 - 止める試験: tests/test_pro_no_rough_ink.py（窓で最後まで流し、目安の線の上の墨 0 画素、下塗りと仕上げまで WALL 秒の内）、tests/test_ink_source.py（なぞる元の見張りが例外にする）
+
+## B-182 スマホのアプリ（APK）を前の版の上から入れられず、アプリを消さないと新しい版が入らない（消すと PC の URL も消える）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13
+- 知った所: ユーザーの発言
+- 症状: APK を組む Actions の段が、署名の鍵の secrets を Gradle に渡していなかった。組むたびにランナーが作る debug の鍵で署名され、Release ごとに証明書が変わっていた（v0.1.290・v0.1.291・v0.1.292 の APK で 3 つとも違う）。Android は証明書の違う APK を上書きで入れないので、古いアプリを消すしかなく、消すと覚えていた PC の URL も消えた。Windows の Setup.exe の上書き（atelier-e2e の windows-gui (upgrade)）は 0.1.291 から 0.1.292 で通っている
+- 再現の手順: Release の 2 つの版の APK を `python3 scripts/apk_signer.py 古い.apk 新しい.apk` で比べる（違えば終了コード 1）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: 上書きで入れる道の担当（2026-12-13）
+- 止める試験: tests/test_workflows.py（apk の段が鍵を置いて Gradle に渡し、前の Release と証明書を比べる）、tests/test_keepsettings.py（Setup.exe の登録の名前と入れる場所が版で変わらず、動いているアプリを閉じてから置く）。鍵の secrets（APK_KEYSTORE_BASE64、APK_KEYSTORE_PASSWORD、APK_KEY_ALIAS、APK_KEY_PASSWORD）は利用者が入れる
