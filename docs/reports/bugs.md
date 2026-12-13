@@ -1541,3 +1541,16 @@
 - 直した日:
 - 担当: claude/FIX-hang-1213
 - 止める試験: tests/test_pro_paint_window_responsive.py の test_mend_phase_does_not_stall_the_window
+## B-194 Pro のアタリの部位取り（_regions_from_mask）が、塊の数だけ全画面を数え直してラフ画のあと止まる
+- 重さ: 致命的
+- 状態: 確認待ち
+- 見つけた日: 2026-12-14 00:05
+- 知った所: 依頼（Pro の窓の経路で、ラフ画のあと止まる）
+- 症状: 部位分けの無い絵でアタリの部位を取る atelier/ai/atari_guides.py の _regions_from_mask が、色ごとにラベル付けしたあと塊ごとに lab == j と m.sum() で全画面を数え直していた。細かい塊の多い絵では数千回になり、Pro の窓の経路では 832x1216 の絵でもラフ画のあと 180 秒以上止まり、4K では約 34 分かかった
+- 再現の手順: tests/test_atari_speed.py（tests/fixtures/yukionna.png を 832x1216 にして _regions_from_mask を測る。直す前の版では 50.8 秒で落ちた）
+- 直し方: 塊の大きさを np.bincount で 1 回で数え、残す塊だけを ndimage.find_objects の枠の中で取り出す形にした。色ごとの画素の数も 1 回で数え、塊になりえない色では全画面の比べを作らない。返す領域は前の版と同じ（swordswoman-front.png と yukionna.png の実寸、両方を 832x1216 にした物で、部位ごとの真偽の配列が一致）。手元（4 コアで他の作業と相乗り）の秒は、swordswoman-front.png 570x700 が 3.5→1.0 秒、yukionna.png 512x768 が 6.8→0.25 秒、832x1216 が 10.8→0.7 秒と 22.5→1.0 秒、4K（2160x3840）は 7〜11 秒（前の版の 4K は測っていない）
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: アタリの遅さの担当（claude/FIX-atari-slow-1213）
+- 止める試験: tests/test_atari_speed.py の test_832x1216_does_not_stall と test_same_regions_as_before
