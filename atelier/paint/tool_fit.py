@@ -111,7 +111,13 @@ def fit_ops(ops: list, dist: np.ndarray, brushes: dict) -> list:
         ok = size_i * k >= 0.5
         band = np.where(size_i >= op.size - 1e-9, 99, np.floor(np.log2(np.maximum(size_i, 0.25))))
         band[~ok] = -99
-        band = merge_short_runs(band, pts, max(SHORT_RUN_PX, op.size))
+        if op.kind == "fill":
+            # 塗りは、区間ごとに自分の太さより短い所だけを細い方へそろえる。1 本の筆の太さ（太い筆で 36 画素ほど）より短い所を
+            # 全部そろえると、形の中ほどの太い区間まで縁の細い区間にそろい、脚や髪の面が 1 画素の筆だけで塗られた
+            # （そのあとの描き足しと画素合わせが細い筆で何千本も往復し、プリンターの印字のように見えた）
+            band = merge_short_runs(band, pts, SHORT_RUN_PX, full=op.size)
+        else:
+            band = merge_short_runs(band, pts, max(SHORT_RUN_PX, op.size))
         start = 0
         for i in range(1, len(pts) + 1):
             if i < len(pts) and band[i] == band[start]:
@@ -156,9 +162,11 @@ def steer(dist: np.ndarray, pts: np.ndarray) -> np.ndarray:
 SHORT_RUN_PX = 4.0   # 太さを替えて切った区間がこれより短ければ、隣の細い方の区間に入れる（1 本の線を短いかけらに切らない）
 
 
-def merge_short_runs(band: np.ndarray, pts: np.ndarray, shortest: float = SHORT_RUN_PX) -> np.ndarray:
+def merge_short_runs(band: np.ndarray, pts: np.ndarray, shortest: float = SHORT_RUN_PX, full: float | None = None) -> np.ndarray:
     """太さの段（band）の続く区間のうち、道のりが shortest（既定は SHORT_RUN_PX。fit_ops は筆の太さ）より短い所を、隣の区間の細い方（段の小さい方）にそろえる。
-    筆を上げる所（-99）は変えない（そこは一番細い太さでも届く所）。細い方へそろえるので、はみ出しは増えない"""
+    筆を上げる所（-99）は変えない（そこは一番細い太さでも届く所）。細い方へそろえるので、はみ出しは増えない。
+    full（元の太さ）を渡すと、区間ごとの長さの下限を、その区間の太さ（段 b は 2**b 画素、99 は full）の 1.5 倍（full まで）と
+    shortest の大きい方にする（太さの 1 倍では、太い区間が短いかけらの点になって増えた。1.5 は私の推測）"""
     band = band.copy()
     if len(band) < 3:
         return band
@@ -171,7 +179,8 @@ def merge_short_runs(band: np.ndarray, pts: np.ndarray, shortest: float = SHORT_
         for i, (a, b) in enumerate(zip(starts, ends)):
             if band[a] == -99 or len(starts) == 1:
                 continue
-            if seg[b - 1] - seg[a] >= shortest:
+            need = shortest if full is None else max(shortest, min(full, 1.5 * (full if band[a] == 99 else 2.0 ** band[a])))
+            if seg[b - 1] - seg[a] >= need:
                 continue
             nb = [band[starts[i - 1]]] if i > 0 else []
             nb += [band[starts[i + 1]]] if i + 1 < len(starts) else []
