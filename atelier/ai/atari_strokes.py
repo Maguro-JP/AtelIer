@@ -525,9 +525,10 @@ SHOULDER_SHARE = 0.85     # 肩の高さは、顎の下 1.2 頭の間で、主�
 BODY_WIDE = 2.6           # 胴の区間とみる幅の上限（頭の高さの倍）。これより広い行は腕や持ち物が胴に付いている（私の推測）
 HIP_RANGE = (0.38, 0.47)  # 股（脚が 2 本に分かれる所）とみる高さは、頭のてっぺんから足の裏までのこの割合の間（私の推測）。
                           # 前は 0.62 まで取り、スカートや短パンの裾（脚が分かれて見え始める所）を股と読んで、腰の線を裾に引いた（手本の剣士の正面・背面）
-HIP_SHARE = 0.38          # 股が測れないときの腰の高さ（てっぺんから足の裏までの割合）。手本の 9 体の腰は 0.35〜0.39（太った人だけ 0.46）。
-                          # 前は figure_guess.HIP_AT（0.5）で、どの絵でも腰の線が太ももの上に下がった
-HIP_BELOW = 1.3           # 股が測れないときも、腰は肩の関節から頭の高さのこの倍より下（手本の 9 体と人形で 1.1〜1.9 倍。私の推測）
+HIP_SHARE = 0.37          # 股が測れないときの腰の高さ（てっぺんから足の裏までの割合）。手本の 9 体の腰は 0.35〜0.39（太った人だけ 0.46）。
+                          # 前は figure_guess.HIP_AT（0.5）で、どの絵でも腰の線が太ももの上に下がった。0.38 では脚の長い剣士の 3 体で腰の線が帯の下へ出た
+HIP_BELOW = 1.15          # 股が測れないときも、腰は肩の関節から頭の高さのこの倍より下（手本の 9 体と人形で 1.1〜1.9 倍。私の推測）。
+                          # 1.3 では頭の大きい剣士の正面で、腰の線が帯の下へ出た。1.12 より小さいと人形の腰が胸に上がる
 SHOULDER_WIDE = 1.5       # ただし幅が頭の高さのこの倍に届けば肩とみる（裾の広がる上着で、一番広い幅が裾の幅になる。私の推測）
 SHOULDER_OVER_NECK = 0.7  # または首の幅より頭の高さのこの倍だけ広い（前の開いた上着で、胴の区間が白いシャツだけになる絵。私の推測）
 NECK = 0.1                # 肩は顎から頭の高さのこの倍より下（腕を上げた絵では顎の高さから腕の幅になる。私の推測）。
@@ -538,6 +539,9 @@ HEAD_UP = 1.9             # 頭のてっぺんは、顎から顔の肌の幅の�
 HEAD_WIDE = 2.0           # 髪を含む頭の幅は、顔の肌の幅のこの倍まで（手本のおかっぱで 1.7 倍。私の推測）
 HEAD_TALL = 1.3           # 髪を含む頭の高さは、髪を含む幅のこの倍まで（手本の 9 体で 1.0〜1.25 倍。私の推測）
 CROWN_LEAST = 0.3         # 載っている塊を顔に取るのは、一番大きな肌の塊のこの倍以上のときだけ（私の推測）
+PROFILE_FACE = 0.35       # 顔の肌の幅が髪を含む頭の幅のこの割合より細ければ横向きとみる（手本の正面 0.5〜1.0、剣士の横向き 0.21。私の推測）
+PROFILE_SHOULDER = 0.65   # 横向きの肩の高さは、顎の下で胴の区間の幅が頭の高さのこの倍に初めて届く行（剣士の横向きの肩で 0.63 倍。私の推測）
+PROFILE_HALF = 0.3        # 横向きの肩の印は、肩の行の胴の区間の真ん中から区間の幅のこの倍ずつ前と後ろ（私の推測）
 CROWN = 0.15              # 顔の肌の塊の上の、この割合（塊の高さの倍）の行に肌でない主役の形（髪・帽子）があれば、頭の載った顔とみる（私の推測）
 
 
@@ -550,6 +554,31 @@ def _crowned(m, sk, sl, bh):
     q = (x1 - x0) // 4
     row_m, row_s = m[y, x0 + q:x1 - q], sk[y, x0 + q:x1 - q]
     return len(row_m) > 0 and float((row_m & ~row_s).mean()) >= 0.5
+
+
+def _skin_cap(m, sk, lab, best, top, tall, least):
+    """一番大きな肌の塊 best が肌の色の帽子なら、その下の顔の肌の塊 (広さ, 枠, 番号) を返す。帽子でなければ None。
+    帽子とみるのは、塊の上の端が主役の形のてっぺん（その上に髪も帽子も無い）にあり、その下に、帽子の下の端と高さが重なって
+    （つばが額を隠す）、帽子の幅の中で、すぐ上に肌でない主役の形（髪）が載った肌の塊があるとき。横向きの顔の肌は細いので、
+    顔の形の縦横の比では選ばない。禿げた頭は顔と頭が 1 つの塊なので、その下の首の塊は塊と高さが重ならず、上に髪も載らない。
+    前は帽子を顔と読み、頭の丸の顎が帽子の下の端になって、肩の線を首の上（髪の高さ）に引いた（手本の剣士の横向き）"""
+    from scipy import ndimage
+    b = best[1]
+    bh = b[0].stop - b[0].start
+    if b[0].start > top + 0.02 * tall or _crowned(m, sk, b, bh):
+        return None
+    face = None
+    for k, sl in enumerate(ndimage.find_objects(lab), 1):
+        if k == best[2] or sl is None:
+            continue
+        area = int((lab[sl] == k).sum())
+        if area < least or not (b[0].start + 0.5 * bh <= sl[0].start < b[0].stop < sl[0].stop):
+            continue
+        if not (b[1].start <= (sl[1].start + sl[1].stop) / 2 <= b[1].stop):
+            continue
+        if _crowned(m, sk, sl, sl[0].stop - sl[0].start) and (face is None or area > face[0]):
+            face = (area, sl, k)
+    return face
 
 
 def _runs(row):
@@ -607,6 +636,9 @@ def _skin_head(base, m, top, bottom):
         best = crowned
     if best is None:
         return None
+    cap = _skin_cap(m, sk, lab, best, top, tall, least)
+    if cap is not None:   # 一番大きな塊は肌の色の帽子。顎と目は帽子の下の顔の塊で測り、頭のてっぺん・幅・真ん中の列は帽子で測る
+        best, cap = cap, best[1]
     sl = best[1]
     fx0, fx1, fy0, chin = sl[1].start, sl[1].stop, sl[0].start, sl[0].stop
     blob = lab[sl] == best[2]
@@ -620,8 +652,12 @@ def _skin_head(base, m, top, bottom):
     if len(cols):
         fx0, fx1 = sl[1].start + int(cols[0]), sl[1].start + int(cols[-1]) + 1
     fw = fx1 - fx0
+    face_w = fw
     c = int((fx0 + fx1) / 2)
     r = fy0
+    if cap is not None:   # 横向きの顔の肌は細いので、頭の大きさの物差しと頭の真ん中の列は帽子の幅で取る
+        fw = cap[1].stop - cap[1].start
+        c = int((cap[1].start + cap[1].stop) / 2)
     # 頭のてっぺん: 顔の真ん中の列を上へたどった主役の形の端。前髪が額を隠すと肌の塊は顔の下の半分だけになるので、
     # 顔の肌の高さではなく幅（額が隠れても変わらない）の HEAD_UP 倍まで上る。前は肌の高さの 1.6 倍で止め、頭の丸が髪の上の半分を外した
     while r > 0 and m[r - 1, c] and chin - r < HEAD_UP * fw:
@@ -643,7 +679,7 @@ def _skin_head(base, m, top, bottom):
         # 首の太い人は、顔の肌が首まで同じ幅で続き、細くなる所（顎）が読めない。頭は髪を含めた幅の HEAD_TALL 倍より縦に長くないので、
         # そこで顎を止める（前は首の付け根を顎と読み、頭の丸と肩の線が首の分だけ下にずれた。手本の太った人）
         chin = float(min(chin, r + HEAD_TALL * (widest[1] - widest[0])))
-    return (mid - half, float(r), mid + half, float(chin)), float(c), float(eye)
+    return (mid - half, float(r), mid + half, float(chin)), float(c), float(eye), face_w / max(1.0, 2 * half)
 
 
 def _mask_head(m, top, bottom):
@@ -726,9 +762,10 @@ def mask_frame(base, frame):
     except Exception:   # noqa: BLE001  scipy が無ければ主役の形の首で測る
         got = None
     if got is not None:
-        (x0, t, x1, chin), nose_x, eye_y = got
+        (x0, t, x1, chin), nose_x, eye_y, face_share = got
         src["頭"] = "skin"
     else:
+        face_share = 1.0
         got = _mask_head(m, top, bottom)
         if got is None:
             return None
@@ -741,24 +778,42 @@ def mask_frame(base, frame):
     tall = (foot if foot is not None else bottom) - t
     if tall < 2.5 * H:
         return None
-    # 肩
+    # 胴の幅は、主役の形の穴を埋めて測る。白い鎧や肩当ての中の明るい所は紙と同じ色で主役の形に穴が開き、行の区間が
+    # 鎧の切れ端になった（手本の剣士: 中心線が胸当ての切れ端の真ん中を左右に行き来して折れ、横向きの肩の区間が首の幅のままだった）
+    try:
+        from scipy import ndimage
+        body = ndimage.binary_fill_holes(m)
+    except Exception:   # noqa: BLE001  scipy が無ければ穴のまま
+        body = m
+    # 肩（正面と背面は穴のままの形で測る。穴を埋めると腕と胴が 1 つの区間になって一番広い幅が広がり、肩が胸まで下がった）
+    profile = face_share < PROFILE_FACE
     band = []
     for y in range(int(chin), int(min(h - 1, chin + 1.2 * H))):
-        run = _run_at(m[y], int(round(cx)))
+        run = _run_at((body if profile else m)[y], int(round(cx)))
         band.append((y, run, 0 if run is None else min(run[1] - run[0], BODY_WIDE * H)))
     widest = max((b[2] for b in band), default=0)
     neck_w = min((b[2] for b in band if b[0] <= chin + 0.5 * H and b[2] > 0), default=0)
-    need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H, neck_w + SHOULDER_OVER_NECK * H))
+    if profile:
+        # 横向き: 肩の厚みは頭の高さより細く、胴は胸と腕で下へ広がるので、正面の幅の決まりでは肩が胸の下まで下がるか読めなかった
+        need = PROFILE_SHOULDER * H
+    else:
+        need = max(0.9 * H, min(SHOULDER_SHARE * widest, SHOULDER_WIDE * H, neck_w + SHOULDER_OVER_NECK * H))
     pick = next((b for b in band if b[0] >= chin + NECK * H and b[2] >= need), None)
     if pick is None:
         return None
     sh_y, sh_run = pick[0], pick[1]
     # 肩の幅は、体の真ん中から区間の近い方の端までで測る（左右の短い方）。床や壁に落ちた影は人物の片側だけに付いて区間を広げ、
     # 区間の半分の幅では影の上に肩の印が乗った（手本の黒いジーンズの人）
+    sx = cx
     half = min(max(min(cx - sh_run[0], sh_run[1] - cx) - 0.25 * H, 0.5 * H), 1.1 * H)
+    if profile:
+        # 横向きの胴は頭の真ん中の下に無く（頭は前へ出る）、肩の区間も頭より細い。肩は区間の真ん中に、区間の内側の幅で置く
+        # （頭の真ん中から半頭ずつ置くと、肩の印が胴の外の紙に出て、肩の線が引かれなかった）
+        sx = (sh_run[0] + sh_run[1]) / 2
+        half = PROFILE_HALF * (sh_run[1] - sh_run[0])
     edge = {}
     for s, sign in (("右", -1), ("左", 1)):
-        c = int(round(min(w - 1, max(0, cx + sign * half))))
+        c = int(round(min(w - 1, max(0, sx + sign * half))))
         lo = int(chin + NECK * H)   # 首より下から読む（顎の横に垂れた髪の縁を肩の縁と読まない）
         col = np.nonzero(m[lo:int(min(h, chin + 1.4 * H)), c])[0]
         edge[s] = lo + col[0] if len(col) else sh_y
@@ -766,7 +821,7 @@ def mask_frame(base, frame):
     if abs(edge["右"] - edge["左"]) > TILT_MOST * H:   # 片方の列が肩当てや髪の縁を読んだ。傾きは読めないので水平に置く
         edge = {"右": mid, "左": mid}
     # 肩の関節は肩の上の縁より少し下（頭の高さの 0.15 倍。私の推測）。左右の高さの差は、それぞれの列の上の縁の差のまま
-    shoulders = {s: (float(cx + sign * half), float(sh_y + 0.15 * H + (edge[s] - mid))) for s, sign in (("右", -1), ("左", 1))}
+    shoulders = {s: (float(sx + sign * half), float(sh_y + 0.15 * H + (edge[s] - mid))) for s, sign in (("右", -1), ("左", 1))}
     src["肩"] = "mask"
 
     def legs_at(y, mid=None, near=None):   # 脚の区間: 体の真ん中の右と左で、それぞれ一番広い脚の幅の区間（剣や裾の切れ端より脚が広い）
@@ -805,7 +860,7 @@ def mask_frame(base, frame):
     center = []
     x = cx
     for y in np.linspace(chin, hip_y, 7):
-        run = _run_at(m[int(min(h - 1, y))], int(round(x)))
+        run = _run_at(body[int(min(h - 1, y))], int(round(x)))
         if run is not None and run[1] - run[0] <= BODY_WIDE * H:
             mx = (run[0] + run[1]) / 2
             if abs(mx - x) <= 0.35 * H:
@@ -842,7 +897,7 @@ def mask_frame(base, frame):
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,
-            "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "mask": m, "feet_y": foot,
+            "elbows": elbows, "wrists": wrists, "knees": knees, "ankles": ankles, "mask": body, "feet_y": foot,
             "center_line": center, "measured": src}
 
 
