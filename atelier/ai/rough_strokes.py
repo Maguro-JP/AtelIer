@@ -905,7 +905,9 @@ def silhouette_lines(subject, tol=SILHOUETTE_TOL):
 
 
 def _split(pts, piece, overlap):
-    """点の列を、長さ piece 前後の線に分ける（となりと overlap だけ重ねる）。短ければそのまま"""
+    """点の列を、長さ piece 前後の線に分ける（となりと overlap だけ重ねる）。短ければそのまま。
+    分け目は辺の途中に点を足して置く。前は分け目の内にある頂点だけを拾い、長い辺（まっすぐな外形）の途中で分けると、
+    分け目をまたぐ辺がどの線にも入らず、外形が途切れた（途切れた外形の欠片が、検品で「体から離れている物」と数えられた）"""
     import numpy as np
     seg = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
     total = sum(seg)
@@ -913,12 +915,18 @@ def _split(pts, piece, overlap):
         return [pts]
     n = max(2, round(total / piece))
     cum = np.concatenate([[0.0], np.cumsum(seg)])
+
+    def at(c):
+        i = min(len(seg) - 1, max(0, int(np.searchsorted(cum, c, side="right")) - 1))
+        t = 0.0 if seg[i] <= 0 else min(1.0, max(0.0, (c - cum[i]) / seg[i]))
+        (x0, y0), (x1, y1) = pts[i][:2], pts[i + 1][:2]
+        return (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
     out = []
     for k in range(n):
         a, b = max(0.0, k * total / n - overlap / 2), min(total, (k + 1) * total / n + overlap / 2)
-        idx = [i for i, c in enumerate(cum) if a <= c <= b]
-        if len(idx) >= 2:
-            out.append([pts[i] for i in idx])
+        part = [at(a)] + [tuple(pts[i][:2]) for i, c in enumerate(cum) if a < c < b] + [at(b)]
+        if b > a:
+            out.append(part)
     return out or [pts]
 
 
@@ -1416,6 +1424,67 @@ def _tone_lines(base, subject, k, lw, rng):
     return out
 
 
+FACE_MARK_PRESSURE = (0.35, 0.65)   # 目・眉・鼻・口の鉛筆の線の筆圧（0.25〜0.55 では紙の目に消えて見えなかった。私の推測）
+BROW_LIFT = 0.9        # 眉は目の上の端から目の高さのこの倍だけ上（私の推測）
+NOSE_DOWN = 0.32       # 鼻は両目の中ほどから、両目の間の距離のこの倍だけ下（アニメ調の手本の 1 枚で 0.31。私の推測）
+MOUTH_DOWN = 0.68      # 口は両目の中ほどから、両目の間の距離のこの倍だけ下（手本の 1 枚で 0.69、顎の線は 0.97。1.0 では顎の線に寄って口が顎に乗った。私の推測）
+MOUTH_SNAP = 0.15      # 口を寄せる暗い所を探す半径（両目の間の距離の倍。顎の線まで届かない広さ）
+MOUTH_WIDE = 0.4       # 口の幅（両目の間の距離の倍。私の推測）
+
+
+def _face_marks(base, lw):
+    """顔の中の目・眉・鼻・口の位置に置く、鉛筆の軽い線。目の位置と形は eye_strokes.find（顔の肌の中の対になる目）で測り、
+    眉・鼻・口は両目の位置と間の距離から置く（口は、置く所の近くの一番暗い所へ寄せる）。目が読めない絵では何も置かない。
+    顔は全身の絵の中では小さく、境目や筋から線を取ると前髪と顔の輪郭の線に飲まれて、目鼻口が描かれず顔の向きが読めなかった"""
+    import numpy as np
+    from atelier.ai import eye_strokes
+    try:
+        eyes = eye_strokes.find(base)
+    except Exception:   # noqa: BLE001  目が測れなくても、ほかの線は描く
+        eyes = None
+    if not eyes or len(eyes) != 2:
+        return []
+    w, h = base.size
+    fw = max(1.0, 0.8 * lw)
+    out = []
+
+    def put(pts, lo=FACE_MARK_PRESSURE[0], hi=FACE_MARK_PRESSURE[1]):
+        one = sh.stroke(TOOL, COLOR, fw, pts, "細部", w, h, low=lo, high=hi)
+        if len(one["points"]) >= 2:
+            out.append(one)
+    for e in eyes:
+        put(e["upper"])                                  # 上まぶた
+        lower = e["lower"]
+        if len(lower) >= 2:
+            put(lower[:max(2, int(round(0.6 * len(lower))))], hi=0.4)   # 下まぶたは目尻の側だけ軽く
+        ring = eye_strokes.iris_path(e)
+        if ring:
+            put(ring, hi=0.45)                           # 瞳
+        x0, y0, x1, y1 = e["box"]
+        by = y0 - BROW_LIFT * e["height"]
+        put([(x0 - 0.1 * e["width"], by + 0.25 * e["height"]), ((x0 + x1) / 2, by), (x1 + 0.1 * e["width"], by + 0.15 * e["height"])], hi=0.45)
+    (lx, ly), (rx, ry) = [(e["iris"][0], e["iris"][1]) for e in eyes]
+    d = max(4.0, math.hypot(rx - lx, ry - ly))
+    mx, my = (lx + rx) / 2, (ly + ry) / 2
+    ux, uy = -(ry - ly) / d, (rx - lx) / d   # 顔の下向き（両目を結ぶ線に直角）
+    nx, ny = mx + ux * NOSE_DOWN * d, my + uy * NOSE_DOWN * d
+    put([(nx, ny - 0.08 * d), (nx + 0.04 * d, ny + 0.06 * d)], hi=0.4)
+    cx, cy = mx + ux * MOUTH_DOWN * d, my + uy * MOUTH_DOWN * d
+    gray = np.asarray(base.convert("L"), np.float32)
+    r = max(2, int(MOUTH_SNAP * d))
+    X0, X1 = max(0, int(cx - r)), min(w, int(cx + r) + 1)
+    Y0, Y1 = max(0, int(cy - r)), min(h, int(cy + r) + 1)
+    if X1 > X0 and Y1 > Y0:
+        win = gray[Y0:Y1, X0:X1]
+        yy, xx = np.unravel_index(int(np.argmin(win)), win.shape)
+        if win.min() < np.median(win) - 25:
+            cx, cy = X0 + xx, Y0 + yy
+    half = MOUTH_WIDE * d / 2
+    put([(cx - half * (rx - lx) / d, cy - half * (ry - ly) / d), (cx + ux * 0.05 * d, cy + uy * 0.05 * d),
+         (cx + half * (rx - lx) / d, cy + half * (ry - ly) / d)], hi=0.45)
+    return out
+
+
 def pencil_plan(base):
     """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
     返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
@@ -1436,6 +1505,7 @@ def pencil_plan(base):
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
     details, back = _detail_lines(base, atari + forms, subject_full, lw)
+    details = _face_marks(base, lw) + details
     tone = _tone_lines(base, subject, k, lw, rng)
     out = atari + forms + sketch + details + back + tone
     info = dict(info)

@@ -149,6 +149,26 @@ class RoughQuickPencilTest(unittest.TestCase):
             ink = np.asarray(stroke_render.render(inner, raw.size).convert("L").crop(face)) < 240
             self.assertGreater(float(ink.mean()), FACE_INK_LEAST, (name, round(float(ink.mean()), 4)))
 
+    def test_eyes_nose_mouth_are_drawn_where_they_are(self):
+        """目が測れる絵（アニメ調の手本）には、目・眉・鼻・口の軽い線を置き、上から目・鼻・口の順で、口は顎の線より上にある。
+        前は顔の中が前髪と輪郭の線だけで、顔の向きが読めなかった。口を両目の間の距離の 1.0 倍の下に置いた版は、顎の線に乗った"""
+        from atelier.ai import eye_strokes
+        name, raw, strokes = [g[:3] for g in self.got if g[0].endswith("anime-ideal-female.png")][0]
+        eyes = eye_strokes.find(raw)
+        self.assertIsNotNone(eyes, name)
+        marks = rough_strokes._face_marks(raw, 2.0)
+        self.assertEqual(len(marks), 10)   # 片目ずつ上まぶた・下まぶた・瞳・眉、鼻、口
+        self.assertTrue(all(m["what"] == "細部" and m["tool"] == "pencil" for m in marks))
+        mid = lambda m: float(np.mean([p[1] for p in m["points"]]))   # noqa: E731
+        eye_y = float(np.mean([e["iris"][1] for e in eyes]))
+        cx = int(np.mean([e["iris"][0] for e in eyes]))
+        gray = np.asarray(raw.convert("L"), np.float32)
+        chin = next(y for y in range(int(eye_y) + 5, raw.height) if gray[y, cx - 6:cx + 6].min() < 100)
+        nose, mouth = mid(marks[-2]), mid(marks[-1])
+        self.assertLess(eye_y, nose, name)
+        self.assertLess(nose, mouth, name)
+        self.assertLess(mouth, chin - 2, (name, mouth, chin))
+
     def test_every_part_is_drawn_inside(self):
         """頭・胴・脚の高さ（主役の高さを 3 つに分けた帯）のどれにも、中の線（外形でない、部位の境・服・しわの線）がある"""
         from scipy import ndimage
@@ -193,6 +213,25 @@ class RoughHasNoEraserTest(unittest.TestCase):
         rough = ToolJob(sample, "line", "pencil", erase=False).refine(layer, 0)
         self.assertTrue([op for op in with_eraser if op.kind == "erase"])   # 試験の絵が消しゴムを呼ぶ形であること
         self.assertEqual([op for op in rough if op.kind == "erase"], [])
+
+
+class OutlinePiecesJoinTest(unittest.TestCase):
+    """長い外形を分けた線は、分け目で途切れない（となりの線と重なる）。前は分け目の内にある頂点だけを拾い、
+    まっすぐな長い辺の途中で分けると、分け目をまたぐ辺がどの線にも入らなかった。偽の模型の絵（128×192、種 19）で、
+    体の左の外形が y 77〜99 で途切れて頭の輪が閉じず、目が「体から離れている物」と数えられ、Pro の 1 枚目が
+    検品を通らない途中の絵になってキャンバスに置かれなかった（tests/test_reveal_pro_only.py）"""
+
+    def test_split_pieces_cover_the_whole_line(self):
+        pts = [(42.0, 175.0), (42.0, 55.0), (44.0, 49.0), (52.0, 43.0)]   # まっすぐな長い辺（120 画素）に短い辺が続く
+        parts = rough_strokes._split(pts, 57.6, 3.84)
+        self.assertGreater(len(parts), 1)
+        self.assertEqual(tuple(parts[0][0][:2]), pts[0][:2])
+        self.assertAlmostEqual(parts[-1][-1][0], pts[-1][0], places=6)
+        self.assertAlmostEqual(parts[-1][-1][1], pts[-1][1], places=6)
+        for a, b in zip(parts, parts[1:]):
+            # となりの線の始まりは、前の線の終わりより手前（重なっている）。左の外形は上へ進むので y で比べる
+            self.assertLessEqual(b[0][1], 175.0)
+            self.assertGreaterEqual(b[0][1], a[-1][1] - 1e-6, (a[-1], b[0]))
 
 
 if __name__ == "__main__":
