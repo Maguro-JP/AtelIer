@@ -146,6 +146,75 @@ class LineArtTracesThePicture(unittest.TestCase):
         self.assertLess(trace_lines.agreement(drawn(paths, shift=6), ref)["precision"], 0.6)
 
 
+def ink_until_clean(path, request, width):
+    """Pro を清書まで 1 回流し（模型は呼ばない）、線画と清書のストロークを返す"""
+    ref = Image.open(path).convert("RGB")
+    if width:
+        ref = ref.resize((width, round(ref.height * width / ref.width)))
+
+    class Painter:
+        model = "fake"
+
+        def paint(self, *_a, **_k):
+            return ref.copy()
+
+    shown = {}
+
+    def preview(img):
+        tag = img.info.get(phases.PHASE_TAG) or {}
+        shown.setdefault(tag.get("layer"), list(tag.get("strokes") or []))
+        if tag.get("layer") == "清書":
+            raise _Enough
+
+    with TemporaryDirectory() as folder:
+        try:
+            phases.draw(Painter(), request, 7, ref.size, Path(folder), checks=Clean, only_draw=True,
+                        prefer_quality=True, original_request=request, on_preview=preview)
+        except _Enough:
+            pass
+    assert "線画" in shown and "清書" in shown, list(shown)
+    return ref, shown["線画"], shown["清書"]
+
+
+class CleanInkCarriesMoreThanLineArt(unittest.TestCase):
+    """清書（G ペン）は線画の線をなぞるだけで終わらず、線画の道が落とした元絵の線（兜の格子・鍔・輪郭の切れ目のような短い線）と、
+    線画で引かなかった髪の 1 本 1 本を引く（利用者の指摘「ラフ画から清書まで線の量が少なくて、描きたい絵がわからない」
+    「線画は細部まで確り描く必要は無い。清書以降に時間をあげてほしい」）。実寸の騎士（832×1216）で、直す前は清書が線画と同じ
+    164 本・再現率 0.854、直した後は 183 本・0.886。足す線は G ペンの入り抜きで切れ端に見えない長さ（短い辺の 3%）からにしている"""
+
+    def test_knight_clean_ink_adds_the_missed_lines(self):
+        from atelier.paint import stroke_render
+
+        ref, line, clean = ink_until_clean(KNIGHT, "a knight standing, full body", 0)
+        got_line = trace_lines.agreement(stroke_render.render(line, ref.size), ref)
+        got_clean = trace_lines.agreement(stroke_render.render(clean, ref.size), ref)
+        numbers = {"線画": (len(line), got_line), "清書": (len(clean), got_clean)}
+        self.assertGreaterEqual(len(clean), len(line) + 10, numbers)
+        self.assertGreaterEqual(got_clean["recall"], 0.88, numbers)
+        self.assertGreaterEqual(got_clean["recall"], got_line["recall"] + 0.03, numbers)
+        self.assertGreaterEqual(got_clean["precision"], 0.9, numbers)   # 足した線も元絵の線の上にある
+
+    def test_line_art_leaves_hair_strands_to_the_clean_ink(self):
+        """線画は髪の 1 本 1 本（髪の上の短い補足の線）を引かず、清書が引く。線画の線の数は減っても、清書には全部ある"""
+        import math as _m
+
+        from atelier.ai import hair_strokes
+
+        ref, line, clean = ink_until_clean(FEMALE, "a girl standing, full body", 0)
+        hair = hair_strokes.mask(ref, ref.size)
+        self.assertIsNotNone(hair)
+        u = min(ref.size)
+
+        def strands(strokes):
+            minor = [[p[:2] for p in s["points"]] for s in strokes if s.get("what") == "形の補足"]
+            flags = hair_strokes.hair_paths(minor, hair)
+            return [p for p, f in zip(minor, flags)
+                    if f and sum(_m.dist(a, b) for a, b in zip(p, p[1:])) < phases.HAIR_STRAND * u]
+
+        self.assertEqual(strands(line), [], "線画に髪の 1 本 1 本の線がある")
+        self.assertGreater(len(clean), len(line))
+
+
 def _wobble(points):
     """2 画素おきの向きの変化（曲率）の、隣どうしの差の中央値（度）。なめらかな曲線は 0 に近い"""
     q = np.asarray([p[:2] for p in points], float)

@@ -44,17 +44,20 @@ from atelier.paint.tool_ops import rgb_on_white
 
 class ToolJob:
     """1 つの工程を道具で描く頼み。kind は line（線の工程）か fill（塗りの工程）、tool は工程の画材（tool_motion.TOOLS の鍵）、
-    sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）"""
+    sample は手本、below は塗りの工程で下に見えている絵（RGB）、color は線の道具の 1 色の指定（無ければ手本のインクの色）。
+    parts は線の工程で道具を使い分けるときの [(道具, 受け持ちの画素の bool の配列), ...]（清書の G ペンと細いペン）。
+    並びの順に描く。無ければ全部を tool で描く。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True, parts=None):
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
         # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
         # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
         self.sample = rgb_on_white(sample)
         self.raw = self.sample
         self.kind, self.tool, self.color = kind, tool, color
-        # 消しゴムを使うか。ラフ画は鉛筆で描き重ねるだけで、消しゴムで消して直さない（ハイライトも消して作らず、紙の白を残す）
+        # 消しゴムを使うか。ラフ画は鉛筆で描き重ねるだけで、消しゴムで消して直さない
         self.erase = erase
+        self.parts = [(t, np.asarray(m, bool)) for t, m in parts] if parts and kind == "line" else None
         h, w = self.sample.shape[:2]
         self.below = rgb_on_white(below) if below is not None else np.full((h, w, 3), 255, np.uint8)
         self.region = None
@@ -91,6 +94,14 @@ class ToolJob:
             self.gmap = out.get("gmap")
             # 塗りの工程では消しゴムを出さない（下のレイヤーの線は消せず、消しゴムだけが絵の上に出た）
             return [op for op in ops if op.kind != "erase"]
+        if self.parts:
+            ops = []
+            for tool, mine in self.parts:
+                got = line_ops(self.sample, tool, color=self.color, start=start, only=mine)
+                if got:
+                    start = tuple(got[-1].points[-1][:2])
+                ops += got
+            return ops
         return line_ops(self.sample, self.tool, color=self.color, start=start)
 
     def score(self, layer_rgba: np.ndarray) -> dict:
@@ -105,6 +116,15 @@ class ToolJob:
             ops = refine_fill(layer_rgba, self.below, self.sample, self.tool, round_no, start, protect=self.protect)
             for op in ops:
                 op.group = None   # 全部の色を塗ったあとの直し。色ごとの整えはしない
+            return ops
+        if self.parts:
+            ops = []
+            for k, (tool, mine) in enumerate(self.parts):
+                got = refine_lines(layer_rgba, self.sample, tool, self.color, round_no, start, protect=self.protect,
+                                   only=mine, erase=self.erase and k == 0)
+                if got:
+                    start = tuple(got[-1].points[-1][:2])
+                ops += got
             return ops
         ops = refine_lines(layer_rgba, self.sample, self.tool, self.color, round_no, start, protect=self.protect)
         return ops if self.erase else [op for op in ops if op.kind != "erase"]
@@ -185,7 +205,12 @@ class ToolPlayer:
     # 線画（細いペン）と清書（G ペン）は 1 本ずつ丁寧に引く工程。ラフ画・アタリと同じ 20 秒に収めると、実寸の線画（約 14,000 画素の線）を
     # 人の手の 4 倍ほどの速さで引き、適当に速く描いて見えた（2026-12-12）。目安を長くし、線と線の間に少し間を置く（どちらも私の推測）
     CAREFUL_TOOLS = ("pen", "gpen")
-    CAREFUL_SECONDS = 75.0   # 線画・清書の道具の時間の目安（実の秒）
+    CAREFUL_SECONDS = 75.0   # 線画・清書の道具の時間の目安（実の秒）。下の TOOL_SECONDS が工程ごとに配り直す
+    # 工程ごとの配り直し（2026-12-13、利用者の指摘「線画はペンだけだから細部まで確り描く必要は無い。時間を取られるよりは、清書以降に
+    # 時間をあげてほしい」）。線画（細いペン）の目安を 30 秒縮め、その分を清書（G ペン）に 20 秒、塗りから仕上げまでの 5 工程に 2 秒ずつ回す。
+    # 合計は変えない。どれも目安で、超えそうなら速めるだけ（止めない・捨てない）。秒の配り方は私の推測
+    TOOL_SECONDS = {"pen": CAREFUL_SECONDS - 30.0, "gpen": CAREFUL_SECONDS + 20.0}
+    COLOR_SECONDS = PHASE_SECONDS + 2.0   # 塗りから仕上げまで（筆で面を塗る工程）の目安
     CAREFUL_REST = (0.08, 0.2)   # 線画・清書で、1 本引き終えてから次の線を引き始めるまでに置く間（実の秒。線ごとに少し違う間）
 
     def __init__(self, canvas, threaded: bool = True):
@@ -408,7 +433,9 @@ class ToolPlayer:
 
     def phase_seconds(self) -> float:
         """今の工程の道具の時間の目安（実の秒）"""
-        return self.CAREFUL_SECONDS if self.careful() else self.PHASE_SECONDS
+        if self.careful():
+            return self.TOOL_SECONDS.get(self.job.tool, self.CAREFUL_SECONDS)
+        return self.COLOR_SECONDS if self.job is not None and self.job.kind == "fill" else self.PHASE_SECONDS
 
     def _rest(self, n: int) -> float:
         """n 本目の線の前に置く間（実の秒）。丁寧に引く工程だけ。毎回同じ再生になるよう、線の番号で決める"""

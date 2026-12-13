@@ -120,16 +120,23 @@ def _own(mask: np.ndarray, protect) -> np.ndarray:
     return mask if protect is None else mask & ~protect
 
 
-def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int, start=(0.0, 0.0), protect=None) -> list:
-    """線の工程の描き足しと消し。round_no が進むほど道具の太さの上限を下げる"""
+def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int, start=(0.0, 0.0), protect=None,
+                 only=None, erase: bool = True) -> list:
+    """線の工程の描き足しと消し。round_no が進むほど道具の太さの上限を下げる。
+    only（bool の配列）を渡すと、描き足すのはその画素の中だけ（1 つの工程で道具を使い分けるとき、道具ごとの受け持ち）。
+    erase を外すと消しゴムの操作を作らない（受け持ちを分けた 2 本目から後の道具の回）"""
     t = target_ink(sample)
     d = drawn_ink(layer_rgba)
     h, w = t.shape
     cap = max(1.0, 6.0 / (1 + round_no))
-    extra = _own(d & ~dilate(t, LINE_TOL), protect)
-    keep = (layer_rgba[..., 3] > 0) & ~extra
-    ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
+    ops = []
+    if erase:
+        extra = _own(d & ~dilate(t, LINE_TOL), protect)
+        keep = (layer_rgba[..., 3] > 0) & ~extra
+        ops = _erase_ops(extra, w, max(2.0, cap * 2), start, keep)
     missing = t & ~covered(layer_rgba, sample)
+    if only is not None:
+        missing &= np.asarray(only, bool)
     if missing.sum() >= SPECK:
         ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=missing)
     return ops

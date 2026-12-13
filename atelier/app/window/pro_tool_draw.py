@@ -112,7 +112,8 @@ class ProToolDrawMixin:
         self._pro_tool_used = True
         if tag.get("draw_on_layer"):
             self._pro_draw_on_layer = True   # 工程のレイヤーに描いた物がこの回の結果（描き終わりの絵で描き直さない。_put_pro_final）
-        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool))
+        parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
+        self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag))
         self.stop_button.setEnabled(True)
         self.recorder.add(img)
 
@@ -174,7 +175,7 @@ class ProToolDrawMixin:
         self._pro_layers = live
         return live
 
-    def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None):
+    def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)"""
         if live is None:
             live = self._run_layers()
@@ -210,8 +211,9 @@ class ProToolDrawMixin:
         existing = np.asarray(qimage_to_pil_rgba(layer.image))
         if kind in pro.LINE_KINDS:
             color = PENCIL_COLOR if tool == "pencil" else None   # 鉛筆は芯の 1 色。色鉛筆・ペンは手本の線の色で 1 色ずつ
-            # ラフ画は消しゴムを使わない（描き重ねるだけ。はみ出しを消して直す道具の動きを出さない）
-            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=kind != pro.KINDS[0])
+            parts = pro.tool_parts(parts_tag, img.size, canvas.size_px()) if parts_tag else None
+            # ラフ画は消しゴムを使わない（描き重ねるだけ）
+            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=kind != pro.KINDS[0], parts=parts)
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーを除いて重ねて計算する
         below = qimage_to_pil(canvas.flatten(without=layer))
         # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。
