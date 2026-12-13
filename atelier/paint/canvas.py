@@ -695,7 +695,7 @@ class Canvas(QGraphicsView):
 
     def flatten(self, rect: QRect | None = None, *, without=None) -> QImage:
         """見えているレイヤーを重ねた絵。rect を渡すと、その四角だけを重ねる（全体を重ねたときのその四角と同じ画素）。
-        without に渡したレイヤーは重ねない（表示を切り替えずに、そのレイヤーの下の見え方を計算する。
+        without に渡したレイヤー（1 つか、その並び）は重ねない（表示を切り替えずに、そのレイヤーの下の見え方を計算する。
         隠して重ねて出す往復は、Pro の見張り atelier/paint/pro_guard.py が例外にする）"""
         if rect is None:
             w, h = self.size_px()
@@ -704,8 +704,9 @@ class Canvas(QGraphicsView):
         p = QPainter(out)
         p.translate(-rect.x(), -rect.y())
         painting = self._paint_index() if self.buffer is not None else -1
+        skip = without if isinstance(without, (list, tuple)) else (without,)   # レイヤー 1 つか、その並び
         for i, layer in enumerate(self.layers):
-            if layer.visible and layer is not without:
+            if layer.visible and not any(layer is x for x in skip):
                 p.setOpacity(layer.opacity)
                 blend = self._stroke_blend()
                 if self.buffer is not None and i == painting and blend != "normal":

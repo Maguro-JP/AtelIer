@@ -9,8 +9,9 @@ drawing() の中で例外にする操作:
   例外は 1 つだけ: 色の工程を Plus の塗りと同じ仕組み（atelier/paint/replay_job.py）で塗るとき、replay_paint() で道具の作業の
   レイヤーに、筆の形で置いた所までの画素を写すこと（ほかのレイヤーには写せない）
 - レイヤーの表示の切り替え（Layer.visible の値を変える。確かめる間に隠して出す、も含む）。
-  例外は 1 つだけ: 清書から後の工程に移るときに、ラフ画とアタリを retire_sketches() で 1 回だけ隠すこと
-  （設計: ラフ画とアタリは線画までの物で、清書から後は合成に入れない。隠したら出し直さない）
+  例外は 2 つだけ: 清書から後の工程に移るときに、ラフ画とアタリを retire_sketches() で 1 回だけ隠すこと
+  （設計: ラフ画とアタリは線画までの物で、清書から後は合成に入れない。隠したら出し直さない）と、線を強調しない画風で、
+  塗りを描き終えたあとに線画と清書を retire_ink() で 1 回だけ隠すこと（設計: 線は下絵。色のレイヤーは線の下も面で塗る）
 - 利用者の選択の変更（Canvas.select で別のレイヤーを選ぶ）
 
 drawing() を抜けるときに確かめること（中で 1 回ずつ見張れない物）:
@@ -187,6 +188,23 @@ def retire_sketches(live: dict, kind: str) -> list:
         return []
     hidden = []
     for name in design.SKETCHES:
+        layer = live.get(name)
+        if layer is None or not layer.visible:
+            continue
+        _LOCAL.retiring = layer
+        try:
+            layer.visible = False
+        finally:
+            _LOCAL.retiring = None
+        hidden.append(name)
+    return hidden
+
+
+def retire_ink(live: dict) -> list:
+    """線を強調しない画風の回で、塗りを描き終えたあとに、線画と清書のレイヤー（live の中の物）を隠す。返りは隠した名前。
+    色のレイヤーは線の下も面として塗ってあるので、隠しても穴は開かない。1 回だけ隠し、出し直さない"""
+    hidden = []
+    for name in ("線画", "清書"):
         layer = live.get(name)
         if layer is None or not layer.visible:
             continue

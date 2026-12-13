@@ -722,11 +722,13 @@ class ToolPlayer:
     def tip_state(self):
         """いまの道具の先 (x, y, 半径, 色, 道具, 紙に付いているか)。見せる物が無ければ None"""
         if self.phase == "replay":
+            # 筆先は、塗りの運びの見えている位置（画素を置かずに運んでいるコマも見せる。上げている・待っているときは出さない）
             job = self.job
-            if not job.dabs:
+            tip = getattr(job, "tip", None)
+            if tip is None:
                 return None
-            (_a, (x, y), r) = job.dabs[-1]
-            return (float(x), float(y), r, job.replay.color or (0, 0, 0), job.tool, True)
+            x, y, r = tip
+            return (float(x), float(y), r, job.color or (0, 0, 0), job.tool, bool(getattr(job, "touching", True)))
         if self.phase == "wait" and self.last_op is not None:
             # 比べて次の描き足しを考えている間も、道具は紙の上で止まって見える（上げた形）。隠すと先が消えて見えた
             op = self.last_op
