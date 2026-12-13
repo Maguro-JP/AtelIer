@@ -139,6 +139,8 @@ class SettingsAndDebugMixin:
             self._debug_dock().show()
         elif getattr(self, "_dbg_dock", None) is not None:
             self._dbg_dock.hide()
+        from atelier.app.window import dev_entry
+        dev_entry.apply(self)   # Dev がオンのときだけ項目を出す。オフなら試験の中身を読まない
 
     def _stash_base(self, img):
         """土台の絵の受け口（Job の base_thumb から届く）。土台の絵は内側の基準だけに使い、

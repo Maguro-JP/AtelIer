@@ -843,6 +843,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         from atelier.models import ratings
         ratings.on_change(self._models_changed)
         setting_menu = self.menuBar().addMenu("設定")
+        self.setting_menu = setting_menu   # AtelIer Dev の項目はここに出し入れする（atelier/app/window/dev_entry.py）
         setting_menu.addAction(QAction("設定…", self, shortcut="Ctrl+,", triggered=self.open_settings))
         setting_menu.addAction(QAction("キーの設定…", self, triggered=self.open_keys))
         setting_menu.addAction(QAction("作風の登録…", self, triggered=self.open_favorites,
