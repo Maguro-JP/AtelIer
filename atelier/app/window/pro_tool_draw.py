@@ -105,6 +105,12 @@ class ProToolDrawMixin:
             from atelier.ai import ink_source
             ink_source.check(img, guides=[src.get("ラフ画"), src.get("アタリ")], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
+        if kind in pro.COLOR_KINDS and kind in self._run_layers() and src.get(kind) is not None:
+            # 確かめの工程が同じ色の工程の絵を描き直して送ってきても、塗った物を塗り直さない（前は手本が丸ごと替わり、
+            # 塗った色を上から全部塗り直して、塗りを消して描き直したように見えた。描いた物は消さない・壊さない）
+            self.statusBar().showMessage(f"「{kind}」は描いた物を残します（確かめの描き直しで塗り直しません）", 6000)
+            self.recorder.add(img)
+            return
         src[kind] = img.copy()
         if kind == "塗り":
             self._pro_keep_ink = bool(tag.get("keep_ink", False))   # 線を強調する画風の回か。線の重ねのレイヤーを置くかを決める
