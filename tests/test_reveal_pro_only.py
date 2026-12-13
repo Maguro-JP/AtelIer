@@ -443,6 +443,9 @@ class OldBrushTest(Base):
             if queue.log and queue.current is not None:
                 break
             queue.step(0.016)
+        # 塗りは Plus と同じ筆の再生（replay_job）で、50 倍のままでは 96×128 の塗りが数コマで描き終わり、
+        # 「塗りを描いている最中」に結果を置く場面にならなかった。線画を早送りしたあとは人の手の速さに戻す
+        queue.rate = 1.0
         for _ in range(5):
             queue.step(0.016)
         self.assertEqual([r["name"] for r in queue.log], ["線画"])

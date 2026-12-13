@@ -550,8 +550,14 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         thin = max(width * 0.68, MINOR_WIDTH)
         # 鉛筆の線画は、線の始めと終わりを少し抜いた鉛筆の筆圧にする（ペンの線は一定に近い筆圧）。色は前と同じ濃さで、
         # 清書がこの線をなぞって読めるようにする（低い筆圧の値は私の推測）
-        low, high = (0.6, 0.92) if tool == "pencil" else (0.86, 0.97)
-        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
+        low, high = (0.7, 0.95) if tool == "pencil" else (0.86, 0.97)
+        if getattr(path, "mark", False):
+            # 顔の印（目・眉・口。trace_lines.face_marks）は短くても主の線の濃さで引く。補足の灰では紙の目に消え、顔が白く抜けた
+            strokes.append(sh.stroke(tool, (22, 22, 25), max(thin, width * 0.85), points, "顔", w, h,
+                                     step=width * 0.5, low=0.75, high=1.0))
+            continue
+        # 補足の線（顔の中・髪の流れ・服のしわ）は、前の 68 の灰では鉛筆の紙の目に消え、何の絵か読めなかった。細いまま濃くする（私の推測）
+        strokes.append(sh.stroke(tool, (22, 22, 25) if major else (50, 50, 52),
                                  width if major else thin, points, "輪郭" if major else "形の補足", w, h,
                                  step=None if major else width * 0.68, low=low, high=high))
     if eyes:

@@ -79,6 +79,14 @@ LOOP_FLAT = 15.0      # 小さな輪の中の明るさの幅（95 分位 − 5 �
 WIGGLE_STEP = 0.0075  # 波打ちを数える点の間（割合、短い辺。832 画素の絵で 6 画素）
 CALM_FROM = 0.6       # 長さ 100 画素あたりの曲がりの向きの入れ替わりがこれより多い線だけをならす（描いた線の細かな形は残す。私の推測）
 WIGGLE_BEND = 12.0    # 同じ向きに続けて曲がった角度の和がこれ（度）以上の曲がりだけを数える（画素の段の揺れは数えない）
+# 顔の目・眉・口・鼻の印（2026-12-13、利用者の指摘「顔の線が薄い・目が見つからない」）。全身の絵では目は短い辺の 2〜3% の小さな形で、
+# 線の道（paths）は点・切れ端・小さな輪・影の境を落とす決まりに当たり、yukionna と base-female の線画と清書に目鼻口が 1 本も無かった。
+# 主役の上の方（頭の高さ）にある、まわりより暗い墨（まつ毛・瞳・口の線）を細線化し、道から離れた物だけを顔の印として足す
+MARK_TOP = 0.2        # 印を探すのは、主役の高さの上からこの割合の内（全身の絵の頭。私の推測）
+MARK_LEAST = 0.008    # 印とみる線の長さの下限（割合、短い辺。目の幅の 3 分の 1 ほど。私の推測）
+MARK_MOST = 0.08      # 印とみる線の長さの上限（割合、短い辺）。これより長い暗い線（髪の流れ・輪郭）は道の側が受け持つ（私の推測）
+MARK_DARK = 110       # 印の墨とみる明るさ（0〜255）の上限（まつ毛・瞳・口。私の推測）
+MARK_NEAR = 1         # 点の 7 割より多くが道からこの画素の内にある印は、道と同じ線なので足さない（2 画素では目の輪が頬の線の隣で落ちた）
 
 
 
@@ -173,7 +181,86 @@ def paths(reference):
             continue   # 色の段・照りの縁から生まれた小さな輪・雫
         found.append((length >= MAJOR * min(w, h), length, points))
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
-    return [p for _, _, p in found], sum(major for major, _, _ in found)
+    out = [p for _, _, p in found]
+    try:
+        out += face_marks(reference, out)   # 補足の線として後ろに足す（主の線の数は変えない）
+    except Exception:   # noqa: BLE001  印が測れなくても道は前と同じに返す
+        pass
+    return out, sum(major for major, _, _ in found)
+
+
+def _mark_zone(rgb):
+    """顔の印を探してよい所（bool の配列、rgb の大きさ）: 主役の形の中で、主役の高さの上から MARK_TOP の内。主役が取れなければ None。
+    主役はラフ画と同じ取り方（縁の色と行ごとの左右の縁の色から離れた所）。紙との差の取り方（phase_tools.subject_mask）は、
+    上から下へ色の変わる背景（夜空から雪の床）で絵の全部を主役にした"""
+    import numpy as np
+    from PIL import Image
+    from skimage import color
+    from atelier.ai import rough_strokes
+    edges, _k = rough_strokes.outline_edges(rgb)
+    small, _k = rough_strokes._work_image(rgb)
+    sub = rough_strokes.subject_mask(color.rgb2lab(np.asarray(small, np.float32) / 255.0), edges)
+    if sub is None:
+        return None
+    m = np.asarray(Image.fromarray(sub.astype(np.uint8) * 255).resize(rgb.size, Image.NEAREST)) > 0
+    rows = np.flatnonzero(m.any(axis=1))
+    if not len(rows):
+        return None
+    zone = m.copy()
+    zone[int(rows[0] + MARK_TOP * (rows[-1] - rows[0] + 1)):] = False
+    return zone
+
+
+def face_marks(reference, paths) -> list:
+    """顔の印（目・眉・口・鼻の小さな暗い線）のうち、paths（元の大きさの道）に無い物を、元の大きさの道にして返す"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import distance_transform_edt
+    from skimage.morphology import skeletonize
+
+    from atelier.ai import figure_ink
+    from atelier.ai import phase_tools as pt
+    from atelier.ai import stroke_shapes as sh
+
+    rgb, scale = _work(reference)
+    zone = _mark_zone(rgb)
+    if zone is None:
+        return []
+    lum = np.asarray(rgb.convert("L"), np.float32)
+    ink = (np.asarray(pt.lines_from(rgb).convert("L")) < DARK) & (lum < MARK_DARK) & zone
+    if not ink.any():
+        return []
+    skeleton = skeletonize(ink)
+    h, w = skeleton.shape
+    u = min(w, h)
+    sheet = Image.new("L", (w, h), 0)
+    pen = ImageDraw.Draw(sheet)
+    for path in paths:
+        if len(path) >= 2:
+            pen.line([(p[0] * scale, p[1] * scale) for p in path], fill=255, width=1)
+    drawn = np.asarray(sheet) > 0
+    dist = distance_transform_edt(~drawn) if drawn.any() else np.full((h, w), np.inf)
+    out = []
+    for pixels in figure_ink._chains(skeleton):
+        if len(pixels) < 2:
+            continue
+        length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
+        if not (MARK_LEAST * u <= length <= MARK_MOST * u):
+            continue
+        ys, xs = np.asarray(pixels).T
+        if float((dist[ys, xs] <= MARK_NEAR).mean()) > 0.7:
+            continue
+        smooth = figure_ink._smooth(pixels, SMOOTH)
+        points = sh.rdp([(float(x / scale), float(y / scale)) for y, x in smooth], 0.5)
+        # 色の段・照りの縁の小さな輪は顔の印ではない（主の道と同じく落とす。騎士の鎧の照りが 5 つの輪になった）
+        if len(set(points)) >= 2 and not (_loop(points, length / scale, u / scale) and _color_step(reference, points)):
+            out.append(MarkPath(points))
+    return out
+
+
+class MarkPath(list):
+    """顔の印の道（点の列）。scene_strokes.ink が見分けて、補足の線の薄い灰でなく主の線の濃さで引く（顔の線が薄く、目が読めなかった）"""
+    mark = True
 
 
 def _drop_doubles(found, size):
