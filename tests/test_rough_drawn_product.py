@@ -83,7 +83,15 @@ class RoughDrawnProductTest(unittest.TestCase):
         pencil = f"{PROMPT}, {phases.ROUGH_WORDS}"
         overs = [c for c in painter.trace[end:] if c[0] == "refine" and c[1] == pencil]
         self.assertTrue(overs, "アタリがラフ画に描き重ねていない")
-        self.assertEqual(overs[0][4], drawn, "アタリの下描きの土台が、ラフ画で描いた絵でない")
+        # アタリへ渡るのは鉛筆画の形の線（輪郭）だけ。当たり・細部・調子の斜線はラフ画のレイヤーにだけ置く（0.1.281 の設計）
+        _drawn, strokes = self.drawn_rough(shown)
+        only = [s for s in strokes if s.get("what") in ("当たり", "細部", "調子")]
+        base = overs[0][4]
+        if not only:
+            self.assertEqual(base, drawn, "アタリの下描きの土台が、ラフ画で描いた絵でない")
+        else:
+            self.assertNotEqual(base, drawn, "調子の斜線までアタリの土台に渡っている")
+            self.assertGreaterEqual(sum(base), sum(drawn), "アタリの土台にラフ画に無い線が足されている")
 
     def test_model_is_called_once_in_the_rough_phase(self):
         painter, _got, _said, _shown, _bases, _measured, _products = self.run_draw()

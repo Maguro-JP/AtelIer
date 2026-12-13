@@ -4917,7 +4917,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         queue_fix(i, item, s.get("flaws", []), {}, k, why="この工程で使える道具ではこの崩れを直せません")
                     elif op in PURE_OPS:
                         # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
-                        tried = None
+                        tried = mask = None   # 消さない直し（回す等）にも囲みの名前を持たせる。無いと remember_removed で落ちた
                         dd = None
                         changed = False
                         mend_name = {"rotate": "回す", "thicken": "太らせる", "erase": "消す",
