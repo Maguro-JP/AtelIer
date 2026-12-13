@@ -55,6 +55,7 @@ class ReplayJob:
         self.strokes = 0
         self.frames = 0
         self.done = False
+        self.dirty = True      # 前に画面のレイヤーへ写してから、筆が画素を置いたか（tool_player._replay_step が写すかを決める）
         self.dabs: list = []   # 直前の advance で筆が画素を置いた区切り (始め, 終わり, 半径)。描く様子を測る試験が、変わった画素が筆の丸の中かを見る
         self.color = None      # いま塗っている色（筆先の色）
         self.wait_frames = 0   # 裏の計算を待って筆が止まったコマの数（描き始めの前を除く）
@@ -213,6 +214,7 @@ class ReplayJob:
         flat = self._layer.reshape(-1, 4)
         flat[idx] = self._values[idx]
         self._placed.reshape(-1)[idx] = True
+        self.dirty = True
 
     def _finish(self):
         self.done = True
