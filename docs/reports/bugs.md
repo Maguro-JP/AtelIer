@@ -1527,3 +1527,17 @@
 - 直した日:
 - 担当: Pro のラフの担当（claude/FIX-pro-rough-1213）
 - 止める試験: tests/test_rough_reads_as_picture.py の test_rough_follows_the_main_contours_of_a_full_size_picture
+
+## B-194 Pro の影・明暗・ハイライトが手本の形を見ず、塗るたびに絵が手本から遠ざかる
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-13
+- 知った所: Pro の質の洗い出し（影・明暗・ハイライトの工程のあとで、手本と違う画素が増えた）
+- 症状: Pro の影（phase_tools.shade_second）は人物の重心の縦の線で左右に分けて暗い画素を一段暗くするだけ、明暗（light_steps.tone）は人物の枠に斜めの勾配を掛けるだけ、ハイライト（light_steps.highlight）は光の側の明るい 1 割を白へ寄せるだけで、服の襞・髪の内側・首の下の陰を見ていなかった。手本と違う画素（差 30 超）が、catgirl 832×1216 で塗り 8.2% → 影 9.2% → 明暗 9.3% → ハイライト 9.4% と増えた
+- 再現の手順: tests/test_pro_shade_reference.py（tests/fixtures/swordswoman-front.png・yukionna.png・catgirl-stand-s3.jpg を実寸のまま scene_strokes.flat_color で塗り、影・明暗・ハイライトを順に描いて、手本との差を工程ごとに測る）。直す前の作り物では swordswoman の画素の差の平均が 塗り 7.23 → 7.57 → 7.66 → 7.67 と増えた
+- 直し方: light_steps.from_reference が、手本（下塗りが色を取った土台の絵）の明るさを粒をならして今の絵と比べ、手本が SPLIT_SHADE より暗い所を影、差がその内の所を明暗、明るい所をハイライトとして、手本の色へ寄せる（今の色と手本の色の間にしか置かないので、どの画素も手本から離れない）。清書の線は明るくせず、アタリで消した物の囲みには写さない。門は phase_dirt.admit_toward で、前の絵と手本の両方より増えた汚れだけを数える（手本の縁やグラデーションを汚れと数えて捨てない）。手本の無い回（Pro でない）は前の描き方のまま。Plus の base_colors は変えていない
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: Pro の影の担当（claude/FIX-pro-shade-1213）
+- 止める試験: tests/test_pro_shade_reference.py

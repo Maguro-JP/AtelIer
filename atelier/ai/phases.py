@@ -2402,6 +2402,32 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say("光の向きが読めなかったので、左上からの光として影・明暗・ハイライトを描きます")
         return lit
 
+    def shade_reference():
+        """Pro の影・明暗・ハイライトの手本: 下塗りが色を取った参照の絵（土台。無ければ描き終わっている土台の絵）。
+        前は手本を見ずに、人物の左右と斜めの勾配で明るさを変えていて、塗るたびに絵が手本から遠ざかった。Pro でなければ None"""
+        if not prefer_quality:
+            return None
+        ref = (st.get("base") or {}).get("image")
+        return ref if ref is not None else (st.get("pro_foundation") or (None, None))[1]
+
+    def shade_from_reference(img, kind, skip=()):
+        """手本の明るさの形から kind（影・明暗・ハイライト）を描く。返すのは (絵, 変えた画素の数)。
+        アタリで消した物の囲みには、手本の色を写さない（下塗りと同じく、消した物を塗り戻さない）"""
+        from numpy import asarray
+        from atelier.ai import light_steps
+        ref = shade_reference()
+        removed = st.get("removed")
+        hold = None
+        if removed is not None and removed.getextrema()[1] != 0:
+            hold = asarray(removed.convert("L").resize(img.size)) > 0
+        out, hit = light_steps.from_reference(img, ref, kind, hold)
+        ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
+        out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
+        if why:
+            gate_log.append({"where": kind, "why": list(why)})
+            say(f"{kind}: 前の絵と手本のどちらよりも汚れが増えるので（{'、'.join(why[:3])}）、前の絵のまま進みます")
+        return out, (0 if out is img else hit)
+
     def face_keep(img):
         fb = pt.face_box(st.get("points") or {})
         if not fb:
@@ -2422,6 +2448,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": None}
+        if shade_reference() is not None:
+            say("明暗を、手本の明るさの流れに沿って描いています")
+            out, hit = shade_from_reference(img, "明暗")
+            return {"image": out, "numbers": {"pixels": hit}, "gate": False,
+                    "idle": None if hit else "手本と明るさの違う所が無かったので、明暗は描いていません"}
         say("明暗を、光の向きに沿って描いています")
         out, hit = light_steps.tone(img, lit_or_assumed(), light_subject(img), face_keep(img))
         out = admit(img, out, "明暗")
@@ -2437,6 +2468,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         img = st["image"]
         if img is None:
             return {"image": None}
+        if shade_reference() is not None:
+            say("ハイライトを、手本の明るい所に描いています")
+            # 明るい光の印は、周りとの明るさの段を必ず作る（下と同じく縁の段は比べない）
+            out, hit = shade_from_reference(img, "ハイライト", skip=LINE_SKIP)
+            return {"image": out, "numbers": {"highlights": hit}, "gate": False,
+                    "idle": None if hit else "手本に、今の絵より明るい所がありませんでした"}
         say("ハイライトを、光の側の明るい面に描いています")
         out, hit = light_steps.highlight(img, lit_or_assumed(), light_subject(img), face_keep(img))
         # 明るい光の印は、周りとの明るさの段を必ず作る（d_scene_shine と同じく縁の段は比べない）
@@ -2448,6 +2485,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     def d_shadow(v):
         img, lit = st["image"], lit_or_assumed()
+        if img is not None and shade_reference() is not None:
+            say("影を、手本の暗い所の形に沿って置いています")
+            out, hit = shade_from_reference(img, "影")
+            # 門は shade_from_reference の中で、前の絵と手本の両方と比べて通した。工程の出口の門で前の絵とだけ比べると、
+            # 手本が初めから持つ縁を汚れと数えて影を捨てた（swordswoman 570×700 で二重の輪郭 0.086 → 0.118 として見送った）
+            return {"image": out, "numbers": {"pixels": hit}, "gate": False,
+                    "idle": None if hit else "手本に、今の絵より暗い所がありませんでした"}
         keep_m = None
         fb = pt.face_box(st.get("points") or {})
         if fb:

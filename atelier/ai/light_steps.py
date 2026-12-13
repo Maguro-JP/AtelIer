@@ -4,7 +4,10 @@
 「塗り」のレイヤーに描き込まれ、Plus は影もハイライトも入った生成の絵をそのまま「塗り」に置いていた。
 これでは利用者が影だけを薄くする・ハイライトだけを消すことができない。
 
-- Pro（atelier/ai/phases.py）: tone と highlight が、塗った絵に明暗とハイライトを描き足す（影は phase_tools.shade_second）
+- Pro（atelier/ai/phases.py）: from_reference が、手本（模型が描いた絵）の明るさの形から、塗った絵に影・明暗・ハイライトを
+  描き足す。手本の無い回だけ、tone と highlight（影は phase_tools.shade_second）の形を見ない描き足しに落ちる。
+  形を見ない描き足しは、人物の左右と斜めの勾配で明るさを変えるだけで、服の襞や髪の内側の陰を描けず、
+  塗るたびに絵を手本から遠ざけた（catgirl 832×1216 で、手本と違う画素が塗りの 8.2% から 9.4% に増えた）
 - Plus（atelier/ai/plus_pipeline.py）: split が、生成した色の絵を「塗り（陰影を抜いた固有色）」「影」「明暗」「ハイライト」の
   積み重ねの 4 枚に分ける。4 枚目は元の絵と同じなので、重ねた見え方は生成の絵から変わらない
 
@@ -106,6 +109,65 @@ def highlight(image, lit: dict, subject=None, keep=None):
     out = np.clip(np.round(out), 0, 255).astype(np.uint8)
     hit = int((np.abs(out.astype(np.int16) - a.astype(np.int16)).max(axis=2) >= 2).sum())
     return Image.fromarray(out), hit
+
+
+REF_SPECK = 16            # from_reference: 写す所・写さない所のうち、これより小さい島（画素）は周りに合わせる（私の推測）
+REF_SPECK_SHARE = 2e-5    # from_reference: 同じく、絵の画素の数に対する割合（大きい絵ほど粒も大きい。私の推測）
+REF_SOFT = 1.0   # from_reference: 写す所の縁をなだらかにするぼかし（画素。手本の粒の揺れで、写す所が点の集まりにならないように。私の推測）
+
+
+def from_reference(image, reference, kind: str, hold=None):
+    """Pro の影・明暗・ハイライト: 手本（模型が描いた絵）の明るさの形を、今の絵（塗った絵）に写す。返すのは (絵, 変えた画素の数)。
+    手本と今の絵の明るさを、粒をならして比べる（SPLIT_SHADE は split と同じ物差し）。
+    - 影: 手本が SPLIT_SHADE より暗い所に、手本の色を置く（暗くするだけ）
+    - 明暗: 明るさの差が SPLIT_SHADE の内の所（面の明るさの流れと、色の残りの差）に、手本の色を置く
+    - ハイライト: 手本が SPLIT_SHADE より明るい所に、手本の色を置く（明るくするだけ）
+    どの工程も、画素を手本の色へ寄せるだけ（今の色と手本の色の間）なので、手本との違いはどの画素でも増えない。
+    線の芯（今の絵の LINE_DARK より暗い画素）は、明暗とハイライトで明るくしない（清書の線を消さない）。
+    hold（真の所。アタリで消した物の囲み）は変えない。手本は今の絵の大きさにそろえる"""
+    from scipy import ndimage
+    if kind not in ("影", "明暗", "ハイライト"):
+        raise ValueError(kind)
+    img = image.convert("RGB")
+    ref = reference.convert("RGB")
+    if ref.size != img.size:
+        ref = ref.resize(img.size, Image.Resampling.LANCZOS)
+    a = np.asarray(img, np.float32)
+    r = np.asarray(ref, np.float32)
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    la, lr = a @ w8, r @ w8
+    d = ndimage.gaussian_filter(lr, REF_SOFT) - ndimage.gaussian_filter(la, REF_SOFT)
+    if kind == "影":
+        take, way = d < -SPLIT_SHADE, lr < la
+    elif kind == "ハイライト":
+        take, way = d > SPLIT_SHADE, (lr > la) & (la >= LINE_DARK)
+    else:
+        take, way = np.abs(d) <= SPLIT_SHADE, (la >= LINE_DARK) | (lr <= la)
+    # 小さな島と小さな穴は写す所の形にしない（手本の粒の揺れで島ができると、写した色が斑点になった）
+    least = max(REF_SPECK, int(REF_SPECK_SHARE * take.size))
+    take = _drop_small(take, least)
+    take = ~_drop_small(~take, least)
+    # 縁だけをなだらかにする（写す所の中は手本の色そのもの。外へは広げない）
+    alpha = np.clip(ndimage.gaussian_filter(take.astype(np.float32), REF_SOFT) * 2.0, 0.0, 1.0) * take * way
+    if hold is not None:
+        hm = np.asarray(hold, bool)
+        if hm.shape == alpha.shape:
+            alpha = alpha * ~hm
+    out = np.clip(np.round(a + (r - a) * alpha[..., None]), 0, 255).astype(np.uint8)
+    hit = int((np.abs(out.astype(np.int16) - a.astype(np.int16)).max(axis=2) >= 2).sum())
+    return Image.fromarray(out), hit
+
+
+def _drop_small(mask: np.ndarray, least: int) -> np.ndarray:
+    """mask の上下左右につながった島のうち、least 画素より小さい島を外した配列"""
+    from scipy import ndimage
+    lab, n = ndimage.label(mask)
+    if not n:
+        return mask
+    size = np.bincount(lab.ravel(), minlength=n + 1)
+    big = size >= least
+    big[0] = False
+    return big[lab]
 
 
 def split(picture) -> dict:
