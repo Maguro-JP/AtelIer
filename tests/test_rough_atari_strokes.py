@@ -580,10 +580,10 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         strokes = tags[0].get("strokes")
         self.assertTrue(strokes, tags[0])
         self.assertEqual({s["tool"] for s in strokes}, {"pencil"})
-        # ラフ画は鉛筆画（当たり・輪郭・細部・調子の斜線）。動きの線・中心の線のような目安の線は描かない
+        # ラフ画は鉛筆のスケッチ（当たり・輪郭・探りの重ね線・細部・背景の物・調子の斜線）。動きの線・中心の線のような目安の線は描かない
         whats = {s["what"] for s in strokes}
         self.assertIn("輪郭", whats)
-        self.assertLessEqual(whats, {"当たり", "輪郭", "細部", "調子"})
+        self.assertLessEqual(whats, {"当たり", "輪郭", "探り", "細部", "背景", "調子"})
         from atelier.ai import stroke_shapes as _sh
         self.assertFalse([w for w in whats if _sh.is_guide(w)])
         from atelier.ai import stroke_shapes

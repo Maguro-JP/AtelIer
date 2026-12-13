@@ -2,7 +2,7 @@
 
 設計（利用者の決めた形。docs/knowledge/decisions.md の Pro の行）:
 - 工程は順に、ラフ画（鉛筆、大きな形から描く）、アタリ（色鉛筆、線のつながりとパース、新しいレイヤー）、
-  線画（細いペン、新しいレイヤー、線画の前に白で塗りつぶさない）、清書（Gペン）、塗り、仕上げ
+  線画（鉛筆の鉛筆画、新しいレイヤー、線画の前に白で塗りつぶさない）、清書（Gペンのペン入れ）、塗り、仕上げ
 - 工程ごとにレイヤーを 1 枚ずつ作り、下の工程は薄くする
 - 線は 1 本ずつ、色は 1 色ずつ置く。なぞって見せる描き方はしない
 - 工程の数に上限は無く、検品に通るまで直しの工程を足す
@@ -223,9 +223,9 @@ class ProDesignTest(unittest.TestCase):
             x, y = int((W // 2) * t), int((H - 1) + (8 - (H - 1)) * t)
             self.assertTrue(a[max(0, y - 3):y + 4, max(0, x - 3):x + 4].any(), (x, y))
 
-    def test_line_art_is_a_fine_pen_on_a_new_layer(self):
-        """線画は細いペンで、アタリとは別の新しいレイヤーに描く"""
-        self.assertEqual({s[1] for s in self.strokes_of(3)}, {"細いペン"})
+    def test_line_art_is_a_pencil_on_a_new_layer(self):
+        """線画は鉛筆で描く鉛筆画で、アタリとは別の新しいレイヤーに描く（清書がその上から G ペンでペン入れする）"""
+        self.assertEqual({s[1] for s in self.strokes_of(3)}, {"鉛筆"})
         names = [x[0] for x in self.rec.after[3]]
         self.assertEqual([n for n in names if n in ("ラフ画", "アタリ", "線画")], ["ラフ画", "アタリ", "線画"])
 
@@ -384,7 +384,7 @@ class ProDesignTableTest(unittest.TestCase):
             d.PHASES[0].medium = "brush"
         self.assertEqual(d.NAMES, ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"))
         self.assertEqual([p.order for p in d.PHASES], list(range(1, 10)))
-        self.assertEqual([p.medium for p in d.PHASES[:4]], ["pencil", "color_pencil", "pen", "gpen"])
+        self.assertEqual([p.medium for p in d.PHASES[:4]], ["pencil", "color_pencil", "pencil", "gpen"])
         self.assertEqual({p.medium for p in d.PHASES[4:]}, {"brush"})
         # 影は影のレイヤーにだけ描く。線画にも清書にも影を一緒に描かない
         self.assertFalse(d.phase("線画").holds)

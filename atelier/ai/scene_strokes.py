@@ -534,9 +534,12 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
         major = i < major_count
         # 細い補足の線も、入り・抜きの細い所で途切れて点にならない太さを持たせる（1.3 画素の線の端が 1 画素の点に割れた）
         thin = max(width * 0.68, MINOR_WIDTH)
+        # 鉛筆の線画は、線の始めと終わりを少し抜いた鉛筆の筆圧にする（ペンの線は一定に近い筆圧）。色は前と同じ濃さで、
+        # 清書がこの線をなぞって読めるようにする（低い筆圧の値は私の推測）
+        low, high = (0.6, 0.92) if tool == "pencil" else (0.86, 0.97)
         strokes.append(sh.stroke(tool, (22, 22, 25) if major else (68, 68, 70),
                                  width if major else thin, points, "輪郭" if major else "形の補足", w, h,
-                                 step=None if major else width * 0.68, low=0.86, high=0.97))
+                                 step=None if major else width * 0.68, low=low, high=high))
     if eyes:
         # 線画の目も、上まぶたは主の線より太く、下まぶたは細く引く（太さの段は私の推測）
         tiers = {"lid": width * 1.4, "lash": width * 1.1, "lower": max(1.2, width * 0.6), "iris": max(width * 0.68, MINOR_WIDTH * 0.75)}

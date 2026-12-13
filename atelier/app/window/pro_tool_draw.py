@@ -90,6 +90,8 @@ class ProToolDrawMixin:
             ink_source.check(img, guides=[src.get("ラフ画"), src.get("アタリ")], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
         src[kind] = img.copy()
+        if kind == "塗り":
+            self._pro_keep_ink = bool(tag.get("keep_ink", False))   # 線を強調する画風の回か。線の重ねのレイヤーを置くかを決める
         sample = img.copy()
         self._pro_tool_used = True
         if tag.get("draw_on_layer"):
@@ -214,7 +216,7 @@ class ProToolDrawMixin:
         from atelier.paint.canvas import Layer, blank
         live = self._run_layers()
         canvas = self.canvas
-        kinds = [live[k] for k in pro.KINDS if k in live]
+        kinds = [live[k] for k in pro.KINDS + (pro.OVERLAY,) if k in live]
         if not kinds:
             return None
         canvas.snapshot_all(whole=True)
@@ -263,6 +265,8 @@ class ProToolDrawMixin:
             # 順番待ちの工程もまだレイヤーが無いので、名前だけで数える
             kind = pro.final_kind(colors)
             queue.add(kind, lambda: self._tool_prepare(final, kind, pro.TOOL_OF[kind]))
+            # 線を強調する画風の回は、描き終えたあとに清書の線を色トレスした「線の重ね」を一番上に置く（道具は描かない）
+            queue.add(pro.OVERLAY, lambda: self._pro_line_overlay())
         else:
             def top():
                 from atelier.ai import pro_design
