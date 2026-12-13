@@ -23,7 +23,7 @@ from PIL import Image  # noqa: E402
 
 from atelier.ai import atari_strokes, body_frame, figure_guess  # noqa: E402
 
-FIT_LEAST = 0.75   # 直す前は 18/36（50%）、直したあとは 29/36（81%）。残る外れは腰の高さの比と、肌の色の帽子の横向きの絵の肩
+FIT_LEAST = 0.75   # 直す前は 18/36（50%）、直したあとは 29/36（81%）、剣士の 3 体を直して 33/36（92%）。残る外れは太った人と黒いジーンズの人の腰、エルフの肩
 SWORD = ROOT / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg"
 # 目で打った枠（その絵の画素）。crop は設定画から 1 体を切り出す枠
 TRUTH = {
@@ -80,9 +80,10 @@ def atari(name):
 
 
 class AtariFitsPictureTest(unittest.TestCase):
-    def test_parts_sit_on_the_matching_body_part(self):
+    def _fits(self, names):
         hit, total, miss = 0, 0, []
-        for name, t in TRUTH.items():
+        for name in names:
+            t = TRUTH[name]
             strokes = atari(name)
             tx0, ty0, tx1, ty1 = t["torso"]
             th = ty1 - ty0
@@ -96,7 +97,17 @@ class AtariFitsPictureTest(unittest.TestCase):
                     hit += 1
                 else:
                     miss.append(f"{name}:{what}")
+        return hit, total, miss
+
+    def test_parts_sit_on_the_matching_body_part(self):
+        hit, total, miss = self._fits(TRUTH)
         self.assertGreaterEqual(hit / total, FIT_LEAST, f"合う {hit}/{total}、外れ {miss}")
+
+    def test_swordswoman_three_views_all_fit(self):
+        # 設定画の剣士の正面・横向き・背面は 12 本とも合う（B-194）。前は 8/12 で、横向きは肌の色の帽子を頭とみて肩の線を首の上に引き、
+        # 正面は白い胸当ての穴で中心線が折れ、3 体とも腰の線が帯の下へ出ていた（背面は腰の線が穴の上で引かれなかった）
+        hit, total, miss = self._fits([n for n in TRUTH if n.startswith("sword-")])
+        self.assertEqual((hit, total), (12, 12), f"外れ {miss}")
 
     def test_no_atari_for_things_not_in_the_picture(self):
         extra = []
