@@ -452,9 +452,12 @@ class ProRunReachesLayersTest(_run_base()):
             self.assertEqual(tools, {pro_design.medium_of(kind)}, kind)
         want = [k for k in pro.KINDS if k in got]
         self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
-        # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている
+        # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている。ただし清書は色のレイヤーより上に置く
+        # （色のレイヤーは線の下も面として塗り、線は上の清書が受け持つ。pro_tool_draw._ink_on_top）
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
         names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
+        if any(k in want for k in pro.COLOR_KINDS) and "清書" in want:
+            want = [k for k in want if k != "清書"] + ["清書"]
         self.assertEqual(names, list(want))
         if self.studio.last_passed is False:
             results = [layer for layer in w.canvas.layers if layer.name.split("（")[0] in pro.KINDS]

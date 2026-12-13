@@ -374,8 +374,11 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
         if not todo.any():
             break
         h, w = known.shape
-        pk = np.pad(known, 1)   # 絵の外は線でない画素として数えない
-        pa = np.pad(a * known[..., None], ((1, 1), (1, 1), (0, 0)))
+        # 紙の白の画素の重みは小さくする。外の線の下は人物の側の色で埋める（人の塗り方と同じく、面の色を線の下まで塗る）。
+        # 同じ重みで平均すると、外の線の外寄りの画素が紙の色になり、清書を隠すと人物の縁に白い穴が開いた
+        wt = known * np.where(a.min(axis=2) >= PAPER_MIN, PAPER_WEIGHT, 1.0).astype(np.float32)
+        pk = np.pad(wt, 1)   # 絵の外は線でない画素として数えない
+        pa = np.pad(a * wt[..., None], ((1, 1), (1, 1), (0, 0)))
         acc = np.zeros_like(a)
         cnt = np.zeros(a.shape[:2], np.float32)
         for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
@@ -397,6 +400,8 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
     return Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8))
 
 
+PAPER_MIN = 250    # fill_under_lines: 紙の白とみる画素（各色の最小。refine の紙の見方と同じ）
+PAPER_WEIGHT = 0.01   # fill_under_lines: 紙の白の画素の重み（色のある画素が隣に 1 つでもあれば、その色で埋める。私の推測）
 LINE_NEAR = 48     # fill_under_lines: 清書の線の色とこれ以内の手本の画素を、線が描かれた画素とみる（各色の差の最大。私の推測）
 
 
