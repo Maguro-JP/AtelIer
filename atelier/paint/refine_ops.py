@@ -189,11 +189,8 @@ def finish_pixels(layer_rgba: np.ndarray, below_rgb: np.ndarray, target, tool: s
     塗りの工程では消しゴムを出さない）。比べの物差し（COLOR_TOL 24）と小さい外れを直さない決まり（SPECK）の下に、塗りの縁の
     1 画素の薄い所、紙のまま残った角、帯の色の段が残った（実寸の Pro で、描き終わりと手本の差が 24 を超える画素が 249、
     8 を超える画素が 7,926）。
-    直す画素は、つながった同じ色の塊（色の刻みと色の順が同じ）に分け、大きな塊は PIECE_PX ほどのかけらに切る。
-    塊は大きい順（面積の 2 倍ごとの段）に、段の中は今の筆の位置から近い順に塗る。かけらの中は、かけらの長い向きの列
-    （横長なら横の列、縦長なら縦の列）を 1 本ずつ、端から順に折り返して塗る（列の上を FINISH_DABS 回ぶん行き来する。1 画素の列は
-    小さな輪）。前は横の列だけを、近い順に上から下へ並べて塗り、プリンターの印字のように行を順に走査して、横の帯が積み重なった
-    跡（積層）が見えた。動きは横か縦だけにする（斜めに動くと点が画素の角に寄り、隣の画素に掛かった）。groups（画素ごとの塗る色の順、-1 は無し）を
+    通り道は横に並んだ同じ色の画素の列ごとに 1 本で、列の上を FINISH_DABS 回ぶん行き来する（1 画素の列は小さな輪）。
+    横にだけ動かすのは、斜めに動くと点が画素の角に寄り、隣の画素に掛かったため。groups（画素ごとの塗る色の順、-1 は無し）を
     渡すと、その順の色の所ごとにまとめ、操作の touch にその順を入れる（色の所を行き来しない）。only（bool）を渡すと、その中だけを見る
     （1 色を塗り終えたところで、その色の所だけを合わせる）。
     返すのは ({"pixels": 残った画素の数, "error": その割合}, 操作の列)"""
@@ -213,97 +210,72 @@ def finish_pixels(layer_rgba: np.ndarray, below_rgb: np.ndarray, target, tool: s
     code = (q[:, 0] * 64 + q[:, 1]) * 64 + q[:, 2]
     g = np.asarray(groups)[ys, xs].astype(np.int64) if groups is not None else np.zeros(len(ys), np.int64)
     gkey = np.where(g < 0, np.iinfo(np.int32).max, g)
+    # 横の列: 同じ行で、x が続き、色の刻みと色の順が同じ画素
+    order = np.lexsort((xs, code, ys, gkey))
+    ys, xs, code, g, gkey = ys[order], xs[order], code[order], g[order], gkey[order]
+    brk = np.ones(len(ys), bool)
+    brk[1:] = (ys[1:] != ys[:-1]) | (xs[1:] != xs[:-1] + 1) | (code[1:] != code[:-1]) | (gkey[1:] != gkey[:-1])
+    starts = np.nonzero(brk)[0]
+    ends = np.concatenate([starts[1:], [len(ys)]])
+    runs = []
+    one = ends - starts == 1
+    for a, b in zip(starts[~one], ends[~one]):
+        runs.append((int(gkey[a]), int(ys[a]), int(xs[a]), int(g[a]), False, int(xs[a]), int(xs[b - 1])))
+    # 横に 1 画素だけの画素（縦の縁）は、縦に続く同じ色の画素と縦の列にまとめる（1 画素ずつ叩くと操作が何倍にも増えた）
+    s1 = starts[one]
+    o2 = np.lexsort((ys[s1], xs[s1], code[s1], gkey[s1]))
+    v = s1[o2]
+    vb = np.ones(len(v), bool)
+    vb[1:] = (xs[v][1:] != xs[v][:-1]) | (ys[v][1:] != ys[v][:-1] + 1) | (code[v][1:] != code[v][:-1]) | (gkey[v][1:] != gkey[v][:-1])
+    vs = np.nonzero(vb)[0]
+    for a, b in zip(vs, np.concatenate([vs[1:], [len(v)]])):
+        i, j = v[a], v[b - 1]
+        runs.append((int(gkey[i]), int(ys[i]), int(xs[i]), int(g[i]), True, int(ys[i]), int(ys[j])))
+    # 色の順ごとに、今の筆の位置から近い列へ順に移る（近い端から入る）。行の順に並べると、形の左の縁と右の縁を行ごとに往復した
     ops = []
     cur = np.asarray(start, np.float64)
-    for piece in _pieces(ys, xs, code, g, gkey, (h, w), cur):
-        for path, lane in _piece_paths(piece, cur):
-            ix = np.asarray(lane)
-            col = tuple(int(c) for c in np.rint(A[ix[:, 0], ix[:, 1]].reshape(-1, 3).mean(axis=0)))
-            op = Op(tool, col, FINISH_SIZE, path, np.ones(len(path)), "fill")
-            if groups is not None and piece["g"] >= 0:
-                op.touch = piece["g"]
+    by: dict = {}
+    for r in runs:
+        by.setdefault(r[0], []).append(r)
+    for gk in sorted(by):
+        items = by[gk]
+        paths, cols = [], []
+        for _, y, x, gv, vertical, a0, a1 in items:
+            if vertical:
+                cols.append(tuple(int(c) for c in np.rint(A[a0:a1 + 1, x].reshape(-1, 3).mean(axis=0))))
+                paths.append(_tap_path(a0, a1, x)[:, ::-1])
+            else:
+                cols.append(tuple(int(c) for c in np.rint(A[y, a0:a1 + 1].reshape(-1, 3).mean(axis=0))))
+                paths.append(_tap_path(a0, a1, y))
+        for i, rev in _near_chain([p[0] for p in paths], [p[-1] for p in paths], cur):
+            path = paths[i][::-1] if rev else paths[i]
+            op = Op(tool, cols[i], FINISH_SIZE, path, np.ones(len(path)), "fill")
+            if groups is not None and items[i][3] >= 0:
+                op.touch = items[i][3]
             ops.append(op)
             cur = path[-1]
     return sc, ops
 
 
-PIECE_PX = 32   # 大きな塊を切るかけらの辺（画素。私の推測。12・16・24・32 で比べ、行の走査の割合と操作の数が一番少ない 32）。輪の形の塊（塗りの縁）も、かけらごとに縁に沿った向きの列になる
-
-
-def _pieces(ys, xs, code, g, gkey, shape, start) -> list:
-    """直す画素（ys, xs と、画素ごとの色の刻み code・色の順 g）を、塗る順のかけらの列にする。
-    色の順（gkey）ごとに、つながった同じ色の塊（8 近傍）に分け、塊を大きい順（面積の 2 倍ごとの段）、段の中は近い順に並べ、
-    塊の中は PIECE_PX の升で切ったかけらを、今の位置から近い順にたどる。返すのは {"ys", "xs", "g"} の辞書の列"""
-    # 塊分けは numpy だけの stroke_marks.label（配る版に scipy は入っていない。scipy.ndimage.label では配った版の塗りが止まった）
-    from atelier.paint.stroke_marks import label
-    h, w = shape
-    out = []
+def _near_chain(heads: list, tails: list, start) -> list:
+    """通り道の並べ方。今の位置から一番近い端を持つ道へ順に移る。返すのは [(道の番号, 逆向きに通るか)]"""
+    h = np.asarray(heads, np.float64).reshape(-1, 2)
+    t = np.asarray(tails, np.float64).reshape(-1, 2)
+    left = np.ones(len(h), bool)
     cur = np.asarray(start, np.float64)
-    for gk in np.unique(gkey).tolist():
-        sel = np.nonzero(gkey == gk)[0]
-        blobs = []
-        for cv in np.unique(code[sel]).tolist():
-            idx = sel[code[sel] == cv]
-            y0, x0 = int(ys[idx].min()), int(xs[idx].min())
-            m = np.zeros((int(ys[idx].max()) - y0 + 1, int(xs[idx].max()) - x0 + 1), bool)
-            m[ys[idx] - y0, xs[idx] - x0] = True
-            lab, n = label(m)
-            ids = lab[ys[idx] - y0, xs[idx] - x0]
-            for k in range(1, n + 1):
-                blobs.append(idx[ids == k])
-        # 近さは塊・かけらの真ん中で測る（画素ごとに測ると、実寸の絵で塊の数の 2 乗の計算になった）
-        cen = np.array([(xs[b].mean(), ys[b].mean()) for b in blobs], np.float64).reshape(-1, 2)
-        rank = np.array([int(np.floor(np.log2(len(b)))) for b in blobs])
-        left = np.ones(len(blobs), bool)
-        while left.any():
-            top = rank[left].max()
-            d = np.where(left & (rank == top), np.abs(cen - cur).sum(axis=1), np.inf)
-            i = int(d.argmin())
+    out = []
+    for _ in range(len(h)):
+        dh = np.where(left, np.abs(h - cur).sum(axis=1), np.inf)
+        dt = np.where(left, np.abs(t - cur).sum(axis=1), np.inf)
+        i, j = int(dh.argmin()), int(dt.argmin())
+        if dt[j] < dh[i]:
+            out.append((j, True))
+            cur = h[j]
+            left[j] = False
+        else:
+            out.append((i, False))
+            cur = t[i]
             left[i] = False
-            idx = blobs[i]
-            tile = (ys[idx] // PIECE_PX) * (w // PIECE_PX + 1) + xs[idx] // PIECE_PX
-            parts = [idx[tile == t] for t in np.unique(tile)]
-            pc = np.array([(xs[q].mean(), ys[q].mean()) for q in parts], np.float64).reshape(-1, 2)
-            todo = np.ones(len(parts), bool)
-            while todo.any():
-                j = int(np.where(todo, np.abs(pc - cur).sum(axis=1), np.inf).argmin())
-                todo[j] = False
-                part = parts[j]
-                out.append({"ys": ys[part], "xs": xs[part], "g": int(g[part[0]])})
-                cur = pc[j]
-    return out
-
-
-def _piece_paths(piece: dict, start) -> list:
-    """かけらの画素を、かけらの長い向きの列ごとの通り道にする。列は端の列から順に並べ、1 本ごとに今の位置に近い端から入る
-    （行ったり来たりの折り返し）。返すのは [(通り道 (N, 2) の x, y, 列の画素の [(y, x)])]"""
-    ys, xs = piece["ys"], piece["xs"]
-    vertical = np.ptp(ys) > np.ptp(xs)   # 縦長のかけらは縦の列で塗る（形に沿った向き）
-    lane, along = (xs, ys) if vertical else (ys, xs)
-    order = np.lexsort((along, lane))
-    lane, along = lane[order], along[order]
-    brk = np.ones(len(lane), bool)
-    brk[1:] = (lane[1:] != lane[:-1]) | (along[1:] != along[:-1] + 1)
-    st = np.nonzero(brk)[0]
-    en = np.concatenate([st[1:], [len(lane)]])
-    runs = [(int(lane[a]), int(along[a]), int(along[b - 1])) for a, b in zip(st, en)]
-    cur = np.asarray(start, np.float64)
-    # 端の列から始める: 今の位置に近い方の端の列から、反対の端の列へ進む
-    if runs:
-        first, last = runs[0][0], runs[-1][0]
-        c = cur[0] if vertical else cur[1]
-        if abs(c - last) < abs(c - first):
-            runs.reverse()
-    out = []
-    for ln, a0, a1 in runs:
-        path = _tap_path(a0, a1, ln)
-        if vertical:
-            path = path[:, ::-1]
-        if np.abs(path[-1] - cur).sum() < np.abs(path[0] - cur).sum():
-            path = path[::-1]
-        pix = [(a, ln) for a in range(a0, a1 + 1)] if vertical else [(ln, a) for a in range(a0, a1 + 1)]
-        out.append((path, pix))
-        cur = path[-1]
     return out
 
 
