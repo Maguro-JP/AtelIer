@@ -35,6 +35,7 @@ class Brush:
     pickup: float = 0.0          # 塗り込み: レイヤーの下の色を筆に取り込んで混ぜる強さ（筆）
     taper: float = 0.0           # 入り: 描き始めから太さの何倍の長さで細い先から太くなるか（Gペン）
     crisp: bool = False          # 細い点でも芯を真っ黒にする（細いペン。1〜2 画素の線が灰色にぼけない）
+    mix: float = 0.0             # 馴染ませ: 筆に取った色を、なぞった所の色と混ぜる強さ。0 より大きいと、色を置かずにレイヤーの色を混ぜる道具になる
 
     def copy(self) -> "Brush":
         """同じ値のブラシ（穂先の画像も持つ）。to_dict から作り直すと穂先が落ちる"""
@@ -55,7 +56,7 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
     params = material.get("params") or {}
     for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha",
-              "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp"):
+              "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp", "mix"):
         if k in params:
             setattr(b, k, params[k])
     tip = material.get("tip")
@@ -162,6 +163,11 @@ PRESETS = [
           max_alpha=0.55, wash=True, blend="multiply", wet_edge=0.6, granulation=0.45, dry_out=60.0,
           role="透明な水彩。下の色が透け、重ねた所が濃くなる。乾くと縁に色が溜まり、紙の目に粒が出る。\n"
                "長く引くと水が減って薄くかすれる。"),
+    # 馴染ませ（色混ぜ）: 色を置かず、筆に取った色となぞった所の色を混ぜながら塗り広げる。境目の色の差が小さくなる。
+    # 指先（道具の帯）はつまんだ絵をなぞった向きへ引き伸ばし、ぼかし（道具の帯）は形ごとぼかす。馴染ませは形を残して色だけを混ぜる
+    Brush("馴染ませ", hardness=0.5, flow=0.4, spacing=0.15, size_pressure=True, opacity_pressure=True, min_size=0.3, mix=0.2,
+          role="色を馴染ませる。色を置かず、なぞった所の色を筆に取って周りと混ぜ、境目の色の差を小さくする。\n"
+               "指先は色を引き伸ばし、ぼかしは形ごとぼかす。"),
     Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
           role="描いた所を消す。"),
 ]
@@ -522,3 +528,68 @@ def picked_color(layer: QImage, x: float, y: float, radius: float):
     b, g, r_ = (float(v[..., i].sum()) / total for i in range(3))
     return QColor(int(min(255, round(r_ * 255))), int(min(255, round(g * 255))), int(min(255, round(b * 255)))), \
         total / (255.0 * v.shape[0] * v.shape[1])
+
+
+# ---- 馴染ませ（色を置かずに、レイヤーの色を混ぜる） ----
+# 点ごとに、点の中の各画素を「まわり（点の 1/6 の幅）でならした色」と「筆が運んできた色」を混ぜた色へ少し寄せる。
+# 筆の色は点の中の平均を少しずつ取り込むので、なぞった道に沿って色が運ばれる。前乗算の RGBA のまま混ぜるので、透明な所との
+# 境では濃さも混ざる。点の中の平均の 1 色だけへ寄せると、境目の両側が同じ 1 色の帯になり、色の移り変わり（グラデーション）に
+# ならなかった。形ごと縮めて戻す（ぼかし）でも、絵を引きずる（指先）でもない
+
+_MIX_MASKS: dict = {}
+
+
+def mix_mask(diameter: float, hardness: float):
+    """馴染ませの点の形（float32 の正方形、芯 1・縁で 0）"""
+    import numpy as np
+    d = max(2, int(round(diameter)))
+    key = (d, round(hardness, 2))
+    m = _MIX_MASKS.get(key)
+    if m is None:
+        r = d / 2
+        at = np.arange(d) + 0.5 - r
+        rho = np.hypot(at[None, :], at[:, None])
+        h = max(0.0, min(1.0, hardness))
+        m = np.clip((r - rho) / max(r * (1.0 - h), 1.0), 0.0, 1.0).astype(np.float32)
+        if len(_MIX_MASKS) > 256:
+            _MIX_MASKS.clear()
+        _MIX_MASKS[key] = m
+    return m
+
+
+def mix_dab(image: QImage, x: float, y: float, diameter: float, hardness: float, strength: float, pick: float, carried):
+    """image（前乗算の ARGB32）の (x, y) に馴染ませの点を 1 つ置く。carried は筆の色（前乗算の 0〜1 の 4 つ。None は初め）。
+    pick は筆の色が点の中の平均を取り込む割合で、運んできた色を混ぜる割合にも使う。新しい筆の色と、変えた四角
+    （x0, y0, w, h、無ければ None）を返す"""
+    import numpy as np
+    from PIL import ImageFilter
+    m = mix_mask(diameter, hardness)
+    d = m.shape[0]
+    x0, y0 = int(math.floor(x - d / 2 + 0.5)), int(math.floor(y - d / 2 + 0.5))
+    ax0, ay0 = max(0, x0), max(0, y0)
+    ax1, ay1 = min(image.width(), x0 + d), min(image.height(), y0 + d)
+    if ax1 <= ax0 or ay1 <= ay0:
+        return carried, None
+    sigma = max(1.0, d / 6.0)
+    pad = int(math.ceil(sigma * 2))
+    bx0, by0 = max(0, ax0 - pad), max(0, ay0 - pad)
+    bx1, by1 = min(image.width(), ax1 + pad), min(image.height(), ay1 + pad)
+    buf = np.frombuffer(image.bits(), np.uint8).reshape(image.height(), image.bytesPerLine() // 4, 4)
+    around = buf[by0:by1, bx0:bx1]
+    view = buf[ay0:ay1, ax0:ax1]
+    mm = m[ay0 - y0:ay1 - y0, ax0 - x0:ax1 - x0]
+    total = float(mm.sum())
+    if total <= 0:
+        return carried, None
+    px = view.astype(np.float32) / 255.0
+    here = (px * mm[..., None]).sum(axis=(0, 1)) / total          # 点の中の、形で重みを付けた平均（前乗算）
+    carried = here if carried is None else carried + (here - carried) * pick
+    soft = np.asarray(Image.fromarray(np.ascontiguousarray(around), "RGBA").filter(ImageFilter.GaussianBlur(sigma)),
+                      np.float32) / 255.0
+    soft = soft[ay0 - by0:ay1 - by0, ax0 - bx0:ax1 - bx0]
+    aim = soft + (carried[None, None, :] - soft) * pick
+    k = (mm * max(0.0, min(1.0, strength)))[..., None]
+    out = px + (aim - px) * k
+    out[..., :3] = np.minimum(out[..., :3], out[..., 3:4])        # 前乗算の色が濃さを超えない
+    view[...] = np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
+    return carried, (ax0, ay0, ax1 - ax0, ay1 - ay0)

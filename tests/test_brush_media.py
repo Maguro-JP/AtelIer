@@ -8,6 +8,7 @@
 - Gペン: 筆圧が一定でも描き始めが細い（入り）。細いペン: 細い線の芯がペンより濃い。筆: 下の色を取り込む
 - 各ブラシの線が画素の統計で互いに見分けられる
 - 穂先の画像のあるブラシ（ペンキ・スプレー・ドライブラシ）が、キャンバスでも穂先で描く
+- 馴染ませ: なぞると境目の色の差が小さくなる（人の入力・draw_stroke・AI の道具の経路のどれでも）。色は置かない。元に戻せる
 """
 import math
 import os
@@ -145,7 +146,7 @@ class BrushMedia(unittest.TestCase):
 
     def test_every_brush_line_is_distinguishable(self):
         feats = {}
-        for name in [b.name for b in br.PRESETS if b.name != "消しゴム"]:
+        for name in [b.name for b in br.PRESETS if b.name != "消しゴム" and b.mix <= 0]:
             c = canvas(700, 200)
             pts = [(30.0 + k, 100 + 40 * math.sin(k / 50)) for k in range(0, 640, 3)]
             prs = [0.2 + 0.8 * math.sin(math.pi * j / (len(pts) - 1)) for j in range(len(pts))]
@@ -175,6 +176,64 @@ class BrushMedia(unittest.TestCase):
         e = next(b for b in br.PRESETS if b.name == "消しゴム")
         self.assertEqual((e.hardness, e.flow, e.spacing, e.size_pressure, e.min_size, e.blend, e.wash),
                          (0.85, 1.0, 0.08, False, 1.0, "normal", False))
+
+
+def two_colors():
+    """上が赤、下が青で、y = 100 に境目のある絵"""
+    c = canvas(300, 200)
+    c.draw_stroke([(float(x), 60.0) for x in range(10, 290, 4)], "#d03030", 80, "ペンキ")
+    c.draw_stroke([(float(x), 140.0) for x in range(10, 290, 4)], "#3050d0", 80, "ペンキ")
+    return c
+
+
+def boundary_jump(c):
+    """境目のまわり（y 80〜120、x 110〜190）で、列ごとに縦の隣り合う画素の色の差（RGB の差の和）の一番大きい所の平均"""
+    g = rgb_of(c.flatten())[80:121, 110:190]
+    return float(np.abs(np.diff(g, axis=0)).sum(axis=2).max(axis=0).mean())
+
+
+ZIGZAG = [(100.0 + 4 * i, 100.0 + (8 if i % 2 else -8)) for i in range(26)]
+
+
+class Blend(unittest.TestCase):
+    def test_person_stroke_softens_the_boundary_and_can_be_undone(self):
+        from PySide6.QtCore import QPointF
+        c = two_colors()
+        before = boundary_jump(c)
+        c.set_brush("馴染ませ")
+        c.size = 40
+        c._press(QPointF(*ZIGZAG[0]), 1.0)
+        for q in ZIGZAG[1:]:
+            c._brush_move(QPointF(*q))
+        c._end_brush(QPointF(*ZIGZAG[-1]))
+        c.last = None
+        after = boundary_jump(c)
+        self.assertLess(after, before * 0.3, f"境目の色の差 {before:.0f} → {after:.0f}")
+        c.undo()
+        self.assertEqual(boundary_jump(c), before, "元に戻すで戻る")
+
+    def test_ai_tool_path_softens_the_boundary(self):
+        from atelier.paint.tool_ops import Op
+        op = Op("blend", (0, 0, 0), 40, ZIGZAG, [1.0] * len(ZIGZAG), kind="fill")
+        self.assertEqual(op.brush, "馴染ませ")
+        c = two_colors()
+        before = boundary_jump(c)
+        c.tool_work_begin(1)
+        x, y, pr = op.at(0.0)
+        c.tool_stroke_begin(x, y, op.brush, op.color, op.size, pr)   # tool_player と同じ呼び方
+        for s in op.arc[1:]:
+            c.tool_stroke_to(*op.at(float(s)))
+        c.tool_stroke_end()
+        c.tool_work_end()
+        self.assertLess(boundary_jump(c), before * 0.3)
+
+    def test_blend_lays_no_color_of_its_own(self):
+        c = canvas(300, 200)
+        c.draw_stroke([(float(x), 100.0) for x in range(10, 290, 4)], "#30a050", 200, "ペンキ")   # y 44〜156 を一様な緑に
+        before = rgb_of(c.flatten())[70:131, 80:220].copy()
+        c.draw_stroke(ZIGZAG, "#ff00ff", 40, "馴染ませ")   # 色を渡しても置かない
+        after = rgb_of(c.flatten())[70:131, 80:220]
+        self.assertLess(float(np.abs(after - before).max()), 3.0, "一様な所をなぞっても色は変わらない")
 
 
 if __name__ == "__main__":

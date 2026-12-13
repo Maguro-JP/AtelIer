@@ -1431,7 +1431,8 @@ class Canvas(QGraphicsView):
         self._stroke_pressure = None
         self._media = self.brush if self.tool == "pen" and self.brush.name != "消しゴム" else None
         self._load_color = None
-        if self.tool not in ("eraser", "blur", "smudge"):
+        self._mix_carried = None
+        if not self._direct():
             w, h = self.size_px()
             # 前の線で使った下書きを使い回す（描いた四角だけ消してある）。大きな絵で毎回作り直すと、描き始めが数十ミリ秒遅れた
             spare, self._spare = self._spare, None
@@ -1440,6 +1441,10 @@ class Canvas(QGraphicsView):
             it = self.items[self._paint_index()]
             it.buffer, it.buffer_opacity = self.buffer, self.paint_opacity()
             it.buffer_blend = self._stroke_blend()
+
+    def _direct(self) -> bool:
+        """線用の下書きを使わず、じかにレイヤーを変える道具か（消しゴム・ぼかし・指先と、馴染ませのブラシ）"""
+        return self.tool in ("eraser", "blur", "smudge") or (self.tool == "pen" and self.brush.mix > 0)
 
     def _stroke_blend(self) -> str:
         """今の線をレイヤーへ重ねる式（ブラシの blend）。ペンの道具の線だけがブラシの式を使う"""
@@ -1500,7 +1505,7 @@ class Canvas(QGraphicsView):
 
     def stroke(self, a: QPointF, b: QPointF, pressure: float = 1.0):
         """a から b まで今のブラシで描く。線の途中でなければ、その 1 区切りだけで線を描き終える"""
-        alone = self.buffer is None and self.tool not in ("eraser", "blur", "smudge")
+        alone = self.buffer is None and not self._direct()
         if alone:
             self.begin_stroke()
         carry = self.carry
@@ -1667,6 +1672,9 @@ class Canvas(QGraphicsView):
         return self.brush_opacity * self.color.alphaF()
 
     def _paint(self, a: QPointF, b: QPointF, pressure: float, pressure_from: float | None = None):
+        if self.tool == "pen" and self.brush.mix > 0:
+            self._mix(a, b, pressure, pressure_from)
+            return
         erase = self.tool == "eraser"
         target = self.layers[self._paint_index()].image if erase else self.buffer
         if self.tool == "spray":
@@ -1711,6 +1719,37 @@ class Canvas(QGraphicsView):
             self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self._paint_index()].update(dirty)   # 線を引いた四角だけ描き直す
 
+    def _mix(self, a: QPointF, b: QPointF, pressure: float, pressure_from: float | None = None):
+        """馴染ませ: a から b まで点を並べ、筆に取った色となぞった所の色を混ぜる（色は置かない。じかにレイヤーを変える）"""
+        brush = self.brush
+        img = self.layers[self._paint_index()].image
+        p0 = pressure if pressure_from is None else pressure_from
+        dist = math.hypot(b.x() - a.x(), b.y() - a.y())
+        carried = getattr(self, "_mix_carried", None)
+        x0 = y0 = None
+        x1 = y1 = 0
+        t = self.carry
+        if dist == 0:
+            t = 0.0
+        while t <= dist:
+            k = t / dist if dist > 0 else 1.0
+            pr = p0 + (pressure - p0) * k
+            d = self.size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
+            strength = brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0) * self.brush_opacity
+            carried, box = brush_media.mix_dab(img, a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k, d,
+                                               brush.hardness, strength, brush.mix, carried)
+            if box is not None:
+                x0 = box[0] if x0 is None else min(x0, box[0])
+                y0 = box[1] if y0 is None else min(y0, box[1])
+                x1, y1 = max(x1, box[0] + box[2]), max(y1, box[1] + box[3])
+            t += max(0.5, d * brush.spacing)
+            if dist == 0:
+                break
+        self.carry = max(0.0, t - dist)
+        self._mix_carried = carried
+        if x0 is not None:
+            self.items[self._paint_index()].update(QRectF(x0, y0, x1 - x0, y1 - y0))
+
     def _picked(self, color: QColor, at: QPointF, size: float, seg: float, pickup: float) -> QColor:
         """塗り込みの筆の色。筆に残っている色へ、at の下に塗ってある色を、塗ってある濃さと動いた長さに応じて取り込む。
         取り込んだ色は少しずつ選んだ色へ戻る（絵の具を筆に足し続けるので、下の色だけにはならない）"""
@@ -1747,32 +1786,35 @@ class Canvas(QGraphicsView):
         return QRectF(pos.x() - r - 2, pos.y() - r - 2, r * 2 + 4, r * 2 + 4)
 
     def smudge(self, a: QPointF, b: QPointF):
-        """指先。a の所の絵をつまんで b へ引きずり、色を伸ばす（ぼかしと同じく、じかにレイヤーを変える）"""
+        """指先。a の所の絵をつまんで b へ引きずり、色を伸ばす（ぼかしと同じく、じかにレイヤーを変える）。
+        つまんだ絵は縁のやわらかい丸で重ねる。縁のくっきりした丸で重ねると、引きずった跡が丸の縁の縞になった"""
+        import numpy as np
         img = self.layers[self._paint_index()].image
-        r = max(2, self.size // 2)
-        dist = ((b.x() - a.x()) ** 2 + (b.y() - a.y()) ** 2) ** 0.5
-        n = max(1, int(dist / max(1, r / 3)))
+        r = max(2, int(self.size) // 2)
+        d = 2 * r
+        mask = brush_media.mix_mask(d, 0.3) * (0.6 * self.brush_opacity)
+        dist = math.hypot(b.x() - a.x(), b.y() - a.y())
+        n = max(1, int(dist / max(1.0, r / 3)))
+        buf = np.frombuffer(img.bits(), np.uint8).reshape(img.height(), img.bytesPerLine() // 4, 4)
+        W, H = img.width(), img.height()
         dirty = QRect()
-        p = QPainter(img)
-        p.setRenderHint(QPainter.Antialiasing)
-        if self.selection is not None:
-            p.setClipPath(self.selection_path())
         prev = a
         for k in range(1, n + 1):
             t = k / n
             cur = QPointF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t)
-            part = img.copy(QRect(int(prev.x()) - r, int(prev.y()) - r, r * 2, r * 2))
-            dst = QRect(int(cur.x()) - r, int(cur.y()) - r, r * 2, r * 2)
-            path = QPainterPath()
-            path.addEllipse(QRectF(dst))
-            p.save()
-            p.setClipPath(path, Qt.IntersectClip)
-            p.setOpacity(0.6 * self.brush_opacity)
-            p.drawImage(dst.topLeft(), part)
-            p.restore()
-            dirty = dirty.united(dst)
+            sx, sy = int(round(prev.x())) - r, int(round(prev.y())) - r
+            dx, dy = int(round(cur.x())) - r, int(round(cur.y())) - r
+            # つまむ所と置く所の両方が絵の中にある範囲だけを使う
+            lo_x, lo_y = max(0, -sx, -dx), max(0, -sy, -dy)
+            hi_x, hi_y = min(d, W - sx, W - dx), min(d, H - sy, H - dy)
+            if hi_x > lo_x and hi_y > lo_y:
+                src = buf[sy + lo_y:sy + hi_y, sx + lo_x:sx + hi_x].astype(np.float32)
+                dst = buf[dy + lo_y:dy + hi_y, dx + lo_x:dx + hi_x]
+                m = mask[lo_y:hi_y, lo_x:hi_x, None]
+                dst[...] = np.clip(np.rint(dst + (src - dst) * m), 0, 255).astype(np.uint8)
+                dirty = dirty.united(QRect(dx + lo_x, dy + lo_y, hi_x - lo_x, hi_y - lo_y))
             prev = cur
-        p.end()
+        # 選択範囲の外は、手を離したときに元へ戻す（end_stroke の _keep_outside。区切りごとに戻すと全面を描き直して重い）
         self.items[self._paint_index()].update(QRectF(dirty))
 
     def place_text(self, pos: QPointF, text: str, px: int | None = None):
