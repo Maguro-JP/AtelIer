@@ -1,0 +1,54 @@
+"""Pro の色の工程の筆（replay_job.ReplayJob）が、道のりの長い実寸の絵でも、人の筆の速さ（tool_motion の筆）を超えずに
+一定の速さで塗ることを止める試験。
+
+前は 1 工程を目安の秒（22 秒）に収めようと、道のりが長い工程だけ筆の速さを上げた。模型の描いた実寸の人物の絵
+（設定画の横向きの 540×1952）で、塗りは人の筆の 2.5 倍、影は 2.2 倍で走った（0.1.313 の運びでは 36.8 倍と 12.8 倍）。
+手本は合成の絵でなく、模型が描いた設定画の人物を元の大きさのまま切り出して使う（合成の平らな絵では道のりが短く、速める所を通らない）。
+紙に付けて塗っているコマの筆先の 1 コマの移りを、人の筆の 1 コマの道のりと比べる。
+"""
+import math
+import sys
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+SHEET = Path(__file__).resolve().parents[1] / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg"
+SIDE = (964, 216, 1504, 2168)   # 三面図の横向きの人物（元の画素のまま）
+
+
+class ProBrushHumanSpeedTest(unittest.TestCase):
+    def test_brush_keeps_human_speed_on_real_size_figure(self):
+        from atelier.paint import tool_motion
+        from atelier.paint.replay_job import ReplayJob
+        figure = Image.open(SHEET).convert("RGB").crop(SIDE)
+        w, h = figure.size
+        job = ReplayJob(Image.new("RGB", figure.size, "white"), figure, np.zeros((h, w, 4), np.uint8), opaque=True)
+        job.begin()
+        end = time.time() + 300
+        while job.advance(1) is None and not job.done and time.time() < end:
+            time.sleep(0.05)   # 裏のスレッドが筆の運びを作り終えるまで（描き始める前は筆を出さない）
+        human = tool_motion.TOOLS["brush"].speed_px(tool_motion.px_per_mm(figure.size)) / 60.0
+        self.assertAlmostEqual(human, job.speed, delta=human * 1e-6, msg="筆の速さが人の筆の速さと違う")
+        moves, prev = [], None
+        while not job.done:
+            strokes = job.strokes
+            job.advance(1)
+            tip = job.tip if job.touching else None
+            # 紙に付けたまま 1 コマを通したコマだけを見る（筆を上げて運び、置き直したコマは運ぶ速さが混ざる）
+            if tip is not None and prev is not None and job.strokes == strokes:
+                moves.append(math.dist(prev, tip[:2]))
+            prev = tip[:2] if tip is not None else None
+        moves = np.array(moves)
+        self.assertGreater(len(moves), 500, "塗っているコマが少ない（実寸の道のりで試せていない）")
+        # 区切りの角で筆先は折れて進むので、1 コマの直線の移りは人の筆の道のり以下になる。超えれば人より速い
+        self.assertLessEqual(float(moves.max()), human * 1.001, f"人の筆の 1 コマ {human:.1f} 画素より速く動いた")
+        self.assertGreaterEqual(float(np.median(moves)), human * 0.9, "筆が人の速さより遅い（一定の速さで進んでいない）")
+
+
+if __name__ == "__main__":
+    unittest.main()

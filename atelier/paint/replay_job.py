@@ -13,8 +13,10 @@
 refine_ops.FINISH_TOL の 8 以下に収まるまで細い筆で塗る）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
 
 筆の運びの計算（手本を作る layer_target と、ストロークの通り道）は、画面のスレッドでなく裏のスレッドで先に進めておき、
-画面のコマは出来た通り道を一定の速さでたどるだけにする（速さは人の筆の速さ。道のりが長くて目安の秒に収まらない工程だけ、
-工程の始めに上げる。前は 1 コマに一番太い筆の半径の 1.2 倍進め、人の筆の 12 倍ほどの速さで絵全体を 1 秒ほどで塗った）。
+画面のコマは出来た通り道を一定の速さでたどるだけにする（速さはどの工程も人の筆の速さ tool_motion の筆で、道のりが長くても
+上げない。道のりの長い工程は、その分だけ長くかかる）。前は 1 コマに一番太い筆の半径の 1.2 倍進め、人の筆の 12 倍ほどの速さで
+絵全体を 1 秒ほどで塗った。その次は目安の秒（22 秒）に収まらない工程だけ始めに速さを上げたため、模型の描いた実寸の人物の絵
+（設定画の横向きの 540×1952）では、塗りが人の筆の 2.5 倍、影が 2.2 倍（0.1.313 の運びでは 36.8 倍と 12.8 倍）で走った。
 前は 1 コマに筆の 1 区切りを進めたので、縁をなぞる 1 画素の区切りではのろのろ這い（ナメクジ）、長い区切りでは急に速くなった
 （1 コマの筆の移りの変動係数 0.76〜1.15）。また手本を作る layer_target（832×1216 で 1 秒ほど）を画面のスレッドで計算し、
 その間は窓が止まった。
@@ -35,7 +37,6 @@ class ReplayJob:
 
     replay_job = True
     kind = "fill"
-    SECONDS = 22.0     # 1 工程の筆の時間の目安（実の秒。tool_player.ToolPlayer.COLOR_SECONDS と同じ）。道のりが長い工程だけ速める
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
@@ -139,13 +140,11 @@ class ReplayJob:
         return total
 
     def _start_speed(self):
-        """1 コマの道のり。人の筆の速さ（tool_motion の筆）で塗り、それで目安の秒（SECONDS）に収まらない長い工程だけ、
-        工程の始めに速さを上げる。どちらも工程の終わりまで変えない（筆の速さは一定）"""
+        """1 コマの道のり。人の筆の速さ（tool_motion の筆）で、工程の始めから終わりまで変えない。
+        道のりが長い工程でも速めない（目安の秒に収めようと速めると、人の手では出ない速さで筆が走って見えた）"""
         from atelier.paint import tool_motion
         px_mm = tool_motion.px_per_mm(self.before.size)
-        human = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0
-        total = self._path_ahead(lifted=1.0 / self.TRAVEL_X)
-        self.speed = max(human, total / (self.SECONDS * 60.0))
+        self.speed = tool_motion.TOOLS["brush"].speed_px(px_mm) / 60.0
 
     def advance(self, n: int):
         """筆を n コマ進める。返すのは最後のコマの筆の先 (x, y, 半径) か None（上げている・待っている）"""
@@ -153,7 +152,7 @@ class ReplayJob:
             raise self._error
         self.dabs = []
         if not self._started:
-            # 塗る順を全部作り終えるまで待つ（道のり全体から一定の速さを決める。描き始めてから追いついて止まらないように）
+            # 塗る順を全部作り終えるまで待つ（描き始めてから裏の計算に追いついて筆が止まらないように）
             if not self._planned:
                 return None
             if self._error is not None:
