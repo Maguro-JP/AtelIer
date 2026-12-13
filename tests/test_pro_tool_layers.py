@@ -313,8 +313,9 @@ class ProToolLayersTest(unittest.TestCase):
         final = painted()
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
+        # 清書は色のレイヤーの上に置いたまま残す（0.1.306 から線は色の上、0.1.308 から描き終えたあとも隠さない）
         self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
-                                            ("清書", 1.0, True), ("塗り", 1.0, True)])
+                                            ("塗り", 1.0, True), ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
 
@@ -368,7 +369,7 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), before), 1.0)
         for _ in range(steps):
             w.canvas.redo()   # やり直すで描いた絵に戻る
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "塗り", "清書"])
         self.assertLess(mad(self.flat(), after), 1.0)
 
     def test_line_ending_puts_last_lines_on_clean_layer(self):
