@@ -14,10 +14,10 @@ from urllib.parse import quote
 from urllib.parse import urlparse
 import hmac
 import json
-import secrets
 import socket
 import threading
 
+from atelier.app.phone_link import private_client
 from atelier.app.phone_page import PAGE
 
 ICON_DIR = Path(__file__).resolve().parents[1] / "assets" / "phone"
@@ -50,10 +50,18 @@ p, li { font-size:15px; line-height:1.7; }
 <p>使うには:</p>
 <ol>
 <li>PC の AtelIer で「ファイル」→「スマホから頼む」を入れます</li>
-<li>出た URL を、スマホのブラウザでそのまま開きます（URL の末尾までコピーしてください。途中で切れると合言葉が届きません）</li>
+<li>出た QR コードを、スマホのカメラで読みます（開いた画面が、そのまま AtelIer-Remote です）</li>
 <li>スマホと PC が同じ Wi-Fi につながっていることも確かめてください</li>
 </ol>
-<p>ホーム画面のアイコンから開いてこの画面が出たときは、合言葉が変わっています。新しい URL を開き直し、ホーム画面に入れ直してください。</p>
+<p>ホーム画面のアイコンから開いてこの画面が出たときは、PC で合言葉が取り消されています。新しい QR コードを読み直してください。</p>
+<script>
+// 前につないだときに覚えた合言葉があれば、それで開き直す（URL に合言葉が無いときだけ。違う合言葉で回り続けないように）
+try {
+  const p = new URLSearchParams(location.search), saved = localStorage.getItem("atelier-remote-k");
+  if (!p.get("k") && saved) location.replace("/?k=" + encodeURIComponent(saved));
+  else if (p.get("k") && p.get("k") === saved) localStorage.removeItem("atelier-remote-k");   // 取り消された合言葉は忘れる
+} catch (e) {}
+</script>
 </body>
 </html>
 """
@@ -64,10 +72,6 @@ def manifest(k: str) -> dict:
             "display": "standalone", "background_color": "#17181b", "theme_color": "#17181b",
             "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
                       {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
-
-
-def new_token() -> str:
-    return secrets.token_urlsafe(12)
 
 
 def lan_address() -> str:
@@ -85,8 +89,10 @@ def lan_address() -> str:
 class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
-    def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None):
+    def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None, name: str = ""):
         self.on_ask = on_ask
+        self.name = name   # 同じ Wi-Fi の中で見つける名前（<name>.local）。mDNS の口が開けなかったときは空
+        self.seen: list[str] = []   # 合言葉の合ったページを開いた相手の User-Agent。画面の糸が取り出して控えに書く
         self.on_stop = on_stop   # スマホの「止める」が押されたときに、画面の糸へ渡す橋（無ければ止める口は閉じる）
         self.token = token
         self.port = port
@@ -121,9 +127,16 @@ class PhoneServer:
     def start(self) -> str:
         """立てて、スマホで開く URL を返す。決めた番号の口が埋まっていれば、空いている口を使う"""
         handler = self._handler()
-        try:
-            self._httpd = ThreadingHTTPServer((self.host, self.port), handler)
-        except OSError:
+        self._httpd = None
+        # 前に使った番号 → 既定の番号 → 空いている番号の順。番号が変わるとホーム画面のアイコンがつながらないので、前の番号を先に試す
+        # 0 を渡されたとき（試験）は、空いている番号だけを使う
+        for port in (dict.fromkeys(p for p in (self.port, DEFAULT_PORT) if p) if self.port else ()):
+            try:
+                self._httpd = ThreadingHTTPServer((self.host, port), handler)
+                break
+            except OSError:
+                continue
+        if self._httpd is None:
             self._httpd = ThreadingHTTPServer((self.host, 0), handler)
         self._httpd.daemon_threads = True
         self.port = self._httpd.server_address[1]
@@ -146,6 +159,11 @@ class PhoneServer:
 
     def url(self, address: str | None = None) -> str:
         return f"http://{address or lan_address()}:{self.port}/?k={self.token}"
+
+    def take_seen(self) -> list[str]:
+        with self._lock:
+            out, self.seen = self.seen, []
+            return out
 
     # ---- サーバーの糸 ----
     def _snapshot(self) -> dict:
@@ -179,6 +197,13 @@ class PhoneServer:
             def log_message(self, *_a):   # 標準の出力に 1 行ずつ書かない
                 pass
 
+            def _private(self) -> bool:
+                """同じ Wi-Fi の外（グローバルの IP）からの頼みは、合言葉が合っていても断る"""
+                if private_client(self.client_address[0]):
+                    return True
+                self._send(403, "text/plain; charset=utf-8", "同じ Wi-Fi の中からだけ受けます".encode())
+                return False
+
             def _token_ok(self) -> bool:
                 k = parse_qs(urlparse(self.path).query).get("k", [""])[0]
                 return hmac.compare_digest(k.encode(), server.token.encode())
@@ -200,8 +225,16 @@ class PhoneServer:
                 self.wfile.write(body)
 
             def do_GET(self):
+                if not self._private():
+                    return
                 parsed = urlparse(self.path)
                 path = parsed.path
+                if path == "/hello":
+                    # IP で開いたページが、名前（.local）でも同じ PC に届くかを確かめる口。合言葉も絵も返さない
+                    self._send(200, "application/json; charset=utf-8",
+                               json.dumps({"app": "AtelIer-Remote", "name": server.name}).encode(),
+                               {"Access-Control-Allow-Origin": "*"})
+                    return
                 if path in ICONS:
                     self._send(200, "image/png", (ICON_DIR / path[1:]).read_bytes())
                     return
@@ -213,7 +246,10 @@ class PhoneServer:
                     return
                 k = quote(server.token)
                 if path == "/":
-                    self._send(200, "text/html; charset=utf-8", PAGE.replace("{{K}}", k).encode())
+                    with server._lock:
+                        server.seen.append(self.headers.get("User-Agent", ""))
+                    host = f"{server.name}.local:{server.port}" if server.name else ""
+                    self._send(200, "text/html; charset=utf-8", PAGE.replace("{{K}}", k).replace("{{HOST}}", host).encode())
                 elif path == "/now":
                     p = server._now_path()
                     if p is None:
@@ -239,7 +275,7 @@ class PhoneServer:
                     self._send(404, "text/plain; charset=utf-8", b"not found")
 
             def do_POST(self):
-                if not self._allowed():
+                if not self._private() or not self._allowed():
                     return
                 path = urlparse(self.path).path
                 if path == "/stop":

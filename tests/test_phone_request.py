@@ -199,9 +199,23 @@ class PhoneServerTest(unittest.TestCase):
 
 
 class PhoneWindowTest(unittest.TestCase):
-    def test_menu_opens_server_and_ask_reaches_the_chat_entry(self):
-        from PySide6.QtWidgets import QApplication, QMessageBox
+    def setUp(self):
+        # 控え（phone.json）は試験ごとの置き場に書く（利用者の控えを書き換えない）。つなぐ窓は開いたらすぐ閉じたことにする
         from unittest import mock
+        from atelier.app.window.phone import PhoneDialog
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Path(tmp.name) / "phone.json"
+        for target, value in (("atelier.app.phone_link.store_file", lambda: self.store),):
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(PhoneDialog, "exec", lambda self: 0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_menu_opens_server_and_ask_reaches_the_chat_entry(self):
+        from PySide6.QtWidgets import QApplication
         from tests.test_brushtools import window
         from tests.test_layertools import menu_action
         app = QApplication.instance() or QApplication([])
@@ -211,8 +225,7 @@ class PhoneWindowTest(unittest.TestCase):
         action = menu_action(w, "ファイル", "スマホから頼む")
         self.assertIsNotNone(action)
         self.assertFalse(action.isChecked())   # 既定は切ってある
-        with mock.patch.object(QMessageBox, "exec", lambda self: 0):
-            action.trigger()
+        action.trigger()
         self.assertTrue(w.phone_on())
         url = local(w._phone.url())
         self.assertIn("k=" + w.phone_token(), url)
@@ -229,15 +242,13 @@ class PhoneWindowTest(unittest.TestCase):
         action.trigger()   # 切ると受け口を閉じる
         self.assertFalse(w.phone_on())
         self.assertEqual(phone_threads(), [])
-        with mock.patch.object(QMessageBox, "exec", lambda self: 0):
-            action.trigger()
+        action.trigger()
         w.dirty = False   # 保存を聞く窓を出さずに閉じる
         w.close()   # 閉じるときも受け口を閉じ、糸を残さない
         self.assertEqual(phone_threads(), [])
 
     def test_queued_ask_is_drawn_when_idle_and_stop_reaches_the_window(self):
-        from PySide6.QtWidgets import QApplication, QMessageBox
-        from unittest import mock
+        from PySide6.QtWidgets import QApplication
         from tests.test_brushtools import window
         from tests.test_layertools import menu_action
         app = QApplication.instance() or QApplication([])
@@ -247,8 +258,7 @@ class PhoneWindowTest(unittest.TestCase):
         stopped = []
         w.stop = lambda: stopped.append(1)
         action = menu_action(w, "ファイル", "スマホから頼む")
-        with mock.patch.object(QMessageBox, "exec", lambda self: 0):
-            action.trigger()
+        action.trigger()
         self.assertTrue(w.phone_on())
         url = local(w._phone.url())
         # 描いている間（写しが busy の間）に頼むと並び、すぐには描き始めない
@@ -272,6 +282,171 @@ class PhoneWindowTest(unittest.TestCase):
         w.dirty = False
         w.close()
         self.assertEqual(phone_threads(), [])
+
+    def test_one_button_shows_qr_and_saved_token_survives_reinstall(self):
+        """メニュー 1 つで受け口が立ち、窓に QR が出る。合言葉と番号は phone.json に残り、窓を作り直しても（入れ直しても）同じ"""
+        from PySide6.QtWidgets import QApplication
+        from tests.test_brushtools import window
+        from tests.test_layertools import menu_action
+        from atelier.app.window.phone import PhoneDialog
+        QApplication.instance() or QApplication([])
+        w = window()
+        w.settings.store.setValue("phone/token", "old-version-token")   # 前の版の控え（QSettings）を引き継ぐ
+        menu_action(w, "ファイル", "スマホから頼む").trigger()
+        self.assertTrue(w.phone_on())
+        self.assertEqual(w.phone_token(), "old-version-token")
+        dlg = w._phone_dialog
+        self.assertIsInstance(dlg, PhoneDialog)
+        self.assertFalse(dlg.qr.pixmap().isNull())   # QR が絵として出ている
+        self.assertGreaterEqual(dlg.qr.pixmap().width(), 250)   # 大きく出す
+        url = w._phone.url()
+        port = w._phone.port
+        # スマホがページを開くと、つないだスマホとして控えに残り、次の起動で自動で立てる側になる
+        get_ua(local(url), "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)")
+        w._phone_status()
+        saved = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertEqual(saved["token"], "old-version-token")
+        self.assertEqual(saved["port"], port)
+        self.assertTrue(saved["used"])
+        self.assertEqual(saved["phones"][0]["label"], "iPhone")
+        w.stop_phone()
+        w.dirty = False
+        w.close()
+        # 入れ直し: QSettings が消えても、phone.json から同じ合言葉と番号で立ち、保存した合言葉でつながる
+        w2 = window()
+        w2.settings.store.remove("phone/token")
+        w2.phone_autostart()   # 既定（前につないだことがあれば自動）なので、窓を出さずに立つ
+        self.assertTrue(w2.phone_on())
+        self.assertTrue(w2.phone_action.isChecked())
+        self.assertEqual(w2.phone_token(), "old-version-token")
+        self.assertEqual(w2._phone.port, port)
+        self.assertEqual(get(local(w2._phone.url()).replace("/?", "/status?"))[0], 200)
+        # 取り消すと、前の合言葉は断られ、新しい合言葉だけが通る
+        new_url = w2.phone_revoke()
+        self.assertNotIn("old-version-token", new_url)
+        self.assertEqual(get(local(url).replace("/?", "/status?"))[0], 403)
+        self.assertEqual(get(local(new_url).replace("/?", "/status?"))[0], 200)
+        saved = json.loads(self.store.read_text(encoding="utf-8"))
+        self.assertFalse(saved["used"])
+        self.assertEqual(saved["phones"], [])
+        w2.stop_phone()
+        w2.dirty = False
+        w2.close()
+        self.assertEqual(phone_threads(), [])
+
+
+def get_ua(url: str, ua: str):
+    return get(urllib.request.Request(url, headers={"User-Agent": ua}))
+
+
+class PhoneLinkTest(unittest.TestCase):
+    def test_qr_holds_the_url_with_token_and_lan_address(self):
+        from atelier.app import phone_link
+        from atelier.app.phone_server import lan_address
+        from urllib.parse import parse_qs, urlparse
+        server = PhoneServer(lambda t: None, "qr-token", port=0)
+        url = server.start()
+        self.addCleanup(server.stop)
+        u = urlparse(url)
+        self.assertEqual(u.hostname, lan_address())
+        self.assertEqual(u.port, server.port)
+        self.assertEqual(parse_qs(u.query)["k"], ["qr-token"])
+        rows = phone_link.qr_rows(url)
+        self.assertIsNotNone(rows, "QR を作る部品（segno）が入っていない")
+        try:
+            import zxingcpp   # 読み取りの部品は試験の機械にあるときだけ使う（配る物には入れない）
+            from PIL import Image
+        except ImportError:
+            return
+        n = len(rows)
+        img = Image.new("L", (n, n))
+        img.putdata([0 if v else 255 for row in rows for v in row])
+        found = zxingcpp.read_barcodes(img.resize((n * 8, n * 8), Image.NEAREST))
+        self.assertEqual([r.text for r in found], [url])
+
+    def test_saved_token_is_kept_until_revoked(self):
+        from atelier.app import phone_link
+        with TemporaryDirectory() as d:
+            path = Path(d) / "phone.json"
+            first = phone_link.load(path)
+            again = phone_link.load(path)   # 次の起動・入れ直し
+            self.assertEqual(first["token"], again["token"])
+            self.assertEqual(first["name"], again["name"])
+            self.assertEqual(again["auto"], "used")
+            self.assertFalse(phone_link.should_autostart(again))   # まだつないでいない人は、自動で立てない
+            phone_link.note_phone(again, "Android")
+            self.assertTrue(phone_link.should_autostart(again))
+            again["auto"] = "never"
+            self.assertFalse(phone_link.should_autostart(again))
+            again["auto"] = "always"
+            self.assertTrue(phone_link.should_autostart(phone_link.revoke(again)))
+            self.assertNotEqual(again["token"], first["token"])
+            # 前の版の合言葉（QSettings にあった物）は、控えが無いときだけ引き継ぐ
+            path.unlink()
+            self.assertEqual(phone_link.load(path, old_token="legacy")["token"], "legacy")
+            self.assertEqual(phone_link.load(path, old_token="other")["token"], "legacy")
+
+    def test_outside_addresses_are_refused(self):
+        from unittest import mock
+        from atelier.app import phone_link
+        for ok in ("192.168.1.20", "10.0.0.5", "172.16.3.4", "127.0.0.1", "::1", "fe80::1%eth0", "fd00::5", "::ffff:192.168.0.9"):
+            self.assertTrue(phone_link.private_client(ok), ok)
+        for ng in ("8.8.8.8", "1.1.1.1", "100.64.0.1", "2001:4860::8888", "0.0.0.0", "224.0.0.251", "::ffff:8.8.8.8", "x"):
+            self.assertFalse(phone_link.private_client(ng), ng)
+        # 合言葉が合っていても、外の相手（ここではすべての相手を外と見なす）の頼みは断る
+        asked = []
+        server = PhoneServer(asked.append, "tok", port=0)
+        base = local(server.start()).split("?", 1)[0]
+        self.addCleanup(server.stop)
+        with mock.patch("atelier.app.phone_server.private_client", lambda a: False):
+            self.assertEqual(get(base + "?k=tok")[0], 403)
+            self.assertEqual(get(base + "status?k=tok")[0], 403)
+            self.assertEqual(post(base + "ask?k=tok", "海")[0], 403)
+            self.assertEqual(get(base + "hello")[0], 403)
+        self.assertEqual(asked, [])
+        self.assertEqual(get(base + "status?k=tok")[0], 200)
+
+    def test_mdns_answers_the_name_with_the_lan_address(self):
+        import socket
+        import struct
+        from atelier.app import phone_link
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        mdns = phone_link.MdnsResponder("atelier-ab12", "192.168.1.23", port=port, group=None)
+        self.assertTrue(mdns.start())
+        self.addCleanup(mdns.stop)
+        q = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        q.settimeout(3)
+        self.addCleanup(q.close)
+        q.sendto(struct.pack("!HHHHHH", 7, 0, 1, 0, 0, 0) + phone_link._name_bytes("Atelier-AB12.local") + struct.pack("!HH", 1, 1),
+                 ("127.0.0.1", port))
+        data, _ = q.recvfrom(512)
+        qid, flags, qd, an = struct.unpack("!HHHH", data[:8])
+        self.assertEqual((qid, an), (7, 1))
+        self.assertTrue(flags & 0x8000)
+        self.assertEqual(socket.inet_ntoa(data[-4:]), "192.168.1.23")
+        # ほかの名前には答えない
+        q.sendto(struct.pack("!HHHHHH", 8, 0, 1, 0, 0, 0) + phone_link._name_bytes("other.local") + struct.pack("!HH", 1, 1),
+                 ("127.0.0.1", port))
+        with self.assertRaises(socket.timeout):
+            q.settimeout(0.8)
+            q.recvfrom(512)
+
+    def test_page_remembers_the_token_and_hello_has_no_secret(self):
+        server = PhoneServer(lambda t: None, "page-token", port=0, name="atelier-ab12")
+        base = local(server.start()).split("?", 1)[0]
+        self.addCleanup(server.stop)
+        page = get(base + "?k=page-token")[1].decode()
+        self.assertIn('localStorage.setItem("atelier-remote-k", k)', page)
+        self.assertIn(f'const HOST = "atelier-ab12.local:{server.port}"', page)
+        code, headers, body = get_full(base + "hello")
+        self.assertEqual(code, 200)
+        self.assertEqual(headers.get("Access-Control-Allow-Origin"), "*")
+        self.assertNotIn("page-token", body.decode())
+        # 合言葉なしで開いたら、端末に覚えた合言葉で開き直す説明のページ
+        self.assertIn("atelier-remote-k", get(base)[1].decode())
 
 
 if __name__ == "__main__":
