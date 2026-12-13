@@ -216,8 +216,11 @@ class ProToolDrawMixin:
         if kind in pro.LINE_KINDS:
             color = PENCIL_COLOR if tool == "pencil" else None   # 鉛筆は芯の 1 色。色鉛筆・ペンは手本の線の色で 1 色ずつ
             parts = pro.tool_parts(parts_tag, img.size, canvas.size_px()) if parts_tag else None
+            # 描く側のストローク（人の描く順の、形に沿った長い線）があれば、その順に引く。無ければ手本の絵からなぞり直す
+            plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
             # ラフ画は消しゴムを使わない（描き重ねるだけ）
-            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=kind != pro.KINDS[0], parts=parts)
+            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=kind != pro.KINDS[0], parts=parts,
+                                  plan=plan)
         # 下の見え方は、レイヤーの表示を切り替えずに、このレイヤーを除いて重ねて計算する
         below = qimage_to_pil(canvas.flatten(without=layer))
         # 塗りは固有色だけ、影は暗い所だけ、明暗は塗りの工程の絵のハイライトを除いた所を手本にする（pro.layer_target）。

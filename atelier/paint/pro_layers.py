@@ -135,6 +135,35 @@ def tool_parts(tag: dict, size, canvas_size) -> list | None:
     return [(main, ~given)] + parts
 
 
+def stroke_ops(tag: dict, size, canvas_size, tool: str, color=None) -> list | None:
+    """線の工程の印に付いたストローク（描く側が人の描く順に並べた、形の流れに沿った長い線）を、そのままの順で道具の操作
+    （tool_ops.Op）にする。座標は工程の絵（size）からキャンバス（canvas_size）へ、fit と同じく縦横比を保って真ん中に移す。
+    道具はストロークの tool（工程の画材の中で持ち替える清書の細いペンなど）、無ければ工程の画材。color を渡せばその 1 色。
+    ストロークの無い印は None（手本の絵からなぞり直す）。
+    前は窓が工程の絵の画素を升の塊に分けてなぞり直し、ラフ画は 946 本（中央値 2.8 画素、8 画素未満が 682 本）の点のような
+    切れ端を、清書は 1 本の線を 13 画素ほどの切れ端に分けて続けて引き、升ごとに印字するように見えた（2026-12-13、利用者の指摘
+    「ブロックで描くな、プリンターみたいにするな」）"""
+    from atelier.paint import tool_motion
+    from atelier.paint.tool_ops import Op
+    strokes = [s for s in (tag or {}).get("strokes") or () if s.get("points")]
+    if kind_of(tag) not in LINE_KINDS or not strokes:
+        return None
+    w, h = canvas_size
+    k = min(w / size[0], h / size[1])
+    ox, oy = (w - round(size[0] * k)) / 2.0, (h - round(size[1] * k)) / 2.0
+    px_mm = tool_motion.px_per_mm(canvas_size)
+    ops = []
+    for s in strokes:
+        t = s.get("tool") if s.get("tool") in tool_motion.TOOLS else tool
+        lo, hi = tool_motion.size_range_px(t, px_mm)
+        pts = np.asarray([(p[0] * k + ox, p[1] * k + oy) for p in s["points"]], np.float64)
+        pr = np.asarray([p[2] if len(p) > 2 else 1.0 for p in s["points"]], np.float64)
+        width = float(s.get("width") or hi) * k
+        c = tuple(color) if color is not None else tuple(s.get("color") or (40, 40, 40))
+        ops.append(Op(t, c, max(lo, min(hi, width)), pts, pr, "line"))
+    return ops
+
+
 def kind_of(tag: dict) -> str:
     """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
     got = (tag or {}).get("layer")

@@ -48,7 +48,10 @@ class ToolJob:
     parts は線の工程で道具を使い分けるときの [(道具, 受け持ちの画素の bool の配列), ...]（清書の G ペンと細いペン）。
     並びの順に描く。無ければ全部を tool で描く。工程の目安の秒と丁寧さは tool（工程の画材）で決める"""
 
-    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True, parts=None):
+    def __init__(self, sample, kind: str, tool: str, below=None, color=None, existing=None, aim=None, erase: bool = True, parts=None,
+                 plan=None):
+        # plan は描く側のストロークから作った初めの操作（pro_layers.stroke_ops）。あれば手本の絵をなぞり直さず、その順に引く
+        self.plan = list(plan) if plan else None
         # 作るのは画面のスレッド（工程を描き始めるとき）なので、ここでは軽い写しだけをする。塗りの手本をならす・塗る所を決める
         # 重い計算（1200×1600 で 1 秒ほど）は、裏のスレッドで動く first_ops の始めに行う（_prepare）。前はここで行い、
         # 塗りの工程を描き始めるたびに画面が 1 秒ほど止まった
@@ -88,6 +91,8 @@ class ToolJob:
         self._prepare()
         if self.existing is not None:
             return self.refine(self.existing, 0, start)
+        if self.plan and self.kind == "line":
+            return list(self.plan)
         if self.kind == "fill":
             out: dict = {}
             ops = fill_ops(self.sample, self.below, self.tool, start=start, plan_out=out)
