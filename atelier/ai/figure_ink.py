@@ -55,6 +55,7 @@ DOUBLE_GAP = 0.012   # 長い線のこの内側を並んで走る短い線は、
 SHORTEST = 0.025     # これより短いかけらは線にしない
 SHORTEST_RETRY = 0.035
 SHORTEST_INK = 0.04  # 出来ている線の絵には陰と服のしわの細かい線が多く、2.5% からでは切れ端が線の 2〜3 割になった
+COLOR_EDGE_SIDE = 480  # 色の境目を測る細かさ: 長い辺のこの割合（1/COLOR_EDGE_SIDE）をぼかしの 1 画素とする。線そのものは元の大きさで測る
 FAINT_SHARE = 0.5    # 短い線は、点のこの割合より多くが濃い線の上に無ければ捨てる
 
 
@@ -128,40 +129,83 @@ def _tangent(path, at_end, reach=6):
 
 
 def _join(chains, gap):
-    """端と端が gap より近く、向きがまっすぐ続く線を 1 本につなぐ（途切れた輪郭を 1 本の線にする）"""
-    chains = [list(c) for c in chains if len(c) >= 2]
-    merged = True
-    while merged:
-        merged = False
-        best = None
-        for i, a in enumerate(chains):
-            for j, b in enumerate(chains):
-                if i >= j:
-                    continue
-                for ea in (True, False):
-                    for eb in (True, False):
-                        pa, pb = (a[-1] if ea else a[0]), (b[-1] if eb else b[0])
-                        d = math.dist(pa, pb)
-                        if d > gap:
-                            continue
-                        ta, tb = _tangent(a, ea), _tangent(b, eb)
-                        if d > 0.5:
-                            v = ((pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d)
-                            if ta[0] * v[0] + ta[1] * v[1] < 0.7 or -(tb[0] * v[0] + tb[1] * v[1]) < 0.7:
-                                continue
-                        elif ta[0] * tb[0] + ta[1] * tb[1] > -0.7:
-                            continue
-                        if best is None or d < best[0]:
-                            best = (d, i, j, ea, eb)
-        if best is not None:
-            _, i, j, ea, eb = best
-            a, b = chains[i], chains[j]
-            a = a if ea else a[::-1]
-            b = b if not eb else b[::-1]
-            chains[i] = a + b
-            del chains[j]
-            merged = True
-    return chains
+    """端と端が gap より近く、向きがまっすぐ続く線を 1 本につなぐ（途切れた輪郭を 1 本の線にする）。
+    毎回、全部の組のうち一番近い組からつなぐ。前は毎回すべての組を比べ直していて（線の数の 3 乗）、元の大きさの絵で
+    線が数千本になると終わらなかった。端を gap の升に入れて近い端だけを比べ、つないだ線の組だけを測り直す（結果は同じ）"""
+    import heapq
+
+    chains = {k: list(c) for k, c in enumerate(c for c in chains if len(c) >= 2)}
+    version = dict.fromkeys(chains, 0)
+    size = max(gap, 1e-9)
+    grid = {}
+
+    def cell(p):
+        return int(math.floor(p[0] / size)), int(math.floor(p[1] / size))
+
+    def ends(k):
+        c = chains[k]
+        return ((True, c[-1]), (False, c[0]))
+
+    def place(k, add):
+        for _, p in ends(k):
+            bucket = grid.setdefault(cell(p), set())
+            (bucket.add if add else bucket.discard)(k)
+
+    def pair(i, j, ea, eb):
+        """i < j の組の、つなげるなら距離（つなげないなら None）。前の総当たりと同じ決まり"""
+        a, b = chains[i], chains[j]
+        pa, pb = (a[-1] if ea else a[0]), (b[-1] if eb else b[0])
+        d = math.dist(pa, pb)
+        if d > gap:
+            return None
+        ta, tb = _tangent(a, ea), _tangent(b, eb)
+        if d > 0.5:
+            v = ((pb[0] - pa[0]) / d, (pb[1] - pa[1]) / d)
+            if ta[0] * v[0] + ta[1] * v[1] < 0.7 or -(tb[0] * v[0] + tb[1] * v[1]) < 0.7:
+                return None
+        elif ta[0] * tb[0] + ta[1] * tb[1] > -0.7:
+            return None
+        return d
+
+    heap = []
+
+    def push_for(k):
+        near = set()
+        for _, p in ends(k):
+            cy, cx = cell(p)
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    near |= grid.get((cy + dy, cx + dx), set())
+        near.discard(k)
+        for other in near:
+            i, j = min(k, other), max(k, other)
+            for ea in (True, False):
+                for eb in (True, False):
+                    d = pair(i, j, ea, eb)
+                    if d is not None:
+                        # 同じ距離なら、前の総当たりで先に見つかった組（並びの前の線、端は後ろの端から）を採る
+                        heapq.heappush(heap, (d, i, j, not ea, not eb, version[i], version[j]))
+
+    for k in chains:
+        place(k, True)
+    for k in list(chains):
+        push_for(k)
+    while heap:
+        d, i, j, nea, neb, vi, vj = heapq.heappop(heap)
+        if i not in chains or j not in chains or version[i] != vi or version[j] != vj:
+            continue
+        ea, eb = not nea, not neb
+        place(i, False)
+        place(j, False)
+        a, b = chains[i], chains[j]
+        a = a if ea else a[::-1]
+        b = b if not eb else b[::-1]
+        chains[i] = a + b
+        del chains[j]
+        version[i] += 1
+        place(i, True)
+        push_for(i)
+    return [chains[k] for k in sorted(chains)]
 
 
 def _drop_doubles(chains, gap):
@@ -197,8 +241,8 @@ def paths(reference, draft, *, ink_only=False, trim_short=False, folds=True):
     from atelier.ai import phase_tools as pt
 
     w, h = draft.size
-    scale = min(1.0, 480 / max(w, h))
-    sw, sh_ = max(2, round(w * scale)), max(2, round(h * scale))
+    scale = 1.0   # 元の大きさで測る（前は長い辺 480 画素に縮めて測り、実寸の絵では線の位置が 7 画素刻みに粗くなった）
+    sw, sh_ = w, h
     rgb = reference.convert("RGB").resize((sw, sh_), Image.Resampling.BOX)
     fine = np.asarray(pt.lines_from(rgb).convert("L"))
     rough = np.asarray(draft.convert("L").resize((sw, sh_), Image.Resampling.BOX))
@@ -208,12 +252,15 @@ def paths(reference, draft, *, ink_only=False, trim_short=False, folds=True):
     # A bright hand against a warm wall can have an edge in color with
     # almost no dark ink. Use those edges only near the accepted sketch.
     samples = np.asarray(rgb, dtype=np.float32) / 255.0
+    # 色の境目のぼかしと、濃い線からの離れは、前の縮めた絵（長い辺 480 画素）での 1 画素と同じ広さにする。色の境目は濃い線の
+    # 補いなので、元の大きさの細かさで拾うと頬の赤みや陰の縁まで線になり、目の線とつながって目が消えた（tests/test_lineart_layer_clean.py）
+    blur = max(1.0, max(sw, sh_) / COLOR_EDGE_SIDE)
     color_edges = np.logical_or.reduce([
-        canny(samples[..., channel], sigma=1.0, low_threshold=0.035, high_threshold=0.075)
+        canny(samples[..., channel], sigma=blur, low_threshold=0.035, high_threshold=0.075)
         for channel in range(3)
     ])
     dark = (fine < 128) | ((fine < 170) & near)
-    separate = distance_transform_edt(~dark) > 1.3
+    separate = distance_transform_edt(~dark) > 1.3 * blur
     skeleton = skeletonize((fine < 150) if ink_only else (dark | (color_edges & near & separate)))
     found = _pen_paths(skeleton, fine, near, (w, h), scale, trim_short=trim_short, folds=folds)
     if folds:
@@ -226,13 +273,11 @@ def ink_paths(ink, *, trim_short=False, reference=None):
     """出来ている線の絵（白地に黒の線）を、paths と同じ掃除を通したペンの線にする。
     線の絵の細線化をそのまま線にすると、縁の毛羽・陰の縁のかけら・点・2 本取りがそのままペンの線になる（Plus の線画）"""
     import numpy as np
-    from PIL import Image
     from skimage.morphology import skeletonize
 
     w, h = ink.size
-    scale = min(1.0, 480 / max(w, h))
-    sw, sh_ = max(2, round(w * scale)), max(2, round(h * scale))
-    fine = np.asarray(ink.convert("L").resize((sw, sh_), Image.Resampling.BOX))
+    scale = 1.0   # 元の大きさで測る（paths と同じ。縮めると線の位置が粗くなる）
+    fine = np.asarray(ink.convert("L"))
     if not (fine < 150).any():
         return [], 0
     found = _pen_paths(skeletonize(fine < 150), fine, np.ones_like(fine, bool), (w, h), scale,

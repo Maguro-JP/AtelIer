@@ -1600,3 +1600,19 @@
 - 直した日:
 - 担当: Pro の顔の線の担当（claude/LINE-face-1213）
 - 止める試験: tests/test_face_lines.py、tests/test_pro_line_layers.py
+## B-195 Pro の線と髪が、大きい絵ほど粗くなる（解像度の固定の上限）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-14 00:24
+- 知った所: 親のセッションからの依頼（figure_ink の 480、hair_strokes の 320 などの固定の上限で、大きい絵ほど線と髪が粗くなる）
+- 症状: 模型が描いた実寸の絵（長い辺 2000〜3500 画素）で、線画と清書の線が元の線から数画素ずれ、髪の形の縁が階段になる
+- 原因: atelier/ai/figure_ink.py の paths と ink_paths が長い辺 480 画素、atelier/ai/hair_strokes.py の mask が長い辺 320 画素に縮めて読み、元の大きさへ引き伸ばしていた
+- 再現の手順: tests/test_line_resolution.py（設定画の剣士を元の画素のまま切り出し、線と髪の縁が絵の線に重なる割合を数える）
+- 直し方: figure_ink は元の大きさで読み、色の境目のぼかしだけは前の縮めた絵での 1 画素の広さにした（細かく拾うと頬の赤みの縁が目の線とつながり、目が消えた）。線をつなぐ処理を、端の升で近い端だけを比べる形にした（結果は前と同じ）。hair_strokes は塊の見当を縮めた絵で付け、縁の帯を元の大きさの色で決め直す。髪の線とみる広げ幅も絵の大きさに合わせた
+- 数字: 線の一致率 F1 0.727→0.926（横向き）、0.640→0.914（正面）。髪の外の縁が線の上にある割合 0.904→0.926、線までの平均 2.29→1.84 画素（docs/knowledge/accuracy.md）
+- 残っている上限: trace_lines.LIMIT 1024、figure_details.WORK 1024、eye_strokes.WORK_SIDE 900、rough_strokes.WORK_LONG 1100（画素で決めた定数が多く、外すには測り直しが要る）。atari_strokes と scene_strokes.composition の 256（アタリの塊分け）、scene_strokes.detail_strokes の 384、plus_pipeline の 384・520、plus_ink の 768 は手を付けていない
+- 直したコミット:
+- 修正版:
+- 直した日:
+- 担当: 解像度の上限の担当（claude/FIX-res-caps-1213）
+- 止める試験: tests/test_line_resolution.py
