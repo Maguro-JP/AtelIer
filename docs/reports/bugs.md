@@ -1671,3 +1671,16 @@
 - 直した日: 2026-12-13
 - 担当: 試験の担当（claude/FIX-scene-rough-1213）
 - 止める試験: tests/test_scene_rough.py、tests/test_figure_guess.py
+## B-193 tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes が main で落ちる
+- 重さ: 軽い
+- 状態: 修正済み
+- 見つけた日: 2026-12-14 00:10
+- 知った所: 試験の失敗（main の全体の試験）
+- 症状: 0.1.326（9f4887c）で test_rough_tag_has_pencil_strokes が `AssertionError: 46.31863874621962 != 64.26252429197004`（1 本目の線の長さが全部の線の最長と等しくない）で落ちる
+- 原因: 試験の側の誤りです。ラフ画の調子の斜線は何本かを 1 筆につなぐので、筆の長さが形の大きさを表しません。試験は「1 本目が全部の線の中で一番長い」と見ていたため、つないだ斜線の筆が 1 本目の当たりより長くなると落ちました。設計（大きい形から描く）は、形の線（当たり・輪郭）の中で 1 本目が一番大きいことです
+- 再現の手順: 9f4887c で `QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_rough_atari_strokes` を流すと 77 件のうち 1 件が落ちます
+- 直し方: 0.1.327（0ab19e2、B-192 と同じ PR）で、試験を形の線（当たり・輪郭）の中で比べ、1 本目が当たりで最長の 0.9 倍以上かを見る形に直しました。コードは変えていません。0ab19e2 では同じ試験のファイルが 77 件すべて通ります（3 回流して 3 回とも OK）
+- 直したコミット: 0ab19e2
+- 修正版: 0.1.327
+- 直した日: 2026-12-14 00:10
+- 止める試験: tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes
