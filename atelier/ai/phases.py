@@ -4294,11 +4294,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         failure_stage = names[failed_at]
         failure_key = f"{failure_stage}／やり直し"
         snapshot = entry.get(target)
-        if snapshot is not None and rejected is not None:
+        if snapshot is not None and rejected is not None and stage in ("清書", "下塗り"):
             # 清書は線画を決まった道でなぞり直すだけで、種も模型も使わない。同じ線画から同じ清書が出たら、何度戻っても同じになる。
             # 下塗りも Pro では筆で色を置くだけで種を使わず、直し方（protect_edges・ink_guide）は 2 回目の戻りから先は同じになる。
             # 前は下塗りをここで止めず、同じ絵を同じ直し方で塗り直して同じ崩れで捨てるのを終わりなく繰り返した（下塗りの無限ループ）。
-            # 同じ直し方で同じ絵と同じ崩れが出たら、進みが止まったとみる（回数や秒では切らない）
+            # 同じ直し方で同じ絵と同じ崩れが出たら、進みが止まったとみる（回数や秒では切らない）。ディテールは戻るたびに種が替わるので
+            # ここでは見ない（tests/test_pro_stage_recovery.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
             how = min(st.get("base_retry", 0), 2) if stage == "下塗り" else None
