@@ -179,3 +179,36 @@ def set_term(word: str, tags: str, source: str = "user"):
     _save(data)
 
 
+
+
+def term_source(word: str) -> str:
+    """読みを付けたのはだれか（user: 利用者、llm: 言葉の模型の 1 語ずつの訳、name: 固有名詞として調べた・登録した読み）"""
+    return str(_load().get("term_source", {}).get(word.strip(), ""))
+
+
+def set_name(word: str, name: str, looks: str = ""):
+    """固有名詞を登録する。name は絵の模型に渡す英語の名前（キャラクターなら作品名つき）、looks は見た目の説明（英語、, で区切る）。
+    読みは名前を先頭に置き、頼みの訳で名前が一般の語に変わらないようにする（atelier/words/proper_names.py）"""
+    name = name.strip()
+    if not word.strip() or not name:
+        return
+    set_term(word, ", ".join(t for t in [name] + [x.strip() for x in looks.split(",")] if t), source="user")
+    data = _load()
+    data.setdefault("names", {})[word.strip()] = True
+    _save(data)
+
+
+def is_name(word: str) -> bool:
+    data = _load()
+    return bool(data.get("names", {}).get(word.strip())) or data.get("term_source", {}).get(word.strip()) == "name"
+
+
+# ---- 設定（描く前に調べるか） ----
+def option(key: str, default=None):
+    return _load().get("options", {}).get(key, default)
+
+
+def set_option(key: str, value):
+    data = _load()
+    data.setdefault("options", {})[key] = value
+    _save(data)

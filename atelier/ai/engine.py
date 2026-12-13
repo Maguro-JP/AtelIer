@@ -827,20 +827,28 @@ class Words:
             if not picked:
                 return english_only(text)   # 拾えなければ英語の所だけ。日本語のまま渡すと読めずに別の物を描いた
             return ", ".join(picked) if tags else sentence(picked)
+        # 固有名詞（キャラクター・作品・建物の名前）は、読みのある名前を英語の正式な名前に置き換えてから訳させる。
+        # 日本語のまま訳させると、小さい模型は名前を一般の語（tower、girl）や音の当て字に変えていた（atelier/words/proper_names.py）
+        from atelier.words.proper_names import english_name, names_in
+        names = names_in(text)
+        asked = text
+        for ja, en in sorted(names, key=lambda x: -len(x[0])):
+            asked = asked.replace(ja, f" {english_name(en)} ")
         if not tags:
             try:
-                out = self.ask(ASK_SENTENCE, text, max_tokens=96)
+                out = self.ask(ASK_SENTENCE, asked, max_tokens=96)
             except Exception:
                 out = ""   # 模型が落ちても描く流れは止めない。表で拾った語の文にする
             if has_japanese(out):
                 self.untranslated = [out]
                 out = ""
             # 一覧の語の訳は、模型の訳に無ければ足す（類語で訳されると判定に当たらなかった）
-            return keep_listed(out, picked) if out else (sentence(picked) if picked else english_only(text))
+            out = keep_listed(out, picked) if out else (sentence(picked) if picked else english_only(text))
+            return keep_names(out, names)
         # 先に頼み全体を英語の文に訳し、その文をタグにする。文に訳せなければ（日本語が残れば）前と同じく直にタグにする
         self.english = ""
         try:
-            sent = self.ask(ASK_SENTENCE, text, max_tokens=96).strip()
+            sent = self.ask(ASK_SENTENCE, asked, max_tokens=96).strip()
         except Exception:
             sent = ""
         if sent and not has_japanese(sent):
@@ -851,7 +859,7 @@ class Words:
                 raw = ""   # タグ化で落ちても、表で拾った語だけで描く（下の _clean_tags と語ごとの訳で埋める）
         else:
             try:
-                raw = self.ask(ASK, text)
+                raw = self.ask(ASK, asked)
             except Exception:
                 raw = ""
         keep, neg, ja = _clean_tags(raw)
@@ -870,7 +878,7 @@ class Words:
                 self.negative.append(n)
         bad = {n.lower() for n in self.negative}
         keep = [t for t in keep if t.lower() not in bad]   # 打ち消した物を、模型が描く言葉に入れていても外す
-        return merge(", ".join(keep), [t for t in picked if t.lower() not in bad])
+        return keep_names(merge(", ".join(keep), [t for t in picked if t.lower() not in bad]), names)
 
 
     def fix_prompt(self, note: str) -> tuple[list[str], list[str]]:
@@ -906,6 +914,14 @@ class Words:
         except Exception:
             pass
         return tags
+
+
+def keep_names(prompt: str, names: list[tuple[str, str]]) -> str:
+    """固有名詞の名前（読みの先頭）が模型に渡す言葉に無ければ足す。言葉の模型が名前を言い換えても、名前は必ず渡す"""
+    from atelier.words.proper_names import english_name
+    extra = [english_name(en) for _ja, en in names if english_name(en) and english_name(en).lower() not in prompt.lower()]
+    extra = list(dict.fromkeys(extra))
+    return ", ".join([p for p in [prompt] + extra if p])
 
 
 def avoid_english(words, avoid: str) -> tuple[str, list[str]]:
@@ -2248,6 +2264,39 @@ class Studio:
         self.last_phase_keep = None   # 工程に分けて描いている回の工程の絵の置き場（止めたときに窓が読む）
         self._hand_memo = []   # 前の回（止めた・落ちた回）の検品の覚えを持ち越さない
         self.last_lost = []   # 模型に伝わらなかった言葉も回ごとに戻す（前の回の言葉を今の絵の物として窓に出さない）
+        self.last_research = []   # 描く前に調べた固有名詞の資料（窓がライブラリーの資料に入れる）
+
+    def research_names(self, text: str, say) -> list[dict]:
+        """頼みの固有名詞を描く前に調べ、読み（英語の正式な名前と見た目の説明）を辞書に覚える（atelier/words/proper_names.py）。
+        調べた所と使った資料は進みの表示に 1 行ずつ出す。模型に渡す言葉は出さない。調べ物で落ちても描く流れは止めない"""
+        from atelier.words import proper_names
+        try:
+            self.last_research = proper_names.resolve(text, self.words, say)
+        except Exception as e:   # 調べ物は補い。落ちても描く
+            say(f"固有名詞を調べられませんでした（{e}）。調べずに描きます")
+            self.last_research = []
+        return self.last_research
+
+    def research_reference(self, reference, base):
+        """調べた資料の絵を参考画像に使えるなら返す。参考画像を受け取れる模型と描き方（工程に分けない流れ）のときだけ。
+        利用者が付けた参考画像・ラフがあればそちらを使う"""
+        if reference is not None or base is not None or self.way in ("phases", "plus"):
+            return None
+        from atelier.models.catalog import family as fam, image_model
+        try:
+            if not fam(image_model(getattr(self.painter, "model", "")).family).reference:
+                return None
+        except Exception:
+            return None
+        for rec in self.last_research:
+            if rec.get("image"):
+                try:
+                    from PIL import Image
+                    with Image.open(rec["image"]) as im:
+                        return im.convert("RGB")
+                except OSError:
+                    continue
+        return None
 
     def avoid_in_english(self, say):
         """禁止ワード（painter.avoid。AI の欄・人物・好みから入る）の日本語を、描く前に英語にする（avoid_english）。
@@ -2276,6 +2325,7 @@ class Studio:
             if path is not None and path != getattr(self.words, "path", None):
                 self.words = Words(path)
         self.avoid_in_english(say)   # 言葉の模型を選んだあとに訳す（選んだ模型で訳すため）
+        self.research_names(text, say)   # 固有名詞は描く前に調べ、読みを辞書に覚える（どの描き方の訳も辞書を先に引く）
         if self.way == "plus":
             if resume or base is not None or reference is not None:
                 raise ValueError("Plusモードでは、現在は新規描画だけに対応しています")
@@ -2328,6 +2378,10 @@ class Studio:
                 say(f"絵の模型: {m.name}（{why}）")
             else:
                 say("おまかせで選べる絵の模型が手元にありません。今の模型で描きます")
+        found_ref = self.research_reference(reference, base)
+        if found_ref is not None:
+            reference, ref_scale = found_ref, min(ref_scale, 0.4)   # 調べた絵は形の手がかり。強く効かせると絵柄まで写る（私の推測の強さ）
+            say("調べた資料の絵を参考画像として渡します")
         if self.way == "phases" and base is None and reference is None:
             return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base)
         if self.way == "phases":

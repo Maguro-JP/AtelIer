@@ -76,7 +76,39 @@ def entry_menu(entry, on_change=None):
     act = m.addAction(f"「{sel[:12]}」を単語のお気に入りに登録" if sel else "単語のお気に入りに登録（語を選んでから）")
     act.setEnabled(bool(sel))
     act.triggered.connect(lambda: (worddict.add_favorite(sel), on_change and on_change()))
+    # 固有名詞（キャラクター・作品・製品・建物の名前）は、名前と見た目の説明を組で登録する。単語の辞書と同じ置き場に持ち、
+    # 次の頼みから名前のまま絵の模型へ渡る（atelier/words/proper_names.py）
+    name = m.addAction(f"「{sel[:12]}」を固有名詞として登録…" if sel else "固有名詞を登録…")
+    name.setToolTip("名前（英語の正式な名前、キャラクターなら作品名つき）と見た目の説明を登録します")
+    name.triggered.connect(lambda: register_name(entry, sel) and on_change and on_change())
+    web = m.addAction("描く前に固有名詞をウェブで調べる")
+    web.setCheckable(True)
+    web.setChecked(bool(worddict.option("research_web", True)))
+    web.setToolTip("頼みに表に無い名前があると、描く前にウィキペディアで英語の名前・説明・参考の絵を集めます。外すとネットを使いません")
+    web.toggled.connect(lambda on: worddict.set_option("research_web", bool(on)))
+    m.setToolTipsVisible(True)
     return m
+
+
+def register_name(parent, word: str = "", name: str | None = None, looks: str | None = None) -> bool:
+    """固有名詞を登録する（語、英語の名前、見た目の説明の 3 つを順に聞く）。登録したら True"""
+    if not word:
+        word, ok = QInputDialog.getText(parent, "固有名詞を登録", "頼みに書く名前（例: 東京タワー）")
+        word = word.strip()
+        if not ok or not word:
+            return False
+    if name is None:
+        now = worddict.terms().get(word, "")
+        name, ok = QInputDialog.getText(parent, "固有名詞を登録", f"「{word}」の英語の正式な名前（キャラクターなら作品名を括弧で）",
+                                        text=now.split(",")[0].strip())
+        if not ok or not name.strip():
+            return False
+        looks, ok = QInputDialog.getText(parent, "固有名詞を登録", "見た目の説明（英語、, で区切る。空でもよい）",
+                                         text=", ".join(t.strip() for t in now.split(",")[1:] if t.strip()))
+        if not ok:
+            return False
+    worddict.set_name(word, name, looks or "")
+    return True
 
 
 class WordRow(QWidget):
