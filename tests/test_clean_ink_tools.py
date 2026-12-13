@@ -35,7 +35,11 @@ class CleanInkUsesTwoPens(unittest.TestCase):
         self.assertEqual(tools[0], "gpen", tools)    # 外の輪郭
         self.assertEqual(tools[-1], "pen", tools)    # 細部
         fine = strokes[-1]
-        self.assertEqual({p[2] for p in fine["points"]}, {1.0})   # 細いペンは筆圧で太さを変えない（入り抜きで細らない）
+        # 細いペンの胴は筆圧一定に近く、離れた端の抜きも FINE_LOW より細らない（短い線が浮いた切れ端にならない）。
+        # 太さの 4 倍より長い線の離れた端だけを払う（2026-12-13、入り抜きのある線にする）
+        pr = [p[2] for p in fine["points"]]
+        self.assertGreaterEqual(min(pr), scene_strokes.FINE_LOW - 1e-6, pr)
+        self.assertGreaterEqual(pr[len(pr) // 2], 0.9, pr)
         self.assertLess(fine["width"], strokes[0]["width"])
 
     def test_window_draws_each_part_with_its_own_tool(self):
