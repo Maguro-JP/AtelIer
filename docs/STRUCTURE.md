@@ -36,6 +36,7 @@
 | `tests/` | テスト。見本の絵は `tests/fixtures/`。モデルの部品（torch、diffusers）の無い機械で、部品の有無だけを埋める空の部品は `tests/stubs/`（使い方と、本物の部品との見分け方は `tests/model_parts.py`） |
 | `scripts/run_tests.py` | テストをファイルごとに別の処理で流す。Actions の 4 組（`--shard I/4`）は `tests/shard_seconds.json` の秒の合計が釣り合うように分ける |
 | `scripts/ci_gate.sh` | Actions の作業ブランチの回で、中身が main に入っている commit の試験と組み立てを飛ばす（atelier-e2e が呼ぶ） |
+| `scripts/apk_signer.py` | APK の署名の証明書を前の Release の APK と比べる。違うとスマホで上から入れられない（atelier-e2e の apk の段が呼ぶ） |
 | `scripts/unmerged_fixes.py`、`scripts/validate.sh` | 作業ブランチで直した不具合のうち main に無い物を注意に出す（precheck と Actions の unmerged-fixes が呼ぶ） |
 | `docs/` | 決めたこと（knowledge/decisions.md）、この地図、モデルの一覧（models.md）、画像 |
 

@@ -32,6 +32,22 @@ class WorkflowFilesTest(unittest.TestCase):
         for need in ("atelier/**", "tests/**", "scripts/**"):
             self.assertIn(need, paths, f"atelier-e2e.yml の push の paths に {need} が無い")
 
+    def test_apk_is_signed_with_the_same_key_every_release(self):
+        # build.gradle は APK_KEYSTORE_FILE などの環境変数があればその鍵で署名する。workflow が secrets を渡していなかったので
+        # 組むたびに debug の鍵で署名され、Release ごとに証明書が変わり、スマホでは古いアプリを消さないと入れられなかった
+        gradle = (WORKFLOWS.parents[1] / "android" / "app" / "build.gradle").read_text(encoding="utf-8")
+        steps = yaml.safe_load((WORKFLOWS / "atelier-e2e.yml").read_text(encoding="utf-8"))["jobs"]["apk"]["steps"]
+        build = next(s for s in steps if "assembleRelease" in s.get("run", ""))
+        key = next(s for s in steps if "APK_KEYSTORE_BASE64" in (s.get("env") or {}))
+        self.assertLess(steps.index(key), steps.index(build), "鍵を置く手順が組む手順より後にある")
+        self.assertIn("APK_KEYSTORE_FILE=", key["run"])
+        for name in ("APK_KEYSTORE_FILE", "APK_KEYSTORE_PASSWORD", "APK_KEY_ALIAS", "APK_KEY_PASSWORD"):
+            self.assertIn(f'System.getenv("{name}")', gradle)
+        for name in ("APK_KEYSTORE_PASSWORD", "APK_KEY_ALIAS", "APK_KEY_PASSWORD"):
+            self.assertEqual(build["env"][name], "${{ secrets.%s }}" % name)
+        self.assertTrue(any("apk_signer.py" in s.get("run", "") for s in steps[steps.index(build):]),
+                        "組んだ APK を前の Release と比べる手順が無い")
+
     def test_precise_fast_matrix_names(self):
         d = yaml.safe_load((WORKFLOWS / "precise-fast.yml").read_text(encoding="utf-8"))
         names = [m["name"] for m in d["jobs"]["precise-fast"]["strategy"]["matrix"]["include"]]
