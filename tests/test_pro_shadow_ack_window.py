@@ -12,7 +12,7 @@ from PIL import ImageDraw
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtTest import QTest
 
-from atelier.ai import phase_dirt, phase_tools as pt, phases, progress_watch
+from atelier.ai import light_steps, phase_dirt, phase_tools as pt, phases, progress_watch
 from atelier.app.settings import PRECISE
 from atelier.app.window.image_convert import qimage_to_pil_rgba
 from atelier.files import pause_keep
@@ -146,6 +146,7 @@ class ProShadowAckWindow(Flow):
             return real_step(dt)
         player.step = step
 
+        real_from_reference = light_steps.from_reference
         with ExitStack() as patches:
             for obj, name, kw in (
                 (pause_keep, "ROOT", {"new": self.d / "paused"}),
@@ -154,6 +155,9 @@ class ProShadowAckWindow(Flow):
                 (phase_dirt, "admit", {"side_effect": lambda before, after, **kw: (after or before, [], {})}),
                 (pt, "light", {"return_value": {"readable": True, "dx": 7.0, "dy": -8.0, "side": "右"}}),
                 (pt, "shade_second", {"side_effect": generated_shadow}),
+                # Pro の影は手本の明るさの形から描く（light_steps.from_reference）。この試験が見るのは操作の扱いなので、影の中身は同じ偽物にする
+                (light_steps, "from_reference", {"side_effect": lambda img, ref, kind, hold=None: (
+                    generated_shadow(img, None) if kind == "影" else real_from_reference(img, ref, kind, hold))}),
             ):
                 patches.enter_context(mock.patch.object(obj, name, **kw))
             pro_guard.VIOLATIONS.clear()
