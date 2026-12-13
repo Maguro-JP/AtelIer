@@ -103,6 +103,38 @@ def tool_of(tag: dict) -> str:
     return TOOL_OF[kind_of(tag)]
 
 
+def tool_parts(tag: dict, size, canvas_size) -> list | None:
+    """線の工程で道具を使い分けるときの、道具ごとの受け持ちの画素 [(道具, bool の配列), ...]（ToolJob の parts）。
+    描く側が印の strokes の 1 本ずつに道具（tool）を入れて渡す（清書は外の輪郭と中の長い線を G ペン、細部と髪の流れを細いペン）。
+    工程の画材（tool_of）の線を先に描き、その線の 1 画素のまわりは工程の画材が受け持つ。残りは、そのほかの道具の線の所を
+    その道具が、どの線にも当たらない所は工程の画材が受け持つ。道具が 1 つだけの印は None（今までどおり工程の画材だけで描く）"""
+    strokes = [s for s in (tag or {}).get("strokes") or () if s.get("points")]
+    if kind_of(tag) not in LINE_KINDS:
+        return None
+    tools = list(dict.fromkeys(s.get("tool") for s in strokes if s.get("tool")))
+    main = tool_of(tag)
+    others = [t for t in tools if t != main]
+    if not others:
+        return None
+    from atelier.paint.stroke_marks import dilate
+    from atelier.paint.stroke_render import render
+
+    def mask(tool):
+        img = render([s for s in strokes if s.get("tool") == tool], size)
+        a = np.asarray(fit(img, canvas_size))
+        return dilate((a[..., 3] > 0) & (a[..., :3].min(axis=2) < 250), 1)
+
+    taken = mask(main)
+    given = np.zeros_like(taken)   # ほかの道具が受け持つ画素
+    parts = []
+    for t in others:
+        mine = mask(t) & ~taken
+        parts.append((t, mine))
+        taken |= mine
+        given |= mine
+    return [(main, ~given)] + parts
+
+
 def kind_of(tag: dict) -> str:
     """工程の絵の印から、描くレイヤーの種類（設計の表の工程のレイヤー）。印に layer が無い前の版の絵は工程の名前で決める"""
     got = (tag or {}).get("layer")

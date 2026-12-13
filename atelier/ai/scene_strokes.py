@@ -318,6 +318,11 @@ GPEN_DETAIL_MM = 0.5   # 細部（目・口・しわ・短い線）の一番太�
 GPEN_EYE_MM = (0.8, 0.55)   # 目の上まぶた・まつ毛の太さの元（前の外の輪郭・中の線の太さ。目の線の形は eye_strokes が決める）
 # 小さい絵で実物の太さが細すぎるときの下限（画素）。段ごとに分け、小さい絵でも外の輪郭 > 中の線 > 細部の順を崩さない（私の推測）
 GPEN_FLOOR = {"outer": 2.4, "inner": 1.9, "detail": 1.5}
+# 清書の道具の使い分け（2026-12-13、利用者の指摘「清書って全部の線を太くすれば良いわけじゃ無い。細い線でも良い。普通の細ペンも
+# 使って良い」）。外の輪郭と中の長い線（手前の物の形・服の大きい境）は G ペンで入り抜きを付けて太めに、細部（顔の中・服のしわ・
+# 短い線）と髪の流れは細いペン（pen）で、筆圧で変わらない細い線にする。細いペンの線は入り抜きで細らないので、短い線も切れ端にならない
+FINE_TIERS = ("detail", "hair")   # 細いペンで引く線の段
+FINE_SCALE = {"detail": 1.0, "hair": 0.8}   # 細いペンの線の太さ（細部は G ペンの細部の太さのまま、髪の流れは中の線の 0.8 倍。私の推測）
 GPEN_LOW = 0.15        # 入り抜きの一番細い所の筆圧（Gペンの筆の min_size より上。私の推測）
 GPEN_TIP_PX = 0.7      # 入り抜きの先の一番細い太さ（画素）。これより細いと縁の薄い画素だけになり、線が途切れて点に見えた（私の推測）
 GPEN_LOOP_LOW = 0.7    # 閉じた輪（目・ボタン）のつなぎ目の筆圧。輪のつなぎ目で切れて見えないよう細くしすぎない（私の推測）
@@ -451,13 +456,21 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         elif is_hair[i]:   # 髪の線は根元から毛先へ払う
             points = hair_strokes.root_first(points, root)
         tier = "outer" if outer[i] and major else "inner" if major else "detail"
-        mm = {"outer": GPEN_OUTER_MM, "inner": GPEN_INNER_MM, "detail": GPEN_DETAIL_MM}[tier]
-        width = round(max(GPEN_FLOOR[tier], mm * px_mm), 2)
+        if tier == "inner" and is_hair[i]:
+            tier = "hair"   # 髪の流れは細いペン
+        mm = {"outer": GPEN_OUTER_MM, "inner": GPEN_INNER_MM, "hair": GPEN_INNER_MM, "detail": GPEN_DETAIL_MM}[tier]
+        floor = GPEN_FLOOR["inner" if tier == "hair" else tier]
+        width = round(max(floor, mm * px_mm) * FINE_SCALE.get(tier, 1.0), 2)
         step = max(0.75, width * 0.25)   # 入り抜きの細い所でも太さが点の間で跳ばないよう、細かく並べる
         if accepted_pen_grid:
             step = max(1.8, min(w, h) * 0.003) * (1 if major else 0.68)
+        what = "輪郭" if major else "形の補足"
         # what は線画と同じ名前のまま（線画の線と清書の線を 1 本ずつ突き合わせる所がある）。外の輪郭かどうかは太さに出る
-        mark = sh.stroke("gpen", (22, 22, 25), width, points, "輪郭" if major else "形の補足", w, h, step=step)
+        if tier in FINE_TIERS:
+            # 細いペンは筆圧で太さが変わらない（入り抜きを付けない）。重なりの所の太りも付けない
+            strokes.append(sh.stroke("pen", (22, 22, 25), width, points, what, w, h, step=step, flat=1.0))
+            continue
+        mark = sh.stroke("gpen", (22, 22, 25), width, points, what, w, h, step=step)
         xy = [(x, y) for x, y, _ in mark["points"]]
         dist = [0.0]
         for a, b in zip(xy, xy[1:]):
@@ -478,7 +491,8 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         tiers = {"lid": 1.25 * max(GPEN_FLOOR["outer"], GPEN_EYE_MM[0] * px_mm), "lash": max(GPEN_FLOOR["inner"], GPEN_EYE_MM[1] * px_mm),
                  "lower": max(GPEN_TIP_PX * 2, 0.5 * max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)),
                  "iris": max(GPEN_FLOOR["detail"], GPEN_DETAIL_MM * px_mm)}
-        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "gpen", width_of=lambda tier: round(tiers[tier], 2))
+        # 顔の中の線なので細いペンで引く（太さの段はそのまま）
+        strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: round(tiers[tier], 2))
     return strokes
 
 
@@ -492,7 +506,7 @@ def _swell(strokes, touches):
     owner = np.asarray([i for i, _ in touches])
     tree = cKDTree(np.asarray([p for _, p in touches], np.float64))
     for i, st in enumerate(strokes):
-        if len(st["points"]) < 3:
+        if len(st["points"]) < 3 or st.get("tool") == "pen":   # 細いペンの線は筆圧で太さを変えない
             continue
         reach = GPEN_SWELL_REACH * st["width"]
         xy = np.asarray([p[:2] for p in st["points"]], np.float64)

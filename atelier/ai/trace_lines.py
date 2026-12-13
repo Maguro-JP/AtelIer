@@ -719,3 +719,73 @@ def agreement(line_art, reference) -> dict:
     return {"recall": round(float((truth & near_ink).sum() / truth.sum()), 3),
             "precision": round(float((drawn & near_truth).sum() / drawn.sum()), 3),
             "truth": int(truth.sum()), "drawn": int(drawn.sum())}
+
+
+# 清書で足す線（2026-12-13、利用者の指摘「ラフ画から清書まで線の量が少なくて情報量が少なく、描きたい絵がわからない」）。paths は
+# 1 本の長い線にするために、短い切れ端・分かれ目のつなぎ・小さな輪を落とす。そのため騎士の兜の覗き穴の格子・剣の鍔・籠手の継ぎ目・
+# 外の輪郭の短い切れ目のような、何の絵かを伝える短い線が線画にも清書にも無かった（実寸の騎士で正解の線の 17.5% を引いていない）。
+# 清書（G ペン）は、線画の道を引いたあとに、人の線（drawn_truth。影と光の境を除いた線）のうち線画の道から離れた所を短い線として足す
+MISSED_NEAR = 3       # 線画の道からこの画素（測った大きさ）より遠い正解の線の画素を、引いていない線とみる
+MISSED_LEAST = 0.015  # 引いていない線のつながりが、この割合（短い辺）より短い物は足さない。足す線は細いペン（入り抜きで細らない）で引き、つながる端は線まで伸ばす。0.008〜0.012 では足した短い線が隣の線に並ぶ 2 本目に数えられた（私の推測）
+MISSED_TOUCH = 6        # 端がほかの線からこの画素（測った大きさ）の内に無い線は、浮いた切れ端として足さない（MISSED_ALONE より長い物は足す）
+MISSED_ALONE = 0.04   # どこにもつながらなくても足す長さ（割合、短い辺。私の推測）
+MISSED_SIDE = 5       # 点の半分より多くが、置いた線のこの画素（測った大きさ）の内を並んで走る線は、2 本目として足さない
+
+
+def missed(reference, paths):
+    """人の線（drawn_truth）のうち、paths（元の大きさの道）から MISSED_NEAR 画素より離れた所を、1 本ずつの道（元の大きさ）にした物。
+    清書が線画の道に足して引く。長い物から置き、浮いた短い切れ端と、置いた線に並ぶ 2 本目は足さない"""
+    import numpy as np
+    from PIL import Image, ImageDraw
+    from scipy.ndimage import distance_transform_edt
+
+    from atelier.ai import figure_ink
+    from atelier.ai import stroke_shapes as sh
+
+    truth = drawn_truth(reference)
+    if not truth.any():
+        return []
+    th, tw = truth.shape
+    w, h = reference.size
+    sx, sy = tw / w, th / h
+    sheet = Image.new("L", (tw, th), 0)
+    pen = ImageDraw.Draw(sheet)
+    for path in paths:
+        if len(path) >= 2:
+            pen.line([(p[0] * sx, p[1] * sy) for p in path], fill=255, width=1)
+    drawn = np.asarray(sheet) > 0
+    far = truth & (distance_transform_edt(~drawn) > MISSED_NEAR) if drawn.any() else truth
+    u = min(tw, th)
+    found = []
+    for pixels in figure_ink._chains(far):
+        if len(pixels) < 2:
+            continue
+        length = sum(math.dist(a, b) for a, b in zip(pixels, pixels[1:]))
+        if length >= MISSED_LEAST * u:
+            found.append((length, pixels))
+    found.sort(key=lambda item: -item[0])
+    out = []
+    for length, pixels in found:
+        if drawn.any():
+            dist, (ny, nx) = distance_transform_edt(~drawn, return_indices=True)
+        else:
+            dist, ny, nx = np.full(drawn.shape, np.inf), None, None
+        ys, xs = np.asarray(pixels).T
+        ends = (dist[ys[0], xs[0]], dist[ys[-1], xs[-1]])
+        if min(ends) > MISSED_TOUCH and length < MISSED_ALONE * u:
+            continue   # どこにもつながらない短い切れ端
+        if float((dist[ys, xs] <= MISSED_SIDE).mean()) > 0.5:
+            continue   # 置いた線に並ぶ 2 本目
+        smooth = [tuple(q) for q in figure_ink._smooth(pixels, SMOOTH)]
+        # つながる端は、いちばん近い線の画素まで伸ばす（測りの 3〜6 画素の隙間を残すと、細い線が浮いた切れ端に見えた）
+        if ends[0] <= MISSED_TOUCH and ny is not None:
+            smooth.insert(0, (float(ny[ys[0], xs[0]]), float(nx[ys[0], xs[0]])))
+        if ends[1] <= MISSED_TOUCH and ny is not None:
+            smooth.append((float(ny[ys[-1], xs[-1]]), float(nx[ys[-1], xs[-1]])))
+        points = sh.rdp([(float(x / sx), float(y / sy)) for y, x in smooth], 0.5)
+        if len(set(points)) < 2:
+            continue
+        out.append(points)
+        drawn = drawn.copy()
+        drawn[ys, xs] = True
+    return out

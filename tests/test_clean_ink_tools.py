@@ -1,0 +1,70 @@
+"""清書（ペン入れ）は線の役目で道具を使い分ける（利用者の指摘「清書って全部の線を太くすれば良いわけじゃ無い。細い線でも良い。
+普通の細ペンも使って良い」）。
+
+- 描く側（scene_strokes._gpen_ink）: 外の輪郭と中の長い線は G ペン（入り抜きのある太めの線）、細部と髪の流れは細いペン
+  （筆圧で太さの変わらない細い線）
+- 窓（pro_layers.tool_parts と ToolJob の parts）: 1 つの工程の中で、印のストロークの道具ごとに受け持ちの画素を分け、
+  G ペンの線は G ペンで、細いペンの線は細いペンで描く。前は工程の画材（G ペン）1 つで全部の線を描いた
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+
+def _paths():
+    outer = [(40.0 + k, 40.0) for k in range(160)] + [(199.0, 40.0 + k) for k in range(1, 160)]
+    inner = [(70.0 + k, 120.0) for k in range(100)]
+    detail = [(90.0 + k, 80.0 + 0.2 * k) for k in range(18)]
+    return [outer, inner, detail], 2
+
+
+class CleanInkUsesTwoPens(unittest.TestCase):
+    def test_detail_lines_use_the_fine_pen(self):
+        from atelier.ai import scene_strokes
+
+        paths, major = _paths()
+        strokes = scene_strokes.ink(Image.new("RGB", (240, 240), "white"), paths, "gpen", major_count=major)
+        tools = [s["tool"] for s in strokes]
+        self.assertEqual(tools[0], "gpen", tools)    # 外の輪郭
+        self.assertEqual(tools[-1], "pen", tools)    # 細部
+        fine = strokes[-1]
+        self.assertEqual({p[2] for p in fine["points"]}, {1.0})   # 細いペンは筆圧で太さを変えない（入り抜きで細らない）
+        self.assertLess(fine["width"], strokes[0]["width"])
+
+    def test_window_draws_each_part_with_its_own_tool(self):
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        from atelier.ai import scene_strokes
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.stroke_render import render
+        from atelier.paint.tool_player import ToolJob
+
+        paths, major = _paths()
+        strokes = scene_strokes.ink(Image.new("RGB", (240, 240), "white"), paths, "gpen", major_count=major)
+        img = render(strokes, (240, 240))
+        tag = {"layer": "清書", "phase": "清書", "tool": "gpen", "strokes": strokes}
+        parts = pro.tool_parts(tag, img.size, (240, 240))
+        self.assertEqual([t for t, _ in parts], ["gpen", "pen"])
+        self.assertFalse((parts[0][1] & parts[1][1]).any())   # 受け持ちは重ならない
+        ops = ToolJob(np.asarray(img), "line", "gpen", parts=parts).first_ops()
+        used = [op.tool for op in ops]
+        self.assertIn("gpen", used)
+        self.assertIn("pen", used)
+        # 細部の線の所を描くのは細いペン
+        pen_pts = np.concatenate([op.points for op in ops if op.tool == "pen"])
+        self.assertTrue(((np.abs(pen_pts[:, 1] - 82.0) < 6) & (pen_pts[:, 0] > 85) & (pen_pts[:, 0] < 112)).any())
+        # 印に道具が 1 つだけなら、今までどおり工程の画材だけで描く
+        one = {"layer": "清書", "tool": "gpen", "strokes": [s for s in strokes if s["tool"] == "gpen"]}
+        self.assertIsNone(pro.tool_parts(one, img.size, (240, 240)))
+
+
+if __name__ == "__main__":
+    unittest.main()

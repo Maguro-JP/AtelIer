@@ -91,16 +91,20 @@ class LineLayersHaveNoLitter(unittest.TestCase):
 
     def test_clean_lines_follow_every_line_art_stroke(self):
         """清書は線画の道を 1 本ずつ G ペンでなぞる。線画の墨を測り直して短い線と近くの線を落とすと、
-        顔の縁と髪の縁のように並ぶ線が消えた（なぞった割合 0.889）。線画の線（影を除く）と同じ数・同じ並びの線があること"""
+        顔の縁と髪の縁のように並ぶ線が消えた（なぞった割合 0.889）。線画の線（影を除く）の 1 本ずつに、端の合う清書の線があること。
+        清書は線画をなぞるだけで終わらず、線画の道が落とした元絵の線をそのあとに足す（利用者の指摘「ラフ画から清書まで線の量が少なくて
+        情報量が少なく、描きたい絵がわからない」）ので、清書の線は線画より多くてよい"""
         def contours(name):
             return [s for s in self.shown[name][1] if s.get("what") in ("輪郭", "形の補足")]
 
         line_art, clean = contours("線画"), contours("清書")
         self.assertTrue(line_art)
-        self.assertEqual(len(clean), len(line_art), (len(line_art), len(clean)))
-        for a, b in zip(line_art, clean):
-            for i in (0, -1):
-                self.assertLessEqual(math.dist(a["points"][i][:2], b["points"][i][:2]), 2.0, (a["points"][i], b["points"][i]))
+        self.assertGreaterEqual(len(clean), len(line_art), (len(line_art), len(clean)))
+        # 線画が清書に回した髪の 1 本 1 本は清書の並びの途中に入るので、並びの位置ではなく、端の合う清書の線があるかで見る
+        ends = [(b["points"][0][:2], b["points"][-1][:2]) for b in clean]
+        for a in line_art:
+            s0, s1 = a["points"][0][:2], a["points"][-1][:2]
+            self.assertTrue(any(math.dist(s0, e0) <= 2.0 and math.dist(s1, e1) <= 2.0 for e0, e1 in ends), (s0, s1))
 
     def test_guide_lines_stay_in_the_rough_and_atari_layers(self):
         """ラフ画・アタリの中心線や軸の線（目安だけの線）は、線画から後のレイヤーに 1 画素も写らない。
