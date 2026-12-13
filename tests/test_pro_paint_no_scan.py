@@ -106,6 +106,19 @@ class PixelFinishNotScanTest(unittest.TestCase):
         first = ops[0].color
         self.assertGreater(first[0], first[2], "小さな帯の縁を先に塗った")
 
+    def test_pixel_finish_runs_without_scipy(self):
+        """配る版（packaging/build.sh）に scipy は入っていない。画素合わせは numpy だけで動き、scipy が有るときと同じ操作を出す。
+        0.1.297 は塊を分けるのに scipy.ndimage.label を使い、配った版の Pro の塗りが ImportError で止まる形だった"""
+        from unittest import mock
+        from atelier.paint.refine_ops import finish_pixels
+        sample, layer = soft_edges()
+        below = np.full_like(sample, 255)
+        with_scipy = finish_pixels(layer, below, sample, "brush")[1]
+        with mock.patch.dict(sys.modules, {"scipy": None, "scipy.ndimage": None}):
+            sc, ops = finish_pixels(layer, below, sample, "brush")
+        self.assertGreater(sc["pixels"], 0)
+        self.assertEqual([(op.color, op.points.tolist()) for op in with_scipy], [(op.color, op.points.tolist()) for op in ops])
+
 
 class CoatKeepsThickBrushTest(unittest.TestCase):
     def test_leg_is_coated_with_a_thick_brush(self):
