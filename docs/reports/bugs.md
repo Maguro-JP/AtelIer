@@ -1459,6 +1459,15 @@
 - 直した日:
 - 担当: Plus の塗りの液漏れの担当（claude/FIX-plus-leak-1213）
 - 止める試験: tests/test_plus_paint_no_leak.py
+## B-192 Pro の線画の試験 2 本が、0.1.315 の main で落ちている（線画の切れ端と並んだ 2 本目）
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-13
+- 知った所: 自分で気づいた（線画の質を上げる作業で、関連する試験を流した）
+- 症状: tests/test_trace_lines.py の test_standing_girl_line_art_follows_the_picture と test_fox_girl_line_art_follows_the_picture が落ちる。0.1.315 の main で、立った人物は切れ端 3・点 1・並んだ 2 本目 4、狐の子は切れ端 4・点 1・並んだ 2 本目 13（試験の上限はどれも 2、点は 0）
+- 原因: 調べていない（線画の道を測る trace_lines と、鉛筆の線の描き方の前の変更のどれかで増えたとみているが、どの変更かは確かめていない）
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_trace_lines
+- 直し方: まだ。claude/LINE-appeal-1213 で点は 0、切れ端は 2・3 に減ったが、並んだ 2 本目は 4・13 のまま
 ## B-191 Pro のレイヤーの重ね方と順番が、工程を進めるたびに入れ替わる
 - 重さ: 重い
 - 状態: 確認待ち
@@ -1485,4 +1494,5 @@
 - 修正版:
 - 直した日:
 - 担当:
+- 止める試験: tests/test_trace_lines.py の上の 2 本
 - 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
