@@ -403,7 +403,10 @@ class ProToolDrawMixin:
         canvas.layers = [paper] + kinds
         live[pro.PAPER] = paper
         canvas.set_selection(None)
-        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selected), len(canvas.layers) - 1)
+        # 選んでいたレイヤーが外れたときは、一番上の色の工程のレイヤーを選ぶ（清書は色の上に置くので、一番上を選ぶと線の層になった）
+        colors = [i for i, x in enumerate(canvas.layers) if any(x is live[k] for k in pro.COLOR_KINDS if k in live)]
+        fallback = colors[-1] if colors else len(canvas.layers) - 1
+        canvas.current = next((i for i, x in enumerate(canvas.layers) if x is selected), fallback)
         canvas.rebuild()
         if hasattr(self, "_refresh_layers"):
             self._refresh_layers()
