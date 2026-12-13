@@ -170,6 +170,7 @@ class Frame:
         self.tip = None
         self.drawing = False
         self.stamped = None
+        self.dabs = []   # 色の工程の Plus の筆（atelier/paint/replay_job.py）がこのコマで画素を置いた区切り (始め, 終わり, 半径)
 
 
 class ToolDriver:
@@ -718,10 +719,13 @@ class WindowDriver:
             time.sleep(DT)
             self.qapp.processEvents()
         f.setup = self.setup
+        job = getattr(getattr(p, "player", None), "job", None)
+        if getattr(job, "replay_job", False) and job.dabs:
+            f.dabs = list(job.dabs)
         st = p.player.tip_state() if p is not None and hasattr(p, "player") else None
         if st is not None:
             f.tip, f.drawing, f.tool = (st[0], st[1]), st[5], st[4]
-        f.drawing = f.drawing or bool(f.strokes)
+        f.drawing = f.drawing or bool(f.strokes) or bool(f.dabs)
         return f
 
     def tip_items(self):
@@ -775,17 +779,24 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
                 if not f.drawing:
                     n["N3"] += int(ch.sum())
                 inside = capsule_mask(ch.shape, f.path, f.radii) if f.path else np.zeros_like(ch)
+                for a, b, r in f.dabs:
+                    inside |= capsule_mask(ch.shape, [a, b], [r + 1.0, r + 1.0])
                 n["N1"] += int((ch & ~inside).sum())
-                stamped = np.zeros_like(ch)
-                for r in rects:
-                    stamped[max(0, r.top()):r.bottom() + 1, max(0, r.left()):r.right() + 1] = True
-                n["N9"] += int((ch & ~stamped).sum())
-                ys, xs = np.nonzero(ch)
                 ids = sorted(f.strokes)
-                if len(ids) == 1 and f.colors.get(ids[0]) is not None:
-                    n["N2"] += int(off_color(prev[ys, xs], cur[ys, xs], f.colors[ids[0]]).sum())
-                elif len(ids) != 1:
-                    n["N2"] += int(ch.sum())
+                if f.dabs and not f.strokes:
+                    # 色の工程は Plus の塗りと同じ仕組み（手本の画素を筆の丸の形で置く）。見るのは筆の丸の外で変わらないこと（N1）だけ。
+                    # 1 本の筆の 1 色（N2）と道具の判の四角（N9）は Canvas の筆の物差しなので、この工程には当てない
+                    n["replay_frames"] = n.get("replay_frames", 0) + 1
+                else:
+                    stamped = np.zeros_like(ch)
+                    for r in rects:
+                        stamped[max(0, r.top()):r.bottom() + 1, max(0, r.left()):r.right() + 1] = True
+                    n["N9"] += int((ch & ~stamped).sum())
+                    ys, xs = np.nonzero(ch)
+                    if len(ids) == 1 and f.colors.get(ids[0]) is not None:
+                        n["N2"] += int(off_color(prev[ys, xs], cur[ys, xs], f.colors[ids[0]]).sum())
+                    elif len(ids) != 1:
+                        n["N2"] += int(ch.sum())
                 for i in ids:
                     stroke_before.setdefault(i, prev.copy())
                     stroke_after[i] = cur
