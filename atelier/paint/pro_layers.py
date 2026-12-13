@@ -14,6 +14,9 @@
 - 影・明暗・ハイライトは、塗りの上にそれぞれ別のレイヤーとして置き、その工程で変わった所だけを持つ。
   塗りや仕上げに混ぜると、利用者が影だけを薄くする・消すことができない。描き終わりの絵との違い（仕上げ）は、
   影の工程があれば一番上の「仕上げ」に置き、塗りへ戻さない（塗りへ戻すと、上の影のレイヤーの分まで塗りに入った）
+- レイヤーの順は、下から 紙・ラフ画・アタリ・線画・清書・塗り（・塗り（直し））・影・明暗・ハイライト・仕上げ・線の重ね
+  （decisions.md 2026-12-05 の順に、あとから足した色の工程と直しと線の重ねを足した物。rank）。線は下絵で、色で消えてよい。
+  線を強調する画風だけ、一番上の線の重ねが線を受け持つ
 - 不透明度の値は私の推測。どれも普通のレイヤーなので、利用者はレイヤーの欄で変えられる
 """
 from __future__ import annotations
@@ -48,6 +51,31 @@ TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
 OVERLAY = "線の重ね"
 TRACE_DARK = 0.45    # 色トレスの線の明るさ（周りの色に掛ける割合。私の推測）
 TRACE_SPREAD = 4     # 周りの色を読む幅（画素。線の上の色ではなく、線の両側の塗りの色を拾う。私の推測）
+
+
+def rank(name: str) -> float | None:
+    """工程のレイヤーの名前の、下からの順位（小さいほど下）。工程の表（KINDS）の順で、「塗り（直し）」「塗り（直し2）」は
+    塗りのすぐ上、線の重ねは一番上。工程のレイヤーでない名前は None。
+    新しいレイヤーをどこに差し込むかはこれだけで決める（前は清書だけを色の工程のたびに色のレイヤーの上へ動かし、
+    影を立てると影が清書の上に乗り、次の工程で清書がまた上へ移って、順が工程ごとに入れ替わった）"""
+    if name == OVERLAY:
+        return float(len(KINDS))
+    base, _sep, rest = name.partition("（直し")
+    if base in KINDS:
+        if not _sep:
+            return float(KINDS.index(base))
+        n = rest.rstrip("）")
+        return KINDS.index(base) + 0.5 - 0.5 / (1 + (int(n) if n.isdigit() else 1))
+    return None
+
+
+def insert_at(layers, live, name: str) -> int:
+    """name の新しいレイヤーを入れる位置（layers の番号）。live（名前 → レイヤー）の工程のレイヤーのうち、
+    順位が name より上の物で一番下にある物のすぐ下。無ければ一番上（len(layers)）"""
+    me = rank(name)
+    higher = [v for k, v in live.items() if rank(k) is not None and me is not None and rank(k) > me]
+    at = [i for i, x in enumerate(layers) if any(x is v for v in higher)]
+    return min(at) if at else len(layers)
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
