@@ -42,6 +42,12 @@ PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
 TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
+# 線を強調する画風（漫画・アニメ・イラスト・線画の頼み。phases.wants_strong_lines）で、塗りの上に重ねる線のレイヤー。
+# 清書の線を、周りの色を暗くした色の線（色トレス）にして一番上に置く。塗りや仕上げが線を埋めても、線が絵に残る。
+# 工程の表（KINDS）には入れない（描く工程ではなく、清書の線から作る重ねのレイヤー）
+OVERLAY = "線の重ね"
+TRACE_DARK = 0.45    # 色トレスの線の明るさ（周りの色に掛ける割合。私の推測）
+TRACE_SPREAD = 4     # 周りの色を読む幅（画素。線の上の色ではなく、線の両側の塗りの色を拾う。私の推測）
 
 
 def hide_for(kind: str, live, *, keep_ink: bool = True) -> tuple:
@@ -227,6 +233,33 @@ def line_layer(img: Image.Image, mono: bool = False) -> Image.Image:
     out = np.dstack([color, alpha * 255.0])
     out[alpha <= 0] = 0
     return Image.fromarray(np.round(out).astype(np.uint8), "RGBA")
+
+
+def line_overlay(line: Image.Image, colored: Image.Image, *, trace: bool = True) -> Image.Image:
+    """清書の線のレイヤー（RGBA。紙は透明）と、塗ったあとの見え方（colored）から、塗りの上に重ねる線のレイヤー（RGBA）を作る。
+    線の形と濃さ（不透明度）は清書の線のまま。trace なら線の色を、線の周りの塗りの色を暗くした色（色トレス）にする。
+    trace でなければ清書の線の色のまま。線の無い所は透明"""
+    from scipy import ndimage
+    ln = np.asarray(line.convert("RGBA"), np.float32)
+    alpha = ln[..., 3]
+    out = np.zeros(ln.shape, np.uint8)
+    on = alpha > 0
+    if not on.any():
+        return Image.fromarray(out, "RGBA")
+    if trace:
+        rgb = np.asarray(colored.convert("RGB").resize(line.size), np.float32)
+        # 線の上の画素は線そのものの色なので外し、線の外の色だけを周りから平均する（線の両側の塗りの色）
+        free = (alpha < 8).astype(np.float32)
+        size = 2 * TRACE_SPREAD + 1
+        weight = ndimage.uniform_filter(free, size)
+        around = np.stack([ndimage.uniform_filter(rgb[..., c] * free, size) for c in range(3)], axis=2)
+        around = np.where(weight[..., None] > 1e-3, around / np.maximum(weight[..., None], 1e-3), rgb)
+        color = around * TRACE_DARK
+    else:
+        color = ln[..., :3]
+    out[on, :3] = np.clip(np.round(color[on]), 0, 255).astype(np.uint8)
+    out[on, 3] = np.round(alpha[on]).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
 
 
 def paint_layer(picture: Image.Image, below: Image.Image, *, exact: bool = False) -> Image.Image:

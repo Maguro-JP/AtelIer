@@ -1,7 +1,7 @@
 """ラフ画を、鉛筆のストロークの並びとして作る。
 
-Pro のラフ画の工程が使うのは、一番下の pencil_plan（鉛筆でさっと描く形の当たり。当たり・大きい形の順。斜線の調子と
-細部は描かない。2026-12-13）。大きい形と内側の形の線は、その中で outline_plan（描き終わりの絵の輪郭から少し荒い鉛筆の線を作る）から取る。
+Pro のラフ画の工程が使うのは、一番下の pencil_plan（鉛筆のスケッチ。当たり・大きい形・探りの重ね線・細部・背景の物・
+主役の上だけの斜線の調子の順。2026-12-13）。大きい形と内側の形の線は、その中で outline_plan（描き終わりの絵の輪郭から少し荒い鉛筆の線を作る）から取る。
 次の段落からの plan（人形の部品と目安の線）は前の作りで、工程からは呼ばない（docs/knowledge/tech/rough-outline.md）。
 
 前のラフ画は、出来上がった絵（土台）の暗い所を全部線にした絵（phase_tools.rough_from）で、まつ毛やスカートのひだまで入った
@@ -678,18 +678,23 @@ def _work_image(base):
     return small, k
 
 
-def subject_mask(lab, edges):
-    """主役の形（作業の大きさの真偽）。縁の色（背景）から離れた色と境目を合わせて閉じ、穴を埋めた大きな塊。
-    色だけでは、背景に近い色の肌や白い服が主役から抜けた（胴の境目を捨てた）。読めなければ None"""
+def background_off(lab):
+    """画素ごとの、背景の色（縁全体の色と、行ごとの左右の縁の色の近い方）からの離れ（Lab）"""
     import numpy as np
-    from scipy import ndimage
     rim = np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]])
     bg = np.median(rim, axis=0)
     # 上から下へ色の変わる背景（夜空から雪の床など）では、縁全体の 1 色と比べると背景のほとんどが主役に入った。
     # 行ごとの左右の縁の色とも比べ、どちらかに近ければ背景とみる
     row_bg = np.median(np.concatenate([lab[:, :2], lab[:, -2:]], axis=1), axis=1)
-    off = np.minimum(np.linalg.norm(lab - bg, axis=2), np.linalg.norm(lab - row_bg[:, None, :], axis=2))
-    fg = (off > BG_DIFF) | edges
+    return np.minimum(np.linalg.norm(lab - bg, axis=2), np.linalg.norm(lab - row_bg[:, None, :], axis=2))
+
+
+def subject_mask(lab, edges):
+    """主役の形（作業の大きさの真偽）。縁の色（背景）から離れた色と境目を合わせて閉じ、穴を埋めた大きな塊。
+    色だけでは、背景に近い色の肌や白い服が主役から抜けた（胴の境目を捨てた）。読めなければ None"""
+    import numpy as np
+    from scipy import ndimage
+    fg = (background_off(lab) > BG_DIFF) | edges
     fg = ndimage.binary_fill_holes(ndimage.binary_closing(fg, iterations=3))
     lab_fg, n = ndimage.label(fg)
     if not n:
@@ -718,6 +723,71 @@ def outline_edges(base):
         near = ndimage.binary_dilation(subject, iterations=2)
         edges &= near
     return edges, k
+
+
+# 形の境目と明るさの境目を分ける（2026-12-13）。ラフ画の線は物の形の境目（輪郭・部位の境・大きいしわ）にだけ引く。
+# 色の境目をそのまま線にすると、ハイライトや影の境目（同じ物の、光の当たり方だけが違う所）にも線を引き、
+# 物の線が光の所で途切れて、絵として繋がらなかった。境目の両側の色を比べ、色味（Lab の a・b）が同じで
+# 明るさだけが違う所は明暗の境とみて線にしない。ただし描線（暗い細い筋）の上は、明るさだけの差でも形の線として残す。
+SIDE_STEP = 2.5        # 境目の両側の色を取る所までの距離（作業の大きさの画素。私の推測）
+SAME_HUE_AB = 7.0      # 両側の a・b の差がこれより小さい境目は、同じ色の物の明暗の境とみる（Lab。私の推測）
+SAME_HUE_SHARE = 0.4   # a・b の差が明るさの差のこの倍より小さい境目も、明暗の境とみる（ハイライトで色が少し薄れる分。私の推測）
+FAINT_EDGE = 14.0      # 両側の色の差（Lab の距離）がこれより小さい境目は、物の境とみない（私の推測）
+LIGHT_DL_MOST = 30.0   # 明るさの差（Lab の L）がこれより大きい境目は、明暗でなく物の境とみる（3 枚の影と光の差を見た。私の推測）
+LINE_RIDGE_NEAR = 1    # 描線（暗い筋）からこの画素（作業の大きさ）の内の境目は、形の線として残す（私の推測）
+LINE_RIDGE_FLOOR = 0.06   # 描線とみる筋の強さの下限。段の境目（明暗の境）の暗い側も弱い筋に読めるので、それより強い物だけ（3 枚で測った。私の推測）
+LINE_RIDGE_SHARE = 0.75   # 境目の上の筋の強さのこの分位より強い所を描線とみる（私の推測）
+
+
+def form_edges(base):
+    """outline_edges の境目のうち、物の形の境目だけ（作業の大きさの真偽）と倍率。明るさだけの境目（ハイライト・影の境）を除く"""
+    edges, k = outline_edges(base)
+    small, _ = _work_image(base)
+    return shape_only(edges, small, EDGE_SIGMA), k
+
+
+def shape_only(edges, small, sigma):
+    """edges（small の大きさの真偽）から、明るさだけが変わる境目（色味が同じ両側）を除いた物。描線（暗い筋）の上は残す"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import color, filters
+    if not edges.any():
+        return edges
+    lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
+    sm = np.stack([ndimage.gaussian_filter(lab[..., c], 1.0) for c in range(3)], axis=-1)
+    gy, gx = np.gradient(ndimage.gaussian_filter(lab[..., 0], sigma))
+    ys, xs = np.nonzero(edges)
+    mag = np.hypot(gx[ys, xs], gy[ys, xs])
+    # 明るさの向きが読めない境目（色だけの境目）は、色の向きで両側を取る
+    ga_y, ga_x = np.gradient(ndimage.gaussian_filter(lab[..., 1], sigma))
+    gb_y, gb_x = np.gradient(ndimage.gaussian_filter(lab[..., 2], sigma))
+    cx_, cy_ = ga_x[ys, xs] + gb_x[ys, xs], ga_y[ys, xs] + gb_y[ys, xs]
+    weak = mag < 1e-3
+    nx = np.where(weak, cx_, gx[ys, xs])
+    ny = np.where(weak, cy_, gy[ys, xs])
+    nn = np.hypot(nx, ny) + 1e-6
+    nx, ny = nx / nn, ny / nn
+    h, w = edges.shape
+
+    def side(sign):
+        px = np.clip(np.round(xs + sign * SIDE_STEP * nx).astype(int), 0, w - 1)
+        py = np.clip(np.round(ys + sign * SIDE_STEP * ny).astype(int), 0, h - 1)
+        return sm[py, px]
+    a_, b_ = side(1), side(-1)
+    dL = np.abs(a_[:, 0] - b_[:, 0])
+    dab = np.hypot(a_[:, 1] - b_[:, 1], a_[:, 2] - b_[:, 2])
+    # 明るさの差が大きすぎる境目（白目と瞳、白い肌と黒い髪）は、同じ色味でも別の物の境とみる（影や光でここまでは変わらない）
+    light = ((dab < SAME_HUE_AB) | (dab < SAME_HUE_SHARE * dL)) & (dL < LIGHT_DL_MOST)
+    # 両側の色の差そのものが小さい境目（白い髪の上の淡い光の帯など）も、物の境でなく明暗とみる（雪女の頭の上に横の線が出た）
+    light |= np.hypot(dL, dab) < FAINT_EDGE
+    gray01 = np.asarray(small.convert("L"), np.float32) / 255.0
+    ridge = filters.sato(gray01, sigmas=(1.0, 1.5), black_ridges=True)
+    lines = ridge > max(LINE_RIDGE_FLOOR, float(np.quantile(ridge[edges], LINE_RIDGE_SHARE)))
+    lines = ndimage.binary_dilation(lines, iterations=LINE_RIDGE_NEAR)
+    light &= ~lines[ys, xs]
+    out = edges.copy()
+    out[ys[light], xs[light]] = False
+    return out
 
 
 _NB = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
@@ -806,6 +876,9 @@ DRAW_MOST = 14      # ラフ画の線の長さの合計の上限（絵の長い�
 LIFT_COST = 0.02      # 筆を離して次の線へ移る 1 コマを、道のりに直した長さ（絵の長い辺の倍。stroke_render.QUICK の 1 コマ分）
 SECOND_ROOM = 0.1     # 長さの上限のうち、探る 2 本目のために残す割合（私の推測）
 ON_EDGE_NEAR = 0.012  # 1 本の線が手本の境目の上にあるとみる近さ（絵の長い辺の倍。私の推測）
+STRONG_EDGE_SHARE = 0.95   # はっきりした境目とみる強さの分位（私の推測）
+STRONG_NEAR = 0.012       # はっきりした境目の近くとみる幅（絵の長い辺の倍。私の推測）
+STRONG_ON_SHARE = 0.4     # 中の線の点のうち、はっきりした境目の近くにある割合の下限（私の推測）
 ON_EDGE_SHARE = 0.5   # 1 本の線の点のうち、手本の境目の近くにある割合の下限（私の推測）
 PRESSURE = (0.3, 0.75)   # 軽い線の筆圧（始めと終わりは弱く、中ほどで強い。前の版は 0.35〜0.85。私の推測）
 SECOND_PRESSURE = (0.2, 0.45)
@@ -832,7 +905,9 @@ def silhouette_lines(subject, tol=SILHOUETTE_TOL):
 
 
 def _split(pts, piece, overlap):
-    """点の列を、長さ piece 前後の線に分ける（となりと overlap だけ重ねる）。短ければそのまま"""
+    """点の列を、長さ piece 前後の線に分ける（となりと overlap だけ重ねる）。短ければそのまま。
+    分け目は辺の途中に点を足して置く。前は分け目の内にある頂点だけを拾い、長い辺（まっすぐな外形）の途中で分けると、
+    分け目をまたぐ辺がどの線にも入らず、外形が途切れた（途切れた外形の欠片が、検品で「体から離れている物」と数えられた）"""
     import numpy as np
     seg = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:])]
     total = sum(seg)
@@ -840,12 +915,18 @@ def _split(pts, piece, overlap):
         return [pts]
     n = max(2, round(total / piece))
     cum = np.concatenate([[0.0], np.cumsum(seg)])
+
+    def at(c):
+        i = min(len(seg) - 1, max(0, int(np.searchsorted(cum, c, side="right")) - 1))
+        t = 0.0 if seg[i] <= 0 else min(1.0, max(0.0, (c - cum[i]) / seg[i]))
+        (x0, y0), (x1, y1) = pts[i][:2], pts[i + 1][:2]
+        return (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
     out = []
     for k in range(n):
         a, b = max(0.0, k * total / n - overlap / 2), min(total, (k + 1) * total / n + overlap / 2)
-        idx = [i for i, c in enumerate(cum) if a <= c <= b]
-        if len(idx) >= 2:
-            out.append([pts[i] for i in idx])
+        part = [at(a)] + [tuple(pts[i][:2]) for i, c in enumerate(cum) if a < c < b] + [at(b)]
+        if b > a:
+            out.append(part)
     return out or [pts]
 
 
@@ -890,13 +971,27 @@ def outline_plan(base):
     w, h = base.size
     L0 = max(w, h)
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
-    edges, k = outline_edges(base)
+    all_edges, k = outline_edges(base)
     small, _ = _work_image(base)
     lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
-    subject = subject_mask(lab, edges)
+    subject = subject_mask(lab, all_edges)
+    edges, _k = form_edges(base)   # 中の線は形の境目だけから（明暗の境目に線を引かない）
     long_side = max(edges.shape)
     near = ndimage.binary_dilation(edges, iterations=max(1, round(OFF_EDGE * long_side)))
     tight = ndimage.binary_dilation(edges, iterations=max(1, round(ON_EDGE_NEAR * long_side)))
+    # 外形は、明暗の境目も含めた手本の境目の近くでだけ描く（主役の塊を閉じて埋めた所、背景のむらを主役とみた所の
+    # 作り物の外形を引かない）。外形の上は物の縁なので、明るさだけの境目でも外形として描いてよい
+    near_all = ndimage.binary_dilation(all_edges, iterations=max(1, round(OFF_EDGE * long_side)))
+    tight_all = ndimage.binary_dilation(all_edges, iterations=max(1, round(ON_EDGE_NEAR * long_side)))
+    # 中の線は、はっきりした境目（強い方の境目）の近くも通ること。淡い境目だけをたどった線は、手本に輪郭の無い所の線に見えた
+    # 元の大きさで読む（作業の大きさでは、淡い境目もはっきりした境目に読めた）
+    from skimage import feature
+    arr = np.asarray(base.convert("RGB"), np.float32)
+    strong = np.zeros(arr.shape[:2], bool)
+    for c in range(3):
+        strong |= feature.canny(arr[..., c], sigma=2.0, low_threshold=0.8, high_threshold=STRONG_EDGE_SHARE, use_quantiles=True)
+    strong = ndimage.binary_dilation(strong, iterations=max(2, round(STRONG_NEAR * L0)))
+    sh_, sw_ = strong.shape
     eh, ew = tight.shape
 
     shapes = []   # (大きさ, 種類, 作業の大きさの点の列)
@@ -914,7 +1009,7 @@ def outline_plan(base):
                 rr, cc = draw_line(int(round(y0)), int(round(x0)), int(round(y1)), int(round(x1)))
                 ok = (rr >= 0) & (rr < hh) & (cc >= 0) & (cc < ww)
                 rim[rr[ok], cc[ok]] = True
-        rim &= near
+        # 外形は切らずに描くので、外形の線の所は輪全体（手本の境目の有る無しによらない）
         rim = ndimage.binary_dilation(rim, iterations=SILHOUETTE_NEAR)
     least = INNER_LEAST * long_side
     for p in join_lines(trace_lines(edges)):
@@ -938,14 +1033,17 @@ def outline_plan(base):
     budget = DRAW_MOST * L0   # 窓で 1 本ずつ描く長さの上限（線の長さと、筆を離す 1 コマ分の道のりの合計）
     lift = LIFT_COST * L0
 
-    def make(pts, lo, hi):
+    def make(pts, lo, hi, whole=False):
         if amp > 0 and len(pts) >= 3:
             ph = rng.uniform(0, 2 * math.pi)
             n = len(pts)
             pts = [(x + amp * math.sin(ph + 2.0 * math.pi * j / n), y + amp * math.cos(ph * 1.3 + 2.0 * math.pi * j / n))
                    for j, (x, y) in enumerate(pts)]
-        on = sum(bool(tight[min(eh - 1, max(0, int(y * k))), min(ew - 1, max(0, int(x * k)))]) for x, y in pts)
-        if on < ON_EDGE_SHARE * len(pts):   # 揺れとずれの後に、半分より多くが手本の境目から外れた線は描かない
+        on_ = tight_all if whole else tight   # 外形は明暗の境目も含めた手本の境目の上にあればよい
+        on = sum(bool(on_[min(eh - 1, max(0, int(y * k))), min(ew - 1, max(0, int(x * k)))]) for x, y in pts)
+        if on < ON_EDGE_SHARE * len(pts):
+            return None
+        if not whole and sum(bool(strong[min(sh_ - 1, max(0, int(y))), min(sw_ - 1, max(0, int(x)))]) for x, y in pts) < STRONG_ON_SHARE * len(pts):   # 揺れとずれの後に、半分より多くが手本の境目から外れた線は描かない
             return None
         one = sh.stroke(TOOL, COLOR, lw, pts, "輪郭", w, h, low=lo, high=hi)
         if sh.length(one) < least / k:   # 端を詰めた 2 本目や、絵の縁で切れた線が短い切れ端になったら描かない
@@ -955,14 +1053,15 @@ def outline_plan(base):
     # 1 回目: 大きい形から、1 本目の線で形を取る（長さの上限の SECOND_ROOM を 2 本目に残す）
     plan_ = []   # (形の番号, 形の大きさ, 線の点の列, 1 本目のストローク)
     used, got = 0.0, 0.0
-    for si, (_size, _kind, p) in enumerate(shapes):
+    for si, (_size, kind, p) in enumerate(shapes):
+        sil = kind == "silhouette"
         if len(plan_) >= OUTLINE_MOST or used >= (1 - SECOND_ROOM) * budget:
             break
         got += sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
         full = rf.chaikin_open([(x / k, y / k) for x, y in p], 2)
         for part in _split(full, piece, overlap):
-            for run in _keep_on_edges(part, near, k):
-                one = make(run, *PRESSURE)
+            for run in _keep_on_edges(part, near_all if sil else near, k):
+                one = make(run, *PRESSURE, whole=sil)
                 if one is not None:
                     plan_.append((si, round(_size / k, 1), run, one))
                     used += sh.length(one) + lift
@@ -989,11 +1088,12 @@ def outline_plan(base):
     return out, info
 
 
-# 鉛筆でさっと描くラフ画（2026-12-13 の直し）: ラフ画は形の当たりを、鉛筆の少ない線で素早く描く下書き。
-# 2026-12-12 の版は鉛筆画として、細部の境目と、手本の暗さの段ごとの斜線（調子）まで重ねた。背景の暗い絵では余白まで
-# 斜線で埋まり（雪女で主役の外の画素の 67%）、筆圧 1.0 の重ねた斜線がペンで塗りつぶしたように見えた。線は 590 本になった。
-# 今は 1. 薄い当たりの線（主役の外形を大きく落とした輪）、2. 大きい形と内側の形（outline_plan の線）だけを描く（78 本）。
-# 斜線の調子は影の工程の物で、ラフ画には描かない（atelier/ai/pro_design.py の決まり）。
+# 鉛筆のスケッチとしてのラフ画（2026-12-13 の直し）: ラフ画は鉛筆で描いた 1 枚のスケッチ。線は物の形の境目（輪郭・部位の境・
+# 大きいしわ）だけを、軽い線を重ねて探るように描き、目・まつ毛・指のような細かい描き込みはしない。影と明暗は、影の面に薄い斜線と
+# ぼかしで軽く色を付ける程度にし、ハイライトは描かずに紙の白を残す（消しゴムは使わない）。外形は光の当たる所でも途切れさせない。
+# 2026-12-12 の版は調子の段を背景にも引き、背景の暗い絵（雪女）で余白の 67% が斜線で埋まり、筆圧 1.0 の重ねた斜線が
+# ペンで塗りつぶしたように見えた。0.1.292 で斜線と細部を全部外すと、外形だけのスカスカな線（78 本）になった。
+# 線の本数は目標にしない（窓の筆は道のりで速さを合わせる）。
 ATARI_TOL = 7.0        # 当たりの線の点を間引く大きさ（作業の大きさの画素）。形を大きく取る（私の推測）
 ATARI_PRESSURE = (0.12, 0.3)   # 当たりの線は一番薄く（私の推測）
 
@@ -1010,10 +1110,386 @@ def _atari_lines(subject, k, w, h, lw):
     return out
 
 
+SMOOTH_SHARE = 0.012   # 形の線をならす幅（絵の長い辺の倍）。境目の細かい凹凸（袖の縁・髪の毛先のギザギザ）を拾わない（私の推測）
+SKETCH_SHIFT = 0.0045  # 探りの線のずれ（絵の長い辺の倍）。重ね描きの幅（私の推測）
+SKETCH_PRESSURE = (0.15, 0.4)   # 探りの線の筆圧（形の線より軽い。私の推測）
+DETAIL_LONG = 560      # 細部の境目を読む大きさ（長い辺の画素）。WORK_LONG より細かく、目・指・ひだを拾う（私の推測）
+DETAIL_SIGMA = 1.4     # 細部の境目を読む前のぼかし（私の推測）
+DETAIL_LEAST = 0.02    # 主役の内の線の長さの下限（絵の長い辺の倍）。髪の 1 本ずつ・質感の短い筋は描かない（私の推測）
+FACE_LEAST = 0.006     # 顔の高さ（主役の上の 1/5）の線は、この短さまで描く（目・鼻・口は短い。私の推測）
+EDGE_DETAIL_PRESSURE = (0.2, 0.45)   # 筋でない形の境目の線は、筋の線より軽く（私の推測）
+DETAIL_PRESSURE = (0.25, 0.55)  # 細部の線の筆圧（鉛筆の軽さ。前の鉛筆画の版は 0.4〜0.8。私の推測）
+DETAIL_APART = 0.006   # 形の線からこの近さ（絵の長い辺の倍）の内を通る細部の境目は、同じ線の 2 重になるので描かない（私の推測）
+RIDGE_SIGMAS = (1.0, 1.5, 2.5)   # 暗い筋を読む太さ（細部を読む大きさの画素。私の推測）
+RIDGE_SHARE = 0.9      # 主役の内の筋の強さのこの分位より強い所を描線とみる（私の推測）
+RIDGE_FLOOR = 0.03     # 筋の強さの下限（無地の所の弱い揺れを線にしない。私の推測）
+TONE_SIGMA = 1.2       # 調子の段を分ける前のぼかし（作業の大きさの画素）（私の推測）
+# 調子の段: (主役の画素の灰色のこの分位より暗い所, 周りよりこの灰色の差だけ暗い所, 斜線の向きのずらし（度）, 間隔（線の太さの倍）,
+# 筆圧, 間隔のずらし（間隔の倍）)。どちらかに当たる所を影の面とみる。
+# ラフ画の明暗は、鉛筆で軽く色を付ける程度にする（2026-12-13）。影の面にだけ薄い斜線を乗せ、段は 2 つだけ、
+# 濃く塗り込まない。ハイライトは描かずに紙の白を残す（消しゴムで作らない）。前の 6 段の版は、暗い所を何重にも重ねて塗り込み、
+# 描き込みすぎたラフ画になった。分位だけで決めると、明るい肌の影は拾えず黒い髪だけに乗った
+TONE_STEPS = ((0.15, 10.0, 0, 2.4, 0.28, 0.0), (0.05, 24.0, 35, 2.4, 0.34, 0.5))
+SHADE_REACH = 0.06      # 「周り」の広さ（作業の大きさの長い辺の倍。私の推測）
+TONE_UNDER_MOST = 215   # 段の境の灰色の上限。明るい絵で、明るい面まで影とみない（私の推測）
+HATCH_WIDTH = 0.75     # 斜線の太さ（形の線の太さの倍）。細い線を詰めて重ねると、網目でなく黒鉛の面の調子に見える（3 画素の線では網目に見えた。私の推測）
+SOFT_UNDER = ((0.15, 10.0),)   # 影の面（1 段目と同じ）には、太く軽い線を重ねたぼかしの調子（擦った柔らかい調子）を下に敷く（私の推測）
+SOFT_WIDTH = 3.0       # ぼかしの調子の線の太さ（線の太さの倍。私の推測）
+SOFT_GAP = 2.0         # ぼかしの調子の線の間隔（線の太さの倍。太さより狭く、面として続く。私の推測）
+SOFT_PRESSURE = (0.08, 0.15)   # ぼかしの調子の筆圧（一番軽い。私の推測）
+TONE_ANGLE = 60.0      # 斜線の向き（度。右利きの人が引きやすい右上がり）。絵全体でそろえ、線ごとに少しだけ揺らす
+TONE_AREA_LEAST = 0.0015   # これより小さい（作業の大きさの面積の倍）調子の塊は描かない（粒の調子を引かない。私の推測）
+TONE_INSET = 1         # 斜線を引くのは主役の塊をこの画素（作業の大きさ）だけ削った内（外形の線から斜線をはみ出させない）
+HATCH_LEAST = 2.0       # 斜線の 1 本の長さの下限（線の太さの倍）
+HATCH_RUNG_MOST = 4     # 1 筆でつなぐ斜線の本数（鉛筆を離さずに往復させる。長くつなぐと段の縁が鋸の歯に見えた。私の推測）
+HATCH_RAGGED = 0.6      # 斜線の端を出し入れする幅（間隔の倍。私の推測）
+HATCH_JOIN = 2.5        # 隣の斜線の端がこの距離（間隔の倍）の内なら、鉛筆を離さずにつなぐ（私の推測）
+BACK_PRESSURE = (0.12, 0.3)   # 背景の物の線の筆圧（主役より軽く、形だけ。私の推測）
+BACK_LEAST = 0.06       # 背景の物の線の長さの下限（絵の長い辺の倍）。星・雪の粒・ぼかしの縁を線にしない（私の推測）
+
+
+def _smooth(pts, win):
+    """点の列を、道のりの幅 win の移動平均でならす（端の点は残す）。境目のギザギザを鉛筆の流れる線にする"""
+    import numpy as np
+    if len(pts) < 4 or win <= 0:
+        return [tuple(p[:2]) for p in pts]   # 筆圧の付いた点（x, y, 筆圧）でも、返すのは (x, y)（短い線で落ちた）
+    P = np.asarray(sh.densify([tuple(p[:2]) for p in pts], max(1.0, win / 6)), float)
+    n = max(1, int(round(6 / 2)))
+    if len(P) <= 2 * n + 1:
+        return [tuple(p) for p in P]
+    ker = np.ones(2 * n + 1) / (2 * n + 1)
+    out = P.copy()
+    for _ in range(2):
+        pad = np.vstack([np.repeat(out[:1], n, 0), out, np.repeat(out[-1:], n, 0)])
+        out = np.stack([np.convolve(pad[:, c], ker, mode="valid") for c in (0, 1)], axis=1)
+        out[0], out[-1] = P[0], P[-1]
+    return [(float(x), float(y)) for x, y in out]
+
+
+def _restroke(st, pts, what=None, lo=None, hi=None):
+    """ストロークの点を pts に置き換えた物（筆圧の山は元の最小と最大で付け直す）"""
+    ps = [p[2] for p in st["points"]] or [0.3]
+    w_, h_ = 10 ** 6, 10 ** 6
+    one = sh.stroke(st["tool"], st["color"], st["width"], pts, what or st["what"], w_, h_,
+                    low=min(ps) if lo is None else lo, high=max(ps) if hi is None else hi)
+    return one
+
+
+def _sketch_passes(forms, w, h, rng):
+    """形の線をならし、少しずらした軽い探りの線を重ねる（輪郭を 1 本の固い線にしない）"""
+    L0 = max(w, h)
+    win = SMOOTH_SHARE * L0
+    smooth, extra = [], []
+    for st in forms:
+        pts = sh.clip_to(_smooth(st["points"], win), w, h)
+        one = _restroke(st, pts)
+        one["points"] = [(x, y, p) for x, y, p in one["points"]]
+        smooth.append(one)
+        if len(pts) < 3:
+            continue
+        d = rng.choice((-1, 1)) * SKETCH_SHIFT * L0 * rng.uniform(0.6, 1.2)
+        two = _trim(_shift(pts, d), rng.uniform(0.05, 0.2))
+        two = sh.clip_to(_loosen_line(two, 0.5 * SKETCH_SHIFT * L0, rng), w, h)
+        s2 = sh.stroke(TOOL, COLOR, st["width"], two, "探り", w, h, low=SKETCH_PRESSURE[0], high=SKETCH_PRESSURE[1])
+        if len(s2["points"]) >= 2:
+            extra.append(s2)
+    return smooth, extra
+
+
+def _loosen_line(pts, amp, rng):
+    """線を法線の向きにゆっくり 1 回うねらせる（なぞった線に見えないように）"""
+    n = len(pts)
+    if n < 3 or amp <= 0:
+        return pts
+    ph = rng.uniform(0, 2 * math.pi)
+    out = []
+    for j, (x, y) in enumerate(pts):
+        a, b = pts[max(0, j - 1)], pts[min(n - 1, j + 1)]
+        L = math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0
+        nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
+        f = amp * math.sin(ph + math.pi * j / (n - 1))
+        out.append((x + nx * f, y + ny * f))
+    return out
+
+
+def _detail_lines(base, drawn, subject_full, lw):
+    """主役の内の線（顔の向き・目鼻口の位置、髪の形、服の形としわ、手と持ち物）と、背景の物の軽い形の線。
+    何を描いた絵か一目で分かる所まで描き、ハイライト・細かい質感・髪の 1 本ずつ（短い筋）は描かない。
+    主役の外の長い境目は背景の物として軽く描く。形の線の近くを通る線は描かない。返すのは (細部, 背景)"""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+    from skimage import color, feature, filters, morphology
+    from skimage.measure import approximate_polygon
+    from skimage.draw import line as draw_line
+    w, h = base.size
+    L0 = max(w, h)
+    kd = min(1.0, DETAIL_LONG / L0)
+    small = base.convert("RGB").resize((max(8, round(w * kd)), max(8, round(h * kd))), Image.BILINEAR) if kd < 1 else base.convert("RGB")
+    lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
+    edges = np.zeros(lab.shape[:2], bool)
+    for c, wgt in ((0, 1.0), (1, 1.6), (2, 1.6)):
+        edges |= feature.canny(lab[..., c] * wgt, sigma=DETAIL_SIGMA, low_threshold=EDGE_LOW, high_threshold=EDGE_HIGH,
+                               use_quantiles=True)
+    # 絵の中の描線（まつ毛・目・口・髪の流れ・しわ）は細い暗い筋。境目（Canny）で読むと筋の両側の 2 本の線になり、
+    # 目や口が輪の塊に見えた。暗い筋の真ん中（Sato の尾根）を 1 本の線として読む
+    gray01 = np.asarray(small.convert("L"), np.float32) / 255.0
+    ridge = filters.sato(gray01, sigmas=RIDGE_SIGMAS, black_ridges=True)
+    eh, ew = edges.shape
+    inside = np.ones((eh, ew), bool)
+    face = np.zeros((eh, ew), bool)
+    if subject_full is not None:
+        sub = np.asarray(Image.fromarray(subject_full.astype(np.uint8) * 255).resize((ew, eh), Image.NEAREST)) > 0
+        inside = ndimage.binary_dilation(sub, iterations=2)
+        ys = np.nonzero(sub.any(axis=1))[0]
+        if len(ys):   # 顔の高さ（主役の上の 1/5）。顔の向きと目鼻口の位置の短い線を落とさない
+            face[ys[0]:ys[0] + max(1, (ys[-1] - ys[0]) // 5)] = True
+    sub_r = ridge[inside]
+    ridges = np.zeros((eh, ew), bool)
+    if sub_r.size:
+        ridges = (ridge > max(RIDGE_FLOOR, float(np.quantile(sub_r, RIDGE_SHARE)))) & inside
+        ridges = morphology.skeletonize(morphology.remove_small_objects(ridges, max_size=8))
+    taken = np.zeros((eh, ew), bool)
+    for s in drawn:
+        pts = s["points"]
+        for (x0, y0, _a), (x1, y1, _b) in zip(pts, pts[1:]):
+            rr, cc = draw_line(int(round(y0 * kd)), int(round(x0 * kd)), int(round(y1 * kd)), int(round(x1 * kd)))
+            ok = (rr >= 0) & (rr < eh) & (cc >= 0) & (cc < ew)
+            taken[rr[ok], cc[ok]] = True
+    taken = ndimage.binary_dilation(taken, iterations=max(1, round(DETAIL_APART * max(eh, ew))))
+    taken &= ~face   # 顔の中は、形の線のすぐ近くの目・口の線も描く（顔の輪郭と前髪の線の近くにあり、描かずに顔が空になった）
+    win = 0.5 * SMOOTH_SHARE * L0
+    details, back = [], []
+    lines_ = []   # 筋（尾根）を先に描き、そのすぐ近くを通る境目は同じ線の 2 重になるので描かない
+    # 主役の内は、描線（顔の目鼻口・髪の形・服のしわ・手）と、形の境目（色の変わる所）。明暗だけの境目（ハイライト・影の境）は
+    # 線にしない（物の線が光の所で途切れ、影の形の線が物の線に見えた）。明暗は調子で付ける
+    form = shape_only(edges, small, DETAIL_SIGMA)
+    for p in join_lines(trace_lines(ridges & ~taken)):
+        lines_.append((p, details, DETAIL_LEAST, DETAIL_PRESSURE, "細部"))
+    ridge_near = ndimage.binary_dilation(ridges, iterations=max(1, round(DETAIL_APART * max(eh, ew))))
+    for p in join_lines(trace_lines(form & inside & ~taken & ~ridge_near)):
+        lines_.append((p, details, DETAIL_LEAST, EDGE_DETAIL_PRESSURE, "細部"))
+    for p in join_lines(trace_lines(edges & ~inside & ~taken)):
+        lines_.append((p, back, BACK_LEAST, BACK_PRESSURE, "背景"))
+    for p, out, least, press, what in lines_:
+        q = approximate_polygon(np.asarray(p), tolerance=SIMPLIFY)
+        pts = [(float(x) / kd, float(y) / kd) for x, y in q]
+        Ln = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:]))
+        in_face = face[min(eh - 1, int(q[0][1])), min(ew - 1, int(q[0][0]))] if what == "細部" else False
+        if Ln < (FACE_LEAST if in_face else least) * L0:
+            continue
+        pts = _smooth(rf.chaikin_open(pts, 1), win)
+        one = sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=press[0], high=press[1])
+        if len(one["points"]) >= 2:
+            out.append((Ln, one))
+    details.sort(key=lambda t: -t[0])   # 長い線から
+    back.sort(key=lambda t: -t[0])
+    return [s for _L, s in details], [s for _L, s in back]
+
+
+def _hatch_runs(mask, k, angle, gap, least, rng=None, phase=0.0):
+    """mask（作業の大きさの真偽）の内を通る、angle（度）の向きの平行な線の内の部分（元の大きさの点の 2 点）の並び。
+    線は gap（元の大きさの画素）おきに、phase（間隔の倍）だけずらして引く。返すのは線ごとの区間の並び（線の順）"""
+    import numpy as np
+    mh, mw = mask.shape
+    H, W = mh / k, mw / k
+    a = math.radians(angle)
+    dx, dy = math.cos(a), math.sin(a)
+    nx, ny = -dy, dx
+    corners = [(0, 0), (W, 0), (0, H), (W, H)]
+    cs = [x * nx + y * ny for x, y in corners]
+    ts = [x * dx + y * dy for x, y in corners]
+    t = np.arange(min(ts), max(ts), max(1.0, 0.7 / k))
+    lines = []
+    c = min(cs) + gap * (0.5 + phase)
+    while c < max(cs):
+        xs, ys = c * nx + t * dx, c * ny + t * dy
+        ix, iy = (xs * k).astype(int), (ys * k).astype(int)
+        ok = (ix >= 0) & (ix < mw) & (iy >= 0) & (iy < mh)
+        on = np.zeros(len(t), bool)
+        on[ok] = mask[iy[ok], ix[ok]]
+        runs = []
+        if on.any():
+            d = np.diff(np.concatenate([[0], on.astype(np.int8), [0]]))
+            for s0, e0 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+                t0, t1 = float(t[s0]), float(t[e0 - 1])
+                if rng is not None:   # 端を少し出し入れする（段の境目が定規で切ったような直線に見えないように）
+                    t0 += rng.uniform(0, HATCH_RAGGED) * gap
+                    t1 -= rng.uniform(0, HATCH_RAGGED) * gap
+                if t1 - t0 >= least:
+                    runs.append(((c * nx + t0 * dx, c * ny + t0 * dy), (c * nx + t1 * dx, c * ny + t1 * dy)))
+        lines.append(runs)
+        c += gap
+    return lines
+
+
+def _zigzag(lines, join, most):
+    """隣り合う斜線の区間を、鉛筆を離さずに往復する 1 筆（点の列）につなぐ。人が斜線を入れるときと同じ動き"""
+    chains, open_ = [], []   # open_: (点の列, 本数, 最後の区間の終わりの点)
+    for runs in lines:
+        nxt = []
+        used = set()
+        for pts, n, end in open_:
+            best, bd = None, join
+            for j, (a, b) in enumerate(runs):
+                if j in used:
+                    continue
+                for s, e in ((a, b), (b, a)):
+                    d = math.hypot(s[0] - end[0], s[1] - end[1])
+                    if d < bd:
+                        best, bd = (j, s, e), d
+            if best is None or n >= most:
+                chains.append(pts)
+                continue
+            j, s, e = best
+            used.add(j)
+            nxt.append((pts + [s, e], n + 1, e))
+        for j, (a, b) in enumerate(runs):
+            if j not in used:
+                nxt.append(([a, b], 1, b))
+        open_ = nxt
+    chains += [pts for pts, _n, _e in open_]
+    return chains
+
+
+def _tone_lines(base, subject, k, lw, rng):
+    """調子（鉛筆の軽い色付け）を、主役の人物と物の影の面にだけ付ける。影の面に形に沿った向きの薄い斜線を乗せ、
+    一番暗い所だけ向きを変えてもう 1 回重ねる。影の面には、太く軽い線のぼかしの調子を下に敷く。
+    余白（主役の外、腕と胴の間・脚の間の背景）には引かない。主役が読めなければ描かない"""
+    import numpy as np
+    from scipy import ndimage
+    if subject is None:
+        return []
+    from skimage import color
+    small, _ = _work_image(base)
+    gray = ndimage.gaussian_filter(np.asarray(small.convert("L"), np.float32), TONE_SIGMA)
+    inner = ndimage.binary_erosion(subject, iterations=TONE_INSET) if TONE_INSET else subject
+    # 主役の塊は穴を埋めて閉じた形で、腕と胴の間・脚の間の背景も含む。調子は背景の色から離れた画素（人物と物そのもの）にだけ付ける
+    figure = background_off(color.rgb2lab(np.asarray(small, np.float32) / 255.0)) > BG_DIFF
+    inner &= ndimage.binary_opening(figure, iterations=1)
+    if not inner.any():
+        return []
+    w, h = base.size
+    area_least = TONE_AREA_LEAST * gray.size
+
+    figure_gray = gray[inner]
+    # 影の面: 周り（同じ物の広い範囲）より暗い所。明るい肌の影も、暗い髪の中の影も拾う。絵全体で暗い物（黒い髪・服）は
+    # 一番暗い分位で拾う（周りと同じ暗さでも、軽く色を付ける）
+    wsum = ndimage.gaussian_filter(inner.astype(np.float32), SHADE_REACH * max(gray.shape))
+    local = ndimage.gaussian_filter(np.where(inner, gray, 0.0), SHADE_REACH * max(gray.shape)) / np.maximum(wsum, 1e-3)
+
+    def level(share, depth):
+        dark = min(TONE_UNDER_MOST, float(np.quantile(figure_gray, share)))
+        return (gray < dark) | ((gray < local - depth) & (gray < TONE_UNDER_MOST))
+
+    def blobs(shade):
+        mask = ndimage.binary_opening(shade & inner, iterations=1)
+        lab_, n = ndimage.label(mask)
+        if not n:
+            return
+        sizes = ndimage.sum(mask, lab_, range(1, n + 1))
+        for i in np.argsort(-sizes):
+            if sizes[i] < area_least:
+                break
+            part = lab_ == (i + 1)
+            ys, xs = np.nonzero(part)
+            axis = 0.0
+            if len(xs) >= 3:   # 塊の長い向き（画素の散らばりの主軸）
+                _ev, evec = np.linalg.eigh(np.cov(np.vstack([xs, ys])))
+                axis = math.degrees(math.atan2(evec[1, 1], evec[0, 1]))
+            yield part, axis
+
+    out = []
+    # 1. ぼかしの調子（太く軽い線を、間を詰めて重ねる。擦った柔らかい面に見せる）
+    for soft, depth in SOFT_UNDER:
+        for part, axis in blobs(level(soft, depth)):
+            angle = TONE_ANGLE + 0.3 * ((axis % 180) - 90) + rng.uniform(-5, 5)
+            gap = SOFT_GAP * lw
+            for pts in _zigzag(_hatch_runs(part, k, angle, gap, HATCH_LEAST * lw, rng), HATCH_JOIN * gap, HATCH_RUNG_MOST):
+                one = sh.stroke(TOOL, COLOR, lw * SOFT_WIDTH, pts, "調子", w, h, low=SOFT_PRESSURE[0], high=SOFT_PRESSURE[1])
+                if len(one["points"]) >= 2:
+                    out.append(one)
+    # 2. 斜線の段（明るい段から。暗い段ほど重ねる）
+    for share, depth, turn, spacing, press, phase in TONE_STEPS:
+        for part, axis in blobs(level(share, depth)):
+            # 形に沿った向き: 塊の長い向きから少し回す。段ごとの向きのずらし（クロスハッチ）はその上に足す
+            angle = TONE_ANGLE + 0.3 * ((axis % 180) - 90) + turn + rng.uniform(-5, 5)
+            hw = max(1.5, HATCH_WIDTH * lw)
+            gap = spacing * hw
+            for pts in _zigzag(_hatch_runs(part, k, angle, gap, HATCH_LEAST * lw, rng, phase), HATCH_JOIN * gap, HATCH_RUNG_MOST):
+                pts = [(x + rng.uniform(-0.3, 0.3) * hw, y + rng.uniform(-0.3, 0.3) * hw) for x, y in pts]
+                one = sh.stroke(TOOL, COLOR, hw, pts, "調子", w, h, low=press * 0.6, high=press)
+                if len(one["points"]) >= 2:
+                    out.append(one)
+    return out
+
+
+FACE_MARK_PRESSURE = (0.35, 0.65)   # 目・眉・鼻・口の鉛筆の線の筆圧（0.25〜0.55 では紙の目に消えて見えなかった。私の推測）
+BROW_LIFT = 0.9        # 眉は目の上の端から目の高さのこの倍だけ上（私の推測）
+NOSE_DOWN = 0.32       # 鼻は両目の中ほどから、両目の間の距離のこの倍だけ下（アニメ調の手本の 1 枚で 0.31。私の推測）
+MOUTH_DOWN = 0.68      # 口は両目の中ほどから、両目の間の距離のこの倍だけ下（手本の 1 枚で 0.69、顎の線は 0.97。1.0 では顎の線に寄って口が顎に乗った。私の推測）
+MOUTH_SNAP = 0.15      # 口を寄せる暗い所を探す半径（両目の間の距離の倍。顎の線まで届かない広さ）
+MOUTH_WIDE = 0.4       # 口の幅（両目の間の距離の倍。私の推測）
+
+
+def _face_marks(base, lw):
+    """顔の中の目・眉・鼻・口の位置に置く、鉛筆の軽い線。目の位置と形は eye_strokes.find（顔の肌の中の対になる目）で測り、
+    眉・鼻・口は両目の位置と間の距離から置く（口は、置く所の近くの一番暗い所へ寄せる）。目が読めない絵では何も置かない。
+    顔は全身の絵の中では小さく、境目や筋から線を取ると前髪と顔の輪郭の線に飲まれて、目鼻口が描かれず顔の向きが読めなかった"""
+    import numpy as np
+    from atelier.ai import eye_strokes
+    try:
+        eyes = eye_strokes.find(base)
+    except Exception:   # noqa: BLE001  目が測れなくても、ほかの線は描く
+        eyes = None
+    if not eyes or len(eyes) != 2:
+        return []
+    w, h = base.size
+    fw = max(1.0, 0.8 * lw)
+    out = []
+
+    def put(pts, lo=FACE_MARK_PRESSURE[0], hi=FACE_MARK_PRESSURE[1]):
+        one = sh.stroke(TOOL, COLOR, fw, pts, "細部", w, h, low=lo, high=hi)
+        if len(one["points"]) >= 2:
+            out.append(one)
+    for e in eyes:
+        put(e["upper"])                                  # 上まぶた
+        lower = e["lower"]
+        if len(lower) >= 2:
+            put(lower[:max(2, int(round(0.6 * len(lower))))], hi=0.4)   # 下まぶたは目尻の側だけ軽く
+        ring = eye_strokes.iris_path(e)
+        if ring:
+            put(ring, hi=0.45)                           # 瞳
+        x0, y0, x1, y1 = e["box"]
+        by = y0 - BROW_LIFT * e["height"]
+        put([(x0 - 0.1 * e["width"], by + 0.25 * e["height"]), ((x0 + x1) / 2, by), (x1 + 0.1 * e["width"], by + 0.15 * e["height"])], hi=0.45)
+    (lx, ly), (rx, ry) = [(e["iris"][0], e["iris"][1]) for e in eyes]
+    d = max(4.0, math.hypot(rx - lx, ry - ly))
+    mx, my = (lx + rx) / 2, (ly + ry) / 2
+    ux, uy = -(ry - ly) / d, (rx - lx) / d   # 顔の下向き（両目を結ぶ線に直角）
+    nx, ny = mx + ux * NOSE_DOWN * d, my + uy * NOSE_DOWN * d
+    put([(nx, ny - 0.08 * d), (nx + 0.04 * d, ny + 0.06 * d)], hi=0.4)
+    cx, cy = mx + ux * MOUTH_DOWN * d, my + uy * MOUTH_DOWN * d
+    gray = np.asarray(base.convert("L"), np.float32)
+    r = max(2, int(MOUTH_SNAP * d))
+    X0, X1 = max(0, int(cx - r)), min(w, int(cx + r) + 1)
+    Y0, Y1 = max(0, int(cy - r)), min(h, int(cy + r) + 1)
+    if X1 > X0 and Y1 > Y0:
+        win = gray[Y0:Y1, X0:X1]
+        yy, xx = np.unravel_index(int(np.argmin(win)), win.shape)
+        if win.min() < np.median(win) - 25:
+            cx, cy = X0 + xx, Y0 + yy
+    half = MOUTH_WIDE * d / 2
+    put([(cx - half * (rx - lx) / d, cy - half * (ry - ly) / d), (cx + ux * 0.05 * d, cy + uy * 0.05 * d),
+         (cx + half * (rx - lx) / d, cy + half * (ry - ly) / d)], hi=0.45)
+    return out
+
+
 def pencil_plan(base):
-    """模型の絵から、鉛筆でさっと描くラフ画のストロークを、人の描く順（当たり・大きい形）で返す。
+    """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
     返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
     import numpy as np
+    from PIL import Image
     from skimage import color
     w, h = base.size
     lw = max(MIN_WIDTH, min(w, h) * WIDTH_SHARE)
@@ -1021,10 +1497,19 @@ def pencil_plan(base):
     small, _ = _work_image(base)
     lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
     subject = subject_mask(lab, edges)
+    rng = _rng(11)
     atari = _atari_lines(subject, k, w, h, lw) if subject is not None else []
     forms, info = outline_plan(base)
-    out = atari + forms
+    forms, sketch = _sketch_passes(forms, w, h, rng)
+    subject_full = None
+    if subject is not None:
+        subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
+    details, back = _detail_lines(base, atari + forms, subject_full, lw)
+    details = _face_marks(base, lw) + details
+    tone = _tone_lines(base, subject, k, lw, rng)
+    out = atari + forms + sketch + details + back + tone
     info = dict(info)
     info.update({"source": "pencil", "count": len(out), "drawn": list(dict.fromkeys(s["what"] for s in out)),
-                 "stages": {"当たり": len(atari), "形": len(forms)}})
+                 "stages": {"当たり": len(atari), "形": len(forms), "探り": len(sketch), "細部": len(details),
+                            "背景": len(back), "調子": len(tone)}})
     return out, info

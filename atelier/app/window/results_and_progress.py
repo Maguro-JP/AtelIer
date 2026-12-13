@@ -459,7 +459,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live_pro_color = direct and not plus and (tag or {}).get("phase") == "下塗り"
         try:
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
-                          exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS))
+                          exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS),
+                          line_overlay=(tag or {}).get("keep_ink"))
         except (OSError, ValueError) as e:
             if mandatory:
                 player.placing = False
@@ -576,7 +577,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
-                          exact_color=kind in pro.COLOR_KINDS)
+                          exact_color=kind in pro.COLOR_KINDS, line_overlay=tag.get("keep_ink"))
 
         player.placing = True
         existing = list(canvas.layers)
@@ -814,7 +815,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         return self._retire_sketches(phases.layer_of(name), self._pro_live(), line=True)
 
     def _pro_put(self, img, kind: str, *, keep_ink: bool = True, refresh: bool = True,
-                 exact_color: bool = False):
+                 exact_color: bool = False, line_overlay: bool | None = None):
         """工程の絵を、その種類のレイヤーに置く（無ければ足す）。見せ方（筆）は呼び手が受け持つ"""
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QColor
@@ -882,12 +883,50 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             fill = pro.fit(src["塗り"], size) if src.get("塗り") is not None else None
             content = pro.paint_layer(pro.layer_target(kind, fitted, below, fill), below, exact=exact_color)
         self._set_layer_image(layer, content)
+        if kind == "塗り" and line_overlay is not None:
+            # 線を強調する画風の回か（描く側が塗りの印に入れた keep_ink）。線の重ねのレイヤーを置くかを決める。
+            # 印に無い回（前の版の印、筆の経路の下塗り）は置かない
+            self._pro_keep_ink = bool(line_overlay)
+        if kind in pro.COLOR_KINDS:
+            self._pro_line_overlay(refresh=False)
         active = next((i for i, x in enumerate(canvas.layers) if x is selection), None)
         canvas.current = active if active is not None else next(i for i, x in enumerate(canvas.layers) if x is layer)
         if refresh:
             canvas.rebuild()
             if hasattr(self, "_refresh_layers"):
                 self._refresh_layers()
+
+    def _pro_line_overlay(self, refresh: bool = True):
+        """線を強調する画風の回で、塗りの上に「線の重ね」のレイヤー（清書の線を周りの色で色トレスした線）を一番上に置く。
+        塗り・影・仕上げが線を埋めても、線が絵に残る。線を強調しない画風の回、清書が無い回は置かない。
+        置いたあとは普通のレイヤーなので、利用者が隠す・消す・不透明度を変えられる"""
+        from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
+        from atelier.paint import pro_layers as pro
+        from atelier.paint.canvas import Layer, blank
+        if not getattr(self, "_pro_keep_ink", False):
+            return None
+        live = self._pro_live()
+        ink = live.get("清書")
+        if ink is None:
+            return None
+        canvas = self.canvas
+        layer = live.get(pro.OVERLAY)
+        below = qimage_to_pil(canvas.flatten(without=layer) if layer is not None else canvas.flatten())
+        content = pro.line_overlay(qimage_to_pil_rgba(ink.image), below)
+        if layer is None:
+            layer = Layer(pro.OVERLAY, blank(*canvas.size_px()))
+            canvas.layers.append(layer)
+            live[pro.OVERLAY] = layer
+            self._pro_layers = live
+        elif canvas.layers[-1] is not layer:   # 後から足した色のレイヤーより上に置き直す
+            canvas.layers.remove(layer)
+            canvas.layers.append(layer)
+        self._set_layer_image(layer, content)
+        if refresh:
+            canvas.rebuild()
+            if hasattr(self, "_refresh_layers"):
+                self._refresh_layers()
+        return None
 
     @staticmethod
     def _set_layer_image(layer, content):

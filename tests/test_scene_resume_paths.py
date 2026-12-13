@@ -69,7 +69,7 @@ class SceneResumeGeometryTest(unittest.TestCase):
             self.assertIsNotNone(calls[-1])
             if medium:
                 self.assertEqual(tools_by_stage["アタリ"], "color_pencil")
-                self.assertEqual(tools_by_stage["線画"], "pen")
+                self.assertEqual(tools_by_stage["線画"], "pencil")
                 self.assertEqual(tools_by_stage["清書"], "gpen")
             cleanup = next(row["image"] for row in result["phases"] if row["phase"] == "清書" and row.get("image"))
             return calls[-1], Image.open(cleanup).convert("RGB").tobytes()
