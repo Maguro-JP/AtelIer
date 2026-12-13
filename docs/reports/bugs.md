@@ -1392,6 +1392,7 @@
 - 症状: Pro の色の工程は本物の「筆」（柔らかい縁・流量 0.5）で塗り、縁の薄い画素を 1 画素ほどの細い筆で何千回も合わせ、最後に 32 画素のかけら（refine_ops の PIECE_PX）ごとの画素合わせで埋めた。768×1152 の塗りの工程 1 つで 22,399 本（Plus は 76 本）
 - 再現の手順: tests/test_pro_paint_keeps_lines.py の test_color_phase_paints_with_plus_like_strokes を 0.1.299 の作りで流す（数千本になる）
 - 直し方: 色の工程（塗り・影・明暗・ハイライト・仕上げ）を Plus の塗りと同じ仕組み（plus_reveal.ColorReplay。手本の画素を色ごと・形ごとに筆の丸の形で置く）にした（atelier/paint/replay_job.py）。工程ごとのレイヤーはそのまま
+- 直し方: 色の工程（塗り・影・明暗・ハイライト・仕上げ）を Plus の塗りと同じ仕組み（plus_reveal.ColorReplay。手本の画素を色ごと・形ごとに筆の丸の形で置く）にした（atelier/paint/replay_job.py）。工程ごとのレイヤーはそのまま。四角いかけらで画素を合わせて消したり塗り残したりした 0.1.297 の refine_ops（PIECE_PX、_pieces）と tool_fit の塗りの区間そろえは、0.1.296 の形に戻した（道具の塗りの経路 process_frames が使うため）
 - 直したコミット:
 - 修正版:
 - 直した日:
