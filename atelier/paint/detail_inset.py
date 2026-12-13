@@ -203,16 +203,34 @@ def _inset_class():
             self.setToolTip("細かい所を拡大して見せています")
 
         def place(self):
-            """右下に置く。枠が右下にかかるときは左下へ逃がす（描いている所を小窓で隠さない）"""
+            """右下・左下・右上・左上の順に、描いている所（枠と円）にも進みのポップアップにもかからない隅へ置く。
+            ポップアップも絵の欄の右下に出るため、右下と左下だけで選ぶと、筆が右下にないときに小窓がポップアップの下に重なった。
+            どの隅も両方にかかるときは、ポップアップにかからない隅を先に選ぶ（ポップアップは小窓より上に出るので、重なると小窓が欠ける）"""
             vp = self.parentWidget().rect()
             n = int(max(80, min(INSET_PX, INSET_SHARE * min(vp.width(), vp.height()))))
             if self.width() != n:
                 self.setFixedSize(n, n)
-            right = QRect(vp.right() - INSET_MARGIN - n + 1, vp.bottom() - INSET_MARGIN - n + 1, n, n)
-            box = self.owner._dirty
-            if box is not None and box.intersects(right):
-                right.moveLeft(vp.left() + INSET_MARGIN)
-            self.move(right.topLeft())
+            left, right = vp.left() + INSET_MARGIN, vp.right() - INSET_MARGIN - n + 1
+            top, bottom = vp.top() + INSET_MARGIN, vp.bottom() - INSET_MARGIN - n + 1
+            corners = [QRect(x, y, n, n) for x, y in ((right, bottom), (left, bottom), (right, top), (left, top))]
+            box, pop = self.owner._dirty, self._popup_rect()
+            free = lambda r, b: b is None or not b.intersects(r)   # noqa: E731
+            spot = next((r for r in corners if free(r, box) and free(r, pop)), None) \
+                or next((r for r in corners if free(r, pop)), None) \
+                or next((r for r in corners if free(r, box)), corners[0])
+            self.move(spot.topLeft())
+
+        def _popup_rect(self):
+            """進みのポップアップの、止まる所の矩形（小窓の親の座標）。出ていなければ None"""
+            win = self.window()
+            popup = getattr(win, "progress_popup", None)
+            if popup is None:
+                return None
+            r = popup.resting_rect() if hasattr(popup, "resting_rect") else None
+            if r is None:
+                return None
+            vp = self.parentWidget()
+            return QRect(vp.mapFromGlobal(popup.parentWidget().mapToGlobal(r.topLeft())), r.size())
 
         def paintEvent(self, _e):
             o = self.owner
