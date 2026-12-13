@@ -37,6 +37,7 @@ class ToolQueue:
             frame = getattr(canvas, "replay_frame_changed", None)
             if frame is not None:
                 frame.emit()
+            self._tell_wait()
             return got
         self.player.step = guarded_step
         self.items: deque = deque()
@@ -45,6 +46,8 @@ class ToolQueue:
         self.on_change = None      # 工程を描き始めた・描き終えたときに呼ぶ口（窓が進みを出す）
         self.on_idle = None        # 全部描き終えた・止めたときに呼ぶ口
         self.on_fail = None        # 工程を用意できなかったときに理由を受け取る口
+        self.on_wait = None        # 筆が止まった・動き出したときに、止まっている理由（動き出したら None）を受け取る口
+        self._waiting = None
         self.log: list = []        # 描いた工程ごとの {name, strokes, scores, plan_seconds, error}
         self.failures: list = []   # 描けなかった理由（用意できなかった・描く途中で止まった）。待つ側が自分の工程の分を読む
         self._kick = QTimer(canvas if isinstance(canvas, QObject) else None)
@@ -119,6 +122,32 @@ class ToolQueue:
 
     # 前の窓の筆（brush_reveal.Player）を前提に呼ぶ所が残っていても落ちないようにする（見せる物は無い）
     shown = None
+
+    def wait_reason(self):
+        """いま筆が止まっている理由。動いているとき・描いていないときは None"""
+        p = self.player
+        if self.current is None or self.paused or p.phase != "wait":
+            return None
+        return "描いた所を手本と比べて、次に描き足す線を考えています" if p.round or p.scores or p._local is not None \
+            else "手本から描く線を作っています"
+
+    WAIT_TELL_S = 1.0   # 筆が止まってからこの秒を過ぎたら理由を出す（描き足しの回の間の 0.3〜0.6 秒の比べのたびに帯を書き換えると、ちらつく。秒は私の推測）
+
+    def _tell_wait(self):
+        import time
+        why = self.wait_reason()
+        if why is None:
+            self._wait_since = None
+        else:
+            since = getattr(self, "_wait_since", None)
+            if since is None:
+                self._wait_since = since = time.monotonic()
+            if time.monotonic() - since < self.WAIT_TELL_S:
+                why = self._waiting   # まだ短い止まりは知らせない（前の知らせのまま）
+        if why != self._waiting:
+            self._waiting = why
+            if callable(self.on_wait):
+                self.on_wait(why)
 
     # ---- 中 ----
     def _start_next(self):

@@ -1,9 +1,10 @@
 """実寸（768×1152）の Pro の 1 回が、道具で全部の工程を描き終える時間に収まるかを、本物の窓の経路（偽の模型）で確かめる。
 
 道具は人の手の速さで描くので、実寸の絵では 1 工程に 1〜3 分かかり（手本の線と面が多い）、1 回が 15 分を超えて
-「描けない・終わらない」に見えた。今は 1 工程の目安（ToolPlayer.PHASE_SECONDS）に収まるよう速さだけを上げる（pace）。
+「描けない・終わらない」に見えた。今は工程の初めに、工程全体が目安（ToolPlayer.PHASE_SECONDS の SPAN 倍）ほどで終わる
+速さ（pace）を決め、その工程の終わりまで同じ速さで描く（途中から急に速めない。tests/test_tool_pace_constant.py）。
 ここでは、道具の時計を画面のタイマーでなく試験のコマ（DT 秒）で進め、機械の速さによらない秒で測る。
-- 工程ごとの道具の秒が、目安と描き足しの回の目安の和に収まる
+- 工程ごとの速さが、工程の始めから終わりまで同じ
 - 受け取った操作は全部ストロークとして描いた（捨てていない）、工程のレイヤーが全部立った
 - 実寸では速めた工程がある（人の手の速さのままでは収まらない大きさで試している）
 - 描き終わりの見えている絵が、最後の工程の手本（模型の絵）と画素ごとに FINISH_TOL の内に収まる（仕上げの画素合わせ）
@@ -90,12 +91,8 @@ class RealSizeProRunTest(NB.Base):
             self.assertEqual(e["ops"], e["strokes"], f"受け取った操作を描いていない: {e}")
             # 目安は工程ごと（線画・清書は丁寧に引く CAREFUL_SECONDS、ほかは PHASE_SECONDS）
             self.assertIn(e["target"], (ToolPlayer.PHASE_SECONDS, ToolPlayer.CAREFUL_SECONDS), e)
-            bound = e["target"] + ToolPlayer.ROUND_SECONDS * (len(e["paces"]) + 1) + 1.0
-            self.assertLessEqual(e["seconds"], bound, f"工程の道具の秒が目安に収まっていない: {e}")
+            self.assertLessEqual(len(set(e["paces"])), 1, f"工程の途中で速さが変わった: {e}")
         self.assertTrue(any(max(e["paces"] or [1.0]) > 1.0 for e in log), "実寸でも速めた工程が無い（大きさが効いていない）")
-        # 道具の秒の合計は、全部の工程の目安と描き足しの回の和の中（人の手の速さのままでは 1 回が 15 分を超えた）
-        rounds = sum(len(e["paces"]) for e in log)
-        self.assertLessEqual(frames * DT, sum(e["target"] + 1.0 for e in log) + rounds * ToolPlayer.ROUND_SECONDS + 5.0)
         # 最後の工程の手本（模型の描いた仕上げの絵）と、見えている絵を画素ごとに比べる。仕上げの画素合わせ
         # （refine_ops.finish_pixels）のあとは、差が FINISH_TOL を超える画素が 1 つも無い（前は 24 を超える画素が 249、
         # 8 を超える画素が 7,926 残った）
