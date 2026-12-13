@@ -121,10 +121,13 @@ class SceneRoughTest(unittest.TestCase):
             self.assertTrue(Path(pen["image"]).is_file())
             self.assertTrue((Path(tmp) / "layer-04-線画.png").is_file())
         self.assertFalse(any("monochrome" in prompt for prompt in refined))
-        for phase, tool in (("線画", "pencil"), ("清書", "gpen")):
+        # 清書は外の輪郭を G ペン、細部と髪の流れを細いペン（pen）で描き分ける（decisions.md 2026-12-13、scene_strokes.FINE_TIERS）
+        for phase, tools, main in (("線画", {"pencil"}, "pencil"), ("清書", {"gpen", "pen"}, "gpen")):
             self.assertTrue(seen[phase]["draw_on_layer"])
             self.assertTrue(seen[phase]["strokes"])
-            self.assertEqual({stroke["tool"] for stroke in seen[phase]["strokes"]}, {tool})
+            used = {stroke["tool"] for stroke in seen[phase]["strokes"]}
+            self.assertLessEqual(used, tools)
+            self.assertIn(main, used)
             self.assertTrue(any(stroke["what"] == "形の補足" for stroke in seen[phase]["strokes"]))
 
     def test_scene_cleanup_uses_the_edited_pen_layer(self):
