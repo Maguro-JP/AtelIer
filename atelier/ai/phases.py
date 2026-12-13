@@ -2146,8 +2146,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
         eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size)
-        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes) if grid else \
-            scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes)
+        # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
+        shade = dict(light=pt.light(raw), reference=raw) if cleanup else {}
+        strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
+            scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("人物の構図からペンで描ける線がありません")

@@ -9,6 +9,7 @@
 - 強弱: 線画の線の太さの 90 分位 ÷ 10 分位（外の輪郭が太く、補足の線が細い）
 - 途切れ: 離れた端どうしが短い辺の 3% の内で向かい合う所の数
 - ノイズ: 描いた絵の中の小さな孤立した墨の塊の数
+- 外の輪郭の G ペンの強弱: 外の輪郭の線だけを描いた絵の、線の芯での太さの 90 分位 ÷ 10 分位と、入り抜きのある線の割合
 
 を測る。前（0.1.315）の値は docs/knowledge/tech/2026-12-13-line-appeal.md の表
 """
@@ -78,7 +79,7 @@ class LineAppealOnRealFigure(unittest.TestCase):
     def setUpClass(cls):
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
-        from atelier.ai import hair_strokes, scene_strokes, trace_lines
+        from atelier.ai import hair_strokes, phase_tools, scene_strokes, trace_lines
         from atelier.paint import stroke_render as sr
         raw = Image.open(SHEET).convert("RGB").crop(SIDE)
         paths, major = trace_lines.paths(raw)
@@ -87,7 +88,8 @@ class LineAppealOnRealFigure(unittest.TestCase):
         cls.raw = raw
         cls.line_st = scene_strokes.ink(white, paths, "pencil", major_count=major, hair=hair)
         cls.clean_st = scene_strokes.ink(white, list(paths) + trace_lines.missed(raw, paths), "gpen",
-                                         major_count=major, accepted_pen_grid=True, hair=hair)
+                                         major_count=major, accepted_pen_grid=True, hair=hair,
+                                         light=phase_tools.light(raw), reference=raw)
         cls.line = sr.render(cls.line_st, raw.size)
         cls.clean = sr.render(cls.clean_st, raw.size)
         cls.line_fit = trace_lines.agreement(cls.line, raw)
@@ -116,6 +118,23 @@ class LineAppealOnRealFigure(unittest.TestCase):
         self.assertLessEqual(facing_gaps(self.clean_st, self.raw.size), 12)
         self.assertLessEqual(specks(self.line, self.raw.size), 60)
         self.assertLessEqual(specks(self.clean, self.raw.size), 20)
+
+    def test_outer_gpen_is_not_uniform(self):
+        # 外の輪郭の G ペンが一様な太さの重い線にならない（曲がり角と影の側で太く、伸びる所で細く、離れた端は抜く）。
+        # 前（0.1.323）: 太さの 90 分位 ÷ 10 分位 1.41、入り抜きのある線 0.434、再現率 0.977
+        from scipy.ndimage import distance_transform_edt
+        from atelier.paint import stroke_render as sr
+        gpen = [s for s in self.clean_st if s["tool"] == "gpen"]
+        top = max(s["width"] for s in gpen)
+        outer = [s for s in gpen if s["width"] == top]
+        ink = np.asarray(sr.render(outer, self.raw.size).convert("L")) < 128
+        edt = distance_transform_edt(ink)
+        h, w = ink.shape
+        th = np.array([2 * edt[min(h - 1, int(round(y))), min(w - 1, int(round(x)))] for s in outer for x, y, _ in s["points"]])
+        th = th[th > 0]
+        self.assertGreaterEqual(float(np.percentile(th, 90) / np.percentile(th, 10)), 1.9)
+        self.assertGreaterEqual(taper_share(outer), 0.55)
+        self.assertGreaterEqual(self.clean_fit["recall"], 0.977, self.clean_fit)
 
 
 if __name__ == "__main__":
