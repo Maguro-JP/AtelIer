@@ -37,6 +37,7 @@ LASH_LEAST = 4.0       # これより短く（画素）なるまつ毛は引か�
                        # （Plus の anime-ideal-female の 512 画素で 2 つ。私の推測）
 EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
                        # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
+CUT_LEAST = 0.02       # 目の囲みで切った道の残りが、この割合（短い辺）より短ければ捨てる（目尻に浮く切れ端になる。私の推測）
 EYE_SHARE = 0.6        # 道の点のこの割合より多くが目の所（少し広げた）にある線を、目の線とみる（私の推測）
 
 # 塗りの順の役目（小さいほど先に塗る）
@@ -296,6 +297,42 @@ def eye_paths(paths, eyes, size):
         inside = sum(1 for p in path if any(b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3] for b in boxes))
         out.append(inside / len(path) > EYE_SHARE)
     return out
+
+
+def cut_paths(paths, major_count, eyes, size):
+    """目の線（strokes）が受け持つ目の囲み（少し広げた）の中を走る所を、道から切った (道, 主の線の数)。
+    目の囲みを横切る長い線（目尻から出る顔や髪の線）は丸ごと残ると、上まぶたの線と同じ所を 2 本で引いた（線画・清書の二重線）。
+    囲みの外の所は元の道の種類（顔の線の印など）のまま残す"""
+    from atelier.ai import stroke_shapes as sh
+    if not eyes:
+        return paths, major_count
+    boxes = []
+    for e in eyes:
+        x0, y0, x1, y1 = e["box"]
+        pad = 0.15 * e["width"]
+        boxes.append((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+    least = max(CUT_LEAST * min(size), 4.0)
+    major, minor = [], []
+    for i, path in enumerate(paths):
+        if len(path) < 2:
+            continue
+        dense = sh.densify([tuple(p[:2]) for p in path], 1.0)
+        hit = [any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes) for x, y in dense]
+        if not any(hit):
+            (major if i < major_count else minor).append(path)
+            continue
+        if sum(hit) / len(hit) > EYE_SHARE:
+            continue   # 目の線そのもの（前と同じく strokes に任せる）
+        run = []
+        for q, inside in zip(dense + [None], hit + [True]):
+            if not inside and q is not None:
+                run.append(q)
+                continue
+            if len(run) >= 2 and sum(math.dist(a, b) for a, b in zip(run, run[1:])) >= least:
+                piece = type(path)(sh.rdp(run, 0.4)) if type(path) is not list else sh.rdp(run, 0.4)
+                (major if i < major_count else minor).append(piece)
+            run = []
+    return major + minor, len(major)
 
 
 def _smooth_pts(pts, times=2):
