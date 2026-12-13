@@ -28,6 +28,7 @@ FIT = 0.55                 # 太い筆の段で、筆の丸の中の塗る所の
 MAX_STEPS = 24             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
 FINE_MOST = 50             # 最後の細い筆を重ねる回数の、機械が止まったときだけの安全の上限
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
+FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
 SHARP = 24                 # 1 画素の差がこれを超える所は、ならした差によらず塗る（模型の絵の粒より大きい差。私の推測）
 PAPER = 250                # 紙の白とみる明るさ（各色の最小）
 
@@ -70,6 +71,9 @@ def todo_of(cur, goal, allow_white=False):
     diff = np.abs(_blur(cur, 1) - _blur(goal, 1)).max(axis=2)
     # ならすと細い角や 1 画素の色の境目の違いが薄まるので、1 画素で SHARP より違う所も塗る（粒の揺れはこれより小さい）
     todo = (diff > NEED) | (np.abs(cur - goal).max(axis=2) > SHARP)
+    # 1 画素で FINISH より違う画素も塗る（描き終わりが手本と見分けられないように）。離れた点は、細い筆が形の流れに沿って
+    # 長く伸ばすストロークの通り道で一緒に拾う（点ごとに筆を置き直さない）
+    todo |= np.abs(cur - goal).max(axis=2) > FINISH
     if not allow_white:
         todo &= ~((goal.min(axis=2) >= PAPER) & (cur.min(axis=2) < PAPER))
     return todo

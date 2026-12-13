@@ -347,8 +347,13 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     if kind == "塗り":
         # 固有色は、粒を 3×3 の中央値でならした絵から求める。模型の絵の粒のまま求めると、陰のある暗い面（茶色の髪の影の側）の
         # 粒が細い暗い画素（線）とみなされて元の色のまま残り、塗りの手本が水玉のような点の集まりになった（256×384 の試しの絵）
+        # 中央値と元の色の差が GRAIN_MOST を超える画素（形の角、細い線）は元の色のまま（角を丸めない）
         from PIL import ImageFilter
-        return light_steps.base_split(picture.convert("RGB").filter(ImageFilter.MedianFilter(3)))["flat"].copy()
+        rgb = picture.convert("RGB")
+        a = np.asarray(rgb, np.int16)
+        m = np.asarray(rgb.filter(ImageFilter.MedianFilter(3)), np.int16)
+        calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
+        return light_steps.base_split(Image.fromarray(calm))["flat"].copy()
     if kind not in ("影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))
@@ -376,6 +381,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     return Image.fromarray(out)
 
 
+GRAIN_MOST = 12   # layer_target の塗り: 模型の絵の粒とみる、3×3 の中央値との差の上限（0〜255。私の推測）
 SHADE_MIN = 3.0   # layer_target の影: ならした明るさがこれより暗い所を影とみる（0〜255。模型の絵の粒の揺れより少し大きく。私の推測）
 
 
