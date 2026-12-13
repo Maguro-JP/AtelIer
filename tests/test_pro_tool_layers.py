@@ -125,15 +125,22 @@ class ProToolLayersTest(unittest.TestCase):
         self.qapp.processEvents()
 
     def strokes(self, act):
-        """act の間に道具の経路（Canvas.tool_stroke_begin）が受けた筆の名前の一覧（消しゴムは除く）"""
+        """act の間に道具が筆で描いた筆の名前の一覧（消しゴムは除く）。線の工程は道具の経路（Canvas.tool_stroke_begin）、
+        色の工程は 0.1.311 から Plus の塗りと同じ運び（replay_job.ReplayJob）が筆の丸で置く画素（pro_guard.replay_paint）で数える。
+        前は tool_stroke_begin だけを見ていたので、色の工程で筆が塗っても「道具が動いていない」と数えた"""
+        from atelier.paint import pro_guard
         from atelier.paint.canvas import Canvas
-        got, real = [], Canvas.tool_stroke_begin
+        got, real, real_replay = [], Canvas.tool_stroke_begin, pro_guard.replay_paint
 
         def spy(canvas, x, y, brush, *a, **k):
             if brush != "消しゴム":
                 got.append(brush.replace(" ", ""))   # ブラシの欄の名前（「Gペン」）と道具の名前（「G ペン」）の空白をそろえる
             return real(canvas, x, y, brush, *a, **k)
-        with mock.patch.object(Canvas, "tool_stroke_begin", spy):
+
+        def spy_replay(*a, **k):
+            got.append("筆")   # 色の工程の画材は筆だけ（pro_design の medium_of）
+            return real_replay(*a, **k)
+        with mock.patch.object(Canvas, "tool_stroke_begin", spy), mock.patch.object(pro_guard, "replay_paint", spy_replay):
             act()
         return got
 
@@ -313,9 +320,9 @@ class ProToolLayersTest(unittest.TestCase):
         final = painted()
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
-        # 清書は色のレイヤーの上に置いたまま残す（0.1.306 から線は色の上、0.1.308 から描き終えたあとも隠さない）
+        # 清書は塗りの下に置き（decisions.md 2026-12-05 の順。線は下絵で色で消えてよい）、描き終えたあとも隠さない（0.1.308）
         self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
-                                            ("塗り", 1.0, True), ("清書", 1.0, True)])
+                                            ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
 
@@ -345,6 +352,9 @@ class ProToolLayersTest(unittest.TestCase):
         names = [l.name for l in w.canvas.layers]
         self.assertIn("仕上げ", names)
         self.assertEqual(names[-1], "仕上げ")   # 仕上げは最後の工程で、一番上
+        # 工程を進めても順は入れ替わらない（下から 線画・清書・塗り・影・ハイライト・仕上げ。decisions.md 2026-12-05 の順。
+        # 0.1.306〜0.1.315 は色の工程のたびに清書を色のレイヤーの上へ動かし、影を立てると影が清書の上に乗った）
+        self.assertEqual([n for n in names if n in pro.KINDS], ["ラフ画", "アタリ", "線画", "清書", "塗り", "影", "ハイライト", "仕上げ"])
         self.assertEqual(sorted(before), sorted(n for n in names if n in pro.KINDS and n != "仕上げ"))
         for l in w.canvas.layers:
             if l.name in before:
@@ -369,7 +379,7 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), before), 1.0)
         for _ in range(steps):
             w.canvas.redo()   # やり直すで描いた絵に戻る
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "塗り", "清書"])
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
         self.assertLess(mad(self.flat(), after), 1.0)
 
     def test_line_ending_puts_last_lines_on_clean_layer(self):
@@ -453,12 +463,10 @@ class ProRunReachesLayersTest(_run_base()):
             self.assertEqual(tools, {pro_design.medium_of(kind)}, kind)
         want = [k for k in pro.KINDS if k in got]
         self.assertIn("清書", [t["phase"] for t in tags])   # 清書は 1 つの工程として届く
-        # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている。ただし清書は色のレイヤーより上に置く
-        # （色のレイヤーは線の下も面として塗り、線は上の清書が受け持つ。pro_tool_draw._ink_on_top）
+        # 窓には届いた工程のレイヤーが、設計の表の順に下から 1 枚ずつ立っている（清書も表の順で、色のレイヤーの下。
+        # decisions.md 2026-12-05。線を強調する画風の線は、一番上の線の重ねが受け持つ）
         # 崩れが残って終わった回は、見えている一番上のレイヤーの名前に「（検品を通っていない）」が付くので、印の前の種類で数える
         names = [l.name.split("（")[0] for l in w.canvas.layers if l.name.split("（")[0] in pro.KINDS]
-        if any(k in want for k in pro.COLOR_KINDS) and "清書" in want:
-            want = [k for k in want if k != "清書"] + ["清書"]
         self.assertEqual(names, list(want))
         if self.studio.last_passed is False:
             results = [layer for layer in w.canvas.layers if layer.name.split("（")[0] in pro.KINDS]
