@@ -21,7 +21,7 @@ LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一
 LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
 LINE_GAP_GAIN_SHARE = 0.08   # 線の端点どうしをつないで新しく囲まれる面積が、形の枠のこの割合以上なら、そのつなぎを輪郭の欠けとみる（私の推測）
 LINE_GAP_SPAN = 0.9          # つなぐ端点どうしの距離は、形の枠の対角のこの割合まで（私の推測）
-LINE_GAP_TESTS = 24          # 穴埋めで確かめる端点の組の上限（測る速さを保つため。長い組から確かめる）
+# 穴埋めで確かめる端点の組の数には上限を置かない（前は測る速さのため 24 組で打ち切り、それより短い途切れを見落としていた）
 LINE_GAP_BRIDGES = 4         # 輪郭の欠けとしてつなぐ本数の上限（私の推測）
 OUTLINE_GROW = 0.0015      # 外の輪郭を太らせる幅（短い辺の割合。64 画素なら 1 画素、768 画素なら 1 画素、1216 画素なら 2 画素。私の推測）。0.004（768 画素で 3 画素）では線が 8 画素になり、顔の幅 130 画素の全身の絵で輪郭が潰れて見えた（検証 46127844791）
 DUST_MAX_PIXELS = 64       # ゴミ: 塊の画素数がこれ以下ならゴミ（私の推測）
@@ -314,8 +314,7 @@ def _outline_bridges(m):
     wall = net.copy()
     filled = ndimage.binary_fill_holes(wall)
     bridges = []
-    tested = 0
-    while len(bridges) < LINE_GAP_BRIDGES and len(points) >= 2 and tested < LINE_GAP_TESTS:
+    while len(bridges) < LINE_GAP_BRIDGES and len(points) >= 2:
         pairs = []
         for i in range(len(points)):
             for j in range(i + 1, len(points)):
@@ -325,8 +324,6 @@ def _outline_bridges(m):
         pairs.sort(reverse=True)   # 長い途切れを探す物差しなので、長い組から確かめる
         best = None
         for _d, i, j in pairs:
-            if tested >= LINE_GAP_TESTS:
-                break
             chord = _chord_mask(wall.shape, points[i], points[j], 5)
             mid = chord.copy()
             for px, py in (points[i], points[j]):
@@ -334,7 +331,6 @@ def _outline_bridges(m):
                 mid &= (xx - px) ** 2 + (yy - py) ** 2 > 49   # 両端の近くは線の端に重なるので除く
             if (mid & wall).sum() > 2:
                 continue   # 今ある線を横切る組は、輪郭の欠けではない
-            tested += 1
             cand = wall | chord
             f2 = ndimage.binary_fill_holes(cand)
             gain = int(f2.sum()) - int(filled.sum())

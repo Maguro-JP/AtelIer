@@ -4660,7 +4660,7 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
         class ScalePainter(Painter):
             def redraw(self, prompt, seed, image, mask, on_step=None, **kw):
-                # (その直しの描く速さ, 広げ) の組で残す。速さは工程で決まる（アタリ 10、線画 16、清書以降 20）
+                # (その直しの描く速さ, 広げ) の組で残す。速さはどの工程でも設定のまま（20）
                 self.scales = getattr(self, "scales", []) + [(self.steps, kw.get("max_scale"))]
                 return super().redraw(prompt, seed, image, mask, on_step=on_step, **kw)
 
@@ -4708,15 +4708,12 @@ class LineStageRedrawScaleTest(unittest.TestCase):
                         say=lambda _s: None, checks=C)
         return painter.scales
 
-    def test_line_stage_mends_do_not_upscale(self):
-        # hands の呼び出し順: 1=土台の計測（アタリの確かめは土台と同じ構図の間、この計測を使い回す）, 2=線画の確かめ, 3=仕上げの確かめ
+    def test_line_stage_mends_upscale_with_full_steps(self):
+        # 時間を理由に質を下げない: 線の段階の直しも、清書以降と同じく広げて（max_scale を渡さない）設定のステップ数で描く
         got = self.run_with(1)   # 手がずっと崩れる。アタリで直りきらないので、ラフ画と土台から描き直して何度も直す（F58）
         self.assertTrue(got)
-        # 線の段階（速さ 10・16）の直しは広げない。清書以降（速さ 20）の直し——仕上げの手の直しを含む——は広げる
-        self.assertTrue(all(sc == 1.0 for st_, sc in got if st_ < 20), got)
-        self.assertTrue(all(sc is None for st_, sc in got if st_ == 20), got)
-        self.assertTrue(any(st_ < 20 for st_, _sc in got), got)   # 線の段階の直しが実際に起きている
-        self.assertEqual(self.run_with_gap(), [1.0])           # 線画の線の直しも広げない（パーツは線画で直さない）
+        self.assertEqual({(st_, sc) for st_, sc in got}, {(20, None)}, got)
+        self.assertEqual(self.run_with_gap(), [None])          # 線画の線の直しも広げる
 
     def test_finish_stage_mends_keep_the_upscale(self):
         # 仕上げの「縮めて見る」の直しの最初の一手は、主役を際立たせる純粋な操作になった（検証 #44 で
@@ -4725,10 +4722,8 @@ class LineStageRedrawScaleTest(unittest.TestCase):
 
 
 class StageStepsTest(unittest.TestCase):
-    """描く速さは工程で分ける。序盤（ラフ画・アタリ）はラフで十分なので軽くし、
-    線画は少し軽く、清書以降（仕上げなど）はそのまま。時間をかけるべきは線画以降、
-    特に清書以降で、序盤のアタリを線画や清書と同じレベルまで仕上げようとしない
-    （利用者の指示、2026-11-27）。直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
+    """描く工程の数（ステップ数）は、どの工程でも設定のまま。時間を理由に序盤や線画を軽くしない
+    （利用者の指示: 時間や工数の制限は無い、クオリティファースト）。直しの間も途中の絵を出す（出さないと筆が止まって見える）"""
 
     def run_with(self, bad_from, on_step=None, shrink=False, prefer_quality=False):
         seen = {"hands": 0}
@@ -4773,13 +4768,10 @@ class StageStepsTest(unittest.TestCase):
                           say=lambda _s: None, checks=C, on_step=on_step, prefer_quality=prefer_quality)
         return painter
 
-    def test_atari_mends_are_light_and_previewed(self):
+    def test_atari_mends_use_full_steps_and_are_previewed(self):
         painter = self.run_with(1, on_step=lambda *_a: None)   # 崩れは土台の計測（1 回目）から。アタリの確かめは土台と同じ構図の間、その計測を使い回す
         self.assertTrue(painter.seen_steps)
-        # アタリの直しは半分の速さ（10）。この絵は仕上げでも手の直しが起きるので、その分は清書以降の速さ（20）。
-        # 直しが起きるのはアタリと仕上げだけ（線画の速さ 16 は混ざらない）
-        self.assertTrue(all(s in (10, 20) for s in painter.seen_steps), painter.seen_steps)
-        self.assertIn(10, painter.seen_steps)
+        self.assertTrue(all(s == 20 for s in painter.seen_steps), painter.seen_steps)   # アタリの直しも設定のまま（前は半分の 10）
         self.assertTrue(all(painter.seen_preview))   # 直しの間も途中の絵が出る（筆が止まらない）
 
     def test_finish_mends_use_full_steps(self):
