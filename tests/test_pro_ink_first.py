@@ -67,7 +67,7 @@ class InkFirstTest(unittest.TestCase):
                                        lambda image:tags.append(image.info[phases.PHASE_TAG]), {})
             self.assertTrue(output.is_file())
             got=[(t["phase"],t["tool"]) for t in tags]
-            self.assertEqual(got[:3],[("ラフ画","pencil"),("アタリ","color_pencil"),("線画","pencil")],got)
+            self.assertEqual(got[:3],[("ラフ画","pencil"),("アタリ","color_pencil"),("線画","pen")],got)
             names=[row["phase"] for row in studio.last_phases]
             self.assertIn("ラフ画",names)
             self.assertIn("アタリ",names)
