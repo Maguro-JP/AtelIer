@@ -1696,3 +1696,51 @@
 - 直した日: 2026-12-13
 - 担当: レイヤーの順の試験の担当（claude/FIX-tool-layers-1213）
 - 止める試験: tests/test_pro_tool_layers.py
+
+## B-211 Plus の下塗りの筆の始めの絵が見えているキャンバスと違い、塗りの途中に境目の筋と枠の線が出る
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-14 09:51
+- 知った所: 落ちた試験（main の atelier-e2e、0.1.301 から）
+- Issue: #385
+- 症状: test_plus_window の test_plus_underpaint_follows_brush_without_clearing_accepted_ink で、筆の始めの絵（replay.before）と見えているキャンバスの画素が違う。test_plus_fill_gaps で塗りの工程に筋が (870, 132) 残り、塗りの途中のコマに枠の線が 737 コマ出る（上限 300）
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_plus_window tests.test_plus_fill_gaps
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-212 設計固定の試験の規則 4 が、手本に寄せる影・明暗・ハイライト（0.1.334）で土台と画素まで一致した絵を表示に出して落ちる
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-14 09:51
+- 知った所: 落ちた試験（main の atelier-e2e、0.1.340）
+- Issue: #386
+- 症状: 64x96 の絵で、ハイライトとディテールの工程の絵が土台（裏の生成画像）と画素まで同じになる。規則 4（土台を見せない）と 0.1.334 の設計（手本の明るさの形から描いて手本に近づける）がぶつかる。試験は設計を固定した物で緩めないので、どちらの設計を取るかを利用者に聞く
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_design_lock
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-213 Pro の窓で塗りの筆が 606 mm/秒で走り、道具の速さの上限（120 mm/秒）を超える
+- 重さ: 軽い
+- 状態: 未修正
+- 見つけた日: 2026-12-14 09:51
+- 知った所: 落ちた試験（tests/test_pro_draw_with_tools.py の test_every_visible_pixel_is_put_by_a_tool）
+- Issue: #387
+- 症状: 0.1.318 で塗りの筆を人の 2 倍にした後の速さ。速さは利用者が確かめるまで触らない約束なので、直さずに残す
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_draw_with_tools.ProWindowDrawsWithToolsTest.test_every_visible_pixel_is_put_by_a_tool
+- 直したコミット:
+- 修正版:
+- 直した日:
+
+## B-214 Pro の窓で 1 コマの間に見えている絵が 0.22〜0.25% 消える（上限 0.2%）
+- 重さ: 重い
+- 状態: 未修正
+- 見つけた日: 2026-12-14 09:51
+- 知った所: 落ちた試験（tests/test_pro_only_brush_adds.py、0.1.306 と 0.1.340）
+- Issue: #388
+- 症状: test_canvas_only_gains_brush_strokes_frame_by_frame が「1 コマで絵が消えた」で落ちる。消えた割合は 0.00217〜0.00248
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_only_brush_adds
+- 直したコミット:
+- 修正版:
+- 直した日:
