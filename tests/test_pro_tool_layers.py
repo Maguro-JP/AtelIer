@@ -250,7 +250,7 @@ class ProToolLayersTest(unittest.TestCase):
         got["清書"] = self.send("清書", SEQ[3][1], 4, drop=("tool", "layer"))
         got["影"] = self.send("影", SEQ[4][1], 5)
         self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "影"])   # 影も自分のレイヤー（設計の表）
-        want = {"ラフ画": "鉛筆", "アタリ": "色鉛筆", "線画": "鉛筆", "清書": "Gペン", "影": "筆"}
+        want = {"ラフ画": "鉛筆", "アタリ": "色鉛筆", "線画": "細いペン", "清書": "Gペン", "影": "筆"}
         for phase, name in want.items():
             self.assertEqual(set(got[phase]), {name.replace(" ", "")}, phase)
         self.assertEqual(pro.tool_of({"phase": "影"}), "brush")

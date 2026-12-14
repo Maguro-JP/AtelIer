@@ -71,8 +71,8 @@ SKETCH_PHASES = _design.SKETCHES   # 設計の表で清書から後に残さな�
 # 線の仕上げ（線画だけの頼みの最後の線）は、今の窓が線画のレイヤーに描くので、表（清書）とは別にここで決めている
 LAYER_OF = {**{p.name: p.layer for p in _design.PHASES},
             **{name: _design.layer_of(name) for name in _design.ALIASES}, "線の仕上げ": "線画"}
-# 工程 → 窓の筆の画材（利用者の設計、2026-12-05。線画は 2026-12-13 に鉛筆へ）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、
-# 線画は鉛筆（鉛筆画）、清書は G ペン（線画の鉛筆の線の上からのペン入れ）、色の工程は筆。
+# 工程 → 窓の筆の画材（利用者の設計、2026-12-05）。ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、
+# 線画はペン、清書は G ペン、色の工程は筆。
 # 線画だけを描く頼みの「線の仕上げ」は、清書と同じ G ペン。頼みに画材の指定があれば、線の工程（ここに名前のある工程）はその画材にする（tool_of）
 TOOL_OF = {**{p.name: p.medium for p in _design.LINES}, "線の仕上げ": _design.medium_of("線の仕上げ")}   # 設計の表から読む
 # 直しの種の番号。種は工程の番号から作る（mseed）ので、清書を工程に足して番号がずれても、前からある工程の直しの種は前の版と同じにする
@@ -993,9 +993,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # for line art or cleanup. Keep media-specific routes such as watercolor.
     stage_medium = None if prefer_quality and medium == "color_pencil" else medium
     rough_brush = stage_medium or "pencil"
-    # Pro の線画は鉛筆で描く鉛筆画（清書が、その鉛筆の線の上から G ペンでペン入れする）。模型に渡す線画の言葉は
-    # 前と同じペンの言葉のまま（pen_words。言葉を変えて、前に伝わっていた線画の指示が伝わらなくならないように）
-    pen_brush = stage_medium or ("pencil" if prefer_quality else "pen")
+    # 線画はペンで描く（利用者の設計、2026-12-05）。模型に渡す線画の言葉はペンの言葉（pen_words）
+    pen_brush = stage_medium or "pen"
     pen_words = BRUSH_WORDS[stage_medium] if stage_medium else PEN_WORDS
     clean_brush = stage_medium or "gpen"
 
