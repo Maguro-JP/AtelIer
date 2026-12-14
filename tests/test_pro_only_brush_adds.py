@@ -73,8 +73,12 @@ class ProOnlyBrushAddsTest(unittest.TestCase):
              mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
              mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
             # Pro は道具で工程のレイヤーに 1 本ずつ描き、描き手は道具が描き終えるまで待つ。人の速さのままでは 1 回に 15 分かかるので、
-            # 道具の速さだけを上げる（1 コマに描き足す量の上限 GAIN_MOST はそのまま見る）
-            w._tool_queue().rate = 10.0
+            # 道具の速さだけを上げる（1 コマに描き足す量の上限 GAIN_MOST はそのまま見る）。Pro の道具は一番遅くても人の手の
+            # tool_motion.PRO_SPEED 倍で進むので、線の工程の速さが前（人の手の 1 倍の下限に rate 10）と同じになるよう、rate を
+            # PRO_SPEED で割る。それでも 1 コマに進む道のりは本物の窓（rate 1）の 2.5 倍ある。rate 10 のままでは、ハイライトの
+            # 白い光を 1 コマに置く量が 2 倍になり、紙の白と見分けずに消えたと数えた（rate 10 で 0.0026、rate 5 で 0.0017〜0.0023。上限は 0.002）
+            from atelier.paint import tool_motion
+            w._tool_queue().rate = 10.0 / tool_motion.PRO_SPEED
             w._draw_now("赤いマフラーの子")
             t0 = time.time()
             last = None

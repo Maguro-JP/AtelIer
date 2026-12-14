@@ -57,9 +57,10 @@ class ProColorPhaseTest(unittest.TestCase):
         w.canvas.rebuild()
         index, job = w._tool_prepare(_flat(size), "塗り", "brush")
         p = ToolPlayer(w.canvas, threaded=False)
-        # 1 歩は 6 コマ（0.05 秒 × 60 × 2）。塗る所の少ない工程は大きい筆の数本（13 コマほど）で塗り終えるので、10 倍の速さでは
-        # 1 歩で塗り終わり、塗っている途中のコマ（筆先の丸を見るコマ）が残らなかった
-        p.rate = 2.0
+        # 1 歩は 3 コマ（0.05 秒 × 60 × 1）。塗る所の少ない工程は大きい筆の数本で塗り終えるので、速すぎると 1 歩で塗り終わり、
+        # 塗っている途中のコマ（筆先の丸を見るコマ）が残らなかった。筆は人の筆の tool_motion.PRO_SPEED 倍（4 倍）で進むので、
+        # 1 歩に進む道のりは前の rate 2（筆が人の 2 倍のとき）と同じ
+        p.rate = 1.0
         p.start(job, index)
         steps = []   # 筆が画素を置いたコマごとの (置いた区切り, 増えた画素)
         prev = np.asarray(qimage_to_pil_rgba(w.canvas.layers[index].image)).copy()
