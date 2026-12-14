@@ -45,7 +45,8 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
                 moves.append(math.dist(prev, tip[:2]))
             prev = tip[:2] if tip is not None else None
         moves = np.array(moves)
-        self.assertGreater(len(moves), 500, "塗っているコマが少ない（実寸の道のりで試せていない）")
+        # 0.1.318 で筆を人の 2 倍の速さにしてから、紙に付けたまま通すコマは 408（同じ道のりを半分のコマで通る）。速さを見るのに足りる数の下限
+        self.assertGreater(len(moves), 300, "塗っているコマが少ない（実寸の道のりで試せていない）")
         # 区切りの角で筆先は折れて進むので、1 コマの直線の移りは人の筆の道のり以下になる。超えれば人より速い
         self.assertLessEqual(float(moves.max()), human * 1.001, f"人の筆の 1 コマ {human:.1f} 画素より速く動いた")
         self.assertGreaterEqual(float(np.median(moves)), human * 0.9, "筆が人の速さより遅い（一定の速さで進んでいない）")
