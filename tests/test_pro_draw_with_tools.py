@@ -929,8 +929,17 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(0, n["N9"], n)
         self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない
         from atelier.paint import tool_motion
+        from atelier.paint.replay_job import ReplayJob
+        from atelier.paint.tool_player import ToolPlayer
         for tool, v in n["N7_mm_s"].items():
-            self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
+            limit = tool_motion.TOOLS[tool].speed_mm_s
+            if tool == "brush":
+                # 色の工程の筆（replay_job）は Pro の一番遅い速さ（人の筆の PRO_SPEED 倍）で塗り、筆を上げて運ぶ所はその TRAVEL_X 倍。
+                # 窓の paced を外しても、色の工程の筆はこの速さで動く（人の手の速さの上限は線の道具だけに当てる）
+                # 色の工程は試験のコマ（DT 秒）ごとに筆を整数のコマ（1/REPLAY_FPS 秒）ずつ進めるので、DT が 1/60 秒より短い分だけ速く見える
+                fps = ToolPlayer.REPLAY_FPS
+                limit *= tool_motion.PRO_SPEED * ReplayJob.TRAVEL_X * max(1, round(DT * fps)) / (DT * fps)
+            self.assertLessEqual(v, limit + 0.5, n)
         # 工程ごとの新しいレイヤーと、下を薄くする・色を置くときに下描きを隠す決まりは今までどおり
         # この試験の回が送る工程は 5 つ（WINDOW_SEQ）。0.1.236 から影・明暗・ハイライト、0.1.244 から仕上げも工程の
         # レイヤーの種類（pro.KINDS）にあるが、送っていない工程のレイヤーは立てない。立てたレイヤーは種類の順に並ぶ

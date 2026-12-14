@@ -256,7 +256,7 @@ class ToolPlayer:
         self.error = None        # 止まった理由（描いていたレイヤーが無くなった、計算が落ちたなど）。描き終えたときは None
         self.strokes_done = 0
         self.plan_seconds: list = []   # 操作を作るのにかかった秒（回ごと）
-        self.pace = 1.0          # この回の操作を目安に収める速さの倍率（1 より小さくしない。人の手より遅くはしない）
+        self.pace = 1.0          # この回の操作を目安に収める速さの倍率（paced のときは tool_motion.PRO_SPEED より小さくしない）
         self.paces: list = []    # 回ごとの pace
         self.spent = 0.0         # この工程で、移る・描くに使った実の秒（rate と pace で割った秒）
         self.ops_given = 0       # この工程で受け取った操作の数（描いたストロークの数と比べ、捨てていないかを見る）
@@ -483,7 +483,8 @@ class ToolPlayer:
             need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
             # 描き足し・整え・画素合わせの回の量は、初めの回が終わるまで分からない。後半で急がずに済むよう、工程全体の量を
             # 初めの回の WORK_FACTOR 倍と見積もり、工程全体が phase_seconds の SPAN 倍ほどで終わる速さを始めから使う
-            self.pace = max(1.0, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
+            # 下限は tool_motion.PRO_SPEED（Pro の一番遅い速さ）。人の手の速さ（1 倍）のままでは 1 コマに数画素しか進まなかった
+            self.pace = max(tool_motion.PRO_SPEED, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
         self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
@@ -702,8 +703,8 @@ class ToolPlayer:
                 self.canvas.tool_stroke_end()
                 self.strokes_done += 1
                 self._next()
-                if self.pace <= 1.0 and not (self.phase == "travel" and self.rest_t >= budget > 0):
-                    break   # 1 コマで進むストロークは 1 本まで。次のストロークは次のコマから
+                if self.pace <= tool_motion.PRO_SPEED and not (self.phase == "travel" and self.rest_t >= budget > 0):
+                    break   # 1 コマで進むストロークは 1 本まで（Pro の一番遅い速さ PRO_SPEED までは）。次のストロークは次のコマから
                 # 線画・清書の線の間の間（rest_t）がこのコマの残りより長いときは、残りを間に使う（道具は引き終えた所で止まったままで、
                 # 次の線はこのコマでは始まらない）。残りを捨てると、コマの間の揺れで捨てる秒が変わり、再生の長さが 4% 揺れた。
                 # 間の中で道具を動かすと、引いたコマの先が次の線の方へ跳び、描く速さが 60 mm/秒を超えて見えた
