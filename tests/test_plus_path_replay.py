@@ -328,7 +328,13 @@ class PlusOneColorPaintTest(unittest.TestCase):
                 continue
             painted += 1
             self.assertIsNotNone(tip)
-            # 1 回の筆が置く画素は、その筆の 1 色の幅の中だけ（筆が赤と青の境をまたいでも、もう一方の色は出ない）
+            # 1 回の筆が置く画素は、その筆の 1 色の幅の中だけ（筆が赤と青の境をまたいでも、もう一方の色は出ない）。
+            # 色の境目の細い筋（_thin_strips、幅 4 画素まで）は、隣の色の筆が採用した絵の色のまま一緒に置く（0.1.266。
+            # 筋をその色の番まで待たせると、塗った面と面の間に前の絵のままの線が残った）ので、筋の画素は数えない
+            strips = replay._grouped["value"][3]
+            colors = np.asarray(replay.current)[changed & ~strips]
+            if not len(colors):
+                continue
             gap = np.abs(colors.astype(int) - np.asarray(color, int)).max()
             self.assertLessEqual(gap, TOL_MEASURED, f"筆の色 {color} から {gap} 離れた色を置いた")
             self.assertLessEqual(int(np.ptp(colors.astype(int), axis=0).max()), 2 * TOL_MEASURED)
@@ -338,19 +344,20 @@ class PlusOneColorPaintTest(unittest.TestCase):
     def test_each_color_is_finished_before_the_next(self):
         before, after = _two_tone_fixture()
         replay = ColorReplay(before, after)
-        _key, seeds, order = replay._groups()
         sequence = []
         for _changed, colors, _tip, color, _stage in _play(replay):
-            if len(colors) and (not sequence or sequence[-1] != color):
+            if len(colors) and color is not None and (not sequence or sequence[-1] != color):
                 sequence.append(color)
+        key, seeds, order, strips = replay._grouped["value"]
+        # 全部が細い筋（_thin_strips）の色は、隣の色の筆が一緒に置くので、その色の番は来ない（0.1.266）
+        order = [g for g in order if ((key == g) & ~strips).any()]
         # 色の切り替わりは色の数と同じ（1 色を塗り終えてから次へ進み、前の色に戻らない）
         self.assertEqual(len(sequence), len(order))
         self.assertEqual(len(set(sequence)), len(sequence))
         # 広い面の下地（一番多い色）から始め、細かい所（小さな黄色い点）で終える
         self.assertEqual(sequence[0], tuple(int(v) for v in seeds[order[0]]))
         self.assertLess(abs(sequence[0][0] - 214) + abs(sequence[0][2] - 230), 16)
-        self.assertGreater(sequence[-1][0], 230)
-        self.assertGreater(sequence[-1][1], 200)
+        self.assertEqual(sequence[-1], tuple(int(v) for v in seeds[order[-1]]))
 
     def test_color_step_never_shows_an_outline_drawn_for_the_fill(self):
         """塗るための枠線は見せない。形の縁だけを先に一周する筆（edge）は 1 画素も置かず、どのコマでも、塗った縁の画素の
@@ -359,8 +366,9 @@ class PlusOneColorPaintTest(unittest.TestCase):
         from scipy.ndimage import distance_transform_edt
         from atelier.paint.stroke_marks import dilate
         before = Image.new("RGB", (240, 180), "white")
-        # 枠線を引く時間も掛けない。見せるコマの数は、前（楕円 244、下塗り 1,225）より少ない（いま 139 と 908）
-        for after, most in ((_ellipse_fixture(), 160), (_underpaint_fixture(), 1000)):
+        # 枠線を引く時間も掛けない。見せるコマの数は、前（楕円 244、下塗り 1,225）より少ない（いま 139 と 1,027。0.1.255 は 908
+        # だったが、0.1.266 で境目の筋を隣の色の筆で置き、残りを最後の筆で埋めるようにして 119 コマ増えた）
+        for after, most in ((_ellipse_fixture(), 160), (_underpaint_fixture(), 1100)):
             replay = ColorReplay(before, after)
             depth = None
             edge_pixels = fill_pixels = peak = frames = 0
@@ -404,10 +412,13 @@ class PlusOneColorPaintTest(unittest.TestCase):
         for changed, colors, tip, color, _stage in _play(replay):
             if not len(colors):
                 continue
-            key, seeds, _order = replay._grouped["value"]
+            key, seeds, _order, strips = replay._grouped["value"]
+            if color is None:
+                continue   # どの色の筆でも残った画素を最後に埋める筆（_sweep の None）。採用した絵の色のまま置く
             group = [g for g, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color]
             self.assertEqual(len(group), 1)
-            outside = int((changed & (key != group[0])).sum())
+            # 色の境目の細い筋は、隣の色の筆が一緒に置く（0.1.266）。筋でない別の色の画素は 1 つも置かない
+            outside = int((changed & (key != group[0]) & ~strips).sum())
             self.assertEqual(outside, 0, f"色 {color} の筆が形の外に {outside} 画素を置いた")
             checked += 1
         self.assertGreater(checked, 50)
@@ -422,7 +433,7 @@ class PlusOneColorPaintTest(unittest.TestCase):
         for changed, colors, tip, color, _stage in _play(replay):
             if tip is None or not len(colors):
                 continue
-            key, seeds, _order = replay._grouped["value"]
+            key, seeds, _order, _strips = replay._grouped["value"]
             g = next(i for i, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color)
             if g not in room:
                 room[g] = distance_transform_edt(np.pad(key == g, 1))[1:-1, 1:-1]
