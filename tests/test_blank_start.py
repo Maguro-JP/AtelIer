@@ -324,9 +324,11 @@ class PresentationStartsBlankTest(unittest.TestCase):
         early = frames[max(1, len(frames) // 10)]
         paper = mad(white, base)
         self.assertGreater(mad(early, base), 0.8 * paper, f"序盤のコマが土台に近すぎる（序盤 {mad(early, base):.1f} / 白い紙 {paper:.1f}）")
-        # 描き進むほど、渡したラフ画（手本）へ近づく（鉛筆は芯の 1 色なので手本と同じにはならない。64x96 の偽の描き手で序盤 14.7・最後 11.7）
+        # 描き進むほど、渡したラフ画（手本）へ近づく（鉛筆は芯の 1 色なので手本と同じにはならない）。64x96 の偽の描き手で、前は
+        # 序盤 14.7・最後 11.7（0.80 倍）、ラフ画を薄い鉛筆のスケッチにしてからは序盤 9.50・最後 7.59（0.80 倍）。差の絶対の量は
+        # ラフ画の濃さで変わるので、序盤の 0.85 倍より近づくことを見る
         to_early, to_late = mad(early, first), mad(frames[-1], first)
-        self.assertLess(to_late + 2.0, to_early, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
+        self.assertLess(to_late, 0.85 * to_early, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
         # 道具は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(frames[len(frames) // 2].convert("L"), np.float32)
         drawn = float((mid < 250).mean())
