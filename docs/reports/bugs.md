@@ -1431,7 +1431,7 @@
 - 状態: 修正済み
 - 原因: 0.1.311 で ToolPlayer._show_replay_tip が色の工程のコマに TipView を出す形に戻り、F103 に反した。
 - 直し: _show_replay_tip は _show_tip だけを呼ぶ。筆の大きさの円（F104）は残す。試験 test_pro_paint_keeps_lines が TipView 0 コマを止める。
-## B-191 Pro の色の工程の筆が、人の筆より速く走る
+## B-199 Pro の色の工程の筆が、人の筆より速く走る
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13
@@ -1445,7 +1445,7 @@
 - 直した日:
 - 担当: Pro の筆の速さの担当（claude/FIX-pro-speed-1213）
 - 止める試験: tests/test_pro_brush_human_speed.py の test_brush_keeps_human_speed_on_real_size_figure
-## B-191 Plus の塗りの色が、隣の物（黒い袖・黒い髪・白い飾り）へ流れて見える（液漏れ）
+## B-200 Plus の塗りの色が、隣の物（黒い袖・黒い髪・白い飾り）へ流れて見える（液漏れ）
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13 23:26
@@ -1469,7 +1469,8 @@
 - 原因: 調べていない（線画の道を測る trace_lines と、鉛筆の線の描き方の前の変更のどれかで増えたとみているが、どの変更かは確かめていない）
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_trace_lines
 - 直し方: まだ。claude/LINE-appeal-1213 で点は 0、切れ端は 2・3 に減ったが、並んだ 2 本目は 4・13 のまま
-## B-191 Pro のレイヤーの重ね方と順番が、工程を進めるたびに入れ替わる
+- 2026-12-13 追記: B-207（claude/LINE-face-1213）で目の囲みを横切る道を囲みの中だけ切り、縮めた絵の短い道を顔の線に重なる所で切ったので、並んだ 2 本目は立った人物 4→0・狐の子 14→0、切れ端は 2→0・3→0 になった。2 本目を引かない分だけ線の本数が下がった（39・146）ので、本数の下限を 36・140 に直した
+## B-201 Pro のレイヤーの重ね方と順番が、工程を進めるたびに入れ替わる
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13
@@ -1483,7 +1484,7 @@
 - 直した日:
 - 担当: Pro のレイヤーの順の担当（claude/FIX-pro-layer-order-1213）
 - 止める試験: tests/test_pro_tool_layers.py の test_final_after_shades_goes_to_its_own_finish_layer、tests/test_pro_paint_keeps_lines.py の test_second_underpaint_after_check_keeps_the_paint
-## B-192 Pro の線画と清書に、目と細いペンの足しの線で二重の線と切れ端が出る
+## B-202 Pro の線画と清書に、目と細いペンの足しの線で二重の線と切れ端が出る
 - 重さ: 軽い
 - 状態: 未修正
 - 見つけた日: 2026-12-13
@@ -1498,7 +1499,7 @@
 - 止める試験: tests/test_trace_lines.py の上の 2 本
 - 止める試験: tests/test_pro_line_layers.py の test_line_art_has_only_shape_lines、test_clean_lines_trace_the_whole_line_art
 
-## B-192 Pro のアタリが絵に合わず、絵に無い物にアタリを引く
+## B-203 Pro のアタリが絵に合わず、絵に無い物にアタリを引く
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13 16:00
@@ -1514,9 +1515,6 @@
 - 直した日:
 - 担当: Pro のアタリの担当（claude/FIX-pro-atari-1213）
 - 止める試験: tests/test_atari_fits_picture.py の test_parts_sit_on_the_matching_body_part と test_no_atari_for_things_not_in_the_picture
-## B-192 Pro のラフ画が絵になっておらず、何を描いた絵か分からない
-- 2026-12-13 追記: B-194（claude/LINE-face-1213）で目の囲みを横切る道を囲みの中だけ切り、縮めた絵の短い道を顔の線に重なる所で切ったので、並んだ 2 本目は立った人物 4→0・狐の子 14→0、切れ端は 2→0・3→0 になった。2 本目を引かない分だけ線の本数が下がった（39・146）ので、本数の下限を 36・140 に直した
-
 ## B-193 Pro のラフ画が絵になっておらず、何を描いた絵か分からない
 - 重さ: 重い
 - 状態: 確認待ち
@@ -1532,7 +1530,7 @@
 - 担当: Pro のラフの担当（claude/FIX-pro-rough-1213）
 - 止める試験: tests/test_rough_reads_as_picture.py の test_rough_follows_the_main_contours_of_a_full_size_picture
 
-## B-191 Pro で描いている間に窓が止まり、Windows で「応答なし」になる
+## B-204 Pro で描いている間に窓が止まり、Windows で「応答なし」になる
 - 重さ: 致命的
 - 状態: 修正中
 - 見つけた日: 2026-12-13 23:53
@@ -1558,7 +1556,7 @@
 - 直した日:
 - 担当: アタリの遅さの担当（claude/FIX-atari-slow-1213）
 - 止める試験: tests/test_atari_speed.py の test_832x1216_does_not_stall と test_same_regions_as_before
-## B-194 Pro の塗りが人物を 640 画素に縮めて面を分け、縁が階段になり、目・口・指・靴の模様が消える
+## B-205 Pro の塗りが人物を 640 画素に縮めて面を分け、縁が階段になり、目・口・指・靴の模様が消える
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13 15:00
@@ -1570,11 +1568,11 @@
 - 直した日:
 - 担当: Pro の塗りの担当（claude/FIX-pro-flat-1213）
 - 止める試験: tests/test_pro_flat_color_quality.py
-## B-194 Pro のアタリが、剣士の三面図の横向き・正面・背面でずれる
+## B-206 Pro のアタリが、剣士の三面図の横向き・正面・背面でずれる
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13 20:00
-- 知った所: B-192 の残っている崩れ（剣士の三面図）
+- 知った所: B-203 の残っている崩れ（剣士の三面図）
 - 症状: 横向きは肌の色の帽子を頭とみて、頭の丸の顎が帽子の下の端になり、肩の線を首の上（髪の高さ）に引く。正面は中心線が白い胸当ての上で左右に折れる。3 体とも腰の線が手本の腰の枠の下の端（732・740 画素）を越える。背面は腰の線が引かれない
 - 原因: atelier/ai/atari_strokes.py。一番上の大きな肌の塊を顔にし、上に何も載らない肌の色の帽子と、その下の髪の載った細い横顔を見分けなかった。白い鎧や外套の明るい所は紙と同じ色で主役の形に穴が開き、肩の幅と中心線を穴で切れた区間で測った（背面は腰の点が穴の上にあり、絵に無い物として捨てた）。横向きの肩を正面の幅の決まり（頭の 0.9 倍以上）で探し、肩の印を頭の真ん中から半頭ずつ置いて胴の外に出した。腰の比 0.38 と肩から 1.3 頭の下限が、脚の長い頭の大きい剣士で帯より下になった
 - 再現の手順: tests/test_atari_fits_picture.py の test_swordswoman_three_views_all_fit（設定画の剣士を 1 体ずつ元の大きさで切り出し、目で打った枠と重ねる）
@@ -1586,7 +1584,7 @@
 - 直した日:
 - 担当: 剣士のアタリの担当（claude/FIX-atari-sword-1213）
 - 止める試験: tests/test_atari_fits_picture.py の test_swordswoman_three_views_all_fit
-## B-194 Pro の線画・清書・ラフ画で、眉が前髪の縁で切れ、目が塊のまま線にならない（目の線の二重線を含む）
+## B-207 Pro の線画・清書・ラフ画で、眉が前髪の縁で切れ、目が塊のまま線にならない（目の線の二重線を含む）
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13
@@ -1616,7 +1614,7 @@
 - 直した日:
 - 担当: 解像度の上限の担当（claude/FIX-res-caps-1213）
 - 止める試験: tests/test_line_resolution.py
-## B-194 Pro の影・明暗・ハイライトが手本の形を見ず、塗るたびに絵が手本から遠ざかる
+## B-208 Pro の影・明暗・ハイライトが手本の形を見ず、塗るたびに絵が手本から遠ざかる
 - 重さ: 重い
 - 状態: 確認待ち
 - 見つけた日: 2026-12-13
@@ -1671,7 +1669,7 @@
 - 直した日: 2026-12-13
 - 担当: 試験の担当（claude/FIX-scene-rough-1213）
 - 止める試験: tests/test_scene_rough.py、tests/test_figure_guess.py
-## B-193 tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes が main で落ちる
+## B-209 tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes が main で落ちる
 - 重さ: 軽い
 - 状態: 修正済み
 - 見つけた日: 2026-12-14 00:10
@@ -1679,12 +1677,12 @@
 - 症状: 0.1.326（9f4887c）で test_rough_tag_has_pencil_strokes が `AssertionError: 46.31863874621962 != 64.26252429197004`（1 本目の線の長さが全部の線の最長と等しくない）で落ちる
 - 原因: 試験の側の誤りです。ラフ画の調子の斜線は何本かを 1 筆につなぐので、筆の長さが形の大きさを表しません。試験は「1 本目が全部の線の中で一番長い」と見ていたため、つないだ斜線の筆が 1 本目の当たりより長くなると落ちました。設計（大きい形から描く）は、形の線（当たり・輪郭）の中で 1 本目が一番大きいことです
 - 再現の手順: 9f4887c で `QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_rough_atari_strokes` を流すと 77 件のうち 1 件が落ちます
-- 直し方: 0.1.327（0ab19e2、B-192 と同じ PR）で、試験を形の線（当たり・輪郭）の中で比べ、1 本目が当たりで最長の 0.9 倍以上かを見る形に直しました。コードは変えていません。0ab19e2 では同じ試験のファイルが 77 件すべて通ります（3 回流して 3 回とも OK）
+- 直し方: 0.1.327（0ab19e2、B-193 と同じ PR）で、試験を形の線（当たり・輪郭）の中で比べ、1 本目が当たりで最長の 0.9 倍以上かを見る形に直しました。コードは変えていません。0ab19e2 では同じ試験のファイルが 77 件すべて通ります（3 回流して 3 回とも OK）
 - 直したコミット: 0ab19e2
 - 修正版: 0.1.327
 - 直した日: 2026-12-14 00:10
 - 止める試験: tests/test_rough_atari_strokes.py の test_rough_tag_has_pencil_strokes
-## B-196 tests/test_pro_tool_layers.py の 4 件（each_phase・final_after_shades・final_is_drawn・old_tags）が落ちる
+## B-210 tests/test_pro_tool_layers.py の 4 件（each_phase・final_after_shades・final_is_drawn・old_tags）が落ちる
 - 重さ: 軽い
 - 状態: 直した
 - 見つけた日: 2026-12-13

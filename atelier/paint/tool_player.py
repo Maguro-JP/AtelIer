@@ -652,7 +652,7 @@ class ToolPlayer:
         self.strokes_done = job.strokes
         self.ops_given = job.strokes
         # 筆が画素を置いたコマだけ、レイヤーの絵を写し直す。塗る順を作っている間と筆を上げて運ぶ間は画素が変わらないので写さない。
-        # 前は毎コマ、絵全体（1024×1536 で 6 MB）を 3 回写し、裏の計算と重なると画面のスレッドが 0.5 秒を超えて止まった（B-191）
+        # 前は毎コマ、絵全体（1024×1536 で 6 MB）を 3 回写し、裏の計算と重なると画面のスレッドが 0.5 秒を超えて止まった（B-204）
         if getattr(job, "dirty", True) or job.done:
             layer = job.layer_rgba()
             job.dirty = False
