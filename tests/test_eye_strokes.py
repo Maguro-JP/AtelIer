@@ -220,5 +220,34 @@ class EyePaintOrderTest(unittest.TestCase):
         self.assertEqual(sizes, sorted(sizes, reverse=True))
 
 
+class UpperLidTest(unittest.TestCase):
+    """上まぶたの線は、まつ毛の先を拾ってギザギザにならない（列ごとの一番上の暗い画素がまつ毛の先へ跳ねた）。
+    模型が描いた実寸の絵 6 枚の 12 の目で、上まぶたの点の上下の向きが入れ替わる回数（1 画素未満の揺れは数えない）は、
+    直す前 23 回（1 つの目で最大 5 回）、直した後 13 回（最大 3 回）。弧は 1 回の入れ替わり（上がって下がる）が普通"""
+
+    PICTURES = ("library/samples/people/anime-ideal-female.png", "library/samples/people/traits-clothes.jpg",
+                "library/feedback/body/2026-10-25/r30/r30-walking-s30000.jpg",
+                "library/feedback/body/2026-10-25/r32/r32-armsup-s32000.jpg",
+                "library/feedback/body/2026-10-25/r34/r34-side-real-s34000.jpg",
+                "library/feedback/body/2026-10-25/r37/r37-walking-s37000.jpg")
+
+    def test_upper_lid_does_not_follow_lash_tips(self):
+        total = eyes = 0
+        for name in self.PICTURES:
+            found = eye_strokes.find(Image.open(ROOT / name).convert("RGB"))
+            self.assertTrue(found, name)
+            for e in found:
+                ys = np.array([pt[1] for pt in e["upper"]])
+                d = np.diff(ys)
+                sign = np.sign(np.where(np.abs(d) >= 1, d, 0))
+                sign = sign[sign != 0]
+                turns = int((np.diff(sign) != 0).sum())
+                self.assertLessEqual(turns, 3, (name, ys.tolist()))
+                total += turns
+                eyes += 1
+        self.assertEqual(eyes, 12)
+        self.assertLessEqual(total, 14)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -35,6 +35,7 @@ SKIN_SAT = 0.07        # これより彩度の低い画素（白目・白い服�
 RIM = 0.12             # 瞳を探すとき、目の穴の縁から内へ離す幅（目の高さの倍。私の推測）
 LASH_LEAST = 4.0       # これより短く（画素）なるまつ毛は引かない。小さな目で 2 画素のまつ毛を引くと、線画に点が残った
                        # （Plus の anime-ideal-female の 512 画素で 2 つ。私の推測）
+LID_DIP = 1.5         # 上まぶたの点のうち、窓の中央値より下へこれ（画素）より外れた点は隙間の谷とみて中央値へ戻す（私の推測）
 EYE_DETAIL = 10.0      # 目の高さがこれより低い（画素）小さな目は、上まぶたとまつ毛だけを引く。下まぶたと瞳の線は上まぶたから
                        # 2〜4 画素の内を並び、同じ所を 2 本で引いた線になった（384 画素の全身の絵で 6 本。私の推測）
 CUT_LEAST = 0.02       # 目の囲みで切った道の残りが、この割合（短い辺）より短ければ捨てる（目尻に浮く切れ端になる。私の推測）
@@ -228,6 +229,7 @@ def _shape(rgb, box, m, face_cx):
         while run + 1 < bh and m[run + 1, x] and lum[run + 1, x] < DARK and run - top < max(2, bh // 3):
             run += 1
         lid[int(ys[0]):run + 1, x] = True
+    upper = _lid_without_lashes(upper)
     inner_left = (x0 + x1) / 2 > face_cx   # 右の目（絵の右）は目頭が左
     if not inner_left:
         upper, lower = upper[::-1], lower[::-1]
@@ -333,6 +335,27 @@ def cut_paths(paths, major_count, eyes, size):
                 (major if i < major_count else minor).append(piece)
             run = []
     return major + minor, len(major)
+
+
+def _lid_without_lashes(upper):
+    """上まぶたの点の列（左から右、列ごとに一番上の暗い画素）から、まつ毛の先で上へ跳ねた点を外す。
+    列ごとの一番上の暗い画素は、まぶたの線から上へ伸びるまつ毛の先を拾い、上まぶたの線がまつ毛の形のギザギザになった。
+    まつ毛は数列の幅の細い突き出しなので、目の幅の 5 分の 1 ほどの窓の中央値でならす（まぶたの弧はゆるやかで、中央値では
+    形が変わらない）。まつ毛はまつ毛の束（lash_paths）が別に引く"""
+    import numpy as np
+    n = len(upper)
+    k = max(3, (n // 5) | 1)
+    if n < 5:
+        return upper
+    ys = np.array([p[1] for p in upper], np.float64)
+    half = k // 2
+    pad = np.pad(ys, half, mode="edge")
+    med = np.array([np.median(pad[i:i + k]) for i in range(n)])
+    # まつ毛の先（上へ跳ねた点。y が小さい）は中央値へ下ろす。下へ外れた点は、1 列だけの谷（まつ毛の間の明るい隙間で
+    # 一番上の暗い画素が下がった所）になる DIP 画素より深い所だけを戻し、ゆるやかな下がりは元のまま（目の形を変えない）
+    out = np.maximum(ys, med)
+    out = np.where(out - med > LID_DIP, med, out)
+    return [(x, float(y)) for (x, _), y in zip(upper, out)]
 
 
 def _smooth_pts(pts, times=2):
