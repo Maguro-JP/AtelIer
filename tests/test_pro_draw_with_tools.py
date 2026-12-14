@@ -141,6 +141,24 @@ def off_color(old, new, color):
     return np.abs(new - fit).max(axis=1) > FIT_TOL
 
 
+def _multiply_tool(tool) -> bool:
+    """tool（tool_ops の道具の名前）のブラシが、透明な色の掛け算で重ねる画材か（色鉛筆・水彩・マーカー。brush.Brush.blend）"""
+    from atelier.paint import brush, tool_ops
+    name = tool_ops.BRUSH_OF.get(tool, tool)
+    return any(b.name == name and b.blend == "multiply" for b in brush.PRESETS)
+
+
+def stroke_off(old, new, color, tool):
+    """1 本のストロークが変えた画素のうち、その道具の 1 色の置き方で説明できない画素（N2）。
+    普通の画材は、前の色から道具の 1 色への線の上（off_color）。掛け算の画材（色鉛筆など。2026-12-13 の decisions.md
+    「ブラシは実在の画材の重ね方で役目を分ける」）は、下の色と混ざって暗くなるので道具の色への線からは外れるが、
+    掛け算は明るくしない。線から外れたうえに、どれかの色で FIT_TOL より明るくした画素だけを数える"""
+    off = off_color(old, new, color)
+    if _multiply_tool(tool):
+        off &= (new.astype(np.float64) > old.astype(np.float64) + FIT_TOL).any(axis=1)
+    return off
+
+
 def color_count(before, after, min_share=0.03):
     """白い紙の上で変わった画素の、紙から見た色の向きの数（1 色の道具なら濃さが違っても向きは 1 つ）"""
     sel = (before.min(axis=1) >= 235) & (np.abs(after - before).max(axis=1) >= 40)
@@ -294,7 +312,7 @@ def measure(canvas, driver, max_frames=400000, grab_every=0, px_mm=None):
                 ys, xs = np.nonzero(ch)
                 ids = sorted(f.strokes)
                 if len(ids) == 1 and f.colors.get(ids[0]) is not None:
-                    n["N2"] += int(off_color(prev[ys, xs], cur[ys, xs], f.colors[ids[0]]).sum())
+                    n["N2"] += int(stroke_off(prev[ys, xs], cur[ys, xs], f.colors[ids[0]], getattr(f, "tool", None)).sum())
                 elif len(ids) == 1:
                     under = getattr(driver, "under", None)
                     if under is not None:
@@ -794,7 +812,7 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
                     n["N9"] += int((ch & ~stamped).sum())
                     ys, xs = np.nonzero(ch)
                     if len(ids) == 1 and f.colors.get(ids[0]) is not None:
-                        n["N2"] += int(off_color(prev[ys, xs], cur[ys, xs], f.colors[ids[0]]).sum())
+                        n["N2"] += int(stroke_off(prev[ys, xs], cur[ys, xs], f.colors[ids[0]], getattr(f, "tool", None)).sum())
                     elif len(ids) != 1:
                         n["N2"] += int(ch.sum())
                 for i in ids:

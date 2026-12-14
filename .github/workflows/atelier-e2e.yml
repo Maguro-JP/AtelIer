@@ -80,7 +80,7 @@ jobs:
               sleep "$((attempt * 5))"
             done
           fi
-          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes
+          pip install -q PySide6 numpy scipy scikit-image pillow pyyaml psutil onnxruntime huggingface_hub safetensors pyflakes segno
       - name: torch の要らない試験の全部
         if: steps.gate.outputs.run == 'true'
         env:

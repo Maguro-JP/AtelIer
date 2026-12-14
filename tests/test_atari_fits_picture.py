@@ -1,4 +1,4 @@
-"""Pro のアタリが、模型の描いた実寸の人物の絵に合い、絵に無い物の線（不要なアタリ）を引かないこと（B-191）。
+"""Pro のアタリが、模型の描いた実寸の人物の絵に合い、絵に無い物の線（不要なアタリ）を引かないこと（B-203）。
 
 手本は、模型が描いた人物の絵（tests/fixtures/people の 6 枚と、設定画の剣士の三面図を 1 体ずつ元の大きさで切り出した 3 枚）に、
 目で打った枠（人物の全体・髪や帽子を含む頭・肩の高さから腰の高さまでの胴）。アタリは、姿勢の模型も部位分けの模型も無い回の
@@ -104,7 +104,7 @@ class AtariFitsPictureTest(unittest.TestCase):
         self.assertGreaterEqual(hit / total, FIT_LEAST, f"合う {hit}/{total}、外れ {miss}")
 
     def test_swordswoman_three_views_all_fit(self):
-        # 設定画の剣士の正面・横向き・背面は 12 本とも合う（B-194）。前は 8/12 で、横向きは肌の色の帽子を頭とみて肩の線を首の上に引き、
+        # 設定画の剣士の正面・横向き・背面は 12 本とも合う（B-206）。前は 8/12 で、横向きは肌の色の帽子を頭とみて肩の線を首の上に引き、
         # 正面は白い胸当ての穴で中心線が折れ、3 体とも腰の線が帯の下へ出ていた（背面は腰の線が穴の上で引かれなかった）
         hit, total, miss = self._fits([n for n in TRUTH if n.startswith("sword-")])
         self.assertEqual((hit, total), (12, 12), f"外れ {miss}")

@@ -100,10 +100,11 @@ def brief(calls):
 # 前の版（3655d53、清書の工程の無い版）で、同じ頼み・同じ種・同じ偽の検品のときに模型に渡った呼び出し。
 # 清書を工程にしても、清書の G ペンの描き重ね 1 回のほかは、これと同じでなければならない
 P, R = "1girl, red scarf", phases.ROUGH_WORDS
+# アタリの下描きと線画は、模型の歩数を減らさず頼んだ歩数（20）で描く（0.1.322 で質を下げる歩数の減らし 10・16 を外した）
 BEFORE_PLAIN = [
     ("paint", P, 7, 20, None),
-    ("refine", f"{P}, {R}", 7, 10, 0.45),
-    ("refine", f"{P}, {phases.PEN_WORDS}", 7, 16, 0.45),
+    ("refine", f"{P}, {R}", 7, 20, 0.45),
+    ("refine", f"{P}, {phases.PEN_WORDS}", 7, 20, 0.45),
     ("refine", P, 7, 20, 0.52),
     ("redraw", P, 733, 20, 0.45), ("redraw", P, 1249, 20, 0.5), ("redraw", P, 1765, 20, 0.55),
     ("redraw", P, 795, 20, 0.45), ("redraw", P, 1311, 20, 0.5), ("redraw", P, 1827, 20, 0.55),
@@ -111,8 +112,8 @@ BEFORE_PLAIN = [
 L = f"{P}, lineart"
 BEFORE_LINEART = [
     ("paint", L, 7, 20, None),
-    ("refine", f"{L}, {R}", 7, 10, 0.45),
-    ("refine", f"{L}, {phases.PEN_WORDS}", 7, 16, 0.45),
+    ("refine", f"{L}, {R}", 7, 20, 0.45),
+    ("refine", f"{L}, {phases.PEN_WORDS}", 7, 20, 0.45),
     ("refine", f"{L}, {phases.GPEN_WORDS}", 7, 20, 0.35),
 ]
 

@@ -83,13 +83,13 @@ class LineArtTracesThePicture(unittest.TestCase):
 
     def test_fox_girl_line_art_follows_the_picture(self):
         """着物の狐の子（顔・髪の束・着物のしわ・手・尻尾）: 再現率・適合率 0.85 以上（直す前 0.436・0.824）"""
-        # 直す前 206 本、直した後 213 本。目と眉を元の大きさの線にして（B-194）、並んだ 2 本目の 14 本を引かなくなった後は 146 本
+        # 直す前 206 本、直した後 213 本。目と眉を元の大きさの線にして（B-207）、並んだ 2 本目の 14 本を引かなくなった後は 146 本
         # （再現率 0.873→0.869、適合率 0.970→0.967、二重線 14→0）。本数は「数本で終わらない」ことを見る下限なので、2 本目を引かない分だけ下げた
         self.check(FOX, "a fox girl, full body", 512, 140)
 
     def test_standing_girl_line_art_follows_the_picture(self):
         """立った人物: 再現率・適合率 0.85 以上（直す前 0.714・0.960）"""
-        # 直す前 30 本、直した後 49 本。B-194 の後は 39 本（二重線 4→0、再現率 0.921→0.923、適合率 0.951→0.941）
+        # 直す前 30 本、直した後 49 本。B-207 の後は 39 本（二重線 4→0、再現率 0.921→0.923、適合率 0.951→0.941）
         self.check(FEMALE, "a girl standing, full body", 384, 36)
 
     def test_line_art_does_not_trace_the_rough_or_atari(self):

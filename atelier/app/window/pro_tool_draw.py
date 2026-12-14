@@ -300,14 +300,16 @@ class ProToolDrawMixin:
                 got = pro.fill_under_lines(got, *ink)
             if mend:
                 # 直した囲みも裏のスレッドで求める（ならしを絵全体に 3 回かけ、1024×1536 で 1 秒ほどかかる）。
-                # 前は画面のスレッドで求め、直しの工程の移り目に窓が 1.5 秒ほど止まった（応答なし。B-191）
+                # 前は画面のスレッドで求め、直しの工程の移り目に窓が 1.5 秒ほど止まった（応答なし。B-204）
                 box = self._mend_box(previous, sample_rgb, size)
                 # 直しは囲み（直しの絵が前の絵と違う所）の中だけ。囲みの外は今の見え方のまま（筆は何も置かない）
                 keep = np.asarray(before) if box is None else np.where(box[..., None], np.asarray(got), np.asarray(before))
                 got = Image.fromarray(keep.astype(np.uint8))
             return got
         # 塗り（下塗り）は不透明な固有色、影から後は下の見え方を残す半透明の画素で重ねる（replay_job._layer_values）。
-        # 紙の白を色の上に置けるのは、ハイライトの白い光だけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）
+        # 紙の白を色の上に置けるのは、ハイライトの白い光と、最後の仕上げだけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）。
+        # 仕上げは手本と見分けられない所まで合わせる工程で、白い紙の上にはみ出した清書の線の外側の縁（人物の輪郭の外の灰色の縁）を
+        # 白で塗って手本に戻す。前は仕上げでも白を置かず、白い背景の絵では輪郭の外に線の縁が残った（160×240 の試験で 592 画素）
         # 線の下と縁のにじみ（線の芯を UNDER_GROW 画素広げた所）は、隣の面を塗る筆が一緒に塗る（human_paint.plan の under）
         under = None
         if ink is not None:
@@ -320,7 +322,7 @@ class ProToolDrawMixin:
                 g[:, :-1] |= under[:, 1:]
                 under = g
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
-                                allow_white=(kind == "ハイライト"), under=under,
+                                allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
                                 exact=(kind == "仕上げ"))
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）

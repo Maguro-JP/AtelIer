@@ -13,7 +13,7 @@ class PlusProgressCanvasTest(Flow):
         w.canvas.new_canvas(160, 224)
         guide = Image.new("RGB", (160, 224), "white")
         ImageDraw.Draw(guide).line((18, 20, 100, 175), fill="black", width=4)
-        strokes = [{"tool": "pen", "points": [(18, 20, .5), (100, 175, .5)]}]
+        strokes = [{"tool": "pen", "width": 4, "color": [0, 0, 0], "points": [(18, 20, .5), (100, 175, .5)]}]
         w.show_phase_work(guide, {"phase": "下絵なぞり・線画", "layer": "線画",
                                  "tool": "pen", "strokes": strokes, "plus_trace": True,
                                  "plus_follow_ink": True})
