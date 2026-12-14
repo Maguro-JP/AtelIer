@@ -278,7 +278,14 @@ class FillAloneTest(unittest.TestCase):
             drain(w)
             qapp.processEvents()
             whole = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
-            last = np.asarray(shown[-1].convert("RGB"), np.int16)
+            # 線は下絵で、色で消えてよい（decisions.md「線は下絵として扱い」。線を強調する画風だけ線の重ねが線を見せる）。
+            # 色の工程は、手本の線の芯（清書の線の所で、手本が線の色の画素）を周りの面の色で埋めた絵に合わせるので（pro.fill_under_lines）、
+            # 比べる相手も同じく埋めた最後の工程の絵にする。前は線の所まで最後の工程の絵と同じであることを求め、
+            # 設計どおりに消えた線（この絵で 909 画素）と、白い紙にはみ出した線の縁と塗りの縁（592 画素。仕上げで白を置いて直した）を区別しなかった
+            from atelier.paint import pro_layers
+            ink = w._ink_core()
+            target = shown[-1].convert("RGB") if ink is None else pro_layers.fill_under_lines(shown[-1], *ink)
+            last = np.asarray(target, np.int16)
             self.assertEqual(0, int((np.abs(whole - last).max(axis=2) > FINISH_TOL).sum()))
             layers = {l.name: l for l in w.canvas.layers}
             for name in SHADES + ("仕上げ",):

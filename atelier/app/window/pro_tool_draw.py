@@ -307,7 +307,9 @@ class ProToolDrawMixin:
                 got = Image.fromarray(keep.astype(np.uint8))
             return got
         # 塗り（下塗り）は不透明な固有色、影から後は下の見え方を残す半透明の画素で重ねる（replay_job._layer_values）。
-        # 紙の白を色の上に置けるのは、ハイライトの白い光だけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）
+        # 紙の白を色の上に置けるのは、ハイライトの白い光と、最後の仕上げだけ（ほかの工程で白を置くと、描いた色を消すのと同じになる）。
+        # 仕上げは手本と見分けられない所まで合わせる工程で、白い紙の上にはみ出した清書の線の外側の縁（人物の輪郭の外の灰色の縁）を
+        # 白で塗って手本に戻す。前は仕上げでも白を置かず、白い背景の絵では輪郭の外に線の縁が残った（160×240 の試験で 592 画素）
         # 線の下と縁のにじみ（線の芯を UNDER_GROW 画素広げた所）は、隣の面を塗る筆が一緒に塗る（human_paint.plan の under）
         under = None
         if ink is not None:
@@ -320,7 +322,7 @@ class ProToolDrawMixin:
                 g[:, :-1] |= under[:, 1:]
                 under = g
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
-                                allow_white=(kind == "ハイライト"), under=under,
+                                allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
                                 exact=(kind == "仕上げ"))
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
