@@ -77,6 +77,7 @@ class ProToolDrawMixin:
         return queue is not None and queue.active()
 
     def _tool_idle(self):
+        self.sync_library_picture()   # 描き終えた絵をライブラリーに入れた絵にそろえる（待っている絵があれば）
         if self.thread is None:
             self.stop_button.setEnabled(False)
         queue = getattr(self, "_pro_tool_queue", None)
