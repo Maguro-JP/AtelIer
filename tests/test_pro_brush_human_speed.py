@@ -1,5 +1,6 @@
 """Pro の色の工程の筆（replay_job.ReplayJob）が、道のりの長い実寸の絵でも、決めた速さ（人の筆の速さ tool_motion の筆の
 tool_motion.PRO_SPEED 倍）を超えずに、その速さより遅くもならずに一定の速さで塗ることを止める試験。
+1 コマの道のりは、人の筆の PRO_SPEED 倍と、筆の半径の ReplayJob.STEP_R 倍（筆の跡が筆の丸の半分ずつ伸びて見える）の小さい方。
 
 前は 1 工程を目安の秒（22 秒）に収めようと、道のりが長い工程だけ筆の速さを上げた。模型の描いた実寸の人物の絵
 （設定画の横向きの 540×1952）で、塗りは人の筆の 2.5 倍、影は 2.2 倍で走った（0.1.313 の運びでは 36.8 倍と 12.8 倍）。
@@ -41,14 +42,16 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
             tip = job.tip if job.touching else None
             # 紙に付けたまま 1 コマを通したコマだけを見る（筆を上げて運び、置き直したコマは運ぶ速さが混ざる）
             if tip is not None and prev is not None and job.strokes == strokes:
-                moves.append(math.dist(prev, tip[:2]))
-            prev = tip[:2] if tip is not None else None
+                limit = min(human, ReplayJob.STEP_R * max(tip[2], prev[2]))
+                moves.append(math.dist(prev[:2], tip[:2]) / limit)
+            prev = tip if tip is not None else None
         moves = np.array(moves)
+        human = 1.0   # 以下は、そのコマの筆の 1 コマの道のりを 1 とした移り
         # 筆を人の 4 倍の速さ（tool_motion.PRO_SPEED）にしてから、紙に付けたまま通すコマは 200 ほど（2 倍のときは 408）。
         # 速さを見るのに足りる数の下限
         self.assertGreater(len(moves), 600 / tool_motion.PRO_SPEED, "塗っているコマが少ない（実寸の道のりで試せていない）")
         # 区切りの角で筆先は折れて進むので、1 コマの直線の移りは人の筆の道のり以下になる。超えれば人より速い
-        self.assertLessEqual(float(moves.max()), human * 1.001, f"人の筆の 1 コマ {human:.1f} 画素より速く動いた")
+        self.assertLessEqual(float(moves.max()), human * 1.001, "人の筆の PRO_SPEED 倍か、筆の半径の STEP_R 倍より速く動いた")
         self.assertGreaterEqual(float(np.median(moves)), human * 0.9, "筆が人の速さより遅い（一定の速さで進んでいない）")
 
 
