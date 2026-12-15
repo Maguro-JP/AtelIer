@@ -70,6 +70,11 @@ class PlusPaintLiftsBetweenStrokesTest(Flow):
         patcher = patch.object(ColorReplay, "_dab", record_dab)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # 区切りをコマごとに数えるので、_dab が画面の糸で同じコマに呼ばれる _paint で塗る（裏の糸で先に塗る _ahead は
+        # _paint と同じコマを出す。tests/test_replay_frame_by_box.py）
+        ahead = patch.object(ColorReplay, "AHEAD", False)
+        ahead.start()
+        self.addCleanup(ahead.stop)
         show = self.w.show_phase_work
         counts = {}
 

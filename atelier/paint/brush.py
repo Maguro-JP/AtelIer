@@ -393,11 +393,23 @@ def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float, coarse: bool = Fal
     """絵の (x0, y0) から幅 w・高さ h の所の、1 本の線の濃さの上限（0〜1、float32 の (h, w)）。
     紙の凸（高さ 1）は 1、凹（高さ 0）は 1 - 0.7·grain まで。coarse は粗い粒の模様（granule_map）を使う"""
     import numpy as np
-    t = granule_map() if coarse else paper_tooth()
+    key = (bool(coarse), float(grain))
+    tile = _TOOTH_CAPS.get(key)
+    if tile is None:
+        # 上限は画素ごとに紙の高さだけで決まるので、紙の模様 1 枚ぶんを grain ごとに 1 回だけ求め、場所の分を切り出す。
+        # 道具の筆は点を置くたびにここを呼び、毎回同じ式を模様から計算し直していた（画素ごとの式と値は同じ）
+        t = granule_map() if coarse else paper_tooth()
+        depth = np.clip((0.8 - t) / 0.6, 0.0, 1.0)          # 凹の深さ（凸の上の方は 0）
+        tile = np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
+        tile.flags.writeable = False
+        if len(_TOOTH_CAPS) < 64:
+            _TOOTH_CAPS[key] = tile
     ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
     xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
-    depth = np.clip((0.8 - t[ys, xs]) / 0.6, 0.0, 1.0)          # 凹の深さ（凸の上の方は 0）
-    return np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
+    return tile[ys, xs]
+
+
+_TOOTH_CAPS: dict = {}   # (coarse, grain) → 紙の模様 1 枚ぶんの濃さの上限（tooth_cap）
 
 
 def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0, coarse: bool = False):

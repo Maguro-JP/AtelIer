@@ -191,6 +191,11 @@ class PlusWindowTest(Flow):
         from PIL import ImageChops
         from atelier.paint.plus_reveal import ColorReplay
 
+        # 区切り（_dab）をコマごとに数えるので、_dab が画面の糸で同じコマに呼ばれる _paint で塗る（裏の糸で先に塗る _ahead は
+        # _paint と同じコマを出す。tests/test_replay_frame_by_box.py）
+        ahead = patch.object(ColorReplay, "AHEAD", False)
+        ahead.start()
+        self.addCleanup(ahead.stop)
         guide = self._start_plus_colored_fixture()
         # Near-white still must match the saved/reopened PNG exactly.
         guide.paste((254, 254, 254), (4, 5, 22, 35))
