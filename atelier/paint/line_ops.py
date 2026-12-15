@@ -71,6 +71,22 @@ def bands(pcs: list, shape, lane: float, start, edge: float | None = None, flip:
     return out
 
 
+def big_then_near(found: list, start) -> list:
+    """大きな形から描く道具の塊の順。面積の段（2 の冪ごと）の大きい段から描き、同じ段の中は今の筆の位置から近い順にする。
+    前は面積だけで並べ替え、面積の同じ小さな塊（描き足しの回の点や短いかけら）は pieces の順、つまり絵の左上から右下へ
+    行の順のままになり、描き足しのラフ画が 1 行ずつ点で現れた（プリンターのような描き方）"""
+    tiers: dict = {}
+    for pc in found:
+        tiers.setdefault(int(np.log2(max(1, pc.area))), []).append(pc)
+    out = []
+    cur = np.asarray(start, np.float64)
+    for t in sorted(tiers, reverse=True):
+        part = order_near(tiers[t], cur)
+        out += part
+        cur = np.asarray(part[-1].center, np.float64)
+    return out
+
+
 def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: float | None = None,
              only=None) -> list:
     """sample（PIL の絵か RGB の配列）から、線の道具 tool の操作の列。only を渡すと、その画素（bool の配列）だけを描く"""
@@ -116,7 +132,7 @@ def line_ops(sample, tool: str = "pen", color=None, start=(0.0, 0.0), size_cap: 
         banded = []
         found = by_color[c]
         # ラフ画（鉛筆）は人と同じく大きな形から描き、細かい所はあとにする。ほかの線の道具は近い順（行き来を減らす）
-        seq = sorted(found, key=lambda p: -p.area) if tool in BIG_FIRST else order_near(found, cur)
+        seq = big_then_near(found, cur) if tool in BIG_FIRST else order_near(found, cur)
         for pc in seq:
             if len(pc.cells) == 1:
                 sts = dot(pc)
