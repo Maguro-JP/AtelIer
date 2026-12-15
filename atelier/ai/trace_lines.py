@@ -150,8 +150,10 @@ def source(reference):
     return np.isin(label, np.flatnonzero(size >= MIN_PIECE * u))
 
 
-def paths(reference):
-    """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる"""
+def paths(reference, figure=True):
+    """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
+    figure が偽（人物の写らない絵）のときは、顔の目・眉の線（face_lines）を探さない。主役の上の方の暗い形（文字の頭、
+    動物の目、物の模様）を人の目と眉として別の太さで引かないため"""
     from atelier.ai import figure_ink
     from atelier.ai import stroke_shapes as sh
 
@@ -200,7 +202,7 @@ def paths(reference):
     found.sort(key=lambda item: (not item[0], -item[1], item[2][0][1], item[2][0][0]))
     out = [p for _, _, p in found]
     try:
-        marks = face_lines(reference, out)
+        marks = face_lines(reference, out) if figure else []
     except Exception:   # noqa: BLE001  顔の線が測れなくても道は前と同じに返す
         marks = []
     if not marks:
