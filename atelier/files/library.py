@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
 from collections import Counter
@@ -202,7 +204,9 @@ class Library:
 
     def save(self):
         self.root.mkdir(parents=True, exist_ok=True)
-        part = self.index.with_suffix(".part")
+        # 書きかけの名前は処理と糸ごとに分ける。同じ名前だと、2 つの処理が同時に保存したとき、先に置き換えた側が
+        # 書きかけを持っていき、後の側の置き換えが FileNotFoundError で落ちた（名前は .part で終わり、残っても掃除の対象）
+        part = self.index.with_name(f"{self.index.stem}.{os.getpid()}-{threading.get_ident()}.part")
         # 字下げを付けると json は C の速い書き方を使えず、評価を 1 つ付けるたびに画面の糸で数百 ms かかった。1 行で書く
         part.write_text(json.dumps(self.items, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         part.replace(self.index)
