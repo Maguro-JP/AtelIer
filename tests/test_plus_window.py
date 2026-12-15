@@ -67,12 +67,14 @@ class PlusWindowTest(Flow):
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("検品のテスト代替",))):
             self.draw("still life")
         self.assertEqual(len(calls),1)
-        self.assertEqual([p[0] for p in phases],["線画","清書","塗り","影","明暗","ハイライト"])
+        self.assertEqual([p[0] for p in phases],["ラフ画","アタリ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
         self.assertTrue(all(p[1] for p in phases))
         # 段の名前は、進み具合の欄の見出し「工程 i/N「名前」」で知らせる
         self.assertTrue(any("「下絵なぞり・線画」" in msg for msg in status), status)
         self.assertTrue(any("「下絵なぞり・清書」" in msg for msg in status), status)
-        self.assertFalse(any("ラフ画" in msg or "アタリ" in msg for msg in status), status)
+        # ラフ画とアタリも Pro と同じく工程として描き、見出しに出す（前は窓に出さず、番号からも外していた）
+        self.assertTrue(any("「下絵なぞり・ラフ画」" in msg for msg in status), status)
+        self.assertTrue(any("「下絵なぞり・アタリ」" in msg for msg in status), status)
         self.assertEqual(self.w.settings.get("draw_way"),PLUS)
         self.assertTrue(self.w.batch)
         self.w._player().finish()
@@ -80,8 +82,8 @@ class PlusWindowTest(Flow):
         with Image.open(self.w.batch[0]) as im:
             meta=json.loads(im.info[KEY])
             self.assertEqual(meta["drawing_route"],"plus")
-            self.assertFalse(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
-            self.assertFalse(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
+            self.assertTrue(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
+            self.assertTrue(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
             self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(),guide.tobytes())

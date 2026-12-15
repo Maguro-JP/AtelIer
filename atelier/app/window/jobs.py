@@ -131,7 +131,7 @@ class Job(QObject):
             if drawn.error:
                 from atelier.files.pause_keep import PhaseInstallFailed
                 raise PhaseInstallFailed(drawn.error)
-            if tag.get("plus_trace") and layer in ("線画", "清書") + COLOR_KINDS:
+            if tag.get("plus_trace") and layer in ("ラフ画", "アタリ", "線画", "清書") + COLOR_KINDS:
                 from atelier.ai.plus_pipeline import PlusReplayIncomplete
                 receipt = getattr(drawn, "plus_receipt", {})
                 if not receipt.get("accepted"):

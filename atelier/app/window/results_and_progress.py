@@ -313,7 +313,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
             else:
                 tag = img.info[PHASE_TAG]
-                if tag.get("plus_trace") and tag.get("layer") in ("線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
+                # Plus のラフ画とアタリも、同じ受け取りの確かめを通す（描く途中で作品を替えても、替えた先へ置かない）
+                if tag.get("plus_trace") and tag.get("layer") in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
                     drawn.plus_receipt = {}
                     tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
                 self.show_phase_work(img, tag)
@@ -412,7 +413,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
                 self.tool_draw_phase(img, tag)
             return
-        if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")):
+        if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")) and not (tag or {}).get("plus_trace"):
+            # Pro の直しで来た古い下描きは置かない。Plus は 2 枚目の絵もラフ画から描くので通す（前は 2 枚目のラフ画とアタリを黙って飛ばした）
             return
         plus = bool((tag or {}).get("plus_trace"))
         if not plus:

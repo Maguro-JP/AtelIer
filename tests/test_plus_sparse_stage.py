@@ -46,19 +46,22 @@ class PlusSparseStageTest(Flow):
         guide, observed = self.configure()
         with patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))) as qc:
             self.draw("minimal subject")
-        self.assertEqual(observed, [("線画", InkTraceReplay, True, True, 0),
+        self.assertEqual(observed, [("ラフ画", InkTraceReplay, True, True, 0),
+                                    ("アタリ", InkTraceReplay, True, True, 0),
+                                    ("線画", InkTraceReplay, True, True, 0),
                                     ("清書", InkTraceReplay, True, True, 0),
                                     ("塗り", ColorReplay, True, True, 0),
                                     ("影", ColorReplay, True, True, 0),
                                     ("明暗", ColorReplay, True, True, 0),
-                                    ("ハイライト", ColorReplay, True, True, 0)])
+                                    ("ハイライト", ColorReplay, True, True, 0),
+                                    ("仕上げ", ColorReplay, True, True, 0)])
         self.assertEqual(qc.call_count, 1)
         path, = self.w.batch
         data = embedded(path)
         self.assertEqual([x["phase"] for x in data["phases"]],
-                         ["生成した下敷き", "下絵なぞり・線画", "下絵なぞり・清書", "下絵なぞり・塗り",
+                         ["生成した下敷き", "下絵なぞり・ラフ画", "下絵なぞり・アタリ", "下絵なぞり・線画", "下絵なぞり・清書", "下絵なぞり・塗り",
                           "下絵なぞり・影", "下絵なぞり・明暗", "下絵なぞり・ハイライト",
-                          "指示と崩れの確認", "仕上がりの確認"])
+                          "下絵なぞり・仕上げ", "指示と崩れの確認", "仕上がりの確認"])
         with Image.open(path) as out:
             self.assertEqual(out.convert("RGB").tobytes(), guide.tobytes())
 
@@ -71,7 +74,8 @@ class PlusSparseStageTest(Flow):
             self.until(lambda: bool(observed))
             self.w.stop()
             self.until(lambda: not any(t.isRunning() for t, *_ in getattr(self.w, "_zombies", ())))
-        self.assertEqual(observed, [("線画", InkTraceReplay, True, True, 0)])
+        # 初めに描く段はラフ画（Pro と同じ工程の順）。止めたら線画にも塗りにも進まない
+        self.assertEqual(observed, [("ラフ画", InkTraceReplay, True, True, 0)])
         self.assertFalse(self.w.batch)
         self.assertFalse(self.w._player().active())
         self.assertFalse(list(self.w.studio.out.glob("20*/*.png")))

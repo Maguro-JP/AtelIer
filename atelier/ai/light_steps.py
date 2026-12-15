@@ -198,6 +198,34 @@ def split(picture) -> dict:
             "ハイライト": img.copy()}
 
 
+SPOT_SHARE = 0.005    # split_finish: ハイライトとみる明るい島の大きさの上限（絵の画素のこの割合。目の光・艶の点・縁の光。私の推測）
+
+
+def split_finish(picture) -> dict:
+    """split の 4 枚に「仕上げ」を足した 5 枚。返すのは {名前: 絵}（塗り・影・明暗・ハイライト・仕上げ の順）。
+    split の「ハイライト」は、明暗の段で抜いた明るい画素を全部戻すので、顔や服の広い光の面まで「ハイライト」に入っていた。
+    ここでは明るい画素の島（8 方向につながった所）のうち、SPOT_SHARE より小さい島（光の点・艶・縁の光）だけをハイライトに戻し、
+    残りの広い光の面は「仕上げ」で戻す。仕上げは元の絵そのものなので、重ねた見え方は前と同じ（生成の絵から変わらない）"""
+    from scipy import ndimage
+    img = picture.convert("RGB")
+    steps = split(img)
+    orig = np.asarray(img)
+    toned = np.asarray(steps["明暗"])
+    lit = (toned != orig).any(axis=2)
+    spots = np.zeros_like(lit)
+    if lit.any():
+        lab, n = ndimage.label(lit, structure=np.ones((3, 3), dtype=np.uint8))
+        size = np.bincount(lab.ravel(), minlength=n + 1)
+        small = size <= max(1.0, SPOT_SHARE * lit.size)
+        small[0] = False
+        spots = small[lab]
+    high = toned.copy()
+    high[spots] = orig[spots]
+    steps["ハイライト"] = Image.fromarray(high)
+    steps["仕上げ"] = img.copy()
+    return steps
+
+
 _BASE_CACHE: list = []   # base_split の覚え（絵の中身の指紋, 結果）。同じ工程の絵を塗り・明暗・窓の置き直しで何度も分けない
 
 

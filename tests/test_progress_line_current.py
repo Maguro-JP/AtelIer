@@ -126,8 +126,7 @@ class PlusLineTest(unittest.TestCase):
         p.paint = painting
 
         def on_stage(_im, row):
-            if row["numbers"].get("display_layer") in ("ラフ画", "アタリ"):
-                return
+            # ラフ画とアタリも Pro と同じく窓に描く段なので、番号に数える（前は窓に出さず、番号からも外していた）
             if row["phase"] != "生成した下敷き":
                 seen.append(row["phase"])
             i = len(seen)
@@ -154,7 +153,7 @@ class PlusLineTest(unittest.TestCase):
             r = run(p, "ink drawing", 1, p.base.size, Path(folder), say=panel.status, on_stage=on_stage,
                     trace=trace, be_inspected=check)
         self.assertEqual(bad, [])
-        names = [row["phase"] for row in r["phases"] if row["numbers"].get("display_layer") not in ("ラフ画", "アタリ")]
+        names = [row["phase"] for row in r["phases"]]
         self.assertEqual(seen, names)
         last = shown(panel)
         self.assertEqual(last, (len(names), len(names), "仕上がりの確認", len(names)))

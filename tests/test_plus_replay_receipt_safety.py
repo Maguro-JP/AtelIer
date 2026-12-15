@@ -16,7 +16,7 @@ class GuardedPlusSafety(Flow):
         self.w._player().timer.setInterval(0)
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))),patch("atelier.paint.timelapse.reconstruct",wraps=timelapse.reconstruct) as synthetic:
             self.draw("minimal subject")
-        self.assertEqual(stages,["線画","清書","塗り","影","明暗","ハイライト"])
+        self.assertEqual(stages,["ラフ画","アタリ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
         self.assertEqual(len(self.w.batch),1)
         rec=self.w.recorder
 
@@ -53,13 +53,13 @@ class GuardedPlusSafety(Flow):
         b_names,b_undo,_,_=baseline[0]
         names=[layer.name for layer in canvas.layers]
 
-        assert stages==["線画"] and len(calls)==1 and not self.w.batch
+        assert stages==["ラフ画"] and len(calls)==1 and not self.w.batch
         assert not synthetic.called
         assert any('未完了' in line for line in self.said)
         assert not any('できました' in line or '完成しました' in line for line in self.said)
         assert all(f.tobytes()!=guide.tobytes() for f in self.w.recorder.frames)
         if delayed:
-            assert names==b_names+["途中（Plus・線画）"]
+            assert names==b_names+["途中（Plus・ラフ画）"]   # 筆でなぞる初めの段はラフ画
             assert len(canvas.undo_stack)==b_undo+1
             shown=qimage_to_pil(canvas.flatten()).tobytes()
             assert shown==record[-1]
@@ -97,5 +97,5 @@ class GuardedPlusSafety(Flow):
              patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
         self.assertEqual(observations,[("下絵なぞり・" + stage, stage, True, True)
-                                       for stage in ("線画", "清書", "塗り", "影", "明暗", "ハイライト")])
-        self.assertEqual(finishes, [(6,False)])
+                                       for stage in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")])
+        self.assertEqual(finishes, [(9,False)])
