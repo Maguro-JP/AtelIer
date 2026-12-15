@@ -71,6 +71,8 @@ class ReplayJob:
         self._started = False
         self._layer = None
         self.speed = None         # 1 コマの道のり（画素）。描き始めに決め、工程の終わりまで変えない
+        self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
+        self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
 
     # ---- 裏のスレッド: 筆の運びを先に作る ----
     def begin(self):
@@ -184,7 +186,8 @@ class ReplayJob:
                 _kind, tip, idx, capsules, color = event
                 if self._pos is not None:
                     # 筆を上げて運ぶ所は TRAVEL_X 倍の速さ、塗る所は一定の速さ。区切りの終わりまで届かないコマは、
-                    # そのコマの道のりの分だけ筆先を進める（1 コマで跳ばない）。画素は区切りの終わりで置く
+                    # そのコマの道のりの分だけ筆先を進め、筆先が通り過ぎた所までの画素を置く（1 コマで跳ばない）。
+                    # 前は画素を区切りの終わりで置いたので、筆先の後ろで区切りの丸ごとが遅れて一度に現れた
                     rate = self.TRAVEL_X if self._up else 1.0
                     gap = math.dist(self._pos[:2], tip[:2])
                     if gap > self._budget * rate:
@@ -193,9 +196,14 @@ class ReplayJob:
                         self._pos = (x + (tip[0] - x) * k, y + (tip[1] - y) * k, tip[2])
                         self._budget = 0.0
                         moved = True
+                        if len(idx) and not self._up:
+                            if color is not None:
+                                self.color = color
+                            self._put_upto(idx, capsules, self._pos)
                         break
                     self._budget -= gap / rate
                 self._at += 1
+                self._part = None
                 if self._up or self._pos is None:
                     self.strokes += 1   # 筆を紙に付けた回数（Plus のストロークの数え方）
                     self._up = False
@@ -208,12 +216,51 @@ class ReplayJob:
                     self.dabs.extend(capsules)
         return self._pos
 
+    def _put_upto(self, idx, capsules, pos):
+        """区切りの途中まで進んだ筆先 pos までに、筆の丸が通った画素（区切りの向きへの射影が筆先より手前の画素）を置く。
+        置いた分の区切り (始め, 筆先, 半径) を dabs に足す。区切りの残りは、筆先が進んだコマで置く"""
+        if not capsules:
+            return
+        (a, b, r) = capsules[0]
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        n = dx * dx + dy * dy
+        if n <= 0:
+            return
+        part = self._part
+        if part is None or part[0] != self._at:
+            w = self._layer.shape[1]
+            ys, xs = np.divmod(np.asarray(idx, np.int64), w)
+            t = ((xs - a[0]) * dx + (ys - a[1]) * dy) / n
+            order = np.argsort(t, kind="stable")
+            part = self._part = [self._at, np.asarray(idx)[order], t[order], 0]
+        _i, sidx, st, done = part
+        k = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / n
+        upto = int(np.searchsorted(st, k, side="right"))
+        if upto > done:
+            self._put(sidx[done:upto], None)
+            part[3] = upto
+            self.dabs.append((tuple(a), (float(pos[0]), float(pos[1])), float(r)))
+
     def _put(self, idx, color):
         """idx の画素に、その画素のレイヤーの値（_layer_values）を置く"""
         flat = self._layer.reshape(-1, 4)
         flat[idx] = self._values[idx]
         self._placed.reshape(-1)[idx] = True
         self.dirty = True
+        if len(idx):
+            ys, xs = np.divmod(np.asarray(idx, np.int64), self._layer.shape[1])
+            box = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1)
+            b = self._box
+            self._box = box if b is None else (min(b[0], box[0]), max(b[1], box[1]), min(b[2], box[2]), max(b[3], box[3]))
+
+    def take_box(self):
+        """前に呼んでから筆が画素を置いた所を囲む四角 (y0, y1, x0, x1) と、その中のレイヤーの画素（RGBA）。置いていなければ None。
+        画面のレイヤーへは、この四角だけを写す（絵全体を毎コマ写すと、1 コマに 10 ミリ秒を超え、画面のコマが遅れた）"""
+        box, self._box = self._box, None
+        if box is None:
+            return None
+        y0, y1, x0, x1 = box
+        return box, np.ascontiguousarray(self._layer[y0:y1, x0:x1])
 
     def _finish(self):
         self.done = True

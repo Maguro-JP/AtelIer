@@ -1731,7 +1731,8 @@
 - Issue: #387
 - 症状: 0.1.318 で塗りの筆を人の 2 倍にした後の速さ。速さは利用者が確かめるまで触らない約束なので、直さずに残す
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_draw_with_tools.ProWindowDrawsWithToolsTest.test_every_visible_pixel_is_put_by_a_tool
-- 直したコミット:
+- 2026-12-15: 利用者の「速すぎるのも直せよ」で直す（B-219 と同じ直し）。ToolPlayer._replay_step が 1 回の呼び出しで少なくとも 1 コマ進めていたので、画面のコマが 1/60 秒より短いと筆が速く走った。経った秒の分だけ進め、端数を持ち越す。画面のコマ 0.008 秒で 1.6 秒に 200 コマ → 96 コマ（tests/test_pro_fill_visible.py）
+- 直したコミット: claude/FIX-pro-fill-visible
 - 修正版:
 - 直した日:
 
@@ -1756,5 +1757,18 @@
 - 再現の手順: 3 つの処理で Library.save を 300 回ずつ呼ぶ
 - 原因: 書きかけの名前が処理と糸で共通だった
 - 直したコミット: claude/DEV-20261215（library.save の書きかけの名前を処理と糸ごとに分ける）。上の再現で、落ちた保存は 900 回中 117 回 → 0 回
+- 修正版:
+- 直した日: 2026-12-15
+
+## B-219 Pro の塗りが筆も無く速く現れ、線も現れ、止まっては数コマ分まとめて進む
+- 重さ: 重い
+- 状態: 直した（main への取り込み待ち）
+- 見つけた日: 2026-12-15
+- 知った所: ユーザーの発言
+- 症状: Pro の下塗りで、筆の絵が出ず、面が速く現れ、塗りの途中で線が現れる。画面のコマが止まったあと、溜まった分を一度に描く
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_fill_visible tests.test_pro_paint_keeps_lines
+- 原因: (1) replay_job.ReplayJob.advance が画素を区切りの終わりで丸ごと置き、筆先が前のコマまでに通った所が遅れて一度に現れた（270×976 で 498 画素）。(2) ToolPlayer._replay_step が 1 回の呼び出しで少なくとも 1 コマ進めた（B-213）。(3) ToolPlayer._tick のコマの間の均しが、止まったあとの借りを数コマかけて返し、1 回のコマで筆が 4 コマ進んだ。毎コマ絵全体（540×1952 で 11 ミリ秒）を写し、画面のコマの真ん中が 25 ミリ秒に延びた。(4) pro_layers.layer_target の塗りの手本（固有色）に模型の絵の線が残った（線とみる画素 10,295）。(5) ToolPlayer._show_tip と _show_replay_tip が筆の印を隠していた（F103 の決まり。利用者の今の指示で出す）
+- 直し: 筆先が通り過ぎた所までの画素を置く（ReplayJob._put_upto）。経った秒の分だけ進め、端数を持ち越す。色の工程は溜まった秒を取り戻さず、1 回のコマは 2 コマまで（REPLAY_CATCH）。筆が置いた四角だけを写す（take_box、pro_guard.replay_paint_rect。描き終えたコマは絵全体を写して出来上がりの画素を前と同じにする）。塗りの手本の固有色の絵から細い暗い線を除く（pro_layers.without_lines。面を分けたあとに除く）。どの工程も道具の先に画材の絵を出す
+- 直したコミット: claude/FIX-pro-fill-visible
 - 修正版:
 - 直した日: 2026-12-15

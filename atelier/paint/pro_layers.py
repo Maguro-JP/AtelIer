@@ -381,7 +381,9 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         a = np.asarray(rgb, np.int16)
         m = np.asarray(rgb.filter(ImageFilter.MedianFilter(3)), np.int16)
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
-        return light_steps.base_split(Image.fromarray(calm))["flat"].copy()
+        # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
+        flat = light_steps.base_split(Image.fromarray(calm))["flat"]
+        return Image.fromarray(without_lines(np.asarray(flat.convert("RGB"))))
     if kind not in ("影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))
@@ -411,6 +413,38 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
 
 GRAIN_MOST = 12   # layer_target の塗り: 模型の絵の粒とみる、3×3 の中央値との差の上限（0〜255。私の推測）
 SHADE_MIN = 3.0   # layer_target の影: ならした明るさがこれより暗い所を影とみる（0〜255。模型の絵の粒の揺れより少し大きく。私の推測）
+
+
+LINE_DEPTH = 40    # without_lines: 周りの面より暗さがこれを超える細い画素を線とみる（明るさ 0〜255。私の推測）
+LINE_DARK = 128    # without_lines: 線とみる画素の明るさの上限（0〜255。私の推測）
+LINE_EDGE = 20     # without_lines: 線とみた画素に接し、周りより暗さがこれを超える画素は線の縁のにじみとみる（私の推測）
+
+
+def without_lines(rgb: np.ndarray) -> np.ndarray:
+    """塗り（下塗り）の手本から、細い暗い線（線画・清書の線、模型の絵の主線と中の線）を除き、周りの面の色で埋めた絵。
+    線は線画・清書の工程の物で、塗りの工程で線が現れないようにする。線の太さより広い暗い面（黒い髪、瞳）は残す。
+    幅は絵の長い辺 600 画素ごとに 2 画素（832×1216 で 5 画素の窓。私の推測）。面の色は、明るさの閉じ（最大→最小）で
+    線を消した明るさに一番近い、近くの線でない画素の色"""
+    from PIL import ImageFilter
+    a = np.asarray(rgb, np.uint8)
+    h, w = a.shape[:2]
+    k = 2 * max(2, round(max(h, w) / 600)) + 1
+    luma = Image.fromarray(a).convert("L")
+    closed = np.asarray(luma.filter(ImageFilter.MaxFilter(k)).filter(ImageFilter.MinFilter(k)), np.int16)
+    lum = np.asarray(luma, np.int16)
+    depth = closed - lum
+    # 線は暗い色の細い画素だけ。明るい色の細い物（紙の上の淡い髪の毛先、薄い色の飾り）は物の色なので残す
+    line = (depth > LINE_DEPTH) & (lum < LINE_DARK)
+    if not line.any():
+        return a
+    grown = line.copy()
+    grown[1:] |= line[:-1]
+    grown[:-1] |= line[1:]
+    grown[:, 1:] |= line[:, :-1]
+    grown[:, :-1] |= line[:, 1:]
+    line = line | (grown & (depth > LINE_EDGE))
+    # 線の色を a そのものとして渡し、線とみた画素は色を問わず周りの面の色で埋める
+    return np.asarray(fill_under_lines(Image.fromarray(a), line, ink_rgb=a), np.uint8)
 
 
 def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:
