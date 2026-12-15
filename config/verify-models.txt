@@ -7,10 +7,12 @@ Raelina/Raehoshi-illust-XL-12
 misri/oneObsession_v22
 
 # 別枠（このCPU行列で無理に実行しない・採用や自動推奨の変更なし）
-# 1. Qwen-Image-2.1: 新しいQwen候補。専用QwenImage21Pipelineの適合とqwen-researchの利用条件を先に確認。
+# 1. Ideogram 4.6 Dev（2026-12-09）: 取得承認が必要な非商用重み。実行前に対応と利用条件を確認。
+#    https://ideogram.ai/models/4.6-dev/
+# 2. Qwen-Image-2.1: 新しいQwen候補。専用QwenImage21Pipelineの適合とqwen-researchの利用条件を先に確認。
 #    https://huggingface.co/Qwen/Qwen-Image-2.1
-# 2. FLUX.2 [klein] 4B: カタログ推定RAM 24GB。条件を満たした環境で生成純度・時間と実メモリを記録。
+# 3. FLUX.2 [klein] 4B: カタログ推定RAM 24GB。条件を満たした環境で指示一致・時間と実メモリを記録。
 #    https://huggingface.co/black-forest-labs/FLUX.2-klein-4B
-# 3. Z-Image Base: 同32GB。Turboとは別の候補として同条件の出力を比較。
+# 4. Z-Image Base: 同32GB。Turboとは別の候補として同条件の出力を比較。
 #    https://huggingface.co/Tongyi-MAI/Z-Image
 # 既存のCPU上限（目録の必要メモリ16GB・ファイル16GB）とretired除外は変更しない。
