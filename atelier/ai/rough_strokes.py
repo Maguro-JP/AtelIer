@@ -1538,7 +1538,7 @@ def _face_lines(base, drawn, lw, *, skip_eyes=False):
     return out
 
 
-def pencil_plan(base):
+def pencil_plan(base, figure=True):
     """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
     返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
     import numpy as np
@@ -1558,8 +1558,9 @@ def pencil_plan(base):
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
     details, back = _detail_lines(base, atari + forms, subject_full, lw)
-    marks = _face_marks(base, lw)
-    details = marks + _face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) + details
+    # 目・眉・鼻・口の印は人物の部品。人物の写らない絵（figure が偽）では探さない（主役の上の方の暗い形を人の目にしない）
+    marks = _face_marks(base, lw) if figure else []
+    details = marks + (_face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) if figure else []) + details
     tone = _tone_lines(base, subject, k, lw, rng)
     out = atari + forms + sketch + details + back + tone
     info = dict(info)

@@ -174,22 +174,59 @@ PHASE_TAG = "atelier_phase"   # 工程の絵に付ける印（Image.info）。�
 TOOL_TAG = "atelier_tool"     # 模型の拡散の途中の絵（工程の印の無い絵）に付ける、今描いている工程の画材（tool_of の名前）。窓はこの画材の筆で描き込む
 BASE_TAG = "atelier_base"     # 土台の絵の印。土台は on_base の専用の渡し口で窓へ渡す（preview には流さない）。この印は、万一 preview に土台が混ざっても窓が出さないための受け止め用に残す
 
+# 工程ごとの（名前、決めること、見る物、判定の数字）。どの題材（風景・無機物・動物・空想・文字・記号・人物）にも通じる言葉で書く。
+# 人物や動物の部位（顔・目・手・足・体）は、その題材のときだけ FIGURE_NOTES を足して見せる（phase_texts）。
+# 前は人物の描き方で書いてあり、風景や文字の頼みでも工程の説明に「手・足・顔」「目の光」が出ていた
 PHASES = [
     ("目的", "何を一番見せるか（主役）", "頼み", "頼みの言葉の数、主役の言葉"),
     ("ラフ画", "小さなラフで構図を 1 枚描いて決める（形・構図・数の崩れはアタリで確かめる物に入れる。描き直さない）",
-     "人数、頼んだ物、頼んでいない物、体の形（重心と等身、骨組みの比）、手・足・顔の数と位置、位置ずれ、画角、画面の重さ",
-     "人数、描かれていない物、頼んでいない物、重心（balance）、等身（heads）、骨の長さの比、手・足・顔の崩れの数、離れた物、地平線の傾き、重さの片寄り（weight_x）"),
-    ("アタリ", "構図の調整と下描き（主役と物の形・大きさ・位置。人や動物なら体・顔・手足、物なら輪郭と部品、風景なら地平線と奥行き）", "主役の形と位置、頼んだ物（人や動物なら立てるか・等身・手・足・顔）", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数、描かれていない物"),
-    ("線画", "細いペンでなぞって、太さのそろった線にする（強弱と仕上げは次の清書。形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、手・足・顔の崩れの数、描かれていない物"),
+     "頼んだ物、頼んでいない物、物の数、主役の形と位置、位置ずれ、画角、画面の重さ",
+     "描かれていない物、頼んでいない物、離れた物、地平線の傾き、重さの片寄り（weight_x）"),
+    ("アタリ", "構図の調整と下描き（主役と物の形・大きさ・位置を、箱・円柱・球などの形と遠近の線で取る。風景なら地平線と奥行き）",
+     "主役の形と位置、頼んだ物", "描かれていない物、地平線の傾き"),
+    ("線画", "細いペンでなぞって、太さのそろった線にする（強弱と仕上げは次の清書。形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、描かれていない物"),
     ("清書", "G ペンでなぞり直して線に強弱を付け、ゴミを消して線を仕上げる", "輪郭の途切れ、線のメリハリ、ゴミ", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数"),
-    ("下塗り", "部位ごとの色", "色の塊、色の数", "色の数（colors）"),
+    ("下塗り", "面ごとの色", "色の塊、色の数", "色の数（colors）"),
     ("光源", "光の向き 1 つ", "光の来る側", "左右・上下の明るさの差（dx, dy）"),
     ("影", "影 1 段目・2 段目", "影の向きのそろい、影が光より明るくないか", "影の側の暗い画素の割合（shade_share）、影と光の明るさの差"),
     ("明暗", "光の向きに沿って、主役の光の側を少し明るく、影の側を少し暗くする（面の明るさの流れ）", "影が光より明るくないか", "影と光の明るさの差"),
-    ("ハイライト", "光と艶（物の艶、水の光、葉のつや。目のある物は目の光）", "目の中の光、水の光、葉のつや", "両目の一番明るい画素（eye_max）、水の明るさの広がり、葉の明るさの広がり"),
-    ("ディテール", "頼みの言葉だけで質感と小さい印を描き足す（線と顔の枠は前の絵のまま。新しい物も質感の言葉も足さず、前より汚れる描き重ねは採らない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
-    ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（目のある物は顔の左右、車はタイヤの丸み、左右対称、遠近の収束）", "手・足・顔・体の崩れの数、縮めた明るさの差、顔の反転の差（asym）、タイヤの丸み、対称、遠近の線の角度"),
+    ("ハイライト", "光と艶（物の艶、水の光、葉のつや）", "水の光、葉のつや", "水の明るさの広がり、葉の明るさの広がり"),
+    ("ディテール", "頼みの言葉だけで質感と小さい印を描き足す（線は前の絵のまま。新しい物も質感の言葉も足さず、前より汚れる描き重ねは採らない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
+    ("仕上げ", "全体の崩れ", "縮めて見る、反転して見る、主役の形（車はタイヤの丸み、左右対称、遠近の収束）", "縮めた明るさの差、タイヤの丸み、対称、遠近の線の角度"),
 ]
+# 人物（person）と、顔・目・足のある人以外（face: 動物・架空の生き物・人型ロボット）のときだけ足す説明。
+# 値は工程の名前 → （決めることに足す言葉、見る物に足す言葉、判定の数字に足す言葉）。空の言葉は足さない
+FIGURE_NOTES = {
+    "person": {
+        "ラフ画": ("", "人数、体の形（重心と等身、骨組みの比）、手・足・顔の数と位置", "人数、重心（balance）、等身（heads）、骨の長さの比、手・足・顔の崩れの数"),
+        "アタリ": ("人物は体・顔・手足", "人数、立てるか・等身・手・足・顔", "重心のずれ（balance）、等身（heads）、人数、骨の長さの比、目の傾き（eye_tilt）、手・指・足・顔の崩れの数"),
+        "線画": ("", "", "手・足・顔の崩れの数"),
+        "ハイライト": ("目の光", "目の中の光", "両目の一番明るい画素（eye_max）"),
+        "ディテール": ("顔の枠も前の絵のまま", "", ""),
+        "仕上げ": ("", "顔の左右", "手・足・顔・体の崩れの数、顔の反転の差（asym）"),
+    },
+    "face": {
+        "ラフ画": ("", "顔・足の数と位置", "足・顔の崩れの数"),
+        "アタリ": ("生き物は体・顔・足", "顔・足", "足・顔の崩れの数"),
+        "線画": ("", "", "足・顔の崩れの数"),
+        "ハイライト": ("目の光", "目の中の光", "両目の一番明るい画素（eye_max）"),
+        "仕上げ": ("", "顔の左右", "足・顔の崩れの数、顔の反転の差（asym）"),
+    },
+}
+
+
+def phase_texts(kind: str) -> list:
+    """題材の種類（subject_kind の person・face・object）に合わせた工程の説明。物・風景・文字などは PHASES のまま"""
+    notes = FIGURE_NOTES.get(kind) or {}
+    out = []
+    for name, *texts in PHASES:
+        add = notes.get(name)
+        if add:
+            texts = [f"{t}、{a}" if a else t for t, a in zip(texts, add)]
+        out.append((name, *texts))
+    return out
+
+
 NAMES = [p[0] for p in PHASES]
 # ラフ画は土台（頼みの言葉そのままの 1 枚。工程の数は減らさない）から抜くので、ラフ画だけの大きさ・工程の数の割合は持たない。
 # 前はラフを半分の工程の数で別に描き、土台もアタリの頭で描いていた（ゼロから 2 枚）。今はゼロから描くのは土台の 1 枚だけで、序盤は前より短い
@@ -704,6 +741,11 @@ def subject_kind(prompt, req=None) -> str:
         if _has_word(tags, ANIMAL_WORDS + CREATURE_WORDS + HUMANOID_WORDS + ROBOT_WORDS):
             return "face"
         return "object"
+    # 文字・ロゴ・模様の頼み（subject_check の text・pattern。人物・生き物の言葉が無い）は物として扱う。前は決め手が無いとして人物にし、
+    # 「CAFE」のロゴに人物の骨組み・手・足・顔の確かめを並べていた。ほかの題材の語（建物・風景など）は、
+    # 人物の言葉の無い人物の頼み（騎士と城など）を物にしてしまうので、ここでは見ない
+    if subject_check.kind(prompt) in ("text", "pattern"):
+        return "object"
     return "object" if _explicit_scene(prompt) else "person"
 
 
@@ -978,7 +1020,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     line_art = wants_line_art(prompt, request=original_request)
     strong_lines = line_art or wants_strong_lines(prompt) or wants_strong_lines(original_request)   # 線を強調する画風のときだけ、色の工程のあとで線を守る
     names = list(NAMES)
-    phase_info = list(PHASES)
+    # 工程の説明は題材に合わせる（人物の部位の言葉は人物・生き物の頼みのときだけ）。頼みから決めるので、決め手が無ければ
+    # subject_kind の決まりどおり人物の説明になる（今までと同じ）
+    phase_info = phase_texts(subject_kind(prompt))
     scene_tools = prefer_quality and _explicit_scene(prompt) and not line_art
     if prefer_quality and not line_art:
         at_detail = names.index("ディテール")
@@ -987,10 +1031,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     if line_art:
         names = NAMES[:4] + ["線の仕上げ"]
         # 線画だけの頼みには清書の工程が無く、線画の工程の中で清書する。線画の説明は清書の工程を足す前の文のまま
-        phase_info = list(PHASES[:3]) + [("線画", "ペンでなぞって描き、清書で仕上げる（形の検品はここまでで済ませる）") + PHASES[3][2:]] + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
-                                          "線の途切れ、線の強弱、ゴミ、手・足・顔、頼んだ物",
+        phase_info = list(phase_info[:3]) + [("線画", "ペンでなぞって描き、清書で仕上げる（形の検品はここまでで済ませる）") + tuple(phase_info[3][2:])] + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
+                                          "線の途切れ、線の強弱、ゴミ、頼んだ物" + ("、手・足・顔" if subject_kind(prompt) == "person" else ""),
                                           "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数")]
         items_by_phase = {4: ["ゴミ", "線の強弱", "線の途切れ"]}   # 線の仕上げは線の質を上げる工程なので、線の強弱も扱う（通常の線画では扱わない）。線の途切れはここでも最後に見る
+    figure_kind = subject_kind(prompt)
+    if figure_kind != "person" and not only_draw:
+        # 人物の写らない頼みでは、計画に初めから人物の部位の確かめ（手・足・顔・等身など）を並べない。動物や架空の生き物（face）は
+        # 顔・目・足だけを残す。並べていない項目の崩れが出たら、今までどおりその工程の確かめの最後に足す（phase_items.PHASE_ITEMS）
+        drop = items.FIGURE_ITEMS[figure_kind]
+        base_items = {i: [it for it in items.PHASE_ITEMS[i] if it not in drop] for i in range(min(len(names), len(items.PHASE_ITEMS)))}
+        items_by_phase = {**base_items, **(items_by_phase or {})}
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
@@ -1262,8 +1313,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         why = None   # 体の点を読めなかった訳。目印の unread に残す（say だけでは記録から追えない）
         if seen_pts is not None and seen_pts[0] is raw:
             pts = dict(seen_pts[1])
-        elif subject_kind(st["prompt"], req_) == "object":
-            pts = {}   # 物・風景は人物の骨組みを作らない。体の点の模型を呼ばない（工程の検品と同じ分け方）
+        elif subject_kind(st["prompt"], req_) != "person":
+            pts = {}   # 人物の写らない絵（物・風景・動物など）は人物の骨組みを作らない。人の体の点の模型を呼ばない（動物に人の骨組みを当てない）
         else:
             try:
                 pts = base_points(raw)
@@ -1285,7 +1336,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 return fr0
         try:
             fr = body_frame.measure(raw, points=pts, hands=hands)
-            if (isinstance(fr, dict) and fr.get("kind") == "mass" and subject_kind(st["prompt"], req_) != "object"
+            if (isinstance(fr, dict) and fr.get("kind") == "mass" and subject_kind(st["prompt"], req_) == "person"
                     and pt.parts(raw) is None):
                 # 体の点の模型も部位分けの模型も無い人物の絵: 顔の肌と主役の形から点の見当を取り、頭の丸・胴・手足の骨組みで描く。
                 # 塊の目印のままだと、ラフ画とアタリが人物の外形の袋 1 つと中心線だけになった。部位分けが読めれば、
@@ -1449,7 +1500,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             try:
                 # ラフ画は鉛筆の絵（形の線に軽い探りの線を重ね、顔・髪・服の中の線と、主役の上だけの黒鉛の濃淡まで描く）。
                 # 斜線は余白に引かず、筆圧を鉛筆の軽さに抑える（rough_strokes.pencil_plan の注）
-                rough_list, rough_info = rough_strokes.pencil_plan(raw)
+                # 人物の写らない絵では目・眉・鼻・口の印を探さない。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）
+                rough_list, rough_info = (rough_strokes.pencil_plan(raw) if subject_kind(st["prompt"]) == "person"
+                                          else rough_strokes.pencil_plan(raw, figure=False))
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
@@ -1594,7 +1647,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
                     # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
                     atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img),
-                                                                    person=subject_kind(st["prompt"]) != "object")
+                                                                    person=subject_kind(st["prompt"]) == "person")
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
@@ -2142,7 +2195,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線画は描き終わりの参照の絵の輪郭と中の線（顔・目・口・髪の束・服のしわ・手指）を 1 本ずつなぞる（trace_lines）。
             # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（facebox-fox で再現率 0.436）
             from atelier.ai import trace_lines
-            paths, major = trace_lines.paths(raw)
+            # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）
+            paths, major = trace_lines.paths(raw) if subject_kind(st["prompt"]) == "person" else trace_lines.paths(raw, figure=False)
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
                 # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）
@@ -2157,7 +2211,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
         from atelier.ai import hair_strokes
-        hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw))
+        figure = subject_kind(st["prompt"]) == "person"   # 髪と目の引き方は人物の部品。人物の写らない絵では呼ばず、輪郭のなぞりだけで引く
+        hair = hair_strokes.mask(raw, draft.size, labels=pt.parts_known(raw)) if figure else None
         if retrace_ink(cleanup, ink_retry, traced=same_ink) and ink_layout is not None:
             paths, major = with_details(paths, major, ink_layout[0], ink_layout[1], draft.size, ink_layout[2].size, hair)
         grid = bool(prefer_quality and st.get("ink_first") and same_ink and not ink_retry)
@@ -2169,14 +2224,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 目は元絵から位置と形を測り、上まぶたを太く・まつ毛を束で・下まぶたを細く、まぶたの向きに沿って引く（eye_strokes。
         # 目が読めなければ None で、前と同じなぞり方）
         from atelier.ai import eye_strokes
-        eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size)
+        eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size) if figure else None
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
         shade = dict(light=pt.light(raw), reference=raw) if cleanup else {}
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
-            raise RuntimeError("人物の構図からペンで描ける線がありません")
+            raise RuntimeError("元の絵からペンで描ける線がありません")
         # 描いた線も見る（なぞる元を選び直しても、別の道から目安の線が入り込んだら止める）
         if cleanup:
             # 清書は線画の線に加えて、線画で引かなかった髪の 1 本 1 本と線画の道が落とした元絵の線を引く。元絵の線も元の線に数える
@@ -3606,7 +3661,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):
                 say("直したアタリの下描きの部位分けが無いので、色鉛筆の線は前の部位の骨組みのまま進みます")
                 return None
-            lines, rec = atari_strokes.strokes(img, fr, labels=labels, person=subject_kind(st["prompt"]) != "object")
+            lines, rec = atari_strokes.strokes(img, fr, labels=labels, person=subject_kind(st["prompt"]) == "person")
         except Exception as e:   # noqa: BLE001  線が引けなくても直しの流れは続ける（前の線のまま）。訳は知らせる
             say(f"直したアタリの色鉛筆の線を引き直せませんでした（{type(e).__name__}: {e}）。前の線のまま進みます")
             return None
