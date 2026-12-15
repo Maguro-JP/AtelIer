@@ -50,6 +50,12 @@ class Base(unittest.TestCase):
         self.qapp = app()
         assume_parts(self)   # 偽の描き手で直しを走らせる。torch の無い機械でも直しの道を通す
         self.tmp = TemporaryDirectory()
+        # この試験は、直しの呼び出しの回数で「1 回の直し」を数える。崩れの直し直し（tests/test_fix_responsibility.py）を
+        # 数に混ぜないよう、崩れの検品は「崩れ無し」にする
+        from unittest import mock
+        flaws_off = mock.patch("atelier.ai.engine.flaws", lambda *a, **k: [])
+        flaws_off.start()
+        self.addCleanup(flaws_off.stop)
         self.d = Path(self.tmp.name)
         self.out = self.d / "out"
         self.home = mock.patch("atelier.files.paths.HOME", self.d / "home")

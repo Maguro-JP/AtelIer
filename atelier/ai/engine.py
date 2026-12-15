@@ -3248,8 +3248,10 @@ class Studio:
                     t for t in (self.words.to_prompt(note) if note else "", style) if t)   # 絵全体を描き替える加工（ちびキャラ）は今のまま
             say("絵の模型を読んでいます（初めの 1 回だけ時間がかかります）")
             before = result
-            # 直しは 1 回で終える。検品が通るまで直し続ける繰り返しは、描けなくなる（終わらない）ので繋げない。
-            # 見つけた崩れは知らせるだけで、直すかどうかは利用者が決める（もう一度囲んで直せる）。
+            # 直したら確かめ、崩れが残れば種を替えて直し直す（CLAUDE.md の「ユーザーの決めたこと」: 崩れた所を全部直しきる。
+            # 模型とのやり取りは 1 回で終えない）。止めるのは、崩れが消えたとき、崩れが減らなくなったとき（進みが止まった）、
+            # 利用者が止めたときだけ。前の「直しは 1 回で終え、直すかどうかは利用者が決める」は流用元から写した AI の決めで、
+            # 利用者の発言は残っていない（2026-12-15 に戻した）。
             # 赤ペンの直しは利用者の指示なので、崩れを理由に直しを捨てて直す前の絵に戻さない
             # （戻すと指示が AI の判定で無効になり、中身が元の絵と同じ直しが「直した」ように見えた）
             if req and req.get("strength"):
@@ -3269,6 +3271,20 @@ class Studio:
                 result, tried = seamfix.settle(before, result, m, say=lambda t: say(f"{t}（{k} か所目）"))
                 self.last_seam.append(dict(region=k, **(tried[-1] if tried else {}), tries=len(tried)))
             best_flaws = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, result, mask)] if check else []
+            again_no = 0
+            while check and best_flaws and not getattr(self.painter, "stop", False):
+                again_no += 1
+                say(f"崩れが残ったので、種を替えて直し直しています（{k} か所目・崩れ {len(best_flaws)} 件）")
+                # 種は囲みごとの種（seed + k）と重ならないよう 1000 ずつ離す（私の推測）
+                again = self._fix_once(before, mask, prompt, seed + k + 1000 * again_no, power, k, len(regions), say,
+                                       reference, ref_scale)
+                again = _Image.composite(again.convert("RGB"), before, m)   # 囲みの外は 1 画素も変えない
+                again, tried = seamfix.settle(before, again, m, say=lambda t: say(f"{t}（{k} か所目）"))
+                got = [f.replace("1 か所目", f"{k} か所目", 1) for f in flaws(before, again, mask)]
+                if len(got) >= len(best_flaws):
+                    break   # 崩れが減らない（進みが止まった）。前の直しのほうを残す
+                result, best_flaws = again, got
+                self.last_seam[-1] = dict(region=k, **(tried[-1] if tried else {}), tries=len(tried))
             say(f"確かめました（{k} か所目・崩れ {len(best_flaws)} 件）")
             prompts.append(prompt)
             self.last_flaws += best_flaws

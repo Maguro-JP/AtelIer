@@ -1,8 +1,9 @@
-"""利用者が選んだレイヤーと、レイヤーの欄のスクロール位置は、利用者が自分で選ぶまで動かない。
+"""AI の道具（Pro の工程・Plus）が工程のレイヤーに描いている間は、利用者が選んだレイヤーと欄のスクロール位置を動かさない。
 
-AI（Pro の道具・Plus・赤ペンの直し・加工）がレイヤーを足して描いても、選択の番号と欄のスクロール位置はそのままで、
-AI は選択に関係なく自分のレイヤーを指して描く。前は AI が描くたびに選択が工程や結果のレイヤーへ移り、
-欄も勝手にスクロールして、利用者が選んだレイヤーを見失った（利用者の指摘、2026-12-12）。
+AI は選択に関係なく自分のレイヤーを指して描く。前は AI が描くたびに選択が工程のレイヤーへ移り、
+欄も勝手にスクロールした（0.1.205、062360a で AI が決めた。元の発言は残っていない）。
+赤ペンの直し・加工の結果は別で、一番上の新しいレイヤーに置いて選ぶ（CLAUDE.md の「ユーザーの決めたこと」）。
+0.1.205 は結果も選ばない形にしていたが、決まりに反するので戻した（WindowResultTest）。
 """
 import os
 import sys
@@ -154,7 +155,13 @@ class CanvasToolWorkTest(_Picked, unittest.TestCase):
 
 
 class WindowResultTest(_Picked, unittest.TestCase):
-    """赤ペンの直し・加工の結果を置いても、選択と欄のスクロールは動かない"""
+    """赤ペンの直し・加工の結果は、一番上の新しいレイヤーに置いて選ぶ。利用者の選んでいたレイヤーの絵には描かない"""
+
+    def assertResultSelected(self, w, where):
+        c = w.canvas
+        names = [l.name for l in c.layers]
+        self.assertEqual(c.current, len(c.layers) - 1, f"{where}: 置いた結果が選ばれていない {names}")
+        self.assertEqual(c.layers[PICKED].image, self.picked_pixels, f"{where}: 選んでいたレイヤーに AI が描いた")
 
     def setUp(self):
         from atelier.ai.engine import Studio
@@ -196,17 +203,17 @@ class WindowResultTest(_Picked, unittest.TestCase):
         self.assertEqual(len(c.layers), n + 1)
         self.assertTrue(getattr(c.layers[-1], "redpen", False), "直しのレイヤーに印が付いていない")
         self.assertTrue(c.layers[-1].name.startswith("赤ペンの直し"))
-        self.assertKept(self.w, "赤ペンの直し")
+        self.assertResultSelected(self.w, "赤ペンの直し")
 
     def test_effect_and_edit_results(self):
         self.pick(self.w)
         c = self.w.canvas
         self.w.put_result(self.png("effect.png"), "エフェクト: 試験")   # 加工・エフェクト（modes_and_logos と同じ口）
         self.assertEqual(c.layers[-1].name, "エフェクト: 試験")
-        self.assertKept(self.w, "加工")
+        self.assertResultSelected(self.w, "加工")
         c.add_image_layer(self.png("texture.png"), "質感：試験")   # 質感（texture_tool と同じ口）
         self.assertEqual(c.layers[-1].name, "質感：試験")
-        self.assertKept(self.w, "質感")
+        self.assertResultSelected(self.w, "質感")
 
 
 class ProPhaseLayersTest(_Picked, unittest.TestCase):

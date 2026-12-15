@@ -33,6 +33,12 @@ class RedpenFixCleanupTest(unittest.TestCase):
         self.tmp = TemporaryDirectory()
         self.d = Path(self.tmp.name)
         self.painter = FakePainter()
+        # この試験は、どの印を直すかを描き直しの回数で数える。崩れの直し直し（tests/test_fix_responsibility.py）を
+        # 数に混ぜないよう、崩れの検品は「崩れ無し」にする
+        from unittest import mock
+        flaws_off = mock.patch("atelier.ai.engine.flaws", lambda *a, **k: [])
+        flaws_off.start()
+        self.addCleanup(flaws_off.stop)
         self.w = Window(Studio(FakeWords(), self.painter, self.d))
         self.w.settings.set("output_dir", str(self.d / "out"))
         src = self.d / "a.png"

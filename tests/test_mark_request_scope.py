@@ -59,6 +59,12 @@ class MarkRequestScopeTest(unittest.TestCase):
         self.old_home = os.environ.get("ATELIER_HOME")
         os.environ["ATELIER_HOME"] = str(self.d / "home")   # 修正依頼の自分の指示は試験の置き場に読む
         self.painter = FakePainter()
+        # この試験は、どの印を直すかを描き直しの回数で数える。崩れの直し直し（tests/test_fix_responsibility.py）を
+        # 数に混ぜないよう、崩れの検品は「崩れ無し」にする
+        from unittest import mock
+        flaws_off = mock.patch("atelier.ai.engine.flaws", lambda *a, **k: [])
+        flaws_off.start()
+        self.addCleanup(flaws_off.stop)
         self.w = Window(Studio(FakeWords(), self.painter, self.d))
         self.w.settings.set("output_dir", str(self.d / "out"))
         src = self.d / "a.png"

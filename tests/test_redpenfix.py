@@ -1,6 +1,6 @@
 """赤ペンで囲み、指示を書き、「囲んだ所を直す」を押す経路を、窓から通す（偽の模型）。
 直しの結果は一番上の新しいレイヤーにだけ置いて選び、描いた絵の履歴とライブラリーには載せない。囲みの外は変えない。
-直しは 1 回で終える（検品が通るまで直し続けない）"""
+崩れが残れば種を替えて直し直し、崩れが減らなくなったら止める（CLAUDE.md の「ユーザーの決めたこと」: 全部直しきる）"""
 import os
 import sys
 import unittest
@@ -72,7 +72,6 @@ class RedPenFixTest(unittest.TestCase):
         before = qimage_to_pil(c.flatten()).convert("RGB")
         hist, lib, imgs = self.w.history.count(), len(self.w.library.works()), list(self.w.images)
         n = len(c.layers)
-        picked = c.current
         said = []
         self.w.notify = lambda title, *a, **k: said.append(title)
         self.mark()
@@ -80,7 +79,7 @@ class RedPenFixTest(unittest.TestCase):
         self.assertEqual(self.w.mode.currentIndex(), 2)
         self.press()
         self.assertEqual(len(c.layers), n + 1, said)
-        self.assertEqual(c.current, picked)                  # 一番上に置き、選択は動かさない
+        self.assertEqual(c.current, len(c.layers) - 1)       # 一番上に置いて選ぶ
         self.assertTrue(c.layers[-1].visible)                # 見える
         self.assertEqual(self.w.history.count(), hist)       # 描いた絵の履歴に載せない
         self.assertEqual(len(self.w.library.works()), lib)   # ライブラリーに載せない
@@ -94,8 +93,8 @@ class RedPenFixTest(unittest.TestCase):
         self.assertEqual(len(redraws), 1)                    # 1 回で終える
         self.assertFalse([t for t in said if "描けませんでした" in t])
 
-    def test_flaws_do_not_repeat(self):
-        """崩れが見つかっても直し続けず、1 回で返して見える形で置く"""
+    def test_flaws_stop_when_no_progress(self):
+        """崩れが残れば直し直すが、崩れが減らなければ（進みが止まれば）止めて、見える形で置く"""
         import atelier.ai.engine as eng
         old = eng.flaws
         eng.flaws = lambda *a, **k: ["1 か所目: 崩れ"]
@@ -105,7 +104,7 @@ class RedPenFixTest(unittest.TestCase):
         finally:
             eng.flaws = old
         c = self.w.canvas
-        self.assertEqual(len([x for x in self.painter.calls if x[0] == "redraw"]), 1)
+        self.assertEqual(len([x for x in self.painter.calls if x[0] == "redraw"]), 2)   # 1 回目と、減らなかった直し直し 1 回
         self.assertTrue(c.layers[-1].visible)
 
     def test_failure_is_one_line_without_cannot_draw(self):
@@ -133,14 +132,13 @@ class RedPenFixTest(unittest.TestCase):
         if hide_first:   # 隠した印の所は加工しない
             c.redpen.set_shown(1, False) if hasattr(c.redpen, "set_shown") else None
         hist, n = self.w.history.count(), len(c.layers)
-        picked = c.current
         said = []
         self.w.notify = lambda title, kind="", body="", **k: said.append(f"{title} {body}")
         self.w.run_shortcut(sid)
         wait_idle(self.qapp, self.w, 120)
         wait_bg(self.qapp, self.w)
         self.assertEqual(len(c.layers), n + 1, said)
-        self.assertEqual(c.current, picked)                  # 一番上に置き、選択は動かさない
+        self.assertEqual(c.current, len(c.layers) - 1)       # 一番上に置いて選ぶ
         self.assertTrue(c.layers[-1].visible)
         self.assertEqual(self.w.history.count(), hist)
         after = qimage_to_pil(c.flatten()).convert("RGB")
