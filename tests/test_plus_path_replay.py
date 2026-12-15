@@ -424,7 +424,8 @@ class PlusOneColorPaintTest(unittest.TestCase):
         self.assertGreater(checked, 50)
 
     def test_brush_is_never_wider_than_the_shape(self):
-        """筆の太さ（直径）は、筆先の所での形の内接円の直径を超えない（形の外の一番近い画素の真ん中までの距離の 2 倍）"""
+        """筆の太さ（直径）は、筆先の所での形の内接円の直径を超えない（形の外の一番近い画素の真ん中までの距離の 2 倍）。
+        形は、その色の画素に、間に散った別の色の細い点（ColorReplay._solid。太い筆で少ない道のりで塗るため）を足した物"""
         from scipy.ndimage import distance_transform_edt
         before, after = _two_tone_fixture()
         replay = ColorReplay(before, after)
@@ -436,7 +437,8 @@ class PlusOneColorPaintTest(unittest.TestCase):
             key, seeds, _order, _strips = replay._grouped["value"]
             g = next(i for i, seed in enumerate(seeds) if tuple(int(v) for v in seed) == color)
             if g not in room:
-                room[g] = distance_transform_edt(np.pad(key == g, 1))[1:-1, 1:-1]
+                solid = replay._solid(key, g, (0, key.shape[0], 0, key.shape[1]))
+                room[g] = distance_transform_edt(np.pad(solid, 1))[1:-1, 1:-1]
             x, y, radius = tip
             self.assertLessEqual(2 * radius, 2 * room[g][y, x], f"筆先 {(x, y)} の太さ {2 * radius}")
             checked += 1

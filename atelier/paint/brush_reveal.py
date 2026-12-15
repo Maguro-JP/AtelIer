@@ -1149,6 +1149,8 @@ class Player:
         self._tip(None)
         if self._replay is not None:
             self.failed = ""
+            self._pace_budget, self._pace_last, self._pace_from, self._pace_lift = 0.0, None, None, None
+            self._pace_lift_due = False
             self.timer.start()
             return
         # 途中の絵はキャンバスに重ねない（覗く窓は外した）。レイヤーに描き込むときは今見えている絵から始める
@@ -1182,8 +1184,15 @@ class Player:
     def _tick(self):
         if self._replay is not None:
             try:
-                frame, tip = self._replay.frame()
-                for _ in range(1, getattr(self._replay, "visual_rate", 1)):
+                pace = getattr(self._replay, "pace_px_s", None)
+                if pace:
+                    got = self._paced_step(pace)
+                    if got is None:
+                        return   # 前のコマで進みすぎた分だけ、筆をそこに止めて待つ
+                    frame, tip = got
+                else:
+                    frame, tip = self._replay.frame()
+                for _ in range(1, 1 if pace else getattr(self._replay, "visual_rate", 1)):
                     try:
                         frame, tip = self._replay.frame()
                     except StopIteration:
@@ -1246,6 +1255,67 @@ class Player:
         if self._paint_into is None and not self._on_screen():
             return   # 窓が隠れている・最小化しているときは、時間だけ進めて絵は作らない（見えない絵の計算と変換を省く）
         self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
+
+    PACE_MOST_STEPS = 400   # 1 コマで進める再生の区切りの数の上限（区切りの細かい再生で、1 コマの計算が長くならないように）
+
+    def _paced_step(self, pace: float):
+        """筆の道のりで進める再生（replay.pace_px_s を持つ Plus の再生）。実際に経った時間 × pace（画素／秒）の道のりだけ、
+        再生の区切り（replay.step）を進めてから 1 コマ見せる。区切りの大きさは再生ごと・工程ごとに違い、前は 1 コマに 1 区切り
+        だったので、区切りの大きい工程は速すぎ、小さい工程は遅すぎた。進みすぎた分は次のコマで筆を止めて返す（None を返す）。
+        筆を上げる区切り（None）はそのコマで見せて止まる。上げて次の所へ移る道のりは、筆を上げて移る速さ（replay.travel_px_s。
+        無ければ描く速さ）で払う。前の 1 回ごとに人の手の上げ下ろしの秒（tool_motion.PEN_LIFT_S）を払う形では、線の工程の
+        数百回の上げ下ろしで、描く時間より待つ時間が長くなった"""
+        import math
+        import time
+        now = time.monotonic()
+        # 1 コマは少なくとも再生の間隔 1 つ分（窓の時計は TICK_MS より短くは来ない。手で _tick を続けて呼ぶ試験でも進む）
+        tick = self.TICK_MS / 1000.0
+        dt = tick if self._pace_last is None else min(self.MAX_LAG, max(tick, now - self._pace_last))
+        self._pace_last = now
+        self._pace_budget = min(self._pace_budget + pace * dt, pace * self.MAX_LAG)
+        replay = self._replay
+        if getattr(self, "_pace_lift_due", False):
+            # 前のコマの途中で筆を上げた。上げた筆先はこのコマで見せる（筆を上げたコマで新しい画素が出ないように）
+            self._pace_lift_due = False
+            picture = getattr(replay, "picture", None)
+            return (picture() if picture is not None else None), None
+        if self._pace_budget <= 0:
+            return None
+        step, picture = getattr(replay, "step", None), getattr(replay, "picture", None)
+        if step is None or picture is None:   # 区切りだけを進める口の無い再生は、1 コマに 1 区切り
+            step = picture = None
+        tip = frame = shown = None
+        for taken in range(self.PACE_MOST_STEPS):
+            try:
+                if step is not None:
+                    tip = step()
+                else:
+                    frame, tip = replay.frame()
+            except StopIteration:
+                if not taken:
+                    raise   # 前のコマで最後の絵を見せ終えた。ここで工程を終える
+                break   # このコマの途中で終わりまで進んだ。このコマで最後の絵を見せ、次のコマで終える
+            if tip is None:
+                if self._pace_from is not None:
+                    self._pace_lift = self._pace_from
+                self._pace_from = None
+                if taken and shown is not None:
+                    # このコマで置いた画素は、置いた筆先と一緒に見せ、筆を上げるのは次のコマ
+                    self._pace_lift_due = True
+                    tip = shown
+                break
+            here = (float(tip[0]), float(tip[1]))
+            if self._pace_from is not None:
+                self._pace_budget -= math.dist(self._pace_from, here)
+            elif getattr(self, "_pace_lift", None) is not None:
+                air = getattr(replay, "travel_px_s", None) or pace
+                self._pace_budget -= math.dist(self._pace_lift, here) * pace / air
+                self._pace_lift = None
+            self._pace_from = here
+            shown = tip
+            if self._pace_budget <= 0 or step is None:
+                break
+        return (picture() if picture is not None else frame), tip
 
     def _phase_frame_end(self, start: float, stop: float) -> float:
         """描き終わりと次の筆の入りを別々のフレームにする。"""
@@ -1612,7 +1682,10 @@ class Player:
             st = self.style()
             if st is not None and kind != "erase":
                 r *= st.tip
-            show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing)
+            # Plus の再生（筆の道のりで進める再生）は、太い筆・広い塗りでも描いている間は筆の大きさの円を出す。前は細かい所だけに
+            # 出し、塗りの工程（筆の半径が絵の短い辺の 15 分の 1）では円が出なかった
+            ring = getattr(self._replay, "pace_px_s", None) is not None
+            show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing, **({"ring": True} if ring else {}))
         except Exception:   # noqa: BLE001  見せ方の添え物の失敗で、筆の再生を止めない
             pass
 
