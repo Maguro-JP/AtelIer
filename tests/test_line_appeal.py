@@ -134,9 +134,10 @@ class LineAppealOnRealFigure(unittest.TestCase):
         th = th[th > 0]
         self.assertGreaterEqual(float(np.percentile(th, 90) / np.percentile(th, 10)), 1.9)
         self.assertGreaterEqual(taper_share(outer), 0.55)
-        # 再現率は前（0.977）から下げない。Actions の Linux では同じ絵で 0.976 になり（12 月 13 日の main の実行）、
-        # 手元と 0.001 違う（丸めの違いとみているが、確かめていない）ので、その分だけ許す
-        self.assertGreaterEqual(self.clean_fit["recall"], 0.976, self.clean_fit)
+        # 再現率は前から下げない。正解の線（trace_lines.drawn_truth）は、前は長い辺 1024 画素に縮めて測り、2 画素の許しが元の絵の
+        # 3.8 画素だった（前の線で 0.977）。今は元の大きさで測るので許しが狭い。同じ元の大きさの正解で比べると、前の線は 0.887、
+        # 縮めずになぞる今の線は 0.971。Actions の Linux と手元の 0.001 の違い（12 月 13 日の main の実行）の分だけ許す
+        self.assertGreaterEqual(self.clean_fit["recall"], 0.97, self.clean_fit)
 
 
 if __name__ == "__main__":

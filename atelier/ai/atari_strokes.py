@@ -906,10 +906,22 @@ OBJECT_BIG = 0.08      # この広さ以上の色の塊は、それだけで 1 �
 BACKDROP_NEAR = 28     # 地の色とこの値（RGB の各成分）より近い塊は地（なだらかな背景が左右 2 つの塊に割れた絵。私の推測）
 THIN = 0.05           # 平均の太さ（広さ ÷ 長さ）が絵の短い辺のこの割合より細く、2 つの大きな塊に挟まれた塊は境の色の筋（私の推測）
 BACKDROP_DRAWN = 0.5    # 人物のいる絵で、行ごとの背景と色の違う画素がこの割合より少ない塊は地（私の推測）
+OBJECT_FIND = 256     # 物があるかを見る色の塊の大きさ（長い辺）。人物 1 人の絵（物が無い）は、この大きさで読んで終わる
+OBJECT_GRID = 768     # 物が見つかった絵だけ、物の形を測り直す大きさ（長い辺）。256 では 1 升が元の絵の 10〜14 画素になり、外形が物の縁から外れた。
+                      # 設定画（3508×2480、人物 3 人）で、物の外形が絵の縁の近くを通る割合は 256 で 0.837、768 で 0.98（1024 でも 0.976 で、
+                      # 時間だけが延びた）
 OBJECTS_MOST = 12      # 当たりを付ける物の数の上限（大きい順。描く手の負担と見やすさのため。私の推測）
 
 
 def objects(base, person=None):
+    """絵の中の物（人物のほか）。OBJECT_FIND の大きさで物があるかを見て、あれば OBJECT_GRID の大きさで測り直す（中身は _objects）"""
+    found = _objects(base, person, OBJECT_FIND)
+    if not found:
+        return found
+    return _objects(base, person, OBJECT_GRID) or found
+
+
+def _objects(base, person, grid):
     """絵の中の物（人物のほか）を、色の塊から見つける。返すのは大きい順の
     [{"box": (x0, y0, x1, y1), "center": (x, y), "angle": 向きの度, "length": 長さ, "width": 幅, "area": 割合, "outline": [(x, y)]}]。
     - 色の近い画素の塊（felzenszwalb）に分け、地（絵の縁を一番長く占める塊。紙・空・背景の壁）と、四辺すべてに触れる塊、
@@ -928,7 +940,7 @@ def objects(base, person=None):
     except Exception:   # noqa: BLE001  部品が無ければ物の当たりは引かない
         return []
     w, h = base.size
-    scale = min(1.0, 256 / max(w, h))
+    scale = min(1.0, grid / max(w, h))
     gw, gh = max(8, round(w * scale)), max(8, round(h * scale))
     small = np.asarray(base.convert("RGB").resize((gw, gh), Image.Resampling.BOX))
     labels = felzenszwalb(small, scale=260, sigma=1.1, min_size=max(10, round(gw * gh * 0.0015)))
