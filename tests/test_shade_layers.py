@@ -4,7 +4,7 @@
 - 工程の順は 清書 → 下塗り（塗り）→ 影 → 明暗 → ハイライト → 仕上げ で、「工程 i/N 名前」に 影・明暗・ハイライト が出る
 - 描き終わると、窓に「影」「明暗」「ハイライト」の 3 枚が別々にあり、どれも中身がある（Pro は本物の窓、Plus は工程の絵）
 - 塗りのレイヤーには影・明暗・ハイライトを混ぜない（3 枚を隠すと、塗りの工程の絵の見え方に戻る）
-- 影は影のレイヤーにだけ描く。線画と清書のレイヤーには、影の斜線を 1 本も描かない（Pro と Plus）
+- 影の色は影のレイヤーにだけ描く。Pro の線画のレイヤーには影・明暗のペンの斜線を描き、清書には描かない。Plus の線画と清書には描かない
 - 塗りは塗りだけで完成している。影・明暗・ハイライト・仕上げを隠すと、肌は 1 色の肌の色で、ハイライトの所に跡が無く、
   人物の中に紙の見える穴が無い（Pro は本物の窓で道具が描いたレイヤー、Plus は塗りの段の絵）
 """
@@ -27,7 +27,7 @@ from tests.test_phase_tools import Clean, Rec  # noqa: E402
 
 W, H = 160, 240
 SHADES = ("影", "明暗", "ハイライト")
-SHADOW_WHAT = "線で入れる影"   # 前の版が線画と清書に引いた、影の斜線のストロークの名前
+SHADOW_WHAT = "線で入れる影"   # 線画の影・明暗のペンの斜線のストロークの名前（atelier/ai/ink_shadow.py）
 
 
 def shadow_pixels(strokes, size) -> int:
@@ -138,18 +138,20 @@ class ProShadeLayersTest(unittest.TestCase):
         self.assertLess(layers.index("影"), layers.index("明暗"))
         self.assertLess(layers.index("明暗"), layers.index("ハイライト"))
 
-    def test_no_shadow_in_line_art_or_clean_ink(self):
-        """線画と清書の工程の絵には、影の斜線が 1 本も無い（影は影のレイヤーにだけ描く。直す前は 17 本 374 画素と 16 本 357 画素）"""
+    def test_line_art_has_pen_shading_and_clean_ink_has_none(self):
+        """Pro の線画の工程の絵には、影・明暗のペンの斜線（線で入れる影）がある。0.1.270 で線画から外して消えた（デグレ）ので戻した。
+        清書は線画の道（影の線を含まない）からなぞるので、清書の工程の絵には影の斜線が無い"""
         rows = {r["phase"]: r for r in self.got["phases"]}
-        for name in ("線画", "清書"):
-            self.assertNotIn("shadow_strokes", rows[name]["numbers"], name)
-        seen = set()
+        self.assertGreater(rows["線画"]["numbers"].get("shadow_strokes", 0), 0)
+        self.assertNotIn("shadow_strokes", rows["清書"]["numbers"])
+        seen = {}
         for im in self.shown:
             tag = im.info[phases.PHASE_TAG]
             if tag["layer"] in ("線画", "清書"):
-                seen.add(tag["layer"])
-                self.assertEqual(shadow_pixels(tag.get("strokes"), im.size), 0, tag["layer"])
-        self.assertEqual(seen, {"線画", "清書"})
+                seen[tag["layer"]] = shadow_pixels(tag.get("strokes"), im.size)
+        self.assertEqual(set(seen), {"線画", "清書"})
+        self.assertGreater(seen["線画"], 0)
+        self.assertEqual(seen["清書"], 0)
 
     def test_window_keeps_three_separate_layers(self):
         """本物の窓に Pro の工程の絵を流すと、影・明暗・ハイライトの 3 枚が別々にあり、どれも中身がある。
