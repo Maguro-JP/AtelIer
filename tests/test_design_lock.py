@@ -296,5 +296,39 @@ class RoughPictureTest(unittest.TestCase):
                 self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")
 
 
+# 利用者の決めた工程の画材の表。この表を変えるのは利用者の指示があったときだけ。
+# 変えるときは docs/knowledge/decisions.md に、指示の日付と原文を書いてから変える。
+# AI の判断（見た目が良くなる、模型に合う等）で変えてはならない（0.1.293 で線画を勝手に鉛筆にした）。
+USER_MEDIA = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen",
+              "塗り": "brush", "影": "brush", "明暗": "brush", "ハイライト": "brush", "仕上げ": "brush"}
+
+
+class PhaseMediumLockTest(unittest.TestCase):
+    """工程の画材を、表（pro_design.PHASES）・文書（design-rules.md）・描く側・窓のレイヤーの 4 か所で固定する"""
+
+    def test_table_matches_the_user_decision(self):
+        from atelier.ai import pro_design as d
+        self.assertEqual({p.name: p.medium for p in d.PHASES}, USER_MEDIA,
+                         "利用者の決めた工程の画材と表が違う。利用者の指示なしに変えていないか")
+
+    def test_design_rules_document_states_the_same_media(self):
+        text = (ROOT / "docs" / "knowledge" / "design-rules.md").read_text(encoding="utf-8")
+        self.assertIn("ラフは鉛筆、線画はペン、清書は Gペンで描く", text)
+        doc = __import__("atelier.ai.pro_design", fromlist=["x"]).__doc__
+        self.assertIn("ラフ画（鉛筆）→ アタリ（色鉛筆）→ 線画（ペン）→ 清書（G ペン）", doc)
+
+    def test_drawing_side_and_window_layers_use_the_same_media(self):
+        from atelier.ai import pro_design as d
+        from atelier.paint import pro_layers
+        for p in d.LINES:
+            self.assertEqual(phases.TOOL_OF[p.name], USER_MEDIA[p.name], p.name)
+            self.assertEqual(phases.tool_of(p.name), USER_MEDIA[p.name], p.name)
+        for kind, tool in pro_layers.TOOL_OF.items():
+            name = d.phase(kind).name if d.phase(kind) else kind
+            if name in USER_MEDIA:
+                self.assertEqual(tool, USER_MEDIA[name], f"窓のレイヤー「{kind}」の画材")
+        self.assertEqual(pro_layers.TOOL_OF.get("線画"), "pen")
+
+
 if __name__ == "__main__":
     unittest.main()
