@@ -2853,8 +2853,8 @@ class Studio:
             layer=numbers.get("display_layer")
             # Review images are saved as evidence, but should not flash the
             # complete guide before the user sees the line/pigment process.
-            # Plus starts at ink, without construction stages in the plan.
-            if on_preview is None or layer is None or layer in ("ラフ画", "アタリ"):
+            # Plus は Pro と同じ工程の順に、ラフ画とアタリ（下描き）から窓のレイヤーへ描く（plus_pipeline.sketch_progress）
+            if on_preview is None or layer is None:
                 return
             im.info[phases.PHASE_TAG]={"phase":row["phase"],"layer":layer,"tool":numbers.get("tool"),
                 "strokes":row.get("drawing_strokes",[]),"draw_on_layer":False,"plus_trace":True,

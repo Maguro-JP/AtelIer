@@ -489,6 +489,57 @@ def _clean_legacy_ink(ink):
     return cleaned
 
 
+def figure_seen(reference) -> bool:
+    """絵に人物が写っているか。顔の肌の中に目の対が読めたときだけ True（eye_strokes.find。模型は呼ばない）。
+    頼みの言葉や題材の決め打ちで人物とみなさない（風景・無機物・動物・空想・文字・記号の絵で、人物の骨組みの線を引かない）"""
+    try:
+        from atelier.ai import eye_strokes
+        return eye_strokes.find(reference) is not None
+    except Exception:   # noqa: BLE001  読めなければ人物とみなさない
+        return False
+
+
+def sketch_progress(reference, stop=lambda:None, *, person=None):
+    """Plus のラフ画（鉛筆）とアタリ（色鉛筆）の段。Pro と同じ部品（rough_strokes.pencil_plan、atari_strokes.strokes）で、
+    生成した絵から線を起こす。模型は呼ばない（体の点の模型も部位分けの模型も読まない。部位分けは読んだ物があるときだけ使い、
+    体の点の代わりに主役の塊の目印 body_frame.measure(絵, {}) で骨組みを引く）。Plus は Pro より速い決まりなので、
+    Pro のようにラフ画とアタリを検品して描き直すことはしない。線が作れない段は、ストロークを空にして返す（呼ぶ側が工程の数から外す）。
+    工程はどの題材にも同じ（人物を前提にしない）。アタリの人物の骨組みの線は、person が True のときだけ引く。
+    person が None なら、絵に人物が写っているか（figure_seen）で決める
+    返すのは (絵, ストローク, レイヤー, 画材) を ラフ画 → アタリ の順に"""
+    from atelier.ai import phase_tools, pro_design
+    from atelier.paint.stroke_render import render
+
+    stop()
+    rough = []
+    try:
+        from atelier.ai import rough_strokes
+        rough, _info = rough_strokes.pencil_plan(reference)
+    except Exception:   # noqa: BLE001  線が作れない絵は、色の塊の境目から鉛筆の線を起こす（Pro の d_thumbs と同じ落とし方）
+        rough = []
+    if not rough:
+        try:
+            from atelier.ai import scene_strokes
+            paths, _masses, ground = scene_strokes.composition(reference)
+            rough = scene_strokes.pencil(reference, paths, ground)
+        except Exception:   # noqa: BLE001
+            rough = []
+    tool = pro_design.medium_of("ラフ画")
+    yield (render(rough, reference.size) if rough else None), rough, "ラフ画", tool
+    stop()
+    atari = []
+    try:
+        from atelier.ai import atari_strokes, body_frame
+        if person is None:
+            person = figure_seen(reference)
+        frame = body_frame.measure(reference, {})
+        atari, _rec = atari_strokes.strokes(reference, frame, labels=phase_tools.parts_known(reference), person=person)
+    except Exception:   # noqa: BLE001  測れる物が無い絵（人物でなく、地平線も消失点も読めない）では、アタリの線は無い
+        atari = []
+    tool = pro_design.medium_of("アタリ")
+    yield (render(atari, reference.size) if atari else None), atari, "アタリ", tool
+
+
 def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     """Replay real pen paths on blank paper, labeled as generated-guide tracing."""
     from atelier.ai import scene_strokes
@@ -554,6 +605,64 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
         yield render(ops,reference.size),ops,layer,tool
 
 
+# Plus の工程。名前・順番・画材・レイヤーは Pro の設計の表（pro_design.PHASES）をそのまま使う（書き写さない）
+from atelier.ai import pro_design  # noqa: E402
+PLUS_STAGE = "下絵なぞり・"   # 生成した絵（下絵）をなぞって描く段の印。Pro で道具から描いた絵と取り違えないための名前
+PLUS_PHASES = pro_design.NAMES
+PLUS_LINES = tuple(p.layer for p in pro_design.LINES)
+PLUS_COLORS = tuple(p.layer for p in pro_design.COLORS)
+LEAK_DARK = 0.005    # stage_check: 塗りで、手本の暗い所（L < 30）が明るく（L > 50）なった画素の割合の上限（液漏れ。私の推測）
+LEAK_LIGHT = 0.0005  # stage_check: 塗りで、手本の明るい所（L > 85）が暗く（L < 50）なった画素の割合の上限（私の推測）
+SHADE_WORDS = ("影", "斜線", "ハッチ")   # 線の段に入ってはいけないストロークの what（影は影の段だけが描く）
+
+
+def stage_check(layer, frame, ops, reference, *, previous=None):
+    """描いた段を、その段の役目で確かめる。返すのは {"problems": [...], 数字...}。problems が空なら通った。
+    - 線の段（ラフ画・アタリ・線画・清書）: 線が 1 本以上あり、白紙でないこと。アタリから後の線の段には影・斜線のストロークが無いこと
+    - 塗り: 固有色の塗りが隣の物へ流れていないこと（手本の暗い物が明るく、明るい物が暗くなった画素の割合。0.1.324 の液漏れ）
+    - 影・明暗・ハイライト: 前の色の段より手本（生成した絵）に近づくこと（遠ざかる段は描き足しになっていない）
+    - 仕上げ: 生成した絵と画素が全部同じこと（Plus は生成の絵を変えない）"""
+    import numpy as np
+    problems=[]
+    got={}
+    if layer in PLUS_LINES:
+        lines=[op for op in ops or () if op.get("points")]
+        got["strokes"]=len(lines)
+        ink=int((np.asarray(frame.convert("L"))<250).sum())
+        got["ink_px"]=ink
+        if not lines or not ink:
+            problems.append("線がありません")
+        if layer!="ラフ画":
+            shade=sum(1 for op in lines if any(w in str(op.get("what","")) for w in SHADE_WORDS))
+            got["shade_strokes"]=shade
+            if shade:
+                problems.append(f"影か斜線の線が {shade} 本あります")
+        return dict(got,problems=problems)
+    a=np.asarray(frame.convert("RGB").resize(reference.size),dtype=np.int16)
+    r=np.asarray(reference.convert("RGB"),dtype=np.int16)
+    got["diff_px"]=int((a!=r).any(axis=2).sum())
+    if layer=="塗り":
+        from skimage.color import rgb2lab
+        fl=rgb2lab(a.astype(np.uint8)/255.0)[...,0]
+        rl=rgb2lab(r.astype(np.uint8)/255.0)[...,0]
+        n=max(1,fl.size)
+        dark=int(((rl<30)&(fl>50)).sum())
+        light=int(((rl>85)&(fl<50)).sum())
+        got.update(dark_to_light=dark,light_to_dark=light)
+        if dark>LEAK_DARK*n or light>LEAK_LIGHT*n:
+            problems.append(f"塗りの色が隣の物へ流れています（暗→明 {dark} 画素、明→暗 {light} 画素）")
+    elif previous is not None:
+        p=np.asarray(previous.convert("RGB").resize(reference.size),dtype=np.int16)
+        before=float(np.abs(p-r).mean())
+        after=float(np.abs(a-r).mean())
+        got.update(mean_diff_before=round(before,3),mean_diff_after=round(after,3))
+        if after>before:
+            problems.append("前の段より生成した絵から遠ざかりました")
+    if layer=="仕上げ" and got["diff_px"]:
+        problems.append(f"仕上げが生成した絵と {got['diff_px']} 画素違います")
+    return dict(got,problems=problems)
+
+
 class PlusReplayIncomplete(RuntimeError):
     """The worker did not receive a successful presentation receipt."""
     def __init__(self, layer, why, partial=None):
@@ -586,13 +695,19 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         if os.environ.get("ATELIER_EXPERIMENT_PLUS_SEPARATE_INK")=="1":
             from atelier.ai.plus_style import layout_for
             scene=layout_for(re.sub(r"\bmatte green pear\b","green pear",text,flags=re.I))
-        trace=lambda image,stop: trace_progress(image,stop,portrait=portrait,scene=scene)
+        def trace(image,stop):
+            yield from sketch_progress(image,stop,person=None)
+            yield from trace_progress(image,stop,portrait=portrait,scene=scene)
     rows=[]
     from atelier.ai.phases import count_note
     # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
     # 待ち終えてから名前だけを知らせたので、再生の間ずっと前の段の名前が出ていた。N は、これから必ず来る段（下の always）と、
     # ここまでに見せた段の数。なぞる下絵のレイヤーの数と、確かめの途中の段は前もって分からないので、来た時に N を足す
-    always=["生成した下敷き","下絵なぞり・塗り","指示と崩れの確認","仕上がりの確認"]
+    # 工程は Pro と同じ人の描き方の順（pro_design.PHASES の ラフ画 → アタリ → 線画 → 清書 → 塗り → 影 → 明暗 → ハイライト → 仕上げ）に
+    # 分け、工程ごとに別のレイヤーに描いて、描いた段ごとに確かめる（stage_check）。前は線画・清書と、塗りから後の 4 枚だけで、
+    # 下描き（ラフ画・アタリ）と仕上げが無く、N も段が来るたびに 4 → 9 と増えていた。今は初めに全部の段を数えて N を出し、
+    # 線を起こせなかった段だけを外す（drop）
+    always=["生成した下敷き",*(PLUS_STAGE+name for name in PLUS_PHASES),"指示と崩れの確認","仕上がりの確認"]
     shown=[0]
     def announce(name):
         shown[0]+=1
@@ -602,10 +717,14 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         say(f"工程 {shown[0]}/{n}「{name}」")
         say(count_note(shown[0],n,shown[0]))   # Plus は描き直さないので、累計は見せた段の数と同じ
 
+    def drop(name):
+        """来なかった段（線を起こせなかったラフ画・アタリなど）を、これから来る段の数から外す"""
+        if name in always:
+            always.remove(name)
+
     def stage(name, image, *, uninspected=False, announced=False, **facts):
         nonlocal t_stage
-        hidden=facts.get("display_layer") in ("ラフ画", "アタリ")   # 窓に出さない下絵の段は、番号にも数えない
-        if not announced and not hidden:
+        if not announced:
             announce(name)
         path=keep/f"{len(rows)+1:02d}-{name}.png"
         image.save(path)
@@ -619,6 +738,8 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             row["uninspected"]=True
         if "left" in facts:
             row["found"]=list(facts["left"])
+        if facts.get("check",{}).get("problems"):
+            row["found"]=list(facts["check"]["problems"])
         t_stage=now
         rows.append(row)
         if on_stage:
@@ -732,24 +853,37 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         return output,review,log,time.perf_counter()-begin
 
     trace_marks={}
+    checked_stages=[]
     def replay_initial(source):
+        seen=set()
         for frame,ops,layer,tool in trace(source,stop):
-            if not ops:
+            seen.add(layer)
+            if not ops or frame is None:
+                drop(PLUS_STAGE+layer)
                 continue
             trace_marks[layer]=ops
-            stage("下絵なぞり・"+layer,frame,strokes=len(ops),source="generated_guide",
+            check=stage_check(layer,frame,ops,source)
+            checked_stages.append((layer,check))
+            stage(PLUS_STAGE+layer,frame,strokes=len(ops),source="generated_guide",
                   preview_only=True,display_layer=layer,tool=tool,drawing_strokes=ops,
-                  follow_ink=layer in ("線画","清書"))
+                  follow_ink=layer in ("線画","清書"),check=check)
+        for layer in PLUS_LINES:
+            if layer not in seen:   # 渡された trace が出さなかった線の段（試験の trace など）
+                drop(PLUS_STAGE+layer)
         # Preview the generated pigment while inspection still runs. The
         # corrected image is a local delta over this result, not a new pass
         # beginning on the white canvas.
-        # 塗りは陰影を抜いた固有色にし、影・明暗・ハイライトはそれぞれ別のレイヤーに筆で描く（塗りに混ぜない）。
-        # 4 枚目は生成の絵そのものなので、重ねた見え方は前と同じ
+        # 塗り（下塗り）は陰影を抜いた固有色にし、影・明暗・ハイライト・仕上げはそれぞれ別のレイヤーに筆で描く（塗りに混ぜない）。
+        # 仕上げは生成の絵そのものなので、重ねた見え方は前と同じ
         from atelier.ai import light_steps
-        steps=light_steps.split(source)
-        for layer in ("塗り","影","明暗","ハイライト"):
-            stage("下絵なぞり・"+layer,steps[layer],source="generated_guide",preview_only=True,
-                  display_layer=layer,tool="brush",keep_ink=True)
+        steps=light_steps.split_finish(source)
+        previous=None
+        for layer in PLUS_COLORS:
+            check=stage_check(layer,steps[layer],None,source,previous=previous)
+            checked_stages.append((layer,check))
+            stage(PLUS_STAGE+layer,steps[layer],source="generated_guide",preview_only=True,
+                  display_layer=layer,tool=pro_design.medium_of(layer),keep_ink=True,check=check)
+            previous=steps[layer]
 
     initial=out
     with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
@@ -770,6 +904,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         stage("修正後なぞり・補修",out,source="checked_edit",preview_only=True,
               display_layer="仕上げ",tool="brush",keep_ink=True,repair_bounds=repair)
     defects = [d.note for d in review.defects]
+    defects += [f"工程の確かめ（{name}）: {problem}" for name,check in checked_stages for problem in check["problems"]]
     unknown = list(review.unknown)
     if not defects and not unknown:
         unknown = ["仕上がりの目視確認は未実施"]
