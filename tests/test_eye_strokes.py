@@ -268,6 +268,26 @@ class EyePaintOrderTest(unittest.TestCase):
         self.assertEqual(sizes, sorted(sizes, reverse=True))
 
 
+class FullSizeFindTest(unittest.TestCase):
+    """長い辺 900 に縮めると目が 20 画素ほどになり読めなかった模型の絵（832×1216）でも、元の大きさで探し直して目の対を読む。
+    前は library/feedback/body ほか 47 枚で 12 組、探し直すと 22 組（前の 12 組は同じ）"""
+
+    PICTURES = ("library/feedback/body/2026-10-20/r21/r21-walk-s21001.jpg",
+                "library/feedback/body/2026-10-25/r33/r33-front-real-s33000.jpg",
+                "library/feedback/body/2026-10-25/r39/r39-armsup-real-s39000.jpg")
+
+    def test_eyes_of_model_pictures_are_found(self):
+        for name in self.PICTURES:
+            image = Image.open(ROOT / name).convert("RGB")
+            found = eye_strokes.find(image)
+            self.assertTrue(found, name)
+            self.assertEqual(len(found), 2, name)
+            (l0, t0, r0, b0), (l1, t1, r1, b1) = (e["box"] for e in found)
+            self.assertLess(r0, l1, name)                       # 左の目と右の目が並ぶ
+            self.assertLess(abs((t0 + b0) - (t1 + b1)) / 2, 15, name)   # 同じ高さ
+            self.assertLess(max(b0, b1), 0.25 * image.height, name)     # 顔のある上の方
+
+
 class UpperLidTest(unittest.TestCase):
     """上まぶたの線は、まつ毛の先を拾ってギザギザにならない（列ごとの一番上の暗い画素がまつ毛の先へ跳ねた）。
     模型が描いた実寸の絵 6 枚の 12 の目で、上まぶたの点の上下の向きが入れ替わる回数（1 画素未満の揺れは数えない）は、

@@ -15,6 +15,10 @@ import hashlib
 import math
 
 WORK_SIDE = 900        # 目を探す大きさ（長い辺）。全身の絵でも目が数画素に潰れない大きさ（私の推測）
+FULL_SIDE = 2000       # 900 で目の対が見つからない絵を、前の決まり（_skin）で探し直す大きさ（長い辺）。模型の絵（832×1216）を 900 に縮めると、
+                       # 目が 20 画素ほどの塊になり、目の穴がまぶたの線で閉じずに読めなかった（library/feedback/body ほか 47 枚で、
+                       # 読めた目は 12 組から 22 組。前に読めた 12 組は同じ）。これより大きい絵（4K）は、縮めずに読んでも読める目が増えず、
+                       # 時間だけが 3 倍になったので、ここで止める
 FACE_LEAST = 0.0015    # 肌の塊とみる広さの下限（測る大きさの絵の広さの倍。私の推測）
 EYE_LEAST = 12         # 目の穴とみる画素の数の下限（測る大きさで。私の推測）
 DARK = 95              # これより暗い画素（明るさ 0〜255）を、まぶたの線・まつ毛・瞳孔の暗い所とみる（私の推測）
@@ -260,11 +264,13 @@ def _find(rgb, labels):
 
     from atelier.ai.hair_strokes import _skin as strict_skin
     H, W = rgb.shape[:2]
-    tries = [(WORK_SIDE, False)] if labels is not None else [(WORK_SIDE, False), (WORK_SIDE, True), (PALE_SIDE, True)]
+    # 900 で読めなかった絵は、最後に元の大きさに近い FULL_SIDE で、前の決まり（_skin）でも探す。900 で読めた絵は前と同じ読み方のまま
+    tries = [(WORK_SIDE, False), (FULL_SIDE, False)] if labels is not None else \
+        [(WORK_SIDE, False), (WORK_SIDE, True), (PALE_SIDE, True), (FULL_SIDE, False)]
     pair = None
     for side, pale in tries:
         f = min(1.0, side / max(H, W))
-        if pale and side > WORK_SIDE and f * max(H, W) <= WORK_SIDE:
+        if side > WORK_SIDE and f * max(H, W) <= WORK_SIDE:
             continue   # 900 より大きく探せない絵（元が小さい）は、同じ大きさで 2 度探さない
         if f < 1.0:
             small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize(
