@@ -261,6 +261,12 @@ def adapter_name(path) -> str:
     return "lora_" + re.sub(r"\W+", "_", Path(path).stem)[:40]
 
 
+def peft_ready() -> bool:
+    """diffusers が LoRA を読める（peft がある）か。無いと load_lora_weights が例外になり、理由の分かりにくい知らせになった"""
+    import importlib.util
+    return importlib.util.find_spec("peft") is not None
+
+
 def apply(pipe, chosen, scale: float = 0.8, state: dict | None = None, model_family: str = "") -> str | None:
     """pipe に LoRA を重ねる。chosen は道 1 つか [(道, 強さ), …]。空なら外す。
     系統の合わない物と読めない物は外して理由を返す（描くのは止めない）"""
@@ -285,6 +291,9 @@ def apply(pipe, chosen, scale: float = 0.8, state: dict | None = None, model_fam
             return "、".join(notes) or None
         if not hasattr(pipe, "load_lora_weights"):
             return "この模型は LoRA を重ねられません"
+        if not peft_ready():
+            state["loaded"], state["lora"] = [], ""
+            return "LoRA を重ねる部品（peft）が入っていないので、LoRA を重ねずに描きます。「絵を描く部品」を入れ直すと入ります"
         for p, _s in want:
             if p not in loaded:
                 q = Path(p)
