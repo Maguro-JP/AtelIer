@@ -97,8 +97,18 @@ def ease(u):
     return u + EASE * np.sin(2 * np.pi * u) / (2 * np.pi)
 
 
+_EASE_TABLES: dict = {}
+
+
 def ease_table(n: int = 1025):
-    """ease の逆（時刻の割合 → 道のりの進み）を引くための表 (時刻の割合, 進み)"""
-    import numpy as np
-    u = np.linspace(0.0, 1.0, n)
-    return ease(u), u
+    """ease の逆（時刻の割合 → 道のりの進み）を引くための表 (時刻の割合, 進み)。
+    道具の筆はコマごとに引くので、表は n ごとに 1 回だけ作って使い回す（書き換えられないようにして渡す）"""
+    got = _EASE_TABLES.get(n)
+    if got is None:
+        import numpy as np
+        u = np.linspace(0.0, 1.0, n)
+        t = ease(u)
+        u.flags.writeable = False
+        t.flags.writeable = False
+        got = _EASE_TABLES[n] = (t, u)
+    return got

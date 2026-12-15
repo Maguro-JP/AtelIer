@@ -1,6 +1,7 @@
 """Brush-path presentation of the accepted Plus raster (not new painting)."""
 import math
 import threading
+import time
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -67,7 +68,17 @@ def _near_chains(chains, start, size):
     return out
 
 
+def _union(box, other):
+    """2 つの箱 (左, 上, 右, 下) を囲む箱。box が None なら other"""
+    if box is None:
+        return tuple(other)
+    return min(box[0], other[0]), min(box[1], other[1]), max(box[2], other[2]), max(box[3], other[3])
+
+
 class _PathReplay:
+    # 前のコマから画素を置いた所の箱。画面の糸が、変わった所だけを筆の途中のレイヤーへ写し直すのに使う（take_dirty）
+    _dirty = None
+
     def __init__(self, before, after):
         from atelier.app.window.image_convert import qimage_from_pil
         self.before = before.convert("RGB")
@@ -101,6 +112,7 @@ class _PathReplay:
             return False
         self.current.paste(self.after.crop(box), (left, top), mask)
         self.remaining.paste(0, box, mask)
+        self._dirty = _union(self._dirty, box)
         self.last_capsule = (start, end, radius)
         return True
 
@@ -244,6 +256,16 @@ class _PathReplay:
         tip = next(self.steps)
         return qimage_from_pil(self.current), tip
 
+    def take_dirty(self):
+        """前に呼んでから画素を置いた所を囲む箱 (左, 上, 右, 下)。置いていなければ None"""
+        box, self._dirty = self._dirty, None
+        return box
+
+    def region(self, box):
+        """今の絵の box の中の RGB（uint8 の配列）"""
+        import numpy as np
+        return np.asarray(self.current.crop(box))
+
 
 class ColorReplay:
     """Plus の塗りの工程を、人の塗り方で 1 色ずつ塗って見せる。
@@ -262,7 +284,7 @@ class ColorReplay:
     使うのは numpy と Pillow だけ（配る版に scipy と scikit-image は入っていない）。
     """
 
-    def __init__(self, before, after, *, repaired=False):
+    def __init__(self, before, after, *, repaired=False, ahead=False):
         import numpy as np
         from atelier.app.window.image_convert import qimage_from_pil
         self.before = before.convert("RGB")
@@ -289,7 +311,7 @@ class ColorReplay:
         self._grouped = {}
         self._ready = threading.Event()
         threading.Thread(target=self._group_in_background, daemon=True).start()
-        self.steps = self._paint()
+        self.steps = self._ahead() if ahead else self._paint()
 
     # 中を埋める筆が、形の縁と境目の筋の画素にだけさらに届かせる分（rim_reach）、残った画素を最後の 1 画素の筆で埋めるか
     # （sweep_left）、境目の筋を置くために色の箱を広げる画素の数（box_margin）。Plus はどれも使う（縁と筋を前の絵のまま
@@ -301,6 +323,77 @@ class ColorReplay:
     # 見えている筆先から離れた筆の始めへ、筆を付けたまま滑らせて見せるか（_stroke。Plus は使う。Pro の塗りの計画 fill_plan は
     # 筆先の位置を計画の点として使うので、滑らせる点を入れない）
     slide_visible = True
+
+    _dirty = None   # 前のコマから画素を置いた所の箱（_PathReplay と同じ）
+    _log = None     # 先に塗る写し（_ahead）だけが持つ、前のコマから置いた画素の番号（絵全体の平らな番号）の並び
+    # 窓の Plus の塗りが _ahead を使うか。筆が画素を置いた区切り（_dab）をコマごとに数える試験は、_dab が画面の糸で同じコマに
+    # 呼ばれる _paint で数える（_ahead のコマが _paint と同じことは tests/test_replay_frame_by_box.py が確かめる）
+    AHEAD = True
+    AHEAD_FIRST_WAIT = 0.1   # _ahead の初めのコマだけ、裏の塗りの初めのコマを待つ秒（小さな絵は、初めのコマから塗り始める）
+
+    def _ahead(self):
+        """_paint と同じコマを、裏の糸で先に塗った写しから受け取って出す（窓の Plus の塗りが使う）。
+
+        _paint は、色ごと・形ごとの筆の通り道（_inner_depth・_shape_path・_walk_nearest）を、その形の初めのコマの中で計算する。
+        実寸（768×1152）の塗りでは 1 コマに 5〜9 秒かかる所があり、その間は画面の糸が止まった（窓が応答なしになる）。
+        裏の糸で同じ _paint を写し（同じ画素と同じ決まり）に走らせ、コマごとに置いた画素の番号と筆先を並べておく。
+        画面の糸は並んだコマを順に受け取り、同じ画素を手本から置くだけにする。置く画素・順・筆先は _paint と同じで、
+        裏の塗りが追いついていないコマだけ、筆を上げたまま（None）待つ（色のまとめを待つ間と同じ）"""
+        import weakref
+        from collections import deque
+        import numpy as np
+        plan = ColorReplay.__new__(ColorReplay)
+        plan.__dict__.update(self.__dict__)   # 色のまとめ（_grouped・_ready）は同じ物を見る
+        plan._now, plan._left, plan._log = self._now.copy(), self._left.copy(), []
+        plan.steps = None
+        events, done, failed = deque(), threading.Event(), []
+        owner = weakref.ref(self)
+
+        def work():
+            try:
+                for tip in plan._paint():
+                    idx = np.concatenate(plan._log) if plan._log else None
+                    plan._log = []
+                    events.append((tip, idx, plan.color, plan.stage, plan.last_capsule))
+                    if owner() is None:
+                        return   # 見せる側が捨てられた（止めた・別の絵に替えた）。残りは塗らない
+            except Exception as error:   # noqa: BLE001  画面の糸で、同じ失敗として出し直す
+                failed.append(error)
+            finally:
+                done.set()
+        self._ahead_done = done   # 裏の塗りが終わったか（試験が、先に塗り終えてから受け取る形を作るのに使う）
+        threading.Thread(target=work, daemon=True, name="plus-paint-ahead").start()
+        return self._ahead_frames(events, done, failed)
+
+    def _ahead_frames(self, events, done, failed):
+        """_ahead の画面の糸の側。並んだコマを順に受け取り、置いた画素を手本から写して筆先を出す"""
+        goal, now, left = self._goal.reshape(-1, 3), self._now.reshape(-1, 3), self._left.reshape(-1)
+        w = self._now.shape[1]
+        first = True
+        while True:
+            finished = done.is_set()   # 先に読む（読んだあとに最後のコマが並んで終わっても、取りこぼさない）
+            if not events:
+                if finished:
+                    if failed:
+                        raise failed[0]
+                    return
+                if first:
+                    first = False
+                    end = time.monotonic() + self.AHEAD_FIRST_WAIT
+                    while not events and not done.is_set() and time.monotonic() < end:
+                        time.sleep(0.002)
+                    continue
+                yield None
+                continue
+            first = False
+            tip, idx, self.color, self.stage, self.last_capsule = events.popleft()
+            if idx is not None and len(idx):
+                now[idx] = goal[idx]
+                left[idx] = False
+                lo, hi = int(idx.min()), int(idx.max())
+                xs = idx % w
+                self._dirty = _union(self._dirty, (int(xs.min()), lo // w, int(xs.max()) + 1, hi // w + 1))
+            yield tip
 
     def _group_in_background(self):
         try:
@@ -321,9 +414,17 @@ class ColorReplay:
         return Image.fromarray(self._left.astype(np.uint8) * 255, "L")
 
     def frame(self):
-        from atelier.app.window.image_convert import qimage_from_pil
+        from atelier.app.window.image_convert import qimage_from_rgb_array
         tip = next(self.steps)
-        return qimage_from_pil(self.current), tip
+        # 毎コマ、絵全体を PIL へ写して RGBA へ直してから QImage にしていた（4 回の写し）。配列から 1 回で作る（画素は同じ）
+        return qimage_from_rgb_array(self._now), tip
+
+    take_dirty = _PathReplay.take_dirty
+
+    def region(self, box):
+        """今の絵の box の中の RGB（uint8 の配列。写さずに見る）"""
+        x0, y0, x1, y1 = box
+        return self._now[y0:y1, x0:x1]
 
     def _groups(self):
         """変わる画素を 1 色ずつにまとめる。返すのは (画素ごとの色の番号, 芯の色の表, 塗る順)"""
@@ -377,6 +478,10 @@ class ColorReplay:
             return False
         self._now[y0:y1, x0:x1][put] = self._goal[y0:y1, x0:x1][put]
         self._left[y0:y1, x0:x1][put] = False
+        self._dirty = _union(self._dirty, (x0, y0, x1, y1))
+        if self._log is not None:
+            ys, xs = np.nonzero(put)
+            self._log.append(((ys + y0) * self._now.shape[1] + (xs + x0)).astype(np.int64))
         self.last_capsule = (start, end, radius)
         return True
 

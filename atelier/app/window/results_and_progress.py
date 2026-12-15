@@ -557,7 +557,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
     def _show_guarded_plus_stage(self, image, tag, kind, live):
         """Reveal to an overlay first; commit only positively presented pixels."""
+        import numpy as np
         from PIL import ImageChops
+        from PySide6.QtCore import QRectF
         from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
@@ -630,16 +632,34 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 finally:
                     player.placing = False
 
+        before_rgb = np.asarray(before)
+        inked = {}   # 筆の途中のレイヤーに写し終えた QImage（同じ物なら、変わった所の箱だけを写し直す）
+
         def paint_into(frame):
             index = next((i for i, item in enumerate(canvas.layers) if item is brushed), None)
             if index is None:
                 return
-            fields = ImageChops.difference(before, replay.current).split()
-            ink = replay.current.convert("RGBA")
-            ink.putalpha(ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2]).point(
-                lambda p: 255 if p else 0))
-            brushed.image = qimage_from_pil(ink)
-            canvas.items[index].update()
+            box = replay.take_dirty()
+            if inked.get("image") is not brushed.image:
+                # 初めのコマ（と、レイヤーの絵が替えられたとき）は絵全体。色は今の絵、透明度は前の絵と違う画素だけ 255
+                fields = ImageChops.difference(before, replay.current).split()
+                ink = replay.current.convert("RGBA")
+                ink.putalpha(ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2]).point(
+                    lambda p: 255 if p else 0))
+                brushed.image = inked["image"] = qimage_from_pil(ink)
+                canvas.items[index].update()
+            elif box is not None:
+                # 2 コマ目からは、前のコマから筆が画素を置いた箱だけを同じ決まりで写し直す。前は毎コマ絵全体
+                # （768×1152 で 3.5 MB）の差・合成・写しを 8 回ほど行い、画面の糸がコマの間ずっと埋まっていた
+                x0, y0, x1, y1 = box
+                img = brushed.image
+                w = img.width()
+                px = np.frombuffer(img.bits(), np.uint8).reshape(img.height(), img.bytesPerLine())[:, :w * 4]
+                px = px.reshape(img.height(), w, 4)[y0:y1, x0:x1]
+                now = replay.region(box)
+                px[..., :3] = now
+                px[..., 3] = np.where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), 255, 0)
+                canvas.items[index].update(QRectF(x0, y0, x1 - x0, y1 - y0))
             canvas.replay_frame_changed.emit()
 
         restored = {id(item): (visible, opacity) for item, visible, opacity in dimmed}
@@ -663,7 +683,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return (job is self._worker and self.thread is not None and canvas.document_epoch == epoch
                     and canvas.buffer is None and stamp() == expected)
 
-        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair"))) if kind in pro.COLOR_KINDS
+        # 塗りの筆の通り道は裏の糸で先に塗って並べ（ahead）、画面の糸は並んだコマを写すだけにする（1 コマに数秒かかる形があった）
+        replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair")), ahead=ColorReplay.AHEAD) if kind in pro.COLOR_KINDS
                   else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
         outer = self
         run_frame = replay.frame

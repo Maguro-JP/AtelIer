@@ -24,6 +24,15 @@ def qimage_from_pil(im):
     return QImage(im.tobytes(), im.width, im.height, im.width * 4, QImage.Format_RGBA8888).copy()
 
 
+def qimage_from_rgb_array(rgb):
+    """(高さ, 幅, 3) の uint8 の配列から、qimage_from_pil と同じ画素（RGBA8888、不透明）の QImage を 1 回の写しで作る"""
+    import numpy as np
+    from PySide6.QtGui import QImage
+    rgb = np.ascontiguousarray(rgb, np.uint8)
+    h, w = rgb.shape[:2]
+    return QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888).convertToFormat(QImage.Format_RGBA8888)
+
+
 def qimage_to_pil_rgba(img):
     """レイヤー（QImage）を、透明度を保ったまま PIL にする"""
     from PySide6.QtGui import QImage
