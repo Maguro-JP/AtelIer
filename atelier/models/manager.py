@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal
-from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox,
                                QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget)
 
 from atelier.models.catalog import FILTERS, HIDDEN, SORTS, WORDS, ImageModel, catalog_images, family, fits, listed, machine, pick, verified_words
@@ -181,8 +181,12 @@ class ModelManager(QDialog):
         tools.addWidget(self.filter)
         tools.addWidget(self.sort)
         tools.addWidget(self.tag_button)
+        self.include_unrecommended = QCheckBox("推奨外も表示")
+        self.include_unrecommended.setToolTip("未確認・低評価の絵の模型も表示します。推奨や初回設定は変わりません")
+        self.include_unrecommended.toggled.connect(self.refresh)
         tools.addStretch()
         self.body.addLayout(tools)
+        self.body.addWidget(self.include_unrecommended)
         # 模型が多いので、並びだけを窓の中で流す（窓が画面より縦に長くならないように）
         from PySide6.QtWidgets import QScrollArea, QWidget as _W
         holder = _W()
@@ -273,6 +277,13 @@ class ModelManager(QDialog):
             return False
         return key == item.key if item.kind == "image" else Path(key).name == item.path.name
 
+    def _image_offers(self, catalog, mine):
+        if self.filter.currentText() == HIDDEN:
+            return catalog
+        if not self.include_unrecommended.isChecked():
+            return listed(catalog, mine)
+        return [m for m in catalog if not m.retired or m.repo in mine or m.user]
+
     def refresh(self):
         """絵の模型は目録の全部を絞り込みと並べ替えで出す。言葉の模型は手元の物と確かめ済みの物を出す"""
         while self.list.count():
@@ -292,8 +303,7 @@ class ModelManager(QDialog):
                                           "使用中" if auto else "使う", None if auto else self.use_auto))
             self.list.addWidget(self._sets_row())
         catalog = catalog_images()
-        # 一覧に出すのは、推奨に届いた物と手元の物と自分で足した物だけ（models.shown）。点の届かない物は見せない
-        offer = catalog if hiding else listed(catalog, mine)
+        offer = self._image_offers(catalog, mine)
         shown = pick(offer, self.filter.currentText(), self.sort.currentText(), self.chosen_tags, have=mine)
         known = {m.repo for m in catalog}
         # 目録に無い手元の物（前に取った物、手で置いた物）は、点やタグを持たないので「すべて」と「取得済み」でだけ出す。
@@ -568,7 +578,7 @@ class ModelManager(QDialog):
         clear = self.tag_menu.addAction("絞らない", lambda: self.set_tags([]))
         clear.setEnabled(bool(self.chosen_tags))
         self.tag_menu.addSeparator()
-        for t in all_tags(listed(catalog_images(), {it.key for it in installed() if it.kind == "image"})):
+        for t in all_tags(self._image_offers(catalog_images(), {it.key for it in installed() if it.kind == "image"})):
             a = self.tag_menu.addAction(t)
             a.setCheckable(True)
             a.setChecked(t in self.chosen_tags)
