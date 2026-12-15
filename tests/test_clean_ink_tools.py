@@ -42,6 +42,26 @@ class CleanInkUsesTwoPens(unittest.TestCase):
         self.assertGreaterEqual(pr[len(pr) // 2], 0.9, pr)
         self.assertLess(fine["width"], strokes[0]["width"])
 
+    def test_hairpin_does_not_pool_ink(self):
+        """折り返す細い線（前髪の先、手の小さな曲がり。間 6〜8 画素で戻る道）を G ペンで引いても、両側の線の間に紙の白が残る。
+        前は輪郭の太さ（9 画素）のまま引いて両側が重なり、丸い塊（インクだまり）になった（剣士の設定画の正面の前髪の先）"""
+        import math
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.instance() or QApplication([])
+        from atelier.ai import scene_strokes
+        from atelier.paint.stroke_render import render
+        size = (600, 2000)   # 剣士の設定画の人物と同じ大きさ（輪郭の太さが 9 画素になる）
+        for gap in (6, 8):
+            down = [(300.0, 100.0 + k) for k in range(0, 301, 3)]
+            tip = [(300 + gap / 2 - gap / 2 * math.cos(t / 8 * math.pi), 400 + gap / 2 * math.sin(t / 8 * math.pi)) for t in range(1, 8)]
+            up = [(300.0 + gap, 400.0 - k) for k in range(0, 301, 3)]
+            strokes = scene_strokes.ink(Image.new("RGB", size, "white"), [down + tip + up], "gpen", major_count=1)
+            self.assertGreater(strokes[0]["width"], gap)   # 折り返しを細くしなければ両側が重なる太さ
+            img = np.asarray(render(strokes, size).convert("L"))
+            for y in (150, 250, 350, 390):
+                self.assertGreater(int(img[y, 300 + gap // 2]), 200, (gap, y))
+
     def test_window_draws_each_part_with_its_own_tool(self):
         from PySide6.QtWidgets import QApplication
 

@@ -1515,14 +1515,18 @@ def _face_marks(base, lw):
     return out
 
 
-def _face_lines(base, drawn, lw):
-    """目が対で読めない絵（横顔、全身の中の小さな顔）の、目と眉の鉛筆の線。清書と同じ顔の線（trace_lines.face_lines）を、
-    元の大きさのまま軽い鉛筆で引く。drawn（当たりと大きい形のストローク）の長い線の近くは、その線が受け持つので引かない。
-    前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった"""
-    from atelier.ai import trace_lines
+def _face_lines(base, drawn, lw, *, skip_eyes=False):
+    """目と眉の鉛筆の線。清書と同じ顔の線（trace_lines.face_lines）を、元の大きさのまま軽い鉛筆で引く。
+    drawn（当たりと大きい形のストローク）の長い線の近くは、その線が受け持つので引かない。
+    前は目が読めないと顔に何も置かず、横顔の目と正面の眉が線にならなかった。skip_eyes のときは、目の印（_face_marks）が
+    受け持つ目の囲みの中を切って、眉と目の外の線だけを引く（白い肌の剣士で目が読めるようになると、目の印だけになって
+    本物の眉の形が消え、顔の線の一致が 0.637 から 0.447 に下がった）"""
+    from atelier.ai import eye_strokes, trace_lines
     w, h = base.size
     try:
         found = trace_lines.face_lines(base, [s["points"] for s in drawn], protect_least=FACE_PROTECT * min(w, h))
+        if skip_eyes:
+            found, _n = eye_strokes.cut_paths(found, 0, eye_strokes.find(base), base.size)
     except Exception:   # noqa: BLE001  顔の線が測れなくても、ほかの線は描く
         return []
     fw = max(1.0, 0.8 * lw)
@@ -1554,7 +1558,8 @@ def pencil_plan(base):
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
     details, back = _detail_lines(base, atari + forms, subject_full, lw)
-    details = (_face_marks(base, lw) or _face_lines(base, atari + forms, lw)) + details
+    marks = _face_marks(base, lw)
+    details = marks + _face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) + details
     tone = _tone_lines(base, subject, k, lw, rng)
     out = atari + forms + sketch + details + back + tone
     info = dict(info)

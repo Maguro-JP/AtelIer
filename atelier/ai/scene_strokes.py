@@ -323,6 +323,8 @@ GPEN_FLOOR = {"outer": 2.4, "inner": 1.9, "detail": 1.5}
 # 短い線）と髪の流れは細いペン（pen）で、筆圧で変わらない細い線にする。細いペンの線は入り抜きで細らないので、短い線も切れ端にならない
 FINE_TIERS = ("detail", "hair")   # 細いペンで引く線の段
 FINE_SCALE = {"detail": 1.0, "hair": 0.8}   # 細いペンの線の太さ（細部は G ペンの細部の太さのまま、髪の流れは中の線の 0.8 倍。私の推測）
+FOLD_SHARE = 0.6       # 折り返しの所の線の太さの上限（両側の線の間の倍）。両側の線の間に 4 割の白を残す（私の推測）
+FOLD_COS = -0.5        # 向きの差が 120 度より大きい（cos がこれより小さい）2 点を、折り返しの両側とみる。直角の角（90 度）は細くしない（私の推測）
 GPEN_LOW = 0.15        # 入り抜きの一番細い所の筆圧（Gペンの筆の min_size より上。私の推測）
 GPEN_TIP_PX = 0.7      # 入り抜きの先の一番細い太さ（画素）。これより細いと縁の薄い画素だけになり、線が途切れて点に見えた（私の推測）
 GPEN_LOOP_LOW = 0.7    # 閉じた輪（目・ボタン）のつなぎ目の筆圧。輪のつなぎ目で切れて見えないよう細くしすぎない（私の推測）
@@ -587,6 +589,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
             if is_hair[i] and not closed:
                 j1 = False
             _taper(mark, path, (j0, j1), width, closed=closed, low=FINE_LOW, body=FINE_BODY, joint=1.0, least=FINE_TAPER)
+            _thin_folds(mark, width, closed=closed, low=GPEN_TIP_PX / width)
             strokes.append(mark)
             continue
         mark = sh.stroke("gpen", (22, 22, 25), width, points, what, w, h, step=step)
@@ -616,6 +619,7 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         else:
             mark["points"] = [(x, y, gpen_pressure(s, dist[-1], width, closed=closed, joint_in=j0, joint_out=j1, low=tip))
                               for (x, y), s in zip(xy, dist)]
+        _thin_folds(mark, width, closed=closed, low=tip)
         strokes.append(mark)
         touches.extend((i, mark["points"][k][:2]) for k, joined in ((0, j0), (-1, j1)) if joined and mark["points"])
     _swell(strokes, touches)
@@ -627,6 +631,40 @@ def _gpen_ink(image, paths, *, major_count, accepted_pen_grid, hair=None, eyes=N
         # 顔の中の線なので細いペンで引く（太さの段はそのまま）
         strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), "pen", width_of=lambda tier: round(tiers[tier], 2))
     return strokes
+
+
+def _thin_folds(mark, width, *, closed, low):
+    """線が自分の別の所に折り返して近づく所（細い髪の束の先、手の小さな曲がり、鋭い角）で、太さを両側の線の間の FOLD_SHARE 倍まで
+    細くする（筆圧を下げる）。G ペンの太さ（輪郭で 9 画素ほど）のまま、間が 6〜17 画素の折り返しを引くと、両側の線が重なって
+    丸い塊（インクだまり）になった（剣士の前髪の先と手）。道に沿って太さより離れた点どうしだけを測る
+    （まっすぐ続く線の隣の点どうしは測らない）。折り返しは、近い 2 点の進む向きが FOLD_COS より逆を向く所（U の字の先、細い束の両側、
+    鋭い角）で、直角の角は細くしない"""
+    import numpy as np
+    from scipy.spatial import cKDTree
+    pts = mark["points"]
+    if len(pts) < 4 or width <= 0:
+        return
+    xy = np.asarray([p[:2] for p in pts], float)
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))])
+    total = arc[-1]
+    pairs = cKDTree(xy).query_pairs(width / FOLD_SHARE, output_type="ndarray")
+    if not len(pairs):
+        return
+    i, j = pairs[:, 0], pairs[:, 1]
+    along = np.abs(arc[i] - arc[j])
+    if closed:
+        along = np.minimum(along, total - along)
+    d = np.hypot(*(xy[i] - xy[j]).T)
+    tangent = np.gradient(xy, axis=0)
+    tangent /= np.maximum(np.hypot(*tangent.T), 1e-9)[:, None]
+    fold = (along >= width) & ((tangent[i] * tangent[j]).sum(axis=1) <= FOLD_COS)
+    if not fold.any():
+        return
+    gap = np.full(len(pts), np.inf)
+    np.minimum.at(gap, i[fold], d[fold])
+    np.minimum.at(gap, j[fold], d[fold])
+    cap = np.maximum(low, FOLD_SHARE * gap / width)
+    mark["points"] = [(x, y, round(min(p, float(c)), 3)) for (x, y, p), c in zip(pts, cap)]
 
 
 def _taper(mark, path, joints, width, *, closed, low, body, joint, least=0.0, tip_px=GPEN_TIP_PX):
@@ -686,6 +724,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
     下まぶた（細い）・瞳の線に替える。None なら前と同じ線。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
     影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
+    eyes = eye_strokes.for_ink(eyes)
     if eyes:
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
     if tool == "gpen":

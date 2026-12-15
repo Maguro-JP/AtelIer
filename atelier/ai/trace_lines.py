@@ -98,6 +98,10 @@ FACE_WHITE = 90.0     # 白目・ハイライトとみる明るさ（Lab の L�
 FACE_GRAY = 10.0      # 白目・ハイライトとみる色の薄さ（Lab の彩度）の上限
 FACE_NEAR = 3         # 長い道・置いた顔の線からこの画素の内は、同じ線の 2 本目として引かない（縮めた絵の道は元の線から 2 画素ほどずれる）
 FACE_SIDE = 7         # 点の 6 割より多くが長い道からこの画素の内を、間を変えずに走る顔の線は、髪の束の縁に並ぶ 2 本目として引かない（私の推測）
+FACE_JOIN = 3         # 顔の線の端を、FACE_NEAR にこれ（画素）を足した距離の内の線までつなぐ（私の推測）
+FACE_JOIN_TURN = 0.3  # つなぐ向きと端の向きの揃い（cos）の下限。横に並ぶ線へは曲げない（私の推測）
+FACE_DOT = 0.03       # ほかの線のそばの、これより短い（割合、短い辺）閉じた顔の線は、切れ端の点として引かない。横の剣士の目の先の輪（0.033）は
+#                      手本の暗い先なので残す（0.04 で消すと横の目と眉の枠の一致が線画 0.775→0.726 に下がった。私の推測）
 FACE_LEAST = 0.02     # 顔の線とみる長さの下限（割合、短い辺）。0.012 では目のまわりに切れ端が浮いた（試験の切れ端と同じ 2%）
 
 
@@ -322,6 +326,61 @@ def face_lines(reference, paths, protect_least=None) -> list:
                 ys, xs = at(np.asarray(sh.densify([(y, x) for y, x in piece], 1.0)))
                 for dy, dx in ring:
                     placed[(ys + dy).clip(0, H - 1), (xs + dx).clip(0, W - 1)] = True
+    return _join_face_ends(out, paths, least, u)
+
+
+def _join_face_ends(marks, paths, least, u):
+    """顔の線の端を、すぐ先にある線（長い道・ほかの顔の線）までつなぐ。顔の線は、長い道と置いた顔の線から FACE_NEAR 画素の内を
+    引かないので、目尻のまぶたの線が髪の輪郭や二重の線に突き当たる所で 3〜6 画素切れ、G ペンの抜きで切れ目が広がって、横顔の目の線が
+    切れて見えた（剣士の横の人物）。端の向きの先（FACE_JOIN_TURN）にある線だけにつなぎ、横に並ぶ線へは曲げない。
+    ほかの顔の線のすぐそばの小さな輪（FACE_DOT より短い閉じた線）は、太い暗い形の先の切れ端で、線の横に浮く点になったので引かない"""
+    import numpy as np
+    from atelier.ai import stroke_shapes as sh
+    reach = FACE_NEAR + FACE_JOIN
+    others = []   # (線の番号, 点の並び)。長い道は -1
+    for path in paths:
+        if len(path) >= 2 and sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:])) >= least:
+            others.append((-1, np.asarray(sh.densify([tuple(p[:2]) for p in path], 1.0), float)))
+    for i, mark in enumerate(marks):
+        others.append((i, np.asarray(sh.densify([tuple(p[:2]) for p in mark], 1.0), float)))
+
+    def near_other(i, x, y):
+        best = None
+        for j, pts in others:
+            if j == i or not len(pts):
+                continue
+            d = np.hypot(pts[:, 0] - x, pts[:, 1] - y)
+            k = int(np.argmin(d))
+            if best is None or d[k] < best[0]:
+                best = (float(d[k]), pts[k])
+        return best
+
+    out = []
+    for i, mark in enumerate(marks):
+        pts = [tuple(p[:2]) for p in mark]
+        closed = len(pts) > 2 and pts[0] == pts[-1]
+        length = sum(math.dist(a, b) for a, b in zip(pts, pts[1:]))
+        if closed:
+            if length < FACE_DOT * u:
+                hit = near_other(i, *np.mean(pts, axis=0))
+                if hit is not None and hit[0] <= reach + length / (2 * math.pi):
+                    continue
+            out.append(mark)
+            continue
+        for at_end in (False, True):
+            end = pts[-1] if at_end else pts[0]
+            back = sh.densify(pts[::-1] if at_end else pts, 1.0)
+            prev = back[min(len(back) - 1, FACE_JOIN)] if len(back) > 1 else end
+            hit = near_other(i, *end)
+            if hit is None or not 0.5 < hit[0] <= reach:
+                continue
+            tx, ty = end[0] - prev[0], end[1] - prev[1]
+            vx, vy = hit[1][0] - end[0], hit[1][1] - end[1]
+            if (tx * vx + ty * vy) / max(1e-6, math.hypot(tx, ty) * math.hypot(vx, vy)) < FACE_JOIN_TURN:
+                continue
+            joint = (float(hit[1][0]), float(hit[1][1]))
+            pts = pts + [joint] if at_end else [joint] + pts
+        out.append(MarkPath(pts))
     return out
 
 
