@@ -56,6 +56,12 @@ TOOLS = {
     "watercolor": Tool("watercolor", "水彩の筆", 4.0, 0.6, 120.0),
     "eraser": Tool("eraser", "消しゴム", 5.0, 1.0, 120.0, width_by_pressure=False),   # 練り消しの先 5 mm ほどでなぞる
     "blend": Tool("blend", "馴染ませ", 6.0, 0.6, 120.0),   # 色を置かずに境目の色を混ぜる筆。塗りの筆より少し太い（私の推測）
+    # 足した画材。寸法はどれも私の推測（確かめていない）
+    "hard_pencil": Tool("hard_pencil", "鉛筆（H）", 0.5, 0.85, 150.0),   # 芯 0.5 mm。硬いので筆圧で太さはほとんど変わらない
+    "charcoal": Tool("charcoal", "木炭", 4.0, 0.5, 120.0),               # 細い棒の先の角で引く
+    "pastel": Tool("pastel", "パステル", 6.0, 0.6, 120.0),               # 角柱の棒の角から面まで
+    "brush_pen": Tool("brush_pen", "筆ペン", 2.0, 0.08, 80.0),           # 柔らかい穂先。入りは髪の毛ほど
+    "kneaded_eraser": Tool("kneaded_eraser", "練り消し", 5.0, 1.0, 120.0, width_by_pressure=False),
 }
 BRUSH_MM = (2.0, 20.0)    # 面を塗る筆の太さ（直径）の下限と上限。細い面は細い丸筆、広い面は平筆（私の推測）
 # 消しゴムの先の太さ（直径）の下限と上限。細い所はペン型の消しゴム（丸い芯 2.3 mm）、広い所は練り消し 5 mm ほど（私の推測）

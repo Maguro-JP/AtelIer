@@ -85,6 +85,11 @@ TOOL_STYLES = {
     "gpen": ToolStyle("G ペン", "ペン", width=1.05, low=0.1, power=0.8, tip=0.6),   # 入り抜きのある太さ
     "brush": ToolStyle("筆", "筆", width=1.2, low=0.4, tip=1.0),   # 面を塗る
     "watercolor": ToolStyle("水彩の筆", "筆", width=1.2, low=0.4, tip=1.0, flow=0.35),
+    # 足した画材。穂先の質はブラシの欄の同じ名前の筆から借りる（値は私の推測）
+    "hard_pencil": ToolStyle("鉛筆（H）", "鉛筆（H）", width=0.85, low=0.6, wobble=0.25, wobble_hz=14.0, tip=0.45, gray=True),
+    "charcoal": ToolStyle("木炭", "木炭", width=1.1, low=0.45, wobble=0.2, wobble_hz=9.0, tip=0.8, gray=True),
+    "pastel": ToolStyle("パステル", "パステル", width=1.2, low=0.5, tip=1.0),
+    "brush_pen": ToolStyle("筆ペン", "筆ペン", width=1.05, low=0.08, power=0.8, tip=0.6),
 }
 
 
