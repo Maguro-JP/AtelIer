@@ -724,6 +724,7 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
     下まぶた（細い）・瞳の線に替える。None なら前と同じ線。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
     影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
+    eyes = eye_strokes.for_ink(eyes)
     if eyes:
         paths, major_count = eye_strokes.cut_paths(paths, major_count, eyes, image.size)
     if tool == "gpen":

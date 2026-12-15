@@ -98,6 +98,16 @@ class FindTest(unittest.TestCase):
             ys = [p[1] for p in e["lower"]]
             self.assertLess(max(abs(a - b) for a, b in zip(ys, ys[1:])), 2.0, ys)
 
+    def test_white_skin_eyes_off_the_reference_keep_the_traced_lines(self):
+        """白い肌の読み方で読んだ目は、目の形が手本の縁に合わないとき、線画・清書の目の線に替えない（なぞった線のまま）。
+        剣士の正面の目を形の線に替えると、目と眉の枠の一致が清書 0.932→0.746、線画 0.845→0.655 に下がった。
+        前の読み方で読む目（試験の見本の顔）は、前と同じく替える"""
+        with Image.open(ROOT / "tests" / "fixtures" / "swordswoman-front.png") as im:
+            eyes = eye_strokes.find(im.convert("RGB"))
+        self.assertIsNotNone(eyes)
+        self.assertIsNone(eye_strokes.for_ink(eyes))
+        self.assertIsNotNone(eye_strokes.for_ink(eye_strokes.find(face())))
+
     def test_unreadable_pictures_give_none(self):
         """目の無い顔と、人物でない絵では読まない（前と同じ描き方のままにする）"""
         self.assertIsNone(eye_strokes.find(face(with_eyes=False)))

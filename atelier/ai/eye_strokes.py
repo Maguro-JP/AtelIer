@@ -47,6 +47,9 @@ PALE_SEAL = 0.04       # 白い肌の読み方での SEAL。剣士の目尻は�
 PALE_FACE_SHARE = 0.4  # 白い肌の顔とみる、肌の塊の中の白っぽい肌の画素の割合の下限（剣士 0.82、白い紙 0.89 は次で落とす。私の推測）
 PALE_STRICT_SHARE = 0.1  # 同じく、はっきり肌の色の画素（影の側の肌）の割合の下限（剣士 0.12、クリーム色の紙 0〜0.04。私の推測）
 PALE_BETWEEN = 0.7     # 2 つの目の間の帯のうち、肌の画素の割合の下限（顔 0.99〜1.0、口の両端・模様 0.2〜0.5。私の推測）
+PALE_FIT = 0.6         # 白い肌の読み方の目を線画・清書の目の形の線に替える、手本の縁に合う割合の下限。剣士の正面 0.42・0.47、
+#                      library の白い肌の顔 0.54〜1.0（私の推測）
+EDGE_NEAR = 2          # 手本の縁に合うとみる距離（画素。tests/test_face_lines と同じ）
 PALE_SIDE = 2000       # 白い肌の読み方で、全身の縦長の絵の目を探す大きさ（長い辺）。900 では目が 18 画素ほどになり、
                        # まぶたの線が 2 画素に潰れて目の穴が閉じなかった（剣士の設定画の正面の人物。私の推測）
 IRIS_DIM = 0.9         # 白い肌の読み方の目で、穴の外の肌の明るさのこの倍より暗い所を目に足す（剣士の瞳の明るい所 191、肌 240。私の推測）
@@ -291,8 +294,52 @@ def _find(rgb, labels):
         eye = _shape(rgb, (X0, Y0, X1, Y1), m, face_cx, pale=pale)
         if eye is None:
             return None
+        eye["fits"] = (not pale) or _edge_fit(rgb, eye) >= PALE_FIT
         out.append(eye)
     return out
+
+
+def _edge_fit(rgb, eye):
+    """目の形（上まぶた・下まぶた・瞳の楕円）が、手本の強い縁（上位 10%、Canny）の EDGE_NEAR 画素の内を通る割合。
+    広げた目の囲み（目の幅の 0.15）の中の縁で数える"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import feature
+    from atelier.ai import stroke_shapes as sh
+    H, W = rgb.shape[:2]
+    x0, y0, x1, y1 = eye["box"]
+    pad = 0.15 * eye["width"]
+    bx0, by0 = int(max(0, x0 - pad)), int(max(0, y0 - pad))
+    bx1, by1 = int(min(W, x1 + pad)), int(min(H, y1 + pad))
+    if bx1 - bx0 < 4 or by1 - by0 < 4:
+        return 0.0
+    g = rgb[by0:by1, bx0:bx1].astype(np.float32) @ np.array([0.299, 0.587, 0.114], np.float32)
+    edges = feature.canny(g, sigma=1.0, low_threshold=0.8, high_threshold=0.9, use_quantiles=True)
+    if not edges.any():
+        return 0.0
+    cx, cy, rx, ry = eye["iris"]
+    ring = [(cx + rx * math.cos(t * math.tau / 72), cy + ry * math.sin(t * math.tau / 72)) for t in range(73)]
+    drawn = np.zeros(g.shape, bool)
+    for seq in (eye["upper"], eye["lower"], ring):
+        if len(seq) < 2:
+            continue
+        for x, y in sh.densify([tuple(q[:2]) for q in seq], 0.5):
+            xi, yi = int(x) - bx0, int(y) - by0
+            if 0 <= yi < g.shape[0] and 0 <= xi < g.shape[1]:
+                drawn[yi, xi] = True
+    if not drawn.any():
+        return 0.0
+    near = ndimage.distance_transform_edt(~drawn) <= EDGE_NEAR
+    return float(near[edges].mean())
+
+
+def for_ink(eyes):
+    """線画・清書で目の形の線（strokes・replace・cut_paths）に替えてよい目だけを返す。白い肌の読み方で読んだ目は、
+    目の形が手本の縁に合う（_edge_fit が PALE_FIT 以上）ときだけ替え、合わないときは None（手本をなぞった線のまま）にする。
+    剣士の正面の目（合う割合 0.42・0.47）を形の線に替えると、目と眉の枠の一致が清書 0.932→0.746、線画 0.845→0.655 に下がった"""
+    if not eyes or not all(e.get("fits", True) for e in eyes):
+        return None
+    return eyes
 
 
 def _shape(rgb, box, m, face_cx, pale=False):
