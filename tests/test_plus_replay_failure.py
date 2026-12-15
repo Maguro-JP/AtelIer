@@ -40,22 +40,28 @@ class PlusReplayFailure(Flow):
         guide, calls, stages = self.configure(count=3)
         frames = []
         terminal = []
-        original = InkTraceReplay.frame
-        def frame(replay):
+        ended = []
+        # 窓は 1 コマに筆の道のりの分だけ区切り（step）を進め、絵（picture）は 1 コマに 1 回作る（brush_reveal.Player._paced_step）。
+        # 落とすのは見せたコマの数が delay になったあとの区切り、見せた絵を控えるのは絵を作る所
+        original_step, original_picture = InkTraceReplay.step, InkTraceReplay.picture
+        def step(replay):
             if stages and stages[-1] == "線画":
-                if len(frames) == delay:
+                if len(frames) == delay or ended:
                     if not frames:
                         frames.append(replay.before.copy())
                     if truncated:
+                        ended.append(True)   # 打ち切った再生は、そのあとも区切りを出さない
                         raise StopIteration
                     raise OSError("fixture ink frame failed")
-                image, tip = original(replay)
+            return original_step(replay)
+        def picture(replay):
+            image = original_picture(replay)
+            if stages and stages[-1] == "線画":
                 frames.append(qimage_to_pil(image).convert("RGB"))
-                return image, tip
-            return original(replay)
+            return image
         self.w.canvas.replay_finished.connect(
             lambda: terminal.append(qimage_to_pil(self.w.canvas.flatten()).convert("RGB")))
-        with patch.object(InkTraceReplay,"frame",frame), \
+        with patch.object(InkTraceReplay,"step",step), patch.object(InkTraceReplay,"picture",picture), \
              patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
         self.assertEqual(stages,["ラフ画","アタリ","線画"])
@@ -86,14 +92,16 @@ class PlusReplayFailure(Flow):
         from atelier.paint.plus_reveal import ColorReplay
         guide,calls,stages = self.configure()
         visible=[]
-        original=ColorReplay.frame
-        def frame(replay):
+        original_step,original_picture=ColorReplay.step,ColorReplay.picture
+        def step(replay):
             if stages and stages[-1]=="塗り" and len(visible)==2:
                 raise OSError("fixture color frame failed")
-            image,tip=original(replay)
+            return original_step(replay)
+        def picture(replay):
+            image=original_picture(replay)
             visible.append(qimage_to_pil(image).convert("RGB"))
-            return image,tip
-        with patch.object(ColorReplay,"frame",frame), \
+            return image
+        with patch.object(ColorReplay,"step",step), patch.object(ColorReplay,"picture",picture), \
              patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
         self.assertEqual(stages,["ラフ画","アタリ","線画","清書","塗り"])
