@@ -1243,7 +1243,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(len(self.w.canvas.layers), layers + 1)      # 直した所は新しいレイヤー
         self.assertEqual(self.w.canvas.redpen.marks, [])             # 直したら印は消える
         self.assertEqual(self.w.images, [])                           # 直しは描いた絵の履歴に載せない
-        # 一番上に置き、利用者の選んだレイヤーは動かさない（decisions.md 2026-12-12）
+        # 一番上に置いて選ぶ（CLAUDE.md の「ユーザーの決めたこと」）
         top = self.w.canvas.layers[-1]
         self.assertTrue(top.name.startswith("赤ペンの直し"), top.name)
         layer = top.image
@@ -1452,13 +1452,13 @@ class FixAndBatchTest(unittest.TestCase):
         self.w.entry.setText("目を閉じて")
         self.w.send()
         wait_idle(self.app, self.w)
-        top = self.w.canvas.layers[-1]   # 結果は一番上。選択は動かさない（decisions.md 2026-12-12）
+        top = self.w.canvas.layers[-1]   # 結果は一番上に置いて選ぶ（CLAUDE.md の「ユーザーの決めたこと」）
         self.assertIn("崩れあり", top.name)
         self.assertTrue(top.visible)                                   # 崩れがあっても隠さず一番上に見せ、判断は利用者に渡す
         after = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
         self.assertNotEqual(after.tobytes(), before.tobytes())         # 直しは捨てずに残る（直す前の絵に戻さない）
         self.assertTrue(self.w.studio.last_flaws)
-        self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 1)   # 直し続けない
+        self.assertEqual(len([c for c in self.w.studio.painter.calls if c[0] == "redraw"]), 2)   # 直し直したが崩れが減らないので止めた
 
     @needs_models
     def test_redraw_keeps_picture_outside_marks(self):
@@ -1636,12 +1636,12 @@ class SystemTest(unittest.TestCase):
 
     @needs_models
     def test_pixel_and_chibi(self):
-        n, chosen = len(self.w.canvas.layers), self.w.canvas.current
+        n = len(self.w.canvas.layers)
         self.w.make_pixel(long=32, colors=8)
         wait_bg(self.app, self.w)
-        # 結果は一番上の新しいレイヤーに置き、利用者の選んだレイヤーは動かさない（decisions.md 2026-12-12）
+        # 結果は一番上の新しいレイヤーに置いて選ぶ（CLAUDE.md の「ユーザーの決めたこと」）
         self.assertEqual(self.w.canvas.layers[-1].name, "ドット絵")
-        self.assertEqual(self.w.canvas.current, chosen)
+        self.assertEqual(self.w.canvas.current, len(self.w.canvas.layers) - 1)
         self.assertEqual(len(self.w.canvas.layers), n + 1)
         self.w.make_chibi()
         wait_idle(self.app, self.w)
@@ -2231,7 +2231,7 @@ class UsabilityFixTest(unittest.TestCase):
             img.save(str(p))
             w.canvas.select(0)
             w.canvas.add_image_layer(str(p), "AI の直し")
-            self.assertEqual(w.canvas.current, 0)   # 一番上に足し、利用者の選んだレイヤーは動かさない
+            self.assertEqual(w.canvas.current, len(w.canvas.layers) - 1)   # 一番上に足して選ぶ（選んでいた下のレイヤーの上ではない）
             self.assertEqual(w.canvas.layers[-1].name, "AI の直し")
 
 

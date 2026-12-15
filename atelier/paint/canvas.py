@@ -416,8 +416,9 @@ class Canvas(QGraphicsView):
         self.fit()
 
     def place_result(self, path: str, name: str, replace: bool = False, hide_below: bool = False, whole: bool = False):
-        """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置く。利用者の選んだレイヤーは動かさない
-        （置いた結果は一番上に出るので見て気づける。前は結果を選び、利用者の選んだレイヤーが勝手に替わった）。
+        """AI が描いた・直した・加工した結果を、一番上の新しいレイヤーに置いて選ぶ（CLAUDE.md の「ユーザーの決めたこと」:
+        一番上の新しいレイヤーに置いて選んだ状態にする。気づけるように）。0.1.205（062360a）で AI が根拠なく
+        「選択を動かさない」に変えていたのを戻した。AI の道具が工程のレイヤーに描いている途中は、選択を動かさない（_paint_index）。
         前は結果を一番下に入れて空のレイヤーを上に選んでいたため、結果が出たことに気づけなかった。
         replace は新しく描いた絵・大きさの変わる結果（拡大・広げる）で、キャンバスを結果 1 枚に置き換える
         （大きさの違う前の絵とは重ねられない）。どちらも前の状態は「元に戻す」で戻せる。
@@ -439,8 +440,8 @@ class Canvas(QGraphicsView):
                 for layer in self.layers:
                     layer.visible = False
             self.layers.append(Layer(name, img, path=str(path)))
-        if replace:   # 前のレイヤーは無くなるので、置き換えた絵（一番上）を描く先にする
-            self.current = len(self.layers) - 1
+        self.current = len(self.layers) - 1   # 置いた結果（一番上）を選ぶ
+        if replace:
             self.set_selection(None)
         self.rebuild()
         if replace and resized:
@@ -457,9 +458,9 @@ class Canvas(QGraphicsView):
         p = QPainter(layer)
         p.drawImage(0, 0, img.scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         p.end()
-        # 一番上に重ねる。選んでいたレイヤーの真上に差し込むと、利用者の線の下に入ったり、次の線が AI の絵に描かれたりした。
-        # 選択は動かさない（利用者が選んだレイヤーに描き続けられるように）
+        # 一番上に重ねて選ぶ。選んでいたレイヤーの真上に差し込むと、利用者の線の下に入ったり、次の線が AI の絵に描かれたりした
         self.layers.append(Layer(name, layer))
+        self.current = len(self.layers) - 1
         self.rebuild()
 
     def _clear_marks(self):
