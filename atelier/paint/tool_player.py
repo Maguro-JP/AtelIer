@@ -481,10 +481,15 @@ class ToolPlayer:
             self.pace = 1.0
             return
         if not self.paces:
-            # 速さは tool_motion.PRO_SPEED（人の手の 4 倍）にそろえ、それより速くしない（2026-12-15、利用者の「速すぎるのも直せよ」）。
-            # 前は量の多い工程を目安の秒に収めようと上げ、実寸のラフ画が人の手の 6.3 倍で走った。人の手の速さ（1 倍）のままでは
-            # 1 コマに数画素しか進まなかったので、下げもしない。量の多い工程は、その分だけ長くかかる
+            # 紙に付けて線を引く速さは tool_motion.PRO_SPEED（人の手の 4 倍）を超えない（_paper_seconds。2026-12-15、利用者の
+            # 「速すぎるのも直せよ」）。人の手の速さ（1 倍）のままでは 1 コマに数画素しか進まなかったので、下げもしない。
+            # 線の工程だけは、上げて移る・間を置く・点を打つ時間を、工程の目安に収まるよう縮める（0.1.349 の形）。
+            # 0.1.355 で pace を PRO_SPEED に固定したら、ラフ画の描き足しの回（短い印 1,236 本、うち 3 画素より短い点の
+            # ような印 799 本）が 1 コマに 1 つずつ 90 秒ほど続き、線を引き終えたあとに点を並べて描いているように見えた（利用者の「また点で描いてる」）
             self.pace = tool_motion.PRO_SPEED
+            if getattr(self.job, "kind", None) == "line":
+                need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
+                self.pace = max(tool_motion.PRO_SPEED, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
         self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
