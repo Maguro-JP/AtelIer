@@ -1699,15 +1699,16 @@
 
 ## B-211 Plus の下塗りの筆の始めの絵が見えているキャンバスと違い、塗りの途中に境目の筋と枠の線が出る
 - 重さ: 重い
-- 状態: 未修正
+- 状態: 直した（main への取り込み待ち）
 - 見つけた日: 2026-12-14 09:51
 - 知った所: 落ちた試験（main の atelier-e2e、0.1.301 から）
 - Issue: #385
 - 症状: test_plus_window の test_plus_underpaint_follows_brush_without_clearing_accepted_ink で、筆の始めの絵（replay.before）と見えているキャンバスの画素が違う。test_plus_fill_gaps で塗りの工程に筋が (870, 132) 残り、塗りの途中のコマに枠の線が 737 コマ出る（上限 300）
 - 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_plus_window tests.test_plus_fill_gaps
-- 直したコミット:
+- 直したコミット: claude/DEV-20261215（results_and_progress の line_overlay）
+- 原因: 0.1.301（c51ea2c）で、塗りの印の keep_ink を「線を強調する画風」の印として線の重ねのレイヤーを置くようにした。Plus の塗りの印は keep_ink=True が既定（塗りの間に清書を隠さない意味）なので、Plus では毎回、一番上に線の重ねが置かれ、描き終わりの絵が生成の絵・保存した絵と違った。0.1.300（4329e38）で通り、0.1.301 で落ちることを手元で確かめた。Plus では線の重ねを置かない。test_plus_window 12 本と test_plus_fill_gaps 3 本が通る（前は 1 本と 2 本が落ちた）
 - 修正版:
-- 直した日:
+- 直した日: 2026-12-15
 
 ## B-212 設計固定の試験の規則 4 が、手本に寄せる影・明暗・ハイライト（0.1.334）で土台と画素まで一致した絵を表示に出して落ちる
 - 重さ: 重い

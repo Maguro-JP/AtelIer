@@ -461,7 +461,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         try:
             self._pro_put(img, kind, keep_ink=live_pro_color or (tag or {}).get("keep_ink", True), refresh=not direct,
                           exact_color=live_pro_color or (plus and kind in pro.COLOR_KINDS),
-                          line_overlay=(tag or {}).get("keep_ink"))
+                          # Plus の keep_ink は「塗りの間に清書を隠さない」の印で、線を強調する画風の印ではない。Plus は生成の絵を
+                          # そのままなぞるので、線の重ねを置くと描き終わりが生成の絵・保存した絵と違った（B-211）
+                          line_overlay=False if plus else (tag or {}).get("keep_ink"))
         except (OSError, ValueError) as e:
             if mandatory:
                 player.placing = False
@@ -578,7 +580,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
 
         def install():
             self._pro_put(image, kind, refresh=False, keep_ink=tag.get("keep_ink", True),
-                          exact_color=kind in pro.COLOR_KINDS, line_overlay=tag.get("keep_ink"))
+                          exact_color=kind in pro.COLOR_KINDS, line_overlay=False)   # Plus は線の重ねを置かない（B-211）
 
         player.placing = True
         existing = list(canvas.layers)
