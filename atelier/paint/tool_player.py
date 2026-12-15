@@ -6,7 +6,8 @@
 
 - 操作（tool_ops.Op）を 1 つずつ実行する。1 本は始めから終わりまで続けて引き、操作の間は道具を上げて移る。
   人の手の速さで描く回は、1 コマで進むストロークは 1 本まで（ストロークを描き終えたコマでは次のストロークを始めない）。
-  速めた回（下の pace）は、コマの予算の分だけ何本も進む
+  速めた回（下の pace）は、コマの予算の分だけ何本も進む。ただし紙に付けて線を引く速さは、どの回も人の手の
+  tool_motion.PRO_SPEED 倍を超えない（pace で縮めるのは、上げて移る・間を置く・持ち替える・点を打つ時間だけ。_paper_seconds）
 - 速さは道具ごとの上限（tool_motion）の中。1 本の中は入りと抜きが遅く、真ん中が速い。上げて移るときは描くより速く、
   道具か色を替えるときは持ち替えの間を置く
 - 1 回描き終えたら、描いたレイヤーと手本を比べ（refine_ops）、はみ出した所を消しゴムで消してから足りない所を細い道具で
@@ -618,6 +619,17 @@ class ToolPlayer:
         t = tool_motion.TOOLS.get(op.tool, tool_motion.TOOLS["pen"])
         return op.length / t.speed_px(self.px_mm)
 
+    def _paper_seconds(self, op) -> float:
+        """op を紙に付けて引く時間を、このコマの予算の単位（人の手の秒 × pace）で返す。線を引く速さは、pace がいくら大きくても
+        人の手の tool_motion.PRO_SPEED 倍を超えない（pace が PRO_SPEED より大きい分だけ、引く時間を伸ばして打ち消す）。
+        pace で縮めるのは、紙から上げて移る・間を置く・持ち替える・点を打つ（道のりの無い）時間だけ。
+        前は pace を全部の時間に掛け、実寸の swordswoman-front.png ではラフ画の pace が 60.7、線画が 17.2 になり、ラフ画の線が
+        1 コマに最大 413 画素（人の手の 61 倍）伸びて、描く様子が見えず一瞬で線が出た"""
+        secs = self._draw_seconds(op)
+        if op.length > 0 and self.pace > tool_motion.PRO_SPEED:
+            secs *= self.pace / tool_motion.PRO_SPEED
+        return secs
+
     def step(self, dt: float):
         """dt 秒（実の秒）だけ進める"""
         if self.paused or not self.active():
@@ -687,7 +699,7 @@ class ToolPlayer:
                     break
                 x, y, p = self.op.at(0.0)
                 self.canvas.tool_stroke_begin(x + PIXEL_CENTER, y + PIXEL_CENTER, self.op.brush, self.op.color, self.op.size, p)
-                self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._draw_seconds(self.op), 0.0
+                self.phase, self.t, self.dur, self.s_prev = "draw", 0.0, self._paper_seconds(self.op), 0.0
                 self.pos = (x, y)
                 continue
             if self.phase == "draw":
