@@ -467,7 +467,6 @@ class OtherWaysTest(Base):
         w.note_edit.setText("笑顔に")
         QTest.keyClick(w.note_edit, Qt.Key_Return)
         layers = len(c.layers)
-        picked = c.current
         marks = len(c.redpen.marks)
         self.assertEqual(marks, 1)
         self.start(text="")
@@ -478,7 +477,7 @@ class OtherWaysTest(Base):
         self.assertEqual(self.failed, [])
         self.assertEqual(self.done, [1])
         self.assertEqual(len(c.layers), layers + 1)   # 直した所だけのレイヤーが一番上に置かれる
-        self.assertEqual(c.current, picked)           # 選択は動かさない
+        self.assertEqual(c.current, len(c.layers) - 1)   # 直した所のレイヤーを選ぶ
         self.assertEqual(self.center(), DONE)
         self.assert_idle()
 

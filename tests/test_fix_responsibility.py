@@ -2,8 +2,8 @@
 直しを捨てて直す前の絵に戻さない（docs/knowledge/decisions.md の 2026-10-24「直したあとに崩れの検査を通す」と
 2026-12-01「赤ペンの直しは門に掛けない」）。
 
-崩れは残った崩れ（last_flaws）として知らせ、出来たかどうかは利用者が決める。直し自体は 1 回で終える
-（崩れを理由に直し続けない）。崩れで直しを捨てると、利用者の指示が AI の検品の判定で無効になり、
+崩れが残れば種を替えて直し直し、崩れが減らなくなったら止めて、残った崩れ（last_flaws）として知らせる
+（CLAUDE.md の「ユーザーの決めたこと」: 崩れた所を全部直しきる。出来たかどうかは利用者が決める）。崩れで直しを捨てると、利用者の指示が AI の検品の判定で無効になり、
 中身が元の絵と同じ直しが「直した」ように見えてしまう"""
 import os
 import sys
@@ -78,7 +78,20 @@ class FixResponsibilityTest(unittest.TestCase):
         self.assertEqual(studio.last_flaws, ["1 か所目: 線が切れた"])    # 残った崩れとして窓に渡す
         self.assertTrue(any("崩れが見つかりました" in s and "線が切れた" in s for s in said), said)
         self.assertFalse(any("戻しました" in s for s in said), said)    # 直す前の絵に戻さない
-        self.assertEqual(len(painter.calls), 1)                         # 崩れを理由に直し続けない（直しは 1 回）
+        self.assertEqual(len(painter.calls), 2)                         # 直し直したが崩れが減らないので止めた
+
+    def test_fix_retries_while_flaws_go_down(self):
+        """崩れが減る間は直し直し、崩れが消えたら止める（残った崩れは無い）"""
+        rounds = [["1 か所目: 線が切れた", "1 か所目: 平らな塗り"], ["1 か所目: 線が切れた"], []]
+        im, mask = _picture()
+        painter = FakePainter()
+        with TemporaryDirectory() as d:
+            studio = Studio(FakeWords(), painter, Path(d))
+            with mock.patch.object(engine, "flaws", lambda *a, **k: list(rounds.pop(0))):
+                studio.fix(im, [(mask, "目を閉じて")], 3, source="1girl, red scarf")
+        self.assertEqual(len(painter.calls), 3)
+        self.assertEqual(len({c[2] for c in painter.calls}), 3)          # 種を替えて直し直す
+        self.assertEqual(studio.last_flaws, [])
 
     def test_fix_without_flaws_is_kept(self):
         from PIL import ImageFilter
