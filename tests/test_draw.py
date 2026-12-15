@@ -1243,8 +1243,9 @@ class FixAndBatchTest(unittest.TestCase):
         self.assertEqual(len(self.w.canvas.layers), layers + 1)      # 直した所は新しいレイヤー
         self.assertEqual(self.w.canvas.redpen.marks, [])             # 直したら印は消える
         self.assertEqual(self.w.images, [])                           # 直しは描いた絵の履歴に載せない
-        top = self.w.canvas.layers[self.w.canvas.current]
-        self.assertIs(top, self.w.canvas.layers[-1])                  # 一番上を選ぶ
+        # 一番上に置き、利用者の選んだレイヤーは動かさない（decisions.md 2026-12-12）
+        top = self.w.canvas.layers[-1]
+        self.assertTrue(top.name.startswith("赤ペンの直し"), top.name)
         layer = top.image
         self.assertEqual((layer.width(), layer.height()), (200, 160)) # 絵と同じ大きさで重ね、
         self.assertEqual(layer.pixelColor(5, 150).alpha(), 0)         # 直していない所は透かす（下のレイヤーを隠さない）
@@ -1451,7 +1452,7 @@ class FixAndBatchTest(unittest.TestCase):
         self.w.entry.setText("目を閉じて")
         self.w.send()
         wait_idle(self.app, self.w)
-        top = self.w.canvas.layers[self.w.canvas.current]
+        top = self.w.canvas.layers[-1]   # 結果は一番上。選択は動かさない（decisions.md 2026-12-12）
         self.assertIn("崩れあり", top.name)
         self.assertTrue(top.visible)                                   # 崩れがあっても隠さず一番上に見せ、判断は利用者に渡す
         after = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
@@ -1635,25 +1636,28 @@ class SystemTest(unittest.TestCase):
 
     @needs_models
     def test_pixel_and_chibi(self):
-        n = len(self.w.canvas.layers)
+        n, chosen = len(self.w.canvas.layers), self.w.canvas.current
         self.w.make_pixel(long=32, colors=8)
         wait_bg(self.app, self.w)
-        self.assertEqual(self.w.canvas.layers[-1].name if self.w.canvas.current == len(self.w.canvas.layers) - 1
-                         else self.w.canvas.layers[self.w.canvas.current].name, "ドット絵")
+        # 結果は一番上の新しいレイヤーに置き、利用者の選んだレイヤーは動かさない（decisions.md 2026-12-12）
+        self.assertEqual(self.w.canvas.layers[-1].name, "ドット絵")
+        self.assertEqual(self.w.canvas.current, chosen)
         self.assertEqual(len(self.w.canvas.layers), n + 1)
         self.w.make_chibi()
         wait_idle(self.app, self.w)
         self.assertEqual([c[0] for c in self.painter.calls], ["redraw"])
         self.assertIn("ちびキャラ", [l.name for l in self.w.canvas.layers])
-        self.assertTrue(self.w.canvas.layers[self.w.canvas.current].visible)   # 絵全体を描き替える加工は、崩れの検査で隠さない
+        chibi = [l for l in self.w.canvas.layers if l.name == "ちびキャラ"]
+        self.assertTrue(chibi[-1].visible)   # 絵全体を描き替える加工は、崩れの検査で隠さない
 
     @needs_models
     def test_library_learns_taste(self):
         from atelier.files.library import DISLIKE, LIKE
         lib = self.w.library
-        for prompt, rating in (("red hair, watercolor", LIKE), ("red hair, armor", LIKE), ("dark, horror", DISLIKE),
-                               ("dark, gore", DISLIKE), ("red hair", 0)):
-            item = lib.add_work(str(self.dir / "x.png"), {"prompt": prompt, "style_name": "水彩"})
+        # 絵ごとに別のファイルにする（同じ絵は 2 度足さず同じ行を返すので、1 つの名前では 5 つの評価が 1 行に重なった）
+        for k, (prompt, rating) in enumerate((("red hair, watercolor", LIKE), ("red hair, armor", LIKE), ("dark, horror", DISLIKE),
+                                              ("dark, gore", DISLIKE), ("red hair", 0))):
+            item = lib.add_work(str(self.dir / f"taste-{k}.png"), {"prompt": prompt, "style_name": "水彩"})
             lib.rate(item["id"], rating)
         p = lib.profile()
         self.assertEqual(p["tags"], ["red hair"])                      # 好きに 2 回以上出た言葉

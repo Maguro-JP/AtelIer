@@ -113,15 +113,20 @@ def highlight(image, lit: dict, subject=None, keep=None):
 
 REF_SPECK = 16            # from_reference: 写す所・写さない所のうち、これより小さい島（画素）は周りに合わせる（私の推測）
 REF_SPECK_SHARE = 2e-5    # from_reference: 同じく、絵の画素の数に対する割合（大きい絵ほど粒も大きい。私の推測）
+# from_reference: 手本の色へ寄せる強さの上限。1 にすると写す所が手本（土台の生成画像）と画素まで同じになり、
+# 小さい絵では影・明暗・ハイライトのあとの絵が土台そのものになって、土台を見せない設計（tests/test_design_lock の規則 4）を破った（B-212）。
+# 塗った色を 15% 残し、手本に「寄せる」だけにする（値は私の推測）
+REF_PULL_MOST = 0.85
 REF_SOFT = 1.0   # from_reference: 写す所の縁をなだらかにするぼかし（画素。手本の粒の揺れで、写す所が点の集まりにならないように。私の推測）
 
 
 def from_reference(image, reference, kind: str, hold=None):
     """Pro の影・明暗・ハイライト: 手本（模型が描いた絵）の明るさの形を、今の絵（塗った絵）に写す。返すのは (絵, 変えた画素の数)。
     手本と今の絵の明るさを、粒をならして比べる（SPLIT_SHADE は split と同じ物差し）。
-    - 影: 手本が SPLIT_SHADE より暗い所に、手本の色を置く（暗くするだけ）
-    - 明暗: 明るさの差が SPLIT_SHADE の内の所（面の明るさの流れと、色の残りの差）に、手本の色を置く
-    - ハイライト: 手本が SPLIT_SHADE より明るい所に、手本の色を置く（明るくするだけ）
+    - 影: 手本が SPLIT_SHADE より暗い所を、手本の色へ寄せる（暗くするだけ）
+    - 明暗: 明るさの差が SPLIT_SHADE の内の所（面の明るさの流れと、色の残りの差）を、手本の色へ寄せる
+    - ハイライト: 手本が SPLIT_SHADE より明るい所を、手本の色へ寄せる（明るくするだけ）
+    寄せる強さは REF_PULL_MOST まで（手本の色そのものは置かない。土台を写した絵にしない）
     どの工程も、画素を手本の色へ寄せるだけ（今の色と手本の色の間）なので、手本との違いはどの画素でも増えない。
     線の芯（今の絵の LINE_DARK より暗い画素）は、明暗とハイライトで明るくしない（清書の線を消さない）。
     hold（真の所。アタリで消した物の囲み）は変えない。手本は今の絵の大きさにそろえる"""
@@ -147,8 +152,8 @@ def from_reference(image, reference, kind: str, hold=None):
     least = max(REF_SPECK, int(REF_SPECK_SHARE * take.size))
     take = _drop_small(take, least)
     take = ~_drop_small(~take, least)
-    # 縁だけをなだらかにする（写す所の中は手本の色そのもの。外へは広げない）
-    alpha = np.clip(ndimage.gaussian_filter(take.astype(np.float32), REF_SOFT) * 2.0, 0.0, 1.0) * take * way
+    # 縁だけをなだらかにする（写す所の中は REF_PULL_MOST まで手本の色へ寄せる。外へは広げない）
+    alpha = np.clip(ndimage.gaussian_filter(take.astype(np.float32), REF_SOFT) * 2.0, 0.0, REF_PULL_MOST) * take * way
     if hold is not None:
         hm = np.asarray(hold, bool)
         if hm.shape == alpha.shape:

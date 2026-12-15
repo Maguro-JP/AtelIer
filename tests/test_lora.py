@@ -132,6 +132,42 @@ class LoraLibTest(Base):
         dlg.remove_selected()
         self.assertEqual(lora.loras(), [])
 
+    def test_without_peft_says_why_and_draws_without_lora(self):
+        """peft が無いと diffusers は LoRA を読めない。読む前に分かる理由を返し、模型には触らずに描く（描くのは止めない）。
+        絵を描く部品を入れる一覧にも peft がある（前は無く、足した LoRA が重ならなかった）"""
+        from unittest import mock
+        from atelier.ai import lora
+        from atelier.models import first_setup
+        calls = []
+
+        class Pipe:
+            def load_lora_weights(self, *a, **k):
+                calls.append("load")
+
+            def unload_lora_weights(self):
+                calls.append("unload")
+
+        f = self.d / "a.safetensors"
+        f.write_bytes(b"x")
+        state = {}
+        with mock.patch.object(lora, "peft_ready", return_value=False):
+            note = lora.apply(Pipe(), str(f), 1.0, state=state)
+        self.assertIn("peft", note)
+        self.assertEqual(calls, [])
+        self.assertEqual(state, {"loaded": [], "lora": ""})
+        got = []
+        version = self.d / "gen" / "lib" / "torch" / "version.py"   # 入れたことにする torch の版（pip は呼ばない）
+        version.parent.mkdir(parents=True)
+        version.write_text("__version__ = '2.0.0+cpu'\n")
+        path = list(sys.path)
+        try:
+            with mock.patch.object(first_setup, "run_pip", side_effect=lambda args: got.append(list(args))), \
+                    mock.patch("shutil.which", return_value=None), mock.patch("atelier.files.paths.HOME", self.d):
+                first_setup.install_engine()
+        finally:
+            sys.path[:] = path
+        self.assertTrue(any("peft" in args for args in got), got)
+
     def test_hf_fetch(self):
         from atelier.ai import lora
         d = self.d
@@ -153,6 +189,7 @@ class LoraLibTest(Base):
 
 
 @unittest.skipUnless(_tiny_sdxl(), "試験用の小さな SDXL が取れません")
+@unittest.skipUnless(__import__("importlib.util").util.find_spec("peft"), "LoRA を作って読む部品（peft）がありません")
 class LoraDrawTest(Base):
     def test_real_lora_changes_drawing_and_wrong_family_is_skipped(self):
         """本物の LoRA を足して重ねると絵が変わる。系統の合わない模型には重ねず、理由を返す"""

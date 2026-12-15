@@ -122,7 +122,7 @@ class SceneRoughTest(unittest.TestCase):
             self.assertTrue((Path(tmp) / "layer-04-線画.png").is_file())
         self.assertFalse(any("monochrome" in prompt for prompt in refined))
         # 清書は外の輪郭を G ペン、細部と髪の流れを細いペン（pen）で描き分ける（decisions.md 2026-12-13、scene_strokes.FINE_TIERS）
-        for phase, tools, main in (("線画", {"pencil"}, "pencil"), ("清書", {"gpen", "pen"}, "gpen")):
+        for phase, tools, main in (("線画", {"pen"}, "pen"), ("清書", {"gpen", "pen"}, "gpen")):
             self.assertTrue(seen[phase]["draw_on_layer"])
             self.assertTrue(seen[phase]["strokes"])
             used = {stroke["tool"] for stroke in seen[phase]["strokes"]}

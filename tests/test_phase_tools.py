@@ -198,7 +198,7 @@ class ToolTagTest(unittest.TestCase):
         _got, _p, shown, _said = run(P)
         tags = self.tags(shown)
         for want in (("ラフ画", "ラフ画", "pencil"), ("アタリ", "アタリ", "color_pencil"),
-                     ("線画", "線画", "pencil"), ("清書", "清書", "gpen"), ("下塗り", "塗り", "brush")):
+                     ("線画", "線画", "pen"), ("清書", "清書", "gpen"), ("下塗り", "塗り", "brush")):
             self.assertIn(want, tags)
         self.assertNotIn(("アタリ", "ラフ画", "pencil"), tags)
         layers = [t[1] for t in tags]
@@ -279,7 +279,7 @@ class ProgressToolTest(unittest.TestCase):
             phases.draw(Painter(), P, 7, (64, 96), Path(d) / "k", checks=Clean, on_preview=shown.append)
         self.assertFalse(any(im.info.get(phases.TOOL_TAG) in ("pen", "gpen") for im in shown))
         tags = [im.info.get(phases.PHASE_TAG, {}) for im in shown]
-        self.assertIn(("線画", "pencil"), [(t.get("layer"), t.get("tool")) for t in tags])
+        self.assertIn(("線画", "pen"), [(t.get("layer"), t.get("tool")) for t in tags])
         self.assertIn(("清書", "gpen"), [(t.get("layer"), t.get("tool")) for t in tags])
 
 

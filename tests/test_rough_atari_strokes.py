@@ -786,8 +786,14 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         last = np.asarray(atari[-1].convert("RGB"), dtype=np.int16)
         self.assertGreater(int((last[..., 2] - last[..., 0]).max()), 40)
         self.assertTrue(atari[-1].info[phases.PHASE_TAG].get("strokes"))
-        # 引き直した線は、直した下描きで読んだ体の点（右へ 8 画素）に付いて動く。土台の点のまま引き直すと動かない
-        self.assertGreater(blue_x(atari[-1]) - blue_x(atari[0]), 3, [blue_x(im) for im in atari])
+        # 引き直した線は、直した下描きで読んだ体の点（右へ 8 画素）に付いて動く。土台の点のまま引き直すと動かない。
+        # 直しが別の崩れを増やして直す前の下描きに戻した回は、前に見せたアタリの線をそのまま戻す（動いていない線を新しく引かない）。
+        # 前は最後の線だけを見ていて、数の部品の版（numpy・scipy）でラフの線の数が変わり、直しが戻る回が増えると落ちた
+        xs = [blue_x(im) for im in atari]
+        self.assertTrue(any(x - xs[0] > 3 for x in xs[1:]), xs)   # 直した下描きから引き直した線がある
+        for k, im in enumerate(atari[1:], 1):
+            if xs[k] - xs[0] <= 3:
+                self.assertTrue(any(im.tobytes() == before.tobytes() for before in atari[:k]), (k, xs))
 
     def test_base_is_not_called_rough_while_the_model_paints(self):
         """模型が土台を描いている間は「ラフ画を描いています」と言わない。鉛筆が描くときに言う"""

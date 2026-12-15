@@ -99,7 +99,8 @@ def install_engine(say=lambda msg, pct: None):
     # rapidocr_onnxruntime（Apache-2.0）は、文字とロゴの絵で頼んだ文字が読めるかを見る部品（atelier/qc/subject_check.py）
     # scipy は数字の作画監督（atelier/qc/original_qc.py）も使う。scipy と scikit-image は、模型を使わない仕上げ（atelier/ai/finishers.py の retouch・ink・質感）が使う部品
     # diffusers は FLUX.2 klein（Flux2KleinPipeline）が入った 0.37 以上。古いと新しい世代の模型を読めない
-    run_pip(pip + [DIFFUSERS, "transformers", "accelerate", "huggingface_hub", "safetensors", "ai-edge-litert", "onnxruntime", "rembg", "rapidocr_onnxruntime",
+    # peft は diffusers が LoRA を読む部品（load_lora_weights は peft が無いと読めず、LoRA の欄で足した物が重ならなかった）
+    run_pip(pip + [DIFFUSERS, "transformers", "accelerate", "peft", "huggingface_hub", "safetensors", "ai-edge-litert", "onnxruntime", "rembg", "rapidocr_onnxruntime",
                    "scipy", "scikit-image", f"torch=={ver}",
                    "--extra-index-url", index])
     if gpu:   # 大きい模型（FLUX、Qwen-Image など）の本体を 4 ビットに縮めて GPU に載せる部品。入らなくても縮めずに描ける
