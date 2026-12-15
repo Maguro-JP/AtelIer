@@ -1004,6 +1004,10 @@ def _objects(base, person, grid):
         length = float(pu.max() - pu.min())
         if not any(m is b for b in big) and len(X) * sx * sy / max(1.0, length) < THIN * min(w, h) and _between(m, labels, big_ids):
             continue   # 2 つの大きな塊（地か背景の大きな形）の境ににじんだ色の細い筋は、物ではない
+        if not any(m is b for b in big) and ((xs.min() == 0 and xs.max() == gw - 1) or (ys.min() == 0 and ys.max() == gh - 1)):
+            # 小さな塊を隣どうしでまとめた物が絵の端から端まで届くのは、1 つの物ではなく、絵全体（城と雪と岩、動物と光のにじみと
+            # 床の影）がつながった塊。前はこの塊に外形・向きの軸・幅の軸を引き、絵の物と対応しない大きな輪と、絵を横切る線になった
+            continue
         contours = find_contours(np.pad(m, 1).astype(float), 0.5)
         outline = []
         if contours:

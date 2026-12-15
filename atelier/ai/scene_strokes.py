@@ -718,11 +718,11 @@ def _hair_of(paths, hair):
     return hair_strokes.hair_paths(paths, hair), hair_strokes.crown(hair)
 
 
-def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None):
+def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, eyes=None, light=None, reference=None, even=False):
     """Trace the measured silhouettes with the app pen and explicit pressure.
     hair（髪の形、image と同じ大きさの真偽の配列）を渡すと、髪の線を根元から毛先へ引き、G ペンでは毛先を尖らせる。
     eyes（eye_strokes.find の目の見当、image と同じ大きさの座標）を渡すと、目の所のなぞった道を、上まぶた（太い）・まつ毛の束・
-    下まぶた（細い）・瞳の線に替える。None なら前と同じ線。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
+    下まぶた（細い）・瞳の線に替える。None なら前と同じ線。even（Pro の線画）は目の線も主の線と同じ太さで引く（まぶたの強弱は清書の役目）。light（phase_tools.light の光の向き）は G ペンの外の輪郭で
     影の側を太くする向きで、None なら左上からの光とみる。reference（元の絵）を渡すと、縁の内側に絵の影が落ちている所も太くする"""
     eyes = eye_strokes.for_ink(eyes)
     if eyes:
@@ -776,6 +776,8 @@ def ink(image, paths, tool, *, major_count, accepted_pen_grid=False, hair=None, 
     if eyes:
         # 線画の目も、上まぶたは主の線より太く、下まぶたは細く引く（太さの段は私の推測）
         tiers = {"lid": width * 1.4, "lash": width * 1.1, "lower": max(1.2, width * 0.6), "iris": max(width * 0.68, MINOR_WIDTH * 0.75)}
+        if even:
+            tiers = dict.fromkeys(tiers, width)   # Pro の線画は太さのそろったペンの線まで。強弱は清書が G ペンで付ける
         strokes = eye_strokes.replace(paths, strokes, eyes, (w, h), tool, width_of=lambda tier: round(tiers[tier], 2))
     return strokes
 
