@@ -8,7 +8,7 @@
 - N3 道具が紙に付いていないコマで変わった画素（描き終わりのあとも含む）と、重ね絵を出した回数。0 であること
 - N4 1 コマで進んだストロークの数の最大。1 であること
 - N5 1 本のストロークが置いた色の数（白い紙の上で変わった画素の、紙からの色の向き）。1 であること
-- N6 描いているコマのうち、窓の写しに道具の先（筆の印）が写っている割合。Pro は筆の印を出さないので 0 であること
+- N6 描いているコマのうち、窓の写しに道具の先（筆の印）が写っている割合。線の工程は印を出さないので 0、色の工程は筆の絵を出す
 - N7 描いている間の先の速さの最大（mm/秒）とコマの間の飛び
 - N8 描いたレイヤーが手本にどこまで近いか（回ごと）。回を重ねると近づき、進みが止まったら終わること
 - N9 道具の経路（brush.stamp がレイヤーか線用の下書きに置いた四角）の外で変わった画素。0 であること
@@ -514,7 +514,7 @@ class ToolsOnCanvasTest(unittest.TestCase):
         ImageDraw.Draw(line).line((112, 20, 112, 220), fill=(15, 15, 15), width=4)
         n, c, pl = run_tools(line, "line", "gpen", grab_every=7)
         self.check(n)
-        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない
+        self.assertGreater(n["N6_share"], 0.0, n)   # 描いている間、道具の先に画材の絵を出す（2026-12-15「筆も出てない」）
         from atelier.paint import tool_motion
         for tool, v in n["N7_mm_s"].items():                  # 道具ごとの速さの上限（G ペン 60 mm/秒、消しゴム 120 mm/秒）
             self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
@@ -830,6 +830,9 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
                     n["N6_checked"] += 1
                     n["N6_seen"] += int(seen)
                     n["N6_screen_px"].append(size)
+                    by = n.setdefault("N6_tools", {}).setdefault(getattr(f, "tool", "?"), [0, 0])
+                    by[0] += int(seen)
+                    by[1] += 1
             last_tip = f.tip if f.drawing else None
             prev = cur
             if on_frame is not None:
@@ -927,7 +930,11 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(1, n["N4"], n)
         self.assertEqual(1, n["N5"], n)
         self.assertEqual(0, n["N9"], n)
-        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない
+        # 描いている間は、どの工程も道具の先に画材の絵を出す（2026-12-15「筆も見えない」「筆も出てない」。F103 より今の指示）
+        tools = n.get("N6_tools", {})
+        self.assertTrue(tools, n)
+        for tool, (seen, checked) in tools.items():
+            self.assertGreater(seen, 0, f"「{tool}」の工程で画材の絵が窓に写っていない: {tools}")
         from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
         from atelier.paint.tool_player import ToolPlayer
@@ -937,6 +944,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
                 # 色の工程の筆（replay_job）は Pro の一番遅い速さ（人の筆の PRO_SPEED 倍）で塗り、筆を上げて運ぶ所はその TRAVEL_X 倍。
                 # 窓の paced を外しても、色の工程の筆はこの速さで動く（人の手の速さの上限は線の道具だけに当てる）
                 # 色の工程は試験のコマ（DT 秒）ごとに筆を整数のコマ（1/REPLAY_FPS 秒）ずつ進めるので、DT が 1/60 秒より短い分だけ速く見える
+                # 筆は経った秒の分だけ進み、端数は次のコマへ持ち越す（B-213）。1 コマの移りは持ち越しで筆の 1 コマ分まで
                 fps = ToolPlayer.REPLAY_FPS
                 limit *= tool_motion.PRO_SPEED * ReplayJob.TRAVEL_X * max(1, round(DT * fps)) / (DT * fps)
             self.assertLessEqual(v, limit + 0.5, n)
@@ -1102,32 +1110,31 @@ class ReportedFailuresTest(unittest.TestCase):
         self.assertEqual([], missing[:10], f"{len(missing)} コマで道具の先が消えた")
 
 
-class ProReplayHasNoMarkerTest(unittest.TestCase):
-    """Pro の道具の描く様子に、筆の印（道具の先の丸と柄）やカーソルの印を重ねない。線は描く"""
+class ProReplayShowsToolTest(unittest.TestCase):
+    """Pro の道具の描く様子に、道具の先の画材の絵を出す（2026-12-15「筆も見えない」「筆も出てない」）。画材の絵は画面にだけ出し、
+    レイヤーの画素には入れない。前は F103 で出さなかった"""
 
-    def test_no_marker_item_is_painted_while_tools_draw(self):
+    def test_tool_picture_is_shown_but_not_painted_into_the_layer(self):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint.tool_player import ToolJob
         c = make_canvas(240, 240)
         calls = []
         real_show = c.show_tool_tip
         c.show_tool_tip = lambda *a, **k: (calls.append(a), real_show(*a, **k))
-
-        def marks():   # レイヤーの絵の上に重なる物（筆の印・カーソル・赤ペンの枠など）の、見えているかどうか
-            from atelier.paint.canvas import LayerItem
-            return {id(it): it.isVisible() for it in c.scene().items() if not isinstance(it, LayerItem)}
-        before = marks()
         drv = ToolDriver(c, ToolJob(sample_five_lines(), "line", "pen"))
-        frames = drawing = 0
+        frames = drawing = shown = 0
         while drv.active():
             f = drv.step()
             frames += 1
-            drawing += int(f.drawing)
-            self.assertEqual(before, marks(), f"{frames} コマ目で印が重なった")
-        self.assertEqual([], calls, "筆の印を出した")
-        tip = getattr(c, "_tool_tip", None)
-        self.assertTrue(tip is None or not tip.paper.isVisible())
+            if f.drawing:
+                drawing += 1
+                tip = getattr(c, "_tool_tip", None)
+                shown += int(tip is not None and tip.anchor.isVisible() and tip.ring.isVisible())
         self.assertGreater(drawing, 0)
+        self.assertEqual(drawing, shown, "描いているコマで画材の絵が出ていない")
+        self.assertTrue(calls)
+        tip = getattr(c, "_tool_tip", None)
+        self.assertTrue(tip is None or not (tip.anchor.isVisible() or tip.ring.isVisible()), "描き終えたあとも画材の絵が残った")
         lay = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))
         self.assertGreater(int((lay[..., 3] > 0).sum()), 500, "線が描かれていない")
 

@@ -474,18 +474,17 @@ class ToolPlayer:
         return total
 
     def _set_pace(self, ops):
-        """工程の初めの回の操作が、工程の目安（phase_seconds）に収まる速さの倍率を決める。操作の数も道のりも変えず、時間だけを縮める。
+        """工程の速さの倍率を決める（窓の順番待ちの回は tool_motion.PRO_SPEED）。操作の数も道のりも変えない。
         2 回目からは（描き足し・色ごとの整え・画素合わせ）初めの回の倍率をそのまま使い、筆の速さを工程の終わりまで一定に保つ。
         回ごとに目安の残りで決め直すと、残りの少ない後半の回ほど速くなり、途中から急に早送りに見えた"""
         if not self.paced:
             self.pace = 1.0
             return
         if not self.paces:
-            need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
-            # 描き足し・整え・画素合わせの回の量は、初めの回が終わるまで分からない。後半で急がずに済むよう、工程全体の量を
-            # 初めの回の WORK_FACTOR 倍と見積もり、工程全体が phase_seconds の SPAN 倍ほどで終わる速さを始めから使う
-            # 下限は tool_motion.PRO_SPEED（Pro の一番遅い速さ）。人の手の速さ（1 倍）のままでは 1 コマに数画素しか進まなかった
-            self.pace = max(tool_motion.PRO_SPEED, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
+            # 速さは tool_motion.PRO_SPEED（人の手の 4 倍）にそろえ、それより速くしない（2026-12-15、利用者の「速すぎるのも直せよ」）。
+            # 前は量の多い工程を目安の秒に収めようと上げ、実寸のラフ画が人の手の 6.3 倍で走った。人の手の速さ（1 倍）のままでは
+            # 1 コマに数画素しか進まなかったので、下げもしない。量の多い工程は、その分だけ長くかかる
+            self.pace = tool_motion.PRO_SPEED
         self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
@@ -511,6 +510,11 @@ class ToolPlayer:
             # 始め・再開の初めのコマ。止まっていた間の秒は数えない
             self._dt_avg, self._dt_debt = self.TICK_MS / 1000.0, 0.0
             dt = self.TICK_MS / 1000.0
+        elif self.phase == "replay":
+            # 色の工程は、画面が止まったあとに溜まった秒を取り戻さない（コマの間の均しの借りを返す所で、止まっては高速で
+            # 描くのを繰り返して見えた。2026-12-15）。1 回のコマに進めるのは REPLAY_CATCH コマ分の秒までで、それより遅れた秒は
+            # 捨てる（筆の運びと置く画素は捨てない。遅れるだけで、人の筆の PRO_SPEED 倍より速くはならない）
+            dt = min(max(0.0, now - self._last), self.REPLAY_CATCH / self.REPLAY_FPS)
         else:
             dt = self._paced_dt(now - self._last)
         self._last = now
@@ -648,6 +652,7 @@ class ToolPlayer:
         self._show_tip()
 
     REPLAY_FPS = 60.0   # Plus の塗りと同じく、1 コマ（画面の 1/60 秒）に筆の 1 区切りを進める（rate 倍）
+    REPLAY_CATCH = 2.0  # 色の工程で、画面の 1 回のコマに進める筆のコマの上限（画面のコマが 1/30 秒より遅れた分は取り戻さない。私の推測）
 
     def _replay_step(self, dt: float):
         """Plus の塗りの筆を進め、工程のレイヤーに、筆が通った所までの画素を置く。描き終えたら近さを測って終える"""
@@ -659,13 +664,37 @@ class ToolPlayer:
             self.error = "描いていたレイヤーが無くなりました"
             self._finish()
             return
-        n = max(1, int(round(dt * self.rate * self.REPLAY_FPS)))
-        tip = job.advance(n)
+        # 経った秒の分だけ筆のコマ（1/REPLAY_FPS 秒）を進め、端数は次の画面のコマへ持ち越す。前は 1 回の呼び出しで
+        # 少なくとも 1 コマ進め、画面のコマが 1/60 秒より短い・端数が出るたびに筆が人の筆の PRO_SPEED 倍より速く走った（B-213）
+        # 塗る順を作っている間（描き始める前）の秒は持ち越さない（描き始めのコマで筆が跳ばない）。描き始めのコマは 1 コマ進める
+        due = getattr(job, "_due", 0.0) + dt * self.rate * self.REPLAY_FPS
+        if not getattr(job, "_started", True):
+            due = max(1.0, due)
+        n = int(due + 1e-9)
+        job._due = due - n if getattr(job, "_started", True) else 0.0
+        if n > 0:
+            tip = job.advance(n)
+        else:
+            job.dabs = []
+            tip = getattr(job, "tip", None)
         self.spent += dt
         self.strokes_done = job.strokes
         self.ops_given = job.strokes
         # 筆が画素を置いたコマだけ、レイヤーの絵を写し直す。塗る順を作っている間と筆を上げて運ぶ間は画素が変わらないので写さない。
         # 前は毎コマ、絵全体（1024×1536 で 6 MB）を 3 回写し、裏の計算と重なると画面のスレッドが 0.5 秒を超えて止まった（B-204）
+        # 写すのは、筆が画素を置いた所を囲む四角だけ（take_box）。絵全体を写すと 540×1952 で 1 コマ 11 ミリ秒ほどかかり、
+        # 画面のコマが 25〜33 ミリ秒に延びて、筆が止まっては数コマ分まとめて進んで見えた
+        target = self.canvas.layers[i]
+        got = job.take_box() if hasattr(job, "take_box") and getattr(job, "_layer", None) is not None else None
+        # 途中のコマの四角は画面に見せるための物で、半透明の画素は Qt の変換で 1 段ずれることがある。描き終えたコマは
+        # 下の絵全体の写し（replay_paint）で置き直すので、出来上がりの画素は前と同じ
+        if got is not None and not job.done and (target.image.width(), target.image.height()) == job._layer.shape[1::-1]:
+            from PySide6.QtCore import QRectF
+            from atelier.paint import pro_guard
+            (y0, y1, x0, x1), sub = got
+            pro_guard.replay_paint_rect(self.canvas, target, qimage_from_pil(Image.fromarray(sub, "RGBA")), x0, y0)
+            job.dirty = False
+            self.canvas.items[i].update(QRectF(x0, y0, x1 - x0, y1 - y0))
         if getattr(job, "dirty", True) or job.done:
             layer = job.layer_rgba()
             job.dirty = False
@@ -760,16 +789,19 @@ class ToolPlayer:
         return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
 
     def _show_replay_tip(self):
-        """色の工程も線の工程と同じく、筆の印（穂先の丸と柄、brush_tip.TipView）は出さず、細かい所の枠と筆の大きさの円だけを渡す。
-        0.1.311 で色の工程のコマに筆の印を出したら、出さないと決めたペンの絵の印が Pro の描く様子に戻った"""
+        """色の工程も線の工程と同じく、筆先に画材の絵を出す（_show_tip）"""
         self._show_tip()
 
     def _show_tip(self):
-        # Pro の描く様子には筆の印（先の丸と柄）を重ねない。前は描いている間ずっと出していたが、絵の上に乗って邪魔だった
-        self.canvas.hide_tool_tip()
-        # 細かい所を描いている間だけ、枠と筆の大きさの円と拡大の小窓を出す（筆の印ではない。太い筆の間は Canvas の側が出さない）
+        """描いている間、道具の先に画材の絵（穂先と柄、brush_tip.TipView。画材は tip_state の道具）を出し、細かい所では枠と
+        筆の大きさの円も渡す。画材の絵は画面にだけ出し、レイヤーの画素には入れない。
+        前は F103（2026-12-12）で Pro の描く様子に筆の印を出さなかったが、筆も無く線と面が現れて「筆も見えない」
+        「筆も出てない」と言われ、利用者の今の指示で出す形に戻した（2026-12-15）"""
         st = self.tip_state() if self.active() and not self.paused else None
         if st is None:
+            self.canvas.hide_tool_tip()
             self.canvas.hide_detail()
-        else:
-            self.canvas.show_detail(st[0] + PIXEL_CENTER, st[1] + PIXEL_CENTER, st[2], st[5])
+            return
+        x, y, r, color, tool, touching = st
+        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, color, tool, touching)
+        self.canvas.show_detail(x + PIXEL_CENTER, y + PIXEL_CENTER, r, touching)

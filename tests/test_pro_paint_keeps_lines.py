@@ -162,7 +162,8 @@ class ProColorPhaseTest(unittest.TestCase):
             outside += int((changed & ~inside).sum())
         self.assertEqual(0, outside, "筆の区切りの外で画素が変わった（一度に置いた所がある）")
         self.assertGreater(self.tip_frames, 0)
-        self.assertEqual(0, self.tip_shown, "色の工程のコマで筆の印（ペンの絵の丸と柄）を出した（F103）")
+        # 色の工程は筆先に筆の絵を出す（2026-12-15「筆も見えない」。線の工程は今までどおり出さない）
+        self.assertEqual(self.tip_frames, self.tip_shown, "色の工程の塗っているコマで筆の絵が出ていない")
         self.assertEqual(self.tip_frames, self.detail_fed, "色の工程のコマで筆の大きさの円を渡していない（F104）")
         self.assertGreater(radii[0], radii[-1], "太い筆から細い筆の順に塗っていない")
 
