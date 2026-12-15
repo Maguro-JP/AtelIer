@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import math
 
-LIMIT = 1024          # 測る絵の長い辺の上限（これより大きい絵だけ縮める。縮めるとなぞる道が元の線からずれる）
 EDGE_SIGMA = 1.4      # 色の境目を測るぼかしの幅（画素）。jpg のむらを境目にしない（私の推測）
 EDGE_LOW, EDGE_HIGH = 0.07, 0.16   # 色の境目の強さ（0〜1 の色の差）。背景のなだらかな色の移りを境目にしない（私の推測）
 DARK = 100            # 暗い線: lines_from の絵でこれより暗い画素を線とみる（私の推測）
@@ -107,14 +106,10 @@ FACE_LEAST = 0.02     # 顔の線とみる長さの下限（割合、短い辺�
 
 
 def _work(reference):
-    from PIL import Image
-
-    w, h = reference.size
-    scale = min(1.0, LIMIT / max(w, h))
-    if scale >= 1.0:
-        return reference.convert("RGB"), 1.0
-    size = (max(2, round(w * scale)), max(2, round(h * scale)))
-    return reference.convert("RGB").resize(size, Image.Resampling.LANCZOS), scale
+    # 測る絵は縮めない。前は長い辺 1024 画素に縮めて測り、なぞる道が元の線から数画素ずれた。設定画の剣士（長い辺 2000 画素の人物）で
+    # 線の一致（F1）は 0.793・0.788 から 0.870・0.885 になった（tests/test_line_resolution.py）。時間は 2 倍ほどになるが、
+    # Pro の工程は描く仕事の裏の糸（QThread）で動くので、画面は止まらない
+    return reference.convert("RGB"), 1.0
 
 
 def source(reference):
@@ -203,6 +198,10 @@ def paths(reference):
         marks = face_lines(reference, out)
     except Exception:   # noqa: BLE001  顔の線が測れなくても道は前と同じに返す
         marks = []
+    # 顔の線も、色の段・照りの縁から生まれた小さな輪は引かない。元の大きさで顔の線を探すと、騎士の鎧の肩の照りの縁（長さ 29 画素）を
+    # 顔の線として拾った（縮めて探していたときは輪にならなかった）
+    marks = [m for m in marks if not (_loop(m, sum(math.dist(a[:2], b[:2]) for a, b in zip(m, m[1:])), min(w, h))
+                                      and _color_step(reference, m))]
     if not marks:
         return out, sum(major for major, _, _ in found)
     # 縮めた絵の道のうち目と眉の縁を走る所は、元の大きさの顔の線に任せて切る（同じ縁を 2 本引かない）。主の線の数は数え直す
@@ -243,7 +242,7 @@ def _mark_zone(rgb):
 def face_lines(reference, paths, protect_least=None) -> list:
     """顔の目・眉の形の線（元の大きさの道。MarkPath）。顔の中の暗い形（まつ毛の塊・眉）の縁と、白目と瞳の境（瞳の輪とハイライトの抜き）を、
     元の画素のまま等高線でなぞる。paths のうち長い線（protect_least より長い。顔と髪の輪郭）の近くは、その線が受け持つので引かない。
-    測る大きさ（LIMIT）に縮めた絵では、全身の絵の目は 20 画素ほどの塊になり、細線化すると眉が点に、目が数本の切れ端の落書きになった"""
+    前の測る大きさ（長い辺 1024 画素）に縮めた絵では、全身の絵の目は 20 画素ほどの塊になり、細線化すると眉が点に、目が数本の切れ端の落書きになった"""
     import numpy as np
     from PIL import Image, ImageDraw
     from scipy import ndimage
