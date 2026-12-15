@@ -124,6 +124,7 @@ class AiResultsMixin:
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
             self.library_keep_layers(path)   # 工程・赤ペン・描いたレイヤーを作業ファイルにまとめて残す
+            self.library_follow_canvas(path)   # 筆が描き終えたら、キャンバスに見えている絵で書き直す
         self._keep_research()
         # 頼み・種・設定は描いたときに PNG に埋めてある。埋まっていない絵（前の版で描き、隣に .json だけがある物）だけ、
         # 裏の糸で埋める（PNG を書き直すので 1 枚 0.1 秒ほどかかる。別名に書いてから替えるので、読む側は壊れた絵を見ない）
@@ -174,6 +175,7 @@ class AiResultsMixin:
                     item = self.library.add_work(str(saved))
                     if item:   # 完成の絵と同じ一覧に、未完成の印を付けて並べる
                         self.library_panel.add(item)
+                        self.library_follow_canvas(str(saved), str(snapshot))
                     return
             if "error" in report:
                 self.say("未完成PNGを描いた絵のフォルダーに保存できませんでした。途中記録は残しています。")
@@ -763,6 +765,7 @@ class AiResultsMixin:
         if item:
             self.library_panel.add(item)
             self.library_keep_layers(path)
+            self.library_follow_canvas(path)
         from atelier.ai import finishers
         self.run_io(lambda: finishers.embedded(path) or finishers.embed(path, finishers.sidecar(path)), lambda _v: None, "ライブラリーへ保存")
         if note:

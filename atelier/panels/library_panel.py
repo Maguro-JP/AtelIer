@@ -367,6 +367,17 @@ class LibraryPanel(QWidget):
             return
         view.insertItem(0, self._item(item))
 
+    def reicon(self, path: str):
+        """絵のファイルを書き直した作品の小さな絵を作り直す（並びは変えない）"""
+        self._icons.pop(str(path), None)
+        icon = self._icon(str(path))
+        if icon is None:
+            return
+        for view in (self.works, self.docs):
+            for i in range(view.count()):
+                if view.item(i).data(Qt.UserRole + 1) == str(path):
+                    view.item(i).setIcon(icon)
+
     def show_unfinished(self):
         """未完成の絵を見せる。未完成は作品の一覧に印付きで並んでいるので、作品のタブを出して先頭の未完成を選ぶ"""
         if not self.w.panel_in_front("library"):
