@@ -789,19 +789,17 @@ class ToolPlayer:
         return (self.pos[0], self.pos[1], self.op.size * k / 2.0, self.op.color, self.op.tool, drawing)
 
     def _show_replay_tip(self):
-        """色の工程も線の工程と同じく、筆先に画材の絵を出す（_show_tip）"""
+        """色の工程も線の工程と同じく、筆の印（穂先の丸と柄、brush_tip.TipView）は出さず、細かい所の枠と筆の大きさの円だけを渡す。
+        0.1.311 で色の工程のコマに筆の印を出したら、出さないと決めたペンの絵の印が Pro の描く様子に戻った。
+        0.1.355 でも筆の印を出し、F103（2026-12-12）のデグレになった（利用者の「また筆のマーク出てるじゃん」）"""
         self._show_tip()
 
     def _show_tip(self):
-        """描いている間、道具の先に画材の絵（穂先と柄、brush_tip.TipView。画材は tip_state の道具）を出し、細かい所では枠と
-        筆の大きさの円も渡す。画材の絵は画面にだけ出し、レイヤーの画素には入れない。
-        前は F103（2026-12-12）で Pro の描く様子に筆の印を出さなかったが、筆も無く線と面が現れて「筆も見えない」
-        「筆も出てない」と言われ、利用者の今の指示で出す形に戻した（2026-12-15）"""
+        # Pro の描く様子には筆の印（先の丸と柄）を重ねない（F103）。前は描いている間ずっと出していたが、絵の上に乗って邪魔だった
+        self.canvas.hide_tool_tip()
+        # 細かい所を描いている間だけ、枠と筆の大きさの円と拡大の小窓を出す（F104。筆の印ではない。太い筆の間は Canvas の側が出さない）
         st = self.tip_state() if self.active() and not self.paused else None
         if st is None:
-            self.canvas.hide_tool_tip()
             self.canvas.hide_detail()
-            return
-        x, y, r, color, tool, touching = st
-        self.canvas.show_tool_tip(x + PIXEL_CENTER, y + PIXEL_CENTER, r, color, tool, touching)
-        self.canvas.show_detail(x + PIXEL_CENTER, y + PIXEL_CENTER, r, touching)
+        else:
+            self.canvas.show_detail(st[0] + PIXEL_CENTER, st[1] + PIXEL_CENTER, st[2], st[5])

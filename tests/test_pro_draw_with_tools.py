@@ -8,7 +8,7 @@
 - N3 道具が紙に付いていないコマで変わった画素（描き終わりのあとも含む）と、重ね絵を出した回数。0 であること
 - N4 1 コマで進んだストロークの数の最大。1 であること
 - N5 1 本のストロークが置いた色の数（白い紙の上で変わった画素の、紙からの色の向き）。1 であること
-- N6 描いているコマのうち、窓の写しに道具の先（筆の印）が写っている割合。線の工程は印を出さないので 0、色の工程は筆の絵を出す
+- N6 描いているコマのうち、窓の写しに道具の先（筆の印）が写っている割合。Pro は筆の印を出さないので、どの工程も 0 であること（F103）
 - N7 描いている間の先の速さの最大（mm/秒）とコマの間の飛び
 - N8 描いたレイヤーが手本にどこまで近いか（回ごと）。回を重ねると近づき、進みが止まったら終わること
 - N9 道具の経路（brush.stamp がレイヤーか線用の下書きに置いた四角）の外で変わった画素。0 であること
@@ -514,7 +514,7 @@ class ToolsOnCanvasTest(unittest.TestCase):
         ImageDraw.Draw(line).line((112, 20, 112, 220), fill=(15, 15, 15), width=4)
         n, c, pl = run_tools(line, "line", "gpen", grab_every=7)
         self.check(n)
-        self.assertGreater(n["N6_share"], 0.0, n)   # 描いている間、道具の先に画材の絵を出す（2026-12-15「筆も出てない」）
+        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない（F103）
         from atelier.paint import tool_motion
         for tool, v in n["N7_mm_s"].items():                  # 道具ごとの速さの上限（G ペン 60 mm/秒、消しゴム 120 mm/秒）
             self.assertLessEqual(v, tool_motion.TOOLS[tool].speed_mm_s + 0.5, n)
@@ -930,11 +930,13 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(1, n["N4"], n)
         self.assertEqual(1, n["N5"], n)
         self.assertEqual(0, n["N9"], n)
-        # 描いている間は、どの工程も道具の先に画材の絵を出す（2026-12-15「筆も見えない」「筆も出てない」。F103 より今の指示）
+        self.assertEqual(0.0, n["N6_share"], n)   # Pro の描く様子に筆の印を出さない（F103）
+        # 道具ごとにも見る（0.1.355 で色の工程と線の工程に筆の印を出したデグレを、どの道具の工程でも止める）
         tools = n.get("N6_tools", {})
         self.assertTrue(tools, n)
         for tool, (seen, checked) in tools.items():
-            self.assertGreater(seen, 0, f"「{tool}」の工程で画材の絵が窓に写っていない: {tools}")
+            self.assertGreater(checked, 0, f"「{tool}」の工程で窓を写していない: {tools}")
+            self.assertEqual(0, seen, f"「{tool}」の工程で筆の印が窓に写った（F103）: {tools}")
         from atelier.paint import tool_motion
         from atelier.paint.replay_job import ReplayJob
         from atelier.paint.tool_player import ToolPlayer
@@ -1110,31 +1112,32 @@ class ReportedFailuresTest(unittest.TestCase):
         self.assertEqual([], missing[:10], f"{len(missing)} コマで道具の先が消えた")
 
 
-class ProReplayShowsToolTest(unittest.TestCase):
-    """Pro の道具の描く様子に、道具の先の画材の絵を出す（2026-12-15「筆も見えない」「筆も出てない」）。画材の絵は画面にだけ出し、
-    レイヤーの画素には入れない。前は F103 で出さなかった"""
+class ProReplayHasNoMarkerTest(unittest.TestCase):
+    """Pro の道具の描く様子に、筆の印（道具の先の丸と柄）やカーソルの印を重ねない。線は描く（F103。0.1.355 で出したデグレを止める）"""
 
-    def test_tool_picture_is_shown_but_not_painted_into_the_layer(self):
+    def test_no_marker_item_is_painted_while_tools_draw(self):
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         from atelier.paint.tool_player import ToolJob
         c = make_canvas(240, 240)
         calls = []
         real_show = c.show_tool_tip
         c.show_tool_tip = lambda *a, **k: (calls.append(a), real_show(*a, **k))
+
+        def marks():   # レイヤーの絵の上に重なる物（筆の印・カーソル・赤ペンの枠など）の、見えているかどうか
+            from atelier.paint.canvas import LayerItem
+            return {id(it): it.isVisible() for it in c.scene().items() if not isinstance(it, LayerItem)}
+        before = marks()
         drv = ToolDriver(c, ToolJob(sample_five_lines(), "line", "pen"))
-        frames = drawing = shown = 0
+        frames = drawing = 0
         while drv.active():
             f = drv.step()
             frames += 1
-            if f.drawing:
-                drawing += 1
-                tip = getattr(c, "_tool_tip", None)
-                shown += int(tip is not None and tip.anchor.isVisible() and tip.ring.isVisible())
-        self.assertGreater(drawing, 0)
-        self.assertEqual(drawing, shown, "描いているコマで画材の絵が出ていない")
-        self.assertTrue(calls)
+            drawing += int(f.drawing)
+            self.assertEqual(before, marks(), f"{frames} コマ目で印が重なった")
+        self.assertEqual([], calls, "筆の印を出した")
         tip = getattr(c, "_tool_tip", None)
-        self.assertTrue(tip is None or not (tip.anchor.isVisible() or tip.ring.isVisible()), "描き終えたあとも画材の絵が残った")
+        self.assertTrue(tip is None or not tip.paper.isVisible())
+        self.assertGreater(drawing, 0)
         lay = np.asarray(qimage_to_pil_rgba(c.layers[c.current].image))
         self.assertGreater(int((lay[..., 3] > 0).sum()), 500, "線が描かれていない")
 
