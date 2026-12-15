@@ -178,6 +178,21 @@ def replay_paint(canvas, layer, image):
         _LOCAL.replaying = None
 
 
+def replay_paint_rect(canvas, layer, image, x: int, y: int):
+    """replay_paint と同じ決まりで、layer の (x, y) から image（QImage）の大きさの四角だけを、image の画素に置き換える。
+    筆が置いた所を囲む四角だけを写す（絵全体を毎コマ写さない）"""
+    from PySide6.QtGui import QPainter
+    i = canvas.tool_work_layer()
+    if i < 0 or canvas.layers[i] is not layer:
+        violate(f"道具の作業のレイヤーでない「{layer.name}」に、色の工程の筆の画素を写しました")
+    p = QPainter(layer.image)
+    try:
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.drawImage(int(x), int(y), image)
+    finally:
+        p.end()
+
+
 def retire_sketches(live: dict, kind: str) -> list:
     """kind（工程かレイヤーの名前）が清書から後の工程なら、ラフ画とアタリのレイヤー（live の中の物）を隠す。返りは隠した名前。
     工程の移り目に 1 回だけ隠し、出し直さない。見張りが通すのはこの口の、設計の表で清書から後に残さない工程（SKETCHES）を

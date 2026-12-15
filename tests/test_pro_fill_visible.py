@@ -1,0 +1,121 @@
+"""Pro の塗り（下塗り）の工程が、筆の動きとして少しずつ見え、人の筆の PRO_SPEED 倍より速く走らず、線を出さないことを止める試験。
+
+利用者の報告（2026-12-15）: 「Pro 下塗りで超高速で見えない / 線も塗りで出現してる / 筆も見えない」。
+- 画素は、筆先が通り過ぎた所までに置く。前は区切り（筆の 1 区切り）の終わりで区切りの丸ごとを置いたので、
+  筆先が何コマもかけて進んだ区切りが、終わりのコマで一度に現れた
+- 筆は経った秒の分だけ進む。前は画面のコマが 1/60 秒より短いと、コマごとに必ず 1 コマ分進み、速さが倍になった（B-213）
+- 塗りの手本（pro.layer_target の塗り）に、模型の絵の線（細い暗い画素）を入れない。前は固有色の絵に線が残り、
+  塗りの筆が線を描いた（模型の設定画の人物で、線とみる画素が 10,295 → 372）
+筆の絵（brush_tip.TipView）を色の工程で出すことは tests/test_pro_paint_keeps_lines.py が見る。
+"""
+import math
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageFilter  # noqa: E402
+
+SHEET = Path(__file__).resolve().parents[1] / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg"
+SIDE = (964, 216, 1504, 2168)   # 三面図の横向きの人物（模型が描いた絵、元の画素のまま）
+
+
+def figure(scale=2):
+    im = Image.open(SHEET).convert("RGB").crop(SIDE)
+    return im.resize((im.width // scale, im.height // scale), Image.LANCZOS)
+
+
+def line_pixels(img) -> np.ndarray:
+    """細い暗い線の画素: 5×5 の明るさの閉じ（最大→最小）より 40 を超えて暗く、明るさが 110 より暗い画素"""
+    lum = img.convert("L")
+    a = np.asarray(lum, np.int16)
+    c = np.asarray(lum.filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.MinFilter(5)), np.int16)
+    return (c - a > 40) & (a < 110)
+
+
+def planned(job):
+    job.begin()
+    end = time.time() + 300
+    while not job._planned and time.time() < end:
+        time.sleep(0.05)
+    return job
+
+
+class ProFillVisibleTest(unittest.TestCase):
+    def test_fill_target_has_no_lines(self):
+        """塗りの手本に、模型の絵の線を残さない（線は線画・清書の工程の物）"""
+        from atelier.paint import pro_layers as pro
+        pic = figure(1)
+        target = pro.layer_target("塗り", pic, Image.new("RGB", pic.size, "white"))
+        got, base = int(line_pixels(target).sum()), int(line_pixels(pic).sum())
+        self.assertGreater(base, 5000, "手本の絵に線が少ない（試せていない）")
+        self.assertLess(got, base * 0.05, f"塗りの手本に線が {got} 画素残った（手本の絵の線は {base} 画素）")
+
+    def test_pixels_appear_only_where_the_tip_passed_this_frame(self):
+        """どのコマも、そのコマで置いた画素は、前のコマの筆先からこのコマの筆先までの筆の丸の通り道の中"""
+        from atelier.paint.replay_job import ReplayJob
+        pic = figure(4)
+        w, h = pic.size
+        job = planned(ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((h, w, 4), np.uint8), opaque=True))
+        yy, xx = np.mgrid[0:h, 0:w]
+        prev_mask = job._placed.copy() if hasattr(job, "_placed") else np.zeros((h, w), bool)
+        prev_tip, late, frames = None, 0, 0
+        while not job.done:
+            at0 = job._at
+            job.advance(1)
+            frames += 1
+            new = job._placed & ~prev_mask
+            prev_mask = job._placed.copy()
+            tip = job.tip
+            # このコマに筆先がたどった道: 前のコマの筆先、このコマで通り過ぎた運びの点、このコマの終わりの筆先
+            path = [] if prev_tip is None else [prev_tip]
+            path += [e[1] for e in job._events[at0:job._at] if e[0] == "move"]
+            if tip is not None:
+                path.append(tip)
+            if new.any():
+                self.assertTrue(path, "筆先が無いのに画素が現れた")
+                swept = np.zeros((h, w), bool)
+                for a, b in zip(path, path[1:] or path):
+                    r = max(a[2], b[2]) + 1.5
+                    dx, dy = b[0] - a[0], b[1] - a[1]
+                    n = dx * dx + dy * dy
+                    t = np.clip(((xx - a[0]) * dx + (yy - a[1]) * dy) / n, 0, 1) if n else 0.0
+                    swept |= (xx - (a[0] + t * dx)) ** 2 + (yy - (a[1] + t * dy)) ** 2 <= r * r
+                late += int((new & ~swept).sum())
+            prev_tip = tip if tip is not None else (path[-1] if path else prev_tip)
+            self.assertLess(frames, 100000)
+        # 前は区切りの終わりで区切りの丸ごとを置き、筆先が前のコマまでに通り過ぎた所が遅れて一度に現れた
+        self.assertEqual(0, late, f"このコマに筆先が通っていない所に現れた画素 {late}")
+
+    def test_brush_does_not_run_faster_than_pro_speed_in_real_time(self):
+        """画面のコマが 1/60 秒より短くても長くても、筆の進むコマの数は経った秒 × 60 を超えない"""
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from tests.test_editing import app
+        from atelier.paint.canvas import Canvas
+        from atelier.paint.replay_job import ReplayJob
+        from atelier.paint.tool_player import ToolPlayer
+        app()
+        pic = figure(4)
+        w, h = pic.size
+        for dt in (0.008, 0.016, 0.025):
+            canvas = Canvas()
+            canvas.new_canvas(w, h)
+            job = planned(ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((h, w, 4), np.uint8), opaque=True))
+            p = ToolPlayer(canvas, threaded=False)
+            p.start(job, 0)
+            steps = 0
+            while p.active() and steps < 200:
+                p.step(dt)
+                steps += 1
+            self.assertLessEqual(job.frames, math.ceil(steps * dt * ToolPlayer.REPLAY_FPS) + 1,
+                                 f"画面のコマ {dt} 秒で、{steps * dt:.2f} 秒に筆が {job.frames} コマ進んだ")
+            p.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
