@@ -13,7 +13,7 @@
 refine_ops.FINISH_TOL の 8 以下に収まるまで細い筆で塗る）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
 
 筆の運びの計算（手本を作る layer_target と、ストロークの通り道）は、画面のスレッドでなく裏のスレッドで先に進めておき、
-画面のコマは出来た通り道を一定の速さでたどるだけにする（速さはどの工程も人の筆の速さ tool_motion の筆の PRO_SPEED 倍で、
+画面のコマは出来た通り道を一定の速さでたどるだけにする（速さはどの工程も人の筆の速さ tool_motion の筆の PRO_SPEED 倍と、筆の半径の STEP_R 倍の小さい方で、
 道のりが長くても上げない。道のりの長い工程は、その分だけ長くかかる）。前は 1 コマに一番太い筆の半径の 1.2 倍進め、人の筆の 12 倍ほどの速さで
 絵全体を 1 秒ほどで塗った。その次は目安の秒（22 秒）に収まらない工程だけ始めに速さを上げたため、模型の描いた実寸の人物の絵
 （設定画の横向きの 540×1952）では、塗りが人の筆の 2.5 倍、影が 2.2 倍（0.1.313 の運びでは 36.8 倍と 12.8 倍）で走った。
@@ -38,6 +38,10 @@ class ReplayJob:
     replay_job = True
     kind = "fill"
     TRAVEL_X = 2.5     # 筆を上げて次のストロークの始めへ運ぶ速さ（塗る速さの倍数。tool_motion の運びの速さも描く速さより速い。私の推測）
+    # 1 コマに筆先が進む道のりの上限（その区切りの筆の半径に掛ける）。筆の跡が 1 コマごとに筆の丸の半分ずつ伸びて見える。
+    # 前は人の筆の PRO_SPEED 倍（270×976 で 1 コマ 30 画素、半径 18 の筆の 1.7 倍）だけで決め、筆の丸より大きな塊が
+    # コマごとに現れ、筆を上げて運ぶ所は 1 コマに 76 画素（半径の 4.2 倍）飛んだ。太い筆の人の筆の速さは 1 コマに半径の 0.42 倍ほど
+    STEP_R = 0.5
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
                  allow_white: bool = False, under=None, exact: bool = False):
@@ -182,13 +186,15 @@ class ReplayJob:
                 if event[0] == "lift":
                     self._at += 1
                     self._up = True   # 筆を紙から上げる。次のストロークの始めまで、上げたまま運ぶ
+                    if moved:
+                        break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
                 if self._pos is not None:
                     # 筆を上げて運ぶ所は TRAVEL_X 倍の速さ、塗る所は一定の速さ。区切りの終わりまで届かないコマは、
                     # そのコマの道のりの分だけ筆先を進め、筆先が通り過ぎた所までの画素を置く（1 コマで跳ばない）。
                     # 前は画素を区切りの終わりで置いたので、筆先の後ろで区切りの丸ごとが遅れて一度に現れた
-                    rate = self.TRAVEL_X if self._up else 1.0
+                    rate = (self.TRAVEL_X if self._up else 1.0) * self._fine(tip[2])
                     gap = math.dist(self._pos[:2], tip[:2])
                     if gap > self._budget * rate:
                         k = self._budget * rate / gap
@@ -216,8 +222,15 @@ class ReplayJob:
                     self.dabs.extend(capsules)
         return self._pos
 
+    def _fine(self, r) -> float:
+        """筆の半径 r の区切りを進む速さの倍数（1 以下）。1 コマの道のりを r × STEP_R までにする"""
+        if not self.speed:
+            return 1.0
+        return min(1.0, self.STEP_R * float(r) / self.speed)
+
     def _put_upto(self, idx, capsules, pos):
-        """区切りの途中まで進んだ筆先 pos までに、筆の丸が通った画素（区切りの向きへの射影が筆先より手前の画素）を置く。
+        """区切りの途中まで進んだ筆先 pos までに、筆の丸が通った画素を置く: 区切りの向きへの射影が筆先より手前の画素と、
+        筆先の丸の中の画素（筆の丸の前の半分も紙に付いている。前は射影だけで決め、筆先の丸の前の半分が空いて色が筆の後ろから付いて見えた）。
         置いた分の区切り (始め, 筆先, 半径) を dabs に足す。区切りの残りは、筆先が進んだコマで置く"""
         if not capsules:
             return
@@ -238,8 +251,18 @@ class ReplayJob:
         upto = int(np.searchsorted(st, k, side="right"))
         if upto > done:
             self._put(sidx[done:upto], None)
-            part[3] = upto
+            part[3] = done = upto
             self.dabs.append((tuple(a), (float(pos[0]), float(pos[1])), float(r)))
+        # 筆先の丸の中で、まだ置いていない先の画素（射影が筆先より先の画素）。置いた物は並びの先から外して後ろへ回さない
+        rest = sidx[done:]
+        if len(rest):
+            w = self._layer.shape[1]
+            ys, xs = np.divmod(rest.astype(np.int64), w)
+            near = (xs - pos[0]) ** 2 + (ys - pos[1]) ** 2 <= float(r) * float(r) + 1e-6
+            near &= ~self._placed.reshape(-1)[rest]
+            if near.any():
+                self._put(rest[near], None)
+                self.dabs.append(((float(pos[0]), float(pos[1])), (float(pos[0]), float(pos[1])), float(r)))
 
     def _put(self, idx, color):
         """idx の画素に、その画素のレイヤーの値（_layer_values）を置く"""

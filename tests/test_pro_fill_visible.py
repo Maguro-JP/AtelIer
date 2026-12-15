@@ -6,6 +6,7 @@
 - 筆は経った秒の分だけ進む。前は画面のコマが 1/60 秒より短いと、コマごとに必ず 1 コマ分進み、速さが倍になった（B-213）
 - 塗りの手本（pro.layer_target の塗り）に、模型の絵の線（細い暗い画素）を入れない。前は固有色の絵に線が残り、
   塗りの筆が線を描いた（模型の設定画の人物で、線とみる画素が 10,295 → 372）
+- 筆は 1 コマに筆の半径の半分（ReplayJob.STEP_R）までしか進まず、筆先の丸の下にも色を置く（太い筆のまま、筆の跡に沿って色が付いて見える）
 筆の絵（brush_tip.TipView）を色の工程で出すことは tests/test_pro_paint_keeps_lines.py が見る。
 """
 import math
@@ -115,6 +116,50 @@ class ProFillVisibleTest(unittest.TestCase):
             self.assertLessEqual(job.frames, math.ceil(steps * dt * ToolPlayer.REPLAY_FPS) + 1,
                                  f"画面のコマ {dt} 秒で、{steps * dt:.2f} 秒に筆が {job.frames} コマ進んだ")
             p.stop()
+
+
+class ProFillLooksPaintedTest(unittest.TestCase):
+    """太い筆のまま、筆が紙の上を動き、筆の跡に沿って色が付いて見えること。
+    前は 1 コマに筆が半径の 1.7 倍進み（筆を上げて運ぶ所は 4.2 倍飛んだ）、筆先から半径の 5 倍離れた所にも色が現れ、
+    筆先の丸の前の半分は筆が過ぎてから色が付いた（270×976 の模型の設定画の人物）"""
+
+    def test_brush_moves_by_its_footprint_and_paints_under_it(self):
+        from atelier.paint.replay_job import ReplayJob
+        pic = figure(4)
+        w, h = pic.size
+        job = planned(ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((h, w, 4), np.uint8), opaque=True))
+        prev_mask = job._placed.copy()
+        prev, prev_up = None, None
+        fast = far = gap = frames = 0
+        while not job.done:
+            job.advance(1)
+            frames += 1
+            tip = job.tip
+            new = job._placed & ~prev_mask
+            prev_mask = job._placed.copy()
+            if tip is None:
+                prev = None
+                continue
+            r = tip[2]
+            if prev is not None:
+                step = math.dist(prev[:2], tip[:2])
+                limit = ReplayJob.STEP_R * max(r, prev[2]) * (ReplayJob.TRAVEL_X if (prev_up or not job.touching) else 1.0)
+                fast += step > limit + 1e-6
+            if new.any():
+                ys, xs = np.nonzero(new)
+                far += float(np.sqrt((xs - tip[0]) ** 2 + (ys - tip[1]) ** 2).max()) > 2.3 * r
+            part = job._part
+            if job.touching and part is not None and part[0] == job._at:
+                sidx = part[1]
+                yy, xx = np.divmod(sidx.astype(np.int64), w)
+                under = (xx - tip[0]) ** 2 + (yy - tip[1]) ** 2 <= r * r
+                gap += int((under & ~job._placed.reshape(-1)[sidx]).sum())
+            prev, prev_up = tip, not job.touching
+            self.assertLess(frames, 200000)
+        self.assertGreater(frames, 100, "塗ったコマが少ない（試せていない）")
+        self.assertEqual(0, fast, f"筆が 1 コマに筆の半径の {ReplayJob.STEP_R} 倍より進んだコマ {fast}")
+        self.assertEqual(0, far, f"筆先から筆の半径の 2.3 倍より離れた所に色が現れたコマ {far}")
+        self.assertEqual(0, gap, f"筆先の丸の下で、色が付いていない画素 {gap}")
 
 
 if __name__ == "__main__":
