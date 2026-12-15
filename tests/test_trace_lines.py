@@ -66,8 +66,9 @@ class LineArtTracesThePicture(unittest.TestCase):
         from atelier.paint import stroke_render
 
         ref, (img, strokes) = line_art(path, request, width)
-        # 線画には影の斜線を描かない（影は影のレイヤーにだけ描く）
-        self.assertFalse([s for s in strokes if s.get("what") == "線で入れる影"])
+        # 線画の影・明暗のペンの斜線（線で入れる影）は元絵の線をなぞる物ではないので、なぞりの再現率・適合率からは外して測る
+        # （斜線があることは tests/test_shade_layers.py と tests/test_pro_ink_shadow.py が見る）
+        strokes = [s for s in strokes if s.get("what") != "線で入れる影"]
         img = stroke_render.render(strokes, img.size)
         got = trace_lines.agreement(img, ref)
         got.update(lm.pieces(img), doubled=lm.doubled(strokes, img.size))
@@ -107,7 +108,12 @@ class LineArtTracesThePicture(unittest.TestCase):
         from scipy.ndimage import distance_transform_edt
         from skimage.feature import canny
 
-        img = shown["線画"][0]
+        from atelier.paint import stroke_render
+
+        # 線画の影・明暗のペンの斜線（線で入れる影）は元絵の暗い面に引く物で、ラフ画の調子の斜線と同じ面に乗る。
+        # ラフ画やアタリをなぞった線ではないので、ここでは斜線を除いた線画の線で見る
+        img, drawn = shown["線画"]
+        img = stroke_render.render([s for s in drawn if s.get("what") != "線で入れる影"], img.size)
         guides = [s for name in ("ラフ画", "アタリ") for s in (shown.get(name) or (None, []))[1]]
         self.assertTrue(guides, list(shown))
         a = np.asarray(ref.convert("RGB"), np.float32) / 255.0
@@ -215,7 +221,8 @@ class CleanInkCarriesMoreThanLineArt(unittest.TestCase):
                     if f and sum(_m.dist(a, b) for a, b in zip(p, p[1:])) < phases.HAIR_STRAND * u]
 
         self.assertEqual(strands(line), [], "線画に髪の 1 本 1 本の線がある")
-        self.assertGreater(len(clean), len(line))
+        # 線画の影・明暗のペンの斜線（線で入れる影）は清書に載せないので、線の数は斜線を除いて比べる
+        self.assertGreater(len(clean), len([s for s in line if s.get("what") != "線で入れる影"]))
 
 
 def _wobble(points):
