@@ -49,6 +49,34 @@ def one_number(res: dict, flat: int = 0, expected: int = EXPECTED) -> int:
     return max(0, min(100, round(100 * float(res.get("rate", 0.0)) * clean)))
 
 
+def diagnostics(res: dict, png_files: int, expected: int = EXPECTED) -> dict:
+    """診断用の内訳。PNG の有無は、生成成功や画像の正しさを保証しない。
+
+    語の一致率はタグで数えられた語だけの値。検品不能と検出済みの崩れは同じ絵にあり得る。
+    既存の点と書き戻しには使わない。
+    """
+    rows = res.get("rows", [])
+    unreadable = defects = overlap = 0
+    asked = missing = 0
+    unknown_prefixes = ("手が読めない（", "検品できない（")
+    for row in rows:
+        asked += len(row["asked"])
+        missing += len(row["missing"])
+        flags = row.get("qc", [])
+        unknown = any(flag.startswith(unknown_prefixes) for flag in flags)
+        defect = any(not flag.startswith(("手が読めない（", "検品できない（")) for flag in flags)
+        unreadable += unknown
+        defects += defect
+        overlap += unknown and defect
+    return {
+        "generation": {"expected": expected, "png_files": png_files, "scored_images": res.get("images", 0)},
+        "prompt_tags": {"measured": asked, "matched": asked - missing,
+                        "rate": res.get("rate", 0.0) if asked else None},
+        "hand_qc": {"unreadable_images": unreadable, "flagged_images": defects,
+                    "unreadable_and_flagged_images": overlap},
+    }
+
+
 def candidates() -> list[str]:
     """確かめる模型。点が 0 の物（確かめていない物）と、config/verify-models.txt に書いた物。外した物と、Actions の機械に入らない物は除く"""
     from atelier.models.catalog import IMAGES, heavy
@@ -85,14 +113,16 @@ def score(repo: str, out: Path) -> dict:
     from atelier.bench import adherence_bench as adherebench
     res = adherebench.score([out]) if any(out.rglob("*-s*.json")) else {"images": 0, "rate": 0.0, "rows": []}
     flat = 0
-    for png in sorted(out.rglob("*-s*.png")):
+    png_files = sorted(out.rglob("*-s*.png"))
+    for png in png_files:
         if broken(image_stats(Image.open(png))):
             flat += 1
     err = (out / "error.txt").read_text(encoding="utf-8")[-300:] if (out / "error.txt").exists() else ""
     n = one_number(res, flat)
     report = {"repo": repo, "score": n, "images": res.get("images", 0), "expected": EXPECTED, "rate": res.get("rate", 0.0),
               "qc_images": res.get("qc_images", 0), "people_wrong": res.get("people_wrong", 0), "flat": flat,
-              "error": err, "seed": SEED, "rows": res.get("rows", [])}
+              "error": err, "seed": SEED, "rows": res.get("rows", []),
+              "diagnostics": diagnostics(res, len(png_files))}
     (out / "score.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     return report
 
