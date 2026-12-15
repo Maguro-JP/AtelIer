@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer
 from atelier.app.window.image_convert import qimage_to_pil
 from atelier.app.window.widgets import exec_once
 from pathlib import Path
@@ -248,6 +249,87 @@ class HistoryMixin:
         if not key or not self.canvas.layers or str(key) != str(path):
             return
         self._work_keep(str(key), workkeep.capture(self.canvas))
+
+    def library_follow_canvas(self, target: str, placed: str | None = None):
+        """ライブラリーに入れた絵（target）を、描き終えた時点でキャンバスに見えている絵（見えているレイヤーの合成）にそろえる。
+        Pro は模型の絵を手本にして道具で工程のレイヤーに描くので、模型の絵そのもの（target）はキャンバスと画素が違い、
+        ライブラリーにはキャンバスと違う絵が並んだ。筆が描き終えるのは結果が届いたあとなので、ここでは待つ印だけを置き、
+        描き終えたとき（sync_library_picture）に書く。placed はキャンバスに置いた絵の鍵（既定は target）"""
+        self._library_follow = (str(target), str(placed or target), False)
+        self.sync_library_picture()
+
+    def sync_library_picture(self):
+        """待っているライブラリーの絵を、筆が全部描き終えていればキャンバスの合成で書き直す。描いている間は少し後に見直す。
+        その結果がもうキャンバスに出ていなければ（次の絵を描いた・別の絵を開いた）書かずにやめる"""
+        follow = getattr(self, "_library_follow", None)
+        if not follow:
+            return
+        target, placed, drew = follow
+        if getattr(self, "closing_checked", False) or not self.isVisible() \
+                or str(getattr(self, "_placed", "")) != placed:
+            # 閉じている窓では書かない（閉じる途中に道具を止めた知らせから、裏の糸で作業のファイルを書き始めないように）
+            self._library_follow = None
+            return
+        queue = getattr(self, "_pro_tool_queue", None)
+        player = getattr(self, "_phase_player", None)
+        if queue is not None and queue.active():
+            self._library_follow = follow = (target, placed, True)   # 道具が工程のレイヤーに描き足している
+        if (queue is not None and queue.active()) or (player is not None and player.active()) \
+                or getattr(self.canvas, "buffer", None) is not None:
+            # 描き終わりは道具の順番待ち（on_idle）からも呼ばれる。筆の見せ方（Plus）には終わりの口が無いので時間で見直す
+            if not getattr(self, "_library_follow_timer", False):
+                self._library_follow_timer = True
+
+                def again():
+                    self._library_follow_timer = False
+                    self.sync_library_picture()
+                QTimer.singleShot(250, self, again)
+            return
+        self._library_follow = None
+        try:
+            changed = self._write_canvas_picture(target)
+        except (OSError, ValueError) as e:
+            self.say(f"ライブラリーの絵をキャンバスの絵にそろえられませんでした（{e}）")
+            return
+        if changed:
+            panel = getattr(self, "library_panel", None)
+            if panel is not None and hasattr(panel, "reicon"):
+                panel.reicon(target)
+        if drew:   # 結果が届いたあとに道具が描き足したレイヤーを、作業ファイルにも描き終えた形で残し直す
+            self.library_keep_layers(placed)
+
+    def _write_canvas_picture(self, target: str) -> bool:
+        """キャンバスの見えている合成を target の PNG に書く（頼み・種の欄は残す）。同じ画素なら書かない。
+        書き替える前の模型の絵は、絵ごとの記録の置き場（finishers.record_dir）に 1 度だけ控える"""
+        import json
+        import numpy as np
+        import shutil
+        from PIL import Image, PngImagePlugin
+        from atelier.ai import finishers
+        from atelier.app.window.image_convert import qimage_to_pil_rgba
+        path = Path(target)
+        if path.suffix.lower() != ".png" or not path.is_file() or not self.canvas.layers:
+            return False
+        shown = qimage_to_pil_rgba(self.canvas.flatten())
+        if shown.getextrema()[3][0] == 255:
+            shown = shown.convert("RGB")
+        with Image.open(path) as f:
+            f.load()
+            have = f.convert(shown.mode) if f.size == shown.size else None
+        if have is not None and np.array_equal(np.asarray(have), np.asarray(shown)):
+            return False
+        meta = finishers.sidecar(path)
+        keep = finishers.record_dir(path) / "model.png"
+        if not keep.exists():
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, keep)
+        info = PngImagePlugin.PngInfo()
+        if meta:
+            info.add_itxt(finishers.KEY, json.dumps(meta, ensure_ascii=False))
+        part = path.with_name(path.name + ".part")   # 書きかけを読まれないよう、別名に書いてから替える
+        shown.save(part, format="PNG", pnginfo=info)
+        part.replace(path)
+        return True
 
     def open_library_work(self, path: str):
         """ライブラリーの作品を開く。レイヤー（Pro と Plus の工程、赤ペン、利用者が描いたレイヤー）が残っていれば、
