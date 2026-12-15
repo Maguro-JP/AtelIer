@@ -565,7 +565,7 @@ class RedPen3Test(Base):
         w.activity.add(str(res), "線画")
         w.images.append(str(res))
         w.put_result(str(res), "線画")
-        self.assertEqual(c.layers[-1].path, str(res))   # 一番上に置く（選択は動かさない）
+        self.assertEqual(c.layers[-1].path, str(res))   # 一番上に置いて選ぶ
         n = len(c.layers)
         panel = w.layer_panel
         panel.refresh()
