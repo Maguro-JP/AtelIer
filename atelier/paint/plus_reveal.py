@@ -244,6 +244,17 @@ class _PathReplay:
         tip = next(self.steps)
         return qimage_from_pil(self.current), tip
 
+    # 筆の道のりで進める再生（brush_reveal.Player._paced_step）の口。1 コマに何区切りも進めるとき、区切りごとに絵を変換しない
+    pace_px_s = None   # 筆の速さ（絵の画素／秒）。窓が Plus の工程の画材から決めて入れる（無ければ 1 コマに 1 区切り）
+    travel_px_s = None   # 筆を上げて次の所へ移る速さ（絵の画素／秒。無ければ描く速さ）
+
+    def step(self):
+        return next(self.steps)
+
+    def picture(self):
+        from atelier.app.window.image_convert import qimage_from_pil
+        return qimage_from_pil(self.current)
+
 
 class ColorReplay:
     """Plus の塗りの工程を、人の塗り方で 1 色ずつ塗って見せる。
@@ -274,6 +285,10 @@ class ColorReplay:
         # 直しの回（repaired）も同じ塗り方。変わった所だけが塗る所になるので、直していない所はもう一度出ない
         self.repaired = repaired
         self.radius = max(2, round(min(self.after.size) / 15))
+        # 筆の太さを決める形で、同じ色の画素の間の筆の半径の 3 分の 1 より狭い隙間を埋める（_solid。私の推測）。Pro の塗りのように
+        # 太い筆で少ない道のりで塗る。570×700 の剣士で、筆の道のりが塗り 121,964 → 55,035 画素、明暗 49,154 → 37,049、
+        # ハイライト 24,675 → 23,890、仕上げ 7,788 → 5,169、影 66,280 → 66,373（最後の絵はどれも同じ）
+        self.close_px = max(2, self.radius // 3)
         # 1 コマで進むのは、続いた筆の 1 区切りだけ
         self.visual_rate = 1
         self.color = None    # いま塗っている色（芯の色）。筆が画素を置いたコマで変わる
@@ -301,6 +316,30 @@ class ColorReplay:
     # 見えている筆先から離れた筆の始めへ、筆を付けたまま滑らせて見せるか（_stroke。Plus は使う。Pro の塗りの計画 fill_plan は
     # 筆先の位置を計画の点として使うので、滑らせる点を入れない）
     slide_visible = True
+    # 筆の太さを決める形で埋める、同じ色の画素の間の隙間（画素。_paint）。0 は前のまま（この色の画素だけの形）。Plus は __init__ で
+    # 決める（Pro の塗りの計画 fill_plan は __init__ を通らないので 0 のまま）
+    close_px = 0
+    close_share = 0.5   # 埋めた形のうち、この色の画素がこの割合より少なければ埋めない（私の推測）
+
+    def _solid(self, key, g, box):
+        """筆の太さを決める形（box = (y0, y1, x0, x1) の中）。この色 g の画素に、この色の画素の間の close_px より狭い隙間のうち、
+        別の色の細い所（幅が close_px より狭い点や筋）だけを足す。隣の色の広い面は足さない（筆の丸が隣の形へはみ出して見えない
+        ように）。広い面かどうかは箱の外も見て決める（箱の縁で切れた隣の面を細い筋と取り違えない）"""
+        y0, y1, x0, x1 = box
+        if not self.close_px:
+            return key[y0:y1, x0:x1] == g
+        from atelier.paint.stroke_marks import dilate, erode
+        k = max(1, self.close_px // 2)
+        p = self.close_px + 2 * k + 1
+        h, w = key.shape
+        Y0, Y1, X0, X1 = max(0, y0 - p), min(h, y1 + p), max(0, x0 - p), min(w, x1 + p)
+        mine = key[Y0:Y1, X0:X1] == g
+        closed = erode(dilate(mine, self.close_px), self.close_px) | mine
+        inner = (slice(y0 - Y0, y1 - Y0), slice(x0 - X0, x1 - X0))
+        if mine[inner].sum() < self.close_share * closed[inner].sum():
+            return mine[inner]
+        wide = dilate(erode(~mine, k), k)   # 別の色の、幅が 2k+1 より広い面
+        return (mine | (closed & ~wide))[inner]
 
     def _group_in_background(self):
         try:
@@ -324,6 +363,17 @@ class ColorReplay:
         from atelier.app.window.image_convert import qimage_from_pil
         tip = next(self.steps)
         return qimage_from_pil(self.current), tip
+
+    # 筆の道のりで進める再生（brush_reveal.Player._paced_step）の口。1 コマに何区切りも進めるとき、区切りごとに絵を変換しない
+    pace_px_s = None   # 筆の速さ（絵の画素／秒）。窓が Plus の工程の画材から決めて入れる（無ければ 1 コマに 1 区切り）
+    travel_px_s = None   # 筆を上げて次の所へ移る速さ（絵の画素／秒。無ければ描く速さ）
+
+    def step(self):
+        return next(self.steps)
+
+    def picture(self):
+        from atelier.app.window.image_convert import qimage_from_pil
+        return qimage_from_pil(self.current)
 
     def _groups(self):
         """変わる画素を 1 色ずつにまとめる。返すのは (画素ごとの色の番号, 芯の色の表, 塗る順)"""
@@ -616,7 +666,12 @@ class ColorReplay:
             allow = mine | (strips[y0:y1, x0:x1] & dilate(mine, 2))
             # 形の中の各画素から形の外までの距離。筆の丸はその手前まで（筆の丸が形の中に収まる太さ。細い所は細い筆、
             # 広い所でも self.radius まで）。前は形の幅によらず極太の筆の跡を見せ、形からはみ出して塗っているように見えた
-            self._fit = (_inner_depth(mine, max(mine.shape)), (y0, x0))
+            # 筆の太さを決める形は、この色の画素の間の細い隙間を埋めた形（_solid。模型の絵の塗りは、粒やぼけで同じ色の
+            # 面に別の色の点が散り、点ごとに筆が 1 画素まで細った）。置くのは前と同じくこの色の画素だけなので、隣の色は塗らない。
+            # 埋めた所の半分以上がこの色の画素の時だけ（散った点の面）。まばらな色（細い影やハイライトの筋）は、埋めると筆が何も置かない
+            # 所を運ぶ道のりが増えた（570×700 の影で、いつも埋めると 66,280 → 75,042 画素）
+            solid = self._solid(key, g, (y0, y1, x0, x1))
+            self._fit = (_inner_depth(solid, max(mine.shape)), (y0, x0))
             color = tuple(int(v) for v in seeds[g])
             todo = mine & self._left[y0:y1, x0:x1]
             shapes = self._shapes(todo, r)

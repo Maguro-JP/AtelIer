@@ -1415,13 +1415,13 @@ class Canvas(QGraphicsView):
         if getattr(self, "_tool_tip", None) is not None:
             self._tool_tip.hide()
 
-    def show_detail(self, x: float, y: float, radius: float, drawing: bool = True):
+    def show_detail(self, x: float, y: float, radius: float, drawing: bool = True, ring: bool = False):
         """AI の描く様子の再生のコマごとに、いま描いている所（絵の画素）と筆の半径を渡す。細かい所を描いている間だけ、
         枠と筆の大きさの円と、隅の拡大の小窓を出す（atelier/paint/detail_inset.py。画面にだけ描き、画素には入れない）"""
         if getattr(self, "_detail", None) is None:
             from atelier.paint.detail_inset import DetailInset
             self._detail = DetailInset(self)
-        self._detail.feed(x, y, radius, drawing)
+        self._detail.feed(x, y, radius, drawing, ring)   # ring: 細かくない所でも筆の大きさの円を出す（Plus の再生）
 
     def hide_detail(self):
         if getattr(self, "_detail", None) is not None:

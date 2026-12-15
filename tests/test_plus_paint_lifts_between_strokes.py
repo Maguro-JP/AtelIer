@@ -55,6 +55,7 @@ class PlusPaintLiftsBetweenStrokesTest(Flow):
         tips, dabs = [], []
         shown_tip = player._tip
         put = ColorReplay._dab
+        walk = ColorReplay.step
 
         def record_tip(pos, *a, **kw):
             tips.append(pos)
@@ -64,12 +65,20 @@ class PlusPaintLiftsBetweenStrokesTest(Flow):
             before = int(replay._left.sum())
             placed = put(replay, start, end, radius, *a)
             if placed:
-                dabs.append((start, end, radius, before - int(replay._left.sum())))
+                dabs.append(("dab", start, end, radius, before - int(replay._left.sum())))
             return placed
+
+        def record_step(replay):
+            # 窓は 1 コマに筆の道のりの分だけ区切りを進める（brush_reveal.Player._paced_step）。筆の今の位置は、見せたコマの
+            # 筆先だけでなく、コマの中で筆が通った区切りの筆先も含める
+            tip = walk(replay)
+            dabs.append(("tip", tip))
+            return tip
         player._tip = record_tip
-        patcher = patch.object(ColorReplay, "_dab", record_dab)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name, fake in (("_dab", record_dab), ("step", record_step)):
+            patcher = patch.object(ColorReplay, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         show = self.w.show_phase_work
         counts = {}
 
@@ -92,7 +101,11 @@ class PlusPaintLiftsBetweenStrokesTest(Flow):
                 changed = int((now != prev).any(axis=2).sum())
                 tip = tips[-1] if tips else None
                 frames += 1
-                for start, end, radius, count in dabs:
+                for event in dabs:
+                    if event[0] == "tip":
+                        pen = None if event[1] is None else event[1][:2]
+                        continue
+                    _, start, end, radius, count = event
                     if pen is not None and math.dist(pen, start) > 2 * max(1.5, radius) + .5:
                         jumps += 1
                         between += count   # 上げずに跳んだ先で置いた画素

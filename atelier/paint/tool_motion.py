@@ -28,6 +28,12 @@ EASE = 1.0 - 1.0 / PEAK
 # だけを大きくする。0.1.318 の色の工程の 2 倍と、線の工程の 1 倍（人の手の速さ）では、1 コマに数画素ずつしか進まず、
 # 実寸の清書が 150 秒ほどかかって時間がかかりすぎた。値は私の推測で、速さを変えるときはここだけを直す
 PRO_SPEED = 4.0
+# Plus で描く様子の筆の速さ。上の道具ごとの速さ（人の手の速さ）の何倍か。Plus の再生（plus_reveal の InkTraceReplay・ColorReplay）は
+# 工程ごとに 1 コマに進む区切りの大きさが違い、1 コマに 1 区切りでは線の工程が速すぎ、塗りの工程が遅すぎた。どの工程もこの速さの
+# 筆の道のりで進める（brush_reveal.Player._paced_step）。前の速さは工程によって人の手の 0.5〜3.9 倍とそろわず、一番速かった線画
+# （3.9 倍）に Pro の一番遅い速さ（PRO_SPEED）を合わせた。Plus は生成した絵をなぞる分だけ Pro より筆の本数が少ないので、同じ倍率でも
+# 全体の時間は Pro より短い。値は私の推測
+PLUS_SPEED = PRO_SPEED
 
 
 class Tool:
@@ -102,3 +108,14 @@ def ease_table(n: int = 1025):
     import numpy as np
     u = np.linspace(0.0, 1.0, n)
     return ease(u), u
+
+
+def plus_pace_px_s(key: str, size) -> float:
+    """Plus の工程の筆の速さ（絵の画素／秒）。工程の画材 key の人の手の速さ × PLUS_SPEED。知らない画材は線の道具の速さ"""
+    t = TOOLS.get(key, TOOLS[LINE_TOOL])
+    return t.speed_mm_s * PLUS_SPEED * px_per_mm(size)
+
+
+def plus_travel_px_s(size) -> float:
+    """Plus の再生で、筆を上げて次の所へ移る速さ（絵の画素／秒）。人の手の移る速さ（TRAVEL_MM_S）× PLUS_SPEED"""
+    return TRAVEL_MM_S * PLUS_SPEED * px_per_mm(size)
