@@ -2064,6 +2064,25 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             truth = numpy.asarray(_Image.fromarray(truth).resize(tuple(size), _Image.Resampling.NEAREST))
         return truth
 
+    def with_ink_shadow(image, strokes, tool, size, numbers):
+        """線画の線（image と strokes）に、元絵の暗い面へのペンの斜線（ink_shadow.plan_any、「線で入れる影」）を足す。
+        ペンの線画のときだけ描き、頼みが影を断ったとき（「影なし」「ハッチングなし」）は描かない。返すのは (絵, ストローク)"""
+        from atelier.ai import ink_shadow
+
+        raw = (st.get("base") or {}).get("image")
+        if raw is None or tool not in ("pen", "gpen") or ink_shadow.declined(f"{original_request or ''}, {st['prompt']}"):
+            return image, strokes
+        stop()
+        ref = raw.resize(tuple(size)) if raw.size != tuple(size) else raw
+        marks = ink_shadow.plan_any(ref, image, pt.parts(raw))
+        if not marks:
+            return image, strokes
+        rendered = pencil_picture(strokes + marks, size)
+        if rendered is None:
+            return image, strokes
+        numbers.update({"strokes": len(strokes) + len(marks), "shadow_strokes": len(marks)})
+        return rendered, strokes + marks
+
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
 
@@ -2110,9 +2129,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # trace_lines の線に加えてその境目も入れる。trace_lines だけを元の線にすると、同じ元絵から作った場面のラフ画と
             # 線画が重なる所（細い道の内と外の輪郭）を「ラフ画にだけある線」と読み違え、線画が描けずに止まった
             ink_guard(image, "線画の線", allowed=scene_lines(traced_from, paths, canvas.size))
-        # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の工程が、影のレイヤーにだけ描く
         numbers = {"brush": tool, "strokes": len(strokes)}
         if not cleanup:
+            # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（頼みが影を断ったときだけ描かない）。
+            # 0.1.270 でこれを外したら、線画から影・明暗の線が消えた（デグレ）。清書は線画の道（影の線を含まない）からなぞる
+            image, strokes = with_ink_shadow(image, strokes, tool, canvas.size, numbers)
             save_scene_plan("scene_pen_layout", image, paths, major)
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
@@ -2153,7 +2174,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
         if retrace_ink(cleanup, ink_retry, traced=same_ink):
-            paths, major = keep_weights(figure_ink.paths(draft, draft, ink_only=True, trim_short=True)[0], draft)
+            # なぞり直す元は、線画の影の斜線を足す前の線（影の斜線を清書の線として拾わない）
+            shadow = st.get("figure_ink_shadow") if same_ink else None
+            contour_ink = shadow["contours"] if shadow else draft
+            paths, major = keep_weights(figure_ink.paths(contour_ink, contour_ink, ink_only=True, trim_short=True)[0], contour_ink)
         # 髪の線は根元から毛先へ払い、毛先を尖らせる。髪の形は元絵から測る（部位分けを読んだ絵ならその髪、無ければ色から。
         # 読めなければ None で、前と同じ引き方）
         from atelier.ai import hair_strokes
@@ -2183,11 +2207,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_guard(image, "清書の線", allowed=line_layer_lines(draft) | reference_lines_at(raw, draft.size))
         else:
             ink_guard(image, "線画の線", reference=raw)
-        # 線画と清書には影も陰影の斜線も描かない。影は塗りのあとの「影」の工程が、影のレイヤーにだけ描く
-        if not cleanup:
-            st["figure_ink_layout"] = (*layout, image)   # 清書がなぞる道は、線画で引かなかった髪の 1 本 1 本も含めた全部
-            st.pop("figure_ink_shadow", None)   # 前の版で止めた回の控えに残る、線画の影の線を使わない
         numbers = {"brush": tool, "strokes": len(strokes)}
+        if not cleanup:
+            # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（ink_scene と同じ。with_ink_shadow）
+            contours = image
+            image, strokes = with_ink_shadow(image, strokes, tool, draft.size, numbers)
+            if image is not contours:
+                st["figure_ink_shadow"] = {"contours": contours}
+            else:
+                st.pop("figure_ink_shadow", None)
+            st["figure_ink_layout"] = (*layout, image)   # 清書がなぞる道は、線画で引かなかった髪の 1 本 1 本も含めた全部
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):

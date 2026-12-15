@@ -66,8 +66,9 @@ class LineArtTracesThePicture(unittest.TestCase):
         from atelier.paint import stroke_render
 
         ref, (img, strokes) = line_art(path, request, width)
-        # 線画には影の斜線を描かない（影は影のレイヤーにだけ描く）
-        self.assertFalse([s for s in strokes if s.get("what") == "線で入れる影"])
+        # 線画の影・明暗のペンの斜線（線で入れる影）は元絵の線をなぞる物ではないので、なぞりの再現率・適合率からは外して測る
+        # （斜線があることは tests/test_shade_layers.py と tests/test_pro_ink_shadow.py が見る）
+        strokes = [s for s in strokes if s.get("what") != "線で入れる影"]
         img = stroke_render.render(strokes, img.size)
         got = trace_lines.agreement(img, ref)
         got.update(lm.pieces(img), doubled=lm.doubled(strokes, img.size))
