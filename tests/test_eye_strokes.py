@@ -84,6 +84,20 @@ class FindTest(unittest.TestCase):
             # 上まぶたは目頭（顔の真ん中の側）から目尻へ
             self.assertLess(abs(e["upper"][0][0] - 200), abs(e["upper"][-1][0] - 200))
 
+    def test_white_skin_face_is_read(self):
+        """白い肌の顔（剣士の正面、肌 254・238・231、彩度 0.08〜0.09）の目を読む。前は肌の芯の決まり（r − b ≧ 25）に顔の画素が
+        入らず、肌の色味が赤いマフラーに寄って、目を読めなかった（None）。瞳の真ん中は、実寸の絵を見て測った瞳の所（左 237・240、
+        右 324・240）から 6 画素の内"""
+        with Image.open(ROOT / "tests" / "fixtures" / "swordswoman-front.png") as im:
+            eyes = eye_strokes.find(im.convert("RGB"))
+        self.assertIsNotNone(eyes)
+        self.assertEqual(len(eyes), 2)
+        for e, (x, y) in zip(eyes, ((237, 240), (324, 240))):
+            self.assertLess(math.dist(e["iris"][:2], (x, y)), 6, e["iris"])
+            # 下まぶたは上まぶたより下を、縦に折れずに走る（前の目の穴の下の端は、白目の下と瞳の下の端を上下した）
+            ys = [p[1] for p in e["lower"]]
+            self.assertLess(max(abs(a - b) for a, b in zip(ys, ys[1:])), 2.0, ys)
+
     def test_unreadable_pictures_give_none(self):
         """目の無い顔と、人物でない絵では読まない（前と同じ描き方のままにする）"""
         self.assertIsNone(eye_strokes.find(face(with_eyes=False)))
@@ -117,11 +131,11 @@ class EyeLineTest(unittest.TestCase):
             self.assertGreater(st["points"][0][2], st["points"][-1][2] + 0.3)
 
     def test_eye_strokes_follow_the_drawing_order(self):
-        """目ごとに 上まぶた → まつ毛 → 下まぶた → 瞳 の順で、なぞった目の道は残さない（輪郭の線は残る）"""
+        """目ごとに 上まぶた → まつ毛 → 下まぶた → 瞳 → ハイライト の順で、なぞった目の道は残さない（輪郭の線は残る）"""
         ops = self.lines("gpen")
         names = [st["what"] for st in ops]
         self.assertEqual(names[0], "輪郭")
-        rank = {"目・上まぶた": 0, "目・まつ毛": 1, "目・下まぶた": 2, "目・瞳": 3}
+        rank = {"目・上まぶた": 0, "目・まつ毛": 1, "目・下まぶた": 2, "目・瞳": 3, "目・ハイライト": 4}
         eye_names = [n for n in names if n.startswith("目・")]
         self.assertEqual(len(eye_names), len(names) - 1)
         half = len(eye_names) // 2
@@ -129,10 +143,34 @@ class EyeLineTest(unittest.TestCase):
             self.assertEqual([rank[n] for n in part], sorted(rank[n] for n in part), part)
             self.assertEqual(part[0], "目・上まぶた")
 
+    def test_highlight_is_a_line_around_the_white(self):
+        """瞳の中のハイライト（白く抜けた所）を、目ごとに 1 本の閉じた細い線で囲む。前は瞳の線までで、ハイライトが線画に無かった。
+        線の点は、描いたハイライト（中心 x−6・y−5、半径 3）の縁から 2 画素の内を回る"""
+        ops = self.lines("gpen")
+        shines = [st for st in ops if st["what"] == "目・ハイライト"]
+        self.assertEqual(len(shines), 2)
+        iris = [st for st in ops if st["what"] == "目・瞳"]
+        for st, (x, y) in zip(shines, EYES):
+            pts = st["points"]
+            self.assertLess(math.dist(pts[0][:2], pts[-1][:2]), 1.5)
+            for px, py, _ in pts:
+                self.assertLess(abs(math.dist((px, py), (x - 5.5, y - 4.5)) - 3.0), 2.0, (px, py))
+            self.assertLess(st["width"], iris[0]["width"] + 1e-6)
+
     def test_without_eyes_the_lines_stay_as_before(self):
         before = scene_strokes.ink(self.im, eye_paths(), "gpen", major_count=1)
         self.assertEqual(before, scene_strokes.ink(self.im, eye_paths(), "gpen", major_count=1, eyes=None))
         self.assertFalse(any(st["what"].startswith("目・") for st in before))
+
+    def test_brow_loop_near_the_eye_is_not_cut(self):
+        # 眉の輪の下の端が、広げた目の囲みの縁（目の幅の 0.15）にだけ掛かるとき、輪を切って C の字にしない（白い肌の剣士の設定画で起きた）。
+        # 目の囲みの中を横切る線は、前と同じく囲みの外の所だけを残す
+        eye = {"box": (100, 100, 150, 140), "width": 50.0}
+        brow = [(110 + 10 * math.cos(t / 8 * math.tau), 88 + 6 * math.sin(t / 8 * math.tau)) for t in range(9)]
+        cross = [(60.0, 120.0), (200.0, 120.0)]
+        got, _major = eye_strokes.cut_paths([brow, cross], 0, [eye], (300, 300))
+        self.assertIn(brow, got)
+        self.assertFalse(any(any(100 <= p[0] <= 150 for p in path) for path in got if path is not brow))
 
 
 class SmallEyeTest(unittest.TestCase):

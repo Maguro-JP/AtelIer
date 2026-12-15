@@ -22,6 +22,10 @@ DARK_SHARE = 0.10      # 目の穴の中で暗い画素がこの割合より少�
 SCLERA_LUM = 165       # 白目とみる明るさの下限（私の推測）
 SCLERA_SAT = 0.22      # 白目とみる彩度（0〜1）の上限（私の推測）
 SHINE_LUM = 228        # ハイライトとみる明るさの下限（私の推測）
+SHINE_LEAST = 0.01     # ハイライトの線を引く粒の広さの下限（瞳の楕円の広さの倍。これより小さな粒は jpg のむら。私の推測）
+SHINE_MOST = 0.35      # ハイライトとみる広さの上限（瞳の楕円の広さの倍。これより広い白は白目。私の推測）
+SHINE_IN = 1.0         # ハイライトの粒は、瞳の楕円（中心からの距離の倍）の内に収まる（はみ出す白は白目。私の推測）
+SHINE_WIDTH = 0.8      # ハイライトの線の太さ（瞳の線の太さの倍。私の推測）
 ASPECT = (0.75, 5.0)   # 目の穴の幅÷高さの範囲（私の推測）
 PAIR_DY = 0.7          # 2 つの目の高さの差の上限（目の高さの倍。私の推測）
 PAIR_GAP = (0.5, 4.5)  # 2 つの目の間（中心の横の距離から幅の平均を引いた物）の範囲（幅の平均の倍。私の推測）
@@ -32,6 +36,23 @@ FACE_TOP = 0.42        # 目の穴は肌の塊の高さの上からこの割合�
 CORE_SHARE = 0.15      # 顔とみる肌の塊の中で、はっきり肌の色の画素の割合の下限（私の推測）
 TOP_DARK = 0.3         # 目の穴の上の 3.5 割の行で、暗い画素の割合の下限（まぶたの線とまつ毛。私の推測）
 SKIN_SAT = 0.07        # これより彩度の低い画素（白目・白い服）は肌とみない（私の推測）
+# 白い肌の顔の読み方（_pale_skin）。前の決まりで目の対が見つからない絵だけに使う（前に読めていた絵の読み方は変えない）
+SKIN_SAT_SHARE = 0.75  # 色の無い画素の境を、肌の芯の彩度の中央値のこの倍にする（私の推測）
+SKIN_SAT_MOST = 0.6    # これより彩度の強い画素（赤いマフラー 0.8 など）は肌の芯に数えない（私の推測）
+PALE_LUM = 200         # 白っぽい肌とみる明るさの下限（私の推測）
+PALE_WARM = 16         # 白っぽい肌とみる r − b の下限。剣士の顔は 21〜24、白っぽい灰の兜は 13（私の推測）
+SKIN_SAT_FLOOR = 0.05  # 白っぽい肌とみる彩度の下限（白い背景・白い服は 0〜0.04。私の推測）
+PALE_FACE_TOP = 0.5    # 白い肌の読み方での FACE_TOP。マフラーで口元から下が隠れた顔は、肌の塊が短く目が下寄りになる（剣士で 0.43。私の推測）
+PALE_SEAL = 0.04       # 白い肌の読み方での SEAL。剣士の目尻は横の髪の束に 3〜5 画素の隙でつながり、0.02 では目が穴にならなかった（私の推測）
+PALE_FACE_SHARE = 0.4  # 白い肌の顔とみる、肌の塊の中の白っぽい肌の画素の割合の下限（剣士 0.82、白い紙 0.89 は次で落とす。私の推測）
+PALE_STRICT_SHARE = 0.1  # 同じく、はっきり肌の色の画素（影の側の肌）の割合の下限（剣士 0.12、クリーム色の紙 0〜0.04。私の推測）
+PALE_BETWEEN = 0.7     # 2 つの目の間の帯のうち、肌の画素の割合の下限（顔 0.99〜1.0、口の両端・模様 0.2〜0.5。私の推測）
+PALE_SIDE = 2000       # 白い肌の読み方で、全身の縦長の絵の目を探す大きさ（長い辺）。900 では目が 18 画素ほどになり、
+                       # まぶたの線が 2 画素に潰れて目の穴が閉じなかった（剣士の設定画の正面の人物。私の推測）
+IRIS_DIM = 0.9         # 白い肌の読み方の目で、穴の外の肌の明るさのこの倍より暗い所を目に足す（剣士の瞳の明るい所 191、肌 240。私の推測）
+LOWER_FIT = 0.12       # 下まぶたを曲線に合わせるとき、曲線からこれ（目の高さの倍）より離れた点は外れとみる（私の推測）
+LID_THIN = 0.12       # 瞳が上まぶたの線と続いて暗い目で、上まぶたの線とみる太さ（目の高さの倍。私の推測）
+IRIS_LEAST = 0.05     # 瞳とみる所が目の穴の広さのこの割合より狭ければ、上まぶたの線を外さずに探し直す（私の推測）
 RIM = 0.12             # 瞳を探すとき、目の穴の縁から内へ離す幅（目の高さの倍。私の推測）
 LASH_LEAST = 4.0       # これより短く（画素）なるまつ毛は引かない。小さな目で 2 画素のまつ毛を引くと、線画に点が残った
                        # （Plus の anime-ideal-female の 512 画素で 2 つ。私の推測）
@@ -63,6 +84,20 @@ def _lum_sat(rgb):
     return lum, sat
 
 
+def _pale(rgb, sat, lum):
+    """白っぽい肌の画素。明るく（PALE_LUM 以上）、赤みが青みより少しだけ強い（r ≧ g ≧ b、r − b が PALE_WARM 以上）所。
+    はっきり肌の色の決まり（hair_strokes._skin、r − b ≧ 25）は、白い肌（剣士の顔 254・238・231、r − b は 21〜24）を 1 画素も拾わなかった"""
+    r, g, b = (rgb[..., k].astype(int) for k in range(3))
+    return (lum >= PALE_LUM) & (r >= g) & (g >= b) & (r - b >= PALE_WARM) & (sat >= SKIN_SAT_FLOOR) & (sat <= SKIN_SAT_MOST)
+
+
+def _core(rgb):
+    """はっきり肌の色の画素（hair_strokes._skin から彩度の強すぎる画素を外した所）と白っぽい肌の画素（_pale）"""
+    from atelier.ai.hair_strokes import _skin as strict
+    lum, sat = _lum_sat(rgb)
+    return (strict(rgb) & (sat <= SKIN_SAT_MOST)) | _pale(rgb, sat, lum)
+
+
 def _skin(rgb):
     """肌の画素。はっきり肌の色の画素（hair_strokes._skin）の色味（Lab の a・b の中央値）を肌の色味とし、色味が SKIN_NEAR の内で、
     白目のような色の無い画素（彩度 SKIN_SAT 未満）でない所を肌とみる。明るさは見ない（アニメの顔は光の側が白く飛び、影の側が
@@ -78,6 +113,40 @@ def _skin(rgb):
     _, sat = _lum_sat(rgb)
     near = np.linalg.norm(lab[..., 1:] - tone, axis=2) < SKIN_NEAR
     return core | (near & (sat >= SKIN_SAT) & (lab[..., 0] > 25))
+
+
+def _pale_skin(rgb):
+    """白い肌も読む肌の画素。_skin は、白い肌（剣士の顔 254・238・231。r − b が 21〜24、彩度 0.08〜0.09）の顔を読めなかった。
+    はっきり肌の色の決まり（r − b ≧ 25）に顔の画素が 1 つも入らず、肌の色味の芯が赤いマフラーになり、顔の色味が遠いと出た。
+    芯は、はっきり肌の色の画素から彩度の強すぎる画素（赤いマフラーなど）を外した所と、白っぽい肌の画素（_pale）にする。
+    色の無い画素の境（彩度）は、芯の彩度の中央値の SKIN_SAT_SHARE 倍にし、SKIN_SAT より上げない（白い肌の顔では 0.07 の境で
+    頬と目の周りの画素が落ちた）"""
+    import numpy as np
+    from skimage import color
+    _, sat = _lum_sat(rgb)
+    core = _core(rgb)
+    if core.sum() < 30:
+        return core
+    lab = color.rgb2lab(rgb.astype(np.float32) / 255.0)
+    tone = np.median(lab[core][:, 1:], axis=0)
+    least = min(SKIN_SAT, SKIN_SAT_SHARE * float(np.median(sat[core])))
+    near = np.linalg.norm(lab[..., 1:] - tone, axis=2) < SKIN_NEAR
+    return core | (near & (sat >= least) & (lab[..., 0] > 25))
+
+
+def _pale_face(small, comp, sl, lum, sat):
+    """白い肌の読み方で、肌の塊が白い肌の顔らしいか。白っぽい肌の画素（_pale）が PALE_FACE_SHARE より多く、はっきり肌の色の画素
+    （影の側の肌）も PALE_STRICT_SHARE より多く、絵の縁に 3 辺より多く触れない（クリーム色の紙・背景は、はっきり肌の色が無く、
+    絵の縁に広がる）。前の決まりで読めなかった library の 70 枚の目を見て決めた（白い肌でない顔は、前の決まりのまま読まない）"""
+    from atelier.ai.hair_strokes import _skin as strict
+    h, w = comp.shape
+    c = comp[sl]
+    if float(_pale(small[sl], sat[sl], lum[sl])[c].mean()) < PALE_FACE_SHARE:
+        return False
+    if float(strict(small[sl])[c].mean()) < PALE_STRICT_SHARE:
+        return False
+    touches = (sl[0].start == 0) + (sl[1].start == 0) + (sl[0].stop == h) + (sl[1].stop == w)
+    return touches <= 2
 
 
 def find(image, labels=None):
@@ -103,8 +172,9 @@ def find(image, labels=None):
     return eyes
 
 
-def _find_holes(small, skin, strict, lum, sat):
-    """顔の肌の塊の中の穴（白目・瞳・まぶたの線）から、対になる 2 つを探す。返すのは左から 2 つの候補（測る大きさの囲みと穴の形）か None"""
+def _find_holes(small, skin, strict, lum, sat, face_top=FACE_TOP, seal_share=SEAL, pale=False):
+    """顔の肌の塊の中の穴（白目・瞳・まぶたの線）から、対になる 2 つを探す。返すのは左から 2 つの候補（測る大きさの囲みと穴の形）か None。
+    pale（白い肌の読み方）では、白い肌の顔らしい塊（_pale_face）と、2 つの目の間が肌の対（PALE_BETWEEN）だけを採る"""
     import numpy as np
     from scipy import ndimage
     h, w = small.shape[:2]
@@ -121,9 +191,11 @@ def _find_holes(small, skin, strict, lum, sat):
         sl = ndimage.find_objects(comp.astype(np.int32))[0]
         if strict is not None and strict[sl][comp[sl]].mean() < CORE_SHARE:
             continue   # はっきり肌の色の画素の少ない塊（肌に近い色の服・背景）は顔とみない
+        if pale and not _pale_face(small, comp, sl, lum, sat):
+            continue
         c = comp[sl]
         # 髪の筋が目の上を横切ると、目の穴が顔の外へつながって穴にならなかった。細い筋だけを閉じてから穴を埋める
-        seal = max(1, int(round(SEAL * c.shape[1])))
+        seal = max(1, int(round(seal_share * c.shape[1])))
         c_pad = np.pad(c, seal + 1)
         closed = ndimage.binary_closing(c_pad, iterations=seal)[seal + 1:-seal - 1, seal + 1:-seal - 1]
         holes = ndimage.binary_fill_holes(closed | c) & ~c
@@ -138,7 +210,7 @@ def _find_holes(small, skin, strict, lum, sat):
             if not (ASPECT[0] <= bw / bh <= ASPECT[1]) or bw > 0.5 * c.shape[1]:
                 continue
             y0, x0 = sl[0].start + hs[0].start, sl[1].start + hs[1].start
-            if y0 + bh / 2 - sl[0].start > FACE_TOP * c.shape[0]:
+            if y0 + bh / 2 - sl[0].start > face_top * c.shape[0]:
                 continue   # 目は人物の肌の上の方にある（手をポケットに入れた所の穴を目と読んだ）
             L = lum[y0:y0 + bh, x0:x0 + bw][m]
             S = sat[y0:y0 + bh, x0:x0 + bw][m]
@@ -161,6 +233,12 @@ def _find_holes(small, skin, strict, lum, sat):
                 ratio = max(a["area"], b["area"]) / min(a["area"], b["area"])
                 if abs(a["cy"] - b["cy"]) > PAIR_DY * hh or not (PAIR_GAP[0] * ww <= gap <= PAIR_GAP[1] * ww) or ratio > PAIR_AREA:
                     continue
+                if pale:
+                    # 目の間（鼻の付け根）は肌。白い肌の読み方で、口の両端・動物の耳と目・模様の対を目と読んだ
+                    rows = sorted((int(a["cy"]), int(b["cy"])))
+                    band = skin[max(0, rows[0] - 2):rows[1] + 3, a["x0"] + a["w"]:b["x0"]]
+                    if not band.size or band.mean() < PALE_BETWEEN:
+                        continue
                 score = (-(a["cy"] + b["cy"]) / 2, (a["area"] + b["area"]) / ratio)
                 if best is None or score > best[0]:
                     best = (score, a, b)
@@ -171,26 +249,36 @@ def _find_holes(small, skin, strict, lum, sat):
 
 def _find(rgb, labels):
     """目の対を探して形を測る（顔の肌の穴から。まぶたの線の暗い塊から探す形も試したが、library の 107 枚で、穴で読めなかった絵を 1 枚も足さず、
-    ミミズクの羽の模様を目と読んだので入れていない）"""
+    ミミズクの羽の模様を目と読んだので入れていない）。
+    前の決まり（_skin、長い辺 900）で対が見つからない絵だけ、白い肌も読む決まり（_pale_skin）で、900 と PALE_SIDE の大きさで探し直す。
+    前に読めていた絵は、前と同じ読み方のまま"""
     import numpy as np
     from PIL import Image
 
     from atelier.ai.hair_strokes import _skin as strict_skin
     H, W = rgb.shape[:2]
-    f = min(1.0, WORK_SIDE / max(H, W))
-    if f < 1.0:
-        small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize(
-            (max(8, round(W * f)), max(8, round(H * f))), Image.BILINEAR))
-    else:
-        small = rgb
-    h, w = small.shape[:2]
-    lum, sat = _lum_sat(small)
-    if labels is not None:
-        lab = np.asarray(Image.fromarray(np.asarray(labels, np.uint8)).resize((w, h), Image.NEAREST))
-        skin, strict = lab == 11, None
-    else:
-        skin, strict = _skin(small), strict_skin(small)
-    pair = _find_holes(small, skin, strict, lum, sat)
+    tries = [(WORK_SIDE, False)] if labels is not None else [(WORK_SIDE, False), (WORK_SIDE, True), (PALE_SIDE, True)]
+    pair = None
+    for side, pale in tries:
+        f = min(1.0, side / max(H, W))
+        if pale and side > WORK_SIDE and f * max(H, W) <= WORK_SIDE:
+            continue   # 900 より大きく探せない絵（元が小さい）は、同じ大きさで 2 度探さない
+        if f < 1.0:
+            small = np.asarray(Image.fromarray(np.ascontiguousarray(rgb)).resize(
+                (max(8, round(W * f)), max(8, round(H * f))), Image.BILINEAR))
+        else:
+            small = rgb
+        h, w = small.shape[:2]
+        lum, sat = _lum_sat(small)
+        if labels is not None:
+            lab = np.asarray(Image.fromarray(np.asarray(labels, np.uint8)).resize((w, h), Image.NEAREST))
+            pair = _find_holes(small, lab == 11, None, lum, sat)
+        elif pale:
+            pair = _find_holes(small, _pale_skin(small), _core(small), lum, sat, face_top=PALE_FACE_TOP, seal_share=PALE_SEAL, pale=True)
+        else:
+            pair = _find_holes(small, _skin(small), strict_skin(small), lum, sat)
+        if pair is not None:
+            break
     if pair is None:
         return None
     s = 1.0 / f
@@ -200,24 +288,34 @@ def _find(rgb, labels):
         X0, Y0 = int(math.floor(e["x0"] * s)), int(math.floor(e["y0"] * s))
         X1, Y1 = min(W, int(math.ceil(e["x1"] * s))), min(H, int(math.ceil(e["y1"] * s)))
         m = np.asarray(Image.fromarray(e["mask"].astype(np.uint8) * 255).resize((X1 - X0, Y1 - Y0), Image.NEAREST)) > 0
-        eye = _shape(rgb, (X0, Y0, X1, Y1), m, face_cx)
+        eye = _shape(rgb, (X0, Y0, X1, Y1), m, face_cx, pale=pale)
         if eye is None:
             return None
         out.append(eye)
     return out
 
 
-def _shape(rgb, box, m, face_cx):
-    """目の穴（元絵の大きさ）から、上まぶた・下まぶた・瞳・瞳孔を測る"""
+def _shape(rgb, box, m, face_cx, pale=False):
+    """目の穴（元絵の大きさ）から、上まぶた・下まぶた・瞳・瞳孔を測る。
+    pale（白い肌の読み方で見つけた目）では、肌と同じ色味の明るい瞳（剣士の薄い茶の瞳の下の方）が肌に数えられて穴から抜けるので、
+    囲みの中で穴の外の肌より IRIS_DIM 倍より暗い所のうち、穴につながる所を穴に足してから測る（瞳が穴の上の暗い所だけになり、
+    瞳の輪を上まぶたの所に小さく読み、下まぶたの線が瞳の下の端を上下した）"""
     import numpy as np
     from scipy import ndimage
     x0, y0, x1, y1 = box
     lum, sat = _lum_sat(rgb[y0:y1, x0:x1])
     bh, bw = m.shape
+    if pale and (~m).any():
+        dim = lum < IRIS_DIM * float(np.median(lum[~m]))
+        parts, n = ndimage.label(dim | m)
+        keep = np.unique(parts[m])
+        m = m | (np.isin(parts, keep[keep > 0]) & dim)
+        m = ndimage.binary_fill_holes(m)
     cols = [x for x in range(bw) if m[:, x].any()]
     if len(cols) < 3:
         return None
-    upper, lower, lid = [], [], np.zeros_like(m)
+    upper, lower, lid, lid_thin = [], [], np.zeros_like(m), np.zeros_like(m)
+    thin = max(2, int(round(LID_THIN * bh)))
     for x in cols:
         ys = np.nonzero(m[:, x])[0]
         dk = ys[lum[ys, x] < DARK]
@@ -229,7 +327,10 @@ def _shape(rgb, box, m, face_cx):
         while run + 1 < bh and m[run + 1, x] and lum[run + 1, x] < DARK and run - top < max(2, bh // 3):
             run += 1
         lid[int(ys[0]):run + 1, x] = True
+        lid_thin[int(ys[0]):min(run, top + thin) + 1, x] = True
     upper = _lid_without_lashes(upper)
+    if pale:
+        lower = _smooth_lower(lower, upper, bh)
     inner_left = (x0 + x1) / 2 > face_cx   # 右の目（絵の右）は目頭が左
     if not inner_left:
         upper, lower = upper[::-1], lower[::-1]
@@ -239,15 +340,22 @@ def _shape(rgb, box, m, face_cx):
     # 大きく読んだ
     rim = max(1, int(round(RIM * bh)))
     inner = ndimage.binary_erosion(m, iterations=rim)
-    iris_px = inner & ~sclera & ~lid
-    parts, n = ndimage.label(iris_px)
-    if not n:
+    # 暗い瞳（剣士の茶の瞳）は上まぶたの線と続いて暗く、上まぶたの線の太さ（目の高さの 3 分の 1 まで）に瞳の上半分が入って、
+    # 縁から離した残りに瞳が無くなった（目を読めなかった）。そのときは上まぶたの線を細く（目の高さの LID_THIN）とって探す
+    for allowed in (m & ~sclera & ~lid, m & ~sclera & ~lid_thin):
+        iris_px = inner & allowed
+        parts, n = ndimage.label(iris_px)
+        if not n:
+            continue
+        sizes = ndimage.sum(iris_px, parts, index=np.arange(1, n + 1))
+        iris = parts == int(np.argmax(sizes)) + 1
+        # 縁から離した分だけ、瞳の色の所（白目とまぶたの線でない所）の中で戻す（小さな目では瞳が目の高さいっぱいにある）
+        iris = ndimage.binary_dilation(iris, iterations=rim, mask=allowed)
+        ys, xs = np.nonzero(iris)
+        if len(ys) >= IRIS_LEAST * m.sum():
+            break
+    else:
         return None
-    sizes = ndimage.sum(iris_px, parts, index=np.arange(1, n + 1))
-    iris = parts == int(np.argmax(sizes)) + 1
-    # 縁から離した分だけ、瞳の色の所（白目とまぶたの線でない所）の中で戻す（小さな目では瞳が目の高さいっぱいにある）
-    iris = ndimage.binary_dilation(iris, iterations=rim, mask=m & ~sclera & ~lid)
-    ys, xs = np.nonzero(iris)
     if len(ys) < 4:
         return None
     cx, cy = x0 + xs.mean() + 0.5, y0 + ys.mean() + 0.5
@@ -257,7 +365,38 @@ def _shape(rgb, box, m, face_cx):
     dk = il <= np.percentile(il, 20)
     px, py = (x0 + xs[dk].mean() + 0.5, y0 + ys[dk].mean() + 0.5) if dk.any() else (cx, cy)
     return dict(box=(x0, y0, x1, y1), mask=m, upper=upper, lower=lower, iris=(cx, cy, rx, ry), pupil=(px, py),
-                width=float(x1 - x0), height=float(y1 - y0), inner_left=inner_left)
+                width=float(x1 - x0), height=float(y1 - y0), inner_left=inner_left,
+                shines=_shines(lum, sat, m, (x0, y0), (cx, cy, rx, ry)))
+
+
+def _shines(lum, sat, m, origin, iris):
+    """瞳の中のハイライト（白く抜けた所）の縁の輪（元絵の座標の点の列）の並び。白目とつながる所（瞳の輪の外へ出る塊）と、
+    SHINE_LEAST より小さな粒は数えない。前は目の線に瞳の輪までしか無く、ハイライトが線画に残らなかった（塗りで白く置く所が線で分からない）"""
+    import numpy as np
+    from scipy import ndimage
+    from skimage import measure
+    x0, y0 = origin
+    cx, cy, rx, ry = iris
+    yy, xx = np.mgrid[0:m.shape[0], 0:m.shape[1]] + 0.5
+    d = np.hypot((xx + x0 - cx) / rx, (yy + y0 - cy) / ry)
+    bright = m & (lum >= SHINE_LUM) & (sat <= SCLERA_SAT)
+    parts, n = ndimage.label(bright)
+    out = []
+    least = max(3.0, SHINE_LEAST * math.pi * rx * ry)
+    for k, sl in enumerate(ndimage.find_objects(parts), start=1):
+        blob = parts[sl] == k
+        area = int(blob.sum())
+        if area < least or area > SHINE_MOST * math.pi * rx * ry or d[sl][blob].max() > SHINE_IN:
+            continue
+        pad = np.pad(blob.astype(float), 1)
+        rings = measure.find_contours(pad, 0.5)
+        if not rings:
+            continue
+        ring = max(rings, key=len)
+        pts = [(x0 + sl[1].start + float(c) - 0.5, y0 + sl[0].start + float(r) - 0.5) for r, c in ring]
+        if len(pts) >= 4:
+            out.append(pts)
+    return out
 
 
 def scale(eyes, size_from, size_to):
@@ -304,15 +443,17 @@ def eye_paths(paths, eyes, size):
 def cut_paths(paths, major_count, eyes, size):
     """目の線（strokes）が受け持つ目の囲み（少し広げた）の中を走る所を、道から切った (道, 主の線の数)。
     目の囲みを横切る長い線（目尻から出る顔や髪の線）は丸ごと残ると、上まぶたの線と同じ所を 2 本で引いた（線画・清書の二重線）。
-    囲みの外の所は元の道の種類（顔の線の印など）のまま残す"""
+    囲みの外の所は元の道の種類（顔の線の印など）のまま残す。閉じた輪（眉）が広げた縁にだけ掛かるときは、輪を切らずに残す
+    （白い肌の剣士で目が読めるようになると、眉の輪の下の端が広げた縁で切れて C の字になった）"""
     from atelier.ai import stroke_shapes as sh
     if not eyes:
         return paths, major_count
-    boxes = []
+    boxes, cores = [], []
     for e in eyes:
         x0, y0, x1, y1 = e["box"]
         pad = 0.15 * e["width"]
         boxes.append((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+        cores.append((x0, y0, x1, y1))
     least = max(CUT_LEAST * min(size), 4.0)
     major, minor = [], []
     for i, path in enumerate(paths):
@@ -325,6 +466,10 @@ def cut_paths(paths, major_count, eyes, size):
             continue
         if sum(hit) / len(hit) > EYE_SHARE:
             continue   # 目の線そのもの（前と同じく strokes に任せる）
+        if math.dist(dense[0], dense[-1]) <= 1.5 and not any(
+                b[0] <= x <= b[2] and b[1] <= y <= b[3] for x, y in dense for b in cores):
+            (major if i < major_count else minor).append(path)
+            continue
         run = []
         for q, inside in zip(dense + [None], hit + [True]):
             if not inside and q is not None:
@@ -356,6 +501,28 @@ def _lid_without_lashes(upper):
     out = np.maximum(ys, med)
     out = np.where(out - med > LID_DIP, med, out)
     return [(x, float(y)) for (x, _), y in zip(upper, out)]
+
+
+def _smooth_lower(lower, upper, height):
+    """下まぶたの点の列（左から右、列ごとの目の穴の下の端）を、外れを除いた 2 次の曲線に合わせる（白い肌の読み方の目）。
+    穴の下の端は、白目の下の白い所と肌の間を上下して、下まぶたの線が縦に折れ曲がった（剣士の目）。上まぶたより下に置く"""
+    import numpy as np
+    if len(lower) < 5:
+        return lower
+    xs = np.array([p[0] for p in lower])
+    ys = np.array([p[1] for p in lower])
+    keep = np.ones(len(xs), bool)
+    for _ in range(4):
+        c = np.polyfit(xs[keep], ys[keep], 2)
+        res = ys - np.polyval(c, xs)
+        ok = np.abs(res) <= LOWER_FIT * height
+        if ok.sum() < 5 or (ok == keep).all():
+            break
+        keep = ok
+    fitted = np.polyval(c, xs)
+    top = np.array([p[1] for p in upper])
+    fitted = np.maximum(fitted, top + 1.0) if len(top) == len(fitted) else fitted
+    return [(float(x), float(y)) for x, y in zip(xs, fitted)]
 
 
 def _smooth_pts(pts, times=2):
@@ -467,6 +634,13 @@ def strokes(eyes, size, tool, *, width_of):
             st = sh.stroke(tool, ink, sw, ring, "目・瞳", w, h, step=max(0.5, sw * 0.3))
             pr = _taper(len(st["points"]), rise=0.15, fall=0.15, low=0.45, peak_at=0.5)
             st["points"] = [(x, y, p) for (x, y, _), p in zip(st["points"], pr)]
+            out.append(st)
+        for shine in e.get("shines") or []:
+            # ハイライトは瞳の線のあとに、細い線で輪にして囲む（塗りで白く残す所）。太さは瞳の線より細く、筆圧は一定
+            sw = width_of("iris") * SHINE_WIDTH
+            loop = _smooth_pts(shine + [shine[0]], 1)
+            st = sh.stroke(tool, ink, sw, loop, "目・ハイライト", w, h, step=max(0.4, sw * 0.3))
+            st["points"] = [(x, y, 0.8) for x, y, _ in st["points"]]
             out.append(st)
     return out
 
