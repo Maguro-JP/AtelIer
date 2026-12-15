@@ -112,9 +112,28 @@ def _work(reference):
     return reference.convert("RGB"), 1.0
 
 
+_SOURCE = {}   # 同じ参照の絵の線の元は 1 回だけ測る（1 枚 5 秒ほど。線画・清書のつなぎ・清書の足す線が同じ絵で測る）
+
+
+def _key(reference):
+    import hashlib
+    rgb = reference.convert("RGB")
+    return rgb.size, hashlib.blake2b(rgb.tobytes(), digest_size=16).digest()
+
+
 def source(reference):
     """参照の絵の色の境目と暗い線を合わせて細線化し、点・切れ端・毛羽を落とした 1 画素の線（bool の配列、測った大きさ）。
     影と光の境も入る（線の元の候補）。人が引く線（正解）は drawn_truth"""
+    key = _key(reference)
+    got = _SOURCE.get(key)
+    if got is None:
+        got = _source(reference)
+        _SOURCE.clear()   # 持つのは最後の 1 枚だけ（大きな絵の配列を溜めない）
+        _SOURCE[key] = got
+    return got.copy()
+
+
+def _source(reference):
     import numpy as np
     from scipy import ndimage
     from skimage.feature import canny
@@ -145,10 +164,14 @@ def source(reference):
     return np.isin(label, np.flatnonzero(size >= MIN_PIECE * u))
 
 
-def paths(reference, figure=True):
+def paths(reference, figure=True, *, bridge=True):
     """参照の絵の線を 1 本ずつなぞる道（元の大きさの (x, y) の点の列）と、主の線の数。主の線（長い線）を先に並べる。
     figure が偽（人物の写らない絵）のときは、顔の目・眉の線（face_lines）を探さない。主役の上の方の暗い形（文字の頭、
-    動物の目、物の模様）を人の目と眉として別の太さで引かないため"""
+    動物の目、物の模様）を人の目と眉として別の太さで引かないため。
+    bridge=False は Pro の線画の道: 人の線の上で切れた線を 1 本につなぐ処理（_bridge）を掛けない。つなぎは線を整える清書の役目で、
+    清書は bridge=True の道（つないだ道）をなぞる（利用者の指摘「線画でなぜか清書しようとしてる」）。つなぎは正解の線（drawn_truth）を
+    測るので、線画で掛けると、実寸の人物 1 枚で 3.5〜3.8 秒かかっていた。線の元（source）と正解の線は同じ絵で 1 回だけ測るので、
+    清書が同じ絵で測り直しても、線画で測った分を使い回す"""
     from atelier.ai import figure_ink
     from atelier.ai import stroke_shapes as sh
 
@@ -180,7 +203,8 @@ def paths(reference, figure=True):
     lines = _link(lines, LINK_GAP * min(w, h))   # 2 本目の所を切った残りを、続く線とつなぎ直す
     lines = _cut_light(reference, lines)   # 影と光の境の所を切る
     lines = _link(lines, min(LINK_GAP * min(w, h), LIGHT_RUN - 1))   # 切った残りと続く線をつなぎ直す（切った所は跨がない）
-    lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
+    if bridge:
+        lines = _bridge(reference, lines)   # 人の線の上で切れた、向きの揃った線を 1 本にする（点線に見える途切れ）
     soft = _soft_share(reference, lines)
     found = []
     for points, share in zip(lines, soft):
@@ -971,9 +995,22 @@ def _around(mask, point):
             if (dy or dx) and 0 <= y + dy < h and 0 <= x + dx < w and mask[y + dy, x + dx]}
 
 
+_TRUTH = {}   # 同じ参照の絵の正解の線は 1 回だけ測る（清書のつなぎと足す線が同じ絵で 2 回測り、1 回 3〜5 秒かかった）
+
+
 def drawn_truth(reference):
     """人の線画が引く線（正解）: source の線から、影と光の境（同じ色相・同じ部位の明るさだけの段）の所を除いた物（測った大きさ）。
     影の境も正解に数えると、影の境を引かない線画ほど再現率が下がり、影を塊の形に囲む線画を良いと測った"""
+    key = _key(reference)
+    got = _TRUTH.get(key)
+    if got is None:
+        got = _drawn_truth(reference.convert("RGB"))
+        _TRUTH.clear()   # 持つのは最後の 1 枚だけ（大きな絵の配列を溜めない）
+        _TRUTH[key] = got
+    return got.copy()
+
+
+def _drawn_truth(reference):
     import numpy as np
 
     from atelier.ai import figure_ink

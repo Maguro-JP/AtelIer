@@ -1087,6 +1087,8 @@ def outline_plan(base):
     for si, (_size, kind, p) in enumerate(shapes):
         sil = kind == "silhouette"
         got += sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(p, p[1:]))
+        # 間引いた多角形の角を Chaikin で丸めるのは、測った境目の上へ線を戻すため（形の取り方の一部で、線を整える反復ではない）。
+        # 外すと線が角張って道のりが延び、窓で描き進めてもラフ画に近づきにくくなった（tests/test_blank_start で、最後のコマと序盤のコマの差の比が上限 0.85 倍を超えて 0.87 倍）
         full = rf.chaikin_open([(x / k, y / k) for x, y in p], 2)
         for part in _split(full, piece, overlap):
             for run in _keep_on_edges(part, near_all if sil else near, k):
@@ -1125,11 +1127,13 @@ ATARI_TOL = 7.0        # 当たりの線の点を間引く大きさ（作業の�
 ATARI_PRESSURE = (0.12, 0.3)   # 当たりの線は一番薄く（私の推測）
 
 
-def _atari_lines(subject, k, w, h, lw):
-    """薄い当たりの線。主役の外形を大きく落とした輪を、軽い線で描く"""
+def _atari_lines(subject, k, w, h, lw, tidy=True):
+    """薄い当たりの線。主役の外形を大きく落とした輪を、軽い線で描く。tidy でないときは角を丸めない（荒い当たりの線のまま）"""
     out = []
     for pts in silhouette_lines(subject, tol=ATARI_TOL)[:3]:
-        full = rf.chaikin_open([(x / k, y / k) for x, y in pts], 2)
+        full = [(x / k, y / k) for x, y in pts]
+        if tidy:
+            full = rf.chaikin_open(full, 2)
         for part in _split(full, PIECE * max(w, h) * 1.5, PIECE_OVERLAP * max(w, h)):
             one = sh.stroke(TOOL, COLOR, lw, part, "当たり", w, h, low=ATARI_PRESSURE[0], high=ATARI_PRESSURE[1])
             if len(one["points"]) >= 2:
@@ -1204,15 +1208,21 @@ def _restroke(st, pts, what=None, lo=None, hi=None):
     return one
 
 
-def _sketch_passes(forms, w, h, rng):
-    """形の線をならし、少しずらした軽い探りの線を重ねる（輪郭を 1 本の固い線にしない）"""
+def _sketch_passes(forms, w, h, rng, tidy=True):
+    """形の線をならし、少しずらした軽い探りの線を重ねる（輪郭を 1 本の固い線にしない）。
+    tidy でないとき（Pro）は形の線をならさずにそのまま返す。Pro のラフ画は窓で見せる鉛筆の線で、線画は元絵をなぞるので、
+    ラフ画の線を整えるのは時間の無駄になる（線を整えるのは清書の役目）。Pro でない描き方は、ラフ画の絵を模型の描き重ねに
+    渡すので前のままならす（ならさないと、線画の模型の絵に線の途切れが出て直しの呼び出しが増えた）"""
     L0 = max(w, h)
     win = SMOOTH_SHARE * L0
     smooth, extra = [], []
     for st in forms:
-        pts = sh.clip_to(_smooth(st["points"], win), w, h)
-        one = _restroke(st, pts)
-        one["points"] = [(x, y, p) for x, y, p in one["points"]]
+        if tidy:
+            pts = sh.clip_to(_smooth(st["points"], win), w, h)
+            one = _restroke(st, pts)
+            one["points"] = [(x, y, p) for x, y, p in one["points"]]
+        else:
+            pts, one = [tuple(p[:2]) for p in st["points"]], st
         smooth.append(one)
         if len(pts) < 3:
             continue
@@ -1241,7 +1251,7 @@ def _loosen_line(pts, amp, rng):
     return out
 
 
-def _detail_lines(base, drawn, subject_full, lw):
+def _detail_lines(base, drawn, subject_full, lw, tidy=True):
     """主役の内の線（顔の向き・目鼻口の位置、髪の形、服の形としわ、手と持ち物）と、背景の物の軽い形の線。
     何を描いた絵か一目で分かる所まで描き、ハイライト・細かい質感・髪の 1 本ずつ（短い筋）は描かない。
     主役の外の長い境目は背景の物として軽く描く。形の線の近くを通る線は描かない。返すのは (細部, 背景)"""
@@ -1307,7 +1317,8 @@ def _detail_lines(base, drawn, subject_full, lw):
         in_face = face[min(eh - 1, int(q[0][1])), min(ew - 1, int(q[0][0]))] if what == "細部" else False
         if Ln < (FACE_LEAST if in_face else least) * L0:
             continue
-        pts = _smooth(rf.chaikin_open(pts, 1), win)
+        if tidy:   # Pro（tidy でない）は細部の線もならさない（_sketch_passes の注）
+            pts = _smooth(rf.chaikin_open(pts, 1), win)
         one = sh.stroke(TOOL, COLOR, lw, pts, what, w, h, low=press[0], high=press[1])
         if len(one["points"]) >= 2:
             out.append((Ln, one))
@@ -1538,8 +1549,9 @@ def _face_lines(base, drawn, lw, *, skip_eyes=False):
     return out
 
 
-def pencil_plan(base, figure=True):
+def pencil_plan(base, figure=True, tidy=True):
     """模型の絵から、鉛筆のスケッチのストロークを、人の描く順（当たり・大きい形・探りの重ね線・細部・背景の物・調子）で返す。
+    tidy でないとき（Pro）は、当たり・形・細部の線をならさない（_sketch_passes の注）。
     返すのは (ストローク, 内訳)。内訳は outline_plan の内訳に、段ごとの本数（stages）を足した物"""
     import numpy as np
     from PIL import Image
@@ -1551,13 +1563,13 @@ def pencil_plan(base, figure=True):
     lab = color.rgb2lab(np.asarray(small, np.float32) / 255.0)
     subject = subject_mask(lab, edges)
     rng = _rng(11)
-    atari = _atari_lines(subject, k, w, h, lw) if subject is not None else []
+    atari = _atari_lines(subject, k, w, h, lw, tidy) if subject is not None else []
     forms, info = outline_plan(base)
-    forms, sketch = _sketch_passes(forms, w, h, rng)
+    forms, sketch = _sketch_passes(forms, w, h, rng, tidy)
     subject_full = None
     if subject is not None:
         subject_full = np.asarray(Image.fromarray(subject.astype(np.uint8) * 255).resize((w, h), Image.NEAREST)) > 0
-    details, back = _detail_lines(base, atari + forms, subject_full, lw)
+    details, back = _detail_lines(base, atari + forms, subject_full, lw, tidy)
     # 目・眉・鼻・口の印は人物の部品。人物の写らない絵（figure が偽）では探さない（主役の上の方の暗い形を人の目にしない）
     marks = _face_marks(base, lw) if figure else []
     details = marks + (_face_lines(base, atari + forms, lw, skip_eyes=bool(marks)) if figure else []) + details

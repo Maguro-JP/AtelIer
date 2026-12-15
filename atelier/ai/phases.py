@@ -1042,6 +1042,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         drop = items.FIGURE_ITEMS[figure_kind]
         base_items = {i: [it for it in items.PHASE_ITEMS[i] if it not in drop] for i in range(min(len(names), len(items.PHASE_ITEMS)))}
         items_by_phase = {**base_items, **(items_by_phase or {})}
+    pro_cleanup_follows = prefer_quality and not line_art   # Pro で線画の後に清書が来る（線画で終わる頼みは線画が仕上げの線）
+    if pro_cleanup_follows:
+        # Pro の線画は細いペンでなぞるまで。ゴミを消す・線の途切れをつなぐ直しは清書の役目なので、線画では確かめて直さない
+        # （清書が同じ項目を清書した線で確かめて直す）。前は線画でも同じ直しを掛け、線画で清書していた（利用者の指摘）
+        items_by_phase = {**(items_by_phase or {}), names.index("線画"): []}
     if only_draw:
         # 光源だけは測る（画素を数えるだけで模型を使わない）。光の向きが決まらないと、影の工程が何も描かない
         items_by_phase = {i: (["光の向き"] if names[i] == "光源" else []) for i in range(len(names))}
@@ -1299,6 +1304,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             memo["base_points_why"] = (raw, str(res["reason"]))
         return dict(pts)
 
+    def draws_people(raw):
+        """アタリに人物の骨組み（頭の丸と十字・中心線・肩と腰・関節の印）を引く絵か。頼みとタガーの読み（土台の確かめが読んだ物）で
+        人と決まったときだけ。頼みの言葉だけで決めると、決め手の無い頼み（城の風景）が人物に倒れ、顔の肌の見当から塔に
+        頭の丸と十字・中心線を引き、絵の物と対応しない丸と線になった（前は「物でない」で決め、動物の額にも引いた）"""
+        bp_ = memo.get("base_parts")
+        req_ = bp_[2] if bp_ is not None and raw is not None and bp_[0] is raw and isinstance(bp_[2], dict) and bp_[2].get("readable") else None
+        return subject_kind(st["prompt"], req_) == "person"
+
     def stroke_frame(raw):
         """ラフ画とアタリのストロークの目印（body_frame.measure）。体の点は base_points で読む（ラフ画の確かめや一覧が同じ土台で
         読んでいればその結果を使い回し、読んでいなければここで 1 回だけ読む）。前は読んだ結果だけを使い、測る台（only_draw）と
@@ -1500,9 +1513,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             try:
                 # ラフ画は鉛筆の絵（形の線に軽い探りの線を重ね、顔・髪・服の中の線と、主役の上だけの黒鉛の濃淡まで描く）。
                 # 斜線は余白に引かず、筆圧を鉛筆の軽さに抑える（rough_strokes.pencil_plan の注）
-                # 人物の写らない絵では目・眉・鼻・口の印を探さない。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）
-                rough_list, rough_info = (rough_strokes.pencil_plan(raw) if subject_kind(st["prompt"]) == "person"
-                                          else rough_strokes.pencil_plan(raw, figure=False))
+                # 人物の写らない絵では目・眉・鼻・口の印を探さない。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
+                # Pro のラフ画は線をならさない（荒い鉛筆の線のまま。線画は元絵をなぞり、ラフ画の絵を模型に渡さない）
+                rough_kw = ({} if subject_kind(st["prompt"]) == "person" else {"figure": False}) | ({"tidy": False} if prefer_quality else {})
+                rough_list, rough_info = rough_strokes.pencil_plan(raw, **rough_kw)
             except Exception as e:   # noqa: BLE001  線が作れなくても工程は続ける（色の塊からの線に切り替える）。訳は知らせる
                 say(f"ラフ画の線を作れませんでした（{type(e).__name__}: {e}）")
                 rough_list, rough_info = [], {"source": None, "drawn": [], "unread": {"all": f"{type(e).__name__}: {e}"}}
@@ -1647,7 +1661,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # 部位分けはラフ画と同じ物（同じ土台なので face_features が覚えた結果を使い回し、模型は呼び直さない）。
                     # 体の点が無い回は、部位の塊から測った骨組みを引く（渡さないと主役の箱だけになった）
                     atari_list, atari_rec = atari_strokes.strokes(base_img, frame, labels=pt.parts(base_img),
-                                                                    person=subject_kind(st["prompt"]) == "person")
+                                                                    person=draws_people(base_img))
                 except Exception as e:   # noqa: BLE001  線が作れなくても、アタリの工程は下描きで続ける。訳は残す
                     say(f"アタリの線を作れませんでした（{type(e).__name__}: {e}）")
                     atari_list, atari_rec = [], None
@@ -2216,14 +2230,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 線画は描き終わりの参照の絵の輪郭と中の線（顔・目・口・髪の束・服のしわ・手指）を 1 本ずつなぞる（trace_lines）。
             # 前はアタリの近くに乗る長い線だけを残したので、中の線と体の下半分が消え、絵の形を写さなかった（facebox-fox で再現率 0.436）
             from atelier.ai import trace_lines
-            # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）
-            paths, major = trace_lines.paths(raw) if subject_kind(st["prompt"]) == "person" else trace_lines.paths(raw, figure=False)
+            # 顔の目・眉の線は人物の絵のときだけ。人物の絵は前と同じ呼び方（試験の差し替えも前の形で受ける）。
+            # Pro で清書が後に来る線画は細いペンでなぞるまで。切れた線をつなぐ（つなぎ）のは清書（清書はつないだ道をなぞる）
+            trace_kw = ({} if subject_kind(st["prompt"]) == "person" else {"figure": False}) | ({"bridge": False} if pro_cleanup_follows else {})
+            paths, major = trace_lines.paths(raw, **trace_kw)
             if draft.size != raw.size:
                 sx, sy = draft.width / raw.width, draft.height / raw.height
                 # 道の種類（顔の線の印 trace_lines.MarkPath）は大きさを変えても残す（印が落ちると顔の線が補足の灰で引かれた）
                 paths = [type(path)((x * sx, y * sy) for x, y in path) for path in paths]
         elif same_ink:
             paths, major = ink_layout[:2]
+            if st.get("figure_ink_unbridged"):
+                # 線画の道は切れた線をつないでいない。清書は、つないだ道（trace_lines.paths の既定）をなぞる。線の元と正解の線は
+                # 線画で測った物を使い回すので、測り直すのはつなぎと仕上げの分だけ
+                from atelier.ai import trace_lines
+                paths, major = trace_lines.paths(raw) if subject_kind(st["prompt"]) == "person" else trace_lines.paths(raw, figure=False)
+                if draft.size != raw.size:
+                    sx, sy = draft.width / raw.width, draft.height / raw.height
+                    paths = [type(path)((x * sx, y * sy) for x, y in path) for path in paths]
         else:
             paths, major = figure_ink.paths(draft, draft)
         ink_retry = st.get("phase_recovery", {}).get("清書", 0) if cleanup else 0
@@ -2250,7 +2274,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         from atelier.ai import eye_strokes
         eyes = eye_strokes.scale(eye_strokes.find(raw, labels=pt.parts_known(raw)), raw.size, draft.size) if figure else None
         # 清書の外の輪郭は、元絵の光の向きと縁に落ちた影から、影の側を太く引く（scene_strokes._outer_weight）
-        shade = dict(light=pt.light(raw), reference=raw) if cleanup else {}
+        # Pro で清書が後に来る線画は太さのそろった線（強弱は清書）。線画で終わる頼みと Plus は前のまま
+        shade = dict(light=pt.light(raw), reference=raw) if cleanup else ({"even": True} if pro_cleanup_follows else {})
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         image = pencil_picture(strokes, draft.size)
@@ -2272,6 +2297,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             else:
                 st.pop("figure_ink_shadow", None)
             st["figure_ink_layout"] = (*layout, image)   # 清書がなぞる道は、線画で引かなかった髪の 1 本 1 本も含めた全部
+            st["figure_ink_unbridged"] = not direct and pro_cleanup_follows   # 線画の道はつないでいない（つなぎは清書が掛ける）
         return {"image": image, "shown": image, "strokes": strokes, "gate": False, "numbers": numbers}
 
     def d_line_finish(v):
@@ -3467,6 +3493,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         # 線の仕上げ（工程 4）は、線画と同じ物差しで測り、線画の項目に線の強弱を足して扱う
         measurer = measurer[:4] + [m_clean]
         covers = covers[:4] + [covers[3] + ["線の強弱"]]
+    elif prefer_quality:
+        # Pro の線画で見つけた途切れとゴミは、清書で直す・確かめる物として知らせる（線画では直さない）
+        covers[3] = [it for it in covers[3] if it not in ("線の途切れ", "ゴミ")]
     assert len(measurer) == n and len(covers) == n
 
     def measure(i, fresh=False):
@@ -3690,7 +3719,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if fr.get("kind") != "figure" and labels is None and memo.get("atari_parts"):
                 say("直したアタリの下描きの部位分けが無いので、色鉛筆の線は前の部位の骨組みのまま進みます")
                 return None
-            lines, rec = atari_strokes.strokes(img, fr, labels=labels, person=subject_kind(st["prompt"]) == "person")
+            lines, rec = atari_strokes.strokes(img, fr, labels=labels, person=draws_people((st.get("base") or {}).get("image")))
         except Exception as e:   # noqa: BLE001  線が引けなくても直しの流れは続ける（前の線のまま）。訳は知らせる
             say(f"直したアタリの色鉛筆の線を引き直せませんでした（{type(e).__name__}: {e}）。前の線のまま進みます")
             return None

@@ -82,13 +82,15 @@ class LineAppealOnRealFigure(unittest.TestCase):
         from atelier.ai import hair_strokes, phase_tools, scene_strokes, trace_lines
         from atelier.paint import stroke_render as sr
         raw = Image.open(SHEET).convert("RGB").crop(SIDE)
-        paths, major = trace_lines.paths(raw)
+        # Pro と同じ分け方: 線画は切れた線をつながずになぞり、清書はつないだ道（trace_lines.paths の既定）をなぞる
+        paths, major = trace_lines.paths(raw, bridge=False)
         hair = hair_strokes.mask(raw, raw.size)
         white = Image.new("RGB", raw.size, "white")
         cls.raw = raw
         cls.line_st = scene_strokes.ink(white, paths, "pencil", major_count=major, hair=hair)
-        cls.clean_st = scene_strokes.ink(white, list(paths) + trace_lines.missed(raw, paths), "gpen",
-                                         major_count=major, accepted_pen_grid=True, hair=hair,
+        clean_paths, clean_major = trace_lines.paths(raw)
+        cls.clean_st = scene_strokes.ink(white, list(clean_paths) + trace_lines.missed(raw, clean_paths), "gpen",
+                                         major_count=clean_major, accepted_pen_grid=True, hair=hair,
                                          light=phase_tools.light(raw), reference=raw)
         cls.line = sr.render(cls.line_st, raw.size)
         cls.clean = sr.render(cls.clean_st, raw.size)
