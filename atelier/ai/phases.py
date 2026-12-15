@@ -93,6 +93,16 @@ MEDIUM_WORDS = (("gpen", ("gペン", "g-pen", "g pen", "gpen")),
                 ("pencil", ("鉛筆", "pencil")),
                 ("watercolor", ("水彩", "watercolor")),
                 ("pen", ("ペン", "pen")))   # 頼みの言葉の中の画材の指定。Gペンは「ペン」を含むので先に見る
+# 窓の筆だけを替える画材の指定（ブラシの欄の足した画材）。模型に渡す言葉と描く側の線の道（request_medium）は変えない
+# （改悪しない決まり: 前の版と同じ頼みで模型に渡る言葉を変えない）。「筆ペン」は「ペン」を、「鉛筆（H）」は「鉛筆」を含むので、
+# request_medium より先に見る。パステルカラー（淡い色）は色の語で、画材の指定ではない
+TOOL_MEDIUM_WORDS = (("brush_pen", ("筆ペン", "墨で", "墨汁", "水墨", "brush pen", "sumi")),
+                     ("hard_pencil", ("硬い鉛筆", "硬めの鉛筆", "hの鉛筆", "2hの鉛筆", "4hの鉛筆", "h の鉛筆", "2h の鉛筆",
+                                      "hard pencil", "h pencil", "2h pencil", "4h pencil")),
+                     ("charcoal", ("木炭", "charcoal")),
+                     ("pastel", ("パステル", "pastel")))
+NOT_MEDIUM = ("入れ墨", "パステルカラー", "パステル調", "パステルトーン", "pastel color", "pastel colour", "pastel tone", "pastel hair",
+              "pastel pink", "pastel blue", "pastel green", "pastel purple", "pastel yellow")
 LINE_ART_WORDS = ("線画", "モノクロ", "白黒", "線だけ", "monochrome", "greyscale", "grayscale", "line art", "lineart")   # 線画で終わる頼みの言葉
 
 
@@ -143,6 +153,18 @@ def request_medium(prompt):
         if _has_word(low, words):
             return kind
     return None
+
+
+def request_tool_medium(prompt):
+    """窓の筆の画材の指定。足した画材（TOOL_MEDIUM_WORDS）があればその名前（tool_ops.BRUSH_OF の鍵）、無ければ request_medium。
+    足した画材は窓の筆だけを替え、模型に渡す言葉は前のまま（request_medium の読み）にする"""
+    low = (prompt or "").lower()
+    for w in NOT_MEDIUM:
+        low = low.replace(w, " ")
+    for kind, words in TOOL_MEDIUM_WORDS:
+        if _has_word(low, words):
+            return kind
+    return request_medium(prompt)
 BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描き重ねの強さ（線を残して色を付ける。私の推測）
 BASE_OVER = 0.52   # 下塗り: 土台の色を線の下に敷いた絵に描き重ねる強さ（色と線の位置を残して塗り直す。私の推測。直しの強さの段と重ならない値にして、記録で見分ける）
 BASE_GRAIN_MOST = 0.02   # 下塗り: 色の粒（ブツブツ）の割合がこれを超えたら、面の色に寄せて平らにする
@@ -997,6 +1019,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     pen_brush = stage_medium or "pen"
     pen_words = BRUSH_WORDS[stage_medium] if stage_medium else PEN_WORDS
     clean_brush = stage_medium or "gpen"
+    # 窓の筆の画材。足した画材（木炭・パステル・筆ペン・硬い鉛筆）の指定は、窓が線の工程を描く筆だけを替える
+    tool_medium = request_tool_medium(prompt)
+    tool_medium = stage_medium if tool_medium == medium else tool_medium
 
     def tell(words):
         say(f"{WORDS_NOTE}{words}")
@@ -3505,11 +3530,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     return
                 shown = img.copy()
                 j, nn = plan.number()
-                tool = tool_of(names[i], stage_medium)
+                tool = tool_of(names[i], tool_medium)
                 if lay == "ラフ画":
-                    tool = tool_of("ラフ画", stage_medium)
+                    tool = tool_of("ラフ画", tool_medium)
                 if prefer_quality and strokes and all(line["tool"] == strokes[0]["tool"] for line in strokes):
                     tool = strokes[0]["tool"]
+                if tool_medium != stage_medium and phase_name(names[i]) in TOOL_OF:
+                    # 足した画材の指定: 線の工程は全部その画材で描く（描く側が持ち替えた細いペンなども、頼んだ画材にする）
+                    tool = tool_medium
+                    strokes = [dict(line, tool=tool_medium) for line in strokes] if strokes else strokes
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),

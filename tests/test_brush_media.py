@@ -146,7 +146,8 @@ class BrushMedia(unittest.TestCase):
 
     def test_every_brush_line_is_distinguishable(self):
         feats = {}
-        for name in [b.name for b in br.PRESETS if b.name != "消しゴム" and b.mix <= 0]:
+        # 色を置かない道具（消しゴム・馴染ませ・練り消し）は線を描かないので比べない
+        for name in [b.name for b in br.PRESETS if b.name != "消しゴム" and b.mix <= 0 and b.blend != "erase"]:
             c = canvas(700, 200)
             pts = [(30.0 + k, 100 + 40 * math.sin(k / 50)) for k in range(0, 640, 3)]
             prs = [0.2 + 0.8 * math.sin(math.pi * j / (len(pts) - 1)) for j in range(len(pts))]

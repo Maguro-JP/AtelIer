@@ -43,7 +43,7 @@ class BrushPreview(QWidget):
             for i in range(1, len(pts)):
                 a, b = pts[i - 1], pts[i]
                 c.stroke_len = length
-                color = QColor("#8a8a90") if tool == "eraser" else c.stroke_color()
+                color = QColor("#8a8a90") if tool == "eraser" or brush.blend == "erase" else c.stroke_color()
                 pressure = 0.35 + 0.65 * math.sin(i / 40 * math.pi)   # 筆圧の効き方も見えるよう、入りと抜きを弱くする
                 if tool == "spray":
                     c.spray(line, b, 1.0)

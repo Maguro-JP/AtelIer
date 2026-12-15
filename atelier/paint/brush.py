@@ -36,6 +36,10 @@ class Brush:
     taper: float = 0.0           # 入り: 描き始めから太さの何倍の長さで細い先から太くなるか（Gペン）
     crisp: bool = False          # 細い点でも芯を真っ黒にする（細いペン。1〜2 画素の線が灰色にぼけない）
     mix: float = 0.0             # 馴染ませ: 筆に取った色を、なぞった所の色と混ぜる強さ。0 より大きいと、色を置かずにレイヤーの色を混ぜる道具になる
+    coarse: bool = False         # 紙の目を粗い粒（水彩の粒と同じ 2 倍の模様）で効かせる（木炭・パステルの粉が紙の凸に乗る粗さ）
+    smear: float = 0.0           # なぞった所の、前に描いた粉を筆の進む向きへ引きずる強さ（木炭）。人の手の線だけ
+    layer_cap: float = 0.0       # 重ねても濃くならない上限（硬い鉛筆の頭打ち）。0 は上限なし。1 本の線がレイヤーをこの濃さより上げない
+    dry_fade: float = 1.0        # 水やインクが尽きたとき薄くなる割合（1 は水彩のように薄まる、0 に近いほど濃さを保って紙の凸だけに残る＝かすれ）
 
     def copy(self) -> "Brush":
         """同じ値のブラシ（穂先の画像も持つ）。to_dict から作り直すと穂先が落ちる"""
@@ -56,7 +60,8 @@ def brush_from_material(material: dict, base: "Brush | None" = None) -> Brush:
     b = Brush(name=material.get("name") or src.name, **{k: v for k, v in src.to_dict().items() if k != "name"})
     params = material.get("params") or {}
     for k in ("hardness", "flow", "spacing", "size_pressure", "opacity_pressure", "grain", "min_size", "max_alpha",
-              "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp", "mix"):
+              "blend", "wash", "wet_edge", "granulation", "dry_out", "pickup", "taper", "crisp", "mix",
+              "coarse", "smear", "layer_cap", "dry_fade"):
         if k in params:
             setattr(b, k, params[k])
     tip = material.get("tip")
@@ -170,6 +175,27 @@ PRESETS = [
                "指先は色を引き伸ばし、ぼかしは形ごとぼかす。"),
     Brush("消しゴム", hardness=0.85, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
           role="描いた所を消す。"),
+    # ---- 足した画材（docs/knowledge/tech/2026-12-15-more-media.md）。今の画材と重ね方が違う物だけ。値はどれも私の推測 ----
+    # 硬い鉛筆（H）: 粘土が多く黒鉛の付く量が少ない。何度重ねても暗くならない（真っ黒は柔らかい芯でしか出ない）
+    Brush("鉛筆（H）", hardness=0.85, flow=0.6, spacing=0.12, size_pressure=True, opacity_pressure=True, grain=0.55,
+          max_alpha=0.42, layer_cap=0.42,
+          role="硬い鉛筆（H）。薄く細い線で、何度重ねても濃くならない。アタリや明るい調子用。"),
+    # 木炭: 粉が粗い紙の目に乗り、なぞると前の粉が引きずられて伸びる（こすれる・ぼける）
+    Brush("木炭", hardness=0.5, flow=0.85, spacing=0.1, size_pressure=True, opacity_pressure=True, grain=0.8, coarse=True,
+          min_size=0.4, smear=0.5,
+          role="木炭。粗い紙の目で黒くざらつき、上をなぞると前に描いた粉が引きずられて伸びる。"),
+    # ソフトパステル: 不透明な粉で、暗い色の上にも明るい色が乗る。紙の凹には下の色が残り、下の粉を拾って混ざる
+    Brush("パステル", hardness=0.6, flow=0.9, spacing=0.08, size_pressure=True, opacity_pressure=True, grain=1.0, coarse=True,
+          min_size=0.6, pickup=0.1,
+          role="ソフトパステル。不透明で暗い色の上にも明るい色が乗り、紙の凹に下の色が残る。下の粉を拾って混ざる。"),
+    # 筆ペン（墨）: 柔らかい穂先で入りが細く、筆圧で太さが大きく変わる。墨が減ると濃さを保ったまま紙の凸にだけ付いてかすれる
+    Brush("筆ペン", hardness=0.95, flow=1.0, spacing=0.05, size_pressure=True, opacity_pressure=False, min_size=0.05,
+          taper=1.5, wash=True, max_alpha=1.0, dry_out=45.0, dry_fade=0.15,
+          role="筆ペン（墨）。入りが細く筆圧で太さが大きく変わり、長く引くと墨が減って黒いままかすれる。"),
+    # 練り消し: 押し当てた所の粉を少しずつ持ち上げる。1 回では消えきらず、重ねるほど白くなる
+    Brush("練り消し", hardness=0.4, flow=1.0, spacing=0.08, size_pressure=False, min_size=1.0,
+          wash=True, max_alpha=0.5, blend="erase",
+          role="練り消し。なぞった所を半分ほど持ち上げて薄くする。1 回では消えきらず、重ねるほど白くなる。"),
 ]
 
 
@@ -312,13 +338,17 @@ def stamp(target: QImage, brush: Brush, dabs: Dabs, a: QPointF, b: QPointF, size
         p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
     widest = 0.0
 
+    # 粗い紙の目の画材（木炭・パステル）は、ざらつきを紙の模様（apply_tooth）だけで出す。点ごとの乱数の抜けは、どの点も同じ
+    # 抜け方なので、間隔ごとに同じ所が抜け、線の縁に点線の列が出た
+    dab_grain = 0.0 if brush.coarse else brush.grain
+
     def put(x: float, y: float, pr: float) -> float:
         nonlocal widest
         psize = size * (max(brush.min_size, pr) if brush.size_pressure else 1.0)
         if brush.tip is not None:
-            img, ox, oy = dabs.tip_dab(psize, brush.tip, color, brush.grain, x, y)
+            img, ox, oy = dabs.tip_dab(psize, brush.tip, color, dab_grain, x, y)
         else:
-            img, ox, oy = dabs.tip(psize, brush.hardness, color, brush.grain, x, y, brush.crisp)
+            img, ox, oy = dabs.tip(psize, brush.hardness, color, dab_grain, x, y, brush.crisp)
         p.setOpacity(max(0.0, min(1.0, brush.flow * (max(0.05, pr) if brush.opacity_pressure else 1.0))))
         p.drawImage(ox, oy, img)
         widest = max(widest, img.width())
@@ -359,18 +389,18 @@ def paper_tooth():
     return _TOOTH
 
 
-def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float):
+def tooth_cap(x0: int, y0: int, w: int, h: int, grain: float, coarse: bool = False):
     """絵の (x0, y0) から幅 w・高さ h の所の、1 本の線の濃さの上限（0〜1、float32 の (h, w)）。
-    紙の凸（高さ 1）は 1、凹（高さ 0）は 1 - 0.7·grain まで"""
+    紙の凸（高さ 1）は 1、凹（高さ 0）は 1 - 0.7·grain まで。coarse は粗い粒の模様（granule_map）を使う"""
     import numpy as np
-    t = paper_tooth()
+    t = granule_map() if coarse else paper_tooth()
     ys = (np.arange(y0, y0 + h) % TOOTH_SIDE)[:, None]
     xs = (np.arange(x0, x0 + w) % TOOTH_SIDE)[None, :]
     depth = np.clip((0.8 - t[ys, xs]) / 0.6, 0.0, 1.0)          # 凹の深さ（凸の上の方は 0）
     return np.clip(1.0 - 0.7 * float(grain) * depth, 0.0, 1.0).astype(np.float32)
 
 
-def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0):
+def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0, coarse: bool = False):
     """線用の下書き target（前乗算の ARGB32）の rect の中で、濃さを紙の目の上限（と ceiling）で抑える（色も同じ割合で抑える）。
     上限は場所だけで決まるので、何度掛けても、もう上限の下にある画素（前に置いた所）は変わらない"""
     import numpy as np
@@ -384,7 +414,7 @@ def apply_tooth(target: QImage, rect: QRectF, grain: float, ceiling: float = 1.0
     view = buf[r.top():r.bottom() + 1, r.left():r.right() + 1]
     a = view[..., 3].astype(np.float32)
     if grain > 0:
-        cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), grain) * (255.0 * min(1.0, ceiling))
+        cap = tooth_cap(r.left(), r.top(), r.width(), r.height(), grain, coarse) * (255.0 * min(1.0, ceiling))
     else:
         cap = np.float32(255.0 * min(1.0, ceiling))   # 紙の目が無ければ上限は 1 つの数（模様を作らない分だけ速い）
     over = a > cap + 0.5
@@ -593,3 +623,55 @@ def mix_dab(image: QImage, x: float, y: float, diameter: float, hardness: float,
     out[..., :3] = np.minimum(out[..., :3], out[..., 3:4])        # 前乗算の色が濃さを超えない
     view[...] = np.clip(np.rint(out * 255.0), 0, 255).astype(np.uint8)
     return carried, (ax0, ay0, ax1 - ax0, ay1 - ay0)
+
+
+# ---- 足した画材の重ね方（docs/knowledge/tech/2026-12-15-more-media.md） ----
+
+def cap_layer(layer: QImage, buffer: QImage, box, cap: float, opacity: float = 1.0):
+    """硬い鉛筆の頭打ち: 線の下書き buffer（前乗算）の box の中を、レイヤー layer に普通の重ね方で重ねたとき濃さが cap を超えない
+    ように薄める。重ねる前の濃さ la に、線の濃さ sa（opacity を掛けた物）を重ねた濃さは la + sa·(1 − la)。
+    もう cap 以上の所には何も足さない。前に描いた所を薄めはしない（消すのではなく、足さないだけ）"""
+    import numpy as np
+    from PySide6.QtCore import QRect
+    r = (box if box is not None else buffer.rect())
+    r = QRect(r).intersected(buffer.rect()).intersected(layer.rect())
+    if r.isEmpty() or cap <= 0:
+        return
+    if layer.format() != QImage.Format_ARGB32_Premultiplied:
+        return
+    lb = np.frombuffer(layer.constBits(), np.uint8).reshape(layer.height(), layer.bytesPerLine() // 4, 4)
+    bb = np.frombuffer(buffer.bits(), np.uint8).reshape(buffer.height(), buffer.bytesPerLine() // 4, 4)
+    y0, y1, x0, x1 = r.top(), r.bottom() + 1, r.left(), r.right() + 1
+    la = lb[y0:y1, x0:x1, 3].astype(np.float32) / 255.0
+    view = bb[y0:y1, x0:x1]
+    sa = view[..., 3].astype(np.float32) / 255.0 * max(1e-6, float(opacity))
+    if not (sa > 0).any():
+        return
+    allowed = np.clip((float(cap) - la) / np.maximum(1.0 - la, 1e-6), 0.0, 1.0)
+    k = np.minimum(1.0, allowed / np.maximum(sa, 1e-6))
+    k = np.where(sa > 0, k, 1.0)[..., None]
+    view[...] = np.clip(np.floor(view.astype(np.float32) * k), 0, 255).astype(np.uint8)
+
+
+def smear(image: QImage, a, b, diameter: float, strength: float):
+    """木炭のこすれ: a の所の絵（前に描いた粉）を b へ引きずって重ねる。縁のやわらかい丸（mix_mask）× strength の割合で混ぜる。
+    変えた四角（x, y, w, h）か None を返す。じかにレイヤーを変える"""
+    import numpy as np
+    d = max(2, int(round(diameter)))
+    r = d // 2
+    mask = mix_mask(d, 0.3) * max(0.0, min(1.0, float(strength)))
+    buf = np.frombuffer(image.bits(), np.uint8).reshape(image.height(), image.bytesPerLine() // 4, 4)
+    W, H = image.width(), image.height()
+    sx, sy = int(round(a.x())) - r, int(round(a.y())) - r
+    dx, dy = int(round(b.x())) - r, int(round(b.y())) - r
+    lo_x, lo_y = max(0, -sx, -dx), max(0, -sy, -dy)
+    hi_x, hi_y = min(d, W - sx, W - dx), min(d, H - sy, H - dy)
+    if hi_x <= lo_x or hi_y <= lo_y or (sx == dx and sy == dy):
+        return None
+    src = buf[sy + lo_y:sy + hi_y, sx + lo_x:sx + hi_x].astype(np.float32)
+    dst = buf[dy + lo_y:dy + hi_y, dx + lo_x:dx + hi_x]
+    m = mask[lo_y:hi_y, lo_x:hi_x, None]
+    # 引きずるのは粉のある所だけ（つまんだ所が空なら、置く所を消さない。消すと、なぞった線の前の所が白く抜けた）
+    m = m * (src[..., 3:4] > dst[..., 3:4])
+    dst[...] = np.clip(np.rint(dst + (src - dst) * m), 0, 255).astype(np.uint8)
+    return (dx + lo_x, dy + lo_y, hi_x - lo_x, hi_y - lo_y)

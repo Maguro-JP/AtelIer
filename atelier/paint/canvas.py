@@ -137,7 +137,9 @@ class LayerItem(QGraphicsItem):
             p.drawImage(r.topLeft(), self.buffer, r)
 
 
-BLEND_MODES = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter.CompositionMode_Multiply}
+# erase は練り消し: 線の濃さの割合だけレイヤーの濃さを持ち上げる（1 本の中は wash で濃い方を取るので、1 回で消えきらない）
+BLEND_MODES = {"normal": QPainter.CompositionMode_SourceOver, "multiply": QPainter.CompositionMode_Multiply,
+               "erase": QPainter.CompositionMode_DestinationOut}
 
 
 def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: str) -> QImage:
@@ -1467,6 +1469,10 @@ class Canvas(QGraphicsView):
                     pad = math.ceil(radius * 3) + 2
                     area = area.adjusted(-pad, -pad, pad, pad)
             box = None if area is None else area.toAlignedRect().intersected(self.buffer.rect())
+            if media is not None and media.layer_cap > 0 and blend == "normal":
+                # 硬い鉛筆: 重ねても上限より濃くしない（線を重ねる前に、上限を超える分だけ線を薄める）
+                brush_media.cap_layer(self.layers[self._paint_index()].image, self.buffer, box, media.layer_cap,
+                                      self.paint_opacity())
             p = QPainter(self.layers[self._paint_index()].image)
             if self.selection is not None:
                 p.setClipPath(self.selection_path())
@@ -1482,6 +1488,11 @@ class Canvas(QGraphicsView):
                 p.fillRect(box, Qt.transparent)
                 p.end()
                 self._spare = self.buffer
+            if getattr(self, "_smeared", False):
+                # 木炭がじかに引きずった所の、選択範囲の外を元に戻す（消しゴム・指先と同じ）
+                self._smeared = False
+                if self.selection is not None and self.undo_stack and self.undo_stack[-1][0] == "one":
+                    self._keep_outside(self.undo_stack[-1][2])
             it = self.items[self._paint_index()]
             it.buffer = None
             it.buffer_blend = "normal"
@@ -1709,15 +1720,24 @@ class Canvas(QGraphicsView):
                                           pressure_from=pressure_from)
                 # 水が減ると薄くなり、紙の凸だけに付いてかすれる（鉛筆の紙の目と同じ向き）
                 dry = (1.0 - load) / 0.65                 # 0（たっぷり）〜1（尽きた）
-                brush_media.wash_merge(target, self._wash, dirty, brush.max_alpha * load, brush.grain + 0.9 * dry,
+                # dry_fade が小さい画材（筆ペンの墨）は、尽きても薄まらずに紙の凸にだけ黒く残る（かすれ）
+                ceiling = brush.max_alpha * (1.0 - media.dry_fade * (1.0 - load))
+                brush_media.wash_merge(target, self._wash, dirty, ceiling, brush.grain + 0.9 * dry,
                                        media.granulation)
             else:
                 dirty, self.carry = stamp(target, brush, self.dabs, a, b, size, color, pressure, self.carry, erase=erase,
                                           pressure_from=pressure_from)
                 if not erase and (brush.grain > 0 or brush.max_alpha < 1.0):
                     # 鉛筆・色鉛筆は紙の凸にだけ付く（凹は何度なぞっても白く残る）。点ごとの乱数では重なりで消えた。
-                    # 色鉛筆は 1 本の線では透ける（brush.apply_tooth）
-                    apply_tooth(target, dirty, brush.grain, brush.max_alpha)
+                    # 色鉛筆は 1 本の線では透ける（brush.apply_tooth）。木炭・パステルは粗い粒の紙の目
+                    apply_tooth(target, dirty, brush.grain, brush.max_alpha, brush.coarse)
+            if media is not None and media.smear > 0 and seg > 0 and getattr(self, "_tool_live", None) is None:
+                # 木炭のこすれ: 前に描いた粉を、筆の進む向きへ引きずる（じかにレイヤーを変える）。人の手の線だけ
+                # （道具の作業（AI）は手本どおりに置く。塗り込みの筆と同じ決まり）
+                box = brush_media.smear(self.layers[self._paint_index()].image, a, b, size * 0.9, media.smear)
+                if box is not None:
+                    self._smeared = True
+                    self.items[self._paint_index()].update(QRectF(*box))
         if not erase and self._buffer_rect is not None:
             self._buffer_rect = self._buffer_rect.united(dirty)
         self.items[self._paint_index()].update(dirty)   # 線を引いた四角だけ描き直す
