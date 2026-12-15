@@ -114,7 +114,10 @@ def plan(ref, ink, labels):
             ac, bc = (xy - c) @ u, (xy - c) @ v
             spacing = max(5., unit * (.012 if light - low > 40 else .016))
             sample = np.arange(ac.min(), ac.max() + 1, .5)[:, None] * u
+            rows = []   # 平行線ごとの (その線の暗さの平均, その線のストローク)。引く順は下の _core_out で決める
             for b in np.arange(bc.min() + spacing / 2, bc.max(), spacing):
+                row, dark = [], []
+                rows.append((dark, row))
                 pos = c + sample + b * v
                 px, py = pos.round().astype(int).T
                 inside = (px >= 0) & (py >= 0) & (px < w) & (py < h)
@@ -123,8 +126,6 @@ def plan(ref, ink, labels):
                 starts = np.flatnonzero(transitions == 1)
                 ends = np.flatnonzero(transitions == -1)
                 for a,e in zip(starts, ends):
-                    if len(native) >= 256:
-                        return native
                     if e - a < max(18, unit * .043):
                         continue
                     end = min(e - 3, a + round(unit * .16))
@@ -134,6 +135,35 @@ def plan(ref, ink, labels):
                     shade_at = np.mean(gray[py[start:end], px[start:end]])
                     press = float(np.clip(.64 + (mid - shade_at) / 170, .64, .94))
                     points = [tuple(pos[i]) for i in (start, (start + end) // 2, end)]
-                    native.append(sh.stroke("pen", (48, 47, 52), max(1.5, unit * .0026), points,
-                                            "線で入れる影", w, h, low=.48, high=press))
+                    row.append(sh.stroke("pen", (48, 47, 52), max(1.5, unit * .0026), points,
+                                         "線で入れる影", w, h, low=.48, high=press))
+                    dark.append(shade_at)
+            # 上限（256 本）で切るのは前と同じ順（平行線の端から）で数え、引く本数と線は変えない。引く順だけを _core_out にする
+            room = 256 - len(native)
+            kept = []
+            for dark, row in rows:
+                take = row[:max(0, room)]
+                room -= len(take)
+                kept.append((float(np.mean(dark[:len(take)])) if take else None, take))
+            native += _core_out(kept)
+            if room <= 0:
+                return native
     return native
+
+
+def _core_out(rows):
+    """面の平行線（端から順の [(暗さの平均, その線のストローク)]）を引く順。影の一番暗い線から始め、次は引いた線から一番離れた
+    線（同じ離れ方なら暗い線）を選ぶ。粗い間隔で面全体に斜線を置いてから、間を埋めて細かくしていく（描き重ねて影を作る順）。
+    前は平行線を面の端から端へ順に引き、斜線が 1 行ずつ上から（端から）現れてプリンターの印字のように見えた
+    （2026-12-15、0.1.352 で斜線を戻した版から）。暗い線から両隣へ 1 本ずつ広げる順も、暗い線が面の端にあると
+    残りの半分が端から順になった"""
+    have = [i for i, (d, row) in enumerate(rows) if row]
+    if not have:
+        return []
+    order = [min(have, key=lambda i: rows[i][0])]
+    left = [i for i in have if i != order[0]]
+    while left:
+        nxt = max(left, key=lambda i: (min(abs(i - j) for j in order), -rows[i][0]))
+        order.append(nxt)
+        left.remove(nxt)
+    return [s for i in order for s in rows[i][1]]
