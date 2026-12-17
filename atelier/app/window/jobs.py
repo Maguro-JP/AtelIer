@@ -74,6 +74,7 @@ class Job(QObject):
     preview = Signal(object)   # 描いている途中の絵（PIL）
     draft_ready = Signal(object, object, object)  # 仕事、工程の絵、描き終わりの合図
     base_thumb = Signal(object)   # 土台の絵（PIL）。見せる絵ではないので preview とは別の通り道で渡す（デバッグの重ね表示用）
+    one_completed = Signal(str, str, object)  # immutable per-image completion state
     one = Signal(str, str)     # 1 枚できた（描く言葉、置き場）
     done = Signal()
     failed = Signal(str)
@@ -189,7 +190,7 @@ class Job(QObject):
                                                     **({"source": self.meta["source"]} if self.meta.get("source") else {}))
                     self._stopped()
                     preload(path)
-                    self.one.emit(" / ".join(prompts), str(path))
+                    self._emit_one(" / ".join(prompts), str(path))
             else:
                 self._draw_all()
             self.done.emit()
@@ -235,7 +236,20 @@ class Job(QObject):
         # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
         # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある
         self.phased = bool(getattr(self.studio, "last_phases", None))
-        self.one.emit(prompt, str(path))
+        asked = getattr(self.studio, "last_asked", None)
+        from copy import deepcopy
+        phases = tuple((row.get("phase", ""), row.get("image"), bool(row.get("fixed")))
+                       for row in (getattr(self.studio, "last_phases", None) or ()))
+        completion = (self.phased and getattr(self.studio, "last_passed", None) is not True,
+                      self.phased and bool(asked), getattr(self.studio, "way", None),
+                      (asked or {}).get("key"), phases,
+                      tuple(getattr(self.studio, "last_lost", None) or ()),
+                      deepcopy(getattr(self.studio, "last_check", None)))
+        self._emit_one(prompt, str(path), completion)
+
+    def _emit_one(self, prompt, path, completion=None):
+        self.one_completed.emit(prompt, path, completion)
+        self.one.emit(prompt, path)
 
     def _draw_all(self):
         """枚数分を描く。1 枚が描けなくても残りを描き続け、描けなかった枚と理由を覚えて最後に知らせる。
