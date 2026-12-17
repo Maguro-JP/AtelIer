@@ -4507,6 +4507,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも変わりません（同じ絵と同じ崩れ）"
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
+                if stage == "下塗り":
+                    why = "下塗りが未完了です。同じ崩れが残っているため、影・明暗には進みません"
+                    say(why)
+                    if pause_key:
+                        plan.current()["status"] = "todo"
+                        checkpoint = dict(st)
+                        checkpoint["layers"] = dict(st["layers"])
+                        keep_pause(why, {"st": checkpoint})
+                        progress("paused", remaining[failure_key])
+                    raise pausekeep.Paused(why, pause_key)
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
                 return False
             seen.add(key)
