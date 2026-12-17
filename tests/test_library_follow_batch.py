@@ -49,3 +49,16 @@ class LibraryFollowBatchTest(unittest.TestCase):
         window.running = False
         window.sync_library_picture()
         self.assertEqual(window.writes, [])
+
+    @patch("atelier.app.window.history.QTimer")
+    def test_reused_plus_layers_do_not_write_into_first_sheet(self, timer):
+        window = FakeWindow("red.png")
+        window.work_key = "red.png"
+        window.library_follow_canvas("red.png")
+        # The Plus next-sheet boundary clears the work key before _placed changes.
+        window.job = SimpleNamespace(plus_first_preview=("red.png", 3))
+        window.work_key = None
+        window.running = False
+        window.sync_library_picture()
+        self.assertEqual(window.writes, [])
+        self.assertEqual(window.layers, [])
