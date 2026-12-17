@@ -25,6 +25,32 @@ def _row(path, kind="work", rating=0, added="2026-11-20 10:00"):
             "rating": rating, "tags": [], "note": "", "seen": True}
 
 
+class AddWorkRetryTest(unittest.TestCase):
+    def test_index_replace_failure_allows_retry_and_reopen(self):
+        from PIL import Image
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            first, second = (root / name for name in ("first.png", "second.png"))
+            Image.new("RGB", (4, 4), "red").save(first)
+            Image.new("RGB", (4, 4), "blue").save(second)
+            original_png = second.read_bytes()
+            lib = Library(root / "library")
+            first_row = lib.add_work(str(first), {"text": "first"})
+            original_index = lib.index.read_bytes()
+            with mock.patch.object(Path, "replace", side_effect=OSError("index write failed")):
+                with self.assertRaisesRegex(OSError, "index write failed"):
+                    lib.add_work(str(second), {"text": "second"})
+            self.assertEqual(lib.index.read_bytes(), original_index)
+            rolled_back = lib.items == [first_row]
+            saved = lib.add_work(str(second), {"text": "second"})
+            self.assertEqual(Library(lib.root).items, [saved, first_row])
+            self.assertTrue(rolled_back)
+            self.assertEqual(second.read_bytes(), original_png)
+            self.assertEqual(lib.add_work(str(second), {"text": "second"}), saved)
+            self.assertEqual(len(Library(lib.root).items), 2)
+
+
 class CheckLibraryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()

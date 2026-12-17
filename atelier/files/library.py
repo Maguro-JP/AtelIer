@@ -234,7 +234,12 @@ class Library:
                 "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
                 "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished}
         self.items.insert(0, item)
-        self.save()
+        try:
+            self.save()
+        except Exception:
+            # 保存できなかった行を残すと、再登録は既存行を返して索引を書き直さない。
+            self.items[:] = [row for row in self.items if row is not item]
+            raise
         return item
 
     @staticmethod
