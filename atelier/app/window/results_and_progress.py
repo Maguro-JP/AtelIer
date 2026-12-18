@@ -1384,7 +1384,13 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self.notify("止めました", "info", "")
         self.hide_progress_if_idle()
         self.last_stop_ui = time.time() - t0
-        self.statusBar().showMessage(f"止めました（{self.last_stop_ui:.2f} 秒）", 4000)
+        status = ("Plusを停止しました。裏処理の終了を待っています" if self._plus_stopping()
+                  else f"止めました（{self.last_stop_ui:.2f} 秒）")
+        self.statusBar().showMessage(status, 4000)
+
+    def _plus_stopping(self):
+        return any(isinstance(job,Job) and getattr(job.studio,"way",None)=="plus" and worker.isRunning()
+                   for worker,job,_ in getattr(self,"_zombies",()))
 
     def _halt(self, end: str = "止めました") -> bool:
         """裏で動いている 1 回分を止めて、画面をすぐ待機に戻す（stop の 1〜3）。知らせは呼び手が出す。
@@ -1427,7 +1433,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if self.activity.started is not None:
             self.activity.end(end)
         self.stop_button.setEnabled(False)
-        self.button.setEnabled(True)
+        self._plus_reenable = self._plus_stopping()
+        self.button.setEnabled(not self._plus_reenable)
         return True
 
     def finish_threads_before_close(self, wait_ms: int = 5000) -> bool:
@@ -1465,6 +1472,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             if obj is not None:
                 obj.deleteLater()
         self._zombies = left
+        if getattr(self, "_plus_reenable", False) and not self._plus_stopping():
+            self._plus_reenable = False
+            if self.thread is None and not getattr(self, "asking", False):
+                self.button.setEnabled(True)
         gc.collect()
         torch = sys.modules.get("torch")
         if torch is not None:

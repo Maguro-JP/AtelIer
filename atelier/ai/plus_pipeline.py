@@ -144,7 +144,7 @@ def blue_object_evidence(image):
     return boxes
 
 
-def inspect(image, prompt, *, tags=None):
+def inspect(image, prompt, *, tags=None, stop=lambda:None):
     """Do not infer pass from an unavailable detector."""
     from atelier.qc import request_check
     defects=[]
@@ -154,6 +154,7 @@ def inspect(image, prompt, *, tags=None):
         check=request_check.check(image,tags or prompt,fetch=False,model=None)
     except Exception:
         check={}
+    stop()
     if check.get("readable"):
         for thing in check.get("missing") or ():
             defects.append(Defect("missing",f"指示にある物が確認できません: {thing}"))
@@ -170,6 +171,7 @@ def inspect(image, prompt, *, tags=None):
             pts=keypoints(image,threshold=.40)
         except Exception:
             pts={}
+        stop()
         pose=raised_arm_evidence(pts,side,image.height)
         direction=relative_head_tilt(prompt)
         if direction:
@@ -756,7 +758,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
                                 if generation_prompt!=prompt else {}))
     stop()
     asked = inspection_prompt or prompt
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, wait
     from threading import Event
     cancelled=Event()
 
@@ -775,7 +777,8 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             # generation, admit an unverified edit, or swallow Stop.
             check_stop()
             try:
-                result=be_inspected(image.copy(),asked)
+                result=(inspect(image.copy(),asked,stop=check_stop) if be_inspected is inspect
+                        else be_inspected(image.copy(),asked))
             except Exception as error:
                 from atelier.ai.engine import Stopped
                 if isinstance(error,Stopped):
@@ -890,17 +893,24 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         work=pool.submit(review_in_background,initial)
         try:
             replay_initial(initial)
+            # A running native check still owns its resources; stay joined.
+            while not wait((work,),timeout=.05).done:
+                stop()
+            stop()
             out,review,edit_log,review_seconds=work.result()
         except BaseException:
             cancelled.set()
             work.cancel()
             raise
+    stop()
     for name,frame,facts in edit_log:
+        stop()
         stage(name,frame,**facts)
     from PIL import ImageChops
     repair=ImageChops.difference(initial,out).getbbox()
     if repair is not None:
         # 直した所は一番上の「仕上げ」に置く（影・明暗・ハイライトのレイヤーの下の塗りへ戻さない）
+        stop()
         stage("修正後なぞり・補修",out,source="checked_edit",preview_only=True,
               display_layer="仕上げ",tool="brush",keep_ink=True,repair_bounds=repair)
     defects = [d.note for d in review.defects]
@@ -919,6 +929,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             raise TypeError(f"Invalid trace value: {type(value).__name__}")
         (keep/"plus-trace-strokes.json").write_text(
             json.dumps(trace_marks,ensure_ascii=False,default=scalar),encoding="utf-8")
+    stop()
     stage("仕上がりの確認",out,left=defects,unknown=unknown,background_review_s=round(review_seconds,3))
     return {"image":out,"phases":rows,"left":notes,"complete":False,
             "review":{"defects":defects,"unknown":unknown}}

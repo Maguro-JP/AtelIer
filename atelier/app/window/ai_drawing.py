@@ -149,6 +149,9 @@ class AiDrawingMixin:
 
     def send(self, once: str | None = None):
         """描く。once を渡すと、描くワードの欄を変えずに、この回だけその言葉で描く（チャットの頼み）"""
+        if self._plus_stopping():
+            self.statusBar().showMessage("停止したPlusの検品が終了するまで描画を開始できません", 6000)
+            return
         if not isinstance(once, str):
             once = None   # ボタンの clicked は押した印（真偽値）を渡す。頼みの文と取り違えないように
         text = (self.entry.text() if once is None else once).strip()
@@ -249,6 +252,9 @@ class AiDrawingMixin:
 
     def _draw_now(self, text: str, *, proposal_base=None):
         """頼みを描く（新規・ラフから・直す）。チャットの頼みと、右クリックの指示のショートカットの同じ入口"""
+        if self._plus_stopping():
+            self.statusBar().showMessage("停止したPlusの検品が終了するまで描画を開始できません", 6000)
+            return
         if self.thread is not None:
             # 言葉の模型の答えを待つ間に別の AI の作業（拡大など）を始めていると、答えが来た所で描く仕事を始めて
             # 動いている裏の糸を上書きし、動いている QThread が消されてアプリごと落ちた。作業中は描かずに理由を出す
