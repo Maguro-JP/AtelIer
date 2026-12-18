@@ -26,8 +26,21 @@ _OLD_WAY = {"精度優先（工程に分けて描く）": PRECISE,   # 前の版
             "工程に分けて描く": PRECISE, "おまかせ": AI_MODE, "1つの模型で描く": AI_MODE, "構図と仕上げを分けて描く": AI_MODE}
 
 
+DRAW_WAYS = frozenset(DRAW_WAY_ORDER)
+
+
+def normalize_draw_way(value) -> str:
+    """保存された描き方を、4 つのモードのどれか 1 つに直す。前の版の呼び名は _OLD_WAY で読み替え、
+    知らない値は Pro モードにする。知らない値をそのまま返すと、メニューは先頭の Pro を出し、
+    描き手は AI モード（auto）で描いて、表示と実行が食い違った（#431）"""
+    value = _OLD_WAY.get(str(value), str(value))
+    return value if value in DRAW_WAYS else PRECISE
+
+
 def studio_way(draw_way: str, ai_way: str) -> str:
-    """設定の 2 つの欄から、engine.Studio.way（phases / one / two / auto）を決める"""
+    """設定の 2 つの欄から、engine.Studio.way（phases / plus / one / two / auto）を決める。
+    描き方は先に normalize_draw_way で 1 つに直し、メニューの表示と同じモードで描く"""
+    draw_way = normalize_draw_way(draw_way)
     if draw_way == PLUS:
         return "plus"
     if draw_way == PRECISE:
@@ -114,8 +127,11 @@ class Settings:
             from atelier.files.paths import chosen_model_dir
             return chosen_model_dir()
         value = self.store.value(key, field[4])
-        if key == "draw_way":   # 前の版の 1 つの欄の値を、2 つのモードに読み替える（選んでいた描き方を変えない）
-            return _OLD_WAY.get(str(value), str(value))
+        if key == "draw_way":   # 前の版の呼び名と知らない値を 1 つのモードに直し、保存する値も直す（表示・保存・実行を揃える）
+            way = normalize_draw_way(value)
+            if self.store.contains(key) and str(value) != way:
+                self.set(key, value)
+            return way
         if key == "ai_way" and self.store.value("ai_way", None) is None:
             old = str(self.store.value("draw_way", ""))
             if old in ("1つの模型で描く", "構図と仕上げを分けて描く"):
@@ -137,6 +153,10 @@ class Settings:
             return False
 
     def set(self, key: str, value):
+        if key == "draw_way":
+            if str(value) in ("1つの模型で描く", "構図と仕上げを分けて描く") and self.store.value("ai_way", None) is None:
+                self.store.setValue("ai_way", str(value))   # 前の版の AI の中の描き方を、描き方を書き直す前に ai_way へ移す
+            value = normalize_draw_way(value)
         self.store.setValue(key, value)
 
 

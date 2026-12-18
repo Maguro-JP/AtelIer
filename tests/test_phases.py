@@ -604,17 +604,39 @@ class PhasesTest(unittest.TestCase):
             s.draw("赤いマフラーの子", 7, lambda m: None)
             self.assertIsNone(s.last_phases)
 
-    def test_studio_phases_with_reference_tells_one_shot(self):
-        """Pro モードでも参考画像があると工程に分けない道を通る。黙って通ると、利用者には
-        Pro モードなのに工程も筆も出ず 1 回で絵が出たように見えた。分けないことを 1 行で知らせる"""
+    def test_studio_phases_with_reference_and_rough_draws_phases(self):
+        """Pro モードで参考画像・ラフがあっても、工程に分けて描く（#400）。参考画像とラフは手本で、
+        画面に出さない土台を描くときだけ模型に渡す。前は工程を飛ばして 1 回で描き、Pro なのに工程も筆も出なかった"""
         from PIL import Image
-        with TemporaryDirectory() as d:
-            s = Studio(FakeWords(), Painter(), Path(d))
-            s.way = "phases"
-            said = []
-            s.draw("赤いマフラーの子", 7, said.append, reference=Image.new("RGB", (32, 32)))
-            self.assertIsNone(s.last_phases)   # 工程に分けずに描いた（道そのものは変えない）
-            self.assertTrue(any("参考画像" in m and "工程に分けず" in m for m in said), said)
+        from atelier.ai import phase_tools as pt
+        ref, rough = Image.new("RGB", (32, 32), (10, 20, 30)), Image.new("RGB", (64, 96), "white")
+
+        class Seen(Painter):
+            def paint(self, prompt, seed, on_step=None, **kw):
+                self.kws = getattr(self, "kws", []) + [kw]
+                return super().paint(prompt, seed, on_step=on_step, **kw)
+
+        for given in ({"reference": ref}, {"base": rough}, {"reference": ref, "base": rough}):
+            C, _ = checks(False)
+            with self.subTest(given=sorted(given)), TemporaryDirectory() as d, \
+                 mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}), \
+                 mock.patch.object(phases.Checks, "request", staticmethod(C.request)), \
+                 mock.patch.object(phases.Checks, "body", staticmethod(C.body)), \
+                 mock.patch.object(phases.Checks, "points", staticmethod(C.points)), \
+                 mock.patch.object(phases.Checks, "pose", staticmethod(C.pose)), \
+                 mock.patch.object(phases.Checks, "hands", staticmethod(C.hands)):
+                painter = Seen()
+                s = Studio(FakeWords(), painter, Path(d))
+                s.way = "phases"
+                said = []
+                s.draw("赤いマフラーの子", 7, said.append, **given)
+                self.assertEqual([r["phase"] for r in s.last_phases], phases.NAMES)   # 工程に分けて描いた
+                self.assertFalse(any("工程に分けず" in m for m in said), said)
+                first = painter.kws[0]   # 最初の 1 回（画面に出さない土台）にだけ手本を渡す
+                self.assertIs(first.get("reference"), given.get("reference"))
+                self.assertIs(first.get("base"), given.get("base"))
+                self.assertFalse(any(kw.get("reference") is ref for kw in painter.kws[1:]))
+                self.assertFalse(any(kw.get("base") is rough for kw in painter.kws[1:]))
 
     def test_studio_confirm_translates_words(self):
         from atelier.ai import phase_tools as pt
