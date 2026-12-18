@@ -14,7 +14,8 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QInputDialog, 
                                QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton, QStyledItemDelegate,
                                QTabWidget, QToolButton, QToolTip, QVBoxLayout, QWidget, QWidgetAction)
 
-from atelier.files.library import BROKEN, DISLIKE, FLAGS, HATE, LIKE, NONE, UNPLEASANT, exists, format_check
+from atelier.files.library import (BROKEN, DISLIKE, FINISHED, FLAGS, HATE, LIKE, NONE, UNFINISHED, UNPLEASANT, VERDICT_WORD,
+                                   exists, format_check)
 
 # 評価と印は、絵の隅に重ねる絵文字のスタンプ 1 つずつで見せる。文字で名前の横に並べると、段階を増やすたびに場所を取った
 STAMP = {LIKE: "❤️", DISLIKE: "😐", HATE: "👎", UNPLEASANT: "🤢"}
@@ -32,6 +33,16 @@ def stamps(it: dict) -> list[tuple[str, str]]:
         if f in FLAGS:   # 知らない印（後の版の印）は索引に残すが、意味が分からないので出さない
             out.append((FLAG_STAMP.get(f, "🏷️"), FLAGS[f]))
     return out
+
+
+def verdict_line(it: dict) -> str:
+    """完成・未完成をだれが付けたかの 1 行。利用者の判定があれば、AI の元の判定を括弧に添える"""
+    if it.get("kind") != "work":
+        return ""
+    ai = VERDICT_WORD[UNFINISHED if it.get("ai_unfinished") else FINISHED]
+    if it.get("verdict") in VERDICT_WORD:
+        return f"あなたの判定: {VERDICT_WORD[it['verdict']]}（AI の判定は{ai}）"
+    return f"AI の判定: {ai}" if it.get("ai_unfinished") else ""
 
 
 class StampDelegate(QStyledItemDelegate):
@@ -330,6 +341,9 @@ class LibraryPanel(QWidget):
         if not exists(it):
             return "ファイルが無い"
         star = "★" if it["kind"] == "work" and it["path"] in self._favs else ""
+        if it["kind"] == "work" and it.get("verdict") in VERDICT_WORD:
+            # 利用者が付けた判定は「（手動）」を添え、AI の判定（印だけ）と見分けられるようにする
+            return f"{star}{VERDICT_WORD[it['verdict']]}（手動）"
         if it["kind"] == "work" and it.get("unfinished"):
             return "未完成"
         return star if it["kind"] == "work" else (it["note"] or Path(it["path"]).name)[:10]
@@ -355,7 +369,7 @@ class LibraryPanel(QWidget):
         gone = not exists(it)
         tip = [f"ファイルが見つかりません（{it['path']}）" if gone else
                "未完成の絵（完成の絵と同じ保存先にあります。好みと学習には入りません）" if it.get("unfinished") else "",
-               self._stamp_tip(it), it["added"], it.get("text") or it.get("note", "")]
+               verdict_line(it), self._stamp_tip(it), it["added"], it.get("text") or it.get("note", "")]
         if it.get("tags"):
             tip.append("言葉: " + ", ".join(it["tags"]))
         return "\n".join(t for t in tip if t)
@@ -484,6 +498,8 @@ class LibraryPanel(QWidget):
             m.addSeparator()
             m.addAction("この設定で描き直す", lambda: self.w.redo_from(path))
             m.addSeparator()
+            self._verdict_actions(m, item_id, entry)
+            m.addSeparator()
             reg = m.addAction("キャラクターとして登録…", lambda: self.register_character(path))
             reg.setToolTip("この絵に名前を付けて、キャラクターとして登録します（絵は写さず、置き場の道だけを残します）")
             for ch in self.characters_of(path):
@@ -601,6 +617,66 @@ class LibraryPanel(QWidget):
         self.w.notify(f"キャラクター「{name}」の登録を外しました" if left is None else
                       f"キャラクター「{name}」からこの絵を外しました（残り {len(left['images'])} 枚）", "ok")
 
+    # ---- 完成・未完成の判定（利用者が手で付ける。AI の判定より優先する） ----
+    VERDICT_TIPS = {
+        FINISHED: "この絵を完成にします。AI が未完成とした絵でも、あなたの判定を優先します。続きから描く一覧からは外します",
+        UNFINISHED: "この絵を未完成にします。AI が完成とした絵でも、あなたの判定を優先します。続きから描く一覧（再開）に入ります",
+        None: "あなたの判定を外し、AI の検品の判定に戻します",
+    }
+
+    def _verdict_actions(self, m: QMenu, item_id: str, entry: dict):
+        """右クリックのメニューに、判定の付け替え・元に戻す・詳細を足す"""
+        m.setToolTipsVisible(True)
+        now = entry.get("verdict")
+        for verdict, word in ((FINISHED, "完成にする"), (UNFINISHED, "未完成にする")):
+            act = m.addAction(word, lambda v=verdict: self.set_verdict(item_id, v))
+            act.setToolTip(self.VERDICT_TIPS[verdict])
+            act.setEnabled(now != verdict)   # AI と同じ判定でも、利用者が確かめた印として付けられる
+        if now is not None:
+            m.addAction("AI の判定に戻す", lambda: self.set_verdict(item_id, None)).setToolTip(self.VERDICT_TIPS[None])
+        if self.w.library.can_undo_verdict(item_id):
+            m.addAction("判定の付け替えを元に戻す", self.undo_verdict).setToolTip("直前に付け替えた判定を、前の判定に戻します")
+        m.addAction("詳細…", lambda: self.show_detail(item_id)).setToolTip(
+            "この絵の AI の判定とあなたの判定を並べて見て、完成・未完成を付け替えます")
+
+    def set_verdict(self, item_id: str, verdict: str | None, reason: str = "") -> dict | None:
+        """判定を付け、続きから描く一覧と、検品の学びの記録を合わせる"""
+        item = self.w.library.set_verdict(item_id, verdict, reason)
+        if item is None:
+            return None
+        self._after_verdict(item)
+        if verdict is not None:
+            from atelier.ai import own_style as ownstyle
+            # 利用者の判定は検品の学びの材料にする（完成は通す、未完成は戻す）。学べなくても判定は残す
+            ownstyle.learn_from(item["path"], "pass" if verdict == FINISHED else "reject", item.get("verdict_reason", ""))
+            self.w.say(f"「{Path(item['path']).name}」を{VERDICT_WORD[verdict]}にしました（元に戻せます）")
+        else:
+            self.w.say(f"「{Path(item['path']).name}」を AI の判定に戻しました")
+        return item
+
+    def undo_verdict(self) -> dict | None:
+        item = self.w.library.undo_verdict()
+        if item is not None:
+            self._after_verdict(item)
+            self.w.say(f"「{Path(item['path']).name}」の判定を元に戻しました")
+        return item
+
+    def _after_verdict(self, item: dict):
+        sync_resume_list(item)
+        self.relabel([item["path"]])
+        if hasattr(self.w, "offer_paused"):
+            self.w.offer_paused(quiet=True)   # 進み具合の欄の「再開」を、今の一覧に合わせる
+
+    def show_detail(self, item_id: str):
+        from atelier.panels.work_detail import WorkDetailDialog
+        entry = self.w.library.get(item_id)
+        if entry is None:
+            return None
+        dlg = WorkDetailDialog(self, item_id)
+        dlg.show()
+        self._detail = dlg   # 閉じるまで持つ
+        return dlg
+
     def rate(self, item_id: str, rating: int):
         self.w.library.rate(item_id, rating)
         self.w.feature_tour("taste")
@@ -669,6 +745,22 @@ class LibraryPanel(QWidget):
         if p["style"] in STYLE_TAGS:
             data["style"] = p["style"]
         self.w.ai_panel.save_preset("あなたの好み", data)
+
+
+def resume_key(path: str) -> str:
+    from atelier.files import pause_keep as pausekeep
+    return pausekeep.key("image", str(path))
+
+
+def sync_resume_list(item: dict):
+    """利用者が未完成にした絵は、続きから描く一覧（一時停止の再開と同じ置き場）に入れ、それ以外は外す"""
+    from atelier.files import pause_keep as pausekeep
+    k = resume_key(item["path"])
+    if item.get("verdict") == UNFINISHED:
+        pausekeep.save(k, "image", f"未完成にした絵「{Path(item['path']).name}」",
+                       {"path": item["path"], "text": item.get("text", ""), "item": item["id"]})
+    else:
+        pausekeep.clear(k)
 
 
 def _has_ja(text: str) -> bool:

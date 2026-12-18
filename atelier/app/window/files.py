@@ -420,7 +420,8 @@ class FilesMixin:
                 return False
             got = [record]
         else:
-            got = pausekeep.listing()
+            # 描いている途中で止めた件を先に出す。利用者が未完成にした絵（image）は後ろに回し、止めた描画の再開を隠さない
+            got = sorted(pausekeep.listing(), key=lambda r: r.get("kind") == "image")
         if not got:
             self.activity.offer_resume(None)
             return False
@@ -440,6 +441,16 @@ class FilesMixin:
         if rec is None or self.busy("再開"):
             return False
         job, kind = rec.get("job") or {}, rec.get("kind")
+        if kind == "image":
+            # 利用者が未完成にした絵。開いて続きから描けるようにする。完成にするまで一覧に残す
+            path = str(job.get("path") or "")
+            if not Path(path).is_file():
+                self.notify("開けませんでした", "error", f"未完成にした絵が見つかりません（{path}）")
+                return False
+            self.open_library_work(path)
+            self.say(f"続きから描けます: {rec['label']}。描き終えたら、ライブラリーの右クリックで「完成にする」を選びます")
+            self.offer_paused(quiet=True)
+            return True
         if kind == "batch":
             pausekeep.clear(k)
             return self.batch_draw(jobs=job["jobs"], start=int(job.get("start", 0)))

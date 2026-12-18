@@ -9,6 +9,8 @@
 索引（index.json）は利用者ごとのデータの置き場（paths.HOME / library）に置き、作品の絵は保存先に置く。
 作品の一覧は保存先のファイルを正とし、索引は評価・言葉などの記録だけを持つ（scan と apply。atelier/files/storage.py）。
 未完成の絵も同じ索引・同じ一覧に、未完成の印（unfinished）を付けて入れる。
+完成か未完成かは利用者が手で付け替えられる（verdict）。利用者の判定は AI の検品の判定より優先し、
+AI の元の判定は別の欄（ai_unfinished）に残す。AI の判定は崩れを見逃しも見誤りもするので、決めるのは利用者にする。
 """
 from __future__ import annotations
 
@@ -32,6 +34,9 @@ AVOID_WEIGHT = {DISLIKE: 1, HATE: 2, UNPLEASANT: 3}
 BROKEN = "broken"
 FLAGS = {BROKEN: "壊れてる"}
 MIN_SEEN = 2   # 好みにするには、少なくとも 2 回出た言葉だけを使う（1 回だけの偶然に振り回されない）
+# 利用者が手で付ける完成・未完成の判定。AI の判定（ai_unfinished）とは別の欄に持ち、こちらを優先する
+FINISHED, UNFINISHED = "finished", "unfinished"
+VERDICT_WORD = {FINISHED: "完成", UNFINISHED: "未完成"}
 # 好みに数えない言葉（どの絵にも付く決まり文句）
 COMMON = {"masterpiece", "best quality", "1girl", "1boy", "solo", "simple background", "white background", ""}
 
@@ -65,6 +70,14 @@ def _normalize(rows) -> list[dict]:
             row["tags"] = []
         row["tags"] = [str(t) for t in row["tags"] if t]
         row["unfinished"] = row.get("unfinished") is True
+        # 利用者の判定の無い前の版の行は、今の印を AI の判定として残す
+        verdict = row.get("verdict") if row.get("verdict") in VERDICT_WORD else None
+        if not isinstance(row.get("ai_unfinished"), bool):
+            row["ai_unfinished"] = row["unfinished"] if verdict is None else False
+        row["verdict"] = verdict
+        row["unfinished"] = (verdict == UNFINISHED) if verdict else row["ai_unfinished"]
+        if not isinstance(row.get("verdict_reason"), str):
+            row["verdict_reason"] = ""
         for key in ("added", "text", "prompt", "style", "model", "note"):
             if not isinstance(row.get(key), str):
                 row[key] = ""
@@ -140,6 +153,7 @@ class Library:
         self.index = self.root / "index.json"
         self.unfinished_index = self.root / "plus-unfinished.sqlite3"
         self.items: list[dict] = []
+        self.verdict_undo: list[tuple[str, dict]] = []   # 判定の付け替えを戻すための前の値（新しい物が後ろ）
         self.load()
 
     def load(self):
@@ -232,7 +246,8 @@ class Library:
         item = {"id": uuid.uuid4().hex[:12], "kind": "work", "path": str(path), "added": time.strftime("%Y-%m-%d %H:%M"),
                 "text": meta.get("text", ""), "prompt": meta.get("prompt", ""), "style": meta.get("style_name", ""),
                 "model": meta.get("model", ""), "seed": meta.get("seed"), "rating": NONE, "flags": [], "tags": [],
-                "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished}
+                "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished,
+                "ai_unfinished": unfinished, "verdict": None, "verdict_reason": ""}
         self.items.insert(0, item)
         self.save()
         return item
@@ -383,6 +398,53 @@ class Library:
             flags.append(flag)
         item["flags"] = flags
         self.save()
+
+    # ---- 完成・未完成の判定（利用者が手で付ける） ----
+    _VERDICT_KEYS = ("verdict", "verdict_at", "verdict_reason", "unfinished")
+
+    def set_verdict(self, item_id: str, verdict: str | None, reason: str = "") -> dict | None:
+        """利用者の判定を付ける。verdict は FINISHED・UNFINISHED、None は外して AI の判定に戻す。
+        前の値を戻せるよう積み、判定の記録（verdicts.jsonl）に 1 行足す。付けた行を返す"""
+        item = self.get(item_id)
+        if not item or item.get("kind") != "work" or (verdict is not None and verdict not in VERDICT_WORD):
+            return None
+        self.verdict_undo.append((item_id, {k: item.get(k) for k in self._VERDICT_KEYS}))
+        if verdict is None:
+            item.update(verdict=None, verdict_at="", verdict_reason="", unfinished=bool(item.get("ai_unfinished")))
+        else:
+            item.update(verdict=verdict, verdict_at=time.strftime("%Y-%m-%d %H:%M"), verdict_reason=(reason or "").strip(),
+                        unfinished=verdict == UNFINISHED)
+        self.save()
+        self._log_verdict(item, verdict)
+        return item
+
+    def can_undo_verdict(self, item_id: str | None = None) -> bool:
+        return bool(self.verdict_undo) and (item_id is None or self.verdict_undo[-1][0] == item_id)
+
+    def undo_verdict(self) -> dict | None:
+        """直前の判定の付け替えを戻す。戻した行を返す（行が消えていれば None）"""
+        while self.verdict_undo:
+            item_id, before = self.verdict_undo.pop()
+            item = self.get(item_id)
+            if item is None:
+                continue
+            item.update(before)
+            self.save()
+            self._log_verdict(item, item.get("verdict"), undo=True)
+            return item
+        return None
+
+    def _log_verdict(self, item: dict, verdict, undo: bool = False):
+        """利用者の判定を、検品の学びの材料として 1 行ずつ残す（索引を作り直しても消えないよう別のファイルにする）"""
+        row = {"at": time.strftime("%Y-%m-%d %H:%M:%S"), "path": item["path"],
+               "ai": VERDICT_WORD[UNFINISHED if item.get("ai_unfinished") else FINISHED],
+               "user": VERDICT_WORD.get(verdict, ""), "reason": item.get("verdict_reason", ""), "undo": undo}
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            with (self.root / "verdicts.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except OSError:
+            pass   # 記録を書けなくても、判定そのものは索引に残っている
 
     def flagged(self, flag: str = BROKEN) -> list[dict]:
         """印の付いた作品。壊れてるの印の付いた絵は、検品の崩れの手本として残す"""
