@@ -6,7 +6,7 @@
 drawing() の中で例外にする操作:
 - 画素を筆以外で置く: 筆の見せ方の paint_into（brush_reveal.Player.show に渡す）、レイヤーの絵の差し替え（Layer.image への代入。
   中身が同じ色一色どうし（白紙の大きさを合わせる）は画素を置かないので通す）、絵の貼り付け（Canvas.paste_image・paste_layer）。
-  例外は 1 つだけ: 色の工程を Plus の塗りと同じ仕組み（atelier/paint/replay_job.py）で塗るとき、replay_paint() で道具の作業の
+  例外は 1 つだけ: 色の工程を 1 色ずつの筆（atelier/paint/replay_job.py）で塗るとき、replay_paint() で道具の作業の
   レイヤーに、筆の形で置いた所までの画素を写すこと（ほかのレイヤーには写せない）
 - レイヤーの表示の切り替え（Layer.visible の値を変える。確かめる間に隠して出す、も含む）。
   例外は 2 つだけ: 清書から後の工程に移るときに、ラフ画とアタリを retire_sketches() で 1 回だけ隠すこと

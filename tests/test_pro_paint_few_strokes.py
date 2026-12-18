@@ -3,8 +3,11 @@
 
 前の運びは、太い筆のあとに細い筆 2 段を重ね、一番細い筆の短いストロークを何百本も置いて手本に合わせた
 （この試験の絵で、下塗り 680 本、影 1219 本）。大きく塗って直す運びでは 121 本と 141 本になった。
-上限はその間の 300 本に置く（細い筆を積み上げる運びに戻ると落ちる）。
-ストロークを減らしても、塗る所を塗り残さないこと（置いた見え方が手本から FINISH より離れた画素が 0）も見る。
+2026-12-18 から、1 本のストロークは 1 色だけを置く（色を選んで面ごとに塗る。#432）。前の 121〜141 本は、筆の丸の中に
+画素ごとの手本の色を写していた本数で、1 色ずつの筆では手本の粒（±5）と面の縁を同じ色の細い筆で塗る分だけ増える
+（1,214 本と 1,280 本）。上限は 1,500 本に置く（画素ごとに点で合わせる運びに戻ると落ちる）。
+ストロークを減らしても、塗る所を塗り残さないこと（置いた見え方が手本から LEFT より離れた画素が 0）も見る。
+置いた色は、そのストロークの筆の色（e[4]）。
 手本は模型の絵に近づけるため、ぼかしと粒（±5）を入れる。
 """
 import os
@@ -20,7 +23,8 @@ from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 from atelier.paint import human_paint  # noqa: E402
 
 W, H = 256, 384
-MOST = 300   # 1 工程のストロークの数の上限（前は 680〜1219 本、いまは 121〜141 本）
+MOST = 1500   # 1 工程のストロークの数の上限（1 色ずつの筆で 1,214〜1,280 本）
+LEFT = 16     # 塗り残しとみる手本との差（1 色の筆は粒の 1 画素までは写さない）
 
 
 def _flat():
@@ -53,18 +57,18 @@ class ProPaintFewStrokesTest(unittest.TestCase):
         for kind, (before, target) in _pictures().items():
             cur = np.asarray(before, np.int16).copy()
             goal = np.asarray(target, np.int16)
-            flat, gflat = cur.reshape(-1, 3), goal.reshape(-1, 3)
+            flat = cur.reshape(-1, 3)
             strokes, radii = 1, []
             for e in human_paint.plan(before, target, radius):
                 if e[0] == "lift":
                     strokes += 1
                     continue
                 radii.append(e[1][2])
-                flat[e[2]] = gflat[e[2]]
+                flat[e[2]] = e[4][:3]
             with self.subTest(kind=kind):
                 self.assertLessEqual(strokes, MOST, f"{kind}のストロークが多い（細い筆を積み上げて合わせている）")
                 self.assertGreater(radii[0], radii[-1], "大きい筆から塗っていない")
-                left = int((np.abs(cur - goal).max(axis=2) > human_paint.FINISH).sum())
+                left = int((np.abs(cur - goal).max(axis=2) > LEFT).sum())
                 self.assertEqual(0, left, f"{kind}で塗り残した画素")
 
 
