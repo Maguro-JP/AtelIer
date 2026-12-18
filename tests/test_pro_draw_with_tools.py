@@ -802,7 +802,7 @@ def window_measure(driver, max_frames=2_000_000, grab_every=0, on_frame=None):
                 n["N1"] += int((ch & ~inside).sum())
                 ids = sorted(f.strokes)
                 if f.dabs and not f.strokes:
-                    # 色の工程は Plus の塗りと同じ仕組み（手本の画素を筆の丸の形で置く）。見るのは筆の丸の外で変わらないこと（N1）だけ。
+                    # 色の工程は 1 色ずつの筆（筆の丸の中の色の面に、そのストロークの 1 色を置く）。見るのは筆の丸の外で変わらないこと（N1）だけ。
                     # 1 本の筆の 1 色（N2）と道具の判の四角（N9）は Canvas の筆の物差しなので、この工程には当てない
                     n["replay_frames"] = n.get("replay_frames", 0) + 1
                 else:

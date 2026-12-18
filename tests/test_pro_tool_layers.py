@@ -126,7 +126,7 @@ class ProToolLayersTest(unittest.TestCase):
 
     def strokes(self, act):
         """act の間に道具が筆で描いた筆の名前の一覧（消しゴムは除く）。線の工程は道具の経路（Canvas.tool_stroke_begin）、
-        色の工程は 0.1.311 から Plus の塗りと同じ運び（replay_job.ReplayJob）が筆の丸で置く画素（pro_guard.replay_paint）で数える。
+        色の工程は replay_job.ReplayJob の筆が筆の丸で置く画素（pro_guard.replay_paint）で数える。
         前は tool_stroke_begin だけを見ていたので、色の工程で筆が塗っても「道具が動いていない」と数えた"""
         from atelier.paint import pro_guard
         from atelier.paint.canvas import Canvas

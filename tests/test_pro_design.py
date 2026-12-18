@@ -245,7 +245,7 @@ class ProDesignTest(unittest.TestCase):
         self.assertEqual({s[1] for s in self.strokes_of(4)}, {"Gペン"})
 
     def test_paint_and_finish_put_color_with_a_brush(self):
-        """塗りと仕上げは、線の道具ではなく、Plus の塗りと同じ筆（atelier/paint/replay_job.py）で、色ごと・形ごとに塗る"""
+        """塗りと仕上げは、線の道具ではなく、色の筆（atelier/paint/replay_job.py）で、1 色ずつ・面ごとに塗る"""
         for k in (5, 6):
             got = {s[1] for s in self.strokes_of(k)}
             self.assertFalse(got, (k, got))   # Canvas の線の道具も柔らかい筆も使わない
