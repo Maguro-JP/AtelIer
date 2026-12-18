@@ -284,7 +284,7 @@ class ToolPlayer:
         self.canvas.tool_work_begin(layer, record=record)
         self.layer = self.canvas.tool_work_layer()   # 描く先は作業のレイヤー（利用者の選んだレイヤーは動かさない）
         if getattr(job, "replay_job", False):
-            # Pro の色の工程は Plus の塗りと同じ仕組みで塗る（atelier/paint/replay_job.py）。ストロークの計算と描き足しの回は無い
+            # Pro の色の工程は、色を選んで 1 色ずつ筆で塗る運び（atelier/paint/replay_job.py）。ストロークの計算と描き足しの回は無い
             job.begin()
             self.phase = "replay"
             if self.threaded:

@@ -7,10 +7,10 @@
   ハイライトの所は明るい色の薄い膜（スクリーンと同じ向き）になり、レイヤーを隠すと下の塗りがそのまま見える。
   前は手本の色の不透明な画素を置き、影のレイヤーが下の塗りを隠した（影のレイヤーを薄くすると色が抜けた）
 
-前は Plus の塗り（plus_reveal.ColorReplay）の運びをそのまま使い、色ごと・形ごとに 1 つの区画を縁から内へ帯で埋め切ってから
-次へ移り、最後に 1 画素の筆で残りを拾った（区画を順に埋めるプリンターのような動き）。いまは太い筆から細い筆へ、
-形の流れに沿ったストロークを絵全体に重ねて塗る。どの色も筆で置き、最後に残りを一度に置くことはしない（手本との差は
-refine_ops.FINISH_TOL の 8 以下に収まるまで細い筆で塗る）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
+筆は 1 本のストロークに 1 色だけを置く（human_paint.plan が手本から色を選び、色ごとの面を太い筆から細い筆へ、形の流れに沿って塗る）。
+影と明暗は明度の効果だけ（黒か白の膜の濃さ。#449）。描くのは工程のレイヤーだけで、下のレイヤーには触らない。
+前は Plus の塗り（plus_reveal.ColorReplay）の運びをそのまま使い（区画を順に埋めるプリンターのような動き）、その次は筆の丸の中の
+画素に画素ごとの手本の色を写した（1 本のストロークから手本の何百もの色が出て、太い丸で完成の絵を見せる動きになった。#432）。
 
 筆の運びの計算（手本を作る layer_target と、ストロークの通り道）は、画面のスレッドでなく裏のスレッドで先に進めておき、
 画面のコマは出来た通り道を一定の速さでたどるだけにする（速さはどの工程も人の筆の速さ tool_motion の筆の PRO_SPEED 倍と、筆の半径の STEP_R 倍の小さい方で、
@@ -44,8 +44,9 @@ class ReplayJob:
     STEP_R = 0.5
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
-                 allow_white: bool = False, under=None, exact: bool = False):
+                 allow_white: bool = False, under=None, exact: bool = False, light: bool = False):
         self.tool = tool
+        self.light = light              # 明度の効果だけを置くか（影・明暗。#449）。黒か白の膜の濃さだけで暗く・明るくする
         self.exact = exact              # 手本にそのまま合わせるか（仕上げ）。外すと向きをそろえて粒の点を置かない
         self.opaque = opaque            # 不透明な画素で塗るか（塗りの工程）。外すと下の見え方を残す半透明の画素
         self.allow_white = allow_white  # 色の上に紙の白を置いてよいか（ハイライトの白い光だけ）
@@ -62,7 +63,8 @@ class ReplayJob:
         self.done = False
         self.dirty = True      # 前に画面のレイヤーへ写してから、筆が画素を置いたか（tool_player._replay_step が写すかを決める）
         self.dabs: list = []   # 直前の advance で筆が画素を置いた区切り (始め, 終わり, 半径)。描く様子を測る試験が、変わった画素が筆の丸の中かを見る
-        self.color = None      # いま塗っている色（筆先の色）
+        self.color = None      # いま塗っている色（筆先の色。RGB）
+        self._value = None     # いま塗っているストロークの筆の 1 色（レイヤーに置く RGBA）
         self.wait_frames = 0   # 裏の計算を待って筆が止まったコマの数（描き始めの前を除く）
         self._events: list = []   # 裏の計算が作った筆の運び。("lift",) か ("move", (x, y, r), 置いた画素の番号, 区切り, 色)
         self._planned = False     # 裏の計算が終わったか
@@ -95,9 +97,11 @@ class ReplayJob:
             with self._lock:
                 self.after = after
             self.radius = max(2, round(min(after.size) / 15))   # Plus の筆と同じ太さを、一番太い筆にする
-            self._values = self._layer_values(after)
+            values = self._layer_values(after).reshape(after.height, after.width, 4)
+            # 筆は 1 本のストロークに 1 色だけを置く（human_paint.plan が色を選び、色ごとの面を塗る）。
+            # 画素ごとの値は、色を選ぶための手本としてだけ渡す（筆の丸の中に手本の画素を写さない。#432）
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
-                                             under=self.under):
+                                             under=self.under, values=values):
                 with self._lock:
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
@@ -115,6 +119,8 @@ class ReplayJob:
             out[..., 3] = 255
             return out.reshape(-1, 4)
         b = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
+        if self.light:
+            return self._light_values(t, b, out)
         d = t - b
         # 向きをそろえる: ならした差が暗くする向きの所では明るくする色を置かず、明るくする向きの所では暗くする色を置かない。
         # 模型の絵の粒で 1 画素ずつ向きが入れ替わると、影の膜の中に白い点、光の膜の中に黒い点が混ざって水玉のように見えた
@@ -128,6 +134,23 @@ class ReplayJob:
         a8 = np.clip(np.ceil(need * 255.0), 1, 255)
         c = b + d * (255.0 / a8)[..., None]
         out[..., :3] = np.clip(np.round(c), 0, 255).astype(np.uint8)
+        out[..., 3] = a8.astype(np.uint8)
+        return out.reshape(-1, 4)
+
+    def _light_values(self, t, b, out):
+        """明度の効果だけの画素（影・明暗。#449）。暗くする所は黒の膜、明るくする所は白の膜で、濃さ（不透明度）だけを手本の明るさに
+        合わせる。黒の膜は下の色を同じ割合で暗くし（色味は変えない）、白の膜は下の色を白へ寄せる。下塗りの固有色は変えない"""
+        wts = np.array([0.299, 0.587, 0.114], np.float32)
+        from atelier.paint.human_paint import _blur
+        lt = t @ wts
+        lb = b @ wts
+        # 暗くするか明るくするかは、ならした差の向きで決める（模型の絵の粒で 1 画素ずつ黒と白の膜が入れ替わると、水玉のように見えた）。
+        # 濃さは画素の明るさのまま合わせる（明るさをならして合わせると、細い影の縁で手本と明るさが 18 ほど違った）
+        dark = _blur(lt - lb, 1) < 0
+        a = np.where(dark, 1.0 - lt / np.maximum(lb, 1.0), (lt - lb) / np.maximum(255.0 - lb, 1.0))
+        a = np.clip(a, 0.0, 1.0)   # ならした向きと逆の画素は膜を置かない（0）
+        a8 = np.clip(np.round(a * 255.0), 0, 255)
+        out[..., :3] = np.where(dark[..., None], 0, 255).astype(np.uint8)
         out[..., 3] = a8.astype(np.uint8)
         return out.reshape(-1, 4)
 
@@ -204,7 +227,7 @@ class ReplayJob:
                         moved = True
                         if len(idx) and not self._up:
                             if color is not None:
-                                self.color = color
+                                self._take_color(color)
                             self._put_upto(idx, capsules, self._pos)
                         break
                     self._budget -= gap / rate
@@ -216,11 +239,16 @@ class ReplayJob:
                 self._pos = tip
                 moved = True
                 if color is not None:
-                    self.color = color
+                    self._take_color(color)
                 if len(idx):
-                    self._put(idx, color)
+                    self._put(idx)
                     self.dabs.extend(capsules)
         return self._pos
+
+    def _take_color(self, color):
+        """ストロークの筆の 1 色を持つ。color は (R, G, B, A)（human_paint.plan）"""
+        self._value = np.array(color[:4] if len(color) >= 4 else (*color[:3], 255), np.uint8)
+        self.color = tuple(int(v) for v in color[:3])
 
     def _fine(self, r) -> float:
         """筆の半径 r の区切りを進む速さの倍数（1 以下）。1 コマの道のりを r × STEP_R までにする"""
@@ -250,7 +278,7 @@ class ReplayJob:
         k = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / n
         upto = int(np.searchsorted(st, k, side="right"))
         if upto > done:
-            self._put(sidx[done:upto], None)
+            self._put(sidx[done:upto])
             part[3] = done = upto
             self.dabs.append((tuple(a), (float(pos[0]), float(pos[1])), float(r)))
         # 筆先の丸の中で、まだ置いていない先の画素（射影が筆先より先の画素）。置いた物は並びの先から外して後ろへ回さない
@@ -261,13 +289,13 @@ class ReplayJob:
             near = (xs - pos[0]) ** 2 + (ys - pos[1]) ** 2 <= float(r) * float(r) + 1e-6
             near &= ~self._placed.reshape(-1)[rest]
             if near.any():
-                self._put(rest[near], None)
+                self._put(rest[near])
                 self.dabs.append(((float(pos[0]), float(pos[1])), (float(pos[0]), float(pos[1])), float(r)))
 
-    def _put(self, idx, color):
-        """idx の画素に、その画素のレイヤーの値（_layer_values）を置く"""
+    def _put(self, idx):
+        """idx の画素に、いまのストロークの筆の 1 色（_value）を置く。画素ごとの手本の色は写さない（#432）"""
         flat = self._layer.reshape(-1, 4)
-        flat[idx] = self._values[idx]
+        flat[idx] = self._value
         self._placed.reshape(-1)[idx] = True
         self.dirty = True
         if len(idx):
@@ -300,7 +328,7 @@ class ReplayJob:
         return self._pos is not None and not self._up
 
     def layer_rgba(self) -> np.ndarray:
-        """いまのコマのレイヤーの画素。筆が置いた所は、手本の色の不透明な画素"""
+        """いまのコマのレイヤーの画素。筆が置いた所は、そのストロークの筆の色"""
         return (self._layer if self._layer is not None else self.existing).copy()
 
     def score(self, layer_rgba: np.ndarray) -> dict:

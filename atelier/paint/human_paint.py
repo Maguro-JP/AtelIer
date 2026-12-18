@@ -2,17 +2,18 @@
 
 人の塗り方（docs/knowledge/tech/2026-12-13-paint-layers.md）:
 - 描いた物（線・前の工程の色）は消さない。上のレイヤーに重ねて描く。影は暗くする所だけ、ハイライトは明るくする所だけに置く
-- 大きな面を太い筆で、形の流れに沿って、色ごとにざっくり塗ってから、残った所だけを中くらいの筆の少ない手数で直す。
-  細い筆の短いストロークを積み上げて合わせない（10 塗るのに 1 を 10 回ではなく、9 と 1）。区画を 1 つずつ埋め切らない
-- 下塗りの「透明部分をロック」「クリッピング」と同じく、筆は塗る物の形の中だけに色を置く（はみ出しを消して整えない）
+- 手本を見て色を選び、その 1 色の筆で、その色の面を塗る。1 本のストロークの中で色は変えない（#432）
+- 一色ずつ、面ごとに塗る。大きな面は太い筆で形の流れに沿って長く塗り、残った縁だけを細い筆の少ない手数で塗る
+- 下塗りの「透明部分をロック」「クリッピング」と同じく、筆は塗る色の面の中だけに色を置く（はみ出しを消して整えない）
 
-前の作り（0.1.306〜0.1.308）は、筆の 1 色（ならした手本の色）を、手本に近づく画素だけに置いた。筆の丸の中で置く画素と
-置かない画素がまだらになり（水玉のように見えた）、太い筆が 1 秒ほどで絵全体を塗ってから、細い筆の何千本もの短い
-ストロークで残りを拾った。ここでは次の形にする。
+前の作り（2026-12-13 から 0.1.363 まで）は、筆の丸の中の画素に、画素ごとの手本の色を写した。1 本のストロークの通った所に手本の
+何百もの色がそのまま出て（877×620 の剣士の影の工程で、1 本に最大 2,736 色）、色を選んで塗る動きでなく、太い丸で完成の絵を
+見せる動きになった（Plus の手本をなぞる仕組みと同じ見え方）。0.1.299 の Pro は 1 色ずつの筆だったが、残りを細い筆の
+画素合わせ（塗りの工程 1 つで 22,399 本）で埋めた。ここでは次の形にする。
 - 塗る所は、ならした今の見え方と、ならした手本の差が NEED を超える所（模型の絵の粒の違いで、まだらな塗る所を作らない）
-- 1 本のストロークは、始めの所の手本の色を筆の色とし、筆の丸の中で、塗る所かつ手本の色が筆の色と TOL の内の画素に、
-  その画素の手本の色を置く（形の中だけに置く。置いた画素は手本そのものなので、見え方が手本から遠ざかる画素は出ない）
-- 太い筆は、筆の丸の多くが塗る所に入る所（大きな面）からだけ始める。細かい所は細い筆に残す
+- 色は、塗る所のレイヤーの画素（values）を k 平均で分けて選ぶ（色の数は、選んだ色と FINISH より違う画素が PALETTE_ERR 以下になるまで増やす）。
+  分けた面は、まわりの多い色にならし（_settle）、模型の絵の粒を別の色の点の面にしない
+- 選んだ色と REDO より違う画素が残れば、その画素だけで色を選び直して細い筆で塗り重ねる（PASSES_MAX 回まで。1 画素ずつの点では合わせない）
 - 紙の白に戻す（色の上に紙の白を置く）画素は塗る所に入れない（消しゴムと同じになる）。ハイライトの工程だけは白い光を置ける
 使うのは numpy だけ（配る版に scipy は入っていない）。
 """
@@ -22,13 +23,12 @@ import math
 
 import numpy as np
 
-TOL = (72, 48)             # 段ごとの、筆の色と同じ物とみる手本の色の差（ならした色の各色の差の最大。太い筆ほど広く。私の推測）
 NEED = 6                   # ならした今の見え方と手本の差がこれを超える所を塗る（模型の絵の粒は 4〜6 ほど違う。私の推測）
 SIZES = (1.0, 0.55)        # 大きく塗る段の筆の半径（基の半径に掛ける）。私の推測
-FIT = 0.35                 # 大きく塗る段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
-KEEP = 0.15                # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
+FIT = 0.2                  # 大きく塗る段で、筆の丸の中の塗る所の割合がこれ以上の所からだけ始める（私の推測）
+KEEP = 0.1                 # 大きく塗るストロークは、筆の丸の中の塗る所の割合がこれを下回るまで伸ばす（塗った所の上を少し越えてよい）
 MAX_STEPS = 40             # 1 本のストロークの区切りの数の上限（筆の半径ほどずつ進む）
-MEND = 0.3                 # 直しの筆の半径（基の半径に掛ける）。大きく塗った残りだけを、色を問わず手本の色で拾う
+MEND = 0.3                 # 縁の筆の半径（基の半径に掛ける）。大きく塗った残りだけを、同じ色の細い筆で拾う
 REACH = 3.0                # 直しのストロークは、次の残りが筆の半径のこの倍より近ければ筆を上げずにそこまで運ぶ
 NEAR_PICK = 8              # 次のストロークは、今の筆の近い順のこの数の候補からばらばらに選ぶ
 FINISH = 8                 # 描き終わりに残してよい手本との差（refine_ops.FINISH_TOL と同じ）
@@ -82,39 +82,192 @@ def todo_of(cur, goal, allow_white=False):
     return todo
 
 
-def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None):
+def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
-    置いた画素は、その画素の手本の色にする（呼び手が手本から作ったレイヤーの画素を写す）。1 つの画素は 1 回で手本の量を置き、
-    薄い色を何度も重ねて合わせない。
-    under は上のレイヤーの線に隠れる所（bool の配列）。線の下と線の縁のにじみは、隣の面を塗る筆が色を問わずに一緒に置く。
+    色は、そのストロークの筆の 1 色（レイヤーに置く (R, G, B, A)）。1 本のストロークが置く画素は、どれもこの 1 色にする。
+    values はレイヤーに置きたい画素ごとの (R, G, B, A)（h, w, 4）。無ければ手本の色の不透明な画素。
+    under は上のレイヤーの線に隠れる所（bool の配列）。筆は線の下を越えて運んでよい。
 
-    運びは人の効率の良い塗り方にする（10 塗るのに 1 を 10 回ではなく、9 と 1、11 に 1 直し）:
-    1. 大きく塗る: 太い筆 2 段で、形の流れに沿って長く塗る。色の幅を広く取り、塗り終えた所の上を少し越えて伸ばしてよい
-       （塗る所の外の画素は変えないので、越えても絵は変わらない）
-    2. 直す: 残った所だけを、中くらいの筆で色を問わずに拾う。近くの残りは筆を上げずにつないで 1 本で拾う
-    前は太い筆の後に細い筆 2 段を重ね、一番細い筆（半径 2.7 画素ほど）の短いストロークを何百本も置いて残りを合わせた
-    （256×384 の影の工程で 662 本のうち 632 本が一番細い筆）"""
+    運びは人の塗り方にする（色を選んで、その色の面を塗る）:
+    1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
+    2. 一色ずつ塗る: 面の広い色から順に、その色 1 色の筆で、太い筆から細い筆へ、形の流れに沿った長いストロークで面の中だけを塗る
+       （「透明部分をロック」と同じく、筆はその色の面の外に色を置かない）。その色の面を塗り終えてから次の色へ移る
+    3. 色を足す: 選んだ色と FINISH より違う画素が残れば、その画素だけで色を選び直し、同じく一色ずつ細い筆で塗り重ねる
+    前は筆の丸の中の画素に、画素ごとの手本の色を写した（1 本のストロークから手本の何百もの色が出た。#432）"""
     cur = np.array(before, np.int16)
     goal = np.asarray(target, np.int16)
     h, w = goal.shape[:2]
     rng = np.random.default_rng(seed)
-    left = todo_of(cur, goal, allow_white)   # 塗る所（置いたら外す）
-    ref = _blur(goal, 1)                     # 同じ物かを見る色（粒をならした手本）
+    todo = todo_of(cur, goal, allow_white)
+    if values is None:
+        values = np.concatenate([np.clip(goal, 0, 255), np.full((h, w, 1), 255, np.int16)], axis=2)
+    values = np.asarray(values, np.float32)
+    feat = _features(values.reshape(-1, 4))
     under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
+    flows = {}
     pos = None
-    for stage, k in enumerate(SIZES):
+    pending = np.flatnonzero(todo.reshape(-1))
+    for rnd in range(PASSES_MAX):
+        if not len(pending):
+            break
+        centers, labels = _palette(feat[pending], rng)
+        if rnd == 0:
+            labels = _settle(labels, pending, feat, centers, h, w)
+            # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
+            sums = np.zeros_like(centers)
+            np.add.at(sums, labels, feat[pending])
+            n = np.bincount(labels, minlength=len(centers))[:, None]
+            centers = np.where(n > 0, sums / np.maximum(n, 1), centers).astype(np.float32)
+        err = np.abs(feat[pending] - centers[labels]).max(axis=1)
+        order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
+        # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
+        sizes = SIZES if rnd == 0 else ()
+        for c in order:
+            sel = pending[labels == c]
+            if not len(sel):
+                continue
+            mask = np.zeros(h * w, bool)
+            mask[sel] = True
+            mask = mask.reshape(h, w)
+            value = _value_of(centers[c])
+            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+                if event[0] == "move":
+                    pos = event[1][:2]
+                yield event
+        pending = pending[err > REDO]
+
+
+PALETTE_ERR = 0.03   # 色を選ぶ回で、選んだ色と FINISH より違う画素の割合がこれ以下になるまで色を増やす（私の推測）
+PALETTE_K = (6, 10, 16, 24, 32, 48, 64)   # 試す色の数（私の推測）
+PASSES_MAX = 3       # 色を選ぶ回の数（1 回目と、色を足す 2 回）。残りが無くなるまで回すと、仕上げで 1 画素ずつの点の
+                     # ストロークが 3,979 → 10,224 本に増えた（剣士 877×620。細部の差は 4.47 → 4.21 だけ）
+REDO = FINISH        # 選んだ色とこれより違う画素だけ、次の回で色を足す（細部の色を手本に近づける。剣士の塗りで細部の差 3.46 → 2.45）
+SETTLE = 2 * FINISH  # 面をならすとき、まわりの多い色に移してよい色の差（私の推測）
+
+
+def _settle(labels, pending, feat, centers, h, w):
+    """色の面をならす: 画素の色の番号を、7×7 のまわりで一番多い色に替える（替えた色と SETTLE より違う画素は替えない）。
+    模型の絵の粒が別の色の点の面になり、細い筆の短いストロークが増えるのを抑える"""
+    k = len(centers)
+    if k <= 1 or k > 96:
+        return labels
+    grid = np.full(h * w, -1, np.int64)
+    grid[pending] = labels
+    grid = grid.reshape(h, w)
+    best = np.full((h, w), -1.0, np.float32)
+    arg = np.zeros((h, w), np.int64)
+    for j in range(k):
+        m = grid == j
+        if not m.any():
+            continue
+        ys, xs = np.nonzero(m)
+        y0, y1, x0, x1 = max(0, ys.min() - 4), min(h, ys.max() + 5), max(0, xs.min() - 4), min(w, xs.max() + 5)
+        c = _box(m[y0:y1, x0:x1].astype(np.float32), 3)
+        sub = best[y0:y1, x0:x1]
+        upd = c > sub
+        sub[upd] = c[upd]
+        arg[y0:y1, x0:x1][upd] = j
+    new = arg.reshape(-1)[pending]
+    ok = np.abs(feat[pending] - centers[new]).max(axis=1) <= SETTLE
+    return np.where(ok, new, labels)
+
+
+def _box(a: np.ndarray, r: int) -> np.ndarray:
+    """箱の中の和（1 回だけのならし）"""
+    out = a.astype(np.float64)
+    for axis in (0, 1):
+        n = out.shape[axis]
+        pad = [(0, 0)] * out.ndim
+        pad[axis] = (r + 1, r)
+        c = np.cumsum(np.pad(out, pad), axis=axis)
+        out = np.take(c, np.arange(2 * r + 1, 2 * r + 1 + n), axis=axis) - np.take(c, np.arange(0, n), axis=axis)
+    return out.astype(np.float32)
+
+
+def _features(v: np.ndarray) -> np.ndarray:
+    """(R, G, B, A) を、色の近さを測る形（色に不透明度を掛けた物と不透明度）にする。薄い膜どうしは色が違っても近い"""
+    a = v[:, 3:4] / 255.0
+    return np.concatenate([v[:, :3] * a, v[:, 3:4]], axis=1).astype(np.float32)
+
+
+def _value_of(f: np.ndarray) -> tuple:
+    """_features の形から、レイヤーに置く (R, G, B, A)"""
+    a = float(np.clip(round(float(f[3])), 1, 255))
+    rgb = np.clip(np.round(f[:3] * 255.0 / a), 0, 255)
+    return (int(rgb[0]), int(rgb[1]), int(rgb[2]), int(a))
+
+
+def _assign(x: np.ndarray, centers: np.ndarray) -> np.ndarray:
+    out = np.empty(len(x), np.int64)
+    cn = (centers * centers).sum(axis=1)
+    for i in range(0, len(x), 65536):
+        part = x[i:i + 65536]
+        out[i:i + 65536] = np.argmin(cn[None, :] - 2.0 * part @ centers.T, axis=1)
+    return out
+
+
+def _kmeans(x: np.ndarray, k: int, rng, iters: int = 8) -> np.ndarray:
+    sample = x if len(x) <= 20000 else x[rng.choice(len(x), 20000, replace=False)]
+    # 始めの中心は、遠い画素ほど選ばれやすくする（k-means++）
+    centers = [sample[rng.integers(len(sample))]]
+    d = ((sample - centers[0]) ** 2).sum(axis=1)
+    for _ in range(1, k):
+        if d.sum() <= 0:
+            break
+        centers.append(sample[rng.choice(len(sample), p=d / d.sum())])
+        d = np.minimum(d, ((sample - centers[-1]) ** 2).sum(axis=1))
+    c = np.array(centers, np.float32)
+    for _ in range(iters):
+        lab = _assign(sample, c)
+        for j in range(len(c)):
+            m = lab == j
+            if m.any():
+                c[j] = sample[m].mean(axis=0)
+    return c
+
+
+def _palette(x: np.ndarray, rng):
+    """x（画素の _features）から選ぶ色と、画素ごとの色の番号。値の種類が少なければ、値ごとに 1 色にする"""
+    uniq, inv = np.unique(np.round(x).astype(np.int32), axis=0, return_inverse=True)
+    inv = inv.reshape(-1)
+    if len(uniq) <= PALETTE_K[0]:
+        return uniq.astype(np.float32), inv
+    best = None
+    for k in PALETTE_K:
+        if k >= len(uniq):
+            return uniq.astype(np.float32), inv
+        c = _kmeans(x, k, rng)
+        lab = _assign(x, c)
+        best = (c, lab)
+        if (np.abs(x - c[lab]).max(axis=1) > FINISH).mean() <= PALETTE_ERR:
+            break
+    return best
+
+
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+    """mask の面を value の 1 色で塗る運び。太い筆（sizes）で形の流れに沿って長く塗り、残りを細い筆（MEND）で拾う。
+    どのストロークも value の 1 色で、mask の外には色を置かない"""
+    left = mask.copy()
+    ys0, xs0 = np.nonzero(mask)
+    ctuple = tuple(int(v) for v in value)
+    for stage, k in enumerate(sizes):
         if not left.any():
             break
         r = max(1.5, float(radius) * k)
-        tol = TOL[stage]
-        fx, fy = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]
-        fit = _blur(left.astype(np.float32), max(1, int(round(r * 0.7))))
+        if stage not in flows:
+            flows[stage] = _flow(_blur(goal, max(1, int(round(r)))), r)[:2]
+        fx, fy = flows[stage]
+        # 面の四角の中だけで、筆の丸の中の面の割合を測る（絵全体を色ごとにならすと遅い）
+        m = int(math.ceil(r)) + 2
+        y0, y1 = max(0, int(ys0.min()) - m), min(h, int(ys0.max()) + m + 1)
+        x0, x1 = max(0, int(xs0.min()) - m), min(w, int(xs0.max()) + m + 1)
+        fit = np.zeros((h, w), np.float32)
+        fit[y0:y1, x0:x1] = _blur((left | under)[y0:y1, x0:x1].astype(np.float32), max(1, int(round(r * 0.7))))
         ok = left & (fit >= FIT)
         if not ok.any():
             continue
-        # 始めの候補: 筆の半径ほどの升ごとに、筆の丸の多くが塗る所に入る画素（升は候補を選ぶためだけ。たどる順は下で決める）
         cell = max(1, int(round(r)))
         ys, xs = np.nonzero(ok)
         key = (ys // cell) * (w // cell + 2) + xs // cell
@@ -122,39 +275,33 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         _, first = np.unique(key[order], return_index=True)
         cand = order[first]
         cx, cy = xs[cand], ys[cand]
-        # 色の近い候補をまとめ、広い色から塗る（人は 1 色を取ったら、その色の所をざっくり塗る）
-        col = (ref[cy, cx] // 40).astype(np.int64)
-        ckey = (col[:, 0] * 8 + col[:, 1]) * 8 + col[:, 2]
-        groups = sorted(set(ckey.tolist()), key=lambda g: -int((ckey == g).sum()))
-        for g in groups:
-            rest = np.nonzero(ckey == g)[0]
-            while len(rest):
-                if pos is None:
-                    j = rest[rng.integers(len(rest))]
-                else:
-                    d = (cx[rest] - pos[0]) ** 2 + (cy[rest] - pos[1]) ** 2
-                    near = rest[np.argpartition(d, NEAR_PICK)[:NEAR_PICK]] if len(rest) > NEAR_PICK else rest
-                    j = near[rng.integers(len(near))]
-                rest = rest[rest != j]
-                x0, y0 = int(cx[j]), int(cy[j])
-                if not left[y0, x0]:
-                    continue   # 前のストロークが塗った
-                color = ref[y0, x0]
-                pts = _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, KEEP, under)
-                events = list(_lay(pts, r, color, left, ref, tol, w, h, under))
-                while len(events) > 1 and not len(events[-1][2]):
-                    events.pop()   # 何も置かない終わりの区切りは筆を運ばない
-                if not any(len(e[2]) for e in events):
-                    continue
-                if pos is not None:
-                    yield ("lift",)
-                yield from events
-                pos = events[-1][1][:2]
-    yield from _mend(left, ref, max(1.5, float(radius) * MEND), w, h, pos)
+        rest = np.arange(len(cand))
+        while len(rest):
+            if pos is None:
+                j = rest[rng.integers(len(rest))]
+            else:
+                d = (cx[rest] - pos[0]) ** 2 + (cy[rest] - pos[1]) ** 2
+                near = rest[np.argpartition(d, NEAR_PICK)[:NEAR_PICK]] if len(rest) > NEAR_PICK else rest
+                j = near[rng.integers(len(near))]
+            rest = rest[rest != j]
+            sx, sy = int(cx[j]), int(cy[j])
+            if not left[sy, sx]:
+                continue   # 前のストロークが塗った
+            pts = _face_path(sx, sy, r, mask, fx, fy, w, h, fit, KEEP, under)
+            events = list(_lay(pts, r, ctuple, left, w, h))
+            while len(events) > 1 and not len(events[-1][2]):
+                events.pop()   # 何も置かない終わりの区切りは筆を運ばない
+            if not any(len(e[2]) for e in events):
+                continue
+            if pos is not None:
+                yield ("lift",)
+            yield from events
+            pos = events[-1][1][:2]
+    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos)
 
 
-def _mend(left, ref, r, w, h, pos):
-    """大きく塗った残り（left）を直す運び。筆の丸の中の残りは、色を問わずその画素の手本の色にする。
+def _mend(left, ctuple, r, w, h, pos):
+    """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。
     次の残りが REACH × 半径より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて一番近い残りへ移る"""
     step = max(1.0, r * 0.9)
     reach = r * REACH
@@ -162,7 +309,6 @@ def _mend(left, ref, r, w, h, pos):
         ys, xs = np.nonzero(left)
         i = 0 if pos is None else int(np.argmin((xs - pos[0]) ** 2 + (ys - pos[1]) ** 2))
         x, y = float(xs[i]), float(ys[i])
-        ctuple = tuple(int(round(float(v))) for v in ref[int(y), int(x)])
         if pos is not None:
             yield ("lift",)
         idx = _seg(left, (x, y), (x, y), r, w, h)
@@ -210,8 +356,8 @@ def _seg(left, a, b, r, w, h, keep=None):
     return idx
 
 
-def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, least, under):
-    """(x0, y0) から、形の流れに沿って曲がりながら伸ばすストロークの点の並び。色が筆の色から tol より離れたら止め、
+def _face_path(x0, y0, r, mask, fx, fy, w, h, fit, least, under):
+    """(x0, y0) から、形の流れに沿って曲がりながら伸ばすストロークの点の並び。筆の中心が面（mask。線の下は越えてよい）を出たら止め、
     筆の丸の中の塗る所の割合（fit）が least を下回ったら止める（塗り終えた所の上を筆が這わない）"""
     pts = [(float(x0), float(y0))]
     dx = dy = 0.0
@@ -230,23 +376,21 @@ def _stroke_path(x0, y0, r, color, ref, fx, fy, tol, w, h, fit, least, under):
         jx, jy = int(round(nx)), int(round(ny))
         if not (0 <= jx < w and 0 <= jy < h):
             break
-        if (np.abs(ref[jy, jx] - color).max() > tol and not under[jy, jx]) or fit[jy, jx] < least:
+        if not (mask[jy, jx] or under[jy, jx]) or fit[jy, jx] < least:
             break
         x, y, dx, dy = nx, ny, vx, vy
         pts.append((x, y))
     return pts
 
 
-def _lay(pts, r, color, left, ref, tol, w, h, under):
-    """点の並びを筆でたどり、区切りごとに置いた画素を出す。置くのは筆の丸の中の、塗る所（left）で手本の色が筆の色と
-    tol の内の画素。置いた画素は left から外す"""
+def _lay(pts, r, ctuple, left, w, h):
+    """点の並びを 1 色（ctuple）の筆でたどり、区切りごとに置いた画素を出す。置くのは筆の丸の中の、その色の面のまだ塗っていない
+    画素（left）だけ。置いた画素は left から外す"""
     prev = pts[0]
-    ctuple = tuple(int(round(float(v))) for v in color)
     yield ("move", (float(prev[0]), float(prev[1]), float(r)), np.zeros(0, np.int64), [], ctuple)   # 筆を置く所
     seq = pts if len(pts) > 1 else [pts[0], pts[0]]
     for p in seq[1:]:
         a, b = prev, p
-        idx = _seg(left, a, b, r, w, h,
-                   keep=lambda y0, y1, x0, x1: (np.abs(ref[y0:y1, x0:x1] - color).max(axis=2) <= tol) | under[y0:y1, x0:x1])
+        idx = _seg(left, a, b, r, w, h)
         yield ("move", (float(b[0]), float(b[1]), float(r)), idx, [(tuple(a), tuple(b), float(r))] if len(idx) else [], ctuple)
         prev = p
