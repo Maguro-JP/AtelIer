@@ -251,30 +251,31 @@ class AiModeTest(Base):
         self.assertEqual(center(flat(w)), DONE)
         self.assert_idle()   # 筆が動いていないので、止めるボタンも残らない
 
-    def test_draw_from_rough_with_pro_setting_is_not_a_pro_turn(self):
-        """描き方の設定が Pro モードでも、ラフから描く回は工程に分けずに 1 回で描く。筆を通すかは設定ではなく、
-        その回が工程に分けて描いているかで決まるので、この回の途中の絵と結果は筆を通さない"""
+    def test_draw_from_rough_with_pro_setting_is_a_pro_turn(self):
+        """描き方が Pro モードなら、ラフから描く回も工程に分けて描く（#400）。ラフは手本として工程（_draw_phases）に渡し、
+        工程を飛ばして 1 回で描かない。工程の中の描き方は test_phases で確かめるので、ここでは窓から工程に入るまでを見る"""
+        from atelier.ai.engine import Stopped, Studio
         from atelier.app.settings import PRECISE
         w = self.w
         self.open_picture(figure())
         self.way(PRECISE)
         self.assertEqual(self.studio.way, "phases")
-        w.mode.setCurrentIndex(1)   # ラフから
-        w.entry.setText("1girl, red scarf")
-        with Watch(w) as seen:
-            self.start(text="")
-            self.assertIsNone(self.studio.last_phase_keep, "ラフから描く回が工程に分かれた")
-            frames = len(w.recorder.frames)
-            self.wait(lambda: len(w.recorder.frames) > frames or self.painter.entered.is_set(), "描き始めない")
-            self.pump(120)
-            self.assertFalse(overlay_on(w), "ラフから描く回の途中の絵をキャンバスに重ねた")
-            self.assertEqual(seen.shows, [], "ラフから描く回の途中の絵に筆の見せ方を通した")
-            self.painter.gate.set()
+        calls = []
+
+        def phases_entered(_studio, *_a, **kw):
+            calls.append(kw)
+            raise Stopped()   # 工程に入ったことだけを見て、利用者が止めたのと同じ形で終える
+
+        with mock.patch.object(Studio, "_draw_phases", phases_entered):
+            w.mode.setCurrentIndex(1)   # ラフから
+            w.entry.setText("1girl, red scarf")
+            QTest.mouseClick(w.button, Qt.LeftButton)
+            self.wait(lambda: bool(calls), "Pro モードでラフから描く回が工程に入らない")
             wait_idle(self.qapp, w, 120)
             wait_bg(self.qapp, w)
-            self.assert_plain(seen, "Pro モードの設定でラフから描いた絵")
-        self.assertEqual(self.failed, [])
-        self.assertEqual(center(on_screen(w)), DONE)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(calls[0].get("guide_base"), "ラフを手本として工程に渡していない")
+        self.assertIsNone(calls[0].get("reference"))
 
 
 class SelectModeTest(Base):
