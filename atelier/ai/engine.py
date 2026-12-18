@@ -2380,12 +2380,15 @@ class Studio:
         if found_ref is not None:
             reference, ref_scale = found_ref, min(ref_scale, 0.4)   # 調べた絵は形の手がかり。強く効かせると絵柄まで写る（私の推測の強さ）
             say("調べた資料の絵を参考画像として渡します")
-        if self.way == "phases" and base is None and reference is None:
-            return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base)
         if self.way == "phases":
-            # 工程の流れはラフ・参考画像を受け取らない。黙って 1 回描きにすると、Pro モードなのに工程も筆も出ずに
-            # 絵だけが出て、壊れたように見えた（人物の参考画像は利用者が付けたと気づきにくい）
-            say(("参考画像" if reference is not None else "ラフ") + "から描くので、工程に分けずに 1 回で描きます")
+            # 参考画像・ラフは手本として土台（画面に出さない内側の絵）に渡し、工程に分けて描く。前は参考画像・ラフがあると
+            # 工程を飛ばして 1 回で描き、Pro モードなのに工程も筆も出ずに完成の絵だけが出た（#400）
+            guide = {}
+            if base is not None:
+                guide.update(guide_base=base, guide_strength=strength)
+            if reference is not None:
+                guide.update(reference=reference, ref_scale=ref_scale)
+            return self._draw_phases(text, seed, style, size, say, on_preview, meta, resume=resume, on_base=on_base, **guide)
         # 模型を 1 つ選んだ速い流れは、選んだ模型だけで描く（前は 2 段の部品があると構図を別の模型で描き、選んだ模型が上書きされた）。
         # 「構図と仕上げを分けて描く」を選んだときだけ 2 段にする
         two = None if draft or (fast and self.way != "two") else self._two_stage_models(base, reference, say)
@@ -2896,7 +2899,8 @@ class Studio:
                         plus_review=got.get("review")))
         return prompt,path
 
-    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None):
+    def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None,
+                     guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6):
         """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
         渡す言葉は頼みの訳を書かれた順のまま使い、意図の構図と作風だけを足す（学んだ記録で並べ替えない）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
@@ -2905,6 +2909,9 @@ class Studio:
         from atelier.models.catalog import family as fam, image_model
         shown_phases = [name for name in phases.NAMES if name not in ("ラフ画", "アタリ")]
         say("工程に分けて描きます（" + " → ".join(shown_phases) + "）")
+        if guide_base is not None or reference is not None:
+            say("、".join(n for n, g in (("ラフ", guide_base), ("参考画像", reference)) if g is not None)
+                + "を手本にして、工程に分けて描きます")
         say("頼みを描く言葉に直しています")
         as_tags = fam(image_model(getattr(self.painter, "model", "")).family).tags
         prompt = self._with_character(self.words.to_prompt(text, tags=as_tags))
@@ -2949,7 +2956,8 @@ class Studio:
                               on_step=lambda i, n: say(f"描いています（{i}/{n}）"), confirm=self._phase_confirm(as_tags),
                               ask=getattr(self, "phase_ask", None), answer=self._phase_answer(as_tags),
                               pause_key=checkpoint_key, pause_job=job,
-                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text)   # ラフ画（鉛筆）とアタリ（色鉛筆）から描く（設計の工程の順。線画から始めない）
+                              resume=resume, on_base=on_base, prefer_quality=True, original_request=text,
+                              guide_base=guide_base, guide_strength=guide_strength, reference=reference, ref_scale=ref_scale)   # ラフ画（鉛筆）とアタリ（色鉛筆）から描く（設計の工程の順。線画から始めない）
         finally:
             if isinstance(steps0, int):
                 self.painter.steps = steps0
