@@ -299,7 +299,8 @@ class ChatMixin:
             c = commands.BY_NAME[op.arg]
             if op.arg in ("upscale", "transparent", "lineart", "pixel", "chibi"):
                 self.watch_chat_result()
-            c.run(self, text)
+            if c.run(self, text) is False and op.arg == "clear_selection":
+                line = commands.REFUSED_CLEAR   # 消せなかったのに「消しました」と言っていた（#547）
         elif op.kind == "color":
             if not commands._color(self, op.arg):
                 line = f"「{op.arg}」という色が分かりませんでした"
