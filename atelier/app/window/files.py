@@ -104,6 +104,9 @@ class FilesMixin:
             self.notify("開けませんでした", "error", f"絵を読めません。ファイルが壊れているか、大きすぎる絵です（{path}）")
             return
         self.work_save()
+        # 開くたびに番号を進める。読込の遅い作業ファイルは、終わったときに番号が替わっていれば置かない
+        # （後から開いた画像・新規キャンバスを、古い読込の結果と保存先で置き換えていた。#505）
+        turn = self._open_turn = getattr(self, "_open_turn", 0) + 1
 
         def switch():
             # 開けたときだけ、編集と保存の対象をこの絵に替える。作業ファイルは読み終えてから替える
@@ -114,6 +117,8 @@ class FilesMixin:
         if is_project:
             # 読んで PNG を戻すのは裏の糸。置くのは画面の糸（レイヤーが多いと 0.1 秒を超えた）
             def done(got):
+                if getattr(self, "_open_turn", 0) != turn:
+                    return   # 読込の間に別の絵を開いた・新規にした。後の操作を残す
                 if isinstance(got, BaseException):
                     self.notify("開けませんでした", "error", str(got))
                     return
@@ -150,6 +155,7 @@ class FilesMixin:
         from PySide6.QtGui import QColor
         from atelier.paint.canvas import Layer, blank
         self.work_save()   # 前の絵の作業（描いた線・レイヤー・赤ペンの印）を残してから替える（open_path と同じ）
+        self._open_turn = getattr(self, "_open_turn", 0) + 1   # 読込中の作業ファイルを、終わっても置かない（#505）
         c = self.canvas
         if not c.layers:
             self.work_key = None

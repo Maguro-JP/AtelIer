@@ -2659,13 +2659,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import scene_strokes
 
             figure = not _explicit_scene(st["prompt"])
-            parts = pt.parts(reference) if figure else None
-            say("下塗りを一つの面ずつ塗っています")
-            color, color_regions = scene_strokes.flat_color(
-                reference, img.size, stop=stop, parts=parts, figure=figure,
-                **({"protect_edges": True} if st.get("base_retry") else {}),
-                **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
-            )
+            mend_with = memo.get("underpaint_mend") if st.get("base_method", 0) >= 3 else None
+            if mend_with is not None and mend_with[1].size == img.size:
+                # 塗り分けの直し方で進みが止まった後: 前の下塗りを土台に、崩れの所だけを手本の色で塗り直す（recover_phase）
+                from atelier.ai import underpaint_mend
+                say(underpaint_mend.SAY[mend_with[0]])
+                color = underpaint_mend.mend(mend_with[1], reference, mend_with[0]) or mend_with[1]
+            else:
+                parts = pt.parts(reference) if figure else None
+                say("下塗りを一つの面ずつ塗っています")
+                color, color_regions = scene_strokes.flat_color(
+                    reference, img.size, stop=stop, parts=parts, figure=figure,
+                    **({"protect_edges": True} if st.get("base_retry") else {}),
+                    **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
+                )
         elif prefer_quality:
             return {"image": img, "words": words,
                     "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
@@ -4850,7 +4857,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # ここでは見ない（tests/test_pro_stage_recovery.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
-            how = min(st.get("base_retry", 0), 2) if stage == "下塗り" else None
+            # 下塗りの直し方の番号。0〜2 は塗り分けのやり直し（面に分ける・縁を守る・線を手がかりにする）、3 から先は
+            # 崩れの所だけを塗り直す直し方（underpaint_mend.METHODS の順）
+            how = st.get("base_method", min(st.get("base_retry", 0), 2)) if stage == "下塗り" else None
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)), how)
             no_progress = key in seen
             if stage == "下塗り":
@@ -4863,19 +4872,56 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if how in best and weight >= best[how]:
                     no_progress = True
                 best[how] = min(weight, best.get(how, weight))
+            mend_next = None
+            if no_progress and stage == "下塗り":
+                # 進みが止まった直し方は捨てて、まだ試していない別の直し方へ移る（崩れの所だけを狭く・広く塗り直す、
+                # 手本の色を取り直す、筆を替える）。前は塗り分けの直し方 3 つで止まると保留にし、絵が仕上がらなかった。
+                # 崩れの所が無い・絵全体が違う（一部の崩れではない）ときは、その直し方では塗り直せないので飛ばす
+                from atelier.ai import underpaint_mend
+                fill = (st.get("layers") or {}).get("下塗り")
+                fill = rejected if fill is None else fill
+                if how >= 3:
+                    # 別の直し方は、崩れの所だけを塗り直す前の下塗り（最後の塗り分け）から始める。前の直し方が芯だけを
+                    # 直した絵から始めると、残った縁の間違いの色は手本との差が小さく、崩れの所として拾えない
+                    fill = memo.get("underpaint_mend_base", fill)
+                else:
+                    memo["underpaint_mend_base"] = fill
+                ref = shade_reference()
+                for j in range(max(how - 2, 0), len(underpaint_mend.METHODS)):
+                    if ref is not None and underpaint_mend.mend(fill, ref, underpaint_mend.METHODS[j]) is not None:
+                        mend_next = j
+                        break
+                if mend_next is not None:
+                    seen.add(key)
+                    say(f"「{stage}」の直し方を替えても崩れが減らなかったので、別の直し方に移ります: "
+                        + underpaint_mend.SAY[underpaint_mend.METHODS[mend_next]])
+                    memo["underpaint_mend"] = (underpaint_mend.METHODS[mend_next], fill)
+                    no_progress = False
+            elif stage == "下塗り" and how >= 3:
+                # 崩れの所だけを塗り直す直し方で崩れが軽くなっている間は、同じ直し方を、今の下塗りを土台に続ける
+                from atelier.ai import underpaint_mend
+                fill = (st.get("layers") or {}).get("下塗り")
+                fill = rejected if fill is None else fill
+                memo["underpaint_mend"] = (underpaint_mend.METHODS[how - 3], fill)
+                mend_next = how - 3
             if no_progress:
-                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも減りません（同じ直し方で同じ崩れ）"
+                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも減りません（どの直し方でも同じ崩れ）"
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
                 if stage == "下塗り":
-                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。進みが止まったので保留にする
-                    hold_phase(target, "同じ直し方で同じ絵と同じ崩れが続き、下塗りが検品を通りません", [flaw, *map(str, failures)])
+                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。全部の直し方で進みが止まったので保留にする
+                    hold_phase(target, "どの直し方でも崩れが軽くならず、下塗りが検品を通りません", [flaw, *map(str, failures)])
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
                 return False
             seen.add(key)
+        else:
+            mend_next = None
         if snapshot is not None:
             # 直し方の数で打ち切らない。用意した直し方を使い切ったら初めの直し方に戻り、種を替えて（visits）検品を通るまで続ける
             method = choices[attempt % len(choices)]
+            if mend_next is not None:
+                from atelier.ai import underpaint_mend
+                method = underpaint_mend.SAY[underpaint_mend.METHODS[mend_next]].removesuffix("します") + "す"
             used[stage] = attempt + 1
             say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{method}")
             row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": method}
@@ -4895,6 +4941,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 st["cleanup_redo"] = redo
             if stage == "下塗り":
                 st["base_retry"] = attempt + 1
+                if mend_next is not None:
+                    st["base_method"] = 3 + mend_next
             close_rows(target)
             visits[target] += 1
             backs += 1

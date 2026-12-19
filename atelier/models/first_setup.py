@@ -542,6 +542,8 @@ class SetupDialog(QDialog):
             image = self.local
         elif image == AUTO and getattr(self, "wanted", None) is not None:
             image = self.wanted
+        if getattr(self, "wanted_words", None) is not None:
+            return image, self.wanted_words
         return image, best[0] if best else None
 
     def to_fetch(self) -> tuple[ImageModel | None, WordsModel | None]:
@@ -571,6 +573,12 @@ class SetupDialog(QDialog):
             self.wanted = next((m for m in all_images() if m.repo == image), None)
             if self.wanted is not None:
                 self.image_radios[AUTO].setChecked(True)
+
+    def select_words(self, words: str | None):
+        """メニューから選んだ言葉の模型（目録の file）を覚えて、いちばん点の高い物の代わりに取って使う。
+        覚えないと、選んだ物と違う模型を取って「替えました」と出る。おまかせ（AUTO）と空は今までどおり自動で選ぶ"""
+        if words:
+            self.wanted_words = next((m for m in WORDS if m.file == words), None)
 
     # ---- 2 枚目: 取る ----
     def _fetch_page(self) -> QWidget:
@@ -653,7 +661,10 @@ class SetupDialog(QDialog):
             self.settings.set("image_model", image.repo)
             self.settings.set("steps", image.steps)
             self.settings.set("guidance", image.guidance)
-        if not int(self.settings.store.value("words_chosen", 0) or 0):   # 利用者が選んだ言葉の模型は書き換えない
+        if getattr(self, "wanted_words", None) is not None:   # メニューで選んだ言葉の模型は、前に選んだ物より先に入れる
+            from atelier.models.manager import choose_words
+            choose_words(self.settings, str(words_path(self.wanted_words)))
+        elif not int(self.settings.store.value("words_chosen", 0) or 0):   # 利用者が選んだ言葉の模型は書き換えない
             self.settings.set("words_model", str(words_path(words)) if words else "")
         self.settings.set("setup_done", 1)
 
