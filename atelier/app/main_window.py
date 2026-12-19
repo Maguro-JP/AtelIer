@@ -1195,7 +1195,7 @@ def main():
         app.setWindowIcon(QIcon(str(logo.icon_png())))
     from atelier import extensions
     extensions.load_bundled()        # 同梱の拡張
-    extensions.load_dropins(DATA / "extensions")   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md）
+    extensions.load_all_dropins(DATA)   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md、#540）
     extensions.load_entry_points()   # 別のパッケージで入れた拡張。窓を作る前に登録する（窓が作り終わりに付ける）
     w = Window()
     w.show()
