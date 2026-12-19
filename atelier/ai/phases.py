@@ -4874,7 +4874,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             fixed, n_px = pt.restore_missing_lines(drawn, img)
             fixed = admit(img, fixed, f"最終検品（{lay}のレイヤーの描き直し）", skip=LINE_SKIP)
             if n_px and fixed is not img:
-                st["image"] = fixed
+                st["image"] = fixed   # 門を通した絵（上の admit）
         try:
             drawn.save(keep / f"layer-{k + 1:02d}-{lay}.png")
         except OSError as e:
