@@ -430,6 +430,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 and not hasattr(job, "plus_first_preview")):
             # A later sheet reuses the live layers. Stop them from becoming
             # edits to the first file, which has just been placed and selected.
+            self.sync_library_picture()  # Flush A while its layers still belong to A; never read B later.
             self.work_save()
             job.plus_first_preview = (batch[0], canvas.document_epoch)
             self.work_key = None
