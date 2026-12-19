@@ -58,6 +58,27 @@ def companions(path: str | Path) -> list[Path]:
     return found
 
 
+def _with_tag(p: Path, tag: str) -> Path:
+    head, dot, rest = p.name.partition(".")
+    return p.with_name(head + tag + dot + rest)
+
+
+def _free_tag(dst: Path, box: Path, m: dict, record_dir) -> str:
+    """元の名前が使われているときの戻し先。「-戻し」「-戻し2」…から、同じ箱で同じ名前の付属（a.png と a.json）の
+    どれの戻し先も、その記録のディレクトリも空いている物を選ぶ。固定の「-戻し」は既にある別の作品を上書きした"""
+    head = dst.name.partition(".")[0]
+    group = [Path(f["from"]) for f in m["files"] if Path(f["from"]).parent == dst.parent
+             and Path(f["from"]).name.partition(".")[0] == head and (box / f["stored"]).exists()] or [dst]
+    images = {str(Path(r["image"])) for r in m.get("records", [])}
+    n = 1
+    while True:
+        tag = "-戻し" + ("" if n == 1 else str(n))
+        if not any(os.path.lexists(_with_tag(g, tag)) or (str(g) in images and record_dir(_with_tag(g, tag)).exists())
+                   for g in group):
+            return tag
+        n += 1
+
+
 class Trash:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -82,6 +103,13 @@ class Trash:
         title = label or (Path(paths[0]).name if paths else "")
         steps = [(f, box / f"{i:03d}-{f.name}", {"from": str(f), "stored": f"{i:03d}-{f.name}"}) for i, f in enumerate(files)]
         steps += [(rd, box / f"records-{i:03d}", {"image": str(p), "stored": f"records-{i:03d}"}) for i, (p, rd) in enumerate(records)]
+        try:
+            # 目録は移す前に書く。前は全部移してから書き、目録だけ書けない（空き容量が足りないなど）と、絵が目録の無い箱に
+            # 残って元の場所にもごみ箱の画面にも出なくなった。先に書けば、書けないときは何も動かしていない
+            self._write_manifest(box, paths, title, steps, library_items or [])
+        except BaseException:
+            shutil.rmtree(box, ignore_errors=True)
+            raise
         done = []
         try:
             for step in steps:
@@ -108,7 +136,6 @@ class Trash:
             else:
                 shutil.rmtree(box, ignore_errors=True)
             raise
-        self._write_manifest(box, paths, title, steps, library_items or [])
         return key
 
     @staticmethod
@@ -117,7 +144,17 @@ class Trash:
         kept = [s[2] for s in steps if "image" in s[2]]
         manifest = {"records": kept, "when": time.strftime("%Y-%m-%d %H:%M"), "label": label,
                     "images": [str(p) for p in images], "files": moved, "library": library_items}
-        (box / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+        # .part に書いてから置き換える。途中で落ちても、前の目録か目録の無い状態のどちらかで、壊れた目録を残さない
+        part = box / "manifest.json.part"
+        try:
+            part.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(part, box / "manifest.json")
+        except BaseException:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            raise
 
     def entries(self) -> list[dict]:
         """ごみ箱の中身（新しい順）。1 件は消した 1 回分"""
@@ -141,19 +178,20 @@ class Trash:
             m = json.loads((box / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        renamed = {}
+        from atelier.ai.finishers import record_dir
+        renamed, tags = {}, {}
         for f in m["files"]:
             src, dst = box / f["stored"], Path(f["from"])
             if not src.exists():
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists():
-                new = dst.with_name(dst.name.split(".", 1)[0] + "-戻し." + dst.name.split(".", 1)[1]) if "." in dst.name else \
-                    dst.with_name(dst.name + "-戻し")
-                renamed[str(dst)] = str(new)
-                dst = new
+            if os.path.lexists(dst):
+                group = (dst.parent, dst.name.partition(".")[0])
+                if group not in tags:   # 絵と付属は同じ名前で戻す。先に移した物で空き具合が変わる前に 1 度だけ決める
+                    tags[group] = _free_tag(dst, box, m, record_dir)
+                renamed[str(dst)] = str(_with_tag(dst, tags[group]))
+                dst = Path(renamed[str(dst)])
             shutil.move(str(src), dst)
-        from atelier.ai.finishers import record_dir
         for r in m.get("records", []):
             src, dst = box / r["stored"], record_dir(renamed.get(r["image"], r["image"]))
             if src.is_dir():

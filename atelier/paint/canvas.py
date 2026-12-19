@@ -561,8 +561,17 @@ class Canvas(QGraphicsView):
                 self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not layer.visible else 'ロックして'}いるので結合できません")
                 return False
         self.snapshot_all()
-        img = QImage(lower.image)
-        p = QPainter(img)
+        # 下の濃さが 100% でないとき、結合した絵の全体に下の濃さが掛かり、上の線まで薄くなった（#504）。
+        # 下の濃さを画素に焼き込んでから上を重ね、結合したレイヤーは 100% にする（見えている重なりを変えない）
+        if lower.opacity < 1.0:
+            img = blank(lower.image.width(), lower.image.height())
+            p = QPainter(img)
+            p.setOpacity(lower.opacity)
+            p.drawImage(0, 0, lower.image)
+            lower.opacity = 1.0
+        else:
+            img = QImage(lower.image)
+            p = QPainter(img)
         if upper.visible:
             p.setOpacity(upper.opacity)
             p.drawImage(0, 0, upper.image)
@@ -2529,6 +2538,7 @@ class Canvas(QGraphicsView):
             d = (b - a).toPoint()
             if d.isNull():
                 return
+            self.snapshot()
             img = self.layers[self.current].image
             moved = blank(img.width(), img.height())
             p = QPainter(moved)
@@ -2629,7 +2639,8 @@ class Canvas(QGraphicsView):
         if self.tool in DRAG_TOOLS:
             if self.tool not in ("move", "select", "lasso"):
                 self.used_color.emit()
-            if self.tool not in ("select", "lasso"):
+            # 移動は動かしたと分かった離すときに積む（end_drag）。押した時点で積むと、動かさないクリックでもやり直すの記録が消えた（#509）
+            if self.tool not in ("move", "select", "lasso"):
                 self.snapshot()
             if self.tool not in ("move", "select", "lasso"):
                 w, h = self.size_px()

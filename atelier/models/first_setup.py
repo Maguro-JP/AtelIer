@@ -559,11 +559,20 @@ class SetupDialog(QDialog):
 
     def select(self, image: str | None = None):
         """メニューから選んだ絵の模型を選んでおく"""
-        if image is not None and image in self.image_radios:
+        if image is None:
+            return
+        # 押して選んだときと同じく、手元の模型と一覧の外の設定を残す印を外す。残ると chosen と to_fetch が前の手元の模型を優先し、
+        # 選んだ模型を取らないまま「替えました」と出た（#498）
+        self.local = None
+        self.keep_image = None
+        self.wanted = None
+        if image in self.image_radios:
             self.image_radios[image].setChecked(True)
-        elif image is not None:   # 一覧に無い模型（目録のほかの物）は、選んだ物として覚えて取る。おまかせに替えない
+        else:   # 一覧に無い模型（目録のほかの物）は、選んだ物として覚えて取る。wanted はおまかせの印のときに効く
             from atelier.models.catalog import all_images
             self.wanted = next((m for m in all_images() if m.repo == image), None)
+            if self.wanted is not None:
+                self.image_radios[AUTO].setChecked(True)
 
     def select_words(self, words: str | None):
         """メニューから選んだ言葉の模型（目録の file）を覚えて、いちばん点の高い物の代わりに取って使う。

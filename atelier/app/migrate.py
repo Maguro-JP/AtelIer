@@ -18,6 +18,7 @@ CharacterDesigner の前の版がずれて書いた「cd」の下の物は、cd 
 """
 from __future__ import annotations
 
+import filecmp
 import os
 import shutil
 import time
@@ -169,7 +170,8 @@ def _place_picture(path: str, places, home: Path, outside: bool) -> tuple[str, i
         target = works / p.name
         n = 1
         while target.exists():
-            if target.stat().st_size == p.stat().st_size:
+            # 大きさだけでは同じ物と言えない（同じ名前・同じ大きさの別の絵が 1 枚にまとまった）。中身まで比べる
+            if target.is_file() and filecmp.cmp(target, p, shallow=False):
                 return str(target), 0   # 前に写した物
             target = works / f"{p.stem}-{n}{p.suffix}"
             n += 1
