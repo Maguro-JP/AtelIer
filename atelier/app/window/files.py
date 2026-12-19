@@ -228,9 +228,22 @@ class FilesMixin:
                 path += project.SUFFIX
         snap = project.snapshot(self.canvas)
         if wait:
-            try:
-                project.write(snap, path)
-            except OSError as e:
+            # 裏の列に並べて、書き終えるまで待つ。列を通さずに書くと、先に押した保存がまだ列に残っていて、
+            # あとからその古い中身で上書きしていた（後から押した保存が負けた）
+            import threading
+            got, ended = {}, threading.Event()
+
+            def work():
+                try:
+                    project.write(snap, path)
+                except BaseException as e:   # noqa: BLE001  画面の糸で知らせる
+                    got["err"] = e
+                finally:
+                    ended.set()
+            self.run_io(work, lambda _v: None, "保存")
+            ended.wait()
+            if "err" in got:
+                e = got["err"]
                 self.notify("保存できませんでした", "error", f"{e}\n保存先に書き込めるか、ディスクに空きがあるかを確かめてください")
                 return False
             self.project_path, self.dirty = path, False
