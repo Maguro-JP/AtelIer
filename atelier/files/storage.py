@@ -157,21 +157,29 @@ def _sidecars(path: Path) -> list[Path]:
     return out
 
 
-def plan(sources, loose, dst) -> list[tuple[Path, Path]]:
-    """移す組（元、先）を並べる。sources はディレクトリごと（中の並びを保って移す）、loose は 1 枚ずつ（先の直下へ）。
-    先の中にある物と、. で始まるアプリの置き場は運ばない"""
+def _plan_groups(sources, loose, dst) -> list[tuple[Path, Path, list[tuple[Path, Path]]]]:
+    """移す組を、絵と付属ファイル（_sidecars）の 1 組ずつで並べる。付属ファイルは絵の名前に付いて行く"""
     dst = Path(dst)
-    pairs: list[tuple[Path, Path]] = []
+    groups: list[tuple[Path, Path, list[tuple[Path, Path]]]] = []
     seen: set[str] = set()
+
+    def owned(src: Path) -> bool:
+        # a.parts.png は絵の a.png の付属。並びで先に来ても、ひとりの絵として運ばない（名前が絵から離れる）
+        return src.name.endswith(".parts.png") and src.with_name(src.name[:-len(".parts.png")] + ".png").is_file()
 
     def add(src: Path, target: Path, inside: bool = False):
         k = _key(src)
-        if k in seen or (under(src, dst) and not inside) or not src.is_file():
+        if k in seen or (under(src, dst) and not inside) or not src.is_file() or owned(src):
             return
         seen.add(k)
-        pairs.append((src, target))
+        extras = []
         for extra in _sidecars(src):
-            add(extra, target.parent / extra.name, inside)
+            ek = _key(extra)
+            if ek in seen or (under(extra, dst) and not inside):
+                continue
+            seen.add(ek)
+            extras.append((extra, target.parent / extra.name))
+        groups.append((src, target, extras))
 
     for root in sources:
         root = Path(root)
@@ -188,7 +196,34 @@ def plan(sources, loose, dst) -> list[tuple[Path, Path]]:
     for f in loose:
         f = Path(f)
         add(f, dst / f.name)
+    return groups
+
+
+def plan(sources, loose, dst) -> list[tuple[Path, Path]]:
+    """移す組（元、先）を並べる。sources はディレクトリごと（中の並びを保って移す）、loose は 1 枚ずつ（先の直下へ）。
+    先の中にある物と、. で始まるアプリの置き場は運ばない"""
+    pairs: list[tuple[Path, Path]] = []
+    for src, target, extras in _plan_groups(sources, loose, dst):
+        pairs.append((src, target))
+        pairs.extend(extras)
     return pairs
+
+
+def _renamed(extra: Path, old_stem: str, new_stem: str) -> Path:
+    """付属ファイルの名前を、絵の新しい名前に合わせる（a.atelier → a-2.atelier）"""
+    return extra.with_name(new_stem + extra.name[len(old_stem):])
+
+
+def _free_group(target: Path, extras: list[Path]) -> Path:
+    """絵と付属ファイルのどれもふさがっていない名前を、組で選ぶ。
+    絵だけを a-2.png にすると、作業の a.atelier が先にいた別の a.png に紐付く"""
+    stem = target.stem
+    for n in range(1, 10001):
+        new_stem = stem if n == 1 else f"{stem}-{n}"
+        cand = target.with_name(new_stem + target.suffix)
+        if not cand.exists() and not any(_renamed(e, stem, new_stem).exists() for e in extras):
+            return cand
+    raise FileExistsError(f"移す先の名前が見つかりません: {target}")
 
 
 def _digest(path: Path) -> str:
@@ -252,16 +287,36 @@ def move(sources, loose, dst, on_step=None) -> dict:
     dst = Path(dst)
     dst.mkdir(parents=True, exist_ok=True)
     sweep(dst)
-    pairs = plan(sources, loose, dst)
+    groups = _plan_groups(sources, loose, dst)
+    total = sum(1 + len(extras) for _src, _target, extras in groups)
     moved: dict[str, str] = {}
     failed: list[tuple[str, str]] = []
-    for i, (src, target) in enumerate(pairs):
+    done = 0
+
+    def one(src: Path, target: Path) -> Path | None:
+        nonlocal done
+        out = None
         try:
-            moved[str(src)] = str(move_one(src, target))
+            out = move_one(src, target)
+            moved[str(src)] = str(out)
         except OSError as e:
             failed.append((str(src), str(e)))
+        done += 1
         if on_step:
-            on_step(i + 1, len(pairs))
+            on_step(done, total)
+        return out
+
+    for src, target, extras in groups:
+        stem = target.stem
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target = _free_group(target, [t for _e, t in extras])
+        except OSError:
+            pass   # 名前を選べなければ move_one が理由を返す
+        out = one(src, target)
+        new_stem = (out or target).stem   # 写している間に名前が変わっても、付属ファイルは絵の名前に合わせる
+        for extra, extra_target in extras:
+            one(extra, _renamed(extra_target, stem, new_stem))
     for root in sources:
         root = Path(root)
         if root.is_dir() and not same(root, dst):
@@ -272,7 +327,7 @@ def move(sources, loose, dst, on_step=None) -> dict:
                     root.rmdir()
                 except OSError:
                     pass
-    return {"moved": moved, "failed": failed, "total": len(pairs)}
+    return {"moved": moved, "failed": failed, "total": total}
 
 
 # ---- 前の保存先の記録 ----

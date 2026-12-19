@@ -107,9 +107,13 @@ class FilesMixin:
         # 開くたびに番号を進める。読込の遅い作業ファイルは、終わったときに番号が替わっていれば置かない
         # （後から開いた画像・新規キャンバスを、古い読込の結果と保存先で置き換えていた。#505）
         turn = self._open_turn = getattr(self, "_open_turn", 0) + 1
-        self.inspect_prompt = ""   # 開いた絵は描いた言葉が分からない。前の絵の言葉で頼んだ物を検品しない
-        self.work_key = None   # 作業ファイル・手元の絵は、そのファイルに保存する（絵ごとの作業の置き場は使わない）
-        self._fix_from = None if is_project else path   # 記録の無い絵は、直すときに絵からタグを読む
+
+        def switch():
+            # 開けたときだけ、編集と保存の対象をこの絵に替える。作業ファイルは読み終えてから替える
+            # （前は読む前に外したので、読めなかったとき画面に残った前の絵が絵ごとの作業の置き場から外れ、描き足した線が残らなかった）
+            self.inspect_prompt = ""   # 開いた絵は描いた言葉が分からない。前の絵の言葉で頼んだ物を検品しない
+            self.work_key = None   # 作業ファイル・手元の絵は、そのファイルに保存する（絵ごとの作業の置き場は使わない）
+            self._fix_from = None if is_project else path   # 記録の無い絵は、直すときに絵からタグを読む
         if is_project:
             # 読んで PNG を戻すのは裏の糸。置くのは画面の糸（レイヤーが多いと 0.1 秒を超えた）
             def done(got):
@@ -118,6 +122,7 @@ class FilesMixin:
                 if isinstance(got, BaseException):
                     self.notify("開けませんでした", "error", str(got))
                     return
+                switch()
                 project.apply(self.canvas, got)
                 # この作業ファイルを開いた後は、以前の画像を上書きする対象にしない。
                 # apply が積んだ元に戻すの記録には、以前の画像と保存先が残る。
@@ -128,6 +133,7 @@ class FilesMixin:
             self.run_io(lambda: project.read(path), done, "読み込み")
             return
         else:
+            switch()
             self.canvas.show_image(path)
             self.project_path = None
             self.source_path = str(path)

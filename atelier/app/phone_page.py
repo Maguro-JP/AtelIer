@@ -124,22 +124,31 @@ stopBtn.onclick = async () => {
   } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か確かめてください"; }
   stopBtn.disabled = false; poll();
 };
-// ---- 出来た絵を大きく見る。開いた絵の番号（サーバー側の通し番号）を持ち、一覧の並びの中で前後へ動く ----
-let order = [], cur = -1;   // order は一覧の表示順（新しい順）の通し番号、cur は今見ている絵の通し番号
+// ---- 出来た絵を大きく見る。開いた絵は識別子（サーバーが置き場所から作る）で持ち、一覧の並びの中で前後へ動く ----
+// 一覧の番号は新しい絵が来るとずれ、同じ番号を別の絵が使う。番号で持つと別の絵を見せ・保存させた（#497）
+let order = [], cur = "", index = {};   // order は表示順（新しい順）の識別子、cur は今見ている絵の識別子、index は識別子から今の番号
 const viewer = document.getElementById("viewer"), vimg = document.getElementById("vimg");
 let scale = 1, tx = 0, ty = 0;
 function applyZoom() { vimg.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")"; }
 function resetZoom() { scale = 1; tx = 0; ty = 0; applyZoom(); }   // 絵を替えたら・閉じたら倍率は戻す（次の絵と混同しない）
+function imageUrl(id) { return "/image/" + (id in index ? index[id] : 0) + q + "&id=" + encodeURIComponent(id); }
 function showCur() {
   const pos = order.indexOf(cur);
-  vimg.src = "/image/" + cur + q;
-  document.getElementById("vcount").textContent = (pos + 1) + " / " + order.length;
-  document.getElementById("vsave").href = "/image/" + cur + q + "&dl=1";   // 明示の保存。サーバーが添付として返す
+  const save = document.getElementById("vsave");
+  if (pos < 0) {   // 開いていた絵が最新の一覧から外れた。別の絵を代わりに出さず、外れたことを知らせる
+    vimg.removeAttribute("src");
+    document.getElementById("vcount").textContent = "この絵は一覧から外れました";
+    save.removeAttribute("href"); save.hidden = true;
+  } else {
+    vimg.src = imageUrl(cur);
+    document.getElementById("vcount").textContent = (pos + 1) + " / " + order.length;
+    save.href = imageUrl(cur) + "&dl=1"; save.hidden = false;   // 明示の保存。サーバーが添付として返す
+  }
   document.getElementById("vprev").disabled = pos <= 0;
   document.getElementById("vnext").disabled = pos < 0 || pos >= order.length - 1;
   resetZoom();
 }
-function openViewer(n) { cur = n; viewer.hidden = false; showCur(); }
+function openViewer(id) { cur = id; viewer.hidden = false; showCur(); }
 function closeViewer() { viewer.hidden = true; resetZoom(); }
 document.getElementById("vclose").onclick = closeViewer;
 document.getElementById("vprev").onclick = () => { const p = order.indexOf(cur); if (p > 0) { cur = order[p - 1]; showCur(); } };
@@ -220,20 +229,23 @@ async function poll() {
       nowImg.hidden = false; nowCap.hidden = false;
       nowImg.src = "/now" + q + "&t=" + Date.now();
     } else { nowImg.hidden = true; nowCap.hidden = true; }
-    const key = s.names.join("|");
+    const ids = s.ids || [];
+    const key = ids.join("|");
     if (key !== shown) {
       shown = key;
-      order = [];
+      order = []; index = {};
+      ids.forEach((id, i) => { index[id] = i; });
       const grid = document.getElementById("grid"); grid.innerHTML = "";
       for (let i = s.names.length - 1; i >= 0; i--) {
-        order.push(i);
-        const a = document.createElement("a"); a.href = "/image/" + i + q;
-        a.onclick = (ev) => { ev.preventDefault(); openViewer(i); };
+        const id = ids[i];
+        order.push(id);
+        const a = document.createElement("a"); a.href = imageUrl(id);
+        a.onclick = (ev) => { ev.preventDefault(); openViewer(id); };
         const img = document.createElement("img"); img.src = a.href; img.alt = s.names[i]; img.loading = "lazy";
         a.appendChild(img); grid.appendChild(a);
       }
       document.getElementById("empty").style.display = s.names.length ? "none" : "block";
-      if (!viewer.hidden && cur >= 0) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない）
+      if (!viewer.hidden && cur) showCur();   // 見ている間に新しい絵が来たら、数え直す（絵そのものは替えない。外れたら知らせる）
     }
   } catch (e) {
     document.getElementById("title").textContent = "PC の AtelIer に届きません";

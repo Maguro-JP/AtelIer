@@ -377,6 +377,27 @@ class PhaseOrderLockTest(unittest.TestCase):
         self.assertEqual(rest, ["清書", "下塗り", "光源", "細部", "影", "明暗", "ハイライト", "仕上げ"])
         self.assertEqual(got["plan"]["steps"][-1], {"kind": "finish", "phase": names.index("仕上げ")})
 
+    def _old_saved(self, pos, done):
+        old = phases.OLD_FULL
+        steps = [{"kind": "draw", "phase": k, "item": "", "status": "done" if k < done else "todo"} for k in range(len(old))]
+        return {"plan": {"steps": steps, "pos": pos}, "visits": [1] * done + [0] * (len(old) - done)}
+
+    def test_old_saved_work_before_rough_gets_the_rough_detail_phase(self):
+        """#491: 旧版でラフ画を描く前に保留した作業は、今の構図ラフが細部と調子の線を描き込みラフへ回すので、
+        描き込みラフの工程をアタリの後に足す（足さないと、旧版で描いていた細部と明暗の線が描かれない）"""
+        names = list(phases.NAMES)
+        got = phases.read_old_phases(self._old_saved(pos=1, done=1), names)
+        draws = [names[s["phase"]] for s in got["plan"]["steps"] if s["kind"] == "draw"]
+        self.assertEqual(draws[:5], ["目的", "構図ラフ", "アタリ", "描き込みラフ", "線画"])
+        self.assertEqual(got["visits"][names.index("描き込みラフ")], 0)
+
+    def test_old_saved_work_after_rough_does_not_draw_the_detail_twice(self):
+        """#491: 旧版のラフ画で細部まで描き終えた作業には、描き込みラフを足さない（二重に描かない）"""
+        names = list(phases.NAMES)
+        got = phases.read_old_phases(self._old_saved(pos=2, done=2), names)
+        draws = [names[s["phase"]] for s in got["plan"]["steps"] if s["kind"] == "draw"]
+        self.assertNotIn("描き込みラフ", draws)
+
     def test_window_layers_follow_the_same_order(self):
         from atelier.paint import pro_layers
         from atelier.ai import pro_design as d

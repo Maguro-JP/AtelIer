@@ -100,6 +100,17 @@ class CivitaiTest(unittest.TestCase):
         p = civitai.fetch(it, opener=lambda req, timeout=0: Resp(safetensors_bytes()))
         self.assertEqual(p.parent.name, "manual")
 
+    def test_html_reply_keeps_existing_model_and_meta(self):
+        """#496: 同じ名前の模型がある所へ HTML が返っても、前の模型と .civitai.json を消さない・変えない"""
+        it = civitai.parse({"items": [api_item()]})[0]
+        p = civitai.fetch(it, opener=lambda req, timeout=0: Resp(safetensors_bytes()))
+        before, meta = p.read_bytes(), p.with_suffix(".civitai.json").read_bytes()
+        with self.assertRaises(ValueError):
+            civitai.fetch(it, opener=lambda req, timeout=0: Resp(b"<html>login</html>"))
+        self.assertEqual(p.read_bytes(), before)
+        self.assertEqual(p.with_suffix(".civitai.json").read_bytes(), meta)
+        self.assertFalse(p.with_suffix(".part").exists())   # 壊れた .part を残すと、次の取得がその続きに足してしまう
+
     def test_unsafe_is_not_fetched(self):
         it = civitai.parse({"items": [api_item(scan="Danger")]})[0]
         with self.assertRaises(ValueError):

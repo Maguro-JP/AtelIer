@@ -137,6 +137,35 @@ class LayerOpsTest(unittest.TestCase):
         self.assertEqual(len(c.layers), 2)
         self.assertEqual(c.layers[1].image.pixelColor(60, 70).name(), "#ff0000")
 
+    def test_paste_in_place_ignores_position_for_outside_image(self):
+        """#500: ほかのアプリでコピーした絵は、前に AtelIer でコピーした選択の位置を引き継がず左上に貼る"""
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        w = window()
+        c = w.canvas
+        red(c)
+        red_layer = c.current
+        c.set_selection(QRect(50, 60, 30, 20))
+        w.shared["copy"].trigger()                      # AtelIer で選択をコピー（位置 50,60 を覚える）
+        outside = QImage(20, 10, QImage.Format_ARGB32)  # ほかのアプリのコピーに見立て、クリップボードを置き換える
+        outside.fill(Qt.blue)
+        QApplication.clipboard().setImage(outside)
+        w.shared["deselect"].trigger()
+        press_keys(w, "Ctrl+Shift+V")
+        img = c.layers[c.current].image
+        self.assertEqual(img.pixelColor(5, 5).name(), "#0000ff")     # 左上に貼る
+        self.assertEqual(img.pixelColor(55, 65).alpha(), 0)          # 前の選択の位置には貼らない
+        # AtelIer の選択のコピーなら、同じ位置に貼る形は残す
+        c.current = red_layer
+        c.set_selection(QRect(50, 60, 30, 20))
+        w.shared["copy"].trigger()
+        w.shared["deselect"].trigger()
+        press_keys(w, "Ctrl+Shift+V")
+        img = c.layers[c.current].image
+        self.assertEqual(img.pixelColor(60, 70).alpha(), 255)
+        self.assertEqual(img.pixelColor(5, 5).alpha(), 0)
+
     def test_flip_and_clear_layer(self):
         from PySide6.QtGui import QColor
         w = window()
@@ -195,6 +224,35 @@ class LayerOpsTest(unittest.TestCase):
         c.set_visible(1, True)
         self.assertTrue(c.merge_down())
         self.assertEqual(len(c.layers), 1)
+
+    def test_merge_down_keeps_what_is_seen(self):
+        """直したバグ（#504）: 下のレイヤーの濃さが 100% でないと、結合したあと上の線まで下の濃さで薄くなった。
+        結合の前と後で、重ねた絵の画素が変わらないことを、メニューと同じ操作から確かめる"""
+        from PySide6.QtGui import QColor
+        w = window()
+        c = w.canvas
+        c.add_layer()                                   # 下: 透明、濃さ 50%、左に赤
+        c.layers[c.current].image.fill(QColor(0, 0, 0, 0))
+        for x in range(0, 20):
+            for y in range(0, 20):
+                c.layers[c.current].image.setPixelColor(x, y, QColor("red"))
+        c.set_opacity(0.5)
+        c.add_layer()                                   # 上: 濃さ 100%、透明の上と赤の上に黒
+        for x in range(10, 40):
+            for y in range(5, 15):
+                c.layers[c.current].image.setPixelColor(x, y, QColor("black"))
+        pts = [(12, 10), (30, 10), (5, 18), (60, 60)]   # 黒が赤の上、黒が透明の上、赤だけ、何も無い
+        before = [c.flatten().pixelColor(*pt) for pt in pts]
+        n = len(c.layers)
+        w.shared["merge_down"].trigger()
+        self.assertEqual(len(c.layers), n - 1)
+        after = [c.flatten().pixelColor(*pt) for pt in pts]
+        for pt, b, a in zip(pts, before, after):
+            self.assertLessEqual(max(abs(b.red() - a.red()), abs(b.green() - a.green()), abs(b.blue() - a.blue())), 1,
+                                 f"{pt}: 前 {b.name()} 後 {a.name()}")
+        c.undo()
+        self.assertEqual(len(c.layers), n)              # 元に戻すで 2 枚に戻る
+        self.assertIn(0.5, [round(x.opacity, 3) for x in c.layers])   # 下の濃さも戻る
 
 
 class SymmetryTest(unittest.TestCase):

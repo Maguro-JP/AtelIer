@@ -44,6 +44,29 @@ class AddWorkRetryTest(unittest.TestCase):
             self.assertEqual(png.read_bytes(), data)   # 絵のファイルには触らない
 
 
+class SyncRetryTest(unittest.TestCase):
+    """#489: 保存先との同期で索引に書けなかった行は覚えに残さず、書けるようになってから同期し直すと索引に残る"""
+
+    def test_failed_sync_write_is_not_kept_and_resync_saves(self):
+        from PIL import Image
+        with TemporaryDirectory() as folder:
+            works = Path(folder) / "works"
+            works.mkdir()
+            png = works / "work.png"
+            Image.new("RGB", (4, 4), "red").save(png)
+            data = png.read_bytes()
+            lib = Library(Path(folder) / "library")
+            with mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    lib.sync(works)
+            self.assertEqual(lib.items, [])
+            self.assertEqual(lib.sync(works), {"added": 1, "dropped": 0})
+            self.assertEqual([i["path"] for i in Library(lib.root).items], [str(png)])
+            self.assertEqual(lib.sync(works), {"added": 0, "dropped": 0})   # 重ねて足さない
+            self.assertEqual(len(Library(lib.root).items), 1)
+            self.assertEqual(png.read_bytes(), data)   # 絵のファイルには触らない
+
+
 class CheckLibraryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()
