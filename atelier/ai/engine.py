@@ -2544,7 +2544,8 @@ class Studio:
                 self.last_passed, self.last_left = bool(checked and not left), list(left)
             path = self._save(image, seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style, model=self.painter.model,
                                                 hand_rounds=getattr(self, "hand_rounds", []), redraws=redraws, passed=checked and not left,
-                                                director=plan.record()))
+                                                director=plan.record()),
+                              unfinished=bool(left))   # 崩れの確かな絵は未完成の印を付ける。検品できなかっただけの絵とは分ける（#510）
             self._learn(path, text, asked_prompt, left, missing_all, checked and not left, explored, style=style,
                         size=getattr(image, "size", None))
             if not getattr(self, "proposal", False):
@@ -3158,14 +3159,14 @@ class Studio:
         from atelier.ai import finishers
         finishers.write_record(path, "check.json", res)
 
-    def _save(self, image, seed: int, meta: dict, where: Path | None = None, tag: str = "") -> Path:
+    def _save(self, image, seed: int, meta: dict, where: Path | None = None, tag: str = "", unfinished: bool = False) -> Path:
         """絵を残し、頼み・描く言葉・種・作風・模型を PNG の文字の欄に埋める。履歴から同じ設定で描き直すため。
         保存先には絵だけを 1 枚置く（書き方は atelier/files/storage.py の 1 か所。崩れの残った絵は未完成の印が付く）"""
         import time
         from atelier.files import storage
         day = Path(where) if where is not None else storage.day_folder(self.out)   # 日付ごとのフォルダに分ける。前に保存した絵は動かさない
         # 種を固定して描き直しても前の絵を消さない。tag は同じ種の別の絵（案を仕上げた絵）を、元の絵と同じ秒でも別の名前にする
-        return storage.save_png(image, day, f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}", meta)
+        return storage.save_png(image, day, f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}{tag}", meta, unfinished=unfinished)
 
     def _fix_once(self, before, mask, prompt, seed, strength, k, count, say, reference, ref_scale):
         """1 回直して、縁に出た継ぎ目だけを元に戻し、残る所を細く描き直す"""
