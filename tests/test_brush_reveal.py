@@ -258,3 +258,51 @@ class ErasedLineStageTest(unittest.TestCase):
         self.assertTrue((mid == 255).any() and (mid == 0).any())
         self.assertIsNotNone(plan.tip(tm))   # 消している間も消しゴムがある
         self.assertEqual(plan.tip_kind(tm), "erase")
+
+
+class TipScrollTest(unittest.TestCase):
+    def test_zoomed_scroll_leaves_no_old_tip_on_screen(self):
+        """拡大して描く様子を見ながら絵を動かしても（スクロール）、前のコマの筆先の丸が画面に残らない。
+        筆先の丸は拡大しても画面の大きさのまま（ItemIgnoresTransformations）で、前の所を Qt が覚えた画面の座標で描き直すと、
+        スクロールで画面の画素がずれたコマで前の丸が残った（B-371 の測りで Plus の塗り・細部・影に 1 コマずつ）。
+        筆先を動かした・隠したコマと同じコマで絵を動かす順も見る。画面の写し（実際に画面に出ている画素）と描き直した画面を比べる"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QColor, QGuiApplication, QPainter
+        from PySide6.QtWidgets import QApplication
+        from atelier.app.window.image_convert import qimage_to_pil
+        from atelier.paint.brush_reveal import Player
+        from tests.test_detail_inset import make_canvas
+        c = make_canvas(600, 600)
+        c.backdrop = None
+        q = QPainter(c.layers[c.current].image)
+        q.fillRect(0, 0, 600, 600, QColor(80, 90, 200))   # 塗りの上（筆先の丸が目立つ色）
+        q.end()
+        c.items[c.current].update()
+        p = Player(c)
+
+        def stale():
+            for _ in range(4):
+                QApplication.processEvents()
+            vp = c.viewport()
+            o = vp.mapTo(c, QPoint(0, 0))
+            store = QGuiApplication.primaryScreen().grabWindow(c.winId()).toImage().copy(o.x(), o.y(), vp.width(), vp.height())
+            a = np.asarray(qimage_to_pil(store).convert("RGB"), np.int16)
+            b = np.asarray(qimage_to_pil(vp.grab().toImage()).convert("RGB"), np.int16)
+            return int((np.abs(a - b).max(axis=2) > 24).sum())
+
+        x, y = 300.0, 300.0
+        c.centerOn(x, y)
+        p._tip((x, y, 6.0))
+        worst = stale()
+        c.set_zoom(3.0)   # 描いている途中に拡大する
+        c.centerOn(x, y)
+        bar = c.verticalScrollBar()
+        for i in range(12):
+            if i % 3 == 2:
+                p._tip(None)   # 筆が紙から離れて丸を隠したコマ
+            else:
+                x, y = x + 3.0, y + 2.0
+                p._tip((x, y, 6.0))
+            bar.setValue(bar.value() + 9)   # 同じコマで利用者が絵を少し動かす
+            worst = max(worst, stale())
+        self.assertEqual(worst, 0, f"スクロールのあとに前のコマの筆先の丸が画面に残った（最大 {worst} 画素）")

@@ -128,8 +128,11 @@ class ProDetailRestoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             got = phases.draw(pa.FakePainter(ref), "1girl, swordswoman, red scarf, armor", pa.SEED, ref.size, Path(folder),
                               checks=Clean, prefer_quality=True, original_request="1girl", on_preview=preview)
-        row = next(r for r in got["phases"] if r.get("phase") == "仕上げ")
-        self.assertGreater(row["numbers"]["restored_px"], 0, row["numbers"])
+        # got["phases"] は工程ごとの最後の回の記録。検品できなかった所（透け・目の色）が残ると、崩れとして扱って仕上げの工程を足し、
+        # 仕上げに 2 回入る。2 回目は同じ絵に手本合わせを重ねない（phases.d_finish の finish_done）ので、戻した画素は 1 回目の記録にある
+        rows = [r for r in got["history"] if r.get("phase") == "仕上げ" and "mend" not in r]
+        self.assertTrue(rows)
+        self.assertGreater(max(r["numbers"].get("restored_px", 0) for r in rows), 0, [r["numbers"] for r in rows])
         before = float((_gap(ref, last["ハイライト"]) > 30).mean())
         after = float((_gap(ref, last["仕上げ"]) > 30).mean())
         self.assertGreater(before, 0)

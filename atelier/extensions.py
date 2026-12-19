@@ -141,6 +141,32 @@ def load_dropins(root) -> list[str]:
     return names
 
 
+def dropin_roots(home, windows: bool | None = None, env=None) -> list:
+    """拡張の置き場の一覧。ほかのアプリのインストーラーは決まった置き場 %ProgramData%\\AtelIer\\extensions に置くので、
+    ATELIER_HOME で本体の置き場をほかへ向けていても、そこを見る（見ないと導入が成功と出てもメニューに出なかった。#540）。
+    本体の置き場（home/extensions）は後ろに置き、同じ名前の拡張は本体の置き場の物を勝たせる（register は後の物で入れ替える）"""
+    from pathlib import Path
+    if windows is None:
+        windows = sys.platform == "win32"
+    env = os.environ if env is None else env
+    own = Path(home) / "extensions"
+    roots = []
+    if windows:
+        shared = Path(env.get("ProgramData") or "C:\\ProgramData") / "AtelIer" / "extensions"
+        if os.path.normcase(str(shared)) != os.path.normcase(str(own)):
+            roots.append(shared)
+    roots.append(own)
+    return roots
+
+
+def load_all_dropins(home, windows: bool | None = None, env=None) -> list[str]:
+    """拡張の置き場をすべて読む。返すのは登録した拡張の名前"""
+    names: list[str] = []
+    for root in dropin_roots(home, windows, env):
+        names += load_dropins(root)
+    return names
+
+
 def attach_all(window) -> None:
     """登録した拡張を、窓に 1 つずつ付ける。窓のメニューと欄を作り終えたあとに呼ぶ"""
     load_bundled()

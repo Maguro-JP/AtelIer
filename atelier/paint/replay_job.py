@@ -42,6 +42,7 @@ class ReplayJob:
     # 前は人の筆の PRO_SPEED 倍（270×976 で 1 コマ 30 画素、半径 18 の筆の 1.7 倍）だけで決め、筆の丸より大きな塊が
     # コマごとに現れ、筆を上げて運ぶ所は 1 コマに 76 画素（半径の 4.2 倍）飛んだ。太い筆の人の筆の速さは 1 コマに半径の 0.42 倍ほど
     STEP_R = 0.5
+    START_AHEAD = 2.0   # 塗る順を作り終える前に描き始めるとき、先に貯めておく運びの秒（塗る速さで数える。私の推測）
 
     def __init__(self, before, after, existing, sample=None, below=None, tool: str = "brush", opaque: bool = False,
                  allow_white: bool = False, under=None, exact: bool = False, light: bool = False):
@@ -185,12 +186,16 @@ class ReplayJob:
             raise self._error
         self.dabs = []
         if not self._started:
-            # 塗る順を全部作り終えるまで待つ（描き始めてから裏の計算に追いついて筆が止まらないように）
-            if not self._planned:
+            # 描き始めるのは、塗る順を全部作り終えたときか、先に出来た運びが START_AHEAD 秒ぶん貯まったとき
+            # （human_paint.plan は色の面ごとに運びを出すので、全部を待たずに塗り始められる。貯めてから始めるので、
+            # 描き始めてすぐ裏の計算に追いついて止まることは少ない。追いついたコマは wait_frames に数える）。
+            # 前は全部を作り終えるまで待ち、色の工程の始めごとに画面が 1〜数秒止まった
+            if self.speed is None:
+                self._start_speed()
+            if not self._planned and self._path_ahead(1.0 / self.TRAVEL_X) < self.speed * 60.0 * self.START_AHEAD:
                 return None
             if self._error is not None:
                 raise self._error
-            self._start_speed()
             self._started = True
         # この回（画面の 1 回のコマ）に置いた色。画面のコマが遅れて n が 2 以上でも、前の色の終わりと次の色の始めを同じ回に
         # まとめない（色を替えるのは、前の色のストロークを描き終えて筆を上げた次の回。#466）
@@ -199,6 +204,7 @@ class ReplayJob:
             self._budget = min(self._budget, 0.0) + self.speed
             self.frames += 1
             moved = False
+            painted = False   # このコマで画素を置いたか
             while True:
                 planned = self._planned   # 先に読む（読んだあとに計算が最後の運びを足して終えても、取りこぼさない）
                 with self._lock:
@@ -219,13 +225,19 @@ class ReplayJob:
                         break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
+                if painted and not len(idx) and not self._up:
+                    break   # 画素を置いたコマは、置く画素の無い区切りを速く運ぶ前で止める（置いた所から離れた所に筆を進めない）
                 if color is not None and self._shown_value is not None and self._rgba(color) != self._shown_value:
                     return self._pos   # 次の色は次の回から（この回は前の色のストロークを終えて筆を上げた所で止める）
                 if self._pos is not None:
                     # 筆を上げて運ぶ所は TRAVEL_X 倍の速さ、塗る所は一定の速さ。区切りの終わりまで届かないコマは、
                     # そのコマの道のりの分だけ筆先を進め、筆先が通り過ぎた所までの画素を置く（1 コマで跳ばない）。
                     # 前は画素を区切りの終わりで置いたので、筆先の後ろで区切りの丸ごとが遅れて一度に現れた
-                    rate = (self.TRAVEL_X if self._up else 1.0) * self._fine(tip[2])
+                    # 上げて運ぶ所は画素を置かず、筆の印も出さない（F103）ので、画面は変わらない。運ぶ道のりを筆の半径で刻むと
+                    # （細い筆の半径 2 で 1 コマ 2.5 画素）、絵の端から端へ移る間ずっと画面が止まって見えた（実寸の Pro の色の工程で、
+                    # 止まっている秒の多くがこの運びだった）。上げて運ぶ所は筆の太さによらず、塗る速さの TRAVEL_X 倍で運ぶ。
+                    # 紙に付けたままでも、置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので、同じ速さで運ぶ
+                    rate = self.TRAVEL_X if (self._up or not len(idx)) else self._fine(tip[2])
                     gap = math.dist(self._pos[:2], tip[:2])
                     if gap > self._budget * rate:
                         k = self._budget * rate / gap
@@ -237,6 +249,7 @@ class ReplayJob:
                             if color is not None:
                                 self._take_color(color)
                             self._put_upto(idx, capsules, self._pos)
+                            painted = True
                         break
                     self._budget -= gap / rate
                 self._at += 1
@@ -251,6 +264,7 @@ class ReplayJob:
                 if len(idx):
                     self._put(idx)
                     self.dabs.extend(capsules)
+                    painted = True
         return self._pos
 
     @staticmethod

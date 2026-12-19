@@ -1492,12 +1492,17 @@ class FixAndBatchTest(unittest.TestCase):
         def fake(**kw):
             seen.update(size=kw["image"].size, strength=kw["strength"])
             return SimpleNamespace(images=[Image.new("RGB", kw["image"].size, "red")])
+        from unittest import mock
         p = Painter("x")
         p._pipe, p._inpaint = SimpleNamespace(device="cpu"), fake
         img = Image.effect_noise((203, 157), 60).convert("RGB")
         m = Image.new("L", img.size, 0)
         m.paste(255, (60, 40, 140, 120))
-        out = p.redraw("smile", 1, img, m)
+        # 広げる倍率は空いている RAM の予算で 1.5 → 1.25 → 1.0 と下がる（Painter.redraw_scale、下げ方は tests/test_membudget.py が見る）。
+        # 空きを測ったまま描くと、空きが 8 GB ほどの機械では広げずに描き、この試験が機械の空きで通ったり落ちたりした。
+        # ここで見るのは広げて描いて戻す形なので、空きを十分にして測る
+        with mock.patch("atelier.ai.engine.free_ram_gb", lambda: 64.0):
+            out = p.redraw("smile", 1, img, m)
         self.assertEqual(out.size, img.size)
         self.assertEqual(seen["size"], (304, 240))                    # 絵全体を 1.5 倍（304x236）にし、8 の倍数へは端を足す
         self.assertLess(seen["strength"], 0.5)                        # 既定は少しだけ直す

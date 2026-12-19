@@ -5,16 +5,104 @@ AI の絵のレイヤーに線を描いてしまったり、名前を変えら�
 上にあるレイヤーを上に並べる（作画ソフトと同じ順）。選んでいるレイヤーは太字と「✎」で示す。
 「トーン」のレイヤー（Pro の頼みの網点）を選んだときだけ、模様と配置量を別々に変える欄を不透明度の下に出す。
 ほかのレイヤーでは出さない（使わない欄で枠を取らない）。変えるとその場で絵が描き直り、元に戻すで戻る。
+行の右端の「ピックアップ」のチェックボックスを入れると、そのレイヤーを画面の一番上に重ねて見せ、外すと元の見え方に戻る
+（右クリックにも同じチェックの項目）。並びは動かさず画面の重ね順だけを変える（canvas.set_front）。
+左のチェックボックス（表示）と取り違えないよう、右のチェックボックスには「ピックアップ」と小さく書き添える。
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
-                               QSlider, QVBoxLayout, QWidget)
+                               QSlider, QStyledItemDelegate, QToolTip, QVBoxLayout, QWidget)
 
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
+ROLE_FRONT = Qt.UserRole + 1   # ピックアップしているレイヤーの行
+PICKUP = "ピックアップ"
+PICKUP_TIP = ("ピックアップ: 入れると、このレイヤーを画面の一番上に重ねて見せます（隠したレイヤーも見えます）。"
+              "外すと元の見え方に戻ります。レイヤーの順番・保存・書き出しは変わらず、描く先も選んでいるレイヤーのままです。"
+              "ピックアップできるのは 1 枚だけです")
+BOX = 14   # チェックボックスの大きさ
+
+
+def _small(font: QFont) -> QFont:
+    f = QFont(font)
+    f.setPointSizeF(max(7.0, f.pointSizeF() * 0.8))
+    return f
+
+
+def front_rect(row: QRect, font: QFont | None = None) -> QRect:
+    """行の四角の中の、右端の「ピックアップ」のチェックボックスと添え書きの四角（押せる所）"""
+    from PySide6.QtGui import QFontMetrics
+    text_w = QFontMetrics(_small(font or QFont())).horizontalAdvance(PICKUP)
+    w = BOX + 4 + text_w + 4
+    return QRect(row.right() - w - 4, row.center().y() - 10, w, 20)
+
+
+class FrontDelegate(QStyledItemDelegate):
+    """レイヤーの行の右端に「ピックアップ」のチェックボックスを描く（赤ペンの行には出さない）"""
+
+    def paint(self, p, option, index):
+        i = index.data(ROLE_INDEX)
+        if i is None or i < 0:
+            super().paint(p, option, index)
+            return
+        from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QStyleOptionViewItem
+        r = front_rect(option.rect, option.font)
+        # 行の地（選んだ色）は行の幅いっぱいに塗り、名前は印の手前で切る（長い名前がチェックボックスに重ならないように）
+        style = option.widget.style() if option.widget is not None else QApplication.style()
+        full = QStyleOptionViewItem(option)
+        self.initStyleOption(full, index)
+        style.drawPrimitive(QStyle.PE_PanelItemViewItem, full, p, option.widget)
+        narrow = QStyleOptionViewItem(option)
+        narrow.rect = QRect(option.rect.left(), option.rect.top(), r.left() - 4 - option.rect.left(), option.rect.height())
+        narrow.state &= ~QStyle.State_HasFocus   # 切った所に枠の線を出さない
+        super().paint(p, narrow, index)
+        box = QStyleOptionButton()
+        box.rect = QRect(r.x() + 2, r.center().y() - BOX // 2, BOX, BOX)
+        box.state = QStyle.State_Enabled | (QStyle.State_On if index.data(ROLE_FRONT) else QStyle.State_Off)
+        box.palette = option.palette
+        style.drawPrimitive(QStyle.PE_IndicatorCheckBox, box, p, option.widget)
+        p.save()
+        p.setFont(_small(option.font))
+        selected = bool(option.state & QStyle.State_Selected)
+        p.setPen(option.palette.color(QPalette.HighlightedText if selected else QPalette.Text))
+        p.drawText(QRect(box.rect.right() + 4, r.y(), r.right() - box.rect.right() - 4, r.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, PICKUP)
+        p.restore()
+
+
+class FrontClicks(QObject):
+    """一覧の上で、行の右端の「ピックアップ」を押したら切り替え、その上ではピックアップの説明をツールチップに出す"""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel = panel
+
+    def _layer_at(self, pos) -> int | None:
+        lst = self.panel.list
+        item = lst.itemAt(pos)
+        if item is None:
+            return None
+        i = item.data(ROLE_INDEX)
+        if i is None or i < 0 or not front_rect(lst.visualItemRect(item), lst.font()).contains(pos):
+            return None
+        return i
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) and e.button() == Qt.LeftButton:
+            i = self._layer_at(e.position().toPoint())
+            if i is not None:
+                if t == QEvent.MouseButtonPress:
+                    self.panel.toggle_front(i)
+                return True   # 押しても選び直し・名前の編集・ドラッグを始めない
+        elif t == QEvent.ToolTip:
+            if self._layer_at(e.pos()) is not None:
+                QToolTip.showText(e.globalPos(), PICKUP_TIP, self.panel.list.viewport())
+                return True
+        return False
 
 
 def thumbnail(image, size: int = THUMB) -> QPixmap:
@@ -54,6 +142,10 @@ class LayerPanel(QWidget):
         from PySide6.QtGui import QKeySequence, QShortcut
         QShortcut(QKeySequence.Delete, self.list, activated=self._delete)
         self.list.currentRowChanged.connect(self._selected)
+        self.list.setItemDelegate(FrontDelegate(self.list))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # 長い名前は横に流さず、印の手前で省く
+        self.list.viewport().installEventFilter(FrontClicks(self))
+        self.list.viewport().setMouseTracking(True)
         self.active = QLabel()
         self.active.setToolTip("線を描くレイヤー")
         self.opacity = QSlider(Qt.Horizontal)
@@ -221,6 +313,7 @@ class LayerPanel(QWidget):
             self.list.addItem(item)
             if keep == -n:
                 keep_item = item
+        front = c.front_index()
         live_ids = {id(layer) for layer in c.layers}
         self._icons = {key: value for key, value in self._icons.items() if key in live_ids}
         for i in reversed(range(len(c.layers))):
@@ -234,11 +327,13 @@ class LayerPanel(QWidget):
             item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(ROLE_INDEX, i)
+            item.setData(ROLE_FRONT, i == front)
             f = QFont(item.font())
             f.setBold(on)
             item.setFont(f)
             marks = ("✎ " if on else "") + ("ロック中 " if layer.locked else "")
-            item.setToolTip(marks + layer.name + ("（隠しています）" if not layer.visible else ""))
+            item.setToolTip(marks + layer.name + ("（隠しています）" if not layer.visible else "") +
+                            ("\nピックアップしています（画面の一番上に重ねて見せています）" if i == front else ""))
             self.list.addItem(item)
             if on and keep_item is None:
                 self.list.setCurrentItem(item)
@@ -329,7 +424,8 @@ class LayerPanel(QWidget):
                 m.addAction(f"赤ペン {n} を消す", lambda: self.canvas.redpen.remove(n))
                 m.addAction("赤ペンの印を全部消す", self.canvas.redpen.clear)
             else:
-                self.canvas.select(item.data(ROLE_INDEX))
+                i = item.data(ROLE_INDEX)   # select は一覧を作り直して item を消すので、番号は先に取る
+                self.canvas.select(i)
                 S = self.shared
                 # コピー・切り取り・貼り付け・複製は、メニューと同じ操作（同じキー）を出す
                 if S:
@@ -350,6 +446,11 @@ class LayerPanel(QWidget):
                     m.addAction(S["merge_down"])
                 else:
                     m.addAction("下のレイヤーと結合", self.canvas.merge_down)
+                pick = m.addAction(PICKUP)
+                pick.setCheckable(True)
+                pick.setChecked(self.canvas.front_index() == i)
+                pick.setToolTip(PICKUP_TIP)
+                pick.toggled.connect(lambda on: self.canvas.set_front(i if on else None))
                 m.addAction("名前を変える", self.rename_current)
                 m.addAction("ロックを切り替える", self.toggle_lock)
         m.addAction("見えているレイヤーを結合", self.canvas.merge_visible)
@@ -358,6 +459,10 @@ class LayerPanel(QWidget):
             m.addAction("この右クリックを編集…", lambda: w.edit_context_menu("レイヤー")).setToolTip("項目を出す・隠す・並べ替える")
             w.arrange_context("レイヤー", m)
         return m
+
+    def toggle_front(self, i: int):
+        """行の右端の「ピックアップ」のチェックボックス。入れるとピックアップし、外すと元の見え方に戻す（選んでいるレイヤーは変えない）"""
+        self.canvas.toggle_front(i)
 
     def _delete(self):
         """「－」。赤ペンの行を選んでいればその印だけを消し、ほかは選んでいるレイヤーを消す"""

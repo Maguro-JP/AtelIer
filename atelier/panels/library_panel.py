@@ -115,8 +115,81 @@ class LibraryCheckDialog(QDialog):
             QMessageBox.warning(self, "保存できませんでした", str(e))
 
 
+class RowGrid(QListWidget):
+    """サムネイルの並び。ホイールの 1 目盛りでちょうど 1 段動き、止まった所では一番上の行の上端を一覧の上端にそろえる。
+
+    Qt の既定では 1 目盛りで 3 行分動き、その 1 行分も先頭の項目の高さ（格子の高さより 1〜2 画素短い）で数えるので、
+    見たい絵を飛ばし、回すたびに上端が少しずつずれていった。動く量は格子の高さで数え、スクロールバーの
+    位置はいつも段の境目に丸める（つかんで動かしたあとも、窓やサムネイルの大きさが変わったあとも）。
+    """
+    NOTCH = 120   # ホイールの 1 目盛り（Qt の angleDelta の単位）
+
+    def __init__(self):
+        super().__init__()
+        self._wheel = 0   # 1 目盛りに満たない細かい量（トラックパッドなど）をためておく
+        self._last = 0
+        sb = self.verticalScrollBar()
+        sb.valueChanged.connect(self._snap)
+        sb.rangeChanged.connect(lambda *_: self._fit_bar())
+        sb.sliderReleased.connect(self._snap)
+
+    def row_pitch(self) -> int:
+        g = self.gridSize()
+        h = g.height() if g.isValid() else self.sizeHintForRow(0)
+        return max(1, h + self.spacing())
+
+    def _fit_bar(self):
+        """1 段ずつの量・見えている段の数だけの 1 頁・段の境目で終わる最大値にする（最後の段も上端がそろう）"""
+        sb = self.verticalScrollBar()
+        p = self.row_pitch()
+        if sb.singleStep() != p:
+            sb.setSingleStep(p)
+        page = max(p, self.viewport().height() // p * p)
+        if sb.pageStep() != page:
+            sb.setPageStep(page)
+        top = -(-sb.maximum() // p) * p
+        if sb.maximum() != top:
+            sb.setMaximum(top)
+        self._snap()
+
+    def _snap(self, *_):
+        sb = self.verticalScrollBar()
+        if sb.isSliderDown():
+            return   # つかんでいる間は手に付いてくるようにし、放したときにそろえる
+        v, p = sb.value(), self.row_pitch()
+        if v % p:
+            # 下へ動いたときは切り上げ、上へ動いたときは切り捨てる（見せたい項目が丸めで隠れないように）
+            v = -(-v // p) * p if v > self._last else v // p * p
+            v = min(v, sb.maximum())
+            sb.setValue(v if v % p == 0 else v // p * p)
+            return   # setValue が valueChanged を出し、そこで _last を進める
+        self._last = v
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        self._fit_bar()
+
+    def wheelEvent(self, e):
+        dy = e.angleDelta().y()
+        if dy == 0 and e.pixelDelta().y() == 0:
+            return super().wheelEvent(e)   # 横のホイールは今までどおり
+        if dy == 0:   # 量を画素でしか言わない機器は、1 段の高さを 1 目盛りとして数える
+            dy = round(e.pixelDelta().y() * self.NOTCH / self.row_pitch())
+        if (dy > 0) != (self._wheel > 0) and self._wheel:
+            self._wheel = 0   # 向きが変わったら、ためた分を捨てる
+        self._wheel += dy
+        rows = int(self._wheel / self.NOTCH)   # 0 へ向けて切る（上も下も同じ扱い）
+        e.accept()
+        if not rows:
+            return
+        self._wheel -= rows * self.NOTCH
+        sb = self.verticalScrollBar()
+        p = self.row_pitch()
+        sb.setValue(sb.value() // p * p - rows * p)
+
+
 def _grid() -> QListWidget:
-    v = QListWidget()
+    v = RowGrid()
     v.setViewMode(QListView.IconMode)
     v.setIconSize(QSize(88, 120))
     v.setGridSize(QSize(100, 150))

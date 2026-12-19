@@ -630,6 +630,21 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
 from atelier.ai import pro_design  # noqa: E402
 PLUS_STAGE = "下絵なぞり・"   # 生成した絵（下絵）をなぞって描く段の印。Pro で道具から描いた絵と取り違えないための名前
 PLUS_NOT_YET: tuple[str, ...] = ()
+# 利用者に見せる段の名前。内部の名前（PLUS_STAGE、「生成した下敷き」「修正後なぞり・補修」）は窓・記録・試験が段の見分けに
+# 使うので変えず、見せるときだけ人の絵描きの工程の言葉に直す（元の絵を写しているように読める言葉を出さない）
+SHOWN_NAMES = {"生成した下敷き": "構想", "修正後なぞり・補修": "補修"}
+
+
+def stage_label(name) -> str:
+    """段の名前を、進み具合の欄・状態の帯・会話に出す名前にする。「下絵なぞり・線画」は「線画」"""
+    name = str(name or "")
+    if name in SHOWN_NAMES:
+        return SHOWN_NAMES[name]
+    if name.startswith(PLUS_STAGE):
+        return name[len(PLUS_STAGE):]
+    return name
+
+
 PLUS_PHASES = tuple(name for name in pro_design.NAMES if name not in PLUS_NOT_YET)
 PLUS_LINES = tuple(p.layer for p in pro_design.LINES if p.name not in PLUS_NOT_YET)
 PLUS_COLORS = tuple(p.layer for p in pro_design.COLORS if p.name not in PLUS_NOT_YET)
@@ -762,7 +777,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         if name in always:
             always.remove(name)
         n=shown[0]+len(always)
-        say(f"工程 {shown[0]}/{n}「{name}」")
+        say(f"工程 {shown[0]}/{n}「{stage_label(name)}」")
         say(count_note(shown[0],n,shown[0]))   # Plus は描き直さないので、累計は見せた段の数と同じ
 
     def drop(name):

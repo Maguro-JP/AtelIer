@@ -31,17 +31,22 @@ class ProBrushHumanSpeedTest(unittest.TestCase):
         job = ReplayJob(Image.new("RGB", figure.size, "white"), figure, np.zeros((h, w, 4), np.uint8), opaque=True)
         job.begin()
         end = time.time() + 300
-        while job.advance(1) is None and not job.done and time.time() < end:
-            time.sleep(0.05)   # 裏のスレッドが筆の運びを作り終えるまで（描き始める前は筆を出さない）
+        # 裏のスレッドが筆の運びを作り終えるまで待ってから進める。窓は運びが START_AHEAD 秒ぶん貯まると描き始めるが（B-374）、
+        # この試験はコマの間を空けずに進めるので、作り終える前に進めると裏の計算に追いついた待ちのコマが混ざる（速さを測る試験）
+        while not job._planned and time.time() < end:
+            time.sleep(0.05)
+        job.advance(1)
         human = tool_motion.TOOLS["brush"].speed_px(tool_motion.px_per_mm(figure.size)) / 60.0 * tool_motion.PRO_SPEED
         self.assertAlmostEqual(human, job.speed, delta=human * 1e-6, msg="筆の速さが決めた速さ（人の筆の PRO_SPEED 倍）と違う")
         moves, prev = [], None
         while not job.done:
-            strokes = job.strokes
+            strokes, at = job.strokes, job._at
             job.advance(1)
             tip = job.tip if job.touching else None
+            # 置く画素の無い区切り（塗り終えた所を通ってつなぐ所）は画面が変わらないので速く運ぶ（B-374）。そのコマは塗る速さに数えない
+            glided = any(e[0] == "move" and not len(e[2]) for e in job._events[at:job._at + 1])
             # 紙に付けたまま 1 コマを通したコマだけを見る（筆を上げて運び、置き直したコマは運ぶ速さが混ざる）
-            if tip is not None and prev is not None and job.strokes == strokes:
+            if tip is not None and prev is not None and job.strokes == strokes and not glided:
                 limit = min(human, ReplayJob.STEP_R * max(tip[2], prev[2]))
                 moves.append(math.dist(prev[:2], tip[:2]) / limit)
             prev = tip if tip is not None else None

@@ -198,8 +198,14 @@ class PreciseTest(LW.Base):
     def test_precise_mode(self):
         from atelier.ai import phase_tools as pt
         from atelier.ui import layouts as L
+        from atelier.app.settings import PRECISE
         w = self.w
-        self.studio.way = "phases"
+        # 描く前に窓が設定の描き方を描き手に効かせる（#431）ので、Studio.way を直に書くだけでは、前に残った設定の描き方
+        # （既定は AI モード）で描き、工程が始まる前に終わった。Pro は窓の描き方の欄で選び、残っていた設定は試験のあとに戻す
+        old_way = w.settings.store.value("draw_way")
+        self.addCleanup(lambda: w.settings.store.remove("draw_way") if old_way is None else w.settings.set("draw_way", old_way))
+        w.choose_way(PRECISE)
+        self.assertEqual(self.studio.way, "phases")
         w.size_pick.addItem("配置試験", (256, 384))
         w.size_pick.setCurrentIndex(w.size_pick.count() - 1)
         C, _ = TP.checks(False)

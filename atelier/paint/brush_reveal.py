@@ -1042,6 +1042,8 @@ class Player:
         self.placing = False   # AI の結果を置いている間は True。置いたことでレイヤーが変わっても、今の筆を飛ばさない
         self.token = 0
         self.tip_item = None
+        self._tip_drawn = None   # 前に出した筆先の丸（場面の x, y と画面の半径 rx, ry）。動いたら前と今の所を描き直す
+        self._tip_recent = []    # 最後に描き直しを頼んだ筆先の丸の所（場面の座標）。スクロールしたらもう一度頼む
         self.shown: Image.Image | None = None   # 重ね絵として見せたままの途中の絵（次の移りの出発点）
         self.on_fail = None    # 運びを作れなかったときに理由を 1 行で受け取る口（窓が知らせに出す）。前は黙って最後の絵にしていた
         self.failed = ""       # 最後に運びを作れなかった理由（作れたら空）
@@ -1734,8 +1736,12 @@ class Player:
             self.tip_item.setPen(QPen(QColor(30, 30, 30, 200)))
             self.tip_item.setBrush(QBrush(QColor(30, 30, 30, 150)))
             self.tip_item.setFlag(QGraphicsEllipseItem.ItemIgnoresTransformations, True)
+            for bar in (getattr(self.canvas, "horizontalScrollBar", None), getattr(self.canvas, "verticalScrollBar", None)):
+                if bar is not None:
+                    bar().valueChanged.connect(lambda _v: self._tip_repaint())
         if pos is None:
             self.tip_item.setVisible(False)
+            self._tip_moved(None)
             return
         x, y, r = pos
         if not drawing:
@@ -1768,3 +1774,26 @@ class Player:
         self.tip_item.setRect(-rx, -ry, 2 * rx, 2 * ry)
         self.tip_item.setPos(x * w / fw, y * h / fh)
         self.tip_item.setVisible(True)
+        self._tip_moved((x * w / fw, y * h / fh, rx, ry))
+
+    def _tip_moved(self, now):
+        """前に出した筆先の丸の所と今の所を、いまの表示の向きで画面の座標に直して描き直す。
+        筆先の丸は拡大しても画面の大きさのまま（ItemIgnoresTransformations）なので、前の所を Qt が覚えた画面の座標で
+        描き直させると、拡大のあとに絵を動かした（Qt はスクロールで画面の画素をずらして使い回す）コマで、
+        ずれた所に動いた前の丸が残ることがあった（B-371 の測り）。場面の座標で覚えておけば、ずれた先を描き直せる（detail_inset と同じ）"""
+        self._tip_recent = [b for b in (self._tip_drawn, now) if b is not None]
+        self._tip_drawn = now
+        self._tip_repaint()
+
+    def _tip_repaint(self):
+        """覚えた筆先の丸の所（場面の座標）を、いまの表示の向きで画面に直して描き直す。描き直しを頼んだあと、画面に出る前に
+        絵が動くと、頼んだ所（画面の座標）はずれた画素に付いて行かないので、スクロールしたときにもう一度呼ぶ"""
+        canvas = self.canvas
+        if not (hasattr(canvas, "viewport") and hasattr(canvas, "mapFromScene")):
+            return
+        from PySide6.QtCore import QPointF, QRect
+        vp = canvas.viewport()
+        for sx, sy, rx, ry in getattr(self, "_tip_recent", ()):
+            c = canvas.mapFromScene(QPointF(sx, sy))
+            ex, ey = int(rx) + 4, int(ry) + 4   # 輪郭の線と丸めの分だけ広げる
+            vp.update(QRect(c.x() - ex, c.y() - ey, 2 * ex + 1, 2 * ey + 1))

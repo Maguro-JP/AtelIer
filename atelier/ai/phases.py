@@ -231,8 +231,8 @@ PHASES = [
      "主役の形と位置、頼んだ物", "描かれていない物、地平線の傾き"),
     ("描き込みラフ", "アタリを土台に、題材に要る形と細部を鉛筆だけで描き込み、明暗も鉛筆で示す（構図とアタリの線は変えない）",
      "描き込んだ細部と鉛筆の明暗", "描き込んだ鉛筆の線の数"),
-    ("線画", "細いペンでなぞって、太さのそろった線にする（強弱と仕上げは次の清書。形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、描かれていない物"),
-    ("清書", "G ペンでなぞり直して線に強弱を付け、ゴミを消して線を仕上げる", "輪郭の途切れ、線のメリハリ、ゴミ", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数"),
+    ("線画", "細いペンで、太さのそろった線画を描く（強弱と仕上げは次の清書。形の検品はここまでで済ませる）", "輪郭の途切れ、線のメリハリ、頼んだ物の形", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、描かれていない物"),
+    ("清書", "G ペンで線に強弱を付け、ゴミを消して線を仕上げる", "輪郭の途切れ、線のメリハリ、ゴミ", "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数"),
     ("下塗り", "面ごとの色", "色の塊、色の数", "色の数（colors）"),
     ("光源", "光の向き 1 つ", "光の来る側", "左右・上下の明るさの差（dx, dy）"),
     ("細部", "下塗りした面に、頼みの言葉だけで質感と小さい印を描き足す（線は前の絵のまま。新しい物も質感の言葉も足さず、前より汚れる描き重ねは採らない）", "増えた斑点・ブツブツ", "工程の入り口から増えた斑点とブツブツの数（new_specks、new_bumps）"),
@@ -1162,7 +1162,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         names = NAMES[:5] + ["線の仕上げ"]
         # 線画だけの頼みには清書の工程が無く、線画の工程の中で清書する。線画の説明は清書の工程を足す前の文のまま。
         # 構図ラフ → アタリ → 描き込みラフ → 線画の順は、色まで描く頼みと同じ（Issue #453 の Pro・Plus 共通の線の工程）
-        phase_info = list(phase_info[:4]) + [("線画", "ペンでなぞって描き、清書で仕上げる（形の検品はここまでで済ませる）") + tuple(phase_info[4][2:])] + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
+        phase_info = list(phase_info[:4]) + [("線画", "ペンで線画を描き、清書で仕上げる（形の検品はここまでで済ませる）") + tuple(phase_info[4][2:])] + [("線の仕上げ", "線の質（清書の続き。色には進まない）",
                                           "線の途切れ、線の強弱、ゴミ、頼んだ物" + ("、手・足・顔" if subject_kind(prompt) == "person" else ""),
                                           "外の輪郭の途切れ（gap）、線の明るさの差（contrast）、ゴミの数")]
         items_by_phase = {5: ["ゴミ", "線の強弱", "線の途切れ"]}   # 線の仕上げは線の質を上げる工程なので、線の強弱も扱う（通常の線画では扱わない）。線の途切れはここでも最後に見る
@@ -2125,7 +2125,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if clean_phase:
                     # 清書は 1 つの工程として見える（利用者の設計）。なぞり直した線を捨てず、線画の工程と同じく土台の線の暗さを戻す。
                     # 門の外: 線画の工程の線の暗さの戻し（over_lines）と同じく、v0.1.67 のまま採る（B-145）
-                    say(f"{where}: G ペンのなぞり直しで線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、線画の線の暗さを戻します")
+                    say(f"{where}: G ペンで描き直すと線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、線画の線の暗さを戻します")
                     img = pt.over_lines(raw, img)   # 門の外（理由は 2 行上。B-145）
                 else:
                     say(f"{where}: G ペンの描き重ねで線が薄くなるので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、元の線のまま清書だけします")
@@ -2556,7 +2556,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return got
         if st["image"] is None:
             return {"image": None}
-        cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線画の線をなぞり直します）")
+        cleaned, words, hit, dust_count = gpen_pass(v, "清書", "清書しています（G ペンで線に強弱を付けています）")
         # 清書の工程の絵は清書の線そのもの。ラフ画とアタリは線画までの物で、清書から後の絵（表示用の合成も）には敷かない。
         # 前は薄くしたラフを下に敷いた合成を清書の工程の絵にしていて、ラフとアタリの線（中心線も）が清書の絵に残って見えた
         display = None
@@ -2590,12 +2590,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         base_line = img   # ペンでなぞる前の線。なぞった絵の線が薄れたら、暗さをここから戻す
         s = st["seed"] + v * 1000
         if can_refine:
-            say("ラフをペンでなぞって、線画を描いています")
+            say("ペンで線画を描いています")
             tell(pen_prompt())
             words.append(pen_prompt())
             img = keep_tone(painter.refine(pen_prompt(), s, img, strength=REFINE, on_step=on_step), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
         elif can_line:
-            say("ラフをペンでなぞって、線画を描いています")
+            say("ペンで線画を描いています")
             tell(pen_prompt())
             words.append(pen_prompt())
             img = keep_tone(painter.paint(pen_prompt(), s, on_step=on_step, base=img, strength=LINE_STRENGTH, size=(w, h)), img, "線画")   # 門の外: 下の線の濃さの見張りで見る（B-145）
@@ -2607,7 +2607,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 暗さを乗せて戻す（線の無い所は変えない。線が土台に無い絵では何もしない）
             ink_before, ink_after = pt.ink_share(base_line), pt.ink_share(img)
             if ink_before > 0 and ink_after < ink_before * LINE_INK_KEEP:
-                say(f"ペンなぞりで線が薄くなったので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、土台の線の暗さを戻します")
+                say(f"ペン入れで線が薄くなったので（濃い線 {ink_before:.1%} → {ink_after:.1%}）、土台の線の暗さを戻します")
                 img = pt.over_lines(img, base_line)   # 門の外: 薄くなった線を戻す処理で、戻した線を捨てると薄い線のまま進む（v0.1.67 のまま採る）
         if img is not None and pen_brush in ("pen", "gpen"):
             img = pt.ink_levels(img)   # 門の外: 黒い線にそろえると縁の段と線の間の隙間の値は必ず上がり、門が灰色の線のまま進めた（本物の回 14 回のうち 9 回。B-145）。ペンの線にそろえる（紙は白、線は黒、色の面は紙に戻す）。線のレイヤーは色の上に乗せるので、薄い線・灰色の紙・色の面を残さない
@@ -5447,8 +5447,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
                     guide_atari = i == 2 and (_explicit_scene(st["prompt"]) or prefer_quality) and got.get("lines") is not None
-                    # 影・明暗・ハイライトは、主役の一部だけを変える筆の工程。絵全体の差の平均が小さくても、変わった画素があれば描いた工程
-                    small_stroke = guide_atari or names[i] in ("影", "明暗", "ハイライト") or bool(
+                    # 影・明暗・ハイライトは、主役の一部だけを変える筆の工程。絵全体の差の平均が小さくても、変わった画素があれば描いた工程。
+                    # 仕上げも、手本に寄せて戻す目・指・縁は絵の一部なので同じに数える（前は数千画素を戻しても差の平均が DIFF_MIN に届かず、
+                    # 「描き重ねても絵は変わりませんでした」と言って工程の絵を保存せず、窓へも渡さなかった）
+                    small_stroke = guide_atari or names[i] in ("影", "明暗", "ハイライト", "仕上げ") or bool(
                         got.get("strokes") and (names[i] in ("描き込みラフ", "細部", "ハイライト", "仕上げ")
                                                 or (prefer_quality and i in (LATE_FROM, LATE_FROM + 1)))
                     )

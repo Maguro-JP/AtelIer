@@ -279,7 +279,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
         self.way_pick = QComboBox()
         labels = {
             PRECISE: ("Pro モード", PRECISE + "。工程ごとに検品して描く"),
-            PLUS: ("Plus モード", "生成した絵を透過でなぞる。加工・修正は別機能"),
+            PLUS: ("Plus モード", "構図ラフから仕上げまで、工程を追って描いて見せる。加工・修正は別機能"),
             SELECT: ("Select モード", SELECT + "。案を並べ、採用する1枚を選ぶ。赤ペンの直しも案を並べる"),
             AI_MODE: ("AI モード", AI_MODE),
         }
@@ -287,7 +287,7 @@ class Window(FilesMixin, AiDrawingMixin, PhoneMixin, CompanyMixin, AiResultsMixi
             label, tip = labels[way]
             self.way_pick.addItem(label, way)
             self.way_pick.setItemData(self.way_pick.count() - 1, tip, Qt.ToolTipRole)
-        self.way_pick.setToolTip("描き方。Pro: 工程ごとに検品する。Plus: 生成した絵を透過でなぞる。"
+        self.way_pick.setToolTip("描き方。Pro: 工程ごとに検品する。Plus: 構図ラフから仕上げまで、工程を追って描いて見せる。"
                                  "Select: 案を並べて採用する1枚を選ぶ。AI: 今までの描き方で速く描く")
         self.way_pick.setAccessibleName("描き方")
         self.way_pick.setCurrentIndex(max(0, self.way_pick.findData(self.settings.get("draw_way"))))
@@ -1195,7 +1195,7 @@ def main():
         app.setWindowIcon(QIcon(str(logo.icon_png())))
     from atelier import extensions
     extensions.load_bundled()        # 同梱の拡張
-    extensions.load_dropins(DATA / "extensions")   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md）
+    extensions.load_all_dropins(DATA)   # ほかのアプリのインストーラーが置いた拡張（docs/knowledge/integration.md、#540）
     extensions.load_entry_points()   # 別のパッケージで入れた拡張。窓を作る前に登録する（窓が作り終わりに付ける）
     w = Window()
     w.show()
