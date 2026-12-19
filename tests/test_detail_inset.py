@@ -170,6 +170,36 @@ class DetailInsetTest(unittest.TestCase):
         self.assertGreater(shown, 0, "細い線を描いている間に枠と小窓が出なかった")
         self.assertFalse(c._detail.visible(), "描き終えたのに枠が残った")
 
+    def test_pro_long_pen_lines_keep_the_brush_ring(self):
+        """Pro の線画の長いペンの線でも、筆が紙に付いている間はずっと筆の大きさの円（外縁）を出す。筆の印（穂先と柄、F103）は出さない。
+        0.1.358 で筆の印を外したとき、円も細かい所だけになり、長い線・太い筆の間は何も出ず、どこを描いているか分からなかった（B-362）"""
+        from atelier.paint.tool_player import ToolJob, ToolPlayer
+        c = make_canvas(600, 600)
+        im = Image.new("RGB", (600, 600), "white")
+        dr = ImageDraw.Draw(im)
+        for k in range(3):   # 絵の上から下までの長い線（細かくない所）
+            dr.line((120 + k * 150, 60, 150 + k * 150, 540), fill=(20, 20, 20), width=3)
+        pl = ToolPlayer(c, threaded=False)
+        pl.start(ToolJob(im, "line", "pen"))
+        drawing = ring = mark = 0
+        for _ in range(40000):
+            if not pl.active():
+                break
+            pl.step(0.016)
+            st = pl.tip_state()
+            if st is None or not st[5]:
+                continue
+            drawing += 1
+            d = getattr(c, "_detail", None)
+            ring += int(d is not None and d.ring_visible())
+            tip = getattr(c, "_tool_tip", None)
+            mark += int(tip is not None and tip.isVisible())
+        self.assertFalse(pl.active())
+        self.assertGreater(drawing, 50, "長い線を描いていない")
+        self.assertEqual(ring, drawing, f"描いている {drawing} コマのうち {drawing - ring} コマで筆の円が出ていない")
+        self.assertEqual(mark, 0, "Pro に筆の印（穂先と柄）を出した（F103）")
+        self.assertFalse(c._detail.ring_visible(), "描き終えたのに円が残った")
+
 
 def _rgba(img):
     from atelier.app.window.image_convert import qimage_to_pil_rgba
