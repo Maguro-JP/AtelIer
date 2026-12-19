@@ -116,10 +116,21 @@ _COLOR_WORK = re.compile(r"下塗り|着彩|彩色|色塗り|着色|色を(?:塗
                          r"\b(?:red|blue|green|yellow|purple|pink|orange|brown|white|black) fill\b")
 
 
+# 「白黒の猫」「black and white cat」のように、白黒・モノクロが描く物の 1 つを言うだけの言葉。絵全体の指定（「白黒の絵」「白黒で」
+# 「black and white illustration」）とは分け、線画だけの判定から外す。外さないと、頼んだ背景や首輪の色を塗らなかった（#404）
+_SUBJECT_MONO = re.compile(r"(?:白黒|モノクロ)の(?!絵|画|イラスト|線画|作品|スケッチ|写真|漫画|マンガ|まんが|世界|トーン|$)|"
+                           r"\b(?:black and white|black-and-white|monochrome)\s+(?!(?:drawing|image|illustration|picture|art|artwork|"
+                           r"style|sketch|line ?art|lines|photo|photograph|comic|manga|painting|render|rendering|ink|only|tones?)\b)(?=[a-z])")
+
+
+def _without_subject_mono(text):
+    return _SUBJECT_MONO.sub(" ", text)
+
+
 def wants_line_art(prompt, *, request=None) -> bool:
     """Choose an ink-only output, not a color picture that happens to include ink."""
-    p = (prompt or "").lower()
-    original = (request or "").lower()
+    p = _without_subject_mono((prompt or "").lower())
+    original = _without_subject_mono((request or "").lower())
     if original and (_LINE_ONLY.search(original) or _NO_COLOR.search(original)):
         return True
     if original and _COLOR_WORK.search(original):
@@ -144,13 +155,45 @@ def wants_strong_lines(prompt) -> bool:
     return wants_line_art(prompt) or any(w in p for w in STRONG_LINE_WORDS)
 
 
+# 画材の語が、描き方の指定か、描く物（小物）かを分ける言葉（#405）。「ペンを持つ少女」「a girl holding a pen」
+# 「水彩セット」「a watercolor paint set」は描く物で、工程の画材を変えない。描き方の指定は「鉛筆で」「ペン画」「水彩の風景」
+# 「pencil drawing」「drawn in pencil」「1girl, colored pencil」の形
+_JA_MEDIUM_AFTER = re.compile(r"(?:で|画|の|風|調|タッチ|っぽ|らし|描|書|仕上|$|[、。,，.\s!！?？)）])")
+_EN_STYLE_AFTER = re.compile(r"(?:\s|-)*(?:drawing|sketch|painting|illustration|art|artwork|style|line|lines|linework|lineart|"
+                             r"stroke|strokes|rendering|render|study|work|wash|washes|texture|look|technique|shading|hatching|"
+                             r"and ink|on paper|portrait|piece|image|picture)\b")
+_EN_MEDIUM_BEFORE = re.compile(r"(?:\b(?:drawn|painted|sketched|done|rendered|made|inked|drawing|painting|sketching|draw|paint|sketch)"
+                               r"\s+(?:with|in|using)\s+(?:an?\s+|the\s+)?|\bin\s+)$")
+_EN_PROP_AFTER = re.compile(r"\s*(?:paint\s+)?(?:set|box|case|holder|kit|palette|tube|paint|pan|tin|pouch|cup|pot|sharpener|cap|stand)s?\b")
+_EN_PROP_BEFORE = re.compile(r"\b(?:a|an|the|this|that|her|his|their|my|your|its|our|some|two|three|four|five|several|many|one|"
+                             r"holding|holds|hold|held|carrying|carries|carry|grabbing|grabs|gripping|grips|with|using|uses|"
+                             r"has|have|having|and|or|of)\s+(?:[a-z-]+\s+)?$")
+
+
+def _medium_word(low, words) -> bool:
+    """頼みの言葉（小文字）に、画材の語が描き方の指定として入っているか（描く物の画材は数えない）"""
+    for w in words:
+        for m in re.finditer(r"(?<![a-z])" + re.escape(w) + r"(?:s)?(?![a-z])", low):
+            before, after = low[:m.start()], low[m.end():]
+            if not w.isascii():
+                if _JA_MEDIUM_AFTER.match(after):
+                    return True
+                continue
+            if _EN_STYLE_AFTER.match(after) or _EN_MEDIUM_BEFORE.search(before):
+                return True
+            if _EN_PROP_AFTER.match(after) or _EN_PROP_BEFORE.search(before):
+                continue
+            return True
+    return False
+
+
 def request_medium(prompt):
     """頼みの言葉に画材の指定があれば、その画材（draw_tools の BRUSHES の名前）。無ければ None。
     「鉛筆の画像」のような指定がある場合だけ、その指定の画材で描く（利用者の指示、2026-11-27）。
-    指定は工程の既定の画材（ラフ=鉛筆、線画=ペン、清書=Gペン）より勝つ"""
+    指定は工程の既定の画材（ラフ=鉛筆、線画=ペン、清書=Gペン）より勝つ。描く物として出てくる画材（ペンを持つ人、水彩セット）は指定にしない"""
     low = (prompt or "").lower()
     for kind, words in MEDIUM_WORDS:
-        if _has_word(low, words):
+        if _medium_word(low, words):
             return kind
     return None
 
@@ -162,7 +205,7 @@ def request_tool_medium(prompt):
     for w in NOT_MEDIUM:
         low = low.replace(w, " ")
     for kind, words in TOOL_MEDIUM_WORDS:
-        if _has_word(low, words):
+        if _medium_word(low, words):
             return kind
     return request_medium(prompt)
 BASE_COLOR = 0.6   # 下塗り: 線の絵に初めて色をのせるときの描き重ねの強さ（線を残して色を付ける。私の推測）
@@ -1081,6 +1124,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 窓の筆の画材。足した画材（木炭・パステル・筆ペン・硬い鉛筆）の指定は、窓が線の工程を描く筆だけを替える
     tool_medium = request_tool_medium(prompt)
     tool_medium = stage_medium if tool_medium == medium else tool_medium
+    # 足した画材（木炭・パステルなど）の指定は、窓の筆だけでなく、検品する絵と工程の PNG に描く線（ストローク）も同じ画材で描く。
+    # 線の形（強弱・影の斜線）は工程の画材（pen_brush など）で決め、描く筆だけを替える（窓の show_phase と同じ持ち替え）。
+    # 模型に渡す言葉は変えない。前は窓の筆だけが木炭で、検品と PNG はペンの線だった（#422）
+    added_medium = tool_medium if tool_medium != stage_medium else None
+
+    def in_medium(strokes_):
+        return [dict(line, tool=added_medium) for line in strokes_] if added_medium and strokes_ else strokes_
 
     def tell(words):
         say(f"{WORDS_NOTE}{words}")
@@ -1457,6 +1507,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         scene = _explicit_scene(st["prompt"])
 
         def rough_medium(strokes):
+            if added_medium:
+                return in_medium(strokes)
             if not prefer_quality or rough_brush == "pencil":
                 return strokes
             return [dict(stroke, tool=rough_brush) for stroke in strokes]
@@ -1679,7 +1731,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
                     # 並べるのは、絵の中に在るのに測れなかった物だけ（絵に無い物は引く物にも数えない。atari_strokes の冒頭）
                     + (f"。在るのに測れなかった物: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
-                guides = pencil_picture(atari_list, base_img.size)
+                guides = pencil_picture(in_medium(atari_list), base_img.size)   # 窓のアタリのレイヤーと同じ画材（#422）
                 if guides is not None:
                     if guides.size != img.size:
                         guides = guides.resize(img.size)
@@ -1776,7 +1828,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         paths, masses, ground_count = (precise[:3] if precise else
             layout if layout is not None else scene_strokes.composition(raw))
         strokes, horizon = scene_strokes.guides(raw, paths, masses, ground_count)
-        guides = pencil_picture(strokes, raw.size) if strokes else None
+        guides = pencil_picture(in_medium(strokes), raw.size) if strokes else None   # 窓のアタリのレイヤーと同じ画材（#422）
         if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
             raise RuntimeError("ラフ画を受けてアタリを引けませんでした")
         if guides.size != rough.size:
@@ -2149,7 +2201,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return image, strokes
         stop()
         ref = raw.resize(tuple(size)) if raw.size != tuple(size) else raw
-        marks = ink_shadow.plan_any(ref, image, pt.parts(raw))
+        marks = in_medium(ink_shadow.plan_any(ref, image, pt.parts(raw)))
         if not marks:
             return image, strokes
         rendered = pencil_picture(strokes + marks, size)
@@ -2192,6 +2244,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             paths = list(paths) + missed_lines(ink_reference(), paths, canvas.size)   # 線画の道が落とした短い線も清書で引く
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
+        strokes = in_medium(strokes)
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
@@ -2286,6 +2339,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         shade = dict(light=pt.light(raw), reference=raw) if cleanup else ({"even": True} if pro_cleanup_follows else {})
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
+        strokes = in_medium(strokes)
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("元の絵からペンで描ける線がありません")
@@ -3688,12 +3742,27 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             atari_lines_after_mend(img)
         return img
 
-    def atari_lines_after_mend(img):
+    def lines_in_mask(lines, mask):
+        """赤ペンの囲み（mask）の中だけを新しい線に替えたアタリの線。囲みに掛からない前の線は、そのまま残す（#423）"""
+        old = atari_strokes_of(st["layers"]["アタリ"])
+        if mask is None or old is None:
+            return lines
+        import numpy
+        inside = numpy.asarray(mask.convert("L")) > 0
+        hgt, wid = inside.shape
+
+        def touches(line):
+            return any(0 <= int(x) < wid and 0 <= int(y) < hgt and inside[int(y), int(x)] for x, y, *_p in line["points"])
+
+        return [line for line in old if not touches(line)] + [line for line in lines if touches(line)]
+
+    def atari_lines_after_mend(img, mask=None):
         """アタリの直しが鉛筆の下描きを動かしたあと、アタリの色鉛筆の線（st["layers"]["アタリ"]）を直したあとの下描きから引き直し、
         窓のアタリのレイヤーへ渡す。線を土台から引いたままにすると、直しで動いた下描きと線が食い違う。
         体の点は直したあとの下描きで読む（同じ絵の確かめが読めば _Safe の使い回しで模型は 1 回）。手・足の枠は読まない
         （関節の向きの先に置く）。土台では人物の骨組みだったのに、下描きから体の点が読めず塊の目印になるときは、
-        見せられない箱だけの線に替えず、前の線のまま進み、訳を知らせる。返すのは記録（引き直さなかったときは None）"""
+        見せられない箱だけの線に替えず、前の線のまま進み、訳を知らせる。返すのは記録（引き直さなかったときは None）。
+        mask（赤ペンの囲み）があれば、囲みに掛かる線だけを引き直し、ほかの線は前のまま残す"""
         if st.get("layers", {}).get("アタリ") is None or img is None:
             return None
         from atelier.ai import atari_strokes, body_frame
@@ -3704,7 +3773,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             try:
                 paths, masses, ground_count = scene_strokes.composition(img)
                 lines, _horizon = scene_strokes.guides(img, paths, masses, ground_count)
-                pic = pencil_picture(lines, img.size) if lines else None
+                lines = lines_in_mask(lines, mask)
+                pic = pencil_picture(in_medium(lines), img.size) if lines else None
             except Exception as e:   # noqa: BLE001
                 say(f"直したアタリの構図を測り直せませんでした（{type(e).__name__}: {e}）")
                 return None
@@ -3734,7 +3804,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if fr.get("kind") != "figure" and person:
             say("直したアタリの下描きから体の点を読めなかったので、色鉛筆の線は前の骨組みのまま進みます")
             return None
-        pic = pencil_picture(lines, img.size) if lines else None
+        lines = lines_in_mask(lines, mask)
+        pic = pencil_picture(in_medium(lines), img.size) if lines else None
         if pic is None:
             return None
         st["layers"] = {**st["layers"], "アタリ": pic}   # dict を置き換える: 直す前の控え（mend_before の dict(st)・entry）は同じ dict を指すので、中を書き換えると控えも変わる
@@ -5176,7 +5247,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                             s["status"]="done"
                             s["changed"]=True
                             fixes += 1
-                            show_phase(st["image"],i)
+                            if names[i] == "アタリ":
+                                # アタリの絵は窓へ渡らない内部の下描き。窓のアタリのレイヤー（色鉛筆の線）を囲みの中だけ引き直す（#423）
+                                if atari_lines_after_mend(st["image"], mask=marked) is None:
+                                    say("赤ペンで直した下描きを、アタリの色鉛筆の線に移せませんでした。アタリのレイヤーは前の線のままです")
+                            else:
+                                show_phase(st["image"],i)
                             say(f"赤ペンで囲った中の「{name}」だけを直しました")
                         else:
                             s["status"]="unchanged"
