@@ -1,0 +1,61 @@
+"""塗りの手本が、外の線の上に白い筋を置かないこと（B-363、#385）。
+
+塗りの手本は線の下を面の色で埋める（pro_layers.without_lines と fill_under_lines）。前は紙の白（各色 250 以上）だけを紙とみたので、
+紙と線の境目のぼけ（(236,234,227) のような白に近い色）が「色のある隣」に選ばれ、しかも紙の側と面の側から同じ回に埋めたため、
+外の線の外寄りの半分が白に近い色で埋まった。塗りは不透明なので、描いた外の線の上に白い筋が現れ、仕上げのあとも残った
+（Pro・Plus の窓で、手本の人物の絵 240×320 の塗りの段の終わりに、白い筋が Pro 132 画素・Plus 14 画素）。
+
+確かめること（手本は、外の線で囲んだ色の面だけの、ぼけのある人物の絵。線はどれも色の面に接している）:
+- 塗りの手本（layer_target の塗り）で、手本が線で下の見え方（描いた線）も紙でない画素に、紙のような明るい色（明るさ 225 以上で色味 24 以下）が 0 画素
+- 線の芯を埋める fill_under_lines でも、線の画素に紙のような明るい色が 0 画素
+"""
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from atelier.paint import pro_layers as pro  # noqa: E402
+from tests.test_plus_fill_gaps import figure  # noqa: E402
+
+
+def light(img):
+    p = np.asarray(img.convert("RGB"), np.int16)
+    return (p @ np.array([299, 587, 114]) // 1000 >= 225) & (p.max(axis=2) - p.min(axis=2) <= 24)
+
+
+def inked(guide):
+    """清書の見え方の代わり: 手本の線（明るさ 128 より暗い画素）だけを紙の上に残した絵"""
+    a = np.asarray(guide.convert("RGB")).copy()
+    a[np.asarray(guide.convert("L")) >= 128] = (250, 248, 240)
+    return Image.fromarray(a)
+
+
+def white_on_lines(guide, painted, below=None):
+    """手本で線（明るさ 128 より暗い）の画素のうち、下の見え方で紙でないのに、塗りの手本で紙のような明るい色になった画素の数"""
+    g = np.asarray(guide.convert("L"), np.int16)
+    drawn = ~light(below) if below is not None else True
+    return int(((g < 128) & drawn & light(painted)).sum())
+
+
+class PaintTargetNoWhiteSeamTest(unittest.TestCase):
+    def test_paint_target_fills_outline_with_face_color(self):
+        guide = figure()
+        below = inked(guide)
+        target = pro.layer_target("塗り", guide, below, None)
+        self.assertEqual(white_on_lines(guide, target, below), 0)
+
+    def test_fill_under_lines_fills_outline_with_face_color(self):
+        guide = figure()
+        ink = np.asarray(guide.convert("L")) < 128
+        got = pro.fill_under_lines(guide, ink)
+        self.assertEqual(white_on_lines(guide, got), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
