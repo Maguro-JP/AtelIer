@@ -92,7 +92,9 @@ class GuardedPlusSafety(Flow):
             if label.startswith("下絵なぞり・"):
                 observations.append((label, stages[-1], player.active(), self.w.activity.started is not None))
                 self.assertFalse(popup.isVisible())
-                self.assertIn(label, self.w.statusBar().currentMessage())
+                from atelier.ai.plus_pipeline import stage_label   # 状態の帯は見せる名前（「下絵なぞり・」を外す）
+                self.assertIn(stage_label(label), self.w.statusBar().currentMessage())
+                self.assertNotIn("なぞ", self.w.statusBar().currentMessage())
             return result
         def watch_done():
             finishes.append((len(observations), player.active()))

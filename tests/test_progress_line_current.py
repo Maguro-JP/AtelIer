@@ -111,7 +111,7 @@ class PlusLineTest(unittest.TestCase):
     def run_plus(self, processing):
         from tests.test_plus_pipeline import Painter
         from atelier.ai import plus_pipeline
-        from atelier.ai.plus_pipeline import Defect, HandObservation, Inspection
+        from atelier.ai.plus_pipeline import Defect, HandObservation, Inspection, stage_label   # 欄は見せる名前で出す
         panel = new_panel()
         p = Painter()
         seen, bad = [], []
@@ -120,7 +120,7 @@ class PlusLineTest(unittest.TestCase):
         def painting(*a, **kw):
             seen.append("生成した下敷き")
             got = shown(panel)
-            if got is None or got[:3] != (1, got[1], "生成した下敷き") or got[3] != 1:
+            if got is None or got[:3] != (1, got[1], stage_label("生成した下敷き")) or got[3] != 1:
                 bad.append(("描いている間", panel.state.text()))
             return paint(*a, **kw)
         p.paint = painting
@@ -132,7 +132,7 @@ class PlusLineTest(unittest.TestCase):
             i = len(seen)
             got = shown(panel)
             # 段の絵を窓に渡す（Plus は筆の再生を待つ）前に、欄はもうその段を指している
-            if got is None or got[0] != i or got[2] != row["phase"] or got[3] != i or got[1] < i:
+            if got is None or got[0] != i or got[2] != stage_label(row["phase"]) or got[3] != i or got[1] < i:
                 bad.append((row["phase"], panel.state.text()))
 
         unedited = p.base.getpixel((60, 66))
