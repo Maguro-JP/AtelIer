@@ -262,7 +262,10 @@ class PlusWindowTest(Flow):
                             changed += 1
                     previous = shown
             self.assertGreater(changed, 4, "下塗りが筆で塗られていかない")
-            self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), guide.tobytes())
+            # 塗りの工程は物ごとの固有色だけを塗る（pro_layers の「塗り」は線を除いた手本）。線は下絵として扱い、色で消えてよい
+            # （利用者の決めたこと）ので、塗りを終えた所では生成の絵の線までは戻らず、塗りの手本と 1 画素も違わない。
+            # 生成の絵と同じになるのは全部の工程を描き終えたときで、下の保存した絵・開き直した絵の比べが見る
+            self.assertEqual(rgb(self.w.canvas.flatten()).tobytes(), replay.after.tobytes())
             paints = [l for l in self.w.canvas.layers if l.name.startswith("塗り")]
             self.assertEqual(len(paints), 1, [l.name for l in self.w.canvas.layers])
             checked.append(True)
