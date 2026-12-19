@@ -255,7 +255,11 @@ class HistoryMixin:
         Pro は模型の絵を手本にして道具で工程のレイヤーに描くので、模型の絵そのもの（target）はキャンバスと画素が違い、
         ライブラリーにはキャンバスと違う絵が並んだ。筆が描き終えるのは結果が届いたあとなので、ここでは待つ印だけを置き、
         描き終えたとき（sync_library_picture）に書く。placed はキャンバスに置いた絵の鍵（既定は target）"""
-        self._library_follow = (str(target), str(placed or target), False)
+        placed = str(placed or target)
+        # A history-only result must not displace the active canvas snapshot.
+        if str(getattr(self, "_placed", "")) != placed:
+            return
+        self._library_follow = (str(target), placed, False)
         self.sync_library_picture()
 
     def sync_library_picture(self):
@@ -265,6 +269,11 @@ class HistoryMixin:
         if not follow:
             return
         target, placed, drew = follow
+        plus_reused = getattr(getattr(self, "job", None), "plus_first_preview", None)
+        if plus_reused and plus_reused[0] == placed and getattr(self, "work_key", None) is None:
+            # Plus starts drawing the next sheet on these layers before _placed changes.
+            self._library_follow = None
+            return
         if getattr(self, "closing_checked", False) or not self.isVisible() \
                 or str(getattr(self, "_placed", "")) != placed:
             # 閉じている窓では書かない（閉じる途中に道具を止めた知らせから、裏の糸で作業のファイルを書き始めないように）
