@@ -493,8 +493,36 @@ def without_lines(rgb: np.ndarray) -> np.ndarray:
     grown[:, 1:] |= line[:, :-1]
     grown[:, :-1] |= line[:, 1:]
     line = line | (grown & (depth > LINE_EDGE))
-    # 線の色を a そのものとして渡し、線とみた画素は色を問わず周りの面の色で埋める
-    return np.asarray(fill_under_lines(Image.fromarray(a), line, ink_rgb=a), np.uint8)
+    return _fill_from_one_neighbour(a, line)
+
+
+def _fill_from_one_neighbour(a: np.ndarray, todo: np.ndarray) -> np.ndarray:
+    """todo の画素を、外側から 1 画素ずつ、隣の埋まった画素 1 つの色をそのまま写して埋める（色の面の固有色を 1 色ずつ置く。#453）。
+    fill_under_lines のように周りの平均で埋めると、髪と肌の間の線の所に 2 つの面を混ぜた新しい色（tests/test_plus_fill_gaps の人物の絵で 603 色）が生まれ、
+    面の色でも紙の色でもない筋が塗りに残った。紙の白より色のある隣を先に選ぶ（外の線の下を人物の側の色で埋める。fill_under_lines と同じ）"""
+    out = a.copy()
+    todo = np.asarray(todo, bool).copy()
+    known = ~todo
+    h, w = todo.shape
+    steps = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    while todo.any():
+        colored = known & (out.min(axis=2) < PAPER_MIN)
+        grew = np.zeros_like(todo)
+        for pool in (colored, known):   # 色のある隣があればその色、無ければ紙の色
+            for dy, dx in steps:
+                src = np.zeros_like(todo)
+                src[max(0, -dy):h - max(0, dy), max(0, -dx):w - max(0, dx)] = \
+                    pool[max(0, dy):h - max(0, -dy), max(0, dx):w - max(0, -dx)]
+                take = todo & ~grew & src
+                if take.any():
+                    ys, xs = np.nonzero(take)
+                    out[ys, xs] = out[ys + dy, xs + dx]
+                    grew |= take
+        if not grew.any():
+            break
+        known |= grew
+        todo &= ~grew
+    return out
 
 
 def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:

@@ -2190,3 +2190,27 @@
 - 直したコミット: claude/FIX-pro-hold
 - 修正版:
 - 直した日: 2026-12-19
+
+## B-272 塗りの手本から線を除くとき、線の所を隣の面の色の平均で埋め、2 つの面を混ぜた色を塗る（#453）
+- 重さ: 軽い
+- 状態: 修正済み
+- 見つけた日: 2026-12-19
+- 知った所: tests/test_plus_fill_gaps が main で落ちていた（0.1.355 から）
+- 症状: pro_layers.without_lines が線とみた画素を fill_under_lines（周りの画素の平均）で埋め、髪と肌と線の交わる角に面の色でも紙の色でもない (172, 128, 100) が出た。手本の人物の絵 1 枚で、入力に無い色が 603 色生まれた。#453 の「下塗りは一色ずつ、面ごとに固有色」に合わない
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_layers.PaintTargetOneColorTest tests.test_plus_fill_gaps
+- 直し方: without_lines の埋め方を、外側から 1 画素ずつ、隣の埋まった画素 1 つの色をそのまま写す形にした（紙の白より色のある隣を先に選ぶ）。入力に無い色 603 → 0、Plus の塗りの段の境目の画素 (0, 1) → (0, 0)、832×1216 の線 21 本の絵で 0.32 秒 → 0.16 秒
+- 直したコミット: claude/FIX-pro-layers-mad
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-273 線画の斜線と線を除いた塗りに合わない古い試験が、main で 4 本落ちていた
+- 重さ: 軽い
+- 状態: 修正済み
+- 見つけた日: 2026-12-19
+- 知った所: tests/test_pro_layers、tests/test_pro_line_layers、tests/test_pro_seisho_content、tests/test_pro_atari_hand_guide が main で落ちていた
+- 症状: 試験の側が、後で決めた設計に追いついていなかった。(1) test_pro_layers は、塗りの見え方が工程の絵の主線まで同じことを求めた。0.1.355（B-219）で塗りの手本から線を除いたので、主線の 1,047 画素だけが違い、mad 7.69（それ以外の画素は 0.0）。(2) test_pro_line_layers と test_pro_seisho_content は、0.1.352 で線画に戻した影・明暗のペンの斜線（線で入れる影）を、目安の線の写しや清書がなぞるべき線として数えた。目安の線の上の墨 41 画素は全部斜線、清書の覆った割合 0.708。(3) test_pro_atari_hand_guide は、0.1.357 で trace_lines.paths に足した bridge の引数を、差し替えの関数が受けず TypeError
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_layers tests.test_pro_line_layers tests.test_pro_seisho_content tests.test_pro_atari_hand_guide
+- 直し方: (1) 主線の画素の外は mad 1.0 未満のまま比べ、主線の所は塗りから暗い線が現れないこと（明るさ 120 より上）を足した。(2) 斜線（what が「線で入れる影」）の画素を数えから外した。目安の線の上の墨 41 → 0、覆った割合 0.708 → 0.999、行き渡り 0.75 → 1.0。(3) 差し替えの関数が引数をそのまま本物に渡す。上限や許す数は緩めていない
+- 直したコミット: claude/FIX-pro-layers-mad
+- 修正版:
+- 直した日: 2026-12-19
