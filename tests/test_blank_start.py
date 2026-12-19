@@ -312,8 +312,14 @@ class PresentationStartsBlankTest(unittest.TestCase):
         from atelier.paint.tool_ops import PENCIL_COLOR
         from atelier.paint.tool_player import ToolJob
         from tests.test_pro_draw_with_tools import ToolDriver, make_canvas, visible
+        from atelier.paint import pro_layers as pro
         canvas = make_canvas(*first.size)
-        drv = ToolDriver(canvas, ToolJob(first, "line", "pencil", color=PENCIL_COLOR))
+        # 窓（pro_tool_draw._tool_prepare）と同じ頼みにする。描く側のストローク（印の strokes）の順に引き、ラフ画は消しゴムを使わない。
+        # 前は印のストロークを渡さずに手本の絵からなぞり直す道を見ていて、ラフ画の薄い線を芯の濃さでなぞるので、描き進むほど
+        # ラフ画から離れた（序盤 8.81・最後 7.93）。窓はその道を通らない
+        plan = pro.stroke_ops(first.info[phases.PHASE_TAG], first.size, canvas.size_px(), "pencil", color=PENCIL_COLOR)
+        self.assertTrue(plan, "構図ラフのストロークから道具の運びを作れない")
+        drv = ToolDriver(canvas, ToolJob(first, "line", "pencil", color=PENCIL_COLOR, erase=False, plan=plan))
         frames = [Image.fromarray(visible(canvas, drv.tip_items()).astype(np.uint8))]
         while drv.active():
             drv.step()

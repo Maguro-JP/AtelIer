@@ -1625,8 +1625,14 @@ class WindowFlowTest(unittest.TestCase):
         d = TemporaryDirectory()
         self.addCleanup(d.cleanup)
         s = Studio(FakeWords(), Painter(), Path(d.name))
-        s.way = "phases"
         w = Window(s)
+        # 描く前に窓が設定の描き方を描き手に効かせる（#431）ので、Studio.way を直に書くだけでは、前に残った設定の描き方で描く。
+        # Pro は窓の描き方の欄で選ぶ（利用者と同じ経路）。残っていた設定は試験のあとに戻す
+        from atelier.app.settings import PRECISE
+        old_way = w.settings.store.value("draw_way")
+        self.addCleanup(lambda: w.settings.store.remove("draw_way") if old_way is None else w.settings.set("draw_way", old_way))
+        w.choose_way(PRECISE)
+        self.assertEqual(s.way, "phases")
         try:
             seen, chat, events = [], [], []
             act = w.activity
@@ -1680,9 +1686,11 @@ class WindowFlowTest(unittest.TestCase):
                 # 0.1.213 から見出しは 1 行「工程 i/N 名前　累計 m 工程」で、番号と名前の間は半角の空き
                 heads = [re.match(r"工程 (\d+)/(\d+) (.+?)／", st) for st, *_ in seen]
                 heads = [(int(m.group(1)), int(m.group(2)), m.group(3)) for m in heads if m]
-                self.assertEqual([x[2] for x in heads if x[2] == "目的"], [])
+                # 描かない工程（目的・光源、phases.HIDDEN）は利用者に見せる番号と名前から外す（atelier/ui/phase_display.py）
+                self.assertEqual([x[2] for x in heads if x[2] in phases.HIDDEN], [])
                 for name in phases.NAMES[3:]:
-                    self.assertTrue(any(x[2] == name for x in heads), name)
+                    if name not in phases.HIDDEN:
+                        self.assertTrue(any(x[2] == name for x in heads), name)
                 nums = [x[0] for x in heads]
                 self.assertEqual(sorted(set(nums)), list(range(1, max(nums) + 1)))
                 self.assertEqual(nums, sorted(nums))
