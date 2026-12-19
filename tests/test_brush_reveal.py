@@ -176,7 +176,8 @@ class MidDrawBrushTest(unittest.TestCase):
                 queue = getattr(w, "_pro_tool_queue", None)
                 self.assertFalse(queue is not None and queue.active(), "途中の絵を道具の手本にした（手本は工程の絵だけ）")
                 self.assertFalse(hasattr(w.canvas, "overlay"))
-                self.assertEqual(len(w.recorder.frames), frames + 1)   # タイムラプスの記録は残す
+                # 道具で描く Pro のタイムラプスには、道具で描いたキャンバスだけを残す。模型の途中の絵は描いた物ではない（#439）
+                self.assertEqual(len(w.recorder.frames), frames)
                 # Plus モードの回の途中の絵は筆の再生で見せる。移りは手数のままで縮めない（上限で筆を速めない）
                 w.settings.set("draw_way", PLUS)
                 w.show_preview(line_art())

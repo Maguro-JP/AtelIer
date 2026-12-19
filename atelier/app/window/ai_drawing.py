@@ -343,6 +343,7 @@ class AiDrawingMixin:
         elif self._picking:
             meta["proposal"] = True   # 案は描くだけにして速く出す（検品と直しは、採用したあとに赤ペンで）
         self._apply_avoid()
+        self._apply_way()   # 前の依頼を描いている間に切り替えた描き方を、この依頼から効かせる
         self.job_studio = self._fix_studio() if mode == 2 else self.studio
         # Pro と Plus は確かめを裏で行い、進み具合の欄には見出しの 1 行と直しの短い 1 行だけを出す
         self.activity.quiet = self.job_kind == "draw" and getattr(self.job_studio, "way", None) in ("phases", "plus")

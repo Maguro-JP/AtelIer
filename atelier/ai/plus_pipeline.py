@@ -144,8 +144,9 @@ def blue_object_evidence(image):
     return boxes
 
 
-def inspect(image, prompt, *, tags=None):
-    """Do not infer pass from an unavailable detector."""
+def inspect(image, prompt, *, tags=None, stop=lambda: None):
+    """Do not infer pass from an unavailable detector. stop() is called
+    between detectors so a stopped drawing does not keep the review running."""
     from atelier.qc import request_check
     defects=[]
     unknown=[]
@@ -154,6 +155,7 @@ def inspect(image, prompt, *, tags=None):
         check=request_check.check(image,tags or prompt,fetch=False,model=None)
     except Exception:
         check={}
+    stop()
     if check.get("readable"):
         for thing in check.get("missing") or ():
             defects.append(Defect("missing",f"指示にある物が確認できません: {thing}"))
@@ -170,6 +172,7 @@ def inspect(image, prompt, *, tags=None):
             pts=keypoints(image,threshold=.40)
         except Exception:
             pts={}
+        stop()
         pose=raised_arm_evidence(pts,side,image.height)
         direction=relative_head_tilt(prompt)
         if direction:
@@ -781,9 +784,14 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
                                 if generation_prompt!=prompt else {}))
     stop()
     asked = inspection_prompt or prompt
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, wait
     from threading import Event
     cancelled=Event()
+    import inspect as signature_reader
+    try:   # 止める旗を受け取れる検品には渡し、検品の区切りごとに止める（受け取れない試験の偽物はそのまま呼ぶ）
+        takes_stop="stop" in signature_reader.signature(be_inspected).parameters
+    except (TypeError,ValueError):
+        takes_stop=False
 
     def review_in_background(base):
         output=base
@@ -800,7 +808,8 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             # generation, admit an unverified edit, or swallow Stop.
             check_stop()
             try:
-                result=be_inspected(image.copy(),asked)
+                result=(be_inspected(image.copy(),asked,stop=check_stop) if takes_stop
+                        else be_inspected(image.copy(),asked))
             except Exception as error:
                 from atelier.ai.engine import Stopped
                 if isinstance(error,Stopped):
@@ -933,15 +942,24 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             previous=steps[layer]
 
     initial=out
-    with ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review") as pool:
-        work=pool.submit(review_in_background,initial)
-        try:
-            replay_initial(initial)
-            out,review,edit_log,review_seconds=work.result()
-        except BaseException:
-            cancelled.set()
-            work.cancel()
-            raise
+    pool=ThreadPoolExecutor(max_workers=1,thread_name_prefix="plus-review")
+    work=pool.submit(review_in_background,initial)
+    try:
+        replay_initial(initial)
+        # 検品の終わりを待つ間も止める旗を見る。前は結果を待ち続け、止めても検品が終わるまで描く仕事が残った
+        while not wait((work,),timeout=.05).done:
+            stop()
+        stop()
+        out,review,edit_log,review_seconds=work.result()
+    except BaseException:
+        # 止めた・見せ方が途中で切れた回は、検品の終わりを待たずに抜ける。検品は cancelled を見て次の区切りで止まり、
+        # その結果は使わない（古い検品で途中の絵を完成にしない）
+        cancelled.set()
+        work.cancel()
+        pool.shutdown(wait=False,cancel_futures=True)
+        raise
+    pool.shutdown(wait=True)
+    stop()
     for name,frame,facts in edit_log:
         stage(name,frame,**facts)
     from PIL import ImageChops

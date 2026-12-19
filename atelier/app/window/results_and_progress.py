@@ -53,8 +53,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             return
         if self._pro_tool_way():
             # 道具で描く Pro の回は、拡散の途中の絵をなぞって見せない（完成に向かう絵を筆の跡からのぞかせる見せ方はしない）。
-            # 道具の手本は工程の絵（show_phase_work）と描き終わりの絵（tool_draw_final）だけ
-            self.recorder.add(img)
+            # 道具の手本は工程の絵（show_phase_work）と描き終わりの絵（tool_draw_final）だけ。
+            # タイムラプスには道具で描いたキャンバスだけを残す（_tool_phase_changed）。模型の途中の絵は描いた物ではない
             return
         # Pro モードで描いている途中の絵は筆で描き込む様子を見せる。裏で描いていても、画面上は今筆が動いているようにする。
         # 途中の絵は次々届くので移りは短くして筆を動かし続ける。工程の絵を筆で見せている最中は邪魔しない。
@@ -729,6 +729,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 player.placing = True
                 try:
                     shown = before if self.last_frame is None else qimage_to_pil(self.last_frame).convert("RGB")
+                    drew = self.last_frame is not None   # 筆のコマを 1 枚でも見せたか
                     if (why == "exhausted" and not replay.remaining.getbbox()
                             and shown.tobytes() == after.tobytes()):
                         undo_install, _ = outer._before_mandatory_pro_install(clear_overlay=False)
@@ -753,7 +754,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     # 下のレイヤーは元の見え方に戻したので、戻した絵との差を途中のレイヤーに置く
                     fields = ImageChops.difference(original, shown).split()
                     mask = ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2])
-                    if mask.getbbox():
+                    # 筆が 1 コマも出ないうちに止まった回は、描いた画素が無い。before は下のレイヤーを仮に薄くした・隠した
+                    # 見え方なので、元の絵との差を途中のレイヤーに焼き込むと、描いていない減光が絵に残った
+                    if drew and mask.getbbox():
                         mask = mask.point(lambda p: 255 if p else 0)
                         partial = shown.convert("RGBA")
                         partial.putalpha(mask)
@@ -761,6 +764,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
                         canvas.rebuild()
                         receipt["partial"] = shown.copy()
+                    elif mask.getbbox():
+                        # 下のレイヤーを戻した今の見え方（元の絵）を、途中の PNG としてだけ残す（レイヤーには足さない）
+                        receipt["partial"] = original.copy()
                 except Exception as error:
                     receipt["reason"] = f"表示途中を確定できません（{error}）"
                 finally:
@@ -1438,6 +1444,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if not worker.isRunning():
             worker.quit()
         self.thread, self._worker = None, None
+        if hasattr(self, "_apply_way"):
+            self._apply_way()   # 止めた回の糸は受け付けた描き方を持っている（Job.way）。次の依頼は今の設定で描く
         if self.activity.started is not None:
             self.activity.end(end)
         self.stop_button.setEnabled(False)
@@ -1687,6 +1695,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             self.thread.quit()
             self.thread.wait()
             self.thread = None
+        if hasattr(self, "_apply_way"):
+            self._apply_way()   # 描いている間に切り替えた描き方を、ここから効かせる
         player = getattr(self, "_phase_player", None)
         self.stop_button.setEnabled(player is not None and player.active())
         self.button.setEnabled(True)

@@ -475,7 +475,13 @@ class FilesMixin:
                            lambda _p: (self.notify("取り終えました", "ok", Path(job["dest"]).name), self._end("取り終えました")))
             return True
         if kind == "draw":
-            pausekeep.clear(k)   # 1 回で描く回は、まだ描いていない種から描き直す（途中の工程は持たない）
+            self._apply_way()
+            if getattr(self.studio, "way", None) == "plus":
+                # Plus は途中からの再開を受け付けない（engine の _draw）。始めてから断られると記録だけが消えたので、
+                # 始める前に知らせて、記録は残す
+                self.notify("Plus では再開できません", "warn",
+                            f"{rec['label']}。記録は残しています。描き方を Pro か AI にすると、続きから描けます")
+                return False
         live_resume = kind == "phases" and self._pro_paused_live(k)
         keep_current = self.settings.get("result_place") == "別ファイル" or self.pin_action.isChecked()
         checkpoint = None
@@ -512,6 +518,8 @@ class FilesMixin:
         self.job = Job(self.studio, job.get("text", ""), job.get("seeds") or [0], style=job.get("style", ""),
                        meta=job.get("meta") or {}, size=size,
                        resume=True, phase_resume=k if kind == "phases" else None)
+        if kind == "draw":
+            self.job.resume_key = k   # 1 回で描く回の記録は、描き終えてから消す（受け付けられずに落ちたら残る）
         self.job.phase_document_epoch = self.canvas.document_epoch
         if kind == "phases" and self.settings.get("phase_confirm"):
             self.job.phase_confirm = PhaseAsk(self, self.job)

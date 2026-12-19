@@ -37,9 +37,17 @@ class PlusReplayFailure(Flow):
         return guide, calls, by_stage
 
     def check_error(self, delay, truncated=False):
-        guide, calls, stages = self.configure(count=3)
+        # 1 枚の見せ方の失敗を見る。一括描画の残りの枚は、利用者が止めない限り描き続ける（#444。tests/test_batch_stop_fixes.py）
+        guide, calls, stages = self.configure()
         frames = []
         terminal = []
+        unfaded = []
+        show = self.w.show_phase_work
+        def keep_unfaded(img, tag):
+            if tag.get("layer") == "線画":
+                unfaded.append(qimage_to_pil(self.w.canvas.flatten()).convert("RGB"))
+            return show(img, tag)
+        self.w.show_phase_work = keep_unfaded
         ended = []
         # 窓は 1 コマに筆の道のりの分だけ区切り（step）を進め、絵（picture）は 1 コマに 1 回作る（brush_reveal.Player._paced_step）。
         # 落とすのは見せたコマの数が delay になったあとの区切り、見せた絵を控えるのは絵を作る所
@@ -48,7 +56,8 @@ class PlusReplayFailure(Flow):
             if stages and stages[-1] == "線画":
                 if len(frames) == delay or ended:
                     if not frames:
-                        frames.append(replay.before.copy())
+                        # 筆が 1 コマも出ないうちに落ちた回は、下のレイヤーを仮に薄くする前の見え方に戻る（#463）
+                        frames.append(unfaded[-1])
                     if truncated:
                         ended.append(True)   # 打ち切った再生は、そのあとも区切りを出さない
                         raise StopIteration
@@ -82,7 +91,7 @@ class PlusReplayFailure(Flow):
             with Image.open(partial[0]) as actual:
                 self.assertEqual(actual.convert("RGB").tobytes(),frames[-1].tobytes())
 
-    def test_first_frame_error_has_no_target_snap_or_next_seed(self):
+    def test_first_frame_error_has_no_target_snap(self):
         self.check_error(0)
 
     def test_mid_stroke_error_keeps_exact_already_presented_partial(self):

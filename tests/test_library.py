@@ -25,6 +25,25 @@ def _row(path, kind="work", rating=0, added="2026-11-20 10:00"):
             "rating": rating, "tags": [], "note": "", "seen": True}
 
 
+class AddWorkRetryTest(unittest.TestCase):
+    """#441: 索引に書けなかった登録は成功に見せず、書けるようになってから同じ絵を登録し直すと索引に残る"""
+
+    def test_failed_index_write_is_not_kept_and_retry_saves(self):
+        from PIL import Image
+        with TemporaryDirectory() as folder:
+            png = Path(folder) / "work.png"
+            Image.new("RGB", (4, 4), "red").save(png)
+            data = png.read_bytes()
+            lib = Library(Path(folder) / "library")
+            with mock.patch.object(Path, "replace", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    lib.add_work(str(png), {"text": "a"})
+            self.assertEqual(lib.items, [])
+            row = lib.add_work(str(png), {"text": "a"})
+            self.assertEqual([i["id"] for i in Library(lib.root).items], [row["id"]])
+            self.assertEqual(png.read_bytes(), data)   # 絵のファイルには触らない
+
+
 class CheckLibraryTest(unittest.TestCase):
     def setUp(self):
         self.tmp = TemporaryDirectory()

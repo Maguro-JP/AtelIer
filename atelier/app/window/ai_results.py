@@ -21,6 +21,28 @@ class AiResultsMixin:
         絵を置くのを先にする。前は検品の知らせを先に出していて、そこで落ちると絵が置かれず、途中の絵か何も無いままだった"""
         if self._stale():
             return
+        # この絵を描いた直後の状態（Job._completion）で分ける。studio の記録は次の枚を描き始めると変わるので、
+        # 連続で描く回に前の枚の知らせが遅れて届くと、後の枚の未完成の状態で、検品を通った前の枚を途中の絵にしていた
+        job = getattr(self, "_worker", None)
+        done = getattr(job, "completions", None)
+        self._one_state = done.pop(str(path), None) if isinstance(done, dict) else None
+        try:
+            self._on_one(prompt, path)
+        finally:
+            self._one_state = None
+
+    def _done_state(self) -> dict:
+        """今受け取っている 1 枚の状態。控えが無い（描く仕事でない・前の版の呼び手）ときは描き手の今の記録を読む"""
+        state = getattr(self, "_one_state", None)
+        if state is not None:
+            return state
+        studio = getattr(self, "job_studio", None) or self.studio
+        return {"way": getattr(studio, "way", None), "phases": getattr(studio, "last_phases", None),
+                "passed": getattr(studio, "last_passed", None), "asked": getattr(studio, "last_asked", None),
+                "lost": getattr(self.studio, "last_lost", None), "check": getattr(self.studio, "last_check", None)}
+
+    def _on_one(self, prompt: str, path: str):
+        state = self._done_state()
         # 途中の絵はここでは外さない。置く所（put_result）が外して結果をそのまま出す（Pro モードで描いている回は、見えている途中の絵から筆で描き込む）
         if self.job_kind == "fix":
             self._on_fixed(path)
@@ -36,7 +58,7 @@ class AiResultsMixin:
         preview = (self.job_kind == "draw" and routed.name == "review-preview.png"
                    and routed.parent.parent.name == ".stages")
         interim = preview or self._phases_asked() or (
-            getattr(studio, "way", None) == "phases" and self._phases_undone())
+            state["way"] == "phases" and self._phases_undone())
         if not interim:
             self.images.append(path)
         first = not self.batch
@@ -76,7 +98,7 @@ class AiResultsMixin:
                                 self._pro_undo = first_undo
                 self._put_phases(also=(path, "検品を通っていない絵"))
                 self._placed = path
-                ask=(getattr(studio,"last_asked",None) or {}).get("key")
+                ask=(state["asked"] or {}).get("key")
                 if ask:
                     self._pro_keep_paused(ask)
             elif first and self.settings.get("result_place") != "別ファイル" and self._pro_canvas_edited_after_last_stage():
@@ -108,9 +130,9 @@ class AiResultsMixin:
             self.last_model_prompt = prompt
             self.inspect_prompt = prompt   # 「検品する」で頼んだ物を見る言葉。別の絵を開いたら消す
             self._entry_tip()
-        if getattr(self.studio, "last_lost", None) and self.job_kind == "draw":
-            self.say("模型に伝わらなかった言葉: " + "、".join(self.studio.last_lost))
-        check = getattr(self.studio, "last_check", None)
+        if state["lost"] and self.job_kind == "draw":
+            self.say("模型に伝わらなかった言葉: " + "、".join(state["lost"]))
+        check = state["check"]
         if check is not None and self.job_kind == "draw":
             from atelier.qc.hand_check import summary
             try:
@@ -120,7 +142,12 @@ class AiResultsMixin:
         self._record()
         if interim:
             return
-        item = self.library.add_work(path)
+        try:
+            item = self.library.add_work(path)
+        except OSError as e:
+            # 索引に書けなかった絵は、登録できたように見せない（絵のファイルはそのまま。もう一度登録すれば書き直す）
+            self.say(f"ライブラリーに登録できませんでした（{e}）。絵は {path} に残っています")
+            item = {}
         if item:   # 赤ペンの直しだけの絵は作品にしない（空で返る）
             self.library_panel.add(item)
             self.library_keep_layers(path)   # 工程・赤ペン・描いたレイヤーを作業ファイルにまとめて残す
@@ -190,11 +217,23 @@ class AiResultsMixin:
 
     def _pick_way(self, _i=None):
         """描くボタンの横の描き方を設定に残し、今の描き手にすぐ効かせる（模型は読み直さない）"""
-        from atelier.app.settings import studio_way
         self.settings.set("draw_way", self.way_pick.currentData())
         self._sync_proposals()
-        if getattr(self, "studio", None) is not None:
-            self.studio.way = studio_way(self.settings.get("draw_way"), self.settings.get("ai_way"))
+        if not self._apply_way():
+            self.statusBar().showMessage("描き方は次の依頼から変わります（描いている依頼は受け付けた描き方のまま描きます）", 6000)
+
+    def _apply_way(self) -> bool:
+        """設定の描き方を描き手に効かせる。描く仕事がこの描き手で動いている間は変えずに False（終わったとき _end がもう一度呼ぶ）。
+        前は描いている間に変えると、同じ依頼の残りの枚が別の描き方で描かれた"""
+        from atelier.app.settings import studio_way
+        studio = getattr(self, "studio", None)
+        if studio is None:
+            return True
+        job = getattr(self, "_worker", None)
+        if getattr(self, "thread", None) is not None and isinstance(job, Job) and job.studio is studio:
+            return False
+        studio.way = studio_way(self.settings.get("draw_way"), self.settings.get("ai_way"))
+        return True
 
     def ask_phase(self, i: int, name: str, image, row: dict):
         """工程が終わったところで止まり、その工程の絵をキャンバスに見せて、進めるか描き直すかを選んでもらう"""
@@ -331,20 +370,18 @@ class AiResultsMixin:
 
     def _phases_undone(self) -> bool:
         """Pro モードで描き、全工程の検品合格を確認できない回なら True"""
-        studio = getattr(self, "job_studio", None) or self.studio
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and getattr(studio, "last_passed", None) is not True
+        state = self._done_state()
+        return self.job_kind == "draw" and bool(state["phases"]) and state["passed"] is not True
 
     def _phases_asked(self) -> bool:
         """Pro モードで、崩れが残って直し方を聞いて止まった回なら True（返った絵は途中の絵。再開した回が最後の絵を返す）"""
-        studio = getattr(self, "job_studio", None) or self.studio
-        ask = getattr(studio, "last_asked", None)
-        return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
+        state = self._done_state()
+        return self.job_kind == "draw" and bool(state["phases"]) and bool(state["asked"])
 
     def _put_phases(self, also: tuple[str, str] | None = None):
         """直しが要った工程を会話に 1 行で出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""
-        studio = getattr(self, "job_studio", None) or self.studio
-        rows = getattr(studio, "last_phases", None) if self.job_kind == "draw" else None
+        rows = self._done_state()["phases"] if self.job_kind == "draw" else None
         if not rows:
             return
         from atelier.ui.phase_display import drawn

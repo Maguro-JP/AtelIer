@@ -27,7 +27,8 @@ class GuardedPlusSafety(Flow):
         self.assertEqual(synthetic.call_count,0)
 
     def _check_failure(self,delayed):
-        guide,calls,stages=self.configure(count=3)
+        # 1 枚の見せ方の失敗を見る。一括描画の残りの枚は、利用者が止めない限り描き続ける（#444）
+        guide,calls,stages=self.configure()
         self.w.recorder.enabled=True
         self.w._player().timer.setInterval(0)
         canvas=self.w.canvas

@@ -21,7 +21,7 @@ class ProToolDrawMixin:
             from atelier.paint.tool_queue import ToolQueue
             queue = self._pro_tool_queue = ToolQueue(self.canvas, threaded=self.PRO_TOOL_THREADED)
             queue.on_fail = self._tool_failed
-            queue.on_change = self._tool_progress
+            queue.on_change = self._tool_phase_changed
             queue.on_idle = self._tool_idle
             queue.on_wait = self._tool_wait
         return queue
@@ -47,6 +47,14 @@ class ProToolDrawMixin:
             return
         self._tool_told = key
         self.say(f"道具で描けなかった所があります（{why}）")
+
+    def _tool_phase_changed(self, name):
+        """工程を描き始めた（name）・描き終えたか止めた（None）。描き終えたときのキャンバスをタイムラプスに残す。
+        前は工程の手本が届いた時点で手本を記録し、筆で描く前の絵がタイムラプスに入っていた"""
+        if name is None:
+            from atelier.app.window.image_convert import qimage_to_pil
+            self.recorder.add_presented(qimage_to_pil(self.canvas.flatten()))
+        self._tool_progress(name)
 
     def _tool_progress(self, name):
         """道具で描いている工程を状態の帯に出す（いま描いている工程と、まだ描いていない工程の数）"""
@@ -125,7 +133,6 @@ class ProToolDrawMixin:
         if last:
             self._tool_queue().add("線を下絵にする", self._tool_lines_to_sketch)
         self.stop_button.setEnabled(True)
-        self.recorder.add(img)
 
     def _tool_first(self, img_size, live: dict):
         """この回の初めの工程の紙。白いだけのキャンバスはそのまま紙にし、前の絵があれば白い紙を 1 枚足す（前の絵には触らない）"""
