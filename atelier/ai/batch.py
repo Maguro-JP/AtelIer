@@ -73,15 +73,19 @@ def total(jobs: list[dict]) -> int:
 
 
 def run(jobs: list[dict], draw, say=lambda m: None, stopped=lambda: False, done=lambda path, job: None,
-        start: int = 0, pause_key: str | None = None) -> dict:
+        start: int = 0, pause_key: str | None = None, prior: dict | None = None) -> dict:
     """順に描く。draw(text, seed, negative) は描いた絵の置き場を返す。done は 1 枚描けるたびに呼ぶ（ライブラリーに入れる）。
     start は飛ばす枚数（一時停止した所から続ける）。メモリ不足・時間切れの 1 枚は捨てずに一時停止にし、pause_key があれば
     残りの一覧と位置を atelier/files/pause_keep.py に残す（前は失敗の 1 枚として飛ばし、メモリが足りないまま残りも全部落ちた）。
+    prior は一時停止の前に描けた枚と失敗（{"done": [...], "failed": [...]}、一時停止で残した job そのものでよい）。
+    再開のあとの完了の報告を最初からの合計にする（前は再開してから描いた枚だけを数え、「2 / 3 枚」と欠けて見えた）。
     返すのは {"done": [置き場], "failed": [(行, 頼み, 理由)], "stopped": 止めたか, "paused": 一時停止した位置か None, "total": 描く予定の枚数}"""
     from atelier.files import pause_keep as pausekeep
     from atelier.ai.engine import Stopped
     n, k = total(jobs), 0
-    out = {"done": [], "failed": [], "stopped": False, "paused": None, "total": n}
+    prior = prior or {}
+    out = {"done": [str(p) for p in prior.get("done", [])],
+           "failed": [tuple(f) for f in prior.get("failed", [])], "stopped": False, "paused": None, "total": n, "new": []}
     for j in jobs:
         for i in range(j["count"]):
             if k < start:
@@ -101,13 +105,14 @@ def run(jobs: list[dict], draw, say=lambda m: None, stopped=lambda: False, done=
                 if pausekeep.is_pause(e):
                     out["paused"] = k - 1
                     if pause_key:
-                        pausekeep.save(pause_key, "batch", f"一括生成 {k}/{n} 枚目で一時停止", {"jobs": jobs, "start": k - 1})
+                        pausekeep.save(pause_key, "batch", f"一括生成 {k}/{n} 枚目で一時停止", {"jobs": jobs, "start": k - 1, "done": out["done"], "failed": [list(f) for f in out["failed"]]})
                     say(f"一括生成 {k}/{n} 枚目で一時停止しました。「再開」でこの枚から続けます")
                     return out
                 from atelier.ai.engine import explain
                 out["failed"].append((j["line"], j["text"], explain(e)))
                 continue
             out["done"].append(str(path))
+            out["new"].append(str(path))   # この回に描いた枚。前の回の枚はもうライブラリーに入っている
             done(str(path), j)
     pausekeep.clear(pause_key)
     return out

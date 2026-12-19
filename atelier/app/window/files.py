@@ -478,7 +478,7 @@ class FilesMixin:
             return True
         if kind == "batch":
             pausekeep.clear(k)
-            return self.batch_draw(jobs=job["jobs"], start=int(job.get("start", 0)))
+            return self.batch_draw(jobs=job["jobs"], start=int(job.get("start", 0)), prior=job)
         if kind == "fetch":
             from atelier.files.fetch_file import fetch_resumable
             self.activity.begin(rec["label"], "取得")
