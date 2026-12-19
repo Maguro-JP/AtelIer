@@ -1125,6 +1125,9 @@ class AiResultsMixin:
     def busy(self, what: str) -> bool:
         """裏で描いている間なら、押した物を始めずに理由を出して True。
         描いている糸を新しい糸で上書きすると、動いている QThread が消されてアプリごと落ちた（綺麗にする・広げる・三面図）"""
+        if self._plus_stopping():
+            self.statusBar().showMessage("停止したPlusの検品が終了するまで描画を開始できません", 6000)
+            return True
         if self.thread is None:
             return False
         self.notify(f"{what}は、今の絵を描き終えてから押してください", "info", "描いている間は、ほかの AI の作業を始めません。止めるなら「止める」を押します")
