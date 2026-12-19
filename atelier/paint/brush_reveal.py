@@ -1689,9 +1689,30 @@ class Player:
             # Plus の再生（筆の道のりで進める再生）は、太い筆・広い塗りでも描いている間は筆の大きさの円を出す。前は細かい所だけに
             # 出し、塗りの工程（筆の半径が絵の短い辺の 15 分の 1）では円が出なかった
             ring = getattr(self._replay, "pace_px_s", None) is not None
-            show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing, **({"ring": True} if ring else {}))
+            show(x * w / max(1, fw), y * h / max(1, fh), r * w / max(1, fw), drawing, **({"ring": True} if ring else {}),
+                 color=self._stroke_color(x, y, kind))
         except Exception:   # noqa: BLE001  見せ方の添え物の失敗で、筆の再生を止めない
             pass
+
+    def _stroke_color(self, x, y, kind: str):
+        """円の輪と筆の中央の点に出す、今のストロークの色 (r, g, b)（F143）。消しゴムは None（色を出さず前と同じ見え方）。
+        Plus の塗り（ColorReplay）は今塗っている 1 色、ほかは筆先の所の仕上がりの色、鉛筆の画材は芯の色"""
+        if kind == "erase":
+            return None
+        try:
+            c = getattr(self._replay, "color", None)
+            if c is not None:
+                return tuple(int(v) for v in tuple(c)[:3])
+            st = self.style()
+            if st is not None and st.gray:
+                return (70, 70, 70)
+            if self.plan is not None:
+                fw, fh = self.plan.full
+                rgb = self.plan.A_full[min(fh - 1, max(0, round(y))), min(fw - 1, max(0, round(x)))]
+                return tuple(int(v) for v in rgb[:3])
+            return (30, 30, 30)
+        except Exception:   # noqa: BLE001  色が読めなければ前と同じ見え方（白と濃い灰の輪）にする
+            return None
 
     def _tip(self, pos, kind: str = "fill", drawing: bool = True):
         """筆先の範囲を絵の拡大率に合わせ、紙から離れている間は輪郭だけを表示する。"""
@@ -1723,6 +1744,10 @@ class Player:
             color = QColor(255, 255, 255, 130)
         elif self.style() is not None and self.style().gray:
             color = QColor(70, 70, 70, 150)   # 鉛筆の芯の色
+        elif getattr(self._replay, "color", None) is not None:
+            # Plus の塗りは今塗っている 1 色で筆先を出す（F143）。前は灰色の丸で、今の色が筆の所で分からなかった
+            red, green, blue = (int(v) for v in tuple(self._replay.color)[:3])
+            color = QColor(red, green, blue, 110)
         elif self.plan is not None:
             fw, fh = self.plan.full
             rgb = self.plan.A_full[min(fh - 1, max(0, round(y))), min(fw - 1, max(0, round(x)))]

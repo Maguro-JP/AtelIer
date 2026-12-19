@@ -242,6 +242,51 @@ class DetailInsetTest(unittest.TestCase):
         self.assertTrue(d.ring_visible())
         self.assertEqual(worst, 0, f"スクロールのあとに前のコマの円が画面に残った（最大 {worst} 画素）")
 
+    def test_ring_and_center_dot_use_the_stroke_color(self):
+        """円の輪と筆の中央の点は、そのときのストロークの色で出す（F143）。外側に明暗の逆の縁を付ける。消しゴムは前と同じ見え方。
+        Pro の塗り（肌色）を ToolPlayer で描き、描いているコマの画面を写して、筆の中央と円の上の画素の色を確かめる"""
+        from PySide6.QtCore import QPointF
+        from atelier.paint.detail_inset import edge_rgb
+        from atelier.paint.tool_player import ToolJob, ToolPlayer
+        skin = (246, 214, 190)
+        c = make_canvas(600, 600)
+        im = Image.new("RGB", (600, 600), "white")
+        ImageDraw.Draw(im).rectangle((150, 150, 450, 450), fill=skin)
+        pl = ToolPlayer(c, threaded=False)
+        pl.start(ToolJob(im, "fill", "brush"))
+        checked = 0
+        for _ in range(40000):
+            if not pl.active() or checked >= 3:
+                break
+            pl.step(0.016)
+            st = pl.tip_state()
+            if st is None or not st[5] or st[4] == "eraser":
+                continue
+            d = c._detail
+            want = tuple(int(v) for v in st[3])
+            self.assertEqual(d.color, want, "円に渡した色が今のストロークの色と違う")
+            if d.tip[2] * d.scale() < 12:
+                continue
+            shot = c.viewport().grab().toImage()
+            x, y, r = d.tip
+            ctr = c.mapFromScene(QPointF(x, y))
+            got = shot.pixelColor(ctr.x(), ctr.y())
+            self.assertLessEqual(max(abs(got.red() - want[0]), abs(got.green() - want[1]), abs(got.blue() - want[2])), 12,
+                                 f"筆の中央の点の色 {got.getRgb()[:3]} が今の色 {want} でない")
+            on = c.mapFromScene(QPointF(x + r, y))
+            ring = [shot.pixelColor(on.x() + k, on.y()) for k in (-1, 0, 1)]
+            self.assertTrue(any(max(abs(q.red() - want[0]), abs(q.green() - want[1]), abs(q.blue() - want[2])) <= 24 for q in ring),
+                            f"円の輪が今の色 {want} でない: {[q.getRgb()[:3] for q in ring]}")
+            edge = edge_rgb(want)
+            out = [shot.pixelColor(on.x() + k, on.y()) for k in range(1, 5)]
+            self.assertTrue(any(abs(q.lightness() - (sum(edge) // 3)) < 70 for q in out), "円の外側に縁が無い")
+            checked += 1
+        self.assertGreater(checked, 0, "塗っているコマで色を確かめられなかった")
+        self.assertEqual(edge_rgb((20, 20, 20)), (245, 245, 245), "暗い色の縁が明るくない")
+        self.assertEqual(edge_rgb((246, 214, 190)), (25, 25, 25), "明るい色の縁が暗くない")
+        c.show_detail(300, 300, 30, True, color=None)   # 消しゴム
+        self.assertIsNone(c._detail.color, "消しゴムなのに色を出した")
+
 
 def _rgba(img):
     from atelier.app.window.image_convert import qimage_to_pil_rgba
