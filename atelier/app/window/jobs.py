@@ -91,6 +91,12 @@ class Job(QObject):
         self.check = check
         self.resume = resume   # 一時停止の続きから描く回か。新しい描画は、同じ頼み・種でも前の途中を引き継がない
         self.phase_resume = phase_resume   # Pro は選んだ途中保存の鍵で再開する
+        self.resume_key = None   # 再開した一時停止の鍵。描き終えるまで記録を消さない（受け付けられずに落ちた回は残して、もう一度選べる）
+        # 受け付けた時点の描き方。描いている間に画面で切り替えても、同じ依頼の残りの枚は同じ描き方で描く（次の依頼から効かせる）
+        self.way = getattr(studio, "way", None)
+        # 1 枚ごとの描き終わりの状態（検品を通ったか、工程、聞いて止まったか）。studio の記録は次の枚を描くと上書きされ、
+        # 窓が前の枚の知らせを後から受け取ると、後の枚の状態で前の枚を分けていた。置き場ごとに控え、窓が受け取るときに取る
+        self.completions: dict[str, dict] = {}
         self.tid = None   # 走っている裏の糸の番号。緊急停止がここへ Stopped を投げ込む
         self.checks = []   # 描いた 1 枚ごとの (検品を通ったか, 残った崩れ)。窓が描き終えたあとに読む
         self._last_preview = 0.0
@@ -192,6 +198,7 @@ class Job(QObject):
                     self.one.emit(" / ".join(prompts), str(path))
             else:
                 self._draw_all()
+            self._drop_resumed()
             self.done.emit()
         except Exception as e:  # 描けなかった理由を、次に何をすればよいか分かる日本語で会話に出す
             from atelier.app import debug_log as debuglog
@@ -216,9 +223,21 @@ class Job(QObject):
             return k
         k = pausekeep.key("draw", self.text, left[0], self.style)
         pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から）", job)
+        if self.resume_key != k:
+            self._drop_resumed()   # 再開した前の記録は、新しく残した記録に置き換える（同じ件を 2 つ並べない）
         return k
 
+    def _drop_resumed(self):
+        """再開した一時停止の記録を消す。描き終えたか、新しい記録に置き換えたときだけ呼ぶ"""
+        k, self.resume_key = self.resume_key, None
+        if k:
+            from atelier.files import pause_keep as pausekeep
+            pausekeep.clear(k)
+
     def _draw_one(self, seed):
+        self._stopped()
+        if self.way is not None and getattr(self.studio, "way", None) != self.way:
+            self.studio.way = self.way   # 受け付けた時点の描き方で描く（窓は描いている間、描き方を変えない。_apply_way）
         if self.phase_resume is not None:
             prompt, path = self.studio.resume_phases(self.phase_resume, on_status=self._say, on_preview=self._preview, on_base=self._base)
         else:
@@ -235,7 +254,25 @@ class Job(QObject):
         # 工程に分けて描いた絵か（Pro モード）を、絵を渡す前にここへ控える。窓は置くときにこれも見る（_pro_drawing）。
         # 描き手の工程の記録は次の枚を描き始めると戻るので、枚数が 2 枚以上の回では、窓が前の枚を置く前に消えていることがある
         self.phased = bool(getattr(self.studio, "last_phases", None))
+        self.completions[str(path)] = self._completion()
         self.one.emit(prompt, str(path))
+
+    def _completion(self) -> dict:
+        """描いた直後の 1 枚の状態の写し。窓は前の枚の知らせを、次の枚を描き始めたあとに受け取ることがある"""
+        import copy
+        st = self.studio
+        rows = getattr(st, "last_phases", None)
+        check = getattr(st, "last_check", None)
+        try:
+            check = copy.deepcopy(check)
+        except Exception:   # noqa: BLE001  写せない物は、そのまま渡す（知らせを出すのに使うだけ）
+            pass
+        return {"way": getattr(st, "way", None),
+                "phases": [dict(r) if isinstance(r, dict) else r for r in rows] if rows else rows,
+                "passed": getattr(st, "last_passed", None),
+                "asked": copy.copy(getattr(st, "last_asked", None)),
+                "lost": list(getattr(st, "last_lost", None) or []),
+                "check": check}
 
     def _draw_all(self):
         """枚数分を描く。1 枚が描けなくても残りを描き続け、描けなかった枚と理由を覚えて最後に知らせる。
@@ -251,10 +288,14 @@ class Job(QObject):
             try:
                 self._draw_one(seed)
                 self.drawn += 1
-            except (Stopped, PlusReplayIncomplete):
+            except Stopped:
                 raise
             except Exception as e:   # noqa: BLE001  1 枚だけの失敗で、ほかの枚を取り消さない
                 from atelier.files import pause_keep as pausekeep
+                if isinstance(e, PlusReplayIncomplete):
+                    # 筆の見せ方が最後まで届かなかったのは、その 1 枚の失敗。利用者が止めたときだけ止め、残りの枚は描く
+                    # （前は止めたのと同じ扱いにして、残りの枚まで描かずに終えていた）
+                    self._stopped()
                 if not many or "描きません" in str(e) or pausekeep.is_pause(e):   # メモリ・時間の打ち切りは一時停止にして残りを残す
                     raise   # 1 枚だけの頼みと、描かない頼み（childsafe）は、今までどおり理由を返して終える
                 self.trace = debuglog.exception(f"{i} 枚目", e)

@@ -249,7 +249,13 @@ class Library:
                 "note": ("残った崩れ: " + "、".join(defects[:5])) if defects else "", "seen": True, "unfinished": unfinished,
                 "ai_unfinished": unfinished, "verdict": None, "verdict_reason": ""}
         self.items.insert(0, item)
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            # 索引に書けなかった行は覚えに残さない。残すと、同じ絵を足し直しても既にある行を返すだけで索引を書き直さず、
+            # 登録できたように見えたまま、開き直すと消えていた。絵のファイルには触らない
+            self.items[:] = [row for row in self.items if row is not item]
+            raise
         return item
 
     @staticmethod

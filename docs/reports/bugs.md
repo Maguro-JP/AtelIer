@@ -1986,5 +1986,106 @@
 - 原因: advance は筆を上げたところで内側のループだけを抜け、同じ回の次のコマで次の色を始めていた
 - 直し: advance の 1 回で置いた色を覚え、違う色のストロークに来たらその回を終える。次の色は、前の色のストロークを終えて筆を上げた次の回から始める
 - 直したコミット: claude/FIX-pro-brush-regress
+## B-260 ライブラリーの索引を書けなかった登録が覚えに残り、再登録が成功に見えて再起動で消える
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #441
+- 症状: ライブラリーの索引を書けなかった登録が覚えに残り、再登録が成功に見えて再起動で消える
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_library.AddWorkRetryTest
+- 原因: add_work が索引を書く前に行を覚えに足し、書けなくても残したので、次の登録は既存の行を返すだけで書き直さなかった
+- 直し: 書けなかった行を覚えから外して例外を返す。窓は登録できなかったと会話に出す
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-261 描いている間に描き方を切り替えると、同じ一括描画の残りの枚が別の描き方で描かれる
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #442
+- 症状: 描いている間に描き方を切り替えると、同じ一括描画の残りの枚が別の描き方で描かれる
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.ModeKeptForBatchTest
+- 原因: 画面の切り替えが共有の Studio.way を直に書き換え、仕事は受け付けた描き方を持っていなかった
+- 直し: 仕事が受け付けた描き方を持って枚ごとに戻し、窓は描いている間は描き方を変えずに終わりで効かせる
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-262 Pro の連続描画で、後の枚の検品の状態が、先に検品を通った枚を途中の絵にしてライブラリーに入れない
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #443
+- 症状: Pro の連続描画で、後の枚の検品の状態が、先に検品を通った枚を途中の絵にしてライブラリーに入れない
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.CompletionPerImageTest
+- 原因: on_one が知らせを受け取った時点の Studio の記録（次の枚で上書きされる）で分けていた
+- 直し: Job が 1 枚ごとの描き終わりの状態を置き場ごとに控え、on_one はそれで分ける
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-263 Plus で 1 枚の見せ方が成り立たないと、一括描画の残りの枚まで止まる
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #444
+- 症状: Plus で 1 枚の見せ方が成り立たないと、一括描画の残りの枚まで止まる
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.PlusPreviewFailureTest
+- 原因: _draw_all が PlusReplayIncomplete を止めたのと同じに扱って投げ直していた
+- 直し: 利用者が止めていなければ、その 1 枚の失敗として理由を覚え、残りを描く
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-264 Plus で一時停止の再開を選ぶと、断られる前に記録が消える
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #445
+- 症状: Plus で一時停止の再開を選ぶと、断られる前に記録が消える
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.PlusResumeKeepsRecordTest
+- 原因: resume_paused が記録を先に消してから、Plus が断る再開を始めていた
+- 直し: Plus では始める前に知らせて記録を残す。1 回で描く回の記録は描き終えてから消す
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-265 Plus を止めても、裏の検品が終わるまで描く仕事が残る
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #455
+- 症状: Plus を止めても、裏の検品が終わるまで描く仕事が残る
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.PlusReviewStopTest
+- 原因: 最後の待ちが検品の結果を待ち続け、executor の終わりでも走っている検品を待っていた
+- 直し: 待つ間も止める旗を見て、止めたら executor を待たずに抜ける。検品は区切りごとに止める旗を見る
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-266 Plus で筆の 1 コマ目より前に止めると、仮に薄くした線画の見え方が途中のレイヤーに焼き込まれる
+- 重さ: 軽い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #463
+- 症状: Plus で筆の 1 コマ目より前に止めると、仮に薄くした線画の見え方が途中のレイヤーに焼き込まれる
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.PlusStopBeforeFirstFrameTest
+- 原因: 筆のコマが無いときも、仮の見え方（before）と元の絵の差を途中のレイヤーにしていた
+- 直し: 筆のコマを 1 枚も見せていない回は、途中のレイヤーを作らない
+- 直したコミット: claude/FIX-batch-library
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-267 Pro のタイムラプスに、筆で描く前の工程の手本が記録される
+- 重さ: 軽い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:56
+- 知った所: Issue #439
+- 症状: Pro のタイムラプスに、筆で描く前の工程の手本が記録される
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_batch_stop_fixes.ProTimelapseRecordsDrawnTest
+- 原因: 工程を順番待ちに入れた時点で手本を記録し、模型の途中の絵も記録していた
+- 直し: 工程を道具で描き終えた（止めた）ときのキャンバスだけを記録する
+- 直したコミット: claude/FIX-batch-library
 - 修正版:
 - 直した日: 2026-12-19
