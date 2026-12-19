@@ -127,7 +127,7 @@ class ProToolDrawMixin:
         if tag.get("draw_on_layer"):
             self._pro_draw_on_layer = True   # 工程のレイヤーに描いた物がこの回の結果（描き終わりの絵で描き直さない。_put_pro_final）
         parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
-        last = kind == pro.KINDS[-1]   # 最後の色の工程（仕上げ）。描き終えたあとの線の扱い（_tool_lines_to_sketch。線は隠さない）を後ろに積む
+        last = kind == pro.FINAL   # 最後の色の工程（仕上げ。KINDS の最後は仕上げから分けたトーン）。描き終えたあとの線の扱い（_tool_lines_to_sketch。線は隠さない）を後ろに積む
         self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last,
                                                                 previous=previous))
         if last:
@@ -161,7 +161,7 @@ class ProToolDrawMixin:
         layer = live.get(kind)
         if layer is not None:
             return layer
-        earlier = pro.KINDS[:pro.KINDS.index(kind)]
+        earlier = pro.KINDS[:pro.KINDS.index(kind)]   # 分けたレイヤー（落ち影・トーン）も KINDS にある
         for name, value in pro.FADE.get(kind, {}).items():
             # 前の工程で薄くしたままの濃さのときだけ薄くする。利用者がレイヤーの欄で変えた濃さは残す（_pro_put と同じ決まり）
             previous = 1.0
@@ -332,7 +332,7 @@ class ProToolDrawMixin:
                 under = g
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
                                 allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
-                                exact=(kind == "仕上げ"), light=(kind in ("影", "明暗")))
+                                exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")))
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 
@@ -355,21 +355,9 @@ class ProToolDrawMixin:
         line = self._ink_layer(self._run_layers())
         if line is None:
             return None
-        rgba = np.asarray(qimage_to_pil_rgba(line.image))
-        m = rgba[..., 3] >= self.INK_KEEP
-        if not m.any():
-            return None
-        grown = m.copy()   # 線の縁のぼけ（半透明の画素）も線とみる
-        grown[1:] |= m[:-1]
-        grown[:-1] |= m[1:]
-        grown[:, 1:] |= m[:, :-1]
-        grown[:, :-1] |= m[:, 1:]
-        # 線の色は芯の色を縁へ広げる（縁の半透明の画素の色は薄い）
-        rgb = rgba[..., :3].astype(np.int16).copy()
-        for sl_to, sl_from in (((slice(1, None),), (slice(None, -1),)), ((slice(None, -1),), (slice(1, None),))):
-            fill = grown[sl_to] & ~m[sl_to] & m[sl_from]
-            rgb[sl_to][fill] = rgba[..., :3][sl_from][fill]
-        return grown, rgb
+        from atelier.paint import pro_layers as pro
+        # 線の色は芯の色を縁へ、上下左右のどの向きにも広げる（縁の半透明の画素の色は薄い。#440）
+        return pro.ink_core(np.asarray(qimage_to_pil_rgba(line.image)), self.INK_KEEP)
 
     def _tool_replace(self):
         """新しく描いた回の描き終わり（ToolQueue の prepare。道具は描かない）。前の絵のレイヤーを外し、紙と工程のレイヤーだけにする。

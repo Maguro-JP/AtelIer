@@ -78,7 +78,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 pass
         self.recorder.add(img)
 
-    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
+    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り", "影", "落ち影", "明暗", "ハイライト", "仕上げ", "トーン")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
 
     def _player(self):
         """筆の見せ方（brush_reveal.Player）。窓に 1 つ。失敗したときは知らせを 1 行出す"""
