@@ -313,8 +313,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
             else:
                 tag = img.info[PHASE_TAG]
-                # Plus の構図ラフとアタリも、同じ受け取りの確かめを通す（描く途中で作品を替えても、替えた先へ置かない）
-                if tag.get("plus_trace") and tag.get("layer") in ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
+                # Plus の構図ラフとアタリも、同じ受け取りの確かめを通す（描く途中で作品を替えても、替えた先へ置かない）。
+                # 段の一覧は設計の表から読む（書き写した一覧に細部が無く、細部の段で受け取りが返らずに止まった。#493）
+                from atelier.ai import pro_design
+                if tag.get("plus_trace") and tag.get("layer") in tuple(p.layer for p in pro_design.PHASES):
                     drawn.plus_receipt = {}
                     tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
                 self.show_phase_work(img, tag)

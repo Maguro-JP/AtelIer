@@ -1,6 +1,6 @@
 """Plus の工程の分け方を確かめる試験。
 
-Plus は Pro と同じ人の描き方の工程（pro_design.PHASES: 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 影 → 明暗 → ハイライト → 仕上げ。細部は plus_pipeline.PLUS_NOT_YET でまだ描かない）に
+Plus は Pro と同じ人の描き方の工程（pro_design.PHASES: 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 細部 → 影 → 明暗 → ハイライト → 仕上げ。細部は塗り分ける所のある題材だけ）に
 分け、工程ごとに別のレイヤーへ描き、描いた段ごとに確かめ（stage_check）、進み具合の欄に「工程 i/N 名前」を出す。
 前は線画・清書と塗りから後の 4 枚だけで、下描きと仕上げが無く、N も段が来るたびに 4 から 9 へ増えていた。
 手本は模型が描いた実寸の人物の絵（tests/fixtures/swordswoman-front.png）の頭から胸までを切り出した物（試験の時間を抑えるため）。
@@ -24,7 +24,7 @@ SAMPLE = ROOT / "tests" / "fixtures" / "swordswoman-front.png"
 
 
 def plus_phases():
-    """Plus が描く工程（Pro の設計の表から、まだ描かない細部を除いた物）"""
+    """Plus が描く工程（Pro の設計の表のうち、PLUS_NOT_YET に無い物）"""
     from atelier.ai import plus_pipeline, pro_design
     return [p for p in pro_design.PHASES if p.name not in plus_pipeline.PLUS_NOT_YET]
 
@@ -78,11 +78,11 @@ class PlusPhaseSplitTest(unittest.TestCase):
         self.assertEqual(self.got["image"].tobytes(), self.guide.tobytes())
 
     def test_progress_line_counts_every_stage_up_front(self):
-        """「工程 i/N 名前」の N は初めから全部の段の数（下敷き・描く 10 段・確かめ 2 つの 13）で、段が来ても増えない。i は 1 から順に進む"""
+        """「工程 i/N 名前」の N は初めから全部の段の数（下敷き・描く 11 段・確かめ 2 つの 14）で、段が来ても増えない。i は 1 から順に進む"""
         heads = [re.match(r"工程 (\d+)/(\d+)「(.+)」$", m) for m in self.said if m.startswith("工程 ")]
         heads = [h for h in heads if h]
-        self.assertEqual([int(h.group(1)) for h in heads], list(range(1, 14)))
-        self.assertEqual({int(h.group(2)) for h in heads}, {13})
+        self.assertEqual([int(h.group(1)) for h in heads], list(range(1, 15)))
+        self.assertEqual({int(h.group(2)) for h in heads}, {14})
         self.assertEqual([h.group(3) for h in heads], [r["phase"] for r in self.rows])
 
 
@@ -99,7 +99,8 @@ class PlusAnySubjectTest(unittest.TestCase):
             plus_pipeline.run(Painter(box), "a blue box on a table", 7, box.size, Path(folder),
                               be_inspected=lambda *_a: plus_pipeline.Inspection(), on_stage=lambda _im, row: rows.append(row))
         drawn = [r for r in rows if r["numbers"].get("display_layer")]
-        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in plus_phases()])
+        # 1 色の箱には塗り分ける細部が無いので、細部の段は描かずに外す（#493）
+        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in plus_phases() if p.name != "細部"])
         figure = ("頭", "肩", "腰", "顔", "目", "手", "足")
         atari = next(r for r in drawn if r["numbers"]["display_layer"] == "アタリ")["drawing_strokes"]
         self.assertFalse([s["what"] for s in atari if any(w in s["what"] for w in figure)])
@@ -116,16 +117,16 @@ class PlusFinishSplitTest(unittest.TestCase):
         guide = sample()
         steps = light_steps.split_finish(guide)
         old = light_steps.split(guide)
-        self.assertEqual(list(steps), ["塗り", "影", "明暗", "ハイライト", "仕上げ"])
-        for name in ("塗り", "影", "明暗"):
+        self.assertEqual(list(steps), ["塗り", "細部", "影", "明暗", "ハイライト", "仕上げ"])
+        for name in ("塗り", "細部", "影", "明暗"):
             self.assertEqual(steps[name].tobytes(), old[name].tobytes(), name)
         self.assertEqual(steps["仕上げ"].tobytes(), guide.tobytes())
         ref = np.asarray(guide, np.int16)
         gaps = [float(np.abs(np.asarray(steps[n], np.int16) - ref).mean()) for n in steps]
         self.assertEqual(gaps, sorted(gaps, reverse=True))
         self.assertEqual(gaps[-1], 0.0)
-        self.assertLess(gaps[3], gaps[2])   # ハイライトの段で光の点が入る
-        self.assertGreater(gaps[3], 0.0)    # 広い光の面は仕上げまで残る
+        self.assertLess(gaps[4], gaps[3])   # ハイライトの段で光の点が入る
+        self.assertGreater(gaps[4], 0.0)    # 広い光の面は仕上げまで残る
 
     def test_stage_check_reports_ink_shade_and_a_finish_that_differs(self):
         """確かめは本当に落とす: 線の無い線の段、影の線の入った清書、生成した絵と違う仕上げ"""
