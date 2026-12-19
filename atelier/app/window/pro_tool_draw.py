@@ -274,9 +274,13 @@ class ProToolDrawMixin:
             parts = pro.tool_parts(parts_tag, img.size, canvas.size_px()) if parts_tag else None
             # 描く側のストローク（人の描く順の、形に沿った長い線）があれば、その順に引く。無ければ手本の絵からなぞり直す
             plan = pro.stroke_ops(parts_tag, img.size, canvas.size_px(), tool, color=color) if parts_tag else None
-            # ラフ画は消しゴムを使わない（描き重ねるだけ）
-            return index, ToolJob(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts,
-                                  plan=plan)
+            # ラフ画は消しゴムを使わない（描き重ねるだけ）。あとに清書が来る線画（印の draft_line）は初めの描き込みだけで終え、
+            # 手本に合わせる描き足しの回は清書に任せる（draft_line_job。線画で清書しない）
+            make = ToolJob
+            if (parts_tag or {}).get("draft_line"):
+                from atelier.paint.draft_line_job import DraftLineJob as make
+            return index, make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts,
+                               plan=plan)
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
         #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の
