@@ -158,7 +158,10 @@ class MeshDialog(QDialog):
             return
         path, _ = QFileDialog.getSaveFileName(self, "OBJで保存", "model.obj", "OBJ (*.obj)")
         if path:
-            Path(path).write_text(obj, encoding="utf-8")
+            try:
+                Path(path).write_text(obj, encoding="utf-8")
+            except OSError as e:
+                QMessageBox.warning(self, "保存できません", str(e))
 
     def _save_glb(self):
         try:
@@ -168,7 +171,10 @@ class MeshDialog(QDialog):
             return
         path, _ = QFileDialog.getSaveFileName(self, "GLBで保存", "model.glb", "GLB (*.glb)")
         if path:
-            Path(path).write_bytes(glb)
+            try:
+                Path(path).write_bytes(glb)
+            except OSError as e:
+                QMessageBox.warning(self, "保存できません", str(e))
 
 
 class FashionDesignerExtension:
