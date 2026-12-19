@@ -120,25 +120,34 @@ class LayoutMixin:
         menu = self.menuBar().addMenu("配置")
         self.layout_menu = menu
 
+        # 開くたびに中身を並べ直すが、操作そのものは 1 度だけ作って使い回す。作り直すと、キーの設定で割り当てたキーが
+        # 新しい操作に引き継がれず、古い操作も窓に溜まった（#523）
+        made: dict = {}
+
+        def act(key, label, slot):
+            if key not in made:
+                made[key] = QAction(label, self, triggered=slot)
+            return made[key]
+
         def fill():
             menu.clear()
             for name in L.PRESETS:
                 menu.addAction(self.shared[f"layout:{name}"])   # リボンの「おすすめ」と同じ操作
             menu.addSeparator()
             for label, where in (("左に寄せる", "left"), ("右に寄せる", "right"), ("真ん中に寄せる（絵を中央に）", "center")):
-                menu.addAction(QAction(label, self, triggered=lambda _=False, w=where: self.apply_layout(L.align, w)))
+                menu.addAction(act(("align", where), label, lambda _=False, w=where: self.apply_layout(L.align, w)))
             for n in (3, 5):
-                menu.addAction(QAction(f"{n} 等分にする", self, triggered=lambda _=False, n=n: self.apply_layout(L.split, n)))
+                menu.addAction(act(("split", n), f"{n} 等分にする", lambda _=False, n=n: self.apply_layout(L.split, n)))
             menu.addSeparator()
             mine = L.saved_names(self.layout_store)
             if mine:
                 sub = menu.addMenu("自分の配置")
                 for name in mine:
-                    sub.addAction(QAction(name, self, triggered=lambda _=False, n=name: (
+                    sub.addAction(act(("load", name), name, lambda _=False, n=name: (
                         L.load(self, self.layout_store, n), self.notify(f"「{n}」の配置にしました", "ok"))))
                 rm = menu.addMenu("自分の配置を消す")
                 for name in mine:
-                    rm.addAction(QAction(name, self, triggered=lambda _=False, n=name: (
+                    rm.addAction(act(("remove", name), name, lambda _=False, n=name: (
                         L.remove(self.layout_store, n), self.notify(f"「{n}」を消しました", "info"))))
 
             def save():
@@ -146,7 +155,7 @@ class LayoutMixin:
                 if ok and name.strip():
                     L.save(self, self.layout_store, name.strip())
                     self.notify(f"「{name.strip()}」として保存しました", "ok")
-            menu.addAction(QAction("今の配置を保存…", self, triggered=lambda: self.feature_tour("layout_save", save)))
+            menu.addAction(act("save", "今の配置を保存…", lambda: self.feature_tour("layout_save", save)))
             menu.addSeparator()
 
             def export():
@@ -160,8 +169,8 @@ class LayoutMixin:
                 if path:
                     name = L.import_(self, path)
                     self.notify(f"「{name}」の配置にしました" if name else "読み込めませんでした", "ok" if name else "error")
-            menu.addAction(QAction("配置を書き出す…", self, triggered=lambda: self.feature_tour("layout_export", export)))
-            menu.addAction(QAction("配置を読み込む…", self, triggered=lambda: self.feature_tour("layout_export", import_)))
+            menu.addAction(act("export", "配置を書き出す…", lambda: self.feature_tour("layout_export", export)))
+            menu.addAction(act("import", "配置を読み込む…", lambda: self.feature_tour("layout_export", import_)))
         menu.aboutToShow.connect(fill)
         fill()
 
