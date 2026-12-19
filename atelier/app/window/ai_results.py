@@ -16,7 +16,7 @@ import time
 class AiResultsMixin:
     """描いた結果の受け取り、工程の問い、加工（ちび・線画・ドット絵・拡大）（Window が継承する）"""
 
-    def on_one(self, prompt: str, path: str):
+    def on_one(self, prompt: str, path: str, completion=None):
         """1 枚できるたびに呼ばれる。初めの 1 枚はキャンバスに置き、ほかは履歴に並べて選べるようにする。
         絵を置くのを先にする。前は検品の知らせを先に出していて、そこで落ちると絵が置かれず、途中の絵か何も無いままだった"""
         if self._stale():
@@ -35,8 +35,17 @@ class AiResultsMixin:
         routed = Path(path)
         preview = (self.job_kind == "draw" and routed.name == "review-preview.png"
                    and routed.parent.parent.name == ".stages")
-        interim = preview or self._phases_asked() or (
-            getattr(studio, "way", None) == "phases" and self._phases_undone())
+        if completion is None or self.job_kind != "draw":  # direct and historical callers
+            undone = self._phases_undone()
+            asked = self._phases_asked()
+            way = getattr(studio, "way", None)
+            phases = None
+            lost = getattr(self.studio, "last_lost", None)
+            check = getattr(self.studio, "last_check", None)
+            ask = (getattr(studio, "last_asked", None) or {}).get("key")
+        else:
+            undone, asked, way, ask, phases, lost, check = completion
+        interim = preview or asked or (way == "phases" and undone)
         if not interim:
             self.images.append(path)
         first = not self.batch
@@ -74,9 +83,8 @@ class AiResultsMixin:
                             # Historical preview-only jobs have no live native commit.
                             if preview and first_undo is not None and self._fold_pro_undo():
                                 self._pro_undo = first_undo
-                self._put_phases(also=(path, "検品を通っていない絵"))
+                self._put_phases(also=(path, "検品を通っていない絵"), projection=phases)
                 self._placed = path
-                ask=(getattr(studio,"last_asked",None) or {}).get("key")
                 if ask:
                     self._pro_keep_paused(ask)
             elif first and self.settings.get("result_place") != "別ファイル" and self._pro_canvas_edited_after_last_stage():
@@ -89,10 +97,9 @@ class AiResultsMixin:
                 # 隠したレイヤーにだけ入れると、本物の模型では崩れがほぼ必ず残るので、描いた絵が画面に出なかった。
                 # 検品を通ったとは出さない（名前に書き、残った崩れは会話に出して判断を利用者に渡す）
                 self.activity.status("キャンバスに置いています")
-                undone = self._phases_undone()
                 self.place(path, note="（検品を通っていない）" if undone else "")
                 # 編集レイヤーがない回は、未完成の絵を隠しレイヤーにも残す
-                self._put_phases(also=(path, "検品を通っていない絵") if undone else None)
+                self._put_phases(also=(path, "検品を通っていない絵") if undone else None, projection=phases)
         except (OSError, ValueError) as e:
             self.say(f"絵をキャンバスに置けませんでした（{e}）。履歴から押すと出せます")
         if preview:
@@ -108,9 +115,8 @@ class AiResultsMixin:
             self.last_model_prompt = prompt
             self.inspect_prompt = prompt   # 「検品する」で頼んだ物を見る言葉。別の絵を開いたら消す
             self._entry_tip()
-        if getattr(self.studio, "last_lost", None) and self.job_kind == "draw":
-            self.say("模型に伝わらなかった言葉: " + "、".join(self.studio.last_lost))
-        check = getattr(self.studio, "last_check", None)
+        if lost and self.job_kind == "draw":
+            self.say("模型に伝わらなかった言葉: " + "、".join(lost))
         if check is not None and self.job_kind == "draw":
             from atelier.qc.hand_check import summary
             try:
@@ -340,11 +346,13 @@ class AiResultsMixin:
         ask = getattr(studio, "last_asked", None)
         return self.job_kind == "draw" and bool(getattr(studio, "last_phases", None)) and bool(ask)
 
-    def _put_phases(self, also: tuple[str, str] | None = None):
+    def _put_phases(self, also: tuple[str, str] | None = None, *, projection=None):
         """直しが要った工程を会話に 1 行で出す。編集レイヤーがない回は工程画像を隠しレイヤーに置く。
         also=(絵, 名前) は編集レイヤーがない回の未完成画像。"""
         studio = getattr(self, "job_studio", None) or self.studio
         rows = getattr(studio, "last_phases", None) if self.job_kind == "draw" else None
+        if projection is not None:
+            rows = [dict(phase=phase, image=image, fixed=fixed) for phase, image, fixed in projection]
         if not rows:
             return
         from atelier.ui.phase_display import drawn
@@ -1064,7 +1072,7 @@ class AiResultsMixin:
         if hasattr(job, "base_thumb"):
             job.base_thumb.connect(self._stash_base)
         self._record_job(job)
-        job.one.connect(self.on_one)
+        getattr(job, "one_completed", job.one).connect(self.on_one)
         job.done.connect(self.finish)
         job.failed.connect(self.fail)
         self.gc_guard()

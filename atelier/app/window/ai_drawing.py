@@ -366,7 +366,7 @@ class AiDrawingMixin:
         self.job.connect_preview(self)
         self.job.base_thumb.connect(self._stash_base)
         self._record_job(self.job)
-        self.job.one.connect(self.on_one)
+        getattr(self.job, "one_completed", self.job.one).connect(self.on_one)
         self.job.done.connect(self.finish)
         self.job.failed.connect(self.fail)
         self.gc_guard()
