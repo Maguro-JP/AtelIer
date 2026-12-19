@@ -121,6 +121,7 @@ class LayerItem(QGraphicsItem):
         # 大きさは作ったときに覚える。layer.image を差し替えて大きさが変わったまま場面から外すと、
         # 場面の索引が古い四角で項目を探せず、消したあとの描き直しで落ちた（レイヤーを消すとクラッシュ）
         self._rect = QRectF(0, 0, layer.image.width(), layer.image.height())
+        self.front = False   # ピックアップ（最前面に重ねて見せる）の間だけ True。隠したレイヤーでも見せる（確かめるための表示）
 
     def sync(self):
         """layer.image の大きさが変わったら、場面に知らせてから四角を直す"""
@@ -134,7 +135,7 @@ class LayerItem(QGraphicsItem):
         return self._rect
 
     def paint(self, p: QPainter, option, widget=None):
-        if not self.layer.visible:
+        if not self.layer.visible and not self.front:
             return
         r = option.exposedRect.toAlignedRect().intersected(self.layer.image.rect())
         p.setOpacity(self.layer.opacity)
@@ -235,6 +236,9 @@ class Canvas(QGraphicsView):
         self.layers: list[Layer] = []
         self.backdrop = None          # 絵の周りの模様を描く関数 (painter, 画面の四角)。None なら無地
         self.items: list[LayerItem] = []
+        # ピックアップしたレイヤー（1 枚だけ）。並びは変えず、画面の重ね順（z）だけを一番上にする。
+        # 並びを動かすと、保存・書き出し・合成・元に戻すの履歴まで変わるので、見え方だけを変える
+        self.front_layer: Layer | None = None
         self.current = 0
         self.tool = "pen"
         self.color = QColor("#000000")
@@ -518,6 +522,7 @@ class Canvas(QGraphicsView):
             self._leave_document()
         self.document_reset.emit()
         self.layers, self.current = layers, current
+        self.front_layer = None   # 絵を替えたら、前の絵のピックアップは外す
         self._spare = None
         self._phase_layers = []   # 絵を替えたら、前の絵の工程レイヤーの記録も外す（実物は積み重ねごと替わっている）
         self.sym_center = None   # 新しい絵では軸を真ん中に戻す
@@ -752,6 +757,7 @@ class Canvas(QGraphicsView):
             it.setZValue(z)
             self.scene().addItem(it)
             self.items.append(it)
+        self._apply_front()
         painting = self._paint_index() if self.buffer is not None else -1
         if 0 <= painting < len(self.items):
             # 線を引いている途中に並びが変わった（AI が道具で描いている間に隠したレイヤーを足したなど）。
@@ -845,6 +851,33 @@ class Canvas(QGraphicsView):
         if 0 <= i < len(self.layers):
             self.current = i
             self.changed.emit()
+
+    def front_index(self) -> int:
+        """ピックアップしたレイヤーの番号。無ければ -1"""
+        f = self.front_layer
+        return next((i for i, layer in enumerate(self.layers) if layer is f), -1) if f is not None else -1
+
+    def set_front(self, i: int | None):
+        """レイヤー i をピックアップする（画面の一番上に重ねて見せる。None か -1 で戻す）。1 枚だけで、別のレイヤーにすると入れ替わる。
+        並び・中身・保存・書き出し・元に戻すの履歴は変えず、画面の重ね順だけを変える"""
+        self.front_layer = self.layers[i] if i is not None and 0 <= i < len(self.layers) else None
+        self._apply_front()
+        self.changed.emit()
+
+    def toggle_front(self, i: int):
+        self.set_front(None if self.front_index() == i else i)
+
+    def _apply_front(self):
+        """部品の重ね順を並びの順に戻し、ピックアップしたレイヤーだけをどのレイヤーよりも上（AI の結果の札 1e8 より下）に置く"""
+        if self.front_layer is not None and self.front_index() < 0:
+            self.front_layer = None   # 消した・置き換えたレイヤー
+        n = len(self.items)
+        for z, it in enumerate(self.items):
+            on = it.layer is self.front_layer and self.front_layer is not None
+            if it.front != on or it.zValue() != (n if on else z):
+                it.front = on
+                it.setZValue(n if on else z)
+                it.update()
 
     def set_visible(self, i: int, on: bool):
         if 0 <= i < len(self.layers):
@@ -1025,7 +1058,12 @@ class Canvas(QGraphicsView):
                           *([self._whole_state()] if whole else [])))
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
             # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
+            front = self.front_index()
+            front_name = self.layers[front].name if front >= 0 else None
             self.layers, self.current = [layer.share() for layer in layers], cur
+            # 元に戻すはレイヤーを控えに置き換えるので、同じ名前のレイヤーにピックアップを付け直す（見え方は履歴に入れない）
+            self.front_layer = next((layer for layer in self.layers if layer.name == front_name), None) \
+                if front_name is not None else None
             self._work_back(tag)
             self.rebuild()
             if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
