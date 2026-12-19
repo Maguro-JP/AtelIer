@@ -79,6 +79,16 @@ def _arm_span(row, run, sign, most):
     return (lo + start, lo + gap) if sign < 0 else (hi - gap, hi - start)
 
 
+def _on_mask(mask, a, b, share=0.9):
+    """a から b への真っ直ぐな線の上の画素の share 以上が主役の形の上にあるか"""
+    h, w = mask.shape
+    n = max(2, int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))))
+    k = np.arange(n + 1) / n
+    xs = np.clip(a[0] + (b[0] - a[0]) * k, 0, w - 1).astype(int)
+    ys = np.clip(a[1] + (b[1] - a[1]) * k, 0, h - 1).astype(int)
+    return int(np.count_nonzero(mask[ys, xs])) >= share * (n + 1)
+
+
 def _runs(row):
     """真偽の 1 行の、続いた真の区間 [(始め, 終わり)]"""
     d = np.diff(np.r_[0, row.astype(np.int8), 0])
@@ -152,6 +162,72 @@ def face(image, mask=None):
     H = chin_y - top
     H = min(max(H, HEAD_PER_FACE[0] * fh), HEAD_PER_FACE[1] * fh)
     return (x0, y0, x1, chin_y), chin_y - H, top_y
+
+
+def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None) -> dict:
+    """腕をたどる。cx は体の真ん中の列、half は肩の真ん中から肩の関節までの幅、sh_y は肩の高さ、hip_y は腰の高さ、H は頭の高さ。
+    bottom は腕をたどる一番下の行（無ければ腰の頭 0.8 倍下）。
+    返すのは {"right"|"left": (肘, 手首)} で、たどれた側だけ。atari_strokes.mask_frame は、主役の形で測り直した肩と腰で呼ぶ
+    （見当の肩は顔の肌の大きさの比で置くので、顔の肌を小さく読んだ絵では肩が顔の中に入り、髪の縁を腕とたどった）"""
+    h, w = mask.shape
+    # 紙とのすき間は、腕をたどる行の帯だけで測る（行ごとの背景の色で決まるので、帯の外は要らない。大きな絵で全体を測ると遅い）
+    y0 = max(0, int(sh_y + 0.6 * H) - 2)
+    y1 = int(min(h, (hip_y + 0.8 * H if bottom is None else bottom) + 2))
+    open_mask = np.zeros_like(mask, dtype=bool)
+    if y1 - y0 >= 3:
+        open_mask[y0:y1] = apart(image.crop((0, y0, w, y1))) & mask[y0:y1]
+    out = {}
+    # 腕: 胴（顔の真ん中を含む主役の形の区間）と紙で離れた、その外側の細い区間を、肩の下から下へたどる。
+    # たどれた一番下を手首、肩と手首の間を肘とみる。腕が胴に付いている側は置かない（あることにしない）
+    # 腕と胴の間の紙のすき間は、手が腰に付くと囲まれて主役の形の穴埋めで消える。ここは穴を埋めない形で見る
+    for side, sign in (("right", -1), ("left", 1)):
+        x_sh = cx + sign * half
+        lo = int(sh_y + 0.6 * H)
+        hi = int(min(h, hip_y + 0.8 * H if bottom is None else bottom))   # 手は腰より 1 頭も下へは下りない（立った人。私の推測）
+        # 腕の区間を行ごとに拾い、上から、横に大きく跳ばずに続く物だけをつなぐ（肘が胴に触れてすき間の途切れる行は飛ばす）
+        found = []
+        for y in range(lo, hi):
+            # 胴: 真ん中の帯に掛かる区間を全部まとめた物（股より下では左右の脚が別の区間になる。片方を腕と見ない）
+            core = [r for r in _runs(mask[y]) if r[0] < cx + 0.4 * H and r[1] > cx - 0.4 * H]
+            if not core:
+                break
+            run = (min(r[0] for r in core), max(r[1] for r in core))
+            arm = _arm_span(open_mask[y], run, sign, 0.6 * H)
+            if arm is None:   # 腕が胴から離れている（広げた腕）: 胴の外の、その側の細い区間
+                apart_runs = [r for r in _runs(mask[y]) if (r[1] <= run[0] if sign < 0 else r[0] >= run[1])]
+                if apart_runs:
+                    arm = min(apart_runs, key=lambda r: abs((r[0] + r[1]) / 2 - x_sh))
+            # 腕は肩幅の 8 割より外を下りる（それより内の区間は胴や脚の陰の切れ目）
+            if arm is not None and arm[1] - arm[0] <= 0.45 * H and abs((arm[0] + arm[1]) / 2 - cx) >= 0.8 * half:
+                found.append(((arm[0] + arm[1]) / 2, float(y)))
+        chain = []
+        for x, y in found:
+            if not chain:
+                if abs(x - x_sh) <= 1.0 * H:
+                    chain.append((x, y))
+            elif abs(x - chain[-1][0]) <= 0.3 * H and (y - chain[-1][1] <= 2 or _on_mask(mask, chain[-1], (x, y))):
+                # 離れた行どうしは、その間が主役の形の上で続いているときだけ同じ腕（腕が服や胴に触れて、すき間の切れた所を飛ばす）。
+                # 前は 0.6 頭までの切れ目を形を見ずに飛ばし、大きな絵（剣士）では手の先の紙を越えて、腰布の端まで腕とたどった
+                chain.append((x, y))
+        # 下ろした腕の手首は腰の高さの近くまで来る。そこまでたどれない側は、腕が胴に重なって読めないとみて置かない。
+        # たどれた長さが短くても、肩からたどれた所の始めまでが主役の形の上で続いていれば、上腕が胴に触れて見えないだけの同じ腕とみる
+        # （前は 0.8 頭より短ければ捨て、上腕が胸に付いたエルフの腕と、腕が服に沿って下りる立ち姿の腕を読めなかった）
+        if len(chain) < 3:
+            continue
+        joined = _on_mask(mask, (x_sh, sh_y), chain[0])
+        if chain[-1][1] < hip_y - 0.6 * H:
+            # 腰の近くまで下りない腕も、肩から主役の形の上でつながり、たどれた先が紙で終わる（手の先が見えている）なら腕とみる。
+            # 頭の大きい絵柄（剣士の背面）は腕が短く、手が腰の高さまで届かないので、前は腕を 1 本も読めなかった
+            ex, ey = int(round(chain[-1][0])), int(chain[-1][1] + max(2, 0.1 * H))
+            if not joined or ey >= h or mask[ey, min(w - 1, max(0, ex))]:
+                continue
+        if chain[-1][1] - chain[0][1] < 0.8 * H and not joined:
+            continue
+        last = chain[-1]
+        wr = (last[0], last[1] - 0.25 * H)
+        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
+        out[side] = (el, wr)
+    return out
 
 
 def points(image, mask=None) -> dict:
@@ -236,42 +312,7 @@ def points(image, mask=None) -> dict:
             rx = rx if abs(rx - ur) <= reach else ur
             lx = lx if abs(lx - ul) <= reach else ul
             out[f"right_{name}"], out[f"left_{name}"] = (rx, y), (lx, y)
-    # 腕: 胴（顔の真ん中を含む主役の形の区間）と紙で離れた、その外側の細い区間を、肩の下から下へたどる。
-    # たどれた一番下を手首、肩と手首の間を肘とみる。腕が胴に付いている側は置かない（あることにしない）
-    # 腕と胴の間の紙のすき間は、手が腰に付くと囲まれて主役の形の穴埋めで消える。ここは穴を埋めない形で見る
-    open_mask = apart(image) & mask
-    for side, sign in (("right", -1), ("left", 1)):
-        x_sh = cx + sign * half
-        lo, hi = int(sh_y + 0.6 * H), int(min(h, hip_y + 0.8 * H))   # 手は腰より 1 頭も下へは下りない（立った人。私の推測）
-        # 腕の区間を行ごとに拾い、上から、横に大きく跳ばずに続く物だけをつなぐ（肘が胴に触れてすき間の途切れる行は飛ばす）
-        found = []
-        for y in range(lo, hi):
-            # 胴: 真ん中の帯に掛かる区間を全部まとめた物（股より下では左右の脚が別の区間になる。片方を腕と見ない）
-            core = [r for r in _runs(mask[y]) if r[0] < cx + 0.4 * H and r[1] > cx - 0.4 * H]
-            if not core:
-                break
-            run = (min(r[0] for r in core), max(r[1] for r in core))
-            arm = _arm_span(open_mask[y], run, sign, 0.6 * H)
-            if arm is None:   # 腕が胴から離れている（広げた腕）: 胴の外の、その側の細い区間
-                apart_runs = [r for r in _runs(mask[y]) if (r[1] <= run[0] if sign < 0 else r[0] >= run[1])]
-                if apart_runs:
-                    arm = min(apart_runs, key=lambda r: abs((r[0] + r[1]) / 2 - x_sh))
-            # 腕は肩幅の 8 割より外を下りる（それより内の区間は胴や脚の陰の切れ目）
-            if arm is not None and arm[1] - arm[0] <= 0.45 * H and abs((arm[0] + arm[1]) / 2 - cx) >= 0.8 * half:
-                found.append(((arm[0] + arm[1]) / 2, float(y)))
-        chain = []
-        for x, y in found:
-            if not chain:
-                if abs(x - x_sh) <= 1.0 * H:
-                    chain.append((x, y))
-            elif abs(x - chain[-1][0]) <= 0.3 * H and y - chain[-1][1] <= 0.6 * H:
-                chain.append((x, y))
-        # 下ろした腕の手首は腰の高さの近くまで来る。そこまでたどれない側は、腕が胴に重なって読めないとみて置かない
-        if len(chain) < 3 or chain[-1][1] - chain[0][1] < 0.8 * H or chain[-1][1] < hip_y - 0.6 * H:
-            continue
-        last = chain[-1]
-        wr = (last[0], last[1] - 0.25 * H)
-        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
+    for side, (el, wr) in trace_arms(image, mask, cx, half, sh_y, hip_y, H).items():
         out[f"{side}_elbow"], out[f"{side}_wrist"] = el, wr
     if cut:
         # 胸から上の絵: 腕をたどれなかった側は、下ろした上腕とみて、肩から 1.4 頭下（私の推測）に肘を置く（絵の外でもよい）。

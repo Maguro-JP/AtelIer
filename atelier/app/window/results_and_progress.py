@@ -1443,8 +1443,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         self._zombies = getattr(self, "_zombies", [])
         self._zombies.append((worker, obj, t0))
         worker.finished.connect(self._reap)
-        if not worker.isRunning():
-            worker.quit()
+        # 走っていても、いつも quit を呼ぶ。止める前に done / failed が出ていると上の接続には届かず、
+        # 画面への知らせも止めた回として捨てられて、事件の輪が終わらずに閉じられなかった（#530）。
+        # run は started から同じ糸で直に呼ばれるので、run の途中の quit は run が戻ってから効く（処理を途中で切らない）
+        worker.quit()
         self.thread, self._worker = None, None
         if hasattr(self, "_apply_way"):
             self._apply_way()   # 止めた回の糸は受け付けた描き方を持っている（Job.way）。次の依頼は今の設定で描く

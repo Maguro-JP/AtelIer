@@ -356,7 +356,7 @@ class ImageEditingMixin:
 
     # ---- 一括生成（atelier/ai/batch.py） ----
 
-    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0) -> bool:
+    def batch_draw(self, text: str | None = None, count: int = 1, seed: int = 0, as_csv=None, jobs=None, start: int = 0, prior=None) -> bool:
         """頼みの一覧から順に描き、全部をライブラリーに入れる。1 枚が失敗しても残りを描く。止めるは「止める」"""
         from atelier.ai import batch
         from atelier.ai import engine
@@ -392,10 +392,10 @@ class ImageEditingMixin:
         def work(_step):
             import json
             from atelier.files import pause_keep as pausekeep
-            res = batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start,
-                            pause_key=pausekeep.key("batch", json.dumps(jobs, ensure_ascii=False)))
-            res["failed"] = [(l, t, w) for l, t, w in bad] + res["failed"]
-            return res
+            # 読めなかった行も一時停止に残し、再開のあとの報告から消えないようにする
+            before = prior or {"done": [], "failed": [list(b) for b in bad]}
+            return batch.run(jobs, draw, say=self.task.status.emit, stopped=engine.STOP.is_set, start=start,
+                             pause_key=pausekeep.key("batch", json.dumps(jobs, ensure_ascii=False)), prior=before)
         self._run_task(work, self._batch_done)
         return True
 
@@ -457,7 +457,7 @@ class ImageEditingMixin:
 
     def _batch_done(self, res: dict):
         from atelier.ai import batch
-        for p in res["done"]:
+        for p in res.get("new", res["done"]):   # 再開の回は、一時停止の前の枚を足し直さない
             item = self.library.add_work(p)
             if item:
                 self.library_panel.add(item)

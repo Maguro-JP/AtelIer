@@ -523,10 +523,17 @@ def _figure(base, frame, add, unread, measured, lw, present=None):
 LEG_RUN = (0.12, 1.4)     # 脚とみる区間の幅（頭の高さの倍）。これより細い区間は服の紐、太い区間は床や裾（私の推測）
 SHOULDER_SHARE = 0.85     # 肩の高さは、顎の下 1.2 頭の間で、主役の形の幅が一番広い幅のこの割合に初めて届く行（私の推測）
 BODY_WIDE = 2.6           # 胴の区間とみる幅の上限（頭の高さの倍）。これより広い行は腕や持ち物が胴に付いている（私の推測）
-HIP_RANGE = (0.38, 0.47)  # 股（脚が 2 本に分かれる所）とみる高さは、頭のてっぺんから足の裏までのこの割合の間（私の推測）。
-                          # 前は 0.62 まで取り、スカートや短パンの裾（脚が分かれて見え始める所）を股と読んで、腰の線を裾に引いた（手本の剣士の正面・背面）
-HIP_SHARE = 0.37          # 股が測れないときの腰の高さ（てっぺんから足の裏までの割合）。手本の 9 体の腰は 0.35〜0.39（太った人だけ 0.46）。
-                          # 前は figure_guess.HIP_AT（0.5）で、どの絵でも腰の線が太ももの上に下がった。0.38 では脚の長い剣士の 3 体で腰の線が帯の下へ出た
+HIP_RANGE = (0.38, 0.66)  # 股（脚が 2 本に分かれる所）とみる高さは、頭のてっぺんから足の裏までのこの割合の間。手本の股は 0.5〜0.64
+                          # （胴の長い絵柄の黒いジーンズの人で 0.63）。前は 0.47 で切り、裾と股を見分けずに裾を股と読む誤りを高さで避けていたので、
+                          # 本物の股もほとんど捨てて腰を比で置いた。裾は _hem が色で見分ける
+ANKLE_SEARCH = 1.0        # 足首を探す高さは、足の裏から頭の高さのこの倍まで（下腿の下半分。私の推測）
+ANKLE_SAME = 0.1          # 一番細い幅からこの割合の内の行は、同じ細さとみる（線の傾きで 1 画素揺れる。私の推測）
+HEM_STEP = 0.15           # 裾かを見る行は、分かれ目から頭の高さのこの倍だけ上と下（私の推測）
+HEM_COLOR = 50            # 上と下の色の中央値の成分の差がこれより大きければ裾（手本の股で 3〜10、エルフの腰布の裾で 122。私の推測）
+HIP_SHARE = 0.44          # 股が測れないときの腰の高さ（てっぺんから足の裏までの割合）。腰の印は脚の棒の付け根（股関節。体の点の模型の腰の点と同じ所）
+                          # なので、股関節の高さで決める。手本の股の隠れた 4 体（スカート・腰布の 3 体と剣士の正面・横）の股関節は 0.43〜0.47。
+                          # 前は 0.37 で、帯の高さ（胴のくびれ）を腰とみて決めた値だったので、股の測れる絵（股関節）と測れない絵（帯）で
+                          # 腰の印の所が変わり、同じ剣士の正面と背面で腰の線が頭 0.6 個ずれ、膝の印も一緒に上がった
 HIP_BELOW = 1.15          # 股が測れないときも、腰は肩の関節から頭の高さのこの倍より下（手本の 9 体と人形で 1.1〜1.9 倍。私の推測）。
                           # 1.3 では頭の大きい剣士の正面で、腰の線が帯の下へ出た。1.12 より小さいと人形の腰が胸に上がる
 SHOULDER_WIDE = 1.5       # ただし幅が頭の高さのこの倍に届けば肩とみる（裾の広がる上着で、一番広い幅が裾の幅になる。私の推測）
@@ -734,6 +741,51 @@ def _foot_row(m, top, bottom, cx, H):
     return None
 
 
+def _ankle_row(m, foot, hips, H, legs_at):
+    """足首の行: 足の裏から上へ ANKLE_SEARCH 頭の間で、左右の脚の区間の幅の和が一番細い行（足首は、足が前と横へ広がる手前の
+    下腿の一番細い所）。前は足の裏から頭の 0.25 倍上に決めて置き、上から見下ろした立ち姿（足の甲が長く見える）では足首の印が
+    足の甲に乗った。2 本の脚が読めない絵は前のまま"""
+    near = {"右": hips["右"][0], "左": hips["左"][0]}
+    rows = []
+    for y in range(int(foot - 0.15 * H), int(foot - ANKLE_SEARCH * H), -1):
+        got = legs_at(y, None, near)
+        if len(got) == 2:
+            rows.append((y, sum(r[1] - r[0] for r in got)))
+    if not rows:
+        return foot - 0.25 * H
+    least = min(wd for _y, wd in rows)
+    # 細さが同じ（筒の形の脚）なら一番下の行。足が広がり始める手前が足首で、細い所の上の端に置くと足首の印が脛に上がった
+    return float(next(y for y, wd in rows if wd <= least + max(1.0, ANKLE_SAME * least)))
+
+
+def _two_legs(m, y, cx, H):
+    """足の裏の行の少し上（頭の 0.3 倍）に、体の真ん中の右と左に 1 本ずつ脚の幅の区間があるか"""
+    row = m[int(max(0, y - 0.3 * H))]
+    runs = [r for r in _runs(row) if LEG_RUN[0] * H <= r[1] - r[0] <= LEG_RUN[1] * H and abs((r[0] + r[1]) / 2 - cx) < 1.6 * H]
+    return any((r[0] + r[1]) / 2 < cx for r in runs) and any((r[0] + r[1]) / 2 >= cx for r in runs)
+
+
+def _hem(base, m, legs_at, y, H):
+    """脚が 2 本に分かれ始める行 y が、股ではなく服の裾か。y の頭の HEM_STEP 倍上の、2 本の脚の間を埋めた所の色と、
+    同じだけ下の脚の区間の色（どちらも中央値）が、成分の差で HEM_COLOR より離れていれば裾とみる。
+    股なら上も下も同じ脚の布（ジーンズ・タイツ）か同じ肌で、裾なら上は布、下は肌か別の布"""
+    import numpy as np
+    h = m.shape[0]
+    ya, yb = int(max(0, y - HEM_STEP * H)), int(min(h - 1, y + HEM_STEP * H))
+    lg, lgb = legs_at(y), legs_at(yb) or legs_at(y)
+    if len(lg) != 2 or len(lgb) != 2:
+        return False
+    px = np.asarray(base.convert("RGB"), dtype=float)
+    q = lambda r: (r[1] - r[0]) // 4
+    below = np.concatenate([px[yb, r[0] + q(r):r[1] - q(r) + 1] for r in lgb])
+    x0, x1 = lg[0][0] + q(lg[0]), lg[1][1] - q(lg[1])
+    keep = m[ya, x0:x1 + 1]
+    above = px[ya, x0:x1 + 1][keep]
+    if not len(above) or not len(below):
+        return False
+    return float(np.abs(np.median(above, 0) - np.median(below, 0)).max()) > HEM_COLOR
+
+
 def mask_frame(base, frame):
     """主役の形（マスク）から測った人物の目印（_figure が引く形）。体の点の見当（figure_guess）の目印か、塊の目印から作る。
     見当の点は顔の肌と立った人の比で置いた物なので、頭から下は使わずに主役の形で測り直す:
@@ -774,7 +826,12 @@ def mask_frame(base, frame):
         src["頭"] = "mask"
     H = max(4.0, chin - t)
     cx = (x0 + x1) / 2
-    foot = _foot_row(m, top, bottom, cx, H) if bottom < h - 3 else None
+    foot = _foot_row(m, top, bottom, cx, H)
+    if foot is not None and bottom >= h - 3 and not _two_legs(m, foot, cx, H):
+        # 主役の形が絵の下の端に届く絵は、脚が下で切れた絵（上半身・膝上）のこともある。足の裏の行に体の真ん中の右と左の
+        # 2 本の区間が無ければ（胴や 1 本の塊が切れている）足とみない。前は下の端に届けば足を一律に読まず、下の端の近くに
+        # 立った全身の人（手本の太った人・黒いジーンズの人）で股・膝・足首と地面が引かれず、腰も比で置かれた
+        foot = None
     tall = (foot if foot is not None else bottom) - t
     if tall < 2.5 * H:
         return None
@@ -843,6 +900,10 @@ def mask_frame(base, frame):
         while y > t + HIP_RANGE[0] * tall and len(legs_at(y)) == 2:
             crotch = y
             y -= 1
+    if crotch is not None and _hem(base, m, legs_at, crotch, H):
+        # 脚の 2 本の区間が、色の違う布の下へ消える所は裾（スカート・腰布）で、股はその上に隠れている（手本のエルフの腰布）
+        crotch = None
+        src["裾"] = "hem"
     if crotch is not None and crotch <= t + HIP_RANGE[1] * tall:
         hip_y = crotch - 0.25 * H
         src["腰"] = "crotch"
@@ -872,7 +933,7 @@ def mask_frame(base, frame):
     none = {"右": None, "左": None}
     knees, ankles = dict(none), dict(none)
     if foot is not None:
-        a_y = foot - 0.25 * H
+        a_y = _ankle_row(m, foot, hips, H, legs_at)
         k_y = (hip_y + a_y) / 2
         for name, yy, store, up, reach in (("膝", k_y, knees, hips, 0.8 * H), ("足首", a_y, ankles, knees, 0.6 * H)):
             runs = None
@@ -892,8 +953,24 @@ def mask_frame(base, frame):
                 continue   # 上の関節の真下から大きく外れる区間は、脚ではなく裾や持ち物
             store["右"], store["左"] = (float(rx), float(yy)), (float(lx), float(yy))
             src[name] = "mask"
-    elbows = dict(frame.get("elbows") or none) if frame.get("kind") == "figure" else dict(none)
-    wrists = dict(frame.get("wrists") or none) if frame.get("kind") == "figure" else dict(none)
+    # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
+    # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
+    # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
+    elbows, wrists = dict(none), dict(none)
+    try:
+        from atelier.ai import figure_guess
+        sh_mid_y = (shoulders["右"][1] + shoulders["左"][1]) / 2
+        # 腕をたどる下の端は膝の高さ（立った人の手は膝より下へ下りない）。腰の線は股より上に置くので、腰の頭 0.8 倍下では、
+        # 下ろした手が腰布や短パンの横に来る立ち姿で手首の前に切れた
+        knee_y = None if foot is None else (hip_y + foot) / 2
+        arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y)
+    except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
+        arms = {}
+        src["腕"] = f"読めない（{type(e).__name__}: {e}）"
+    for side, s in (("right", "右"), ("left", "左")):
+        if side in arms:
+            elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
+            src["腕"] = "mask"
     src["points"] = "mask"
     return {"kind": "figure", "size": (w, h), "head_box": (float(x0), float(t), float(x1), float(chin)), "head_h": H,
             "head_w": float(x1 - x0), "eye_y": float(eye_y), "nose_x": float(nose_x), "shoulders": shoulders, "hips": hips,

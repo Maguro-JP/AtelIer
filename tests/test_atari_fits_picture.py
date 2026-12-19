@@ -23,19 +23,20 @@ from PIL import Image  # noqa: E402
 
 from atelier.ai import atari_strokes, body_frame, figure_guess  # noqa: E402
 
-FIT_LEAST = 0.75   # 直す前は 18/36（50%）、直したあとは 29/36（81%）、剣士の 3 体を直して 33/36（92%）。残る外れは太った人と黒いジーンズの人の腰、エルフの肩
+FIT_LEAST = 0.75   # 直す前は 18/36（50%）、直したあとは 29/36（81%）、剣士の 3 体を直して 33/36（92%）。腰の線を股関節の高さで見るように直したとき（B-360）、直す前のコードは 26/36、直したあとは 33/36。残る外れは太った人と黒いジーンズの人の腰、エルフの肩
 SWORD = ROOT / "library/feedback/settei/2026-10-18/swordswoman/swordswoman-1-main.jpg"
-# 目で打った枠（その絵の画素）。crop は設定画から 1 体を切り出す枠
+# 目で打った枠（その絵の画素）。crop は設定画から 1 体を切り出す枠。hip は股関節（脚の付け根）の高さ。腰の印は脚の棒の付け根で、
+# 体の点の模型の腰の点と同じ所なので、腰の線は胴の枠の下の端（帯・くびれ）ではなく hip で見る（B-360）
 TRUTH = {
-    "body-plump-tan-male": dict(person=(30, 2, 222, 382), head=(110, 5, 160, 58), torso=(85, 58, 180, 175)),
-    "race-elf-male": dict(person=(50, 2, 193, 380), head=(101, 8, 158, 62), torso=(94, 62, 160, 158)),
-    "outfit-black-jeans": dict(person=(76, 2, 210, 382), head=(103, 5, 158, 62), torso=(88, 65, 178, 190)),
-    "outfit-plaid-skirt": dict(person=(80, 3, 172, 376), head=(102, 8, 153, 68), torso=(92, 68, 163, 158)),
-    "outfit-white-hoodie": dict(person=(84, 3, 172, 376), head=(101, 8, 154, 68), torso=(94, 68, 164, 158)),
-    "skin-green-female": dict(person=(83, 3, 172, 376), head=(103, 8, 156, 68), torso=(93, 68, 168, 158)),
-    "sword-front": dict(crop=(200, 216, 772, 2164), person=(30, 24, 550, 1914), head=(170, 24, 400, 334), torso=(80, 364, 490, 684)),
-    "sword-side": dict(crop=(962, 216, 1502, 2164), person=(28, 34, 508, 1914), head=(128, 34, 408, 354), torso=(168, 384, 448, 694)),
-    "sword-back": dict(crop=(1692, 216, 2280, 2164), person=(28, 34, 558, 1914), head=(118, 34, 398, 334), torso=(68, 364, 528, 684)),
+    "body-plump-tan-male": dict(person=(30, 2, 222, 382), head=(110, 5, 160, 58), torso=(85, 58, 180, 175), hip=215),
+    "race-elf-male": dict(person=(50, 2, 193, 380), head=(101, 8, 158, 62), torso=(94, 62, 160, 158), hip=170),
+    "outfit-black-jeans": dict(person=(76, 2, 210, 382), head=(103, 5, 158, 62), torso=(88, 65, 178, 190), hip=210),
+    "outfit-plaid-skirt": dict(person=(80, 3, 172, 376), head=(102, 8, 153, 68), torso=(92, 68, 163, 158), hip=168),
+    "outfit-white-hoodie": dict(person=(84, 3, 172, 376), head=(101, 8, 154, 68), torso=(94, 68, 164, 158), hip=168),
+    "skin-green-female": dict(person=(83, 3, 172, 376), head=(103, 8, 156, 68), torso=(93, 68, 168, 158), hip=168),
+    "sword-front": dict(crop=(200, 216, 772, 2164), person=(30, 24, 550, 1914), head=(170, 24, 400, 334), torso=(80, 364, 490, 684), hip=920),
+    "sword-side": dict(crop=(962, 216, 1502, 2164), person=(28, 34, 508, 1914), head=(128, 34, 408, 354), torso=(168, 384, 448, 694), hip=880),
+    "sword-back": dict(crop=(1692, 216, 2280, 2164), person=(28, 34, 558, 1914), head=(118, 34, 398, 334), torso=(68, 364, 528, 684), hip=910),
 }
 
 
@@ -87,8 +88,9 @@ class AtariFitsPictureTest(unittest.TestCase):
             strokes = atari(name)
             tx0, ty0, tx1, ty1 = t["torso"]
             th = ty1 - ty0
+            hh = t["head"][3] - t["head"][1]   # 股関節は胴の枠の外なので、許す幅は頭の高さで決める（胴の高さの倍では、頭の大きい剣士だけ狭かった）
             want = {"頭の形": t["head"], "肩の線": (tx0, ty0 - 0.12 * th, tx1, ty0 + 0.25 * th),
-                    "腰の線": (tx0, ty1 - 0.25 * th, tx1, ty1 + 0.15 * th),
+                    "腰の線": (tx0, t["hip"] - 0.3 * hh, tx1, t["hip"] + 0.3 * hh),
                     "中心線": (tx0, t["head"][3] - 0.1 * th, tx1, ty1 + 0.15 * th)}
             for what, box in want.items():
                 total += 1
