@@ -2288,3 +2288,6 @@
 
 ## B-289 Plus の塗りで、裏の糸が先に塗った未表示のコマを上限なく溜める（#485）
 - 重さ: 軽い／状態: 直した（claude/FIX-485-queue）／見つけた日: 2026-12-19／知った所: Issue #485／原因: ColorReplay._ahead の並べる入れ物（deque）に上限が無く、裏の糸は表示の進みを見ずに塗り終わりまでのコマ（置いた画素の番号と筆先）を並べ続けた。未表示のコマが ahead_limit（512）に届いたら裏の糸だけが表示を待ち、表示がコマを受け取るたびに起こす。画面の糸は待たず、描く量・筆順・色順・画素は変えない。見せる側を捨てたら待っている裏の糸も抜ける／確かめ: 570×700 の人物の塗りを表示しないでおくと、直す前は 5,216 コマ（画素の番号 3,192,000 バイト）溜まって塗り終え、直したあとは 512 コマ（2,062,008 バイト）で待つ／試験: tests/test_plus_ahead_bounded.py（origin/main で 3 本落ち、直したあとで通る）。tests/test_replay_frame_by_box.py の先に塗り終えさせる比べは、上限を外して作る形に直した
+
+## B-308 Civitai で同じ名前の模型を取り直して HTML が返ると、前の模型まで消える（#496）
+- 重さ: 重い／状態: 直した（claude/FIX-496）／見つけた日: 2026-12-19／知った所: Issue #496／原因: fetch_resumable は .gguf だけを入れ替える前に確かめ、.safetensors は .part をそのまま前の模型に上書きしていた。そのあとで civitai.fetch が頭の形の違いを見つけて道ごと消すので、前の同じ名前の模型も残らなかった。fetch_resumable に入れ替える前の .part を見る check を足し、civitai.fetch の形の確かめをそこへ移した。落ちたら .part だけを消し、前の模型と .civitai.json には触らない／確かめ: 偽の返りで、模型を取ったあとに HTML を返すと、直す前は模型が消え（FileNotFoundError）、直したあとは模型と .civitai.json が同じバイトのまま残り、.part も残らない／試験: tests/test_civitai.py の test_html_reply_keeps_existing_model_and_meta（origin/main で落ち、直したあとで通る）
