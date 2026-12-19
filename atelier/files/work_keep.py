@@ -52,14 +52,17 @@ _OLD_NAMES = (is_redpen_result, old_redpen_files)   # 前の版の呼び名を�
 
 def capture(canvas) -> dict:
     """今の作業を写す（画面の糸で呼ぶ。画素は写しなので、このあと描き続けても中身は変わらない）"""
+    from atelier.paint import tone_layer
     from atelier.paint.canvas import Layer
     pen = canvas.redpen
     sel = canvas.selection
     return {
-        "layers": [Layer(l.name, l.image.copy(), l.visible, l.opacity, l.locked, getattr(l, "redpen", False)) for l in canvas.layers],
+        "layers": [Layer(l.name, l.image.copy(), l.visible, l.opacity, l.locked, getattr(l, "redpen", False),
+                         tone=getattr(l, "tone", None)) for l in canvas.layers],
         "info": {
             "version": VERSION, "app": "AtelIer", "size": list(canvas.size_px()), "current": canvas.current,
-            "layers": [{"name": l.name, "locked": l.locked, "redpen": getattr(l, "redpen", False)} for l in canvas.layers],
+            "layers": [{"name": l.name, "locked": l.locked, "redpen": getattr(l, "redpen", False),
+                        **({"tone": tone_layer.to_row(l.tone)} if getattr(l, "tone", None) else {})} for l in canvas.layers],
             "marks": [[[p.x(), p.y()] for p in pts] for pts in pen.marks], "notes": list(pen.texts), "hidden": list(pen.hidden),
             "shapes": [_path_rows(pen.shape_of(n)) for n in range(1, len(pen.marks) + 1)],
             "selection": [sel.x(), sel.y(), sel.width(), sel.height()] if sel is not None else None,
@@ -93,6 +96,7 @@ def read(key: str) -> dict | None:
     """書いた作業を読む（裏の糸で呼べる）。無ければ None。
     あるのに読めない（壊れている、レイヤーの絵が大きすぎる）ときは ValueError。無いと同じ None にすると、窓は絵だけを出し、
     次に絵を替えるときの保存（work_save）が、開いただけの絵と見て作業のファイルを消すか、読めなかったレイヤーを透明にして上書きした"""
+    from atelier.paint import tone_layer
     from atelier.paint.canvas import Layer
     for ora, info in places(key):
         if not (ora.is_file() and info.is_file()):
@@ -110,7 +114,8 @@ def read(key: str) -> dict | None:
         for i, (name, img, visible, opacity) in enumerate(parts):
             row = rows[i] if i < len(rows) else {}
             layers.append(Layer(name, img.convertToFormat(QImage.Format_ARGB32_Premultiplied), visible, opacity,
-                                bool(row.get("locked", False)), bool(row.get("redpen", False))))
+                                bool(row.get("locked", False)), bool(row.get("redpen", False)),
+                                tone=tone_layer.from_row(row.get("tone")) if isinstance(row, dict) else None))
         return {"layers": layers, "info": data}
     return None
 

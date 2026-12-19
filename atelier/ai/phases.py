@@ -4842,8 +4842,19 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
             how = min(st.get("base_retry", 0), 2) if stage == "下塗り" else None
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)), how)
-            if key in seen:
-                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも変わりません（同じ絵と同じ崩れ）"
+            no_progress = key in seen
+            if stage == "下塗り":
+                # 塗り直すたびに数画素だけ違う絵が出ると、上の「同じ絵」には当たらず、崩れが減らないまま同じ直し方を
+                # 終わりなく繰り返した（Pro の塗りの直しの無限ループ）。同じ直し方で崩れの重さが前より軽くならなければ、
+                # 絵が少し違っても進みが止まったとみる。軽くなっている間は続ける（回数では切らない）
+                nums = [f for f in failures if isinstance(f, (int, float))]
+                weight = (nums[0] - nums[1]) if len(nums) == 2 == len(failures) else _severity(failures)
+                best = memo.setdefault("recovery_best", {}).setdefault(stage, {})
+                if how in best and weight >= best[how]:
+                    no_progress = True
+                best[how] = min(weight, best.get(how, weight))
+            if no_progress:
+                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも減りません（同じ直し方で同じ崩れ）"
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
                 if stage == "下塗り":
