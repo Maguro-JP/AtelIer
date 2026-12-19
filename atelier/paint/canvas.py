@@ -2538,6 +2538,7 @@ class Canvas(QGraphicsView):
             d = (b - a).toPoint()
             if d.isNull():
                 return
+            self.snapshot()
             img = self.layers[self.current].image
             moved = blank(img.width(), img.height())
             p = QPainter(moved)
@@ -2638,7 +2639,8 @@ class Canvas(QGraphicsView):
         if self.tool in DRAG_TOOLS:
             if self.tool not in ("move", "select", "lasso"):
                 self.used_color.emit()
-            if self.tool not in ("select", "lasso"):
+            # 移動は動かしたと分かった離すときに積む（end_drag）。押した時点で積むと、動かさないクリックでもやり直すの記録が消えた（#509）
+            if self.tool not in ("move", "select", "lasso"):
                 self.snapshot()
             if self.tool not in ("move", "select", "lasso"):
                 w, h = self.size_px()
