@@ -601,6 +601,8 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     labels=phase_tools.parts_known(reference) if portrait else None
     def human_order(ops):
         return ink_order.order(ops,reference.size,labels)
+    # 同じ物の中の色の境（服の柄・色の切り替え・影の境）の線は輪郭ではないので、短い物は引かず、長い物は細く薄く引く（border_lines）
+    from atelier.ai import border_lines
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
@@ -624,9 +626,12 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 else:
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
                     ops=[dict(op,tool=tool) for op in old_ops]
-            yield ink,human_order(ops),layer,tool
+            parts={}
+            soft=border_lines.soften(reference,ops,reference.size,parts=parts)
+            yield border_lines.repaint(ink,parts,reference.size),human_order(soft),layer,tool
             continue
-        ops=human_order(scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes))
+        ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes)
+        ops=human_order(border_lines.soften(reference,ops,reference.size))
         yield render(ops,reference.size),ops,layer,tool
 
 
@@ -963,6 +968,10 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         # 仕上げは生成の絵そのものなので、重ねた見え方は前と同じ
         from atelier.ai import light_steps
         steps=light_steps.split_finish(source)
+        # 色の段を人物の形の外の縁まで届かせる（固有色の絵は外の線を紙にまとめ、外の縁の内側に紙の白が残った）。
+        # 塗りだけを届かせると、次の段が塗りより生成した絵から遠ざかる。仕上げは生成した絵そのものなので触らない
+        from atelier.paint import pro_layers
+        steps={k:(v if k=="仕上げ" else pro_layers.reach_rim(v,source)) for k,v in steps.items()}
         previous=None
         for layer in PLUS_COLORS:
             if layer=="細部" and not light_steps.has_detail(steps):

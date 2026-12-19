@@ -466,6 +466,32 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         if bare.any():
             out = out.copy()
             out[bare] = b[bare]
+        # 人物の外の縁（外の紙から RIM_REACH 画素まで）で、手本が紙でなく下も紙の所（清書の線が手本の外の線の外寄りの縁まで
+        # 届いていない所）は、いちばん近い面の色で埋める。紙の色のままにすると、人物の外の縁の内側に紙の白が残った
+        # （剣士 540×1000 の Plus の塗りの段で 4,912 画素）。手本の色（線の暗さ）を置くと、塗りのレイヤーに線が入る
+        from scipy import ndimage
+        sheet = a.min(axis=-1) >= RIM_PAPER
+        lab, _ = ndimage.label(sheet)
+        edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
+        outside = np.isin(lab, edge[edge > 0])
+        rim = ~outside & (ndimage.distance_transform_edt(~outside) <= RIM_REACH)
+        blank = _paper_like(out)
+        gap = rim & blank & _paper_like(b)
+        if gap.any() and (~blank).any():
+            # 面から離れた所は埋めない（面との間に紙が残り、埋めた所が細い線のように浮いた）
+            far, near = ndimage.distance_transform_edt(blank, return_indices=True)
+            gap &= far <= RIM_REACH
+            out = out.copy()
+            out[gap] = out[near[0][gap], near[1][gap]]
+            blank = _paper_like(out)
+        # 人物の外（外の紙につながる紙の色の所）には、何も置かない（下の見え方のまま）。塗りは不透明なので、外の紙の色を
+        # 置くと、清書の外の線の外寄りの半分が紙の白で消えた
+        lab, _ = ndimage.label(blank)
+        edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
+        beyond = np.isin(lab, edge[edge > 0]) & ~_paper_like(b)
+        if beyond.any():
+            out = out.copy()
+            out[beyond] = b[beyond]
         return Image.fromarray(out)
     if kind not in ("影", "落ち影", "明暗", "ハイライト"):
         return picture
@@ -565,8 +591,38 @@ def _fill_from_one_neighbour(a: np.ndarray, todo: np.ndarray) -> np.ndarray:
     return out
 
 
+RIM_PAPER = 235    # 塗り: 人物の外の縁で、各色の最小がこれより暗い手本の画素は色のある所とみる（紙は 235 以上）
+RIM_REACH = 3      # 塗り: 外の紙からこの画素数までを人物の外の縁とみる（私の推測）
+RIM_FACE = 50      # reach_rim: 外の縁を埋める色に選ぶ面の、同じ色の画素の数の下限（私の推測）
 PAPER_LIGHT = 225   # _paper_like: 明るさがこれ以上で
 PAPER_GRAY = 24     # 色味（各色の差の最大）がこれ以下の画素は、紙か、紙と線の境目のぼけとみる（線の下を埋める色に選ばない。私の推測）
+
+
+def reach_rim(fill, source):
+    """色の段の絵（固有色から重ねた絵）で、元の絵の人物の外の縁（外の紙から RIM_REACH 画素まで）にある、元の絵が紙でないのに
+    紙の色になった画素を、いちばん近い面の色で埋めた絵。固有色の絵は外の線を隣の紙にまとめるので、人物の外の縁が紙になり、
+    塗りが人物の形の縁まで届かなかった。元の絵の色（線の暗さ）は戻さない（塗りの段に線が入り、筆の数も増えた）"""
+    from scipy import ndimage
+    f = np.asarray(fill.convert("RGB")).copy()
+    a = np.asarray(source.convert("RGB").resize(fill.size))
+    sheet = a.min(axis=-1) >= RIM_PAPER
+    lab, _ = ndimage.label(sheet)
+    edge = np.unique(np.r_[lab[0], lab[-1], lab[:, 0], lab[:, -1]])
+    outside = np.isin(lab, edge[edge > 0])
+    blank = f.min(axis=-1) >= RIM_PAPER
+    back = ~outside & (ndimage.distance_transform_edt(~outside) <= RIM_REACH) & blank
+    if not back.any() or blank.all():
+        return Image.fromarray(f)
+    # 埋める色は、広い面の色から選ぶ。いちばん近い画素の色をそのまま使うと、縁の 1〜4 画素の小さな色の粒が外の縁に沿って
+    # 広がり、塗りの筆が細い筆で何度も通った（筆の道のりが太い筆で減らなくなった）
+    key = (f[..., 0].astype(np.int64) << 16) | (f[..., 1].astype(np.int64) << 8) | f[..., 2]
+    _, inv, count = np.unique(key, return_inverse=True, return_counts=True)
+    wide = ~blank & (count[inv.reshape(key.shape)] >= RIM_FACE)
+    if not wide.any():
+        return Image.fromarray(f)
+    near = ndimage.distance_transform_edt(~wide, return_distances=False, return_indices=True)
+    f[back] = f[near[0][back], near[1][back]]
+    return Image.fromarray(f)
 
 
 def _paper_like(a: np.ndarray) -> np.ndarray:
