@@ -435,7 +435,14 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         calm = np.where((np.abs(m - a).max(axis=2) <= GRAIN_MOST)[..., None], m, a).astype(np.uint8)
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
         flat = light_steps.base_split(Image.fromarray(calm))["flat"]
-        return Image.fromarray(without_lines(np.asarray(flat.convert("RGB"))))
+        out = without_lines(np.asarray(flat.convert("RGB")))
+        # 手本が紙でない（線や線の縁のぼけの）画素を、固有色の絵が紙の色にまとめた所は塗らない（下の見え方のまま）。
+        # 塗りは不透明なので、そこに紙の色を置くと、描いた外の線の上に白い筋が現れた（B-363）
+        bare = _paper_like(out) & ~_paper_like(a)
+        if bare.any():
+            out = out.copy()
+            out[bare] = np.asarray(below.convert("RGB").resize(picture.size))[bare]
+        return Image.fromarray(out)
     if kind not in ("影", "落ち影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))
@@ -511,7 +518,9 @@ def _fill_from_one_neighbour(a: np.ndarray, todo: np.ndarray) -> np.ndarray:
     h, w = todo.shape
     steps = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
     while todo.any():
-        colored = known & (out.min(axis=2) < PAPER_MIN)
+        # 色のある隣から埋められる画素が 1 つでもあるうちは、紙の側から埋めない。前は同じ回に紙の側からも埋め、外の線の
+        # 外寄りの半分が紙と線の境目のぼけ（(236,234,227) のような白に近い色）で埋まり、塗りが外の線の上に白い筋を置いた
+        colored = known & ~_paper_like(out)
         grew = np.zeros_like(todo)
         for pool in (colored, known):   # 色のある隣があればその色、無ければ紙の色
             for dy, dx in steps:
@@ -523,11 +532,26 @@ def _fill_from_one_neighbour(a: np.ndarray, todo: np.ndarray) -> np.ndarray:
                     ys, xs = np.nonzero(take)
                     out[ys, xs] = out[ys + dy, xs + dx]
                     grew |= take
+            if grew.any():
+                break
         if not grew.any():
             break
         known |= grew
         todo &= ~grew
     return out
+
+
+PAPER_LIGHT = 225   # _paper_like: 明るさがこれ以上で
+PAPER_GRAY = 24     # 色味（各色の差の最大）がこれ以下の画素は、紙か、紙と線の境目のぼけとみる（線の下を埋める色に選ばない。私の推測）
+
+
+def _paper_like(a: np.ndarray) -> np.ndarray:
+    """紙の色か、紙と線の境目のぼけ（紙の白に線の暗さが少し混ざった、色味の無い明るい画素）か（bool）。
+    紙の白（PAPER_MIN）だけを紙とみると、境目のぼけの画素が「色のある隣」に選ばれ、線の下が白に近い色で埋まった"""
+    a = np.asarray(a)
+    rgb = a[..., :3].astype(np.int16)
+    lum = rgb @ np.array([299, 587, 114]) // 1000
+    return ((lum >= PAPER_LIGHT) & ((rgb.max(axis=-1) - rgb.min(axis=-1)) <= PAPER_GRAY)) | (rgb.min(axis=-1) >= PAPER_MIN)
 
 
 def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray | None = None) -> Image.Image:
@@ -554,15 +578,23 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
         h, w = known.shape
         # 紙の白の画素の重みは小さくする。外の線の下は人物の側の色で埋める（人の塗り方と同じく、面の色を線の下まで塗る）。
         # 同じ重みで平均すると、外の線の外寄りの画素が紙の色になり、清書を隠すと人物の縁に白い穴が開いた
-        wt = known * np.where(a.min(axis=2) >= PAPER_MIN, PAPER_WEIGHT, 1.0).astype(np.float32)
+        paper = _paper_like(a)
+        wt = known * np.where(paper, PAPER_WEIGHT, 1.0).astype(np.float32)
         pk = np.pad(wt, 1)   # 絵の外は線でない画素として数えない
+        pc = np.pad(known & ~paper, 1)
         pa = np.pad(a * wt[..., None], ((1, 1), (1, 1), (0, 0)))
         acc = np.zeros_like(a)
         cnt = np.zeros(a.shape[:2], np.float32)
+        near = np.zeros(a.shape[:2], bool)
         for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
             acc += pa[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
             cnt += pk[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
-        grow = todo & (cnt > 0)
+            near |= pc[1 + dy:1 + dy + h, 1 + dx:1 + dx + w]
+        # 色のある隣を持つ画素から埋め、紙の側（紙と境目のぼけ）からは、色のある側から届かない画素だけを埋める。
+        # 同じ回に両側から埋めると、外の線の外寄りの半分が紙と境目のぼけの色になり、塗りが外の線の上に白い筋を置いた
+        grow = todo & near
+        if not grow.any():
+            grow = todo & (cnt > 0)
         if not grow.any():
             break
         a[grow] = acc[grow] / cnt[grow][:, None]
