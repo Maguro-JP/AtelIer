@@ -76,6 +76,16 @@ def _tone_row(layer) -> dict:
 
 def write(snap: dict, path: str | Path):
     """snapshot の中身を path に書く。途中で落ちても前のファイルを壊さないよう、別名に書いてから替える"""
+    def fill(f):
+        with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, img in snap["images"]:
+                z.writestr(name, _png(img))
+            z.writestr("manifest.json", json.dumps(snap["manifest"], ensure_ascii=False, indent=1))
+    _write_replacing(path, fill)
+
+
+def _write_replacing(path: str | Path, fill):
+    """fill(f) で同じフォルダーの書きかけに書き切ってから path と入れ替える。失敗したら書きかけを消し、前のファイルは触らない"""
     import os
     import uuid
     path = Path(path)
@@ -85,10 +95,7 @@ def write(snap: dict, path: str | Path):
     fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)   # 権限は普通のファイルと同じ（umask に従う）
     try:
         with os.fdopen(fd, "wb") as f:
-            with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
-                for name, img in snap["images"]:
-                    z.writestr(name, _png(img))
-                z.writestr("manifest.json", json.dumps(snap["manifest"], ensure_ascii=False, indent=1))
+            fill(f)
             f.flush()
             os.fsync(f.fileno())
         part.replace(path)
@@ -277,12 +284,14 @@ def write_psd(snap: dict, path: str | Path):
     layer_info = struct.pack(">I", len(info)) + info
     section = layer_info + struct.pack(">I", 0)
     r, g, b, _a = _planes(snap["merged"])
-    with open(path, "wb") as f:
+    # 既にある PSD の上書きで、途中で空き容量が尽きても前の PSD を切り詰めないよう、書きかけに書いてから替える（#495）
+    def fill(f):
         f.write(b"8BPS" + struct.pack(">H6xHIIHH", 1, 3, h, w, 8, 3))
         f.write(struct.pack(">I", 0))              # 色の表（RGB では空）
         f.write(struct.pack(">I", 0))              # 画像の資源（無し）
         f.write(struct.pack(">I", len(section)) + section)
         f.write(struct.pack(">H", 0) + r + g + b)  # 重ねた 1 枚（読み込むだけのソフト向け）
+    _write_replacing(path, fill)
 
 
 def autosave_path() -> Path:
