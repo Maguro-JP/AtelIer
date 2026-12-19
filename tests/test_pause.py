@@ -205,6 +205,28 @@ class BatchPauseTest(KeepDir):
         self.assertIsNone(res2["paused"])
         self.assertIsNone(pausekeep.info(k))
 
+    def test_resume_summary_counts_images_and_failures_before_pause(self):
+        # #529: 再開のあと、一時停止の前に描いた枚と失敗を完了の報告に含める（前は「2 / 3 枚」と 1 枚欠けて見えた）
+        jobs = [{"line": 1, "text": "a", "count": 4, "seed": 10, "negative": ""}]
+        fail = [2]
+
+        def draw(text, seed, negative):
+            if seed == 11:
+                raise ValueError("描けない")
+            if seed == 12 and fail:
+                fail.pop()
+                raise MemoryError("足りない")
+            return f"/x/{seed}.png"
+        k = pausekeep.key("batch", "b")
+        res = batch.run(jobs, draw, pause_key=k)
+        self.assertEqual(res["paused"], 2)
+        job = pausekeep.info(k)["job"]
+        res2 = batch.run(job["jobs"], draw, start=job["start"], pause_key=k, prior=job)
+        self.assertEqual(res2["done"], ["/x/10.png", "/x/12.png", "/x/13.png"])
+        self.assertEqual(res2["new"], ["/x/12.png", "/x/13.png"])   # ライブラリーに足すのは再開の回の枚だけ
+        self.assertEqual(len(res2["failed"]), 1)
+        self.assertTrue(batch.summary(res2).startswith("3 / 4 枚を描きました"))
+
 
 class Resp(io.BytesIO):
     def __init__(self, data, status=200, cut=None):
