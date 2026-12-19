@@ -936,7 +936,7 @@ def read_old_phases(saved: dict, names: list) -> dict:
        明暗（影の次の工程）も同じ形で後から足したので、明暗の無い版の記録は、影の後の番号を 1 つずつずらす。
        見分けは工程の数（visits の長さ）。足した順（清書、明暗）の後ろから、足りない数だけを差し込む。
     2. Issue #453 の前の 12 の工程（OLD_FULL）と線画だけの 5 つ（OLD_LINE）は、名前で今の番号へ移す（ラフ画 → 構図ラフ、
-       ディテール → 細部）。描き込みラフは前の記録に描く線が無いので差し込まない。細部はハイライトの後から下塗りの後へ
+       ディテール → 細部）。描き込みラフは、前の版のラフ画を描いていない記録にだけアタリの後へ差し込む（#491）。細部はハイライトの後から下塗りの後へ
        移ったので、まだ描いていない細部の工程は、今の工程より後の残りの中で、番号の順に並べ直す。
        前の版でディテールに付けていた仕上げの手法の工程は、仕上げへ移す"""
     if not isinstance(saved, dict) or "plan" not in saved or not isinstance(saved.get("visits"), list):
@@ -957,6 +957,16 @@ def read_old_phases(saved: dict, names: list) -> dict:
     to_new = {k: names.index(phase_name(name)) for k, name in enumerate(old) if phase_name(name) in names}
     _renumber(saved, lambda k: to_new.get(k, k), len(names), [to_new.get(k) for k in range(len(old))])
     steps = saved["plan"]["steps"]
+    if "描き込みラフ" in names and "構図ラフ" in names:
+        # 今の構図ラフは細部と調子の線（ROUGH_DETAIL_ONLY）を描き込みラフへ回す。旧版のラフ画をまだ描いていない記録は、
+        # 描き込みラフの工程が無いと、旧版のラフ画が描いていた細部と明暗の線を描かずに進む（#491）。
+        # ラフ画を描き終えた記録は細部まで描いてあるので足さない（二重に描かない）
+        rough, after = names.index("構図ラフ"), names.index("アタリ")
+        if any(s_.get("phase") == rough and s_.get("kind") == "draw" and s_.get("status") == "todo" for s_ in steps):
+            from atelier.ai.phase_plan import phase_steps
+            at = names.index("描き込みラフ")
+            last = max((k for k, s_ in enumerate(steps) if s_.get("phase") in (rough, after)), default=len(steps) - 1)
+            steps[last + 1:last + 1] = phase_steps(at, True, PHASE_ITEMS_OF("描き込みラフ"))
     if "細部" in names:
         for s_ in steps:
             if s_.get("kind") == "finish" and s_.get("phase") == names.index("細部"):
@@ -1627,6 +1637,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if scene:
             out, rows = measure_rough(img)
             st["thumb"], st["seed_pick"] = out, s
+            # 場面の構図ラフは色の塊と形の線で描き、細部と明暗（ROUGH_DETAIL_ONLY）は描かない。その線をここで鉛筆のスケッチから取り、
+            # アタリの後の描き込みラフで描く（Issue #453）。前は場面では取らず、描き込みラフが 0 本のまま前の工程の絵が出た（Issue #488）
+            from atelier.ai import rough_strokes
+            try:
+                sketch, _ = rough_strokes.pencil_plan(raw, figure=False, **({"tidy": False} if prefer_quality else {}))
+            except Exception as e:   # noqa: BLE001  線が取れなくても工程は続ける（描き込みラフは描けなかったと記録する）。訳は知らせる
+                say(f"描き込みラフの線を作れませんでした（{type(e).__name__}: {e}）")
+                sketch = []
+            st["rough_detail"] = rough_medium([line for line in sketch if line.get("what") in ROUGH_DETAIL_ONLY])
             if not only_draw and not prefer_quality:
                 tell_base(raw)
         # ラフ画: 土台の骨組みと大きな形から、鉛筆のストロークを大きい形から 1 本ずつ描いた絵（F97）が、この工程の成果。
@@ -2649,13 +2668,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             from atelier.ai import scene_strokes
 
             figure = not _explicit_scene(st["prompt"])
-            parts = pt.parts(reference) if figure else None
-            say("下塗りを一つの面ずつ塗っています")
-            color, color_regions = scene_strokes.flat_color(
-                reference, img.size, stop=stop, parts=parts, figure=figure,
-                **({"protect_edges": True} if st.get("base_retry") else {}),
-                **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
-            )
+            mend_with = memo.get("underpaint_mend") if st.get("base_method", 0) >= 3 else None
+            if mend_with is not None and mend_with[1].size == img.size:
+                # 塗り分けの直し方で進みが止まった後: 前の下塗りを土台に、崩れの所だけを手本の色で塗り直す（recover_phase）
+                from atelier.ai import underpaint_mend
+                say(underpaint_mend.SAY[mend_with[0]])
+                color = underpaint_mend.mend(mend_with[1], reference, mend_with[0]) or mend_with[1]
+            else:
+                parts = pt.parts(reference) if figure else None
+                say("下塗りを一つの面ずつ塗っています")
+                color, color_regions = scene_strokes.flat_color(
+                    reference, img.size, stop=stop, parts=parts, figure=figure,
+                    **({"protect_edges": True} if st.get("base_retry") else {}),
+                    **({"ink_guide": img} if st.get("base_retry", 0) >= 2 else {}),
+                )
         elif prefer_quality:
             return {"image": img, "words": words,
                     "note": "色の元にする参照の絵が無いので、清書の線のまま色を確かめます（下塗りでは画像生成をしません）"}
@@ -4840,7 +4866,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # ここでは見ない（tests/test_pro_stage_recovery.py）
             import hashlib
             seen = memo.setdefault("recovery_seen", {}).setdefault(stage, set())
-            how = min(st.get("base_retry", 0), 2) if stage == "下塗り" else None
+            # 下塗りの直し方の番号。0〜2 は塗り分けのやり直し（面に分ける・縁を守る・線を手がかりにする）、3 から先は
+            # 崩れの所だけを塗り直す直し方（underpaint_mend.METHODS の順）
+            how = st.get("base_method", min(st.get("base_retry", 0), 2)) if stage == "下塗り" else None
             key = (hashlib.md5(rejected.tobytes()).hexdigest(), rejected.size, tuple(sorted(str(f) for f in failures)), how)
             no_progress = key in seen
             if stage == "下塗り":
@@ -4853,19 +4881,56 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 if how in best and weight >= best[how]:
                     no_progress = True
                 best[how] = min(weight, best.get(how, weight))
+            mend_next = None
+            if no_progress and stage == "下塗り":
+                # 進みが止まった直し方は捨てて、まだ試していない別の直し方へ移る（崩れの所だけを狭く・広く塗り直す、
+                # 手本の色を取り直す、筆を替える）。前は塗り分けの直し方 3 つで止まると保留にし、絵が仕上がらなかった。
+                # 崩れの所が無い・絵全体が違う（一部の崩れではない）ときは、その直し方では塗り直せないので飛ばす
+                from atelier.ai import underpaint_mend
+                fill = (st.get("layers") or {}).get("下塗り")
+                fill = rejected if fill is None else fill
+                if how >= 3:
+                    # 別の直し方は、崩れの所だけを塗り直す前の下塗り（最後の塗り分け）から始める。前の直し方が芯だけを
+                    # 直した絵から始めると、残った縁の間違いの色は手本との差が小さく、崩れの所として拾えない
+                    fill = memo.get("underpaint_mend_base", fill)
+                else:
+                    memo["underpaint_mend_base"] = fill
+                ref = shade_reference()
+                for j in range(max(how - 2, 0), len(underpaint_mend.METHODS)):
+                    if ref is not None and underpaint_mend.mend(fill, ref, underpaint_mend.METHODS[j]) is not None:
+                        mend_next = j
+                        break
+                if mend_next is not None:
+                    seen.add(key)
+                    say(f"「{stage}」の直し方を替えても崩れが減らなかったので、別の直し方に移ります: "
+                        + underpaint_mend.SAY[underpaint_mend.METHODS[mend_next]])
+                    memo["underpaint_mend"] = (underpaint_mend.METHODS[mend_next], fill)
+                    no_progress = False
+            elif stage == "下塗り" and how >= 3:
+                # 崩れの所だけを塗り直す直し方で崩れが軽くなっている間は、同じ直し方を、今の下塗りを土台に続ける
+                from atelier.ai import underpaint_mend
+                fill = (st.get("layers") or {}).get("下塗り")
+                fill = rejected if fill is None else fill
+                memo["underpaint_mend"] = (underpaint_mend.METHODS[how - 3], fill)
+                mend_next = how - 3
             if no_progress:
-                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも減りません（同じ直し方で同じ崩れ）"
+                flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも減りません（どの直し方でも同じ崩れ）"
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
                 if stage == "下塗り":
-                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。進みが止まったので保留にする
-                    hold_phase(target, "同じ直し方で同じ絵と同じ崩れが続き、下塗りが検品を通りません", [flaw, *map(str, failures)])
+                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。全部の直し方で進みが止まったので保留にする
+                    hold_phase(target, "どの直し方でも崩れが軽くならず、下塗りが検品を通りません", [flaw, *map(str, failures)])
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
                 return False
             seen.add(key)
+        else:
+            mend_next = None
         if snapshot is not None:
             # 直し方の数で打ち切らない。用意した直し方を使い切ったら初めの直し方に戻り、種を替えて（visits）検品を通るまで続ける
             method = choices[attempt % len(choices)]
+            if mend_next is not None:
+                from atelier.ai import underpaint_mend
+                method = underpaint_mend.SAY[underpaint_mend.METHODS[mend_next]].removesuffix("します") + "す"
             used[stage] = attempt + 1
             say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{method}")
             row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": method}
@@ -4885,6 +4950,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 st["cleanup_redo"] = redo
             if stage == "下塗り":
                 st["base_retry"] = attempt + 1
+                if mend_next is not None:
+                    st["base_method"] = 3 + mend_next
             close_rows(target)
             visits[target] += 1
             backs += 1
@@ -5420,10 +5487,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = save_img(got["display"], i, names[i], shown=got.get("shown", img),
                                               strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "kept": True})
-                    elif img is not None and own_layer(i) not in shown_layers and names[i] != "仕上げ":
+                    elif img is not None and own_layer(i) not in shown_layers and names[i] not in ("仕上げ", "描き込みラフ"):
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）。仕上げは描き終わりの絵が
-                        # 仕上げのレイヤーに届くので渡さない（渡すと、変わらない絵で「仕上げ（直し）」のレイヤーが立った）
+                        # 仕上げのレイヤーに届くので渡さない（渡すと、変わらない絵で「仕上げ（直し）」のレイヤーが立った）。
+                        # 描き込みラフも渡さない。この工程の img は前の工程の絵（アタリの下描き）そのままで、描き込んだ線（display）が
+                        # 無い回に渡すと、窓がその絵を鉛筆でなぞり直し、0 本と記録した工程のレイヤーに前の工程の絵が出た（Issue #488）
                         show_phase(img, i, strokes=got.get("strokes"))
                     if got.get("lines") is not None:
                         # アタリの色鉛筆の線（骨組みの線とパースの線。F97）とそのストローク。アタリのレイヤーにはこの線だけを渡す。

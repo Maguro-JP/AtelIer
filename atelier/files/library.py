@@ -340,11 +340,18 @@ class Library:
         if not gone and not new:
             return False
         from atelier.files import storage
+        before = self.items
         self.items = [i for i in self.items if i["id"] not in gone]
         known = {storage._key(i["path"]) for i in self.items}
         self.items.extend(r for r in _normalize(new) if storage._key(r["path"]) not in known)
         self.items.sort(key=lambda i: i.get("added", ""), reverse=True)
-        self.save()
+        try:
+            self.save()
+        except BaseException:
+            # 索引に書けなかった変更は覚えに残さない。残すと、次の走査が既にある行と見て差分なしで終わり、
+            # 書けるようになっても索引に入らなかった（#489）。絵のファイルには触らない
+            self.items = before
+            raise
         return True
 
     def sync(self, root) -> dict:

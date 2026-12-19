@@ -190,34 +190,55 @@ def _drop_small(mask: np.ndarray, least: int) -> np.ndarray:
     return big[lab]
 
 
+DETAIL_AB = 12.0      # split: 固有色の塗りと Lab の a, b がこれより離れた画素は、下塗りでまとめた別の色の物（ボタン・飾り・模様）とみて
+                      # 細部の段で塗り分ける（base_colors が同じ物とみる BASE_AB と同じ幅。私の推測）
+DETAIL_LEAST = 0.0005  # has_detail: 細部の段で塗り分ける画素が絵のこの割合より少なければ、細部の段を描かない（境目のにじみだけ。私の推測）
+
+
 def split(picture) -> dict:
-    """色の絵を、塗り・影・明暗・ハイライトの積み重ねの 4 枚に分ける。返すのは {名前: 絵}。
+    """色の絵を、塗り・細部・影・明暗・ハイライトの積み重ねの 5 枚に分ける。返すのは {名前: 絵}。
     「塗り」は物ごとの固有色だけの絵（base_colors）。影・明暗・ハイライトを全部外しても、塗りとして完成している
     （前は周りの明るさにそろえただけで、ゆるい明暗とハイライトの跡が塗りに残った）。
-    「影」は塗りに、塗りより SPLIT_SHADE より暗い画素を戻した絵、「明暗」はさらに、塗りより明るい画素のうちハイライトでない
+    「細部」は塗りに、塗りと色味（Lab の a, b）が DETAIL_AB より離れた画素を戻した絵。塗りは小さな面を隣にまとめるので、
+    ボタン・飾り・模様のような小さな別の色の物が隣の色に塗られている。それを影の前に塗り分ける（#453）。
+    「影」は細部に、塗りより SPLIT_SHADE より暗い画素を戻した絵、「明暗」はさらに、塗りより明るい画素のうちハイライトでない
     （SPLIT_SHADE の内の）画素と、ほかの差の残りを戻した絵、「ハイライト」は元の絵そのもの（重ねた見え方は元の絵と同じ）。
     紙と線の芯は「塗り」のまま変えない"""
+    from skimage.color import rgb2lab
     img = picture.convert("RGB")
     orig = np.asarray(img)
     flat = np.asarray(base_split(img)["flat"])
     w8 = np.array([0.299, 0.587, 0.114], np.float32)
     d = orig.astype(np.float32) @ w8 - flat.astype(np.float32) @ w8
     differ = np.abs(orig.astype(np.int16) - flat.astype(np.int16)).max(axis=2) > 0
-    shade = differ & (d < -SPLIT_SHADE)
-    high = differ & (d > SPLIT_SHADE)
-    shaded = flat.copy()
+    detail = np.zeros_like(differ)
+    if differ.any():
+        ab = np.hypot(*(rgb2lab(orig[differ] / 255.0)[..., 1:] - rgb2lab(flat[differ] / 255.0)[..., 1:]).T)
+        detail[differ] = ab > DETAIL_AB
+    shade = differ & (d < -SPLIT_SHADE) & ~detail
+    high = differ & (d > SPLIT_SHADE) & ~detail
+    detailed = flat.copy()
+    detailed[detail] = orig[detail]
+    shaded = detailed.copy()
     shaded[shade] = orig[shade]
     toned = orig.copy()
     toned[high] = flat[high]
-    return {"塗り": Image.fromarray(flat.copy()), "影": Image.fromarray(shaded), "明暗": Image.fromarray(toned),
-            "ハイライト": img.copy()}
+    return {"塗り": Image.fromarray(flat.copy()), "細部": Image.fromarray(detailed), "影": Image.fromarray(shaded),
+            "明暗": Image.fromarray(toned), "ハイライト": img.copy()}
+
+
+def has_detail(steps) -> bool:
+    """細部の段で塗り分ける所があるか。無い題材（DETAIL_LEAST より少ない）は細部の段を描かない"""
+    a = np.asarray(steps["塗り"])
+    b = np.asarray(steps["細部"])
+    return int((a != b).any(axis=2).sum()) > DETAIL_LEAST * a.shape[0] * a.shape[1]
 
 
 SPOT_SHARE = 0.005    # split_finish: ハイライトとみる明るい島の大きさの上限（絵の画素のこの割合。目の光・艶の点・縁の光。私の推測）
 
 
 def split_finish(picture) -> dict:
-    """split の 4 枚に「仕上げ」を足した 5 枚。返すのは {名前: 絵}（塗り・影・明暗・ハイライト・仕上げ の順）。
+    """split の 5 枚に「仕上げ」を足した 6 枚。返すのは {名前: 絵}（塗り・細部・影・明暗・ハイライト・仕上げ の順）。
     split の「ハイライト」は、明暗の段で抜いた明るい画素を全部戻すので、顔や服の広い光の面まで「ハイライト」に入っていた。
     ここでは明るい画素の島（8 方向につながった所）のうち、SPOT_SHARE より小さい島（光の点・艶・縁の光）だけをハイライトに戻し、
     残りの広い光の面は「仕上げ」で戻す。仕上げは元の絵そのものなので、重ねた見え方は前と同じ（生成の絵から変わらない）"""

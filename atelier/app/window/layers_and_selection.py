@@ -233,25 +233,20 @@ class LayersAndSelectionMixin:
 
     def selection_copy(self) -> bool:
         """選択があればその中を、無ければ見えている絵全体をコピーする"""
-        from PySide6.QtWidgets import QApplication
         img = self.canvas.selection_image()
         if img is None:
             self.copy_image()
-            self._copied_at = None
             return True
-        QApplication.clipboard().setImage(img)
-        self._copied_at = self.canvas.selection.topLeft()   # 「同じ位置に貼り付け」で使う
+        self._set_clipboard_image(img, self.canvas.selection.topLeft())   # 「同じ位置に貼り付け」で使う
         self.statusBar().showMessage("選択範囲をコピーしました", 3000)
         return True
 
     def selection_cut(self):
         if not self._need_selection():
             return
-        from PySide6.QtWidgets import QApplication
         if not self.canvas.editable():
             return   # ロックした・隠したレイヤーは切り取らない（前はロックしたレイヤーの絵が消えた）
-        QApplication.clipboard().setImage(self.canvas.selection_image())
-        self._copied_at = self.canvas.selection.topLeft()
+        self._set_clipboard_image(self.canvas.selection_image(), self.canvas.selection.topLeft())
         self.canvas.clear_selection_area()
         self.statusBar().showMessage("選択範囲を切り取りました（Ctrl+Z で戻せます）", 3000)
 
@@ -272,7 +267,6 @@ class LayersAndSelectionMixin:
         layer = self.canvas.copy_layer()
         if layer is not None:
             QApplication.clipboard().setImage(layer.image)   # ほかのアプリにも絵として貼れるようにする
-            self._copied_at = None
             self.statusBar().showMessage(f"レイヤー「{layer.name}」をコピーしました", 3000)
 
     def layer_cut(self):
@@ -290,13 +284,37 @@ class LayersAndSelectionMixin:
             self.statusBar().showMessage("レイヤーを貼り付けました（Ctrl+Z で戻せます）", 3000)
 
     def copy_merged(self):
-        from PySide6.QtWidgets import QApplication
         if not self.canvas.layers:
             return
-        QApplication.clipboard().setImage(self.canvas.merged_image())
         sel = self.canvas.selection
-        self._copied_at = sel.topLeft() if sel is not None else None
+        self._set_clipboard_image(self.canvas.merged_image(), sel.topLeft() if sel is not None else None)
         self.statusBar().showMessage("見えている絵を結合してコピーしました", 3000)
+
+    # コピーした位置は絵と同じクリップボードの中に印として持たせる。窓の変数に持つと、ほかのアプリで
+    # クリップボードを置き換えたあとも古い位置が残り、別の絵をずれた位置に貼った（#500）
+    COPIED_AT_MIME = "application/x-atelier-copied-at"
+
+    def _set_clipboard_image(self, img, at=None):
+        from PySide6.QtCore import QMimeData
+        from PySide6.QtWidgets import QApplication
+        data = QMimeData()
+        data.setImageData(img)
+        if at is not None:
+            data.setData(self.COPIED_AT_MIME, f"{at.x()},{at.y()}".encode("ascii"))
+        QApplication.clipboard().setMimeData(data)
+
+    def _clipboard_copied_at(self):
+        """今のクリップボードの絵を AtelIer がコピーした位置。印が無ければ（ほかのアプリの絵）左上"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtWidgets import QApplication
+        data = QApplication.clipboard().mimeData()
+        if data is not None and data.hasFormat(self.COPIED_AT_MIME):
+            try:
+                x, y = bytes(data.data(self.COPIED_AT_MIME)).decode("ascii").split(",")
+                return QPoint(int(x), int(y))
+            except ValueError:
+                pass
+        return QPoint(0, 0)
 
     def paste_in_place(self):
         """コピーした所と同じ位置に貼る。位置の分からない絵（ほかのアプリでコピーした絵）は左上に貼る"""
@@ -307,9 +325,8 @@ class LayersAndSelectionMixin:
             return
         if not self.canvas.layers:
             self.canvas.new_canvas(img.width(), img.height())
-        from PySide6.QtCore import QPoint
-        at = getattr(self, "_copied_at", None)
-        if self.canvas.paste_image(img, "貼り付け", at if at is not None else QPoint(0, 0)):
+        at = self._clipboard_copied_at()
+        if self.canvas.paste_image(img, "貼り付け", at):
             self.statusBar().showMessage("同じ位置の新しいレイヤーに貼りました（Ctrl+Z で戻せます）", 3000)
 
     def build_symmetry_menu(self, menu):

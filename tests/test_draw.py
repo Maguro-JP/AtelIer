@@ -394,6 +394,27 @@ class DrawTest(unittest.TestCase):
         self.assertLess(c.flatten().pixelColor(5, 50).blue(), 40)
         self.assertGreater(c.flatten().pixelColor(95, 50).blue(), 220)
 
+    def test_move_click_keeps_redo(self):
+        """#509: 移動ツールで動かさずに押して離すだけでは、元に戻す・やり直すの記録を触らない。動かしたときは 1 手で戻せる"""
+        from PySide6.QtGui import QColor
+        c = self.c
+        c.color, c.size = QColor("red"), 4
+        self.drag("line", (10, 10), (90, 10))
+        c.undo()
+        undo_n, redo_n = len(c.undo_stack), len(c.redo_stack)
+        self.drag("move", (50, 50), (50, 50))              # 動かさないクリック
+        self.assertEqual((len(c.undo_stack), len(c.redo_stack)), (undo_n, redo_n))
+        c.redo()
+        self.assertEqual(self.px(50, 10), "#ff0000")
+        self.drag("move", (0, 0), (0, 20))                  # 動かしたときは 1 手
+        self.assertEqual(len(c.undo_stack), undo_n + 2)
+        self.assertEqual(self.px(50, 30), "#ff0000")
+        c.undo()
+        self.assertEqual(self.px(50, 10), "#ff0000")
+        self.assertEqual(self.px(50, 30), "#ffffff")
+        c.redo()
+        self.assertEqual(self.px(50, 30), "#ff0000")
+
     def test_selection_limits_painting(self):
         from PySide6.QtCore import QPointF
         from PySide6.QtGui import QColor

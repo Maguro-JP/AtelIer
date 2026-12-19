@@ -192,6 +192,38 @@ class PhoneServerTest(unittest.TestCase):
             self.assertEqual(code, 200)
             self.assertNotIn("Content-Disposition", headers)   # 普段の表示は今までどおり
 
+    def test_open_picture_stays_the_same_after_the_list_shifts(self):
+        """#497: 一覧が 1 枚ずれても、開いていた絵の識別子で同じ絵を返し、外れた絵は別の絵で代えない"""
+        with TemporaryDirectory() as d:
+            from PIL import Image
+            pics = []
+            for i, color in enumerate(["red", "green", "blue"]):
+                p = Path(d) / f"{i}.png"
+                Image.new("RGB", (8, 8), color).save(p)
+                pics.append(str(p))
+            self.server.put_status("", "", False, pics[:2])   # 古い順に A, B
+            s = json.loads(get(self.base + "status?k=secret-token")[1])
+            ids = s["ids"]
+            self.assertEqual(len(set(ids)), 2)
+            a_id, b_id = ids
+            self.server.put_status("", "", False, pics[1:])   # A が枠から外れ、番号 0 を B が使う
+            code, _ = get(self.base + f"image/0?k=secret-token&id={a_id}")
+            self.assertEqual(code, 410)   # 外れた A の代わりに B を返さない
+            code, _, _ = get_full(self.base + f"image/0?k=secret-token&id={a_id}&dl=1")
+            self.assertEqual(code, 410)   # 古い保存リンクも B を保存させない
+            code, body = get(self.base + f"image/0?k=secret-token&id={b_id}")   # 古い番号でも識別子で B を引く
+            self.assertEqual(code, 200)
+            self.assertEqual(body, Path(pics[1]).read_bytes())
+            code, body = get(self.base + f"image/9?k=secret-token&id={b_id}")
+            self.assertEqual(body, Path(pics[1]).read_bytes())
+
+    def test_page_opens_pictures_by_id(self):
+        """#497: ページは閲覧・保存・更新で絵を識別子で指し、一覧から外れたら別の絵を見せずに知らせる"""
+        from atelier.app.phone_page import PAGE
+        self.assertIn("&id=", PAGE)
+        self.assertIn("s.ids", PAGE)
+        self.assertIn("一覧から外れました", PAGE)
+
     def test_stop_leaves_no_thread(self):
         self.server.stop()
         self.assertEqual(phone_threads(), [])
