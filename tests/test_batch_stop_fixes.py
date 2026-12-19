@@ -185,6 +185,12 @@ class PlusResumeKeepsRecordTest(unittest.TestCase):
         self.assertIsNone(pausekeep.info(self.k))
 
 
+def _both_ink(image, _stop):
+    """線画と清書を出す trace（Plus は線画・清書が欠けたら下塗りへ進まない。tests/test_plus_pipeline.py と同じ形）"""
+    yield image, [{"tool": "pen", "points": [(10, 30, .5), (20, 25, .6)]}], "線画", "pen"
+    yield image, [{"tool": "pen", "points": [(12, 30, .5), (22, 25, .6)]}], "清書", "gpen"
+
+
 class PlusReviewStopTest(unittest.TestCase):
     """#455: Plus を止めたら、裏の検品が終わるのを待たずに描く仕事を抜ける。止めた回の検品の結果は使わない"""
 
@@ -208,7 +214,7 @@ class PlusReviewStopTest(unittest.TestCase):
             def work():
                 try:
                     pp.run(painter, "an apple", 1, (32, 32), Path(d), be_inspected=review, stop=stop,
-                           trace=lambda *a: iter(()), on_stage=lambda image, row: stages.append(row["phase"]))
+                           trace=_both_ink, on_stage=lambda image, row: stages.append(row["phase"]))
                     out["result"] = "done"
                 except engine.Stopped:
                     out["result"] = "stopped"
@@ -253,7 +259,7 @@ class PlusReviewStopTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             t = threading.Thread(target=lambda: self.assertRaises(
                 engine.Stopped, pp.run, painter, "an apple", 1, (32, 32), Path(d), be_inspected=review,
-                stop=stop, trace=lambda *a: iter(())))
+                stop=stop, trace=_both_ink))
             t.start()
             self.assertTrue(held.wait(10))
             flag.set()
@@ -278,9 +284,9 @@ class PlusStopBeforeFirstFrameTest(Flow):
         self.w._player().timer.setInterval(0)
         canvas = self.w.canvas
         before = []
-        original = InkTraceReplay.frame
+        original = InkTraceReplay.step   # 窓は区切り（step）を進めてから 1 コマの絵を作る。初めの区切りで落とせば絵は出ない
 
-        def frame(replay):
+        def step(replay):
             if stages and stages[-1] == "清書":
                 if not before:
                     raise AssertionError("試験の前提: 清書の前の見え方を控えていない")
@@ -296,7 +302,7 @@ class PlusStopBeforeFirstFrameTest(Flow):
             return run(img, tag)
 
         self.w.show_phase_work = capture
-        with mock.patch.object(InkTraceReplay, "frame", frame), \
+        with mock.patch.object(InkTraceReplay, "step", step), \
              mock.patch("atelier.ai.plus_pipeline.inspect", return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
         self.assertTrue(before, "試験の前提: 清書の工程まで進んだ")
