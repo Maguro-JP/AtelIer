@@ -124,7 +124,25 @@ def read(path: str | Path) -> tuple[dict, list]:
             if img.isNull():
                 raise ValueError(f"レイヤー「{info['name']}」の絵を読めません（絵が大きすぎるか、壊れています）")
             layers.append((info["name"], img, bool(info.get("visible", True)), float(info.get("opacity", 1.0))))
+    _pen_rows(manifest)   # 赤ペンの印も裏で確かめる。読めない印は画面の糸でキャンバスを替えたあとに落ちていた（#527）
     return manifest, layers
+
+
+def _pen_rows(manifest: dict) -> list:
+    """manifest の赤ペンの印を（点, 言葉, 隠す, 形）の並びにする。座標が壊れていれば ValueError。
+    apply はキャンバスを替える前にこれを通す。前は替えたあとに変換して落ち、キャンバスだけが新しい絵になり、
+    保存先は前の作業ファイルのまま残ったので、続けて保存すると前の作業ファイルを別の絵で上書きした"""
+    try:
+        marks = list(manifest.get("marks") or [])
+        notes, hidden, shapes = (list(manifest.get(k) or []) for k in ("notes", "hidden", "shapes"))
+        # 前の版の作業ファイルには隠す・形が無いので、足りない分は「見せる・手で描いた印」とする（zip で短い方に合わせると印が消えた）
+        return [([QPointF(float(x), float(y)) for x, y in pts], notes[i] if i < len(notes) else "",
+                 bool(hidden[i]) if i < len(hidden) else False,
+                 _points_path([[(float(x), float(y)) for x, y in poly] for poly in shapes[i]] if shapes[i] else None)
+                 if i < len(shapes) else None)
+                for i, pts in enumerate(marks)]
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"赤ペンの印を読めません（作業ファイルが壊れています）: {e}") from e
 
 
 def apply(canvas, got: tuple[dict, list]) -> dict:
@@ -134,19 +152,17 @@ def apply(canvas, got: tuple[dict, list]) -> dict:
     保存先は窓が置き換える前に積む（呼び手は apply のあとで保存先を開いた作業ファイルにする）"""
     manifest, _parts = got
     layers = work_state(got)["layers"]   # ロックと赤ペンの直しの印も戻す（無い前の版の作業ファイルは外したまま）
+    rows = _pen_rows(manifest)   # キャンバスを替える前に変換する（壊れていたら今の絵に触らずに止める）
     keep = bool(canvas.layers)
     if keep:
         canvas.snapshot_all(whole=True)
     canvas._reset(layers, min(int(manifest.get("current", 0)), len(layers) - 1), keep_undo=keep)
     pen = canvas.redpen
-    marks = manifest.get("marks", [])
-    notes, hidden, shapes = (list(manifest.get(k) or []) for k in ("notes", "hidden", "shapes"))
-    # 前の版の作業ファイルには隠す・形が無いので、足りない分は「見せる・手で描いた印」とする（zip で短い方に合わせると印が消えた）
-    for i, pts in enumerate(marks):
-        pen.marks.append([QPointF(x, y) for x, y in pts])
-        pen.texts.append(notes[i] if i < len(notes) else "")
-        pen.hidden.append(bool(hidden[i]) if i < len(hidden) else False)
-        pen.shapes.append(_points_path(shapes[i]) if i < len(shapes) else None)
+    for pts, text, hide, shape in rows:
+        pen.marks.append(pts)
+        pen.texts.append(text)
+        pen.hidden.append(hide)
+        pen.shapes.append(shape)
     pen.update()
     pen._changed()   # レイヤーの欄に「赤ペン」を出す。update だけでは欄に出ず、隠す・消すができなかった
     return manifest
