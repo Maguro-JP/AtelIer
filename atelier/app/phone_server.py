@@ -86,6 +86,14 @@ def lan_address() -> str:
         s.close()
 
 
+def _picture(path: str | None) -> Path | None:
+    """絵のファイルなら Path、そうでなければ None。ファイルの置き場を見に行くので、鍵の外で呼ぶ"""
+    if not path:
+        return None
+    p = Path(path)
+    return p if p.suffix.lower() in IMAGE_TYPES and p.is_file() else None
+
+
 class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
@@ -166,29 +174,27 @@ class PhoneServer:
             return out
 
     # ---- サーバーの糸 ----
+    # 鍵を持つのは写しの値を取る間だけにし、ファイルの有る無しは鍵の外で確かめる。鍵を持ったまま確かめると、
+    # 遅い置き場（ネットワークのドライブ、ウイルス対策の検査中）で、同じ鍵を待つ画面の糸と筆まで止まった（#425）
     def _snapshot(self) -> dict:
         with self._lock:
             names = [Path(p).name for p in self._images]
-            return dict(self._status, images=list(range(len(names))), names=names,
-                        queue=list(self._queue), current=self._current, now=self._now_file() is not None)
+            out = dict(self._status, images=list(range(len(names))), names=names,
+                       queue=list(self._queue), current=self._current)
+            now = self._now
+        out["now"] = _picture(now) is not None
+        return out
 
     def _image_path(self, n: int) -> Path | None:
         with self._lock:
-            if 0 <= n < len(self._images):
-                p = Path(self._images[n])
-                return p if p.suffix.lower() in IMAGE_TYPES and p.is_file() else None
-        return None
-
-    def _now_file(self) -> Path | None:
-        """描いている最中の絵の写し（鍵を持ったまま呼ぶ）。絵のファイルでなければ渡さない（出来た絵と同じ見分け）"""
-        if not self._now:
-            return None
-        p = Path(self._now)
-        return p if p.suffix.lower() in IMAGE_TYPES and p.is_file() else None
+            p = self._images[n] if 0 <= n < len(self._images) else None
+        return _picture(p)
 
     def _now_path(self) -> Path | None:
+        """描いている最中の絵の写し。絵のファイルでなければ渡さない（出来た絵と同じ見分け）"""
         with self._lock:
-            return self._now_file()
+            now = self._now
+        return _picture(now)
 
     def _handler(self):
         server = self

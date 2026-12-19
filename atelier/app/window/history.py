@@ -286,20 +286,27 @@ class HistoryMixin:
                 QTimer.singleShot(250, self, again)
             return
         self._library_follow = None
-        try:
-            changed = self._write_canvas_picture(target)
-        except (OSError, ValueError) as e:
-            self.say(f"ライブラリーの絵をキャンバスの絵にそろえられませんでした（{e}）")
+        write = self._canvas_picture_writer(target)
+        if write is None:
             return
-        if changed:
-            panel = getattr(self, "library_panel", None)
-            if panel is not None and hasattr(panel, "reicon"):
-                panel.reicon(target)
-        if drew:   # 結果が届いたあとに道具が描き足したレイヤーを、作業ファイルにも描き終えた形で残し直す
-            self.library_keep_layers(placed)
 
-    def _write_canvas_picture(self, target: str) -> bool:
-        """キャンバスの見えている合成を target の PNG に書く（頼み・種の欄は残す）。同じ画素なら書かない。
+        def done(changed):
+            if isinstance(changed, BaseException):
+                self.say(f"ライブラリーの絵をキャンバスの絵にそろえられませんでした（{changed}）")
+                return
+            if changed:
+                panel = getattr(self, "library_panel", None)
+                if panel is not None and hasattr(panel, "reicon"):
+                    panel.reicon(target)
+            if drew:   # 結果が届いたあとに道具が描き足したレイヤーを、作業ファイルにも描き終えた形で残し直す
+                self.library_keep_layers(placed)
+        # 読む・比べる・PNG に書くのは裏の糸。画面の糸で書くと、描き終えるたびに絵の大きさに応じて
+        # 0.5〜3.5 秒、画面と次の筆が止まった（#426）
+        self.run_io(write, done, "ライブラリーの絵")
+
+    def _canvas_picture_writer(self, target: str):
+        """キャンバスの見えている合成を target の PNG に書く仕事を返す（頼み・種の欄は残す）。同じ画素なら書かない。
+        合成を写すのは画面の糸（ここ）、ファイルを読む・書くのは返した仕事（裏の糸）。仕事は書いたかどうかを返す。
         書き替える前の模型の絵は、絵ごとの記録の置き場（finishers.record_dir）に 1 度だけ控える"""
         import json
         import numpy as np
@@ -308,28 +315,34 @@ class HistoryMixin:
         from atelier.ai import finishers
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         path = Path(target)
-        if path.suffix.lower() != ".png" or not path.is_file() or not self.canvas.layers:
-            return False
-        shown = qimage_to_pil_rgba(self.canvas.flatten())
-        if shown.getextrema()[3][0] == 255:
-            shown = shown.convert("RGB")
-        with Image.open(path) as f:
-            f.load()
-            have = f.convert(shown.mode) if f.size == shown.size else None
-        if have is not None and np.array_equal(np.asarray(have), np.asarray(shown)):
-            return False
-        meta = finishers.sidecar(path)
-        keep = finishers.record_dir(path) / "model.png"
-        if not keep.exists():
-            keep.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, keep)
-        info = PngImagePlugin.PngInfo()
-        if meta:
-            info.add_itxt(finishers.KEY, json.dumps(meta, ensure_ascii=False))
-        part = path.with_name(path.name + ".part")   # 書きかけを読まれないよう、別名に書いてから替える
-        shown.save(part, format="PNG", pnginfo=info)
-        part.replace(path)
-        return True
+        if path.suffix.lower() != ".png" or not self.canvas.layers:
+            return None
+        flat = self.canvas.flatten()   # 新しい QImage。画面の糸はもう触らないので、裏の糸で PIL に写してよい
+
+        def write() -> bool:
+            if not path.is_file():
+                return False
+            shown = qimage_to_pil_rgba(flat)
+            if shown.getextrema()[3][0] == 255:
+                shown = shown.convert("RGB")
+            with Image.open(path) as f:
+                f.load()
+                have = f.convert(shown.mode) if f.size == shown.size else None
+            if have is not None and np.array_equal(np.asarray(have), np.asarray(shown)):
+                return False
+            meta = finishers.sidecar(path)
+            keep = finishers.record_dir(path) / "model.png"
+            if not keep.exists():
+                keep.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, keep)
+            info = PngImagePlugin.PngInfo()
+            if meta:
+                info.add_itxt(finishers.KEY, json.dumps(meta, ensure_ascii=False))
+            part = path.with_name(path.name + ".part")   # 書きかけを読まれないよう、別名に書いてから替える
+            shown.save(part, format="PNG", pnginfo=info)
+            part.replace(path)
+            return True
+        return write
 
     def open_library_work(self, path: str):
         """ライブラリーの作品を開く。レイヤー（Pro と Plus の工程、赤ペン、利用者が描いたレイヤー）が残っていれば、
