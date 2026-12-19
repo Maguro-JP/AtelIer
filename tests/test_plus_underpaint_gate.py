@@ -100,7 +100,7 @@ class PlusUnderpaintGateTest(unittest.TestCase):
         self.assertIn("塗り", str(error))
         self.assertEqual(layers(rows)[-1], "塗り")         # 塗りまでは見せる（線画・途中の色を保つ）
         self.assertNotIn("影", layers(rows))               # 影・明暗・ハイライト・仕上げは描かない
-        self.assertFalse([m for m in said if "「下絵なぞり・影」" in m])
+        self.assertFalse([m for m in said if "「影」" in m])
         self.assertIsNotNone(error.partial)
 
     def test_clean_fill_goes_on_unchanged(self):

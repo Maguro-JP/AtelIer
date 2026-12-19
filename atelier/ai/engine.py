@@ -2857,7 +2857,7 @@ class Studio:
             self.painter.avoid=", ".join([a for a in [avoid0]+list(negative) if a])
         keep=self.out/".stages"/f"{time.time_ns()}-{seed}-plus"
         self.last_phase_keep=keep
-        say("Plusモード: 生成した絵をなぞって表示します。加工・修正は行いません")
+        say("Plusモード: 構図ラフから仕上げまで、工程を追って描きます。加工・修正は行いません")
 
         def on_stage(im,row):
             numbers=row["numbers"]

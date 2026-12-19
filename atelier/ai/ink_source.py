@@ -103,15 +103,15 @@ def check(source, *, guides, what, reference=None, allowed=None) -> int:
     ほかは allowed（元の線の bool の配列）か reference の線を元の線にして数える"""
     guides = [g for g in guides if g is not None]
     if source is None:
-        raise GuideInkLeak(f"{what}のなぞる元がありません")
+        raise GuideInkLeak(f"{what}の土台がありません")
     for g in guides:
         if g is source or (g.size == source.size and g.mode == source.mode and g.tobytes() == source.tobytes()):
-            raise GuideInkLeak(f"{what}のなぞる元が、ラフ画かアタリの絵そのものです")
+            raise GuideInkLeak(f"{what}の土台が、ラフ画かアタリの絵そのものです")
     if not guides or source is reference:
         return 0
     if allowed is None:
         if reference is None:
-            raise GuideInkLeak(f"{what}のなぞる元を比べる元絵がありません")
+            raise GuideInkLeak(f"{what}の土台を比べる元絵がありません")
         allowed = reference_lines(reference)
     h, w = allowed.shape
     only = guide_only(guides, allowed)
@@ -120,6 +120,6 @@ def check(source, *, guides, what, reference=None, allowed=None) -> int:
         return 0
     leaked = int((ink(source, (w, h)) & only).sum())
     if leaked >= max(LEAK_LEAST, LEAK_SHARE * n):
-        raise GuideInkLeak(f"{what}のなぞる元に、ラフ画・アタリにだけある線が {leaked} 画素入っています"
+        raise GuideInkLeak(f"{what}の土台に、ラフ画・アタリにだけある線が {leaked} 画素入っています"
                            f"（目安の線にだけある {n} 画素のうち）")
     return leaked
