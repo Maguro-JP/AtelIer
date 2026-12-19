@@ -4,6 +4,7 @@
 - 細い筆で狭い所を描いている間は、枠と小窓が出る（Pro の道具の再生 ToolPlayer から届く）
 - 太い筆・広い塗りの間は出ない（邪魔しない）。細かくなくなったら少し置いて消える
 - 出している間も、レイヤーの画素・重ねた絵（保存する絵）・元に戻すの履歴・場面の項目が変わらない
+- 拡大して描く様子を見ながら絵を動かして（スクロールして）も、前のコマの円が画面に残らない
 """
 import os
 import sys
@@ -199,6 +200,47 @@ class DetailInsetTest(unittest.TestCase):
         self.assertEqual(ring, drawing, f"描いている {drawing} コマのうち {drawing - ring} コマで筆の円が出ていない")
         self.assertEqual(mark, 0, "Pro に筆の印（穂先と柄）を出した（F103）")
         self.assertFalse(c._detail.ring_visible(), "描き終えたのに円が残った")
+
+    def test_scrolling_while_painting_leaves_no_old_ring_on_screen(self):
+        """拡大して描く様子を見ながら絵を動かすと（スクロール）、前のコマに描いた円の跡が画面に残らない。
+        Qt はスクロールで画面の画素をずらして使い回すので、円もずれた所へ動く。前は描き直す所を前のコマの画面の座標で
+        覚えていたため、ずれた所の円が消されずに残り、塗りの上に白い弧が出た（0.1.405 で Pro でも円を出し続けてから、
+        Pro の塗りで 1 工程に 12 コマ、最大 88 画素）。画面の写し（実際に画面に出ている画素）と、描き直した画面を比べる"""
+        from PySide6.QtCore import QPoint
+        from PySide6.QtGui import QColor, QGuiApplication, QPainter
+        from PySide6.QtWidgets import QApplication
+        from atelier.app.window.image_convert import qimage_to_pil
+        c = make_canvas(600, 600)
+        c.backdrop = None
+        q = QPainter(c.layers[c.current].image)
+        q.fillRect(0, 0, 600, 600, QColor(80, 90, 200))   # 塗りの上（白い円の縁が目立つ色）
+        q.end()
+        c.items[c.current].update()
+        c.set_zoom(3.0)
+        d = self.detail(c)
+
+        def shown():
+            for _ in range(4):
+                QApplication.processEvents()
+            vp = c.viewport()
+            o = vp.mapTo(c, QPoint(0, 0))
+            store = QGuiApplication.primaryScreen().grabWindow(c.winId()).toImage().copy(o.x(), o.y(), vp.width(), vp.height())
+            a = np.asarray(qimage_to_pil(store).convert("RGB"), np.int16)
+            b = np.asarray(qimage_to_pil(vp.grab().toImage()).convert("RGB"), np.int16)
+            return int((np.abs(a - b).max(axis=2) > 24).sum())
+
+        x, y = 300.0, 300.0
+        c.centerOn(x, y)
+        worst = 0
+        for i in range(12):
+            d.clock.t += 0.016
+            c.show_detail(x, y, 12.0)   # 太い筆（枠と小窓は出さず、円だけ）
+            worst = max(worst, shown())
+            sb = c.verticalScrollBar()
+            sb.setValue(sb.value() + 9)   # 描いている途中に、利用者が絵を少し動かす
+            y += 2.0
+        self.assertTrue(d.ring_visible())
+        self.assertEqual(worst, 0, f"スクロールのあとに前のコマの円が画面に残った（最大 {worst} 画素）")
 
 
 def _rgba(img):

@@ -44,7 +44,8 @@ class DetailInset:
         self.last_detail = None
         self.ring_only = False  # 細かくない所でも、筆の大きさの円だけを出している（feed の ring。枠と小窓は出さない）
         self.widget = None
-        self._dirty = None     # 前に描いた前景の四角（画面）。動いたら前と今の両方を描き直す
+        self._dirty = None     # 今の前景の四角（画面）。小窓を置く隅を選ぶときに、描いている所を避けるのに使う
+        self._drawn = None     # 前に描いた前景の四角（場面の座標）。動いたら前と今の両方を描き直す
 
     # ---- 判定 ----
     def scale(self) -> float:
@@ -146,12 +147,16 @@ class DetailInset:
 
     # ---- 描く ----
     def _repaint(self):
-        """前景の枠と円の所だけを描き直し、小窓を描き直す"""
+        """前景の枠と円の所だけを描き直し、小窓を描き直す。前に描いた所は場面の座標で覚えておき、いまの表示の向きで画面に直す。
+        画面の座標で覚えると、描く様子を拡大して見ながら絵を動かしたとき（Qt はスクロールで画面の画素をずらして使い回す）、
+        ずれた所に動いた前の円を消せず、塗りの上に白い弧が残った"""
         vp = self.canvas.viewport()
-        now = self._screen_box()
-        for box in (self._dirty, now):
+        drawn = self._scene_box()
+        now = self._to_screen(drawn)
+        for box in (self._to_screen(self._drawn), now):
             if box is not None:
                 vp.update(box)
+        self._drawn = drawn
         self._dirty = now
         if self.frame is None:
             return
@@ -162,7 +167,8 @@ class DetailInset:
             wid.raise_()
         wid.update()
 
-    def _screen_box(self):
+    def _scene_box(self):
+        """いまの枠と円を囲む四角（場面の座標）。出していなければ None"""
         if (self.frame is None and not self.ring_only) or self.tip is None:
             return None
         from PySide6.QtCore import QRectF
@@ -172,6 +178,12 @@ class DetailInset:
         if self.frame is not None:
             fx, fy, side = self.frame
             box = QRectF(fx, fy, side, side).united(box)
+        return box
+
+    def _to_screen(self, box):
+        """場面の座標の四角を、いまの表示の向きで画面の四角にする（線の太さの分だけ広げる）"""
+        if box is None:
+            return None
         return self.canvas.mapFromScene(box).boundingRect().adjusted(-4, -4, 4, 4)
 
     def paint_overlay(self, painter):
