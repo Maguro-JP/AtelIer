@@ -117,7 +117,9 @@ class DirtyBoxTest(unittest.TestCase):
         painting = plus_reveal.ColorReplay(before, after)
         self.assertTrue(painting._ready.wait(120), "色のまとめが終わらない")
         want = frames(painting)
-        ahead = plus_reveal.ColorReplay(before, after, ahead=True)
+        # 未表示のコマの上限（ahead_limit、#485）で裏の塗りは表示を待つので、先に塗り終えさせる形はこの比べの間だけ上限を外す
+        with patch.object(plus_reveal.ColorReplay, "ahead_limit", 10 ** 9):
+            ahead = plus_reveal.ColorReplay(before, after, ahead=True)
         self.assertTrue(ahead._ahead_done.wait(120), "裏の塗りが終わらない")
         got = frames(ahead)   # 裏の塗りが先に終わっているので、待つコマ（None）は挟まらない
         self.assertGreater(len(want), 50)
