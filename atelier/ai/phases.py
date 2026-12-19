@@ -2127,6 +2127,55 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 pen.line([(float(x), float(y)) for x, y, *_ in path], fill=255, width=1)
         return truth | (numpy.asarray(sheet) > 0)
 
+    def cleanup_flaws(rejected, line, reference, contours=None):
+        """検品で捨てた清書の線（rejected）の崩れの場所: 線画（line）にも元絵（reference）にも無い線（ゴミ・はみ出し）と、
+        清書が落とした線画の線。崩れに掛かる線だけを消して引き直すのに使う（#419）。見つからなければ None。
+        落とした線は、線画の影の斜線を足す前の線（contours）で数える（清書は影の斜線をなぞらないので、落としたと数えない）"""
+        import numpy
+        from PIL import Image as _Image
+        from scipy.ndimage import binary_dilation, distance_transform_edt
+        from atelier.ai import ink_source
+        if rejected is None or line is None or rejected.size != line.size:
+            return None
+        got = ink_source.ink(rejected)
+        src = ink_source.ink(line)
+        outline = ink_source.ink(contours) if contours is not None and contours.size == line.size else src
+        allowed = src | reference_lines_at(reference, rejected.size) if reference is not None else src
+        near_allowed = distance_transform_edt(~allowed) <= ink_source.CLEAR if allowed.any() else allowed
+        near_got = distance_transform_edt(~got) <= ink_source.CLEAR if got.any() else got
+        flaw = (got & ~near_allowed) | (outline & ~near_got)
+        if not flaw.any():
+            return None
+        flaw = binary_dilation(flaw, iterations=2)
+        return _Image.fromarray(flaw.astype(numpy.uint8) * 255, "L")
+
+    def on_flaw(stroke, flaw):
+        """ストロークの道が崩れの場所（cleanup_flaws の絵）を通るか。点の間も 1 画素ずつ見る"""
+        import math
+        pts = [p[:2] for p in stroke.get("points") or ()]
+        w, h = flaw.size
+        for (x0, y0), (x1, y1) in zip(pts, pts[1:] or pts):
+            n = max(1, int(math.dist((x0, y0), (x1, y1))))
+            for k in range(n + 1):
+                x, y = round(x0 + (x1 - x0) * k / n), round(y0 + (y1 - y0) * k / n)
+                if 0 <= x < w and 0 <= y < h and flaw.getpixel((x, y)):
+                    return True
+        return False
+
+    def redo_cleanup(fresh, numbers):
+        """清書へ戻った回の線: 捨てた清書の線のうち崩れに掛からない線はそのまま残し、崩れに掛かる線だけを消して、
+        その所だけ引き直した線（fresh のうち崩れに掛かる物）を足す（鉛筆と消しゴムと同じ。#419）。
+        前は戻ると全部の線を引き直し、崩れの無い線までなぞり直した。崩れの場所が分からない回は fresh をそのまま返す"""
+        redo = st.get("cleanup_redo") or {}
+        old, flaw = redo.get("strokes"), redo.get("flaw")
+        if not old or flaw is None:
+            return fresh
+        kept = [s for s in old if not on_flaw(s, flaw)]
+        added = [s for s in fresh if on_flaw(s, flaw)]
+        numbers.update({"redo_kept": len(kept), "redo_erased": len(old) - len(kept), "redo_drawn": len(added)})
+        say(f"清書: 崩れに掛かる線 {len(old) - len(kept)} 本だけを消して {len(added)} 本を引き直し、ほかの {len(kept)} 本はそのまま残します")
+        return kept + added
+
     def retrace_ink(cleanup, ink_retry, traced=False):
         """清書は線画の線を 1 本残らず G ペンでなぞる。線画の道がそのまま残っていれば（traced: 線画を描いた道を採ったまま、
         直しで絵が変わっていない）、その道を 1 本ずつそのまま引く。線画の墨を測り直して短い線と長い線の近くを走る線を落とすと、
@@ -2246,6 +2295,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         strokes = scene_strokes.ink(canvas, paths, tool, major_count=major, accepted_pen_grid=True) if grid else \
             scene_strokes.ink(canvas, paths, tool, major_count=major)
         strokes = in_medium(strokes)
+        redone = {}
+        if cleanup:
+            strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
@@ -2258,7 +2311,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # trace_lines の線に加えてその境目も入れる。trace_lines だけを元の線にすると、同じ元絵から作った場面のラフ画と
             # 線画が重なる所（細い道の内と外の輪郭）を「ラフ画にだけある線」と読み違え、線画が描けずに止まった
             ink_guard(image, "線画の線", allowed=scene_lines(traced_from, paths, canvas.size))
-        numbers = {"brush": tool, "strokes": len(strokes)}
+        numbers = {"brush": tool, "strokes": len(strokes), **redone}
         if not cleanup:
             # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（頼みが影を断ったときだけ描かない）。
             # 0.1.270 でこれを外したら、線画から影・明暗の線が消えた（デグレ）。清書は線画の道（影の線を含まない）からなぞる
@@ -2341,6 +2394,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         strokes = scene_strokes.ink(draft, paths, tool, major_count=major, accepted_pen_grid=True, hair=hair, eyes=eyes, **shade) if grid else \
             scene_strokes.ink(draft, paths, tool, major_count=major, hair=hair, eyes=eyes, **shade)
         strokes = in_medium(strokes)
+        redone = {}
+        if cleanup:
+            strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("元の絵からペンで描ける線がありません")
@@ -2350,7 +2407,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             ink_guard(image, "清書の線", allowed=line_layer_lines(draft) | reference_lines_at(raw, draft.size))
         else:
             ink_guard(image, "線画の線", reference=raw)
-        numbers = {"brush": tool, "strokes": len(strokes)}
+        numbers = {"brush": tool, "strokes": len(strokes), **redone}
         if not cleanup:
             # 線画の影・明暗は、線画の工程の中でペンの斜線として線画のレイヤーに描く（ink_scene と同じ。with_ink_shadow）
             contours = image
@@ -4629,10 +4686,20 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             used[stage] = attempt + 1
             say(f"「{failure_stage}」の検品で崩れを見つけたので「{stage}」へ戻り、{method}")
             row["recovery"] = {"target": stage, "attempt": attempt + 1, "method": method}
+            redo = None
+            if stage == "清書" and st.get("cleanup_strokes"):
+                # 捨てた清書の線と崩れの場所を、工程の入り口の写しへ戻した後にも残す。戻った清書は崩れに掛かる線だけを
+                # 消して引き直す（#419）。前は写しへ戻すだけで、どの線が崩れだったかが残らず、全部の線を引き直した
+                reference = ink_reference() if (st.get("base") or {}).get("image") is not None else None
+                shadow = snapshot.get("figure_ink_shadow") or {}
+                flaw = cleanup_flaws(rejected, snapshot["layers"].get("線画"), reference, shadow.get("contours"))
+                redo = {"strokes": list(st["cleanup_strokes"]), "flaw": flaw} if flaw is not None else None
             st.clear()
             st.update(snapshot)
             st["layers"] = dict(snapshot["layers"])
             st["phase_recovery"] = used
+            if stage == "清書" and redo is not None:
+                st["cleanup_redo"] = redo
             if stage == "下塗り":
                 st["base_retry"] = attempt + 1
             close_rows(target)
