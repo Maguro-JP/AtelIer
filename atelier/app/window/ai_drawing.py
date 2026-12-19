@@ -16,6 +16,16 @@ import re
 import time
 
 
+_COUNT_WORDS = {"１": 1, "一": 1, "２": 2, "二": 2, "４": 4, "四": 4}
+
+
+def count_in_text(text: str):
+    """頼みの文に書いた 1・2・4 枚の枚数。無ければ None。
+    前に数字が続く「12 枚」の末尾だけを 2 枚と読まない（黙って違う枚数で描かないため）"""
+    m = re.search(r"(?<![0-9０-９〇一二三四五六七八九十百])([124１２４一二四])\s*枚", text)
+    return (_COUNT_WORDS.get(m.group(1)) or int(m.group(1))) if m else None
+
+
 class AiDrawingMixin:
     """AI に描かせる頼みの送り出しと、描いた絵の取り込み（Window が継承する）"""
 
@@ -277,6 +287,9 @@ class AiDrawingMixin:
             self.progress_popup.tell("描けません", st["reason"] or "AI が使えません")   # 描く前に止まったことも右下に出す
             return
         text = self._keep_original(text)
+        n = count_in_text(text) if text is not None else None
+        if n is not None:   # 「4 枚描いて」の枚数は、確かめ・進み・描くの全部で同じ数にするため、確かめる前に欄へ入れる
+            self.ai_panel.set_count(n)
         if text is None or not self._ok_batch():
             return
         self.last_text = text
@@ -300,9 +313,6 @@ class AiDrawingMixin:
 
     def _start_job(self, text: str, *, proposal_base=None):
         """描く仕事を作って裏の糸で始める（_draw_now の続き。進みの欄はもう 1 回分を始めている）"""
-        m = re.search(r"([124１２４一二四])\s*枚", text)
-        if m:   # 「4 枚描いて」のように枚数を書いたら、その枚数で描く
-            self.ai_panel.set_count({"１": 1, "一": 1, "２": 2, "二": 2, "４": 4, "四": 4}.get(m.group(1)) or int(m.group(1)))
         if self.ai_panel.reference() is not None and hasattr(self.studio.painter, "reference_ready") \
                 and not self.studio.painter.reference_ready():
             from atelier.ai.engine import REFERENCE_GB
