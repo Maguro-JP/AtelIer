@@ -83,7 +83,8 @@ class PlusPhaseSplitTest(unittest.TestCase):
         heads = [h for h in heads if h]
         self.assertEqual([int(h.group(1)) for h in heads], list(range(1, 15)))
         self.assertEqual({int(h.group(2)) for h in heads}, {14})
-        self.assertEqual([h.group(3) for h in heads], [r["phase"] for r in self.rows])
+        from atelier.ai.plus_pipeline import stage_label   # 見出しは見せる名前（内部の名前「下絵なぞり・」は出さない）
+        self.assertEqual([h.group(3) for h in heads], [stage_label(r["phase"]) for r in self.rows])
 
 
 class PlusAnySubjectTest(unittest.TestCase):

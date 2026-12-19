@@ -51,7 +51,7 @@ CHECK_WORDS = ("検品", "確かめ", "崩れ", "読めな", "直りませんで
 # Plus の段（atelier/ai/plus_pipeline.py の stage の名前）。確かめの段は出さず、直しの段は短い 1 行にする
 PLUS_CHECKS = ("指示と崩れの確認", "仕上がりの確認", "局所修正を見送り")
 PLUS_FIXES = ("局所修正を採用", "衣服の固有色だけ修正", "確認済みの背景の汚れだけ修正", "果物の強い反射だけ調整",
-              "修正後なぞり・補修")
+              "修正後なぞり・補修", "補修")   # 最後の 1 つは見せる名前（atelier/ai/plus_pipeline.py の stage_label）
 FIX_LINE = "直しが要りました"
 _PAREN = re.compile(r"（[^（）]*）")
 
@@ -76,7 +76,8 @@ def quiet(text: str, label: str, header: bool) -> str | None:
     kind = step_kind(label or "")
     name = next((n for n in PLUS_FIXES if head.startswith(n)), None)
     if name is not None:
-        return f"{FIX_LINE}（{name}）"
+        from atelier.ai.plus_pipeline import stage_label
+        return f"{FIX_LINE}（{stage_label(name)}）"
     if head.startswith(PLUS_CHECKS):
         return None
     if kind == FIX_KIND:

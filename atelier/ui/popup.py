@@ -188,7 +188,8 @@ class ProgressPopup(QFrame):
         self.anim.stop()
         self.pulse.stop()
         self.hide()
-        self._canvas_progress = f"{self.heading()}  |  {phase}"
+        from atelier.ai.plus_pipeline import stage_label   # 段の内部の名前（「下絵なぞり・線画」）は見せない
+        self._canvas_progress = f"{self.heading()}  |  {stage_label(phase)}"
         self.w.statusBar().showMessage(self._canvas_progress)
 
     def _new_run(self):

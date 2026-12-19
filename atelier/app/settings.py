@@ -59,7 +59,7 @@ MODEL_FIELDS = [
 FIELDS = [
     ("draw_way", "描き方", "描き方", "choice:" + ",".join(DRAW_WAY_ORDER), AI_MODE,
      "AI モード: 今までの描き方で、速く描く。中の描き方は下の「AI モードの描き方」で選ぶ。"
-     "Plus モード: 生成した絵を透過でなぞる。検品は結果を知らせるだけで、加工・修正は別機能で行う。"
+     "Plus モード: 構図ラフから仕上げまで、工程を追って描いて見せる。検品は結果を知らせるだけで、加工・修正は別機能で行う。"
      "Select モード: AI モードと同じ描き方で、A 案、B 案…と提案数の案を描いて並べ、採用する 1 枚を選ぶ。採用した絵に赤ペンで指示すると、"
      "直しも案を並べる。どれも採用しないときはやり直せる。"
      "Pro モード: 1 つの模型で、人の描き方の 11 の工程（構図ラフ・アタリ・描き込みラフ・線画・清書・下塗り・細部・影・明暗・ハイライト・仕上げ）に分けて描き、影・明暗・ハイライトはそれぞれ別のレイヤーに描き、"
@@ -182,7 +182,7 @@ class SettingsDialog(QDialog):
                 for index, mode in enumerate(DRAW_WAY_ORDER):
                     w.setItemData(index, mode)
                     if mode == PLUS:
-                        w.setItemText(index, "Plus モード（生成した絵を透過でなぞる）")
+                        w.setItemText(index, "Plus モード（工程を追って描いて見せる）")
             w.setToolTip(tip)
             forms[tab].addRow(label, w)
             self.inputs[key] = (kind, w)

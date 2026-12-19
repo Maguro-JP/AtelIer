@@ -19,7 +19,8 @@ class PlusProgressCanvasTest(Flow):
                                  "plus_follow_ink": True})
         self.assertTrue(w._player().active())
         self.assertFalse(popup.isVisible())
-        self.assertIn('下絵なぞり・線画', w.statusBar().currentMessage())
+        self.assertIn('線画', w.statusBar().currentMessage())
+        self.assertNotIn('なぞ', w.statusBar().currentMessage())   # 段の内部の名前（下絵なぞり・）は見せない
         self.assertTrue(w.emergency_stop.isEnabled())
         w.activity.status('清書（2/3）', 2, 3)
         QTest.qWait(240)

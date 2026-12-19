@@ -413,7 +413,8 @@ class AiResultsMixin:
         fixed = list(dict.fromkeys(r["phase"] for r in rows if r.get("fixed")))
         if fixed:
             from atelier.ui.phase_display import FIX_LINE
-            self.say(f"{FIX_LINE}: " + "、".join(fixed[:5]))
+            from atelier.ai.plus_pipeline import stage_label
+            self.say(f"{FIX_LINE}: " + "、".join(stage_label(name) for name in fixed[:5]))
 
     def _pro_tool_turn(self) -> bool:
         """止めた回が、工程を道具で描く Pro の回だったか。道具にまだ工程が届く前に止めた回でも、模型の工程の絵を

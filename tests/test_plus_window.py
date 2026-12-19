@@ -31,7 +31,8 @@ class PlusWindowTest(Flow):
         choose(self.w, PLUS)
         dialog = SettingsDialog(self.w.settings)
         pick = dialog.inputs["draw_way"][1]
-        self.assertIn("透過", pick.currentText())
+        self.assertNotIn("透過", pick.currentText())   # 元の絵を写しているように読める言葉は出さない
+        self.assertNotIn("なぞ", pick.currentText())
         self.assertNotIn("修正", pick.currentText())
         self.assertEqual(dialog.value("draw_way"), PLUS)
         dialog.close()
@@ -69,12 +70,13 @@ class PlusWindowTest(Flow):
         self.assertEqual(len(calls),1)
         self.assertEqual([p[0] for p in phases],["構図ラフ","アタリ","描き込みラフ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
         self.assertTrue(all(p[1] for p in phases))
-        # 段の名前は、進み具合の欄の見出し「工程 i/N「名前」」で知らせる
-        self.assertTrue(any("「下絵なぞり・線画」" in msg for msg in status), status)
-        self.assertTrue(any("「下絵なぞり・清書」" in msg for msg in status), status)
+        # 段の名前は、進み具合の欄の見出し「工程 i/N「名前」」で知らせる（見せる名前。内部の「下絵なぞり・」は出さない）
+        self.assertTrue(any("「線画」" in msg for msg in status), status)
+        self.assertTrue(any("「清書」" in msg for msg in status), status)
         # ラフ画とアタリも Pro と同じく工程として描き、見出しに出す（前は窓に出さず、番号からも外していた）
-        self.assertTrue(any("「下絵なぞり・構図ラフ」" in msg for msg in status), status)
-        self.assertTrue(any("「下絵なぞり・アタリ」" in msg for msg in status), status)
+        self.assertTrue(any("「構図ラフ」" in msg for msg in status), status)
+        self.assertTrue(any("「アタリ」" in msg for msg in status), status)
+        self.assertFalse([msg for msg in status if "なぞ" in msg], status)
         self.assertEqual(self.w.settings.get("draw_way"),PLUS)
         self.assertTrue(self.w.batch)
         self.w._player().finish()
