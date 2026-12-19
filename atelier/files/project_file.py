@@ -62,8 +62,16 @@ def snapshot(canvas, extra: dict | None = None) -> dict:
     for i, layer in enumerate(canvas.layers):
         name = f"layers/{i:03d}.png"
         images.append((name, layer.image.copy()))
-        manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name})
+        manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
+                                   **_tone_row(layer)})
     return {"manifest": manifest, "images": images}
+
+
+def _tone_row(layer) -> dict:
+    """トーンのレイヤーの模様・配置量・置く場所（atelier/paint/tone_layer.py）。変えていないレイヤーは何も書かない"""
+    from atelier.paint import tone_layer
+    row = tone_layer.to_row(getattr(layer, "tone", None))
+    return {"tone": row} if row else {}
 
 
 def write(snap: dict, path: str | Path):
@@ -165,19 +173,22 @@ def snapshot_of(state: dict) -> dict:
         name = f"layers/{i:03d}.png"
         images.append((name, layer.image))
         manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
-                                   "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False))})
+                                   "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False)),
+                                   **_tone_row(layer)})
     return {"manifest": manifest, "images": images}
 
 
 def work_state(got: tuple[dict, list]) -> dict:
     """read の結果を、絵ごとの作業（work_keep.apply に渡せる形）にする。ロックと赤ペンの直しの印も戻す"""
+    from atelier.paint import tone_layer
     from atelier.paint.canvas import Layer
     manifest, parts = got
     rows = manifest.get("layers") or []
     layers = []
     for i, (name, img, visible, opacity) in enumerate(parts):
         row = rows[i] if i < len(rows) and isinstance(rows[i], dict) else {}
-        layers.append(Layer(name, img, visible, opacity, bool(row.get("locked", False)), bool(row.get("redpen", False))))
+        layers.append(Layer(name, img, visible, opacity, bool(row.get("locked", False)), bool(row.get("redpen", False)),
+                            tone=tone_layer.from_row(row.get("tone"))))
     info = {k: manifest.get(k) for k in ("size", "current", "marks", "notes", "hidden", "shapes")}
     info["current"] = int(info.get("current") or 0)
     for k in ("marks", "notes", "hidden", "shapes"):
