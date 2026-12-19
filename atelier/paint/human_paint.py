@@ -82,13 +82,16 @@ def todo_of(cur, goal, allow_white=False):
     return todo
 
 
-def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None):
+def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False, under=None, values=None, below=None,
+         exact: bool = False):
     """before（今の見え方）を target（手本）にする筆の運び。返すのは運びを順に出すジェネレーター:
     ("lift",)  筆を上げる
     ("move", (x, y, 半径), 置いた画素の番号, [(始め, 終わり, 半径)], 色)  筆先がそこまで進み、その区切りで画素を置いた（無くてもよい）。
     色は、そのストロークの筆の 1 色（レイヤーに置く (R, G, B, A)）。1 本のストロークが置く画素は、どれもこの 1 色にする。
     values はレイヤーに置きたい画素ごとの (R, G, B, A)（h, w, 4）。無ければ手本の色の不透明な画素。
     under は上のレイヤーの線に隠れる所（bool の配列）。筆は線の下を越えて運んでよい。
+    below はレイヤーの下の見え方（h, w, 3）。半透明の色は、下の見え方に重ねた結果で手本との差を測る（無ければ before）。
+    exact は手本と見分けられない所まで合わせる工程（仕上げ）。重ねた結果が FINISH より違う画素が無くなるまで色を足す。
 
     運びは人の塗り方にする（色を選んで、その色の面を塗る）:
     1. 色を選ぶ: 塗る所の values を、色の数を増やしながら k 平均で分け（PALETTE_ERR に収まるまで）、色ごとの面にする
@@ -106,13 +109,19 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     values = np.asarray(values, np.float32)
     feat = _features(values.reshape(-1, 4))
     under = np.zeros((h, w), bool) if under is None or np.shape(under) != (h, w) else np.asarray(under, bool)
+    base = (cur if below is None or np.shape(below)[:2] != (h, w) else np.asarray(below)[..., :3]).reshape(-1, 3)
+    base = base.astype(np.float32)
     flows = {}
     pos = None
     pending = np.flatnonzero(todo.reshape(-1))
-    for rnd in range(PASSES_MAX):
-        if not len(pending):
-            break
-        centers, labels = _palette(feat[pending], rng)
+    rnd, stuck = 0, False
+    while len(pending) and (rnd < PASSES_MAX or exact):
+        if stuck:
+            # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）
+            uniq, inv = np.unique(np.round(feat[pending]).astype(np.int32), axis=0, return_inverse=True)
+            centers, labels = uniq.astype(np.float32), inv.reshape(-1)
+        else:
+            centers, labels = _palette(feat[pending], rng)
         if rnd == 0:
             labels = _settle(labels, pending, feat, centers, h, w)
             # ならしたあとの面の色は、その面の画素の平均にする（ならしで移った画素の分だけ、面の色を選び直す）
@@ -120,7 +129,13 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             np.add.at(sums, labels, feat[pending])
             n = np.bincount(labels, minlength=len(centers))[:, None]
             centers = np.where(n > 0, sums / np.maximum(n, 1), centers).astype(np.float32)
-        err = np.abs(feat[pending] - centers[labels]).max(axis=1)
+        # 差は、レイヤーに置く色（_value_of で丸めた値）で測る。膜の値の近さ（色×不透明度と不透明度）だけで測ると、下の見え方の
+        # 違う画素どうしが 1 色にまとまり、重ねた結果が手本から FINISH を超えて外れた（#465。160×240 の仕上げで 36 画素）。
+        # 重ねた結果の差と膜の値の差の大きい方を取る（膜の値の差で色を足していた所は、前と同じく足す）
+        chosen = [_paint_value(c, allow_white) for c in centers]
+        placed = _features(np.array(chosen, np.float32))
+        err = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
+                         _composite_err(feat[pending], placed[labels], base[pending]))
         order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
         # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
         sizes = SIZES if rnd == 0 else ()
@@ -131,12 +146,17 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask = np.zeros(h * w, bool)
             mask[sel] = True
             mask = mask.reshape(h, w)
-            value = _value_of(centers[c])
+            value = chosen[c]
             for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
-        pending = pending[err > REDO]
+        left = pending[err > REDO]
+        if stuck and len(left) >= len(pending):
+            break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
+        stuck = rnd >= PASSES_MAX and len(left) >= len(pending)
+        pending = left
+        rnd += 1
 
 
 PALETTE_ERR = 0.03   # 色を選ぶ回で、選んだ色と FINISH より違う画素の割合がこれ以下になるまで色を増やす（私の推測）
@@ -174,6 +194,13 @@ def _settle(labels, pending, feat, centers, h, w):
     return np.where(ok, new, labels)
 
 
+def _composite_err(fx: np.ndarray, fc: np.ndarray, base: np.ndarray) -> np.ndarray:
+    """画素の値 fx の代わりに色 fc（どちらも _features の形）を置いたとき、下の見え方 base に重ねた結果がどれだけ違うか（各色の最大）。
+    重ねた結果は base × (1 - α) + 色 × α で、_features の色は 色 × α なので、差は (色 × α の差) - base × (α の差)"""
+    da = (fc[:, 3:4] - fx[:, 3:4]) / 255.0
+    return np.abs(fc[:, :3] - fx[:, :3] - base * da).max(axis=1)
+
+
 def _box(a: np.ndarray, r: int) -> np.ndarray:
     """箱の中の和（1 回だけのならし）"""
     out = a.astype(np.float64)
@@ -197,6 +224,15 @@ def _value_of(f: np.ndarray) -> tuple:
     a = float(np.clip(round(float(f[3])), 1, 255))
     rgb = np.clip(np.round(f[:3] * 255.0 / a), 0, 255)
     return (int(rgb[0]), int(rgb[1]), int(rgb[2]), int(a))
+
+
+def _paint_value(f: np.ndarray, allow_white: bool) -> tuple:
+    """面に置く筆の色。紙の白を置けない工程（allow_white でない）の不透明な色は、紙の白とみる明るさ（PAPER）に届かせない。
+    紙の白に近い面（手本は 243 ほどの明るい灰色）の色を平均で選ぶと 250 を超え、塗りだけの見え方に紙の見える穴が開いた（#465）"""
+    value = _value_of(f)
+    if not allow_white and value[3] == 255 and min(value[:3]) >= PAPER:
+        value = (*(min(v, PAPER - 1) for v in value[:3]), 255)
+    return value
 
 
 def _assign(x: np.ndarray, centers: np.ndarray) -> np.ndarray:
