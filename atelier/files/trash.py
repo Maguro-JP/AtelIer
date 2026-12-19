@@ -82,6 +82,13 @@ class Trash:
         title = label or (Path(paths[0]).name if paths else "")
         steps = [(f, box / f"{i:03d}-{f.name}", {"from": str(f), "stored": f"{i:03d}-{f.name}"}) for i, f in enumerate(files)]
         steps += [(rd, box / f"records-{i:03d}", {"image": str(p), "stored": f"records-{i:03d}"}) for i, (p, rd) in enumerate(records)]
+        try:
+            # 目録は移す前に書く。前は全部移してから書き、目録だけ書けない（空き容量が足りないなど）と、絵が目録の無い箱に
+            # 残って元の場所にもごみ箱の画面にも出なくなった。先に書けば、書けないときは何も動かしていない
+            self._write_manifest(box, paths, title, steps, library_items or [])
+        except BaseException:
+            shutil.rmtree(box, ignore_errors=True)
+            raise
         done = []
         try:
             for step in steps:
@@ -108,7 +115,6 @@ class Trash:
             else:
                 shutil.rmtree(box, ignore_errors=True)
             raise
-        self._write_manifest(box, paths, title, steps, library_items or [])
         return key
 
     @staticmethod
@@ -117,7 +123,17 @@ class Trash:
         kept = [s[2] for s in steps if "image" in s[2]]
         manifest = {"records": kept, "when": time.strftime("%Y-%m-%d %H:%M"), "label": label,
                     "images": [str(p) for p in images], "files": moved, "library": library_items}
-        (box / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+        # .part に書いてから置き換える。途中で落ちても、前の目録か目録の無い状態のどちらかで、壊れた目録を残さない
+        part = box / "manifest.json.part"
+        try:
+            part.write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(part, box / "manifest.json")
+        except BaseException:
+            try:
+                part.unlink()
+            except OSError:
+                pass
+            raise
 
     def entries(self) -> list[dict]:
         """ごみ箱の中身（新しい順）。1 件は消した 1 回分"""
