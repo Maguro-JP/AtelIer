@@ -1691,6 +1691,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"アタリの基準で指の間の薄い跡を {count} か所補修し、同じ手を検品しました")
         return count
 
+    ATARI_MISSING = "アタリ／色鉛筆の線"   # 色鉛筆のアタリの線を作れなかった回の、残った崩れの項目（#402）
+
     def d_atari(v):
         # アタリは構図の調整と下描きを 1 つの工程にする。ラフ画（線のラフ）を土台に、体の形・顔と手と足・服と髪と持ち物の
         # 下描きを描き重ねる。線の工程なので色は付けない。返す前に st["image"] を描く前の土台に戻す（描く工程の前後比較が働くように）
@@ -1766,7 +1768,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # アタリは測って計算した線だけを足すので、測れる物が無い絵（人物でなく、足元も地平線も消失点も測れない）では線が無い。
             # 当て推量の線で埋めず、止めもせず、ラフ画のまま次へ進む（前は主役の輪郭を必ず引いていたので、ここで止めていた）
             if guides is None or guides.convert("L").getextrema()[0] == 255:
-                say("アタリに足せる、測って計算した線がありません。ラフ画のまま進みます")
+                # 線が作れない回（測れる物が無い・線を作る処理の例外）は、アタリの工程を済んだことにしない（#402）。
+                # ラフ画やほかのレイヤーで埋めず、アタリのレイヤーは空のまま残った崩れとして数え、完成にしない。
+                # 最終検品がアタリのレイヤーだけを描き直し（mend_layer）、色鉛筆の線が作れたときだけレイヤーに載せる
+                say("アタリの色鉛筆の線を作れませんでした。アタリの工程は未完了として数え、ラフ画のまま次へ進みます")
+                remaining[ATARI_MISSING] = ["アタリ: 色鉛筆のアタリの線を作れなかった（アタリのレイヤーが空）"]
+            else:
+                remaining.pop(ATARI_MISSING, None)
             # 線画の下敷きへ渡すのは形の線だけ（中心線・軸・印・パースの線はアタリのレイヤーの中だけに置く）
             from atelier.ai import stroke_shapes
             shape_lines = stroke_shapes.shape_only(atari_list) if guides is not None else []
@@ -4961,13 +4969,38 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     unresolved.append(f"追加指示の反映を確認できていない: {text}")
         if comparison_unreadable:
             unresolved.append("土台と最後の絵を検品で比較できなかった")
+        layer_flaw_stages = layer_flaws_of() if prefer_quality and not only_draw else []
+        layer_flaws = [f for _k, f in layer_flaw_stages]
+        unresolved += [f for f in layer_flaws if f not in unresolved]
         complete = not unresolved
         return {"final_check": final_check, "base_rec": base_rec, "base_sev": base_sev, "final_sev": final_sev,
-                "comparison_unreadable": comparison_unreadable, "unresolved": unresolved, "complete": complete}
+                "comparison_unreadable": comparison_unreadable, "unresolved": unresolved, "complete": complete,
+                "layer_flaws": layer_flaws, "layer_flaws_at": {f: k for k, f in layer_flaw_stages}}
+
+    def layer_flaws_of():
+        """Pro で工程ごとに置く線のレイヤー（アタリ・線画・清書）が、最後の絵と組になっているか（#457）。返すのは (工程, 崩れ) の並び。
+        合成した最後の絵だけを見ると、レイヤーが無い・大きさが違う回も完成になった。描かない工程（線から描く頼みのラフ画とアタリ）の
+        レイヤーは求めない。線画だけの頼みの「線の仕上げ」は清書のレイヤーに置く"""
+        img = st.get("image")
+        out = []
+        for k in (2, 3, 4):
+            if k >= n or not draws(k):
+                continue
+            lay = "清書" if k == 4 else names[k]
+            pic = (st.get("layers") or {}).get(lay)
+            if img is None:
+                out.append((k, f"{lay}のレイヤーを最後の絵と確かめられなかった"))
+            elif pic is None:
+                out.append((k, f"{lay}のレイヤーが無い"))
+            elif pic.size != img.size:
+                out.append((k, f"{lay}のレイヤーの大きさが最後の絵と違う（{pic.size[0]}×{pic.size[1]} と {img.size[0]}×{img.size[1]}）"))
+        return out
 
     judged: dict = {}         # again が完成と判定した結果。返すときに同じ絵を測り直さない（知らせも 2 度出さない）
     last_round: list = [None]   # 前の回に仕上げで直しを足したときの絵。絵が変わらないまま同じ直しを足し続けない
     seen_left: set = set()      # 前の回までに最後の検品が出した、残った崩れ（測った数字を含む文）の組。同じ組がまた出たら進みが止まっている
+
+    owners_of_layers: list = []   # again_from が欠陥の持ち主と決めた工程（決めかねて構図の工程に回した物は入れない）
 
     def again_from(v):
         """検品を通らなかった崩れを、どの工程から直し直すか。仕上げの囲みの直しで直せる崩れだけなら仕上げ（n - 1）。
@@ -4977,21 +5010,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         by_item = {it: fl for it, fl in remaining.items() if any(f in own for f in fl)}
         loose = [f for f in own if not any(f in fl for fl in remaining.values())]
         targets = []
+        owners_of_layers.clear()   # 欠陥の持ち主がはっきりしている線の工程（mend_layer でレイヤーだけを描き直す）
         for it in by_item:
             stage, sep, _rest = it.partition("／")
             if sep and stage in names:
                 targets.append(names.index(stage))
+                owners_of_layers.append(names.index(stage))
             elif it == "線の完全性":
                 targets.append(names.index("清書") if "清書" in names else first)
+                owners_of_layers.append(targets[-1])
             elif (it in covers[n - 1] and it not in REPORT_ONLY and it not in composition_mended
                     and (it in items.REGION_ITEMS or it not in items.SHAPE_ITEMS)):
                 targets.append(n - 1)
             else:
                 owners = [j for j in range(first, n) if it in covers[j]]
                 targets.append(min(owners) if owners else first)
+                if owners:
+                    owners_of_layers.append(min(owners))
         for f in loose:
-            if f in v["final_check"]["flaws"]:
+            if f in (v.get("layer_flaws_at") or {}):
+                targets.append(v["layer_flaws_at"][f])
+                owners_of_layers.append(targets[-1])
+            elif f in v["final_check"]["flaws"]:
                 targets.append(names.index("清書") if "清書" in names else first)
+                owners_of_layers.append(targets[-1])
             else:   # 土台より良くなっていない、比べられなかった、足した言葉が確かめられない: 構図の工程から描き直す
                 targets.append(first)
         target = min(targets) if targets else n - 1
@@ -5001,6 +5043,57 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             owners = [j for it in by_item for j in range(first, n - 1) if it in covers[j]]
             target = min(owners) if owners else first
         return target
+
+    LAYER_MEND_STAGES = (2, 3, 4)   # アタリ・線画・清書（線画だけの頼みは線の仕上げ）。最終検品の欠陥をレイヤーで直す工程
+
+    def mend_layer(k, flaws):
+        """最終検品で見つけた欠陥の持ち主の工程 k のレイヤーだけを、その工程の入口の絵から描き直して入れ替える（#456）。
+        前は持ち主の工程を求めたあと仕上げに固定し、清書・アタリのレイヤーには触らなかった。入口の絵へ絵全体を戻すと
+        塗った絵がラフに戻るので、描き直すのはレイヤーだけにし、今の絵（塗り）とほかのレイヤーは残す。
+        清書・線画は、描き直した線のうち今の絵から消えた所だけを戻す（restore_missing_lines と門）。描き直せたら True"""
+        snapshot = entry.get(k)
+        lay = "清書" if k == 4 else names[k]
+        if snapshot is None or k not in drawer or not draws(k):
+            say(f"「{names[k]}」の入口の記録が無いので、{lay}のレイヤーは描き直せません。仕上げで直します")
+            return False
+        kept = dict(st)
+        kept_layers = dict(st.get("layers") or {})
+        visits[k] += 1
+        try:
+            st.clear()
+            st.update(snapshot)
+            st["layers"] = dict(snapshot["layers"])
+            got = drawer[k](visits[k])
+            drawn = got.get("lines") if k == 2 else got.get("image")   # アタリは色鉛筆の線（作れなければ None）
+        except (Stopped, pausekeep.Paused, pausekeep.PhaseInstallFailed):
+            st.clear()
+            st.update(kept)
+            raise
+        except Exception as e:   # noqa: BLE001  描き直せなくても今の絵とレイヤーは残す。訳は知らせる
+            st.clear()
+            st.update(kept)
+            say(f"{lay}のレイヤーを描き直せませんでした（{type(e).__name__}: {e}）。今の絵のまま仕上げで直します")
+            return False
+        st.clear()
+        st.update(kept)
+        if drawn is None:
+            say(f"{lay}のレイヤーを描き直せませんでした。今の絵のまま仕上げで直します")
+            return False
+        img = st.get("image")
+        if img is not None and drawn.size != img.size:
+            drawn = drawn.resize(img.size)
+        st["layers"] = {**kept_layers, lay: drawn}
+        if k in (3, 4) and img is not None:
+            fixed, n_px = pt.restore_missing_lines(drawn, img)
+            fixed = admit(img, fixed, f"最終検品（{lay}のレイヤーの描き直し）", skip=LINE_SKIP)
+            if n_px and fixed is not img:
+                st["image"] = fixed   # 門を通した絵（上の admit）
+        try:
+            drawn.save(keep / f"layer-{k + 1:02d}-{lay}.png")
+        except OSError as e:
+            say(f"描き直した{lay}のレイヤーを保存できませんでした（{e}）")
+        say(f"最終検品の崩れ（{'、'.join(flaws[:2])}）を受けて、「{names[k]}」の{lay}のレイヤーだけを描き直しました。塗った絵とほかのレイヤーは残します")
+        return True
 
     def again():
         """全部の工程が済んだ。検品を通っていなければ、直しの工程を足して続ける（True を返して描く輪を続ける）。
@@ -5028,6 +5121,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return False
         seen_left.add(left_key)
         target = again_from(v)
+        for k in sorted(set(owners_of_layers)):
+            if k in LAYER_MEND_STAGES and k < n - 1:
+                # 欠陥の持ち主の線の工程（アタリ・線画・清書）は、その工程のレイヤーだけを描き直す（#456）。塗った絵とほかのレイヤーは残す
+                mend_layer(k, [f for f in own if f.startswith(f"{names[k]}: ") or k == v.get("layer_flaws_at", {}).get(f)] or own)
         # 仕上げまで描いた絵を前の工程の入口の絵（ラフ画など）で置き換えない。置き換えると、塗った絵がラフ画に戻り、
         # 止めたときにラフ画が保存された。描き終えたあとの直しは、今の絵を土台にした仕上げの直しだけで行う
         target = n - 1   # 回数では打ち切らない。止めるのは利用者の「止める」だけで、そのときも絵は仕上げの絵のまま
@@ -5058,6 +5155,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             + "、".join(own[:4]) + "）")
         return True
 
+    def exit_phase(i, row, s, label):
+        """工程の出口（finish_phase。工程の絵とレイヤーの保存を含む）を通す。出口で落ちたら（保存の PermissionError など）、
+        工程の作業と検品を済ませた今の絵のまま、出口からやり直せる保留を残して止める（#467）。
+        前は出口の呼び出しが工程の例外の受け口の外にあり、保留が作られず、同じ工程から再開できなかった"""
+        try:
+            finish_phase(i, row)
+        except Exception as e:   # noqa: BLE001
+            if not pause_key or isinstance(e, (Stopped, pausekeep.Paused)):
+                raise
+            nonlocal entry_step
+            s["exit_pending"] = True   # 再開したら、この段の作業はやり直さず出口だけを通す
+            entry_step = dict(st)
+            keep_pause(f"「{label}」の出口で一時停止", {"mend_before": mend_before.copy(), "moved": moved.copy()})
+            progress("paused")
+            raise pausekeep.Paused(f"「{label}」の出口で一時停止しました（{type(e).__name__}: {e}）。"
+                                   "途中まで保存したので、「再開」でこの工程の出口から続けます", pause_key) from e
+
     entry_step = dict(st)
     left_now: list = []
     try:
@@ -5082,6 +5196,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             progress("drawing", left_now)
             tones.clear()
             t0 = time.time()
+            if s.get("exit_pending"):
+                # 工程の出口（finish_phase）で落ちて保留した回の再開。工程の作業と検品は済んでいるので、出口だけをやり直す（#467）
+                s.pop("exit_pending", None)
+                exit_phase(i, row, s, label)
+                plan.advance()
+                continue
             try:
                 if kind == "draw":
                     if i == 3 and st.get("image") is not None and not st.get("ink_first"):
@@ -5953,7 +6073,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 t.setdefault("phase", names[i])
             nxt = plan.next_phase()
             if s["status"] in ("done", "listed", "skipped", "unchanged") and nxt != i and not row.get("closed"):
-                finish_phase(i, row)   # 描き直しを頼まれたら、計画は今の位置のあとに積み直してある
+                exit_phase(i, row, s, label)   # 描き直しを頼まれたら、計画は今の位置のあとに積み直してある
             plan.advance()
     except Stopped:
         progress("stopped", left_now)
@@ -5972,8 +6092,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
 
     if (not complete and prefer_quality and pause_key and not only_draw and not asked and plan.done()
             and not st.get("final_review_dismissed") and st.get("image") is not None
-            and (final_check["flaws"] or any(items.item_of(without_stage(f)) in items.REGION_ITEMS
-                                             for f in unresolved))):
+            and (final_check["flaws"] or comparison_unreadable or v.get("layer_flaws") or any(items.item_of(without_stage(f)) in items.REGION_ITEMS
+                                                                      for f in unresolved))):
+        # 土台と比べられなかっただけの回も、絵と工程を残して最後の検品から続けられるようにする（#408）。
+        # 前はこの分岐に入らず、再開の鍵を消して未完成の絵だけが残り、同じ作業を続けられなかった
         # A failure discovered with no planned steps left needs a live review
         # step. Saving Plan.done() directly would make resume call label(None).
         retry_name = "清書" if final_check["flaws"] and "清書" in names else names[-1]
