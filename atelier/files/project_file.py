@@ -68,13 +68,25 @@ def snapshot(canvas, extra: dict | None = None) -> dict:
 
 def write(snap: dict, path: str | Path):
     """snapshot の中身を path に書く。途中で落ちても前のファイルを壊さないよう、別名に書いてから替える"""
+    import os
+    import uuid
     path = Path(path)
-    part = path.with_name(path.name + ".part")
-    with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, img in snap["images"]:
-            z.writestr(name, _png(img))
-        z.writestr("manifest.json", json.dumps(snap["manifest"], ensure_ascii=False, indent=1))
-    part.replace(path)
+    # 書くたびに別の名前にする（同じ .part を 2 つの書き込みが取り合って、書きかけが混ざらないように）。
+    # 置き換える前にディスクへ書き切る。落ちたときは書きかけを消し、前のファイルをそのまま残す
+    part = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
+    fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)   # 権限は普通のファイルと同じ（umask に従う）
+    try:
+        with os.fdopen(fd, "wb") as f:
+            with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, img in snap["images"]:
+                    z.writestr(name, _png(img))
+                z.writestr("manifest.json", json.dumps(snap["manifest"], ensure_ascii=False, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        part.replace(path)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 def save(canvas, path: str | Path, extra: dict | None = None):
