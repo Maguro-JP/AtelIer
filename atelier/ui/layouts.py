@@ -482,13 +482,36 @@ def snapshot(w) -> dict:
             "fullscreen": w.fullscreen_snapshot() if hasattr(w, "fullscreen_snapshot") else {}}
 
 
-def restore(w, data: dict) -> bool:
-    if data.get("app") != "AtelIer" or "state" not in data:
+def _b64(value) -> bytes | None:
+    """base64 の文字列を bytes にする。文字列でない・base64 でないなら None"""
+    if not isinstance(value, str):
+        return None
+    try:
+        return base64.b64decode(value, validate=True)
+    except ValueError:
+        return None
+
+
+def restore(w, data: dict, _undo: bool = True) -> bool:
+    # 画面を変える前に中身を確かめる。前は先に欄をくっつけ直してから壊れた state で落ち、
+    # 別ウィンドウにした欄やまとめた窓が戻らなかった
+    if not isinstance(data, dict) or data.get("app") != "AtelIer":
         return False
+    state = _b64(data.get("state"))
+    geometry = _b64(data["geometry"]) if data.get("geometry") else b""
+    groups = data.get("groups", [])
+    if state is None or geometry is None or not isinstance(groups, list) \
+            or not isinstance(data.get("fullscreen") or {}, dict):
+        return False
+    before = snapshot(w) if _undo else None
     _reset(w)
-    ok = w.restoreState(QByteArray(base64.b64decode(data["state"])))
-    if data.get("geometry"):
-        w.restoreGeometry(QByteArray(base64.b64decode(data["geometry"])))
+    if not w.restoreState(QByteArray(state)):
+        # Qt が受け付けなかった配置は、窓の大きさ・まとめた窓・全画面も当てずに、元の配置へ戻す
+        if before is not None:
+            restore(w, before, _undo=False)
+        return False
+    if geometry:
+        w.restoreGeometry(QByteArray(geometry))
     # 別の大きさの画面で保存した配置だと、別ウィンドウの欄が画面の外に出て見えなくなった
     for d, _ in w.panels.values():
         if d.isFloating() and hasattr(w, "keep_on_screen"):
@@ -496,10 +519,10 @@ def restore(w, data: dict) -> bool:
     # まとめた窓は主の窓の位置を戻したあとに作る。先に作ると、主の窓の restoreState が
     # 子の窓の中の欄まで名前で探して取り戻し、まとめた窓から欄が消えた
     if hasattr(w, "groups_restore"):
-        w.groups_restore(data.get("groups", []))
+        w.groups_restore(groups)
     if hasattr(w, "fullscreen_restore"):
         w.fullscreen_restore(data.get("fullscreen"))
-    return bool(ok)
+    return True
 
 
 # QSettings はキーの「/」「\\」を階層の区切りとして読む。利用者の付けた名前をそのままつなぐと、
