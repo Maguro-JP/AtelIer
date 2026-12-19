@@ -48,10 +48,11 @@ class ProAtariHandGuideTest(unittest.TestCase):
             mask.putpixel(target, 255)
             return out, mask
 
-        def paths(reference):
-            # 線画は元絵（補修した手の跡の絵）の線を trace_lines で 1 本ずつなぞる（0.1.239 から）
+        def paths(reference, *args, **kwargs):
+            # 線画は元絵（補修した手の跡の絵）の線を trace_lines で 1 本ずつなぞる（0.1.239 から）。
+            # 線画は bridge=False で呼ぶ（trace_lines.paths）ので、引数はそのまま本物に渡す
             references.append(reference)
-            return real_paths(reference)
+            return real_paths(reference, *args, **kwargs)
 
         with TemporaryDirectory() as d, patch.object(phase_dirt, "admit", side_effect=lambda before, after, **_: (after, [], {})), \
                 patch.object(hand_tools, "clear_ghost_finger", side_effect=repair) as action, \

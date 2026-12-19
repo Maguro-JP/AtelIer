@@ -68,11 +68,22 @@ def draw_lines(ref, request):
         tag = image.info.get(phases.PHASE_TAG) or {}
         if tag.get("layer") in ("線画", "清書"):
             got[tag["layer"]] = image.copy()
+            if tag["layer"] == "線画":
+                got["斜線"] = [s for s in tag.get("strokes") or () if s.get("what") == "線で入れる影"]
 
     with TemporaryDirectory() as folder:
         phases.draw(Painter(), request, 7, ref.size, Path(folder), checks=Clean, only_draw=True,
                     prefer_quality=True, original_request=request, on_preview=keep)
-    return got.get("線画"), got.get("清書")
+    line = got.get("線画")
+    if line is not None and got.get("斜線"):
+        # 線画の影・明暗のペンの斜線（0.1.352 で戻した「線で入れる影」）は、清書がなぞらない線（清書は斜線を含まない線画の道を
+        # なぞる。tests/test_shade_layers）。覆う相手から外すため、斜線の画素を白にした線画を返す
+        from atelier.paint.stroke_render import render
+        hatch = np.asarray(render(got["斜線"], line.size).convert("L")) < 250
+        a = np.asarray(line.convert("RGB")).copy()
+        a[hatch] = 255
+        line = Image.fromarray(a)
+    return line, got.get("清書")
 
 
 def measure(line, clean) -> dict:
