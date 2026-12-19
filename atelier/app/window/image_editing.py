@@ -51,7 +51,12 @@ class ImageEditingMixin:
             self.notify("開けませんでした", "error", f"{e}。この絵の作業（レイヤー・赤ペンの印）のファイルは書き換えずに残しています")
             return
         if not restored:
-            self.canvas.replace_with_image(path, Path(path).stem)
+            try:
+                self.canvas.replace_with_image(path, Path(path).stem)
+            except ValueError:
+                # 壊れた絵・大きすぎる絵は、置き換える前に読めずに止まる。今の絵と直す形の状態は前のまま残す
+                self.notify("開けませんでした", "error", f"絵を読めません。ファイルが壊れているか、大きすぎる絵です（{path}）")
+                return
             self.work_opened(path)
         self.project_path = None
         self._fix_from = str(path)
