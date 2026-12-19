@@ -1,6 +1,8 @@
 """スマホから頼む: 同じ Wi-Fi のスマホのブラウザから頼みを送り、PC の AtelIer がいつもと同じ経路で描く"""
 from __future__ import annotations
 
+import threading
+
 from PySide6.QtCore import QObject
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -20,6 +22,62 @@ class PhoneAsks(QObject):
     """サーバーの糸から届いた頼みを、画面の糸へ渡す橋。窓と同じだけ生きる"""
     asked = Signal(str)
     stopped = Signal()   # スマホの「止める」。止める処理そのものは窓の stop（緊急停止）と同じ物を使う
+
+
+class NowWriter:
+    """描いている最中の絵の写しを、裏の糸で 1 つのファイルに書く。書いている間に届いたコマは最新の 1 つだけを残す
+    （古いコマを順に書くと、スマホに出る絵が遅れ続ける）。書きかけのファイルをスマホへ渡さないよう、
+    隣のファイルに書いてから置き換える"""
+
+    def __init__(self, path):
+        self.path = path
+        self._lock = threading.Lock()
+        self._pending = None
+        self._last = None   # 最後に受け取ったコマ（同じコマを 2 度書かない）
+        self._running = False
+        self._done = threading.Event()
+        self._done.set()
+        self._ok = False
+
+    def offer(self, frame):
+        with self._lock:
+            if frame is self._last:
+                return
+            self._last = frame
+            self._pending = frame
+            if self._running:
+                return
+            self._running = True
+            self._done.clear()
+        threading.Thread(target=self._run, name="remote-now-writer", daemon=True).start()
+
+    def _run(self):
+        import os
+        while True:
+            with self._lock:
+                frame, self._pending = self._pending, None
+                if frame is None:
+                    self._running = False
+                    self._done.set()
+                    return
+            tmp = self.path.with_name(self.path.name + ".part")
+            try:
+                frame.save(tmp, format="PNG")
+                os.replace(tmp, self.path)
+                ok = True
+            except (OSError, ValueError):
+                ok = False   # 書けなければ前の写しのまま（次のコマでまた書く）
+            with self._lock:
+                self._ok = self._ok or ok
+
+    def written(self) -> str | None:
+        """書き終えた写しの置き場所。まだ 1 枚も書けていなければ None"""
+        with self._lock:
+            return str(self.path) if self._ok else None
+
+    def wait(self, timeout: float | None = None) -> bool:
+        """裏の糸が書き終えるまで待つ（試験と、閉じるときだけ。画面の糸の普段の流れでは呼ばない）"""
+        return self._done.wait(timeout)
 
 
 def qr_pixmap(url: str, size: int = QR_SIZE):
@@ -170,24 +228,19 @@ class PhoneMixin:
 
     def _phone_now_path(self) -> str | None:
         """描いている最中の絵の写しを、スマホに出すためのファイルに置く。
-        記録（タイムラプス）の最新のコマが「今描いている絵」そのもの。コマが替わったときだけ書き直す
-        （毎秒同じ絵を書き直すと、描く処理の邪魔になる）。記録が無い・止めてあるときは出さない"""
-        import hashlib
-        import tempfile
-        from pathlib import Path
+        記録（タイムラプス）の最新のコマが「今描いている絵」そのもの。コマが替わったときだけ書き直す。
+        PNG に書くのは裏の糸（NowWriter）。画面の糸で書くと、コマが替わるたびに画面と筆が止まった（#424）。
+        画面の糸はコマを渡すだけで、写しの中身を比べる（ハッシュ）こともしない。記録が無い・止めてあるときは出さない"""
         frames = getattr(getattr(self, "recorder", None), "frames", None)
         if not frames:
             return None
-        frame = frames[-1]
-        key = (len(frames), frame.size, hashlib.sha1(frame.tobytes()).hexdigest())
-        if getattr(self, "_phone_now_key", None) != key:
-            path = Path(tempfile.gettempdir()) / "atelier-remote-now.png"
-            try:
-                frame.save(path)
-            except OSError:
-                return None
-            self._phone_now_key, self._phone_now_file = key, str(path)
-        return getattr(self, "_phone_now_file", None)
+        writer = getattr(self, "_phone_now_writer", None)
+        if writer is None:
+            import tempfile
+            from pathlib import Path
+            writer = self._phone_now_writer = NowWriter(Path(tempfile.gettempdir()) / "atelier-remote-now.png")
+        writer.offer(frames[-1])   # 記録は同じ写しを足さず、足したコマを書き換えないので、同じ物かは id で分かる
+        return writer.written()
 
     def remote_snapshot(self) -> tuple[str, str, bool, list[str]]:
         """画面の糸で今の進み具合と出来た絵を読む。スマホと Company の口に同じ写しを置く（口の糸は Qt に触らない）"""

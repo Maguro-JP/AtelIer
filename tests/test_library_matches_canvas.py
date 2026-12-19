@@ -69,6 +69,8 @@ class LibraryMatchesCanvasTest(unittest.TestCase):
         while queue.active():
             queue.step(DT)
         self.qapp.processEvents()
+        w.wait_io()   # ライブラリーの絵は裏の糸で書く（画面の糸で書くと描き終えるたびに止まった）
+        self.qapp.processEvents()
         shown = self.shown()
         saved, info = self.library_picture(path)
         self.assertGreater(differ(shown, np.asarray(model)), 0, "道具の絵と模型の絵が同じで、試験にならない")
@@ -94,6 +96,8 @@ class LibraryMatchesCanvasTest(unittest.TestCase):
         queue = w._pro_tool_queue
         while queue.active():
             queue.step(DT)
+        self.qapp.processEvents()
+        w.wait_io()   # ライブラリーの絵は裏の糸で書く（画面の糸で書くと描き終えるたびに止まった）
         self.qapp.processEvents()
         self.assertEqual(before, path.read_bytes())
 
