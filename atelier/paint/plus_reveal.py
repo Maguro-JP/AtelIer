@@ -414,6 +414,10 @@ class ColorReplay:
     # いまのコマが、色のまとめか裏の塗りを待つだけのコマ（筆を上げたまま）か。再生（Player._paced_step）は、待つ間に筆の
     # 道のりを貯めない（貯めると、待ち終えた筆が貯めた分だけ速く走った）
     waiting = False
+    # 裏の糸が先に塗って並べておく、まだ見せていないコマの数の上限（#485）。前は上限が無く、表示が遅れると塗り終わりまでの
+    # コマ（置いた画素の番号と筆先）を全部抱えた（570×700 の人物で 5,216 コマ）。上限に届いたら裏の糸だけが表示を待つ。
+    # 描く量と順は変えず、画面の糸は待たない。数は、形の通り道の計算で裏の糸が数秒止まっても表示が途切れない分（私の推測）
+    ahead_limit = 512
 
     def _ahead(self):
         """_paint と同じコマを、裏の糸で先に塗った写しから受け取って出す（窓の Plus の塗りが使う）。
@@ -432,6 +436,8 @@ class ColorReplay:
         plan.steps = None
         plan._ready_wait = 1.0   # 裏の糸なので、色のまとめを待ってよい（画面の糸は止めない）
         events, done, failed = deque(), threading.Event(), []
+        room = threading.Condition()   # 表示がコマを受け取ったら、上限で待つ裏の糸を起こす
+        limit = self.ahead_limit
         owner = weakref.ref(self)
 
         def work():
@@ -439,6 +445,11 @@ class ColorReplay:
                 for tip in plan._paint():
                     idx = np.concatenate(plan._log) if plan._log else None
                     plan._log = []
+                    with room:
+                        while len(events) >= limit:
+                            if owner() is None:
+                                return   # 見せる側が捨てられた。待たずに抜ける
+                            room.wait(0.25)   # 捨てられたかを見直すための間。描く量は切らない
                     events.append((tip, idx, plan.color, plan.stage, plan.last_capsule))
                     if owner() is None:
                         return   # 見せる側が捨てられた（止めた・別の絵に替えた）。残りは塗らない
@@ -448,9 +459,9 @@ class ColorReplay:
                 done.set()
         self._ahead_done = done   # 裏の塗りが終わったか（試験が、先に塗り終えてから受け取る形を作るのに使う）
         threading.Thread(target=work, daemon=True, name="plus-paint-ahead").start()
-        return self._ahead_frames(events, done, failed)
+        return self._ahead_frames(events, done, failed, room)
 
-    def _ahead_frames(self, events, done, failed):
+    def _ahead_frames(self, events, done, failed, room=None):
         """_ahead の画面の糸の側。並んだコマを順に受け取り、置いた画素を手本から写して筆先を出す"""
         goal, now, left = self._goal.reshape(-1, 3), self._now.reshape(-1, 3), self._left.reshape(-1)
         w = self._now.shape[1]
@@ -468,6 +479,9 @@ class ColorReplay:
                 continue
             self.waiting = False
             tip, idx, self.color, self.stage, self.last_capsule = events.popleft()
+            if room is not None:
+                with room:
+                    room.notify()
             if idx is not None and len(idx):
                 now[idx] = goal[idx]
                 left[idx] = False
