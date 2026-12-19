@@ -414,6 +414,27 @@ def paint_layer(picture: Image.Image, below: Image.Image, *, exact: bool = False
     return Image.fromarray(out, "RGBA")
 
 
+LIGHT_KINDS = ("影", "落ち影", "明暗")   # 明度の効果だけを持つレイヤー（#449。replay_job の light と同じ組）
+
+
+def light_layer(picture: Image.Image, below: Image.Image) -> Image.Image:
+    """picture の明るさに合わせる、明度の効果だけのレイヤー（RGBA）。暗くする所は黒、明るくする所は白の膜で、濃さだけを変える。
+    色相の違いはこのレイヤーに持たない（影・明暗に色を書くと、隠しても色が残り、色は塗りの側で直せなかった。#449）"""
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    lp = np.asarray(picture.convert("RGB"), np.float32) @ w8
+    lb = np.asarray(below.convert("RGB").resize(picture.size), np.float32) @ w8
+    dark = lp < lb
+    a = np.where(dark, 1.0 - lp / np.maximum(lb, 1.0), (lp - lb) / np.maximum(255.0 - lb, 1.0))
+    a8 = np.clip(np.round(np.clip(a, 0.0, 1.0) * 255.0), 0, 255)
+    if picture.mode == "RGBA":
+        a8[np.asarray(picture)[..., 3] == 0] = 0
+    out = np.zeros((*lp.shape, 4), np.uint8)
+    out[..., :3] = np.where(dark[..., None], 0, 255).astype(np.uint8)
+    out[..., 3] = a8.astype(np.uint8)
+    out[a8 == 0] = 0
+    return Image.fromarray(out, "RGBA")
+
+
 def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_picture: Image.Image | None = None) -> Image.Image:
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。

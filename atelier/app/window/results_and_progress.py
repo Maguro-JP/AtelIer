@@ -564,9 +564,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
     def _show_guarded_plus_stage(self, image, tag, kind, live):
         """Reveal to an overlay first; commit only positively presented pixels."""
         import numpy as np
-        from PIL import ImageChops
+        from PIL import Image, ImageChops
         from PySide6.QtCore import QRectF
-        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil
+        from atelier.app.window.image_convert import qimage_from_pil, qimage_to_pil, qimage_to_pil_rgba
         from atelier.paint import pro_layers as pro
         from atelier.paint.canvas import Layer, blank
         from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
@@ -597,6 +597,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         try:
             install()
             after = qimage_to_pil(canvas.flatten()).convert("RGB")
+            # 影・明暗は、確定で置く膜そのもの（明度の膜）を、筆が置いた画素だけ筆の途中のレイヤーに写す（#449）。
+            # 筆の途中で膜を求め直すと、確定の膜と丸めが 1 ずつ違い、筆を上げている間に画素が変わった
+            placed = getattr(self, "_pro_layers", {}).get(kind) if kind in pro.LIGHT_KINDS else None
+            film = np.asarray(qimage_to_pil_rgba(placed.image)).copy() if placed is not None else None
             # 工程を置くと下のレイヤーが薄くなる・隠れる（清書で線画を 0.3 に、塗りで線画を隠す）。
             # 前は筆の間ずっと下の線画が元の濃さのまま残り、新しい線と少しずれて 2 本に見えた
             settled = {id(item): (item.visible, item.opacity) for item in existing}
@@ -639,6 +643,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player.placing = False
 
         before_rgb = np.asarray(before)
+        light = film is not None and film.shape[:2] == before_rgb.shape[:2]
+
+        def film_where(drawn, box=None):
+            # 筆が置いた画素（drawn が真の所）だけに確定の膜を置き、ほかは透明
+            part = film if box is None else film[box[1]:box[3], box[0]:box[2]]
+            return np.where(drawn[..., None], part, 0).astype(np.uint8)
         inked = {}   # 筆の途中のレイヤーに写し終えた QImage（同じ物なら、変わった所の箱だけを写し直す）
 
         def paint_into(frame):
@@ -652,6 +662,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 ink = replay.current.convert("RGBA")
                 ink.putalpha(ImageChops.lighter(ImageChops.lighter(fields[0], fields[1]), fields[2]).point(
                     lambda p: 255 if p else 0))
+                if light:
+                    ink = Image.fromarray(film_where(np.asarray(ink)[..., 3] > 0), "RGBA")   # 影・明暗は筆の途中も明度の膜だけ（#449）
                 brushed.image = inked["image"] = qimage_from_pil(ink)
                 canvas.items[index].update()
             elif box is not None:
@@ -663,8 +675,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 px = np.frombuffer(img.bits(), np.uint8).reshape(img.height(), img.bytesPerLine())[:, :w * 4]
                 px = px.reshape(img.height(), w, 4)[y0:y1, x0:x1]
                 now = replay.region(box)
-                px[..., :3] = now
-                px[..., 3] = np.where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), 255, 0)
+                if light:
+                    px[...] = film_where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), box)
+                else:
+                    px[..., :3] = now
+                    px[..., 3] = np.where((now != before_rgb[y0:y1, x0:x1]).any(axis=2), 255, 0)
                 canvas.items[index].update(QRectF(x0, y0, x1 - x0, y1 - y0))
             canvas.replay_frame_changed.emit()
 
@@ -762,6 +777,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         mask = mask.point(lambda p: 255 if p else 0)
                         partial = shown.convert("RGBA")
                         partial.putalpha(mask)
+                        if light:
+                            drawn = (np.asarray(shown) != before_rgb).any(axis=2)
+                            partial = Image.fromarray(film_where(drawn), "RGBA")   # 途中で止めた影・明暗も明度の膜だけ（#449）
                         canvas.snapshot_all()
                         canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
                         canvas.rebuild()
@@ -929,7 +947,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             below = qimage_to_pil(canvas.flatten())
             layer.visible = was
             fill = pro.fit(src["塗り"], size) if src.get("塗り") is not None else None
-            content = pro.paint_layer(pro.layer_target(kind, fitted, below, fill), below, exact=exact_color)
+            wanted = pro.layer_target(kind, fitted, below, fill)
+            # 影・明暗は明度の効果だけ（黒か白の膜）。工程の絵の色相の違いは仕上げの側が持つ（#449）
+            content = (pro.light_layer(wanted, below) if kind in pro.LIGHT_KINDS
+                       else pro.paint_layer(wanted, below, exact=exact_color))
         self._set_layer_image(layer, content)
         if kind == "塗り" and line_overlay is not None:
             # 線を強調する画風の回か（描く側が塗りの印に入れた keep_ink）。線の重ねのレイヤーを置くかを決める。
