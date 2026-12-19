@@ -2370,7 +2370,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if rendered is None:
             return image, strokes
         numbers.update({"strokes": len(strokes) + len(marks), "shadow_strokes": len(marks)})
-        return rendered, strokes + marks
+        return rendered, human_order(strokes + marks, size, raw)   # 影の斜線も、その部位の線と一緒に描く（絵の最後にまとめない）
+
+    def human_order(strokes_, size, ref):
+        """線画・清書のストロークを人が描く順にする（ink_order.order。部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に
+        近い線から）。前は道の順（主の輪郭を絵全体で先に、補足をあと）のまま引き、線が絵のあちこちから現れた（B-361）。
+        部位分けは読んだ物だけを使い（parts_known。模型は呼ばない）、無ければ線の密集した所ごとに描き終える"""
+        from atelier.ai import ink_order
+        return ink_order.order(strokes_, size, pt.parts_known(ref) if ref is not None else None)
 
     def ink_scene(tool, *, cleanup=False):
         from atelier.ai import figure_ink, scene_strokes
@@ -2410,7 +2417,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         redone = {}
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
-            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
+        strokes = human_order(strokes, canvas.size, ink_reference())
+        if cleanup:
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）。描いた順と向きのまま持つ
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
@@ -2509,7 +2518,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         redone = {}
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
-            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
+        strokes = human_order(strokes, draft.size, raw)
+        if cleanup:
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）。描いた順と向きのまま持つ
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("元の絵からペンで描ける線がありません")
@@ -3974,6 +3985,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 shown.info[PHASE_TAG] = {"phase": names[i], "no": j, "need": nn, "total": total + int(pending_save), "layer": lay, "tool": tool,
                                          **({"draw_on_layer": True} if prefer_quality else {}),
                                          **({"keep_ink": strong_lines} if lay == "塗り" else {}),
+                                         # あとに清書が来る線画: 窓は初めの描き込みだけで終え、描き足しの回は清書に任せる（draft_line_job）
+                                         **({"draft_line": True} if pro_cleanup_follows and names[i] == "線画" else {}),
                                          **({"strokes": list(strokes)} if strokes else {})}   # この絵を描いたストロークの並び（ラフ画・アタリ）
                 on_preview(shown)
                 shown_last[0] = key

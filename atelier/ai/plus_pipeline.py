@@ -595,6 +595,12 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
     # 人物の絵では、目を上まぶた（太い）・まつ毛の束・下まぶた（細い）・瞳の線で引く（eye_strokes。読めなければ None で前と同じ）
     from atelier.ai import eye_strokes
     eyes=eye_strokes.find(reference) if portrait else None
+    # 線画と清書の線は、人が描く順（部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に近い線から。ink_order.order）で渡す。
+    # 前は長い順のまま渡し、なぞる再生（InkTraceReplay）が絵の端から端へ飛んで、線があちこちから現れた（B-361）
+    from atelier.ai import ink_order, phase_tools
+    labels=phase_tools.parts_known(reference) if portrait else None
+    def human_order(ops):
+        return ink_order.order(ops,reference.size,labels)
     for layer,tool,lines in (
         ("線画","pen",cleaned+details),
         ("清書","gpen",cleaned+details),
@@ -618,9 +624,9 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
                 else:
                     ink=old_ink.point(lambda v: int(round(252-(252-v)*.74)) if v<252 else v)
                     ops=[dict(op,tool=tool) for op in old_ops]
-            yield ink,ops,layer,tool
+            yield ink,human_order(ops),layer,tool
             continue
-        ops=scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes)
+        ops=human_order(scene_strokes.ink(reference,lines,tool,major_count=min(12,len(cleaned) if layer in ("線画","清書") else len(lines)),hair=hair,eyes=eyes))
         yield render(ops,reference.size),ops,layer,tool
 
 

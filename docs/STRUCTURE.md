@@ -91,6 +91,7 @@
 | `timelapse.py` | `paint/timelapse.py` |
 | （AtelIer で足した） | `paint/brush_reveal.py`（筆の運びの計算。タイムラプスと動画が使う。窓の Pro モードは使わない。`Player` は試験だけが使っている） |
 | （AtelIer で足した） | `paint/tool_player.py`（Pro モードの工程を、アプリの道具で 1 本ずつ描く。手本と比べて描き足し・消しを繰り返す） |
+| （AtelIer で足した） | `paint/draft_line_job.py`（あとに清書が来る Pro の線画を、初めの描き込みだけで終える道具の頼み。描き足しは清書に任せる） |
 | （AtelIer で足した） | `paint/tool_queue.py`（Pro モードで届いた工程を、届いた順に 1 つずつ道具で描く順番待ち。窓が 1 つ持つ） |
 | （AtelIer で足した） | `paint/tool_ops.py`（AI が道具で描く操作（道具・1 色・太さ・点と筆圧の列）の形） |
 | （AtelIer で足した） | `paint/line_ops.py`（線の手本を 1 本ずつのストロークに分ける） |
@@ -166,6 +167,7 @@
 | （AtelIer で足した） | `ai/rough_blocks.py`（土台からラフ画に描く大きな塊と背景の一番大きな線を読む） |
 | （AtelIer で足した） | `ai/rough_forms.py`（ラフ画の塊を部位ごとの決まった形にする。髪の弧、上着の台形と袖の筒、マフラーの帯、スカートの台形、凸包の輪と辺） |
 | （AtelIer で足した） | `ai/atari_strokes.py`（アタリを色鉛筆のストロークの並び。骨組みの線とパースの線として作る） |
+| （AtelIer で足した） | `ai/ink_order.py`（線画・清書のストロークを人が描く順に並べ直す。部位ごとに顔・髪・胴・腕・脚、部位の中は今のペン先に近い線から） |
 | （AtelIer で足した） | `ai/hair_strokes.py`（人物の絵の髪の形と根元の見当。線画と清書の髪の線を根元から毛先へ引き、毛先を尖らせるために scene_strokes.ink が読む） |
 | （AtelIer で足した） | `ai/eye_strokes.py`（人物の絵の目の位置と形の見当。線画と清書の目の線（太い上まぶた・まつ毛の束・細い下まぶた・瞳）と、塗りの目の順（白目から瞳、ハイライトは最後）を作る。scene_strokes.ink と plus_reveal.ColorReplay が読む） |
 | （AtelIer で足した） | `ai/process_frames.py`（描く過程の模型が出した途中のコマを、隣のコマの差ごとに線（鉛筆・ペン）と塗り（筆）の工程に分け、tool_player が再生する ToolJob にする） |
