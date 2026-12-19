@@ -180,10 +180,15 @@ class Plan:
         self.hands.append(hand)
         self.enter("描き直す", f"{'、'.join(reasons[:3])} のため、{hand}")
 
-    def finish(self, result: str, passed: bool = True):
-        # 検品を通っていない絵に「通った絵を保存して渡す」と出さない（出来たかは利用者が決める）
+    def finish(self, result: str, passed: bool = True, announce: bool = True):
+        # 検品を通っていない絵に「通った絵を保存して渡す」と出さない（出来たかは利用者が決める）。
+        # announce=False は結果を記録だけして知らせない。保存の前に「保存しました」を出さないため（#511）
         self.enter("仕上げ", "" if passed else "検品を通っていない絵を保存して渡す")
         self.done("仕上げ", result)
+        if announce:
+            self.say(f"担当編集者: 仕上げ — {result}")
+
+    def announce(self, result: str):
         self.say(f"担当編集者: 仕上げ — {result}")
 
     def slow(self, limit: float = 600.0) -> bool:

@@ -2539,12 +2539,19 @@ class Studio:
                 say("案なので、検品と直しはしていません（採用したあと、赤ペンで直せます）")
             elif not checked:
                 say("検品できなかったので、通ったかは分かりません（途中）")
-            plan.finish(f"残った崩れ {len(left)} 件" if left else "保存しました", passed=checked and not left)
+            result = f"残った崩れ {len(left)} 件" if left else "保存しました"
+            # 記録だけ先に付け、知らせるのは PNG を書けてから。前は書く前に「保存しました」を出し、書けなくても取り消さなかった（#511）
+            plan.finish(result, passed=checked and not left, announce=False)
             if not getattr(self, "proposal", False):   # 案は描くだけで検品しない決まりなので、通った・通らないを書かない
                 self.last_passed, self.last_left = bool(checked and not left), list(left)
-            path = self._save(image, seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style, model=self.painter.model,
-                                                hand_rounds=getattr(self, "hand_rounds", []), redraws=redraws, passed=checked and not left,
-                                                director=plan.record()))
+            try:
+                path = self._save(image, seed, dict(meta or {}, text=text, prompt=prompt, seed=seed, style=style,
+                                                    model=self.painter.model, hand_rounds=getattr(self, "hand_rounds", []),
+                                                    redraws=redraws, passed=checked and not left, director=plan.record()))
+            except Exception as e:
+                plan.announce(f"保存できませんでした（{e}）")
+                raise
+            plan.announce(result)
             self._learn(path, text, asked_prompt, left, missing_all, checked and not left, explored, style=style,
                         size=getattr(image, "size", None))
             if not getattr(self, "proposal", False):
