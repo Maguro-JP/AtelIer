@@ -620,11 +620,11 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
 
 
 # Plus の工程。名前・順番・画材・レイヤーは Pro の設計の表（pro_design.PHASES）をそのまま使う（書き写さない）。
-# ただし細部は、Plus の色の段の出どころ（light_steps.split_finish）に段が無いので、まだ描かない（PLUS_NOT_YET）。
-# 数から外さないと、来ない段を N に数えたまま終わる
+# 細部は下塗りの次・影の前に、下塗りでまとめた小さな別の色の物を塗り分ける（light_steps.split の「細部」、#453・#493）。
+# 塗り分ける所の無い題材は、その回だけ細部の段を描かずに数から外す（drop）。PLUS_NOT_YET は今は空（設計の工程を全部描く）
 from atelier.ai import pro_design  # noqa: E402
 PLUS_STAGE = "下絵なぞり・"   # 生成した絵（下絵）をなぞって描く段の印。Pro で道具から描いた絵と取り違えないための名前
-PLUS_NOT_YET = ("細部",)
+PLUS_NOT_YET: tuple[str, ...] = ()
 PLUS_PHASES = tuple(name for name in pro_design.NAMES if name not in PLUS_NOT_YET)
 PLUS_LINES = tuple(p.layer for p in pro_design.LINES if p.name not in PLUS_NOT_YET)
 PLUS_COLORS = tuple(p.layer for p in pro_design.COLORS if p.name not in PLUS_NOT_YET)
@@ -746,7 +746,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
     # 待ち終えてから名前だけを知らせたので、再生の間ずっと前の段の名前が出ていた。N は、これから必ず来る段（下の always）と、
     # ここまでに見せた段の数。なぞる下絵のレイヤーの数と、確かめの途中の段は前もって分からないので、来た時に N を足す
-    # 工程は Pro と同じ人の描き方の順（pro_design.PHASES の 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 影 → 明暗 → ハイライト → 仕上げ）に
+    # 工程は Pro と同じ人の描き方の順（pro_design.PHASES の 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 細部 → 影 → 明暗 → ハイライト → 仕上げ）に
     # 分け、工程ごとに別のレイヤーに描いて、描いた段ごとに確かめる（stage_check）。前は線画・清書と、塗りから後の 4 枚だけで、
     # 下描き（ラフ画・アタリ）と仕上げが無く、N も段が来るたびに 4 → 9 と増えていた。今は初めに全部の段を数えて N を出し、
     # 線を起こせなかった段だけを外す（drop）
@@ -939,6 +939,9 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         steps=light_steps.split_finish(source)
         previous=None
         for layer in PLUS_COLORS:
+            if layer=="細部" and not light_steps.has_detail(steps):
+                drop(PLUS_STAGE+layer)   # 塗り分ける細部の無い題材は、細部の段に時間をかけずに影へ進む
+                continue
             check=stage_check(layer,steps[layer],None,source,previous=previous)
             if layer=="塗り" and check["problems"]:
                 # 塗りが落ちたまま影・明暗へ進まない（#450）。落ちた画素だけを直して確かめ直す
