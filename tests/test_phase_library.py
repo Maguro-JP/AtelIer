@@ -165,6 +165,43 @@ class PhaseLibraryTest(unittest.TestCase):
         finally:
             self.close(w)
 
+    def test_stop_while_drawing_exports_no_work(self):
+        """#194: 工程の絵が描けたあとに「止める」を押した回は、保存先に絵を書かず、ライブラリーにも足さない（0.1.168 は書き出していた）"""
+        w, s = self.window()
+
+        def drew_a_phase():
+            keep = s.last_phase_keep
+            try:
+                return bool(keep and json.loads((Path(keep) / "progress.json").read_text(encoding="utf-8")).get("image"))
+            except (OSError, ValueError):
+                return False
+        stopped = []
+
+        def stop_after_a_phase(*_a):
+            if not stopped and w.thread is not None and drew_a_phase():
+                stopped.append(True)
+                w.stop()
+        from PySide6.QtCore import QTimer
+        timer = QTimer()
+        timer.timeout.connect(stop_after_a_phase)
+        timer.start(5)
+        try:
+            self.draw(w)
+            timer.stop()
+            self.assertTrue(stopped, "工程の絵が描ける前に描き終わった（止める所まで来ていない）")
+            watch = time.time() + 120
+            while any(z.isRunning() for z, _o, _t in getattr(w, "_zombies", [])) and time.time() < watch:
+                self.qapp.processEvents()
+                time.sleep(0.01)
+            self.qapp.processEvents()
+            works = [p for p in s.out.rglob("*.png") if ".stages" not in p.parts]
+            self.assertEqual(works, [], "止めた回の絵を保存先に書き出した")
+            w.library.sync(s.out)
+            self.assertEqual(counts(self.d / "lib"), 0, "止めた回の絵をライブラリーに足した")
+        finally:
+            timer.stop()
+            self.close(w)
+
     def test_visible_partial_strokes_replace_only_the_work_preview(self):
         from PySide6.QtGui import QColor, QImage
         w, s = self.window()
