@@ -137,6 +137,35 @@ class LayerOpsTest(unittest.TestCase):
         self.assertEqual(len(c.layers), 2)
         self.assertEqual(c.layers[1].image.pixelColor(60, 70).name(), "#ff0000")
 
+    def test_paste_in_place_ignores_position_for_outside_image(self):
+        """#500: ほかのアプリでコピーした絵は、前に AtelIer でコピーした選択の位置を引き継がず左上に貼る"""
+        from PySide6.QtCore import QRect, Qt
+        from PySide6.QtGui import QImage
+        from PySide6.QtWidgets import QApplication
+        w = window()
+        c = w.canvas
+        red(c)
+        red_layer = c.current
+        c.set_selection(QRect(50, 60, 30, 20))
+        w.shared["copy"].trigger()                      # AtelIer で選択をコピー（位置 50,60 を覚える）
+        outside = QImage(20, 10, QImage.Format_ARGB32)  # ほかのアプリのコピーに見立て、クリップボードを置き換える
+        outside.fill(Qt.blue)
+        QApplication.clipboard().setImage(outside)
+        w.shared["deselect"].trigger()
+        press_keys(w, "Ctrl+Shift+V")
+        img = c.layers[c.current].image
+        self.assertEqual(img.pixelColor(5, 5).name(), "#0000ff")     # 左上に貼る
+        self.assertEqual(img.pixelColor(55, 65).alpha(), 0)          # 前の選択の位置には貼らない
+        # AtelIer の選択のコピーなら、同じ位置に貼る形は残す
+        c.current = red_layer
+        c.set_selection(QRect(50, 60, 30, 20))
+        w.shared["copy"].trigger()
+        w.shared["deselect"].trigger()
+        press_keys(w, "Ctrl+Shift+V")
+        img = c.layers[c.current].image
+        self.assertEqual(img.pixelColor(60, 70).alpha(), 255)
+        self.assertEqual(img.pixelColor(5, 5).alpha(), 0)
+
     def test_flip_and_clear_layer(self):
         from PySide6.QtGui import QColor
         w = window()
