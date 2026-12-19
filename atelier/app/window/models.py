@@ -472,7 +472,10 @@ class ModelsMixin:
                 return
         if need:
             dlg = SetupDialog(self.settings, self, first=False)
-            dlg.select(**({"image": key} if kind == "絵の模型" else {"words": key}))
+            if kind == "絵の模型":
+                dlg.select(image=key)
+            else:   # select は絵の模型だけを受ける。前は words= を渡して TypeError で落ちた（B-320）
+                dlg.select_words(key)
             dlg.start(update=False)
             if not dlg.exec():
                 return
