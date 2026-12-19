@@ -410,6 +410,30 @@ class ProposalsTest(Flow):
         self.assertEqual(len(self.w.canvas.layers), 2)
         self.assertIsNone(self.box())
 
+    def _other_document_discards_redpen_proposals(self, open_other):
+        """#113: 直しの案を選ぶ窓を開いたまま別の絵を出したら、古い案は新しい絵に採用できない"""
+        from PIL import Image
+
+        self._start_pending_corrections()
+        self.settle()
+        box = self.box()
+        self.assertGreater(box.ready(), 0)
+        other = self.d / "unrelated.png"
+        Image.new("RGB", self.w.canvas.size_px(), (223, 190, 170)).save(other)
+        open_other(str(other))
+        self.settle()
+        if self.box() is box:
+            self.pick(ADOPT, 0)
+        self.assertIsNone(self.box())
+        self.assertEqual(self.color(), (223, 190, 170))
+        self.assertEqual(len(self.w.canvas.layers), 2)
+
+    def test_history_image_discards_previous_redpen_proposals(self):
+        self._other_document_discards_redpen_proposals(self.w.show_history_image)
+
+    def test_library_work_discards_previous_redpen_proposals(self):
+        self._other_document_discards_redpen_proposals(self.w.open_library_work)
+
     def test_new_canvas_cancels_inflight_redpen_proposals(self):
         self._start_pending_corrections()
         self.assertIsNotNone(self.w.thread)
