@@ -302,24 +302,27 @@ def apply(app, name: str | dict = DEFAULT) -> dict:
 def load_custom(store):
     """QSettings の themes/<名前> から自分のテーマを読む"""
     import json
+    from atelier.ui.layouts import name_from_key, settings_key
     store.beginGroup("themes")
-    names = store.childKeys()
+    names = [name_from_key(k) for k in store.childKeys()]
     store.endGroup()
     CUSTOM.clear()
     for n in names:
         try:
-            CUSTOM[n] = json.loads(store.value(f"themes/{n}"))
+            CUSTOM[n] = json.loads(store.value(settings_key("themes", n)))
         except (TypeError, ValueError):
             continue
 
 
 def save_custom(store, name: str, t: dict):
     import json
+    from atelier.ui.layouts import settings_key
     keep = {k: v for k, v in t.items() if k in THEMES[DEFAULT] or k in ("bar2", "pattern", "motion")}
-    store.setValue(f"themes/{name}", json.dumps(keep, ensure_ascii=False))
+    store.setValue(settings_key("themes", name), json.dumps(keep, ensure_ascii=False))
     CUSTOM[name] = keep
 
 
 def remove_custom(store, name: str):
-    store.remove(f"themes/{name}")
+    from atelier.ui.layouts import settings_key
+    store.remove(settings_key("themes", name))
     CUSTOM.pop(name, None)
