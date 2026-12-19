@@ -1296,6 +1296,10 @@ class Player:
                     raise   # 前のコマで最後の絵を見せ終えた。ここで工程を終える
                 break   # このコマの途中で終わりまで進んだ。このコマで最後の絵を見せ、次のコマで終える
             if tip is None:
+                if not taken and getattr(replay, "waiting", False):
+                    # 再生が絵の用意を待つだけのコマ。待つ間は筆の道のりを貯めない（Plus の塗り。#437 で画面の糸を待たせずに
+                    # 返すようにしたので、貯めると待ち終えた筆が貯めた分だけ速く走った）
+                    self._pace_budget = 0.0
                 if self._pace_from is not None:
                     self._pace_lift = self._pace_from
                 self._pace_from = None

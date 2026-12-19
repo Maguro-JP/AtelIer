@@ -117,6 +117,7 @@ class PlusPathReplayTest(unittest.TestCase):
         final=Image.new("RGB",(240,180),"#d4d4d4")
         ImageDraw.Draw(final).ellipse((85,55,165,135),fill="#ac1d37")
         replay=ColorReplay(before,final)
+        replay._ready.wait(120)  # 色のまとめ（裏の糸）を待つ。画面の糸の _paint は待たずに筆を上げたコマを返す（#437）
         frame,tip=replay.frame()
         self.assertEqual(replay.color[:3], (212,212,212))
         self.assertEqual(qimage_to_pil(frame).getpixel((125,95)),(255,255,255))
@@ -131,6 +132,7 @@ class PlusPathReplayTest(unittest.TestCase):
         fixed=base.copy()
         ImageDraw.Draw(fixed).ellipse((84,70,134,112),fill="#aa2540")
         run=ColorReplay(base,fixed,repaired=True)
+        run._ready.wait(120)  # 色のまとめ（裏の糸）を待つ。画面の糸の _paint は待たずに筆を上げたコマを返す（#437）
         frame,tip=run.frame()
         self.assertTrue(80<tip[0]<140 and 66<tip[1]<116)
         self.assert_local_frames(base,fixed,ColorReplay(base,fixed,repaired=True),run.radius+5)
@@ -268,7 +270,10 @@ class PlusPathReplayTest(unittest.TestCase):
         ops = [{"points": [(x,y,.8) for x,y in points]}]
         replay = InkTraceReplay(before,after,ops,after.size)
         for i in range(45):
-            qimg,tip = replay.frame()
+            try:
+                qimg,tip = replay.frame()
+            except StopIteration:
+                break   # 描き終えたら終わる（#460）
             drawn = np.asarray(qimage_to_pil(qimg).convert("L")) < 128
             if i in (2,12,22):
                 self.assertTrue(drawn[31,16], "origin remains visible")
@@ -348,9 +353,8 @@ class PlusOneColorPaintTest(unittest.TestCase):
         for _changed, colors, _tip, color, _stage in _play(replay):
             if len(colors) and color is not None and (not sequence or sequence[-1] != color):
                 sequence.append(color)
-        key, seeds, order, strips = replay._grouped["value"]
-        # 全部が細い筋（_thin_strips）の色は、隣の色の筆が一緒に置くので、その色の番は来ない（0.1.266）
-        order = [g for g in order if ((key == g) & ~strips).any()]
+        key, seeds, order, _strips = replay._grouped["value"]
+        # 細い筋（_thin_strips）だけの色にも、その色の番が来る（隣の色の筆は別の色を置かない。#436）
         # 色の切り替わりは色の数と同じ（1 色を塗り終えてから次へ進み、前の色に戻らない）
         self.assertEqual(len(sequence), len(order))
         self.assertEqual(len(set(sequence)), len(sequence))
@@ -370,6 +374,7 @@ class PlusOneColorPaintTest(unittest.TestCase):
         # だったが、0.1.266 で境目の筋を隣の色の筆で置き、残りを最後の筆で埋めるようにして 119 コマ増えた）
         for after, most in ((_ellipse_fixture(), 160), (_underpaint_fixture(), 1100)):
             replay = ColorReplay(before, after)
+            replay._ready.wait(120)  # 色のまとめ（裏の糸）を待つ。画面の糸の _paint は待たずに筆を上げたコマを返す（#437）
             depth = None
             edge_pixels = fill_pixels = peak = frames = 0
             for changed, colors, tip, _color, stage in _play(replay):
