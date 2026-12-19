@@ -58,6 +58,27 @@ def companions(path: str | Path) -> list[Path]:
     return found
 
 
+def _with_tag(p: Path, tag: str) -> Path:
+    head, dot, rest = p.name.partition(".")
+    return p.with_name(head + tag + dot + rest)
+
+
+def _free_tag(dst: Path, box: Path, m: dict, record_dir) -> str:
+    """元の名前が使われているときの戻し先。「-戻し」「-戻し2」…から、同じ箱で同じ名前の付属（a.png と a.json）の
+    どれの戻し先も、その記録のディレクトリも空いている物を選ぶ。固定の「-戻し」は既にある別の作品を上書きした"""
+    head = dst.name.partition(".")[0]
+    group = [Path(f["from"]) for f in m["files"] if Path(f["from"]).parent == dst.parent
+             and Path(f["from"]).name.partition(".")[0] == head and (box / f["stored"]).exists()] or [dst]
+    images = {str(Path(r["image"])) for r in m.get("records", [])}
+    n = 1
+    while True:
+        tag = "-戻し" + ("" if n == 1 else str(n))
+        if not any(os.path.lexists(_with_tag(g, tag)) or (str(g) in images and record_dir(_with_tag(g, tag)).exists())
+                   for g in group):
+            return tag
+        n += 1
+
+
 class Trash:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -157,19 +178,20 @@ class Trash:
             m = json.loads((box / "manifest.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
-        renamed = {}
+        from atelier.ai.finishers import record_dir
+        renamed, tags = {}, {}
         for f in m["files"]:
             src, dst = box / f["stored"], Path(f["from"])
             if not src.exists():
                 continue
             dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.exists():
-                new = dst.with_name(dst.name.split(".", 1)[0] + "-戻し." + dst.name.split(".", 1)[1]) if "." in dst.name else \
-                    dst.with_name(dst.name + "-戻し")
-                renamed[str(dst)] = str(new)
-                dst = new
+            if os.path.lexists(dst):
+                group = (dst.parent, dst.name.partition(".")[0])
+                if group not in tags:   # 絵と付属は同じ名前で戻す。先に移した物で空き具合が変わる前に 1 度だけ決める
+                    tags[group] = _free_tag(dst, box, m, record_dir)
+                renamed[str(dst)] = str(_with_tag(dst, tags[group]))
+                dst = Path(renamed[str(dst)])
             shutil.move(str(src), dst)
-        from atelier.ai.finishers import record_dir
         for r in m.get("records", []):
             src, dst = box / r["stored"], record_dir(renamed.get(r["image"], r["image"]))
             if src.is_dir():
