@@ -79,6 +79,7 @@ class ReplayJob:
         self.speed = None         # 1 コマの道のり（画素）。描き始めに決め、工程の終わりまで変えない
         self._box = None          # 前に画面へ写してから筆が画素を置いた所の四角 (y0, y1, x0, x1)
         self._part = None         # 筆先が途中まで進んだ区切り [運びの番号, 射影の順の画素, 射影, 置いた数]
+        self._shown_value = None  # この回の advance で置いた色 (R, G, B, A)。1 回に 2 色を置かない（#466）
 
     # ---- 裏のスレッド: 筆の運びを先に作る ----
     def begin(self):
@@ -100,8 +101,10 @@ class ReplayJob:
             values = self._layer_values(after).reshape(after.height, after.width, 4)
             # 筆は 1 本のストロークに 1 色だけを置く（human_paint.plan が色を選び、色ごとの面を塗る）。
             # 画素ごとの値は、色を選ぶための手本としてだけ渡す（筆の丸の中に手本の画素を写さない。#432）
+            # 差は下の見え方に重ねた結果で測る（半透明の膜の色を、膜の値の近さだけで選ぶと、重ねた結果が手本から外れた。#465）
+            below = np.asarray((self.below if self.below is not None else self.before).convert("RGB"), np.float32)
             for event in human_paint.plan(self.before, after, self.radius, allow_white=self.allow_white,
-                                             under=self.under, values=values):
+                                             under=self.under, values=values, below=below, exact=self.exact):
                 with self._lock:
                     self._events.append(event)
         except Exception as error:   # noqa: BLE001  画面のスレッドの advance で、同じ失敗として出し直す
@@ -189,6 +192,9 @@ class ReplayJob:
                 raise self._error
             self._start_speed()
             self._started = True
+        # この回（画面の 1 回のコマ）に置いた色。画面のコマが遅れて n が 2 以上でも、前の色の終わりと次の色の始めを同じ回に
+        # まとめない（色を替えるのは、前の色のストロークを描き終えて筆を上げた次の回。#466）
+        self._shown_value = None
         for _ in range(max(1, int(n))):
             self._budget = min(self._budget, 0.0) + self.speed
             self.frames += 1
@@ -213,6 +219,8 @@ class ReplayJob:
                         break   # ストロークを終えたコマは、筆を上げた所で止める（塗った所から離れた所に筆を見せない）
                     continue
                 _kind, tip, idx, capsules, color = event
+                if color is not None and self._shown_value is not None and self._rgba(color) != self._shown_value:
+                    return self._pos   # 次の色は次の回から（この回は前の色のストロークを終えて筆を上げた所で止める）
                 if self._pos is not None:
                     # 筆を上げて運ぶ所は TRAVEL_X 倍の速さ、塗る所は一定の速さ。区切りの終わりまで届かないコマは、
                     # そのコマの道のりの分だけ筆先を進め、筆先が通り過ぎた所までの画素を置く（1 コマで跳ばない）。
@@ -245,9 +253,14 @@ class ReplayJob:
                     self.dabs.extend(capsules)
         return self._pos
 
+    @staticmethod
+    def _rgba(color) -> tuple:
+        """筆の色を (R, G, B, A) の整数の組にする（A が無ければ不透明）"""
+        return tuple(int(v) for v in (color[:4] if len(color) >= 4 else (*color[:3], 255)))
+
     def _take_color(self, color):
         """ストロークの筆の 1 色を持つ。color は (R, G, B, A)（human_paint.plan）"""
-        self._value = np.array(color[:4] if len(color) >= 4 else (*color[:3], 255), np.uint8)
+        self._value = np.array(self._rgba(color), np.uint8)
         self.color = tuple(int(v) for v in color[:3])
 
     def _fine(self, r) -> float:
@@ -299,6 +312,7 @@ class ReplayJob:
         self._placed.reshape(-1)[idx] = True
         self.dirty = True
         if len(idx):
+            self._shown_value = tuple(int(v) for v in self._value)
             ys, xs = np.divmod(np.asarray(idx, np.int64), self._layer.shape[1])
             box = (int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1)
             b = self._box
