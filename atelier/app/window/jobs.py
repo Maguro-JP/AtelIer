@@ -216,13 +216,18 @@ class Job(QObject):
         1 回で描く回は、まだ描いていない種と頼みを残し、「再開」でその種から描く。返すのは pausekeep の鍵"""
         from atelier.files import pause_keep as pausekeep
         k = getattr(e, "key", None) or getattr(e.__cause__, "key", None)
-        left = self.seeds[getattr(self, "drawn", 0):] or self.seeds
+        # 止まった枚の位置から先だけを残す。描けた枚数から数えると、先に描けずに飛ばした枚があるとき、保存済みの枚まで再開の範囲に入った（#524）
+        left = self.seeds[getattr(self, "at", getattr(self, "drawn", 0)):] or self.seeds
         job = {"text": self.text, "seeds": left, "style": self.style, "size": list(self.size) if self.size else None,
                "meta": self.meta, "model": getattr(self.studio.painter, "model", "")}
+        failed = list(getattr(self, "failed_seeds", None) or [])
+        if failed:
+            job["failed"] = failed   # 先に描けなかった枚は、再開の範囲（seeds）とも保存済みの枚とも分けて残す
         if k and pausekeep.info(k):
             return k
         k = pausekeep.key("draw", self.text, left[0], self.style)
-        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から）", job)
+        lost = f"。描けなかった種 {'、'.join(map(str, failed))}" if failed else ""
+        pausekeep.save(k, "draw", f"「{self.text[:30]}」を描く途中で一時停止（種 {left[0]} から{lost}）", job)
         if self.resume_key != k:
             self._drop_resumed()   # 再開した前の記録は、新しく残した記録に置き換える（同じ件を 2 つ並べない）
         return k
@@ -280,9 +285,10 @@ class Job(QObject):
         from atelier.app import debug_log as debuglog
         from atelier.ai.engine import Stopped, explain
         from atelier.ai.plus_pipeline import PlusReplayIncomplete
-        self.drawn, self.reasons = 0, []
+        self.drawn, self.reasons, self.failed_seeds = 0, [], []
         many = len(self.seeds) > 1
         for i, seed in enumerate(self.seeds, 1):
+            self.at = i - 1   # 今描いている枚の位置。一時停止の再開はここから（_keep_paused）
             debuglog.log("工程", f"{i}/{len(self.seeds)} 枚目を描きます（種 {seed}）", mem=True)
             self.status.emit(f"{i}/{len(self.seeds)} 枚目を描きます")   # 進みの見出しに何枚目かを出す
             try:
@@ -299,6 +305,7 @@ class Job(QObject):
                 if not many or "描きません" in str(e) or pausekeep.is_pause(e):   # メモリ・時間の打ち切りは一時停止にして残りを残す
                     raise   # 1 枚だけの頼みと、描かない頼み（childsafe）は、今までどおり理由を返して終える
                 self.trace = debuglog.exception(f"{i} 枚目", e)
+                self.failed_seeds.append(seed)
                 self.reasons.append(f"{i} 枚目: {explain(e)}")
                 self.status.emit(f"{i} 枚目は描けませんでした（{explain(e)}）。残りを描きます")
         if many and not self.drawn:
