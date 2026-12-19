@@ -902,7 +902,7 @@ class ColorReplay:
                     # 前の点からこの点まで筆を付けたまま運ぶ（通った所の残りの画素だけを置く）。筆の太さは、この点での形
                     # （この色の筆の太さを決める形。_paint の _fit）に収まる太さまでにし、1 画素の点の筆（半径 1 より細い筆）にはしない
                     size = max(1.0, min(radius, room(x, y)))
-                    if self._dab(last, (x, y), size, mask, (0, 0)):
+                    if (yield from self._sweep_dab(last, (x, y), size, mask, radius)):
                         self._held = (x, y, size)
                         if self._tip is None or math.dist(self._tip, (x, y)) >= max(2.0, radius):
                             yield from self.flush()
@@ -910,6 +910,32 @@ class ColorReplay:
                 yield from self.flush()
         finally:
             self._fit = fit   # 同じ色の次の形は、その色の近さで塗る
+
+    def _sweep_dab(self, start, end, size, mask, radius):
+        """_sweep の 1 区切り（start から end へ筆を付けたまま運ぶ）。区切りが太い筆の半径の半分より長ければ、その長さごとに
+        分けて置き、分けた所ごとに筆先を見せる（置いた所は描く速さ、置く画素の無い所は運ぶ速さで、窓が進める）。置く画素は
+        分けないときと同じ（筆の丸の通る所の和は同じ）。前は塗り終えた所を通って次の残りまでの 15〜55 画素を 1 区切りにし、
+        区切りの画素が一度に現れてから、その道のりの分だけ画面が止まった（336×416 の影で 3.4 秒、B-387）。置いたら True"""
+        piece = max(2.0, self.radius * 0.5)
+        n = max(1, math.ceil(math.dist(start, end) / piece))
+        if n == 1:
+            return self._dab(start, end, size, mask, (0, 0))
+        placed = False
+        a = start
+        for q in range(1, n + 1):
+            b = end if q == n else (start[0] + (end[0] - start[0]) * q / n, start[1] + (end[1] - start[1]) * q / n)
+            if self._dab(a, b, size, mask, (0, 0)):
+                placed = True
+                if q < n:
+                    self._held = (*b, size)
+                    if self._tip is None or math.dist(self._tip, b) >= max(2.0, radius):
+                        yield from self.flush()
+            elif q < n and self._tip is not None and math.dist(self._tip, b) >= max(2.0, radius):
+                yield from self.flush()
+                self._tip, self._glide = b, None
+                yield (*b, size)
+            a = b
+        return placed
 
     def _shapes(self, mask, join):
         """mask の近いかけらを、筆の 4 分の 1 ほどの間で 1 つの形にまとめる（散った細かい点を 1 つずつ別に塗らない）"""
@@ -1131,8 +1157,15 @@ class InkTraceReplay(_PathReplay):
         paths = [[(round(x*w/sw), round(y*h/sh)) for x, y, _ in op["points"]]
                  for op in strokes if op["points"]]
         distance = sum(math.dist(a, b) for path in paths for a, b in zip(path, path[1:]))
-        step = max(2, min(14, distance / max(1, frames - len(paths))))
         radius = max(3, round(max(w,h)/260))
+        step = max(2, min(14, distance / max(1, frames - len(paths))))
+        # 筆の道のりで進める再生（窓の Player._paced_step）では、1 区切り（筆が置いてから見せる所）を筆の半径までにし、次の筆で
+        # 越えるなら先に見せる。1 区切りの画素は一度に現れるので、前の 14 画素まで（越えてから見せるので最大でその 2 倍ほど）の
+        # 区切りは、336×416 のペン（1 コマに 6 画素ほど）で、まとめて描いたあと 1〜2 コマ絵が止まった（B-387）。
+        # 1 コマに 1 区切りで見せる再生は、前のとおり frames コマに収まる区切り
+        paced = self.pace_px_s is not None
+        if paced:
+            step = min(step, radius)
         count=0
         # Even late paths are traced. The duration changes with the path;
         # there is no scene-wide print pass when the budget is reached.
@@ -1146,10 +1179,15 @@ class InkTraceReplay(_PathReplay):
                 n=max(1,math.ceil(math.dist(a,b)/step))
                 for i in range(1,n+1):
                     end=tuple(round(p+(q-p)*i/n) for p,q in zip(a,b))
+                    span=math.dist(start,end)
+                    if paced and changed and travel+span>step:
+                        count+=1
+                        yield *start,radius
+                        travel,changed=0.,False
                     changed=self._dab(start,end,radius) or changed
-                    travel+=math.dist(start,end)
+                    travel+=span
                     start=end
-                    if travel>=step and changed:
+                    if not paced and travel>=step and changed:
                         count+=1
                         yield *end,radius
                         travel,changed=0.,False
