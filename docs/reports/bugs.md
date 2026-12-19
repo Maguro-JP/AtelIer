@@ -2293,3 +2293,6 @@
 
 ## B-313 「直す絵を開く」で読めない絵を選ぶと、知らせが出ずに例外が抜ける（#501）
 - 重さ: 軽い／状態: 直した（claude/FIX-501）／見つけた日: 2026-12-19／知った所: Issue #501／原因: edit_image は作業を読めないときの ValueError だけを受け、作業の残っていない絵を読む replace_with_image の ValueError（壊れた絵・大きすぎる絵）は受けていなかった。読めなければ「開けませんでした」とファイルの道を知らせ、今の絵と直す形の状態（_fix_from、source_path）は前のまま残す／確かめ: 壊れた PNG を選ぶと、直す前は ValueError が抜けて知らせが 0 件、直したあとは知らせが 1 件出て、キャンバスの絵と直す形の状態は前と同じ／試験: tests/test_edit_unreadable_image.py（origin/main で落ち、直したあとで通る）
+
+## B-332 開けなかった作業ファイルが、画面に残った作品の保存キーを外す（#506）
+- 重さ: 重い／状態: 直した（claude/FIX-506）／見つけた日: 2026-12-19／知った所: Issue #506／原因: open_path は作業ファイルを読む前に work_key・inspect_prompt・_fix_from を外し、読めなかったときに戻さなかった。読めなかったあとに描き足した線は、別の絵に替えるときの絵ごとの作業の保存を通らなかった。外すのを読み終えたあとに移した／確かめ: 壊れた A.atelier を開いたあと、直す前は work_key が None で作業の保存が 0 回、直したあとは鍵が残り作業の保存が 1 回／試験: tests/test_open_broken_project_keeps_work_key.py（origin/main で落ち、直したあとで通る）
