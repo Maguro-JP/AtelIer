@@ -56,6 +56,14 @@ class ProInkShadowTest(unittest.TestCase):
         for text in ("1girl, swordswoman", "manga, hatching", "陰影を付けて", "bird hatchling"):
             self.assertFalse(ink_shadow.declined(text), text)
 
+    def test_declined_reads_the_negations_written_in_other_words(self):
+        """#421: 言い方の違う否定（「影を入れないで」「斜線なし」）でも斜線を止める。「影を入れて」は止めない"""
+        for text in ("影はなしで", "影を入れないで", "斜線なし", "ハッチングは入れないで", "輪郭だけ、陰影は描かない",
+                     "影を付けずに", "no shading"):
+            self.assertTrue(ink_shadow.declined(text), text)
+        for text in ("影を入れて", "斜線で影を付けて", "影のある顔", "影がない所に光を足して"):
+            self.assertFalse(ink_shadow.declined(text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

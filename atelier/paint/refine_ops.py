@@ -26,6 +26,8 @@ REGION_MIN = 10      # 手本と下の見え方の差がこれより大きい所
 SPECK = 3            # これより小さい外れ（画素の数）は直さない（紙の目・縁の 1 画素の揺れ）
 PROGRESS_MIN = 0.002   # 誤りがこれだけ減らない回は「進まなかった」とみる
 ERASE_MARGIN = 2.0     # 消しゴムを消す線より広くする幅（直径。左右 1 画素ずつ）
+HOLE_MOST = 9          # 描いた線の中の抜けとみる塊の大きさの上限（画素。3 画素の線の 1 升ほど。私の推測）
+JOIN_PX = 1            # 線の途切れを描き足すとき、手本の線に沿って両側の描いた線へ重ねる長さ（画素。2 ではラフ画の描き足しが線を引く回の 3.1 倍のコマになった。私の推測）
 
 
 def target_ink(sample) -> np.ndarray:
@@ -138,8 +140,36 @@ def refine_lines(layer_rgba: np.ndarray, sample, tool: str, color, round_no: int
     if only is not None:
         missing &= np.asarray(only, bool)
     if missing.sum() >= SPECK:
-        ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=missing)
+        reach = _gaps(missing, t)
+        if only is not None:
+            reach &= np.asarray(only, bool)
+        if reach.sum() >= SPECK:
+            ops += line_ops(sample, tool, color=color, start=start, size_cap=cap, only=reach)
     return ops
+
+
+def _gaps(missing: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """線の描き足しで引く所（#420）。足りない画素だけを渡すと、線の途中の小さな抜けが 1 升の塊になり、離れた所へ点を続けて
+    打った（3 画素の線に 2×2 の抜けを 25 か所空けた試しで、描き足し 24 手のうち 22 手が 3 画素より短い点）。
+    - 描いた線の中の小さな抜け（手本の大きな線の中にある、HOLE_MOST 画素より小さい塊）は点で打たない（線の跡の中の紙の目）
+    - 線の途切れは、手本の線に沿って両側の描いた線まで JOIN_PX 伸ばした所を引き、元の線とつながる 1 本で埋める
+    - 手本そのものが小さい印の所（模様の点）は、点のまま打つ"""
+    lab, n = label(missing)
+    if not n:
+        return missing
+    sizes = np.bincount(lab.ravel(), minlength=n + 1)
+    tl, tn = label(t)
+    tsize = np.bincount(tl.ravel(), minlength=tn + 1)
+    # 塊ごとの手本の塊の大きさ（同じ手本の塊の中の一番大きい物）
+    host = np.zeros(n + 1, np.int64)
+    np.maximum.at(host, lab[missing], tsize[tl[missing]])
+    small = sizes < HOLE_MOST
+    hole = small & (host > HOLE_MOST * 4)
+    hole[0] = True
+    keep = ~hole[lab] & missing
+    if not keep.any():
+        return keep
+    return dilate(keep, JOIN_PX) & t
 
 
 def refine_fill(layer_rgba: np.ndarray, below_rgb: np.ndarray, sample, tool: str, round_no: int, start=(0.0, 0.0),

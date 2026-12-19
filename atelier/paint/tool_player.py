@@ -6,8 +6,9 @@
 
 - 操作（tool_ops.Op）を 1 つずつ実行する。1 本は始めから終わりまで続けて引き、操作の間は道具を上げて移る。
   人の手の速さで描く回は、1 コマで進むストロークは 1 本まで（ストロークを描き終えたコマでは次のストロークを始めない）。
-  速めた回（下の pace）は、コマの予算の分だけ何本も進む。ただし紙に付けて線を引く速さは、どの回も人の手の
-  tool_motion.PRO_SPEED 倍を超えない（pace で縮めるのは、上げて移る・間を置く・持ち替える・点を打つ時間だけ。_paper_seconds）
+  速めた回（下の pace）は、コマの予算の分だけ何本も進む。ただし紙に付けて線を引く速さは、どの回も、線の工程（ラフ画・アタリ・
+  線画・清書）は道具ごとの人の手の速さ（LINE_SPEED 倍）、ほかは tool_motion.PRO_SPEED 倍を超えない（pace で縮めるのは、
+  上げて移る・間を置く・持ち替える・点を打つ時間だけ。_paper_seconds）
 - 速さは道具ごとの上限（tool_motion）の中。1 本の中は入りと抜きが遅く、真ん中が速い。上げて移るときは描くより速く、
   道具か色を替えるときは持ち替えの間を置く
 - 1 回描き終えたら、描いたレイヤーと手本を比べ（refine_ops）、はみ出した所を消しゴムで消してから足りない所を細い道具で
@@ -217,6 +218,10 @@ class ToolPlayer:
     # 合計は変えない。どれも目安で、超えそうなら速めるだけ（止めない・捨てない）。秒の配り方は私の推測
     TOOL_SECONDS = {"pen": CAREFUL_SECONDS - 30.0, "gpen": CAREFUL_SECONDS + 20.0}
     COLOR_SECONDS = PHASE_SECONDS + 2.0   # 塗りから仕上げまで（筆で面を塗る工程）の目安
+    # 線の工程（ラフ画・アタリ・線画・清書）で紙に付けて線を引く速さ。道具ごとの人の手の速さ（tool_motion.TOOLS）の何倍か。
+    # 前は色の工程と同じ PRO_SPEED（4 倍）で、鉛筆が 600 mm/秒、ペンが 240 mm/秒で走り、1 本ずつ線が伸びる様子を追えなかった（#418）。
+    # Pro は速さより質（#453）なので、線は人の手の速さで引く。上げて移る・間・点を縮めるのは前と同じ（pace）
+    LINE_SPEED = 1.0
     CAREFUL_REST = (0.08, 0.2)   # 線画・清書で、1 本引き終えてから次の線を引き始めるまでに置く間（実の秒。線ごとに少し違う間）
 
     def __init__(self, canvas, threaded: bool = True):
@@ -257,7 +262,7 @@ class ToolPlayer:
         self.error = None        # 止まった理由（描いていたレイヤーが無くなった、計算が落ちたなど）。描き終えたときは None
         self.strokes_done = 0
         self.plan_seconds: list = []   # 操作を作るのにかかった秒（回ごと）
-        self.pace = 1.0          # この回の操作を目安に収める速さの倍率（paced のときは tool_motion.PRO_SPEED より小さくしない）
+        self.pace = 1.0          # この回の操作を目安に収める速さの倍率（paced のときは _paper_speed より小さくしない）
         self.paces: list = []    # 回ごとの pace
         self.spent = 0.0         # この工程で、移る・描くに使った実の秒（rate と pace で割った秒）
         self.ops_given = 0       # この工程で受け取った操作の数（描いたストロークの数と比べ、捨てていないかを見る）
@@ -474,22 +479,22 @@ class ToolPlayer:
         return total
 
     def _set_pace(self, ops):
-        """工程の速さの倍率を決める（窓の順番待ちの回は tool_motion.PRO_SPEED）。操作の数も道のりも変えない。
+        """工程の速さの倍率を決める（窓の順番待ちの回は _paper_speed 以上）。操作の数も道のりも変えない。
         2 回目からは（描き足し・色ごとの整え・画素合わせ）初めの回の倍率をそのまま使い、筆の速さを工程の終わりまで一定に保つ。
         回ごとに目安の残りで決め直すと、残りの少ない後半の回ほど速くなり、途中から急に早送りに見えた"""
         if not self.paced:
             self.pace = 1.0
             return
         if not self.paces:
-            # 紙に付けて線を引く速さは tool_motion.PRO_SPEED（人の手の 4 倍）を超えない（_paper_seconds。2026-12-15、利用者の
-            # 「速すぎるのも直せよ」）。人の手の速さ（1 倍）のままでは 1 コマに数画素しか進まなかったので、下げもしない。
+            # 紙に付けて線を引く速さは _paper_speed（線の工程は人の手の速さ、#418）を超えない（_paper_seconds。2026-12-15、利用者の
+            # 「速すぎるのも直せよ」）。線の工程の 4 倍は、1 本ずつ線が伸びる様子を追えなかったので、人の手の速さに下げた（#418）。
             # 線の工程だけは、上げて移る・間を置く・点を打つ時間を、工程の目安に収まるよう縮める（0.1.349 の形）。
             # 0.1.355 で pace を PRO_SPEED に固定したら、ラフ画の描き足しの回（短い印 1,236 本、うち 3 画素より短い点の
             # ような印 799 本）が 1 コマに 1 つずつ 90 秒ほど続き、線を引き終えたあとに点を並べて描いているように見えた（利用者の「また点で描いてる」）
-            self.pace = tool_motion.PRO_SPEED
+            self.pace = self._paper_speed()
             if getattr(self.job, "kind", None) == "line":
                 need = self.ops_seconds(ops) / max(self.rate, 1e-9)   # rate で既に速めた分を引いた実の秒
-                self.pace = max(tool_motion.PRO_SPEED, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
+                self.pace = max(self.pace, need * self.WORK_FACTOR / (self.phase_seconds() * self.SPAN))
         self.paces.append(round(self.pace, 2))
 
     # ---- 進める ----
@@ -628,15 +633,20 @@ class ToolPlayer:
         t = tool_motion.TOOLS.get(op.tool, tool_motion.TOOLS["pen"])
         return op.length / t.speed_px(self.px_mm)
 
+    def _paper_speed(self) -> float:
+        """紙に付けて線を引く速さの上限（人の手の何倍か）。線の工程は LINE_SPEED、ほかは tool_motion.PRO_SPEED"""
+        return self.LINE_SPEED if getattr(self.job, "kind", None) == "line" else tool_motion.PRO_SPEED
+
     def _paper_seconds(self, op) -> float:
         """op を紙に付けて引く時間を、このコマの予算の単位（人の手の秒 × pace）で返す。線を引く速さは、pace がいくら大きくても
-        人の手の tool_motion.PRO_SPEED 倍を超えない（pace が PRO_SPEED より大きい分だけ、引く時間を伸ばして打ち消す）。
+        人の手の _paper_speed 倍（線の工程は LINE_SPEED）を超えない（pace がそれより大きい分だけ、引く時間を伸ばして打ち消す）。
         pace で縮めるのは、紙から上げて移る・間を置く・持ち替える・点を打つ（道のりの無い）時間だけ。
         前は pace を全部の時間に掛け、実寸の swordswoman-front.png ではラフ画の pace が 60.7、線画が 17.2 になり、ラフ画の線が
         1 コマに最大 413 画素（人の手の 61 倍）伸びて、描く様子が見えず一瞬で線が出た"""
         secs = self._draw_seconds(op)
-        if op.length > 0 and self.pace > tool_motion.PRO_SPEED:
-            secs *= self.pace / tool_motion.PRO_SPEED
+        cap = self._paper_speed()
+        if op.length > 0 and self.pace > cap:
+            secs *= self.pace / cap
         return secs
 
     def step(self, dt: float):
