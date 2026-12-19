@@ -2396,3 +2396,6 @@
 
 ## B-366 ATELIER_HOME をほかへ向けると、Designer の拡張のインストーラーが成功と出してもメニューに出ない（#540）
 - 重さ: 軽い／状態: 直した（claude/FIX-540）／見つけた日: 2026-12-19／知った所: Issue #540／原因: FashionDesigner・3DDesigner の install.ps1 は決まった置き場 %ProgramData%\AtelIer\extensions に置くが、本体の起動（atelier/app/main_window.py の main）は data_home()/extensions だけを読み、ATELIER_HOME があるとその下しか見なかった／直し方: atelier/extensions.py に dropin_roots と load_all_dropins を足し、Windows では決まった置き場を ATELIER_HOME と関係なく読み、本体の置き場を後に読んで同じ名前の物を勝たせる／数字: ATELIER_HOME をほかへ向けて決まった置き場に置いた拡張の登録は、0 件から 1 件になる／試験: tests/test_dropins_shared_root.py（origin/main で 5 件中 4 件が誤り・1 件が失敗、直したあとで 5 件通る）
+
+## B-377 Pro の塗りが筆の丸の中に手本の画素を写し、太い丸が通ると複数色の絵が出る（#432、v0.1.363）
+- 重さ: 重い／状態: 直した（main で直っていたことを確かめ、試験を足した。claude/FIX-432）／見つけた日: 2026-12-19／知った所: Issue #432／原因: v0.1.363 の replay_job.ReplayJob._put が、筆の通った画素に画素ごとの手本の色を書いた。2026-12-18 に human_paint.plan が色を選び、1 本のストロークに 1 色だけを置く形へ替わり（decisions.md の 2026-12-18）、#466 で画面の 1 回のコマも 1 色になっていた。追試の絵（赤と青の隣り合う面、線のマスクの有る無し）は試験が無かった／確かめ: 300×320 の赤と青の面で、筆の 1 区切りが 2 色を同時に置いた回は v0.1.363 で線のマスクなし 38 回・あり 83 回、main で 0 回・0 回。main は 1 本のストロークも advance(2) の 1 回も 1 色で、色の面は 1 回の続きで塗り終え、面の中の手本から 8 を超えて外れた画素は 0／試験: tests/test_pro_brush_one_color.py の ProBrushAdjacentFacesTest（v0.1.363 の atelier で落ち、main で通る）

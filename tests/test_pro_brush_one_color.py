@@ -7,6 +7,9 @@
 - 影の膜は明度の効果だけ（黒か白の膜。#449）
 - 画面の 1 回のコマ（advance(n) の 1 回）に、2 つの色を出さない。色を替えるのは、前の色のストロークを描き終えて筆を上げた後のコマ（#466）。
   前は画面のコマが遅れて advance(2) になると、前の色の最後の画素と次の色の最初の画素が同じコマに現れた
+- 赤と青の隣り合う面（線のマスクの有る無しの両方）でも、1 本のストローク・1 回の advance・筆の 1 区切りが置く色は 1 つで、
+  1 つの色の面は 1 回の続きで塗り終える（#432 の 12/18 の追試の絵。v0.1.363 では、線のマスクなしで 3 回、ありで 11 回、
+  1 つの区切りが赤と青を同時に置いた）
 - 仕上げ（手本にそのまま合わせる半透明の膜）は、下の見え方に重ねた結果が、どの画素も手本と FINISH_TOL の内に収まる（#465）。
   前は色を選ぶ近さを膜の値（色×不透明度と不透明度）で測り、下の色が違う画素どうしを 1 色にまとめて、重ねた結果が手本から外れた
   （本物の窓の 160×240 の試験で 36 画素、下の勾配の上の仕上げで 6 画素）
@@ -173,6 +176,65 @@ class ProBrushColorChangeFrameTest(unittest.TestCase):
                 self.assertTrue(ups[i], f"{i} 回目のコマで、筆を上げずに次の色を始めた")
             last = c
         self.assertGreater(changes, 2, "色を替える所が無い（試せていない）")
+
+
+class ProBrushAdjacentFacesTest(unittest.TestCase):
+    """#432 の追試: 赤と青の隣り合う面を、線のマスクの有る無しで塗る"""
+
+    def _faces(self):
+        a = np.full((H, W, 3), 255, np.uint8)
+        a[40:280, 40:150] = (200, 40, 40)
+        a[40:280, 150:260] = (40, 60, 200)
+        under = np.zeros((H, W), bool)
+        under[40:280, 148:152] = True   # 赤と青の境の線（上のレイヤーの清書に隠れる所）
+        under[38:42, 40:260] = True
+        return a, under
+
+    @staticmethod
+    def _watch(job, orig, per, now, mixed_puts, order):
+        """job._put を包み、置いた画素の色を、区切り・ストローク・コマ・塗った順ごとに集める"""
+        def put(idx, *rest):
+            orig(idx, *rest)
+            idx = np.asarray(idx)
+            if len(idx):
+                vals = set(map(tuple, np.unique(job._layer.reshape(-1, 4)[idx], axis=0).tolist()))
+                mixed_puts[0] += len(vals) > 1
+                per.setdefault(job.strokes, set()).update(vals)
+                now.update(vals)
+                for v in sorted(vals):
+                    if not order or order[-1] != v:
+                        order.append(v)
+        return put
+
+    def test_adjacent_red_blue_one_color_each(self):
+        from atelier.paint.replay_job import ReplayJob
+        a, line = self._faces()
+        for name, under in (("線のマスクなし", None), ("線のマスクあり", line)):
+            job = ReplayJob(Image.new("RGB", (W, H), "white"), Image.fromarray(a), np.zeros((H, W, 4), np.uint8),
+                            opaque=True, under=under)
+            per, now, mixed_puts, order = {}, set(), [0], []
+            orig = job._put
+            job._put = self._watch(job, orig, per, now, mixed_puts, order)
+            job.begin()
+            end = time.time() + 300
+            while not job._planned and time.time() < end:
+                time.sleep(0.02)
+            mixed_frames = 0
+            while not job.done:
+                now.clear()
+                job.advance(2)
+                mixed_frames += len(now) > 1
+            with self.subTest(name):
+                self.assertGreater(len(per), 0, "筆が何も置かなかった（試せていない）")
+                self.assertEqual(0, mixed_puts[0], "筆の 1 区切りが 2 色以上を同時に置いた")
+                self.assertEqual({}, {s: len(c) for s, c in per.items() if len(c) > 1}, "1 本のストロークに 2 色以上を置いた")
+                self.assertEqual(0, mixed_frames, "画面の 1 回のコマに 2 色以上が出た")
+                self.assertEqual(len(set(order)), len(order), f"同じ色の面に戻って塗り直した: {order}")
+                L = job.layer_rgba().astype(np.float32)
+                al = L[..., 3:4] / 255.0
+                comp = 255.0 * (1 - al) + L[..., :3] * al
+                d = np.abs(comp - a).max(axis=2)[40:280, 40:260]
+                self.assertEqual(0, int((d > 8).sum()), "赤と青の面が手本の色から外れた画素（塗り残しを含む）")
 
 
 class ProFinishCompositeTest(unittest.TestCase):
