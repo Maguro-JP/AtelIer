@@ -11,11 +11,16 @@ import re
 
 from atelier.ai import stroke_shapes as sh
 
-_NO_HATCH = re.compile(r"ハッチング(?:なし|無し|不要)|影(?:なし|無し)|\b(?:no|without)\s+(?:hatch(?:ed|ing)?|shadows?)\b")
+# 影・斜線の語のすぐ後（助詞を 1 つ挟んでよい）に否定が来たら、斜線を断ったと読む（#421。「影なし」だけを見ていたので、
+# 「影を入れないで」「斜線なし」「陰影は描かない」で斜線が付いた）。「影がない所」のような形の説明は断りとしない
+_NO_HATCH = re.compile(
+    r"(?:ハッチング|斜線|影)(?:は|を|も)?\s*"
+    r"(?:なし|無し|不要|いらない|要らない|禁止|(?:入れ|いれ|描か|書か|かか|付け|つけ)(?:ない|ず))"
+    r"|\b(?:no|without)\s+(?:cross-?)?(?:hatch(?:ed|ing)?|shadows?|shading)\b")
 
 
 def declined(text: str) -> bool:
-    """頼みが線の影を断っているか（「影なし」「ハッチングなし」「no shadows」など）"""
+    """頼みが線の影を断っているか（「影なし」「影を入れないで」「斜線なし」「no shadows」など）"""
     return bool(_NO_HATCH.search(text.casefold()))
 
 
