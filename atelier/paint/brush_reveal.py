@@ -1150,7 +1150,7 @@ class Player:
         if self._replay is not None:
             self.failed = ""
             self._pace_budget, self._pace_last, self._pace_from, self._pace_lift = 0.0, None, None, None
-            self._pace_lift_due = False
+            self._pace_lift_due, self._pace_up, self._pace_air = False, True, 0.0
             self.timer.start()
             return
         # 途中の絵はキャンバスに重ねない（覗く窓は外した）。レイヤーに描き込むときは今見えている絵から始める
@@ -1257,14 +1257,22 @@ class Player:
         self._tip(self.tip_at(self.t), self.plan.tip_kind(self.t), drawing=self.plan.is_drawing(self.t))
 
     PACE_MOST_STEPS = 400   # 1 コマで進める再生の区切りの数の上限（区切りの細かい再生で、1 コマの計算が長くならないように）
+    # 筆を上げて移る道のりと、画素を置かない区切りを、筆を上げて移る速さ（replay.travel_px_s）の何倍で払うか。画素を置かない間は
+    # 絵が変わらないので、速く運ぶ。336×416 の Plus の 1 回で、上げて移る道のりは 1 倍の速さで合わせて 63 秒あり、そのほとんどが
+    # 絵の変わらない間だった。値は私の推測
+    PACE_TRAVEL_X = 4.0
 
     def _paced_step(self, pace: float):
         """筆の道のりで進める再生（replay.pace_px_s を持つ Plus の再生）。実際に経った時間 × pace（画素／秒）の道のりだけ、
         再生の区切り（replay.step）を進めてから 1 コマ見せる。区切りの大きさは再生ごと・工程ごとに違い、前は 1 コマに 1 区切り
         だったので、区切りの大きい工程は速すぎ、小さい工程は遅すぎた。進みすぎた分は次のコマで筆を止めて返す（None を返す）。
-        筆を上げる区切り（None）はそのコマで見せて止まる。上げて次の所へ移る道のりは、筆を上げて移る速さ（replay.travel_px_s。
-        無ければ描く速さ）で払う。前の 1 回ごとに人の手の上げ下ろしの秒（tool_motion.PEN_LIFT_S）を払う形では、線の工程の
-        数百回の上げ下ろしで、描く時間より待つ時間が長くなった"""
+        画素を置く区切りは描く速さ（pace）で払う。筆を上げて次の所へ移る道のりと、紙に付けたまま画素を置かない区切り（滑らせる・
+        塗り終えた所を通る運び）は、筆を上げて移る速さ（replay.travel_px_s。無ければ描く速さ）の PACE_TRAVEL_X 倍で払う。画素を
+        置かない間は絵が変わらない（筆の印も出さない。F103）ので、描く速さで払うと、その間ずっと絵が止まって見えた（B-387）。
+        筆を上げる区切り（None）は、筆を上げたコマ（筆先を消し、新しい画素を出さないコマ）を 1 つ見せる。筆を下ろして見せた
+        コマのあとは必ず見せる（上げずに離れた所へ跳んで見えないように。tests/test_plus_paint_lifts_between_strokes.py）。
+        上げたコマを見せたあとに続けて来る筆を上げる区切りは、コマを分けずにそのまま上げて移る。上げて移る道のりは、上げたコマの
+        間に貯まった道のりから先に払い、余りは描く所に回さない"""
         import math
         import time
         now = time.monotonic()
@@ -1272,20 +1280,23 @@ class Player:
         tick = self.TICK_MS / 1000.0
         dt = tick if self._pace_last is None else min(self.MAX_LAG, max(tick, now - self._pace_last))
         self._pace_last = now
+        was = self._pace_budget
         self._pace_budget = min(self._pace_budget + pace * dt, pace * self.MAX_LAG)
         replay = self._replay
         if getattr(self, "_pace_lift_due", False):
             # 前のコマの途中で筆を上げた。上げた筆先はこのコマで見せる（筆を上げたコマで新しい画素が出ないように）
             self._pace_lift_due = False
-            picture = getattr(replay, "picture", None)
-            return (picture() if picture is not None else None), None
+            return self._pace_lifted(was)
         if self._pace_budget <= 0:
             return None
         step, picture = getattr(replay, "step", None), getattr(replay, "picture", None)
         if step is None or picture is None:   # 区切りだけを進める口の無い再生は、1 コマに 1 区切り
             step = picture = None
+        air = (getattr(replay, "travel_px_s", None) or pace) * self.PACE_TRAVEL_X
+        unknown = object()   # 画素を置いたかを知らせない再生（_dirty を持たない）は、どの区切りも画素を置いたものとして払う
         tip = frame = shown = None
         for taken in range(self.PACE_MOST_STEPS):
+            before = getattr(replay, "_dirty", unknown)
             try:
                 if step is not None:
                     tip = step()
@@ -1296,30 +1307,49 @@ class Player:
                     raise   # 前のコマで最後の絵を見せ終えた。ここで工程を終える
                 break   # このコマの途中で終わりまで進んだ。このコマで最後の絵を見せ、次のコマで終える
             if tip is None:
-                if not taken and getattr(replay, "waiting", False):
-                    # 再生が絵の用意を待つだけのコマ。待つ間は筆の道のりを貯めない（Plus の塗り。#437 で画面の糸を待たせずに
-                    # 返すようにしたので、貯めると待ち終えた筆が貯めた分だけ速く走った）
-                    self._pace_budget = 0.0
                 if self._pace_from is not None:
                     self._pace_lift = self._pace_from
                 self._pace_from = None
-                if taken and shown is not None:
+                waiting = getattr(replay, "waiting", False)
+                if waiting and not taken:
+                    # 再生が絵の用意を待つだけのコマ。待つ間は筆の道のりを貯めない（Plus の塗り。#437 で画面の糸を待たせずに
+                    # 返すようにしたので、貯めると待ち終えた筆が貯めた分だけ速く走った）
+                    self._pace_budget = 0.0
+                if shown is not None:
                     # このコマで置いた画素は、置いた筆先と一緒に見せ、筆を上げるのは次のコマ
                     self._pace_lift_due = True
                     tip = shown
-                break
+                    break
+                if not taken and not waiting and step is not None and not getattr(self, "_pace_up", True):
+                    return self._pace_lifted(was)   # 筆を下ろして見せたあとの筆を上げる区切りは、このコマで筆を上げて見せる
+                if waiting or step is None:
+                    break
+                continue   # 上げたコマを見せたあとは、このコマのまま上げて移り、次のストロークへ進む
             here = (float(tip[0]), float(tip[1]))
+            painted = before is unknown or getattr(replay, "_dirty", None) is not before
             if self._pace_from is not None:
-                self._pace_budget -= math.dist(self._pace_from, here)
+                gap = math.dist(self._pace_from, here)
+                self._pace_budget -= gap if painted else gap * pace / air
             elif getattr(self, "_pace_lift", None) is not None:
-                air = getattr(replay, "travel_px_s", None) or pace
-                self._pace_budget -= math.dist(self._pace_lift, here) * pace / air
-                self._pace_lift = None
+                # 上げたコマの間に貯まった分（_pace_air）から先に払う。余りは描く所に回さない（上げたあとに筆が速く走らない）
+                cost = math.dist(self._pace_lift, here) * pace / air
+                self._pace_budget -= max(0.0, cost - getattr(self, "_pace_air", 0.0))
+                self._pace_lift, self._pace_air = None, 0.0
             self._pace_from = here
             shown = tip
             if self._pace_budget <= 0 or step is None:
                 break
+        self._pace_up = tip is None
         return (picture() if picture is not None else frame), tip
+
+    def _pace_lifted(self, was: float):
+        """筆を上げたコマを見せる（筆先を消し、絵は前のコマのまま）。このコマで貯まった道のりは、上げて移る道のりにだけ使う"""
+        gained = max(0.0, self._pace_budget - was)
+        self._pace_budget = was
+        self._pace_air = getattr(self, "_pace_air", 0.0) + gained
+        self._pace_up = True
+        picture = getattr(self._replay, "picture", None)
+        return (picture() if picture is not None else None), None
 
     def _phase_frame_end(self, start: float, stop: float) -> float:
         """描き終わりと次の筆の入りを別々のフレームにする。"""

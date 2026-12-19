@@ -44,20 +44,24 @@ def player():
 
 
 def play(replay, pace):
-    """1 コマ 16 ミリ秒で最後まで流す。返すのは (筆を下ろしていたコマの数, 筆が通った道のり, 最後の絵)。
-    筆を上げたコマ（区切りが None のコマ）は数えない。道のりは見せたコマの間ではなく、区切りごとに足す"""
+    """1 コマ 16 ミリ秒で最後まで流す。返すのは (筆を下ろしていたコマの数, 筆が画素を置きながら通った道のり, 最後の絵)。
+    筆を上げたコマ（区切りが None のコマ）は数えない。道のりは見せたコマの間ではなく、区切りごとに足す。画素を置かない区切り
+    （滑らせる・塗り終えた所を通る運び）は描く速さではなく速く運ぶ（B-387）ので、描く速さの物差しから外す。画素を置いたかを
+    知らせない再生（_dirty を持たない）は、どの区切りも数える"""
     from atelier.app.window.image_convert import qimage_to_pil
     p = player()
     p._replay = replay
     walked = [0.0, None]
     inner = replay.step
+    unknown = object()
 
     def step():
+        before = getattr(replay, "_dirty", unknown)
         tip = inner()
         if tip is None:
             walked[1] = None
         else:
-            if walked[1] is not None:
+            if walked[1] is not None and (before is unknown or replay._dirty is not before):
                 walked[0] += math.dist(walked[1], tip[:2])
             walked[1] = tip[:2]
         return tip
