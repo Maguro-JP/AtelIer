@@ -2417,8 +2417,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         redone = {}
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
-            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
         strokes = human_order(strokes, canvas.size, ink_reference())
+        if cleanup:
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）。描いた順と向きのまま持つ
         image = pencil_picture(strokes, canvas.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("構図からペンで描ける線がありません")
@@ -2517,8 +2518,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         redone = {}
         if cleanup:
             strokes = redo_cleanup(strokes, redone) if ink_retry else strokes
-            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）
         strokes = human_order(strokes, draft.size, raw)
+        if cleanup:
+            st["cleanup_strokes"] = strokes   # 検品で戻ったとき、崩れに掛からない線を残すために持つ（#419）。描いた順と向きのまま持つ
         image = pencil_picture(strokes, draft.size)
         if image is None or image.convert("L").getextrema()[0] == 255:
             raise RuntimeError("元の絵からペンで描ける線がありません")

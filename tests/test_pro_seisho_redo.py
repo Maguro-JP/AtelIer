@@ -20,7 +20,9 @@ STRAY = [(8.0, 10.0), (40.0, 14.0), (36.0, 30.0)]   # 空の隅（元絵にも�
 
 
 def _key(stroke):
-    return tuple(tuple(round(v, 3) for v in p[:2]) for p in stroke["points"])
+    # 線は人が描く順（ink_order）で近い方の端から引くので、引き直さずに残した線も向きが逆になることがある。向きは問わない
+    pts = tuple(tuple(round(v, 3) for v in p[:2]) for p in stroke["points"])
+    return min(pts, pts[::-1])
 
 
 class ProSeishoRedoTest(unittest.TestCase):
