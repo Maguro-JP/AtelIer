@@ -538,6 +538,15 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
     todo = np.asarray(ink, bool).copy()
     if todo.shape != a.shape[:2] or not todo.any():
         return picture.convert("RGB")
+    orig = a.copy()
+    if ink_rgb is None:
+        ink_rgb = np.zeros_like(orig)
+    to_ink = np.abs(orig - np.asarray(ink_rgb, np.float32)).max(axis=2)
+    # 線の芯に重なっていても、手本の色が近くの線でない画素の色に線の色より近ければ、そこに描かれているのは面の色（埋めない）。
+    # 線の色に近い暗い面（LINE_NEAR の内）は線とみなされ、紙の隣では紙の白で、面の境目では両側の平均の色で埋まり、
+    # 仕上げの筆が暗い面に白や混ざった色を置いた（docs/knowledge/accuracy.md「線の芯に重なった面の色」）
+    face = todo & (_near_face(orig, todo) < to_ink)
+    todo &= ~face
     known = ~todo
     for _ in range(max(a.shape[:2])):
         if not todo.any():
@@ -561,16 +570,39 @@ def fill_under_lines(picture: Image.Image, ink: np.ndarray, ink_rgb: np.ndarray 
         todo = todo & ~grow
     # 埋めるのは、手本がそこで線の色で描かれている画素だけ（手本が線の下も面の色で描いていれば、その色のまま）。
     # 明るさだけで線とみると、紙の隣の青い服や肌の縁まで紙の色で埋めて、塗りのレイヤーに穴が開いた
-    orig = np.asarray(picture.convert("RGB"), np.float32)
-    if ink_rgb is None:
-        ink_rgb = np.zeros_like(orig)
-    line = np.abs(orig - np.asarray(ink_rgb, np.float32)).max(axis=2) <= LINE_NEAR
-    out = np.where((np.asarray(ink, bool) & line)[..., None], a, orig)
+    line = to_ink <= LINE_NEAR
+    out = np.where((np.asarray(ink, bool) & line & ~face)[..., None], a, orig)
     return Image.fromarray(np.clip(np.round(out), 0, 255).astype(np.uint8))
+
+
+def _near_face(orig: np.ndarray, ink: np.ndarray) -> np.ndarray:
+    """線の芯の各画素の色と、FACE_REACH 画素の内にある線の芯でない画素の色との差（各色の差の最大）の一番小さい値。
+    線の芯でない画素と、近くに線でない画素が無い画素は無限大。線の芯の画素だけを測る（絵全体を測ると 768×1152 で 2 秒かかった）"""
+    h, w = ink.shape
+    r = FACE_REACH
+    best = np.full((h, w), np.inf, np.float32)
+    ys, xs = np.nonzero(ink)
+    if not len(ys):
+        return best
+    here = orig[ys, xs]
+    near = np.full(len(ys), np.inf, np.float32)
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            if not (dy or dx):
+                continue
+            y, x = ys + dy, xs + dx
+            ok = (y >= 0) & (y < h) & (x >= 0) & (x < w)
+            y, x = np.clip(y, 0, h - 1), np.clip(x, 0, w - 1)
+            ok &= ~ink[y, x]
+            d = np.abs(orig[y, x] - here).max(axis=1)
+            near = np.where(ok & (d < near), d, near)
+    best[ys, xs] = near
+    return best
 
 
 PAPER_MIN = 250    # fill_under_lines: 紙の白とみる画素（各色の最小。refine の紙の見方と同じ）
 PAPER_WEIGHT = 0.01   # fill_under_lines: 紙の白の画素の重み（色のある画素が隣に 1 つでもあれば、その色で埋める。私の推測）
+FACE_REACH = 3     # fill_under_lines: 線の芯の画素が面の色かを、この画素数の内の線でない画素の色と比べて決める（私の推測）
 LINE_NEAR = 48     # fill_under_lines: 清書の線の色とこれ以内の手本の画素を、線が描かれた画素とみる（各色の差の最大。私の推測）
 
 
