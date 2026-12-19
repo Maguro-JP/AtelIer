@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 from urllib.parse import quote
 from urllib.parse import urlparse
+import hashlib
 import hmac
 import json
 import socket
@@ -84,6 +85,11 @@ def lan_address() -> str:
         return "127.0.0.1"
     finally:
         s.close()
+
+
+def picture_id(path: str) -> str:
+    """絵の置き場所から作る識別子。一覧の番号は新しい絵が来るとずれるので、開いた絵はこれで指す（#497）"""
+    return hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:16]
 
 
 def _picture(path: str | None) -> Path | None:
@@ -180,14 +186,20 @@ class PhoneServer:
         with self._lock:
             names = [Path(p).name for p in self._images]
             out = dict(self._status, images=list(range(len(names))), names=names,
+                       ids=[picture_id(p) for p in self._images],
                        queue=list(self._queue), current=self._current)
             now = self._now
         out["now"] = _picture(now) is not None
         return out
 
-    def _image_path(self, n: int) -> Path | None:
+    def _image_path(self, n: int, pid: str = "") -> Path | None:
+        """pid があれば識別子で引き、番号は使わない。一覧がずれて同じ番号を別の絵が使っていても、
+        別の絵を開いていた絵として返さない（外れた絵は None）。pid の無い古いリンクだけ番号で引く"""
         with self._lock:
-            p = self._images[n] if 0 <= n < len(self._images) else None
+            if pid:
+                p = next((x for x in self._images if picture_id(x) == pid), None)
+            else:
+                p = self._images[n] if 0 <= n < len(self._images) else None
         return _picture(p)
 
     def _now_path(self) -> Path | None:
@@ -268,8 +280,12 @@ class PhoneServer:
                 elif path == "/status":
                     self._send(200, "application/json; charset=utf-8", json.dumps(server._snapshot(), ensure_ascii=False).encode())
                 elif path.startswith("/image/") and path[7:].isdigit():
-                    p = server._image_path(int(path[7:]))
-                    if p is None:
+                    pid = parse_qs(parsed.query).get("id", [""])[0]
+                    p = server._image_path(int(path[7:]), pid)
+                    if p is None and pid:
+                        # 開いていた絵が最新の一覧から外れた。別の絵で代えず、外れたことを返す（#497）
+                        self._send(410, "text/plain; charset=utf-8", "その絵は一覧から外れました".encode())
+                    elif p is None:
                         self._send(404, "text/plain; charset=utf-8", "その絵はありません".encode())
                     elif parse_qs(parsed.query).get("dl", [""])[0] == "1":
                         # 「保存」が押されたときだけ、添付として返して端末に残させる（普段の表示は今までどおり）
