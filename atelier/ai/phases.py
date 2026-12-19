@@ -1627,6 +1627,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if scene:
             out, rows = measure_rough(img)
             st["thumb"], st["seed_pick"] = out, s
+            # 場面の構図ラフは色の塊と形の線で描き、細部と明暗（ROUGH_DETAIL_ONLY）は描かない。その線をここで鉛筆のスケッチから取り、
+            # アタリの後の描き込みラフで描く（Issue #453）。前は場面では取らず、描き込みラフが 0 本のまま前の工程の絵が出た（Issue #488）
+            from atelier.ai import rough_strokes
+            try:
+                sketch, _ = rough_strokes.pencil_plan(raw, figure=False, **({"tidy": False} if prefer_quality else {}))
+            except Exception as e:   # noqa: BLE001  線が取れなくても工程は続ける（描き込みラフは描けなかったと記録する）。訳は知らせる
+                say(f"描き込みラフの線を作れませんでした（{type(e).__name__}: {e}）")
+                sketch = []
+            st["rough_detail"] = rough_medium([line for line in sketch if line.get("what") in ROUGH_DETAIL_ONLY])
             if not only_draw and not prefer_quality:
                 tell_base(raw)
         # ラフ画: 土台の骨組みと大きな形から、鉛筆のストロークを大きい形から 1 本ずつ描いた絵（F97）が、この工程の成果。
@@ -5468,10 +5477,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = save_img(got["display"], i, names[i], shown=got.get("shown", img),
                                               strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "kept": True})
-                    elif img is not None and own_layer(i) not in shown_layers and names[i] != "仕上げ":
+                    elif img is not None and own_layer(i) not in shown_layers and names[i] not in ("仕上げ", "描き込みラフ"):
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）。仕上げは描き終わりの絵が
-                        # 仕上げのレイヤーに届くので渡さない（渡すと、変わらない絵で「仕上げ（直し）」のレイヤーが立った）
+                        # 仕上げのレイヤーに届くので渡さない（渡すと、変わらない絵で「仕上げ（直し）」のレイヤーが立った）。
+                        # 描き込みラフも渡さない。この工程の img は前の工程の絵（アタリの下描き）そのままで、描き込んだ線（display）が
+                        # 無い回に渡すと、窓がその絵を鉛筆でなぞり直し、0 本と記録した工程のレイヤーに前の工程の絵が出た（Issue #488）
                         show_phase(img, i, strokes=got.get("strokes"))
                     if got.get("lines") is not None:
                         # アタリの色鉛筆の線（骨組みの線とパースの線。F97）とそのストローク。アタリのレイヤーにはこの線だけを渡す。
