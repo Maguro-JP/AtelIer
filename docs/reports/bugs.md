@@ -2293,3 +2293,6 @@
 
 ## B-313 「直す絵を開く」で読めない絵を選ぶと、知らせが出ずに例外が抜ける（#501）
 - 重さ: 軽い／状態: 直した（claude/FIX-501）／見つけた日: 2026-12-19／知った所: Issue #501／原因: edit_image は作業を読めないときの ValueError だけを受け、作業の残っていない絵を読む replace_with_image の ValueError（壊れた絵・大きすぎる絵）は受けていなかった。読めなければ「開けませんでした」とファイルの道を知らせ、今の絵と直す形の状態（_fix_from、source_path）は前のまま残す／確かめ: 壊れた PNG を選ぶと、直す前は ValueError が抜けて知らせが 0 件、直したあとは知らせが 1 件出て、キャンバスの絵と直す形の状態は前と同じ／試験: tests/test_edit_unreadable_image.py（origin/main で落ち、直したあとで通る）
+
+## B-334 CharacterDesigner からの引き継ぎで、置き場の外の同じ名前・同じ大きさの別の絵が 1 枚にまとまる（#508）
+- 重さ: 重い／状態: 直した（claude/FIX-508）／見つけた日: 2026-12-19／知った所: Issue #508／原因: migrate._place_picture は library/works の写し先に同じ名前の物があると、大きさが同じだけで「前に写した物」とみなした。中身の違う 2 枚目は 1 枚目の道を割り当てられ、merge_library が一覧の行を重なりとして外した。中身まで同じ（filecmp.cmp の shallow=False）ときだけ同じ物とし、違えば別の名前で写す／確かめ: dirA/scene.png と dirB/scene.png（同じ 64 バイト、中身は別）で、直す前は (足した行, 写した絵) が (1, 1)、直したあとは (2, 2)。やり直しの引き継ぎは (0, 0) で works の絵は 2 枚のまま。元の絵は残る／試験: tests/test_migrate_same_name_pictures.py（origin/main で落ち、直したあとで通る）
