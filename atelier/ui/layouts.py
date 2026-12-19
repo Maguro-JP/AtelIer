@@ -502,24 +502,42 @@ def restore(w, data: dict) -> bool:
     return bool(ok)
 
 
+# QSettings はキーの「/」「\\」を階層の区切りとして読む。利用者の付けた名前をそのままつなぐと、
+# 保存できたように見えて childKeys の一覧に出ず、起動し直すと呼び出せなかった（#522）。
+# 区切りの文字と「%」だけを置き換え、前の版で保存した普通の名前のキーは変えない。
+_KEY_ESCAPES = (("%", "%25"), ("/", "%2F"), ("\\", "%5C"))
+
+
+def settings_key(group: str, name: str) -> str:
+    for a, b in _KEY_ESCAPES:
+        name = name.replace(a, b)
+    return f"{group}/{name}"
+
+
+def name_from_key(key: str) -> str:
+    for a, b in reversed(_KEY_ESCAPES):
+        key = key.replace(b, a)
+    return key
+
+
 def saved_names(store) -> list[str]:
     store.beginGroup("layouts")
-    names = sorted(store.childKeys())
+    names = sorted(name_from_key(k) for k in store.childKeys())
     store.endGroup()
     return names
 
 
 def save(w, store, name: str):
-    store.setValue(f"layouts/{name}", json.dumps(snapshot(w)))
+    store.setValue(settings_key("layouts", name), json.dumps(snapshot(w)))
 
 
 def load(w, store, name: str) -> bool:
-    raw = store.value(f"layouts/{name}")
+    raw = store.value(settings_key("layouts", name))
     return bool(raw) and restore(w, json.loads(raw))
 
 
 def remove(store, name: str):
-    store.remove(f"layouts/{name}")
+    store.remove(settings_key("layouts", name))
 
 
 def export(w, path: str, name: str = ""):
