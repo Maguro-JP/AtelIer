@@ -817,4 +817,6 @@ class ToolPlayer:
         if st is None:
             self.canvas.hide_detail()
         else:
-            self.canvas.show_detail(st[0] + PIXEL_CENTER, st[1] + PIXEL_CENTER, st[2], st[5])
+            # 円の輪と筆の中央の点は今のストロークの色で出す（F143）。消しゴムは色を渡さず、前と同じ見え方にする
+            color = None if st[4] == "eraser" or st[3] is None else st[3]
+            self.canvas.show_detail(st[0] + PIXEL_CENTER, st[1] + PIXEL_CENTER, st[2], st[5], color=color)

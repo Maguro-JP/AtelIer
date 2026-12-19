@@ -1,6 +1,7 @@
 """AI が描く様子の再生で、いま描いている所を見せる（筆の大きさの円はいつも、枠と小窓は細かい所だけ。Canvas.show_detail が使う）。
 
 - 全体の絵の上: 筆が紙に付いている間はいつも、筆の大きさの円（外縁。太さの輪だけ。筆先の印や筆の絵は出さない）。
+  円の輪と筆の中央の点は今のストロークの色で描き、外側に明暗の逆の細い縁を付ける（F143。消しゴムは白と濃い灰の輪のまま）。
   細かい所を描いている間は、いま描いている所を囲む枠も出す
 - 画面の隅の小窓（ワイプ）: 枠の中を拡大した絵。小窓の中でも、筆の大きさの円を出す
 
@@ -29,6 +30,7 @@ FRAME_SCREEN_MAX = 80.0
 INSET_PX = 200           # 小窓の一辺の上限（画面の画素）
 INSET_SHARE = 0.4        # 小窓の一辺は、キャンバスの画面の短い辺のこの割合まで（小さい窓で絵を覆い隠さない）
 INSET_MARGIN = 12        # 小窓と画面の端の間
+DOT_SCREEN_R = 3.0       # 筆の中央の今の色の点の半径（画面の画素）。筆の大きさにかかわらず見える直径 6 画素の点にする（私の推測）
 MIN_RING_SCREEN = 9.0    # 全体の絵の上の円の半径の下限（画面の画素）。細かい所を描く細い筆でも、どこを描いているかを見失わない大きさにする（2.5 では見失った）。小窓の中は実の大きさ
 
 
@@ -43,6 +45,7 @@ class DetailInset:
         self.frame = None      # (x0, y0, side) 絵の画素。None なら出していない
         self.last_detail = None
         self.ring_only = False  # 細かくない所でも、筆の大きさの円だけを出している（feed の ring。枠と小窓は出さない）
+        self.color = None      # 今のストロークの色 (r, g, b)。None は消しゴムなど色の無い道具で、円は前と同じ白と濃い灰の 2 重
         self.widget = None
         self._dirty = None     # 前に描いた前景の四角（画面）。動いたら前と今の両方を描き直す
 
@@ -76,12 +79,18 @@ class DetailInset:
         return max(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * r
 
     # ---- 動かす ----
-    def feed(self, x: float, y: float, r: float, drawing: bool = True, ring: bool = True):
+    def feed(self, x: float, y: float, r: float, drawing: bool = True, ring: bool = True, color=None):
         """drawing は筆が紙に付いているか。上げて移る間は円だけを動かし、動いた範囲には数えない
         （細かい所から次の細かい所へ移るたびに、範囲が広いと見て消さないように）。
         ring は、細かくない所（太い筆・広い塗り・長い線）でも描いている間は筆の大きさの円だけを出すか（既定で出す。Pro・Plus とも。
-        枠と小窓は細かい所だけ）。False は円も細かい所だけにする前の形（B-362 で既定から外した）"""
+        枠と小窓は細かい所だけ）。False は円も細かい所だけにする前の形（B-362 で既定から外した）。
+        color は今のストロークの色 (r, g, b)。円の輪と筆の中央の点をこの色で描く（F143）。None（消しゴム）は前と同じ見え方"""
         now = self.clock()
+        new = None if color is None else tuple(max(0, min(255, int(v))) for v in tuple(color)[:3])
+        if new != self.color:
+            self.color = new
+            if self.widget is not None and self.widget.isVisible():
+                self.widget.update()
         self.tip = (float(x), float(y), max(0.0, float(r)))
         if drawing:
             self.trail.append((now, *self.tip))
@@ -172,7 +181,7 @@ class DetailInset:
         if self.frame is not None:
             fx, fy, side = self.frame
             box = QRectF(fx, fy, side, side).united(box)
-        return self.canvas.mapFromScene(box).boundingRect().adjusted(-4, -4, 4, 4)
+        return self.canvas.mapFromScene(box).boundingRect().adjusted(-5, -5, 5, 5)
 
     def paint_overlay(self, painter):
         """Canvas.drawForeground から呼ぶ（場面の座標）。白い縁と濃い線の 2 重で、白い紙でも濃い色の上でも見える"""
@@ -195,19 +204,45 @@ class DetailInset:
             for pen in (halo, line):
                 painter.setPen(pen)
                 painter.drawRect(rect)
-        ring_halo = QPen(QColor(255, 255, 255, 220), 2.5)
-        ring_halo.setCosmetic(True)
-        ring = QPen(QColor(20, 20, 20, 235), 1.0)
-        ring.setCosmetic(True)
-        for pen in (ring_halo, ring):
-            painter.setPen(pen)
-            painter.drawEllipse(QPointF(x, y), rr, rr)
+        draw_ring(painter, QPointF(x, y), rr, self.color, DOT_SCREEN_R / self.scale(), cosmetic=True)
         painter.restore()
 
     def _inset(self):
         if self.widget is None:
             self.widget = _InsetView(self)
         return self.widget
+
+
+def edge_rgb(color):
+    """色の輪と点の外側の縁の色。明るい色には暗い縁、暗い色には明るい縁（白い紙の上でも黒い線の上でも見えるように）"""
+    r, g, b = color
+    return (25, 25, 25) if 0.299 * r + 0.587 * g + 0.114 * b >= 128 else (245, 245, 245)
+
+
+def draw_ring(painter, center, rr, color, dot_r, cosmetic=False):
+    """筆の大きさの円と、筆の中央の今の色の点を描く。color が None（消しゴム）なら前と同じ白と濃い灰の 2 重の輪だけ"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QBrush, QColor, QPen
+
+    def pen(rgb, a, w):
+        p = QPen(QColor(*rgb, a), w)
+        p.setCosmetic(cosmetic)
+        return p
+
+    painter.setBrush(Qt.NoBrush)
+    if color is None:
+        for p in (pen((255, 255, 255), 220, 2.5), pen((20, 20, 20), 235, 1.0)):
+            painter.setPen(p)
+            painter.drawEllipse(center, rr, rr)
+        return
+    edge = edge_rgb(color)
+    for p in (pen(edge, 230, 4.0), pen(color, 255, 2.0)):   # 縁の上に今の色の輪（幅 2 の色の両側に 1 画素ずつ縁が出る）
+        painter.setPen(p)
+        painter.drawEllipse(center, rr, rr)
+    painter.setPen(pen(edge, 230, 1.0))
+    painter.setBrush(QBrush(QColor(*color)))
+    painter.drawEllipse(center, dot_r, dot_r)
+    painter.setBrush(Qt.NoBrush)
 
 
 def _inset_class():
@@ -269,11 +304,7 @@ def _inset_class():
             x, y, r = o.tip
             c = QPointF(inner.left() + (x - fx) * k, inner.top() + (y - fy) * k)
             rr = max(1.5, r * k)
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(255, 255, 255, 220), 2.5))
-            p.drawEllipse(c, rr, rr)
-            p.setPen(QPen(QColor(20, 20, 20, 235), 1.0))
-            p.drawEllipse(c, rr, rr)
+            draw_ring(p, c, rr, o.color, DOT_SCREEN_R)
             p.setPen(QPen(QColor(30, 110, 255), 2))
             p.drawRect(QRectF(self.rect()).adjusted(1, 1, -1, -1))
             p.end()
