@@ -2871,7 +2871,8 @@ class Studio:
         try:
             got=plus_pipeline.run(self.painter,f"{prompt}, {style}" if style else prompt,seed,size,keep,
                                   say=say,on_stage=on_stage,stop=stop,inspection_prompt=text,
-                                  be_inspected=lambda im, requested: plus_pipeline.inspect(im,requested,tags=prompt))
+                                  be_inspected=lambda im, requested, stop=lambda: None:
+                                      plus_pipeline.inspect(im,requested,tags=prompt,stop=stop))
         except plus_pipeline.PlusReplayIncomplete as error:
             # The rendered work was not completed. Keep a separate partial
             # for recovery, never report the untouched guide as completed art.

@@ -219,16 +219,47 @@ class PlusReviewStopTest(unittest.TestCase):
                 self.assertTrue(held.wait(10), "試験の前提: 検品が始まった")
                 flag.set()   # 筆を見せ終えたあと、検品の途中で止める
                 t0 = time.monotonic()
-                t.join(2)
+                t.join(5)   # 検品は 10 秒止めてある。混んだ機械でも、止めたあと 5 秒で抜ければ検品を待っていない
                 left = t.is_alive()
                 spent = time.monotonic() - t0
             finally:
                 release.set()
                 t.join(10)
         self.assertFalse(left, "止めたのに、検品の終わりを待っている")
-        self.assertLess(spent, 2)
+        self.assertLess(spent, 5)
         self.assertEqual(out.get("result"), "stopped")
         self.assertNotIn("仕上がりの確認", stages)
+
+    def test_review_that_takes_stop_ends_too(self):
+        """本物の検品（engine が渡す stop を受け取る形）は、止めたら区切りで自分も終わる"""
+        from atelier.ai import plus_pipeline as pp
+        held, flag, ended = threading.Event(), threading.Event(), threading.Event()
+
+        def review(image, prompt, stop=lambda: None):
+            held.set()
+            try:
+                for _ in range(1000):
+                    stop()
+                    time.sleep(.01)
+            finally:
+                ended.set()
+            return pp.Inspection(unknown=("fixture",))
+
+        def stop():
+            if flag.is_set():
+                raise engine.Stopped("止めました")
+
+        painter = types.SimpleNamespace(paint=lambda *a, **k: Image.new("RGB", (32, 32), "red"))
+        with TemporaryDirectory() as d:
+            t = threading.Thread(target=lambda: self.assertRaises(
+                engine.Stopped, pp.run, painter, "an apple", 1, (32, 32), Path(d), be_inspected=review,
+                stop=stop, trace=lambda *a: iter(())))
+            t.start()
+            self.assertTrue(held.wait(10))
+            flag.set()
+            t.join(5)
+            self.assertFalse(t.is_alive())
+            self.assertTrue(ended.wait(5), "止めたあとも検品が回り続けた")
 
 
 from tests.test_proposals import Flow  # noqa: E402

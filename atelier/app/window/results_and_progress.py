@@ -751,6 +751,9 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         canvas.layers.append(Layer(f"途中（Plus・{kind}）", qimage_from_pil(partial)))
                         canvas.rebuild()
                         receipt["partial"] = shown.copy()
+                    elif mask.getbbox():
+                        # 下のレイヤーを戻した今の見え方（元の絵）を、途中の PNG としてだけ残す（レイヤーには足さない）
+                        receipt["partial"] = original.copy()
                 except Exception as error:
                     receipt["reason"] = f"表示途中を確定できません（{error}）"
                 finally:

@@ -787,6 +787,11 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     from concurrent.futures import ThreadPoolExecutor, wait
     from threading import Event
     cancelled=Event()
+    import inspect as signature_reader
+    try:   # 止める旗を受け取れる検品には渡し、検品の区切りごとに止める（受け取れない試験の偽物はそのまま呼ぶ）
+        takes_stop="stop" in signature_reader.signature(be_inspected).parameters
+    except (TypeError,ValueError):
+        takes_stop=False
 
     def review_in_background(base):
         output=base
@@ -803,7 +808,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
             # generation, admit an unverified edit, or swallow Stop.
             check_stop()
             try:
-                result=(inspect(image.copy(),asked,stop=check_stop) if be_inspected is inspect
+                result=(be_inspected(image.copy(),asked,stop=check_stop) if takes_stop
                         else be_inspected(image.copy(),asked))
             except Exception as error:
                 from atelier.ai.engine import Stopped
