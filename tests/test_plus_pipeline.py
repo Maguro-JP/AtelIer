@@ -9,6 +9,12 @@ PROMPT = ("gouache painting, one glossy teal ceramic mug and one matte red apple
           "a pale wooden kitchen table, off-white background, soft afternoon window light from the right")
 from atelier.ai.plus_pipeline import Defect,HandObservation,Inspection,run,run_processing,polish,raised_arm_evidence
 
+
+def _both_ink(im,_stop):
+    """線画と清書の両方を出す試験の trace（Plus は線画・清書が欠けたら下塗りへ進まない。#401）"""
+    yield im,[{"tool":"pen","points":[(10,30,.5),(40,43,.6)]}],"線画","pen"
+    yield im,[{"tool":"pen","points":[(12,30,.5),(44,43,.6)]}],"清書","gpen"
+
 class Painter:
     def __init__(self):
         self.paint_count=0
@@ -169,7 +175,7 @@ class PlusPipelineTest(TestCase):
         from atelier.ai.engine import Stopped
         p=Painter()
         with TemporaryDirectory() as folder, self.assertRaises(Stopped):
-            run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=Mock(side_effect=Stopped),trace=lambda *_:())
+            run(p,"ink drawing",1,p.base.size,Path(folder),be_inspected=Mock(side_effect=Stopped),trace=_both_ink)
 
     def test_repair_rejected_if_checker_loses_visibility(self):
         p=Painter()
@@ -320,6 +326,7 @@ class PlusPipelineTest(TestCase):
         import numpy as np
         p=Painter()
         def trace(im,_stop):
+            yield im,[{"tool":"pen","points":[(2,3,.8)]}],"線画","pen"
             yield im,[{"tool":"pen","points":[(np.int64(2),np.int64(3),np.float64(.8))]}],"清書","gpen"
         with TemporaryDirectory() as folder:
             out=run(p,"portrait",1,p.base.size,Path(folder),trace=trace,
@@ -330,6 +337,25 @@ class PlusPipelineTest(TestCase):
         self.assertEqual(names.count("下絵なぞり・塗り"),1)
         self.assertLess(names.index("下絵なぞり・塗り"),names.index("指示と崩れの確認"))
         self.assertEqual(names[-1],"仕上がりの確認")
+
+    def test_missing_clean_line_stops_before_the_underpaint(self):
+        """#401: 清書が描かれなかったら、欠けた工程の名前と理由を知らせて止め、下塗りから後の段へ進まない。描いた線画は作業途中として渡す"""
+        from atelier.ai.plus_pipeline import PlusReplayIncomplete
+        p=Painter()
+        said,staged=[],[]
+        def trace(im,_stop):
+            yield im,[{"tool":"pen","points":[(10,30,.5),(40,43,.6)]}],"線画","pen"
+            yield im,[],"清書","gpen"
+        with TemporaryDirectory() as folder, self.assertRaises(PlusReplayIncomplete) as got:
+            run(p,"portrait",1,p.base.size,Path(folder),trace=trace,say=said.append,
+                on_stage=lambda _im,row:staged.append(row["phase"]),
+                be_inspected=lambda *_:Inspection(unknown=("unverified",)))
+        self.assertIn("清書",str(got.exception))
+        self.assertIsNotNone(got.exception.partial)
+        self.assertIn("下絵なぞり・線画",staged)
+        self.assertFalse([name for name in staged if name.endswith(("塗り","影","明暗","ハイライト","仕上げ"))],staged)
+        self.assertNotIn("仕上がりの確認",staged)
+        self.assertTrue(any("清書" in line and "下塗りへ進まず" in line for line in said),said)
 
     def test_blue_mass_check_rejects_specks_and_reports_multiple_clear_objects_only(self):
         from atelier.ai.plus_pipeline import blue_object_evidence
@@ -356,7 +382,12 @@ class PlusPipelineTest(TestCase):
         target=base.copy()
         ImageDraw.Draw(target).line([(10,30),(99,70),(105,110)],fill=(20,20,20),width=3)
         replay=InkTraceReplay(base,target,[{"points":[(10,30,.5),(40,43,.6),(99,70,.7),(105,110,.2)]}],target.size,frames=15)
-        rendered=[qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes() for _ in range(15)]
+        rendered=[]
+        for _ in range(15):
+            try:
+                rendered.append(qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes())
+            except StopIteration:
+                break   # 描き終えたら終わる（#460）
         self.assertEqual(rendered[-1],target.tobytes())
         self.assertGreater(len(set(rendered)),2)
         self.assertNotEqual(rendered[3],target.tobytes())

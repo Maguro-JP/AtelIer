@@ -40,15 +40,19 @@ class GuardedPlusSafety(Flow):
                 baseline.append(([layer.name for layer in canvas.layers],len(canvas.undo_stack),[layer.image.cacheKey() for layer in canvas.layers],canvas.current))
             return run(im,tag)
         self.w.show_phase_work=capture
+        # 窓は 1 コマに筆の道のりの分だけ区切り（step）を進め、絵（picture）は 1 コマに 1 回作る（brush_reveal.Player._paced_step）。
+        # 落とすのは区切りを進める所、見せた絵を控えるのは絵を作る所
         def fail(_replay):
             raise OSError("verified no first brush")
-        original_frame=InkTraceReplay.frame
+        original_step,original_picture=InkTraceReplay.step,InkTraceReplay.picture
         def partial(replay):
             if len(record)==3: raise OSError("verified partial-only brush")
-            im,tip=original_frame(replay)
+            return original_step(replay)
+        def picture(replay):
+            im=original_picture(replay)
             record.append(qimage_to_pil(im).tobytes())
-            return im,tip
-        with patch.object(InkTraceReplay,"frame",partial if delayed else fail),patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))),patch("atelier.paint.timelapse.reconstruct",wraps=timelapse.reconstruct) as synthetic:
+            return im
+        with patch.object(InkTraceReplay,"step",partial if delayed else fail),patch.object(InkTraceReplay,"picture",picture),patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))),patch("atelier.paint.timelapse.reconstruct",wraps=timelapse.reconstruct) as synthetic:
             self.draw("minimal subject")
         b_names,b_undo,_,_=baseline[0]
         names=[layer.name for layer in canvas.layers]

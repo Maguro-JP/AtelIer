@@ -40,6 +40,7 @@ class DetailInset:
         self.tip = None        # (x, y, r) 絵の画素
         self.frame = None      # (x0, y0, side) 絵の画素。None なら出していない
         self.last_detail = None
+        self.ring_only = False  # 細かくない所でも、筆の大きさの円だけを出している（feed の ring。枠と小窓は出さない）
         self.widget = None
         self._dirty = None     # 前に描いた前景の四角（画面）。動いたら前と今の両方を描き直す
 
@@ -73,9 +74,10 @@ class DetailInset:
         return max(max(xs) - min(xs), max(ys) - min(ys)) + 2.0 * r
 
     # ---- 動かす ----
-    def feed(self, x: float, y: float, r: float, drawing: bool = True):
+    def feed(self, x: float, y: float, r: float, drawing: bool = True, ring: bool = False):
         """drawing は筆が紙に付いているか。上げて移る間は円だけを動かし、動いた範囲には数えない
-        （細かい所から次の細かい所へ移るたびに、範囲が広いと見て消さないように）"""
+        （細かい所から次の細かい所へ移るたびに、範囲が広いと見て消さないように）。
+        ring は、細かくない所（太い筆・広い塗り）でも描いている間は筆の大きさの円だけを出すか（Plus の再生。枠と小窓は細かい所だけ）"""
         now = self.clock()
         self.tip = (float(x), float(y), max(0.0, float(r)))
         if drawing:
@@ -86,11 +88,21 @@ class DetailInset:
             self.last_detail = now
         elif self.last_detail is None or now - self.last_detail > HOLD_SECONDS:
             self._off()
+            if ring and drawing:
+                self.ring_only = True
+                self._repaint()
+            elif self.ring_only:
+                self.ring_only = False
+                self._repaint()
             return
+        self.ring_only = False
         self._place_frame()
         self._repaint()
 
     def hide(self):
+        if self.ring_only:
+            self.ring_only = False
+            self._repaint()
         self.tip = None
         self.trail.clear()
         self.last_detail = None
@@ -98,6 +110,10 @@ class DetailInset:
 
     def visible(self) -> bool:
         return self.frame is not None
+
+    def ring_visible(self) -> bool:
+        """筆の大きさの円を出しているか（枠と一緒でも、円だけでも）"""
+        return self.tip is not None and (self.frame is not None or self.ring_only)
 
     def _off(self):
         if self.frame is None and (self.widget is None or not self.widget.isVisible()):
@@ -144,35 +160,38 @@ class DetailInset:
         wid.update()
 
     def _screen_box(self):
-        if self.frame is None:
+        if (self.frame is None and not self.ring_only) or self.tip is None:
             return None
         from PySide6.QtCore import QRectF
-        fx, fy, side = self.frame
         x, y, r = self.tip
         rr = max(r, MIN_RING_SCREEN / self.scale())
-        box = QRectF(fx, fy, side, side).united(QRectF(x - rr, y - rr, 2 * rr, 2 * rr))
+        box = QRectF(x - rr, y - rr, 2 * rr, 2 * rr)
+        if self.frame is not None:
+            fx, fy, side = self.frame
+            box = QRectF(fx, fy, side, side).united(box)
         return self.canvas.mapFromScene(box).boundingRect().adjusted(-4, -4, 4, 4)
 
     def paint_overlay(self, painter):
         """Canvas.drawForeground から呼ぶ（場面の座標）。白い縁と濃い線の 2 重で、白い紙でも濃い色の上でも見える"""
-        if self.frame is None or self.tip is None:
+        if (self.frame is None and not self.ring_only) or self.tip is None:
             return
         from PySide6.QtCore import QPointF, QRectF, Qt
         from PySide6.QtGui import QColor, QPen
-        fx, fy, side = self.frame
         x, y, r = self.tip
         rr = max(r, MIN_RING_SCREEN / self.scale())
         painter.save()
         painter.setBrush(Qt.NoBrush)
-        rect = QRectF(fx, fy, side, side)
-        halo = QPen(QColor(255, 255, 255, 220), 3)
-        halo.setCosmetic(True)
-        line = QPen(QColor(30, 110, 255, 235), 1.5)
-        line.setCosmetic(True)
-        line.setStyle(Qt.DashLine)
-        for pen in (halo, line):
-            painter.setPen(pen)
-            painter.drawRect(rect)
+        if self.frame is not None:
+            fx, fy, side = self.frame
+            rect = QRectF(fx, fy, side, side)
+            halo = QPen(QColor(255, 255, 255, 220), 3)
+            halo.setCosmetic(True)
+            line = QPen(QColor(30, 110, 255, 235), 1.5)
+            line.setCosmetic(True)
+            line.setStyle(Qt.DashLine)
+            for pen in (halo, line):
+                painter.setPen(pen)
+                painter.drawRect(rect)
         ring_halo = QPen(QColor(255, 255, 255, 220), 2.5)
         ring_halo.setCosmetic(True)
         ring = QPen(QColor(20, 20, 20, 235), 1.0)

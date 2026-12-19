@@ -879,6 +879,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
 
     trace_marks={}
     checked_stages=[]
+    last_frame=[None]   # 描いた線の段の最後の絵（線画・清書が欠けて止めるときに、作業途中として残す）
     def replay_initial(source):
         seen=set()
         for frame,ops,layer,tool in trace(source,stop):
@@ -887,6 +888,7 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
                 drop(PLUS_STAGE+layer)
                 continue
             trace_marks[layer]=ops
+            last_frame[0]=frame
             check=stage_check(layer,frame,ops,source)
             checked_stages.append((layer,check))
             stage(PLUS_STAGE+layer,frame,strokes=len(ops),source="generated_guide",
@@ -895,6 +897,15 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         for layer in PLUS_LINES:
             if layer not in seen:   # 渡された trace が出さなかった線の段（試験の trace など）
                 drop(PLUS_STAGE+layer)
+        # 線画と清書は、塗りの前に必ず描く工程（docs/knowledge/plus-stage-boundaries.md）。描けなかったら、欠けた工程の名前と
+        # 理由を知らせて止め、下塗りへ進まない。前は欠けた工程を数から外すだけで下塗りから仕上がりの確認まで進み、
+        # 欠けたことがどこにも残らなかった（#401）。描いたところまでの絵は、作業途中として残す（engine が別のファイルに置く）
+        if not processing:
+            for layer in ("線画","清書"):
+                if layer not in trace_marks:
+                    why="線を起こせませんでした" if layer in seen else "線の工程が出ませんでした"
+                    say(f"Plus の{layer}を描けなかったので、下塗りへ進まずに止めました（{why}）")
+                    raise PlusReplayIncomplete(layer,why,partial=last_frame[0])
         # Preview the generated pigment while inspection still runs. The
         # corrected image is a local delta over this result, not a new pass
         # beginning on the white canvas.
