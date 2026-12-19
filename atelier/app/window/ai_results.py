@@ -613,11 +613,34 @@ class AiResultsMixin:
         player = getattr(self, "_phase_player", None)
         if player is not None and image is not None:
             player.finish()
+        self._show_pick_view(image)
+
+    def _show_pick_view(self, image):
+        """選んでいる案を、レイヤーの上に表示だけで重ねる（None で外す）。レイヤー・元に戻すの記録・保存する絵には入れない。
+        採用するまで元の絵を変えないため、画素は書き込まず、場面の表示用の部品にだけ置く"""
+        from PySide6.QtGui import QPixmap
+        from PySide6.QtWidgets import QGraphicsPixmapItem
+        item = getattr(self, "_pick_view", None)
+        if image is None:
+            if item is not None:
+                item.setVisible(False)
+            return
+        scene = self.canvas.scene()
+        if item is None or item.scene() is not scene:
+            item = QGraphicsPixmapItem()
+            item.setZValue(1e8)   # レイヤー（並びの番号）より上、選択や筆の輪（1e9 前後）より下
+            item.setTransformationMode(Qt.SmoothTransformation)
+            scene.addItem(item)
+            self._pick_view = item
+        w, h = self.canvas.size_px()
+        item.setPixmap(QPixmap.fromImage(image).scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        item.setVisible(True)
 
     def _close_pick(self):
         """選ぶ窓を片付ける。キャンバスに重ねて見せていた案も外す"""
         box, self._pick_box = getattr(self, "_pick_box", None), None
         self._picking = False
+        self._show_pick_view(None)
         if box is not None:
             box.dismiss()
         return box

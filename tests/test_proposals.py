@@ -272,6 +272,42 @@ class ProposalsTest(Flow):
         self.pick(NONE)
         self.assertIsNone(self.box())
 
+    def test_selecting_a_proposal_previews_it_on_canvas_without_changing_the_work(self):
+        """#494: 選ぶ窓で案を押すと、採用する前でもキャンバスにその案が見える。絵・レイヤー・元に戻すの記録は変えない。
+        どれも採用しなければ、見せていた案も消える"""
+        from PIL import Image
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QImage, QPainter
+        from atelier.app.main_window import qimage_to_pil
+
+        def shown():
+            c = self.w.canvas
+            w, h = c.size_px()
+            img = QImage(w, h, QImage.Format_RGB32)
+            img.fill(0)
+            q = QPainter(img)
+            c.scene().render(q, QRectF(0, 0, w, h), QRectF(0, 0, w, h))
+            q.end()
+            return qimage_to_pil(img).convert("RGB").getpixel((w // 2, h // 2))
+
+        self.w.proposal_spin.setValue(2)
+        before_layers = len(self.w.canvas.layers)
+        self.draw()
+        b = self.box()
+        flat0, undo0, layers0 = self.color(), len(self.w.canvas.undo_stack), len(self.w.canvas.layers)
+        for row in (1, 0):
+            with Image.open(self.w._pick_paths[row]) as image:
+                want = image.convert("RGB").getpixel((image.width // 2, image.height // 2))
+            b.list.setCurrentRow(row)
+            QTest.qWait(20)
+            self.assertEqual(shown(), want, f"{label(row)}を選んでもキャンバスに出ていない")
+            self.assertEqual(self.color(), flat0, "採用する前に絵を変えた")
+            self.assertEqual(len(self.w.canvas.undo_stack), undo0)
+            self.assertEqual(len(self.w.canvas.layers), layers0)
+        self.pick(NONE)
+        self.assertNotEqual(shown(), want, "どれも採用しなかったのに案が残って見える")
+        self.assertEqual(len(self.w.canvas.layers), before_layers)
+
     def test_adopting_midway_stops_the_rest(self):
         """描いている途中で採用すると、残りの案を描かずに、標準画質の採用した案をそのまま置く"""
         self.w.proposal_spin.setValue(4)
