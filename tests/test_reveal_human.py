@@ -231,7 +231,11 @@ class QueueTest(unittest.TestCase):
             queue = w._pro_tool_queue
             # 工程の絵は 1 枚も飛ばさず、届いた順に道具で描く（「試し」は色の工程なので「塗り」のレイヤーに描く）
             self.assertEqual([r["name"] for r in queue.log], ["塗り"] * len(pics), queue.log)
-            self.assertTrue(all(r["error"] is None and r["strokes"] > 0 for r in queue.log), queue.log)
+            self.assertTrue(all(r["error"] is None for r in queue.log), queue.log)
+            # 塗りは物ごとの固有色だけを塗り、線は塗らない（pro_layers の「塗り」は線を除いた手本。線は下絵として扱い、色で消えてよい）。
+            # 線だけの 1 枚目は塗る所が無いので筆を入れず、色の増えた 2 枚目からは毎回筆で描く
+            self.assertEqual(queue.log[0]["strokes"], 0, queue.log)
+            self.assertTrue(all(r["strokes"] > 0 for r in queue.log[1:]), queue.log)
             # 描き終わった絵は、最後の工程の手本に近い（道具で描くので画素は同じにならない。色の差の平均で見る）
             from atelier.app.window.image_convert import qimage_to_pil
             end = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.float32)

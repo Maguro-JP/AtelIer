@@ -5447,8 +5447,10 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # Pencil guides can change little of the total page while
                     # still supplying new, visible structure for pen tracing.
                     guide_atari = i == 2 and (_explicit_scene(st["prompt"]) or prefer_quality) and got.get("lines") is not None
-                    # 影・明暗・ハイライトは、主役の一部だけを変える筆の工程。絵全体の差の平均が小さくても、変わった画素があれば描いた工程
-                    small_stroke = guide_atari or names[i] in ("影", "明暗", "ハイライト") or bool(
+                    # 影・明暗・ハイライトは、主役の一部だけを変える筆の工程。絵全体の差の平均が小さくても、変わった画素があれば描いた工程。
+                    # 仕上げも、手本に寄せて戻す目・指・縁は絵の一部なので同じに数える（前は数千画素を戻しても差の平均が DIFF_MIN に届かず、
+                    # 「描き重ねても絵は変わりませんでした」と言って工程の絵を保存せず、窓へも渡さなかった）
+                    small_stroke = guide_atari or names[i] in ("影", "明暗", "ハイライト", "仕上げ") or bool(
                         got.get("strokes") and (names[i] in ("描き込みラフ", "細部", "ハイライト", "仕上げ")
                                                 or (prefer_quality and i in (LATE_FROM, LATE_FROM + 1)))
                     )
