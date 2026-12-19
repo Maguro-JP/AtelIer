@@ -58,6 +58,7 @@ C:\ProgramData\AtelIer\extensions\<名前>\<パッケージ>\__init__.py ...
 - `path` は sys.path に足す所で、`<名前>\` からの道（既定は `.`）。AtelIer はそこを sys.path の後ろに足し（AtelIer と同じ名前の物は AtelIer の物が先に読まれる。CharacterDesigner の `tools/gen` は AtelIer の `tools/gen` と同じ名前の台本が多いので、拡張の中からは `character_designer` の下の道で読む）、`module` を import して `attr` を取る
 - `attr` は `name` と `attach(window)` を持つ物か、そのクラス（引数なしで作る）。既定は `EXTENSION`
 - 読めない拡張は stderr に理由を出して飛ばし、本体とほかの拡張は動く
+- 開発で `ATELIER_HOME` をほかへ向けても、この決まった置き場は読む。`ATELIER_HOME\extensions` も後から読み、同じ名前の拡張は `ATELIER_HOME` の物を使う（`dropin_roots`。インストーラーは決まった置き場にしか置かないので、見ないと導入が成功と出てもメニューに出なかった）
 - 消すときは `<名前>\` を丸ごと消す。CharacterDesigner のアンインストーラーは自分の置いた `<名前>\` だけを消す
 - 拡張の依存は `<名前>\` の中に一緒に置く（AtelIer の Python に無い物は読めない）
 
