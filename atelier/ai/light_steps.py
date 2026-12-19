@@ -199,7 +199,7 @@ def split(picture) -> dict:
     """色の絵を、塗り・細部・影・明暗・ハイライトの積み重ねの 5 枚に分ける。返すのは {名前: 絵}。
     「塗り」は物ごとの固有色だけの絵（base_colors）。影・明暗・ハイライトを全部外しても、塗りとして完成している
     （前は周りの明るさにそろえただけで、ゆるい明暗とハイライトの跡が塗りに残った）。
-    「細部」は塗りに、塗りと色味（Lab の a, b）が DETAIL_AB より離れた画素を戻した絵。塗りは小さな面を隣にまとめるので、
+    「細部」は塗りに、明るさが塗りと SPLIT_SHADE の内で、色味（Lab の a, b）が DETAIL_AB より離れた画素を戻した絵。塗りは小さな面を隣にまとめるので、
     ボタン・飾り・模様のような小さな別の色の物が隣の色に塗られている。それを影の前に塗り分ける（#453）。
     「影」は細部に、塗りより SPLIT_SHADE より暗い画素を戻した絵、「明暗」はさらに、塗りより明るい画素のうちハイライトでない
     （SPLIT_SHADE の内の）画素と、ほかの差の残りを戻した絵、「ハイライト」は元の絵そのもの（重ねた見え方は元の絵と同じ）。
@@ -211,12 +211,15 @@ def split(picture) -> dict:
     w8 = np.array([0.299, 0.587, 0.114], np.float32)
     d = orig.astype(np.float32) @ w8 - flat.astype(np.float32) @ w8
     differ = np.abs(orig.astype(np.int16) - flat.astype(np.int16)).max(axis=2) > 0
+    shade = differ & (d < -SPLIT_SHADE)
+    high = differ & (d > SPLIT_SHADE)
+    # 細部は明るさが塗りと近い（影でもハイライトでもない）所だけ。光の点は色味も白へ寄るので、明るさで分けないと
+    # ハイライトの段の画素を細部の段が先に塗ってしまった
+    mid = differ & ~shade & ~high
     detail = np.zeros_like(differ)
-    if differ.any():
-        ab = np.hypot(*(rgb2lab(orig[differ] / 255.0)[..., 1:] - rgb2lab(flat[differ] / 255.0)[..., 1:]).T)
-        detail[differ] = ab > DETAIL_AB
-    shade = differ & (d < -SPLIT_SHADE) & ~detail
-    high = differ & (d > SPLIT_SHADE) & ~detail
+    if mid.any():
+        ab = np.hypot(*(rgb2lab(orig[mid] / 255.0)[..., 1:] - rgb2lab(flat[mid] / 255.0)[..., 1:]).T)
+        detail[mid] = ab > DETAIL_AB
     detailed = flat.copy()
     detailed[detail] = orig[detail]
     shaded = detailed.copy()

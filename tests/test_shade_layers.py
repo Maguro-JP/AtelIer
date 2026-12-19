@@ -89,12 +89,12 @@ def pro_run():
 
 class SplitTest(unittest.TestCase):
     def test_plus_split_keeps_the_picture_and_fills_each_layer(self):
-        """Plus: 生成の絵を 塗り・影・明暗・ハイライト の積み重ねに分ける。どの段も前の段と違い、最後は元の絵そのもの"""
+        """Plus: 生成の絵を 塗り・細部・影・明暗・ハイライト の積み重ねに分ける（細部は #493）。影から先の段は前の段と違い、最後は元の絵そのもの"""
         im = shaded()
         steps = light_steps.split(im)
-        self.assertEqual(list(steps), ["塗り", "影", "明暗", "ハイライト"])
+        self.assertEqual(list(steps), ["塗り", "細部", "影", "明暗", "ハイライト"])
         self.assertGreater(changed(steps["塗り"], im), 0)   # 塗りは陰影を抜いた固有色
-        for prev, name in zip(("塗り", "影", "明暗"), SHADES):
+        for prev, name in zip(("細部", "影", "明暗"), SHADES):
             self.assertGreater(changed(steps[name], steps[prev]), 0, name)
         self.assertEqual(steps["ハイライト"].tobytes(), im.tobytes())
 
@@ -324,6 +324,8 @@ class PlusShadeStagesTest(unittest.TestCase):
         for name in ("塗り",) + SHADES:
             self.assertIn(name, layers)
         k = layers.index("塗り")
+        # この絵は影と光の点だけで、塗り分ける細部が無いので、細部の段は外れて下塗りの次が影になる（#493）
+        self.assertNotIn("細部", layers)
         self.assertEqual(layers[k:k + 4], ["塗り", "影", "明暗", "ハイライト"])
         for j in range(k + 1, k + 4):
             self.assertGreater(changed(shown[j][1], shown[j - 1][1]), 0, layers[j])
