@@ -78,7 +78,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 pass
         self.recorder.add(img)
 
-    PRO_LAYERS = ("紙", "ラフ画", "アタリ", "線画", "清書", "塗り", "影", "落ち影", "明暗", "ハイライト", "仕上げ", "トーン")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
+    PRO_LAYERS = ("紙", "構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "塗り", "細部", "影", "落ち影", "明暗", "ハイライト", "仕上げ", "トーン")   # Pro モードの 1 枚のレイヤー（下から。atelier/paint/pro_layers.py）
 
     def _player(self):
         """筆の見せ方（brush_reveal.Player）。窓に 1 つ。失敗したときは知らせを 1 行出す"""
@@ -180,7 +180,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         sources={}
         live={pro.PAPER:Layer(pro.PAPER,blank(*size,QColor("white")))}
         for name in pro.LINE_KINDS:
-            image=payload.get("ラフ" if name=="ラフ画" else name)
+            image=payload.get("ラフ" if name=="構図ラフ" else name)
             if not isinstance(image,Image.Image) or image.size!=size:
                 continue
             sources[name]=image.copy()
@@ -192,7 +192,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         if "線画" in live or "清書" in live or not same_line:
             # Construction stays editable but is not baked into the restored
             # artwork. Choosing an earlier phase never recreates it as ink.
-            for name in ("ラフ画","アタリ"):
+            for name in pro.SKETCH_KINDS:
                 if name in live and name!=top:
                     live[name].visible=False
         if "清書" in live and "線画" in live:
@@ -313,8 +313,8 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player._mandatory_pro_ownership = lambda: owned() and ownership() == installed
             else:
                 tag = img.info[PHASE_TAG]
-                # Plus のラフ画とアタリも、同じ受け取りの確かめを通す（描く途中で作品を替えても、替えた先へ置かない）
-                if tag.get("plus_trace") and tag.get("layer") in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
+                # Plus の構図ラフとアタリも、同じ受け取りの確かめを通す（描く途中で作品を替えても、替えた先へ置かない）
+                if tag.get("plus_trace") and tag.get("layer") in ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
                     drawn.plus_receipt = {}
                     tag = dict(tag, _plus_receipt=drawn.plus_receipt, _plus_job=job)
                 self.show_phase_work(img, tag)
@@ -410,10 +410,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         live = self._pro_live()
         if self._wants_tool_draw(tag):
             # 工程の絵は手本としてだけ使い、道具で工程のレイヤーに 1 本ずつ描く（atelier/app/window/pro_tool_draw.py）
-            if not (kind in ("ラフ画", "アタリ") and any(k in live for k in pro.KINDS[2:])):
+            if not (kind in pro.SKETCH_KINDS and any(k in live for k in pro.KINDS[pro.KINDS.index("線画"):])):
                 self.tool_draw_phase(img, tag)
             return
-        if kind in ("ラフ画", "アタリ") and any(k in live for k in ("線画", "清書", "塗り")) and not (tag or {}).get("plus_trace"):
+        if kind in pro.SKETCH_KINDS and any(k in live for k in ("線画", "清書", "塗り")) and not (tag or {}).get("plus_trace"):
             # Pro の直しで来た古い下描きは置かない。Plus は 2 枚目の絵もラフ画から描くので通す（前は 2 枚目のラフ画とアタリを黙って飛ばした）
             return
         plus = bool((tag or {}).get("plus_trace"))
@@ -440,7 +440,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             # Plus は、アタリとラフを編集用に残すが、線画と清書の表示に混ぜない。
             # Pro は隠さず、下の工程を薄くして（pro.FADE）その上に描く。前は線画の筆の入りでラフ画とアタリが消え、
             # キャンバスが一度白紙に戻ってから描き始めたように見えた
-            for guide in ("ラフ画", "アタリ"):
+            for guide in pro.SKETCH_KINDS:
                 if guide in live:
                     live[guide].visible = False
         mandatory = require_install and direct and not plus and kind in ("線画", "清書") + pro.COLOR_KINDS
@@ -497,7 +497,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if strokes:
                     from atelier.paint.stroke_render import Replay
                     replay = Replay(strokes, img.size, paper, layer.opacity, transparent=direct,
-                                    rapid=plus and kind in ("ラフ画", "アタリ"), paced=plus, quick=kind == "ラフ画",
+                                    rapid=plus and kind in pro.SKETCH_KINDS, paced=plus, quick=kind in pro.PENCIL_KINDS,
                                     careful=not plus and kind in ("線画", "清書"))
                 else:
                     # この工程の線を抜いた薄い下絵から、採用された線をペンで描く。
@@ -904,7 +904,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                         previous = pro.FADE.get(stage, {}).get(name, previous)
                 if name in live and live[name].opacity == previous:
                     live[name].opacity = value
-            # アタリとラフ画は線画までの物。清書から後は隠す（pro.HIDE。消さない）
+            # 構図ラフ・アタリ・描き込みラフは線画までの物。清書から後は隠す（pro.HIDE。消さない）
             for name in pro.hide_for(kind, live, keep_ink=keep_ink):
                 if name in live:
                     live[name].visible = False

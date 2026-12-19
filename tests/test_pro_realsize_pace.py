@@ -125,7 +125,7 @@ class RealSizeProRunTest(NB.Base):
         self.assertEqual(0, int((diff > 24).sum()), np.argwhere(diff > 24)[:10].tolist())
         # 検品を通っていない回は、一番上の Pro のレイヤーの名前に印が付く（ai_results）。印の前の種類で見る
         layers = [layer.name.split("（")[0] for layer in w.canvas.layers]
-        for kind in ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
+        for kind in ("構図ラフ", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"):
             self.assertIn(kind, layers, f"工程のレイヤーが無い: {layers}")
 
 

@@ -100,7 +100,7 @@ class EraserKeepsWorkTest(unittest.TestCase):
         w.thread = None
         T.drain(w)
         names = [r["name"] for r in w._pro_tool_queue.log]
-        self.assertEqual(["ラフ画", "アタリ", "線画", "清書", "塗り", "線画", "塗り"], names[:7], names)
+        self.assertEqual(["構図ラフ", "アタリ", "線画", "清書", "塗り", "線画", "塗り"], names[:7], names)
         for r in w._pro_tool_queue.log:
             self.assertIsNone(r["error"], r)
         self.assertEqual(0, got["other_layers"], got["rows"])

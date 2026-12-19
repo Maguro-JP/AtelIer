@@ -59,18 +59,20 @@ class ProductionRecoveryTest(unittest.TestCase):
     def test_bad_detail_returns_to_detail_instead_of_starting_final_check(self):
         got, seen, _saved = self.draw_job(2)
         self.assertEqual(seen[:3], [0, 1, 2])
-        rows = [row for row in got["history"] if row["phase"] == "ディテール"]
+        rows = [row for row in got["history"] if row["phase"] == "仕上げ"]
         self.assertEqual([r["recovery"]["target"] for r in rows if "recovery" in r],
-                         ["ディテール", "ディテール"])
-        self.assertFalse(any(r["phase"] == "仕上げ" for r in got["history"][:got["history"].index(rows[2])]))
+                         ["仕上げ", "仕上げ"])
+        # 仕上げの手法の崩れは仕上げへ戻って直す。#453 で影の前へ移った細部まで戻って、影・明暗・ハイライトを描き直さない
+        after = [r["phase"] for r in got["history"][got["history"].index(rows[0]):got["history"].index(rows[2])]]
+        self.assertEqual(set(after), {"仕上げ"}, after)
 
     def test_recovery_does_not_stop_when_the_methods_run_out(self):
-        """用意した直し方（2 つ）を使い切っても打ち切らず、直し方を回してディテールへ戻り続け、崩れが消えたら先へ進む。
+        """用意した直し方（2 つ）を使い切っても打ち切らず、直し方を回して仕上げへ戻り続け、崩れが消えたら先へ進む。
         前は 2 回で止めて利用者に聞き、未完成で返した"""
         got, seen, _saved = self.draw_job(5)
         self.assertEqual(seen[:6], [0, 1, 2, 3, 4, 5])
         self.assertFalse(got.get("asked"))
-        methods = [r["recovery"]["method"] for r in got["history"] if r["phase"] == "ディテール" and "recovery" in r]
+        methods = [r["recovery"]["method"] for r in got["history"] if r["phase"] == "仕上げ" and "recovery" in r]
         self.assertEqual(len(methods), 5)
         self.assertEqual(methods[2], methods[0])   # 使い切ったら初めの直し方に戻る
         self.assertTrue(any(r["phase"] == "仕上げ" for r in got["history"]))   # 崩れが消えたあと、先の工程へ進んだ

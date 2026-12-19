@@ -195,7 +195,7 @@ class ProShadeLayersTest(unittest.TestCase):
             self.assertLess(names.index("塗り"), names.index("影"))
             self.assertIs(w.canvas.layers[w.canvas.current], chosen)
             # 3 枚と仕上げを隠すと、塗りの工程の絵と同じ見え方（塗りに影を混ぜていない）
-            for name in SHADES + ("仕上げ",):
+            for name in SHADES + ("細部", "仕上げ"):   # 塗りだけの見え方（#453 で細部は塗りの上の自分のレイヤーに描く）
                 if name in layers:
                     layers[name].visible = False
             w.canvas.rebuild()
@@ -290,7 +290,7 @@ class FillAloneTest(unittest.TestCase):
             last = np.asarray(target, np.int16)
             self.assertEqual(0, int((np.abs(whole - last).max(axis=2) > FINISH_TOL).sum()))
             layers = {l.name: l for l in w.canvas.layers}
-            for name in SHADES + ("仕上げ",):
+            for name in SHADES + ("細部", "仕上げ"):   # 塗りだけの見え方（#453 で細部は塗りの上の自分のレイヤーに描く）
                 if name in layers:
                     layers[name].visible = False
             paint = next(im for im in reversed(shown) if im.info[phases.PHASE_TAG]["layer"] == "塗り")

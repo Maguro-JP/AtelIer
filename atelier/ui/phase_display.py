@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import re
 
-from atelier.ai.phases import NAMES
+from atelier.ai.phases import HIDDEN, NAMES   # 描かない工程（目的・光源）。利用者に見せる番号と名前から外す（描く側と同じ表）
 
-HIDDEN = ("目的",)   # 描かない工程。利用者に見せる番号と名前から外す
 SHOWN = [n for n in NAMES if n not in HIDDEN]
 _PHASE = re.compile(r"工程 (\d+)/(\d+)「([^」]+)」")
 

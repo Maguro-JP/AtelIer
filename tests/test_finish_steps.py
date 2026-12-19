@@ -1,4 +1,4 @@
-"""後の工程（影・ディテール・仕上げ）が、何を確かめたか分からないまま通り過ぎない。
+"""後の工程（影・細部・仕上げ）が、何を確かめたか分からないまま通り過ぎない。
 
 本物の回では、「手 2: 指が足りない」が「足りない」の「足」で足の項目に入って足の枠で直そうとし、
 絵を変えなかった描く工程は「工程として数えません」とだけ知らせて、飛ばしたように見えた"""
@@ -46,10 +46,10 @@ class LaterPhasesTest(unittest.TestCase):
         got, said, _p = self.draw(tp.hand_only_checks(bad_times=0))
         self.assertTrue(got["complete"], got["left"])
         self.assertFalse([s for s in said if "工程として数えません" in s], said)
-        detail = [s for s in said if s.startswith("「ディテール」: ")]
+        detail = [s for s in said if s.startswith("「細部」: ")]
         self.assertTrue(detail and "この工程で足す物はありません" in detail[0] and "確かめへ進みます" in detail[0], said)
         # 工程の番号の出し方（工程 i/N 名前）は変えない
-        self.assertTrue(any(s.startswith("工程 ") and "「ディテール／描く」" in s for s in said), said)
+        self.assertTrue(any(s.startswith("工程 ") and "「細部／描く」" in s for s in said), said)
 
     def test_shadow_step_says_why_nothing_was_put(self):
         """主役の形（部位分け）が読めない絵では影を置かない。置かなかった訳を知らせる"""

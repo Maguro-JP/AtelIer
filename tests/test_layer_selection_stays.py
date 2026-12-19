@@ -266,7 +266,7 @@ class ProPhaseLayersTest(_Picked, unittest.TestCase):
         w.thread = object()
         w.job_kind = "draw"
         size = w.canvas.size_px()
-        seq = [("ラフ画", "ラフ画", "pencil", _line_picture(size, (150, 150, 150), 2)),
+        seq = [("構図ラフ", "構図ラフ", "pencil", _line_picture(size, (150, 150, 150), 2)),
                ("アタリ", "アタリ", "color_pencil", _line_picture(size, (200, 60, 60), 2)),
                ("線画", "線画", "pen", _line_picture(size, (30, 30, 30), 1))]
         drawn = []

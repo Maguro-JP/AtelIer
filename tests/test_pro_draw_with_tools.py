@@ -626,7 +626,7 @@ def _painted():
 
 
 # (工程, 手本, レイヤー, 道具)。描く側（atelier/ai/phases.py）が付ける印と同じ組
-WINDOW_SEQ = [("ラフ画", _figure(2, (150, 150, 150)), "ラフ画", "pencil"),
+WINDOW_SEQ = [("構図ラフ", _figure(2, (150, 150, 150)), "構図ラフ", "pencil"),
               ("アタリ", _figure(2, (200, 60, 60), perspective=True), "アタリ", "color_pencil"),
               ("線画", _figure(1, (30, 30, 30)), "線画", "pen"),
               ("清書", _figure(3, (0, 0, 0)), "清書", "gpen"),
@@ -953,14 +953,14 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         # 工程ごとの新しいレイヤーと、下を薄くする・色を置くときに下描きを隠す決まりは今までどおり
         # この試験の回が送る工程は 5 つ（WINDOW_SEQ）。0.1.236 から影・明暗・ハイライト、0.1.244 から仕上げも工程の
         # レイヤーの種類（pro.KINDS）にあるが、送っていない工程のレイヤーは立てない。立てたレイヤーは種類の順に並ぶ
-        self.assertEqual([x[0] for x in n["layers"]], list(pro.KINDS)[:5], n["layers"])
+        self.assertEqual([x[0] for x in n["layers"]], [k for k in pro.KINDS if k in ("構図ラフ", "アタリ", "線画", "清書", "塗り")], n["layers"])   # 送った 5 つの工程のレイヤーだけ（描き込みラフは送っていない）
         # 隠すのは清書に移るときのラフ画とアタリだけ（pro_guard.retire_sketches）。0.1.230 から Pro が描いている間は
         # レイヤーの表示を切り替えないので、線画は清書を置くときに薄くした（0.3）まま見えている
-        self.assertEqual(n["layers"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(n["layers"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                        ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 工程ごとに、その工程の道具で描いた（描いた工程の記録）。描き終わりの絵は塗りの筆で近づけた
         names = [r["name"] for r in n["log"]]
-        self.assertEqual(names[:5], ["ラフ画", "アタリ", "線画", "清書", "塗り"], names)
+        self.assertEqual(names[:5], ["構図ラフ", "アタリ", "線画", "清書", "塗り"], names)
         for r in n["log"]:
             self.assertIsNone(r["error"], r)
         # 見えている絵は描き終わりの絵に近い（道具で描いたので同じにはならない。色の差の平均で見る）
@@ -968,7 +968,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         diff = float(np.abs(flat - np.asarray(_painted(), np.float32)).mean())
         self.assertLess(diff, 12.0, diff)
         # 元に戻すは工程 1 つぶんが 1 手。新しく描いた回は、描き終わりに前の絵を外す 1 手が増える（道具は描かない）
-        self.assertEqual(names, ["ラフ画", "アタリ", "線画", "清書", "塗り", "塗り"], names)
+        self.assertEqual(names, ["構図ラフ", "アタリ", "線画", "清書", "塗り", "塗り"], names)
         self.assertEqual(n["undo_steps"], len(n["log"]) + 1, n)
 
     def test_stop_keeps_what_was_drawn_and_draws_nothing_after(self):
@@ -980,14 +980,14 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         pl = w._pro_tool_queue
         for _ in range(200):
             pl.step(DT)
-        self.assertEqual("ラフ画", pl.current)
+        self.assertEqual("構図ラフ", pl.current)
         w.thread = None   # 模型は描き終え、道具だけが描いている所で「止める」を押す
         w.stop()   # 描いている途中の線はそこで道具を上げる（引いた所までがレイヤーに入る）
         self.assertFalse(pl.active())
         layers = [(l, np.asarray(qimage_to_pil_rgba(l.image)).copy()) for l in w.canvas.layers]
-        drawn = sum(int((a[..., 3] > 0).sum()) for l, a in layers if l.name == "ラフ画")
+        drawn = sum(int((a[..., 3] > 0).sum()) for l, a in layers if l.name == "構図ラフ")
         self.assertGreater(drawn, 0, "止める前に道具が描いていない")
-        self.assertEqual(["ラフ画"], [l.name for l, _a in layers if l.name in ("ラフ画", "アタリ", "線画", "清書", "塗り")],
+        self.assertEqual(["構図ラフ"], [l.name for l, _a in layers if l.name in ("構図ラフ", "アタリ", "線画", "清書", "塗り")],
                          "まだ描いていない工程のレイヤーが立っている")
         for _ in range(50):
             pl.step(DT)
@@ -1024,7 +1024,7 @@ class ProWindowDrawsWithToolsTest(unittest.TestCase):
         self.assertEqual(2, pl.waiting())
         while pl.active():
             pl.step(DT)
-        self.assertEqual([r["name"] for r in pl.log], ["ラフ画", "アタリ", "線画"])
+        self.assertEqual([r["name"] for r in pl.log], ["構図ラフ", "アタリ", "線画"])
         self.assertTrue(all(r["strokes"] > 0 for r in pl.log), pl.log)
 
     def test_ai_mode_preview_stays_plain(self):
@@ -1217,8 +1217,8 @@ class ReportedFailuresWindowTest(unittest.TestCase):
         _painted().save(p)
         keep = self.d / "keep-early"
         keep.mkdir()
-        (keep / "progress.json").write_text(json.dumps({"total": 1, "need": 6, "no": 1, "phase": "ラフ画", "step": "ラフ画",
-                                                         "image": str(p), "names": ["ラフ画"], "images": [str(p)]}), encoding="utf-8")
+        (keep / "progress.json").write_text(json.dumps({"total": 1, "need": 6, "no": 1, "phase": "構図ラフ", "step": "構図ラフ",
+                                                         "image": str(p), "names": ["構図ラフ"], "images": [str(p)]}), encoding="utf-8")
         w.studio.last_phase_keep = str(keep)
         w.job_studio = w.studio
         n0 = [L.name for L in w.canvas.layers]
@@ -1258,7 +1258,7 @@ class ThirdRoundTest(unittest.TestCase):
 
     def test_soft_rough_line_does_not_fill_the_paper_it_surrounds(self):
         """ぼけた太い鉛筆の線（中間の灰色が多く、線の絵とみられない絵）で囲んだ紙を、線の道具の面にしない。
-        前は囲まれた紙の白を白く塗った物の面にして帯に分け、実寸のラフ画で道具の計算が何分も終わらなかった"""
+        前は囲まれた紙の白を白く塗った物の面にして帯に分け、実寸の構図ラフで道具の計算が何分も終わらなかった"""
         from unittest import mock
         from PIL import ImageFilter
         from atelier.paint import line_ops as lo

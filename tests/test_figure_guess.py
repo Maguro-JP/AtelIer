@@ -1,7 +1,7 @@
-"""体の点の模型が無いときも、人物のラフ画とアタリが骨組み（頭・肩・腰・手足）で描かれること。
+"""体の点の模型が無いときも、人物の構図ラフとアタリが骨組み（頭・肩・腰・手足）で描かれること。
 
-前は体の点が読めないと塊の目印（body_frame.mass_frame）になり、ラフ画は人物全体の外形の袋 1 つと中心線、
-アタリは外形と横線だけで、利用者に「ラフ画でもアタリでもない」と言われた。figure_guess は顔の肌と主役の形から
+前は体の点が読めないと塊の目印（body_frame.mass_frame）になり、構図ラフは人物全体の外形の袋 1 つと中心線、
+アタリは外形と横線だけで、利用者に「構図ラフでもアタリでもない」と言われた。figure_guess は顔の肌と主役の形から
 体の点の見当を取る。ここでは library/samples の本物の絵で、見当の点が人の並びになり、Pro のアタリが
 頭の形と十字・肩と腰の線・関節の印・腕と脚の軸を持つことを確かめる。
 """
@@ -38,7 +38,7 @@ class FigureGuess(unittest.TestCase):
             self.assertLess(p["right_ankle"][1], im.height, name)
 
     def test_bust_rough_draws_torso_and_sleeves(self):
-        """胸から上だけの絵（立ち絵の上 42% を切った物）でも、ラフ画に上着と両袖が出て、絵の下の縁に沿う線を引かない"""
+        """胸から上だけの絵（立ち絵の上 42% を切った物）でも、構図ラフに上着と両袖が出て、絵の下の縁に沿う線を引かない"""
         from atelier.ai import body_frame, rough_strokes
         for name in ("base-female.png", "outfit-white-hoodie.png", "race-elf-male.png"):
             full = Image.open(PEOPLE / name).convert("RGB")
@@ -76,10 +76,10 @@ class ProSketchWithoutPoseModel(unittest.TestCase):
             self.assertIn(need, got)
 
     def test_rough_draws_outlines_of_the_picture_without_guides(self):
-        """ラフ画は模型の絵から描く鉛筆画の線だけ（当たり・輪郭・探りの重ね線・細部・背景の物・調子の斜線。rough_strokes.pencil_plan。
+        """構図ラフは模型の絵から描く鉛筆画の線だけ（当たり・輪郭・探りの重ね線・細部・背景の物・調子の斜線。rough_strokes.pencil_plan。
         人形の部品や中心の線・動きの線のような目安の線を描かない）"""
         from atelier.ai import stroke_shapes
-        got = self.whats("ラフ画")
+        got = self.whats("構図ラフ")
         self.assertIn("輪郭", got)
         self.assertLessEqual(got, {"当たり", "輪郭", "探り", "細部", "背景", "調子"})
         self.assertFalse([w for w in got if stroke_shapes.is_guide(w)])

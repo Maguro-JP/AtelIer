@@ -6,7 +6,7 @@
 （available が False で、崩れにはしない）。
 扱い: この検品は腕と胴の間の背景のような、描けている所も拾う（誤検出が多い）。誤った検品は正しい絵を
 描き直させて壊す不具合なので、測り方が直るまでは崩れに数えず、直しにも使わない。体の検品の結果に
-記録し、ラフ画とアタリで件数を知らせるだけにする（ラフ画で落としまくって進めないのは改悪。
+記録し、構図ラフとアタリで件数を知らせるだけにする（構図ラフで落としまくって進めないのは改悪。
 直しは間違えた線だけを消し、広く消さない。枠を四角ごと周りの色で埋めると、抱えた持ち物や腕の縁まで消えた）。
 正直な限界: 人物の輪郭の外へ突き出た物や背景と地続きの物は、背景とつながるので拾えない"""
 import os
@@ -157,7 +157,7 @@ def sanity_checks(pocket: bool):
 
 
 class ReportOnlyWiringTest(unittest.TestCase):
-    """説明の付かない領域は、記録して知らせるだけにする。崩れに数えず、ラフ画を描き直さず、
+    """説明の付かない領域は、記録して知らせるだけにする。崩れに数えず、構図ラフを描き直さず、
     アタリで枠を周りの色で埋めない（囲んだ物や腕の縁まで消して、物が変わった）"""
 
     def test_item_is_recorded_not_judged(self):
@@ -189,8 +189,8 @@ class ReportOnlyWiringTest(unittest.TestCase):
         # ラフ画の段階の検品で落としまくって進めないのは改悪。説明の付かない領域ではラフ画を描き直さない
         _got, said = self.draw(sanity_checks(pocket=True), painter=DotPainter())
         _got2, said_clean = self.draw(sanity_checks(pocket=False), painter=DotPainter())
-        thumbs = [m for m in said if m.startswith("ラフ画を直接描きました")]
-        self.assertEqual(len(thumbs), len([m for m in said_clean if m.startswith("ラフ画を直接描きました")]), thumbs)
+        thumbs = [m for m in said if m.startswith("構図ラフを直接描きました")]
+        self.assertEqual(len(thumbs), len([m for m in said_clean if m.startswith("構図ラフを直接描きました")]), thumbs)
         self.assertEqual(len(thumbs), 1, thumbs)
 
     def test_flaw_wording_is_left_and_never_mended(self):

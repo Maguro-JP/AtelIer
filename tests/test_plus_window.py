@@ -67,13 +67,13 @@ class PlusWindowTest(Flow):
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("検品のテスト代替",))):
             self.draw("still life")
         self.assertEqual(len(calls),1)
-        self.assertEqual([p[0] for p in phases],["ラフ画","アタリ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
+        self.assertEqual([p[0] for p in phases],["構図ラフ","アタリ","描き込みラフ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
         self.assertTrue(all(p[1] for p in phases))
         # 段の名前は、進み具合の欄の見出し「工程 i/N「名前」」で知らせる
         self.assertTrue(any("「下絵なぞり・線画」" in msg for msg in status), status)
         self.assertTrue(any("「下絵なぞり・清書」" in msg for msg in status), status)
         # ラフ画とアタリも Pro と同じく工程として描き、見出しに出す（前は窓に出さず、番号からも外していた）
-        self.assertTrue(any("「下絵なぞり・ラフ画」" in msg for msg in status), status)
+        self.assertTrue(any("「下絵なぞり・構図ラフ」" in msg for msg in status), status)
         self.assertTrue(any("「下絵なぞり・アタリ」" in msg for msg in status), status)
         self.assertEqual(self.w.settings.get("draw_way"),PLUS)
         self.assertTrue(self.w.batch)
@@ -82,7 +82,7 @@ class PlusWindowTest(Flow):
         with Image.open(self.w.batch[0]) as im:
             meta=json.loads(im.info[KEY])
             self.assertEqual(meta["drawing_route"],"plus")
-            self.assertTrue(any(row["phase"].endswith("ラフ画") for row in meta["phases"]))
+            self.assertTrue(any(row["phase"].endswith("構図ラフ") for row in meta["phases"]))
             self.assertTrue(any(row["phase"].endswith("アタリ") for row in meta["phases"]))
             self.assertFalse(meta["passed"])
             self.assertEqual(im.convert("RGB").tobytes(),guide.tobytes())
@@ -125,7 +125,7 @@ class PlusWindowTest(Flow):
         size = (160, 224)
         w.canvas.new_canvas(*size)
         player = w._player()
-        guides = ("ラフ画", "アタリ")
+        guides = ("構図ラフ", "アタリ")
         guide_y = (25, 48)
         snapshots = {}
 
@@ -133,7 +133,7 @@ class PlusWindowTest(Flow):
             return im.getpixel((80, y))[:3]
 
         stages = [
-            ("ラフ画", "pencil", 25, (5, 5, 5), False),
+            ("構図ラフ", "pencil", 25, (5, 5, 5), False),
             ("アタリ", "color_pencil", 48, (15, 50, 240), False),
             ("線画", "pen", 92, (4, 4, 4), False),
             ("清書", "gpen", 125, (0, 0, 0), False),

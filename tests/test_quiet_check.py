@@ -163,7 +163,7 @@ class QuietCheckFlow(Flow):
             self.draw("still life")
         self.assertTrue(w.batch, "Plus で 1 枚も描けていない")
         # 確かめの段の絵はキャンバスへ渡さない（渡るのは筆で描くラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げの段だけ）
-        self.assertTrue(set(shown) <= {"ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"}, shown)
+        self.assertTrue(set(shown) <= {"構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"}, shown)
         said = self.assert_quiet(log, said_before, notes_before)
         # 残った崩れは描き終わりの 1 行で伝える（確かめを隠しても、崩れは隠さない）
         self.assertTrue(any("残った崩れ: 指示の赤いリンゴがありません" in msg for msg in said), said)

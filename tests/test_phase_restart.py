@@ -42,7 +42,7 @@ class RedoKeepsPhaseItemsTest(unittest.TestCase):
 
 class RedrawSeedTest(unittest.TestCase):
     def test_mend_seed_does_not_replace_the_first_seed(self):
-        """アタリの直し（模型の描き直し）を重ねても、白紙から描くのは初めの種（5）の土台 1 枚だけで、ラフ画へ戻らない。
+        """アタリの直し（模型の描き直し）を重ねても、白紙から描くのは初めの種（5）の土台 1 枚だけで、構図ラフへ戻らない。
         前は直しの種を draw の引数 seed に代入していて、描き直しの種が直しの回数で変わっていた（同じ頼みと種で同じ絵に戻らない）"""
         from tests.test_atari_first import UniquePainter, atari_only_missing, run
         painter = UniquePainter()
@@ -50,7 +50,7 @@ class RedrawSeedTest(unittest.TestCase):
         got, said, _kept = run(painter, C)
         self.assertEqual([x[1] for x in painter.log if x[0] == "paint" and not x[3]], [5])
         self.assertTrue([x for x in painter.log if x[0] == "redraw"])   # 直しは試している
-        self.assertFalse([m for m in said if "ラフ画へ戻る" in m], said)
+        self.assertFalse([m for m in said if "構図ラフへ戻る" in m], said)
 
 
 class ProgressKeepsMendingTest(unittest.TestCase):
@@ -80,7 +80,7 @@ class ProgressKeepsMendingTest(unittest.TestCase):
 
 class RedoRenewsLaterPhasesTest(unittest.TestCase):
     def test_words_at_detail_renew_phases_between(self):
-        """「ディテール」で言葉を足してアタリから描き直したら、線画から影・ハイライトまでの工程も新しい回の記録になる。
+        """「細部」で言葉を足してアタリから描き直したら、線画から影・ハイライトまでの工程も新しい回の記録になる。
         前は描き直した工程の記録だけを閉じ、間の工程（線画〜ハイライト）は前の回の記録に積み足していた。
         そのため工程の入り口の絵（形と線の見張りが戻す先）が描き直す前の絵のまま残り、直しの数えも前の回から持ち越していた"""
         answers = {8: [("words", "blue ribbon"), "go"]}
@@ -93,7 +93,7 @@ class RedoRenewsLaterPhasesTest(unittest.TestCase):
             got = phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d) / "k", checks=C, confirm=confirm)
         rows = [r["phase"] for r in got["history"]]
         again = rows[len(rows) - 1 - rows[::-1].index("アタリ"):]   # 描き直したアタリから後の記録
-        for name in ("線画", "下塗り", "光源", "影", "ハイライト", "ディテール", "仕上げ"):
+        for name in ("線画", "下塗り", "光源", "影", "ハイライト", "細部", "仕上げ"):
             self.assertIn(name, again, rows)
 
 

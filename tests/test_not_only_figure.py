@@ -113,7 +113,7 @@ def run(image, prompt, only_draw=False):
 class PhaseTextsTest(unittest.TestCase):
     def test_phase_names_are_the_general_ones(self):
         from atelier.ai import pro_design
-        self.assertEqual(pro_design.NAMES, ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"))
+        self.assertEqual(pro_design.NAMES, ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "下塗り", "細部", "影", "明暗", "ハイライト", "仕上げ"))
 
     def test_object_texts_have_no_figure_words(self):
         """風景・物・文字の頼みの工程の説明（決めること・見る物・判定の数字）に、人物や生き物の部位の言葉が出ない"""
@@ -126,7 +126,7 @@ class PhaseTextsTest(unittest.TestCase):
     def test_person_texts_keep_figure_checks(self):
         """人物の頼みの説明には、前と同じく手・足・顔の確かめが入る（人物の絵の確かめを減らさない）"""
         got = {name: texts for name, *texts in phases.phase_texts("person")}
-        self.assertIn("手・足・顔の数と位置", got["ラフ画"][1])
+        self.assertIn("手・足・顔の数と位置", got["構図ラフ"][1])
         self.assertIn("目の傾き（eye_tilt）", got["アタリ"][2])
         self.assertIn("両目の一番明るい画素（eye_max）", got["ハイライト"][2])
         self.assertIn("顔の反転の差（asym）", got["仕上げ"][2])
@@ -156,7 +156,7 @@ class ProPathTest(unittest.TestCase):
             self.assertEqual(calls, {"eyes": 0, "hair": 0, "guess": 0, "face_lines": 0}, prompt)
             self.assertNotIn(True, flags, prompt)
             drawn = {r["phase"] for r in got["phases"] if r.get("image")}
-            self.assertTrue({"ラフ画", "アタリ", "線画", "清書"} <= drawn, (prompt, drawn))
+            self.assertTrue({"構図ラフ", "アタリ", "線画", "清書"} <= drawn, (prompt, drawn))
 
     def test_animal_keeps_eyes_and_feet_but_not_human_parts(self):
         got, calls, flags = run(cat(), "a brown cat sitting, full body")

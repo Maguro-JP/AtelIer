@@ -1,7 +1,7 @@
 """Pro の線画・清書のレイヤーが、ゴミ（切れ端・点・二重線・補助線）を描かず、形の線だけを描くこと。
 
 利用者の指摘（2026-12-12）: 「線画はゴミを描く工程ではない」「清書はゴミだけを描く工程ではない」
-「ラフ画で毎回真ん中に線を引き、それがあとの工程でゴミとして邪魔をしている」。
+「構図ラフで毎回真ん中に線を引き、それがあとの工程でゴミとして邪魔をしている」。
 library/samples の本物の絵を土台にして Pro を 1 回流し（模型は呼ばない）、窓へ渡る工程の絵を数で測る。
 上限は main の値（線画の切れ端 6、二重線 30）から、直した後の値（0、0）へ寄せた所に置いた（担当の推測）。
 測り方は tests/line_layer_measure.py。"""
@@ -73,7 +73,7 @@ class LineLayersHaveNoLitter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ref, cls.shown = run_pro()
-        for name in ("ラフ画", "線画", "清書"):
+        for name in ("構図ラフ", "線画", "清書"):
             assert name in cls.shown, (name, list(cls.shown))
 
     def measure(self, name):
@@ -102,7 +102,7 @@ class LineLayersHaveNoLitter(unittest.TestCase):
     def test_clean_lines_follow_every_line_art_stroke(self):
         """清書は線画の道を 1 本ずつ G ペンでなぞる。線画の墨を測り直して短い線と近くの線を落とすと、
         顔の縁と髪の縁のように並ぶ線が消えた（なぞった割合 0.889）。線画の線（影を除く）の 1 本ずつに、端の合う清書の線があること。
-        清書は線画をなぞるだけで終わらず、線画の道が落とした元絵の線をそのあとに足す（利用者の指摘「ラフ画から清書まで線の量が少なくて
+        清書は線画をなぞるだけで終わらず、線画の道が落とした元絵の線をそのあとに足す（利用者の指摘「構図ラフから清書まで線の量が少なくて
         情報量が少なく、描きたい絵がわからない」）ので、清書の線は線画より多くてよい"""
         def contours(name):
             return [s for s in self.shown[name][1] if s.get("what") in ("輪郭", "形の補足")]
@@ -117,14 +117,14 @@ class LineLayersHaveNoLitter(unittest.TestCase):
             self.assertTrue(any(math.dist(s0, e0) <= 2.0 and math.dist(s1, e1) <= 2.0 for e0, e1 in ends), (s0, s1))
 
     def test_guide_lines_stay_in_the_rough_and_atari_layers(self):
-        """ラフ画・アタリの中心線や軸の線（目安だけの線）は、線画から後のレイヤーに 1 画素も写らない。
+        """構図ラフ・アタリの中心線や軸の線（目安だけの線）は、線画から後のレイヤーに 1 画素も写らない。
         元の絵の縁から離れた所（縁の上は本物の形の線と重なるので除く）で、目安の線の上に墨が無いこと"""
         from scipy.ndimage import distance_transform_edt
         from skimage.feature import canny
 
-        guides = [s for name in ("ラフ画", "アタリ") for s in (self.shown.get(name) or (None, []))[1]
+        guides = [s for name in ("構図ラフ", "アタリ") for s in (self.shown.get(name) or (None, []))[1]
                   if stroke_shapes.is_guide(s.get("what"))]
-        self.assertTrue(guides, "ラフ画とアタリに目安の線がありません（測る物が無い）")
+        self.assertTrue(guides, "構図ラフとアタリに目安の線がありません（測る物が無い）")
         ref = np.asarray(self.ref.convert("RGB"), np.float32) / 255.0
         edges = np.logical_or.reduce([canny(ref[..., c], sigma=1.5) for c in range(3)])
         free = distance_transform_edt(~edges) > 0.02 * min(self.ref.size)

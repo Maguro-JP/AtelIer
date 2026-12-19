@@ -73,7 +73,7 @@ class PlusReplayFailure(Flow):
         with patch.object(InkTraceReplay,"step",step), patch.object(InkTraceReplay,"picture",picture), \
              patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["ラフ画","アタリ","線画"])
+        self.assertEqual(stages,["構図ラフ","アタリ","描き込みラフ","線画"])
         self.assertEqual(len(calls),1)
         self.assertEqual(self.w.batch, [])
         self.assertFalse(list(self.w.studio.out.glob("20*/*.png")))
@@ -113,7 +113,7 @@ class PlusReplayFailure(Flow):
         with patch.object(ColorReplay,"step",step), patch.object(ColorReplay,"picture",picture), \
              patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["ラフ画","アタリ","線画","清書","塗り"])
+        self.assertEqual(stages,["構図ラフ","アタリ","描き込みラフ","線画","清書","塗り"])
         self.assertEqual(len(calls),1)
         self.assertFalse(self.w.batch)
         self.assertFalse(list(self.w.studio.out.glob("20*/*.png")))
@@ -127,7 +127,7 @@ class PlusReplayFailure(Flow):
         guide, calls, stages = self.configure()
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["ラフ画","アタリ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
+        self.assertEqual(stages,["構図ラフ","アタリ","描き込みラフ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"])
         self.assertEqual(len(calls),1)
         path,=self.w.batch
         with Image.open(path) as saved:
@@ -137,7 +137,7 @@ class PlusReplayFailure(Flow):
         guide, calls, stages = self.configure(count=2)
         with patch("atelier.ai.plus_pipeline.inspect",return_value=Inspection(unknown=("fixture",))):
             self.draw("minimal subject")
-        self.assertEqual(stages,["ラフ画","アタリ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"]*2)
+        self.assertEqual(stages,["構図ラフ","アタリ","描き込みラフ","線画","清書","塗り","影","明暗","ハイライト","仕上げ"]*2)
         self.assertEqual(len(calls),2)
         self.assertEqual(len(set(self.w.batch)),2)
         for path in self.w.batch:
@@ -153,7 +153,7 @@ class PlusReplayFailure(Flow):
             self.w.canvas.new_canvas(83,87)
             other=qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
             self.settle()
-        self.assertEqual(stages,["ラフ画"])   # 初めの段（ラフ画）の受け取りで止まる
+        self.assertEqual(stages,["構図ラフ"])   # 初めの段（ラフ画）の受け取りで止まる
         self.assertEqual(len(calls),1)
         self.assertFalse(self.w.batch)
         self.assertEqual(self.w.canvas.size_px(),(83,87))
@@ -167,7 +167,7 @@ class PlusReplayFailure(Flow):
             self.until(lambda: bool(stages))
             self.w.stop()
             self.until(lambda: not any(t.isRunning() for t, *_ in getattr(self.w,"_zombies",())))
-        self.assertEqual(stages,["ラフ画"])
+        self.assertEqual(stages,["構図ラフ"])
         self.assertEqual(len(calls),1)
         self.assertFalse(self.w.batch)
         self.assertFalse(list(self.w.studio.out.glob("20*/*.png")))

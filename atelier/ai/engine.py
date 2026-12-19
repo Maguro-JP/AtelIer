@@ -2902,13 +2902,13 @@ class Studio:
 
     def _draw_phases(self, text, seed, style, size, say, on_preview, meta, resume=False, on_base=None, pause_key=None,
                      guide_base=None, guide_strength: float = 1.0, reference=None, ref_scale: float = 0.6):
-        """人の描き方の 12 の工程に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
+        """人の描き方の工程（Issue #453 の 11 の工程と、見せない目的・光源）に分けて描く（atelier/ai/phases.py）。工程の中は計画（atelier/ai/phase_plan.py）の表に、
         描く・確かめる（項目ごと）・直す（崩れごと）・確かめ直す（直した項目だけ）・聞くの工程として並ぶ。
         渡す言葉は頼みの訳を書かれた順のまま使い、意図の構図と作風だけを足す（学んだ記録で並べ替えない）。phase_confirm（アプリが入れる）があれば工程ごとに確かめる"""
         import time
         from atelier.ai import phases
         from atelier.models.catalog import family as fam, image_model
-        shown_phases = [name for name in phases.NAMES if name not in ("ラフ画", "アタリ")]
+        shown_phases = [name for name in phases.NAMES if name not in phases.HIDDEN]   # 利用者の決めた工程の表（Issue #453）の順
         say("工程に分けて描きます（" + " → ".join(shown_phases) + "）")
         if guide_base is not None or reference is not None:
             say("、".join(n for n, g in (("ラフ", guide_base), ("参考画像", reference)) if g is not None)

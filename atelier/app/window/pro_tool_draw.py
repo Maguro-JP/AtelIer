@@ -109,10 +109,12 @@ class ProToolDrawMixin:
         if src is None:
             src = self._pro_src = {}
         if kind == "清書" and src.get("線画") is not None:
-            # 清書の手本は線画をなぞった線だけ。ラフ画・アタリにだけある線が手本に入っていたら、道具で描く前に止める
-            # （描く側の見張り atelier/ai/ink_source.py と同じ物差し。窓には元絵が無いので、線画の線を元の線にする）
+            # 清書の手本は線画をなぞった線だけ。構図ラフ・アタリ・描き込みラフにだけある線が手本に入っていたら、道具で描く前に止める
+            # （描く側の見張り atelier/ai/ink_source.py と同じ物差し。窓には元絵が無いので、線画の線を元の線にする）。
+            # 描き込みラフの線は、前の版では 1 枚のラフ画の中にあり、同じく目安の線として見ていた
             from atelier.ai import ink_source
-            ink_source.check(img, guides=[src.get("ラフ画"), src.get("アタリ")], what="清書の手本",
+            from atelier.paint.pro_layers import SKETCH_KINDS
+            ink_source.check(img, guides=[src.get(name) for name in SKETCH_KINDS], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
         src[kind] = img.copy()

@@ -87,8 +87,8 @@ class AddedMediumDrawnInsideTest(unittest.TestCase):
                 if r.get("image"):
                     with Image.open(r["image"]) as im:
                         saved[r["phase"]] = im.convert("RGB").tobytes()
-        lines = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] in ("ラフ画", "アタリ", "線画", "清書")]
-        self.assertEqual({im.info[phases.PHASE_TAG]["layer"] for im in lines}, {"ラフ画", "アタリ", "線画", "清書"})
+        lines = [im for im in shown if im.info[phases.PHASE_TAG]["layer"] in ("構図ラフ", "アタリ", "線画", "清書")]
+        self.assertEqual({im.info[phases.PHASE_TAG]["layer"] for im in lines}, {"構図ラフ", "アタリ", "線画", "清書"})
         for im in lines:
             tag = im.info[phases.PHASE_TAG]
             # アタリは利用者の決めた画材の表どおり色鉛筆のまま（窓の筆も、ストロークも、中で描く絵も）
@@ -98,7 +98,7 @@ class AddedMediumDrawnInsideTest(unittest.TestCase):
             tools = [t for t, data in rendered if data == im.convert("RGB").tobytes()]
             self.assertTrue(tools, tag["layer"])   # 窓に渡した絵は、中で描いた絵そのもの
             self.assertEqual(tools[0], {want}, tag["layer"])
-        for phase in ("ラフ画", "線画", "清書"):
+        for phase in ("構図ラフ", "線画", "清書"):
             with self.subTest(phase=phase):
                 tools = [t for t, data in rendered if data == saved[phase]]
                 self.assertEqual(tools[:1], [{"charcoal"}])   # 工程の PNG（検品した絵）も木炭の線

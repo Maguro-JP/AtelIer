@@ -1,8 +1,8 @@
-"""ディテールの工程は、工程として数える以上、絵を描き足す（空の工程にしない）。
+"""細部の工程は、工程として数える以上、絵を描き足す（空の工程にしない）。
 
 描き足すときは、頼みの言葉だけを模型に渡し（質感の言葉も新しい物も足さない）、線と顔の枠は前の工程の絵のまま残し、
-前より汚した描き重ねは採らない。仕上げとディテールで絵を汚さない、と、汚さなければ工程が進むほど奇麗になる、の両方を守る形。
-前は汚さないために描くこと自体をやめ、「工程 i/N ディテール」と数えるのに絵が 1 画素も変わらなかった"""
+前より汚した描き重ねは採らない。仕上げと細部で絵を汚さない、と、汚さなければ工程が進むほど奇麗になる、の両方を守る形。
+前は汚さないために描くこと自体をやめ、「工程 i/N 細部」と数えるのに絵が 1 画素も変わらなかった"""
 import os
 import sys
 import unittest
@@ -46,8 +46,8 @@ def specks(image):
 
 
 class DetailPainter(tp.Painter):
-    """ディテールの工程の間だけ、描き重ねで絵を変える画家。ほかの工程の描き重ねは絵をそのまま返す
-    （ほかの工程の動きと混ぜずに、ディテールの工程だけを見るため）"""
+    """細部の工程の間だけ、描き重ねで絵を変える画家。ほかの工程の描き重ねは絵をそのまま返す
+    （ほかの工程の動きと混ぜずに、細部の工程だけを見るため）"""
     touch = staticmethod(soft_texture)
 
     def __init__(self):
@@ -57,7 +57,7 @@ class DetailPainter(tp.Painter):
 
     def hear(self, line):
         if line.startswith("工程 "):
-            self.in_detail = "「ディテール／描く」" in line
+            self.in_detail = "「細部／描く」" in line
 
     def refine(self, prompt, seed, image, strength=0.5, on_step=None, on_preview=None):
         self.log.append(("refine", seed, strength, prompt))
@@ -72,7 +72,7 @@ class SpeckPainter(DetailPainter):
 
 
 def run(painter):
-    """phases.draw を回し、(結果, 知らせ, ディテールの工程で保存された絵か None) を返す"""
+    """phases.draw を回し、(結果, 知らせ, 細部の工程で保存された絵か None) を返す"""
     from PIL import Image
     said = []
 
@@ -82,8 +82,8 @@ def run(painter):
     with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
         keep = Path(d) / "k"
         got = phases.draw(painter, PROMPT, 5, (64, 96), keep, checks=tp.hand_only_checks(bad_times=0), say=say)
-        no = phases.NAMES.index("ディテール") + 1   # 工程の番号は並びから取る（清書が入って 09 から 10 にずれた）
-        saved = sorted(keep.glob(f"*-{no:02d}-ディテール*.png"))
+        no = phases.NAMES.index("細部") + 1   # 工程の番号は並びから取る（清書が入って 09 から 10 にずれた）
+        saved = sorted(keep.glob(f"*-{no:02d}-細部*.png"))
         out = Image.open(saved[-1]).convert("RGB") if saved else None
     return got, said, out
 
@@ -107,12 +107,12 @@ def kept_mask(entry):
 
 class DetailDrawsTest(unittest.TestCase):
     def test_detail_phase_adds_to_the_picture(self):
-        """描き重ねられる模型なら、ディテールの工程で模型に描き足させ、絵が変わる（工程の数に入るのに空にしない）"""
+        """描き重ねられる模型なら、細部の工程で模型に描き足させ、絵が変わる（工程の数に入るのに空にしない）"""
         painter = DetailPainter()
         got, said, out = run(painter)
         self.assertTrue(got["complete"], got["left"])
-        self.assertTrue(painter.detail_calls, "ディテールの工程で模型に描き足させていません: " + repr(said[-20:]))
-        self.assertIsNotNone(out, "ディテールの工程の絵が変わっていません（工程として数えるだけの空の工程）")
+        self.assertTrue(painter.detail_calls, "細部の工程で模型に描き足させていません: " + repr(said[-20:]))
+        self.assertIsNotNone(out, "細部の工程の絵が変わっていません（工程として数えるだけの空の工程）")
         entry = painter.detail_calls[0][2]
         self.assertGreaterEqual(tp.mean_diff(entry, out), phases.DIFF_MIN)
 
@@ -143,7 +143,7 @@ class DetailDrawsTest(unittest.TestCase):
         got, said, out = run(painter)
         self.assertTrue(painter.detail_calls)
         self.assertIsNone(out, "斑点をまいた描き重ねを採りました")
-        self.assertTrue([s for s in said if s.startswith("「ディテール」: ") and "採りません" in s], said[-20:])   # 採らなかった訳を知らせる
+        self.assertTrue([s for s in said if s.startswith("「細部」: ") and "採りません" in s], said[-20:])   # 採らなかった訳を知らせる
 
 
 if __name__ == "__main__":

@@ -86,13 +86,13 @@ class ProSeishoRegressTest(unittest.TestCase):
         self.assertEqual(layer.opacity, 1.0)
 
     def test_unfinished_review_keeps_lower_stages(self):
-        """6c4cfd6: 清書で止まった回も、ラフ画・アタリ・線画のレイヤーは消えずに残る"""
+        """6c4cfd6: 清書で止まった回も、構図ラフ・アタリ・線画のレイヤーは消えずに残る"""
         w = self.w
         self._to_seisho()
         w.on_one("example", str(self._review()))
         self.drain()
         names = [l.name for l in w.canvas.layers]
-        for kind in ("ラフ画", "アタリ", "線画"):
+        for kind in ("構図ラフ", "アタリ", "線画"):
             self.assertIn(kind, names)
 
     def test_unfinished_review_holds_drawn_layers_for_resume(self):

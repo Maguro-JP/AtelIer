@@ -111,7 +111,8 @@ class ProDetailRestoreTest(unittest.TestCase):
 
     def test_pro_run_finish_brings_the_picture_back_toward_the_reference(self):
         """本物の Pro の流れ（phases.draw の精度優先。模型は手本をそのまま返す偽物、検品は崩れ無し）を実寸で流し、
-        仕上げ（ディテール）の絵が、ハイライトまでの絵より手本に近いことを見る。前は仕上げが 0 画素で、差が残った"""
+        仕上げの絵が、ハイライトまでの絵より手本に近いことを見る。前は仕上げが 0 画素で、差が残った（手本へ寄せる戻しは、#453 で細部が
+        下塗りの後へ移ったので、前のディテールから仕上げの工程へ移した）"""
         import tempfile
         from atelier.ai import phases
         from tests.test_phase_tools import Clean
@@ -127,10 +128,10 @@ class ProDetailRestoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             got = phases.draw(pa.FakePainter(ref), "1girl, swordswoman, red scarf, armor", pa.SEED, ref.size, Path(folder),
                               checks=Clean, prefer_quality=True, original_request="1girl", on_preview=preview)
-        row = next(r for r in got["phases"] if r.get("phase") == "ディテール")
+        row = next(r for r in got["phases"] if r.get("phase") == "仕上げ")
         self.assertGreater(row["numbers"]["restored_px"], 0, row["numbers"])
         before = float((_gap(ref, last["ハイライト"]) > 30).mean())
-        after = float((_gap(ref, last["ディテール"]) > 30).mean())
+        after = float((_gap(ref, last["仕上げ"]) > 30).mean())
         self.assertGreater(before, 0)
         self.assertLess(after, before * 0.25, (before, after))
 
