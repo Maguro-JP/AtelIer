@@ -62,7 +62,9 @@ def snapshot(canvas, extra: dict | None = None) -> dict:
     for i, layer in enumerate(canvas.layers):
         name = f"layers/{i:03d}.png"
         images.append((name, layer.image.copy()))
+        # ロックと赤ペンの直しの印も残す（snapshot_of と同じ）。前は落としていて、開き直すとロックが外れていた
         manifest["layers"].append({"name": layer.name, "visible": layer.visible, "opacity": layer.opacity, "file": name,
+                                   "locked": bool(layer.locked), "redpen": bool(getattr(layer, "redpen", False)),
                                    **_tone_row(layer)})
     return {"manifest": manifest, "images": images}
 
