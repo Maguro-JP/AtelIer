@@ -561,8 +561,17 @@ class Canvas(QGraphicsView):
                 self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not layer.visible else 'ロックして'}いるので結合できません")
                 return False
         self.snapshot_all()
-        img = QImage(lower.image)
-        p = QPainter(img)
+        # 下の濃さが 100% でないとき、結合した絵の全体に下の濃さが掛かり、上の線まで薄くなった（#504）。
+        # 下の濃さを画素に焼き込んでから上を重ね、結合したレイヤーは 100% にする（見えている重なりを変えない）
+        if lower.opacity < 1.0:
+            img = blank(lower.image.width(), lower.image.height())
+            p = QPainter(img)
+            p.setOpacity(lower.opacity)
+            p.drawImage(0, 0, lower.image)
+            lower.opacity = 1.0
+        else:
+            img = QImage(lower.image)
+            p = QPainter(img)
         if upper.visible:
             p.setOpacity(upper.opacity)
             p.drawImage(0, 0, upper.image)
