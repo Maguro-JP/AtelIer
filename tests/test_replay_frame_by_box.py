@@ -112,7 +112,11 @@ class DirtyBoxTest(unittest.TestCase):
             for tip in replay.steps:
                 out.append((tip, zlib.crc32(replay._now.tobytes()), replay.color, replay.stage, replay.last_capsule))
             return out
-        want = frames(plus_reveal.ColorReplay(before, after))
+        # 画面の糸の _paint は、色のまとめ（裏の糸）を待たずに筆を上げたままのコマ（None）を返す（#437）。まとまるのを待ってから
+        # 受け取り、待つコマを挟まない形で比べる
+        painting = plus_reveal.ColorReplay(before, after)
+        self.assertTrue(painting._ready.wait(120), "色のまとめが終わらない")
+        want = frames(painting)
         ahead = plus_reveal.ColorReplay(before, after, ahead=True)
         self.assertTrue(ahead._ahead_done.wait(120), "裏の塗りが終わらない")
         got = frames(ahead)   # 裏の塗りが先に終わっているので、待つコマ（None）は挟まらない
