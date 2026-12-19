@@ -110,8 +110,10 @@ class LineLayersHaveNoLitter(unittest.TestCase):
         line_art, clean = contours("線画"), contours("清書")
         self.assertTrue(line_art)
         self.assertGreaterEqual(len(clean), len(line_art), (len(line_art), len(clean)))
-        # 線画が清書に回した髪の 1 本 1 本は清書の並びの途中に入るので、並びの位置ではなく、端の合う清書の線があるかで見る
+        # 線画が清書に回した髪の 1 本 1 本は清書の並びの途中に入るので、並びの位置ではなく、端の合う清書の線があるかで見る。
+        # 線は人が描く順（ink_order）で近い方の端から引くので、線画と清書で向きが逆の線もある。向きは問わない
         ends = [(b["points"][0][:2], b["points"][-1][:2]) for b in clean]
+        ends += [(e1, e0) for e0, e1 in ends]
         for a in line_art:
             s0, s1 = a["points"][0][:2], a["points"][-1][:2]
             self.assertTrue(any(math.dist(s0, e0) <= 2.0 and math.dist(s1, e1) <= 2.0 for e0, e1 in ends), (s0, s1))
