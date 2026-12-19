@@ -36,6 +36,14 @@ QUICKSHAPE_MS = 500    # 描いて止めてから形を整えるまでの時間�
 TRAIL_WAIT_MS = 40     # 入力が止まってから、待っていた最後の区切りを描くまでの時間（ミリ秒）
 
 
+def _rgba(img: QImage):
+    """QImage を、透明度を前掛けしない H×W×4 の uint8 にする"""
+    import numpy as np
+    img = img.convertToFormat(QImage.Format_RGBA8888)
+    a = np.frombuffer(img.constBits(), np.uint8, img.bytesPerLine() * img.height()).reshape(img.height(), img.bytesPerLine())
+    return a[:, :img.width() * 4].reshape(img.height(), img.width(), 4).copy()
+
+
 @dataclass
 class Layer:
     name: str
@@ -45,14 +53,17 @@ class Layer:
     locked: bool = False   # ロックしたレイヤーには描けない（AI の絵を線で汚さないため）
     redpen: bool = False   # 赤ペンの直しのレイヤー（消したら絵・履歴・ライブラリー・作業の保存に何も残さない）
     path: str = ""         # AI の結果を置いたレイヤーの元の画像ファイル（レイヤーを消したら、そのファイルもごみ箱へ移す）
+    tone: dict | None = None   # トーンのレイヤーの模様・配置量・置く場所（atelier/paint/tone_layer.py。変えるまでは None）
 
     def copy(self) -> "Layer":
-        return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path)
+        return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
+                     dict(self.tone) if self.tone else None)
 
     def share(self) -> "Layer":
         """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
         深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
-        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path)
+        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
+                     dict(self.tone) if self.tone else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -846,6 +857,41 @@ class Canvas(QGraphicsView):
     def set_opacity(self, value: float):
         self.layers[self.current].opacity = value
         self.items[self.current].update()
+
+    def set_tone(self, i: int, pattern: str | None = None, amount: int | None = None, push: bool = True) -> bool:
+        """トーンのレイヤー i の模様・配置量を変え、絵を描き直す（atelier/paint/tone_layer.py）。変えないほうは今の値のまま。
+        push なら元に戻すに 1 手積む（絵と設定を一緒に戻す）。スライダーを引いている間の 2 回目からは積まない。
+        触るのはこのレイヤーの画素と設定だけ。変えたかを返す"""
+        import numpy as np
+        from atelier.paint import tone_layer as tl
+        if not (0 <= i < len(self.layers)) or not tl.is_tone(self.layers[i]):
+            return False
+        layer = self.layers[i]
+        old_pattern, old_amount = tl.settings(layer.tone)
+        pattern = old_pattern if pattern is None else pattern
+        amount = old_amount if amount is None else max(0, min(100, int(amount)))
+        if pattern not in dict(tl.PATTERNS):
+            return False
+        w, h = self.size_px()
+        region = (layer.tone or {}).get("region")
+        if region is None or region.shape != (h, w):
+            region = tl.region_of(_rgba(layer.image)[..., 3])
+        if (pattern, amount) == (old_pattern, old_amount) and layer.tone is not None:
+            return False
+        under = self.flatten(without=self.layers[i:])   # トーンより下の見え方（紙の無い所は白い紙とみなす）
+        under_rgba = _rgba(under).astype(np.float32)
+        a = under_rgba[..., 3:4] / 255.0
+        rgb = (under_rgba[..., :3] * a + 255.0 * (1.0 - a)).round().astype(np.uint8)
+        out = tl.render(rgb, region, pattern, amount)
+        if push:
+            self.snapshot_all()
+        img = QImage(np.ascontiguousarray(out).data, w, h, w * 4, QImage.Format_RGBA8888).convertToFormat(QImage.Format_ARGB32_Premultiplied)
+        layer.image = img
+        layer.tone = {"pattern": pattern, "amount": amount, "region": region}
+        self.items[i].layer = layer
+        self.items[i].sync()
+        self.changed.emit()
+        return True
 
     # ---- 元に戻す ----
     # 線や塗りは触ったレイヤー 1 枚だけを覚える。並びを変えたときだけ全部を覚える

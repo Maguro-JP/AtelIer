@@ -3,13 +3,15 @@
 前は名前と表示の印だけの一覧で、どのレイヤーに描いているかが選択の色でしか分からず、
 AI の絵のレイヤーに線を描いてしまったり、名前を変えられなかったりした。
 上にあるレイヤーを上に並べる（作画ソフトと同じ順）。選んでいるレイヤーは太字と「✎」で示す。
+「トーン」のレイヤー（Pro の頼みの網点）を選んだときだけ、模様と配置量を別々に変える欄を不透明度の下に出す。
+ほかのレイヤーでは出さない（使わない欄で枠を取らない）。変えるとその場で絵が描き直り、元に戻すで戻る。
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QSlider, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QComboBox, QGridLayout, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton,
+                               QSlider, QVBoxLayout, QWidget)
 
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
@@ -97,6 +99,7 @@ class LayerPanel(QWidget):
         lay.addWidget(self.active)
         lay.addWidget(self.list, 1)
         lay.addWidget(self.opacity)
+        lay.addWidget(self._tone_controls())
         lay.addLayout(row)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
@@ -106,6 +109,85 @@ class LayerPanel(QWidget):
         canvas.history_changed.connect(self.timer.start)
         canvas.stroke_done.connect(self.timer.start)
         self.refresh()
+
+    def _tone_controls(self) -> QWidget:
+        """トーンの模様と配置量の欄（atelier/paint/tone_layer.py）。濃さはこの上の不透明度"""
+        from atelier.paint import tone_layer
+        box = self.tone_box = QWidget()
+        grid = QGridLayout(box)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        self.tone_pattern = QComboBox()
+        for key, label in tone_layer.PATTERNS:
+            self.tone_pattern.addItem(label, key)
+        self.tone_pattern.setToolTip("トーンの模様を選びます。置く場所と量はそのままで、模様だけが替わります（元に戻すで戻せます）")
+        self.tone_pattern.currentIndexChanged.connect(lambda _i: self._tone_apply())
+        self.tone_amount = QSlider(Qt.Horizontal)
+        self.tone_amount.setRange(0, 100)
+        self.tone_amount.setToolTip("トーンを置く量です。減らすと、影の暗い所から順にトーンが残ります。"
+                                    "模様はそのままで、量だけが変わります（元に戻すで戻せます）")
+        self.tone_value = QLabel()
+        self.tone_value.setMinimumWidth(self.tone_value.fontMetrics().horizontalAdvance("100%"))
+        self.tone_value.setToolTip(self.tone_amount.toolTip())
+        self._tone_drag = False   # スライダーを引いている間は、元に戻すに 1 手だけ積む
+        self._tone_timer = QTimer(self)
+        self._tone_timer.setSingleShot(True)
+        self._tone_timer.setInterval(60)   # 引いている間は描き直しを間引く（1 回 832×1216 で数十ミリ秒）
+        self._tone_timer.timeout.connect(self._tone_apply)
+        self.tone_amount.valueChanged.connect(self._tone_amount_moved)
+        self.tone_amount.sliderReleased.connect(self._tone_released)
+        name_p, name_a = QLabel("模様"), QLabel("配置量")
+        name_p.setToolTip(self.tone_pattern.toolTip())
+        name_a.setToolTip(self.tone_amount.toolTip())
+        grid.addWidget(name_p, 0, 0)
+        grid.addWidget(self.tone_pattern, 0, 1, 1, 2)
+        grid.addWidget(name_a, 1, 0)
+        grid.addWidget(self.tone_amount, 1, 1)
+        grid.addWidget(self.tone_value, 1, 2)
+        grid.setColumnStretch(1, 1)
+        box.setVisible(False)
+        return box
+
+    def _tone_amount_moved(self, v: int):
+        self.tone_value.setText(f"{v}%")
+        self._tone_timer.start()
+
+    def _tone_released(self):
+        self._tone_timer.stop()
+        self._tone_apply()
+        self._tone_drag = False
+
+    def _tone_apply(self):
+        """欄の値をトーンのレイヤーに掛ける（変えたほうだけが変わる。canvas.set_tone）"""
+        from atelier.paint import pro_guard
+        self._tone_timer.stop()
+        c = self.canvas
+        if pro_guard.active(c):   # Pro が描いている間は画素を筆でしか置けない（見張りが止める）。描き終えてから変える
+            self._tone_refresh(c.layers[c.current])
+            return
+        # 引いている間の 2 回目からと、離したときの最後の 1 回は積まない（1 回の引きを 1 手として戻す）
+        if c.set_tone(c.current, self.tone_pattern.currentData(), self.tone_amount.value(), push=not self._tone_drag) \
+                and self.tone_amount.isSliderDown():
+            self._tone_drag = True
+
+    def _tone_refresh(self, layer):
+        from atelier.paint import tone_layer
+        from atelier.paint import pro_guard
+        on = tone_layer.is_tone(layer)
+        self.tone_box.setVisible(on)
+        if not on:
+            return
+        self.tone_box.setEnabled(not pro_guard.active(self.canvas))
+        pattern, amount = tone_layer.settings(layer.tone)
+        for w in (self.tone_pattern, self.tone_amount):
+            w.blockSignals(True)
+        self.tone_pattern.setCurrentIndex(max(0, self.tone_pattern.findData(pattern)))
+        if not self.tone_amount.isSliderDown():   # 引いている間は、利用者の手の位置を戻さない
+            self.tone_amount.setValue(amount)
+            self.tone_value.setText(f"{amount}%")
+        for w in (self.tone_pattern, self.tone_amount):
+            w.blockSignals(False)
 
     def row_of(self, index: int) -> int:
         pen = getattr(self.canvas, "redpen", None)
@@ -172,6 +254,7 @@ class LayerPanel(QWidget):
             self.buttons["lock"].setChecked(layer.locked)
             state = "（ロック中）" if layer.locked else "（隠しています）" if not layer.visible else ""
             self.active.setText(f"✎ 描くレイヤー: {layer.name}{state}")
+            self._tone_refresh(layer)
         self.buttons["delete"].setEnabled(len(c.layers) > 1 or bool(pen is not None and pen.marks))
         self.buttons["up"].setEnabled(c.current < len(c.layers) - 1)
         self.buttons["up_b"].setEnabled(c.current < len(c.layers) - 1)
