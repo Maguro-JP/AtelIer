@@ -113,10 +113,17 @@ def load_dropins(root) -> list[str]:
     from pathlib import Path
     names: list[str] = []
     root = Path(root)
-    if not root.is_dir():
+    try:
+        if not root.is_dir():
+            return names
+        folders = sorted(root.iterdir())
+    except OSError:   # 置き場を一覧にできなくても本体の窓は開く（起動は Window() の前にここを通る。#526）
+        _warn(f"拡張の置き場 {root} を一覧にできませんでした")
         return names
-    for folder in sorted(p for p in root.iterdir() if (p / MANIFEST).is_file()):
+    for folder in folders:
         try:
+            if not (folder / MANIFEST).is_file():
+                continue
             spec = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
             where = str((folder / spec.get("path", ".")).resolve())
             if where not in sys.path:
