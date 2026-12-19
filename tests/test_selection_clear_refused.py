@@ -79,3 +79,15 @@ class SelectionClearRefusedTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentCommandRefusedTest(unittest.TestCase):
+    def test_chat_command_does_not_claim_erased_on_refusal(self):
+        """AI のコマンドの「中を消して」も、消せなかったときは「消しました」と返さない（#547）"""
+        from types import SimpleNamespace
+        from atelier.agent import commands
+        w = SimpleNamespace(canvas=SimpleNamespace(clear_selection_area=lambda: False))
+        c = commands.BY_NAME["clear_selection"]
+        self.assertEqual(commands.handle(w, "中を消して", picked=(c, "")), commands.REFUSED_CLEAR)
+        w.canvas.clear_selection_area = lambda: True
+        self.assertEqual(commands.handle(w, "中を消して", picked=(c, "")), c.say)

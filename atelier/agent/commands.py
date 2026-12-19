@@ -19,6 +19,9 @@ COLOR_WORDS = {"赤": "#e5322d", "オレンジ": "#ff7a1a", "橙": "#ff7a1a", "�
                "green": "#3fa34d", "blue": "#3d7bff", "purple": "#7b5cff", "pink": "#e255a1", "black": "#000000", "white": "#ffffff"}
 
 
+REFUSED_CLEAR = "今のレイヤーはロックか非表示なので、消せませんでした"
+
+
 @dataclass
 class Command:
     name: str          # 言葉の模型に返させる名前（英小文字）
@@ -345,5 +348,6 @@ def handle(w, text: str, picked=_ASK) -> str | None:
     c, arg = picked if picked is not None else by_words(text)
     if c is None:
         return None
-    c.run(w, arg)
+    if c.run(w, arg) is False and c.name == "clear_selection":
+        return REFUSED_CLEAR   # ロック・非表示のレイヤーでは何も消えていない（#547）
     return c.say
