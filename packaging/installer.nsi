@@ -6,7 +6,7 @@
 ;   C:\LLM\gguf、C:\LLM\huggingface          模型（自作アプリで共有。消さない）
 ;   ピクチャ\AtelIer\              描いた絵
 ;
-; 更新: 同じ場所に入れ直す。前のプログラムを消してから置くので、古いファイルが残らない。部品・模型・描いた絵はそのまま
+; 更新: 同じ場所に入れ直す。前のプログラムを控え（.update-old）へ移してから置くので、古いファイルが残らない。置ききれなければ控えから前の版へ戻す。部品・模型・描いた絵はそのまま
 ; 消す: アプリが入れたファイル、ショートカット、登録だけを消す（インストール先・ProgramData・C:\LLM を /r で丸ごと消さない）。部品（ProgramData の gen\lib と llm）は聞いてから消す。利用者の設定（QSettings と ProgramData の設定のファイル）、模型、描いた絵は消さない
 Target amd64-unicode
 Unicode true
@@ -59,21 +59,76 @@ SetCompressor /SOLID lzma
 ; アプリが入れた物だけを消す。並びは build.sh が SRC に置く最上位の名前（bundle_list.py の最上位と python）と同じにする。
 ; 一覧が辿って足した最上位の物（tools/gen/bench.py の README.md の道から入った README.md など）も消す。並びの抜けは tests/test_bundle.py が見る
 ; インストール先そのものは /r で消さない（利用者が置いた物を巻き込むため）。空になったときだけ消す
+!macro RemoveAppItems
+  RMDir /r "$INSTDIR\atelier"
+  RMDir /r "$INSTDIR\tools"
+  RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\casts"
+  RMDir /r "$INSTDIR\config"
+  RMDir /r "$INSTDIR\docs"
+  RMDir /r "$INSTDIR\styles"
+  Delete "$INSTDIR\VERSION"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\README.md"
+!macroend
+
 !macro RemoveAppFiles
   ${If} ${FileExists} "$INSTDIR\VERSION"
   ${AndIf} ${FileExists} "$INSTDIR\atelier\__init__.py"
-    RMDir /r "$INSTDIR\atelier"
-    RMDir /r "$INSTDIR\tools"
-    RMDir /r "$INSTDIR\python"
-    RMDir /r "$INSTDIR\casts"
-    RMDir /r "$INSTDIR\config"
-    RMDir /r "$INSTDIR\docs"
-    RMDir /r "$INSTDIR\styles"
-    Delete "$INSTDIR\VERSION"
-    Delete "$INSTDIR\LICENSE"
-    Delete "$INSTDIR\README.md"
+    !insertmacro RemoveAppItems
   ${EndIf}
 !macroend
+
+; 更新のとき、前のプログラムを消さずに移しておく控え。新しい版を置ききって確かめるまで消さない。
+; 先に消してから置くと、空きが無い・書き込めないで途中で止まったときに、前の版も新しい版も起動できなくなる（#499）。
+; インストール先の中で名前を付け替えるだけなので、空きが無くても移せる
+!define OLD "$INSTDIR\.update-old"
+!define OLD_DONE "$INSTDIR\.update-old-done"
+Var Updating
+
+; 1 つ移す。移せなかったら $R9 に印を付ける（使われているファイルがあると付け替えられない）
+!macro MoveAppItem FROM TO NAME
+  ${If} ${FileExists} "${FROM}\${NAME}"
+    ClearErrors
+    Rename "${FROM}\${NAME}" "${TO}\${NAME}"
+    ${If} ${Errors}
+      StrCpy $R9 "1"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; 並びは RemoveAppItems と同じにする（ずれは tests/test_installer_update_rollback.py が見る）
+!macro MoveAppItems FROM TO
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "atelier"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "tools"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "python"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "casts"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "config"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "docs"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "styles"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "VERSION"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "LICENSE"
+  !insertmacro MoveAppItem "${FROM}" "${TO}" "README.md"
+!macroend
+
+; 途中まで置いた新しい版を消して、控えの前の版を元の名前へ戻す。戻しきれたら控えの印を消す
+Function RestoreOld
+  ${If} $Updating == "1"
+    !insertmacro RemoveAppItems
+    StrCpy $R9 ""
+    !insertmacro MoveAppItems "${OLD}" "$INSTDIR"
+    ${If} $R9 == ""
+      RMDir "${OLD}"
+      StrCpy $Updating ""
+      DetailPrint "前の版に戻しました"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; 置く途中で「中止」になったとき（書き込めないの窓で中止を押した、空きが無い）にも前の版へ戻す
+Function .onInstFailed
+  Call RestoreOld
+FunctionEnd
 
 Function LaunchApp
   SetShellVarContext all
@@ -99,12 +154,58 @@ Section "AtelIer" SecMain
     Pop $0
     DetailPrint "動いていた AtelIer を閉じました"
   ${EndIf}
-  ; 更新のとき、前のプログラムを先に消す（消したファイルが残って古いまま読まれないように）。
-  ; 消すのはアプリが入れた名前だけで、前の AtelIer が入っている印（VERSION と atelier\__init__.py）がある所に限る。
-  ; 利用者が選んだ既存のフォルダー（同じ名前の tools などを持つ所）や、そこに利用者が置いた物を消さないため
-  !insertmacro RemoveAppFiles
+  ; 前の更新が途中で止まって控えが残っていれば、まず前の版へ戻す（控えは新しい版を置ききるまで消さないので、
+  ; 残っていればインストール先の物は置きかけの新しい版）
+  RMDir /r "${OLD_DONE}"
+  StrCpy $Updating ""
+  ${If} ${FileExists} "${OLD}\*.*"
+    StrCpy $Updating "1"
+    Call RestoreOld
+    ${If} $Updating == "1"
+      Abort "前の更新の控え（${OLD}）を戻せませんでした。入れるのをやめました"
+    ${EndIf}
+  ${EndIf}
+  ; 更新のとき、前のプログラムを控えへ移す（消したファイルが残って古いまま読まれないように、置く前に空ける）。
+  ; 移すのはアプリが入れた名前だけで、前の AtelIer が入っている印（VERSION と atelier\__init__.py）がある所に限る。
+  ; 利用者が選んだ既存のフォルダー（同じ名前の tools などを持つ所）や、そこに利用者が置いた物を動かさないため
+  ${If} ${FileExists} "$INSTDIR\VERSION"
+  ${AndIf} ${FileExists} "$INSTDIR\atelier\__init__.py"
+    CreateDirectory "${OLD}"
+    StrCpy $R9 ""
+    StrCpy $Updating "1"
+    !insertmacro MoveAppItems "$INSTDIR" "${OLD}"
+    ${If} $R9 == "1"
+      ; まだ何も置いていないので、移した物だけを元へ戻す（RestoreOld は置いた物を消すので、移せずに残った前の版まで消してしまう）
+      StrCpy $R9 ""
+      !insertmacro MoveAppItems "${OLD}" "$INSTDIR"
+      ${If} $R9 == ""
+        RMDir "${OLD}"
+        StrCpy $Updating ""
+      ${EndIf}
+      Abort "前のプログラムを控えへ移せませんでした（使われているファイルがあります）。前の版のまま、入れるのをやめました"
+    ${EndIf}
+  ${EndIf}
   SetOutPath "$INSTDIR"
+  ClearErrors
   File /r "${SRC}\*.*"
+  ; 書き込めない所を「無視」で飛ばしたときや、起動に要る物が欠けたときは、置ききれていないので前の版へ戻す
+  ${If} ${Errors}
+  ${OrIfNot} ${FileExists} "$INSTDIR\VERSION"
+  ${OrIfNot} ${FileExists} "$INSTDIR\atelier\__init__.py"
+  ${OrIfNot} ${FileExists} "$INSTDIR\python\pythonw.exe"
+    Call RestoreOld
+    Abort "新しい版を置ききれませんでした（空き容量と書き込みを確かめてください）。更新のときは前の版に戻しています"
+  ${EndIf}
+  ; 置ききれたので控えを消す。名前を付け替えてから消すので、消す途中で止まっても、前の版へ戻す控えと取り違えない
+  ${If} $Updating == "1"
+    ClearErrors
+    Rename "${OLD}" "${OLD_DONE}"
+    ${If} ${Errors}
+      RMDir /r "${OLD}"
+    ${EndIf}
+    RMDir /r "${OLD_DONE}"
+    StrCpy $Updating ""
+  ${EndIf}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
 
   ; 書き換える置き場。ふつうの利用者も書けるようにする（ProgramData と C:\ 直下は既定で管理者しか書けない）
@@ -157,6 +258,8 @@ SectionEnd
 Section "Uninstall"
   ; 入れた物だけを消す。インストール先に利用者が置いた物は残し、空になったときだけフォルダーを消す
   !insertmacro RemoveAppFiles
+  RMDir /r "${OLD}"
+  RMDir /r "${OLD_DONE}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
   SetShellVarContext all

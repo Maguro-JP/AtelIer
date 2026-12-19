@@ -151,9 +151,11 @@ class BundleTest(unittest.TestCase):
         out = subprocess.run([sys.executable, str(ROOT / "packaging" / "bundle_list.py")], capture_output=True, text=True, check=True).stdout
         tops = {line.split("/")[0] for line in out.splitlines() if line} | {"python"}
         nsi = (ROOT / "packaging" / "installer.nsi").read_text(encoding="utf-8")
-        macro = nsi.split("!macro RemoveAppFiles", 1)[1].split("!macroend", 1)[0]
+        # RemoveAppFiles は、前の AtelIer の印を見てから RemoveAppItems の名前を消す
+        self.assertIn("!insertmacro RemoveAppItems", nsi.split("!macro RemoveAppFiles", 1)[1].split("!macroend", 1)[0])
+        macro = nsi.split("!macro RemoveAppItems", 1)[1].split("!macroend", 1)[0]
         left = sorted(t for t in tops if f'"$INSTDIR\\{t}"' not in macro)
-        self.assertEqual(left, [], "RemoveAppFiles で消さない最上位の物")
+        self.assertEqual(left, [], "RemoveAppItems で消さない最上位の物")
 
     def test_word_strings_do_not_pull_scripts(self):
         """語の文字列（"ベンチ": "bench"）が台本の名前と同じでも配る一覧に入れず、読み込む台本は全部入れる"""

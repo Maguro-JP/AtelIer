@@ -98,13 +98,13 @@ class KeepSettings(unittest.TestCase):
 
     def test_installer_overwrites_the_same_install(self):
         """上書きで入れる道: 登録の名前と入れる場所は版で変えず（版ごとに別のアプリとして並ばない）、
-        動いている AtelIer を閉じてから前のプログラムを消して置く（掴まれたファイルで「書き込めません」にならない）"""
+        動いている AtelIer を閉じてから前のプログラムを控えへ移して置く（掴まれたファイルで「書き込めません」にならない）"""
         nsi = (ROOT / "packaging" / "installer.nsi").read_text(encoding="utf-8")
         self.assertIn('!define UNINST "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP}"', nsi)
         self.assertIn('InstallDir "$PROGRAMFILES64\\${APP}"', nsi)
         self.assertIn('InstallDirRegKey HKLM "Software\\${APP}" "InstallDir"', nsi)
         main = nsi.split('Section "AtelIer" SecMain', 1)[1].split("SectionEnd", 1)[0]
-        close, remove, put = main.index("Stop-Process"), main.index("!insertmacro RemoveAppFiles"), main.index('File /r "${SRC}')
+        close, remove, put = main.index("Stop-Process"), main.index('!insertmacro MoveAppItems "$INSTDIR" "${OLD}"'), main.index('File /r "${SRC}')
         self.assertLess(close, remove)
         self.assertLess(remove, put)
 
