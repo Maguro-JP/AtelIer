@@ -2293,3 +2293,5 @@
 
 ## B-313 「直す絵を開く」で読めない絵を選ぶと、知らせが出ずに例外が抜ける（#501）
 - 重さ: 軽い／状態: 直した（claude/FIX-501）／見つけた日: 2026-12-19／知った所: Issue #501／原因: edit_image は作業を読めないときの ValueError だけを受け、作業の残っていない絵を読む replace_with_image の ValueError（壊れた絵・大きすぎる絵）は受けていなかった。読めなければ「開けませんでした」とファイルの道を知らせ、今の絵と直す形の状態（_fix_from、source_path）は前のまま残す／確かめ: 壊れた PNG を選ぶと、直す前は ValueError が抜けて知らせが 0 件、直したあとは知らせが 1 件出て、キャンバスの絵と直す形の状態は前と同じ／試験: tests/test_edit_unreadable_image.py（origin/main で落ち、直したあとで通る）
+## B-320 まだ取っていない言葉の模型をメニューで選ぶと、TypeError で落ちる
+- 重さ: 致命的／状態: 直した（claude/FIX-words-select）／見つけた日: 2026-12-19／知った所: 別の担当の読み合わせ／原因: switch_model は言葉の模型でも準備の窓の select(words=...) を呼ぶが、SetupDialog.select は絵の模型しか受けない。呼び方を直すだけでは、窓は言葉の模型をいちばん点の高い物に決め打ちし、前に選んだ印（words_chosen）があると設定も書き換えないので、選んだ物と違う模型を取って「言葉の模型を替えました」と出る。言葉の模型は select_words で受けて覚え（wanted_words。select は #498 の担当が直しているので触らない）、chosen・to_fetch で取る物にし、apply で choose_words を通して設定に入れる／確かめ: 試験 2 本が origin/main で TypeError で落ち、直したあとで通る／試験: tests/test_first_setup_select_words.py
