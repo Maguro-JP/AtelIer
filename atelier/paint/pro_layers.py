@@ -437,11 +437,14 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         flat = light_steps.base_split(Image.fromarray(calm))["flat"]
         out = without_lines(np.asarray(flat.convert("RGB")))
         # 手本が紙でない（線や線の縁のぼけの）画素を、固有色の絵が紙の色にまとめた所は塗らない（下の見え方のまま）。
-        # 塗りは不透明なので、そこに紙の色を置くと、描いた外の線の上に白い筋が現れた（B-363）
-        bare = _paper_like(out) & ~_paper_like(a)
+        # 塗りは不透明なので、そこに紙の色を置くと、描いた外の線の上に白い筋が現れた（B-363）。
+        # 下の見え方が紙の所（線が描かれていない所）は固有色のまま塗る。白に近い固有色の面（白い肩当て）まで下の見え方にすると、
+        # 面の丸ごとが紙の白のまま残った（B-369）
+        b = np.asarray(below.convert("RGB").resize(picture.size))
+        bare = _paper_like(out) & ~_paper_like(a) & ~_paper_like(b)
         if bare.any():
             out = out.copy()
-            out[bare] = np.asarray(below.convert("RGB").resize(picture.size))[bare]
+            out[bare] = b[bare]
         return Image.fromarray(out)
     if kind not in ("影", "落ち影", "明暗", "ハイライト"):
         return picture
