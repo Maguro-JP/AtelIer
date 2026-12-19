@@ -1840,3 +1840,59 @@
 - 直したコミット: claude/FIX-freeze2
 - 修正版:
 - 直した日: 2026-12-19
+
+## B-224 Pro：「白黒の猫」を絵全体の線画の指定と読み、頼んだ背景や首輪の色を塗らない（#404）
+- 重さ: 重い
+- 状態: 直した（main への取り込み待ち）
+- 見つけた日: 2026-12-19
+- 知った所: Issue #404
+- 症状: 「白黒の猫を青い背景に描いて、赤い首輪に色を塗って」「black and white cat …, red fill」が線画だけの工程になる
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_instruction_media
+- 原因: wants_line_art は「白黒」「black and white」がどこにあっても、着彩の指定より先に線画だけと読んでいた
+- 直し: 描く物の 1 つを言う「白黒の〇〇」「black and white 〇〇」（絵・イラスト・線画などの語が続かない物）を、線画の判定から外す
+- 直したコミット: claude/FIX-instruction-media
+- 修正版:
+- 直した日: 2026-12-19
+- 止める試験: tests/test_instruction_media.py
+
+## B-225 描く物として出てくるペンや水彩のセットを、描く画材の指定と読む（#405）
+- 重さ: 重い
+- 状態: 直した（main への取り込み待ち）
+- 見つけた日: 2026-12-19
+- 知った所: Issue #405
+- 症状: 「a girl holding a pen」はペン、「a watercolor paint set on a table」は水彩として、ラフ・線画・清書の画材が替わる（「ペンギン」もペンと読んでいた）
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_instruction_media
+- 原因: request_medium・request_tool_medium は画材の語があるだけで指定と読み、前後の語（持つ、セット、で、画、drawing など）を見ていなかった
+- 直し: 日本語は語のあとが「で・画・の・風・調・描」などのとき、英語は drawing・sketch などが続くか drawn in・in が前にあるときを指定とし、持つ・冠詞・set・box などの小物の形は指定にしない
+- 直したコミット: claude/FIX-instruction-media
+- 修正版:
+- 直した日: 2026-12-19
+- 止める試験: tests/test_instruction_media.py
+
+## B-226 木炭・パステルの指定が窓の筆にだけ効き、検品する絵と工程の PNG はペンの線のまま（#422）
+- 重さ: 重い
+- 状態: 直した（main への取り込み待ち）
+- 見つけた日: 2026-12-19
+- 知った所: Issue #422
+- 症状: 「木炭で猫を描いて」の Pro で、窓はラフ画・アタリ・線画・清書を木炭で描くが、中の絵（検品と PNG）は鉛筆・色鉛筆・ペン・G ペンで描いていた
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_instruction_media
+- 原因: 足した画材（tool_medium）は show_phase の窓へ渡す印とストロークだけを持ち替え、中でストロークを描く pencil_picture には渡していなかった
+- 直し: 線の形は工程の画材で決めたまま、中で描くラフ画・アタリ・線画・清書・影の斜線のストロークも、窓と同じ足した画材に持ち替えて描く。模型に渡す言葉は変えない
+- 直したコミット: claude/FIX-instruction-media
+- 修正版:
+- 直した日: 2026-12-19
+- 止める試験: tests/test_instruction_media.py
+
+## B-229 Pro のアタリを赤ペンで直すと、成功と出るのに色鉛筆のレイヤーが変わらない（#423）
+- 重さ: 重い
+- 状態: 直した（main への取り込み待ち）
+- 見つけた日: 2026-12-19
+- 知った所: Issue #423
+- 症状: 戻る工程記録の無いアタリの差し戻しで赤ペンを選ぶと、「囲った中の…だけを直しました」と出るが、窓のアタリのレイヤーは前の線のまま
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_instruction_media
+- 原因: 赤ペンの成功の枝は show_phase(image, i) だけを呼び、show_phase はアタリの下描きを捨てる。色鉛筆の線を引き直す atari_lines_after_mend を通らなかった
+- 直し: アタリの赤ペンの直しでは、成功と言う前に色鉛筆の線を引き直し、囲みに掛かる線だけを替えて囲みの外の線は前のまま残す。引き直せなければ、そう知らせる
+- 直したコミット: claude/FIX-instruction-media
+- 修正版:
+- 直した日: 2026-12-19
+- 止める試験: tests/test_instruction_media.py
