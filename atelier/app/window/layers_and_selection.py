@@ -223,8 +223,7 @@ class LayersAndSelectionMixin:
         return True
 
     def selection_clear(self):
-        if self._need_selection():
-            self.canvas.clear_selection_area()
+        if self._need_selection() and self.canvas.clear_selection_area():
             self.statusBar().showMessage("選択範囲の中を消しました（Ctrl+Z で戻せます）", 3000)
 
     def selection_fill(self):
