@@ -1124,7 +1124,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     # 窓の筆の画材。足した画材（木炭・パステル・筆ペン・硬い鉛筆）の指定は、窓が線の工程を描く筆だけを替える
     tool_medium = request_tool_medium(prompt)
     tool_medium = stage_medium if tool_medium == medium else tool_medium
-    # 足した画材（木炭・パステルなど）の指定は、窓の筆だけでなく、検品する絵と工程の PNG に描く線（ストローク）も同じ画材で描く。
+    # 足した画材（木炭・パステルなど）の指定は、窓の筆だけでなく、検品する絵と工程の PNG に描く線（ストローク）も同じ画材で描く
+    # （ラフ画・線画・清書・線の仕上げ。アタリは利用者の決めた画材の表どおり色鉛筆のままにし、持ち替えない）。
     # 線の形（強弱・影の斜線）は工程の画材（pen_brush など）で決め、描く筆だけを替える（窓の show_phase と同じ持ち替え）。
     # 模型に渡す言葉は変えない。前は窓の筆だけが木炭で、検品と PNG はペンの線だった（#422）
     added_medium = tool_medium if tool_medium != stage_medium else None
@@ -1731,7 +1732,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 say(f"アタリを色鉛筆で引いています（{len(atari_list)} 本: {'・'.join(atari_rec['drawn'][:8])}"
                     # 並べるのは、絵の中に在るのに測れなかった物だけ（絵に無い物は引く物にも数えない。atari_strokes の冒頭）
                     + (f"。在るのに測れなかった物: {'・'.join(atari_rec['unread'])}" if atari_rec["unread"] else "") + "）")
-                guides = pencil_picture(in_medium(atari_list), base_img.size)   # 窓のアタリのレイヤーと同じ画材（#422）
+                guides = pencil_picture(atari_list, base_img.size)
                 if guides is not None:
                     if guides.size != img.size:
                         guides = guides.resize(img.size)
@@ -1828,7 +1829,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         paths, masses, ground_count = (precise[:3] if precise else
             layout if layout is not None else scene_strokes.composition(raw))
         strokes, horizon = scene_strokes.guides(raw, paths, masses, ground_count)
-        guides = pencil_picture(in_medium(strokes), raw.size) if strokes else None   # 窓のアタリのレイヤーと同じ画材（#422）
+        guides = pencil_picture(strokes, raw.size) if strokes else None
         if guides is None or rough.convert("L").getextrema()[0] == 255 or guides.convert("L").getextrema()[0] == 255:
             raise RuntimeError("ラフ画を受けてアタリを引けませんでした")
         if guides.size != rough.size:
@@ -3705,12 +3706,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     return
                 shown = img.copy()
                 j, nn = plan.number()
-                tool = tool_of(names[i], tool_medium)
+                # アタリは足した画材（木炭など）の指定があっても色鉛筆のまま（利用者の決めた画材の表）。足した画材は持ち替えない
+                atari = phase_name(names[i]) == "アタリ"
+                tool = tool_of(names[i], stage_medium if atari else tool_medium)
                 if lay == "ラフ画":
                     tool = tool_of("ラフ画", tool_medium)
                 if prefer_quality and strokes and all(line["tool"] == strokes[0]["tool"] for line in strokes):
                     tool = strokes[0]["tool"]
-                if tool_medium != stage_medium and phase_name(names[i]) in TOOL_OF:
+                if tool_medium != stage_medium and phase_name(names[i]) in TOOL_OF and not atari:
                     # 足した画材の指定: 線の工程は全部その画材で描く（描く側が持ち替えた細いペンなども、頼んだ画材にする）
                     tool = tool_medium
                     strokes = [dict(line, tool=tool_medium) for line in strokes] if strokes else strokes
@@ -3774,7 +3777,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 paths, masses, ground_count = scene_strokes.composition(img)
                 lines, _horizon = scene_strokes.guides(img, paths, masses, ground_count)
                 lines = lines_in_mask(lines, mask)
-                pic = pencil_picture(in_medium(lines), img.size) if lines else None
+                pic = pencil_picture(lines, img.size) if lines else None
             except Exception as e:   # noqa: BLE001
                 say(f"直したアタリの構図を測り直せませんでした（{type(e).__name__}: {e}）")
                 return None
@@ -3805,7 +3808,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("直したアタリの下描きから体の点を読めなかったので、色鉛筆の線は前の骨組みのまま進みます")
             return None
         lines = lines_in_mask(lines, mask)
-        pic = pencil_picture(in_medium(lines), img.size) if lines else None
+        pic = pencil_picture(lines, img.size) if lines else None
         if pic is None:
             return None
         st["layers"] = {**st["layers"], "アタリ": pic}   # dict を置き換える: 直す前の控え（mend_before の dict(st)・entry）は同じ dict を指すので、中を書き換えると控えも変わる

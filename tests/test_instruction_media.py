@@ -2,7 +2,7 @@
 
 - #404: 「白黒の猫」「black and white cat」は描く物の 1 つを言うだけで、絵全体の線画の指定ではない。着彩の工程へ進む
 - #405: 描く物として出てくるペン・水彩のセットは、描く画材の指定ではない（工程の既定の画材を変えない）
-- #422: 木炭・パステルの指定は、窓の筆だけでなく、検品する絵と工程の PNG に描く線も同じ画材で描く
+- #422: 木炭・パステルの指定は、窓の筆だけでなく、検品する絵と工程の PNG に描く線も同じ画材で描く。アタリは色鉛筆のまま
 - #423: Pro のアタリを赤ペンで直したら、成功と言う前に窓のアタリのレイヤー（色鉛筆の線）を囲みの中だけ引き直す
 """
 import os
@@ -91,10 +91,13 @@ class AddedMediumDrawnInsideTest(unittest.TestCase):
         self.assertEqual({im.info[phases.PHASE_TAG]["layer"] for im in lines}, {"ラフ画", "アタリ", "線画", "清書"})
         for im in lines:
             tag = im.info[phases.PHASE_TAG]
-            self.assertEqual(tag["tool"], "charcoal")
+            # アタリは利用者の決めた画材の表どおり色鉛筆のまま（窓の筆も、ストロークも、中で描く絵も）
+            want = "color_pencil" if tag["layer"] == "アタリ" else "charcoal"
+            self.assertEqual(tag["tool"], want, tag["layer"])
+            self.assertEqual({line["tool"] for line in tag["strokes"]}, {want}, tag["layer"])
             tools = [t for t, data in rendered if data == im.convert("RGB").tobytes()]
             self.assertTrue(tools, tag["layer"])   # 窓に渡した絵は、中で描いた絵そのもの
-            self.assertEqual(tools[0], {"charcoal"}, tag["layer"])
+            self.assertEqual(tools[0], {want}, tag["layer"])
         for phase in ("ラフ画", "線画", "清書"):
             with self.subTest(phase=phase):
                 tools = [t for t, data in rendered if data == saved[phase]]
