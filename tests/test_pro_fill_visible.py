@@ -132,7 +132,10 @@ class ProFillLooksPaintedTest(unittest.TestCase):
         prev, prev_up = None, None
         fast = far = gap = frames = 0
         while not job.done:
+            at = job._at
             job.advance(1)
+            # このコマに通った区切りに、置く画素の無い区切り（塗り終えた所を通ってつなぐ所）があったか
+            glided = any(e[0] == "move" and not len(e[2]) for e in job._events[at:job._at + 1])
             frames += 1
             tip = job.tip
             new = job._placed & ~prev_mask
@@ -143,7 +146,10 @@ class ProFillLooksPaintedTest(unittest.TestCase):
             r = tip[2]
             if prev is not None:
                 step = math.dist(prev[:2], tip[:2])
-                limit = ReplayJob.STEP_R * max(r, prev[2]) * (ReplayJob.TRAVEL_X if (prev_up or not job.touching) else 1.0)
+                # 筆を上げて運ぶ所と、置く画素の無い区切りは、画面が変わらないので、筆の太さで刻まず塗る速さの TRAVEL_X 倍で運ぶ
+                # （B-374。半径で刻むと、細い筆の運びの間ずっと画面が止まって見えた）。画素を置く所は今までどおり半径の STEP_R 倍まで
+                limit = (job.speed * ReplayJob.TRAVEL_X if (prev_up or not job.touching or glided)
+                         else ReplayJob.STEP_R * max(r, prev[2]))
                 fast += step > limit + 1e-6
             if new.any():
                 ys, xs = np.nonzero(new)
