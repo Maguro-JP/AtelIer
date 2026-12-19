@@ -2305,3 +2305,6 @@
 
 ## B-308 Civitai で同じ名前の模型を取り直して HTML が返ると、前の模型まで消える（#496）
 - 重さ: 重い／状態: 直した（claude/FIX-496）／見つけた日: 2026-12-19／知った所: Issue #496／原因: fetch_resumable は .gguf だけを入れ替える前に確かめ、.safetensors は .part をそのまま前の模型に上書きしていた。そのあとで civitai.fetch が頭の形の違いを見つけて道ごと消すので、前の同じ名前の模型も残らなかった。fetch_resumable に入れ替える前の .part を見る check を足し、civitai.fetch の形の確かめをそこへ移した。落ちたら .part だけを消し、前の模型と .civitai.json には触らない／確かめ: 偽の返りで、模型を取ったあとに HTML を返すと、直す前は模型が消え（FileNotFoundError）、直したあとは模型と .civitai.json が同じバイトのまま残り、.part も残らない／試験: tests/test_civitai.py の test_html_reply_keeps_existing_model_and_meta（origin/main で落ち、直したあとで通る）
+
+## B-303 旧版でラフ画の前に保留した Pro を再開すると、ラフの細部と鉛筆の明暗を描かない（#491）
+- 重さ: 重い／状態: 直した（claude/FIX-491）／見つけた日: 2026-12-19／知った所: Issue #491／原因: read_old_phases は #453 の前の 12 の工程の途中保存を今の番号へ移すが、描き込みラフの工程を差し込まなかった。今の構図ラフは細部と調子の線（ROUGH_DETAIL_ONLY）を st["rough_detail"] に分けて描き込みラフに回すので、旧版のラフ画をまだ描いていない記録を再開すると、その線を描く工程が無いまま線画へ進んだ。旧版のラフ画（構図ラフの描く工程）がまだ todo の記録にだけ、描き込みラフの工程をアタリの後へ差し込む。ラフ画を描き終えた記録には足さない（二重に描かない）／確かめ: 目的の後で保留した旧版の記録の描く工程の並びが、直す前は 目的・構図ラフ・アタリ・線画、直したあとは 目的・構図ラフ・アタリ・描き込みラフ・線画。アタリで保留した記録には描き込みラフが入らない／試験: tests/test_design_lock.py の test_old_saved_work_before_rough_gets_the_rough_detail_phase（origin/main で落ち、直したあとで通る）と test_old_saved_work_after_rough_does_not_draw_the_detail_twice
