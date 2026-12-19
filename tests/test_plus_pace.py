@@ -207,8 +207,9 @@ class PlusRingTest(unittest.TestCase):
         self.assertEqual(ring, drawn, f"描いている {drawn} コマのうち {drawn - ring} コマで筆の円が出ていない")
         self.assertFalse(c._detail.ring_visible(), "描き終えたのに円が残った")
 
-    def test_pro_thick_brush_still_has_no_ring(self):
-        """ring を渡さない再生（Pro）は前のまま、太い筆では円も枠も出さない"""
+    def test_pro_thick_brush_shows_ring_but_no_frame(self):
+        """ring を渡さない再生（Pro）も、太い筆の間は筆の大きさの円（外縁）だけを出し、枠と小窓は出さない（B-362）。
+        前はこの試験が「Pro の太い筆では円も出さない」を確かめていて、Pro でどこを描いているか分からない形を止めなかった"""
         from tests.test_detail_inset import Clock, make_canvas
         from atelier.paint.detail_inset import DetailInset
         c = make_canvas(1200, 1200)
@@ -216,7 +217,8 @@ class PlusRingTest(unittest.TestCase):
         for i in range(30):
             d.clock.t += TICK
             c.show_detail(100 + i * 30, 600, 60)
-        self.assertFalse(d.ring_visible())
+        self.assertTrue(d.ring_visible(), "Pro の太い筆で筆の円が出ていない")
+        self.assertFalse(d.visible(), "太い筆で枠を出した")
         for i in range(30):
             d.clock.t += TICK
             c.show_detail(100 + i * 30, 600, 60, ring=True)
