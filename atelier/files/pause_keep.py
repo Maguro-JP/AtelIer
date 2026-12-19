@@ -65,14 +65,28 @@ def save(k: str, kind: str, label: str, job: dict | None = None, state=None) -> 
     """1 件を書く。kind は phases・draw・batch・fetch。job は再開に要る頼みの値（JSON に書ける物）、state は途中の状態"""
     d = root()
     d.mkdir(parents=True, exist_ok=True)
-    if state is not None:
-        part = d / f"{k}.pickle.part"
-        part.write_bytes(pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL))
-        part.replace(d / f"{k}.pickle")   # 書き終えてから入れ替える（途中で落ちても前の件は読める）
     head = {"key": k, "kind": kind, "label": label, "job": job or {}, "has_state": state is not None,
             "at": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 9 * 3600)) + "（日本時間）"}
     p = d / f"{k}.json"
-    p.write_text(json.dumps(head, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 本文（pickle）と見出し（JSON）は組で読む。両方を別の名前に書き終えてから入れ替える。
+    # 前は JSON だけを直に上書きし、書く途中で落ちると見出しが壊れて一覧（listing）から消え、残った本文を再開できなかった。
+    # どちらかを書けなかったら何も入れ替えず、前に保存した組をそのまま残す（次の保存で新しい組に替わる）
+    parts = []
+    try:
+        if state is not None:
+            part = d / f"{k}.pickle.part"
+            parts.append(part)
+            part.write_bytes(pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL))
+        head_part = d / f"{k}.json.part"
+        parts.append(head_part)
+        head_part.write_text(json.dumps(head, ensure_ascii=False, indent=1), encoding="utf-8")
+    except BaseException:
+        for q in parts:
+            q.unlink(missing_ok=True)
+        raise
+    if state is not None:
+        (d / f"{k}.pickle.part").replace(d / f"{k}.pickle")
+    head_part.replace(p)
     return p
 
 
@@ -115,7 +129,7 @@ def listing() -> list[dict]:
 def clear(k: str | None):
     if not k:
         return
-    for suf in (".json", ".pickle"):
+    for suf in (".json", ".pickle", ".json.part", ".pickle.part"):
         (root() / f"{k}{suf}").unlink(missing_ok=True)
 
 

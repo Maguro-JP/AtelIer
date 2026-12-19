@@ -2012,3 +2012,80 @@
 
 ## B-271 Pro の色の手本で、縦の線の左右の縁だけが線の色のまま残る（#440）
 - 重さ: 軽い／状態: 直した（claude/FIX-pro-shade）／見つけた日: 2026-12-19／知った所: Issue #440／原因: _ink_core が芯の色を上下にだけ引き継ぎ、左右の縁は透明の黒のままで fill_under_lines の色の比べに外れた／直し: 上下左右に引き継ぐ（pro_layers.ink_core）／試験: tests/test_pro_shade_split.py
+## B-240 Pro のアタリで色鉛筆の線が作れないと、アタリのレイヤーが空のまま工程が済んだことになる（#402）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #402
+- 症状: 線を作る処理が落ちる・線が空の回、「ラフ画のまま進みます」と言ってアタリを済んだ扱いにし、最後まで完成と区別しなかった
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_final_hold（test_atari_*）
+- 原因: d_atari は線が無い回も残った崩れに何も足していなかった
+- 直し: 線が無い回は「アタリ／色鉛筆の線」を残った崩れに数え、最終検品がアタリのレイヤーだけを描き直す。線が作れたときだけレイヤーに載せて崩れから外す
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-241 Pro の保留の保存が書く途中で切れると、本文が残っていても一覧と「続きから」から消える（#403）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #403
+- 症状: 見出しの JSON を書く途中で落ちると、info が None になり listing から外れ、state は読めるのに再開できなかった
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pause_keep_pair
+- 原因: pause_keep.save は pickle だけを .part 経由で入れ替え、JSON は直に上書きしていた
+- 直し: 本文と見出しを両方 .part に書き終えてから入れ替える。どちらかで落ちたら書きかけを消し、前の組を残す
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-242 Pro の最終検品で土台と比べられなかっただけの回は、再開の鍵が消えて続きから描けない（#408）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #408
+- 症状: 未完成の PNG は残るが、最終検品の保留が作られず、pause_keep の鍵も消えた
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_final_hold.ProFinalHoldTest.test_comparison_unreadable_keeps_a_final_hold
+- 原因: 最終検品の保留を足す条件が、線の崩れと手・足・顔の崩れだけを見ていた
+- 直し: 条件に「比較できなかった」とレイヤーの崩れを足し、最後の検品の聞く工程と保留を残す
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-243 Pro の最終検品で清書・アタリの欠陥を見つけても、そのレイヤーを直さず仕上げへ回す（#456）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #456
+- 症状: again_from で持ち主の工程を求めた直後に仕上げへ固定し、清書・アタリのレイヤーには触らなかった
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_final_hold.ProFinalHoldTest.test_clean_line_flaw_redraws_only_the_clean_layer
+- 原因: again の target = n - 1 の前に、持ち主のレイヤーを直す手が無かった
+- 直し: 持ち主がはっきりした線の工程（アタリ・線画・清書）は、入口の絵からそのレイヤーだけを描き直して入れ替え、消えた線だけを今の絵へ戻す。塗った絵とほかのレイヤーは残す
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-244 Pro の最終検品が線のレイヤーの欠け・大きさの違いを完成の判定に入れない（#457）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #457
+- 症状: 清書のレイヤーが無い・大きさが違う回も、合成した絵だけを見て完成になりえた
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_final_hold.ProFinalHoldTest.test_missing_or_resized_layer_is_not_complete
+- 原因: judge はレイヤーの有無と大きさを見ていなかった
+- 直し: judge に layer_flaws_of を足し、描く工程のアタリ・線画・清書のレイヤーの欠け・大きさの違い・確かめられない回を残った崩れにする
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
+
+## B-245 Pro の線画・清書の出口で PNG の保存に落ちると、その工程から再開できない（#467）
+- 重さ: 重い
+- 状態: 確認待ち
+- 見つけた日: 2026-12-19 09:50
+- 知った所: Issue #467
+- 症状: 工程の出口の保存の PermissionError が保留を作らずに上へ抜け、描き直しの候補へ進んだ
+- 再現の手順: QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_pro_final_hold.ProFinalHoldTest.test_exit_save_failure_resumes_at_the_phase_exit
+- 原因: finish_phase の呼び出しが工程の例外の受け口の外にあった
+- 直し: exit_phase で出口の例外を受け、今の絵のまま出口からやり直す保留（exit_pending）を残して一時停止する。再開では出口だけを通す
+- 直したコミット: claude/FIX-pro-hold
+- 修正版:
+- 直した日: 2026-12-19
