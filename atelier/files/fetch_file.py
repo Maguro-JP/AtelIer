@@ -63,8 +63,10 @@ def _once(url: str, part: Path, total: int, progress: Callable[[int, int], None]
 
 def fetch_resumable(url: str, dest: Path, total: int = 0, progress: Callable[[int, int], None] = lambda g, t: None,
                     timeout: float = 60.0, retries: int = 3, sleep: Callable[[float], None] = time.sleep,
-                    opener=urllib.request.urlopen, note: Callable[[str], None] = lambda s: None) -> Path:
-    """url を dest に取る。total は HEAD で分かった大きさ（分からなければ 0）"""
+                    opener=urllib.request.urlopen, note: Callable[[str], None] = lambda s: None,
+                    check: Callable[[Path], None] = lambda p: None) -> Path:
+    """url を dest に取る。total は HEAD で分かった大きさ（分からなければ 0）。
+    check は取り終えた .part を入れ替える前に見る。例外を出せば .part を消し、dest は前の物のまま残す"""
     part = dest.with_suffix(".part")
     for i in range(retries + 1):
         try:
@@ -90,6 +92,11 @@ def fetch_resumable(url: str, dest: Path, total: int = 0, progress: Callable[[in
             if f.read(4) != b"GGUF":
                 part.unlink(missing_ok=True)
                 raise ValueError(f"取れたものが GGUF ではありません: {url}")
+    try:
+        check(part)
+    except Exception:
+        part.unlink(missing_ok=True)   # 壊れた .part の続きに足さない。dest には触らない
+        raise
     from atelier.files import pause_keep as pausekeep
     pausekeep.clear(pausekeep.key("fetch", url, dest))
     part.replace(dest)   # 取り終わってから入れ替える。途中で止まっても前の版は使え、次は続きから取る

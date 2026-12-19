@@ -127,12 +127,15 @@ def fetch(item: Item, key: str = "", progress=lambda got, total: None, note=lamb
             if e.code in (401, 403):
                 raise PermissionError("この模型は Civitai の API キーが要ります。設定の「Civitai の API キー」に入れてください") from e
             raise
-    fetch_resumable(url, dest, 0, progress=progress, opener=open_, note=note)
-    with open(dest, "rb") as f:   # .safetensors の頭（長さ 8 バイト + JSON）を確かめる。HTML のエラーの頁を模型として置かない
-        head = f.read(9)
-    if len(head) < 9 or head[8:9] != b"{":
-        dest.unlink(missing_ok=True)
-        raise ValueError("取れた物が .safetensors ではありませんでした（API キーが要るか、配り元の頁が返りました）")
+
+    def check(part: Path) -> None:
+        # .safetensors の頭（長さ 8 バイト + JSON）を、入れ替える前の .part で確かめる。
+        # HTML のエラーの頁を模型として置かず、同じ名前の前の模型も消さない
+        with open(part, "rb") as f:
+            head = f.read(9)
+        if len(head) < 9 or head[8:9] != b"{":
+            raise ValueError("取れた物が .safetensors ではありませんでした（API キーが要るか、配り元の頁が返りました）")
+    fetch_resumable(url, dest, 0, progress=progress, opener=open_, note=note, check=check)
     meta = dict(source="civitai", id=item.id, version_id=item.version_id, name=item.name, base=item.base, kind=item.kind,
                 words=item.words, images=item.images, creator=item.creator, commercial=item.commercial, page=item.page())
     dest.with_suffix(".civitai.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")

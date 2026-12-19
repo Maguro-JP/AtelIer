@@ -2302,3 +2302,6 @@
 
 ## B-301 保存先との同期で索引の保存に失敗すると、書けるようになっても同期し直すだけでは登録されない（#489）
 - 重さ: 軽い／状態: 直した（claude/FIX-489）／見つけた日: 2026-12-19／知った所: Issue #489／原因: Library.apply が保存の前に覚え（self.items）を書き換え、保存に失敗しても戻さなかった。次の scan は覚えにある行を既知と見て差分なしで終わり、索引に書かれなかった。保存に失敗したら覚えを同期の前に戻して例外を上げる（#441 の add_work と同じ形）。絵のファイルには触らない／確かめ: 置き換えを失敗させた同期のあと、直す前は覚えに 1 行残って再同期が added 0 で索引は 0 行、直したあとは覚えが 0 行で再同期が added 1、索引に 1 行、3 回目の同期で重ならない／試験: tests/test_library.py の SyncRetryTest（origin/main で落ち、直したあとで通る）
+
+## B-308 Civitai で同じ名前の模型を取り直して HTML が返ると、前の模型まで消える（#496）
+- 重さ: 重い／状態: 直した（claude/FIX-496）／見つけた日: 2026-12-19／知った所: Issue #496／原因: fetch_resumable は .gguf だけを入れ替える前に確かめ、.safetensors は .part をそのまま前の模型に上書きしていた。そのあとで civitai.fetch が頭の形の違いを見つけて道ごと消すので、前の同じ名前の模型も残らなかった。fetch_resumable に入れ替える前の .part を見る check を足し、civitai.fetch の形の確かめをそこへ移した。落ちたら .part だけを消し、前の模型と .civitai.json には触らない／確かめ: 偽の返りで、模型を取ったあとに HTML を返すと、直す前は模型が消え（FileNotFoundError）、直したあとは模型と .civitai.json が同じバイトのまま残り、.part も残らない／試験: tests/test_civitai.py の test_html_reply_keeps_existing_model_and_meta（origin/main で落ち、直したあとで通る）
