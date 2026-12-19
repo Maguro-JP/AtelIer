@@ -505,7 +505,7 @@ def figure_seen(reference) -> bool:
 def sketch_progress(reference, stop=lambda:None, *, person=None):
     """Plus の構図ラフ（鉛筆）・アタリ（色鉛筆）・描き込みラフ（鉛筆）の段。Pro と同じ部品（rough_strokes.pencil_plan、atari_strokes.strokes）で、
     生成した絵から線を起こす。模型は呼ばない（体の点の模型も部位分けの模型も読まない。部位分けは読んだ物があるときだけ使い、
-    体の点の代わりに主役の塊の目印 body_frame.measure(絵, {}) で骨組みを引く）。Plus は Pro より速い決まりなので、
+    体の点の代わりに主役の塊の目印 body_frame.measure(絵, {}) と、人物なら顔の肌と主役の形の見当 body_frame.with_guess で骨組みを引く）。Plus は Pro より速い決まりなので、
     Pro のように構図ラフとアタリを検品して描き直すことはしない。線が作れない段は、ストロークを空にして返す（呼ぶ側が工程の数から外す）。
     工程はどの題材にも同じ（人物を前提にしない）。アタリの人物の骨組みの線は、person が True のときだけ引く。
     person が None なら、絵に人物が写っているか（figure_seen）で決める
@@ -544,7 +544,12 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
         if person is None:
             person = figure_seen(reference)
         frame = body_frame.measure(reference, {})
-        atari, _rec = atari_strokes.strokes(reference, frame, labels=phase_tools.parts_known(reference), person=person)
+        labels = phase_tools.parts_known(reference)
+        if person and labels is None and frame.get("kind") == "mass":
+            # 部位分けの無い人物の絵は、Pro の模型の無い回と同じく、顔の肌と主役の形の見当（figure_guess）から骨組みを測る。
+            # 塊の目印のままだと、腕をたどる所を通らず、Plus のアタリには肘と手首の印と腕の棒が 1 本も無かった
+            frame = body_frame.with_guess(reference, frame)
+        atari, _rec = atari_strokes.strokes(reference, frame, labels=labels, person=person)
     except Exception:   # noqa: BLE001  測れる物が無い絵（人物でなく、地平線も消失点も読めない）では、アタリの線は無い
         atari = []
     tool = pro_design.medium_of("アタリ")

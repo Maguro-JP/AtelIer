@@ -284,6 +284,27 @@ def measure(base, points=None, hands=None, mask=None) -> dict:
             "elements": elements, "measured": measured, "unread": unread}
 
 
+def with_guess(base, frame, hands=None) -> dict:
+    """体の点も部位分けも読めない人物の絵の塊の目印を、顔の肌と主役の形からの見当（figure_guess.points）で測り直した目印にする。
+    見当が取れない・骨組みにならないときは、元の目印のまま返す。見当の目印は measured.points を "guess" にする
+    （atari_strokes は見当の比の位置に引かず、主役の形で測り直す）"""
+    if not isinstance(frame, dict) or frame.get("kind") != "mass":
+        return frame
+    from atelier.ai import figure_guess
+    try:
+        guess = figure_guess.points(base)
+    except Exception as e:   # noqa: BLE001  見当が取れなければ塊の目印のまま（訳は残す）
+        return {**frame, "unread": list(frame.get("unread") or []) + [f"体の点の見当（{type(e).__name__}）"]}
+    if not guess:
+        return frame
+    got = measure(base, points=guess, hands=hands)
+    if got.get("kind") != "figure":
+        return frame
+    got.setdefault("measured", {})["points"] = "guess"
+    got["unread"] = list(got.get("unread") or []) + ["体の点（模型で読めず、顔の肌と主役の形からの見当）"]
+    return got
+
+
 def broken_points(sh, hp, eyes, nose, w, h):
     """体の点の並びが人の形として読めないなら、その訳（読めれば空）。肩が目より下、腰が肩より下にあり、
     肩から腰までが目から肩までの TORSO_LEAST 倍より長いこと。全部の点が同じ所にある壊れた結果で骨組みを描かない"""
