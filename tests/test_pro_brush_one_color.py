@@ -5,6 +5,11 @@
 - Pro の筆の経路は Plus の手本をなぞる仕組み（plus_reveal.ColorReplay、brush_reveal）を使わない。2026-12-13 に Pro の色の工程を
   ColorReplay に替え、Pro と Plus が同じ描き方に見えた
 - 影の膜は明度の効果だけ（黒か白の膜。#449）
+- 画面の 1 回のコマ（advance(n) の 1 回）に、2 つの色を出さない。色を替えるのは、前の色のストロークを描き終えて筆を上げた後のコマ（#466）。
+  前は画面のコマが遅れて advance(2) になると、前の色の最後の画素と次の色の最初の画素が同じコマに現れた
+- 仕上げ（手本にそのまま合わせる半透明の膜）は、下の見え方に重ねた結果が、どの画素も手本と FINISH_TOL の内に収まる（#465）。
+  前は色を選ぶ近さを膜の値（色×不透明度と不透明度）で測り、下の色が違う画素どうしを 1 色にまとめて、重ねた結果が手本から外れた
+  （本物の窓の 160×240 の試験で 36 画素、下の勾配の上の仕上げで 6 画素）
 """
 import ast
 import os
@@ -106,6 +111,93 @@ class ProBrushOneColorTest(unittest.TestCase):
             job = ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((H, W, 4), np.uint8), opaque=True)
             _run(job)
         self.assertTrue(job.done)
+
+
+def _advance_colors(job, n=2):
+    """job を advance(n) で最後まで塗り、1 回の advance ごとに置いた色の集まりと、その回の初めに筆が上がっていたかを返す"""
+    per_call = []
+    now = set()
+    orig = job._put
+
+    def put(idx, _o=orig):
+        _o(idx)
+        idx = np.asarray(idx)
+        if len(idx):
+            now.update(map(tuple, np.unique(job._layer.reshape(-1, 4)[idx], axis=0).tolist()))
+    job._put = put
+    job.begin()
+    end = time.time() + 300
+    while not job._planned and time.time() < end:
+        time.sleep(0.02)
+    while not job.done:
+        now.clear()
+        job.advance(n)
+        per_call.append(set(now))
+    return per_call
+
+
+class ProBrushColorChangeFrameTest(unittest.TestCase):
+    """#466: 色の切り替えを、画面の 1 回のコマにまとめない"""
+
+    def test_one_color_per_screen_frame_when_frames_lag(self):
+        from atelier.paint.replay_job import ReplayJob
+        pic = _gradient()
+        for n in (2, 3, 8):
+            job = ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((H, W, 4), np.uint8), opaque=True)
+            calls = _advance_colors(job, n)
+            colors = {c for cs in calls for c in cs}
+            self.assertGreater(len(colors), 3, "色を替える所が無い（試せていない）")
+            mixed = [i for i, cs in enumerate(calls) if len(cs) > 1]
+            self.assertEqual([], mixed[:5], f"advance({n}) の 1 回に 2 色以上が出た（{len(mixed)} 回）")
+
+    def test_new_color_starts_after_the_lift_frame(self):
+        """色を替えるコマの前のコマは、前の色のストロークを描き終えて筆を上げている"""
+        from atelier.paint.replay_job import ReplayJob
+        pic = _gradient()
+        job = ReplayJob(Image.new("RGB", pic.size, "white"), pic, np.zeros((H, W, 4), np.uint8), opaque=True)
+        ups = []
+        orig = job.advance
+
+        def advance(n, _o=orig):
+            ups.append(job._up)
+            return _o(n)
+        job.advance = advance
+        calls = _advance_colors(job, 2)
+        last, changes = None, 0
+        for i, cs in enumerate(calls):
+            if not cs:
+                continue
+            (c,) = tuple(cs)[:1] if len(cs) == 1 else (None,)
+            if last is not None and c != last:
+                changes += 1
+                self.assertTrue(ups[i], f"{i} 回目のコマで、筆を上げずに次の色を始めた")
+            last = c
+        self.assertGreater(changes, 2, "色を替える所が無い（試せていない）")
+
+
+class ProFinishCompositeTest(unittest.TestCase):
+    """#465: 仕上げの膜を下の見え方に重ねた結果が、どの画素も手本と FINISH_TOL の内に収まる（1 ストロークに 1 色のまま）"""
+
+    def test_finish_film_composites_to_the_goal(self):
+        from atelier.paint.refine_ops import FINISH_TOL
+        from atelier.paint.replay_job import ReplayJob
+        below = _gradient()
+        b = np.asarray(below, np.float32)
+        rng = np.random.default_rng(3)
+        yy, xx = np.mgrid[0:H, 0:W]
+        goal = b.copy()
+        m = (xx > 60) & (xx < 240) & (yy > 60) & (yy < 260)
+        goal[m] = goal[m] * 0.8 + np.array([20, 10, 5]) + rng.normal(0, 2, (int(m.sum()), 3))
+        goal = Image.fromarray(np.clip(goal, 0, 255).astype(np.uint8))
+        job = ReplayJob(below, goal, np.zeros((H, W, 4), np.uint8), below=below, allow_white=True, exact=True)
+        per = _run(job)
+        many = {s: len(c) for s, c in per.items() if len(c) > 1}
+        self.assertEqual({}, many, "仕上げの 1 本のストロークに 2 色以上を置いた")
+        L = job.layer_rgba().astype(np.float32)
+        a = L[..., 3:4] / 255.0
+        comp = b * (1 - a) + L[..., :3] * a
+        bad = np.abs(comp - np.asarray(goal, np.float32)).max(axis=2) > FINISH_TOL
+        self.assertEqual(0, int(bad.sum()), "仕上げを重ねた見え方が手本から外れた画素")
 
 
 if __name__ == "__main__":
