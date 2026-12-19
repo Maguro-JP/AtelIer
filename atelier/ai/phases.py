@@ -830,6 +830,26 @@ def phase_name(name: str) -> str:
     return OLD_NAMES.get(name, name)
 
 
+TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
+
+
+def tone_onto(img, prompt: str, lit: dict, face=None):
+    """頼みに網点・トーンがあれば、影の側に網点の柄を道具で入れる（漫画のトーン）。頼みに無い柄は入れない。
+    光の向きが読めなければ入れない。返すのは (絵, 入れたか)。入れたかは絵が変わったかで決める。前は線と顔を守る
+    見張り（keep_clean）が柄を全部戻して元の絵のままでも「入れた」とし、後の検品を省いた（#406）"""
+    from atelier.ai import draw_tools as dt
+    from atelier.ai import phase_tools as pt
+    if not any(w in prompt for w in TONE_WORDS):
+        return img, False
+    mask = pt.shadow_side_mask(img, lit) if (lit or {}).get("readable") else None
+    if mask is None:
+        return img, False
+    out = pt.keep_clean(img, dt.pattern_fill(img, mask, kind="halftone", fg=(40, 40, 40), scale=10), face)
+    if out is None or out.size != img.size or out.convert("RGB").tobytes() == img.convert("RGB").tobytes():
+        return img, False
+    return out, True
+
+
 def layer_of(phase: str) -> str:
     """工程の絵を、窓のどのレイヤー（設計の表の工程のレイヤー）に描くか（atelier/paint/pro_layers.py が読む）"""
     return LAYER_OF.get(phase_name(phase), "塗り")
@@ -977,7 +997,6 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
     from atelier.qc import hand_check as handcheck
     from atelier.ai import phase_tools as pt
     from atelier.ai import phase_dirt as pd
-    from atelier.ai import draw_tools as dt
     from atelier.ai import phase_items as items
     from atelier.ai import atari_guides as ag
     from atelier.ai.phase_plan import Plan, step
@@ -2643,6 +2662,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img is not None and shade_reference() is not None:
             say("影を、手本の暗い所の形に沿って置いています")
             out, hit = shade_from_reference(img, "影")
+            st["splits"] = {k: v for k, v in (st.get("splits") or {}).items() if k != "影"}   # 前の回の落ち影を使い回さない
+            if hit:
+                # 主役の外に落ちた影（落ち影）は、立体の陰とは別の「落ち影」のレイヤーに置く（show_phase。#407）
+                from atelier.ai import light_steps
+                cast = light_steps.cast_part(img, out, light_subject(img))
+                if cast is not None:
+                    st["splits"] = {**(st.get("splits") or {}), "影": (cast, img)}
             # 門は shade_from_reference の中で、前の絵と手本の両方と比べて通した。工程の出口の門で前の絵とだけ比べると、
             # 手本が初めから持つ縁を汚れと数えて影を捨てた（swordswoman 570×700 で二重の輪郭 0.086 → 0.118 として見送った）
             return {"image": out, "numbers": {"pixels": hit}, "gate": False,
@@ -2688,20 +2714,18 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         return {"image": out, "shown": out, "strokes": strokes if out is not img else [],
                 "numbers": {"highlights": len(strokes) if out is not img else 0}, "gate": False}
 
-    TONE_WORDS = ("網点", "トーン", "screentone", "halftone")
-
     def tone_pattern(img):
-        """頼みに網点・トーンがあれば、影の側に網点の柄を道具で入れる（漫画のトーン）。
-        頼みに無い柄は入れない。光の向きが読めなければ入れない。返すのは (絵, 入れたか)"""
-        if not any(w in st["prompt"] for w in TONE_WORDS):
-            return img, False
-        lit = st.get("light") or {}
-        mask = pt.shadow_side_mask(img, lit) if lit.get("readable") else None
-        if mask is None:
-            return img, False
-        out = dt.pattern_fill(img, mask, kind="halftone", fg=(40, 40, 40), scale=10)
-        say("頼みの網点を、影の側に道具で入れています")
-        return pt.keep_clean(img, out, pt.face_box(st.get("points") or {})), True
+        """頼みに網点・トーンがあれば、影の側に網点の柄を道具で入れる（tone_onto）。Pro では入れた画素と入れる前の絵を
+        覚え、窓はトーンを仕上げとは別の「トーン」のレイヤーに置く（show_phase。#406）。返すのは (絵, 入れたか)"""
+        out, toned = tone_onto(img, st["prompt"], st.get("light") or {}, pt.face_box(st.get("points") or {}))
+        st["splits"] = {k: v for k, v in (st.get("splits") or {}).items() if k != "仕上げ"}   # 前の回のトーンを使い回さない
+        if toned:
+            say("頼みの網点を、影の側に道具で入れています")
+            if prefer_quality:
+                import numpy
+                moved = (numpy.asarray(out.convert("RGB")) != numpy.asarray(img.convert("RGB"))).any(axis=2)
+                st["splits"] = {**(st.get("splits") or {}), "仕上げ": (moved, img)}
+        return out, toned
 
     def detail_pass(img, seed):
         """ディテールの描き重ね。返すのは (採った絵か None, 採らなかった訳)。
@@ -3648,6 +3672,15 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 # 同じ画素でもレイヤーが違えば渡す（清書が線画とほぼ同じ線でも、清書のレイヤーは立てる）
                 key = (lay, img.size, img.mode, img.tobytes())
                 if key == shown_last[0]:
+                    return
+                split = (st.get("splits") or {}).get(lay) if layer is None else None
+                if split is not None and split[0].shape == (img.height, img.width):
+                    # 工程の絵から分けたレイヤーの分（落ち影・トーン）を外した絵を工程のレイヤーに渡し、続けて工程の絵そのものを
+                    # 分けたレイヤーに渡す。分けたレイヤーは工程のレイヤーの上にあり、手本との違いの所だけを持つ
+                    from atelier.paint import pro_layers as _pl
+                    show_phase(_pl.split_off(img, split[0], split[1]), i, layer=lay, strokes=strokes, pending_save=pending_save)
+                    show_phase(img, i, layer=_pl.SPLITS[lay], pending_save=pending_save)
+                    shown_last[0] = key   # 同じ工程の絵がもう一度来ても、分けた 2 枚を描き直さない
                     return
                 shown = img.copy()
                 j, nn = plan.number()

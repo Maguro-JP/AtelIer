@@ -163,6 +163,21 @@ def from_reference(image, reference, kind: str, hold=None):
     return Image.fromarray(out), hit
 
 
+def cast_part(before, after, subject):
+    """影の工程で変えた画素のうち、落ち影（主役の外の、光が遮られて床や壁に落ちた影）の所（bool）。主役の中の画素は
+    立体の陰として影のレイヤーに残す。subject（真の所が主役）が読めなければ None（分けずに影のレイヤーに置く）"""
+    if subject is None:
+        return None
+    a = np.asarray(before.convert("RGB"), np.int16)
+    b = np.asarray(after.convert("RGB").resize(before.size), np.int16)
+    sub = np.asarray(subject, bool)
+    if sub.shape != a.shape[:2]:
+        return None
+    moved = np.abs(b - a).max(axis=2) > 0
+    cast = moved & ~sub
+    return cast if cast.any() else None
+
+
 def _drop_small(mask: np.ndarray, least: int) -> np.ndarray:
     """mask の上下左右につながった島のうち、least 画素より小さい島を外した配列"""
     from scipy import ndimage

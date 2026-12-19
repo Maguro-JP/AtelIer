@@ -14,8 +14,8 @@
 - 影・明暗・ハイライトは、塗りの上にそれぞれ別のレイヤーとして置き、その工程で変わった所だけを持つ。
   塗りや仕上げに混ぜると、利用者が影だけを薄くする・消すことができない。描き終わりの絵との違い（仕上げ）は、
   影の工程があれば一番上の「仕上げ」に置き、塗りへ戻さない（塗りへ戻すと、上の影のレイヤーの分まで塗りに入った）
-- レイヤーの順は、下から 紙・ラフ画・アタリ・線画・清書・塗り（・塗り（直し））・影・明暗・ハイライト・仕上げ・線の重ね
-  （decisions.md 2026-12-05 の順に、あとから足した色の工程と直しと線の重ねを足した物。rank）。線は下絵で、色で消えてよい。
+- レイヤーの順は、下から 紙・ラフ画・アタリ・線画・清書・塗り（・塗り（直し））・影・落ち影・明暗・ハイライト・仕上げ・トーン・線の重ね
+  （decisions.md 2026-12-05 の順に、あとから足した色の工程と直しと線の重ねと、工程の絵から分けたレイヤー（SPLITS）を足した物。rank）。線は下絵で、色で消えてよい。
   線を強調する画風だけ、一番上の線の重ねが線を受け持つ
 - 不透明度の値は私の推測。どれも普通のレイヤーなので、利用者はレイヤーの欄で変えられる
 """
@@ -27,10 +27,15 @@ from PIL import Image
 from atelier.ai import pro_design as _design  # noqa: E402  工程のレイヤーと画材は設計の表から読む（書き写さない）
 
 PAPER = "紙"
-KINDS = tuple(p.layer for p in _design.PHASES)   # 下から上の順。工程ごとに別のレイヤー（色の工程も「塗り」1 つにまとめない）
+# 工程の絵から分けて置く、工程の表に無いレイヤー（どの工程の絵から分けるか）。工程の順と画材は変えず、同じ工程で描いた物のうち、
+# 利用者が別に隠す・薄くする物を別のレイヤーにする。影の工程の物の陰（立体の面の陰）と落ち影（光が遮られて別の面に落ちる影）、
+# 仕上げの工程の絵と頼みのトーン（網点）。前は 1 枚に混ぜていて、落ち影だけ・トーンだけを隠せなかった
+SPLITS = {"影": "落ち影", "仕上げ": "トーン"}
+KINDS = tuple(k for p in _design.PHASES for k in (p.layer, SPLITS.get(p.layer)) if k)   # 下から上の順。工程ごとに別のレイヤー（色の工程も「塗り」1 つにまとめない）
+FINAL = _design.PHASES[-1].layer   # 最後の色の工程（仕上げ）のレイヤー。KINDS の最後は分けたトーン
 LINE_KINDS = KINDS[:4]
 COLOR_KINDS = KINDS[4:]   # 筆で塗るレイヤー。下の見え方と違う所だけを持つ
-SHADE_KINDS = ("影", "明暗", "ハイライト")   # 塗りのあとに、それぞれ別のレイヤーに描く工程
+SHADE_KINDS = ("影", "落ち影", "明暗", "ハイライト")   # 塗りのあとに、それぞれ別のレイヤーに描く工程
 PENCIL_KINDS = ("ラフ画",)   # 鉛筆の線のレイヤー（色を持たせない）。アタリは色鉛筆なので色を残す
 # 新しい種類のレイヤーを足すときに、下のレイヤーへ掛ける不透明度（私の推測の値）。
 # アタリを置くときにラフ画を下げ、線画を置くときにアタリを下げてラフ画をもう一段下げる。
@@ -44,7 +49,8 @@ PAPER_NEAR = 48  # 紙の色の見積もりに使う画素: 四隅の紙の色�
 PAPER_SNAP = 2.5  # 近くの紙の色が四隅の紙の色とこれ以下しか違わなければ、四隅の色を使う（0〜255。私の推測の値）
 GRAIN_K = 3.0    # 紙の粒（揺れ）の大きさの何倍までを紙とみて透明にするか（私の推測の値）
 # 画材の指定の無い頼みで、工程（レイヤーの種類）ごとに使う画材。印の tool と同じ名前
-TOOL_OF = {kind: _design.medium_of(kind) for kind in KINDS}
+PARENT = {sub: kind for kind, sub in SPLITS.items()}   # 分けたレイヤー → 描いた工程のレイヤー
+TOOL_OF = {kind: _design.medium_of(PARENT.get(kind, kind)) for kind in KINDS}
 # 線を強調する画風（漫画・アニメ・イラスト・線画の頼み。phases.wants_strong_lines）で、塗りの上に重ねる線のレイヤー。
 # 清書の線を、周りの色を暗くした色の線（色トレス）にして一番上に置く。塗りや仕上げが線を埋めても、線が絵に残る。
 # 工程の表（KINDS）には入れない（描く工程ではなく、清書の線から作る重ねのレイヤー）
@@ -111,6 +117,47 @@ def retire_sketches(live) -> list:
             layer.visible = False
             hidden.append(name)
     return hidden
+
+
+def parent_of(kind: str) -> str:
+    """分けたレイヤー（落ち影・トーン）なら描いた工程のレイヤー、ほかはそのまま"""
+    return PARENT.get(kind, kind)
+
+
+def split_off(picture: Image.Image, moved: np.ndarray, under: Image.Image) -> Image.Image:
+    """picture のうち moved（真の所）を under の色に戻した絵。工程の絵から分けたレイヤーの分（落ち影・トーン）を外し、
+    工程のレイヤーの手本にする。外した分は分けたレイヤーが、工程の絵そのものを手本にして受け持つ"""
+    p = np.asarray(picture.convert("RGB")).copy()
+    m = np.asarray(moved, bool)
+    u = np.asarray(under.convert("RGB").resize(picture.size))
+    if m.shape != p.shape[:2]:
+        return picture
+    p[m] = u[m]
+    return Image.fromarray(p)
+
+
+def ink_core(rgba: np.ndarray, keep: int):
+    """線のレイヤー（RGBA）の線の芯（濃さ keep 以上）を上下左右に 1 画素広げた所（bool）と、そこの線の色（int16 の RGB）。
+    芯が無ければ None。縁の半透明の画素の色は薄いので、隣の芯の色を上下左右のどの向きからも引き継ぐ。
+    前は上下からだけ引き継ぎ、縦の線の左右の縁が透明の黒のまま残って、色の手本で線とみなされずに残った（#440）"""
+    rgba = np.asarray(rgba)
+    m = rgba[..., 3] >= keep
+    if not m.any():
+        return None
+    grown = m.copy()
+    grown[1:] |= m[:-1]
+    grown[:-1] |= m[1:]
+    grown[:, 1:] |= m[:, :-1]
+    grown[:, :-1] |= m[:, 1:]
+    rgb = rgba[..., :3].astype(np.int16).copy()
+    done = m.copy()
+    for to, frm in (((slice(1, None),), (slice(None, -1),)), ((slice(None, -1),), (slice(1, None),)),
+                    ((slice(None), slice(1, None)), (slice(None), slice(None, -1))),
+                    ((slice(None), slice(None, -1)), (slice(None), slice(1, None)))):
+        fill = grown[to] & ~done[to] & m[frm]
+        rgb[to][fill] = rgba[..., :3][frm][fill]
+        done[to] |= fill
+    return grown, rgb
 
 
 def after_clean(kind) -> bool:
@@ -384,25 +431,28 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
         # 線は面を分けたあとの固有色の絵から除く（面を分ける前に除くと、線で分かれていた隣の面が 1 つにまとまり、色が変わった）
         flat = light_steps.base_split(Image.fromarray(calm))["flat"]
         return Image.fromarray(without_lines(np.asarray(flat.convert("RGB"))))
-    if kind not in ("影", "明暗", "ハイライト"):
+    if kind not in ("影", "落ち影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))
     b = np.asarray(below.convert("RGB").resize(picture.size))
-    if kind == "影":
+    w8 = np.array([0.299, 0.587, 0.114], np.float32)
+    lp, lb = p.astype(np.float32) @ w8, b.astype(np.float32) @ w8
+    if kind in ("影", "落ち影"):
         # 暗い所は、粒をならした明るさで SHADE_MIN より暗い所。画素ごとに比べると、模型の絵の粒の違いで暗い画素と明るい画素が
         # まだらに混ざり、影のレイヤーが水玉のような点の集まりになった
         from atelier.paint.human_paint import _blur
-        w8 = np.array([0.299, 0.587, 0.114], np.float32)
-        darker = _blur(p.astype(np.float32) @ w8, 1) < _blur(b.astype(np.float32) @ w8, 1) - SHADE_MIN
-        # 影の所でも、粒で下より明るい色は下の色のまま（影のレイヤーは暗くするだけ。乗算と同じ向き）
-        return Image.fromarray(np.where(darker[..., None], np.minimum(p, b), b).astype(np.uint8))
+        darker = _blur(lp, 1) < _blur(lb, 1) - SHADE_MIN
+        # 影の所でも、粒で下より明るい色は下の色のまま（影のレイヤーは暗くするだけ。乗算と同じ向き）。
+        # 明るさで画素ごとに選び、色は手本の色をそのまま使う。前は RGB の成分ごとに小さい方を選び、橙の下地に青い影を
+        # 置くと (60,110,40) のような手本にも下塗りにも無い色になった（#438）
+        return Image.fromarray(np.where((darker & (lp < lb))[..., None], p, b).astype(np.uint8))
     if kind == "ハイライト":
         # ハイライトは明るくする所だけ（スクリーンと同じ向き）。粒をならした明るさで下より SHADE_MIN 明るい所に、下より明るい色だけを置く。
         # 前は工程の絵そのものを手本にし、ハイライトのレイヤーが前の工程の色を暗い色や別の色で塗り替えていた
         from atelier.paint.human_paint import _blur
-        w8 = np.array([0.299, 0.587, 0.114], np.float32)
-        lighter = _blur(p.astype(np.float32) @ w8, 1) > _blur(b.astype(np.float32) @ w8, 1) + SHADE_MIN
-        return Image.fromarray(np.where(lighter[..., None], np.maximum(p, b), b).astype(np.uint8))
+        lighter = _blur(lp, 1) > _blur(lb, 1) + SHADE_MIN
+        # 色は成分ごとの大きい方ではなく、明るさで画素ごとに選んだ手本の色（影と同じ訳。#438）
+        return Image.fromarray(np.where((lighter & (lp > lb))[..., None], p, b).astype(np.uint8))
     if fill_picture is None:
         return picture
     high = light_steps.base_split(fill_picture.convert("RGB").resize(picture.size))["high"]
