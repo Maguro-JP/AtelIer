@@ -1,8 +1,8 @@
-"""ラフ画を模型が鉛筆（頼みに画材の指定があればその画材）で描くこと（B-144）。
+"""構図ラフを模型が鉛筆（頼みに画材の指定があればその画材）で描くこと（B-144）。
 
-v0.1.25〜v0.1.29 はラフ画を模型がラフの画材の言葉で描いていた（v0.1.28:atelier/ai/phases.py:660）。v0.1.30 で
-白紙から描くのをやめ、土台から機械で抜いたラフ（rough_from）だけにしたので、ラフ画の工程で模型が鉛筆で描かなくなり、
-頼みの画材の指定もラフ画に効かなくなった。白紙から描くと灰色の紙に破線の絵になり土台と別の構図になったので、
+v0.1.25〜v0.1.29 は構図ラフを模型がラフの画材の言葉で描いていた（v0.1.28:atelier/ai/phases.py:660）。v0.1.30 で
+白紙から描くのをやめ、土台から機械で抜いたラフ（rough_from）だけにしたので、構図ラフの工程で模型が鉛筆で描かなくなり、
+頼みの画材の指定も構図ラフに効かなくなった。白紙から描くと灰色の紙に破線の絵になり土台と別の構図になったので、
 抜いたラフを下敷きに 1 回だけ描き重ねる形で戻す。ここでは偽の描き手で、呼ぶ順と回数と言葉と守りを確かめる。
 """
 import sys
@@ -62,9 +62,9 @@ class RoughPencilTest(unittest.TestCase):
 
     @staticmethod
     def rough_phase(calls):
-        """最初の土台描画からラフ画の内部処理の終了までに模型へ渡った呼び出し"""
+        """最初の土台描画から構図ラフの内部処理の終了までに模型へ渡った呼び出し"""
         start = next(k for k, c in enumerate(calls) if c[0] == "paint")
-        end = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("ラフ画を直接描きました"))
+        end = next(k for k, c in enumerate(calls) if c[0] == "say" and c[1].startswith("構図ラフを直接描きました"))
         return [c for c in calls[start:end] if c[0] != "say"]
 
     def test_pro_figure_reviews_the_pencil_marks_it_actually_drew(self):
@@ -98,10 +98,10 @@ class RoughPencilTest(unittest.TestCase):
                 self.assertEqual(saved_rough.tobytes(), expected)
         self.assertEqual([call[0] for call in self.rough_phase(painter.trace)], ["paint"])
         self.assertIn(expected, measured)
-        rough = next(img for img in shown if img.info[phases.PHASE_TAG]["phase"] == "ラフ画")
+        rough = next(img for img in shown if img.info[phases.PHASE_TAG]["phase"] == "構図ラフ")
         self.assertEqual(rough.tobytes(), expected)
         self.assertEqual(rough.info[phases.PHASE_TAG]["strokes"], strokes)
-        self.assertTrue(next(row for row in result["phases"] if row["phase"] == "ラフ画")["numbers"]["rough"]["pencil"])
+        self.assertTrue(next(row for row in result["phases"] if row["phase"] == "構図ラフ")["numbers"]["rough"]["pencil"])
         self.assertTrue(any(img.info[phases.PHASE_TAG]["phase"] == "アタリ" for img in shown))
         draw_stages = [call for call in painter.trace if call[0] == "paint" or call[0] == "refine"]
         self.assertEqual([(stage[0], stage[1]) for stage in draw_stages], [("paint", PROMPT)])
@@ -211,8 +211,8 @@ class RoughPencilTest(unittest.TestCase):
                 self.assertEqual([(call[0], call[1]) for call in models], [("paint", prompt)])
                 by_phase = {image.info[phases.PHASE_TAG]["phase"]: image.info[phases.PHASE_TAG] for image in shown}
                 # Colored pencils belong to construction, not to Pro ink.
-                stage_tools = dict(zip(("ラフ画", "線画", "清書"), ("pencil", "pen", "gpen"))) \
-                    if tool == "color_pencil" else {name: tool for name in ("ラフ画", "線画", "清書")}
+                stage_tools = dict(zip(("構図ラフ", "線画", "清書"), ("pencil", "pen", "gpen"))) \
+                    if tool == "color_pencil" else {name: tool for name in ("構図ラフ", "線画", "清書")}
                 for phase, expected in stage_tools.items():
                     self.assertEqual(by_phase[phase]["tool"], expected)
                     self.assertTrue(by_phase[phase]["strokes"])
@@ -228,7 +228,7 @@ class RoughPencilTest(unittest.TestCase):
         def confirm(i, phase, image, row):
             first = phase not in seen
             seen.append(phase)
-            if first and phase == "ラフ画":
+            if first and phase == "構図ラフ":
                 return phases.REDO
             if first and phase == "清書":
                 return phases.WORDS, "blue ribbon"
@@ -239,14 +239,14 @@ class RoughPencilTest(unittest.TestCase):
                                  only_draw=True, prefer_quality=True, confirm=confirm, on_preview=shown.append)
         calls = [call for call in painter.trace if call[0] in ("paint", "refine")]
         self.assertEqual([call[0] for call in calls], ["paint"])
-        self.assertEqual(seen.count("ラフ画"), 2)
+        self.assertEqual(seen.count("構図ラフ"), 2)
         self.assertEqual(seen.count("アタリ"), 1)
         self.assertIn("blue ribbon", result["request_words"])
         self.assertIn("追加指示の反映を確認できていない: blue ribbon", result["left"])
         self.assertFalse(result["complete"])
 
     def test_rough_phase_draws_with_pencil_after_a_single_base(self):
-        """ラフ画の中で模型が生成するのは土台の 1 回だけ（人の工程と同じ: 思い浮かべた絵が土台で、あとは描いて形にする）。
+        """構図ラフの中で模型が生成するのは土台の 1 回だけ（人の工程と同じ: 思い浮かべた絵が土台で、あとは描いて形にする）。
         成果は鉛筆のストロークで描いた絵。土台から抜いた絵への描き重ねはしない"""
         painter = RefinePainter()
         got, _said, _shown = self.run_draw(painter, PROMPT)
@@ -254,7 +254,7 @@ class RoughPencilTest(unittest.TestCase):
         self.assertEqual(len(inside), 1, inside)   # ラフ画で模型を呼ぶのは土台の 1 回だけ
         self.assertEqual(inside[0][:2], ("paint", PROMPT))   # 土台は頼みの言葉そのまま（語を足さない・変えない）
         self.assertFalse(inside[0][4])
-        row = next(r for r in got["history"] if r["phase"] == "ラフ画")
+        row = next(r for r in got["history"] if r["phase"] == "構図ラフ")
         self.assertEqual(row["words"], [PROMPT])   # ラフの画材の言葉は模型に渡らない（鉛筆は道具で描く）
         self.assertTrue(row["numbers"]["rough"]["drawn"])
         self.assertTrue(row["numbers"]["rough"]["adopted"])
@@ -263,9 +263,9 @@ class RoughPencilTest(unittest.TestCase):
     def test_rough_picture_goes_to_the_rough_layer_with_the_pencil(self):
         painter = RefinePainter()
         _got, _said, shown = self.run_draw(painter, PROMPT)
-        first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画")
+        first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "構図ラフ")
         tag = first.info[phases.PHASE_TAG]
-        self.assertEqual((tag["layer"], tag["tool"]), ("ラフ画", "pencil"))
+        self.assertEqual((tag["layer"], tag["tool"]), ("構図ラフ", "pencil"))
 
     def test_medium_in_the_request_draws_the_rough_with_that_medium(self):
         painter = RefinePainter()
@@ -273,25 +273,25 @@ class RoughPencilTest(unittest.TestCase):
         got, _said, shown = self.run_draw(painter, prompt)
         inside = self.rough_phase(painter.trace)
         self.assertEqual([c[:2] for c in inside], [("paint", prompt)])   # 模型を呼ぶのは土台の 1 回だけ（画材の言葉での描き重ねはしない）
-        row = next(r for r in got["history"] if r["phase"] == "ラフ画")
+        row = next(r for r in got["history"] if r["phase"] == "構図ラフ")
         self.assertEqual(row["numbers"]["brush"], "watercolor")
-        tag = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画").info[phases.PHASE_TAG]
-        self.assertEqual((tag["layer"], tag["tool"]), ("ラフ画", "watercolor"))
+        tag = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "構図ラフ").info[phases.PHASE_TAG]
+        self.assertEqual((tag["layer"], tag["tool"]), ("構図ラフ", "watercolor"))
 
     def test_rough_is_the_drawn_picture_even_when_the_painter_washes(self):
-        """描き手が灰色に流す絵を返しても、ラフ画は描き重ねや土台から抜いた絵に頼らない。
+        """描き手が灰色に流す絵を返しても、構図ラフは描き重ねや土台から抜いた絵に頼らない。
         鉛筆のストロークで描いた絵がそのまま成果になり、採る・採らないの判定自体が無い"""
         painter = RefinePainter()
         painter.wash = True
         got, _said, shown = self.run_draw(painter, PROMPT)
-        row = next(r for r in got["history"] if r["phase"] == "ラフ画")
+        row = next(r for r in got["history"] if r["phase"] == "構図ラフ")
         self.assertTrue(row["numbers"]["rough"]["drawn"])
         self.assertTrue(row["numbers"]["rough"]["adopted"])
-        first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "ラフ画")
+        first = next(im for im in shown if im.info.get(phases.PHASE_TAG, {}).get("phase") == "構図ラフ")
         # 見せるラフ画は、鉛筆のストロークを白い紙に描いた絵（F97）。灰色の絵も、土台から抜いた線の絵も見せない
         from atelier.paint import stroke_render
         strokes = first.info[phases.PHASE_TAG].get("strokes")
-        self.assertTrue(strokes, "ラフ画の印にストロークが無い")
+        self.assertTrue(strokes, "構図ラフの印にストロークが無い")
         self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
         self.assertNotEqual(first.convert("RGB").tobytes(), Image.new("RGB", first.size, (150, 150, 150)).tobytes())
         inside = self.rough_phase(painter.trace)

@@ -1,7 +1,7 @@
 """監査で見つかった穴（F66）の試験。どれも直す前の作りで落ち、直したあとに通ることを確かめた。
 
 1. 進まなかった直しの数え（no_progress）は工程ごと。絵が変わらない直し（空振り）は試した数に入れず、次の手へ進み、無限には回らない
-2. 精度優先で描いている途中に、キャンバスへ出すのはラフ画とアタリの線と線画から先の絵だけ（拡散の途中の絵・目的は出さない）
+2. 精度優先で描いている途中に、キャンバスへ出すのは構図ラフとアタリの線と線画から先の絵だけ（拡散の途中の絵・目的は出さない）
 3. 工程の検品が見つけた崩れを黙って捨てない（その工程で直さない物は「この工程では直さない」として知らせと記録に出す）
 4. 読めない検品を「崩れなし」と出さない
 5. 「足りない」の「足」で、手・顔の崩れを足の項目に入れない
@@ -119,9 +119,9 @@ class NoProgressPerPhaseTest(unittest.TestCase):
 
 
 class NoRoughOnCanvasTest(unittest.TestCase):
-    """2. 描いている途中にキャンバスへ出るのは、描けたラフ画とアタリの線（鉛筆の線のレイヤー）と、線画から先の工程の絵だけ。
-    目的の工程の絵と、ラフ画・アタリの模型の拡散の途中の絵（印の無い絵）は出さない（利用者の決まり、2026-12-05 に
-    「ラフ画とアタリは出さない」から置き換えた）"""
+    """2. 描いている途中にキャンバスへ出るのは、描けた構図ラフとアタリの線（鉛筆の線のレイヤー）と、線画から先の工程の絵だけ。
+    目的の工程の絵と、構図ラフ・アタリの模型の拡散の途中の絵（印の無い絵）は出さない（利用者の決まり、2026-12-05 に
+    「構図ラフとアタリは出さない」から置き換えた）"""
 
     def test_rough_and_atari_lines_but_no_midway(self):
         shown = []
@@ -136,12 +136,12 @@ class NoRoughOnCanvasTest(unittest.TestCase):
         with TemporaryDirectory() as d, mock.patch.object(pt, "lines", lambda _im: {"readable": True, "gap": 0.0}):
             phases.draw(Painter(), "1girl, red scarf", 5, (64, 96), Path(d), say=say, checks=make_checks(), on_preview=show)
         self.assertTrue(shown)
-        early = [s for s in shown if str(s.get("phase", "")).startswith(("ラフ画", "アタリ", "目的"))]
-        self.assertTrue([s for s in early if s.get("phase") == "ラフ画" and not s.get("untagged")], early)
+        early = [s for s in shown if str(s.get("phase", "")).startswith(("構図ラフ", "アタリ", "目的"))]
+        self.assertTrue([s for s in early if s.get("phase") == "構図ラフ" and not s.get("untagged")], early)
         self.assertTrue([s for s in early if s.get("phase") == "アタリ" and not s.get("untagged")], early)
         self.assertEqual([s for s in early if s.get("untagged") or s.get("phase") == "目的"], [])   # 拡散の途中の絵・目的は出さない
-        self.assertEqual({s["layer"] for s in early}, {"ラフ画", "アタリ"})
-        self.assertEqual(phases.SHOW_FROM, "ラフ画")
+        self.assertEqual({s["layer"] for s in early}, {"構図ラフ", "アタリ"})
+        self.assertEqual(phases.SHOW_FROM, "構図ラフ")
 
     def test_window_puts_atari_on_its_layer_and_drops_purpose(self):
         from PIL import Image
@@ -173,7 +173,7 @@ class NoRoughOnCanvasTest(unittest.TestCase):
 
 
 class NothingDroppedTest(unittest.TestCase):
-    """3. 工程の covers に無い項目の崩れ、ラフ画からアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
+    """3. 工程の covers に無い項目の崩れ、構図ラフからアタリへ渡した崩れ、線画が測った手の崩れを黙って捨てない"""
 
     def setUp(self):
         self.got, self.said = run(Painter(), make_checks(hands=HAND))
@@ -194,7 +194,7 @@ class NothingDroppedTest(unittest.TestCase):
         # ラフ画を描き直せず、崩れをアタリで確かめる物の一覧へ渡す。前は渡したあと崩れを空にして「見つかりませんでした」と出した
         with mock.patch.object(phases, "THUMB_SHAPE", True):
             _got, said = run(Painter(), make_checks(hands=HAND))
-        thumbs = [s for s in said if s.startswith("「ラフ画」の検品:")]
+        thumbs = [s for s in said if s.startswith("「構図ラフ」の検品:")]
         self.assertTrue(thumbs)
         self.assertNotIn("崩れは見つかりませんでした", thumbs[-1])
         self.assertIn("アタリで確かめて直す", thumbs[-1])

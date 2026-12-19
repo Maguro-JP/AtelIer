@@ -1,7 +1,7 @@
 """Pro モード（精度優先）の設計を、道具の経路（PRO_TOOL_DRAW=True）で 1 項目ずつ確かめる試験。
 
 設計（利用者の決めた形。docs/knowledge/decisions.md の Pro の行）:
-- 工程は順に、ラフ画（鉛筆、大きな形から描く）、アタリ（色鉛筆、線のつながりとパース、新しいレイヤー）、
+- 工程は順に、構図ラフ（鉛筆、大きな形から描く）、アタリ（色鉛筆、線のつながりとパース、新しいレイヤー）、
   線画（ペン、新しいレイヤー、線画の前に白で塗りつぶさない）、清書（Gペンのペン入れ）、塗り、仕上げ
 - 工程ごとにレイヤーを 1 枚ずつ作り、下の工程は薄くする
 - 線は 1 本ずつ、色は 1 色ずつ置く。なぞって見せる描き方はしない
@@ -29,11 +29,11 @@ from PIL import Image, ImageDraw  # noqa: E402
 from tests.test_pro_draw_with_tools import WindowDriver, window_measure  # noqa: E402
 
 W, H = 128, 192
-PHASES = ("ラフ画", "アタリ", "線画", "清書", "塗り", "仕上げ")   # 設計の工程の順
+PHASES = ("構図ラフ", "アタリ", "線画", "清書", "塗り", "仕上げ")   # 設計の工程の順
 
 
 def _rough():
-    """ラフ画の手本: 大きな形（頭と胴）と、小さな印（目の位置の点）"""
+    """構図ラフの手本: 大きな形（頭と胴）と、小さな印（目の位置の点）"""
     im = Image.new("RGB", (W, H), "white")
     g = ImageDraw.Draw(im)
     g.line([(50, 50), (56, 50)], fill=(120, 120, 120), width=2)
@@ -72,7 +72,7 @@ def _paint(highlight=False):
     return im
 
 
-SAMPLES = {"ラフ画": _rough(), "アタリ": _atari(), "線画": _ink(1, (30, 30, 30)), "清書": _ink(3, (0, 0, 0)),
+SAMPLES = {"構図ラフ": _rough(), "アタリ": _atari(), "線画": _ink(1, (30, 30, 30)), "清書": _ink(3, (0, 0, 0)),
            "塗り": _paint(), "仕上げ": _paint(highlight=True)}
 
 
@@ -170,7 +170,7 @@ def _draw_once(phases_seq, extra_need=0):
 
 
 class ProDesignTest(unittest.TestCase):
-    """設計の 1 項目を 1 つの試験で見る。描く 1 回（ラフ画〜仕上げ）は setUpClass で 1 度だけ流す"""
+    """設計の 1 項目を 1 つの試験で見る。描く 1 回（構図ラフ〜仕上げ）は setUpClass で 1 度だけ流す"""
 
     @classmethod
     def setUpClass(cls):
@@ -186,21 +186,21 @@ class ProDesignTest(unittest.TestCase):
         return next((x for x in self.rec.after[k] if x[0] == name), None)
 
     def test_phases_are_drawn_in_the_designed_order(self):
-        """工程は ラフ画 → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げも塗りとは別の自分のレイヤーに描く）"""
+        """工程は 構図ラフ → アタリ → 線画 → 清書 → 塗り → 仕上げ の順に、全部描く（仕上げも塗りとは別の自分のレイヤーに描く）"""
         from atelier.ai import phases
         got = [r["name"] for r in self.rec.log]
         self.assertEqual(got, [phases.layer_of(p) for p in PHASES], got)
-        self.assertEqual(got, ["ラフ画", "アタリ", "線画", "清書", "塗り", "仕上げ"])
+        self.assertEqual(got, ["構図ラフ", "アタリ", "線画", "清書", "塗り", "仕上げ"])
         for r in self.rec.log:
             self.assertIsNone(r["error"], r)
             self.assertGreater(r["strokes"], 0, r)
 
     def test_rough_is_drawn_with_a_pencil(self):
-        """ラフ画は鉛筆で描く"""
+        """構図ラフは鉛筆で描く"""
         self.assertEqual({s[1] for s in self.strokes_of(1)}, {"鉛筆"})
 
     def test_rough_starts_from_the_big_shapes(self):
-        """ラフ画は大きな形から描く（最初の線は頭と胴の大きな形。目の位置の小さな印は、大きな形を引いてから）"""
+        """構図ラフは大きな形から描く（最初の線は頭と胴の大きな形。目の位置の小さな印は、大きな形を引いてから）"""
         got = self.strokes_of(1)
         sizes = [s[2] for s in got]
         self.assertGreater(sizes[0], 100.0, sizes)
@@ -211,9 +211,9 @@ class ProDesignTest(unittest.TestCase):
         self.assertLess(big[1], eyes[0], sizes)   # 大きな形の線を引いてから小さな印
 
     def test_atari_is_colored_pencil_on_a_new_layer_with_connection_and_perspective(self):
-        """アタリは色鉛筆で、ラフ画とは別の新しいレイヤーに、形のつながり（首）とパースの線を描く"""
+        """アタリは色鉛筆で、構図ラフとは別の新しいレイヤーに、形のつながり（首）とパースの線を描く"""
         self.assertEqual({s[1] for s in self.strokes_of(2)}, {"色鉛筆"})
-        rough, atari = self.layer_after(2, "ラフ画"), self.layer_after(2, "アタリ")
+        rough, atari = self.layer_after(2, "構図ラフ"), self.layer_after(2, "アタリ")
         self.assertIsNotNone(atari)
         self.assertFalse(np.array_equal(rough[3], atari[3]))
         a = atari[3][..., 3] > 0
@@ -227,13 +227,13 @@ class ProDesignTest(unittest.TestCase):
         """線画はペンで描き、アタリとは別の新しいレイヤーに描く"""
         self.assertEqual({s[1] for s in self.strokes_of(3)}, {"細いペン"})
         names = [x[0] for x in self.rec.after[3]]
-        self.assertEqual([n for n in names if n in ("ラフ画", "アタリ", "線画")], ["ラフ画", "アタリ", "線画"])
+        self.assertEqual([n for n in names if n in ("構図ラフ", "アタリ", "線画")], ["構図ラフ", "アタリ", "線画"])
 
     def test_nothing_is_filled_white_before_the_line_art(self):
         """線画の前に白で塗りつぶさない（紙のほかのレイヤーは、線の所だけが不透明。白い面を置かない）"""
         for k in (1, 2, 3):
             for name, _op, _v, rgba in self.rec.after[k]:
-                if name not in ("ラフ画", "アタリ", "線画"):
+                if name not in ("構図ラフ", "アタリ", "線画"):
                     continue   # 描き始める前からあったレイヤー（背景の紙）は見ない
                 opaque = rgba[..., 3] > 200
                 white = opaque & (rgba[..., :3].min(axis=2) > 235)
@@ -255,18 +255,18 @@ class ProDesignTest(unittest.TestCase):
     def test_each_phase_has_its_own_layer(self):
         """工程ごとにレイヤーを 1 枚ずつ作る（同じ名前のレイヤーを 2 枚作らない）"""
         names = [x[0] for x in self.rec.layers]
-        for kind in ("ラフ画", "アタリ", "線画", "清書", "塗り"):
+        for kind in ("構図ラフ", "アタリ", "線画", "清書", "塗り"):
             self.assertEqual(names.count(kind), 1, names)
 
     def test_lower_phases_are_made_fainter(self):
         """新しい工程のレイヤーを置くと、下の工程のレイヤーを薄くする"""
         from atelier.paint import pro_layers as pro
         self.assertTrue({2, 3} <= set(self.rec.after), {k: [x[0] for x in v] for k, v in self.rec.after.items()})
-        self.assertEqual(self.layer_after(2, "ラフ画")[1], pro.FADE["アタリ"]["ラフ画"])
+        self.assertEqual(self.layer_after(2, "構図ラフ")[1], pro.FADE["アタリ"]["構図ラフ"])
         self.assertEqual(self.layer_after(3, "アタリ")[1], pro.FADE["線画"]["アタリ"])
-        self.assertEqual(self.layer_after(3, "ラフ画")[1], pro.FADE["線画"]["ラフ画"])
+        self.assertEqual(self.layer_after(3, "構図ラフ")[1], pro.FADE["線画"]["構図ラフ"])
         self.assertEqual(self.layer_after(3, "線画")[1], 1.0)
-        for k, (kind, under) in ((2, ("アタリ", "ラフ画")), (3, ("線画", "アタリ"))):
+        for k, (kind, under) in ((2, ("アタリ", "構図ラフ")), (3, ("線画", "アタリ"))):
             self.assertLess(self.layer_after(k, under)[1], self.layer_after(k, kind)[1])   # 下の工程は今の工程より薄い
 
     def test_one_line_at_a_time(self):
@@ -299,7 +299,7 @@ class ProFixPhasesTest(unittest.TestCase):
         run = _draw_once(seq + fixes)
         names = [r["name"] for r in run.log]
         self.assertEqual(len(names), len(seq) + len(fixes), names)
-        self.assertEqual(names[:5], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertEqual(names[:5], ["構図ラフ", "アタリ", "線画", "清書", "塗り"])
         self.assertTrue(all(r["error"] is None for r in run.log), run.log)
 
 
@@ -383,16 +383,16 @@ class ProDesignTableTest(unittest.TestCase):
         self.assertTrue(all(is_dataclass(p) for p in d.PHASES))
         with self.assertRaises(FrozenInstanceError):
             d.PHASES[0].medium = "brush"
-        self.assertEqual(d.NAMES, ("ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"))
-        self.assertEqual([p.order for p in d.PHASES], list(range(1, 10)))
-        self.assertEqual([p.medium for p in d.PHASES[:4]], ["pencil", "color_pencil", "pen", "gpen"])
-        self.assertEqual({p.medium for p in d.PHASES[4:]}, {"brush"})
+        self.assertEqual(d.NAMES, ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "下塗り", "細部", "影", "明暗", "ハイライト", "仕上げ"))   # #453
+        self.assertEqual([p.order for p in d.PHASES], list(range(1, 12)))
+        self.assertEqual([p.medium for p in d.PHASES[:5]], ["pencil", "color_pencil", "pencil", "pen", "gpen"])
+        self.assertEqual({p.medium for p in d.PHASES[5:]}, {"brush"})
         # 影は影のレイヤーにだけ描く。線画にも清書にも影を一緒に描かない
         self.assertFalse(d.phase("線画").holds)
         self.assertFalse(d.phase("清書").holds)
 
     def test_each_phase_has_its_own_layer_and_lower_phases_as_underlay(self):
-        """工程ごとに別のレイヤー。下敷きは前の工程だけ。清書から後に残さないのはラフ画とアタリだけ"""
+        """工程ごとに別のレイヤー。下敷きは前の工程だけ。清書から後に残さないのは構図ラフ・アタリ・描き込みラフだけ"""
         from atelier.ai import pro_design as d
         layers = [p.layer for p in d.PHASES]
         self.assertEqual(len(set(layers)), len(layers), layers)
@@ -401,14 +401,14 @@ class ProDesignTableTest(unittest.TestCase):
                 self.assertLess(d.phase(under).order, p.order, (p.name, under))
             if p.order >= d.phase(d.CLEAN).order:
                 self.assertFalse(set(p.underlay) & set(d.SKETCHES), p)
-        self.assertEqual(d.SKETCHES, ("ラフ画", "アタリ"))
+        self.assertEqual(d.SKETCHES, ("構図ラフ", "アタリ", "描き込みラフ"))
 
     def test_order_check_allows_fix_phases_without_a_limit(self):
         """工程の数に上限は無い。直しで同じ工程が何度続いても順番の違反にしない。戻る並びは違反にする"""
         from atelier.ai import pro_design as d
-        self.assertEqual(d.order_problems(["ラフ画", "アタリ"] + ["線画"] * 30 + ["清書", "塗り"] + ["仕上げ"] * 50), [])
-        self.assertTrue(d.order_problems(["線画", "ラフ画"]))
-        self.assertTrue(d.order_problems(["ラフ画", "知らない工程"]))
+        self.assertEqual(d.order_problems(["構図ラフ", "アタリ"] + ["線画"] * 30 + ["清書", "塗り"] + ["仕上げ"] * 50), [])
+        self.assertTrue(d.order_problems(["線画", "構図ラフ"]))
+        self.assertTrue(d.order_problems(["構図ラフ", "知らない工程"]))
 
     def test_phases_and_layers_read_the_table(self):
         """描く側（phases.py）とレイヤーの計算（pro_layers.py）は、線の工程のレイヤーと画材を表から読む（書き写さない）"""
@@ -498,7 +498,7 @@ class ProGuardTest(unittest.TestCase):
         self.c.current = len(self.c.layers) - 1
         with self.assertRaises(self.g.ProDesignViolation):
             with self.g.drawing(self.c):
-                self.c.layers.insert(0, Layer("ラフ画", blank(*self.c.size_px())))   # 下に足して番号がずれ、選択が別のレイヤーを指す
+                self.c.layers.insert(0, Layer("構図ラフ", blank(*self.c.size_px())))   # 下に足して番号がずれ、選択が別のレイヤーを指す
         self.c.current = len(self.c.layers) - 1
         with self.assertRaises(self.g.ProDesignViolation):
             with self.g.drawing(self.c):
@@ -511,7 +511,7 @@ class ProGuardTest(unittest.TestCase):
         from atelier.paint.tool_queue import ToolQueue
         seen = []
         queue = ToolQueue(self.c, threaded=False)
-        queue.add("ラフ画", lambda: seen.append(self.g.active(self.c)))
+        queue.add("構図ラフ", lambda: seen.append(self.g.active(self.c)))
         self.assertEqual(seen, [True])
         self.assertFalse(self.g.active(self.c))
         src = Path(__file__).resolve().parents[1] / "atelier" / "app" / "window" / "results_and_progress.py"
@@ -640,7 +640,7 @@ class ProRunFollowsDesignTest(unittest.TestCase):
             self.assertEqual(names.count(layer), 1, (layer, names))
 
     def test_sketches_are_not_kept_after_the_clean_line(self):
-        """ラフ画とアタリは線画までの物で、清書から後は合成に入れない（隠す。消さないので、利用者はレイヤーの欄で出せる）"""
+        """構図ラフとアタリは線画までの物で、清書から後は合成に入れない（隠す。消さないので、利用者はレイヤーの欄で出せる）"""
         from atelier.ai import pro_design as d
         if d.CLEAN not in {d.phase(p).name for p in self.sent if d.phase(p) is not None}:
             self.skipTest("清書まで描かなかった")

@@ -1,14 +1,14 @@
 """設計固定試験: 利用者の設計を、壊す変更が入ったら落ちる形で固定する。
 
 この道具の設計は利用者が決めた物で、過去に「直す」変更が設計を壊し続けた
-（ラフ画が抽出に置き換わる、線画が img2img の上塗りになる、描いていない工程が
+（構図ラフが抽出に置き換わる、線画が img2img の上塗りになる、描いていない工程が
 完了になる、等）。ここでは設計の規則を 1 つずつ試験にし、今の実装で落ちる規則は
 「今壊れている」ことの証明としてそのまま残す。直す変更は、この試験を通す形で
 入れること。試験の側を設計に合わせて緩めてはならない。
 
 規則（対象の経路と、落ちる条件）:
-1. ラフ画の成果はストロークで描いた絵であること。
-   対象: phases.draw のラフ画の描く段（d_thumbs）と、ラフ画の検品が測る絵。
+1. 構図ラフの成果はストロークで描いた絵であること。
+   対象: phases.draw の構図ラフの描く段（d_thumbs）と、構図ラフの検品が測る絵。
    落ちる条件: 検品が測った絵が、その工程でストローク描画（stroke_render.render）
    した絵と一致しない。または土台からの抽出絵（pt.rough_from）そのものが測られる。
 2. 線画は線を描く工程であること。
@@ -31,7 +31,7 @@
    refine / base つき paint（= 下塗りの生成経路）が 1 回でもある。
    土台作りは頼みの言葉そのままでの paint（base なし）1 回だけが正。
 6. 工程ごとに描いた物が分かれて残り、検品はその工程の描いた物を測ること。
-   対象: ラフ画の検品が測る絵と、工程の成果として保存される絵の一致。
+   対象: 構図ラフの検品が測る絵と、工程の成果として保存される絵の一致。
    それと下塗りの時点でファイルに残るレイヤー（ラフ・線画・清書・下塗り）。
    落ちる条件: 検品が測った絵が、工程の成果として保存された絵と違う。
    またはレイヤーのファイルが無い・線画と清書、下塗りが同じ絵になっている。
@@ -153,7 +153,7 @@ class DesignLockTest(unittest.TestCase):
         cls.base = next((ev[1] for ev in EVENTS if ev[0] == "base"), None)
         cls.rows = {row["phase"]: row for row in cls.got["phases"]}
         # ラフ画の区間（ラフ画の描く段の開始から、アタリの描く段の開始まで）
-        cls.rough_seg = _segment(EVENTS, "「ラフ画／描く」", ["「アタリ／描く」"])
+        cls.rough_seg = _segment(EVENTS, "「構図ラフ／描く」", ["「アタリ／描く」"])
 
     @classmethod
     def tearDownClass(cls):
@@ -163,14 +163,14 @@ class DesignLockTest(unittest.TestCase):
     def test_rule1_rough_output_is_the_stroke_picture(self):
         measured = [ev[1] for ev in self.rough_seg if ev[0] == "request"]
         strokes = [ev[1] for ev in self.rough_seg if ev[0] == "stroke"]
-        self.assertTrue(measured, "ラフ画の検品が測った絵が記録に無い")
-        self.assertTrue(strokes, "ラフ画の区間でストローク描画が 1 回も無い")
+        self.assertTrue(measured, "構図ラフの検品が測った絵が記録に無い")
+        self.assertTrue(strokes, "構図ラフの区間でストローク描画が 1 回も無い")
         extraction = pt.rough_from(self.base) if self.base is not None else None
         for img in measured:
             self.assertFalse(_same(img, extraction),
-                             "規則1: ラフ画の検品が、土台からの抽出絵そのものを測っている")
+                             "規則1: 構図ラフの検品が、土台からの抽出絵そのものを測っている")
             self.assertTrue(any(_same(img, s) for s in strokes),
-                            "規則1: ラフ画の検品が測った絵が、ストロークで描いた絵ではない"
+                            "規則1: 構図ラフの検品が測った絵が、ストロークで描いた絵ではない"
                             "（工程の成果が描いた絵になっていない）")
 
     # -- 規則 2 -------------------------------------------------------------
@@ -195,8 +195,10 @@ class DesignLockTest(unittest.TestCase):
             numbers = row.get("numbers") or {}
             # アタリの描いた線の数は numbers["atari"]["strokes"]["count"]（アタリは描いた線を返し、st["image"] は描く前の土台に戻す）
             atari = (numbers.get("atari") or {}).get("strokes")
+            # 描き込みラフも、描いた鉛筆の線の数を numbers["rough_detail"]["strokes"] に持つ（線画へ渡す絵は変えない。#453）
             evidence = (numbers.get("strokes") or (numbers.get("rough") or {}).get("strokes")
-                        or (atari.get("count") if isinstance(atari, dict) else None))
+                        or (atari.get("count") if isinstance(atari, dict) else None)
+                        or (numbers.get("rough_detail") or {}).get("strokes"))
             if not s.get("changed") and not evidence:
                 bad.append(f"{name}（diff={s.get('diff')}）")
         self.assertFalse(bad,
@@ -229,14 +231,48 @@ class DesignLockTest(unittest.TestCase):
     # -- 規則 6 -------------------------------------------------------------
     def test_rule6_qc_measures_what_the_phase_drew(self):
         measured = [ev[1] for ev in self.rough_seg if ev[0] == "request"]
-        self.assertTrue(measured, "ラフ画の検品が測った絵が記録に無い")
-        saved_path = self.rows["ラフ画"].get("image")
-        self.assertTrue(saved_path, "ラフ画の工程の絵が保存されていない")
+        self.assertTrue(measured, "構図ラフの検品が測った絵が記録に無い")
+        saved_path = self.rows["構図ラフ"].get("image")
+        self.assertTrue(saved_path, "構図ラフの工程の絵が保存されていない")
         saved = Image.open(saved_path).convert("RGB")
         for img in measured:
             self.assertTrue(_same(img, saved),
-                            "規則6: ラフ画の検品が測った絵が、工程の成果として保存された絵と違う"
+                            "規則6: 構図ラフの検品が測った絵が、工程の成果として保存された絵と違う"
                             "（検品が、その工程の描いた物ではなく別の絵を測っている）")
+
+    # -- 工程の順（Issue #453） ------------------------------------------------
+    def test_issue453_phases_run_and_show_in_the_user_order(self):
+        """Pro の工程が、利用者の決めた順（構図ラフ → アタリ → 描き込みラフ → … → 下塗り → 細部 → 影）で描かれ、
+        「工程 i/N 名前」の知らせと窓のレイヤーにもその順で出ること。前は構図ラフと描き込みラフが 1 枚のラフ画で、
+        ディテールはハイライトの後にあった"""
+        said = [ev[1] for ev in EVENTS if ev[0] == "say" and ev[1].startswith("工程 ") and "／描く」" in ev[1]]
+        heads = [m.split("「", 1)[1].split("／", 1)[0] for m in said]
+        drawn = [n for n in USER_ORDER if n in heads]
+        self.assertEqual([h for h in dict.fromkeys(heads) if h in USER_ORDER], drawn)
+        for name in ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "下塗り", "影", "明暗", "ハイライト"):
+            self.assertIn(name, heads, f"「{name}／描く」の知らせがありません")
+        self.assertNotIn("光源", heads, "利用者の工程の表に無い光源を見せた")
+        shown = [ev[1].info[phases.PHASE_TAG]["phase"] for ev in EVENTS if ev[0] == "preview"]
+        order = [n for n in dict.fromkeys(shown) if n in USER_ORDER]
+        self.assertEqual(order, [n for n in USER_ORDER if n in order], "窓へ渡した工程の絵の順が利用者の表と違う")
+        self.assertLess(order.index("アタリ"), order.index("描き込みラフ"))
+        self.assertLess(order.index("描き込みラフ"), order.index("線画"))
+
+    def test_issue453_composition_rough_leaves_details_to_the_drawn_in_rough(self):
+        """構図ラフは主役・配置・大きな形だけ（細部と鉛筆の明暗を描かない）、描き込みラフはアタリの後に細部と明暗を鉛筆で描く"""
+        tags = [ev[1].info[phases.PHASE_TAG] for ev in EVENTS if ev[0] == "preview"]
+        rough = next(t for t in tags if t["phase"] == "構図ラフ")
+        drawn_in = next((t for t in tags if t["phase"] == "描き込みラフ"), None)
+        self.assertEqual(rough["layer"], "構図ラフ")
+        self.assertFalse({line["what"] for line in rough["strokes"]} & set(phases.ROUGH_DETAIL_ONLY),
+                         "構図ラフに細部か鉛筆の明暗の線を描いた")
+        self.assertIsNotNone(drawn_in, "描き込みラフを窓に渡していない")
+        self.assertEqual(drawn_in["layer"], "描き込みラフ")
+        self.assertEqual(drawn_in["tool"], "pencil", "描き込みラフは鉛筆だけで描く")
+        whats = {line["what"] for line in drawn_in["strokes"]}
+        self.assertTrue(whats and whats <= set(phases.ROUGH_DETAIL_ONLY), whats)
+        self.assertIn("調子", whats, "描き込みラフに鉛筆の明暗が無い")
+        self.assertEqual(self.rows["描き込みラフ"]["numbers"]["rough_detail"]["strokes"], len(drawn_in["strokes"]))
 
     def test_rule6_phase_layers_are_kept_separately(self):
         files = {p.name: p for p in self.keep.glob("layer-05-*.png")}
@@ -252,7 +288,7 @@ class DesignLockTest(unittest.TestCase):
 
 class RoughPictureTest(unittest.TestCase):
     def test_pro_checks_the_visible_rough_before_inspecting_the_foundation(self):
-        """窓と同じ Pro 経路。ラフ画の検品に土台の色絵を混ぜない。"""
+        """窓と同じ Pro 経路。構図ラフの検品に土台の色絵を混ぜない。"""
         events = []
         drawing = False
 
@@ -267,7 +303,7 @@ class RoughPictureTest(unittest.TestCase):
 
         def say(message):
             nonlocal drawing
-            if "「ラフ画／描く」" in message:
+            if "「構図ラフ／描く」" in message:
                 drawing = True
             if "「アタリ／描く」" in message:
                 raise EndOfRough
@@ -277,12 +313,12 @@ class RoughPictureTest(unittest.TestCase):
                         checks=Checks, prefer_quality=True, say=say,
                         on_preview=lambda im: events.append(("preview", im.copy())))
         shown = next((im for typ, im in events
-                      if typ == "preview" and im.info[phases.PHASE_TAG]["phase"] == "ラフ画"), None)
+                      if typ == "preview" and im.info[phases.PHASE_TAG]["phase"] == "構図ラフ"), None)
         self.assertIsNotNone(shown)
         self.assertTrue(shown.info[phases.PHASE_TAG]["strokes"])
         measured = [im for typ, im in events if typ == "request"]
         self.assertTrue(measured)
-        self.assertTrue(all(_same(im, shown) for im in measured), "別の絵をラフ画として検品した")
+        self.assertTrue(all(_same(im, shown) for im in measured), "別の絵を構図ラフとして検品した")
         foundation = [im for typ, im in events if typ == "foundation"]
         self.assertEqual(len(foundation), 1)
         self.assertFalse(_same(foundation[0], shown))
@@ -291,16 +327,63 @@ class RoughPictureTest(unittest.TestCase):
         painter = _RecPainter()
         with TemporaryDirectory() as tmp:
             result = pro_stop.draw(painter, PROMPT, 5, SIZE, Path(tmp), checks=_RecChecks, prefer_quality=True)
-            row = next(row for row in result["phases"] if row["phase"] == "ラフ画")
+            row = next(row for row in result["phases"] if row["phase"] == "構図ラフ")
             with Image.open(row["image"]) as saved, Image.open(Path(tmp) / "layer-03-ラフ.png") as layer:
-                self.assertTrue(_same(saved, layer), "線画に進むと別の絵でラフ画レイヤーを上書きした")
+                self.assertTrue(_same(saved, layer), "線画に進むと別の絵で構図ラフレイヤーを上書きした")
 
 
 # 利用者の決めた工程の画材の表。この表を変えるのは利用者の指示があったときだけ。
 # 変えるときは docs/knowledge/decisions.md に、指示の日付と原文を書いてから変える。
 # AI の判断（見た目が良くなる、模型に合う等）で変えてはならない（0.1.293 で線画を勝手に鉛筆にした）。
-USER_MEDIA = {"ラフ画": "pencil", "アタリ": "color_pencil", "線画": "pen", "清書": "gpen",
-              "塗り": "brush", "影": "brush", "明暗": "brush", "ハイライト": "brush", "仕上げ": "brush"}
+USER_MEDIA = {"構図ラフ": "pencil", "アタリ": "color_pencil", "描き込みラフ": "pencil", "線画": "pen", "清書": "gpen",
+              "下塗り": "brush", "細部": "brush", "影": "brush", "明暗": "brush", "ハイライト": "brush", "仕上げ": "brush"}
+# 利用者の決めた工程の順（Issue #453、2026-12-18 12:20 JST 確定）。前の単一の「ラフ画」は構図ラフと描き込みラフに分けた
+USER_ORDER = ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "下塗り", "細部", "影", "明暗", "ハイライト", "仕上げ")
+
+
+class PhaseOrderLockTest(unittest.TestCase):
+    """工程の名前と順を、設計の表・描く側・見せる側・窓のレイヤーの 4 か所で利用者の表（Issue #453）に固定する"""
+
+    def test_design_table_is_the_user_order(self):
+        from atelier.ai import pro_design as d
+        self.assertEqual(d.NAMES, USER_ORDER)
+        self.assertEqual([p.order for p in d.PHASES], list(range(1, len(USER_ORDER) + 1)))
+        self.assertEqual(d.SKETCHES, ("構図ラフ", "アタリ", "描き込みラフ"))
+
+    def test_drawing_side_and_display_follow_the_same_order(self):
+        from atelier.ui import phase_display
+        self.assertEqual([n for n in phases.NAMES if n not in phases.HIDDEN], list(USER_ORDER))
+        self.assertEqual(list(phase_display.SHOWN), list(USER_ORDER))
+        self.assertEqual(phases.NAMES[phases.LATE_FROM], "線画")
+
+    def test_old_saved_work_resumes_on_the_same_named_phases(self):
+        """#453 の前の 12 の工程で保存した途中の作業は、工程の名前で今の番号へ移して再開する（受け入れ試験 2。番号がずれて別の工程に飛ばない）。
+        線画まで描いた所で保存した記録は、次に清書へ進み、細部（前のディテール）は下塗りの後・影の前に回る"""
+        old = phases.OLD_FULL
+        steps = [{"kind": "draw", "phase": k} for k in range(len(old))] + [{"kind": "finish", "phase": old.index("ディテール")}]
+        pos = old.index("線画")
+        saved = {"plan": {"steps": steps, "pos": pos}, "visits": [1] * (pos + 1) + [0] * (len(old) - pos - 1),
+                 "final": {old.index("ラフ画"): "rough.png", old.index("アタリ"): "atari.png"},
+                 "tries": {f"{old.index('ディテール')}:ディテール": 1}}
+        got = phases.read_old_phases(saved, list(phases.NAMES))
+        names = list(phases.NAMES)
+        self.assertEqual(len(got["visits"]), len(names))
+        self.assertEqual(got["final"], {names.index("構図ラフ"): "rough.png", names.index("アタリ"): "atari.png"})
+        self.assertEqual(got["visits"][names.index("描き込みラフ")], 0, "前の記録に無い描き込みラフを描いたことにした")
+        self.assertEqual(got["tries"], {f"{names.index('細部')}:ディテール": 1})
+        order = [names[st["phase"]] for st in got["plan"]["steps"]]
+        self.assertEqual(order[got["plan"]["pos"]], "線画", "再開する位置が別の工程に飛んだ")
+        rest = [n for st, n in zip(got["plan"]["steps"][pos + 1:], order[pos + 1:]) if st["kind"] == "draw"]
+        self.assertEqual(rest, ["清書", "下塗り", "光源", "細部", "影", "明暗", "ハイライト", "仕上げ"])
+        self.assertEqual(got["plan"]["steps"][-1], {"kind": "finish", "phase": names.index("仕上げ")})
+
+    def test_window_layers_follow_the_same_order(self):
+        from atelier.paint import pro_layers
+        from atelier.ai import pro_design as d
+        self.assertEqual([k for k in pro_layers.KINDS if k not in pro_layers.SPLITS.values()], [p.layer for p in d.PHASES])
+        self.assertEqual(pro_layers.LINE_KINDS, ("構図ラフ", "アタリ", "描き込みラフ", "線画", "清書"))
+        self.assertEqual(pro_layers.PENCIL_KINDS, ("構図ラフ", "描き込みラフ"))
+        self.assertEqual(results_and_progress.ResultsAndProgressMixin.PRO_LAYERS[1:], tuple(pro_layers.KINDS))
 
 
 class PhaseMediumLockTest(unittest.TestCase):
@@ -315,7 +398,7 @@ class PhaseMediumLockTest(unittest.TestCase):
         text = (ROOT / "docs" / "knowledge" / "design-rules.md").read_text(encoding="utf-8")
         self.assertIn("ラフは鉛筆、線画はペン、清書は Gペンで描く", text)
         doc = __import__("atelier.ai.pro_design", fromlist=["x"]).__doc__
-        self.assertIn("ラフ画（鉛筆）→ アタリ（色鉛筆）→ 線画（ペン）→ 清書（G ペン）", doc)
+        self.assertIn("構図ラフ（鉛筆）→ アタリ（色鉛筆）→ 描き込みラフ（鉛筆）→ 線画（ペン）→ 清書（G ペン）→ 下塗り → 細部 → 影 → 明暗 → ハイライト → 仕上げ", doc)
 
     def test_drawing_side_and_window_layers_use_the_same_media(self):
         from atelier.ai import pro_design as d

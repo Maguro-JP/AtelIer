@@ -1,6 +1,6 @@
-"""Pro の描く道が、設計の工程の順（ラフ画 → アタリ → 線画 …）で始まるかを見る。
+"""Pro の描く道が、設計の工程の順（構図ラフ → アタリ → 線画 …）で始まるかを見る。
 
-前は本物の描く道が ink_first で線画から描き始め、ラフ画とアタリを飛ばしていた（設計と逆）。"""
+前は本物の描く道が ink_first で線画から描き始め、構図ラフとアタリを飛ばしていた（設計と逆）。"""
 import sys
 import unittest
 from pathlib import Path
@@ -41,7 +41,7 @@ class InkFirstTest(unittest.TestCase):
             return [tag["phase"] for tag in tags]
 
     def test_real_studio_route_starts_at_rough_with_a_pencil(self):
-        """本物の描く道（Studio._draw_phases）は、ラフ画（鉛筆）→ アタリ（色鉛筆）→ 線画（細いペン）の順に描く。線画から始めない"""
+        """本物の描く道（Studio._draw_phases）は、構図ラフ（鉛筆）→ アタリ（色鉛筆）→ 描き込みラフ（鉛筆）→ 線画（細いペン）の順に描く。線画から始めない"""
         from atelier.ai.engine import Studio
         from tests.test_draw import FakeWords
         from unittest.mock import patch
@@ -67,13 +67,13 @@ class InkFirstTest(unittest.TestCase):
                                        lambda image:tags.append(image.info[phases.PHASE_TAG]), {})
             self.assertTrue(output.is_file())
             got=[(t["phase"],t["tool"]) for t in tags]
-            self.assertEqual(got[:3],[("ラフ画","pencil"),("アタリ","color_pencil"),("線画","pen")],got)
+            self.assertEqual(got[:4],[("構図ラフ","pencil"),("アタリ","color_pencil"),("描き込みラフ","pencil"),("線画","pen")],got)   # #453: アタリの後に描き込みラフ
             names=[row["phase"] for row in studio.last_phases]
-            self.assertIn("ラフ画",names)
+            self.assertIn("構図ラフ",names)
             self.assertIn("アタリ",names)
 
     def test_default_color_studio_draws_every_phase_from_rough_to_paint(self):
-        """色の付く頼みの本物の描く道は、ラフ画とアタリを飛ばさず、下塗りまで描く"""
+        """色の付く頼みの本物の描く道は、構図ラフとアタリを飛ばさず、下塗りまで描く"""
         from atelier.ai.engine import Studio
         from tests.test_draw import FakeWords
         from unittest.mock import patch
@@ -96,15 +96,15 @@ class InkFirstTest(unittest.TestCase):
             _,output=studio._draw_phases("landscape, hills",7,None,ref.size,lambda _msg:None,
                                        lambda image:tagged.append(image.info[phases.PHASE_TAG]), {})
             self.assertTrue(output.is_file())
-            self.assertEqual(tagged[0]["phase"],"ラフ画")
+            self.assertEqual(tagged[0]["phase"],"構図ラフ")
             names=[row["phase"] for row in studio.last_phases]
-            self.assertIn("ラフ画",names)
+            self.assertIn("構図ラフ",names)
             self.assertIn("アタリ",names)
             self.assertIn("下塗り",names)
 
     def test_phases_start_at_rough_and_atari(self):
-        """描く側（phases.draw）の既定の工程は、ラフ画とアタリから始まる"""
-        self.assertEqual(self.run_pro("landscape, hills, line art only")[:2], ["ラフ画", "アタリ"])
+        """描く側（phases.draw）の既定の工程は、構図ラフとアタリから始まる"""
+        self.assertEqual(self.run_pro("landscape, hills, line art only")[:2], ["構図ラフ", "アタリ"])
 
 
 if __name__ == "__main__":

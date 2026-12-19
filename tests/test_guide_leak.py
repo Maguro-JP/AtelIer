@@ -1,8 +1,8 @@
-"""ラフ画とアタリ（毎回真ん中に引く中心線を含む）は線画までの工程の物。清書から後の工程の絵・レイヤーと、
-仕上がりの合成（窓で見えている絵）に、ラフ画とアタリの画素を 1 つも残さない。
+"""構図ラフとアタリ（毎回真ん中に引く中心線を含む）は線画までの工程の物。清書から後の工程の絵・レイヤーと、
+仕上がりの合成（窓で見えている絵）に、構図ラフとアタリの画素を 1 つも残さない。
 
-ラフ画とアタリにだけ、ほかの工程が描かない色（マゼンタ）の中心線を入れて流し、清書から後の絵に
-その色の画素が 1 つも無いことを数える。ラフ画とアタリ自身にはその色があることも数え、印が
+構図ラフとアタリにだけ、ほかの工程が描かない色（マゼンタ）の中心線を入れて流し、清書から後の絵に
+その色の画素が 1 つも無いことを数える。構図ラフとアタリ自身にはその色があることも数え、印が
 届いていないのに通る試験にしない。
 
 前は、清書の工程の絵が薄くしたラフを下に敷いた合成で（d_clean の display）、下塗りがアタリのレイヤーの
@@ -48,7 +48,7 @@ class PhaseImagesTest(unittest.TestCase):
 
     def run_draw(self, prompt, prefer_quality=False):
         """偽の模型で 1 枚描き、保存した絵の目印の数と、窓へ渡した絵（レイヤーごと）の目印の数を返す。
-        Pro（prefer_quality）はラフ画とアタリを鉛筆と色鉛筆のストロークで描くので、そのストロークに目印の色の中心線を足す"""
+        Pro（prefer_quality）は構図ラフとアタリを鉛筆と色鉛筆のストロークで描くので、そのストロークに目印の色の中心線を足す"""
         from atelier.ai import atari_strokes, rough_strokes, stroke_shapes
         from tests.test_phases import Painter, checks
 
@@ -91,11 +91,11 @@ class PhaseImagesTest(unittest.TestCase):
         names = phases.NAMES
         late = names[names.index("清書"):]
         # 印が届いていること: ラフ画かアタリの絵に中心線がある
-        guide = {k: v for k, v in counts.items() if k.endswith("-ラフ.png") or "-ラフ画" in k or "-アタリ" in k}
-        guide_sent = [n for lay, n in sent if lay in ("ラフ画", "アタリ")]
+        guide = {k: v for k, v in counts.items() if k.endswith("-ラフ.png") or "-構図ラフ" in k or "-アタリ" in k}
+        guide_sent = [n for lay, n in sent if lay in ("構図ラフ", "アタリ")]
         self.assertGreater(sum(guide.values()) + sum(guide_sent), 0, (counts, sent))
         if prefer_quality:   # Pro はラフ画にも印が届く（ラフ画の差し込みが空振りしたまま通る試験にしない）
-            self.assertGreater(sum(n for lay, n in sent if lay == "ラフ画"), 0, sent)
+            self.assertGreater(sum(n for lay, n in sent if lay == "構図ラフ"), 0, sent)
         checked = []
         for name, n in counts.items():
             stem = name[:-4] if name.endswith(".png") else name
@@ -107,7 +107,7 @@ class PhaseImagesTest(unittest.TestCase):
             draft = prefer_quality and phase == "アタリ" and "確かめ" in name
             if name == "最後の絵" or phase in late or draft or (phase == "線画" and (name.startswith("layer-") or "確かめ" in name)):
                 checked.append(name)
-                self.assertEqual(n, 0, f"{name} にラフ画・アタリの画素が {n} 個残っています")
+                self.assertEqual(n, 0, f"{name} に構図ラフ・アタリの画素が {n} 個残っています")
         self.assertIn("最後の絵", checked)
         self.assertTrue(any("線画" in k for k in checked), checked)
         self.assertTrue(any("清書" in k for k in checked), checked)
@@ -115,7 +115,7 @@ class PhaseImagesTest(unittest.TestCase):
         later = [(lay, n) for lay, n in sent if lay in ("線画", "清書", "塗り")]
         self.assertTrue(any(lay == "線画" for lay, _n in later), sent)
         for lay, n in later:
-            self.assertEqual(n, 0, f"窓の「{lay}」のレイヤーへ渡した絵にラフ画・アタリの画素が {n} 個あります")
+            self.assertEqual(n, 0, f"窓の「{lay}」のレイヤーへ渡した絵に構図ラフ・アタリの画素が {n} 個あります")
         return checked
 
     def test_no_guide_pixels_from_line_phase_on(self):
@@ -129,8 +129,8 @@ class PhaseImagesTest(unittest.TestCase):
         self.assertTrue(any("アタリ-確かめ" in k for k in checked), checked)
 
     def test_construction_lines_are_guides(self):
-        """アタリとラフ画のストロークのうち、線画の下敷きへ渡すのは形の線（頭・顔・手・足・服など）だけ。
-        中心線・軸・関節の印・肩と腰の線・頭身の区切り・目の高さ・地面は目安の線で、ラフ画とアタリのレイヤーの中にだけ置く"""
+        """アタリと構図ラフのストロークのうち、線画の下敷きへ渡すのは形の線（頭・顔・手・足・服など）だけ。
+        中心線・軸・関節の印・肩と腰の線・頭身の区切り・目の高さ・地面は目安の線で、構図ラフとアタリのレイヤーの中にだけ置く"""
         from atelier.ai import stroke_shapes
         for what in ("中心線", "中心の軸", "中心の印", "肩の線", "腰の線", "右腕の軸", "左膝の印", "頭身の区切り", "目の高さ", "地面", "動きの線"):
             self.assertTrue(stroke_shapes.is_guide(what), what)
@@ -139,8 +139,8 @@ class PhaseImagesTest(unittest.TestCase):
 
 
 class WindowCompositeTest(unittest.TestCase):
-    """窓のレイヤー: 線画が終わって清書・塗り・最後の絵が置かれたら、ラフ画とアタリは隠れて（消さずに残り）、
-    見えている合成にラフ画とアタリの画素が 1 つも無い"""
+    """窓のレイヤー: 線画が終わって清書・塗り・最後の絵が置かれたら、構図ラフとアタリは隠れて（消さずに残り）、
+    見えている合成に構図ラフとアタリの画素が 1 つも無い"""
     W, H = 128, 192
 
     def setUp(self):
@@ -198,14 +198,14 @@ class WindowCompositeTest(unittest.TestCase):
         return qimage_to_pil(self.w.canvas.flatten())
 
     def guides(self):
-        for k, (phase, img) in enumerate([("ラフ画", center_line(self.lines(150))), ("アタリ", center_line(self.lines(90))),
+        for k, (phase, img) in enumerate([("構図ラフ", center_line(self.lines(150))), ("アタリ", center_line(self.lines(90))),
                                           ("線画", self.lines(20))], 1):
             self.send(phase, img, k)
         self.assertGreater(marked(self.flat()), 0)   # 線画の間はラフ画とアタリが薄く見えている（線画までの物）
 
     def hidden_but_kept(self):
         layers = {l.name: l for l in self.w.canvas.layers}
-        for name in ("ラフ画", "アタリ"):
+        for name in ("構図ラフ", "アタリ"):
             self.assertIn(name, layers)                  # 消さずに残す
             self.assertFalse(layers[name].visible, name)  # 合成には入らない
 

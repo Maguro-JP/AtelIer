@@ -1,11 +1,11 @@
-"""Pro の線画と清書が、ラフ画とアタリの線を描き込まないかを、本物の窓（offscreen の Window）で最後まで流して数える。
+"""Pro の線画と清書が、構図ラフとアタリの線を描き込まないかを、本物の窓（offscreen の Window）で最後まで流して数える。
 
-設計: ラフ画とアタリは目安の線で、線画・清書・その後の工程には描かない。線画は元絵（参照の絵）を trace_lines でなぞり、
+設計: 構図ラフとアタリは目安の線で、線画・清書・その後の工程には描かない。線画は元絵（参照の絵）を trace_lines でなぞり、
 清書は線画を G ペンでなぞる。そのあと下塗りから仕上げまで進む。
-前は、清書がラフ画をなぞり続けて終わらず、絵にならなかった（利用者の報告）。
+前は、清書が構図ラフをなぞり続けて終わらず、絵にならなかった（利用者の報告）。
 
 ここでは、偽の模型（いつも同じ人物の色の絵を返す）で Studio の Pro の描く道（_draw_phases）を窓に渡して流す。
-ラフ画とアタリには、元絵に線の無い所（空と地面）を走る線をわざと足す。そのうえで次を数える。
+構図ラフとアタリには、元絵に線の無い所（空と地面）を走る線をわざと足す。そのうえで次を数える。
 - 線画と清書（窓のレイヤーと、描く側が渡した工程の絵）の墨のうち、足した目安の線の上で、元絵に線の無い所にある画素。0 であること
 - 下塗りと仕上げまで進むこと、かかった秒が上限の内であること
 """
@@ -58,7 +58,7 @@ TILT = 4.0   # 風景の地平線の傾き（度）。アタリの検品（2 度
 
 def landscape() -> Image.Image:
     """傾いた地平線の風景（空・丘・地面）。アタリの検品が地平線の傾きを見つけて回す直し（画角）を通す。
-    前は、アタリを直した回の場面の線画が、ラフ画とアタリの下描きを測ってなぞった"""
+    前は、アタリを直した回の場面の線画が、構図ラフとアタリの下描きを測ってなぞった"""
     import math
     dy = round(math.tan(math.radians(TILT)) * W)
     ref = Image.new("RGB", (W, H), "#a0c3dd")
@@ -227,11 +227,11 @@ class ProNoRoughInkTest(unittest.TestCase):
         return shown, w.studio.last_phases, time.time() - t0
 
     def test_line_art_and_clean_ink_nothing_from_rough_or_atari(self):
-        """人物: 線画と清書は、ラフ画とアタリにだけある線（元絵に線の無い所）に墨を 1 画素も置かない。下塗りと仕上げまで進む"""
+        """人物: 線画と清書は、構図ラフとアタリにだけある線（元絵に線の無い所）に墨を 1 画素も置かない。下塗りと仕上げまで進む"""
         self.check_no_guide_ink("a girl standing")
 
     def test_scene_line_art_and_clean_ink_nothing_from_rough_or_atari(self):
-        """風景（アタリを直した回を含む）: 線画と清書は、ラフ画とアタリの線を墨にしない。下塗りと仕上げまで進む"""
+        """風景（アタリを直した回を含む）: 線画と清書は、構図ラフとアタリの線を墨にしない。下塗りと仕上げまで進む"""
         self.ref = landscape()
         rows = self.check_no_guide_ink("landscape, hills", turns=(0.0, TILT, -TILT))
         atari = next(r for r in rows if r["phase"] == "アタリ")
@@ -251,9 +251,9 @@ class ProNoRoughInkTest(unittest.TestCase):
         clear = clear_of_reference(self.ref, turns)
         rough_only = guide_mask(ROUGH_EXTRA) & clear
         atari_only = guide_mask(ATARI_EXTRA) & clear
-        rough_img = next(im for im, t in zip(shown, tags) if t.get("layer") == "ラフ画")
+        rough_img = next(im for im, t in zip(shown, tags) if t.get("layer") == "構図ラフ")
         atari_img = next(im for im, t in zip(shown, tags) if t.get("layer") == "アタリ")
-        self.assertGreater(int((ink_of(rough_img) & rough_only).sum()), 20, "足したラフ画の線が描かれていない")
+        self.assertGreater(int((ink_of(rough_img) & rough_only).sum()), 20, "足した構図ラフの線が描かれていない")
         self.assertGreater(int((ink_of(atari_img) & atari_only).sum()), 20, "足したアタリの線が描かれていない")
         guide_only = rough_only | atari_only
         for name in ("線画", "清書"):
@@ -261,12 +261,12 @@ class ProNoRoughInkTest(unittest.TestCase):
             self.assertTrue(sent, f"{name} の工程の絵が窓に届いていない: {layers}")
             for im in sent:
                 leaked = int((ink_of(im) & guide_only).sum())
-                self.assertEqual(leaked, 0, f"{name} の工程の絵に、ラフ画・アタリの線の墨が {leaked} 画素ある")
+                self.assertEqual(leaked, 0, f"{name} の工程の絵に、構図ラフ・アタリの線の墨が {leaked} 画素ある")
             layer = next((l for l in self.w.canvas.layers if l.name.startswith(name)), None)
             self.assertIsNotNone(layer, f"窓に {name} のレイヤーが無い")
             from atelier.app.window.image_convert import qimage_to_pil_rgba
             leaked = int((ink_of(qimage_to_pil_rgba(layer.image)) & guide_only).sum())
-            self.assertEqual(leaked, 0, f"窓の {name} のレイヤーに、ラフ画・アタリの線の墨が {leaked} 画素ある")
+            self.assertEqual(leaked, 0, f"窓の {name} のレイヤーに、構図ラフ・アタリの線の墨が {leaked} 画素ある")
         names = [r["phase"] for r in rows]
         self.assertIn("下塗り", names)
         self.assertIn("仕上げ", names)

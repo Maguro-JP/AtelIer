@@ -1,11 +1,11 @@
-"""清書の工程では、ラフ画とアタリを隠し、清書がなぞる元を線画と描き終わりの絵だけにする。
+"""清書の工程では、構図ラフとアタリを隠し、清書がなぞる元を線画と描き終わりの絵だけにする。
 
-前は清書のあいだもラフ画とアタリが見えたままで、清書がラフ画とアタリの線まで清書しようとし、下塗りの間もラフ画と線画が見え続けた。
-- 窓: 線画が終わって清書に入ったら（工程の知らせか清書の絵の、移り目に 1 回）、ラフ画とアタリのレイヤーを隠す。選んだレイヤーは動かさない。
+前は清書のあいだも構図ラフとアタリが見えたままで、清書が構図ラフとアタリの線まで清書しようとし、下塗りの間も構図ラフと線画が見え続けた。
+- 窓: 線画が終わって清書に入ったら（工程の知らせか清書の絵の、移り目に 1 回）、構図ラフとアタリのレイヤーを隠す。選んだレイヤーは動かさない。
   清書から後（塗り、描き終わり）で表示に戻さない。利用者が出し直したレイヤーは、同じ工程の中で隠し直さない
-- 窓: 下塗りの間に見えるのは、清書の線と色のレイヤーだけ（ラフ画・アタリ・線画は隠れ、それらにしか無い線は見えている絵に無い）
-- 工程: ラフ画とアタリにだけ印の線を足して Pro の 1 回を流し、清書のストロークと清書の絵が印の線の上を通らないことを数える。
-  印がラフ画とアタリに届いていることも数え、印の無いまま通る試験にしない
+- 窓: 下塗りの間に見えるのは、清書の線と色のレイヤーだけ（構図ラフ・アタリ・線画は隠れ、それらにしか無い線は見えている絵に無い）
+- 工程: 構図ラフとアタリにだけ印の線を足して Pro の 1 回を流し、清書のストロークと清書の絵が印の線の上を通らないことを数える。
+  印が構図ラフとアタリに届いていることも数え、印の無いまま通る試験にしない
 """
 import os
 import sys
@@ -76,18 +76,18 @@ class WindowHidesGuidesTest(unittest.TestCase):
         w = self.w
         w.canvas.new_canvas(W, H)
         w._pro_reset()
-        self.put("ラフ画", lines(2, 150))
+        self.put("構図ラフ", lines(2, 150))
         self.put("アタリ", lines(2, 90))
         self.put("線画", lines(3, 20))
-        self.assertTrue(self.layer("ラフ画").visible)
+        self.assertTrue(self.layer("構図ラフ").visible)
         self.assertTrue(self.layer("アタリ").visible)
 
     def test_clean_hides_rough_and_atari_and_keeps_selection(self):
-        """清書の始めにラフ画とアタリが隠れる。選んだレイヤーとキャンバスの位置は動かない。塗りと描き終わりのあとも表示に戻らない"""
+        """清書の始めに構図ラフとアタリが隠れる。選んだレイヤーとキャンバスの位置は動かない。塗りと描き終わりのあとも表示に戻らない"""
         w = self.w
         self.guides_and_line()
         c = w.canvas
-        rough, atari = self.layer("ラフ画"), self.layer("アタリ")
+        rough, atari = self.layer("構図ラフ"), self.layer("アタリ")
         c.current = next(i for i, x in enumerate(c.layers) if x is atari)   # 利用者がアタリを選んでいる
         view = c.views()[0] if hasattr(c, "views") and c.views() else None
         scroll = (view.horizontalScrollBar().value(), view.verticalScrollBar().value()) if view is not None else None
@@ -100,13 +100,13 @@ class WindowHidesGuidesTest(unittest.TestCase):
             return real(img, kind, **k)
         with mock.patch.object(w, "_pro_put", side_effect=spy):
             self.put("清書", lines(4, 10))
-        self.assertEqual(seen, [("清書", False, False)], "清書の絵を置く前にラフ画とアタリが隠れていない")
+        self.assertEqual(seen, [("清書", False, False)], "清書の絵を置く前に構図ラフとアタリが隠れていない")
         self.assertFalse(rough.visible)
         self.assertFalse(atari.visible)
         self.assertIs(c.layers[c.current], atari, "利用者の選んだレイヤーが動いた")
         if view is not None:
             self.assertEqual((view.horizontalScrollBar().value(), view.verticalScrollBar().value()), scroll)
-        self.assertEqual((rough.image, atari.image), pixels, "隠すだけで、ラフ画とアタリの画素は変えない")
+        self.assertEqual((rough.image, atari.image), pixels, "隠すだけで、構図ラフとアタリの画素は変えない")
         # 清書の直し・塗り・描き終わりのあとも、表示に戻らない
         self.put("清書", lines(5, 10))
         paint = Image.new("RGB", (W, H), "white")
@@ -116,7 +116,7 @@ class WindowHidesGuidesTest(unittest.TestCase):
         paint.save(path)
         w._put_pro_final(str(path), replace=False)
         self.qapp.processEvents()
-        self.assertFalse(rough.visible, "清書のあとにラフ画が表示に戻った")
+        self.assertFalse(rough.visible, "清書のあとに構図ラフが表示に戻った")
         self.assertFalse(atari.visible, "清書のあとにアタリが表示に戻った")
         self.assertIs(c.layers[c.current], atari)
 
@@ -131,7 +131,7 @@ class WindowHidesGuidesTest(unittest.TestCase):
         self.assertTrue(atari.visible)
 
     def test_color_phase_shows_only_clean_and_paint(self):
-        """下塗りに入ったら（絵が届く前の工程の知らせで）、見えるのは清書の線と色のレイヤーだけ。ラフ画・アタリ・線画にしか無い線は
+        """下塗りに入ったら（絵が届く前の工程の知らせで）、見えるのは清書の線と色のレイヤーだけ。構図ラフ・アタリ・線画にしか無い線は
         見えている絵に 1 画素も無い。下塗りの絵が届いたあとも同じ"""
         from atelier.app.window.image_convert import qimage_to_pil
         w = self.w
@@ -143,41 +143,41 @@ class WindowHidesGuidesTest(unittest.TestCase):
             ImageDraw.Draw(img).line((10, 8, 110, 8), fill=(30, 30, 30), width=3)
             return img
         with mock.patch.object(w, "_pro_drawing", return_value=True):
-            for phase, img in (("ラフ画", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20))):
+            for phase, img in (("構図ラフ", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20))):
                 w.on_status(f"工程 1/9「{phase}／描く」: ")
                 self.put(phase, marked(img))
             w.on_status("工程 4/9「清書／描く」: ")
-            self.assertFalse(self.layer("ラフ画").visible, "線画が終わって清書に入ったのに、ラフ画が見えている")
+            self.assertFalse(self.layer("構図ラフ").visible, "線画が終わって清書に入ったのに、構図ラフが見えている")
             self.assertFalse(self.layer("アタリ").visible, "線画が終わって清書に入ったのに、アタリが見えている")
             self.put("清書", lines(4, 10))
             w.on_status("工程 5/9「下塗り／描く」: ")
             visible = {x.name for x in w.canvas.layers if x.visible}
-            self.assertFalse(visible & {"ラフ画", "アタリ", "線画"}, f"下塗りの間に見えているレイヤー: {visible}")
+            self.assertFalse(visible & {"構図ラフ", "アタリ", "線画"}, f"下塗りの間に見えているレイヤー: {visible}")
             self.assertIn("清書", visible)
 
             def guide_row():
                 row = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("L"))[6:11, 12:108]
                 return int((row < 200).sum())
-            self.assertEqual(guide_row(), 0, "下塗りの間の見えている絵に、ラフ画・アタリ・線画の線がある")
+            self.assertEqual(guide_row(), 0, "下塗りの間の見えている絵に、構図ラフ・アタリ・線画の線がある")
             paint = Image.new("RGB", (W, H), "white")
             ImageDraw.Draw(paint).rectangle((35, 35, 88, 170), fill=(183, 147, 132))
             self.put("下塗り", paint)
             visible = {x.name for x in w.canvas.layers if x.visible}
-            self.assertFalse(visible & {"ラフ画", "アタリ", "線画"}, f"下塗りの絵のあとに見えているレイヤー: {visible}")
+            self.assertFalse(visible & {"構図ラフ", "アタリ", "線画"}, f"下塗りの絵のあとに見えているレイヤー: {visible}")
             self.assertTrue({"清書", "塗り"} <= visible, visible)
             self.assertEqual(guide_row(), 0)
 
     def test_tool_way_hides_before_drawing_clean(self):
-        """道具で描く経路でも、清書を描き始める前にラフ画とアタリを隠す"""
+        """道具で描く経路でも、清書を描き始める前に構図ラフとアタリを隠す"""
         w = self.w
         w.canvas.new_canvas(W, H)
         w._pro_reset()
         live = w._run_layers()
-        for kind, img in (("ラフ画", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20))):
+        for kind, img in (("構図ラフ", lines(2, 150)), ("アタリ", lines(2, 90)), ("線画", lines(3, 20))):
             w._tool_prepare(img, kind, "pen", live)
-        self.assertTrue(live["ラフ画"].visible and live["アタリ"].visible)
+        self.assertTrue(live["構図ラフ"].visible and live["アタリ"].visible)
         w._tool_prepare(lines(4, 10), "清書", "gpen", live)
-        self.assertFalse(live["ラフ画"].visible)
+        self.assertFalse(live["構図ラフ"].visible)
         self.assertFalse(live["アタリ"].visible)
 
 
@@ -194,7 +194,7 @@ def _figure():
 
 
 class CleanTracesOnlyInkTest(unittest.TestCase):
-    """本物の Pro の描く道（phases.draw）を通し、ラフ画とアタリにだけ印の線を足して、清書が印の線をなぞらないことを数える"""
+    """本物の Pro の描く道（phases.draw）を通し、構図ラフとアタリにだけ印の線を足して、清書が印の線をなぞらないことを数える"""
 
     def test_clean_strokes_avoid_guide_only_lines(self):
         from atelier.ai import atari_strokes, rough_strokes, stroke_shapes
@@ -235,24 +235,24 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             return int((band < 200).sum())
 
         # 印がラフ画かアタリに届いている（届かないまま通る試験にしない）
-        for lay in ("ラフ画", "アタリ"):   # 両方に届いている（片方の差し込みが空振りしたまま通る試験にしない）
+        for lay in ("構図ラフ", "アタリ"):   # 両方に届いている（片方の差し込みが空振りしたまま通る試験にしない）
             guide = [on_mark(im) for im, _s in got.get(lay, [])]
             self.assertTrue(guide and max(guide) > 0, f"印の線が{lay}に届いていない: {guide}")
         cleans = got.get("清書", [])
         self.assertTrue(cleans, f"清書の絵が窓に渡っていない: {list(got)}")
         for image, strokes in cleans:
-            self.assertEqual(on_mark(image), 0, "清書の絵に、ラフ画とアタリにしか無い線がある")
+            self.assertEqual(on_mark(image), 0, "清書の絵に、構図ラフとアタリにしか無い線がある")
             self.assertTrue(strokes, "清書のストロークが渡っていない")
             sx, sy = ref.width / image.width, ref.height / image.height
             hits = [(round(x * sx), round(y * sy)) for line in strokes for x, y, *_p in line["points"]
                     if abs(y * sy - MARK_Y) <= MARK_NEAR and MARK_X0 + MARK_NEAR <= x * sx <= MARK_X1 - MARK_NEAR]
-            self.assertEqual(hits, [], "清書のストロークが、ラフ画とアタリにしか無い線の上を通った")
+            self.assertEqual(hits, [], "清書のストロークが、構図ラフとアタリにしか無い線の上を通った")
 
 
     def test_line_art_exit_never_becomes_the_rough_copy(self):
-        """線画の出口の形・数の見張りが崩れを読んでも、線画を入り口の鉛筆の下描き（ラフ画とアタリから作った絵）に戻さない。
-        前は戻していて、線画のレイヤーが下描きの写しになり、清書がラフ画とアタリの写しをなぞった。
-        ラフ画にだけ形の線（下描きに写る線）の印を足し、見張りが線画の出口でだけ崩れを読むようにして流す"""
+        """線画の出口の形・数の見張りが崩れを読んでも、線画を入り口の鉛筆の下描き（構図ラフとアタリから作った絵）に戻さない。
+        前は戻していて、線画のレイヤーが下描きの写しになり、清書が構図ラフとアタリの写しをなぞった。
+        構図ラフにだけ形の線（下描きに写る線）の印を足し、見張りが線画の出口でだけ崩れを読むようにして流す"""
         import sys as _sys
         from atelier.ai import rough_strokes, stroke_shapes
         from tests.test_phase_tools import Clean
@@ -306,11 +306,11 @@ class CleanTracesOnlyInkTest(unittest.TestCase):
             return int((a[MARK_Y - MARK_NEAR:MARK_Y + MARK_NEAR + 1, MARK_X0 + MARK_NEAR:MARK_X1 - MARK_NEAR] < 200).sum())
 
         self.assertTrue(flagged, "線画の出口の見張りが崩れを読んでいない（試験の前提が崩れている）")
-        self.assertTrue(any(on_mark(im) for im in got.get("ラフ画", [])), "印の線がラフ画に届いていない")
+        self.assertTrue(any(on_mark(im) for im in got.get("構図ラフ", [])), "印の線が構図ラフに届いていない")
         for lay in ("線画", "清書"):
             self.assertTrue(got.get(lay), f"{lay}の絵が窓に渡っていない: {list(got)}")
             for im in got[lay]:
-                self.assertEqual(on_mark(im), 0, f"{lay}に、ラフ画にしか無い線がある（下描きの写し）")
+                self.assertEqual(on_mark(im), 0, f"{lay}に、構図ラフにしか無い線がある（下描きの写し）")
 
 
 if __name__ == "__main__":

@@ -100,7 +100,7 @@ class PlusPaceTest(unittest.TestCase):
             self.assertAlmostEqual(mm_s / TOOLS[key].speed_mm_s, PLUS_SPEED)
 
     def test_every_stage_moves_at_its_pace_and_ends_on_the_accepted_picture(self):
-        """ラフ画から仕上げまでの 9 工程を、窓と同じ再生で流す。どの工程も、筆が通った道のり ÷ 筆を下ろしていた時間が工程の速さの
+        """構図ラフから仕上げまでの工程を、窓と同じ再生で流す。どの工程も、筆が通った道のり ÷ 筆を下ろしていた時間が工程の速さの
         0.6〜1.1 倍（筆を上げて移る道のりを含むので下は緩く、上は追い越さない）で、最後の絵は採用した絵と同じ"""
         from atelier.paint import pro_layers as pro
         from atelier.paint.plus_reveal import ColorReplay, InkTraceReplay
@@ -129,7 +129,8 @@ class PlusPaceTest(unittest.TestCase):
                     self.assertGreater(speed, 0.6 * pace, f"{layer} の筆が遅すぎる（{speed:.0f} 画素／秒、速さ {pace:.0f}）")
             seen.append(layer)
             before = after
-        self.assertEqual(seen, [p.layer for p in __import__("atelier.ai.pro_design", fromlist=["x"]).PHASES])
+        from atelier.ai import plus_pipeline
+        self.assertEqual(seen, list(plus_pipeline.PLUS_LINES + plus_pipeline.PLUS_COLORS))   # 細部は Plus でまだ描かない（PLUS_NOT_YET）
 
     def test_paint_uses_a_thick_brush_and_ends_on_the_same_picture(self):
         """塗りは、粒やぼけで散った同じ色の点ごとに筆を細らせず、太い筆で少ない道のりで塗る（ColorReplay.close_px）。

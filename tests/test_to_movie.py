@@ -30,14 +30,14 @@ class ExportTest(unittest.TestCase):
         self.d = Path(self.tmp.name)
         self.keep = self.d / ".stages" / "run-phases"
         self.keep.mkdir(parents=True)
-        self.thumb = solid(self.keep / "001-02-ラフ画.png", (200, 30, 30))
+        self.thumb = solid(self.keep / "001-02-構図ラフ.png", (200, 30, 30))
         self.line = solid(self.keep / "002-04-線画.png", (30, 200, 30))
         self.finish = solid(self.keep / "003-10-仕上げ.png", (30, 30, 200))
         # 並びはわざと崩す。下塗りの絵は無くなったことにし、光源は絵なし
         self.rows = [
             {"phase": "仕上げ", "image": str(self.finish)},
             {"phase": "下塗り", "image": str(self.keep / "gone.png")},
-            {"phase": "ラフ画", "image": str(self.thumb)},
+            {"phase": "構図ラフ", "image": str(self.thumb)},
             {"phase": "光源", "image": None},
             {"phase": "線画", "image": str(self.line)},
         ]
@@ -66,7 +66,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(manifest["request"], "赤いマフラーの子")
         self.assertEqual(manifest["size"], [16, 24])
         self.assertEqual([s["name"] for s in manifest["stages"]],
-                         ["ラフ画", "線画", "仕上げ", "完成"])
+                         ["構図ラフ", "線画", "仕上げ", "完成"])
         for s in manifest["stages"]:
             self.assertTrue((out / s["file"]).is_file(), s["file"])
         self.assertEqual(manifest["final"], "final.png")
@@ -82,7 +82,7 @@ class ExportTest(unittest.TestCase):
         out = to_movie.export_keyframes(src, self.d / "pkg")
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual([s["name"] for s in manifest["stages"]],
-                         ["ラフ画", "線画", "仕上げ"])
+                         ["構図ラフ", "線画", "仕上げ"])
         self.assertTrue(manifest["stages"][-1]["final"])
         self.assertEqual(manifest["final"], manifest["stages"][-1]["file"])
         self.assertFalse((out / "final.png").exists())
@@ -94,7 +94,7 @@ class ExportTest(unittest.TestCase):
         out = to_movie.export_keyframes(src, self.d / "pkg")
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual([s["name"] for s in manifest["stages"]][:3],
-                         ["ラフ画", "線画", "仕上げ"])
+                         ["構図ラフ", "線画", "仕上げ"])
 
     def test_picture_without_phase_record_is_refused(self):
         src = solid(self.d / "plain.png", (1, 2, 3))
@@ -169,7 +169,7 @@ class GifExportTest(ExportTest):
         # 線が途中まで引かれたフレームがあること（線画が一気に出ないこと）
         keep = self.keep
         white = Image.new("RGB", (24, 24), (255, 255, 255))
-        white.save(keep / "001-02-ラフ画.png")
+        white.save(keep / "001-02-構図ラフ.png")
         lined = white.copy()
         for y in range(10, 14):
             for x in range(24):
@@ -180,7 +180,7 @@ class GifExportTest(ExportTest):
             for x in range(18, 24):
                 done.putpixel((x, y), (200, 30, 30))
         done.save(keep / "003-10-仕上げ.png")
-        rows = [{"phase": "ラフ画", "image": str(keep / "001-02-ラフ画.png")},
+        rows = [{"phase": "構図ラフ", "image": str(keep / "001-02-構図ラフ.png")},
                 {"phase": "線画", "image": str(keep / "002-04-線画.png")},
                 {"phase": "仕上げ", "image": str(keep / "003-10-仕上げ.png")}]
         src = self.final_png(self.meta(phases=rows))
@@ -208,7 +208,7 @@ class GifExportTest(ExportTest):
         self.assertTrue(near(frames[-1][0].getpixel((8, 12)), (200, 200, 30)))
 
     def test_gif_size_cap(self):
-        for name, color in (("001-02-ラフ画.png", (200, 30, 30)),
+        for name, color in (("001-02-構図ラフ.png", (200, 30, 30)),
                             ("002-04-線画.png", (30, 200, 30)),
                             ("003-10-仕上げ.png", (30, 30, 200))):
             Image.new("RGB", (120, 240), color).save(self.keep / name)
@@ -249,7 +249,7 @@ def color_count(im: Image.Image, color, tol=30) -> int:
 
 
 class AtariSequenceTest(unittest.TestCase):
-    """アタリのある絵の見せ方: 一式も GIF も、土台（ラフ画）を見せず、
+    """アタリのある絵の見せ方: 一式も GIF も、土台（構図ラフ）を見せず、
     白紙からアタリを筆の順に描く。アタリの絵は、土台から起こした色分け
     ガイドのレイヤーが残っていればそちらを使う"""
 
@@ -261,7 +261,7 @@ class AtariSequenceTest(unittest.TestCase):
         self.d = Path(self.tmp.name)
         self.keep = self.d / ".stages" / "run-phases"
         self.keep.mkdir(parents=True)
-        solid(self.keep / "001-02-ラフ画.png", self.THUMB, size=(24, 24))
+        solid(self.keep / "001-02-構図ラフ.png", self.THUMB, size=(24, 24))
         # アタリの工程の絵は黒い帯、ガイドのレイヤーは緑の帯（どちらが使われたか見分けられるように）
         band(self.keep / "002-03-アタリ.png", (0, 0, 0), vertical=False)
         band(self.keep / "layer-05-アタリ.png", self.GUIDE, vertical=True)
@@ -279,7 +279,7 @@ class AtariSequenceTest(unittest.TestCase):
                 done.putpixel((x, y), (30, 30, 200))
         done.save(self.keep / "004-10-仕上げ.png")
         self.rows = [
-            {"phase": "ラフ画", "image": str(self.keep / "001-02-ラフ画.png")},
+            {"phase": "構図ラフ", "image": str(self.keep / "001-02-構図ラフ.png")},
             {"phase": "アタリ", "image": str(self.keep / "002-03-アタリ.png")},
             {"phase": "線画", "image": str(self.keep / "003-04-線画.png")},
             {"phase": "仕上げ", "image": str(self.keep / "004-10-仕上げ.png")},
@@ -303,7 +303,7 @@ class AtariSequenceTest(unittest.TestCase):
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         names = [s["name"] for s in manifest["stages"]]
         self.assertEqual(names[0], "白紙")
-        self.assertNotIn("ラフ画", names)          # 土台は見せない
+        self.assertNotIn("構図ラフ", names)          # 土台は見せない
         self.assertGreaterEqual(names.count("アタリ"), 2)   # アタリは途中の絵に分かれる
         self.assertEqual(names[names.index("アタリ"):][-4:], ["アタリ", "線画", "仕上げ", "完成"])
         self.assertEqual(manifest["final"], "final.png")
@@ -331,7 +331,7 @@ class AtariSequenceTest(unittest.TestCase):
         manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
         names = [s["name"] for s in manifest["stages"]]
         self.assertEqual(names[0], "白紙")
-        self.assertNotIn("ラフ画", names)
+        self.assertNotIn("構図ラフ", names)
         last_atari = [s["file"] for s in manifest["stages"] if s["name"] == "アタリ"][-1]
         with Image.open(out / last_atari) as im:
             self.assertEqual(color_count(im, (0, 0, 0)), 4 * 24)   # 工程の絵の黒い帯

@@ -90,14 +90,14 @@ class PlusDoubleLine(Flow):
     def test_no_shifted_second_line_while_brushing_or_at_the_end(self):
         guide, stages, frames, names, ends = self.run_plus()
         # 0.1.236 から Plus も塗りのあとに影・明暗・ハイライトをそれぞれのレイヤーに筆で描く
-        self.assertEqual(stages, ["ラフ画", "アタリ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"])
+        self.assertEqual(stages, ["構図ラフ", "アタリ", "描き込みラフ", "線画", "清書", "塗り", "影", "明暗", "ハイライト", "仕上げ"])
         self.assertEqual(doubled(line(INK_Y)), 0)
         self.assertGreater(doubled(ImageChops.darker(line(SKETCH_Y), line(INK_Y))), 0,
                            "数え方が 2 本の線を見つけられない")
         self.assertEqual([s for s, _ in ends], stages)
         self.assertTrue(any(s == "清書" for s, _ in frames), "清書を筆で描いていない")
         # ラフ画とアタリは鉛筆の探りの線を重ねる下描きで、線画を置くと薄くなり清書で隠れる。2 本に見えてはいけないのは線画から後
-        bad = [(s, doubled(im)) for s, im in frames + ends if s not in ("ラフ画", "アタリ") and doubled(im)]
+        bad = [(s, doubled(im)) for s, im in frames + ends if s not in ("構図ラフ", "アタリ") and doubled(im)]
         self.assertEqual(bad, [], "線が少しずれて 2 本に見える")
         final = qimage_to_pil(self.w.canvas.flatten()).convert("RGB")
         self.assertEqual(doubled(final), 0)

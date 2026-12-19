@@ -1,13 +1,13 @@
 """Pro モードの工程ごとの画材とレイヤー（利用者の設計、2026-12-05）を、本物の窓（offscreen の Window）で確かめる。
 
-設計: 頼みに画材の指定が無ければ、ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、
+設計: 頼みに画材の指定が無ければ、構図ラフは鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、清書は G ペン、
 そのあと色（筆）で描く。工程ごとに新しいレイヤーを立て、下のレイヤーの不透明度を下げる。線画の前にレイヤーを白で塗らない。
 
 描く側（atelier/ai/phases.py）が付ける印 {"phase", "no", "need", "total", "layer", "tool"} の付いた絵を順に渡し、数で確かめる:
-- レイヤーが下から ラフ画・アタリ・線画・清書・塗り の順に 1 枚ずつ立ち、同じ工程の描き直しではレイヤーが増えない
-- 清書は線画とは別のレイヤーで、清書を置くと線画・アタリ・ラフ画が薄くなり、ラフ画とアタリはその 1 回だけ隠す（消さない）。
+- レイヤーが下から 構図ラフ・アタリ・線画・清書・塗り の順に 1 枚ずつ立ち、同じ工程の描き直しではレイヤーが増えない
+- 清書は線画とは別のレイヤーで、清書を置くと線画・アタリ・構図ラフが薄くなり、構図ラフとアタリはその 1 回だけ隠す（消さない）。
   線画は清書の下敷きとして薄いまま残す（設計の表 atelier/ai/pro_design.py。確かめる間に隠して出すことはしない）
-- アタリのレイヤーは色を残す（色鉛筆）。色を捨てるのはラフ画（鉛筆）だけ
+- アタリのレイヤーは色を残す（色鉛筆）。色を捨てるのは構図ラフ（鉛筆）だけ
 - 工程の絵は手本としてだけ使い、印の tool の道具（鉛筆・色鉛筆・細いペン・G ペン・筆。頼みの画材が watercolor なら水彩の筆）で 1 本ずつ描く
 - tool や layer の無い前の版の印でも落ちず、工程の名前から種類と画材を決める
 - 描き終わりの絵も手本として、最後の工程の道具で近づける（なぞって見せない）。元に戻すは工程 1 つぶんが 1 手
@@ -60,7 +60,7 @@ def painted() -> Image.Image:
 
 
 # (工程の名前, 絵, レイヤー, 画材, 筆の名前)
-SEQ = [("ラフ画", figure(2, (150, 150, 150)), "ラフ画", "pencil", "鉛筆"),
+SEQ = [("構図ラフ", figure(2, (150, 150, 150)), "構図ラフ", "pencil", "鉛筆"),
        ("アタリ", figure(2, (200, 60, 60), perspective=True), "アタリ", "color_pencil", "色鉛筆"),
        ("線画", figure(1, (30, 30, 30)), "線画", "pen", "細いペン"),
        ("清書", figure(4, (0, 0, 0)), "清書", "gpen", "G ペン"),
@@ -168,18 +168,18 @@ class ProToolLayersTest(unittest.TestCase):
         w = self.w
         self.send(*SEQ[0][:2], 1)
         self.send(*SEQ[1][:2], 2)
-        w.canvas.select(next(i for i, layer in enumerate(w.canvas.layers) if layer.name == "ラフ画"))
+        w.canvas.select(next(i for i, layer in enumerate(w.canvas.layers) if layer.name == "構図ラフ"))
         w.layer_panel.opacity.setValue(27)
         self.send(*SEQ[2][:2], 3)
         self.assertEqual(self.pro_state(),
-                         [("ラフ画", 0.27, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
+                         [("構図ラフ", 0.27, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
 
     def test_updated_stage_keeps_visibility_set_in_layer_panel(self):
         from PySide6.QtCore import Qt
 
         w = self.w
         self.send(*SEQ[0][:2], 1)
-        layer = self.layer("ラフ画")
+        layer = self.layer("構図ラフ")
         w.canvas.select(next(i for i, other in enumerate(w.canvas.layers) if other is layer))
         row = w.layer_panel.list.currentItem()
         row.setCheckState(Qt.Unchecked)
@@ -188,7 +188,7 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertFalse(layer.visible)
 
     def test_each_phase_gets_its_own_layer_and_tool(self):
-        """ラフ画・アタリ・線画・清書・塗りの順に届くと、工程ごとに新しいレイヤーが立ち、その工程の道具で 1 本ずつ描く"""
+        """構図ラフ・アタリ・線画・清書・塗りの順に届くと、工程ごとに新しいレイヤーが立ち、その工程の道具で 1 本ずつ描く"""
         from atelier.app.window.image_convert import qimage_to_pil_rgba
         w = self.w
         base = [l.name for l in w.canvas.layers]
@@ -198,18 +198,18 @@ class ProToolLayersTest(unittest.TestCase):
             brushes[phase] = self.send(phase, img, k)
             states[phase] = self.pro_state()
             self.assertEqual([l.name for l in w.canvas.layers], base + [r[2] for r in SEQ[:k]], phase)
-        self.assertEqual(states["アタリ"], [("ラフ画", 0.4, True), ("アタリ", 1.0, True)])
-        self.assertEqual(states["線画"], [("ラフ画", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
+        self.assertEqual(states["アタリ"], [("構図ラフ", 0.4, True), ("アタリ", 1.0, True)])
+        self.assertEqual(states["線画"], [("構図ラフ", 0.15, True), ("アタリ", 0.4, True), ("線画", 1.0, True)])
         # 清書: 線画とは別のレイヤー。線画を薄くし、アタリとラフ画を隠す
         # 清書を置くときは線画 0.3・アタリ 0.2・ラフ画 0.1（docs/knowledge/decisions.md 2026-12-05）
-        self.assertEqual(states["清書"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True), ("清書", 1.0, True)])
+        self.assertEqual(states["清書"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True), ("清書", 1.0, True)])
         # 塗り: 清書の線を残す。ラフ画とアタリは清書のときに隠したまま、線画は薄いまま（消さない）
-        self.assertEqual(states["下塗り"], [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(states["下塗り"], [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                           ("清書", 1.0, True), ("塗り", 1.0, True)])
         # 色の工程で見えている絵は工程の絵に近い（道具で描いたので画素は同じにならない。色の差の平均で見る）
         self.assertLess(mad(self.flat(), SEQ[-1][1]), 12.0)
         # 線のレイヤーは線だけ（白で塗らない）。清書と線画は別の中身
-        for name in ("ラフ画", "アタリ", "線画", "清書"):
+        for name in ("構図ラフ", "アタリ", "線画", "清書"):
             self.assertGreater(pro.transparent_share(qimage_to_pil_rgba(self.layer(name).image)), 0.8, name)
         line = np.asarray(qimage_to_pil_rgba(self.layer("線画").image))[..., 3] > 0
         clean = np.asarray(qimage_to_pil_rgba(self.layer("清書").image))[..., 3] > 0
@@ -219,9 +219,9 @@ class ProToolLayersTest(unittest.TestCase):
         inked = atari[..., 3] > 128
         spread = (atari[..., :3].max(axis=2) - atari[..., :3].min(axis=2))[inked]
         self.assertGreater(int((spread > 100).sum()), 200, "アタリのレイヤーの色が消えている")
-        rough = np.asarray(qimage_to_pil_rgba(self.layer("ラフ画").image)).astype(np.int16)
+        rough = np.asarray(qimage_to_pil_rgba(self.layer("構図ラフ").image)).astype(np.int16)
         spread = (rough[..., :3].max(axis=2) - rough[..., :3].min(axis=2))[rough[..., 3] > 0]
-        self.assertLessEqual(int(spread.max()), 2, "ラフ画のレイヤーに色がある")
+        self.assertLessEqual(int(spread.max()), 2, "構図ラフのレイヤーに色がある")
         # 道具: 工程ごとに、その工程の道具で線を引く
         for phase, _img, _layer, _tool, name in SEQ:
             self.assertTrue(brushes[phase], f"{phase} で道具が動いていない")
@@ -239,18 +239,18 @@ class ProToolLayersTest(unittest.TestCase):
         count = len(self.w.canvas.layers)
         self.send("清書", figure(6, (0, 0, 0)), 5)
         self.assertEqual(len(self.w.canvas.layers), count)
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書"])
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["構図ラフ", "アタリ", "線画", "清書"])
 
     def test_old_tags_without_tool_or_layer(self):
         """tool の無い印（前の版の絵、一時停止の記録からの続き）でも落ちず、layer か工程の名前から種類と道具を決める"""
         got = {}
-        got["ラフ画"] = self.send("ラフ画", SEQ[0][1], 1, drop=("tool",))
+        got["構図ラフ"] = self.send("構図ラフ", SEQ[0][1], 1, drop=("tool",))
         got["アタリ"] = self.send("アタリ", SEQ[1][1], 2, drop=("tool", "layer"))
         got["線画"] = self.send("線画", SEQ[2][1], 3, drop=("tool", "layer"))
         got["清書"] = self.send("清書", SEQ[3][1], 4, drop=("tool", "layer"))
         got["影"] = self.send("影", SEQ[4][1], 5)
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "影"])   # 影も自分のレイヤー（設計の表）
-        want = {"ラフ画": "鉛筆", "アタリ": "色鉛筆", "線画": "細いペン", "清書": "Gペン", "影": "筆"}
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["構図ラフ", "アタリ", "線画", "清書", "影"])   # 影も自分のレイヤー（設計の表）
+        want = {"構図ラフ": "鉛筆", "アタリ": "色鉛筆", "線画": "細いペン", "清書": "Gペン", "影": "筆"}
         for phase, name in want.items():
             self.assertEqual(set(got[phase]), {name.replace(" ", "")}, phase)
         self.assertEqual(pro.tool_of({"phase": "影"}), "brush")
@@ -321,7 +321,7 @@ class ProToolLayersTest(unittest.TestCase):
         final.paste((250, 120, 120), (40, 40, 60, 60))
         self._place_final(final)
         # 清書は塗りの下に置き（decisions.md 2026-12-05 の順。線は下絵で色で消えてよい）、描き終えたあとも隠さない（0.1.308）
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                             ("清書", 1.0, True), ("塗り", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
         self.assertEqual(self.w.canvas.layers[self.w.canvas.current].name, "塗り")
@@ -354,7 +354,7 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertEqual(names[-1], "仕上げ")   # 仕上げは最後の工程で、一番上
         # 工程を進めても順は入れ替わらない（下から 線画・清書・塗り・影・ハイライト・仕上げ。decisions.md 2026-12-05 の順。
         # 0.1.306〜0.1.315 は色の工程のたびに清書を色のレイヤーの上へ動かし、影を立てると影が清書の上に乗った）
-        self.assertEqual([n for n in names if n in pro.KINDS], ["ラフ画", "アタリ", "線画", "清書", "塗り", "影", "ハイライト", "仕上げ"])
+        self.assertEqual([n for n in names if n in pro.KINDS], ["構図ラフ", "アタリ", "線画", "清書", "塗り", "影", "ハイライト", "仕上げ"])
         self.assertEqual(sorted(before), sorted(n for n in names if n in pro.KINDS and n != "仕上げ"))
         for l in w.canvas.layers:
             if l.name in before:
@@ -379,15 +379,15 @@ class ProToolLayersTest(unittest.TestCase):
         self.assertLess(mad(self.flat(), before), 1.0)
         for _ in range(steps):
             w.canvas.redo()   # やり直すで描いた絵に戻る
-        self.assertEqual([n for n, _o, _v in self.pro_state()], ["ラフ画", "アタリ", "線画", "清書", "塗り"])
+        self.assertEqual([n for n, _o, _v in self.pro_state()], ["構図ラフ", "アタリ", "線画", "清書", "塗り"])
         self.assertLess(mad(self.flat(), after), 1.0)
 
     def test_line_ending_puts_last_lines_on_clean_layer(self):
-        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、アタリ・ラフ画は隠し、線画は薄いまま残す。塗りは作らない"""
+        """線で終わる頼みで清書まで描いた回: 最後の線は清書のレイヤーに道具で描き、アタリ・構図ラフは隠し、線画は薄いまま残す。塗りは作らない"""
         self._run(SEQ[:4])
         final = figure(5, (0, 0, 0))
         self._place_final(final)
-        self.assertEqual(self.pro_state(), [("ラフ画", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
+        self.assertEqual(self.pro_state(), [("構図ラフ", 0.1, False), ("アタリ", 0.2, False), ("線画", 0.3, True),
                                             ("清書", 1.0, True)])
         self.assertLess(mad(self.flat(), final), 12.0)
 

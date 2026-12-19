@@ -503,13 +503,15 @@ def figure_seen(reference) -> bool:
 
 
 def sketch_progress(reference, stop=lambda:None, *, person=None):
-    """Plus のラフ画（鉛筆）とアタリ（色鉛筆）の段。Pro と同じ部品（rough_strokes.pencil_plan、atari_strokes.strokes）で、
+    """Plus の構図ラフ（鉛筆）・アタリ（色鉛筆）・描き込みラフ（鉛筆）の段。Pro と同じ部品（rough_strokes.pencil_plan、atari_strokes.strokes）で、
     生成した絵から線を起こす。模型は呼ばない（体の点の模型も部位分けの模型も読まない。部位分けは読んだ物があるときだけ使い、
     体の点の代わりに主役の塊の目印 body_frame.measure(絵, {}) で骨組みを引く）。Plus は Pro より速い決まりなので、
-    Pro のようにラフ画とアタリを検品して描き直すことはしない。線が作れない段は、ストロークを空にして返す（呼ぶ側が工程の数から外す）。
+    Pro のように構図ラフとアタリを検品して描き直すことはしない。線が作れない段は、ストロークを空にして返す（呼ぶ側が工程の数から外す）。
     工程はどの題材にも同じ（人物を前提にしない）。アタリの人物の骨組みの線は、person が True のときだけ引く。
     person が None なら、絵に人物が写っているか（figure_seen）で決める
-    返すのは (絵, ストローク, レイヤー, 画材) を ラフ画 → アタリ の順に"""
+    鉛筆のスケッチは Pro の d_thumbs と同じく、細部と調子の線（phases.ROUGH_DETAIL_ONLY）を構図ラフから外し、アタリの後の
+    描き込みラフで描く（Issue #453。構図ラフと同じ線を名前だけ変えて繰り返さない）。
+    返すのは (絵, ストローク, レイヤー, 画材) を 構図ラフ → アタリ → 描き込みラフ の順に"""
     from atelier.ai import phase_tools, pro_design
     from atelier.paint.stroke_render import render
 
@@ -527,8 +529,14 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
             rough = scene_strokes.pencil(reference, paths, ground)
         except Exception:   # noqa: BLE001
             rough = []
-    tool = pro_design.medium_of("ラフ画")
-    yield (render(rough, reference.size) if rough else None), rough, "ラフ画", tool
+    from atelier.ai.phases import ROUGH_DETAIL_ONLY
+    detail = [line for line in rough if line.get("what") in ROUGH_DETAIL_ONLY]
+    composition = [line for line in rough if line.get("what") not in ROUGH_DETAIL_ONLY]
+    if not composition:
+        composition, detail = rough, []
+    rough = composition
+    tool = pro_design.medium_of("構図ラフ")
+    yield (render(rough, reference.size) if rough else None), rough, "構図ラフ", tool
     stop()
     atari = []
     try:
@@ -541,6 +549,9 @@ def sketch_progress(reference, stop=lambda:None, *, person=None):
         atari = []
     tool = pro_design.medium_of("アタリ")
     yield (render(atari, reference.size) if atari else None), atari, "アタリ", tool
+    stop()
+    tool = pro_design.medium_of("描き込みラフ")
+    yield (render(detail, reference.size) if detail else None), detail, "描き込みラフ", tool
 
 
 def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
@@ -608,12 +619,15 @@ def trace_progress(reference, stop=lambda:None, *, portrait=False, scene=None):
         yield render(ops,reference.size),ops,layer,tool
 
 
-# Plus の工程。名前・順番・画材・レイヤーは Pro の設計の表（pro_design.PHASES）をそのまま使う（書き写さない）
+# Plus の工程。名前・順番・画材・レイヤーは Pro の設計の表（pro_design.PHASES）をそのまま使う（書き写さない）。
+# ただし細部は、Plus の色の段の出どころ（light_steps.split_finish）に段が無いので、まだ描かない（PLUS_NOT_YET）。
+# 数から外さないと、来ない段を N に数えたまま終わる
 from atelier.ai import pro_design  # noqa: E402
 PLUS_STAGE = "下絵なぞり・"   # 生成した絵（下絵）をなぞって描く段の印。Pro で道具から描いた絵と取り違えないための名前
-PLUS_PHASES = pro_design.NAMES
-PLUS_LINES = tuple(p.layer for p in pro_design.LINES)
-PLUS_COLORS = tuple(p.layer for p in pro_design.COLORS)
+PLUS_NOT_YET = ("細部",)
+PLUS_PHASES = tuple(name for name in pro_design.NAMES if name not in PLUS_NOT_YET)
+PLUS_LINES = tuple(p.layer for p in pro_design.LINES if p.name not in PLUS_NOT_YET)
+PLUS_COLORS = tuple(p.layer for p in pro_design.COLORS if p.name not in PLUS_NOT_YET)
 LEAK_DARK = 0.005    # stage_check: 塗りで、手本の暗い所（L < 30）が明るく（L > 50）なった画素の割合の上限（液漏れ。私の推測）
 LEAK_LIGHT = 0.0005  # stage_check: 塗りで、手本の明るい所（L > 85）が暗く（L < 50）なった画素の割合の上限（私の推測）
 SHADE_WORDS = ("影", "斜線", "ハッチ")   # 線の段に入ってはいけないストロークの what（影は影の段だけが描く）
@@ -621,7 +635,8 @@ SHADE_WORDS = ("影", "斜線", "ハッチ")   # 線の段に入ってはいけ�
 
 def stage_check(layer, frame, ops, reference, *, previous=None):
     """描いた段を、その段の役目で確かめる。返すのは {"problems": [...], 数字...}。problems が空なら通った。
-    - 線の段（ラフ画・アタリ・線画・清書）: 線が 1 本以上あり、白紙でないこと。アタリから後の線の段には影・斜線のストロークが無いこと
+    - 線の段（構図ラフ・アタリ・描き込みラフ・線画・清書）: 線が 1 本以上あり、白紙でないこと。鉛筆のラフ（構図ラフ・描き込みラフ）の
+      ほかの線の段には影・斜線のストロークが無いこと
     - 塗り: 固有色の塗りが隣の物へ流れていないこと（手本の暗い物が明るく、明るい物が暗くなった画素の割合。0.1.324 の液漏れ）
     - 影・明暗・ハイライト: 前の色の段より手本（生成した絵）に近づくこと（遠ざかる段は描き足しになっていない）
     - 仕上げ: 生成した絵と画素が全部同じこと（Plus は生成の絵を変えない）"""
@@ -635,7 +650,7 @@ def stage_check(layer, frame, ops, reference, *, previous=None):
         got["ink_px"]=ink
         if not lines or not ink:
             problems.append("線がありません")
-        if layer!="ラフ画":
+        if layer not in ("構図ラフ","描き込みラフ"):
             shade=sum(1 for op in lines if any(w in str(op.get("what","")) for w in SHADE_WORDS))
             got["shade_strokes"]=shade
             if shade:
@@ -731,11 +746,11 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
     # 進み具合の欄の 1 行「工程 i/N 名前　累計 m 工程」。見せる段に入ったその時に知らせる。前は段の絵を窓に渡して筆の再生を
     # 待ち終えてから名前だけを知らせたので、再生の間ずっと前の段の名前が出ていた。N は、これから必ず来る段（下の always）と、
     # ここまでに見せた段の数。なぞる下絵のレイヤーの数と、確かめの途中の段は前もって分からないので、来た時に N を足す
-    # 工程は Pro と同じ人の描き方の順（pro_design.PHASES の ラフ画 → アタリ → 線画 → 清書 → 塗り → 影 → 明暗 → ハイライト → 仕上げ）に
+    # 工程は Pro と同じ人の描き方の順（pro_design.PHASES の 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 影 → 明暗 → ハイライト → 仕上げ）に
     # 分け、工程ごとに別のレイヤーに描いて、描いた段ごとに確かめる（stage_check）。前は線画・清書と、塗りから後の 4 枚だけで、
     # 下描き（ラフ画・アタリ）と仕上げが無く、N も段が来るたびに 4 → 9 と増えていた。今は初めに全部の段を数えて N を出し、
     # 線を起こせなかった段だけを外す（drop）
-    always=["生成した下敷き",*(PLUS_STAGE+name for name in PLUS_PHASES),"指示と崩れの確認","仕上がりの確認"]
+    always=["生成した下敷き",*(PLUS_STAGE+pro_design.layer_of(name) for name in PLUS_PHASES),"指示と崩れの確認","仕上がりの確認"]   # 段の名前はレイヤーの名前（下塗りの段は「塗り」。窓と記録が段をこの名前で見分ける）
     shown=[0]
     def announce(name):
         shown[0]+=1

@@ -146,7 +146,7 @@ class ProDraftInstallHold(Flow):
             records=pause_keep.listing()
             print("tool log", [(x["name"],x["error"]) for x in queue.log], "paused", [(r["kind"],r["label"]) for r in records], flush=True)
             # 落ちた工程の後の工程は描かない
-            order=["ラフ画","アタリ","線画","清書"]
+            order=["構図ラフ","アタリ","線画","清書"]
             self.assertFalse(any(n in names for n in order[order.index(target)+1:]+["塗り"]),names)
             # 止まる前に描き終えた工程（ラフ画・アタリなど）のレイヤーは、描いたまま残る（土台を消さない）
             layers={x.name:x for x in w.canvas.layers}

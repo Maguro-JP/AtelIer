@@ -1,9 +1,9 @@
 """描き始めは白い紙から（利用者の決まり）: 土台の絵（色の付いた一発の絵）と、色分けのガイドを敷いたアタリの確かめの絵を、
 描いている途中の画面に出さない。工程ごとに確かめる窓（ask_phase）も、進みのポップアップも同じ。
-最初に見せる絵はラフ画で、白い紙に道具（鉛筆）で 1 本ずつ描く（atelier/app/window/pro_tool_draw.py。完成した絵をなぞって見せる見せ方はしない）。
+最初に見せる絵は構図ラフで、白い紙に道具（鉛筆）で 1 本ずつ描く（atelier/app/window/pro_tool_draw.py。完成した絵をなぞって見せる見せ方はしない）。
 
-- 目的の絵は表示しない。ラフ画・アタリ・線画から先はキャンバスに表示し、進捗や工程確認にサムネイルを出さない。
-- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物はラフ画の工程の絵で（次は描けたアタリの線）、道具はそれを手本にして
+- 目的の絵は表示しない。構図ラフ・アタリ・線画から先はキャンバスに表示し、進捗や工程確認にサムネイルを出さない。
+- 見せ方の順: phases.draw が窓へ渡す絵のうち、画面に出る最初の物は構図ラフの工程の絵で（次は描けたアタリの線）、道具はそれを手本にして
   白い紙から描き始め、序盤のコマは土台の絵に似ていない（描き始めに完成に近い絵がチラつかない）。色の付いた土台そのものは渡らない
 """
 import os
@@ -69,7 +69,7 @@ class FakeBox:
 
 
 class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
-    """工程ごとに確かめる窓: 目的の絵は出さない。ラフ画・アタリ・線画から先はキャンバスで見る"""
+    """工程ごとに確かめる窓: 目的の絵は出さない。構図ラフ・アタリ・線画から先はキャンバスで見る"""
 
     def _window(self, d):
         from tests.test_works import window
@@ -113,7 +113,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
 
     def test_atari_is_shown_on_its_layer(self):
         """描けたアタリの線（色鉛筆）がアタリのレイヤーにある回。
-        キャンバスには白い紙ごとの鉛筆の下描きを重ねず、ラフ画とアタリのレイヤーが見える"""
+        キャンバスには白い紙ごとの鉛筆の下描きを重ねず、構図ラフとアタリのレイヤーが見える"""
         from atelier.ai.phases import PHASE_TAG
         from atelier.app.window.image_convert import qimage_to_pil, qimage_to_pil_rgba
         from tests.test_uifix import spin
@@ -124,7 +124,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 ImageDraw.Draw(rough).rectangle([10, 10, 54, 86], outline=(120, 120, 120), width=2)
                 atari = Image.new("RGB", (64, 96), "white")
                 ImageDraw.Draw(atari).line([32, 5, 32, 90], fill=(220, 30, 30), width=3)
-                for k, (phase, im) in enumerate((("ラフ画", rough), ("アタリ", atari)), 1):
+                for k, (phase, im) in enumerate((("構図ラフ", rough), ("アタリ", atari)), 1):
                     im.info[PHASE_TAG] = {"phase": phase, "no": k, "need": 9, "total": k, "layer": phase}
                     w.show_phase_work(im, im.info[PHASE_TAG])
                     self._draw(w)
@@ -169,10 +169,10 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 w.deleteLater()
 
     def test_rough_is_shown_as_pencil_lines(self):
-        """ラフ画の確かめ: 渡る絵（模型が描き重ねた、色の残る白い紙ごとの絵）を、そのままキャンバスに重ねない。
-        ラフ画のレイヤーがある回は、レイヤーの見え方（鉛筆の色の無い線）をそのまま窓に出し、キャンバスには重ねない。
+        """構図ラフの確かめ: 渡る絵（模型が描き重ねた、色の残る白い紙ごとの絵）を、そのままキャンバスに重ねない。
+        構図ラフのレイヤーがある回は、レイヤーの見え方（鉛筆の色の無い線）をそのまま窓に出し、キャンバスには重ねない。
         レイヤーが無い回は、線にする処理（line_layer の mono）を通した色の無い線を、今のキャンバスの上に重ねる（白い紙で下を隠さない）。
-        前は色付きの絵を白い紙ごと重ね、鉛筆のラフ画のレイヤーがその下に隠れた"""
+        前は色付きの絵を白い紙ごと重ね、鉛筆の構図ラフのレイヤーがその下に隠れた"""
         from atelier.ai.phases import PHASE_TAG
         from atelier.app.window.image_convert import qimage_to_pil
         from PySide6.QtGui import QColor
@@ -194,27 +194,27 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 # レイヤーが無い回: 渡った絵はキャンバスに重ねない（覗く窓は外した）。下の絵（緑一色）はそのまま見える
                 w.canvas.layers[0].image.fill(QColor(30, 160, 60))
                 w.canvas.rebuild()
-                box = self._ask(w, 1, "ラフ画", colored())
+                box = self._ask(w, 1, "構図ラフ", colored())
                 self.assertIsNone(box.pixmap)
-                self.assertFalse(hasattr(w.canvas, "overlay"), "「ラフ画」の絵をキャンバスに重ねた")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "「構図ラフ」の絵をキャンバスに重ねた")
                 a = np.asarray(qimage_to_pil(w.canvas.flatten()).convert("RGB"), np.int16)
                 self.assertLess(int(abs(a[2, 2] - np.array([30, 160, 60])).max()), 20, f"白い紙で下の絵を隠した（隅の色 {a[2, 2]}）")
                 red = (a[..., 0] - a[..., 1] > 80) & (a[..., 0] > 150)
-                self.assertEqual(int(red.sum()), 0, "ラフ画の確かめで、色の付いた絵をキャンバスに重ねた（鉛筆の線にしていない）")
+                self.assertEqual(int(red.sum()), 0, "構図ラフの確かめで、色の付いた絵をキャンバスに重ねた（鉛筆の線にしていない）")
                 # ラフ画のレイヤーがある回: キャンバスに重ねず、窓にはレイヤーの見え方（色の無い線）を出す
                 w.canvas.layers[0].image.fill(QColor("white"))
                 w.canvas.rebuild()
                 rough = colored()
-                rough.info[PHASE_TAG] = {"phase": "ラフ画", "no": 1, "need": 9, "total": 1, "layer": "ラフ画"}
+                rough.info[PHASE_TAG] = {"phase": "構図ラフ", "no": 1, "need": 9, "total": 1, "layer": "構図ラフ"}
                 w.show_phase_work(rough, rough.info[PHASE_TAG])
                 self._draw(w)
                 spin()
-                self.assertIn("ラフ画", [l.name for l in w.canvas.layers], "この試験の前提: ラフ画のレイヤーが無い")
-                box = self._ask(w, 1, "ラフ画", colored())
+                self.assertIn("構図ラフ", [l.name for l in w.canvas.layers], "この試験の前提: 構図ラフのレイヤーが無い")
+                box = self._ask(w, 1, "構図ラフ", colored())
                 self.assertIsNone(box.pixmap)
-                self.assertFalse(hasattr(w.canvas, "overlay"), "ラフ画のレイヤーがあるのに、渡った絵をキャンバスに重ねた")
+                self.assertFalse(hasattr(w.canvas, "overlay"), "構図ラフのレイヤーがあるのに、渡った絵をキャンバスに重ねた")
                 shown = qimage_to_pil(w.canvas.flatten()).convert("RGB")
-                self.assertLess(saturated(shown), 10, "キャンバスのラフ画に色が残っている（鉛筆のレイヤーの見え方でない）")
+                self.assertLess(saturated(shown), 10, "キャンバスの構図ラフに色が残っている（鉛筆のレイヤーの見え方でない）")
             finally:
                 self._stop(w)
                 w.hide()
@@ -225,7 +225,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
             w = self._window(d)
             try:
                 img = Image.new("RGB", (64, 96), (40, 40, 200))
-                for i, name in ((1, "ラフ画"), (3, "線画")):   # ラフ画は最初に見せる工程の絵。確かめる窓でも出す
+                for i, name in ((1, "構図ラフ"), (3, "線画")):   # ラフ画は最初に見せる工程の絵。確かめる窓でも出す
                     box = self._ask(w, i, name, img)
                     self.assertFalse(hasattr(w.canvas, "overlay"), f"「{name}」の絵をキャンバスに重ねた")
                     self.assertIsNone(box.pixmap)
@@ -262,10 +262,10 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
                 strokes = [{"tool": "pencil", "color": (60, 60, 60), "width": 4.0, "what": "輪郭",
                             "points": [(10, 12, 0.9), (56, 12, 0.9)]}]
                 rough = stroke_render.render(strokes, (64, 96))
-                w.show_phase_work(rough, {"phase": "ラフ画", "strokes": strokes})
+                w.show_phase_work(rough, {"phase": "構図ラフ", "strokes": strokes})
                 queue = w._pro_tool_queue
                 self.assertTrue(queue.active())
-                box = self._ask(w, 1, "ラフ画", rough)
+                box = self._ask(w, 1, "構図ラフ", rough)
                 self.assertIsNone(box.pixmap)
                 self.assertIsNone(w.progress_popup.findChild(QLabel, "progressThumb"))
                 # 確かめの窓を出している間も、途中の絵はキャンバスに重ねない。道具は止まらず、描き終わるとレイヤーに線が入る
@@ -281,7 +281,7 @@ class AskPhaseHidesEarlyPhasesTest(unittest.TestCase):
 
 
 class PresentationStartsBlankTest(unittest.TestCase):
-    """窓へ渡る絵と筆の運び: 最初に出るのはラフ画で、運びは白い紙から始まり序盤は土台に似ない"""
+    """窓へ渡る絵と筆の運び: 最初に出るのは構図ラフで、運びは白い紙から始まり序盤は土台に似ない"""
 
     def test_first_shown_is_line_art_and_reveal_starts_from_paper(self):
         shown, bases = [], []
@@ -294,17 +294,17 @@ class PresentationStartsBlankTest(unittest.TestCase):
         tagged = [im for im in shown if phases.PHASE_TAG in getattr(im, "info", {})]
         self.assertTrue(tagged, "工程の絵が渡ってこない")
         first = tagged[0]
-        self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "ラフ画")
+        self.assertEqual(first.info[phases.PHASE_TAG].get("phase"), "構図ラフ")
         # 渡るラフ画は、土台の骨組みと大きな形から作った鉛筆のストロークを白い紙に描いた絵（F97）で、色の付いた土台そのものでも、
         # 土台から抜いた線（なぞり書き）でもない。ラフ画の中で模型が生成するのは土台の 1 回だけで、描き重ねはしない。
         # 次に渡るのは描けたアタリ（新規レイヤーに描く）
         from atelier.paint import stroke_render
         strokes = first.info[phases.PHASE_TAG].get("strokes")
-        self.assertTrue(strokes, "ラフ画の印にストロークが無い")
+        self.assertTrue(strokes, "構図ラフの印にストロークが無い")
         self.assertEqual(first.tobytes(), stroke_render.render(strokes, first.size).tobytes())
         self.assertNotEqual(first.tobytes(), pt.rough_from(base).tobytes())
         order = [im.info[phases.PHASE_TAG].get("phase") for im in tagged]
-        self.assertEqual(next(x for x in order if x != "ラフ画"), "アタリ")
+        self.assertEqual(next(x for x in order if x != "構図ラフ"), "アタリ")
         self.assertNotIn("目的", order)
         for im in tagged:   # 色の付いた土台そのものは、どの印でも渡らない
             self.assertFalse(im.size == base.size and im.tobytes() == base.tobytes(), "土台の絵が窓へ渡った")
@@ -328,7 +328,7 @@ class PresentationStartsBlankTest(unittest.TestCase):
         # 序盤 14.7・最後 11.7（0.80 倍）、ラフ画を薄い鉛筆のスケッチにしてからは序盤 9.50・最後 7.59（0.80 倍）。差の絶対の量は
         # ラフ画の濃さで変わるので、序盤の 0.85 倍より近づくことを見る
         to_early, to_late = mad(early, first), mad(frames[-1], first)
-        self.assertLess(to_late, 0.85 * to_early, f"描き進んでもラフ画に近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
+        self.assertLess(to_late, 0.85 * to_early, f"描き進んでも構図ラフに近づかない（序盤 {to_early:.2f} / 最後 {to_late:.2f}）")
         # 道具は少しずつ描き足す（途中のコマは白と最後の絵の間にある）
         mid = np.asarray(frames[len(frames) // 2].convert("L"), np.float32)
         drawn = float((mid < 250).mean())
@@ -336,7 +336,7 @@ class PresentationStartsBlankTest(unittest.TestCase):
         self.assertLess(drawn, 1.0)
         # 窓の筆の見せ方（完成した絵をなぞってのぞかせる brush_reveal）は Pro の工程に使わない
         from atelier.app.window import pro_tool_draw
-        self.assertIn("ラフ画", pro_tool_draw.TOOL_KINDS)
+        self.assertIn("構図ラフ", pro_tool_draw.TOOL_KINDS)
 
 if __name__ == "__main__":
     unittest.main()

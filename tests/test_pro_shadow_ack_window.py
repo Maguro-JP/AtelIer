@@ -206,7 +206,7 @@ class ProShadowAckWindow(Flow):
             checkpoint = pause_keep.state(pending["key"])
             plan = checkpoint["plan"]
             step_now = plan["steps"][plan["pos"]]
-            self.assertEqual((step_now["phase"], step_now["kind"], step_now["status"]), (7, "draw", "todo"))
+            self.assertEqual((step_now["phase"], step_now["kind"], step_now["status"]), (phases.NAMES.index("影"), "draw", "todo"))
             self.assertTrue(w.activity.resume_tool.isVisible())
             paints = sum(x["op"] == "paint" for x in self.painter.rec)
             before = len(queue.log)
@@ -214,7 +214,7 @@ class ProShadowAckWindow(Flow):
             self.wait_run()
             post = [(x["name"], x["error"]) for x in queue.log[before:]]
             self.assertEqual(post[0], ("影", None), post)   # 再開は影から描き、線画・清書・塗りは描き直さない
-            self.assertFalse(any(x[0] in ("ラフ画", "アタリ", "線画", "清書", "塗り") for x in post), post)
+            self.assertFalse(any(x[0] in ("構図ラフ", "アタリ", "線画", "清書", "塗り") for x in post), post)
             self.assertEqual(sum(x["op"] == "paint" for x in self.painter.rec), paints)   # 模型に描き直させない
             self.assertEqual(shadow_inputs[-1], shadow_inputs[0])   # 影の手本は止めた所の絵から作る
             for lay, pix in accepted.values():

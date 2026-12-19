@@ -57,7 +57,7 @@ class SceneRoughTest(unittest.TestCase):
             first_model_edit = next(prompt for prompt, _, image in inputs if image is not None)
             rows = {row["phase"]: row for row in got["phases"]}
             self.assertIn(first_model_edit, rows["線画"]["words"])
-            rough, atari = rows["ラフ画"], rows["アタリ"]
+            rough, atari = rows["構図ラフ"], rows["アタリ"]
             for row in (rough, atari):
                 page = np.asarray(Image.open(row["image"]).convert("RGB"))
                 self.assertGreater((page.min(axis=2) < 205).mean(), 0.009)
@@ -273,7 +273,7 @@ class SceneRoughTest(unittest.TestCase):
                 self.assertEqual(painted.getpixel((40, 40)), ImageColor.getrgb(sky))
                 self.assertEqual(painted.getpixel((224, 236)), ImageColor.getrgb(ground))
                 self.assertEqual(painted.getpixel((144, 218)), ImageColor.getrgb(ball))
-        self.assertFalse(any(any(name in step for name in ("下塗り", "ハイライト", "ディテール")) for _, step in operations))
+        self.assertFalse(any(any(name in step for name in ("下塗り", "ハイライト", "「細部")) for _, step in operations), operations)   # 細部は工程の名前で見る（構図ラフの説明に「細部は描き込まない」がある）
         self.assertIn("ハイライト", list(displayed), result["gate"])
         highlight, tag = displayed["ハイライト"]
         under = displayed["下塗り"][0]
@@ -417,7 +417,7 @@ class SceneRoughTest(unittest.TestCase):
              patch.object(pt, "new_specks", side_effect=specks):
             got = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                               thinker_model=None, prefer_quality=True)
-            detail = next(row for row in got["phases"] if row["phase"] == "ディテール")
+            detail = next(row for row in got["phases"] if row["phase"] == "細部")
             self.assertEqual(detail["numbers"]["detail_strokes"], 1)
             with Image.open(detail["image"]) as image:
                 self.assertGreater(image.getpixel((50, 45))[0], 140)
@@ -445,7 +445,9 @@ class SceneRoughTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(pt, "vanishing", side_effect=measure), \
              patch.object(pt, "shrink_view", return_value={"readable": True, "contrast": 20.0}), \
-             patch.object(scene_strokes, "detail_strokes", return_value=[stroke]):
+             patch.object(scene_strokes, "highlights", return_value=[stroke]):
+            # 崩れる筆は、仕上げの直前に描く工程（ハイライト）で入れる。#453 で細部は影の前へ移り、細部の筆は影が手本の色で
+            # 塗り直すので、仕上げの入り口に残らない
             result = pro_stop.draw(Painter(), PROMPT, 5, size, Path(tmp), checks=DrawChecks,
                                  thinker_model=None, prefer_quality=True)
             finish = next(row for row in result["phases"] if row["phase"] == "仕上げ")
@@ -640,7 +642,7 @@ class DetailRepairTest(unittest.TestCase):
 
         def status(message):
             if message.startswith("工程 "):
-                state["detail"] = "ディテール／描く" in message
+                state["detail"] = "細部／描く" in message
                 state["candidate"] = False
 
         def restore_record(before, after):

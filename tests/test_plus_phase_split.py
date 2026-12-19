@@ -1,6 +1,6 @@
 """Plus の工程の分け方を確かめる試験。
 
-Plus は Pro と同じ人の描き方の工程（pro_design.PHASES: ラフ画 → アタリ → 線画 → 清書 → 塗り → 影 → 明暗 → ハイライト → 仕上げ）に
+Plus は Pro と同じ人の描き方の工程（pro_design.PHASES: 構図ラフ → アタリ → 描き込みラフ → 線画 → 清書 → 下塗り → 影 → 明暗 → ハイライト → 仕上げ。細部は plus_pipeline.PLUS_NOT_YET でまだ描かない）に
 分け、工程ごとに別のレイヤーへ描き、描いた段ごとに確かめ（stage_check）、進み具合の欄に「工程 i/N 名前」を出す。
 前は線画・清書と塗りから後の 4 枚だけで、下描きと仕上げが無く、N も段が来るたびに 4 から 9 へ増えていた。
 手本は模型が描いた実寸の人物の絵（tests/fixtures/swordswoman-front.png）の頭から胸までを切り出した物（試験の時間を抑えるため）。
@@ -21,6 +21,12 @@ from PIL import Image  # noqa: E402
 
 SAMPLE = ROOT / "tests" / "fixtures" / "swordswoman-front.png"
 
+
+
+def plus_phases():
+    """Plus が描く工程（Pro の設計の表から、まだ描かない細部を除いた物）"""
+    from atelier.ai import plus_pipeline, pro_design
+    return [p for p in pro_design.PHASES if p.name not in plus_pipeline.PLUS_NOT_YET]
 
 class Painter:
     model = "fake"
@@ -49,12 +55,12 @@ class PlusPhaseSplitTest(unittest.TestCase):
                                         say=cls.said.append, on_stage=lambda _im, row: cls.rows.append(row))
 
     def test_stages_follow_the_pro_design_order_on_their_own_layers(self):
-        """描く段は Pro の設計の表の 9 工程の順で、それぞれ設計のレイヤーと画材で描く（レイヤーは段ごとに別）"""
+        """描く段は Pro の設計の表の工程の順（Plus がまだ描かない細部を除く）で、それぞれ設計のレイヤーと画材で描く（レイヤーは段ごとに別）"""
         from atelier.ai import pro_design
         drawn = [r for r in self.rows if r["numbers"].get("display_layer")]
-        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in pro_design.PHASES])
-        self.assertEqual([r["phase"] for r in drawn], ["下絵なぞり・" + p.name for p in pro_design.PHASES])
-        self.assertEqual([r["numbers"]["tool"] for r in drawn], [p.medium for p in pro_design.PHASES])
+        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in plus_phases()])
+        self.assertEqual([r["phase"] for r in drawn], ["下絵なぞり・" + p.layer for p in plus_phases()])
+        self.assertEqual([r["numbers"]["tool"] for r in drawn], [p.medium for p in plus_phases()])
         names = [r["phase"] for r in self.rows]
         self.assertEqual(names[0], "生成した下敷き")
         self.assertEqual(names[-2:], ["指示と崩れの確認", "仕上がりの確認"])
@@ -72,17 +78,17 @@ class PlusPhaseSplitTest(unittest.TestCase):
         self.assertEqual(self.got["image"].tobytes(), self.guide.tobytes())
 
     def test_progress_line_counts_every_stage_up_front(self):
-        """「工程 i/N 名前」の N は初めから全部の段の数（12）で、段が来ても増えない。i は 1 から順に進む"""
+        """「工程 i/N 名前」の N は初めから全部の段の数（下敷き・描く 10 段・確かめ 2 つの 13）で、段が来ても増えない。i は 1 から順に進む"""
         heads = [re.match(r"工程 (\d+)/(\d+)「(.+)」$", m) for m in self.said if m.startswith("工程 ")]
         heads = [h for h in heads if h]
-        self.assertEqual([int(h.group(1)) for h in heads], list(range(1, 13)))
-        self.assertEqual({int(h.group(2)) for h in heads}, {12})
+        self.assertEqual([int(h.group(1)) for h in heads], list(range(1, 14)))
+        self.assertEqual({int(h.group(2)) for h in heads}, {13})
         self.assertEqual([h.group(3) for h in heads], [r["phase"] for r in self.rows])
 
 
 class PlusAnySubjectTest(unittest.TestCase):
     def test_object_picture_gets_the_same_stages_without_figure_lines(self):
-        """人物を前提にしない: 人物の写っていない絵（箱）でも同じ 9 工程に分け、アタリに頭・肩・腰の線を引かない。
+        """人物を前提にしない: 人物の写っていない絵（箱）でも同じ工程に分け、アタリに頭・肩・腰の線を引かない。
         人物の写っている絵（剣士）でだけ、人物の骨組みの線を引く"""
         from PIL import ImageDraw
         from atelier.ai import plus_pipeline, pro_design
@@ -93,7 +99,7 @@ class PlusAnySubjectTest(unittest.TestCase):
             plus_pipeline.run(Painter(box), "a blue box on a table", 7, box.size, Path(folder),
                               be_inspected=lambda *_a: plus_pipeline.Inspection(), on_stage=lambda _im, row: rows.append(row))
         drawn = [r for r in rows if r["numbers"].get("display_layer")]
-        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in pro_design.PHASES])
+        self.assertEqual([r["numbers"]["display_layer"] for r in drawn], [p.layer for p in plus_phases()])
         figure = ("頭", "肩", "腰", "顔", "目", "手", "足")
         atari = next(r for r in drawn if r["numbers"]["display_layer"] == "アタリ")["drawing_strokes"]
         self.assertFalse([s["what"] for s in atari if any(w in s["what"] for w in figure)])

@@ -1,16 +1,16 @@
-"""ラフ画とアタリを、鉛筆と色鉛筆のストロークの並びとして描くこと（F97）。
+"""構図ラフとアタリを、鉛筆と色鉛筆のストロークの並びとして描くこと（F97）。
 
-前のラフ画は出来上がった絵（土台）から線を抜いた絵で、まつ毛やひだまで入ったなぞり書きだった。
+前の構図ラフは出来上がった絵（土台）から線を抜いた絵で、まつ毛やひだまで入ったなぞり書きだった。
 前のアタリは土台の部位の輪郭を部位ごとの色で塗った絵で、人物のまわりを色の点々の輪が囲むだけだった。
 形（紙との差）だけから当て推量で作った骨組みは、上げた腕や曲げた脚で人物の上に乗らなかった。ここでは、
 - 人物の骨組みは土台の体の 17 点から作り、関節の印は渡した点の上、頭の形は頭の枠に収まる円であること（上げた腕・曲げた脚・横向きでも）
-- ラフ画は鉛筆のストロークの並び（大きい形から、ゆるく重ねた長い線。顔の中や細部は描かない。主役の枠から外へ出ない）で、
+- 構図ラフは鉛筆のストロークの並び（大きい形から、ゆるく重ねた長い線。顔の中や細部は描かない。主役の枠から外へ出ない）で、
   土台に細部を描き足してもストロークが変わらない（なぞり書きでない）こと
 - アタリは 1 色の色鉛筆のストロークの並び（頭の丸と十字・肩と腰の線・関節の印・測れたパースの線。どれもつながった線）で、
   消失点や地平線を測れないときはその線を引かず、床の四角も当てはめで置かず、絵に無い物を「引かなかった線」に数えないこと（図形の当てはめはしない）
 - 体の点が読めないときは人物の線を描かず、読めなかったと残すこと
 - 窓へ渡る工程の絵（印 PHASE_TAG）に、その絵を描いたストロークの並び（strokes）が付き、土台の体の点を読む回数が増えないこと
-- 模型が土台を描いている間は「ラフ画を描いています」と言わないこと
+- 模型が土台を描いている間は「構図ラフを描いています」と言わないこと
 を確かめる。決まりの数字は docs/knowledge/tech/rough-and-atari.md の「機械で確かめる決まり」"""
 import math
 import os
@@ -60,7 +60,7 @@ def grainless(ink):
 
 def doll(points, details=False, room=False):
     """体の点から人形の土台の絵を描く。頭は HEAD の楕円、胴は肩と腰の四角、手足は関節を結ぶ太い線、首にマフラー。
-    details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きならラフ画が変わる所）。
+    details なら、まつ毛・ひだ・模様の細い線を描き足す（なぞり書きなら構図ラフが変わる所）。
     room なら、白い紙ではなく壁と床（境は FLOOR_ROW の横の線）の前に立たせる"""
     im = Image.new("RGB", SIZE, "white")
     d = ImageDraw.Draw(im)
@@ -200,7 +200,7 @@ def color_mask(base, color):
 
 
 class RoughStrokesTest(unittest.TestCase):
-    """ラフ画は絵全体の下書き: 髪・上着・マフラー・スカート・脚・靴の大きな塊、背景の大きな線を、大きい順に、
+    """構図ラフは絵全体の下書き: 髪・上着・マフラー・スカート・脚・靴の大きな塊、背景の大きな線を、大きい順に、
     角を落とした長い線で描く。人形の卵形や手足の筒は、服の塊が取れた所では描かない（骨組みはアタリの役目）"""
 
     @classmethod
@@ -218,7 +218,7 @@ class RoughStrokesTest(unittest.TestCase):
         self.assertLessEqual(short, 0.1 * n, (short, n))
 
     def test_the_parts_of_the_picture_are_drawn(self):
-        """土台に何が描いてあるかがラフ画から読める: 髪・上着・マフラー・スカート・左右の脚・左右の靴の塊がある"""
+        """土台に何が描いてあるかが構図ラフから読める: 髪・上着・マフラー・スカート・左右の脚・左右の靴の塊がある"""
         for need in ("髪", "上着", "マフラー", "スカート", "右脚", "左脚", "右靴", "左靴"):
             self.assertIn(need, self.whats, self.whats)
         self.assertEqual(self.whats.count("右脚"), 2)   # 脚は左右 1 本ずつの筒（外側と内側の線の対）
@@ -325,7 +325,7 @@ class RoughStrokesTest(unittest.TestCase):
         self.assertEqual(draft.getpixel((45, 70)), (255, 255, 255))
 
     def test_details_on_the_base_do_not_change_the_rough(self):
-        """土台にまつ毛・ひだ・模様を描き足しても、ラフ画の線の本数と種類は変わらず、どの線も前の同じ物の線から頭の高さの 0.03 倍しか離れない
+        """土台にまつ毛・ひだ・模様を描き足しても、構図ラフの線の本数と種類は変わらず、どの線も前の同じ物の線から頭の高さの 0.03 倍しか離れない
         （土台の細かい縁をなぞらない。脚の縁は明るさの段差から探すので、脚を横切るひだの線で 1 画素ほど動く）"""
         busy = doll(RAISED, details=True)
         again = rough_strokes.strokes(busy, body_frame.measure(busy, points=RAISED))
@@ -473,7 +473,7 @@ class AtariStrokesTest(unittest.TestCase):
 
 
     def test_color_pencil_is_as_readable_as_the_pencil(self):
-        """白い紙に描いたとき、アタリの色鉛筆の線は、ラフ画の鉛筆の線の 0.6 倍以上の濃さと、同じくらいの太さで読める"""
+        """白い紙に描いたとき、アタリの色鉛筆の線は、構図ラフの鉛筆の線の 0.6 倍以上の濃さと、同じくらいの太さで読める"""
         from atelier.paint import stroke_render
         rough = [s for s in made(STAND)[2] if s["what"] in ("右脚", "左脚")]   # 外形は描かなくなったので、脚の筒の線と比べる
         atari = [s for s in self.strokes if s["what"] in ("肩の線", "腰の線", "頭の形")]
@@ -532,7 +532,7 @@ class NoPointsTest(unittest.TestCase):
         self.assertTrue(any("体の点" in u for u in frame["unread"]), frame["unread"])
 
     def test_mass_rough_draws_one_outline_and_the_color_blocks(self):
-        """点が無いときのラフ画は、色の塊ごとの単純な形を 1 重だけ描く（同じ所に 2 本目の輪を重ねない）。主役の外形はなぞらない"""
+        """点が無いときの構図ラフは、色の塊ごとの単純な形を 1 重だけ描く（同じ所に 2 本目の輪を重ねない）。主役の外形はなぞらない"""
         base = doll(STAND, room=True)
         frame = body_frame.measure(base, points={})
         rough = rough_strokes.strokes(base, frame)
@@ -570,7 +570,7 @@ class PointsClean(Clean):
 
 
 class PhasePicturesCarryStrokesTest(unittest.TestCase):
-    """描く流れから窓へ渡るラフ画とアタリの絵が、ストロークで描いた絵であること"""
+    """描く流れから窓へ渡る構図ラフとアタリの絵が、ストロークで描いた絵であること"""
 
     @classmethod
     def setUpClass(cls):
@@ -583,7 +583,7 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         cls.seen = list(PointsClean.seen)
 
     def test_rough_tag_has_pencil_strokes(self):
-        tags = tags_of(self.shown, "ラフ画")
+        tags = tags_of(self.shown, "構図ラフ")
         self.assertEqual(len(tags), 1)
         strokes = tags[0].get("strokes")
         self.assertTrue(strokes, tags[0])
@@ -627,17 +627,17 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
             self.assertLessEqual(int(near), 2, name)
 
     def test_saved_rough_picture_is_the_pencil_picture(self):
-        """保存したラフ画の工程の絵は、窓へ渡した鉛筆の絵と同じ（検品が測る抜いたラフではない）"""
-        rough = [im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "ラフ画"][0]
-        row = [r for r in self.got["phases"] if r["phase"] == "ラフ画"][0]
+        """保存した構図ラフの工程の絵は、窓へ渡した鉛筆の絵と同じ（検品が測る抜いたラフではない）"""
+        rough = [im for im in self.shown if im.info[phases.PHASE_TAG]["layer"] == "構図ラフ"][0]
+        row = [r for r in self.got["phases"] if r["phase"] == "構図ラフ"][0]
         self.assertEqual(row["numbers"]["rough"]["frame"], "outline")
         self.assertGreaterEqual(row["numbers"]["rough"]["strokes"], 1)
         self.assertEqual(rough.size, (64, 96))
 
     def test_base_points_are_read_once(self):
-        """どの道（測る台の only_draw、アプリの Pro モード、ラフ画の形を見ない設定）でも、ラフ画とアタリは土台の体の点から
+        """どの道（測る台の only_draw、アプリの Pro モード、構図ラフの形を見ない設定）でも、構図ラフとアタリは土台の体の点から
         人物の骨組み（figure）で描き、体の点の模型は土台 1 枚につき 1 回だけ呼ぶ。見せる絵は土台から抜いた線の絵（rough_from）
-        ではなく筆の絵。前は測る台の道で体の点を 1 度も読まず、本物の模型の回のラフ画とアタリが主役の塊の目印になった"""
+        ではなく筆の絵。前は測る台の道で体の点を 1 度も読まず、本物の模型の回の構図ラフとアタリが主役の塊の目印になった"""
         from unittest import mock
         from atelier.ai import phase_tools as pt
         for only_draw, shape in ((True, True), (False, True), (False, False)):
@@ -655,13 +655,13 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                     got = phases.draw(Keep(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=PointsClean,
                                       only_draw=only_draw)
                     rows = {r["phase"]: r for r in got["phases"]}
-                    shown = {k: np.asarray(Image.open(rows[k]["image"]).convert("RGB"), dtype=np.int16) for k in ("ラフ画", "アタリ")}
+                    shown = {k: np.asarray(Image.open(rows[k]["image"]).convert("RGB"), dtype=np.int16) for k in ("構図ラフ", "アタリ")}
                 base = bases[0]
                 self.assertEqual(sum(1 for im in PointsClean.seen if im is base), 1, len(PointsClean.seen))
                 if only_draw:
                     # 測る台は土台の 1 回だけ。最後の絵の目の色では読まない（前は 2 回目を最後の絵で呼んだ）
                     self.assertEqual(len(PointsClean.seen), 1, len(PointsClean.seen))
-                self.assertEqual(rows["ラフ画"]["numbers"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わず、輪郭から描く
+                self.assertEqual(rows["構図ラフ"]["numbers"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わず、輪郭から描く
                 self.assertEqual(rows["アタリ"]["numbers"]["atari"]["strokes"]["frame"], "figure")
                 cut = np.asarray(pt.rough_from(base).resize((64, 96)).convert("RGB"), dtype=np.int16)
                 for k, a in shown.items():
@@ -669,18 +669,18 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 self.assertGreater(int((shown["アタリ"][..., 2] - shown["アタリ"][..., 0]).max()), 40)   # 水色の色鉛筆の線
 
     def test_no_points_falls_back_to_mass_with_reason(self):
-        """体の点を返さない読み手では、ラフ画とアタリは主役の塊の目印（mass）になり、読めなかった訳が記録に残る（どちらの道でも）"""
+        """体の点を返さない読み手では、構図ラフとアタリは主役の塊の目印（mass）になり、読めなかった訳が記録に残る（どちらの道でも）"""
         for only_draw in (True, False):
             with self.subTest(only_draw=only_draw), TemporaryDirectory() as d:
                 got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=lambda m: None, checks=Clean, only_draw=only_draw)
                 rows = {r["phase"]: r["numbers"] for r in got["phases"]}
-                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わない
+                self.assertEqual(rows["構図ラフ"]["rough"]["frame"], "outline")   # ラフ画は体の点を使わない
                 self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
                 # 体の点が 1 つも無い絵の人物の線は要らない物（読めなかった訳は道具が止まったときだけ残す）。絵に無い物は引かなかった線に数えない（2026-12-12）
                 self.assertNotIn("人物の骨組み", rows["アタリ"]["atari"]["strokes"]["unread"])
 
     def test_points_error_reason_is_kept(self):
-        """体の点の模型が例外で止まったら、アタリは塊の目印で続け、止まった訳を知らせる（ラフ画は体の点を使わない）。
+        """体の点の模型が例外で止まったら、アタリは塊の目印で続け、止まった訳を知らせる（構図ラフは体の点を使わない）。
         同じ土台では読み直さない（測る台の道で模型の呼び出しは 1 回）。前は訳を捨て、「体の点が読めません」としか残らなかった"""
         calls = []
 
@@ -697,16 +697,16 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 got = phases.draw(Rec(), P, 7, (64, 96), Path(d) / "k", say=said.append, checks=Raising, only_draw=only_draw)
                 rows = {r["phase"]: r["numbers"] for r in got["phases"]}
                 # ラフ画は体の点を使わない（輪郭から描く）。体の点を読むのはアタリで、止まった訳はそこで知らせる
-                self.assertEqual(rows["ラフ画"]["rough"]["frame"], "outline")
+                self.assertEqual(rows["構図ラフ"]["rough"]["frame"], "outline")
                 self.assertEqual(rows["アタリ"]["atari"]["strokes"]["frame"], "mass")
                 self.assertTrue(any("RuntimeError" in m and "体の点の模型が止まった" in m for m in said), said)
                 if only_draw:
                     self.assertEqual(len(calls), 1, len(calls))
 
     def test_model_and_check_calls_stay_as_before(self):
-        """ラフ画とアタリをストロークにしても、検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
-        模型を呼ぶ回数は、ラフ画の描き重ねが無くなった分だけ減る（ラフ画の中で模型が生成するのは土台の 1 回だけ）。
-        ラフ画とアタリは体の点から人物の骨組み（figure）で描く"""
+        """構図ラフとアタリをストロークにしても、検品を呼ぶ回数は前の版（d42ea5a に e04c7bd を取り込んだ版）と同じ。
+        模型を呼ぶ回数は、構図ラフの描き重ねが無くなった分だけ減る（構図ラフの中で模型が生成するのは土台の 1 回だけ）。
+        構図ラフとアタリは体の点から人物の骨組み（figure）で描く"""
         calls = {}
 
         class Counting(PointsClean):
@@ -726,12 +726,14 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         # ディテールの工程を、絵を描き足す工程に戻した分（描き足した絵を 1 回確かめる）で、手・体の点・姿勢・頼んだ物が 1 回ずつ増える
         # 0.1.236 で影・明暗・ハイライトをそれぞれのレイヤーに描く工程にし、明暗の描いた絵とハイライトの描いた絵を 1 回ずつ確かめる
         # 分で、手・姿勢・頼んだ物が 2 回ずつ増えた（確かめを足しただけで、減らしてはいない）
-        self.assertEqual(calls, {"body": 5, "hands": 7, "points": 6, "pose": 9, "request": 10})
+        # #453 で細部（前のディテール）を下塗りの後へ移したので、仕上げの入り口の絵はハイライトの確かめで読んだ絵と同じになり、
+        # 仕上げの「縮めて見る」で体の点を読み直す 1 回が無くなった（同じ絵を 2 度読まない。確かめの項目は減らしていない）
+        self.assertEqual(calls, {"body": 5, "hands": 7, "points": 5, "pose": 9, "request": 10})
         # 土台を 1 回描き、そのあとの工程の描き重ねが 5 回（ディテールの描き足しを含む）。
         # 前はラフ画の中に鉛筆の描き重ね（内側の下描き）が 1 回あったが、ラフ画の成果はストロークで描いた絵になり、無くなった
         self.assertEqual([c["op"] for c in painter.rec], ["paint"] + ["refine"] * 5)
-        nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("ラフ画", "アタリ")}
-        self.assertEqual(nums["ラフ画"]["rough"]["frame"], "outline")
+        nums = {r["phase"]: r["numbers"] for r in got["phases"] if r["phase"] in ("構図ラフ", "アタリ")}
+        self.assertEqual(nums["構図ラフ"]["rough"]["frame"], "outline")
         self.assertEqual(nums["アタリ"]["atari"]["strokes"]["frame"], "figure")
 
     def test_foundation_setup_stays_out_of_drawing_progress(self):
@@ -796,7 +798,7 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
                 self.assertTrue(any(im.tobytes() == before.tobytes() for before in atari[:k]), (k, xs))
 
     def test_base_is_not_called_rough_while_the_model_paints(self):
-        """模型が土台を描いている間は「ラフ画を描いています」と言わない。鉛筆が描くときに言う"""
+        """模型が土台を描いている間は「構図ラフを描いています」と言わない。鉛筆が描くときに言う"""
         said = []
 
         class Marking(Rec):
@@ -807,8 +809,8 @@ class PhasePicturesCarryStrokesTest(unittest.TestCase):
         with TemporaryDirectory() as d:
             phases.draw(Marking(), P, 7, (64, 96), Path(d) / "k", say=said.append, checks=PointsClean)
         first = said.index("<模型が描く>")
-        self.assertFalse([m for m in said[:first] if "ラフ画を描いています" in m], said[:first + 1])
-        pencil = [k for k, m in enumerate(said) if m.startswith("ラフ画を描いています（鉛筆で")]
+        self.assertFalse([m for m in said[:first] if "構図ラフを描いています" in m], said[:first + 1])
+        pencil = [k for k, m in enumerate(said) if m.startswith("構図ラフを描いています（鉛筆で")]
         self.assertTrue(pencil, said)
         self.assertGreater(pencil[0], first)
 
@@ -890,8 +892,8 @@ class AtariMendLinesTest(unittest.TestCase):
 
 
 class BenchDrawsTest(unittest.TestCase):
-    """測る台の draws（Actions の precise-fast）が、利用者と同じ道でラフ画とアタリを描き、見せる絵と記録を残すこと。
-    前は体の点も「読めない」にする検品で流し、本物の模型の回のラフ画とアタリが必ず主役の塊の目印になった"""
+    """測る台の draws（Actions の precise-fast）が、利用者と同じ道で構図ラフとアタリを描き、見せる絵と記録を残すこと。
+    前は体の点も「読めない」にする検品で流し、本物の模型の回の構図ラフとアタリが必ず主役の塊の目印になった"""
 
     def test_draws_read_points_and_keep_the_shown_pictures(self):
         from unittest import mock
@@ -901,11 +903,11 @@ class BenchDrawsTest(unittest.TestCase):
                 mock.patch("builtins.print"):
             got = pb.run_draws(Path(d), Rec(), P, 7, (64, 96))
             rows = {r["phase"]: r for r in got["rows"]}
-            files = {k: (Path(d) / "draws" / rows[k]["file"]).is_file() for k in ("ラフ画", "アタリ")}
-        self.assertEqual(files, {"ラフ画": True, "アタリ": True})
-        self.assertEqual(rows["ラフ画"]["sketch"]["rough"]["frame"], "outline")
-        self.assertTrue(rows["ラフ画"]["sketch"]["rough"]["pencil"])
-        self.assertEqual(set(rows["ラフ画"]["sketch"]["rough_seconds"]), {"base", "checks", "frame", "strokes"})
+            files = {k: (Path(d) / "draws" / rows[k]["file"]).is_file() for k in ("構図ラフ", "アタリ")}
+        self.assertEqual(files, {"構図ラフ": True, "アタリ": True})
+        self.assertEqual(rows["構図ラフ"]["sketch"]["rough"]["frame"], "outline")
+        self.assertTrue(rows["構図ラフ"]["sketch"]["rough"]["pencil"])
+        self.assertEqual(set(rows["構図ラフ"]["sketch"]["rough_seconds"]), {"base", "checks", "frame", "strokes"})
         self.assertEqual(rows["アタリ"]["sketch"]["atari"]["frame"], "figure")
         self.assertTrue(rows["アタリ"]["sketch"]["atari"]["pencil"])
 
@@ -1010,7 +1012,7 @@ def turns_near_ends(pts, H, span=0.3, step=0.05):
 
 
 class RoundFourShapesTest(unittest.TestCase):
-    """ラフ画とアタリの絵の形（4 回目）: 前腕と手、スカートと上着の裾、髪の端、目の高さ、床の四角を置かないこと"""
+    """構図ラフとアタリの絵の形（4 回目）: 前腕と手、スカートと上着の裾、髪の端、目の高さ、床の四角を置かないこと"""
 
     def test_forearm_is_drawn_to_the_wrist_and_the_hand_sits_on_it(self):
         """S1: 折りたたんだ腕でも、両腕とも前腕（肘から手首までの筒）のストロークがあり、手の楕円の縁と前腕の筒の先の間が
@@ -1212,7 +1214,7 @@ def doll_labels(base, points):
 
 class RoundFourCheckTest(unittest.TestCase):
     """4 回目の直しのうち、前の試験では外しても落ちなかった所（揺れの上限、脚の筒の波、長い目安の線の太さの段）と、
-    体の点が無い道のラフ画とアタリ（S8、S9）"""
+    体の点が無い道の構図ラフとアタリ（S8、S9）"""
 
     def test_short_lines_do_not_hook_when_loosened(self):
         """S3: 頭の高さの 0.3〜0.4 倍の短い線をゆるく揺らしても、端から 0.3H の間で向きが 60 度より大きく折れない
@@ -1259,7 +1261,7 @@ class RoundFourCheckTest(unittest.TestCase):
             self.assertLessEqual(float(np.abs(np.diff(grainless(ink))).max()), 0.1 * med, st["what"])
 
     def test_mass_rough_fits_simple_shapes_and_draws_both_shoes(self):
-        """S8: 体の点が無いときのラフ画は、主役の外形をなぞらず（主役の塊の線が無い）、色の塊ごとの単純な形（1 つの形のうねりは
+        """S8: 体の点が無いときの構図ラフは、主役の外形をなぞらず（主役の塊の線が無い）、色の塊ごとの単純な形（1 つの形のうねりは
         頂点の上限 12 以下）で描く。閉じていない短い欠片（主役の高さの 1/6 の半分より短い）は無く、靴は両方に形がある"""
         base = doll(STAND)
         frame = body_frame.measure(base, points={})
@@ -1317,7 +1319,7 @@ class RoundFourCheckTest(unittest.TestCase):
 
 
 class RoundFourFixTest(unittest.TestCase):
-    """体の点が無いときのラフ画の形"""
+    """体の点が無いときの構図ラフの形"""
 
     def _pieces(self, pose, room):
         base = doll(pose, room=room)
@@ -1383,7 +1385,7 @@ class RoundFourFixTest(unittest.TestCase):
 
 
 def uncovered_share(base):
-    """体の点が無い道のラフ画で、主役の塊（frame["subject"]）の画素のうち、ラフ画の閉じた形（大きな色の塊・足元の塊を塗りつぶした物）の
+    """体の点が無い道の構図ラフで、主役の塊（frame["subject"]）の画素のうち、構図ラフの閉じた形（大きな色の塊・足元の塊を塗りつぶした物）の
     どれにも入らない画素の割合"""
     frame = body_frame.measure(base, points={})
     rough, info = rough_strokes.plan(base, frame)
@@ -1412,10 +1414,10 @@ def flared(points):
 
 
 class RoundFiveTest(unittest.TestCase):
-    """ラフ画の形の残り（外形・描く順・脚の筒の波・髪の線・覆われない塊）と、アタリへ部位分けを渡す道"""
+    """構図ラフの形の残り（外形・描く順・脚の筒の波・髪の線・覆われない塊）と、アタリへ部位分けを渡す道"""
 
     def test_points_rough_draws_no_outline(self):
-        """T1: 体の点がある道のラフ画は、人物全体の外形を描かない（0 本。外形は頭の上から上げた手へ背景の上を斜めに渡った）。
+        """T1: 体の点がある道の構図ラフは、人物全体の外形を描かない（0 本。外形は頭の上から上げた手へ背景の上を斜めに渡った）。
         体の点が無い道は今のまま（部位の形で描き、外形の名の線は無い）"""
         for pose in (STAND, RAISED, BENT):
             for room in (False, True):
@@ -1535,7 +1537,7 @@ class RoundFiveTest(unittest.TestCase):
         self.assertLessEqual(max(q[1] for q in pts), bottom + 0.1 * H)
 
     def test_uncovered_figure_gets_shapes(self):
-        """T5: 体の点が無い道で、主役の塊の画素のうち、ラフ画の閉じた形のどれにも入らない画素の割合が 15% 以下。
+        """T5: 体の点が無い道で、主役の塊の画素のうち、構図ラフの閉じた形のどれにも入らない画素の割合が 15% 以下。
         広がったスカートの両脇（腰の台形を開きで縁の落ちた芯で測ると外に残った）、太ももの外側（脚の幅を 1 つの中ほどで測ると外に残った）、
         部位に分けられずに残った塊（当てないと腕が消えた）にも形を当てる。前の版はこの人形で 0.186。
         腰の形の下の辺はスカートの裾の幅の 8 割以上（芯で測ると 0.62。0.8 は前と後の間）。
@@ -1567,7 +1569,7 @@ class RoundFiveTest(unittest.TestCase):
 
     def test_atari_gets_the_parts_without_more_parts_calls(self):
         """道: 体の点が無くて部位分けが読める回は、phases の流れでもアタリに部位の塊から測った骨組み（頭の形・肩の線）が出て、主役の形は出ない。
-        部位分けの模型はラフ画と同じ土台で 1 回だけ（アタリが部位分けを受け取らない版と同じ回数）"""
+        部位分けの模型は構図ラフと同じ土台で 1 回だけ（アタリが部位分けを受け取らない版と同じ回数）"""
         from unittest import mock
         from atelier.ai import face_features as facefeat
         from atelier.ai import finishers
@@ -1597,7 +1599,7 @@ class RoundFiveTest(unittest.TestCase):
                     mock.patch.object(atari_strokes, "strokes", cut):
                 got = phases.draw(Doll(), P, 7, (128, 192), Path(d) / "k", say=lambda m: None, checks=Clean, only_draw=True)
             rows = {r["phase"]: r["numbers"] for r in got["phases"]}
-            return rows["アタリ"]["atari"]["strokes"], rows["ラフ画"]["rough"], len(calls)
+            return rows["アタリ"]["atari"]["strokes"], rows["構図ラフ"]["rough"], len(calls)
         atari, rough, n = run(strip=False)
         self.assertEqual(atari["frame"], "mass")
         self.assertIn("頭の形", atari["drawn"])
@@ -1679,7 +1681,7 @@ class RoundFiveTest(unittest.TestCase):
 
 
 class RoundSixTest(unittest.TestCase):
-    """ラフ画の形の残り（6 回目）: 胴に沿って上げた腕、袖の筒の太さ、折りたたんだ腕の二重の線、部位の形の間の細い隙間、覚えた部位分けの読み"""
+    """構図ラフの形の残り（6 回目）: 胴に沿って上げた腕、袖の筒の太さ、折りたたんだ腕の二重の線、部位の形の間の細い隙間、覚えた部位分けの読み"""
 
     def test_arm_along_the_trunk_is_an_arm_without_a_hand(self):
         """胴の縁に沿う縦に長い欠け（胴の横に上げた腕の、胴の台形からはみ出た所）は、腕の形 1 つにし、手の楕円を付けない。

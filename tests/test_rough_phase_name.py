@@ -1,7 +1,7 @@
-"""Pro モードで最初に描く工程は「ラフ画」（前の呼び名は使わない）。
+"""Pro モードで最初に描く工程は「構図ラフ」（前の呼び名は使わない）。
 
 確かめること:
-(a) 工程の名前の一覧・工程の説明・見せる工程・設定の説明に前の呼び名が無く、「ラフ画」がある
+(a) 工程の名前の一覧・工程の説明・見せる工程・設定の説明に前の呼び名が無く、「構図ラフ」がある
 (b) 偽の描き手で 1 枚通すと、進みの知らせ・記録・工程の絵のファイルの名前に、工程の名前としての前の呼び名が出ない。
     白紙から描く（base の無い paint）のは 1 回だけ
 (c) 前の版の記録（工程の名前が前の呼び名）を読める: 途中保存の記録の読み替え、一時停止の見出し、
@@ -33,7 +33,7 @@ from tests import test_phases as tp  # noqa: E402
 from tests.test_pause import FailingPainter  # noqa: E402
 
 OLD = "サムネイル"   # 前の版の工程の呼び名
-NEW = "ラフ画"
+NEW = "構図ラフ"
 NO_GAP = {"readable": True, "gap": 0.0}
 
 
@@ -136,7 +136,7 @@ class OldRecordsTest(unittest.TestCase):
         self.assertEqual(pausekeep.info(k2)["label"], f"「{OLD}」の絵")
 
     def test_resume_old_pause_without_redrawing(self):
-        """前の版で一時停止した途中保存を、今の版で再開する。済んだラフ画を描き直さずに続け、記録は今の名前になる"""
+        """前の版で一時停止した途中保存を、今の版で再開する。済んだ構図ラフを描き直さずに続け、記録は今の名前になる"""
         p = mock.patch.object(pt, "lines", lambda _im: dict(NO_GAP))
         p.start()
         self.addCleanup(p.stop)

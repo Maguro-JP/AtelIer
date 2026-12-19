@@ -1,6 +1,6 @@
 """Pro モードの工程ごとの画材（atelier/ai/phases.py）を、偽の描き手で確かめる。
 
-利用者の設計: 頼みに画材の指定が無ければ、ラフ画は鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、
+利用者の設計: 頼みに画材の指定が無ければ、構図ラフは鉛筆、アタリは色鉛筆（線とパースを引く）、線画は細いペン、
 清書は G ペン（線画のあとの 1 つの工程）、そのあと色。指定があれば、線の工程はその画材で描く。
 前は清書が線画の工程の中の後処理で、線画の絵がそのまま G ペンの線になり、「工程 i/N 名前」に清書が出ず、
 アタリの絵は窓で色を捨てた鉛筆の線になっていた。ここでは、
@@ -121,7 +121,8 @@ BEFORE_LINEART = [
 class CleanPhaseTest(unittest.TestCase):
     def test_clean_is_the_phase_after_line_art(self):
         """清書は線画の次の 1 つの工程で、工程の表示「工程 i/N「清書／描く」」と記録に出る"""
-        self.assertEqual(phases.NAMES[3:6], ["線画", "清書", "下塗り"])
+        i = phases.NAMES.index("線画")
+        self.assertEqual(phases.NAMES[i - 1:i + 3], ["描き込みラフ", "線画", "清書", "下塗り"])   # #453: 描き込みラフ → 線画 → 清書
         got, _p, _s, said = run(P)
         self.assertEqual([r["phase"] for r in got["phases"]], phases.NAMES)
         self.assertTrue(any("「清書／描く」" in m for m in said if m.startswith("工程 ")), said[:40])
@@ -143,9 +144,9 @@ class CleanPhaseTest(unittest.TestCase):
 
     def test_other_phases_keep_words_seeds_strength_steps(self):
         """清書の G ペンの 1 回のほかは、前の版と同じ言葉・種・強さ・歩数で模型を呼ぶ。
-        線画だけの頼みも前の版と全く同じ。ラフ画は模型を呼ばず、土台から読み取って鉛筆の
+        線画だけの頼みも前の版と全く同じ。構図ラフは模型を呼ばず、土台から読み取って鉛筆の
         ストロークで描くので、ラフの画材の言葉で模型を呼ぶのはアタリの下描きの 1 回だけ
-        （昔はラフ画も土台のすぐあとに描き重ねていた。B-144）"""
+        （昔は構図ラフも土台のすぐあとに描き重ねていた。B-144）"""
         _got, p, _s, _said = run(P)
         calls = brief(p.rec)
         added = [c for c in calls if c not in BEFORE_PLAIN]
@@ -163,7 +164,7 @@ class CleanPhaseTest(unittest.TestCase):
     def test_line_art_request_keeps_line_finish(self):
         """線画だけの頼みは前のまま、線画の次が線の仕上げで終わり、清書の工程を置かない"""
         got, _p, _s, _said = run(L)
-        self.assertEqual([r["phase"] for r in got["phases"]], ["目的", "ラフ画", "アタリ", "線画", "線の仕上げ"])
+        self.assertEqual([r["phase"] for r in got["phases"]], ["目的", "構図ラフ", "アタリ", "描き込みラフ", "線画", "線の仕上げ"])
         rows = {r["phase"]: r for r in got["phases"]}
         self.assertEqual(rows["線画"]["numbers"].get("clean_brush"), "gpen")   # 線画の中で清書する（前のまま）
 
@@ -194,20 +195,20 @@ class ToolTagTest(unittest.TestCase):
                 for im in shown]
 
     def test_each_phase_tells_layer_and_tool(self):
-        """工程の絵の印に layer と tool が入る。アタリの工程はアタリのレイヤー（色鉛筆）だけに渡し、鉛筆の下描きでラフ画のレイヤーを描き変えない"""
+        """工程の絵の印に layer と tool が入る。アタリの工程はアタリのレイヤー（色鉛筆）だけに渡し、鉛筆の下描きで構図ラフのレイヤーを描き変えない"""
         _got, _p, shown, _said = run(P)
         tags = self.tags(shown)
-        for want in (("ラフ画", "ラフ画", "pencil"), ("アタリ", "アタリ", "color_pencil"),
+        for want in (("構図ラフ", "構図ラフ", "pencil"), ("アタリ", "アタリ", "color_pencil"),
                      ("線画", "線画", "pen"), ("清書", "清書", "gpen"), ("下塗り", "塗り", "brush")):
             self.assertIn(want, tags)
-        self.assertNotIn(("アタリ", "ラフ画", "pencil"), tags)
+        self.assertNotIn(("アタリ", "構図ラフ", "pencil"), tags)
         layers = [t[1] for t in tags]
         self.assertLess(layers.index("清書"), layers.index("塗り"))
         for im in shown:
             info = im.info[phases.PHASE_TAG]
-            # ラフ画とアタリの絵には、その絵を描いたストロークの並び（strokes）も付く（F97）。ほかの工程には付かない
+            # 構図ラフ・アタリ・描き込みラフの絵には、その絵を描いたストロークの並び（strokes）も付く（F97）。ほかの工程には付かない
             want_keys = {"phase", "no", "need", "total", "layer", "tool"}
-            if info["layer"] in ("ラフ画", "アタリ"):
+            if info["layer"] in ("構図ラフ", "アタリ", "描き込みラフ"):
                 want_keys.add("strokes")
             self.assertEqual(set(info), want_keys | ({"keep_ink"} if info["layer"] == "塗り" else set()))
 
@@ -261,12 +262,12 @@ class PhaseNoticeAndLayerTest(unittest.TestCase):
         self.assertGreater(totals["清書"], totals["線画"])
 
     def test_atari_sketch_does_not_overwrite_rough_layer(self):
-        """工程ごとに新しいレイヤーに描く（利用者の設計）。ラフ画のレイヤーにはラフ画の工程の絵だけを渡し、
-        アタリの工程の鉛筆の下描き（次の線画の土台）でラフ画のレイヤーを描き変えない。アタリのレイヤーは色鉛筆の線"""
+        """工程ごとに新しいレイヤーに描く（利用者の設計）。構図ラフのレイヤーには構図ラフの工程の絵だけを渡し、
+        アタリの工程の鉛筆の下描き（次の線画の土台）で構図ラフのレイヤーを描き変えない。アタリのレイヤーは色鉛筆の線"""
         for painter in (None, Painter()):
             _got, _p, shown, _said = run(P, painter=painter)
             tags = [im.info[phases.PHASE_TAG] for im in shown]
-            self.assertEqual([t["phase"] for t in tags if t["layer"] == "ラフ画"], ["ラフ画"])
+            self.assertEqual([t["phase"] for t in tags if t["layer"] == "構図ラフ"], ["構図ラフ"])
             atari = [t for t in tags if t["phase"] == "アタリ"]
             self.assertTrue(atari)
             self.assertEqual({(t["layer"], t["tool"]) for t in atari}, {("アタリ", "color_pencil")})
@@ -339,12 +340,12 @@ class ReviewFindingsTest(unittest.TestCase):
             self.assertEqual(int(((a.max(axis=2) - a.min(axis=2)) > 15).sum()), 0)
 
     def test_atari_tag_counts_its_own_picture(self):
-        """アタリの色鉛筆の線の印の total は、アタリの絵を数えたあとの累計（前はラフ画の累計のまま渡していた）"""
+        """アタリの色鉛筆の線の印の total は、アタリの絵を数えたあとの累計（前は構図ラフの累計のまま渡していた）"""
         got, _p, shown, _said = run(L)
         rows = {r["phase"]: r for r in got["phases"]}
         self.assertTrue(rows["アタリ"].get("changed"), rows["アタリ"])
         tags = [im.info[phases.PHASE_TAG] for im in shown]
-        rough = max(t["total"] for t in tags if t["phase"] == "ラフ画")
+        rough = max(t["total"] for t in tags if t["phase"] == "構図ラフ")
         atari = [t["total"] for t in tags if t["phase"] == "アタリ"]
         self.assertEqual(atari, [rough + 1])
 
@@ -443,23 +444,47 @@ class OldPauseRecordTest(unittest.TestCase):
 
     @staticmethod
     def downgrade(k, drop=("清書", "明暗")):
-        """今の版の途中保存を、drop の工程が無かった版の形に書き換える。既定は清書も明暗も無かった版（10 の工程）。
+        """今の版の途中保存を、drop の工程が無かった版の形に書き換える。まず Issue #453 の前の 12 の工程（phases.OLD_FULL。
+        描き込みラフが無く、ディテールはハイライトの後）の形にし、そこから drop を抜く。既定は清書も明暗も無かった版（10 の工程）。
         明暗だけを落とすと、清書はあって明暗の無かった版（11 の工程）になる"""
         path = pausekeep.ROOT / f"{k}.pickle"
         if not path.exists():
             path = next(pausekeep.ROOT.rglob(f"{k}.pickle"))
         saved = pickle.loads(path.read_bytes())
-        for name in sorted(drop, key=phases.NAMES.index, reverse=True):
-            OldPauseRecordTest._drop_phase(saved, phases.NAMES.index(name))
+        OldPauseRecordTest._to_before_453(saved)
+        for name in sorted(drop, key=phases.OLD_FULL.index, reverse=True):
+            OldPauseRecordTest._drop_phase(saved, phases.OLD_FULL.index(name))
         path.write_bytes(pickle.dumps(saved))
         return saved
 
     @staticmethod
+    def _to_before_453(saved):
+        """途中保存を #453 の前の 12 の工程の番号にする（描き込みラフを抜き、細部をハイライトの後のディテールの番号へ移す。
+        今の位置より後の残りは、前の版と同じく番号の順に並べる）"""
+        OldPauseRecordTest._drop_phase(saved, phases.NAMES.index("描き込みラフ"))
+        cur = [n for n in phases.NAMES if n != "描き込みラフ"]
+        old_names = [phases.phase_name(n) for n in phases.OLD_FULL]
+        to_old = {i: old_names.index(n) for i, n in enumerate(cur)}
+        OldPauseRecordTest._move(saved, lambda i: to_old.get(i, i) if isinstance(i, int) else i, None)
+        visits = [0] * len(old_names)
+        for i, v in enumerate(saved["visits"]):
+            visits[to_old[i]] = v
+        saved["visits"] = visits
+        steps, pos = saved["plan"]["steps"], saved["plan"]["pos"]
+        saved["plan"]["steps"] = steps[:pos + 1] + sorted(steps[pos + 1:], key=lambda s: s["phase"])
+
+    @staticmethod
     def _drop_phase(saved, at):
         """途中保存から工程 at を抜き、後の番号を 1 つ前にする"""
+        steps = saved["plan"]["steps"]
+        saved["plan"]["pos"] = saved["plan"]["pos"] - sum(1 for s in steps[:saved["plan"]["pos"]] if s["phase"] == at)
+        saved["plan"]["steps"] = [s for s in steps if s["phase"] != at]
+        saved["visits"] = saved["visits"][:at] + saved["visits"][at + 1:]
+        OldPauseRecordTest._move(saved, lambda i: i - 1 if isinstance(i, int) and i > at else i, at)
 
-        def old(i):
-            return i - 1 if isinstance(i, int) and i > at else i
+    @staticmethod
+    def _move(saved, old, at):
+        """途中保存の工程の番号を old(番号) で付け替える。at の工程の鍵は捨てる（None なら捨てない）"""
 
         def old_key(k_):
             if isinstance(k_, int):
@@ -473,18 +498,12 @@ class OldPauseRecordTest(unittest.TestCase):
                 return (old(k_[0]),) + tuple(k_[1:])
             return k_
 
-        steps = saved["plan"]["steps"]
-        pos = saved["plan"]["pos"]
-        keep = [s for s in steps if s["phase"] != at]
-        saved["plan"]["pos"] = pos - sum(1 for s in steps[:pos] if s["phase"] == at)
-        for s in keep:
+        for s in saved["plan"]["steps"]:
             s["phase"] = old(s["phase"])
-        saved["plan"]["steps"] = keep
-        saved["visits"] = saved["visits"][:at] + saved["visits"][at + 1:]
         for key in ("final", "entry", "tries", "phase_left", "mend_before"):
             got = saved.get(key)
             if isinstance(got, dict):
-                saved[key] = {old_key(k_): v for k_, v in got.items() if not (isinstance(k_, int) and k_ == at)
+                saved[key] = {old_key(k_): v for k_, v in got.items() if at is None or not (isinstance(k_, int) and k_ == at)
                               and not (isinstance(k_, str) and (k_ == str(at) or k_.startswith(f"{at}:")))}
         if saved.get("moved"):
             saved["moved"] = type(saved["moved"])(old_key(k_) for k_ in saved["moved"])
@@ -504,7 +523,7 @@ class OldPauseRecordTest(unittest.TestCase):
     def test_resume_after_line_art_keeps_names(self):
         """線画を描き終えた前の版の記録（下塗りで止まった）から続けても落ちず、工程を名前で合わせる（清書は前の版の線画で済んでいる）"""
         got, old, said = self.resume_from(lambda w: w == P)   # 描き重ねで頼みの訳だけを渡すのは下塗り（線の工程は画材の言葉が付く）
-        self.assertEqual(len(old["visits"]), len(phases.NAMES) - 2)
+        self.assertEqual(len(old["visits"]), len(phases.OLD_FULL) - 2)
         names = [r["phase"] for r in got["history"]]
         self.assertIn("下塗り", names)
         self.assertEqual(names[-1], "仕上げ")
@@ -522,7 +541,7 @@ class OldPauseRecordTest(unittest.TestCase):
     def test_resume_without_tone_adds_tone(self):
         """明暗の工程が無かった版（清書はある 11 の工程）の、影を描く前で止まった記録は、影の次に明暗を差し込んで続ける"""
         got, old, _said = self.resume_from(lambda w: w == P, drop=("明暗",))
-        self.assertEqual(len(old["visits"]), len(phases.NAMES) - 1)
+        self.assertEqual(len(old["visits"]), len(phases.OLD_FULL) - 1)
         names = [r["phase"] for r in got["history"]]
         self.assertIn("明暗", names)
         self.assertLess(names.index("影"), names.index("明暗"))
@@ -530,12 +549,16 @@ class OldPauseRecordTest(unittest.TestCase):
         self.assertEqual(names[-1], "仕上げ")
 
     def test_line_art_records_are_not_touched(self):
-        """線画だけの頼みの記録（工程 5 つ）は前の版と同じ番号なので、読み替えない"""
-        names = ["目的", "ラフ画", "アタリ", "線画", "線の仕上げ"]
-        saved = {"plan": {"steps": [{"kind": "draw", "phase": 4, "item": "", "status": "todo"}], "pos": 0}, "visits": [0] * 5}
+        """線画だけの頼みの前の版の記録（工程 5 つ、phases.OLD_LINE）は、名前で今の 6 つの番号へ移す（#453 で描き込みラフが
+        アタリの次に入った）。今の版の記録（工程 6 つ）は読み替えない"""
+        names = ["目的", "構図ラフ", "アタリ", "描き込みラフ", "線画", "線の仕上げ"]
+        saved = {"plan": {"steps": [{"kind": "draw", "phase": 4, "item": "", "status": "todo"}], "pos": 0}, "visits": [1, 1, 1, 0, 0]}
         phases.read_old_phases(saved, names)
-        self.assertEqual(saved["plan"]["steps"][0]["phase"], 4)
-        self.assertEqual(len(saved["visits"]), 5)
+        self.assertEqual(saved["plan"]["steps"][0]["phase"], names.index("線の仕上げ"))
+        self.assertEqual(saved["visits"], [1, 1, 1, 0, 0, 0])
+        now = {"plan": {"steps": [{"kind": "draw", "phase": 4, "item": "", "status": "todo"}], "pos": 0}, "visits": [0] * 6}
+        phases.read_old_phases(now, names)
+        self.assertEqual(now["plan"]["steps"][0]["phase"], 4)
 
 
 class PenResultIsTakenTest(unittest.TestCase):

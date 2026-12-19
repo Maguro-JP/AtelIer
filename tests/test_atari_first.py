@@ -1,7 +1,7 @@
-"""Pro モードの検品をラフ画からアタリの段階で済ませる（F58）を、偽の描き手と偽の検品で確かめる。
+"""Pro モードの検品を構図ラフからアタリの段階で済ませる（F58）を、偽の描き手と偽の検品で確かめる。
 
-- アタリを描き始める前に、アタリで確かめる物の一覧（頼みの言葉とラフ画の検品の結果から）が出て、記録に残る
-- 土台・ラフ画・アタリは 1 回だけ描く。形・数の崩れはアタリの囲みで直しにいき、直りきらなければラフ画へ戻らずに
+- アタリを描き始める前に、アタリで確かめる物の一覧（頼みの言葉と構図ラフの検品の結果から）が出て、記録に残る
+- 土台・構図ラフ・アタリは 1 回だけ描く。形・数の崩れはアタリの囲みで直しにいき、直りきらなければ構図ラフへ戻らずに
   残った崩れとして未完成で出す（戻る描き直しは本物の模型で 1 枚を 42 分から 208〜284 分に延ばした）
 - 線画から後で形・数の崩れが新しく出たら、その工程の出力を採らずに前の絵で進む
 - 止めるで止まる。模型に渡す言葉は変わらない
@@ -82,8 +82,8 @@ class BasePainter(Painter):
 
 
 def atari_only_missing(painter, bad_calls):
-    """土台（ラフ画の元）と線の絵では頼んだ物が描けていて、アタリ（土台でない色の絵）でだけ最初の bad_calls 回、
-    頼んだ物が描かれていないと返す検品。ラフ画は通り、アタリで直りが止まる形を作る"""
+    """土台（構図ラフの元）と線の絵では頼んだ物が描けていて、アタリ（土台でない色の絵）でだけ最初の bad_calls 回、
+    頼んだ物が描かれていないと返す検品。構図ラフは通り、アタリで直りが止まる形を作る"""
     seen = {"n": 0}
 
     class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -108,7 +108,7 @@ def run(painter, C, said=None, **kw):
 class ChecklistTest(unittest.TestCase):
     def test_checklist_is_made_before_atari_is_drawn(self):
         """アタリを描き始める前に「アタリで確かめる物: …」が 1 行で出て、phases.json に残る。
-        一覧には頼みの言葉（人数・頼んだ物）、形の項目（手・足・顔）、ラフ画で見つけた崩れが入る"""
+        一覧には頼みの言葉（人数・頼んだ物）、形の項目（手・足・顔）、構図ラフで見つけた崩れが入る"""
         state = {"n": 0}
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -149,12 +149,12 @@ class ChecklistTest(unittest.TestCase):
 
 class AtariUntilFixedTest(unittest.TestCase):
     def test_shape_flaw_is_left_at_atari_without_going_back(self):
-        """頼んだ物の崩れがアタリの囲みの直しで直りきらないとき、ラフ画と土台へ戻って描き直さない。
+        """頼んだ物の崩れがアタリの囲みの直しで直りきらないとき、構図ラフと土台へ戻って描き直さない。
         進まなかった直しが NO_PROGRESS 回続いたら、残った崩れとして知らせて線画へ進む。線画から後では形・数を直さない"""
         painter = BasePainter()
         C, _seen = atari_only_missing(painter, 10)
         got, said, kept = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画へ戻る" in m or "ラフ画を描き直します" in m], said)
+        self.assertFalse([m for m in said if "構図ラフへ戻る" in m or "構図ラフを描き直します" in m], said)
         self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertTrue(any("「アタリ」の「頼んだ物」は直りませんでした" in m for m in said), said)
         atari = [m for r in got["history"] for m in r.get("mends", []) if m.get("item") == "頼んだ物"]
@@ -217,19 +217,19 @@ class UniquePainter(BasePainter):
 
 class AtariNoBackTest(unittest.TestCase):
     def test_atari_does_not_go_back_to_thumbnail(self):
-        """何度直しても直らないアタリの崩れでも、アタリからラフ画へ戻らない。残った崩れとして線画へ進む"""
+        """何度直しても直らないアタリの崩れでも、アタリから構図ラフへ戻らない。残った崩れとして線画へ進む"""
         painter = UniquePainter()
         C, _seen = atari_only_missing(painter, 10 ** 6)   # アタリでは何度描いても頼んだ物が欠ける
         got, said, _kept = run(painter, C)
-        self.assertFalse([m for m in said if "アタリからラフ画へ戻る" in m], said)
+        self.assertFalse([m for m in said if "アタリから構図ラフへ戻る" in m], said)
         self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertFalse(got["complete"])   # 直らなかった崩れは残った崩れとして出す（完成にしない）
         self.assertTrue(any("red scarf" in f for f in got["left"]), got["left"])
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
     def test_many_broken_items_do_not_go_back(self):
-        """アタリで人数・頼んだ物・骨組みの 3 項目が崩れたままでも、どの項目もラフ画へ戻らない。
-        前は項目ごとに戻る回数を持ち、項目の数だけラフ画とアタリを行き来した"""
+        """アタリで人数・頼んだ物・骨組みの 3 項目が崩れたままでも、どの項目も構図ラフへ戻らない。
+        前は項目ごとに戻る回数を持ち、項目の数だけ構図ラフとアタリを行き来した"""
         painter = UniquePainter()
 
         def atari(image):
@@ -247,14 +247,14 @@ class AtariNoBackTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"] if atari(image) else [], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        self.assertFalse([m for m in said if "アタリからラフ画へ戻る" in m], said)
+        self.assertFalse([m for m in said if "アタリから構図ラフへ戻る" in m], said)
         self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))   # 線画へ進んでいる
 
 
 class ThumbnailFirstTest(unittest.TestCase):
     def test_resume_after_pause_in_thumbnail_draws_one_base(self):
-        """ラフ画（土台）を描く途中で一時停止しても、再開したら土台を 1 枚だけ描き、止めずに描いた回と同じ工程を通る"""
+        """構図ラフ（土台）を描く途中で一時停止しても、再開したら土台を 1 枚だけ描き、止めずに描いた回と同じ工程を通る"""
         from atelier.files import pause_keep
 
         class PausePainter(UniquePainter):
@@ -289,7 +289,7 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertEqual(continued["left"], uninterrupted["left"])
 
     def test_wrong_thumbnail_is_listed_for_atari(self):
-        """明らかに間違ったラフ画（人数が違う、腕が 3 本）も描き直さない。崩れをアタリで確かめる物の一覧に入れて、アタリで直しにいく"""
+        """明らかに間違った構図ラフ（人数が違う、腕が 3 本）も描き直さない。崩れをアタリで確かめる物の一覧に入れて、アタリで直しにいく"""
         painter = BasePainter()
 
         def nth(image):
@@ -306,7 +306,7 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"] if nth(image) is not None else [], "avoid": []}
 
         got, said, kept = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)
+        self.assertFalse([m for m in said if "構図ラフを描き直します" in m], said)
         self.assertEqual(len(painter.bases), 1, painter.log)
         self.assertTrue(any(s.get("status") == "listed" for s in got["plan"]))   # 崩れたラフ画を一覧に回して先へ進む
         checklist = next(m for m in said if m.startswith("アタリで確かめる物"))
@@ -314,7 +314,7 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertIn("腕が 3 本", checklist)
 
     def test_thumbnail_that_never_gets_better_moves_on_to_atari(self):
-        """どの絵でも同じ崩れが出る頼みでも、ラフ画を描き直さずにアタリへ進む（前は描き直しで止まって見えた）"""
+        """どの絵でも同じ崩れが出る頼みでも、構図ラフを描き直さずにアタリへ進む（前は描き直しで止まって見えた）"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -323,12 +323,12 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["腕が 3 本"], "avoid": []}   # どの絵でも崩れている
 
         got, said, kept = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)
+        self.assertFalse([m for m in said if "構図ラフを描き直します" in m], said)
         self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
         self.assertTrue(any(r["phase"] == "線画" for r in got["history"]))
 
     def test_thumbnail_with_two_broken_items_is_drawn_once(self):
-        """体と骨組みの 2 項目が崩れたラフ画でも、ラフ画を描くのは 1 回だけ（項目ごとに描き直さない）"""
+        """体と骨組みの 2 項目が崩れた構図ラフでも、構図ラフを描くのは 1 回だけ（項目ごとに描き直さない）"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -341,11 +341,11 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": ["首が長すぎる（2.0）"], "map": image}
 
         got, said, kept = run(painter, C)
-        self.assertEqual(len([m for m in said if m.startswith("ラフ画を直接描きました")]), 1, said)
+        self.assertEqual(len([m for m in said if m.startswith("構図ラフを直接描きました")]), 1, said)
         self.assertEqual(len(painter.bases), 1, painter.log)
 
     def test_thumbnail_with_many_flaws_is_not_redrawn(self):
-        """崩れの多いラフ画（30 件）でも描き直さない。前は崩れが少しずつ減る相手で 60 回描き直してもアタリへ進まなかった"""
+        """崩れの多い構図ラフ（30 件）でも描き直さない。前は崩れが少しずつ減る相手で 60 回描き直してもアタリへ進まなかった"""
         painter = UniquePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -355,12 +355,12 @@ class ThumbnailFirstTest(unittest.TestCase):
                 return {"readable": True, "bad": [f"崩れ{i}" for i in range(n)], "avoid": []}
 
         got, said, _kept = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)
+        self.assertFalse([m for m in said if "構図ラフを描き直します" in m], said)
         self.assertEqual(len(painter.bases), 1, len(painter.bases))
         self.assertTrue(any(m.startswith("アタリで確かめる物") for m in said), said[-20:])
 
     def test_thumbnail_flaws_are_handed_to_atari(self):
-        """描いた 1 枚のラフ画の崩れが、そのままアタリで確かめる物に入る（黙って捨てない）"""
+        """描いた 1 枚の構図ラフの崩れが、そのままアタリで確かめる物に入る（黙って捨てない）"""
         painter = UniquePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -375,7 +375,7 @@ class ThumbnailFirstTest(unittest.TestCase):
             self.assertIn(f"崩れ{i}", checklist)
 
     def test_atari_starts_from_the_one_thumbnail(self):
-        """ラフ画の候補を描き並べない。最初に描いた 1 枚（種 5）をそのままアタリにする"""
+        """構図ラフの候補を描き並べない。最初に描いた 1 枚（種 5）をそのままアタリにする"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -388,7 +388,7 @@ class ThumbnailFirstTest(unittest.TestCase):
         self.assertIn("種 5）", atari)
 
     def test_unreadable_hands_on_base_do_not_block_thumbnail(self):
-        """土台の絵で手・足・顔の検品が読めなかったラフ画は、その場で残った崩れにせず、
+        """土台の絵で手・足・顔の検品が読めなかった構図ラフは、その場で残った崩れにせず、
         読めなかった項目の名前を numbers に残してアタリへ進む。0.1.105 で残った崩れにする形にしたら、
         土台で読めない項目があるたびに流れが止まってアタリまで進まなくなったため、利用者の指示で戻した。
         アタリでは線の絵で読めるので、持ち越した項目はそこで測り直される"""
@@ -398,15 +398,15 @@ class ThumbnailFirstTest(unittest.TestCase):
             return {"readable": False} if any(image is b for b in painter.bases) else dict(CLEAN_HAND)
 
         got, said, _kept = run(painter, base_checks(hands))
-        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
+        thumb = next(r for r in got["history"] if r["phase"] == "構図ラフ")
         self.assertFalse([f for f in thumb["after"] if "検品できませんでした" in f], thumb["after"])   # ラフ画では残った崩れにしない
         self.assertIn("手・足・顔", thumb["numbers"].get("unread", []), thumb["numbers"])   # 読めなかった記録は残る
         self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
         self.assertFalse(any("手・足・顔" in f for f in got["left"]), got["left"])   # アタリで読めたので、最後には残らない
 
     def test_inventory_is_counted_at_thumbnail_and_judged_at_atari(self):
-        """全量棚卸しで見つけた頼んでいない物は、ラフ画では数えるだけで描き直さず、
-        崩れとして数えるのはアタリからにする（0.1.97 でラフ画にも効かせた分を利用者の指示で戻した）"""
+        """全量棚卸しで見つけた頼んでいない物は、構図ラフでは数えるだけで描き直さず、
+        崩れとして数えるのはアタリからにする（0.1.97 で構図ラフにも効かせた分を利用者の指示で戻した）"""
         painter = BasePainter()
 
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
@@ -416,23 +416,23 @@ class ThumbnailFirstTest(unittest.TestCase):
                         "inventory": ["chair"]}
 
         got, said, _kept = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画を描き直します" in m], said)   # ラフ画は描き直さない
-        thumb = next(r for r in got["history"] if r["phase"] == "ラフ画")
+        self.assertFalse([m for m in said if "構図ラフを描き直します" in m], said)   # ラフ画は描き直さない
+        thumb = next(r for r in got["history"] if r["phase"] == "構図ラフ")
         self.assertEqual(thumb["numbers"].get("inventory"), 1, thumb["numbers"])   # 数は記録に残る
         self.assertTrue(any(r["phase"] == "アタリ" for r in got["history"]), [r["phase"] for r in got["history"]])   # アタリまで進む
         atari = next(r for r in got["phases"] if r["phase"] == "アタリ")
         self.assertTrue(any("chair" in f for f in atari["found"]), atari["found"])   # アタリでは崩れとして扱われる
 
     def test_unreadable_by_missing_parts_is_told_not_redrawn(self):
-        """検品の部品が無くて読めないラフ画は、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
+        """検品の部品が無くて読めない構図ラフは、描き直しても読めないので描き直さず、知らせてアタリで必ず測る"""
         class C(base_checks(lambda _im: dict(CLEAN_HAND))):
             @staticmethod
             def request(image, prompt):
                 raise RuntimeError("タグの模型がありません")
         painter = BasePainter()
         got, said, _ = run(painter, C)
-        self.assertFalse([m for m in said if "ラフ画を描き直します" in m])
-        self.assertTrue(any("部品が無くて読めていません" in m for m in said), [m for m in said if "ラフ画" in m])
+        self.assertFalse([m for m in said if "構図ラフを描き直します" in m])
+        self.assertTrue(any("部品が無くて読めていません" in m for m in said), [m for m in said if "構図ラフ" in m])
 
 
 class LaterPhaseShapeTest(unittest.TestCase):
@@ -521,7 +521,7 @@ class LaterPhaseShapeTest(unittest.TestCase):
     def test_finish_does_not_mend_shape_items(self):
         """仕上げの確かめる項目に、形・数の項目（手・足・顔・骨組みの比）は入らない"""
         for it in ("手", "足", "顔", "骨組みの比"):
-            self.assertNotIn(it, items.PHASE_ITEMS[9])
+            self.assertNotIn(it, items.PHASE_ITEMS[phases.NAMES.index("仕上げ")])
             self.assertIn(it, items.SHAPE_ITEMS)
 
 
