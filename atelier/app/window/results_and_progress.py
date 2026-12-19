@@ -518,6 +518,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
             if kind in pro.COLOR_KINDS and (tag or {}).get("plus_trace") and before is not None:
                 from atelier.paint.plus_reveal import ColorReplay
                 replay = ColorReplay(before, after, repaired=bool((tag or {}).get("plus_local_repair")))
+            if plus and replay is not None and hasattr(replay, "pace_px_s"):
+                from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
+                replay.pace_px_s = plus_pace_px_s(self._pro_tool, img.size)
+                replay.travel_px_s = plus_travel_px_s(img.size)
             drawing = {}
             if direct:
                 if layer is None:
@@ -686,8 +690,12 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         # 塗りの筆の通り道は裏の糸で先に塗って並べ（ahead）、画面の糸は並んだコマを写すだけにする（1 コマに数秒かかる形があった）
         replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair")), ahead=ColorReplay.AHEAD) if kind in pro.COLOR_KINDS
                   else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
+        from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
+        replay.pace_px_s = plus_pace_px_s(tool, after.size)   # どの工程も同じ倍率の筆の速さで見せる
+        replay.travel_px_s = plus_travel_px_s(after.size)
         outer = self
         run_frame = replay.frame
+        run_step = replay.step
         class Guard:
             paper = replay.paper
             visual_rate = 1
@@ -698,6 +706,11 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 if not owned():
                     raise RuntimeError("作品かレイヤーが変更されました")
                 return run_frame()
+
+            def step(self):
+                if not owned():
+                    raise RuntimeError("作品かレイヤーが変更されました")
+                return run_step()
 
             def plus_presented(self, frame):
                 # The frame just offered to the overlay is a new QImage.
@@ -760,6 +773,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                     player.placing = False
         guard = Guard()
         replay.frame = guard.frame
+        replay.step = guard.step
         replay.plus_presented = guard.plus_presented
         replay.plus_finish = guard.plus_finish
         player.show(before, after, keep=False, tool=tool, ordered=True, replay=replay, skip_on_input=False,

@@ -431,7 +431,11 @@ class PlusWindowTest(Flow):
         player.finish()
         first = qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes()
         self.assertNotEqual(first, before)
-        for _ in range(replay.frames - 1):
-            last = qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes()
+        last = first
+        while True:   # 描き終えたら終わる（描き終えた絵を frames コマまで出し続けない。#460）
+            try:
+                last = qimage_to_pil(replay.frame()[0]).convert("RGB").tobytes()
+            except StopIteration:
+                break
         self.assertEqual(last, before)
         self.assertEqual(qimage_to_pil(self.w.canvas.flatten()).convert("RGB").tobytes(), before)
