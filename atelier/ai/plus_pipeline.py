@@ -663,6 +663,31 @@ def stage_check(layer, frame, ops, reference, *, previous=None):
     return dict(got,problems=problems)
 
 
+def mend_fill(steps, reference):
+    """塗りの確かめ（stage_check）で落ちた画素だけを直す。返すのは (直した段の dict, 直した画素の数)。
+    手本の暗い所（L < 30）が明るく、明るい所（L > 85）が暗くなった画素（隣の物へ流れた色）を、
+    塗りと、塗りに重ねて描く影・明暗・ハイライトの段で、生成した絵の色に戻す。ほかの画素は 1 つも変えない。
+    塗りだけを直すと、影から先の段に流れた色が残り、影の段で流れが見えてしまうので、色の段をそろえて直す"""
+    import numpy as np
+    from skimage.color import rgb2lab
+    r=np.asarray(reference.convert("RGB"))
+    fill=np.asarray(steps["塗り"].convert("RGB").resize(reference.size))
+    rl=rgb2lab(r/255.0)[...,0]
+    fl=rgb2lab(fill/255.0)[...,0]
+    bad=((rl<30)&(fl>50))|((rl>85)&(fl<50))
+    count=int(bad.sum())
+    if not count:
+        return steps,0
+    out=dict(steps)
+    for layer in PLUS_COLORS:
+        if layer=="仕上げ" or layer not in steps:
+            continue   # 仕上げは生成した絵そのもの
+        a=np.asarray(steps[layer].convert("RGB").resize(reference.size)).copy()
+        a[bad]=r[bad]
+        out[layer]=Image.fromarray(a)
+    return out,count
+
+
 class PlusReplayIncomplete(RuntimeError):
     """The worker did not receive a successful presentation receipt."""
     def __init__(self, layer, why, partial=None):
@@ -880,9 +905,20 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         previous=None
         for layer in PLUS_COLORS:
             check=stage_check(layer,steps[layer],None,source,previous=previous)
+            if layer=="塗り" and check["problems"]:
+                # 塗りが落ちたまま影・明暗へ進まない（#450）。落ちた画素だけを直して確かめ直す
+                first=check["problems"]
+                steps,mended=mend_fill(steps,source)
+                if mended:
+                    check=stage_check(layer,steps[layer],None,source,previous=previous)
+                    check.update(mended_px=mended,mended_before=first)
             checked_stages.append((layer,check))
             stage(PLUS_STAGE+layer,steps[layer],source="generated_guide",preview_only=True,
                   display_layer=layer,tool=pro_design.medium_of(layer),keep_ink=True,check=check)
+            if layer=="塗り" and check["problems"]:
+                # 直しても通らない塗り。塗りまでは見せたまま、影から先を描かずに未完了として止める（窓は途中の絵を残す）
+                raise PlusReplayIncomplete(layer,"塗りが確かめを通らないため、影・明暗へ進みません: "
+                                           +"、".join(check["problems"][:2]),steps[layer].copy())
             previous=steps[layer]
 
     initial=out

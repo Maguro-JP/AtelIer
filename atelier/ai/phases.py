@@ -4563,6 +4563,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         "ディテール": ("描き足す線を絞って進める", "形に沿う加筆に限定してやり直す"),
     }
 
+    def hold_phase(i, why, flaws):
+        """工程 i が検品を通らないまま、次の工程へ進めないときの保留（#451、#458、#453 の設計）。
+        回数や秒では切らず、進みが止まったときだけ呼ぶ。通らなかった絵と崩れは progress と工程の記録に残し（隠さない）、
+        作業は工程 i に入る前の土台（前の工程までの絵とレイヤー）へ戻して、再開で工程 i を描く所から続ける。
+        前は残った崩れを付けて先へ進み、人の欠けたアタリを線画でなぞり、通らない下塗りの上に影と明暗を描いた"""
+        label = names[i]
+        flaws = [str(f) for f in flaws if f]
+        remaining[f"{label}／保留"] = [f"{label}: {f}" for f in flaws]
+        message = f"「{label}」で{why}。先の工程へは進まずに保留として保存します。「再開」で「{label}」から続けます"
+        say(message + (": " + "、".join(flaws[:3]) if flaws else ""))
+        progress("paused", flaws)   # 通らなかった絵（記録の最後の絵）と崩れを、窓が読めるように先に書く
+        snapshot = entry.get(i)
+        if snapshot is not None:
+            st.clear()
+            st.update(snapshot)
+            st["layers"] = dict(snapshot["layers"])
+            close_rows(i)
+            visits[i] += 1   # 再開で同じ種から同じ絵を描かない
+            old = plan.need()
+            plan.restart(i, draws, items_by_phase, extra_by_phase)
+            plan.advance()   # 今の工程（済んだ）の次、工程 i の初めの工程から再開する
+            grew(old)
+        if pause_key:
+            checkpoint = dict(st)
+            checkpoint["layers"] = dict(st.get("layers") or {})
+            keep_pause(f"「{label}」が検品を通らないため保留", {"st": checkpoint})
+        raise pausekeep.Paused(message, pause_key)
+
     def recover_phase(failed_at, target, row, rejected=None, failures=()):
         """Return to the accepted input of the stage that owns the fix, then recheck.
         清書へ戻るときは、出力（rejected）と崩れ（failures）が前の戻りと同じなら、進みが止まったとみて戻らない（False）。
@@ -4589,6 +4617,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 flaw = f"「{failure_stage}」の崩れが「{stage}」の直しでも変わりません（同じ絵と同じ崩れ）"
                 remaining[failure_key] = [flaw]
                 row["recovery_stalled"] = True
+                if stage == "下塗り":
+                    # 通らない下塗りの上に影・明暗を描いても、下塗りの崩れは直らない（#451）。進みが止まったので保留にする
+                    hold_phase(target, "同じ直し方で同じ絵と同じ崩れが続き、下塗りが検品を通りません", [flaw, *map(str, failures)])
                 say(f"「{stage}」へ戻って直しても、前と同じ絵と同じ崩れになりました。進みが止まったので、残った崩れとして数えて先へ進みます")
                 return False
             seen.add(key)
@@ -4690,6 +4721,14 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                 summary += "。読めなかった検品 " + "、".join(unread[:3])
         say(f"「{names[i]}」の検品: " + summary)
         progress("drawing", left)
+        if prefer_quality and names[i] == "アタリ":
+            # 人数の崩れ（頼んだ人がそろっていない）は、線画から後の工程では直せない（形・数はアタリまでで直す）。
+            # 直しきれずに残ったら線画へ進まない（#458）。利用者が「このまま進む」を選んだ崩れは phase_left から外れている。
+            # 頼んだ物の「描かれていない」は関門にしない。アタリは色鉛筆の線だけなので、色や柄の物（赤いマフラーなど）は
+            # タグの模型が線から読めず、ほぼ毎回「描かれていない」と出る（線画・塗りの確かめで見る）
+            people = [f for f in phase_left.get(str(i), {}).get("人数", []) if not str(f).startswith("検品できませんでした")]
+            if people:
+                hold_phase(i, "頼んだ人数がそろわないまま直せませんでした", people)
         if confirm is None:
             return False
         ans = confirm(i, names[i], st.get("image"), row)
