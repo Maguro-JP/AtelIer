@@ -59,6 +59,16 @@ def run_pro(last="下塗り"):
     return ref, shown
 
 
+def shading(strokes, size) -> np.ndarray:
+    """線画の影・明暗のペンの斜線（what が「線で入れる影」。atelier/ai/ink_shadow.py）が描く画素"""
+    from atelier.paint.stroke_render import render
+
+    marks = [s for s in strokes if s.get("what") == "線で入れる影"]
+    if not marks:
+        return np.zeros(size[::-1], bool)
+    return np.asarray(render(marks, size).convert("L")) < 250
+
+
 class LineLayersHaveNoLitter(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -131,8 +141,11 @@ class LineLayersHaveNoLitter(unittest.TestCase):
         on &= free
         self.assertGreater(on.sum(), 20)
         for name in ("線画", "清書"):
-            img = self.shown[name][0].resize((w, h))
-            self.assertEqual(int((lm.ink(img) & on).sum()), 0, name)
+            img, strokes = self.shown[name]
+            img = img.resize((w, h))
+            # 線画の影・明暗のペンの斜線（0.1.352 で戻した「線で入れる影」）は、元の絵の暗い面に引く線で、目安の線の写しではない。
+            # 暗い面を目安の線が横切ると斜線の墨が目安の線の上に乗るので、斜線の画素は数えない（library/samples の人物の絵で、目安の線の上の墨 41 画素が全部斜線だった）
+            self.assertEqual(int((lm.ink(img) & on & ~shading(strokes, img.size)).sum()), 0, name)
         if "塗り" in self.shown:
             paint = np.asarray(self.shown["塗り"][0].convert("L").resize((w, h)), np.float32)
             raw = np.asarray(self.ref.convert("L"), np.float32)

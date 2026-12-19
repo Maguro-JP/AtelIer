@@ -291,10 +291,17 @@ class ProLayersWindowTest(unittest.TestCase):
             st = seen[key][0]
             self.assertEqual(st[len(base):], [("ラフ画", 0.15, False), ("アタリ", 0.4, False), ("線画", 1.0, True), ("塗り", 1.0, True)],
                              (key, st))
-        # 5. 色の工程では、見えている絵は工程の絵と同じ
+        # 5. 色の工程では、見えている絵は工程の絵と同じ。ただし工程の絵の主線（暗い細い線）は塗りに描かない
+        #    （線は線画・清書のレイヤーの物。0.1.355 の B-219 で layer_target が塗りの手本から線を除く）。
+        #    主線の所は、周りの面の色で埋まり、暗い線が塗りから現れないことを確かめる
         for key in ("5:下塗り", "6:影", "7:仕上げ"):
             _st, shown, img = seen[key]
-            self.assertLess(mad(shown, img), 1.0, key)
+            ink = np.asarray(img.convert("L")) < 60
+            a = np.asarray(shown.convert("RGB"), np.float32)
+            b = np.asarray(img.convert("RGB"), np.float32)
+            self.assertLess(float(np.abs(a - b)[~ink].mean()), 1.0, key)
+            self.assertGreater(float(np.asarray(shown.convert("L"))[ink].mean()), 120.0,
+                               f"{key}: 塗りから工程の絵の主線が現れた")
         # 6. 線画の時点の見えている絵も線画の絵に近い（薄いラフ・アタリが透ける分だけ違う）
         self.assertLess(mad(seen["4:線画"][1], SEQ[3][1]), 2.0)
         # 7. 線のレイヤーは線だけ: 透明な画素が大半で、不透明な所は線の暗い所
@@ -1212,6 +1219,21 @@ class LineLayerPaperTest(unittest.TestCase):
                     alpha = np.asarray(pro.line_layer(im, mono=mono))[..., 3]
                     self.assertEqual(int((alpha[line] > 0).sum()), int(line.sum()), mono)   # 線は全部残る
                     self.assertLess(float((alpha[~line] > 0).mean()), 0.01, mono)          # 線の無い所は透明
+
+
+class PaintTargetOneColorTest(unittest.TestCase):
+    """塗りの手本から線を除くとき、線の所は隣の面の色 1 つで埋め、2 つの面の色を混ぜた新しい色を作らない（#453 の
+    「下塗りは一色ずつ、面ごとに固有色」）。前は周りの画素の平均で埋め、髪と肌と線の交わる角に (172, 128, 100) が出て、
+    Plus の塗りの段に面の色でも紙の色でもない画素が残った（tests/test_plus_fill_gaps）"""
+
+    def test_lines_are_filled_with_one_neighbour_color(self):
+        from tests.test_plus_fill_gaps import figure
+        a = np.asarray(figure().convert("RGB"))
+        out = pro.without_lines(a)
+        self.assertGreater(int((out != a).any(axis=2).sum()), 0, "線を除いていない")
+        before = {tuple(c) for c in a.reshape(-1, 3)}
+        mixed = {tuple(c) for c in out.reshape(-1, 3)} - before
+        self.assertEqual(len(mixed), 0, sorted(mixed)[:5])
 
 
 @unittest.skipUnless(HAVE_SCIPY, "筆の運びは scipy で作る")
