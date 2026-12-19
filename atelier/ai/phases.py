@@ -936,7 +936,7 @@ def read_old_phases(saved: dict, names: list) -> dict:
        明暗（影の次の工程）も同じ形で後から足したので、明暗の無い版の記録は、影の後の番号を 1 つずつずらす。
        見分けは工程の数（visits の長さ）。足した順（清書、明暗）の後ろから、足りない数だけを差し込む。
     2. Issue #453 の前の 12 の工程（OLD_FULL）と線画だけの 5 つ（OLD_LINE）は、名前で今の番号へ移す（ラフ画 → 構図ラフ、
-       ディテール → 細部）。描き込みラフは前の記録に描く線が無いので差し込まない。細部はハイライトの後から下塗りの後へ
+       ディテール → 細部）。描き込みラフは、前の版のラフ画を描いていない記録にだけアタリの後へ差し込む（#491）。細部はハイライトの後から下塗りの後へ
        移ったので、まだ描いていない細部の工程は、今の工程より後の残りの中で、番号の順に並べ直す。
        前の版でディテールに付けていた仕上げの手法の工程は、仕上げへ移す"""
     if not isinstance(saved, dict) or "plan" not in saved or not isinstance(saved.get("visits"), list):
@@ -957,6 +957,16 @@ def read_old_phases(saved: dict, names: list) -> dict:
     to_new = {k: names.index(phase_name(name)) for k, name in enumerate(old) if phase_name(name) in names}
     _renumber(saved, lambda k: to_new.get(k, k), len(names), [to_new.get(k) for k in range(len(old))])
     steps = saved["plan"]["steps"]
+    if "描き込みラフ" in names and "構図ラフ" in names:
+        # 今の構図ラフは細部と調子の線（ROUGH_DETAIL_ONLY）を描き込みラフへ回す。旧版のラフ画をまだ描いていない記録は、
+        # 描き込みラフの工程が無いと、旧版のラフ画が描いていた細部と明暗の線を描かずに進む（#491）。
+        # ラフ画を描き終えた記録は細部まで描いてあるので足さない（二重に描かない）
+        rough, after = names.index("構図ラフ"), names.index("アタリ")
+        if any(s_.get("phase") == rough and s_.get("kind") == "draw" and s_.get("status") == "todo" for s_ in steps):
+            from atelier.ai.phase_plan import phase_steps
+            at = names.index("描き込みラフ")
+            last = max((k for k, s_ in enumerate(steps) if s_.get("phase") in (rough, after)), default=len(steps) - 1)
+            steps[last + 1:last + 1] = phase_steps(at, True, PHASE_ITEMS_OF("描き込みラフ"))
     if "細部" in names:
         for s_ in steps:
             if s_.get("kind") == "finish" and s_.get("phase") == names.index("細部"):
