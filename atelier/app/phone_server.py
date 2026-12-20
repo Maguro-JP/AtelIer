@@ -30,6 +30,9 @@ ICONS = {"/icon-180.png", "/icon-192.png", "/icon-512.png"}   # ホーム画面�
 DEFAULT_PORT = 8771   # Company は 8765、拡張の窓口は 8766・8768・8770 を使うので、重ならない番号にする
 MAX_ASK_BYTES = 4000   # 頼みの言葉は短い。大きな本文で糸を塞がれないように切る
 MAX_QUEUE = 5   # 描いている間に並べておける頼みの数。際限なく溜めない
+MAX_DO_BYTES = 2000   # 操作の口（/do）の本文。操作の名前と短い値だけなので小さく切る
+DO_OPS = frozenset({"way", "undo", "redo", "save"})   # スマホから PC の窓に頼める操作。ここに無い名前は 404 で断る
+DO_WAIT_S = 30   # 窓の操作が返るまで待つ秒。保存は裏の糸で PNG に書くので少しかかる（私の推測の上限）
 PAIR_WAIT_S = 120   # スマホの「つなぐ」を PC で受けるまで待つ秒。過ぎた頼みは捨てる（溜めない）
 MAX_PAIRS = 3   # 同時に待たせておける「つなぐ」の数。同じ Wi-Fi のだれかに PC の窓を出し続けさせない
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
@@ -109,12 +112,15 @@ class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
     def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None, name: str = "",
-                 on_pair=None):
+                 on_pair=None, on_command=None):
         self.on_ask = on_ask
         # スマホアプリの「つなぐ」（合言葉を知らないスマホ）を、画面の糸へ渡す橋。PC で利用者が「つなぐ」を押したときだけ
         # approve_pair(id, True) が呼ばれ、スマホに合言葉を渡す。無ければ /pair は閉じる
         self.on_pair = on_pair
         self._pairs: dict[str, dict] = {}
+        # スマホの操作（描き方を選ぶ・元に戻す・やり直す・保存）を画面の糸へ渡し、答え（dict）を待って返す口。
+        # 無ければ操作の口は閉じる（見るだけの受け口。Company の口など）
+        self.on_command = on_command
         self.name = name   # 同じ Wi-Fi の中で見つける名前（<name>.local）。mDNS の口が開けなかったときは空
         self.seen: list[str] = []   # 合言葉の合ったページを開いた相手の User-Agent。画面の糸が取り出して控えに書く
         self.on_stop = on_stop   # スマホの「止める」が押されたときに、画面の糸へ渡す橋（無ければ止める口は閉じる）
@@ -122,6 +128,7 @@ class PhoneServer:
         self.port = port
         self.host = host
         self._status: dict = {"title": "", "text": "", "busy": False}
+        self._extra: dict = {}   # 画面の糸が置く窓の様子（描き方の一覧・頼んだ言葉の履歴・元に戻せるか）
         self._images: list[str] = []
         self._queue: list[str] = []   # 描いている間に並べた頼み。画面の糸が、空いたときに先頭から取り出して描く
         self._now: str | None = None   # 描いている最中の絵（写しのファイル）の置き場所
@@ -133,8 +140,10 @@ class PhoneServer:
 
     # ---- 画面の糸から呼ぶ ----
     def put_status(self, title: str, text: str, busy: bool, images: list[str], now: str | None = None, current: str = "",
-                   now_rev: int = 0):
+                   now_rev: int = 0, extra: dict | None = None):
         with self._lock:
+            if extra is not None:
+                self._extra = dict(extra)
             self._status = {"title": title, "text": text, "busy": bool(busy)}
             self._images = [str(p) for p in images]
             self._now = str(now) if now else None
@@ -235,7 +244,9 @@ class PhoneServer:
     def _snapshot(self) -> dict:
         with self._lock:
             names = [Path(p).name for p in self._images]
-            out = dict(self._status, images=list(range(len(names))), names=names,
+            out = dict(self._extra)
+            out["control"] = self.on_command is not None
+            out.update(self._status, images=list(range(len(names))), names=names,
                        ids=[picture_id(p) for p in self._images],
                        queue=list(self._queue), current=self._current)
             now, rev = self._now, self._now_rev
@@ -378,6 +389,9 @@ class PhoneServer:
                 if path == "/stop":
                     self._stop()
                     return
+                if path == "/do":
+                    self._do()
+                    return
                 if path != "/ask":
                     self._send(404, "text/plain; charset=utf-8", b"not found")
                     return
@@ -403,6 +417,33 @@ class PhoneServer:
                     return
                 server.on_ask(text)
                 self._send(202, "text/plain; charset=utf-8", "受けました。PC の AtelIer が描きます".encode())
+
+            def _do(self):
+                """スマホの操作を窓に渡し、窓が返した答えをそのまま返す。答えの ok が偽なら 409 で、理由の文を付ける"""
+                if server.on_command is None:
+                    self._send(409, "text/plain; charset=utf-8", "この受け口では PC を操作できません".encode())
+                    return
+                size = int(self.headers.get("Content-Length") or 0)
+                if size <= 0 or size > MAX_DO_BYTES:
+                    self._send(400, "text/plain; charset=utf-8", "操作の中身が空か、長すぎます".encode())
+                    return
+                try:
+                    body = json.loads(self.rfile.read(size).decode("utf-8"))
+                except ValueError:
+                    body = None
+                op = body.get("op") if isinstance(body, dict) else None
+                if op not in DO_OPS:
+                    self._send(404, "text/plain; charset=utf-8", "知らない操作です".encode())
+                    return
+                value = body.get("value", "")
+                try:
+                    got = server.on_command(op, value if isinstance(value, str) else "")
+                except TimeoutError:
+                    self._send(504, "text/plain; charset=utf-8", "PC の AtelIer が答えませんでした。PC の画面を確かめてください".encode())
+                    return
+                got = dict(got or {})
+                self._send(200 if got.get("ok") else 409, "application/json; charset=utf-8",
+                           json.dumps(got, ensure_ascii=False).encode())
 
             def _stop(self):
                 """スマホの「止める」。描いている物を止め、並べた頼みも取り消す（止めたのに次が始まると、止めたことにならない）"""

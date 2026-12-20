@@ -76,20 +76,42 @@ button:disabled { opacity:.5; }
 #vnav { display:flex; gap:8px; padding:10px 12px; }
 #vnav button { flex:1; margin:0; padding:14px; font-size:16px; background:#2c2c2e; color:#fff; }
 #vnav button:disabled { opacity:.35; }
+/* PC を操作する所。描き方・元に戻す・やり直す・保存・頼み直す */
+#wayRow { display:flex; align-items:center; gap:8px; margin-top:8px; }
+#wayRow label { font-size:14px; color:var(--sub); white-space:nowrap; }
+#way { flex:1; min-width:0; padding:10px; font-size:16px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--fg); }
+#ops { display:flex; gap:8px; margin-top:8px; }
+#ops button { flex:1; margin:0; padding:12px 6px; font-size:15px; background:var(--card); color:var(--fg); border:1px solid var(--line); }
+#got { margin:6px 0 0; font-size:14px; }
+#got a { color:var(--accent); font-weight:700; }
+#bar { height:8px; margin-top:8px; border-radius:4px; background:var(--line); overflow:hidden; }
+#bar[hidden] { display:none; }
+#barFill { height:100%; width:0; background:var(--accent); transition:width .3s; }
+#eta { font-size:12px; color:var(--sub); margin-top:4px; }
+#hist { list-style:none; margin:0; padding:0; }
+#hist li { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--line); }
+#hist li:first-child { border-top:0; }
+#hist .t { flex:1; min-width:0; font-size:14px; overflow-wrap:anywhere; background:none; border:0; color:var(--fg); text-align:left;
+           padding:6px 0; margin:0; width:auto; font-size:15px; }
+#hist .again { width:auto; margin:0; padding:8px 12px; font-size:14px; }
 </style>
 </head>
 <body>
 <div id="pull" aria-hidden="true">下に引いて更新</div>
 <div class="head"><h1><b>A</b>tel<b>I</b>er-Remote</h1><div class="tools"><button id="refresh" type="button" title="PC の AtelIer から、今の進み具合と絵を取り直します（画面を下に引いても更新できます）">更新</button><button id="theme" type="button">テーマ: 自動</button></div></div>
 <textarea id="ask" placeholder="描いてほしい絵を書きます（例: 海辺で麦わら帽子の女の子）"></textarea>
+<div id="wayRow" hidden><label for="way">描き方</label><select id="way" title="PC の AtelIer の描き方を選びます（PC の窓の描き方の欄も同じに替わります）"></select></div>
 <button id="go">描く</button>
 <button id="stop" hidden>止める</button>
+<div id="ops" hidden><button id="undo" type="button" title="PC のキャンバスで、最後の操作を元に戻します（Ctrl+Z と同じ）">元に戻す</button><button id="redo" type="button" title="PC のキャンバスで、元に戻した操作をやり直します（Ctrl+Y と同じ）">やり直す</button><button id="save" type="button" title="PC のキャンバスの絵を、PC の描いた絵の置き場に保存し、ライブラリーに足します。保存した絵はスマホに受け取れます">保存</button></div>
 <p id="msg" aria-live="polite"></p>
+<p id="got" hidden></p>
 <p id="home" hidden>ホーム画面に入れると、アプリのように開けます（iPhone は Safari の共有から「ホーム画面に追加」、Android はメニューから「ホーム画面に追加」）。</p>
-<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="updated"></div>
+<div class="card"><h2>今の進み具合</h2><div id="title">待っています</div><div id="text"></div><div id="bar" hidden><div id="barFill"></div></div><div id="eta"></div><div id="updated"></div>
 <div id="current" hidden>今の頼み: <span id="currentText"></span></div>
 <div id="queueBox" hidden><h3>待ちの頼み（終わると順に描きます）</h3><ol id="queue"></ol></div>
 <img id="now" alt="今描いている絵" hidden><div id="nowCap" hidden>今描いている絵（描きかけ）</div></div>
+<div class="card" id="histCard" hidden><h2>前に頼んだ言葉（押すと書く欄に入ります）</h2><ul id="hist"></ul></div>
 <div class="card"><h2>出来た絵（押すと大きく見られます）</h2><div id="grid"></div><div id="empty">まだありません</div></div>
 <div id="viewer" hidden>
 <div id="vbar"><button id="vclose" type="button">← 一覧へ戻る</button><span id="vcount"></span><a id="vsave" href="#">保存</a></div>
@@ -112,17 +134,55 @@ if (HOST && location.host !== HOST && /^[0-9.]+(:[0-9]+)?$/.test(location.host))
 }
 const go = document.getElementById("go"), msg = document.getElementById("msg"), stopBtn = document.getElementById("stop");
 let shown = "", busy = false;
+async function sendAsk(text) {
+  go.disabled = true; msg.textContent = "送っています";
+  let ok = false;
+  try {
+    const r = await fetch("/ask" + q, {method:"POST", headers:{"Content-Type":"text/plain; charset=utf-8"}, body:text});
+    msg.textContent = await r.text();
+    ok = r.ok;
+  } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か、PC の AtelIer が起動しているか確かめてください"; }
+  go.disabled = false; poll(true);
+  return ok;
+}
 go.onclick = async () => {
   const ask = document.getElementById("ask");
   const text = ask.value.trim();
   if (!text) { msg.textContent = "描いてほしい絵を書いてください"; return; }
-  go.disabled = true; msg.textContent = "送っています";
+  if (await sendAsk(text)) ask.value = "";   // 届いたら欄を空にして、次の頼みをすぐ書けるようにする（届かなかったときは残す）
+};
+// ---- PC を操作する。窓が行った結果の文をそのまま出す（押しても何も起きないように見せない） ----
+const got = document.getElementById("got");
+async function doOp(op, value, btn) {
+  if (btn) btn.disabled = true;
+  msg.textContent = "PC に送っています";
+  let j = null;
   try {
-    const r = await fetch("/ask" + q, {method:"POST", headers:{"Content-Type":"text/plain; charset=utf-8"}, body:text});
-    msg.textContent = await r.text();
-    if (r.ok) ask.value = "";   // 届いたら欄を空にして、次の頼みをすぐ書けるようにする（届かなかったときは残す）
-  } catch (e) { msg.textContent = "PC の AtelIer に届きませんでした。同じ Wi-Fi か、PC の AtelIer が起動しているか確かめてください"; }
-  go.disabled = false; poll();
+    const r = await fetch("/do" + q, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({op: op, value: value || ""})});
+    const t = await r.text();
+    try { j = JSON.parse(t); } catch (e) { j = {ok: false, message: t}; }
+  } catch (e) { j = {ok: false, message: "PC の AtelIer に届きませんでした。同じ Wi-Fi か確かめてください"}; }
+  msg.textContent = j.message || (j.ok ? "しました" : "できませんでした");
+  if (btn) btn.disabled = false;
+  await poll(true);
+  return j;
+}
+const waySel = document.getElementById("way");
+let wayBusy = false;
+waySel.onchange = async () => { wayBusy = true; await doOp("way", waySel.value, waySel); wayBusy = false; };
+document.getElementById("undo").onclick = (e) => doOp("undo", "", e.currentTarget);
+document.getElementById("redo").onclick = (e) => doOp("redo", "", e.currentTarget);
+document.getElementById("save").onclick = async (e) => {
+  got.hidden = true;
+  const j = await doOp("save", "", e.currentTarget);
+  if (j && j.ok && j.id) {   // 保存した絵を、スマホに受け取るリンクを出す（サーバーが添付として返す）
+    got.textContent = "";
+    const a = document.createElement("a");
+    a.href = "/image/0" + q + "&id=" + encodeURIComponent(j.id) + "&dl=1";
+    a.textContent = "スマホに受け取る（" + (j.name || "絵") + "）";
+    a.setAttribute("download", j.name || "atelier.png");
+    got.appendChild(a); got.hidden = false;
+  }
 };
 stopBtn.onclick = async () => {
   stopBtn.disabled = true; msg.textContent = "止めています";
@@ -274,8 +334,45 @@ function poll(force) {
   })();
   return polling;
 }
+function showControls(s) {
+    const control = !!s.control;
+    document.getElementById("ops").hidden = !control;
+    const ways = s.ways || [];
+    document.getElementById("wayRow").hidden = !control || !ways.length;
+    const key = ways.map(w => w.value + "=" + w.label).join("|");
+    if (waySel.dataset.key !== key) {   // PC の窓の描き方の欄と同じ名前・同じ並びで作る
+      waySel.dataset.key = key; waySel.innerHTML = "";
+      for (const w of ways) { const o = document.createElement("option"); o.value = w.value; o.textContent = w.label; o.title = w.tip || ""; waySel.appendChild(o); }
+    }
+    if (!wayBusy && document.activeElement !== waySel && s.way) waySel.value = s.way;   // PC で替えたら、スマホにも出す
+    const u = document.getElementById("undo"), r = document.getElementById("redo");
+    u.disabled = !s.can_undo; r.disabled = !s.can_redo;
+    u.textContent = "元に戻す"; r.textContent = "やり直す";
+    const bar = document.getElementById("bar");
+    const pc = (busy && typeof s.percent === "number") ? s.percent : null;
+    bar.hidden = pc === null;
+    if (pc !== null) document.getElementById("barFill").style.width = Math.max(0, Math.min(100, pc)) + "%";
+    document.getElementById("eta").textContent = busy ? (s.eta || "") : "";
+    const hist = s.history || [], list = document.getElementById("hist");
+    document.getElementById("histCard").hidden = !hist.length;
+    const hkey = hist.map(h => (h.fav ? "*" : "") + h.text).join("|");
+    if (list.dataset.key !== hkey) {
+      list.dataset.key = hkey; list.innerHTML = "";
+      for (const h of hist) {
+        const li = document.createElement("li");
+        const t = document.createElement("button"); t.type = "button"; t.className = "t";
+        t.textContent = (h.fav ? "★ " : "") + h.text; t.title = "書く欄に入れます";
+        t.onclick = () => { const a = document.getElementById("ask"); a.value = h.text; a.focus(); };
+        const again = document.createElement("button"); again.type = "button"; again.className = "again";
+        again.textContent = "もう一度描く"; again.title = "この言葉で、PC の AtelIer にもう一度描くことを頼みます";
+        again.onclick = () => sendAsk(h.text);
+        li.appendChild(t); li.appendChild(again); list.appendChild(li);
+      }
+    }
+}
 function show(s, force) {
     busy = !!s.busy;
+    showControls(s);
     document.getElementById("title").textContent = s.title || (busy ? "描いています" : "待っています");
     document.getElementById("text").textContent = s.text || "";
     go.textContent = busy ? "並べて頼む" : "描く";   // 描いている間も、次の頼みを並べておける
