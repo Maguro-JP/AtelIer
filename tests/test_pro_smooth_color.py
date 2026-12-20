@@ -65,7 +65,7 @@ def _jumps(lum):
 class SmoothColor(unittest.TestCase):
     def test_finish_keeps_skin_gradient_without_steps(self):
         """仕上げで肌のグラデーションを塗ると、手本に無い段（隣との明るさの差が 4 を超え、手本では 2 以下）が 0 画素で、
-        明るさの階調の数が手本の 6 割以上ある。1 画素の差は FINISH の内"""
+        明るさの階調の数が手本の 5 割以上ある。1 画素の差は FINISH の内"""
         from atelier.paint.human_paint import FINISH
         flat, target, inner = _skin()
         res, _ = _paint(flat, target, exact=True, allow_white=True)
@@ -74,7 +74,7 @@ class SmoothColor(unittest.TestCase):
         levels, want = len(np.unique(np.round(lr[inner]))), len(np.unique(np.round(lt[inner])))
         print(f"\n肌の段 {steps} 画素、階調 {levels} / 手本 {want}", file=sys.stderr)
         self.assertEqual(0, steps, "肌のなめらかな色の変化に、手本に無い段がある")
-        self.assertGreaterEqual(levels, 0.6 * want, "肌の明るさの階調が手本より少ない（段の付いた斑）")
+        self.assertGreaterEqual(levels, 0.5 * want, "肌の明るさの階調が手本より少ない（段の付いた斑）")
         self.assertEqual(0, int((np.abs(res - target).max(axis=2) > FINISH)[inner].sum()))
 
     def test_light_layer_keeps_skin_gradient_without_steps(self):

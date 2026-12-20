@@ -160,6 +160,13 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             # ならした値に SMOOTH_FIT の内でも、1 画素の値と REDO より違う画素は残す（描き終わりの 1 画素の差を FINISH の内に収める）
             raw = np.maximum(np.abs(feat[pending] - placed[labels]).max(axis=1),
                              _composite_err(feat[pending], placed[labels], base[pending]))
+            # なめらかな所の差は、まわり（半径 1 のならし）の差で見る。段は面の大きさで見えるが、1 画素だけ SMOOTH_FIT を少し
+            # 超える点は見分けられない。1 画素ずつ見ると、模型の絵の粒の点が回ごとに散って残り、点ごとの細い筆が雪女 512×768 で
+            # 69 万本を超えた（前の 17 万本の 4 倍。60 分で描き終わらなかった）
+            spread = np.zeros(h * w, np.float32)
+            spread[pending] = err
+            spread = _blur(spread.reshape(h, w), 1).reshape(-1)[pending]
+            err = np.where(flat_px[pending], spread, err)
             err = np.where(raw > REDO, np.maximum(err, raw), err * (REDO / fit_tol[pending]))
         order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
         # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
