@@ -135,6 +135,19 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
     pos = None
     pending = np.flatnonzero(todo.reshape(-1))
     rnd, stuck = 0, False
+    # 仕上げ（exact）は、置いた色を重ねた見え方が手本と FINISH の内に収まるまで合わせる。比べる値（values）はレイヤーに置く
+    # 整数の (R, G, B, A) で、重ねた見え方と手本の差に丸めの分（VALUE_SLACK）が乗るので、その分だけ狭く合わせる。
+    # 前は REDO ちょうどまで許し、なめらかな所を SMOOTH_FIT で合わせるようにしてから、重ねた見え方が手本と 8 をわずかに超える
+    # 画素が残った（tests/test_pro_brush_one_color の仕上げの膜で 1〜3 画素。B-416）
+    redo = REDO - VALUE_SLACK if exact else REDO
+    # 仕上げのなめらかな所では、重ねた見え方に手本に無い段（隣との明るさの差が STEP_JUMP を超え、手本では STEP_FLAT 以下）が
+    # 残る画素も、次の回で塗り直す。画素ごとの差を FINISH の内に収めても、隣どうしが逆の向きに外れると段に見え、布・髪・背景の
+    # グラデーションに筆の跡の筋が残った（256×320 の布で、描き終わりの段 1,676 画素。B-418）
+    watch = exact and smooth
+    if watch:
+        comp = cur.reshape(-1, 3).astype(np.float32)
+        lum8 = np.array([0.299, 0.587, 0.114], np.float32)
+        glum = goal.reshape(-1, 3).astype(np.float32) @ lum8
     while len(pending) and (rnd < PASSES_MAX or exact):
         if stuck:
             # 色を足しても残りが減らない: 残りの画素の値ごとに 1 色にする（1 本のストロークに 1 色のまま、手本に合わせ切る）
@@ -167,7 +180,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             spread[pending] = err
             spread = _blur(spread.reshape(h, w), 1).reshape(-1)[pending]
             err = np.where(flat_px[pending], spread, err)
-            err = np.where(raw > REDO, np.maximum(err, raw), err * (REDO / fit_tol[pending]))
+            err = np.where(raw > redo, np.maximum(err, raw), err * (redo / fit_tol[pending]))
         order = np.argsort(-np.bincount(labels, minlength=len(centers)), kind="stable")
         # 色を足す回（2 回目から）は細い筆だけで塗る（残りは選んだ色と違う所の小さな集まり）
         sizes = SIZES if rnd == 0 else ()
@@ -183,7 +196,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
-        left = pending[err > REDO]
+        left = pending[err > redo]
+        if watch:
+            rgba = np.array(chosen, np.float32)[labels]
+            al = rgba[:, 3:4] / 255.0
+            comp[pending] = base[pending] * (1 - al) + rgba[:, :3] * al
+            left = np.union1d(left, _step_pixels(comp @ lum8, glum, flat_px, h, w))
         if stuck and len(left) >= len(pending):
             break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
         stuck = rnd >= PASSES_MAX and len(left) >= len(pending)
@@ -191,10 +209,35 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
         rnd += 1
 
 
+STEP_JUMP = 4    # _step_pixels: 重ねた見え方で、隣との明るさの差がこれを超える所を段とみる（測る物差しと同じ）
+STEP_FLAT = 2    # _step_pixels: 手本で隣との明るさの差がこれ以下の所だけ見る（手本にある縁は段にしない）
+
+
+def _step_pixels(lum: np.ndarray, glum: np.ndarray, flat_px: np.ndarray, h: int, w: int) -> np.ndarray:
+    """重ねた見え方の明るさ lum（h*w）に、手本 glum に無い段のある画素の番号。段の両側のうち、手本との差の大きい方を返す。
+    見るのは手本のなめらかな所（flat_px）だけ"""
+    lm, gm, fm = lum.reshape(h, w), glum.reshape(h, w), flat_px.reshape(h, w)
+    err = np.abs(lm - gm)
+    out = np.zeros((h, w), bool)
+    for ax in (0, 1):
+        jr = np.abs(np.diff(lm, axis=ax))
+        jt = np.abs(np.diff(gm, axis=ax))
+        a = [slice(None)] * 2
+        b = [slice(None)] * 2
+        a[ax], b[ax] = slice(None, -1), slice(1, None)
+        a, b = tuple(a), tuple(b)
+        step = (jr > STEP_JUMP) & (jt <= STEP_FLAT) & fm[a] & fm[b]
+        first = err[a] >= err[b]
+        out[a] |= step & first
+        out[b] |= step & ~first
+    return np.flatnonzero(out.reshape(-1))
+
+
 PALETTE_ERR = 0.03   # 色を選ぶ回で、選んだ色と FINISH より違う画素の割合がこれ以下になるまで色を増やす（私の推測）
 PALETTE_K = (6, 10, 16, 24, 32, 48, 64)   # 試す色の数（私の推測）
 PASSES_MAX = 3       # 色を選ぶ回の数（1 回目と、色を足す 2 回）。残りが無くなるまで回すと、仕上げで 1 画素ずつの点の
                      # ストロークが 3,979 → 10,224 本に増えた（剣士 877×620。細部の差は 4.47 → 4.21 だけ）
+VALUE_SLACK = 1      # 仕上げで、レイヤーに置く値の丸めが重ねた見え方に足す差の見込み（0〜255。私の推測）
 REDO = FINISH        # 選んだ色とこれより違う画素だけ、次の回で色を足す（細部の色を手本に近づける。剣士の塗りで細部の差 3.46 → 2.45）
 SETTLE = 2 * FINISH  # 面をならすとき、まわりの多い色に移してよい色の差（私の推測）
 
