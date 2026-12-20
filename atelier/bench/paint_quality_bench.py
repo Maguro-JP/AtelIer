@@ -307,16 +307,197 @@ def measure_speed(fast: bool = False) -> dict:
     return out
 
 
+# ---- 本物の入力の知らせ（ペンタブレットとマウス）で描く ----
+# 上の live は押す・動かす・離すの関数をじかに呼ぶ。下は Qt の入力の知らせ（QTabletEvent・QMouseEvent）を作って
+# キャンバスの tabletEvent・mouse*Event へ渡す。筆圧の曲線・手ぶれ補正・入り抜きのように、知らせを受け取る所で掛かる物を測るため
+_PEN = None
+
+
+def _pen_device():
+    global _PEN
+    if _PEN is None:
+        from PySide6.QtGui import QInputDevice, QPointingDevice
+        _PEN = QPointingDevice("bench pen", 1, QInputDevice.DeviceType.Stylus, QPointingDevice.PointerType.Pen,
+                               QInputDevice.Capability.Position | QInputDevice.Capability.Pressure, 1, 3)
+    return _PEN
+
+
+def _view_pos(c: Canvas, x: float, y: float) -> QPointF:
+    return c.viewportTransform().map(QPointF(x, y))
+
+
+def tablet_live(c: Canvas, pts, pressures, brush: str = "Gペン", size: int = 20, color: str = "#000000"):
+    """ペンタブレットの知らせで 1 本の線を描く。離す知らせの筆圧は 0（本物のペンと同じ）"""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QTabletEvent
+    c.set_brush(brush)
+    c.size = size
+    c.color = QColor(color)
+    dev = _pen_device()
+
+    def send(kind, q, pr, buttons):
+        v = _view_pos(c, *q)
+        c.tabletEvent(QTabletEvent(kind, dev, v, v, float(pr), 0.0, 0.0, 0.0, 0.0, 0.0, Qt.NoModifier, Qt.LeftButton, buttons))
+    send(QEvent.TabletPress, pts[0], pressures[0], Qt.LeftButton)
+    for q, pr in zip(pts[1:], pressures[1:]):
+        send(QEvent.TabletMove, q, pr, Qt.LeftButton)
+    send(QEvent.TabletRelease, pts[-1], 0.0, Qt.NoButton)
+
+
+def mouse_live(c: Canvas, pts, brush: str = "Gペン", size: int = 12, color: str = "#000000"):
+    """マウスの知らせで 1 本の線を描く"""
+    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtGui import QMouseEvent
+    c.set_brush(brush)
+    c.size = size
+    c.color = QColor(color)
+
+    def ev(kind, q, button, buttons):
+        v = _view_pos(c, *q)
+        return QMouseEvent(kind, v, v, v, button, buttons, Qt.NoModifier)
+    c.mousePressEvent(ev(QEvent.MouseButtonPress, pts[0], Qt.LeftButton, Qt.LeftButton))
+    for q in pts[1:]:
+        c.mouseMoveEvent(ev(QEvent.MouseMove, q, Qt.NoButton, Qt.LeftButton))
+    c.mouseReleaseEvent(ev(QEvent.MouseButtonRelease, pts[-1], Qt.LeftButton, Qt.NoButton))
+
+
+def wobble(i: int, amp: float) -> float:
+    """決まった揺れ（乱数を使わない）。周期の違う 3 つの波を足し、手のふるえとペンの読み取りのむらに見立てる"""
+    return amp * (0.5 * math.sin(i * 1.7) + 0.3 * math.sin(i * 0.61 + 1.0) + 0.2 * math.sin(i * 3.3 + 2.0))
+
+
+def width_along_x(a: np.ndarray, x0: int, x1: int) -> np.ndarray:
+    return a[:, x0:x1].sum(axis=0)
+
+
+def measure_pressure_curve(size: int = 20) -> dict:
+    """筆圧の効き方。ペンタブレットで筆圧を 0 から 1 へ上げた線の、筆圧ごとの太さ（いちばん太い所に対する割合 %）。
+    pressure_curve（キャンバスの筆圧の曲線）を変えた値も並べる"""
+    xs = [100.0 + 2.0 * i for i in range(201)]
+    pr = [i / 200 for i in range(201)]
+    out = {}
+    for curve in (None, 0.5, 1.0, 2.0):
+        c = canvas()
+        if curve is not None:
+            if not hasattr(c, "pressure_curve"):
+                out[f"curve_{curve}"] = "無い"
+                continue
+            c.pressure_curve = curve
+        tablet_live(c, [(x, 300.0) for x in xs], pr, brush="Gペン", size=size)
+        w = width_along_x(alpha_of(c.layers[1].image), 0, 800)
+        full = float(w[480:495].mean())
+        at = {}
+        for p in (0.1, 0.25, 0.5, 0.75):
+            x = int(100 + 400 * p)
+            at[str(p)] = round(100 * float(w[x - 2:x + 3].mean()) / max(full, 1e-9), 1)
+        out["default" if curve is None else f"curve_{curve}"] = at
+    return out
+
+
+def measure_pressure_jitter(size: int = 20) -> dict:
+    """読み取りのむらのある筆圧（0.5 の前後に ±0.1 の揺れ。2 画素おき）で引いた線の、太さのむら（%）と隣の列との差の最大（画素）"""
+    xs = [100.0 + 2.0 * i for i in range(201)]
+    pr = [0.5 + wobble(i, 0.1) for i in range(201)]
+    c = canvas()
+    tablet_live(c, [(x, 300.0) for x in xs], pr, brush="Gペン", size=size)
+    w = width_along_x(alpha_of(c.layers[1].image), 160, 460)
+    return {"width_cv_pct": round(float(100 * w.std() / max(w.mean(), 1e-9)), 2),
+            "width_step_max_px": round(float(np.abs(np.diff(w)).max()), 3)}
+
+
+def _taper_lengths(w: np.ndarray, x0: int, x1: int) -> dict:
+    """線の太さの並び w（x0〜x1 が線）の、入り（始めから太さの 90% に届くまで）と抜き（90% を切ってから終わりまで）の長さ（画素）"""
+    seg = w[x0:x1]
+    full = float(np.median(seg[len(seg) // 3: 2 * len(seg) // 3]))
+    thick = np.flatnonzero(seg >= 0.9 * full)
+    if thick.size == 0:
+        return {"entry_px": None, "exit_px": None}
+    return {"entry_px": int(thick[0]), "exit_px": int(len(seg) - 1 - thick[-1]),
+            "start_width_pct": round(100 * float(seg[:3].mean()) / max(full, 1e-9), 1),
+            "end_width_pct": round(100 * float(seg[-3:].mean()) / max(full, 1e-9), 1)}
+
+
+def measure_taper() -> dict:
+    """入りと抜き。マウス（筆圧なし）で Gペン・筆ペンを真っすぐ引いた線と、ペンタブレットで筆圧を上げて下げた線"""
+    out = {}
+    pts = [(100.0 + 5.0 * i, 300.0) for i in range(81)]   # 100〜500
+    for brush in ("Gペン", "筆ペン"):
+        c = canvas()
+        mouse_live(c, pts, brush=brush, size=12)
+        w = width_along_x(alpha_of(c.layers[1].image), 0, 800)
+        out[f"mouse_{brush}"] = _taper_lengths(w, 100, 501)
+    pr = [min(1.0, 4 * min(i, 80 - i) / 80) for i in range(81)]
+    c = canvas()
+    tablet_live(c, pts, pr, brush="Gペン", size=12)
+    w = width_along_x(alpha_of(c.layers[1].image), 0, 800)
+    out["tablet_Gペン"] = _taper_lengths(w, 100, 501)
+    # ペンタブレットで描いたあとのマウスの線（前のペンの筆圧が残っていないか）
+    c = canvas()
+    tablet_live(c, pts, [0.6] * len(pts), brush="ペン", size=12)
+    c.layers[1].image.fill(0)
+    mouse_live(c, pts, brush="筆", size=12)
+    w = width_along_x(alpha_of(c.layers[1].image), 0, 800)
+    a = alpha_of(c.layers[1].image)[300, 200:400]
+    out["mouse_after_tablet_筆"] = {"width_px": round(float(np.median(w[200:400])), 2),
+                                    "centre_alpha_pct": round(100 * float(np.median(a)), 1)}
+    c = canvas()
+    mouse_live(c, pts, brush="筆", size=12)
+    w = width_along_x(alpha_of(c.layers[1].image), 0, 800)
+    a = alpha_of(c.layers[1].image)[300, 200:400]
+    out["mouse_only_筆"] = {"width_px": round(float(np.median(w[200:400])), 2),
+                            "centre_alpha_pct": round(100 * float(np.median(a)), 1)}
+    return out
+
+
+def measure_stabilizer() -> dict:
+    """手ぶれ補正。揺れ（±3 画素）のある真っすぐな線の中心の揺れ（画素）と、半径 120 の円を、入力の間隔を
+    2 画素と 8 画素（ペンタブレットとマウスの速さの違い）で描いたときの縮み（画素）。縮みが間隔で変わると、
+    同じ強さでも機械と速さで効きが変わる"""
+    out = {}
+    for strength in (0, 20, 50):
+        row = {}
+        c = canvas()
+        c.stabilizer = strength
+        pts = [(100.0 + 3.0 * i, 300.0 + wobble(i, 3.0)) for i in range(201)]
+        mouse_live(c, pts, brush="ペン", size=4)
+        a = alpha_of(c.layers[1].image)
+        ys = np.arange(a.shape[0])[:, None] + 0.5
+        col = a[:, 160:640]
+        centre = (col * ys).sum(axis=0) / np.maximum(col.sum(axis=0), 1e-9)
+        row["wobble_rms_px"] = round(float(np.sqrt(((centre - 300.0) ** 2).mean())), 3)
+        row["end_gap_px"] = round(float(700 - np.flatnonzero(a.max(axis=0) > 0.5).max()), 1)
+        for gap in (2.0, 8.0):
+            c = canvas()
+            c.stabilizer = strength
+            n = int(2 * math.pi * 120 / gap)
+            ring = [(400 + 120 * math.cos(2 * math.pi * k / n), 300 + 120 * math.sin(2 * math.pi * k / n)) for k in range(n + 1)]
+            mouse_live(c, ring, brush="ペン", size=4)
+            a = alpha_of(c.layers[1].image)
+            yy, xx = np.nonzero(a > 0.5)
+            r = np.hypot(xx + 0.5 - 400, yy + 0.5 - 300)
+            sel = (np.arctan2(yy + 0.5 - 300, xx + 0.5 - 400) % (2 * math.pi)) > 1.0   # 描き始めの近くは除く
+            row[f"ring_shrink_gap{int(gap)}_px"] = round(float(120 - np.median(r[sel])), 2)
+        out[f"strength_{strength}"] = row
+    return out
+
+
+def run_tools() -> dict:
+    """道具の欄で変えられる物（筆圧の曲線・手ぶれ補正・入り抜き）の測り"""
+    return {"pressure_curve": measure_pressure_curve(), "pressure_jitter": measure_pressure_jitter(),
+            "taper": measure_taper(), "stabilizer": measure_stabilizer()}
+
+
 def run(fast: bool = False) -> dict:
     return {"smoothness": measure_smoothness(), "edges": measure_edges(), "spacing": measure_spacing(),
             "pressure": measure_pressure(), "eraser": measure_eraser(), "fill": measure_fill(),
-            "view": {"x0.25": measure_view(0.25), "x0.5": measure_view(0.5)}, "speed": measure_speed(fast)}
+            "view": {"x0.25": measure_view(0.25), "x0.5": measure_view(0.5)}, "speed": measure_speed(fast),
+            "tools": run_tools()}
 
 
 def main(argv: list[str]) -> int:
     fast = "--fast" in argv
     paths = [a for a in argv if not a.startswith("--")]
-    result = run(fast)
+    result = run_tools() if "--tools" in argv else run(fast)
     text = json.dumps(result, ensure_ascii=False, indent=1)
     if paths:
         with open(paths[0], "w", encoding="utf-8") as f:

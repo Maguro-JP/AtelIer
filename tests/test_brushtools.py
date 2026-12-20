@@ -219,9 +219,18 @@ class NewToolsTest(unittest.TestCase):
         c = w.canvas
         w.stabilizer.setValue(25)   # 強さは 0〜100。25 は前の 0〜20 の段の 5 と同じ効き
         self.assertEqual(c.stabilizer, 25)
+        # 入力が進んだ長さ（画面の画素）で寄せる。強さ 25 は 15 画素で 1 - 1/e だけ追いつく（入力の点の間隔によらない）
+        import math
+        from atelier.paint.canvas import STABILIZER_PX
         c.steady = QPointF(0, 0)
+        c._steady_in = QPointF(0, 0)
         p = c.steadied(QPointF(60, 0))
-        self.assertAlmostEqual(p.x(), 10.0)                              # 1/6 だけ近づく
+        self.assertAlmostEqual(p.x(), 60 * (1 - math.exp(-60 * c.zoom() / (25 * STABILIZER_PX))))
+        c.steady = QPointF(0, 0)
+        c._steady_in = QPointF(0, 0)
+        for x in range(2, 62, 2):                                        # 同じ長さを細かい点で進めても、遅れはほぼ同じ
+            q = c.steadied(QPointF(x, 0))
+        self.assertLess(abs((60 - q.x()) - 25 * STABILIZER_PX / c.zoom()), 2.0)
         w.tool_actions["pen"].trigger()
         jag = [(20 + i * 8, 100 + (12 if i % 2 else -12)) for i in range(18)]
         drag(c, jag)

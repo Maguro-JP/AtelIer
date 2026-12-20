@@ -499,7 +499,7 @@ class LayerPanel(QWidget):
         layer = self.canvas.layers[i]
         visible = item.checkState() == Qt.Checked
         if visible != layer.visible:
-            self.canvas.set_visible(i, visible)
+            self.canvas.set_visible(i, visible, record=True)
         if item.text().strip() and item.text() != layer.name:
             # 一覧の中で一覧を作り直すと、編集中の項目を消して落ちることがあるので、あとで描き直す
             name = item.text()
