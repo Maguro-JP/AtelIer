@@ -2682,3 +2682,10 @@
 - 直し: allowBackup を true にし、Android 11 以前の fullBackupContent（res/xml/backup_rules.xml）と 12 以降の dataExtractionRules（res/xml/data_extraction_rules.xml）に remote.xml だけを載せる
 - 試験: tests/test_remote_settings_backup.py（直す前は 3 件とも落ち、直したあと 3 件とも通る）
 - 残り: Android の戻しは、バックアップを取った APK と署名が合うときだけ働く。鍵が版ごとに変わる間は、入れ直しで戻らない。実機では確かめていない
+
+## B-428 スマホのアプリ（AtelIer-Remote）からは PC の絵を見る以外にほとんど何もできず、PC と連動しない
+- 重さ: 重い／状態: 直した（claude/FIX-remote-control）／見つけた日: 2026-12-20／知った所: 利用者の報告（今のスマホ版は見る以外に何もできない）
+- 原因: スマホのページ（atelier/app/phone_page.py）と受け口（atelier/app/phone_server.py）が持つ PC への口は、描く言葉を送る /ask と止める /stop の 2 つだけだった。描き方を選ぶ、元に戻す・やり直す、保存して受け取る、前に頼んだ言葉から頼み直す口が無く、スマホからは PC の窓をほとんど動かせなかった。進みも見出しと文だけで、割合と残りの目安を出していなかった
+- 直し: 合言葉と同じ Wi-Fi の決まりを通した操作の口 /do を足した（描き方・元に戻す・やり直す・保存）。窓に触るのは画面の糸だけにし、サーバーの糸は橋に載せて答えを待つ（atelier/app/window/phone.py の _phone_command と _phone_do）。描き方の一覧は窓の描き方の欄（way_pick）から名前も並びもそのまま読み、スマホの側で名前を作らない。保存は PC の描いた絵の置き場に PNG で書いてライブラリーに足し、スマホは添付で受け取る。前に頼んだ言葉は窓の書く欄の下のボタンと同じ並びで出し、「もう一度描く」で /ask に送る。進みの割合と残りの目安は窓の進みの表示から写す
+- 試験: tests/test_remote_control.py（合言葉なし・違い・Wi-Fi の外は全部の操作を断り、窓の操作を呼ばない。本物の窓で描き方の欄・元に戻す・やり直す・保存が動く。スマホの大きさの Chrome でボタンを押して PC の窓が動き、結果の文が返る）
+- 残り: 実機の Android・iPhone と本物の Wi-Fi、本物の絵の模型では確かめていない（試験の模型と offscreen の窓、headless の Chrome で確かめた）

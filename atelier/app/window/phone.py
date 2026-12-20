@@ -10,7 +10,9 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QDialog
 
 from atelier.app import phone_link
+from atelier.app.phone_server import DO_WAIT_S
 from atelier.app.phone_server import PhoneServer
+from atelier.app.phone_server import picture_id
 from atelier.app.phone_server import lan_address
 
 TOKEN_KEY = "phone/token"   # 前の版が合言葉を置いていた QSettings の鍵。今は phone.json に移し、読むのは引き継ぎのときだけ
@@ -28,6 +30,7 @@ class PhoneAsks(QObject):
     """サーバーの糸から届いた頼みを、画面の糸へ渡す橋。窓と同じだけ生きる"""
     asked = Signal(str)
     stopped = Signal()   # スマホの「止める」。止める処理そのものは窓の stop（緊急停止）と同じ物を使う
+    command = Signal(object)   # スマホの操作 (名前, 値, 答えの箱)。窓の操作は画面の糸でだけ行う
 
 
 class NowWriter:
@@ -146,12 +149,13 @@ class PhoneMixin:
             self._phone_bridge = PhoneAsks(self)
             self._phone_bridge.asked.connect(self._phone_asked, Qt.QueuedConnection)
             self._phone_bridge.stopped.connect(self._phone_stopped, Qt.QueuedConnection)
+            self._phone_bridge.command.connect(self._phone_do, Qt.QueuedConnection)
             self._phone_timer = QTimer(self)
             self._phone_timer.setInterval(STATUS_IDLE_MS)
             self._phone_timer.timeout.connect(self._phone_status)
         info = self.phone_info()
         self._phone = PhoneServer(self._phone_bridge.asked.emit, info["token"], port=int(info.get("port") or 0) or 8771,
-                                  on_stop=self._phone_bridge.stopped.emit)
+                                  on_stop=self._phone_bridge.stopped.emit, on_command=self._phone_command)
         url = self._phone.start()
         if info.get("port") != self._phone.port:
             info["port"] = self._phone.port
@@ -245,6 +249,135 @@ class PhoneMixin:
         self.stop()
         self._phone_status()
 
+    # ---- スマホからの操作。サーバーの糸は頼みを橋に載せて待つだけで、窓に触るのは画面の糸（_phone_do）だけ ----
+    def _phone_command(self, op: str, value: str) -> dict:
+        """サーバーの糸から呼ぶ。画面の糸が答えを置くまで待ち、来なければ TimeoutError"""
+        box = {"done": threading.Event(), "out": None}
+        self._phone_bridge.command.emit((op, value, box))
+        if not box["done"].wait(DO_WAIT_S):
+            raise TimeoutError(op)
+        return box["out"]
+
+    def _phone_do(self, payload):
+        op, value, box = payload
+
+        def reply(ok: bool, message: str, **more):
+            box["out"] = dict(more, ok=ok, message=message)
+            box["done"].set()
+            if ok:
+                self.statusBar().showMessage("スマホから: " + message, 5000)   # PC の前の人にも、スマホで何をしたかが分かるように
+            self._phone_status()
+        try:
+            if op == "way":
+                self._phone_do_way(value, reply)
+            elif op in ("undo", "redo"):
+                self._phone_do_undo(op, reply)
+            elif op == "save":
+                self._phone_do_save(reply)
+            else:
+                reply(False, "知らない操作です")
+        except Exception as e:   # noqa: BLE001  落ちてもスマホに理由を返し、サーバーの糸を待たせ続けない
+            if not box["done"].is_set():
+                reply(False, f"PC で失敗しました（{e}）")
+
+    def _phone_ways(self) -> list[dict]:
+        """PC の窓の描き方の欄にある描き方を、そのままの名前と説明で並べる（スマホの側で名前を作らない）"""
+        pick = getattr(self, "way_pick", None)
+        if pick is None:
+            return []
+        return [{"value": str(pick.itemData(i)), "label": pick.itemText(i),
+                 "tip": str(pick.itemData(i, Qt.ToolTipRole) or "")} for i in range(pick.count())]
+
+    def _phone_do_way(self, value: str, reply):
+        pick = getattr(self, "way_pick", None)
+        ways = {w["value"]: w["label"] for w in self._phone_ways()}
+        if pick is None or value not in ways:
+            reply(False, "その描き方は PC の窓にありません")
+            return
+        self.choose_way(value)   # 窓の描き方の欄を替える（PC で選んだときと同じ _pick_way を通る）
+        note = "（描いている絵は受け付けた描き方のまま描き、次の頼みから変わります）" if getattr(self, "thread", None) else ""
+        reply(pick.currentData() == value, f"描き方を「{ways[value]}」にしました{note}", way=value)
+
+    def _phone_do_undo(self, op: str, reply):
+        c = self.canvas
+        if op == "undo":
+            can = bool(c.undo_stack) or (c.tool == "redpen" and bool(c.redpen.marks))
+            name = c.undo_names[-1] if c.undo_stack and c.undo_names else ""
+            if not can:
+                reply(False, "戻せる操作がありません")
+                return
+        else:
+            can = bool(c.redo_stack) or (c.tool == "redpen" and bool(c.redpen.undone))
+            name = c.redo_names[-1] if c.redo_stack and c.redo_names else ""
+            if not can:
+                reply(False, "やり直せる操作がありません")
+                return
+        action = getattr(self, "shared", {}).get(op)
+        if action is not None:
+            action.trigger()   # メニューの「元に戻す」「やり直す」と同じ操作を押す
+        else:
+            (c.undo if op == "undo" else c.redo)()
+        word = "元に戻しました" if op == "undo" else "やり直しました"
+        reply(True, word + (f"（{name}）" if name else ""))
+
+    def _phone_do_save(self, reply):
+        """今のキャンバスの絵を、PC の描いた絵の置き場に PNG で保存し、ライブラリーに足す。スマホはその絵を受け取れる"""
+        import time
+        from pathlib import Path
+        c = self.canvas
+        if not c.layers:
+            reply(False, "保存する絵がありません")
+            return
+        img = c.flatten().copy()   # 画面の糸で写しを取り、PNG に書くのは裏の糸（書く間に筆を止めない）
+        out = Path(self.settings.get("output_dir")) / time.strftime("%Y-%m-%d")
+        path = out / f"{time.strftime('%Y%m%d-%H%M%S')}-remote.png"
+
+        def work():
+            out.mkdir(parents=True, exist_ok=True)
+            if not img.save(str(path), "PNG"):
+                raise OSError("PNG に書けませんでした")
+
+        def done(err):
+            if isinstance(err, BaseException):
+                reply(False, f"保存できませんでした（{err}）")
+                return
+            item = {}
+            try:
+                item = self.library.add_work(str(path)) if hasattr(self, "library") else {}
+            except OSError:
+                item = {}
+            if item and hasattr(self, "library_panel"):
+                self.library_panel.add(item)
+            self._phone_status()   # スマホが受け取れるよう、出来た絵の一覧に今すぐ載せる
+            saved = str(item.get("path") or path)
+            reply(True, f"PC に保存しました（{path.name}）", id=picture_id(saved), name=path.name)
+        self.in_background(work, done, "スマホからの保存")
+
+    def _phone_extra(self) -> dict:
+        """スマホに見せる窓の様子。描き方の一覧と今の描き方、頼んだ言葉の履歴、元に戻す・やり直すができるか、進みの割合"""
+        out: dict = {"ways": self._phone_ways()}
+        pick = getattr(self, "way_pick", None)
+        out["way"] = str(pick.currentData()) if pick is not None else ""
+        # PC の書く欄の下のボタンと同じ並び（描くワードに登録した言葉、直近の言葉の順）
+        recent, favs = getattr(self, "recent_prompts", None), getattr(self, "favorite_prompts", None)
+        fav = list(favs()) if callable(favs) else []
+        out["history"] = [{"text": t, "fav": True} for t in fav] + \
+            [{"text": t, "fav": False} for t in (recent() if callable(recent) else []) if t not in fav][:20]
+        c = getattr(self, "canvas", None)
+        if c is not None and hasattr(c, "undo_stack"):
+            out["can_undo"] = bool(c.undo_stack) or (c.tool == "redpen" and bool(c.redpen.marks))
+            out["can_redo"] = bool(c.redo_stack) or (c.tool == "redpen" and bool(c.redpen.undone))
+            out["undo_name"] = c.undo_names[-1] if c.undo_stack and c.undo_names else ""
+            out["redo_name"] = c.redo_names[-1] if c.redo_stack and c.redo_names else ""
+        popup = getattr(self, "progress_popup", None)
+        bar = getattr(popup, "bar", None)
+        pulse = getattr(popup, "pulse", None)
+        # 工程の数が分からない間（帯が自分で動いている間）は割合を出さない（動く帯の値は進みではない）
+        out["percent"] = bar.value() if bar is not None and not (pulse is not None and pulse.isActive()) else None
+        eta = getattr(popup, "eta", None)
+        out["eta"] = eta.text() if eta is not None else ""
+        return out
+
     def _phone_now_writer_get(self) -> NowWriter:
         writer = getattr(self, "_phone_now_writer", None)
         if writer is None:
@@ -318,7 +451,7 @@ class PhoneMixin:
         now = self._phone_now_path() if busy else None
         writer = getattr(self, "_phone_now_writer", None)
         server.put_status(title, text, busy, paths, now=now, current=current,
-                          now_rev=writer.revision() if now and writer is not None else 0)
+                          now_rev=writer.revision() if now and writer is not None else 0, extra=self._phone_extra())
         timer = getattr(self, "_phone_timer", None)
         want = STATUS_BUSY_MS if busy else STATUS_IDLE_MS
         if timer is not None and timer.interval() != want:
