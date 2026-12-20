@@ -4859,6 +4859,34 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                        line, gone.convert("L"))
         return pt.line_kept(line, ref), pt.line_kept(line, cur), ref
 
+    def note_line_lost(i, ref):
+        """線の見張りが工程 i の出力を捨てた理由（線の消えた所）を、工程 i の直しの側へ渡す（keep_guarded_lines）。
+        前は理由を捨てて工程の入り口へ戻るだけだったので、戻った工程は同じ直しを同じ所に掛けて同じ線を消し、
+        見張りがまた捨てる輪になった（仕上げの無限ループの元）。捨てるたびに消えた所を足していくので、守る所は減らない"""
+        line = (st.get("layers") or {}).get("清書")
+        cur = st.get("image")
+        if line is None or cur is None or ref is None:
+            return 0
+        lost = pt.line_lost(line, ref, cur)
+        for gone in st.get("text_erased") or []:
+            # 頼んでいない文字を消した所は線として守らない（line_drop と同じ）
+            if gone.size == cur.size:
+                import numpy as np
+                lost &= ~(np.asarray(gone.convert("L")) > 0)
+        had = memo.setdefault("guard_lost", {}).get(i)
+        if had is not None and had.shape == lost.shape:
+            lost = lost | had
+        memo["guard_lost"][i] = lost
+        return int(lost.sum())
+
+    def keep_guarded_lines(i, before, img):
+        """工程 i の出口の線の見張りが前に捨てた所（note_line_lost）では、新しい絵の線を before より薄くしない。
+        返り値は (絵, 戻した画素の数)。見張りが捨てていない工程と、捨てた所の無い絵は、そのまま返す"""
+        lost = (memo.get("guard_lost") or {}).get(i)
+        if lost is None or img is None or before is None or img is before:
+            return img, 0
+        return pt.keep_lines_at(img, before, lost)
+
     def line_guard(i, row):
         """奇麗な線を後の工程で壊さない。線画から後の工程の出口で、清書のレイヤーの線が絵の中に残っている割合（pt.line_kept）を
         工程の入り口の絵と比べ、LINE_KEPT_DROP より下がっていたら、その工程の出力を採らずに入り口の絵で進む（門と同じ考え）。
@@ -4872,8 +4900,30 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if after_k >= before_k - LINE_KEPT_DROP:
             return
         gate_log.append({"where": f"「{names[i]}」の出口（線）", "why": [f"線画の線が残る割合 {before_k:.3f} → {after_k:.3f}"]})
+        lost_px = note_line_lost(i, ref)
+        gate_log[-1]["lost"] = lost_px
+        ent = (entry.get(i) or {}).get("image")
+        cur = st["image"]
+        mended, back_px = keep_guarded_lines(i, ent, cur)
+        if back_px:
+            # 捨てる前に、捨てる理由（線の消えた所）だけを工程の入り口の線へ戻して測り直す。戻すのは消えた線の芯とその 1 画素の内で、
+            # 暗い方を採るだけなので、この工程が描いた色や直しはそのまま残る。見張りの基準は同じ（LINE_KEPT_DROP）で、
+            # 通らなければ前と同じく出力を捨てる。前は理由を捨てて入り口へ戻るだけで、戻った工程が同じ直しで同じ線を消し、輪になった
+            st["image"] = mended
+            again_k = line_drop(i)
+            if again_k is not None and again_k[1] >= again_k[0] - LINE_KEPT_DROP:
+                gate_log[-1]["mended"] = {"px": back_px, "line_kept": round(again_k[1], 3)}
+                row["numbers"]["line_kept"] = round(again_k[1], 3)
+                row["line_mended"] = back_px
+                say(f"「{names[i]}」で線画の線が消えた所（{back_px} 画素）を、工程の入り口の線へ戻しました"
+                    f"（残る割合 {before_k:.0%} → {after_k:.0%} → {again_k[1]:.0%}）")
+                if row.get("image"):
+                    row["image"] = save_img(mended, i, names[i])
+                return
+            st["image"] = cur
         previous, correction = guard_fallback(i, ref)
-        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}")
+        say(f"「{names[i]}」で線画の線が消えたので（残る割合 {before_k:.0%} → {after_k:.0%}）、{correction}"
+            + (f"。次の直しでは、消えた {lost_px} 画素の線を残します" if lost_px else ""))
         st["image"] = previous   # 門: この工程が崩した出力は採用せず、検品前の絵へ戻す
         row["line_back"] = [round(before_k, 3), round(after_k, 3)]
         if row.get("image"):
@@ -5622,6 +5672,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         make_checklist(row)   # アタリを描き始める前に、アタリで確かめる物を一覧にする
                     got = drawer[i](visits[i])
                     before, img = st.get("image"), got.get("image")
+                    img, _kept_lines = keep_guarded_lines(i, before, img)
                     gate_base = got.get("gate_base", before)
                     if got.get("gate", True) and gate_base is not None:
                         # 下塗りでは線の紙と色を比べず、線を戻す加工の前に採った色を基準にする。
@@ -5715,6 +5766,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         candidate, strokes, reason = finish_recipes.render_pass(
                             op, before, ref, reserve=reserve_paper, conservative=retry,
                         )
+                        candidate, _kept_lines = keep_guarded_lines(i, before, candidate)
                         out = admit(before, candidate, op.label, skip=LINE_SKIP if op.key in ("hard", "tint") else ())
                         if strokes and out is not before and out.tobytes() != before.tobytes():
                             st["image"] = out  # 門（admit）が採用した仕上げの絵
@@ -6151,6 +6203,12 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                 dd = diff(cur, tried, mask)
                                 # 小さなゴミは全体の差が小さいので、囲みの中の差で変わったかを見る
                                 changed = (dd["inside"] or 0) >= 10
+                        if tried is not None and dd is not None and tried is not cur:
+                            tried, kept_lines = keep_guarded_lines(i, cur, tried)
+                            if kept_lines and tried.tobytes() == cur.tobytes():
+                                # 線の見張りが前に捨てた所の線を残すと、この直しで変わる所が無くなった（同じ崩れを作る直しだった）
+                                tried = cur
+                                changed = False
                         if tried is not None and dd is not None and tried is not cur:
                             # 門: 模型を使わない直し（回す・太らせる・消す・埋める・光を置く）も、前より汚くなるなら採らない
                             gated = admit(cur, tried, f"「{item}」の直し（{mend_name}）")
