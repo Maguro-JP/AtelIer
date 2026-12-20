@@ -318,13 +318,28 @@ class ProToolDrawMixin:
         below_rgb = below.convert("RGB")
         sample_rgb = sample.convert("RGB")
 
-        before = qimage_to_pil(canvas.flatten(without=hide)).convert("RGB")
+        # 直しのレイヤーは立てたばかりで透明なので、今の見え方は下の見え方と同じ（重ね直さない。下の base_below の重ねの分を
+        # 画面のスレッドで増やさない。B-204 の「応答なし」）
+        before = below_rgb if mend else qimage_to_pil(canvas.flatten(without=hide)).convert("RGB")
         size = canvas.size_px()
+        # 塗りの直しの手本は、初めの塗りと同じ下の見え方（塗りと前の直しのレイヤーを除いた、線と紙の見え方）で求める。
+        # 塗りの手本の決まり（B-363・B-369）は「下の見え方が紙か」で、外の縁と面の間の紙のぼけを面の色で埋めるかや、線の下を
+        # 何で埋めるかを分ける。下塗りの色を含めた見え方で求めると、そこが紙の白や紙と面の混ざった色のまま手本に残り、
+        # 半透明の直しのレイヤーが塗った色の境に白い膜を置いた（白い線。B-402）
+        base_below = below_rgb
+        if mend and kind == "塗り":
+            own = [x for x in canvas.layers if any(x is v for k, v in live.items() if k == kind or k.startswith(f"{kind}（直し"))]
+            base_below = qimage_to_pil(canvas.flatten(without=[layer, *hide, *own])).convert("RGB")
 
         def target():
-            got = pro.layer_target(kind, sample_rgb, below_rgb, fill).convert("RGB")
+            got = pro.layer_target(kind, sample_rgb, base_below, fill).convert("RGB")
             if ink is not None and ink[0].shape == (got.height, got.width):
                 got = pro.fill_under_lines(got, *ink)
+            if mend and base_below is not below_rgb:
+                # 初めの塗りなら塗らずに下の見え方のまま残す画素（手本が線と紙の見え方と同じ所）は、直しでも今の見え方のまま残す
+                # （下塗りが塗った色の上に、線や紙の色を置かない）
+                g, b0 = np.asarray(got), np.asarray(base_below)
+                got = Image.fromarray(np.where((g == b0).all(axis=2)[..., None], np.asarray(before), g).astype(np.uint8))
             if mend:
                 # 直した囲みも裏のスレッドで求める（ならしを絵全体に 3 回かけ、1024×1536 で 1 秒ほどかかる）。
                 # 前は画面のスレッドで求め、直しの工程の移り目に窓が 1.5 秒ほど止まった（応答なし。B-204）
