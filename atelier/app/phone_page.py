@@ -224,6 +224,9 @@ const POLL_BUSY_MS = 1000, POLL_IDLE_MS = 3000, FETCH_TIMEOUT_MS = 8000;
 let pollTimer = 0, polling = null, again = false, lastOk = 0;
 let nowImg = document.getElementById("now");
 let nowRev = "", nowWant = "", nowLoading = false;
+// 待つ間に入ったら、持っている絵は前の作品の物。次の作品の絵を読み終えるまでは出さない（#582）。
+// nowGen は待つ間に入るたびに進め、前の作品の読み込みが遅れて届いても、今の作品の絵として扱わない
+let nowFresh = false, nowGen = 0;
 function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(() => poll(), ms); }
 function hhmmss(t) { const d = new Date(t); return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":"); }
 function loadNow(rev, force) {
@@ -231,15 +234,17 @@ function loadNow(rev, force) {
   nowWant = force ? rev + "#" + Date.now() : rev;
   if (nowLoading) return;   // 読み終えたら、待っている一番新しい物を読む
   nowLoading = true;
-  const want = nowWant;
+  const want = nowWant, gen = nowGen;
   const img = new Image();
   img.id = "now"; img.alt = "今描いている絵";
   const done = (ok) => {
     nowLoading = false;
-    if (ok) {
-      img.hidden = nowImg.hidden;
+    if (ok && gen === nowGen) {
+      nowFresh = true;
+      img.hidden = !busy;
       nowImg.replaceWith(img); nowImg = img;   // 読み終えた絵と入れ替える（読みかけの絵や壊れた絵の印を出さない）
       nowRev = want.split("#")[0];
+      document.getElementById("nowCap").hidden = !busy;
     }
     if (nowWant !== want) loadNow(nowWant.split("#")[0], nowWant.includes("#"));
   };
@@ -285,9 +290,13 @@ function show(s, force) {
     for (const t of queue) { const li = document.createElement("li"); li.textContent = t; qList.appendChild(li); }
     const nowCap = document.getElementById("nowCap");
     if (busy && s.now) {   // 描いている最中の絵そのもの（PC のキャンバスに今見えている絵）。替わったときだけ読み直す
-      nowImg.hidden = false; nowCap.hidden = false;
+      nowImg.hidden = !nowFresh; nowCap.hidden = !nowFresh;   // 今の作品の絵が 1 枚も届いていない間は出さない
       loadNow(String(s.now_rev || ""), force);
-    } else { nowImg.hidden = true; nowCap.hidden = true; nowRev = ""; }
+    } else {
+      nowImg.hidden = true; nowCap.hidden = true; nowRev = "";
+      if (nowFresh || nowLoading) nowGen++;
+      nowFresh = false;
+    }
     const ids = s.ids || [];
     const key = ids.join("|");
     if (key !== shown || force) {
