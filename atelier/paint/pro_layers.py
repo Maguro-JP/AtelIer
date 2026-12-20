@@ -215,6 +215,9 @@ def tool_parts(tag: dict, size, canvas_size) -> list | None:
     return [(main, ~given)] + parts
 
 
+PLAN_WIDE = 4.0   # 描く側のストロークの太さを、道具の実物の幅の何倍まで受けるか（鉛筆のラフ画 5 画素を受ける。私の推測）
+
+
 def stroke_ops(tag: dict, size, canvas_size, tool: str, color=None) -> list | None:
     """線の工程の印に付いたストローク（描く側が人の描く順に並べた、形の流れに沿った長い線）を、そのままの順で道具の操作
     （tool_ops.Op）にする。座標は工程の絵（size）からキャンバス（canvas_size）へ、fit と同じく縦横比を保って真ん中に移す。
@@ -225,6 +228,7 @@ def stroke_ops(tag: dict, size, canvas_size, tool: str, color=None) -> list | No
     「ブロックで描くな、プリンターみたいにするな」）"""
     from atelier.paint import tool_motion
     from atelier.paint.tool_ops import Op
+    from atelier.paint.tool_player import PIXEL_CENTER
     strokes = [s for s in (tag or {}).get("strokes") or () if s.get("points")]
     if kind_of(tag) not in LINE_KINDS or not strokes:
         return None
@@ -236,11 +240,18 @@ def stroke_ops(tag: dict, size, canvas_size, tool: str, color=None) -> list | No
     for s in strokes:
         t = s.get("tool") if s.get("tool") in tool_motion.TOOLS else tool
         lo, hi = tool_motion.size_range_px(t, px_mm)
-        pts = np.asarray([(p[0] * k + ox, p[1] * k + oy) for p in s["points"]], np.float64)
+        # ストロークの点は描く側の筆（stroke_render）の座標で、画素 i は i〜i+1 の連続の座標。操作の点は画素の番号で、
+        # 道具が画素の真ん中（+PIXEL_CENTER）へ寄せて引く。寄せる分を引いておかないと、窓の線が手本の線から右下へ半画素ずれ、
+        # 手本と比べた描き足しが、線の片側に沿って短い切れ端を何百本も重ね、線がガタガタになった（B-400）
+        pts = np.asarray([(p[0] * k + ox - PIXEL_CENTER, p[1] * k + oy - PIXEL_CENTER) for p in s["points"]], np.float64)
         pr = np.asarray([p[2] if len(p) > 2 else 1.0 for p in s["points"]], np.float64)
         width = float(s.get("width") or hi) * k
         c = tuple(color) if color is not None else tuple(s.get("color") or (40, 40, 40))
-        ops.append(Op(t, c, max(lo, min(hi, width)), pts, pr, "line"))
+        # 太さは描く側が決めた太さ（実物の寸法に、小さい絵で紙の目に割れない下限を足した物。scene_strokes の PENCIL_MM・PENCIL_FLOOR）を
+        # そのまま使う。手本の絵はこの太さで描いてある。道具の実物の幅（hi）で細く切ると、窓の線が手本より細く（細いペン 1.6 → 1 画素、
+        # 鉛筆 5 → 1.4 画素）なり、足りない縁を描き足しが短い切れ端で埋め、点で描いたガタガタの線になった。上は面を塗る太さで
+        # 線を引かないよう、実物の幅の PLAN_WIDE 倍で抑える
+        ops.append(Op(t, c, max(lo, min(hi * PLAN_WIDE, width)), pts, pr, "line"))
     return ops
 
 
