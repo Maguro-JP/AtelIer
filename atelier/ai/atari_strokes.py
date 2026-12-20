@@ -946,7 +946,7 @@ def _part_legs(traces, H):
 def _leg_joints(trace, hip, H):
     """たどった脚（_trace_leg）と腰の関節から、(膝, 足首) を返す。読めなければ None。
     足首: 脚の先（足の裏）から上へ ANKLE_SEARCH 頭の間で、区間が一番細い行（同じ細さなら一番下）の真ん中。
-    膝: 腰の関節から足首までの、たどった真ん中の線が、腰と足首を結ぶ直線から一番離れた点（曲げた膝）。離れが KNEE_BEND 頭より小さい
+    膝: たどった真ん中の線が、たどり始めと足首を結ぶ直線から一番離れた点（曲げた膝）。離れが KNEE_BEND 頭より小さい
     （伸びた脚）なら、腰と足首の真ん中の高さの行の真ん中"""
     import math
     if len(trace) < 3 or trace[-1][0] - trace[0][0] < 1.0 * H:
@@ -959,10 +959,14 @@ def _leg_joints(trace, hip, H):
     ay, ar = max(((yy, r) for yy, r in zone if r[1] - r[0] <= least + max(1.0, ANKLE_SAME * least)), key=lambda t: t[0])
     ankle = ((ar[0] + ar[1]) / 2, float(ay))
     mids = [((r[0] + r[1]) / 2, float(yy)) for yy, r in trace if yy <= ay]
-    dx, dy = ankle[0] - hip[0], ankle[1] - hip[1]
+    # 曲がりは、たどり始め（股の下の太もも）から足首までの直線から測る。腰の関節の列は脚の上に無いことがあり（開いた脚）、
+    # 腰から測るとたどり始めの点が一番離れて、膝を股のすぐ下に置いた（構えの手本）
+    top = mids[0]
+    dx, dy = ankle[0] - top[0], ankle[1] - top[1]
     ln = math.hypot(dx, dy) or 1.0
-    far = max(mids, key=lambda p: abs((p[0] - hip[0]) * dy - (p[1] - hip[1]) * dx) / ln)
-    if abs((far[0] - hip[0]) * dy - (far[1] - hip[1]) * dx) / ln >= KNEE_BEND * H:
+    inner = [p for p in mids if top[1] + 0.3 * H <= p[1] <= ankle[1] - 0.3 * H] or mids
+    far = max(inner, key=lambda p: abs((p[0] - top[0]) * dy - (p[1] - top[1]) * dx) / ln)
+    if abs((far[0] - top[0]) * dy - (far[1] - top[1]) * dx) / ln >= KNEE_BEND * H:
         knee = far
     else:
         ky = (hip[1] + ankle[1]) / 2
@@ -1154,49 +1158,44 @@ def mask_frame(base, frame):
                 continue   # 上の関節の真下から大きく外れる区間は、脚ではなく裾や持ち物
             store["右"], store["左"] = (float(rx), float(yy)), (float(lx), float(yy))
             src[name] = "mask"
-    if any(knees[sd] is None or ankles[sd] is None for sd in ("右", "左")):
-        # 真下の高さの比で読めなかった脚（開いた脚・曲げた脚・横向きで前後に出した脚）は、股の下の 2 本の脚の区間から主役の形の上で
-        # 1 本ずつたどって、足首（足の先の上の一番細い所）と膝（曲がった所）を測る。前は膝と足首を腰の真下の高さの比で探し、
-        # 腰の列から外れた区間を裾や持ち物とみて捨てたので、足を開いた構えと歩く人の脚に膝と足首の印が無かった
-        near = {sd: hips[sd][0] for sd in ("右", "左")}
-        px = np.asarray(base.convert("RGB"), dtype=float)
-        hrow = m[int(hip_y), int(hips["右"][0]):int(hips["左"][0]) + 1]
-        body_c = np.median(px[int(hip_y), int(hips["右"][0]):int(hips["左"][0]) + 1][hrow], 0) if hrow.any() else None
-        traces = {}
-        end = int(min(h - 1, (foot if foot is not None else bottom) - 1.0 * H))
-        # 脚のたどり始めは、腰の下で、その側の脚の区間が見つかり、腰の行の体の色に近く（椅子の脚を脚としない）、
-        # たどると頭 2 個より長く続く（白い下着が紙と同じ色で主役の形に穴が開き、股の上で脚が 2 本に見える行から始めると、
-        # 穴の縁ですぐ切れた。構えの手本）最初の行
-        for idx, sd in ((0, "右"), (1, "左")):
-            for yy in range(int(hip_y + 0.3 * H), end, max(1, int(0.1 * H))):
-                got_ = legs_at(yy, hx, near)
-                if len(got_) != 2:
-                    continue
-                r = got_[idx]
-                if abs((r[0] + r[1]) / 2 - near[sd]) > 1.0 * H:
-                    continue
-                q = (r[1] - r[0]) // 4
-                if body_c is not None and float(np.abs(np.median(px[yy, r[0] + q:r[1] - q + 1], 0) - body_c).max()) > LEG_COLOR:
-                    continue
-                tr = _trace_leg(m, yy, r, H, px)
-                if tr[-1][0] - tr[0][0] >= 2.0 * H:
-                    traces[sd] = tr
-                    break
-        if len(traces) == 2:
-            _part_legs(traces, H)
-        if traces:
-            for sd in traces:
-                if knees[sd] is not None and ankles[sd] is not None:
-                    continue
-                got_ = _leg_joints(traces[sd], hips[sd], H)
-                if got_ is None:
-                    continue
-                if knees[sd] is None:
-                    knees[sd] = got_[0]
-                    src["膝"] = "trace"
-                if ankles[sd] is None:
-                    ankles[sd] = got_[1]
-                    src["足首"] = "trace"
+    # 脚は、股の下の 2 本の脚の区間から主役の形の上で 1 本ずつたどって、足首（足の先の上の一番細い所）と膝（曲がった所）を測る。
+    # たどれた脚はこちらを取り、たどれない脚だけ上の高さの比の物を残す。前は膝と足首を腰の真下の高さの比だけで探し、腰の列から外れた
+    # 区間を裾や持ち物とみて捨てたので、足を開いた構えに膝と足首の印が無く、曲げた脚（歩く人）の膝を曲がりの無い高さに置いた
+    near = {sd: hips[sd][0] for sd in ("右", "左")}
+    px = np.asarray(base.convert("RGB"), dtype=float)
+    hrow = m[int(hip_y), int(hips["右"][0]):int(hips["左"][0]) + 1]
+    body_c = np.median(px[int(hip_y), int(hips["右"][0]):int(hips["左"][0]) + 1][hrow], 0) if hrow.any() else None
+    traces = {}
+    end = int(min(h - 1, (foot if foot is not None else bottom) - 1.0 * H))
+    # 脚のたどり始めは、腰の下で、その側の脚の区間が見つかり、腰の行の体の色に近く（椅子の脚を脚としない）、
+    # たどると頭 2 個より長く続く（白い下着が紙と同じ色で主役の形に穴が開き、股の上で脚が 2 本に見える行から始めると、
+    # 穴の縁ですぐ切れた。構えの手本）最初の行
+    for idx, sd in ((0, "右"), (1, "左")):
+        for yy in range(int(hip_y + 0.3 * H), end, max(1, int(0.1 * H))):
+            got_ = legs_at(yy, hx, near)
+            if len(got_) != 2:
+                continue
+            r = got_[idx]
+            if abs((r[0] + r[1]) / 2 - near[sd]) > 1.0 * H:
+                continue
+            q = (r[1] - r[0]) // 4
+            if body_c is not None and float(np.abs(np.median(px[yy, r[0] + q:r[1] - q + 1], 0) - body_c).max()) > LEG_COLOR:
+                continue
+            tr = _trace_leg(m, yy, r, H, px)
+            if tr[-1][0] - tr[0][0] >= 2.0 * H:
+                traces[sd] = tr
+                break
+    if len(traces) == 2:
+        _part_legs(traces, H)
+    if traces:
+        for sd in traces:
+            got_ = _leg_joints(traces[sd], hips[sd], H)
+            if got_ is None:
+                continue
+            knees[sd] = got_[0]
+            src["膝"] = "trace"
+            ankles[sd] = got_[1]
+            src["足首"] = "trace"
     # 肘・手首: 主役の形で測り直した肩と腰から、腕をたどり直す（figure_guess.trace_arms）。見当の目印の腕は、顔の肌の大きさの比で
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
