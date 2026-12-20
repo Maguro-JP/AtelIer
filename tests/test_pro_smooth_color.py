@@ -110,6 +110,28 @@ class SmoothColor(unittest.TestCase):
         # 人物の外（紙）には何も置かない
         self.assertEqual(0, int(layer[:30, :, 3].sum()))
 
+    def test_finish_keeps_grainy_cloth_without_steps_after_rounding(self):
+        """仕上げ（exact）で、粒のある下の見え方（平らな面と膜）の上に、粒のある布の襞の手本を塗ると、描いたあとの見え方に
+        手本に無い段が 0 画素。段の見張りが物差しと同じ 4 ちょうどで見ると、見込みでは 4 の内の差が、置く値と下の見え方の丸めで
+        描いたあとに 4 を超え、この手本で 16 画素の点が残った（256×320 の窓の布で 161 画素。B-422）"""
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        rng = np.random.default_rng(3)
+        t = (0.5 + 0.5 * np.sin((xx + 0.35 * yy) / 11.0))[..., None]
+        c0, c1 = np.array((110, 20, 30), np.float32), np.array((225, 70, 80), np.float32)
+        target = np.round(np.clip(c0 + (c1 - c0) * t + rng.normal(0, 1.2, (H, W, 1)), 0, 255))
+        band = np.minimum((t[..., 0] * 4).astype(int), 3)
+        flat = np.zeros_like(target)
+        for b in range(4):
+            flat[band == b] = target[band == b].mean(axis=0)
+        below = np.round(np.clip(flat * (1 - 0.25 * t) + rng.normal(0, 1.5, (H, W, 1)), 0, 255))
+        res, _ = _paint(below, target, exact=True, allow_white=True)
+        lr, lt = res @ LUM, target @ LUM
+        inner = np.zeros((H, W), bool)
+        inner[2:-2, 2:-2] = True
+        steps = int((inner & (_jumps(lr) > 4) & (_jumps(lt) <= 2)).sum())
+        print(f"\n粒のある布の仕上げの段 {steps} 画素", file=sys.stderr)
+        self.assertEqual(0, steps, "仕上げが、丸めで 4 を超える段を粒のある布に残した")
+
 
 if __name__ == "__main__":
     unittest.main()
