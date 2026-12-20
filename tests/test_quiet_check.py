@@ -9,6 +9,7 @@ import os
 from unittest import mock
 
 from PIL import Image, ImageDraw
+from PySide6.QtCore import QObject, Slot
 from PySide6.QtWidgets import QApplication, QDialog
 
 from atelier.ai import phases
@@ -26,6 +27,20 @@ CHECK_TEXT = ("見る物", "崩れは見つかりませんでした", "の検品
 # 描いている間に会話に出してよい文の数。描きます・直しが要った工程・未完成の保存先・描き終わりの結果の 4 つまで
 SAID_LIMIT = 4
 NOTES_LIMIT = 2   # 「知らせ」のタブに残る通知。描き終わりの 1 件（と筆の失敗の 1 件）まで
+
+
+class StatusRelay(QObject):
+    """窓の知らせ（job.status）を画面のスレッドで受ける口。job.status.connect(w.on_status) は、つないだ時の w.on_status に
+    つながる。素の関数（lambda や入れ子の関数）を差すと受け手の QObject が無いので、描く裏のスレッドで直に呼ばれ、
+    画面の部品を裏のスレッドから触って、まれに malloc_consolidate で落ちた（B-412）。QObject の口を差せば画面のスレッドへ回る"""
+
+    def __init__(self, receive):
+        super().__init__()
+        self.receive = receive
+
+    @Slot(str)
+    def on_status(self, msg):
+        self.receive(msg)
 
 
 class QuietCheckFlow(Flow):
@@ -66,7 +81,8 @@ class QuietCheckFlow(Flow):
             log.append({"msg": msg, "checking": checking(msg), "canvas": self.snapshot(), "dialogs": self.dialogs(),
                         "marks": len(self.w.canvas.redpen.marks), "detail": self.w.activity.detail.text(),
                         "state": self.w.activity.state.text()})
-        self.w.on_status = record
+        self.relay = StatusRelay(record)
+        self.w.on_status = self.relay.on_status
         return log
 
     def assert_quiet(self, log, said_before, notes_before):

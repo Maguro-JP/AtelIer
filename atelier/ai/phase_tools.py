@@ -1616,6 +1616,14 @@ def detached(image) -> dict:
         if grown.sum() == joined.sum():
             break
         joined = grown
+    # 鉛筆の輪郭は 1 本の閉じた線にならず、薄い所が抜けて数本の塊に分かれる。一番大きい塊だけで内側を埋めると、頭の中の目まで
+    # 「体から離れた物」と数え、どの工程でも直らない崩れとして最後の検品まで持ち越した（B-408。試験の流れのアタリで、
+    # 頭の輪郭の中の両目 (54,24)-(60,32)・(67,24)-(73,32) を 2 個と数えた）。塊の中心から上下左右に伸ばした 4 本が
+    # どれも主役の線（つながっている物とみなした塊）に当たる物は、輪郭の中にあるとみなす
+    def enclosed(k):
+        ys, xs = np.nonzero(lab == k)
+        cy, cx = int(ys.mean()), int(xs.mean())
+        return bool(joined[cy, :cx].any() and joined[cy, cx + 1:].any() and joined[:cy, cx].any() and joined[cy + 1:, cx].any())
     boxes = []
     for k, sl in enumerate(objs, 1):
         if k == big or sl is None:
@@ -1624,7 +1632,7 @@ def detached(image) -> dict:
         if (sizes[k - 1] <= DUST_MAX_PIXELS
                 and max(box[3] - box[1], box[2] - box[0]) <= max(3, min(h, w) * DUST_SIZE_MOST)):
             continue   # ゴミの大きさの物は、ゴミの方で扱う
-        if filled[sl][lab[sl] == k].all():
+        if filled[sl][lab[sl] == k].all() or enclosed(k):
             continue   # 主役の輪郭の内側の線は、離れた物ではない
         if box[2] - box[0] >= w * DETACH_SPAN_MOST or box[3] - box[1] >= h * DETACH_SPAN_MOST:
             continue   # 絵の端から端まで渡る線は背景（床・壁・扉の線）で、体から離れた部位ではない
@@ -2399,6 +2407,103 @@ def flip_view(image, box) -> dict:
     a = np.asarray(face, dtype=np.float32)
     b = np.asarray(ImageOps.mirror(face), dtype=np.float32)
     return {"readable": True, "asym": round(float(np.abs(a - b).mean()) / 255, 3)}
+
+
+FLIP_TARGET = 0.9   # 反転の直しで寄せる先: 物差しの線（FLIP_MOST）のこの割合まで下げる。線の際で止めると、測り直しの丸めで線を越えて戻る（私の推測）
+
+
+def _box_weight(size, box, feather):
+    """囲みの中を 1、外を 0、縁を feather 画素でなめらかに落とした重み（h, w）"""
+    import numpy as np
+    from scipy import ndimage
+    w, h = size
+    x0, y0, x1, y1 = (int(round(v)) for v in box)
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    m = np.zeros((h, w), np.float32)
+    if x1 <= x0 or y1 <= y0:
+        return m
+    m[y0:y1, x0:x1] = 1.0
+    if feather > 0:
+        inner = ndimage.binary_erosion(m > 0, iterations=feather)
+        dist = ndimage.distance_transform_edt(~inner)
+        m = np.where(m > 0, np.clip(1.0 - dist / (feather + 1), 0.0, 1.0), 0.0).astype(np.float32)
+        m[inner] = 1.0
+    return m
+
+
+def restore_boxes_from_reference(image, reference, boxes):
+    """囲みの中を手本（土台の絵）の画素に戻す。縁は数画素でなめらかにつなぐ。囲みの外は 1 画素も変えない。
+    返すのは (絵, 変えた画素の数)。手本の大きさが違えば合わせる"""
+    import numpy as np
+    from PIL import Image
+    if reference is None or not boxes:
+        return image, 0
+    ref = reference.convert("RGB")
+    if ref.size != image.size:
+        ref = ref.resize(image.size, Image.Resampling.LANCZOS)
+    cur = np.asarray(image.convert("RGB"), np.float32)
+    r = np.asarray(ref, np.float32)
+    feather = max(1, round(min(image.size) * 0.01))
+    weight = np.zeros(cur.shape[:2], np.float32)
+    for b in boxes:
+        weight = np.maximum(weight, _box_weight(image.size, b, feather))
+    # 今の絵の線（明るさ 80 未満）は手本へ戻しても薄めない。手本（土台の絵）には線画・清書の線が無いので、そのまま戻すと
+    # 囲みの中の線が消え、工程の出口の見張りが「線画の線が消えた」として出力ごと採らず、同じ直しを繰り返した（B-412）
+    line = (cur @ np.array([0.299, 0.587, 0.114], np.float32) < 80)[..., None]
+    r = np.where(line, np.minimum(cur, r), r)
+    out = np.clip(np.rint(cur + weight[..., None] * (r - cur)), 0, 255).astype(np.uint8)
+    changed = int((out != cur.astype(np.uint8)).any(axis=2).sum())
+    return (Image.fromarray(out, "RGB") if changed else image), changed
+
+
+def symmetrize_face(image, box, most=FLIP_MOST):
+    """反転して見るの崩れを直す。顔の囲みの中を、反転した顔との平均へ寄せる。寄せる強さは、測り直した差が
+    most × FLIP_TARGET 以下になる一番小さい値を選ぶ（寄せすぎて顔を左右同じにしない）。囲みの外は変えない。
+    返すのは (絵, 変えた画素の数, 直した後の差)。読めない囲みは (絵, 0, None)"""
+    import numpy as np
+    from PIL import Image
+    before = flip_view(image, box)
+    if not before.get("readable"):
+        return image, 0, None
+    target = most * FLIP_TARGET
+    if before["asym"] <= target:
+        return image, 0, before["asym"]
+    x0, y0, x1, y1 = (int(v) for v in box)
+    w, h = image.size
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+    cur = np.asarray(image.convert("RGB"), np.float32)
+    face = cur[y0:y1, x0:x1]
+    mirror = face[:, ::-1]
+    # 囲みの縁で段が出ないよう、縁の数画素だけ寄せる量を落とす。落とした分だけ差が残るので、強さは測り直して決める
+    feather = max(1, round(min(x1 - x0, y1 - y0) * 0.08))
+    wgt = _box_weight((x1 - x0, y1 - y0), (0, 0, x1 - x0, y1 - y0), feather)[..., None]
+    # 線（明るさ 80 未満）は薄めない。平均へ寄せると顔の線が半分の濃さになり、工程の出口の見張りが「線画の線が消えた」として
+    # 仕上げの出力ごと採らず、仕上げへ戻って同じ直しを繰り返した（B-412）。線の画素は、左右の濃い方へ寄せる（線は消さずにそろえる）
+    lum = face @ np.array([0.299, 0.587, 0.114], np.float32)
+    line = ((lum < 80) | (lum[:, ::-1] < 80))[..., None]
+    toward = np.where(line, np.minimum(face, mirror), (face + mirror) / 2)
+
+    def make(strength, weight):
+        out = cur.copy()
+        out[y0:y1, x0:x1] = face + weight * strength * (toward - face)
+        cand = Image.fromarray(np.clip(np.rint(out), 0, 255).astype(np.uint8), "RGB")
+        return cand, flip_view(cand, box)["asym"]
+
+    best = make(1.0, wgt)
+    if best[1] > target:
+        wgt = np.ones_like(wgt)   # 縁を落とすと線まで下がらない顔は、囲みの全体で寄せる
+        best = make(1.0, wgt)
+    lo, hi = 0.0, 1.0
+    for _ in range(12):   # 強さの二分探索。強さ 1 は差 0 の顔なので、線より下がる一番小さい強さが必ずこの間にある
+        mid = (lo + hi) / 2
+        cand = make(mid, wgt)
+        if cand[1] <= target:
+            best, hi = cand, mid
+        else:
+            lo = mid
+    cand, got = best
+    changed = int((np.asarray(cand) != cur.astype(np.uint8)).any(axis=2).sum())
+    return cand, changed, got
 
 
 def face_box(points: dict):
