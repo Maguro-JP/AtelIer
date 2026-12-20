@@ -101,6 +101,28 @@ class SmoothAllSubjectsTest(unittest.TestCase):
         self.assertTrue(ink.any())
         self.assertLessEqual(float(np.percentile(res[ink], 90)), light_steps.LINE_DARK)
 
+    def test_no_steps_on_wide_steep_metal_gradient(self):
+        """幅の広い絵の金属の反射の帯（手本の明るさが 832 画素で 70〜230 をなだらかに行き来する）に、塗りの工程の固有色の面
+        （light_steps.base_split の flat）を敷いて影・明暗・ハイライトを掛けても、手本に無い段が 0 画素。
+        前は、手本との差が 36 を超える広い面をならす元から外したので、その面の中は手本そのもの、縁は差の 15%（5〜6）が残り、
+        縁に沿う縦の筋になった（この手本で 320 画素。832×1216 の金属で 2,225 画素。B-442）。外す所を細い所だけにすると、
+        残す差に入った塗りの面の境の段（76）の 15% が筋になった（832×1216 で 5,596 画素）ので、残す差にも上限を置いた"""
+        from atelier.ai import light_steps
+        w, h = 832, 160
+        xx = np.mgrid[0:h, 0:w][1].astype(np.float32)
+        t = (np.clip(0.5 + 0.5 * np.cos(xx / w * 7.0), 0, 1) ** 1.5)[..., None]
+        c0 = np.array((70, 75, 85), np.float32)
+        ref = c0 + (np.array((230, 232, 240), np.float32) - c0) * t
+        ref_im = Image.fromarray(np.round(ref).astype(np.uint8))
+        cur = light_steps.base_split(ref_im)["flat"].convert("RGB")
+        for kind in ("影", "明暗", "ハイライト"):
+            cur, _ = light_steps.from_reference(cur, ref_im, kind, keep_lines=False)
+        res = np.asarray(cur, np.float32)
+        steps = _steps(res, np.asarray(ref_im, np.float32))
+        self.assertEqual(0, steps, f"幅の広い金属のグラデーションに手本に無い段 {steps} 画素")
+        # 手本と画素まで同じにはしない（土台を写した絵にしない。tests/test_design_lock の規則 4）
+        self.assertFalse((np.asarray(cur) == np.asarray(ref_im)).all())
+
     def test_no_steps_just_inside_outline(self):
         """外の線のすぐ内側（2〜7 画素）に塗りの面の縁の明るい帯があっても、影・明暗・ハイライトのあとに手本に無い段が 30 以下。
         手本の線を入れたままなめらかさを見ると、線から 4〜5 画素の内側までの残す差をならさず、帯の差を 15% のまま残した
