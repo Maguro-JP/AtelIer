@@ -298,7 +298,7 @@ class LayoutMixin:
                 ("inspect", "", "検品する", self.inspect_now, "",
                  "今の絵の手・足・顔を検品し、崩れた所を赤ペンで囲みます。直しはしません（直すのは「囲んだ所を直す」）"),
                 ("select_all", "select", "すべてを選択", c.select_all, "Ctrl+A", ""),
-                ("deselect", "", "選択を解除", lambda: c.set_selection(None), "Ctrl+D", ""),
+                ("deselect", "", "選択を解除", lambda: c.change_selection(None), "Ctrl+D", ""),
                 ("sel_clear", "eraser", "選択範囲の中を消す", self.selection_clear, "", "選んだレイヤーの、選択範囲の中を消します（絵の上で Delete でも消せます。元に戻すで戻せます）"),
                 ("sel_fill", "fill", "選択範囲を塗る", self.selection_fill, "Alt+Backspace", "選択範囲の中を描く色で塗ります"),
                 ("copy", "", "コピー", self.selection_copy, "Ctrl+C", "選択範囲の中をコピーします。選択が無いときは見えている絵全体をコピーします"),

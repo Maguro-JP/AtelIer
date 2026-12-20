@@ -22,6 +22,29 @@ class ImageEditingMixin:
         if path:
             self.layer_from_file(path, Path(path).stem)
 
+    def recolor_dialog(self):
+        """編集の「色を置き換える…」。今のレイヤーの 1 色だけを別の色にする（atelier/panels/recolor_dialog.py）"""
+        from atelier.panels.recolor_dialog import RecolorDialog
+        if not self.canvas.layers:
+            return
+        if not self.canvas.editable():
+            return   # editable が理由を知らせる（refused）
+        d = RecolorDialog(self, self.canvas)
+        if d.exec():
+            n = d.apply()
+            self.say(f"{n} 画素の色を置き換えました（元に戻すで戻ります）" if n else
+                     "置き換える色に近い画素が、今のレイヤーにありませんでした。近さを大きくするか、ほかのレイヤーを選んでください")
+
+    def margin_dialog(self):
+        """編集の「余白を足す…」。絵の周りに余白を足す（atelier/panels/margin_dialog.py）"""
+        from atelier.panels.margin_dialog import MarginDialog
+        if not self.canvas.layers:
+            return
+        d = MarginDialog(self, self.canvas)
+        if d.exec() and d.apply():
+            w, h = self.canvas.size_px()
+            self.say(f"余白を足して {w}×{h} にしました（元に戻すで戻ります）")
+
     def open_image(self):
         if self.tour_first("open", self.open_image):
             return
