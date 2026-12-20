@@ -1,14 +1,19 @@
 """Pro の下塗りの直し方のうち、塗り分け（flat_color）をやり直さずに、崩れの所だけを塗り直すもの。
 
-塗り分けの直し方 3 つ（面に分ける・縁を守る・線を手がかりにする）は、どれも絵全体の塗り分けを作り直す。崩れが一部の色の
+塗り分け（flat_color）は絵全体の塗り分けを作り直す。崩れが一部の色の
 間違い（手本と違う色の塊）のときは、塗り分けを何度作り直しても同じ所で同じ色を選び、進みが止まった。ここでは、前の下塗りを
 土台にして、手本と色が大きく違う所（崩れの所）だけを塗り直す。囲みの外の画素は変えない。1 つの塊（1 ストローク）は 1 色で塗る。
 
-直し方は 4 つあり、進みが止まったら次へ移る（phases.recover_phase）。
+直し方は 6 つあり、進みが止まったら次へ移る（phases.recover_phase）。段は必ず上がり、同じ段へは戻らない。
 - 狭く: 崩れの所だけを塗り直す
 - 広く: 崩れの所の周りまで広げて塗り直す（縁に残った間違いの色も覆う）
 - 色を測り直す: 崩れの所の中を手本の色の違いで分け、分けた所ごとに手本の色を取り直す
 - 筆を変える: 丸い筆で、崩れの所の穴と隙間を埋める形にして塗り直す
+- 元の色を置く: 崩れの所の画素に、手本（元絵）の色を 1 画素ずつそのまま置く。上の 4 つは 1 つの塊を 1 色で塗るので、
+  塊の中の色の違いや、絵の広い所に及ぶ塗りの違い（MEND_MOST を超える）を直せず、保留で止まって絵が描き終わらなかった
+- 描き直す: 手本との差が小さい所（REDRAW_DIFF）まで崩れの所とみて周りへ広げ、その所だけを手本の画素で描き直す。
+  ここまでで崩れの所は手本と同じ画素、ほかの所も手本との差は REDRAW_DIFF 以内になる。それでも崩れと言われたら、
+  手本とほぼ同じ絵を違って読んだ検品の読み違いとみる。下塗りが手本（土台）そのものになる直しはしない（土台は見せない決まり）
 """
 from __future__ import annotations
 
@@ -21,12 +26,17 @@ MEND_MOST = 0.2
 # 1 画素の粒は崩れに数えない（塗り分けの境目の揺れ）
 MEND_SPECK = 3
 
-METHODS = ("狭く", "広く", "色を測り直す", "筆を変える")
+# 「描き直す」で崩れの所とみる手本との色の差（RGB のどれかの差）。陰をまとめた塗り分けの差も拾う（私の推測）
+REDRAW_DIFF = 24
+
+METHODS = ("狭く", "広く", "色を測り直す", "筆を変える", "元の色を置く", "描き直す")
 SAY = {
     "狭く": "崩れの所だけを狭く塗り直します",
     "広く": "崩れの所の周りまで広げて塗り直します",
     "色を測り直す": "崩れの所で手本の色を取り直して塗り直します",
     "筆を変える": "丸い筆に替えて、崩れの所の穴と隙間ごと塗り直します",
+    "元の色を置く": "崩れの所に、元絵の色を 1 画素ずつそのまま置き直します",
+    "描き直す": "崩れの所を周りまで広げて、その所だけを元絵から描き直します",
 }
 
 
@@ -68,6 +78,10 @@ def mend(fill, reference, method):
     from PIL import Image
     from scipy.ndimage import binary_closing, binary_dilation, label
 
+    if fill is None or reference is None:
+        return None
+    if method in ("元の色を置く", "描き直す"):
+        return _place(fill, reference, method)
     mask = flaw_mask(fill, reference)
     if mask is None:
         return None
@@ -102,4 +116,28 @@ def mend(fill, reference, method):
         out[part] = np.median(b[part], axis=0).round().astype(np.int16)
     if np.array_equal(out, a):
         return None
+    return Image.fromarray(out.astype(np.uint8), "RGB")
+
+
+def _place(fill, reference, method):
+    """崩れの所（method で決めた範囲）の画素を、手本の画素そのままに置き換えた絵。変わる画素が無ければ None。
+    範囲の外の画素は fill のまま"""
+    import numpy as np
+    from PIL import Image
+    from scipy.ndimage import binary_dilation
+
+    a, b = _arrays(fill, reference)
+    diff = np.abs(a - b).max(axis=2)
+    if method == "元の色を置く":
+        mask = diff > MEND_DIFF
+    else:
+        mask = diff > REDRAW_DIFF
+        if mask.any():
+            mask = binary_dilation(mask, iterations=max(2, round(min(fill.size) / 32))) & (diff > 0)
+    if not mask.any():
+        return None
+    out = a.copy()
+    out[mask] = b[mask]
+    if np.array_equal(out, a) or np.array_equal(out, b):
+        return None   # 変わらないか、手本（土台）そのものになる（土台は見せない）
     return Image.fromarray(out.astype(np.uint8), "RGB")

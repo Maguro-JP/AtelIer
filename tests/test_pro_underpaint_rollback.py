@@ -1,11 +1,13 @@
-"""Rejected Pro pigment must not replace the accepted ink while Pro keeps returning to the underpaint."""
+"""Rejected Pro pigment must not replace the accepted ink while Pro returns to the underpaint.
+
+崩れた下塗りは採らずに採用済みの清書へ戻し、下塗りの中で崩れの所を直してから先へ進む（保留にも、回数での打ち切りにもしない。B-396）"""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import numpy as np
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 
 from atelier.ai import phase_dirt, phase_tools as pt, scene_strokes
 from atelier.files import pause_keep
@@ -52,13 +54,19 @@ class ProUnderpaintRollbackTest(unittest.TestCase):
                 patch.object(pt, "line_kept", side_effect=lambda _ink, current:
                              0.0 if marker == "line_back" and corrupted(current) else 1.0):
             got = pro_stop.draw(Rec(), "red apple, cel shading", 7, (64, 96), Path(d) / "stage",
-                                checks=Checks, prefer_quality=True, pause_key="underpaint-rejected", confirm=confirm,
-                                backs_to_stop=3)   # 前の版の上限（2 回）を超えて戻ったら、利用者が止める
-            # 下塗りが毎回採られなくても、直し方の数で打ち切らず下塗りへ戻り続ける。止めたのは利用者
-            self.assertTrue(got.get("stopped"))
-            self.assertEqual(got["backs"], 3)
+                                checks=Checks, prefer_quality=True, pause_key="underpaint-rejected", confirm=confirm)
             rejected = [r for r in got["history"] if r["phase"] == "下塗り" and marker in r]
-            self.assertEqual(len(rejected), 3)
-            self.assertFalse(got["complete"])
+            self.assertGreaterEqual(len(rejected), 1)
+            self.assertGreaterEqual(got["backs"], 1)
             self.assertEqual(len(checked_ink), 1)
-            self.assertEqual(got["image"].tobytes(), checked_ink[0].tobytes())
+            for row in rejected:
+                # 採らなかった下塗りの代わりに置いた絵は、採用済みの清書そのもの
+                self.assertEqual(Image.open(row["image"]).convert("RGB").tobytes(),
+                                 checked_ink[0].convert("RGB").tobytes())
+            # 下塗りの中で崩れの所を直してから先へ進む（崩れた色は最後の絵に残らない）
+            self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in got["plan"]), got["plan"][-3:])
+            self.assertFalse(corrupted(got["image"].convert("RGB")))
+
+
+if __name__ == "__main__":
+    unittest.main()

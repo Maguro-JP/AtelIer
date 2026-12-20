@@ -50,10 +50,9 @@ class ProUnderpaintRetryTest(unittest.TestCase):
         self.assertIsNone(result["asked"])
 
     def test_exhausted_options_keep_retrying_until_the_underpaint_passes(self):
-        """用意した直し方（2 つ）を使い切っても打ち切らず、検品を通るまで下塗りへ戻り続け、通ってから影へ進む。
-        前は 2 回で止めて利用者に聞き、未完成で返した"""
+        """塗り分けの直し方を使い切っても打ち切らず、崩れの所を直す直し方へ移って検品を通し、通ってから影へ進む。
+        前は 2 回で止めて利用者に聞き、未完成で返した。同じ入力から同じ絵しか出ない塗り分けは、もう一度描かない（B-396）"""
         result, options, log = self.run_with(3)
-        self.assertEqual(len(options), 4, log[-30:])
-        self.assertEqual(options[:3], [(False, False), (True, False), (True, True)], log[-30:])
+        self.assertEqual(options, [(False, False), (True, False), (True, True)], log[-30:])
         self.assertIsNone(result["asked"])
         self.assertTrue(any(s["name"].startswith("影／") and s["status"] == "done" for s in result["plan"]))
