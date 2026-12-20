@@ -337,7 +337,13 @@ class ProToolDrawMixin:
             # 塗りの下にあり見えないので、仕上げの手本で線の芯を埋めると、清書の線と重なる所だけ絵の外の線が消え、描き終わりで
             # 外の線が途切れた（剣士 570×700 で、仕上げの絵と 60 より違う画素 159）
             if kind != "仕上げ" and ink is not None and ink[0].shape == (got.height, got.width):
+                kept = (np.asarray(got) == np.asarray(base_below)).all(axis=2) if kind == "細部" else None
                 got = pro.fill_under_lines(got, *ink)
+                if kept is not None and kept.any():
+                    # 細部は描き足した所だけを持つ（pro.layer_target）。描き足していない所（下の見え方のまま残した所）の線の芯まで
+                    # 面の色で埋めると、細部の工程が 1 画素も変えていない回でも、細部のレイヤーが線の上に面の色を置いた
+                    # （試験の流れの 64×96 で 49 画素。B-413）
+                    got = Image.fromarray(np.where(kept[..., None], np.asarray(base_below), np.asarray(got)).astype(np.uint8))
             if mend and base_below is not below_rgb:
                 # 初めの塗りなら塗らずに下の見え方のまま残す画素（手本が線と紙の見え方と同じ所）は、直しでも今の見え方のまま残す
                 # （下塗りが塗った色の上に、線や紙の色を置かない）

@@ -1358,6 +1358,53 @@ def coverage_mask(image, ref=None):
     return Image.fromarray((hole * 255).astype("uint8")), share
 
 
+COLOR_SAME = 16          # 色の数え方: 中央値切りの区分どうしの色の差（チャンネルの最大）がこれ以内なら同じ色に数える（私の推測）
+COLOR_KIND_SHARE = 0.02   # 色の数え方: 主役のこの割合以上を占める色だけを数える
+
+
+def _color_bins(image, m):
+    """主役の範囲（m）の色を中央値切りで 32 区分にし、区分の色（32×3）、画素ごとの区分の番号、区分ごとの画素の数を返す"""
+    import numpy as np
+    from PIL import Image
+    q = image.convert("RGB").quantize(colors=32, method=Image.MEDIANCUT)
+    _pal = (q.getpalette() or [])[:96]
+    pal = np.zeros(96, np.uint8)
+    pal[:len(_pal)] = _pal
+    pal = pal.reshape(32, 3).astype(np.float32)
+    idx = np.asarray(q)
+    counts = np.bincount(idx[m].ravel(), minlength=32).astype(np.float32)
+    return pal, idx, counts
+
+
+def _color_groups(pal, counts, step):
+    """区分を、多い順に、色の差が step 以内の一番多い区分へまとめる。返すのは [(中心の色, まとめた区分の番号)]"""
+    import numpy as np
+    groups = []
+    for i in [int(i) for i in np.argsort(-counts) if counts[i] > 0]:
+        for g in groups:
+            if np.abs(pal[i] - g[0]).max() <= step:
+                g[1].append(i)
+                break
+        else:
+            groups.append([pal[i].copy(), [i]])
+    return groups
+
+
+def color_count(image, m=None):
+    """主役（紙でない所）の COLOR_KIND_SHARE 以上を占める色の数。読めなければ None。
+    中央値切りの区分を 1 つずつ色に数えると、多い色（太い線の黒、広い面）は濃さのわずかに違う区分へ細かく割られ、
+    見た目で同じ黒が 10 色以上に数えられた（清書で線を太くした下塗りで 20 色。色を寄せる直しは面を動かさないので減らず、
+    「色が散っている」が直らないまま残った）。COLOR_SAME 以内の区分は同じ色にまとめて数える"""
+    if m is None:
+        m = silhouette(image)
+    if m.sum() < 50:
+        return None
+    pal, _idx, counts = _color_bins(image, m)
+    total = max(float(counts.sum()), 1.0)
+    return sum(1 for _c, members in _color_groups(pal, counts, COLOR_SAME)
+               if counts[members].sum() / total >= COLOR_KIND_SHARE)
+
+
 POSTERIZE_FRAGMENT = 0.0005   # 色を寄せる: 主役の面積のこの割合より小さい欠片だけを寄せる（768 画素の人物で約 30 画素。私の推測）
 
 
@@ -1368,35 +1415,25 @@ def posterize_base(image, most):
     主役の範囲（紙でない所）の中で、2% 以上を占める色が most 以下になるまで寄せる。
     紙の所と、主役の外は変えない"""
     import numpy as np
-    from PIL import Image
     im = image.convert("RGB")
     m = silhouette(im)
     if m.sum() < 50:
         return im
-    q = im.quantize(colors=32, method=Image.MEDIANCUT)
-    _pal = (q.getpalette() or [])[:96]
-    pal = np.zeros(96, np.uint8)
-    pal[:len(_pal)] = _pal
-    pal = pal.reshape(32, 3).astype(np.float32)
-    idx = np.asarray(q)
-    counts = np.bincount(idx[m].ravel(), minlength=32).astype(np.float32)
+    pal, idx, counts = _color_bins(im, m)
     total = max(float(counts.sum()), 1.0)
-    big = [i for i in range(32) if counts[i] / total >= 0.02]
-    if len(big) <= most:
+
+    def kinds(groups):
+        return sum(1 for _c, members in groups if counts[members].sum() / total >= COLOR_KIND_SHARE)
+
+    if kinds(_color_groups(pal, counts, COLOR_SAME)) <= most:
         return im
-    order = sorted(big, key=lambda i: -counts[i])
+    # 寄せる元にするのは、1 区分で COLOR_KIND_SHARE 以上を占める色だけ（少ない区分は面の階調や縁で、寄せると動かす画素が倍になった）
+    big = np.where(counts / total >= COLOR_KIND_SHARE, counts, 0)
     step = 24.0
     centers = None
     while step <= 200.0:
-        centers = []   # (中心の色, その色に寄せる元の色の番号)
-        for i in order:
-            for c in centers:
-                if np.abs(pal[i] - c[0]).max() <= step:
-                    c[1].append(i)
-                    break
-            else:
-                centers.append([pal[i].copy(), [i]])
-        if len(centers) <= most:
+        centers = _color_groups(pal, big, step)   # (中心の色, その色に寄せる元の色の番号)
+        if kinds(centers) <= most:
             break
         step *= 1.5
     # 必要な所だけ動かす。寄せるのは、近い色の中に散った小さな欠片（斑点・粒・色の飛び）だけにする。
