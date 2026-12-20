@@ -533,9 +533,11 @@ FOLDED_TALL = 5.5         # てっぺんから足の裏までがこの頭の数�
                           # 椅子の人 5.56、片膝立ち 5.25、しゃがみ 4.39。私の推測）
 FOLDED_PROM = 0.3         # 折った脚の膝とみる、前の縁の出っ張りの高さ（上と下の凹みから。頭の高さの倍。しゃがみの足先は 0.26。私の推測）
 FOLDED_INSET = 0.25       # 膝の真ん中は、前の縁からこの頭の倍だけ内（膝の幅の半分。私の推測）
-FORE_SHORT = 0.25         # 肘から手首の印までがこの頭の倍より短い腕は、前腕をたどれていない（腕のたどりが肘で止まり、手首を手の先の
-#                           見当で肘のすぐ上に置いた。歩く人の両腕と戦う構えの両腕。たどれた腕は 0.3 頭以上）
+FORE_SPAN = 0.2           # 腕のたどりの縦の長さがこの頭の倍より短い腕は、前腕をたどれていない（たどりが肘で止まった。歩く人の両腕は
+#                           0.10 / 0.18、戦う構えの両腕は 0.04 / 0.10。たどれた腕は 0.22 以上。私の推測）。前は肘から手首の印までの長さで
+#                           見分け、手首を手の先の 0.25 頭上に置く決まりに頼っていた（手首を測り直すと、この見分けが外れた）
 FORE_EDGE = 3.0           # 前腕の帯を切る輪郭: 明るさの勾配が、肌の中の勾配の中ほどの値のこの倍より強い画素（私の推測）
+FORE_RATIO = 0.85         # 前腕（肘から手首）の長さは上腕（肩の関節から肘）のこの倍（人の前腕は上腕の 0.8〜0.9 倍ほど。私の推測）
 FORE_LEN = (0.5, 1.2)     # 肘から帯の先までが、この頭の倍の間の帯だけを前腕とみる（短いのは肘の切れ端、長いのは胴や脚へ広がった物。私の推測）
 BRIEF_SIDE = 0.5          # 布の帯の幅がこの頭の倍より細ければ、横から見た人（しゃがみの帯は 0.32、正面の片膝立ちは 0.63。私の推測）
 FOLDED_BRIEF = (1.0, 2.5)  # 脚を折った人の股を探す高さ（肩の関節から頭の倍。手本のしゃがみと片膝立ちの股は 1.7〜2.0。私の推測）
@@ -1533,11 +1535,87 @@ def _forearm_band(base, skin, shoulder, elbow, H, back=False):
     ux, uy = (px_[j] - elbow[0]) / length, (py[j] - elbow[1]) / length
     along = np.clip(((px_ - elbow[0]) * ux + (py - elbow[1]) * uy).astype(int), 0, int(length))
     width = np.convolve(np.bincount(along, minlength=int(length) + 1), np.ones(3) / 3, "same")
+    if back:
+        # 上腕に重なった前腕の帯は、上腕の線（袖の縁や筋の線）で細切れになり、幅の一番細い所が腕の途中に出た（戦う構えの右腕で
+        # 肘と拳の真ん中）。前腕の長さは上腕（肩の関節から肘）の FORE_RATIO 倍とみて、肘から帯の先へその長さの所を手首にする
+        k = min(length, FORE_RATIO * math.dist(shoulder, elbow))
+        return (float(elbow[0] + ux * k), float(elbow[1] + uy * k)), length
     lo, hi = int(0.45 * length), int(0.92 * length)
     if hi <= lo + 1:
         return None
     k = lo + int(np.argmin(width[lo:hi]))
     return (float(elbow[0] + ux * k), float(elbow[1] + uy * k)), length
+
+
+def _band_elbow(base, skin, shoulder, H):
+    """肩から下の上腕を、輪郭（明るさの勾配の強い画素）で切った肌の帯として追い、肘を測る。返すのは (x, y) か None。
+    主役の形の内側に入った腕（しゃがみの左腕は胸の前から腿の上へ下りる）は、形の縁や区間の幅ではたどれず、細い所を探す決まりが
+    肘を胸の上に、手首を胴の後ろに置いた。輪郭で切ると、上腕は胸とも腿とも分かれた帯になる。肩に一番近い帯の画素から、帯の中を
+    通って一番遠い所（道のりで測る。まっすぐの距離では帯の横の端を選ぶ）を肘とみる。道のりが頭の 0.6〜1.5 倍（上腕の長さ）の
+    ときだけ使う（私の推測）"""
+    import numpy as np
+    from collections import deque
+    from scipy import ndimage
+    h, w = skin.shape
+    lum = ndimage.gaussian_filter(np.asarray(base.convert("L"), dtype=float), 1.0)
+    grad = np.hypot(ndimage.sobel(lum, 1), ndimage.sobel(lum, 0))
+    if not skin.any():
+        return None
+    band = skin & ~(grad > FORE_EDGE * max(float(np.median(grad[skin])), 1.0))
+    r = int(0.15 * H) + 1
+    sx, sy = int(round(shoulder[0])), int(round(shoulder[1]))
+    y0, x0 = max(0, sy - r), max(0, sx - r)
+    ys, xs = np.nonzero(band[y0:sy + r + 1, x0:sx + r + 1])
+    if not len(ys):
+        return None
+    k = int(np.argmin(np.hypot(xs + x0 - shoulder[0], ys + y0 - shoulder[1])))
+    seed = (int(ys[k] + y0), int(xs[k] + x0))
+    reach = 1.6 * H
+    dist = {seed: 0}
+    q = deque([seed])
+    far = seed
+    while q:
+        y, x = q.popleft()
+        for yy, xx in ((y + 1, x), (y - 1, x), (y, x + 1), (y, x - 1)):
+            if 0 <= yy < h and 0 <= xx < w and band[yy, xx] and (yy, xx) not in dist \
+                    and math.hypot(xx - shoulder[0], yy - shoulder[1]) < reach:
+                dist[(yy, xx)] = dist[(y, x)] + 1
+                if dist[(yy, xx)] > dist[far]:
+                    far = (yy, xx)
+                q.append((yy, xx))
+    if not 0.6 * H <= dist[far] <= 1.5 * H:
+        return None
+    return float(far[1]), float(far[0])
+
+
+def _top_edge_wrist(m, elbow, length, fwd, H):
+    """膝の上に載せた前腕の手首。肘が主役の形の上の縁の近く（頭 0.15 倍の内）にあるとき、前腕はその縁を作って前へ伸びるので、
+    肘の列から前（fwd）へ、上の縁の道のりが前腕の長さ（length）に届く所を手首とする。縁が切れる（列に形が無い、隣の列から
+    頭 0.3 倍より跳ぶ）なら None"""
+    import numpy as np
+    h, w = m.shape
+    def top(x):
+        col = np.nonzero(m[:, x])[0]
+        return None if not len(col) else int(col[0])
+    ex = int(round(elbow[0]))
+    if not 0 <= ex < w:
+        return None
+    t0 = top(ex)
+    if t0 is None or elbow[1] - t0 > 0.15 * H:
+        return None
+    prev, run = (float(ex), float(t0)), 0.0
+    x = ex + fwd
+    while 0 <= x < w:
+        t = top(x)
+        if t is None or abs(t - prev[1]) > 0.3 * H:
+            return None
+        cur = (float(x), float(t))
+        run += math.dist(prev, cur)
+        if run >= length:
+            return cur
+        prev = cur
+        x += fwd
+    return None
 
 
 def _folded_ankle(m, knee, hx, foot, H):
@@ -1922,6 +2000,7 @@ def mask_frame(base, frame):
     # 置いた肩からたどった物で、顔の肌を小さく読んだ絵（手本の剣士）では肩が顔の中に入って髪の縁を腕とたどり、
     # 足元が絵の下の端に届く絵（黒いジーンズの人）では胸から上の絵とみて肘を比で置いていた
     elbows, wrists = dict(none), dict(none)
+    spans = {}   # 腕のたどりで取れた腕の、たどりの縦の長さ（画素）
     try:
         from atelier.ai import figure_guess
         sh_mid_y = (shoulders["右"][1] + shoulders["左"][1]) / 2
@@ -2000,6 +2079,9 @@ def mask_frame(base, frame):
         if side in arms:
             elbows[s], wrists[s] = (float(arms[side][0][0]), float(arms[side][0][1])), (float(arms[side][1][0]), float(arms[side][1][1]))
             src["腕"] = "mask"
+            ch_ = chains.get(side)
+            if ch_:
+                spans[s] = float(ch_[-1][1] - ch_[0][1])   # たどれた腕の縦の長さ
         else:
             got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, knee_y if foot is not None else bottom, hair,
                              shoulders["左" if s == "右" else "右"], region=skin)
@@ -2016,11 +2098,24 @@ def mask_frame(base, frame):
                 # 腰より下は見ない（脚の脛も細く、腕と同じ太さ）
                 got_ = _thin_arm(base, m, shoulders[s], -1 if s == "右" else 1, cx, H, hip_y, hair,
                                  shoulders["左" if s == "右" else "右"])
+                try:
+                    el_ = _band_elbow(base, skin, shoulders[s], H)
+                except ImportError:   # scipy が無ければ細い所の腕のまま
+                    el_ = None
+                if el_ is not None:
+                    # 主役の形の内側の腕: 輪郭で切った上腕の帯の先を肘にし、手首は肘から先の帯で測る（読めなければ置かない）
+                    fa_ = _forearm_band(base, skin, shoulders[s], el_, H) or _forearm_band(base, skin, shoulders[s], el_, H, back=True)
+                    wr_ = None if fa_ is None else fa_[0]
+                    if wr_ is None:
+                        # 前腕の帯が腿と分かれない（腿の上に載せた前腕）: 形の上の縁に沿って前腕の長さだけ前へ
+                        wr_ = _top_edge_wrist(m, el_, FORE_RATIO * math.dist(shoulders[s], el_), 1 if el_[0] >= shoulders[s][0] else -1, H)
+                    got_ = (el_, wr_)
+                    src["腕の帯"] = "band"
                 if got_ is not None:
                     elbows[s], wrists[s] = got_
                     src["腕"] = "thin"
     for s in ("右", "左"):
-        if elbows[s] is None or wrists[s] is None or math.dist(elbows[s], wrists[s]) >= FORE_SHORT * H:
+        if elbows[s] is None or wrists[s] is None or s not in spans or spans[s] >= FORE_SPAN * H:
             continue
         try:
             got_ = _forearm_band(base, skin, shoulders[s], elbows[s], H)
