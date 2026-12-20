@@ -677,7 +677,7 @@ test_line_appeal の清書の再現率は 0.977 → 0.971 になったが、同�
 - 手・足・顔の囲みの崩れは、囲みの中を手本（土台の絵）の画素へ戻す（phase_tools.restore_boxes_from_reference）。試験の絵で崩れの画素の 9 割以上を 1 回で戻し、囲みの外は 0 画素、線の消えは 0 画素。窓の経路では偽の手の検品が崩れを出さないので、窓の経路では通していない
 - 試験の揺れ: tests/test_pro_finish_loop.py は 3 回に 1 回 malloc_consolidate で落ちた。窓の知らせの口（job.status.connect(w.on_status)）に試験が素の lambda を差していたため、知らせが描く裏のスレッドで直に呼ばれ、画面の部品を裏から触っていた（「QBasicTimer::start: Timers cannot be started from another thread」が 1 回に数十行）。QObject の口（tests/test_quiet_check.StatusRelay）で画面のスレッドへ回すと、6 回続けて通り、この警告は 0 行になった
 
-## 形・数の見張りと直しの責任の判定が捨てた理由も直しへ渡す（B-417、2026-12-20）
+## 形・数の見張りと直しの責任の判定が捨てた理由も直しへ渡す（B-421、2026-12-20）
 
 - 窓の経路（tests/test_quiet_check の組み立て、偽の描き手、種 100、128×192、「1girl, manga, red scarf」、体の点は左の耳だけ）で Pro を最後まで描いて測った
 - 顔を直すたびに手の囲みを崩す直しの手（門が採る程度の小さな崩れ。同じ直しで同じ所を崩す道具の代わり）を入れた回

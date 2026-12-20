@@ -275,7 +275,7 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertLessEqual(checks[-1], HAND_GAP, f"直したあとの検品にまだ手の崩れが出ている: {checks}")
 
     def test_pro_finish_does_not_redo_a_fix_that_broke_a_hand(self):
-        """直しや工程が手を壊したとき、壊した理由（壊れた手の囲み）を渡し、その囲みだけを前の絵へ戻して採る（B-417）。
+        """直しや工程が手を壊したとき、壊した理由（壊れた手の囲み）を渡し、その囲みだけを前の絵へ戻して採る（B-421）。
         顔を直すたびに手を崩す道具でも、顔の直しは 1 回で済む。前は直しごと捨てて同じ直しを掛け直し、同じ所を同じに壊して捨て、
         直せた顔の崩れまで残して「進みが止まった」で未完成になった"""
         hands, fixes = [], []
