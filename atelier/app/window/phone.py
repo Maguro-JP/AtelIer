@@ -31,6 +31,7 @@ class PhoneAsks(QObject):
     asked = Signal(str)
     stopped = Signal()   # スマホの「止める」。止める処理そのものは窓の stop（緊急停止）と同じ物を使う
     command = Signal(object)   # スマホの操作 (名前, 値, 答えの箱)。窓の操作は画面の糸でだけ行う
+    pair = Signal(str, str)   # 合言葉を知らないスマホアプリの「つなぐ」（頼みの印, スマホの名前）。PC で認めたときだけ合言葉を渡す
 
 
 class NowWriter:
@@ -150,18 +151,23 @@ class PhoneMixin:
             self._phone_bridge.asked.connect(self._phone_asked, Qt.QueuedConnection)
             self._phone_bridge.stopped.connect(self._phone_stopped, Qt.QueuedConnection)
             self._phone_bridge.command.connect(self._phone_do, Qt.QueuedConnection)
+            self._phone_bridge.pair.connect(self._phone_pair, Qt.QueuedConnection)
             self._phone_timer = QTimer(self)
             self._phone_timer.setInterval(STATUS_IDLE_MS)
             self._phone_timer.timeout.connect(self._phone_status)
         info = self.phone_info()
         self._phone = PhoneServer(self._phone_bridge.asked.emit, info["token"], port=int(info.get("port") or 0) or 8771,
-                                  on_stop=self._phone_bridge.stopped.emit, on_command=self._phone_command)
+                                  on_stop=self._phone_bridge.stopped.emit, on_pair=self._phone_bridge.pair.emit,
+                                  on_command=self._phone_command)
         url = self._phone.start()
         if info.get("port") != self._phone.port:
             info["port"] = self._phone.port
             self.phone_save()
         # 名前（<name>.local）で見つける口。開けなければ名前を空にし、スマホは IP で開く
-        self._phone_mdns = phone_link.MdnsResponder(info["name"], lan_address)
+        # 同じ口で「AtelIer-Remote の受け口」（DNS-SD の _atelier-remote._tcp）も知らせ、入れ直して URL を忘れたスマホアプリが
+        # 名前を知らなくても探して見つけられるようにする（Android の NsdManager が読む形）
+        self._phone_mdns = phone_link.MdnsResponder(info["name"], lan_address,
+                                                    service_port=lambda: self._phone.port if self._phone else 0)
         self._phone.name = info["name"] if self._phone_mdns.start() else ""
         self._phone_status()
         self._phone_timer.start()
@@ -243,6 +249,27 @@ class PhoneMixin:
         self.say(text, "あなた（スマホ）")
         self.send(once=text)
         self._phone_status()
+
+    def _phone_pair(self, pid: str, label: str):
+        """スマホアプリの「つなぐ」を PC の利用者に見せる。認めたときだけ合言葉をスマホへ渡す（同じ Wi-Fi のだれでも頼めるので、
+        黙って渡さない）。窓は止めずに出し（open）、描いている最中でも画面を塞がない"""
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("スマホをつなぐ")
+        box.setIcon(QMessageBox.Question)
+        box.setText(f"スマホ（{label}）の AtelIer-Remote が、この PC につなぎたいと言っています。")
+        box.setInformativeText("自分のスマホなら「つなぐ」を押してください。心当たりが無ければ「断る」を押します。")
+        ok = box.addButton("つなぐ", QMessageBox.AcceptRole)
+        box.addButton("断る", QMessageBox.RejectRole)
+
+        def done(_r=0):
+            server = getattr(self, "_phone", None)
+            if server is not None:
+                server.approve_pair(pid, box.clickedButton() is ok)
+            box.deleteLater()
+        box.finished.connect(done)
+        self._phone_pair_box = box
+        box.open()
 
     def _phone_stopped(self):
         """スマホの「止める」を、窓の緊急停止（stop）で受ける。止める仕組みは PC 側のボタんと同じ物"""

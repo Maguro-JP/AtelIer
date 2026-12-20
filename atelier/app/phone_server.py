@@ -15,9 +15,12 @@ from urllib.parse import urlparse
 import hashlib
 import hmac
 import json
+import secrets
 import socket
 import threading
+import time
 
+from atelier.app.phone_link import phone_label as phone_label_of
 from atelier.app.phone_link import private_client
 from atelier.app.phone_page import PAGE
 
@@ -30,6 +33,8 @@ MAX_QUEUE = 5   # 描いている間に並べておける頼みの数。際限�
 MAX_DO_BYTES = 2000   # 操作の口（/do）の本文。操作の名前と短い値だけなので小さく切る
 DO_OPS = frozenset({"way", "undo", "redo", "save"})   # スマホから PC の窓に頼める操作。ここに無い名前は 404 で断る
 DO_WAIT_S = 30   # 窓の操作が返るまで待つ秒。保存は裏の糸で PNG に書くので少しかかる（私の推測の上限）
+PAIR_WAIT_S = 120   # スマホの「つなぐ」を PC で受けるまで待つ秒。過ぎた頼みは捨てる（溜めない）
+MAX_PAIRS = 3   # 同時に待たせておける「つなぐ」の数。同じ Wi-Fi のだれかに PC の窓を出し続けさせない
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 # 合言葉なし・合言葉違いでページを開いたときに出す説明。なぜ使えないかと、どうすればよいかを出す
@@ -107,8 +112,12 @@ class PhoneServer:
     """start で裏の糸に立て、stop で止めて糸の終わりを待つ。合言葉の合わない頼みは 403 で断る"""
 
     def __init__(self, on_ask, token: str, port: int = DEFAULT_PORT, host: str = "0.0.0.0", on_stop=None, name: str = "",
-                 on_command=None):
+                 on_pair=None, on_command=None):
         self.on_ask = on_ask
+        # スマホアプリの「つなぐ」（合言葉を知らないスマホ）を、画面の糸へ渡す橋。PC で利用者が「つなぐ」を押したときだけ
+        # approve_pair(id, True) が呼ばれ、スマホに合言葉を渡す。無ければ /pair は閉じる
+        self.on_pair = on_pair
+        self._pairs: dict[str, dict] = {}
         # スマホの操作（描き方を選ぶ・元に戻す・やり直す・保存）を画面の糸へ渡し、答え（dict）を待って返す口。
         # 無ければ操作の口は閉じる（見るだけの受け口。Company の口など）
         self.on_command = on_command
@@ -150,6 +159,43 @@ class PhoneServer:
         """並んだ頼みを先頭から 1 つ取り出す。画面の糸が、描いていないときに呼んで描き始める"""
         with self._lock:
             return self._queue.pop(0) if self._queue else None
+
+    def request_pair(self, address: str, label: str) -> str | None:
+        """合言葉を知らないスマホの「つなぐ」を控え、画面の糸へ知らせる。待たせすぎ・溜めすぎなら None"""
+        if self.on_pair is None:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            for pid in [k for k, v in self._pairs.items() if now - v["t"] > PAIR_WAIT_S]:
+                del self._pairs[pid]
+            for pid, v in self._pairs.items():
+                if v["address"] == address and v["state"] == "wait":
+                    return pid   # 同じスマホが押し直しても、PC の窓を 2 つ出さない
+            if sum(v["state"] == "wait" for v in self._pairs.values()) >= MAX_PAIRS:
+                return None
+            pid = secrets.token_urlsafe(9)
+            self._pairs[pid] = {"state": "wait", "t": now, "address": address, "label": label}
+        self.on_pair(pid, label)
+        return pid
+
+    def approve_pair(self, pid: str, ok: bool):
+        """画面の糸から呼ぶ。PC で「つなぐ」を押したら True、「断る」なら False"""
+        with self._lock:
+            if pid in self._pairs and self._pairs[pid]["state"] == "wait":
+                self._pairs[pid]["state"] = "ok" if ok else "no"
+
+    def pair_state(self, pid: str, address: str) -> dict:
+        """スマホが「つなぐ」の答えを聞きに来たときの答え。合言葉は、頼んだのと同じ住所の相手に 1 度だけ渡す"""
+        with self._lock:
+            v = self._pairs.get(pid)
+            if v is None or v["address"] != address or time.monotonic() - v["t"] > PAIR_WAIT_S:
+                return {"state": "gone"}
+            if v["state"] == "wait":
+                return {"state": "wait"}
+            del self._pairs[pid]
+            if v["state"] == "ok":
+                return {"state": "ok", "k": self.token, "port": self.port, "name": self.name}
+            return {"state": "no"}
 
     def start(self) -> str:
         """立てて、スマホで開く URL を返す。決めた番号の口が埋まっていれば、空いている口を使う"""
@@ -280,6 +326,12 @@ class PhoneServer:
                 if path in ICONS:
                     self._send(200, "image/png", (ICON_DIR / path[1:]).read_bytes())
                     return
+                if path == "/pair":
+                    # スマホアプリが「つなぐ」の答えを聞きに来る口。PC で「つなぐ」が押されるまでは wait だけを返す
+                    pid = parse_qs(parsed.query).get("id", [""])[0]
+                    self._send(200, "application/json; charset=utf-8",
+                               json.dumps(server.pair_state(pid, self.client_address[0])).encode())
+                    return
                 if path == "/" and not self._token_ok():
                     # ページだけは、なぜ使えないかを説明する画面を返す（頼みや状態の口は今までどおり 403 の 1 行）
                     self._send(403, "text/html; charset=utf-8", NO_TOKEN_PAGE.encode())
@@ -321,9 +373,19 @@ class PhoneServer:
                     self._send(404, "text/plain; charset=utf-8", b"not found")
 
             def do_POST(self):
-                if not self._private() or not self._allowed():
+                if not self._private():
                     return
                 path = urlparse(self.path).path
+                if path == "/pair":
+                    # 合言葉を知らないスマホ（入れ直したアプリ）の「つなぐ」。合言葉はここでは返さず、PC の利用者が認めたら GET /pair で渡す
+                    pid = server.request_pair(self.client_address[0], phone_label_of(self.headers.get("User-Agent", "")))
+                    if pid is None:
+                        self._send(409, "text/plain; charset=utf-8", "今はつなげません。PC の AtelIer で QR を出してつないでください".encode())
+                    else:
+                        self._send(202, "application/json; charset=utf-8", json.dumps({"id": pid}).encode())
+                    return
+                if not self._allowed():
+                    return
                 if path == "/stop":
                     self._stop()
                     return

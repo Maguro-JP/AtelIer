@@ -192,7 +192,7 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             mask[sel] = True
             mask = mask.reshape(h, w)
             value = chosen[c]
-            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+            for event in _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=(sel // w, sel % w)):
                 if event[0] == "move":
                     pos = event[1][:2]
                 yield event
@@ -204,7 +204,12 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
             left = np.union1d(left, _step_pixels(comp @ lum8, glum, h, w))
         if stuck and len(left) >= len(pending):
             break   # 値ごとの色でも減らない（丸めの外れ）。同じ運びを繰り返さない
-        stuck = rnd >= PASSES_MAX and len(left) >= len(pending)
+        # 色を選ぶ回（PASSES_MAX）を終えた残りは、値ごとの色で合わせ切る（仕上げだけがここに来る）。前は残りが 1 画素でも
+        # 減る間は色を選ぶ回を続け、残りの値がばらばらで選んだ色に近いのは 1〜3% だけのため、1 回に数画素しか減らなかった。
+        # 768×512 の仕上げが 30 分を超えても終わらず（回は 20 秒に 1 回の速さで 26 回を超えた）、192×128 でも 343 回・
+        # 筆の運び 108 万で、描き終わりの手本との差の平均 3.66・段 606 画素。値ごとに合わせると 3 回・15 万・1.87・463 画素
+        # （docs/knowledge/accuracy.md「仕上げの色を選ぶ回を、値ごとの色で終える」）。回数で切るのではなく、合わせ切る手に移る
+        stuck = rnd + 1 >= PASSES_MAX
         pending = left
         rnd += 1
 
@@ -212,7 +217,9 @@ def plan(before, target, radius: float, seed: int = 7, allow_white: bool = False
 STEP_JUMP = 3.5  # _step_pixels: 重ねた見え方で、隣との明るさの差がこれを超える所を段とみる。測る物差しは 4 だが、レイヤーに置く
                  # 整数の値と下の見え方の丸めで、重ねた結果は見込みと 0.5 まで違う。4 ちょうどで見ると、見込みでは 4 の内の差が描いたあとに
                  # 4 を超えた（256×320 の仕上げで、見込みの段 3 画素が描いたあと 161 画素。3.5 で見ると 布 159 → 3・髪 88 → 6・動物 27 → 0。B-422）
-STEP_FLAT = 2    # _step_pixels: 手本で隣との明るさの差がこれ以下の所だけ見る（手本にある縁は段にしない）
+STEP_FLAT = STEP_JUMP   # _step_pixels: 手本で隣との明るさの差がこれ以下の所だけ見る（手本にある縁は段にしない）。手本に 2〜3.5 の
+                        # 浅い段がある所も、描いたあとに 3.5 を超えさせない。2 で見ると、工程の絵の浅い段が仕上げで 4 を超え、模型の絵と比べた
+                        # 段の多くを占めた（256×320 で 金属 103 / 109、動物 153 / 247 画素。B-423）
 
 
 def _step_pixels(lum: np.ndarray, glum: np.ndarray, h: int, w: int) -> np.ndarray:
@@ -378,12 +385,12 @@ def _palette(x: np.ndarray, rng, tol: float = FINISH):
     return best
 
 
-def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
+def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under, at=None):
     """mask の面を value の 1 色で塗る運び。太い筆（sizes）で形の流れに沿って長く塗り、残りを細い筆（MEND）で拾う。
-    どのストロークも value の 1 色で、mask の外には色を置かない"""
+    どのストロークも value の 1 色で、mask の外には色を置かない。at は mask の画素の (行, 列)（行の順。無ければ数える）"""
     left = mask.copy()
-    ys0, xs0 = np.nonzero(mask)
     ctuple = tuple(int(v) for v in value)
+    ys0, xs0 = np.nonzero(mask) if at is None else at
     for stage, k in enumerate(sizes):
         if not left.any():
             break
@@ -429,16 +436,22 @@ def _paint_face(mask, value, goal, radius, sizes, flows, rng, pos, w, h, under):
                 yield ("lift",)
             yield from events
             pos = events[-1][1][:2]
-    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos)
+    yield from _mend(left, ctuple, max(1.5, float(radius) * MEND), w, h, pos, at=(ys0, xs0))
 
 
-def _mend(left, ctuple, r, w, h, pos):
+def _mend(left, ctuple, r, w, h, pos, at=None):
     """大きく塗った残り（left）を、同じ 1 色（ctuple）の細い筆で拾う運び。
     次の残りが REACH × 半径より近ければ、筆を上げずにそこへ向かって半径の 0.9 倍ずつ進み、遠ければ筆を上げて一番近い残りへ移る"""
     step = max(1.0, r * 0.9)
     reach = r * REACH
-    while left.any():
-        ys, xs = np.nonzero(left)
+    # 残りの画素の場所は初めに 1 回だけ数え（at があればそれを使い）、塗った所を外していく（行の順のまま）。前は残りの塊ごとに
+    # 絵全体を数え直し、仕上げの値ごとの色（1 色が数画素で、色の数が数十万）で、絵の画素の数 × 残りの画素の数の手間になった
+    ys, xs = np.nonzero(left) if at is None else at
+    while True:
+        keep = left[ys, xs]
+        ys, xs = ys[keep], xs[keep]
+        if not len(ys):
+            break
         i = 0 if pos is None else int(np.argmin((xs - pos[0]) ** 2 + (ys - pos[1]) ** 2))
         x, y = float(xs[i]), float(ys[i])
         if pos is not None:
