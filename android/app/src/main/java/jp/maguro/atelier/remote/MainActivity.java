@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -26,27 +27,174 @@ import android.widget.TextView;
  * PC の AtelIer（「ファイル」→「スマホから頼む」）か Company（「スマホをつなぐ」）に出た URL を 1 度だけ打ち、
  * 次からはアプリを開くだけでそのページを出す。頼む・進み具合を見る・出来た絵を見るのは、PC が出すページがそのまま行う。
  * アプリは住所を覚えて開くだけにし、頼みの中身には触らない（PC の側を直せば、アプリを入れ直さずに済む）。
+ * 覚えた URL が無い（入れ直した）とき・つながらない（PC の住所が替わった）ときは、同じ Wi-Fi の PC を探して自動でつなぎ直す
+ * （PcFinder）。Android の自動バックアップは署名が同じ APK にしか戻らず、版ごとに署名が変わる今の APK では引き継げないため。
+ * 覚えた合言葉が使える PC にはそのままつなぎ、合言葉が無ければ PC の利用者に「つなぐ」を押してもらって受け取る（PcLink）。
  */
 public class MainActivity extends Activity {
     private static final String PREFS = "remote";
     private static final String KEY_URL = "url";
     /** 常時表示（画面をスリープさせない）。入れたかを覚え、次の起動でも同じにする */
     static final String KEY_KEEP_ON = "keep_screen_on";
+    /** 最後につないだ PC の名前（atelier-xxxx）。探して複数の PC が見つかったときに、前の PC を選ぶ */
+    static final String KEY_PC = "pc_name";
     private static final int RED = Color.rgb(0xD9, 0x38, 0x1E);
 
     private WebView web;
     private String host = "";
+    private PcFinder finder;
+    private boolean wantFind;   // 探している途中か（裏に回して戻ったときに探し直す）
+    private boolean pairing;    // PC に「つなぐ」を頼んで答えを待っている間
+    private TextView findStatus;
+    private LinearLayout foundBox;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         applyKeepOn(prefs().getBoolean(KEY_KEEP_ON, false));
+        finder = new PcFinder(this, this::onPcFound);
         String url = prefs().getString(KEY_URL, "");
         if (url.isEmpty()) {
             showSetup("");
+            startFinding();   // 入れ直したあとの初めての起動。打たせる前に、同じ Wi-Fi の PC を探す
         } else {
             showPage(url);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        finder.stop();   // 探すのは電池を使うので、画面に出ている間だけにする（NsdManager の文書の勧め）
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (wantFind) {
+            finder.start();
+        }
+    }
+
+    private void startFinding() {
+        wantFind = true;
+        finder.start();
+        setFindStatus("同じ Wi-Fi の PC の AtelIer を探しています…（PC で「ファイル」→「スマホから頼む」を入れておきます）");
+    }
+
+    private void stopFinding() {
+        wantFind = false;
+        finder.stop();
+    }
+
+    private void setFindStatus(String text) {
+        if (findStatus != null) {
+            findStatus.setText(text);
+        }
+    }
+
+    private String savedToken() {
+        String url = prefs().getString(KEY_URL, "");
+        if (url.isEmpty()) {
+            return "";
+        }
+        String k = Uri.parse(url).getQueryParameter("k");
+        return k == null ? "" : k;
+    }
+
+    /** つないだ URL を覚えて開く。次の起動からは開くだけになる */
+    private void connect(String url, String pcName) {
+        SharedPreferences.Editor e = prefs().edit().putString(KEY_URL, url);
+        if (pcName != null && !pcName.isEmpty()) {
+            e.putString(KEY_PC, pcName);
+        }
+        e.apply();
+        stopFinding();
+        pairing = false;
+        showPage(url);
+    }
+
+    /**
+     * PC が見つかった。覚えた合言葉が使えれば、そのままつなぎ直す（PC の住所が替わっただけ）。使えなければ、
+     * 覚えた URL が無いとき（入れ直した）で、前の PC と同じか初めの 1 台なら、PC に「つなぐ」を頼む。それ以外はボタンを出して選ばせる。
+     */
+    private void onPcFound(String name, String pcHost, int port) {
+        String token = savedToken();
+        new Thread(() -> {
+            boolean works = PcLink.tokenWorks(pcHost, port, token);
+            runOnUiThread(() -> {
+                if (isFinishing() || !wantFind) {
+                    return;
+                }
+                if (works) {
+                    connect(PcLink.pageUrl(pcHost, port, token), name);
+                    return;
+                }
+                if (web != null) {
+                    showSetup(prefs().getString(KEY_URL, ""));   // つながらないページのままにせず、見つけた PC を選べる画面にする
+                }
+                addFoundButton(name, pcHost, port);
+                String last = prefs().getString(KEY_PC, "");
+                boolean noUrl = prefs().getString(KEY_URL, "").isEmpty();
+                if (noUrl && !pairing && (last.isEmpty() || last.equals(name))) {
+                    pair(name, pcHost, port);
+                }
+            });
+        }, "atelier-remote-check").start();
+    }
+
+    private void addFoundButton(String name, String pcHost, int port) {
+        if (foundBox == null) {
+            return;
+        }
+        Button b = new Button(this);
+        b.setText("PC（" + name + "）につなぐ");
+        b.setOnClickListener(v -> pair(name, pcHost, port));
+        foundBox.addView(b);
+    }
+
+    /** 合言葉を知らない PC に「つなぐ」を頼み、PC の利用者が押すまで待つ。合言葉は同じ Wi-Fi のだれでも頼めるので、黙っては受け取れない */
+    private void pair(String name, String pcHost, int port) {
+        if (pairing) {
+            return;
+        }
+        pairing = true;
+        setFindStatus("PC（" + name + "）が見つかりました。PC の AtelIer に出た窓で「つなぐ」を押してください。");
+        new Thread(() -> {
+            String id = PcLink.requestPair(pcHost, port);
+            if (id == null) {
+                runOnUiThread(() -> {
+                    pairing = false;
+                    setFindStatus("PC（" + name + "）に頼めませんでした。PC の AtelIer の QR を読むか、URL を打ってください。");
+                });
+                return;
+            }
+            long end = System.currentTimeMillis() + PcLink.PAIR_WAIT_MS;
+            while (System.currentTimeMillis() < end && !isFinishing()) {
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                String k = PcLink.pollPair(pcHost, port, id);
+                if (k == null) {
+                    continue;
+                }
+                runOnUiThread(() -> {
+                    if (k.isEmpty()) {
+                        pairing = false;
+                        setFindStatus("PC で断られました。もう一度つなぐときは、下のボタンを押してください。");
+                    } else {
+                        connect(PcLink.pageUrl(pcHost, port, k), name);
+                    }
+                });
+                return;
+            }
+            runOnUiThread(() -> {
+                pairing = false;
+                setFindStatus("PC で「つなぐ」が押されませんでした。もう一度つなぐときは、下のボタンを押してください。");
+            });
+        }, "atelier-remote-pair").start();
     }
 
     private SharedPreferences prefs() {
@@ -74,6 +222,28 @@ public class MainActivity extends Activity {
         how.setPadding(0, dp(12), 0, dp(12));
         box.addView(how);
 
+        // 同じ Wi-Fi の PC を探した結果。見つかればここにボタンが出る（1 台目は自動で PC に「つなぐ」を頼む）
+        findStatus = new TextView(this);
+        findStatus.setTextSize(14);
+        box.addView(findStatus);
+        foundBox = new LinearLayout(this);
+        foundBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(foundBox);
+        Button find = new Button(this);
+        find.setText("PC を探す");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            find.setTooltipText("同じ Wi-Fi の中で、「スマホから頼む」を入れている PC の AtelIer を探します");
+        }
+        find.setOnClickListener(v -> {
+            finder.stop();
+            foundBox.removeAllViews();
+            startFinding();
+        });
+        box.addView(find);
+        if (wantFind) {
+            setFindStatus("同じ Wi-Fi の PC の AtelIer を探しています…");
+        }
+
         EditText field = new EditText(this);
         field.setHint("http://192.168.0.10:8771/?k=...");
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
@@ -94,8 +264,7 @@ public class MainActivity extends Activity {
                 error.setText("http:// で始まる URL を打ってください");
                 return;
             }
-            prefs().edit().putString(KEY_URL, url).apply();
-            showPage(url);
+            connect(url, "");
         });
         box.addView(open);
         box.addView(keepOnSwitch());
@@ -103,6 +272,8 @@ public class MainActivity extends Activity {
     }
 
     private void showPage(String url) {
+        findStatus = null;
+        foundBox = null;
         host = String.valueOf(Uri.parse(url).getHost());
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -128,6 +299,15 @@ public class MainActivity extends Activity {
                 }
                 startActivity(new Intent(Intent.ACTION_VIEW, u));   // ほかの住所はブラウザーに渡す
                 return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                // 覚えた PC につながらない（PC の住所が替わった・PC が止まっている）。同じ Wi-Fi の中で PC を探し直し、
+                // 覚えた合言葉が使える PC が見つかれば、そこへつなぎ直す
+                if (request.isForMainFrame() && !wantFind) {
+                    startFinding();
+                }
             }
         });
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));

@@ -133,6 +133,9 @@ def qr_rows(text: str, border: int = 4) -> list[list[bool]] | None:
 MDNS_GROUP = "224.0.0.251"
 MDNS_PORT = 5353
 TYPE_A, TYPE_ANY, CLASS_IN = 1, 255, 1
+TYPE_PTR, TYPE_TXT, TYPE_SRV = 12, 16, 33
+# スマホアプリ（AtelIer-Remote）が NsdManager で探す受け口の種類（DNS-SD）。「_名前._tcp」の名前は 15 字まで
+SERVICE_TYPE = "_atelier-remote._tcp.local"
 
 
 def _read_name(buf: bytes, pos: int) -> tuple[str, int]:
@@ -186,11 +189,37 @@ def answer_a(name: str, address: str, qid: int = 0, question: bool = False, ttl:
     return head + body + rr
 
 
+def _rr(name: str, rtype: int, rdata: bytes, ttl: int, flush: bool) -> bytes:
+    # flush（cache-flush の印）は、その名前の答えがこれだけのとき（A・SRV・TXT）に付ける。PTR は共有なので付けない
+    return _name_bytes(name) + struct.pack("!HHIH", rtype, (0x8001 if flush else CLASS_IN), ttl, len(rdata)) + rdata
+
+
+def service_records(host: str, address: str, port: int, ttl: int = 120) -> dict[str, bytes]:
+    """DNS-SD の答えの部品。instance は「atelier-xxxx._atelier-remote._tcp.local」。TXT に app=AtelIer-Remote を入れ、
+    スマホアプリが同じ種類のほかの物と見分けられるようにする（合言葉は入れない。同じ Wi-Fi のだれでも読めるので）"""
+    inst = host[:-len(".local")] + "." + SERVICE_TYPE if host.endswith(".local") else host + "." + SERVICE_TYPE
+    txt = b"".join(bytes([len(t)]) + t for t in (b"app=AtelIer-Remote", b"v=1"))
+    return {
+        "ptr": _rr(SERVICE_TYPE, TYPE_PTR, _name_bytes(inst), ttl * 37, False),
+        "srv": _rr(inst, TYPE_SRV, struct.pack("!HHH", 0, 0, port) + _name_bytes(host), ttl, True),
+        "txt": _rr(inst, TYPE_TXT, txt, ttl * 37, True),
+        "a": _rr(host, TYPE_A, socket.inet_aton(address), ttl, True),
+        "instance": inst.encode(),
+    }
+
+
+def answer_records(answers: list[bytes], additionals: list[bytes], qid: int = 0, question: bytes = b"") -> bytes:
+    head = struct.pack("!HHHHHH", qid, 0x8400, 1 if question else 0, len(answers), 0, len(additionals))
+    return head + question + b"".join(answers) + b"".join(additionals)
+
+
 class MdnsResponder:
     """「<名前>.local」の A だけを答える小さな mDNS の口。標準ライブラリだけで書く（zeroconf を足さない理由は decisions.md）。
     開けない（5353 が使えない）ときは黙って何もしない。そのときスマホは IP の URL で開く"""
 
-    def __init__(self, name: str, address, port: int = MDNS_PORT, group: str | None = MDNS_GROUP):
+    def __init__(self, name: str, address, port: int = MDNS_PORT, group: str | None = MDNS_GROUP, service_port=None):
+        # service_port（受け口の番号を返す関数）を渡すと、DNS-SD（SERVICE_TYPE）でも答える。スマホアプリが名前を知らなくても探せる
+        self.service_port = service_port
         self.name = name.rstrip(".").lower()
         if not self.name.endswith(".local"):
             self.name += ".local"   # 控えには「atelier-xxxx」だけを持ち、聞かれる名前は「atelier-xxxx.local」
@@ -237,12 +266,36 @@ class MdnsResponder:
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    def _records(self) -> dict[str, bytes] | None:
+        port = self.service_port() if self.service_port is not None else 0
+        return service_records(self.name, self.address(), port) if port else None
+
     def _announce(self):
         if self.group and self._sock is not None:
             try:
                 self._sock.sendto(answer_a(self.name, self.address()), (self.group, MDNS_PORT))
+                rec = self._records()
+                if rec is not None:
+                    self._sock.sendto(answer_records([rec["ptr"], rec["srv"], rec["txt"]], [rec["a"]]), (self.group, MDNS_PORT))
             except OSError:
                 pass
+
+    def service_answer(self, qname: str, qtype: int) -> tuple[list[bytes], list[bytes]] | None:
+        """DNS-SD の問いへの答え（answers, additionals）。この PC の受け口の問いでなければ None"""
+        rec = self._records()
+        if rec is None:
+            return None
+        q = qname.rstrip(".").lower()
+        if q == SERVICE_TYPE and qtype in (TYPE_PTR, TYPE_ANY):
+            return [rec["ptr"]], [rec["srv"], rec["txt"], rec["a"]]
+        if q == rec["instance"].decode().lower():
+            if qtype == TYPE_SRV:
+                return [rec["srv"]], [rec["a"]]
+            if qtype == TYPE_TXT:
+                return [rec["txt"]], []
+            if qtype == TYPE_ANY:
+                return [rec["srv"], rec["txt"]], [rec["a"]]
+        return None
 
     def _loop(self):
         while not self._stop.is_set():
@@ -259,9 +312,13 @@ class MdnsResponder:
             if flags & 0x8000:   # 答えの包み（ほかの機械の答え）は読まない
                 continue
             for qname, qtype, qclass in questions:
-                if qname.rstrip(".").lower() != self.name or qtype not in (TYPE_A, TYPE_ANY):
-                    continue
                 if not private_client(src[0]):
+                    continue
+                sd = self.service_answer(qname, qtype)
+                if sd is not None:
+                    self._send_sd(sd, qid, qname, qtype, qclass, src)
+                    continue
+                if qname.rstrip(".").lower() != self.name or qtype not in (TYPE_A, TYPE_ANY):
                     continue
                 try:
                     if src[1] != MDNS_PORT:   # legacy unicast（普通の DNS の問い合わせの形）は、問いの相手へ直接返す
@@ -272,3 +329,16 @@ class MdnsResponder:
                         self._sock.sendto(answer_a(self.name, self.address()), (self.group, MDNS_PORT))
                 except OSError:
                     pass
+
+    def _send_sd(self, sd, qid: int, qname: str, qtype: int, qclass: int, src):
+        answers, additionals = sd
+        try:
+            if src[1] != MDNS_PORT:   # legacy unicast は問いを入れて相手へ直接返す
+                question = _name_bytes(qname) + struct.pack("!HH", qtype, CLASS_IN)
+                self._sock.sendto(answer_records(answers, additionals, qid, question), src)
+            elif qclass & 0x8000 or not self.group:
+                self._sock.sendto(answer_records(answers, additionals), src)
+            else:
+                self._sock.sendto(answer_records(answers, additionals), (self.group, MDNS_PORT))
+        except OSError:
+            pass
