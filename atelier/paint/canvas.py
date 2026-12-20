@@ -10,7 +10,7 @@ import math
 
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
@@ -188,6 +188,7 @@ class Canvas(QGraphicsView):
     stroke_done = Signal()        # 線・塗り・レイヤーが 1 回変わった（タイムラプスの写しを撮る）
     shaped = Signal(str)          # 描いて止めた線を形に整えた（整えた形の名前。下の帯に出す）
     view_changed = Signal()       # 表示の回転・左右反転・グリッドが変わった（つまみと印を合わせる）
+    drawing_changed = Signal()    # いま描いているレイヤー（drawing_index）が替わった。レイヤーの欄の鉛筆の印と光る縁を移す
 
     def drawBackground(self, painter, rect):
         """絵の周りはテーマの模様。画面に貼り付けて描く（拡大や移動で模様が流れない）"""
@@ -1400,6 +1401,46 @@ class Canvas(QGraphicsView):
         if not self.editable(i):
             raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
         self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record)
+        self.note_drawing()
+
+    def drawing_index(self) -> int:
+        """いま描いているレイヤーの番号。描いていなければ -1。
+        AI の道具の作業（Pro）、AI の筆の途中のレイヤー（Plus。窓が ai_brush_layer に置く）、人の手の線の順に見る。
+        選んでいるレイヤー（current）とは別に持つ。AI は選択を動かさずに自分のレイヤーへ描くので、欄で 2 つを見分けられるようにする"""
+        i = self.tool_work_layer()
+        if i >= 0:
+            return i
+        brush = getattr(self, "ai_brush_layer", None)
+        if brush is not None:
+            i = next((k for k, x in enumerate(self.layers) if x is brush), -1)
+            if i >= 0:
+                return i
+        if getattr(self, "_hand_down", False) and 0 <= self.current < len(self.layers):
+            return self.current
+        return -1
+
+    def set_ai_brush_layer(self, layer):
+        """Plus の筆が描き込んでいるレイヤーを知らせる（None で終わり）"""
+        self.ai_brush_layer = layer
+        self.note_drawing()
+
+    def note_drawing(self):
+        """描いているレイヤーが前に知らせた物から替わっていれば drawing_changed を出す（同じなら黙る。筆の 1 コマごとに欄を描き直さない）"""
+        now = self.drawing_index()
+        layer = self.layers[now] if now >= 0 else None
+        if layer is not getattr(self, "_drawing_seen", None):
+            self._drawing_seen = layer
+            self.drawing_changed.emit()
+
+    def viewportEvent(self, e):
+        handled = super().viewportEvent(e)
+        t = e.type()
+        if t in (QEvent.MouseButtonRelease, QEvent.TabletRelease) and getattr(self, "_hand_down", False):
+            self._hand_down = False
+            self.note_drawing()
+        elif t in (QEvent.MouseButtonPress, QEvent.TabletPress):
+            self.note_drawing()
+        return handled
 
     def tool_work_layer(self) -> int:
         """AI の道具の作業で描いているレイヤーの今の番号。並びが変わっても（隠したレイヤーを下に足したなど）実物で探す。
@@ -1415,6 +1456,7 @@ class Canvas(QGraphicsView):
         if getattr(self, "_tool_live", None) is not None:
             self.tool_stroke_end()
         work, self._tool_work = getattr(self, "_tool_work", None), None
+        self.note_drawing()
         if work is None:
             return False
         _i0, before, layer, record = work
@@ -2696,6 +2738,7 @@ class Canvas(QGraphicsView):
             if self.tool in ("pen", "spray"):
                 self.used_color.emit()
             self.snapshot()
+            self._hand_down = True   # 人の手で描いている（離すと viewportEvent が下ろす）
             self.begin_stroke()
             self.stroke_start, self.ruler_dir = QPointF(pos), None
             self.qs_points, self.qs_shape, self.qs_raw = [(pos.x(), pos.y())], None, None
