@@ -2836,6 +2836,43 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say(f"{kind}: 前の絵と手本のどちらよりも汚れが増えるので（{'、'.join(why[:3])}）、前の絵のまま進みます")
         return out, (0 if out is img else hit)
 
+    def pay_light_owed(img, kind):
+        """陰と光でしか読めない頼んだ物（下塗りの出口が求めずに預けた物。light_owed）を、それを描く工程（影・明暗・ハイライト）の
+        出口で求める。まだ読めない物があれば、この工程の筆（手本の明るさへ寄せる）をもう一度掛け、読めるか、寄せる所が無くなるまで
+        続ける（回数では切らない。手本へ寄せるだけなので、寄せる所は必ず尽きる）。最後の工程でも読めない物は、その工程の残った崩れにする。
+        返すのは (絵, 足して寄せた画素の数)"""
+        owed = memo.get("light_owed") or []
+        if not owed or img is None or shade_reference() is None:
+            return img, 0
+
+        def unread(im):
+            req = checks.request(im, st["prompt"])
+            if not req.get("readable"):
+                return list(owed)   # 読めない絵は、読めたことにしない
+            miss = set(_missing(req))
+            return [f for f in owed if f in miss]
+
+        left, more = unread(img), 0
+        skip = LINE_SKIP if kind == "ハイライト" else ()
+        while left:
+            out, hit = shade_from_reference(img, kind, skip=skip)
+            if not hit or out is img:
+                break
+            img, more = out, more + hit
+            left = unread(img)
+        memo["light_owed"] = left
+        done = [f for f in owed if f not in left]
+        if done:
+            say(f"{kind}: 陰と光で読める頼んだ物が読めるようになりました（{'、'.join(f.split(': ', 1)[-1] for f in done[:4])}）")
+        last = [k for k in ("影", "明暗", "ハイライト") if k in names]
+        if left and last and kind == last[-1]:
+            remaining.setdefault("頼んだ物", [])
+            for f in left:
+                if f"{kind}: {f}" not in remaining["頼んだ物"]:
+                    remaining["頼んだ物"].append(f"{kind}: {f}")
+            say(f"{kind}: 手本の明るさへ寄せきっても、陰と光で読める頼んだ物が読めません（{'、'.join(left[:4])}）。残った崩れにします")
+        return img, more
+
     def face_keep(img):
         fb = pt.face_box(st.get("points") or {})
         if not fb:
@@ -2859,6 +2896,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if shade_reference() is not None:
             say("明暗を、手本の明るさの流れに沿って描いています")
             out, hit = shade_from_reference(img, "明暗")
+            out, more = pay_light_owed(out, "明暗")
+            hit += more
             return {"image": out, "numbers": {"pixels": hit}, "gate": False,
                     "idle": None if hit else "手本と明るさの違う所が無かったので、明暗は描いていません"}
         say("明暗を、光の向きに沿って描いています")
@@ -2880,6 +2919,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             say("ハイライトを、手本の明るい所に描いています")
             # 明るい光の印は、周りとの明るさの段を必ず作る（下と同じく縁の段は比べない）
             out, hit = shade_from_reference(img, "ハイライト", skip=LINE_SKIP)
+            out, more = pay_light_owed(out, "ハイライト")
+            hit += more
             return {"image": out, "numbers": {"highlights": hit}, "gate": False,
                     "idle": None if hit else "手本に、今の絵より明るい所がありませんでした"}
         say("ハイライトを、光の側の明るい面に描いています")
@@ -2896,6 +2937,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img is not None and shade_reference() is not None:
             say("影を、手本の暗い所の形に沿って置いています")
             out, hit = shade_from_reference(img, "影")
+            out, more = pay_light_owed(out, "影")
+            hit += more
             st["splits"] = {k: v for k, v in (st.get("splits") or {}).items() if k != "影"}   # 前の回の落ち影を使い回さない
             if hit:
                 # 主役の外に落ちた影（落ち影）は、立体の陰とは別の「落ち影」のレイヤーに置く（show_phase。#407）
@@ -4675,6 +4718,36 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             return checkpoint["image"], "下塗りを採らず清書に戻します"
         return reference, "この工程の出力を採らず、前の絵で進みます"
 
+    def light_owed(i, ref):
+        """下塗りの出口で求めない頼んだ物: 手本（土台）では読めるのに、影と光を除いた手本（scene_strokes.unshaded）では読めない語。
+        下塗りは陰を面ごとの 1 色にまとめる工程なので、陰と光でしか読めない語（眼鏡の光、赤い目、尖った耳など）は描けない。
+        前はそれを下塗りに求め、どう塗り直しても同じ崩れが出て段が尽き、保留（0.1.384〜）や読み違いの扱い（0.1.433）になった。
+        預けた語は影・明暗・ハイライトの出口で求める（pay_light_owed）。手本からだけ決めるので、崩れた下塗りを見逃さない"""
+        if not prefer_quality or names[i] != "下塗り" or ref is None:
+            return []
+        got = memo.get("light_owed_of")
+        if got is not None and got[0] is ref and got[1] == st["prompt"]:
+            return got[2]
+        from atelier.ai import scene_strokes
+        figure = not _explicit_scene(st["prompt"])
+        owed = []
+        try:
+            flat = scene_strokes.unshaded(ref, ref.size, stop=stop, parts=pt.parts(ref) if figure else None, figure=figure)
+        except Exception as e:   # noqa: BLE001  物差しが作れなければ、前と同じく全部の語を下塗りに求める（緩めない）
+            gate_log.append({"where": "下塗りの出口（陰と光の語）", "why": [f"影と光を除いた手本を作れません（{e}）"]})
+            flat = None
+        if flat is not None:
+            base_req, flat_req = checks.request(ref, st["prompt"]), checks.request(flat, st["prompt"])
+            if base_req.get("readable") and flat_req.get("readable"):
+                had = set(_missing(base_req))
+                owed = [f for f in _missing(flat_req) if f not in had]
+        memo["light_owed_of"] = (ref, st["prompt"], owed)
+        memo["light_owed"] = list(owed)
+        if owed:
+            say("陰と光でしか読めない頼んだ物（" + "、".join(f.split(": ", 1)[-1] for f in owed[:4])
+                + "）は、下塗りでは求めず、影・明暗・ハイライトで確かめます")
+        return owed
+
     def shape_guard(i, row):
         """線画から後の工程の出口で、形・数の崩れが新しく出ていないかを見る。形・数は構図ラフとアタリで直しきっているので、
         新しく出たのはこの工程が崩した物。その工程の出力を採らずに、工程の入り口の絵で進む（門 admit と同じ考え。止めない・聞かない）。
@@ -4704,6 +4777,9 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         unsure_after = unsure_in(cur, after_f)
         hard_before = [f for f in before_f if f not in unsure_in(ref, before_f)]
         hard_after = [f for f in after_f if f not in unsure_after]
+        if ref is not ent:
+            owed = light_owed(i, ref)
+            hard_after = [f for f in hard_after if f not in owed]
         def groups(flaws):
             grouped = {}
             for item, found in items.split(flaws).items():

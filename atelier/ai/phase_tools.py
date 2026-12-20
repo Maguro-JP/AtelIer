@@ -16,7 +16,7 @@ WEIGHT_MOST = 0.35    # ラフ画の画面の重さ（暗い塊）の重心が�
 LINE_GAP_MOST = 0.75  # 人物の外の輪郭のうち、線の無い所の割合がこれを超えたら輪郭が途切れている
 LINE_CONTRAST_LEAST = 40   # 線の強弱で暗くする画素は、紙（明るさの 90 パーセント点）よりこれ以上暗い物だけ（私の推測）
 LINE_PIECE_LEAST = 12     # 線の強弱で暗くする塊の最小の画素数。これより小さい点は紙の目やハッチングの粒で、太らせると破線になる（私の推測）
-LINE_WEIGHT_LEAST = 0.45   # 外の輪郭の帯のうち暗い画素の割合がこれ未満なら、線の強弱が無い（細い 1 画素の線は 0.32、太らせると 0.6。私の推測）   # 外の輪郭の帯のうち暗い画素の割合がこれ未満なら、線の強弱が無い（外の輪郭が細く薄い。私の推測）
+LINE_WEIGHT_LEAST = 0.47   # 外の輪郭の帯のうち線の画素（_line_dark。線画は半分の濃さまで）の割合がこれ未満なら、線の強弱が無い。2 画素の細い線は 0.415〜0.459、weight_lines で太らせると 0.484〜0.529（256×384 と 832×1216 の線の形、黒と薄い線で測った）。前は 20 パーセント点だけで線を数え、太らせても 0.14〜0.30 で 0.45 に届かず、線の強弱の崩れは直せないまま残った
 LINE_MAX_GAP_MOST = 0.25   # 外の輪郭のうち、線の無い所が続く一番長い区間がこれを超えたら、線が途中でずれている（私の推測）
 LINE_GAP_FILL_SHARE = 0.25   # 線の絵で、穴埋めで増えた面積が形の枠のこの割合未満なら、輪郭の長い途切れで穴埋めが漏れた疑い（閉じた絵 0.81・短い途切れ 0.81・辺が丸ごと無い絵 0.13〜0.15 で測った。私の推測）
 LINE_GAP_GAIN_SHARE = 0.08   # 線の端点どうしをつないで新しく囲まれる面積が、形の枠のこの割合以上なら、そのつなぎを輪郭の欠けとみる（私の推測）
@@ -357,16 +357,29 @@ def _outline_bridges(m):
     return ndimage.binary_fill_holes(wall)
 
 
+def _line_dark(image, lum, m):
+    """線の画素。一番暗い所（形の中の 20 パーセント点）までを線とし、線画（line_like）では、その濃さと紙の明るさの中ほどより
+    暗い画素も線に入れる（半分の濃さで線の幅を測る）。20 パーセント点だけで決めると、線が形の 2 割を超える絵（清書で外の輪郭を
+    太く濃くした線画）では、同じ線の芯と縁の間で点が切れ、太らせた縁を「線でない」と数えた。線の強弱を付けるほど
+    線の強弱（weight）が下がり、輪郭が途切れたと読んで、清書の線の強弱の直しが毎回捨てられた（線の強弱は仕上げへ持ち越した）"""
+    import numpy as np
+    core = float(np.percentile(lum[m], 20))
+    dark = lum <= core   # 真っ黒な線だけのとき 20 パーセント点が 0 になるので、< ではなく <= で見る
+    if line_like(image):
+        paper = float(np.percentile(lum, 90))
+        dark |= m & (lum <= (core + paper) / 2)
+    return dark
+
+
 def outline_weight(image):
     """外の輪郭の強さ（lines の weight と同じ値）。読めなければ None。清書で線の強弱が足りているかを決めるのに使う
     （lines を呼ぶと、線の途切れの確かめと同じ物差しを清書の中でもう 1 度数えることになるので、要る値だけを測る）"""
-    import numpy as np
     m = silhouette(image)
     if m.sum() < 50:
         return None
     lum = luminance(image)
     filled = _filled_silhouette(image)
-    dark = lum <= np.percentile(lum[m], 20)
+    dark = _line_dark(image, lum, m)
     band = _dilate(filled, 1) & ~_erode(filled, 2)
     return round(float((band & dark).sum()) / max(int(band.sum()), 1), 3)
 
@@ -408,7 +421,7 @@ def _outline(image):
             if bridged is not None and bridged.sum() > filled.sum():
                 ref = bridged
     edge = ref & ~_erode(ref, 1)
-    dark = lum <= np.percentile(lum[m], 20)   # 線は一番暗い所。真っ黒な線だけのとき 20 パーセント点が 0 になるので、< ではなく <= で見る
+    dark = _line_dark(image, lum, m)   # 線は一番暗い所（線画では半分の濃さまで）
     near = _dilate(dark, 2)
     return {"lum": lum, "m": m, "filled": filled, "edge": edge, "dark": dark, "near": near}
 
@@ -469,7 +482,7 @@ def weight_lines(image, r=None):
     if _m.sum() >= 50:
         _filled = _filled_silhouette(image)
         _band = _dilate(_filled, 1) & ~_erode(_filled, 2)
-        _dark = _lum <= np.percentile(_lum[_m], 20)
+        _dark = _line_dark(image, _lum, _m)
         if _band.sum() and float((_band & _dark).sum()) / max(int(_band.sum()), 1) >= LINE_WEIGHT_LEAST:
             return image, 0   # 外の輪郭に強弱がもうある。正常な線は触らない
     a = _np(image).astype(np.float32)
