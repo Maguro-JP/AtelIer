@@ -811,7 +811,9 @@ class Canvas(QGraphicsView):
         else:
             gone = self.layers.pop(self.current)
             self.current = max(0, self.current - 1)
-            if gone.path and not keep_file:
+            # 複製したレイヤーは元と同じファイルを指す。残ったレイヤーがまだ使うファイルを捨てると、
+            # 元のレイヤーの絵の置き場とライブラリー・履歴の登録まで失う（B-397）
+            if gone.path and not keep_file and not any(x.path == gone.path for x in self.layers):
                 self.layer_deleted.emit(gone.path)
         # 前は消したレイヤーの絵を空にしてから場面を作り直しており、場面の索引が壊れて落ちた。
         # 消したレイヤーは元に戻す用の写しにだけ残り、項目を外せば手放される
