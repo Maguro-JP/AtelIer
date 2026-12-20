@@ -101,6 +101,36 @@ class SmoothAllSubjectsTest(unittest.TestCase):
         self.assertTrue(ink.any())
         self.assertLessEqual(float(np.percentile(res[ink], 90)), light_steps.LINE_DARK)
 
+    def test_no_steps_just_inside_outline(self):
+        """外の線のすぐ内側（2〜7 画素）に塗りの面の縁の明るい帯があっても、影・明暗・ハイライトのあとに手本に無い段が 30 以下。
+        手本の線を入れたままなめらかさを見ると、線から 4〜5 画素の内側までの残す差をならさず、帯の差を 15% のまま残した
+        （この手本で 132 画素。256×320 の動物の耳の線の内側の筋。B-423）"""
+        from scipy import ndimage
+        from atelier.ai import light_steps
+        yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+        r = np.hypot((xx - 100) / 80, (yy - 120) / 100)
+        inside, ring = r < 1, (r >= 1) & (r < 1.04)
+        t = np.clip((xx - 20) / 160, 0, 1)[..., None]
+        fill = np.array((240, 200, 150), np.float32) * (1 - t) + np.array((180, 120, 80), np.float32) * t
+        ref = np.where(inside[..., None], fill, 255.0)
+        ref[ring] = (40, 36, 40)
+        dist = ndimage.distance_transform_edt(inside)
+        cur = np.where(inside[..., None], fill.mean(axis=(0, 1)), 255.0)
+        cur[inside & (dist <= 3)] = (250, 225, 190)
+        cur[ring] = (40, 36, 40)
+        im = Image.fromarray(np.round(cur).astype(np.uint8))
+        ref_im = Image.fromarray(np.round(ref).astype(np.uint8))
+        for kind in ("影", "明暗", "ハイライト"):
+            im, _ = light_steps.from_reference(im, ref_im, kind, keep_lines=False)
+        res, lt = np.asarray(im, np.float32) @ LUM, ref @ LUM
+        band = inside & (dist > 1) & (dist <= 7)
+        n = 0
+        for ax in (0, 1):
+            jr, jt = np.abs(np.diff(res, axis=ax)), np.abs(np.diff(lt, axis=ax))
+            sl = (slice(None, -1), slice(None)) if ax == 0 else (slice(None), slice(None, -1))
+            n += int(((jr > 4) & (jt <= 2) & band[sl]).sum())
+        self.assertLessEqual(n, 30, f"外の線のすぐ内側の段 {n} 画素")
+
 
 if __name__ == "__main__":
     unittest.main()
