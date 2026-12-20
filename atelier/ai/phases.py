@@ -333,7 +333,8 @@ FORM_ITEMS = ("人数", "重心と等身", "骨組みの比", "画角")
 LATE_FROM = 4   # 線画の番号（目的 0、構図ラフ 1、アタリ 2、描き込みラフ 3、線画 4）
 # 模型で描き直さない直し（純粋な操作）。直す工程には、必ず対応する検品がある
 PURE_OPS = ("rotate", "thicken", "erase", "shine", "catchlight", "mirror", "detail", "erase_detached",
-            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines")
+            "blotch", "cover", "posterize", "fill_text", "eye_color", "streak", "prominence", "saturate", "see_through", "restore_perspective", "hand_ghost", "join_lines",
+            "flip_face", "region_reference")
 # 見つけて知らせるだけの崩れ（atelier/qc/picture_flaws.py）。直す手がまだ無い、または直すと絵を崩す物は、直しを差し込まずに
 # 残った崩れとして最後に出す（完成にしない）。
 # 左右で違う目の色は瞳の色合いをそろえ、端の縦の筋は筋の所だけ横にならす。透けた脚は脚と背景の境に輪郭を戻す。
@@ -3817,12 +3818,13 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     "ghost_hands": [{"box": h["box"], "angle": h["angle"]} for h in res.get("hands", ())
                                     if h.get("box") and h.get("angle") is not None and not h.get("unreadable")
                                     and any("指の間に薄い指" in f for f in h.get("bad", ()))],
+                    "face_box": face,
                     "readable": bool(res.get("readable")) and bool(body.get("readable")) and bool(pz.get("readable")) and bool(pts)
                     and bool(sv.get("readable")) and bool(fv.get("readable")) and bool(req.get("readable"))}
         # 動物・人型ロボット・架空の生き物は、顔・足の模型が読めたかどうかで、読めたことにする。人の体の点は要らない
         face_ok = bool(res.get("readable")) or bool(res.get("faces")) or bool(res.get("feet")) or bool((res.get("face") or {}).get("readable"))
         return {"flaws": flaws, "regions": regions, "numbers": numbers, "unread": {**su, **req_unread}, "unmeasured": sq,
-                "missing": req_missing, "fictional": req_fictional,
+                "missing": req_missing, "fictional": req_fictional, "face_box": face,
                 "readable": bool(sv.get("readable")) and face_ok and bool(req.get("readable"))}
 
     # 清書（4）は線画と同じ物差し（m_lines）で測り、線画と同じ項目を扱う（線画だけの頼みの線の仕上げと同じ。新しい検品は足さない）
@@ -4314,15 +4316,24 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # 形・数・骨組みはラフ画とアタリで決める。線画から後で形を描き直すと、出来た線と塗りを崩した
             # （仕上げの「骨組みの比」の直しが、絵の形を描き替えた）。後の工程では確かめて知らせるだけにする
             return []
-        if prefer_quality and item == "手" and names[i] == "仕上げ":
-            # The only supported brush correction here is a confirmed
-            # translucent mark in a measured gap, never a whole-hand redraw.
-            ghost_flaws = [f for f in flaws if "指の間に薄い指" in f]
-            if not ghost_flaws:
-                return []
-            return [step("mend", i, item, flaws=ghost_flaws, k=k,
-                         how={"op": "hand_ghost", "regions": [[h["box"], "hand"]], "angle": h["angle"]})
-                    for h in res.get("ghost_hands", ())]
+        if prefer_quality and names[i] == "仕上げ" and item == "反転して見る" and res.get("face_box"):
+            # 反転すると片側に歪んで見える顔は、顔の囲みの中だけを道具で直す（模型で描き直さない）。手本（土台の絵）の顔の方が
+            # そろっていれば手本へ戻し、それでも線を越えれば反転した顔との平均へ線の下まで寄せる。前は Pro に直す手が無く、
+            # 最後の検品に残り続けて仕上げへ戻る輪の元になった（B-412）
+            return [step("mend", i, item, flaws=list(flaws), k=k, how={"op": "flip_face", "regions": [[list(res["face_box"]), "face"]]})]
+        if prefer_quality and names[i] == "仕上げ" and item in ("手", "足", "顔"):
+            # 手・足・顔の囲みの崩れは、囲みの中を手本（土台の絵）の画素へ戻して直す（道具の直し。模型の囲みの描き直しは Pro の
+            # 自動の直しでは使わない決まり）。手の指の間の薄い描き跡は、その所だけを背景色で直す（hand_ghost）
+            ghost_flaws = [f for f in flaws if "指の間に薄い指" in f] if item == "手" else []
+            out = [step("mend", i, item, flaws=ghost_flaws, k=k,
+                        how={"op": "hand_ghost", "regions": [[h["box"], "hand"]], "angle": h["angle"]})
+                   for h in res.get("ghost_hands", ())] if ghost_flaws else []
+            kind = {"手": "hand", "足": "foot", "顔": "face"}[item]
+            regs = [[list(b), t] for b, t in (res.get("regions") or []) if t == kind]
+            rest = [f for f in flaws if f not in ghost_flaws]
+            if regs and rest and k == 0:
+                out.append(step("mend", i, item, flaws=rest, k=k, how={"op": "region_reference", "regions": regs}))
+            return out
         if item in items.REGION_ITEMS and res.get("regions"):
             # 枠は項目の種類で絞る。絞らないと手の直しに足の枠まで入り、同じ枠を
             # 項目ごとに直すことになって世代が倍になる（検証 #44: 手・足それぞれ同じ 4 枠）。
@@ -5425,6 +5436,11 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             st["layers"] = dict(snapshot["layers"])
             got = drawer[k](visits[k])
             drawn = got.get("lines") if k == 2 else got.get("image")   # アタリは色鉛筆の線（作れなければ None）
+            # 描き直した工程の絵を、その工程の検品でもう一度測る（その工程の入口の状態のまま測る。工程の検品は工程の絵を測る物なので）。
+            # 前は測り直さず、持ち越した崩れ（remaining）が残ったままになり、最後の検品が毎回同じ崩れを出して、
+            # 同じレイヤーの描き直しと数画素の線の戻しを 1 回の直しとして足し続けた（B-408）
+            stage_pic = got.get("image")
+            relooked = measurer[k](stage_pic) if stage_pic is not None else None
         except (Stopped, pausekeep.Paused, pausekeep.PhaseInstallFailed):
             st.clear()
             st.update(kept)
@@ -5453,7 +5469,28 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         except OSError as e:
             say(f"描き直した{lay}のレイヤーを保存できませんでした（{e}）")
         say(f"最終検品の崩れ（{'、'.join(flaws[:2])}）を受けて、「{names[k]}」の{lay}のレイヤーだけを描き直しました。塗った絵とほかのレイヤーは残します")
+        relook_stage(k, relooked)
         return True
+
+    def relook_stage(k, res):
+        """描き直した工程 k の検品の結果で、その工程から持ち越した崩れ（remaining の「工程名: 崩れ」）を測り直した値に置き換える。
+        消えた崩れは外し、残った崩れは今の数字で残す。読めなかったときは置き換えない（読めないのに直ったとは言わない）"""
+        if not res or not res.get("readable"):
+            return
+        head = f"{names[k]}: "
+        by_item = items.split(list(res.get("flaws", [])))
+        for it in list(remaining):
+            own = [f for f in remaining[it] if f.startswith(head)]
+            if not own or it not in covers[k]:
+                continue
+            others = [f for f in remaining[it] if not f.startswith(head)]
+            now = [head + f for f in by_item.get(it, [])]
+            if now or others:
+                remaining[it] = others + now
+            else:
+                remaining.pop(it, None)
+            if not now:
+                say(f"描き直した「{names[k]}」を測り直すと、「{it}」の崩れは消えていました: " + "、".join(own[:2]))
 
     def again():
         """全部の工程が済んだ。検品を通っていなければ、直しの工程を足して続ける（True を返して描く輪を続ける）。
@@ -5902,10 +5939,31 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                                      "cover": "塗り残しを埋める", "posterize": "色を寄せる", "fill_text": "文字を背景で埋める",
                                      "prominence": "主役を際立たせる", "saturate": "色を濃くする", "see_through": "脚の輪郭を戻す",
                                      "restore_perspective": "遠近の線を戻す", "hand_ghost": "指の間の薄い描き跡を除く",
-                                     "join_lines": "途切れた線をつなぐ"}[op]
+                                     "join_lines": "途切れた線をつなぐ",
+                                     "flip_face": "顔の左右を直す", "region_reference": "手本の形へ戻す"}[op]
                         if cur is None:
                             s["status"] = "skipped"
                             queue_fix(i, item, s.get("flaws", []), {}, k, why="絵がありません")
+                        elif op in ("flip_face", "region_reference"):
+                            boxes = [b for b, _t in how.get("regions", [])]
+                            mask = _box_mask(cur.size, boxes)
+                            raw_ref = (st.get("base") or {}).get("image")
+                            tried, _hit = cur, 0
+                            if op == "region_reference":
+                                say("崩れた手・足・顔の囲みの中を、手本（土台の絵）の画素へ戻しています: " + "、".join(s.get("flaws", [])[:3]))
+                                tried, _hit = pt.restore_boxes_from_reference(cur, raw_ref, boxes)
+                            else:
+                                say("反転すると片側に歪んで見える顔を、顔の囲みの中だけ直しています: " + "、".join(s.get("flaws", [])[:3]))
+                                box = boxes[0]
+                                if raw_ref is not None:
+                                    ref_fit = raw_ref if raw_ref.size == cur.size else raw_ref.convert("RGB").resize(cur.size)
+                                    now_fv, ref_fv = pt.flip_view(cur, box), pt.flip_view(ref_fit, box)
+                                    if ref_fv.get("readable") and now_fv.get("readable") and ref_fv["asym"] < now_fv["asym"]:
+                                        tried, _hit = pt.restore_boxes_from_reference(cur, raw_ref, [box])
+                                tried, more, _after = pt.symmetrize_face(tried, box)
+                                _hit += more
+                            dd = diff(cur, tried, mask)
+                            changed = _hit > 0 and (dd.get("inside") or 0) > 0
                         elif op == "hand_ghost":
                             from atelier.ai import hand_tools
                             say("指の間にだけ残った薄い描き跡を、近くの背景色で直しています")
