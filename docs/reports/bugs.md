@@ -2774,3 +2774,24 @@
 - 直し: Pro の下塗りの線の見張りと、Pro の下塗りから後の線の完全性は、色の絵に清書の線を重ねた見え方（窓で見える形）で比べる（seen_lines）。Pro の最終検品の清書の描き直しは、線を色の絵へ戻さない。Pro の最終チェックの線の戻し（B-389）は、見え方でも途切れている線分だけを色の絵へ戻す（窓の「仕上げ（直し）」に出す決まりは前のまま）。影から仕上げの線の見張り（直しが線を薄めたら前の絵の線へ戻す）、形の確かめ（shape_guard の囲みを入り口の絵へ戻す直し）、Pro でない経路は前のまま
 - 数字（剣士 228×280、偽の模型が手本の絵を返す、頼み「1girl, swordswoman, manga」）: 見張りと線の完全性の戻しが色の工程の絵に足した黒い斑点 348 → 0 画素、白い線 0 → 0 画素（tests/test_pro_guard_no_line_specks.py）。窓の描き終わりの黒い斑点 487 → 4 画素。窓の経路の数字は docs/knowledge/accuracy.md「線の見張りが色の絵に戻した線の切れ端（B-430）」
 - 試験: tests/test_pro_guard_no_line_specks.py（origin/main で 348 画素で落ちる）
+
+## B-436 Pro の線を強調する画風で、影・明暗・ハイライトが下塗りの暗い面のはみ出しを線の芯として残し、黒い斑点になる
+- 重さ: 軽い／状態: 直した（claude/QA-pro-specks）／見つけた日: 2026-12-20／知った所: B-430 の直しのあとの測り（窓の描き終わりの黒い斑点 4 画素のうち 3 画素）
+- 原因: 下塗りの塗り分け（scene_strokes.flat_color）が、暗い面の縁を 1 画素外へ塗る所がある（手本では明るさ 180〜245、塗りでは 64〜69）。atelier/ai/light_steps.py の from_reference は、線を強調する画風（keep_lines）で今の絵の LINE_DARK（70）より暗い画素を全部「清書の線の芯」とみて、明暗とハイライトで明るくしなかった。清書にも手本にも線の無い画素が、仕上げまで暗いまま残った
+- 直し: from_reference に清書の絵（ink）を渡し、守る線の芯は、今の絵で LINE_DARK より暗く、清書でも線（明るさ INK_CORE 128 より暗い）の画素だけにする。Pro の影・明暗・ハイライト（phases の shade_from_reference）が清書のレイヤーを渡す。清書の無い回と線を強調しない画風は前のまま
+- 数字: 剣士 228×280 の窓の描き終わりで、この元の黒い斑点 3 → 0 画素（docs/knowledge/accuracy.md「描き終わりに残った斑点と白い点（B-436〜B-438）」）
+- 試験: tests/test_pro_guard_no_line_specks.py の test_light_steps_keep_only_clean_line_cores
+
+## B-437 Pro の最終チェックの線の戻しが、清書のゴミの塊を仕上げの上に戻し、黒い斑点になる
+- 重さ: 軽い／状態: 直した（claude/QA-pro-specks）／見つけた日: 2026-12-20／知った所: B-430 の直しのあとの測り（窓の描き終わりの (94,81) の 1 画素）
+- 原因: 最終チェック（B-389）は、色の絵に清書の線を重ねた見え方（phase_tools.over_lines）で途切れを探す。over_lines は清書のゴミの塊（dust_mask）を紙の白にして重ねるので、ゴミの所は見え方では毎回「消えた線」になり、restore_missing_lines は暗い面に触れたゴミの塊を線として戻した（剣士で 15〜19 画素。そのうち明るい所の 1 画素が黒い斑点）
+- 直し: restore_missing_lines は、清書のゴミの塊（dust_mask）を戻す線から外す。線の見え方と戻す線の物差しをそろえる
+- 数字: 剣士 228×280 の最終チェックが戻した画素 15（偽の検品）・19（ATELIER_CHECK=off の検品）→ 0、窓の描き終わりのこの元の黒い斑点 1 → 0 画素。最終チェックの「外の輪郭が途切れている」は前後とも出ない
+- 試験: tests/test_pro_guard_no_line_specks.py の test_final_restore_skips_line_dust
+
+## B-438 目の光の直しが、瞳の中に紙の白の点を置く
+- 重さ: 軽い／状態: 直した（claude/QA-pro-specks）／見つけた日: 2026-12-20／知った所: B-430 の直しのあとの測り（窓の描き終わりの白い点 1 画素）
+- 原因: atelier/ai/phase_tools.py の add_catchlights（_catch_dot）は、瞳の色によらず 3 色とも 250 の灰色の白を置いた。228×280 の目では点が 1 画素になり、暗い瞳の中に紙の白が抜けた点に見えた
+- 直し: 光の点の色を、瞳の色の向きを帯びた明るい色にする（_catch_color。一番明るい色を 255、一番暗い色を 255 − CATCH_TINT 50）。白さ（一番暗い色）は 205 で、目の光の検品（CATCHLIGHT 200）はそのまま見つける。灰色の瞳は前と同じ 250 の白
+- 数字: 剣士 228×280 の窓の描き終わりの白い点 1 → 0 画素（ATELIER_CHECK=off の検品で目の光の直しが入る回）。目の光の確かめ直しは前後とも「崩れは見つかりませんでした」
+- 試験: tests/test_pro_guard_no_line_specks.py の test_catchlight_is_not_paper_white
