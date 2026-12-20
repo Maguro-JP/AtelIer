@@ -117,6 +117,13 @@ class ProToolDrawMixin:
             ink_source.check(img, guides=[src.get(name) for name in SKETCH_KINDS], what="清書の手本",
                              allowed=ink_source.ink(src["線画"], img.size))
         previous = src.get(kind)   # 同じ工程の前の絵（確かめのあとの直しの絵なら、直した所を前の絵との違いで知る）
+        # この回で同じ工程の絵が届いた数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
+        # （tool_motion.stage_speed）から決める。直しは回数が多くなるので、回を重ねるほど速く見せる
+        rounds = getattr(self, "_pro_rounds", None)
+        if rounds is None:
+            rounds = self._pro_rounds = {}
+        n = rounds.get(kind, 0)
+        rounds[kind] = n + 1
         src[kind] = img.copy()
         if kind == "塗り":
             self._pro_keep_ink = bool(tag.get("keep_ink", False))   # 線を強調する画風の回か。線の重ねのレイヤーを置くかを決める
@@ -131,7 +138,7 @@ class ProToolDrawMixin:
         parts_tag = tag if kind in pro.LINE_KINDS else None   # 線の工程は印のストロークの道具で受け持ちを分ける（pro.tool_parts）
         last = kind == pro.FINAL   # 最後の色の工程（仕上げ。KINDS の最後は仕上げから分けたトーン）。描き終えたあとの線の扱い（_tool_lines_to_sketch。線は隠さない）を後ろに積む
         self._tool_queue().add(kind, lambda: self._tool_prepare(sample, kind, tool, parts_tag=parts_tag, last=last,
-                                                                previous=previous))
+                                                                previous=previous, rounds=n))
         if last:
             self._tool_queue().add("線を下絵にする", self._tool_lines_to_sketch)
         self.stop_button.setEnabled(True)
@@ -227,9 +234,14 @@ class ProToolDrawMixin:
         return live
 
     def _tool_prepare(self, img, kind: str, tool: str, live: dict | None = None, parts_tag: dict | None = None,
-                      last: bool = False, previous=None):
+                      last: bool = False, previous=None, rounds=None):
         """ToolQueue の prepare。レイヤーを立て、手本から道具の頼み（ToolJob）を作る。返りは (レイヤーの番号, ToolJob)。
-        previous は同じ工程の前の絵（確かめのあとの直しの絵が来たとき、直した囲みを前の絵との違いで決める）"""
+        previous は同じ工程の前の絵（確かめのあとの直しの絵が来たとき、直した囲みを前の絵との違いで決める）。
+        rounds はこの絵で同じ工程を描いた回数（0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。描く様子の速さを工程と回数の表
+        （tool_motion.stage_speed）から決める。順番待ちに入れたときでなく描き始める今読むので、描いている途中で高速モードを
+        切り替えても次の工程から効く。None（描き終わりの絵をそろえる回）は前と同じ PRO_SPEED"""
+        from atelier.paint import tool_motion
+        pace_x = None if rounds is None else tool_motion.stage_speed(kind, rounds)
         if live is None:
             live = self._run_layers()
         import numpy as np
@@ -279,8 +291,9 @@ class ProToolDrawMixin:
             make = ToolJob
             if (parts_tag or {}).get("draft_line"):
                 from atelier.paint.draft_line_job import DraftLineJob as make
-            return index, make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts,
-                               plan=plan)
+            job = make(sample, "line", tool, color=color, existing=existing, erase=False, parts=parts, plan=plan, pace_x=pace_x)
+            job.line_x = None if rounds is None else tool_motion.line_ratio(kind, rounds)
+            return index, job
         # 線の扱い（線は下絵。線を残し強めるのは線を強調する画風のときだけ）:
         # - レイヤーの順は設計の表の順（下から ラフ画・アタリ・線画・清書・塗り・影・明暗・ハイライト・仕上げ。decisions.md
         #   2026-12-05）。清書は色のレイヤーの下に置き、色で消えてよい。線を強調する画風は、描き終えたあとに一番上の
@@ -338,7 +351,7 @@ class ProToolDrawMixin:
                 under = g
         return index, ReplayJob(before, target, existing, below=below_rgb, tool=tool, opaque=(kind == "塗り" and not mend),
                                 allow_white=(kind in ("ハイライト", "仕上げ")), under=under,
-                                exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")))
+                                exact=(kind == "仕上げ"), light=(kind in ("影", "落ち影", "明暗")), pace_x=pace_x)
 
     UNDER_GROW = 2   # 線の芯の外の、線の縁のにじみとみる幅（画素。手本の絵の線のぼけ。私の推測）
 

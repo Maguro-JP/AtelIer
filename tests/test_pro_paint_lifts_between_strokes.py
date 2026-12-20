@@ -16,6 +16,9 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests import fast_mode  # noqa: E402
+fast_mode.use()   # 描く様子は高速モード（16 倍）で流す。見るのは筆の動き・レイヤー・出来た絵で、速さではない
+
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw, ImageFilter  # noqa: E402
 
@@ -63,10 +66,18 @@ class ProPaintLiftsBetweenStrokesTest(unittest.TestCase):
                 lifted_paint += int(changed.sum())   # 筆を上げたままのコマ
             inside = np.zeros_like(changed)
             for a, b, r in job.dabs:
+                # 区切りの丸（半径 r + 1）は、両端を r + 1 だけ広げた四角の外へは出ないので、その四角の中だけを数える。
+                # 前は 1 区切りごとに絵全体の画素を数え、1 回の試験が手元で 400〜700 秒かかり、重い機械では 1800 秒で切られた
+                m = r + 2
+                x0, x1 = max(0, int(np.floor(min(a[0], b[0]) - m))), min(width, int(np.ceil(max(a[0], b[0]) + m)) + 1)
+                y0, y1 = max(0, int(np.floor(min(a[1], b[1]) - m))), min(height, int(np.ceil(max(a[1], b[1]) + m)) + 1)
+                if x0 >= x1 or y0 >= y1:
+                    continue
+                sx, sy = xx[y0:y1, x0:x1], yy[y0:y1, x0:x1]
                 dx, dy = b[0] - a[0], b[1] - a[1]
                 n = dx * dx + dy * dy
-                t = np.clip(((xx - a[0]) * dx + (yy - a[1]) * dy) / n, 0, 1) if n else 0.0
-                inside |= (xx - (a[0] + t * dx)) ** 2 + (yy - (a[1] + t * dy)) ** 2 <= (r + 1) ** 2
+                t = np.clip(((sx - a[0]) * dx + (sy - a[1]) * dy) / n, 0, 1) if n else 0.0
+                inside[y0:y1, x0:x1] |= (sx - (a[0] + t * dx)) ** 2 + (sy - (a[1] + t * dy)) ** 2 <= (r + 1) ** 2
             outside += int((changed & ~inside).sum())
             prev, was_up = now, up
         self.assertIsNone(p.error)

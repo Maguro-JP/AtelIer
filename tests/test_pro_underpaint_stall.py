@@ -8,6 +8,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+
+from tests import fast_mode  # noqa: E402
+fast_mode.use()   # 描く様子は高速モード（16 倍）で流す。見るのは筆の動き・レイヤー・出来た絵で、速さではない
 from unittest.mock import patch
 
 from PIL import Image

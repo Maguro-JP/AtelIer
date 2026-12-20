@@ -105,6 +105,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         描く回を始める所すべて（_draw_now、加工の _start_job、resume_paused）で呼ぶ。覚えが前の回のまま残ると、
         _put_pro_final が AI モードの回の絵まで前の回の紙・線画・塗りの中に入れ、「AI の絵 n」のレイヤーへの置き換えにならなかった"""
         self._pro_layers, self._pro_src = {}, {}
+        self._pro_rounds = {}   # 工程ごとの、この絵で描いた回数（描く様子の速さの表 tool_motion.stage_speed の初回・直しの見分け）
         self._pro_keep_lines = False   # 線を強調する画風の回だけ True（工程の印の keep_ink。pro_tool_draw）
         from atelier.paint import pro_guard
         pro_guard.forget(getattr(self, "canvas", None))   # 前の回で Pro が立てたレイヤーは、この回では利用者の絵として見張る
@@ -522,8 +523,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 replay = ColorReplay(before, after, repaired=bool((tag or {}).get("plus_local_repair")))
             if plus and replay is not None and hasattr(replay, "pace_px_s"):
                 from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
-                replay.pace_px_s = plus_pace_px_s(self._pro_tool, img.size)
-                replay.travel_px_s = plus_travel_px_s(img.size)
+                # 工程と直しの回数の速さの表（tool_motion.stage_speed）。補修となぞり直しが直しの回
+                n = self._plus_round(kind, retrace or bool((tag or {}).get("plus_local_repair")))
+                replay.pace_px_s = plus_pace_px_s(self._pro_tool, img.size, kind, n)
+                replay.travel_px_s = plus_travel_px_s(img.size, kind, n)
             drawing = {}
             if direct:
                 if layer is None:
@@ -560,6 +563,18 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
                 raise
             self._brush_failed(f"{type(e).__name__}: {e}")
         self.recorder.add(img)
+
+    def _plus_round(self, kind: str, repair: bool) -> int:
+        """Plus の工程の回数（描く様子の速さの表 tool_motion.stage_speed の 0 が初回、1 が直しの 1 回目、2 から直しの n 回目）。
+        Plus は 2 枚目の絵も同じレイヤーにラフ画から描くので、届いた数ではなく直しの印（補修・なぞり直し）の付いた回だけを数える"""
+        if not repair:
+            return 0
+        rounds = getattr(self, "_pro_rounds", None)
+        if rounds is None:
+            rounds = self._pro_rounds = {}
+        key = ("Plus の直し", kind)
+        rounds[key] = rounds.get(key, 0) + 1
+        return rounds[key]
 
     def _show_guarded_plus_stage(self, image, tag, kind, live):
         """Reveal to an overlay first; commit only positively presented pixels."""
@@ -716,8 +731,10 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         replay = (ColorReplay(before, after, repaired=bool(tag.get("plus_local_repair")), ahead=ColorReplay.AHEAD) if kind in pro.COLOR_KINDS
                   else InkTraceReplay(before, after, tag.get("strokes", ()), image.size))
         from atelier.paint.tool_motion import plus_pace_px_s, plus_travel_px_s
-        replay.pace_px_s = plus_pace_px_s(tool, after.size)   # どの工程も同じ倍率の筆の速さで見せる
-        replay.travel_px_s = plus_travel_px_s(after.size)
+        # 工程と直しの回数の速さの表（tool_motion.stage_speed）。補修となぞり直しが直しの回
+        n = self._plus_round(kind, bool(tag.get("plus_local_repair")) or str(tag.get("phase", "")).startswith("修正後なぞり・"))
+        replay.pace_px_s = plus_pace_px_s(tool, after.size, kind, n)
+        replay.travel_px_s = plus_travel_px_s(after.size, kind, n)
         outer = self
         run_frame = replay.frame
         run_step = replay.step
@@ -1023,6 +1040,7 @@ class ResultsAndProgressMixin(ProToolDrawMixin):
         （前は通していて、止めると薄くしたラフ画・アタリ・線画が隠れ、ラフ画だけの回には「線画」のレイヤーまで足した）。
         元に戻すの手も新しく積まず、この回の初めの 1 手にまとめる（_fold_pro_undo。止めずに描き終えた回と同じ手の数にする）。
         この回に Pro のレイヤーが無ければ何もせず False（呼び手が今までどおり置く）"""
+        self._pro_rounds = {}   # 次の絵（2 枚描く回の 2 枚目）の工程は初回から数え直す（1 枚目の工程を直しに数えない）
         if getattr(self, "_pro_tool_used", False) and getattr(self, "_pro_draw_on_layer", False) and not stopped:
             # 道具で工程のレイヤーに直に描いた回（精度優先の既定）は、道具が描いた物がこの回の結果。描き終わりの絵で描き直さず、
             # 検品を通っていない絵は、描いている工程を描き終えたあとに名前だけを足す
