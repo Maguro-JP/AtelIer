@@ -10,6 +10,8 @@
 - 線の芯を埋める fill_under_lines でも、線の画素に紙のような明るい色が 0 画素
 - 清書の線が手本の外の線の外寄りの縁まで届かない（線の芯だけを描いた）とき、塗りを重ねた見え方で、人物の外の縁から 3 画素までの
   手本が紙でない画素に、紙の白（各色 245 以上）が 0 画素（前は、剣士 540×1000 の Plus の塗りの段で 4,912 画素が紙の白のまま残った）
+- Plus の色の段の外の縁を埋める reach_rim は、埋めた画素のどれにも同じ色の隣がある（離れた 1 画素の色の点を作らない。
+  作ると、Plus の塗りの筆がその点へ筆を上げずに跳んだ）
 """
 import os
 import sys
@@ -75,6 +77,22 @@ class PaintTargetNoWhiteSeamTest(unittest.TestCase):
         self.assertGreater(int(rim.sum()), 0)
         white = np.asarray(shown.convert("RGB")).min(axis=2) >= 245
         self.assertEqual(int((rim & white).sum()), 0)
+
+    def test_reach_rim_leaves_no_lone_dots(self):
+        guide = figure()
+        g = np.asarray(guide.convert("RGB"))
+        fill = g.copy()
+        fill[np.asarray(guide.convert("L")) < 200] = 255     # 外の線と、線のそばの小さな色の粒を紙にした塗りの段の絵
+        fill[60:62, 60:62] = (10, 200, 30)                   # 広い面から離れた小さな色の粒
+        got = np.asarray(pro.reach_rim(Image.fromarray(fill), guide)).astype(np.int64)
+        changed = (got != fill).any(axis=2)
+        self.assertGreater(int(changed.sum()), 0)
+        key = (got[..., 0] << 16) | (got[..., 1] << 8) | got[..., 2]
+        pad = np.pad(key, 1, constant_values=-1)
+        h, w = key.shape
+        same = sum((pad[1 + dy:1 + dy + h, 1 + dx:1 + dx + w] == key).astype(int)
+                   for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx)
+        self.assertEqual(int((changed & (same == 0)).sum()), 0)
 
 
 if __name__ == "__main__":

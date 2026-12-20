@@ -969,9 +969,20 @@ def _run(painter,prompt,seed,size,keep: Path,*, be_inspected,say,on_stage,stop,i
         from atelier.ai import light_steps
         steps=light_steps.split_finish(source)
         # 色の段を人物の形の外の縁まで届かせる（固有色の絵は外の線を紙にまとめ、外の縁の内側に紙の白が残った）。
-        # 塗りだけを届かせると、次の段が塗りより生成した絵から遠ざかる。仕上げは生成した絵そのものなので触らない
+        # 埋めるのは塗りの段で、ほかの色の段は埋めた所を塗りと同じ色にする（影・明暗・ハイライトは外の縁に何も足さない）。
+        # 塗りだけを届かせると、次の段が塗りより生成した絵から遠ざかった。段ごとに埋め方を決めると、影の段で外の縁に沿う
+        # 細い影の色の筋ができ、影の筆がその筋の上を筆を上げずに跳んだ。仕上げは生成した絵そのものなので触らない
+        import numpy as np
         from atelier.paint import pro_layers
-        steps={k:(v if k=="仕上げ" else pro_layers.reach_rim(v,source)) for k,v in steps.items()}
+        base=steps["塗り"].convert("RGB")
+        filled=np.asarray(pro_layers.reach_rim(base,source))
+        rim=(filled!=np.asarray(base)).any(axis=2)
+        if rim.any():
+            def reach(v):
+                a=np.asarray(v.convert("RGB").resize(base.size)).copy()
+                a[rim]=filled[rim]
+                return Image.fromarray(a)
+            steps={k:(v if k=="仕上げ" else reach(v)) for k,v in steps.items()}
         previous=None
         for layer in PLUS_COLORS:
             if layer=="細部" and not light_steps.has_detail(steps):
