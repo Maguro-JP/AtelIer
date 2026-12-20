@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 # 立った人の縦の比（頭のてっぺん 0、足の裏 1）。アニメの 6〜8 頭身の立ち絵で、関節の点（VitPose の点の位置）の見当。私の推測の値
@@ -19,6 +21,11 @@ ARM_TURN = 30.0    # 腕から脚へ乗り移ったとみる、たどる向き�
 TURN_SPAN = 0.25   # 向きを測る窓（頭の高さの倍。上と下のそれぞれ。私の推測）
 ARM_TO_LEG = 0.5   # 曲がった所から脚の形に入るまでの長さの上限（頭の高さの倍。手の長さ。私の推測）
 HAND_GAP = 0.1    # 手を割る指の間のすき間とみる幅（頭の高さの倍。私の推測）
+ARM_LEAST = 1.2    # 上腕の隠れた腕を腕とみる、肩から肘と前腕の道のりの和の下限（頭の高さの倍。肩から指先は頭 2 個ほど。私の推測）
+ELBOW_AGREE = 0.3  # 肩と手首の真ん中と、腕が胴から離れ始める所が、この長さ（頭の高さの倍）より離れれば離れ始めを肘とする（私の推測）
+FOREARM_LEAST = 0.5  # 腕が胴から離れ始める所を肘とみる、そこから手首までの長さの下限（頭の高さの倍。前腕の長さ。私の推測）
+HAND_MOST = 0.8    # 手首を探す、手の先から上の長さ（頭の高さの倍。手の長さの上限。私の推測）
+PALM_MOST = 0.5    # 手のひら（手の一番広い所）を探す、手の先から上の長さ（頭の高さの倍。私の推測）
 HAND_LONG = 0.5    # 紙のすき間が消えたあと腕の先として延ばす長さ（頭の高さの倍。手の長さ。私の推測）
 SKIN_LEAST = 0.0015    # 顔とみる肌の塊の、絵に対する最小の広さ
 HEAD_PER_FACE = (1.05, 1.5)   # 頭の高さ（髪を含む）は顔の肌の高さのこの範囲（前髪で顔の上が隠れる分。私の推測）
@@ -86,7 +93,6 @@ def _arm_span(row, run, sign, most):
 
 def _turns(chain, sign, H, span):
     """たどった腕の各点で、上の span 頭の向きと下の span 頭の向きの差（度。外から内へ曲がる向きを正）。窓に点が無ければ隣の点を使う"""
-    import math
     out = []
     for i, (x, y) in enumerate(chain):
         if i == 0 or i == len(chain) - 1:
@@ -114,6 +120,64 @@ def _off_leg(chain, sign, H, on_leg):
         if turns[i] >= ARM_TURN:
             return chain[:i + 1]
     return chain
+
+
+def _wrist_row(mask, chain, H):
+    """手首（手の付け根。前腕と手の境の一番細い所）の行を、たどった腕の区間の幅から測る。手の先から PALM_MOST 頭の内で一番広い
+    行（手のひら）から上へ、幅が一番細い所より 2 画素を超えて広がる（前腕に入った）か、幅を測れない行に来るまでたどり、
+    一番細い幅から 1 画素の内で一番下の行を手首とする。幅を測れる行（胴から離れた腕の区間）が手のひらから上へ続かなければ None"""
+    tip = chain[-1][1]
+    prof = {}
+    for p in chain:
+        if p[1] >= tip - HAND_MOST * H:
+            r = _run_at(mask[int(p[1])], int(round(p[0])))
+            if r is not None and r[1] - r[0] <= 0.45 * H:
+                prof[int(p[1])] = r[1] - r[0]
+    palm = [y for y in prof if y >= tip - PALM_MOST * H]
+    if not palm:
+        return None
+    y = max(palm, key=lambda yy: (prof[yy], yy))
+    wide = least = prof[y]
+    rows = []
+    # 腕の区間が袖や胴に触れて測れない行が数行あっても、手のひらから上の同じ腕として続ける（剣士の正面の左手は、2 行より
+    # 長い切れ目で止まって手のふくらみを測れず、手首を手の先から 0.25 頭上の見当に置いた）
+    gap = max(2, int(0.05 * H))
+    while any(y - d in prof for d in range(1, gap + 1)):
+        y = next(y - d for d in range(1, gap + 1) if y - d in prof)
+        if prof[y] > least + 2:
+            break
+        least = min(least, prof[y])
+        rows.append(y)
+    if least > wide - 2:
+        return None   # 手のひらより上が細くならない（手がふくらんで見えない）: 手の付け根を幅では測れない
+    rows = [yy for yy in rows if prof[yy] <= least + 1]
+    return float(max(rows)) if rows else None
+
+
+def _cuff_row(image, mask, chain, H):
+    """手首（袖口）の行を、手の肌と袖の色の境で測る。たどった腕の先から上へ、腕の区間の半分より多くが肌の行が続き、
+    その上に肌の少ない行（袖）が来たら、肌の続いた一番上の行を手首とする。手の先が肌でない（手袋）か、肌が HAND_MOST 頭より
+    上まで続く（袖の無い腕）なら None"""
+    tip = chain[-1][1]
+    top = int(max(0, tip - HAND_MOST * H))
+    w = mask.shape[1]
+    sk = skin(image.crop((0, top, w, int(tip) + 1)))
+    def skin_row(p):
+        r = _run_at(mask[int(p[1])], int(round(p[0])))
+        if r is None or r[1] <= r[0]:
+            return None
+        return float(sk[int(p[1]) - top, r[0]:r[1]].mean()) >= 0.5
+    pts = [p for p in chain if p[1] >= top]
+    if not pts or not skin_row(pts[-1]):
+        return None
+    k = len(pts) - 1
+    while k > 0 and skin_row(pts[k - 1]):
+        k -= 1
+    if k == 0:
+        return None
+    if tip - pts[k][1] < 0.1 * H:
+        return None   # 肌が手の先のわずかな行だけ（指先）: 手首ではない
+    return float(pts[k][1])
 
 
 def _on_mask(mask, a, b, share=0.9):
@@ -201,9 +265,10 @@ def face(image, mask=None):
     return (x0, y0, x1, chin_y), chin_y - H, top_y
 
 
-def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) -> dict:
+def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None, chains=None) -> dict:
     """腕をたどる。cx は体の真ん中の列、half は肩の真ん中から肩の関節までの幅、sh_y は肩の高さ、hip_y は腰の高さ、H は頭の高さ。
     bottom は腕をたどる一番下の行（無ければ腰の頭 0.8 倍下）。on_leg(x, y) は脚の形の上か（腕が手の先から脚へ乗り移った所で切る）。
+    chains（dict）を渡すと、たどった腕の点の列（肩の側から手の先へ）を側ごとに入れる。
     返すのは {"right"|"left": (肘, 手首)} で、たどれた側だけ。atari_strokes.mask_frame は、主役の形で測り直した肩と腰で呼ぶ
     （見当の肩は顔の肌の大きさの比で置くので、顔の肌を小さく読んだ絵では肩が顔の中に入り、髪の縁を腕とたどった）"""
     h, w = mask.shape
@@ -290,11 +355,35 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) 
             ex, ey = int(round(chain[-1][0])), int(chain[-1][1] + max(2, 0.1 * H))
             if not joined or ey >= h or mask[ey, min(w - 1, max(0, ex))]:
                 continue
+        attach = None
         if chain[-1][1] - chain[0][1] < 0.8 * H and not joined:
-            continue
+            # 上腕が胴の後ろに隠れ、肘から先だけが胴の縁から出た腕（歩く人の左腕）は、肩からの直線が紙を通るので肩とつながって見えない。
+            # 見えている前腕のたどり始めの列を上へ見て、腕の区間が胴の区間に付く行を肘（前腕が胴から出る所）とし、隠れた上腕は肩から
+            # その肘への直線とみる。腕の長さは、肩から肘と、肘からたどった前腕の道のりの和で測る
+            ax = int(round(chain[0][0]))
+            for yy in range(int(chain[0][1]) - 1, int(chain[0][1] - 0.3 * H), -1):
+                r = _run_at(mask[yy], ax)
+                if r is None:
+                    break
+                if r[0] < cx < r[1]:
+                    attach = (float(ax), float(yy))
+                    break
+            if attach is None:
+                continue
+            path = [(x_sh, sh_y), attach] + chain
+            if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:])) < ARM_LEAST * H:
+                continue
         last = chain[-1]
-        # 手首は手の先の 0.25 頭上で、その高さのたどった腕の上（手の先は指が内へ曲がって腕の線から外れる。太った人の右手）
-        wy = last[1] - 0.25 * H
+        # 手首は手の付け根（前腕と手の境）で、その高さのたどった腕の上（手の先は指が内へ曲がって腕の線から外れる。太った人の右手）
+        wy = _wrist_row(mask, chain, H)
+        hand = wy is not None
+        if wy is None:
+            # 手がふくらんで見えない（手が服や胴に触れた）ときは、手の肌と袖の色の境（袖口）で測る（白いパーカーの人の左手）
+            wy = _cuff_row(image, mask, chain, H)
+        hand = hand or wy is not None
+        if wy is None:
+            # 手の付け根を幅でも色でも測れない（手が胴の前に重なる、袖の無い腕で手がふくらまない、手袋）: 手の先の 0.25 頭上
+            wy = last[1] - 0.25 * H
         at = min(chain, key=lambda p: abs(p[1] - wy))
         wx = at[0] if abs(at[1] - wy) <= 1 else None
         if wx is None:
@@ -306,7 +395,21 @@ def trace_arms(image, mask, cx, half, sh_y, hip_y, H, bottom=None, on_leg=None) 
             if e_up is not None and e_w is not None and abs(e_w - e_up) <= 0.15 * H:
                 wx = e_w - (e_up - up[0])
         wr = (last[0] if wx is None else wx, wy)
-        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2)
+        el = ((x_sh + wr[0]) / 2 + sign * 0.08 * H, (sh_y + wr[1]) / 2) if attach is None else attach
+        if attach is None and chain[0][1] > el[1] \
+                and (not hand or math.hypot(wr[0] - chain[0][0], wr[1] - chain[0][1]) >= FOREARM_LEAST * H):
+            # 腕が胴から離れ始める所（たどれた所の始め）が、肩と手首の真ん中より下にある: 上腕は胴に付いて見えず、肘から先が胴から
+            # 離れて出た腕で、離れ始めも肘の見当になる。肩と手首の真ん中は、前腕が手前へ縮んで見える腕（太った人の右腕、椅子に座る人の
+            # 右腕）や、拳を上げて肘を曲げた腕（戦う構え、歩く人の右腕）で肘が上へずれた。2 つが ELBOW_AGREE より離れていれば
+            # 離れ始めを肘とし、近ければ 2 つの見当の真ん中に置く（エルフの右腕、剣士の背面の右腕）。
+            # 手が見えていて、離れ始めから手首までが前腕の長さに足りない（手の近くで初めて胴から離れた、剣士の正面の腕）ときは
+            # 離れ始めは肘ではないので使わない。手が見えない（拳を上げた腕で、たどれたのが胴から出た肘の先だけ）ときは使う
+            if math.hypot(chain[0][0] - el[0], chain[0][1] - el[1]) > ELBOW_AGREE * H:
+                el = chain[0]
+            else:
+                el = ((el[0] + chain[0][0]) / 2, (el[1] + chain[0][1]) / 2)
+        if chains is not None:
+            chains[side] = chain
         out[side] = (el, wr)
     return out
 

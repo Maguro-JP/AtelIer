@@ -6,11 +6,12 @@
 """
 from __future__ import annotations
 
+import itertools
 import math
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtGui import QPolygonF
 from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView
@@ -46,6 +47,9 @@ def _rgba(img: QImage):
     return a[:, :img.width() * 4].reshape(img.height(), img.width(), 4).copy()
 
 
+_LAYER_UID = itertools.count(1)
+
+
 @dataclass
 class Layer:
     name: str
@@ -56,18 +60,21 @@ class Layer:
     redpen: bool = False   # 赤ペンの直しのレイヤー（消したら絵・履歴・ライブラリー・作業の保存に何も残さない）
     path: str = ""         # AI の結果を置いたレイヤーの元の画像ファイル（レイヤーを消したら、そのファイルもごみ箱へ移す）
     tone: dict | None = None   # トーンのレイヤーの模様・配置量・置く場所（atelier/paint/tone_layer.py。変えるまでは None）
+    # レイヤーそのものを見分ける番号。元に戻すの控え（share）は同じ番号を持ち、写し（copy）は新しい番号を持つ。
+    # 名前で追うと、同じ名前のレイヤーが 2 枚あるときに、元に戻すでピックアップが先頭の同名のレイヤーへ移った（#575）
+    uid: int = field(default_factory=lambda: next(_LAYER_UID), compare=False, repr=False)
     group: groups.LayerGroup | None = None   # 入っているグループ（atelier/paint/layer_groups.py）。None はグループの外
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None, self.group.copy() if self.group else None)
+                     dict(self.tone) if self.tone else None, group=self.group.copy() if self.group else None)
 
     def share(self) -> "Layer":
         """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
         深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None,
-                     self.group.copy() if self.group else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     dict(self.tone) if self.tone else None, self.uid,
+                     group=self.group.copy() if self.group else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -192,6 +199,7 @@ class Canvas(GroupOps, QGraphicsView):
     stroke_done = Signal()        # 線・塗り・レイヤーが 1 回変わった（タイムラプスの写しを撮る）
     shaped = Signal(str)          # 描いて止めた線を形に整えた（整えた形の名前。下の帯に出す）
     view_changed = Signal()       # 表示の回転・左右反転・グリッドが変わった（つまみと印を合わせる）
+    drawing_changed = Signal()    # いま描いているレイヤー（drawing_index）が替わった。レイヤーの欄の鉛筆の印と光る縁を移す
 
     def drawBackground(self, painter, rect):
         """絵の周りはテーマの模様。画面に貼り付けて描く（拡大や移動で模様が流れない）"""
@@ -824,7 +832,9 @@ class Canvas(GroupOps, QGraphicsView):
         else:
             gone = self.layers.pop(self.current)
             self.current = max(0, self.current - 1)
-            if gone.path and not keep_file:
+            # 複製したレイヤーは元と同じファイルを指す。残ったレイヤーがまだ使うファイルを捨てると、
+            # 元のレイヤーの絵の置き場とライブラリー・履歴の登録まで失う（B-397）
+            if gone.path and not keep_file and not any(x.path == gone.path for x in self.layers):
                 self.layer_deleted.emit(gone.path)
         # 前は消したレイヤーの絵を空にしてから場面を作り直しており、場面の索引が壊れて落ちた。
         # 消したレイヤーは元に戻す用の写しにだけ残り、項目を外せば手放される
@@ -1082,11 +1092,11 @@ class Canvas(GroupOps, QGraphicsView):
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
             # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
             front = self.front_index()
-            front_name = self.layers[front].name if front >= 0 else None
+            front_uid = self.layers[front].uid if front >= 0 else None
             self.layers, self.current = [layer.share() for layer in layers], cur
-            # 元に戻すはレイヤーを控えに置き換えるので、同じ名前のレイヤーにピックアップを付け直す（見え方は履歴に入れない）
-            self.front_layer = next((layer for layer in self.layers if layer.name == front_name), None) \
-                if front_name is not None else None
+            # 元に戻すはレイヤーを控えに置き換えるので、同じレイヤー（番号）にピックアップを付け直す。無くなったら外す
+            self.front_layer = next((layer for layer in self.layers if layer.uid == front_uid), None) \
+                if front_uid is not None else None
             self._work_back(tag)
             self.rebuild()
             if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
@@ -1421,6 +1431,46 @@ class Canvas(GroupOps, QGraphicsView):
         if not self.editable(i):
             raise PermissionError(f"レイヤー「{self.layers[i].name}」は非表示またはロック中です")
         self._tool_work = (i, QImage(self.layers[i].image), self.layers[i], record)
+        self.note_drawing()
+
+    def drawing_index(self) -> int:
+        """いま描いているレイヤーの番号。描いていなければ -1。
+        AI の道具の作業（Pro）、AI の筆の途中のレイヤー（Plus。窓が ai_brush_layer に置く）、人の手の線の順に見る。
+        選んでいるレイヤー（current）とは別に持つ。AI は選択を動かさずに自分のレイヤーへ描くので、欄で 2 つを見分けられるようにする"""
+        i = self.tool_work_layer()
+        if i >= 0:
+            return i
+        brush = getattr(self, "ai_brush_layer", None)
+        if brush is not None:
+            i = next((k for k, x in enumerate(self.layers) if x is brush), -1)
+            if i >= 0:
+                return i
+        if getattr(self, "_hand_down", False) and 0 <= self.current < len(self.layers):
+            return self.current
+        return -1
+
+    def set_ai_brush_layer(self, layer):
+        """Plus の筆が描き込んでいるレイヤーを知らせる（None で終わり）"""
+        self.ai_brush_layer = layer
+        self.note_drawing()
+
+    def note_drawing(self):
+        """描いているレイヤーが前に知らせた物から替わっていれば drawing_changed を出す（同じなら黙る。筆の 1 コマごとに欄を描き直さない）"""
+        now = self.drawing_index()
+        layer = self.layers[now] if now >= 0 else None
+        if layer is not getattr(self, "_drawing_seen", None):
+            self._drawing_seen = layer
+            self.drawing_changed.emit()
+
+    def viewportEvent(self, e):
+        handled = super().viewportEvent(e)
+        t = e.type()
+        if t in (QEvent.MouseButtonRelease, QEvent.TabletRelease) and getattr(self, "_hand_down", False):
+            self._hand_down = False
+            self.note_drawing()
+        elif t in (QEvent.MouseButtonPress, QEvent.TabletPress):
+            self.note_drawing()
+        return handled
 
     def tool_work_layer(self) -> int:
         """AI の道具の作業で描いているレイヤーの今の番号。並びが変わっても（隠したレイヤーを下に足したなど）実物で探す。
@@ -1436,6 +1486,7 @@ class Canvas(GroupOps, QGraphicsView):
         if getattr(self, "_tool_live", None) is not None:
             self.tool_stroke_end()
         work, self._tool_work = getattr(self, "_tool_work", None), None
+        self.note_drawing()
         if work is None:
             return False
         _i0, before, layer, record = work
@@ -2156,9 +2207,14 @@ class Canvas(GroupOps, QGraphicsView):
         self.set_selection(self.selection, self.selection_shape)
         if len(pts) < 3 or not self.layers:
             return False
+        layer = self.layers[self.current]
+        if not layer.visible or layer.locked:   # 角を置いたあとにロック・非表示にした、または別のレイヤーへ移った（#576）
+            self.refused.emit(f"「{layer.name}」は{'隠して' if not layer.visible else 'ロックして'}いるので描けません。"
+                              "レイヤーの欄で出すか、ロックを外すか、ほかのレイヤーを選んでください")
+            return False
         self.used_color.emit()
         self.snapshot()
-        img = self.layers[self.current].image
+        img = layer.image
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
         if self.selection is not None:
@@ -2717,6 +2773,7 @@ class Canvas(GroupOps, QGraphicsView):
             if self.tool in ("pen", "spray"):
                 self.used_color.emit()
             self.snapshot()
+            self._hand_down = True   # 人の手で描いている（離すと viewportEvent が下ろす）
             self.begin_stroke()
             self.stroke_start, self.ruler_dir = QPointF(pos), None
             self.qs_points, self.qs_shape, self.qs_raw = [(pos.x(), pos.y())], None, None

@@ -122,6 +122,36 @@ class LayerPickupTest(unittest.TestCase):
         c.delete_layer()
         self.assertEqual(c.front_index(), -1, "消したレイヤーがピックアップに残った")
 
+    def test_same_name_layers_keep_pickup_through_undo(self):
+        """同じ名前のレイヤーが 2 枚あっても、元に戻す・やり直すでピックアップが別の同名レイヤーへ移らず、
+        ピックアップしたレイヤーが無くなったら同名の残りへ移さずに外す（#575）"""
+        c = self.c
+        c.select(0)
+        c.duplicate_layer()   # 1 枚目の「下の赤 のコピー」
+        c.layers[c.current].image.fill(QColor("green"))
+        c.select(0)
+        c.duplicate_layer()   # 2 枚目の「下の赤 のコピー」（1 枚目の下に入る）
+        c.layers[c.current].image.fill(QColor("yellow"))
+        names = [layer.name for layer in c.layers]
+        self.assertEqual(names.count("下の赤 のコピー"), 2)
+
+        def picked():
+            i = c.front_index()
+            return c.layers[i].image.pixelColor(0, 0).name() if i >= 0 else None
+
+        c.set_front(max(i for i, n in enumerate(names) if n == "下の赤 のコピー"))   # 並びで後ろの方（緑）
+        self.assertEqual(picked(), QColor("green").name())
+        c.add_layer()
+        c.undo()
+        self.assertEqual(picked(), QColor("green").name(), "元に戻すでピックアップが同じ名前の別のレイヤーへ移った")
+        c.redo()
+        self.assertEqual(picked(), QColor("green").name(), "やり直すでピックアップが同じ名前の別のレイヤーへ移った")
+        c.undo()
+
+        c.set_front(names.index("下の赤 のコピー"))   # 並びで前の方（黄）
+        self.assertEqual(picked(), QColor("yellow").name())
+        c.undo()   # 黄のコピーを足す前に戻すと、黄は無くなる
+        self.assertEqual(c.front_index(), -1, "無くなったレイヤーのピックアップが同じ名前のレイヤーへ移った")
 
 if __name__ == "__main__":
     unittest.main()

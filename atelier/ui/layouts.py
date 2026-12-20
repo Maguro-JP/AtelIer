@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt
@@ -566,7 +568,21 @@ def remove(store, name: str):
 def export(w, path: str, name: str = ""):
     data = snapshot(w)
     data["name"] = name or Path(path).stem
-    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    # 前のファイルを切り詰めずに済むよう、同じフォルダーの一時ファイルへ書き切ってから置き換える
+    target = Path(path)
+    fd, tmp = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, ensure_ascii=False, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def import_(w, path: str) -> str | None:

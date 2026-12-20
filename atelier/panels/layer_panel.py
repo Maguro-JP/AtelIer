@@ -2,12 +2,20 @@
 
 前は名前と表示の印だけの一覧で、どのレイヤーに描いているかが選択の色でしか分からず、
 AI の絵のレイヤーに線を描いてしまったり、名前を変えられなかったりした。
-上にあるレイヤーを上に並べる（作画ソフトと同じ順）。選んでいるレイヤーは太字と「✎」で示す。
+上にあるレイヤーを上に並べる（作画ソフトと同じ順）。選んでいるレイヤーは太字とオレンジの地・左端の帯で示す。
 「トーン」のレイヤー（Pro の頼みの網点）を選んだときだけ、模様と配置量を別々に変える欄を不透明度の下に出す。
 ほかのレイヤーでは出さない（使わない欄で枠を取らない）。変えるとその場で絵が描き直り、元に戻すで戻る。
 行の右端の「ピックアップ」のチェックボックスを入れると、そのレイヤーを画面の一番上に重ねて見せ、外すと元の見え方に戻る
 （右クリックにも同じチェックの項目）。並びは動かさず画面の重ね順だけを変える（canvas.set_front）。
 左のチェックボックス（表示）と取り違えないよう、右のチェックボックスには「ピックアップ」と小さく書き添える。
+
+強調は 2 種類あり、同じ行にも別の行にも付く。前は選んだ行の色だけで、AI が工程ごとに別のレイヤーへ描いている間、
+どの行に描いているのかが欄から分からなかった。
+- 選んでいるレイヤー（canvas.current）: 行の地をオレンジに薄く塗り、左端にオレンジの太い帯を付ける
+- いま描いているレイヤー（canvas.drawing_index。人の手の線、AI の Pro の道具、Plus の筆）: ピックアップの手前に赤い丸の鉛筆の印を出し、
+  描いている間は行の縁を赤く明滅させる
+色は明るい画面でも暗い画面でも読めるオレンジと赤（白い字の印）にし、ピックアップのチェックボックスとは場所を分ける。
+AI が工程でレイヤーを替えたら印も移り、欄が長ければその行が見える所まで流す。
 """
 from __future__ import annotations
 
@@ -21,6 +29,12 @@ from atelier.panels import layer_group_rows as group_rows
 THUMB = 40
 ROLE_INDEX = Qt.UserRole
 ROLE_FRONT = Qt.UserRole + 1   # ピックアップしているレイヤーの行
+ROLE_CURRENT = Qt.UserRole + 2   # 選んでいるレイヤーの行
+ROLE_DRAWING = Qt.UserRole + 3   # いま描いているレイヤーの行
+SELECT_COLOR = QColor("#ff8c1a")   # 選んでいる行（オレンジ）
+DRAW_COLOR = QColor("#e02020")     # 描いている行（赤）。印の字は白
+BAND = 6       # 選んでいる行の左端の帯の幅
+PENCIL = 18    # 描いている印の丸の大きさ
 PICKUP = "ピックアップ"
 PICKUP_TIP = ("ピックアップ: 入れると、このレイヤーを画面の一番上に重ねて見せます（隠したレイヤーも見えます）。"
               "外すと元の見え方に戻ります。レイヤーの順番・保存・書き出しは変わらず、描く先も選んでいるレイヤーのままです。"
@@ -32,6 +46,12 @@ def _small(font: QFont) -> QFont:
     f = QFont(font)
     f.setPointSizeF(max(7.0, f.pointSizeF() * 0.8))
     return f
+
+
+def pencil_rect(row: QRect, font: QFont | None = None) -> QRect:
+    """描いている印（鉛筆の丸）の四角。ピックアップのすぐ左に置き、チェックボックスと重ねない"""
+    r = front_rect(row, font)
+    return QRect(r.left() - PENCIL - 4, row.center().y() - PENCIL // 2, PENCIL, PENCIL)
 
 
 def front_rect(row: QRect, font: QFont | None = None) -> QRect:
@@ -53,15 +73,30 @@ class FrontDelegate(QStyledItemDelegate):
         from PySide6.QtWidgets import QApplication, QStyle, QStyleOptionButton, QStyleOptionViewItem
         option = group_rows.paint_member(p, option, index)   # グループの中の行は字下げする
         r = front_rect(option.rect, option.font)
-        # 行の地（選んだ色）は行の幅いっぱいに塗り、名前は印の手前で切る（長い名前がチェックボックスに重ならないように）
+        current, drawing = bool(index.data(ROLE_CURRENT)), bool(index.data(ROLE_DRAWING))
+        # 行の地は、選んだ印を Qt の選択の色ではなく自前のオレンジで塗る（テーマの選択の色は暗い画面で赤ペンの行や印と見分けにくい）
         style = option.widget.style() if option.widget is not None else QApplication.style()
         full = QStyleOptionViewItem(option)
         self.initStyleOption(full, index)
+        full.state &= ~(QStyle.State_Selected | QStyle.State_HasFocus)
         style.drawPrimitive(QStyle.PE_PanelItemViewItem, full, p, option.widget)
+        row = option.rect
+        if current:
+            p.save()
+            fill = QColor(SELECT_COLOR)
+            fill.setAlpha(70)
+            p.fillRect(row, fill)
+            p.fillRect(QRect(row.left(), row.top(), BAND, row.height()), SELECT_COLOR)
+            p.restore()
+        # 名前は印の手前で切る（長い名前が鉛筆の印とチェックボックスに重ならないように）。帯の分だけ右へずらす
+        right = (pencil_rect(row, option.font).left() if drawing else r.left()) - 4
         narrow = QStyleOptionViewItem(option)
-        narrow.rect = QRect(option.rect.left(), option.rect.top(), r.left() - 4 - option.rect.left(), option.rect.height())
-        narrow.state &= ~QStyle.State_HasFocus   # 切った所に枠の線を出さない
+        narrow.rect = QRect(row.left() + (BAND + 2 if current else 0), row.top(),
+                            right - row.left() - (BAND + 2 if current else 0), row.height())
+        narrow.state &= ~(QStyle.State_HasFocus | QStyle.State_Selected)   # 字はテーマの普通の色（地はオレンジを薄く塗っただけ）
         super().paint(p, narrow, index)
+        if drawing:
+            self._paint_drawing(p, option)
         box = QStyleOptionButton()
         box.rect = QRect(r.x() + 2, r.center().y() - BOX // 2, BOX, BOX)
         box.state = QStyle.State_Enabled | (QStyle.State_On if index.data(ROLE_FRONT) else QStyle.State_Off)
@@ -69,10 +104,33 @@ class FrontDelegate(QStyledItemDelegate):
         style.drawPrimitive(QStyle.PE_IndicatorCheckBox, box, p, option.widget)
         p.save()
         p.setFont(_small(option.font))
-        selected = bool(option.state & QStyle.State_Selected)
-        p.setPen(option.palette.color(QPalette.HighlightedText if selected else QPalette.Text))
+        p.setPen(option.palette.color(QPalette.Text))
         p.drawText(QRect(box.rect.right() + 4, r.y(), r.right() - box.rect.right() - 4, r.height()),
                    Qt.AlignVCenter | Qt.AlignLeft, PICKUP)
+        p.restore()
+
+
+    def _paint_drawing(self, p, option):
+        """描いている行: 縁を赤く光らせ（明滅は欄の glow で 0〜1）、ピックアップの左に赤い丸の鉛筆の印を出す"""
+        glow = float(option.widget.property("glow") or 0.0) if option.widget is not None else 0.0
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        from PySide6.QtGui import QPen
+        edge = QColor(DRAW_COLOR)
+        edge.setAlpha(int(140 + 115 * glow))
+        p.setPen(QPen(edge, 3))
+        p.setBrush(Qt.NoBrush)
+        p.drawRoundedRect(option.rect.adjusted(2, 2, -2, -2), 4, 4)
+        dot = pencil_rect(option.rect, option.font)
+        p.setPen(QPen(QColor("white"), 1.5))
+        p.setBrush(DRAW_COLOR)
+        p.drawEllipse(dot)
+        f = QFont(option.font)
+        f.setBold(True)
+        f.setPixelSize(12)
+        p.setFont(f)
+        p.setPen(QColor("white"))
+        p.drawText(dot, Qt.AlignCenter, "✎")
         p.restore()
 
 
@@ -203,6 +261,13 @@ class LayerPanel(QWidget):
         self.timer.setInterval(250)
         self.timer.timeout.connect(self.refresh)
         canvas.changed.connect(self.refresh)
+        # 描いている行の縁の明滅。描いている間だけ回し、その行だけを描き直す（欄全体を作り直さない）
+        self._glow_step = 0
+        self.glow = QTimer(self)
+        self.glow.setInterval(90)
+        self.glow.timeout.connect(self._pulse)
+        if hasattr(canvas, "drawing_changed"):
+            canvas.drawing_changed.connect(self.mark_drawing)
         canvas.history_changed.connect(self.timer.start)
         canvas.stroke_done.connect(self.timer.start)
         self.refresh()
@@ -286,7 +351,34 @@ class LayerPanel(QWidget):
         for w in (self.tone_pattern, self.tone_amount):
             w.blockSignals(False)
 
+    def drawing_row(self) -> int:
+        """描いているレイヤーの行の番号。描いていなければ -1"""
+        i = self.canvas.drawing_index() if hasattr(self.canvas, "drawing_index") else -1
+        return self.row_of(i) if i >= 0 else -1
+
+    def mark_drawing(self):
+        """描いているレイヤーが替わったときに呼ぶ。欄を作り直して印を今の行へ移し、上の札も直す。
+        その行が見える所まで流すのは refresh が行う（替わったときだけ）。筆の 1 コマごとには呼ばれない（canvas.note_drawing が替わり目だけ知らせる）"""
+        self.refresh()
+        self.list.viewport().update()
+
+    def _pulse(self):
+        import math
+        self._glow_step += 1
+        self.list.setProperty("glow", 0.5 + 0.5 * math.sin(self._glow_step * 0.45))
+        row = self.drawing_row()
+        item = self.list.item(row) if row >= 0 else None
+        if item is None:
+            self.mark_drawing()
+            return
+        self.list.viewport().update(self.list.visualItemRect(item))
+
     def row_of(self, index: int) -> int:
+        # グループの見出しの行（atelier/panels/layer_group_rows.py）が間に入ると数えた行がずれるので、一覧にあればその行を返す
+        for r in range(self.list.count()):
+            item = self.list.item(r)
+            if item.data(ROLE_INDEX) == index and item.data(group_rows.ROLE_GROUP) is None:
+                return r
         pen = getattr(self.canvas, "redpen", None)
         return len(self.canvas.layers) - 1 - index + (len(pen.marks) if pen is not None else 0)
 
@@ -319,6 +411,7 @@ class LayerPanel(QWidget):
             if keep == -n:
                 keep_item = item
         front = c.front_index()
+        drawing = c.drawing_index() if hasattr(c, "drawing_index") else -1
         live_ids = {id(layer) for layer in c.layers}
         self._icons = {key: value for key, value in self._icons.items() if key in live_ids}
         for i in reversed(range(len(c.layers))):
@@ -333,10 +426,12 @@ class LayerPanel(QWidget):
             item.setCheckState(Qt.Checked if layer.visible else Qt.Unchecked)
             item.setData(ROLE_INDEX, i)
             item.setData(ROLE_FRONT, i == front)
+            item.setData(ROLE_CURRENT, on)
+            item.setData(ROLE_DRAWING, i == drawing)
             f = QFont(item.font())
             f.setBold(on)
             item.setFont(f)
-            marks = ("✎ " if on else "") + ("ロック中 " if layer.locked else "")
+            marks = ("選んでいます " if on else "") + ("✎ 描いています " if i == drawing else "") + ("ロック中 " if layer.locked else "")
             item.setToolTip(marks + layer.name + ("（隠しています）" if not layer.visible else "") +
                             ("\nピックアップしています（画面の一番上に重ねて見せています）" if i == front else ""))
             self.list.addItem(item)
@@ -346,6 +441,11 @@ class LayerPanel(QWidget):
             self.list.setCurrentItem(keep_item)
         self.list.doItemsLayout()   # スクロールの幅を今の行の数で決めてから戻す（遅らせた並べ直しのままだと 0 に切り詰められる）
         self.list.verticalScrollBar().setValue(scrolled)
+        # 描いているレイヤーが替わったとき（AI が工程で次のレイヤーへ移った）だけは、その行が見える所まで流す
+        drawn = c.layers[drawing] if drawing >= 0 else None
+        if drawn is not None and drawn is not getattr(self, "_drawn_layer", None):
+            self.list.scrollToItem(self.list.item(self.row_of(drawing)), QListWidget.EnsureVisible)
+        self._drawn_layer = drawn
         if c.layers:
             layer = c.layers[max(0, min(c.current, len(c.layers) - 1))]   # 消した直後の古い番号でも落ちない
             self.opacity.blockSignals(True)
@@ -353,7 +453,10 @@ class LayerPanel(QWidget):
             self.opacity.blockSignals(False)
             self.buttons["lock"].setChecked(layer.locked)
             state = "（ロック中）" if layer.locked else "（隠しています）" if not layer.visible else ""
-            self.active.setText(f"✎ 描くレイヤー: {layer.name}{state}")
+            text = f"選んでいるレイヤー: {layer.name}{state}"
+            if 0 <= drawing < len(c.layers) and drawing != c.current:
+                text += f"　✎ 描いている: {c.layers[drawing].name}"   # AI が別のレイヤーに描いている（選択は動かさない）
+            self.active.setText(text)
             self._tone_refresh(layer)
         self.buttons["delete"].setEnabled(len(c.layers) > 1 or bool(pen is not None and pen.marks))
         self.buttons["up"].setEnabled(c.current < len(c.layers) - 1)
@@ -362,6 +465,11 @@ class LayerPanel(QWidget):
         self.buttons["down"].setEnabled(c.current > 0)
         group_rows.decorate(self)
         self.list.blockSignals(False)
+        if drawing >= 0 and not self.glow.isActive():
+            self.glow.start()
+        elif drawing < 0:
+            self.glow.stop()
+            self.list.setProperty("glow", 0.0)
 
     def _selected(self, row: int):
         item = self.list.item(row)

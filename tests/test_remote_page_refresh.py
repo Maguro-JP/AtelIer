@@ -74,6 +74,31 @@ class RemotePageRefresh(unittest.TestCase):
         self.assertEqual(m.group(2), "更新")
         self.assertIn("下に引いても", m.group(1))
 
+    def test_next_work_does_not_show_the_previous_picture(self):
+        """A を描く → 待つ → B を描き始めたが B の絵が読めない間、A を「今描いている絵」に出さない（#582）。"""
+        b_pic = Path(self.tmp.name) / "b.png"
+        steps = {"n": 0}
+        snapshot = self.server._snapshot
+
+        def scripted():
+            steps["n"] += 1
+            n = steps["n"]
+            if n <= 3:
+                self.server.put_status("描いています", "", True, [], now=str(self.pic), current="A", now_rev=1)
+            elif n <= 6:
+                self.server.put_status("", "", False, [])
+            else:
+                self.server.put_status("描いています", "", True, [], now=str(b_pic), current="B", now_rev=2)
+            return snapshot()
+        self.server._snapshot = scripted
+        # B の絵は置いていないので、B の読み込みは失敗し続ける
+        self.server._now_path = lambda: b_pic if steps["n"] > 6 else self.pic
+        d = self.dom(14)
+        self.assertGreater(steps["n"], 7, steps)
+        m = re.search(r'<img id="now"[^>]*>', d)
+        self.assertIsNotNone(m, d[:2000])
+        tag = m.group(0)
+        self.assertTrue("hidden" in tag or "rev=1" not in tag, tag)   # 前の作品 A の絵を出さない
 
 if __name__ == "__main__":
     unittest.main()

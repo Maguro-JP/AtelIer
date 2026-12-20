@@ -515,8 +515,15 @@ class Library:
         item = self.get(item_id)
         if not item or not Path(path).is_file():
             return False
+        before = item["path"]
         item["path"] = str(path)
         self.save()
+        if item.get("verdict") == UNFINISHED:
+            # 続きから描く一覧は道で引くので、旧い道の項目を外して新しい道で置き直す（旧い道の別の絵を開かないように）
+            from atelier.files import pause_keep
+            pause_keep.clear(pause_keep.key("image", str(before)))
+            pause_keep.save(pause_keep.key("image", str(path)), "image", f"未完成にした絵「{Path(path).name}」",
+                            {"path": str(path), "text": item.get("text", ""), "item": item["id"]})
         return True
 
     def missing(self) -> list[dict]:
