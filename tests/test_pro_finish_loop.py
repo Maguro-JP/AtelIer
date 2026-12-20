@@ -5,7 +5,6 @@
 測り直さないので崩れは外れない）と「仕上げ／直す 線の完全性」（数画素の線の戻し）を 1 回の直しとして足し続け、
 測った数字が少しでも動くと止まらなかった。
 """
-import os
 import re
 import unittest
 from unittest import mock
@@ -38,7 +37,10 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
     test_pro_checks_quietly = None   # 窓の組み立てだけを借りる。静かさの試験は tests/test_quiet_check.py が流す
     test_plus_checks_quietly = None
 
-    def test_pro_finish_reaches_complete_without_repeating(self):
+    def run_pro(self, one_ear=False, fixes=None):
+        """窓から Pro で描き、届いた知らせの並びを返す。one_ear は体の点を左の耳だけにする（顔の囲みが左へずれ、
+        仕上げの「反転して見る」が崩れを出す）。fixes に渡した並びへ、顔の左右の直し（symmetrize_face）の (前, 後, 画素) を足す"""
+        from atelier.ai import phase_tools as pt
         from atelier.ai import phases, progress_watch
         from atelier.app.settings import PRECISE
         from atelier.files import pause_keep
@@ -47,14 +49,24 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         from tests.test_proposals import choose
 
         class Readable(Clean):
-            """崩れを返さない模型の検品に、顔の左右がそろった体の点を足す（仕上げの検品が読めるように）"""
+            """崩れを返さない模型の検品に、体の点を足す（仕上げの検品が読めるように）"""
             @staticmethod
             def points(image):
                 w, h = image.size
-                return {"readable": True, "points": {
-                    "left_eye": (w * 0.45, h * 0.15), "right_eye": (w * 0.55, h * 0.15), "nose": (w * 0.5, h * 0.18),
-                    "left_ear": (w * 0.4, h * 0.15), "right_ear": (w * 0.6, h * 0.15),
-                    "left_shoulder": (w * 0.4, h * 0.27), "right_shoulder": (w * 0.6, h * 0.27)}}
+                got = {"left_eye": (w * 0.45, h * 0.15), "right_eye": (w * 0.55, h * 0.15), "nose": (w * 0.5, h * 0.18),
+                       "left_ear": (w * 0.4, h * 0.15), "right_ear": (w * 0.6, h * 0.15),
+                       "left_shoulder": (w * 0.4, h * 0.27), "right_shoulder": (w * 0.6, h * 0.27)}
+                if one_ear:
+                    got.pop("right_ear")
+                return {"readable": True, "points": got}
+
+        sym = pt.symmetrize_face
+
+        def watched(image, box, *a, **kw):
+            out, n, after = sym(image, box, *a, **kw)
+            if fixes is not None:
+                fixes.append((pt.flip_view(image, box).get("asym"), after, n))
+            return out, n, after
 
         w = self.w
         w.size_pick.addItem("finish loop", (128, 192))
@@ -62,10 +74,11 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         choose(w, PRECISE)
         log = []
         on_status = w.on_status
-        w.on_status = lambda msg: (log.append(msg), on_status(msg))[1]
+        relay = QC.StatusRelay(lambda msg: (log.append(msg), on_status(msg)))
+        w.on_status = relay.on_status   # 画面のスレッドで受ける（素の lambda は裏のスレッドで呼ばれる）
         w._tool_queue().rate = 50.0
         draw = phases.draw
-        with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), \
+        with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), mock.patch.object(pt, "symmetrize_face", watched), \
                 mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Readable)):
             self.start("1girl, manga, red scarf")
             watch = progress_watch.StallClock(120.0)
@@ -73,16 +86,80 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
                 wait_idle(self.qapp, w, 1)
             wait_bg(self.qapp, w)
         self.assertIsNone(w.thread, "回の進みが 120 秒止まった")
+        return log
+
+    def assert_finished_without_repeating(self, log):
         rounds = [m for m in log if "から直しの工程を足して続けます" in m]
         stalled = [m for m in log if "進みが止まったので" in m]
         unfinished = [m for m in log if "途中の絵として保存します" in m]
         self.assertEqual(stalled, [], "最後の検品の崩れが直らず、進みが止まった所で描き終えた")
         self.assertEqual(unfinished, [], "検品を通らないまま途中の絵として描き終えた")
         self.assertIn("描きました", self.said, self.said)
-        # 最後の検品のあとで足した直しの工程（仕上げに戻った回の直し）が、同じ崩れで 2 回出ない
+        # 同じ直しを同じ崩れで 2 回出さない（直しが崩れを消せていれば、同じ崩れの直しは 1 回で済む）
         mends = [re.sub(r"^工程 \d+/\d+", "", m) for m in log if re.match(r"工程 \d+/\d+「[^」]*／直す", m)]
-        repeated = sorted({m for m in mends if mends.count(m) > 1 and ("最終検品" in m or "線の完全性" in m)})
+        repeated = sorted({m for m in mends if mends.count(m) > 1})
         self.assertEqual(repeated, [], f"同じ直しを同じ崩れで繰り返した（仕上げへ戻った回 {len(rounds)}）")
+        return mends
+
+    def test_pro_finish_reaches_complete_without_repeating(self):
+        self.assert_finished_without_repeating(self.run_pro())
+
+    def test_pro_finish_mends_a_lopsided_face_in_one_fix(self):
+        """仕上げの「反転して見る」は、顔の囲みの中を道具で直し、1 回の直しで線の下まで下げる（B-412）。
+        前は Pro に直す手が無く、残った崩れのまま最後の検品に残り続けた"""
+        from atelier.ai import phase_tools as pt
+        fixes = []
+        log = self.run_pro(one_ear=True, fixes=fixes)
+        mends = self.assert_finished_without_repeating(log)
+        self.assertTrue(any("反転して見る" in m for m in mends), mends)
+        used = [f for f in fixes if f[2]]
+        self.assertEqual(len(used), 1, fixes)
+        before, after, px = used[0]
+        self.assertGreater(before, pt.FLIP_MOST)
+        self.assertLessEqual(after, pt.FLIP_MOST * pt.FLIP_TARGET)
+        self.assertFalse(any("線画の線が消えたので" in m for m in log), "顔の直しが線を消し、仕上げの出力ごと捨てられた")
+
+
+class FinishToolsTest(unittest.TestCase):
+    def lopsided(self):
+        im = Image.new("RGB", (128, 192), "white")
+        d = ImageDraw.Draw(im)
+        d.ellipse([40, 10, 90, 60], fill=(240, 205, 185))
+        d.rectangle([44, 14, 64, 56], fill=(120, 90, 80))                # 片側だけ暗い（歪んで見える顔）
+        d.ellipse([70, 25, 80, 33], outline=(20, 20, 20), width=2)       # 右の目の線
+        return im, (40, 10, 90, 60)
+
+    def test_symmetrize_face_brings_the_whole_box_under_the_line_and_keeps_lines(self):
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+        im, box = self.lopsided()
+        self.assertGreater(pt.flip_view(im, box)["asym"], pt.FLIP_MOST)
+        out, n, after = pt.symmetrize_face(im, box)
+        self.assertLessEqual(after, pt.FLIP_MOST * pt.FLIP_TARGET)
+        self.assertEqual(pt.flip_view(out, box)["asym"], after)
+        diff = (np.asarray(out) != np.asarray(im)).any(axis=2)
+        self.assertEqual(int(diff.sum() - diff[10:60, 40:90].sum()), 0, "囲みの外を変えた")
+        lines_lost = (pt.luminance(im) < 80) & ~(pt.luminance(out) < 80)
+        self.assertEqual(int(lines_lost.sum()), 0, "顔の線を薄めた")
+
+    def test_restore_from_reference_changes_only_boxes_and_keeps_lines(self):
+        import numpy as np
+        from atelier.ai import phase_tools as pt
+        ref = Image.new("RGB", (96, 96), (200, 180, 160))
+        cur = ref.copy()
+        d = ImageDraw.Draw(cur)
+        d.rectangle([20, 20, 50, 50], fill=(90, 160, 60))                # 崩れた所（手本と違う色）
+        d.line([20, 35, 50, 35], fill=(10, 10, 10), width=2)             # 線
+        out, n = pt.restore_boxes_from_reference(cur, ref, [(18, 18, 53, 53)])
+        a, c = np.asarray(out, np.int16), np.asarray(cur, np.int16)
+        self.assertGreater(n, 0)
+        inside = np.zeros((96, 96), bool)
+        inside[18:53, 18:53] = True
+        self.assertEqual(int(((a != c).any(axis=2) & ~inside).sum()), 0, "囲みの外を変えた")
+        broken = (np.abs(c - np.asarray(ref, np.int16)).max(axis=2) > 24) & (pt.luminance(cur) >= 80)
+        left = broken & (np.abs(a - np.asarray(ref, np.int16)).max(axis=2) > 24)
+        self.assertLess(int(left.sum()), int(broken.sum()) * 0.1, "1 回で崩れの画素の 9 割を戻せていない")
+        self.assertEqual(int(((pt.luminance(cur) < 80) & ~(pt.luminance(out) < 80)).sum()), 0, "線を薄めた")
 
 
 if __name__ == "__main__":
