@@ -337,6 +337,10 @@ class LayoutMixin:
                 ("via_cut", "", "選択範囲を切り取って新しいレイヤーへ", lambda: c.layer_via(True), "Ctrl+Shift+J",
                  "選択範囲の中を元のレイヤーから切り取り、同じ位置の新しいレイヤーに移します"),
                 ("merge_down", "", "下のレイヤーと結合", c.merge_down, "", "選んでいるレイヤーを、すぐ下のレイヤーに結合します"),
+                ("group_layers", "", "グループにする", lambda: self._layer_group(True), "Ctrl+G",
+                 "選んでいるレイヤーをグループにまとめます。レイヤーの欄で Ctrl を押して行を押すと、まとめるレイヤーを足せます"),
+                ("ungroup_layers", "", "グループを解く", lambda: self._layer_group(False), "Ctrl+Shift+G",
+                 "選んでいるグループを解きます。中のレイヤーはそのまま残ります"),
                 ("clear_layer", "", "レイヤーの中を消す", c.clear_layer, "", "選んでいるレイヤーの絵を全部消します（レイヤーは残ります）"),
                 ("flip_layer_h", "", "レイヤーを左右反転", lambda: c.flip_layer(True), "", "選んでいるレイヤーの絵そのものを左右に反転します"),
                 ("flip_layer_v", "", "レイヤーを上下反転", lambda: c.flip_layer(False), "", "選んでいるレイヤーの絵そのものを上下に反転します"),
@@ -363,6 +367,11 @@ class LayoutMixin:
             if name == "おすすめ":
                 a.setIcon(icon("layout"))
             self.shared[f"layout:{name}"] = a
+
+    def _layer_group(self, make: bool):
+        """グループにする・解く（レイヤーの欄で Ctrl・Shift で選んだレイヤーもまとめる。atelier/panels/layer_group_rows.py）"""
+        from atelier.panels import layer_group_rows as group_rows
+        (group_rows.make_group if make else group_rows.break_group)(self.layer_panel)
 
     def build_quick_bar(self):
         """よく使う帯。元に戻す・やり直す・赤ペン・描く・止める を、絵のすぐ上の手の届く所に小さく並べる"""

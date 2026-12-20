@@ -18,6 +18,8 @@ from PySide6.QtWidgets import QGraphicsEllipseItem, QGraphicsItem, QGraphicsPath
 
 from atelier.paint import brush as brush_media
 from atelier.paint.brush import PRESETS, Brush, Dabs, apply_tooth, stamp
+from atelier.paint import layer_groups as groups
+from atelier.paint.group_ops import GroupOps
 
 UNDO_BYTES = 1_500_000_000   # 元に戻すに使うメモリの上限（約 1.5GB）
 TOOL_NAMES = {"redpen": "赤ペン", "eraser": "消しゴム", "blur": "ぼかし", "fill": "塗りつぶし", "gradient": "グラデーション", "line": "直線",
@@ -61,16 +63,18 @@ class Layer:
     # レイヤーそのものを見分ける番号。元に戻すの控え（share）は同じ番号を持ち、写し（copy）は新しい番号を持つ。
     # 名前で追うと、同じ名前のレイヤーが 2 枚あるときに、元に戻すでピックアップが先頭の同名のレイヤーへ移った（#575）
     uid: int = field(default_factory=lambda: next(_LAYER_UID), compare=False, repr=False)
+    group: groups.LayerGroup | None = None   # 入っているグループ（atelier/paint/layer_groups.py）。None はグループの外
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None)
+                     dict(self.tone) if self.tone else None, group=self.group.copy() if self.group else None)
 
     def share(self) -> "Layer":
         """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
         深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None, self.uid)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     dict(self.tone) if self.tone else None, self.uid,
+                     group=self.group.copy() if self.group else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -142,17 +146,17 @@ class LayerItem(QGraphicsItem):
         return self._rect
 
     def paint(self, p: QPainter, option, widget=None):
-        if not self.layer.visible and not self.front:
+        if not groups.shown(self.layer) and not self.front:
             return
         r = option.exposedRect.toAlignedRect().intersected(self.layer.image.rect())
-        p.setOpacity(self.layer.opacity)
+        p.setOpacity(groups.alpha(self.layer))
         if self.buffer is not None and self.buffer_blend != "normal":
             # 掛け算の線は、このレイヤーの絵とだけ掛ける（下のレイヤーまで掛けると、手を離したときと色が変わった）
             p.drawImage(r.topLeft(), with_buffer(self.layer.image, self.buffer, r, self.buffer_opacity, self.buffer_blend))
             return
         p.drawImage(r.topLeft(), self.layer.image, r)
         if self.buffer is not None:
-            p.setOpacity(self.layer.opacity * self.buffer_opacity)
+            p.setOpacity(groups.alpha(self.layer) * self.buffer_opacity)
             p.drawImage(r.topLeft(), self.buffer, r)
 
 
@@ -172,7 +176,7 @@ def with_buffer(image: QImage, buffer: QImage, r: QRect, opacity: float, blend: 
     return out
 
 
-class Canvas(QGraphicsView):
+class Canvas(GroupOps, QGraphicsView):
     changed = Signal()          # レイヤーの並びや中身が変わった（レイヤーの欄を描き直す）
     document_leaving = Signal()   # 元の絵に結び付いた一時操作を、入れ替え前に片付ける
     document_epoch = 0
@@ -570,8 +574,8 @@ class Canvas(QGraphicsView):
         # 隠した・ロックしたレイヤーへ結合すると、見えている線が消えたり、ロックした絵が変わったりした。
         # 隠した上のレイヤーを結合すると、その絵が黙って捨てられた。どれも結合せずに理由を出す
         for layer, where in ((upper, "選んでいるレイヤー"), (lower, "下のレイヤー")):
-            if not layer.visible or layer.locked:
-                self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not layer.visible else 'ロックして'}いるので結合できません")
+            if not groups.shown(layer) or groups.held(layer):
+                self.refused.emit(f"{where}「{layer.name}」を{'隠して' if not groups.shown(layer) else 'ロックして'}いるので結合できません")
                 return False
         self.snapshot_all()
         # 下の濃さが 100% でないとき、結合した絵の全体に下の濃さが掛かり、上の線まで薄くなった（#504）。
@@ -586,7 +590,9 @@ class Canvas(QGraphicsView):
             img = QImage(lower.image)
             p = QPainter(img)
         if upper.visible:
-            p.setOpacity(upper.opacity)
+            # 結合したレイヤーには下のグループの不透明度が掛かるので、上は見えていた濃さをその値で割って重ねる（見え方を変えない）
+            under = lower.group.opacity if lower.group is not None else 1.0
+            p.setOpacity(min(1.0, groups.alpha(upper) / under) if under > 0 else upper.opacity)
             p.drawImage(0, 0, upper.image)
         p.end()
         lower.image = img
@@ -603,13 +609,18 @@ class Canvas(QGraphicsView):
         if not self.layers:
             return False
         layer = self.layers[self.current if i is None else i]
-        if layer.locked or not layer.visible:
-            self.refused.emit(f"「{layer.name}」は{'ロックして' if layer.locked else '隠して'}いるので変えられません。"
+        if groups.held(layer) or not groups.shown(layer):
+            # グループを隠した・ロックしたときも、中のレイヤーには描かない（グループの値は合成のときに掛かる）
+            where = f"グループ「{layer.group.name}」" if layer.group is not None and (layer.group.locked or not layer.group.visible) \
+                else f"「{layer.name}」"
+            self.refused.emit(f"{where}は{'ロックして' if groups.held(layer) else '隠して'}いるので変えられません。"
                               "レイヤーの欄で出すか、ロックを外してください")
             return False
         return True
 
     def _insert_above(self, layer: Layer):
+        if self.layers and 0 <= self.current < len(self.layers):
+            layer.group = self.layers[self.current].group   # グループの中で足したレイヤーは、同じグループに入れる
         self.layers.insert(self.current + 1, layer)
         self.current += 1
         self.rebuild()
@@ -742,15 +753,15 @@ class Canvas(QGraphicsView):
         painting = self._paint_index() if self.buffer is not None else -1
         skip = without if isinstance(without, (list, tuple)) else (without,)   # レイヤー 1 つか、その並び
         for i, layer in enumerate(self.layers):
-            if layer.visible and not any(layer is x for x in skip):
-                p.setOpacity(layer.opacity)
+            if groups.shown(layer) and not any(layer is x for x in skip):
+                p.setOpacity(groups.alpha(layer))
                 blend = self._stroke_blend()
                 if self.buffer is not None and i == painting and blend != "normal":
                     p.drawImage(rect.topLeft(), with_buffer(layer.image, self.buffer, rect, self.paint_opacity(), blend))
                     continue
                 p.drawImage(0, 0, layer.image)
                 if self.buffer is not None and i == painting:
-                    p.setOpacity(layer.opacity * self.paint_opacity())
+                    p.setOpacity(groups.alpha(layer) * self.paint_opacity())
                     p.drawImage(0, 0, self.buffer)
         p.end()
         return out
@@ -760,6 +771,7 @@ class Canvas(QGraphicsView):
         for it in self.items:
             self.scene().removeItem(it)
         self.items = []
+        groups.link(self.layers)   # 元に戻すで戻した控えはグループが写しなので、同じ id の物を 1 つにまとめ直す
         for z, layer in enumerate(self.layers):
             it = LayerItem(layer)
             it.setZValue(z)
@@ -801,7 +813,8 @@ class Canvas(QGraphicsView):
             return
         w, h = self.size_px()
         self.snapshot_all()
-        self.layers.insert(self.current + 1, Layer(self._new_name(), blank(w, h)))
+        cur = self.layers[self.current] if 0 <= self.current < len(self.layers) else None
+        self.layers.insert(self.current + 1, Layer(self._new_name(), blank(w, h), group=cur.group if cur is not None else None))
         self.current += 1
         self.rebuild()
 
@@ -830,18 +843,28 @@ class Canvas(QGraphicsView):
     def move_layer(self, step: int):
         j = self.current + step
         if 0 <= j < len(self.layers):
+            here, there = self.layers[self.current].group, self.layers[j].group
             self.snapshot_all()
+            if here is not there:
+                # グループの端を越えるときは、並びを入れ替えずにグループから出る・入る（作画ソフトと同じ 1 手。
+                # 入れ替えると、出たつもりのレイヤーが隣のグループの間に挟まって、そのグループに入ってしまう）
+                self.layers[self.current].group = None if here is not None else there
+                self.rebuild()
+                return
             self.layers[self.current], self.layers[j] = self.layers[j], self.layers[self.current]
             self.current = j
             self.rebuild()
 
-    def move_layer_to(self, i: int, j: int):
-        """レイヤー i を j の位置へ動かす（ドラッグでの並べ替え）。元に戻すで戻せる"""
+    def move_layer_to(self, i: int, j: int, group=...):
+        """レイヤー i を j の位置へ動かす（ドラッグでの並べ替え）。元に戻すで戻せる。
+        group を渡すと、動かした先でそのグループに入れる（None はグループの外へ出す。省けば今のまま）"""
         n = len(self.layers)
-        if not (0 <= i < n and 0 <= j < n) or i == j:
+        new_group = self.layers[i].group if group is ... or not 0 <= i < n else group
+        if not (0 <= i < n and 0 <= j < n) or (i == j and new_group is self.layers[i].group):
             return
         self.snapshot_all()
         layer = self.layers.pop(i)
+        layer.group = new_group
         self.layers.insert(j, layer)
         self.current = j
         self.rebuild()
