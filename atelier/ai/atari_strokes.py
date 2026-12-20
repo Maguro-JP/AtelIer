@@ -530,7 +530,9 @@ ANKLE_SEARCH = 1.0        # 足首を探す高さは、足の裏から頭の高�
 HAIR_NEAR = 40            # 腕の印の色が頭のてっぺんの髪の色とこの値（RGB の成分の差）より近ければ、髪の束を腕とたどった（私の推測）
 LEG_COLOR = 90            # たどる脚の区間の色が、脚の色からこの値（RGB の成分の差）より離れたら脚の外（私の推測）
 LEG_COLOR_FROM = 0.3      # 脚の色は、すぐ上の頭の高さのこの倍の行の中央値（私の推測）
+ELBOW_SNAP = 0.3          # 紙の上に出た肘を、同じ行の主役の形へ寄せる距離の上限（頭の高さの倍。私の推測）
 LEG_MERGE = 1.6           # たどる脚の区間が前の行のこの倍より広がったら、もう 1 本の脚か手が付いた（私の推測）
+KNEE_HIDDEN = 0.1         # 伸びた脚の膝の高さ（腰と足首の真ん中）の見当の揺れ（頭の高さの倍。手本 9 体の膝の高さの比は 0.44〜0.65。私の推測）
 KNEE_BEND = 0.25          # 脚の真ん中の線が、腰と足首を結ぶ直線から頭の高さのこの倍より離れれば、そこが曲げた膝（私の推測）
 ANKLE_SAME = 0.1          # 一番細い幅からこの割合の内の行は、同じ細さとみる（線の傾きで 1 画素揺れる。私の推測）
 HEM_STEP = 0.15           # 裾かを見る行は、分かれ目から頭の高さのこの倍だけ上と下（私の推測）
@@ -1004,9 +1006,10 @@ def _leg_joints(trace, hip, H, hidden=False):
     else:
         ky = (hip[1] + ankle[1]) / 2
         knee = min(mids, key=lambda p: abs(p[1] - ky))
-        if ky < top[1]:
+        if top[1] - ky > KNEE_HIDDEN * H:
             # たどり始めが膝の高さより下（裾や鎧の下から脚をたどった）: たどり始めの点を膝にすると膝が下にずれた（剣士の正面）。
-            # 膝は、たどった脚の線（たどり始めと足首を結ぶ直線）を膝の高さまで延ばした所
+            # 膝は、たどった脚の線（たどり始めと足首を結ぶ直線）を膝の高さまで延ばした所。たどり始めが膝の高さの見当の揺れの内
+            # （KNEE_HIDDEN 頭）なら、膝は見えているたどり始めにある（延ばすと、腰布のすぐ下に見えるエルフの右膝が上にずれた）
             knee = (top[0] + (ky - top[1]) * dx / (dy or 1.0), ky)
     return (float(knee[0]), float(knee[1])), ankle
 
@@ -1490,6 +1493,7 @@ def mask_frame(base, frame):
     body_c = np.median(px[int(hip_y), int(hips["右"][0]):int(hips["左"][0]) + 1][hrow], 0) if hrow.any() else None
     import math
     traces = {}
+    leg_rows = {}   # たどった脚の区間（行 → 区間）。脚とみなかったたどりも含む（腕が脚へ乗り移ったかを見る）
     end = int(min(h - 1, (foot if foot is not None else bottom) - 1.0 * H))
     # 脚のたどり始めは、腰の下で、その側の脚の区間が見つかり、腰の行の体の色に近く（椅子の脚を脚としない）、
     # たどると頭 2 個より長く続く（白い下着が紙と同じ色で主役の形に穴が開き、股の上で脚が 2 本に見える行から始めると、
@@ -1506,6 +1510,8 @@ def mask_frame(base, frame):
             if body_c is not None and float(np.abs(np.median(px[yy, r[0] + q:r[1] - q + 1], 0) - body_c).max()) > LEG_COLOR:
                 continue
             tr = _trace_leg(m, yy, r, H, px)
+            for y_, a in tr:
+                leg_rows.setdefault(y_, []).append(a)
             cs = [((a[0] + a[1]) / 2, y_) for y_, a in tr]
             if sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(cs, cs[1:])) >= 2.0 * H:
                 # 長さは脚の道のりで測る（行の数では、膝を上げて脛が斜めに戻る脚が短く出て、たどった脚を捨てた。歩く手本の左脚）
@@ -1557,7 +1563,12 @@ def mask_frame(base, frame):
         # 腕をたどる下の端は膝の高さ（立った人の手は膝より下へ下りない）。腰の線は股より上に置くので、腰の頭 0.8 倍下では、
         # 下ろした手が腰布や短パンの横に来る立ち姿で手首の前に切れた
         knee_y = None if foot is None else (hip_y + foot) / 2
-        arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y)
+        def on_leg(x_, y_):
+            # 脚の形: 腰の頭 0.3 倍より下で、たどった脚の区間（脚とみなかったたどりも含む）の中
+            if y_ < hip_y + 0.3 * H:
+                return False
+            return any(r_[0] <= x_ < r_[1] for r_ in leg_rows.get(int(y_), ()))
+        arms = figure_guess.trace_arms(base.convert("RGB"), m, sx, half, sh_mid_y, hip_y, H, bottom=knee_y, on_leg=on_leg)
     except Exception as e:   # noqa: BLE001  たどれなければ腕の印を引かない（あることにしない）。訳は測った出どころに残す
         arms = {}
         src["腕"] = f"読めない（{type(e).__name__}: {e}）"
@@ -1575,6 +1586,16 @@ def mask_frame(base, frame):
             src["腕の髪"] = "hair"
         if side in arms:
             (ex_, ey_), (wx_, wy_) = arms[side]
+            xi_, yi_ = int(round(ex_)), int(round(ey_))
+            if 0 <= yi_ < h and 0 <= xi_ < w and not m[yi_, xi_]:
+                # 肩と手首の間に置いた肘が紙の上（曲げた腕の肘は、肩と手首を結ぶ線から外れる）: 同じ行の一番近い主役の形の画素へ寄せる
+                # （膝に手を置いた椅子の人の右肘が、腕の外の紙に出て印が引かれなかった）。色で腕を捨てるかは、寄せた所の色で見る（紙の白を、主役の形に入った物の色と読まない）
+                xs_ = np.nonzero(m[yi_])[0]
+                if xs_.size:
+                    nx_ = int(xs_[np.argmin(np.abs(xs_ - xi_))])
+                    if abs(nx_ - xi_) <= ELBOW_SNAP * H:
+                        ex_ = float(nx_)
+                        arms[side] = ((ex_, ey_), arms[side][1])
             ce, cw = _color_at(base, ex_, ey_, H), _color_at(base, wx_, wy_, H)
             sh_c = _color_at(base, shoulders[s][0], shoulders[s][1], H)
             r_ = max(1, int(0.05 * H))
