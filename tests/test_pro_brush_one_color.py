@@ -261,6 +261,35 @@ class ProFinishCompositeTest(unittest.TestCase):
         bad = np.abs(comp - np.asarray(goal, np.float32)).max(axis=2) > FINISH_TOL
         self.assertEqual(0, int(bad.sum()), "仕上げを重ねた見え方が手本から外れた画素")
 
+    def test_finish_ends_the_color_picking_rounds_with_per_value_colors(self):
+        """B-425: 模型の絵の粒（ばらばらの値）のある仕上げで、色を選ぶ回（k 平均）は PASSES_MAX 回までにし、残りは値ごとの色で
+        合わせ切る。前は残りが 1 画素でも減る間は色を選ぶ回を続け、1 回に数画素しか減らず、768×512 の仕上げが終わらなかった"""
+        from atelier.paint import human_paint as hp
+        from atelier.paint.refine_ops import FINISH_TOL
+        from atelier.paint.replay_job import ReplayJob
+        below = _gradient()
+        b = np.asarray(below, np.float32)
+        rng = np.random.default_rng(5)
+        goal = b.copy()
+        box = (slice(100, 180), slice(100, 180))   # 80×80 の粒のある所（試験を短くするため。広さによらず同じ形で回が続いた）
+        goal[box] = b[box] * 0.85 + 18 + rng.normal(0, 6, b[box].shape)
+        goal = Image.fromarray(np.clip(goal, 0, 255).astype(np.uint8))
+        calls = []
+        real = hp._palette
+
+        def spy(values, rng_, tol):
+            calls.append(len(values))
+            return real(values, rng_, tol)
+        job = ReplayJob(below, goal, np.zeros((H, W, 4), np.uint8), below=below, allow_white=True, exact=True)
+        with mock.patch.object(hp, "_palette", spy):
+            _run(job)
+        self.assertLessEqual(len(calls), hp.PASSES_MAX, f"色を選ぶ回が {len(calls)} 回続いた（残り {calls[-6:]}）")
+        L = job.layer_rgba().astype(np.float32)
+        a = L[..., 3:4] / 255.0
+        comp = b * (1 - a) + L[..., :3] * a
+        bad = np.abs(comp - np.asarray(goal, np.float32)).max(axis=2) > FINISH_TOL
+        self.assertEqual(0, int(bad.sum()), "仕上げを重ねた見え方が手本から外れた画素")
+
 
 if __name__ == "__main__":
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
