@@ -93,6 +93,8 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
     test_plus_checks_quietly = None
 
     def run_pro(self, one_ear=False, fixes=None, lighten=False, hands=None, smear="finish", duplicate=False):
+        """smear は手の囲みを崩す所（"finish": 仕上げの手本合わせのあとに 1 度、"flip": 顔の直しのたび、"detail": 細部の筆のたび）。
+        duplicate は、"detail" のとき細部の筆の 1 回目に、ほかのときは仕上げの手本合わせのあとに 1 度だけ、物の重複の印を置く"""
         """窓から Pro で描き、届いた知らせの並びを返す。one_ear は体の点を左の耳だけにする（顔の囲みが左へずれ、
         仕上げの「反転して見る」が崩れを出す）。fixes に渡した並びへ、顔の左右の直し（symmetrize_face）の (前, 後, 画素) を足す"""
         from atelier.ai import phase_tools as pt
@@ -183,7 +185,7 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         def smeared(raw, img, *a, **kw):
             """仕上げの手本合わせのあとに、手の囲みの色の所を一度だけ崩す（指の所に別の色が乗った手の代わり）"""
             fixed, n = toward(raw, img, *a, **kw)
-            if duplicate and not marks:
+            if duplicate and smear != "detail" and not marks:
                 fixed = put_mark(fixed)
                 marks.append(1)
                 n += 1
@@ -192,6 +194,44 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
             out, px = smear_hand(fixed)
             hands.append(("smear", px))
             return out, n + px
+
+        from atelier.ai import scene_strokes, stroke_shapes
+        from atelier.paint import stroke_render
+        detail_strokes, render = scene_strokes.detail_strokes, stroke_render.render
+
+        def detail_marks(reference, painting, *a, **kw):
+            """細部の筆の候補が無い絵でも、手の囲みの外に短い 1 本を出す（細部の工程が筆を描く回にする）"""
+            got = detail_strokes(reference, painting, *a, **kw)
+            if got or smear != "detail":
+                return got
+            w0, h0 = painting.size
+            x, y = int(w0 * 0.58), int(h0 * 0.7)
+            return [stroke_shapes.stroke("brush", painting.getpixel((x, y)), 2.0, [(x, y), (x + 4, y)], "形に沿う細部", w0, h0,
+                                         low=0.65, high=0.96)]
+
+        from atelier.ai import figure_ink
+        detail_area = figure_ink.detail_area
+
+        def detail_where(labels):
+            """偽の土台には部位分けが無いので、細部の筆を置ける所を絵の全体にする（細部の工程が筆を描く回にする）"""
+            got = detail_area(labels)
+            if got is not None or smear != "detail" or not bases:
+                return got
+            import numpy as np
+            w0, h0 = bases[-1].size
+            return np.ones((h0, w0), bool)
+
+        def detail_render(strokes, size, *a, **kw):
+            """細部の筆のたびに、手の囲みを小さく崩す（細部の工程が手を崩す道具の代わり）。duplicate なら 1 回目に印も置く"""
+            out = render(strokes, size, *a, **kw)
+            if smear != "detail" or hands is None or out is None or not strokes or strokes[0].get("what") != "形に沿う細部":
+                return out
+            out, px = smear_hand(out, (-12, 10, -12))
+            hands.append(("smear", px))
+            if duplicate and not marks:
+                out = put_mark(out)
+                marks.append(1)
+            return out
 
         restore = pt.restore_boxes_from_reference
 
@@ -205,6 +245,9 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         with mock.patch.object(pause_keep, "ROOT", self.d / "paused"), mock.patch.object(pt, "symmetrize_face", watched), \
                 mock.patch.object(Rec, "paint", painted), mock.patch.object(pt, "restore_boxes_from_reference", restored), \
                 mock.patch.object(reference_restore, "toward_reference", smeared), \
+                mock.patch.object(scene_strokes, "detail_strokes", detail_marks), \
+                mock.patch.object(figure_ink, "detail_area", detail_where), \
+                mock.patch.object(stroke_render, "render", detail_render), \
                 mock.patch.object(phases, "draw", side_effect=lambda *a, **kw: draw(*a, **kw, checks=Readable)):
             self.start("1girl, manga, red scarf")
             watch = progress_watch.StallClock(120.0)
@@ -294,6 +337,29 @@ class ProFinishLoopFlow(QC.QuietCheckFlow):
         self.assertTrue(any("前の絵の線と形を残します" in m for m in log), "戻った仕上げの直しで、捨てた理由の線が当たっていない")
         self.assertFalse(any("線画の線が消えたので" in m for m in log))
         self.assertFalse(any("線画の線が消えた所" in m for m in log), "線を残さずに直し、出口で戻すことになった")
+        self.assert_finished_without_repeating(log, allow_redo=True)
+
+    def test_pro_shape_guard_puts_back_only_the_broken_hand_and_keeps_the_stage(self):
+        """細部の筆が手の囲みを小さく崩したとき、出口の形・数の見張りは、捨てる理由（新しく崩れた手の囲み）だけを工程の入り口の絵へ
+        戻して測り直し、1 回で通して細部の出力を採る（窓の経路で通す）。前は囲みの縁の 1 画素の輪を半分しか戻さず（差 13.5 → 4.8）、
+        細部の出力を捨てて細部へ戻った"""
+        hands = []
+        log = self.run_pro(hands=hands, smear="detail")
+        self.assertTrue(any(h[0] == "smear" for h in hands), "細部の筆が手を崩していない（試験の組み立て）")
+        self.assertFalse(any("「細部」で形・数の崩れが新しく出たので" in m for m in log))
+        self.assertTrue(any("「細部」で新しく崩れた所" in m and "入り口の絵へ戻しました" in m for m in log), log[-20:])
+        self.assert_finished_without_repeating(log)
+
+    def test_pro_redone_stage_keeps_the_hand_box_the_shape_guard_threw_away(self):
+        """囲めない崩れ（物の重複）と手の崩れが同じ細部の出力に出て、形・数の見張りが出力を捨てたとき、捨てた手の囲みを覚えて
+        戻った細部の筆に当て、同じ囲みを崩さない（窓の経路で通す）。戻った細部の出口では、もう手の囲みを戻さずに通る"""
+        hands = []
+        log = self.run_pro(hands=hands, smear="detail", duplicate=True)
+        thrown = [k for k, m in enumerate(log) if "「細部」で形・数の崩れが新しく出たので" in m]
+        self.assertEqual(len(thrown), 1, [log[k] for k in thrown])
+        after = log[thrown[0] + 1:]
+        self.assertTrue(any("「細部」の出口の見張りが前に捨てた所" in m for m in after), after[:20])
+        self.assertFalse(any("「細部」で新しく崩れた所" in m for m in after), "戻った細部の筆に、捨てた囲みが当たっていない")
         self.assert_finished_without_repeating(log, allow_redo=True)
 
 

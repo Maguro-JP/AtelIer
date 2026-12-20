@@ -2475,7 +2475,7 @@ def _box_weight(size, box, feather):
     return m
 
 
-REF_FAR = 24.0   # 手本へ戻す囲みの縁で、手本との差（色の 1 成分）がこれより大きい画素は崩れとして戻しきる（私の推測）
+REF_FAR = 8.0   # 手本へ戻す囲みの縁で、手本との差（色の 1 成分）がこれより大きい画素は崩れとして戻しきる。これ以下の差は継ぎ目が見えない（私の推測）
 
 
 def restore_boxes_from_reference(image, reference, boxes):
