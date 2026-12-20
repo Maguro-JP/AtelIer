@@ -132,7 +132,7 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     線の芯（今の絵の LINE_DARK より暗い画素）は、明暗とハイライトで明るくしない（清書の線を消さない）。
     hold（真の所。アタリで消した物の囲み）は変えない。手本は今の絵の大きさにそろえる。
     keep_lines が偽（線を強調しない画風）なら、線の芯も手本の明るさへ寄せる。線は下絵で、色で消えてよい（利用者の決まり）。
-    前は線の芯を明るくしなかったので、手本ではなめらかな面に、塗りの境目の清書の線がひび割れのような細い線で残った（B-412）"""
+    前は線の芯を明るくしなかったので、手本ではなめらかな面に、塗りの境目の清書の線がひび割れのような細い線で残った（B-415）"""
     from scipy import ndimage
     if kind not in ("影", "明暗", "ハイライト"):
         raise ValueError(kind)
@@ -145,14 +145,14 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
     w8 = np.array([0.299, 0.587, 0.114], np.float32)
     la, lr = a @ w8, r @ w8
     # 今の絵の明るさをならすとき、手本と大きく違う画素（手本に無い線・継ぎ目）は混ぜない。混ぜると線の両脇の画素の差が
-    # 線の暗さで明るい向きへずれ、影にも明暗にもハイライトにも取られずに塗りの平らな色のまま残った（B-412）
+    # 線の暗さで明るい向きへずれ、影にも明暗にもハイライトにも取られずに塗りの平らな色のまま残った（B-415）
     calm = (np.abs(la - lr) <= REST_OUTLIER).astype(np.float32)
     wsum = ndimage.gaussian_filter(calm, REF_SOFT)
     la_s = np.where(wsum > 0.05, ndimage.gaussian_filter(la * calm, REF_SOFT) / np.maximum(wsum, 1e-6), la)
     d = ndimage.gaussian_filter(lr, REF_SOFT) - la_s
     ink_ok = (la >= LINE_DARK) if keep_lines else np.ones(la.shape, bool)
     # 影とハイライトは、ならした差に加えて画素そのものの差（REF_OVERLAP より大きい差）でも取る。明暗で周りが寄せられると、取り残された画素のならした差は
-    # 境の内へ戻り、どの工程にも取られずに塗りの平らな色の筋で残った（B-412）
+    # 境の内へ戻り、どの工程にも取られずに塗りの平らな色の筋で残った（B-415）
     raw = lr - la
     if kind == "影":
         take, way = (d < -SPLIT_SHADE) | (raw < -REF_OVERLAP), lr < la
@@ -160,7 +160,7 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
         take, way = (d > SPLIT_SHADE) | (raw > REF_OVERLAP), (lr > la) & ink_ok
     else:
         # 影・ハイライトの境 SPLIT_SHADE より REF_OVERLAP だけ広く取る。境ちょうどの画素は、影・ハイライトの工程で周りが寄せられると
-        # ならした差が境の内へ入り、どの工程にも取られずに塗りの平らな色のまま残った（なめらかな面に暗い輪の筋。B-412）
+        # ならした差が境の内へ入り、どの工程にも取られずに塗りの平らな色のまま残った（なめらかな面に暗い輪の筋。B-415）
         take, way = np.abs(d) <= SPLIT_SHADE + REF_OVERLAP, ink_ok | (lr <= la)
     # 小さな島と小さな穴は写す所の形にしない（手本の粒の揺れで島ができると、写した色が斑点になった）
     least = max(REF_SPECK, int(REF_SPECK_SHARE * take.size))
@@ -174,7 +174,7 @@ def from_reference(image, reference, kind: str, hold=None, keep_lines: bool = Tr
             alpha = alpha * ~hm
     # 残す差（今の色 − 手本の色）を、手本がなめらかな所では粒をならしてから残す。塗りは面ごとの平らな色なので、差には
     # 塗りの面の境目の段がそのまま入っている。差を 15% 残すと、手本ではなめらかな空・布・金属・髪のグラデーションに、
-    # 塗りの境目の段が薄く残った（B-412）。ならした差は、元の差と同じ向きで元の差より大きくしない（手本との違いを増やさない）
+    # 塗りの境目の段が薄く残った（B-415）。ならした差は、元の差と同じ向きで元の差より大きくしない（手本との違いを増やさない）
     rest = _smooth_rest(a - r, lr, ink_ok)
     out = np.clip(np.round(r + rest * (1.0 - alpha)[..., None] + (a - r - rest) * (alpha <= 0)[..., None]),
                   0, 255).astype(np.uint8)
