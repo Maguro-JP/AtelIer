@@ -1270,5 +1270,36 @@ class PhaseTagTest(unittest.TestCase):
         self.assertEqual(pro.kind_of({"phase": "影"}), "影")         # layer の無い前の版の印も、工程の名前からレイヤーを決める
 
 
+class DetailLayerTargetTest(unittest.TestCase):
+    """細部のレイヤーは、細部の工程が下塗りの絵に描き足した所だけを持つ。下の「塗り」は固有色だけなので、細部の工程の絵そのものを
+    手本にすると、下塗りの絵の陰影（肌のなめらかな明るさの変化）まで細部のレイヤーが 1 色ずつの筆で塗り直し、面に段と斑が出た。
+    下塗りの陰影は影・明暗・ハイライトのレイヤーが受け持つ"""
+
+    @staticmethod
+    def _skin():
+        # 肌のなめらかな明るさの変化（固有色 (230,190,170) の上の、左右 ±18 の傾き）
+        y, x = np.mgrid[0:H, 0:W]
+        base = np.array([230, 190, 170], np.float32)
+        return Image.fromarray(np.clip(base + ((x - W / 2) * 36 / W)[..., None], 0, 255).astype(np.uint8))
+
+    def test_detail_layer_keeps_the_underpaint_shading_out(self):
+        fill = self._skin()                                   # 下塗りの工程の絵（陰影のある肌）
+        below = Image.new("RGB", (W, H), (230, 190, 170))     # 塗りのレイヤーまでの見え方（固有色だけ）
+        got = pro.paint_layer(pro.layer_target("細部", fill, below, fill), below)
+        self.assertEqual(int((np.asarray(got)[..., 3] > 0).sum()), 0, "細部の工程が何も足していないのに、細部のレイヤーが下塗りの陰影を塗った")
+
+    def test_detail_layer_holds_only_the_added_marks(self):
+        fill = self._skin()
+        picture = np.asarray(fill).copy()
+        picture[40:44, 30:60] = (150, 90, 80)                 # 細部の工程が描き足した小さな印
+        below = Image.new("RGB", (W, H), (230, 190, 170))
+        got = np.asarray(pro.paint_layer(pro.layer_target("細部", Image.fromarray(picture), below, fill), below))
+        mark = np.zeros((H, W), bool)
+        mark[40:44, 30:60] = True
+        self.assertTrue((got[..., 3][mark] == 255).all(), "描き足した印が細部のレイヤーに無い")
+        self.assertEqual(int((got[..., 3][~mark] > 0).sum()), 0, "描き足した印の外まで細部のレイヤーが塗った")
+        self.assertEqual(tuple(got[41, 40, :3]), (150, 90, 80))
+
+
 if __name__ == "__main__":
     unittest.main()

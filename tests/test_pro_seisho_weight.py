@@ -1,0 +1,31 @@
+"""清書で見つけた線の強弱の崩れを、清書の中で直しきり、清書の出口に残さないこと。
+
+前は清書の確かめに線の強弱があるのに、清書の検品が測っている項目（covers）に線の強弱が入っていなかった。
+確かめ直しで直ったと分かっても持ち越した崩れが外れず、清書の出口で「残った崩れ」になり、そのあと誰も測らないまま
+最後の結果から黙って消えた。描き手と検品の流れは本物の Pro の道を通す（偽の描き手の細い線は、清書で線の強弱を求められる）"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from atelier.files import pause_keep
+from tests.test_phase_tools import Clean, Rec
+from tests import pro_stop
+
+
+class ProSeishoWeightTest(unittest.TestCase):
+    def test_line_weight_is_fixed_inside_seisho(self):
+        log = []
+        with TemporaryDirectory() as d, patch.object(pause_keep, "ROOT", Path(d) / "paused"):
+            result = pro_stop.draw(Rec(), "red apple", 7, (64, 96), Path(d) / "k",
+                                   checks=Clean, prefer_quality=True, say=log.append, pause_key="weight")
+        row = next(r for r in result["phases"] if r["phase"] == "清書")
+        self.assertTrue(any("線の強弱" in f for f in row.get("found") or []), row)   # 清書で線の強弱を見つける回を確かめている
+        self.assertEqual(row.get("after"), [], row)        # 清書の中で直しきった（出口に残った崩れが無い）
+        self.assertEqual(row.get("deferred") or [], [], row)   # 後ろの工程へ回していない
+        self.assertFalse([m for m in log if "「清書」の検品: 残った崩れ" in m])
+        self.assertTrue(result.get("complete"), result.get("left"))
+
+
+if __name__ == "__main__":
+    unittest.main()

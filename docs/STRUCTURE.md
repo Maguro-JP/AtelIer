@@ -125,6 +125,8 @@
 | `presetdialog.py` | `panels/preset_dialog.py` |
 | `userstats.py` | `panels/user_stats.py` |
 | `loradialog.py` | `panels/lora_dialog.py` |
+| （AtelIer で足した） | `panels/recolor_dialog.py`（今のレイヤーの 1 色だけを別の色に置き換える窓） |
+| （AtelIer で足した） | `panels/margin_dialog.py`（絵の周りに余白を足す窓） |
 | `themes.py` | `ui/themes.py` |
 | `themeedit.py` | `ui/theme_editor.py` |
 | `icons.py` | `ui/icons.py` |

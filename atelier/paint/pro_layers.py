@@ -450,6 +450,7 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
     """kind のレイヤーに描く手本（重ねたときにこう見えてほしい絵）。picture はその工程の絵、below はこのレイヤーの下の見え方、
     fill_picture は塗りの工程の絵（明暗で、塗りの工程の絵のハイライトを分けるのに使う）。どれも同じ大きさ。
     - 塗り: 物ごとの固有色だけの絵（light_steps.base_split の flat）。塗りの工程の絵の陰影とハイライトは入れない
+    - 細部: 工程の絵が塗りの工程の絵（fill_picture）と違う所だけ工程の絵、ほかは下の見え方のまま（描き足した所だけを持つ）
     - 影: 工程の絵のうち、下の見え方より暗い所だけ（粒をならした明るさで比べる。明るい所は下の見え方のまま。影のレイヤーに光を描かない）
     - 明暗: 工程の絵のうち、塗りの工程の絵でハイライトだった画素（固有色より SPLIT_SHADE より明るい画素）を除いた所。
       除いた所はハイライトのレイヤーが描く
@@ -509,6 +510,16 @@ def layer_target(kind: str, picture: Image.Image, below: Image.Image, fill_pictu
             out = out.copy()
             out[beyond] = b[beyond]
         return Image.fromarray(out)
+    if kind == "細部" and fill_picture is not None:
+        # 細部は、細部の工程が下塗りの絵に描き足した所だけ。下の「塗り」は固有色だけなので、細部の工程の絵そのものを手本にすると、
+        # 下塗りの絵の陰影（肌のなめらかな明るさの変化）と線の縁まで細部のレイヤーが 1 色ずつの筆で塗り直し、面に段と斑が、
+        # 境目に色の点が出た（細部の工程が 1 画素も変えていない回で 64×96 に 1,245〜1,355 画素、筆 244〜534 本）。
+        # 下塗りの陰影は影・明暗・ハイライトのレイヤーが受け持つ（上の 塗り の説明）
+        p = np.asarray(picture.convert("RGB"))
+        b = np.asarray(below.convert("RGB").resize(picture.size))
+        f = np.asarray(fill_picture.convert("RGB").resize(picture.size), np.int16)
+        added = np.abs(p.astype(np.int16) - f).max(axis=2) > SAME_MOST
+        return Image.fromarray(np.where(added[..., None], p, b).astype(np.uint8))
     if kind not in ("影", "落ち影", "明暗", "ハイライト"):
         return picture
     p = np.asarray(picture.convert("RGB"))

@@ -30,8 +30,10 @@ from test_atari_fits_picture import TRUTH, frame_of, picture  # noqa: E402
 MEAN_MOST = 0.16    # 平均のずれ（頭の高さの倍）。直す前 0.468（Pro）・0.528（Plus）、B-360 で 0.247、胴に付いた腕を肌の色でたどって 0.219、頭のてっぺんと影・腰の腕を直して 0.189、すき間の消えた腕の先と鎧の下の膝を直して 0.165、手首を手の先の高さの腕の上に置いて 0.161、手首を手の付け根に置き・肘を腕が胴から離れ始める所で測って 0.152
 NEAR_LEAST = 0.84   # 頭の 0.25 倍以内の割合。直す前 41.0%（Pro）・36.9%（Plus）、B-360 で 74.6%、腕を直して 77.9%、79.5%、83.6%、85.2%
 ARMS_LEAST = 29     # 肘と手首の印のうち、頭の 0.25 倍以内に乗る数（全 32 個）。直す前は Pro 5 個・Plus 0 個、B-360 で 17 個、腕を直して 21 個、22 個、27 個、29 個
-POSE_MEAN_MOST = 0.17   # 姿勢の違う 4 体の平均のずれ。直す前 0.785、顔を首と分け・脚をたどり・腕を肌でたどって 0.366、上げた腕を細い所でたどって 0.279、0.276、膝に置いた手の先で脚へ乗り移らずに 0.261、隠れた上腕を推し量り・上げた腕の肘を曲がりに置いて 0.227、組んだ手を塊の上の端で・座った人の隠れた脚を測って 0.178、左右の取り違えを数えて座った人の前の脚の膝を測って 0.164
-POSE_NEAR_LEAST = 0.78  # 姿勢の違う 4 体の、頭の 0.25 倍以内の割合。直す前 12.5%、直したあと 53.6%、60.7%、64.3%、67.9%、78.6%、78.6%（左右の取り違えを数えて）
+POSE_MEAN_MOST = 0.14   # 姿勢の違う 4 体の平均のずれ。直す前 0.785、顔を首と分け・脚をたどり・腕を肌でたどって 0.366、上げた腕を細い所でたどって 0.279、0.276、膝に置いた手の先で脚へ乗り移らずに 0.261、隠れた上腕を推し量り・上げた腕の肘を曲がりに置いて 0.227、組んだ手を塊の上の端で・座った人の隠れた脚を測って 0.178、左右の取り違えを数えて座った人の前の脚の膝を測って 0.164、肘で止まった前腕を輪郭で切った肌の帯として追って 0.143、上腕に重なった前腕を上腕の長さで測って 0.138
+SEATED_MEAN_MOST = 0.14  # 脚を折った 2 体（しゃがみ、片膝立ち）の平均のずれ。頭を読み違えていたときは脚の印が 1 つも無く、頭を直し・折った脚の膝を測って 0.350、股の上の布の帯から腰を測り・重なった奥の膝と足首を測って 0.195、横から見た人の股関節を帯の膝の側に置いて 0.186、形の内側の上腕を輪郭で切った帯で追って 0.136
+SEATED_NEAR_LEAST = 0.87  # 脚を折った 2 体の、頭の 0.25 倍以内の割合（50.0%、腰と奥の脚を測って 75.0%、横から見た人の腰を直して 79.2%、しゃがみの左腕を直して 87.5%）
+POSE_NEAR_LEAST = 0.85  # 姿勢の違う 4 体の、頭の 0.25 倍以内の割合。直す前 12.5%、直したあと 53.6%、60.7%、64.3%、67.9%、78.6%、78.6%（左右の取り違えを数えて）、83.9%（肘で止まった前腕を帯として追って）、85.7%（上腕に重なった前腕を上腕の長さで測って）
 
 GIRL = dict(head=(101, 8, 154, 58), 肩=((99, 78), (157, 78)), 肘=((95, 140), (162, 140)), 手首=((92, 192), (164, 192)),
             腰=((112, 168), (144, 168)), 膝=((116, 250), (140, 250)), 足首=((117, 335), (136, 335)))
@@ -68,11 +70,20 @@ POSES = {
     "fight": dict(crop=(127, 1323, 352, 1652), head=(93, 18, 132, 70), 肩=((100, 80), (132, 82)), 肘=((62, 115), (160, 110)),
                   手首=((88, 83), (172, 82)), 腰=((97, 157), (130, 157)), 膝=((62, 217), (155, 223)), 足首=((32, 293), (172, 293))),
 }
+# 脚を折った人（しゃがむ・膝をつく。同じ絵の枠）。右は体の右（右を向いたしゃがみでは奥の脚。膝は奥の方が絵の左にあり、足は手前の方が
+# 絵の左にある）。体と脚に隠れて見えない関節は None にして数えない（しゃがみの奥の腕、片膝立ちの背中へ回した手首と、立てた脚の足首）
+# しゃがみの右（奥）の足首は、前は (150, 258) に置いていたが、そこは足の前の背景（主役の形の外）だった。奥の脛が足の甲へ折れる所に直した
+SEATED = {
+    "squat": dict(crop=(352, 882, 577, 1211), head=(78, 18, 135, 84), 肩=((74, 105), (119, 104)), 肘=(None, (140, 150)),
+                  手首=(None, (168, 157)), 腰=((64, 200), (72, 210)), 膝=((180, 163), (196, 180)), 足首=((120, 264), (100, 262))),
+    "kneel": dict(crop=(578, 882, 803, 1211), head=(82, 19, 130, 76), 肩=((82, 98), (128, 96)), 肘=((76, 152), (177, 112)),
+                  手首=(None, (157, 65)), 腰=((88, 205), (125, 203)), 膝=((138, 298), (200, 172)), 足首=((68, 268), None)),
+}
 
 
 def pose_picture(name):
     from PIL import Image
-    return Image.open(POSE_SHEET).convert("RGB").crop(POSES[name]["crop"])
+    return Image.open(POSE_SHEET).convert("RGB").crop({**POSES, **SEATED}[name]["crop"])
 
 
 def errors(strokes, t):
@@ -101,8 +112,10 @@ def errors(strokes, t):
             return 1.0 if g is None else min(1.0, math.hypot(g[0] - want[0], g[1] - want[1]) / hh)
         gr, gl = marks.get(f"右{j}の印"), marks.get(f"左{j}の印")
         # 右は絵の左の側（正解も印も、正面・背面とも絵の左を右と呼ぶ）。左右の取り違えもずれに数える。前は取り違えを数えず、
-        # 椅子に座る人の右膝の印を左膝の正解と組んで、右膝が合っているように見えていた
-        out["右" + j], out["左" + j] = d(gr, t[j][0]), d(gl, t[j][1])
+        # 椅子に座る人の右膝の印を左膝の正解と組んで、右膝が合っているように見えていた。正解が None の関節は見えないので数えない
+        for side, g, want in (("右", gr, t[j][0]), ("左", gl, t[j][1])):
+            if want is not None:
+                out[side + j] = d(g, want)
     return out
 
 
@@ -110,29 +123,37 @@ _CACHE = {}
 
 
 def measured(way, poses=False):
+    """poses: False は手本の 9 体、True は姿勢の違う 4 体、"seated" は脚を折った人"""
     key = (way, poses)
+    group = SEATED if poses == "seated" else POSES
     if key not in _CACHE:
         per = {}
-        for name in (POSES if poses else TRUTH):
+        for name in (group if poses else TRUTH):
             base = pose_picture(name) if poses else picture(name)
             if way == "pro":
                 st = atari_strokes.strokes(base, frame_of(base), person=True)[0]
             else:
                 st = [x for x in plus_pipeline.sketch_progress(base, person=True) if x[2] == "アタリ"][0][1]
-            per[name] = errors(st, POSES[name] if poses else JOINTS[name])
+            per[name] = errors(st, group[name] if poses else JOINTS[name])
         _CACHE[key] = per
     return _CACHE[key]
 
 
 class AtariJointsTest(unittest.TestCase):
-    def _check_poses(self, way):
-        per = measured(way, poses=True)
+    def _check_poses(self, way, group=True, most=POSE_MEAN_MOST, least=POSE_NEAR_LEAST):
+        per = measured(way, poses=group)
         vals = [v for e in per.values() for v in e.values()]
         mean = sum(vals) / len(vals)
         near = sum(v <= 0.25 for v in vals) / len(vals)
         worst = sorted(((v, f"{n}:{k}") for n, e in per.items() for k, v in e.items()), reverse=True)[:6]
-        self.assertLessEqual(mean, POSE_MEAN_MOST, f"{way} 姿勢の平均のずれ {mean:.3f}、外れの大きい所 {worst}")
-        self.assertGreaterEqual(near, POSE_NEAR_LEAST, f"{way} 姿勢の 0.25 頭以内 {near:.1%}、外れの大きい所 {worst}")
+        self.assertLessEqual(mean, most, f"{way} 姿勢の平均のずれ {mean:.3f}、外れの大きい所 {worst}")
+        self.assertGreaterEqual(near, least, f"{way} 姿勢の 0.25 頭以内 {near:.1%}、外れの大きい所 {worst}")
+
+    def test_pro_atari_sits_on_joints_of_folded_legs(self):
+        self._check_poses("pro", "seated", SEATED_MEAN_MOST, SEATED_NEAR_LEAST)
+
+    def test_plus_atari_sits_on_joints_of_folded_legs(self):
+        self._check_poses("plus", "seated", SEATED_MEAN_MOST, SEATED_NEAR_LEAST)
 
     def test_pro_atari_sits_on_joints_in_poses(self):
         self._check_poses("pro")
