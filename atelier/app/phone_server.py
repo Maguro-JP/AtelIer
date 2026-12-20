@@ -116,17 +116,20 @@ class PhoneServer:
         self._queue: list[str] = []   # 描いている間に並べた頼み。画面の糸が、空いたときに先頭から取り出して描く
         self._now: str | None = None   # 描いている最中の絵（写しのファイル）の置き場所
         self._current = ""   # 今描いている頼みの言葉（PC から入れた頼みでもスマホで追えるように）
+        self._now_rev = 0   # 今の絵を書き直した回数。スマホは替わったときだけ絵を読み直す（同じ絵を毎回取り直さない）
         self._lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     # ---- 画面の糸から呼ぶ ----
-    def put_status(self, title: str, text: str, busy: bool, images: list[str], now: str | None = None, current: str = ""):
+    def put_status(self, title: str, text: str, busy: bool, images: list[str], now: str | None = None, current: str = "",
+                   now_rev: int = 0):
         with self._lock:
             self._status = {"title": title, "text": text, "busy": bool(busy)}
             self._images = [str(p) for p in images]
             self._now = str(now) if now else None
             self._current = str(current or "")
+            self._now_rev = int(now_rev or 0)
 
     def queued(self) -> list[str]:
         """並んでいる頼みの写し（古い順）"""
@@ -188,8 +191,17 @@ class PhoneServer:
             out = dict(self._status, images=list(range(len(names))), names=names,
                        ids=[picture_id(p) for p in self._images],
                        queue=list(self._queue), current=self._current)
-            now = self._now
-        out["now"] = _picture(now) is not None
+            now, rev = self._now, self._now_rev
+        picture = _picture(now)
+        out["now"] = picture is not None
+        if picture is not None and not rev:
+            # 書いた回数を渡されない呼び手（Company の口など）は、ファイルの時刻と大きさで替わったかを知らせる
+            try:
+                st = picture.stat()
+                rev = f"{st.st_mtime_ns}-{st.st_size}"
+            except OSError:
+                rev = 0
+        out["now_rev"] = str(rev) if picture is not None else ""
         return out
 
     def _image_path(self, n: int, pid: str = "") -> Path | None:
