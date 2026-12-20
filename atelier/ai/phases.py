@@ -2828,7 +2828,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         hold = None
         if removed is not None and removed.getextrema()[1] != 0:
             hold = asarray(removed.convert("L").resize(img.size)) > 0
-        out, hit = light_steps.from_reference(img, ref, kind, hold)
+        out, hit = light_steps.from_reference(img, ref, kind, hold, keep_lines=strong_lines)   # 線を強調しない画風では、線は色で消えてよい
         ref_at = ref.convert("RGB").resize(img.size) if ref.size != img.size else ref.convert("RGB")
         out, why, _numbers = pd.admit_toward(img, out, ref_at, skip=skip, memo=dirt_memo)
         if why:
@@ -5639,10 +5639,16 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                         s["image"] = save_img(got["display"], i, names[i], shown=got.get("shown", img),
                                               strokes=got.get("strokes") if got.get("shown") is not None else None)
                         row.update({"image": s["image"], "kept": True})
-                    elif img is not None and own_layer(i) not in shown_layers and names[i] not in ("仕上げ", "描き込みラフ"):
+                    elif img is not None and own_layer(i) not in shown_layers and names[i] != "描き込みラフ" and (
+                            names[i] != "仕上げ" or prefer_quality):
                         # 描いたが前の工程の絵とほとんど変わらなかった。保存も記録も変えず、窓にだけ渡して、
                         # この工程のレイヤーを立てる（工程ごとに新しいレイヤーに描く決まり）。仕上げは描き終わりの絵が
                         # 仕上げのレイヤーに届くので渡さない（渡すと、変わらない絵で「仕上げ（直し）」のレイヤーが立った）。
+                        # ただし Pro（精度優先）の仕上げは渡す。Pro の仕上げのレイヤーは、それまでの色のレイヤーが塗り残した差と、不透明な
+                        # 塗りの下に隠れた清書の線を、描き終わりの絵に合わせて描く工程（窓の exact の筆）で、手本合わせも網点も無い回に
+                        # 渡さないと仕上げの筆が動かず、描き終わりの外の線が消えたまま・ハイライトの白がはみ出したままになった（B-412。
+                        # 背景の手本で、仕上げのレイヤーが立たず、手本より 24 より明るい画素 704）。同じ絵を後で渡し直しても、show_phase が
+                        # 同じレイヤーの同じ画素は渡さないので、「仕上げ（直し）」は立たない
                         # 描き込みラフも渡さない。この工程の img は前の工程の絵（アタリの下描き）そのままで、描き込んだ線（display）が
                         # 無い回に渡すと、窓がその絵を鉛筆でなぞり直し、0 本と記録した工程のレイヤーに前の工程の絵が出た（Issue #488）
                         show_phase(img, i, strokes=got.get("strokes"))
