@@ -6,9 +6,10 @@
 """
 from __future__ import annotations
 
+import itertools
 import math
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPainter, QPainterPath, QPen
@@ -44,6 +45,9 @@ def _rgba(img: QImage):
     return a[:, :img.width() * 4].reshape(img.height(), img.width(), 4).copy()
 
 
+_LAYER_UID = itertools.count(1)
+
+
 @dataclass
 class Layer:
     name: str
@@ -54,6 +58,9 @@ class Layer:
     redpen: bool = False   # 赤ペンの直しのレイヤー（消したら絵・履歴・ライブラリー・作業の保存に何も残さない）
     path: str = ""         # AI の結果を置いたレイヤーの元の画像ファイル（レイヤーを消したら、そのファイルもごみ箱へ移す）
     tone: dict | None = None   # トーンのレイヤーの模様・配置量・置く場所（atelier/paint/tone_layer.py。変えるまでは None）
+    # レイヤーそのものを見分ける番号。元に戻すの控え（share）は同じ番号を持ち、写し（copy）は新しい番号を持つ。
+    # 名前で追うと、同じ名前のレイヤーが 2 枚あるときに、元に戻すでピックアップが先頭の同名のレイヤーへ移った（#575）
+    uid: int = field(default_factory=lambda: next(_LAYER_UID), compare=False, repr=False)
 
     def copy(self) -> "Layer":
         return Layer(self.name, self.image.copy(), self.visible, self.opacity, self.locked, self.redpen, self.path,
@@ -63,7 +70,7 @@ class Layer:
         """元に戻すに積む控え。絵は Qt の暗黙の共有で持ち、どちらかに描いたときに初めて写す（同じ画素を 2 度持たない）。
         深い写しで積むと、レイヤーを 1 枚足すたびに全部の写しが増え、2480x3508 の 10 枚で履歴が 1.4GB になった"""
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.locked, self.redpen, self.path,
-                     dict(self.tone) if self.tone else None)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
+                     dict(self.tone) if self.tone else None, self.uid)   # 設定も控える（元に戻すで、絵と一緒に模様・配置量も戻る）
 
 
 _PRELOADED: dict[str, tuple[int, QImage]] = {}
@@ -1059,11 +1066,11 @@ class Canvas(QGraphicsView):
             # 積んであるレイヤーそのものではなく控えを置く。同じ 1 手を窓が覚えているほかの絵の元に戻すの記録も持つので、
             # そのまま置くと、戻ったあとに描いた線がその記録の 1 手にも入り、その絵から前の状態へ戻れなくなった
             front = self.front_index()
-            front_name = self.layers[front].name if front >= 0 else None
+            front_uid = self.layers[front].uid if front >= 0 else None
             self.layers, self.current = [layer.share() for layer in layers], cur
-            # 元に戻すはレイヤーを控えに置き換えるので、同じ名前のレイヤーにピックアップを付け直す（見え方は履歴に入れない）
-            self.front_layer = next((layer for layer in self.layers if layer.name == front_name), None) \
-                if front_name is not None else None
+            # 元に戻すはレイヤーを控えに置き換えるので、同じレイヤー（番号）にピックアップを付け直す。無くなったら外す
+            self.front_layer = next((layer for layer in self.layers if layer.uid == front_uid), None) \
+                if front_uid is not None else None
             self._work_back(tag)
             self.rebuild()
             if whole:   # rebuild は大きさの違う絵に戻ると印を消すので、印はそのあとに置く
