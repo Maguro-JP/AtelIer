@@ -5,10 +5,12 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -17,6 +19,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Switch;
 import android.widget.TextView;
 
 /**
@@ -27,6 +30,8 @@ import android.widget.TextView;
 public class MainActivity extends Activity {
     private static final String PREFS = "remote";
     private static final String KEY_URL = "url";
+    /** 常時表示（画面をスリープさせない）。入れたかを覚え、次の起動でも同じにする */
+    static final String KEY_KEEP_ON = "keep_screen_on";
     private static final int RED = Color.rgb(0xD9, 0x38, 0x1E);
 
     private WebView web;
@@ -35,6 +40,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        applyKeepOn(prefs().getBoolean(KEY_KEEP_ON, false));
         String url = prefs().getString(KEY_URL, "");
         if (url.isEmpty()) {
             showSetup("");
@@ -92,6 +98,7 @@ public class MainActivity extends Activity {
             showPage(url);
         });
         box.addView(open);
+        box.addView(keepOnSwitch());
         setContentView(box);
     }
 
@@ -124,7 +131,13 @@ public class MainActivity extends Activity {
             }
         });
         box.addView(web, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        box.addView(change, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 下の帯に、常時表示の切り替えと URL を変えるボタンを並べる
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(keepOnSwitch(), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        bar.addView(change, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(bar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         setContentView(box);
         web.loadUrl(url);
     }
@@ -136,6 +149,35 @@ public class MainActivity extends Activity {
             return;
         }
         super.onBackPressed();
+    }
+
+    /**
+     * 常時表示の切り替え。PC が描き終わるのを待つ間に画面が消えて進み具合が見えなくなるのを避ける。
+     * 窓に FLAG_KEEP_SCREEN_ON を付ける方法にし、WakeLock は使わない（権限が要らず、アプリを裏に回せば
+     * システムが普通に画面を消すので、電池を食い続けない）。
+     */
+    private Switch keepOnSwitch() {
+        Switch sw = new Switch(this);
+        sw.setText("常時表示");
+        sw.setTextSize(13);
+        sw.setPadding(dp(12), 0, dp(12), 0);
+        sw.setChecked(prefs().getBoolean(KEY_KEEP_ON, false));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            sw.setTooltipText("入れている間は、スマホの画面をスリープさせません（次に開いたときも同じ）");
+        }
+        sw.setOnCheckedChangeListener((v, on) -> {
+            prefs().edit().putBoolean(KEY_KEEP_ON, on).apply();
+            applyKeepOn(on);
+        });
+        return sw;
+    }
+
+    private void applyKeepOn(boolean on) {
+        if (on) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
     }
 
     private int dp(int v) {
