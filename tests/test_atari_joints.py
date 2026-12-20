@@ -8,7 +8,10 @@
 直す前（origin/main）は、平均のずれが Pro 0.468・Plus 0.528、頭の 0.25 倍以内の印が Pro 41.0%・Plus 36.9%。
 原因は、足元が絵の下の端に届く絵で足を読まなかったこと、股の高さを帯の高さ用の範囲で切って本物の股を捨てたこと、
 腰を帯の高さの比で置いたこと、腕を顔の肌の比で置いた肩からたどったこと、Plus が腕をたどる道を通らなかったこと。
-直したあとは、どちらも 0.247・74.6%。
+直したあとは、どちらも 0.247・74.6%。胴に付いた腕を肌の色の塊でたどって 0.219・77.9%。
+
+姿勢の違う 4 体（腕を上げた伸び、椅子に座って脚を組んだ人、横向きに歩く人、足を開いた構え）も同じ測り方で見る。直す前は
+平均 0.785・12.5%（顔が首・胸・腕の肌と 1 つの塊で頭を読めず、開いた脚と曲げた脚の膝と足首が無かった）、直したあと 0.366・53.6%。
 """
 import math
 import os
@@ -24,9 +27,11 @@ sys.path.insert(0, str(ROOT / "tests"))
 from atelier.ai import atari_strokes, plus_pipeline  # noqa: E402
 from test_atari_fits_picture import TRUTH, frame_of, picture  # noqa: E402
 
-MEAN_MOST = 0.30    # 平均のずれ（頭の高さの倍）。直す前 0.468（Pro）・0.528（Plus）、直したあと 0.247
-NEAR_LEAST = 0.70   # 頭の 0.25 倍以内の割合。直す前 41.0%（Pro）・36.9%（Plus）、直したあと 74.6%
-ARMS_LEAST = 10     # 肘と手首の印のうち、頭の 0.25 倍以内に乗る数（全 32 個）。直す前は Pro 5 個・Plus 0 個、直したあと 17 個
+MEAN_MOST = 0.23    # 平均のずれ（頭の高さの倍）。直す前 0.468（Pro）・0.528（Plus）、B-360 で 0.247、胴に付いた腕を肌の色でたどって 0.219
+NEAR_LEAST = 0.76   # 頭の 0.25 倍以内の割合。直す前 41.0%（Pro）・36.9%（Plus）、B-360 で 74.6%、腕を直して 77.9%
+ARMS_LEAST = 19     # 肘と手首の印のうち、頭の 0.25 倍以内に乗る数（全 32 個）。直す前は Pro 5 個・Plus 0 個、B-360 で 17 個、腕を直して 21 個
+POSE_MEAN_MOST = 0.39   # 姿勢の違う 4 体の平均のずれ。直す前 0.785、顔を首と分け・脚をたどり・腕を肌でたどって 0.366
+POSE_NEAR_LEAST = 0.51  # 姿勢の違う 4 体の、頭の 0.25 倍以内の割合。直す前 12.5%、直したあと 53.6%
 
 GIRL = dict(head=(101, 8, 154, 58), 肩=((99, 78), (157, 78)), 肘=((95, 140), (162, 140)), 手首=((92, 192), (164, 192)),
             腰=((112, 168), (144, 168)), 膝=((116, 250), (140, 250)), 足首=((117, 335), (136, 335)))
@@ -45,6 +50,26 @@ JOINTS = {
     "sword-back": dict(head=(118, 34, 398, 320), 肩=((150, 400), (440, 400)), 肘=((110, 520), (470, 520)), 手首=((100, 590), (480, 590)),
                        腰=((180, 910), (410, 910)), 膝=((135, 1370), (445, 1370)), 足首=((90, 1830), (470, 1830))),
 }
+
+
+# 姿勢の違う手本（tests/fixtures/people/poses-ideal-female.png の 1 枠ずつ。crop はその枠）。腕を上げた伸び、椅子に座って脚を組んだ人、
+# 横向きに歩く人、足を開いた構え。目で打った関節の位置で、頭の枠は髪を含むてっぺん（ポニーテールの結び目より下）から顎まで
+POSE_SHEET = ROOT / "tests/fixtures/people/poses-ideal-female.png"
+POSES = {
+    "stretch": dict(crop=(803, 441, 1028, 770), head=(68, 25, 100, 70), 肩=((67, 80), (100, 78)), 肘=((72, 32), (115, 26)),
+                    手首=((128, 13), (125, 18)), 腰=((68, 150), (95, 150)), 膝=((68, 222), (95, 222)), 足首=((68, 312), (97, 312))),
+    "chair": dict(crop=(127, 882, 352, 1211), head=(86, 15, 140, 72), 肩=((92, 83), (140, 85)), 肘=((80, 137), (145, 140)),
+                  手首=((60, 167), (157, 180)), 腰=((100, 157), (132, 163)), 膝=((53, 180), (75, 202)), 足首=((58, 297), (77, 277))),
+    "walk": dict(crop=(127, 441, 352, 770), head=(102, 10, 143, 62), 肩=((98, 67), (130, 70)), 肘=((77, 113), (132, 122)),
+                 手首=((70, 82), (160, 137)), 腰=((90, 147), (115, 153)), 膝=((92, 218), (147, 218)), 足首=((90, 305), (82, 263))),
+    "fight": dict(crop=(127, 1323, 352, 1652), head=(93, 18, 132, 70), 肩=((100, 80), (132, 82)), 肘=((62, 115), (160, 110)),
+                  手首=((88, 83), (172, 82)), 腰=((97, 157), (130, 157)), 膝=((62, 217), (155, 223)), 足首=((32, 293), (172, 293))),
+}
+
+
+def pose_picture(name):
+    from PIL import Image
+    return Image.open(POSE_SHEET).convert("RGB").crop(POSES[name]["crop"])
 
 
 def errors(strokes, t):
@@ -81,21 +106,37 @@ def errors(strokes, t):
 _CACHE = {}
 
 
-def measured(way):
-    if way not in _CACHE:
+def measured(way, poses=False):
+    key = (way, poses)
+    if key not in _CACHE:
         per = {}
-        for name in TRUTH:
-            base = picture(name)
+        for name in (POSES if poses else TRUTH):
+            base = pose_picture(name) if poses else picture(name)
             if way == "pro":
                 st = atari_strokes.strokes(base, frame_of(base), person=True)[0]
             else:
                 st = [x for x in plus_pipeline.sketch_progress(base, person=True) if x[2] == "アタリ"][0][1]
-            per[name] = errors(st, JOINTS[name])
-        _CACHE[way] = per
-    return _CACHE[way]
+            per[name] = errors(st, POSES[name] if poses else JOINTS[name])
+        _CACHE[key] = per
+    return _CACHE[key]
 
 
 class AtariJointsTest(unittest.TestCase):
+    def _check_poses(self, way):
+        per = measured(way, poses=True)
+        vals = [v for e in per.values() for v in e.values()]
+        mean = sum(vals) / len(vals)
+        near = sum(v <= 0.25 for v in vals) / len(vals)
+        worst = sorted(((v, f"{n}:{k}") for n, e in per.items() for k, v in e.items()), reverse=True)[:6]
+        self.assertLessEqual(mean, POSE_MEAN_MOST, f"{way} 姿勢の平均のずれ {mean:.3f}、外れの大きい所 {worst}")
+        self.assertGreaterEqual(near, POSE_NEAR_LEAST, f"{way} 姿勢の 0.25 頭以内 {near:.1%}、外れの大きい所 {worst}")
+
+    def test_pro_atari_sits_on_joints_in_poses(self):
+        self._check_poses("pro")
+
+    def test_plus_atari_sits_on_joints_in_poses(self):
+        self._check_poses("plus")
+
     def _check(self, way):
         per = measured(way)
         vals = [v for e in per.values() for v in e.values()]
