@@ -2719,3 +2719,10 @@
 - Android アプリ: WebView に setDownloadListener が無く、「スマホに受け取る」「保存」のリンクを押しても何も起きなかった。受け口を足し、合言葉の付いた URL のまま取り、Android 10 以上は MediaStore（ピクチャ/AtelIer-Remote）、9 以下はアプリ専用の Pictures に書いてトーストで知らせる（権限は足していない）。平文の http は usesCleartextTraffic="true" で通り、networkSecurityConfig は無く、ページの fetch は同じ住所の http なので、/do が設定で止まることはない（試験: tests/test_android_download.py）
 - Android アプリ（開き直し）: ページが IP で開いたあと PC の名前（atelier-xxxx.local）で開き直すと、shouldOverrideUrlLoading が覚えた住所の 1 つとしか比べず、外のブラウザーに渡してアプリから出ていた。WebView の中で開く住所を PcHosts.java に集め（覚えた URL の住所、覚えた PC の名前と /hello で聞いた名前の .local、PcFinder が見つけた住所と名前）、ほかの住所だけを外に渡す（試験: tests/test_android_pc_hosts.py）
 - 残り: 実機の Android・iPhone と本物の Wi-Fi、本物の絵の模型では確かめていない（試験の模型と offscreen の窓、headless の Chrome で確かめた。Java は自作の stub に対して javac で通しただけで、本物の android.jar では組んでいない）
+
+## B-430 Pro の線を強調する画風で、線の見張りが下塗りの絵に清書の線の切れ端を戻し、黒い斑点と短い黒い筋が仕上げまで残る
+- 重さ: 重い／状態: 直した（claude/FIX-shape-check-erase）／見つけた日: 2026-12-20／知った所: 利用者の報告（0.1.476 以降も黒い斑点が出る。形の確かめで線の所の色を消して、下が浮き出している。それが白い線の原因にもなっている）
+- 原因: atelier/ai/phases.py の線の見張り（line_guard の line_drop と note_line_lost）と線の完全性（line_integrity）は、Pro の下塗りでも、清書の線が色の絵の中に残っているかを色の絵だけで比べた。Pro の下塗りは線の下も面の色で塗る工程で、線は清書のレイヤーが持ち、線を強調する画風では窓の「線の重ね」が線を一番上に見せる。それを「線が消えた」と読み、消えたと読んだ所だけ清書の線を色の絵へ戻した（keep_guarded_lines → phase_tools.keep_lines_at、restore_missing_lines）。最終検品の清書の描き直し（mend_layer）も、描き直した線の途切れた所を色の絵へ戻した。戻るのは線の切れ端なので、窓の塗りのレイヤーがそれを不透明な暗い色で塗り、黒い斑点と短い黒い筋になった。形の確かめ（shape_guard）が線の所の色を消して下を浮き出させたのではなく、線の見張りが線の切れ端を色の上に焼き付けていた。白い線はこの経路では増えていない（下の数字）
+- 直し: Pro の下塗りの線の見張りと、Pro の下塗りから後の線の完全性は、色の絵に清書の線を重ねた見え方（窓で見える形）で比べる（seen_lines）。Pro の最終検品の清書の描き直しは、線を色の絵へ戻さない。Pro の最終チェックの線の戻し（B-389）は、見え方でも途切れている線分だけを色の絵へ戻す（窓の「仕上げ（直し）」に出す決まりは前のまま）。影から仕上げの線の見張り（直しが線を薄めたら前の絵の線へ戻す）、形の確かめ（shape_guard の囲みを入り口の絵へ戻す直し）、Pro でない経路は前のまま
+- 数字（剣士 228×280、偽の模型が手本の絵を返す、頼み「1girl, swordswoman, manga」）: 見張りと線の完全性の戻しが色の工程の絵に足した黒い斑点 348 → 0 画素、白い線 0 → 0 画素（tests/test_pro_guard_no_line_specks.py）。窓の描き終わりの黒い斑点 487 → 4 画素。窓の経路の数字は docs/knowledge/accuracy.md「線の見張りが色の絵に戻した線の切れ端（B-430）」
+- 試験: tests/test_pro_guard_no_line_specks.py（origin/main で 348 画素で落ちる）

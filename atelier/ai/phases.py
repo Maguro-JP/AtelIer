@@ -4684,7 +4684,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         r = max(2, round(min(img.size) / 32))   # この近さに暗い画素があれば、線はそこにある
 
         def missing(im):
-            present = pt._dilate(pt.luminance(im) < 80, r)
+            # Pro の色の工程は、清書の線を重ねた見え方で見る（seen_lines。線の切れ端を色の絵へ焼き付けない。B-430）
+            present = pt._dilate(pt.luminance(seen_lines(i, im, line, every=True)) < 80, r)
             return float((core_l & ~present).sum()) / total
 
         if missing(img) <= LINE_LOSS_MOST:
@@ -4923,7 +4924,23 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             if gone.size == line.size:
                 line = Image.composite(Image.new(line.mode, line.size, pt.paper_color(line) if line.mode == "RGB" else 255),
                                        line, gone.convert("L"))
-        return pt.line_kept(line, ref), pt.line_kept(line, cur), ref
+        return pt.line_kept(line, seen_lines(i, ref, line)), pt.line_kept(line, seen_lines(i, cur, line)), ref
+
+    def seen_lines(i, img, line, every=False):
+        """線の見張りが比べる、工程 i の絵の見え方。Pro の下塗りは線の下も面の色で塗る工程で、清書の線は清書のレイヤーが持ち、
+        線を強調する画風では窓の「線の重ね」が線を絵の一番上に見せるので、色の絵に清書の線を重ねた見え方で比べる。
+        色の絵だけで比べると、下塗りが線の下を塗るたびに「線が消えた」と読み、消えたと読んだ所だけ清書の線を色の絵へ戻した
+        （keep_lines_at、線の完全性の restore_missing_lines）。戻るのは線の切れ端で、窓の塗りがそれを不透明な暗い色で塗り、
+        黒い斑点と短い黒い筋が仕上げまで残った（B-430）。下塗りから後の工程（影から仕上げ）は線の暗さを残して描くので、
+        そこで直しが線を薄めたら前の絵の線へ戻す（前のまま）。
+        every は、下塗りから後の全部の色の工程で重ねた見え方にする（線の完全性。下塗りで戻さなかった線を、影から後の
+        出口で清書の途切れた線分として色の絵へ戻すと、同じ切れ端が 1 工程あとに出た）"""
+        if not prefer_quality or img is None or pt.line_like(img):
+            return img
+        first = names.index("下塗り") if "下塗り" in names else None
+        if first is None or (i < first if every else i != first):
+            return img
+        return pt.over_lines(img, line)
 
     def note_line_lost(i, ref):
         """線の見張りが工程 i の出力を捨てた理由（線の消えた所）を、工程 i の直しの側へ渡す（keep_guarded_lines）。
@@ -4933,7 +4950,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         cur = st.get("image")
         if line is None or cur is None or ref is None:
             return 0
-        lost = pt.line_lost(line, ref, cur)
+        lost = pt.line_lost(line, seen_lines(i, ref, line), seen_lines(i, cur, line))
         for gone in st.get("text_erased") or []:
             # 頼んでいない文字を消した所は線として守らない（line_drop と同じ）
             if gone.size == cur.size:
@@ -5437,7 +5454,17 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
             # Reopening the waiting screen or choosing to keep the draft must
             # not paint over the exact image already shown and checkpointed.
             if not (st.get("final_review_dismissed") or st.get("final_local_only")) and not (asked and asked.get("terminal_review")):
-                fixed, n_px = pt.restore_missing_lines(line_layer, st["image"])
+                # Pro は清書の線を清書のレイヤー（線を強調する画風では窓の「線の重ね」）が見せるので、線を重ねた見え方で
+                # 途切れを探し、見え方でも途切れている所だけを色の絵へ戻す。色の絵だけで探すと、下塗りが線の下を塗った所を
+                # 全部「消えた線」と読み、清書の線の切れ端を仕上げの上に戻して、黒い斑点と短い黒い筋になった（B-430）
+                view = seen_lines(n - 1, st["image"], line_layer, every=True)
+                fixed, n_px = pt.restore_missing_lines(line_layer, view)
+                if view is not st["image"] and n_px:
+                    from numpy import asarray, uint8, where
+                    cur_a, view_a, got_a = (asarray(x.convert("RGB")) for x in (st["image"], view, fixed))
+                    put = (got_a != view_a).any(axis=2)
+                    n_px = int(put.sum())
+                    fixed = Image.fromarray(where(put[..., None], got_a, cur_a).astype(uint8))
                 fixed = admit(st["image"], fixed, "最終チェック（線を戻す）", skip=LINE_SKIP)
                 if n_px and fixed is not st["image"]:
                     late_fix_step(n - 1, "線の完全性", [f"直しで消えた線（{n_px} 画素）"])
@@ -5448,7 +5475,7 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
                     # キャンバスに出ないまま、ライブラリーの絵がキャンバスの合成で書き直されて控えと食い違った。
                     # 戻すのをやめる案は取らない（途切れを直せる回まで、直しの工程に回すことになり、完成の判定が変わる）
                     show_phase(st["image"], n - 1)
-            lm = pt.lines(st["image"])
+            lm = pt.lines(seen_lines(n - 1, st["image"], line_layer, every=True))
             if lm.get("readable"):
                 if lm["gap"] > pt.LINE_GAP_MOST:
                     final_check["flaws"].append(f"外の輪郭が途切れている（{lm['gap']}）")
@@ -5635,7 +5662,8 @@ def draw(painter, prompt: str, seed: int, size, keep: Path, say=lambda m: None, 
         if img is not None and drawn.size != img.size:
             drawn = drawn.resize(img.size)
         st["layers"] = {**kept_layers, lay: drawn}
-        if k in (LATE_FROM, LATE_FROM + 1) and img is not None:
+        # Pro は描き直した線を清書のレイヤーが持つ。色の絵へ線の切れ端を戻さない（B-430）
+        if k in (LATE_FROM, LATE_FROM + 1) and img is not None and not prefer_quality:
             fixed, n_px = pt.restore_missing_lines(drawn, img)
             fixed = admit(img, fixed, f"最終検品（{lay}のレイヤーの描き直し）", skip=LINE_SKIP)
             if n_px and fixed is not img:
